@@ -27,6 +27,7 @@ import traceback
 # 타는 원칙은 그대로다 — config 는 상수만 든 모듈이라 의존이 한 방향이다.
 import claude_run
 import config
+import secretary_ledger  # 상시 비서 판별(이슈 #20111) — 표준 라이브러리만 싣는다
 import teamrange
 import teamschema
 import work
@@ -7002,6 +7003,8 @@ def merge_register(conn, src_ids, title, body):
             return None, f"#{i} 는 이미 완료다 — 완료 이슈는 병합 대상이 아니다"
         if r["is_req"]:
             return None, f"#{i} 는 요건이다 — 요건은 병합 대상이 아니다"
+        if secretary_ledger.is_secretary(r):    # 병합은 원본을 닫고 태그를 새 이슈에 옮긴다(이슈 #20111)
+            return None, f"#{i} 는 상시 비서 이슈다 — 병합 대상이 아니다"
         if is_merge_source(conn, i):
             return None, f"#{i} 는 이미 다른 병합의 원본이다 — 먼저 그쪽을 롤백해라"
         rows.append(r)

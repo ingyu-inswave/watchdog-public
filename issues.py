@@ -54,6 +54,7 @@ import projects   # D-day 알약 재사용(순환 없음 — projects 는 issues
 import notify
 import pan_ledger  # 판 장부(이슈 #1779) — 다시 등록 때 상태 줄을 옮긴다. pan_ledger 는 issues 를 안 부른다
 import plugin_registry  # 이슈 채팅 카드 조각(⑦ `issue.chat_card`, 판 G)
+import secretary_ledger  # 비서 원장(이슈 #20111) — 표준 라이브러리만 싣는다
 import sessionchat
 import sessguard
 import textlinks
@@ -2185,8 +2186,23 @@ def followup_block(iid, ctx_max, auto_next, next_pan=None, perm_mode="",
 
     ledger(이슈 #1779)는 판 장부 절(`_ledger_block` — `pan_ledger.prompt_block`)이다. 비지 않으면 이 판을 끝내는 법
     갈래(조각·다음 판·합격선·기본) **앞**에 그대로 싣는다 — 세션은 지금 할 판을 읽은 뒤 끝내는 법을 읽는다. 조사·설계
-    꼬리에는 싣지 않는다(그 판은 머지·`--pan` 을 하지 않는다). 빈 값이면 꼬리는 글자 그대로 종전이다."""
+    꼬리에는 싣지 않는다(그 판은 머지·`--pan` 을 하지 않는다). 빈 값이면 꼬리는 글자 그대로 종전이다.
+
+    mode="secretary"(이슈 #20111)는 상시 비서 꼬리다 — 사람이 고르는 방향이 아니라 비서 이슈면 발사 자리가 정한다
+    (`_tail_mode`). 끝나지 않는 이슈라 닫기·후속·머지 지시가 다 안 맞아 권한 모드·다음 판·합격선 갈래보다 앞에서 통째로
+    돌려준다. 「## 예산」 절도 없다 — 비서는 백분율이 아니라 지침의 절단선에서 원장으로 세대를 넘긴다."""
     bin_ = "{wd_bin}"  # 발사문 — 실행기가 채운다(이슈 #1153)
+    if mode == "secretary":
+        return (
+            '\n\n## 세대를 이어 가는 법 (상시 비서)\n'
+            '- 이 이슈를 닫지 마라 — 늘 열려 있고 세대만 바뀐다. issue-close 와 issue-followup 을 부르지 마라.\n'
+            '- 코드를 고치지 말고 merge-request 를 부르지 마라. 배포도 하지 마라. 고칠 일은 판 밖 이슈로 띄운다 — S 는 '
+            f'`{bin_}/issue-new "<제목>" --size S --body-file <본문.md> --now`, M·L 은 '
+            f'`{bin_}/issue-new "<제목>" --size <M|L> --body-file <본문.md>` 뒤에 `{bin_}/issue-launch <번호>`.\n'
+            f'- 세대는 원장을 갱신한 뒤 `handoff-relay --ledger {iid}` 로만 넘긴다.\n'
+            + _decision_ask(bin_, iid) +
+            f'- 상시 비서는 늘 `--wait` 로 올리고, 이어서 `{bin_}/issue-wait-decision {iid}` 를 부른 뒤 턴을 끝낸다 — '
+            '이 표식이 없으면 세션이 꺼진 뒤에 온 답은 아무도 받지 못한다.\n')
     scope = prompt_pieces.protect(scope)    # 합격선은 사람 글이다 — 그 속 `{wd_…}` 는 채우지 않는다
     if mode == "probe":
         # 조사 전용 꼬리. 후속 등록·merge-request 를 안 싣는 이유는 plan 갈래와 같다 — 조사 세션이 후속을 열면 사람이
@@ -2289,6 +2305,11 @@ def followup_block(iid, ctx_max, auto_next, next_pan=None, perm_mode="",
     wait = '' if ledger or waits == 'none' else _wait_line(iid)      # 조각은 거절되고, 다음 판이 있으면 잔여는 그 판 몫이다
     return ('\n\n' + handover + stop + _merge_block(iid, waits) + wait + _decision_ask(bin_, iid)
             + '\n## 판 밖 발견\n' + spawn + _budget_block(ctx_max))
+
+
+def _tail_mode(row, mode="do"):
+    """`followup_block` 에 넘길 방향 — 상시 비서 이슈(이슈 #20111)면 무엇을 골라 띄웠든 비서 꼬리다."""
+    return "secretary" if secretary_ledger.is_secretary(row) else mode
 
 
 def _ledger_block(row):
@@ -2426,7 +2447,17 @@ def session_prompt(row, mode="do"):
     지침 절을 바꾼다. 분석 두 갈래의 공통점은 **issue-close 지시를 아예 안
     싣는 것**이다 — 문구로 말리는 대신 지시를 빼는 쪽만이 기계 강제다
     (`scope_instr` 이 이미 쓰는 논거). 목록 밖 값은 'do' 로 떨어진다:
-    발사가 값 검증 때문에 막히면 안 된다(parse_ctx 와 같은 계약)."""
+    발사가 값 검증 때문에 막히면 안 된다(parse_ctx 와 같은 계약).
+
+    상시 비서 이슈(태그 `상시비서`, 이슈 #20111)는 방향과 상관없이 비서 발사문(`secretary.build_prompt`)이다 — 발사 길마다
+    갈라 두면 한 길이 빠진 날 비서가 「처리하고 닫아라」를 받는다."""
+    if secretary_ledger.is_secretary(row):
+        import secretary    # 함수 안 — secretary 가 이 모듈을 부른다(순환)
+        conn = tracker.connect()
+        try:
+            return secretary.build_prompt(conn, row, gen=secretary.generation(conn, row["id"]))
+        finally:
+            conn.close()
     bin_ = "{wd_bin}"  # 발사문 — 실행기가 채운다(이슈 #1153)
     if mode not in defaults.SESSION_MODES:
         mode = "do"
@@ -2821,7 +2852,7 @@ def _logs_block(iid, lifted=None):
     (`sessionchat.LOG_TAG`, 이슈 #769 최종 리뷰 I-1)도 같은 까닭으로 뺀다 —
     보낼 때마다 건수와 우편 id 만 든 한 행이 쌓여 사용자의 결정 행을 밀어낸다.
     조정 사건 행(`coord.EVENT_LOG_TAG`, 이슈 #841)도 뺀다 — 조각마다 닫힘·머지가
-    쌓여 조정 이슈의 결정 행을 밀어낸다.
+    쌓여 조정 이슈의 결정 행을 밀어낸다. 비서 원장 갱신 행(`secretary_ledger.LOG_HEAD`, 이슈 #20111)도 뺀다.
 
     `lifted` 는 발사문이 「## 이번 회차」 절로 본문 앞에 올린 `[잔여 본문]` 행 id 다(이슈 #1674) — 그 행은 자리만 남기고
     전문은 싣지 않는다(같은 글이 두 번 실린다)."""
@@ -2851,6 +2882,9 @@ def _logs_block(iid, lifted=None):
         if text.startswith(coord.EVENT_LOG_TAG):
             # 조정 사건 행(이슈 #841) — 조각 사건이 창 10행을 채우면 사람의
             # 결정 행이 밀려난다.
+            continue
+        if text.startswith(secretary_ledger.LOG_HEAD):
+            # 비서 원장 갱신 행(이슈 #20111) — 부탁마다 쌓여 새 비서 결과와 사람 줄을 밀어낸다.
             continue
         if lifted is not None and e["id"] == lifted:
             text = f"{CONTINUE_BODY_TAG} (이번 회차 인계문 — 전문은 위 「이번 회차」 절)"
@@ -3022,7 +3056,8 @@ def _apply_marked(body, begin, end, head, text):
 
 # 받은 글 안에 남으면 안 되는 구획 표지 줄 전부(이슈 #2173) — 자기 구획 표지가 남으면 구획이 겹치고,
 # 남의 표지가 남으면 본문에 엉뚱한 구획이 선다. 판정은 `_marker_line` 과 같은 잣대(줄 머리 단독)다.
-_ALL_MARKERS = (MILESTONE_BEGIN, MILESTONE_END, SCOPE_BEGIN, SCOPE_END, LEDGER_BEGIN, LEDGER_END)
+_ALL_MARKERS = (MILESTONE_BEGIN, MILESTONE_END, SCOPE_BEGIN, SCOPE_END, LEDGER_BEGIN, LEDGER_END,
+                secretary_ledger.BEGIN, secretary_ledger.END)
 
 
 def marked_text(text, begin, end):
@@ -6140,7 +6175,7 @@ def _keep_session(conn, iid, bg):
     멈춤(`stop` 일, 아직 `queued`)을 `cancelled` 로 돌린다. 기록에 없는 세션이면 (False, []) 이고 아무것도 안 바꾼다.
 
     `handle_keep_session_api`(세션 CLI 의 `--keep-session`)와 기술지원 시작(`fieldstart.start`, 이슈 #2022 — 발사 직후
-    관제소가 켠다)이 같이 부른다. 권한 검사는 부르는 쪽 몫이다. `sqlite3.Error` 는 올린다."""
+    관제소가 켠다), 상시 비서(`keep_if_secretary`)가 같이 부른다. 권한 검사는 부르는 쪽 몫이다. `sqlite3.Error` 는 올린다."""
     cur = conn.execute("UPDATE issue_session SET keep=1 WHERE issue_id=? AND bg_id=?", (iid, bg))
     conn.commit()
     if cur.rowcount == 0:
@@ -6155,6 +6190,26 @@ def _keep_session(conn, iid, bg):
         if target == bg and work.cancel(conn, r["id"], by="keep-session"):
             cancelled.append(r["id"])
     return True, cancelled
+
+
+def keep_if_secretary(conn, iid, row, bg):
+    """상시 비서 이슈면 막 뜬 세션 `bg` 의 살려 둠을 켠다(이슈 #20111) → 켰나. 비서 이슈가 아니면 거짓이고 아무것도 안 한다.
+
+    세션 행을 남긴 직후에 부른다. 예외를 올리지 않는다 — 세션은 이미 떠서, 올리면 부른 쪽이 발사 실패로 읽는다. 못 켰으면
+    이슈 기록에 까닭 한 줄이 남는다(안 켜진 비서는 배치 정리가 멈춘다)."""
+    if not secretary_ledger.is_secretary(row):
+        return False
+    try:
+        if _keep_session(conn, iid, bg)[0]:
+            return True
+        why = "세션 행이 없다"
+    except sqlite3.Error as e:
+        why = str(e) or e.__class__.__name__
+    try:
+        tracker.add_log(conn, iid, f"[비서] 세션 {bg} 의 살려 둠을 켜지 못했다 — {why}")
+    except sqlite3.Error:
+        pass
+    return False
 
 
 # 닫기 경고가 세는 머지 요청(이슈 #2006 판 2) — 저절로는 착지하지 않는 둘이다: failed 와 워커가 보류 사유를 단
@@ -6275,7 +6330,10 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
     **늦춘 멈춤(열린 결정 4, 이슈 #1159):** `stop=<id8>` 이 이 이슈에 기록된 세션이면 그 세션의 살려 둠 칸
     (`issue_session.keep`)을 끄고 `stop` 일을 `not_before=지금+120초` 로 넣어 응답에 `stop-work: #<일> <id8>` 한 줄을
     싣는다(못 넣으면 `stop-failed: <id8> <사유>`). 기록에 없는 세션이면 아무것도 넣지 않는다(#494 B6 — 대리·시험
-    닫기). 거절문의 CLI 경로는 `cli_bin_for` 다."""
+    닫기). 거절문의 CLI 경로는 `cli_bin_for` 다.
+
+    **상시 비서 이슈(이슈 #20111)는 닫지 않는다** — 세션 시작 안내(플러그인 훅)가 붙은 이슈를 `issue-close` 로 마치라고
+    말하므로 다른 게이트보다 앞에서 409 로 거절한다. 사람은 화면의 상태 변경으로 닫는다."""
     bin_ = cli_bin_for(auth.current())
     try:
         conn = tracker.connect()
@@ -6283,6 +6341,9 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
             row = tracker.get(conn, iid)
             if row is None:
                 return 404, f"없는 이슈다: #{iid}"
+            if row["state"] != "done" and secretary_ledger.is_secretary(row):
+                return 409, (f"상시 비서 이슈 #{iid} 는 닫지 않고 늘 열어 둔다 — 세대는 `handoff-relay --ledger {iid}` 로 "
+                             "넘긴다. 사람은 이슈 화면에서 닫는다.")
             note = (note or "").strip().replace("\n", " ")
             no_report = (no_report or "").strip().replace("\n", " ")
             drop_decisions = (drop_decisions or "").strip().replace("\n", " ")
@@ -6749,6 +6810,8 @@ def handle_followup(iid, form):
                              if t and t not in (tracker.WAIT_DECISION_TAG,
                                                 tracker.WAIT_SLOT_TAG,
                                                 SPAWN_TAG, tracker.COORD_TAG,
+                                                # 상시 비서 표식(이슈 #20111) — 넘기면 후속이 둘째 상시 비서로 뜬다
+                                                secretary_ledger.TAG,
                                                 # 띄우지 말라는 표식(이슈 #1481)은 그 판의 것이다
                                                 tracker.NO_LAUNCH_TAG,
                                                 # 판 밖 후속 표식(이슈 #1799)도 그 판의 것이다 — 후속은 그 판 트랙에 남는다
@@ -7181,6 +7244,46 @@ def handle_ledger_api(iid, text):
     except sqlite3.Error as e:
         return 500, f"저장하지 못했다: {e}"
     return 200, f"ledger #{iid} — {counts}"
+
+
+def handle_secretary_ledger_api(iid, text):
+    """POST /issues/<id>/secretary-ledger — 상시 비서가 비서 원장을 자기 이슈 본문에 쓴다(이슈 #20111, CLI
+    `bin/secretary-ledger`). 계약은 `handle_ledger_api` 와 같다 — 표를 통째로 받아 구획만 갈아 끼우고, 받은 글을
+    떼지 않고 검사해 오류의 줄 번호가 보낸 파일의 것이다.
+
+    같은 표를 다시 보내도 로그를 남긴다 — 그 줄의 시각이 원장이 최신인지 재는 근거다. 거절은 전부 아무것도 안 쓴다:
+    400(비었다·마커를 실었다·형식·상시 비서 이슈가 아니다) · 404(없는 이슈) · 409(닫힌 이슈·마커 짝이 깨졌다)."""
+    raw = text or ""
+    if not raw.strip():
+        return 400, "원장이 비었다 — 아무것도 바꾸지 않았다"
+    if secretary_ledger.BEGIN in raw or secretary_ledger.END in raw:
+        return 400, "마커는 싣지 마라 — 표만 보낸다"
+    rows, errs = secretary_ledger.validate(raw)
+    if errs:
+        return 400, _ledger_errors(errs)
+    try:
+        conn = tracker.connect()
+        try:
+            row = tracker.get(conn, iid)
+            if row is None:
+                return 404, f"없는 이슈다: #{iid}"
+            if not secretary_ledger.is_secretary(row):
+                return 400, f"#{iid} 는 상시 비서 이슈(태그 「{secretary_ledger.TAG}」)가 아니다"
+            if row["state"] == "done":
+                return 409, f"닫힌 이슈다: #{iid} — 아무것도 바꾸지 않았다"
+            if not secretary_ledger.markers_ok(row["body"]):
+                return 409, "본문의 원장 마커 짝이 깨졌다 — 본문을 고친 뒤 다시 써라"
+            new_body = _apply_marked(row["body"], secretary_ledger.BEGIN, secretary_ledger.END,
+                                     secretary_ledger.HEAD, secretary_ledger.table_text(raw))
+            if not tracker.update(conn, iid, body=new_body):
+                return 500, f"본문을 바꾸지 못했다: #{iid}"
+            count = f"열린 일 {secretary_ledger.open_count(rows)}개"
+            tracker.add_log(conn, iid, f"{secretary_ledger.LOG_HEAD} 갱신 — {count}")
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, f"저장하지 못했다: {e}"
+    return 200, f"secretary-ledger #{iid} — {count}"
 
 
 def handle_milestone_api(iid, text):
@@ -8396,13 +8499,14 @@ SPAWN_TAG = tracker.SPAWN_TAG
 def _strip_wait(tags):
     """사슬 승계용 태그열 — 재개 대기 표식(WAIT_TAGS)과 판 밖 발사 표식을 벗긴다.
     조정 표식(이슈 #841)도 벗긴다 — 조각이 또 조정 이슈가 되면 안 된다.
+    상시 비서 표식(이슈 #20111)도 벗긴다 — 후속이 닫히지 않는 둘째 상시 비서로 뜬다.
     띄우지 말라고 넘긴 표식(이슈 #1481)도 벗긴다 — 그 판에서 넘긴 일이 그 판의 멈춤을 물려받지 않는다.
     판 밖 후속 표식(이슈 #1799)도 벗긴다 — 판 밖 후속의 보통 후속·분할 판은 그 판 밖 이슈의 다음 판이라, 물려받으면 제
     트랙에서 떨어져 나간다. `--outside` 자식의 표식은 `handle_handoff_api` 가 따로 단다.
     위임 처분 보류 표식(`위임대기`, 이슈 #1963)도 벗긴다 — 그 표식은 위임 처분 요약이 그 이슈를 보일 때까지의 것이다."""
     return ",".join(t for t in (tags or "").split(",")
                     if t and t not in WAIT_TAGS and t != SPAWN_TAG
-                    and t != tracker.COORD_TAG and t != tracker.NO_LAUNCH_TAG
+                    and t != tracker.COORD_TAG and t != secretary_ledger.TAG and t != tracker.NO_LAUNCH_TAG
                     and t != tracker.OUTSIDE_TAG and t != tracker.DISPOSE_HOLD_TAG)
 
 
@@ -9047,6 +9151,9 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
     permit 거절과 짝). 합격선 안 이어가기가 조정 갈래로 들어가면 caller·잠금을 버려 조정자가 자기에게
     글을 넣는다.
 
+    **상시 비서 이슈(이슈 #20111)도 어느 갈래로든 409 다** — 이 길은 원장을 안 거치고 다음 회차나 자식을 띄운다. 비서의 세대는
+    `handoff-relay --ledger`, 다른 일은 `issue-new` 다. 사람의 화면 후속(`handle_followup`)은 그대로 된다.
+
     body_default(재리뷰 NEW-3): **새 번호를 딸 때만** 쓰는 빈 본문 대체값이다.
     빈 본문으로 새 이슈를 만들면 후속에 아무 글이 없어 호출자가 기본 문구를
     넣는데(verdict 의 "판정: 다시" — 그 호출자는 지금 사람이 못 타는 경로다,
@@ -9108,6 +9215,9 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
             row = tracker.get(conn, iid)
             if row is None:
                 return 404, f"없는 이슈다: #{iid}"
+            if secretary_ledger.is_secretary(row):
+                return 409, (f"상시 비서는 `handoff-relay --ledger {iid}` 로 넘긴다. 다른 일은 `{bin_}/issue-new` 로 띄운다. "
+                             "아무것도 만들지 않았다")
             # 조각은 어느 갈래로도 못 잇는다(위 docstring) — 갈래를 가리기 전에, 아무것도 남기기 전에 거절한다.
             # 새 번호를 따는 갈래가 막히는 까닭은 그 자식(조정 이슈의 손자)이 조각이 아니라서 닫힘·머지·결정
             # 사건이 직접 부모만 보는 조정자 우편(`coord.record_event`)에 안 닿고, 발사문이 일반 꼬리를 받으며,
@@ -9496,8 +9606,9 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     # 실패가 전부 로컬 주소(localhost·127.0.0.1) tcp 면 막지 않고 경고로 낮춘다(이슈 #1459) — 본문의
     # localhost URL 은 대개 다른 PC 를 설명하는 예시라(#1455 의 교육 PC 내장 Tomcat) 자동 경로에선 사슬이
     # 조용히 선다. 수동 발사 화면(`_preflight_page`)은 그대로 멈춘다 — 거기엔 사람이 보고 고를 자리가 있다.
+    # 상시 비서(이슈 #20111)는 본문을 두드리지 않는다 — 원장에 적힌 주소는 사람이 물어본 것이지 세션에 필요한 자원이 아니다.
     try:
-        pf_results, pf_fail = preflight.check_body(new_row["body"])
+        pf_results, pf_fail = ([], "") if secretary_ledger.is_secretary(new_row) else preflight.check_body(new_row["body"])
     except Exception:  # noqa: BLE001
         pf_results, pf_fail = [], ""
     wtail = ""
@@ -9582,7 +9693,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
         scope_above=has_scope(prompt),   # 표지 판정은 본문과 같은 잣대(이슈 #1676)
         # 판 밖 발사(이슈 #768) — new_row 는 이 함수 첫머리에서 다시 읽은
         # 행이라, handle_spawn_api 가 부르기 직전에 단 태그가 보인다.
-        spawned=_is_spawned(new_row), fragment_of=fragment_of, ledger=_ledger_block(new_row))
+        mode=_tail_mode(new_row), spawned=_is_spawned(new_row), fragment_of=fragment_of, ledger=_ledger_block(new_row))
     seq = f"i{new_id}x{len(tracker.sessions_for(conn, new_id)) + 1}"
     # 요청 없는 스레드(자동 이어발사·`wait:*` 재개)는 앞 세션을 시킨 사람을 이어받는다(팀 콘솔 P3) —
     # 발사 기록(`issue_session.user_id`)과 `work.requested_by` 가 같은 사람을 적는다. 개인 모드는 None.
@@ -9621,6 +9732,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     except sqlite3.Error:
         return (f"launched · {bg_id} ({why} — 기록은 실패, "
                 "/sessions?view=rounds 에서 확인해라. 재발사는 중복 세션을 만든다)")
+    keep_if_secretary(conn, new_id, new_row, bg_id)
     _log_preset_launch(conn, new_id, ptail)
     if lease_kind and caller:
         # 새 세대가 떴으니 옛 세대(caller)가 멎을 때까지 그 이슈의 다른 시작·깨움을
@@ -9635,6 +9747,13 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     return f"launched · {bg_id} ({why}){ptail}{wtail}"
 
 
+def _secretary_generation(conn, iid, bg) -> bool:
+    """상시 비서 이슈(이슈 #20111)에 묶인 관제소 세션인가 — 띄운 지 얼마나 됐든 본다. 소유 계보(`tracker.owned_bg_ids`)는 7일 창인데
+    비서 한 세대는 그보다 오래 뜬다. 비서 이슈가 아니면 거짓이다. 잣대는 이슈 기록을 받는 세션과 같다(`sessionchat._forwardable`)."""
+    return secretary_ledger.is_secretary(tracker.get(conn, iid)) and any(
+        s["bg_id"] == bg and sessionchat._forwardable(conn, s, True) for s in tracker.sessions_for(conn, iid))
+
+
 def _schedule_continue_stop(conn, iid, lease_kind, caller, new_bg) -> str:
     """이어달리기(`continue`)로 새 세대가 떴으면 옛 세대(caller) 정지를 바로 건다(이슈 #2117) — 반환 줄 꼬리, 안 걸면 ''.
 
@@ -9646,10 +9765,12 @@ def _schedule_continue_stop(conn, iid, lease_kind, caller, new_bg) -> str:
     못 넣어도 발사는 사실이고 잠금 정리가 그물로 남는다.
 
     그 이슈에서 살려 둠(`issue_session.keep`, `--keep-session`·기술지원 시작이 켠다)이 켜진 옛 세대에는 걸지 않는다 —
-    인계 뒤에 켠 살려 둠은 `_keep_session` 이 대기 중인 이 일을 거두지만, 인계 전에 이미 켜져 있던 것은 여기서 봐야 한다."""
-    if lease_kind != "continue" or caller not in tracker.owned_bg_ids(conn):
+    인계 뒤에 켠 살려 둠은 `_keep_session` 이 대기 중인 이 일을 거두지만, 인계 전에 이미 켜져 있던 것은 여기서 봐야 한다.
+    상시 비서(이슈 #20111)는 살려 둠도 소유 계보의 7일 창도 안 본다(`schedule_prior_stop` 과 같은 까닭)."""
+    if lease_kind != "continue" or not (caller in tracker.owned_bg_ids(conn) or _secretary_generation(conn, iid, caller)):
         return ""
-    if conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND bg_id=? AND keep=1", (iid, caller)).fetchone():
+    if not secretary_ledger.is_secretary(tracker.get(conn, iid)) and conn.execute(
+            "SELECT 1 FROM issue_session WHERE issue_id=? AND bg_id=? AND keep=1", (iid, caller)).fetchone():
         return f" · 옛 세대 {caller} 는 살려 둠이 켜져 있어 정지를 걸지 않았다"
     try:
         wid = dispatch.schedule_stop(conn, caller, issue_id=iid, delay=0, if_alive=new_bg,
@@ -9667,17 +9788,25 @@ def schedule_prior_stop(conn, iid, new_bg) -> str:
     인계 경로(`_schedule_continue_stop`)와 같은 정지 일이다 — 새 세대가 살아 있을 때만(`if_alive`), 턴을 끝냈을 때나
     `STOP_DELAY_SEC` 뒤에(`idle_by`) 멈춘다. 대상은 이 이슈에 묶인 관제소 발사분(`tracker.owned_bg_ids`) 가운데
     agents 목록에 아직 있는 것이고, 살려 둠(`keep`)이 켜진 세대는 건너뛴다. 목록을 못 읽거나 일을 못 넣어도 발사는
-    사실이라 예외를 올리지 않고 줄로만 말한다."""
+    사실이라 예외를 올리지 않고 줄로만 말한다.
+
+    상시 비서(이슈 #20111)는 세대마다 살려 둠이 켜져 있어, 건너뛰면 옛 세대를 아무도 안 멈춘다 — 살려 둠을 안 보고 비서의
+    세대만 멈춘다. 세대는 이 이슈로 띄운 세션(`launch`)과 `handoff-relay` 가 이어 준 살려 둔 세션(`inherit`)이다. 이 이슈에
+    붙기만 한 다른 이슈의 세션은 세대가 아니다. 7일 창보다 오래 뜬 세대도 센다(`_secretary_generation`)."""
     if not claude_run.is_bg_id(new_bg or ""):
         return ""
     try:
-        rows = conn.execute("SELECT DISTINCT bg_id, MAX(keep) AS keep FROM issue_session"
+        rows = conn.execute("SELECT DISTINCT bg_id, MAX(keep) AS keep,"
+                            " MAX(origin='launch' OR (origin='inherit' AND keep=1)) AS gen FROM issue_session"
                             " WHERE issue_id=? AND bg_id!='' AND bg_id!=? GROUP BY bg_id",
                             (iid, new_bg)).fetchall()
         owned = tracker.owned_bg_ids(conn)
+        sec = secretary_ledger.is_secretary(tracker.get(conn, iid))
+        if sec:
+            owned |= {r["bg_id"] for r in rows if _secretary_generation(conn, iid, r["bg_id"])}
     except sqlite3.Error as e:
         return f" · 앞 세대 조회 실패({_exc_line(e)}) — 손으로 닫아라"
-    prior = [(r["bg_id"], r["keep"]) for r in rows if r["bg_id"] in owned]
+    prior = [(r["bg_id"], r["keep"] and not sec) for r in rows if r["bg_id"] in owned and (r["gen"] or not sec)]
     if not prior:
         return ""
     try:
@@ -10631,7 +10760,7 @@ def handle_log(iid, form):
             # 로그 저장을 막지 않는다(흔적만 남긴다).
             _record_finding_events(conn, iid, text)
             if tracker.src_kind_now() == "web" and not text.startswith(tracker.DECISION_PREFIX):
-                # 기술지원 이슈(이슈 #2022) — 사람이 화면에서 남긴 기록은 산 세션에 새 턴으로 넘긴다. 세션이 CLI 로 남긴
+                # 기술지원·상시 비서 이슈(이슈 #2022·#20111) — 사람이 화면에서 남긴 기록은 산 세션에 새 턴으로 넘긴다. 세션이 CLI 로 남긴
                 # `[현장]` 기록은 출처가 `cli` 라 되돌아 들어가지 않는다. 실패는 `forward` 가 로그 한 줄로 삼킨다.
                 sessionchat.forward(conn, iid, text=text)
         finally:
@@ -11243,7 +11372,7 @@ def _launch_core(conn, iid, row, opts, prompt):
                              perm_mode=perm_mode,
                              scope=scope_section(row["body"]),
                              scope_above=has_scope(prompt),   # 이슈 #1674 — 자동 발사 자리와 같다
-                             mode=mode, spawned=_is_spawned(row),
+                             mode=_tail_mode(row, mode), spawned=_is_spawned(row),
                              fragment_of=coord.parent_coord(conn, iid, row),
                              ledger=_ledger_block(row))
     seq = f"i{iid}x{len(tracker.sessions_for(conn, iid)) + 1}"
@@ -11294,6 +11423,7 @@ def _launch_core(conn, iid, row, opts, prompt):
                             reason=f"세션 {bg_id} 은 떴는데 기록하지 못했다 — {_one_line(detail)}",
                             html=ui.alert("세션은 떴는데 기록하지 못했다", detail,
                                           "세션 목록(/sessions?view=rounds)에서 확인해라 — 재발사는 중복 세션을 만든다"))
+    keep_if_secretary(conn, iid, row, bg_id)
     return LaunchResult("ok", bg=bg_id)
 
 
@@ -12469,7 +12599,23 @@ def handle_session_issues_api(bg_id):
                            primary=(out[0]["id"] if out else None), issues=out))
 
 
-def handle_relay_api(phase, caller, new=""):
+def _relay_by_ledger(conn, iids, caller, ledger):
+    """원장으로 넘기기(상시 비서, 이슈 #20111)의 허가 검사 → 거절 사유 또는 "". 비서 이슈에 묶인 세션은 `ledger`(그 이슈 번호)로만
+    넘긴다 — 맥락이 차면 안내 훅이 HANDOFF.md 를 쓰는 보통 인계를 권하므로, 막지 않으면 비서가 원장 없이 넘어간다. 보통 세션이
+    `ledger` 를 달아도 거절이다."""
+    if not ledger:
+        sec = next((i for i in iids if secretary_ledger.is_secretary(tracker.get(conn, i))), 0)
+        return f"상시 비서는 handoff-relay --ledger {sec} 으로 넘긴다" if sec else ""
+    if not secretary_ledger.is_secretary(tracker.get(conn, ledger)):
+        return f"#{ledger} 은 상시 비서 이슈가 아니다 — --ledger 는 상시 비서만 쓴다"
+    if ledger not in iids:
+        return f"#{ledger} 에 세션 {caller} 이 묶여 있지 않다(또는 닫힌 이슈다)"
+    import secretary    # 함수 안 — secretary 가 이 모듈을 부른다(순환)
+    why = secretary.ledger_stale(conn, ledger, caller)
+    return f"#{ledger} {why}" if why else ""
+
+
+def handle_relay_api(phase, caller, new="", ledger=""):
     """`POST /api/guard/relay` — handoff-relay 의 인계 허가·잠금(이슈 #841 spec 9.3). (code, dict).
 
     `bin/relay-guard` 가 부른다. 묶인 이슈는 호출자(`caller`, 인계를 부른 옛 세대의 bg id)가
@@ -12492,6 +12638,11 @@ def handle_relay_api(phase, caller, new=""):
     `permit` 의 200 답은 `issues`(묶인 이슈 — 주 이슈 먼저, `tracker.issues_of_session` 순서)와 `team`(늘 거짓 — 팀 모드는
     걷혔고 handoff-relay 가 bool 을 기다린다)도 싣는다 — handoff-relay 는 DB 를 열지 않으므로(이슈 #1159 Task 12) 이 답으로 주 이슈를 안다.
 
+    `ledger`(permit 만, 글)는 원장으로 넘길 상시 비서 이슈 번호다(이슈 #20111). 조정자 거절 다음, 세션을 멈출 수도 있는
+    `clear_for_launch` 앞에서 원장(`_relay_by_ledger`)과 폴더(`_place`)를 잰다. 그 거절은 사람에게 알리지 않는다 — 비서가 원장을
+    고치고 다시 부른다. 허가면 답에 다음 세대의 발사문(`prompt` — 자리표시까지 채운 전문)과 폴더(`cwd`)가 더 실린다. 원장이 관제소에 있어 부르는 쪽은 둘 다
+    못 짓는다. `ledger` 가 없는 허가의 답에는 그 두 칸이 없다.
+
     단계를 모르거나 id 가 bg 꼴(`claude_run.is_bg_id`)이 아니면 400, DB 오류는 500 이다."""
     if phase not in ("permit", "lease"):
         return 400, {"ok": False, "msg": f"bad: 모르는 단계다 — {phase[:20]!r}(permit·lease)"}
@@ -12499,6 +12650,9 @@ def handle_relay_api(phase, caller, new=""):
         return 400, {"ok": False, "msg": f"bad: 호출자 id 가 bg 꼴이 아니다 — {caller[:40]!r}"}
     if phase == "lease" and not claude_run.is_bg_id(new):
         return 400, {"ok": False, "msg": f"bad: 새 세대 id 가 bg 꼴이 아니다 — {new[:40]!r}"}
+    if ledger and not re.fullmatch(r"[1-9][0-9]{0,8}", ledger):
+        return 400, {"ok": False, "msg": f"bad: 원장 이슈 번호가 아니다 — {ledger[:20]!r}"}
+    ledger = int(ledger or 0)
     try:
         conn = tracker.connect()
         try:
@@ -12513,15 +12667,26 @@ def handle_relay_api(phase, caller, new=""):
                         or any(coord.is_coord(tracker.get(conn, i)) for i in iids)):
                     return 409, {"ok": False, "msg": "refused: 이슈 조정자는 coord-handover 로 "
                                                      "넘긴다 — handoff-relay 는 쓰지 않는다"}
+                why = _relay_by_ledger(conn, iids, caller, ledger)
+                if why:
+                    return 409, {"ok": False, "msg": f"refused: {why}"}
                 seen = {"issues": iids, "team": False}      # 옛 handoff-relay 가 bool 을 기다린다 — 팀 모드는 없다
                 if not iids:
                     return 200, {"ok": True, "msg": "ok: 묶인 이슈 없음", **seen}
+                if ledger:                                  # 아래 고리가 세션을 멈출 수 있다 — 폴더 거절은 그 앞이다
+                    cwd, refused = _place(conn, ledger)
+                    if refused is not None:
+                        return 409, {"ok": False, "msg": f"refused: #{ledger} {refused.reason}"}
                 for iid in iids:
                     ok, why = sessguard.clear_for_launch(conn, iid, caller,
                                                          budget_s=sessguard.RELAY_STOP_BUDGET_S)
                     if not ok:
                         alerted = sessguard.alert_relay_refused(iid, caller, why)
                         return 409, {"ok": False, "msg": f"refused: #{iid} {why}", "alerted": alerted}
+                if ledger:
+                    import secretary    # 함수 안 — 순환
+                    seen |= {"prompt": secretary.handover_prompt(conn, tracker.get(conn, ledger), caller),
+                             "cwd": os.path.expanduser(cwd)}      # 묶인 글은 `~/…` 일 수 있고 relay 는 셸을 안 지난다
                 return 200, {"ok": True, "msg": f"ok: 묶인 이슈 {len(iids)}건 — 인계해도 된다", **seen}
             for iid in iids:
                 sessguard.open_lease(conn, iid, "relay", caller, new)
@@ -12545,11 +12710,14 @@ def _relay_bound(conn, old):
     return iids, sum(1 for r in rows if r["issue_id"] not in iids)
 
 
-def _relay_ledger(conn, old, new):
+def _relay_ledger(conn, old, new, bound=()):
     """원장 — 옛 세대가 관제소 소유 계보(`tracker.owned_bg_ids`)일 때만 새 세대를 `via="handoff-relay"` 로 등재한다.
-    사람이 직접 띄운 세션을 관제소 정리 범위로 끌어들이지 않는다(옛 `relay.record_ledger`)."""
+    사람이 직접 띄운 세션을 관제소 정리 범위로 끌어들이지 않는다(옛 `relay.record_ledger`).
+
+    그 계보는 7일 창이다. 상시 비서(이슈 #20111)가 한 번 빠지면 뒤의 모든 세대가 이슈 기록을 못 받으므로
+    (`sessionchat._forwardable` 이 이 원장을 본다), `bound`(묶인 이슈)에 비서 이슈가 있고 그 세대면 창과 상관없이 등재한다."""
     try:
-        if old not in tracker.owned_bg_ids(conn):
+        if old not in tracker.owned_bg_ids(conn) and not any(_secretary_generation(conn, i, old) for i in bound):
             return "관제소 소유 아님"
         return "등재" if tracker.bg_launch_add(conn, new, via="handoff-relay") else "등재 거부"
     except sqlite3.Error as e:
@@ -12592,20 +12760,57 @@ def relay_inherit(conn, old, new):
     return done, f"{done}/{len(linked)}건 승계{tail}{note}"
 
 
+def _relay_keep(conn, bound, new):
+    """묶인 이슈 가운데 상시 비서 이슈(이슈 #20111)의 새 세대 행에 띄운 비서와 같은 칸(살려 둠·알림)을 켠다 → 줄 목록(비서가 없으면
+    빈 목록). 승계한 행은 발사 칸이 모두 기본값이라, 안 켜면 배치 정리가 멈추고 「세션 막힘」 알림이 안 온다. 옛 세대의 살려 둠은
+    건드리지 않는다 — 다시 켜면 늦춘 정지가 거둬진다."""
+    import secretary    # 함수 안 — 순환
+    lines = []
+    try:
+        for i in bound:
+            row = tracker.get(conn, i)
+            if not secretary_ledger.is_secretary(row):
+                continue
+            kept = keep_if_secretary(conn, i, row, new)
+            line = "살려 둠    " + ("켬" if kept else f"못 켬 — 까닭은 이슈 #{i} 기록에 있다")
+            try:
+                conn.execute("UPDATE issue_session SET notify=? WHERE issue_id=? AND bg_id=?",
+                             (secretary.LAUNCH_OPTS["notify"], i, new))
+                conn.commit()
+            except sqlite3.Error as e:
+                line += f" · 알림은 못 켰다: {_exc_line(e)}"
+            lines.append(line)
+    except sqlite3.Error as e:
+        lines.append(f"살려 둠    못 켬 — {_exc_line(e)}")
+    return lines
+
+
+def _relay_left(conn, bound, old):
+    """상시 비서(이슈 #20111)의 허가 뒤에 옛 세대로 온 사람 글 → 줄 목록(없거나 비서가 아니면 빈 목록). 새 세대의 원장에 없는 글이라
+    옛 세대가 넘겨야 한다. 새 세대는 이미 떴으니 못 세어도 예외를 올리지 않는다 — 뒤의 늦춘 정지까지 잃는다."""
+    import secretary    # 함수 안 — 순환
+    try:
+        n = sum(secretary.texts_after_ledger(conn, i, old) for i in bound if secretary_ledger.is_secretary(tracker.get(conn, i)))
+    except Exception as e:                                  # noqa: BLE001
+        return [f"남은 글    못 셌다 — {_exc_line(e)}"]
+    return [f"남은 글    {n}건 — 새 세대에 넘겨라"] if n else []
+
+
 RELAY_DELAY_MAX = 3600      # 늦춘 정지 상한(초) — relay `--delay` 는 사람이 친다
 
 
 def _relay_record(conn, iid, old, new, bound, *, stop, delay):
-    """relay 가 이 머신에서 띄운 새 세대를 기록한다. 원장 → 승계 → 인계 잠금 → 늦춘 정지 순(옛 relay
+    """relay 가 이 머신에서 띄운 새 세대를 기록한다. 원장 → 승계 → 인계 잠금 → (상시 비서면 살려 둠, 남은 글) → 늦춘 정지 순(옛 relay
     순서 그대로). 늦춘 정지는 내장 실행기의 `stop` 일(`not_before`)이고 콘솔의 대기 일 고리가 돈다 — 새 세대가 살아
     있을 때만 멈춘다(`if_alive`). 줄 목록."""
-    lines = [f"원장    {_relay_ledger(conn, old, new)}", f"승계    {relay_inherit(conn, old, new)[1]}"]
+    lines = [f"원장    {_relay_ledger(conn, old, new, bound)}", f"승계    {relay_inherit(conn, old, new)[1]}"]
     try:
         for i in bound:
             sessguard.open_lease(conn, i, "relay", old, new)
         lines.append("잠금    " + (f"lease: {len(bound)}건" if bound else "해당 없음"))
     except sqlite3.Error as e:
         lines.append(f"잠금    잠금 기록 실패: {e}")
+    lines += _relay_keep(conn, bound, new) + _relay_left(conn, bound, old)
     if stop:
         try:
             wid = dispatch.schedule_stop(conn, old, issue_id=iid or None, delay=delay, if_alive=new)

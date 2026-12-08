@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """relay-guard — handoff-relay 가 관제소에 묻는 유일한 길(이슈 #841 허가·잠금, #1159 이어달리기).
 
-    bin/relay-guard permit <옛 bg> [--json]  # 새 세대를 띄워도 되나(발사 앞). --json 은 답 전체(묶인 이슈·모드)
+    bin/relay-guard permit <옛 bg> [--ledger <N>] [--json]
+                                             # 새 세대를 띄워도 되나(발사 앞). --json 은 답 전체(묶인 이슈·모드). --ledger 는
+                                             # 상시 비서 이슈 #N 을 원장으로 넘긴다(이슈 #20111) — 답에 발사문과 폴더가 더 온다
     bin/relay-guard lease <옛 bg> <새 bg>    # 인계 잠금을 남긴다(발사 뒤 — 옛 relay 의 길)
     bin/relay-guard facts <N>                # 이름 짓기용 이슈 제목·사슬 위치·출발 번호 — GET /api/issues/<N>/relay-facts
                                              # (이슈 #1212). 0 이면 stdout 이 `{"title": …, "pos": [k, n] | null, "root": R | null,
@@ -34,17 +36,19 @@ import urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import cli_request, cli_token  # noqa: E402
 
-USAGE = ("usage: relay-guard permit <옛 bg> [--json] | relay-guard lease <옛 bg> <새 bg>"
+USAGE = ("usage: relay-guard permit <옛 bg> [--ledger <N>] [--json] | relay-guard lease <옛 bg> <새 bg>"
          " | relay-guard relay <N> --old-id8 <옛 bg> […] | relay-guard facts <N>")
 # handoff-relay 가 이 프로세스를 20초(GUARD_TIMEOUT_SEC)에 끊는다 — 그 안에 끝나야 사유가 남는다.
 TIMEOUT_SEC = 15
 
 
 def parse_args(argv):
-    """허가·잠금의 쿼리 사전. 꼴이 틀리면 None — id 꼴은 관제소가 잰다(400). `permit … --json` 은 끝 칸을 뗀다."""
+    """허가·잠금의 쿼리 사전. 꼴이 틀리면 None — id 꼴은 관제소가 잰다(400). `permit … --json` 은 부르는 쪽이 끝 칸을 뗀다."""
     args = argv[1:]
     if len(args) == 2 and args[0] == "permit":
         return {"phase": "permit", "caller": args[1]}
+    if len(args) == 4 and args[0] == "permit" and args[2] == "--ledger" and args[3].isdecimal():
+        return {"phase": "permit", "caller": args[1], "ledger": args[3]}
     if len(args) == 3 and args[0] == "lease":
         return {"phase": "lease", "caller": args[1], "new": args[2]}
     return None
@@ -97,7 +101,7 @@ def _pan_ok(pan):
 
 
 def main(argv):
-    as_json = len(argv) == 4 and argv[1] == "permit" and argv[3] == "--json"
+    as_json = len(argv) >= 4 and argv[1] == "permit" and argv[-1] == "--json"
     relay = len(argv) > 1 and argv[1] == "relay"
     facts = len(argv) > 1 and argv[1] == "facts"
     method = "POST"
@@ -112,7 +116,7 @@ def main(argv):
             return cannot_ask(f"{USAGE}\n{e}")
         path, data = f"/api/issues/{iid}/relay", urllib.parse.urlencode(form).encode()
     else:
-        query = parse_args(argv[:3] if as_json else argv)
+        query = parse_args(argv[:-1] if as_json else argv)
         if query is None:
             return cannot_ask(USAGE)
         path, data = f"/api/guard/relay?{urllib.parse.urlencode(query)}", b""

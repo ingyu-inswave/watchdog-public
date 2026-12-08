@@ -1446,6 +1446,8 @@ function bind(root){
     op(name, data).then(function(res){
       opBusy = false;
       if (b) b.disabled = false;
+      /* 질문 카드의 답이 저장됐다 — 메뉴의 결정 숫자를 바로 다시 묻는다(web/menucnt.js, 이슈 #20115) */
+      if ((name === 'card' || name === 'kill-answer') && window.wdMenuCnt) window.wdMenuCnt.ask(true);
       if (sid() === s0) done(res);
       cards();
     });

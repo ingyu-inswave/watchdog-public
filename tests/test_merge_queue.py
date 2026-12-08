@@ -2467,3 +2467,27 @@ def test_spawn_worker_detach_failure_is_false_with_reason(monkeypatch, tmp_path,
     monkeypatch.setattr(merge_queue.subprocess, "Popen", boom)
     assert merge_queue.spawn_worker("edge") is False
     assert "Cannot allocate memory" in capsys.readouterr().err
+
+
+def _needs_sec(h):
+    if 'data-sec="needs"' not in h:
+        return ""
+    return h[h.index('data-sec="needs"'):h.index("</section>", h.index('data-sec="needs"'))]
+
+
+def test_halt_row_tops_needs_and_head_counts_it(conn, monkeypatch):
+    """정지한 저장소는 「손댈 것」 맨 위 한 행이고 머리 수가 함께 센다(이슈 #20115 결정 4) — 화면과 조각이 같다."""
+    _no_sessions(monkeypatch)
+    iid = tracker.create(conn, "승인 감", size="M")
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "2020-01-02T18:16:00 · 큐 1 게이트 red")
+    for h in (merge_queue.render_page("T"), merge_queue.live_slot_html(conn)):
+        n = _needs_sec(h)
+        assert '손댈 것 <span class="n num">1</span>' in n and n.count('class="mq-item"') == 1
+        assert "01-02 18:16 부터" in n and 'data-mqlane="lane-edge"' in n
+        assert h.count('data-mpkeep="lane-edge"') == 1 and 'id="lane-edge"' in h
+    rid = tracker.merge_req_create(conn, iid, "i9-h", "초록")
+    for h in (merge_queue.render_page("T"), merge_queue.live_slot_html(conn)):
+        n = _needs_sec(h)
+        assert '손댈 것 <span class="n num">2</span>' in n and n.index('id="halt-edge"') < n.index(f'id="mq{rid}"')
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), "")
+    assert '손댈 것 <span class="n num">1</span>' in _needs_sec(merge_queue.render_page("T"))

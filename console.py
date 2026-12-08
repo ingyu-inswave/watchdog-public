@@ -58,6 +58,7 @@ import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
 import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
 import indexer  # noqa: E402 — 본문 색인기 스레드(이슈 #1382)
 import changes  # noqa: E402 — 화면 신선도 감시기·`/fresh`(이슈 #20004)
+import menucount  # noqa: E402 — 메뉴 숫자 셈·`/menu-counts`(이슈 #20115)
 import prebuild  # noqa: E402 — 자주 여는 화면 미리 짓기 저장소·짓기 프로세스 관리(이슈 #20060 판 3)
 import prebuild_worker  # noqa: E402 — 짓기 프로세스 지문(`fingerprint`) — 머리에서 표준 라이브러리만 싣는다
 import issue_file  # noqa: E402
@@ -106,6 +107,7 @@ import showreg  # noqa: E402 — `watchdog show` 등록 표(이슈 #20059 판 2)
 import fieldstart  # noqa: E402 — 기술지원 시작(이슈 #2022)
 import remoteview  # noqa: E402 — 원격 보기 진행 작업(이슈 #1374)
 import routes  # noqa: E402
+import secretary  # noqa: E402 — 상시 비서 시작(이슈 #20111)
 import search  # noqa: E402
 import searchpreview  # noqa: E402 — 검색 창 미리보기 몸통(이슈 #1409 T11)
 import searchstream  # noqa: E402
@@ -777,6 +779,10 @@ def parse_issue_path(path):
                                         # (is_req_check_call, bin/req-check record).
                                         # ledger 와 같다: 동작 표 칸이 없고 GET 은 404 다.
                                         "req-check",
+                                        # 이슈 #20111 — 비서 원장 CLI 평문 경로
+                                        # (is_secretary_ledger_call, bin/secretary-ledger).
+                                        # ledger 와 같다: 동작 표 칸이 없고 GET 은 404 다.
+                                        "secretary-ledger",
                                         # 이슈 #1327 — 「봤음」(POST, 동작 표)과
                                         # 상세 머리 한 줄 조각(GET 만).
                                         "seen", "todoline",
@@ -2518,6 +2524,13 @@ def is_ledger_call(path):
     return iid is not None and action == "ledger"
 
 
+def is_secretary_ledger_call(path):
+    """POST /issues/<id>/secretary-ledger — 상시 비서가 비서 원장을 쓰는 CLI 평문 경로(`bin/secretary-ledger`,
+    이슈 #20111). ledger 와 같은 계약(헤더 토큰 + raw 본문)."""
+    iid, action = parse_issue_path(path)
+    return iid is not None and action == "secretary-ledger"
+
+
 def is_milestone_call(path):
     """POST /issues/<id>/milestone — 이정표 once 세션이 부르는 CLI 평문 경로
     (`bin/issue-milestone`, 이슈 #107 5항). handoff 와 같은 계약(헤더 토큰 +
@@ -2638,6 +2651,9 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", is_ledger_call, "_post_ledger",
                  auth="header", body="raw", resp="plain",
                  name="/issues/<id>/ledger"),
+    routes.Route("POST", "pred", is_secretary_ledger_call, "_post_secretary_ledger",
+                 auth="header", body="raw", resp="plain",
+                 name="/issues/<id>/secretary-ledger"),
     routes.Route("POST", "pred", is_milestone_call, "_post_milestone",
                  auth="header", body="raw", resp="plain",
                  name="/issues/<id>/milestone"),
@@ -2661,6 +2677,9 @@ POST_ROUTES = routes.Registry([
     # 기술지원 시작(이슈 #2022) — `bin/field-start` 가 부른다. 본문은 폼 인코딩 또는 JSON 이라 raw 로 받아 가른다.
     routes.Route("POST", "exact", fieldstart.API_PATH, "_post_api_field_start",
                  auth="header", body="raw", resp="json", name="/api/field/start"),
+    # 상시 비서 시작(이슈 #20111) — `bin/secretary-start` 가 부른다. 받는 칸이 없다.
+    routes.Route("POST", "exact", secretary.API_PATH, "_post_api_secretary_start",
+                 auth="header", body="raw", resp="json", name="/api/secretary/start"),
     # handoff-relay 인계 허가·잠금(이슈 #841 spec 9.3) — relay 가 bin/relay-guard 로 부른다.
     # 이름은 ASCII 다 — test_route_error_shape 가 이름을 요청 경로로 쓴다.
     # 세션 알림(이슈 #1153) — `bin/notify` 가 먼저 여기로 부탁하고, 못 닿으면 같은 프로세스로 보낸다.
@@ -2763,6 +2782,9 @@ POST_ROUTES = routes.Registry([
     # 기술지원 시작 화면 폼(이슈 #2022) — 띄웠거나 산 세션이 있으면 그 이슈 상세로 302, 그 밖은 알림 화면.
     routes.Route("POST", "exact", fieldstart.START_PATH, "_post_field_start",
                  auth="field", body="form", resp="html", name="/field/start"),
+    # 상시 비서 시작 화면 폼(이슈 #20111) — 응답은 위와 같은 꼴.
+    routes.Route("POST", "exact", secretary.PAGE_PATH, "_post_secretary_start",
+                 auth="field", body="form", resp="html", name="/secretary/start"),
     # 통합검색 「연 것」 기록(이슈 #1409 T6 — 계획 결정 8) — 창이 sendBeacon(FormData, multipart)으로, JS 대체 길은
     # urlencoded 로 보낸다. 세 표를 한 거래로 쓰고 `{"ok": true}`. 사람 칸은 `auth.acting_user()`(개인 모드 NULL).
     routes.Route("POST", "exact", "/search/open", "_post_search_open",
@@ -2958,7 +2980,7 @@ PLUGINS = plugin_registry.load_all(plugin_registry.Host(
 #     404 로 드러난다. 새 동작은 허용목록과 이 표 두 곳에 같이 넣어라.
 #   - decided·wait-decision 은 일부러 없다 — 제 갈래(`endswith`)가 정확한 경로만
 #     받고, 끝 슬래시 변형은 여기서 404 다(옛 동작은 필드 덮어쓰기였다).
-#   - close·handoff·scope·ledger·milestone·pan·merge-request·attach·spawn 도 없다 — 본문을
+#   - close·handoff·scope·ledger·secretary-ledger·milestone·pan·merge-request·attach·spawn 도 없다 — 본문을
 #     읽기 전에 라우트 표(POST_ROUTES)가 받아 여기까지 오지 않는다. spawn 은
 #     허용목록 주석대로 폼 갈래가 원래 없다(옛 사슬에서도 닿지 않았다).
 ISSUE_FORM_ACTIONS = {
@@ -3675,6 +3697,47 @@ def _prebuild_start():
     return mgr
 
 
+# ── 메뉴 숫자 연결(이슈 #20115) ──────────────────────────────────────────────────────────────────────────
+# 셈과 들고 있기는 `menucount` 다. 여기는 연결 열기, 이슈 셈을 짓기 프로세스에 맡기기, 기동만 둔다.
+
+def _menu_db(fn):
+    """가벼운 연결을 한 번 열고 닫으며 센다 — 바퀴를 넘어 연결을 쥐지 않는다."""
+    conn = auth.light_connect()
+    try:
+        return fn(conn)
+    finally:
+        conn.close()
+
+
+def _menu_issues():
+    """이슈 셈 — 짓기 프로세스에 묻고, 미리 짓기가 꺼졌거나 아직 안 떴으면 여기서 센다. 낡은 캐시는 화면 짓기처럼 콘솔이 갱신을 건다."""
+    mgr = _PREBUILD
+    got = None if mgr is None else mgr.ask({"op": "menu-issues", "repos": config.repos_mark()})
+    if got is None:
+        return _menu_db(menucount.issue_count)
+    if not got.get("ok"):
+        raise RuntimeError(got.get("error") or "짓기 프로세스가 못 셌다")
+    _pb_kick(got.get("stale") or ())
+    return got["n"]
+
+
+def menu_counter(**kw):
+    """콘솔 손잡이를 꽂은 `menucount.Counter` — 셈 함수는 부를 때 찾는다(시험이 갈아 끼운다)."""
+    return menucount.Counter({menucount.ISSUES: _menu_issues,
+                              menucount.DECISIONS: lambda: _menu_db(menucount.decision_count),
+                              menucount.MERGE: lambda: _menu_db(menucount.merge_count)},
+                             mark=lambda: _menu_db(menucount.issue_mark), lists=menucount.SessionList(),
+                             seq=changes.stamp, **kw)
+
+
+MENU = menu_counter()
+
+
+def _menu_count():
+    """메뉴 숫자 데몬 스레드 `menu-count`(`main` 몫) — 5초마다, 변경 번호가 오르면 바로 센다. 미리 짓기를 켠 뒤에 띄운다."""
+    return menucount.start_thread(MENU)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send_bytes(self, code, data, ctype=None, headers=(), vary=None, *, show=False):
         """응답 한 건 — 헤더 조립과 압축이 **여기 한 자리에만** 있다(이슈 #356).
@@ -4113,6 +4176,15 @@ class Handler(BaseHTTPRequestHandler):
                                  "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
                 _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
                 return
+            elif u.path == menucount.PATH:
+                # 메뉴 숫자(이슈 #20115) — 스레드가 세어 둔 값을 내고 결정만 지금 센다. `/fresh` 처럼 토큰을 보지 않는다(수만 나간다).
+                # 감사 줄을 남기지 않는다 — 창마다 5초에 한 번이라 하루 1만 줄이 넘고 화면 연 날 셈에 섞인다. 받는 쪽이 끊은 때도
+                # 같게 「이미 적었다」로 둔다.
+                _REQ.logged = True
+                MENU.asked()
+                self._send_bytes(200, json.dumps(MENU.reply()).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
             elif u.path == retention_page.PATH:
                 # 보관 현황(이슈 #2325) — 보관 정책 대장과 마지막 측정. 읽기만 한다(그 모듈 머리말).
                 try:
@@ -4136,6 +4208,9 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == fieldstart.PATH:
                 # 기술지원 시작(이슈 #2022) — 사이트·날짜 폼 하나. 제출은 POST 표의 `/field/start`.
                 code, body = 200, fieldstart.render_page(auth.page_token())
+            elif u.path == secretary.PAGE_PATH:
+                # 상시 비서 시작(이슈 #20111) — 단추 하나. 제출은 POST 표의 같은 주소.
+                code, body = 200, secretary.render_page(auth.page_token())
             elif u.path in TARGET_FRAGS:
                 # 지금 화면 조각 다섯 — 그리기는 미리 짓기와 한 자리다(`render_target`·`_draw_target`, 이슈 #20060 판 3).
                 # 손댈 것 조각(`next_view.PATH`, 이슈 #1327 B10 → #2349 `now_list`) — 세션 상태가 아직이면 `data-refetch` 를
@@ -5761,6 +5836,21 @@ class Handler(BaseHTTPRequestHandler):
         _log("POST", self.path, True, code)
         self._send_plain(code, text)
 
+    def _post_secretary_ledger(self, u, length):
+        """POST /issues/<id>/secretary-ledger — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`)."""
+        # ledger 와 같은 계약이다 — 행 경계에서 잘린 표도 형식이 맞아, 짧은 읽기를 막지 않으면 맡은 일이 말없이 빠진다.
+        iid, _action = parse_issue_path(u.path)
+        data = self.rfile.read(length) if length else b""
+        if len(data) != length:
+            _log("POST", self.path, True, 400)
+            self._send_plain(400, f"본문이 끊겼다: {len(data)}/{length}B"
+                                  " — 저장되지 않았다")
+            return
+        code, text = issues.handle_secretary_ledger_api(
+            iid, data.decode("utf-8", "replace"))
+        _log("POST", self.path, True, code)
+        self._send_plain(code, text)
+
     def _post_milestone(self, u, length):
         """POST /issues/<id>/milestone — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`)."""
         # handoff 와 같은 계약(헤더 토큰·raw markdown 본문·짧은 읽기
@@ -5901,6 +5991,34 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, _page("토큰 불일치", active="/issues"))
             return
         code, body, loc = fieldstart.handle_form(form)
+        invalidate_agents()
+        _log("POST", self.path, tok_hdr, code)
+        if loc:
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.end_headers()
+            return
+        self._send(code, body)
+
+    def _post_api_secretary_start(self, u, length):
+        """POST /api/secretary/start — 상시 비서 시작(이슈 #20111). 헤더 토큰은 표가 이미 쟀다. 본문은 안 읽고 버린다."""
+        if length:
+            self.rfile.read(length)
+        code, obj = secretary.handle_api()
+        if obj.get("launched"):
+            invalidate_agents()
+        _log("POST", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
+    def _post_secretary_start(self, u, length):
+        """POST /secretary/start — 상시 비서 시작 화면 폼(이슈 #20111). 토큰은 폼 필드라 여기서 잰다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        tok_hdr = bool(self.headers.get("X-Watchdog-Token"))
+        if not auth.form_ok((urllib.parse.parse_qs(raw).get("token") or [""])[0]):
+            _log("POST", self.path, tok_hdr, 403)
+            self._send(403, _page("토큰 불일치", active="/issues"))
+            return
+        code, body, loc = secretary.handle_form()
         invalidate_agents()
         _log("POST", self.path, tok_hdr, code)
         if loc:
@@ -6110,7 +6228,8 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         code, obj = issues.handle_relay_api((q.get("phase") or [""])[0],
                                             (q.get("caller") or [""])[0],
-                                            (q.get("new") or [""])[0])
+                                            (q.get("new") or [""])[0],
+                                            (q.get("ledger") or [""])[0])
         _log("POST", self.path, True, code)
         self._send_json(code, json.dumps(obj, ensure_ascii=False))
 
@@ -7792,6 +7911,7 @@ def main():
     _search_indexer()
     _fresh_watcher()
     _prebuild_start()   # 미리 짓기(이슈 #20060 판 3) — 감시기의 「DB 바뀜」에 매단다. 짓기 프로세스는 관리 스레드가 띄운다
+    _menu_count()       # 메뉴 숫자(이슈 #20115) — 이슈 셈을 위 짓기 프로세스에 맡긴다
     # TLS(이슈 #732) — 인증서가 없으면 토큰과 같은 관례로 기동을 거부한다. 조용한
     # 평문 폴백은 두지 않는다(tlsserve.load_context_or_exit docstring). 루프백 바인드만은
     # 인증서 없이 평문으로 뜬다(이슈 #1050 — tlsserve.context_for_bind).

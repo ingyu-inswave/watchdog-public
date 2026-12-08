@@ -25,6 +25,7 @@ import teamapi
 import tlsserve
 import tracker
 
+from helpers import close_listener
 from relay_fixture import RelayRun, wait_until
 from server import conntoken, relay
 
@@ -136,7 +137,8 @@ class FakeServer:
         self.ls.listen(8)
         self.port = self.ls.getsockname()[1]
         self._stop = False
-        threading.Thread(target=self._accept, daemon=True).start()
+        self._thread = threading.Thread(target=self._accept, daemon=True)
+        self._thread.start()
 
     @property
     def url(self):
@@ -186,7 +188,7 @@ class FakeServer:
 
     def close(self):
         self._stop = True
-        self.ls.close()
+        close_listener(self.ls, self._thread)
         for lk in self.links:
             lk.close()
 
@@ -321,6 +323,18 @@ def state_is(client, want, timeout=5.0):
     return wait_until(lambda: client.status()["state"] == want, timeout)
 
 
+# ── 가짜 서버 자신 ────────────────────────────────────────────
+
+def test_fake_server_close_stops_listening():
+    """닫은 가짜 서버는 듣는 스레드가 끝나고 그 포트가 연결을 거절한다 — 남으면 뒤 시험의 요청을 가로챈다(이슈 #20122)."""
+    fs = FakeServer(FAKE_TOKEN)
+    time.sleep(0.1)                                      # 스레드가 accept 에 막힐 틈
+    fs.close()
+    assert not fs._thread.is_alive()
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", fs.port), 2).close()
+
+
 # ── 스위치 ────────────────────────────────────────────────────
 
 def test_off_makes_no_connection(env):
@@ -380,6 +394,7 @@ def test_waiting_grant_retries_in_30s(env):
         clock.t += 31
         c.wake()
         assert wait_until(lambda: len(calls) == 2, 5)
+        assert wait_until(lambda: c._not_before > clock.t, 5)   # 거절 처리까지 끝나야 시계를 돌린다(걸기만 한 때면 또 30초 밀린다)
         run.grant(run.alice, run.tid_a)                # 허용하면 다음 시도에서 이어진다
         clock.t += 31
         c.wake()
@@ -447,6 +462,7 @@ def test_ten_failures_then_300_in_loop(env):
     c = env.start(connect=refuse, clock=clock)
     for i in range(1, 10):
         assert wait_until(lambda: len(calls) == i, 5), (i, len(calls))
+        assert wait_until(lambda: c._not_before > clock.t, 5)   # 실패 처리까지 끝나야 시계를 돌린다
         clock.t += 1000
         c.wake()
     assert wait_until(lambda: len(calls) == 10, 5)

@@ -414,6 +414,7 @@
     var k=String(did);
     if(mine[k]){delete mine[k];pend=Math.max(0,pend-1);}
     paintPend();
+    if(window.wdMenuCnt)window.wdMenuCnt.ask(true);      /* 답이 저장됐다 — 메뉴 숫자를 바로 다시 묻는다(web/menucnt.js, 이슈 #20115) */
   };
   window.addEventListener('storage',function(e){if(!e||e.key===PEND||e.key===null)paintPend();});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',paintPend);

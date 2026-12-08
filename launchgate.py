@@ -7,6 +7,7 @@
 읽기만 한다. `issues`·`batch` 가 이 모듈을 싣으므로 그쪽을 싣지 않는다."""
 import pan_ledger
 import reserve
+import secretary_ledger
 import tracker
 
 HELD_HEAD = "launch-held:"
@@ -16,7 +17,7 @@ _HELD_TAIL = " (발사는 관제소에서)"
 #   date    자기 날짜라 예약이 막지 않는다
 #   event   기본값 결정을 열어 둔 채 잇는 것이 정상 길이라 열린 결정을 안 본다. 선행은 머지 대기자 고르기가 따로 본다
 #   own     세션이 방금 밝힌 뜻이거나 자기 머지를 기다린 것이라 예약까지 이긴다
-#   answer  사람의 답이 방아쇠라 사람이 띄울 판도 지나간다
+#   answer  사람의 답이 방아쇠라 사람이 띄울 판도 지나간다. 상시 비서면 남은 결정의 차단도 지나간다(`_why` 의 dblock)
 #   hand    사람이 누른 띄우기다
 _SEES = {
     "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv"),
@@ -62,6 +63,8 @@ def _why(key, conn, row, by, today):
         left = tracker.unanswered_decisions(conn, iid)
         return f"답을 기다리는 결정이 있다({iid}.{left[0]['seq']})" if left else ""
     if key == "dblock":
+        if by == "answer" and secretary_ledger.is_secretary(row):       # 비서의 카드는 서로 다른 부탁이다(이슈 #20111)
+            return ""
         return "기한 넘긴 결정이 발사를 막고 있다" if decision_blocked(conn, row) else ""
     if key == "dep":
         deps = tracker.open_blockers_map(conn, [iid]).get(iid)

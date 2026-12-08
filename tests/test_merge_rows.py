@@ -602,3 +602,28 @@ def test_lane_batch_cell_tail_and_next_push():
     assert ln["cells"]["batch"] == "—" and ln["tail"] == ["게이트 보통 6분 29초", "push 대기 3"]
     assert ln["cells"]["gate"] == "보통 6분 29초"
     assert merge_rows.batch_word(None, NOW) is None and merge_rows.batch_word({}, NOW) is None
+
+
+# ── 정지 행(이슈 #20115 결정 4) ──────────────────────────────────────────────
+
+def test_needs_rows_is_the_condition_live_items_uses():
+    rows = [_mr(1, "waiting", updated="2026-12-04T14:10:00"), _mr(2, "failed", branch="f2", updated="2026-12-04T14:20:00"),
+            _mr(3, "failed", branch="f3"), _mr(4, "running"), _mr(5, "running", repo="claude"), _mr(6, "approved")]
+    repairs, unc = {2: {"key": "repair_over"}, 3: {"key": "repairing"}}, {4: "2026-12-04T14:30:00"}
+    f = _facts(rows=rows, repairs=repairs, uncertain=unc, bands={5: _run_band()})
+    assert [r["id"] for r in merge_rows.needs_rows(f["rows"], repairs, unc)] == [4, 2, 1]
+    assert [x["id"] for x in merge_rows.live_items(f)["needs"]] == [4, 2, 1]
+    assert [r["id"] for r in merge_rows.needs_rows(f["rows"], None, None)] == [1]
+
+
+def test_halt_items_one_row_per_halted_repo():
+    f = _facts(halts={"edge": "2026-12-04T13:16:05 · 큐 50 #9 x 게이트 red — y", "claude": "손으로 세움"},
+               halt_meta={"edge": {"issue": 9, "row": 50, "branch": "x", "reds": 1}, "claude": None},
+               briefs={50: {"stage": "pytest", "kind": "빨강"}})
+    a, b = merge_rows.halt_items(f)
+    assert (a["lane"], a["kind"], a["word"]) == ("edge", "halt", "정지")
+    assert a["title"] == "머지 큐가 멈췄다 · EdgeSquare · 13:16 부터"
+    lanes = {ln["key"]: ln for ln in merge_rows.lane_rows(f)}
+    assert a["tail"] == lanes["edge"]["tail"][0] == "#9 pytest 실패로 정지 · 수리 없음 — 눌러서 정지 해제"
+    assert b["lane"] == "claude" and b["title"].count(" · ") == 1 and b["tail"] == lanes["claude"]["tail"][0]
+    assert merge_rows.halt_items(_facts()) == []

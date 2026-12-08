@@ -136,6 +136,9 @@ _EPOCH = 0
 # 낸 본문의 낡은 캐시 갱신을 콘솔이 그 화면을 그리지 않고 걸 때 쓴다(`kick`). fetch 는 이미 요청 밖 스레드에서 다시 부르는
 # 함수다(`_refresh_async`) — 늦게 불러도 된다.
 _FETCH = {}
+# 이름 → 지금 파일에 든 값을 **모으기 시작한** 때(epoch, 이슈 #20115) — 파일 시각은 모으기가 끝난 때라, 그 앞에 바뀐 것을 담았는지
+# 못 가른다. 이 프로세스가 저장한 것만 안다(`started`).
+_START = {}
 
 
 def fail_info(name):
@@ -200,7 +203,7 @@ def _gen(name):
         return _GEN.get(name, 0)
 
 
-def _save_if_current(name, gen0, rows):
+def _save_if_current(name, gen0, rows, start):
     """fetch 시작 시점 세대(gen0)가 그대로일 때만 저장 — invalidate 가 그 사이
     지나갔으면 rows 는 변이 이전 것이다(위 _GEN 주석의 부활 경합). 저장을 락
     안에서 하는 이유: 세대 확인과 저장 사이에 invalidate 가 끼면 창이 그대로
@@ -209,6 +212,7 @@ def _save_if_current(name, gen0, rows):
         if _GEN.get(name, 0) != gen0:
             return False
         save(name, rows)
+        _START[name] = start
         return True
 
 
@@ -231,8 +235,9 @@ def _refresh_async(name, fetch, lag=0.0):
             if lag:
                 time.sleep(lag)
                 gen0 = _gen(name)
+            start = time.time()
             rows = fetch()
-            _save_if_current(name, gen0, rows)
+            _save_if_current(name, gen0, rows, start)
             with _INFLIGHT_LOCK:
                 _FAILS.pop(name, None)
         except Exception as e:  # noqa: BLE001 — 위 docstring 의 이유로 삼킨다(수와 글만 `fail_info` 로 남긴다)
@@ -292,7 +297,7 @@ def cached(name, fetch, fresh=False, ttl=TTL_SEC, lag=0.0):
         if got is not None:
             _refresh_async(name, fetch, lag)
             return got[0], got[1], None, True
-    gen0 = _gen(name)
+    gen0, start = _gen(name), time.time()
     try:
         rows = fetch()
     except Exception as e:
@@ -303,7 +308,7 @@ def cached(name, fetch, fresh=False, ttl=TTL_SEC, lag=0.0):
     # 동기 경로도 세대 가드를 탄다 — 이 fetch 왕복 중 다른 요청이 invalidate
     # 했으면(일정 삭제 등) 이 rows 는 변이 이전 것이다. 화면엔 이번 응답으로
     # 나가지만 캐시엔 남기지 않는다(다음 조회가 재수집).
-    _save_if_current(name, gen0, rows)
+    _save_if_current(name, gen0, rows, start)
     return rows, None, None, False
 
 
@@ -341,6 +346,19 @@ def kick(name):
             return True
     _refresh_async(name, fetch, lag)
     return True
+
+
+def started(name):
+    """그 캐시에 든 값을 모으기 시작한 때(epoch) — 파일이 없으면 None, 이 프로세스가 모은 것이 아니면 0.0(아주 옛것으로 친다)."""
+    with _INFLIGHT_LOCK:
+        return _START.get(name, 0.0) if os.path.exists(_path(name)) else None
+
+
+def refresh(name, fetch, ttl, lag):
+    """신선해도 지금 다시 모은다(요청 밖 스레드, 갱신 중이면 그대로). `ttl`·`lag` 는 쓰지 않고 `kick` 몫으로 적어 둔다."""
+    _refresh_async(name, fetch)
+    with _INFLIGHT_LOCK:
+        _FETCH[name] = (fetch, lag, ttl)
 
 
 def refreshing(names):

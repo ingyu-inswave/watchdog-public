@@ -21,6 +21,7 @@ import math
 
 import codestage
 import config
+import flow_view
 import merge_band
 import merge_progress
 import merge_queue
@@ -299,17 +300,34 @@ def _wait_item(facts, r, pos=None):
 
 # ── 손댈 것 · 도는 중 · 차례 ──────────────────────────────────────────────────
 
+def needs_rows(rows, repairs, uncertain):
+    """손댈 것에 서는 요청 행 = 승인 대기 + 손이 아직 안 간 실패(`NEEDS_FAIL_KEYS`) + 확인 불가(판 2 — 그 시각으로 줄 선다),
+    바뀐 때 내림. 화면(`live_items`)과 메뉴 숫자(`menucount.merge_count`, 이슈 #20115)가 같은 조건을 쓴다."""
+    repairs, unc = repairs or {}, uncertain or {}
+
+    def is_unc(r):
+        return _is_unc({"uncertain": unc}, r)
+    out = [r for r in rows if r["state"] == "waiting" or is_unc(r)
+           or (r["state"] == "failed" and (repairs.get(int(r["id"])) or {}).get("key") in NEEDS_FAIL_KEYS)]
+    out.sort(key=lambda r: (str(unc[int(r["id"])] if is_unc(r) else (r.get("updated") or "")), r["id"]), reverse=True)
+    return out
+
+
+def halt_items(facts):
+    """정지한 저장소마다 행 하나(이슈 #20115 결정 4) — 「손댈 것」 맨 위. 첫 줄은 이슈 화면 정지 행과 같은 글, 꼬리는 줄 행의
+    정지 글(`_halt_lane`)이다. `lane` 은 누르면 열 줄의 저장소 키 — 요청 행이 아니라 큐 번호·몸통·서명이 없다."""
+    return [{"lane": key, "kind": "halt", "word": LANE_WORD["halt"],
+             "title": flow_view.halt_title(merge_queue._repo_label(key), why, facts["now"]),
+             "tail": _halt_lane(facts, key, repair_row(facts, key))[0]}
+            for key, why in (facts.get("halts") or {}).items()]
+
+
 def live_items(facts):
-    """→ `{"needs": [item], "live": [item]}`. 손댈 것 = 승인 대기 + 손이 아직 안 간 실패(`NEEDS_FAIL_KEYS`) + 확인 불가
-    (판 2 — 그 시각으로 줄 선다), 바뀐 때 내림. 도는 중·차례 = 도는 행(id 오름) 다음 수리 중·머지 기다림 실패
+    """→ `{"needs": [item], "live": [item]}`. 손댈 것은 `needs_rows`(정지 행 `halt_items` 는 따로다). 도는 중·차례 = 도는 행(id 오름) 다음 수리 중·머지 기다림 실패
     (`LIVE_FAIL_KEYS`, id 오름) 다음 자동 차례(저장소는 레지스트리 차례, 그 안은 `tracker.merge_lane_key`)."""
     rows = facts["rows"]
     repairs = facts.get("repairs") or {}
-    unc = facts.get("uncertain") or {}
-    needs = [r for r in rows if r["state"] == "waiting" or _is_unc(facts, r)
-             or (r["state"] == "failed" and (repairs.get(int(r["id"])) or {}).get("key") in NEEDS_FAIL_KEYS)]
-    needs.sort(key=lambda r: (str(unc[int(r["id"])] if _is_unc(facts, r) else (r.get("updated") or "")), r["id"]),
-               reverse=True)
+    needs = needs_rows(rows, repairs, facts.get("uncertain"))
     pos = merge_queue.lane_positions(rows)
     running = sorted((r for r in rows if r["state"] == "running" and not _is_unc(facts, r)), key=lambda r: r["id"])
     fixing = [r for k in LIVE_FAIL_KEYS for r in sorted(rows, key=lambda r: r["id"])

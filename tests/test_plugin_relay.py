@@ -1400,6 +1400,27 @@ class ConsoleGuard(unittest.TestCase):
         self.assertIn("못 물어봤다", why)
         self.assertFalse(relay.guard_permit("aaaaaaaa", run=slow)[0])
 
+    def test_guard_permit_with_a_ledger_needs_the_prompt_and_the_folder(self):
+        """상시 비서(이슈 #20111) — 발사문과 폴더는 관제소가 준다. `--ledger` 를 모르는 옛 관제소는 허가만 주므로 거절로 친다
+        (빈 발사문으로 띄우지 않는다)."""
+        base = {"ok": True, "msg": "ok", "issues": [7], "team": False}
+        calls = []
+
+        def ask(obj):
+            def run(argv, **kw):
+                calls.append(argv)
+                return _Done(0, json.dumps(obj, ensure_ascii=False))
+            return relay.guard_permit("aaaaaaaa", run=run, ledger=7)
+        self.assertEqual(ask({**base, "prompt": "둘째\n줄", "cwd": "/w"}),
+                         (True, "ok", {"asked": True, "issues": [7], "team": False, "prompt": "둘째\n줄", "cwd": "/w"}))
+        self.assertEqual(calls[0], [relay.GUARD_CLI, "permit", "aaaaaaaa", "--ledger", "7", "--json"])
+        for extra in ({}, {"prompt": "글"}, {"cwd": "/w"}, {"prompt": "", "cwd": "/w"}, {"prompt": "글", "cwd": ""},
+                      {"prompt": 1, "cwd": "/w"}):
+            ok, why, seen = ask({**base, **extra})
+            self.assertFalse(ok, extra)
+            self.assertIn("발사문", why)
+            self.assertEqual(seen, NOT_ASKED)
+
     def test_console_relay_passes_the_prompt_through_a_private_file(self):
         seen = []
 
@@ -1485,6 +1506,86 @@ class MainGuard(unittest.TestCase):
         self.assertIn("잠금    lease: 1건\n", out)
         self.assertIn("정지    옛 세션 abcd1234 을 120초 뒤 자동 정지\n", out)
         self.assertIn(" lease=lease: 1건 ", m["log"].call_args[0][0])
+
+    LEDGER_OK = (True, "ok: 묶인 이슈 1건", {"asked": True, "issues": [7], "team": False, "prompt": "비서 발사문", "cwd": "/w/repo"})
+
+    def _ledger(self, *extra, **kw):
+        """`--ledger 7` — 저장소도 HANDOFF.md 도 없는 폴더에서 부른다."""
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.object(relay, "ensure_exclude") as excl, \
+             mock.patch.object(relay, "handoff_gate", side_effect=AssertionError("HANDOFF.md 를 보지 않는다")):
+            got = self._main(d, "--ledger", "7", *extra, **{"permit": self.LEDGER_OK, "old_name": "#7 1회 [상시 비서] 관제소", **kw})
+        excl.assert_not_called()
+        return got
+
+    def test_ledger_relay_launches_what_the_console_gave(self):
+        record = (True, ["원장    등재", "승계    1/1건 승계", "잠금    lease: 1건", "살려 둠    켬",
+                         "남은 글    2건 — 새 세대에 넘겨라", "정지    옛 세션 abcd1234 을 120초 뒤 자동 정지"])
+        rc, out, err, m = self._ledger(record=record)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c[0] for c in m["order"].mock_calls], ["permit", "launch", "record"])
+        m["permit"].assert_called_once_with("abcd1234", ledger=7)
+        argv, cwd = m["launch"].call_args[0]
+        self.assertEqual((argv[-1], cwd), ("비서 발사문", "/w/repo"))
+        self.assertEqual(argv[argv.index("--name") + 1], "#7 2회 [상시 비서] 관제소")
+        args, kw = m["record"].call_args
+        self.assertEqual((args, kw["new_id"], kw["stop"]), ((7, "abcd1234"), "beef0000", True))
+        self.assertIn("살려 둠    켬\n남은 글    2건 — 새 세대에 넘겨라\n정지    ", out)
+        self.assertIn(" cwd=/w/repo ", m["log"].call_args[0][0])
+
+    def test_ledger_relay_renames_without_losing_the_prompt(self):
+        """잡 기록이 없거나 손 이름이면 허가 뒤에 관제소 이름으로 다시 짓는다 — 발사문과 폴더는 그대로다."""
+        facts = dict(title="t", pos=None, root=7, next_name="#7 4회 상시 비서", pan=None)
+        for old_name in ("", "손 이름"):
+            rc, out, err, m = self._ledger(old_name=old_name, facts=facts)
+            self.assertEqual(rc, 0, err)
+            argv, cwd = m["launch"].call_args[0]
+            self.assertEqual((argv[argv.index("--name") + 1], argv[-1], cwd), ("#7 4회 상시 비서", "비서 발사문", "/w/repo"))
+
+    def test_ledger_relay_launches_nothing_when_refused(self):
+        rc, out, err, m = self._ledger(permit=(False, "refused: #7 원장부터 갱신하라", NOT_ASKED))
+        self.assertEqual(rc, 4)
+        m["launch"].assert_not_called()
+        m["record"].assert_not_called()
+        self.assertIn("원장부터 갱신하라", err)
+
+    def test_ledger_relay_refuses_an_old_console(self):
+        """허가만 주고 발사문을 안 주는 옛 관제소 — 진짜 `guard_permit` 을 지나 rc 4 이고 발사 0번이다."""
+        real, plain = relay.guard_permit, '{"ok": true, "msg": "ok: 묶인 이슈 1건", "issues": [7], "team": false}'
+        ans = real("abcd1234", run=lambda *a, **k: _Done(0, plain), ledger=7)
+        rc, out, err, m = self._ledger(permit=ans)
+        self.assertEqual(rc, 4)
+        m["launch"].assert_not_called()
+
+    def test_ledger_relay_needs_a_console_and_a_session(self):
+        for kind in ("console", "session"):
+            patch = (mock.patch.object(relay, "GUARD_CLI", "") if kind == "console"
+                     else mock.patch.object(relay, "own_bg_id", return_value=""))
+            for extra in ((), ("--dry-run",)):
+                with patch:
+                    rc, out, err, m = self._ledger(*extra)
+                self.assertEqual(rc, 2, kind)
+                self.assertIn("handoff-relay: 거부 — --ledger", err)
+                m["permit"].assert_not_called()
+                m["launch"].assert_not_called()
+
+    def test_ledger_flag_belongs_to_the_relay_only(self):
+        for cmd in ("measure", "save", "check", "restore"):
+            with _quiet(), mock.patch.object(relay, "save_snapshot") as save, mock.patch.object(relay, "restore") as rest:
+                self.assertEqual(relay.main([cmd, "--ledger", "7"]), 2, cmd)
+            save.assert_not_called()
+            rest.assert_not_called()
+        for bad in ("0", "-3"):                         # 0 을 「안 줬다」로 읽으면 보통 이어달리기로 넘어간다
+            with _quiet(), mock.patch.object(relay, "handoff_gate", side_effect=AssertionError("보통 길로 갔다")):
+                self.assertEqual(relay.main(["--ledger", bad]), 2, bad)
+
+    def test_ledger_dry_run_does_not_ask(self):
+        rc, out, err, m = self._ledger("--dry-run")
+        self.assertEqual(rc, 0, err)
+        m["permit"].assert_not_called()
+        m["launch"].assert_not_called()
+        self.assertIn("발사문  (관제소 허가 답에서 온다)\n", out)
+        self.assertIn("허가    (dry-run — 묻지 않음)\n", out)
 
     def test_main_renames_a_hand_named_session_after_its_issue(self):
         """이슈 #1994 — 이름에 `#N` 이 없는 손 세션도 허가 답의 주 이슈가 있으면 관제소가 지은 이름(relay-facts

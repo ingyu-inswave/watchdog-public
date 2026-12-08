@@ -1838,18 +1838,23 @@ def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", ke
     return _open_row(token, row, decision_model(row), af=af, dk=dk, kept=kept, ctx=ctx)
 
 
-def question_cards(conn):
-    """`/decisions` 머리 줄의 질문 카드(이슈 #2391) — `permask.card_waits` 에 산 세션만 넘기고 이슈 제목을 단다. 질문 카드는
-    결정 행이 아니라 이슈 대화 면의 카드라(#2112 설계 5.6) 이 화면은 답하는 자리가 아니라 그 자리로 잇는 줄이다. 레지스트리를
-    못 읽으면 산 세션을 가리지 않는다. 무엇이 실패하든 빈 목록 — 머리 줄 하나가 결정 대기함을 죽이면 안 된다."""
+def waiting_cards(conn):
+    """사람 답을 기다리는 질문 카드 — 산 세션 것만(`permask.card_waits`). 레지스트리를 못 읽으면 산 세션을 가리지 않는다. 그 밖의
+    실패는 던진다 — 화면(`question_cards`)은 접고, 메뉴 숫자(`menucount.decision_count`, 이슈 #20115)는 못 셈으로 친다."""
+    import permask
+    import sessguard
     try:
-        import permask
-        import sessguard
-        try:
-            live = {r["sid"] for r in sessguard.registry_rows()}
-        except Exception:  # noqa: BLE001 — 못 읽으면 가리지 않는다
-            live = None
-        got = permask.card_waits(conn, live=live)
+        live = {r["sid"] for r in sessguard.registry_rows()}
+    except Exception:  # noqa: BLE001 — 못 읽으면 가리지 않는다
+        live = None
+    return permask.card_waits(conn, live=live)
+
+
+def question_cards(conn):
+    """`/decisions` 머리 줄의 질문 카드(이슈 #2391) — `waiting_cards` 에 이슈 제목을 단다. 질문 카드는
+    결정 행이 아니라 이슈 대화 면의 카드라(#2112 설계 5.6) 이 화면은 답하는 자리가 아니라 그 자리로 잇는 줄이다. 무엇이 실패하든 빈 목록 — 머리 줄 하나가 결정 대기함을 죽이면 안 된다."""
+    try:
+        got = waiting_cards(conn)
         for c in got:
             t = tracker.get(conn, c["iid"])
             c["title"] = (t or {}).get("title") or ""

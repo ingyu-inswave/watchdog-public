@@ -31,7 +31,9 @@
      30초 화면 몫)이 「실패」(손댈 것 — 4초 조각 몫)로 돌아가 id 가 둘이 되면 자리 밖 것을 숨긴다(판 1 리뷰 Minor ④).
      둘째 걸음이 열린 채 조각이 고른 행의 상태 서명(data-mpsig)을 바꾸면(판 3, 판 2 넘김) — 열린 상자는 다시 그리지 않으므로
      옛 확인이 바뀐 상태 위에서 나가지 않게 상자에 「상태가 바뀌었다 — 지금 새로 고침」을 세우고 확인 단추를 끈다. 실을 때
-     서명을 자리(_mqsig)에 둔다. 상자를 닫은 뒤 다음 조각이 다시 그리면 새 복제라 표지가 저절로 사라진다. */
+     서명을 자리(_mqsig)에 둔다. 상자를 닫은 뒤 다음 조각이 다시 그리면 새 복제라 표지가 저절로 사라진다.
+     손댈 것 맨 위 정지 행(이슈 #20115) — 몸통 없이 data-mqlane 으로 줄 행을 가리킨다. 누름·j/k·Enter·기본 고르기는 goOf 로 그
+     줄(lane-<키>)을 고르고, 제 열쇠(data-mpkeep="halt-<키>")는 초점을 돌려줄 때만 쓴다. 고른 표시는 줄 행과 정지 행에 함께 선다. */
   if(window._mq)return;window._mq=1;
   var RE=/^(mq\d+|lane-[\w-]+)$/,PHONE='(max-width:1179px) and (pointer:coarse)',SIDE_MIN=900,LABEL='머지 큐 — 고른 것';
   var CF_ON='.sheet.on .mq .mq-cf.is-on,#mq-panel:not([hidden]) .mq-cf.is-on',OVERLAY='dialog[open],[aria-modal=true]';
@@ -50,10 +52,11 @@
   function busy(s){s=s||{};return !!(s.cf||s.editing||(s.pend>0));}
   window.esqMq={key:key,pick:pick,busy:busy};
 
-  var root=null,panel=null,cur='',opened='',t0=Date.now(),pend={};
+  var root=null,panel=null,cur='',opened='',from='',t0=Date.now(),pend={};
   function mode(){return window.matchMedia&&window.matchMedia(PHONE).matches&&window.esqSheet?'sheet':'panel';}
   function sheetEl(){return document.querySelector('.sheet');}
   function keyOf(el){return el?el.getAttribute('data-mpkeep')||'':'';}
+  function goOf(el){return el?el.getAttribute('data-mqlane')||keyOf(el):'';}   /* 이 행을 누르면 고르는 열쇠 */
   function vis(el){return !el.hidden&&!el.closest('[hidden]')&&el.style.display!=='none';}
   function rows(){return [].filter.call(root.querySelectorAll('.mq-col [data-mpkeep]'),function(el){return vis(el)&&!pend[keyOf(el)]});}
   function rowOf(k){
@@ -64,7 +67,7 @@
   }
   function model(){
     var r=rows();
-    function first(sel){for(var i=0;i<r.length;i++)if(r[i].matches(sel))return keyOf(r[i]);return '';}
+    function first(sel){for(var i=0;i<r.length;i++)if(r[i].matches(sel))return goOf(r[i]);return '';}
     return {hash:location.hash,ids:r.map(keyOf),needs:first('[data-sec="needs"] [data-mpkeep]'),
             halt:first('.mq-lane.halt'),first:first('[data-sec="lanes"] [data-mpkeep]')};
   }
@@ -77,7 +80,7 @@
   }
   function mark(k){
     root.querySelectorAll('.mq-item.is-sel').forEach(function(el){el.classList.remove('is-sel');el.removeAttribute('aria-current')});
-    var r=rowOf(k);if(r){r.classList.add('is-sel');r.setAttribute('aria-current','true')}
+    if(k)rows().forEach(function(r){if(goOf(r)===k){r.classList.add('is-sel');r.setAttribute('aria-current','true')}});
   }
   /* 판에 싣는다 — 같은 열쇠면 스크롤을 지키고, 같은 글이면 다시 쓰지 않는다(초점을 지킨다) */
   function sigOf(k){var r=rowOf(k);return r?r.getAttribute('data-mpsig')||'':'';}
@@ -136,9 +139,9 @@
   /* 셸 시트가 닫혔다 — 고른 것을 풀고 연 행 단추로 초점을 돌린다. 조각은 popstate 때, 그리고 닫힌 뒤 350ms 에 지운다
      (셸 closeSheet 가 history.back() 을 비동기로 친다 — 둘 다 걸어야 어느 닫기 길에서도 지워진다) */
   function sheetClosed(){
-    var k=opened;opened='';cur='';mark('');
+    var k=opened,f=from;opened='';cur='';from='';mark('');
     cfQuiet(sheetEl());
-    var r=rowOf(k),b=r&&r.querySelector('.mq-row');if(b)b.focus({preventScroll:true});   /* 내린 행이면 rowOf 가 없다 */
+    var r=rowOf(f)||rowOf(k),b=r&&r.querySelector('.mq-row');if(b)b.focus({preventScroll:true});   /* 내린 행이면 rowOf 가 없다 */
     setTimeout(function(){
       if(!(window.esqSheet&&window.esqSheet.isOpen())&&key(location.hash)===k)setHash('');
     },350);
@@ -248,20 +251,21 @@
     document.addEventListener('click',function(e){
       var b=e.target.closest&&e.target.closest('.mq .mq-item > .mq-row');
       if(!b||!root.contains(b))return;
-      select(keyOf(b.parentElement),'user');
+      from=keyOf(b.parentElement);
+      select(goOf(b.parentElement),'user');
     });
     /* j/k(셸 focusRow)가 목록 행에 초점을 주면 판이 따라간다 — 시트 갈래는 초점으로 열지 않는다 */
     document.addEventListener('focusin',function(e){
       var it=e.target;
       if(mode()!=='panel'||!it.matches||!it.matches('.mq [data-rows] > .mq-item')||!root.contains(it))return;
-      var k=keyOf(it);if(k&&k!==cur)select(k,'keys');
+      var k=goOf(it);if(k&&k!==cur)select(k,'keys');
     });
     document.addEventListener('keydown',function(e){
       if(e.key!=='Enter'||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
       var a=document.activeElement;
       if(!a||!a.matches||!a.matches('.mq .mq-item')||!root.contains(a))return;
-      var k=keyOf(a);
-      if(mode()==='sheet'){e.preventDefault();select(k,'user');return;}
+      var k=goOf(a);
+      if(mode()==='sheet'){e.preventDefault();from=keyOf(a);select(k,'user');return;}
       if(k!==cur)select(k,'keys');
       var l=panel.querySelector('a[href$="/gate"]')||panel.querySelector('.mq-sh .meta.links a[href]');
       if(l){e.preventDefault();l.click();}

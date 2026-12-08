@@ -1,7 +1,7 @@
 /* 팀 모드 메뉴(이슈 #1346 설계 · #1350 구현) — 팀 모드 화면(크롬 켬)에만 실리는 자산이다(`ui.TEAM_CSS_URL`).
    개인 모드 불변(결정 12, 스펙 5.2): 공유 `shell.css` 에 규칙을 더하지 않고 여기 둔다. 그래도 모든 선택자는 팀 표식
    `html.team` 으로 시작한다 — 이 파일이 어디에 실리든 개인 화면에는 닿지 않는다. 값은 지금 셸 값 그대로다(결정 15):
-   줄은 `a.ditem`·`a.ditem.sub`, 개수는 `.badge`(11px·700, 상태색 없음 — 결정 37), 숨은 글은 `.srlive`. */
+   줄은 `a.ditem`·`a.ditem.sub`, 숨은 글은 `.srlive`. 칸마다 서는 숫자의 공통 규칙은 `shell.css` `.mcnt` 다(기본 메뉴에는 이 파일이 없다). */
 /* 개인 접힌 메뉴(이슈 #1647 설계 6.1)도 같은 장치를 탄다 — 머리가 `:is(html.team,html.mine)` 다. `:is()` 의 특정도는 인자 가운데
    가장 높은 값이고 두 인자가 같아(0,1,1) 팀 화면의 계산값은 안 바뀐다. 개인 전용 규칙은 `html.mine` 으로 시작한다. */
 
@@ -23,13 +23,10 @@
   :is(html.team,html.mine) nav .nmenu.on:hover{color:var(--accent)}
 }
 
-/* ── 내 몫 개수(결정 31·37·38) — 펼친 레일·드로어 줄은 이름 뒤 오른쪽 끝, 하단 탭·접힌 레일은 아이콘 오른쪽 위에
-   `--surface` 2px 고리로 아이콘과 뗀다. 레일 글자 「g i」 는 개수 뒤 4px(결정 22·38) — #2345 판단 3 이 글자를 늘
-   보이게 바꿔 이 두 규칙도 `body.hk-g` 를 뗐다(안 떼면 늘 선 글자와 개수가 margin-left:auto 를 나눠 개수가 줄 가운데로 간다). */
-:is(html.team,html.mine) a.ditem .mcnt{margin-left:auto;font-variant-numeric:tabular-nums}
-:is(html.team,html.mine) a.ditem:has(.mcnt)[data-hk]::after{margin-left:4px}
-:is(html.team,html.mine) nav .mcnt{position:absolute;top:2px;left:calc(50% + 4px);padding:0 4px;min-width:16px;
-  line-height:16px;text-align:center;font-variant-numeric:tabular-nums;box-shadow:0 0 0 2px var(--surface)}
+/* ── 「도구 모두」 단추의 숫자(이슈 #20115 결정 8) — 닫힌 안에 든 칸을 대신 말한다. 펼치면 그 칸에 같은 수가 있으니 감춘다(접힌 레일은
+   펼침 기억과 상관없이 닫힌 꼴이라 남는다). 나머지 꼴은 `shell.css` 의 `.mcnt` 다. */
+:is(html.team,html.mine) .dtools>.mcnt{margin-left:auto}
+:is(html.team,html.mine).navtools:not(.navfold) .dtools>.mcnt{display:none}
 
 /* ── 「도구 모두」(결정 2·23·44·46) — 펼침 단추는 1180px 이상 레일에서만, 묶음 머리 글은 1180px 미만 드로어에서만
    보인다. 같은 HTML 에 둘 다 있고 안 보이는 쪽은 display:none 이라 접근성 트리에서도 빠진다. */
@@ -67,10 +64,9 @@
   :is(html.team,html.mine).navfold .dtools{font-size:0;gap:0;justify-content:center;padding:9px 0;border-radius:8px}
   :is(html.team,html.mine).navfold .dtools .msr{font-size:20px;transform:none}   /* 접힌 레일에서는 펼침과 상관없이 닫힌 꼴 */
   :is(html.team,html.mine).navfold .dme{display:none}
-  :is(html.team,html.mine).navfold a.ditem{position:relative}
-  :is(html.team,html.mine).navfold a.ditem .mcnt{position:absolute;top:1px;left:calc(50% + 4px);margin:0;padding:0 4px;
-    min-width:16px;line-height:16px;text-align:center;box-shadow:0 0 0 2px var(--surface)}
-  :is(html.team,html.mine).navfold a.ditem:has(.mcnt)[data-hk]::after{display:none}
+  :is(html.team,html.mine).navfold .dtools{position:relative}
+  :is(html.team,html.mine).navfold .dtools>.mcnt{position:absolute;top:0;right:-4px;margin:0;box-shadow:0 0 0 2px var(--surface)}
+  :is(html.team,html.mine).navfold .dtools>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--control-border),0 0 0 2px var(--surface)}
 }
 @media (min-width:1180px) and (pointer:fine){
   :is(html.team,html.mine) .dtools{padding:4px 8px;font-size:13.5px}

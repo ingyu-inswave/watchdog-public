@@ -268,3 +268,14 @@ def test_mq_css_covers_lane_steps():
     sels = {p.strip() for sel, _d in rules for p in sel.split(",")}
     for want in (".mq .mq-steps", ".mq .mq-step", ".mq .mq-bars", ".mq .mq-bars i.ov", ".mq .mq-runs"):
         assert want in sels, want
+
+
+def test_halt_row_points_at_its_lane_without_sharing_its_key():
+    """정지 행(이슈 #20115) — 줄의 열쇠를 겹쳐 달지 않고 `data-mqlane` 으로만 잇는다. 몸통(template)이 없다."""
+    it = {"lane": "edge", "kind": "halt", "word": "정지", "title": "머지 큐가 멈췄다 · E<dge · 18:16 부터", "tail": "#9 정지"}
+    h = V.list_section("needs", "손댈 것", "2", [it, _item(5)], {"mq5": "<p>B</p>"})
+    assert h.index('id="halt-edge"') < h.index('id="mq5"') and h.count("data-mpkeep=") == 2
+    row = h[h.index('<div class="mq-item" id="halt-edge"'):h.index('<div class="mq-item" id="mq5"')]
+    assert 'data-mpkeep="halt-edge" data-mqlane="lane-edge"' in row and 'tabindex="-1"' in row
+    assert "<template" not in row and "data-mpbody" not in row and "E&lt;dge" in row and "E<dge" not in row
+    assert 'aria-label="정지 머지 큐가 멈췄다' in row and "k-halt" in _summary(row)

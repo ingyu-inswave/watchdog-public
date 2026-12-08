@@ -83,11 +83,12 @@ def proc_start(pid):
 
 
 def registry_rows(read_start=None, broken=None):
-    """레지스트리의 **산** 세션 — [{sid, bg, pid, status, status_at, waiting_for, sock, cwd, kind, spare}]. 폴더가 없으면 빈 목록,
-    있는데 못 읽으면 RegistryError.
+    """레지스트리의 **산** 세션 — [{sid, bg, pid, status, status_at, started_at, waiting_for, sock, cwd, kind, spare}].
+    폴더가 없으면 빈 목록, 있는데 못 읽으면 RegistryError.
 
     `status_at` 은 등록부의 `statusUpdatedAt`(그 상태가 된 시각, epoch 밀리초)이고 없거나 깨졌으면 0 이다 —
     이슈 상세 머리 줄과 세션 칸이 「쉬는 중 · N분째」를 이 값 하나로 잰다(이슈 #1487 결정 7·21).
+    `started_at` 은 `startedAt`(이 프로세스에서 세션이 선 때, epoch 밀리초 — 이어 띄우면 그때다)이고 없거나 깨졌으면 0 이다(이슈 #20111).
     `waiting_for` 는 등록부의 `waitingFor`(`status` 가 `waiting` 일 때 무엇을 기다리나 — 권한 요청이면 `permission prompt`, 2.1.337
     실측)이고 없으면 빈 글이다(이슈 #20020). `cwd` 는 세션이 지금 도는 폴더이고 없으면 빈 글이다(이슈 #20028).
     `kind` 는 `bg`(백그라운드)·`interactive`(사람 터미널), `spare` 는 데몬이 미리 띄워 둔 예비 프로세스 표식이다(이슈 #20052). 예비도
@@ -134,12 +135,14 @@ def registry_rows(read_start=None, broken=None):
         if start and want and start != want:
             continue
         sid = str(r.get("sessionId") or "")
-        try:
-            status_at = int(r.get("statusUpdatedAt") or 0)
-        except (TypeError, ValueError):
-            status_at = 0
+        at = {}
+        for k in ("statusUpdatedAt", "startedAt"):
+            try:
+                at[k] = int(r.get(k) or 0)
+            except (TypeError, ValueError):
+                at[k] = 0
         out.append({"sid": sid, "bg": str(r.get("jobId") or sid[:8]), "pid": pid,
-                    "status": str(r.get("status") or ""), "status_at": status_at,
+                    "status": str(r.get("status") or ""), "status_at": at["statusUpdatedAt"], "started_at": at["startedAt"],
                     "waiting_for": str(r.get("waitingFor") or ""),
                     "sock": str(r.get("messagingSocketPath") or ""), "cwd": str(r.get("cwd") or ""),
                     "kind": str(r.get("kind") or ""), "spare": r.get("spare") is True})

@@ -353,6 +353,7 @@ _CREATION_SITES = {
     "merge_worker.py": 1,  # flaky 테스트 반복 이슈(이슈 #1322) — src=("batch", …) 를 심는다
     "memos.py": 2,         # 메모 따오기(묶음·낱개)
     "plan.py": 1,          # 진단 탭 중복 병합(표에 없던 16번째)
+    "secretary.py": 1,     # 상시 비서 시작(#20111) — 출처는 부른 요청(화면 web · CLI cli:secretary-start)이 심은 그대로
     "steward.py": 1,       # 관리인 병합 — 출처는 act 가 먼저 심는다
     "teammarks.py": 2,     # 팀 포털 마킹 묶음·마크(#2182) — src=("web", …) 를 심는다(사람이 누른 불러오기)
 }
@@ -384,4 +385,4 @@ def test_creation_paths_are_all_accounted_for():
         if n:
             found[name] = n
     assert found == _CREATION_SITES
-    assert sum(found.values()) == 24       # 팀 포털 마킹 둘(#2182) · 화면 마킹 둘(#1120)·맡길 거리 묶음(#1228)·flaky 반복(#1322)·위임 처분 셋(#1963 — 등록만·감사 이슈·자가 승인)·기술지원 시작(#2022) 포함 · + 프로젝트 플러그인 ci_check 두 자리 = 26
+    assert sum(found.values()) == 25       # 상시 비서 시작(#20111) · 팀 포털 마킹 둘(#2182) · 화면 마킹 둘(#1120)·맡길 거리 묶음(#1228)·flaky 반복(#1322)·위임 처분 셋(#1963 — 등록만·감사 이슈·자가 승인)·기술지원 시작(#2022) 포함 · + 프로젝트 플러그인 ci_check 두 자리 = 27

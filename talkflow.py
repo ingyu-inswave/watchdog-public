@@ -100,9 +100,9 @@ def drawable(t, session=""):
 
 
 def field_issue(issue):
-    """기술지원 이슈인가(`fieldstart.FIELD_TAG` 태그) — 짝 5 는 그 이슈에서만 돈다. `build` 와 `talkmine` 이 함께 쓴다."""
-    import fieldstart              # 늦은 import — fieldstart 가 issues 를 import 한다
-    return fieldstart.FIELD_TAG in str((issue or {}).get("tags") or "").split(",")
+    """사람이 남긴 기록을 산 세션에 넘기는 이슈인가(`sessionchat.forwards` — 기술지원·상시 비서) — 짝 5 는 그 이슈에서만 돈다.
+    `build` 와 `talkmine` 이 함께 쓴다."""
+    return sessionchat.forwards(issue)
 
 
 def parse_from(s):
@@ -413,7 +413,7 @@ def _remainder(ctx):
 
 
 def _field_forward(ctx):
-    """짝 5(판단 62) — 기술지원 이슈(`ctx["field"]`)에서만. 전달 행은 socket 이고 실패하지 않았고 그 mid 를 든
+    """짝 5(판단 62) — 기록을 세션에 넘기는 이슈(`ctx["field"]`)에서만. 전달 행은 socket 이고 실패하지 않았고 그 mid 를 든
     `[대화]` 로그(짝 1 과 같은 열쇠)가 없는 글 행이다(판정 C7·C8). 행마다 출처 `web`·글 같음(strip)·`0 <= 행 − 로그 <= 5초` 인 로그를
     오래된 것부터 1:1 로 맞춰 지운다. 전달 행은 맞든 못 맞든 머리를 단다. 세션의 `[현장]` 줄(출처 cli)은 다른 사실이다."""
     out = _result()
@@ -456,8 +456,8 @@ def pair(ctx):
     지운다(`build`). 화면 마킹 글(`[화면 마킹]` 로 시작)은 짝이 아니라 말풍선 머리만 「화면 마킹」(짝이 단 머리가 이긴다).
 
     `ctx` 열쇠(없으면 빈 값): `logs`(로그 행, 오래된 순)·`events`(`timeline.events` 사건)·`chats`(이 이슈 글 행, 오래된
-    순)·`threads`(실)·`leases`(인계 잠금 행)·`decisions`(`tracker.decisions` 행)·`field`(기술지원 이슈인가 —
-    `fieldstart.FIELD_TAG` 태그, 짝 5 는 그 이슈에서만 돈다)."""
+    순)·`threads`(실)·`leases`(인계 잠금 행)·`decisions`(`tracker.decisions` 행)·`field`(기록을 세션에 넘기는
+    이슈인가 — `field_issue`, 짝 5 는 그 이슈에서만 돈다)."""
     out = _result()
     for p in PAIRS:
         got = p.match(ctx)

@@ -523,6 +523,7 @@ def _isolate_cache_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(cache, "_INFLIGHT", set())
     monkeypatch.setattr(cache, "_FAILS", {})
     monkeypatch.setattr(cache, "_GEN", {})
+    monkeypatch.setattr(cache, "_START", {})
     yield
     _join_cache_refreshes()
 
@@ -1215,6 +1216,8 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_fresh_watcher", lambda: started.append("fresh-watcher"))
     # 미리 짓기(이슈 #20060 판 3) — 진짜로 부르면 관리 스레드가 짓기 프로세스(파이썬 하나, 콘솔 모듈을 싣는다)를 띄운다.
     monkeypatch.setattr(console, "_prebuild_start", lambda: started.append("prebuild"))
+    # 메뉴 숫자(이슈 #20115) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 5초마다 센다.
+    monkeypatch.setattr(console, "_menu_count", lambda: started.append("menu-count"))
     # 기동 뒤 GC 조정(`console._gc_tune`, 이슈 #1382) — 스레드는 아니지만 진짜로 부르면 pytest 프로세스의 객체를
     # 통째로 얼린다. 부른 이름만 센다.
     monkeypatch.setattr(console, "_gc_tune", lambda: started.append("gc-tune"))

@@ -51,6 +51,7 @@ import repo_jobs  # 저장소 선언 작업 해석·`command` 일 처리기(이�
 import repos
 import reserve     # 장부의 기다림과 이슈 행 예약 가운데 무엇이 깨우나(이슈 #20018) — reserve 는 batch 를 모른다
 import retention  # 보관 자리 측정(이슈 #2325) — retention 은 잡 상태를 읽을 때만 batch 를 함수 안에서 부른다
+import secretary_ledger  # 상시 비서 판정(이슈 #20111) — 표준 라이브러리만 싣는다
 import sessguard   # 착지 때 같은 이슈 깨우기의 산 세션 판정(이슈 #1779 D2-2) — sessguard 는 batch 를 모른다
 import sessionref
 import state
@@ -4153,6 +4154,9 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     드물게만 닿는다. 그 완료 전이와 손으로 끄는 `issue-wait-decision --off` 는 이 함수
     밖의 길이다.
 
+    상시 비서 이슈(이슈 #20111)는 결정이 남아도 사람 답이면 띄운다 — 카드가 서로 다른 부탁이라, 다 기다리면 승인한 일이 남의 답에
+    묶인다. 산 세션이 없을 때만이고(있으면 넣기만 하고 표식을 둔다), 남은 카드의 표식은 새 세대가 첫 턴에 다시 단다.
+
     조정 이슈(태그 `조정`, 이슈 #841)는 발사 옵션을 못 찾아도 `no-opts` 로 접지 않고 `{}` 로
     간다 — `_auto_launch` 가 그 이슈를 현재 조정자 호출로 돌린다. 조정자 호출 경로에서 조정
     이슈의 표식을 떼는 것은 위 ① 선점뿐이다 — 조정자 호출(`issues._coord_launch`)은 떼지 않는다.
@@ -4197,15 +4201,19 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     if left:
         # 로그는 답 경로의 사람 답일 때만 — 자동 확정이 여럿을 한 tick 에
         # 닫거나 보류가 풀릴 때마다 같은 줄이 쌓이면 읽을 로그가 묻힌다.
-        if source == "answer" and by == "user":
-            if push:
-                # 남은 결정이 있어도 답 하나하나를 산 세션에 넣는다(이슈 #2098) — 발사는 마지막 답에서만.
-                _push_answer_to_live(conn, iid, _log, left=left, dids=dids,
-                                     tail=f"남은 결정 {left}건, 발사는 모두 답한 뒤")
-            return "waiting", _log(f"[결정 재개 대기] 남은 결정 {left}건 — "
-                                   "모두 답하면 발사한다")
-        return "waiting", ""
-    if (source != "hold-release" and row["state"] != "hold"
+        if source != "answer" or by != "user":
+            return "waiting", ""
+        live, sec = "", secretary_ledger.is_secretary(row)
+        if push:
+            # 남은 결정이 있어도 답 하나하나를 산 세션에 넣는다(이슈 #2098) — 발사는 마지막 답에서만(상시 비서는 예외).
+            live, _line = _push_answer_to_live(conn, iid, _log, left=left, dids=dids, tail=f"남은 결정 {left}건, " + (
+                "산 세션이 있어 새 세션은 띄우지 않는다" if sec else "발사는 모두 답한 뒤"))
+        if live or not push or not sec:
+            return "waiting", _log(f"[결정 재개 대기] 남은 결정 {left}건 — " + (
+                "산 세션이 있어 띄우지 않는다. 세션이 꺼진 뒤면 다음 답 하나에 발사한다" if live and sec
+                else "모두 답하면 발사한다"))
+    # 여기부터 `left` 가 남은 것은 산 세션이 없는 상시 비서뿐이다 — 차단 사건은 남은 결정의 것이라 풀었다고 적지 않는다.
+    if (not left and source != "hold-release" and row["state"] != "hold"
             and launchgate.block_marked(conn, iid)):
         # 답이 마지막 결정을 닫았고 재개는 여기서 한 번 판정한다 — 푸는 사건도 여기서 남긴다. 안 남기면 다음 tick 이 같은
         # 답으로 또 띄워 본다(「세션은 떠 있을 수도 있다」는 실패 뒤면 둘이 선다). 보류는 tick 몫이다(옛 기계 보류를 거기서 푼다).
@@ -4311,7 +4319,7 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     if not tracker.claim_issue_tag(conn, iid, tag):
         return "raced", _log("[결정 재개] 다른 경로가 먼저 표식을 가져갔다 — "
                              "중복 발사하지 않는다")
-    if not coord.is_coord(row):
+    if not coord.is_coord(row) and not left:             # 남았으면 위에서 산 세션이 없는 것을 이미 봤다
         # 표식 + 발사분 + 산 세션(이슈 #2098) — 띄우면 재발사 가드가 `launch-blocked: 이 이슈에 산 세션이
         # 있다` 로 막고 그 세션은 답을 모른 채 남았다. 발사 대신 그 세션에 넣는다(표식은 위 선점이 뗐다).
         # 못 넣으면 종전대로 발사로 간다 — 막히면 아래 실패 갈래가 표식을 되살린다.
@@ -4338,7 +4346,8 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
         # 조정 이슈는 새 세션이 아니라 조정자 호출이라 걸지 않는다.
         stop_tail = "" if coord.is_coord(row) else issues.schedule_prior_stop(
             conn, iid, (result.split() + ["", "", ""])[2])
-        line = _log("[결정 재개] 마지막 결정에 사람이 답했다 — 세션 자동 발사"
+        what = f"결정에 사람이 답했다(남은 결정 {left}건)" if left else "마지막 결정에 사람이 답했다"
+        line = _log(f"[결정 재개] {what} — 세션 자동 발사"
                     f"(옵션 출처: {origin})")
         if stop_tail:
             _log("[앞 회차 정지]" + stop_tail.removeprefix(" ·"))

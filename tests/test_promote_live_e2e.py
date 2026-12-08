@@ -16,7 +16,7 @@ import sessguard
 import teampromote
 import teamsync
 import tracker
-from helpers import LiveConsole
+from helpers import LiveConsole, close_listener
 from team_server import ServerProc
 from test_teampromote import TOKEN, _ask_did, _auto_setting, _console, _piled, _srv_count
 
@@ -78,10 +78,7 @@ class SockStub:
 
     def close(self):
         self._stop = True
-        try:
-            self._srv.close()
-        except OSError:
-            pass
+        close_listener(self._srv, self._thread)
 
 
 @pytest.fixture

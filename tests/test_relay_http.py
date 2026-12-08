@@ -294,7 +294,8 @@ def test_permit_answer_names_the_bound_issues_and_the_mode(conn, monkeypatch):
     monkeypatch.setattr(sessguard, "clear_for_launch", lambda c, iid, caller="", **kw: (True, ""))
     a, b, _c, _d = _bound_fixture(conn)
     code, obj = issues.handle_relay_api("permit", OLD)
-    assert code == 200 and (obj["issues"], obj["team"]) == ([a, b], False)
+    assert (code, obj) == (200, {"ok": True, "msg": "ok: 묶인 이슈 2건 — 인계해도 된다", "issues": [a, b],
+                                 "team": False})          # 발사문·폴더는 원장으로 넘길 때만 온다(이슈 #20111)
     code, obj = issues.handle_relay_api("permit", "cccc3333")
     assert code == 200 and (obj["issues"], obj["team"]) == ([], False)
 

@@ -156,9 +156,9 @@ def test_merge_wait_and_remainder_pairs_disappear_from_items(tmp_path, monkeypat
 
 
 def test_field_issue_merges_the_forwarded_log_into_the_bubble(tmp_path, monkeypatch):
-    """짝 5 는 기술지원 이슈에서만 돈다 — `build` 가 이슈 태그로 `field` 를 채운다."""
+    """짝 5 는 기록을 세션에 넘기는 이슈(기술지원·상시 비서)에서만 돈다 — `build` 가 이슈 태그로 `field` 를 채운다."""
     conn = tracker.connect()
-    for n, tags, merged in ((1, fieldstart.FIELD_TAG, True), (2, "", False)):
+    for n, tags, merged in ((1, fieldstart.FIELD_TAG, True), (2, "", False), (3, "상시비서", True)):
         iid = tracker.create(conn, "현장", size="S", tags=tags)
         s1, _ = tk.session(conn, iid, 0, n=n)                 # 이슈마다 다른 세션 — 같은 bg 면 「남과 나눔」이다
         lid = tk.log(conn, iid, 20, "현장 메모", src="web")

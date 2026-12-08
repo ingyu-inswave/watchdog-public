@@ -61,6 +61,7 @@ CORE_MODULES = frozenset({
     "config", "sitecfg", "ui", "tlsserve", "routes",
     "cache", "defaults", "settings_page",
     "changes",                           # 화면 신선도 감시기·/fresh 긴 대기(이슈 #20004)
+    "menucount",                         # 메뉴 숫자 셈과 들고 있기·/menu-counts(이슈 #20115)
     "hotkeys", "keys_page", "keyuse", "palette", "jump",
     "keytable",                          # 키 표 하나 — /keys 고정 키·키 자산(겹침·툴팁)의 정본(이슈 #2345 판단 18)
     "mymenu",                            # 개인 모드 내 메뉴 저장값 menu.mine(이슈 #1647)
@@ -165,6 +166,8 @@ CORE_MODULES = frozenset({
     "fieldstart",                        # 기술지원 시작 — 이슈·지침·발사·살려 둠 한 번에(#2022)
     "claudedirs",                        # 계정 문맥 — 세션 루트와 발사 env 를 계정 디렉터리로(무인 계정 풀, #1163)
     "oauthusage",                        # 사용량 읽기·읽기용 사슬 갱신 — 개인 /infra/claude 와 공용 실행기 계정 풀이 함께(무인 계정 풀, #1163)
+    "secretary",                         # 상시 비서 — 발사문(지침·원장·세대)(#20111)
+    "secretary_ledger",                  # 비서 원장 — 상시 비서 이슈 본문 구획의 읽기·형식 검사(#20111)
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)

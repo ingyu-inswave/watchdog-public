@@ -66,6 +66,7 @@ function showKey(el){
   el.classList.add('tipk');
   if(k.key&&!el.hasAttribute('aria-keyshortcuts'))el.setAttribute('aria-keyshortcuts',ariaKeys(k.key));
   var name=window._keyActs.keyName?window._keyActs.keyName(el,false):(el.getAttribute('data-tip')||el.getAttribute('aria-label')||'');
+  if(window.wdMenuCnt)name+=window.wdMenuCnt.tip(el);      /* 접힌 레일 — 「결정 · 답할 결정 3건」(web/menucnt.js) */
   box.innerHTML='<span>'+esc(name)+(k.note?' — '+esc(k.note):'')+'</span>'+
     (k.key?'<span>'+k.key.split(' ').map(function(x){return '<kbd>'+esc(x)+'</kbd>';}).join('')+'</span>':'');
   box.hidden=false;kcur=el;

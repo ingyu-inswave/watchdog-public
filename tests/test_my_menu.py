@@ -125,6 +125,7 @@ def test_rail_order_and_heads(mine, monkeypatch):
     assert 'href="/settings/menu" data-edit="1"' in last
     assert re.findall(r"<a [^>]*>.*?</a>", kids)[-1].startswith('<a class="drfoot')
     assert ui.icon("edit") in last and "내 메뉴 고치기" in last
+    # 팀 로그인 줄(`dme`)은 없고, 숫자(`mcnt` 와 그 숨은 글)는 HTML 이 아니라 브라우저(web/menucnt.js)가 붙인다(이슈 #20115)
     for absent in ("dme", "mcnt", "srlive"):
         assert absent not in kids
 

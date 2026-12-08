@@ -2,7 +2,22 @@
 import json
 import pathlib
 import re
+import socket
 from urllib.parse import urlsplit
+
+
+def close_listener(sock, thread, timeout=5.0):
+    """다른 스레드가 `accept()` 에 막혀 있는 듣는 소켓을 닫는다 — 깨우고, 끝나기를 기다린 뒤 fd 를 놓는다.
+
+    `close()` 만 하면 막힌 `accept(fd)` 가 남는다. 그 번호를 다음 시험의 콘솔 소켓이 다시 받고 커널이 시그널 뒤
+    시스템 콜을 되풀이하면, 남은 스레드가 **남의 소켓**에서 연결을 가로채 그 시험이 응답을 못 받는다(이슈 #20122)."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    thread.join(timeout)
+    sock.close()
+    assert not thread.is_alive(), "듣는 스레드가 안 끝났다"
 
 
 # payload 안의 시각 문구를 찾는 한 벌(이슈 #146 D4, 독립 리뷰 W8). 옛 그물은
@@ -589,15 +604,17 @@ def js_function_decls(js):
     return out
 
 
-def write_session(root, sid, *, pid=4242, status="idle", proc_start="100", sock="", waiting_for="", status_at=0, cwd=""):
+def write_session(root, sid, *, pid=4242, status="idle", proc_start="100", sock="", waiting_for="", status_at=0, cwd="",
+                  started_at=0):
     """가짜 CLI 세션 레지스트리 파일(`<root>/<pid>.json`) — sessguard·coord 테스트용(이슈 #841).
 
     산 판정은 `/proc` 를 읽으므로 테스트는 `sessguard.proc_start` 도 함께 바꾼다
     (예: `monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)`). `waiting_for`(무엇을 기다리나), `status_at`(그 상태가
-    된 때, epoch 밀리초), `cwd`(세션의 폴더)는 줄 때만 싣는다."""
+    된 때, epoch 밀리초), `cwd`(세션의 폴더), `started_at`(이 프로세스에서 세션이 선 때, epoch 밀리초)은 줄 때만 싣는다."""
     import json
     import os
-    extra = {k: v for k, v in (("waitingFor", waiting_for), ("statusUpdatedAt", status_at), ("cwd", cwd)) if v}
+    extra = {k: v for k, v in (("waitingFor", waiting_for), ("statusUpdatedAt", status_at), ("cwd", cwd),
+                                 ("startedAt", started_at)) if v}
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, f"{pid}.json")
     with open(path, "w", encoding="utf-8") as f:

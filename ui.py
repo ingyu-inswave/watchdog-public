@@ -1431,7 +1431,8 @@ def drawer(active):
 
 
 def _drawer_wrap(out):
-    """드로어 껍데기(스크림·머리·접기 손잡이) 안에 항목 HTML 목록 `out` 을 싣는다 — 개인·팀 드로어가 같이 쓴다."""
+    """드로어 껍데기(스크림·머리·접기 손잡이) 안에 항목 HTML 목록 `out` 을 싣는다 — 개인·팀 드로어가 같이 쓴다. 끝의 스크립트가 메뉴
+    숫자를 붙인다(이슈 #20115)."""
     return ('<label class="scrim" for="mtog" aria-label="메뉴 닫기"></label>'
             '<aside class="drawer">'
             f'<div class="dhead"><b>{esc(brand())}</b>'
@@ -1445,7 +1446,7 @@ def _drawer_wrap(out):
             f'{icon("arrow_back")}{icon("menu")}</button>'
             f'<label class="dclose" for="mtog" aria-label="메뉴 닫기">'
             f'{icon("close")}</label></div>'
-            f'{"".join(out)}{_rail_foot()}</aside>')
+            f'{"".join(out)}{_rail_foot()}</aside><script src="{addr(MENUCNT_JS_URL)}"></script>')
 
 
 def _rail_foot():
@@ -1771,6 +1772,10 @@ TEAM_MENU_JS = _web("team_menu.js")
 TEAM_CSS_URL = _register_asset("team", "css", "text/css; charset=utf-8", TEAM_CSS)
 TEAM_BOOT_URL = _register_asset("teamboot", "js", _JS_CTYPE, TEAM_BOOT_JS)
 TEAM_MENU_JS_URL = _register_asset("teammenu", "js", _JS_CTYPE, TEAM_MENU_JS)
+# 메뉴 숫자(이슈 #20115) — `/menu-counts` 를 묻고 메뉴 칸에 그린다. 셸 번들이 아니라 드로어 바로 뒤(`_drawer_wrap`)에 서는 자산이다:
+# 첫 그림 전에 앞 답을 그려야 하고, 드로어만 그리는 쪽도 따라와야 한다. 숫자는 HTML 에 싣지 않는다(미리 지은 본문·골든이 그대로다).
+MENUCNT_JS = _web("menucnt.js")
+MENUCNT_JS_URL = _register_asset("menucnt", "js", _JS_CTYPE, MENUCNT_JS)
 # 전 화면 스크립트(판 G) — 플러그인이 `reg.page_script` 로 더한 자산 URL. 셸 스크립트는 이 모듈
 # import 때 한 덩이로 묶이고 플러그인은 그 뒤에 실리므로 따로 둔다. `page()` 가 셸 스크립트 바로
 # 뒤에 등록 순으로 붙인다(크롬 유무와 상관없이 — 셸 스크립트와 같다).
@@ -2148,7 +2153,7 @@ REPOS_JS = _web("repos.js")
 REPOPICK_CSS = _web("repopick.css")
 REPOPICK_JS = _web("repopick.js")
 # 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 가 그 화면에만 싣는다. 스크립트는 쪽이 실은 JSON(`data-fd-data`)만
-# 읽고 주소를 만들지 않아 둘 다 `_web` 이다.
+# 읽고 주소를 만들지 않아 둘 다 `_web` 이다. CSS 는 상시 비서 시작(`secretary.render_page`)도 싣는다.
 FIELD_CSS = _web("field.css")
 FIELD_JS = _web("field.js")
 # 인박스 「띄우기」의 저장소 고르기(이슈 #20028 판 2) — `inbox.render_detail` 이 그 화면에만 싣는다. 주소를 만들지 않아 `_web` 이다.

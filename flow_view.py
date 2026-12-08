@@ -15,7 +15,7 @@
   (`aria-label` 이 이름, 툴팁이 누르면 일어나는 일). 한 번뿐인 머리 동작(접기, 지금 push, 머지 큐, 전체 화면)은
   글만 쓴다.
 - `toolbar(view, q)` — 이슈 화면 세 보기 본문 맨 위의 도구줄(이슈 #2344): 나눔 단추(차례별·만든 순·상태별), ⋯ 메뉴(사슬 보기·
-  기술지원 시작·머지 큐 열기·칸 읽는 법), 거르기 칸. `render_page` — 맨 `/issues`(와 `/issues?q=`) 쪽.
+  기술지원 시작·상시 비서 시작·머지 큐 열기·칸 읽는 법), 거르기 칸. `render_page` — 맨 `/issues`(와 `/issues?q=`) 쪽.
 
 상태 기호는 SVG 선과 CSS 로 그린다. 아이콘 글꼴은 97개만 담은 subset 이라 새 이름을 쓰면 글자가 그대로
 드러난다(`docs/icons.md`). 칸 상태 키는 `flow` 모듈 머리의 표와 같고, class 는 `wf-s-<키>` 다. CSS 는
@@ -180,10 +180,12 @@ def _more_menu(view, extra=None):
     순으로」·「만든 순으로」). (이름, 주소) 하나만 줘도 된다. 주소는 거르기 글을 실은 채라 `data-keepq` 를 달아 치는 동안
     `issuefind.js` 가 글을 고쳐 단다."""
     import fieldstart   # 「기술지원 시작」 주소(이슈 #2022) — fieldstart 가 issues 를 싣는다, 그릴 때만
+    import secretary    # 「상시 비서 시작」 주소(이슈 #20111) — 같은 까닭
     extra = [extra] if extra and isinstance(extra[0], str) else list(extra or ())
     items = "".join(f'<a class="mi" href="{ui.esc(ui.addr(u))}" data-keepq>{ui.esc(n)}</a>' for n, u in extra)
     items += (f'<a class="mi" href="{ui.addr(CHAINS_HREF)}">사슬 보기</a>' if view != "chains" else "")
     items += (f'<a class="mi" href="{ui.addr(fieldstart.PATH)}">기술지원 시작</a>'
+              f'<a class="mi" href="{ui.addr(secretary.PAGE_PATH)}">상시 비서 시작</a>'
               f'<a class="mi" href="{ui.addr("/merge")}">머지 큐 열기</a>')
     if view == "turn":
         items += ('<details class="wf-legend"><summary class="mi">칸 읽는 법</summary>'
@@ -192,7 +194,7 @@ def _more_menu(view, extra=None):
                   '<kbd>Enter</kbd> 이슈 열기 · <kbd>.</kbd> 행 메뉴</p>'
                   f'<p>{ui.esc(LEGEND_TOUCH)}</p><p>{ui.esc(LEGEND_DESK)}</p></div></details>')
     tip = " · ".join(x for x in (*(n for n, _u in extra), "사슬 보기" if view != "chains" else "", "기술지원 시작",
-                                    "머지 큐 열기", "칸 읽는 법" if view == "turn" else "") if x)
+                                    "상시 비서 시작", "머지 큐 열기", "칸 읽는 법" if view == "turn" else "") if x)
     # `wf-tools` — `wf-more` 는 최근 끝남 「최근 처리에서 더 보기」 링크(12px 글)의 이름이라 겹치면 ⋯ 가 작은 글자로 선다
     return ('<details class="rowmenu wf-tools"><summary aria-label="보기 더"' + ui.tip(tip)
             + f'>{ui.icon("more_horiz")}</summary><div class="rmenu">{items}</div></details>')
@@ -488,7 +490,7 @@ def bucket_counts(rows, halts_n=0, *, filtering=False):
 
 # 고정 구획(이슈 #20011) — 차례별 보기 맨 위. 행의 bucket 은 그대로고 그리는 층(`render_list`)만 뽑아 세운다
 PIN_NAME = "고정"
-PIN_MEAN = "놓아줄 때까지 이 차례에 선다 — 손잡이를 끌어 차례를 바꾼다"
+PIN_MEAN = "놓아줄 때까지 이 차례에 선다 — 손잡이를 끌어 차례를 바꾼다. 내 차례 수에는 들지 않는다"
 SHEET_PIN = "고정"
 SHEET_UNPIN = "고정 해제"
 
@@ -752,14 +754,20 @@ def _fold(rows, keep, label, *, token, now=None, open=False):
             + "".join(row_html(r, token=token, now=now) for r in rows) + "</details>")
 
 
-def _halt_row(label, why, now):
-    """머지 큐 정지 행(이슈 #2344 판단 48) — 「내 차례」 맨 위 한 행. 누르면 재개 단추가 있는 머지 큐 화면이다. 시각은 정지
-    사유 머리(`merge_worker._set_halt` 가 `YYYY-MM-DDTHH:MM:SS · …` 로 적는다)에서 읽고, 없으면(손으로 세운 정지) 뺀다.
-    `data-key` 가 `halt-` 라 흐름 패널·첫 행 고르기(`flow.js` rowOf)는 이 행을 건너뛴다. 꼴은 이슈 행과 같다(`row_html` —
-    원판 자리에 경고 아이콘, 꼬리는 「머지 큐에서 다시 돌린다」)."""
+def halt_title(label, why, now):
+    """정지 행 첫 줄 「머지 큐가 멈췄다 · 관제소 · 18:16 부터」 — 이 화면과 머지 큐 「손댈 것」(`merge_rows.halt_items`)이 같이
+    쓴다(이슈 #20115). 시각은 정지 사유 머리(`merge_worker._set_halt` 가 `YYYY-MM-DDTHH:MM:SS · …` 로 적는다)에서 읽고,
+    없으면(손으로 세운 정지) 뺀다."""
     m = re.match(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2})", why or "")
     since = _hm_or_day(m.group(1), now) if m else ""
-    head = " · ".join(p for p in ("머지 큐가 멈췄다", label, f"{since} 부터" if since else "") if p)
+    return " · ".join(p for p in ("머지 큐가 멈췄다", label, f"{since} 부터" if since else "") if p)
+
+
+def _halt_row(label, why, now):
+    """머지 큐 정지 행(이슈 #2344 판단 48) — 「내 차례」 맨 위 한 행. 누르면 재개 단추가 있는 머지 큐 화면이다. 글은 `halt_title`.
+    `data-key` 가 `halt-` 라 흐름 패널·첫 행 고르기(`flow.js` rowOf)는 이 행을 건너뛴다. 꼴은 이슈 행과 같다(`row_html` —
+    원판 자리에 경고 아이콘, 꼬리는 「머지 큐에서 다시 돌린다」)."""
+    head = halt_title(label, why, now)
     return (f'<div class="wf-row wf-stop" data-nav-item data-key="halt-{ui.esc(label)}">'
             f'<a class="wf-go" href="{ui.addr("/merge")}" data-nav-main{ui.tip(why)}>'
             f'<span class="wf-ic wf-danger">{ui.icon("warning")}</span><span class="wf-t">{ui.esc(head)}</span>'

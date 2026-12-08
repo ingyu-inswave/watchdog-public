@@ -13,7 +13,7 @@
 서브프로세스로 JPEG 로 바꾼다(표준 라이브러리만 쓰는 관제소 원칙). 이미지가 아닌 파일(로그·압축)도 받아
 본문에 별도 목록으로 싣는다(이슈 #2022) — 0 바이트와 상한 초과만 거절한다.
 
-**기술지원 이슈의 기록·첨부는 산 세션에 넘긴다**(`forward`, 이슈 #2022) — 사람이 화면에서 남긴 것만, 소켓이 닿을
+**기술지원 이슈와 상시 비서 이슈의 기록·첨부는 산 세션에 넘긴다**(`forward`, 이슈 #2022·#20111) — 사람이 화면에서 남긴 것만, 소켓이 닿을
 때만. 멈춘 세션은 깨우지 않는다.
 """
 import base64
@@ -43,6 +43,7 @@ import dispatch    # 대화 기본 경로(`post_chat`, 이슈 #1153) — dispatc
 import issue_file
 import peersock
 import prompt_pieces
+import secretary_ledger
 import sessionctl
 import sessionwake
 import talkhl      # 대화 면 칠하기 — codeview·pygments 는 talkhl 함수 안에서만 실린다(CLI 적재 비용 0)
@@ -935,9 +936,9 @@ def run_after(p, *, connect=None, registry=None, post=None, release=None, clock=
 work.register(AFTER_KIND, lambda p: run_after(p))
 
 
-# ── 기술지원 이슈의 기록·첨부를 산 세션에(이슈 #2022) ───────────────────────────
+# ── 기술지원·상시 비서 이슈의 기록·첨부를 산 세션에(이슈 #2022·#20111) ─────────────
 # 외근 중 사람이 이슈 기록에 남긴 글과 첨부 카드로 올린 파일을 그 이슈의 산 세션에 새 턴으로 넘긴다. 태그
-# `기술지원`(`fieldstart.FIELD_TAG`)이 붙은 이슈에서, 사람이 화면에서 올린 것(요청 출처 `web`)만 — 출처 판정은
+# `기술지원`이나 `상시비서`가 붙은 이슈(`forwards`)에서, 사람이 화면에서 올린 것(요청 출처 `web`)만 — 출처 판정은
 # 부르는 쪽(`issues.handle_log`·`issue_file_view.handle_upload`)이 한다. 세션이 CLI 로 남긴 `[현장]` 기록이 되돌아
 # 들어오는 고리를 그 출처가 끊는다. 산 세션이 소켓으로 닿을 때만 보낸다 — 멈춘 세션은 깨우지 않는다(resume 없음).
 
@@ -951,11 +952,17 @@ FORWARD_HELD = f"{LOG_TAG} 넘기지 않음 —"
 FORWARD_ORIGINS = ("launch", "repair")
 
 
-def _forwardable(conn, s):
+def _forwardable(conn, s, secretary=False):
     """세션 행 `s` 가 관제소가 띄운 세션인가 — 출처가 `FORWARD_ORIGINS` 이거나, 그런 행을 팀으로 올리며 복사한 행
     (`origin='promote'`, `tracker.is_launch_copy`)이다(이슈 #20080). 붙인 세션의 복사 행은 아니다 — 「promote」를
-    목록에 그냥 넣으면 사람이 띄워 붙인 세션에도 소켓 글이 가 승인 창에 걸린다."""
+    목록에 그냥 넣으면 사람이 띄워 붙인 세션에도 소켓 글이 가 승인 창에 걸린다.
+
+    `secretary`(상시 비서 이슈, 이슈 #20111)면 관제소 세션이 넘긴 다음 세대(`origin='inherit'` 이고 원장에 `handoff-relay` 로
+    적힌 것, `issues._relay_ledger`)도 받는다 — 비서는 2세대부터 늘 그 출처라, 빼면 첫 교체 뒤로 아무것도 안 닿는다."""
     origin = s.get("origin") or "launch"
+    if secretary and origin == "inherit":
+        return conn.execute("SELECT 1 FROM bg_launch WHERE bg_id=? AND via='handoff-relay'",
+                            (s.get("bg_id") or "",)).fetchone() is not None
     return origin in FORWARD_ORIGINS or (origin == "promote" and tracker.is_launch_copy(conn, s, FORWARD_ORIGINS))
 
 
@@ -979,12 +986,19 @@ def forward_body(iid, mid, text, files, now=None):
         x for x in (head, NOTE, (text or "").strip(), files_block(files)) if x))
 
 
+def forwards(row):
+    """기록·첨부를 산 세션에 넘기는 이슈인가 — 기술지원 이슈와 상시 비서 이슈다. 대화 면이 넘긴 기록을 내 말풍선 하나로 합치는
+    판정(`talkflow.field_issue`)도 이것이다."""
+    import fieldstart              # 늦은 import — fieldstart 가 issues 를, issues 가 이 모듈을 싣는다
+    return fieldstart.is_field(row) or secretary_ledger.is_secretary(row)
+
+
 def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists=None, registry=None, now=None):
-    """기술지원 이슈의 기록 글(`text`)이나 첨부(`files`)를 산 세션에 넘긴다 → (결과, 설명). 결과는 `sent`·`skip`·
+    """넘기는 이슈(`forwards`)의 기록 글(`text`)이나 첨부(`files`)를 산 세션에 넘긴다 → (결과, 설명). 결과는 `sent`·`skip`·
     `fail` 이고 예외를 올리지 않는다.
 
     `files` 의 원소는 (이름, 경로, 설명, fid) 다 — fid 는 대화 패널에 보이게 남기는 글 행(`add_session_chat`)에 싣는다.
-    이슈 세션(새것부터) 가운데 관제소가 띄운 세션(`FORWARD_ORIGINS`)으로 등록부 행(`peersock.lookup`)이 있고 소켓 파일이
+    이슈 세션(새것부터) 가운데 관제소가 띄운 세션(`_forwardable`)으로 등록부 행(`peersock.lookup`)이 있고 소켓 파일이
     있는 첫 세션에 `dispatch.post_chat` 으로 보낸다. 없으면 보내지 않는다 — 사람이 붙인 산 세션만 있으면
     `[대화] 넘기지 않음 — …` 로그 한 줄을 남긴다(이슈 #2029). 실패(등록부·소켓 오류)는 `[대화] 전달 실패 — <사유>` 로그 한 줄이다. 부수효과 자리는 시험이 갈아 끼운다(부를 때 푼다)."""
     lookup = lookup or peersock.lookup
@@ -994,10 +1008,9 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
         import sessguard               # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
         registry = sessguard.registry_rows
     try:
-        import fieldstart              # 늦은 import — fieldstart 가 issues 를, issues 가 이 모듈을 싣는다
         row = tracker.get(conn, iid)
-        if row is None or fieldstart.FIELD_TAG not in (row.get("tags") or "").split(","):
-            return "skip", "기술지원 이슈가 아니다"
+        if not forwards(row):
+            return "skip", "기술지원 이슈도 상시 비서 이슈도 아니다"
         text = (text or "").strip()
         files = list(files)
         if not text and not files:
@@ -1010,7 +1023,7 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
             reg = lookup(sid)
             if reg is None or not sock_exists(reg["sock"]):
                 continue
-            if not _forwardable(conn, s):
+            if not _forwardable(conn, s, secretary_ledger.is_secretary(row)):
                 held = held or (sid, s)
                 continue
             target = (sid, s, reg["sock"])

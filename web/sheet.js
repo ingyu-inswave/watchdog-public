@@ -347,6 +347,7 @@
   function fill(html){
     sheet.innerHTML = '<div class="shandle" data-close="1"></div>' + html;
     nodrag(sheet);
+    if (window.wdMenuCnt) window.wdMenuCnt.paint();      /* 칸마다 내가 볼 건수(web/menucnt.js, 이슈 #20115) */
     if (html.indexOf('data-talktop') >= 0) talkLoad();
   }
   function show(){ sheet.classList.add('on'); scrim.classList.add('on'); }

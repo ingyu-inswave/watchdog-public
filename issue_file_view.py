@@ -37,7 +37,7 @@ def handle_upload(iid, form_fields, form_files):
 
     설명(`note`, 이슈 #1288)은 `upload_notes` 가 파일마다 짝짓는다.
 
-    기술지원 이슈(태그 `기술지원`, 이슈 #2022)에 사람이 화면에서 올린 것(출처 `web`)이면 이번 제출에 저장된
+    기술지원·상시 비서 이슈(`sessionchat.forwards`, 이슈 #2022·#20111)에 사람이 화면에서 올린 것(출처 `web`)이면 이번 제출에 저장된
     파일들을 그 이슈의 산 세션에 넘긴다(`sessionchat.forward` — 이름·경로·설명). 넘기기 실패는 저장을 막지 않는다."""
     kind, got = _upload(iid, form_fields, form_files)
     if kind == "none":
@@ -88,7 +88,7 @@ def _upload(iid, form_fields, form_files):
             return "missing", None
         results, saved = issue_file.store_files(conn, iid, form_files, notes, evidence=evidence)
         if saved and tracker.src_kind_now() == "web":
-            # 기술지원 이슈(이슈 #2022) — 사람이 첨부 카드로 올린 파일은 산 세션에 새 턴으로 넘긴다(경로를 본문에).
+            # 기술지원·상시 비서 이슈(이슈 #2022·#20111) — 사람이 첨부 카드로 올린 파일은 산 세션에 새 턴으로 넘긴다(경로를 본문에).
             # 늦은 import — sessionchat 이 이 모듈을 싣는다. 실패는 `forward` 가 로그 한 줄로 삼킨다.
             import sessionchat
             sessionchat.forward(conn, iid, files=saved)

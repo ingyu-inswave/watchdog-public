@@ -248,7 +248,8 @@ def test_toolbar_menu_items():
     h = fv.toolbar("turn")
     menu = h[h.index('class="rowmenu wf-tools"'):]
     assert re.findall(r'<a class="mi" href="([^"]+)">([^<]+)</a>', menu) == [
-        ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/merge", "머지 큐 열기")]
+        ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/secretary/start", "상시 비서 시작"),
+        ("/merge", "머지 큐 열기")]
     assert "칸 읽는 법" in menu and "원판 세션 · 고리 머지 · 칸에 대면 단계 이름" in menu
     assert "<kbd>n</kbd> 새 이슈" in menu and "<kbd>f</kbd> 거르기 칸" in menu and "<kbd>j</kbd>" in menu
     # 키와 행 누르는 법(#2280 판단 88) — Enter·`.`, 폰 누름·길게 누름, 데스크톱 누름·두 번 누름

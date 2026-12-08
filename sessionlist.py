@@ -983,6 +983,35 @@ def _assembled(more, now, *, wait=True):
     return (rows, notes, hidden), stale
 
 
+def _list_fetch(more, now=None):
+    def fetch():
+        conn = tracker.connect()
+        try:
+            return list(list_rows_with_hidden(conn, now=now, more=more))
+        finally:
+            conn.close()
+    return fetch
+
+
+def list_started():
+    """세션 목록 캐시를 모으기 시작한 때(`cache.started` — 없으면 None, 모르면 0.0). 파일을 읽지 않는다."""
+    return cache.started("sl-list-0")
+
+
+def list_busy():
+    return cache.refreshing(["sl-list-0"])
+
+
+def list_failed():
+    """마지막 뒤 갱신이 실패했나 — 쓰기가 캐시를 지워 버린 것(`drop_list_cache`)은 실패가 아니다."""
+    return cache.fail_info("sl-list-0") is not None
+
+
+def refresh_list():
+    """세션 목록을 요청 밖에서 지금 다시 모은다 — 10초 신선 판정과 늦춤(`LIST_LAG_S`)을 건너뛴다. 부르는 쪽이 간격을 지킨다."""
+    cache.refresh("sl-list-0", _list_fetch(False), LIST_TTL_S, LIST_LAG_S)
+
+
 def _assembled_base(more, now, *, wait=True):
     """((행, 알림, 숨긴 수), 낡음 알림 HTML). `now` 를 준 호출(시험)은 캐시를 건너뛴다. 캐시 10초(spec 6.2) —
     만료 뒤 갱신은 백그라운드 스레드라 fetch 가 자기 연결을 열고 닫는다. 실패는 캐시하지 않는다.
@@ -992,12 +1021,7 @@ def _assembled_base(more, now, *, wait=True):
     `wait=False`(작업 흐름, 이슈 #1082): 캐시가 아예 없으면(첫 기동, 7일 청소 뒤) 조립(4~5초)을 기다리지 않고
     백그라운드로 걸어 둔 채 빈 행과 「모으는 중」 알림(`PENDING`)을 준다 — 맨 `/issues` 의 첫 방문이 세션 목록
     조립을 통째로 기다리지 않게. 세션 목록 화면은 기다린다(그 화면은 세션 행이 본문 전부다)."""
-    def fetch():
-        conn = tracker.connect()
-        try:
-            return list(list_rows_with_hidden(conn, now=now, more=more))
-        finally:
-            conn.close()
+    fetch = _list_fetch(more, now)
     if now is not None:
         return fetch(), ""
     name = f"sl-list-{int(more)}"

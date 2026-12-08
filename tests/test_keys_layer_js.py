@@ -388,7 +388,7 @@ console.log(JSON.stringify(out));
 
 
 def test_key_name_drops_count_badges():
-    """레일 칸 이름은 보이는 글에서 아이콘·글쇠·개수 배지(팀 레일 `.mcnt`, `.badge`)를 뺀 것 — 「결정 12」가 아니라 「결정」."""
+    """레일 칸 이름은 보이는 글에서 아이콘·글쇠·개수(메뉴 숫자 `.mcnt`, `.badge`)를 뺀 것 — 「결정 12」가 아니라 「결정」."""
     got = _run_keys("""
 function kid(cls, t){ return {cls: cls, t: t}; }
 function fakeEl(kids){

@@ -1,4 +1,4 @@
-/* 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 가 그 화면에만 인라인으로 싣는다. 저장소 목록과 안내 칸은
+/* 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 와 상시 비서 시작(`secretary.render_page`)이 인라인으로 싣는다. 저장소 목록과 안내 칸은
    `repopick.css` 이고 여기는 폼의 배치와 시작 단추다. 꼴은 시안 `specs/2026-12-07-repos-screen-mockups/pan2/shots/` 를 따른다. */
 /* 폼은 `<div>` 안에 있다 — 셸이 `body` 바로 아래 것의 폭을 정해 `max-width` 를 덮는다 */
 .fd{--fd-tap:44px;display:grid;gap:16px;box-sizing:border-box;width:100%;max-width:640px;margin:0 0 16px;padding:16px;

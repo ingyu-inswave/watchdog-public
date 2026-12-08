@@ -21,6 +21,7 @@
   쓰니 따로 짓는다. 요청이 뒤에서 다시 짓기(낮은 차례)에 붙으면 자기 차례 한도(`GATE_WAIT_S`)만 기다리고 직접 그린다 — 낮은
   차례는 요청 짓기가 줄을 서면 끝없이 밀린다.
 - 차례(`Gate`) — 짓기 프로세스는 하나다. 요청이 낸 짓기가 뒤에서 다시 짓기보다 먼저 들어간다.
+- 화면이 아닌 부탁(`Manager.ask`, 이슈 #20115) — 메뉴의 이슈 수처럼 본문을 안 짓는 셈 하나를 같은 프로세스에 낮은 차례로 맡긴다.
 - 짓기 프로세스(`Proc`) — 첫 틀의 지문이 콘솔 것과 다르면 짓기를 끈다(배포 도중 다른 판이 떴다). 답이 `CALL_TIMEOUT_S` 안에
   없거나 죽으면 죽이고 그 요청은 직접 그린다. 다시 띄우기는 관리 스레드가 하고, 잇달아 죽으면 1·2·4…60초 쉰다. 짓기마다
   `/proc/<pid>/statm` 의 RSS 가 `RSS_LIMIT` 를 넘으면 다시 띄운다 — 첫 번은 바로, 잇달아 넘으면 1·2·4…초 쉬고,
@@ -50,6 +51,7 @@ HARD_AGE_S = 600.0            # 이만큼 지난 것은 내지 않고 짓는다 
 CALL_TIMEOUT_S = 10.0         # 짓기 프로세스 답 기한 — 넘으면 죽이고 그 요청은 직접 그린다
 START_TIMEOUT_S = 60.0        # 첫 틀(지문) 기한 — 콘솔 모듈을 싣는 시간(빈 기계 1초 안팎)을 넉넉히
 GATE_WAIT_S = 1.0             # 요청이 짓기 프로세스 차례를 기다리는 한도 — 다른 짓기가 오래 걸리면 직접 그린다
+ASK_WAIT_S = 3.0              # 화면이 아닌 부탁이 차례를 기다리는 한도 — 화면 짓기가 이어지면 물러서고 다음에 다시 온다
 RSS_LIMIT = 250 << 20
 RECENT_S = 600.0              # 사람이 대상 화면을 연 지 이 안이어야 뒤에서 다시 짓는다
 COALESCE_S = 1.0
@@ -587,6 +589,23 @@ class Manager:
             self.store.put(key, entry)          # 늦게 끝난 옛 짓기가 더 새로 지은 것을 덮지 않게
         return entry
 
+    def ask(self, obj):
+        """화면이 아닌 부탁 하나(`{"op": …}`) → 답 dict. 낮은 차례라 화면 짓기가 기다리면 들어가지 못한다. 꺼졌거나 아직 안 떴으면
+        None — 부르는 쪽이 콘솔 안에서 한다. 차례를 못 잡았거나(`ASK_WAIT_S`) 프로세스가 답하지 못하면 `TimeoutError`."""
+        if self.off is not None or not self.proc.ready():
+            return None
+        if not self.gate.acquire(False, ASK_WAIT_S):
+            self._inc("ask_busy")
+            raise TimeoutError("짓기 프로세스가 화면을 짓느라 바쁘다")
+        try:
+            reply = self.proc.call(obj)
+        finally:
+            self.gate.release()
+        self._inc("asks")
+        if reply is None:
+            raise TimeoutError("짓기 프로세스가 답하지 않았다")
+        return reply
+
     def _disable(self, why):
         if self.off is None and why:
             self.off = why
@@ -724,8 +743,8 @@ class Manager:
 
     # 재기
     def stats(self):
-        """재는 값 — 판정 수(serve·serve_rebuild·build_req·build_bg·direct·miss·fail·gate_busy·warm), 짓기 수·누적 초, 짓기
-        프로세스 CPU·RSS·띄운 수·시간 초과·죽음·RSS 다시 띄우기, 저장소 건수·바이트, 꺼진 사유."""
+        """재는 값 — 판정 수(serve·serve_rebuild·build_req·build_bg·direct·miss·fail·gate_busy·warm), 화면이 아닌
+        부탁(asks·ask_busy), 짓기 수·누적 초, 짓기 프로세스 CPU·RSS·띄운 수·시간 초과·죽음·RSS 다시 띄우기, 저장소 건수·바이트, 꺼진 사유."""
         with self._nlock:
             out, build_s = dict(self._n), self._build_s
         out.update(builds=out.get("builds", 0), build_s=round(build_s, 3), worker_cpu_s=round(self.proc.cpu_s(), 3),

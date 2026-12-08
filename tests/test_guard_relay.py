@@ -15,6 +15,8 @@ import pytest
 
 import console
 import issues
+import secretary
+import secretary_ledger
 import sessguard
 import tracker
 from helpers import LiveConsole, write_session
@@ -183,6 +185,174 @@ def test_a_storage_error_is_a_500(monkeypatch):
     monkeypatch.setattr(tracker, "connect", boom)
     assert issues.handle_relay_api("permit", "aaaaaaaa") == (
         500, {"ok": False, "msg": "저장소 오류: database is locked"})
+
+
+# ── 상시 비서(이슈 #20111) — 원장으로만 넘긴다 ─────────────────────────────
+
+SEC_NEW = "cccccccc"
+
+
+@pytest.fixture
+def sec(conn, alive, monkeypatch, tmp_path):
+    """원장을 막 갱신한 상시 비서 이슈와 거기 묶인 산 세션 aaaaaaaa. 띄울 폴더는 임시 폴더이고, 사람 알림은 부르면 터진다."""
+    table = f"{secretary_ledger.EMPTY}\n| 12-08 17:36 | `{{wd_bin}}/x` 가 안 된다 | 진행 | — | 본다 |"
+    body = f"{secretary_ledger.BEGIN}\n{secretary_ledger.HEAD}\n\n{table}\n{secretary_ledger.END}\n"
+    iid = tracker.create(conn, secretary.TITLE, body=body, tags=secretary_ledger.TAG, size="S")
+    tracker.add_session(conn, iid, "s", SID_A, "aaaaaaaa", notify=1)
+    tracker.add_log(conn, iid, f"{secretary_ledger.LOG_HEAD} 갱신 — 열린 일 1개")
+    write_session(sessguard.root(), SID_A, pid=11, status="busy")
+    alive[11] = "100"
+    monkeypatch.setattr(issues, "_place", lambda c, i: (str(tmp_path), None))
+
+    def told(*a, **kw):
+        raise AssertionError("사람에게 알리지 않는다 — 비서가 스스로 고친다")
+    monkeypatch.setattr(sessguard, "alert_relay_refused", told)
+    return iid
+
+
+def _other_primary(conn, sec):
+    """비서 이슈를 나중에 이어받은 세션 — 주 이슈가 다른 이슈다(주 이슈는 가장 먼저 붙은 것) → 그 이슈 번호."""
+    first = tracker.create(conn, "먼저 묶인 판", size="M")
+    tracker.add_session(conn, first, "s", SID_A, "aaaaaaaa")
+    conn.execute("UPDATE issue_session SET origin='inherit', attached_at='2026-12-08T09:00:00' WHERE issue_id=?", (sec,))
+    conn.commit()
+    return first
+
+
+def test_secretary_is_not_handed_over_without_its_ledger(conn, sec):
+    assert issues.handle_relay_api("permit", "aaaaaaaa") == (
+        409, {"ok": False, "msg": f"refused: 상시 비서는 handoff-relay --ledger {sec} 으로 넘긴다"})
+
+
+def test_a_secretary_bound_to_other_issues_too_is_still_refused(conn, sec):
+    """주 이슈가 다른 것이어도(나중에 붙은 비서 이슈) 묶인 이슈 가운데서 찾는다."""
+    first = _other_primary(conn, sec)
+    assert issues._relay_bound(conn, "aaaaaaaa")[0] == [first, sec]
+    code, obj = issues.handle_relay_api("permit", "aaaaaaaa")
+    assert code == 409 and f"--ledger {sec} " in obj["msg"]
+    code, obj = issues.handle_relay_api("permit", "aaaaaaaa", ledger=str(sec))
+    assert code == 200 and obj["issues"] == [first, sec]
+
+
+def test_permit_with_a_fresh_ledger_carries_the_prompt_and_the_folder(conn, sec, tmp_path):
+    code, obj = issues.handle_relay_api("permit", "aaaaaaaa", ledger=str(sec))
+    assert code == 200 and obj["ok"] and obj["issues"] == [sec] and obj["team"] is False
+    assert obj["cwd"] == str(tmp_path)
+    text = obj["prompt"]
+    assert text.startswith(f"관제소 이슈 #{sec} 「{secretary.TITLE}」 — 상시 비서 2세대.\n")
+    assert "앞 세대(aaaaaaaa)가 이미 했다" in text and f"handoff-relay --ledger {sec}" in text
+    assert "`{wd_bin}/x` 가 안 된다" in text and text.count("{wd_") == 1       # 원장 속 글자만 남고 지침·꼬리는 다 채웠다
+
+
+def test_permit_refuses_a_stale_ledger_without_calling_a_person(conn, sec, monkeypatch):
+    monkeypatch.setattr(sessguard, "clear_for_launch", lambda *a, **kw: pytest.fail("낡은 원장은 세션을 멈추기 전에 거절한다"))
+    tracker.add_session_chat(conn, sec, SID_A, "c0000000a", "socket", "이것도", [])
+    code, obj = issues.handle_relay_api("permit", "aaaaaaaa", ledger=str(sec))
+    assert code == 409 and "alerted" not in obj and "prompt" not in obj
+    assert obj["msg"].startswith(f"refused: #{sec} 원장부터 갱신하라") and "사람 말(" in obj["msg"]
+
+
+def test_ledger_flag_needs_a_bound_secretary_issue(conn, sec):
+    plain = tracker.create(conn, "판", size="M")
+    other = tracker.create(conn, "남의 비서", size="S", tags=secretary_ledger.TAG)
+    tracker.add_session(conn, plain, "s", SID_B, "bbbbbbbb")
+    for caller, n, want in (("bbbbbbbb", plain, "상시 비서 이슈가 아니다"), ("aaaaaaaa", other, "묶여 있지 않다"),
+                            ("dddddddd", sec, "묶여 있지 않다"), ("aaaaaaaa", 999999, "상시 비서 이슈가 아니다")):
+        code, obj = issues.handle_relay_api("permit", caller, ledger=str(n))
+        assert code == 409 and obj["msg"].startswith(f"refused: #{n} ") and want in obj["msg"], (caller, n, obj)
+    for bad in ("x", "-1", "0", "٣", "9" * 30):
+        assert issues.handle_relay_api("permit", "aaaaaaaa", ledger=bad)[0] == 400, bad
+
+
+def test_coordinator_refusal_comes_before_the_secretary_check(conn, sec, monkeypatch):
+    monkeypatch.setattr(issues.coord, "is_coord", lambda row: True)
+    for ledger in ("", str(sec)):
+        assert issues.handle_relay_api("permit", "aaaaaaaa", ledger=ledger) == (
+            409, {"ok": False, "msg": "refused: 이슈 조정자는 coord-handover 로 넘긴다 — handoff-relay 는 쓰지 않는다"})
+
+
+def test_permit_gives_an_expanded_folder(conn, sec, monkeypatch, tmp_path):
+    """묶인 경로는 `~/…` 글자 그대로일 수 있다 — handoff-relay 는 셸을 안 지나 그 글자를 폴더 이름으로 읽는다."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(issues, "_place", lambda c, i: ("~/repo", None))
+    assert issues.handle_relay_api("permit", "aaaaaaaa", ledger=str(sec))[1]["cwd"] == f"{tmp_path}/repo"
+
+
+def test_permit_refuses_when_the_folder_cannot_be_found(conn, sec, monkeypatch):
+    """세션을 멈출 수도 있는 가드보다 앞이다 — 뒤에서 거절하면 멈춘 세션만 잃는다."""
+    monkeypatch.setattr(sessguard, "clear_for_launch", lambda *a, **kw: pytest.fail("폴더를 못 찾으면 아무것도 안 멈춘다"))
+    monkeypatch.setattr(issues, "_place", lambda c, i: ("", issues.LaunchResult("refuse", code=409, reason="띄울 자리가 없다")))
+    assert issues.handle_relay_api("permit", "aaaaaaaa", ledger=str(sec)) == (
+        409, {"ok": False, "msg": f"refused: #{sec} 띄울 자리가 없다"})
+
+
+def _relay_record(monkeypatch, iid, **kw):
+    monkeypatch.setattr(issues.dispatch, "agents", lambda: [])
+    monkeypatch.setattr(issues.claude_run, "session_meta", lambda bg, agents=None, days=None:
+                        {"sid": "cccccccc-1111-4222-8333-944455556666", "name": "새 세대", "started": "2026-12-08T10:00:00"})
+    form = {"old_id8": ["aaaaaaaa"], "new_id8": [SEC_NEW], "stop": ["1"], **kw}
+    code, obj = issues.handle_relay_issue_api(iid, form)
+    assert code == 200, obj
+    return obj["lines"]
+
+
+def _flags(conn, iid, bg):
+    return tuple(conn.execute("SELECT keep, notify FROM issue_session WHERE issue_id=? AND bg_id=?", (iid, bg)).fetchone())
+
+
+def test_the_new_secretary_generation_is_kept_and_watched(conn, sec, monkeypatch):
+    """새 세대 행은 승계라 칸이 모두 기본값이다 — 살려 둠이 안 켜지면 배치 정리가 멈추고, 알림이 꺼지면 「세션 막힘」이 안 온다.
+    주 이슈가 다른 것이어도 비서 이슈의 행에 켠다. 옛 세대의 늦춘 정지는 거두지 않는다."""
+    first = _other_primary(conn, sec)
+    conn.execute("UPDATE issue_session SET keep=1 WHERE issue_id=?", (sec,))
+    conn.commit()
+    lines = _relay_record(monkeypatch, first)
+    assert "살려 둠    켬" in lines and [ln[:2] for ln in lines] == ["원장", "승계", "잠금", "살려", "정지"]
+    assert _flags(conn, sec, SEC_NEW) == (1, 1) and _flags(conn, first, SEC_NEW) == (0, 0)
+    [stop] = conn.execute("SELECT state, payload FROM work WHERE kind='stop'").fetchall()
+    assert stop["state"] == "queued" and json.loads(stop["payload"])["bg_id"] == "aaaaaaaa"
+
+
+def test_a_failed_notify_does_not_skip_the_keep(conn, sec, monkeypatch):
+    conn.execute("CREATE TRIGGER no_notify BEFORE UPDATE OF notify ON issue_session BEGIN SELECT RAISE(ABORT, '잠김'); END")
+    conn.commit()
+    lines = _relay_record(monkeypatch, sec)
+    [keep] = [ln for ln in lines if ln.startswith("살려 둠    ")]
+    assert keep.startswith("살려 둠    켬 · 알림은 못 켰다") and "잠김" in keep and lines[-1].startswith("정지    옛 세션 aaaaaaaa")
+    assert _flags(conn, sec, SEC_NEW) == (1, 0)
+
+
+def test_the_relay_says_when_the_new_generation_is_not_kept(conn, sec, monkeypatch):
+    """승계가 실패하면 켤 행이 없다 — 새 세대는 이미 떴으니 막지 않고 줄과 이슈 기록으로 말한다."""
+    monkeypatch.setattr(issues, "_attach_core", lambda *a: {"code": 404, "msg": "세션을 못 찾았다"})
+    lines = _relay_record(monkeypatch, sec)
+    assert any(ln.startswith("살려 둠    못 켬") for ln in lines) and lines[-1].startswith("정지    옛 세션 aaaaaaaa")
+    assert any("살려 둠을 켜지 못했다" in r["text"] for r in tracker.logs(conn, sec))
+
+
+def test_the_relay_counts_texts_that_reached_the_old_generation(conn, sec, monkeypatch):
+    """허가와 발사 사이에 옛 세대에 닿은 글은 새 세대의 원장에 없다 — 그 수를 말해 옛 세대가 넘기게 한다."""
+    code, _obj = issues.handle_relay_api("permit", "aaaaaaaa", ledger=str(sec))
+    assert code == 200
+    for k in range(2):
+        tracker.add_session_chat(conn, sec, SID_A, f"c0000000{k}", "socket", "이것도", [])
+    lines = _relay_record(monkeypatch, sec)
+    assert "남은 글    2건 — 새 세대에 넘겨라" in lines
+    assert [ln[:2] for ln in lines] == ["원장", "승계", "잠금", "살려", "남은", "정지"]
+
+
+def test_a_failed_count_does_not_stop_the_relay(conn, sec, monkeypatch):
+    monkeypatch.setattr(secretary, "texts_after_ledger", lambda *a: 1 // 0)
+    lines = _relay_record(monkeypatch, sec)
+    assert any(ln.startswith("남은 글    못 셌다") for ln in lines) and lines[-1].startswith("정지    옛 세션 aaaaaaaa")
+
+
+def test_an_ordinary_relay_has_no_keep_line(conn, monkeypatch):
+    iid = tracker.create(conn, "판", size="M", tags="상시비서실")
+    tracker.add_session(conn, iid, "s", SID_A, "aaaaaaaa", notify=1)
+    tracker.add_session_chat(conn, iid, SID_A, "c0000000a", "socket", "이것도", [])
+    assert [ln[:2] for ln in _relay_record(monkeypatch, iid)] == ["원장", "승계", "잠금", "정지"]
+    assert _flags(conn, iid, SEC_NEW) == (0, 0)
 
 
 # ── relay.py 와 같은 묶음을 보나 ─────────────────────────────────────────
@@ -442,6 +612,27 @@ def test_the_cli_asks_the_console_and_maps_the_answer_to_an_exit_code(conn, aliv
     [L] = tracker.leases_open(conn)
     assert (L["issue_id"], L["kind"], L["old_bg"], L["new_bg"]) == (
         iid, "relay", "aaaaaaaa", "cccccccc")
+
+
+def test_the_cli_carries_the_ledger_issue_and_the_whole_answer(conn, sec, monkeypatch, capsys, tmp_path):
+    """`permit <옛 bg> --ledger <N> --json` → 라우트 → 발사문과 폴더 왕복. `--json` 이 없으면 사유 한 줄이다."""
+    monkeypatch.setattr(console, "_read_token", lambda: "t0ken")
+    with LiveConsole() as lc:
+        rc, out, err = _cli(monkeypatch, capsys, "permit", "aaaaaaaa", "--ledger", str(sec), "--json", base=lc.base)
+        got = json.loads(out)
+        assert (rc, err, got["cwd"], got["issues"]) == (0, "", str(tmp_path), [sec]) and "2세대" in got["prompt"]
+        assert _cli(monkeypatch, capsys, "permit", "aaaaaaaa", "--ledger", str(sec), base=lc.base)[:2] == (0, got["msg"] + "\n")
+        rc, out, _err = _cli(monkeypatch, capsys, "permit", "aaaaaaaa", "--json", base=lc.base)
+        assert rc == 1 and f"--ledger {sec} " in json.loads(out)["msg"]
+
+
+def test_the_cli_rejects_a_bad_ledger_flag(stub, monkeypatch, capsys):
+    base, seen = stub
+    for args in (("--ledger",), ("--ledger", "x"), ("--ledger", "--json"), ("--json", "--ledger", "7"), ("--ledger", "7", "x")):
+        rc, out, err = _cli(monkeypatch, capsys, "permit", "aaaaaaaa", *args, base=base)
+        assert (rc, out) == (2, "") and "usage: relay-guard" in err, args
+    assert _cli(monkeypatch, capsys, "lease", "aaaaaaaa", "cccccccc", "--ledger", "7", base=base)[0] == 2
+    assert seen["paths"] == []
 
 
 def test_the_cli_facts_reads_title_and_chain_from_the_console(conn, monkeypatch, capsys):

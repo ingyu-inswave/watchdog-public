@@ -576,7 +576,8 @@ def test_rail_foot_on_and_off(monkeypatch):
             assert "data-wd-help" in foot and "이 화면 단축키" in foot and "<kbd>?</kbd>" in foot, mode
             assert 'href="/keys"' in foot and "keyboard" in foot, mode
             assert html.index('<a class="drfoot') > html.rindex('class="ditem'), mode      # 레일 맨 아래
-            assert html.endswith("</a></aside>"), mode
+            # 레일은 바닥 줄에서 끝난다 — 그 뒤는 메뉴 숫자 스크립트뿐이다(이슈 #20115)
+            assert html.endswith(f'</a></aside><script src="{ui.MENUCNT_JS_URL}"></script>'), mode
         monkeypatch.undo()
         ui.set_hotkeys(hotkeys.factory(), False)
         for mode, html in _rail_foot_cases(monkeypatch):

@@ -86,7 +86,7 @@ def test_sheet_keeps_the_team_mapping_sentences():
     assert not missing, missing
     cut = js.split("function menuHtml()", 1)[1].split("function openMenu", 1)[0]
     assert "data-peek" not in cut and "data-all" not in cut
-    assert ":has(.mcnt)[data-hk]::after{margin-left:4px}" in ui.TEAM_CSS
+    assert "a.ditem:has(>.mcnt)[data-hk]::after{margin-left:0;" in ui.CSS       # 숫자의 꼴은 공통 자산에 산다(이슈 #20115)
 
 
 def test_sheet_mine_reads_picks_and_edit_from_the_drawer():

@@ -11,6 +11,8 @@
   "fresh": {읽은 캐시 이름: 신선 기한까지 남은 초}}` 또는
   `{"ok": false, "error": 사유, "fp": 지문}`(캐시가 아예 없으면 `"miss": 캐시 이름` 도 싣는다).
   꼴이 틀린 요청(JSON 아님·칸 없음)도 `ok: false` 로 답하고 계속 받는다.
+- 화면이 아닌 부탁 하나 — `{"op": "menu-issues", "repos": 등록 판}` 은 메뉴의 이슈 수를 세어(`menucount.issue_count`,
+  이슈 #20115) `{"ok": true, "n": 수, "fp": 지문, "stale": [...]}` 로 답한다. 실패는 화면과 같은 `ok: false` 다.
 - 표준입력이 틀 경계에서 끝나면(EOF) 0 으로 나간다. 길이가 상한을 넘으면 틀 경계를 잃은 것이라 답 하나를 내고 1 로 나간다.
 
 표준출력에는 틀만 실린다 — 들머리에서 fd 1 을 따로 떼어 두고 fd 1 자리에는 stderr 를 꽂는다(import 의 print·자식 git 의
@@ -183,10 +185,34 @@ def warm():
     mymenu.warm()
 
 
+def _menu_issues(req, fp):
+    """메뉴의 이슈 수(머리말 「화면이 아닌 부탁」) — 낡은 세션 목록도 있는 값으로 센다(화면도 그렇다). 등록 판은 화면처럼 콘솔을 따른다."""
+    import auth
+    import config
+    import menucount
+    _STALE.clear()
+    _FRESH.clear()
+    _FAILING.clear()
+    try:
+        config.adopt_repos(req.get("repos"))
+        conn = auth.light_connect()
+        try:
+            n = menucount.issue_count(conn)
+        finally:
+            conn.close()
+    except CacheMiss as e:
+        return {"ok": False, "error": f"캐시 없음: {e.name}", "miss": e.name, "fp": fp}
+    except Exception as e:  # noqa: BLE001 — 못 셈은 콘솔이 그 칸에 적는다
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"[:500], "fp": fp}
+    return {"ok": True, "n": n, "fp": fp, "stale": sorted(_STALE)}
+
+
 def handle(data, fp):
     """요청 틀 본문(bytes) → 답 dict. 예외는 `ok: false` 로 접는다(`BaseException` 중 `CacheMiss` 도)."""
     try:
         req = json.loads(data)
+        if isinstance(req, dict) and req.get("op") == "menu-issues":
+            return _menu_issues(req, fp)
         key, ctx = req["key"], req["ctx"]
         if not (isinstance(key, list) and len(key) == 3 and isinstance(ctx, dict)):
             raise ValueError("요청 꼴이 아니다 — {key: [경로, 접두, 크롬], ctx: {...}}")

@@ -331,7 +331,7 @@
     var n=short?(a||t):(t||a);
     if(!n){
       var c=el.cloneNode(true);
-      /* 개수 배지(팀 레일 .mcnt, .badge)도 뺀다 — 안 빼면 「결정 12 g u」처럼 개수가 이름에 섞인다 */
+      /* 개수(메뉴 숫자 .mcnt — web/menucnt.js, .badge)도 뺀다 — 안 빼면 「결정 12 g u」처럼 개수가 이름에 섞인다 */
       Array.prototype.forEach.call(c.querySelectorAll('.msr,kbd,.mcnt,.badge'),function(x){x.remove();});
       n=c.textContent||'';
     }

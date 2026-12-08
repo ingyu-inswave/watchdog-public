@@ -1779,9 +1779,10 @@ def live_slot_html(conn, now=None, *, token="", facts=None, bodies=None):
     now = now or _dt.datetime.now().replace(microsecond=0)
     facts = queue_facts(conn, now) if facts is None else facts
     li = merge_rows.live_items(facts)
+    needs = merge_rows.halt_items(facts) + li["needs"]      # 정지 행이 맨 위, 머리 수도 함께 센다(이슈 #20115 결정 4)
     inner = ('<div class="mq-live" data-mplive>' + merge_rows_view.stale_line()
              + merge_rows_view.lanes_section(merge_rows.lane_rows(facts), bodies)
-             + merge_rows_view.list_section("needs", "손댈 것", str(len(li["needs"])), li["needs"], bodies)
+             + merge_rows_view.list_section("needs", "손댈 것", str(len(needs)), needs, bodies)
              + merge_rows_view.list_section("live", "도는 중 · 차례", merge_rows.live_head(li["live"]), li["live"],
                                             bodies)
              + '</div>')

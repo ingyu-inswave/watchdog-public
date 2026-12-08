@@ -789,6 +789,25 @@ a.ditem.on{background:var(--accent);color:var(--accent-ink);font-weight:650}
 a.ditem.sub{margin-left:13px;padding:8px;font-size:13.5px;
   border-left:2px solid var(--border);border-radius:0 9px 9px 0}
 a.ditem.sub.on{border-left-color:var(--accent)}
+/* 메뉴 숫자(이슈 #20115 결정 7·11·12·13·14·23) — `web/menucnt.js` 가 이슈·결정·머지 큐 칸에 붙이는 내가 볼 건수. 값 하나가 하단 탭·펼친
+   레일·접힌 레일·드로어·폰 시트에 같은 크기로 선다. 접힌 레일은 아래 1180px 블록, 「도구 모두」와 「메뉴」는 `team.css` 다. 못 셈(`.unk` 「?」)은
+   테두리만, 켜진 줄은 바탕이 강조색이라 뒤집는다(그 위 호박은 밝기가 거의 같다). 투명한 외곽선은 강제 색 모드에서만 보인다. */
+.mcnt{position:relative;display:inline-block;flex:none;min-width:16px;height:16px;padding:0 4px;border-radius:8px;
+  background:var(--warn);color:var(--surface);font-size:11px;font-weight:600;line-height:16px;text-align:center;
+  font-variant-numeric:tabular-nums;pointer-events:none;outline:1px solid transparent;outline-offset:-1px}
+.mcnt.unk{background:var(--surface);color:var(--muted);box-shadow:inset 0 0 0 1px var(--control-border)}
+a.ditem>.mcnt,.sli>.mcnt{margin-left:auto}
+/* 아이콘이 위에 선 칸(하단 탭·시트 그리드)은 아이콘 오른쪽 위. 두 글자부터는 오른쪽 끝을 재어 49px 칸(360px 폰)에서 안 잘리고, 넓은
+   칸에서는 아이콘 옆에 남는다 — 28 = 8 + 두 자리 폭 20, 35 = 8 + 「99+」 폭 27 */
+nav .mcnt,.sgi>.mcnt{position:absolute;top:2px;left:min(calc(50% + 8px),calc(100% - 16px));box-shadow:0 0 0 2px var(--surface)}
+nav .mcnt.w2,.sgi>.mcnt.w2{left:auto;right:max(0px,calc(50% - 28px))}
+nav .mcnt.w3,.sgi>.mcnt.w3{left:auto;right:max(0px,calc(50% - 35px))}
+nav .mcnt.unk,.sgi>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--control-border),0 0 0 2px var(--surface)}
+a.ditem.on>.mcnt,.sli.on>.mcnt,.sgi.on>.mcnt{background:var(--accent-ink);color:var(--accent)}
+a.ditem.on>.mcnt.unk,.sli.on>.mcnt.unk,.sgi.on>.mcnt.unk{background:var(--accent);color:var(--accent-ink);
+  box-shadow:inset 0 0 0 1px var(--accent-ink)}
+.sgi.on>.mcnt{box-shadow:0 0 0 2px var(--accent)}
+.sgi.on>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--accent-ink),0 0 0 2px var(--accent)}
 /* 빠른 액션 FAB(이슈 #143) — 우하단 스피드 다이얼. 토글은 드로어(.mtog)와
    같은 체크박스 관례다: 장애 대응 화면이라 스크립트가 죽어도 열리고 닫혀야
    한다. #140 의 맨위로 단독 버튼은 이 다이얼의 액션으로 통합됐다(사용자
@@ -1397,7 +1416,7 @@ nav{
   padding-bottom:env(safe-area-inset-bottom);
 }
 nav a{
-  flex:1;text-align:center;padding:7px 2px 8px;text-decoration:none;
+  position:relative;flex:1;text-align:center;padding:7px 2px 8px;text-decoration:none;
   color:var(--muted);font-size:10.5px;line-height:1.25;
 }
 nav a .ic{display:block;font-size:20px;line-height:1.2}
@@ -1632,6 +1651,8 @@ code{
      행이 쓰는 뒤집힌 잉크를 글자에도 준다 — 라이트 5.69:1 · 다크 6.60:1. g 를 누르는
      동안의 --text 갈래가 특이도로 이기므로 그 꼴도 함께 적는다. */
   a.ditem.on[data-hk]::after,body.hk-g a.ditem.on[data-hk]::after{color:var(--accent-ink)}
+  /* 숫자는 글쇠 글자 왼쪽 — 글자 칸을 같은 폭으로 잡아 줄마다 숫자가 세로로 맞는다(이슈 #20115) */
+  a.ditem:has(>.mcnt)[data-hk]::after{margin-left:0;min-width:24px;text-align:right}
   /* 레일 바닥 줄(#2345 판단 20) — 「이 화면 단축키 ?」, 끄면 「단축키 꺼짐 — 켜기」(`ui._rail_foot`). 레일 스크롤
      상자의 맨 아래에 붙여(sticky) 항목이 많아도 늘 보인다. 바탕은 레일 표면 — 좌우 그림자 두 장(10px,
      번짐 0)이 레일 padding 까지 덮는다(머리 `.dhead` 처럼 음수 margin -10px·padding 18px 로 덮던 꼴은 12항 3 — 간격 4의 배수 —
@@ -1679,6 +1700,12 @@ code{
   html.navfold a.ditem,html.navfold a.ditem.sub{font-size:0;gap:0;justify-content:center;
     padding:9px 0;margin-left:0;border-left:0;border-radius:8px}
   html.navfold a.ditem .msr{font-size:20px}
+  /* 접힌 레일의 숫자(이슈 #20115 결정 14) — 줄 밖 레일 여백(6px) 위로 4px 내밀어 아이콘을 비운다 */
+  html.navfold a.ditem{position:relative}
+  html.navfold a.ditem>.mcnt{position:absolute;top:0;right:-4px;margin:0;box-shadow:0 0 0 2px var(--surface)}
+  html.navfold a.ditem>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--control-border),0 0 0 2px var(--surface)}
+  html.navfold a.ditem.on>.mcnt{box-shadow:0 0 0 2px var(--accent)}
+  html.navfold a.ditem.on>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--accent-ink),0 0 0 2px var(--accent)}
   /* 아이콘 없는 항목(바로가기의 외부 링크 — `EXT_LINKS` 는 아이콘 없이 그린다)은
      글자가 0 이 되면 빈 클릭 영역만 남는다. 접힘 때만 외부 링크 글리프를 빌려
      자리를 지킨다 — subset 에 있는 이름이다(open_in_new). */
@@ -2431,7 +2458,7 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   .sli.on .msr{color:var(--accent-ink)}
   /* 전 화면 그리드 — 4열. 스물 몇 칸이 한 판에 든다. */
   .sgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;padding:1px 8px 4px}
-  .sgi{display:flex;flex-direction:column;align-items:center;gap:4px;
+  .sgi{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;
     padding:7px 3px;border-radius:11px;text-decoration:none;color:var(--text);
     font-size:10.5px;font-weight:600;text-align:center;line-height:1.2}
   .sgi .msr{font-size:20px;color:var(--muted)}
@@ -4597,6 +4624,9 @@ dialog.rsv.on::backdrop{opacity:1}
 .ngrp>.nx-row{border-top:0}
 .ngrp-n{margin:0 0 4px 32px;font-size:13px}
 .ngrp>.row.nrow{margin-left:32px}
+/* 알림 제목엔 주소가 통째로 실린다(「… — https://…/proto.html」) — 안 끊으면 글이 칸 밖으로 넘쳐 폰 쪽이 가로로 두 배 넓어지고
+   (layout viewport 778px) 바닥 내비가 「더 보기」를 덮는다(이슈 #20098) */
+.nrow .row-name{overflow-wrap:anywhere}
 .ngrp.none .ngrp-s{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;padding:12px 0;cursor:pointer;
   font-size:13px;color:var(--muted)}
 .ngrp.none .nx-t{display:inline;font-size:15px;font-weight:400;color:var(--muted)}

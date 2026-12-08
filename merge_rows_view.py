@@ -87,6 +87,19 @@ def item_html(item, body=None):
             + _body(key, body) + '</template></div>')
 
 
+def halt_html(item):
+    """손댈 것 맨 위 정지 행(이슈 #20115 결정 4) — 몸통이 없다. 누르면 `data-mqlane` 이 가리키는 줄(`lane-<키>`)의 판·시트가
+    열린다(`web/mq.js`). `data-mpkeep` 는 문서에서 유일한 열쇠라 줄 것을 겹쳐 달지 않고 제 것(`halt-<키>`)을 단다 — 없으면
+    이 행에 초점이 있는 동안 4초 조각이 자리를 안 바꾼다(`merge_band.js` `focusAt`)."""
+    key, title, tail = f'halt-{item["lane"]}', item["title"], item["tail"]
+    return (f'<div class="mq-item" id="{ui.esc(key)}" tabindex="-1" data-kind="halt" data-mpkeep="{ui.esc(key)}" '
+            f'data-mqlane="lane-{ui.esc(item["lane"])}">'
+            f'<button type="button" class="mq-row two" aria-label="{ui.esc(item["word"])} {ui.esc(title)}">' + _ic("halt")
+            + f'<span class="mq-main"><span class="mq-l1" title="{ui.esc(title)}">{ui.esc(title)}</span>'
+              f'<span class="mq-l2" title="{ui.esc(tail)}">{ui.esc(tail)}</span></span>'
+              '<span class="mq-tm num"></span></button></div>')
+
+
 def _cell_now(cell):
     kind, text = cell if cell else ("", "")
     ic = _ic(kind) if kind else ""
@@ -133,7 +146,8 @@ def lanes_section(lanes, bodies=None):
 
 def list_section(key, title, head, items, bodies=None, more_html="", sub_html=""):
     """목록 절 하나 — 행이 없으면 빈 글(절째 빠진다, 점검표 12). `bodies` 는 `{"mq<id>": html}`.
-    `sub_html` 은 절 머리 바로 아래 한 줄(오늘 끝남의 정지 집계, 이슈 #20102)."""
+    `sub_html` 은 절 머리 바로 아래 한 줄(오늘 끝남의 정지 집계, 이슈 #20102).
+    `lane` 이 있는 item 은 정지 행이다(`merge_rows.halt_items`)."""
     if not items:
         return ""
     bodies = bodies or {}
@@ -141,7 +155,8 @@ def list_section(key, title, head, items, bodies=None, more_html="", sub_html=""
             f'<div class="mq-sec-h">{ui.esc(title)} <span class="n num">{ui.esc(head)}</span></div>'
             + sub_html +
             '<div class="mq-list" data-rows>'
-            + "".join(item_html(it, bodies.get(f'mq{int(it["id"])}')) for it in items)
+            + "".join(halt_html(it) if it.get("lane") else item_html(it, bodies.get(f'mq{int(it["id"])}'))
+                      for it in items)
             + '</div>' + more_html + '</section>')
 
 
