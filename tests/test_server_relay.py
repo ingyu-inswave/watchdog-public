@@ -881,6 +881,37 @@ def test_forward_get_signed_and_stripped(run):             # A7
     assert not names & {"cookie", "authorization"}
 
 
+def test_talk_mine_get_and_drawer_post_pass_the_relay(run):
+    """#20071 12절 20 — 대화 면이 새로 쓰는 내 글 목록 GET 과 서랍 차례 저장 POST(폼 토큰)는 같은 출처(접두 아래 Referer)라
+    다른 대화 POST 처럼 문지기를 지나 콘솔로 그대로 간다(경로별 거르개는 없다)."""
+    seen = []
+
+    def fn(c, sid, req):
+        seen.append((req["method"], req["target"]))
+        sids.append(sid)
+        c.respond(sid, 200, [("Content-Length", "2")], b"ok")
+    sids = []
+    c = _open(run, fn)
+    ref = [("Referer", "https://h/c/alice/issues/7/talk")]
+    b = _browse(run, "/c/alice/issues/7/talk/mine?v=1:2:3", site="same-origin", headers=ref)
+    assert (b.status, b.read_all()) == (200, b"ok")
+    b.close()
+    form = b"token=tok&order=%5B%22last%22%5D"
+    b = _browse(run, "/c/alice/talk/drawer", method="POST", site="same-origin",
+                headers=ref + [("Content-Type", "application/x-www-form-urlencoded"), ("Content-Length", str(len(form)))],
+                body=form)
+    assert (b.status, b.read_all()) == (200, b"ok")
+    b.close()
+    assert seen == [("GET", "/issues/7/talk/mine?v=1:2:3"), ("POST", "/talk/drawer")]
+    assert wait_until(lambda: c.body_of(sids[1]) == form, 10)
+    # 같은 POST 라도 다른 사람 접두에서 시킨 것은 막는다(같은 검사)
+    b = _browse(run, "/c/alice/talk/drawer", method="POST", site="same-origin",
+                headers=[("Referer", "https://h/c/bob/x"), ("Content-Length", "0")])
+    assert b.status == 403
+    b.close()
+    assert len(seen) == 2
+
+
 def test_forward_keeps_the_query_and_root_target(run):
     seen = []
     _open(run, lambda c, sid, req: (seen.append(req["target"]), c.respond(sid, 204)))

@@ -249,3 +249,18 @@ def test_sheet_css_lives_outside_the_root_and_keeps_the_feel_values():
     assert "@media (prefers-reduced-motion:reduce){#sessionchat.talk>.tk-msheet{transition:none}}" in css
     assert "#sessionchat.talk>.tk-msheet[hidden]{display:none}" in css
     assert "#sessionchat.talk button.sl-m:focus-visible{outline:2px solid var(--accent);outline-offset:2px}" in css
+
+
+def test_menu_opener_is_drawer_tile():
+    """#20071 결정 18(16절 1·2·4) — 폰 ⋮ 손잡이는 ＋ 서랍 「메뉴」 칸(`[data-d=menu]`)이고 머리 줄 ⋮(`.tk-more`)는 없다. 메뉴 항목·
+    차례·이름은 #20061 그대로다."""
+    import re
+
+    import talkview
+    assert ".tk-more" not in ui.TALKMENU_JS and ".tk-more" not in ui.SESSIONCHAT_JS
+    assert "[data-d=menu]" in ui.TALKMENU_JS and "[data-d=menu]" in ui.SESSIONCHAT_JS
+    facts = {"pinned": False, "coord": False, "pm": "", "pe": "", "dm": "", "de": "", "rounds": 2}
+    h = talkview._menu_html(7, None, token="t", facts=facts)
+    assert re.findall(r'data-act="([a-z-]+)"', h) == ["pin", "model", "relaunch", "tl-open", "find", "sheet", "viewset", "kill"]
+    assert re.findall(r'<span class="l">([^<]+)</span>', h) == \
+        ["이슈 고정", "모델 바꾸기", "다시 띄우기", "이슈 정보", "대화 목록", "이 대화에서 찾기", "받는 세션 바꾸기", "보기 설정", "세션 끄기"]

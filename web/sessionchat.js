@@ -630,6 +630,9 @@ function bind(root){
     /* 앞 회차 줄 저절로 받기는 처음 자리를 잡은 뒤에 켠다 — 해시 이음매를 찾는 받기(`from=s:<sid8>`) 동안 흐름은 맨 위라 그 줄이
        보이고, 먼저 켜면 관찰자가 커서를 바꿔 이음매 조각을 낡은 것으로 버린다 */
     if (placed) watchOlder();
+    /* 조각을 그렸다 — 내 글 오가기(`web/talkmine.js`, 이슈 #20071)가 앞 회차를 받은 뒤 줄이 섰는지·조각 뿌리 `data-mine` 을 여기서
+       본다. `tk:state` 는 상태가 바뀔 때만이라(⋮ 메뉴가 모델 시트를 다시 그린다) 따로 낸다 */
+    if (talk && typeof root.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') root.dispatchEvent(new win.CustomEvent('tk:frag'));
   }
 
   /* ── 대화 면(이슈 #2245) — 처음 자리·커서·잠금·자판·면을 오갈 때 남기기 ─────────────────────────────────────────────── */
@@ -709,11 +712,12 @@ function bind(root){
     if (!f || f === from) return;
     from = f; cursor();
   }
-  /* 잘린 앞부분 단추(`[data-before]` = `<sid8>:<위치>`) — sid8 마다 작은 값 */
+  /* 잘린 앞부분 단추(`[data-before]` = `<sid8>:<위치>`) — sid8 마다 작은 값. 받기를 걸었으면 참 */
   function earlier(b){
     var m = /^([0-9a-f]{8}):(\d+)$/.exec(b.getAttribute('data-before') || ''), n = m ? parseInt(m[2], 10) : 0;
-    if (!m || (m[1] in before && before[m[1]] <= n)) return;
+    if (!m || (m[1] in before && before[m[1]] <= n)) return false;
     before[m[1]] = n; cursor();
+    return true;
   }
   /* 앞 회차 줄이 보이면 저절로 받는다(없으면 누름만) */
   function watchOlder(){
@@ -1730,7 +1734,7 @@ function bind(root){
   function q1(el, s){ return el && typeof el.querySelector === 'function' ? el.querySelector(s) : null; }
   function qa(el, s){ return el && typeof el.querySelectorAll === 'function' ? el.querySelectorAll(s) : []; }
   var bar = {subw: talk ? q1(root, '.tk-subw') : null, dot: talk ? q1(root, '.tk-dot') : null, hd: talk ? q1(root, '.hd') : null,
-             more: talk ? q1(root, '.tk-more') : null, menu: talk ? q1(root, '.tk-menu') : null,
+             more: talk ? q1(q1(form, '.tk-drawer'), '[data-d=menu]') : null, menu: talk ? q1(root, '.tk-menu') : null,
              back: talk ? q1(root, '.tk-back') : null, foot: talk ? q1(root, '.tk-mfoot') : null,
              plus: talk ? q1(form, '.tk-plus') : null, drawer: talk ? q1(form, '.tk-drawer') : null,
              lp: talk ? q1(form, '.tk-lp') : null, quick: talk ? q1(form, '.tk-quick') : null};
@@ -1986,16 +1990,28 @@ function bind(root){
   });
   /* 숨은 「대화 목록」 머리 단추가 하던 일 — 그 단추를 누른다(열기·닫기·시트는 `web/talklist.js` 몫) */
   function tlOpen(){ var b = q1(root, '.tk-tl'); if (b && b.click) b.click(); }
-  /* ⋮ 메뉴 — 바깥 누름·Esc·항목 고름에 닫힌다. 폰 머리 ⋮(`.tk-more`)와 데스크톱 머리 ⋮(`.tk-dmore`, 이슈 #20061 결정 19)가 같은
-     메뉴를 열고, 연 단추에 `aria-expanded` 를 달아 닫을 때 그 단추로 초점을 돌린다. 손가락·마우스로 열면(`click` 의 `detail > 0`)
-     초점은 메뉴 그릇, 자판으로 열면(`detail === 0`) 보이는 첫 줄이다 — 첫 줄이 「골라진 것」으로 읽히지 않게(10절). ↑↓ 로 옮긴다.
-     줄은 `.tk-mi` 가운데 `hidden` 이 아닌 것이고, 넓은 창은 CSS 가 숨기는 옮겨 가기 묶음(`.tk-mg2`)을 뺀다(초점이 안 가는 줄에서
-     ↑↓ 가 멈추지 않게) */
+  /* ⋮ 메뉴 — 바깥 누름·Esc·항목 고름에 닫힌다. 폰 ＋ 서랍 「메뉴」 칸(`[data-d=menu]`, 이슈 #20071 결정 18 — 머리 줄 ⋮ 는 걷었다)과
+     데스크톱 머리 ⋮(`.tk-dmore`, 이슈 #20061 결정 19)가 같은 메뉴를 열고, 연 단추에 `aria-expanded` 를 달아 닫을 때 그 단추로 초점을
+     돌린다 — 서랍 칸은 닫힌 서랍 안이라 그 대신 ＋ 다(12절 13). 서랍 칸으로 열면 서랍을 먼저 닫고(그래야 작성 줄 자리가 정해진다)
+     작성 줄 위에서 위로 연다(`menuPlace`). 순서 바꾸기 모드(뿌리 `tk-dedit`) 동안은 칸을 눌러도 열지 않는다. 손가락·마우스로 열면
+     (`click` 의 `detail > 0`) 초점은 메뉴 그릇, 자판으로 열면(`detail === 0`) 보이는 첫 줄이다 — 첫 줄이 「골라진 것」으로 읽히지
+     않게(10절). ↑↓ 로 옮긴다. 줄은 `.tk-mi` 가운데 `hidden` 이 아닌 것이고, 넓은 창은 CSS 가 숨기는 옮겨 가기 묶음(`.tk-mg2`)을
+     뺀다(초점이 안 가는 줄에서 ↑↓ 가 멈추지 않게) */
   bar.dmore = talk ? q1(root, '.tk-dmore') : null;
   bar.opener = null;
   function items(){
     var wide = !(phone && phone.matches);
     return Array.prototype.filter.call(qa(bar.menu, '.tk-mi'), function(x){ return !x.hidden && !(wide && has(x, 'tk-mg2')); });
+  }
+  /* 서랍 칸으로 연 메뉴의 자리 — 아래 끝은 작성 줄(폼) 위 4px, 높이 한도는 머리 줄 아래 8px 까지(넘으면 메뉴 안에서 굴린다). 값은
+     뿌리 기준이고 CSS 변수(`--tk-mb`·`--tk-mh`)로 넘겨 폰 꼴 CSS 만 쓴다(넓은 창 ⋮ 자리를 건드리지 않는다) */
+  function menuPlace(){
+    var st = bar.menu.style;
+    if (!st || !st.setProperty || !form || !form.getBoundingClientRect || !root.getBoundingClientRect) return;
+    var f = form.getBoundingClientRect(), r = root.getBoundingClientRect(), h = bar.hd ? bar.hd.offsetHeight || 0 : 0;
+    if (!f.height) return;
+    st.setProperty('--tk-mb', Math.round(r.bottom - f.top + 4) + 'px');
+    st.setProperty('--tk-mh', Math.max(0, Math.round(f.top - r.top - h - 12)) + 'px');
   }
   function menuSet(on, refocus, key, by){
     if (!bar.menu || bar.menu.hidden === !on) return;
@@ -2005,13 +2021,21 @@ function bind(root){
     if (b) b.setAttribute('aria-expanded', on ? 'true' : 'false');
     bar.opener = on ? b : null;
     if (on) {
+      if (b && b === bar.more) menuPlace();
       barSync();
       var f = key ? items()[0] : bar.menu;
       if (f && f.focus) f.focus();
-    } else if (refocus && b && b.focus) b.focus();
+    } else if (refocus) {
+      var to = b && b === bar.more ? bar.plus : b;
+      if (to && to.focus) to.focus();
+    }
   }
   function opener(b){
     if (b) b.addEventListener('click', function(e){
+      if (b === bar.more) {
+        if (has(root, 'tk-dedit')) return;
+        drawerSet(false);
+      }
       var open = bar.menu.hidden || bar.opener !== b;
       if (!bar.menu.hidden) menuSet(false);
       if (open) menuSet(true, false, !(e && e.detail > 0), b);
@@ -2052,7 +2076,8 @@ function bind(root){
     });
     bar.drawer.addEventListener('click', function(e){
       var t = e.target && e.target.closest ? e.target.closest('button,a') : null;
-      if (t) drawerSet(false);                       /* 받는 세션·글자 크기·이슈 정보 — 파일 칸(label)은 고른 뒤(change) 닫는다 */
+      /* 받는 세션·글자 크기·이슈 정보 — 파일 칸(label)은 고른 뒤(change) 닫는다. 순서 바꾸기 동안(뿌리 `tk-dedit`)은 열어 둔다 */
+      if (t && !has(root, 'tk-dedit')) drawerSet(false);
     });
   }
   /* 보내기 길게 누르기(모든 폭) — 450ms(움직임 10px 넘으면 취소), 일하는 중이고 보낼 글·파일이 있을 때만 메뉴를 연다. 연 뒤
@@ -2166,20 +2191,21 @@ function bind(root){
       });
     }
   }
-  /* 뜬 것 닫기 — 바깥 누름(⋮ 메뉴·길게 누르기 메뉴·서랍)과 Esc(문서 잡기 단계 — 셸의 Esc 동작보다 먼저, 닫을 것이 있을 때만 먹는다) */
+  /* 뜬 것 닫기 — 바깥 누름(⋮ 메뉴·길게 누르기 메뉴·서랍)과 Esc(문서 잡기 단계 — 셸의 Esc 동작보다 먼저, 닫을 것이 있을 때만 먹는다).
+     순서 바꾸기 동안(뿌리 `tk-dedit`)의 서랍은 건드리지 않는다 — 바깥 누름·Esc 는 `web/talkdrawer.js` 가 모드에서 나가는 데 쓴다 */
   if (talk && document.addEventListener) {
     document.addEventListener('pointerdown', function(e){
       var t = e.target;
       if (bar.menu && !bar.menu.hidden && !bar.menu.contains(t) && !inOpener(t)) menuSet(false);
       if (bar.lp && !bar.lp.hidden && !bar.lp.contains(t) && !(btn && btn.contains(t))) lpSet(false);
-      if (bar.drawer && !bar.drawer.hidden && !bar.drawer.contains(t) && !bar.plus.contains(t)
+      if (bar.drawer && !bar.drawer.hidden && !has(root, 'tk-dedit') && !bar.drawer.contains(t) && !bar.plus.contains(t)
           && !(sheet && sheet.contains && sheet.contains(t))) drawerSet(false);
     }, true);
     document.addEventListener('keydown', function(e){
       if (e.key !== 'Escape') return;
       if (bar.menu && !bar.menu.hidden) menuSet(false, true);
       else if (bar.lp && !bar.lp.hidden) { lpSet(false); if (btn && btn.focus) btn.focus(); }
-      else if (bar.drawer && !bar.drawer.hidden) { drawerSet(false); if (bar.plus.focus) bar.plus.focus(); }
+      else if (bar.drawer && !bar.drawer.hidden && !has(root, 'tk-dedit')) { drawerSet(false); if (bar.plus.focus) bar.plus.focus(); }
       else return;
       e.preventDefault(); e.stopPropagation();
     }, true);
@@ -2200,8 +2226,28 @@ function bind(root){
             tools: ((sig && sig.tools) || []).map(function(t){ return t.name; }), bgN: sig && sig.subs ? sig.subs.n : 0,
             shell: v.kind === 'shell', unread: unread && unread.length ? unread.length : 0};
   }
+  /* 내 글 오가기가 쓰는 손(이슈 #20071, `web/talkmine.js`) — `from` 은 앞 회차 커서(`s:<sid8>`)로 바꿔 곧바로 받고, `unfold` 는 배치
+     세션을 편다(접지 않는다), `earlier` 는 그 세션의 잘린 앞부분 단추를 한 걸음 누른다(단추가 없으면 거짓), `pends` 는 보내는 중
+     말풍선(`{mid, text, files[{name, img}]}`, 서버가 아직 mid 를 안 줬으면 빈 글), `composeHold` 는 폰 작성 줄을 잠시 숨기는 뿌리
+     class `tk-hold`(순서 바꾸기도 쓴다), `toLine` 은 그 줄을 흐름 위 끝에서 `off` 아래에(맨 아래 붙들기를 푼다), `toEnd` 는 맨 아래 */
+  function mineFrom(c){ if (!c) return; from = String(c); cursor(); }
+  function mineUnfold(s){ if (!s || unfoldSids[s]) return; unfoldSids[s] = true; foldSync(); }
+  function mineEarlier(s){
+    var hit = null;
+    each(logEl(), '[data-before]', function(b){ if (!hit && String(b.getAttribute('data-before') || '').indexOf(s + ':') === 0) hit = b; });
+    return !!hit && earlier(hit);
+  }
+  function minePends(){
+    return Object.keys(pends).map(Number).sort(function(a, b){ return a - b; }).map(function(n){
+      var p = pends[n];
+      return {mid: p.mid || '', text: p.text || '', files: p.files.map(function(f){ return {name: f.name || '', img: isPic(f)}; })};
+    });
+  }
+  function composeHold(on){ if (on) root.classList.add('tk-hold'); else root.classList.remove('tk-hold'); }
   if (talk) root.scApi = {post: post, op: function(name, data){ return op(name, data); }, refresh: refresh,
-                          kill: function(){ openConfirm({}); }, state: menuState};
+                          kill: function(){ openConfirm({}); }, state: menuState,
+                          from: mineFrom, unfold: mineUnfold, earlier: mineEarlier, pends: minePends, composeHold: composeHold,
+                          toLine: function(el, off){ return toLine(el, off); }, toEnd: toEnd, body: body};
   look();
 
   /* 탭이 숨으면 주기와 시간 제한을 멈추고 기다리는 요청을 끊는다(기다리지 않는 요청은 곧 오니 둔다). 다시 보이면 기다리지 않는

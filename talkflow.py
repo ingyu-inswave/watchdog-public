@@ -92,6 +92,19 @@ def threads(conn, iid, *, agents=None, registry=None, path_for=transcript.path_f
     return out
 
 
+def drawable(t, session=""):
+    """그 실의 세션 기록 줄을 흐름에 그리나(설계 6.3) — sid 를 풀었고 기록 자리가 있고, 이 이슈에만 붙었거나 `?session=` 꼴이다.
+    그리면 그 실의 글 행은 말풍선(열쇠 `m:<mid>`)이 되고, 못 그리면 글 행의 `[대화]` 로그가 이력 줄로 남는다(짝 1·5). `build` 와
+    내 글 목록(`talkmine`, 이슈 #20071 — 항목 `key`)이 이 한 판정을 함께 쓴다."""
+    return bool(t["sid"]) and (t["only"] or bool(session)) and bool(t["path"])
+
+
+def field_issue(issue):
+    """기술지원 이슈인가(`fieldstart.FIELD_TAG` 태그) — 짝 5 는 그 이슈에서만 돈다. `build` 와 `talkmine` 이 함께 쓴다."""
+    import fieldstart              # 늦은 import — fieldstart 가 issues 를 import 한다
+    return fieldstart.FIELD_TAG in str((issue or {}).get("tags") or "").split(",")
+
+
 def parse_from(s):
     """`from` 커서 — 지역 시각 글(`YYYY-MM-DDTHH:MM:SS`) 또는 `s:<sid8>` 면 그대로, 아니면 ""."""
     s = s if isinstance(s, str) else ""
@@ -554,7 +567,6 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     이음매는 회차마다 선다. 남과 나눈 실은 `?session=` 꼴일 때만 대화를 싣는다(6.3).
     `relay` 는 인계 중 값(`talkview.relay_of`, 없으면 None) — 결과 `relay` 칸에 그대로 싣고, 새 세대 실의 줄은 받은 글 뜻 줄이
     「받아 둠 — n회차가 읽기 시작하면 넘긴다」다(`LogCtx` 의 `now_kind="relay"`, 판정 C26)."""
-    import fieldstart              # 늦은 import — fieldstart 가 issues 를 import 한다
     issue = tracker.get(conn, iid) or {}
     ths = threads(conn, iid, agents=agents, registry=registry, path_for=path_for)
     win = window(ths, issue.get("created") or "", frm=parse_from(frm), session=session)
@@ -573,7 +585,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     chats = [dict(r) for r in conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? ORDER BY id", (int(iid),))]
     paired = pair({"logs": logs, "events": evs, "chats": chats, "threads": ths, "leases": tracker.leases_of(conn, iid),
                    "decisions": tracker.decisions(conn, iid),
-                   "field": fieldstart.FIELD_TAG in str(issue.get("tags") or "").split(",")})
+                   "field": field_issue(issue)})
     entries, by_mid = [], []           # by_mid — 말풍선이 그려졌을 때만 빠지는 로그 (mid, 항목), 실을 다 돈 뒤 가른다
     for i, ev in enumerate(evs):
         if ev["kind"] == "round" or (ev["at"] and ev["at"] < start):
@@ -618,7 +630,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     for t in win["in"]:
         fold = t["sid8"] if t["seam"] == "commit" and t["batch"] else ""
         cut, lines, sid = None, [], t["sid"]
-        if sid and sid not in drawn and (t["only"] or session) and t["path"]:
+        if sid not in drawn and drawable(t, session):
             drawn.add(sid)
             rows, cut = read_rows(t["path"], since_ms=since, full=t is last, start=cursors.get(t["sid8"]))
             v = view(sid, rows, sid == recv)

@@ -280,3 +280,78 @@ def test_missing_pygments_style_only_drops_that_theme(monkeypatch):
         assert "[data-theme=term-cool])" not in css and "[data-theme=term-dark]) .hl .k{" in css
     finally:
         talkview._theme_hl_css.cache_clear()
+
+
+# ── 내 글 강조(이슈 #20071 작업 3) — 토큰 · 대비 · 규칙 ──────────────────────────────────────────
+
+def _mine_pcts():
+    """팔레트마다 `--mine-pct` — 기본 밝음(`:root`)·기본 어두움(OS 다크 질의 안)·터미널 아홉. 없으면 None."""
+    css = (WEB / "shell.css").read_text(encoding="utf-8")
+    root = css.split(":root{", 1)[1].split("\n}", 1)[0]
+    dark = css.split("@media (prefers-color-scheme:dark){", 1)[1].split("\n  }", 1)[0]
+
+    def pick(blk):
+        m = re.search(r"--mine-pct:\s*(\d+)%", blk)
+        return int(m.group(1)) if m else None
+    out = {"default-light": pick(root), "default-dark": pick(dark)}
+    for t in TERMS:
+        out[t] = pick(css.split(f"#sessionchat.talk[data-theme={t}]{{")[1].split("}")[0])
+    return out
+
+
+def _mine_palettes():
+    """`--mine-bg` 대비를 잴 팔레트 — 이름 → 토큰(r,g,b). 기본 밝음·어두움은 셸 첫·둘째 선언."""
+    css = (WEB / "shell.css").read_text(encoding="utf-8")
+    out = {}
+    for which, name in ((0, "default-light"), (1, "default-dark")):
+        out[name] = {n: _hex(re.findall(r"--" + n + r":\s*(#[0-9a-fA-F]{3,6})\b", css)[which])
+                     for n in ("text", "muted", "ok", "accent", "bg", "surface")}
+    out.update(_palettes())
+    return out
+
+
+def test_mine_tokens_in_every_palette():
+    pct = _mine_pcts()
+    assert set(pct) == {"default-light", "default-dark", *TERMS}
+    assert all(isinstance(v, int) and 0 <= v <= 18 for v in pct.values()), pct
+    assert pct["default-light"] == 10 and pct["default-dark"] == 18
+    assert pct["term-dark"] == 12 and pct["term-light"] == 10
+    talk = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    block = talk.split("#sessionchat.talk{--mine-bg:", 1)[1].split("}", 1)[0]
+    assert block.startswith("color-mix(in srgb,var(--accent) var(--mine-pct),var(--surface))")
+    assert "--mine-line:color-mix(in srgb,var(--accent) 40%,var(--surface))" in block
+    assert "--mine-edge:var(--accent)" in block
+
+
+def test_mine_contrast():
+    """내 글 칸 위 글자 `--text`·`--muted`·`--ok` 4.5:1, 띠(`--mine-edge`=강조색)는 칸·흐름 바탕 위 3:1.
+    섞음은 CSS `color-mix(in srgb)` 처럼 부호화된 값을 성분별로 섞는다(`_talk_backgrounds` 와 같은 셈)."""
+    pct = _mine_pcts()
+    bad = []
+    for name, tok in _mine_palettes().items():
+        p = pct[name] / 100
+        bg = tuple(a * p + s * (1 - p) for a, s in zip(tok["accent"], tok["surface"]))
+        for fg in ("text", "muted", "ok"):
+            if _ratio(tok[fg], bg) < 4.5:
+                bad.append((name, fg, round(_ratio(tok[fg], bg), 2)))
+        for place, under in (("칸", bg), ("바탕", tok["bg"]), ("카드", tok["surface"])):
+            if _ratio(tok["accent"], under) < 3:
+                bad.append((name, "edge/" + place, round(_ratio(tok["accent"], under), 2)))
+    assert bad == []
+
+
+def test_mine_rule_left_edge():
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    rules = {}
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        rules.setdefault(sel.strip(), body)  # 같은 선택자는 첫 규칙(질의 안 덮어쓰기는 폭만 바꾼다)
+    bubble = rules["#sessionchat.talk .ln.mine>div"]
+    assert "background:var(--mine-bg)" in bubble
+    assert "inset 4px 0 0 var(--mine-edge)" in bubble and "inset 0 0 0 1px var(--mine-line)" in bubble
+    assert "font-weight:600" in rules["#sessionchat.talk .ln.mine .who"]
+    term = rules["#sessionchat.talk[data-theme^=term] .ln.mine>div"]
+    assert "box-shadow:inset 4px 0 0 var(--mine-edge)" in term and "--mine-line" not in term
+    assert "padding:4px 12px 4px 28px" in term
+    assert 'content:"›"' in rules["#sessionchat.talk[data-theme^=term] .ln.mine>div::before"]
+    # 작업 4 의 가리킴 테(outline)를 막지 않는다
+    assert not [s for s, b in rules.items() if ".ln.mine" in s and "outline" in b]

@@ -675,11 +675,13 @@ def _plain_console(monkeypatch):
 # 고쳤다 — 두 파일만 844c849~1 것으로 되돌리면 main(e8bfac4)과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2333 게이트 red 수리).
 # #20012(폰 검색 창 탭 줄 — web/shell.css, 셸 스크립트 searchwin.js)가 세 화면을 다시 찍었는데 골든을 안 고쳤다 — 두 파일만
 # main(c318d03) 것으로 되돌리면 main 과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2346 게이트 red 수리).
+# #20071(대화 면 내 글 찾기 — web/shell.css)가 세 화면을 다시 찍었는데 골든을 안 고쳤다 — shell.css 만 main(61dc575) 것으로
+# 되돌리면 main 과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2351 게이트 red 수리).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "745c61ecebb9effca53f77702141f1cdb545ee4eb7639eb0b09e7015324d130b"),
-    "/issues": (200, "8ebf49044c939e8387c05cf58075898dfd842bebb7c197de6ba32b6d20ddfd29"),
-    "/settings": (200, "60e97fcc2a99785fa56d29bc832475dfe8b35186da1062d9ff5b743c64998864"),
+    "/": (200, "a91cf4806d59d6e879f5fb2c3f40e0d1c6f4ce316db9558a405c083386d0ef46"),
+    "/issues": (200, "187b726f4fe32073baa006ee48de085d8000be0934a7f5e1077e24a04d09ca10"),
+    "/settings": (200, "37b46fd97f5d039bcb7019d74495f7f45418107ef8774fe4d8cc32241275e7f6"),
 }
 
 

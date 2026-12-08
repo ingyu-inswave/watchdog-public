@@ -821,9 +821,9 @@ def _messenger_page(monkeypatch, title="[기술지원] 2026-12-05 관제소2 —
     return iid, page
 
 
-def test_phone_header_has_back_full_title_subtitle_and_more(monkeypatch):
-    """머리줄 셋 — [‹](이슈 목록) · 제목 덩이(정보 면으로, 제목 전문 + 부제) · [⋮](메뉴를 연다). 옛 손잡이는 그대로 함께 선다
-    (넓은 창이 쓴다 — CSS 가 폭으로 가른다)."""
+def test_phone_header_has_back_full_title_subtitle(monkeypatch):
+    """머리줄 — [‹](이슈 목록) · 제목 덩이(정보 면으로, 제목 전문 + 부제). 폰 ⋮ 는 ＋ 서랍 「메뉴」 칸으로 갔다(#20071 결정 18).
+    옛 손잡이는 그대로 함께 선다(넓은 창이 쓴다 — CSS 가 폭으로 가른다)."""
     title = "[기술지원] 2026-12-05 관제소2 — 폰 머리줄이 제목을 다 보여야 한다"
     iid, page = _messenger_page(monkeypatch, title)
     head = page[page.index('<header class="hd">'):page.index("</header>")]
@@ -832,11 +832,31 @@ def test_phone_header_has_back_full_title_subtitle_and_more(monkeypatch):
     assert tt and tt.group(1) == f"/issues/{iid}"
     assert f'<span class="tk-tt1">{ui.esc(title)}</span>' in tt.group(2)
     assert '<span class="tk-subt">' in tt.group(2) and f"#{iid}" in tt.group(2)
-    more = re.search(r'<button type="button" class="tk-more"[^>]*>', head).group(0)
-    assert 'aria-haspopup="menu"' in more and 'aria-expanded="false"' in more and 'aria-controls="tk-menu"' in more
-    assert ui.icon("more_vert") in head
+    assert head.count(ui.icon("more_vert")) == 1             # 넓은 창 ⋮(`.tk-dmore`) 하나
     for old in ('class="tk-id"', 'class="tk-title"', '<nav class="faces"', "tk-tl", "tk-views", "tk-view1", "tk-fz1"):
         assert old in head                             # 넓은 창 손잡이는 그대로다
+
+
+def test_phone_bar_has_no_more(monkeypatch):
+    """#20071 결정 18·16절 1 — 폰 머리 줄 ⋮(`.tk-more`)는 없고 넓은 창 ⋮(`.tk-dmore`)는 그대로 하나. 같은 메뉴를 여는 폰 손잡이는
+    ＋ 서랍 「메뉴」 칸이다."""
+    _iid, page = _messenger_page(monkeypatch)
+    assert page.count('class="tk-more"') == 0 and page.count("tk-more") == 0
+    assert page.count('class="btn ghost tk-dmore"') == 1
+    tile = re.search(r'<button type="button" class="tk-dt" data-d="menu"[^>]*>', _sc_form(page)).group(0)
+    assert 'aria-haspopup="menu"' in tile and 'aria-expanded="false"' in tile and 'aria-controls="tk-menu"' in tile
+
+
+def test_compose_row_unchanged(monkeypatch):
+    """#20071 Global Constraints — 폰 작성 줄은 [＋][글 칸][보내기] 그대로, 단추를 더하지 않는다(칩 자리·＋·글 칸·보내기 차례)."""
+    _iid, page = _messenger_page(monkeypatch)
+    form = _sc_form(page)
+    row = form[:form.index('<div class="tk-drawer"')]
+    marks = ['class="tk-whoslot"', 'class="tk-plus"', "<textarea", 'class="btn pri"']     # 보내기(잠금이면 띄우기 링크) 자리
+    at = [row.index(m) for m in marks]
+    assert at == sorted(at)
+    before = re.findall(r'<button [^>]*class="([^"]+)"', row[:row.index("<textarea")])
+    assert before and set(before) <= {"tk-who", "tk-plus"}            # 칩(받는 세션)과 ＋ — 그 밖 단추 없음
 
 
 def _menu(page):
@@ -997,8 +1017,8 @@ def test_phone_css_hides_old_controls_and_keeps_cards_and_two_button_line():
     # 넓은 창은 새 조각을 모두 숨긴다
     base = css[:css.index(_PHONE_HEAD)]
     tail = base[base.rindex("#sessionchat.talk .tk-back"):]
-    assert tail.startswith("#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-more,"
-                           "#sessionchat.talk>.tk-menu,")
+    assert tail.startswith("#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk>.tk-menu,")
+    assert ".tk-more" not in css                         # 폰 머리 줄 ⋮ 자리 규칙은 걷혔다(#20071 16절 3)
     assert "{display:none}" in tail
 
 

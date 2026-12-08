@@ -11,7 +11,7 @@ import codeview
 import ui
 
 WEB = pathlib.Path(__file__).resolve().parent.parent / "web"
-SHELL_VARS = ("surface", "surface-2", "add-bg", "del-bg", "muted")
+SHELL_VARS = ("surface", "surface-2", "add-bg", "del-bg", "muted", "accent")  # accent: 내 글 `--mine-line` 섞음(#20071)이 푼다
 
 
 def _hex(h):

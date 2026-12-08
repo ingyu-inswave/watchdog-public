@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=24760180b4) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=0150333c17) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -19,6 +19,9 @@
   /* UA 위젯(스크롤바·기본 폼 컨트롤·자동완성 배경)까지 테마를 따라오게 한다.
      이걸 빼면 다크에서 폼 컨트롤만 밝게 남아 글자가 안 읽히는 조합이 생긴다. */
   color-scheme: light dark;
+  /* 내 글 칸(이슈 #20071)에 섞는 강조색 비율 — 밝음 10%·어두움 18%, 터미널 팔레트는 아래 블록마다. 칸 위 글자 4.5:1·띠 3:1 은
+     `tests/test_talk_theme.py` 가 잰다. 섞은 토큰(`--mine-bg` 등)은 `web/talk.css` 에서 대화 면 뿌리에 둔다. */
+  --mine-pct:10%;
   --bg:#f6f7f9; --surface:#fff; --surface-2:#f0f2f5;
   --text:#14171a; --muted:#5b6570; --border:#dfe3e8;
   --accent:#0b63ce; --accent-ink:#fff;
@@ -59,6 +62,7 @@
     --bg:#0f1216; --surface:#171b21; --surface-2:#1e242c;
     --text:#e7ecf2; --muted:#9aa6b2; --border:#2a323c;
     --accent:#4c9aff; --accent-ink:#08121f;
+    --mine-pct:18%;
     --ok:#5ddb9a; --ok-bg:#12281d;
     --warn:#f0b866; --warn-bg:#2a2011;
     --danger:#ff8a80; --danger-bg:#2c1614; --danger-ink:#1a0605;
@@ -2907,7 +2911,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
    위 AA 4.5 이상 — 그물 `tests/test_talk_theme.py`. `--control-border` 는 덮지 않는다 — 셸 라이트·다크 값이 터미널 바탕 위에서 모두
    3:1 을 넘고, 셸에 그 선언은 둘뿐이어야 한다(`tests/test_delegate_view.py`). term-dark·term-light 뒤 일곱 덩이는 시안(리포트 2212)
    값에 대비 맞춤을 건 것이다 — 밝기만 밀어 4.5 를 채우고 색상·채도는 둔다 */
-#sessionchat.talk[data-theme=term-dark]{color-scheme:dark;
+#sessionchat.talk[data-theme=term-dark]{color-scheme:dark;--mine-pct:12%;
   --bg:#0d1117;--surface:#0d1117;--surface-2:#161b22;--text:#e6edf3;--muted:#9da7b3;--border:#30363d;
   --accent:#56d364;--accent-ink:#04140a;--ok:#56d364;--ok-bg:#0f2a17;--warn:#e3b341;--warn-bg:#2a2108;
   --danger:#ff7b72;--danger-bg:#2d1214;--danger-ink:#1a0605;
@@ -2915,7 +2919,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   --mark-bg:#5c4613;--shadow:0 1px 2px rgba(0,0,0,.4);
   --sel-bg:color-mix(in srgb,var(--accent) 20%,var(--surface));
   --scrim:color-mix(in srgb,var(--bg) 64%,transparent);--pop-shadow:0 8px 32px color-mix(in srgb,var(--bg) 80%,transparent)}
-#sessionchat.talk[data-theme=term-light]{color-scheme:light;
+#sessionchat.talk[data-theme=term-light]{color-scheme:light;--mine-pct:10%;
   --bg:#ffffff;--surface:#ffffff;--surface-2:#f3f4f1;--text:#1b1f24;--muted:#565f69;--border:#d6dad3;
   --accent:#116329;--accent-ink:#ffffff;--ok:#116329;--ok-bg:#e4f4e8;--warn:#7a4d00;--warn-bg:#fbf1dc;
   --danger:#b3261e;--danger-bg:#fdeceb;--danger-ink:#ffffff;
@@ -2923,7 +2927,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   --mark-bg:#fbe2a2;--shadow:0 1px 2px rgba(0,0,0,.06),0 1px 8px rgba(0,0,0,.04);
   --sel-bg:color-mix(in srgb,var(--accent) 12%,var(--surface));
   --scrim:color-mix(in srgb,var(--text) 32%,transparent);--pop-shadow:0 8px 32px color-mix(in srgb,var(--text) 24%,transparent)}
-#sessionchat.talk[data-theme=term-teal]{color-scheme:dark;
+#sessionchat.talk[data-theme=term-teal]{color-scheme:dark;--mine-pct:12%;
   --bg:#002b36;--surface:#002b36;--surface-2:#073642;--text:#c5cfcf;--muted:#9ba8a8;--border:#0f4a57;
   --accent:#30b9af;--accent-ink:#000000;--ok:#30b9af;--ok-bg:#084249;--warn:#d4a000;--warn-bg:#223e2d;
   --danger:#ec8c8a;--danger-bg:#263b43;--danger-ink:#000000;
@@ -2931,7 +2935,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   --mark-bg:#4a5423;--shadow:0 1px 2px rgba(0,0,0,.4);
   --sel-bg:color-mix(in srgb,var(--accent) 20%,var(--surface));
   --scrim:color-mix(in srgb,var(--bg) 64%,transparent);--pop-shadow:0 8px 32px color-mix(in srgb,var(--bg) 80%,transparent)}
-#sessionchat.talk[data-theme=term-paper]{color-scheme:light;
+#sessionchat.talk[data-theme=term-paper]{color-scheme:light;--mine-pct:10%;
   --bg:#fdf6e3;--surface:#fdf6e3;--surface-2:#eee8d5;--text:#33464d;--muted:#4f6369;--border:#d9d2bd;
   --accent:#1b6862;--accent-ink:#ffffff;--ok:#1b6862;--ok-bg:#d9dfce;--warn:#785b00;--warn-bg:#e8ddbf;
   --danger:#b9221f;--danger-bg:#f2d4c4;--danger-ink:#ffffff;
@@ -2939,7 +2943,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   --mark-bg:#cec094;--shadow:0 1px 2px rgba(0,0,0,.06),0 1px 8px rgba(0,0,0,.04);
   --sel-bg:color-mix(in srgb,var(--accent) 12%,var(--surface));
   --scrim:color-mix(in srgb,var(--text) 32%,transparent);--pop-shadow:0 8px 32px color-mix(in srgb,var(--text) 24%,transparent)}
-#sessionchat.talk[data-theme=term-phosphor]{color-scheme:dark;
+#sessionchat.talk[data-theme=term-phosphor]{color-scheme:dark;--mine-pct:12%;
   --bg:#050a05;--surface:#050a05;--surface-2:#0b140b;--text:#3dff6e;--muted:#2bb34e;--border:#164d22;
   --accent:#9dffb6;--accent-ink:#000000;--ok:#9dffb6;--ok-bg:#1d3121;--warn:#e6ff5c;--warn-bg:#293113;
   --danger:#ff6b5c;--danger-bg:#2d1a13;--danger-ink:#000000;
@@ -2947,7 +2951,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   --mark-bg:#546023;--shadow:0 1px 2px rgba(0,0,0,.4);
   --sel-bg:color-mix(in srgb,var(--accent) 20%,var(--surface));
   --scrim:color-mix(in srgb,var(--bg) 64%,transparent);--pop-shadow:0 8px 32px color-mix(in srgb,var(--bg) 80%,transparent)}
-#sessionchat.talk[data-theme=term-amber]{color-scheme:dark;
+#sessionchat.talk[data-theme=term-amber]{color-scheme:dark;--mine-pct:12%;
   --bg:#0f0a00;--surface:#0f0a00;--surface-2:#1a1200;--text:#ffb33c;--muted:#c98a26;--border:#4a3510;
   --accent:#ffd27a;--accent-ink:#000000;--ok:#ffd27a;--ok-bg:#352a14;--warn:#fff08a;--warn-bg:#352f16;
   --danger:#ff6b4a;--danger-bg:#351a0c;--danger-ink:#000000;
@@ -2955,7 +2959,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   --mark-bg:#635a30;--shadow:0 1px 2px rgba(0,0,0,.4);
   --sel-bg:color-mix(in srgb,var(--accent) 20%,var(--surface));
   --scrim:color-mix(in srgb,var(--bg) 64%,transparent);--pop-shadow:0 8px 32px color-mix(in srgb,var(--bg) 80%,transparent)}
-#sessionchat.talk[data-theme=term-hc]{color-scheme:dark;
+#sessionchat.talk[data-theme=term-hc]{color-scheme:dark;--mine-pct:12%;
   --bg:#000000;--surface:#000000;--surface-2:#121212;--text:#ffffff;--muted:#d0d0d0;--border:#5a5a5a;
   --accent:#4de1ff;--accent-ink:#000000;--ok:#4de1ff;--ok-bg:#0c2429;--warn:#ffd400;--warn-bg:#292200;
   --danger:#ff6e6e;--danger-bg:#291212;--danger-ink:#000000;
@@ -2963,7 +2967,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   --mark-bg:#594a00;--shadow:0 1px 2px rgba(0,0,0,.4);
   --sel-bg:color-mix(in srgb,var(--accent) 20%,var(--surface));
   --scrim:color-mix(in srgb,var(--bg) 64%,transparent);--pop-shadow:0 8px 32px color-mix(in srgb,var(--bg) 80%,transparent)}
-#sessionchat.talk[data-theme=term-warm]{color-scheme:dark;
+#sessionchat.talk[data-theme=term-warm]{color-scheme:dark;--mine-pct:12%;
   --bg:#272822;--surface:#272822;--surface-2:#33342c;--text:#f8f8f2;--muted:#b8b39b;--border:#49483e;
   --accent:#a6e22e;--accent-ink:#000000;--ok:#a6e22e;--ok-bg:#3b4624;--warn:#e6db74;--warn-bg:#46452f;
   --danger:#ff8fb2;--danger-bg:#4a3839;--danger-ink:#000000;
@@ -2971,7 +2975,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
   --mark-bg:#6a673f;--shadow:0 1px 2px rgba(0,0,0,.4);
   --sel-bg:color-mix(in srgb,var(--accent) 20%,var(--surface));
   --scrim:color-mix(in srgb,var(--bg) 64%,transparent);--pop-shadow:0 8px 32px color-mix(in srgb,var(--bg) 80%,transparent)}
-#sessionchat.talk[data-theme=term-cool]{color-scheme:dark;
+#sessionchat.talk[data-theme=term-cool]{color-scheme:dark;--mine-pct:12%;
   --bg:#2e3440;--surface:#2e3440;--surface-2:#3b4252;--text:#eceff4;--muted:#b7bfcd;--border:#4c566a;
   --accent:#8fc4d3;--accent-ink:#000000;--ok:#8fc4d3;--ok-bg:#3e4b58;--warn:#ebcb8b;--warn-bg:#4c4c4c;
   --danger:#ecadb2;--danger-bg:#4c4752;--danger-ink:#000000;
@@ -5263,6 +5267,9 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
   /* 주 단추는 시트 바닥(엄지 자리)에 붙인다 — 내용이 짧아도 시트(58%) 맨 아래, 길면 스크롤 중에도 바닥에 남는다 */
   .sheet.sdet:has(.sd-foot){display:flex;flex-direction:column}
   .sheet.sdet:has(.sd-foot)>.sd-body{flex:1 0 auto;display:flex;flex-direction:column}
+  /* 손잡이·머리는 줄지 않는다 — 세로 flex 라 내용이 시트보다 길어지면 손잡이가 26px→4px 로 눌려, 늦게 온 진단이 실리는 순간
+     × 단추가 22px 뛰어올라 막 누른 탭이 아래 줄에 떨어졌다(이슈 #20086, 머지 게이트 flaky). web/repos.css 의 `.rs-step` 시트와 같은 처방 */
+  .sheet.sdet:has(.sd-foot)>:is(.shandle,.shead){flex:none}
   .sd-foot{position:sticky;bottom:0;margin:auto -16px 0;padding:12px 16px 0;background:var(--surface)}
   .sd-foot form{margin:0}
   .sd-foot .sd-b.sd-pri{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;padding:0 16px;

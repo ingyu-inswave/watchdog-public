@@ -1,0 +1,178 @@
+"""＋ 서랍 칸 차례(`talkdrawer`, 이슈 #20071 결정 29·36·37·38, 12절 22·23) — 읽기 관대·쓰기 엄격·그리기 차례·저장 POST·서랍 그리기.
+
+DB·토큰은 conftest 가 임시로 돌린다."""
+import html
+import json
+import re
+
+import pytest
+
+import config
+import console
+import people
+import talk_data as tk
+import talkdrawer
+import talkview
+import tracker
+import ui
+from helpers import LiveConsole
+
+TILES = talkdrawer.TILES
+
+
+def _put(conn, raw):
+    people.pref_set(conn, talkdrawer.KEY, None, raw)
+
+
+def _raw(conn):
+    return people.pref_get(conn, talkdrawer.KEY, None, None)
+
+
+def test_load_tolerant():
+    conn = tracker.connect()
+    assert talkdrawer.load(conn) == []                       # 행 없음
+    for bad in ("{", '{"a":1}', "3", '"pic"', "null"):
+        _put(conn, bad)
+        assert talkdrawer.load(conn) == [], bad
+    _put(conn, '["last", 3, "last", "gone"]')
+    assert talkdrawer.load(conn) == ["last", "gone"]         # 글자 아닌 칸은 버리고, 겹침은 앞 것, 모르는 열쇠는 남긴다
+
+
+def test_order_tolerates_broken_pref():
+    assert talkdrawer.order([], TILES) == list(TILES)
+    assert talkdrawer.order([], (k for k in TILES)) == list(TILES)       # 한 번만 도는 반복자도 칸을 잃지 않는다
+    assert TILES == ("pic", "cam", "file", "sid", "fz", "info", "menu", "list", "last") and talkdrawer.EDIT == "edit"
+
+
+def test_order_rule():
+    assert talkdrawer.order(["last", "gone", "menu", "pic"], TILES) == \
+        ["last", "menu", "pic", "cam", "file", "sid", "fz", "info", "list"]
+    # 칸 묶음을 좁히면 그 안에서만 — 모르는 열쇠와 묶음 밖 칸은 그리지 않는다
+    assert talkdrawer.order(["last", "pic"], ("pic", "cam")) == ["pic", "cam"]
+
+
+@pytest.mark.parametrize("raw,why", [
+    ('["pic","pic"]', "겹친"), ('["pic",""]', "빈 칸"), ('["pic","edit"]', "붙박이"), ('["pic","gone"]', "모르는 칸"),
+    ('{"a":1}', "배열"), ('"pic"', "배열"), ("[", "JSON"), ("", "JSON"), ('["pic",3]', "글자여야"),
+])
+def test_save_strict(raw, why):
+    conn = tracker.connect()
+    _put(conn, '["cam"]')
+    code, msg = talkdrawer.save(conn, raw)
+    assert code == 400 and why in msg and "\n" not in msg
+    assert _raw(conn) == '["cam"]'
+
+
+def test_save_keeps_unknown_saved_keys():
+    conn = tracker.connect()
+    _put(conn, '["gone","pic"]')
+    assert talkdrawer.save(conn, '["pic","gone","cam"]') == (200, "ok")
+    assert talkdrawer.load(conn) == ["pic", "gone", "cam"]
+    assert talkdrawer.save(conn, "[]") == (200, "ok") and talkdrawer.load(conn) == []
+    # 저장값에서 빠진 모르는 열쇠는 다시 받지 않는다
+    assert talkdrawer.save(conn, '["gone"]')[0] == 400
+
+
+# ── 라우트 POST /talk/drawer ────────────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def live(monkeypatch):
+    monkeypatch.setattr(config, "BASE_PATH", "")
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    with LiveConsole() as c:
+        yield c
+
+
+def _stored():
+    conn = tracker.connect()
+    try:
+        return _raw(conn)
+    finally:
+        conn.close()
+
+
+def test_post_without_token_403(live):
+    code, _loc, body = live.post("/talk/drawer", {"order": '["last"]'})
+    assert code == 403 and "토큰 불일치" in body and _stored() is None
+    code, _loc, body = live.post("/talk/drawer", {"order": '["last"]'}, token="bad")
+    assert code == 403 and "토큰 불일치" in body and _stored() is None
+
+
+def test_post_saves(live):
+    code, _loc, body = live.post("/talk/drawer", {"order": '["last","pic"]'}, token="tok")
+    assert (code, body.strip()) == (200, "ok") and json.loads(_stored()) == ["last", "pic"]
+    code, _loc, body = live.post("/talk/drawer", {"order": '["last","last"]'}, token="tok")
+    assert code == 400 and "겹친" in body and json.loads(_stored()) == ["last", "pic"]
+
+
+# ── 서랍 그리기(`talkview._drawer_html`) ─────────────────────────────────────────────────────────────
+
+def _drawer(saved, mine=2, off=""):
+    return talkview._drawer_html(7, None, off, saved=saved, mine=mine)
+
+
+def _keys(h):
+    return re.findall(r' data-d="([a-z]+)"', h)
+
+
+def test_drawer_html_order_and_edit_last():
+    h = _drawer(["last"])
+    assert _keys(h) == ["last", "pic", "cam", "file", "sid", "fz", "info", "menu", "list", "edit"]
+    names = {k: re.search(r'data-d="' + k + r'"[^>]*>.*?<span>([^<]+)</span>', h, re.S).group(1) for k in _keys(h)}
+    assert names == {"pic": "사진", "cam": "카메라", "file": "파일", "sid": "받는 세션", "fz": "글자 크기", "info": "이슈 정보",
+                     "menu": "메뉴", "list": "내 글 목록", "last": "마지막 내 글", "edit": "순서 바꾸기"}
+    assert ('<button type="button" class="tk-dt" data-d="menu" aria-haspopup="menu" aria-expanded="false" '
+            f'aria-controls="tk-menu">{ui.icon("more_vert")}<span>메뉴</span></button>') in h
+    assert f'data-d="list" data-act="mine-list">{ui.icon("person_search")}<span>내 글 목록</span>' in h
+    assert f'data-d="last" data-act="mine-last">{ui.icon("person")}<span>마지막 내 글</span>' in h
+    assert f'data-d="edit" data-act="drawer-edit">{ui.icon("drag_indicator")}<span>순서 바꾸기</span>' in h
+    # 있는 여섯 칸의 동작·꼴은 그대로(#2395) — 파일 셋은 label + input, 받는 세션은 시트, 글자 크기는 뜬 칸, 이슈 정보는 링크
+    assert len(re.findall(r'<label class="tk-dt" data-d="(?:pic|cam|file)">', h)) == 3
+    assert 'data-d="sid" data-act="sheet"' in h and 'data-d="fz" data-fzopen' in h and '<a class="tk-dt" data-d="info" href="/issues/7">' in h
+    box = re.search(r'<div class="tk-drawer"[^>]*>', h).group(0)
+    assert json.loads(html.unescape(re.search(r'data-order="([^"]*)"', box).group(1))) == ["last"]
+    assert 'data-save="/talk/drawer"' in box and 'data-dflt="pic,cam,file,sid,fz,info,menu,list,last"' in box
+    assert 'id="tk-drawer-7"' in box and box.endswith(" hidden>")
+
+
+def _hidden(h):
+    return sorted(re.findall(r' data-d="([a-z]+)"[^>]* hidden>', h))
+
+
+def test_mine_tiles_hidden_without_mine():
+    """내 글이 없으면(`mine == 0`) 두 칸은 저장값 자리 그대로 그리되 `hidden` 이다(결정 38 — 칸이 안 서고 빈자리 없이 당겨진다).
+    첫 글을 보내면(새로 읽지 않는다) `web/talkmine.js` 가 조각 뿌리 `data-mine` 을 보고 그 칸을 다시 세운다 — 칸이 DOM 에 있어야 한다."""
+    h = _drawer(["last", "pic", "gone"], mine=0)
+    assert _keys(h) == ["last", "pic", "cam", "file", "sid", "fz", "info", "menu", "list", "edit"]
+    assert _hidden(h) == ["last", "list"]
+    assert _hidden(_drawer(["last", "pic", "gone"], mine=1)) == []
+    raw = html.unescape(re.search(r'data-order="([^"]*)"', h).group(1))
+    assert json.loads(raw) == ["last", "pic", "gone"]          # 원본은 그대로 — JS 가 저장할 때 보존한다
+
+
+def test_drawer_save_url_has_the_base(monkeypatch):
+    monkeypatch.setattr(config, "BASE_PATH", "/watchdog/c/alice")
+    assert 'data-save="/watchdog/c/alice/talk/drawer"' in _drawer([])
+
+
+def test_page_draws_the_drawer_from_the_saved_order(monkeypatch):
+    """`render_page` 가 같은 연결에서 저장값과 내 글 수를 읽어 서랍을 그린다 — 내 글이 없는 이슈는 두 칸이 숨는다."""
+    import commits
+    monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
+    conn = tracker.connect()
+    iid = tracker.create(conn, "서랍", size="S")
+    _put(conn, '["info","last"]')
+    conn.commit()
+    code, page = talkview.render_page("tok", iid, agents={}, registry=None)
+    assert code == 200
+    drawer = page[page.index('<div class="tk-drawer"'):]
+    drawer = drawer[:drawer.index("</form>")]
+    assert _keys(drawer) == ["info", "last", "pic", "cam", "file", "sid", "fz", "menu", "list", "edit"]
+    assert _hidden(drawer) == ["last", "list"]
+    sid, _bg = tk.session(conn, iid, 0, n=1)
+    tk.chat(conn, iid, 10, sid, "c0000000a", "글")
+    code, page = talkview.render_page("tok", iid, agents={}, registry=None)
+    drawer = page[page.index('<div class="tk-drawer"'):]
+    drawer = drawer[:drawer.index("</form>")]
+    assert _keys(drawer) == ["info", "last", "pic", "cam", "file", "sid", "fz", "menu", "list", "edit"]
+    assert _hidden(drawer) == []

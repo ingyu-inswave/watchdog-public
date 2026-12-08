@@ -4,12 +4,18 @@
    색은 셸 `:root` 토큰만 쓴다 — 이 파일에 색 값이 없어 다크는 셸 토큰이 따른다. 글자는 `.sc` 의 12/13/14(판단 1).
    화면 배치(머리 줄·흐름 스크롤·바닥 칸)는 이 파일 끝 「화면 배치」 절이다. */
 
-/* 세 줄 꼴(판단 9) — 내 글은 오른쪽 말풍선, 세션 글은 왼쪽 맨글, 이력은 아이콘 + 흐린 13px 한 줄. 시각 칸은 오른쪽 끝 */
+/* 내 글 강조 토큰(이슈 #20071 결정 2) — 있는 토큰을 섞을 뿐 새 색 값이 없다. 이 뿌리 자리에서 풀려야 터미널 팔레트의 `--accent`·`--surface` 를
+   따라간다(`:root` 에 두면 팔레트가 덮기 전 값으로 굳는다). 섞는 비율 `--mine-pct` 는 팔레트마다 셸 CSS 에 있다 */
+#sessionchat.talk{--mine-bg:color-mix(in srgb,var(--accent) var(--mine-pct),var(--surface));
+  --mine-line:color-mix(in srgb,var(--accent) 40%,var(--surface));--mine-edge:var(--accent)}
+/* 세 줄 꼴(판단 9) — 내 글은 오른쪽 말풍선, 세션 글은 왼쪽 맨글, 이력은 아이콘 + 흐린 13px 한 줄. 시각 칸은 오른쪽 끝.
+   모든 내 글에 왼쪽 4px 강조 띠 + 옅은 칸 + 굵은 이름표, 기본 테마는 말풍선 안쪽 1px 테를 더한다. 가리킴 테(outline)는 이 규칙이 막지 않는다 */
 #sessionchat.talk .ln time{font-size:var(--fs-meta);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;color:var(--muted)}
 #sessionchat.talk .ln.mine{grid-template-columns:minmax(0,1fr) auto;background:none;border:0;margin:calc(var(--zk,1px) * 8) 0;padding-top:calc(var(--zk,1px) * 4);padding-bottom:calc(var(--zk,1px) * 4)}
 #sessionchat.talk .ln.mine>.msr{display:none}
-#sessionchat.talk .ln.mine>div{justify-self:end;min-width:0;max-width:min(85%,560px);background:var(--surface-2);border-radius:12px;padding:calc(var(--zk,1px) * 8) 12px}
-#sessionchat.talk .ln.mine .who{display:block;font-size:var(--fs-meta);font-weight:400;color:var(--muted);margin-bottom:calc(var(--zk,1px) * 4)}
+#sessionchat.talk .ln.mine>div{justify-self:end;min-width:0;max-width:min(85%,560px);background:var(--mine-bg);border-radius:12px;padding:calc(var(--zk,1px) * 8) 12px calc(var(--zk,1px) * 8) 16px;
+  box-shadow:inset 4px 0 0 var(--mine-edge),inset 0 0 0 1px var(--mine-line)}
+#sessionchat.talk .ln.mine .who{display:block;font-size:var(--fs-meta);font-weight:600;color:var(--text);margin-bottom:calc(var(--zk,1px) * 4)}
 #sessionchat.talk .ln.mine .lad{justify-content:flex-end}
 #sessionchat.talk .ln.say{margin:calc(var(--zk,1px) * 4) 0;font-size:var(--fs-body)}
 #sessionchat.talk .ln.say .who{display:block;font-size:var(--fs-meta);font-weight:400;color:var(--muted)}
@@ -517,6 +523,59 @@ body:has(#sessionchat.talk){padding:0}
     border-width:1px 0 0;border-radius:16px 16px 0 0;padding-bottom:12px}
 }
 
+/* ── 내 글 모아 보기(이슈 #20071 Task 5, 결정 19~22) — 폰은 셸 시트(`.sheet`, 뿌리 밖)에, 넓은 창은 머리 줄 아래 오른쪽 판(`.tk-mlist`,
+   뿌리 안)에 같은 `.tk-ml` 이 선다. 글은 시트 쪽도 쓰니 `#sessionchat` 로 가두지 않는다(`.tm-sh` 와 같은 사정 — 토큰을 다시 쥔다).
+   글자 12·14·15, 굵기 400·600, 간격 4 배수, 한 건 최소 48px, 숫자 `tabular-nums`. 시안 `mock.css` 「내 글 모아 보기」 값 그대로 ── */
+.tk-ml{--fs-meta:12px;--fs-body:14px;--w-strong:600;--tap:32px;display:flex;flex-direction:column;box-sizing:border-box;min-height:0;
+  color:var(--text);font-size:var(--fs-body);line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere}
+@media (pointer:coarse){.tk-ml{--tap:44px}}
+.tk-ml .ml-top{flex:none}
+.tk-ml .ml-sh{display:flex;align-items:center;gap:8px;min-height:var(--tap);padding:0 4px 0 16px}
+.tk-ml .ml-sh h2{flex:1 1 auto;min-width:0;margin:0;font-size:15px;font-weight:var(--w-strong);line-height:1.5}
+.tk-ml .ml-x{display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--tap);height:var(--tap);margin:0;padding:0;
+  border:0;border-radius:999px;background:none;color:var(--muted);cursor:pointer}
+.tk-ml .ml-x:hover{background:var(--surface-2)}
+.tk-ml .ml-x .msr{font-size:20px;vertical-align:0}
+.tk-ml .ml-flt{padding:4px 16px 8px}
+.tk-ml .ml-q{display:block;width:100%;box-sizing:border-box;height:var(--tap);margin:0;padding:0 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:var(--fs-body)}
+.tk-ml .ml-body{position:relative;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 0 8px}
+.tk-ml .ml-gh{position:sticky;top:0;z-index:1;margin:0;padding:8px 16px 4px;background:var(--surface);color:var(--muted);
+  font-size:var(--fs-meta);font-weight:400;line-height:1.5;font-variant-numeric:tabular-nums}
+.tk-ml .ml-row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;column-gap:8px;align-items:start;box-sizing:border-box;width:100%;
+  min-height:48px;margin:0;padding:8px 16px;border:0;border-radius:0;background:none;color:var(--text);font:inherit;text-align:left}
+.tk-ml button.ml-row{cursor:pointer}
+.tk-ml button.ml-row:hover{background:var(--surface-2)}
+.tk-ml .ml-row[aria-current=true]{background:var(--sel-bg)}
+.tk-ml .ml-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.tk-ml .ml-row .no{font-size:var(--fs-meta);line-height:1.75;color:var(--muted);font-variant-numeric:tabular-nums;text-align:right}
+.tk-ml .ml-row .t1{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;font-size:var(--fs-body);line-height:1.5}
+.tk-ml .ml-row .t1 .msr{font-size:16px;color:var(--muted);margin-right:4px;vertical-align:-3px}
+.tk-ml .ml-row .t1 .only,.tk-ml .ml-row .t1 .who{color:var(--muted)}
+.tk-ml .ml-row .t1 .who{margin-right:4px}
+.tk-ml .ml-row .tm{display:flex;flex-direction:column;align-items:flex-end;font-size:var(--fs-meta);line-height:1.5;color:var(--muted);
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.tk-ml .ml-row mark{background:var(--mark-bg);color:var(--text);font-weight:var(--w-strong)}
+.tk-ml .ml-row.gone{cursor:default}
+.tk-ml .ml-row.gone .t1{display:block;color:var(--muted)}
+.tk-ml .ml-state{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:16px;color:var(--muted);font-size:var(--fs-body);line-height:1.5}
+.tk-ml .ml-state.err{color:var(--danger)}
+.tk-ml .ml-state .msr{font-size:20px;vertical-align:0}
+.tk-ml .ml-b{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:var(--tap);margin:0;padding:0 12px;
+  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:var(--fs-body);cursor:pointer}
+.tk-ml .ml-b:hover{background:var(--surface-2)}
+/* 넓은 창 판 — 머리 줄 아래 오른쪽(`--hdh` 는 JS 가 잰 머리 줄 높이). 폭이 좁은 마우스 창은 거의 가로 가득 */
+#sessionchat.talk .tk-mlist{position:absolute;top:var(--hdh,56px);right:8px;z-index:12;display:flex;flex-direction:column;box-sizing:border-box;
+  width:min(480px,calc(100% - 16px));max-height:min(70%,600px);background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  box-shadow:var(--pop-shadow);overflow:hidden}
+#sessionchat.talk .tk-mlist[hidden]{display:none}
+#sessionchat.talk .tk-mlist>.tk-ml{flex:1 1 auto}
+/* 셸 시트 안 — 머리·거르기 칸은 서고 목록만 굴린다 */
+@media (max-width:1179px) and (pointer:coarse){
+  .sheet.sdet:has(>.tk-ml){display:flex;flex-direction:column;overflow:hidden}
+  .sheet>.tk-ml{flex:1 1 auto;min-height:0}
+}
+
 /* 흐름 글자 크기(판 2, 결정 9) — `web/talkzoom.js` 가 뿌리에 `--fz` 하나를 건다. 흐름 상자·올리는 중 칸 안에서만 `--fs-*` 를
    그 비율로 다시 정하고(머리 줄·바닥 칸은 `.sc` 의 12/13/14 그대로), 글자 크기 선언이 없어 body 15px 을 물려받던 말풍선·도구 줄
    이름도 같은 비율로(사전 점검 P5). 셸 `.md` 의 고정 크기(13.5·12·13·14)는 흐름 안에서 덮는다 — 100% 에서는 모두 지금 값이다.
@@ -802,7 +861,7 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk[data-theme^=term]{--mono:var(--term-mono);font-family:var(--term-mono);background:var(--bg);color:var(--text);
   --control-border:var(--muted)}
 /* 내 글 — 오른쪽 말풍선 대신 터미널 입력 줄 꼴: 왼쪽 정렬, 머리 `›`, 옅은 바탕 한 덩이 */
-#sessionchat.talk[data-theme^=term] .ln.mine>div{justify-self:stretch;max-width:none;position:relative;border-radius:4px;padding:4px 12px 4px 28px}
+#sessionchat.talk[data-theme^=term] .ln.mine>div{justify-self:stretch;max-width:none;position:relative;border-radius:4px;padding:4px 12px 4px 28px;box-shadow:inset 4px 0 0 var(--mine-edge)}
 #sessionchat.talk[data-theme^=term] .ln.mine>div::before{content:"›";position:absolute;left:12px;top:4px;color:var(--accent);font-weight:700}
 #sessionchat.talk[data-theme^=term] .ln.mine .lad{justify-content:flex-start}
 
@@ -846,25 +905,65 @@ body:has(#sessionchat.talk){--colcap:none}
   #sessionchat.talk.fzpop .tk-thm{top:calc(56px + var(--tap) + 22px)}
 }
 
+/* ── 내 글 오가기(이슈 #20071 결정 7·8·12절 5~13) ───────────────────────────────────────────────────────────────────────
+   넓은 창 모델 줄(`.sc-subslot`) 오른쪽에 「내 글 목록」·「마지막 내 글」(`.tk-mined`, 한 줄 `.tk-subrow`). 오가는 동안 오가기 줄
+   (`.tk-mnav` — [× ][제자리로][목록] · 「내 글 n/m」 · [↑][↓], 안은 `web/talkmine.js` 가 짓는다)이 넓은 창은 모델 줄 자리를, 폰은 작성
+   줄 자리(뿌리 `tk-hold`, 아래 폰 블록)를 빌린다 — 줄을 더하지 않는다. 높이는 누르는 자리 `--tap`(마우스 32·손가락 44). 경고 줄
+   (`.tk-mwarn`)은 작성 줄 바로 위. 흐름 위에 뜨는 것은 없다(결정 6) */
+#sessionchat.talk .tk-subrow{display:flex;align-items:center;gap:8px;min-width:0}
+#sessionchat.talk .tk-subrow>.sc-subslot>*{flex:1 1 auto;min-width:0}
+#sessionchat.talk .tk-mined{display:flex;flex:none;align-items:center;gap:4px;margin-left:auto}
+#sessionchat.talk .tk-mined .btn{flex:none;width:auto;min-height:var(--tap);margin:0;padding:0 8px;display:inline-flex;align-items:center;
+  gap:4px;font-size:var(--fs-code);white-space:nowrap}
+#sessionchat.talk .tk-mined .btn .msr{color:var(--accent);font-size:18px;vertical-align:0}
+#sessionchat.talk>.sc-dockwrap:has(>.tk-mnav:not([hidden]))>.tk-subrow{display:none}
+#sessionchat.talk .tk-mnav{display:flex;align-items:stretch;box-sizing:border-box;height:var(--tap);margin:0 0 4px;
+  border:1px solid var(--control-border);border-radius:8px;overflow:hidden;background:var(--surface);font-size:var(--fs-body);line-height:1.5}
+#sessionchat.talk .tk-mb{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-width:var(--tap);height:auto;
+  margin:0;padding:0 8px;border:0;border-left:1px solid var(--border);border-radius:0;background:none;color:var(--text);font:inherit;
+  white-space:nowrap;cursor:pointer}
+#sessionchat.talk .tk-mb:first-child{border-left:0}
+#sessionchat.talk .tk-mb.tk-mi1{padding:0}
+#sessionchat.talk .tk-mb .msr{font-size:20px;vertical-align:0}
+#sessionchat.talk .tk-mb[aria-disabled=true]{color:var(--muted);cursor:default}
+#sessionchat.talk .tk-mb:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#sessionchat.talk .tk-mwalk{background:var(--surface-2)}
+#sessionchat.talk .tk-mpos{flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:center;gap:4px;padding:0 8px;
+  border-left:1px solid var(--border);color:var(--muted);font-size:var(--fs-code);font-variant-numeric:tabular-nums;white-space:nowrap;
+  overflow:hidden}
+#sessionchat.talk .tk-mpos .msr{color:var(--muted);font-size:18px;vertical-align:0}
+#sessionchat.talk .tk-mpos b{color:var(--text);font-weight:var(--w-strong)}
+#sessionchat.talk .tk-mwarn{display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:8px 12px;border:1px solid var(--warn);
+  border-radius:4px;background:var(--warn-bg);color:var(--warn);font-size:var(--fs-body);line-height:1.5;word-break:keep-all;
+  overflow-wrap:anywhere}
+#sessionchat.talk .tk-mwarn .msr{flex:none;font-size:18px;vertical-align:0}
+#sessionchat.talk .tk-mnav[hidden],#sessionchat.talk .tk-mwarn[hidden],#sessionchat.talk .tk-mined[hidden]{display:none}
+/* JS 가 숨기는 칸·단추(내 글 0·모두 보관 지남) — 칸의 `display:flex`(아래 폰 블록)·단추의 `inline-flex` 가 브라우저 기본 `[hidden]` 을
+   덮으니, 고르개를 한 칸 더 무겁게 해 어느 차례에서든 이긴다 */
+#sessionchat.talk .tk-dt[hidden],#sessionchat.talk .tk-mined .btn[hidden]{display:none}
+/* ＋ 서랍 순서 바꾸기(이슈 #20071 결정 32~35) — 손잡이 줄(`.tk-dbar`)·안내 줄(`.tk-dhint`)은 폰 꼴에서만 선다(아래 폰 블록). 서랍이 폰에만
+   있으니 넓은 창에서는 늘 숨는다 */
+#sessionchat.talk .tk-dbar,#sessionchat.talk .tk-dhint{display:none}
+
 /* ── 폰 메신저 꼴(이슈 #2395) ─────────────────────────────────────────────────────────────────────────────
    폰(`(max-width:767px)` 또는 1179px 이하 손가락 — `sessionchat.js` 의 `phone` 과 같은 문턱)에서 머리줄은 [‹] · 제목 덩이(제목 두 줄
-   까지 + 부제 한 줄, 누르면 정보 면) · [⋮] 셋이고, 옛 손잡이(번호·제목 한 줄·면 탭·대화 목록·도구 보기·테마·글자 크기)는 숨어
-   ⋮ 메뉴로 간다. 작성 줄은 [＋] · 글 칸 · [보내기⇄멈춤] 셋이고, 회차 칩·파일 단추·안내 줄·모델 줄·서브에이전트 줄·단추 없는 지금
+   까지 + 부제 한 줄, 누르면 정보 면) 둘이고, 옛 손잡이(번호·제목 한 줄·면 탭·대화 목록·도구 보기·테마·글자 크기)는 숨어
+   ⋮ 메뉴로 간다. ⋮ 메뉴는 ＋ 서랍 「메뉴」 칸이 작성 줄 위에서 위로 연다(이슈 #20071 결정 18 — 머리 줄 ⋮ 는 걷었다).
+   작성 줄은 [＋] · 글 칸 · [보내기⇄멈춤] 셋이고, 회차 칩·파일 단추·안내 줄·모델 줄·서브에이전트 줄·단추 없는 지금
    줄은 숨는다(그 글은 부제와 ⋮ 메뉴 아래 줄이 진다). 숨지 않는 것 — 질문 카드·권한 요청, 끄기 확인 칸, 「멈추는 중」 두 단추 줄,
    [다시 받기]가 있는 끊김 줄. 넓은 창은 새 조각을 모두 숨겨 옛 꼴 그대로다. 보내기 길게 누르기 메뉴와 「/」 목록은 모든 폭이다.
-   뜬 칸(⋮ 메뉴·글자 크기 칸·테마 메뉴)은 머리 줄 높이 `--hdh`(JS 가 잰다 — 제목이 두 줄이면 자란다) 아래에 선다 */
-#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-more,#sessionchat.talk>.tk-menu,#sessionchat.talk .tk-tail,
+   뜬 칸(글자 크기 칸·테마 메뉴)은 머리 줄 높이 `--hdh`(JS 가 잰다 — 제목이 두 줄이면 자란다) 아래에 선다 */
+#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk>.tk-menu,#sessionchat.talk .tk-tail,
 #sessionchat.talk .sc-form .tk-plus,#sessionchat.talk .sc-form .tk-drawer{display:none}
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){
   #sessionchat.talk>.hd{height:auto;min-height:56px;padding:4px 4px 4px 0;gap:2px}
   #sessionchat.talk>.hd>.tk-id,#sessionchat.talk>.hd>.tk-title,#sessionchat.talk>.hd>nav.faces,#sessionchat.talk>.hd>.tk-tl,
   #sessionchat.talk>.hd>.tk-views,#sessionchat.talk>.hd>.tk-view1,#sessionchat.talk>.hd>.tk-th,#sessionchat.talk>.hd>.tk-fz1,
   #sessionchat.talk>.hd>.tk-dmore{display:none}
-  #sessionchat.talk>.hd>.tk-back,#sessionchat.talk>.hd>.tk-more{display:inline-flex;flex:none;align-items:center;justify-content:center;
+  #sessionchat.talk>.hd>.tk-back{display:inline-flex;flex:none;align-items:center;justify-content:center;
     width:var(--tap);height:var(--tap);min-width:var(--tap);margin:0;padding:0;border:0;border-radius:999px;background:none;
     color:var(--text);text-decoration:none;cursor:pointer}
-  #sessionchat.talk>.hd>.tk-back .msr,#sessionchat.talk>.hd>.tk-more .msr{font-size:24px;vertical-align:0}
-  #sessionchat.talk>.hd>.tk-more[aria-expanded=true]{background:var(--sel-bg)}
+  #sessionchat.talk>.hd>.tk-back .msr{font-size:24px;vertical-align:0}
   #sessionchat.talk>.hd>.tk-tt{display:flex;flex-direction:column;justify-content:center;gap:1px;flex:1 1 auto;min-width:0;
     min-height:var(--tap);padding:2px 0;color:var(--text);text-decoration:none}
   #sessionchat.talk .tk-tt1{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;
@@ -887,8 +986,11 @@ body:has(#sessionchat.talk){--colcap:none}
   #sessionchat.talk .tk-tail.tk-q{color:var(--text)}
   #sessionchat.talk .tk-tail .ic{display:flex;justify-content:center}
   #sessionchat.talk>.sc-body .sc-log:has(+.tk-tail:not([hidden])){padding-bottom:0}
-  /* ⋮ 메뉴 — 머리 줄 아래 오른쪽. 항목은 누르는 자리 `--tap`, 오른쪽 흐린 글이 지금 값이다. 아래 줄은 모델·사용량(단추 아님) */
-  #sessionchat.talk>.tk-menu{display:flex;flex-direction:column;position:absolute;top:var(--hdh,56px);right:8px;z-index:13;
+  /* ⋮ 메뉴 — 작성 줄 위 4px 에서 위로, 왼쪽 8px(이슈 #20071 16절 3 — 손잡이가 ＋ 서랍 「메뉴」 칸이라 엄지가 닿는 자리). 아래 끝
+     `--tk-mb` 와 높이 한도 `--tk-mh` 는 메뉴를 열 때 JS(`sessionchat.js` `menuPlace`)가 작성 줄·머리 줄을 재어 쓴다 — 머리 줄과 작성
+     줄 사이를 넘으면 메뉴 안에서 굴린다. 항목은 누르는 자리 `--tap`, 오른쪽 흐린 글이 지금 값이다. 아래 줄은 모델·사용량(단추 아님) */
+  #sessionchat.talk>.tk-menu{display:flex;flex-direction:column;position:absolute;bottom:var(--tk-mb,72px);left:8px;z-index:13;
+    max-height:var(--tk-mh,calc(100% - var(--hdh,56px) - 88px));overflow-y:auto;overscroll-behavior:contain;
     box-sizing:border-box;min-width:240px;max-width:calc(100% - 16px);padding:4px;background:var(--surface);
     border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow)}
   #sessionchat.talk>.tk-menu[hidden]{display:none}
@@ -906,7 +1008,13 @@ body:has(#sessionchat.talk){--colcap:none}
 
   /* 작성 줄 — [＋] · 글 칸(둥근 칸) · [보내기] */
   #sessionchat.talk .sc-form .tk-whoslot,#sessionchat.talk .sc-form label.btn,#sessionchat.talk .sc-form .cmphint,
-  #sessionchat.talk>.sc-dockwrap>.sc-subslot>*{display:none}
+  #sessionchat.talk>.sc-dockwrap>.tk-subrow>.sc-subslot>*,#sessionchat.talk .tk-mined{display:none}
+  /* 오가는 동안(뿌리 `tk-hold`)은 작성 줄을 숨기고 오가기 줄이 그 자리(같은 높이 `--tap`·둥근 꼴, 테두리 없음 — 줄이 2px 도 안
+     는다)를 빌린다. 서랍은 남긴다(순서 바꾸기가 열어 둔다) */
+  #sessionchat.talk.tk-hold .sc-form>:not(.tk-drawer){display:none}
+  #sessionchat.talk .tk-mnav{margin:0;border:0;border-radius:calc(var(--tap) / 2);background:var(--surface-2)}
+  #sessionchat.talk .tk-mwalk,#sessionchat.talk .tk-mpos{background:none}
+  #sessionchat.talk .tk-mb,#sessionchat.talk .tk-mpos{border-left:0}
   #sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload])){display:none}
   #sessionchat.talk .sc-form .tk-plus{display:inline-flex;flex:none;align-items:center;justify-content:center;width:var(--tap);
     height:var(--tap);margin:0;padding:0;border:1px solid var(--control-border);border-radius:999px;background:var(--surface);
@@ -922,7 +1030,8 @@ body:has(#sessionchat.talk){--colcap:none}
   #sessionchat.talk .sc-form.wide .btns>.btn.pri{margin-left:auto}
   /* 멈춤 꼴 — 보낼 것이 없고 세션이 일하는 중일 때 같은 단추가 멈춤이다. 주 동작 색을 빼 보내기와 갈린다 */
   #sessionchat.talk .sc-form .btns>.btn.pri.tk-stopbtn{background:var(--surface-2);color:var(--text);border:1px solid var(--control-border)}
-  /* ＋ 서랍 — 작성 줄 바로 아래(자판 자리) 4열 칸. 아이콘 칸 48 + 이름 */
+  /* ＋ 서랍 — 작성 줄 바로 아래(자판 자리) 4열 칸, 칸이 열 개라 세 줄(높이는 내용대로 — 이슈 #20071 결정 29). 아이콘 칸 48 + 이름
+     (이름은 한 줄 — 「마지막 내 글」이 감기지 않게) */
   #sessionchat.talk .sc-form .tk-drawer{display:grid;order:10;flex:1 0 100%;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 4px;
     padding:8px 0 4px}
   #sessionchat.talk .sc-form .tk-drawer[hidden]{display:none}
@@ -931,9 +1040,38 @@ body:has(#sessionchat.talk){--colcap:none}
     cursor:pointer}
   #sessionchat.talk .tk-dt>.msr{display:flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:14px;
     background:var(--surface-2);color:var(--text);font-size:24px;vertical-align:0}
+  #sessionchat.talk .tk-dt>span{white-space:nowrap}
   #sessionchat.talk .tk-dt .tk-dn{color:var(--muted);font-variant-numeric:tabular-nums}
   #sessionchat.talk .tk-dt .tk-dn:empty{display:none}
   #sessionchat.talk .tk-dt[aria-disabled=true]{opacity:.5;pointer-events:none}
+  /* 칸은 길게 누르기·끌기를 받는다(결정 32·12절 26) — 꾹 누르기 메뉴·글 고르기를 끄고, 칸 위 손가락 움직임이 흐름을 굴리지 않는다 */
+  #sessionchat.talk .tk-dt{position:relative;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:none}
+  /* 순서 바꾸기 동안(뿌리 `tk-dedit`, 시안 mock.css `.tk-drawer.edit`) — 칸마다 옅은 테, 고른 칸은 강조색 테·굵은 이름, 붙박이 칸은 숨는다.
+     든 칸(`.tk-dlift`)은 손가락을 따라 움직이고(JS 가 transform) 그림자·강조 테. 다른 칸은 움직임 없이 바로 비킨다 */
+  #sessionchat.talk.tk-dedit .tk-dt[data-d=edit]{display:none}
+  #sessionchat.talk.tk-dedit .tk-dt>.msr{box-shadow:inset 0 0 0 1px var(--control-border)}
+  #sessionchat.talk.tk-dedit .tk-dt[aria-pressed=true]>.msr{background:var(--sel-bg);box-shadow:inset 0 0 0 2px var(--accent)}
+  #sessionchat.talk.tk-dedit .tk-dt[aria-pressed=true]>span:not(.msr){font-weight:var(--w-strong)}
+  #sessionchat.talk.tk-dedit .tk-dt:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  #sessionchat.talk .tk-dt.tk-dlift{z-index:3}
+  #sessionchat.talk .tk-dt.tk-dlift>.msr{background:var(--surface);box-shadow:inset 0 0 0 2px var(--accent),var(--pop-shadow)}
+  /* 안내 줄 — 서랍 위 한 줄(작성 줄 자식이지만 모드 동안 선다). 저장 실패면 경고 꼴로 서랍이 열린 동안 남는다 */
+  #sessionchat.talk.tk-dedit.tk-hold .sc-form>.tk-dhint{display:flex}
+  #sessionchat.talk .sc-form>.tk-dhint.warn:has(~.tk-drawer:not([hidden])){display:flex}
+  #sessionchat.talk .sc-form>.tk-dhint{order:9;flex:1 0 100%;align-items:center;justify-content:center;gap:4px;margin:0;padding:8px 0 0;
+    color:var(--muted);font-size:var(--fs-meta);line-height:1.5;text-align:center;word-break:keep-all;overflow-wrap:anywhere}
+  #sessionchat.talk .sc-form>.tk-dhint.warn{color:var(--warn)}
+  #sessionchat.talk .tk-dhint .msr{font-size:16px;vertical-align:0}
+  /* 손잡이 줄 — 작성 줄 자리(높이 `--tap` — 손가락 44px)를 빌린다. [완료(채움)][기본 순서로] … [‹][›] */
+  #sessionchat.talk.tk-dedit .tk-dbar:not([hidden]){display:flex;align-items:center;gap:8px;box-sizing:border-box;height:var(--tap);margin:0}
+  #sessionchat.talk .tk-dbar .btn{flex:none;width:auto;min-height:var(--tap);margin:0;padding:0 16px;border-radius:999px;white-space:nowrap}
+  #sessionchat.talk .tk-dbar .btn.ghost{padding:0 8px;border:0;background:none;color:var(--accent)}
+  #sessionchat.talk .tk-dsp{flex:1 1 auto}
+  #sessionchat.talk .tk-dbn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--tap);height:var(--tap);margin:0;
+    padding:0;border:1px solid var(--control-border);border-radius:999px;background:var(--surface);color:var(--text);cursor:pointer}
+  #sessionchat.talk .tk-dbn .msr{font-size:22px;vertical-align:0}
+  #sessionchat.talk .tk-dbn[aria-disabled=true]{color:var(--muted);border-color:var(--border);cursor:default}
+  #sessionchat.talk .tk-dbar :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 }
 /* 좁은 마우스 창의 대화 목록 판도 자란 머리 줄 아래(손가락 폰은 아래 시트라 그대로) */
 @media (max-width:767px) and (pointer:fine){

@@ -2164,6 +2164,14 @@ TALKZOOM_JS = _web("talkzoom.js")
 # 대화 ⋮ 메뉴·모델 시트·보기 설정 시트·알림 줄(이슈 #20061) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkMenu`, 5절 상태표·시트 글·알림
 # 글), 뒤는 화면에 붙이기. `talkview` 페이지가 `SESSIONCHAT_JS` 뒤에 인라인으로 싣는다. 주소는 서버가 data 로 박아 `_web` 이다.
 TALKMENU_JS = _web("talkmenu.js")
+# 대화 면 「내 글」 오가기(이슈 #20071) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkMine` — 합치기·차례·걸음·위치·회차 묶음·
+# 가리킴 CSS), 뒤는 오가기 줄·가리킴 `<style id="tk-minept">`·넓은 창 단추를 화면에 붙이기. `talkview` 페이지가 `TALKMENU_JS` 뒤에
+# 인라인으로 싣는다. 주소는 뿌리 `data-flow` 끝 `/flow` 를 `/mine` 으로 바꿔 지어 `_web` 이다.
+TALKMINE_JS = _web("talkmine.js")
+# 대화 면 ＋ 서랍 순서 바꾸기(이슈 #20071 Task 6) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkDrawer` — move·stepMove·toSaved), 뒤는
+# 모드(「순서 바꾸기」 칸·길게 누르기로 들어가 끌기·고르기·‹ ›·글쇠, 옮길 때마다 저장, 기본 순서로·되돌리기). `talkview` 페이지가
+# `TALKMINE_JS` 뒤에 인라인으로 싣는다. 저장 주소는 서버가 서랍 그릇 `data-save` 에 박아 `_web` 이다.
+TALKDRAWER_JS = _web("talkdrawer.js")
 # 대화 면 그림 덮개·제자리 재생(이슈 #2245 판 3) — 흐름 그림 칸(`.tm-shot[data-shot]`)을 누르면 `document.body` 의 `<dialog>` 덮개로
 # 크게 보고(넘기기·키우기·닫기), 영상·음성 [재생] 은 그 자리에서. `talkview` 페이지가 `TALKZOOM_JS` 뒤에 인라인으로 싣는다.
 # 주소는 서버가 `data-shot`·`src` 에 박아 짓지 않아 `_web` 이다.

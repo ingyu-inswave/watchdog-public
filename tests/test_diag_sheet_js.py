@@ -57,13 +57,16 @@ async function open(phone) {
   return { ctx, page, s, box, row,
     hit: (k) => (phone ? row(k).tap() : row(k).click()),
     ready: (k) => page.waitForSelector(`${box} .dgn[data-dg="${A.id[k]}"]`),
-    shut: async () => { if (phone) await page.tap('.sclose'); else await page.keyboard.press('Escape'); await page.waitForTimeout(420); },
+    /* 폰은 시트가 다 올라온 뒤 × 를 누른다 — 올라오는 중(0.3초 곡선)에 누르면 손가락은 × 에, 뒤따르는 클릭은 그새 움직인 머리에 떨어져
+       시트가 안 닫히고 다음 행을 가린다(이슈 #20086, 느린 기계 재현) */
+    shut: async () => { if (phone) { await page.waitForFunction(() => !document.querySelector('.sheet').getAnimations().length); await page.tap('.sclose'); }
+      else await page.keyboard.press('Escape'); await page.waitForTimeout(420); },
     st: () => page.evaluate((sel) => { const x = document.querySelector(sel), q = (a) => x.querySelector(a), vis = (e) => !!e && e.getClientRects().length > 0;
-      const f = q('.dg-foot'), t = q('.sd-m,.rp-ptail');
+      const f = q('.dg-foot'), t = q('.sd-m,.rp-ptail'), h = q('.shandle');
       return { first: (q('.dg-f') || {}).textContent || '', foot: vis(f) ? [...f.querySelectorAll('button')].map((e) => e.textContent.replace(/^\w+ /, '').trim()) : [],
         at: f ? !!f.closest('.rp-pfoot,.sd-foot') : null, lines: [...x.querySelectorAll('.sd-line,.rp-line')].filter(vis).map((e) => e.textContent.replace(/^\w+ /, '').trim()),
         undo: !!q('[data-dg-undo]'), note: (q('.dg-note .t') || {}).textContent || '', tail: vis(t) && !t.classList.contains('rp-dup') ? t.textContent : '',
-        roots: document.querySelectorAll('[data-dg]').length, wide: document.documentElement.scrollWidth - innerWidth }; }, box) };
+        roots: document.querySelectorAll('[data-dg]').length, wide: document.documentElement.scrollWidth - innerWidth, hdl: h ? h.offsetHeight : null }; }, box) };
 }
 for (const ph of [false, true]) {
   const o = out[ph ? 'phone' : 'desk'] = {}, x = await open(ph), { page, s } = x;
@@ -149,6 +152,8 @@ def test_diagnosis_panel_and_sheet_in_a_real_browser(args, tmp_path):
         c = g["close"]
         assert (c["foot"], c["at"], c["lines"], c["wide"]) == (["완료로 닫기"], True, rows, 0), where
         assert "닫을 차례" in c["tail"] and g["stick"] == [True, True], where
+        # 시트 손잡이는 긴 진단이 실려도 26px 그대로다 — 눌리면 × 가 22px 뛰어 막 누른 탭이 아래 줄에 떨어진다(이슈 #20086)
+        assert c["hdl"] == (26 if where == "phone" else None), (where, c["hdl"])
         x = g["closed"]
         assert x["undo"] and x["note"] == "완료로 닫았다" and (x["foot"], x["lines"], x["tail"]) == ([], ["이슈 열기"], ""), (where, x)
         assert g["cnt"] == "2", where

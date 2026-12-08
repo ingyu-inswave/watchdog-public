@@ -328,7 +328,8 @@
 
     /* ── 시트 그릇(작업 8) — 폰(sessionchat.js `phone` 과 같은 질의)이고 셸 시트가 있으면 `esqSheet`(뿌리 밖, 끌어 닫기·뒤로 가기·
        Esc 는 셸 규칙), 아니면 뿌리의 `.tk-msheet`(데스크톱은 연 손잡이 옆에 뜬 칸, 폰 대체는 바닥에 붙은 칸 — 바깥 누름·Esc·[닫기]).
-       닫으면 연 손잡이로 초점을 돌린다. 메뉴 줄은 누르면 메뉴와 함께 숨으니 기준은 보이는 손잡이다(이월 9): 바닥 `.sl-m`, 아니면 ⋮ ── */
+       닫으면 연 손잡이로 초점을 돌린다. 메뉴 줄은 누르면 메뉴와 함께 숨으니 기준은 보이는 손잡이다(이월 9): 바닥 `.sl-m`, 아니면
+       넓은 창은 머리 ⋮(`.tk-dmore`), 폰은 ＋ — 폰 ⋮ 손잡이인 서랍 「메뉴」 칸(`[data-d=menu]`, #20071 결정 18)은 닫힌 서랍 안이다 ── */
     var box = q1(root, '.tk-msheet'), PHONEQ = '(max-width:1179px) and (pointer:coarse),(max-width:767px)';
     var sh = null;      /* 열린 시트 {kind: 'model'|'view', shell, anchor, draft, moved, term, over, c, last} */
     function phone(){ try { return !!(window.matchMedia && window.matchMedia(PHONEQ).matches); } catch (x) { return false; } }
@@ -337,7 +338,7 @@
     function klass(el, c, on){ if (el && el.classList && el.classList.add) { if (on) el.classList.add(c); else el.classList.remove(c); } }
     function opener(a){
       if (a && a.classList && a.classList.contains('sl-m')) return a;
-      return phone() ? q1(root, '.tk-more') || q1(root, '.tk-dmore') : q1(root, '.tk-dmore') || q1(root, '.tk-more');
+      return phone() ? q1(root, '.tk-plus') || q1(root, '.tk-dmore') : q1(root, '.tk-dmore') || q1(root, '.tk-plus');
     }
     /* 데스크톱 뜬 칸 자리 — 바닥 `.sl-m` 이면 그 바로 위, ⋮ 면 그 아래 오른쪽. 폰 대체는 바닥에 붙인다(CSS `data-at=ph`) */
     function place(a){
@@ -636,7 +637,7 @@
       } else if (act === 'viewset') T.openView(b);
     });
     /* ⋮ 를 열면 바로 맞춘다 — sessionchat.js 의 여닫기 듣개가 먼저 돈다(먼저 묶였다) */
-    [q1(root, '.tk-more'), q1(root, '.tk-dmore')].forEach(function(b){ if (b) b.addEventListener('click', function(){ sync(); }); });
+    [q1(root, '[data-d=menu]'), q1(root, '.tk-dmore')].forEach(function(b){ if (b) b.addEventListener('click', function(){ sync(); }); });
     /* 상태가 바뀌면 메뉴를 맞추고, 모델 시트가 열려 있으면 고른 값 그대로 다시 그린다(빈칸 1) */
     if (typeof root.addEventListener === 'function') root.addEventListener('tk:state', function(){
       sync();

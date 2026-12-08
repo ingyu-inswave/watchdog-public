@@ -1146,7 +1146,57 @@ def test_after_answer_keeps_the_pending_bubble_like_held_and_shows_the_stop_note
 def test_talk_root_exposes_the_menu_api():
     r = _run("""var w = bootTalk(SRC); var a = w.one.root.scApi;
       return {keys: Object.keys(a).sort(), view: w.win.talkView.get()};""")
-    assert r == {"keys": ["kill", "op", "post", "refresh", "state"], "view": "b"}
+    assert r == {"keys": ["body", "composeHold", "earlier", "from", "kill", "op", "pends", "post", "refresh", "state", "toEnd",
+                          "toLine", "unfold"], "view": "b"}
+
+
+def test_talk_api_handles_for_stepping_through_my_messages():
+    """#20071 Task 4 — 오가기(`web/talkmine.js`)가 쓰는 손잡이. `from` 은 앞 회차 커서를 바꾸고 stamp 없이 곧바로 받고, `earlier` 는 그
+    세션의 잘린 앞부분 단추를 한 걸음 누르고(단추가 없거나 이미 그 자리면 거짓), `unfold` 는 배치 세션을 편다(다시 불러도 접지 않는다), `composeHold` 는
+    뿌리 `tk-hold`, `toLine` 은 그 줄을 흐름 위 끝에서 `off` 아래에, `toEnd` 는 맨 아래로. 조각을 그릴 때마다 `tk:frag` 를 낸다."""
+    r = _run("""var evs = [], cls = {}, o = {};
+      var p = talkPane({win: {CustomEvent: function(t){ this.type = t; }}, pre: function(a){
+        a.root.dispatchEvent = function(e){ evs.push(e.type); return true; };
+        a.root.classList = {contains: function(c){ return c === 'talk' || !!cls[c]; }, add: function(c){ cls[c] = 1; },
+                            remove: function(c){ delete cls[c]; }}; }}), w = p.w, api = p.a.root.scApi;
+      var cut = '<div class="seam" data-k="s:abcd1234" data-h="1"><button data-act="before" data-before="abcd1234:500"></button></div>';
+      w.reply(w.lastLoad(), 200, tflow('s1', ['m:x']).replace('<div class="sc-log" role="log">', '<div class="sc-log" role="log">' + cut));
+      await flush();
+      o.frags = evs.filter(function(t){ return t === 'tk:frag'; }).length;
+      o.body = api.body === p.body;
+      api.from('s:abcd1234'); o.from = w.lastLoad().url;
+      w.reply(w.lastLoad(), 200, tflow('s2', ['m:x']).replace('<div class="sc-log" role="log">', '<div class="sc-log" role="log">' + cut));
+      await flush();
+      o.frags2 = evs.filter(function(t){ return t === 'tk:frag'; }).length;
+      o.earlier = [api.earlier('abcd1234'), w.lastLoad().url, api.earlier('ffffffff'), api.earlier('abcd1234')];
+      api.unfold('0000000a'); api.unfold('0000000a');
+      var st = p.a.root.children.filter(function(c){ return c.id === 'tk-unfold'; })[0];
+      o.unfold = st.textContent;
+      api.composeHold(true); o.hold = !!cls['tk-hold']; api.composeHold(false); o.unhold = !!cls['tk-hold'];
+      var ln = p.body.querySelector('[data-k="m:x"]');
+      p.body.getBoundingClientRect = function(){ return {top: 10}; }; ln.getBoundingClientRect = function(){ return {top: 310}; };
+      var t0 = p.body.scrollTop; o.line = [api.toLine(ln, 16), p.body.scrollTop - t0];
+      api.toEnd(); o.end = p.body.scrollHeight - p.body.scrollTop - p.body.clientHeight;
+      return o;""", _PANE)
+    assert r["frags"] == 1 and r["frags2"] == 2 and r["body"] is True
+    assert "from=s%3Aabcd1234" in r["from"] and "stamp=" not in r["from"]
+    assert r["earlier"][0] is True and "before=abcd1234%3A500" in r["earlier"][1] and r["earlier"][2] is False
+    assert r["earlier"][3] is False                     # 같은 자리를 거듭 누르지 않는다 — 받기를 안 걸었으니 거짓
+    assert r["unfold"] == _HIDE + ':not([data-fold="0000000a"]){display:none}'
+    assert (r["hold"], r["unhold"]) == (True, False)
+    assert r["line"] == [True, 284] and r["end"] <= 0
+
+
+def test_talk_api_pends_lists_sending_bubbles_with_their_mid_once_known():
+    r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      var api = w.one.root.scApi, out = {};
+      w.one.ta.value = '사진 간다'; w.emit(w.one.form, 'submit');
+      out.up = api.pends();
+      w.xhrs[0].respond(200, JSON.stringify({ok: true, mid: 'c0000000e', state: 'sent'})); await flush();
+      out.sent = api.pends();
+      return out;""")
+    assert r["up"] == [{"mid": "", "text": "사진 간다", "files": []}]
+    assert r["sent"] == [{"mid": "c0000000e", "text": "사진 간다", "files": []}]
 
 
 def test_menu_api_op_posts_with_the_receiving_session():
@@ -1158,7 +1208,7 @@ def test_menu_api_op_posts_with_the_receiving_session():
 
 
 _MENU = _BAR + r"""
-/* ⋮ 메뉴 대역 — 뿌리에 `.tk-menu`(뿌리 사실 `d`)·`.tk-noteslot`·`.tk-more`, 메뉴 안 줄마다 `[data-act=…]` 와 그 안 글 칸 */
+/* ⋮ 메뉴 대역 — 뿌리에 `.tk-menu`(뿌리 사실 `d`)·`.tk-noteslot`, 메뉴 안 줄마다 `[data-act=…]` 와 그 안 글 칸 */
 function menuFake(o, d){
   var m = at(new El('DIV')); m.hidden = true; m.focused = 0;
   m.focus = function(){ m.focused++; };
@@ -1180,8 +1230,16 @@ function menuFake(o, d){
   m.sel['form.tk-launchf'] = o.launchf;
   o.menu = m; o.root.sel['.tk-menu'] = m;
   o.noteslot = new El('DIV'); o.root.sel['.tk-noteslot'] = o.noteslot;
-  o.more = at(new El('BUTTON')); o.more.focus = function(){ o.focusedAct = 'more'; }; o.more.contains = function(t){ return t === o.more; };
-  o.root.sel['.tk-more'] = o.more;
+  /* 폰 ⋮ 손잡이는 ＋ 서랍 「메뉴」 칸(이슈 #20071 결정 18) — 서랍은 폼 안, ＋ 는 그 서랍을 여닫는다 */
+  o.more = at(new El('BUTTON'), 'tk-dt'); o.more.setAttribute('data-d', 'menu');
+  o.more.focus = function(){ o.focusedAct = 'more'; }; o.more.contains = function(t){ return t === o.more; };
+  o.drawer = at(new El('DIV'), 'tk-drawer'); o.drawer.hidden = true;
+  o.drawer.contains = function(t){ return t === o.drawer || t === o.more; };
+  o.drawer.sel['[data-d=menu]'] = o.more;
+  o.plus = at(new El('BUTTON'), 'tk-plus'); o.plus.sel['.msr'] = new El('SPAN');
+  o.plus.focus = function(){ o.focusedAct = 'plus'; }; o.plus.contains = function(t){ return t === o.plus; };
+  o.form.sel['.tk-drawer'] = o.drawer; o.form.sel['.tk-plus'] = o.plus;
+  o.root.sel['.tk-plus'] = o.plus; o.root.sel['[data-d=menu]'] = o.more;
 }
 /* 뿌리 사실이 붙은 흐름 조각 — 받는 세션 상태 `block`, 서버가 받는 띄우기 갈래 `rl`, 이슈에 산 세션 `il` */
 function mfrag(stamp, block, rl, il){
@@ -1357,6 +1415,40 @@ def test_more_button_focus_follows_how_the_menu_was_opened():
     assert r["key"] == [False, "pin"]
 
 
+def test_drawer_menu_tile_closes_the_drawer_opens_the_menu_and_esc_returns_to_plus():
+    """#20071 결정 18·16절 4 — 서랍 「메뉴」 칸을 누르면 서랍을 닫고 메뉴를 연다(칸에 `aria-expanded`, 첫 초점 규칙 그대로 — 손가락이면
+    메뉴 그릇, 자판이면 첫 줄). Esc 로 닫으면 초점은 ＋(칸은 닫힌 서랍 안이다). 순서 바꾸기 모드(뿌리 `tk-dedit`) 동안은 열지 않는다."""
+    r = _menu_run("""var w = bootMenu(), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'idle', '')); await flush();
+      w.emit(o.plus, 'click');
+      out.drawer = [o.drawer.hidden, o.plus.getAttribute('aria-expanded')];
+      w.emit(o.more, 'click', {detail: 1});
+      out.tap = [o.drawer.hidden, o.plus.getAttribute('aria-expanded'), o.menu.hidden, o.menu.focused, o.more.getAttribute('aria-expanded')];
+      var stop = false; o.focusedAct = '';
+      w.emit(w.doc, 'keydown', {key: 'Escape', stopPropagation: function(){ stop = true; }});
+      out.esc = [o.menu.hidden, o.more.getAttribute('aria-expanded'), o.focusedAct, stop];
+      w.emit(o.plus, 'click'); o.focusedAct = '';
+      w.emit(o.more, 'click', {detail: 0});
+      out.key = [o.drawer.hidden, o.menu.hidden, o.focusedAct];
+      w.emit(w.doc, 'keydown', {key: 'Escape', stopPropagation: function(){}});
+      o.cls['tk-dedit'] = 1;
+      w.emit(o.plus, 'click');
+      w.emit(o.more, 'click', {detail: 1});
+      /* 대역 DOM 의 emit 은 거품이 없어 서랍 click 위임(고른 뒤 닫기)을 따로 부른다. 순서 바꾸기 모드 동안은 칸 누름·바깥 누름·Esc 가
+         서랍을 닫지 않는다(모드는 web/talkdrawer.js 가 맡는다 — 끌기·고르기·나가기는 tests/test_talkdrawer_js.py) */
+      w.emit(o.drawer, 'click', {target: {closest: function(){ return o.more; }}});
+      w.emit(w.doc, 'pointerdown', {target: o.root});
+      var held = false;
+      w.emit(w.doc, 'keydown', {key: 'Escape', stopPropagation: function(){ held = true; }});
+      out.edit = [o.menu.hidden, o.more.getAttribute('aria-expanded'), o.drawer.hidden, held];
+      return out;""")
+    assert r["drawer"] == [False, "true"]
+    assert r["tap"] == [True, "false", False, 1, "true"]
+    assert r["esc"] == [True, "false", "plus", True]
+    assert r["key"] == [True, False, "pin"]
+    assert r["edit"] == [True, "false", False, False]
+
+
 # ── 모델 시트·보기 설정 시트(이슈 #20061 작업 8) — 셸 시트(`esqSheet`, 폰)와 뜬 칸(`.tk-msheet`, 데스크톱) ─────────────────────
 
 _SHEET = _MENU + r"""
@@ -1435,7 +1527,8 @@ def test_phone_model_sheet_cuts_now_in_the_shell_sheet_and_hands_focus_back():
     assert r["pick"] == ["swap", True, True]
     assert r["post"][0] == 1 and r["post"][1] == "/issues/7/sessionchat/model"
     assert "how=cut&model=sonnet&effort=high&was=Opus high" in r["post"][2]
-    assert r["after"] == [False, "more", "checkSonnet high로 바꿨다. 하던 일을 잇는 중이다.", False, "sonnet", "high", True]
+    # 폰은 ⋮ 손잡이(서랍 「메뉴」 칸)가 닫힌 서랍 안이라 초점은 ＋ 로 돌아간다(#20071 12절 13)
+    assert r["after"] == [False, "plus", "checkSonnet high로 바꿨다. 하던 일을 잇는 중이다.", False, "sonnet", "high", True]
 
 
 def test_idle_swap_offers_undo_that_restores_session_options_and_says_when_the_session_already_woke():

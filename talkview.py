@@ -32,6 +32,8 @@ import talkacts         # ⋮ 메뉴 이름·「모델 바꿈」 줄·띄우기 
 import talkflow
 import talkhl
 import talklist
+import talkdrawer      # ＋ 서랍 칸 차례(사람 설정 `talk.drawer`, 이슈 #20071)
+import talkmine        # 조각 뿌리 내 글 수·판 표시(`data-mine`·`data-mine-v`, 이슈 #20071)
 import talkmedia
 import textlinks
 import timeline
@@ -923,7 +925,9 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     live = int(bool(view and view["live"]))
     asked = int(bool(view["asked"])) if view else int(registry is not None)
     wait = int(bool(can_wait))
-    return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" '
+    # 내 글 수와 판 표시(이슈 #20071 12절 5) — 서랍 두 칸이 서는지·오가기의 m, 목록을 다시 받을 때(`?v=`). 도장이 같은 표를 이미 센다
+    mine = f'data-mine="{talkmine.count(conn, iid)}" data-mine-v="{ui.esc(talkmine.version(conn, iid))}" '
+    return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" {mine}'
                  f'data-asked="{asked}" data-wait="{wait}" data-sent="{since}" data-lock="{ui.esc(lock)}" data-ph="{ui.esc(ph)}" data-ph-n="{ui.esc(ph_n)}" '
                  f'data-sid="{ui.esc(recv)}" data-from="{ui.esc((f.get("window") or {}).get("start") or "")}" '
                  f'data-opts="{has_opts}" data-relaunch="{ui.esc(relaunch)}" data-ilive="{ilive}" '
@@ -1264,8 +1268,9 @@ def _round_label(th):
 
 
 def _bar_html(iid, title):
-    """폰 머리줄 셋 — [‹ 뒤로](이슈 목록, JS 가 같은 출처에서 왔으면 뒤로 가기) · 제목 덩이(누르면 정보 면 — 둘째 줄은
-    「상태 · #번호 · 컨텍스트 N%」 부제) · [⋮](메뉴 `.tk-menu` 를 연다). 넓은 창은 CSS 가 숨긴다."""
+    """폰 머리줄 — [‹ 뒤로](이슈 목록, JS 가 같은 출처에서 왔으면 뒤로 가기) · 제목 덩이(누르면 정보 면 — 둘째 줄은
+    「상태 · #번호 · 컨텍스트 N%」 부제). 메뉴 `.tk-menu` 를 여는 폰 손잡이는 ＋ 서랍 「메뉴」 칸이다(이슈 #20071 결정 18 — 엄지가
+    닿는 자리). 넓은 창은 CSS 가 숨긴다."""
     iid = int(iid)
     return (f'<a class="tk-back" href="{ui.base()}/issues" title="{BACK_LABEL}" aria-label="{BACK_LABEL}">'
             f'{ui.icon("chevron_left")}</a>'
@@ -1273,9 +1278,7 @@ def _bar_html(iid, title):
             f'<span class="tk-tt1">{ui.esc(title)}</span>'
             # 점과 부제는 처음 값(불러오는 중 — 흐린 빈 고리)이고 그 뒤는 페이지 JS 의 판정이 쓴다(이슈 #20026)
             f'<span class="tk-subt"><i class="tk-dot mk open" aria-hidden="true"></i>'
-            f'<span class="tk-subw"><span class="s1"><b>불러오는 중</b> · #{iid}</span></span></span></a>'
-            f'<button type="button" class="tk-more" title="{MORE_LABEL}" aria-label="{MORE_LABEL}" aria-haspopup="menu" '
-            f'aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
+            f'<span class="tk-subw"><span class="s1"><b>불러오는 중</b> · #{iid}</span></span></span></a>')
 
 
 def _menu_html(iid, th, *, token, facts):
@@ -1328,28 +1331,78 @@ def _menu_html(iid, th, *, token, facts):
 
 
 def _dmore_html():
-    """데스크톱 머리 줄 ⋮(이슈 #20061) — 폰 ⋮(`.tk-more`)와 같은 메뉴 `#tk-menu` 를 연다. 글자 크기 손잡이 뒤, 폰 머리줄 셋 앞."""
+    """데스크톱 머리 줄 ⋮(이슈 #20061) — 폰 ＋ 서랍 「메뉴」 칸(#20071)과 같은 메뉴 `#tk-menu` 를 연다. 글자 크기 손잡이 뒤, 폰
+    머리줄 앞."""
     return (f'<button type="button" class="btn ghost tk-dmore" title="{MORE_LABEL}" aria-label="{MORE_LABEL}" '
             f'aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
 
 
-def _drawer_html(iid, th, off):
-    """＋ 서랍(작성 줄 바로 아래, 4열 칸) — 사진·카메라·파일(`input type=file` 셋, 고른 파일은 `input[name=img]` 와 같은 길로
-    미리보기·크기 검사·올리기를 탄다), 받는 세션(시트), 글자 크기(뜬 칸), 이슈 정보. 잠금이면 파일 셋을 막는다."""
-    dis = ' aria-disabled="true"' if off else ""
-    tile = 'class="tk-dt"'
+DRAWER_MENU, DRAWER_LIST, DRAWER_LAST, DRAWER_EDIT = "메뉴", "내 글 목록", "마지막 내 글", "순서 바꾸기"
+DRAWER_BAR = "서랍 순서 바꾸기"
 
-    def pick(name, ic, attrs):
-        return (f'<label {tile}{dis}>{ic}<span>{name}</span>'
+
+def _drawer_tiles(iid, th, off, mine=1):
+    """＋ 서랍 칸 열쇠 표(이슈 #20071 12절 23) — 열쇠 → 칸 마크업. 칸마다 `data-d="<열쇠>"` 이고 JS 는 이 표를 다시 적지 않는다
+    (`data-d` 로 읽는다). 붙박이 「순서 바꾸기」(`talkdrawer.EDIT`)도 여기서 짓되 그리는 쪽이 늘 끝에 붙인다. 내 글이 없으면
+    (`mine == 0`) 「내 글 목록」·「마지막 내 글」은 `hidden` 이다(결정 38)."""
+    dis = ' aria-disabled="true"' if off else ""
+    gone = "" if mine else " hidden"
+    iid = int(iid)
+
+    def pick(key, name, ic, attrs):
+        return (f'<label class="tk-dt" data-d="{key}"{dis}>{ui.icon(ic)}<span>{name}</span>'
                 f'<input type="file" {attrs} hidden{off}></label>')
-    return (f'<div class="tk-drawer" id="tk-drawer-{int(iid)}" role="group" aria-label="{PLUS_LABEL}" hidden>'
-            + pick(DRAWER_PIC, ui.icon("image"), 'accept="image/*" multiple')
-            + pick(DRAWER_CAM, ui.icon("photo_camera"), 'accept="image/*" capture="environment"')
-            + pick(DRAWER_FILE, ui.icon("attach_file"), "multiple")
-            + f'<button type="button" {tile} data-act="sheet">{ui.icon("swap_horiz")}<span>{DRAWER_SID}</span>'
-              f'<span class="tk-dn">{_round_label(th)}</span></button>'
-            + f'<button type="button" {tile} data-fzopen>{ui.icon("format_size")}<span>{MENU_FZ}</span></button>'
-            + f'<a {tile} href="{ui.base()}/issues/{int(iid)}">{ui.icon("info")}<span>{MENU_INFO}</span></a></div>')
+
+    def btn(key, ic_html, name, attrs=""):
+        # 아이콘은 `ui.icon("이름")` 꼴로 받는다 — 이름을 변수로 넘기면 아이콘 폰트 재생성 스캔(icon_scan)이
+        # 못 봐서 폰트에서 빠진다(format_size 가 그렇게 빠질 뻔했다, 이슈 #20071)
+        return f'<button type="button" class="tk-dt" data-d="{key}"{attrs}>{ic_html}<span>{name}</span></button>'
+    return {
+        "pic": pick("pic", DRAWER_PIC, "image", 'accept="image/*" multiple'),
+        "cam": pick("cam", DRAWER_CAM, "photo_camera", 'accept="image/*" capture="environment"'),
+        "file": pick("file", DRAWER_FILE, "attach_file", "multiple"),
+        "sid": (f'<button type="button" class="tk-dt" data-d="sid" data-act="sheet">{ui.icon("swap_horiz")}<span>{DRAWER_SID}</span>'
+                f'<span class="tk-dn">{_round_label(th)}</span></button>'),
+        "fz": btn("fz", ui.icon("format_size"), MENU_FZ, " data-fzopen"),
+        "info": f'<a class="tk-dt" data-d="info" href="{ui.base()}/issues/{iid}">{ui.icon("info")}<span>{MENU_INFO}</span></a>',
+        # ⋮ 메뉴의 폰 손잡이(결정 18) — 넓은 창 머리 ⋮(`.tk-dmore`)와 같은 메뉴를 연다
+        "menu": btn("menu", ui.icon("more_vert"), DRAWER_MENU, ' aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu"'),
+        "list": btn("list", ui.icon("person_search"), DRAWER_LIST, ' data-act="mine-list"' + gone),
+        "last": btn("last", ui.icon("person"), DRAWER_LAST, ' data-act="mine-last"' + gone),
+        talkdrawer.EDIT: btn(talkdrawer.EDIT, ui.icon("drag_indicator"), DRAWER_EDIT, ' data-act="drawer-edit"'),
+    }
+
+
+def _drawer_html(iid, th, off, *, saved=(), mine=0):
+    """＋ 서랍(작성 줄 바로 아래, 4열 칸) — 칸 열쇠 표(`_drawer_tiles`)에서 사람이 정한 차례(`talk.drawer`, 결정 36·37)로 짓고
+    끝에 붙박이 「순서 바꾸기」. 사진·카메라·파일은 `input type=file`(고른 파일은 `input[name=img]` 와 같은 길로 미리보기·크기
+    검사·올리기를 탄다), 받는 세션(시트), 글자 크기(뜬 칸), 이슈 정보, 메뉴(⋮ 메뉴), 내 글 목록·마지막 내 글. 잠금이면 파일 셋을
+    막는다.
+
+    내 글이 없으면(`mine == 0`) 두 내 글 칸은 저장값 자리에 `hidden` 으로 선다(결정 38 — 안 보이고 빈자리 없이 당겨진다). 빼지 않는
+    까닭: 첫 글은 새로 읽지 않고 보내니 `web/talkmine.js` 가 조각 뿌리 `data-mine` 을 보고 그 자리에서 다시 세워야 한다.
+
+    `saved` 는 저장값 원본(`talkdrawer.load` — 모르는 열쇠 포함)이고 그릇 `data-order` 에 그대로 싣는다(순서 바꾸기 JS 가 저장할 때
+    보존한다). `data-save` 는 저장 주소(사외 길 접두 포함), `data-dflt` 는 기본 차례다."""
+    tiles = _drawer_tiles(iid, th, off, mine)
+    keys = talkdrawer.order(list(saved), talkdrawer.TILES)
+    raw = ui.esc(json.dumps(list(saved), ensure_ascii=False))
+    dflt = ",".join(talkdrawer.TILES)
+    return (f'<div class="tk-drawer" id="tk-drawer-{int(iid)}" role="group" aria-label="{PLUS_LABEL}" '
+            f'data-order="{raw}" data-save="{ui.base()}/talk/drawer" data-dflt="{dflt}" hidden>'
+            + "".join(tiles[k] for k in keys) + tiles[talkdrawer.EDIT] + '</div>')
+
+
+MINE_NAV = "내 글"
+
+
+def _mined_html(mine):
+    """넓은 창 모델 줄 오른쪽 「내 글 목록」·「마지막 내 글」(이슈 #20071 결정 8) — 서랍 칸과 같은 `data-act` 라 `web/talkmine.js`
+    의 뿌리 위임 하나가 받는다. 내 글이 없으면(`mine == 0`) 묶음째 `hidden` 이고 JS 가 조각 뿌리 `data-mine` 을 따라 다시 세운다."""
+    hid = "" if mine else " hidden"
+    return (f'<div class="tk-mined"{hid}>'
+            f'<button type="button" class="btn ghost" data-act="mine-list">{ui.icon("person_search")}<span>{DRAWER_LIST}</span></button>'
+            f'<button type="button" class="btn ghost" data-act="mine-last">{ui.icon("person")}<span>{DRAWER_LAST}</span></button></div>')
 
 
 def _send_when_html():
@@ -1365,12 +1418,13 @@ def _quick_of(issue):
     return fieldstart.quick_commands(issue)
 
 
-def _form_html(token, iid, recv, lock, who="", th=None, quick=False):
+def _form_html(token, iid, recv, lock, who="", th=None, quick=False, *, saved=(), mine=0):
     """바닥 칸 작성 폼 — 옛 정보 면 패널(`sessionchat.render_panel`, 이슈 #2245 에서 걷음)의 붙박이 폼을 옮겼다(보내기
     POST 는 그대로). 받는 세션은 숨은 칸 `sid`
     (시트가 바꾼다). 글 칸 앞 `.tk-whoslot` 이 받는 세션 칩 자리다(`who` 는 처음 그린 열쇠 줄 `_who_piece`, #2291). 잠금이면
     글 칸·클립을 막고 보내기 자리에 정보 면 띄우기 링크와 안내를 둔다(판단 26). 폰 꼴 조각(#2395) — 칩 뒤 ＋ 단추, 끝에 ＋ 서랍
-    (`th` 는 받는 세션 실 — 서랍의 「n회차」), 보내기 길게 누르기 메뉴, `quick` 이면 「/」 빠른 명령 목록 자리."""
+    (`th` 는 받는 세션 실 — 서랍의 「n회차」, `saved`·`mine` 은 서랍 칸 차례 저장값과 내 글 수 — `_drawer_html`), 보내기 길게
+    누르기 메뉴, `quick` 이면 「/」 빠른 명령 목록 자리."""
     off = " disabled" if lock in LOCK_FORM else ""
     dis = ' aria-disabled="true"' if off else ""
     if lock in LOCK_FORM:
@@ -1398,7 +1452,9 @@ def _form_html(token, iid, recv, lock, who="", th=None, quick=False):
             + ui.compose_hint("보내기", own_send=True)
             + _send_when_html()
             + (f'<div class="tk-quick" role="listbox" aria-label="{QUICK_LABEL}" hidden></div>' if quick else "")
-            + _drawer_html(iid, th, off) + '</form>')
+            # 서랍 위 안내 줄 그릇(결정 34 — 순서 바꾸기 동안의 안내·저장 실패 경고·알림, 안은 `web/talkdrawer.js` 가 짓는다)
+            + '<div class="tk-dhint" role="status"></div>'
+            + _drawer_html(iid, th, off, saved=saved, mine=mine) + '</form>')
 
 
 DEC_GO = "남은 결정 {n}건"
@@ -1490,6 +1546,7 @@ def render_page(token, iid, *, session="", agents, registry):
         drows = decision_panel.batch_rows(conn, iid)
         nxt = _next_iid(conn, iid, drows)
         facts = _menu_facts(conn, iid, issue)
+        dsaved, nmine = talkdrawer.load(conn), talkmine.count(conn, iid)   # ＋ 서랍 칸 차례·내 글 수(이슈 #20071)
     finally:
         conn.close()
     ndec = sum(1 for r in drows if r["state"] == "open")
@@ -1499,7 +1556,7 @@ def render_page(token, iid, *, session="", agents, registry):
     commits.remember(iid, found)
     title = str(issue.get("title") or "")
     faces = faces_nav(iid, rows, agents, current="talk")
-    # 폰 머리줄 셋(#2395 — ‹ · 제목 덩이 · ⋮)은 같은 머리 줄 끝에 서고 CSS 가 폭에 따라 옛 손잡이와 갈라 보인다. ⋮ 메뉴는 머리 줄 밖
+    # 폰 머리줄(#2395 — ‹ · 제목 덩이, ⋮ 는 #20071 에 ＋ 서랍 칸으로 갔다)은 같은 머리 줄 끝에 서고 CSS 가 폭에 따라 옛 손잡이와 갈라 보인다. ⋮ 메뉴는 머리 줄 밖
     head = (f'<header class="hd"><span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}">'
             f'{ui.esc(title)}</span>{faces}{_tl_html(iid)}{_win_html(iid, session)}{_views_html()}'
             f'{_theme_html(_win_item(iid, session))}{_zoom_html()}{_dmore_html()}'
@@ -1516,11 +1573,18 @@ def render_page(token, iid, *, session="", agents, registry):
             # 머리 칸 자리(판정 C17) — 조각의 `.sc-headx`(다른 세션 줄)가 여기로 온다. 대화 면에는 패널 머리가 없다
             '<div class="sc-headslot"></div>'
             f'<div class="sc-midslot">{sessionchat._now_html({"kind": "loading"})}</div>'
-            '<div class="sc-subslot"></div>'
+            # 모델 줄(`.sc-subslot`)과 넓은 창 「내 글 목록」·「마지막 내 글」은 한 줄(이슈 #20071 — 폰은 ＋ 서랍 칸이 같은 일을 한다)
+            + f'<div class="tk-subrow"><div class="sc-subslot"></div>{_mined_html(nmine)}</div>'
             + '<button type="button" class="sc-unfold" data-act="unfold" hidden></button>'
             # 결정 카드 자기 칸(이슈 #2403 판단 42) — 질문 카드 칸(`.sc-midslot`)은 조각마다 갈아 끼우니 따로 둔다
             + f'<div class="sc-decslot">{deccard}</div>'
-            + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys()), th=first, quick=bool(quick))
+            # 내 글 오가기(이슈 #20071 결정 7·8) — 경고 줄과 오가기 줄 그릇. 오가는 동안 폰은 작성 줄 자리를, 넓은 창은 모델 줄 자리를
+            # 빌린다. 줄 안은 `web/talkmine.js` 가 짓는다. 그 앞은 ＋ 서랍 순서 바꾸기 손잡이 줄 그릇(결정 34 — 모드 동안 폰 작성 줄 자리를
+            # 빌린다, 안은 `web/talkdrawer.js` 가 짓는다)
+            + f'<div class="tk-dbar" role="group" aria-label="{DRAWER_BAR}" hidden></div>'
+            + f'<div class="tk-mwarn" role="status" hidden></div><div class="tk-mnav" role="group" aria-label="{MINE_NAV}" hidden></div>'
+            + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys()), th=first, quick=bool(quick),
+                         saved=dsaved, mine=nmine)
             + '</div>')
     # 칠한 칸의 토큰 색은 `/code` 와 같은 `hl_css` 그대로(판단 56) — 대화 면 CSS 가 뒤에 와서 바탕·`.cs`·줄 그릇을 덮는다
     # 테마 칠하기는 셸 `hl_css` 뒤(같은 특이도라 순서로 이긴다), 대화 면 CSS 앞. 대화 면 CSS 는 인라인이라 셸 CSS 처럼 글꼴 주소에
@@ -1541,6 +1605,10 @@ def render_page(token, iid, *, session="", agents, registry):
             '<div class="sc-live" role="status"></div>'
             f'<script>{ui.BUSY_JS}</script><script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>'
             # ⋮ 메뉴(이슈 #20061) — 묶을 때 `root.scApi`(SESSIONCHAT_JS)·`talkZoom`(TALKZOOM_JS)을 읽으니 둘 뒤다
-            f'<script>{ui.TALKMENU_JS}</script>{tl_js}</div>')
+            f'<script>{ui.TALKMENU_JS}</script>'
+            # 내 글 오가기(이슈 #20071) — `root.scApi` 와 서랍 칸을 읽으니 ⋮ 메뉴 뒤다
+            f'<script>{ui.TALKMINE_JS}</script>'
+            # ＋ 서랍 순서 바꾸기(이슈 #20071 Task 6) — `root.scApi.composeHold`(오가기와 같은 작성 줄 빌리기)를 쓰니 오가기 뒤다
+            f'<script>{ui.TALKDRAWER_JS}</script>{tl_js}</div>')
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)
     return 200, ui.page(f"#{iid} 대화", body, active="/issues")

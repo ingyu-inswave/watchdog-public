@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -111,6 +112,8 @@ import sessionchat  # noqa: E402
 import sessionctl  # noqa: E402
 import sessionlist  # noqa: E402
 import talklist  # noqa: E402
+import talkmine  # noqa: E402 — 대화 면 내 글 목록 GET(이슈 #20071)
+import talkdrawer  # noqa: E402 — 대화 면 ＋ 서랍 칸 차례 저장(이슈 #20071)
 import talkacts  # noqa: E402 — 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기(이슈 #20061)
 import settings_page  # noqa: E402
 import hotkeys  # noqa: E402
@@ -666,9 +669,9 @@ def parse_issue_path(path):
         return None, ""
     if len(parts) == 4 and parts[2] == "session" and parts[3] == "kill":
         return iid, "session/kill"
-    # 대화 면 조각(이슈 #2245 설계 6.1·6.5, 판 3 기록 그림 `img`, 결정 카드 `deccard` — 이슈 #2403 판단 42) — `session/kill`
-    # 과 같은 4조각 예외. GET 갈래만 받고 동작 표에 칸이 없어 POST 는 404.
-    if len(parts) == 4 and parts[2] == "talk" and parts[3] in ("flow", "state", "tool", "img", "deccard"):
+    # 대화 면 조각(이슈 #2245 설계 6.1·6.5, 판 3 기록 그림 `img`, 결정 카드 `deccard` — 이슈 #2403 판단 42, 내 글 목록 `mine`
+    # — 이슈 #20071) — `session/kill` 과 같은 4조각 예외. GET 갈래만 받고 동작 표에 칸이 없어 POST 는 404.
+    if len(parts) == 4 and parts[2] == "talk" and parts[3] in ("flow", "state", "tool", "img", "deccard", "mine"):
         return iid, f"talk/{parts[3]}"
     action = parts[2] if len(parts) > 2 else ""
     if len(parts) > 3 or action not in ("", "state", "set", "delete", "log", "session",
@@ -2756,6 +2759,10 @@ POST_ROUTES = routes.Registry([
     # 「상태코드 + 본문 ok」 계약).
     routes.Route("POST", "exact", mymenu_page.SAVE_PATH, "_post_my_menu_save",
                  auth="field", body="form", resp="plain", name="/settings/menu/save"),
+    # 대화 면 ＋ 서랍 칸 차례 저장(이슈 #20071 결정 36) — 내 메뉴 저장과 같은 계약(폼 토큰, 평문 ok·4xx + 이유 한 줄). 사외 길에서도
+    # 받는다(같은 출처 POST — 중계 문지기의 Referer 접두 검사를 탄다).
+    routes.Route("POST", "exact", "/talk/drawer", "_post_talk_drawer",
+                 auth="field", body="form", resp="plain", name="/talk/drawer"),
     # 사외 길 켜기·끄기(이슈 #2294 판 F 작업 8). 켜기는 사내 화면에서만(중계로 온 요청은 핸들러가 403), 끄기는 폼 토큰이나 헤더 토큰
     # (`bin/relay off`) 하나면 되고 중계로 온 요청도 받는다. 토큰은 핸들러가 잰다(필드 토큰도 헤더 토큰도 받으므로).
     routes.Route("POST", "exact", "/relay/on", "_post_relay_on",
@@ -4599,6 +4606,23 @@ class Handler(BaseHTTPRequestHandler):
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), code)
                     return
+                elif iid is not None and action == "talk/mine":
+                    # 대화 면 내 글 목록(이슈 #20071 결정 16, 12절 3~6) — 기다리지 않고 **아무것도 쓰지 않는다**. `?v=` 가 지금 판
+                    # 표시와 같으면 304(몸 없음). 세션 목록은 `talk/state` 와 같이 패널 지평 캐시를 먼저 쓴다(회차 sid 풀이 몫).
+                    agents, _age = peek_agents(PANEL_AGENTS_AGE)
+                    if agents is None:
+                        agents, _agents_err = _agents_or_none()
+                    reg, _reg_err = _registry_or_none()
+                    conn = tracker.connect()
+                    try:
+                        code, body = talkmine.render(conn, iid, v_in=(q.get("v") or [""])[0], agents=agents, registry=reg)
+                    finally:
+                        conn.close()
+                    self._send_bytes(code, body.encode(), "application/json; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
                 elif iid is not None and action == "talk/state":
                     # 정보 면 대화 탭 상태 한 칸(설계 6.6) — 30초마다 받는다. 기다리지 않고 아무것도 쓰지 않는다. 목록은
                     # 패널과 같은 지평(`PANEL_AGENTS_AGE`)의 캐시를 먼저 쓴다.
@@ -6397,6 +6421,25 @@ class Handler(BaseHTTPRequestHandler):
         else:
             code, out = mymenu_page.handle_save(form)
             self._send_plain(code, out)
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_talk_drawer(self, u, length):
+        """POST /talk/drawer — 대화 면 ＋ 서랍 칸 차례 저장(이슈 #20071 결정 36). 본문은 폼(`token`, `order`=칸 열쇠 JSON 배열 글).
+        토큰은 본문 필드라 여기서 잰다. 응답은 평문: 성공 `ok`, 거절 4xx + 이유 한 줄(`_post_my_menu_save` 와 같은 꼴)."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, out = 403, "토큰 불일치"
+        else:
+            try:
+                conn = tracker.connect()
+                try:
+                    code, out = talkdrawer.save(conn, (form.get("order") or [""])[0])
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                code, out = 500, "DB 오류"
+        self._send_plain(code, out)
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _relay_me_login(self):
