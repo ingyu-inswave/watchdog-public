@@ -108,7 +108,26 @@
     msg(j.ok ? '시험 알림 접수 — eventId ' + j.eventId + ' · 받을 기기 ' + j.candidateCount
              : '시험 알림 실패 — ' + (j.status ? 'HTTP ' + j.status + ' ' : '') + (j.code || '?'));
   }
-  var ACTS = {sub: subscribe, unsub: unsubscribe, test: testSend};
+  /* 아이콘 시험 — 폰 실물 확인(이슈 #20072 판단 29 첫 일)을 USB 없이 한다. 서비스 워커 등록에서 알림 넷을 직접 띄운다: 할 일 낱장, 안 본 4건
+     카드, 본 것만 카드, 못 센 카드. 아이콘 주소는 서비스 워커(`web/sw.js` `look`)가 고르는 것과 같은 고정 이름이다 */
+  var ICON_TESTS = [
+    ['할 일 낱장', 'notif-todo-192.png', 'badge-assignment-96.png'],
+    ['카드 — 안 본 할 일 4건', 'notif-count-4-192.png', 'badge-assignment-96.png'],
+    ['카드 — 본 할 일만', 'notif-calm-192.png', 'badge-check_circle_outline-96.png'],
+    ['카드 — 할 일 수 확인 못 함', 'notif-unknown-192.png', 'badge-sync-96.png']];
+  async function iconTest(){
+    if (!supported()) { msg('이 브라우저는 알림을 띄울 수 없다'); return; }
+    if (await Notification.requestPermission() !== 'granted') { msg('알림 권한이 허용되지 않았다'); return; }
+    var r = await reg();
+    if (!r) { msg('먼저 구독해 서비스 워커를 등록한다'); return; }
+    for (var i = 0; i < ICON_TESTS.length; i++) {
+      var t = ICON_TESTS[i];
+      await r.showNotification('아이콘 시험 ' + (i + 1) + ' · ' + t[0], {body: t[1] + ' · ' + t[2], tag: 'wd.icontest.' + i,
+        icon: B + '/assets/' + t[1], badge: B + '/assets/' + t[2], silent: true});
+    }
+    msg('시험 알림 넷을 띄웠다 — 알림 창에서 큰 아이콘과 상단 작은 아이콘을 본다');
+  }
+  var ACTS = {sub: subscribe, unsub: unsubscribe, test: testSend, icons: iconTest};
   function wire(){
     if (!card) return;
     card.addEventListener('click', function(e){
@@ -133,14 +152,14 @@
   }
 
   /* ── 앱을 열 때 거두기(W4) — 기기에 떠 있는 관제소 알림(표지 `n<원장 id>`) 가운데 원장에서 이미 거둔 것을 닫는다.
-     푸시로 거두는 길(`closeTags`)은 폰에 늦게 닿을 수 있어, 그 사이 화면을 열면 여기서 먼저 닫는다. 상태 카드(`wd.status`)는
-     답할 결정이 없을 때 닫는다(이슈 #2428) ── */
+     푸시로 거두는 길(`closeTags`)은 폰에 늦게 닿을 수 있어, 그 사이 화면을 열면 여기서 먼저 닫는다. 맨 위 카드(`wd.status`)는 늘 서 있다 —
+     할 일이 없어도 「할 일 없음」으로 남으니 여기서 안 닫는다(이슈 #20072). 내 글에 온 답 카드는 대화 화면이 `seen` 으로 닫는다 ── */
   async function closeResolved(){
     if (!supported() || !tok()) return;
     var r = await reg();
     if (!r) return;
     if (r.active) r.active.postMessage({type: 'wp-flush'});      /* 폰이 못 보낸 수신·탭 기록을 지금 보낸다 */
-    var shown = (await r.getNotifications()).filter(function(n){ return /^(n\d+|wd\.status)$/.test(n.tag || ''); });
+    var shown = (await r.getNotifications()).filter(function(n){ return /^n\d+$/.test(n.tag || ''); });
     if (!shown.length) return;
     var j = await post('/webpush/resolved', {tags: shown.map(function(n){ return n.tag; }).join(',')});
     var done = j.ok && Array.isArray(j.tags) ? j.tags : [];
@@ -152,12 +171,44 @@
       closed: String(closed.length), t: String(Date.now())}), {cache: 'no-store', credentials: 'same-origin'});
   }
 
+  /* ── 사람이 화면을 볼 때 본 때를 서버에 알린다(이슈 #20072 판단 9) — 안 본 할 일을 가르는 기준이다. 10초 안에는 되풀이하지 않는다.
+     대화 화면(`/issues/<n>/talk`)이면 그 이슈 번호를 실어 그 답 카드도 바로 닫는다.
+     사람 없이 실린 화면은 본 것이 아니다(`unattended`) — 켜 둔 데스크톱 창이 할 일을 모두 「봤다」로 바꾼다. 그때는 앞으로 올 때나 첫 손길에 보낸다 ── */
+  var SEEN_GAP_MS = 10000, lastSeen = 0;
+  async function markSeen(){
+    if (!tok()) return;
+    var t = Date.now();
+    if (t - lastSeen < SEEN_GAP_MS) return;
+    lastSeen = t;
+    var m = /\/issues\/(\d+)\/talk\/?$/.exec((window.location || {}).pathname || '');
+    await post('/webpush/seen', m ? {talk: m[1]} : {});
+  }
+
+  /* 사람 없이 실렸나 — 가려진 채 실렸거나, `meta refresh` 로 스스로 새로 고치는 화면(`/infra`·`/relay`)이거나, 스크립트가 스스로 다시 읽은
+     화면(표지 `wd.move.auto` — `web/fresh.js`·`web/mq.js`)이다. 표지는 읽기만 한다: `fresh.js` 가 `load` 뒤에 지우고 이 스크립트는 그 앞(본문 끝, 셸
+     바로 뒤)에 돈다. 패널 iframe 처럼 안 지워진 낡은 표지는 주소와 「다시 읽음」 여부로 거른다 */
+  var AUTO = 'wd.move.auto';
+  function unattended(){
+    if (document.hidden || document.querySelector('meta[http-equiv="refresh" i]')) return true;
+    try { if (sessionStorage.getItem(AUTO) !== location.pathname + location.search) return false; } catch (e) { return false; }
+    var nav = null;
+    try { nav = performance.getEntriesByType('navigation')[0]; } catch (e) { nav = null; }
+    return !nav || nav.type === 'reload';
+  }
+  var TOUCH = ['pointerdown', 'keydown'];
+  function looked(){
+    TOUCH.forEach(function(k){ document.removeEventListener(k, looked, true); });
+    markSeen().catch(function(){});
+  }
+
   window.esqWebPush = {B: B, paint: paint, post: post, current: current, reg: reg};
   wire();
   refresh().catch(function(){});
   closeResolved().catch(function(){});
+  if (unattended()) TOUCH.forEach(function(k){ document.addEventListener(k, looked, true); });
+  else markSeen().catch(function(){});
   /* 설치한 앱은 대개 새로 로드되지 않고 뒤에 있던 화면이 앞으로 온다 — 그때도 「앱을 연 것」으로 보고 거둔다 */
   document.addEventListener('visibilitychange', function(){
-    if (!document.hidden) closeResolved().catch(function(){});
+    if (!document.hidden) { closeResolved().catch(function(){}); looked(); }
   });
 })();

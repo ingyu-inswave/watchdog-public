@@ -84,6 +84,7 @@ import json
 import os
 import re
 import socket
+import shutil
 import sys
 import urllib.error
 import urllib.parse
@@ -245,6 +246,14 @@ def own_bg_id():
     """부른 세션의 id(8자) — 못 구하면 ''. `bin/issue-attach` 의 `own_bg_id` 와 같은 관용구다."""
     head = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()[:8].lower()
     return head if BG_RE.match(head) else ""
+
+
+def _launch_cmd(iid):
+    """띄우는 명령 안내 — `watchdog` 이 PATH 에 있으면 사람이 치는 꼴(`watchdog issue-launch <번호>`)로 낸다(이슈 #20089).
+    설치가 PATH 에 넣지 않은 자리만 이 파일 옆 절대경로다 — 그 자리에서 `watchdog` 은 「명령 없음」이다."""
+    if shutil.which("watchdog"):
+        return f"watchdog issue-launch {iid}"
+    return f"{os.path.join(os.path.dirname(os.path.abspath(__file__)), 'issue-launch')} {iid}"
 
 
 def _attach_cmd(iid):
@@ -805,8 +814,7 @@ def main(argv):
         # 이 세션이 맡은 일이다 — 띄우는 명령을 권하면 같은 이슈에 둘째 세션이 뜬다.
         return
     # 띄우는 길은 stderr 로만 알린다 — stdout 1행(`#<번호> <URL>`)을 그대로 읽는 호출자가 있다(이슈 #1284).
-    print(f"띄우려면: {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'issue-launch')} {iid}",
-          file=sys.stderr)
+    print(f"띄우려면: {_launch_cmd(iid)}", file=sys.stderr)
     if not attach and parent is None:
         _hint_unbound(iid, src)
 

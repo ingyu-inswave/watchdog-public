@@ -574,7 +574,6 @@ def test_no_address_built_at_import_time():
 
 # ── 요청마다의 접두(이슈 #2294 판 F 작업 2) ──────────────────────────────────────────────────────
 
-import hashlib  # noqa: E402
 import threading  # noqa: E402
 
 import tlsserve  # noqa: E402
@@ -589,159 +588,111 @@ def _plain_console(monkeypatch):
     return lc, iid, cookie
 
 
-# 접두가 빈 사내 화면의 바이트 지문 — 이 작업의 코드를 고치기 **전에** 같은 방법(`_golden_bytes`)으로 찍어 박았다.
-# 찍은 때: HEAD fd984a0(작업 2 코드 변경 전), 같은 시험을 네 번 돌려 같은 값. 화면 머리·셸·메뉴를 일부러 고치는 날은 이 값도
-# 새로 찍는다 — 그때는 접두 빈 출력이 **왜 바뀌는지**가 그 변경의 몫이다(이 작업은 바꾸지 않는다).
-# `/settings` 는 판 F 작업 8 이 「사외 길」 카드를 더해 새로 찍었다(HEAD 514859e 에서 카드만 더한 것 — 설정 화면이 바뀐 날의 정당한 갱신).
-# 작업 9 가 「알림 링크」 칸(`relay.links`)을 더해 `/settings` 만 다시 찍었다(HEAD ad8c8f6 에서 그 칸만 더한 것 — `/`·`/issues` 지문은 그대로).
-# main(ec0c939, 이슈 #2417 — 메뉴의 「대화」→「세션」, 대화 탭 알림, shell.css·sheet.js)을 합치며 세 화면을 다시 찍었다. 합친 전후 HTML 을
-# 견줘 차이가 그 #2417 몫뿐임을 확인했다(머지 큐 2215 게이트 red 수리).
-# **지문은 발행본 꼴(머지 게이트 관제소 레인과 같은 플러그인 묶음 — 프로젝트 플러그인 끔)에서 찍는다**(머지 큐 2217 게이트 red 수리).
-# 프로젝트 플러그인(edgesquare)이 켜지면 메뉴(DB)·바로가기·카드 문구가 더해져 지문이 갈린다 — 그 전 값들은 로컬 기본(찾은
-# 플러그인 전부)에서 찍혀 게이트에서만 빨갰다. 두 꼴의 HTML 차이가 그 플러그인 기여물뿐임을 견줘 확인하고 발행본 꼴로 옮겨 찍었다.
-# #20004(body 의 신선도 속성 `data-fresh-*`·결정 판 인라인 JS)·#20006·#20008·#20010(셸·keys 자산 해시)을 지나며 세 화면을 다시 찍었다
-# (머지 큐 2224 게이트 red 수리). 036e153 골든 시점과 HTML 을 견줘 차이가 그 몫뿐임을 확인했다. 기동 id(`data-fresh-boot`)는
-# 프로세스마다 달라 지문에서 비운다.
-# #20011(고정 시트·고정 구획 정렬 손잡이 — 셸 CSS·JS 해시, swipe·sheet 의 손잡이 비켜 가기, 차례별 보기의 고정 단추와 pinsort
-# 스크립트)을 main(9e437a2)에 합치며 세 화면을 다시 찍었다(머지 큐 2230 게이트 red 수리). 합치기 전 main 과 HTML 을 견줘 차이가
-# 그 몫뿐이고 사외 접두가 0번임을 확인했다.
-# #20011 판 2(지금 화면 맨 위 고정 자리 `/now/pins` 빈 div, now.js·next.js 다시 받기 조각에 `.nw-pin`·그 주석)가 `/` 만 다시 찍었다.
-# 바꾸기 전 HTML 이 옛 지문(5a8cd3…)과 같고, 전후 차이가 그 자리·두 스크립트 줄뿐임을 견줘 확인했다.
-# 판 2 머지 전 리뷰 반영(빈 고정 자리 뒤 절의 맨 위 간격 규칙 — shell.css, sheet.js 주석)이 세 화면을 다시 찍었다. 바꾸기 전
-# HTML 이 앞 지문과 같고, 차이가 shell·sheet 자산 해시 두 줄뿐임을 견줘 확인했다.
-# #20007 판 3 작업 1(거르기 칸 공용 꼴 `.fbox` — shell.css, keys.js `focusFind` 의 `data-wd-nokey` 건너뛰기)이 세 화면을 다시 찍었다.
-# 바꾸기 전 HTML 이 앞 지문과 같고, 차이가 shell·keys 자산 해시 두 줄뿐임을 견줘 확인했다.
-# #20007 판 3 작업 2·3(칩 그리는 함수 둘 — 나눔 단추에 check·data-keepq, 이슈 세 보기 거르기 칸을 공용 `ui.filter_box` 로,
-# 0건 줄을 `ui.filter_zero` 로, 쪽 끝 인라인에 web/filterbox.js 를 issuefind.js 앞에)이 세 화면을 다시 찍었다. 작업 1 커밋(a71fb1a)의
-# HTML 이 앞 지문과 같고, 차이가 shell 자산 해시·나눔 단추 줄·거르기 칸·0건 줄·인라인 두 스크립트뿐임을 견줘 확인했다.
-# #20007 판 3 작업 7(검색 창이 거르기 칸 글로 열림 — searchwin.js, 키 바탕 Esc 정리 — kbdbase.js: 셸 자산 해시)과 이슈 칠하기
-# 자리(차례별 행 `.wf-t` 의 data-wd-name, issuefind.js `names`)가 세 화면을 다시 찍었다. 작업 5 커밋(6e4722f)과 지금 트리를 같은
-# 자리(git 밖 사본)에서 찍어 견줘, 차이가 shell 자산 해시 한 줄·행의 data-wd-name·인라인 issuefind.js 의 names 뿐임을 확인했다.
-# #20007 판 3 라이브 하네스 수리(칸 안 수 천 단위 쉼표 — 인라인 filterbox.js, 상태별 0건 줄 — 인라인 issuefind.js, 상세 시트가
-# 먼저 먹은 Esc 를 비킴 — sheet.js 자산 해시)가 세 화면을 다시 찍었다. d436c5f 를 git 밖 사본에서 찍어 앞 지문과 같음을 보고,
-# 지금 트리와 견줘 차이가 sheet 자산 해시 한 줄과 인라인 두 스크립트뿐임을 확인했다.
-# 이어서 sheet.js 의 뒤로 가기(시트 칸 위에 쌓인 폰 검색 창 칸이 걷힌 것은 시트를 닫지 않음)가 세 화면을 다시 찍었다 — 0a22891
-# 사본이 앞 지문과 같고, 차이가 sheet 자산 해시 한 줄뿐임을 견줘 확인했다.
-# 판 3 머지 전 리뷰 반영(인라인 filterbox.js — 다시 붙일 때 빠진 칸 칠하기 버림·Shift+Enter 비킴, 인라인 issuefind.js 주석)이
-# `/issues` 만 다시 찍었다 — 8846e25 사본이 앞 지문과 같고, 차이가 그 두 인라인 스크립트 줄뿐임을 견줘 확인했다.
-# #20007 판 4 작업 1(네 목록의 거른 행 숨김·칸 감싸개 `.fbox-bar` — shell.css, 나눠 싣는 목록 엔진 `paged`·`eng.url` 글자 꼴 — 인라인
-# filterbox.js)이 세 화면을 다시 찍었다 — 6d217bc 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄과 `/issues` 의 그 인라인
-# 스크립트뿐임을 견줘 확인했다.
-# #2406 웹 푸시 플러그인(발행본 꼴에 새로 듦 — 드로어 「바로가기」 머리와 「웹 푸시」 링크, 플러그인 스크립트 한 줄)이 세 화면을 다시
-# 찍었다 — 1b05ed9 사본이 앞 지문과 같고, 차이가 그 두 조각뿐임을 견줘 확인했다(#20019 머지 게이트 수리).
-# #20023(새 이슈 판 규칙을 `form.ni` 로 좁힘 — shell.css)이 세 화면을 다시 찍었다 — 6645b9b 사본이 앞 지문과 같고, 차이가 shell 자산
-# 해시 한 줄뿐임을 견줘 확인했다(머지 큐 2247 게이트 red 수리 — main 이 c92d66f 부터 빨갰다).
-# #2406 앱 되살리기 거두기와 밀린 기록(`webpush.js`)이 세 화면을 다시 찍었다 — 그 파일만 main 것으로 되돌리면 앞 지문과 같아, 차이가
-# 플러그인 스크립트 자산 해시 한 줄뿐임을 확인했다(머지 큐 2253 게이트 red 수리).
-# #20018 판 1(예약 — shell.css 와 셸 스크립트, `/` 인라인 next.js 의 예약 절 펼침, `/issues` 머리 요약의 「예약 0」)이 세 화면을 다시
-# 찍었다 — main(4433610) 사본이 앞 지문과 같고, 차이가 셸 자산 해시 두 줄과 그 두 조각뿐임을 견줘 확인했다(머지 큐 2257 게이트 red 수리).
-# #20020(권한 요청 화면 — shell.css)이 세 화면을 다시 찍었다 — 1521d0e 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄뿐임을 견줘
-# 확인했다(#2406 수리 — main 이 5deea82 부터 빨갰다).
-# #2428(상태 카드 — `webpush.js`)이 세 화면을 다시 찍었다 — main(40cce6c)에서 그 파일만 앞 커밋 것으로 되돌리면 앞 지문과 같아, 차이가
-# 플러그인 스크립트 자산 해시 한 줄뿐임을 확인했다(머지 큐 2271 게이트 red 수리 — main 이 40cce6c 부터 빨갰다).
-# #20027(행을 누르면 대화 — 인라인 flow.js·issuefind.js, 한 번 알림과 「칸 읽는 법」 글, shell.css 주석)이 세 화면을 다시 찍었다 — main(a369db7) 사본이
-# 앞 지문과 같고, 차이가 shell 자산 해시 한 줄과 `/issues` 의 그 글·스크립트뿐임을 견줘 확인했다. #2428 지문 위에 한 번 더 찍었다(main f3c448a 를 합친 뒤).
-# #20024(결정 답 「지금 보내기」 — shell.css·swipe.js 등 web 자산)가 세 화면을 다시 찍었다 — web/ 만 main(d420545) 것으로 되돌리면 앞 지문과
-# 같음을 확인했다.
-# #20028(저장소 화면)이 세 화면을 다시 찍었다 — main(d832e06) 사본이 앞 지문과 같고, 차이가 메뉴 「저장소」 칸, 셸 자산 해시(shell.css·
-# sheet.js), `/` 와 `/issues` 의 인라인 swipe.js·rowpanel.js 뿐임을 견줘 확인했다.
-# #20041(폰 `/keys` 버튼 44px — shell.css 한 줄)이 세 화면을 다시 찍었다 — shell.css 만 main(fef3eb9) 것으로 되돌리면 앞 지문과 같음을 확인했다.
-# #20043(알림 판·「보던 화면으로」 — 셸 번들의 noteover.js·noteback.js 와 shell.css)이 세 화면을 다시 찍었다 — 화면 HTML 은 안 고쳤고 셸 자산 해시만 다르다.
-# #20026(상태 점 `.mk` 와 조용함 행 — shell.css)이 세 화면을 다시 찍었다 — 합친 main 사본이 앞 지문과 같고, 차이가 shell 자산 해시 한 줄뿐임을
-# 견줘 확인했다.
-# #20028(저장소 고르기 — shell.css·fresh.js·toast_url.js·swipe.js)이 세 화면을 다시 찍었다 — main(2ee3598) 사본이 앞 지문과 같고, 차이가 셸 자산 해시
-# 두 줄과 `/` 와 `/issues` 의 인라인 swipe.js 뿐임을 견줘 확인했다.
-# #20018 판 3(이슈 진단 — shell.css, 셸 스크립트 fresh.js·submit_guard.js)이 세 화면을 다시 찍었다 — 63566b8 사본이 앞 지문과 같고, 차이가
-# shell 자산 해시 두 줄뿐임을 견줘 확인했다.
-# 같은 판의 지금 화면 진단 판(shell.css·sheet.js, `/` 와 `/issues` 의 인라인 swipe.js, `/` 의 now·rowpanel·next·recent_done·diag)이 다시 찍었다 —
-# 577b8c6 사본이 앞 지문과 같고, 차이가 자산 해시 두 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
-# main(#20024·#20027·#20028·#20041, 뒤에 #20026·#20028 판 2·#20043)을 합친 뒤와 리뷰 수정(`/` 의 인라인 diag.js), 층 이름 폭과 고정 행 빈 칸(shell.css 두 줄) 뒤에 한 번씩 더 찍었다.
-# #20028 판 4(저장소 화면에서 여는 새 이슈 판 — 인라인 newissue.js)가 `/issues` 만 다시 찍었다 — 그 파일만 main(97b66dd) 것으로 되돌리면
-# 앞 지문과 같아, 차이가 그 스크립트뿐임을 확인했다.
-# 같은 판의 머지 전 리뷰(담긴 뒤 주소의 쿼리 떼기 — 인라인 newissue.js·recent.js)가 세 화면을 다시 찍었다 — 두 파일만 되돌리면 앞 지문과 같음을 확인했다.
-# main(#20018 판 3)을 합친 뒤 한 번 더 찍었다 — 두 파일만 main(63de4d4) 것으로 되돌리면 main 의 지문과 같음을 확인했다.
-# #20018 판 4(예약 창 — shell.css, 셸 스크립트 keys.js, `/` 와 `/issues` 의 인라인 resv.js, `/` 의 diag·rowpanel 과 `/issues` 의 flow)가 세 화면을
-# 다시 찍었다 — 0bb751f 사본이 앞 지문과 같고, 차이가 자산 해시 두 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
-# 이어 낱말 「다시 띄우기」가 `/` 와 `/issues` 를 다시 찍었다 — 인라인 swipe.js 와 recent_done.js 의 주석뿐이고, 둘만 e8f7a30 것으로 되돌리면 앞 지문과 같다.
-# #20064(사외 길 그림 다시 받기 — shell.css, `/issues` 의 인라인 그림 스크립트)가 세 화면을 다시 찍었는데 골든을 안 고쳤다. 이슈 #20068 이
-# 「돌아올 날」 select 의 날짜를 지문에서 지우며(`_undate_archive`) 다시 찍었다 — acb3e0e 사본의 `/issues` 를 전날 날짜로 되돌리면 앞 지문과
-# 바이트까지 같고, acb3e0e 와 16ba2ff 사본의 차이가 shell 자산 해시 한 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
-# #20060 판 1(재는 줄 — 셸 스크립트 fresh.js)이 세 화면을 다시 찍었다 — fresh.js 만 main(0a70971) 것으로 되돌리면 main 의 지문과 같음을 확인했다.
-# #20060 판 2(되살아난 뒤 다시 받기 — 셸 스크립트 fresh.js)가 세 화면을 다시 찍었다 — fresh.js 만 main(f06154d) 것으로 되돌리면 main 의 지문과 같음을 확인했다(되살아난 뒤 받기가 5초 묶음을 열지 않게 고친 뒤 다시 찍음).
-# #20074(머리·할 일 바로 완료 — web/diag.js·resv.js·todos.js)가 `/` 와 `/issues` 를 다시 찍었다 — 세 파일만
-# main(7d1d594) 것으로 되돌리면 main 의 지문과 같음을 확인했다(머지 큐 2325 게이트 red 수리).
-# #20061(대화 ⋮ 메뉴 — web/shell.css, `/issues` 의 인라인 infind.js)가 세 화면을 다시 찍었다 — 두 파일만 main(dbe4259) 것으로
-# 되돌리면 main 의 지문과 같음을 확인했다(머지 큐 2331 게이트 red 수리).
-# #20060 판 3(되살아난 그림이 선 뒤 다시 받기 — 셸 스크립트 fresh.js, `/issues` 의 인라인 decide.js)가 세 화면을 다시 찍었는데 골든을 안
-# 고쳤다 — 두 파일만 844c849~1 것으로 되돌리면 main(e8bfac4)과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2333 게이트 red 수리).
-# #20012(폰 검색 창 탭 줄 — web/shell.css, 셸 스크립트 searchwin.js)가 세 화면을 다시 찍었는데 골든을 안 고쳤다 — 두 파일만
-# main(c318d03) 것으로 되돌리면 main 과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2346 게이트 red 수리).
-# #20071(대화 면 내 글 찾기 — web/shell.css)가 세 화면을 다시 찍었는데 골든을 안 고쳤다 — shell.css 만 main(61dc575) 것으로
-# 되돌리면 main 과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2351 게이트 red 수리).
-# #20090(데스크톱 이슈 화면 — web/shell.css·flow.js·issuefind.js·mark.js, 서버 flow_view·made_view·now_view·talklist·talkview·ui)가
-# 세 화면을 다시 찍었는데 골든을 안 고쳤다 — 그 열 파일만 main(348b5be) 것으로 되돌리면 main 과 합친 사본이 main 의 지문과 같음을
-# 확인했다(머지 큐 2354 게이트 red 수리).
-# 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
-EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "82c751d1e962defd23d406e79296b401f5ec1e716775994a038f247adf5bf802"),
-    "/issues": (200, "9af9c31d82615a0af0f47c7574cbca6099d2d031192abaa7b256d8e6832852de"),
-    "/settings": (200, "ff61d4c69a99f480bf510dd806efa51f5a6f72edf93dbd4bf84d29fca93869b0"),
-}
-
-
-def _published_plugins():
-    """머지 게이트 관제소 레인(레인 (1) core)이 켜는 플러그인 이름들 — `bin/claude-test` 와 같은 목록(`pubgate.lane1_runs`)."""
-    import pubgate
-    core = next(r for r in pubgate.lane1_runs(str(WD_ROOT), pubgate.PROJECT_PLUGINS) if r.name == "core")
-    return sorted(n for n in core.env["WATCHDOG_TEST_PLUGINS"].split(",") if n)
-
-
-def _loaded_plugins():
-    return sorted(r.name for r in console.PLUGINS if r.state == "loaded")
+# 접두가 빈 사내 화면은 접두 장치가 없던 때와 바이트까지 같아야 한다(이슈 #20068·#20069) — 접두가 빈 출력에 접두가 새면 안 된다.
+# 예전엔 세 화면의 sha256 을 고정값으로 박아 견줬는데, 공유 자산(shell.css·셸 스크립트·인라인 web/*.js)을 고친 가지마다 값이
+# 바뀌어 머지 큐에서 한 가지가 착지하면 뒤에 선 가지가 줄줄이 빨개졌다(이슈 #20102, 하루 정지 7번). 그래서 고정값 대신 같은
+# 프로세스·같은 트리에서 빈 접두 출력과 사외 접두(`RELAY_PREFIX`) 출력을 받아, 알려진 접두 차이만 걷은 뒤 바이트 같음을 잰다.
+# 걷는 것은 넷뿐이다 — ① 머리의 `ui.base_head()`(접두가 빌 때는 아예 안 나간다) ② 접두가 든 자산 두 벌(셸 CSS·manifest)의 내용
+# 해시와 사외 manifest 의 `crossorigin` ③ 인라인 `BasedJS` 의 접두 조각(`var WDB`·`WDB +` — 등록부로 원문에 되돌린다)
+# ④ 주소 앞의 접두 글자. 그 밖의 차이는 무엇이든 빨갛다.
+_PREFIX_ASSET_RES = (re.compile(rb'/assets/shell\.[0-9a-f]+\.css"'),                  # 글꼴 url( 이 접두를 품는다
+                     re.compile(rb'/assets/manifest\.[0-9a-f]+\.webmanifest"'))        # start_url·scope 가 접두를 품는다
+_MANIFEST_CRED_RE = re.compile(rb'(<link rel="manifest" href="[^"]*") crossorigin="use-credentials">')
 
 
 def _undate_archive(raw):
     """`/issues` 행 메뉴의 보관 「돌아올 날」 select(`issues._archive_options`)는 오늘 날짜에서 1주·1달·3달 뒤를 센다 — 날이 바뀌면
     지문이 바뀌어 전날 찍은 골든이 다음 날 아침부터 발행·게이트를 빨갛게 했다(이슈 #20068, 12-08 05:50 부터). 그 select 안의 날짜만
-    지운다 — 보기 글(「1주 뒤」 등)과 기본 선택은 지문에 남는다."""
+    지운다 — 보기 글(「1주 뒤」 등)과 기본 선택은 남는다(자정을 끼고 두 번 받아도 흔들리지 않게)."""
     def strip(m):
         blk = re.sub(rb'value="\d{4}-\d\d-\d\d"', b'value=""', m.group(0))
         return re.sub(rb' \xc2\xb7 \d{1,2}/\d{1,2}</option>', b' \xc2\xb7 </option>', blk)
     return re.sub(rb'<select name="until">.*?</select>', strip, raw, flags=re.S)
 
 
-def _golden_bytes(lc, cookie):
-    """세 화면의 (상태, 본문 sha256). 일부 화면은 처음 열 때 비동기 캐시(세션 목록 등)가 차는 중이라 본문이 한 번 바뀐다 —
-    같은 지문이 연달아 두 번 나올 때까지 받아 굳은 값을 잰다."""
+def _unclock(raw):
+    """시계·프로세스 값만 비운다 — 두 출력이 서로 다른 순간에 그려져도 같게."""
+    raw = re.sub(rb'data-mpnow="\d+"', b'data-mpnow="0"', raw)       # 머지 큐 띠가 지금 시각(초)을 싣는다 — 이것만 시계다
+    raw = re.sub(rb'data-fresh-boot="[^"]*"', b'data-fresh-boot=""', raw)  # 기동 id 는 프로세스마다 다르다(이슈 #20004)
+    return _undate_archive(raw)                                            # 「돌아올 날」 보기는 오늘에서 센다(이슈 #20068)
+
+
+def _unprefix(raw):
+    """사외 접두 출력에서 알려진 접두 차이(위 주석 ①~④)만 걷는다. ①은 정확히 한 번 있어야 한다 — 없으면 견주기가 헛돈다."""
+    head = ui.base_head()                                   # 사외 요청 접두가 심긴 채로 부른다(호출 자리)
+    assert head and RELAY_PREFIX in head
+    assert raw.count(head.encode()) == 1, "사외 출력 머리의 접두 알림이 한 번이 아니다"
+    raw = raw.replace(head.encode(), b"")
+    for js in {str(j): j for j in ui.BASED_REGISTRY}.values():      # ③ 같은 원문이 여러 번 등록돼도 한 번만
+        try:
+            based = js.based(RELAY_PREFIX)
+        except ValueError:                                  # 다른 시험이 일부러 만든 틀린 조각 — 화면에 실릴 수 없다
+            continue
+        if based != str(js):
+            raw = raw.replace(based.encode(), str(js).encode())
+    raw = _MANIFEST_CRED_RE.sub(rb'\1>', raw)               # ② 사외 manifest 만 자격을 싣고 가져온다(판 F 3.9)
+    # ④ 주소 앞 접두만 지운다 — 맨 접두 값(따옴표 안)은 ①·③ 이 원문으로 되돌렸다. 접두를 아무 데서나 지우면 빈 접두 쪽에
+    # 무조건 나가는 빈 값(`data-x=""`)이 사외 쪽 `data-x="<접두>"` 와 같아져 원래 목적(#20068·#20069)을 놓친다(머지 전 리뷰).
+    return raw.replace((RELAY_PREFIX + "/").encode(), b"/")
+
+
+def _unhash(raw):
+    """② 접두가 든 자산 두 벌의 내용 해시를 비운다(양쪽 다). 셸 스크립트 등 접두 없는 자산의 해시는 그대로 견준다."""
+    for rx in _PREFIX_ASSET_RES:
+        raw = rx.sub(lambda m: re.sub(rb'\.[0-9a-f]+\.', b'.H.', m.group(0), count=1), raw)
+    return raw
+
+
+def _settled(get):
+    """(상태, 본문). 일부 화면은 처음 열 때 비동기 캐시(세션 목록 등)가 차는 중이라 본문이 한 번 바뀐다 — 같은 본문이 연달아
+    두 번 나올 때까지 받아 굳은 값을 잰다."""
     import time
+    prev = None
+    for _ in range(60):
+        status, _h, body = get()
+        cur = (status, _unclock(body if isinstance(body, bytes) else body.encode()))
+        if cur == prev:
+            break
+        prev = cur
+        time.sleep(0.1)
+    return cur
+
+
+def _both_prefixes(lc, cookie, relay_srv):
+    """세 화면마다 {경로: (빈 접두 (상태, 본문), 사외 접두 (상태, 본문))}."""
     out = {}
     for path in ("/", "/issues", "/settings"):
-        prev = None
-        for _ in range(60):
-            status, _h, body = lc.request("GET", path, cookie)
-            raw = body if isinstance(body, bytes) else body.encode()
-            raw = re.sub(rb'data-mpnow="\d+"', b'data-mpnow="0"', raw)       # 머지 큐 띠가 지금 시각(초)을 싣는다 — 이것만 시계다
-            raw = re.sub(rb'data-fresh-boot="[^"]*"', b'data-fresh-boot=""', raw)  # 기동 id 는 프로세스마다 다르다(이슈 #20004)
-            raw = _undate_archive(raw)                                            # 「돌아올 날」 보기는 오늘에서 센다(이슈 #20068)
-            cur = (status, hashlib.sha256(raw).hexdigest())
-            if cur == prev:
-                break
-            prev = cur
-            time.sleep(0.1)
-        out[path] = cur
+        plain = _settled(lambda: lc.request("GET", path, cookie))
+        relay = _settled(lambda: _relay(relay_srv, "GET", path, cookie))
+        out[path] = (plain, relay)
     return out
 
 
-def test_empty_prefix_pages_byte_identical(monkeypatch):
+def _first_diff(a, b):
+    i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
+    return f"{i}바이트째: 빈 접두 {a[max(0, i - 80):i + 120]!r}\n사외 접두(걷은 뒤) {b[max(0, i - 80):i + 120]!r}"
+
+
+def test_empty_prefix_pages_byte_identical(monkeypatch, relay_srv):
     lc, _iid, cookie = _plain_console(monkeypatch)
     with lc:
-        got = _golden_bytes(lc, cookie)
-        again = _golden_bytes(lc, cookie)
-    assert got == again, "골든이 흔들린다"
-    if _loaded_plugins() != _published_plugins():
-        # 플러그인이 메뉴·바로가기를 더하니 지문은 발행본 꼴에서만 견준다(위 주석). 흔들림 검사는 어느 꼴에서나 돈다.
-        pytest.skip(f"골든은 발행본 꼴 플러그인 {_published_plugins()} 에서 견준다 — 지금 켠 것 {_loaded_plugins()}")
-    assert got == EMPTY_PREFIX_GOLDEN, got
+        got = _both_prefixes(lc, cookie, relay_srv)
+        again = _both_prefixes(lc, cookie, relay_srv)
+    assert got == again, "화면이 흔들린다 — 같은 화면을 두 번 받은 바이트가 다르다"
+    config.set_request_base(RELAY_PREFIX)                   # `_unprefix` 가 사외 접두의 머리 알림·BasedJS 조각을 그린다
+    try:
+        for path, ((ps, plain), (rs, relay)) in got.items():
+            assert ps == rs == 200, (path, ps, rs)
+            # 빈 접두 출력엔 접두 흔적이 없다 — 접두 글자도, 머리의 접두 알림(빈 값으로라도)도
+            assert RELAY_PREFIX.encode() not in plain and b"/watchdog/c/" not in plain, path
+            assert b'name="wd-base"' not in plain and b'window.WD_BASE="' not in plain, path
+            # 사외 출력은 접두를 품는다 — 아니면 아래 견주기가 헛돈다
+            assert (RELAY_PREFIX + "/assets/").encode() in relay and b'name="wd-base"' in relay, path
+            norm = _unhash(_unprefix(relay))
+            assert _unhash(plain) == norm, f"{path} 빈 접두 출력이 사외 출력과 접두 차이 밖에서 갈린다\n" + _first_diff(
+                _unhash(plain), norm)
+    finally:
+        config.set_request_base(None)
 
 
 def test_request_base_overrides_and_clears(monkeypatch):

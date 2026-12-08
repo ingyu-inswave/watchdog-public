@@ -16,8 +16,10 @@ import os
 import re
 import shlex
 
-# relay는 타워에서 돈다 — 슬롯 복구(SLOT_SSH)와는 별개 타깃.
-RELAY_SSH_HOST = os.environ.get("WATCHDOG_RELAY_SSH", "esq-tower")
+# relay 가 도는 머신 — 슬롯 복구(SLOT_SSH)와는 별개 타깃. 기본값은 비어 있다(이슈 #20089): relay 는 소유자 머신의
+# 도구라, 손 박은 호스트를 기본으로 두면 relay 없는 자리의 `/infra` 가 남의 호스트로 ssh 하고 빨간 경고를 띄웠다.
+# 쓰는 자리는 유닛이 `WATCHDOG_RELAY_SSH`(예: localhost)를 준다 — 비면 `/infra` 가 relay 를 묻지 않는다.
+RELAY_SSH_HOST = os.environ.get("WATCHDOG_RELAY_SSH", "")
 RELAY_SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", RELAY_SSH_HOST]
 RELAY_PY = "~/.claude/tools/relay/relay.py"
 RELAY_LOG_DIR = "~/.claude/tools/relay/logs"

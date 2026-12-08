@@ -25,7 +25,7 @@ def _json(code, obj):
 
 
 def page(path, params, token=""):
-    """`GET /webpush` — 상태 줄과 단추 셋. 상태와 동작은 전 화면 스크립트(`web/webpush.js`)가 이 카드를 보고 채운다."""
+    """`GET /webpush` — 상태 줄과 단추 넷(구독·해지·시험 알림·아이콘 시험). 상태와 동작은 전 화면 스크립트(`web/webpush.js`)가 이 카드를 보고 채운다."""
     import ui     # 함수 안 — 콘솔 밖(발송처만 싣는 tick·배치)에서 화면 모듈을 끌지 않는다
     c = wpapi.conf()
     miss = c.missing()
@@ -40,6 +40,7 @@ def page(path, params, token=""):
         '<button type="button" class="btn sm" data-wp-act="sub">구독</button>'
         '<button type="button" class="btn sm ghost" data-wp-act="unsub">해지</button>'
         '<button type="button" class="btn sm ghost" data-wp-act="test">시험 알림</button>'
+        '<button type="button" class="btn sm ghost" data-wp-act="icons">아이콘 시험</button>'
         '</div>'
         '<p class="meta" data-wp-msg aria-live="polite"></p>'
         '</div>'
@@ -106,6 +107,14 @@ def resolved(path, form, token=""):
     import wpsend
     tags = [t.strip() for t in _one(form, "tags").split(",") if t.strip()]
     return _json(200, {"ok": True, "tags": wpsend.resolved_tags(tags)})
+
+
+def seen(path, form, token=""):
+    """`POST /webpush/seen` — 관제소 화면이 앞에 올 때 화면 스크립트가 보낸다(이슈 #20072 판단 9). 본 때를 적고, 안 본 할 일이
+    있던 맨 위 카드는 바로 회색으로 바꿔 쓴다. 칸 `talk`(이슈 번호)는 그 이슈 대화 화면에서 — 그 답 카드를 닫는다(판단 22)."""
+    import wpsend
+    wpsend.mark_seen(talk=_one(form, "talk").strip())
+    return _json(200, {"ok": True})
 
 
 def event(path, params, token=""):

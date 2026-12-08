@@ -184,6 +184,18 @@ def _post(iid, text, token, base):
         pass
 
 
+def _check(iid, text, token, base):
+    """결정이 거절될지 먼저 묻는다(`/log/check`, 로그도 결정도 안 남는다). 거절(422)은 `HTTPError` 로 올라간다. 이 길이 없는 옛
+    콘솔(404)이면 지금까지처럼 그냥 올린다."""
+    try:
+        with cli_request("issue-ask", f"/issues/{iid}/log/check", data={"token": token, "text": text}, method="POST",
+                         timeout=30, resolved=(token, base)):
+            pass
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+
+
 def main(argv):
     args = argv[1:]
     if cli_wants_help(args) or not args:
@@ -219,6 +231,8 @@ def main(argv):
     base = base.rstrip("/")
     try:
         # 알릴 말이 먼저다 — 결정 바로 앞 같은 세션 줄이라야 카드의 「세션이 함께 남긴 글」에 선다(decisions.context_lines)
+        if notes:
+            _check(a.issue, text, token, base)     # 결정이 거절되면 알릴 말만 남고 다시 부를 때 겹친다(이슈 #20059)
         for n in notes:
             _post(a.issue, n, token, base)
         _post(a.issue, text, token, base)

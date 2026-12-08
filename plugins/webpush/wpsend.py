@@ -11,11 +11,20 @@ POST — 토큰 머리를 싣는다)와 절대 주소가 아닌 단추는 싣지
 반환은 bool 이다(`notify._dispatch` 계약). 200 만 참이고 그 밖(4xx·5xx·연결 실패·설정·토큰 없음)은 거짓 — 발송처는 원장 실패
 사유 칸에 글을 못 넣으므로(`notify.ERR_KEY` 는 `_dispatch` 만 쓴다) `HTTP <상태> <코드>` 는 stderr(journal) 한 줄로 남긴다.
 
-거두기(W4, `clear`)는 대기열 `~/.watchdog/webpush-close.json` 에 표지를 두고, 쓸기 끝의 `flush` 가 상태 카드(표지 `wd.status`,
-「답할 결정 N건」) 한 장을 보내며 `closeTags` 로 싣는다(이슈 #2428). 알림 없는 푸시는 서버가 받지 않아 카드가 그 자리를 채운다.
-그 전에 나가는 다른 알림도 대기열을 함께 싣는다.
+note 에 폰 알림 갈래 `cls`(`notify.phone_class`, 이슈 #20072)가 있으면 갈래대로 보낸다(`send_note`). 할 일은 제목 머리
+「할 일 · 」·표지 `n<id>`·높은 긴급도이고 같은 대상의 앞 장을 `closeTags` 로 바꿔 낀다(판단 13), 내 글에 온 답은 표지
+`wd.talk.<이슈>`, 크게(`loud`)는 제 낱장 `i<id>`, 확인할 것·소식은 낱장 대신 맨 위 카드를 다시 쓴다. 제목 머리 그림 글자는
+뗀다(판단 8). `cls` 가 없는 note(옛 호출·시험 알림)는 옛 꼴 그대로다.
 
-관측 로그(`record_event`)는 서비스 워커가 알리는 수신·탭을 `~/.watchdog/webpush-events.log` 에 JSON 한 줄씩 붙인다(W7 실측 재료).
+맨 위 카드(표지 `wd.status`, `push_card`)는 구독한 기기에 늘 선다(판단 11) — 글은 `wpcard` 가 짓고, 쓸기 끝의 `flush`(tick)가
+글이 바뀌었거나 낮에 `CARD_REFRESH_MIN` 분이 지났을 때 다시 쓴다. 조용시간에는 글이 바뀔 때만 쓰고, 그 앞 마지막 tick 은
+「조용시간 — HH:MM 에 다시 센다」를 단다. 카드의 상태·본 때·답 카드 표지는 `~/.watchdog/webpush-card.json` 에 둔다.
+
+거두기(W4, `clear`)는 대기열 `~/.watchdog/webpush-close.json` 에 표지를 두고, 다음에 나가는 알림이나 카드가 `closeTags` 로
+싣는다(이슈 #2428). 알림 없는 푸시는 서버가 받지 않아 카드가 그 자리를 채운다 — 대기열이 있으면 카드는 바로 다시 쓴다.
+
+관측 로그(`record_event`)는 서비스 워커가 알리는 수신·탭·밀어 치움을 `~/.watchdog/webpush-events.log` 에 JSON 한 줄씩
+붙인다(W7 실측 재료). 탭·밀어 치움(`dismissed`)은 카드가 그 할 일을 「봤다」로 세는 재료다(판단 9).
 """
 import contextlib
 import datetime
@@ -27,6 +36,8 @@ import sys
 import urllib.parse
 
 import wpapi
+import wpcard
+from wpcard import strip_glyphs  # noqa: F401 — 판단 8 의 자리는 wpcard 다(카드와 낱장이 같은 규칙)
 
 TITLE_MAX = 200
 BODY_MAX = 2000
@@ -47,7 +58,8 @@ _CTRL = re.compile(r"[\x00-\x1f]")
 EVENTS_PATH = os.path.expanduser("~/.watchdog/webpush-events.log")    # env `WATCHDOG_WEBPUSH_EVENTS` 가 이긴다(부를 때 읽는다)
 EVENTS_MAX = 1024 * 1024        # 넘으면 앞 절반을 버린다
 EVENT_FIELDS = ("type", "eventId", "tag", "action", "closed", "maxActions")
-EVENT_TYPES = ("push", "click", "open")      # open — 화면을 열 때 떠 있던 알림과 닫은 알림(webpush.js)
+EVENT_TYPES = ("push", "click", "close", "open")   # close — 밀어 치움(sw.js), open — 화면을 열 때 떠 있던 알림과 닫은 알림(webpush.js)
+DISMISS_TYPES = ("click", "close")          # 이 둘은 그 할 일을 「봤다」로 센다(판단 9)
 EVENT_TEXT_MAX = 100
 EVENT_QUERY_MAX = 4096
 
@@ -122,8 +134,18 @@ def build(note, close_tags=()):
     if acts:
         notification["actions"] = acts
     close = [t for t in close_tags if isinstance(t, str) and TAG_RE.fullmatch(t)][:MAX_CLOSE]
-    # 바이트 예산 — 넘으면 본문을 줄인다(코드 포인트 단위 이분 탐색, 끝에 「…」)
     limit = PAYLOAD_MAX - PAYLOAD_MARGIN
+    # 카드 본문 조각(`wpcard.render` 의 `parts`) — 넘으면 뒤 조각부터 통째로 뗀다(판단 19: 확인 시각 → 본 할 일 → 소식 → 확인할
+    # 것). 안 본 할 일 조각은 남긴다(이미 「그 밖 N건」으로 줄였다).
+    parts = list(note.get("parts") or ())
+    raw = _clean(note.get("body")).strip()
+    while (len(parts) > 1 and parts[-1][0] != "todo"
+           and (len(raw) > BODY_MAX or _plain_bytes(notification, close) > limit)):
+        parts.pop()
+        raw = _clean(" — ".join(t for _, t in parts)).strip()
+        body = raw[:BODY_MAX] or title
+        notification["body"] = body
+    # 바이트 예산 — 넘으면 본문을 줄인다(코드 포인트 단위 이분 탐색, 끝에 「…」)
     if _plain_bytes(notification, close) > limit:
         lo, hi = 0, len(body)
         while lo < hi:
@@ -134,14 +156,16 @@ def build(note, close_tags=()):
             else:
                 hi = mid - 1
         notification["body"] = (body[:lo].rstrip() + "…") if lo else title[:40]
-    out = {"notification": notification, "ttl": TTL, "urgency": _urgency(note.get("prio", 3))}
+    urgency = note.get("urgency")
+    out = {"notification": notification, "ttl": TTL,
+           "urgency": urgency if urgency in ("high", "normal", "low") else _urgency(note.get("prio", 3))}
     if close:
         out["closeTags"] = close
     return out
 
 
 # ── 거두기 대기열(이슈 #2406 W4) ──────────────────────────────────────────────
-# 웹 푸시는 알림 없는 푸시를 받지 않는다(서버 계약) — 그래서 해소된 알림의 표지를 대기열에 두었다가 쓸기 끝의 상태 카드나
+# 웹 푸시는 알림 없는 푸시를 받지 않는다(서버 계약) — 그래서 해소된 알림의 표지를 대기열에 두었다가 쓸기 끝의 맨 위 카드나
 # 그보다 먼저 나가는 알림의 `closeTags` 로 싣는다. 콘솔·tick·배치가 다 이 파일을 만지므로 `fcntl.flock` 아래에서만 읽고 쓴다.
 QUEUE_PATH = os.path.expanduser("~/.watchdog/webpush-close.json")     # env `WATCHDOG_WEBPUSH_QUEUE` 가 이긴다(부를 때 읽는다)
 QUEUE_MAX = 100
@@ -213,31 +237,203 @@ def _close_done(tags):
         print(f"[webpush] 거두기 대기열을 못 고쳤다: {type(e).__name__}", file=sys.stderr)
 
 
-def _pending():
-    """밀어 두지 않은 열린 결정 수 — 첫 화면 타일과 같은 수."""
+def _configured(c=None):
+    c = c or wpapi.conf()
+    return not c.missing() and bool(wpapi.read_token(c.token_file))
+
+
+def _wd_base():
+    import config
+    return config.OPS_SVC_BASE.rstrip("/")
+
+
+def _now_dt(now=None):
+    """`now`(datetime·시각 글·None) → 시간대 없는 로컬 datetime(초 단위)."""
+    if isinstance(now, str):
+        now = datetime.datetime.fromisoformat(now)
+    now = now or datetime.datetime.now()
+    if now.tzinfo is not None:
+        now = now.astimezone().replace(tzinfo=None)
+    return now.replace(microsecond=0)
+
+
+# ── 맨 위 카드 상태(이슈 #20072) ───────────────────────────────────────────────
+# `seen_at` 본 때(판단 9), `last_text`·`last_sent`·`last_state` 마지막으로 보낸 카드, `last_quiet` 그 카드가 조용시간 꼬리를
+# 달았나("1"/""), `last_counted` 마지막으로 센 때(못 셈 카드의 본문), `talk` 떠 있는 답 카드 표지 → 보낸 때(판단 22). 콘솔·tick 이 다 만지므로 대기열과 같이 `fcntl.flock` 아래에서만 읽고 쓴다.
+CARD_PATH = os.path.expanduser("~/.watchdog/webpush-card.json")       # env `WATCHDOG_WEBPUSH_CARD` 가 이긴다(부를 때 읽는다)
+CARD_REFRESH_MIN = 60           # 바뀐 것이 없어도 낮에 이 분마다 다시 쓴다(판단 11·27)
+TICK_MIN = 5                    # 쓸기(tick) 주기 — `systemd/watchdog.timer.in` 의 `OnUnitActiveSec`
+TODO_HEAD = "할 일 · "
+TALK_TAG = re.compile(r"wd\.talk\.(\d{1,18})")
+_CARD_TEXT_KEYS = ("seen_at", "last_text", "last_sent", "last_state", "last_counted", "last_quiet")
+
+
+@contextlib.contextmanager
+def _card(path=None):
+    """잠근 카드 상태 dict. 블록 안에서 바꾸면 나갈 때 쓴다."""
+    path = path or os.environ.get("WATCHDOG_WEBPUSH_CARD") or CARD_PATH
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            f.seek(0)
+            raw = f.read()
+            try:
+                doc = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                doc = {}
+            doc = doc if isinstance(doc, dict) else {}
+            st = {k: doc[k] if isinstance(doc.get(k), str) else "" for k in _CARD_TEXT_KEYS}
+            talk = doc.get("talk") if isinstance(doc.get("talk"), dict) else {}
+            st["talk"] = {t: a for t, a in talk.items() if TALK_TAG.fullmatch(str(t)) and isinstance(a, str)}
+            before = json.dumps(st, sort_keys=True)
+            yield st
+            if json.dumps(st, sort_keys=True) != before:
+                f.seek(0)
+                f.truncate()
+                f.write(json.dumps(st, ensure_ascii=False))
+                f.flush()
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _card_read():
+    with _card() as st:
+        return dict(st, talk=dict(st["talk"]))
+
+
+def _quiet(now):
+    """(지금 조용시간인가, 다음 tick 이 조용시간인가, 끝 시각 「HH:MM」). 설정을 못 읽으면 조용시간 없음으로 친다."""
+    import notify
     import tracker
-    conn = tracker.connect()
     try:
-        return tracker.pending_decision_total(conn)
-    finally:
-        conn.close()
+        conn = tracker.connect()
+        try:
+            pref = notify.load_pref(conn)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 카드 쓰기를 막지 않는다
+        print(f"[webpush] 조용시간 설정을 못 읽었다: {type(e).__name__}", file=sys.stderr)
+        return False, False, ""
+    start = notify._hm(pref.get("quiet_from"), notify._hm(notify.DEFAULTS["quiet_from"], 0))
+    end = notify._hm(pref.get("quiet_to"), notify._hm(notify.DEFAULTS["quiet_to"], 0))
+
+    def minutes(dt):
+        return dt.hour * 60 + dt.minute
+    now_q = notify.in_quiet(minutes(now), start, end)
+    soon = not now_q and notify.in_quiet(minutes(now + datetime.timedelta(minutes=TICK_MIN)), start, end)
+    return now_q, soon, f"{end // 60:02d}:{end % 60:02d}"
+
+
+def _card_text(card):
+    """견줄 카드 글 — 제목과 본문에서 확인 시각 조각(`time`)을 뺀 것. 시각만 바뀐 카드는 같은 카드다."""
+    return card["title"] + "\n" + " — ".join(t for lane, t in card["parts"] if lane != "time")
+
+
+def push_card(*, force=False, now=None, fold=None):
+    """맨 위 카드(`wd.status`)를 세어 지어 보낸다 — 나갔으면(받을 기기가 있으면) True. 설정·토큰이 없으면 세지도 않고 False.
+
+    보낼 때: `force`, 글이 마지막 카드와 다름, 거둘 표지가 대기열에 있음, 다음 tick 이 조용시간(이 카드가 「조용시간 — HH:MM 에
+    다시 센다」를 단다), 조용시간 안인데 셌고 마지막 카드에 그 꼬리가 없음(타이머가 밀려 앞 창을 건너뛴 밤 — 못 셈 카드는 꼬리를
+    안 달아 이 조건에서 빠진다, 안 그러면 밤새 tick 마다 다시 나간다), 조용시간 밖이고 마지막
+    카드가 `CARD_REFRESH_MIN` 분보다 오래됨. 조용시간 안 카드도 같은 꼬리를 단다. 주소는 사외 링크 모드면 사외 주소다.
+    `fold` 는 지금 낱장 대신 카드로 접히는 note(갈래 `check`·`info`)다 — 그 행은 발송이 끝나야 원장에 sent=1 이 되므로 여기서 싣는다."""
+    c = wpapi.conf()
+    if not _configured(c):
+        return False
+    now = _now_dt(now)
+    stamp = now.isoformat(timespec="seconds")
+    st = _card_read()
+    model = wpcard.count(stamp, seen_at=st["seen_at"], dismissed=dismissed(now))
+    if model is not None and fold and fold.get("cls") in ("check", "info"):
+        model[fold["cls"]].insert(0, wpcard.fold_line(fold["cls"], fold.get("kind", ""), fold.get("title")))
+    in_q, soon, until = _quiet(now)
+    tail = in_q or soon
+    card = wpcard.render(model, quiet_until=until if tail else "", last_at=st["last_counted"])
+    text = _card_text(card)
+    if model is not None:
+        with _card() as s:
+            s["last_counted"] = stamp
+    try:
+        stale = now - _now_dt(st["last_sent"]) >= datetime.timedelta(minutes=CARD_REFRESH_MIN)
+    except ValueError:
+        stale = True
+    if not (force or text != st["last_text"] or _close_tags() or soon or (in_q and model is not None and not st["last_quiet"])
+            or (not in_q and stale)):
+        return False
+    base = _wd_base()
+    note = {"title": card["title"], "body": card["body"], "parts": card["parts"], "prio": 3, "urgency": "normal",
+            "url": f"{base}{card['url_path']}?wdc={card['state']}&wdn={card['n']}", "seq": STATUS_TAG, "tags": []}
+    if card["fold"] and card["url_path"] != "/notifications":
+        note["actions"] = [{"action": "view", "label": "알림 화면 열기", "url": f"{base}/notifications"}]
+    import notify
+    r = send(notify.outside_links(note), c)     # 낱장이 `_dispatch` 에서 받는 사외 주소 바꾸기와 같게
+    if r["ok"]:
+        with _card() as s:
+            s.update(last_text=text, last_sent=stamp, last_state=card["state"], last_quiet="1" if tail and model is not None else "")   # 못 셈 카드는 꼬리를 안 단다
+    return bool(r["ok"]) and r["candidateCount"] != 0
+
+
+def _close_talk(now):
+    """판단 22 — 떠 있는 답 카드 가운데 그 이슈에 사람이 글을 보냈거나(`issue_session_chat` sent) 그 이슈(대화 화면 포함)를 연
+    (`issue_seen`) 때가 답을 보낸 때 뒤인 것을 거둘 표지로 넣는다. `retract.WINDOW_DAYS` 보다 오래된 표지는 잊는다."""
+    import retract
+    import tracker
+    talk = _card_read()["talk"]
+    if not talk:
+        return
+    old = (now - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
+    done = [t for t, at in talk.items() if at < old]
+    try:
+        conn = tracker.connect()
+        try:
+            for tag, at in talk.items():
+                if tag in done:
+                    continue
+                iid = int(TALK_TAG.fullmatch(tag).group(1))
+                chat = conn.execute("SELECT MAX(created) FROM issue_session_chat WHERE issue_id=? AND state='sent'",
+                                    (iid,)).fetchone()[0]
+                seen = conn.execute("SELECT MAX(seen_at) FROM issue_seen WHERE issue_id=?", (iid,)).fetchone()[0]
+                if (chat and chat > at) or (seen and seen > at):
+                    done.append(tag)
+                    clear(tag)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 다음 쓸기가 다시 본다
+        print(f"[webpush] 답 카드 닫기 판정 실패: {type(e).__name__}: {e}", file=sys.stderr)
+    if done:
+        with _card() as s:
+            for tag in done:
+                s["talk"].pop(tag, None)
 
 
 def flush():
-    """대기열에 거둘 표지가 있으면 상태 카드 한 장을 보내 지금 거둔다(이슈 #2428) — `retract.sweep` 이 끝에 한 번 부른다.
-
-    카드는 고정 표지라 다시 보내면 앞 카드를 바꾼다(소리 없음 — `web/sw.js`). 한 번에 20개까지 싣고 남은 것은 다음 쓸기가
-    싣는다. 실패하면 대기열이 남는다."""
-    c = wpapi.conf()
-    if c.missing() or not wpapi.read_token(c.token_file) or not _close_tags():
+    """쓸기 끝(`retract.sweep`, tick)에 한 번 — 답 카드를 닫을 것은 대기열에 넣고(판단 22) 맨 위 카드를 쓴다(`push_card`). 카드가
+    대기열의 거둘 표지를 20개까지 싣고, 남은 것은 다음 쓸기가 싣는다. 실패하면 대기열이 남는다."""
+    if not _configured():
         return
-    import config
-    n = _pending()
-    send({"title": f"답할 결정 {n}건" if n else "답할 결정 없음", "body": "처리된 알림을 치웠습니다",
-          "url": f"{config.OPS_SVC_BASE.rstrip('/')}/decisions", "prio": 3, "seq": STATUS_TAG}, c)
+    _close_talk(_now_dt())
+    push_card()
 
 
 clear.flush = flush
+
+
+def mark_seen(*, talk="", now=None):
+    """본 때(`POST /webpush/seen`, 판단 9) — 카드 상태의 `seen_at` 을 지금으로. `talk` 가 이슈 번호이고 그 답 카드가 떠 있으면
+    닫는다(판단 22). 안 본 할 일이 있던 카드면 바로 다시 써 회색으로 바꾼다. 설정·토큰이 없으면 아무것도 안 한다."""
+    if not _configured():
+        return
+    now = _now_dt(now)
+    tag = f"wd.talk.{talk}" if str(talk).isdigit() else ""
+    with _card() as s:
+        had_new = s["last_state"] == "new"
+        s["seen_at"] = now.isoformat(timespec="seconds")
+        closed = bool(tag) and s["talk"].pop(tag, None) is not None
+    if closed:
+        clear(tag)
+    if had_new or closed:
+        push_card(force=had_new, now=now)
 
 
 RESOLVED_MAX = 100
@@ -246,16 +442,15 @@ _SEQ_RE = re.compile(r"n(\d{1,18})")
 
 def resolved_tags(tags):
     """떠 있는 알림 표지 가운데 원장에서 이미 거둔(`notification.cleared_at` 이 찬) 것 — 앱을 열 때 화면이 닫는다. 원장만 읽는다.
-    상태 카드는 답할 결정이 없을 때만 돌려준다."""
+    `n<id>` 표지만 본다 — 맨 위 카드(`wd.status`)는 늘 서고, `i<id>`·`wd.talk.<이슈>` 는 원장 거둠 대상이 아니다."""
     import tracker
-    status = [STATUS_TAG] if STATUS_TAG in tags and not _pending() else []
     ids = []
     for t in tags[:RESOLVED_MAX]:
         m = _SEQ_RE.fullmatch(t) if isinstance(t, str) else None
         if m:
             ids.append(int(m.group(1)))
     if not ids:
-        return status
+        return []
     conn = tracker.connect()
     try:
         marks = ",".join("?" * len(ids))
@@ -263,16 +458,48 @@ def resolved_tags(tags):
             f"SELECT id FROM notification WHERE cleared_at IS NOT NULL AND id IN ({marks})", ids)}
     finally:
         conn.close()
-    return [f"n{i}" for i in ids if i in got] + status
+    return [f"n{i}" for i in ids if i in got]
 
 
-def send(note, c=None):
-    """note 한 건 발송 → `{ok, status, code, eventId, candidateCount}`. 성공일 때만 실은 거둘 표지를 지운다.
-    새 결정 알림은 떠 있는 상태 카드도 닫는다 — 카드의 건수가 그 순간 낡는다."""
+def _same_target(seq):
+    """할 일 행 `n<id>` 와 같은 대상(`wpcard.target`, 판단 13)의 앞 장 — 나갔고 아직 안 거둔 앞 행 표지, 늦은 것이 앞. 결정은
+    결정마다 답 단추가 달라 바꿔 끼지 않는다. 못 읽으면 빈 목록이다(발송은 막지 않는다)."""
+    import retract
+    import tracker
+    m = _SEQ_RE.fullmatch(seq) if isinstance(seq, str) else None
+    if not m:
+        return []
+    try:
+        conn = tracker.connect()
+        try:
+            cols = "SELECT id, at, kind, title, issue_id, dedup FROM notification"
+            row = conn.execute(f"{cols} WHERE id=?", (int(m.group(1)),)).fetchone()
+            if row is None or row["kind"] not in _replace_kinds():
+                return []
+            since = (_now_dt(row["at"]) - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
+            key = wpcard.target(row)[1]
+            rows = conn.execute(f"{cols} WHERE kind=? AND sent=1 AND cleared_at IS NULL AND id<? AND at>=?"
+                                " ORDER BY id DESC", (row["kind"], row["id"], since)).fetchall()
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[webpush] 같은 대상 앞 장을 못 찾았다: {type(e).__name__}: {e}", file=sys.stderr)
+        return []
+    return [f"n{r['id']}" for r in rows if wpcard.target(r)[1] == key][:MAX_CLOSE]
+
+
+def _replace_kinds():
+    """바꿔 끼는 할 일 종류 — 할 일 가운데 결정을 뺀 것(`wpcard` 가 원장 행으로 세는 것과 같다)."""
+    import notify
+    return tuple(k for k in notify.TODO_KINDS if k != "decision")
+
+
+def send(note, c=None, extra_close=()):
+    """note 한 건 발송 → `{ok, status, code, eventId, candidateCount}`. 성공일 때만 실은 거둘 표지를 대기열에서 지운다.
+    `extra_close` 는 대기열 앞에 더 실을 거둘 표지(같은 대상의 앞 장)다."""
     c = c or wpapi.conf()
-    tags = [] if c.missing() else _close_tags()      # 설정이 없으면 대기열 파일도 안 만진다
-    if note.get("kind") == "decision":
-        tags = [STATUS_TAG] + tags[:MAX_CLOSE - 1]
+    queue = [] if c.missing() else _close_tags()      # 설정이 없으면 대기열 파일도 안 만진다
+    tags = list(dict.fromkeys(list(extra_close) + queue))[:MAX_CLOSE]
     r = wpapi.send(c, build(note, tags))
     out = {"ok": r.ok, "status": r["status"], "code": r["code"],
            "eventId": str(r["data"].get("eventId") or ""), "candidateCount": r["data"].get("candidateCount")}
@@ -286,12 +513,40 @@ def send(note, c=None):
     return out
 
 
+def _sheet(note, cls):
+    """갈래 낱장 note — 제목 그림 글자를 떼고(할 일은 머리 「할 일 · 」), 표지는 `slot`, 긴급도는 할 일·답 high·크게 normal. 답은
+    핵심이 채운 기본 주소(`url_auto`, `…/issues/<이슈>`)면 그 이슈의 대화 화면을 연다(판단 23) — 뒤에 잇기만 하므로 접두와 이미
+    바뀐 사외 주소에서도 맞다. 부른 쪽이 준 주소는 안 건드린다."""
+    title = strip_glyphs(note.get("title"), note.get("kind", ""))
+    url = note.get("url")
+    if cls == "reply" and note.get("url_auto") and url:
+        url += "/talk"
+    return dict(note, title=(TODO_HEAD + title) if cls == "todo" else title, url=url,
+                seq=note.get("slot") or note.get("seq"), urgency="high" if cls in ("todo", "reply") else "normal")
+
+
 def send_note(note):
-    """알림 발송처 `webpush` — `notify._dispatch` 가 부른다. 서버가 받았고 받을 기기가 있으면 True.
+    """알림 발송처 `webpush` — `notify._dispatch` 가 부른다. 서버가 받았고 받을 기기가 있으면 True(그 행이 원장 sent=1 이 된다).
 
     서버는 산 구독이 없어도 200 과 `candidateCount` 0 을 준다. 그것을 「보냈다」로 치면 ntfy 가 죽었을 때 아무도 못 본 결정에
-    알림 시각이 찍혀 기본값으로 확정된다 — 그래서 0대는 False 다."""
-    r = send(note)
+    알림 시각이 찍혀 기본값으로 확정된다 — 그래서 0대는 False 다.
+
+    갈래(`cls`)가 확인할 것·소식이면 낱장 없이 맨 위 카드를 다시 쓴다 — 카드가 나갔으면 True 이고 카드가 그 행을 접힌 줄로
+    싣는다. 할 일·답·크게는 갈래 낱장(`_sheet`), 갈래가 없으면 옛 꼴이다."""
+    cls = note.get("cls")
+    if cls in ("check", "info"):
+        return push_card(force=True, fold=note)
+    extra = ()
+    if cls in ("todo", "reply", "loud"):
+        extra = _same_target(note.get("seq")) if cls == "todo" else ()
+        note = _sheet(note, cls)
+    r = send(note, extra_close=extra)
+    if cls == "reply" and r["ok"] and TALK_TAG.fullmatch(note.get("seq") or ""):
+        try:
+            with _card() as s:
+                s["talk"][note["seq"]] = _now_dt().isoformat(timespec="seconds")
+        except OSError as e:
+            print(f"[webpush] 답 카드 표지를 못 적었다: {type(e).__name__}", file=sys.stderr)
     return bool(r["ok"]) and r["candidateCount"] != 0
 
 
@@ -342,3 +597,26 @@ def record_event(params, path=None, now=None):
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
     return True
+
+
+def dismissed(now=None, path=None):
+    """관측 기록에서 할 일 알림(`n<id>`)을 누르거나 밀어 치운 표지 집합 — `retract.WINDOW_DAYS` 안(판단 9). 못 읽으면 빈 집합."""
+    import retract
+    now = _now_dt(now)
+    since = (now - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
+    path = path or os.environ.get("WATCHDOG_WEBPUSH_EVENTS") or EVENTS_PATH
+    out = set()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(e, dict) and e.get("type") in DISMISS_TYPES and isinstance(e.get("tag"), str)
+                and _SEQ_RE.fullmatch(e["tag"]) and str(e.get("at") or "") >= since):
+            out.add(e["tag"])
+    return out

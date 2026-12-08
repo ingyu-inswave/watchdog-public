@@ -2131,6 +2131,20 @@ def mine_clause(conn, col):
     return "1" if ts is None else ts.mine_clause(conn, col)
 
 
+def unassigned_clause(conn, col):
+    """자동 깨우기가 「담당이 비어 안 뜬다」로 남길 팀 이슈만 고르는 조건(이슈 #20113, `teamsync.unassigned_clause`) — 합류 안
+    했으면 `"0"` 이고 `teamsync` 를 싣지 않는다."""
+    ts = _teamsync(conn)
+    return "0" if ts is None else ts.unassigned_clause(conn, col)
+
+
+def unassigned_team(conn, iid):
+    """담당이 빈 팀 이슈인가(이슈 #20113, `teamsync.is_unassigned`) — 어느 PC 의 자동 일도 고르지 않는 이슈다. 합류 안 했으면
+    거짓이고 `teamsync` 를 싣지 않는다."""
+    ts = _teamsync(conn)
+    return ts is not None and ts.is_unassigned(conn, iid)
+
+
 def team_mark(conn, iid, assignee=None):
     """이슈 하나의 팀·개인 표지(이슈 #2294 판 C 3.9, 상세 머리·번호 후보 카드) → (글, 알약 갈래). 합류하지 않았으면
     `("", "")` — 표지를 그리지 않는다. 팀 번호대가 아니면 「개인」, 팀이면 「팀 · 담당 <아이디>」(사람이 꺼졌으면
@@ -6482,16 +6496,18 @@ def seen_set(conn, iid, user_id, at):
 def seen_mark(conn, iid, user_id, at=None):
     """지금(또는 `at`) 열었다고 적는다 — 더 늦은 시각이 이미 있으면 그대로 둔다. 그 전 값을 낸다.
 
-    그 전 값 뒤에 나온 리포트(`created > prev`)가 없으면 적지 않는다(이슈 #20060 작업 1). 열람 시각을 읽는 곳은 안 본
-    리포트 판정(`created > seen`)과 머리 줄 조각 주소뿐이라, 그런 리포트가 없으면 prev 로 세나 `at` 으로 세나 판정이
-    같다 — 쓰기만 빼서 열 때마다 `data_version` 이 올라 지어 둔 본문이 무효가 되는 것을 막는다. 연 적 없으면(prev
+    그 전 값 뒤에 나온 리포트(`created > prev`)도, 안 닫힌 확인 요청 알림(`report_ask`)도 없으면 적지 않는다(이슈 #20060
+    작업 1, #20072). 열람 시각을 읽는 곳은 안 본 리포트 판정(`created > seen`)과 머리 줄 조각 주소, 확인 요청 해소
+    (`retract._report_ask`)뿐이라, 그런 것이 없으면 prev 로 세나 `at` 으로 세나 판정이 같다 — 쓰기만 빼서 열 때마다 `data_version` 이 올라 지어 둔 본문이 무효가 되는 것을 막는다. 연 적 없으면(prev
     None) 지금처럼 적는다. 「봤음」(`seen_set`)은 이 문턱을 거치지 않는다."""
     at = at or _now()
     prev = seen_get(conn, iid, user_id)
     if prev is not None and prev >= at:
         return prev
     if prev is not None and conn.execute(
-            "SELECT 1 FROM issue_report WHERE issue_id=? AND created>? LIMIT 1", (int(iid), prev)).fetchone() is None:
+            "SELECT 1 FROM issue_report WHERE issue_id=? AND created>? LIMIT 1", (int(iid), prev)).fetchone() is None \
+            and conn.execute("SELECT 1 FROM notification WHERE issue_id=? AND kind='report_ask' AND cleared_at IS NULL"
+                             " AND at>=? LIMIT 1", (int(iid), prev)).fetchone() is None:
         return prev
     seen_set(conn, iid, user_id, at)
     return prev

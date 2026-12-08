@@ -25,7 +25,7 @@ def test_plugin_registers_routes_script_and_link():
             ("POST", "/webpush/unsubscribe")} <= got
     assert all(p.resp == "json" for p in reg.pages if p.method == "POST")
     assert ("POST", "/webpush/test") in got and ("GET", "/webpush/event") in got
-    assert ("POST", "/webpush/resolved") in got
+    assert ("POST", "/webpush/resolved") in got and ("POST", "/webpush/seen") in got
     assert [n for n, _f in reg.sinks] == ["webpush"] and [n for n, _f in reg.sink_clears] == ["webpush"]
     assert reg.page_scripts == ["webpush.js"]
     assert os.path.isfile(os.path.join(_PLUGIN, "web", "webpush.js"))

@@ -203,6 +203,70 @@ def digest_kinds(pref):
 # 세션 CLI(`bin/notify --kind`)·`POST /api/notify` 의 `kind` 칸 → 알림 종류. 빈 값은 옛 그대로 `other` 다.
 CLI_KINDS = {"": "other", "done": "report_done", "ask": "report_ask"}
 
+# 폰 알림 갈래(이슈 #20072) — note 의 `cls` 다섯 가지. 받는 쪽(웹 푸시 플러그인)이 낱장·맨 위 카드를 가르는 근거다.
+# 게이트·받는 방식·중요도 판정은 이 갈래를 안 본다 — note 에 키가 더 실릴 뿐이다(ntfy·디스코드는 모르는 키를 무시한다).
+# 해소를 시스템이 아는 할 일 — 폰에서 낱장·소리, 맨 위 카드가 센다(이슈 #20072 판단 2)
+TODO_KINDS = ("merge_fail", "blocked", "decision", "perm_ask", "report_ask", "watch_fail")
+REPLY_MIN = 15      # 사람이 그 이슈 세션에 글을 보낸 뒤 이 분 안에 온 `other` 알림은 「내 글에 온 답」이다(판단 6)
+
+
+def phone_class(kind, prio, *, explicit, reply):
+    """폰 알림 갈래 — `todo`·`reply`·`loud`·`check`·`info`. 순수 함수다.
+
+    `explicit` 은 사람이 그 종류에 **명시한** 받는 방식(`pref["deliver"]` 만 — `deliver_of` 의 옛 설정 기본값과 다르다).
+    배너·소리를 골랐으면 크게(판단 24). 할 일 종류는 받는 방식이 무엇이든 할 일이다. 통지·`other`·묶음 알림·중요도 3
+    이하의 배치는 소식이고, 그 밖(해소 판정 없는 요구 종류, 중요도 4 이상 배치)은 확인할 것이다."""
+    if kind in TODO_KINDS:
+        return "todo"
+    if reply and kind == "other":
+        return "reply"
+    if explicit in ("banner", "sound"):
+        return "loud"
+    if (kind in NOTICE_KINDS or kind in ("other", "notice_digest", "quiet_digest")
+            or (kind == "batch" and prio <= 3)):
+        return "info"
+    return "check"
+
+
+def _iso_dt(value):
+    """원장·대화 시각 글 → 시간대 없는 datetime. 두 표 모두 로컬 `YYYY-MM-DDTHH:MM:SS`(notify·tracker 의 `_now`)지만
+    호출부가 `now=` 로 준 값에 시간대가 붙어 와도 벽시계 값으로 맞춰 잰다."""
+    return datetime.datetime.fromisoformat(str(value)).replace(tzinfo=None)
+
+
+def is_reply(conn, issue_id, at):
+    """`at` 에 온 이 이슈의 `other` 알림이 「내 글에 온 답」인가(판단 6) — 사람이 보낸 세션 대화 글(`issue_session_chat`, 전달된
+    `sent` 만)의 가장 늦은 것이 `at` 의 `REPLY_MIN` 분 안이면 참. `at` 뒤에 보냈거나 `at` 뒤에야 전달된(`updated`) 글은 안 센다 —
+    그래서 나간 행을 나중에 다시 재도(웹 푸시 맨 위 카드) 발송 때와 같은 답이다. 읽기 실패는 예외 그대로다."""
+    if not issue_id:
+        return False
+    r = conn.execute("SELECT MAX(created) FROM issue_session_chat WHERE issue_id=? AND state='sent' AND created<=? AND updated<=?",
+                     (int(issue_id), at, at)).fetchone()
+    if not r or not r[0]:
+        return False
+    gap = _iso_dt(at) - _iso_dt(r[0])
+    return datetime.timedelta(0) <= gap <= datetime.timedelta(minutes=REPLY_MIN)
+
+
+def _reply_to_me(conn, issue_id, at):
+    """발송 때의 `is_reply` — 읽기 실패는 거짓이다. 원장 실패가 발송을 막지 않는 원칙과 같다."""
+    try:
+        return is_reply(conn, issue_id, at)
+    except Exception as e:  # noqa: BLE001 — 갈래 판정 실패가 알림을 끊으면 안 된다
+        print(f"[notify] 내 글 답 판정 실패(소식으로 친다): {e}", file=sys.stderr)
+        return False
+
+
+def _slot(cls, nid, issue_id):
+    """note 표지 — 할 일은 `n<id>`(= `seq`), 내 글에 온 답은 `wd.talk.<이슈>`, 나머지는 `i<id>`. 행 번호가 없으면 None."""
+    if nid is None:
+        return None
+    if cls == "todo":
+        return f"n{nid}"
+    if cls == "reply":
+        return f"wd.talk.{issue_id}"
+    return f"i{nid}"
+
 _ISSUE_HEAD = re.compile(r"\s*#(\d+)(?!\d)")
 
 
@@ -577,13 +641,14 @@ def outside_note(note, *, base, outside):
     """`note` 의 `url` 과 `view` 단추 `url` 가운데 `base` 아래인 것만 `outside + 나머지` 로 바꾼 **사본**(순수).
 
     `base` 아래라 함은 `base` 와 같거나, 바로 다음 글자가 `/`·`?`·`#` 인 것이다(`https://tower:8097` 이 `https://tower:80970` 을
-    먹지 않게). `http` 단추(토큰 헤더를 실은 복구 호출)와 남의 주소는 그대로 둔다."""
+    먹지 않게). `http` 단추(토큰 헤더를 실은 복구 호출)와 남의 주소는 그대로 둔다. 이 머신 포트(관제소 호스트의 다른 포트,
+    `config.port_origin`)는 `<outside>/offsite/<스킴>/<호스트:포트>/…` 로 바꾼다(이슈 #20059 판 3, 설계 4.3)."""
     base, outside = base.rstrip("/"), outside.rstrip("/")
 
     def fix(url):
         if isinstance(url, str) and url.startswith(base) and (len(url) == len(base) or url[len(base)] in "/?#"):
             return outside + url[len(base):]
-        return url
+        return config.port_offsite_url(url, outside)
 
     out = dict(note)
     if "url" in out:
@@ -614,15 +679,20 @@ def _outside_pair():
     return (config.OPS_SVC_BASE, outside) if outside else None
 
 
+def outside_links(note):
+    """사외 링크 모드(`_outside_pair`)면 `outside_note` 사본, 아니면 `note` 그대로 — `_dispatch` 가 발송처에 넘기는 바꾸기와 같다.
+    원장 행 없이 발송처가 스스로 짓는 note(웹 푸시 맨 위 카드)도 같은 주소를 갖게 한다(이슈 #20072)."""
+    pair = _outside_pair()
+    return outside_note(note, base=pair[0], outside=pair[1]) if pair else note
+
+
 def _dispatch(note):
     """켠 발송처 모두에 보낸다. 하나라도 성공이면 True(sent=1). 테스트는 이 함수를 바꾼다.
 
     실패로 끝나면 첫 사유를 `note[ERR_KEY]` 에 적는다(위 `ERR_KEY` 주석) — 사외 주소로 바꿔 보내도 사유는 부른 쪽 note 에 적는다.
     `relay.links=outside` 면 발송처엔 주소를 바꾼 사본이 간다(`outside_note`)."""
     orig = note
-    pair = _outside_pair()
-    if pair:
-        note = outside_note(note, base=pair[0], outside=pair[1])
+    note = outside_links(note)
     ok, first = False, ""
     names = enabled_sinks()
     if not names:
@@ -669,8 +739,10 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 backoff=True, refs=None):
     """(발송했나, 게이트 사유) — 사유가 빈 문자열이면 게이트는 통과한 것이다.
 
-    발송은 `_dispatch` 가 켠 발송처 모두에 note(여섯 키)를 넘겨 한다. 발송처 고유
-    payload 가 필요한 호출자는 `sink(이름)` 으로 그 발송처 함수를 직접 부른다.
+    발송은 `_dispatch` 가 켠 발송처 모두에 note 를 넘겨 한다. 발송처 고유 payload 가 필요한 호출자는 `sink(이름)` 으로
+    그 발송처 함수를 직접 부른다. note 의 키는 `kind`·`title`·`body`·`url`·`prio`·`tags` 와 폰 알림 갈래 `cls`(`phone_class`,
+    이슈 #20072)이고, 있을 때만 `actions`(아래), `url_auto`(부른 쪽이 주소를 안 줘 `url` 을 이슈 화면으로 채웠다는 표시), 원장 행이
+    있으면 `seq`·`slot`(`_send_row`)이 더 실린다. 발송처는 모르는 키를 무시한다.
 
     `actions` 는 알림 단추 목록(ntfy 액션 꼴 dict — home 인프라 감시의 복구 단추)이다. 주면(빈 목록 포함) note 의
     `"actions"` 키로 실린다 — ntfy 는 그 단추만 싣고(빈 목록이면 단추 없음), 다른 발송처는
@@ -717,6 +789,7 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
         suppress = ""
     refs = _refs_text(refs)
     gate, nid, mode = "", None, ""
+    explicit, reply = "", False
     try:
         own = conn is None
         c = conn or tracker.connect()
@@ -737,6 +810,9 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 gate = "burst"
             if not gate and backoff and _backoff(c, kind, title, prio, at, issue_id):
                 gate = "backoff"
+            if not gate:  # 갈래 재료(이슈 #20072) — 막힌 행은 note 를 안 지으니 안 읽는다
+                explicit = (pref.get("deliver") or {}).get(kind, "")
+                reply = kind == "other" and _reply_to_me(c, issue_id, at)
             nid = _store(c, at, kind, title, body, url, prio, issue_id, dedup,
                          gate, refs=refs)
         finally:
@@ -748,22 +824,31 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
         return True, gate
     if gate:
         return False, gate
-    if not url and issue_id:  # 주소 없이 낸 알림을 누르면 첫 화면이 열렸다(이슈 #2406) — 원장 행의 주소는 호출부가 준 값 그대로다
+    url_auto = not url and bool(issue_id)
+    if url_auto:  # 주소 없이 낸 알림을 누르면 첫 화면이 열렸다(이슈 #2406) — 원장 행의 주소는 호출부가 준 값 그대로다
         url = f"{config.OPS_SVC_BASE.rstrip('/')}/issues/{issue_id}"
     note = {"kind": kind, "title": title, "body": body, "url": url,
-            "prio": _deliver_prio(mode, prio), "tags": list(tags or [])}
+            "prio": _deliver_prio(mode, prio), "tags": list(tags or []),
+            "cls": phone_class(kind, prio, explicit=explicit, reply=reply)}
+    if url_auto:  # 웹 푸시만 읽는다 — 답 장은 대화 화면을 연다(이슈 #20072 판단 23). 주소만 보고는 부른 쪽이 준 것과 못 가른다
+        note["url_auto"] = True
     if actions is not None:
         note["actions"] = list(actions)
-    return _send_row(conn, nid, note), ""
+    return _send_row(conn, nid, note, issue_id=issue_id), ""
 
 
-def _send_row(conn, nid, note):
+def _send_row(conn, nid, note, *, issue_id=None):
     """적재된 행 하나를 발송하고 결과를 그 행에 적는다 — 성공이면 sent=1, 실패면 첫 사유.
 
     행 번호가 있으면 note 에 표지 `seq`(`n<행 id>`)를 싣는다(이슈 #2354) — ntfy 발송처가 `sequence_id` 로 옮겨,
-    해소된 뒤 거두기(`retract.sweep`)가 같은 값으로 그 알림을 가리킨다. 다른 발송처는 모르는 키를 무시한다."""
+    해소된 뒤 거두기(`retract.sweep`)가 같은 값으로 그 알림을 가리킨다. 다른 발송처는 모르는 키를 무시한다.
+    note 에 갈래 `cls` 가 있으면 표지 `slot` 도 싣는다(`_slot`, 이슈 #20072) — 행 번호가 없으면 안 싣는다."""
     if nid is not None:
         note["seq"] = f"n{nid}"
+    if note.get("cls"):
+        slot = _slot(note["cls"], nid, issue_id)
+        if slot:
+            note["slot"] = slot
     ok = _dispatch(note)
     if ok:
         _mark_sent(conn, nid)

@@ -1077,7 +1077,7 @@ body:has(#sessionchat.talk){--colcap:none}
 @media (max-width:767px) and (pointer:fine){
   #sessionchat.talk .tk-tlp{top:var(--hdh,56px)}
 }
-/* 보내기 길게 누르기 메뉴·「/」 빠른 명령 목록(모든 폭) — 작성 줄 바로 위에 뜬다 */
+/* 보내기 길게 누르기 메뉴·「/」 목록(빠른 명령·받는 세션 스킬, 모든 폭) — 작성 줄 바로 위에 뜬다 */
 #sessionchat.talk .sc-form{position:relative}
 #sessionchat.talk .sc-form .tk-lp{position:absolute;right:0;bottom:calc(100% + 8px);z-index:14;display:flex;flex-direction:column;
   box-sizing:border-box;width:min(280px,100%);padding:4px;background:var(--surface);border:1px solid var(--border);border-radius:12px;
@@ -1089,11 +1089,12 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk .tk-lpi:hover,#sessionchat.talk .tk-lpi:focus-visible{background:var(--surface-2)}
 #sessionchat.talk .tk-lpi>span{color:var(--muted);font-size:var(--fs-meta)}
 #sessionchat.talk .sc-form .tk-quick{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:14;box-sizing:border-box;
-  max-height:40vh;overflow-y:auto;overscroll-behavior:contain;padding:4px;background:var(--surface);border:1px solid var(--border);
+  max-height:min(40vh,40dvh);overflow-y:auto;overscroll-behavior:contain;padding:4px;background:var(--surface);border:1px solid var(--border);
   border-radius:12px;box-shadow:var(--pop-shadow)}
 #sessionchat.talk .tk-qi{display:flex;align-items:center;gap:10px;min-height:var(--tap);padding:0 12px;border-radius:8px;
   font-size:var(--fs-body);cursor:pointer}
-#sessionchat.talk .tk-qi b{flex:none;color:var(--accent);font-weight:var(--w-strong)}
+#sessionchat.talk .tk-qi b{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent);
+  font-weight:var(--w-strong)}
 #sessionchat.talk .tk-qi span{min-width:0;color:var(--muted);font-size:var(--fs-code);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #sessionchat.talk .tk-qi[aria-selected=true],#sessionchat.talk .tk-qi:hover{background:var(--sel-bg)}
 #sessionchat.talk .sc-form .btns>.btn.pri{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}

@@ -13,6 +13,7 @@ import urllib.parse
 import pytest
 
 import batch
+import chain_state
 import claude_run
 import console
 import delegate_model
@@ -24,6 +25,7 @@ import issue_triage
 import issues
 import launchgate
 import merge_worker
+import next_view
 import pan_ledger
 import preflight
 import sessguard
@@ -493,6 +495,7 @@ ME, OTHER, NOBODY, SOLO = 160, 161, 162, 20500
 WORLD = (ME, OTHER, NOBODY, SOLO)
 OLD = "2000-01-01T00:00:00"
 MINE = {ME, SOLO}
+UNASSIGNED = batch.UNASSIGNED_HOLD_WHY     # 빈 담당 대기자의 보류 사유(이슈 #20113) — 깨우지 않고 남기기만 한다
 
 
 def _world(conn, **cols):
@@ -623,7 +626,7 @@ def _site_settle_closed(conn, mp):
 def _site_push_waiters(conn, mp):
     _world(conn, tags=batch.WAIT_PUSH_TAG)
     waiting, held = batch.push_waiters(conn)
-    return {r["id"] for r in waiting + held}
+    return {r["id"] for r in waiting + held if r.get("hold_why") != UNASSIGNED}
 
 
 def _site_slot_waiters(conn, mp):
@@ -635,7 +638,7 @@ def _site_merge_waiters(conn, mp):
     team_fixture.team_issue(conn, 20900, size="S")
     _world(conn, tags=batch.WAIT_MERGE_TAG, parent_id=20900)
     waiting, held = batch.merge_waiters(conn, 20900)
-    return {r["id"] for r in waiting + held}
+    return {r["id"] for r in waiting + held if r.get("hold_why") != UNASSIGNED}
 
 
 def _site_launch_queue(conn, mp):
@@ -665,3 +668,143 @@ def test_auto_jobs_see_all_when_rule_is_off(conn, monkeypatch, site):
     monkeypatch.setattr(teamsync, "mine_clause", lambda c, col: "1")
     monkeypatch.setattr(teamsync, "is_mine", lambda c, iid: True)
     assert site(conn, monkeypatch) - {TEAM} == set(WORLD)              # 꾸밈 밖의 #150(담당 bob)은 뺀다
+
+
+# ── 담당이 빈 팀 대기자(이슈 #20113) — 물려받기와 「조용히 빠지지 않기」 ──────────────
+
+def _past(conn, *iids):
+    """갓 만든 이슈의 유예(`chain_state.SETTLE_MIN`)를 지난 꼴로."""
+    for i in iids:
+        conn.execute("UPDATE issue SET updated=?, done_at=CASE WHEN state='done' THEN ? END WHERE id=?",
+                     (_ago(180), _ago(180), i))
+    conn.commit()
+
+
+def _turn(conn, iid):
+    return chain_state.kind_of(conn, tracker.get(conn, iid), live=set())
+
+
+@pytest.mark.parametrize("tag", [batch.WAIT_MERGE_TAG, batch.WAIT_PUSH_TAG])
+def test_unassigned_waiter_is_held_not_dropped(conn, tag):
+    """담당이 빈 팀 대기자만 보류로 남는다 — 남의 담당은 그 사람 PC 의 몫이라 여전히 안 보이고, 깨울 목록은 그대로다."""
+    team_fixture.team_issue(conn, 170, size="S", assignee="alice")
+    _world(conn, tags=tag, parent_id=170)
+    waiting, held = batch.merge_waiters(conn, 170) if tag == batch.WAIT_MERGE_TAG else batch.push_waiters(conn)
+    assert {r["id"] for r in waiting} == MINE
+    assert {r["id"]: r["hold_why"] for r in held} == {NOBODY: UNASSIGNED}
+
+
+def test_left_console_does_not_pick_unassigned(conn, monkeypatch):
+    """떠난 콘솔은 팀 이슈에 로그를 못 쓴다 — 빈 담당 대기자도 고르지 않는다."""
+    _world(conn, tags=batch.WAIT_PUSH_TAG)
+    monkeypatch.setattr(teamsync, "is_left", lambda c: True)
+    assert batch.push_waiters(conn)[1] == []
+    assert not tracker.unassigned_team(conn, NOBODY)
+
+
+def test_merge_resume_logs_unassigned_waiter(conn, launched):
+    team_fixture.team_issue(conn, 170, size="S", assignee="alice")
+    team_fixture.team_issue(conn, NOBODY, size="S", tags=batch.WAIT_MERGE_TAG)
+    assert tracker.add_dep(conn, NOBODY, 170) in (None, "")
+    batch.resume_on_merge(170, "abcdef1234", "br", conn=conn, wake_self=False)     # 남의 PC 의 머지 — 그 PC 가 남긴다
+    assert not any(UNASSIGNED in t for t in _logs(conn, NOBODY))
+    n, summary = batch.resume_on_merge(170, "abcdef1234", "br", conn=conn)
+    assert n == 0 and launched == [] and f"#{NOBODY} {UNASSIGNED}" in summary
+    assert any(t.startswith("[머지 재개 보류]") and UNASSIGNED in t for t in _logs(conn, NOBODY))
+    assert batch.WAIT_MERGE_TAG in tracker.get(conn, NOBODY)["tags"].split(",")
+
+
+def test_diagnosis_says_unassigned_not_merge_missing(conn):
+    """선행이 머지되고 닫힌 뒤 — 담당이 비었으면 그 까닭을, 담당이 있으면 종전대로 「머지가 안 옴」을 말한다."""
+    team_fixture.team_issue(conn, 170, size="S", assignee="alice")
+    for iid, who in ((NOBODY, ""), (ME, "alice")):
+        team_fixture.team_issue(conn, iid, size="S", tags=batch.WAIT_MERGE_TAG, assignee=who)
+        assert tracker.add_dep(conn, iid, 170) in (None, "")
+    conn.execute("UPDATE issue SET state='done' WHERE id=170")
+    _past(conn, 170, NOBODY, ME)
+    k = _turn(conn, NOBODY)
+    assert k["broken"]["code"] == "B4"
+    assert chain_state.row_text(k) == "띄울 차례 · 담당이 비어 자동으로 안 뜬다"
+    assert chain_state.B4_MERGE in chain_state.row_text(_turn(conn, ME))
+
+
+@pytest.mark.parametrize("tags, dep", [(batch.WAIT_MERGE_TAG, True), (batch.WAIT_PUSH_TAG, False)], ids=["merge", "push"])
+def test_unassigned_wait_that_can_still_come_stays_reserved(conn, tags, dep):
+    """머지 요청이 아직 큐에 있거나 push 를 기다리면 예약인 채 「담당이 비어」를 단다 — 머지 전에 띄우라고 하지 않고, 할 일이 없다고도
+    하지 않는다."""
+    team_fixture.team_issue(conn, 170, size="S", assignee="alice")
+    team_fixture.team_issue(conn, NOBODY, size="S", tags=tags)
+    if dep:
+        assert tracker.add_dep(conn, NOBODY, 170) in (None, "")
+        assert tracker.merge_req_create(conn, 170, "br", "초록")
+        conn.execute("UPDATE issue SET state='done' WHERE id=170")
+    _past(conn, 170, NOBODY)
+    k = _turn(conn, NOBODY)
+    assert k["kind"] == "wait" and k["unassigned"] and chain_state.row_text(k).endswith(chain_state.B4_UNASSIGNED)
+    head, todo = next_view.turn_text({"turn": k, "rounds": []})
+    assert head == chain_state.B4_UNASSIGNED and "담당을 넣어야 한다" in todo and "할 일은 없다" not in todo
+    conn.execute("UPDATE issue SET assignee='alice' WHERE id=?", (NOBODY,))
+    assert "unassigned" not in _turn(conn, NOBODY)
+
+
+def test_unassigned_waiter_behind_open_merged_dep_says_so(conn):
+    """선행이 머지됐지만 아직 열려 있다(판이 남았다) — 「선행 기다림」 뒤에 빈 담당이 숨지 않는다."""
+    team_fixture.team_issue(conn, 170, size="S", assignee="alice")
+    for iid, who in ((NOBODY, ""), (ME, "alice")):
+        team_fixture.team_issue(conn, iid, size="S", tags=batch.WAIT_MERGE_TAG, assignee=who)
+        assert tracker.add_dep(conn, iid, 170) in (None, "")
+    k, mine = _turn(conn, NOBODY), _turn(conn, ME)
+    assert k["kind"] == mine["kind"] == "dep"
+    assert chain_state.B4_UNASSIGNED in k["why"] and chain_state.B4_UNASSIGNED not in mine["why"]
+    assert "--assignee" in chain_state.restart_text(k, NOBODY, had_session=False, handoff="")
+    assert chain_state.restart_text(mine, ME, had_session=False, handoff="") == "선행 #170 끝내기"
+
+
+def test_push_hold_line_once_a_day_and_only_for_carrying_push(conn, monkeypatch):
+    team_fixture.team_issue(conn, NOBODY, size="S", tags=batch.WAIT_PUSH_TAG)
+    carries = [False]
+    monkeypatch.setattr(batch, "_push_carries_merge", lambda c, i, tip: carries[0])
+    assert not batch._push_unassigned_due(conn, NOBODY, "a" * 40)          # 확인할 머지가 안 실린 push
+    carries[0] = True
+    assert batch._push_unassigned_due(conn, NOBODY, "a" * 40)
+    tracker.add_log(conn, NOBODY, batch._push_held_text("a" * 40, UNASSIGNED))
+    assert not batch._push_unassigned_due(conn, NOBODY, "b" * 40)          # 다른 tip 이어도 하루 안에는 한 줄
+    conn.execute("UPDATE issue_log SET at=? WHERE issue_id=?", (_ago(60 * 25), NOBODY))
+    assert batch._push_unassigned_due(conn, NOBODY, "c" * 40)
+
+
+def test_attached_session_issue_new_takes_assignee(conn):
+    tracker.attach_session(conn, TEAM, BG, {"sid": BG + "-2222-3333", "name": "x", "started": NOW}, origin="attach")
+    assert issues._bound_assignee(conn, BG) == "bob"
+
+
+@pytest.mark.parametrize("bound, want", [((TEAM,), "bob"), ((TEAM, 171), ""), ((171,), "alice"), ((20501,), "")],
+                         ids=["one", "split", "mine", "personal"])
+def test_session_issue_new_takes_bound_issue_assignee(conn, bound, want):
+    """세션이 부모 없이 `issue-new` 로 만든 이슈 — 묶인 팀 이슈의 담당을 잇는다(갈리거나 개인 이슈뿐이면 빈 값)."""
+    teamsync.mark_down(conn)                       # 서버에 못 닿는 동안에도 올라갈 값으로 남는다
+    team_fixture.team_issue(conn, 171, size="S", tags="repo:edge", assignee="alice")
+    team_fixture.team_issue(conn, 20501, size="S", tags="repo:edge")
+    for i in bound:
+        tracker.attach_session(conn, i, BG, {"sid": BG + "-2222-3333", "name": "x", "started": NOW},
+                               origin="launch" if len(bound) == 1 else "inherit")      # 여럿은 이어달리기 세대뿐이다
+    prev = tracker.src_planted()
+    tracker.set_src("cli", "issue-new", BG)
+    try:
+        iid, why, _hint = issues.create_core(conn, {"title": ["판 밖 발견"], "size": ["S"], "tags": ["repo:edge"]})
+    finally:
+        tracker.set_src(*prev)
+    assert iid and not why, why
+    row = tracker.get(conn, iid)
+    assert (row["parent_id"], row["assignee"]) == (None, want)
+
+
+def test_register_only_disposition_takes_origin_assignee(conn):
+    """`issue-dispose 등록만` 은 부모를 잇지 않는다 — 담당은 발견처의 것이다."""
+    teamsync.mark_down(conn)                       # 서버에 못 닿는 동안에도 올라갈 값으로 남는다
+    tracker.attach_session(conn, TEAM, BG, {"sid": BG + "-2222-3333", "name": "x", "started": NOW}, origin="launch")
+    code, text = disposition.act(conn, "등록만", TEAM, {"title": "로그 줄 오타", "body": "재현: 로그 한 줄", "why": "판 밖",
+                                                     "size": "S"}, BG, agents={BG: {"state": "working"}})
+    assert code == 200, text
+    row = conn.execute("SELECT parent_id, assignee FROM issue WHERE title LIKE '%로그 줄 오타%'").fetchone()
+    assert tuple(row) == (None, "bob")

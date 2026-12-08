@@ -63,6 +63,10 @@ B2_STATES = ("open", "doing", "hold")
 B1_WHY = "자동 발사가 막힌 뒤 아무도 안 띄움"
 B3_WHY = "마지막 회차가 끊김으로 끝남"
 B4_MERGE, B4_SLOT = "기다리던 머지가 안 옴", "기다리던 자리가 안 옴"
+# 담당이 빈 팀 이슈의 기다림(이슈 #20113) — 기다리던 사건이 와도 어느 PC 도 깨우지 않는다(「자동 일은 내 담당만」). 사건이 끝났으면
+# 「머지가 안 옴」 대신 이 까닭의 B4 이고(#2445), 아직 올 수 있으면 예약인 채 이 까닭을 단다 — 머지 전에 띄우라고 하지 않는다
+B4_UNASSIGNED = "담당이 비어 자동으로 안 뜬다"
+B4_UNASSIGNED_MISS = "담당이 빈 팀 이슈는 어느 PC 도 자동으로 깨우지 않는다 — 담당을 넣고 띄워라"
 # 「기다리던 머지가 안 옴」 뒤에 잇는 기다린 머지의 지금(이슈 #20094) — 머지 요청의 마지막 상태. B4 는 열린 요청이 없을 때만 서므로
 # 열린 상태(대기·승인·게이트 중)는 여기 오지 않는다. 요청이 한 번도 없었으면 None 이다
 B4_MERGE_STATE = {"merged": "머지됨", "failed": "머지 실패", "canceled": "머지 취소", None: "머지 요청 없음"}
@@ -147,7 +151,8 @@ def _b2(conn, row):
 
 def _b3(conn, row, live, now):
     """마지막 회차가 작업 중에 사라졌다 — 산 세션이 없고 잡 상태가 끊김 꼴이며 14일 안. 잡 폴더가 없거나 state.json 이 깨졌거나
-    잡 기록이 `SETTLE_MIN` 분 안에 움직였으면 끊김이 아니다."""
+    잡 기록이 `SETTLE_MIN` 분 안에 움직였으면 끊김이 아니다. `bg` 는 그 잡, `last` 는 잡 기록이 마지막으로 움직인 때(기록에
+    시각이 없으면 띄운 때)다 — 폰 알림(`batch.alert_cut_rounds`)이 읽는다."""
     iid = row["id"]
     if iid in live:
         return None
@@ -162,10 +167,11 @@ def _b3(conn, row, live, now):
         return None
     if sessionlist.ended_shape(job) != sessionlist.ENDED_CUT:
         return None
-    moved = [sessionlist.utc_to_kst(z) for z in (job.get("updatedAt"), sessionlist.timeline_last(bg)[0])]
-    if any(d and d >= now - _dt.timedelta(minutes=SETTLE_MIN) for d in moved):
+    moved = [d for d in (sessionlist.utc_to_kst(z) for z in (job.get("updatedAt"), sessionlist.timeline_last(bg)[0])) if d]
+    if any(d >= now - _dt.timedelta(minutes=SETTLE_MIN) for d in moved):
         return None
-    return {"code": "B3", "why": B3_WHY, "miss": f"잡 {bg[:8]} 작업 중에 사라짐", "at": at}
+    return {"code": "B3", "why": B3_WHY, "miss": f"잡 {bg[:8]} 작업 중에 사라짐", "at": at,
+            "bg": bg, "last": _stamp(max(moved)) if moved else at}
 
 
 def _awaited(conn, iid, ev):
@@ -282,6 +288,8 @@ def _b4(conn, row, now):
     why, notes, moved, ids = gone
     if moved >= _stamp(now - _dt.timedelta(minutes=SETTLE_MIN)):
         return None
+    if tracker.unassigned_team(conn, row["id"]):
+        return {"code": "B4", "why": B4_UNASSIGNED, "miss": B4_UNASSIGNED_MISS, "at": moved, "ids": [], "unassigned": True}
     return {"code": "B4", "why": why, "miss": _clip(" · ".join(notes)), "at": moved, "ids": ids}
 
 
@@ -355,7 +363,11 @@ def kind_of(conn, row, *, live, today=None):
     # 4 dep
     deps = tracker.open_blockers_map(conn, [iid]).get(iid) or []
     if deps:
-        return dict(out("dep", "선행 " + ", ".join(f"#{d}" for d in deps) + " 기다림"), deps=deps)
+        said = "선행 " + ", ".join(f"#{d}" for d in deps) + " 기다림"
+        if any(t in WAIT_TAGS for t in _tags(row)) and tracker.unassigned_team(conn, iid):
+            # 선행은 머지된 뒤에도 열려 있을 수 있다(판이 남은 이슈) — 선행만 탓하면 빈 담당이 또 숨는다(이슈 #20113)
+            return dict(out("dep", f"{said} · {B4_UNASSIGNED}", short=B4_UNASSIGNED), deps=deps, unassigned=True)
+        return dict(out("dep", said), deps=deps)
     # 5 archived
     until = row.get("archived_until") or ""
     if until > today:
@@ -390,6 +402,8 @@ def kind_of(conn, row, *, live, today=None):
         word = (f"예약 · {', '.join(f'#{i}' for i in info['ids'])} 머지되면" if info["ids"] else WAIT_WORD[info["tag"]])
         days = _days_since(row.get("updated"), _dt.datetime.now())
         said = "·".join(WAIT_TAGS[t] for t in waits)
+        if tracker.unassigned_team(conn, iid):
+            return dict(out("wait", f"{said} 기다림 · {B4_UNASSIGNED}", word=word, short=B4_UNASSIGNED), wait=info, unassigned=True)
         return dict(out("wait", f"{said} 기다림 · 태그 뒤 갱신 {days}일", word=word), wait=info)
     # 10 past · 11 resv — 산 세션이 있는지 모르면 지난 예약이라고도 예약이라고도 하지 않는다
     if resv is not None and (judge or not resv.past):
@@ -441,7 +455,9 @@ def restart_text(kind, iid, *, had_session, handoff):
     k = kind.get("kind")
     code = (kind.get("broken") or {}).get("code")
     launch = (LAUNCH_AGAIN if had_session else LAUNCH_FIRST).format(n=iid)
-    if k == "broken":
+    if kind.get("unassigned"):               # 선행·사건을 기다리는 빈 담당 — 풀리는 자리는 담당이다(이슈 #20113)
+        text = f"담당 넣기 (issue set {iid} --assignee <아이디>)"
+    elif k == "broken":
         text = {"B1": RESTART_B1, "B2": RESTART_B2}[code].format(n=iid) if code in ("B1", "B2") else launch
     elif k in ("idle", "past"):
         text = launch

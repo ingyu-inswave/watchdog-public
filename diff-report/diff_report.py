@@ -5,7 +5,7 @@
 받아 **파일 트리 · 커밋 목록 · 변경 diff**를 한 페이지로 만들고, 그 위에 세션이 쓴 요약을 얹는다.
 브라우저로 열면 끝이고, 첨부·링크 어느 쪽으로도 보낼 수 있다.
 
-  python3 diff_report.py --repo /path/to/repo --range origin/develop..develop \
+  python3 diff_report.py --repo /path/to/repo --range main..my-branch \
       --title "이슈 #10 — 웹탑 개인 카탈로그" --summary summary.html --out report.html
 
 **자체 완결이 계약이다.** CSS·JS를 인라인하고 외부 요청을 만들지 않는다
@@ -2887,7 +2887,7 @@ def build(args):
 def build_parser():
     ap = argparse.ArgumentParser(description='git 변경을 자체 완결 HTML 리포트로 렌더')
     ap.add_argument('--repo', default='.', help='저장소 경로(기본 현재 디렉터리)')
-    ap.add_argument('--range', help='커밋 범위 (예: origin/develop..develop). --proof 가 있을 때만 생략할 수 있다(diff 없는 작업)')
+    ap.add_argument('--range', help='커밋 범위 (예: main..my-branch — 기준 브랜치..작업 브랜치). --proof 가 있을 때만 생략할 수 있다(diff 없는 작업)')
     ap.add_argument('--out', required=True, help='산출 HTML 경로')
     ap.add_argument('--title', default='변경 리포트')
     ap.add_argument('--subtitle', default='')
@@ -2977,7 +2977,7 @@ def main():
     if not args.range and not args.proof:
         ap.error('--range 가 필요하다(커밋 범위). diff 없는 작업은 --proof 로 항목표만 준다.')
     if args.range and '..' not in args.range:
-        ap.error(f'--range 는 커밋 범위여야 한다(예: origin/develop..develop). '
+        ap.error(f'--range 는 커밋 범위여야 한다(예: main..my-branch). '
                  f'{args.range!r} 같은 단일 ref 는 파일 목록이 작업본을, '
                  f'커밋 목록이 전체 이력을 세어 둘이 서로 다른 것을 가리킨다.')
     if not args.range and (args.console or args.images_from_range):

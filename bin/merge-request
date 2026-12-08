@@ -56,6 +56,12 @@
 
 예측이 실패하거나 시간을 넘기면 막지 않고 예전처럼 등록한다(응답에 한 줄로 밝힌다).
 
+**관제소 저장소 등록은 보내기 전에 발행 빠른 검사를 돈다**(이슈 #20102) — 브랜치가 base 대비 바꾼 파일(지운 파일
+제외)을 브랜치 끝의 글로 읽어 개인 리터럴(이 머신의 신원 포함)·고객사 이름을 잰다(`pubgate.quick_groups`). 걸리면
+등록하지 않고 `파일:줄 · 규칙` 을 찍고 종료코드 1 이다 — 일치한 글자는 찍지 않는다(게이트와 같은 까닭). 머지
+게이트의 발행 레인이 같은 글자로 빨강을 내고 큐를 세우니(큐 2325·2329) 등록 앞에서 막는다. 덮는 플래그는 없다.
+다른 저장소(EdgeSquare 등) 등록과 브랜치·base 를 git 으로 못 잴 때는 검사 없이 예전처럼 보낸다.
+
 `--pan <판>` 은 이 머지가 끝내는 판 장부의 판 번호다(이슈 #1779) — 착지하면 관제소가 그 판 상태 줄에 `끝남 <sha>` 를
 적는다. 1 이상 정수만 받고, 이슈 본문 장부에 그 판이 없으면 서버가 거절한다(409). 설계서·계획서·중간 저장 머지엔
 달지 않는다. 실패한 요청을 `--pan` 없이 다시 올리면 서버가 그 요청의 판 번호를 물려받는다.
@@ -68,9 +74,11 @@ import sys
 import urllib.error
 import urllib.parse
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import (MERGE_REPO_DEFAULT, MERGE_REPOS,  # noqa: E402
-                    cli_request, cli_token)
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import pubgate  # noqa: E402 — 발행 빠른 검사(이슈 #20102)
+from config import (_GIT_LOCATION_ENV, MERGE_REPO_DEFAULT, MERGE_REPOS,  # noqa: E402
+                    cli_request, cli_token, self_repo)
 
 USAGE = ('usage: merge-request <이슈번호> <브랜치> --green "<무엇이 초록인지>"'
          " [--repo <키>] [--check|--wait|--anyway] [--pan <판>]\n"
@@ -193,6 +201,119 @@ def pick_repo(branch, known, cwd_key, cwd_root):
     return cwd_key
 
 
+def _git_env():
+    """물려받은 git 위치 변수를 뗀 env — 훅 안에서 불리면 `GIT_DIR` 이 `-C` 자리를 덮는다."""
+    return {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
+
+
+def console_prefix(spec, cli_root=ROOT):
+    """등록 저장소 `spec` 이 이 CLI 가 든 관제소 트리의 저장소면 레포 뿌리에서 관제소 디렉터리까지의 접두
+    (`""` 일 수 있다), 아니면 None — 발행 규칙은 관제소 저장소의 것이라 다른 저장소엔 대지 않는다."""
+    if not spec or not spec.get("path"):
+        return None
+    key, prefix = self_repo(cli_root, {"_": spec})
+    return prefix if key == "_" else None
+
+
+def branch_blobs(path, branch, names):
+    """{저장소 상대경로: 바이트} — `branch` 끝의 파일 글을 `git cat-file --batch` 한 번으로 읽는다(작업 트리가
+    아니라 머지될 커밋의 글). 없는 경로는 빠진다. git 이 실패하면 None."""
+    if not names:
+        return {}
+    ref = f"refs/heads/{branch}"
+    try:
+        p = subprocess.run(["git", "-C", path, "cat-file", "--batch"],
+                           input="".join(f"{ref}:{n}\n" for n in names).encode("utf-8", "surrogateescape"),
+                           capture_output=True, env=_git_env(), timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    out, buf, pos = {}, p.stdout, 0
+    for n in names:
+        eol = buf.find(b"\n", pos)
+        if eol < 0:
+            return None
+        head = buf[pos:eol].split()
+        pos = eol + 1
+        if len(head) == 3 and head[1] in (b"blob", b"commit", b"tree", b"tag"):
+            size = int(head[2])
+            if head[1] == b"blob":
+                out[n] = buf[pos:pos + size]
+            pos += size + 1
+        # 그 밖(`<이름> missing`·`ambiguous`)은 내용이 없다 — 머리 줄만 넘긴다.
+    return out
+
+
+def publish_precheck(spec, branch, prefix, names_file=None):
+    """발행 빠른 검사(머리말) → 적중 줄 목록 `["파일:줄 · 규칙"]`(빈 목록이면 깨끗하다), 잴 수 없으면 None.
+
+    바꾼 파일은 `git diff --name-only --diff-filter=d <base>...<브랜치>`(저장소 뿌리에서), 관제소 디렉터리(`prefix`)
+    밖은 버리고 접두를 떼 게이트와 같은 상대경로로 잰다. 팀 공용 글자는 바뀐 파일이 든 플러그인의 `plugin.py` 를
+    브랜치 끝에서 읽어 그 디렉터리 안에서만 받는다(`pubgate.local_groups` 와 같다)."""
+    path = os.path.expanduser(spec.get("path") or "")
+    base = spec.get("base") or ""
+    if not path or not base:
+        return None
+    try:
+        p = subprocess.run(["git", "-C", path, "diff", "--name-only", "-z", "--diff-filter=d",
+                            f"{base}...refs/heads/{branch}"],
+                           capture_output=True, env=_git_env(), timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    pre = prefix.strip("/") + "/" if prefix.strip("/") else ""
+    # 줄바꿈이 든 이름은 `cat-file --batch` 의 한 줄 입력에 못 싣는다 — 빼면 게이트보다 덜 볼 뿐 더 잡지는 않는다.
+    changed = [n for n in p.stdout.decode("utf-8", "surrogateescape").split("\0")
+               if n and "\n" not in n and n.startswith(pre)]
+    rels = [n[len(pre):] for n in changed if pubgate.in_publish_tree(n[len(pre):])]
+    plugins = sorted({"/".join(r.split("/")[:2]) for r in rels if r.startswith("plugins/") and r.count("/") >= 2})
+    blobs = branch_blobs(path, branch, [pre + r for r in rels] + [f"{pre}{d}/plugin.py" for d in plugins])
+    if blobs is None:
+        return None
+    team = {}
+    for d in plugins:
+        src = pubgate.decode_text(blobs.get(f"{pre}{d}/plugin.py", b""))
+        try:
+            lits = pubgate.team_literals_source(src) if src else None
+        except (SyntaxError, ValueError):
+            lits = None
+        if lits is not None:
+            team[d] = lits
+    items = [(r, pubgate.decode_text(blobs[pre + r])) for r in rels if pre + r in blobs]
+    if names_file is None:
+        names_file = pubgate._site_customer_file()
+    groups = pubgate.quick_groups(items, names_file, local=pubgate.local_values(path), team=team)
+    return [f"{h.path}:{h.line} · {h.rule}"
+            for hs in groups.values() for h in sorted(hs, key=lambda h: (h.path, h.line, h.rule))]
+
+
+PRECHECK_FIX = ("  고치는 길 — 시험 값은 조각으로 이어 짓는다(`tests/test_personal_literals.py` 처럼), 발사문·문서의 관제소"
+                " 위치는 자리표시자 `{wd_dir}`·`{wd_bin}`·`{wd_ctx}` 로, 사설 주소는 192.0.2.0/24·메일은 example.com 으로,"
+                " 개인 값은 site.toml 로 옮긴다. 고쳐 커밋한 뒤 다시 등록해라. 이 검사는 브랜치 끝을 읽으니, base 쪽에서 이미 고친"
+                " 자리라면 base 를 합친 뒤 다시 등록한다.")
+
+
+def refuse_on_publish_hits(repo, branch):
+    """관제소 저장소 등록이면 발행 빠른 검사를 돌고, 걸리면 등록하지 않고 종료한다(종료코드 1)."""
+    prefix = console_prefix(MERGE_REPOS.get(repo))
+    if prefix is None:
+        return
+    hits = publish_precheck(MERGE_REPOS.get(repo), branch, prefix)
+    if hits is None:
+        # 「깨끗함」과 「못 잼」을 가른다(머지 전 리뷰) — 등록은 그대로 보내고 게이트가 잰다.
+        print("발행 빠른 검사를 못 했다(브랜치나 base 를 git 이 못 읽음) — 게이트가 잰다", file=sys.stderr)
+        return
+    if not hits:
+        return
+    print(f"등록하지 않았다 — 바꾼 파일에 발행 게이트가 걸 글자가 있다({len(hits)}곳):", file=sys.stderr)
+    for line in hits:
+        print(f"  {line}", file=sys.stderr)
+    print(PRECHECK_FIX, file=sys.stderr)
+    sys.exit(1)
+
+
 def main(argv):
     parsed = parse_args(argv[1:])
     if parsed is None:
@@ -213,6 +334,8 @@ def main(argv):
                      "  맞는 키를 `--repo <키>` 로 직접 줘라 — 기본값으로 "
                      "눕히면 남의 저장소 동명 브랜치가 머지된다")
         repo = pick_repo(branch, known, cwd_key, root)
+    if local:
+        refuse_on_publish_hits(repo, branch)
     token, base = cli_token()
     if not token:
         sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")

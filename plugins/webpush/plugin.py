@@ -5,7 +5,8 @@
 
 - 화면 `/webpush`(「이 기기에 웹 푸시 받기」)와 공개키·구독·해지·시험·거둔 표지 길, 서비스 워커 관측(`wppage`),
   전 화면 스크립트 `web/webpush.js`. 서비스 워커 자체는 코어가 고정 주소 `/sw.js` 로 낸다(`web/sw.js`).
-- 발송처 `webpush` 와 거두기 함수(`wpsend`) — 거두기는 대기열에 두고 쓸기 끝의 상태 카드나 다음 발송의 `closeTags` 로 싣는다.
+- 발송처 `webpush` 와 거두기 함수(`wpsend`) — 거두기는 대기열에 두고 쓸기 끝의 맨 위 카드나 다음 발송의 `closeTags` 로 싣는다.
+  맨 위 카드 글은 `wpcard` 가 짓는다(이슈 #20072).
 - 사이트 설정 `[plugins.webpush]` 가 서버·업무 ID·웹 앱 ID·토큰 파일을 정한다. 켜려면 `[plugins] enabled` 와 `[notify] sinks` 에
   `"webpush"` 를 더한다. 자세한 것은 이 디렉터리 `README.md`.
 
@@ -24,7 +25,8 @@ def register(reg):
     reg.post("/webpush/test", wppage.test, resp="json", max_bytes=wppage.MAX_POST)
     reg.get("/webpush/event", wppage.event)        # 서비스 워커 관측(토큰 없음 — 칸 고정·길이 자름)
     reg.post("/webpush/resolved", wppage.resolved, resp="json", max_bytes=wppage.MAX_POST)
+    reg.post("/webpush/seen", wppage.seen, resp="json", max_bytes=wppage.MAX_POST)     # 본 때·답 카드 닫기(이슈 #20072)
     reg.sink("webpush", wpsend.send_note)
-    reg.sink_clear("webpush", wpsend.clear)        # 해소된 알림 거두기 — 대기열에 두고 쓸기 끝의 상태 카드가 싣는다(`clear.flush`)
+    reg.sink_clear("webpush", wpsend.clear)        # 해소된 알림 거두기 — 대기열에 두고 쓸기 끝의 맨 위 카드가 싣는다(`clear.flush`)
     reg.page_script("webpush.js")
     reg.link("webpush", "웹 푸시", wppage.PATH)

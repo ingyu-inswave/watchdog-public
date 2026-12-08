@@ -377,7 +377,15 @@ static_assets=(assets/msr.woff2 assets/msr-icons.txt assets/LICENSE
                assets/d2coding.woff2 assets/d2coding-bold.woff2
                assets/console-icon.svg assets/console-icon-192.png
                assets/console-icon-512.png assets/console-icon-team.svg
-               assets/console-icon-team-192.png assets/console-icon-team-512.png)
+               assets/console-icon-team-192.png assets/console-icon-team-512.png
+               # 폰 알림 아이콘 — 이슈 #20072, console.NOTIF_ASSETS 와 같은 목록
+               assets/badge-assignment-96.png assets/badge-check_circle_outline-96.png
+               assets/badge-forum-96.png assets/badge-sync-96.png assets/badge-notifications-96.png
+               assets/notif-count-1-192.png assets/notif-count-2-192.png assets/notif-count-3-192.png
+               assets/notif-count-4-192.png assets/notif-count-5-192.png assets/notif-count-6-192.png
+               assets/notif-count-7-192.png assets/notif-count-8-192.png assets/notif-count-9-192.png
+               assets/notif-count-9plus-192.png assets/notif-calm-192.png assets/notif-unknown-192.png
+               assets/notif-todo-192.png assets/notif-reply-192.png)
 # <<< static-assets
 
 mkdir -p "$DST"
@@ -909,8 +917,8 @@ for a in $names; do
         || { echo "실패: 고정 자산이 $code — $base/assets/$a" >&2; exit 1; }
     n=$((n + 1))
 done
-[ "$n" -ge 9 ] \
-    || { echo "실패: 고정 자산을 9건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
+[ "$n" -ge 28 ] \
+    || { echo "실패: 고정 자산을 28건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
 
 # ④ 셸 자산(이슈 #356): CSS·JS 가 인라인에서 `/assets/<내용해시>` 로 빠졌다.
 #    이게 404 면 **글자만 있는 백지**가 뜨는데 ①②의 본문 마커 grep 은 그대로

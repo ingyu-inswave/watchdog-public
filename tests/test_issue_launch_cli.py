@@ -153,8 +153,10 @@ def test_bad_args_exit_2_with_usage(argv, capsys):
     assert "usage: issue-launch <이슈번호>" in capsys.readouterr().err
 
 
-def test_issue_new_points_to_issue_launch(monkeypatch, capsys):
-    """등록한 세션이 띄우는 길을 바로 본다 — stdout 1행은 그대로, 안내는 stderr(이슈 #1284)."""
+@pytest.mark.parametrize("on_path", [True, False])
+def test_issue_new_points_to_issue_launch(monkeypatch, capsys, on_path):
+    """등록한 세션이 띄우는 길을 바로 본다 — stdout 1행은 그대로, 안내는 stderr(이슈 #1284).
+    `watchdog` 이 PATH 에 있으면 사람이 치는 꼴, 없으면 절대경로다(이슈 #20089)."""
     loader = importlib.machinery.SourceFileLoader("issue_new_cli2", os.path.join(ROOT, "bin", "issue-new"))
     spec = importlib.util.spec_from_loader("issue_new_cli2", loader)
     new = importlib.util.module_from_spec(spec)
@@ -176,8 +178,10 @@ def test_issue_new_points_to_issue_launch(monkeypatch, capsys):
     monkeypatch.setenv("WATCHDOG_TOKEN", "tok")
     monkeypatch.setenv("WATCHDOG_OPS", "http://ops.example")
     monkeypatch.setattr(new.urllib.request, "build_opener", lambda *a: _Opener())
+    monkeypatch.setattr(new.shutil, "which", lambda name: "/usr/local/bin/watchdog" if on_path else None)
     new.main(["issue-new", "제목", "--size", "M"])
     cap = capsys.readouterr()
     assert cap.out.strip() == "#42 http://ops.example/issues/42"
-    assert cap.err.strip() == f"띄우려면: {os.path.join(ROOT, 'bin', 'issue-launch')} 42"
+    want = "watchdog issue-launch 42" if on_path else f"{os.path.join(ROOT, 'bin', 'issue-launch')} 42"
+    assert cap.err.strip() == f"띄우려면: {want}"
     assert "issue-launch <번호>" in new.now_error("M", "", [])

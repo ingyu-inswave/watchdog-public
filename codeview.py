@@ -469,10 +469,26 @@ def _pending_body(spec, ref, action, sub, q, snap):
     return body, None
 
 
+def _pending_preview(refresh):
+    """표로 온 미리보기의 「스냅샷 준비 중」 — 정상 미리보기 200 과 같은 격리 머리(`PREVIEW_HEADERS`)를 단 짧은 문서(이슈
+    #20059 판 3). 콘솔 크롬(`ui.page`)을 내면 쓰기 토큰을 품은 격리 머리 없는 응답이라 `console.Handler._send_bytes` 가
+    빈 404 로 접고, 표로 연 iframe 은 다시 오지 않는다. 새로고침은 `sandbox allow-scripts` 안에서 돈다(자동 기능 막기를
+    `allow-scripts` 가 함께 푼다). 시한을 넘긴 잠금(`refresh` 가 None)이면 새로고침하지 않고 그렇다고만 말한다."""
+    if refresh:
+        doc = (f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="{int(refresh)}">'
+               "<p>스냅샷 준비 중 — 잠시 뒤 새로고침.</p>")
+    else:
+        doc = ('<!doctype html><meta charset="utf-8">'
+               "<p>스냅샷 준비가 오래 걸린다 — 자동 새로고침을 멈췄다. 잠시 뒤 다시 열어라.</p>")
+    return Resp(200, doc.encode("utf-8"), "text/html; charset=utf-8", PREVIEW_HEADERS)
+
+
 def _dispatch_file(spec, ref, sha, action, sub, q):
     snap = get_snap(spec["key"], sha)
     if isinstance(snap, codecache.Pending):
         body, refresh = _pending_body(spec, ref, action, sub, q, snap)
+        if action == "preview" and config.request_ticket():
+            return _pending_preview(refresh)
         # 이 갈래는 **예외가 아니라 정상 반환**이라 `handle()` 의 조각 특례를 안
         # 지난다. 그대로 두면 조각 자리에 문서 한 벌이 나가고, blame 띠(`BLAME_JS`)
         # 는 `r.ok` 가 참이라 폴백도 안 돌아 `firstElementChild` 가 `<meta>` 를 집어

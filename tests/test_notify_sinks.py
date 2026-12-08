@@ -124,7 +124,7 @@ def test_emit_hands_six_key_note_to_dispatch(monkeypatch):
     got = {}
     monkeypatch.setattr(notify, "_dispatch", lambda n: got.update(n) or True)
     assert notify.emit("other", "제목", body="b", url="u", prio=4, tags=["x"]) is True
-    assert set(got) == {"kind", "title", "body", "url", "prio", "tags", "seq"}
+    assert set(got) == {"kind", "title", "body", "url", "prio", "tags", "seq", "cls", "slot"}   # 갈래·표지(이슈 #20072)
 
 
 def test_emit_without_url_opens_the_issue_it_belongs_to(monkeypatch):

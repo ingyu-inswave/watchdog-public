@@ -55,19 +55,21 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
 # #20089 가 「머지와 대기」 절 첫 줄(기준 브랜치에 바로 커밋하지 말라, `issues._merge_block`)을 더해 그 절이 실리는 아홉 값
 # (`plan`·`probe`·`design` 밖 전부)을 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
+# #20089 판 2 가 같은 절의 develop·edge-push 글을 저장소 기준 브랜치·push 일반 글로 바꿔 그 글이 실리는 다섯 값
+# (`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "0b67feabb4bd5d48"),
-    "scope": ({"scope": "- 안: x"}, "d55aea08f3051551"),
+    "plain": ({}, "b94b50102d3e5d08"),
+    "scope": ({"scope": "- 안: x"}, "fdce15c18ed0fe87"),
     "next_pan": ({"next_pan": 8}, "26ac278f13c37150"),
     "fragment": ({"fragment_of": 900}, "59638934af3983fd"),
     "plan": ({"perm_mode": "plan"}, "36f491a6947505c3"),
     "probe": ({"mode": "probe"}, "1893e53a05faf57c"),
     "design": ({"mode": "design"}, "a6c95c4fe45f1228"),
-    "spawned": ({"spawned": True}, "e048f00b240b434f"),
+    "spawned": ({"spawned": True}, "16a703d42c758e82"),
     "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "fed79d744fce17dc"),
     "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "1311fe66704f355b"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "bd6efe93ef0b398a"),
-    "auto_next": ({"auto_next": True}, "0b67feabb4bd5d48"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "765999b22b0d0a27"),
+    "auto_next": ({"auto_next": True}, "b94b50102d3e5d08"),
 }
 
 

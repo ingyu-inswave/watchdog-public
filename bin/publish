@@ -159,8 +159,10 @@ def _extract(top, treeish, pathspec, dest):
 
 
 def build_console_tree(top, sha, prefix, dest):
-    """관제소 발행 트리 — 관제소 디렉터리 내용이 dest 뿌리에 선다(제외 목록·프로젝트 플러그인·캐시 뺌)."""
+    """관제소 발행 트리 — 관제소 디렉터리 내용이 dest 뿌리에 선다(제외 목록·프로젝트 플러그인·캐시 뺌).
+    문서에서 빠진 파일로 가는 링크도 걷는다(`pubgate.publish_docs`, 이슈 #20117)."""
     _extract(top, _treeish(sha, prefix), pubgate.archive_pathspec("."), dest)
+    pubgate.publish_docs(dest)
     return dest
 
 

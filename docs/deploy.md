@@ -181,6 +181,15 @@ claude-home 머지는 배포를 자동으로 칩니다(이슈 #705, 2026-09-21).
 읽어 봅니다. 작성자 PC 는 같은 뜻이 개인 규칙과 두 벌 실리지 않게 `~/.claude/settings.json` 의 `env` 에
 `WATCHDOG_TEAM_RULES=off` 를 두고 끕니다(결정 2294.36). 팀원 PC 는 켠 채로 둡니다.
 
+### 공개본에 없는 파일로 가는 링크
+
+작업 레포의 문서는 설계서(`specs/`)나 이슈 조정자 안내처럼 발행에서 빠지는 파일을 링크해도 됩니다. `bin/publish` 가 발행 트리를
+만들 때 `pubgate.publish_docs` 로 걷습니다(이슈 #20117).
+
+- md 는 저절로 됩니다. 링크를 풀고 글자만 남깁니다.
+- HTML 안내서는 링크가 든 조각(메뉴 항목, 표의 행)을 `<!-- 작업 레포만 -->` 과 `<!-- /작업 레포만 -->` 으로 감쌉니다.
+  감싼 조각은 공개본에서 통째로 빠집니다. 감싸지 않으면 `tests/test_pubgate.py` 가 머지 게이트에서 파일과 줄을 짚습니다.
+
 ### 머지마다 발행
 
 발행은 관제소 머지마다 칩니다. 작업 레포 선언의 머지 뒤 작업 `public-publish` 가 머지 워커의 배포와 push 뒤에
@@ -540,6 +549,13 @@ same-origin` 을 그대로 붙입니다. 2026-12-06 headless Chrome 으로 한 �
 같은 출처 안에서 이 판의 검사로는 막을 길을 찾지 못했고, 리뷰가 권한 해법은 사외 길을 **별도 출처(하위 도메인)** 로 가르는 것입니다(설계 갈림길 1 보기 2).
 그래서 143 에서 서버 스위치를 켜는 일은 이 사실을 알고 사람이 정합니다(Task 11).
 
+**남는 틈 — 사외 길로 열지 않는 것.** code-server·웹 터미널(웹소켓), 사본 콘솔(관제소 쓰기 권한을 그대로 든다), 팀 포털 시안, 웹소켓을 쓰는
+세션 서버는 사외 길로 열지 않습니다(이슈 #20059 설계 5절). 그 주소는 사외 화면에서 `/offsite/…` 안내 화면으로 바뀝니다. code-server 와
+웹 터미널은 「원래 주소로 열기」와 「주소 복사」만 섭니다. `/code` 화면 미리보기의 옛 8100 주소도 같은 안내 화면이고, 새로 누르는 단추는
+`/screen/…` 으로 엽니다. 관제소 호스트의 다른 포트에 뜬 사본 콘솔, 팀 포털, 웹소켓 서버는 세션이 띄운 다른 서버와 주소로 가르지 못해
+「열기」도 함께 섭니다. 사본 콘솔과 팀 포털은 누르면 등록 검사가 거절해 까닭이 보이고, 웹소켓 서버는 등록돼 화면은 열리지만 웹소켓을
+쓰는 부분이 움직이지 않습니다.
+
 **`relay.log`.** 서버 DB 곁(운영 자리에서는 `~/.watchdog-server/relay.log`)에 줄 단위로 덧붙입니다. 줄 꼴은
 `<시각> <아이디> <종류> <내용>` 이고 종류는 `grant`·`revoke`(내용은 토큰 이름표)와 `req`(내용은 `<메서드> <경로의 첫 마디>
 <상태> <응답 본문 바이트>`), `deny`(문지기가 콘솔에 넘기지 않고 돌려보낸 요청 — `<메서드> <경로의 첫 마디> <상태> <까닭>`.
@@ -839,6 +855,39 @@ enable 합니다. `/op`, `/confirm` 경로와 포트가 그대로라 기존 알�
 `systemctl --user show -p NeedDaemonReload --value` 를 물어 `no` 가 아니면 멈춥니다. 옛 정의로 재시작한 콘솔은 옛 env 로
 떠서, 개인 플러그인이 「플러그인 꺼짐」 알림도 없이 빠질 수 있기 때문입니다. 고치는 법은 `systemctl --user daemon-reload`
 한 줄입니다.
+
+### 메모리 부족 정책(이슈 #20112)
+
+systemd 는 기본으로, 메모리 부족 때 커널이 프로세스 하나를 죽이면 그 유닛이나 범위(scope)의 나머지도 모두 죽입니다
+(`OOMPolicy=stop`). tmux 창 하나가 범위 하나라서, 세션이 띄운 크롬 하나가 죽으면 같은 범위의 데몬과 bg 세션이 함께 죽습니다.
+2026-12-08 에 세션 일곱이 그렇게 사라졌습니다. `systemd/user.conf.d/watchdog-oom.conf` 는 사용자 매니저의 기본값을
+`continue` 로 바꿔, 커널이 고른 프로세스만 죽고 나머지는 살게 합니다.
+
+이 파일은 유닛이 아니라 사용자 매니저 설정입니다. 그 사용자의 모든 user 유닛에 걸리므로(정책을 따로 적은 유닛은 빼고)
+`bin/units`·`bin/install`·배포는 깔지도 재지도 않습니다. 사람이 기계마다 한 번 깝니다.
+
+깔기(관제소 디렉터리에서):
+
+```bash
+install -D -m 644 systemd/user.conf.d/watchdog-oom.conf ~/.config/systemd/user.conf.d/watchdog-oom.conf
+systemctl --user daemon-reload
+```
+
+적용 확인:
+
+- `systemctl --user show -p DefaultOOMPolicy` 가 `DefaultOOMPolicy=continue` 를 찍습니다.
+- 이미 떠 있던 범위도 바뀝니다. `systemctl --user show 'tmux-spawn-*.scope' -p Id -p OOMPolicy` 가 모두 `continue` 입니다.
+  세션을 다시 띄우거나 `daemon-reexec` 를 칠 일은 없습니다(systemd 259 에서 잰 것입니다).
+
+되돌리기: 파일을 지우고 다시 읽힙니다. 떠 있는 범위도 `stop` 으로 돌아갑니다.
+
+```bash
+rm ~/.config/systemd/user.conf.d/watchdog-oom.conf
+systemctl --user daemon-reload
+```
+
+메모리 부족 자체를 막지는 않습니다. 커널이 세션 프로세스를 고르면 그 세션은 죽습니다. 그렇게 작업 중에 사라진 회차는 배치가
+폰에 알립니다([`components.md`](components.md) 「작업 중 사라진 회차 알림」).
 
 ### 배치 유닛(이슈 #68)
 

@@ -46,6 +46,7 @@ import gatelog
 import gitlog
 import links
 import merge_band    # 머지 진행 띠 자리·도는 줄(이슈 #1217 마크 2) — merge_band 는 이 모듈을 함수 안에서만 부른다
+import merge_halts    # 오늘 정지 집계 한 줄(이슈 #20102) — merge_halts 는 merge_worker·tracker 만 부른다
 import merge_lane    # 머지 큐 줄 판 단계(이슈 #2413 판 3) — merge_lane 은 이 모듈·merge_rows 를 import 하지 않는다
 import merge_predict  # 등록 전 대기열 충돌 예측(이슈 #1539) — merge_predict 는 tracker·config 만 부른다
 import merge_progress
@@ -2590,8 +2591,20 @@ def _done_more(more, total, show_all):
     return f'<p class="mq-more"><a href="{ui.base()}/merge?all=1">{text}</a></p>'
 
 
-def _done_section(rows, done, bodies, show_all):
-    """오늘 끝남 절(판단 17·39·40) — 행이 없어도 절은 선다(「전부 보기」 길을 남긴다). 요청이 하나도 없으면 한 줄."""
+def _halts_html(conn, now, rows):
+    """오늘 끝남 머리 아래 정지 집계 한 줄(이슈 #20102, `merge_halts`) — 정지가 0이거나 계산이 실패하면 빈 글.
+    집계가 화면을 세우지 않는다(실패는 stderr 한 줄)."""
+    try:
+        text = merge_halts.halt_line(merge_halts.today_halts(conn, now, gatelog.read, rows=rows))
+    except Exception as e:                              # noqa: BLE001 — 보조 한 줄이 화면을 죽이면 안 된다
+        print(f"[merge_queue] 오늘 정지 집계 실패: {e!r}", file=sys.stderr, flush=True)
+        return ""
+    return f'<p class="mq-halts">{ui.esc(text)}</p>' if text else ""
+
+
+def _done_section(rows, done, bodies, show_all, halts_html=""):
+    """오늘 끝남 절(판단 17·39·40) — 행이 없어도 절은 선다(「전부 보기」 길을 남긴다). 요청이 하나도 없으면 한 줄.
+    `halts_html` 은 머리 바로 아래 정지 집계 한 줄(`_halts_html`)이다 — 기본 화면만 넘긴다."""
     if not rows:
         return ('<section class="mq-sec" data-sec="done"><p class="mq-empty">머지 요청이 없다 — 워크트리 세션이 '
                 '<code>bin/merge-request</code> 로 올리면 여기 쌓인다.</p></section>')
@@ -2600,10 +2613,10 @@ def _done_section(rows, done, bodies, show_all):
         what = "끝난 머지가 없다" if show_all else "오늘 끝난 머지가 없다"
         link = (f'<a href="{ui.base()}/merge">최근만 보기</a>' if show_all
                 else f'<a href="{ui.base()}/merge?all=1">전부 보기({len(rows)}건)</a>')
-        return (f'<section class="mq-sec" data-sec="done"><div class="mq-sec-h">{title}</div>'
+        return (f'<section class="mq-sec" data-sec="done"><div class="mq-sec-h">{title}</div>{halts_html}'
                 f'<p class="mq-more">{what} · {link}</p></section>')
     return merge_rows_view.list_section("done", title, done["head"], done["items"], bodies,
-                                        _done_more(done["more"], len(rows), show_all))
+                                        _done_more(done["more"], len(rows), show_all), sub_html=halts_html)
 
 
 def _page_parts(conn, token, rows, halts, now, show_all, agents=None):
@@ -2673,7 +2686,7 @@ def _page_parts(conn, token, rows, halts, now, show_all, agents=None):
                 body += f'<p class="meta mq-prev">앞선 실패 — 큐 {int(f)}</p>' + detail(by_id[f], superseded=True)
         done_bodies[f'mq{it["id"]}'] = body
     return (live_slot_html(conn, now, token=token, facts=facts, bodies=live_bodies),
-            _done_section(rows, done, done_bodies, show_all))
+            _done_section(rows, done, done_bodies, show_all, "" if show_all else _halts_html(conn, now, rows)))
 
 
 def render_page(token, pushed=False, raced=False, show_all=False, agents=None):

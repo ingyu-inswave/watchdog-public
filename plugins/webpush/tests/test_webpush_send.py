@@ -164,3 +164,377 @@ def test_event_route_rejects_long_query(monkeypatch, tmp_path):
     assert code == 413
     assert wppage.event("/webpush/event", {"type": ["push"]})[0] == 200
     assert wppage.event("/webpush/event", {"type": ["nope"]})[0] == 400
+
+
+# ── 갈래별 발송·맨 위 카드(이슈 #20072 Task 5) ────────────────────────────────
+
+import notify  # noqa: E402
+import retract  # noqa: E402
+import tracker  # noqa: E402
+import wpcard  # noqa: E402
+
+_REAL_DISPATCH = notify._dispatch       # 모듈을 읽을 때 쥔 진짜 — 루트 conftest 가 시험마다 막는다
+OK = (200, {"eventId": "1", "candidateCount": 1})
+
+
+def _today(hh, mm):
+    """오늘 날짜의 그 시각(시험이 도는 날 기준 — 절대 날짜를 적지 않는다)."""
+    return datetime.datetime.now().replace(hour=hh, minute=mm, second=0, microsecond=0)
+
+
+def _row(kind, title="t", *, at=None, sent=1, dedup="", issue_id=None, prio=3):
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, retract.FROM_KEY, "0")
+        cur = conn.execute("INSERT INTO notification(at,kind,title,prio,issue_id,dedup,sent,gate) VALUES(?,?,?,?,?,?,?,?)",
+                           (at or datetime.datetime.now().replace(microsecond=0).isoformat(), kind, title, prio,
+                            issue_id, dedup, sent, ""))
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def _quiet(start="22:00", end="07:30"):
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "notify.quiet_from", start)
+        tracker.setting_set(conn, "notify.quiet_to", end)
+    finally:
+        conn.close()
+
+
+def _card_state(tmp_path):
+    return json.loads((tmp_path / "webpush-card.json").read_text(encoding="utf-8"))
+
+
+def _sends(f):
+    return [s["body"] for s in f.seen if (s["method"], s["path"]) == ("POST", "/send")]
+
+
+def test_strip_glyphs_is_the_card_function():
+    assert wpsend.strip_glyphs is wpcard.strip_glyphs
+    assert wpsend.strip_glyphs("🚨 머지 실패: #12 br", "merge_fail") == "머지 실패: #12 br"
+    assert wpsend.TAG_RE.fullmatch("wd.talk.123")
+
+
+def test_send_note_todo_prefix_and_tag(monkeypatch, tmp_path):
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        note = _note(kind="perm_ask", title="🔐 권한 요청: x", prio=3, seq="n5", cls="todo", slot="n5")
+        assert wpsend.send_note(note) is True
+        n = _sends(f)[-1]
+    assert n["notification"]["title"] == "할 일 · 권한 요청: x"
+    assert n["notification"]["tag"] == "n5" and n["urgency"] == "high"
+    assert note["title"] == "🔐 권한 요청: x"         # 다른 발송처가 받는 note 는 그대로
+
+
+def test_send_note_todo_replaces_same_target(monkeypatch, tmp_path):
+    """같은 권한 요청의 다시 알림 — 앞 장(나간 행)의 표지를 거둘 표지로 실어 바꿔 낀다(판단 13). 다른 요청·거둔 행은 안 싣는다."""
+    old = _row("perm_ask", "권한 요청: x", dedup="perm_ask:12")
+    other = _row("perm_ask", "권한 요청: y", dedup="perm_ask:13")
+    new = _row("perm_ask", "권한 요청 — 30분째 답 없음: x", dedup="perm_ask_again:12", sent=0)
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.send_note(_note(kind="perm_ask", seq=f"n{new}", cls="todo", slot=f"n{new}"))
+        b = _sends(f)[-1]
+    assert b["closeTags"] == [f"n{old}"] and f"n{other}" not in b["closeTags"]
+
+
+def test_send_note_reply(monkeypatch, tmp_path):
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.send_note(_note(kind="other", title="#7 세션: 고쳤다", prio=3, seq="n9", cls="reply",
+                                      slot="wd.talk.7"))
+        b = _sends(f)[-1]
+    assert b["notification"]["tag"] == "wd.talk.7" and b["urgency"] == "high"
+    assert b["notification"]["title"] == "#7 세션: 고쳤다"
+    assert "wd.talk.7" in _card_state(tmp_path)["talk"]
+
+
+def _emit_through_webpush(monkeypatch, f, **kw):
+    """`emit_detail` → 진짜 `_dispatch` → 웹 푸시(와 note 를 적기만 하는 둘째 발송처). (나간 알림, 둘째 발송처가 받은 note)."""
+    others = []
+    monkeypatch.setattr(notify, "_dispatch", _REAL_DISPATCH)
+    monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "webpush,discord")
+    monkeypatch.setitem(notify._SINKS, "webpush", wpsend.send_note)
+    monkeypatch.setitem(notify._SINKS, "discord", lambda n: others.append(n) or True)
+    _quiet("00:00", "00:00")
+    now = datetime.datetime.now().isoformat(timespec="seconds")         # 루트 conftest 가 묶은 시각 대신 대화 글과 같은 시계
+    assert notify.emit_detail("other", "#7 세션: 고쳤다", issue_id=7, now=now, **kw) == (True, "")
+    return _sends(f)[-1]["notification"], others[-1]
+
+
+def _chat_to(iid):
+    conn = tracker.connect()
+    try:
+        tracker.add_session_chat(conn, iid, "s", "m", "session", "봐 줘", [])
+    finally:
+        conn.close()
+
+
+def test_reply_without_url_opens_the_talk_screen(monkeypatch, tmp_path):
+    """주소 없이 낸 답은 대화 화면을 연다(판단 23) — 사내·접두·사외 주소 모두. 다른 발송처가 받는 주소는 이슈 화면 그대로다."""
+    import config
+    _chat_to(7)
+    out = "https://out.example/watchdog/c/alice"
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        for base, pair, want in ((BASE, None, BASE), (BASE + "/wd", None, BASE + "/wd"), (BASE + "/wd/", None, BASE + "/wd"),
+                                 (BASE + "/wd", (BASE + "/wd", out), out)):
+            monkeypatch.setattr(config, "OPS_SVC_BASE", base)
+            monkeypatch.setattr(notify, "_outside_pair", lambda p=pair: p)
+            n, other = _emit_through_webpush(monkeypatch, f)
+            conn = tracker.connect()
+            conn.execute("DELETE FROM notification")         # 몰림에 안 걸리게
+            conn.commit()
+            conn.close()
+            assert n["tag"] == "wd.talk.7" and n["url"] == want + "/issues/7/talk"
+            assert other["url"] == want + "/issues/7"
+
+
+def test_reply_keeps_the_url_the_caller_gave(monkeypatch, tmp_path):
+    """부른 쪽이 준 주소는 안 바꾼다 — 기본값과 글자까지 같은 이슈 화면 주소여도."""
+    import config
+    monkeypatch.setattr(config, "OPS_SVC_BASE", BASE)
+    _chat_to(7)
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        n, _ = _emit_through_webpush(monkeypatch, f, url=f"{BASE}/issues/7")
+        assert n["tag"] == "wd.talk.7" and n["url"] == f"{BASE}/issues/7"
+
+
+def test_loud_without_url_still_opens_the_issue(monkeypatch, tmp_path):
+    import config
+    monkeypatch.setattr(config, "OPS_SVC_BASE", BASE)
+    conn = tracker.connect()
+    tracker.setting_set(conn, "notify.deliver", "other=sound")
+    conn.close()
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        n, _ = _emit_through_webpush(monkeypatch, f)
+        assert n["tag"].startswith("i") and n["url"] == f"{BASE}/issues/7"
+
+
+def test_send_note_loud_keeps_its_own_sheet(monkeypatch, tmp_path):
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.send_note(_note(kind="batch", title="🔔 배치 늦음", prio=4, seq="n3", cls="loud", slot="i3"))
+        b = _sends(f)[-1]
+    assert (b["notification"]["title"], b["notification"]["tag"], b["urgency"]) == ("배치 늦음", "i3", "normal")
+
+
+def test_send_note_info_sends_card_not_sheet(monkeypatch, tmp_path):
+    nid = _row("other", "📝 회의록 정리 끝", sent=0)
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.send_note(_note(kind="other", title="📝 회의록 정리 끝", prio=3, seq=f"n{nid}", cls="info",
+                                      slot=f"i{nid}")) is True
+        sent = _sends(f)
+    assert len(sent) == 1
+    n = sent[0]["notification"]
+    assert n["tag"] == wpsend.STATUS_TAG and not n["title"].startswith("할 일 · ")
+    assert "소식 1건: 회의록 정리 끝" in n["body"]          # 낱장 대신 카드가 그 행을 접힌 줄로 싣는다
+    assert sent[0]["urgency"] == "normal"
+
+
+def test_info_row_through_dispatch_is_marked_sent_and_stays_on_the_card(monkeypatch, tmp_path):
+    """끝에서 끝 — `_dispatch` 를 지나 카드로 나간 소식 행은 원장 sent=1 이 되고, 다음 카드도 그 행을 원장에서 읽어 싣는다."""
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        monkeypatch.setattr(notify, "_dispatch", _REAL_DISPATCH)
+        monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "webpush")
+        monkeypatch.setitem(notify._SINKS, "webpush", wpsend.send_note)
+        _quiet("00:00", "00:00")          # 조용시간 없음 — 시험이 밤에 돌아도 게이트에 안 막히게
+        now = datetime.datetime.now().replace(microsecond=0)
+        pushed, gate = notify.emit_detail("other", "회의록 정리 끝", now=(now - datetime.timedelta(minutes=1)).isoformat())
+        assert (pushed, gate) == (True, "")
+        conn = tracker.connect()
+        try:
+            row = conn.execute("SELECT sent FROM notification WHERE title='회의록 정리 끝'").fetchone()
+        finally:
+            conn.close()
+        assert row["sent"] == 1
+        assert "소식 1건: 회의록 정리 끝" in _sends(f)[-1]["notification"]["body"]
+        assert wpsend.push_card(force=True, now=now) is True
+        assert "소식 1건: 회의록 정리 끝" in _sends(f)[-1]["notification"]["body"]
+
+
+def test_push_card_skips_unchanged_within_hour(monkeypatch, tmp_path):
+    _quiet()
+    t = _today(12, 0)
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(now=t) is True
+        assert _sends(f)[-1]["notification"]["body"] == "확인 12:00"
+        assert wpsend.push_card(now=t + datetime.timedelta(minutes=30)) is False
+        assert len(_sends(f)) == 1
+        wpsend.clear("n77")                                      # 거둘 표지가 있으면 보낸다
+        assert wpsend.push_card(now=t + datetime.timedelta(minutes=35)) is True
+        assert _sends(f)[-1]["closeTags"] == ["n77"]
+
+
+def test_push_card_resends_after_hour(monkeypatch, tmp_path):
+    _quiet()
+    t = _today(12, 0)
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(now=t)
+        assert wpsend.push_card(now=t + datetime.timedelta(minutes=wpsend.CARD_REFRESH_MIN + 1)) is True
+        assert _sends(f)[-1]["notification"]["body"] == "확인 13:01"
+        _row("blocked", "막힘", dedup="blocked:a", at=(t + datetime.timedelta(minutes=70)).isoformat())
+        assert wpsend.push_card(now=t + datetime.timedelta(minutes=75)) is True     # 글이 바뀌면 바로
+        assert _sends(f)[-1]["notification"]["title"] == "할 일 1건 · 막힘 1"
+
+
+def test_push_card_in_quiet_only_on_change(monkeypatch, tmp_path):
+    _quiet()
+    t = _today(23, 0)
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(now=t)
+        assert wpsend.push_card(now=t + datetime.timedelta(minutes=wpsend.CARD_REFRESH_MIN + 30)) is False
+        assert len(_sends(f)) == 1
+
+
+def test_push_card_quiet_suffix_before_quiet(monkeypatch, tmp_path):
+    _quiet()
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(now=_today(21, 50))
+        assert _sends(f)[-1]["notification"]["body"] == "확인 21:50"
+        assert wpsend.push_card(now=_today(21, 57)) is True       # 다음 tick 이 조용시간 — 바뀐 것이 없어도 보낸다
+        assert _sends(f)[-1]["notification"]["body"] == "확인 21:57 · 조용시간 — 07:30 에 다시 센다"
+
+
+def test_card_url_query(monkeypatch, tmp_path):
+    _row("perm_ask", "권한 요청: a", dedup="perm_ask:1")
+    _row("perm_ask", "권한 요청: b", dedup="perm_ask:2")
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(force=True)
+        b = _sends(f)[-1]
+    assert b["notification"]["url"].endswith("/?wdc=new&wdn=2")
+    assert b["notification"]["tag"] == wpsend.STATUS_TAG and b["urgency"] == "normal"
+    assert "actions" not in b["notification"]
+    assert _card_state(tmp_path)["last_state"] == "new"
+
+
+def test_card_fold_has_notifications_button(monkeypatch, tmp_path):
+    _row("perm_ask", "권한 요청: a", dedup="perm_ask:1")
+    _row("other", "회의록 정리 끝")
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(force=True)
+        n = _sends(f)[-1]["notification"]
+    assert [(a["title"], a["url"].rsplit("/", 1)[-1]) for a in n["actions"]] == [("알림 화면 열기", "notifications")]
+
+
+def test_card_unknown_keeps_last_count_time(monkeypatch, tmp_path):
+    t = _today(12, 0)
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(now=t)
+        monkeypatch.setattr(wpcard, "count", lambda *a, **kw: None)
+        assert wpsend.push_card(now=t + datetime.timedelta(minutes=5))
+        n = _sends(f)[-1]["notification"]
+    assert n["title"] == "할 일 수 확인 못 함" and n["url"].endswith("/?wdc=unknown&wdn=0")
+    assert n["body"] == "관제소를 열어 보기 — 마지막으로 센 때 12:00"
+
+
+def test_push_card_without_config_does_nothing(monkeypatch, tmp_path):
+    wpfake.no_env(monkeypatch)
+    monkeypatch.setenv("WATCHDOG_WEBPUSH_CARD", str(tmp_path / "card.json"))
+    assert wpsend.push_card(force=True) is False
+    assert not (tmp_path / "card.json").exists()
+
+
+def test_build_cuts_card_parts_from_the_back():
+    """판단 19 — 예산을 넘으면 확인 시각 → 본 할 일 → 소식 → 확인할 것 차례로 조각째 뗀다. 안 본 할 일은 남는다."""
+    parts = [("todo", "#1 막힘"), ("check", "확인할 것 1건: " + "가" * 900), ("info", "소식 1건: " + "나" * 600),
+             ("seen", "본 할 일 2건 남음"), ("time", "확인 12:00")]
+    note = {"title": "할 일 1건 · 막힘 1", "body": " — ".join(t for _, t in parts), "parts": parts, "prio": 3,
+            "seq": wpsend.STATUS_TAG}
+    n = wpsend.build(note)["notification"]
+    assert n["body"] == "#1 막힘 — 확인할 것 1건: " + "가" * 900
+    small = dict(note, parts=parts[:1] + parts[3:], body="#1 막힘 — 본 할 일 2건 남음 — 확인 12:00")
+    assert wpsend.build(small)["notification"]["body"] == small["body"]
+
+
+def test_record_event_close(monkeypatch, tmp_path):
+    p = tmp_path / "ev.log"
+    monkeypatch.setenv("WATCHDOG_WEBPUSH_EVENTS", str(p))
+    now = datetime.datetime.now().replace(microsecond=0)
+    old = now - datetime.timedelta(days=retract.WINDOW_DAYS + 1)
+    assert wpsend.record_event({"type": ["close"], "tag": ["n5"]}, now=now)
+    assert wpsend.record_event({"type": ["click"], "tag": ["n6"]}, now=now)
+    assert wpsend.record_event({"type": ["push"], "tag": ["n7"]}, now=now)
+    assert wpsend.record_event({"type": ["close"], "tag": [wpsend.STATUS_TAG]}, now=now)
+    assert wpsend.record_event({"type": ["close"], "tag": ["n8"]}, now=old)
+    assert wpsend.dismissed(now) == {"n5", "n6"}
+
+
+def test_push_card_quiet_tail_when_tick_skips_the_window(monkeypatch, tmp_path):
+    """타이머가 밀려 조용시간 앞 5분 창을 건너뛰어도(21:54 → 22:01) 조용시간 첫 tick 이 꼬리 카드를 한 번 쓴다(판단 11)."""
+    _quiet()
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(now=_today(21, 54))
+        assert _sends(f)[-1]["notification"]["body"] == "확인 21:54"
+        assert wpsend.push_card(now=_today(22, 1)) is True
+        assert _sends(f)[-1]["notification"]["body"] == "확인 22:01 · 조용시간 — 07:30 에 다시 센다"
+        assert wpsend.push_card(now=_today(22, 6)) is False         # 꼬리 카드가 이미 섰다 — 글이 바뀔 때만
+        assert len(_sends(f)) == 2
+
+
+def test_card_links_follow_outside_mode(monkeypatch, tmp_path):
+    """사외 링크 모드면 카드 주소와 「알림 화면 열기」 단추도 사외 주소다 — 낱장이 `_dispatch` 에서 받는 것과 같은 바꾸기."""
+    import config
+    out = "https://out.example/watchdog/c/alice"
+    monkeypatch.setattr(notify, "_outside_pair", lambda: (config.OPS_SVC_BASE, out))
+    _row("perm_ask", "권한 요청: a", dedup="perm_ask:1")
+    _row("other", "회의록 정리 끝")
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.push_card(force=True)
+        n = _sends(f)[-1]["notification"]
+    assert n["url"] == out + "/?wdc=new&wdn=1"
+    assert [a["url"] for a in n["actions"]] == [out + "/notifications"]
+
+
+def test_unknown_card_in_quiet_goes_out_once(monkeypatch, tmp_path):
+    """조용시간 안에서 셈이 계속 실패하면 못 셈 카드는 한 번만 — tick 마다 다시 쓰지 않는다. 셈이 돌아오면 꼬리 카드를 쓴다."""
+    _quiet()
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        real = wpcard.count
+        monkeypatch.setattr(wpcard, "count", lambda *a, **kw: None)
+        assert wpsend.push_card(now=_today(23, 0)) is True
+        assert _sends(f)[-1]["notification"]["title"] == "할 일 수 확인 못 함"
+        assert wpsend.push_card(now=_today(23, 5)) is False
+        assert wpsend.push_card(now=_today(23, 10)) is False
+        assert len(_sends(f)) == 1
+        monkeypatch.setattr(wpcard, "count", real)
+        assert wpsend.push_card(now=_today(23, 15)) is True
+        assert _sends(f)[-1]["notification"]["body"] == "확인 23:15 · 조용시간 — 07:30 에 다시 센다"
+        assert _card_state(tmp_path)["last_quiet"] == "1"
+        assert wpsend.push_card(now=_today(23, 20)) is False

@@ -444,3 +444,152 @@ def test_every_taught_example_renders_as_the_lint_reads_it():
             assert (b is not None) == lint_bundle, (k, ex)
             if b is not None:
                 assert all(sum(o["rec"] for o in s["opts"]) == 1 for s in b["subs"]), (k, ex)
+
+
+# ── 결정 카드의 이 머신 포트 주소 등록(이슈 #20059 판 3, 설계 4.4) ──────────────────────────────
+
+SEE_APP = "http://192.0.2.8:8104/_compare/index.html"
+GOOD_SEE = GOOD_NUM.replace(f" — {BG} — ", f" — {BG} — 볼 것: 비교 화면 {SEE_APP} — ", 1)
+
+
+def test_cli_decision_with_dead_port_is_rejected(https_console_base, monkeypatch):
+    """CLI 결정에 실린 이 머신 포트를 등록하지 못하면 로그도 결정도 남기지 않고 422 와 까닭을 낸다."""
+    import showreg
+
+    def dead(url):
+        raise showreg.Refused("8104 에서 듣는 서버가 없다")
+    monkeypatch.setattr(showreg, "check_port", dead)
+    assert decisions.lint_decision(GOOD_SEE) == []
+    iid = _issue()
+    before = _counts(iid)
+    code, body, loc = _post_log(iid, GOOD_SEE, "cli")
+    assert code == 422 and loc == ""
+    assert "결정을 올리지 않았다" in body
+    assert f"{SEE_APP}: 8104 에서 듣는 서버가 없다" in body
+    assert "(사내 전용)" in body
+    assert _counts(iid) == before
+
+
+def test_cli_decision_with_live_port_registers(https_console_base, monkeypatch):
+    import showreg
+    monkeypatch.setattr(showreg, "check_port", lambda url: ("http://192.0.2.8:8104", "/w", 4321))
+    iid = _issue()
+    logs0, decs0 = _counts(iid)
+    code, _body, loc = _post_log(iid, GOOD_SEE, "cli")
+    assert code == 200 and loc.startswith(f"/issues/{iid}")
+    assert _counts(iid) == (logs0 + 1, decs0 + 1)
+    conn = tracker.connect()
+    try:
+        row = showreg.find_target(conn, "http://192.0.2.8:8104")
+    finally:
+        conn.close()
+    assert row is not None and (row["issue"], row["title"]) == (iid, "비교 화면")
+
+
+def test_web_decision_with_port_is_not_registered(https_console_base, monkeypatch):
+    """사람 폼(`web`)의 결정은 등록을 시도하지 않는다 — 결정 카드 검사는 CLI 갈래 몫이다."""
+    import showreg
+    tried = []
+    monkeypatch.setattr(showreg, "check_port", lambda url: tried.append(url))
+    iid = _issue()
+    code, _body, _loc = _post_log(iid, GOOD_SEE, "web", "POST /issues/x/log")
+    assert code == 200 and tried == []
+
+
+def _run_ask(monkeypatch, base, iid, note="답하기 전에 알아 둘 것"):
+    """`bin/issue-ask` 를 이 프로세스에서 돌린다 → `SystemExit` 의 글(정상으로 끝나면 None)."""
+    for k in ("CLAUDE_JOB_DIR", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("WATCHDOG_TOKEN", "tok")
+    monkeypatch.setenv("WATCHDOG_OPS", base)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "argv", [
+        "issue-ask", str(iid), "--title", "비교 확인", "--goal", "옛 경로를 쓰는 호출자를 없앤다", "--bg", BG,
+        "--see", f"비교 화면 => {SEE_APP}", "--opt", "지금 삭제 => 두 호출자가 다음 배포에서 404 를 받는다",
+        "--opt", "이관 뒤 삭제 => 한 판 더 걸리지만 깨지는 곳이 없다", "--pick", "2", "--why", "깨지는 곳이 없다",
+        *(["--note", note] if note else [])])
+    try:
+        runpy.run_path(os.path.join(BIN, "issue-ask"), run_name="__main__")
+    except SystemExit as e:
+        return e.code
+    return None
+
+
+def test_issue_ask_refused_card_leaves_no_notes(https_console_base, monkeypatch):
+    """결정이 거절될 카드면 알릴 말도 남기지 않는다 — 남으면 고쳐 다시 부를 때 겹친다. 서버를 띄우고 같은 명령을 다시 부르면 알릴
+    말 하나와 결정 하나가 그 차례로 선다."""
+    import console
+    import showreg
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+
+    def dead(url):
+        raise showreg.Refused("8104 에서 듣는 서버가 없다")
+    monkeypatch.setattr(showreg, "check_port", dead)
+    iid = _issue()
+    before = _counts(iid)
+    with LiveConsole() as c:
+        said = _run_ask(monkeypatch, c.base, iid)
+        assert "결정을 올리지 않았다" in said and "8104 에서 듣는 서버가 없다" in said
+        assert _counts(iid) == before
+        monkeypatch.setattr(showreg, "check_port", lambda url: ("http://192.0.2.8:8104", "/w", 4321))
+        monkeypatch.setattr(showreg, "check_live", lambda row: "")
+        assert _run_ask(monkeypatch, c.base, iid) is None
+    assert _counts(iid) == (before[0] + 2, before[1] + 1)
+    conn = tracker.connect()
+    try:
+        texts = [r["text"] for r in sorted(tracker.logs(conn, iid), key=lambda r: r["id"])][-2:]
+    finally:
+        conn.close()
+    assert texts[0] == "답하기 전에 알아 둘 것" and texts[1].startswith(P)
+
+
+def test_log_check_route_writes_nothing(https_console_base, monkeypatch):
+    """`/log/check` — 토큰은 `/log` 와 같고, 통과·거절 어느 쪽도 로그·결정을 안 남긴다. 거절문은 `/log` 의 422 와 같다."""
+    import console
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    iid = _issue()
+    before = _counts(iid)
+    hdrs = {"Content-Type": "application/x-www-form-urlencoded", "X-Watchdog-Src": "cli:issue-ask"}
+
+    def post(path, text, token="tok"):
+        return c.request("POST", path, headers=hdrs, body=urllib.parse.urlencode({"token": token, "text": text}).encode())
+    with LiveConsole() as c:
+        st, h, text = post(f"/issues/{iid}/log/check", BAD)
+        assert st == 422 and h["content-type"].startswith("text/plain")
+        assert text == post(f"/issues/{iid}/log", BAD)[2]
+        assert post(f"/issues/{iid}/log/check", GOOD_NUM)[0] == 200
+        assert post(f"/issues/{iid}/log/check", GOOD_NUM, token="wrong")[0] == 403
+        assert post(f"/issues/{iid}/log/check/", GOOD_NUM)[0] == 404
+    assert _counts(iid) == before
+
+
+@pytest.mark.parametrize("note,paths", [("알릴 말", ["log/check", "log", "log"]), ("", ["log"])])
+def test_issue_ask_goes_on_when_old_console_has_no_check(monkeypatch, note, paths):
+    """옛 콘솔은 `/log/check` 가 404 다 — 지금까지처럼 올린다. 알릴 말이 없으면 미리 묻지 않는다."""
+    import contextlib
+    import io
+    import urllib.error
+
+    import config
+    seen = []
+
+    @contextlib.contextmanager
+    def fake(name, path, **kw):
+        seen.append(path)
+        if path.endswith("/check"):
+            raise urllib.error.HTTPError("http://x", 404, "없음", {}, io.BytesIO(b""))
+        yield io.BytesIO(b"")
+    monkeypatch.setattr(config, "cli_request", fake)
+    assert _run_ask(monkeypatch, "http://127.0.0.1:1", 7, note=note) is None
+    assert seen == [f"/issues/7/{p}" for p in paths]
+
+
+def test_log_check_db_error_is_not_a_pass(monkeypatch):
+    import sqlite3
+
+    def locked(*_a):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(issues, "_cli_decision_refusal", locked)
+    assert issues.handle_log_check(7, {"text": [GOOD_NUM]})[0] == 500

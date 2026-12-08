@@ -2111,6 +2111,7 @@ def _merge_block(iid, waits="followup"):
     `--wait-merge` 를 merge-request 등록 **뒤에** 다는 까닭: 앞서 달면 관제소가 「이미 머지됨」을 이 이슈의 옛 요청으로
     판정할 수 있다(`_merge_already_landed`). push 시각은 글에 박지 않는다 — 박아 둔 「09:00」 이 스케줄이 바뀐 뒤에도 남아
     틀린 사실이 됐다(이 판이 고친 오류, `merge_queue` 의 #760 G3-5 와 같은 이유). 시각은 배치 화면의 스케줄 표가 SOT 다.
+    브랜치 이름(develop)과 push 잡 이름(edge-push)도 박지 않는다 — 저장소마다 기준 브랜치와 push 길이 다르다(이슈 #20089).
     합격선 갈래에서 `--wait-merge` 가 이어붙이기가 아닌 까닭: 머지 재개는 이어진 이슈(자식·선행으로 건 후행)만 깨우는데
     이어붙이기는 새 이슈를 안 만든다 — 깃발을 달면 이어붙는 대신 새 번호가 생긴다."""
     bin_ = "{wd_bin}"
@@ -2119,15 +2120,15 @@ def _merge_block(iid, waits="followup"):
            f'- 검증까지 초록인 브랜치는 `{bin_}/merge-request {iid} <브랜치> --green "<검증 증적>"` 으로 머지 큐에 등록하라 '
            '— 큐가 `--no-ff` 로 머지한다(손 머지 금지).\n')
     if waits == "followup":
-        out += ('- 후속이 이 브랜치의 로컬 develop 머지만 기다리면 issue-followup 에 `--wait-merge` 를 달아라'
+        out += ('- 후속이 이 브랜치의 기준 브랜치 머지만 기다리면 issue-followup 에 `--wait-merge` 를 달아라'
                 ' — **merge-request 를 먼저 등록한 뒤에** 단다. 머지가 끝나면 관제소가 후속을 띄운다.\n'
-                '- 배치 push(edge-push 잡 — 시각은 관제소 배치 화면) 뒤에야 확인할 수 있는 잔여(CI 결과 등)만 `--wait-push` 다'
+                '- 기준 브랜치가 원격에 push 된 뒤에야(배치 push 면 시각은 관제소 배치 화면) 확인할 수 있는 잔여(CI 결과 등)만 `--wait-push` 다'
                 ' — 코드 후속을 여기 걸면 다음 배치까지 논다.\n')
     elif waits == "outside":
         out += ('- 합격선 안 잔여에 `--wait-merge` 를 달지 마라 — 달면 이어붙지 않고 새 번호가 생긴다. 머지 뒤로 미룰 거면'
                 ' 깃발 없이 이어붙이고 다음 회차가 머지를 확인하게 하라. `--outside` 후속이 머지를 기다리면'
                 ' **merge-request 를 먼저 등록한 뒤에** `--wait-merge` 를 단다.\n'
-                '- 배치 push(edge-push 잡 — 시각은 관제소 배치 화면) 뒤에야 확인할 수 있는 잔여(CI 결과 등)만 `--wait-push` 다'
+                '- 기준 브랜치가 원격에 push 된 뒤에야(배치 push 면 시각은 관제소 배치 화면) 확인할 수 있는 잔여(CI 결과 등)만 `--wait-push` 다'
                 ' — 합격선 안이면 같은 이슈에 이어붙고 push 뒤에 다음 회차가 뜬다.\n')
     return out
 
@@ -5156,6 +5157,17 @@ def handle_create(form):
     return 200, "", back
 
 
+def _bound_assignee(conn, sid):
+    """부모 없이 `issue-new` 로 온 세션의 새 이슈가 이을 팀 담당(이슈 #20113) — 그 세션이 묶인 팀 이슈들의 담당이 하나로 모이면 그
+    사람, 없거나 갈리면 None. 판 밖 등록은 `--dep` 만 걸고 부모를 비워 `teamsync.inherit` 을 못 탄다 — 담당이 비면 머지 뒤
+    발사에서 어느 PC 도 고르지 않는다. 발사·이어달리기로 묶인 이슈가 없으면 붙은 이슈(사람이 연 세션의 attach, 수리 세션)를 본다 —
+    `_spawn_origin` 과 같은 순서다. `bound_issues` 는 위임 처분의 신원 검사도 써서 넓히지 않는다."""
+    ids = requirement.bound_issues(conn, sid) or [r["issue_id"] for r in tracker.issues_of_session(conn, sid)]
+    who = {(tracker.get(conn, i) or {}).get("assignee") or "" for i in ids
+           if tracker.teamsync_for_issue(conn, i) is not None} - {""}
+    return who.pop() if len(who) == 1 else None
+
+
 def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
     """`handle_create` 의 담기 알맹이 → (iid, 거절 사유, 귀띔). 사유가 있으면 아무것도 안 만들었다(iid None).
 
@@ -5215,7 +5227,9 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
                              parent_id=parent, src=src,
                              is_req=(req_arg == "new" and not now), req_id=req_id,
                              inherit_req=inherit, requester=_f(form, "requester").strip(),
-                             recipient=_f(form, "recipient").strip(), projects=pids)
+                             recipient=_f(form, "recipient").strip(), projects=pids,
+                             assignee=(_bound_assignee(conn, sid) if parent is None and sid
+                                       and (kind, detail) == ("cli", "issue-new") else None))
     elif to_claude:
         row = tracker.get(conn, iid)
         if row is not None and row["owner"] == "":
@@ -10525,6 +10539,55 @@ def _req_check_refusal(conn, iid, text):
     return ""
 
 
+def _show_refusal_message(bad):
+    """결정 카드의 포트 주소를 등록하지 못했을 때의 422 본문(평문 — `issue-ask` 가 그대로 찍는다)."""
+    lines = ["결정을 올리지 않았다 — 카드에 실린 주소를 사외에서도 열리게 관제소에 등록하지 못했다.",
+             *(f"- {u}: {why}" for u, why in bad),
+             "서버를 띄운 뒤 같은 명령으로 다시 올려라. 사외에서 열 수 없는 주소(code-server 등)면 「볼 것」 라벨에 "
+             "(사내 전용) 을 적어라 — 주소 뒤가 아니라 라벨에 적는다(주소 뒤에 적으면 카드가 링크로 못 읽는다). "
+             "배경 줄(--bg)에 적은 주소면 그 줄 안에 (사내 전용) 을 적는다.",
+             "다시 올리기 전에는 결정 대기 표식(issue-wait-decision)을 달지 마라."]
+    return "\n".join(lines)
+
+
+def _cli_decision_refusal(iid, text):
+    """세션 CLI 가 올린 `[결정 필요]` 글의 검사 한 벌 → 거절문(422 본문), 받으면 ''. 결정이 아닌 글과 사람 폼(`web`)·배치
+    (`merge_worker` 의 선택지 없는 카드)는 대상 밖이라 '' 이다. DB 오류(`sqlite3.Error`)는 부르는 쪽이 받는다. 로그 추가(`handle_log`)와 미리 검사(`handle_log_check`)가 함께 쓴다.
+
+    출처는 `console.do_POST` 가 `tracker.set_src` 로 심은 값을 읽기만 한다. 로그와 결정은 쓰지 않는다 — 다만 마지막 검사가 카드에 실린
+    이 머신 포트 주소를 `show` 표에 등록한다(그것이 검사다)."""
+    if not text.startswith(tracker.DECISION_PREFIX) or tracker.src_kind_now() != "cli":
+        return ""
+    # 결정 글 검사(이슈 #1498) — 배경·보기별 결과·제안·이유가 빠졌으면 고칠 말을 돌려준다.
+    import decisions as dmod    # 함수 안 — decisions 가 issues 를 부른다(`decision_card` 와 같은 관례)
+    import showreg              # 함수 안 — 결정을 올릴 때만 쓴다
+    problems = dmod.lint_decision(text)
+    if problems:
+        return dmod.lint_message(problems)
+    conn = tracker.connect()
+    try:
+        # 승인 뒤 점검 결정 거절(이슈 #1975 설계 6.8). 여기서 걸리면 포트를 등록하지 않는다.
+        refusal = _req_check_refusal(conn, iid, text)
+        if refusal:
+            return refusal
+        # 카드에 실린 이 머신 포트 주소를 사외에서도 열리게 등록해 본다(이슈 #20059 판 3, 설계 4.4).
+        bad = showreg.card_refusals(conn, text, issue=iid)
+    finally:
+        conn.close()
+    return _show_refusal_message(bad) if bad else ""
+
+
+def handle_log_check(iid, form):
+    """POST /issues/<id>/log/check — 같은 글을 `/log` 에 올리면 거절될지 미리 본다(이슈 #20059 판 3 리뷰) → (코드, 평문). 로그도 결정도
+    남기지 않는다. `bin/issue-ask` 가 알릴 말(`--note`)을 먼저 올리기 전에 부른다 — 결정이 거절되면 알릴 말만 남고, 고쳐 다시
+    부르면 겹친다. 토큰 검증은 console 라우팅 몫."""
+    try:
+        refusal = _cli_decision_refusal(iid, _norm_text(_f(form, "text")).strip())
+    except sqlite3.Error as e:
+        return 500, f"검사하지 못했다 — {e}"       # `_db_fail` 은 200 화면이라 CLI 가 통과로 읽는다
+    return (422, refusal) if refusal else (200, "ok")
+
+
 def handle_log(iid, form):
     """결정 로그 한 줄 추가. 목적지는 **항상 그 이슈 상세**다(다른 handle_* 처럼
     목록으로 돌아가지 않는다 — 방금 적은 로그를 그 자리에서 봐야 한다).
@@ -10544,25 +10607,12 @@ def handle_log(iid, form):
     text = _norm_text(_f(form, "text")).strip()
     if not text:
         return 200, "", loc          # 빈 로그는 DB 를 건드리지 않고 그대로 되돌아간다
-    if text.startswith(tracker.DECISION_PREFIX) and tracker.src_kind_now() == "cli":
-        # 결정 글 검사(이슈 #1498) — 세션 CLI 가 올린 결정에 배경·보기별 결과·제안·이유가 빠졌으면 로그도 결정도
-        # 남기지 않고 고칠 말을 돌려준다. 출처는 `console.do_POST` 가 `tracker.set_src` 로 심은 값을 읽기만 한다 —
-        # 사람 폼(`web`)·배치(`merge_worker` 의 선택지 없는 카드)는 대상 밖이다.
-        import decisions as dmod    # 함수 안 — decisions 가 issues 를 부른다(`decision_card` 와 같은 관례)
-        problems = dmod.lint_decision(text)
-        if problems:
-            return 422, dmod.lint_message(problems), ""
-        # 승인 뒤 점검 결정 거절(이슈 #1975 설계 6.8) — 같은 422, 로그도 결정도 안 남긴다.
-        try:
-            conn = tracker.connect()
-            try:
-                refusal = _req_check_refusal(conn, iid, text)
-            finally:
-                conn.close()
-        except sqlite3.Error as e:
-            return _db_fail(e)
-        if refusal:
-            return 422, refusal, ""
+    try:
+        refusal = _cli_decision_refusal(iid, text)      # 걸리면 로그도 결정도 남기지 않는다
+    except sqlite3.Error as e:
+        return _db_fail(e)
+    if refusal:
+        return 422, refusal, ""
     title, did = "", None
     try:
         conn = tracker.connect()

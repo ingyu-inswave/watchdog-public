@@ -375,7 +375,7 @@ def test_sweep_clears_only_resolved_marked_rows_in_window(conn, clears):
     _start(conn, old["id"])                                 # 시작점 이전 행(표지 없음)
     good = _answered_decision(conn)
     unsent = _answered_decision(conn, sent=0)
-    gated = _answered_decision(conn, sent=0, gate="quiet")
+    gated = _answered_decision(conn, sent=0, gate="mute")       # 사람이 끈 종류 — 시스템이 막은 행(SYSTEM_GATES)과 다르다
     stale = _answered_decision(conn, at="2026-11-26T10:00:00")      # 7일 넘었다
     other = _note(conn, "session_end", "■ 세션 종료: #1 x")         # 거두기 종류 밖
     iid = new_issue(conn, "열린 결정")
@@ -520,3 +520,114 @@ def test_cleared_row_is_ignored_by_every_seen_branch(conn):
     at = "2026-12-04T11:00:00"
     assert notify._seen(conn, "d:1", at) is False
     assert notify._seen(conn, "d:1", at, sent_only=True) is False
+
+
+# ── 확인 요청(report_ask) 해소 판정과 시스템이 막은 할 일 행(이슈 #20072, 판단 15·21) ──────────
+
+def _at(minutes):
+    """`AT` 에서 분만큼 민 원장 꼴 시각."""
+    return (datetime.datetime.fromisoformat(AT) + datetime.timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def _chat(conn, iid, created, state="sent"):
+    conn.execute("INSERT INTO issue_session_chat(issue_id,sid,mid,mode,text,created,state) VALUES(?,?,?,?,?,?,?)",
+                 (iid, "ffff0000-sid", "m1", "session", "봤어요", created, state))
+    conn.commit()
+
+
+def _ask(conn, iid, **kw):
+    return _note(conn, "report_ask", f"#{iid} 고쳤습니다 — 봐 주세요", url=f"{BASE}/issues/{iid}", issue_id=iid, **kw)
+
+
+def test_report_ask_is_a_retract_kind():
+    assert "report_ask" in retract.RETRACT_KINDS
+    assert set(retract.RETRACT_KINDS) == set(notify.TODO_KINDS)
+
+
+def test_report_ask_resolved_by_chat(conn):
+    iid = new_issue(conn, "확인 요청")
+    row = _ask(conn, iid)
+    _chat(conn, iid, _at(-1))                                   # 알림 앞 글은 답이 아니다
+    _chat(conn, iid, _at(1), state="failed")                    # 전달 안 된 글도 아니다
+    assert _res(conn, row) is False
+    _chat(conn, iid, _at(1))
+    assert _res(conn, row) is True
+
+
+def test_report_ask_resolved_by_view(conn):
+    iid = new_issue(conn, "확인 요청")
+    row = _ask(conn, iid)
+    conn.execute("INSERT INTO issue_seen(issue_id,user_id,seen_at) VALUES(?,?,?)", (iid, 1, _at(-2)))
+    conn.commit()
+    assert _res(conn, row) is False                             # 알림 앞에 연 것은 안 친다
+    conn.execute("UPDATE issue_seen SET seen_at=? WHERE issue_id=?", (_at(2), iid))
+    conn.commit()
+    assert _res(conn, row) is True
+
+
+def test_report_ask_resolved_by_reopening_an_issue_seen_before(conn):
+    """전에 연 이슈에 온 확인 요청 — 다시 열면 해소다. 열람 기록은 새 리포트가 없으면 안 쓰지만(#20060) 안 닫힌 확인 요청이 있으면 쓴다."""
+    iid = new_issue(conn, "확인 요청")
+    tracker.seen_mark(conn, iid, 1, at=_at(-2))
+    row = _ask(conn, iid)
+    assert _res(conn, row) is False
+    tracker.seen_mark(conn, iid, 1, at=_at(2))
+    assert _res(conn, row) is True
+    assert tracker.seen_get(conn, iid, 1) == _at(2)
+    tracker.seen_mark(conn, iid, 1, at=_at(3))                  # 그 요청 뒤에 이미 열었다 — 또 쓰지 않는다
+    assert tracker.seen_get(conn, iid, 1) == _at(2)
+
+
+def test_report_ask_resolved_by_done_issue(conn):
+    iid = new_issue(conn, "확인 요청")
+    row = _ask(conn, iid)
+    assert _res(conn, row) is False
+    _done(conn, iid)
+    assert _res(conn, row) is True
+
+
+def test_report_ask_without_issue_never_resolves(conn):
+    iid = new_issue(conn, "다른 이슈")
+    _chat(conn, iid, _at(1))
+    conn.execute("INSERT INTO issue_seen(issue_id,user_id,seen_at) VALUES(?,?,?)", (iid, 1, _at(2)))
+    conn.commit()
+    row = _note(conn, "report_ask", "봐 주세요", url=f"{BASE}/issues")
+    assert _res(conn, row) is False
+
+
+def test_sweep_marks_quiet_gated_todo_without_clearers(conn, clears):
+    _start(conn, 0)
+    quiet = _answered_decision(conn, sent=0, gate="quiet")
+    muted = _answered_decision(conn, sent=0, gate="mute")
+    good = _answered_decision(conn)
+    lines = retract.sweep(conn, now=NOW, agents_state={})
+    assert clears["calls"] == [f"n{good['id']}"]                # 나간 알림이 없는 행에는 거두기를 안 쏜다
+    assert _cleared(conn, quiet["id"]) == NOW and _cleared(conn, good["id"]) == NOW
+    assert _cleared(conn, muted["id"]) is None                  # 사람이 막은 행은 후보가 아니다
+    assert len(lines) == 2
+
+
+@pytest.mark.parametrize("gate", retract.SYSTEM_GATES)
+def test_system_gated_rows_ignore_clearer_failure_and_cap(conn, clears, monkeypatch, gate):
+    """시스템이 막은 행은 거두기를 안 쏘므로 거두기 실패·`MAX_PER_SWEEP` 에 묶이지 않는다."""
+    assert retract.SYSTEM_GATES == ("quiet", "burst", "backoff", "dedup")
+    monkeypatch.setattr(retract, "MAX_PER_SWEEP", 1)
+    clears["ok"] = False
+    _start(conn, 0)
+    sent = [_answered_decision(conn) for _ in range(2)]
+    held = _answered_decision(conn, sent=0, gate=gate)
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert clears["calls"] == [f"n{sent[0]['id']}"]
+    assert [_cleared(conn, r["id"]) for r in sent] == [None, None]
+    assert _cleared(conn, held["id"]) == NOW
+
+
+def test_sweep_skips_unresolved_system_gated_rows(conn, clears):
+    _start(conn, 0)
+    iid = new_issue(conn, "확인 요청")
+    row = _ask(conn, iid, sent=0, gate="quiet")
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert _cleared(conn, row["id"]) is None
+    _chat(conn, iid, _at(1))
+    retract.sweep(conn, now=NOW, agents_state={})
+    assert _cleared(conn, row["id"]) == NOW and clears["calls"] == []

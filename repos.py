@@ -378,7 +378,7 @@ def display_names(rows):
 
 def relabel(specs, pairs):
     """`specs`(키 → 명세)의 `label` 가운데 이름이 겹친 것만 `display_names` 로 고친다(그 자리에서). 안 겹치면 손대지 않는다 —
-    이름이 아예 없는 명세의 빈 `label` 도 그대로다. `pairs` 는 등록 전부의 `(등록 행, 실행기 행)` 이다."""
+    이름이 없는 명세는 `spec_of` 가 이미 키로 채웠다. `pairs` 는 등록 전부의 `(등록 행, 실행기 행)` 이다."""
     named = [(row, declared_label(er)) for row, er in pairs]
     names = display_names(named)
     for row, declared in named:
@@ -1430,7 +1430,8 @@ def spec_of(repo_row, er_row, overrides):
         return None, str(e)
     g = m["gate"]
     spec = {
-        "label": m["repo"].get("label") or repo_row.get("label") or "",
+        # 이름이 없으면 키다(이슈 #20089) — 빈 이름표는 `/merge` 줄 이름과 머지 로그를 빈칸으로 만들었다(CLI 로 등록한 저장소).
+        "label": m["repo"].get("label") or repo_row.get("label") or repo_row["key"],
         "path": er_row["local_path"],
         "github": repo_row.get("github") or "",
         "base": repo_row["base"],
@@ -1474,6 +1475,6 @@ def _bare_spec(repo_row, er_row, overrides):
         _overrides_remote(overrides)
     except _Bad as e:
         return None, str(e)
-    return {"label": repo_row.get("label") or "", "path": er_row["local_path"], "github": repo_row.get("github") or "",
+    return {"label": repo_row.get("label") or repo_row["key"], "path": er_row["local_path"], "github": repo_row.get("github") or "",
             "base": repo_row.get("base") or "main", "gate": [], "gate_cwd": "", "gate_marks": (), "slots": False,
             "gate_ledger": False, "submit": None, "no_manifest": True}, ""

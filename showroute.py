@@ -119,13 +119,18 @@ def _issue_link(issue):
     return path
 
 
-def fail_page(row, why):
-    """열 수 없을 때의 단독 HTML(셸·쓰기 토큰 없음) — 무엇이 왜 안 되는지와 누가(이슈) 언제 등록했는지."""
+def why_text(row, why):
+    """`showreg.check_live` 의 까닭 → 사람이 읽는 한 줄 — `/show/` 의 이유 화면과 `/offsite/<스킴>/…` 안내 화면이 함께 쓴다."""
     try:
         port = urllib.parse.urlsplit(row.get("target") or "").port
     except ValueError:
         port = None
-    msg = _WHY.get(why, _WHY["gone"]).format(port=port if port is not None else "?")
+    return _WHY.get(why, _WHY["gone"]).format(port=port if port is not None else "?")
+
+
+def fail_page(row, why):
+    """열 수 없을 때의 단독 HTML(셸·쓰기 토큰 없음) — 무엇이 왜 안 되는지와 누가(이슈) 언제 등록했는지."""
+    msg = why_text(row, why)
     when = _when(row.get("created"))
     issue = row.get("issue")
     tail = f" · #{int(issue)} 이 {when} 에 등록" if issue else f" · {when} 에 등록"

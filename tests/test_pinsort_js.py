@@ -28,6 +28,7 @@ async function open(opts){
   await ctx.route('**/*', async (route) => {
     const req = route.request(), u = new URL(req.url());
     if (u.origin !== ORIGIN) return route.abort();
+    if (u.pathname === '/webpush/seen') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });   /* 본 때 알림(#20072) — 끌기 저장이 아니다 */
     if (req.method() === 'POST') { log.posts.push({ path: u.pathname, body: req.postData() || '' });
       return route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' }); }
     const body = u.pathname === '/issues' ? P.page : u.pathname === '/issues/flow' ? P.list : `<p>쪽 ${u.pathname}</p>`;

@@ -307,6 +307,50 @@ def test_excluded_refs_sees_join_path_and_div(tmp_path):
     assert [ln for ln, _r in _excluded_refs(f)] == [2, 3, 4]
 
 
+def test_published_docs_do_not_link_unpublished_files():
+    """공개본 문서는 공개본에 없는 파일을 링크하지 않는다(이슈 #20117 — 팀원이 안내서 1~5편의 조정자 안내 링크가 끊긴 것을
+    보았다). HTML 이 걸리면 그 조각을 `<!-- 작업 레포만 -->` … `<!-- /작업 레포만 -->` 으로 감싼다."""
+    bad = []
+    for p, rel in pubgate.files(WD, pubgate.console_exclude()):
+        if not rel.endswith((".md", ".html")):
+            continue
+        text = pubgate.public_text(rel, pubgate.read_text(p) or "")
+        bad += [f"{rel}:{ln} → {url}" for ln, url in pubgate.unpublished_links(rel, text)]
+        if rel.endswith(".html") and (pubgate.WORK_ONLY_OPEN in text or pubgate.WORK_ONLY_CLOSE in text):
+            bad.append(f"{rel} 작업 레포 표지의 짝이 안 맞는다")
+    assert not bad, "공개본에 없는 파일로 가는 링크: " + "; ".join(bad)
+
+
+def test_work_checkout_guides_keep_the_coordinator_link():
+    """작업 레포의 안내서 1~5편에는 조정자 안내로 가는 길이 남는다(이슈 #20117). 공개본에는 그 파일이 없다."""
+    docs = os.path.join(WD, "docs")
+    if not os.path.isfile(os.path.join(docs, "coordinator-guide.html")):
+        pytest.skip("공개본 — 조정자 안내가 없다")
+    guides = sorted(n for n in os.listdir(docs) if n.startswith("console-guide-"))
+    assert len(guides) == 5
+    for n in guides:
+        assert 'href="coordinator-guide.html"' in pubgate.read_text(os.path.join(docs, n)), n
+
+
+def test_publish_docs_drops_marked_html_and_unwraps_md_links(tmp_path):
+    """HTML 은 표지로 감싼 조각만 빠지고 감싸지 않은 링크는 그물이 짚는다. md 는 빠지는 파일로 가는 링크만 글자로 풀린다."""
+    root = _tree(tmp_path, {
+        "docs/a.html": '<a href="b.html">둘</a>\n<!-- 작업 레포만 --><a href="coordinator-guide.html">조정</a>'
+                       '<!-- /작업 레포만 -->\n<p>끝</p>\n',
+        "docs/bad.html": '<p>\n<a href="coordinator-guide.html#x">조정</a>\n',
+        "docs/c.md": "[`설계`](../specs/x.md#절) · [용어](../G.md) · [밖](https://example.com/specs/x.md) · "
+                     f"[플](../plugins/{pubgate.PROJECT_PLUGINS[0]}/p.py)\n",
+        "docs/same.md": "[용어](../G.md)\n"})
+    assert pubgate.publish_docs(str(root)) == ["docs/a.html", "docs/c.md"]
+
+    def read(rel):
+        return (root / rel).read_text(encoding="utf-8")
+    assert read("docs/a.html") == '<a href="b.html">둘</a>\n<p>끝</p>\n'
+    assert read("docs/c.md") == "`설계` · [용어](../G.md) · [밖](https://example.com/specs/x.md) · 플\n"
+    assert pubgate.unpublished_links("docs/bad.html", read("docs/bad.html")) == [(2, "coordinator-guide.html#x")]
+    assert pubgate.unpublished_links("docs/c.md", "x\n[설계](../specs/x.md)\n") == [(2, "../specs/x.md")]
+
+
 def test_walk_skips_worktree_dir(tmp_path):
     """관제소가 레포 뿌리면 `.claude/worktrees/` 가 트리 안에 생긴다(이슈 #2294 판 A) — 걷기에서 뺀다."""
     (tmp_path / ".claude" / "worktrees" / "w1").mkdir(parents=True)
@@ -342,3 +386,75 @@ def test_secret_gate_zero_on_secret_scrub_itself():
     d = os.path.join(WD, "secret-scrub")
     assert os.path.isfile(os.path.join(d, "scrub.py"))
     assert pubgate.secret_hits(d, values=False) == []
+
+
+# ── 등록 전 빠른 검사 `quick_groups`(이슈 #20102) ──────────────────────────────────
+
+def _quick(tmp_path, items, local=(), team=None, names=(CUSTOMER_HANGUL, CUSTOMER_LATIN)):
+    g = pubgate.quick_groups(items, _names_file(tmp_path, *names), local=list(local), team=team)
+    return {k: sorted((h.path, h.line, h.rule) for h in v) for k, v in g.items()}
+
+
+def test_quick_groups_flags_personal_literal_and_identity(tmp_path):
+    """일반 규칙(사설 IP)과 신원 값 — 줄 번호까지. 신원 값이 비었으면 신원 규칙은 없다."""
+    items = [("a.py", f"x = 1\nHOST = '{PRIV_IP}'\n"), ("b.md", f"by {IDENT}\n")]
+    assert _quick(tmp_path, items, local=[IDENT])["리터럴"] == [("a.py", 2, "priv_ip"), ("b.md", 1, pubgate.LOCAL)]
+    assert _quick(tmp_path, items)["리터럴"] == [("a.py", 2, "priv_ip")]
+
+
+def test_quick_groups_flags_customer_name_with_list_rules(tmp_path):
+    """고객사 이름은 목록 파일의 규칙 그대로다 — 라틴은 단어 경계, 한글은 앞 글자가 한글이 아닐 때만. 다른 이름을 품은
+    파일·한글 낱말 안의 이름은 거르기만 하고 맞지 않는다."""
+    items = [("c.py", f"site = '{CUSTOMER_LATIN}'\n"), ("d.md", f"\n{CUSTOMER_HANGUL} 납품\n"),
+             ("e.md", f"고{CUSTOMER_HANGUL} · x{CUSTOMER_LATIN}y\n")]
+    assert _quick(tmp_path, items)["고객사"] == [("c.py", 1, "customer"), ("d.md", 2, "customer")]
+
+
+def test_quick_groups_checks_paths_and_binary(tmp_path):
+    """경로도 잰다(줄 0) — 바이너리(글 None)는 경로만."""
+    items = [(f"docs/{CUSTOMER_LATIN}.md", "깨끗\n"), (f"img/{CUSTOMER_LATIN}.png", None)]
+    assert _quick(tmp_path, items)["고객사"] == [(f"docs/{CUSTOMER_LATIN}.md", 0, "customer"),
+                                               (f"img/{CUSTOMER_LATIN}.png", 0, "customer")]
+
+
+def test_quick_groups_clean_text_has_no_hits(tmp_path):
+    g = _quick(tmp_path, [("a.py", "x = 'example.com'\nip = '192.0.2.8'\n"), ("b.bin", None)], local=[IDENT])
+    assert g == {"리터럴": [], "고객사": []}
+
+
+def test_quick_groups_team_literal_only_inside_its_plugin(tmp_path):
+    """팀 공용 글자는 그 플러그인 디렉터리 안에서만 받는다(`literal_hits` 와 같다)."""
+    items = [("plugins/teamy/svc.py", f"U = '{PRIV_IP}'\n"), ("plugins/other/svc.py", f"U = '{PRIV_IP}'\n"),
+             ("plugins/teamy-x/svc.py", f"U = '{PRIV_IP}'\n")]
+    got = _quick(tmp_path, items, team={"plugins/teamy": frozenset({PRIV_IP})})["리터럴"]
+    assert got == [("plugins/other/svc.py", 1, "priv_ip"), ("plugins/teamy-x/svc.py", 1, "priv_ip")]
+
+
+def test_quick_groups_skips_what_the_gate_walk_skips(tmp_path):
+    """게이트 걷기 밖(제외 자리·프로젝트 플러그인·산출물·캐시 이름)은 잡지 않는다 — 빠른 검사는 게이트의 부분이다."""
+    bad = f"U = '{PRIV_IP}'\n"
+    items = [(e + "x.py" if e.endswith("/") else e, bad) for e in pubgate.console_exclude()]
+    items += [("a/__pycache__/x.py", bad), (".claude/worktrees/w/x.py", bad)]
+    assert _quick(tmp_path, items)["리터럴"] == []
+    assert not pubgate.in_publish_tree("specs/x.md") and pubgate.in_publish_tree("specsx/y.md")
+
+
+def test_quick_groups_matches_gate_on_same_files(tmp_path, isolated):
+    """같은 파일이면 트리 게이트(`literal_hits`·`customer_hits`)와 적중이 같다."""
+    files = {"a.py": f"H = '{PRIV_IP}'\n{IDENT}\n", f"n/{CUSTOMER_LATIN}.txt": f"{CUSTOMER_HANGUL}\n",
+             "plugins/teamy/plugin.py": f"TEAM_LITERALS = frozenset({{{PRIV_IP!r}}})\n",
+             "plugins/teamy/s.py": f"{PRIV_IP}\n", "specs/s.md": f"{PRIV_IP}\n"}
+    root = _tree(tmp_path, files)
+    names = _names_file(tmp_path, CUSTOMER_HANGUL, CUSTOMER_LATIN)
+    ex = pubgate.console_exclude()
+    gate = (pubgate.literal_hits(str(root), local=[IDENT], team=pubgate.team_literals(str(root)), exclude=ex)
+            + pubgate.customer_hits(str(root), names, exclude=ex))
+    team = {"plugins/teamy": pubgate.team_literals_source(files["plugins/teamy/plugin.py"])}
+    q = pubgate.quick_groups(sorted(files.items()), names, local=[IDENT], team=team)
+    assert sorted(q["리터럴"] + q["고객사"]) == sorted(gate) and gate
+
+
+def test_quick_groups_missing_customer_list_warns_and_skips(tmp_path, capsys):
+    g = pubgate.quick_groups([("a.py", f"{CUSTOMER_LATIN}\n")], str(tmp_path / "none.txt"), local=[])
+    assert isinstance(g["고객사"], pubgate.Skipped) and g["리터럴"] == []
+    assert "고객사 이름 목록이 없다" in capsys.readouterr().err

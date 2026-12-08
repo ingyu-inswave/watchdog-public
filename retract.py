@@ -10,7 +10,10 @@
 
 이슈 #2355(spec `specs/2026-12-04-ntfy-retract-four-design.md`)가 판정 없음이던 네 모양에 판정을 더했다 — 플러그인이
 등록한 판정(`notify.resolver_for`, Claude 로그인 만료·마감 임박), 권한 요청 마감(터미널 넘김), 묶음 결정 알림, 머지 뒤 push·
-배포 실패. 원장에 근거가 없던 둘(묶음 결정·머지 뒤 실패)은 발송 때 `notification.refs` 에 근거를 싣는다."""
+배포 실패. 원장에 근거가 없던 둘(묶음 결정·머지 뒤 실패)은 발송 때 `notification.refs` 에 근거를 싣는다.
+
+이슈 #20072(판단 15·21)가 확인 요청(`report_ask`)에 판정을 더했고, 시스템이 막은(`SYSTEM_GATES`) 할 일 행도 해소되면
+`cleared_at` 을 적게 했다 — 폰 상태 카드가 `cleared_at IS NULL` 로 「끝나지 않은 할 일」을 센다."""
 import datetime
 import json
 import os
@@ -24,7 +27,10 @@ import notify
 import state
 import tracker
 
-RETRACT_KINDS = ("decision", "watch_fail", "perm_ask", "blocked", "merge_fail")
+RETRACT_KINDS = ("decision", "watch_fail", "perm_ask", "blocked", "merge_fail", "report_ask")
+# 시스템이 고른 게이트(조용시간·몰림·간격 늘림·dedup) — 폰에 안 나갔어도(sent=0) 할 일이라 해소를 적는다(판단 15).
+# 사람이 고른 게이트(mute·minprio·notice·suppress 사유)는 넣지 않는다 — 사람이 「보내지 마라」고 한 행이다.
+SYSTEM_GATES = ("quiet", "burst", "backoff", "dedup")
 WINDOW_DAYS = 7                       # 이보다 오래된 알림은 다시 보지 않는다
 MAX_PER_SWEEP = 50                    # 쓸기 한 번에 거두기를 쏘는 행 수 상한 — 남은 행은 다음 tick 이 본다
 FROM_KEY = "notify.clear_from_id"     # 쓸기 시작점 — 이 id 뒤 행부터 표지가 있다(배포 뒤 첫 tick 이 적는다)
@@ -232,6 +238,20 @@ def _after_merge(conn, row, label):
     return got is not None and sha in got[0]
 
 
+def _report_ask(conn, row):
+    """확인 요청(판단 21) — 알림 뒤 사람이 그 이슈에 대화 글을 보냈거나(`issue_session_chat` 의 `state='sent'`), 그 이슈를
+    열었거나(`issue_seen`, 사람 아무나), 이슈가 끝났으면 해소. 이슈가 없으면 판정 없음."""
+    iid, at = row["issue_id"], row["at"] or ""
+    if iid is None:
+        return False
+    if conn.execute("SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state='sent' AND created>? LIMIT 1",
+                    (iid, at)).fetchone() is not None:
+        return True
+    if conn.execute("SELECT 1 FROM issue_seen WHERE issue_id=? AND seen_at>? LIMIT 1", (iid, at)).fetchone() is not None:
+        return True
+    return _issue_done(conn, iid)
+
+
 def _int(text):
     try:
         return int(text)
@@ -266,6 +286,8 @@ def resolved(conn, row, now, agents_state, agents_at=None):
         return _session_blocked(conn, row, agents_state)
     if kind in ("merge_fail", "blocked"):
         return _merge(conn, row)
+    if kind == "report_ask":
+        return _report_ask(conn, row)
     return False
 
 
@@ -288,7 +310,8 @@ def sweep(conn, now=None, agents_state=None, agents_at=None, kinds=RETRACT_KINDS
     1. 켠 발송처에 거두기 함수가 하나도 없으면 아무것도 안 한다.
     2. 시작점 `notify.clear_from_id` 가 비면 지금 `MAX(id)` 를 적고 이번엔 돌아간다 — 표지 없이 나간 옛 행에 거두기를
        쏘지 않는다(배포 뒤 첫 tick 이 적는다).
-    3. 후보는 시작점 뒤·발송됨·아직 안 거둠·`RETRACT_KINDS`·`WINDOW_DAYS` 안의 행이다.
+    3. 후보는 시작점 뒤·발송됨·아직 안 거둠·`RETRACT_KINDS`·`WINDOW_DAYS` 안의 행이다. 시스템이 막은 행(sent=0, `SYSTEM_GATES`)도
+       보되 거두기는 안 쏜다 — 나간 알림이 없으니 해소면 `cleared_at` 만 적고, 거두기 실패·`MAX_PER_SWEEP` 에 묶이지 않는다.
     4. `resolved` 가 참인 행만 거두기 함수(들)에 `n<id>` 를 넘기고, **켠 거두기 함수가 모두** True 면 `cleared_at = now`. 하나라도 실패한 행은
        다음 tick 이 다시 본다(이슈 #2406 — 웹 푸시는 대기열에 넣기만 해도 True 라, 하나만 봐서는 ntfy 재시도가 사라진다). 한 번 실패(False·예외)한 거두기 함수는 이번 쓸기에서 더 안 부르고, 거두기를 쏘는 행은
        `MAX_PER_SWEEP` 까지다. 한 행의 예외는 그 행만 건너뛴다.
@@ -313,18 +336,25 @@ def sweep(conn, now=None, agents_state=None, agents_at=None, kinds=RETRACT_KINDS
     since = (datetime.datetime.fromisoformat(now)
              - datetime.timedelta(days=WINDOW_DAYS)).isoformat(timespec="seconds")
     marks = ",".join("?" * len(kinds))
+    gates = ",".join("?" * len(SYSTEM_GATES))
     rows = [dict(r) for r in conn.execute(
-        f"SELECT * FROM notification WHERE id>? AND sent=1 AND cleared_at IS NULL AND kind IN ({marks})"
-        " AND at>=? ORDER BY id", (int(start), *kinds, since))]
+        f"SELECT * FROM notification WHERE id>? AND (sent=1 OR gate IN ({gates})) AND cleared_at IS NULL"
+        f" AND kind IN ({marks}) AND at>=? ORDER BY id", (int(start), *SYSTEM_GATES, *kinds, since))]
     if rows and agents_state is None:
         agents_state = state.load(config.AGENTS_STATE_PATH)
         agents_at = _mtime_iso(config.AGENTS_STATE_PATH)
     out, live, tried = [], list(fns), 0
     for row in rows:
-        if not live or tried >= MAX_PER_SWEEP:
-            break
+        held = not row["sent"]              # 시스템이 막은 행 — 폰에 나간 알림이 없다
+        if not held and (not live or tried >= MAX_PER_SWEEP):
+            continue                        # 거두기를 더 못 쏜다 — 남은 나간 행은 다음 tick 이 본다
         try:
             if not resolved(conn, row, now, agents_state, agents_at):
+                continue
+            if held:
+                conn.execute("UPDATE notification SET cleared_at=? WHERE id=?", (now, row["id"]))
+                conn.commit()
+                out.append(f"해소 표시 n{row['id']} {row['kind']} {row['title'][:60]}")
                 continue
             tried += 1
             seq = f"n{row['id']}"

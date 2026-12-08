@@ -342,6 +342,7 @@
         if(busy({cf:cfOpen(),pend:pendN(),editing:editing()}))return;
         if(document.querySelector('dialog.nover[open]'))return;   /* 알림 판에서 답하는 중(이슈 #20043) */
         if(sheetOurs())return;   /* 폰 시트를 손가락 밑에서 닫았다 다시 열지 않는다 — 닫으면 다음 초에 갱신한다 */
+        try{sessionStorage.setItem('wd.move.auto',location.pathname+location.search);}catch(e){}   /* fresh.js 의 표지 — 사람이 연 화면으로 안 세게 */
         location.reload();
       },1000);
     }

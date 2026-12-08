@@ -7,6 +7,7 @@
   (`bin/claude-test`). 루트 conftest 는 이 이름으로 「관제소 레인의 테스트인가」를 가른다.
 - `PUBLISH_EXCLUDE` 는 관제소 발행 트리에서 빼는 자리(관제소 디렉터리 기준, 디렉터리는 `/` 로 끝난다).
   `archive_pathspec` 이 `git archive` pathspec 으로, 리터럴 그물과 이 게이트가 걷기 제외로 쓴다.
+- `publish_docs` 는 발행 트리의 문서에서 빠지는 파일로 가는 링크를 걷는다(이슈 #20117).
 - `lane1_runs` 는 레인 (1) 과 diff-report 의 `(이름, cwd, 대상, env)` 묶음이다 — `bin/claude-test`, CI
   워크플로(`--pytest`), `bin/publish` 가 같은 목록을 쓴다.
 
@@ -31,6 +32,9 @@
     python3 pubgate.py --local <dir> [--plugin <이름>]   # 셋 다(고객사 목록은 site.toml [publish])
     python3 pubgate.py --pytest <dir>                   # 레인 (1) 과 diff-report pytest
 
+`quick_groups` 는 머지 등록(`bin/merge-request`) 앞의 빠른 검사다 — 바꾼 파일의 글만 리터럴과 고객사 이름으로 잰다
+(이슈 #20102, 트리 전체를 걷는 `--local` 은 80초 남짓이라 등록에 못 붙인다).
+
 이 파일도 발행 트리라 규칙에 걸리는 글자를 그대로 적지 않는다(패턴은 조각을 이어 짓는다).
 """
 import argparse
@@ -38,6 +42,7 @@ import ast
 import collections
 import importlib.util
 import os
+import posixpath
 import re
 import socket
 import subprocess
@@ -102,6 +107,56 @@ def archive_pathspec(prefix, project=PROJECT_PLUGINS):
     out = [prefix if base else "."]
     out += [f":(exclude){base}{e.rstrip('/')}" for e in PUBLISH_EXCLUDE]
     out += [f":(exclude){base}plugins/{p}" for p in project]
+    return out
+
+
+# ── 공개본에 없는 파일로 가는 링크(이슈 #20117) ──────────────────────────────────────────
+# 원본 문서는 작업 레포에서 설계서·조정자 안내로 가는 길을 그대로 두고, 발행 트리를 만들 때만 걷는다(`bin/publish`).
+# HTML 에서 공개본에 싣지 않을 조각은 이 표지 둘로 감싼다 — 링크만 풀면 「읽을 곳」에 없는 문서 이름이 남아서다.
+WORK_ONLY_OPEN, WORK_ONLY_CLOSE = "<!-- 작업 레포만 -->", "<!-- /작업 레포만 -->"
+_WORK_ONLY = re.compile(re.escape(WORK_ONLY_OPEN) + ".*?" + re.escape(WORK_ONLY_CLOSE) + r"\n?", re.S)
+_MD_LINK = re.compile(r"\[([^\[\]]*)\]\(([^()\s]+)\)")
+_HTML_LINK = re.compile(r"""\b(?:href|src)\s*=\s*["']([^"']+)["']""")
+
+
+def unpublished_target(rel, url):
+    """문서 `rel`(관제소 디렉터리 기준)의 상대 링크 `url` 이 발행에서 빠지는 자리를 가리키면 참."""
+    path = re.split(r"[?#]", url, maxsplit=1)[0]
+    if not path or path.startswith("/") or re.match(r"[A-Za-z][\w+.-]*:", path):
+        return False
+    to = posixpath.normpath(posixpath.join(posixpath.dirname(rel), path))
+    return any(to == e.rstrip("/") or to.startswith(e.rstrip("/") + "/") for e in console_exclude())
+
+
+def public_text(rel, text):
+    """문서 글의 공개본 꼴 — HTML 은 표지로 감싼 조각을 빼고, md 는 공개본에 없는 파일로 가는 링크를 풀어 글자만 남긴다."""
+    if rel.endswith(".html"):
+        return _WORK_ONLY.sub("", text)
+    if rel.endswith(".md"):
+        return _MD_LINK.sub(lambda m: m[1] if unpublished_target(rel, m[2]) else m[0], text)
+    return text
+
+
+def unpublished_links(rel, text):
+    """공개본 꼴의 글에 남은, 발행에서 빠지는 파일로 가는 링크 → [(줄, 주소)]."""
+    found = [(m.start(), m[1]) for m in _HTML_LINK.finditer(text)]
+    if rel.endswith(".md"):
+        found += [(m.start(), m[2]) for m in _MD_LINK.finditer(text)]
+    return [(text.count("\n", 0, at) + 1, url) for at, url in sorted(found) if unpublished_target(rel, url)]
+
+
+def publish_docs(root):
+    """발행 트리(`root`)의 md·html 을 공개본 꼴로 고쳐 쓴다. 고친 파일의 상대경로를 돌려준다."""
+    out = []
+    for path, rel in files(root):
+        if not rel.endswith((".md", ".html")) or os.path.islink(path):
+            continue
+        text = read_text(path)
+        new = text if text is None else public_text(rel, text)
+        if new != text:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(new)
+            out.append(rel)
     return out
 
 
@@ -183,7 +238,13 @@ def plugin_team_literals(plugin_dir):
     if not os.path.isfile(path):
         return None
     with open(path, encoding="utf-8") as f:
-        tree = ast.parse(f.read())
+        return team_literals_source(f.read())
+
+
+def team_literals_source(src):
+    """`plugin.py` 글 하나의 `TEAM_LITERALS`(frozenset), 선언이 없으면 None — `plugin_team_literals` 와 등록 전
+    빠른 검사(브랜치 끝의 글을 읽는다)가 같이 쓴다."""
+    tree = ast.parse(src)
     for node in tree.body:
         if not (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)
@@ -219,6 +280,11 @@ def read_text(path):
             raw = f.read()
     except OSError:
         return None
+    return decode_text(raw)
+
+
+def decode_text(raw):
+    """바이트 → UTF-8 글, 바이너리(NUL)·다른 인코딩이면 None(`read_text` 와 같은 잣대)."""
     if b"\0" in raw:
         return None
     try:
@@ -252,21 +318,51 @@ def scan(root, rules, exclude=(), team=None, path_rules=()):
     for path, rel in files(root, exclude):
         lits = next((t for d, t in team.items()
                      if path.startswith(d.rstrip(os.sep) + os.sep)), frozenset())
-        if on_path:
-            pspans = _spans(rel, lits) if lits else []
-            for name, rx in on_path:
-                if any(not any(a <= m.start() and m.end() <= b for a, b in pspans)
-                       for m in rx.finditer(rel)):
-                    out.append(Hit(name, rel, 0))
-        text = read_text(path)
-        if text is None:
-            continue
-        spans = _spans(text, lits) if lits else []
-        for name, rx in rules:
-            for m in rx.finditer(text):
-                if any(a <= m.start() and m.end() <= b for a, b in spans):
-                    continue
-                out.append(Hit(name, rel, _line(text, m.start())))
+        out += _scan_one(rel, read_text(path), rules, on_path, lits)
+    return out
+
+
+def _scan_one(rel, text, rules, on_path, lits):
+    """파일 하나의 [Hit] — 경로 규칙(`on_path`)은 `rel` 에, 모든 규칙은 글에 댄다. `text` 는 글이나 None(바이너리 —
+    경로만 잰다). `lits` 가 덮는 자리의 일치는 안 센다."""
+    out = []
+    if on_path:
+        pspans = _spans(rel, lits) if lits else []
+        for name, rx in on_path:
+            if any(not any(a <= m.start() and m.end() <= b for a, b in pspans)
+                   for m in rx.finditer(rel)):
+                out.append(Hit(name, rel, 0))
+    if text is None:
+        return out
+    spans = _spans(text, lits) if lits else []
+    for name, rx in rules:
+        for m in rx.finditer(text):
+            if any(a <= m.start() and m.end() <= b for a, b in spans):
+                continue
+            out.append(Hit(name, rel, _line(text, m.start())))
+    return out
+
+
+def in_publish_tree(rel, exclude=None):
+    """관제소 디렉터리 기준 상대경로 `rel` 을 발행 게이트의 트리 걷기(`files(root, console_exclude())`)가 밟는가 —
+    `SKIP_NAMES` 에 든 마디, 제외 자리(디렉터리는 접두, 파일은 같음)를 뺀다. 등록 전 빠른 검사가 게이트보다 넓게
+    잡지 않게 하는 잣대다."""
+    ex = console_exclude() if exclude is None else exclude
+    if any(part in SKIP_NAMES for part in rel.split("/")):
+        return False
+    return not any(rel.startswith(e) if e.endswith("/") else rel == e for e in ex)
+
+
+def text_hits(items, rules, team=None, path_rules=()):
+    """[Hit] — `scan` 의 글 꼴. `items` 는 [(상대경로, 글 또는 None)], `team` 은 {상대 디렉터리: 글자 셋}(그
+    디렉터리 안 경로에서만 받는다)."""
+    team = team or {}
+    rules = list(rules.items()) if isinstance(rules, dict) else list(rules)
+    on_path = [(n, rx) for n, rx in rules if n in set(path_rules)]
+    out = []
+    for rel, text in items:
+        lits = next((t for d, t in team.items() if rel.startswith(d.rstrip("/") + "/")), frozenset())
+        out += _scan_one(rel, text, rules, on_path, lits)
     return out
 
 
@@ -343,16 +439,22 @@ def secret_hits(root, values=True, exclude=(), home=None):
 
 # ── 게이트 ② 리터럴 ───────────────────────────────────────────────────────────
 
+def literal_rules(local):
+    """{규칙: 정규식} — 일반 규칙 `RULES` 에 신원 값 목록 `local`(비었으면 없음)의 `LOCAL` 규칙을 더한다."""
+    rules = dict(RULES)
+    lrx = identity_rx(list(local or ()))
+    if lrx is not None:
+        rules[LOCAL] = lrx
+    return rules
+
+
 def literal_hits(root, local=True, team=frozenset(), exclude=(), team_root=None):
     """[Hit] — 일반 규칙 + 신원 규칙. `local` 은 True(이 머신의 값을 그때 읽는다), False·None(신원 없음),
     또는 값 목록. `team` 은 받아 줄 팀 공용 글자다 — frozenset 이면 `team_root`(없으면 root) 안의
     파일에서만, {플러그인 디렉터리: frozenset}(`team_literals`)이면 각 디렉터리 안에서만 받는다."""
     if local is True:
         local = local_values(root)
-    rules = dict(RULES)
-    lrx = identity_rx(list(local or ()))
-    if lrx is not None:
-        rules[LOCAL] = lrx
+    rules = literal_rules(local)
     if isinstance(team, dict):
         tmap = {os.path.abspath(d): frozenset(t) for d, t in team.items()}
     else:
@@ -398,6 +500,14 @@ def customer_hits(root, names_file, exclude=()):
     (결정 1083.9) — 요약은 「고객사 건너뜀(목록 없음)」으로 찍혀 진짜 0 과 갈린다. 파일은 있되 비었거나 주석뿐이라
     이름이 0개여도 대조를 하나도 안 한 것이라 같은 `Skipped`(「목록 비어 있음」)다 — 평범한 `[]` 로 돌려주면
     요약이 「고객사 0」이 되고 머지 게이트(`bin/claude-test` 의 `pubgate` 레인)가 큐 마크를 찍는 거짓 초록이다(#1961)."""
+    rx = customer_rule(names_file)
+    if isinstance(rx, Skipped):
+        return rx
+    return scan(root, {"customer": rx}, exclude, path_rules=("customer",))
+
+
+def customer_rule(names_file):
+    """목록 파일의 고객사 이름 정규식, 못 쓰면 stderr 경고와 빈 `Skipped`(목록 없음·이름 0개 — `customer_hits` 머리말)."""
     names = customer_names(names_file) if names_file else None
     if names is None:
         print(f"[pubgate] 경고 · 고객사 이름 목록이 없다({names_file or '설정 안 됨'}) — 고객사 이름 그물을"
@@ -408,7 +518,39 @@ def customer_hits(root, names_file, exclude=()):
         print(f"[pubgate] 경고 · 고객사 이름 목록에 이름이 없다({names_file} — 비었거나 주석뿐) — 고객사 이름 그물을"
               " 건너뛴다", file=sys.stderr)
         return Skipped("목록 비어 있음")
-    return scan(root, {"customer": rx}, exclude, path_rules=("customer",))
+    return rx
+
+
+# ── 등록 전 빠른 검사(이슈 #20102) ─────────────────────────────────────────────
+
+def quick_groups(items, names_file, local=True, team=None, root=HERE):
+    """{게이트: [Hit]} — 머지 등록(`bin/merge-request`) 직전에 브랜치가 바꾼 파일만 리터럴(신원 포함)과 고객사
+    이름으로 잰다. 트리 전체를 걷는 `local_groups` 는 80초 남짓이라 등록에 못 붙인다. 비밀 게이트는 밖이다.
+
+    `items` 는 관제소 디렉터리 기준 [(상대경로, 글 또는 None(바이너리))] — 게이트 걷기가 밟지 않는 자리
+    (`in_publish_tree`)는 여기서 뺀다. 그래서 여기 적중은 게이트도 건다(거꾸로는 아니다 — 안 바꾼 파일은 안 본다).
+    `local` 은 `literal_hits` 와 같다(True 면 이 머신의 신원을 `root` 기준으로 읽는다 — 게이트 레인과 같다).
+    `team` 은 {플러그인 상대 디렉터리: `TEAM_LITERALS`} — 그 안에서만 받는다. 목록 파일이 없으면 고객사는
+    `customer_hits` 와 같은 경고와 `Skipped`."""
+    items = [(rel, text) for rel, text in items if in_publish_tree(rel)]
+    if local is True:
+        local = local_values(root)
+    groups = {"리터럴": text_hits(items, literal_rules(local), team, path_rules=RULES)}
+    rx = customer_rule(names_file)
+    if isinstance(rx, Skipped):
+        groups["고객사"] = rx
+        return groups
+    # 이름 전부를 이은 정규식(긴 갈래 + 앞 살피기)은 글자마다 1µs 남짓이라 큰 파일 하나에 0.6초다. 일치는 이름 글자를
+    # 그대로 품으므로 파일마다 글자로 든 이름만 이은 정규식으로 재도 적중이 같다(긴 것부터 잇는 순서도 같다).
+    names = customer_names(names_file) or []
+    hits, rxs = [], {}
+    for rel, text in items:
+        present = tuple(n for n in names if n in rel or (text is not None and n in text))
+        if present:
+            sub = rxs.get(present) or rxs.setdefault(present, customer_rx(present))
+            hits += text_hits([(rel, text)], {"customer": sub}, path_rules=("customer",))
+    groups["고객사"] = hits
+    return groups
 
 
 # ── 레인 (1) ─────────────────────────────────────────────────────────────────

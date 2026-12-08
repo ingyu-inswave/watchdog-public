@@ -1255,6 +1255,7 @@ function bind(root){
     pendDrop(p);
     var cur = String(ta.value || '');
     ta.value = p.text && cur ? p.text + '\n' + cur : (p.text || cur);
+    quickReset();
     files = p.files.concat(files);
     draw();
     draftText();
@@ -1266,6 +1267,7 @@ function bind(root){
                                  urls: fl.map(function(f){ return isPic(f) ? URL.createObjectURL(f) : ''; })};
     pends[p.n] = p;
     ta.value = ''; files = [];
+    quickReset();                                      /* 코드가 칸을 바꾸면 input 이 안 온다 — 열린 「/」 목록이 다음 Enter 를 먹는다 */
     graceAt = Date.now() + SEND_GRACE_MS; graceFrag = true;     /* 비운 칸이 곧바로 [멈춤]이 되지 않게(`stopSync`) */
     draw(); draftText(); say('');
     upload(p);
@@ -1453,6 +1455,7 @@ function bind(root){
     if (!ta) return;
     var cur = String(ta.value || '');
     ta.value = cur.trim() ? cur.replace(/\s+$/, '') + '\n\n' + t : t;
+    quickReset();
     draftText();
     unfolded = true; fold();
   }
@@ -1728,8 +1731,8 @@ function bind(root){
      모든 폭에 그리고 CSS 가 폰에서만 보인다. 폰에서 숨는 지금 줄·모델 줄·회차 칩은 노드째 그 자리에 남는다 — 여기서는 거기서
      글을 읽어 ⋮ 메뉴 글·서랍의 「n회차」를 고치고, 부제(「상태 · #번호 · 컨텍스트 N%」)는 판정(`verdict`)으로 쓴다(`barSync`). 숨은 지금 줄에
      [멈춤]이 있고 쓴 글·파일이 없으면 보내기 단추를 [멈춤]으로 바꾼다(`stopSync`, 폰만). 보내기 길게 누르기(모든 폭)는 세션이
-     일하는 중이고 보낼 것이 있을 때 「지금 끼워 넣기 / 끝난 뒤 보내기 / 멈추고 보내기」를 연다. 「/」 빠른 명령은 뿌리 `data-quick`
-     목록이 있을 때만(기술지원 이슈). 없는 자리(시험 대역 DOM·팀 모드)는 조용히 건너뛴다 */
+     일하는 중이고 보낼 것이 있을 때 「지금 끼워 넣기 / 끝난 뒤 보내기 / 멈추고 보내기」를 연다. 「/」 목록은 기술지원 빠른 명령(뿌리
+     `data-quick`)과 받는 세션 스킬(`data-slash`, 이슈 #20099)이다. 없는 자리(시험 대역 DOM·팀 모드)는 조용히 건너뛴다 */
   /* 고르개는 하나짜리 꼴만 쓴다(자손·쉼표 없이) — 시험 대역 DOM 이 그 꼴만 맞춘다. 자손은 `q1(q1(…))` 로 내려간다 */
   function q1(el, s){ return el && typeof el.querySelector === 'function' ? el.querySelector(s) : null; }
   function qa(el, s){ return el && typeof el.querySelectorAll === 'function' ? el.querySelectorAll(s) : []; }
@@ -2137,35 +2140,98 @@ function bind(root){
       send(null, it.getAttribute('data-when'));
     });
   }
-  /* 「/」 빠른 명령(기술지원 이슈) — 글 칸 첫 글자가 「/」이고 띄어쓰기 전이면 위에 목록, 뒤 글자로 거른다. 누름·Enter 로 고르면 글
-     칸이 그 명령의 글이 된다(보내지는 않는다). Esc·「/」 지움에 닫힌다. ↑↓ 로 옮긴다 */
+  /* 「/」 목록 — 커서 앞 낱말이 「/」로 시작하고(글 처음이거나 앞이 빈칸·줄바꿈) 그 사이에 빈칸이 없으면 위에 목록, 「/」 뒤
+     글자로 거른다(「이거 보고 /gri|」 → gri. 「a/b」·「http://x」 는 안 연다). 누름·Enter 로 고르면 그 낱말(「/」부터 커서까지)만
+     항목의 글(`text`)로 바뀌고 나머지 글은 그대로, 커서는 넣은 글 바로 뒤다(보내지는 않는다). Esc 는 그 낱말만 닫는다(새 「/」
+     낱말이 서면 다시 열린다). ↑↓ 로 옮긴다. 목록은 받는 세션이 부를 수 있는 스킬·명령(이슈 #20099)이고, 「/」 낱말이 글 전부일 때만
+     기술지원 빠른 명령(뿌리 `data-quick` — 글이 문장이라 글 전부를 바꾼다)이 앞에 선다. 스킬은 뿌리 `data-slash?sid=` 에서 sid 마다
+     첫 「/」 에 한 번 받고(페이지 동안 기억), 받는 동안은 있는 것만 보이고 받으면 다시 거른다. 못 받으면 조용히 빠른 명령만 두고
+     새 「/」 낱말이 서거나 `SLASH_RETRY_MS` 뒤 글자에 다시 받는다(글자마다 쏘지 않는다). 강조는 낱말 자리나 거르는 글자가 바뀌면 첫
+     줄로, 같은 글자로 다시 그릴 때(받기 도착)는 고르던 항목에 남는다. 보낸 글은 친 그대로 간다 */
   var QUICK = [];
   if (talk && bar.quick) { try { QUICK = JSON.parse(root.dataset.quick || '[]') || []; } catch (x) { QUICK = []; } }
-  var qList = [], qAt = 0, qOff = false;
+  var qList = [], qAt = 0, qOffAt = -1, qTok = null, slashes = {}, SLASH_RETRY_MS = 5000;
   function quickShut(){ qList = []; if (bar.quick && !bar.quick.hidden) { bar.quick.hidden = true; bar.quick.textContent = ''; } }
+  /* 코드가 글 칸을 바꿨다(보내기·거두기·답 남기기) — 목록을 닫고 앞 낱말·Esc 표지를 잊는다 */
+  function quickReset(){ qOffAt = -1; qTok = null; quickShut(); }
+  /* 커서 앞 「/」 낱말 → {s: 「/」 자리, e: 커서, q: 「/」 뒤 글자, whole: 낱말이 글 전부}, 아니면 null */
+  function slashTok(){
+    var v = String(ta.value || ''), e = typeof ta.selectionStart === 'number' ? ta.selectionStart : v.length, i = e;
+    while (i > 0 && !/\s/.test(v.charAt(i - 1))) i--;
+    if (v.charAt(i) !== '/' || i >= e) return null;
+    return {s: i, e: e, q: v.slice(i + 1, e), whole: i === 0 && e === v.length};
+  }
+  /* 지금 받는 세션의 목록 — 글 전부가 「/」 낱말이면 빠른 명령 뒤에, 아니면 받은 스킬만(같은 `cmd` 는 앞이 이긴다). 처음 묻는 sid 면
+     받기를 띄운다 */
+  function quickSrc(whole, fresh){
+    var sid = sel ? String(sel.value || '') : '', url = root.dataset.slash || '', got = slashes[sid];
+    if (got && got.bad && (fresh || Date.now() - got.bad >= SLASH_RETRY_MS)) got = null;      /* 못 받은 것은 다시 묻는다 */
+    if (!got && url && typeof fetch === 'function') {
+      got = slashes[sid] = {items: null};
+      fetch(url + '?sid=' + encodeURIComponent(sid), {cache: 'no-store', credentials: 'same-origin'})
+        .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function(j){ got.items = j && j.items && j.items.length ? j.items : [];
+                           if (ta && slashTok()) quickSync(); },
+              function(){ got.items = []; got.bad = Date.now(); });
+    }
+    var seen = {}, out = [], qc = {};
+    QUICK.forEach(function(c){ if (c && c.cmd) qc[c.cmd] = 1; });
+    (whole ? QUICK : []).concat(got && got.items ? got.items : []).forEach(function(c){
+      /* 서버 목록도 빠른 명령을 앞에 싣는다 — 「/」 낱말이 글 일부면 그 줄은 뺀다(스킬만) */
+      if (c && c.cmd && !seen[c.cmd] && (whole || !qc[c.cmd] || String(c.text || '').charAt(0) === '/')) { seen[c.cmd] = 1; out.push(c); }
+    });
+    return out;
+  }
+  /* 거르기 차례 — 0 앞부분, 1 「:」 뒤 앞부분, 2 이름 안, 3 설명 안(대소문자 무시). 빈 글자면 원래 차례(빠른 명령이 위) */
+  function quickRank(c, q){
+    var cmd = String(c.cmd || '').toLowerCase(), k = cmd.indexOf(':');
+    if (!q || cmd.indexOf(q) === 0) return 0;
+    if (k >= 0 && cmd.slice(k + 1).indexOf(q) === 0) return 1;
+    if (cmd.indexOf(q) >= 0) return 2;
+    return String(c.desc || '').toLowerCase().indexOf(q) >= 0 ? 3 : -1;
+  }
   function quickSync(){
-    if (!bar.quick || !QUICK.length || !ta) return;
-    var v = String(ta.value || ''), m = /^\/(\S*)$/.exec(v);
-    if (v.charAt(0) !== '/') qOff = false;
-    qList = m && !qOff ? QUICK.filter(function(c){
-      return c.cmd.indexOf(m[1]) === 0 || (!!m[1] && String(c.desc || '').indexOf(m[1]) >= 0);
-    }) : [];
+    if (!bar.quick || !ta) return;
+    var t = slashTok(), was = qTok, at = qList[qAt], fresh = !was || !t || was.s !== t.s;
+    if (!t || t.s !== qOffAt) qOffAt = -1;
+    qTok = t;
+    if (!t || qOffAt >= 0) { quickShut(); return; }
+    var q = t.q.toLowerCase();
+    qList = quickSrc(t.whole, fresh).map(function(c, i){ return {c: c, r: quickRank(c, q), i: i}; })
+      .filter(function(x){ return x.r >= 0; })
+      .sort(function(a, b){ return a.r - b.r || a.i - b.i; })
+      .map(function(x){ return x.c; });
     if (!qList.length) { quickShut(); return; }
-    qAt = Math.min(qAt, qList.length - 1);
+    var same = !fresh && was.q === t.q && at;
+    qAt = 0;
+    if (same) qList.forEach(function(c, i){ if (c.cmd === at.cmd) qAt = i; });
     bar.quick.innerHTML = qList.map(function(c, i){
       return '<div class="tk-qi" role="option" data-qi="' + i + '" aria-selected="' + (i === qAt ? 'true' : 'false') + '"><b>/'
         + esc(c.cmd) + '</b><span>' + esc(c.desc) + '</span></div>';
     }).join('');
     bar.quick.hidden = false;
+    if (same) quickMark(); else bar.quick.scrollTop = 0;
   }
-  function quickMark(){ each(bar.quick, '.tk-qi', function(x){ x.setAttribute('aria-selected', x.getAttribute('data-qi') === String(qAt) ? 'true' : 'false'); }); }
+  function quickMark(){
+    each(bar.quick, '.tk-qi', function(x){
+      var on = x.getAttribute('data-qi') === String(qAt);
+      x.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on && x.scrollIntoView) x.scrollIntoView({block: 'nearest'});   /* 긴 목록 — 고른 줄을 보이게 */
+    });
+  }
   function quickPick(i){
-    var c = qList[i];
-    if (!c) return;
+    var c = qList[i], t = qTok;
+    if (!c || !t) return;
     quickShut();
-    ta.value = c.text;
+    var v = String(ta.value || ''), text = String(c.text || ''), at = t.s + text.length, e = t.e;
+    /* 커서 뒤에 이어진 글자가 고른 이름의 나머지면 함께 바꾼다(「/gri|lling」, 「:」 뒤 이름도 — 「/brain|storming」).
+       아니면, 그리고 「/」만 끼웠으면 사람이 쓴 글이니 둔다(「/|고쳐 줘」, 「/|code 봐줘」) */
+    var rest = v.slice(e).split(/\s/)[0], word = (t.q + rest).toLowerCase(), cmd = String(c.cmd).toLowerCase();
+    if (rest && t.q && (cmd.indexOf(word) === 0 || cmd.slice(cmd.indexOf(':') + 1).indexOf(word) === 0)) e += rest.length;
+    if (/ $/.test(text) && v.charAt(e) === ' ') e++;                       /* 빈칸 둘이 되지 않게 */
+    ta.value = v.slice(0, t.s) + text + v.slice(e);
     if (ta.focus) ta.focus();
-    try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (x) { /* 고를 수 없는 칸 */ }
+    try { ta.setSelectionRange(at, at); } catch (x) { /* 고를 수 없는 칸 */ }
     draftText();
     barSync();
   }
@@ -2181,9 +2247,14 @@ function bind(root){
         } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
           e.preventDefault(); quickPick(qAt);
         } else if (e.key === 'Escape') {
-          e.preventDefault(); e.stopPropagation(); qOff = true; quickShut();
+          e.preventDefault(); e.stopPropagation(); qOffAt = qTok ? qTok.s : -1; quickShut();
         }
       });
+      /* 커서만 옮겨도(가로 화살표·Home·End·누름) 커서 앞 낱말을 다시 본다 */
+      ta.addEventListener('keyup', function(e){
+        if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key || '')) quickSync();
+      });
+      ta.addEventListener('click', function(){ quickSync(); });
       bar.quick.addEventListener('pointerdown', function(e){ e.preventDefault(); });   /* 글 칸 초점(자판)을 지킨다 */
       bar.quick.addEventListener('click', function(e){
         var it = e.target && e.target.closest ? e.target.closest('[data-qi]') : null;

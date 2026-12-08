@@ -8,6 +8,8 @@ import html as _html
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import urllib.parse
 
@@ -21,7 +23,7 @@ import issue_report  # noqa: E402
 import notify  # noqa: E402
 import tlsserve  # noqa: E402
 import tracker  # noqa: E402
-from helpers import LEGACY_TEST_BASE, TEST_CODE_SERVER_BASE, TEST_OPS_BASE  # noqa: E402
+from helpers import LEGACY_TEST_BASE, LiveConsole, TEST_CODE_SERVER_BASE, TEST_OPS_BASE  # noqa: E402
 import routes  # noqa: E402
 from test_base_path import FORM_CT, RELAY_PREFIX, TOKEN, _plain_console, _relay  # noqa: E402
 
@@ -115,6 +117,62 @@ def test_ops_base_with_path_is_replaced_whole(relay_req, monkeypatch):
     """관제소 주소가 경로를 품으면(`https://h/watchdog`) 그 경로까지 사외 주소로 — 요청 접두가 이미 사이트 접두를 품는다."""
     monkeypatch.setattr(config, "OPS_SVC_BASE", "https://h.example/watchdog")
     assert rw("https://h.example/watchdog/issues https://h.example/watchdogs") == f"{OUT}/issues https://h.example/watchdogs"
+
+
+# ── 이 머신 포트(이슈 #20059 판 3, 설계 4.3) — 관제소 호스트의 다른 포트는 `/offsite/<스킴>/<호스트:포트>` 로 ─────────────
+
+APP = "http://192.0.2.8:8104"     # 이 머신(관제소 호스트)의 다른 포트 — 세션이 띄운 미리보기 서버
+
+
+def test_local_port_goes_offsite_with_scheme(relay_req):
+    """관제소 호스트의 다른 포트는 `/offsite/<스킴>/<호스트:포트>` 로 — 스킴을 싣는다(설계 4.3)."""
+    s = f'<a href="{APP}/_compare/index.html#x">{APP}</a> https://192.0.2.8:8473/p'
+    assert rw(s) == (f'<a href="{OUT}/offsite/http/192.0.2.8:8104/_compare/index.html#x">{OUT}/offsite/http/192.0.2.8:8104</a>'
+                     f' {OUT}/offsite/https/192.0.2.8:8473/p')
+
+
+@pytest.mark.parametrize("raw", ["http://192.0.2.8:80971/x", "http://192.0.2.8:0/x", "http://192.0.2.8:8104a",
+                                 "http://192.0.2.8:8104.x", "http://other.example:8104/x", "ftp://192.0.2.8:8104/x",
+                                 "http://192.0.2.8/x"])
+def test_local_port_boundary_and_outsiders_untouched(relay_req, raw):
+    assert rw(raw) == raw
+
+
+def test_local_port_does_not_eat_console_or_internal(relay_req):
+    """관제소 포트(스킴이 달라도)와 사내 전용 origin 은 새 꼴로 가지 않는다 — 지금 규칙 그대로."""
+    assert rw(f"{LEGACY_TEST_BASE}/x {TEST_OPS_BASE}/y {PREVIEW}/p") == f"{OUT}/x {OUT}/y {OUT}/offsite/192.0.2.8:8100/p"
+    assert rw("https://192.0.2.8:8097x") == "https://192.0.2.8:8097x"
+    assert rw("http://192.0.2.8:8097/z") == f"{OUT}/z"            # 옛 주소(LEGACY)
+
+
+def test_local_port_inside_untouched(bases):
+    raw = f"{APP}/x".encode()
+    assert config.outside_rewrite(raw, HTML) is raw
+
+
+def test_port_origin_rules(bases):
+    assert config.port_origin("http", "192.0.2.8:8104") == APP
+    assert config.port_origin("https", "192.0.2.8:8473") == "https://192.0.2.8:8473"
+    for scheme, hp in (("http", "192.0.2.8:8097"), ("https", "192.0.2.8:8100"), ("http", "evil.example:8104"),
+                       ("ftp", "192.0.2.8:8104"), ("http", "192.0.2.8:99999"), ("http", "192.0.2.8"),
+                       ("http", "192.0.2.8:0"), ("http", "a@192.0.2.8:8104")):
+        assert config.port_origin(scheme, hp) is None, (scheme, hp)
+
+
+def test_port_offsite_url(bases):
+    assert config.port_offsite_url(f"{APP}/a?b=1", OUT) == f"{OUT}/offsite/http/192.0.2.8:8104/a?b=1"
+    assert config.port_offsite_url(APP, OUT) == f"{OUT}/offsite/http/192.0.2.8:8104"
+    for keep in (f"{TEST_OPS_BASE}/x", "https://example.com/x", f"{APP}9/x", "", None):
+        assert config.port_offsite_url(keep, OUT) == keep
+
+
+def test_unrewrite_reverses_local_port(relay_req):
+    original = f"비교 {APP}/_compare/index.html · 관제소 {TEST_OPS_BASE}/issues/3 · 미리보기 {PREVIEW}/p/a"
+    shown = rw(original)
+    assert f"{OUT}/offsite/http/192.0.2.8:8104/_compare/index.html" in shown
+    assert config.outside_unrewrite(shown) == original
+    # 판정 밖 호스트·포트의 새 꼴은 원래 주소를 지어내지 않는다 — 관제소 주소 아래 경로로만 돌아간다
+    assert config.outside_unrewrite(f"{OUT}/offsite/http/evil.example:8104/x") == f"{TEST_OPS_BASE}/offsite/http/evil.example:8104/x"
 
 
 def test_offsite_origin_only_lists_internal(bases):
@@ -211,6 +269,99 @@ def test_offsite_page_shows_original_even_through_relay(relay_req):
     assert console.offsite_page("/offsite/evil.example/x")[0] == 404
 
 
+# ── `/offsite/<스킴>/<호스트:포트>` 화면(이슈 #20059 판 3, 설계 4.3) — 등록된 것은 `/show/` 로, 안 된 것은 「열기」 ──────────
+
+def _fake_reg(monkeypatch, rows, refuse=None, live=""):
+    """showreg 대역 — find_target 은 rows(대상 → 열쇠)를, register 는 refuse 가 있으면 Refused, 없으면 새 열쇠를, check_live 는
+    `live`(빈 값이면 열린다)를 낸다."""
+    import showreg
+    monkeypatch.setattr(showreg, "check_live", lambda row: live)
+    monkeypatch.setattr(showreg, "find_target",
+                        lambda conn, t: {"key": rows[t], "kind": "port", "target": t} if t in rows else None)
+    calls = []
+
+    def reg(conn, target, *, issue, title, session, now):
+        calls.append(target)
+        if refuse:
+            raise showreg.Refused(refuse)
+        return {"key": "b" * 32, "kind": "port", "target": target}, False
+    monkeypatch.setattr(showreg, "register", reg)
+    return calls
+
+
+def test_offsite_port_get_registered_redirects_to_show(bases, monkeypatch):
+    calls = _fake_reg(monkeypatch, {"http://192.0.2.8:8104": "a" * 32})
+    code, _body, loc = console.offsite_route("GET", "/offsite/http/192.0.2.8:8104/_compare/index.html", "x=1", {})
+    assert (code, loc) == (302, f"/show/{'a' * 32}/_compare/index.html?x=1") and calls == []
+
+
+@pytest.mark.parametrize("live,said", [("moved", "포트 8104 를 다른 폴더의 프로그램이 쥐고 있다"),
+                                       ("down", "미리보기 서버(포트 8104)가 꺼져 있다")])
+def test_offsite_port_get_registered_but_not_live_shows_reason_and_button(bases, monkeypatch, live, said):
+    """등록된 행이 있어도 지금 못 열면 302 하지 않는다 — 까닭과 「열기」를 보이고, 등록은 누른 POST 만 한다."""
+    calls = _fake_reg(monkeypatch, {"http://192.0.2.8:8104": "a" * 32}, live=live)
+    code, body, loc = console.offsite_route("GET", "/offsite/http/192.0.2.8:8104/a", "", {})
+    assert (code, loc, calls) == (200, None, []) and said in body and 'id="offsite-register"' in body
+    monkeypatch.setattr(console.auth, "form_ok", lambda t: True)
+    code, _b, loc = console.offsite_route("POST", "/offsite/http/192.0.2.8:8104/a", "", {"token": ["ok"]})
+    assert (code, loc) == (302, f"/show/{'b' * 32}/a") and len(calls) == 1
+
+
+def test_offsite_port_get_unregistered_shows_open_button_without_registering(bases, monkeypatch):
+    calls = _fake_reg(monkeypatch, {})
+    code, body, loc = console.offsite_route("GET", "/offsite/http/192.0.2.8:8104/a", "", {})
+    assert code == 200 and loc is None and calls == []            # GET 은 등록하지 않는다
+    assert 'id="offsite-register"' in body and 'method="post"' in body and 'name="token"' in body
+    assert "/offsite/http/192.0.2.8:8104/a" in body               # 폼이 같은 주소로 POST 한다
+    assert "포트 8104" in body
+
+
+def test_offsite_port_page_shows_original_through_relay(relay_req, monkeypatch):
+    """새 꼴 안내 화면도 사외 길 응답이라 바꾸기를 지난다 — 원래 주소 줄은 원래 주소로 보이고, 폼 주소는 다시 바뀌지 않는다."""
+    _fake_reg(monkeypatch, {})
+    code, body, _loc = console.offsite_route("GET", "/offsite/http/192.0.2.8:8104/a", "q=1", {})
+    sent = _html.unescape(config.outside_rewrite(body.encode(), HTML).decode())
+    assert code == 200 and f'value="{APP}/a?q=1"' in sent
+    assert f'action="{RELAY_PREFIX}/offsite/http/192.0.2.8:8104/a?q=1"' in sent
+
+
+def test_offsite_port_post_registers_and_redirects(bases, monkeypatch):
+    calls = _fake_reg(monkeypatch, {})
+    monkeypatch.setattr(console.auth, "form_ok", lambda t: t == "ok")
+    code, _body, loc = console.offsite_route("POST", "/offsite/http/192.0.2.8:8104/a/b", "q=2", {"token": ["ok"]})
+    assert (code, loc) == (302, f"/show/{'b' * 32}/a/b?q=2") and calls == ["http://192.0.2.8:8104/a/b?q=2"]
+    assert console.offsite_route("POST", "/offsite/http/192.0.2.8:8104/a", "", {"token": ["bad"]})[0] == 403
+    assert calls == ["http://192.0.2.8:8104/a/b?q=2"]             # 토큰이 틀리면 등록하지 않는다
+
+
+def test_offsite_port_post_refused_shows_reason(bases, monkeypatch):
+    _fake_reg(monkeypatch, {}, refuse="8104 에서 듣는 서버가 없다")
+    monkeypatch.setattr(console.auth, "form_ok", lambda t: True)
+    code, body, loc = console.offsite_route("POST", "/offsite/http/192.0.2.8:8104/a", "", {"token": ["ok"]})
+    assert code == 200 and loc is None and "8104 에서 듣는 서버가 없다" in body
+    assert 'id="offsite-register"' in body                        # 서버를 띄운 뒤 다시 누를 수 있게 단추는 남는다
+
+
+def test_offsite_port_outside_judgement_is_404(bases, monkeypatch):
+    calls = _fake_reg(monkeypatch, {})
+    monkeypatch.setattr(console.auth, "form_ok", lambda t: True)
+    for p in ("/offsite/http/192.0.2.8:8097/x", "/offsite/http/evil.example:8104/x", "/offsite/ftp/192.0.2.8:8104/x",
+              "/offsite/http/192.0.2.8:8104/a\nb"):
+        assert console.offsite_route("GET", p, "", {})[0] == 404, p
+        assert console.offsite_route("POST", p, "", {"token": ["ok"]})[0] == 404, p
+    assert calls == []
+
+
+def test_offsite_legacy_form_get_only(bases, monkeypatch):
+    """지금 꼴(`/offsite/<호스트:포트>`)은 GET 만 — 안내 화면 그대로이고 POST 는 404 다(등록하지 않는다)."""
+    calls = _fake_reg(monkeypatch, {})
+    monkeypatch.setattr(console.auth, "form_ok", lambda t: True)
+    code, body, loc = console.offsite_route("GET", "/offsite/192.0.2.8:8100/p", "", {})
+    assert (code, loc) == (200, None) and "사외 길로는 열어 주지 못한다" in body
+    assert console.offsite_route("POST", "/offsite/192.0.2.8:8100/p", "", {"token": ["ok"]})[0] == 404
+    assert calls == []
+
+
 # ── 끝-끝: 실제 Handler 를 사외 길로 ─────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -288,6 +439,102 @@ def test_offsite_route_through_relay(seeded, relay_srv):
     assert f'href="{TEST_CODE_SERVER_BASE}/?folder=/w" target="_blank"' in _html.unescape(page)   # 이슈 #20105 열기 링크
     status, _h, _b = _relay(relay_srv, "GET", "/offsite/evil.example/x", cookie, origin=ORIGIN)
     assert status == 404
+
+
+def test_offsite_port_route_through_relay(seeded, relay_srv, monkeypatch):
+    """사외 길 GET `/offsite/http/<호스트:포트>/…` — 등록된 대상이면 사외 접두 아래 `/show/<열쇠>/…` 로 302."""
+    _lc, _iid, cookie, _nid, _rid = seeded
+    _fake_reg(monkeypatch, {"http://192.0.2.8:8104": "a" * 32})
+    status, h, _b = _relay(relay_srv, "GET", "/offsite/http/192.0.2.8:8104/a", cookie, origin=ORIGIN)
+    assert status == 302 and h["location"].endswith(f"{RELAY_PREFIX}/show/{'a' * 32}/a"), h
+
+
+def test_offsite_port_post_through_relay(seeded, relay_srv, monkeypatch):
+    """끝-끝 — 실제 Handler 의 POST 갈래: 토큰이 맞으면 등록하고 사외 접두 아래 `/show/` 로 302, 틀리면 403, 거절이면 까닭 화면."""
+    _lc, _iid, cookie, _nid, _rid = seeded
+    calls = _fake_reg(monkeypatch, {})
+    path, hdrs = "/offsite/http/192.0.2.8:8104/a?q=2", {**cookie, "Content-Type": FORM_CT}
+    status, _h, _b = _relay(relay_srv, "POST", path, hdrs, b"token=wrong", origin=ORIGIN)
+    assert status == 403 and calls == []
+    good = urllib.parse.urlencode({"token": TOKEN}).encode()
+    status, h, _b = _relay(relay_srv, "POST", path, hdrs, good, origin=ORIGIN)
+    assert status == 302 and h["location"].endswith(f"{RELAY_PREFIX}/show/{'b' * 32}/a?q=2"), h
+    assert calls == ["http://192.0.2.8:8104/a?q=2"]
+    _fake_reg(monkeypatch, {}, refuse="8104 에서 듣는 서버가 없다")
+    status, h, body = _relay(relay_srv, "POST", path, hdrs, good, origin=ORIGIN)
+    assert status == 200 and "location" not in h and "8104 에서 듣는 서버가 없다" in body.decode()
+
+
+PW = os.environ.get("PLAYWRIGHT_MODULE") or os.path.expanduser("~/git/EdgeSquare/tests/e2e/node_modules/playwright")
+_HASH_MJS = """
+import { chromium } from '__PW__/index.mjs';
+const [base, legacy] = process.argv.slice(2);
+const b = await chromium.launch();
+try {
+  const p = await b.newPage(), out = {};
+  const read = () => p.evaluate(() => ({ text: document.getElementById('offsite-text').textContent,
+    copy: document.getElementById('offsite-url').value, open: document.getElementById('offsite-open').href }));
+  await p.goto(base + '/offsite/http/192.0.2.8:8104/_compare/index.html?x=1#guide-a');
+  out.port = await read();
+  await p.evaluate(() => { location.hash = '#guide-b'; });
+  await p.waitForFunction(() => document.getElementById('offsite-url').value.endsWith('#guide-b'));
+  out.changed = await read();
+  await Promise.all([p.waitForURL('**/show/**'), p.click('#offsite-register button')]);
+  out.landed = p.url();
+  await p.goto(base + legacy + '#L3');
+  out.legacy = await read();
+  console.log(JSON.stringify(out));
+} finally { await b.close(); }
+"""
+
+
+@pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
+def test_offsite_pages_carry_the_fragment(bases, monkeypatch, tmp_path):
+    """주소 조각(`#<안내서>`)은 서버에 안 온다 — 진짜 브라우저에서 원래 주소 셋에 붙고, 「열기」 POST 의 302 뒤 `/show/` 주소에 남는다."""
+    _fake_reg(monkeypatch, {})
+    monkeypatch.setattr(console.auth, "form_ok", lambda t: True)
+
+    def shown(handler, method, u, length=0):        # 등록된 서버 대신 빈 문서 — 닿은 주소만 본다
+        handler._send_bytes(200, b"<p>shown</p>", HTML, ())
+        return 200
+    monkeypatch.setattr(console.showroute, "handle", shown)
+    js = tmp_path / "hash.mjs"
+    js.write_text(_HASH_MJS.replace("__PW__", PW), encoding="utf-8")
+    with LiveConsole() as lc:
+        r = subprocess.run(["node", str(js), lc.base, "/offsite/192.0.2.8:8100/p/a"], capture_output=True, text=True,
+                           timeout=90)
+    assert r.returncode == 0, r.stderr[-2000:]
+    got = json.loads(r.stdout)
+    for k, tail in (("port", "guide-a"), ("changed", "guide-b")):
+        assert set(got[k].values()) == {f"{APP}/_compare/index.html?x=1#{tail}"}, got
+    assert got["landed"] == f"{lc.base}/show/{'b' * 32}/_compare/index.html?x=1#guide-b"
+    assert set(got["legacy"].values()) == {f"{PREVIEW}/p/a#L3"}
+
+
+def test_infra_host_is_console_host_through_relay(bases, monkeypatch):
+    """`/infra` 슬롯 링크의 호스트 — 사외 길 요청이면 요청 `Host`(relay) 가 아니라 관제소 주소의 호스트다. 그래야 슬롯 링크
+    `http://<호스트>:<포트>/esq/` 가 「이 머신 포트」로 판정돼 응답 바꾸기에서 `/offsite/http/…` 로 간다(이슈 #20059 판 3)."""
+    assert console._infra_host({"Host": "tower.lan:8097"}) == "tower.lan:8097"        # 사내 — 요청 Host 그대로
+    config.set_request_base(RELAY_PREFIX, ORIGIN)
+    try:
+        host = console._infra_host({"Host": "relay"})
+        assert host == "192.0.2.8:8097"
+        link = f"http://{host.split(':', 1)[0]}:8104/esq/"                        # 슬롯 링크 꼴(edgesquare 플러그인)
+        assert rw(link) == f"{OUT}/offsite/http/192.0.2.8:8104/esq/"
+    finally:
+        config.set_request_base(None)
+
+
+def test_infra_route_passes_console_host_through_relay(seeded, relay_srv, monkeypatch):
+    """끝-끝 — 사외 길 `/infra` 가 `render_dashboard` 에 관제소 호스트를, 사내는 요청 Host 를 넘긴다."""
+    lc, _iid, cookie, _nid, _rid = seeded
+    seen = []
+    monkeypatch.setattr(console, "fetch_relay_status", lambda: [])
+    monkeypatch.setattr(console, "render_dashboard", lambda *a, host="", **k: seen.append(host) or "<p>infra</p>")
+    status, _h, _b = _relay(relay_srv, "GET", "/infra", cookie, origin=ORIGIN)
+    assert status == 200 and seen[-1] == "192.0.2.8:8097", seen
+    status, _h, _t = lc.request("GET", "/infra", cookie)
+    assert status == 200 and seen[-1] != "192.0.2.8:8097" and seen[-1], seen
 
 
 def _edit_form_body(page):

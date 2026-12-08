@@ -774,6 +774,26 @@ def mine_clause(conn, col):
             f" AND mi.assignee<>'' AND mi.assignee=(SELECT value FROM setting WHERE key='team.login')))")
 
 
+def unassigned_clause(conn, col):
+    """`mine_clause` 가 빼는 것 가운데 **담당이 빈 팀 이슈**만 남기는 SQL 조건(이슈 #20113) — 자동 깨우기가 그 대기자를 조용히
+    빼지 않고 「담당이 비어 안 뜬다」로 남기게 고르는 자리다. 고르기만 하고 띄우지 않는다(spec 3.9 「자동 일은 내 담당만」 그대로).
+    합류 안 했거나 떠난 콘솔(`is_left` — 읽기 전용 사본에 로그를 쓰면 트리거가 끊는다)이면 `"0"`. `col` 은 부르는 쪽 코드의 상수다."""
+    ranges = teamrange.ranges_of(conn)
+    if ranges is None or "issue" not in ranges or is_left(conn):
+        return "0"
+    a, b = (int(v) for v in ranges["issue"])
+    return (f"({col} BETWEEN {a} AND {b} AND EXISTS (SELECT 1 FROM issue_task ui WHERE ui.id={col}"
+            f" AND COALESCE(ui.assignee, '')=''))")
+
+
+def is_unassigned(conn, iid):
+    """`unassigned_clause` 와 같은 판정의 파이썬 꼴 — 담당이 빈 팀 이슈인가(떠난 콘솔이면 거짓)."""
+    if not teamrange.is_team_id(conn, "issue", iid) or is_left(conn):
+        return False
+    r = conn.execute("SELECT assignee FROM issue WHERE id=?", (iid,)).fetchone()
+    return r is not None and not (r[0] or "")
+
+
 def is_mine(conn, iid):
     """`mine_clause` 와 같은 판정의 파이썬 꼴 — 행을 하나씩 도는 자리용."""
     if not teamrange.is_team_id(conn, "issue", iid):

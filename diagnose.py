@@ -203,7 +203,8 @@ def _conclude(c):
         return t["why"], ("내가 승인해야 들어간다" if waiting and waiting[0]["state"] == "waiting" else
                           "머지 큐가 움직이는 중이다. 지금 할 일은 없다")
     if k == "dep":
-        return t["why"], "앞 이슈가 끝나야 풀린다"
+        return t["why"], ("앞 이슈가 머지돼도 저절로 안 뜬다. 담당을 넣고, 이미 머지됐으면 띄운다" if t.get("unassigned")
+                          else "앞 이슈가 끝나야 풀린다")
     if k == "archived":
         return f"보관 — {c.row['archived_until'][5:]} 까지 숨겼다", "그날 목록에 돌아올 뿐 저절로 뜨지 않는다"
     if k == "held":
@@ -400,8 +401,11 @@ def _ev_resv(c):
     if k == "held":
         return _ev_paused(c)
     if k == "wait":
-        return f"{t['word'].removeprefix('예약 · ')} · {next_view._round_no(c.ctx)}회차", _pf_block(c), False
+        value = f"{t['word'].removeprefix('예약 · ')} · {next_view._round_no(c.ctx)}회차"
+        return (value, f"와도 안 뜬다 — {chain_state.B4_UNASSIGNED}", True) if t.get("unassigned") else (value, _pf_block(c), False)
     if c.code == "B4":                      # 기다리던 사건이 안 온다 — 깨울 것이 사라진 줄이 갈래를 정했다
+        if t["broken"].get("unassigned"):   # 사건은 와도 담당이 비어 아무도 안 깨운다(이슈 #20113)
+            return "안 뜬다", t["broken"]["miss"], True
         return "안 온다", t["broken"]["miss"], True
     r = t.get("resv") or (reserve.of(c.conn, c.row, c.today) if k == "unknown" else None)
     if r is None:
@@ -474,7 +478,7 @@ def _ok(c):
         return "예약이 켜져 있고 막는 것이 없다" if measured else "예약이 켜져 있다"
     if k == "wait":
         tag = c.turn["wait"]["tag"]
-        return "" if _pf_block(c) else {"wait:push": "기다리는 push 가 아직 안 끝났다", "wait:slot": "자리가 아직 안 났다"}.get(
+        return "" if c.turn.get("unassigned") or _pf_block(c) else {"wait:push": "기다리는 push 가 아직 안 끝났다", "wait:slot": "자리가 아직 안 났다"}.get(
             tag, "기다리는 머지가 아직 들어가지 않았다")
     if k == "held":
         mine = "내가 세운 보류가 예약보다 앞선다" if c.turn["short"] else "보류는 풀 때까지 그대로 선다"

@@ -31,6 +31,7 @@ import sqlite3
 import subprocess
 import sys
 
+import chain_state  # 작업 중 사라진 회차 판정(이슈 #20112) — chain_state 는 batch 를 모른다
 import claude_run
 import config
 import coord      # 조정 이슈 결정 재개(이슈 #841) — coord 는 batch 를 모른다
@@ -156,6 +157,8 @@ CATALOG = {
     "cut-gate-effect": {
         "name": "절단 보류 게이트 효과 측정",
         "action": "session",
+        # 작성자 관제소의 기록과 기준선을 재는 잡이라 새 설치에는 꺼진 채 심는다(이슈 #20117).
+        "seed_enabled": False,
         "seed": [("4", "08:50")],
         "payload": _CUT_GATE_EFFECT_PAYLOAD,
         "gate": "effect_every_4_weeks",
@@ -2087,6 +2090,13 @@ def new_decision_actions(conn, did, url):
         return None
 
 
+def _in_quiet(conn, now_dt):
+    """지금이 사람이 정한 조용시간인가."""
+    pref = notify.load_pref(conn)
+    return notify.in_quiet(now_dt.hour * 60 + now_dt.minute, notify._hm(pref["quiet_from"], 0),
+                           notify._hm(pref["quiet_to"], 0))
+
+
 def wake_quiet_decisions(now=None, emit_fn=None):
     """조용시간에 막혀 `notified_at` 이 비어 있는 열린 결정을 다시 민다.
     실제로 폰까지 간 수를 반환.
@@ -2110,11 +2120,7 @@ def wake_quiet_decisions(now=None, emit_fn=None):
         # quiet 행이 원장에 남아 **같은 날짜 키의 다음 시도를 dedup 으로
         # 막는다**(독립 리뷰 I1 이 잡은 그 자리다). 조용시간이 끝난 뒤 첫
         # tick 이 그날의 첫 시도가 되게 미룬다.
-        hhmm = now_dt.strftime("%H:%M")
-        pref = notify.load_pref(conn)
-        if notify.in_quiet(notify._hm(hhmm, 0),
-                           notify._hm(pref["quiet_from"], 0),
-                           notify._hm(pref["quiet_to"], 0)):
+        if _in_quiet(conn, now_dt):
             return 0
         # 오늘 이미 깨운 묵은 결정 수 — 별도 원장을 만들지 않는다.
         # `notified_at` 은 푸시 성공 시에만 찍히므로 그 자체가 정확한 계수기다.
@@ -2152,6 +2158,73 @@ def wake_quiet_decisions(now=None, emit_fn=None):
     finally:
         conn.close()
     return sent
+
+
+CUT_ALERT_EV = "round_cut"    # 사라졌다고 알린 회차 — `bg_id` 가 잡이고 회차마다 한 행이다
+CUT_ALERT_DAYS = 3            # 잡 기록이 이 날수보다 오래 멎은 회차는 안 알린다 — 주말에 꺼진 기계는 덮고, 묵은 것은 매일 점검 몫이다
+CUT_ALERT_SHOWN = 10          # 묶은 알림 글에 이름을 적는 이슈 수
+
+
+def _cut_rounds(conn, now_dt):
+    """작업 중 사라졌고 아직 안 알린 회차 — [(이슈 행, 끊김)]. 판정은 화면과 같은 `chain_state.kind_of` 의 B3 다. 사람 보류·닫힘·
+    보관·다시 띄운 이슈, 예약이나 열린 머지·결정이 잇는 이슈는 거기서 빠진다. 산 세션을 못 읽으면(`live` 가 None) 빈 목록이다."""
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM issue_task WHERE state<>'done' AND " + tracker.mine_clause(conn, "issue_task.id") + " ORDER BY id")]
+    live = chain_state.live_ids(conn, [r["id"] for r in rows])
+    if live is None:
+        return []
+    told = {r["bg_id"] for r in conn.execute("SELECT bg_id FROM session_event WHERE kind=?", (CUT_ALERT_EV,))}
+    since = (now_dt - _dt.timedelta(days=CUT_ALERT_DAYS)).isoformat(timespec="seconds")
+    out = []
+    for r in rows:
+        k = chain_state.kind_of(conn, r, live=live)
+        b = k["broken"] if k["kind"] in ("broken", "close") else None
+        if b and b["code"] == "B3" and b["bg"] not in told and b["last"] >= since:
+            out.append((r, b))
+    return out
+
+
+def alert_cut_rounds(now=None, emit_fn=None):
+    """세션이 작업 중에 사라져 멎은 이슈를 폰에 한 번 알린다(이슈 #20112) → 알린 회차 수.
+
+    2026-12-08 15:21 에 메모리 부족으로 세션 일곱이 한꺼번에 사라졌는데, 화면에 「띄울 차례 · 회차가 끊김」이 떴을 뿐 폰에는
+    아무것도 안 가 두 시간 반 서 있었다. 저절로 다시 뜨지 않으므로 사람이 할 일(`launch_blocked`)이다. 판정이 잡 기록이 30분
+    (`chain_state.SETTLE_MIN`) 멎기를 기다리고 tick 이 10분마다라 사라진 뒤 30~40분에 간다.
+
+    한 tick 에 여럿이면 한 알림으로 묶는다. 알린 회차는 잡 단위로 `session_event` 에 적어 다시 안 알린다 — 알림 원장의 dedup 만
+    쓰면 tick 마다 「중복」 행이 쌓인다. 조용시간에는 아무것도 안 남기고 끝난 뒤 첫 tick 이 보낸다(`wake_quiet_decisions` 와 같다).
+    보내기가 실패하면 안 적어 다음 tick 이 다시 하고, 사람이 끈 종류(음소거 따위)면 적는다. 몰림과 재알림 간격은 건너뛴다 —
+    회차마다 한 번뿐이라 쌓일 수 없고, 접히면 그 회차는 영영 안 알려진다."""
+    emit = emit_fn or notify.emit_detail
+    now_dt = _parse_now(now or tracker._now())
+    conn = tracker.connect()
+    try:
+        if _in_quiet(conn, now_dt):
+            return 0
+        cut = _cut_rounds(conn, now_dt)
+        if not cut:
+            return 0
+        if len(cut) == 1:
+            row, b = cut[0]
+            iid, url = row["id"], f'{OPS_SVC_BASE}/issues/{row["id"]}'
+            title = f'⛔ 작업 중 사라짐: #{iid} {row["title"]}'
+            body = (f'세션(잡 {b["bg"][:8]})이 {b["last"][5:16].replace("T", " ")} 뒤로 없다. 저절로 다시 뜨지 않는다 — '
+                    '이슈 화면에서 이어 띄운다.')
+        else:
+            iid, url = None, f"{OPS_SVC_BASE}/issues"
+            title = f"⛔ 작업 중 사라진 세션 {len(cut)}개"
+            names = [f'#{r["id"]} {r["title"][:30]}' for r, _b in cut[:CUT_ALERT_SHOWN]]
+            more = f" 외 {len(cut) - CUT_ALERT_SHOWN}개" if len(cut) > CUT_ALERT_SHOWN else ""
+            body = "\n".join(["저절로 다시 뜨지 않는다 — 이슈마다 이어 띄운다.", *names]) + more
+        pushed, gate = emit("launch_blocked", title, body=body, url=url, prio=4, issue_id=iid, tags=["no_entry"],
+                            dedup="round_cut:" + ",".join(b["bg"] for _r, b in cut), burst=False, backoff=False)
+        if not (pushed or gate):
+            return 0
+        for r, b in cut:
+            tracker.add_event(conn, CUT_ALERT_EV, issue_id=r["id"], bg_id=b["bg"])
+        return len(cut)
+    finally:
+        conn.close()
 
 
 def warn_decision_defaults(now=None, emit_fn=None):
@@ -2602,8 +2675,9 @@ def resume_on_push(now=None, tip=None, repo=None):
         # 상한 앞에서 거른다 — 안 깨울 이슈가 발사 자리를 먹으면 깨울 이슈가 밀린다.
         waiting = [r for r in waiting if _push_carries_merge(conn, r["id"], tip)]
         for row in held:
-            tracker.add_log(conn, row["id"],
-                            _push_held_text(tip, row["hold_why"]))
+            if row["hold_why"] == UNASSIGNED_HOLD_WHY and not _push_unassigned_due(conn, row["id"], tip):
+                continue
+            tracker.add_log(conn, row["id"], _push_held_text(tip, row["hold_why"]))
             lines.append(f"#{row['id']} {row['hold_why']} — 깨우지 않음")
         for row in waiting[:PUSH_RESUME_MAX]:
             iid = row["id"]
@@ -2834,6 +2908,30 @@ def _push_resume_off(conn, iid, line):
 
 
 REQ_HOLD_WHY = "요건이고 자기 머지 기록이 없다"
+# 담당이 빈 팀 이슈(이슈 #20113) — 「자동 일은 내 담당만」(#2294 판 C 3.9)이라 어느 PC 도 깨우지 않는다. 조용히 빼면 몇 시간씩
+# 아무 기록 없이 서 있어(#2445) 깨우기 때 보류 줄로 남긴다. 띄우는 것은 담당을 넣은 사람이다
+UNASSIGNED_HOLD_WHY = "담당이 비어 자동으로 안 뜬다 — 담당을 넣어라(기다리던 것이 다 왔으면 띄우기까지)"
+
+
+def _push_unassigned_due(conn, iid, tip):
+    """담당이 빈 `wait:push` 이슈에 이번 push 의 보류 줄을 남기나(이슈 #20113) — 깨울 push 였고(`_push_carries_merge`) 지난 하루에
+    같은 사유의 줄이 없을 때만. 팀 로그는 모든 PC 가 나눠 봐서, push 마다 PC 마다 쓰면 그 줄이 화면을 덮는다(#2225 와 같은 고장)."""
+    since = (_dt.datetime.now() - _dt.timedelta(days=1)).isoformat(timespec="seconds")
+    if conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND at>=? AND text LIKE '[push 재개 보류]%' AND instr(text, ?) LIMIT 1",
+                    (iid, since, UNASSIGNED_HOLD_WHY)).fetchone():
+        return False
+    return _push_carries_merge(conn, iid, tip)
+
+
+def _unassigned_waiters(conn, where, params, tag):
+    """`mine_clause` 가 뺀 대기자 가운데 담당이 빈 팀 이슈(이슈 #20113) — 보류 행(`hold_why`)으로 돌려준다. `where` 는 부르는
+    쪽 조회의 조건 그대로(보관 조건 포함)이고 `tag` 를 단 것만 남긴다."""
+    clause = tracker.unassigned_clause(conn, "issue_task.id")
+    if clause == "0":
+        return []
+    rows = conn.execute(f"SELECT * FROM issue_task WHERE {where} AND {clause} ORDER BY id", params)
+    return [{**dict(r), "hold_why": UNASSIGNED_HOLD_WHY} for r in rows
+            if tag in (r["tags"] or "").split(",")]
 
 
 def _req_held(conn, row) -> bool:
@@ -2886,6 +2984,7 @@ def push_waiters(conn):
             held.append({**r, "hold_why": why})
         else:
             waiting.append(r)
+    held += _unassigned_waiters(conn, "state<>'done'" + arch, (arch_day,), WAIT_PUSH_TAG)
     return waiting, held
 
 
@@ -3057,7 +3156,9 @@ def merge_waiters(conn, issue_id, rid=0):
     ③ `merge-request --wait` 로 다른 요청을 기다리는 대기자도 깨우지 않는다(이슈 #2360, `_awaits_other`) — `rid` 는
     착지한 머지 요청 번호다(0 이면 모른다). 선행은 `--wait` 마다 쌓여, 이슈만 보면 앞서 기다렸던 이슈의 아무 머지에나
     깨고 태그까지 떼여 진짜 대기가 풀린다. 이 행에는 `awaits`(기다리는 요청 행)가 더 실린다 — 막힌 것이 아니라 제 머지가
-    아직 안 온 것이라 부르는 쪽이 실패로 세지 않는다."""
+    아직 안 온 것이라 부르는 쪽이 실패로 세지 않는다.
+
+    ④ 담당이 빈 팀 이슈(이슈 #20113, `UNASSIGNED_HOLD_WHY`) — 깨우지 않되 보류로 남긴다. 남의 담당은 그 사람 PC 몫이라 뺀다."""
     # 보관 중인 것은 깨우지 않는다(이슈 #712, push 축과 같은 이유). 머지는
     # 발사 시각이 사람 손 밖이라 그 의미가 더 크다 — 바로 아래 `hold` 를
     # 따로 돌려주는 것과 달리, 보관은 **돌아올 날이 이미 정해져 있어** 영구
@@ -3100,6 +3201,9 @@ def merge_waiters(conn, issue_id, rid=0):
                          + " ".join(f"#{d}" for d in others) + " 이 남았다"})
             continue
         waiting.append(r)
+    held += _unassigned_waiters(conn, "state<>'done' AND (parent_id=? OR id IN "
+                                "(SELECT issue_id FROM issue_dep WHERE dep_id=? AND proposed=0))" + _arch,
+                                (issue_id, issue_id, _arch_day), WAIT_MERGE_TAG)
     return waiting, held
 
 
@@ -3165,6 +3269,8 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
         waiting, held = merge_waiters(conn, issue_id, rid)
         for row in held:
             why = row["hold_why"]
+            if why == UNASSIGNED_HOLD_WHY and not wake_self:
+                continue                     # 남의 PC 의 머지 — 그 PC 가 남긴다. PC 마다 쓰면 같은 줄이 팀원 수만큼 쌓인다(이슈 #20113)
             if row.get("awaits"):
                 tracker.add_log(conn, row["id"], f"[머지 대기 유지] {where} 머지 완료({sha[:7]}) — {why} — "
                                                  "깨우지 않는다(그 요청이 착지하면 깨운다)")
@@ -5362,6 +5468,14 @@ if __name__ == "__main__":
             print(f"[batch] steward-expire: {_summary}", file=sys.stderr, flush=True)
     except Exception as _e:                                 # noqa: BLE001
         print(f"[batch] steward-expire 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 작업 중 사라진 회차 알림(이슈 #20112) — 자동 발사 경로들 뒤다. 이 tick 이 방금 다시 띄운 이슈는 마지막 회차가 새 잡이라
+        # 알리지 않는다.
+        _cut = alert_cut_rounds(_now_arg)
+        if _cut:
+            print(f"[batch] round-cut: {_cut}건", file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] round-cut 실패: {_e}", file=sys.stderr, flush=True)
     # 예약 발사 tick(fire_launch_scheds)은 이슈 #354 에서 접었다 — 위 배선
     # 참고. 정리는 **발사 뒤**다 — 방금 띄운 세션은 working 이라 대상이 아니지만,
     # 순서를 뒤집으면 조회 시점과 발사 시점 사이가 벌어져 그 보장이 흐려진다.

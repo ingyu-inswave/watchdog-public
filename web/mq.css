@@ -24,6 +24,7 @@
 .mq .mq-sec:first-child{margin-top:0}
 .mq .mq-sec-h{display:flex;align-items:center;gap:8px;min-height:40px;padding:8px 16px;font-size:14px;line-height:21px;font-weight:600}
 .mq .mq-sec-h .n{font-weight:400;color:var(--muted);font-size:12px;line-height:18px}
+.mq .mq-halts{margin:0;padding:0 16px 8px;font-size:12px;line-height:18px;color:var(--muted);overflow-wrap:anywhere}
 .mq .mq-list{margin:0}
 .mq .mq-more{display:block;margin:0;padding:12px 16px;border-top:1px solid var(--border);font-size:14px;line-height:21px}
 .mq .mq-empty{margin:0;padding:12px 16px;font-size:14px;line-height:21px;color:var(--muted)}

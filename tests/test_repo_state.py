@@ -810,7 +810,7 @@ def test_사람_없이_도는_일_목록(w, monkeypatch):
     tracker.batch_job_create(w.conn, "repo.aa.warm", "", "미리 돌리기", enabled=True, repo_key="aa")
     tracker.batch_job_create(w.conn, "repo.aa.note", "", "요약", enabled=False, repo_key="aa", trigger="merge")
     assert w.judge("aa")["auto"] == [
-        {"when": "머지할 때마다 도는 시험 · 원격 장비가 먼저, 안 되면 이 PC", "what": "머지 게이트",
+        {"when": repo_state.GATE_WHEN + " · 원격 장비가 먼저, 안 되면 이 PC", "what": "머지 게이트",
          "cmd": "bin/rr t --wait\nbin/t --all"},
         {"when": "시험을 건너뛴 머지에서", "what": "짧은 점검", "cmd": "bin/short"},
         {"when": "시험이 실패하거나 충돌하면 · 그 브랜치 폴더에서 권한 확인 없이 뜬다", "what": "고치는 Claude 세션",
@@ -888,14 +888,14 @@ def test_이름_겹침_세_단계():
 
 
 def test_겹친_이름은_명세와_판정이_같이_푼다(w):
-    """꺼진 저장소도 겹침에 든다. 안 겹치면 명세의 `label` 은 그대로다(이름이 없으면 빈 글)."""
+    """꺼진 저장소도 겹침에 든다. 안 겹치면 명세의 `label` 은 그대로다(이름이 없으면 키 — 이슈 #20089, 판정 화면 이름과 같다)."""
     w.repo("aa", manifest("제품"), github="org/product")
     w.repo("bb", manifest("제품"), github="me/product-x")
     w.repo("cc", manifest("따로"))
     w.repo("dd", 'schema = 1\n[repo]\nbase = "develop"\n[gate]\ncmd = ["t"]\n')
     repos.set_enabled(w.conn, "bb", False)
     config.repos_reload()
-    assert {k: s["label"] for k, s in config.repos().items()} == {"aa": "product", "cc": "따로", "dd": ""}
+    assert {k: s["label"] for k, s in config.repos().items()} == {"aa": "product", "cc": "따로", "dd": "dd"}
     assert {j["key"]: j["name"] for j in repo_state.judge_all(w.conn, claude_json=str(w.cj))} == {
         "aa": "product", "bb": "product-x", "cc": "따로", "dd": "dd"}
 

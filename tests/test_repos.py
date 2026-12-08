@@ -604,7 +604,7 @@ def test_probe_missing_manifest_is_no_gate_not_broken(tmp_path, conn):
         assert repos.manifest_absent(er)
         spec, why = repos.spec_of(repos.get(conn, "r1"), er, {})
         assert why == "" and spec == {
-            "label": "", "path": str(clone), "github": "o/n", "base": "develop", "gate": [], "gate_cwd": "",
+            "label": "r1", "path": str(clone), "github": "o/n", "base": "develop", "gate": [], "gate_cwd": "",
             "gate_marks": (), "slots": False, "gate_ledger": False, "submit": None, "no_manifest": True}
     assert repos.verdict_line("r1", er) == "r1: 선언 없음 · 게이트 없음 · 신뢰 아니오"
     assert repos.manifest(conn, "r1") is None                       # 선언 작업(jobs·on)은 없다

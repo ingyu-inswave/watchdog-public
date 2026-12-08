@@ -65,7 +65,8 @@ def env(monkeypatch, tmp_path, server, token=FAKE_TOKEN, prefix="wd-test"):
     tok.write_text(token + "\n" if token else "", encoding="utf-8")
     for k, v in {"SERVER": server, "EDGE_APP_ID": "Edge.Test", "WEB_APP_ID": "watchdog-web",
                  "TOKEN_FILE": str(tok), "DEVICE_PREFIX": prefix,
-                 "QUEUE": str(tmp_path / "webpush-close.json"), "EVENTS": str(tmp_path / "webpush-events.log")}.items():
+                 "QUEUE": str(tmp_path / "webpush-close.json"), "EVENTS": str(tmp_path / "webpush-events.log"),
+                 "CARD": str(tmp_path / "webpush-card.json")}.items():
         monkeypatch.setenv(f"WATCHDOG_WEBPUSH_{k}", v)
     return tok
 

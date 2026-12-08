@@ -461,6 +461,9 @@ def _task_cmd(t):
     return f"관제소 플러그인 작업 {t['run']}" if t["action"] == "plugin" else " ".join(t["run"])
 
 
+GATE_WHEN = "머지 전에 도는 시험 · 브랜치가 기준 브랜치 최신을 이미 담았으면 건너뛴다"
+
+
 def _auto(r, facts):
     """선언이 사람 없이 돌리는 것과, 머지가 실패하면 관제소가 띄우는 고치는 세션(결정 42). `[submit]` 은 실행하는 곳이 없어
     빠지고, 손으로 미는 push 도 빠진다. 명세를 못 만들면 빈 목록이다."""
@@ -475,7 +478,10 @@ def _auto(r, facts):
         add("머지할 때마다 시험 앞에서", "원 저장소 따라 받기", " ".join(spec["sync"]["cmd"]))
     rem, gate = spec.get("remote"), " ".join(spec["gate"])
     if gate:                                       # 선언이 없는 저장소는 게이트가 없다(이슈 #20089 작업 5)
-        add("머지할 때마다 도는 시험" + (" · 원격 장비가 먼저, 안 되면 이 PC" if rem else ""), "머지 게이트",
+        # 기록 저장소가 아니면 브랜치가 기준 브랜치 최신을 이미 담았을 때 워커가 시험을 건너뛴다(`merge_worker` 의 `gate_ran`,
+        # 이슈 #20089) — 「머지할 때마다」라고 적으면 건너뛴 머지를 본 사람이 고장으로 읽는다.
+        when = "머지할 때마다 도는 시험" if spec.get("gate_ledger") else GATE_WHEN
+        add(when + (" · 원격 장비가 먼저, 안 되면 이 PC" if rem else ""), "머지 게이트",
             f"{' '.join([rem['client'], *rem['args']])}\n{gate}" if rem else gate)
     if spec.get("skip_check"):
         add("시험을 건너뛴 머지에서", "짧은 점검", " ".join(spec["skip_check"]["cmd"]))

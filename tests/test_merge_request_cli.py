@@ -449,3 +449,111 @@ def test_main_without_local_registry_leaves_repo_key_to_server(mod, monkeypatch)
     assert q["repo"] == ["demo"]
 
 
+
+
+# ── 발행 빠른 검사(이슈 #20102) ─────────────────────────────────────────────
+# 머지 게이트의 발행 레인이 개인 리터럴·고객사 이름으로 빨강을 내 큐가 두 번 섰다(큐 2325·2329). 관제소 저장소
+# 등록이면 보내기 전에 바꾼 파일만 잰다. 이 파일도 발행 트리라 견본은 조각을 이어 짓는다.
+
+PRIV_IP = ".".join(("10", "20", "30", "40"))
+CUSTOMER = "Zor" + "ban"                                   # 지어낸 고객사 이름
+
+
+@pytest.fixture
+def quiet_site(monkeypatch, tmp_path):
+    """고객사 목록은 임시 파일, 이 머신의 신원 값은 읽지 않는다."""
+    import pubgate
+    names = tmp_path / "names.txt"
+    names.write_text(CUSTOMER + "\n", encoding="utf-8")
+    monkeypatch.setattr(pubgate, "_site_customer_file", lambda: str(names))
+    monkeypatch.setattr(pubgate, "local_values", lambda root=None: [])
+    return names
+
+
+def _branch_repo(tmp_path, files, prefix="", delete=()):
+    """main 에 `keep.py`·`gone.py`, 브랜치 `feat` 에 `files` 를 더하고 `delete` 를 지운 저장소 → 경로."""
+    repo = _repo(tmp_path / "wdrepo")
+    pre = repo / prefix if prefix else repo
+    pre.mkdir(parents=True, exist_ok=True)
+    for n in ("keep.py", "gone.py"):
+        (pre / n).write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "checkout", "-qb", "feat")
+    for rel, text in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    for rel in delete:
+        (repo / rel).unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "feat")
+    _git(repo, "checkout", "-q", "main")
+    return repo
+
+
+def test_precheck_reports_changed_file_hits_from_branch_tip(mod, tmp_path, quiet_site):
+    """브랜치 끝의 글을 잰다(체크아웃은 main) — 지운 파일·발행 제외 자리·안 바꾼 파일은 안 본다."""
+    repo = _branch_repo(tmp_path, {"lit.py": f"x = 1\nH = '{PRIV_IP}'\n", "clean.py": "y = 2\n",
+                                   f"docs/{CUSTOMER}.md": "깨끗\n", "c.md": f"site {CUSTOMER}\n",
+                                   "specs/s.md": f"{PRIV_IP}\n"}, delete=("gone.py",))
+    (repo / "keep.py").write_text(f"{PRIV_IP}\n", encoding="utf-8")      # 작업 트리의 안 바꾼 파일 — 안 본다
+    got = mod.publish_precheck({"path": str(repo), "base": "main"}, "feat", "")
+    assert got == ["lit.py:2 · priv_ip", "c.md:1 · customer", f"docs/{CUSTOMER}.md:0 · customer"]
+
+
+def test_precheck_clean_branch_and_unmeasurable(mod, tmp_path, quiet_site):
+    repo = _branch_repo(tmp_path, {"clean.py": "y = 2\n"})
+    spec = {"path": str(repo), "base": "main"}
+    assert mod.publish_precheck(spec, "feat", "") == []
+    assert mod.publish_precheck(spec, "no-such-branch", "") is None
+    assert mod.publish_precheck({"path": str(tmp_path / "nope"), "base": "main"}, "feat", "") is None
+
+
+def test_precheck_only_looks_inside_console_dir_and_honours_team_literals(mod, tmp_path, quiet_site):
+    """관제소 디렉터리가 레포 안 하위 자리면 그 밖은 안 보고 접두를 뗀 경로로 잰다. 플러그인의 팀 공용 글자는 브랜치
+    끝의 `plugin.py` 에서 읽어 그 안에서만 받는다."""
+    pre = "tools/wd"
+    repo = _branch_repo(tmp_path, {
+        "outside.py": f"{PRIV_IP}\n",
+        f"{pre}/plugins/teamy/plugin.py": f"TEAM_LITERALS = frozenset({{{PRIV_IP!r}}})\n",
+        f"{pre}/plugins/teamy/svc.py": f"{PRIV_IP}\n",
+        f"{pre}/plugins/other/svc.py": f"{PRIV_IP}\n"}, prefix=pre)
+    got = mod.publish_precheck({"path": str(repo), "base": "main"}, "feat", pre)
+    assert got == ["plugins/other/svc.py:1 · priv_ip"]
+
+
+def test_console_prefix_only_for_this_console_repo(mod, tmp_path):
+    """이 CLI 가 든 트리의 저장소일 때만 접두를 준다 — 다른 저장소(EdgeSquare 등)엔 None."""
+    assert mod.console_prefix({"path": str(_repo(tmp_path / "other")), "base": "main"}) is None
+    assert mod.console_prefix({"path": "/nonexistent/x"}) is None and mod.console_prefix(None) is None
+    if mod.git_common_dir(mod.ROOT):
+        assert mod.console_prefix({"path": mod.ROOT}) is not None
+
+
+def test_main_refuses_registration_on_hits_without_printing_text(mod, monkeypatch, tmp_path, quiet_site, capsys):
+    repo = _branch_repo(tmp_path, {"lit.py": f"H = '{PRIV_IP}'\n"})
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "path", str(repo))
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "base", "main")
+    monkeypatch.setattr(mod, "console_prefix", lambda spec: "")
+    _no_send(monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        mod.main(["x", "7", "feat", "--green", "초록", "--repo", "claude"])
+    assert e.value.code == 1
+    err = capsys.readouterr().err
+    assert "등록하지 않았다 — 바꾼 파일에 발행 게이트가 걸 글자가 있다(1곳):" in err
+    assert "lit.py:1 · priv_ip" in err and "{wd_dir}" in err
+    assert PRIV_IP not in err
+
+
+def test_main_sends_when_clean_or_not_the_console_repo(mod, monkeypatch, tmp_path, quiet_site):
+    repo = _branch_repo(tmp_path, {"lit.py": f"H = '{PRIV_IP}'\n"})
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "path", str(repo))
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "base", "main")
+    # 관제소 저장소가 아니면(접두 None) 적중이 있어도 검사 없이 보낸다.
+    monkeypatch.setattr(mod, "console_prefix", lambda spec: None)
+    assert _capture(mod, monkeypatch, ["x", "7", "feat", "--green", "초록", "--repo", "claude"])["branch"] == ["feat"]
+    clean = _branch_repo(tmp_path / "c", {"ok.py": "y = 2\n"})
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "path", str(clean))
+    monkeypatch.setattr(mod, "console_prefix", lambda spec: "")
+    assert _capture(mod, monkeypatch, ["x", "7", "feat", "--green", "초록", "--repo", "claude"])["branch"] == ["feat"]

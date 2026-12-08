@@ -6,6 +6,19 @@ import ops
 import pytest
 from helpers import argv_hosts, fake_infra, stray_ipv4
 
+_RELAY_HOST = "relay-host.test"
+
+
+@pytest.fixture(autouse=True)
+def _relay_host(monkeypatch):
+    """relay 호스트 기본값은 비어 있다(이슈 #20089) — 이 파일의 시험은 relay 를 쓰는 자리를 재니 호스트를 준다.
+    두 모듈 다 import 때 읽으니 환경변수가 아니라 모듈 값을 바꾼다."""
+    monkeypatch.setattr(ops, "RELAY_SSH_HOST", _RELAY_HOST)
+    monkeypatch.setattr(ops, "RELAY_SSH", ops.RELAY_SSH[:-1] + [_RELAY_HOST])
+    monkeypatch.setattr(console, "RELAY_SSH", console.RELAY_SSH[:-1] + [_RELAY_HOST])
+    monkeypatch.setattr(console, "RELAY_STATUS_CMD",
+                        console.RELAY_SSH + console.RELAY_STATUS_CMD[len(console.RELAY_SSH):])
+
 
 def test_relay_answer_registered_with_params():
     op = ops.get("relay-answer", {"track": "demo", "answer": "네"})
@@ -488,6 +501,24 @@ def test_dashboard_survives_relay_failure_and_says_so(monkeypatch):
     assert "등록된 트랙이 없다" not in out
 
 
+def test_relay_host_default_is_empty():
+    """relay 호스트를 안 준 자리는 남의 호스트로 ssh 하지 않는다(이슈 #20089 — 옛 기본값은 소유자 호스트였다)."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if k != "WATCHDOG_RELAY_SSH"}
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = subprocess.run([sys.executable, "-c", "import ops; print(repr(ops.RELAY_SSH_HOST))"],
+                         cwd=root, env=env, capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == "''", out.stderr
+
+
+def test_dashboard_relay_off_is_quiet(monkeypatch):
+    """relay 를 안 쓰는 자리는 경고가 아니라 「안 씀」 한 장이다(이슈 #20089)."""
+    fake_infra(monkeypatch)
+    out = console.render_dashboard(_snap(), console.RELAY_OFF, None)
+    assert "안 씀" in out and "WATCHDOG_RELAY_SSH" in out
+    assert "물어보지 못했다" not in out
+
+
 # ── ⑧ 동작 spec 의 after·back(판 C Task 1) ─────────────────────────────────
 
 def test_handle_op_runs_after_hook(monkeypatch, capsys):
@@ -711,3 +742,30 @@ def test_page_token_is_empty_under_ticket(monkeypatch):
     finally:
         config.set_request_base(None)
     assert auth.page_token() == "s3cr3t-write-token"
+
+
+def test_ticket_preview_pending_snapshot_is_isolated_refresh(preview_snap, relay_srv, monkeypatch):
+    """표로 연 미리보기가 「스냅샷 준비 중」이면 격리 머리를 단 짧은 새로고침 문서다 — 콘솔 크롬(`ui.page`)이면 접기가
+    빈 404 로 만들어 iframe 이 다시 오지 않는다(이슈 #20059 판 1 Minor, 판 3 Task 5). 사내 요청은 지금처럼 콘솔 화면이다."""
+    import time
+
+    import codecache
+    import ui
+    monkeypatch.setattr(ui, "_page_token", lambda: "s3cr3t-write-token")
+    monkeypatch.setattr(codeview, "get_snap", lambda *_a: codecache.Pending(since=time.time()))
+    path = f"/code/edge/{preview_snap.sha}/preview/{DOC}/index.html"
+    status, h, body = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
+    assert status == 200, body[:200]
+    assert isolate.sandboxed(list(h.items()))
+    assert h["referrer-policy"] == "no-referrer" and h["access-control-allow-origin"] == "*"
+    assert b'<meta http-equiv="refresh" content="3">' in body
+    assert b"s3cr3t" not in body and b"data-token" not in body
+    # 사내 요청은 콘솔 화면(새로고침 크롬) 그대로다
+    with LiveConsole() as lc:
+        s_in, h_in, b_in = _inside(lc, path)
+    assert s_in == 200 and "content-security-policy" not in h_in and "준비 중".encode() in b_in
+    # 시한을 넘긴 잠금이면 같은 격리 문서지만 새로고침하지 않는다
+    monkeypatch.setattr(codeview, "get_snap", lambda *_a: codecache.Pending(since=0))
+    status, h, body = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
+    assert status == 200 and isolate.sandboxed(list(h.items()))
+    assert b"refresh" not in body and "오래 걸린다".encode() in body

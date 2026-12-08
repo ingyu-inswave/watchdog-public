@@ -64,7 +64,8 @@ def test_emit_stores_and_sends(monkeypatch):
         assert row["read_at"] is None
         assert len(sent) == 1
         assert sent[0] == {"kind": "batch", "title": "배치 실패", "body": "x",
-                           "url": "/batch", "prio": 3, "tags": [], "seq": f"n{row['id']}"}
+                           "url": "/batch", "prio": 3, "tags": [], "seq": f"n{row['id']}",
+                           "cls": "info", "slot": f"i{row['id']}"}       # 갈래·표지(이슈 #20072)
     finally:
         conn.close()
 

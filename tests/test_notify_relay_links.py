@@ -76,6 +76,21 @@ def test_prefix_boundary():
     assert notify.outside_note({"url": B + "/a", "actions": None}, base=B + "/", outside=O + "/")["url"] == O + "/a"
 
 
+def test_outside_note_local_port_goes_offsite(https_console_base):
+    """이 머신 포트(관제소 호스트의 다른 포트)는 `<사외>/offsite/<스킴>/<호스트:포트>/…` 로 — url 과 view 단추만, http 단추는
+    그대로(이슈 #20059 판 3, 설계 4.3). 관제소 주소 아래는 지금처럼 `<사외>/…`."""
+    base = https_console_base
+    app = "http://192.0.2.8:8104"
+    n = {"url": app + "/a", "actions": [{"action": "view", "url": app + "/b"}, {"action": "http", "url": app + "/c"},
+                                        {"action": "view", "url": base + "/issues/3"}]}
+    got = notify.outside_note(n, base=base, outside=O)
+    assert got["url"] == O + "/offsite/http/192.0.2.8:8104/a"
+    assert [a["url"] for a in got["actions"]] == [O + "/offsite/http/192.0.2.8:8104/b", app + "/c", O + "/issues/3"]
+    # 관제소 포트·판정 밖 호스트는 새 꼴로 가지 않는다
+    for keep in ("http://other.example:8104/x", "https://192.0.2.8:80971/x"):
+        assert notify.outside_note({"url": keep}, base=base, outside=O)["url"] == keep
+
+
 def test_direct_or_switch_off_unchanged(monkeypatch, conn):
     for kv in ({},                                                                       # 아무것도 안 만짐
                {"relay.links": "direct", "relay.enabled": "1", "relay.owner_login": "Alice"},
@@ -142,6 +157,18 @@ def test_relay_links_spec():
     assert defaults.accepts("relay.links", "outside") and not defaults.accepts("relay.links", "both")
     names = set(defaults.keys())
     assert relay_client.K_ENABLED not in names and relay_client.K_OWNER not in names
+
+
+def test_outside_links_is_the_dispatch_rewrite(monkeypatch, conn):
+    """`outside_links` — `_dispatch` 와 같은 바꾸기를 발송처가 스스로 짓는 note(웹 푸시 맨 위 카드)에도. 꺼져 있으면 그대로."""
+    monkeypatch.setattr(notify.config, "OPS_SVC_BASE", B)
+    monkeypatch.setattr(teamapi, "url", lambda: TEAM)
+    assert notify.outside_links(_note()) == _note()
+    _set(conn, **{"relay.links": "outside", "relay.enabled": "1", "relay.owner_login": "Alice"})
+    note = _note()
+    got = notify.outside_links(note)
+    assert got["url"] == TEAM + "/c/alice/issues/12" and got["actions"][0]["url"] == TEAM + "/c/alice/merge"
+    assert note == _note()
 
 
 def test_outside_pair_opens_settings_once(monkeypatch, conn):

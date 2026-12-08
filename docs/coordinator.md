@@ -3,12 +3,12 @@
 > 관제소 이슈 #841(2026-10-01~02)의 SOT다. `tools/watchdog/CLAUDE.md` 「상세 SOT」 표가 가리킨다.
 > 이슈 조정자가 큰 일을 조각 이슈로 쪼개 띄우는 흐름, 조각 사건 배달, 모든 이슈에 거는 산 세션 가드와 인계 잠금을
 > 다룬다. 이 코드를 고치거나 그 동작을 따져야 하는 Claude 세션이 읽는다. 설계는
-> [`specs/2026-10-01-coordinator-session-design.md`](../specs/2026-10-01-coordinator-session-design.md)
+> `specs/2026-10-01-coordinator-session-design.md`
 > 이고, 실행 중에 spec 과 다르게 정한 것은
-> [`plans/2026-10-01-coordinator-session.md`](../plans/2026-10-01-coordinator-session.md) 끝의 「결정
+> `plans/2026-10-01-coordinator-session.md` 끝의 「결정
 > 이력」에 있다. 이 문서는 코드를 기준으로 적었다. spec 문구와 코드가 다른 자리는 코드를 따랐다. 용어는
 > [`GLOSSARY.md`](../GLOSSARY.md) 를 따른다. 사람이 읽는 사용 안내는
-> [`coordinator-guide.html`](coordinator-guide.html)이고, 이슈 조정자의 역할 지시문은
+> `coordinator-guide.html`이고, 이슈 조정자의 역할 지시문은
 > [`prompts/coordinator.md`](../prompts/coordinator.md), 모듈 한 줄 색인은 [`components.md`](components.md) 다.
 
 ## 이 문서를 읽는 길

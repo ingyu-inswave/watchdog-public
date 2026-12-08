@@ -460,6 +460,13 @@ def get(conn, key):
     return dict(row) if row else None
 
 
+def find_target(conn, target):
+    """대상 글자(`scheme://호스트(소문자):포트` 또는 폴더·파일 경로)로 행 하나 또는 None(이슈 #20059 판 3). 지우기(`purge`)는
+    하지 않는다 — 낡은 행은 다음 등록·목록이 지운다. `/offsite/<스킴>/…` 안내 화면과 결정 카드가 이미 등록된 대상인지 본다."""
+    row = conn.execute("SELECT * FROM show WHERE target=?", (target,)).fetchone()
+    return dict(row) if row else None
+
+
 def register(conn, target, *, issue, title, session, now):
     """대상을 등록한다 → (행, 이미 있었나). 같은 대상이면 있던 행(제목·이슈는 새 값이 있을 때만 고친다).
 
@@ -505,6 +512,45 @@ def register(conn, target, *, issue, title, session, now):
     if replaced:
         row["replaced"] = replaced
     return row, existing
+
+
+INTERNAL_ONLY_MARK = "(사내 전용)"
+_CARD_URL = re.compile(r"https?://[^\s<>\"'`]+")
+_CARD_SEE = re.compile(r"^\s*볼\s*것\s*[:：]\s*(.*?)\s+https?://")
+_CARD_TAIL = ".,;)」』"
+
+
+def card_refusals(conn, text, *, issue):
+    """결정 카드 글 속 「이 머신 포트」 주소를 등록해 본다(설계 4.4) → 못 연 것마다 (주소, 까닭). 빈 목록이면 카드를 받는다.
+
+    ` — ` 로 나뉜 한 칸(배경 칸·볼 것 칸)에 `(사내 전용)` 이 있으면 그 칸의 주소는 건너뛴다. 이미 등록됐고 지금도
+    열리는 대상(`check_live` 가 빈 값)은 다시 등록하지 않는다. 행이 있어도 다른 폴더의 서버가 포트를 물려받았거나 꺼졌으면 `register` 로
+    다시 잰다 — 물려받은 포트는 새 열쇠가 되고 꺼진 포트는 거절된다. 같은 origin 은 한 번만 잰다. 판정(`config.port_origin`) 밖의 주소(관제소, 바깥, 사내 전용 origin)는 보지 않는다 —
+    사내 전용 origin 은 지금처럼 `/offsite/` 안내 화면 몫이다. 볼 것 칸이면 그 라벨을 등록 이름으로 준다."""
+    out, seen = [], set()
+    for seg in (text or "").split(" — "):
+        if INTERNAL_ONLY_MARK in seg:
+            continue
+        m = _CARD_SEE.match(seg)
+        label = m.group(1).strip() if m else ""
+        for u in _CARD_URL.findall(seg):
+            u = u.rstrip(_CARD_TAIL)          # 글 속 주소가 「…html.」 처럼 문장부호로 끝나는 경우
+            try:
+                p = urllib.parse.urlsplit(u)
+            except ValueError:
+                continue
+            origin = config.port_origin(p.scheme, p.netloc)
+            if origin is None or origin in seen:
+                continue
+            seen.add(origin)
+            row = find_target(conn, origin)
+            if row is not None and not check_live(row):
+                continue
+            try:
+                register(conn, u, issue=issue, title=label, session="", now=tracker._now())
+            except Refused as e:
+                out.append((u, str(e)))
+    return out
 
 
 def list_rows(conn, now):

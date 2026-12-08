@@ -165,6 +165,7 @@ def test_cut_gate_effect_job_is_self_contained_and_friday():
     job = batch.CATALOG["cut-gate-effect"]
     assert job["action"] == "session"
     assert job["seed"] == [("4", "08:50")]      # 4 = 금요일(datetime.weekday)
+    assert job["seed_enabled"] is False         # 작성자 기록을 재는 잡 — 새 설치에는 꺼진 채(이슈 #20117)
     p = job["payload"]
     assert "decisions.jsonl" in p               # 무엇을 읽는지
     assert "다시 재지 마라" in p and "2.8세대" in p   # 기준선이 박혀 있다

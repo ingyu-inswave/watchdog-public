@@ -399,7 +399,9 @@ def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
             row = tracker.get(conn, origin)
             new = tracker.create(conn, title, body=f["body"], size=f["size"],
                                  tags=tracker.norm_tags(f"{tracker.NO_LAUNCH_TAG},{HOLD_TAG},{repo_tag}"), owner="",
-                                 req_id=requirement.req_of(row), inherit_req=False)
+                                 req_id=requirement.req_of(row), inherit_req=False,
+                                 # 판 밖 등록은 부모를 잇지 않아 팀 승계(`teamsync.inherit`)를 못 탄다 — 담당은 원 이슈의 것(이슈 #20113)
+                                 assignee=(row.get("assignee") or None) if tracker.teamsync_for_issue(conn, origin) else None)
             if not new:
                 raise RuntimeError("새 이슈를 만들지 못했다")
             done.append(f"#{new} 생성(hold:no-launch·위임대기)")

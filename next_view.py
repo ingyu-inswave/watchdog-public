@@ -935,6 +935,8 @@ def turn_text(ctx, today=None):
                 f"{pan}{day} {reserve.WAKE_AT} 에 {n}회차가 뜬다. 지금 할 일은 없다")
     if k == "wait":
         tag, ids = t["wait"]["tag"], t["wait"]["ids"]
+        if t.get("unassigned"):              # 팀 이슈는 담당 PC 만 깨운다 — 「지금 할 일은 없다」가 거짓이다(이슈 #20113)
+            return t["short"], f"{t['word'].removeprefix('예약 · ')} 뜨게 하려면 담당을 넣어야 한다"
         if tag == "wait:push":
             return "다음 push 뒤에 돈다", f"push 가 끝나는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
         if tag == "wait:slot":

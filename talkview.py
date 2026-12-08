@@ -28,6 +28,7 @@ import issue_report
 import sessionchat
 import sessionctl
 import sessionwake
+import slashcmds        # 「/」 목록의 받는 세션 스킬·명령(이슈 #20099)
 import talkacts         # ⋮ 메뉴 이름·「모델 바꿈」 줄·띄우기 갈래(이슈 #20061)
 import talkflow
 import talkhl
@@ -1280,7 +1281,7 @@ DRAWER_PIC, DRAWER_CAM, DRAWER_FILE, DRAWER_SID = "사진", "카메라", "파일
 # 보내기 길게 누르기 메뉴(이슈 #2395 C) — (보내는 때 `when`, 이름, 설명). 서버 계약은 `sessionchat` POST 의 `when`
 SEND_WHEN = (("now", "지금 끼워 넣기", "도구 뒤에 읽힌다"), ("after", "끝난 뒤 보내기", "이 턴이 끝나면 넘긴다"),
              ("stop", "멈추고 보내기", "지금 도구가 끝나면 세우고 넘긴다"))
-QUICK_LABEL = "빠른 명령"
+QUICK_LABEL = "빠른 명령과 스킬"
 
 
 def _round_label(th):
@@ -1439,13 +1440,32 @@ def _quick_of(issue):
     return fieldstart.quick_commands(issue)
 
 
-def _form_html(token, iid, recv, lock, who="", th=None, quick=False, *, saved=(), mine=0):
+def render_slash(conn, iid, *, sid, registry):
+    """GET /issues/<id>/talk/slash?sid= → (코드, JSON 글)(이슈 #20099). 없는 이슈 404 `""`, 아니면 `{"items"}` — 기술지원 빠른 명령
+    (`_quick_of`, 앞)에 받는 세션이 부를 수 있는 스킬·명령(`slashcmds.listing`)을 잇는다. 받는 세션 폴더는 등록부의 그 `sid` 행
+    `cwd`, 없으면 이슈의 띄울 폴더(`repos.launch_cwd`), 그것도 못 풀면 None(사용자·플러그인 것만). **아무것도 쓰지 않는다.**"""
+    issue = tracker.get(conn, iid)
+    if issue is None:
+        return 404, ""
+    sid = str(sid or "")
+    cwd = next((r.get("cwd") for r in (registry or []) if sid and r.get("cwd")
+                and (r.get("sid") == sid or (len(sid) >= 8 and str(r.get("sid") or "").startswith(sid)))), None)
+    if not cwd:
+        import repos    # 함수 안 — 저장소 표는 이 길에서만 읽는다
+        try:
+            cwd = repos.launch_cwd(conn, iid)
+        except Exception:   # noqa: BLE001 — 못 풀면 사용자·플러그인 것만 보인다
+            cwd = None
+    return 200, json.dumps({"items": _quick_of(issue) + slashcmds.listing(cwd)}, ensure_ascii=False)
+
+
+def _form_html(token, iid, recv, lock, who="", th=None, *, saved=(), mine=0):
     """바닥 칸 작성 폼 — 옛 정보 면 패널(`sessionchat.render_panel`, 이슈 #2245 에서 걷음)의 붙박이 폼을 옮겼다(보내기
     POST 는 그대로). 받는 세션은 숨은 칸 `sid`
     (시트가 바꾼다). 글 칸 앞 `.tk-whoslot` 이 받는 세션 칩 자리다(`who` 는 처음 그린 열쇠 줄 `_who_piece`, #2291). 잠금이면
     글 칸·클립을 막고 보내기 자리에 정보 면 띄우기 링크와 안내를 둔다(판단 26). 폰 꼴 조각(#2395) — 칩 뒤 ＋ 단추, 끝에 ＋ 서랍
     (`th` 는 받는 세션 실 — 서랍의 「n회차」, `saved`·`mine` 은 서랍 칸 차례 저장값과 내 글 수 — `_drawer_html`), 보내기 길게
-    누르기 메뉴, `quick` 이면 「/」 빠른 명령 목록 자리."""
+    누르기 메뉴, 「/」 목록 자리(이슈 #20099 부터 모든 이슈 — 받는 세션 스킬을 `talk/slash` 로 받는다)."""
     off = " disabled" if lock in LOCK_FORM else ""
     dis = ' aria-disabled="true"' if off else ""
     if lock in LOCK_FORM:
@@ -1472,7 +1492,7 @@ def _form_html(token, iid, recv, lock, who="", th=None, quick=False, *, saved=()
             # Ctrl Enter 는 sessionchat.js 가 받아 단축키를 꺼도 먹는다(own_send)
             + ui.compose_hint("보내기", own_send=True)
             + _send_when_html()
-            + (f'<div class="tk-quick" role="listbox" aria-label="{QUICK_LABEL}" hidden></div>' if quick else "")
+            + f'<div class="tk-quick" role="listbox" aria-label="{QUICK_LABEL}" hidden></div>'
             # 서랍 위 안내 줄 그릇(결정 34 — 순서 바꾸기 동안의 안내·저장 실패 경고·알림, 안은 `web/talkdrawer.js` 가 짓는다)
             + '<div class="tk-dhint" role="status"></div>'
             + _drawer_html(iid, th, off, saved=saved, mine=mine) + '</form>')
@@ -1604,7 +1624,7 @@ def render_page(token, iid, *, session="", agents, registry):
             # 빌린다, 안은 `web/talkdrawer.js` 가 짓는다)
             + f'<div class="tk-dbar" role="group" aria-label="{DRAWER_BAR}" hidden></div>'
             + f'<div class="tk-mwarn" role="status" hidden></div><div class="tk-mnav" role="group" aria-label="{MINE_NAV}" hidden></div>'
-            + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys()), th=first, quick=bool(quick),
+            + _form_html(token, iid, recv, lock, _who_piece(first, sessionchat._Keys()), th=first,
                          saved=dsaved, mine=nmine)
             + '</div>')
     # 칠한 칸의 토큰 색은 `/code` 와 같은 `hl_css` 그대로(판단 56) — 대화 면 CSS 가 뒤에 와서 바탕·`.cs`·줄 그릇을 덮는다
@@ -1614,8 +1634,10 @@ def render_page(token, iid, *, session="", agents, registry):
     body = (f'{codeview.hl_css()}{_theme_hl_css()}<style>{talk_css}</style>'
             f'<div id="sessionchat" class="sc talk" data-iid="{iid}" data-live="{live}" '
             f'data-flow="{ui.base()}/issues/{iid}/talk/flow" data-session="{ui.esc(session)}" data-lock="{ui.esc(lock)}" '
-            # 「/」 빠른 명령(#2395 C2) — 기술지원 이슈만 목록이 있다. 빈 목록이면 싣지 않는다(입력칸이 목록을 안 연다)
+            # 「/」 빠른 명령(#2395 C2) — 기술지원 이슈만 실린다(빈 목록이면 안 싣는다). 목록 앞에 선다
             + (f'data-quick="{ui.esc(json.dumps(quick, ensure_ascii=False))}" ' if quick else '')
+            # 받는 세션 스킬·명령(이슈 #20099) — 모든 이슈. 첫 「/」 에 sid 마다 한 번 받는다
+            + f'data-slash="{ui.base()}/issues/{iid}/talk/slash" '
             # 문서는 굴리지 않는다(흐름 상자가 굴린다) — 셸의 당기기 새로고침이 흐름 위로 굴리기를 가로채지 않게 끈다
             + 'data-no-ptr>'
             f'{_theme_boot()}{head}{_dec_html(iid, ndec, len(drows), len(drows) - ndec)}{tl_panel}{chip}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'

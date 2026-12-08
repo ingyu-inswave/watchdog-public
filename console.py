@@ -574,6 +574,16 @@ ASSET_STATIC = {
     "console-icon-team-512.png": ("image/png", "public, max-age=86400"),
 }
 
+# 폰 알림 작은·큰 아이콘(이슈 #20072) — 서비스 워커가 고정 이름으로 가리킨다.
+# 작은(badge-*-96, 흰 글리프 알파)·큰(notif-*-192, 색 원) 둘 다 assets/make-badges 가 굽는다.
+NOTIF_ASSETS = (
+    "badge-assignment-96.png", "badge-check_circle_outline-96.png", "badge-forum-96.png",
+    "badge-sync-96.png", "badge-notifications-96.png",
+    *(f"notif-count-{n}-192.png" for n in (*range(1, 10), "9plus")),
+    "notif-calm-192.png", "notif-unknown-192.png", "notif-todo-192.png", "notif-reply-192.png",
+)
+ASSET_STATIC.update({n: ("image/png", "public, max-age=86400") for n in NOTIF_ASSETS})
+
 def _asset_bytes(name):
     """배포 디렉터리 assets/ 의 정적 파일 바이트 — 허용 목록의 고정 이름만."""
     if name not in ASSET_STATIC:
@@ -674,9 +684,9 @@ def parse_issue_path(path):
         return None, ""
     if len(parts) == 4 and parts[2] == "session" and parts[3] == "kill":
         return iid, "session/kill"
-    # 대화 면 조각(이슈 #2245 설계 6.1·6.5, 판 3 기록 그림 `img`, 결정 카드 `deccard` — 이슈 #2403 판단 42, 내 글 목록 `mine`
-    # — 이슈 #20071) — `session/kill` 과 같은 4조각 예외. GET 갈래만 받고 동작 표에 칸이 없어 POST 는 404.
-    if len(parts) == 4 and parts[2] == "talk" and parts[3] in ("flow", "state", "tool", "img", "deccard", "mine"):
+    # 대화 면 조각(이슈 #2245 설계 6.1·6.5, 판 3 기록 그림 `img`, 결정 카드 `deccard` — 이슈 #2403 판단 42, 내 글 목록 `mine` — 이슈 #20071,
+    # 「/」 목록 `slash` — 이슈 #20099) — `session/kill` 과 같은 4조각 예외. GET 갈래만 받고 동작 표에 칸이 없어 POST 는 404.
+    if len(parts) == 4 and parts[2] == "talk" and parts[3] in ("flow", "state", "tool", "img", "deccard", "mine", "slash"):
         return iid, f"talk/{parts[3]}"
     action = parts[2] if len(parts) > 2 else ""
     if len(parts) > 3 or action not in ("", "state", "set", "delete", "log", "session",
@@ -931,6 +941,15 @@ def parse_log_path(path):
         return None, None, ""
 
 
+def parse_log_check_path(path):
+    """/issues/<id>/log/check → id, 아니면 None(결정 글 미리 검사 — `bin/issue-ask`). 정확한 네 조각만 받는다. 이 길이 없는 옛 콘솔은
+    `parse_log_path` 가 404 로 돌려준다 — 폼 칸으로 얹으면 옛 콘솔이 모르는 칸을 흘려 결정을 써 버린다."""
+    parts = path.split("/")
+    if len(parts) != 5 or parts[3:] != ["log", "check"]:
+        return None
+    return parse_issue_path(f"/issues/{parts[2]}")[0]
+
+
 def parse_inbox_path(path):
     """/inbox/<id>[/<action>] → (id, action). 형식이 어긋나면 (None, '').
 
@@ -1056,6 +1075,7 @@ def report_download_headers(iid, rid, want):
 
 
 NOT_ASKED = object()   # "물어보지 않았다" — "없다"와도 "실패했다"와도 다르다
+RELAY_OFF = object()   # relay 대상을 설정하지 않은 자리(`WATCHDOG_RELAY_SSH` 빔, 이슈 #20089) — 경고가 아니다
 
 
 def _track_summary(tracks, tracks_error):
@@ -1067,6 +1087,12 @@ def _track_summary(tracks, tracks_error):
     if tracks_error is not None:
         return ui.alert("relay 상태를 물어보지 못했다", tracks_error,
                         "트랙이 없는 것과 다르다 — 도는 판이 있을 수 있다.")
+    if tracks is RELAY_OFF:
+        return ('<div class="card"><div class="card-head">'
+                '<span class="card-title">relay 트랙</span>'
+                f'{ui.pill("idle", "안 씀")}</div>'
+                '<p class="meta">relay 를 쓰지 않는 자리다 — 쓰려면 콘솔 환경 '
+                '<code>WATCHDOG_RELAY_SSH</code> 에 relay 가 도는 호스트를 준다.</p></div>')
     if tracks is NOT_ASKED:
         # 호출자가 relay 를 아예 안 물어봤다. 이걸 "없다"로 그리면 **인자를 빠뜨린
         # 호출자가 경고가 아니라 거짓말을 받는다**(리뷰 I-5).
@@ -2053,8 +2079,9 @@ def handle_sessions_cleanup(form):
     return 200, "", "/sessions?view=rounds"
 
 
+# 호스트 기본값은 비어 있다 — 비면 relay 를 안 쓰는 자리다(`ops.RELAY_SSH_HOST` 주석, 이슈 #20089).
 RELAY_SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-             os.environ.get("WATCHDOG_RELAY_SSH", "esq-tower")]
+             os.environ.get("WATCHDOG_RELAY_SSH", "")]
 RELAY_STATUS_CMD = RELAY_SSH + ["python3", "~/.claude/tools/relay/relay.py",
                                 "status", "--json"]
 RELAY_PENDING_DIR = "~/.claude/tools/relay/pending"
@@ -3143,6 +3170,18 @@ def handle_confirm(name, token, params=None):
 _OFFSITE_HOSTPORT = re.compile(r"(?:[0-9A-Za-z.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?")
 
 
+# 주소 조각(`#…`)은 서버에 오지 않는다(이슈 #20059 판 3 리뷰) — 화면이 `location.hash` 를 원래 주소 셋(글·복사 칸·열기 링크)과 「열기」
+# 폼의 `action` 에 잇는다. 폼을 보낸 주소에 조각이 있어야 302 로 간 `/show/…` 가 그것을 물려받는다(매뉴얼 비교의 `#<안내서>`).
+OFFSITE_HASH_JS = """(function(){
+  /* 서버가 그린 값을 실을 때 한 번 읽어 둔다 — 조각이 바뀌어도 겹쳐 붙지 않는다. 복사 칸은 브라우저가 되살린 값이 아니라 처음 값 */
+  var t=[['offsite-text','textContent'],['offsite-url','value'],['offsite-open','href'],['offsite-register','action']]
+    .map(function(x){var e=document.getElementById(x[0]);return e&&{e:e,p:x[1],base:x[1]==='value'?e.defaultValue:e[x[1]]}})
+    .filter(Boolean);
+  function apply(){t.forEach(function(x){x.e[x.p]=x.base+location.hash})}
+  apply();window.addEventListener('hashchange',apply);
+})();"""
+
+
 def offsite_target(path, query=""):
     """`/offsite/<호스트:포트>/<나머지>` → 원래 사내 주소(목록 밖·꼴이 틀리면 None). 스킴은 목록의 origin 것을 따른다."""
     if not path.startswith(config.OFFSITE_PATH):
@@ -3177,13 +3216,113 @@ def offsite_page(path, query=""):
             '<p>이 링크는 사내 망 전용이라 사외 길로는 열어 주지 못한다.</p>'
             '<p class="meta">이 기기가 사내 망(VPN 포함)에 붙어 있으면 「원래 주소로 열기」로 바로 열린다. '
             '사외(폰 데이터망 등)에서는 눌러도 열리지 않는다 — 사내 망에 붙은 기기에서 아래 주소를 열어라.</p>'
-            f'<p><code>{offsite_abs}</code></p>'
+            f'<p><code id="offsite-text">{offsite_abs}</code></p>'
             f'<p><input id="offsite-url" type="text" readonly value="{offsite_abs}" style="width:100%"></p>'
             '<div class="btns">'
             f'<a class="btn sm" id="offsite-open" href="{offsite_abs}" target="_blank" rel="noopener noreferrer">원래 주소로 열기</a>'
             f'<button type="button" class="btn sm" onclick="{ui.esc(copy_js)}">주소 복사</button></div>'
-            '</div>')
+            f'</div><script>{OFFSITE_HASH_JS}</script>')
     return 200, ui.page("사내 망 전용 링크", body)
+
+
+def _infra_host(headers):
+    """`/infra` 슬롯 링크의 호스트 — 사외 길 요청이면 관제소 주소의 호스트(요청 `Host` 는 `relay` 다, 이슈 #20059 판 3 설계
+    4.3), 아니면 요청 `Host`. 슬롯 링크(`http://<호스트>:<포트>/esq/`)가 관제소 호스트에 붙어야 응답 바꾸기가 「이 머신 포트」로
+    보고 `/offsite/http/…` 로 바꾼다."""
+    if config.request_is_relay():
+        return urllib.parse.urlsplit(config.OPS_SVC_BASE).netloc
+    return headers.get("Host", "")
+
+
+# 「이 머신 포트」 안내(이슈 #20059 판 3, 설계 4.3). 사외 길 응답은 관제소 호스트의 다른 포트(세션이 띄운 미리보기 서버 등)를
+# `/offsite/<스킴>/<호스트:포트>/…` 로 바꿔 낸다(`config.port_origin`). 이 화면이 등록부(`showreg`)를 찾아 등록된 것은
+# `/show/<열쇠>/…` 로 302, 안 된 것은 「열기」(POST, 폼 토큰) 한 번으로 등록해 연다. GET 은 등록하지 않는다. 지금 꼴
+# `/offsite/<호스트:포트>`(code-server·미리보기 8100·터미널)는 첫 마디가 `http`·`https` 가 아니라 갈래가 섞이지 않는다.
+
+def offsite_port(path, query=""):
+    """`/offsite/<스킴>/<호스트:포트>/<나머지>` → (origin, sub) — sub 는 `<나머지>[?질의]`. 판정(`config.port_origin`) 밖·꼴이
+    틀리면 None."""
+    if not path.startswith(config.OFFSITE_PATH):
+        return None
+    scheme, _s, rest = path[len(config.OFFSITE_PATH):].partition("/")
+    hostport, _s, sub = rest.partition("/")
+    origin = config.port_origin(scheme, hostport)
+    if origin is None:
+        return None
+    sub = sub + (f"?{query}" if query else "")
+    if any(ord(c) < 0x21 or ord(c) == 0x7F for c in sub):
+        return None
+    return origin, sub
+
+
+def _offsite_port_page(path, query, origin, sub, why=""):
+    """「이 머신 포트」 안내 화면 — 「열기」 폼(같은 주소로 POST)과 원래 주소 줄. 원래 주소의 `:` 는 `offsite_page` 처럼 글자
+    참조(`&#58;`)로 적어 사외 길 응답 바꾸기를 비켜 간다. `why`(등록 거절 까닭, 또는 등록된 행을
+    지금 못 여는 까닭)가 있으면 머리에 상자를 두고 단추는 남긴다."""
+    target = origin + "/" + sub if sub else origin
+    offsite_abs = ui.esc(target).replace(":", "&#58;")
+    port = origin.rsplit(":", 1)[1]
+    copy_js = ("var i=document.getElementById('offsite-url');i.select();"
+               "(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject())"
+               ".then(function(){},function(){try{document.execCommand('copy')}catch(e){}});return false")
+    alert = ui.alert("열 수 없다", why, "「열기」를 누르면 지금 이 포트를 쥔 서버로 다시 등록해 본다. "
+                     "꺼졌으면 서버를 먼저 띄운다. 사내 망에서는 원래 주소로 연다.") if why else ""
+    body = ('<div class="card">'
+            f'{alert}'
+            f'<p>이 주소는 이 머신에서 세션이 띄운 서버(포트 {ui.esc(port)})다. 「열기」를 누르면 관제소에 등록하고 관제소 주소로 '
+            '연다 — 사외에서도 열리고, 내 로그인으로만 열린다.</p>'
+            f'<form method="post" action="{ui.addr(ui.esc(path + ("?" + query if query else "")))}" id="offsite-register">'
+            f'{ui.hidden("token", auth.page_token())}'
+            '<div class="btns"><button class="btn sm" type="submit">열기</button></div></form>'
+            '<p class="meta">사내 망(VPN 포함)에 붙은 기기는 「원래 주소로 열기」로 바로 열어도 된다.</p>'
+            f'<p><code id="offsite-text">{offsite_abs}</code></p>'
+            f'<p><input id="offsite-url" type="text" readonly value="{offsite_abs}" style="width:100%"></p>'
+            '<div class="btns">'
+            f'<a class="btn sm" id="offsite-open" href="{offsite_abs}" target="_blank" rel="noopener noreferrer">원래 주소로 열기</a>'
+            f'<button type="button" class="btn sm" onclick="{ui.esc(copy_js)}">주소 복사</button></div>'
+            f'</div><script>{OFFSITE_HASH_JS}</script>')
+    return ui.page("이 머신의 서버", body)
+
+
+def offsite_route(method, path, query, form):
+    """`/offsite/…` 한 건 → (상태, 본문, Location 또는 None). 새 꼴(이 머신 포트, 설계 4.3)은 등록됐고 지금 열리는
+    것(`showreg.check_live`)은 `/show/` 로 302, 등록됐지만 못 여는 것(꺼짐·다른 폴더가 물려받음)은 까닭과 「열기」 화면, 안 된 것은 「열기」
+    화면이다 — GET 은 등록하지 않는다. POST 「열기」는 폼 토큰 뒤 `showreg.register` 하고 302(거절이면 까닭 화면). 지금 꼴은 GET 만
+    (`offsite_page`) — POST 는 404 다. `Location` 은 앱 경로다(접두·사외 주소는 `Handler.send_header` 몫)."""
+    hit = offsite_port(path, query)
+    if hit is None:
+        if method != "GET":
+            return 404, _not_found(path), None
+        code, body = offsite_page(path, query)
+        return code, body, None
+    origin, sub = hit
+    if method == "POST":
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            return 403, _page("토큰 불일치"), None
+        try:
+            conn = tracker.connect()
+            try:
+                row, _existing = showreg.register(conn, origin + "/" + sub, issue=None, title="", session="",
+                                                  now=tracker._now())
+            finally:
+                conn.close()
+        except showreg.Refused as e:
+            return 200, _offsite_port_page(path, query, origin, sub, why=str(e)), None
+        except sqlite3.Error as e:
+            return 500, _page(f"등록하지 못했다: {e}"), None
+        return 302, "", f"/show/{row['key']}/{sub}"
+    try:
+        conn = tracker.connect()
+        try:
+            row = showreg.find_target(conn, origin)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, _page(f"등록부를 읽지 못했다: {e}"), None
+    why = showreg.check_live(row) if row is not None else ""
+    if row is not None and not why:
+        return 302, "", f"/show/{row['key']}/{sub}"
+    return 200, _offsite_port_page(path, query, origin, sub, why=showroute.why_text(row, why) if why else ""), None
 
 
 def screen_response(path, query):
@@ -4034,13 +4173,16 @@ class Handler(BaseHTTPRequestHandler):
                 # relay 조회 실패가 대시보드를 막지 않는다 — 감시 점검은 로컬
                 # snapshot 에서 오므로 타워 ssh 가 죽어도 그 부분은 여전히 참이다.
                 tracks, tracks_error = NOT_ASKED, None
-                try:
-                    tracks = fetch_relay_status()
-                except Exception as e:
-                    tracks_error = str(e) or e.__class__.__name__
+                if not RELAY_SSH[-1]:
+                    tracks = RELAY_OFF          # relay 를 안 쓰는 자리 — ssh 하지 않는다(이슈 #20089)
+                else:
+                    try:
+                        tracks = fetch_relay_status()
+                    except Exception as e:
+                        tracks_error = str(e) or e.__class__.__name__
                 code, body = 200, render_dashboard(
                     _load_snapshot(), tracks, tracks_error,
-                    host=self.headers.get("Host", ""))
+                    host=_infra_host(self.headers))
             elif u.path == "/plan":
                 views = plugin_registry.screen_views("/plan")
                 # 나눔 단추의 `remember=1` 은 적고 주소에서 뺀다(판 3 최종 리뷰 Important 1b — `plan.remember_loc`)
@@ -4671,6 +4813,20 @@ class Handler(BaseHTTPRequestHandler):
                     conn = tracker.connect()
                     try:
                         code, body = talkmine.render(conn, iid, v_in=(q.get("v") or [""])[0], agents=agents, registry=reg)
+                    finally:
+                        conn.close()
+                    self._send_bytes(code, body.encode(), "application/json; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == "talk/slash":
+                    # 「/」 목록(이슈 #20099) — 기술지원 빠른 명령 + 받는 세션(`?sid=`)이 부를 수 있는 스킬·명령. 기다리지 않고
+                    # **아무것도 쓰지 않는다**. 디스크 훑기는 `slashcmds` 캐시가 30초에 한 번 서명만 잰다
+                    reg, _reg_err = _registry_or_none()
+                    conn = tracker.connect()
+                    try:
+                        code, body = talkview.render_slash(conn, iid, sid=(q.get("sid") or [""])[0], registry=reg)
                     finally:
                         conn.close()
                     self._send_bytes(code, body.encode(), "application/json; charset=utf-8",
@@ -5346,8 +5502,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 body = out
             elif u.path.startswith(config.OFFSITE_PATH):
-                # 사내 전용 링크 안내(사외 링크 설계 3.3) — 사외 길 응답이 code-server·미리보기·터미널 주소를 이리로 바꿔 낸다
-                code, body = offsite_page(u.path, u.query)
+                # 사내 전용 링크 안내(사외 링크 설계 3.3) — 사외 길 응답이 code-server·미리보기·터미널 주소를 이리로 바꿔 낸다.
+                # 「이 머신 포트」 새 꼴(`/offsite/<스킴>/…`, 이슈 #20059 판 3)은 등록된 것이면 `/show/` 로 302 한다.
+                code, body, loc = offsite_route("GET", u.path, u.query, {})
+                if loc:
+                    self._redirect(loc)
+                    return
             elif (u.path in ("/o", "/o/") or u.path.startswith("/o/")) \
                     and not config.CODE_SERVER_BASE:
                 # code-server 주소가 없으면(site.toml `code.server_url`) 열 곳이 없다 — 빈 base 로
@@ -6810,6 +6970,20 @@ class Handler(BaseHTTPRequestHandler):
                 # 표가 받은 라우트(이슈 #737) — 413 은 위에서 이미 갈랐다.
                 self._run_post_route(route, u, length)
                 return
+            if u.path.startswith(config.OFFSITE_PATH):
+                # 「이 머신 포트」 안내 화면의 「열기」(이슈 #20059 판 3) — 폼 토큰 뒤 `showreg.register` 하고 `/show/` 로 302.
+                # 지금 꼴(`/offsite/<호스트:포트>`)의 POST 와 판정 밖은 404 다(`offsite_route`).
+                raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+                code, body, loc = offsite_route("POST", u.path, u.query, urllib.parse.parse_qs(raw))
+                if loc:
+                    self.send_response(302)
+                    self.send_header("Location", loc)
+                    self.end_headers()
+                    _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), 302)
+                    return
+                _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                self._send(code, body)
+                return
             if u.path.startswith("/perm/"):
                 # 권한 요청에 답하기(이슈 #1992) — 토큰 없는 유일한 POST 갈래다. 키가 자격이고 `/perm/<키>/answer` 꼴만
                 # 받는다(그 밖은 404). 다른 경로가 이 갈래로 토큰 없이 열리지 않는다는 그물은 tests/test_permask_console.py.
@@ -7067,8 +7241,15 @@ class Handler(BaseHTTPRequestHandler):
                 # `/log` 추가 분기·parse_issue_path 둘 다 못 받는다. 파서가
                 # (None, ...) 이면 404 — file/report 하위 경로와 같은 꼴.
                 provided = (form.get("token") or [""])[0]
+                check_iid = parse_log_check_path(u.path)
                 if not auth.form_ok(provided):
                     code, body = 403, _page("토큰 불일치")
+                elif check_iid is not None:
+                    # 결정 글 미리 검사(이슈 #20059 판 3 리뷰) — 로그도 결정도 안 남긴다. 세션 셸이 읽게 평문이다.
+                    code, body = issues.handle_log_check(check_iid, form)
+                    _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                    self._send_plain(code, body)
+                    return
                 else:
                     loc = ""
                     iid, lid, sub = parse_log_path(u.path)

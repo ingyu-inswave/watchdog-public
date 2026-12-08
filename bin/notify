@@ -5,7 +5,9 @@
     bin/notify --test
 
 `--kind` 는 세션 리포트 갈래다(이슈 #1236) — `done` 은 완료 리포트, `ask` 는 사람이 보고 정해야 하는 리포트.
-없으면 옛 그대로 「기타」(`other`)다. 사람이 종류마다 받는 방식(배너·소리·낮 묶음·끔)을 따로 고른다.
+없으면 옛 그대로 「기타」(`other`)다. 갈래 없이 보낸 한 줄은 폰에서 소식(맨 위 카드 본문, 소리 없음)이다
+(사람이 그 이슈 세션에 글을 보낸 뒤 15분 안의 한 줄은 내 글에 온 답으로 울린다).
+사람에게 고르거나 해 보라고 청하는 줄만 `--kind ask` — 할 일로 울린다. 사람이 종류마다 받는 방식(배너·소리·낮 묶음·끔)을 따로 고른다.
 `--issue` 는 이 알림이 걸린 이슈 번호다. 없으면 제목 머리의 `#N` 을 읽는다(`notify.issue_from_title`) — 같은
 이슈의 결정 알림이 방금 닿았으면 몰림으로 묶여 따로 울리지 않는다. 0 이하는 없는 것으로 친다.
 
@@ -46,7 +48,8 @@ def main(argv):
     p.add_argument("--body", default="")
     p.add_argument("--url", default="")
     p.add_argument("--prio", type=int, default=3)
-    p.add_argument("--kind", default="")
+    p.add_argument("--kind", default="",
+                   help="done|ask — 갈래 없으면 폰에서 소식(소리 없음; 사람이 그 이슈 세션에 글을 보낸 뒤 15분 안이면 내 글에 온 답으로 울린다). 사람에게 고르거나 해 보라고 청하는 줄만 ask(할 일로 울린다)")
     p.add_argument("--issue", type=int, default=None)
     try:
         a = p.parse_args(argv[1:])

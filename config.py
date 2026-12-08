@@ -571,16 +571,85 @@ def offsite_origin(hostport):
     return None
 
 
+# 「이 머신 포트」(이슈 #20059 판 3, 설계 4.3) — 관제소 주소의 호스트에 붙은, 관제소 포트도 사내 전용 origin 도 아닌
+# `http(s)://호스트:포트`(세션이 띄운 미리보기 서버 등). 사외 길에서는 `/offsite/<스킴>/<호스트:포트>/…` 로 바뀌고, 그
+# 안내 화면이 등록부(`showreg`)를 찾아 `/show/<열쇠>/…` 로 연다. 판정은 `port_origin` 하나 — 바꾸기·되돌리기·안내 화면·
+# 알림·결정 카드가 모두 이것을 부른다.
+_PORT_SCHEMES = ("http", "https")
+_PORT_HOSTPORT = r"((?:[0-9A-Za-z.-]+|\[[0-9A-Fa-f:.]+\])):(\d{1,5})"
+
+
+def _hostport_key(host):
+    """urlsplit 의 hostname(소문자, IPv6 는 대괄호 없음) → 주소에 쓰는 꼴(IPv6 는 대괄호)."""
+    return f"[{host}]" if ":" in host else host
+
+
+def port_hosts():
+    """「이 머신 포트」로 볼 호스트 — 관제소 주소들(`console_bases()`)의 호스트, 소문자·중복 없이(IPv6 는 대괄호)."""
+    out = []
+    for b in console_bases():
+        try:
+            h = (urllib.parse.urlsplit(b).hostname or "").lower()
+        except ValueError:
+            continue
+        if h and _hostport_key(h) not in out:
+            out.append(_hostport_key(h))
+    return tuple(out)
+
+
+def console_ports():
+    """관제소가 듣는 포트 — `CONSOLE_PORT` 와 관제소 주소들의 포트(스킴 기본 포트 포함)."""
+    out = {CONSOLE_PORT}
+    for b in console_bases():
+        try:
+            p = urllib.parse.urlsplit(b)
+            out.add(p.port or {"http": 80, "https": 443}[p.scheme])
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
+def port_origin(scheme, hostport):
+    """`스킴`·`호스트:포트` 가 「이 머신 포트」면 `스킴://호스트:포트`, 아니면 None(설계 4.3). 바꾸기·되돌리기·`/offsite/` 안내
+    화면·알림·결정 카드가 모두 이 판정 하나를 쓴다 — 관제소 포트와 사내 전용 origin 은 지금 규칙의 몫이라 뺀다."""
+    if scheme not in _PORT_SCHEMES or not isinstance(hostport, str):
+        return None
+    m = re.fullmatch(_PORT_HOSTPORT, hostport)
+    if not m:
+        return None
+    host, port = m.group(1).lower(), int(m.group(2))
+    if host not in port_hosts() or not 0 < port <= 65535 or port in console_ports():
+        return None
+    origin = f"{scheme}://{host}:{port}"
+    return None if origin in internal_only_origins() else origin
+
+
+_PORT_URL = re.compile(r"(https?)://((?:[0-9A-Za-z.-]+|\[[0-9A-Fa-f:.]+\]):\d{1,5})(?=[/?#]|$)")
+
+
+def port_offsite_url(url, outside):
+    """주소 하나가 「이 머신 포트」로 시작하면 `<outside>/offsite/<스킴>/<호스트:포트><나머지>`, 아니면 받은 그대로(순수 — 알림 몫)."""
+    if not isinstance(url, str) or not url:
+        return url
+    m = _PORT_URL.match(url)
+    if not m or port_origin(m.group(1), m.group(2)) is None:
+        return url
+    return f"{outside.rstrip('/')}{OFFSITE_PATH}{m.group(1)}/{m.group(2)}{url[m.end():]}"
+
+
 _PLAN_CACHE = {}
 
 
-def _rewrite_plan(bases, internals):
-    """(정규식, 빨리 거르는 바늘, 사내 전용 origin → 호스트:포트 바이트) — 주소 묶음마다 한 번 짓는다."""
-    key = (bases, internals)
+def _rewrite_plan(bases, internals, hosts=()):
+    """(정규식, 빨리 거르는 바늘, 사내 전용 origin → 호스트:포트 바이트) — 주소 묶음마다 한 번 짓는다. `hosts`(「이 머신
+    포트」 호스트)가 있으면 정규식 끝에 그 갈래를 잇는다 — 관제소 주소·사내 전용 origin 대안이 **앞**이라 같은 자리에서는
+    그쪽이 먼저 먹는다. 갈래 묶음 1·2·3 은 스킴·호스트·포트다(다른 대안에서는 None)."""
+    key = (bases, internals, hosts)
     plan = _PLAN_CACHE.get(key)
     if plan is None:
         alts = sorted({*bases, *internals}, key=len, reverse=True)
-        rx = re.compile(b"(?:" + b"|".join(re.escape(a.encode()) for a in alts) + b")" + _HOST_TAIL)
+        port_alt = (b"|(https?)://(" + b"|".join(re.escape(h.encode()) for h in hosts) + rb"):(\d{1,5})") if hosts else b""
+        rx = re.compile(b"(?:(?:" + b"|".join(re.escape(a.encode()) for a in alts) + b")" + port_alt + b")" + _HOST_TAIL)
         needles = set()
         for a in alts:
             netloc = a.split("://", 1)[1].split("/", 1)[0]
@@ -604,12 +673,17 @@ def _rewrite(data, outside):
     bases, internals = console_bases(), internal_only_origins()
     if not bases and not internals:
         return data
-    rx, needles, offs = _rewrite_plan(bases, internals)
+    rx, needles, offs = _rewrite_plan(bases, internals, port_hosts())
     if not any(n in data for n in needles):
         return data
     ob = outside.encode()
 
     def rep(m):
+        if m.group(1) is not None:                       # 「이 머신 포트」 갈래 — 판정 밖(관제소 포트·범위 밖)은 그대로
+            hp = m.group(2) + b":" + m.group(3)
+            if port_origin(m.group(1).decode(), hp.decode()) is None:
+                return m.group(0)
+            return ob + OFFSITE_PATH.encode() + m.group(1) + b"/" + hp
         hp = offs.get(m.group(0))
         return ob if hp is None else ob + OFFSITE_PATH.encode() + hp
     return rx.sub(rep, data)
@@ -617,7 +691,8 @@ def _rewrite(data, outside):
 
 def outside_rewrite(data, ctype):
     """사외 길 요청의 응답 본문에서 관제소 절대 주소를 사외 절대 주소(`request_outside_base()`)로, 사내 전용 origin 을
-    `<사외 주소>/offsite/<호스트:포트>` 로 바꾼다. 사외 요청이 아니거나 글 형식이 아니면 받은 그대로 돌려준다."""
+    `<사외 주소>/offsite/<호스트:포트>` 로, 「이 머신 포트」(`port_origin`)를 `<사외 주소>/offsite/<스킴>/<호스트:포트>` 로
+    바꾼다. 사외 요청이 아니거나 글 형식이 아니면 받은 그대로 돌려준다."""
     if not request_is_relay() or not isinstance(data, (bytes, bytearray)) or not data or not outside_text_type(ctype):
         return data
     return _rewrite(bytes(data), request_outside_base())
@@ -625,8 +700,8 @@ def outside_rewrite(data, ctype):
 
 def outside_unrewrite(text):
     """`outside_rewrite` 의 거꿀 — 사외 길 요청이 **보낸 글**(폼 값 등)에서 사외 주소(`request_outside_base()`, origin 을
-    모르면 접두만)를 `OPS_SVC_BASE` 로, `<사외 주소>/offsite/<호스트:포트>` 를 원래 사내 전용 origin 으로 되돌린다(목록 안의
-    호스트:포트만). 사외 화면의 고치기 폼은 바뀐 글을 싣고 오니, 되돌리지 않으면 저장된 글에 사외 주소가 박힌다(설계 3.5).
+    모르면 접두만)를 `OPS_SVC_BASE` 로, `<사외 주소>/offsite/<호스트:포트>` 를 원래 사내 전용 origin 으로(목록 안의
+    호스트:포트만), `<사외 주소>/offsite/<스킴>/<호스트:포트>` 를 원래 「이 머신 포트」 주소로(`port_origin` 판정 안만) 되돌린다. 사외 화면의 고치기 폼은 바뀐 글을 싣고 오니, 되돌리지 않으면 저장된 글에 사외 주소가 박힌다(설계 3.5).
     경계는 같은 규칙이다. 사외 요청이 아니면 받은 그대로."""
     if not request_is_relay() or not isinstance(text, str) or not text:
         return text
@@ -636,6 +711,15 @@ def outside_unrewrite(text):
     offs = {o.split("://", 1)[1]: o for o in internal_only_origins()}
     alt = "|".join(re.escape(h) for h in sorted(offs, key=len, reverse=True))
     lead = r"(?<![0-9A-Za-z._:/-])" if out.startswith("/") else ""
+    hosts = port_hosts()
+    if hosts and OFFSITE_PATH in text:
+        # 「이 머신 포트」 새 꼴(`<사외 주소>/offsite/<스킴>/<호스트:포트>`)을 먼저 되돌린다 — 아래 규칙이 먼저 돌면 `<사외 주소>`
+        # 만 관제소 주소로 바뀌어 `<관제소>/offsite/http/…` 가 남는다. 판정 밖이면 손대지 않고 아래 규칙에 넘긴다.
+        prx = re.compile(lead + re.escape(out) + re.escape(OFFSITE_PATH) + r"(https?)/((?:"
+                         + "|".join(re.escape(h) for h in hosts) + r"):\d{1,5})(?![0-9A-Za-z._:-])")
+        text = prx.sub(lambda m: port_origin(m.group(1), m.group(2)) or m.group(0), text)
+        if out not in text:
+            return text
     rx = re.compile(lead + re.escape(out) + (f"(?:{re.escape(OFFSITE_PATH)}({alt}))?" if alt else "")
                     + r"(?![0-9A-Za-z._:-])")
     ops = OPS_SVC_BASE.rstrip("/")

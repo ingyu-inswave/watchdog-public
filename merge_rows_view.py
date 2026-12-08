@@ -131,13 +131,15 @@ def lanes_section(lanes, bodies=None):
             + '</section>')
 
 
-def list_section(key, title, head, items, bodies=None, more_html=""):
-    """목록 절 하나 — 행이 없으면 빈 글(절째 빠진다, 점검표 12). `bodies` 는 `{"mq<id>": html}`."""
+def list_section(key, title, head, items, bodies=None, more_html="", sub_html=""):
+    """목록 절 하나 — 행이 없으면 빈 글(절째 빠진다, 점검표 12). `bodies` 는 `{"mq<id>": html}`.
+    `sub_html` 은 절 머리 바로 아래 한 줄(오늘 끝남의 정지 집계, 이슈 #20102)."""
     if not items:
         return ""
     bodies = bodies or {}
     return (f'<section class="mq-sec" data-sec="{ui.esc(key)}">'
             f'<div class="mq-sec-h">{ui.esc(title)} <span class="n num">{ui.esc(head)}</span></div>'
+            + sub_html +
             '<div class="mq-list" data-rows>'
             + "".join(item_html(it, bodies.get(f'mq{int(it["id"])}')) for it in items)
             + '</div>' + more_html + '</section>')

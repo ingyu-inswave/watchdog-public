@@ -994,6 +994,95 @@ def test_duplicate_nodeids_are_rerun_once(gate):
     assert gate._rerun_targets(["FAILED t.py::a"]) == ["t.py::a"]
 
 
+# ── 시간 초과는 재실행 상한에 세지 않는다(이슈 #20102) ─────────────────────
+# 큐 2353 — 진 넷 중 하나가 부하로 시간을 넘긴 브라우저 시험이라 넷째가 돼 아무것도 재실행하지 않고 큐가 섰다.
+
+def _bad(n, p="tests/t.py::b"):
+    return [f"FAILED {p}{i} - AssertionError: x" for i in range(n)]
+
+
+def _slow(n, p="tests/t.py::s"):
+    return [f"FAILED {p}{i} - TimeoutError: Timeout 30000ms exceeded." for i in range(n)]
+
+
+def test_timeout_does_not_count_toward_rerun_max(gate):
+    failed = _bad(gate.RERUN_MAX) + _slow(1)
+    assert gate._rerun_targets(failed) == [gate._nodeid(l) for l in failed], "시간 초과까지 전부 다시 돈다"
+
+
+def test_rerun_max_plus_one_hard_failures_still_not_rerun(gate):
+    assert gate._rerun_targets(_bad(gate.RERUN_MAX + 1)) is None
+
+
+def test_three_hard_and_two_timeouts_rerun_all_five(gate):
+    failed = _bad(3) + _slow(2)
+    assert gate._rerun_targets(failed) == [gate._nodeid(l) for l in failed]
+
+
+def test_four_hard_and_one_timeout_not_rerun(gate):
+    assert gate._rerun_targets(_bad(4) + _slow(1)) is None
+
+
+def test_truncated_list_of_timeouts_still_not_rerun(gate):
+    assert gate._rerun_targets(_slow(2) + ["… 외 5건"]) is None
+
+
+def test_file_level_timeout_name_still_not_rerun(gate):
+    assert gate._rerun_targets(["ERROR tests/t.py - TimeoutError: x"]) is None
+
+
+@pytest.mark.parametrize("reason", ["TimeoutError", "TimeoutErr...", "Timeout...",
+                                    "Error: Locator.click: Timeout 30000ms exceeded.",
+                                    "subprocess.TimeoutExpired: x"])
+def test_timeout_reason_forms(gate, reason):
+    """`-rfE` 단문 요약은 이유를 80칸에 맞춰 자른다(`TimeoutErr...`) — 잘린 꼴도 시간 초과로 읽는다."""
+    failed = _bad(gate.RERUN_MAX) + [f"FAILED tests/t.py::slow - {reason}"]
+    assert gate._rerun_targets(failed) == [gate._nodeid(l) for l in failed]
+
+
+def test_lowercase_timeout_in_a_plain_assertion_is_not_load(gate):
+    """소문자 `timeout` 은 단언 문구일 뿐이다 — 부하로 읽어 상한을 비켜 가면 진짜 결함이 운으로 넘어간다."""
+    failed = _bad(gate.RERUN_MAX) + ["FAILED tests/t.py::c - AssertionError: timeout must be 5"]
+    assert gate._rerun_targets(failed) is None
+
+
+def test_timeout_reason_from_the_failure_section(gate):
+    """단문 요약이 이유를 통째로 뺀 줄도 실패 절의 첫 `E` 묶음으로 시간 초과를 안다."""
+    failed = _bad(gate.RERUN_MAX) + ["FAILED tests/t.py::test_slow"]
+    text = ("_____ test_slow _____\n\n"
+            "E   playwright._impl._errors.TimeoutError: Locator.click: Timeout 30000ms exceeded.\n"
+            "E   Call log:\n\n"
+            "t.py:9: TimeoutError\n"
+            "=== short test summary info ===\n" + "\n".join(failed) + "\n")
+    assert gate._rerun_targets(failed) is None, "사유 없는 단문 요약만으로는 시간 초과를 모른다"
+    assert gate._rerun_targets(failed, text) == [gate._nodeid(l) for l in failed]
+
+
+def test_timeout_reason_from_the_short_summary(gate):
+    failed = _bad(gate.RERUN_MAX) + ["FAILED tests/t.py::test_slow - TimeoutErr..."]
+    text = "=== short test summary info ===\n" + "\n".join(failed) + "\n"
+    assert gate._rerun_targets(failed, text) == [gate._nodeid(l) for l in failed]
+
+
+def test_lane_reruns_four_failures_with_a_timeout_and_turns_green(gate, monkeypatch):
+    """큐 2353 의 꼴 — 넷이 지고 하나가 시간 초과면 넷 다 한 번 더 돌고, 통과하면 초록에 flaky 넷이다."""
+    failed = _bad(gate.RERUN_MAX) + ["FAILED tests/t.py::slow - TimeoutError: Timeout 30000ms exceeded."]
+    calls = []
+    outs = iter([_cp(1, "\n".join(failed) + "\n4 failed, 96 passed in 9.0s\n"),
+                 _cp(0, "4 passed in 1.0s\n")])
+
+    def spy(argv, *a, **k):
+        calls.append((argv, k.get("timeout")))
+        return next(outs)
+    monkeypatch.setattr(gate.subprocess, "run", spy)
+    ok, summary, got_failed, flaky = gate._pytest_lane(gate.WD, "tests/")
+    assert ok is True and got_failed == []
+    assert "재실행 초록(flaky 4건)" in summary
+    assert [i for i, _w in flaky] == [gate._nodeid(l) for l in failed]
+    assert flaky[-1][1].startswith("TimeoutError")
+    assert len(calls) == 2 and calls[1][1] == gate.RERUN_TIMEOUT_SEC, "재실행은 한 번, 시한은 그대로"
+
+
 def test_flaky_lines_carry_no_gate_mark(gate, monkeypatch, capsys):
     """flaky 줄은 레인 줄 아래 딸린 줄이다 — 마크는 부분 글자로 읽히므로 어떤 마크도 품으면 안 된다. 관제소 레인을
     빨강으로 두면 그 줄이 `pytest : 실행됨` 을 대신 채우는지 바로 보인다."""

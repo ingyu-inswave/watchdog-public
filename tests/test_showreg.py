@@ -147,6 +147,20 @@ def test_purge_after_30_days_and_off(area, conn):
     assert showreg.off(conn, kept["key"]) is False
 
 
+def test_find_target_by_target_text(area, conn):
+    """대상 글자(`scheme://호스트:포트` 또는 폴더·파일 경로)로 행 하나를 찾는다 — 없으면 None(이슈 #20059 판 3)."""
+    conn.execute("INSERT INTO show(key, kind, target, workdir, created) VALUES(?,?,?,?,?)",
+                 ("c" * 32, "port", "http://192.0.2.8:8104", "/w", "2026-12-08T10:00:00"))
+    conn.commit()
+    row = showreg.find_target(conn, "http://192.0.2.8:8104")
+    assert row is not None and (row["key"], row["kind"]) == ("c" * 32, "port")
+    assert showreg.find_target(conn, "http://192.0.2.8:8105") is None
+    assert showreg.find_target(conn, "https://192.0.2.8:8104") is None
+    folder, _ = showreg.register(conn, str(area["repo"] / "docs"), issue=None, title="", session="",
+                                 now="2026-12-08T10:00:00")
+    assert showreg.find_target(conn, folder["target"])["key"] == folder["key"]
+
+
 def test_touch_skips_within_60_seconds(area, conn):
     row, _ = showreg.register(conn, str(area["served"]), issue=None, title="", session="", now="2026-12-08T10:00:00")
     showreg.touch(conn, row["key"], "2026-12-08T10:01:00")
@@ -537,3 +551,98 @@ def test_show_table_pid_column_migrates_old_db(tmp_path):
         assert dict(conn.execute("SELECT pid FROM show WHERE key='k'").fetchone()) == {"pid": 0}
     finally:
         conn.close()
+
+
+# ── 결정 카드 주소 등록(이슈 #20059 판 3, 설계 4.4) ─────────────────────────────────────────────
+
+APP = "http://192.0.2.8:8104"
+CARD = "[결정 필요] 비교 확인 — 매뉴얼 비교를 띄웠다"
+
+
+@pytest.fixture
+def card(https_console_base, code_server_base, monkeypatch):
+    """`register` 대역 — 부른 (대상, 이슈, 제목) 을 쌓고, `refuse` 에 든 까닭이 있으면 그것으로 거절한다."""
+    calls, refuse = [], {}
+
+    def fake_register(conn, target, *, issue, title, session, now):
+        calls.append((target, issue, title))
+        if refuse:
+            raise showreg.Refused(refuse["why"])
+        return {"key": "k" * 32, "target": target}, False
+    monkeypatch.setattr(showreg, "register", fake_register)
+    return calls, refuse
+
+
+def test_card_registers_port_url_once_with_label(card, conn):
+    calls, _r = card
+    text = f"{CARD} — 볼 것: 비교 화면 {APP}/_compare/index.html — 볼 것: 원본 {APP}/a.html"
+    assert showreg.card_refusals(conn, text, issue=7) == []
+    assert calls == [(f"{APP}/_compare/index.html", 7, "비교 화면")]      # 같은 origin 은 한 번
+
+
+def _card_row(conn):
+    conn.execute("INSERT INTO show(key, kind, target, workdir, created) VALUES(?,?,?,?,?)",
+                 ("d" * 32, "port", APP, "/w", "2026-12-08T10:00:00"))
+    conn.commit()
+
+
+def test_card_skips_already_registered_and_live(card, conn, monkeypatch):
+    calls, _r = card
+    _card_row(conn)
+    monkeypatch.setattr(showreg, "check_live", lambda row: "")
+    assert showreg.card_refusals(conn, f"{CARD} — 볼 것: 비교 화면 {APP}/_compare/index.html", issue=7) == []
+    assert calls == []
+
+
+def _listener(monkeypatch, cwd):
+    """8104 를 쥔 프로세스 대역 — `cwd` 가 None 이면 듣는 서버가 없다. 실제 포트와 `/proc` 은 보지 않는다."""
+    import types
+    who = None if cwd is None else types.SimpleNamespace(uid=os.getuid(), cwd=cwd, pid=4321)
+    monkeypatch.setattr(showreg, "local_host", lambda h: True)
+    monkeypatch.setattr(showreg, "listener", lambda port: who)
+    monkeypatch.setattr(showreg, "probe_is_console", lambda origin: False)
+
+
+def test_card_reregisters_port_taken_over_by_other_folder(https_console_base, conn, monkeypatch):
+    """행은 있지만 다른 폴더의 서버가 포트를 물려받았다 — 건너뛰면 카드가 「다른 폴더의 프로그램」 화면을 가리킨다. 새 열쇠로 바뀐다."""
+    _card_row(conn)
+    _listener(monkeypatch, "/other")
+    assert showreg.check_live(showreg.find_target(conn, APP)) == "moved"
+    assert showreg.card_refusals(conn, f"{CARD} — 볼 것: 비교 화면 {APP}/a.html", issue=7) == []
+    row = showreg.find_target(conn, APP)
+    assert row["key"] != "d" * 32 and (row["workdir"], row["issue"], row["title"]) == ("/other", 7, "비교 화면")
+    assert showreg.check_live(row) == ""
+
+
+def test_card_refuses_registered_but_dead_port(https_console_base, conn, monkeypatch):
+    _card_row(conn)
+    _listener(monkeypatch, None)
+    assert showreg.card_refusals(conn, f"{CARD} — 볼 것: 비교 화면 {APP}/a.html", issue=7) == [
+        (f"{APP}/a.html", "8104 에서 듣는 서버가 없다")]
+
+
+def test_card_refusal_carries_url_and_reason(card, conn):
+    calls, refuse = card
+    refuse["why"] = "8104 에서 듣는 서버가 없다"
+    text = f"{CARD} — 볼 것: 비교 화면 {APP}/_compare/index.html."
+    assert showreg.card_refusals(conn, text, issue=7) == [
+        (f"{APP}/_compare/index.html", "8104 에서 듣는 서버가 없다")]
+    assert len(calls) == 1
+
+
+def test_card_internal_only_mark_skips_segment(card, conn):
+    calls, _r = card
+    text = (f"{CARD} — 볼 것: 편집기 (사내 전용) https://192.0.2.8:8443/?folder=/w"
+            f" — 슬롯 화면 {APP}/x 는 (사내 전용) 이다")
+    assert showreg.card_refusals(conn, text, issue=7) == []
+    assert calls == []
+
+
+def test_card_ignores_urls_outside_port_rule(card, conn):
+    """관제소 주소, 바깥 주소, 사내 전용 origin(미리보기 8100·code-server)은 판정 밖이라 등록하지 않는다."""
+    import helpers
+    calls, _r = card
+    text = (f"{CARD} — 볼 것: 이슈 {helpers.TEST_OPS_BASE}/issues/3 — 볼 것: 바깥 https://example.com/x"
+            f" — 볼 것: 미리보기 https://192.0.2.8:8100/p/a — 볼 것: 코드 {helpers.TEST_CODE_SERVER_BASE}/?folder=/w")
+    assert showreg.card_refusals(conn, text, issue=7) == []
+    assert calls == []

@@ -475,7 +475,7 @@ def test_미리_보기는_마친_모습의_판정이고_등록부를_안_바꾼�
     assert seen["sha"] == git(path, "rev-parse", "origin/main")
     j = seen["judged"]
     assert [(a["when"], a["cmd"]) for a in j["auto"] if a["cmd"]] == [
-        ("머지할 때마다 도는 시험", "bin/t --all"), ("평일 06:00 · 꺼진 채 생긴다", "bin/w")]
+        (repo_state.GATE_WHEN, "bin/t --all"), ("평일 06:00 · 꺼진 채 생긴다", "bin/w")]
     assert [f["title"] for f in j["fixes"]] == ["세션을 못 띄운다"] and j["team"] is False         # 폴더 신뢰가 남는다
     code, _got = commit(seen)
     assert code == 200

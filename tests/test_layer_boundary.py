@@ -46,8 +46,9 @@ def _personal():
     return _personal_layer(config.PERSONAL_SRC, in_work_checkout())
 
 TEAM = ("edgesquare", "ntfy", "meetings", "google", "webpush")
-# 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502).
-PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep")
+# 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502),
+# 대화 기록 압축 보관(이슈 #20100).
+PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep", "transcripts")
 # 개인 층에서 플러그인이 아닌 디렉터리 — 관리자 명령(`bin/`), 팀 콘솔 머신의 사이트 설정(`team-143/`, 이슈 #1165),
 # 143 팀 서버의 사이트 정본과 갱신·백업 명령(`server-143/`, 이슈 #2294 판 E). `team-143` 은 정리 5 에서 뺀다.
 # 등록부는 plugin.py 없는 디렉터리를 싣지 않는다. 이 셋만 비켜 간다 — 그 밖의 디렉터리는 플러그인 꼴을 갖춰야 한다.
@@ -127,6 +128,7 @@ CORE_MODULES = frozenset({
     "merge_rows",                                    # 머지 큐 행·줄 자료(#2413)
     "merge_rows_view",                               # 머지 큐 행·줄·절 그리기(#2413)
     "merge_lane",                                    # 머지 큐 줄 판 단계 재료·그림(#2413 판 3)
+    "merge_halts",                                   # 오늘 머지 큐 정지 집계 한 줄(#20102)
     "merge_gate_view",                   # 게이트 로그 보기 화면(#1328 라운드 2)
     "merge_predict",                     # 등록 전 대기열 충돌 예측(#1539)
     "deploymark",                        # 배포 표 읽기·판정 — 머지 카드 배포됨·배포 전(#2298)
@@ -158,6 +160,7 @@ CORE_MODULES = frozenset({
     "talkacts",                          # 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기 몸통(#20061)
     "talkmine",                          # 대화 면 내 글 목록 — 항목·판 표시·조각 뿌리 수(#20071)
     "talkdrawer",                        # 대화 면 ＋ 서랍 칸 표와 차례 저장 talk.drawer(#20071)
+    "slashcmds",                         # 대화 입력칸 「/」 목록의 받는 세션 스킬·명령 — 디스크 훑기와 캐시(#20099)
     "talkmedia",                         # 이슈 대화 면의 미디어 순수 함수 — 오디오·비디오 판별·그림 경로·`/f/` 주소(#2245 판 3)
     "fieldstart",                        # 기술지원 시작 — 이슈·지침·발사·살려 둠 한 번에(#2022)
     "claudedirs",                        # 계정 문맥 — 세션 루트와 발사 env 를 계정 디렉터리로(무인 계정 풀, #1163)

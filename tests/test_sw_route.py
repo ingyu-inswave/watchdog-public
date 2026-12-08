@@ -71,7 +71,8 @@ def test_sw_push_closes_tags_then_always_shows():
               " actions: [{action: 'a1', title: '가', url: 'https://wd.example/x'}]}; });"
               "await push(null); await push(function(){ throw new Error('x'); }); await push(function(){ return [1]; });")
     icon = "/wd/assets/i.png"
-    assert got == [["close", "n1"], ["show", "제목", "n9", icon, 1]] + [["show", "관제소", "", icon, 0]] * 3
+    todo = "/wd/assets/notif-todo-192.png"          # 표지 `n<id>` 는 할 일 큰 아이콘(이슈 #20072) — 표지 없는 알림은 앱 아이콘
+    assert got == [["close", "n1"], ["show", "제목", "n9", todo, 1]] + [["show", "관제소", "", icon, 0]] * 3
 
 
 _CARD = ("var card = function(id, t){ return function(){ return {title: t, body: 'b', tag: 'wd.status', eventId: id, closeTags: ['n1']}; }; };"
@@ -89,11 +90,15 @@ def test_sw_status_card_replaces_silently_and_keeps_the_newer_count():
                                                   ["show", "x", False]]
 
 
-def test_sw_status_card_is_not_shown_while_console_is_focused():
-    """관제소 창이 앞에 있으면 카드는 안 띄우고 거두기만 한다. 다른 알림은 그대로 띄운다."""
+def test_sw_status_card_stands_while_console_is_focused():
+    """관제소 창이 앞에 있어도 카드는 소리 없이 바꿔 낀다(이슈 #20072 판단 11) — 안 띄우면 서버는 보낸 줄 알고 한 시간까지 다시 안 쓴다.
+    늦게 온 옛 카드가 새 건수를 안 덮는 것도 같다. 카드를 닫지 않고 같은 표지로 덮고, 다시 알림(renotify)도 안 켠다."""
     win = "[{url: 'https://wd.example/wd/', focused: true}]"
-    got = _sw(_CARD + "await push(card('100', '2건')); await push(function(){ return {title: 'x', tag: 'n9'}; });", win)
-    assert got == [["close", "n1"], ["show", "x", False]]
+    got = _sw(_CARD.replace("!!o.silent]", "!!o.silent, !!o.renotify]")
+              + "await push(card('100', '2건')); await push(card('99', '3건')); await push(card('101', '1건'));", win)
+    assert [g for g in got if g[0] == "show"] == [["show", "2건", True, False], ["show", "2건", True, False],
+                                                  ["show", "1건", True, False]]
+    assert ["close", "wd.status"] not in got
 
 
 def test_sw_click_opens_body_button_or_home():

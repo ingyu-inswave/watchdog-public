@@ -990,16 +990,71 @@ def test_send_long_press_menu_offers_three_whens(monkeypatch):
 
 
 def test_quick_commands_ride_on_the_root_only_for_field_issues(monkeypatch):
+    """빠른 명령(`data-quick`)은 기술지원 이슈만 싣고, 「/」 목록 자리와 스킬 주소(`data-slash`)는 모든 이슈에 선다(이슈 #20099)."""
     import html as _html
     import json as _json
     import fieldstart
-    _iid, plain = _messenger_page(monkeypatch, "보통 이슈")
-    assert "data-quick=" not in plain and 'class="tk-quick"' not in plain
-    _iid, field = _messenger_page(monkeypatch, "[기술지원] 2026-12-05 현장", tags=fieldstart.FIELD_TAG)
+    box = '<div class="tk-quick" role="listbox" aria-label="빠른 명령과 스킬" hidden></div>'
+    iid, plain = _messenger_page(monkeypatch, "보통 이슈")
+    assert "data-quick=" not in plain and box in plain
+    assert f'data-slash="/issues/{iid}/talk/slash"' in plain
+    iid, field = _messenger_page(monkeypatch, "[기술지원] 2026-12-05 현장", tags=fieldstart.FIELD_TAG)
     raw = re.search(r'<div id="sessionchat"[^>]*data-quick="([^"]+)"', field).group(1)
     got = _json.loads(_html.unescape(raw))
     assert got and got == fieldstart.quick_commands({"tags": fieldstart.FIELD_TAG})
-    assert '<div class="tk-quick" role="listbox" aria-label="빠른 명령" hidden></div>' in field
+    assert box in field and f'data-slash="/issues/{iid}/talk/slash"' in field
+
+
+def _slash(monkeypatch, tmp_path, title="보통 이슈", tags=""):
+    """`render_slash` 시험 자리 — 스킬 훑기(`slashcmds.listing`)는 받은 cwd 를 적고 스킬 하나를 돌려주는 대역이다."""
+    import json as _json
+    import slashcmds
+    seen = []
+
+    def fake(cwd, **_kw):
+        seen.append(cwd)
+        return [{"cmd": "grilling", "desc": "캐묻기", "text": "/grilling "}]
+    monkeypatch.setattr(slashcmds, "listing", fake)
+    conn = tracker.connect()
+    iid = tracker.create(conn, title, size="S", tags=tags)
+    conn.commit()
+
+    def call(**kw):
+        code, body = talkview.render_slash(conn, kw.pop("iid", iid), **kw)
+        return code, (_json.loads(body) if body else None)
+    return iid, call, seen
+
+
+def test_render_slash_puts_field_quick_first(monkeypatch, tmp_path):
+    import fieldstart
+    _iid, call, _seen = _slash(monkeypatch, tmp_path, "[기술지원] 2026-12-08 현장", tags=fieldstart.FIELD_TAG)
+    code, j = call(sid="", registry=[])
+    quick = fieldstart.quick_commands({"tags": fieldstart.FIELD_TAG})
+    assert code == 200 and j["items"][:len(quick)] == quick
+    assert j["items"][len(quick):] == [{"cmd": "grilling", "desc": "캐묻기", "text": "/grilling "}]
+
+
+def test_render_slash_unknown_issue_is_404(monkeypatch, tmp_path):
+    _iid, call, seen = _slash(monkeypatch, tmp_path)
+    assert call(iid=987654, sid="", registry=[]) == (404, None) and seen == []
+
+
+def test_render_slash_takes_cwd_from_the_registry_row(monkeypatch, tmp_path):
+    import repos
+    _iid, call, seen = _slash(monkeypatch, tmp_path)
+    monkeypatch.setattr(repos, "launch_cwd", lambda conn, iid=None, **kw: "/launch/dir")
+    reg = [{"sid": "aaaaaaaa-1111", "cwd": "/other"}, {"sid": "bbbbbbbb-2222", "cwd": "/work/repo"}]
+    code, j = call(sid="bbbbbbbb-2222", registry=reg)
+    assert code == 200 and [x["cmd"] for x in j["items"]] == ["grilling"] and seen == ["/work/repo"]
+    call(sid="bbbbbbbb", registry=reg)                       # 앞 8자 sid 도 같은 행
+    call(sid="cccccccc-3333", registry=reg)                  # 등록부에 없으면 이슈의 띄울 폴더
+    call(sid="", registry=None)                              # 등록부를 못 읽었어도 같은 길
+    assert seen[1:] == ["/work/repo", "/launch/dir", "/launch/dir"]
+
+    def refuse(conn, iid=None, **kw):
+        raise repos.NoLaunchRepo("등록되지 않은 저장소다")
+    monkeypatch.setattr(repos, "launch_cwd", refuse)
+    assert call(sid="", registry=[])[0] == 200 and seen[-1] is None     # 못 풀면 None(사용자·플러그인 것만)
 
 
 _PHONE_HEAD = "@media (max-width:767px),(max-width:1179px) and (pointer:coarse){\n  #sessionchat.talk>.hd{height:auto"
