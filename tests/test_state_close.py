@@ -112,7 +112,7 @@ def test_close_records_how_it_ended(conn, clock, end, said):
     assert code == 200 and got == {"ok": True, "said": said, "undo": {
         "undo": "1", "state": "doing", "tags": "wait:merge,hold:no-launch", "rank": "7",
         "closed": str(conn.execute("SELECT MAX(id) FROM session_event WHERE issue_id=?", (iid,)).fetchone()[0]), "as": end,
-        "resv": "", "resv_cond": ""}}
+        "resv": "", "resv_cond": ""}, "state": "done"}
 
 
 def test_close_without_scripts_goes_back(conn):
@@ -140,8 +140,8 @@ def test_json_without_end_closes_without_a_log_line(conn):
 
 def test_other_moves_say_where_they_went_and_have_no_undo(conn):
     iid = _issue(conn)
-    assert _js(iid, state="hold", was="doing") == (200, {"ok": True, "said": "보류로 바꿨다", "undo": None})
-    assert _js(iid, state="open", was="hold") == (200, {"ok": True, "said": "보류를 풀었다 — 열림으로 갔다", "undo": None})
+    assert _js(iid, state="hold", was="doing") == (200, {"ok": True, "said": "보류로 바꿨다", "undo": None, "state": "hold"})
+    assert _js(iid, state="open", was="hold") == (200, {"ok": True, "said": "보류를 풀었다 — 열림으로 갔다", "undo": None, "state": "open"})
     tracker.add_session(conn, iid, "t", bg_id=SID)
     _js(iid, state="hold", was="open")
     assert _js(iid, state="open", was="hold")[1]["said"] == "보류를 풀었다 — 진행으로 갔다"
@@ -504,7 +504,7 @@ def test_over_the_wire(conn, monkeypatch):
         assert post(state="done", end="완료", was="open")[0] == 409
         status, got = post(state="done", end="완료", was="doing")
         assert status == 200 and got["ok"]
-        assert post(**got["undo"]) == (200, {"ok": True, "said": "닫기를 취소했다 — 진행으로 돌아갔다", "undo": None})
+        assert post(**got["undo"]) == (200, {"ok": True, "said": "닫기를 취소했다 — 진행으로 돌아갔다", "undo": None, "state": "doing"})
         assert c.post(f"/issues/{iid}/state", {"state": "done", "end": "인계", "was": "doing"}, token="tok")[0] == 302
     assert tracker.get(conn, iid)["end_kind"] == "인계"
 

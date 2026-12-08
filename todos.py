@@ -361,8 +361,24 @@ def _todo_row(token, r, now, group_ids, known_ids):
                    detail_html=detail, swipe_l="done", title=title, no_place=no_place)
 
 
-def _mine_row(m, now):
-    """내 차례 이슈 행 — 사유 말 + 이슈 제목, 단추는 판단 12, 펼침은 사유 원문·할 것·이슈 링크."""
+# 기술지원 이슈를 바로 닫을 때의 경고 한 줄(이슈 #20074) — 막지 않는다. 그 이슈는 보통 「마무리」(field-wrapup)로 닫는다
+FIELD_CLOSE_WARN = "기술지원 이슈는 보통 「마무리」로 닫는다 — 여기서 완료하면 후속·회신 정리를 건너뛴다"
+
+
+def mine_close_form(token, iid, state, *, field=False):
+    """내 차례 행의 「완료」(이슈 #20074) — 기존 상태 폼(`/issues/<N>/state`)에 끝난 방식 「완료」를 실어 보낸다. 닫기 전 경고·세션 거절은
+    그 길이 그대로 본다. `web/todos.js` 가 `data-close` 폼을 10초 유예로 보내므로(되돌리기는 보내기 전 취소) 성공 판정은 이 화면으로 돌아온
+    리다이렉트다 — `fmt=json` 을 싣지 않는다. 스크립트가 없으면 폼이 보통으로 나가 할 일 화면으로 돌아온다."""
+    tip = FIELD_CLOSE_WARN if field else "이 이슈를 완료로 닫는다 — 10초 안에 되돌릴 수 있다"
+    return (f'<form class="nw-f" action="{ui.base()}/issues/{int(iid)}/state" method="post" data-sw="close" data-close{" data-field" if field else ""}>'
+            + ui.hidden("token", token) + ui.hidden("state", "done") + ui.hidden("end", "완료")
+            + ui.hidden("was", state or "") + ui.hidden("back", "/todos")      # 상태 폼의 복귀는 `safe_back` 경로라 「todos」 별칭이 아니다
+            + f'<button type="submit" class="{_btn_cls(True)}"{ui.tip(tip)}>{ui.icon("check_circle")} 완료</button></form>')
+
+
+def _mine_row(m, now, token=""):
+    """내 차례 이슈 행 — 사유 말 + 이슈 제목, 단추는 판단 12, 펼침은 사유 원문·할 것·이슈 링크.
+    판정할 차례(위임 처분 요약 대기)가 아니면 줄 「완료」와 왼쪽 밀기 완료가 선다(이슈 #20074) — 그 행은 판정이 할 일이라 닫기를 두지 않는다."""
     iid = int(m["iid"])
     why = m.get("why") or ""
     how = _MINE_HOW.get(why, "")
@@ -376,15 +392,18 @@ def _mine_row(m, now):
         href, label = f"/issues/{iid}{_ISSUE_BACK}", "열기"
     main = (f'<a class="{_btn_cls()}" data-nav-main href="{ui.esc(ui.addr(href))}"{ui.tip(how or "이슈 상세를 연다")}>'
             f'{ui.icon("open_in_new")} {label}</a>')
+    closable = bool(token) and why != "위임 처분 요약 대기"
+    sec = mine_close_form(token, iid, m.get("state"), field=bool(m.get("field"))) if closable else ""
     detail = (f'<dl><dt>사유</dt><dd>{ui.esc(why or "—")}</dd>'
               + (f'<dt>할 것</dt><dd>{ui.esc(how)}</dd>' if how else "")
+              + (f'<dt>닫기</dt><dd>{ui.esc(FIELD_CLOSE_WARN)}</dd>' if closable and m.get("field") else "")
               + f'<dt>이슈</dt><dd><a href="{ui.base()}/issues/{iid}{_ISSUE_BACK}">'
                 f'#{iid} {ui.esc(m.get("title") or "")}</a>'
               '</dd></dl>')
     wait, wait_title = _wait(m.get("updated"), now, "이슈가 마지막으로 바뀐 때")
     return hub_row(kind="mine", key=f"mine-{iid}", lead=m.get("say") or why, text_html=ui.esc(m.get("title") or ""),
-                   iid=iid, wait=wait, wait_title=wait_title, main_html=main, detail_html=detail,
-                   title=m.get("title") or "")
+                   iid=iid, wait=wait, wait_title=wait_title, main_html=main, sec_html=sec, detail_html=detail,
+                   swipe_l="close" if closable else "", title=m.get("title") or "")
 
 
 def _section(kind, n, desc, inner, foot="", lead=""):
@@ -454,7 +473,7 @@ def _todo_section(token, rows, done, now, known_ids):
     return _section("todo", len(rows), TODO_DESC, "".join(out), _done_section(token, done), lead=lead)
 
 
-def _mine_section(mine, now):
+def _mine_section(mine, now, token=""):
     if not mine["rows"]:
         return ""
     # 보류·미정은 0 이어도 선다(시안 index.html 접는 줄) — 「없다」도 그 묶음이 답하는 말이다
@@ -462,7 +481,7 @@ def _mine_section(mine, now):
                  f'<a href="{ui.base()}/issues?state=hold">이슈에서</a></span>'
                  f'<span>담당 미정인 열린 이슈 <span class="num">{int(mine.get("none_n") or 0)}</span>건(위 행 일부 포함) — '
                  f'<a href="{ui.base()}/issues?owner=none&amp;state=open">이슈에서 판정</a></span></div>')
-    return _section("mine", len(mine["rows"]), MINE_DESC, "".join(_mine_row(m, now) for m in mine["rows"]), foot_html)
+    return _section("mine", len(mine["rows"]), MINE_DESC, "".join(_mine_row(m, now, token) for m in mine["rows"]), foot_html)
 
 
 def _folded_links(folded):
@@ -572,7 +591,7 @@ def render_page(token, now=None):
             todo_html, counts["todo"] = _failed_section("todo", e), _FAILED
         try:
             mine = todos_model.mine_issues(conn)
-            mine_html = _mine_section(mine, now)
+            mine_html = _mine_section(mine, now, token)
             counts["mine"], folded = len(mine["rows"]), mine
         except Exception as e:  # noqa: BLE001
             mine_html, counts["mine"] = _failed_section("mine", e), _FAILED

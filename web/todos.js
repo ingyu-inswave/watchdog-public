@@ -197,7 +197,7 @@
       rows.forEach(function(r){delete gone[r.getAttribute('data-key')];});
       adj=adj.filter(function(x){return x!==a;});drawBand();flush();
     }
-    S.defer(f,{row:row,text:o.text,sentText:o.sentText,nums:[head],card:o.card?row.closest('.td-sec'):null,rows:'.td-row',
+    S.defer(f,{row:row,text:o.text,sentText:o.sentText,why:o.why,nums:[head],card:o.card?row.closest('.td-sec'):null,rows:'.td-row',
       onUndo:back,onFail:back,onSent:function(how){
         a.st='sent';a.at=Date.now();
         if(FIVE.indexOf(k)<0)rows.forEach(function(r){delete gone[r.getAttribute('data-key')];});   /* 골격 행은 다시 안 끼워진다 */
@@ -226,10 +226,22 @@
     var iid=row.getAttribute('data-iid')||'';
     return retire(f,row,{text:'#'+iid+' '+a.word,sentText:'#'+iid+' '+a.label+' — 이미 보냈다',card:true,refetch:['top']});
   }
+  /* 내 차례 이슈 「완료」(이슈 #20074) — 상태 폼(`/issues/N/state`, 끝난 방식 완료)을 같은 10초 유예로 보낸다. 거절 화면(닫기 전 경고·
+     그새 바뀐 상태)이 오면 그 화면 경고 상자의 머리 글을 토스트로 보이고 행을 되살린다 */
+  function alertOf(h){var t=document.createElement('template');t.innerHTML=h;var b=t.content.querySelector('.alert b');if(!b)return '';
+    [].forEach.call(b.querySelectorAll('.msr'),function(x){x.remove();});      /* 아이콘 글자(ligature)는 글이 아니다 */
+    return b.textContent.trim()+' — 행을 되살렸다. 이슈에서 확인한다';}
+  function close(f,row){
+    row=row||f.closest('.td-row');if(!row)return false;
+    var iid=row.getAttribute('data-iid')||'';
+    /* 기술지원 이슈(`data-field`)는 밀어 닫아도 경고 한 줄이 보이게 토스트에 잇는다. 마지막 행이면 묶음째 접는다(`card`) */
+    var fw=f.hasAttribute('data-field')?' · 기술지원 「마무리」를 건너뛴다':'';
+    return retire(f,row,{text:'#'+iid+' 완료로 닫는다'+fw,sentText:'#'+iid+' 완료로 닫았다 — 이미 보냈다',why:alertOf,card:true});
+  }
   function isDone(f){try{return /\/todos\/done$/.test(new URL(f.action,location.href).pathname);}catch(e){return false;}}
   document.addEventListener('submit',function(e){
     var f=e.target;if(!f||!f.closest||!f.closest('.td')||e.defaultPrevented)return;
-    var ok=f.matches('form[data-seen]')?seen(f):isDone(f)?done(f):null;
+    var ok=f.matches('form[data-seen]')?seen(f):f.matches('form[data-close]')?close(f):isDone(f)?done(f):null;
     if(ok)e.preventDefault();
   });
 
@@ -238,6 +250,8 @@
     var name=row.getAttribute(dir==='l'?'data-swipe-l':'data-swipe-r'),f;
     if(name==='done'){f=row.querySelector('form[data-sw="done"]');if(!f)return null;
       return {label:'했다',icon:'check',cls:'go',run:function(){if(window.esqRowPanel)esqRowPanel.swiped();done(f,row);}};}
+    if(name==='close'){f=row.querySelector('form[data-close]');if(!f)return null;
+      return {label:'완료',icon:'check_circle',cls:'go',run:function(){if(window.esqRowPanel)esqRowPanel.swiped();close(f,row);}};}
     if(name==='seen'){f=row.querySelector('form[data-seen]');if(!f)return null;
       return {label:'봤음',icon:'visibility',cls:'go',run:function(){seen(f,row);}};}
     var a=STALL[name];f=a?row.querySelector('form[data-sw="'+name+'"]'):null;if(!f)return null;

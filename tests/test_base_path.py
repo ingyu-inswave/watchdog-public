@@ -667,10 +667,12 @@ def _plain_console(monkeypatch):
 # 바이트까지 같고, acb3e0e 와 16ba2ff 사본의 차이가 shell 자산 해시 한 줄과 그 인라인 스크립트뿐임을 견줘 확인했다.
 # #20060 판 1(재는 줄 — 셸 스크립트 fresh.js)이 세 화면을 다시 찍었다 — fresh.js 만 main(0a70971) 것으로 되돌리면 main 의 지문과 같음을 확인했다.
 # #20060 판 2(되살아난 뒤 다시 받기 — 셸 스크립트 fresh.js)가 세 화면을 다시 찍었다 — fresh.js 만 main(f06154d) 것으로 되돌리면 main 의 지문과 같음을 확인했다(되살아난 뒤 받기가 5초 묶음을 열지 않게 고친 뒤 다시 찍음).
+# #20074(머리·할 일 바로 완료 — web/diag.js·resv.js·todos.js)가 `/` 와 `/issues` 를 다시 찍었다 — 세 파일만
+# main(7d1d594) 것으로 되돌리면 main 의 지문과 같음을 확인했다(머지 큐 2325 게이트 red 수리).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "4274015891a8abef32d0cc6a73ef30f8a20e34be3a65f79fa399750841c51861"),
-    "/issues": (200, "1317b62c09aa616cd0e685c9b1963a68cc11e42ebb559b2e93104c7667926d09"),
+    "/": (200, "403b7f1a6d1f165d9790a8f0703b08655869ca5df21eb7bd0753cbeef5b28512"),
+    "/issues": (200, "34de5837ed10541d36400780d683cc440016d92cacd80f51e9b8d497cf2ede82"),
     "/settings": (200, "3660f539bc2d9fb4be421147be9a6ad6dfc672c94523e103dfc4c6e2f8e83b20"),
 }
 

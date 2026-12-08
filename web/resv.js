@@ -152,7 +152,7 @@
   function said(n,j){
     if(window.wdDiag){
       hide(false,false,function(to){          /* 누른 단추가 새 조각과 함께 사라졌으면 초점은 그 줄로 */
-        var r=q(document,'[data-dg="'+n+'"]');
+        var r=q(document,'[data-dg="'+n+'"][data-src]')||q(document,'[data-dg="'+n+'"]');
         if(r&&!to){if(!r.hasAttribute('tabindex'))r.tabIndex=-1;r.focus({preventScroll:true});}
       });
       window.wdDiag.said(n,j);return;

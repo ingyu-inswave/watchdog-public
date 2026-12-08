@@ -478,6 +478,29 @@ def _proposed_dep_chips(iid, proposed):
 STATE_TO = {"open": "열림으로", "doing": "진행으로", "hold": "보류로", "done": "완료로"}
 
 
+def head_done(row, token, back="/issues"):
+    """상세 머리 「완료」(이슈 #20074) — (단추 HTML, 경고 줄 HTML). 닫힌 이슈면 둘 다 빈 글.
+
+    편집 폼을 열지 않고 머리에서 바로 닫는다. 길은 상태 폼(`/issues/<N>/state`) 하나라 닫기 전 경고·세션 거절이 그대로 서고,
+    진단 줄의 닫기처럼 `web/diag.js` 가 받아(`data-dg`·`data-dg-do="close"`, 머리 표식 `data-dg-btn`) 진단 줄에
+    「완료로 닫았다 · 취소」를 남긴다. 기술지원 이슈는 보통 「마무리」로 닫는다 — 막지 않고 경고 한 줄만 단다."""
+    if row["state"] == "done":
+        return "", ""
+    import fieldstart  # 함수 안 — fieldstart 가 이 모듈을 싣는다(순환)
+    import todos       # 같은 까닭으로 함수 안 — 경고 글은 할 일 화면 「완료」와 한 벌
+    iid = int(row["id"])
+    field = fieldstart.is_field(row)
+    btn = (f'<span class="id-done" data-dg="{iid}" data-dg-btn>'
+           f'<form action="{ui.base()}/issues/{iid}/state" method="post" data-dg-do="close">'
+           f'{ui.hidden("token", token)}{ui.hidden("state", "done")}{ui.hidden("end", "완료")}'
+           f'{ui.hidden("was", row["state"])}{ui.hidden("back", back)}'
+           f'<button type="submit" class="btn ghost sm"'
+           + ui.tip(todos.FIELD_CLOSE_WARN if field else "이 이슈를 완료로 닫는다 — 닫은 자리에서 취소할 수 있다")
+           + f'>{ui.icon("check_circle")} 완료</button></form></span>')
+    warn = f'<p class="meta id-done-w">{ui.icon("warning")} {ui.esc(todos.FIELD_CLOSE_WARN)}</p>' if field else ""
+    return btn, warn
+
+
 def _row_menu(r, token, back, *, reorder=False, round_bg=None, shortcuts=None, turn=None):
     """행 메뉴(⋯, `.` 키) 한 벌 — 이슈 목록 행(`issue_rows`)과 작업 흐름 행(`flow_view.render_list`)이 같이 쓴다
     (이슈 #1082). 항목은 전부 기존 엔드포인트(state·next·archive·pin)다. `reorder` 면 옮기기 넷을 끝에 단다
@@ -4579,6 +4602,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                     f'<button type="submit" class="btn ghost sm"'
                     + ui.tip("전역 순서 맨 앞으로 올린다 — 일정이 이 이슈를 다음 차례로 잡는다")
                     + f'>{ui.icon("arrow_right_alt")} 다음으로</button></form>')
+    done_btn, field_warn = head_done(row, token, back)
     # PIN 토글(이슈 #70 8항) — [다음으로]와 달리 상태 무관이라 항상 낸다.
     # 미루는 중이지만 까먹으면 안 되는 이슈가 대상이라, done·hold 도 꽂힌다.
     pinned = bool(row.get("pinned"))
@@ -4710,7 +4734,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
             f'<span class="card-title wrap">'
             f'{ui.icon("push_pin", fill=True) + " " if pinned else ""}'
             f'#{row["id"]} {ui.esc(row["title"])}</span>{faces}'
-            f'<span class="id-hacts">{edit_btn}{next_btn}{pin_btn}</span></div>'
+            f'<span class="id-hacts">{done_btn}{edit_btn}{next_btn}{pin_btn}</span></div>{field_warn}'
             f'{next_line}{lfold}'
             f'<div class="id-sub">{_head_pill(chain_st, row)}{_team_mark_html(team_side)}{maint_pill}{open_pill}'
             f'<p class="meta">등록 {ui.ts(row["created"], both=True)} · 수정 '
@@ -5842,7 +5866,7 @@ def handle_state(iid, form):
     if unblocked:
         _emit_unblocked(unblocked, iid)
     if as_json:
-        return _state_json(200, True, said, undo=undo)
+        return _state_json(200, True, said, undo=undo, state=new_state)      # 지금 상태 — 같은 쪽 다른 폼의 `was` 를 맞춘다(web/diag.js)
     return 200, "", back
 
 
@@ -5898,7 +5922,7 @@ def _undo_close(iid, form):
     except sqlite3.Error as e:
         return _state_db_fail(e, as_json)
     if as_json:
-        return _state_json(200, True, f"닫기를 취소했다 — {STATE_TO[to]} 돌아갔다", undo=None)
+        return _state_json(200, True, f"닫기를 취소했다 — {STATE_TO[to]} 돌아갔다", undo=None, state=to)
     return 200, "", back
 
 

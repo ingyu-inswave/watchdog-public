@@ -86,7 +86,7 @@ def test_mine_issues_reasons_and_folds(conn):
     assert [r["say"] for r in out["rows"]] == ["판정할 차례", "사람이 띄울 판", "내가 함"]
     assert [r["why"] for r in out["rows"]] == ["위임 처분 요약 대기", "사람이 띄울 판", "내가 함"]
     assert out["rows"][2]["title"] == "내가 함"
-    assert set(out["rows"][0]) == {"iid", "title", "why", "say", "updated"}
+    assert set(out["rows"][0]) == {"iid", "title", "why", "say", "updated", "state", "field"}
     assert out["hold_n"] == 1
     assert out["none_n"] == len(tracker.list_issues(conn, owner="none", state="open"))
     assert out["none_n"] >= 3   # 미정 2 + 위임대기(owner='') — 접는 줄은 그 링크가 여는 목록과 같은 수다

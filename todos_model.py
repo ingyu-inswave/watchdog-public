@@ -67,6 +67,7 @@ def mine_issues(conn, *, today=None):
     열린 결정 행으로 가른다. 보류는 `hold_n` 으로 접고, 담당이 비어 있는 열린 이슈는 `none_n` 으로 접는다 — 둘 다
     그 줄이 여는 목록(`issues.list_rows` — 예약을 뺀다, 이슈 #20018)과 같은 조회로 센다. `deferred` 는 밀어 둔 열린 결정이다(밀어 둔 시각 순)."""
     import issues as issues_view        # 함수 안 — issues 가 무겁고 순환을 피한다
+    import fieldstart                   # 같은 까닭(fieldstart 가 issues 를 싣는다)
     arch, arch_day = tracker.archive_visible(today)
     issues = [dict(r) for r in conn.execute(
         "SELECT * FROM issue_task WHERE state<>'done'" + arch, (arch_day,))]
@@ -80,7 +81,8 @@ def mine_issues(conn, *, today=None):
         chip, why = tracker.triage_chip(r, [], blockers.get(r["id"], []))
         if why == "위임 처분 요약 대기" or (chip == "mine" and why != "보류"):
             rows.append({"iid": r["id"], "title": r["title"], "why": why,
-                         "say": _SAY.get(why, why), "updated": r["updated"]})
+                         "say": _SAY.get(why, why), "updated": r["updated"], "state": r["state"],
+                         "field": fieldstart.is_field(r)})
     rows.sort(key=lambda x: x["updated"] or "", reverse=True)
     rows.sort(key=lambda x: _REASON_ORDER.get(x["why"], 3))
     return {"rows": rows,

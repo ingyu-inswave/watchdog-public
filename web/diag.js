@@ -6,6 +6,7 @@
        details.dg-d         근거. 사람이 펴고 접은 것을 기억해 조각이 바뀌고 쪽을 다시 읽어도 지킨다(같은 탭)
        form[data-dg-do]     close(끝난 방식 `name=end`) · unhold — `fmt=json` 으로 보낸다
        [data-dg-foot="N"]   시트 조각의 바닥 단추 묶음. 뿌리 밖으로 옮겨도 되고, 옮겨 두면 조각이 바뀔 때 그 자리에서 함께 바뀐다
+       [data-dg-btn]        상세 머리의 「완료」 뿌리(이슈 #20074) — 다시 받을 주소가 없고, 한 일 글은 진단 줄에 맡기고 닫힌 동안 제 단추를 숨긴다
        [data-dg-go="N"]     닫기 단추. `form=` 으로 폼을 가리키므로 뿌리 밖(시트 바닥)에 있어도 된다. [data-dg-hint="N"] 은 옆 한 줄
      닫으면 「완료로 닫았다 · 취소」가 뿌리 안에 남고 쪽을 다시 읽으면 사라진다. 취소 값은 서버가 준 `undo` 를 그대로 되보낸다.
      한 일은 document 의 `wd:diag` 이벤트({iid, ok, said, undo})로도 알린다 — 목록을 든 화면이 행을 다시 받는다.
@@ -31,6 +32,7 @@
   });
   /* 고른 방식에 단추 글·「누르면 바뀌는 것」을 맞추고, 고르기 전에는 단추를 잠근다 */
   function sync(form){
+    if(!form.querySelector('input[type=radio][name=end]'))return;      /* 방식이 정해진 폼(머리 「완료」)은 고를 것이 없다 — 진단 줄 단추를 잠그지 않는다 */
     var root=form.closest('[data-dg]'),n=root&&idOf(root),c=form.querySelector('input[name=end]:checked'),v=c?c.value:'';
     var to=form.querySelector('[data-dg-to]');if(to)to.textContent=v?'닫힘('+v+')':'닫힘';
     [].forEach.call(document.querySelectorAll('[data-dg-go="'+n+'"]'),function(b){
@@ -47,9 +49,16 @@
   /* ── 한 일 알림 ── */
   /* 취소나 거절 글이 서 있는 동안은 화면이 스스로 다시 읽지 않는다(`data-fresh-hold`, web/fresh.js) — 읽으면 그 글이 사라진다.
      시트 조각(`.dgn`)은 붙들지 않는다 — 지금 화면은 목록 조각만 다시 받고 열린 판은 web/rowpanel.js 가 지킨다 */
+  /* 다시 받을 주소가 있는 뿌리(진단 줄·시트 조각) — 상세 머리의 「완료」(`[data-dg-btn]`, 이슈 #20074)는 주소 없이 진단 줄보다 앞에 선다 */
+  function fed(n){return roots(n).filter(function(r){return r.hasAttribute('data-src');})[0];}
   function paint(root){
     var n=idOf(root),x=note[n],old=root.querySelector('.dg-note');
     if(old)old.remove();
+    /* 머리 단추 뿌리: 닫혀 취소를 기다리는 동안 단추를 숨기고, 한 일 글은 진단 줄이 있으면 그쪽에만 선다(「취소」가 두 벌 서지 않게) */
+    if(root.hasAttribute('data-dg-btn')){
+      var bf=root.querySelector('form');if(bf)bf.hidden=!!(x&&x.undo);
+      if(fed(n))return;
+    }
     if(!x)return;
     var p=document.createElement('div');
     p.className='dg-note'+(x.bad?' bad':'');p.setAttribute('role',x.bad?'alert':'status');
@@ -91,7 +100,7 @@
     }).then(function(h){
       if(g!==gen[n])return;
       var t=document.createElement('template');t.innerHTML=h;
-      var nw=t.content.firstElementChild,root=roots(n)[0];if(!nw||!root)return;
+      var nw=t.content.firstElementChild,root=fed(n);if(!nw||!root)return;
       var more=nw.getAttribute('data-frag'),i=k+1;
       if(more&&nw.matches('.none')&&keep&&i<WAITS.length)
         return new Promise(function(ok){setTimeout(ok,WAITS[i]);}).then(function(){if(g===gen[n])return load(n,more,i,keep,g);});
@@ -119,7 +128,7 @@
     setTimeout(function(){if(root.isConnected)load(n,url,k,false);},WAITS[k]);
   }
   function again(n){
-    var root=roots(n)[0],src=root&&root.getAttribute('data-src');
+    var root=fed(n),src=root&&root.getAttribute('data-src');
     tries[n]=0;gen[n]=(gen[n]||0)+1;
     return src?load(n,src,0,true):Promise.resolve();
   }
@@ -141,9 +150,11 @@
     if(j.ok)delete pick[n];
     shut[n]=j.ok&&j.undo?Date.now():0;
     busy[n]=false;
+    /* 머리 「완료」 폼의 `was` 를 지금 상태로 — 진단 줄로 보류를 풀거나 닫은 뒤 머리로 누르면 그새 바뀌었다고 거절된다(머지 전 리뷰) */
+    if(j.ok&&j.state)[].forEach.call(document.querySelectorAll('[data-dg="'+n+'"][data-dg-btn] input[name=was]'),function(w){w.value=j.state;});
     roots(n).forEach(paint);
     /* 누른 단추는 잠기며 초점을 놓는다 — 키보드로 이어 취소할 수 있게 한 일 자리로 옮긴다 */
-    var a=document.activeElement,r0=roots(n)[0];if(r0&&(!a||a===document.body||a.disabled))focusIn(r0);
+    var a=document.activeElement,r0=fed(n)||roots(n)[0];if(r0&&(!a||a===document.body||a.disabled||(a.closest&&a.closest('[hidden]'))))focusIn(r0);      /* 숨긴 머리 단추에 남은 초점도 옮긴다 */
     var q=seq[n],fin=function(){if(q===seq[n])lock(n,false);};      /* 그새 취소를 눌렀으면 그쪽이 푼다 */
     document.dispatchEvent(new CustomEvent('wd:diag',{detail:{iid:+n,ok:!!j.ok,said:j.said,undo:!!j.undo}}));
     return again(n).then(fin,fin);

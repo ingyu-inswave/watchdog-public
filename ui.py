@@ -1297,7 +1297,15 @@ def add_ext_links(items):
     EXT_HOTKEY_DEFAULTS.update(keys)
     cur = hotkeys()
     used = set(cur.values())
-    set_hotkeys({**cur, **{ext_key(lid): hk for lid, hk in todo if hk and hk not in used}},
+    # 글자 없는(또는 선점된) 새 칸도 빈 글자로 싣는다 — `hotkeys.load` 가 데운 캐시와 같은 모양(모든 칸)이어야
+    # 데우기 전후로 `ui.hotkeys()` 가 같다(글자 없는 webpush 바로가기에서 test_keys 가 순서에 따라 갈렸다, #20074).
+    add = {}
+    for lid, hk in todo:
+        if hk and hk not in used:
+            add[ext_key(lid)] = hk
+        elif ext_key(lid) not in cur:
+            add[ext_key(lid)] = ""
+    set_hotkeys({**cur, **add},
                 hotkeys_on(), hotkeys_promo())
 
 
@@ -1330,7 +1338,8 @@ _check_site_links()
 
 # 초기 캐시에도 바로가기 글자를 싣는다 — _HK 는 이 표보다 위에서 지어지고, warm() 이
 # DB 를 읽기 전(테스트·기동 직후)에도 드로어 배지가 같은 모양이어야 한다.
-_HK = {"map": {**_HK["map"], **EXT_HOTKEY_DEFAULTS}, "on": _HK["on"], "promo": _HK.get("promo", True)}
+_HK = {"map": {**_HK["map"], **{ext_key(lid): "" for lid, _l, _u in EXT_LINKS}, **EXT_HOTKEY_DEFAULTS},
+       "on": _HK["on"], "promo": _HK.get("promo", True)}
 
 
 def _ditem(path, label, active, ic="", sub=False):

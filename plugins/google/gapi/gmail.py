@@ -766,6 +766,8 @@ def cmd_read(args):
 
     print(f"From: {decode_mime_header(msg['From'])}")
     print(f"To: {decode_mime_header(msg['To'])}")
+    if msg["Cc"]:
+        print(f"Cc: {decode_mime_header(msg['Cc'])}")
     print(f"Date: {msg['Date']}")
     print(f"Subject: {decode_mime_header(msg['Subject'])}")
     print(f"Message-ID: {msg['Message-ID']}")
@@ -799,6 +801,38 @@ def _save_draft_cli(config, msg, args):
         imap.logout()
 
 
+def reply_recipients(original, me, *, sender_only=False):
+    """답장의 (To, Cc) 문자열 — 기본은 전체 회신이다(이슈 #20079).
+
+    To 는 원본의 Reply-To(없으면 From)에 원본 To 를 더하고, Cc 는 원본 Cc 다. 내 주소(`me`)는 어디서든 빼고, 앞에
+    나온 주소가 이긴다(대소문자 무시). 내가 보낸 메일에 답하면 보낸 사람이 나라서 빠지니 원본 To 가 받는 사람이 된다.
+    `sender_only` 는 종전 꼴 — 보낸 사람(Reply-To 또는 From) 하나에게만 보낸다. 참조가 빠지면 받는 쪽 스레드에서
+    그 사람들이 대화를 놓친다(#20077 회신이 참조 5명을 잃었다)."""
+    me = (me or "").strip().lower()
+    seen = set()
+
+    def pick(*values):
+        out = []
+        # 원문 헤더를 짝으로 나눈 뒤 이름만 푼다 — 먼저 풀면 encoded-word 이름 속 쉼표가 주소를 가른다
+        for name, addr in email.utils.getaddresses([str(v) for v in values if v]):
+            key = addr.strip().lower()
+            if not key or "@" not in key or key == me or key in seen:
+                continue
+            seen.add(key)
+            out.append(email.utils.formataddr((decode_mime_header(name), addr.strip())))
+        return out
+
+    sender = original["Reply-To"] or original["From"]
+    if sender_only:
+        to = pick(sender)
+        return ", ".join(to), ""
+    to = pick(sender, original["To"])
+    cc = pick(original["Cc"])
+    if not to and cc:          # 받는 사람이 나뿐이던 메일 — 참조를 받는 사람으로 올린다
+        to, cc = cc[:1], cc[1:]
+    return ", ".join(to), ", ".join(cc)
+
+
 def cmd_reply(args):
     config = load_config()
 
@@ -814,9 +848,12 @@ def cmd_reply(args):
     original = email.message_from_bytes(msg_data[0][1])
     imap.logout()
 
-    # 답장 구성
+    # 답장 구성 — 기본은 전체 회신(이슈 #20079): 원본의 받는 사람과 참조를 잇는다
+    to, cc = reply_recipients(original, config["email"], sender_only=args.sender_only)
     reply = MIMEText(args.body, "plain", "utf-8")
-    reply["To"] = encode_addr_header(original["Reply-To"] or original["From"])
+    reply["To"] = encode_addr_header(to)
+    if cc:
+        reply["Cc"] = encode_addr_header(cc)
     reply["From"] = config["email"]
 
     subject = decode_mime_header(original["Subject"])
@@ -826,7 +863,10 @@ def cmd_reply(args):
 
     if original["Message-ID"]:
         reply["In-Reply-To"] = original["Message-ID"]
-        reply["References"] = original["Message-ID"]
+        refs = (original["References"] or "").split()
+        if original["Message-ID"] not in refs:
+            refs.append(original["Message-ID"])
+        reply["References"] = " ".join(refs)
 
     if args.draft:
         _save_draft_cli(config, reply, args)
@@ -997,6 +1037,8 @@ def main():
     p_reply.add_argument("uid", help="원본 메일 UID")
     p_reply.add_argument("--body", required=True, help="답장 내용")
     p_reply.add_argument("--draft", action="store_true", help="임시보관함에 저장")
+    p_reply.add_argument("--sender-only", action="store_true",
+                    help="보낸 사람에게만 답한다(기본은 전체 회신 — 원본 받는 사람·참조를 잇는다)")
     p_reply.add_argument("--family", metavar="이름",
                     help="--draft 의 갈래 이름(기본=제목). 같은 갈래의 옛 초안은 저장 뒤 휴지통으로")
     p_reply.add_argument("--keep-old", action="store_true",
