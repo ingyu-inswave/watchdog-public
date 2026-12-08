@@ -98,7 +98,7 @@ def test_talk_view_rows_link_to_talk_face(fake_rows):
     html = talklist.render_list({}, now=NOW)
     assert f'href="/issues/101/talk#s-{_sid(101)[:8]}"' in html
     assert "#101" in _text(html) and "답 기다리는 일" in _text(html)
-    assert 'data-tl-info="/issues/101"' in html
+    assert 'data-tl-info="/issues/101#info"' in html
     assert len(_rows(html)) == 5                    # 이슈 하나 = 한 줄(이슈 없는 세션은 행이 아니다)
 
 
@@ -262,7 +262,7 @@ def test_menu_top_skips_issueless_rows_and_carries_talk_href_and_mine(conn, monk
     html = talklist.render_list({"top": ["3"]}, now=NOW)
     assert re.findall(r'data-iid="(\d+)"', html) == ["301", "302"] and "이슈 없는 세션" not in html
     assert f'href="/issues/301/talk#s-{_sid(301)[:8]}"' in html and 'href="/issues/302/talk"' in html
-    assert 'data-tl-info="/issues/301"' in html
+    assert 'data-tl-info="/issues/301#info"' in html
     assert "나: &lt;b&gt;됐나?&lt;/b&gt;" in html and "<b>됐나" not in html
     assert "&lt;i&gt;답&lt;/i&gt;" in html and html.count('class="tl-s"') == 1
 

@@ -392,7 +392,7 @@ def peek_html(d, today):
                   "밀어 둠 · 답하기" if x["deferred"] else "답하기") for x in d["decisions"])
     body += reports_block(iid, d["reports"], d["report_count"], d["state"], d.get("end_kind") or "", today)
     body += ('<h3 class="pk-sh">이슈</h3>' + _line(f"/issues/{iid}/talk", "forum", "대화 보기")
-             + _line(f"/issues/{iid}", "article", "이슈 열기"))
+             + _line(f"/issues/{iid}{_info_mark()}", "article", "이슈 열기"))
     par = d.get("parent")
     if par:
         body += _line(f'/issues/{int(par["id"])}', "article", f'앞 이슈 #{int(par["id"])} {par["title"]}')
@@ -455,3 +455,10 @@ def render_page(qs, *, today=None, token=""):
               '<aside class="mv-side" data-mv-side hidden tabindex="-1" aria-label="고른 이슈"></aside></div>'
             + f"<script>{ui.MADELIST_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script><script>{ui.MADE_JS}</script>")
     return ui.page(flow_view.TITLE, body, active="/issues")
+
+
+def _info_mark():
+    """정보를 고른 링크의 표지(`talkview.INFO_MARK`, 이슈 #20090) — 산 세션 이슈의 정보 면이 대화로 넘기지 않는다.
+    talkview 가 이 모듈을 싣는 쪽이라 늦게 읽는다."""
+    import talkview
+    return talkview.INFO_MARK

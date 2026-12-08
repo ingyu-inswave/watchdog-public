@@ -19,6 +19,7 @@
 | 사외 브라우저·폰이 서버를 거쳐 자기 콘솔에 닿는 길을 켠다·끈다, nginx 중계 조각·`relay.log`·끄는 법을 안다 | 「서버 모듈」 아래 「사외 길(판 F, 이슈 #2294)」 |
 | 셸에서 `watchdog` 이 안 불린다, 하위 명령 목록을 본다 | 「`watchdog` 명령(이슈 #1105)」 |
 | 팀원 머신에 관제소를 새로 깔거나 발행본을 받아 갱신한다 | 「팀 설치(`bin/install`, 이슈 #1108)」 |
+| 팀원 머신에서 관제소를 걷어 낸다 | 「팀 설치」 아래 「되돌리기(`bin/uninstall`, 이슈 #20107)」 |
 | 발사 wrapper(`subexec-claude-run`, `hub-term`)를 고쳤다 | 「launcher 설치(`~/bin/`)」 |
 | 유닛 템플릿(`systemd/*.in`, `<플러그인>/systemd/*.in`)을 더하거나 고쳤다, 배치나 백업 timer 를 켠다 | 「systemd 유닛」 |
 | 통합검색 본문 색인(`~/.watchdog/search`)을 처음 깔거나, 지우거나, 낡았는지 본다 | 「본문 색인(이슈 #1382)」 |
@@ -694,6 +695,28 @@ bin/install --webhook-file <웹훅 URL 한 줄이 든 파일> \
 | `--no-claude-plugin` | claude 가 없어도 멈추지 않고, 세션 쪽 플러그인은 배포 사본에 복사만 합니다 |
 | `--dry-run` | 아무 데도 쓰지 않고 할 일만 찍습니다. 시험 알림도 보내지 않습니다 |
 | `--name`, `--email` | 초안의 `[me]` 값입니다. 없으면 `git config --global` 의 값을 씁니다 |
+
+### 되돌리기(`bin/uninstall`, 이슈 #20107)
+
+`bin/install` 의 짝입니다. 같은 클론에서 돌리면 설치가 깐 것을 걷고, 이슈 DB·토큰이 든 `~/.watchdog` 는 지울지 묻고 기본으로
+남깁니다. 배포 사본의 `bin/` 에는 옮기지 않습니다(지우는 자리 안에서 돌면 셸이 읽던 스크립트가 사라집니다). 사용자 머신(`site.toml`
+이 `[paths] cli_bin` 을 적었다)이거나 `site.toml` 을 못 읽으면(사용자 머신인지 가릴 수 없다) 아무것도 바꾸지 않고 멈춥니다.
+몇 번을 돌려도 결과가 같습니다.
+
+| 단계 | 걷는 것 | 건드리지 않는 경우 |
+|---|---|---|
+| 1 확인 | 배포 자리를 `[paths] deploy_dir`(없으면 `~/.local/bin/watchdog` 심링크)에서 읽습니다 | 홈·`~/.watchdog`·클론과 겹치거나, 있는데 배포 사본 표식(`console.py`, `bin/units`)이 없거나 git 저장소면 그 자리를 믿지 않고 2~5단계를 모두 건너뜁니다 |
+| 2 유닛 | `~/.config/systemd/user` 에서 배포 자리를 가리키는 `.service` 와 같은 이름의 `.timer`·`.path` 를 stop·disable 하고 지운 뒤 `daemon-reload` | 다른 자리를 가리키는 유닛, `--no-systemd`(유닛이 남았으면 5단계도 건너뜁니다) |
+| 3 PATH | `~/.local/bin/watchdog` | 배포 사본의 `bin/watchdog` 가 아닌 곳을 가리키거나 심링크가 아닐 때 |
+| 4 플러그인 | `watchdog@watchdog`(user 범위)와 디렉터리 마켓 `watchdog` | 마켓이 다른 자리를 가리킬 때, `--no-claude-plugin` |
+| 5 배포 사본 | 배포 자리 통째 | 1 확인을 통과하지 못했을 때 |
+| 6 기록 | `~/.watchdog/install.json`, `.site.installed` | — |
+| 7 데이터 | `~/.watchdog` — 묻고 `y` 일 때만 지웁니다. 팀 서버로 못 보낸 줄이 있으면 그 수를 함께 보입니다 | 기본(Enter), `--yes` |
+
+팀 서버 쪽 사람 등록과 연결 토큰은 서버에 남습니다. `watchdog team leave` 는 이 머신 DB 의 표식만 바꾸므로 되돌리기가 부르지
+않고, `[team] url` 이 있으면 「팀 운영자에게 말해 지운다」를 안내합니다. claude 설정(`~/.claude/settings.json`)·linger·클론 폴더도
+건드리지 않습니다. 플래그는 `--yes`(묻지 않고 데이터를 남긴다), `--dry-run`(할 일만 찍는다), `--no-systemd`, `--no-claude-plugin`
+넷입니다.
 
 ## launcher 설치(`~/bin/`)
 

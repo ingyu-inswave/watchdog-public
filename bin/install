@@ -35,6 +35,8 @@
 #   9 기록      ~/.watchdog/install.json(600) — {"src": 클론 자리, "release": "호환.발행", "at": 시각}. 콘솔 띠가
 #               갱신 명령을 적을 때 읽는다. src·release 가 같으면 다시 쓰지 않는다
 #
+# 되돌리기는 짝 `bin/uninstall` 이다(이슈 #20107) — 2·5·6·7 단계가 깐 것을 걷고 ~/.watchdog 는 묻고 남긴다.
+#
 # 플래그
 #   --yes               묻지 않는다. 웹훅 입력을 받지 않고(파일이나 --webhook-file 이 있어야 한다), 8단계의 도착
 #                       질문을 「예」로 친다 — 시험 알림 발송 성공(종료코드 0)까지만 재고, 도착은 사람이 본다.
@@ -734,10 +736,11 @@ load_fence path-files-list
 # diff-report 의 나머지 실행 파일 둘 — deploy-console 은 옮기지 않는다(사용자 머신은 저장소 트리에서 부른다).
 # `watchdog proof|serve` 가 배포 사본에서 풀리려면 있어야 한다. `capture` 는 콘솔도 불러 `path_files` 에 있다.
 dr_tools=(diff-report/proof diff-report/serve)
-# bin/ 에서 빼는 것 — 저장소 트리에서만 뜻이 있는 다섯. 배포 사본에서 돌면 엉뚱한 자리를 원본으로 삼는다:
+# bin/ 에서 빼는 것 — 저장소 트리에서만 뜻이 있는 여섯. 배포 사본에서 돌면 엉뚱한 자리를 원본으로 삼는다:
 # deploy-console·install(원본 = 스크립트 자리), publish(원본 저장소 main 을 뜬다), claude-test(저장소 루트의
-# 테스트·훅을 돈다 — 배포 사본엔 tests 가 없다), regen-msr-subset(원본 트리의 assets·web 을 고쳐 쓴다).
-bin_skip=(deploy-console install publish claude-test regen-msr-subset)
+# 테스트·훅을 돈다 — 배포 사본엔 tests 가 없다), regen-msr-subset(원본 트리의 assets·web 을 고쳐 쓴다),
+# uninstall(배포 사본을 지운다 — 그 안에서 돌면 셸이 읽던 스크립트가 사라진다).
+bin_skip=(deploy-console install publish claude-test regen-msr-subset uninstall)
 
 # 바뀐 자리 — 아래 복사 울타리가 옮기는 것과 같은 집합을 읽기만 하며 잰다.
 drift() {

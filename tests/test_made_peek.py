@@ -138,7 +138,7 @@ def test_peek_three_reports_then_all_line_and_issue_lines():
     assert "모두 — 이슈 상세" not in h and "리포트 없이" not in h
     assert '<h3 class="pk-sh">리포트 <span class="pk-c">3</span></h3>' in h
     tail = _lines(h)[-3:]
-    assert tail == [(f"/issues/{three}/talk", "forum", "대화 보기", ""), (f"/issues/{three}", "article", "이슈 열기", ""),
+    assert tail == [(f"/issues/{three}/talk", "forum", "대화 보기", ""), (f"/issues/{three}#info", "article", "이슈 열기", ""),
                     (f"/issues/{par}", "article", f"앞 이슈 #{par} 앞서 한 일", "")]
     # 끝난 까닭 「완료」는 머리 줄에 안 쓴다(문항 12)
     assert re.search(r'<div class="pk-t2"><b class="mv-ok">끝남</b> · 12-03 10:30 끝남 · 12-01 09:00 만듦</div>', h)

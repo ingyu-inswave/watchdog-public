@@ -201,7 +201,7 @@ def _row_html(r, kinds=(), stale=False, *, now=None):
         head, cls = sessionlist.mark(kinds, stale), " tl-old" if stale else " tl-quiet" if quiet else ""
     mine = f'<span class="tl-s">나: {ui.esc(r.mine)}</span>' if r.mine else ""
     return (f'<a class="tl-row tl-g-{r.group}{cls}" href="{ui.addr(href(r))}" data-iid="{r.iid}"'
-            f' data-tl-info="{ui.base()}/issues/{r.iid}">'
+            f' data-tl-info="{ui.base()}/issues/{r.iid}{_info_mark()}">'
             f'<span class="tl-ic">{head}</span>'
             f'<span class="tl-t"><b class="tl-id">#{r.iid}</b> {ui.esc(r.title)}</span>'
             f'<span class="tl-m"><span class="tl-k">{ui.esc(word)}</span> · 세션 {r.n} · {ui.ts(r.last, now=now)}</span>'
@@ -371,3 +371,9 @@ def panel(flt, first, *, rid="tl"):
             + ui.filter_box("번호·제목", "대화", q=flt, keys=(), url=False, attrs="data-tl-q")
             + f'<div class="tl-body" data-tl-list>{first}</div></div>')
 
+
+def _info_mark():
+    """정보를 고른 링크의 표지(`talkview.INFO_MARK`, 이슈 #20090) — 산 세션 이슈의 정보 면이 대화로 넘기지 않는다.
+    talkview 가 이 모듈을 싣는 쪽이라 늦게 읽는다."""
+    import talkview
+    return talkview.INFO_MARK

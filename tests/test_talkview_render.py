@@ -232,7 +232,7 @@ def test_faces_nav_names_the_talk_link_with_the_status_word():
     nav = talkview.faces_nav(5, [], {}, current="talk", tab=talkview.tab_html("gone"))
     assert ('<a href="/issues/5/talk" aria-current="page" title="대화 — 종료됨" aria-label="대화 — 종료됨">대화'
             '<span class="tk-tabslot"><span class="st idle"') in nav
-    assert '<a href="/issues/5">정보</a>' in nav and "종료됨</" not in nav
+    assert '<a href="/issues/5#info">정보</a>' in nav and "종료됨</" not in nav
     bare = talkview.faces_nav(5, [], {}, current="info")
     assert 'title="대화" aria-label="대화">대화<span class="tk-tabslot"></span>' in bare
 
@@ -829,7 +829,7 @@ def test_phone_header_has_back_full_title_subtitle(monkeypatch):
     head = page[page.index('<header class="hd">'):page.index("</header>")]
     assert f'<a class="tk-back" href="/issues" title="뒤로" aria-label="뒤로">{ui.icon("chevron_left")}</a>' in head
     tt = re.search(r'<a class="tk-tt" href="([^"]+)"[^>]*>(.*?)</a>', head, re.S)
-    assert tt and tt.group(1) == f"/issues/{iid}"
+    assert tt and tt.group(1) == f"/issues/{iid}#info"           # 정보를 고른 링크 표지(#20090)
     assert f'<span class="tk-tt1">{ui.esc(title)}</span>' in tt.group(2)
     assert '<span class="tk-subt">' in tt.group(2) and f"#{iid}" in tt.group(2)
     assert head.count(ui.icon("more_vert")) == 1             # 넓은 창 ⋮(`.tk-dmore`) 하나

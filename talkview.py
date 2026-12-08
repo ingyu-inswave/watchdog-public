@@ -1003,6 +1003,27 @@ def face_live(rows, agents):
     return int(bool(sessionchat.live_sid(rows, agents)))
 
 
+# 정보 면으로 「들어가지 않고」 정보를 고른 링크의 표지(이슈 #20090) — 정보 탭·폰 머리 제목·⋮ 「정보」·흐름 밀기·시트 「이슈 열기」·
+# 대화 목록 정보·판 「전체 화면」. 조각(#)이라 서버 주소와 미리 짓기 캐시는 그대로이고, 정보 면의 `INFO_GO_JS` 가 조각이 있으면 대화로
+# 넘기지 않는다
+INFO_MARK = "#info"
+
+# 이슈에 들어가면 산 세션이 있을 때 대화 면이 첫 화면이다(이슈 #20090 결정 2 — 사람 말 「이슈 진입했을 때 살아있는 세션이 있으면 첫 화면이
+# 대화, 끝난 이슈는 정보」, 이슈 주소를 직접 열 때도). 서버는 조각(#idec 같은 절 바로 가기, `#info` 표지)을 못 보고 정보 면은 미리
+# 지어 두므로(#20060) 판정은 정보 면이 그려진 자리에서 한다 — 면 전환의 산 표시(`data-live`, `face_live`)가 1 이고 아래가 다
+# 아니면 같은 이슈의 대화 면으로 바꿔 넘긴다(뒤로 가기에 정보 면이 안 남는다).
+#  - 조각이 있다(절 바로 가기·`#info`) · 질의가 있다(`back` 만은 들어가기다) — 처리 뒤 돌아온 정보 면(`?look=`·`?rq=` 등)도 질의다
+#  - 다시 읽기·뒤로·앞으로(navigation type 이 navigate 가 아니다)
+#  - 같은 이슈의 정보·대화 면이나 그 아래 화면(파일·리포트·처리 경고 `/issues/<id>/…`)에서 왔다(referrer) — 정보 면 폼을 보낸 뒤
+#    302 로 돌아온 길, 대화 면에서 정보 탭을 고른 길, 「이 이슈로 돌아가기」
+INFO_GO_JS = ("""<script>(function(){var L=location,n=document.querySelector('nav.faces[data-live="1"][data-iid]');"""
+              """if(!n||L.hash||/[?&](?!back=)[^=&]+=/.test(L.search))return;"""
+              """try{var v=performance.getEntriesByType('navigation')[0];if(v&&v.type!=='navigate')return;}catch(e){}"""
+              """try{var r=document.referrer&&new URL(document.referrer),p=L.pathname.replace(/\\/$/,'');"""
+              """if(r&&r.origin===L.origin&&(r.pathname===p||r.pathname.indexOf(p+'/')===0))return;}catch(e){}"""
+              """L.replace(L.pathname.replace(/\\/$/,'')+'/talk');})();</script>""")
+
+
 def faces_nav(iid, rows, agents, *, current, tab="", state=False):
     """머리 줄 면 전환 `nav.faces` — 정보(`/issues/<id>`)·대화(`/issues/<id>/talk` + 탭 상태 칸 `.tk-tabslot`). `current` 는
     지금 면(`"info"`·`"talk"`)이고 그 링크에 `aria-current="page"`. `tab` 은 탭 상태 칸에 처음 싣는 조각(`tab_state`),
@@ -1014,9 +1035,9 @@ def faces_nav(iid, rows, agents, *, current, tab="", state=False):
     st = f' data-state="{ui.base()}/issues/{iid}/talk/state"' if state else ""
     name = ui.esc(_tab_label(tab))
     return (f'<nav class="faces" data-iid="{iid}" data-live="{face_live(rows, agents)}"{st} aria-label="이슈 면">'
-            f'<a href="{ui.base()}/issues/{iid}"{cur if current == "info" else ""}>정보</a>'
+            f'<a href="{ui.base()}/issues/{iid}{INFO_MARK}"{cur if current == "info" else ""}>정보</a>'
             f'<a href="{ui.base()}/issues/{iid}/talk"{cur if current == "talk" else ""} title="{name}" aria-label="{name}">대화'
-            f'<span class="tk-tabslot">{tab}</span></a></nav>')
+            f'<span class="tk-tabslot">{tab}</span></a></nav>' + (INFO_GO_JS if current == "info" else ""))
 
 
 TALK_GO = "대화 면에서 보내기"
@@ -1274,7 +1295,7 @@ def _bar_html(iid, title):
     iid = int(iid)
     return (f'<a class="tk-back" href="{ui.base()}/issues" title="{BACK_LABEL}" aria-label="{BACK_LABEL}">'
             f'{ui.icon("chevron_left")}</a>'
-            f'<a class="tk-tt" href="{ui.base()}/issues/{iid}" title="{MENU_INFO}">'
+            f'<a class="tk-tt" href="{ui.base()}/issues/{iid}{INFO_MARK}" title="{MENU_INFO}">'
             f'<span class="tk-tt1">{ui.esc(title)}</span>'
             # 점과 부제는 처음 값(불러오는 중 — 흐린 빈 고리)이고 그 뒤는 페이지 JS 의 판정이 쓴다(이슈 #20026)
             f'<span class="tk-subt"><i class="tk-dot mk open" aria-hidden="true"></i>'
@@ -1316,7 +1337,7 @@ def _menu_html(iid, th, *, token, facts):
             + f'<button {mi} data-act="relaunch" hidden>{ui.icon("play_circle")}<span class="l">{MENU_RELAUNCH}</span>'
               '<span class="dim tk-mround"></span></button>' + launchf
             + '<hr class="tk-mg2" role="separator">'
-            + f'<a class="tk-mi tk-mg2" role="menuitem" href="{ui.base()}/issues/{iid}">{ui.icon("info")}'
+            + f'<a class="tk-mi tk-mg2" role="menuitem" href="{ui.base()}/issues/{iid}{INFO_MARK}">{ui.icon("info")}'
               f'<span class="l">{MENU_INFO}</span></a>'
             + f'<button {m2} data-act="tl-open">{ui.icon("forum")}<span class="l">{TL_LABEL}</span></button>'
             + f'<button {m2} data-act="find">{ui.icon("find_in_page")}<span class="l">{MENU_FIND}</span></button>'
@@ -1364,7 +1385,7 @@ def _drawer_tiles(iid, th, off, mine=1):
         "sid": (f'<button type="button" class="tk-dt" data-d="sid" data-act="sheet">{ui.icon("swap_horiz")}<span>{DRAWER_SID}</span>'
                 f'<span class="tk-dn">{_round_label(th)}</span></button>'),
         "fz": btn("fz", ui.icon("format_size"), MENU_FZ, " data-fzopen"),
-        "info": f'<a class="tk-dt" data-d="info" href="{ui.base()}/issues/{iid}">{ui.icon("info")}<span>{MENU_INFO}</span></a>',
+        "info": f'<a class="tk-dt" data-d="info" href="{ui.base()}/issues/{iid}{INFO_MARK}">{ui.icon("info")}<span>{MENU_INFO}</span></a>',
         # ⋮ 메뉴의 폰 손잡이(결정 18) — 넓은 창 머리 ⋮(`.tk-dmore`)와 같은 메뉴를 연다
         "menu": btn("menu", ui.icon("more_vert"), DRAWER_MENU, ' aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu"'),
         "list": btn("list", ui.icon("person_search"), DRAWER_LIST, ' data-act="mine-list"' + gone),

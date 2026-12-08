@@ -345,7 +345,8 @@ try {
   out.keys = await page.$$eval('[data-pane=list] .wf-row[data-key]', (rs) => rs.map((r) => r.getAttribute('data-key')));
   await page.waitForSelector('[data-pane=detail] [data-panel]', { timeout: 15000 });
   out.firstPanel = await page.$eval('[data-pane=detail] [data-panel]', (e) => e.getAttribute('data-panel'));
-  await page.locator(`[data-pane=list] .wf-row[data-key="issue-${target}"]`).hover();
+  // 올려 놓기로는 고르지 않는다(이슈 #20090) — 행을 눌러 그 패널을 연다
+  await page.locator(`[data-pane=list] .wf-row[data-key="issue-${target}"]`).click();
   await page.waitForSelector(`[data-pane=detail] [data-panel="${target}"] .tk-go`, { timeout: 15000 });
   await page.click('.topmark');
   const t = page.locator(`[data-pane=detail] [data-panel="${target}"] .wf-dt a`);
@@ -441,6 +442,8 @@ try {
     await page.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
     await page.waitForSelector('.markbox');
     const atOpen = await label();
+    // 상자가 열린 뒤 패널을 그 행으로 바꾼다 — 마킹 중 누름은 막히고 올려 놓기로는 고르지 않으므로(이슈 #20090) 키보드 포커스로
+    await page.focus(`[data-pane=list] .wf-row[data-key="issue-${row}"] a[data-nav-main]`);
     await page.waitForSelector(`[data-pane=detail] [data-panel="${row}"]`, { timeout: 15000 });
     await page.waitForTimeout(300);
     return { atOpen, afterSwap: await label() };
@@ -459,7 +462,8 @@ console.log(JSON.stringify(out));
 
 @pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
 def test_flow_mark_sends_to_the_issue_now_in_the_panel_not_the_one_at_open(env, sock, monkeypatch, tmp_path):
-    """흐름 화면에서 마킹을 켜고 다른 행을 곧바로 누르면(이슈 #1232) 상자가 먼저 열리고 패널은 그 뒤에 바뀐다. 단추 글은
+    """흐름 화면에서 마킹을 켜고 다른 행을 곧바로 누르면(이슈 #1232) 상자가 먼저 열리고, 패널은 그 뒤에 바뀔 수 있다(키보드
+    포커스 — 올려 놓기로는 고르지 않는다, 이슈 #20090). 단추 글은
     대상 번호를 보이고 패널을 따라 바뀌며, 보내기는 누르는 순간의 패널 이슈로 간다. 산 세션이 없는 이슈로 바뀌면 단추가
     걷힌다. 요청은 가로채 실제로 보내지 않는다."""
     conn = tracker.connect()

@@ -44,7 +44,7 @@ def test_issue_row_sheet_lines_in_order_without_decision():
     assert "data-rp-primary" not in h
     assert _lines(h) == ["띄우기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     tail = _hidden_tail(h)
-    assert 'href="/issues/5#launch"' in tail and 'href="/issues/5/talk"' in tail and 'href="/issues/5"' in tail
+    assert 'href="/issues/5#launch"' in tail and 'href="/issues/5/talk"' in tail and 'href="/issues/5#info"' in tail
     assert h.count("data-nav-main") == 1                       # Enter 표적은 본문 링크 하나
     assert h.index('<div class="wf-a">') < h.index('<div class="rp-acts" hidden>')
     assert '<span class="wf-t" data-lp-t data-wd-name>' in h and '<span class="wf-st" data-lp-m ' in h
@@ -195,7 +195,7 @@ def test_done_end_row_primary_is_latest_report_of_n():
 def test_done_end_row_without_report_primary_is_open_issue():
     r = _done([_closed(1)], [], {1: dict(_fact(1, "done"), files_n=2, mine="이어서 <b>해</b>", sess_n=3)})
     h = fv.row_html(r, token="T")
-    assert _primary(h) == (fv.SHEET_OPEN, "/issues/1", "article")
+    assert _primary(h) == (fv.SHEET_OPEN, "/issues/1#info", "article")      # 정보를 고른 링크 표지(#20090)
     assert _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK]                                         # 위 줄에 「이슈 열기」 없음
     info = _info(h)
     assert "리포트 없음" in info and "첨부 파일 2개 · 이슈 정보 면에서" in info
@@ -335,8 +335,9 @@ try {
     out.back = await sheet(page);
     await hold(page, cdp, link('issue-' + PLAIN));
     out.plain = await sheet(page);
-    await tap(page, '.sheet.on .sd-lines a.sd-b[href$="/issues/' + PLAIN + '"]');
-    await page.waitForURL('**/issues/' + PLAIN);
+    /* 「이슈 열기」는 정보를 고른 링크라 표지(#info)를 단다 — 산 세션이어도 정보 면이 대화로 넘기지 않는다(이슈 #20090) */
+    await tap(page, '.sheet.on .sd-lines a.sd-b[href$="/issues/' + PLAIN + '#info"]');
+    await page.waitForURL((u) => u.pathname === '/issues/' + PLAIN);
     out.plainOpen = new URL(page.url()).pathname;
     await ctx.close(); }
   /* 고르고 답 — 30초 갱신이 목록을 갈아도 시트·고른 보기는 그대로(판단 85), 주 단추는 다시 찾은 새 행의 원본을 누른다.

@@ -340,7 +340,7 @@ def swipe_go_attrs(iid, talk_href=""):
     든 대화 주소 — 비면 그 이슈 대화 면이다."""
     talk = talk_href or f"/issues/{int(iid)}/talk"
     return (f' data-swipe-go data-swipe-l="talk" data-swipe-r="info"'
-            f' data-go-talk="{ui.esc(ui.addr(talk))}" data-go-info="{ui.esc(ui.addr(f"/issues/{int(iid)}"))}"')
+            f' data-go-talk="{ui.esc(ui.addr(talk))}" data-go-info="{ui.esc(ui.addr(f"/issues/{int(iid)}"))}{_info_mark()}"')
 
 
 # 꼬리 앞 낱말 색(#2280 판단 87) — 구획 → 지금 쪽 낱말 색 클래스(`.nw-k` + `.st-*`, `now_list._k` 와 같은 꼴)
@@ -495,12 +495,11 @@ SHEET_UNPIN = "고정 해제"
 
 
 def row_html(row, *, token="", over=False, now=None, pin=False):
-    """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 세션을 띄운 적이
-    있는 이슈는 대화 면 — `taps_talk`, 없던 이슈는 이슈 상세, 이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
+    """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 산 세션이
+    있는 이슈는 대화 면 — `taps_talk`, 없는 이슈는 이슈 상세, 이슈 없는 세션 행은 세션 목록)가 원판(`.wf-ic`) · 제목(`.wf-t`, 번호 흐림) · 아홉 칸(`.wf-cells`, 올리거나 고를 때만) ·
     꼬리(`.wf-st`, 앞 낱말 색) · 비용(`.wf-cost`)을 감싼다. 폰은 두 줄 64px, 좁은 마우스 창 두 줄 48px, 1180px 이상 한 줄
-    40px 로 CSS 가 세운다. Enter 는 이 링크(`data-nav-main`)를 누른다. 대화 주소를 실은 링크(`data-tap="talk"`)는 1180px 이상에서
-    `web/flow.js` 가 누르는 순간 이슈 상세(`data-go-info`)로 돌린다 — 두 번 누름·Enter 는 이슈 상세다(판단 42). 서버가 대화
-    주소를 싣는 까닭은 폰에서 스크립트가 돌기 전에 누른 것도 대화로 가야 해서다(이슈 #20027).
+    40px 로 CSS 가 세운다. Enter 는 이 링크(`data-nav-main`)를 누른다. 대화 주소를 실은 링크(`data-tap="talk"`)는 폭과 상관없이
+    대화다 — 폰 누름, 넓은 화면의 두 번 누름·Enter·새 탭이 같은 곳으로 간다(이슈 #20090. 그 전에는 넓은 화면에서 상세로 돌렸다).
 
     행 동작과 `.` 행 메뉴(`.wf-a`)는 DOM 에만 남고 CSS 가 숨긴다 — `.` 키가 연 메뉴만 보인다. 행 동작은 `data-nav-main` 을
     떼고 싣는다. over: 대기 「모두」 줄 뒤에 숨은 채 서는 행(`render_list`).
@@ -530,10 +529,10 @@ def row_html(row, *, token="", over=False, now=None, pin=False):
     # 셋째 줄만큼 높다. 꼬리는 `tail` 그대로다(#2415 꼬리를 다시 그리지 않는다)
     cls = "wf-row" + (" done" if done else "") + (" d" if _recent_done(row) else "") + (" has-fu" if _has_fu(row) else "")
     # 내 차례·진행 중·최근 끝남 이슈 행은 폰에서 밀어 대화·정보 탭으로 간다(이슈 #2376 → #2417 판단 11·25). 대화 주소는 가장
-    # 나중 세션 자리까지(`talk_href`). 누르면 대화인 행은 대기 행이어도 민다 — 정보로 한 번에 가는 길이 오른쪽 밀기다(#20027).
-    # 세션이 없던 대기 행·이슈 없는 행·정지 행은 안 민다
+    # 나중 세션 자리까지(`talk_href`). 세션을 띄운 적이 있는 행은 대기 행이어도 민다 — 누르면 대화인 행(산 세션)은 정보로, 누르면
+    # 정보인 행(끝난 세션)은 대화로 한 번에 가는 길이 밀기다(#20027 → #20090). 세션이 없던 대기 행·이슈 없는 행·정지 행은 안 민다
     go = (swipe_go_attrs(row["iid"], row.get("talk_href") or "")
-          if not row["free"] and (row["bucket"] in GO_BUCKETS or taps_talk(row)) else "")
+          if not row["free"] and (row["bucket"] in GO_BUCKETS or had_session(row)) else "")
     tap = ' data-tap="talk"' if taps_talk(row) else ""
     act = action(row, token=token).replace(" data-nav-main", "")
     lp, sheet = _sheet(row, token=token, now=now)
@@ -565,9 +564,23 @@ GO_BUCKETS = ("me", "run", "done")       # 밀어 가기 행의 구획(이슈 #2
 
 
 def taps_talk(row):
-    """누르면 대화 면이 열리는 행인가(이슈 #20027 결정 2) — 세션을 한 번이라도 띄운 이슈 행. 구획과 산 세션은 안 본다. `sess_n` 은
-    끝난 행 재료(`flow.collect(done_facts=True)`)를 실은 행에만 있고, 없던 이슈는 볼 대화가 없어 정보다."""
+    """누르면(폰 누름, 넓은 화면 두 번 누름·Enter) 대화 면이 열리는 행인가 — 산 세션이 있는 이슈 행(이슈 #20090, 사람 말 「살아 있는
+    세션이 있으면 첫 화면이 대화, 끝난 이슈는 정보」). 산 판정은 행 세션의 `live`(세션 목록 판정 `sig.live` — 대화 탭의 산 점과 같은
+    `agents` 조회)이고, 세션 상태를 못 읽은 행(세션 없음·조회 실패)은 정보다. 그 전(#20027 결정 2)에는 세션을 한 번이라도 띄웠으면
+    대화였다 — 그 판정은 밀기 대상(`had_session`)에 남는다."""
+    return not row["free"] and bool((row.get("session") or {}).get("live"))
+
+
+def had_session(row):
+    """세션을 한 번이라도 띄운 이슈 행 — 폰에서 밀어 대화·정보로 가는 행(이슈 #20027). `sess_n` 은 끝난 행 재료
+    (`flow.collect(done_facts=True)`)를 실은 행에만 있다."""
     return not row["free"] and int(row.get("sess_n") or 0) > 0
+
+
+def _info_mark():
+    """정보를 고른 링크의 표지(`talkview.INFO_MARK`, 이슈 #20090) — 산 세션 이슈의 정보 면이 대화로 넘기지 않는다."""
+    import talkview
+    return talkview.INFO_MARK
 
 
 def _talk(row):
@@ -623,7 +636,8 @@ def _done_sheet(row, token):
     pin = _pin_form(row, token)
     if pin:
         lines.append((("pin",), pin))           # 고정·고정 해제(이슈 #20011) — 세션에 보내기 앞
-    lines += [(("talk",), _a(_talk(row), "forum", SHEET_TALK)), (("open",), _a(f"/issues/{iid}", "article", SHEET_OPEN))]
+    lines += [(("talk",), _a(_talk(row), "forum", SHEET_TALK)),
+              (("open",), _a(f"/issues/{iid}{_info_mark()}", "article", SHEET_OPEN))]
     by = dict(lines)
     launch = next((f for f in fups if f["give"] == "launch"), None)
     check = next((f for f in fups if f["give"] == "check"), None)
@@ -703,7 +717,7 @@ def _sheet(row, *, token="", now=None):
             import next_view
             lines += next_view.resv_links(iid, row["turn"]["kind"], back="/issues", cls="mi")
         lines += _pin_form(row, token)          # 고정·고정 해제(이슈 #20011)
-        lines += _a(_talk(row), "forum", SHEET_TALK) + _a(f"/issues/{iid}", "article", SHEET_OPEN)
+        lines += _a(_talk(row), "forum", SHEET_TALK) + _a(f"/issues/{iid}{_info_mark()}", "article", SHEET_OPEN)
         sess = f'<p class="wf-si">{ui.esc(_sess_line(row))}</p>'     # 「세션 n번 띄움 · 나: …」(판단 8·9)
     if not d and code and row["bucket"] == "done":
         # 끝남 뒤 단계 판(이슈 #2415 pC2) — 판정이 없는 최근 끝남 행(흐름이 늘 판정을 달아 지금은 닿지 않는다)
@@ -1050,7 +1064,7 @@ def _talk_top_row(row, fact, *, pin=False):
     cls = f"tl-row tl-g-{g}" + (" tl-pin" if pin else "")
     mark = (ui.icon("push_pin", fill=True) + " ") if pin else ""
     return (f'<a class="{cls}" href="{ui.esc(ui.addr(href))}" data-iid="{iid}"'
-            f' data-tl-info="{ui.base()}/issues/{iid}">'
+            f' data-tl-info="{ui.base()}/issues/{iid}{_info_mark()}">'
             f'<span class="tl-ic">{ring(row)}</span>'
             f'<span class="tl-t"><b class="tl-id">#{iid}</b> {ui.esc(row.get("title") or "")}</span>'
             f'<span class="tl-m">{mark}<span class="tl-k nw-k st-{tone}">{ui.esc(word)}</span>'
@@ -1109,8 +1123,8 @@ DETAIL_SLOT = '<aside class="wf-detail" data-pane="detail" aria-label="선택한
 # 행을 누르면 대화로 바뀌었다는 한 번 알림(이슈 #20027 — 앞의 「대화 탭이 빠졌다」 #2417 판단 11 자리) — 폰 판정에서만 `web/flow.js` 가 `hidden` 을 떼고, 「알았다」가 열쇠
 # `HINT_KEY` 에 '1' 을 적는다(JS 와 같은 글 — 시험이 둘을 맞춰 본다). 30초 조각 밖에 서서 갱신이 다시 그리지 않는다
 # 앞 알림을 닫은 사람에게도 한 번 보이게 열쇠가 다르다
-TALK_HINT = "이제 행을 누르면 대화가 열린다 — 정보는 대화 머리를 누르거나 행을 오른쪽으로 민다"
-HINT_KEY = "wd:tap-talk-hint"
+TALK_HINT = "세션이 살아 있는 이슈는 누르면 대화가 열린다 — 정보는 대화 머리를 누르거나 행을 오른쪽으로 민다"
+HINT_KEY = "wd:tap-talk-hint2"           # #20090 — 누름 규칙이 「산 세션만 대화」로 바뀌어 새 글을 한 번 더 보인다
 
 
 def talk_hint():
@@ -1264,6 +1278,12 @@ def _recent_events(conn, token, iid):
                            lock=lock)
 
 
+# 판 머리 「전체 화면」 곁 대화 바로 가기(이슈 #20090) — 세션이 없는 이슈에도 선다(전체 화면 머리의 정보·대화 탭이 늘 서는 것과 같다.
+# 대화 면이 「보낼 세션이 없다」와 띄우기 길을 보인다). 주소는 행과 같은 가장 나중 세션 자리(`_talk`)
+PANEL_TALK = "대화"
+PANEL_TALK_TIP = "이 이슈의 대화 면으로"
+
+
 def render_panel(token, iid, *, agents=None, now=None):
     """`GET /issues/<id>/panel` — 1180px 이상에서 목록 오른쪽 `[data-pane=detail]` 에 끼는 조각(`web/flow.js`).
     (상태 코드, html). 뿌리는 `.wf-panel[data-panel=<표시 행 id>]` 하나, 실패는 같은 꼴의 경고 상자다.
@@ -1303,7 +1323,8 @@ def render_panel(token, iid, *, agents=None, now=None):
     hot = " hot" if row["bucket"] == "me" else ""
     head = (f'<div class="wf-dh"><span class="id">#{rid}</span>'
             f'{_pill(row["bucket"], dict((b, n) for b, n, _m in flow.BUCKETS)[row["bucket"]])}'
-            f'<a class="wf-full" href="{ui.base()}/issues/{rid}">전체 화면</a></div>'
+            f'<a class="wf-talk" href="{ui.esc(ui.addr(_talk(row)))}" title="{PANEL_TALK_TIP}">{ui.icon("forum")} {PANEL_TALK}</a>'
+            f'<a class="wf-full" href="{ui.base()}/issues/{rid}{_info_mark()}">전체 화면</a></div>'
             f'<h2 class="wf-dt"><a href="{ui.base()}/issues/{rid}">{ui.esc(row["title"])}</a></h2>')
     # 행 메뉴(⋯) — 목록 행의 ⋯ 이 보이지 않게 되어(#2280 꼴, 판 4) 같은 메뉴를 패널 행 동작 옆에 단다(기능을 잃지 않는 덧붙임)
     menu = (issues._row_menu(row["issue"], token, "/issues", round_bg=row.get("next_bg"),
@@ -1449,7 +1470,7 @@ def _member_ids(conn, iid):
 def _panel_fail(iid, title, detail):
     return (f'<div class="wf-panel" data-panel="{int(iid)}">'
             + ui.alert(title, detail, "목록은 그대로다 — 전체 화면에서 다시 본다")
-            + f'<p class="meta"><a href="{ui.base()}/issues/{int(iid)}">전체 화면</a></p></div>')
+            + f'<p class="meta"><a href="{ui.base()}/issues/{int(iid)}{_info_mark()}">전체 화면</a></p></div>')
 
 
 # ── 머지 큐 띠(태스크 8) ─────────────────────────────────────────────────────

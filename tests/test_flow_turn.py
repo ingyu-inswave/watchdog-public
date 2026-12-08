@@ -254,7 +254,8 @@ def test_unknown_sessions_never_make_my_turn(board, notes, stale):
 
 
 def test_hidden_member_row_knows_its_sessions(board):
-    """사슬의 표시 이슈 뒤에서 제 행으로 선 구성원도 세션 사실을 싣는다 — 빠지면 눌러도 대화로 안 간다(이슈 #20027)."""
+    """사슬의 표시 이슈 뒤에서 제 행으로 선 구성원도 세션 사실을 싣는다 — 빠지면 밀어 대화로 가는 길이 안 선다(이슈 #20027).
+    세션이 끝났으니(산 세션 목록에 없다) 누르면 정보다(이슈 #20090)."""
     c = tracker.connect()
     a = tracker.create(c, "앞", size="S")
     b = tracker.create(c, "뒤", size="M", parent_id=a, body=_ledger("상태: 끝남 abc1234"))
@@ -263,7 +264,7 @@ def test_hidden_member_row_knows_its_sessions(board):
     got = flow.collect(c, branches=False, done_facts=True)
     assert [i["id"] for i in got["issues"]] == [a] and list(got["member_issues"]) == [b]
     row = _by(_build(c, done_facts=True), b)
-    assert row["bucket"] == "me" and row["sess_n"] == 1 and fv.taps_talk(row)
+    assert row["bucket"] == "me" and row["sess_n"] == 1 and fv.had_session(row) and not fv.taps_talk(row)
     assert row["talk_href"] == f"/issues/{b}/talk#s-11110000"
 
 

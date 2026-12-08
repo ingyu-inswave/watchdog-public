@@ -1,11 +1,12 @@
 /* 작업 흐름(이슈 #1082, spec 1055 §3.3 A·§5.4 태스크 7·8) — 상세 패널 바꿔 끼우기와 30초 조각 갱신.
    목록·패널은 서버가 그린다(`/issues/flow`·`/issues/<id>/panel`) — 여기서는 갈아 끼우기만 한다. 머지 큐 띠는 이 화면에서
    뺐다(이슈 #2344 판단 3).
-   - 1180px 이상: 고른 행(누름, 포커스, 또는 150ms 머문 올려 놓기)의 패널을 `[data-pane=detail]` 에 끼우고 행에 `.sel` 을
-     단다. 행을 누르면 상세가 아니라 패널이고, 두 번 누름·Enter 가 상세다(이슈 #2344 판 4).
+   - 1180px 이상: 고른 행(누름, 포커스)의 패널을 `[data-pane=detail]` 에 끼우고 행에 `.sel` 을 단다. 마우스를 올리기만
+     해서는 고르지 않는다 — 판 단추로 가는 길에 스친 행이 판을 갈아 치웠다(이슈 #20090). 행을 누르면 패널이고, 두 번
+     누름·Enter 는 행 링크대로 들어간다 — 산 세션이 있는 이슈는 대화, 없으면 상세(폰 누름과 같은 규칙, 이슈 #20090).
      「답하기」(`…#idec`)는 상세로 가지 않고 패널의 결정 판(공유 결정 판 — web/decpanel.js 가 보낸다, 이슈 #2344 판 4)에
      포커스를 준다. 판에서 낸 답이 받아지면 decpanel.js 가 `window._wfAnswered` 로 패널과 목록을 다시 받게 한다.
-   - 더 좁으면 패널은 숨은 채고 행 누름·Enter 가 링크대로 대화로 간다(세션이 없던 이슈는 상세, 이슈 #20027). 폰은 행을 길게 누르면 동작 시트다(`sheet`, 이슈 #2344 판 4).
+   - 더 좁으면 패널은 숨은 채고 행 누름·Enter 가 링크대로 간다 — 산 세션이 있는 이슈는 대화, 없으면 상세(이슈 #20027 → #20090). 폰은 행을 길게 누르면 동작 시트다(`sheet`, 이슈 #2344 판 4).
    - 30초마다(탭이 보일 때만) 목록을 다시 받는다. 글을 쓰는 중이거나 접이·행 메뉴가 열려 있거나 결정 답이 유예 중이면 건너뛴다. 거르기 칸
      (`[data-wd-filter]`, issuefind.js)은 글 쓰는 칸으로 치지 않고, 받는 조각이 그 칸의 글(`?q=`)을 싣는다 — 거르기 칸도
      같은 함수(`window._wfRefresh`)로 목록을 받는다(이슈 #2344).
@@ -27,7 +28,7 @@
   /* 행을 누르면 대화로 바뀌었다는 한 번 알림(이슈 #20027, 서버 `flow_view.talk_hint`) — 폰 판정에서만 보이고, 「알았다」가 열쇠
      하나(`flow_view.HINT_KEY`)에 '1' 을 적어 다시 뜨지 않는다. 저장소가 막히면(사생활 창 등) 알림은 보이고 닫으면 이 쪽에서만 숨는다 */
   (function(){
-    var h = document.querySelector('[data-talk-hint]'), KEY = 'wd:tap-talk-hint';
+    var h = document.querySelector('[data-talk-hint]'), KEY = 'wd:tap-talk-hint2';
     if (!h || !window.matchMedia('(max-width:1179px) and (pointer:coarse)').matches) return;
     var seen = null;
     try { seen = window.localStorage.getItem(KEY); } catch (e) { seen = null; }
@@ -74,6 +75,15 @@
     if (key.indexOf('issue-') !== 0) {
       p.innerHTML = '<div class="card" data-panel="' + esc(key) + '"><p class="meta">이슈 없는 세션이라 상세가 없다 — <a href="/sessions?s='
         + encodeURIComponent(key.slice(3)) + '">세션 목록에서 보기</a></p></div>';
+      /* 폰 시트와 같은 동작 줄(행 동작, 백그라운드 세션이면 「세션 끄기」 — 이슈 #20052)을 판에도 싣는다(이슈 #20090). 재료는 그 행의
+         숨은 시트 덩이(`.rp-acts`, flow_view._sheet)라 서버가 그린 폼(토큰·복귀) 그대로다 */
+      var acts = r.querySelector('.rp-acts'), c = p.firstChild;
+      if (acts && acts.children.length) {
+        var box = document.createElement('div');
+        box.setAttribute('data-free-acts', '');     // 클래스 이름은 flow_view 몫이라 data 속성으로 단다(CSS 는 그 속성)
+        Array.prototype.forEach.call(acts.children, function(x){ box.appendChild(x.cloneNode(true)); });
+        c.appendChild(box);
+      }
       loaded = key; show(true); return;
     }
     var id = key.slice(6), ok = false, kept = false;
@@ -106,7 +116,7 @@
       })
       .catch(function(){
         if (n !== seq || kept || held()) return;          /* 지키는 패널(안 낸 글·고른 보기)은 그대로 둔다 */
-        p.innerHTML = '<div class="alert" data-panel="' + esc(id) + '"><b>상세를 불러오지 못했다</b> <a href="/issues/' + esc(id) + '">전체 화면</a></div>';
+        p.innerHTML = '<div class="alert" data-panel="' + esc(id) + '"><b>상세를 불러오지 못했다</b> <a href="/issues/' + esc(id) + '#info">전체 화면</a></div>';
         loaded = ''; show(true);
       });
   }
@@ -141,39 +151,22 @@
     for (var i = 0; i < rs.length; i++) if (rs[i].row === r) { e.preventDefault(); K.focusRow(rs, i); return; }
   });
 
-  var ft = null, ht = null;
+  var ft = null;
   document.addEventListener('focusin', function(e){
     var r = rowOf(e.target);
     if (!r || !WIDE.matches) return;
-    clearTimeout(ht); clearTimeout(ft);
+    clearTimeout(ft);
     ft = setTimeout(function(){ if (r.isConnected) load(r); }, 80);
   });
-  /* 올려 놓기 — 150ms 머물러야 바꾼다(패널로 가는 길에 스치는 행이 패널을 갈아 치우지 않게). 패널 안에 포커스가 있으면
-     (결정에 답하는 중) 마우스가 목록을 지나가도 안 바꾼다. */
-  document.addEventListener('mouseover', function(e){
-    if (!WIDE.matches) return;
-    var r = rowOf(e.target);
-    clearTimeout(ht);
-    if (!r || r.classList.contains('sel')) return;
-    ht = setTimeout(function(){
-      if (!r.isConnected || pane().contains(document.activeElement)) return;
-      load(r);
-    }, 150);
-  });
+  /* 올려 놓기로는 고르지 않는다(이슈 #20090) — 150ms 머묾도 목록을 지나 판 단추로 가는 길에 걸려 판을 갈아 치웠다.
+     고르기는 누름(아래 click)과 키보드 포커스(위 focusin)뿐이다. */
 
   /* 행 누름(#2280 판단 42, 이슈 #2344 판 4) — 넓은 화면에서 행 본문 링크(`[data-nav-main]`)를 마우스로 누르면 상세로 가지
      않고 그 행의 패널을 열고 행을 고른다(.sel). 두 번 누르면 상세 — 같은 링크를 합성 누름으로 누른다(Enter 와 같은 길이라
      결정 판의 10초 유예도 swipe.js 가 떠나기 전에 보낸다). 합성·키보드 누름(detail 0 — keys.js·kbdbase.js 의 Enter)과
      수정 키·가운데 단추는 링크대로 간다. 머지 정지 행(halt-)은 행이 아니라(rowOf) 링크대로 머지 큐로 간다 */
-  /* 누르면 대화인 행(`data-tap="talk"`, 이슈 #20027)의 링크는 대화 주소로 온다 — 폰에서 이 스크립트가 돌기 전에 눌러도 대화다.
-     넓은 화면의 두 번 누름·Enter·새 탭은 이슈 상세라, 누르기 직전에 폭에 맞는 주소로 돌린다(창 폭이 바뀌어도 그때 폭대로) */
-  ['mouseover', 'mousedown', 'click', 'contextmenu'].forEach(function(t){
-    document.addEventListener(t, function(e){
-      var a = e.target && e.target.closest ? e.target.closest('a[data-tap="talk"]') : null, r = rowOf(a);
-      var to = r ? r.getAttribute(WIDE.matches ? 'data-go-info' : 'data-go-talk') : '';
-      if (to && a.getAttribute('href') !== to) a.setAttribute('href', to);
-    }, true);
-  });
+  /* 누르면 대화인 행(`data-tap="talk"` — 산 세션이 있는 이슈, 이슈 #20027 → #20090)의 링크는 서버가 대화 주소로 싣는다. 폭과
+     상관없이 같은 곳이다 — 넓은 화면의 두 번 누름·Enter·새 탭도 대화, 산 세션이 없는 행은 상세. 그래서 폭마다 주소를 돌리지 않는다 */
   function rowLink(e){
     if (!WIDE.matches || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return null;
     var a = e.target && e.target.closest ? e.target.closest('a[data-nav-main][href]') : null, r = rowOf(a);

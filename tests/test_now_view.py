@@ -603,7 +603,7 @@ def test_pins_fragment_rows_in_pin_order():
     # 꼬리 — 구획 낱말 + 흐름 상태 글, 고리 아이콘, 판 줄(대화 보기 · 이슈 열기), 밀기 표식
     assert ">대기</span>" in h and ">최근 끝남</span>" in h
     assert h.count('class="wf-ring"') == 3
-    assert 'href="/issues/2/talk"' in h and 'href="/issues/2"' in h
+    assert 'href="/issues/2/talk"' in h and 'href="/issues/2#info"' in h
     assert 'data-iid="2" data-swipe-go' in h
     assert "대기</span> · 대기" not in h                                  # 같은 낱말은 한 번만
 

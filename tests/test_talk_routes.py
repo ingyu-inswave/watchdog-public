@@ -72,7 +72,7 @@ def test_page_moves_the_dock_and_flow_get_writes_nothing(env, tmp_path, monkeypa
     # 칠하기 색(`hl_css`, 판단 56)이 실리고 대화 면 CSS 가 그 뒤에 와서 줄 그릇·바탕을 덮는다(판 2)
     assert -1 < page.find(".hl .k {") < page.find("#sessionchat.talk pre.rows>.dl{")
     assert re.search(r'<nav class="faces"[^>]*>.*aria-current="page".*class="tk-tabslot"', page)
-    assert f'href="/issues/{iid}"' in page and 'data-act="view-set"' in page and 'data-act="view"' in page
+    assert f'href="/issues/{iid}#info"' in page and 'data-act="view-set"' in page and 'data-act="view"' in page
     assert code2 == code3 == 200 and "보낸 글" in frag and "세션의 답" in frag and 'data-wait="1"' in frag
     assert f'data-sid="{sd.SID}"' in frag and 'data-lock=""' in frag and f'data-from="{tk.loc(0)}"' in frag
     assert "세션의 답" in frag3

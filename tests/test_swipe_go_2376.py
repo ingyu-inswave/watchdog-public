@@ -20,7 +20,7 @@ def test_now_run_row_marks_talk_left_info_right():
     h = now_view.render_cards(_m(run=[_run_row(1149)]), token="T")
     a = _attrs(h)
     assert "data-swipe-go" in a and a["data-swipe-l"] == "talk" and a["data-swipe-r"] == "info"
-    assert a["data-go-talk"] == "/issues/1149/talk#s-abcd1234" and a["data-go-info"] == "/issues/1149"
+    assert a["data-go-talk"] == "/issues/1149/talk#s-abcd1234" and a["data-go-info"] == "/issues/1149#info"
 
 
 def test_now_issueless_session_row_has_no_go():
@@ -41,27 +41,29 @@ def test_issue_list_go_rows_are_me_run_done():
                                                                        "issue-3": "me", "issue-4": "done"}
     run1 = _attrs(blocks["issue-1"].split(">", 1)[0])
     assert run1["data-swipe-l"] == "talk" and run1["data-swipe-r"] == "info"
-    assert run1["data-go-talk"] == "/issues/1/talk#s-abcd1234" and run1["data-go-info"] == "/issues/1"
+    assert run1["data-go-talk"] == "/issues/1/talk#s-abcd1234" and run1["data-go-info"] == "/issues/1#info"
     assert '<a class="wf-go" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main' in blocks["issue-1"]   # 누르면 대화(#20027)
     assert _attrs(blocks["issue-3"].split(">", 1)[0])["data-go-talk"] == "/issues/3/talk"
-    assert _attrs(blocks["issue-4"].split(">", 1)[0])["data-go-info"] == "/issues/4"
+    assert _attrs(blocks["issue-4"].split(">", 1)[0])["data-go-info"] == "/issues/4#info"
     for k in ("issue-2", "bg-bbbbbbbb"):                                     # 대기 행 · 이슈 없는 세션 행
         assert "data-swipe-go" not in blocks[k].split(">", 1)[0], k
 
 
-def test_rows_with_a_session_open_talk_on_tap_and_the_rest_open_info():
-    """행을 누르면 대화(이슈 #20027 결정 2) — 세션을 띄운 적이 있는 이슈 행(`sess_n > 0`)은 구획을 가리지 않고 대화 주소를 싣고,
-    정보로 가는 오른쪽 밀기가 함께 선다(대기 행도). 띄운 적이 없는 이슈 행은 정보 그대로다."""
+def test_rows_with_a_live_session_open_talk_on_tap_and_the_rest_open_info():
+    """행을 누르면 산 세션이 있는 이슈만 대화(이슈 #20090 — 사람 말 「살아 있는 세션이 있으면 첫 화면이 대화, 끝난 이슈는 정보」,
+    그 전 #20027 결정 2 는 「세션을 한 번이라도 띄웠으면 대화」였다). 끝난 세션만 있는 행(`sess_n > 0`, 산 세션 없음)은 누르면
+    정보이고, 대화로 한 번에 가는 왼쪽 밀기가 남는다(대기 행도 — `had_session`). 세션이 없던 행은 정보에 밀기도 없다."""
     rows = _rows([_issue(1), _issue(2), _issue(3)], sess=[_sess(3, "wait", "decision", bg="33333333")],
                  ffacts={1: {**_fact(1, sess_n=2), "sid8": "abcd1234"}, 2: _fact(2)})
     blocks = {b: blk for blk in _row_blocks(fv.render_list(rows, token="T"))
               for b in re.findall(r'data-key="([^"]+)"', blk)[:1]}
     assert {r["key"]: r["bucket"] for r in rows} == {"issue-1": "wait", "issue-2": "wait", "issue-3": "me"}
-    assert '<a class="wf-go" href="/issues/1/talk#s-abcd1234" data-tap="talk" data-nav-main' in blocks["issue-1"]
+    assert '<a class="wf-go" href="/issues/1" data-nav-main' in blocks["issue-1"]         # 끝난 세션뿐 → 정보
     a = _attrs(blocks["issue-1"].split(">", 1)[0])
-    assert a["data-go-talk"] == "/issues/1/talk#s-abcd1234" and a["data-go-info"] == "/issues/1"
-    for n in (2, 3):                                                         # 세션 기록이 0 인 행
-        assert f'<a class="wf-go" href="/issues/{n}" data-nav-main' in blocks[f"issue-{n}"]
+    assert a["data-go-talk"] == "/issues/1/talk#s-abcd1234" and a["data-go-info"] == "/issues/1#info"
+    assert '<a class="wf-go" href="/issues/3/talk" data-tap="talk" data-nav-main' in blocks["issue-3"]   # 산 세션 → 대화
+    assert '<a class="wf-go" href="/issues/2" data-nav-main' in blocks["issue-2"]
+    assert "data-swipe-go" not in blocks["issue-2"].split(">", 1)[0]          # 세션 기록 0 인 대기 행은 안 민다
 
 
 def test_page_and_refresh_fragment_aim_rows_the_same_way(monkeypatch):
@@ -78,7 +80,7 @@ def test_page_and_refresh_fragment_aim_rows_the_same_way(monkeypatch):
 def test_go_hrefs_carry_base_path(monkeypatch):
     monkeypatch.setattr(config, "BASE_PATH", "/watchdog")
     a = _attrs(fv.swipe_go_attrs(7))
-    assert a["data-go-talk"] == "/watchdog/issues/7/talk" and a["data-go-info"] == "/watchdog/issues/7"
+    assert a["data-go-talk"] == "/watchdog/issues/7/talk" and a["data-go-info"] == "/watchdog/issues/7#info"
     n = _attrs(now_view.render_cards(_m(run=[_run_row(8)]), token="T"))
     assert n["data-go-talk"] == "/watchdog/issues/8/talk#s-abcd1234"
 

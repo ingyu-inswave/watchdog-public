@@ -164,6 +164,19 @@ cd ~/git/watchdog-public && git checkout r<n> && bin/install
 
 설치 0단계가 「옛 판으로 내린다」를 찍고 이어 간다.
 
+### 걷어 내기
+
+관제소를 이 머신에서 걷으려면 같은 클론에서 돌린다.
+
+```bash
+cd ~/git/watchdog-public && bin/uninstall --dry-run   # 걷을 것만 먼저 본다
+cd ~/git/watchdog-public && bin/uninstall
+```
+
+설치가 깐 것(관제소와 timer, `watchdog` 명령, 세션 쪽 플러그인, 배포 사본)을 걷는다. 다른 자리를 가리키는 것은 건드리지 않는다.
+이슈와 토큰, 설정이 든 `~/.watchdog` 는 지울지 묻고, Enter 면 남긴다. 남겨 두면 다시 설치할 때 그대로 이어 쓴다.
+팀 서버에 등록된 사람과 연결 토큰은 서버에 남으니 그만 쓸 거면 팀 운영자에게 말한다.
+
 **`bin/install` 은 갱신을 포함해 돌 때마다 시험 알림을 1건 보낸다.** 8단계가 알림 경로를 매번 확인하기 때문이다.
 Discord 채널에 「시험 알림」이 한 번 더 오면 정상이다. `--dry-run` 만 보내지 않는다.
 
@@ -261,6 +274,7 @@ Windows 브라우저에서 WSL2 안의 관제소 주소(`watchdog url`)가 바�
 | 관제소 주소 | `watchdog url` |
 | 시험 알림 다시 보내기 | `watchdog notify --test` |
 | 할 일만 미리 보기 | `bin/install --dry-run` |
+| 걷을 것만 미리 보기 | `bin/uninstall --dry-run` |
 
 설치가 멈추면 마지막 줄에 「실패:」로 사유와 고칠 자리가 찍힌다. 고친 뒤 `bin/install` 을 다시 돌린다.
 그래도 안 되면 위 명령의 출력을 붙여 소유자에게 알린다.

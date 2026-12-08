@@ -101,7 +101,7 @@ _WEB_BASE_EDITS = {
         ("  window._wf = 1;", "  window._wf = 1;\n  var WDB = @B@;"),
         ("상세가 없다 — <a href=\"/sessions?s='", "상세가 없다 — <a href=\"' + WDB + '/sessions?s='"),
         ("fetch('/issues/' + encodeURIComponent(id) + '/panel'", "fetch(WDB + '/issues/' + encodeURIComponent(id) + '/panel'"),
-        ("<a href=\"/issues/' + esc(id) + '\">전체 화면", "<a href=\"' + WDB + '/issues/' + esc(id) + '\">전체 화면"),
+        ("<a href=\"/issues/' + esc(id) + '#info\">전체 화면", "<a href=\"' + WDB + '/issues/' + esc(id) + '#info\">전체 화면"),
         ("querySelector('a[href^=\"/issues/\"]')", "querySelector('a[href^=\"' + WDB + '/issues/\"]')"),
         (": '/sessions?s=' + encodeURIComponent(r.getAttribute", ": WDB + '/sessions?s=' + encodeURIComponent(r.getAttribute"),
         ("frag('/issues/flow' + fq())", "frag(WDB + '/issues/flow' + fq())"),

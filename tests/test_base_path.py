@@ -678,11 +678,14 @@ def _plain_console(monkeypatch):
 # main(c318d03) 것으로 되돌리면 main 과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2346 게이트 red 수리).
 # #20071(대화 면 내 글 찾기 — web/shell.css)가 세 화면을 다시 찍었는데 골든을 안 고쳤다 — shell.css 만 main(61dc575) 것으로
 # 되돌리면 main 과 합친 사본이 main 의 지문과 같음을 확인했다(머지 큐 2351 게이트 red 수리).
+# #20090(데스크톱 이슈 화면 — web/shell.css·flow.js·issuefind.js·mark.js, 서버 flow_view·made_view·now_view·talklist·talkview·ui)가
+# 세 화면을 다시 찍었는데 골든을 안 고쳤다 — 그 열 파일만 main(348b5be) 것으로 되돌리면 main 과 합친 사본이 main 의 지문과 같음을
+# 확인했다(머지 큐 2354 게이트 red 수리).
 # 다시 찍는 법: `WATCHDOG_TEST_PLUGIN_PATH= WATCHDOG_TEST_PLUGINS=<_published_plugins()> python3 -m pytest <이 시험>`.
 EMPTY_PREFIX_GOLDEN = {
-    "/": (200, "a91cf4806d59d6e879f5fb2c3f40e0d1c6f4ce316db9558a405c083386d0ef46"),
-    "/issues": (200, "187b726f4fe32073baa006ee48de085d8000be0934a7f5e1077e24a04d09ca10"),
-    "/settings": (200, "37b46fd97f5d039bcb7019d74495f7f45418107ef8774fe4d8cc32241275e7f6"),
+    "/": (200, "82c751d1e962defd23d406e79296b401f5ec1e716775994a038f247adf5bf802"),
+    "/issues": (200, "9af9c31d82615a0af0f47c7574cbca6099d2d031192abaa7b256d8e6832852de"),
+    "/settings": (200, "ff61d4c69a99f480bf510dd806efa51f5a6f72edf93dbd4bf84d29fca93869b0"),
 }
 
 

@@ -23,7 +23,7 @@
    - 번호 주소 꼴(`#12`·`1.2`·`r 3` …, 칸의 `data-jump`)은 거르지도, 주소에 싣지도(`eng.url` → false), 몸통을 받지도 않는다 —
      `/issues?q=%2312` 는 서버가 그 대상으로 302 하므로 실으면 새로 고침·뒤로 가기가 상세에 떨어진다. Enter 만 그 글을 서버의
      번호 바로 가기에 맡긴다.
-   - top(Enter): 그 밖의 글은 화면에서 그 글로 거른 행(`data-lq`/`data-q` 가 그 글)의 맨 위 보이는 행이 여는 곳(좁은 화면의 세션 있는 행은 대화, 그 밖은 상세 — `tapHref`)으로 곧바로 간다. 화면에
+   - top(Enter): 그 밖의 글은 화면에서 그 글로 거른 행(`data-lq`/`data-q` 가 그 글)의 맨 위 보이는 행이 여는 곳(산 세션이 있는 행은 대화, 그 밖은 상세 — 행 누름과 같다)으로 곧바로 간다. 화면에
      맞는 행이 없으면 서버 결과를 받아(화면 밖 행이 있을 수 있다 — 모듈의 `flush()`) 고르고, 그래도 없으면 null(모듈이 관제소
      검색 창을 그 글로 연다). 서버 결과가 그 글로 걸러진 목록이 아니면(건너뜀·실패) 옛 목록에서 고르지 않고 그 글을 실은 쪽으로 간다.
    - 길잡이 「본문까지 찾기」 줄(`[data-guides] a[data-sw-q]`)은 그 자리에서 검색 창(`window._sw`)을 연다. 창이 없으면 링크대로 간다.
@@ -159,8 +159,8 @@
   /* 맨 위 행의 이슈 상세 — 번호를 그대로 친 이슈가 목록에 있으면 그 행(판단 39), 아니면 보이는 행이 먼저, 없으면 접힌
      자리(접힌 「오래 끊긴 회차」 등)의 첫 행. 행은 차례별 `[data-nav-item]`·상태별 `.row` 이고 열쇠(`data-key`)가 있는 것만 — 상태별의
      번호 후보 카드(`#jump`)는 행이 아니다. 누르면 대화인 행(`data-tap="talk"`, 이슈 #20027)은 본문 링크가 `/talk` 라 글로 찾으면 숨은
-     행 동작(`#launch`·다른 이슈의 `#idec`)이 잡힌다 — 행이 든 주소를 쓴다: 넓은 화면은 상세, 좁은 화면은 행 누름과 같은 대화 */
-  function tapHref(r){ return r.getAttribute(window.matchMedia('(min-width:1180px)').matches ? 'data-go-info' : 'data-go-talk'); }
+     행 동작(`#launch`·다른 이슈의 `#idec`)이 잡힌다 — 그 링크 주소를 그대로 쓴다. 폭과 상관없이 행 누름과 같은 대화다(이슈 #20090.
+     그 전에는 넓은 화면이면 상세로 돌렸다) */
   function topIssue(q){
     var r = root(), rows = r ? r.querySelectorAll('[data-nav-item][data-key], .row[data-key]') : [], hid = null;
     var m = /^#?(\d+)$/.exec(q), exact = m && r ? r.querySelector('[data-key="issue-' + m[1] + '"]') : null;
@@ -170,7 +170,7 @@
       /* 만든 순 행은 행 자체가 상세 링크다(`a.mv-row`) */
       var links = rows[i].matches('a[href]') ? [rows[i]] : rows[i].querySelectorAll('a[href]'), to = '';
       for (var j = 0; j < links.length && !to; j++) {
-        if (links[j].getAttribute('data-tap') === 'talk') to = tapHref(rows[i]);
+        if (links[j].getAttribute('data-tap') === 'talk') to = links[j].getAttribute('href');
         else if (/\/issues\/\d+(?:[?#]|$)/.test(links[j].getAttribute('href'))) to = links[j].getAttribute('href');
       }
       if (!to) continue;

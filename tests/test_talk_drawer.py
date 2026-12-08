@@ -128,7 +128,7 @@ def test_drawer_html_order_and_edit_last():
     assert f'data-d="edit" data-act="drawer-edit">{ui.icon("drag_indicator")}<span>순서 바꾸기</span>' in h
     # 있는 여섯 칸의 동작·꼴은 그대로(#2395) — 파일 셋은 label + input, 받는 세션은 시트, 글자 크기는 뜬 칸, 이슈 정보는 링크
     assert len(re.findall(r'<label class="tk-dt" data-d="(?:pic|cam|file)">', h)) == 3
-    assert 'data-d="sid" data-act="sheet"' in h and 'data-d="fz" data-fzopen' in h and '<a class="tk-dt" data-d="info" href="/issues/7">' in h
+    assert 'data-d="sid" data-act="sheet"' in h and 'data-d="fz" data-fzopen' in h and '<a class="tk-dt" data-d="info" href="/issues/7#info">' in h
     box = re.search(r'<div class="tk-drawer"[^>]*>', h).group(0)
     assert json.loads(html.unescape(re.search(r'data-order="([^"]*)"', box).group(1))) == ["last"]
     assert 'data-save="/talk/drawer"' in box and 'data-dflt="pic,cam,file,sid,fz,info,menu,list,last"' in box

@@ -26,7 +26,7 @@ def test_render_done_rows_and_words():
     vis = first.split('<div class="rp-acts"')[0]
     assert "닫힘 · 머지" not in vis and "22:06" not in vis and 'data-iid="10"' in first
     assert '<p class="cd-evs">오늘 닫힘 22:06 · 머지 22:06</p>' in first
-    assert "리포트 열기" not in first and "이슈 열기" in first and 'href="/issues/10"' in first
+    assert "리포트 열기" not in first and "이슈 열기" in first and 'href="/issues/10#info"' in first
     second = h[h.index('data-key="done-11"'):]
     assert "리포트 열기" in second and 'href="/issues/11/report/7"' in second and "description" in second
     # 행 안 보이는 단추 0 — 링크는 숨은 판 줄(.rp-acts) 안에만

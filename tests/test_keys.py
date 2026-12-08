@@ -390,13 +390,15 @@ def test_flow_js_contract_strings():
     js = ui.FLOW_JS.based("/watchdog")                # 접두를 품은 판(개인 모드 글자는 `WDB +` 가 없다 — R28)
     for needle in ("matchMedia('(min-width:1180px)')", "WDB + '/issues/' + encodeURIComponent(id) + '/panel'",
                    "frag(WDB + '/issues/flow' + fq())", "document.visibilityState !== 'visible'",
-                   "}, 30000);", "}, 150);", "window._focusKeep.key(old)", "window._focusKeep.restore(node, fk)",
+                   "}, 30000);", "window._focusKeep.key(old)", "window._focusKeep.restore(node, fk)",
                    "window._focusKeep.save(r)", "a[href$=\"#idec\"]", "details.rowmenu[open]",
                    "[data-pane=list] details[open]", "node.matches('[data-pane=list]')",
                    "setAttribute('data-two', '')",
                    "window.addEventListener('keydown'", "}, true);"):
         assert needle in js, needle
     assert "http-equiv" not in js and "location.reload" not in js
+    # 마우스를 올리기만 해서는 판을 바꾸지 않는다(이슈 #20090 — 150ms 머묾 고르기를 걷었다), 폭마다 행 주소를 돌리지도 않는다
+    assert "mouseover" not in js and "data-go-info" not in js and "}, 150);" not in js
     assert "merge-strip" not in js and "/merge/strip" not in js          # 머지 띠는 이슈 화면에서 뺐다(이슈 #2344)
     assert "wf-" not in js                     # 자리는 data 속성으로만 찾는다(클래스 이름은 flow_view 몫)
 

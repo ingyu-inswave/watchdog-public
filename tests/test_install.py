@@ -250,7 +250,7 @@ def test_install_copies_cli_bin(installed):
     # `server/` 는 뺀다 — 팀 서버는 배포 사본을 거치지 않고 저장소 트리에서 돈다(docs/deploy.md 「서버 모듈」).
     assert runtime_paths.missing(HERE, str(dst), skip=("server/systemd",)) == []
     # 저장소 트리를 원본으로 삼는 둘은 배포 사본에 가지 않는다. 개인 플러그인 사본·lib 도 없다.
-    for name in ("deploy-console", "install", "publish", "claude-test", "regen-msr-subset"):
+    for name in ("deploy-console", "install", "publish", "claude-test", "regen-msr-subset", "uninstall"):
         assert not (dst / "bin" / name).exists(), name
     assert not (w.home / (DEPLOY_NAME + "-personal")).exists() and not (dst / "lib").exists()
     assert not list(dst.rglob("__pycache__")) and not (dst / "plugins" / "google" / "tests").exists()

@@ -255,7 +255,7 @@ def test_panel_for_chain_member_draws_the_representative_and_member_decisions(no
 def test_panel_missing_issue_is_404_with_same_root(no_sessions):
     code, h = fv.render_panel("TOK", 987654, now=NOW)
     assert code == 404 and h.startswith('<div class="wf-panel" data-panel="987654">')
-    assert 'class="alert"' in h and 'href="/issues/987654"' in h
+    assert 'class="alert"' in h and 'href="/issues/987654#info"' in h
 
 
 def test_panel_failure_is_alert_not_exception(monkeypatch):

@@ -247,7 +247,7 @@ def _run_row(r, token, old=False):
     """돌고 있음 행 하나 — 공용 두 줄 행(`rowpanel.row`). 판 줄 대화 보기 · 이슈 열기, 판 덧줄은 사슬 긴 꼴."""
     lines = _line(_talk_href(r), ui.icon("forum"), "대화 보기") + _run_menu_action(r, token)
     if r.get("iid") is not None:
-        lines += _line(f'/issues/{int(r["iid"])}', ui.icon("article"), "이슈 열기")
+        lines += _line(f'/issues/{int(r["iid"])}{_info_mark()}', ui.icon("article"), "이슈 열기")
     nxt = r.get("next") or []
     attrs = f' data-next="{int(nxt[0]["id"])}"' if nxt else ""
     if r.get("iid") is not None:
@@ -284,7 +284,7 @@ def _resv_row(r, hidden):
     return rowpanel.row(key=f"resv-{iid}", icon="", icon_html=f'<span class="nw-ic st-acc">{ic}</span>',
                         title_html=_run_title(r), tail_html=f'<span class="nw-k st-acc">{ui.esc(word)}</span>'
                         + (f" · {ui.esc(rest)}" if rest else ""),
-                        acts_html=rowpanel.acts(_line(f"/issues/{iid}", ui.icon("article"), "이슈 열기"), ""),
+                        acts_html=rowpanel.acts(_line(f"/issues/{iid}{_info_mark()}", ui.icon("article"), "이슈 열기"), ""),
                         info_html=rowpanel.late(f"/issues/{iid}/{next_view.DIAG_ACTION}?on=now", "진단을 읽는 중", iid),
                         attrs=f' data-kind="resv" data-iid="{iid}"{rowpanel.FULL}' + (" hidden" if hidden else ""))
 
@@ -313,7 +313,7 @@ def _pin_row(r, token):
     iid = int(r["iid"])
     talk = _talk_href(r)
     lines = (_line(talk, ui.icon("forum"), "대화 보기") + _run_menu_action(r, token)
-             + _line(f"/issues/{iid}", ui.icon("article"), "이슈 열기"))
+             + _line(f"/issues/{iid}{_info_mark()}", ui.icon("article"), "이슈 열기"))
     word = next((name for b, name, _m in flow.BUCKETS if b == r.get("bucket")), "")
     word, status = flow_view.word_rest(r, word)
     tail = f'<span class="nw-k st-{flow_view.tail_tone(r)}">{ui.esc(word)}</span>' if word else ""
@@ -395,7 +395,7 @@ def _done_row(iid, stage, titles, reports, *, key, attrs, meta, events, now):
         lines = codestage_view.fix_lines(stage.get("items"), now)
         if reports.get(iid) is not None:
             lines += _line(f'/issues/{iid}/report/{int(reports[iid])}', ui.icon("description"), "리포트 열기")
-        lines += _line(f"/issues/{iid}", ui.icon("article"), "이슈 열기")
+        lines += _line(f"/issues/{iid}{_info_mark()}", ui.icon("article"), "이슈 열기")
     else:
         name, lines = f'<span class="num rp-dim">#{iid}(삭제됨)</span>', ""     # 지운 이슈는 링크 없이(`recent._name`)
     return rowpanel.row(key=key, icon="", icon_html=codestage_view.state_icon(stage.get("k")), title_html=name,
@@ -638,3 +638,10 @@ def render_cards_fragment(token, *, now=None):
         return render_cards(now_model.build(conn, now=now, **flow_view._viewer()), token=token)
     except Exception as e:                                  # noqa: BLE001
         return '<div class="nw-c">' + ui.alert("지금 카드를 만들지 못했다", f"{type(e).__name__}: {e}") + "</div>"
+
+
+def _info_mark():
+    """정보를 고른 링크의 표지(`talkview.INFO_MARK`, 이슈 #20090) — 산 세션 이슈의 정보 면이 대화로 넘기지 않는다.
+    talkview 가 이 모듈을 싣는 쪽이라 늦게 읽는다."""
+    import talkview
+    return talkview.INFO_MARK
