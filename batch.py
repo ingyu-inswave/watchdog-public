@@ -1548,6 +1548,10 @@ def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
     return True, "저장소 작업을 띄웠다(분리 실행)", True
 
 
+# systemd 사용자 인스턴스가 없는 자리에서 떼어 띄운 저장소 작업의 출력(이슈 #20089, `_spawn_repo_job`).
+REPO_JOB_LOG_PATH = os.path.expanduser("~/.watchdog/repo-job.log")
+
+
 def _spawn_repo_job(job, slot, sched_id, tip="", *, prev=None, timeout=repo_jobs.DEFAULT_TIMEOUT, issues=()):
     """저장소 `command` 작업을 **자기 transient 유닛**으로 띄운다 — `merge_queue.spawn_worker` 와 같은 꼴
     (`systemd-run --user --collect`, `_SPAWN_ENV_PREFIXES` 환경, 실패는 stderr 한 줄과 False). 기다리지
@@ -1555,24 +1559,32 @@ def _spawn_repo_job(job, slot, sched_id, tip="", *, prev=None, timeout=repo_jobs
     처리기의 제한 시간이 먼저 끊고, 이 값은 그 밖에서 걸린 것을 거두는 안전망이다.
 
     `prev` 는 `slot` 을 선점하기 전의 `last_run` — 자식이 머지 락을 못 잡으면 슬롯을 그 값으로 되돌린다.
-    `issues` 는 락 밖 머지 훅(이슈 #2380)에 묶인 머지 이슈 번호 — 자식이 실패를 그 이슈들에 적고 미루면 되살린다."""
+    `issues` 는 락 밖 머지 훅(이슈 #2380)에 묶인 머지 이슈 번호 — 자식이 실패를 그 이슈들에 적고 미루면 되살린다.
+
+    systemd 사용자 인스턴스가 없는 자리(`--no-systemd` — 컨테이너·WSL, 이슈 #20089)는 머지 일꾼과 같은 판별
+    (`claude_run.systemd_user_ok()`)과 같은 길(`merge_queue._spawn_detached`)로 떼어 띄운다 — 출력은
+    `REPO_JOB_LOG_PATH`, `RuntimeMaxSec` 안전망은 없다(처리기의 제한 시간은 그대로 돈다)."""
     import merge_queue  # 지연 import — merge_queue 가 batch 를 import 한다
     workdir = os.path.dirname(os.path.abspath(__file__))
+    cmd = [sys.executable, os.path.join(workdir, "batch.py"),
+           "--repo-job", str(job["id"]), "--slot", slot or ""]
+    if sched_id:
+        cmd += ["--sched", str(sched_id)]
+    if prev:
+        cmd += ["--prev", prev]
+    if tip:
+        cmd += ["--tip", tip]
+    if issues:
+        cmd += ["--issues", ",".join(str(int(i)) for i in issues)]
+    if not claude_run.systemd_user_ok():
+        return merge_queue._spawn_detached(workdir, cmd, log_path=REPO_JOB_LOG_PATH,
+                                           who=f"[batch] 저장소 작업 발사({job.get('key')})")
     argv = ["systemd-run", "--user", "--collect", f"--working-directory={workdir}",
             f"--property=RuntimeMaxSec={int(timeout) + 120}"]
     for k, v in sorted(os.environ.items()):
         if k.startswith(merge_queue._SPAWN_ENV_PREFIXES):
             argv.append(f"--setenv={k}={v}")
-    argv += ["--", sys.executable, os.path.join(workdir, "batch.py"),
-             "--repo-job", str(job["id"]), "--slot", slot or ""]
-    if sched_id:
-        argv += ["--sched", str(sched_id)]
-    if prev:
-        argv += ["--prev", prev]
-    if tip:
-        argv += ["--tip", tip]
-    if issues:
-        argv += ["--issues", ",".join(str(int(i)) for i in issues)]
+    argv += ["--", *cmd]
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:

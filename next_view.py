@@ -976,6 +976,11 @@ def _no_diag(ctx, err):
                          "idle" if fixes else "unknown")
 
 
+def _dg_first(d):
+    """진단 결론 글 — 기다리던 머지가 안 온 끊김이면 기다린 이슈 번호를 그 이슈로 가는 링크로 바꾼다(#20094). 다른 번호는 글자로 둔다."""
+    return ui.link_refs(ui.esc(d.first), d.refs)
+
+
 def _dg_kind(ctx):
     """결론의 갈래 → 머리 아이콘 이름(`_ic`). 색은 시안 4절 — 내 차례 `--warn`, 지난 예약 `--danger`, 예약 `--accent`, 나머지 회색."""
     k, ran = ctx["diag"].kind, bool(ctx["rounds"])
@@ -1001,7 +1006,8 @@ def _dg_ev(d):
     for e in d.ev:
         v = (f'<span class="off">{ui.icon("priority_high")} {ui.esc(e.value)} · 어긋남</span>' if e.off
              else f"<span>{ui.esc(e.value)}</span>")
-        rows += f'<dt>{e.name}</dt><dd>{v}' + (f'<span class="s">{ui.esc(e.note)}</span>' if e.note else "") + "</dd>"
+        rows += (f'<dt>{e.name}</dt><dd>{v}' + (f'<span class="s">{ui.link_refs(ui.esc(e.note), d.refs)}</span>'
+                                               if e.note else "") + "</dd>")
     return f'<div class="dg-ev">{ok}<dl>{rows}</dl></div>'
 
 
@@ -1157,7 +1163,7 @@ def _own_head(ctx, *, token, fr):
         go = _again(ctx)
     rec = _dg_record(d)
     inline = " dg-inl" if k in _INLINE else ""
-    sm = f'<span class="dg-c{inline}"><span class="dg-f">{ui.esc(d.first)}</span> {_dg_second(d.second)}</span>'
+    sm = f'<span class="dg-c{inline}"><span class="dg-f">{_dg_first(d)}</span> {_dg_second(d.second)}</span>'
     alert = ctx.get("fail") or (br == "busy" and ctx.get("look") == "busy")
     return _root(ctx, _dg_kind(ctx), sm, _dg_ev(d), what + (f'<div class="dg-b">{rec}{body}</div>' if rec or body else ""), go, fr,
                  cls="dg-own" + (" dg-fx" if _in_place(d) else "") + ("" if d.open else " dg-q"), opened=d.open, role="alert" if alert else "status")
@@ -1179,7 +1185,7 @@ def _taken_head(got, ctx, kind, what, sub, go, *, token, fr, fixable=True):
     if (d.open or d.kind in flow.TURN_RESV) and fixable and got["sess"] == "ok":
         body, btn = _dg_fixes(ctx, d, token, filled=False)
         fix = _dg_record(d) + body + (f'<div class="dg-go">{btn}</div>' if btn else "")
-    inner = (f'<div class="dg-in"><p class="dg-c"><span class="dg-f">{ui.esc(d.first)}</span>{_dg_second(d.second)}</p>'
+    inner = (f'<div class="dg-in"><p class="dg-c"><span class="dg-f">{_dg_first(d)}</span>{_dg_second(d.second)}</p>'
              + (f'<div class="dg-b">{fix}</div>' if fix else "") + _dg_ev(d) + "</div>")
     return _root(ctx, kind, f'<span class="dg-c">{what}</span>', inner, sub, go, fr, cls="dg-tk", lab=True,
                  opened=d.open and fixable and got["sess"] == "ok")
@@ -1400,7 +1406,7 @@ def render_diag_for(conn, iid, *, token, measure=False, registry=None):
     return (f'<div class="dgn" role="status" data-kind="{kind}" data-dg="{int(iid)}" data-dgk="{ui.esc(d.kind + d.code)}"'
             f' data-src="{ui.esc(ui.addr(path + "&measure=1"))}"'
             + (f' data-frag="{ui.esc(ui.addr(path + "&measure=1"))}"' if wait else "")
-            + f'>{_ic(kind)}<p class="dg-c"><span class="dg-f">{ui.esc(d.first)}</span>{_dg_second(d.second)}</p>'
+            + f'>{_ic(kind)}<p class="dg-c"><span class="dg-f">{_dg_first(d)}</span>{_dg_second(d.second)}</p>'
             + (f'<div class="what">{what}</div>' if what else "")
             + (f'<div class="dg-b">{_dg_record(d)}{body}</div>' if body else "") + _dg_ev(d)
             + f'<div class="dg-foot" data-dg-foot="{int(iid)}">{foot}</div></div>')

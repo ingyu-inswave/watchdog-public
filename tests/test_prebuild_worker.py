@@ -27,6 +27,7 @@ import console
 import gitlog
 import merge_queue
 import prebuild_worker
+import repos
 import tracker
 import ui
 from helpers import LiveConsole
@@ -65,7 +66,7 @@ sys.exit(pw.serve(fin, fout))
 
 # 루트 conftest 가 테스트마다 임시 자리로 돌리는 값(글자·튜플) — 짓기 프로세스에 같은 값을 심는다.
 _PATCHED = (
-    "config.MERGE_REPO_DEFAULT", "merge_queue.PUSH_REPO", "gitlog.GH_TO_KEY", "gitlog.KEY_TO_GH", "config.SELF_REPO",
+    "config.MERGE_REPO_DEFAULT", "config.REPOS_GEN", "merge_queue.PUSH_REPO", "gitlog.GH_TO_KEY", "gitlog.KEY_TO_GH", "config.SELF_REPO",
     "config.TOKEN_PATH", "config.EXECUTOR_CONF_PATH", "config.SESSION_TOKEN_DIR", "config.SWEEP_KEEP_DIR",
     "config.SWEEP_STATE_PATH", "config.STOP_LOG_PATH", "config.SEARCH_DIR", "config.SELFCHECK_STATE_PATH",
     "config.SELFCHECK_SNAPSHOT_PATH", "config.RETENTION_DIR", "config.RETENTION_LOG_PATH", "config.RETENTION_STATE_PATH",
@@ -210,6 +211,36 @@ def test_worker_body_is_console_body(env, tmp_path):
         print(f"\n[짓기 프로세스 RSS] 대상 {len(_keys(iid))}개를 지은 뒤 VmRSS {rss} kB ({rss / 1024:.1f} MB)")
         assert rss < RSS_LIMIT_KB
         assert w.close() == 0
+    finally:
+        w.kill()
+
+
+def test_worker_follows_first_registration_without_restart(env, tmp_path, monkeypatch):
+    """등록 0 으로 뜬 콘솔에 첫 저장소를 더해도 재시작까지 이슈 상세가 「전체 기본 저장소가 없다」였다(이슈 #20089 발견 6).
+    상세는 짓기 프로세스가 그리는데, 그 프로세스의 `config` 는 뜰 때 읽은 빈 기본 저장소 키와 등록 사전을 쥐고 있고
+    콘솔의 `config.repos_reload()` 는 콘솔 프로세스에만 닿았다. 같은 프로세스의 판정(`repo_pick.state`)은 이미 맞다
+    (`test_repo_add.py` 의 같은 이름 시험)."""
+    iid = env
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
+    monkeypatch.setattr(config, "REPOS_GEN", 0)
+    key = (f"/issues/{iid}", None, True)
+    _warm_routes(iid)
+    w = Worker(tmp_path, boot=True)
+    try:
+        got = w.ask(key, console.target_ctx(key))
+        assert got["ok"], (got.get("error"), w.stderr())
+        assert "전체 기본 저장소가 없다" in got["body"]
+        # 등록의 쓰기 길(`repos.handle_api` — 더하기·묶기 뒤 `config.repos_reload()`)은 콘솔 프로세스에서 돈다
+        folder = tmp_path / "first"
+        folder.mkdir()
+        assert repos.handle_api("add", {"key": "first", "github": "own/first", "base": "main"})[0] == 200
+        assert repos.handle_api("bind", {"key": "first", "local_path": str(folder)})[0] == 200
+        assert config.MERGE_REPO_DEFAULT == "first"
+        ctx = console.target_ctx(key)
+        assert "전체 기본 저장소가 없다" not in console.render_target(key, ctx)[1]          # 콘솔이 직접 그리면 맞다
+        got = w.ask(key, ctx)
+        assert got["ok"], (got.get("error"), w.stderr())
+        assert "전체 기본 저장소가 없다" not in got["body"] and "first" in got["body"]
     finally:
         w.kill()
 

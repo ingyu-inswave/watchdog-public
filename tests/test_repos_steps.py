@@ -146,10 +146,10 @@ def test_찾은_폴더와_까닭을_보인다(c, w):                       # noq
     html = step(c, "/repos/find")
     text = plain(html)
     assert "저장소 더하기" in text and "등록된 폴더 옆(~/git)에서 찾은 폴더다." in text
-    assert "New 더할 수 있음 · Own/New" in text and "none 선언 파일이 없다 · Own/none" in text
+    assert "New 더할 수 있음 · Own/New" in text and "none 더할 수 있음 · Own/none" in text      # 선언 없음도 된다(이슈 #20089)
     assert "a<b>" in text and "<b>b" not in html and "a&lt;b&gt;" in html and "<i>" not in html
-    assert html.count("data-repo-go") == 2 and "Old" not in text         # 되는 폴더 하나와 경로 칸. 등록된 폴더는 없다
-    assert "선언 파일이 없다고 나오면" in text and "data-repo-back" not in html and "GitHub 에서 받는 중" in html
+    assert html.count("data-repo-go") == 3 and "Old" not in text         # 되는 폴더 둘과 경로 칸. 등록된 폴더는 없다
+    assert "머지 전에 시험을 돌리려면" in text and "data-repo-back" not in html and "GitHub 에서 받는 중" in html
     assert fields_of(html, "/repos/preview") == {"token": TOKEN, "kind": "add", "path": "~/git/New"}
     assert registry() == was
 

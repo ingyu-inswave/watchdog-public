@@ -291,6 +291,14 @@ def _no_low_prio_prefix(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_ssh_alias_probe(monkeypatch):
+    """ssh 별칭 판별(`repos._alias_host`, 이슈 #20089)을 테스트마다 「못 쟀다」(None)로 덮는다 — 안 덮으면 별칭 꼴 주소를 다루는
+    테스트가 이 머신의 `ssh -G` 와 `~/.ssh/config` 에 따라 갈린다. None 은 옛 판 읽기(점 없는 별칭은 GitHub)다. 판별을 재는
+    테스트는 `resolve=` 를 직접 주거나 `repos._ssh_hostname` 을 부른다."""
+    monkeypatch.setattr(repos, "_alias_host", lambda alias: None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_ops_log(tmp_path, monkeypatch):
     """콘솔 감사 로그(`console.OPS_LOG`)를 항상 임시로 돌린다(이슈 #753) —
     `tracker.DB_PATH` 격리와 같은 계약. `console._log` 는 요청마다 한 줄을

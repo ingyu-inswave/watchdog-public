@@ -125,7 +125,7 @@ def _on_lock(j):
         return f"{'폴더가 없어' if j['path'] else '이 PC 에 묶은 폴더가 없어'} {blind}. 폴더를 고른 뒤에 켤 수 있다."
     if not j["probed_at"]:
         return f"아직 점검하지 않아 {blind}. 점검한 뒤에 켤 수 있다."
-    return "" if j["manifest_ok"] else f"선언 파일이 깨져 {blind}. 고치고 점검한 뒤에 켤 수 있다."
+    return "" if j["manifest_ok"] or j.get("absent") else f"선언 파일이 깨져 {blind}. 고치고 점검한 뒤에 켤 수 있다."
 
 
 def _power(j, token):
@@ -180,6 +180,8 @@ def _fix_box(f, j=None, token=""):
         btns += '<span class="rs-tail">폴더 고르기는 사내 화면에서만 된다</span>' if outside() else _pick_form(j, token)
     if f["cmd"]:
         btns += f'<button type="button" class="rs-btn rs-copy" data-copy="{ui.esc(f["cmd"])}">명령 복사</button>'
+    if f.get("code"):
+        btns += f'<button type="button" class="rs-btn rs-copy" data-copy="{ui.esc(f["code"])}">선언 복사</button>'
     if f["todo"]:
         btns += new_link(j["key"], f["todo"]["id"], PC_LABEL if f["todo"]["pc"] else "세션에 맡기기")
     if f["go"]:
@@ -188,7 +190,8 @@ def _fix_box(f, j=None, token=""):
            if f["raw"] else "")
     return (f'<div class="rs-fix rs-f-{f["kind"]}"><h3>{_ic(STATE[_FIX[f["kind"]]])}{ui.esc(f["title"])}</h3>'
             + "".join(f"<p>{ui.esc(x)}</p>" for x in f["lines"])
-            + (f'<code class="rs-cmd">{ui.esc(f["cmd"])}</code>' if f["cmd"] else "") + raw
+            + (f'<code class="rs-cmd">{ui.esc(f["cmd"])}</code>' if f["cmd"] else "")
+            + (f'<code class="rs-cmd">{ui.esc(f["code"])}</code>' if f.get("code") else "") + raw
             + (f'<div class="rs-btns">{btns}</div>' if btns else "") + (SAY if f["pick"] else "") + "</div>")
 
 
@@ -241,8 +244,8 @@ def kv(rows):
 
 def _registry(j):
     decl = ("아직 못 읽었다" if not j["path"] or not j["probed_at"]
-            else f"정상 · 커밋 {j['sha'][:7]}" if j["manifest_ok"] else "깨짐")
-    rows = (("GitHub", j["github"] or "없음"), ("기본 브랜치", j["base"]), ("이 PC 의 폴더", j["path"] or "없음"),
+            else f"정상 · 커밋 {j['sha'][:7]}" if j["manifest_ok"] else "없음 · 게이트 없음" if j.get("absent") else "깨짐")
+    rows = ((repos.origin_word(j["github"]), j["github"] or "없음"), ("기본 브랜치", j["base"]), ("이 PC 의 폴더", j["path"] or "없음"),
             ("폴더 신뢰", "아직 모른다" if not j["path"] else "있음" if j["trusted"] else "없음"), ("선언 파일", decl),
             ("소속", "팀 저장소" if j["team"] else "개인 저장소"), ("안 고른 이슈", _unpicked_text(j)))
     return _fold("등록 정보", kv(rows))

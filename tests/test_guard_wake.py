@@ -1,5 +1,6 @@
 """이어 깨우기 가드(이슈 #841 spec 9.2 이어 깨우기 줄)."""
 import json
+import os
 
 import pytest
 
@@ -149,7 +150,7 @@ def test_every_open_issue_of_the_session_is_checked(conn, monkeypatch):
 
 def test_an_unreadable_registry_refuses_a_wake_but_not_a_post(conn, two_sessions, monkeypatch, tmp_path):
     """못 물어봤으면 거절이다(fail-closed, spec 13) — 글 넣기는 새 세션을 만들지 않아 이 층에서 통과다."""
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "없는 폴더"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     assert "레지스트리" in sessguard.check_wake(conn, "aaaaaaaa", resume=True)
     assert sessguard.check_wake(conn, "aaaaaaaa", resume=False) == ""
 

@@ -298,3 +298,30 @@ def test_repo_cli_redirect_set_and_clear(live, tmp_path, conn):
     assert _cli(live, tmp_path, BIN_REPO, "redirect", "r1", "https://x/", "--clear").returncode == 2
     r = _cli(live, tmp_path, BIN_REPO, "redirect", "r1", "javascript:x")
     assert r.returncode == 1 and repos.merge_redirect(conn, "r1") == ""
+
+
+def test_repo_bind_matches_non_github_origin(live, tmp_path):
+    """GitHub 아닌 origin(로컬 맨 저장소)도 접은 정체성으로 맞춘다. 모르면 add 에 넣을 그 글을 알려 준다(이슈 #20089 작업 2)."""
+    clone = _remote_with_manifest(tmp_path, MINIMAL)
+    bare = tmp_path / "remote" / "app.git"
+    _git(clone, "remote", "set-url", "origin", str(bare))
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(clone))
+    assert r.returncode == 1 and f"--github {tmp_path / 'remote' / 'app'} " in r.stderr
+    assert _api(live, "add", {"key": "app", "github": str(tmp_path / "remote" / "app"), "base": "develop"})[0] == 200
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(clone))
+    assert r.returncode == 0, r.stderr
+    assert "묶었다: app" in r.stdout
+
+
+def test_repo_bind_without_manifest_is_no_gate(live, tmp_path):
+    """선언이 없는 체크아웃은 「선언 깨짐」이 아니라 「선언 없음 · 게이트 없음」이고 check 도 0 이다(이슈 #20089 작업 5)."""
+    clone = _remote_with_manifest(tmp_path, MINIMAL, path="docs/other.toml")
+    _git(clone, "remote", "set-url", "origin", "git@github.com:o/n.git")
+    assert _api(live, "add", {"key": "r1", "github": "o/n", "base": "develop"})[0] == 200
+    r = _cli(live, tmp_path, BIN_REPO, "bind", str(clone))
+    assert r.returncode == 0, r.stderr
+    assert "r1: 선언 없음 · 게이트 없음 · 신뢰 아니오" in r.stdout and "깨짐" not in r.stdout
+    r = _cli(live, tmp_path, BIN_REPO, "check", "r1")
+    assert r.returncode == 0 and "선언 없음" in r.stdout
+    r = _cli(live, tmp_path, BIN_REPO, "list")
+    assert "선언 없음" in r.stdout and "깨짐" not in r.stdout

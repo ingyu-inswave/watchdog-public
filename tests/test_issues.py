@@ -1548,3 +1548,16 @@ def test_session_display_chain_position_and_session_row_count():
     head = tracker.create(conn, "[1/3] 사슬 머리", size="S")
     assert issues._session_display(conn, head, "[1/3] 사슬 머리") == f"#{head} {head}-1/3 1회 사슬 머리"
     conn.close()
+
+
+def test_launch_tail_says_work_on_a_branch_not_the_base(monkeypatch):
+    """발사문 꼬리 「머지와 대기」 절이 기준 브랜치에 바로 커밋하지 말고 작업 브랜치(가능하면 워크트리)에서 일해
+    머지 큐로 올리라고 말한다(이슈 #20089 발견 #8 — 세션 자리는 사람의 메인 체크아웃이라 진짜 claude 가 `main` 에
+    바로 커밋할 수 있었다). 꼬리 세 갈래(기본·합격선·다음 판) 모두 한 번씩, 커밋하지 않는 갈래(조사·설계)엔 없다."""
+    line = "기준 브랜치에 바로 커밋하지 마라"
+    for kw in ({}, {"scope": "합격선"}, {"next_pan": 8}):
+        tail = issues.followup_block(7, 70, True, **kw)
+        assert tail.count(line) == 1, kw
+        assert tail.index(line) < tail.index("/merge-request 7"), "착지 명령 앞에 선다"
+    for kw in ({"mode": "probe"}, {"perm_mode": "plan"}):
+        assert line not in issues.followup_block(7, 70, True, **kw), kw

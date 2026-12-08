@@ -531,6 +531,46 @@ RST(function(){
     assert o["hit"] == "4개 걸림" and o["files"] is False and o["wait2"] is True
 
 
+def test_landing_js_files_pending_asks_again():
+    """이슈 #20091 — 파일 목록을 다른 요청이 만드는 중이면(`X-Pending`) 「준비 중」 줄을 두고 잠시 뒤 같은 글로 다시 묻는다.
+    전에는 한 번 묻고 말아서 글을 다시 치기 전까지 「준비 중」이 남고, 걸린 것이 없어도 0건 줄이 서지 않았다."""
+    js = _DOM + _js() + r"""
+var location={href:'http://h/code',pathname:'/code',search:'',hash:''};var history={state:null,replaceState:function(){}};
+var asked=[],pend=true;
+function fetch(u){asked.push(u);var p=pend;return Promise.resolve({ok:true,
+  headers:{get:function(k){return k==='X-Pending'?(p?'1':null):(k==='X-Total'?'0':null);}},
+  text:function(){return Promise.resolve(p?'<p>파일 목록 준비 중</p>':'');}});}
+var root=new El({'data-land':'','data-files-min':'2','data-files-delay':'300'}),
+    inp=new El({'data-wd-filter':'','data-wd-find':'','data-delay':'0'},'INPUT'),grid=new El({'data-lgrid':''}),top=new El({'data-lempty':''}),
+    c=new El({'data-lcard':'edge','data-lfiles-q':'/code/files?repo=edge'}),hit=new El({'data-lhit':''}),
+    body=new El({'data-lbody':''}),files=new El({'data-lfiles':''}),wait=new El({'data-lwait':''}),
+    short=new El({'data-lshort':''}),none=new El({'data-lnone':''});
+root.appendChild(inp);root.appendChild(top);root.appendChild(grid);grid.appendChild(c);c.appendChild(hit);c.appendChild(body);
+body.appendChild(none);body.appendChild(wait);body.appendChild(short);body.appendChild(files);
+window.WDFind.landing(root);
+function type(v){inp.value=v;inp.listeners.input.forEach(function(f){f({target:inp});});}
+var out={};
+type('zq');
+timers[tms.lastIndexOf(300)]();
+RST(function(){
+  out.top1=top.hidden; out.asked1=asked.length; out.retry=tms.filter(function(m){return m>300;}).length;
+  pend=false;
+  var t=timers.slice(),m=tms.slice();timers=[];tms=[];
+  t.forEach(function(f,i){if(m[i]>300)f();});
+  t=timers.slice();m=tms.slice();timers=[];tms=[];
+  t.forEach(function(f,i){if(m[i]===300)f();});
+  RST(function(){
+    out.asked=asked; out.top2=top.hidden; out.files=files.hidden; out.retry2=tms.filter(function(m){return m>300;}).length;
+    console.log(JSON.stringify(out));
+  },30);
+},30);
+"""
+    o = _node(js)
+    assert o["top1"] is True and o["asked1"] == 1 and o["retry"] == 1           # 준비 중이면 0건 줄을 안 세우고 다시 물을 타이머
+    assert o["asked"] == ["/code/files?repo=edge&q=zq"] * 2                     # 같은 글로 다시 묻는다
+    assert o["top2"] is False and o["files"] is True and o["retry2"] == 0       # 다 만들어지면 0건 줄이 서고 더 안 묻는다
+
+
 def test_landing_js_swap_keeps_selected_row_by_identity():
     """C34(라이브 측정) — 받기 조각이 줄을 갈아 끼운 뒤에는 같은 자리가 아니라 같은 줄(`data-repo`·`data-ref`)을 다시
     고른다. 새 브랜치가 맨 위에 끼어도 고른 줄이 이웃 줄로 미끄러지지 않고, 그 줄이 사라지면 자리를 지킨다."""

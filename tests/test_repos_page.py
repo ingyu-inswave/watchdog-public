@@ -116,6 +116,13 @@ def test_막힌_칸의_색은_무거움을_따른다():
     assert off.count(">pause_circle<") >= 8 and "꺼져 있다" in off
 
 
+def test_등록_정보의_주소_칸은_GitHub_일_때만_GitHub_다():
+    """GitHub 아닌 origin 도 등록된다(이슈 #20089 작업 2) — 그 칸 이름은 「원격」이다."""
+    assert "<dt>GitHub</dt><dd>own/aa</dd>" in info(repos_page.row_html(judged(), "tok", now=NOW))
+    html = info(repos_page.row_html(judged(github="//gitlab.com/own/aa"), "tok", now=NOW))
+    assert "<dt>원격</dt><dd>//gitlab.com/own/aa</dd>" in html and "<dt>GitHub</dt>" not in html
+
+
 # ── 판 ────────────────────────────────────────────────────────────────
 
 def test_판_차례_정상():
@@ -294,6 +301,20 @@ def test_꺼진_저장소의_판_끝은_다시_켜기다():
         html = end(**kw)
         assert f"{why} 무엇이 돌지 보일 수 없다." in html and "disabled>다시 켜기<" in html, kw
         assert "/repos/preview" not in html and ("폴더 고르기" in html) is pick, kw
+
+
+def test_선언이_없는_저장소는_깨짐이_아니라_게이트_없음이다():
+    """결정 20089.2 — 표지 「게이트 없음 · 선언 쓰는 법」, 선언 칸은 「없음 · 게이트 없음」, 다시 켜기는 잠기지 않는다."""
+    gate = {"kind": "fix", "title": "머지 전에 도는 시험이 없다", "lines": ["까닭", "쓰는 법"], "raw": "", "cmd": "",
+            "code": repos.min_manifest("main"), "go": None, "pick": False,
+            "todo": {"id": "manifest", "title": "이름-aa 선언 파일 올리기", "body": "할 말", "pc": False}}
+    j = judged(manifest_ok=False, absent=True, state="fix", word="게이트 없음", tail="선언 쓰는 법", fixes=[gate])
+    html = repos_page.row_html(j, "tok", now=NOW)
+    assert "게이트 없음</b> · 선언 쓰는 법" in html
+    assert "<dt>선언 파일</dt><dd>없음 · 게이트 없음</dd>" in info(html) and "깨짐" not in html
+    assert ui.esc(repos.min_manifest("main")) in info(html) and "선언 복사" in info(html)
+    off = info(repos_page.row_html(dict(j, state="off", enabled=False), "tok", now=NOW)).split('class="rs-end"')[1]
+    assert 'name="kind" value="enable"' in off and "disabled" not in off
 
 
 def test_스크립트가_없으면_판의_내용을_편다(world):

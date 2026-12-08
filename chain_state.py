@@ -63,6 +63,10 @@ B2_STATES = ("open", "doing", "hold")
 B1_WHY = "자동 발사가 막힌 뒤 아무도 안 띄움"
 B3_WHY = "마지막 회차가 끊김으로 끝남"
 B4_MERGE, B4_SLOT = "기다리던 머지가 안 옴", "기다리던 자리가 안 옴"
+# 「기다리던 머지가 안 옴」 뒤에 잇는 기다린 머지의 지금(이슈 #20094) — 머지 요청의 마지막 상태. B4 는 열린 요청이 없을 때만 서므로
+# 열린 상태(대기·승인·게이트 중)는 여기 오지 않는다. 요청이 한 번도 없었으면 None 이다
+B4_MERGE_STATE = {"merged": "머지됨", "failed": "머지 실패", "canceled": "머지 취소", None: "머지 요청 없음"}
+B4_MANY = "{first} 외 {n}"             # 기다린 이슈가 여럿이면 첫 하나와 나머지 수
 _UNSET = object()                  # build·open_chains 의 live 기본값 — 생략하면 레지스트리를 직접 읽는다. 명시 None 은 「모름」
 HANDOFF_READ = "HANDOFF.md 부터 읽기 → "
 HANDOFF_DIRS = (".worktrees", os.path.join(".claude", "worktrees"))
@@ -182,10 +186,16 @@ def _self_awaited(conn, iid):
 def _merge_targets(conn, row):
     """남의 머지를 기다리는 이슈의 대상(확정 선행과 부모, `batch.merge_waiters` 와 같다) — [(번호, 아직 머지할 수 있나, 마지막 움직임)].
     열린 이슈는 이미 착지했어도 다시 머지할 수 있다. 지워진 대상은 안 센다."""
+    return [(i, alive, at) for i, alive, at, _last in _merge_targets_full(conn, row)]
+
+
+def _merge_targets_full(conn, row):
+    """`_merge_targets` 에 대상마다 마지막 머지 요청 상태(없으면 None)를 더한 것 — 「기다리던 머지가 안 옴」 꼬리(#20094)가 읽는다."""
     marks = ",".join("?" * len(tracker.MERGE_OPEN_STATES))
-    return [(r["id"], r["state"] != "done" or bool(r["open_n"]), max(r["done_at"] or "", r["moved"] or ""))
+    return [(r["id"], r["state"] != "done" or bool(r["open_n"]), max(r["done_at"] or "", r["moved"] or ""), r["last_m"])
             for r in conn.execute(
                 "SELECT t.id, t.state, t.done_at, MAX(m.updated) AS moved, "
+                "(SELECT state FROM merge_request WHERE issue_id=t.id ORDER BY id DESC LIMIT 1) AS last_m, "
                 f"COALESCE(SUM(m.state IN ({marks})), 0) AS open_n "
                 "FROM issue_task t LEFT JOIN merge_request m ON m.issue_id=t.id "
                 "WHERE t.id=? OR t.id IN (SELECT dep_id FROM issue_dep WHERE issue_id=? AND proposed=0) "
@@ -205,24 +215,33 @@ def _wait_info(conn, row, tags):
     return {"tag": tag, "ids": ids}
 
 
+def _state_word(state):
+    return B4_MERGE_STATE.get(state, state or B4_MERGE_STATE[None])
+
+
 def _merge_gone(conn, row):
-    """기다리던 머지가 더는 안 오나 — 오면 None, 안 오면 (기록 글, 마지막 움직임). 열린 자기 머지는 `kind_of` 가 먼저 본다."""
+    """기다리던 머지가 더는 안 오나 — 오면 None, 안 오면 (기록 글, 마지막 움직임, 꼬리, 번호 목록). 열린 자기 머지는 `kind_of` 가 먼저
+    본다. 꼬리는 「기다리던 머지가 안 옴」 뒤에 잇는 짧은 글(「#2442 머지됨」·「#2442 머지됨 외 2」·「이 이슈 머지 실패」, #20094)이고
+    번호 목록은 그 꼬리가 가리키는 이슈다(화면이 링크로 바꾼다). 기다린 대상은 모두 안 온 것이다 — 하나라도 올 수 있으면 None 이다."""
     rid = _self_awaited(conn, row["id"])
     if rid is not None:
         req = tracker.merge_req(conn, rid) if rid else None
         if req is None:
-            return f"기다리던 머지 요청 {rid or '?'} 이 없다", ""
+            return f"기다리던 머지 요청 {rid or '?'} 이 없다", "", f"이 이슈 {B4_MERGE_STATE[None]}", []
         marks = ",".join("?" * len(tracker.MERGE_OPEN_STATES))
         if conn.execute(f"SELECT 1 FROM merge_request WHERE repo=? AND branch=? AND state IN ({marks}) LIMIT 1",
                         (req["repo"], req["branch"], *tracker.MERGE_OPEN_STATES)).fetchone():
             return None                      # 수리 세션이 같은 브랜치를 다시 올렸다(다른 이슈 이름일 수 있다)
-        return f"기다리던 머지 요청 {rid} {req['state']}", req["updated"]
-    targets = _merge_targets(conn, row)
-    if any(alive for _i, alive, _at in targets):
+        return f"기다리던 머지 요청 {rid} {req['state']}", req["updated"], f"이 이슈 {_state_word(req['state'])}", []
+    targets = _merge_targets_full(conn, row)
+    if any(alive for _i, alive, _at, _m in targets):
         return None
     if not targets:
-        return "머지를 기다릴 선행도 부모도 없다", ""
-    return " ".join(f"#{i}" for i, _a, _at in targets) + " 닫힘 · 열린 머지 요청 없음", max(at for _i, _a, at in targets)
+        return "머지를 기다릴 선행도 부모도 없다", "", "", []
+    ids = [i for i, _a, _at, _m in targets]
+    first = f"#{ids[0]} {_state_word(targets[0][3])}"
+    tail = first if len(ids) == 1 else B4_MANY.format(first=first, n=len(ids) - 1)
+    return (" ".join(f"#{i}" for i in ids) + " 닫힘 · 열린 머지 요청 없음", max(at for _i, _a, at, _m in targets), tail, ids)
 
 
 def _slot_gone(conn, row, tags):
@@ -230,25 +249,28 @@ def _slot_gone(conn, row, tags):
     if (row.get("state") == "open" and row.get("size") == "S" and not row.get("owner") and not row.get("is_req")
             and tracker.SPAWN_TAG in tags and not _sessions(conn, row["id"])):
         return None
-    return "판 밖 발사 대기 조건이 깨졌다(열림·크기 S·담당 없음·세션 없음)", ""
+    return "판 밖 발사 대기 조건이 깨졌다(열림·크기 S·담당 없음·세션 없음)", "", "", []
 
 
 def _waits_gone(conn, row):
-    """기다리던 사건이 모두 사라졌거나 이미 끝났으면 (까닭, 기록 글 목록, 마지막 움직임), 하나라도 올 수 있으면 None. push 는 판정에
-    git 이 들어 안 본다 — 세 번 실패하면 태그가 떨어져 B1 로 드러난다."""
+    """기다리던 사건이 모두 사라졌거나 이미 끝났으면 (까닭, 기록 글 목록, 마지막 움직임, 기다린 이슈 번호), 하나라도 올 수 있으면 None.
+    까닭은 첫 기다림의 낱말에 그 꼬리를 잇는다(「기다리던 머지가 안 옴 · #2442 머지됨」, #20094 — 자리 기다림은 기다린 이슈가 없어
+    낱말뿐이다). push 는 판정에 git 이 들어 안 본다 — 세 번 실패하면 태그가 떨어져 B1 로 드러난다."""
     tags = _tags(row)
     waits = [t for t in tags if t in WAIT_TAGS]
     if not waits or "wait:push" in waits:
         return None
-    why, notes, moved = "", [], row.get("updated") or ""
+    why, notes, moved, ids = "", [], row.get("updated") or "", []
     for t in waits:
         got = _merge_gone(conn, row) if t == "wait:merge" else _slot_gone(conn, row, tags)
         if got is None:
             return None
-        why = why or (B4_MERGE if t == "wait:merge" else B4_SLOT)
+        if not why:
+            why = (B4_MERGE if t == "wait:merge" else B4_SLOT) + (f" · {got[2]}" if got[2] else "")
+            ids = got[3]
         notes.append(got[0])
         moved = max(moved, got[1])
-    return why, notes, moved
+    return why, notes, moved, ids
 
 
 def _b4(conn, row, now):
@@ -257,10 +279,16 @@ def _b4(conn, row, now):
     gone = _waits_gone(conn, row)
     if gone is None:
         return None
-    why, notes, moved = gone
+    why, notes, moved, ids = gone
     if moved >= _stamp(now - _dt.timedelta(minutes=SETTLE_MIN)):
         return None
-    return {"code": "B4", "why": why, "miss": _clip(" · ".join(notes)), "at": moved}
+    return {"code": "B4", "why": why, "miss": _clip(" · ".join(notes)), "at": moved, "ids": ids}
+
+
+def ref_ids(kind):
+    """`kind_of` 결과의 글이 가리키는 이슈 번호 — 화면이 `ui.link_refs` 의 `known_ids` 로 넘겨 그 번호만 링크한다(#20094). 기다리던
+    머지가 안 온 끊김(B4)의 기다린 이슈뿐이고, 없으면 빈 목록(아무것도 링크하지 않는다)."""
+    return list(((kind or {}).get("broken") or {}).get("ids") or [])
 
 
 def _human_hold(conn, row):
@@ -510,7 +538,7 @@ def build(conn, iid, *, live=_UNSET, now=None):
         k = kind_of(conn, r, live=live, today=today)
         handoff = find_handoff(r["id"])
         open_rows.append({"id": r["id"], "title": r["title"], "state": r["state"], "role": role, "kind": k["kind"],
-                          "word": k["word"], "why": k["why"], "miss": k["miss"],
+                          "word": k["word"], "why": k["why"], "miss": k["miss"], "refs": ref_ids(k),
                           "restart": restart_text(k, r["id"], had_session=bool(_sessions(conn, r["id"])), handoff=handoff),
                           "handoff": handoff, "at": (k["broken"] or {}).get("at") or ""})
     if open_rows:

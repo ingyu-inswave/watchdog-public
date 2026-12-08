@@ -17,11 +17,11 @@ HTTP 로만 쓴다 — `POST /api/repos/<동작>` 하나를 부르고 DB 를 열
 `disable` 은 행을 지우지 않는다(머지 기록·이슈 로그가 키를 가리킨다). `redirect` 는 「머지 안 받음」이다(이슈 #1165) —
 그 저장소의 머지 요청만 `이 저장소의 머지는 <주소> 에서 받는다` 로 거절하고, 열람·잡·경로는 그대로다. `--clear` 로 푼다.
 
-종료 코드: 0 성공 · 1 실패(관제소가 거절했거나 닿지 못했다) · `check` 는 선언이 정상이 아니어도 1 ·
+종료 코드: 0 성공 · 1 실패(관제소가 거절했거나 닿지 못했다) · `check` 는 선언이 깨졌어도 1(없으면 0 — 게이트 없이 돈다) ·
 2 인자 오류.
 
-`bind` 는 체크아웃을 이 머신(실행기 `local`)에 묶는다. 체크아웃의 `origin` 주소를 `owner/name` 으로 줄여
-`repo list` 의 `github` 와 맞추고(켜진 행만), 맞는 저장소 키에 그 체크아웃의 뿌리를 묶는다. 폴더 신뢰는 로컬에서
+`bind` 는 체크아웃을 이 머신(실행기 `local`)에 묶는다. 체크아웃의 `origin` 주소를 `owner/name` 으로 줄여(GitHub 가
+아니면 `repos.origin_id` 의 `//<호스트>/<경로>`·절대 경로, 이슈 #20089) `repo list` 의 `github` 와 맞추고(켜진 행만), 맞는 저장소 키에 그 체크아웃의 뿌리를 묶는다. 폴더 신뢰는 로컬에서
 재 함께 올리고(`repos.trusted` — `~/.claude.json`), 이어 `check` 로 선언 상태를 찍는다. 주소가 어느 등록과도
 안 맞거나 여럿과 맞으면 1 이다. 선언이 깨졌어도 묶기는 끝난 것이라 0 이다(판정은 `repo check K` 가 한다)."""
 import argparse
@@ -62,6 +62,9 @@ def state_of(ex):
         return "경로 없음"
     if ex.get("manifest_ok"):
         return "선언 정상"
+    import repos  # DB 를 열지 않는 `manifest_absent` 만 쓴다
+    if repos.manifest_absent(ex):
+        return "선언 없음"                                   # 깨짐이 아니다 — 게이트 없이 돈다(이슈 #20089)
     if ex.get("manifest_error"):
         return "선언 깨짐"
     return "아직 안 재었다"
@@ -99,13 +102,13 @@ def _origin(path):
 
 def cmd_bind(path):
     """체크아웃을 이 머신(`local`)에 묶고 선언을 잰다. 종료 코드를 돌려준다."""
-    import repos  # DB 를 열지 않는 `github_of`·`trusted` 만 쓴다
+    import repos  # DB 를 열지 않는 `origin_id`·`trusted` 만 쓴다
     try:
         top, url = _origin(path)
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
-    gh = repos.github_of(url)
+    gh = repos.origin_id(url, top).lower()               # GitHub 가 아니면 접은 origin 이다(이슈 #20089)
     code, obj = call("list", {})
     if code != 200:
         return _fail({"error": obj.get("error", "저장소 목록을 못 읽었다")})
@@ -142,7 +145,8 @@ def main(argv):
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("add")
     a.add_argument("--key", required=True)
-    a.add_argument("--github", required=True, help="owner/name")
+    a.add_argument("--github", required=True,
+                   help="owner/name — GitHub 가 아니면 bind 가 알려 주는 //<호스트>/<경로> 나 절대 경로")
     a.add_argument("--base", required=True)
     a.add_argument("--label", default="")
     a.add_argument("--project", default="")
@@ -209,7 +213,8 @@ def main(argv):
         if code != 200:
             return _fail(obj)
         print(check_line(n.key, obj))
-        return 0 if obj.get("manifest_ok") else 1
+        import repos  # DB 를 열지 않는 `manifest_absent` 만 쓴다
+        return 0 if obj.get("manifest_ok") or repos.manifest_absent(obj) else 1
     if n.cmd in ("enable", "disable"):
         code, obj = call(n.cmd, {"key": n.key})
         if code != 200:
@@ -224,13 +229,9 @@ def main(argv):
 
 
 def check_line(key, obj):
-    """check 결과 한 줄 — `check`·`bind` 가 함께 쓴다."""
-    if not obj.get("local_path"):
-        return f"{key}: 이 실행기에 경로가 없다 — watchdog repo bind <경로>"
-    trust = "신뢰 예" if obj.get("trusted") else "신뢰 아니오"
-    if obj.get("manifest_ok"):
-        return f"{key}: 선언 정상 · {trust}"
-    return f"{key}: 선언 깨짐 · {trust} — {obj.get('manifest_error') or '사유 없음'}"
+    """check 결과 한 줄 — `check`·`bind` 가 함께 쓴다. 글은 `repos.verdict_line` 이 정본이다."""
+    import repos  # DB 를 열지 않는 `verdict_line` 만 쓴다
+    return repos.verdict_line(key, obj)
 
 
 if __name__ == "__main__":

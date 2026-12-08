@@ -197,23 +197,71 @@ def test_이미_등록된_폴더와_같은_GitHub_의_다른_폴더(w):
 
 def test_origin_이_없거나_GitHub_가_아니거나_별칭이다(w):
     path = w.folder()
-    for url, text in (("https://gitlab.com/own/new.git", "GitHub 저장소가 아니다"), (str(w.hub), "GitHub 저장소가 아니다")):
+    # GitHub 가 아니어도 된다(이슈 #20089 작업 2) — 정체성은 접은 origin 이다
+    for url, ident in (("https://gitlab.com/own/new.git", "//gitlab.com/own/new"), (str(w.hub), str(w.hub))):
         git(path, "remote", "set-url", "origin", url)
-        assert why(path) == text
+        got = look(path)
+        assert (got["ok"], got["github"], got["why"]) == (True, ident, "")
     git(path, "remote", "set-url", "origin", "git@github-team:Own/New.git")
     assert look(path)["github"] == "Own/New"
     git(path, "remote", "remove", "origin")
-    assert why(path) == "GitHub 와 이어져 있지 않다"
+    assert why(path) == "origin 원격이 없다"
+
+
+def test_GitHub_아닌_origin_도_더하고_같은_정체성으로_맞춘다(w):
+    """로컬 맨 저장소·ssh 의 GitHub 아닌 주소도 더한다. 같은 저장소의 다른 꼴 주소는 같은 저장소로 본다(이슈 #20089 작업 2)."""
+    path = w.folder()
+    bare = w.hub / "Own" / "New.git"
+    git(path, "remote", "set-url", "origin", str(bare))
+    w.trust(path)
+    seen = preview()
+    assert (seen["ok"], seen["github"], seen["key"]) == (True, str(w.hub / "Own" / "New"), "new")
+    assert commit(seen)[0] == 200
+    (r,), (er,) = registry()
+    assert (r["key"], r["github"], r["label"], er["local_path"]) == ("new", str(w.hub / "Own" / "New"), "", str(path))
+    assert config.merge_repo("new")["github"] == r["github"]
+    second = w.folder("Second", "Own/New")
+    git(second, "remote", "set-url", "origin", f"file://{bare}")          # 같은 맨 저장소의 다른 꼴
+    assert why(second) == "이미 등록된 이름-New의 다른 폴더다"
+    git(second, "remote", "set-url", "origin", "git@gitlab.example.com:Own/Second.git")
+    got = look(second)
+    assert (got["ok"], got["github"]) == (True, "//gitlab.example.com/Own/Second")
+
+
+def test_GitHub_아닌_origin_에_묶을_때도_같은_잣대다(w):
+    path = w.folder()
+    with_conn(lambda c: repos.add(c, "lab", github="//gitlab.example.com/Own/New", base="main"))
+    git(path, "remote", "set-url", "origin", "https://gitlab.example.com/own/new.git")
+    assert look(path, "lab")["ok"] is True
+    git(path, "remote", "set-url", "origin", "git@gitlab.example.com:Own/Other.git")
+    assert why(path, "lab") == "이 저장소의 origin 주소(//gitlab.example.com/Own/New)와 다르다"
 
 
 def test_선언이_없거나_깨졌다(w):
+    # 없으면 깨짐이 아니다(이슈 #20089 작업 5) — 기본 브랜치로 게이트 없이 선다
     w.folder(text="")
-    assert why("~/git/New") == "선언 파일이 없다"
+    got = look("~/git/New")
+    assert (got["ok"], got["base"], got["why"]) == (True, "main", "")
     w.folder("Bad", text=GOOD.format(label="x", base="main") + "timeouts = 3\n")
     got = look("~/git/Bad")
     assert (got["why"], got["raw"]) == ("선언 파일에 모르는 항목 「gate.timeouts」이 있다", "schema 밖 키: gate.timeouts")
     w.folder("Toml", text="x = = 1")
     assert why("~/git/Toml") == "선언 파일의 문법이 틀렸다"
+
+
+def test_선언_없는_폴더도_더하고_게이트_없이_머지할_수_있다(w):
+    """결정 20089.2 — 기준 브랜치는 origin 기본 브랜치, 게이트 없음. 남는 일에 「게이트 없음 · 선언 쓰는 법」이 선다."""
+    path = w.folder(base="trunk", text="")
+    w.trust(path)
+    seen = preview()
+    assert (seen["ok"], seen["base"], seen["absent"]) == (True, "trunk", True)
+    assert seen["judged"]["word"] == "게이트 없음" and seen["judged"]["tail"] == "선언 쓰는 법"
+    assert commit(seen)[0] == 200
+    (r,), (er,) = registry()
+    assert (r["base"], er["manifest_ok"], er["manifest_text"]) == ("trunk", 0, "")
+    assert er["manifest_error"].startswith("선언 파일이 없다")
+    spec = config.merge_repo("new", fresh=True)
+    assert (spec["gate"], spec["base"], spec["no_manifest"]) == ([], "trunk", True)
 
 
 def test_작업본의_선언은_읽지_않는다(w):
@@ -273,7 +321,7 @@ def test_등록된_폴더_옆에서_찾는다(w):
     (w.home / "git" / "link").symlink_to(w.home / "git" / "zeta")
     got = find()
     assert [(g["dir"], g["ok"], g["why"]) for g in got] == [
-        ("Alpha", True, ""), ("none", False, "선언 파일이 없다"), ("zeta", True, "")]
+        ("Alpha", True, ""), ("none", True, ""), ("zeta", True, "")]   # 선언 없음도 된다(이슈 #20089)
     assert got[0] == look("~/git/Alpha")
     assert with_conn(repo_add.parents) == ["~/git"]
 
@@ -349,13 +397,15 @@ def test_부분_복제_폴더도_찾기만_해서는_원격에_안_간다(w, mon
     assert commit(seen, path="~/git/Part")[0] == 200
 
 
-def test_부분_복제_폴더에_선언이_없으면_없다고_한다(w, monkeypatch):
+def test_부분_복제_폴더에_선언이_없으면_없는_것으로_안다(w, monkeypatch):
+    """나무는 받아 두어 원격에 안 가도 「없다」를 안다 — 없음은 깨짐이 아니라 게이트 없이 된다(이슈 #20089 작업 5)."""
     w.registered()
     w.folder("Bare", text="")
     path = w.home / "git" / "Part"
     git(w.hub / "Own/Bare.git", "config", "uploadpack.allowFilter", "true")
     git(w.tmp, "clone", "-q", "--filter=blob:none", "--no-checkout", "git@github.com:Own/Bare.git", str(path))
-    assert why("~/git/Part") == "선언 파일이 없다"
+    got = look("~/git/Part")
+    assert (got["ok"], got["base"], got["why"]) == (True, "main", "")
 
 
 # ── 키와 이름(결정 54·10) ─────────────────────────────────────────────────────
@@ -419,8 +469,9 @@ def test_미리_보기는_마친_모습의_판정이고_등록부를_안_바꾼�
     seen = preview()
     assert registry() == was
     assert set(seen) == {"ok", "why", "raw", "kind", "key", "dir", "path", "github", "base", "judged", "default", "seal", "sha", "net",
-                         "held_at", "off", "key_why"}
-    assert (seen["ok"], seen["key"], seen["path"], seen["net"], seen["held_at"], seen["off"]) == (True, "new", "~/git/New", True, "", False)
+                         "held_at", "off", "key_why", "absent"}
+    assert (seen["ok"], seen["key"], seen["path"], seen["net"], seen["held_at"], seen["off"], seen["absent"]) == (
+        True, "new", "~/git/New", True, "", False, False)
     assert seen["sha"] == git(path, "rev-parse", "origin/main")
     j = seen["judged"]
     assert [(a["when"], a["cmd"]) for a in j["auto"] if a["cmd"]] == [
@@ -869,3 +920,22 @@ def test_사내의_API_는_확인_없이_그대로다(w):
     assert repos.handle_api("bind", {"key": "aa", "local_path": str(path)})[0] == 200
     assert repos.handle_api("disable", {"key": "aa"})[0] == 200 and repos.handle_api("enable", {"key": "aa"})[0] == 200
     assert table("repo")[0]["enabled"] == 1 and table("executor_repo")[0]["local_path"] == str(path)
+
+
+# ── 첫 등록 뒤 재시작 없이(이슈 #20089 작업 6) ─────────────────────────────────
+
+def test_등록_0_에서_첫_저장소를_더하면_같은_프로세스의_이슈_화면이_바로_띄운다(w, monkeypatch):
+    """등록 0 으로 뜬 콘솔(기본 저장소 키가 빈 값)에서 화면 길로 첫 저장소를 더하면, 다시 켜지 않아도 안 고른 이슈가 그 저장소에서
+    뜬다고 해야 한다(발견 #6 — 재시작 전까지 「뜰 저장소가 없다」·단추 없음)."""
+    import repo_pick
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
+    config.repos_reload()
+    iid = with_conn(lambda c: tracker.create(c, "안 고른 이슈", size="S"))
+    st = with_conn(lambda c: repo_pick.state(c, tracker.get(c, iid), repo_state.judge_all(c)))
+    assert (st["key"], repo_pick.blocked(st)) == ("", "세션 못 띄움 · 전체 기본 저장소가 없다")
+    path = w.folder()
+    w.trust(path)
+    seen = preview()
+    assert commit(seen)[0] == 200
+    st = with_conn(lambda c: repo_pick.state(c, tracker.get(c, iid), repo_state.judge_all(c)))
+    assert (st["key"], st["source"], repo_pick.blocked(st)) == ("new", "default", "")

@@ -423,7 +423,7 @@ def test_build_root_tail_and_mid(conn):
     assert sum(m["cur"] for m in r["members"]) == 1
     assert r["done"] is False and r["live_unknown"] is False
     for o in r["open"]:
-        assert set(o) == {"id", "title", "state", "role", "kind", "word", "why", "miss", "restart", "handoff", "next", "at"}
+        assert set(o) == {"id", "title", "state", "role", "kind", "word", "why", "miss", "restart", "handoff", "next", "at", "refs"}
         assert o["word"] == chain_state.KIND_WORD[o["kind"]]
 
 
@@ -1049,7 +1049,9 @@ def test_self_merge_that_will_not_come_is_broken(conn, state):
     iid, rid = _self_wait(conn, state)
     k = _kind(conn, iid)
     assert k["kind"] == "broken" and k["broken"]["code"] == "B4" and str(rid) in k["miss"]
-    assert chain_state.row_text(k) == "띄울 차례 · 기다리던 머지가 안 옴"
+    word = chain_state.B4_MERGE_STATE[state]
+    assert chain_state.row_text(k) == f"띄울 차례 · 기다리던 머지가 안 옴 · 이 이슈 {word}"
+    assert chain_state.ref_ids(k) == []                            # 자기 머지 — 링크할 남의 이슈가 없다
     assert _kind(conn, iid, live=None)["kind"] == "wait"
     fresh, _rid = _self_wait(conn, state, age_h=0)                 # 방금 끝난 요청 — 깨우기나 수리가 아직 손대는 중일 수 있다
     k = _kind(conn, fresh)
@@ -1209,3 +1211,41 @@ def test_open_chains_rank_past_and_close_with_broken(conn):
     assert _chains_by_root(res) == [close, past, ask, resv]
     assert [m["id"] for m in res[0]["broken_mid"]] == [close] and [t["id"] for t in res[0]["tails"]] == [kid]
     assert [t["word"] for t in res[3]["tails"]] == [f"예약 {_day(3)[5:]}"]
+
+
+def _gone_deps(conn, n, states):
+    """닫힌 선행 n 개를 기다리는 이슈 — states[i] 는 선행 i 의 마지막 머지 요청 상태(None 은 요청 없음)."""
+    ups = [_issue(conn, title=f"앞 이슈 {i}", state="done") for i in range(n)]
+    iid = _issue(conn, tags="wait:merge")
+    for up, st in zip(ups, states):
+        conn.execute("INSERT INTO issue_dep(issue_id, dep_id, created, proposed) VALUES (?,?,?,0)", (iid, up, _ts(6)))
+        if st is not None:
+            rid = _merge(conn, up, "waiting")
+            tracker.merge_req_mark(conn, rid, st)
+            conn.execute("UPDATE merge_request SET updated=? WHERE id=?", (_ts(5), rid))
+    conn.execute("UPDATE issue SET updated=?, done_at=CASE WHEN state='done' THEN ? END WHERE id IN (%s)"
+                 % ",".join("?" * (n + 1)), (_ts(5), _ts(5), *ups, iid))
+    conn.commit()
+    return iid, ups
+
+
+@pytest.mark.parametrize("state", ["merged", "failed", "canceled", None])
+def test_gone_merge_names_the_awaited_issue_and_its_merge_state(conn, state):
+    """이슈 #20094 — 「기다리던 머지가 안 옴」에 기다린 이슈 번호와 그 머지의 마지막 상태가 붙고, 번호는 링크 대상으로 실린다."""
+    iid, (up,) = _gone_deps(conn, 1, [state])
+    k = _kind(conn, iid)
+    assert k["kind"] == "broken" and k["broken"]["code"] == "B4"
+    assert chain_state.row_text(k) == f"띄울 차례 · 기다리던 머지가 안 옴 · #{up} {chain_state.B4_MERGE_STATE[state]}"
+    assert chain_state.ref_ids(k) == [up]
+
+
+def test_gone_merge_with_many_awaited_issues_names_the_first_and_counts_the_rest(conn):
+    iid, ups = _gone_deps(conn, 3, ["merged", "failed", None])
+    k = _kind(conn, iid)
+    assert chain_state.row_text(k) == f"띄울 차례 · 기다리던 머지가 안 옴 · #{ups[0]} 머지됨 외 2"
+    assert chain_state.ref_ids(k) == ups
+
+
+def test_ref_ids_is_empty_outside_gone_merge(conn):
+    assert chain_state.ref_ids({}) == [] and chain_state.ref_ids({"broken": None}) == []
+    assert chain_state.ref_ids({"broken": {"code": "B1"}}) == []

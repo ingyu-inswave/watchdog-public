@@ -667,10 +667,14 @@ def test_the_default_registry_reads_the_session_folder(conn, clock, frag, monkey
         ("coord", f"coord-stall:{fid}:{tracker.merge_reqs_for(conn, fid)[-1]['id']}")]
 
 
-def test_a_missing_session_folder_is_a_skip_not_a_stall(conn, clock, frag, monkeypatch, tmp_path):
+def test_an_unreadable_session_folder_is_a_skip_not_a_stall(conn, clock, frag, monkeypatch, tmp_path):
+    """폴더를 못 읽으면(폴더 아님·권한) 건너뛴다. 폴더가 아예 **없는** 것은 이슈 #20089 부터 「산 세션 없음」이라
+    여기 갈래가 아니다(`sessguard.registry_rows`)."""
     cid, fid = frag
     _merge(conn, fid)
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "없음"))
+    not_dir = tmp_path / "폴더-아님"
+    not_dir.write_text("", encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(not_dir))
     monkeypatch.setattr(notify, "emit", lambda *a, **kw: pytest.fail("레지스트리 없이 알렸다"))
     for m in (0, 30):
         lines = coord.check_stalled(conn, now=clock.at(m))

@@ -171,13 +171,13 @@ def test_계약_열쇠가_상태와_무관하게_같다(w):
     w.repo("bb", "x = = 1")
     w.repo("cc", bind=False)
     want = {"key", "name", "github", "base", "path", "team", "enabled", "trusted", "redirect", "state", "word", "more",
-            "tail", "can_launch", "caps", "fixes", "auto", "probed_at", "open_issues", "folder", "manifest_ok", "sha",
+            "tail", "can_launch", "caps", "fixes", "auto", "probed_at", "open_issues", "folder", "manifest_ok", "absent", "sha",
             "default", "unpicked", "projects"}
     for j in repo_state.judge_all(w.conn, claude_json=str(w.cj)):
         assert set(j) == want
         assert list(j["caps"]) == ["session", "merge", "push", "deploy", "code"]
         for f in j["fixes"]:
-            assert set(f) == {"kind", "title", "lines", "raw", "cmd", "go", "pick", "todo"}
+            assert set(f) == {"kind", "title", "lines", "raw", "cmd", "code", "go", "pick", "todo"}
 
 
 def test_홈_아래_경로는_물결로(w, monkeypatch):
@@ -413,6 +413,9 @@ def test_등록부를_못_읽으면_모른다고_말한다(w, held):
     if held:
         w.held(iid, rid)
     os.rename(sessguard.root(), w.tmp / "moved")
+    # 폴더가 없으면 이제 「산 세션 없음」이다(이슈 #20089 작업 4) — 못 읽는 자리는 폴더 아닌 파일로 세운다
+    with open(sessguard.root(), "w"):
+        pass
     j = w.judge("aa")
     why = "세션이 고치고 있는지 알 수 없다"
     assert (j["word"], merge_fix(j)) == ("머지 멈춤", ("fix", why, f"{HEAD}{why}."))
@@ -568,6 +571,23 @@ def test_선언_깨짐은_세션이_뜬다(w):
     assert (f["kind"], f["title"], f["raw"]) == ("fix", "머지 · push · 코드 보기가 막혔다", "schema 밖 키: gate.foo")
     assert f["lines"][0].startswith("선언 파일에 모르는 항목 「gate.foo」이 있다.")
     assert j["auto"] == [] and j["name"] == "가나"
+
+
+def test_선언이_없으면_게이트_없이_되고_쓰는_법을_보인다(w):
+    """결정 20089.2 — 없음은 깨짐이 아니다. 세션·머지·코드는 되고, 「게이트 없음 · 선언 쓰는 법」이 손볼 것으로 서되 막지 않는다."""
+    w.repo("aa")
+    repos.store_probe(w.conn, "local", "aa", {"sha": "", "text": "", "trusted": True,
+                                              "error": "선언 파일이 없다: origin/develop:.watchdog/repo.toml"})
+    j = w.judge("aa")
+    assert (j["state"], j["word"], j["tail"], j["can_launch"], j["absent"]) == ("fix", "게이트 없음", "선언 쓰는 법", True, True)
+    assert (j["caps"]["session"]["s"], j["caps"]["code"]["s"], j["caps"]["merge"]["cell"]) == ("ok", "ok", "처음")
+    assert j["caps"]["push"]["s"] == j["caps"]["deploy"]["s"] == "none"
+    f, = j["fixes"]
+    assert (f["kind"], f["title"]) == ("fix", "머지 전에 도는 시험이 없다")
+    assert f["code"] == repos.min_manifest("develop") and f["todo"]["id"] == "manifest"
+    assert [a["what"] for a in j["auto"]] == ["고치는 Claude 세션"]  # 게이트 줄이 없다
+    w.repo("bb", manifest("가나", "foo = 1"))                    # 있는데 틀리면 지금처럼 깨짐
+    assert w.judge("bb")["word"] == "머지 막힘" and w.judge("bb")["absent"] is False
 
 
 def test_배치_push_는_선언이_깨져도_막혔다고_하지_않는다(w, monkeypatch):

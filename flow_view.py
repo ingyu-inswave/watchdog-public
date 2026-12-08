@@ -1310,7 +1310,7 @@ def render_panel(token, iid, *, agents=None, now=None):
                              shortcuts=row.get("shortcuts"), turn=row.get("turn"))
             if row.get("issue") else "")
     stage = (f'<div class="wf-stage{hot}" data-nav-item>'
-             f'<span class="wf-what">{ui.esc(row["status"])}</span>'
+             f'<span class="wf-what">{ui.link_refs(ui.esc(row["status"]), (row.get("turn") or {}).get("ids") or ())}</span>'
              f'{action(row, token=token, compact=False)}{menu}</div>')
     # 칩 줄과 바로가기 셋은 한 줄에 서되 영역은 따로다 — 칩 줄은 「설정 요약」 길잡이, 바로가기는 제 이름의 묶음(리뷰 반영)
     # 리포트 덩이(이슈 #2344 판 2, 판단 19·20, r1 점검 문항 9) — 상태 글 아래, 만든 순 가벼운 판과 같은 그리는 함수

@@ -143,6 +143,9 @@ _SPAWN_ENV_PREFIXES = ("WATCHDOG_", "OPS_SVC_", "NTFY_", "JIRA_")
 # 실패하면 그 자리에서 drain 을 돌므로(옛 동작) 유닛의 상한 근거는 그대로다.
 WORKER_RUNTIME_MAX = "90min"
 
+# systemd 사용자 인스턴스가 없는 자리에서 떼어 띄운 워커의 출력(이슈 #20089, `_spawn_detached`).
+SPAWN_LOG_PATH = os.path.expanduser("~/.watchdog/merge-worker.log")
+
 
 def spawn_worker(repo=None):
     """저장소 `repo` 의 워커를 **자기 transient 유닛**으로 띄운다(`merge_worker.py --drain --repo <repo>`).
@@ -183,7 +186,12 @@ def spawn_worker(repo=None):
     **실패하면 False 다 — `setsid` 로 되돌아가지 않는다.** 되돌아가면 방금
     고친 창이 조용히 다시 열린다. 등록은 이미 커밋된 사실이고
     `merge-worker.timer`(5분)가 approved 를 회수하므로, 못 띄운 비용은
-    지연뿐이다."""
+    지연뿐이다.
+
+    **systemd 사용자 인스턴스가 아예 없는 자리**(`bin/install --no-systemd` — 컨테이너·WSL, 이슈 #20089)만은
+    `_spawn_detached` 로 떼어 띄운다. 판별은 실패 뒤가 아니라 띄우기 **앞**에서 `claude_run.systemd_user_ok()`
+    하나로 한다 — 있는 자리에서 유닛 기동이 실패하면 위 말대로 False 다. 없는 자리엔 떼어 낼 유닛도
+    `merge-worker.timer` 도 없어서, False 로 두면 머지가 영영 안 돈다."""
     if repo is None:
         try:
             conn = tracker.connect()
@@ -200,6 +208,8 @@ def spawn_worker(repo=None):
         return False
     workdir = os.path.dirname(os.path.abspath(__file__))
     worker = os.path.join(workdir, "merge_worker.py")
+    if not claude_run.systemd_user_ok():
+        return _spawn_detached(workdir, [sys.executable, worker, "--drain", "--repo", repo])
     argv = ["systemd-run", "--user", "--collect",
             f"--working-directory={workdir}",
             f"--property=RuntimeMaxSec={WORKER_RUNTIME_MAX}"]
@@ -221,6 +231,29 @@ def spawn_worker(repo=None):
         print(f"merge_queue.spawn_worker: systemd-run rc={p.returncode} — "
               f"{why[-500:]}", file=sys.stderr, flush=True)
     return p.returncode == 0
+
+
+def _spawn_detached(workdir, argv, *, log_path=None, who="merge_queue.spawn_worker"):
+    """systemd 사용자 인스턴스가 없는 자리의 분리 발사(이슈 #20089) — `spawn_worker` 와 저장소 선언 작업
+    (`batch._spawn_repo_job`)이 함께 쓴다. `log_path` 를 안 주면 `SPAWN_LOG_PATH`, `who` 는 실패 줄의 머리다.
+
+    `start_new_session=True` 로 콘솔의 세션·프로세스 그룹에서 떼어 콘솔 종료 신호(Ctrl+C·SIGHUP)가 안 닿게 한다.
+    cgroup 은 못 떼지만(#705) 이 자리엔 콘솔을 거두는 유닛 자체가 없으니 그 창도 없다. 환경은 콘솔의 것을 통째로
+    물려준다 — 유닛 길이 `_SPAWN_ENV_PREFIXES` 로 옮기는 값을 모두 포함한다. 작업 폴더·argv 는 유닛 길과 같다.
+    출력은 `SPAWN_LOG_PATH` 에 이어 쓴다(유닛 길의 journal 자리). **`RuntimeMaxSec` 대신은 없다** — 걸린 워커는
+    사람이 끈다(코드 안의 git·게이트 시간 상한은 그대로 돈다). 기다리지 않는다 — 버린 `Popen` 은 CPython 이
+    다음 `Popen` 때 거둔다(`subprocess._cleanup`)."""
+    log_path = log_path or SPAWN_LOG_PATH
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "ab") as log:
+            subprocess.Popen(argv, cwd=workdir, stdin=subprocess.DEVNULL, stdout=log,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"{who}: 떼어 띄우기 실패(systemd 사용자 인스턴스 없음) — "
+              f"{e.__class__.__name__}: {e}"[:600], file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def _repo_of(row):

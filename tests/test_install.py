@@ -859,6 +859,24 @@ def test_install_release_line_reads_clone_and_deploy(tmp_path, stub):
     assert json.loads((w.home / ".watchdog" / "install.json").read_text(encoding="utf-8"))["release"] == "1.3"
 
 
+def test_install_finishes_when_test_notification_fails(tmp_path, stub):
+    """웹훅에 닿지 못해도(사내망·잘못 친 주소) 설치는 끝까지 가 `install.json` 을 쓰고 0 으로 끝난다 — 옛 판은
+    8단계 `notify --test` 에서 죽었다(이슈 #20089 발견 #1). 무엇을 확인하고 어떤 명령으로 다시 보낼지 경고 한 줄,
+    도착 질문은 건너뛴다. 웹훅 **파일이 없을 때** 4단계에서 멈추는 것은 그대로다(`test_install_refuses_without_webhook`)."""
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    w.hook_file.write_text("http://127.0.0.1:9/api/webhooks/192.0.2.1/secret-dead\n", encoding="utf-8")
+    r = w.run("--no-systemd", "--name", "시험", "--email", "t@example.com",
+              "--webhook-file", str(w.hook_file), stdin="")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (w.home / ".watchdog" / "install.json").exists(), "웹훅 실패로 9단계 기록을 안 썼다"
+    out = r.stdout + r.stderr
+    assert "경고: 시험 알림을 못 보냈다" in out and "설치는 이어 간다" in out and "watchdog notify --test" in out, out
+    assert "도착했나요" not in out, "보내지 못했는데 도착을 물었다"
+    assert "secret-dead" not in out, "웹훅 URL 이 출력에 나왔다"
+    assert _Stub.posts == []
+
+
 def test_install_json_written_once(installed):
     p = installed.home / ".watchdog" / "install.json"
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600

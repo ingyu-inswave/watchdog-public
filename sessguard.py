@@ -83,7 +83,8 @@ def proc_start(pid):
 
 
 def registry_rows(read_start=None, broken=None):
-    """레지스트리의 **산** 세션 — [{sid, bg, pid, status, status_at, waiting_for, sock, cwd, kind, spare}]. 폴더를 못 읽으면 RegistryError.
+    """레지스트리의 **산** 세션 — [{sid, bg, pid, status, status_at, waiting_for, sock, cwd, kind, spare}]. 폴더가 없으면 빈 목록,
+    있는데 못 읽으면 RegistryError.
 
     `status_at` 은 등록부의 `statusUpdatedAt`(그 상태가 된 시각, epoch 밀리초)이고 없거나 깨졌으면 0 이다 —
     이슈 상세 머리 줄과 세션 칸이 「쉬는 중 · N분째」를 이 값 하나로 잰다(이슈 #1487 결정 7·21).
@@ -101,6 +102,12 @@ def registry_rows(read_start=None, broken=None):
     d = root()
     try:
         names = sorted(n for n in os.listdir(d) if n.endswith(".json"))
+    except FileNotFoundError:
+        # 폴더가 없으면 산 세션이 없는 것이다 — Claude Code 가 세션을 한 번도 안 띄운 새 자리다(이슈 #20089).
+        # 있는데 못 읽는 것(권한·폴더 아님)은 「없다」가 아니라 「모른다」라 아래처럼 거절한다.
+        # 이 갈래는 열린 쪽으로 진다 — Claude Code 가 등록부 자리(`root()`)를 옮기면 「산 세션은 하나」 가드가 소리 없이
+        # 풀린다. ~/.claude/sessions 가 아직 없는 새 설치에서 발사가 막히지 않는 쪽을 고른 값이라 받아들인다.
+        return []
     except OSError as e:
         raise RegistryError(f"{d}: {e.strerror or e}") from e
     out = []

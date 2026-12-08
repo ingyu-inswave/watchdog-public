@@ -77,17 +77,29 @@ def test_unreadable_start_counts_as_alive(reg):
     assert [r["bg"] for r in sessguard.registry_rows()] == ["aaaaaaaa"]
 
 
-def test_broken_file_is_skipped_but_missing_dir_refuses(reg, monkeypatch, tmp_path):
-    """쓰는 중인 파일 하나는 건너뛰고, 폴더 자체를 못 읽으면 RegistryError(Review Focus 2)."""
+def test_broken_file_is_skipped_but_unreadable_dir_refuses(reg, monkeypatch, tmp_path):
+    """쓰는 중인 파일 하나는 건너뛰고, 폴더가 있는데 못 읽으면 RegistryError(Review Focus 2)."""
     root, alive = reg
     write_session(root, SID_A, pid=11, proc_start="100")
     with open(os.path.join(root, "13.json"), "w") as f:
         f.write('{"pid": 13, "sessionId": "cc')
     alive[11] = alive[13] = "100"
     assert [r["bg"] for r in sessguard.registry_rows()] == ["aaaaaaaa"]
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "nope"))
+    not_dir = tmp_path / "file-not-dir"
+    not_dir.write_text("", encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(not_dir))
     with pytest.raises(sessguard.RegistryError):
         sessguard.registry_rows()
+
+
+def test_missing_registry_dir_is_no_sessions(conn, monkeypatch, tmp_path):
+    """폴더가 아예 없으면 산 세션이 없는 것이다 — Claude Code 로 세션을 한 번도 안 띄운 새 자리(이슈 #20089
+    발견 #3). 옛 판은 RegistryError 라 띄우기가 409, 홈·이슈 화면에 경고가 떴다."""
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "nope"))
+    assert sessguard.registry_rows() == []
+    iid = tracker.create(conn, "판", size="M")
+    v = sessguard.check_start(conn, iid)
+    assert v.ok and not v.error, v.reason
 
 
 def test_proc_start_parses_the_real_self():

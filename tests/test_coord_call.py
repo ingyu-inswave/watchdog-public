@@ -120,7 +120,7 @@ def test_launch_failure_keeps_the_slot(conn, world):
 
 
 def test_unreachable_registry_refuses(conn, world, monkeypatch, tmp_path):
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "nope"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     ok, line = coord.call(conn, world["a"], who="사람", **world["fakes"])
     assert not ok and line.startswith("launch-blocked") and world["runs"] == []
 

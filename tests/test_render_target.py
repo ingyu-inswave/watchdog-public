@@ -112,7 +112,8 @@ def test_ctx_round_trips_through_json(env):
 def test_ctx_schema(env):
     _lc, iid = env
     ctx = console.target_ctx((f"/issues/{iid}", None, True))
-    assert set(ctx) == {"token", "stamp", "dv", "agents", "shell", "fails"}
+    assert set(ctx) == {"token", "stamp", "dv", "agents", "shell", "fails", "repos"}
+    assert ctx["repos"] == {"gen": config.REPOS_GEN, "default": config.MERGE_REPO_DEFAULT}       # 등록 판(이슈 #20089)
     assert ctx["token"] == "tok" and ctx["stamp"] == [changes.BOOT, 0] and ctx["dv"] is None
     assert ctx["agents"]["rows"] == {ROW["id"]: ROW} and ctx["agents"]["error"] == ""
     assert set(ctx["agents"]) == {"rows", "error", "at", "gen"}

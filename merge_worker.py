@@ -154,6 +154,8 @@ LEDGER_REUSE_HEAD = "게이트 기록 재사용"
 # 기록 CLI 가 없거나 깨져 옛 규칙으로 물러났는데 브랜치가 base 를 담았다 — run_gate 가 이 요약을 내면 process 는
 # 옛 생략 갈래(게이트 건너뜀, 브랜치 `--no-ff`)를 탄다.
 _LEDGER_OLD_SKIP = "게이트 건너뜀 — 기록 CLI 없음, 브랜치가 base 를 담았다(옛 규칙)"
+# 선언이 없어 게이트 없이 머지했다는 완료 줄 꼬리(이슈 #20089 작업 5)
+NO_GATE_NOTE = "게이트 없음 — 저장소에 선언 파일이 없다"
 # 배포 명령(`config.MERGE_REPOS[*]["deploy"]` 에 상한이 없을 때)의 기본 상한.
 # 정상 소요가 아니라 **끊긴 헬스체크에 워커가 매달리지 않게** 하는 안전망이다.
 DEPLOY_TIMEOUT_SEC = 300
@@ -2197,9 +2199,12 @@ def _low_prio_prefix():
 
     사용자 systemd scope 를 `esqgate.slice`(CPUWeight=20)에 만들고 그 안에서 `nice -n 19 ionice -c 3` 으로 돈다 —
     게이트가 타워의 대화형 세션을 느리게 하지 않게. `systemd-run --scope` 는 자식을 띄우지 않고 exec 로 명령이 되므로
-    pid·프로세스 그룹이 그대로다: `_run_gate_cmd` 의 `start_new_session` 과 `_killpg` 가 그대로 닿는다. `systemd-run` 이
-    없는 머신은 빈 목록(옛 동작). EdgeSquare `localrun.low_prio_prefix()` 와 값이 같아야 한다(서로 import 하지 않는다)."""
-    if not shutil.which("systemd-run"):
+    pid·프로세스 그룹이 그대로다: `_run_gate_cmd` 의 `start_new_session` 과 `_killpg` 가 그대로 닿는다. 사용자 systemd
+    인스턴스가 없는 머신은 빈 목록(옛 동작). EdgeSquare `localrun.low_prio_prefix()` 와 값이 같아야 한다(서로 import 하지 않는다)."""
+    # 판별은 `claude_run.systemd_user_ok()` 하나로 한다(이슈 #20089) — `systemd-run` 만 보면 매니저 없는 자리(systemd 없는
+    # WSL, 패키지만 든 컨테이너)에서 `--user --scope` 가 실패해 게이트가 빨개지고 큐가 선다. 짝인 EdgeSquare
+    # `localrun.low_prio_prefix()` 는 아직 `systemd-run` 만 볼 수 있다 — 그쪽 판별은 이 저장소 밖이라 여기서 맞추지 않았다.
+    if not claude_run.systemd_user_ok():
         return []
     return ["systemd-run", "--user", "--scope", "--quiet", "--slice=esqgate.slice",
             "--property=CPUWeight=20", "--", "nice", "-n", "19", "ionice", "-c", "3"]
@@ -3280,7 +3285,10 @@ def _process(rid, prev_detail=_UNSET):
         # 근거로 친다. 허용 목록 생략(`allow:`)과 옛 규칙의 생략(`_LEDGER_OLD_SKIP`)은 안 친다 — 옛 생략을 막으려고
         # `merged_base` 를 거짓으로 넘긴다.
         releases = _halt_issue(conn, _repo_key(row)) == row["issue_id"]
-        gate_ran = ledger or not merged_base or releases
+        # **선언이 없는 저장소는 게이트가 없다**(이슈 #20089 작업 5, 결정 20089.2) — 명세의 `gate` 가 빈 목록이다. 돌릴 것이 없으니
+        # 건너뛴 갈래(브랜치를 `--no-ff` 로 건다)로 가고 완료 줄에 그렇다고 남긴다. 있는데 깨진 선언은 명세가 안 서서 여기 못 온다.
+        no_gate = not spec.get("gate")
+        gate_ran = (ledger or not merged_base or releases) and not no_gate
         if gate_ran:
             _mark(conn, rid, "running", "게이트 실행 중 — 정지를 건 이슈의 행이다" if releases
                   else "게이트 실행 중 — 트리 기록을 본다" if merged_base
@@ -3294,6 +3302,8 @@ def _process(rid, prev_detail=_UNSET):
         # 빠졌고, 등록 초록 문구(pytest 뿐)가 안 잰 pubgate 고객사 적중이 main 에 들어갔다. 초록이면 잰 끝(sha)만 아래에서
         # 머지하고, 빨강·보류는 게이트 실패와 같은 갈래(`보류:` → 보류, 그 밖은 빨강 → 정지 + 수리)를 탄다.
         checked = None                                 # 생략 점검이 잰 브랜치 끝 — 점검을 안 돌았으면 None
+        if no_gate:
+            gate_note = NO_GATE_NOTE
         if not gate_ran and spec.get("skip_check"):
             _mark(conn, rid, "running", "생략 점검 실행 중 — 브랜치가 base 를 담았다")
             ok, summary, checked = run_skip_check(spec, row["branch"], rid)

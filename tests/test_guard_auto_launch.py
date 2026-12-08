@@ -1,4 +1,5 @@
 """자동 발사 가드 교체(이슈 #841 spec 9.2 자동 발사·머지 수리 줄, 9.3 이어가기)."""
+import os
 import sqlite3
 
 import pytest
@@ -66,7 +67,7 @@ def test_busy_session_blocks(conn, alive):
 
 def test_unreadable_registry_blocks(conn, monkeypatch, tmp_path):
     iid = tracker.create(conn, "판", size="M")
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "nope"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     line = issues._auto_launch(conn, iid, {})
     assert line.startswith("launch-blocked") and "레지스트리" in line
 
@@ -181,7 +182,7 @@ def test_repair_launch_is_held_back_when_the_registry_is_unreadable(
     iid = tracker.create(conn, "판", size="M")
     notes = []
     _repair_env(monkeypatch, tmp_path, notes)
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "nope"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     merge_worker.launch_repair({"id": 3, "issue_id": iid, "branch": "b"}, "conflict", "충돌")
     assert _isolate_dispatch_run_claude == []
     assert "수리 세션 미발사" in notes[0] and "레지스트리" in notes[0]

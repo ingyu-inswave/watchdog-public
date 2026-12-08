@@ -243,13 +243,31 @@ LOW_PRIO = ["systemd-run", "--user", "--scope", "--quiet", "--slice=esqgate.slic
             "--property=CPUWeight=20", "--", "nice", "-n", "19", "ionice", "-c", "3"]
 
 
-def test_low_prio_prefix_is_the_declared_list(monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/" + name)
+def _user_manager(monkeypatch, tmp_path, *, binary, socket):
+    """`claude_run.systemd_user_ok` 의 두 신호(이슈 #20089)를 그대로 꾸민다 — `systemd-run` PATH 와 매니저 소켓."""
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    if socket:
+        (rt / "systemd").mkdir()
+        (rt / "systemd" / "private").write_text("", encoding="utf-8")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    monkeypatch.setattr(shutil, "which", (lambda name: "/usr/bin/" + name) if binary else (lambda name: None))
+
+
+def test_low_prio_prefix_is_the_declared_list(monkeypatch, tmp_path):
+    _user_manager(monkeypatch, tmp_path, binary=True, socket=True)
     assert helpers._REAL_LOW_PRIO_PREFIX() == LOW_PRIO
 
 
-def test_low_prio_prefix_empty_without_systemd_run(monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+def test_low_prio_prefix_empty_without_systemd_run(monkeypatch, tmp_path):
+    _user_manager(monkeypatch, tmp_path, binary=False, socket=True)
+    assert helpers._REAL_LOW_PRIO_PREFIX() == []
+
+
+def test_low_prio_prefix_empty_without_user_manager(monkeypatch, tmp_path):
+    """`systemd-run` 은 있는데 사용자 매니저가 없는 자리(systemd 없는 WSL, 패키지만 든 컨테이너, 이슈 #20089) —
+    접두를 붙이면 `systemd-run --user` 가 실패해 게이트가 빨개지고 큐가 선다. 빈 목록이어야 한다."""
+    _user_manager(monkeypatch, tmp_path, binary=True, socket=False)
     assert helpers._REAL_LOW_PRIO_PREFIX() == []
 
 

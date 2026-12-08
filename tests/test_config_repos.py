@@ -439,3 +439,18 @@ def test_view_does_not_cache_degraded_assembly_even_if_flag_flipped(monkeypatch)
     monkeypatch.setattr(config, "_assemble", degraded_assembly)
     assert list(config.MERGE_REPOS) == ["degraded-only"]
     assert config.MERGE_REPOS._d is None
+
+
+def test_adopt_repos_follows_console_mark(monkeypatch):
+    """짓기 프로세스 몫(이슈 #20089 작업 6) — 판 번호가 다르면 채운 사전을 버리고, 기본 저장소 키는 콘솔 값을 그대로 쓴다."""
+    calls = []
+    monkeypatch.setattr(config, "REPOS_GEN", 3)
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
+    monkeypatch.setattr(config.MERGE_REPOS, "reload", lambda: calls.append("reload"), raising=False)
+    config.adopt_repos({"gen": 3, "default": "aa"})
+    assert (calls, config.REPOS_GEN, config.MERGE_REPO_DEFAULT) == ([], 3, "aa")
+    config.adopt_repos({"gen": 5, "default": "bb"})
+    assert (calls, config.REPOS_GEN, config.MERGE_REPO_DEFAULT) == (["reload"], 5, "bb")
+    config.adopt_repos(None)                                    # 옛 콘솔의 ctx — 아무것도 안 한다
+    assert (config.REPOS_GEN, config.MERGE_REPO_DEFAULT) == (5, "bb")
+    assert config.repos_mark() == {"gen": 5, "default": "bb"}

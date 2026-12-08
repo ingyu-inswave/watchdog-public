@@ -259,7 +259,7 @@ def test_start_launch_failure_keeps_issue_and_logs(conn):
 
 
 def test_start_registry_failure_creates_nothing(conn, tmp_path, monkeypatch):
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "no-such-dir"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     with pytest.raises(fieldstart.Refused) as e:
         fieldstart.start(conn, "한빛", "2026-11-24", launch=_ok_launch([]))
     assert e.value.code == 409 and str(e.value).startswith("세션 레지스트리를 못 읽었다")
@@ -547,7 +547,7 @@ def test_화면을_여는_길은_DB_에_쓰지_않고_git_을_안_부른다(conn
 
 def test_세션_등록부를_못_읽으면_이슈를_싣지_않는다(conn, tmp_path, monkeypatch):
     _issue(conn, "repo:aa")
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "no-such-dir"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     assert _data(fieldstart.render_page("t"))["issues"] == {}
 
 

@@ -39,14 +39,29 @@ def _values(tmp_path, site_text=None, **extra):
 def _runnable(argv, env):
     """systemd 사용자 인스턴스가 없는 자리(CI 컨테이너)는 scope 겹을 떼고 돌린다 — 재는 것은 그 뒤
     셸 겹의 join 의미다. scope 겹 자체는 아래 모양 단언과 파일럿 VM 실측이 잰다."""
-    ok = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "true"],
+    if argv[0] != "systemd-run":
+        return argv          # 사용자 인스턴스가 없는 자리의 접두(이슈 #20089) — 이미 셸 겹부터다
+    ok =subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "true"],
                         env=env, capture_output=True, timeout=30).returncode == 0 \
         if shutil.which("systemd-run") else False
     return argv if ok else argv[argv.index("--") + 1:]
 
 
+def _with_user_systemd(tmp_path):
+    """systemd 사용자 인스턴스가 있는 자리를 흉내 낸다 — PATH 의 `systemd-run` 과 매니저 개인 소켓 자리
+    (`systemd_user_ok` 의 두 신호). 실제로 돌리지는 않으니 대역 내용은 상관없다."""
+    stub = tmp_path / "sdbin"
+    stub.mkdir()
+    (stub / "systemd-run").write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+    (stub / "systemd-run").chmod(0o755)
+    rt = tmp_path / "rt-yes"
+    (rt / "systemd").mkdir(parents=True)
+    (rt / "systemd" / "private").write_text("", encoding="utf-8")
+    return {"PATH": f"{stub}:{os.environ.get('PATH', '')}", "XDG_RUNTIME_DIR": str(rt)}
+
+
 def test_default_is_local_scoped_shell_and_cli_bin_wrapper(tmp_path):
-    v = _values(tmp_path)
+    v = _values(tmp_path, None, **_with_user_systemd(tmp_path))
     assert "ssh" not in v["ssh"]
     # 호출 유닛의 cgroup 에서 떼어 낸다(콘솔 재시작에 세션이 같이 죽지 않게) — 그 다음이 셸 겹이다.
     assert v["ssh"][:4] == ["systemd-run", "--user", "--scope", "--quiet"]
@@ -118,3 +133,42 @@ def test_local_ignores_profiles_and_puts_local_bin_on_path(tmp_path):
                        capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stderr
     assert p.stdout == os.path.join(str(tmp_path), ".local", "bin") + "\n"
+
+
+def test_systemd_user_ok_needs_binary_and_manager_socket(tmp_path, monkeypatch):
+    """판별(이슈 #20089) — `systemd-run` 이 PATH 에 있고 사용자 매니저 개인 소켓이 있어야 참이다."""
+    import claude_run as cr
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    monkeypatch.setattr(cr.shutil, "which", lambda name: "/usr/bin/" + name)
+    assert cr.systemd_user_ok() is False, "매니저 소켓이 없으면 사용자 인스턴스가 없다"
+    (rt / "systemd").mkdir()
+    (rt / "systemd" / "private").write_text("", encoding="utf-8")
+    assert cr.systemd_user_ok() is True
+    monkeypatch.setattr(cr.shutil, "which", lambda name: None)
+    assert cr.systemd_user_ok() is False, "systemd-run 이 없으면 소켓이 있어도 못 쓴다"
+
+
+def test_local_prefix_splits_on_user_systemd():
+    """있는 자리는 scope 겹 + 셸 겹, 없는 자리는 셸 겹만 — 셸 겹(join 의미)은 둘이 같다."""
+    import claude_run as cr
+    yes, no = cr.local_prefix(True), cr.local_prefix(False)
+    assert yes[:4] == ["systemd-run", "--user", "--scope", "--quiet"]
+    assert no[:2] == ["bash", "-c"] and "systemd-run" not in no
+    assert yes[yes.index("--") + 1:] == no
+
+
+def test_no_user_systemd_launches_without_scope(tmp_path):
+    """`--no-systemd` 설치(컨테이너·WSL)의 자리 — 사용자 매니저가 없으면 import 때 접두가 셸 겹부터고,
+    그 접두로 조회가 실제로 돈다(옛 판은 `systemd-run` 없음으로 500, 이슈 #20089 발견 #2)."""
+    fake = tmp_path / "fake-claude"
+    fake.write_text("#!/bin/sh\necho \"$@\"\n", encoding="utf-8")
+    fake.chmod(0o755)
+    empty_rt = tmp_path / "rt-none"
+    empty_rt.mkdir()
+    v = _values(tmp_path, None, WATCHDOG_CLAUDE_BIN=str(fake), XDG_RUNTIME_DIR=str(empty_rt))
+    assert v["ssh"][:2] == ["bash", "-c"] and "systemd-run" not in v["ssh"]
+    p = subprocess.run(v["agents"], env=_env(tmp_path), capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.strip() == "agents --json"

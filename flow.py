@@ -574,7 +574,8 @@ def _turn_cell(turn, issue, srow):
         ended = _end_at(srow) if k == "close" or b.get("code") == "B3" else ""      # B3 의 시각은 회차 시작이다
         at = ended or b.get("at") or issue.get("updated") or ""
     return {"kind": k, "code": (b.get("code") or "") if k == "broken" else "", "word": turn["word"],
-            "short": turn.get("short") or "", "tag": (turn.get("wait") or {}).get("tag") or "", "at": at}
+            "short": turn.get("short") or "", "tag": (turn.get("wait") or {}).get("tag") or "", "at": at,
+            "ids": chain_state.ref_ids(turn)}            # 글이 가리키는 이슈 — 화면이 이 번호만 링크한다(#20094)
 
 
 # 끝난 행 사실 칸(이슈 #2417)의 기본값 — 모든 행이 같은 열쇠를 갖는다. 값은 `rows` 가 재료(`ffacts`·`followups`)로 채운다

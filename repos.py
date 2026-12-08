@@ -15,6 +15,7 @@
 - 이 파일에는 특정 저장소 키나 개인 경로를 적지 않는다(새 핵심 파일 그물).
 """
 import copy
+import functools
 import json
 import os
 import re
@@ -31,8 +32,15 @@ import tracker
 
 KEY_RE = tracker.PROJECT_KEY_RE
 DEFAULT_MANIFEST = ".watchdog/repo.toml"
-# 선언의 가장 작은 꼴 — 화면의 안내와 새 이슈의 글이 같이 쓴다. 시험이 검증기에 넣어 본다
-MIN_MANIFEST = 'schema = 1\n[repo]\nbase = "main"\n[gate]\ncmd = ["bin/test"]\n'
+
+
+def min_manifest(base="main"):
+    """선언의 가장 작은 꼴(다섯 줄) — 화면의 안내와 새 이슈의 글이 같이 쓴다. 시험이 검증기에 넣어 본다. 시험 명령은 남의 저장소에
+    있다고 짐작할 수 없어 예와 함께 바꾸라는 주석을 단다(이슈 #20089 작업 5)."""
+    return f'schema = 1\n[repo]\nbase = "{base}"\n[gate]\ncmd = ["make", "test"]   # 머지 전에 돌릴 이 저장소의 시험 명령으로 바꾼다\n'
+
+
+MIN_MANIFEST = min_manifest()
 GIT_TIMEOUT = 15
 
 # git 인자로 들어가는 값 — `-` 로 시작하면 옵션으로 읽히고, 공백·`:` 은 `<rev>:<path>` 를 흐린다.
@@ -155,29 +163,153 @@ def bind(conn, key, executor_id, local_path, *, trusted=None, base="", commit=Tr
         conn.commit()
 
 
-# `git@github.com:o/n.git` · `ssh://git@github.com/o/n.git` · `https://github.com/o/n(.git)` · ssh 별칭의 scp 꼴
-# `[<사용자>@]<별칭>:o/n(.git)`(이슈 #1267 T4 — `~/.ssh/config` 의 `Host github-team-merge` 처럼 키를 가르는 별칭).
-# 별칭은 점 없는 두 글자 이상이다 — 점이 든 이름은 진짜 호스트(`git@gitlab.com:`)이고 한 글자는 드라이브(`C:`)다.
-_GH_RE = re.compile(r"^(?:git@github\.com:|ssh://git@github\.com/|https?://github\.com/"
-                    r"|(?:[\w.-]+@)?[A-Za-z0-9_-]{2,}:(?!//))"
+# `git@github.com:o/n.git` · `ssh://git@github.com/o/n.git` · `https://github.com/o/n(.git)` — 늘 GitHub 인 꼴.
+_GH_RE = re.compile(r"^(?:git@github\.com:|ssh://git@github\.com/|https?://github\.com/)"
                     r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", re.IGNORECASE)
+# ssh 별칭의 scp 꼴 `[<사용자>@]<별칭>:o/n(.git)`(이슈 #1267 T4 — `~/.ssh/config` 의 `Host github-team-merge` 처럼 키를
+# 가르는 별칭). 별칭은 점 없는 두 글자 이상이다 — 점이 든 이름은 진짜 호스트(`git@gitlab.com:`)이고 한 글자는 드라이브(`C:`)다.
+# 점 없는 이름이 늘 GitHub 인 것은 아니다(`git@nas:team/proj.git`) — `ssh -G` 로 풀어 github.com 일 때만 GitHub 다(`_alias_host`).
+_ALIAS_RE = re.compile(r"^(?:[\w.-]+@)?([A-Za-z0-9_-]{2,}):(?!//)([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
+# 그 밖의 GitHub 주소 — 사용자·토큰(`https://<토큰>@github.com/…`)·포트·`git://`·`www.` 가 붙은 꼴. 경로만 쓰므로 주소의
+# 자격 증명은 정체성에 들어가지 않는다.
+_GH_HOSTS = ("github.com", "www.github.com")
+_GH_SCHEMES = ("http", "https", "ssh", "git", "git+ssh", "ssh+git")
+_GH_PATH_RE = re.compile(r"^/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 
 
-def github_name(url):
-    """원격 주소 → 주소에 적힌 대소문자 그대로의 `owner/name`(화면 이름의 재료, 이슈 #20028 결정 10). 모르는 꼴이면 빈 문자열."""
-    m = _GH_RE.match((url or "").strip())
-    return f"{m.group(1)}/{m.group(2)}" if m else ""
+@functools.lru_cache(maxsize=64)
+def _ssh_hostname(alias):
+    """ssh 별칭 → `ssh -G <별칭>` 이 말하는 실제 호스트(소문자). ssh 가 없거나 실패하면 None(못 쟀다).
+
+    `ssh -G` 는 설정만 풀어 찍고 접속하지 않는다. 설정에 없는 이름은 그 이름 그대로가 hostname 이다. `-` 로 시작하는 별칭은
+    옵션으로 읽히므로 띄우지 않는다."""
+    if alias.startswith("-"):
+        return None
+    try:
+        p = subprocess.run(["ssh", "-G", alias], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    for line in (p.stdout or "").splitlines():
+        key, _, val = line.strip().partition(" ")
+        if key.lower() == "hostname" and val.strip():
+            return val.strip().lower()
+    return None
 
 
-def github_of(url):
+def _alias_host(alias):
+    """별칭 판별기의 기본값 — 시험은 `resolve=` 로 주거나 루트 conftest 가 이 이름을 덮어 ssh 를 띄우지 않는다."""
+    return _ssh_hostname(alias)
+
+
+def github_name(url, resolve=None):
+    """원격 주소 → 주소에 적힌 대소문자 그대로의 `owner/name`(화면 이름의 재료, 이슈 #20028 결정 10). 모르는 꼴이면 빈 문자열.
+
+    `resolve` 는 ssh 별칭 → 호스트(None 은 못 쟀다) 판별기다. 안 주면 `_alias_host`(`ssh -G`)."""
+    url = (url or "").strip()
+    m = _GH_RE.match(url)
+    if m:
+        return f"{m.group(1)}/{m.group(2)}"
+    if "://" in url:
+        import urllib.parse
+        try:
+            u = urllib.parse.urlsplit(url)
+            u.port                                              # 잘못된 포트는 ValueError
+        except ValueError:
+            return ""
+        if u.scheme.lower() in _GH_SCHEMES and (u.hostname or "").lower() in _GH_HOSTS:
+            m = _GH_PATH_RE.match(u.path)
+            return f"{m.group(1)}/{m.group(2)}" if m and u.path.startswith("/") else ""
+        return ""
+    m = _SCP_RE.match(url)
+    if m and m.group(1).lower() in _GH_HOSTS:
+        m = _GH_PATH_RE.match(m.group(2))
+        return f"{m.group(1)}/{m.group(2)}" if m else ""
+    m = _ALIAS_RE.match(url)
+    if m:
+        host = (resolve or _alias_host)(m.group(1))
+        # 못 쟀으면(ssh 없음·실패) 옛 판처럼 GitHub 별칭으로 읽는다 — #1267 T4 의 키 가르는 별칭이 그 꼴에 기대고, 판별이
+        # 안 되는 자리에서 GitHub 저장소가 갑자기 「원격」으로 바뀌면 링크·PR 이 조용히 사라진다. 대가로 그 자리의 점 없는
+        # 비-GitHub scp 호스트(`git@nas:…`)는 여전히 GitHub 로 잘못 읽힌다.
+        if host is None or host in _GH_HOSTS:
+            return f"{m.group(2)}/{m.group(3)}"
+    return ""
+
+
+def github_of(url, resolve=None):
     """원격 주소 → 소문자 `owner/name`(같은 저장소인지 댈 때). 모르는 꼴이면 빈 문자열."""
-    return github_name(url).lower()
+    return github_name(url, resolve).lower()
+
+
+# GitHub 아닌 origin(이슈 #20089 작업 2). `scheme://` 꼴과 scp 꼴(`[<사용자>@]<호스트>:<경로>`) — 한 글자 호스트는 드라이브(`C:`)다.
+_SCP_RE = re.compile(r"^(?:[^@/\s]+@)?([^@/:\s]{2,}):(?!//)(.+)$")
+
+
+def _strip_repo_path(path):
+    """끝 `/`·`/.git`·`.git` 을 뗀 저장소 경로."""
+    path = path.rstrip("/")
+    if path.endswith("/.git"):
+        path = path[:-5]
+    elif path.endswith(".git"):
+        path = path[:-4]
+    return path.rstrip("/")
+
+
+def origin_id(url, cwd="", resolve=None):
+    """origin 주소 → 등록 행의 `github` 칸에 적는 저장소 정체성. 모르는 꼴이면 빈 글.
+
+    GitHub 면 지금 그대로 `github_name`(`소유자/이름`, 대소문자 그대로)이다. 아니면 꼴과 상관없이 같은 저장소가 같은 글이 되게
+    접는다 — 원격 호스트는 `//<호스트[:포트]>/<경로>`(사용자·스킴은 버린다: `git@h:o/n.git` 과 `https://h/o/n` 이 같다), 이 PC 의
+    맨 저장소는 절대 경로(`file://` 도 같다, 상대 경로는 `cwd` 기준). `.git`·끝 `/` 는 뗀다. 둘 다 `/` 로 시작해 GitHub 이름
+    (`tracker.GH_SLUG_RE`)이 될 수 없다 — GitHub 이름을 전제하는 소비자는 `is_github` 로 가른다. 비교는 소문자로 한다(`by_origin`).
+    `resolve` 는 `github_name` 의 ssh 별칭 판별기다."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    gh = github_name(url, resolve)
+    if gh:
+        return gh
+    if "://" in url:
+        import urllib.parse
+        try:
+            u = urllib.parse.urlsplit(url)
+            port = u.port
+        except ValueError:
+            return ""
+        path = _strip_repo_path(urllib.parse.unquote(u.path))
+        if u.scheme.lower() == "file":
+            return os.path.normpath(path) if path.startswith("/") else ""
+        host = (u.hostname or "") + (f":{port}" if port else "")
+        return f"//{host}/{path.lstrip('/')}" if host and path.strip("/") else ""
+    m = _SCP_RE.match(url)
+    if m:
+        path = _strip_repo_path(m.group(2))
+        return f"//{m.group(1)}/{path.lstrip('/')}" if path.strip("/") else ""
+    if url.startswith(("/", "~")):
+        path = os.path.expanduser(url)
+    elif url.startswith(".") and cwd:
+        path = os.path.join(cwd, url)
+    else:
+        return ""
+    path = _strip_repo_path(os.path.normpath(path))
+    return path if path.startswith("/") and path.strip("/") else ""
+
+
+def is_github(ident):
+    """등록 행의 `github` 칸이 GitHub 이름(`소유자/이름`)인가 — 링크·PR·`gh` 처럼 GitHub 를 전제하는 기능은 이때만 쓴다."""
+    return bool(tracker.GH_SLUG_RE.match((ident or "").strip()))
+
+
+def origin_word(ident):
+    """화면의 칸 이름 — GitHub 이름(또는 빈 칸)이면 「GitHub」, 아니면 「원격」."""
+    return "원격" if (ident or "").strip() and not is_github(ident) else "GitHub"
 
 
 def by_origin(conn, origin):
     """체크아웃의 origin 주소로 등록 저장소 행을 찾는다 → `(행 사전, "")` 또는 `(None, 사유)`.
-    `github` 칸(대소문자 무시)이 같은 **켜진** 행 하나여야 한다 — 꺼진 행은 맞추지 않는다(해제는 `enabled=0`)."""
-    gh = github_of(origin)
+    `github` 칸(대소문자 무시)이 `origin_id` 와 같은 **켜진** 행 하나여야 한다 — 꺼진 행은 맞추지 않는다(해제는 `enabled=0`)."""
+    gh = origin_id(origin).lower()
     matched = [r for r in rows(conn) if gh and (r.get("github") or "").strip().lower() == gh]
     hits = [r for r in matched if r["enabled"]]
     if len(hits) == 1:
@@ -334,6 +466,8 @@ def verdict_line(key, er):
     trust = "신뢰 예" if er.get("trusted") else "신뢰 아니오"
     if er.get("manifest_ok"):
         return f"{key}: 선언 정상 · {trust}"
+    if manifest_absent(er):
+        return f"{key}: 선언 없음 · 게이트 없음 · {trust}"
     return f"{key}: 선언 깨짐 · {trust} — {er.get('manifest_error') or '사유 없음'}"
 
 
@@ -1093,23 +1227,36 @@ def _base_sha(local_path, base, offline=False):
 
 
 NOT_HERE = "선언 파일의 내용을 이 PC 에 아직 안 받았다"
+# 선언 파일이 그 커밋에 **정말** 없을 때만 내는 글 머리 — 깨짐이 아니라 게이트 없는 저장소다(이슈 #20089 작업 5, `manifest_absent`).
+# 파일은 있는데 못 읽은 것(git 일시 실패)은 이 글을 내지 않는다 — 없는 것으로 읽으면 게이트 없이 머지한다.
+ABSENT = "선언 파일이 없다"
 
 
 def read_manifest(local_path, base, manifest_path, *, offline=False):
     """`(sha, 원문, 오류)`. 선언은 `origin/<base>` 끝 커밋본에서만 읽는다 — sha 를 먼저 재고 그 sha 의
     파일을 읽어, 두 git 호출 사이에 base 가 움직여도 sha 와 원문이 어긋나지 않는다. git 실패도 오류 글로.
-    `offline` 이면 원격에 안 간다. 부분 복제라 파일은 있는데 내용이 없으면 오류가 `NOT_HERE` 다."""
+    `offline` 이면 원격에 안 간다. 부분 복제라 파일은 있는데 내용이 없으면 오류가 `NOT_HERE` 다. 못 읽었으면 그 커밋의 나무에
+    파일이 있는지 따로 재서, 없을 때만 `ABSENT` 머리 글이고 있으면 「선언 파일을 못 읽었다」다."""
     sha, err = _base_sha(local_path, base, offline)
     if err:
         return "", "", err
     rc, out, gerr = _git(local_path, "show", f"{sha}:{manifest_path}", offline=offline)
-    if rc != 0 and offline:
-        listed, name, _err = _git(local_path, "ls-tree", "--name-only", sha, "--", manifest_path, offline=True)
-        if listed != 0 or name.strip():
-            return sha, "", NOT_HERE
-    if rc != 0:
-        return sha, "", f"선언 파일이 없다: origin/{base}:{manifest_path}" + (f" ({gerr})" if gerr else "")
-    return sha, out, ""
+    if rc == 0:
+        return sha, out, ""
+    listed, name, _err = _git(local_path, "ls-tree", "--name-only", sha, "--", manifest_path, offline=offline)
+    if listed == 0 and not name.strip():
+        return sha, "", f"{ABSENT}: origin/{base}:{manifest_path}" + (f" ({gerr})" if gerr else "")
+    if offline:
+        return sha, "", NOT_HERE
+    return sha, "", f"선언 파일을 못 읽었다: origin/{base}:{manifest_path}" + (f" ({gerr})" if gerr else "")
+
+
+def manifest_absent(er):
+    """`executor_repo` 행이 「묶은 폴더의 기본 브랜치에 선언 파일이 없다」인가 — 깨짐이 아니라 게이트 없이 도는 저장소다(이슈 #20089
+    작업 5, 결정 20089.2). 행은 지금처럼 `manifest_ok=0` 에 `ABSENT` 머리 글이다. 있는데 틀리면 거짓이고 지금처럼 막힌다."""
+    er = er or {}
+    return (bool((er.get("local_path") or "").strip()) and not er.get("manifest_ok")
+            and raw_error(er.get("manifest_error") or "").startswith(ABSENT + ":"))
 
 
 # ------------------------------------------------------------------ 폴더 신뢰
@@ -1270,6 +1417,8 @@ def spec_of(repo_row, er_row, overrides):
         return None, "꺼진 저장소"
     if not er_row or not er_row.get("local_path"):
         return None, NO_PATH
+    if manifest_absent(er_row):
+        return _bare_spec(repo_row, er_row, overrides)
     if not er_row.get("manifest_ok"):
         return None, "선언 오류: " + (er_row.get("manifest_error") or "")
     m, err = validate_manifest(er_row.get("manifest_text") or "", base=repo_row["base"])
@@ -1316,3 +1465,15 @@ def spec_of(repo_row, er_row, overrides):
         spec["deploy"] = {k: m["deploy"][k] for k in ("cmd", "cwd", "timeout") if k in m["deploy"]}
     return spec, ""
 
+
+def _bare_spec(repo_row, er_row, overrides):
+    """선언이 없는 저장소의 명세(이슈 #20089 작업 5, 결정 20089.2) — 게이트 없이(`gate` 빈 목록) 등록된 기준 브랜치로 머지한다.
+    기준 브랜치는 등록 때 origin 기본 브랜치로 정해 행에 적은 값이다(`repo_add._default_branch`), 비었으면 `main`. push·배포·작업은
+    선언이 없으니 없다. 사이트 설정 덮기가 틀렸으면 선언이 있을 때처럼 막는다."""
+    try:
+        _overrides_remote(overrides)
+    except _Bad as e:
+        return None, str(e)
+    return {"label": repo_row.get("label") or "", "path": er_row["local_path"], "github": repo_row.get("github") or "",
+            "base": repo_row.get("base") or "main", "gate": [], "gate_cwd": "", "gate_marks": (), "slots": False,
+            "gate_ledger": False, "submit": None, "no_manifest": True}, ""

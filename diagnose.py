@@ -67,6 +67,7 @@ class Diag(NamedTuple):
     ok: str            # 근거 위 「이상 없음」 줄의 글, 어긋났거나 장담할 수 없으면 ""
     kind: str          # 갈래 — `chain_state` 의 갈래와 manual·done·unknown·coord. 그리는 쪽이 아이콘을 고른다
     code: str = ""     # 끊김 코드(kind 가 broken 일 때만)
+    refs: tuple = ()   # 글이 가리키는 이슈 번호 — 그리는 쪽이 이 번호만 링크한다(`chain_state.ref_ids`, #20094)
 
 
 class _C(NamedTuple):
@@ -98,7 +99,7 @@ def of(conn, row, ctx, *, today=None, now=None):
         _ev_pans(c), _ev_state(c), _ev_session(c), _ev_decision(c), _ev_merge(c), _ev_resv(c))))
     off = any(e.off for e in ev)
     return Diag(first, second, off or kind == "unknown", ev, _record(c), _fixes(c), "" if off else _ok(c),
-                kind, c.code)
+                kind, c.code, tuple(chain_state.ref_ids(c.turn)))
 
 
 def _collect(conn, row, ctx, today, now):

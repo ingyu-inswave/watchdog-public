@@ -2106,6 +2106,8 @@ def _merge_block(iid, waits="followup"):
     후속을 안 만든다).
 
     머지는 큐 워커가 FIFO 로 `--no-ff` 친다 — 손 머지는 금지라 등록이 유일한 길이다(EdgeSquare `.claude/merge-queue.md`).
+    첫 줄(작업 브랜치에서 일하라)은 이슈 #20089 — 세션 자리가 사람의 메인 체크아웃이라, 저장소 규칙이 따로 없는 자리에선
+    세션이 기준 브랜치에 바로 커밋할 수 있었다. 조사·설계 갈래는 커밋하지 않아 이 절이 안 실린다.
     `--wait-merge` 를 merge-request 등록 **뒤에** 다는 까닭: 앞서 달면 관제소가 「이미 머지됨」을 이 이슈의 옛 요청으로
     판정할 수 있다(`_merge_already_landed`). push 시각은 글에 박지 않는다 — 박아 둔 「09:00」 이 스케줄이 바뀐 뒤에도 남아
     틀린 사실이 됐다(이 판이 고친 오류, `merge_queue` 의 #760 G3-5 와 같은 이유). 시각은 배치 화면의 스케줄 표가 SOT 다.
@@ -2113,6 +2115,7 @@ def _merge_block(iid, waits="followup"):
     이어붙이기는 새 이슈를 안 만든다 — 깃발을 달면 이어붙는 대신 새 번호가 생긴다."""
     bin_ = "{wd_bin}"
     out = ('\n## 머지와 대기\n'
+           '- 기준 브랜치에 바로 커밋하지 마라 — 작업 브랜치(가능하면 워크트리)를 만들어 일하고, 착지는 아래 머지 큐 등록으로만 한다.\n'
            f'- 검증까지 초록인 브랜치는 `{bin_}/merge-request {iid} <브랜치> --green "<검증 증적>"` 으로 머지 큐에 등록하라 '
            '— 큐가 `--no-ff` 로 머지한다(손 머지 금지).\n')
     if waits == "followup":
@@ -3787,7 +3790,7 @@ def _chain_raw_html(o, raw):
     """「기록 원문」 본문(판단 12·13) — 원래 줄을 찾았으면 400자까지 그대로, 넘으면 기록 딥링크. 못 찾았으면 판정 글 그대로."""
     got = (raw or {}).get(o["id"])
     if not got:
-        return ui.esc(o["miss"])
+        return ui.link_refs(ui.esc(o["miss"]), o.get("refs") or ())     # 기다린 이슈 번호만 링크(#20094)
     text = got["text"]
     if len(text) <= CHAIN_RAW_MAX:
         return ui.esc(text)
@@ -3836,7 +3839,7 @@ def _chain_state_lines(state, *, iid=None, raw=None, err="", act=True, known=Non
                    else f'<a class="cs-who" href="{ui.base()}/issues/{int(o["id"])}#lineage">{label}</a> ')
         when = chain_state.clock_text(o.get("at"))
         out += (f'<div class="cs-line" data-kind="{ui.esc(o["kind"])}"><p class="cs-head">{who}'
-                f'{ui.pill(kind, o["word"], ic=ic)} <span class="cs-why">{ui.esc(o["why"])}</span>'
+                f'{ui.pill(kind, o["word"], ic=ic)} <span class="cs-why">{ui.link_refs(ui.esc(o["why"]), o.get("refs") or ())}</span>'
                 + (f' <span class="cs-when">({ui.esc(when)})</span>' if when else "") + '</p>')
         more = ""
         if o.get("miss"):                                    # 갈래와 무관 — CLI(`format_chain`)와 같은 조건

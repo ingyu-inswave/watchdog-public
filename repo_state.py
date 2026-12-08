@@ -146,9 +146,10 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
         key, er = row["key"], er or {}
         path = os.path.expanduser((er.get("local_path") or "").strip())
         spec, why = repos.spec_of(row, er, config._repo_overrides(key))
-        m = repos.validate_manifest(er["manifest_text"], base=row["base"])[0] if spec else None
-        loose = repos.loose_manifest(er.get("manifest_text"))
-        push = _declared_push(er.get("manifest_text"))
+        absent = repos.manifest_absent(er)             # 선언이 없다 — 깨짐이 아니라 게이트 없이 돈다(이슈 #20089 작업 5)
+        m = repos.validate_manifest(er["manifest_text"], base=row["base"])[0] if spec and not absent else None
+        loose = {} if absent else repos.loose_manifest(er.get("manifest_text"))
+        push = {} if absent else _declared_push(er.get("manifest_text"))
         if push and push["job"]:
             jobs.add(push["job"])
         items[key] = {
@@ -158,7 +159,7 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
             "path": path, "exists": bool(path) and os.path.isdir(path), "real": os.path.realpath(path) if path else "",
             "trusted": bool(path) and repos.trusted(path, claude_json),
             "probed_at": er.get("reported_at") or "", "spec": spec, "why": why, "push": push,
-            "manifest_ok": bool(er.get("manifest_ok")), "sha": er.get("manifest_sha") or "",
+            "manifest_ok": bool(er.get("manifest_ok")), "absent": absent, "sha": er.get("manifest_sha") or "",
             "deploy": None if loose is None else "deploy" in loose,
             "tasks": _tasks(key, m, states["key"], batch.when_text, ahead) if m else []}
     owners = {j: batch.push_owner_path(j) for j in jobs}
@@ -222,8 +223,10 @@ def _cap(t, href=""):
     return {"s": s, "cell": cell, "text": text, "href": href}
 
 
-def _fix(kind, title, lines, *, raw="", cmd="", go=None, pick=False, todo=None):
-    return {"kind": kind, "title": title, "lines": lines, "raw": raw, "cmd": cmd, "go": go, "pick": pick, "todo": todo}
+def _fix(kind, title, lines, *, raw="", cmd="", code="", go=None, pick=False, todo=None):
+    """손볼 것 하나. `cmd` 는 PC 에서 칠 명령, `code` 는 그대로 옮겨 적을 글(선언 파일 꼴 등)이다."""
+    return {"kind": kind, "title": title, "lines": lines, "raw": raw, "cmd": cmd, "code": code, "go": go, "pick": pick,
+            "todo": todo}
 
 
 def _todo(fid, r, what, body, *, pc=False):
@@ -298,6 +301,22 @@ def _blocked(key, r, push_stopped, batch_runs):
         raw=raw, todo=_todo("decl", r, "선언 파일 고치기", (
             f"{r['manifest']} 검사가 실패한다: {raw}\n"
             f"{r['base']} 에 머지할 브랜치를 만든다. 머지 큐가 막혀 있으니 머지와 push 는 사람에게 넘긴다."))), "선언 파일 깨짐"
+
+
+NO_GATE_WORD, NO_GATE_TAIL = "게이트 없음", "선언 쓰는 법"
+
+
+def _no_gate(r):
+    """선언이 없는 저장소의 손볼 것(결정 20089.2) — 무엇도 막지 않는다. 게이트 없이 머지하고 있다는 것과 선언 쓰는 법을 보인다."""
+    text = repos.min_manifest(r["base"])
+    where = f"{r['manifest']} 로 {r['base']} 에"
+    return _fix("fix", "머지 전에 도는 시험이 없다", [
+        f"선언 파일이 없어 {r['base']} 로 시험(게이트) 없이 머지한다. 세션과 머지는 그대로 된다.",
+        f"머지 전에 시험을 돌리려면 아래 다섯 줄을 {where} 올리고 cmd 를 이 저장소의 시험 명령으로 바꾼다. "
+        "머지 뒤 원격으로 밀려면 [push] 절에 how = \"direct\", after_merge = true 를 더한다."],
+        code=text, todo=_todo("manifest", r, "선언 파일 올리기",
+                              f"아래를 {where} 올린다. cmd 는 머지 전에 돌릴 시험 명령이다.\n\n{text.strip()}")), \
+        NO_GATE_WORD, NO_GATE_TAIL
 
 
 def _repair_why(x):
@@ -455,11 +474,13 @@ def _auto(r, facts):
     if spec.get("sync"):
         add("머지할 때마다 시험 앞에서", "원 저장소 따라 받기", " ".join(spec["sync"]["cmd"]))
     rem, gate = spec.get("remote"), " ".join(spec["gate"])
-    add("머지할 때마다 도는 시험" + (" · 원격 장비가 먼저, 안 되면 이 PC" if rem else ""), "머지 게이트",
-        f"{' '.join([rem['client'], *rem['args']])}\n{gate}" if rem else gate)
+    if gate:                                       # 선언이 없는 저장소는 게이트가 없다(이슈 #20089 작업 5)
+        add("머지할 때마다 도는 시험" + (" · 원격 장비가 먼저, 안 되면 이 PC" if rem else ""), "머지 게이트",
+            f"{' '.join([rem['client'], *rem['args']])}\n{gate}" if rem else gate)
     if spec.get("skip_check"):
         add("시험을 건너뛴 머지에서", "짧은 점검", " ".join(spec["skip_check"]["cmd"]))
-    add("시험이 실패하거나 충돌하면 · 그 브랜치 폴더에서 권한 확인 없이 뜬다", "고치는 Claude 세션", "")
+    add(("시험이 실패하거나 충돌하면" if gate else "충돌하면") + " · 그 브랜치 폴더에서 권한 확인 없이 뜬다",
+        "고치는 Claude 세션", "")
     if spec.get("deploy"):
         add("머지 뒤", "배포", " ".join(spec["deploy"]["cmd"]))
     job, j, foreign = _push_job(r, facts)
@@ -480,7 +501,8 @@ def judge(key, facts):
     """저장소 하나의 판정. 순수 함수 — `facts` 는 `collect` 의 값이고 모르는 키는 KeyError. 돌려주는 사전:
 
     - `key`·`name`·`github`·`base`·`path`(홈은 `~`, 안 묶었으면 빈 글)·`team`·`enabled`·`trusted`·`redirect`
-    - `folder` 묶은 폴더가 지금 있는가, `manifest_ok`·`sha` 마지막 점검의 선언 판정과 커밋(점검 전이면 거짓과 빈 글)
+    - `folder` 묶은 폴더가 지금 있는가, `manifest_ok`·`sha` 마지막 점검의 선언 판정과 커밋(점검 전이면 거짓과 빈 글), `absent`
+      선언 파일이 없어 게이트 없이 도는가(깨짐이 아니다 — `manifest_ok` 는 거짓이다)
     - `default` 전체 기본인가, `unpicked` 저장소를 안 골라 여기로 오는 열린 이슈 수(전체 기본이 아니면 0), `projects` 이 저장소를
       기본으로 정한 프로젝트 이름들
     - `state` 는 `ok`·`wait`(기다리면 된다)·`fix`(손볼 것이 있다, 세션은 뜬다)·`nolaunch`(세션을 못 띄운다)·`off`.
@@ -504,6 +526,8 @@ def judge(key, facts):
     if merge_found or merge[0] == "none":          # 머지도 서 있거나 여기서 안 받는다 — 「머지까지만 된다」가 아니다
         push_found = [(f, w, "세션은 뜬다") for f, w, _t in push_found]
     found += merge_found + push_found
+    if r["absent"] and not stop:
+        found.append(_no_gate(r))
     deploy = (_NOT_USED if r["deploy"] is False and (r["path"] or not r["enabled"])
               else stop or ("ok", "됨", "머지 뒤 바로"))
     code = stop or ("ok", "됨", f"기본 브랜치 {r['base']}")
@@ -522,7 +546,7 @@ def judge(key, facts):
     return {
         "key": key, "name": r["name"], "github": r["github"], "base": r["base"], "path": shown, "team": r["team"],
         "enabled": r["enabled"], "trusted": r["trusted"], "redirect": r["redirect"],
-        "folder": r["exists"], "manifest_ok": r["manifest_ok"], "sha": r["sha"],
+        "folder": r["exists"], "manifest_ok": r["manifest_ok"], "absent": r["absent"], "sha": r["sha"],
         "default": key == facts["default"], "unpicked": facts["unpicked"] if key == facts["default"] else 0,
         "projects": [name for _p, name, k in facts["projects"] if k == key],
         "state": state, "word": word, "tail": tail,

@@ -9,6 +9,7 @@
 산 세션은 레지스트리 파일과 `sessguard.proc_start` 표(`alive`)로 세운다 — 진짜 `/proc` 를 안 건드린다.
 정지가 실제로 자지 않게 `wait_s`·`sleep`·`clock` 을 넘기거나 `STOP_WAIT_S` 를 0 으로 둔다."""
 import inspect
+import os
 import sqlite3
 
 import pytest
@@ -153,7 +154,7 @@ def test_a_busy_session_among_idle_ones_hides_the_stop_button(conn, alive, monke
 
 def test_registry_failure_page_launches_nothing(setup, monkeypatch, tmp_path):
     iid, alive, live = setup
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "nope"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     _no_launch(monkeypatch, "조회 실패면 띄우지 않는다")
     code, page, loc = issues.handle_session_launch(iid, _form(token="T", pf_force="1"))
     assert loc == "" and "레지스트리" in page and "stop_first" not in page

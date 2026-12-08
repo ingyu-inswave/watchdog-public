@@ -3257,7 +3257,9 @@ def target_ctx(key, *, agents=None):
             "shell": {"hk": {"map": dict(ui.hotkeys()), "on": ui.hotkeys_on(), "promo": ui.hotkeys_promo()},
                       "mine": list(ui._MINE), "home": ui._HOME},
             # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
-            "fails": cache.failing()}
+            "fails": cache.failing(),
+            # 등록 판(이슈 #20089 작업 6) — 짓기 프로세스는 뜰 때의 기본 저장소 키·등록 사전을 쥐고 있어 이 값으로 따라온다
+            "repos": config.repos_mark()}
 
 
 def target_ready(key, ctx):
@@ -3310,6 +3312,7 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
             ui.set_mine(mine)
         if (shell.get("home") or "") != ui._HOME:
             ui.set_home(shell.get("home") or "")
+        config.adopt_repos(ctx.get("repos"))       # 콘솔의 등록 판 — 첫 등록 뒤 재시작 없이 상세가 그 저장소를 안다(이슈 #20089)
     saved = _locals_save()
     try:
         auth.bind_request({})
@@ -3401,7 +3404,7 @@ PREBUILD_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "preb
 
 
 def _pb_state(ctx, epoch, key=None):
-    """저장소가 견주는 DB 번호 — (dv_key, 캐시 무효화 회차, 토큰·셸 값 지문, 화면 신선도 번호, 세션 목록 무효화 세대).
+    """저장소가 견주는 DB 번호 — (dv_key, 캐시 무효화 회차, 토큰·셸·등록 판 값 지문, 화면 신선도 번호, 세션 목록 무효화 세대).
     dv 를 모르면 None(짓지도 내지도 않는다). 회차는 DB 를 안 쓰고 캐시만 지우는 쓰기(세션 끄기 뒤 목록 캐시 지우기 등)를, 지문은
     토큰 교체·단축키·내 메뉴 값을 잡는다. 신선도 번호(`stamp`)는 DB 를 안 쓰고 오르는 번호(권한 요청 만료의 `perms`)를 잡는다 —
     지어 둔 본문의 `data-fresh-seq` 가 뒤지면 긴 대기가 곧바로 돌아와 새로고침이 같은 옛 본문을 받는 고리가 된다.
@@ -3409,7 +3412,7 @@ def _pb_state(ctx, epoch, key=None):
     ctx 에 행이 있으니, 세대가 번호에 없으면 옛 본문이 나간다(캐시 시각만 바뀐 10초 갱신은 `_pb_agents_gen` 몫 — 내고 다시 짓기)."""
     if ctx.get("dv") is None:
         return None
-    sig = hashlib.sha1(json.dumps([ctx.get("token"), ctx.get("shell")], sort_keys=True,
+    sig = hashlib.sha1(json.dumps([ctx.get("token"), ctx.get("shell"), ctx.get("repos")], sort_keys=True,
                                   ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
     gen = None
     if key is not None and target_kind(key[0]) in ("detail", "merge"):

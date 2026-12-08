@@ -583,24 +583,60 @@ def test_probe_retries_after_transient_git_show_failure(tmp_path, conn, monkeypa
 
     monkeypatch.setattr(repos, "_git", flaky)
     row = repos.probe(conn, "r1", claude_json=cj)
-    assert row["manifest_ok"] == 0 and row["manifest_error"]
+    assert row["manifest_ok"] == 0 and row["manifest_error"] and not repos.manifest_absent(row)
     monkeypatch.setattr(repos, "_git", real_git)
     row = repos.probe(conn, "r1", claude_json=cj)
     assert row["manifest_ok"] == 1 and row["manifest_error"] == "" and row["manifest_text"] == MINIMAL
     assert row["manifest_sha"] == _git(clone, "rev-parse", "origin/develop").stdout.strip()
 
 
-def test_probe_missing_manifest_stays_blocked(tmp_path, conn):
-    """선언 파일이 정말 없으면 탐침마다 다시 읽지만 계속 막힌다(R6)."""
+def test_probe_missing_manifest_is_no_gate_not_broken(tmp_path, conn):
+    """선언 파일이 정말 없으면 깨짐이 아니다(이슈 #20089 작업 5, 결정 20089.2) — 탐침마다 다시 읽고, 명세는 등록된 기준 브랜치로
+    게이트 없이 선다. 행은 지금처럼 `manifest_ok=0` 에 「선언 파일이 없다」 글이고 `manifest_absent` 가 가른다."""
     clone = _remote_with_manifest(tmp_path, MINIMAL)
     repos.add(conn, "r1", github="o/n", base="develop", manifest_path=".watchdog/없음.toml")
     repos.bind(conn, "r1", "local", str(clone))
     cj = _claude_json(tmp_path)
     for _ in range(2):
         row = repos.probe(conn, "r1", claude_json=cj)
-        assert row["manifest_ok"] == 0 and "선언 파일이 없다" in row["manifest_error"]
-        er = conn.execute("SELECT * FROM executor_repo").fetchone()
-        assert repos.spec_of(repos.get(conn, "r1"), dict(er), {})[0] is None
+        assert row["manifest_ok"] == 0 and row["manifest_error"].startswith("선언 파일이 없다")
+        er = dict(conn.execute("SELECT * FROM executor_repo").fetchone())
+        assert repos.manifest_absent(er)
+        spec, why = repos.spec_of(repos.get(conn, "r1"), er, {})
+        assert why == "" and spec == {
+            "label": "", "path": str(clone), "github": "o/n", "base": "develop", "gate": [], "gate_cwd": "",
+            "gate_marks": (), "slots": False, "gate_ledger": False, "submit": None, "no_manifest": True}
+    assert repos.verdict_line("r1", er) == "r1: 선언 없음 · 게이트 없음 · 신뢰 아니오"
+    assert repos.manifest(conn, "r1") is None                       # 선언 작업(jobs·on)은 없다
+
+
+def test_unreadable_manifest_is_not_absent(tmp_path, conn, monkeypatch):
+    """파일은 있는데 `git show` 가 실패했다 — 없는 것으로 읽으면 게이트 없이 머지한다. 「못 읽었다」로 막는다."""
+    clone = _remote_with_manifest(tmp_path, MINIMAL)
+    real_git = repos._git
+    monkeypatch.setattr(repos, "_git", lambda path, *a, **kw: (1, "", "fatal: 일시 실패") if a[:1] == ("show",)
+                        else real_git(path, *a, **kw))
+    sha, text, err = repos.read_manifest(str(clone), "develop", repos.DEFAULT_MANIFEST)
+    assert sha and text == "" and err.startswith("선언 파일을 못 읽었다")
+    repo_row, er_row = _rows(MINIMAL, ok=0, err=err)
+    assert not repos.manifest_absent(er_row) and repos.spec_of(repo_row, er_row, {})[0] is None
+
+
+def test_broken_manifest_stays_broken_and_site_override_still_checked():
+    repo_row, er_row = _rows("x = = 1", ok=0, err="TOML 오류: x")
+    assert not repos.manifest_absent(er_row) and repos.spec_of(repo_row, er_row, {})[0] is None
+    repo_row, er_row = _rows("", ok=0, err="선언 파일이 없다: origin/main:.watchdog/repo.toml")
+    assert repos.spec_of(repo_row, er_row, {})[0]["gate"] == []
+    assert repos.spec_of(repo_row, er_row, {"deploy": {}})[0] is None          # 사이트 설정 덮기 오류는 그대로 막는다
+    assert repos.spec_of(dict(repo_row, base=""), er_row, {})[0]["base"] == "main"
+    assert not repos.manifest_absent(dict(er_row, local_path=""))
+
+
+def test_min_manifest_follows_base_and_validates():
+    for base in ("main", "trunk"):
+        text = repos.min_manifest(base)
+        assert repos.validate_manifest(text, base=base)[1] == "" and f'base = "{base}"' in text
+    assert repos.MIN_MANIFEST == repos.min_manifest("main") and "bin/test" not in repos.MIN_MANIFEST
 
 
 # ------------------------------------------------------------------ spec_of
@@ -880,3 +916,146 @@ def test_gate_skip_check_must_be_a_table():
     text = MINIMAL.replace('cmd = ["bin/t"]', 'cmd = ["bin/t"]\nskip_check = "x"')
     m, err = repos.validate_manifest(text, base="develop")
     assert m is None and "gate.skip_check" in err, err
+
+
+# ------------------------------------------------------------------ GitHub 아닌 origin(이슈 #20089 작업 2)
+
+@pytest.mark.parametrize("url, want", [
+    # GitHub 는 지금 그대로 `소유자/이름`(대소문자 그대로) — 별칭 scp 꼴도 GitHub 다(#1267 T4)
+    ("git@github.com:Org/Name.git", "Org/Name"), ("https://github.com/Org/Name", "Org/Name"),
+    ("ssh://git@github.com/Org/Name.git", "Org/Name"), ("git@github-team:Org/Name.git", "Org/Name"),
+    # 원격 호스트 — 꼴이 달라도 호스트+경로가 같으면 같은 글이다
+    ("git@gitlab.example.com:o/n.git", "//gitlab.example.com/o/n"), ("https://gitlab.example.com/o/n.git", "//gitlab.example.com/o/n"),
+    ("ssh://git@gitlab.example.com/o/n.git/", "//gitlab.example.com/o/n"), ("https://token@example.com/o/n", "//example.com/o/n"),
+    ("ssh://server/srv/git/app.git", "//server/srv/git/app"), ("server.lan:/srv/git/app.git", "//server.lan/srv/git/app"),
+    ("ssh://git@host:2222/o/n.git", "//host:2222/o/n"), ("myserver:app.git", "//myserver/app"),
+    # 이 PC 의 맨 저장소 — 절대 경로
+    ("/srv/me/remote/app.git", "/srv/me/remote/app"), ("file:///srv/me/remote/app.git", "/srv/me/remote/app"),
+    ("/srv/me/remote/app/.git", "/srv/me/remote/app"), ("/srv/me/remote/app/", "/srv/me/remote/app"),
+])
+def test_origin_id_forms(url, want):
+    assert repos.origin_id(url) == want
+    assert repos.is_github(want) is ("/" not in want[:1])
+    if not repos.is_github(want):
+        assert repos.origin_id(want) == want                               # 적힌 글을 다시 넣어도 같다
+
+
+def test_origin_id_relative_and_unknown():
+    assert repos.origin_id("../remote/app.git", "/srv/me/git/app") == "/srv/me/git/remote/app"
+    for url in ("", "   ", "../remote/app.git", "C:/x/y.git"):
+        assert repos.origin_id(url) == "", url
+
+
+def test_is_github_is_the_slug_gate():
+    """GitHub 이름을 전제하는 소비자(커밋 링크 등)가 거르는 잣대는 `tracker.GH_SLUG_RE` 하나다 — 경로·호스트 꼴은 늘 밖이다."""
+    assert repos.is_github("Org/Name") and not repos.is_github("")
+    for ident in ("//gitlab.example.com/o/n", "/srv/me/remote/app", "//server/app"):
+        assert not repos.is_github(ident) and not tracker.GH_SLUG_RE.match(ident)
+
+
+def test_by_origin_matches_non_github(conn):
+    repos.add(conn, "app", github="/srv/me/remote/app", base="main")
+    repos.add(conn, "lab", github="//gitlab.example.com/O/N", base="main")
+    assert repos.by_origin(conn, "/srv/me/remote/app.git")[0]["key"] == "app"
+    assert repos.by_origin(conn, "https://gitlab.example.com/o/n.git")[0]["key"] == "lab"
+    assert repos.by_origin(conn, "git@gitlab.example.com:o/other.git")[0] is None
+
+
+# ------------------------------------------------------------------ GitHub 판별 양쪽 새는 곳(이슈 #20089 리뷰 반영)
+
+def _resolver(table):
+    """ssh 별칭 → `ssh -G` 의 hostname 대역(ssh 를 띄우지 않는다). 표에 없으면 별칭 그대로(`ssh -G` 의 실제 동작)."""
+    return lambda alias: table.get(alias, alias)
+
+
+GH_TABLE = {"github-team": "github.com", "gh-www": "www.github.com"}
+
+
+@pytest.mark.parametrize("url", [
+    # 지금 있던 GitHub 꼴 — 결과가 그대로여야 한다
+    "git@github.com:Org/Name.git", "https://github.com/Org/Name", "https://github.com/Org/Name.git",
+    "ssh://git@github.com/Org/Name.git", "https://github.com/Org/Name.git/", "http://github.com/Org/Name",
+    # 별칭이 github.com 으로 풀리면 GitHub(#1267 T4)
+    "git@github-team:Org/Name.git", "github-team:Org/Name", "git@gh-www:Org/Name.git",
+    # 새는 꼴(false negative) — 사용자·토큰·포트·git 스킴·www 도 같은 GitHub 이름이다
+    "https://someone" "@github.com/Org/Name.git", "https://ghp_SECRET123" "@github.com/Org/Name.git",  # 개인 리터럴 검사가 email 로 읽지 않게 나눈다
+    # 비밀번호 꼴은 글을 나눠 적는다 — 커밋 훅의 비밀 가리기가 한 덩어리 `사용자:비번@` 을 가린다
+    "https://user:" "SECRETpw" "@github.com/Org/Name", "ssh://git@github.com:22/Org/Name.git",
+    "git://github.com/Org/Name", "git://github.com/Org/Name.git", "https://www.github.com/Org/Name.git",
+    "git@www.github.com:Org/Name.git", "ssh://git@www.github.com/Org/Name.git", "ssh://github.com/Org/Name",
+])
+def test_github_forms_yield_owner_name(url):
+    got = repos.origin_id(url, resolve=_resolver(GH_TABLE))
+    assert got == "Org/Name"
+    assert repos.is_github(got)
+    assert repos.github_of(url, resolve=_resolver(GH_TABLE)) == "org/name"
+    assert "SECRET" not in got and "@" not in got, "주소의 자격 증명이 정체성에 들어갔다"
+
+
+@pytest.mark.parametrize("url, want", [
+    # 점 없는 scp 호스트가 github.com 이 아니면 GitHub 가 아니다(false positive)
+    ("git@nas:team/proj.git", "//nas/team/proj"), ("nas:team/proj.git", "//nas/team/proj"),
+    ("git@gitea-lan:team/proj.git", "//gitea-lan/team/proj"),
+    ("git@gitlab.example.com:o/n.git", "//gitlab.example.com/o/n"),
+    ("https://token@example.com/o/n", "//example.com/o/n"),
+    ("ssh://git@host:2222/o/n.git", "//host:2222/o/n"),
+    ("/srv/me/remote/app.git", "/srv/me/remote/app"), ("file:///srv/me/remote/app.git", "/srv/me/remote/app"),
+    ("//gitlab.example.com/o/n", "//gitlab.example.com/o/n"),
+    ("https://notgithub.com/o/n.git", "//notgithub.com/o/n"),
+])
+def test_non_github_forms_stay_non_github(url, want):
+    table = dict(GH_TABLE, **{"gitea-lan": "gitea.lan"})
+    got = repos.origin_id(url, resolve=_resolver(table))
+    assert got == want
+    assert not repos.is_github(got)
+    assert repos.github_of(url, resolve=_resolver(table)) == ""
+
+
+def test_alias_host_names_the_resolved_host():
+    """별칭이 다른 호스트로 풀리면 정체성의 호스트 칸은 별칭 글 그대로다 — `ssh -G` 결과는 판별에만 쓴다(같은 별칭은 늘 같은 글)."""
+    assert repos.origin_id("git@gitea-lan:team/proj.git", resolve=_resolver({"gitea-lan": "gitea.lan"})) \
+        == "//gitea-lan/team/proj"
+
+
+def test_alias_unresolvable_keeps_old_github_reading():
+    """`ssh` 가 없거나 실패해 별칭을 못 풀면(None) 옛 판처럼 GitHub 별칭으로 읽는다 — #1267 T4 가 그 꼴에 기댄다."""
+    assert repos.origin_id("git@github-team-merge:Org/Name.git", resolve=lambda alias: None) == "Org/Name"
+    assert repos.origin_id("git@nas:team/proj.git", resolve=lambda alias: None) == "team/proj"
+
+
+def test_default_resolver_reads_ssh_G_hostname(monkeypatch):
+    """기본 판별기는 `ssh -G <별칭>` 의 `hostname` 줄을 읽는다(소문자). 실패·없음은 None."""
+    calls = []
+
+    class _P:
+        returncode = 0
+        stdout = "user git\nhostname GitHub.com\nport 22\n"
+
+    monkeypatch.setattr(repos.subprocess, "run", lambda argv, **kw: calls.append(argv) or _P())
+    repos._ssh_hostname.cache_clear()
+    assert repos._ssh_hostname("github-team-merge") == "github.com"
+    assert calls == [["ssh", "-G", "github-team-merge"]]
+
+    def boom(*_a, **_kw):
+        raise FileNotFoundError("ssh")
+
+    monkeypatch.setattr(repos.subprocess, "run", boom)
+    repos._ssh_hostname.cache_clear()
+    assert repos._ssh_hostname("nas") is None
+
+    class _Bad:
+        returncode = 255
+        stdout = ""
+
+    monkeypatch.setattr(repos.subprocess, "run", lambda argv, **kw: _Bad())
+    repos._ssh_hostname.cache_clear()
+    assert repos._ssh_hostname("nas") is None
+    repos._ssh_hostname.cache_clear()
+
+
+def test_alias_dash_option_is_not_passed_to_ssh(monkeypatch):
+    """별칭은 `[A-Za-z0-9_-]` 라 `-` 로 시작할 수 있다 — `ssh -G -oProxyCommand…` 같은 옵션 오인을 막아 띄우지 않는다."""
+    monkeypatch.setattr(repos.subprocess, "run", lambda *a, **kw: pytest.fail("옵션 꼴 별칭으로 ssh 를 띄웠다"))
+    repos._ssh_hostname.cache_clear()
+    assert repos._ssh_hostname("-oProxyCommand") is None
+    repos._ssh_hostname.cache_clear()

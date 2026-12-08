@@ -844,6 +844,24 @@ def test_process_runs_gate_when_base_moved(conn, repo, monkeypatch):
     assert called == ["feature"], "base 가 움직였으면 게이트를 돌린다"
 
 
+def test_process_merges_without_gate_when_repo_has_no_manifest(conn, repo, monkeypatch):
+    """선언이 없는 저장소(게이트 명령이 빈 목록, 이슈 #20089 작업 5)는 base 가 움직였어도 게이트 없이 --no-ff 로 머지하고
+    완료 줄에 「게이트 없음」을 남긴다."""
+    _sh(repo, "checkout", "develop")
+    (repo / "c.txt").write_text("base 전진\n")
+    _sh(repo, "add", "."); _sh(repo, "commit", "-m", "base moves")
+    monkeypatch.setitem(config.MERGE_REPOS["edge"], "gate", [])
+    monkeypatch.setattr(merge_worker, "run_gate", lambda *a, **k: pytest.fail("게이트를 돌렸다"))
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "feature", "초록")
+    tracker.merge_req_mark(conn, rid, "approved", "")
+    ok, summary, verdict = merge_worker.process(rid)
+    assert ok and verdict == "ok", summary
+    assert tracker.merge_req(conn, rid)["state"] == "merged"
+    assert len(_sh(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()) == 3
+    assert any("[머지 완료]" in r["text"] and merge_worker.NO_GATE_NOTE in r["text"] for r in tracker.logs(conn, iid))
+
+
 def test_process_holds_on_overlap_and_keeps_approved(conn, repo, monkeypatch):
     (repo / "b.txt").write_text("편집 중\n")
     iid = tracker.create(conn, "이슈", size="M")

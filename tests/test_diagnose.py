@@ -472,7 +472,7 @@ def test_awaited_merge_that_will_not_come_marks_the_reservation_row(conn):
                  (_ts(5), up, _ts(5), up, iid))
     conn.commit()
     d = _of(conn, iid)
-    assert d.first == "띄울 차례 — 기다리던 머지가 안 옴" and _off(d) == ["예약"] and f"#{up}" in _ev(d, "예약").note
+    assert d.first == f"띄울 차례 — 기다리던 머지가 안 옴 · #{up} 머지 요청 없음" and _off(d) == ["예약"] and f"#{up}" in _ev(d, "예약").note
     assert "예약" not in _chg(d.fixes[0])
 
 

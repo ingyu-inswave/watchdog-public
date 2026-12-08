@@ -258,7 +258,10 @@ def test_spawn_repo_job_argv(monkeypatch):
         returncode = 0
         stdout = stderr = ""
 
+    monkeypatch.setattr(batch.claude_run, "systemd_user_ok", lambda: True)
     monkeypatch.setattr(batch.subprocess, "run", lambda argv, **kw: seen.append(argv) or _Done())
+    monkeypatch.setattr(batch.subprocess, "Popen",
+                        lambda *a, **kw: pytest.fail("사용자 인스턴스가 있는데 떼어 띄웠다 — #705 창"))
     monkeypatch.setenv("WATCHDOG_TRACKER_DB", "/tmp/x.db")
     monkeypatch.setenv("HOME_ONLY_VAR", "x")
     job = {"id": 7, "key": "repo.rk.nightly"}
@@ -277,6 +280,47 @@ def test_spawn_repo_job_argv(monkeypatch):
     monkeypatch.setattr(batch.subprocess, "run",
                         lambda argv, **kw: (_ for _ in ()).throw(OSError("no systemd")))
     assert _REAL_SPAWN_REPO_JOB(job, "", None) is False
+
+
+def test_spawn_repo_job_detaches_without_user_systemd(monkeypatch, tmp_path):
+    """systemd 사용자 인스턴스가 없는 자리(`--no-systemd` — 컨테이너·WSL, 이슈 #20089)는 머지 일꾼과 같은 길
+    (`merge_queue._spawn_detached`)로 떼어 띄운다 — `systemd-run --user` 를 부르면 늘 실패해 저장소 작업이 영영 안 돈다.
+    argv 꼬리·작업 폴더는 유닛 길과 같고 출력은 저장소 작업 로그로 간다."""
+    import merge_queue
+    seen = []
+
+    class _Proc:
+        pid = 4243
+
+    monkeypatch.setattr(batch.claude_run, "systemd_user_ok", lambda: False)
+    monkeypatch.setattr(batch, "REPO_JOB_LOG_PATH", str(tmp_path / "wd" / "repo-job.log"))
+    monkeypatch.setattr(batch.subprocess, "run",
+                        lambda *a, **kw: pytest.fail("사용자 인스턴스가 없는데 systemd-run 을 불렀다"))
+    monkeypatch.setattr(merge_queue.subprocess, "Popen", lambda a, **kw: seen.append((a, kw)) or _Proc())
+    job = {"id": 7, "key": "repo.rk.nightly"}
+    assert _REAL_SPAWN_REPO_JOB(job, "2026-10-17 02:00", 3, "abc", prev="2026-10-16 02:00",
+                                timeout=3600, issues=(5,)) is True
+    (argv, kw), = seen
+    assert argv[0] == sys.executable and argv[1].endswith("batch.py")
+    assert argv[2:] == ["--repo-job", "7", "--slot", "2026-10-17 02:00", "--sched", "3",
+                        "--prev", "2026-10-16 02:00", "--tip", "abc", "--issues", "5"]
+    assert kw["start_new_session"] is True
+    assert kw["cwd"] == os.path.dirname(argv[1])
+    assert kw["stdout"].name == str(tmp_path / "wd" / "repo-job.log")
+
+
+def test_spawn_repo_job_detach_failure_is_false(monkeypatch, tmp_path, capsys):
+    import merge_queue
+
+    def boom(*_a, **_kw):
+        raise OSError(12, "Cannot allocate memory")
+
+    monkeypatch.setattr(batch.claude_run, "systemd_user_ok", lambda: False)
+    monkeypatch.setattr(batch, "REPO_JOB_LOG_PATH", str(tmp_path / "repo-job.log"))
+    monkeypatch.setattr(merge_queue.subprocess, "Popen", boom)
+    assert _REAL_SPAWN_REPO_JOB({"id": 7, "key": "repo.rk.nightly"}, "", None) is False
+    err = capsys.readouterr().err
+    assert "Cannot allocate memory" in err and "repo.rk.nightly" in err
 
 
 def test_run_repo_job_records_and_notifies(conn, tmp_path, monkeypatch):

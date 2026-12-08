@@ -200,8 +200,12 @@
       }
       paint();
     }
-    function files(c,q){
+    /* 파일 목록을 다른 요청이 만드는 중이면(X-Pending) 잠시 뒤 같은 글로 다시 묻는다(이슈 #20091) — 안 그러면 다시 칠 때까지
+       「준비 중」이 남고 0건 줄이 안 선다. 다시 묻기는 1분까지 — 그 뒤로는 글을 다시 치면 묻는다 */
+    var PEND_MS=1500,PEND_MAX=40;
+    function files(c,q,k){
       var my=++c.seq;
+      k=k||0;
       if(c.tm)clearTimeout(c.tm);
       c.tm=null;
       if(!c.path||compact(q).length<min){
@@ -220,6 +224,7 @@
           .then(function(x){
             if(my!==c.seq)return;
             keep(function(){c.ft=x.n;if(c.files){c.files.innerHTML=x.t;c.files.hidden=!x.t;}counts();});
+            if(x.n===-1&&k<PEND_MAX)c.tm=setTimeout(function(){if(my===c.seq)files(c,q,k+1);},PEND_MS);
           },function(){
             if(my!==c.seq)return;
             keep(function(){c.ft=0;if(c.files){c.files.innerHTML='';c.files.hidden=true;}counts();});

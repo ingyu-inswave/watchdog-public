@@ -118,9 +118,10 @@ def find_html(token, *, name, bind, parents, found, path=None, one=None):
         body += f'<ul class="rs-rows" role="status" tabindex="-1" data-repo-one>{_found(one, token, bind, typed=True)}</ul>'
     body += page.SAY
     if not bind:
-        body += '<div class="rs-folds">' + page._fold("선언 파일이 없다고 나오면", page._note(
-            "PC 에서 할 일이다. 아래 다섯 줄을 .watchdog/repo.toml 로 기본 브랜치에 올리면 이 목록에서 고를 수 있다. base 는 기본 브랜치 이름, "
-            "cmd 는 머지 전에 돌릴 시험 명령이다.") + f'<code class="rs-cmd">{ui.esc(repos.MIN_MANIFEST.strip())}</code>'
+        body += '<div class="rs-folds">' + page._fold("머지 전에 시험을 돌리려면", page._note(
+            "선언 파일이 없어도 더할 수 있다. 그때는 기본 브랜치로 시험(게이트) 없이 머지한다. 시험을 돌리려면 PC 에서 아래 다섯 줄을 "
+            ".watchdog/repo.toml 로 기본 브랜치에 올린다. base 는 기본 브랜치 이름, cmd 는 머지 전에 돌릴 시험 명령이다.")
+            + f'<code class="rs-cmd">{ui.esc(repos.MIN_MANIFEST.strip())}</code>'
             f'<div class="rs-btns rs-last">{page.new_link("", "manifest", page.PC_LABEL)}</div>') + "</div>"
     return _step("find", f"{name} 폴더 고르기" if bind else "저장소 더하기", body, row=_row(bind), back=_back_row(_row(bind)) if bind else "")
 
@@ -170,11 +171,13 @@ def confirm_html(token, p, *, name="", typed=False, key=None, err="", moved=Fals
     if kind == "add":
         field, key_bad = _key_field(p, again["key"], err)
         body += field
+    read = (f"{p['base']} 커밋 {p['sha'][:7]} 에 선언 파일이 없어 시험(게이트) 없이 머지한다." if p.get("absent")
+            else f"{p['base']} 커밋 {p['sha'][:7]} 의 선언 파일에서 읽었다.")
     body += (f'<h3 class="rs-sub">{when} 사람 없이 도는 일 {n}</h3>{page.auto_list(j["auto"])}<span data-repo-end></span>'
-             + page._note(f"{p['base']} 커밋 {p['sha'][:7]} 의 선언 파일에서 읽었다."))
+             + page._note(read))
     if j["fixes"]:
         body += f'<div class="rs-line"></div><h3 class="rs-sub">{after} 뒤 남는 일 {len(j["fixes"])}</h3>{_left(j["fixes"])}'
-    body += page.kv((("화면 이름", j["name"]), ("GitHub", p["github"]), ("기본 브랜치", p["base"]), ("이 PC 의 폴더", p["path"]),
+    body += page.kv((("화면 이름", j["name"]), (repos.origin_word(p["github"]), p["github"]), ("기본 브랜치", p["base"]), ("이 PC 의 폴더", p["path"]),
                      ("소속", "팀 저장소" if j["team"] else "개인 저장소")))
     own_too = "와 안 고른 이슈, 배치 세션이" if p["default"] else "가"
     body += _foot(button, sending, cls="rs-pri", checked=agreed and not moved, err="" if moved or key_bad else err,

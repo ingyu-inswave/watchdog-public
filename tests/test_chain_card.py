@@ -732,3 +732,13 @@ def test_detail_dep_restart_links_the_real_blocker():
     conn.close()
     _code, html = issues.render_issue_detail("TOK", a)
     assert f'선행 <a href="/issues/{blocker}#lineage">#{blocker}</a> 끝내기</p>' in _block(html)
+
+
+def test_card_links_only_the_awaited_issue_in_why_and_miss():
+    """이슈 #20094 — 「기다리던 머지가 안 옴 · #N 머지됨」의 기다린 이슈 번호가 까닭과 기록 원문에서 링크가 되고, 다른 번호는 글자다."""
+    a, b = _pair()
+    st = _state_for(a, b)
+    st["open"][0].update(why=f"기다리던 머지가 안 옴 · #{a} 머지됨", miss=f"#{a} 닫힘 · 열린 머지 요청 없음 · #9", refs=[a])
+    block = _block(_render(a, b, st))
+    assert block.count(f'/issues/{a}">#{a}</a>') == 2
+    assert "/issues/9" not in block

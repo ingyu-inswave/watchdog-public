@@ -309,7 +309,7 @@ def test_launch_refused_when_the_registry_cannot_be_read(conn, monkeypatch, tmp_
     monkeypatch.setattr(preflight, "check_body", lambda b: ([], ""))
     monkeypatch.setattr(dispatch, "run_claude",
                         lambda *a, **kw: pytest.fail("조회 실패면 띄우지 않는다"))
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "nope"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     iid = tracker.create(conn, "이슈", body=issues.apply_milestone("본문", "계획"), size="M")
     tracker.add_session(conn, iid, "sess-1", "", "abc12345")
     for form in (_form(token="T"), _form(token="T", pf_force="1")):
@@ -396,7 +396,7 @@ def test_registry_failure_is_fail_closed(conn, monkeypatch, tmp_path):
     monkeypatch.setattr(dispatch, "run_claude",
                         lambda *a, **kw: pytest.fail("발사하면 안 된다"))
     sent = capture_notes(monkeypatch)
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "nope"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     iid = tracker.create(conn, "이슈", body="본문", size="M")
     line = issues._auto_launch(conn, iid, {})
     assert line.startswith("launch-blocked") and "레지스트리" in line

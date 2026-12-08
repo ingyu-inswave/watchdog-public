@@ -701,8 +701,7 @@ def test_t09_unreadable_registry_blocks_and_the_marker_survives(
     (fail-closed, spec 13). 옛 그물(`agents` 조회 실패면 통과)이 뒤집힌 자리다."""
     iid, dids = _ready(conn)
     monkeypatch.setattr(preflight, "check_body", lambda text: ([], ""))
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS",
-                       os.path.join(sessguard.root(), "nope"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     _answer(conn, dids[0])
     status, line = _resume(conn, iid)
     assert status == "failed"

@@ -2407,3 +2407,63 @@ def test_lane_answer_drops_malformed_gate_parts(monkeypatch):
     assert merge_queue._clean_lane_answer({"gate": "x"}) == {}
     assert merge_queue._clean_lane_answer({"gate": {"runs": "x", "last": 3}})["gate"] == {"runs": [], "last": None}
     assert merge_queue._clean_lane_answer(None) is None
+
+
+# ── systemd 없는 자리의 머지 일꾼(이슈 #20089 작업 1) ─────────────────────────
+# conftest 의 autouse 격리가 시험마다 `spawn_worker` 를 스텁으로 바꾼다 — import 때 잡아 둔 진짜를 되돌려 잰다.
+_REAL_SPAWN_WORKER_20089 = merge_queue.spawn_worker
+
+
+class _RunOk:
+    returncode = 0
+    stdout = stderr = ""
+
+
+def test_spawn_worker_uses_systemd_run_where_user_instance_exists(monkeypatch):
+    """사용자 인스턴스가 있는 자리는 지금처럼 `systemd-run --user` 다(#705) — 떼어 띄우기로 가지 않는다."""
+    calls = []
+    monkeypatch.setattr(merge_queue, "spawn_worker", _REAL_SPAWN_WORKER_20089)
+    monkeypatch.setattr(merge_queue.claude_run, "systemd_user_ok", lambda: True)
+    monkeypatch.setattr(merge_queue.subprocess, "run", lambda a, **kw: calls.append(a) or _RunOk())
+    monkeypatch.setattr(merge_queue.subprocess, "Popen",
+                        lambda *a, **kw: pytest.fail("사용자 인스턴스가 있는데 떼어 띄웠다 — #705 창"))
+    assert merge_queue.spawn_worker("edge") is True
+    assert calls[0][0] == "systemd-run"
+
+
+def test_spawn_worker_detaches_without_user_systemd(monkeypatch, tmp_path):
+    """`--no-systemd` 자리(컨테이너·WSL)는 `systemd-run` 대신 새 세션으로 떼어 띄운다 — 옛 판은 늘 False 라
+    머지가 `merge-worker.timer` 도 없는 자리에서 영영 안 돌았다(발견 #2). 작업 폴더·argv 는 유닛 길과 같고,
+    출력은 로그 파일로 간다."""
+    seen = []
+
+    class _Proc:
+        pid = 4242
+
+    monkeypatch.setattr(merge_queue, "spawn_worker", _REAL_SPAWN_WORKER_20089)
+    monkeypatch.setattr(merge_queue.claude_run, "systemd_user_ok", lambda: False)
+    monkeypatch.setattr(merge_queue, "SPAWN_LOG_PATH", str(tmp_path / "wd" / "merge-worker.log"))
+    monkeypatch.setattr(merge_queue.subprocess, "run",
+                        lambda *a, **kw: pytest.fail("사용자 인스턴스가 없는데 systemd-run 을 불렀다"))
+    monkeypatch.setattr(merge_queue.subprocess, "Popen", lambda a, **kw: seen.append((a, kw)) or _Proc())
+    assert merge_queue.spawn_worker("edge") is True
+    argv, kw = seen[0]
+    assert argv[0] == sys.executable and argv[1].endswith("merge_worker.py")
+    assert argv[-3:] == ["--drain", "--repo", "edge"]
+    assert kw["start_new_session"] is True, "콘솔 세션·프로세스 그룹에서 뗀다"
+    assert kw["cwd"] == os.path.dirname(argv[1])
+    assert kw["stdin"] is subprocess.DEVNULL
+    assert kw["stdout"].name == str(tmp_path / "wd" / "merge-worker.log")
+
+
+def test_spawn_worker_detach_failure_is_false_with_reason(monkeypatch, tmp_path, capsys):
+    """떼어 띄우기가 실패해도 등록이 500 으로 죽지 않는다 — False 와 stderr 사유(유닛 길과 같은 계약)."""
+    def boom(*_a, **_kw):
+        raise OSError(12, "Cannot allocate memory")
+
+    monkeypatch.setattr(merge_queue, "spawn_worker", _REAL_SPAWN_WORKER_20089)
+    monkeypatch.setattr(merge_queue.claude_run, "systemd_user_ok", lambda: False)
+    monkeypatch.setattr(merge_queue, "SPAWN_LOG_PATH", str(tmp_path / "merge-worker.log"))
+    monkeypatch.setattr(merge_queue.subprocess, "Popen", boom)
+    assert merge_queue.spawn_worker("edge") is False
+    assert "Cannot allocate memory" in capsys.readouterr().err

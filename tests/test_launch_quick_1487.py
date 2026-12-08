@@ -12,6 +12,7 @@
 `dispatch.run_claude` 대역으로 받는다(루트 conftest 가 진짜 발사를 이미 끊는다)."""
 import datetime as dt
 import json
+import os
 import sqlite3
 
 import pytest
@@ -284,7 +285,7 @@ def test_quick_lease_and_registry_error(conn, alive, monkeypatch):
     _c, _b, loc = issues.handle_session_launch(iid, _qform())
     assert loc == f"/issues/{iid}?look=lease#launch"
     other = tracker.create(conn, "등록부 못 읽음", size="M")
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", "/nonexistent/sessions-1487")
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     _c, _b, loc = issues.handle_session_launch(other, _qform())
     assert loc == f"/issues/{other}?look=regerr#launch"
 

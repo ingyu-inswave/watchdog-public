@@ -849,7 +849,7 @@ WD="$DST/bin/watchdog"
 if [ "$DRY" -eq 1 ]; then
     say "8 확인"
     [ "$NO_SYSTEMD" -eq 1 ] || plan "console.service 를 켜고 (재)기동, \`watchdog url\` 이 200 인지 본다"
-    plan "watchdog notify --test 로 시험 알림 1건 → 「Discord 에 도착했나요? [y/N]」$([ "$YES" -eq 0 ] || echo "(--yes: 묻지 않는다)")"
+    plan "watchdog notify --test 로 시험 알림 1건(못 보내면 경고만 하고 이어 간다) → 「Discord 에 도착했나요? [y/N]」$([ "$YES" -eq 0 ] || echo "(--yes: 묻지 않는다)")"
     [ -z "$TEAM_URL" ] || plan "watchdog team check → 통과하면 watchdog team join(이미 합류면 건너뛴다)"
     say "9 기록 $INSTALL_JSON"
     plan "{\"src\": \"$SRC\", \"release\": \"$CLONE_REL\", \"at\": <시각>} 을 쓴다(600) — src·release 가 같으면 다시 쓰지 않는다"
@@ -886,11 +886,16 @@ else
         say "  안내: 로그아웃 뒤에도 돌게 하려면 한 번: loginctl enable-linger $(id -un)"
     fi
 fi
-"$WD" notify --test || die "시험 알림을 못 보냈다(위 사유) — $WEBHOOK 와 site.toml [notify] sinks 를 확인하고 다시 돌려라"
-say "  시험 알림을 보냈다"
-if [ "$YES" -eq 1 ]; then
+# 시험 알림이 실패해도 설치는 끝까지 간다(이슈 #20089) — 사내망 차단·잘못 친 주소로 여기서 죽으면 9단계 기록이
+# 빠진 반쯤 깐 상태가 남는다. 웹훅 **파일이 없는** 것은 4단계가 이미 막았으니, 여기 오는 실패는 닿지 못한 것뿐이다.
+# 보내지 못했으면 도착 질문은 건너뛴다(물을 것이 없다).
+if ! "$WD" notify --test; then
+    echo "  경고: 시험 알림을 못 보냈다(위 사유) — 설치는 이어 간다. $WEBHOOK 와 site.toml [notify] sinks 를 확인하고 다시 보내라: watchdog notify --test" >&2
+elif [ "$YES" -eq 1 ]; then
+    say "  시험 알림을 보냈다"
     say "  --yes — 도착 질문은 건너뛴다. Discord 채널에 「시험 알림」이 왔는지 직접 확인해라"
 else
+    say "  시험 알림을 보냈다"
     ans=""
     read -r -p "  Discord 에 도착했나요? [y/N] " ans || ans=""
     echo

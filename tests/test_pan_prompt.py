@@ -53,19 +53,21 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # 다시 쟀다.
 # #20018 이 장부 없는 이슈의 날짜 기다림 줄(`issues._wait_line`)을 더해 `plain`·`scope`·`spawned`·`scope_below`·`auto_next` 를
 # 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
+# #20089 가 「머지와 대기」 절 첫 줄(기준 브랜치에 바로 커밋하지 말라, `issues._merge_block`)을 더해 그 절이 실리는 아홉 값
+# (`plan`·`probe`·`design` 밖 전부)을 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "b88bce78207d8b7a"),
-    "scope": ({"scope": "- 안: x"}, "23dbee213c49465b"),
-    "next_pan": ({"next_pan": 8}, "d1cfa3b46e9abb91"),
-    "fragment": ({"fragment_of": 900}, "89836d8001cae4cb"),
+    "plain": ({}, "0b67feabb4bd5d48"),
+    "scope": ({"scope": "- 안: x"}, "d55aea08f3051551"),
+    "next_pan": ({"next_pan": 8}, "26ac278f13c37150"),
+    "fragment": ({"fragment_of": 900}, "59638934af3983fd"),
     "plan": ({"perm_mode": "plan"}, "36f491a6947505c3"),
     "probe": ({"mode": "probe"}, "1893e53a05faf57c"),
     "design": ({"mode": "design"}, "a6c95c4fe45f1228"),
-    "spawned": ({"spawned": True}, "a5bd7a2c471d3bff"),
-    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "c15b123234897d90"),
-    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "4a29eea47d9bcb98"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "256273e7b6f25936"),
-    "auto_next": ({"auto_next": True}, "b88bce78207d8b7a"),
+    "spawned": ({"spawned": True}, "e048f00b240b434f"),
+    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "fed79d744fce17dc"),
+    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "1311fe66704f355b"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "bd6efe93ef0b398a"),
+    "auto_next": ({"auto_next": True}, "0b67feabb4bd5d48"),
 }
 
 

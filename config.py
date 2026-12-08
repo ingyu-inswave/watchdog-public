@@ -1214,6 +1214,8 @@ class _ReposView(collections.abc.MutableMapping):
 
 # 등록 순이다 — `/code` 첫 화면 카드와 `merge-request` 의 키 목록 순서가 이 순서를 따른다.
 MERGE_REPOS = _ReposView()
+# `repos_reload()` 을 부른 횟수 — 등록 판 번호. 짓기 프로세스가 콘솔의 판을 따라오는 표지다(`repos_mark`·`adopt_repos`, 이슈 #20089).
+REPOS_GEN = 0
 
 
 def repos_reload():
@@ -1224,13 +1226,37 @@ def repos_reload():
     채운다 — import 때 한 번 정해지는 값이라 등록 0 으로 뜬 콘솔은 첫 등록 뒤에도 재시작까지 빈 값이었다(이슈 #1267 T3).
     이미 정해진 키는 바꾸지 않는다(등록 순서가 바뀌어도 기본이 옮겨 가지 않게).
 
-    꽂힌 `SELF_REPO` 도 버린다 — 등록이 바뀌면 관제소가 든 저장소의 키도 바뀔 수 있다(다음 읽기가 다시 잰다)."""
-    global MERGE_REPO_DEFAULT
+    꽂힌 `SELF_REPO` 도 버린다 — 등록이 바뀌면 관제소가 든 저장소의 키도 바뀔 수 있다(다음 읽기가 다시 잰다).
+    부를 때마다 `REPOS_GEN` 이 오른다 — 다른 프로세스(짓기 프로세스)가 이 판을 따라오는 표지다(`repos_mark`·`adopt_repos`)."""
+    global MERGE_REPO_DEFAULT, REPOS_GEN
+    REPOS_GEN += 1
     if isinstance(MERGE_REPOS, _ReposView):
         MERGE_REPOS.reload()
     globals().pop("SELF_REPO", None)
     if not MERGE_REPO_DEFAULT and not _site("merge.default_repo", None):
         MERGE_REPO_DEFAULT = _first_registry_key()
+
+
+def repos_mark():
+    """이 프로세스의 등록 판 `{"gen", "default"}` — 콘솔이 미리 짓기 ctx 에 실어 짓기 프로세스가 따르게 한다(`adopt_repos`)."""
+    return {"gen": REPOS_GEN, "default": MERGE_REPO_DEFAULT}
+
+
+def adopt_repos(mark):
+    """다른 프로세스(콘솔)의 등록 판을 따른다 — 짓기 프로세스(`prebuild_worker`) 몫이다(이슈 #20089 작업 6).
+
+    짓기 프로세스는 뜰 때 읽은 `MERGE_REPO_DEFAULT`·채운 사전을 쥐고, 콘솔의 `repos_reload()` 는 콘솔에만 닿는다 — 등록 0 으로
+    뜬 콘솔에 첫 저장소를 더해도 재시작까지 그 프로세스가 그린 이슈 상세가 「전체 기본 저장소가 없다」였다. 판 번호가 다르면 채운
+    사전을 버리고(`repos_reload`), 기본 저장소 키는 콘솔 값을 그대로 쓴다(콘솔이 정본이다 — 이미 정해진 키는 옮기지 않는다)."""
+    global MERGE_REPO_DEFAULT, REPOS_GEN
+    if not isinstance(mark, dict):
+        return
+    gen = mark.get("gen")
+    if gen != REPOS_GEN:
+        repos_reload()
+        REPOS_GEN = gen
+    if isinstance(mark.get("default"), str):
+        MERGE_REPO_DEFAULT = mark["default"]
 
 
 def repo_problem(key):

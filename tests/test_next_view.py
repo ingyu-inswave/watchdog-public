@@ -1190,3 +1190,11 @@ def test_wait_tag_with_b1_but_unread_registry_stays_wait(conn, alive):
     _b1(conn, a)
     line, _f = _head(conn, a, registry=(None, "등록부 깨짐"))
     assert "종료됨 —" not in line and not _launch_forms(line)
+
+
+def test_dg_first_links_only_the_awaited_issue():
+    """이슈 #20094 — 「기다리던 머지가 안 옴 · #N …」의 기다린 이슈 번호만 링크하고, 다른 번호는 글자로 둔다."""
+    import diagnose
+    d = diagnose.Diag("띄울 차례 — 기다리던 머지가 안 옴 · #2442 머지됨", "", False, (), None, (), "", "broken", "B4", (2442,))
+    assert '/issues/2442">#2442</a>' in nv._dg_first(d)
+    assert "<a" not in nv._dg_first(d._replace(first="띄울 차례 — #99 와 같다", refs=()))

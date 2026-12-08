@@ -376,7 +376,7 @@ def test_an_unreadable_session_registry_refuses(conn, monkeypatch, tmp_path,
                                                 _isolate_dispatch_run_claude):
     """fail-closed(spec 13) — 레지스트리를 못 읽으면 산 세션이 없다고 접지 않고 거절한다."""
     cid, (f1,) = _plan(conn, [("조각1", "—", "opus·high", "대기")])
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "없는 폴더"))
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     code, obj = issues.handle_coord_launch_api(f1, "")
     assert code == 409 and "레지스트리" in obj["msg"]
     assert _isolate_dispatch_run_claude == []

@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 
 import claudedirs
@@ -40,14 +41,41 @@ from config import CLAUDE_BIN, CLAUDE_RUN_LOCAL, CLAUDE_RUN_SSH, CLAUDE_WRAPPER
 #   처음 뜬 claude 데몬)이 호출 유닛(console.service·머지 워커)의 cgroup 에 남아 그 유닛이 재시작·종료될
 #   때 함께 죽는다(setsid 로는 못 뗀다 — merge_queue.spawn_worker 머리말). scope 는 exec 라 입출력·
 #   종료코드가 그대로 간다.
-#   전제는 systemd 사용자 인스턴스다(`bin/install` 의 전제와 같다 — 없으면 rc≠0 으로 드러난다).
+#   전제는 systemd 사용자 인스턴스다. **그것이 없는 자리**(`bin/install --no-systemd` — 컨테이너·WSL, 이슈 #20089)
+#   에서는 이 겹을 빼고 셸 겹부터 쓴다(`systemd_user_ok`) — 떼어 낼 유닛도 없으니 잃는 것이 없다. 있는 자리에서
+#   systemd-run 이 실패하면 그대로 rc≠0 이다(되돌아가지 않는다 — #705 의 창이 다시 열린다).
 #   `--description` 을 주는 것은 기본 설명이 명령줄 전체(b64 프롬프트 포함)를 저널에 남겨서다.
 # - PATH 에 `~/.local/bin`(install 이 까는 `watchdog`·claude 자리)을 앞세운다. 프로필은 읽지 않는다 —
 #   `bash -l` 은 프로필 출력을 stdout 에 섞어 `claude agents --json` 파싱을 깼고, source 는 프로필의
 #   `exec`·`exit` 가 명령을 rc=0 으로 삼키며, `~/.profile` 만 읽으면 `.bash_profile` 머신의 PATH 가 빠진다(리뷰 실측).
 # - `eval "$*"`: 인자를 공백으로 잇고 셸이 다시 쪼갠다(`~` 확장 포함) — ssh 원격 셸과 같은 의미.
-_LOCAL = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--description=watchdog-local", "--",
-          "bash", "-c", 'PATH="$HOME/.local/bin:$PATH"; eval "$*"', "watchdog-local"]
+_SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--description=watchdog-local", "--"]
+_SHELL = ["bash", "-c", 'PATH="$HOME/.local/bin:$PATH"; eval "$*"', "watchdog-local"]
+
+
+def systemd_user_ok():
+    """이 자리에 systemd 사용자 인스턴스가 있나 — 로컬 세션 발사(`_LOCAL`)와 머지 일꾼(`merge_queue.spawn_worker`)이
+    `systemd-run --user` 를 쓸지 이 함수 하나로 가른다(이슈 #20089).
+
+    신호는 둘이다 — `systemd-run` 이 PATH 에 있고, 사용자 매니저의 개인 소켓
+    `$XDG_RUNTIME_DIR/systemd/private`(없으면 `/run/user/<uid>`) 가 있다. 그 소켓은 사용자 매니저가 떠 있는 동안만
+    있고 `systemd-run --user` 가 먼저 붙는 자리라, 파일 하나 보는 값으로 「띄우면 붙는다」를 가장 가깝게 잰다.
+    `systemctl --user is-system-running` 같은 프로세스 호출은 import 때(`SSH`) 돌기엔 비싸고 걸릴 수 있어 쓰지 않는다.
+    매니저가 있는데 기동만 실패하는 경우는 여기서 거르지 않는다 — 그건 거기서 rc≠0 로 드러나야 한다(#705)."""
+    if not shutil.which("systemd-run"):
+        return False
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.exists(os.path.join(rt, "systemd", "private"))
+
+
+def local_prefix(systemd=None):
+    """로컬 길(`run_ssh = "local"`)의 접두. `systemd` 를 안 주면 `systemd_user_ok()` 로 잰다 — 시험은 양쪽을 직접 준다."""
+    if systemd is None:
+        systemd = systemd_user_ok()
+    return (_SCOPE + _SHELL) if systemd else list(_SHELL)
+
+
+_LOCAL = local_prefix()
 SSH = (_LOCAL if CLAUDE_RUN_LOCAL
        else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", CLAUDE_RUN_SSH])
 WRAPPER = CLAUDE_WRAPPER     # 대상 머신 배포 경로(config 주석)

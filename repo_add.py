@@ -37,6 +37,8 @@ OUT_OF_HOME = "내 홈 폴더 안의 폴더만 더한다"
 NO_FOLDER = "그 폴더가 없다"
 MOVED = "그새 선언이 바뀌었다"
 MOVED_ROW = "그새 등록이 바뀌었다"
+NO_ORIGIN = "origin 원격이 없다"
+ODD_ORIGIN = "origin 주소의 꼴을 모른다"
 
 
 class Refused(ValueError):
@@ -83,7 +85,8 @@ class _Reg:
             raise Refused(f"이미 {repo_state.josa(self.names[self.bound[real]], '으로', '로')} 등록돼 있다")
 
     def check_github(self, github):
-        """더할 때는 등록된 어느 저장소와도 달라야 하고, 묶을 때는 그 저장소와 같아야 한다. 대소문자는 안 가린다."""
+        """더할 때는 등록된 어느 저장소와도 달라야 하고, 묶을 때는 그 저장소와 같아야 한다. 대소문자는 안 가린다.
+        `github` 는 `repos.origin_id` 의 정체성이다 — GitHub 가 아니어도 같은 잣대다(이슈 #20089)."""
         row = self.own[0]
         if row is None:
             same = next((r["key"] for r, _er in self.pairs if _gh(r) == github.lower()), "")
@@ -92,7 +95,8 @@ class _Reg:
         elif not _gh(row):
             raise Refused("이 저장소에 등록된 GitHub 주소가 없어 맞는 폴더인지 모른다")
         elif _gh(row) != github.lower():
-            raise Refused(f"이 저장소의 GitHub 주소({row['github']})와 다르다")
+            word = "GitHub 주소" if repos.is_github(row["github"]) else "origin 주소"
+            raise Refused(f"이 저장소의 {word}({row['github']})와 다르다")
 
 
 def _gh(row):
@@ -151,10 +155,10 @@ def _folder(reg, typed, got):
     reg.check_folder(top)
     url = _origin(top)
     if not url:
-        raise Refused("GitHub 와 이어져 있지 않다")
-    got["github"] = repos.github_name(url)
+        raise Refused(NO_ORIGIN)
+    got["github"] = repos.origin_id(url, top)          # GitHub 가 아니어도 된다 — 정체성은 접은 origin(이슈 #20089)
     if not got["github"]:
-        raise Refused("GitHub 저장소가 아니다")
+        raise Refused(ODD_ORIGIN)
     reg.check_github(got["github"])
     return top
 
@@ -183,9 +187,10 @@ def _declared_base(text):
 
 
 def _declared(top, row, offline=True):
-    """그 폴더의 선언 `(기본 브랜치, 커밋, 원문)` — 로컬 `origin/<브랜치>` 에서 읽어 검증한다. 브랜치는 등록된 것이 있으면(`row`) 그것,
-    없으면 기본 브랜치다. 선언이 다른 브랜치를 적었으면 그 브랜치의 선언도 저라고 할 때만 그쪽을 쓴다(결정 50).
-    `offline` 이면 원격에 안 가고, 내용이 없으면 `_Unread` 다."""
+    """그 폴더의 선언 `(기본 브랜치, 커밋, 원문, 없음 글)` — 로컬 `origin/<브랜치>` 에서 읽어 검증한다. 브랜치는 등록된 것이 있으면
+    (`row`) 그것, 없으면 기본 브랜치다. 선언이 다른 브랜치를 적었으면 그 브랜치의 선언도 저라고 할 때만 그쪽을 쓴다(결정 50).
+    `offline` 이면 원격에 안 가고, 내용이 없으면 `_Unread` 다. 선언 파일이 아예 없으면 거절하지 않는다 — 게이트 없이 도는
+    저장소다(이슈 #20089 작업 5). 그때 원문은 빈 글이고 넷째 값이 `repos.ABSENT` 머리 글이다(아니면 빈 글)."""
     base = row["base"] if row else ""
     where = row["manifest_path"] if row else repos.DEFAULT_MANIFEST
     if base:
@@ -206,11 +211,13 @@ def _declared(top, row, offline=True):
             base = want
     if err == repos.NOT_HERE:
         raise _Unread(base)
+    if repos.manifest_absent({"local_path": top, "manifest_error": err}):
+        return base, sha, "", err
     if not err:
         _m, err = repos.validate_manifest(text, base=base)
     if err:
         raise Refused(repos.human_error(err), err)
-    return base, sha, text
+    return base, sha, text, ""
 
 
 def _look(reg, path):
@@ -312,7 +319,7 @@ def _bound_folder(reg, got):
     got["dir"], got["path"] = os.path.basename(real), _shown(real)
     if not os.path.isdir(real):
         raise Refused("폴더가 없다")
-    got["github"] = repos.github_name(_origin(real)) or row["github"]
+    got["github"] = repos.origin_id(_origin(real), real) or row["github"]
     return path
 
 
@@ -348,7 +355,7 @@ def _plan(conn_factory, kind, path, key, *, fetch, runner=None):
         if fetch:
             _fetch(name, real, runner)
         miss_at, held_at = fetchstate.miss(name)
-        base, sha, text = _declared(real, row, offline=not fetch)
+        base, sha, text, absent = _declared(real, row, offline=not fetch)
         got["base"] = base
         if row:
             new = dict(row, base=base, enabled=1)          # 꺼진 저장소를 묶을 때도 켜면 돌 일을 보인다
@@ -358,8 +365,8 @@ def _plan(conn_factory, kind, path, key, *, fetch, runner=None):
             got["key_why"] = _key_refusal(got["key"], reg.keys)
             new = {"key": hint if got["key_why"] else got["key"], "github": got["github"], "base": base, "enabled": 1,
                    "label": "" if _has_label(text) else got["github"].rsplit("/", 1)[-1]}
-        after = new, dict(er or {}, local_path=local, manifest_sha=sha, manifest_ok=1, manifest_text=text,
-                          manifest_error="", reported_at=tracker._now())
+        after = new, dict(er or {}, local_path=local, manifest_sha="" if absent else sha, manifest_ok=0 if absent else 1,
+                          manifest_text=text, manifest_error=absent, reported_at=tracker._now())
         conn = conn_factory()
         try:
             conn.execute("PRAGMA query_only=1")
@@ -375,9 +382,10 @@ def _plan(conn_factory, kind, path, key, *, fetch, runner=None):
     judged = repo_state.judge(new["key"], facts)
     got.update(ok=True, default=judged["default"] or not facts["default"], seal=hashlib.sha256("\0".join((real, got["github"], base, text)).encode()).hexdigest(), sha=sha,
                net=not miss_at, held_at=held_at, off=bool(row) and not row["enabled"],
-               judged=judged)
+               judged=judged, absent=bool(absent))
     return got, {"local": local, "real": real, "github": got["github"], "base": base, "label": new["label"],
-                 "was": _fixed(row, er), "measured": {"sha": sha, "text": text, "error": "", "trusted": item["trusted"]}}
+                 "was": _fixed(row, er),
+                 "measured": {"sha": "" if absent else sha, "text": text, "error": absent, "trusted": item["trusted"]}}
 
 
 def _has_label(text):
@@ -394,7 +402,8 @@ def preview(conn_factory, *, kind, path="", key="", runner=None):
     `ok` 일 때만:
 
     - `judged` 마친 모습의 판정(`repo_state.judge`) — 도는 일 `auto`, 남는 일 `fixes`, 화면 이름 `name`, 소속 `team`
-    - `seal` 본 것의 해시(그대로 `commit` 에 넘긴다), `sha` 선언을 읽은 커밋
+    - `seal` 본 것의 해시(그대로 `commit` 에 넘긴다), `sha` 선언을 읽은 커밋(선언이 없으면 기본 브랜치 끝 커밋)
+    - `absent` 선언 파일이 없어 게이트 없이 도는가(이슈 #20089 작업 5)
     - `net` 이 거짓이면 원격에 못 닿아 받아 둔 선언이고 `held_at` 이 그것을 받은 시각이다(모르면 빈 글)
     - `off` 지금 꺼진 저장소인가 — 묶기에서 참이면 묶어도 아직 안 돌고 `auto` 는 켜면 돌 일이다
     - `default` 마치면 전체 기본 저장소인가 — 안 고른 이슈와 배치 세션도 여기서 뜬다. 기본이 아직 없으면 첫 저장소가 기본이 된다
