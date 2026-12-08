@@ -356,7 +356,7 @@ AUTO_MISS_HEADS = (
     "[프리플라이트 차단]", "[재발사 차단]", "[발사 자리 거절]", "[발사 실패]", "[발사 차단]", "[판 밖 발사 실패]",
     "[결정 재개 안 함]", "[결정 재개 보류]", "[결정 재개 실패]", "[결정 재개 대기]",
     "[push 재개 보류]", "[push 재개 실패]", "[push 재개 끔]", "[push 재개 대기]",
-    "[머지 재개 보류]", "[머지 재개 실패]", "[머지 수리 보류]", "[머지 수리 미발사]")
+    "[머지 재개 보류]", "[머지 재개 실패]", "[머지 수리 보류]", "[머지 수리 미발사]", issues.BACKSTOP_TAG)
 # 진행 + 이 꼬리표면 기다리는 자동 재개가 이어 띄운다 — 띄우기는 접이에서만(builder check 2). 사슬 판정이 끊김이면 띄우기 갈래다(#1969)
 RESUME_WAITS = ("wait:merge", "wait:push", "wait:slot")
 LAUNCH_BRANCHES = ("first", "ended", "stall", "broken", "past", "idle", "design")     # 경고 줄을 늘 그리는 갈래
@@ -536,13 +536,14 @@ def _mark_reason(conn, row, rounds, logs):
     return f"사람이 띄울 판 — 넘긴 세션이 {tail}"
 
 
-def _miss_reason(logs, since):
-    """회차가 있는 이슈 — 마지막 세션 행 뒤에 자동 길이 띄우지 못하고 남긴 로그 가운데 가장 새것. 없으면 빈 글."""
+def _miss_reason(logs, since, heads=AUTO_MISS_HEADS):
+    """회차가 있는 이슈 — 마지막 세션 행 뒤에 자동 길이 띄우지 못하고 남긴 로그 가운데 가장 새것. 없으면 빈 글.
+    heads: 셀 로그 머리 — 쉬는 세션 갈래는 회차 백스톱 하나만 넘긴다(이슈 #20073)."""
     for e in logs:                                          # 새것부터
         if (e.get("at") or "") <= since:
             break
         text = e.get("text") or ""
-        if text.startswith(AUTO_MISS_HEADS):
+        if text.startswith(heads):
             body = " ".join(text.split())
             body = body[:160].rstrip()
             return f"{_hm(e.get('at'))} 자동 길이 띄우지 못했다 — {body}"
@@ -680,6 +681,10 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
         ctx["fail"] = _fail_entry(logs, since)
     elif br == "idle" and ctx["mark"]:
         ctx["reason"] = _mark_reason(conn, row, ctx["rounds"], logs)
+    elif br == "idle" and ctx["rounds"]:
+        # 쉬는 세션이 이어가기를 회차 백스톱에 걸렸다(이슈 #20073) — #2438 은 이 갈래라 까닭 줄이 없어 세 시간 아무도 몰랐다.
+        # 다른 「자동 길이 못 띄움」 줄(재발사 차단 등)은 산 세션이 있으면 당연한 것이라 백스톱만 세운다
+        ctx["reason"] = _miss_reason(logs, since, heads=(issues.BACKSTOP_TAG,))
     # 경고 줄(결정 6·28) — 띄우기 갈래는 늘, 접이만 있는 갈래는 `look=pf` 로 돌아왔을 때만 그린다
     ctx["show_pf"] = force_pf or br in LAUNCH_BRANCHES or (ctx["fold"] and ctx["look"] == "pf" and br != "coord")
     # 예약 갈래는 경고 줄을 안 그려도 잰다 — 근거의 예약 줄이 「떠도 막힌다」를 말하려면 본문 자원의 답이 있어야 한다(이슈 #20018 판 3).

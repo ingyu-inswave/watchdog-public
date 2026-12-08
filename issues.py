@@ -1816,8 +1816,26 @@ def rounds_since_landing(conn, iid: int) -> int:
 def backstop_skip(conn, iid: int, n: int) -> str:
     """회차 백스톱에 걸렸다 — 이슈 로그에 한 줄을 남기고 응답 줄을 돌려준다(이슈 #1779 D5).
 
-    응답에만 실으면 사람이 그 응답을 안 본 날 아무 흔적이 없다. 로그 줄은 판 3 매일 점검이 센다."""
+    응답에만 실으면 사람이 그 응답을 안 본 날 아무 흔적이 없다. 로그 줄은 판 3 매일 점검이 센다.
+
+    로그 줄만으로는 사람에게 안 닿는다 — #2438 은 세션이 쉬는 채 세 시간 서 있었고 아무도 몰랐다(이슈 #20073). 그래서
+    「내가 할 일」 종류(`launch_blocked`, 통지 아님) 알림을 한 번 보낸다. 되풀이 막기는 (이슈, 마지막 착지, 회차 수)다 —
+    머지 깨우기가 같은 회차로 다시 걸려도 한 번이고, 사람이 한 회차를 더 띄운 뒤 그 회차가 또 걸리면 다시 알린다.
+    조용시간에 걸리면 조용시간 묶음(`quiet_digest`)이 아침에 싣는다. 몰림(`burst`)은 건너뛴다 — 바로 앞 결정 재개 알림과
+    같은 이슈지만 「사람이 띄워야 한다」는 다른 소식이다. 재알림 간격(`backoff`)도 건너뛴다 — 사람이 다음 회차를 띄우자마자
+    그 회차가 또 걸리면 60분 간격에 막혀 폰에 안 간다(독립 확인 지적). 회차 수가 키라 알림 사이에 늘 사람의 발사가 끼어
+    쌓일 수 없다. 알림 실패가 백스톱 응답을 막지 않는다."""
     tracker.add_log(conn, iid, f"{BACKSTOP_TAG} 마지막 머지 착지 뒤 회차 {n}회 — 발사 안 함(발사는 관제소에서)")
+    try:
+        row = tracker.get(conn, iid) or {}
+        notify.emit("launch_blocked",
+                    f"⛔ 회차 백스톱: #{iid} {row.get('title') or ''}".rstrip(),
+                    body=(f"마지막 머지 착지 뒤 회차가 {n}회라 자동 발사를 멈췄다(상한 {MAX_AUTO_CHAIN}). "
+                          "세션은 사람을 기다린다 — 이슈 화면에서 이어 띄운다."),
+                    url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"],
+                    dedup=f"backstop:{iid}:{last_landing_at(conn, iid) or '-'}:{n}", burst=False, backoff=False)
+    except Exception:  # noqa: BLE001 — 알림 실패가 백스톱 응답을 막으면 안 된다
+        pass
     return f"launch-skipped: 회차가 {n}회 — 폭주 백스톱(발사는 관제소에서)"
 
 
@@ -8586,7 +8604,7 @@ def _continue_round(conn, iid, bg):
     last = sess[0] if sess else {}
     row = tracker.get(conn, iid)
     # 문(`launchgate`)이 맨 앞이다 — 보류나 보관 위로 띄우면 화면은 멈췄다고 하는데 세션은 돈다(`_mark_doing(auto=True)` 는
-    # 보류를 안 덮는다). 회차 백스톱보다 앞인 것은 막힌 이슈에 백스톱 로그·알림을 남기지 않으려는 것이다.
+    # 보류를 안 덮는다). 회차 백스톱보다 앞인 것은 막힌 이슈에 백스톱 로그·알림(`backstop_skip`)을 남기지 않으려는 것이다.
     if held := launchgate.block(conn, row, by="own"):
         line = f"미발사 — {held}(발사는 관제소에서)"
     elif (rounds := rounds_since_landing(conn, iid)) >= MAX_AUTO_CHAIN:
