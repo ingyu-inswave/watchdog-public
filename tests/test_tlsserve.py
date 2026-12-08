@@ -535,3 +535,34 @@ def test_inproc_closes_the_socket_after_the_request(inproc_srv):
     th.join(timeout=5)
     assert b.fileno() == -1             # shutdown_request 가 닫았다
     a.close()
+
+
+class GoneProbe(http.server.BaseHTTPRequestHandler):
+    """`/gone` 은 받는 쪽이 떠난 쓰기(BrokenPipe·ConnectionReset), `/bug` 는 핸들러 자신의 결함을 흉내 낸다."""
+
+    def do_GET(self):
+        if self.path == "/gone":
+            raise BrokenPipeError(32, "Broken pipe")
+        if self.path == "/reset":
+            raise ConnectionResetError(104, "Connection reset by peer")
+        raise ValueError("핸들러 결함")
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.mark.parametrize("path,traced", [("/gone", False), ("/reset", False), ("/bug", True)])
+def test_inproc_client_gone_leaves_no_traceback(capsys, path, traced):
+    """이슈 #20014 — 사외 길 요청 중 받는 쪽이 끊으면(BrokenPipe·ConnectionReset) journal 에 traceback 을 남기지 않는다.
+    핸들러 자신의 결함(그 밖의 예외)은 지금처럼 `handle_error` 의 traceback 으로 남는다."""
+    srv = tlsserve.Server(("127.0.0.1", 0), GoneProbe, ssl_ctx=None)
+    try:
+        a, b = socket.socketpair()
+        th = srv.serve_inproc(b, tlsserve.RelayAddr(3, "/p"))
+        a.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+        th.join(timeout=5)
+        a.close()
+    finally:
+        srv.server_close()
+    err = capsys.readouterr().err
+    assert ("Traceback" in err) is traced, err

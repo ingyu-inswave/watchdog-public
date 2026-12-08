@@ -142,3 +142,27 @@ def test_relay_links_spec():
     assert defaults.accepts("relay.links", "outside") and not defaults.accepts("relay.links", "both")
     names = set(defaults.keys())
     assert relay_client.K_ENABLED not in names and relay_client.K_OWNER not in names
+
+
+def test_outside_pair_opens_settings_once(monkeypatch, conn):
+    """알림 한 건이 콘솔 DB 를 한 번만 연다(이슈 #20014) — 예전엔 링크 키·스위치·주인을 따로 세 번 열었다."""
+    import sqlite3
+    _set(conn, **{"relay.links": "outside", "relay.enabled": "1", "relay.owner_login": "Alice"})
+    monkeypatch.setattr(teamapi, "url", lambda: TEAM)
+    opens, real = [], sqlite3.connect
+
+    def counting(*a, **k):
+        opens.append(a[0] if a else k.get("database"))
+        return real(*a, **k)
+    monkeypatch.setattr(sqlite3, "connect", counting)
+    assert notify._outside_pair()[1] == TEAM + "/c/alice"
+    assert len(opens) == 1, opens
+
+
+def test_switch_value_judged_by_public_function():
+    """스위치 켜짐 판정은 공개 함수 하나다 — `notify` 가 `relay_client` 의 사설 이름을 읽지 않는다(이슈 #20014)."""
+    assert [relay_client.is_on(v) for v in ("1", " On ", "yes", "TRUE")] == [True] * 4
+    assert [relay_client.is_on(v) for v in ("", "0", "off", None)] == [False] * 4
+    with open(os.path.join(WD, "notify.py"), encoding="utf-8") as f:
+        assert "relay_client._" not in f.read()
+    assert relay_client.K_ENABLED == notify.RELAY_ENABLED_KEY and relay_client.K_OWNER == notify.RELAY_OWNER_KEY

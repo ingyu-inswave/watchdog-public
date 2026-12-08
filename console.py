@@ -280,6 +280,15 @@ def absorbed_dest(path, query):
 _REQ = threading.local()
 
 
+class ClientGone(ConnectionError):
+    """응답을 쓰는데 받는 쪽이 이미 떠났다(BrokenPipe·ConnectionReset — 이슈 #20014). 화면을 옮기거나 탭을 가린 브라우저가
+    긴 대기(`wait=1`)를 끊은 것이지 콘솔 결함이 아니다. `ConnectionError` 의 자식이라 `_do_get` 밖으로 새어도
+    `tlsserve` 의 두 길(TLS·`serve_inproc`)이 traceback 없이 닫는다."""
+
+
+CLIENT_GONE_CODE = 499   # 감사 로그의 「받는 쪽이 먼저 끊었다」(nginx 관례) — 500 으로 적으면 콘솔 결함과 섞인다(이슈 #20015 측정)
+
+
 def _log(method, path, tok_hdr, code):
     """감사 로그(토큰 값 미기록 — 존재 여부만). UA 원문은 기록하지 않는다 —
     요청 헤더라 무엇이든 들어올 수 있고, 필요한 것은 거를지 말지뿐이다(이슈
@@ -298,6 +307,7 @@ def _log(method, path, tok_hdr, code):
         # 신선도 묻기는 질의를 적지 않는다 — 번호·기동 id 는 쓸모가 없고 재는 값은 꼬리로만 남긴다(이슈 #20060)
         path = changes.PATH
     path = permask.redact(path)            # 승인 화면 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
+    _REQ.logged = True                     # 한 요청 한 줄 — 끊김 갈래(`ClientGone`)가 이미 적힌 요청에 줄을 더하지 않게
     try:
         with open(OPS_LOG, "a") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {method} {path} "
@@ -3552,8 +3562,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         for k, v in out:
             self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError) as e:
+            # 받는 쪽이 떠났다 — 같은 연결에 500 을 덧쓰지 않게 닫고 `ClientGone` 으로 올린다(이슈 #20014)
+            self.close_connection = True
+            raise ClientGone(str(e)) from e
 
     def _send_media(self, data, ctype, headers=()):
         """영상 바이트 — `Range` 를 보고 200·206·416 중 하나로 답하고 그 상태 코드를 돌려준다.
@@ -3575,8 +3590,12 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in headers:
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # 받는 쪽이 끊었다(브라우저는 구간 요청을 흔히 끊는다) — `_send_media_file` 과 같이 조용히 닫는다(이슈 #20014)
+            self.close_connection = True
         return code
 
     def _send_media_file(self, path, size, ctype, headers=()):
@@ -3830,6 +3849,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         """GET 라우트. 본체는 `_do_get` — 여기는 요청의 「누구」를 심고 지우는 짝만 맡는다(`do_POST` 와 같다)."""
+        _REQ.logged = False
         auth.bind_request(self.headers)
         self._bind_relay_base()
         # 화면 신선도 번호는 요청 들머리에서 잡는다(이슈 #20004 설계 2.3) — 그린 뒤에 재면 그리는 사이의 쓰기를 놓친다.
@@ -5296,6 +5316,12 @@ class Handler(BaseHTTPRequestHandler):
                 code, body = handle_confirm(name, auth.page_token(), params)
             else:
                 code, body = 404, _not_found(u.path)
+        except ClientGone:
+            # 받는 쪽이 먼저 끊었다(긴 대기 중 화면 이동·탭 가림 — 이슈 #20015 측정). 500·traceback 으로 적지 않고 닫는다.
+            # 라우트가 쓰기 전에 감사 줄을 이미 남겼으면 그 줄을 둔다.
+            if not getattr(_REQ, "logged", False):
+                _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), CLIENT_GONE_CODE)
+            return
         except Exception:
             # journal 에 traceback 을 남긴다. 안 남기면 500 이 **흔적 0** 으로 묻힌다 —
             # 문서 라우트의 `Location` 인코딩 결함이 정확히 그렇게 조용했고, 리뷰가
@@ -6582,6 +6608,7 @@ class Handler(BaseHTTPRequestHandler):
         찍는다(A2 가 피하려던 바로 그 자리). 라우트는 더 정확한 라벨을
         덧쓰기만 하면 되고, 지우는 책임은 지지 않는다."""
         _REQ.ua = self.headers.get("User-Agent", "")
+        _REQ.logged = False
         auth.bind_request(self.headers)
         self._bind_relay_base()
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
@@ -7390,6 +7417,11 @@ class Handler(BaseHTTPRequestHandler):
                         return
             else:
                 code, body = 404, _not_found(u.path)
+        except ClientGone:
+            # GET 과 같다 — 받는 쪽이 먼저 끊은 응답은 500·traceback 이 아니라 499 한 줄(이슈 #20014)
+            if not getattr(_REQ, "logged", False):
+                _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), CLIENT_GONE_CODE)
+            return
         except Exception:
             # GET 의 바깥 except 와 같은 이유다(이슈 #734 발견 6). journal 에
             # traceback 을 남기지 않으면 POST 500 이 흔적 0 으로 묻힌다.

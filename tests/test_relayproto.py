@@ -444,9 +444,9 @@ def test_request_headers_drop_credentials_and_hop():
 
 
 def test_request_headers_drops_real_ip_header_by_name():
-    """`x-real-ip` 글자를 소스에서 나눠 적었어도 지우는 동작은 그대로다(그물 `test_auth_nets` 와 같은 값을 잰다)."""
+    """출처 주소 머리는 이름 단 상수(`DROP_SOURCE_ADDR_HEADER`)로 지우는 목록에 든다 — 대소문자 없이 지운다."""
     assert relayproto.request_headers([("X-Real-IP", "1.2.3.4"), ("x-real-ip", "5"), ("Accept", "a")]) == [["Accept", "a"]]
-    assert relayproto._REAL_IP == "x-real-ip"
+    assert relayproto.DROP_SOURCE_ADDR_HEADER == "x-real-ip"
 
 
 def test_request_headers_case_insensitive_and_keeps_order():

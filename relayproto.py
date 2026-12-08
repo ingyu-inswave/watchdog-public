@@ -395,10 +395,10 @@ def verify(key, sig, **f):
 
 # ── 머리 거름(3.5) ─────────────────────────────────────────
 
-# 출처 주소 머리(`X-Real-IP`)는 읽는 곳이 아니라 지우는 목록에만 든다 — `tests/test_auth_nets.py` 의 그물은 그 머리 이름 글자를
-# 통째로 찾아 막으므로 이름을 둘로 나눠 적는다(값은 같다). 권한을 주소로 가르지 않는 그물의 뜻과 어긋나지 않는다.
-_REAL_IP = "x-real-" + "ip"
-REQ_DROP = {"cookie", "authorization", "forwarded", _REAL_IP, "host", "connection", "keep-alive",
+# 출처 주소 머리는 읽는 곳이 아니라 지우는 목록에만 든다 — 브라우저가 실어 보낸 값을 콘솔이 출처로 믿지 않게 중계에서 떼어
+# 낸다. `tests/test_auth_nets.py` 의 출처 주소 그물은 이 이름 하나(`DROP_SOURCE_ADDR_HEADER`)를 이름 단 예외로 둔다(이슈 #20014).
+DROP_SOURCE_ADDR_HEADER = "x-real-ip"
+REQ_DROP = {"cookie", "authorization", "forwarded", DROP_SOURCE_ADDR_HEADER, "host", "connection", "keep-alive",
             "te", "upgrade", "transfer-encoding"}
 REQ_DROP_PREFIX = ("proxy-", "x-forwarded-", "x-watchdog-relay-")
 RESP_DROP = {"set-cookie", "service-worker-allowed", "clear-site-data", "strict-transport-security",

@@ -552,6 +552,10 @@ def _sink_fail(name):
 
 
 LINKS_KEY = "relay.links"   # 콘솔 `setting` 키 — `outside` 면 알림 주소를 사외 주소로 바꾼다(`defaults.SPECS` 가 같은 이름을 든다)
+# 사외 길 스위치·주인 키 — 정본은 여기고 `relay_client.K_ENABLED`·`K_OWNER` 가 이 값을 잇는다(알림 한 건이 무거운 `relay_client`
+# 를 싣기 전에 세 키를 한 번에 읽게 — 이슈 #20014)
+RELAY_ENABLED_KEY = "relay.enabled"
+RELAY_OWNER_KEY = "relay.owner_login"
 
 
 def _ro_settings(*keys):
@@ -594,14 +598,16 @@ def _outside_pair():
     """알림 주소를 바꿔야 하면 `(콘솔 주소, 사외 주소)`, 아니면 `None`.
 
     `relay.links == "outside"` 이고 `relay.enabled` 가 켜졌고 사외 주소가 설 때만 — 어느 프로세스든 DB·사이트 설정만 읽는다.
-    `relay_client` 는 무거워(`notify` 를 import 하는 쪽이라 맨 위 import 는 순환이다) 옵트인했을 때만 싣는다."""
-    if _ro_settings(LINKS_KEY).get(LINKS_KEY, "").strip().lower() != "outside":
+    `relay_client` 는 무거워(`notify` 를 import 하는 쪽이라 맨 위 import 는 순환이다) 옵트인했을 때만 싣는다.
+    설정은 알림 한 건에 한 번만 연다 — 세 키를 한 번에 읽고 주인 아이디를 `outside_base` 에 넘긴다(이슈 #20014)."""
+    rows = _ro_settings(LINKS_KEY, RELAY_ENABLED_KEY, RELAY_OWNER_KEY)
+    if rows.get(LINKS_KEY, "").strip().lower() != "outside":
         return None
     try:
         import relay_client
-        if _ro_settings(relay_client.K_ENABLED).get(relay_client.K_ENABLED, "").strip().lower() not in relay_client._TRUE:
+        if not relay_client.is_on(rows.get(RELAY_ENABLED_KEY)):
             return None
-        outside = relay_client.outside_base()
+        outside = relay_client.outside_base(owner=rows.get(RELAY_OWNER_KEY, ""))
     except Exception as e:  # noqa: BLE001 — 주소 바꾸기가 알림을 막으면 안 된다
         print(f"[notify] 사외 주소를 못 지었다 — 사내 주소로 보낸다: {type(e).__name__}: {e}", file=sys.stderr)
         return None

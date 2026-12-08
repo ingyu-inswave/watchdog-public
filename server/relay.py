@@ -122,7 +122,16 @@ class Stream:
         self.credit = relayproto.Credit()   # 서버 → 콘솔 요청 본문 창
         self.acker = relayproto.Acker()     # 콘솔 → 서버 응답 본문 확인
         self.head_seen = False
-        self._unread = 0                    # 받았지만 아직 써 넘기지 않은 본문 바이트
+        self._unread = 0                    # 받았지만 아직 써 넘기지 않은 본문 바이트 — 읽기 루프가 더하고 문지기가 덜어
+        self._unread_lk = threading.Lock()  # 둘이 함께 고치므로 잠근다(안 잠그면 고친 값을 서로 덮는다)
+
+    def _take_unread(self, n):
+        """읽기 루프가 받은 본문 `n` 바이트를 센다 → 창(`WINDOW`) 안이면 True(세었다), 넘으면 False(세지 않는다)."""
+        with self._unread_lk:
+            if self._unread + n > relayproto.WINDOW:
+                return False
+            self._unread += n
+            return True
 
     def send(self, kind, payload=b""):
         """중계 프레임 하나(연결이 끊겼으면 `relayproto.Closed`)."""
@@ -147,7 +156,8 @@ class Stream:
 
     def consumed(self, n):
         """응답 본문 `n` 바이트를 브라우저에 써 넘겼다 — 256 KiB 쌓일 때마다 콘솔에 `WINDOW` 를 보낸다."""
-        self._unread = max(0, self._unread - n)
+        with self._unread_lk:
+            self._unread = max(0, self._unread - n)
         inc = self.acker.consumed(n)
         if inc:
             try:
@@ -186,6 +196,7 @@ class Link:
         self.chan, self.login, self.prefix, self.conn_id, self.key = chan, login, prefix, conn_id, key
         self.since = tracker._now()
         self.closed = False
+        self.upgraded = False               # 101 을 다 썼다 — 그 전에는 이 소켓에 어떤 프레임도 쓰지 않는다(`mark_upgraded`)
         self.streams = {}
         self._next = 0
         self._opening = 0                   # 자리를 잡고 번호를 기다리는 요청 — 동시 스트림 32 에 함께 센다
@@ -259,13 +270,26 @@ class Link:
         for s in live:
             s.cancel(why)
 
+    def mark_upgraded(self):
+        """101 을 다 썼다 → True. 쓰는 사이 이미 닫혔으면 False — 그 닫기는 101 전이라 프레임도 소켓도 건드리지 않았으니
+        소켓 정리는 부른 쪽(`connect`) 몫이다."""
+        with self._lk:
+            if self.closed:
+                return False
+            self.upgraded = True
+            return True
+
     # 닫기
     def close(self, why, *, graceful=True):
-        """연결을 닫는다(되풀이해도 된다). close 프레임은 최대 1초만 시도하고 소켓을 `shutdown` 해 읽기 루프를 깨운다."""
+        """연결을 닫는다(되풀이해도 된다). close 프레임은 최대 1초만 시도하고 소켓을 `shutdown` 해 읽기 루프를 깨운다.
+
+        101 전(`upgraded` 가 거짓)이면 프레임도 `shutdown` 도 하지 않는다 — 콘솔은 아직 HTTP 응답 머리를 읽는 중이라 close
+        프레임은 머리 자리에 낀 쓰레기가 된다. 소켓은 `connect` 가 쥐고 있다가 HTTP 거절로 답한다."""
         with self._lk:
             first = not self.closed
             self.closed = True
-        if first:
+            upgraded = self.upgraded
+        if first and upgraded:
             if graceful:
                 t = threading.Thread(target=self._send_close, args=(why,), daemon=True)
                 t.start()
@@ -318,20 +342,36 @@ class Link:
             self.close("ended", graceful=False)
 
     def _timer(self):
-        """ping 을 `PING_SEC` 마다 보내고 `DEAD_SEC` 동안 아무것도 못 받으면 닫는다."""
+        """ping 을 `PING_SEC` 마다 보내고 `DEAD_SEC` 동안 아무것도 못 받으면 닫는다.
+
+        ping 은 따로 띄운 스레드가 보낸다 — 보내기 잠금을 남이 쥐었거나 콘솔이 안 읽어 보내기가 막혀도 이 타이머는 계속
+        돌아 죽은 연결을 닫는다. 앞 ping 이 `DEAD_SEC` 넘게 안 나갔으면 받는 것이 있어도 죽은 연결로 본다(보낼 수 없는
+        연결은 응답도 못 나른다)."""
         last_ping = time.monotonic()
+        pinging = None                      # (보내는 스레드, 띄운 시각) — 아직 안 끝난 ping
         while not self._end.wait(min(5.0, relayproto.PING_SEC, relayproto.DEAD_SEC / 3)):
             now = time.monotonic()
             if now - self.chan.last_rx > relayproto.DEAD_SEC:
                 self.close("dead", graceful=False)
                 return
+            if pinging is not None:
+                if pinging[0].is_alive():
+                    if now - pinging[1] > relayproto.DEAD_SEC:
+                        self.close("ping_stuck", graceful=False)
+                        return
+                    continue
+                pinging = None
             if now - last_ping >= relayproto.PING_SEC:
                 last_ping = now
-                try:
-                    self.chan.ping()
-                except relayproto.Closed:
-                    self.close("ping_failed", graceful=False)
-                    return
+                t = threading.Thread(target=self._ping, daemon=True)
+                t.start()
+                pinging = (t, now)
+
+    def _ping(self):
+        try:
+            self.chan.ping()
+        except relayproto.Closed:
+            self.close("ping_failed", graceful=False)
 
     def _protocol_violation(self, msg):
         self.chan.close(1002, msg)
@@ -365,10 +405,9 @@ class Link:
             s.head_seen = True
             s.q.put(("head", head))
         elif kind == relayproto.RESP_BODY:
-            if not s.head_seen or s._unread + len(payload) > relayproto.WINDOW:
+            if not s.head_seen or not s._take_unread(len(payload)):
                 s.cancel("bad_body")
                 return
-            s._unread += len(payload)
             s.q.put(("body", payload))
         elif kind == relayproto.RESP_END:
             if not s.head_seen:
@@ -412,6 +451,13 @@ class Hub:
         return link
 
     def get(self, user_id):
+        with self._lock:
+            link = self._links.get(user_id)
+        # 101 전 연결은 아직 내지 않는다 — 문지기가 그 소켓에 REQ 를 쓰면 콘솔이 읽는 응답 머리가 깨진다
+        return link if link is not None and link.upgraded and not link.closed else None
+
+    def held(self, user_id):
+        """그 사람의 산 연결 — 101 전 연결까지. 훅이 닫을 연결을 찾을 때 쓴다(101 을 쓰는 사이 바뀐 허용도 놓치지 않게)."""
         with self._lock:
             link = self._links.get(user_id)
         return link if link is not None and not link.closed else None
@@ -500,7 +546,7 @@ def grant(conn, user_id, token_id):
                          (user_id, token_id, tracker._now()))
     if changed:
         relayticket.BOOK.drop_user(user_id)
-        live = HUB.get(user_id)
+        live = HUB.held(user_id)
         if live is not None and live.token_id != token_id:
             live.close("grant_changed")
     log_line(tok["login"], "grant", tok["label"])
@@ -678,15 +724,34 @@ def connect(handler, req):
     except Taken as t:
         return _deny(handler, 409, "relay_taken", f"다른 PC({t.label})가 사외 길을 열고 있다", label=t.label)
     handler.close_connection = True              # 이 소켓은 이제 웹소켓이다 — 요청 반복 루프로 돌아가지 않는다
+    # 101 을 쓰기 전에 닫혔으면(claim 과 훅의 경합, 같은 토큰의 새 연결) close 프레임이 아니라 HTTP 거절로 답한다 — 콘솔은
+    # 101 을 받기 전에는 HTTP 응답 머리만 읽는다. `close` 는 101 전 연결에 프레임을 쓰지 않는다.
+    if not _still_valid(link):
+        link.close("revoked")
+    if link.closed:
+        return _refuse_before_101(handler, req)
     try:
         _write_101(handler, ws_key, conn_id, server_nonce, who["login"], prefix)
     except OSError:
         link.close("handshake_failed", graceful=False)
         return None
-    if not _still_valid(link):
-        link.close("revoked")
+    if not link.mark_upgraded():                 # 101 을 쓰는 사이 닫혔다 — 프레임 없이 끊는다(101 뒤 깨끗한 끊김)
+        link._shutdown_socket()
+        return None
     link.run()
     return None
+
+
+def _refuse_before_101(handler, req):
+    """101 을 쓰기 전에 닫힌 연결의 HTTP 거절. 까닭은 문을 다시 재어 고른다(스위치·토큰·허용이 바뀌었으면 그 응답 — 콘솔이
+    그 코드로 다시 걸 간격을 정한다). 막는 것이 없으면(같은 토큰의 새 연결이 자리를 바꿨다) 503."""
+    try:
+        _admit(req)
+    except _Deny as d:
+        return _deny(handler, d.code, d.error, d.message, **d.extra)
+    except Exception:  # noqa: BLE001 — 아래 503 으로
+        pass
+    return _deny(handler, 503, "unavailable", "연결을 받는 사이 닫혔다 — 잠시 뒤 다시")
 
 
 # ── 문지기와 넘기기 `/c/<아이디>/…` ───────────────────────────────────
@@ -704,6 +769,8 @@ ICON_TYPES = {
 ICON_NAMES = tuple(ICON_TYPES)
 NO_LINK_MESSAGE = "콘솔이 사외 길을 열고 있지 않다 — 그 PC 의 관제소에서 사외 길을 켜고 연결됐는지 확인한다"
 BODY_STALL_SEC = 30          # 요청 본문을 보내다 콘솔이 창을 안 열어 주는 한도
+BODY_IDLE_SEC = 30           # 브라우저가 요청 본문을 보내다 멈춘 한도(읽기 한 번마다) — 없으면 멈춘 브라우저가 문지기
+                             # 스레드와 스트림 자리를 영영 쥔다. 전체 한도가 아니라 멈춤 한도라 느린 망의 큰 올리기는 끊지 않는다
 _IDLE_POLL_SEC = 1.0         # 큐를 기다리는 사이 브라우저가 떠났는지 보는 주기
 TICKET_RECHECK_SEC = 60      # 표 갈래가 표 세션이 아직 산 줄 다시 보는 주기(이슈 #20059)
 
@@ -1017,31 +1084,41 @@ def _req_payload(link, sid, method, target, user_id, n, raw_headers, extra=()):
 
 def _forward(handler, stream, target, n, out):
     """`REQ` 를 보낸 스트림을 끝까지 나른다(본문 → 응답) → `(브라우저에 낸 상태, 써 넘긴 응답 본문 바이트)`."""
-    def fail(code, message):
-        handler._send(_text(code, message))
+    def fail(code, message, headers=()):
+        handler._send(_text(code, message, headers))
         return code, 0
 
     pre = []                              # 본문을 보내는 사이 콘솔이 먼저 답한 항목
     try:
         sent = 0
-        while n is not None and sent < n:
-            chunk = handler.rfile.read(min(relayproto.MAX_PAYLOAD, n - sent))
-            if not chunk:                 # 브라우저가 본문을 다 보내기 전에 떠났다
-                stream.cancel("gone")
-                return 0, 0
-            sent += len(chunk)
-            if not stream.send_body(chunk, BODY_STALL_SEC):
-                while True:               # 창이 닫혔다 — 콘솔의 답(거절·끊김)이 큐에 있나, 없으면 창이 안 열린 것
-                    try:
-                        pre.append(stream.get(timeout=0))
-                    except queue.Empty:
-                        break
-                if not pre:
-                    stream.cancel("body_stall")
-                    return fail(504, "콘솔이 요청 본문을 받아 가지 않는다")
-                break
-        else:
-            stream.send_end()
+        prev = handler.connection.gettimeout() if n else None
+        if n:
+            handler.connection.settimeout(BODY_IDLE_SEC)
+        try:
+            while n is not None and sent < n:
+                chunk = handler.rfile.read(min(relayproto.MAX_PAYLOAD, n - sent))
+                if not chunk:             # 브라우저가 본문을 다 보내기 전에 떠났다
+                    stream.cancel("gone")
+                    return 0, 0
+                sent += len(chunk)
+                if not stream.send_body(chunk, BODY_STALL_SEC):
+                    while True:           # 창이 닫혔다 — 콘솔의 답(거절·끊김)이 큐에 있나, 없으면 창이 안 열린 것
+                        try:
+                            pre.append(stream.get(timeout=0))
+                        except queue.Empty:
+                            break
+                    if not pre:
+                        stream.cancel("body_stall")
+                        return fail(504, "콘솔이 요청 본문을 받아 가지 않는다")
+                    break
+            else:
+                stream.send_end()
+        finally:
+            if n:
+                handler.connection.settimeout(prev)
+    except TimeoutError:                  # 브라우저가 본문을 보내다 `BODY_IDLE_SEC` 넘게 멈췄다
+        stream.cancel("body_timeout")
+        return fail(408, "요청 본문이 오다 멈췄다 — 다시 보낸다")
     except relayproto.Closed:
         return fail(502, "콘솔과의 연결이 끊겼다")
     item = _next_item(handler, stream, pre, time.monotonic() + relayproto.RESP_HEAD_TIMEOUT)
@@ -1052,12 +1129,18 @@ def _forward(handler, stream, target, n, out):
     if kind == "gone":
         stream.cancel("gone")
         return 0, 0
+    if kind == "cancel" and val == "off":     # 콘솔이 사외 길을 끄는 사이 온 요청 — 연결 없음과 같은 답
+        return fail(503, NO_LINK_MESSAGE, (("Retry-After", "5"),))
+    if kind == "cancel" and val == "busy":    # 콘솔 쪽 스트림 자리가 찼다 — 서버 쪽 자리 없음과 같은 답
+        return fail(503, "동시에 열 수 있는 요청을 넘었다 — 잠시 뒤 다시", (("Retry-After", "2"),))
     if kind in ("closed", "cancel"):
         return fail(502, "콘솔과의 연결이 끊겼거나 콘솔이 요청을 거절했다")
     if kind != "head" or val["status"] < 200:
         stream.cancel("bad_head")
         return fail(502, "콘솔의 응답 머리가 틀리다")
     status = val["status"]
+    # 길이를 단 응답은 잘려도 브라우저가 모자란 길이로 안다 — RST 는 길이가 없을 때만 쓴다(RST 는 커널에 남은 본문까지 버린다)
+    has_len = any(str(k).lower() == "content-length" for k, _v in val["headers"])
     try:
         handler.send_response(status)
         for k, v in relayproto.response_headers(val["headers"], target.split("?", 1)[0]):
@@ -1075,12 +1158,27 @@ def _forward(handler, stream, target, n, out):
             elif kind == "gone":
                 stream.cancel("gone")
                 break
-            else:                         # end · cancel · closed — 어느 쪽이든 여기서 끝
+            elif kind == "end":
+                break
+            else:                         # cancel · closed — 본문이 중간에 끊겼다
+                if not has_len:
+                    _abort(handler)
                 break
     except OSError:                       # 브라우저에 쓰다 끊겼다
         stream.cancel("gone")
         return status, 0
     return status, nbytes
+
+
+def _abort(handler):
+    """브라우저 연결을 끝 표시 없이 RST 로 끊는다. 이 서버의 응답은 HTTP/1.0 이라 `Content-Length` 가 없으면 본문 끝이 곧
+    연결 닫힘이다 — 보통대로 닫으면(FIN) 브라우저와 앞단 nginx 가 잘린 본문을 다 받은 것으로 안다. 소켓을 여기서 닫아야
+    요청 처리 뒤 서버가 하는 `shutdown(SHUT_WR)`(FIN)보다 RST 가 먼저 나간다(그 `shutdown` 은 닫힌 소켓에 던지고 삼켜진다)."""
+    try:
+        handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        handler.connection.close()
+    except OSError:
+        pass
 
 
 PREFLIGHT_MAX_AGE = "600"

@@ -51,7 +51,9 @@ def claim(user_id, token_id, label="타워", chan=None, **kw):
     kw.setdefault("prefix", f"/c/user{user_id}")
     kw.setdefault("conn_id", "0" * 16)
     kw.setdefault("key", b"k" * 32)
-    return relay.HUB.claim(user_id, token_id, label, chan or FakeChan(), **kw)
+    link = relay.HUB.claim(user_id, token_id, label, chan or FakeChan(), **kw)
+    link.mark_upgraded()                                     # `connect` 가 101 을 다 쓴 자리
+    return link
 
 
 @pytest.fixture
@@ -1179,7 +1181,8 @@ def test_link_drop_mid_body_ends_the_response(run):
     _open(run, fn)
     b = _browse(run, "/c/alice/x")
     assert b.status == 200
-    assert b.read_all() == b"part"
+    got, reset = _drain(b)                                   # 깨끗한 EOF 가 아니라 RST — 잘린 본문이 다 받은 것으로 안 보인다
+    assert reset and b"part".startswith(got)
     b.close()
 
 
@@ -1766,3 +1769,176 @@ def test_ticket_waits_for_the_32_cap_too():
     normal[0].release()                                                        # 보통 스트림 하나가 놓이면
     th.join(5)
     assert res == ["opened"] and len(link.streams) == relayproto.MAX_STREAMS   # 표 요청이 그 자리를 받는다
+
+
+# ── 리뷰 Minor 묶음(이슈 #20014) ────────────────────────────────────
+
+def _revoke_now(user_id):
+    """훅이 그 자리에서 불린 것처럼 허용을 거둔다(서버 스레드에서 부르므로 DB 연결은 따로 연다)."""
+    from server import db
+    conn = db.connect()
+    try:
+        relay.revoke_grant(conn, user_id)
+    finally:
+        conn.close()
+
+
+def test_unupgraded_link_close_sends_no_frame_and_is_not_served():    # 1 — 101 전에는 프레임을 하나도 안 쓴다
+    chan = FakeChan()
+    link = relay.HUB.claim(5, 1, "타워", chan, login="u5", prefix="/c/u5", conn_id="0" * 16, key=b"k" * 32)
+    assert relay.HUB.get(5) is None                          # 101 전 연결에는 문지기가 REQ 를 싣지 않는다
+    link.close("revoked")
+    assert not chan.closed and chan.sent == []                # close 프레임을 안 썼다
+
+
+def test_hook_before_101_is_a_plain_http_refusal(run, monkeypatch):    # 1 — 101 을 쓰기 전에 닫혔으면 HTTP 오류만
+    r = run
+    r.grant(r.alice, r.tid_a)
+    real = relay._still_valid
+
+    def hook_fires(link):
+        _revoke_now(link.user_id)
+        return real(link)
+    monkeypatch.setattr(relay, "_still_valid", hook_fires)
+    c = r.console(r.tok_a)
+    assert c.status == 403 and c.body["error"] == "relay_not_allowed"
+
+
+def test_hook_during_101_write_sends_no_close_frame_before_101(run, monkeypatch):   # 1 — 101 앞에 close 프레임이 끼지 않는다
+    r = run
+    r.grant(r.alice, r.tid_a)
+    real = relay._write_101
+
+    def hook_fires(handler, *a):
+        _revoke_now(r.alice)
+        return real(handler, *a)
+    monkeypatch.setattr(relay, "_write_101", hook_fires)
+    c = r.console(r.tok_a)                                   # 머리가 깨지면 여기서 던진다
+    assert c.status == 101
+    assert c.wait_closed(3)
+    assert getattr(c.closed_exc, "code", None) == 1006       # close 프레임 없이 끊겼다(101 뒤에 쓸 일도 없었다)
+    assert c.frames == []
+
+
+class _StuckPingChan(FakeChan):
+    """ping 보내기가 막히는 채널 — 보내기 잠금을 남이 쥐었거나 콘솔이 안 읽는 자리."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def ping(self):
+        self.release.wait(10)
+
+    def close(self, code=1000, reason=""):
+        super().close(code, reason)
+        self.release.set()
+
+
+@pytest.mark.parametrize("rx_alive", [False, True])
+def test_stuck_ping_does_not_stop_the_dead_check(monkeypatch, rx_alive):   # 2
+    monkeypatch.setattr(relayproto, "PING_SEC", 0.1)
+    monkeypatch.setattr(relayproto, "DEAD_SEC", 0.6)
+    chan = _StuckPingChan()
+    link = claim(6, 1, chan=chan)
+    stop = threading.Event()
+    if rx_alive:                                             # 콘솔이 보내기는 계속한다 — 그래도 ping 이 못 나가면 죽은 연결
+        def feed():
+            while not stop.is_set():
+                chan.last_rx = time.monotonic()
+                time.sleep(0.05)
+        threading.Thread(target=feed, daemon=True).start()
+    threading.Thread(target=link._timer, daemon=True).start()
+    try:
+        assert wait_until(lambda: link.closed, 4)
+    finally:
+        stop.set()
+        chan.release.set()
+        link.close("test", graceful=False)
+
+
+def test_unread_counter_survives_concurrent_add_and_consume():       # 3 — 읽기 루프와 문지기가 함께 고친다
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)                              # 스레드를 자주 바꿔 읽고-고치고-쓰기 사이를 벌린다
+    try:
+        link = claim(8, 1)
+        s = link.open_stream()
+        s.head_seen = True
+        base = 200_000
+        for _ in range(base // 1000):
+            link._dispatch(relayproto.RESP_BODY, s.id, b"x" * 1000)
+        n = 20_000
+
+        def add():
+            for _ in range(n):
+                link._dispatch(relayproto.RESP_BODY, s.id, b"x")
+
+        def take():
+            for _ in range(n):
+                s.consumed(1)
+        ts = [threading.Thread(target=add), threading.Thread(target=take)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(60)
+    finally:
+        sys.setswitchinterval(old)
+    assert s._unread == base
+
+
+def _drain(b):
+    """응답 끝까지 읽는다 → `(받은 것, 끊김이 RST 였나)` — 깨끗한 EOF 면 False."""
+    out = b._buf
+    b._buf = b""
+    while True:
+        try:
+            got = b.sock.recv(65536)
+        except ConnectionResetError:
+            return out, True
+        if not got:
+            return out, False
+        out += got
+
+
+def test_console_cancel_mid_body_is_not_a_clean_end(run):           # 4 — 길이 없는 응답이 중간에 끊기면 RST
+    def fn(c, sid, req):
+        c.respond(sid, 200, [("Content-Type", "text/event-stream")], chunks=[b"part"], end=False)
+        time.sleep(0.2)
+        c.chan.send(relayproto.CANCEL, sid, b'{"why":"stop"}')
+    _open(run, fn)
+    b = _browse(run, "/c/alice/events")
+    assert b.status == 200 and b.header("Content-Length") is None
+    _, reset = _drain(b)
+    b.close()
+    assert reset
+
+
+def test_normal_end_without_length_is_a_clean_end(run):             # 4 — 정상 RESP_END 는 그대로 깨끗이 끝난다
+    _open(run, lambda c, sid, req: c.respond(sid, 200, [("Content-Type", "text/plain")], chunks=[b"a", b"b"]))
+    b = _browse(run, "/c/alice/x")
+    assert _drain(b) == (b"ab", False)
+    b.close()
+
+
+def test_stalled_request_body_is_408(run, monkeypatch):              # 5 — 본문을 보내다 멈춘 브라우저
+    monkeypatch.setattr(relay, "BODY_IDLE_SEC", 0.5, raising=False)
+    c = _open(run)
+    b = _browse(run, "/c/alice/upload", method="POST", headers=[("Content-Length", "100")], body=b"x" * 10,
+                read_head=False)
+    b.sock.settimeout(5)
+    b.read_head()
+    assert b.status == 408
+    b.close()
+    assert wait_until(lambda: c.frames_of(relayproto.CANCEL))
+    assert json.loads(c.frames_of(relayproto.CANCEL)[0][2])["why"] == "body_timeout"
+
+
+@pytest.mark.parametrize("why, code, retry", [("off", 503, "5"), ("busy", 503, "2"), ("nope", 502, None)])
+def test_console_refusal_before_head_maps_off_and_busy_to_503(run, why, code, retry):   # 6 — 스위치 끔 경합·자리 없음
+    _open(run, lambda c, sid, req: c.chan.send(relayproto.CANCEL, sid, json.dumps({"why": why}).encode()))
+    b = _browse(run, "/c/alice/x")
+    assert b.status == code and b.header("Retry-After") == retry
+    body = _drain(b)[0].decode("utf-8")
+    b.close()
+    if why == "off":
+        assert relay.NO_LINK_MESSAGE in body

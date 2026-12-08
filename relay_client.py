@@ -41,11 +41,12 @@ import teamver
 import tlsserve
 import tracker
 
-K_ENABLED = "relay.enabled"
-K_OWNER = "relay.owner_login"
+K_ENABLED = notify.RELAY_ENABLED_KEY      # 정본은 `notify`(알림이 이 모듈 없이 읽는다)
+K_OWNER = notify.RELAY_OWNER_KEY
 
 SWITCH_POLL_SEC = 5.0        # 연결이 없을 때 스위치를 읽는 주기
 LIVE_POLL_SEC = 2.0          # 산 연결 동안 감시 스레드가 스위치·토큰을 읽는 주기
+OFF_DRAIN_SEC = 5.0          # 스위치를 끈 뒤 받던 요청(끄기 POST 자신 포함)이 끝나기를 기다리는 상한
 CONNECT_TIMEOUT = 10         # TCP·TLS 맞잡기 상한
 HEAD_TIMEOUT = 15            # 연결 요청에 대한 응답 머리를 기다리는 상한
 MAX_BAD_REQ = 3              # 한 연결에서 이만큼 틀리면 연결을 닫는다
@@ -56,6 +57,11 @@ SLOW_RETRY_SEC = 300.0
 STATES = ("off", "connecting", "up", "down", "taken", "waiting_grant", "token_refused", "upgrade", "unsupported")
 
 _TRUE = ("1", "true", "on", "yes")
+
+
+def is_on(value):
+    """설정 값 하나(`relay.enabled` 등)가 켜짐인가 — 스위치를 읽는 모든 자리(이 모듈·`notify`)의 한 판정."""
+    return str(value or "").strip().lower() in _TRUE
 _LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _CONN_RE = re.compile(r"[0-9a-f]{16}")
 _NONCE_RE = re.compile(r"[0-9a-f]{32}")
@@ -161,12 +167,15 @@ def verify_req(link, req, stream, last_stream, owner, switch_on):
     return ""
 
 
-def outside_base(conn=None):
+def outside_base(conn=None, *, owner=None):
     """사외 주소의 뿌리 — `[team] url` + `/c/` + `relay.owner_login` 소문자. 하나라도 없으면 빈 값.
 
-    어느 프로세스든 읽는다(알림 링크를 지을 때 — 중계 스레드의 메모리가 아니다). `conn` 이 없으면 콘솔 DB 를 읽기 전용으로 읽는다."""
+    어느 프로세스든 읽는다(알림 링크를 지을 때 — 중계 스레드의 메모리가 아니다). `owner` 를 주면 그 값을 쓰고(설정을 이미 읽은
+    부르는 쪽 — `notify._outside_pair`), `conn` 이 있으면 그 연결로, 둘 다 없으면 콘솔 DB 를 읽기 전용으로 읽는다."""
     base = (teamapi.url() or "").rstrip("/")
-    if conn is not None:
+    if owner is not None:
+        pass
+    elif conn is not None:
         owner = tracker.setting_get(conn, K_OWNER, "")
     else:
         owner = _read_switch()[1]
@@ -199,7 +208,7 @@ def _read_switch():
             c.close()
     except sqlite3.Error:
         return False, ""
-    return str(rows.get(K_ENABLED, "")).strip().lower() in _TRUE, str(rows.get(K_OWNER, "")).strip()
+    return is_on(rows.get(K_ENABLED)), str(rows.get(K_OWNER, "")).strip()
 
 
 def _turn_off():
@@ -458,6 +467,20 @@ class _Link:
         except OSError:
             pass
         self.client._poke()
+
+    def drain_close(self, why, grace=None):
+        """받던 요청이 끝나기를 `grace`(기본 `OFF_DRAIN_SEC`)까지 기다렸다가 닫는다 — 스위치를 끌 때(이슈 #20014).
+
+        사외 화면에서 끄기를 누르면 그 POST 자신이 이 연결의 스트림이라, 곧바로 닫으면 끄기 답이 502 로 끝났다. 기다리는 동안
+        새 요청은 `_on_req` 가 스위치를 다시 읽어 `CANCEL off` 로 거절한다(서버가 503 으로 안내한다). 긴 대기(`wait=1`, 최대 20초)
+        처럼 끝나지 않는 스트림은 상한에서 끊는다."""
+        deadline = time.monotonic() + (OFF_DRAIN_SEC if grace is None else grace)
+        while time.monotonic() < deadline and not self.done.is_set():
+            with self._lk:
+                if not self.streams:
+                    break
+            self.done.wait(0.05)
+        self.close(why)
 
     def _send_close(self, code, why):
         try:
@@ -824,7 +847,7 @@ class RelayClient:
             gen = self._gen_now()
             on, owner = self._switch()
             if not on or owner.lower() != link.login.lower():
-                return link.close("off")
+                return link.drain_close("off")
             if _token_fp() != fp:
                 return link.close("token_changed")
             if time.monotonic() - link.chan.last_rx > relayproto.DEAD_SEC:

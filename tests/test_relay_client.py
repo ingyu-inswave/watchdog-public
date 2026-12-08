@@ -221,6 +221,8 @@ def make_handler(calls, big_done):
                 finally:
                     big_done.set()
                 return
+            if self.path == "/slow":                    # 받던 요청이 끝나기 전에 스위치를 끄는 경합(이슈 #20014)
+                time.sleep(1.0)
             self._send(f"hello {self.path} prefix={tlsserve.relay_prefix(self)} host={self.headers.get('Host')} "
                        f"probe={self.headers.get('X-Probe')} origin={tlsserve.relay_origin(self)}".encode())
 
@@ -621,6 +623,34 @@ def test_switch_checked_per_request(env, monkeypatch):
     assert link.wait_cancel(2) == "off"
     assert env.calls == [("GET", "/x")]
     assert not link.closed.is_set()                     # 거절만 했다 — 닫는 것은 감시 스레드 몫
+
+
+def test_switch_off_lets_in_flight_request_finish(env, monkeypatch):
+    """이슈 #20014 — 사외 화면에서 끄면 그 POST 자신이 이 연결의 스트림이다. 끄기는 받던 요청을 마치고(200) 닫고, 그 사이
+    새 요청은 `CANCEL off` 로 거절한다. 예전엔 곧바로 닫아 받던 요청이 502 로 끝났다."""
+    monkeypatch.setattr(relay_client, "LIVE_POLL_SEC", 0.1)
+    fs, c, link = env.up()
+    link.req(1, target="/slow")
+    assert wait_until(lambda: ("GET", "/slow") in env.calls, 3)
+    env.set(False)
+    time.sleep(0.3)                                     # 감시 스레드가 끔을 본다
+    link.req(2)
+    assert link.wait_cancel(2) == "off"
+    assert link.result(1)[0] == 200
+    assert wait_until(lambda: link.closed.is_set(), 3)
+
+
+def test_switch_off_drain_has_a_ceiling(env, monkeypatch):
+    """끝나지 않는 스트림(긴 대기)은 `OFF_DRAIN_SEC` 에서 끊는다 — 끄기가 무한정 늦지 않는다."""
+    monkeypatch.setattr(relay_client, "LIVE_POLL_SEC", 0.1)
+    monkeypatch.setattr(relay_client, "OFF_DRAIN_SEC", 0.3)
+    fs, c, link = env.up()
+    link.req(1, target="/slow")
+    assert wait_until(lambda: ("GET", "/slow") in env.calls, 3)
+    t0 = time.monotonic()
+    env.set(False)
+    assert wait_until(lambda: link.closed.is_set(), 3)
+    assert time.monotonic() - t0 < 0.95                 # 받던 요청(1초)을 다 기다리지 않았다
 
 
 def test_switch_off_closes_within_5s(env, monkeypatch):

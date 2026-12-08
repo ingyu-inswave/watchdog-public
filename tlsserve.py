@@ -237,6 +237,10 @@ class Server(ThreadingHTTPServer):
         def run():
             try:
                 socketserver.BaseServer.finish_request(self, sock, addr)
+            except ConnectionError:
+                # 받는 쪽(사외 길 브라우저 — 중계가 떠남을 알면 소켓쌍을 닫는다)이 먼저 끊었다. TLS 길(`finish_request`)과
+                # 같이 traceback 을 journal 에 남기지 않는다(이슈 #20014). 핸들러 자신의 버그는 아래로 간다.
+                pass
             except Exception:       # socketserver.process_request_thread 와 같은 처리
                 self.handle_error(sock, addr)
             finally:

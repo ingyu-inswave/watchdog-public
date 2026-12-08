@@ -64,6 +64,16 @@ def _chain(node, up):
 
 _ADDR_STRINGS = ("x-forwarded-for", "x-real-ip")
 
+# 이름 단 예외(이슈 #20014) — (파일, 상수 이름). 그 상수에 머리 이름 글자를 **대입하는 자리 하나**만 허용한다. 사외 길 중계는
+# 브라우저가 실어 보낸 출처 주소 머리를 콘솔로 넘기지 않으려고 지우는 목록에 그 이름을 든다 — 읽어서 권한을 가르는 자리가 아니다.
+# 상수가 지우는 목록 밖에서 쓰이지 않는지는 `test_drop_only_exception_is_used_only_to_drop` 가 잰다.
+_DROP_ONLY = {("relayproto.py", "DROP_SOURCE_ADDR_HEADER")}
+
+
+def _drop_only_assign(rel, anc):
+    return isinstance(anc, ast.Assign) and any(
+        isinstance(t, ast.Name) and (rel, t.id) in _DROP_ONLY for t in anc.targets)
+
 
 def _address_hits(rel, tree):
     """출처 주소를 읽는 자리 — `client_address` 이름·속성·문자열, `X-Forwarded-For`·`X-Real-IP` 머리 이름.
@@ -92,6 +102,8 @@ def _address_hits(rel, tree):
             continue
         ok = False
         for anc in _chain(node, up):
+            if _drop_only_assign(rel, anc):
+                ok = True
             if rel == "auth.py" and isinstance(anc, ast.FunctionDef) and anc.name == "audit_ip":
                 ok = True
             if isinstance(anc, ast.Call) and getattr(anc.func, "attr", getattr(anc.func, "id", "")) == "audit_ip" \
@@ -130,6 +142,26 @@ def test_address_net_catches_the_shapes():
         "def other(headers):\n    return headers.get('X-Forwarded-For', '')\n"))
     # audit_ip 호출이라도 함수 자리만 인자가 아니다 — 다른 호출의 인자는 안 된다
     assert _address_hits("console.py", ast.parse("def f(self):\n    return who(self.client_address[0])\n"))
+    # 이름 단 예외: 그 파일의 그 상수 대입만 — 다른 파일·다른 이름·읽는 자리는 그대로 걸린다(이슈 #20014)
+    assert not _address_hits("relayproto.py", ast.parse("DROP_SOURCE_ADDR_HEADER = 'x-real-ip'\n"))
+    assert _address_hits("console.py", ast.parse("DROP_SOURCE_ADDR_HEADER = 'x-real-ip'\n"))
+    assert _address_hits("relayproto.py", ast.parse("OTHER = 'x-real-ip'\n"))
+    assert _address_hits("relayproto.py", ast.parse("def f(h):\n    return h.get('x-real-ip')\n"))
+
+
+def test_drop_only_exception_is_used_only_to_drop():
+    """이름 단 예외 상수는 지우는 목록(`REQ_DROP`)에만 든다 — 머리를 읽는 데 쓰이면 예외의 뜻이 깨진다."""
+    import relayproto
+    for rel, name in _DROP_ONLY:
+        tree = ast.parse((WD / rel).read_text(encoding="utf-8"))
+        uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)]
+        up = _parents(tree)
+        for n in uses:
+            owner = next((a for a in _chain(n, up) if isinstance(a, ast.Assign)), None)
+            assert owner is not None and any(isinstance(t, ast.Name) and t.id == "REQ_DROP" for t in owner.targets), \
+                f"{rel}:{n.lineno} — {name} 이 지우는 목록 밖에서 쓰인다"
+        assert uses, f"{rel} 에 {name} 쓰임이 없다 — 예외를 지워라"
+    assert relayproto.DROP_SOURCE_ADDR_HEADER in relayproto.REQ_DROP
 
 
 # ── 3. 역할 문자열 비교는 people.py 안에만 ───────────────────────────────────
