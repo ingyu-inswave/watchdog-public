@@ -55,7 +55,7 @@ def _long(short, role, names):
 
 
 def hosts_of(key):
-    """그 저장소 게이트 장비 이름 → short·long·fallback·laptop 사전(판단 16). 원격 게이트(remote-run)가 있으면 그 첫
+    """그 저장소 게이트 장비 이름 → short·long·fallback·laptop 사전(판단 16). 원격 게이트(등록 PC 보내기 `bin/pc-run`)가 있으면 그 첫
     장비, 아니면 이 머신. 같이 도는 노트북 레인이 있는 저장소는 laptop 에 노트북 긴 이름. 사이트 이름은
     `config.dash_machine_names()`(없으면 대시보드 기본 이름)에서 — 코드에 적지 않는다. 예외는 빈 이름들."""
     try:

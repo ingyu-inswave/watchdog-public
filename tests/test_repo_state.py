@@ -825,7 +825,7 @@ def test_자동_처리가_꺼졌으면_사람이_승인한다고_말한다(w):
 
 def test_사람_없이_도는_일_목록(w, monkeypatch):
     path = w.repo("aa", manifest(
-        "가나", "[gate.remote]", 'client = "bin/rr"', 'args = ["t", "--wait"]',
+        "가나", "[gate.remote]", 'client = "bin/pc-run"', 'args = ["t", "--wait"]',
         "[gate.skip_check]", 'cmd = ["bin/short"]', 'marks = ["ok"]',
         "[submit]", 'gate = ["bin/submit"]', 'marks = ["ok"]', BATCH,
         "[deploy]", 'cmd = ["bin/d", "-x"]',
@@ -838,7 +838,7 @@ def test_사람_없이_도는_일_목록(w, monkeypatch):
     tracker.batch_job_create(w.conn, "repo.aa.note", "", "요약", enabled=False, repo_key="aa", trigger="merge")
     assert w.judge("aa")["auto"] == [
         {"when": repo_state.GATE_WHEN + " · 원격 장비가 먼저, 안 되면 이 PC", "what": "머지 게이트",
-         "cmd": "bin/rr t --wait\nbin/t --all"},
+         "cmd": "bin/pc-run t --wait\nbin/t --all"},
         {"when": "시험을 건너뛴 머지에서", "what": "짧은 점검", "cmd": "bin/short"},
         {"when": "시험이 실패하거나 충돌하면 · 그 브랜치 폴더에서 권한 확인 없이 뜬다", "what": "고치는 Claude 세션",
          "cmd": ""},

@@ -1,5 +1,36 @@
 [
  {
+  "rel": 84,
+  "source": "cec4bb7c964c242389f091a5ff745c58948aca36",
+  "published": "2026-12-13",
+  "merges": [
+   {
+    "issue": 20396,
+    "pan": 0,
+    "sha8": "cec4bb7c",
+    "at": "2026-12-12T22:49:17+09:00",
+    "q": 2783,
+    "title": "main 전체 시험 빨강 — tests/test_talk_media_js.py::test_pinch_on_overlay_leaves_talk_fz"
+   },
+   {
+    "issue": 20394,
+    "pan": 2,
+    "sha8": "8b3d8e8e",
+    "at": "2026-12-12T20:13:05+09:00",
+    "q": 2781,
+    "title": "대화 화면 두 손가락 확대·축소를 어디서나 되게 — 지금은 서랍 쪽에서만 먹는다"
+   },
+   {
+    "issue": 20228,
+    "pan": 6,
+    "sha8": "97d22348",
+    "at": "2026-12-12T19:28:32+09:00",
+    "q": 2780,
+    "title": "PC 풀 — 무거운 실행과 세션을 여러 PC로 나눠 처리량을 올린다"
+   }
+  ]
+ },
+ {
   "rel": 83,
   "source": "b7e2c2c2233d700e1539c22d6e54926bd4fbb13d",
   "published": "2026-12-12",

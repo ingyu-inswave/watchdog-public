@@ -1146,6 +1146,8 @@ PC_SSH_BIN = os.environ.get("WATCHDOG_PC_SSH") or "ssh"
 # 워커의 로컬 한 번도 같은 `M` 을 잡는다)와 원격 끄기 표지 파일(있으면 PC 로 안 보낸다 — 머지 워커도 본다).
 PCRUN_SLOT_DIR = os.environ.get("WATCHDOG_PCRUN_SLOTS") or wdhome.path("pcrun-slots")
 PCRUN_OFF = wdhome.path("pcrun-off")
+# 머지 게이트 `[gate.remote] client` 중 원격으로 보내는 유일한 값(이슈 #20228 판 6) — 다른 client 는 로컬로 돈다.
+PCRUN_CLIENT = "bin/pc-run"
 
 # 보관 정책 대장(`retention`, 이슈 #2325)의 측정 기록 자리와 전이 상태. 기록(`measure.jsonl`)은 하루 한 줄씩 쌓는
 # append-only 이고 지우지 않는다 — 이 디렉터리 자체가 대장의 한 자리다(「알림만」). 전이 상태는 selfcheck·home 상태

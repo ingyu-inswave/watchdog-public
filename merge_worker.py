@@ -102,22 +102,16 @@ STAGED_WAIT_SEC = 5.0
 GATE_TIMEOUT_SEC = 1200
 # 빨강이 난 시험만 base 에서 다시 도는 시한(`_against_base`, 이슈 #20121) — `[gate.quick]` 저장소의 예산에 얹힌다(`gate_budget`).
 BASE_RERUN_TIMEOUT_SEC = 600
-# 원격 게이트(이슈 #803, spec 9.2) — 무거운 게이트를 원격 호스트에서 돌린다(호스트 목록은 아래 `REMOTE_RUN_CONFIG`
-# 의 `hosts` — 2026-12-09 기준 `lg` 하나다. 처음에는 팀 서버 143 이었다). 켜는 조건은
-# `_remote_enabled`, 원격 마감은 `config.MERGE_REPOS[*]["remote"]["args"]` 의 `--deadline` 이다.
-# 타워 쪽 자리 셋(설정·킬 스위치·세마포어 a)은 EdgeSquare `tools/remote-run/tconf.py` 의
-# 기본 자리와 같다. 세마포어 a 는 batch 의 로컬 실행도 같은 파일을 flock 한다 — 타워의 무거운
-# 로컬 실행은 머지와 batch 를 합쳐 한 건이다. claude-home 은 노트북(#1026) — 자리 셋은 spec 의
-# remote 키(config/off/sem)가 쥐고, 키가 없는 edge 가 이 상수를 쓴다.
-# 클라이언트가 `PCRUN_CLIENT`(관제소의 등록 PC 보내기, 이슈 #20228 판 3)면 remote-run 설정 파일을 보지 않는다 — 트리에
-# 실행 파일로 있고 끄기 표지(`config.PCRUN_OFF`)가 없으면 켜진다. 원격 실패 뒤 로컬 한 번은 세마포어 a 대신 타워의
-# 머지 자리(`pcrun.slot_path("M")`)를 잡는다 — `bin/pc-run` 이 타워에서 돌 때 쥐는 그 자리다. 이 갈래의 예산은
-# 마감 + 여유 = 게이트 시한(1170 + 30 = 1200)이고, 로컬 몫 600 은 실패가 600초보다 많이 남겼을 때만 쓰인다.
-REMOTE_RUN_CONFIG = os.path.expanduser("~/.config/remote-run/config.json")
-REMOTE_RUN_OFF = os.path.expanduser("~/.config/remote-run/off")
-REMOTE_RUN_SEM_A = os.path.expanduser("~/.local/state/remote-run/local-a.lock")
-# 관제소의 등록 PC 보내기 클라이언트(이슈 #20228 판 3) — 저장소 선언 `[gate.remote] client` 가 이 값이면 위 갈래다.
-PCRUN_CLIENT = "bin/pc-run"
+# 원격 게이트(이슈 #803, spec 9.2) — 무거운 게이트를 원격(등록 PC)에서 돌린다. 켜는 조건은 `_remote_enabled`, 원격
+# 마감은 `config.MERGE_REPOS[*]["remote"]["args"]` 의 `--deadline` 이다. 클라이언트는 `PCRUN_CLIENT`(관제소의
+# 등록 PC 보내기, 이슈 #20228 판 3) 하나뿐이다 — 트리에 실행 파일로 있고 끄기 표지(`config.PCRUN_OFF`)가 없으면 켜진다.
+# 옛 remote-run(EdgeSquare 호스트 실행기) 갈래는 판 6(이슈 #20228)에서 걷었다 — 설정 파일·킬 스위치·세마포어 a 를
+# 더 읽지 않고, `PCRUN_CLIENT` 가 아닌 클라이언트를 선언한 저장소는 원격 없이 로컬로 돈다(`_foreign_client_warning`).
+# 원격 실패 뒤 로컬 한 번은 타워의 머지 자리(`pcrun.slot_path("M")`)를 잡는다 — `bin/pc-run` 이 타워에서 돌 때 쥐는
+# 그 자리다. 이 갈래의 예산은 마감 + 여유 = 게이트 시한(1170 + 30 = 1200)이고, 로컬 몫 600 은 실패가 600초보다
+# 많이 남겼을 때만 쓰인다.
+# 관제소의 등록 PC 보내기 클라이언트(이슈 #20228 판 3) — 저장소 선언 `[gate.remote] client` 가 이 값이어야 원격이다.
+PCRUN_CLIENT = config.PCRUN_CLIENT
 # 게이트 예산(GATE_TIMEOUT_SEC)은 셋으로 쓴다. 로컬 한 번의 몫이 450초(타워 p90 334초에 여유)고,
 # 원격 마감(config 의 `--deadline`)은 예산에서 그 몫과 여유 30초를 뺀 720초다. 원격이 인프라로
 # 실패했을 때 남은 예산이 이 몫보다 크면 로컬로 한 번 돌고, 아니면 보류한다(`_after_remote_failure`).
@@ -143,8 +137,8 @@ DRAIN_WALL_SEC = 90 * 60
 DRAIN_WALL_MARGIN_SEC = 300
 # 예산 시계. 테스트가 이 이름을 덮어 시간을 흘린다 — 부를 때 모듈 전역으로 읽는다.
 _clock = time.monotonic
-# 원격 클라이언트의 인프라 끝 줄 모양 — EdgeSquare `tools/remote-run/lines.py` 의 infra 와 `pcrun.infra_line`(이슈 #20228).
-_INFRA_PREFIXES = ('REMOTE-RUN 인프라 실패 — ', 'PC-RUN 인프라 실패 — ')
+# 원격 클라이언트의 인프라 끝 줄 모양 — `pcrun.infra_line`(이슈 #20228). 옛 remote-run 의 `REMOTE-RUN 인프라 실패 — ` 는 걷었다(판 6).
+_INFRA_PREFIXES = ('PC-RUN 인프라 실패 — ',)
 _INFRA_TAIL = re.compile(r'\. 빨강이 아니다\..*\Z')
 # 게이트 연속 보류의 상한 — 이 횟수째 보류는 경합 실패로 내려간다.
 HOLD_LIMIT = 3
@@ -1897,9 +1891,9 @@ def _save_gate_log(rid, text):
 
 # ── 원격 게이트(이슈 #803, spec 9.2) ─────────────────────────────────────────
 #
-# 원격 클라이언트(EdgeSquare `bin/remote-run esq-test --priority merge …`)는 스스로 로컬로
+# 원격 클라이언트(관제소 `bin/pc-run esq-test --priority merge …`)는 스스로 로컬로
 # 폴백하지 않는다. esq-test 의 0·1·2 는 그대로 돌려주고, 그 밖은 모두 69 와 인프라 끝 줄
-# `REMOTE-RUN 인프라 실패 — <사유>. 빨강이 아니다. …` 이다. 69 는 빨강이 아니므로 run_gate 가
+# `PC-RUN 인프라 실패 — <사유>. 빨강이 아니다. …` 이다. 69 는 빨강이 아니므로 run_gate 가
 # 남은 예산으로 로컬 한 번과 보류를 가른다. 보류는 `보류:` 요약으로 process 에 가서 행을
 # approved 로 되돌리고(다음 tick 에 다시 집는다), 세 번 연속이면 경합으로 내린다.
 
@@ -1971,39 +1965,36 @@ def _fallback_tail(summary):
     return summary[i + len(" — "):] if i >= 0 else ""
 
 
-def _remote_place(remote, key, default):
-    """원격 자리 하나 — spec 의 `remote[key]`(`~` 풂)가 있으면 그것, 없으면 default. default 는
-    부르는 쪽이 부를 때 모듈 전역에서 읽어 넘긴다(conftest·테스트가 상수를 덮는다)."""
-    return os.path.expanduser(remote[key]) if remote.get(key) else default
+def _foreign_client_warning(spec):
+    """`[gate.remote]` 의 client 가 `PCRUN_CLIENT` 가 아니면 게이트 로그에 적을 경고 한 줄(끝 개행 포함), 아니면 빈 문자열.
+    선언 오류가 아니다 — fork 저장소가 옛 클라이언트(`bin/remote-run`)를 아직 선언해도 큐는 선다. 원격 없이 이 머신에서 돈다."""
+    remote = spec.get("remote")
+    if not remote or remote.get("client") == PCRUN_CLIENT:
+        return ""
+    return (f"머지 워커: [gate.remote] client `{remote.get('client')}` 는 지원하지 않는다"
+            f"(`{PCRUN_CLIENT}` 만 쓴다) — 원격 없이 이 머신에서 게이트를 돈다\n")
 
 
 def _remote_enabled(spec, gate_root):
-    """원격 게이트가 켜졌나 — 넷이 모두 참이어야 한다(spec 9.2). spec 에 `remote` 가 있고,
-    게이트 워크트리(M 의 트리)에 클라이언트가 실행 파일로 있고, 타워 설정이 있고, 킬
-    스위치(off)가 없다. 트리에 클라이언트가 없으면 지금처럼 로컬로 돈다 — 그래서 EdgeSquare
-    쪽이 머지되는 순간 원격이 저절로 켜진다. 설정·킬 스위치 자리는 `remote` 의 config/off 키가
-    정하고, 키가 없으면 remote-run 상수다(`_remote_place`).
-
-    클라이언트가 `PCRUN_CLIENT` 면 설정 파일은 보지 않고 킬 스위치 기본 자리가 `config.PCRUN_OFF` 다(이슈 #20228 판 3)."""
+    """원격 게이트가 켜졌나 — 셋이 모두 참이어야 한다. spec 에 `remote` 가 있고 그 client 가 `PCRUN_CLIENT` 이고,
+    게이트 워크트리(M 의 트리)에 클라이언트가 실행 파일로 있고, 끄기 표지(`config.PCRUN_OFF`)가 없다. 트리에 클라이언트가
+    없으면 지금처럼 로컬로 돈다 — 그래서 저장소 쪽이 머지되는 순간 원격이 저절로 켜진다. 다른 client 는 켜지 않는다
+    (`_foreign_client_warning` 이 로그에 한 줄 남긴다)."""
     remote = spec.get("remote")
-    if not remote:
+    if not remote or remote["client"] != PCRUN_CLIENT:
         return False
     client = os.path.join(gate_root, remote["client"])
     if not (os.path.isfile(client) and os.access(client, os.X_OK)):
         return False
-    if remote["client"] == PCRUN_CLIENT:
-        return not os.path.exists(_remote_place(remote, "off", config.PCRUN_OFF))
-    return (os.path.isfile(_remote_place(remote, "config", REMOTE_RUN_CONFIG))
-            and not os.path.exists(_remote_place(remote, "off", REMOTE_RUN_OFF)))
+    return not os.path.exists(config.PCRUN_OFF)
 
 
-def _acquire_sem_a(timeout_sec, path=None):
-    """세마포어 a 를 `LOCK_EX | LOCK_NB` 로 1초마다 잡아 본다 → 열린 파일(닫으면 놓인다)
+def _acquire_sem_a(timeout_sec, path):
+    """`path` 의 잠금 파일을 `LOCK_EX | LOCK_NB` 로 1초마다 잡아 본다 → 열린 파일(닫으면 놓인다)
     또는 None(`_clock()` 이 시한을 넘겼다).
 
-    batch 의 로컬 실행(EdgeSquare `localrun.acquire`)과 같은 파일이다. 파이썬이 연 fd 는
-    자식에게 물려주지 않으므로 로컬 게이트가 남긴 gradle 데몬이 a 를 붙잡지 않는다."""
-    path = path or REMOTE_RUN_SEM_A
+    부르는 쪽이 타워의 머지 자리(`pcrun.slot_path("M")`)를 넘긴다. 파이썬이 연 fd 는
+    자식에게 물려주지 않으므로 로컬 게이트가 남긴 gradle 데몬이 잠금을 붙잡지 않는다."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     f = open(path, "a")
     try:
@@ -2403,7 +2394,7 @@ def _low_prio_prefix():
     return claude_run.low_prio_prefix()
 
 
-def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None):
+def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
     """게이트 명령을 타워에서 돌린다 → (초록?, 요약). 원격이 꺼진 경로와 원격 인프라 실패 뒤의
     로컬 한 번이 함께 쓴다.
 
@@ -2411,6 +2402,8 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None):
     `CLAUDECODE=1` 이 새어 들어와도 esq-test 가 143 으로 위임하지 않게 한다. 콘솔의 플러그인
     변수는 뺀다(`_gate_env`).
 
+    `warn` 은 gatelog 머리의 맨 앞에 붙는 경고 줄이다(`_foreign_client_warning`) — 원격 폴백 표지(`head`)와 달리
+    진행 표시를 폴백으로 바꾸지 않는다.
     `head` 는 gatelog 머리에만 붙는다(원격 사유 줄). **판정은 로컬 출력만 본다** — 원격 사유는
     클라이언트 출력의 끝 줄에서 뗀 글이라, 클라이언트가 원격 로그 본문을 찍다 죽으면 판정
     문자열(`gate_marks`)이 든 줄이 사유가 될 수 있다. 그 줄이 판정에 섞이면 로컬이 돌지 않은
@@ -2429,7 +2422,8 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None):
         if head:
             _progress_conn(None, lambda c: tracker.merge_progress_set(c, rid, gate_where="local",
                                                                        gate_note="fallback"))
-        live = _start_live(rid, head, spec)
+        live = _start_live(rid, warn + head, spec)
+    head = warn + head
     token = _LIVE.set(live)
     try:
         g = _run_gate_cmd([*_low_prio_prefix(), *spec["gate"]], cwd=gate_cwd, timeout=timeout, env=_gate_env())
@@ -2493,16 +2487,15 @@ def _remote_gate(spec, temp, gate_cwd, branch, rid, t0):
     - 로컬 한 번이 판정하면(초록이든 빨강이든) 그 요약 끝에 로컬 폴백 표지와 원격 사유를
       붙인다(`_fallback_note`) — 머지 큐에 폴백이 남는 자리는 이 요약뿐이다."""
     remote = spec["remote"]
-    pc = remote["client"] == PCRUN_CLIENT
     argv = [os.path.join(temp, remote["client"]), *remote["args"],
             "--label", f"merge #{rid} {branch}"]
-    if pc and spec["gate"][1:]:
+    if spec["gate"][1:]:
         argv += ["--", *spec["gate"][1:]]              # `bin/pc-run` 은 `--` 뒤를 PC 쪽 명령 끝에 잇는다(`--no-stop` 등)
     text, rc = _run_remote_client(argv, gate_cwd, t0, gate_budget(spec))
     if rc in (0, 1, 2):
         _save_gate_log(rid, text)                      # 판정 **전에**, 판정과 무관하게
         # pc-run 이 PC 를 바꿔 다시 보냈으면 앞 시도의 출력은 로그에만 — 판정·base 다시 돌기·flaky 는 마지막 시도 몫이다
-        return _judge(spec, pcrun.last_attempt(text) if pc else text, rc)
+        return _judge(spec, pcrun.last_attempt(text), rc)
     reason = _remote_reason(text, rc)
     remaining = gate_budget(spec) - (_clock() - t0)
     action, wait_cap = _after_remote_failure(remaining, local_share=remote_local_share(spec))
@@ -2513,7 +2506,7 @@ def _remote_gate(spec, temp, gate_cwd, branch, rid, t0):
                        f"(남은 {max(0, int(remaining))}초) — {reason}"), []
     try:
         # pc-run 갈래는 타워의 머지 자리 — `bin/pc-run` 이 타워에서 돌 때 쥐는 그 잠금이다(이슈 #20228 판 3)
-        sem = _acquire_sem_a(wait_cap, _remote_place(remote, "sem", pcrun.slot_path("M") if pc else REMOTE_RUN_SEM_A))
+        sem = _acquire_sem_a(wait_cap, pcrun.slot_path("M"))
     except OSError as e:
         # 파일을 못 열었다(디렉터리 자리에 파일이 있다, 권한 등). 새면 drain 이 이 행을
         # 「워커 예상 못 한 오류」 로 내린다 — 보류가 맞다, 사람이 자리를 고치면 풀린다.
@@ -2528,7 +2521,7 @@ def _remote_gate(spec, temp, gate_cwd, branch, rid, t0):
         ok, summary, flaky = _local_gate(
             spec, gate_cwd, rid,
             timeout=max(1, gate_budget(spec) - (_clock() - t0)),
-            head=f"{'PC-RUN' if pc else 'REMOTE-RUN'} 인프라 실패 — {reason}\n", late=late)
+            head=f"PC-RUN 인프라 실패 — {reason}\n", late=late)
     finally:
         sem.close()
     if summary == late:
@@ -2869,6 +2862,7 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False):
         waited = led[-1] if led[0] in ("run", "plain") else False
         gate_cwd = os.path.join(temp, spec.get("gate_cwd") or "")
         remote = _remote_enabled(spec, temp)
+        warn = _foreign_client_warning(spec)           # 원격 없이 로컬로 돈다는 한 줄(고른 client 가 `PCRUN_CLIENT` 가 아닐 때)
         profile = gate_stages.profile_of(spec.get("gate"))
         if rid is not None:
             _progress_gate_start(rid, profile, "remote" if remote else "local")   # 20분 시한의 시작(이슈 #1328)
@@ -2882,9 +2876,9 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False):
             elif waited:
                 # 남의 실행을 기다렸으면 그 시간은 예산에서 빠진다(원격 갈래는 t0 로 이미 잰다).
                 ok, summary, flaky = _local_gate(
-                    spec, gate_cwd, rid, timeout=max(1, gate_budget(spec) - (_clock() - t0)))
+                    spec, gate_cwd, rid, timeout=max(1, gate_budget(spec) - (_clock() - t0)), warn=warn)
             else:
-                ok, summary, flaky = _local_gate(spec, gate_cwd, rid)
+                ok, summary, flaky = _local_gate(spec, gate_cwd, rid, warn=warn)
         finally:
             _GATE_STATE.reset(token)
             if beat_stop is not None:
@@ -4455,12 +4449,12 @@ def repair_prompt(row, verdict, detail):
         f'{row["issue_id"]} {row["branch"]} --green "<무엇이 초록인지>"{pan_arg}` 로 '
         "큐에 다시 등록해라. 그러면 자동 워커가 게이트를 다시 돌리고 순서대로 "
         "민다 — 직접 머지하면 이 검증을 건너뛰게 된다.\n\n")
-    if spec and spec.get("remote"):
-        # **세션의 게이트 호출은 원격(edge 는 143, claude 는 노트북 #1026)으로 위임된다** — 아직
-        # 도는 실행은 75 로 끝난다. 그 뜻을 모르는 수리 세션은 75 를 빨강으로 읽고 없는 결함을
-        # 찾는다. remote 키가 없는 저장소의 프롬프트는 한 글자도 바뀌지 않는다.
-        common += (f"`{gate}` 는 세션에서 부르면 원격 기기로 위임된다 — 종료코드 75 는 아직 "
-                   "도는 중이라는 뜻이니 같은 명령을 다시 불러라.\n\n")
+    if spec and (spec.get("remote") or {}).get("client") == PCRUN_CLIENT:
+        # **세션의 게이트 호출은 등록 PC 로 보내진다**(pc-run, #20228 판 6) — 15분 넘게 걸려 전경 Bash 시한(10분)에
+        # 끊기면 PC 실행도 취소되고, 69 는 인프라 실패다. 그 뜻을 모르는 수리 세션은 69 를 빨강으로 읽고 없는 결함을
+        # 찾는다. pc-run 원격이 없는 저장소의 프롬프트는 한 글자도 바뀌지 않는다.
+        common += (f"`{gate}` 는 세션에서 부르면 등록 PC 로 보내진다 — Bash 의 run_in_background 로 부르고 완료 "
+                   "알림을 기다려라. 종료코드 69 는 인프라 실패라 빨강이 아니니 같은 명령을 다시 불러라.\n\n")
     if verdict == "conflict":
         # 풀기 전에 대기열을 먼저 본다(이슈 #1539) — 지금 base 에만 맞춰 풀고 줄 끝에 서면, 앞에 선 요청이 같은 줄을
         # 건드릴 때 그 요청이 착지한 뒤 또 진다(2026-11-06 큐 1272·1275·1280). 그 요청을 기다렸다 한 번만 푼다.

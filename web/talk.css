@@ -646,18 +646,20 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk>.sc-body .md pre{font-size:var(--fs-meta)}
 #sessionchat.talk>.sc-body .md table{font-size:var(--fs-code)}
 #sessionchat.talk>.sc-body .md h3,#sessionchat.talk>.sc-body .md h4,#sessionchat.talk>.sc-body .md h5,#sessionchat.talk>.sc-body .md h6{font-size:var(--fs-body)}
-html:not(.sw-zoom) #sessionchat.talk>.sc-body{touch-action:pan-x pan-y}
-/* 대화 면 두 손가락(이슈 #20394) — 대화 면 어디서든(머리 줄·흐름·결정 띠·작성 줄·뜬 판) 두 손가락은 페이지 JS(`web/talkzoom.js`)가 글자
-   크기로 받는다. 그래서 뿌리 전체에서 브라우저 확대를 끈다 — 자식의 touch-action 은 뿌리 값과 겹쳐 재므로 흐름 상자 밖 자리도 확대가
-   빠진다. 흐름에서만 끄던 때는 머리 줄·작성 줄 위 같은 손짓이 페이지 전체를 1.4배로 키웠다. 이미 브라우저로 확대된 채(`html.sw-zoom`,
-   `web/swipe.js`)면 흐름 상자 값과 함께 떼 확대를 되돌릴 수 있게 둔다(JS 도 그동안 가로채지 않는다 — 흐름 상자 값만 남기면 화면 대부분인
-   흐름 위 오므리기가 아무 일도 안 했다, 사본 실측). 그림 덮개는 몸에 단 `<dialog>` 라 뿌리 밖이다 */
-html:not(.sw-zoom) #sessionchat.talk{touch-action:pan-x pan-y}
+html.vz-pinch #sessionchat.talk>.sc-body{touch-action:pan-x pan-y}
+/* 대화 면 두 손가락(이슈 #20394) — 대화 면 어디서든(머리 줄·흐름·결정 띠·작성 줄·뜬 판) 두 손가락은 글자 크기로 받는다(셈은 공용
+   `web/view.js`, 이 면은 `web/talkzoom.js` 가 막기만). 그래서 뿌리 전체에서 브라우저 확대를 끈다 — 자식의 touch-action 은 뿌리 값과 겹쳐
+   재므로 흐름 상자 밖 자리도 확대가 빠진다. 흐름에서만 끄던 때는 머리 줄·작성 줄 위 같은 손짓이 페이지 전체를 1.4배로 키웠다. 조건은
+   뿌리 표지 `html.vz-pinch`(`web/view.js` — 터치 기기이고 브라우저로 확대 안 됨)다: 이미 확대된 채면 표지가 떨어져 흐름 상자 값과 함께
+   떼어져 확대를 되돌릴 수 있다(JS 도 그동안 막지 않는다 — 흐름 상자 값만 남기면 화면 대부분인 흐름 위 오므리기가 아무 일도 안 했다, 사본
+   실측). 표지는 맨 위 창 확대로 읽어 칸 iframe 에서도 껍데기 확대에 떨어진다(칸 문서의 제 창 배율은 껍데기가 확대돼도 1 이다).
+   그림 덮개는 몸에 단 `<dialog>` 라 뿌리 밖이다 */
+html.vz-pinch #sessionchat.talk{touch-action:pan-x pan-y}
 /* Esc 로 포커스를 받은 흐름 상자(이슈 #20252 판 4, web/sessionchat.js `flowFocus`) — 굴리는 칸 안쪽 옅은 테. 셸 전역 윤곽(바깥 2px)은 상자 밖이라 잘린다 */
 #sessionchat.talk>.sc-body:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:-2px}
 /* 폰은 흐름을 가로로 밀면 정보 면으로 넘긴다(이슈 #20111 판 4 결정 49, web/swipe.js 「이슈 면 넘기기」) — 넘기기가 켜진 동안(`html.sw-page`)은
-   가로를 엔진에 준다. 브라우저가 가로를 가져가면 pointercancel 로 넘기기가 끊긴다. 흐름 안 가로로 흐르는 코드 상자·표는 제 스크롤 칸이다 */
-@media (max-width:1179px) and (pointer:coarse){html.sw-page #sessionchat.talk>.sc-body{touch-action:pan-y}}
+   가로를 엔진에 준다 — 두 손가락 표지(`html.vz-pinch`, `web/view.js`)와 함께일 때만이라 확대된 채면 이 값도 빠진다. 브라우저가 가로를 가져가면 pointercancel 로 넘기기가 끊긴다. 흐름 안 가로로 흐르는 코드 상자·표는 제 스크롤 칸이다 */
+@media (max-width:1179px) and (pointer:coarse){html.sw-page.vz-pinch #sessionchat.talk>.sc-body{touch-action:pan-y}}
 /* 흐름 줄 높이·여백(이슈 2326) — 글자만 줄면 px 고정인 줄 높이·여백이 남아 57% 에서도 한 화면 줄 수가 그대로였다(폰 실측: 묶음
    머리 줄 48px 사이에 글자 7px). 흐름 상자 안 세로 길이를 `--zk`(100% 에서 1px, 글자 크기 비율로 준다)의 배수로 적는다 — 100% 는
    지금 값 그대로다. `--rowz` 는 셸 `.sc` 의 `--row`(32·터치 48)를 같은 비율로 줄인 값이고, 누르는 줄은 터치에서 `--hit`(24px, WCAG

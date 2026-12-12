@@ -582,7 +582,7 @@ def test_repair_prompt_of_other_repos_is_unchanged(conn):                       
         "push 하지 마라. 수리는 이 브랜치(`feature`)의 워크트리 안에서만 하고, 끝나면 "
         f'`{config.CLI_BIN}/merge-request {iid} feature --green "<무엇이 초록인지>"` 로 큐에 다시 등록해라. 그러면 자동 워커가 '
         "게이트를 다시 돌리고 순서대로 민다 — 직접 머지하면 이 검증을 건너뛰게 된다.\n\n"
-        "`bin/esq-test` 는 세션에서 부르면 원격 기기로 위임된다 — 종료코드 75 는 아직 도는 중이라는 뜻이니 같은 명령을 다시 "
+        "`bin/esq-test` 는 세션에서 부르면 등록 PC 로 보내진다 — Bash 의 run_in_background 로 부르고 완료 알림을 기다려라. 종료코드 69 는 인프라 실패라 빨강이 아니니 같은 명령을 다시 "
         "불러라.\n\n"
         "할 일: base 와 합친 머지 커밋의 게이트가 red 다. **이 실패로 이 저장소의 머지 큐가 정지했다** — 같은 저장소의 다른 대기 "
         "항목도 밀리지 않고 막혀 있으니 먼저 원인을 가려라. `develop` 자체가 red 인지(그러면 이 브랜치만의 문제가 아니다) 이 "

@@ -82,7 +82,8 @@ var fDoc = {
   documentElement: docEl,
   getElementById: function(id){ return id === 'sessionchat' ? root : null; },
   createElement: function(t){ return new El(t.toUpperCase()); },
-  addEventListener: function(t, f, o){ docL.push({t: t, f: f, o: o}); }
+  addEventListener: function(t, f, o){ docL.push({t: t, f: f, o: o}); },
+  querySelector: function(){ return null; }
 };
 var fStore = {
   getItem: function(k){ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
@@ -184,6 +185,22 @@ function touch(type, t, dists, more){
   for (var k in (more || {})) p[k] = more[k];
   return fire(type, tg, p);
 }
+/* 두 손가락 — 셈은 실제 `web/view.js` 가 하고(`pboot` 가 그 뒤에 대화 면을 싣는다 — 실제 차례), 이 면은 막기만 한다.
+   `coarse` 는 `(pointer:coarse)`, `vvp` 는 맨 위 창 `visualViewport`(바꾸고 `vzoom` 으로 알린다) */
+var coarse = true, vvp = null, VIEWSRC = """ + json.dumps(ui.VIEW_JS) + r""";
+function fMM(q){ return {matches: coarse && q.indexOf('prefers-color-scheme') < 0, addEventListener: function(){}}; }
+function fFetch(){ return Promise.resolve({type: 'basic', ok: true, status: 204}); }
+function pboot(opts){
+  opts = opts || {};
+  coarse = opts.coarse !== false;
+  fWin.visualViewport = vvp = {scale: opts.scale || 1, L: [], addEventListener: function(t, f){ this.L.push(f); }};
+  fWin.addEventListener = function(){};
+  if (opts.fzPhone) docEl.setAttribute('data-fz-phone', String(opts.fzPhone));
+  new Function('window', 'document', 'localStorage', 'matchMedia', 'fetch', 'navigator', VIEWSRC)(fWin, fDoc, fStore, fMM, fFetch, fNav);
+  opts.view = false;
+  boot(opts);
+}
+function vzoom(s){ vvp.scale = s; vvp.L.forEach(function(f){ f(); }); }
 var SRC = """ + json.dumps(ui.TALKZOOM_JS) + ";\n"
 
 
@@ -204,7 +221,7 @@ def test_page_has_zoom_buttons_and_script():
 def test_flow_only_font_tokens():
     css = ui.TALK_CSS
     assert "#sessionchat.talk>.sc-body,#sessionchat.talk>.tk-pend{--fs-body:var(--fz,14px)" in css
-    assert "html:not(.sw-zoom) #sessionchat.talk>.sc-body{touch-action:pan-x pan-y}" in css
+    assert "html.vz-pinch #sessionchat.talk>.sc-body{touch-action:pan-x pan-y}" in css
     assert ".hd{" in css and "--fz" not in css.split("#sessionchat.talk>.hd{")[1].split("}")[0]
 
 
@@ -239,17 +256,35 @@ def test_ctrl_wheel_on_flow_steps_per_100():
 
 
 def test_pinch_on_flow_steps_by_ratio():
-    r = _node(_ZOOM + "boot({}); var p=[]; p.push(touch('touchstart', body, [100])); p.push(touch('touchmove', body, [116]));"
+    """셈은 공용 `web/view.js` 가 하고(거리 비 1.15) 대화 면은 `talkZoom.step` 으로 받는다 — 한 단계씩, 오므리면 내려간다.
+    두 손가락 touchstart·touchmove 는 뿌리가 막는다(집는 동안 흐름이 굴러가지 않게)."""
+    r = _node(_ZOOM + "pboot({}); var p=[]; p.push(touch('touchstart', body, [100])); p.push(touch('touchmove', body, [116]));"
               " p.push(talkZoom.get()); p.push(touch('touchmove', body, [100])); p.push(talkZoom.get()); console.log(JSON.stringify(p));")
     assert r == [True, True, 16, True, 14]
 
 
+def test_pinch_steps_go_through_talk_zoom_step_and_keep_the_reading_line():
+    """공용 셈이 부르는 길은 `talkZoom.step(d, true)` — 대화 면 안에서는 읽던 줄이 제자리에 남고 제 알약(`.tk-zind`)이 뜬다."""
+    r = _node(_ZOOM + "pboot({lines: 30}); body.scrollTop = 1000; var before = lineTop(10);"
+              " touch('touchstart', body, [100]); touch('touchmove', body, [116]);"
+              " console.log(JSON.stringify([talkZoom.get(), lineTop(10) === before, body.scrollTop !== 1000]));")
+    assert r == [16, True, True]
+
+
 def test_pinch_state_clears_on_cancel_and_single_touch_is_left_alone():
-    r = _node(_ZOOM + "boot({}); var p=[]; touch('touchstart', body, [100]); touch('touchcancel', body, []);"
+    r = _node(_ZOOM + "pboot({}); var p=[]; touch('touchstart', body, [100]); touch('touchcancel', body, []);"
               " p.push(touch('touchmove', body, [200])); p.push(talkZoom.get());"
               " p.push(touch('touchstart', body, null)); p.push(touch('touchmove', body, null)); p.push(talkZoom.get());"
               " console.log(JSON.stringify(p));")
-    assert r == [False, 14, False, False, 14]          # touch(...) 은 preventDefault 했나 · 거리 null = 한 손가락
+    # touch(...) 은 preventDefault 했나 · 거리 null = 한 손가락. 취소 뒤 두 손가락 touchmove 는 뿌리가 막지만(표지만 본다) 세지 않는다 — 크기 14 그대로
+    assert r == [True, 14, False, False, 14]
+
+
+def test_no_wd_view_means_no_pinch_marker_and_nothing_is_blocked():
+    """`web/view.js`(표지 `vz-pinch` 를 거는 쪽)가 없는 문서는 막지도 세지도 않는다 — 집기가 브라우저 몫이다."""
+    r = _node(_ZOOM + "boot({view: false}); var p=[touch('touchstart', body, [100]), touch('touchmove', body, [200]), talkZoom.get()];"
+              " console.log(JSON.stringify(p));")
+    assert r == [False, False, 14]
 
 
 def test_zoom_keeps_the_reading_line():
@@ -363,17 +398,18 @@ def test_pop_closes_on_outside_press_but_not_inside():
     assert r == [True, 16, True, "false", "114%"]
 
 
-def test_pinch_buzzes_only_when_the_step_changes_and_ios_gesture_on_the_talk_face():
-    """끝(24px)에서 더 벌려도 진동하지 않는다. iOS gesture* 는 대화 면 안 어디서든 막고(이슈 #20394) 뿌리 밖은 두며, 브라우저로 확대된
-    채면 막지 않는다. 세 손가락은 집기를 끊는다."""
-    r = _node(_ZOOM + "boot({fz: '22px'}); touch('touchstart', body, [100]); touch('touchmove', body, [120]);"
+def test_pinch_buzzes_only_when_the_step_changes_and_ios_gesture_is_app_wide():
+    """끝(24px)에서 더 벌려도 진동하지 않는다. iOS gesture* 는 공용(`web/view.js`)이 앱 어디서든 막고(대화 면·뿌리 밖 모두), 브라우저로 확대된
+    채면 막지 않는다. 세 손가락은 집기를 끊는다(뿌리는 두 손가락 touchmove 를 막지만 크기는 안 바뀐다)."""
+    r = _node(_ZOOM + "pboot({fz: '22px', fzPhone: 22}); touch('touchstart', body, [100]); touch('touchmove', body, [120]);"
               " touch('touchmove', body, [140]); var a=[talkZoom.get(), buzz.slice()];"
               " a.push(fire('gesturestart', body), fire('gesturechange', head), fire('gesturestart', dock), fire('gesturestart', outside));"
-              " fWin.visualViewport = {scale: 2}; a.push(fire('gesturestart', head)); delete fWin.visualViewport;"
-              " fire('touchstart', body, {touches: [{clientX:0,clientY:0},{clientX:100,clientY:0},{clientX:50,clientY:50}]});"
-              " a.push(fire('touchmove', body, {touches: [{clientX:0,clientY:0},{clientX:200,clientY:0}]}));"
+              " vzoom(2); a.push(fire('gesturestart', head)); vzoom(1);"
+              " fire('touchstart', body, {touches: [{clientX:0,clientY:0,target:body},{clientX:100,clientY:0,target:body},{clientX:50,clientY:50,target:body}]});"
+              " fire('touchmove', body, {touches: [{clientX:0,clientY:0,target:body},{clientX:300,clientY:0,target:body}]});"
+              " a.push(talkZoom.get());"
               " console.log(JSON.stringify(a));")
-    assert r == [24, [10], True, True, True, False, False, False]
+    assert r == [24, [10], True, True, True, True, False, 24]
 
 
 # ── 고침 1(리뷰 판정): 섞인 손가락 자리·막을 수 없는 터치·휠 나머지 비우기·나쁜 기억 고쳐 쓰기·Esc 가로채기 ─────────────
@@ -381,8 +417,8 @@ def test_pinch_buzzes_only_when_the_step_changes_and_ios_gesture_on_the_talk_fac
 def test_pinch_anywhere_on_the_talk_face_is_taken_in_either_order():
     """대화 면(뿌리) 안 어디서든 두 손가락 집기를 받는다(이슈 #20394) — 흐름·머리 줄·작성 줄, 두 손가락이 서로 다른 자리여도, 어느
     차례여도 같다. 흐름에서만 받던 때는 머리 줄·작성 줄 위 같은 손짓이 브라우저 확대로 페이지 전체를 키웠다(사본 실측 1.4배).
-    두 손가락이 모두 뿌리 밖이면 건드리지 않는다."""
-    r = _node(_ZOOM + "boot({}); var p=[];"
+    뿌리 밖(셸 시트 등)은 이 면이 막지는 않지만 공용 셈이 세므로 앱 규칙(글자 크기)을 따른다(판 2)."""
+    r = _node(_ZOOM + "pboot({}); var p=[];"
               " p.push(touch('touchstart', [body, dock], [100]), touch('touchmove', [body, dock], [116]), talkZoom.get());"
               " touch('touchend', [body, dock], []);"
               " p.push(touch('touchstart', [dock, body], [100]), touch('touchmove', [dock, body], [116]), talkZoom.get());"
@@ -393,28 +429,37 @@ def test_pinch_anywhere_on_the_talk_face_is_taken_in_either_order():
               " touch('touchend', head, []);"
               " p.push(touch('touchstart', [outside, outside], [100]), touch('touchmove', [outside, outside], [200]), talkZoom.get());"
               " console.log(JSON.stringify(p));")
-    assert r == [True, True, 16, True, True, 18, True, True, 20, True, True, 22, False, False, 22]
+    assert r == [True, True, 16, True, True, 18, True, True, 20, True, True, 22, False, False, 24]
 
 
 def test_pinch_is_left_to_the_browser_while_the_page_is_browser_zoomed():
-    """이미 브라우저로 확대된 채(`visualViewport.scale` > 1)면 집기를 가로채지 않는다 — 오므려 확대를 되돌릴 길이 남아야 한다.
-    CSS 도 그동안(`html.sw-zoom`) 뿌리와 흐름 상자의 touch-action 을 뗀다."""
-    r = _node(_ZOOM + "boot({}); fWin.visualViewport = {scale: 2}; var p=[];"
+    """이미 브라우저로 확대된 채(맨 위 창 `visualViewport.scale` > 1)면 `vz-pinch` 가 떨어져 막지도 세지도 않는다 — 오므려 확대를 되돌릴
+    길이 남아야 한다. 표지가 CSS 의 touch-action 도 함께 뗀다."""
+    r = _node(_ZOOM + "pboot({scale: 2}); var p=[docEl.cls['vz-bz'] === 1, docEl.cls['vz-pinch'] === 1];"
               " p.push(touch('touchstart', body, [100]), touch('touchmove', body, [200]), talkZoom.get());"
-              " touch('touchend', body, []); fWin.visualViewport = {scale: 1};"
+              " touch('touchend', body, []); vzoom(1); p.push(docEl.cls['vz-pinch'] === 1);"
               " p.push(touch('touchstart', body, [100]), touch('touchmove', body, [116]), talkZoom.get());"
               " console.log(JSON.stringify(p));")
-    assert r == [False, False, 14, True, True, 16]
+    assert r == [True, False, False, False, 14, True, True, True, 16]
     css = ui.TALK_CSS
-    assert "html:not(.sw-zoom) #sessionchat.talk{touch-action:pan-x pan-y}" in css
-    # 확대된 동안 흐름 상자에 값이 남으면 화면 대부분에서 오므리기가 아무 일도 안 한다 — 조건 없는 흐름 상자 값이 없어야 한다
+    assert "html.vz-pinch #sessionchat.talk{touch-action:pan-x pan-y}" in css
+    assert "@media (max-width:1179px) and (pointer:coarse){html.sw-page.vz-pinch #sessionchat.talk>.sc-body{touch-action:pan-y}}" in css
+    # 확대된 동안 흐름 상자에 값이 남으면 화면 대부분에서 오므리기가 아무 일도 안 한다 — 표지 없는 흐름 상자 값이 없어야 한다
     assert [m.start() for m in re.finditer(r"#sessionchat\.talk>\.sc-body\{touch-action:pan-x", css)] == \
-        [css.index("html:not(.sw-zoom) #sessionchat.talk>.sc-body{") + len("html:not(.sw-zoom) ")]
+        [css.index("html.vz-pinch #sessionchat.talk>.sc-body{") + len("html.vz-pinch ")]
+    assert "sw-zoom" not in css.split("대화 면 두 손가락")[1].split("*/")[0] and "sw-zoom" not in ui.TALKZOOM_JS
+
+
+def test_pinch_is_not_blocked_without_the_touch_marker():
+    """정밀 포인터(`(pointer:coarse)` 아님)면 표지가 서지 않아 뿌리는 막지 않고 공용 셈도 세지 않는다 — 데스크톱은 그대로."""
+    r = _node(_ZOOM + "pboot({coarse: false}); var p=[docEl.cls['vz-pinch'] === 1, touch('touchstart', body, [100]),"
+              " touch('touchmove', body, [200]), talkZoom.get()]; console.log(JSON.stringify(p));")
+    assert r == [False, False, False, 14]
 
 
 def test_non_cancelable_touch_is_not_blocked_but_still_steps():
     """굴리기가 이미 시작돼 막을 수 없는 터치(`cancelable:false`)는 막으려 하지 않는다(브라우저 콘솔 경고) — 크기는 바뀐다."""
-    r = _node(_ZOOM + "boot({}); var p=[touch('touchstart', body, [100], {cancelable: false}),"
+    r = _node(_ZOOM + "pboot({}); var p=[touch('touchstart', body, [100], {cancelable: false}),"
               " touch('touchmove', body, [116], {cancelable: false}), talkZoom.get(), ignored];"
               " console.log(JSON.stringify(p));")
     assert r == [False, False, 16, 0]

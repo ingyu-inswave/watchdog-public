@@ -796,3 +796,13 @@ def test_relay_rest_rewrites_only_panes_without_a_frame():
     out({n: n, same: same, urls: [st.issues[0].url, st.issues[1].url, st.merge[0].url]});
     """)
     assert got == {"n": 2, "same": 0, "urls": ["/issues", "/issues/5?repo=none", "/merge?repo=none"]}
+
+
+def test_second_finger_drops_edge_drag():
+    """두 손가락은 글자 크기 몫이다(이슈 #20394 판 2) — 단계 가장자리 끌기 중 둘째 손가락이 닿으면 끌기를 버린다(뒤로 가지 않는다).
+    뿌리 `vz-pinch` 가 브라우저 확대를 꺼 pointercancel 이 끌기를 끊어 주지 않는다."""
+    import ui
+    js = ui._web("stage.js")
+    down = js[js.index("function dragDown(ev, e){"):js.index("function dragMove(ev){")]
+    assert "if(ev.isPrimary===false){ if(drag)dragDrop(); return; }" in down
+    assert down.index("if(ev.isPrimary===false)") < down.index("if(drag||inflight||")

@@ -114,7 +114,10 @@
   /* 밀던 행이 문서에서 떨어졌다 — 묶음을 바로 걷고 띠를 치운다(실행·요청 없음) */
   function abort(s){if(sw===s)sw=null;s.done=true;loose(s);clear(s.row,false);}
   document.addEventListener('pointerdown',function(e){
-    if(!e.isPrimary)return;                     /* 둘째 손가락은 밀기를 시작도 끝내지도 않는다 */
+    /* 둘째 손가락은 밀기를 시작하지 않는다. 밀던 행이 있으면 실행 없이 제자리로 — 두 손가락은 글자 크기 몫이다(이슈 #20394 판 2: 뿌리
+       `vz-pinch` 가 브라우저 확대를 끄니 예전처럼 브라우저가 pointercancel 로 가져가 주지 않는다. 그대로 두면 집는 첫 손가락이 행을 밀어
+       놓을 때 행 동작(완료·닫기 등)이 나갔다) */
+    if(!e.isPrimary){if(sw)sw.dead=true;return;}
     if(sw)finish(sw);                           /* 앞 손짓의 끝(pointerup)을 못 받았다 — 문서에서 떨어진 행 등 */
     flush();                                    /* 앞 손짓의 묶음은 새 묶음 전에 걷는다 */
     if(!phone()||(e.pointerType==='mouse'&&e.button!==0))return;

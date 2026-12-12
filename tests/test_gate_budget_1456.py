@@ -126,7 +126,7 @@ def test_remote_gate_passes_and_spends_the_declared_budget(monkeypatch):
     monkeypatch.setattr(merge_worker, "_after_remote_failure", after)
     monkeypatch.setattr(merge_worker, "_save_gate_log", lambda *a, **kw: None)
     spec = {"gate": ["bin/esq-test"], "gate_marks": (), "gate_timeout": 1680,
-            "remote": {"client": "bin/remote-run", "args": []}}
+            "remote": {"client": "bin/pc-run", "args": []}}
     ok, summary, _ = merge_worker._remote_gate(spec, "/tmp", ".", "b", 1, 1000.0)
     assert seen == {"budget": 1680, "remaining": 680} and not ok and summary.startswith("보류")
 

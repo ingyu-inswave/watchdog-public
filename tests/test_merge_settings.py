@@ -26,7 +26,7 @@ marks = ["a : 실행됨", "b : 실행됨"]
 ledger = true
 timeout = 3390
 [gate.remote]
-client = "bin/r"
+client = "bin/pc-run"
 args = ["t", "--wait"]
 local_share = 1560
 [push]
@@ -121,7 +121,7 @@ def test_gate_rows_without_quick_say_the_lane_stops():                   # 판�
     assert rows["빨강이면"].v.startswith("이 저장소 줄이 선다") and rows["빨강이면"].at == "gate"
     assert "로컬 몫 26분" in rows["원격"].v and "시한 56분 30초" in rows["요청마다"].v
     assert rows["표지 2"].v == "a · b"                                     # 「: 실행됨」 은 뺀다
-    assert rows["원격"].v.startswith("<code>bin/r t --wait</code>")
+    assert rows["원격"].v.startswith("<code>bin/pc-run t --wait</code>")
     assert merge_settings.gate_summary(_m(TOML)) == "t 원격 · 시한 56분 30초 · 빨강이면 줄이 선다"
 
 

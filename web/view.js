@@ -496,6 +496,73 @@
     }
     if (e.key.length === 1 || e.key === 'Enter') e.stopPropagation();   /* Enter·Space 는 단추의 제 누름이다 */
   }
+  /* ── 두 손가락(이슈 #20394 판 2) ─────────────────────────────────────────────────────────────────────────────
+     폰(터치)에서 관제소 어느 화면이든 두 손가락 벌리기·오므리기는 브라우저 확대 대신 전역 글자 크기를 한 단계씩 바꾼다. 이 파일이 셸 번들
+     맨 앞이라 모든 셸 문서·칸 문서·따로 창과 단계 껍데기가 싣는다 — 셈을 여기 한 곳에 둔다(대화 면 `web/talkzoom.js` 는 막기만 남긴다).
+     뿌리 표지 둘 — `vz-bz`(브라우저로 이미 확대된 채), `vz-pinch`(터치 기기이고 확대 안 됨 — 앱이 두 손가락을 받는다). 확대는 맨 위 창의
+     `visualViewport` 로 읽는다: 껍데기 문서를 2배로 확대해도 칸 iframe 의 `visualViewport.scale` 은 1 이다(사본 실측). 막기는 CSS
+     (`web/shell.css` `html.vz-pinch{touch-action:…}`)가 하고, 듣개는 수동(`passive:true`)이라 스크롤이 JS 를 기다리지 않는다. 확대된 채면
+     표지가 떨어져 손짓이 브라우저로 돌아간다 — 되돌릴 길이 남아야 한다. 그림 덮개(`.tm-ov`)는 제 두 손가락(1~4배)을 쓰므로 뺀다 */
+  var PINCH = 1.15, BUZZ = 10, OWN = '.tm-ov', VZ = 'vz-pinch';
+  function topVV(){ var v = null; try { v = window.top.visualViewport; } catch (e) { v = null; } return v || window.visualViewport || null; }
+  function bz(){ var v = topVV(); return !!(v && v.scale > 1.01); }
+  api.zoomed = bz;
+  try {
+    var mqCoarse = mm('(pointer:coarse)'), pin = null, ownVV = window.visualViewport || null, upVV = null;
+    var mark = function(){
+      try {
+        var c = R.classList, z = bz();
+        if (!c) return;
+        if (z) c.add('vz-bz'); else c.remove('vz-bz');
+        if (!z && mqCoarse && mqCoarse.matches) c.add(VZ); else c.remove(VZ);
+      } catch (e) { /* 뿌리 표지를 못 단다(가짜 문서) */ }
+    };
+    var pinching = function(){ try { return !!R.classList && R.classList.contains(VZ); } catch (e) { return false; } };
+    var inOwn = function(t){ return !!(t && t.closest && t.closest(OWN)); };
+    var span = function(ts){ return Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY); };
+    var pinchStep = function(d){
+      var was = get().fz, t = window.talkZoom;
+      if (t && typeof t.step === 'function') t.step(d, true); else api.bump(d);
+      if (get().fz !== was) { try { navigator.vibrate(BUZZ); } catch (e) { /* 진동이 없는 기기 */ } }
+    };
+    mark();
+    if (ownVV && ownVV.addEventListener) ownVV.addEventListener('resize', mark);
+    upVV = topVV();
+    if (upVV && upVV !== ownVV && upVV.addEventListener) {
+      upVV.addEventListener('resize', mark);
+      window.addEventListener('pagehide', function(){ try { upVV.removeEventListener('resize', mark); } catch (e) { /* 이미 닫힌 창 */ } });
+      /* 뒤로가기 캐시에서 되살아나면 pagehide 가 뗀 듣개를 다시 걸고, 얼어 있던 동안의 확대를 다시 읽는다 */
+      window.addEventListener('pageshow', function(e){
+        if (!e || !e.persisted) return;
+        try { upVV.addEventListener('resize', mark); } catch (er) { /* 닫힌 창 */ }
+        mark();
+      });
+    }
+    if (mqCoarse) { if (mqCoarse.addEventListener) mqCoarse.addEventListener('change', mark); else if (mqCoarse.addListener) mqCoarse.addListener(mark); }
+    D.addEventListener('touchstart', function(e){
+      var ts = e.touches, ok = !!ts && ts.length === 2 && pinching();
+      for (var i = 0; ok && i < ts.length; i++) if (inOwn(ts[i].target)) ok = false;
+      pin = ok ? {d0: span(ts)} : null;
+    }, {passive: true});
+    D.addEventListener('touchmove', function(e){
+      var ts = e.touches;
+      if (!pin || !ts || ts.length !== 2) return;
+      var d = span(ts);
+      if (!pin.d0) { pin.d0 = d; return; }
+      if (d / pin.d0 >= PINCH) pinchStep(1);
+      else if (d / pin.d0 <= 1 / PINCH) pinchStep(-1);
+      else return;
+      pin.d0 = d;
+    }, {passive: true});
+    var lift = function(e){ if (!e.touches || e.touches.length < 2) pin = null; };
+    D.addEventListener('touchend', lift, {passive: true});
+    D.addEventListener('touchcancel', lift, {passive: true});
+    /* iOS Safari 는 집기를 gesture* 로도 낸다 — 이 둘은 CSS 가 막지 못하는 이벤트라 직접 막는다(수동이 아니다) */
+    var gesture = function(e){ if (pinching() && !inOwn(e.target)) e.preventDefault(); };
+    D.addEventListener('gesturestart', gesture);
+    D.addEventListener('gesturechange', gesture);
+  } catch (e) { /* 문서·창 듣개를 못 단다(가짜 문서) */ }
+
   on(paint);
   try {
     paint();

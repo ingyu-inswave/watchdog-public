@@ -1015,6 +1015,10 @@ html.scbusy body>.top~*:not(nav):not(.sheet):not(.sheetscrim):not(.secbtn):not(.
   font-size:calc(13px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));font-weight:600;font-variant-numeric:tabular-nums;color:var(--text);white-space:nowrap}
 .vzpill:empty{display:none}
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){.vzpill{top:64px}}
+/* 폰 두 손가락(이슈 #20394 판 2, `web/view.js` 「두 손가락」) — 터치 기기이고 브라우저로 확대되지 않았을 때만 뿌리에 서는 표지. Chromium 은 손가락마다
+   대상과 조상의 touch-action 을 겹쳐 재므로 뿌리 한 줄로 모든 자리의 브라우저 확대가 빠지고, 글자 크기는 JS 가 받는다. 아래 `pinch-zoom` 을 든
+   몸·밀 수 있는 행 값은 겹쳐 `pan-y` 가 되어 그대로 둔다 — 확대된 채면 표지가 떨어져 그 값들이 다시 브라우저 확대를 연다 */
+html.vz-pinch{touch-action:pan-x pan-y}
 /* 폰(시트 안, 판단 12) — 머리 「‹ 보기 설정 ×」, 테마는 두 줄 격자(5×2), 고른 칸은 체크 대신 테두리·바탕·굵기, 터치 칸 44px */
 .vph .vhd{min-height:44px}
 .vph .vib,.vph .vzb{min-width:44px;min-height:44px;height:auto}

@@ -903,7 +903,7 @@ FAKE_MERGE_REPOS = {
         "base": "develop",
         "gate": ["bin/esq-test"],
         # 원격 마감 1800 + 여유 30 + 로컬 몫 1560 = 게이트 예산 3390 (이슈 #1527, 실제 선언의 식은 EdgeSquare 쪽 테스트가 지킨다)
-        "remote": {"client": "bin/remote-run",
+        "remote": {"client": "bin/pc-run",
                    "args": ["esq-test", "--priority", "merge", "--wait", "--deadline", "1800"],
                    "local_share": 1560},
         "gate_timeout": 3390,
@@ -923,10 +923,7 @@ FAKE_MERGE_REPOS = {
                        "laptop-run : 실행됨", "plugin-edgesquare : 실행됨",
                        "plugin-personal : 실행됨", "pubgate : 실행됨", "판정 : 초록"),
         "remote": {"client": "tools/laptop-run/bin/laptop-run",
-                   "args": ["claude-test", "--priority", "merge", "--wait", "--deadline", "720"],
-                   "config": "~/.config/laptop-run/config.json",
-                   "off": "~/.config/laptop-run/off",
-                   "sem": "~/.local/state/laptop-run/local-merge.lock"},
+                   "args": ["claude-test", "--priority", "merge", "--wait", "--deadline", "720"]},
         "slots": False,
         "push": {"how": "direct", "window": False, "after_merge": True},
         "deploy": {"cmd": ["bin/deploy-console"], "cwd": "tools/watchdog", "timeout": 300},
@@ -956,7 +953,7 @@ def remote_guard_hosts(remote_run_config, laptop_configs=()):
     """원격 실행기가 실제로 닿는 호스트 — 덮기 전의 진짜 설정 파일에서 읽는다(이슈 #1054).
 
     `remote_run_config` 는 remote-run 설정(`{"hosts": [{"host": …}, …]}`, 옛 꼴은 최상위
-    `host` 하나), `laptop_configs` 는 laptop-run 설정 경로들(최상위 `host`). 없거나 깨진
+    `host` 하나 — 관제소가 그 파일을 더 읽지 않아(판 6) 루트 conftest 는 None 을 넘기고 이 인자는 시험만 쓴다), `laptop_configs` 는 laptop-run 설정 경로들(최상위 `host`). 없거나 깨진
     파일은 건너뛴다 — 설정이 없는 머신에선 막을 주소도 없다."""
     hosts = set()
 

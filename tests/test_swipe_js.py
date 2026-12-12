@@ -470,7 +470,7 @@ def test_swipe_edge_checked_before_binding():
     """왼쪽 가장자리 20px(`K.edge`) 안의 누름은 묶지 않는다(OS 뒤로 가기 몫) — 묶은 뒤에 거르면 Motion 은 이미 끌기를 받는다."""
     js = ui.SWIPE_JS
     down = js[js.index("/* ── 행 밀기"):js.index("s.unbind=EF.drag(row,")]
-    for g in ("if(!e.isPrimary)return;", "if(!phone()||(e.pointerType==='mouse'&&e.button!==0))return;", "if(e.clientX<T.edge)return;",
+    for g in ("if(!e.isPrimary){if(sw)sw.dead=true;return;}", "if(!phone()||(e.pointerType==='mouse'&&e.button!==0))return;", "if(e.clientX<T.edge)return;",
               "esqSheet.isOpen())return;", "if(zoomed())return;", "if(owned(e.target))return;"):
         assert g in down, g
     r = _swipe(_ROW + """
@@ -539,6 +539,23 @@ def test_swipe_commit_runs_after_spring_and_tap_after_release_settles():
     assert r["back"] == {"ran": 0, "bands": 0, "x": 0, "style": None}  # 끝에 띠를 걷고 밀기 전 style 글(없음)로
     assert r["out"]["ran"] == 0 and r["out"]["vib"][-1] == 10          # 실행은 밀려 나간 스프링 끝, 놓을 때 진동
     assert r["done"] == {"ran": 1, "bands": 0, "x": -300}
+
+
+def test_second_finger_kills_row_swipe_without_running():
+    """두 손가락은 글자 크기 몫이다(이슈 #20394 판 2) — 뿌리 `vz-pinch` 가 브라우저 확대를 꺼 브라우저가 pointercancel 로 손짓을 가져가
+    주지 않으니, 밀던 행에 둘째 손가락이 닿으면 실행 없이 제자리로 간다. 같은 손짓을 둘째 손가락 없이 하면 실행된다(대조)."""
+    r = _swipe(_ROW + """
+      fire('pointerdown', ev(250, 10)); fire('pointermove', ev(150, 10)); fire('pointermove', ev(60, 10)); W.advance(150);
+      fire('pointerdown', ev(260, 40, {isPrimary: false, pointerId: 2}));
+      fire('pointermove', ev(50, 10)); W.advance(150); fire('pointerup', ev(50, 10)); W.advance(0); await flush();
+      W.advance(1000); await flush();
+      var two = {ran: W.ran, bands: bands(), x: F().get()};
+      fire('pointerdown', ev(250, 10)); fire('pointermove', ev(150, 10)); fire('pointermove', ev(60, 10)); W.advance(150);
+      fire('pointermove', ev(50, 10)); W.advance(150); fire('pointerup', ev(50, 10)); W.advance(0); await flush();
+      W.advance(1000); await flush();
+      return {two: two, one: W.ran};""")
+    assert r["two"] == {"ran": 0, "bands": 0, "x": 0}
+    assert r["one"] == 1
 
 
 def test_swipe_fling_uses_release_velocity():

@@ -462,7 +462,6 @@ def handle_api(action, form, session, *, now):
 # ── ssh 한 번 부르기 ─────────────────────────────────────────────────────────
 
 # EdgeSquare `tools/remote-run/transport.py` 의 `SSH_OPTS` 와 같은 값이다(다중화를 끈다 — 30초 표본이 마스터 소켓에 얽히지 않게).
-# `statusline_merge.AGENT_SSH_OPTS` 는 ServerAlive 둘이 없어 일부러 import 하지 않는다.
 SSH_OPTS = ["-o", "IdentitiesOnly=yes", "-n", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
             "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
             "-o", "ControlMaster=no", "-o", "ControlPath=none"]

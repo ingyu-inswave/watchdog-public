@@ -12,14 +12,10 @@
   2026-11-16 실측). 저장소별 레인이 로컬 게이트를 동시에 돌리면(claude 게이트 + edge 로컬 폴백) **두 게이트의 합**이다 —
   그래서 같은 장비의 로컬 게이트는 같은 게이트 몫을 보인다. main 전체 시험과 발행의 시험(3시간마다, 이슈 #20121)도 같은 slice 라
   게이트와 겹친 동안에는 함께 더해진다.
-  원격 게이트는 remote-run 실행 관리자에 `ls` 를 보내 `merge #<요청번호>` 라벨의 실행을 찾고, 그 실행 유닛
-  (`remote-run-<실행 id>.service`)의 cgroup `cpu.stat` 을 일반 ssh 로 읽는다(cgroup 파일은 누구나 읽는다 — lg타워
-  실측 2026-11-16). `gate_pct` 는 두 수집 사이 `usage_usec` 의 차이라 첫 수집에는 없다.
-  원격 게이트의 클라이언트가 `bin/pc-run`(등록 PC 보내기, 이슈 #20228 판 3)이면 remote-run 설정 대신 PC 실행 원장
-  (`pc_run`)에서 이 요청의 도는 행의 PC 를 찾고, 그 PC 의 부하는 `pcs.json` 보드의 표본(없으면 이름만)에서 읽는다 —
-  ssh 도 실행 관리자도 부르지 않는다.
-  laptop-run(claude 저장소의 원격 길)은 `ls` 가 없어 원격일 때 부하를 비우고 장비 이름 `lt` 만 낸다(#1874 —
-  상태 줄이 이름을 회색 「모름」으로 보인다).
+  원격 게이트의 클라이언트는 `bin/pc-run`(등록 PC 보내기, 이슈 #20228 판 3) 하나다 — PC 실행 원장(`pc_run`)에서 이 요청의 도는
+  행의 PC 를 찾고, 그 PC 의 부하는 `pcs.json` 보드의 표본(없으면 이름만)에서 읽는다. ssh 도 실행 관리자도 부르지 않는다.
+  `gate_pct` 는 두 수집 사이 `usage_usec` 의 차이라 첫 수집에는 없다. 옛 remote-run 실행 관리자 길(`ls` 로 실행을 찾아 cgroup 을
+  ssh 로 읽기)과 laptop-run 의 `lt` 이름 길은 판 6 에서 걷었다.
 
 **DB 에 쓰지 않는다.** 요청 행은 읽기 전용 연결로 읽고, 저장소 spec 은 조립해 둔 사본(`config.merge_repo(fresh=False)`)
 으로 읽는다 — `merge_worker._spec()` 은 머지 일 밖에서 `fresh=True` 탐침(git + `executor_repo` UPDATE)을 하므로 부르지
@@ -31,23 +27,14 @@ import datetime as dt
 import fcntl
 import json
 import os
-import re
 import sqlite3
-import subprocess
 import sys
 import time
 
 CACHE_NAME = "claude-statusline-merge.json"
 GATE_SLICE = "esqgate.slice"             # `merge_worker._low_prio_prefix` 의 --slice 값
-SSH_TIMEOUT_SEC = 8
-LAPTOP_HOST = "lt"                       # laptop-run 게이트의 장비 이름(상태 줄 두 글자 — 사용자 확정 #1874)
+LAPTOP_HOST = "lt"                       # laptop-run 게이트의 장비 이름(상태 줄 두 글자 — 사용자 확정 #1874) — 머지 큐 줄 판이 노트북 레인 이름에 쓴다
 PREV_MAX_SEC = 60                        # 이보다 오래된 직전 수집과는 게이트 몫을 재지 않는다(몇 분 평균이 「지금」이 된다)
-# 실행 관리자 동사 ssh 의 선택지 — remote-run `transport.SSH_OPTS` 와 같다(강제 명령 키라 연결 공유를 끈다).
-AGENT_SSH_OPTS = ["-o", "IdentitiesOnly=yes", "-n", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-                  "-o", "ControlMaster=no", "-o", "ControlPath=none"]
-PLAIN_SSH_OPTS = ["-n", "-T", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
-RUN_ID_RE = re.compile(r"r\d{6}-\d{6}-[0-9a-f]{6}\Z")      # remote-run `proto.RUN_ID_RE` 와 같은 꼴(끝 개행도 막는다)
-USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}\Z")
 
 
 def cache_path(env=None):
@@ -72,28 +59,6 @@ def parse_cpu_usec(text):
     return None
 
 
-def parse_probe(text):
-    """원격 읽기 출력(loadavg 한 줄 · nproc 한 줄 · cpu.stat) → {"load1", "ncpu", "usec"} 또는 None."""
-    lines = (text or "").splitlines()
-    if len(lines) < 2:
-        return None
-    try:
-        load1, ncpu = float(lines[0].split()[0]), int(lines[1].strip())
-    except (ValueError, IndexError):
-        return None
-    if ncpu <= 0:
-        return None
-    return {"load1": load1, "ncpu": ncpu, "usec": parse_cpu_usec("\n".join(lines[2:]))}
-
-
-def _run(argv, timeout=SSH_TIMEOUT_SEC):
-    try:
-        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
-
-
 def gate_slice_stat(uid=None):
     uid = os.getuid() if uid is None else uid
     return "/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/%s/cpu.stat" % (uid, uid, GATE_SLICE)
@@ -112,23 +77,8 @@ def probe_local(stat_path=None, host=None):
             "ncpu": os.cpu_count() or 1, "usec": usec}
 
 
-def hosts_of(conf):
-    """remote-run 설정 → 호스트 목록. 옛 단일 호스트 꼴(최상위 host·user·key)도 받는다(remote-run `tconf` 와 같다)."""
-    if not isinstance(conf, dict):
-        return []
-    top_ssh = conf.get("ssh") or ["ssh"]
-    raw = conf.get("hosts") if "hosts" in conf else [conf]
-    out = []
-    for h in raw if isinstance(raw, list) else []:
-        if isinstance(h, dict) and h.get("host") and h.get("user") and h.get("key"):
-            ssh = h.get("ssh") or top_ssh
-            if isinstance(ssh, list) and ssh and all(isinstance(w, str) for w in ssh):
-                out.append(dict(h, ssh=ssh))
-    return out
-
-
 def _remote_client(row):
-    """그 요청 저장소의 원격 길 — (spec 의 remote 사전, 실행기 이름 `remote-run`·`laptop-run`·'').
+    """그 요청 저장소의 원격 길 — (spec 의 remote 사전, 클라이언트 파일 이름 `pc-run`·'').
 
     spec 은 **조립해 둔 사본**으로 읽는다(`fresh=False`) — `merge_worker._spec()` 은 머지 일 밖에서 탐침으로 git 을
     돌리고 tracker.db 에 쓴다. 수집기는 늘 새 프로세스라 사본이 묵을 일도 없다."""
@@ -137,20 +87,6 @@ def _remote_client(row):
     spec = config.merge_repo(merge_worker._repo_key(row)) or {}
     remote = spec.get("remote") or {}
     return remote, os.path.basename(remote.get("client") or "")
-
-
-def _remote_hosts(row):
-    """그 요청의 원격 게이트가 remote-run 이면 설정의 호스트 목록, 아니면 []."""
-    import merge_worker
-    remote, client = _remote_client(row)
-    if client != "remote-run":
-        return []
-    path = merge_worker._remote_place(remote, "config", merge_worker.REMOTE_RUN_CONFIG)
-    try:
-        with open(path, encoding="utf-8") as f:
-            return hosts_of(json.load(f))
-    except (OSError, ValueError):
-        return []
 
 
 def _is_pcrun(client):
@@ -166,63 +102,12 @@ def _pcs_board():
 
 
 def remote_host_names(repo_key):
-    """그 저장소 원격 게이트의 장비 이름 목록 — remote-run 이면 설정의 `name`(없으면 `host`), pc-run 이면 `pcs.json`
-    보드에서 이 관제소 자신(`ssh == "local"`)이 아닌 PC 이름들(차례대로). 원격이 아니거나 설정·파일을 못 읽으면 [].
+    """그 저장소 원격 게이트의 장비 이름 목록 — pc-run 이면 `pcs.json` 보드에서 이 관제소 자신(`ssh == "local"`)이 아닌
+    PC 이름들(차례대로). 원격이 아니거나 파일을 못 읽으면 [].
     관제소 머지 큐 줄 판이 장비 이름을 고를 때 쓴다(#2413 판 3 — 화면 길에서만)."""
     if _is_pcrun(_remote_client({"repo": repo_key})[1]):
         return [r["name"] for r in _pcs_board() if r.get("ssh") != "local"]
-    return [h.get("name") or h["host"] for h in _remote_hosts({"repo": repo_key})]
-
-
-def find_merge_run(listing, rid):
-    """실행 관리자 `ls` 응답에서 머지 요청 rid 의 도는 실행 id. 라벨 꼴은 `merge #<rid> <브랜치>` 다."""
-    head = "merge #%d" % rid
-    active = listing.get("active") if isinstance(listing, dict) else None
-    for item in active if isinstance(active, list) else []:
-        if not isinstance(item, dict):
-            continue
-        label = item.get("label") or ""
-        if item.get("state") == "running" and (label == head or label.startswith(head + " ")):
-            rid_ = item.get("id") or ""
-            if RUN_ID_RE.match(rid_):
-                return rid_
-    return None
-
-
-def remote_probe_script(user, run_id):
-    """일반 ssh 로 보낼 읽기 명령. 넣는 두 값은 모양을 닫은 뒤에만 박는다. **늘 0 으로 끝난다** — 실행이 막 끝나
-    유닛 cgroup 이 사라졌어도 장비 부하는 살린다(게이트 몫만 빈다)."""
-    if not USER_RE.match(user) or not RUN_ID_RE.match(run_id):
-        raise ValueError("user·실행 id 꼴이 아니다")
-    return ("cat /proc/loadavg; nproc; u=$(id -u %s) && "
-            "cat /sys/fs/cgroup/user.slice/user-$u.slice/user@$u.service/app.slice/remote-run-%s.service/cpu.stat"
-            " 2>/dev/null; exit 0" % (user, run_id))
-
-
-def probe_remote(row, run=None):
-    """원격 게이트의 부하. laptop-run 은 실행을 찾을 `ls` 가 없어 장비 이름(`lt`)만 낸다 — 부하는 모름이다."""
-    run = run or _run
-    hosts = _remote_hosts(row)
-    if not hosts:
-        return {"host": LAPTOP_HOST} if _remote_client(row)[1] == "laptop-run" else None
-    for h in hosts:
-        listing = run(list(h["ssh"]) + ["-i", os.path.expanduser(h["key"])] + AGENT_SSH_OPTS
-                      + ["%s@%s" % (h["user"], h["host"]), "ls"])
-        try:
-            run_id = find_merge_run(json.loads(listing), row["id"]) if listing else None
-        except ValueError:
-            run_id = None
-        if run_id is None:
-            continue
-        try:
-            script = remote_probe_script(h["user"], run_id)
-        except ValueError:
-            return None
-        got = parse_probe(run(list(h["ssh"]) + PLAIN_SSH_OPTS + [h["host"], script]))   # 키 없이 — 사람 계정의 셸
-        if got is None:
-            return None
-        return dict(got, host=h.get("name") or h["host"], run=run_id)
-    return None
+    return []
 
 
 def probe_pcrun(conn, row, now=None):
@@ -264,7 +149,7 @@ def gate_pct(prev, cur, now_epoch):
 
 def collect(conn, now_epoch, prev=None, probe=None):
     """캐시 사전. `probe(row, band)` 는 부하 읽기(시험이 갈아 끼운다) — {"host","load1","ncpu","usec"[,"run"]},
-    장비 이름만 아는 {"host"}(laptop-run), 또는 None."""
+    장비 이름만 아는 {"host"}(보드에 표본이 없는 PC), 또는 None."""
     import merge_progress as mp
     import tracker
     probe = probe or (lambda row, b: _probe(row, b, conn))
@@ -294,7 +179,7 @@ def _probe(row, b, conn=None):
     if b.get("where") == "remote":
         if conn is not None and _is_pcrun(_remote_client(row)[1]):
             return probe_pcrun(conn, row)
-        return probe_remote(row)
+        return None                                    # pc-run 이 아닌 원격은 없다(판 6) — 부하를 모른다
     return probe_local()
 
 

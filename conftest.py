@@ -94,14 +94,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tes
 import helpers  # noqa: E402,F401
 
 # 원격 실행기가 실제로 닿는 호스트(이슈 #1054) — `_isolate_remote_run` 이 설정 자리를 덮기 **전에**,
-# 수집 때 한 번 진짜 설정 파일(remote-run, MERGE_REPOS 의 노트북 설정, laptop-run 기본 자리)에서
-# 읽는다. 주소를 글자로 적지 않는다 — 설정이 없는 머신에선 이 두 벌이 빈다.
-_LAPTOP_RUN_CONFIGS = (
-    [os.path.expanduser(s["remote"]["config"]) for s in config.MERGE_REPOS.values()
-     if (s.get("remote") or {}).get("config")]
-    + [os.path.join(os.path.expanduser(
-        os.environ.get("LAPTOP_RUN_CONFIG_DIR") or "~/.config/laptop-run"), "config.json")])
-_REAL_REMOTE_HOSTS = helpers.remote_guard_hosts(merge_worker.REMOTE_RUN_CONFIG, _LAPTOP_RUN_CONFIGS)
+# 수집 때 한 번 진짜 설정 파일(laptop-run 기본 자리)에서 읽는다. 주소를 글자로 적지 않는다 — 설정이 없는 머신에선 비는 벌이다.
+# 옛 remote-run 설정은 관제소가 더 읽지 않아(이슈 #20228 판 6) 여기서도 읽지 않는다.
+_LAPTOP_RUN_CONFIGS = [os.path.join(os.path.expanduser(
+    os.environ.get("LAPTOP_RUN_CONFIG_DIR") or "~/.config/laptop-run"), "config.json")]
+_REAL_REMOTE_HOSTS = helpers.remote_guard_hosts(None, _LAPTOP_RUN_CONFIGS)
 # 그중 노트북(laptop-run) 호스트만 — 「노트북으로 되돌아가지 않는다」는 단언이 대조한다
 # (test_relay_console·test_infra). laptop-run 설정이 없는 머신에선 비어 그 단언은 공허하다.
 _REAL_LAPTOP_HOSTS = helpers.remote_guard_hosts(None, _LAPTOP_RUN_CONFIGS)
@@ -927,24 +924,11 @@ def _isolate_merge_worker_repo_and_lock(tmp_path, monkeypatch, _fake_merge_repos
 
 @pytest.fixture(autouse=True)
 def _isolate_remote_run(tmp_path, monkeypatch, _fake_merge_repos):
-    """원격 게이트(#803)가 타워의 실제 설정을 읽지 못하게 하고, 실제 원격 호스트에 닿는 Popen 을 막는다.
-    claude 의 노트북(#1026)도 같다 — 자리 셋을 덮고 그 호스트도 함께 막는다. 막는 호스트는
-    덮기 전의 진짜 설정에서 읽은 `_REAL_REMOTE_HOSTS` 와 트리 안 플러그인의 팀 서버 호스트
-    `_TEAM_HOSTS` 를 합친 `_GUARD_HOSTS` 다(이슈 #1054).
-
-    타워에 ~/.config/remote-run/config.json 이 생긴 뒤에도 이 스위트가 원격으로 새지 않게
-    세 경로를 없는 자리로 돌린다. 원격을 켜는 테스트는 제 몸에서 다시 덮는다.
-    선례는 #178 — 테스트가 실제 143 에 실행기를 띄웠다."""
+    """실제 원격 호스트에 닿는 Popen 을 막는다. 막는 호스트는 덮기 전의 진짜 설정(노트북 laptop-run)에서 읽은
+    `_REAL_REMOTE_HOSTS` 와 트리 안 플러그인의 팀 서버 호스트 `_TEAM_HOSTS` 를 합친 `_GUARD_HOSTS` 다(이슈 #1054).
+    선례는 #178 — 테스트가 실제 143 에 실행기를 띄웠다. 원격 게이트(#803)의 설정·킬 스위치·세마포어 자리는 판 6 에서 걷었다 —
+    덮을 상수가 없다(킬 스위치 `config.PCRUN_OFF`·타워 자리 `config.PCRUN_SLOT_DIR` 은 다른 fixture 가 덮는다)."""
     base = tmp_path / "no-remote-run"
-    monkeypatch.setattr(merge_worker, "REMOTE_RUN_CONFIG", str(base / "config.json"))
-    monkeypatch.setattr(merge_worker, "REMOTE_RUN_OFF", str(base / "off"))
-    monkeypatch.setattr(merge_worker, "REMOTE_RUN_SEM_A", str(base / "local-a.lock"))
-    # claude 의 노트북(#1026) 자리 셋은 spec 의 remote 키가 쥔다 — 그 키가 있는 행만 덮는다.
-    for spec in config.MERGE_REPOS.values():
-        if "config" in (spec.get("remote") or {}):
-            monkeypatch.setitem(spec, "remote", dict(
-                spec["remote"], config=str(base / "laptop-run-config.json"),
-                off=str(base / "laptop-run-off"), sem=str(base / "laptop-run-merge.lock")))
     # 세션 안에서 돈 이 스위트가 claude-test 의 main() 을 불러도 타워 설정을 보고 진짜
     # 노트북으로 exec 하지 않게 한다.
     monkeypatch.setenv("LAPTOP_RUN_CONFIG_DIR", str(base / "no-laptop-run"))

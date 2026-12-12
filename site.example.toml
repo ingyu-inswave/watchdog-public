@@ -135,19 +135,10 @@ default_repo = ""
 # [repos]
 # neutral_dir = "~/.watchdog/no-repo"
 
-# 저장소 덮기 — 등록 저장소(bin/repo add)마다 이 머신에서만 다른 값을 [repos.<키>] 에 둔다.
-# 받는 칸은 gate.remote 의 config, off, sem 셋뿐이고 값은 문자열이다(~ 를 푼다). 그 밖의 키나 문자열이
-# 아닌 값은 그 저장소를 막는다(머지 요청이 막힌 사유를 낸다). 선언(.watchdog/repo.toml) 속 명령과 원격
-# 클라이언트·인자는 덮지 못한다. 선언에 [gate.remote] 가 없는 저장소에는 효과가 없다. 칸을 빼면 그 칸은
-# 원격 실행기의 기본 자리다(아래 예시 값).
-#
-# [repos.<키>.gate.remote]
-# # 원격 게이트 설정 파일. 이 파일이 없으면 원격 게이트를 쓰지 않고 로컬 게이트로 돈다.
-# config = "~/.config/remote-run/config.json"
-# # 킬 스위치. 이 파일이 있으면 원격 게이트를 쓰지 않는다.
-# off = "~/.config/remote-run/off"
-# # 로컬 게이트 세마포어. 원격 인프라가 실패해 로컬 게이트 한 번으로 내려갈 때 잡는 락 파일이다.
-# sem = "~/.local/state/remote-run/local-a.lock"
+# 저장소 덮기 — 옛 칸이다. `[repos.<키>.gate.remote]` 의 config, off, sem(문자열)은 받기만 하고 읽지 않는다(옛 remote-run 자리,
+# 이슈 #20228 판 6 에서 걷었다). 사이트 설정에 남은 줄이 그 저장소의 머지를 막지 않게 받을 뿐이니 새로 쓰지 않는다 — 지워도 된다.
+# 그 밖의 키나 문자열이 아닌 값은 그 저장소를 막는다(머지 요청이 막힌 사유를 낸다). 원격 게이트를 끄는 곳은 끄기 표지
+# `~/.watchdog/pcrun-off` 다.
 
 [code]
 # code-server 로 열 수 있는 저장소 목록(허용목록). 비우면 열기 링크가 없다.

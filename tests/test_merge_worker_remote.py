@@ -25,13 +25,14 @@ from helpers import claude_home_root, needs_claude_home  # noqa: E402
 import config  # noqa: E402
 import gatelog  # noqa: E402
 import merge_worker  # noqa: E402
+import pcrun  # noqa: E402
 import tracker  # noqa: E402
 from test_merge_worker import (  # noqa: E402,F401 — fixture·헬퍼 재사용
     CLAUDE_GREEN, GREEN_OUT, _sh, _slow_hook, claude_repo, conn, repo, spec_of,
 )
 
 FAKE_CLIENT = """#!/bin/sh
-# 가짜 remote-run — 동작은 FAKE_RR_DIR 의 파일이 정한다
+# 가짜 pc-run — 동작은 FAKE_RR_DIR 의 파일이 정한다
 d="$FAKE_RR_DIR"
 echo "$@" > "$d/argv"
 echo $$ > "$d/pid"
@@ -52,7 +53,7 @@ sh -c 'trap "" TERM; echo $$ > "$1/gate-sleep-pid"; exec sleep 60' x "$d" &
 wait
 """
 
-HEADER = "REMOTE-RUN id=r260930-101010-abcdef sha=1234567890 tree=0987654321 kind=esq-test\n"
+HEADER = "PC-RUN id=r260930-101010-abcdef sha=1234567890 tree=0987654321 kind=esq-test\n"
 # gate_verdict 가 GREEN_OUT 에 내는 요약 — 폴백이 아닌 경로는 이 글이 바이트 그대로다.
 GREEN_SUMMARY = ("게이트 초록(종료코드 0 · test task : 실행됨 · jsTest task : 실행됨 · "
                  "warInitBuild : 실행됨)")
@@ -62,31 +63,25 @@ FB = "로컬 폴백 게이트(원격 인프라 실패: 143 에 닿지 않음)"
 
 
 def _infra_out(reason):
-    """제출 뒤 69 의 출력 모양(EdgeSquare `tools/remote-run/lines.py`) — 끝 줄 바로 앞에 결과
+    """제출 뒤 69 의 출력 모양(`pcrun.infra_line`) — 끝 줄 바로 앞에 결과
     디렉터리 본문 줄이 있다."""
-    return ("REMOTE-RUN 결과 디렉터리: /tmp/remote-run-state/runs/r260930-101010-abcdef\n"
-            f"REMOTE-RUN 인프라 실패 — {reason}. 빨강이 아니다. 다시 부르면 새로 제출한다 "
+    return ("PC-RUN 결과 디렉터리: /tmp/remote-run-state/runs/r260930-101010-abcdef\n"
+            f"PC-RUN 인프라 실패 — {reason}. 빨강이 아니다. 다시 부르면 새로 제출한다 "
             "(exit 69)\n")
 
 
 @pytest.fixture
 def rr(repo, tmp_path, monkeypatch):
-    """원격이 켜진 상태. develop 에 가짜 클라이언트를 커밋해 base 를 전진시키고(게이트
-    워크트리가 선병합으로 클라이언트를 얻는다), 타워 설정을 있는 tmp 파일로 둔다."""
+    """원격이 켜진 상태. develop 에 가짜 클라이언트(`bin/pc-run`)를 커밋해 base 를 전진시킨다(게이트
+    워크트리가 선병합으로 클라이언트를 얻는다). 킬 스위치·타워 자리는 루트 conftest 가 tmp 로 덮는다."""
     d = tmp_path / "rr"
     d.mkdir()
-    client = repo / "bin" / "remote-run"
+    client = repo / "bin" / "pc-run"
     client.parent.mkdir()
     client.write_text(FAKE_CLIENT)
     client.chmod(0o755)
     _sh(repo, "add", ".")
-    _sh(repo, "commit", "-m", "가짜 remote-run")
-    conf = tmp_path / "remote-run-config.json"
-    conf.write_text("{}\n")
-    monkeypatch.setattr(merge_worker, "REMOTE_RUN_CONFIG", str(conf))
-    monkeypatch.setattr(merge_worker, "REMOTE_RUN_OFF", str(tmp_path / "remote-run-off"))
-    monkeypatch.setattr(merge_worker, "REMOTE_RUN_SEM_A",
-                        str(tmp_path / "remote-run-state" / "local-a.lock"))
+    _sh(repo, "commit", "-m", "가짜 pc-run")
     monkeypatch.setenv("FAKE_RR_DIR", str(d))
     monkeypatch.setenv("FAKE_RR_REPO", str(repo))
     return d
@@ -163,7 +158,7 @@ def _wait_gone(pids, within=2.0):
 def _reap_strays(d):
     """구현이 틀려 가짜 클라이언트가 남았으면 테스트가 치운다(60초짜리 sleep 을 남기지 않게).
     pid 가 재사용됐을 수 있으니 명령줄이 가짜의 것일 때만 죽인다."""
-    for name, mark in (("pid", b"remote-run"), ("sleep-pid", b"sleep\x0060"),
+    for name, mark in (("pid", b"pc-run"), ("sleep-pid", b"sleep\x0060"),
                        ("gate-pid", b"esq-test"), ("gate-sleep-pid", b"sleep\x0060")):
         try:
             pid = int((d / name).read_text())
@@ -195,8 +190,8 @@ def _side_effects(monkeypatch):
 # ── 순수 부분 ─────────────────────────────────────────────────────────────
 
 def test_remote_reason_strips_infra_line():
-    out = ("REMOTE-RUN id=r1 …\n"
-           "REMOTE-RUN 인프라 실패 — 143 에 닿지 않음. 빨강이 아니다. 다시 부르면 새로 제출한다 (exit 69)\n")
+    out = ("PC-RUN id=r1 …\n"
+           "PC-RUN 인프라 실패 — 143 에 닿지 않음. 빨강이 아니다. 다시 부르면 새로 제출한다 (exit 69)\n")
     assert merge_worker._remote_reason(out, 69) == "143 에 닿지 않음"
     assert merge_worker._remote_reason("", 137) == "클라이언트 종료코드 137"
     assert merge_worker._remote_reason("Traceback…\nKeyError: x\n", 1) == "KeyError: x"
@@ -297,7 +292,7 @@ def test_remote_green_passes_through_and_logs_header(rr, repo, monkeypatch):
     local = _fake_local_gate(monkeypatch)
     ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 7)
     assert (ok, summary) == (True, GREEN_SUMMARY), "폴백이 아닌 초록 요약은 옛 그대로다"
-    assert gatelog.read(7).splitlines()[0].startswith("REMOTE-RUN id="), \
+    assert gatelog.read(7).splitlines()[0].startswith("PC-RUN id="), \
         "원격 출력이 원문 그대로 gatelog 가 된다 — 첫 줄이 원격 헤더다"
     assert (rr / "argv").read_text().strip() == (
         "esq-test --priority merge --wait --deadline 1800 --label merge #7 feature")
@@ -324,15 +319,15 @@ def test_remote_rc2_passes_through_as_gate_text(rr, monkeypatch):
     assert merge_worker.run_gate(spec_of(), "feature", "develop", 21) == (
         False, "게이트 종료코드 2", None)
     assert local == []
-    assert gatelog.read(21).startswith("REMOTE-RUN id="), "원격 출력이 gatelog 다"
+    assert gatelog.read(21).startswith("PC-RUN id="), "원격 출력이 gatelog 다"
 
 
 def test_client_not_launchable_is_infra_not_red(rr, repo, monkeypatch):
     """클라이언트가 실행 파일인데 띄울 수 없으면(깨진 인터프리터) 69 다 — 빨강이 아니라
     로컬 한 번이고, 사유 줄은 워커가 만든다."""
-    client = repo / "bin" / "remote-run"
+    client = repo / "bin" / "pc-run"
     client.write_text("#!/nonexistent/sh\nexit 0\n")
-    _sh(repo, "add", "bin/remote-run")
+    _sh(repo, "add", "bin/pc-run")
     _sh(repo, "commit", "-m", "깨진 인터프리터")
     local = _fake_local_gate(monkeypatch)
     ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 22)
@@ -341,7 +336,7 @@ def test_client_not_launchable_is_infra_not_red(rr, repo, monkeypatch):
     assert ok is True
     assert summary.startswith(f"{GREEN_SUMMARY} — 로컬 폴백 게이트(원격 인프라 실패: {head}"), summary
     assert summary.endswith(")"), summary
-    assert gatelog.read(22).startswith(f"REMOTE-RUN 인프라 실패 — {head}")
+    assert gatelog.read(22).startswith(f"PC-RUN 인프라 실패 — {head}")
     assert len(local) == 1
 
 
@@ -362,7 +357,7 @@ def test_semaphore_hold_keeps_the_remote_output_in_gatelog(rr, monkeypatch):
     자리다."""
     _remote(rr, HEADER + _infra_out("143 거절: busy"), 69)
     _fake_local_gate(monkeypatch)
-    sem = merge_worker.REMOTE_RUN_SEM_A
+    sem = pcrun.slot_path("M")
     os.makedirs(os.path.dirname(sem), exist_ok=True)
     holder = open(sem, "a")
     fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -393,7 +388,7 @@ def test_infra_cases_fall_back_local_not_red(rr, repo, conn, monkeypatch, reason
     assert verdict == "ok", summary          # gate_red(큐 정지)도 보류도 아니다
     row = tracker.merge_req(conn, rid)
     assert row["state"] == "merged"
-    assert gatelog.read(rid).startswith(f"REMOTE-RUN 인프라 실패 — {reason}\n")
+    assert gatelog.read(rid).startswith(f"PC-RUN 인프라 실패 — {reason}\n")
     assert len(local) == 1 and local[0]["env"]["ESQ_TEST_LOCAL"] == "1"
     assert launched == [] and notes == []
     # 로컬 폴백이 판정했다는 사실과 원격 사유가 머지 큐에 남는다. 행의 merged detail
@@ -503,7 +498,7 @@ def test_non_fallback_green_merge_line_is_unchanged(rr, repo, conn, monkeypatch,
     if path == "원격 판정":
         _remote(rr, HEADER + GREEN_OUT, 0)
     else:
-        os.remove(merge_worker.REMOTE_RUN_CONFIG)
+        open(config.PCRUN_OFF, "w").close()
     _fake_local_gate(monkeypatch)
     _side_effects(monkeypatch)
     rid = _approved_row(conn)
@@ -522,7 +517,7 @@ def test_non_fallback_red_detail_and_log_are_unchanged(rr, conn, monkeypatch, pa
         _remote(rr, HEADER + RED_OUT, 1)
         _fake_local_gate(monkeypatch)
     else:
-        os.remove(merge_worker.REMOTE_RUN_CONFIG)
+        open(config.PCRUN_OFF, "w").close()
         _fake_local_gate(monkeypatch, out=RED_OUT, rc=1)
     _notes, launched = _side_effects(monkeypatch)
     rid = _approved_row(conn)
@@ -556,7 +551,7 @@ def test_no_local_budget_holds(rr, monkeypatch):
     assert summary == ("보류: 원격 게이트 인프라 실패, 로컬 한 번 몫의 예산이 없다"
                        "(남은 1440초) — 143 에 닿지 않음")
     assert local == []
-    assert "REMOTE-RUN 인프라 실패 — 143 에 닿지 않음" in gatelog.read(10), \
+    assert "PC-RUN 인프라 실패 — 143 에 닿지 않음" in gatelog.read(10), \
         "보류도 원격 출력을 남긴다 — 사람이 왜 보류됐는지 읽을 자리다"
 
 
@@ -592,7 +587,7 @@ def test_deadline_reached_remote_still_gets_one_local_run(rr, monkeypatch):
 def test_semaphore_wait_cap_holds(rr, monkeypatch):
     _remote(rr, HEADER + _infra_out("143 에 닿지 않음"), 69)
     local = _fake_local_gate(monkeypatch)
-    sem = merge_worker.REMOTE_RUN_SEM_A
+    sem = pcrun.slot_path("M")
     os.makedirs(os.path.dirname(sem), exist_ok=True)
     holder = open(sem, "a")                  # batch 의 로컬 실행이 a 를 쥐고 있다
     fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -614,40 +609,6 @@ def test_semaphore_wait_cap_holds(rr, monkeypatch):
     assert cap - 3 <= len(ones) <= cap, len(ones)
 
 
-def test_claude_local_fallback_takes_its_own_semaphore(rr, tmp_path, monkeypatch):
-    """claude 모양 spec(config/off/sem 키)은 로컬 폴백 세마포어를 `remote["sem"]` 에서 잡는다 —
-    edge 의 REMOTE_RUN_SEM_A 를 쥔 쪽(batch)이 claude 머지를 막지 않는다(spec 5.2)."""
-    _remote(rr, HEADER + _infra_out("노트북에 닿지 않음"), 69)
-    sem = tmp_path / "lr-state" / "local-merge.lock"
-    spec = dict(spec_of(), remote={
-        "client": "bin/remote-run", "args": [], "config": merge_worker.REMOTE_RUN_CONFIG,
-        "off": merge_worker.REMOTE_RUN_OFF, "sem": str(sem)})
-    monkeypatch.setattr(merge_worker, "_clock", itertools.count().__next__)
-    monkeypatch.setattr(merge_worker.time, "sleep", lambda s: None)
-
-    def hold(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        f = open(path, "a")
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return f
-
-    local = _fake_local_gate(monkeypatch)
-    f = hold(str(sem))                     # claude 머지의 자기 세마포어를 쥔다 → 보류
-    try:
-        ok, summary, _gated = merge_worker.run_gate(spec, "feature", "develop", 31)
-    finally:
-        f.close()
-    assert ok is False and summary == "보류: 로컬 세마포어를 못 잡았다 — 노트북에 닿지 않음"
-    assert local == []
-    f = hold(merge_worker.REMOTE_RUN_SEM_A)    # edge 쪽 a 를 쥐어도 claude 는 로컬 한 번이 돈다
-    try:
-        _remote(rr, HEADER + _infra_out("노트북에 닿지 않음"), 69)
-        ok, summary, _gated = merge_worker.run_gate(spec, "feature", "develop", 32)
-    finally:
-        f.close()
-    assert len(local) == 1 and ok is True, (ok, summary)
-
-
 def test_semaphore_file_unopenable_holds_not_crash(rr, monkeypatch):
     """세마포어 파일을 못 열면(디렉터리 자리에 파일이 있다 등) 보류다 — OSError 가
     process 를 뚫고 나가면 drain 이 그 행을 「워커 예상 못 한 오류」 로 내린다(6.5)."""
@@ -655,13 +616,13 @@ def test_semaphore_file_unopenable_holds_not_crash(rr, monkeypatch):
     local = _fake_local_gate(monkeypatch)
     blocker = rr / "not-a-dir"
     blocker.write_text("")
-    monkeypatch.setattr(merge_worker, "REMOTE_RUN_SEM_A", str(blocker / "local-a.lock"))
+    monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(blocker / "slots"))
     ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 20)
     assert ok is False
     assert summary.startswith("보류: 로컬 세마포어 파일을 못 열었다("), summary
     assert summary.endswith(") — 143 에 닿지 않음"), summary
     assert local == []
-    assert "REMOTE-RUN 인프라 실패 — 143 에 닿지 않음" in gatelog.read(20)
+    assert "PC-RUN 인프라 실패 — 143 에 닿지 않음" in gatelog.read(20)
 
 
 def test_local_fallback_timeout_holds(rr, repo, monkeypatch):
@@ -682,8 +643,8 @@ def test_local_fallback_timeout_holds(rr, repo, monkeypatch):
             False, "보류: 원격 실패 뒤 로컬 게이트가 남은 예산 안에 끝나지 않았다 — 143 에 닿지 않음")
         assert all(_gone(p) for p in pids), \
             "돌아온 시점에 게이트의 프로세스 그룹이 남아 있다 — 세마포어를 놓기 전에 거둬야 한다"
-        assert gatelog.read(12) == "REMOTE-RUN 인프라 실패 — 143 에 닿지 않음\ngradle 도는 중\n"
-        with open(merge_worker.REMOTE_RUN_SEM_A, "a") as f:     # 세마포어는 놓였다
+        assert gatelog.read(12) == "PC-RUN 인프라 실패 — 143 에 닿지 않음\ngradle 도는 중\n"
+        with open(pcrun.slot_path("M"), "a") as f:     # 세마포어는 놓였다
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
         _reap_strays(rr)
@@ -692,7 +653,7 @@ def test_local_fallback_timeout_holds(rr, repo, monkeypatch):
 def test_local_gate_timeout_reaps_the_process_group(rr, repo, monkeypatch):
     """원격이 꺼진 로컬 경로의 시한도 같은 거둠이다 — 요약은 옛 게이트 타임아웃 그대로."""
     _fake_gate(repo)
-    os.remove(merge_worker.REMOTE_RUN_CONFIG)
+    open(config.PCRUN_OFF, "w").close()
     monkeypatch.setattr(merge_worker, "REMOTE_KILL_GRACE_SEC", 1)
     try:
         ok, summary, _gated = merge_worker.run_gate(
@@ -822,25 +783,21 @@ def test_sha_read_failure_after_fallback_keeps_the_note(rr, repo, monkeypatch):
     "spec 에 remote 없음",
     "클라이언트 파일 없음",
     "클라이언트 실행 권한 없음",
-    "설정 없음",
-    "off 있음",
+    "끄기 표지 있음",
 ])
 def test_remote_off_conditions_use_local_path(rr, repo, monkeypatch, off):
     spec = spec_of()
     if off == "spec 에 remote 없음":
         del spec["remote"]
     elif off == "클라이언트 파일 없음":
-        _sh(repo, "rm", "-q", "bin/remote-run")
+        _sh(repo, "rm", "-q", "bin/pc-run")
         _sh(repo, "commit", "-m", "클라이언트 뺌")
     elif off == "클라이언트 실행 권한 없음":
-        (repo / "bin" / "remote-run").chmod(0o644)
-        _sh(repo, "add", "bin/remote-run")
+        (repo / "bin" / "pc-run").chmod(0o644)
+        _sh(repo, "add", "bin/pc-run")
         _sh(repo, "commit", "-m", "실행 권한 뺌")
-    elif off == "설정 없음":
-        os.remove(merge_worker.REMOTE_RUN_CONFIG)
     else:
-        with open(merge_worker.REMOTE_RUN_OFF, "w"):
-            pass
+        open(config.PCRUN_OFF, "w").close()
     local = _fake_local_gate(monkeypatch)
     ok, summary, _gated = merge_worker.run_gate(spec, "feature", "develop")
     assert (ok, summary) == (True, GREEN_SUMMARY), "원격이 꺼진 경로의 요약은 옛 그대로다"
@@ -972,15 +929,15 @@ def test_holds_count_across_drain_passes(repo, conn, monkeypatch):
 
 # ── 수리 세션 프롬프트 ────────────────────────────────────────────────────
 
-_REMOTE_NOTE = ("`bin/esq-test` 는 세션에서 부르면 원격 기기로 위임된다 — 종료코드 75 는 아직 "
-                "도는 중이라는 뜻이니 같은 명령을 다시 불러라.")
+_REMOTE_NOTE = ("`bin/esq-test` 는 세션에서 부르면 등록 PC 로 보내진다 — Bash 의 run_in_background 로 부르고 완료 "
+                "알림을 기다려라. 종료코드 69 는 인프라 실패라 빨강이 아니니 같은 명령을 다시 불러라.")
 _VERDICTS = ("conflict", "gate_red", "contention")
 
 
-def test_repair_prompt_tells_edge_sessions_to_call_again_on_75(conn, monkeypatch):
-    """edge 의 게이트는 세션에서 부르면 원격 기기로 위임되고, 아직 도는 실행은 75 로 끝난다.
-    그 뜻을 모르는 수리 세션은 75 를 빨강으로 읽는다. remote 키가 더하는 것은 그 한
-    문단뿐이다 — 키를 빼면 프롬프트가 한 글자도 다르지 않다."""
+def test_repair_prompt_tells_edge_sessions_to_run_in_background(conn, monkeypatch):
+    """edge 의 게이트는 세션에서 부르면 등록 PC 로 보내진다(pc-run, #20228 판 6). 전경으로 부르면 Bash 시한에
+    끊기고, 69 는 인프라 실패다 — 그 뜻을 모르는 수리 세션은 69 를 빨강으로 읽는다. pc-run 원격이 더하는 것은
+    그 한 문단뿐이다 — 키를 빼면 프롬프트가 한 글자도 다르지 않다."""
     iid = tracker.create(conn, "이슈", size="M")
     row = tracker.merge_req(conn, tracker.merge_req_create(conn, iid, "feature", "초록"))
     with_note = {v: merge_worker.repair_prompt(row, v, "상세") for v in _VERDICTS}
@@ -989,28 +946,29 @@ def test_repair_prompt_tells_edge_sessions_to_call_again_on_75(conn, monkeypatch
     for v in _VERDICTS:
         assert with_note[v].count(_REMOTE_NOTE) == 1, v
         assert with_note[v].replace(_REMOTE_NOTE + "\n\n", "", 1) == plain[v], v
-        assert "원격 기기로 위임" not in plain[v] and "종료코드 75" not in plain[v], v
+        assert "등록 PC 로 보내진다" not in plain[v] and "종료코드 69" not in plain[v], v
 
 
-def test_repair_prompt_claude_note_follows_its_remote_key(conn, monkeypatch):
-    """양 상태 — claude 행의 remote(노트북, #1026)가 있으면 claude 의 게이트 명령으로 같은 안내가
-    붙고 143 은 말하지 않는다. 키를 빼면 안내가 없다."""
+def test_repair_prompt_note_only_for_pcrun_client(conn, monkeypatch):
+    """양 상태 — pc-run 이 아닌 원격 client(claude 가짜 행의 laptop-run)는 로컬로 돌므로 안내가 없다.
+    같은 행을 pc-run 으로 바꾸면 claude 의 게이트 명령으로 안내가 붙고 143 은 말하지 않는다."""
     iid = tracker.create(conn, "이슈", size="M")
     row = tracker.merge_req(conn, tracker.merge_req_create(
         conn, iid, "feature", "초록", repo="claude"))
     gate_cmd = merge_worker._gate_cmd(config.MERGE_REPOS["claude"])
-    note = (f"`{gate_cmd}` 는 세션에서 부르면 원격 기기로 위임된다 — 종료코드 75 는 아직 "
-            "도는 중이라는 뜻이니 같은 명령을 다시 불러라.")
+    note = (f"`{gate_cmd}` 는 세션에서 부르면 등록 PC 로 보내진다 — Bash 의 run_in_background 로 부르고 완료 "
+            "알림을 기다려라. 종료코드 69 는 인프라 실패라 빨강이 아니니 같은 명령을 다시 불러라.")
+    foreign = {v: merge_worker.repair_prompt(row, v, "상세") for v in _VERDICTS}
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "remote",
+                        dict(config.MERGE_REPOS["claude"]["remote"], client=merge_worker.PCRUN_CLIENT))
     with_note = {v: merge_worker.repair_prompt(row, v, "상세") for v in _VERDICTS}
-    monkeypatch.delitem(config.MERGE_REPOS["claude"], "remote")
-    plain = {v: merge_worker.repair_prompt(row, v, "상세") for v in _VERDICTS}
     for v in _VERDICTS:
         # 프롬프트는 실행 중인 체크아웃의 절대경로(`config.CLI_BIN`)를 싣는다 — 워크트리 이름에 143 이
         # 들면(`i1434-…`) 거짓 빨강이 난다(#1437). 경로를 걷어 낸 나머지에서 장비 이름을 찾는다.
+        assert note not in foreign[v], v
         assert with_note[v].count(note) == 1, v
         assert "143" not in with_note[v].replace(config.CLI_BIN, ""), v
-        assert with_note[v].replace(note + "\n\n", "", 1) == plain[v], v
-        assert "원격 기기로 위임" not in plain[v] and "종료코드 75" not in plain[v], v
+        assert with_note[v].replace(note + "\n\n", "", 1) == foreign[v], v
 
 
 # ── 원격 호스트 차단 가드(conftest `_isolate_remote_run`) ─────────────────────
@@ -1037,7 +995,7 @@ def _conftest_hosts(home, attr="_REAL_REMOTE_HOSTS", **extra):
 
 def test_remote_guard_blocks_configured_hosts(tmp_path, monkeypatch):
     """선례 #178 — 테스트가 실제 원격 서버에 실행기를 띄웠다. 가드는 주소 글자 대신 덮기 전의 진짜
-    설정(remote-run 의 `hosts`, 노트북 laptop-run 의 `host`)에서 읽은 호스트와, 트리 안 플러그인이
+    설정(노트북 laptop-run 의 `host`)에서 읽은 호스트와, 트리 안 플러그인이
     `TEAM_LITERALS` 로 선언한 팀 서버 호스트를 막는다(이슈 #1054). 호스트는 토큰 경계에서만 잡는다.
     가드가 빠져도 이 테스트 자신이 어디에도 닿지 않게 PATH 의 ssh 를 가짜로 둔다."""
     import json
@@ -1110,14 +1068,15 @@ def test_remote_guard_blocks_configured_hosts(tmp_path, monkeypatch):
     else:
         assert subprocess.Popen.__qualname__ != "guard_popen.<locals>.guarded"
 
-    # ④ 루트 conftest 는 진짜 설정 자리(HOME 아래 remote-run, laptop-run)에서 호스트를 읽는다.
+    # ④ 루트 conftest 는 진짜 설정 자리(HOME 아래 laptop-run)에서 호스트를 읽는다. 옛 remote-run 설정은 더 읽지 않는다(판 6).
     home = tmp_path / "home"
     (home / ".config" / "remote-run").mkdir(parents=True)
     (home / ".config" / "laptop-run").mkdir(parents=True)
     assert _conftest_hosts(home) == []
     (home / ".config" / "remote-run" / "config.json").write_text(rr.read_text())
+    assert _conftest_hosts(home) == []
     (home / ".config" / "laptop-run" / "config.json").write_text(lp.read_text())
-    assert _conftest_hosts(home) == ["192.0.2.42", "192.0.2.43", "192.0.2.99"]
+    assert _conftest_hosts(home) == ["192.0.2.99"]
     # 노트북 호스트 한 벌(`_REAL_LAPTOP_HOSTS`)은 laptop-run 설정에서만 온다.
     assert _conftest_hosts(home, "_REAL_LAPTOP_HOSTS") == ["192.0.2.99"]
     # laptop-run 설정 디렉터리를 env 로 옮긴 머신도 그 자리의 호스트를 막는다.
@@ -1127,16 +1086,12 @@ def test_remote_guard_blocks_configured_hosts(tmp_path, monkeypatch):
     assert "192.0.2.77" in _conftest_hosts(home, LAPTOP_RUN_CONFIG_DIR=str(alt))
 
 
-def test_suite_never_sees_the_towers_remote_run_config():
-    """conftest 가 타워의 실제 자리 셋을 없는 자리로 돌린다 — 타워에 설정이 생긴 뒤에도
-    이 스위트의 머지 게이트가 원격으로 새지 않는다."""
-    real = {"REMOTE_RUN_CONFIG": "~/.config/remote-run/config.json",
-            "REMOTE_RUN_OFF": "~/.config/remote-run/off",
-            "REMOTE_RUN_SEM_A": "~/.local/state/remote-run/local-a.lock"}
-    for name, path in real.items():
-        value = getattr(merge_worker, name)
-        assert value != os.path.expanduser(path), name
-        assert not os.path.exists(value), (name, value)
+def test_remote_run_settings_are_gone_from_the_worker():
+    """옛 remote-run 의 설정 파일·킬 스위치·세마포어 a 자리는 워커에서 걷었다(이슈 #20228 판 6) — 읽는 상수도, 자리 고르는
+    함수도 없다. 타워에 그 파일이 남아 있어도 워커는 보지 않는다."""
+    for name in ("REMOTE_RUN_CONFIG", "REMOTE_RUN_OFF", "REMOTE_RUN_SEM_A", "_remote_place"):
+        assert not hasattr(merge_worker, name), name
+    assert merge_worker._INFRA_PREFIXES == ("PC-RUN 인프라 실패 — ",)
 
 
 def test_local_gate_env_drops_console_plugin_vars(monkeypatch):
@@ -1155,61 +1110,80 @@ def test_local_gate_env_drops_console_plugin_vars(monkeypatch):
     assert os.environ["WATCHDOG_PLUGIN_PATH"] == "/deployed/watchdog-personal"
 
 
-# ── claude 의 원격(이슈 #1026) — spec 키를 읽는다, 없으면 edge 는 옛 상수 ───────────
+# ── 원격이 켜지는 조건 — client 는 `bin/pc-run` 뿐(이슈 #20228 판 6) ────────────────
 
-def test_remote_place_prefers_spec_key(tmp_path):
-    remote = {"config": str(tmp_path / "c.json")}
-    assert merge_worker._remote_place(remote, "config", "/x") == str(tmp_path / "c.json")
-    assert merge_worker._remote_place({}, "config", "/x") == "/x"
-    assert merge_worker._remote_place({"config": "~/a"}, "config", "/x") == os.path.expanduser("~/a")
-
-
-def test_remote_enabled_reads_spec_keys(tmp_path):
-    gate_root = tmp_path / "g"
-    client = gate_root / "tools" / "laptop-run" / "bin" / "laptop-run"
-    client.parent.mkdir(parents=True)
+def _client_file(gate_root, rel):
+    client = gate_root / rel
+    client.parent.mkdir(parents=True, exist_ok=True)
     client.write_text("#!/bin/sh\n")
     client.chmod(0o755)
-    conf = tmp_path / "lr" / "config.json"
-    conf.parent.mkdir()
-    spec = {"remote": {"client": "tools/laptop-run/bin/laptop-run", "args": [],
-                       "config": str(conf), "off": str(tmp_path / "lr" / "off"),
-                       "sem": str(tmp_path / "lr" / "local-merge.lock")}}
-    assert merge_worker._remote_enabled(spec, str(gate_root)) is False   # 설정이 없다
-    conf.write_text("{}")
-    assert merge_worker._remote_enabled(spec, str(gate_root)) is True
-    (tmp_path / "lr" / "off").write_text("")
-    assert merge_worker._remote_enabled(spec, str(gate_root)) is False
 
 
-def test_remote_without_keys_still_uses_remote_run_constants(tmp_path, monkeypatch):
-    """edge 행(키 없음)의 동작은 바뀌지 않는다 — 양 상태."""
+def test_remote_enabled_only_for_the_pcrun_client(tmp_path):
     gate_root = tmp_path / "g"
-    client = gate_root / "bin" / "remote-run"
-    client.parent.mkdir(parents=True)
-    client.write_text("#!/bin/sh\n")
-    client.chmod(0o755)
-    spec = {"remote": {"client": "bin/remote-run", "args": []}}
-    assert merge_worker._remote_enabled(spec, str(gate_root)) is False   # conftest: 없는 자리
-    conf = tmp_path / "rr.json"
-    conf.write_text("{}")
-    monkeypatch.setattr(merge_worker, "REMOTE_RUN_CONFIG", str(conf))
-    assert merge_worker._remote_enabled(spec, str(gate_root)) is True
+    _client_file(gate_root, "bin/pc-run")
+    spec = {"remote": {"client": "bin/pc-run", "args": []}}
+    assert merge_worker._remote_enabled(spec, str(gate_root)) is True      # 설정 파일 없이 켜진다
+    open(config.PCRUN_OFF, "w").close()
+    assert merge_worker._remote_enabled(spec, str(gate_root)) is False     # 끄기 표지
+    os.remove(config.PCRUN_OFF)
+    assert merge_worker._remote_enabled({}, str(gate_root)) is False       # remote 선언 없음
+    for other in ("bin/remote-run", "tools/laptop-run/bin/laptop-run"):    # 다른 client 는 파일이 실행 가능해도 안 켠다
+        _client_file(gate_root, other)
+        assert merge_worker._remote_enabled({"remote": {"client": other, "args": []}}, str(gate_root)) is False, other
+
+
+def test_foreign_client_warning_text():
+    assert merge_worker._foreign_client_warning({}) == ""
+    assert merge_worker._foreign_client_warning({"remote": {"client": "bin/pc-run", "args": []}}) == ""
+    w = merge_worker._foreign_client_warning({"remote": {"client": "bin/remote-run", "args": []}})
+    assert w == ("머지 워커: [gate.remote] client `bin/remote-run` 는 지원하지 않는다(`bin/pc-run` 만 쓴다)"
+                 " — 원격 없이 이 머신에서 게이트를 돈다\n")
+    assert merge_worker._foreign_client_warning(spec_of("claude")) != "", "fake claude 행은 옛 laptop-run client 를 선언한다"
+
+
+@pytest.mark.parametrize("client", ["bin/remote-run", "tools/laptop-run/bin/laptop-run"])
+def test_foreign_client_runs_locally_with_one_warning_line(rr, repo, monkeypatch, client):
+    """`bin/pc-run` 이 아닌 client 를 선언한 저장소(fork 의 EdgeSquare-vapid 가 `bin/remote-run`)는 선언 오류가 아니다 —
+    원격 없이 로컬로 돌고 게이트 로그 머리에 경고 한 줄이 남는다. 클라이언트는 불리지 않고, 요약에 폴백 표지도 붙지 않는다."""
+    fake = repo / client
+    fake.parent.mkdir(parents=True, exist_ok=True)
+    fake.write_text(FAKE_CLIENT)
+    fake.chmod(0o755)
+    _sh(repo, "add", client)
+    _sh(repo, "commit", "-m", "옛 client")
+    spec = dict(spec_of(), remote={"client": client, "args": ["esq-test", "--deadline", "1800"]})
+    local = _fake_local_gate(monkeypatch)
+    ok, summary, _g = merge_worker.run_gate(spec, "feature", "develop", 52)
+    assert (ok, summary) == (True, GREEN_SUMMARY), "경고는 요약에 섞이지 않는다"
+    assert not (rr / "argv").exists(), "옛 클라이언트가 불렸다"
+    assert len(local) == 1 and local[0]["env"]["ESQ_TEST_LOCAL"] == "1"
+    log = gatelog.read(52)
+    warning = merge_worker._foreign_client_warning(spec)
+    assert log.startswith(warning) and log.count("지원하지 않는다") == 1, log[:300]
+
+
+def test_pcrun_client_has_no_warning_line(rr, monkeypatch):
+    _remote(rr, HEADER + GREEN_OUT, 0)
+    _fake_local_gate(monkeypatch)
+    assert merge_worker.run_gate(spec_of(), "feature", "develop", 53)[:2] == (True, GREEN_SUMMARY)
+    assert "지원하지 않는다" not in gatelog.read(53)
 
 
 def test_acquire_sem_takes_the_given_path(tmp_path):
     f = merge_worker._acquire_sem_a(1, str(tmp_path / "s" / "local-merge.lock"))
     assert f is not None and os.path.exists(tmp_path / "s" / "local-merge.lock")
     f.close()
-    assert not os.path.exists(merge_worker.REMOTE_RUN_SEM_A)          # 옛 자리는 안 건드렸다
 
 
-def test_claude_spec_has_laptop_run_remote():
+def test_claude_spec_still_declares_a_foreign_client():
+    """가짜 claude 행의 `[gate.remote]` 는 걷은 laptop-run client 다 — 키 둘뿐이고(자리 셋 config·off·sem 은 판 6 에서 걷었다)
+    워커는 그 행을 원격 없이 로컬로 돌린다."""
     import config
     r = config.MERGE_REPOS["claude"]["remote"]
     assert r["client"] == "tools/laptop-run/bin/laptop-run"
     assert r["args"] == ["claude-test", "--priority", "merge", "--wait", "--deadline", "720"]
-    assert set(r) == {"client", "args", "config", "off", "sem"}
+    assert set(r) == {"client", "args"}
 
 
 def test_local_gate_env_forbids_delegation(monkeypatch):
@@ -1220,33 +1194,11 @@ def test_local_gate_env_forbids_delegation(monkeypatch):
     assert env["ESQ_TEST_LOCAL"] == "1" and "CLAUDE_TEST_LOCAL" not in env
 
 
-def test_suite_never_sees_the_towers_laptop_run_config():
-    import config
-    r = config.MERGE_REPOS["claude"]["remote"]
-    for key in ("config", "off", "sem"):
-        p = merge_worker._remote_place(r, key, "/unused")
-        assert not p.startswith(os.path.expanduser("~/.config/laptop-run")), key
-        assert not p.startswith(os.path.expanduser("~/.local/state/laptop-run")), key
-
-
-@needs_claude_home("tools", "laptop-run", "lines.py")   # claude-home 도구 — 없는 사본은 건너뛴다(4단계 판 A · #2294 판 A)
-def test_laptop_run_infra_line_is_what_merge_worker_reads():
-    """클라이언트의 인프라 줄(lines.infra)과 머지 워커의 사유 읽기(_remote_reason)를 묶는 그물.
-    laptop-run 쪽 test_lines 는 정규식을 복사해 쓰므로 머지 워커가 바뀌어도 초록이다."""
-    import importlib.util
-    p = str(claude_home_root() / "tools" / "laptop-run" / "lines.py")
-    spec = importlib.util.spec_from_file_location("laptop_run_lines", p)
-    lines = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lines)
-    assert merge_worker._remote_reason(lines.infra("x") + "\n", 69) == "x"
-    assert lines.INFRA_PREFIX in merge_worker._INFRA_PREFIXES
-
-
 # ── 관제소 머지 게이트의 전체 시험을 등록 PC 로(`bin/pc-run`, 이슈 #20228 판 3) ─────────────────────
 
 @pytest.fixture
 def pr(repo, tmp_path, monkeypatch):
-    """`rr` 과 같되 가짜 클라이언트 자리가 `bin/pc-run` 이고 remote-run 설정 파일이 없다(gate_cwd 가 빈 edge 행을 빌린다)."""
+    """`rr` 과 같되 클라이언트를 `--here` 명령(`_pr_spec`)으로 부른다(gate_cwd 가 빈 edge 행을 빌린다)."""
     d = tmp_path / "pr"
     d.mkdir()
     client = repo / "bin" / "pc-run"
@@ -1278,8 +1230,7 @@ def _fake_here_gate(monkeypatch):
     return calls
 
 
-def test_pcrun_is_enabled_without_a_remote_run_config(pr, monkeypatch):
-    assert not os.path.exists(merge_worker.REMOTE_RUN_CONFIG)
+def test_pcrun_is_enabled_without_any_settings_file(pr, monkeypatch):
     _remote(pr, GREEN_OUT, 0)
     _fake_here_gate(monkeypatch)
     ok, _summary, _g = merge_worker.run_gate(_pr_spec(), "feature", "develop", 41)

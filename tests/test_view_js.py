@@ -14,13 +14,17 @@ from test_sessionchat_js import _node
 
 _H = r"""
 var held = [], store = {}, writes = 0, calls = [], mode = 'ok', phone = false, dark = false, wl = {}, mql = {}, seen = [];
+var cls = {}, dl = {}, dopt = {}, X = {};
 var root = {attrs: {}, dataset: {}, st: {},
+  classList: {add: function(c){ cls[c] = 1; }, remove: function(c){ delete cls[c]; }, contains: function(c){ return !!cls[c]; }},
   getAttribute: function(k){ return k in this.attrs ? this.attrs[k] : null; },
   setAttribute: function(k, v){ this.attrs[k] = String(v); },
   removeAttribute: function(k){ delete this.attrs[k]; },
   style: {setProperty: function(k, v){ root.st[k] = v; }}};
 var tokEl = {getAttribute: function(k){ return k === 'data-token' ? 'TK' : null; }}, noTok = false;
-var fDoc = {documentElement: root, querySelector: function(s){ return !noTok && /\[data-token\]/.test(s) ? tokEl : null; }};
+var fDoc = {documentElement: root,
+  addEventListener: function(t, f, o){ (dl[t] = dl[t] || []).push(f); (dopt[t] = dopt[t] || []).push(o); },
+  querySelector: function(s){ return !noTok && /\[data-token\]/.test(s) ? tokEl : null; }};
 var fStore = {
   getItem: function(k){ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
   setItem: function(k, v){ writes++; store[k] = String(v); },
@@ -43,6 +47,19 @@ function fFetch(url, o){
 }
 var fWin = {addEventListener: function(t, f){ (wl[t] = wl[t] || []).push(f); }};
 fWin.top = fWin;
+/* 두 손가락 시험 도구 — 가짜 시각 뷰포트(`vv`), 손가락(`T`), 문서 듣개 부르기(`fire`) */
+function vv(scale){
+  var o = {scale: scale, L: [], addEventListener: function(t, f){ if (t === 'resize') this.L.push(f); },
+           removeEventListener: function(t, f){ this.L = this.L.filter(function(g){ return g !== f; }); }};
+  o.fire = function(){ o.L.slice().forEach(function(f){ f(); }); };
+  return o;
+}
+function T(x, y, ov){ return {clientX: x, clientY: y, target: {closest: function(s){ return ov && s === '.tm-ov' ? this : null; }}}; }
+function fire(t, touches){
+  var e = {touches: touches || [], target: touches && touches[0] ? touches[0].target : null, hit: false, preventDefault: function(){ this.hit = true; }};
+  (dl[t] || []).forEach(function(f){ f(e); });
+  return e;
+}
 function settle(){ return new Promise(function(r){ setTimeout(r, 0); }); }
 function flip(q){ (mql[q] || {L: []}).L.forEach(function(f){ f({matches: mql[q].matches}); }); }
 function run(attrs){
@@ -55,7 +72,7 @@ function run(attrs){
 }
 var wdView, between = null;
 function out(){
-  return {a: root.attrs, st: root.st, ds: root.dataset, calls: calls, seen: seen, got: wdView.get(),
+  return {x: X, cls: Object.keys(cls).sort(), dopt: dopt, a: root.attrs, st: root.st, ds: root.dataset, calls: calls, seen: seen, got: wdView.get(),
           store: store['wd.view'] ? JSON.parse(store['wd.view']) : null, keys: Object.keys(store).sort(), writes: writes};
 }
 """
@@ -524,3 +541,143 @@ def test_theme_rows_are_one_renderer_for_panel_and_talk_sheet():
     assert sum('tabindex="0"' in b for b in rows[0]) == 1
     assert 'aria-checked="true"' not in r[1] and 'tabindex="0"' in rows[1][0] and 'data-x="default"' in rows[1][0]
     assert 'aria-label="기본 — 기기 밝기 따름"' in rows[0][0] and '<span class="vths">기기 밝기 따름</span>' in r[0]
+
+
+# ── 두 손가락(이슈 #20394 판 2) ────────────────────────────────────────────────
+
+_PRE_TOUCH = "phone = true; "     # 가짜 `matchMedia` 는 해 질의 아닌 모두를 `phone` 으로 답한다 — `(pointer:coarse)` 도
+
+
+def _pinch(post, pre=""):
+    return _run(post, pre=_PRE_TOUCH + pre)
+
+
+def _fz_after(moves, pre=""):
+    """두 손가락으로 시작해 `moves`(두 번째 손가락 x 목록)대로 움직인 뒤의 크기와 서버로 간 몸."""
+    body = ("var a = fire('touchstart', [T(0, 0), T(100, 0)]); X.start = a.hit;"
+            + "".join(f"fire('touchmove', [T(0, 0), T({x}, 0)]);" for x in moves) + "X.n = wdView.get().fz;")
+    return _pinch(body, pre)
+
+
+def test_pinch_class_on_coarse_not_zoomed():
+    r = _pinch("")
+    assert r["cls"] == ["vz-pinch"]
+    r = _run("")                                              # 정밀 포인터 — 표지 없음
+    assert r["cls"] == []
+
+
+def test_pinch_class_drops_when_top_viewport_zoomed():
+    # 껍데기(맨 위 창)가 2배 — 칸 iframe 자기 `visualViewport.scale` 은 1 이어도 맨 위 창 값을 읽는다
+    r = _pinch("", pre="var own = vv(1); fWin.visualViewport = own; fWin.top = {visualViewport: vv(2)};")
+    assert r["cls"] == ["vz-bz"]
+
+
+def test_pinch_class_follows_viewport_resize_and_media_change():
+    r = _pinch("X.a = Object.keys(cls).join(); top.scale = 2; top.fire(); X.b = Object.keys(cls).join();"
+               "top.scale = 1; top.fire(); X.c = Object.keys(cls).join();"
+               "phone = false; flip('(pointer:coarse)'); X.d = Object.keys(cls).join();",
+               pre="var top = vv(1); fWin.top = {visualViewport: top};")
+    assert [r["x"][k] for k in "abcd"] == ["vz-pinch", "vz-bz", "vz-pinch", ""]
+
+
+def test_pinch_top_viewport_listener_removed_on_pagehide():
+    r = _pinch("X.on = top.L.length; wl.pagehide.forEach(function(f){ f(); }); X.off = top.L.length;",
+               pre="var top = vv(1); fWin.top = {visualViewport: top};")
+    assert (r["x"]["on"], r["x"]["off"]) == (1, 0)
+
+
+def test_pinch_top_viewport_listener_back_on_pageshow_persisted():
+    """뒤로가기 캐시에서 되살아나면(`pageshow` 의 `persisted`) pagehide 가 뗀 맨 위 창 듣개를 다시 걸고, 얼어 있던 동안 바뀐 확대를
+    다시 읽는다. persisted 가 아닌 pageshow 는 아무것도 안 한다."""
+    r = _pinch("wl.pagehide.forEach(function(f){ f(); }); top.scale = 2;"
+               "wl.pageshow.forEach(function(f){ f({persisted: false}); }); X.a = [top.L.length, Object.keys(cls).join()];"
+               "wl.pageshow.forEach(function(f){ f({persisted: true}); }); X.b = [top.L.length, Object.keys(cls).join()];",
+               pre="var top = vv(1); fWin.top = {visualViewport: top};")
+    assert r["x"]["a"] == [0, "vz-pinch"] and r["x"]["b"] == [1, "vz-bz"]
+
+
+def test_pinch_zoomed_helper():
+    r = _pinch("X.a = wdView.zoomed(); top.scale = 1.5; X.b = wdView.zoomed();",
+               pre="var top = vv(1); fWin.top = {visualViewport: top};")
+    assert (r["x"]["a"], r["x"]["b"]) == (False, True)
+
+
+def test_pinch_spread_steps_up_via_bump_and_pill():
+    r = _fz_after([115])
+    assert r["x"]["n"] == 16 and r["got"]["fz"] == 16
+    assert _bodies(r) == ["token=TK&view_fz_phone=16"]
+
+
+def test_pinch_close_steps_down_and_small_moves_do_nothing():
+    assert _fz_after([114, 113])["x"]["n"] == 14                       # 문턱 아래
+    assert _fz_after([86])["x"]["n"] == 12                             # 오므리기 — 한 단계 아래
+
+
+def test_pinch_one_step_per_ratio_then_rebases():
+    # 115 에서 한 단계, 그 거리를 새 기준으로 — 132(115*1.15)에서 또 한 단계
+    r = _fz_after([115, 120, 132.25])
+    assert r["x"]["n"] == 18
+
+
+def test_pinch_ignored_for_one_three_fingers_and_overlay():
+    one = "fire('touchstart', [T(0, 0)]); fire('touchmove', [T(300, 0)]); X.n = wdView.get().fz;"
+    three = "fire('touchstart', [T(0, 0), T(100, 0), T(50, 50)]); fire('touchmove', [T(0, 0), T(300, 0), T(50, 50)]); X.n = wdView.get().fz;"
+    ovl = "fire('touchstart', [T(0, 0), T(100, 0, true)]); fire('touchmove', [T(0, 0), T(300, 0, true)]); X.n = wdView.get().fz;"
+    for body in (one, three, ovl):
+        r = _pinch(body)
+        assert r["x"]["n"] == 14 and r["calls"] == [], body
+
+
+def test_pinch_ended_gesture_does_not_count():
+    r = _pinch("fire('touchstart', [T(0, 0), T(100, 0)]); fire('touchend', [T(0, 0)]);"
+               "fire('touchmove', [T(0, 0), T(300, 0)]); X.n = wdView.get().fz;")
+    assert r["x"]["n"] == 14
+
+
+def test_pinch_ignored_when_not_vz_pinch():
+    # 정밀 포인터(표지 없음)와 확대된 채(`vz-bz`) 모두 세지 않는다
+    body = "fire('touchstart', [T(0, 0), T(100, 0)]); fire('touchmove', [T(0, 0), T(300, 0)]); X.n = wdView.get().fz;"
+    assert _run(body)["x"]["n"] == 14
+    r = _pinch(body, pre="fWin.top = {visualViewport: vv(2)};")
+    assert r["x"]["n"] == 14 and r["cls"] == ["vz-bz"]
+
+
+def test_pinch_uses_talkzoom_step_when_present():
+    pre = ("var got = []; fWin.talkZoom = {step: function(d, sh){ got.push([d, sh]); wdView.setFz(wdView.get().fz + (d > 0 ? 2 : -2)); }};")
+    r = _fz_after([115, 130], pre=pre)
+    assert r["x"]["n"] == 16                                           # 두 번째 움직임(130/115 < 1.15)은 단계가 아니다
+    r = _pinch("fire('touchstart', [T(0, 0), T(100, 0)]); fire('touchmove', [T(0, 0), T(115, 0)]); X.got = got;", pre=pre)
+    assert r["x"]["got"] == [[1, True]] and r["got"]["fz"] == 16
+
+
+def test_pinch_vibrates_only_when_value_changed():
+    pre = "X.v = 0; Object.defineProperty(globalThis, 'navigator', {value: {vibrate: function(n){ X.v += n; }}, configurable: true});"
+    assert _fz_after([115], pre=pre)["x"]["v"] == 10
+    # 끝 단계(24)에서 더 벌려도 값이 안 바뀌어 진동이 없다
+    r = _run("fire('touchstart', [T(0, 0), T(100, 0)]); fire('touchmove', [T(0, 0), T(115, 0)]);",
+             pre=_PRE_TOUCH + pre, attrs={"data-fz-phone": "24"})
+    assert r["x"]["v"] == 0 and r["got"]["fz"] == 24
+
+
+def test_pinch_touch_listeners_are_passive_gesture_not():
+    r = _pinch("")
+    for t in ("touchstart", "touchmove", "touchend", "touchcancel"):
+        assert r["dopt"][t] == [{"passive": True}], t
+    assert r["dopt"]["gesturestart"] == [None] and r["dopt"]["gesturechange"] == [None]
+
+
+def test_pinch_gesture_prevented_only_with_vz_pinch():
+    body = "X.a = fire('gesturestart', [T(0, 0)]).hit; X.b = fire('gesturechange', [T(0, 0, true)]).hit;"
+    r = _pinch(body)
+    assert (r["x"]["a"], r["x"]["b"]) == (True, False)                 # 덮개 안은 제 두 손가락
+    assert _run(body)["x"]["a"] is False                               # 표지 없음 — 막지 않는다
+    assert _pinch(body, pre="fWin.top = {visualViewport: vv(2)};")["x"]["a"] is False
+
+
+def test_pinch_never_throws_without_classlist():
+    r = _pinch("X.ok = 1;", pre="delete root.classList;")
+    assert r["x"]["ok"] == 1
+
+
+def test_pinch_css_line_in_shell_css():
+    assert "html.vz-pinch{touch-action:pan-x pan-y}" in ui.SHELL_CSS

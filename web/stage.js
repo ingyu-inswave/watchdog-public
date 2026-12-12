@@ -1237,8 +1237,11 @@
   function dragDown(ev, e){
     var s=st(), w, p;
     if(P.staleDrag(drag, ev))dragDrop();             /* 떼기를 못 들은 끌기(죽은 문서로 간 pointerup) — 새 첫 손가락이 오면 버린다 */
+    /* 둘째 손가락이면 잡던 끌기를 버린다(뒤로 가지 않는다) — 두 손가락은 글자 크기 몫이고(이슈 #20394 판 2), 뿌리 `vz-pinch` 가 브라우저
+       확대를 꺼 예전처럼 pointercancel 이 끌기를 끊어 주지 않는다 */
+    if(ev.isPrimary===false){ if(drag)dragDrop(); return; }
     if(drag||inflight||!started||!e||e.dropped)return;
-    if(ev.isPrimary===false||(ev.button!=null&&ev.button>0))return;
+    if(ev.button!=null&&ev.button>0)return;
     if(s.length<2||s[s.length-1]!==e)return;
     w=win(e);
     if(w&&layered(w)>0)return;                         /* 겹침(시트·검색 창)이 있으면 끌기 아님 — 뒤로는 그 겹침부터 닫는다 */

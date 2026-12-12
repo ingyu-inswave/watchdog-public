@@ -72,7 +72,6 @@ _PATCHED = (
     "config.SELFCHECK_SNAPSHOT_PATH", "config.PCS_STATE_PATH", "config.RETENTION_DIR", "config.RETENTION_LOG_PATH", "config.RETENTION_STATE_PATH",
     "config.PCRUN_SLOT_DIR", "config.PCRUN_OFF",
     "config.CODE_CACHE_ROOT", "config.CODE_LATEST_WORKTREE", "config.CODE_PREVIEW_ROOT", "config.NEUTRAL_DIR",
-    "merge_worker.REMOTE_RUN_CONFIG", "merge_worker.REMOTE_RUN_OFF", "merge_worker.REMOTE_RUN_SEM_A",
     "merge_worker.LOCK_PATH", "merge_worker.LOCK_DIR", "gatelog.DIR", "batch.SWEEP_KEEP_DIR", "batch.SWEEP_STATE_PATH",
     "issue_report.REPORTS_DIR", "issue_file.FILES_DIR", "project_file.FILES_DIR", "claude_run.JOBS_DIR",
     "talk.TALK_DIR", "talk.PROJECTS_DIR", "docs_page.INDEX_ROOT", "console.OPS_LOG", "issue_triage.LOG_PATH",

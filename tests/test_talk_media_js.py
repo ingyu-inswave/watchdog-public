@@ -191,13 +191,18 @@ function boot(opts){
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.ln.tool')) toggles++; });
   var args = ['window', 'document', 'localStorage', 'navigator', 'setTimeout', 'clearTimeout', 'Date'];
   var vals = [fWin, fDoc, fStore, fNav, fSet, fClear, fDate];
+  /* `view` — 두 손가락 셈은 공용 `web/view.js` 가 한다(이슈 #20394 판 2, 대화 면은 `talkZoom.step` 으로 받고 막기만). 터치 기기로 싣는다.
+     싣는 차례는 `tests/test_talk_zoom.py` `pboot` 과 같다(공용 먼저 — 대화 면이 `wdView` 를 바로 문다) */
+  if (opts.view) new Function('window', 'document', 'localStorage', 'matchMedia', 'fetch', 'navigator', 'setTimeout', 'clearTimeout', VIEW_SRC)
+    .apply(null, [fWin, fDoc, fStore, function(q){ return {matches: q === '(pointer:coarse)', addEventListener: function(){}}; },
+                  function(){ return Promise.resolve({type: 'basic', ok: true, status: 204}); }, fNav, fSet, fClear]);
   if (opts.zoom) new Function(args.join(','), ZOOM_SRC).apply(null, vals);
   new Function(args.join(','), SRC).apply(null, vals);
   talkMedia = fWin.talkMedia;
 }
 var talkMedia;
 function openAt(a){ var p = fire('click', a); ov = body.querySelector('.tm-ov'); return p; }
-var SRC = """ + json.dumps(ui.TALKMEDIA_JS) + ";\nvar ZOOM_SRC = " + json.dumps(ui.TALKZOOM_JS) + ";\n"
+var SRC = """ + json.dumps(ui.TALKMEDIA_JS) + ";\nvar ZOOM_SRC = " + json.dumps(ui.TALKZOOM_JS) + ";\nvar VIEW_SRC = " + json.dumps(ui.VIEW_JS) + ";\n"
 
 
 def _run(js):
@@ -375,9 +380,10 @@ def test_pinch_spread_zooms_within_1_to_4():
 
 
 def test_pinch_on_overlay_leaves_talk_fz():
-    """덮개 위 두 손가락은 글자 크기(`talkZoom` — 관제소 보기 값)를 바꾸지 않는다 — 덮개가 흐름 뿌리 밖(`document.body`)이라서다.
-    같은 하네스에서 흐름 위 두 손가락은 글자를 바꾼다(그물이 살아 있다는 대조)."""
-    r = _run("boot({zoom: true}); var z = fWin.talkZoom, a = [z.get()]; openAt(a1); var s = stage();"
+    """덮개 위 두 손가락은 글자 크기(`talkZoom` — 관제소 보기 값)를 바꾸지 않는다 — 공용 셈(`web/view.js`)이 덮개(`.tm-ov`) 안
+    손가락을 빼서다. 같은 하네스에서 흐름 위 두 손가락은 글자를 바꾼다(그물이 살아 있다는 대조 — 셈이 `talkzoom.js` 에서 `view.js` 로
+    옮겨 간 뒤 이 하네스가 `view.js` 를 안 실어 대조가 죽었던 것을 #20396 이 되살렸다)."""
+    r = _run("boot({zoom: true, view: true}); var z = fWin.talkZoom, a = [z.get()]; openAt(a1); var s = stage();"
              " tch('touchstart', s, [[150, 400], [250, 400]]); tch('touchmove', s, [[100, 400], [300, 400]]);"
              " tch('touchmove', s, [[0, 400], [400, 400]]); tch('touchend', s, []);"
              " a.push(z.get(), oimg().style.transform);"

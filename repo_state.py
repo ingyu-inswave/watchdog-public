@@ -439,6 +439,8 @@ def _auto(r, facts):
     if spec.get("sync"):
         add("머지할 때마다 시험 앞에서", "원 저장소 따라 받기", " ".join(spec["sync"]["cmd"]))
     rem, gate, quick = spec.get("remote"), " ".join(spec["gate"]), spec.get("quick")
+    if rem and rem.get("client") != config.PCRUN_CLIENT:
+        rem = None                                 # pc-run 이 아닌 client 는 워커가 로컬로 돌린다(이슈 #20228 판 6)
     if quick:                                      # 머지마다 짧은 점검, 전체 시험은 골라서 먼저(이슈 #20121)
         add("머지마다", "짧은 점검", " ".join(quick["cmd"]))
         add(f"먼저 전체 시험을 받는 것 · {', '.join(quick['full_paths'])} 를 바꾼 요청과 DB 스키마를 고친 요청", "전체 시험", gate)

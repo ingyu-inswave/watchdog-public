@@ -41,7 +41,7 @@ EDGE_MANIFEST = textwrap.dedent("""\
     slots = true
 
     [gate.remote]                       # 개인 모드와, 주인이 원격을 켠 팀 실행기만 읽는다
-    client = "bin/remote-run"
+    client = "bin/pc-run"
     args = ["esq-test", "--priority", "merge", "--wait", "--deadline", "720"]
 
     [push]                              # 개인 모드만 읽는다(하위 설계 4 의 10절)
@@ -665,9 +665,7 @@ def test_spec_of_shapes():
                        "plugin-personal : 실행됨", "판정 : 초록"),
         "slots": False, "gate_ledger": False,
         "remote": {"client": "tools/laptop-run/bin/laptop-run",
-                   "args": ["claude-test", "--priority", "merge", "--wait", "--deadline", "720"],
-                   "config": "~/.config/l/c.json", "off": "~/.config/l/off",
-                   "sem": "~/.local/state/l/s.lock"},
+                   "args": ["claude-test", "--priority", "merge", "--wait", "--deadline", "720"]},
         "push": {"how": "direct", "window": False, "after_merge": True},
         "deploy": {"cmd": ["bin/deploy-console"], "cwd": "tools/watchdog", "timeout": 300},
         # [submit] 이 없으면 [gate] 의 명령·cwd·marks 와 timeout 1200 (Task 2)
@@ -677,11 +675,14 @@ def test_spec_of_shapes():
                              "plugin-personal : 실행됨", "판정 : 초록"],
                    "timeout": 1200},
     }
-    # 덮기 없음 → remote 는 선언 둘뿐
+    # 옛 자리 셋(config·off·sem)은 받기만 하고 명세에 싣지 않는다(판 6) — 덮기 없음과 같다
     spec, _ = repos.spec_of(repo_row, er_row, {})
     assert spec["remote"] == {"client": "tools/laptop-run/bin/laptop-run",
                               "args": ["claude-test", "--priority", "merge", "--wait",
                                        "--deadline", "720"]}
+    # 문자열이 아닌 옛 자리 값은 여전히 칸 밖이다(받는 모양은 그대로)
+    bad, err = repos.spec_of(repo_row, er_row, {"gate": {"remote": {"sem": 1}}})
+    assert bad is None and err.startswith("덮기 칸 밖")
     # 꺼짐
     assert repos.spec_of(*_rows(enabled=0), {}) == (None, "꺼진 저장소")
     # 경로 없음

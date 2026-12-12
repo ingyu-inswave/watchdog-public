@@ -10,7 +10,8 @@
 - 선언이 깨지면 그 저장소를 막는다. 마지막 정상본으로 계속 돌지 않는다(결정 R6) — 그래서
   `executor_repo.manifest_text` 에는 깨진 원문을 그대로 남긴다.
 - 해제는 `enabled = 0` 이다. 행을 지우지 않는다(머지 기록·이슈 로그가 키를 가리킨다).
-- 덮기는 머신마다 다른 값만 받는다(`gate.remote` 의 `config`·`off`·`sem`). 선언 속 명령은 덮지 못한다.
+- 덮기 칸은 `gate.remote` 의 `config`·`off`·`sem` 문자열 셋뿐이고 **값은 읽지 않는다**(옛 remote-run 자리, 판 6 에서 걷었다 —
+  사이트 설정에 남은 옛 줄이 저장소를 막지 않게 받기만 한다). 선언 속 명령은 덮지 못한다.
 - `trusted` 는 DB 를 열지 않는다 — DB 없이 도는 CLI(`bin/repo bind`)도 부른다.
 - 이 파일에는 특정 저장소 키나 개인 경로를 적지 않는다(새 핵심 파일 그물).
 """
@@ -1795,12 +1796,13 @@ def manifest_sha(conn, key, executor_id="local"):
 
 # ------------------------------------------------------------------ 명세 조립
 
+# 옛 remote-run 의 자리 셋(설정·킬 스위치·세마포어) — 이슈 #20228 판 6 에서 읽는 코드를 걷었다. 사이트 설정에 남은 옛 줄이
+# 「덮기 칸 밖」 으로 그 저장소의 머지를 막지 않게 받기만 하고(문자열 검사까지), 명세에는 싣지 않는다.
 _OVERRIDE_REMOTE = ("config", "off", "sem")
 
 
 def _overrides_remote(overrides):
-    """덮기 사전에서 `gate.remote` 의 받는 키만 꺼낸다. 칸 밖이면 _Bad."""
-    out = {}
+    """덮기 사전을 검사한다 — `gate.remote` 의 옛 자리 셋(`_OVERRIDE_REMOTE`)만 받고 값은 버린다. 칸 밖이면 _Bad."""
     if not isinstance(overrides or {}, dict):
         raise _Bad("덮기 칸 밖: 표가 아니다")
     for k, v in (overrides or {}).items():
@@ -1814,8 +1816,6 @@ def _overrides_remote(overrides):
                     raise _Bad(f"덮기 칸 밖: gate.remote.{rk}")
                 if not isinstance(rv, str):
                     raise _Bad(f"덮기 칸 밖: gate.remote.{rk} 는 문자열이어야 한다")
-                out[rk] = rv
-    return out
 
 
 def spec_of(repo_row, er_row, overrides):
@@ -1836,7 +1836,7 @@ def spec_of(repo_row, er_row, overrides):
     if m is None:
         return None, "선언 오류: " + err
     try:
-        remote_over = _overrides_remote(overrides)
+        _overrides_remote(overrides)
     except _Bad as e:
         return None, str(e)
     g = m["gate"]
@@ -1856,8 +1856,7 @@ def spec_of(repo_row, er_row, overrides):
     if "timeout" in g:
         spec["gate_timeout"] = g["timeout"]
     if "remote" in g:
-        spec["remote"] = {"client": g["remote"]["client"], "args": list(g["remote"]["args"]),
-                          **remote_over}
+        spec["remote"] = {"client": g["remote"]["client"], "args": list(g["remote"]["args"])}
         if "local_share" in g["remote"]:
             spec["remote"]["local_share"] = g["remote"]["local_share"]
     if "skip_check" in g:

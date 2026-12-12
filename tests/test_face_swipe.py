@@ -326,10 +326,10 @@ def test_issue_talk_cell_presses_the_face_tab(conn):
 
 
 def test_talk_flow_leaves_horizontal_pans_to_the_engine_on_phone():
-    """대화 흐름 상자는 두 손가락을 글자 크기로 받느라 `pan-x pan-y` 인데, 폰에서 넘기기가 켜진 동안(`html.sw-page`)은 가로를 엔진에
+    """대화 흐름 상자는 두 손가락을 글자 크기로 받느라(`html.vz-pinch`) `pan-x pan-y` 인데, 폰에서 넘기기가 켜진 동안(`html.sw-page`)은 가로를 엔진에
     준다 — 브라우저가 가로를 가져가면 pointercancel 로 넘기기가 끊긴다."""
     css = ui.TALK_CSS
-    assert re.search(r"@media \(max-width:1179px\) and \(pointer:coarse\)\{html\.sw-page #sessionchat\.talk>\.sc-body\{touch-action:pan-y\}\}", css)
+    assert re.search(r"@media \(max-width:1179px\) and \(pointer:coarse\)\{html\.sw-page\.vz-pinch #sessionchat\.talk>\.sc-body\{touch-action:pan-y\}\}", css)
 
 
 def test_phone_top_talk_title_reason_no_longer_promises_pan_4():

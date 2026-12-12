@@ -4,14 +4,14 @@
      곱 토큰 `--uz`·`--uzr`·`data-big`(판 2)·`data-theme` 이 걸리고 관제소에 남는다. 다른 입구(보기 설정 판·설정 화면·다른 창)에서 바뀌어도 `wdView.on` 으로 손잡이 글이 따라간다.
      CSS(`web/talk.css` 「흐름 글자 크기」)는 뿌리 `--fz` 를 물려받아 흐름 상자·올리는 중 칸 안에서만 `--fs-*` 를 그 비율로 다시 정한다
      — 머리 줄·바닥 칸 글자는 그대로다. 크기를 바꾸는 길은 넷: 머리 줄 [−][100%][+](좁은 창·폰은 백분율 단추 하나가 그 세 칸을 연다),
-     흐름 위 Ctrl+휠, 대화 면 어디서든 두 손가락 집기(이슈 #20394), 머리 줄 「보기 설정」 단추가 여는 판(`wdView.openPanel`, 테마도
+     흐름 위 Ctrl+휠, 폰 어느 화면에서든 두 손가락 집기(이슈 #20394 — 셈은 `web/view.js`, 이 면은 `step` 을 불리고 막기만 한다), 머리 줄 「보기 설정」 단추가 여는 판(`wdView.openPanel`, 테마도
      거기서 고른다). 흐름 밖 Ctrl+휠·Ctrl+± 는 브라우저 확대 그대로다(viewport `user-scalable=no` 는 쓰지 않는다).
      싣는 차례 — 이 스크립트는 `wdView` 를 짓는 셸 번들(몸 끝)보다 먼저 돈다. 그래서 `wdView` 는 쓸 때마다 찾고, 따라가기는 지금 있으면
      바로, 없으면 문서가 다 실린 뒤(`DOMContentLoaded`) 건다. 끝내 없으면(셸 번들이 없는 문서) 크기만 이 문서 뿌리에 걸고(`--fz` 와 곱
      토큰 — 셈은 `web/view.js` `rootFz` 와 같다) 남기지 않는다. */
   var STEPS = [8, 10, 12, 14, 16, 18, 20, 22, 24], DEF = 14, BIG = 18;
-  /* 손맛 값(decisions.md 10절) — 집기 거리 비, 크기 표시 시간, Ctrl+휠 한 단계 deltaY, 진동 */
-  var PINCH = 1.15, ZIND_MS = 1000, WHEEL = 100, BUZZ = 10;
+  /* 손맛 값(decisions.md 10절) — 크기 표시 시간, Ctrl+휠 한 단계 deltaY (집기 거리 비·진동은 `web/view.js` 로 옮겼다) */
+  var ZIND_MS = 1000, WHEEL = 100;
   /* Ctrl+휠 모은 양을 비우는 쉼(ms) — 한 손짓 안의 휠 이벤트 사이는 이보다 짧다 */
   var WHEEL_IDLE = 300;
   /* 맨 아래로 보는 문턱 — `sessionchat.js` `SC_BOTTOM_PX` 와 같은 값 */
@@ -27,7 +27,7 @@
 
   function bind(root){
     if (!root || !root.classList.contains('talk') || window.talkZoom) return;
-    var fz = DEF, theme = 'default', zt = 0, acc = 0, wt = 0, pin = null, hooked = false, R = document.documentElement;
+    var fz = DEF, theme = 'default', zt = 0, acc = 0, wt = 0, hooked = false, R = document.documentElement;
     /* 첫 값 — 머리 인라인(`view.boot_script`)이 문서 뿌리에 걸어 둔 값. `wdView` 가 붙으면 그 값으로 다시 맞춘다 */
     try { var f0 = parseFloat(R.style.getPropertyValue('--fz')); if (STEPS.indexOf(f0) >= 0) fz = f0; } catch (x) { /* 뿌리가 없다 */ }
     try { var t0 = R.getAttribute('data-theme'); if (own(THEMES, t0)) theme = t0; } catch (x) { /* 뿌리가 없다 */ }
@@ -216,45 +216,18 @@
       }
     }, {passive: false});
 
-    /* 두 손가락 — 한 손가락이라도 대화 면(이 뿌리) 안에 닿은 집기를 가로챈다(이슈 #20394 — 흐름 위에서만 받던 때는 머리 줄·결정 띠·
-       작성 줄 위 집기가 브라우저 확대로 페이지 전체를 키워, 같은 손짓이 자리마다 다른 일을 했다). 손가락마다 닿은 자리
-       `Touch.target` 으로 잰다 — CSS(`web/talk.css` 「대화 면 두 손가락」)가 뿌리 전체의 브라우저 확대를 끄고, Chromium 은 손가락들의
-       touch-action 을 겹쳐 재므로 한 손가락만 뿌리에 있어도 브라우저 확대는 없다. 이미 브라우저로 확대된 채면(`visualViewport.scale`
-       > 1, 셸이 `html.sw-zoom` 을 단다 — `web/swipe.js`) 가로채지 않고 CSS 도 확대를 브라우저에 돌려준다 — 되돌릴 길이 남아야 한다.
-       그림 덮개(`web/talkmedia.js`)는 몸에 단 `<dialog>` 라 뿌리 밖이고 제 두 손가락(1~4배)을 쓴다. 그 밖 touchstart(한 손가락·
-       셋 이상·뿌리 밖)는 집기 상태만 비우고 막지 않는다. 손을 떼거나 손짓이 취소되면(두 손가락 미만) 비운다 — 집기 뒤 다음
-       누르기가 먹어야 한다(설계 8절). 막기는 막을 수 있는 이벤트에서만(`cancelable` — 굴리기가 이미 시작된 touchmove 는 막을 수
-       없고 막으려 하면 콘솔 경고가 남는다). 듣개는 뿌리에 단다(문서에 `passive:false` 로 달면 그 페이지의 모든 터치 이동이
-       비수동이 된다) */
-    function zoomed(){ var v = window.visualViewport; return !!(v && v.scale > 1.01); }
-    function inTalk(t){ return !!t && root.contains(t); }
-    function dist(ts){ return Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY); }
-    function onTalk(ts){ return [].some.call(ts, function(t){ return inTalk(t.target); }); }
-    root.addEventListener('touchstart', function(e){
-      if (e.touches.length === 2 && !zoomed() && onTalk(e.touches)) {
-        if (e.cancelable) e.preventDefault();
-        pin = {d0: dist(e.touches)};
-      }
-      else pin = null;
-    }, {passive: false});
-    root.addEventListener('touchmove', function(e){
-      if (!pin || e.touches.length !== 2) return;
-      if (e.cancelable) e.preventDefault();
-      var d = dist(e.touches), was = fz;
-      if (!pin.d0) { pin.d0 = d; return; }
-      if (d / pin.d0 >= PINCH) step(1, true);
-      else if (d / pin.d0 <= 1 / PINCH) step(-1, true);
-      else return;
-      pin.d0 = d;
-      if (fz !== was) { try { navigator.vibrate(BUZZ); } catch (x) { /* 진동이 없는 기기 */ } }
-    }, {passive: false});
-    function lift(e){ if (e.touches.length < 2) pin = null; }
-    root.addEventListener('touchend', lift);
-    root.addEventListener('touchcancel', lift);
-    /* iOS Safari 는 집기를 gesture* 로도 낸다 — 대화 면 안에서 막는다(브라우저로 확대된 채면 두고) */
-    function gesture(e){ if (inTalk(e.target) && !zoomed()) e.preventDefault(); }
-    root.addEventListener('gesturestart', gesture);
-    root.addEventListener('gesturechange', gesture);
+    /* 두 손가락 — 셈(거리 비·단계·진동·iOS gesture)은 공용 `web/view.js` 「두 손가락」이 문서 하나로 한다(이슈 #20394 판 2 — 대화 면만
+       받던 판 1 과 달리 폰 모든 화면이 같은 손짓이다). 크기를 바꾸는 쪽은 `talkZoom.step(d, true)` 를 부르므로 이 면의 읽던 줄 지킴과
+       제 알약을 그대로 쓴다. 여기 남기는 것은 막기뿐이다: 공용 듣개는 수동이라 막지 못하니, 뿌리의 비수동 `touchstart`·`touchmove` 가 두
+       손가락이고 뿌리에 `vz-pinch`(터치 기기이고 브라우저로 확대 안 됨 — view.js 가 건다)가 서 있으면 막는다 — 집는 동안 흐름이 굴러가지
+       않게. 확대된 채면 표지가 떨어져 막지 않는다(되돌릴 길이 남아야 한다). 막기는 막을 수 있는 이벤트에서만(`cancelable` — 굴리기가 이미
+       시작된 touchmove 는 막을 수 없고 막으려 하면 콘솔 경고가 남는다). 듣개는 문서가 아니라 뿌리에 단다(문서에 `passive:false` 로 달면 그
+       페이지의 모든 터치 이동이 비수동이 된다). `wdView` 가 없는 문서는 표지도 없어 집기가 브라우저 몫이다 */
+    function blockPinch(e){
+      if (e.touches.length === 2 && e.cancelable && R.classList.contains('vz-pinch')) e.preventDefault();
+    }
+    root.addEventListener('touchstart', blockPinch, {passive: false});
+    root.addEventListener('touchmove', blockPinch, {passive: false});
 
     window.talkZoom = {STEPS: STEPS, get: function(){ return fz; }, set: set, step: step};
     label();
