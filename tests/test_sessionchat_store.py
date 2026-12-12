@@ -28,7 +28,7 @@ def test_gchat_table_keeps_its_own_columns(conn):
     assert {"space", "msg", "sender"} <= gchat
     mine = {r[1] for r in conn.execute("PRAGMA table_info(issue_session_chat)")}
     assert mine == {"id", "issue_id", "sid", "mid", "mode", "text", "fids", "created",
-                    "state", "reason", "resend_of", "updated"}
+                    "state", "reason", "resend_of", "updated", "child_id", "once", "due", "via"}
 
 
 def test_issue_delete_keeps_session_chat_rows(conn):
@@ -67,3 +67,82 @@ def test_session_chat_resent_counts_only_later_copies_that_went(conn):
     assert tracker.session_chat_resent(conn, iid, first) and tracker.session_chat_resent(conn, iid, bad)
     assert not tracker.session_chat_resent(conn, iid, went)          # 간 사본이 읽히기 전에 멈췄으면 그것을 다시 보낸다
     assert not tracker.session_chat_resent(conn, iid, add("failed")) and not tracker.session_chat_resent(conn, other, first)
+
+
+def test_old_db_gets_due_and_via_at_the_end():
+    """옛 DB 도 connect 한 번으로 두 칸이 끝에 붙는다(이슈 #20289) — CREATE TABLE 과 `_MIGRATE_COLS` 차례가 같다."""
+    c = tracker.connect()
+    c.execute("ALTER TABLE issue_session_chat DROP COLUMN via")
+    c.execute("ALTER TABLE issue_session_chat DROP COLUMN due")
+    c.commit()
+    c.close()
+    c = tracker.connect()
+    try:
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(issue_session_chat)")]
+    finally:
+        c.close()
+    assert cols[-2:] == ["due", "via"]
+
+
+def test_pre_rows_are_not_session_chats(conn):
+    """보내기 전 행(임시저장·예약)은 「보낸 글」이 아니다 — 바람 sid 가 들어도 그 세션 글에 안 든다."""
+    iid = tracker.create(conn, "대화 이슈", size="M")
+    sent = tracker.add_session_chat(conn, iid, SID, "c00000001", "socket", "간 글", [])
+    kept = tracker.add_session_chat(conn, iid, SID, "c00000002", "socket", "둔 글", [], state="kept")
+    sched = tracker.add_session_chat(conn, iid, "", "c00000003", "socket", "걸 글", [], state="sched",
+                                     due="2026-12-12T09:00:00")
+    early = tracker.add_session_chat(conn, iid, "", "c00000004", "socket", "먼저 갈 글", [], state="sched",
+                                     due="2026-12-11T18:00:00")
+    assert [r["id"] for r in tracker.session_chats(conn, iid, SID)] == [sent]
+    assert [r["id"] for r in tracker.pre_chats(conn, iid)] == [early, sched, kept]
+    assert tracker.pre_count(conn, iid) == 3
+    assert tracker.session_chat_row(conn, iid, sched)["due"] == "2026-12-12T09:00:00"
+    assert tracker.session_chat_row(conn, iid + 1, sched) is None
+    assert tracker.CHAT_NOT_PRE == "state NOT IN ('kept','sched')"
+
+
+def test_claim_has_one_winner_and_moves_created(conn, monkeypatch):
+    iid = tracker.create(conn, "대화 이슈", size="M")
+    cid = tracker.add_session_chat(conn, iid, "", "c00000005", "socket", "걸 글", [], state="sched",
+                                   due="2026-12-12T09:00:00", reason="limit")
+    monkeypatch.setattr(tracker, "_now", lambda: "2026-12-12T09:00:07")
+    kw = dict(state="sent", mode="socket", sid=SID, via="sched", only_from="sched", only_due="2026-12-12T09:00:00")
+    assert tracker.claim_session_chat(conn, cid, **kw) == 1
+    assert tracker.claim_session_chat(conn, cid, **kw) == 0
+    r = tracker.session_chat_row(conn, iid, cid)
+    assert (r["state"], r["mode"], r["sid"], r["via"], r["reason"]) == ("sent", "socket", SID, "sched", "")
+    assert (r["created"], r["updated"], r["due"]) == ("2026-12-12T09:00:07", "2026-12-12T09:00:07", "2026-12-12T09:00:00")
+
+
+def test_claim_loses_when_the_due_moved(conn):
+    iid = tracker.create(conn, "대화 이슈", size="M")
+    cid = tracker.add_session_chat(conn, iid, "", "c00000006", "socket", "걸 글", [], state="sched",
+                                   due="2026-12-12T09:00:00")
+    assert tracker.set_session_chat_pre(conn, cid, iid, state="sched", due="2026-12-12T10:00:00", reason="",
+                                        only_from="sched", only_due="2026-12-12T09:00:00") == 1
+    assert tracker.claim_session_chat(conn, cid, state="sent", mode="socket", sid=SID, via="sched",
+                                      only_from="sched", only_due="2026-12-12T09:00:00") == 0
+
+
+def test_set_pre_and_delete_touch_only_pre_rows(conn):
+    iid = tracker.create(conn, "대화 이슈", size="M")
+    sent = tracker.add_session_chat(conn, iid, SID, "c00000007", "socket", "간 글", [])
+    kept = tracker.add_session_chat(conn, iid, "", "c00000008", "socket", "둔 글", [], state="kept")
+    lost = tracker.add_session_chat(conn, iid, "", "c00000009", "socket", "못 간 예약", [], state="failed", via="sched")
+    plain = tracker.add_session_chat(conn, iid, SID, "c0000000a", "socket", "못 간 글", [], state="failed")
+    assert tracker.set_session_chat_pre(conn, sent, iid, state="kept", due="", reason="",
+                                        only_from="sent", only_due="") == 0
+    assert tracker.set_session_chat_pre(conn, kept, iid, state="sched", due="2026-12-12T09:00:00", reason="",
+                                        only_from="kept", only_due="") == 1
+    assert tracker.delete_pre_chat(conn, iid + 1, kept) == 0
+    assert [tracker.delete_pre_chat(conn, iid, c) for c in (sent, kept, lost, plain)] == [0, 1, 1, 0]
+
+
+def test_set_state_can_write_via_and_sid(conn):
+    iid = tracker.create(conn, "대화 이슈", size="M")
+    cid = tracker.add_session_chat(conn, iid, "", "c0000000b", "socket", "걸 글", [], state="sched",
+                                   due="2026-12-12T09:00:00")
+    assert tracker.set_session_chat_state(conn, cid, "failed", reason="이슈가 닫혔다", only_from="sched",
+                                          via="sched", sid=SID) == 1
+    r = tracker.session_chat_row(conn, iid, cid)
+    assert (r["state"], r["via"], r["sid"], r["reason"]) == ("failed", "sched", SID, "이슈가 닫혔다")

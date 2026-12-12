@@ -87,7 +87,7 @@ SQL["round_events"] = """select at, kind, issue_id from session_event
  order by at, case when kind = 'report' then 1 else 0 end, id"""
 SQL["batch_win"] = WIN + """select w.i, count(r.id) runs, coalesce(sum(r.ok = 0), 0) failed
   from w left join batch_run r on r.at >= w.s and r.at < w.e group by w.i order by w.i"""
-SQL["batch_failed_24h"] = """select j.name, count(*) n, max(r.at) last_at from batch_run r join batch_job j on j.id = r.job_id
+SQL["batch_failed_24h"] = """select j.id, j.name, count(*) n, max(r.at) last_at from batch_run r join batch_job j on j.id = r.job_id
  where r.ok = 0 and r.at >= strftime('%Y-%m-%dT%H:%M:%S', :now, '-1 day') and r.at < :now
  group by j.id order by n desc"""
 SQL["windows"] = WIN + "select i, s, e from w order by i"
@@ -150,6 +150,24 @@ def _rounds(con, wins, now):
     return out
 
 
+def _with_home(conn, rows):
+    """실패한 잡 줄마다 갈 곳(`href`) — 설정 화면 머지 큐 카드 몫이면 그 카드, 아니면 배치 화면(이슈 #20168). 어느 잡이 카드 몫인지는
+    잡 표를 아는 `batch.job_homes` 가 정한다. 그 판정은 행 이름으로 읽으니 잠깐 `sqlite3.Row` 로 읽고 되돌린다. 못 정하면 모두
+    배치 화면이다 — 대시보드가 이 탓에 안 서면 안 된다."""
+    homes = {}
+    if rows:
+        was = conn.row_factory
+        try:
+            import batch                                   # 함수 안 — 집계 모듈이 배치 모듈을 늘 싣지 않게
+            conn.row_factory = sqlite3.Row
+            homes = batch.job_homes(conn)
+        except Exception:                                  # noqa: BLE001
+            homes = {}
+        finally:
+            conn.row_factory = was
+    return [dict(r, href=homes.get(r["id"]) or "/batch") for r in rows]
+
+
 def collect(conn, now):
     """창 29개의 날것 집계. 반환 키의 뜻은 모듈 머리와 `dash_judge`·`dash_model` 이 읽는 그대로다.
 
@@ -193,7 +211,7 @@ def collect(conn, now):
     out["machine_last"] = {r["machine"]: r["last"] for r in q(conn, "machine_last", now) if r["last"]}
 
     out["merge_failed_24h"] = q(conn, "merge_failed_24h", now)
-    out["batch_failed_24h"] = q(conn, "batch_failed_24h", now)
+    out["batch_failed_24h"] = _with_home(conn, q(conn, "batch_failed_24h", now))
     first = {r["repo"]: r["first"] for r in q(conn, "repo_first", now)}
     out["merge_repo_24h"] = {}
     for repo in sorted({r["repo"] for r in md if r["i"] == 0}):

@@ -65,12 +65,14 @@ import time
 # 것이다(렌더 계층 결합). 저장소가 표준 라이브러리만 쓰므로 비용은 파싱뿐이고,
 # 그 모듈들이 import 에서 깨지면 콘솔 자체가 이미 못 뜨는 상태라 조용한 고장이
 # 되지는 않는다.
+import config
 import issue_file
 import issue_report
 import plugin_registry
 import project_file
 import sitecfg
 import tracker
+import wdhome
 
 # 스냅샷이 쌓이는 자리. 두 가지를 동시에 만족해야 하는 경로다.
 #
@@ -126,8 +128,8 @@ KEEP_DAYS = 14
 
 # 얼어붙은 이력(머리말) — 쓰던 야간 잡이 143 으로 옮겨 가 타워에는 이 경로를 든 모듈이 없다.
 # 그래서 여기 적는다. 테스트는 `conftest._isolate_state_backup` 이 임시 경로로 돌린다.
-NIGHTLY_DIR = os.path.expanduser("~/.watchdog/nightly")
-DOCS_STALE_DIR = os.path.expanduser("~/.watchdog/docs-stale")
+NIGHTLY_DIR = wdhome.path("nightly")
+DOCS_STALE_DIR = wdhome.path("docs-stale")
 
 # 행 수를 대조할 표 — **DB 마다 다르다**(`sources()` 의 넷째 칸). 전수가 아니라 "껍데기가 아님"을 재는
 # 최소 집합이다: `integrity_check` 는 페이지 구조만 보므로 **빈 DB 도 ok 를 낸다.**
@@ -198,8 +200,9 @@ def server_sources():
 # 담은 DB 의 원본 경로(`meta`)를 쓴다.
 CONSOLE_RESTORE = {
     "title": "관제소 상태 저장소",
-    "stop": ("console.service subexec.service", "batch.timer"),
-    "db": "~/.watchdog/tracker.db",
+    # 이름 있는 벌(이슈 #20204)은 유닛 이름에 벌 접미가 붙는다 — 기본 벌 글은 옛 글자 그대로.
+    "stop": (config.unit_name("console.service"), config.unit_name("batch.timer")),
+    "db": wdhome.shown("tracker.db"),
     "after_copy": (),
     "skipped": (
         "- **캐시 전부** — `code-cache`·`spk-*`·`cache`. 재생성된다.",

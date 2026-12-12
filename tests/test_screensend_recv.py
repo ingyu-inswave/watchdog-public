@@ -22,6 +22,7 @@ import newissue
 import notifications
 import notify
 import pan_ledger
+import repos
 import resvact
 import secretary
 import sessguard
@@ -69,7 +70,7 @@ def _at(conn, iid=REQ):
 def test_a_received_request_is_my_turn(desk):
     r = _row(desk)
     assert (r["bucket"], r["status"], r["recv"]) == ("me", "받은 요청 · alice", "alice")
-    assert r["action"]["kind"] == "launch" and r["now"] == ""        # 누르면 상세의 띄우기 자리다. 「지금」 화면은 안 바뀐다
+    assert r["action"]["kind"] == "launch" and r["now"] == ""        # 누르면 상세의 띄우기 자리다. `now` 갈래(옛 「지금」)는 비었다
     assert flow.received(desk) == {REQ: "alice"}
 
 
@@ -77,7 +78,7 @@ def test_the_menu_number_counts_it_like_the_list(desk):
     """메뉴의 이슈 숫자(#20115)와 목록의 「내 차례」 머리가 같은 수다 — 받은 요청 하나가 둘을 함께 올리고, 손대면 함께 내린다."""
     def head():
         return int(re.search(r"내 차례 (\d+)", flow_view.render_page("tok")).group(1))
-    n, rows = menucount.issue_count(desk)
+    n, rows = menucount.issue_count(desk)[:2]
     assert n == head() and _at(desk)[0] == "me" and "받은 요청 · alice" in [r["word"] for r in rows]      # 상태 표시줄(#20109)의 「내 차례」 상자
     desk.execute("UPDATE issue SET state='hold' WHERE id=?", (REQ,))
     desk.commit()
@@ -85,11 +86,14 @@ def test_the_menu_number_counts_it_like_the_list(desk):
 
 
 def test_the_secretary_never_takes_it(desk):
-    """상시 비서(#20111)의 시작과 새벽 교체가 잡는 이슈는 제목과 태그가 다 맞는 것뿐이다 — 같은 제목으로 온 요청은 비서 이슈가 아니다."""
-    desk.execute("UPDATE issue SET title=? WHERE id=?", (secretary.TITLE, REQ))
+    """조수(#20111)의 시작과 새벽 교체가 잡는 이슈는 태그 `조수` + `repo:<키>` 가 맞는 것뿐이다(#20243) — 조수 제목으로 온 요청은
+    조수 이슈가 아니다."""
+    key = secretary.key_of(tracker.get(desk, REQ)) or repos.NO_REPO
+    desk.execute("UPDATE issue SET title=? WHERE id=?", (secretary.title_for(desk, key), REQ))
     desk.commit()
-    assert flow.received(desk) and secretary.find_open(desk) is None and secretary._hidden(desk, []) == ""
-    assert secretary.renew(desk) == ("ok", "열린 상시 비서 이슈가 없다 — 할 일이 없다", "")
+    assert flow.received(desk) and secretary.find_open(desk) is None and secretary.find_open(desk, key) is None
+    assert secretary._hidden(desk, [], key) == ""
+    assert secretary.renew(desk) == ("ok", "열린 조수 이슈가 없다 — 할 일이 없다", "")
     assert tracker.sessions_for(desk, REQ) == []
 
 

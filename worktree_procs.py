@@ -19,6 +19,12 @@ init(1)·사용자 systemd 로 넘어간 고아였고, 지워진 파일을 서�
 3. 명령줄이 가리키는 **바깥 디렉터리**가 없다 — `watchdog serve` 가 띄운
    `http.server --directory ~/.watchdog/diff-report/served` 는 cwd 가 지워진 워크트리여도
    살아 있는 디렉터리를 서빙한다. 그런 것은 쓸모가 남았을 수 있어 남긴다.
+   **단 프로그램 자체가 그 지워진 워크트리에서 왔으면 바깥 디렉터리는 살려 둘 까닭이 아니다**(이슈 #20264) —
+   진입 스크립트가 그 워크트리 안이거나(`python3 tests/live/flow_copy_console.py <포트> <DB>`, 시안 `copy.py`)
+   `python3 -c` 로 그 워크트리 모듈을 부른 것(`import console; console.main()`)이다. 사본 콘솔의 바깥
+   디렉터리는 잡 임시 폴더·증거판 캐시처럼 제 상태 자리일 뿐이고, 코드가 지워져 아무도 다시 쓰지 않는다.
+   2026-12-11 실측: 50일 묵은 #1161 사본 둘(하나가 미리보기 8100 을 쥐었다)과 닫힌 #20096 시안 사본이 이
+   규칙에 걸려 남아 있었다. 그 워크트리에 Claude 세션이 아직 있으면(머지 큐가 세션 중에 지운 경우) 남긴다.
 
 거두지 않은 것은 사유와 함께 돌려준다 — 부르는 쪽이 이슈 로그·CLI 로 알린다.
 
@@ -96,6 +102,48 @@ def _outside_dirs(argv):
     return found
 
 
+# 진입 스크립트를 찾을 인터프리터와, 그 뒤에서 값을 하나 더 먹는 선택지.
+_INTERPRETERS = ("python", "node")
+_OPT_WITH_VALUE = ("-W", "-X", "-r", "--require", "--import", "--loader")
+
+
+def runs_worktree_code(p):
+    """프로그램이 그 (지워진) 워크트리에서 왔나 — 진입 스크립트·실행 파일이 워크트리 안이거나 `python -c` 다.
+
+    `python -c` 는 cwd 를 sys.path 맨 앞에 두니 cwd(워크트리)의 모듈을 부른다. `-m` 은 세지 않는다 —
+    `-m http.server` 같은 표준 모듈이 흔하고, 그것은 규칙 3 이 지키려는 서빙이다."""
+    argv, wt = p.get("argv") or [], p.get("worktree") or ""
+    if not argv or not wt:
+        return False
+
+    def inside(path):
+        full = os.path.normpath(path if os.path.isabs(path) else os.path.join(p.get("cwd") or "/", path))
+        return full == wt or full.startswith(wt + "/")
+
+    if "/" in argv[0] and inside(argv[0]):
+        return True
+    if not os.path.basename(argv[0]).startswith(_INTERPRETERS):
+        return False
+    is_py = os.path.basename(argv[0]).startswith("python")
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a in _OPT_WITH_VALUE:
+            i += 2
+            continue
+        if a.startswith("-"):
+            if is_py and not a.startswith("--"):
+                for ch in a[1:]:      # 묶인 짧은 선택지(-Bc)는 앞에서부터 — 먼저 오는 c·m 이 갈래를 정한다
+                    if ch == "c":
+                        return True   # -c <코드>
+                    if ch == "m":
+                        return False  # -m <모듈>
+            i += 1
+            continue
+        return inside(a)
+    return False
+
+
 def scan(proc=None, under=None, uid=None):
     """지워진 워크트리를 cwd 로 둔 프로세스 목록(pid 순).
 
@@ -151,6 +199,7 @@ def scan(proc=None, under=None, uid=None):
 def classify(procs):
     """(거둘 것, 남길 것) — 남길 것에는 `reason` 이 붙는다. 순서는 입력 순서."""
     by_pid = {p["pid"]: p for p in procs}
+    with_session = {p["worktree"] for p in procs if p["comm"] in KEEP_COMMS}
     verdict = {}
 
     def judge(p, depth=0):
@@ -158,8 +207,10 @@ def classify(procs):
             return verdict[p["pid"]]
         if p["comm"] in KEEP_COMMS:
             r = "Claude 세션이다"
-        elif (outside := _outside_dirs(p["argv"])):
+        elif (outside := _outside_dirs(p["argv"])) and not runs_worktree_code(p):
             r = f"바깥 디렉터리를 쓴다({outside[0]})"
+        elif outside and p["worktree"] in with_session:
+            r = f"그 워크트리에 세션이 아직 있다({outside[0]})"
         elif p["ppid"] <= 1 or p["parent_comm"] in REAPER_COMMS:
             r = None
         elif p["ppid"] in by_pid and depth < 64:

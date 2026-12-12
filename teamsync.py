@@ -31,6 +31,7 @@ import secrets
 import threading
 import traceback
 
+import secretary_ledger
 import teamapi
 import teamrange
 import tracker
@@ -242,14 +243,14 @@ def remote_first(conn, method, path, *, op_id, json_bytes=None, data=None, ctype
 
 
 def _repo_keys(tags):
-    """태그열의 `repo:<키>` 키 전부(나온 차례, 빈 키는 건너뛴다)."""
+    """태그열의 `repo:<키>` 키 전부(나온 차례, 빈 키와 「저장소 없음」 표지 `repo:none` 은 건너뛴다)."""
     import repos  # 함수 안 — 맨 위는 뿌리 모듈만
     out = []
     for tag in (tags or "").split(","):
         tag = tag.strip()
         if tag.startswith(repos.REPO_TAG_PREFIX):
             key = tag[len(repos.REPO_TAG_PREFIX):].strip()
-            if key and key not in out:
+            if key and not repos.reserved_key(key) and key not in out:
                 out.append(key)
     return out
 
@@ -284,9 +285,14 @@ def _team_parent(conn, parent_id):
 def judge(conn, tags, project_ids, parent_id, *, kind="normal"):
     """팀 판정의 유일한 함수(spec 3.6) → 팀 이슈로 만들까. 합류하지 않았거나 `kind='idea'`(인박스 조각) 면 거짓.
     참인 것은 셋 — 첫 `repo:` 키(`repos.tag_repo`)가 켜진 팀 레포(ㄴ 부딪힘 없음), 묶을 프로젝트 가운데 팀 프로젝트,
-    부모가 팀 번호대."""
+    부모가 팀 번호대. 조수·임시 조수(`secretary_ledger.TAG`·`TEMP_TAG`)는 그 관제소의 것이라 다른 조건과 상관없이 거짓이다
+    (#20243 갈림길 2 — 팀 저장소 태그를 달아도 팀 서버에 가지 않는다)."""
     import repos  # 함수 안 — 맨 위는 뿌리 모듈만
-    if kind == "idea" or not teamrange.joined(conn):
+    if kind == "idea":
+        return False
+    if {secretary_ledger.TAG, secretary_ledger.TEMP_TAG} & {t.strip() for t in (tags or "").split(",")}:
+        return False
+    if not teamrange.joined(conn):
         return False
     if _team_repo(conn, repos.tag_repo(tags)):
         return True
@@ -1164,7 +1170,7 @@ def _purge(conn, first, last, iids):
         for iid in team_ids:
             for _plugin, hook in tracker.ISSUE_DELETE_HOOKS:
                 hook(conn, iid)
-        for col in ("parent_id", "req_id"):
+        for col in ("parent_id", "req_id", "from_id"):
             conn.execute(f"UPDATE issue SET {col}=NULL WHERE {col} BETWEEN ?1 AND ?2 AND id NOT BETWEEN ?1 AND ?2",
                          span)
         conn.execute("DELETE FROM notification_read WHERE notification_id IN"

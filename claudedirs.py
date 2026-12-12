@@ -9,6 +9,7 @@
 
 이 모듈은 다른 관제소 모듈을 import 하지 않는다 — 루트 함수를 가진 모듈들이 모두 이 위에 얹힌다."""
 import contextlib
+import os
 import re
 import threading
 
@@ -51,3 +52,8 @@ def env_prefix():
     """발사 argv 에서 `SSH` 다음·명령 바로 앞에 끼울 env 할당. 문맥이 없으면 빈 목록."""
     d = current()
     return [f"CLAUDE_CONFIG_DIR={d}"] if d else []
+
+
+def project_slug(path):
+    """저장소 절대경로 → Claude 프로젝트 디렉터리 이름(영숫자 밖 글자를 `-` 로, `~` 는 홈으로 편다)."""
+    return re.sub(r"[^A-Za-z0-9]", "-", os.path.expanduser(path))

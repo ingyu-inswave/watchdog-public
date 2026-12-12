@@ -35,7 +35,13 @@ CLI 2.1.263 바이너리 실측: 훅이 JSON 이 아닌 것을 내면
 것은 드물지만 비싼 쪽이다. 3초를 고른 근거: 이 조회는 LAN HTTP GET 한 번 +
 SQLite 읽기 하나라 정상값이 수십 ms 다(30배 여유). 짧아서 잘리면 결과는
 "주입 없음" — 이슈가 안 붙은 세션과 **같은 그림**이라 사람이 손해 볼 것이
-없고, 길어서 매달리면 붙지도 않은 세션까지 전부 그 값을 낸다."""
+없고, 길어서 매달리면 붙지도 않은 세션까지 전부 그 값을 낸다.
+
+**붙은 이슈가 모두 닫혔으면 다른 주입문을 낸다**(이슈 #20158). 턴 도중 죽은 지난 회차는 `claude agents` 에 막힌 채
+남고, 사람이 fleet 화면에서 그것을 열면 데몬이 **처음 띄운 cwd**(대개 메인 체크아웃 — 워크트리는 이미 지워졌다)에서
+되살린다. 평소 주입문(「결과는 issue-report·issue-close 로」)을 보면 그 세션은 닫힌 이슈의 일을 메인 체크아웃에서
+이어 한다. 그래서 닫힌 이슈의 지난 회차라는 것과 하지 말 일을 적는다. 열린 이슈가 하나라도 섞였으면 평소 주입문이다 —
+그 세션은 아직 일하는 이슈의 몫이다. 상태를 못 읽은 줄이 있으면 닫혔다고 하지 않는다(모르는 것은 평소대로)."""
 import json
 import os
 import re
@@ -52,15 +58,35 @@ TIMEOUT_SEC = 3
 # 띄어쓰기 하나로 기능이 죽는 것보다, 못 알아본 줄을 안 싣는 편이 낫다.
 ISSUE_RE = re.compile(r"#\d+")
 HEAD = "이 세션은 관제소 이슈에 붙어 있다(★ 가 주 이슈):"
-TAIL = "결과는 `bin/issue-report`·`bin/issue-close --end <완료|절단|인계>` 로 그 이슈에 남긴다."
+TAIL = ("결과는 `bin/issue-report`·`bin/issue-close --end <완료|절단|인계>` 로 그 이슈에 남긴다."
+        " 사람에게 물을 것은 대화 글에만 적지 말고 `bin/issue-ask <번호> --short \"<물음>\"`(결과를 달 결정은 `--title …`)로 올린다.")
+# 줄의 상태 칸(`#378 [open]`) — `bin/issue-attach` 가 이슈 상태를 그대로 싣는다(open·doing·hold·done)
+STATE_RE = re.compile(r"#\d+\s+\[([a-z]+)\]")
+CLOSED_STATE = "done"
+# 머리는 사실만 말한다 — 이 훅은 resume 말고 compact·clear 에도 돌아, 이슈를 닫은 뒤 이어 돌던 세션이 압축될 때도 이 글을
+# 받는다(독립 리뷰 Minor). 「사람이 열어 살아났다」고 단정하지 않는다
+CLOSED_HEAD = "이 세션은 이미 닫힌 관제소 이슈에 붙어 있다 — 사람이 지난 회차를 열어 다시 살아났을 수 있다:"
+CLOSED_TAIL = ("되살아난 세션이면 지금 디렉터리는 이 세션이 처음 띄워진 자리다 — 메인 체크아웃일 수 있고, 그때의 워크트리는 이미 없을 수 있다."
+               " 그 이슈의 일을 이어 하지 마라 — 파일을 고치지 않고, 커밋하지 않고, 머지 요청(`bin/merge-request`)도"
+               " `bin/issue-close` 도 하지 않는다."
+               " 사람이 말을 걸면 그 이슈는 이미 닫혔다고 알리고 물은 것에만 답한다."
+               " 일이 더 필요하면 새 이슈(`bin/issue-new`)를 만들자고 권한다.")
+
+
+def all_closed(lines):
+    """붙은 이슈 줄이 모두 닫혔나. 상태 칸을 못 읽은 줄이 하나라도 있으면 False — 모르는 것을 닫혔다고 하지 않는다."""
+    states = [STATE_RE.search(ln) for ln in lines]
+    return bool(states) and all(m is not None and m.group(1) == CLOSED_STATE for m in states)
 
 
 def build_context(stdout):
-    """CLI 무인자 출력 → 주입문. 실을 줄이 없으면 **빈 문자열**."""
+    """CLI 무인자 출력 → 주입문. 실을 줄이 없으면 **빈 문자열**. 붙은 이슈가 모두 닫혔으면 닫힌 이슈의 주입문이다."""
     lines = [ln.rstrip() for ln in (stdout or "").splitlines()
              if ISSUE_RE.search(ln)]
     if not lines:
         return ""
+    if all_closed(lines):
+        return "\n".join([CLOSED_HEAD] + lines + [CLOSED_TAIL])
     return "\n".join([HEAD] + lines + [TAIL])
 
 
@@ -98,8 +124,7 @@ def write_cap():
     sid = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
     if not sid or not wdtree.tree():
         return
-    root = os.environ.get("WATCHDOG_SESSION_CTL") or os.path.join(os.path.expanduser("~"), ".watchdog",
-                                                                   "session-ctl")
+    root = os.environ.get("WATCHDOG_SESSION_CTL") or os.path.join(wdtree.wd_home(), "session-ctl")
     try:
         d = os.path.join(root, sid)
         os.makedirs(d, exist_ok=True)

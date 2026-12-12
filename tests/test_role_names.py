@@ -24,13 +24,14 @@ ALLOWED = {("batch.py", "이슈 관리인"), ("batch.py", "관리인:사람"), (
 
 def _docs():
     # 관제소 트리 밖 하나(형제 도구 handoff-relay)는 claude-home 에만 있다 — 작업 체크아웃 밖 사본(공개 레포)은 그것을
-    # 뺀다(4단계 판 A · 이슈 #2294 판 A, `needs_claude_home` 규칙). 작업 체크아웃에서는 늘 넣는다 — 없어지면 읽기에서
-    # 빨갛게 선다. 스킬 `session-report` 의 claude-home 사본은 전환에서 지웠다(spec 3.4 표, 갈림길 2) — 대신 정본인 이
-    # 트리의 플러그인 스킬을 잰다.
-    from helpers import claude_home_root, in_work_checkout
+    # 뺀다(4단계 판 A · 이슈 #2294 판 A, `needs_claude_home` 규칙). 이 머신에 claude-home 이 있는 작업 체크아웃에서는 늘
+    # 넣는다 — 없어지면 읽기에서 빨갛게 선다. 등록 PC 의 스냅숏 체크아웃은 claude-home 이 없어 뺀다(이슈 #20228 판 4).
+    # 스킬 `session-report` 의 claude-home 사본은 전환에서 지웠다(spec 3.4 표, 갈림길 2) — 대신 정본인 이 트리의 플러그인
+    # 스킬을 잰다.
+    from helpers import claude_home_here, claude_home_root
     home = claude_home_root()
     outside = [p for p in (home / "tools/handoff-relay/CLAUDE.md",)
-               if in_work_checkout() or p.is_file()]
+               if claude_home_here() or p.is_file()]
     return sorted([*ROOT.glob("docs/*.md"), *ROOT.glob("docs/*.html"), *ROOT.glob("prompts/*.md"),
                    *ROOT.glob("claude-plugin/skills/session-report/SKILL.md"), ROOT / "CLAUDE.md", *outside])
 

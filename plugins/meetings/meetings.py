@@ -21,11 +21,12 @@ import repos
 import share
 import tracker
 import ui
+import wdhome
 from mdrender import md_html
 from config import CLAUDE_RUN_LOCAL, CLAUDE_RUN_SSH, CLI_ROOT, OPS_SVC_BASE
 
 MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
-                              os.path.expanduser("~/.watchdog/meetings"))
+                              wdhome.path("meetings"))
 # 업로드 POST 상한(판 E 에서 console.UPLOAD_MAX_POST_BYTES 를 옮겼다) — percent-encoding 이 한글
 # UTF-8 을 약 3배 부풀리므로 2MB 의 실효 원문은 ~650KB(spec §5). 다른 라우트는 콘솔 기본 64KB
 # 그대로(긴 메모 절단 사고 ESQD-141). 라우트 행의 `max_bytes` 가 이 값을 부를 때 읽는다.
@@ -228,7 +229,7 @@ PROMPT = """Read {d}/raw.txt — a Korean STT meeting transcript titled "{title}
    "정리 코어" of ~/.claude/commands/meeting-notes.md — read that file
    first and apply it in its 자동 모드 (unattended: never block on questions).
    Apply its "STT 오인식 보정" rules with the 사내 용어집 to fix
-   out-of-context misrecognized words. Also read ~/.watchdog/stt-glossary.tsv
+   out-of-context misrecognized words. Also read {glossary}
    if it exists (tab-separated "오인식<TAB>교정" pairs, user-confirmed via the
    console) and apply those corrections with priority — they override guesses. When speaker info is available, add one 참석자 line near the top
    (real names + count of 익명 화자) and attribute decisions/action items to
@@ -256,7 +257,7 @@ PROMPT = """Read {d}/raw.txt — a Korean STT meeting transcript titled "{title}
 def prompt_text(d, title, mid, notify_done, notify_anon):
     """정리 세션 발사문. 0단계 명령은 관제소 CLI 트리(`config.CLI_ROOT`) 아래 meetings 스크립트다
     (이슈 #1052 판 C — 사용자 site 로는 판 전과 같은 글자)."""
-    return PROMPT.format(d=d, title=title, mid=mid, notify_done=notify_done, notify_anon=notify_anon,
+    return PROMPT.format(d=d, title=title, mid=mid, notify_done=notify_done, notify_anon=notify_anon, glossary=GLOSSARY,
                          spk_identify=os.path.join(CLI_ROOT, "plugins", "meetings", "bin", "spk-identify"))
 
 
@@ -277,7 +278,7 @@ def launch(mid):
                          notify_anon=prompt_pieces.notify_cmd(
                              f"{done} · 익명 화자 N명 — 듣고 이름 등록", url=url))
     # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(2026-08-10 실측)
-    # — 등록 저장소 자리에서 띄우고 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
+    # — 저장소 없는 세션이라 중립 작업 폴더에서 띄우고(이슈 #20179) 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
     # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). 정리 세션은 opus 로(기본
     # Fable 회피, 사용자 지시) 띄우고 끝나면 tmux 도 닫는다(once — 잔류 세션 누적 방지).
     try:
@@ -293,7 +294,7 @@ def launch(mid):
 
 # once 발사 로그 자리 — subexec-claude-run(once)이 `$HOME/.watchdog/once-<label>.log` 에
 # 쓴다. 발사 대상이 이 머신(localhost)일 때만 읽힌다.
-ONCE_LOG_DIR = os.path.expanduser("~/.watchdog")
+ONCE_LOG_DIR = wdhome.path()
 # 발사 직후 /proc 에 프로세스가 보이기 전 틈을 「끝났다」로 읽지 않게 두는 유예.
 RUN_GRACE_S = 20
 
@@ -415,8 +416,8 @@ def handle_rerun(mid):
     return 302, "", f"/meetings/{mid}"
 
 
-SPEAKER_GALLERY = os.path.expanduser("~/.watchdog/speaker-gallery.json")
-GLOSSARY = os.path.expanduser("~/.watchdog/stt-glossary.tsv")
+SPEAKER_GALLERY = wdhome.path("speaker-gallery.json")
+GLOSSARY = wdhome.path("stt-glossary.tsv")
 
 
 def _one_line(s, limit=60):
@@ -845,6 +846,11 @@ def _list_row(m, st, token, q, sort):
             '<span class="msr rp-cue" aria-hidden="true">chevron_right</span></div>')
 
 
+# 회의록 목록의 「이 화면」 칸(`ui.page(acts=…)`, 이슈 #20111 판 3) — 폰은 머리에 단추를 두지 않는다. 아이콘 `mic` 은 업로드 카드의
+# `ui.icon("mic")` 리터럴이 폰트 이름 수집(`icon_scan`)에 잡힌다 — 이 표만 쓰는 새 아이콘을 넣으면 리터럴도 함께 둔다.
+LIST_ACTS = (("upload", "STT 업로드", "mic", "/meetings?upload=1"),)
+
+
 def render_list_page(token, q="", sort="", upload=False):
     """회의록 목록(이슈 #2310 판 3, 시안 판단 10). `sort` 는 `date`(날짜순)만 뜻이 있고 그 밖은 「확인 필요부터」다."""
     q, sort = (q or "").strip(), "date" if sort == "date" else ""
@@ -870,15 +876,15 @@ def render_list_page(token, q="", sort="", upload=False):
     bar = (f'<div class="wf-bar mt-bar">{ui.view_bar(segs, label="차례")}'
            f'{ui.filter_box("회의 제목·날짜", "회의록", q=q, lst="[data-wd-meets]")}<span class="mt-n">회의록 {len(items):,}</span>'
            + ("" if upload else f'<a class="mt-up" {up}') + '</div>')
-    # 폰은 머리 「더 보기」 판이 이 줄을 복제해 누른다(web/topmore.js) — 출처는 숨은 채다. 폼이 이미 펴졌으면 둘 다 안 둔다
-    more = "" if upload else (f'<div data-more-src="meetings" hidden><b data-more-t>회의록</b><div data-more-i><a {up}</div></div>')
-    # `mt-press` — 「더 보기」가 없는 화면에는 밀기 엔진도 없다(`ui.page(more=)`). 폰에서도 행 안 단추를 세운다
+    # 폰은 떠 있는 메뉴의 「이 화면」 칸 「STT 업로드」가 같은 곳으로 간다(`ui.page(acts=…)`, 이슈 #20111 판 3). 폼이 이미 펴졌으면
+    # 칸을 안 둔다. 밀기 엔진은 이 화면이 직접 싣는다 — 폼이 펴진 화면(`mt-press`)은 종전처럼 엔진 없이 행 안 단추를 세운다.
+    swipe = "" if upload else f'<script src="{ui.addr(ui.SWIPE_JS_URL)}"></script>'
     listing = (f'<div class="card mt-list{" mt-press" if upload else ""}"><div class="mt-rows" data-wd-meets>'
                + "".join(_list_row(m, st, token, q, sort) for m, st in rows)
                + f'</div>{ui.filter_zero("회의록이")}</div>'
-               f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script><script>{JS}</script>')
-    return ui.page("회의록", style + (_upload_card(token, True) if upload else "") + bar + more + listing,
-                   active="/meetings", more="" if upload else "회의록 동작")
+               f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script><script>{JS}</script>{swipe}')
+    return ui.page("회의록", style + (_upload_card(token, True) if upload else "") + bar + listing,
+                   active="/meetings", acts=() if upload else LIST_ACTS)
 
 
 def _fmt_ts(sec):

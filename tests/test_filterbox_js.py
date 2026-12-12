@@ -188,6 +188,39 @@ def test_match_agrees_with_tracker_filter_match():
     assert True in want and False in want
 
 
+# 처음 이슈 번호(행의 `data-first`, 이슈 #20134 판단 46) — (q, 제목, 번호들, 처음 번호). 같을 때만 맞고 앞자리는 안 맞는다
+_FIRST_CASES = [
+    ("20059", "제목", [20060], 20059),
+    ("#20059", "제목", [20060], 20059),
+    ("2005", "제목", [30000], 20059),                  # 앞자리는 처음 번호 맞춤을 안 탄다
+    ("20059", "제목", [20060], None),                  # 일 없는 행
+    ("20059 정리", "정리 건", [20060], 20059),         # 낱말 모두 — 둘째 낱말은 제목에서
+    ("20059 없는말", "정리 건", [20060], 20059),
+    ("20059", "제목", [20060], 200591),
+]
+
+
+def test_match_with_first_agrees_with_tracker_filter_match():
+    want = [tracker.filter_match(q, t, ids, first=f) for q, t, ids, f in _FIRST_CASES]
+    got = _run(f"""
+      boot({{}});
+      return {json.dumps([[q, ids, t, f] for q, t, ids, f in _FIRST_CASES], ensure_ascii=False)}.map(function(c){{
+        return W.win.wdFilter.match(c[0], c[1], c[2], c[3] == null ? null : String(c[3]));
+      }});
+    """)
+    assert got == want, [c for c, g, w in zip(_FIRST_CASES, got, want) if g != w]
+    assert True in want and False in want
+
+
+def test_basic_engine_reads_data_first_and_lone_number():
+    got = _run("""
+      boot({});
+      var F = W.win.wdFilter;
+      return [F.lone('20059'), F.lone(' #20059 '), F.lone('2005 9'), F.lone('abc'), F.lone('020059'), F.lone('')];
+    """)
+    assert got == ["20059", "20059", "", "", "", ""]
+
+
 def test_words_for_paint():
     got = _run("boot({}); return [W.win.wdFilter.words(' #12  Abc #x '), W.win.wdFilter.words('')];")
     assert got == [["12", "abc", "#x"], []]

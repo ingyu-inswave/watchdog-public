@@ -297,22 +297,6 @@ def test_emit_detail_actions_ride_the_note(monkeypatch):
     assert seen[2]["actions"] == []
 
 
-def test_ntfy_note_with_actions_carries_only_those_buttons(monkeypatch):
-    import publish
-    sent = []
-    monkeypatch.setattr(publish, "publish", lambda p: sent.append(p) or True)
-    acts = [{"action": "view", "label": "slot-down 1", "url": "v"}]
-    publish.send_note({"kind": "watch_fail", "title": "🔴 x", "body": "d", "url": "https://h/infra",
-                       "prio": 5, "tags": ["rotating_light"], "actions": acts})
-    publish.send_note({"kind": "watch_ok", "title": "✅ 복구: x", "body": "d", "url": "https://h/infra",
-                       "prio": 3, "tags": ["white_check_mark"], "actions": []})
-    publish.send_note({"kind": "other", "title": "t", "body": "", "url": "https://h/i/1",
-                       "prio": 3, "tags": []})
-    assert sent[0]["actions"] == acts and sent[0]["priority"] == 5
-    assert "actions" not in sent[1]
-    assert sent[2]["actions"][0]["label"] == "이슈 열기"
-
-
 def test_reg_op_and_piece_reject_same_name_twice_in_one_plugin():
     reg = plugin_registry.Reg("hm")
     reg.op("a-op", {"tier": "soft", "argv": ["true"]})
@@ -323,29 +307,18 @@ def test_reg_op_and_piece_reject_same_name_twice_in_one_plugin():
         reg.prompt_piece("notify_cmd", repr)
 
 
-def test_ntfy_note_actions_are_capped_at_three(monkeypatch):
-    import publish
-    sent = []
-    monkeypatch.setattr(publish, "publish", lambda p: sent.append(p) or True)
-    acts = [{"action": "view", "label": f"b{i}", "url": "v"} for i in range(5)]
-    publish.send_note({"kind": "watch_fail", "title": "x", "body": "", "url": "",
-                       "prio": 4, "tags": [], "actions": acts})
-    assert [a["label"] for a in sent[0]["actions"]] == ["b0", "b1", "b2"]
-
-
 # 판 C 가 config 에서 내보낸 개인·플러그인 상수. home 15(결정 947.24~947.26 — 정의는 `homeconf`. 그중 백업·TLS
 # 넷은 이슈 #1051 에 핵심 `selfcheck` 로 갔다 — 여기서 재는 것은 config 에 되살아나지 않는다는 것뿐이다),
-# Claude 계정 4(`claude_usage`), ntfy 발행 주소 1(`plugins/ntfy/publish.py`).
+# Claude 계정 4(`claude_usage`).
 _HOME_CONSTANTS = ("LIGX1_SSH", "WG_HANDSHAKE_MAX_SEC", "WG_KEY_PEERS", "DISK_PCT_MAX",
-                   "NTFY_HEALTH_URL", "BACKUP_SERVICE_UNIT", "BACKUP_TIMER_UNIT",
+                   "BACKUP_SERVICE_UNIT", "BACKUP_TIMER_UNIT",
                    "BACKUP_MAX_AGE_SEC", "TLS_WARN_DAYS", "STATE_PATH",
                    "INFRA_HOSTS", "SLOT_SSH", "IPTIME_BASE", "IPTIME_USER", "IPTIME_PW_FILE",
-                   "CLAUDE_ACCOUNTS_DIR", "CLAUDE_HOME_CREDS", "CLAUDE_HOME_STATE", "CLAUDE_SWITCH_LOG",
-                   "NTFY_BASE")
+                   "CLAUDE_ACCOUNTS_DIR", "CLAUDE_HOME_CREDS", "CLAUDE_HOME_STATE", "CLAUDE_SWITCH_LOG")
 
 
 def test_config_has_no_home_constants():
-    """핵심 config 에 집·VPN·개인 머신 상수(와 Claude 계정, ntfy 발행 주소)가 되살아나지 않는다 — 정의는
+    """핵심 config 에 집·VPN·개인 머신 상수와 Claude 계정 상수가 되살아나지 않는다 — 정의는
     각 플러그인에 있다. 글자로 잰다(이름이 주석에 남은 것은 괜찮고, 대입문이 있으면 빨강)."""
     import re
     import config

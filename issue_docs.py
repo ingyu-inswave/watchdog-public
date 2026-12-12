@@ -323,7 +323,7 @@ def _entrance(merge_reqs):
         r = last[key]
         rid = int(r["id"])
         kind, word = merge_queue._STATE_PILL.get(r["state"], ("idle", r["state"]))
-        q = "?all=1" if r["state"] in _CLOSED_STATES else ""
+        q = f"?all=1&at={rid}" if r["state"] in _CLOSED_STATES else ""     # 그 행이 든 쪽으로(이슈 #20252)
         ic = _STATE_ICON.get(r["state"], "account_tree")
         out.append(f'<a class="pill {kind}" href="{ui.base()}/merge{q}#mq{rid}">'
                    f'{ui.icon(ic)} {ui.esc(f"머지 큐 {rid} {word}")}</a>')

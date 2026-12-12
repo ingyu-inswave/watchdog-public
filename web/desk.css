@@ -1,42 +1,50 @@
 /* 한 창 여러 칸(이슈 #20088) — 셸 문서(`body.desk`, `desk.render_shell`)와 칸 문서(`body.slot`, `wdslot=1`)가 함께 싣는다.
    공유 `shell.css` 는 고치지 않는다(내용 해시 주소라 한 글자만 바꿔도 폰 바이트가 바뀐다) — 여기서 덮는다.
-   값의 정본은 specs/2026-12-08-mdi-20088-mockups/decisions.md 9절(손맛 값)·판단 10~14·17·18·23·32·33·38. 색은 토큰만. */
+   값의 정본은 specs/2026-12-08-mdi-20088-mockups/decisions.md 9절(손맛 값)·판단 10~14·17·18·23·32·33·38, 나란히 보기는 그 아래 split/decisions.md 판단 42~47. 색은 토큰만. */
 
 /* ── 셸: 레일 · 칸 줄 · 칸 자리 ─────────────────────────────────────────────
    body 직계는 grid 감싸개 `#desk-app` 하나다. `shell.css` 의 데스크톱 칼럼 규칙(`body > *:not(nav):not(aside)…
    {max-width:var(--colcap)}`)이 body 직계를 읽기 폭에 가두므로 감싸개만 `max-width:none` 으로 푼다 — 그 규칙은 `:not()` 열둘이라
    특이도가 (0,6,7)이다. 클래스로는 못 이겨 id 로 잡는다(#20093 시안이 1600 창에서
    가운데 1280px 로 갇힌 실측). 줄은 칸 줄 · 안내 줄 · 칸 자리 · 상태 표시줄(`web/statusbar.css`, #20109) 넷이다.
-   열은 셋: 레일 · 메뉴 단추(768 밑에서만 선다) · 칸. */
+   열은 여섯: 레일 · 메뉴 단추(768 밑에서만 선다) · 칸 · 칸 수 손잡이 · 조수 단추(뒤 둘은 칸 줄에만 — 안내 줄·칸 자리는 다섯째 열까지 쓴다) ·
+   조수 창(이슈 #20243 판단 13·14 — 칸 줄 밖 오른쪽, 폭 `--secw` 는 web/secwin.js 가 열린 동안만 쓴다. 닫히면 0). */
 body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:hidden;--desk-strip:32px;--desk-bar:32px}
 #desk-app{display:grid;max-width:none;margin:0;height:100%;min-height:0;
-  grid-template-columns:var(--rail,0px) auto minmax(0,1fr);
+  grid-template-columns:var(--rail,0px) auto minmax(0,1fr) auto auto var(--secw,0px);
   grid-template-rows:var(--desk-strip) auto minmax(0,1fr) auto}
 #desk-strip{grid-column:3;grid-row:1}
-#desk-bars{grid-column:2 / -1;grid-row:2}
-#desk-slots{grid-column:2 / -1;grid-row:3}
+#desk-bars{grid-column:2 / 6;grid-row:2}
+#desk-slots{grid-column:2 / 6;grid-row:3}
+#secwin{grid-column:6;grid-row:1 / 4}
 .deskmenu{grid-column:2;grid-row:1;display:none}
 
-/* 칸 줄(판단 10·11·13) — 높이 32, 늘 보인다, 넘치면 가로로 넘어간다(앞 칸은 JS 가 보이게 넘긴다) */
+/* 칸 줄(판단 10·11·13) — 높이 32, 늘 보인다, 넘치면 가로로 넘어간다(앞 칸은 JS 가 보이게 넘긴다). 줄 안쪽은 바닥 선을 뺀 31 이라 탭도 31 이다 —
+   32 면 앞 탭 밑줄 2px 가운데 1px 가 잘린다 */
 #desk-strip{position:relative;display:flex;align-items:stretch;min-width:0;height:var(--desk-strip);padding:0 8px;
   background:var(--surface-2);border-bottom:1px solid var(--border);
   overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
 #desk-strip::-webkit-scrollbar{display:none}
-.dtab{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:96px;max-width:240px;height:var(--desk-strip);
-  padding-left:8px;border-right:1px solid var(--border);color:var(--muted);font-size:13px;line-height:1.5;
+.dtab{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:96px;max-width:240px;height:calc(var(--desk-strip) - 1px);
+  padding-left:8px;border-right:1px solid var(--border);color:var(--muted);font-size:calc(13px * var(--uz, 1));line-height:1.5;
   cursor:default;user-select:none;-webkit-user-select:none;white-space:nowrap}
 .dtab:first-child{border-left:1px solid var(--border)}
 .dtab:has(.dst){min-width:168px}
+/* 이슈 탭은 잘려도 `#번호` 가 남는 폭까지만 줄고, 그 밖의 탭은 이름을 안 줄인다(판단 46) */
+.dtab:not(.num){flex-shrink:0}
+.dtab.num{min-width:128px}
+.dtab.num:has(.dst){min-width:208px}
 .dtab:hover{background:var(--surface)}
-.dtab .gi{flex:none;font-size:16px;color:var(--muted)}
+.dtab .gi{flex:none;font-size:calc(16px * var(--uz, 1));color:var(--muted)}
 .dtab .nm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dtab.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
 .dtab.on .gi{color:var(--accent)}
+.dtab.vis{background:var(--surface);color:var(--text);box-shadow:inset 0 -2px 0 var(--control-border)}   /* 나란히 보이는 칸(지금 칸은 .on) */
 .dtab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 /* 닫기 단추 32×32(9절) — 칸이 하나면 없다(판단 13) */
 .dtab .x{flex:none;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;
   background:none;color:var(--muted);font:inherit;cursor:pointer}
-.dtab .x .msr{font-size:16px}
+.dtab .x .msr{font-size:calc(16px * var(--uz, 1))}
 .dtab .x:hover{background:var(--surface-2);color:var(--text)}
 .dtab.solo{padding-right:12px}
 .dtab.solo .x{display:none}
@@ -45,34 +53,157 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
 .dtab.flash{animation:deskflash 300ms cubic-bezier(0.05,0.7,0.1,1)}
 @media (prefers-reduced-motion:reduce){.dtab.flash{animation:none}}
 
-/* 탭 상태 알약(5절 토큰) — 쓰는 중·새 변경·쉬는 중·여는 중·못 열었다. 알약이 있으면 탭 최소 폭이 168(위) */
-.dtab .dst{flex:none;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 4px;border-radius:4px;
-  font-size:12px;font-weight:400;color:var(--muted);background:var(--surface-2)}
-.dst .msr{font-size:16px}
-.dst.pen{color:var(--warn);background:var(--warn-bg)}
+/* 탭 상태 알약(5절 토큰) — 답할 것·쓰는 중·새 변경·쉬는 중·여는 중·못 열었다. 알약이 있으면 탭 최소 폭이 168(위) */
+.dtab .dst,.dpick .dst{flex:none;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 4px;border-radius:4px;
+  font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--muted);background:var(--surface-2)}
+.dst .msr{font-size:calc(16px * var(--uz, 1))}
+.dst:is(.ask,.pen){color:var(--warn);background:var(--warn-bg)}
 .dst.bad{color:var(--danger);background:var(--danger-bg)}
 .dst.new{color:var(--text);background:var(--sel-bg)}
 .dst.new .msr{color:var(--accent)}
 
+/* 묶음 상자(#20156 판단 67·91·101·109·112·114, 설계 4.1) — 2~3칸 묶음은 탭 줄 안의 상자 하나: 번호 칩 + 칸 탭. 위아래 2px 띄워(상자 27, 안 탭 25)
+   줄 바닥과 떨어진 덩어리로 읽힌다. 뒤 묶음도 테두리와 칩은 남는다. 낱탭만 있으면 아래 규칙이 하나도 안 걸린다(판 1 의 탭 줄 그대로).
+   값의 정본은 specs/2026-12-09-desk-groups-20156-mockups/decisions.md 5절 표 */
+#desk-app{position:relative}
+.dgrp{display:flex;align-items:stretch;flex:0 1 auto;margin:2px 4px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface-2)}
+.dgrp:first-child,.dgrp+.dgrp{margin-left:0}                /* 묶음 사이 틈 4px(판단 5절 표) — 이웃한 두 상자의 띄움이 겹쳐 8 이 되지 않게 */
+.dgrp.gon{background:var(--surface)}                       /* 지금 묶음 — 상자 바탕이 칸과 같은 바탕 */
+.dgrp>.dtab{height:auto;border-left:0;border-right:1px solid var(--border);background:none;box-shadow:none;color:var(--muted)}
+.dgrp>.dtab:last-child{border-right:0;border-radius:0 7px 7px 0}
+.dgrp>.dtab:hover{background:var(--surface)}
+.dgrp.gon>.dtab{color:var(--text)}
+.dgrp.gon>.dtab:hover{background:var(--surface-2)}
+.dgrp>.dtab.on{box-shadow:inset 0 -2px 0 var(--accent);font-weight:600}   /* 상자 안 밑줄은 지금 칸만 — 함께 보이는 칸은 상자가 말한다 */
+.dgrp.gon>.dtab.away{color:var(--muted)}                   /* 좁아서 물러난 칸(판단 85·114) — 상자 안에 흐린 글자로 남는다 */
+.dgrp>.dtab .x{width:32px;height:24px}                     /* 상자 안 높이 25 — 닫기는 32×24(WCAG 2.5.8 24px, 판단 109) */
+/* 뒤 묶음 탭(#번호만)과 숨은 칸(「숨김 · #번호」)은 글자만큼 — 전체 제목은 마우스 올림 글과 읽어 주기 이름에(판단 112·114) */
+.dgrp>.dtab.bk,.dgrp>.dtab.bk.num,.dgrp>.dtab.bk.num:has(.dst),.dgrp>.dtab.bk:has(.dst),.dgrp>.dtab.away,.dgrp>.dtab.away.num{min-width:0;flex:none}
+.dgrp>.dtab.pick .nm{color:var(--muted);font-weight:400}           /* 빈 칸 탭(판단 103·116) — 아이콘 없이 흐린 글 */
+.dgrp.flash{animation:deskflash 300ms cubic-bezier(0.05,0.7,0.1,1)}
+@media (prefers-reduced-motion:reduce){.dgrp.flash{animation:none}}
+/* 번호 칩(판단 91·101) — 상자 맨 앞, 번호 = Alt+n 의 n. 채운 바탕이 테두리 말고 둘째 신호다. 낱탭에는 없다 */
+.gchip{flex:none;display:flex;align-items:center;gap:2px;min-width:32px;padding:0 4px 0 8px;border-right:1px solid var(--border);border-radius:7px 0 0 7px;
+  background:var(--surface);font-size:calc(12px * var(--uz, 1));font-weight:600;line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums;
+  cursor:pointer;user-select:none;-webkit-user-select:none}
+.gchip .msr{font-size:calc(16px * var(--uz, 1))}
+.dgrp.gon .gchip{background:var(--surface-2);color:var(--text)}
+/* 탭 줄 양끝 — 가려진 탭 수(판단 112). 자리는 JS 가 준다. 공유 `shell.css` 의 `.dmore`(다른 화면의 「더」)와 안 섞이게 id 로 잡는다 */
+#desk-app>.dmore{position:absolute;z-index:6;display:flex;align-items:center;gap:2px;margin:0;box-sizing:border-box;padding:0 8px 0 4px;
+  background:var(--surface-2);color:var(--text);font-size:calc(12px * var(--uz, 1));font-weight:600;line-height:1.5;font-variant-numeric:tabular-nums;
+  cursor:pointer;user-select:none;-webkit-user-select:none}
+#desk-app>.dmore[hidden]{display:none}
+#desk-app>.dmore.l{border-right:1px solid var(--control-border)}
+#desk-app>.dmore.r{padding:0 4px 0 8px;flex-direction:row-reverse;border-left:1px solid var(--control-border)}
+#desk-app>.dmore .msr{font-size:calc(16px * var(--uz, 1))}
+#desk-app>.dmore:hover{background:var(--surface)}
+
+/* 칸 수 손잡이(판단 42·62) — 칸 줄 오른쪽 끝. 탭이 넘쳐도 제자리다 */
+#desk-view{grid-column:4;grid-row:1;display:flex;align-items:stretch;height:var(--desk-strip);padding:0 8px 0 12px;box-sizing:border-box;
+  background:var(--surface-2);border-bottom:1px solid var(--border);border-left:1px solid var(--border);
+  color:var(--muted);font-size:calc(13px * var(--uz, 1));line-height:1.5;white-space:nowrap;user-select:none;-webkit-user-select:none}
+#desk-view .lb{align-self:center;margin-right:4px}
+#desk-view .lb.short{margin-right:8px;color:var(--text);font-weight:600}
+#desk-view button{display:grid;place-items:center;width:40px;height:32px;margin:0;padding:0;border:0;background:none;color:var(--text);
+  font:inherit;cursor:pointer}
+#desk-view button span{display:grid;place-items:center;width:36px;height:24px;border-radius:4px}
+#desk-view button:hover span{background:var(--surface)}
+#desk-view button[aria-checked="true"] span{background:var(--sel-bg);font-weight:600;box-shadow:inset 0 0 0 1px var(--accent)}
+#desk-view button[aria-disabled="true"]{color:var(--muted);cursor:default}
+#desk-view button[aria-disabled="true"] span{opacity:.55;background:none}
+#desk-view button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media (max-width:1179px){#desk-view .lb:not(.short){display:none}#desk-view{padding-left:8px}}
+
+/* 조수 단추(이슈 #20111 판 3, 시안 4.0 「단추 둘」·mock.css `.sec.strip`) — 칸 줄 오른쪽 끝, 높이 32. 조수 창을 여닫는다(이슈 #20243 판단 20).
+   창이 열린 동안 눌린 꼴(바탕·밑줄·굵게, 채운 종 — 판단 54). 움직임이 없다(0ms). 1180 밑은 단축키가 빠지고, 768 밑은 그림만에
+   작업 중 점·볼 것 수가 그림에 붙는다 */
+#desk-sec{grid-column:5;grid-row:1;position:relative;display:flex;align-items:center;gap:8px;height:var(--desk-strip);margin:0;padding:0 12px;
+  box-sizing:border-box;border:0;border-left:1px solid var(--border);border-bottom:1px solid var(--border);background:var(--surface-2);
+  color:var(--text);font:inherit;font-size:calc(13px * var(--uz, 1));line-height:1.5;white-space:nowrap;cursor:pointer;user-select:none;-webkit-user-select:none}
+#desk-sec:hover{background:var(--surface)}
+#desk-sec.on{background:var(--surface);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+#desk-sec.on>.msr:first-child{color:var(--accent)}
+#desk-sec:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#desk-sec>.msr{font-size:calc(16px * var(--uz, 1))}
+#desk-sec .pill{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:4px;background:var(--surface);color:var(--muted);
+  font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:calc(20px * var(--uz, 1))}
+#desk-sec .pill.ok{color:var(--ok);background:var(--ok-bg)}
+#desk-sec .pill.new{color:var(--accent-ink);background:var(--accent);font-weight:600}
+#desk-sec kbd{color:var(--muted);font-weight:400}
+#desk-sec kbd+kbd{margin-left:2px}
+#desk-sec>.sd,#desk-sec>.sn{display:none}
+#desk-sec [hidden]{display:none}          /* 위 display 들과 특이도가 같다 — 뒤에 둔다 */
+@media (max-width:1179px){#desk-sec kbd{display:none}}
+@media (max-width:767px){
+  #desk-sec{width:40px;padding:0;justify-content:center;gap:0}
+  #desk-sec :is(.lbl,.pill){display:none}
+  #desk-sec>.sd:not([hidden]){display:block;position:absolute;top:2px;right:2px;width:12px;height:12px;box-sizing:border-box;border-radius:50%;
+    border:2px solid var(--surface-2);background:var(--ok)}
+  #desk-sec>.sn:not([hidden]){display:block;position:absolute;top:2px;right:2px;min-width:20px;height:20px;box-sizing:border-box;padding:0 4px;
+    border:2px solid var(--surface-2);border-radius:999px;background:var(--accent);color:var(--accent-ink);font-size:calc(12px * var(--uz, 1));font-weight:600;
+    line-height:calc(16px * var(--uz, 1));text-align:center}
+}
+
 /* 칸 줄 밑 줄(판단 33·38) — 본문을 밀 뿐 덮지 않는다 */
 #desk-bars{min-width:0}
 .dbar{display:flex;align-items:center;gap:12px;min-height:40px;padding:4px 8px 4px 16px;background:var(--surface);color:var(--text);
-  box-shadow:inset 4px 0 0 var(--accent);border-bottom:1px solid var(--border);font-size:13px;line-height:1.5}
+  box-shadow:inset 4px 0 0 var(--accent);border-bottom:1px solid var(--border);font-size:calc(13px * var(--uz, 1));line-height:1.5}
 .dbar[hidden]{display:none}
-.dbar .msr{flex:none;font-size:20px;color:var(--accent)}
+.dbar .msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--accent)}
 .dbar .tx{flex:1;min-width:0}
 
-/* 못 연 칸(판단 32) — 그 칸 자리에 서는 판 */
-#desk-fail{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
-  padding:24px;background:var(--bg);color:var(--text);font-size:15px;line-height:1.5}
-#desk-fail[hidden]{display:none}
-#desk-fail > .msr{font-size:32px;color:var(--danger)}
-#desk-fail .tx{margin:0}
-#desk-fail .btn{flex:none;width:auto}   /* 좁은 폭의 `.btn` 은 줄을 나눠 채우는 꼴(flex:1)이라 세로 줄에서는 판 높이만큼 늘어난다 */
+/* 칸에 딸린 줄과 판(판단 32·38·51·66) — 그 칸 폭만 쓴다(left·width 는 JS 가 준다). 줄은 JS 가 본문을 그 높이만큼 민다 */
+#desk-slots > .pb{position:absolute;top:0;z-index:1;box-sizing:border-box}
+#desk-slots > .pb .tx{word-break:keep-all;overflow-wrap:anywhere}
+#desk-slots > .pf{position:absolute;top:0;bottom:0;z-index:1;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:12px;padding:24px;background:var(--bg);color:var(--text);font-size:calc(15px * var(--uz, 1));line-height:1.5}
+#desk-slots > .pf > .msr{font-size:calc(32px * var(--uz, 1));color:var(--danger)}
+#desk-slots > .pf > .msr.wait{color:var(--muted)}
+#desk-slots > .pf .tx{margin:0;text-align:center;overflow-wrap:anywhere}
+#desk-slots > :is(.pb,.pf) .btn{flex:none;width:auto;min-height:32px}   /* 좁은 폭의 `.btn` 은 줄을 나눠 채우는 꼴(flex:1)이라 세로 줄에서는 판 높이만큼 늘어난다 */
+#desk-slots > .pb .btn{font-size:calc(13px * var(--uz, 1))}
+
+/* 빈 칸 판(#20156 판단 103·116, 시제품 mountPick) — iframe 대신 그 칸 자리(left·width 는 JS). 붙일 낱탭 목록과 「그만두기」 */
+#desk-slots > .dpick{position:absolute;top:0;bottom:0;z-index:1;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:12px;padding:24px;overflow-y:auto;background:var(--bg);color:var(--text);font-size:calc(13px * var(--uz, 1));line-height:1.5;
+  word-break:keep-all;overflow-wrap:anywhere}
+.dpick h2{margin:0;font-size:calc(15px * var(--uz, 1));font-weight:600}
+.dpick p{margin:0;max-width:400px;color:var(--muted);text-align:center}
+.dpick ul{list-style:none;width:100%;max-width:400px;margin:0;padding:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.dpick li button{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:4px 12px;border:0;background:none;color:var(--text);
+  font:inherit;text-align:left;cursor:pointer}
+.dpick li button>.msr{flex:none;font-size:calc(16px * var(--uz, 1));color:var(--muted)}
+.dpick li button .nm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dpick li button .k{flex:none;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.dpick li button:is(:hover,:focus){background:var(--sel-bg);outline:none}
+.dpick li button:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+.dpick .acts .btn{flex:none;width:auto;min-height:32px}
+
+/* 옮김 알림(#20156 판단 106, 설계 6.4) — 칸 자리 덮개 층. 앵커 탭 바로 밑(자리는 JS), 누름을 안 막고 자리를 밀지 않는다. 4초 */
+#desk-slots > .dnote{position:absolute;z-index:35;max-width:360px;display:flex;flex-direction:column;gap:4px;padding:8px 12px;box-sizing:border-box;
+  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);box-shadow:var(--pop-shadow);
+  font-size:calc(13px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;pointer-events:none}
+#desk-slots > .dnote b{font-weight:600}
+#desk-slots > .dnote span{color:var(--muted)}
+
+/* 탭 메뉴(#20156 판단 102·113·115, 설계 6.3, 시제품 #desk-menu) — 셸 문서의 덮개 하나. 자리(탭 밑 왼쪽 맞춤, 창 끝 8px 안쪽)는 JS. 항목 32px,
+   까닭 줄이 있으면 46px. 머리 첫 줄(탭 이름)은 넘치면 말줄임 */
+#desk-app>#desk-menu{position:absolute;z-index:40;min-width:240px;max-width:360px;padding:4px 0;box-sizing:border-box;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);box-shadow:var(--shadow);font-size:calc(13px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+#desk-menu .hd{padding:4px 12px;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#desk-menu .sep{height:1px;margin:4px 0;background:var(--border)}
+#desk-menu .mi{display:flex;align-items:center;gap:12px;min-height:32px;padding:4px 12px;box-sizing:border-box;cursor:pointer;outline:none}
+#desk-menu .mi .tx{display:flex;flex-direction:column;min-width:0}
+#desk-menu .mi .why{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+#desk-menu .mi .k{margin-left:auto;padding:0 4px;border:1px solid var(--border);border-radius:4px;font:inherit;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+#desk-menu .mi:is(:hover,:focus){background:var(--sel-bg)}
+#desk-menu .mi:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+#desk-menu .mi[aria-disabled="true"]{color:var(--muted);cursor:default}
+#desk-menu .mi[aria-disabled="true"]:hover:not(:focus){background:none}
 
 /* 쓰던 칸 닫기 확인(판단 13) */
 #desk-ask{max-width:440px;padding:24px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);
-  box-shadow:var(--pop-shadow);font-size:15px;line-height:1.5}
+  box-shadow:var(--pop-shadow);font-size:calc(15px * var(--uz, 1));line-height:1.5}
 #desk-ask::backdrop{background:var(--scrim)}
 #desk-ask p{margin:0 0 16px;word-break:keep-all;overflow-wrap:anywhere}
 #desk-ask .acts{display:flex;justify-content:flex-end;gap:8px}
@@ -82,6 +213,10 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
 #desk-slots{position:relative;min-width:0;min-height:0;background:var(--bg)}
 #desk-slots > iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
 #desk-slots > iframe.off{visibility:hidden;pointer-events:none}
+/* 나란히 보기(판단 43·47) — 자리는 JS 가 left·width 로 준다. 지금 칸은 칸 전체를 두르는 2px 테두리, 칸 사이는 1px 선이다. 덮개라 높이를 안 깎고 누름을 안 막는다 */
+#desk-slots > :is(.pc,.pd){position:absolute;top:0;bottom:0;pointer-events:none}
+#desk-slots > .pc{z-index:3;box-sizing:border-box;border:2px solid var(--accent)}
+#desk-slots > .pd{z-index:2;width:1px;background:var(--control-border)}
 
 /* ── 768 이상: 드로어가 늘 서는 레일(grid 첫 열)이 된다 ── */
 @media (min-width:768px){
@@ -94,6 +229,7 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
   body.desk .fab,body.desk .fabtog{left:14px;right:auto;bottom:calc(20px + var(--desk-bar))}
   body.desk .fab::before{bottom:var(--desk-bar)}
   body.desk .fab,body.desk .fabacts{align-items:flex-start}
+  html.navfold body.desk .fab,html.navfold body.desk .fabtog{left:6px}   /* 접힌 레일 56 안에 44 단추 — 14 면 2px 나간다. 768 밑은 오른쪽이라 여기만 */
 }
 /* 768~1179: 레일은 아이콘 줄 56px(판단 17·18) — `html.navfold` 꼴을 이 폭에 그대로 빌린다(그 규칙은 1180 블록 안이라 여기 다시 적는다) */
 @media (min-width:768px) and (max-width:1179px){
@@ -101,13 +237,20 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
   body.desk aside.drawer{padding:0 6px}
   body.desk .dhead{position:sticky;top:0;z-index:1;background:var(--surface);margin:0 -6px 6px;padding:10px 0 8px;
     justify-content:center;border-bottom:1px solid var(--border)}
-  body.desk .dhead b,body.desk .dclose,body.desk .dfold{display:none}
+  body.desk .dclose,body.desk .dfold{display:none}
+  /* 레일 머리 보는 저장소 고르개는 접힌 꼴(이슈 #20179 판 4 판단 78 — shell.css 1180 블록 `html.navfold .dscope` 와 같은 값) — 두 줄 고르개가 56px 레일을 넘친다 */
+  body.desk .dscope{flex:none;width:44px;height:44px;min-height:0;padding:0;justify-content:center;border-radius:10px}
+  body.desk .dscope>.dsc2,body.desk .dscope>.dsc2+.msr,body.desk .dothers,body.desk .dpeek{display:none}
+  body.desk .dscope.hot{border:2px solid var(--danger)}
+  body.desk .dscb:not([hidden]){display:block;position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;
+    border-radius:8px;background:var(--warn);color:var(--surface);font-size:calc(11px * var(--uz, 1));font-weight:600;line-height:calc(16px * var(--uz, 1));text-align:center;
+    font-variant-numeric:tabular-nums;box-shadow:0 0 0 2px var(--surface)}
   body.desk .dsect{font-size:0;gap:0;padding:8px 0 3px;justify-content:center;border-top:1px solid var(--border);margin-top:4px}
-  body.desk .dsect .msr{font-size:16px}
+  body.desk .dsect .msr{font-size:calc(16px * var(--uz, 1))}
   body.desk a.ditem,body.desk a.ditem.sub{font-size:0;gap:0;justify-content:center;padding:9px 0;margin-left:0;
     border-left:0;border-radius:8px}
-  body.desk a.ditem .msr{font-size:20px}
-  body.desk a.ditem:not(:has(.msr))::before{content:'open_in_new';font-family:'Material Symbols Rounded';font-size:20px;line-height:1;
+  body.desk a.ditem .msr{font-size:calc(20px * var(--uz, 1))}
+  body.desk a.ditem:not(:has(.msr))::before{content:'open_in_new';font-family:'Material Symbols Rounded';font-size:calc(20px * var(--uz, 1));line-height:1;
     font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20}
   /* 메뉴 숫자(#20115) — 아이콘 오른쪽 위에 걸친다(`html.navfold` 의 `.mcnt` 와 같은 꼴) */
   body.desk :is(a.ditem,.dtools){position:relative}
@@ -123,7 +266,7 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
 }
 /* 768 밑: 레일 자리에 메뉴 단추(지금 좁은 창의 드로어). 칸 줄은 그대로(판단 18) — 열린 칸은 닫지 않는다 */
 @media (max-width:767px){
-  #desk-app{grid-template-columns:0 auto minmax(0,1fr)}
+  #desk-app{grid-template-columns:0 auto minmax(0,1fr) auto auto var(--secw,0px)}
   .deskmenu{display:grid;place-items:center;width:40px;height:var(--desk-strip);cursor:pointer;color:var(--muted);
     background:var(--surface-2);border-bottom:1px solid var(--border)}
   .deskmenu:hover{color:var(--text)}

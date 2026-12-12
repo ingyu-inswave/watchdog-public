@@ -311,6 +311,29 @@ def test_red_gate_records_failed_stage_and_first_line(conn, claude_gate, monkeyp
     assert b["idx"] == 3
 
 
+@pytest.mark.parametrize("argv", [["bin/claude-test"], ["bin/claude-test", "--only", "precheck"]])
+def test_a_red_lane_alone_shows_the_precheck_stage(conn, claude_gate, monkeypatch, argv):
+    """발행 게이트만 졌을 때 머지 화면이 「단계 모름」이었다(이슈 #20121 판 3) — 실패 단계는 짧은점검이고 첫 실패 줄은 그
+    레인의 줄이다."""
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "gate", argv)
+    text = ("[claude-test] pubgate : 실패 · 비밀 0 · 리터럴 0 · 고객사 1 in 30.00s\n"
+            "[claude-test] pubgate 적중 · customer · a.py:3\n"
+            "[claude-test] 개인점검 : 실행됨 · 114 passed in 5.00s\n"
+            "[claude-test] 짧은점검 : 실행됨 · 307 passed in 20.00s\n"
+            "[claude-test] 판정 : RED\n")
+    _fake_cmd(monkeypatch, _Clock(time.time()), text, rc=1)
+    iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "gate_red"
+    c = _fresh()
+    try:
+        b = merge_progress.band(c, rid)
+        brief = merge_progress.fail_briefs(c, [dict(tracker.merge_req(c, rid))])[rid]
+    finally:
+        c.close()
+    assert b["fail"]["stage"] == brief["stage"] == "짧은점검"
+    assert b["fail"]["line"].startswith("[claude-test] pubgate : 실패 · ")
+
+
 def test_timeout_is_recorded_as_timeout(conn, claude_gate, monkeypatch):
     _fake_cmd(monkeypatch, _Clock(time.time()), PRE + "[claude-test] pytest : 실행됨 · 1 passed in 1s\n",
               raise_timeout=True)

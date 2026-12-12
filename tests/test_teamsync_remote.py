@@ -126,6 +126,9 @@ def test_new_op_id_shape(conn):
     ("team_parent", True),
     ("idea", False),
     ("personal_repo", False),
+    ("secretary_team_repo", False),
+    ("temp_secretary_team_parent", False),
+    ("secretary_spaced_tags", False),
 ])
 def test_judge(conn, case, want):
     _repo(conn, "edge")
@@ -143,6 +146,9 @@ def test_judge(conn, case, want):
         "team_parent": ("", [], 150),
         "idea": ("repo:edge", [team_pid], 150),
         "personal_repo": ("repo:mine", [personal_pid], None),
+        "secretary_team_repo": ("조수,repo:edge", [], None),
+        "temp_secretary_team_parent": ("임시조수", [team_pid], 150),
+        "secretary_spaced_tags": ("repo:edge, 조수", [], None),      # 쉼표 뒤 띄어 써도 조수다
     }[case]
     kind = "idea" if case == "idea" else "normal"
     assert teamsync.judge(conn, *args, kind=kind) is want

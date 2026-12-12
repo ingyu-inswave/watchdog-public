@@ -22,6 +22,7 @@ import sessguard
 import sessionlist
 import tracker
 import workledger
+import workspan
 from chain_words import KIND_RANK, ROLE_WORD, UNKNOWN_LINE, clock_text  # noqa: F401 — 화면·API 가 chain_state.<이름> 으로 읽는다
 
 KINDS = ("ask", "run", "merge", "dep", "archived", "broken", "held", "wait", "past", "resv", "close", "idle")
@@ -34,6 +35,7 @@ BROKEN_WORD = {"B1": ("띄울 차례", "자동 발사가 막힘"), "B2": ("닫�
                "B3": ("띄울 차례", "회차가 끊김"), "B4": ("띄울 차례", "{why}")}
 LAUNCH_WORD = "띄울 차례"
 MANUAL_WORD = "사람이 띄울 판"      # `hold:no-launch` — 세션 목록(`sessionlist._WAIT_WORD`)과 같은 말
+NO_LAUNCH_WORDS = (MANUAL_WORD, tracker.COORD_HOLD_WORD)     # `hold:no-launch` 로 서는 두 말 — 뒤는 스스로 승인한 조각(이슈 #20306)
 
 # 화면(계보 카드)과 CLI(`chain_cli`)가 함께 쓰는 문구(ROLE_WORD·UNKNOWN_LINE·KIND_RANK·clock_text)는 `chain_words` 에 있다(#1955).
 
@@ -54,8 +56,10 @@ B1_TEAM_LAUNCH_HEAD = "[발사 실패] 일 #"
 # 머지된 이슈 X 로그에 남지만 실패한 것은 남(#Y)이다 — 세면 X 가 거짓 끊김이 된다. 그 실패는 Y 로그에 `batch.resume_on_merge` 가
 # 따로 남기고(`[머지 재개 실패] #X … — launch-blocked: …`), X 자신의 깨우기 결과도 `batch.SELF_RESUME_TAG` 줄로 따로 남는다.
 B1_OTHERS_SUMMARY = re.compile(r"\[머지 재개 실패\] 대기 후속 \d+건 발사 — ")
-WAIT_TAGS = {"wait:merge": "머지", "wait:push": "push", "wait:slot": "자리"}
-WAIT_WORD = {"wait:push": "예약 · 다음 push 뒤", "wait:merge": "예약 · 머지되면", "wait:slot": "예약 · 자리가 나면"}
+WAIT_TAGS = {"wait:merge": "머지", "wait:push": "push", "wait:slot": "자리", "wait:acct": "계정 여유"}
+# 계정 여유가 지금 막는 것이라 먼저다(이슈 #20259) — 맡긴 회차는 `wait:merge` 와 함께 붙는다
+WAIT_WORD = {"wait:acct": "예약 · 계정 여유가 돌아오면",
+             "wait:push": "예약 · 다음 push 뒤", "wait:merge": "예약 · 머지되면", "wait:slot": "예약 · 자리가 나면"}
 # 머지 대기의 사건 이름 — `issues` 의 것과 같은 글자(싣지 않으려고 사본을 두고 시험이 잰다). 셋 가운데 가장 최근 것이 지금 뜻이다
 SELF_WAIT_EV, SELF_WOKEN_EV, CONFLICT_WAIT_EV = "self_merge_wait", "self_merge_woken", "conflict_merge_wait"
 MERGE_WORD = {"waiting": "대기", "approved": "승인", "running": "게이트 중"}
@@ -70,6 +74,8 @@ B4_UNASSIGNED_MISS = "담당이 빈 팀 이슈는 어느 PC 도 자동으로 깨
 # 「기다리던 머지가 안 옴」 뒤에 잇는 기다린 머지의 지금(이슈 #20094) — 머지 요청의 마지막 상태. B4 는 열린 요청이 없을 때만 서므로
 # 열린 상태(대기·승인·게이트 중)는 여기 오지 않는다. 요청이 한 번도 없었으면 None 이다
 B4_MERGE_STATE = {"merged": "머지됨", "failed": "머지 실패", "canceled": "머지 취소", None: "머지 요청 없음"}
+B4_OWN = "이 이슈 {state}"
+B4_OWN_FAILED = f"{B4_MERGE} · {B4_OWN.format(state=B4_MERGE_STATE['failed'])}"      # 흐름이 머지 실패와 같은 일로 친다(#20141)
 B4_MANY = "{first} 외 {n}"             # 기다린 이슈가 여럿이면 첫 하나와 나머지 수
 _UNSET = object()                  # build·open_chains 의 live 기본값 — 생략하면 레지스트리를 직접 읽는다. 명시 None 은 「모름」
 HANDOFF_READ = "HANDOFF.md 부터 읽기 → "
@@ -210,7 +216,7 @@ def _merge_targets_full(conn, row):
 
 def _wait_info(conn, row, tags):
     """사건 예약이 무엇을 기다리나 — {"tag", "ids"}. `ids` 는 아직 머지할 수 있는 대상 번호(자기 머지·push·자리는 [])."""
-    tag = next(t for t in WAIT_WORD if t in tags)           # push 가 가장 늦은 사건이라 먼저다
+    tag = next(t for t in WAIT_WORD if t in tags)           # 계정 여유가 지금 막는 것이고, 그다음 push 가 가장 늦은 사건이라 먼저다
     ids = []
     if tag == "wait:merge" and _self_awaited(conn, row["id"]) is None:
         ids = [i for i, alive, _at in _merge_targets(conn, row) if alive]
@@ -233,12 +239,12 @@ def _merge_gone(conn, row):
     if rid is not None:
         req = tracker.merge_req(conn, rid) if rid else None
         if req is None:
-            return f"기다리던 머지 요청 {rid or '?'} 이 없다", "", f"이 이슈 {B4_MERGE_STATE[None]}", []
+            return f"기다리던 머지 요청 {rid or '?'} 이 없다", "", B4_OWN.format(state=B4_MERGE_STATE[None]), []
         marks = ",".join("?" * len(tracker.MERGE_OPEN_STATES))
         if conn.execute(f"SELECT 1 FROM merge_request WHERE repo=? AND branch=? AND state IN ({marks}) LIMIT 1",
                         (req["repo"], req["branch"], *tracker.MERGE_OPEN_STATES)).fetchone():
             return None                      # 수리 세션이 같은 브랜치를 다시 올렸다(다른 이슈 이름일 수 있다)
-        return f"기다리던 머지 요청 {rid} {req['state']}", req["updated"], f"이 이슈 {_state_word(req['state'])}", []
+        return f"기다리던 머지 요청 {rid} {req['state']}", req["updated"], B4_OWN.format(state=_state_word(req["state"])), []
     targets = _merge_targets_full(conn, row)
     if any(alive for _i, alive, _at, _m in targets):
         return None
@@ -265,6 +271,8 @@ def _waits_gone(conn, row):
     tags = _tags(row)
     waits = [t for t in tags if t in WAIT_TAGS]
     if not waits or "wait:push" in waits:
+        return None
+    if "wait:acct" in waits:                # 여유는 언젠가 돌아온다 — 끊김이 아니다(이슈 #20259)
         return None
     why, notes, moved, ids = "", [], row.get("updated") or "", []
     for t in waits:
@@ -386,6 +394,8 @@ def kind_of(conn, row, *, live, today=None):
     if b1:
         return out_broken(b1)
     # 8 held (태그)
+    if tracker.NO_LAUNCH_TAG in tags and tracker.coord_held(row):     # 스스로 승인한 조각 — 사람이 띄울 판이 아니다(이슈 #20306)
+        return out("held", "위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다", word=tracker.COORD_HOLD_WORD)
     if tracker.NO_LAUNCH_TAG in tags:
         return out("held", "띄울 때까지 안 뜬다", word=MANUAL_WORD)      # 누가 단 표식이든 맞는 말 — 가르는 것은 `diagnose.mark_by` 다
     # 9 wait — 앞날 예약이 있으면 문이 push·남의 머지·자리를 날짜까지 막는다. 자기 머지를 기다린다고 건 것만 예약을 이기므로, 그
@@ -432,7 +442,7 @@ def kind_of(conn, row, *, live, today=None):
 
 
 def round_end(ran):
-    """회차가 보통으로 끝난 진행 이슈를 부르는 말(결정 20018.5) — (낱말, 짧은 까닭). 상세 머리 줄과 지금 화면이 같이 읽고, 목록은 낱말을 층
+    """회차가 보통으로 끝난 진행 이슈를 부르는 말(결정 20018.5) — (낱말, 짧은 까닭). 상세 머리 줄과 진단(`diagnose`)이 같이 읽고, 목록은 낱말을 층
     이름(`flow.VERDICTS`)으로 쓴다."""
     return LAUNCH_WORD, f"{ran}회차 끝남"
 
@@ -528,17 +538,70 @@ def members(conn, iid):
     return rows
 
 
-def build(conn, iid, *, live=_UNSET, now=None):
+def _open_row(conn, r, role, live, today):
+    """열린 이슈 행 하나 → `build` 의 `open` 원소(`next` 는 부른 쪽이 한꺼번에 채운다). 부모 칸 사슬의 열린 구성원과
+    일 층의 사슬 밖 막는 것·남겨 둔 것(`work["open"]`)이 같은 꼴·같은 판정을 쓴다."""
+    k = kind_of(conn, r, live=live, today=today)
+    handoff = find_handoff(r["id"])
+    return {"id": r["id"], "title": r["title"], "state": r["state"], "role": role, "kind": k["kind"],
+            "word": k["word"], "why": k["why"], "miss": k["miss"], "refs": ref_ids(k),
+            "restart": restart_text(k, r["id"], had_session=bool(_sessions(conn, r["id"])), handoff=handoff),
+            "handoff": handoff, "at": (k["broken"] or {}).get("at") or ""}
+
+
+def _work_error(e):
+    """예외 → `work` 실패 표지 {"error": "<이름: 내용>"} — 줄바꿈을 접은 한 줄, 내용이 빈 예외는 이름만."""
+    line = f"{e.__class__.__name__}: {e}" if str(e) else e.__class__.__name__
+    return {"error": " ".join(line.split())}
+
+
+def _work(conn, iid):
+    """`workspan.work_of` — 터지면 실패 표지(설계서 5절 · 시안 판단 31 「아래 사슬 줄은 그대로다」)."""
+    try:
+        return workspan.work_of(conn, iid)
+    except Exception as e:  # noqa: BLE001 — 일 층 하나가 사슬 상태 전부를 죽이면 안 된다
+        return _work_error(e)
+
+
+def _work_open(conn, w, extra, live, today):
+    """일 `w` 에 사슬 밖 열린 번호 `extra` 의 `open` 원소(`next` 까지)를 더한 `work` 값. 행 하나라도 터지면 일 층 전체를
+    실패 표지로 둔다 — 기존 키는 부른 쪽이 이미 다 만들었으니 그대로다. `w` 가 None 이거나 이미 실패면 그대로 돌려준다."""
+    if not w or "error" in w:
+        return w
+    try:
+        rows = []
+        for i in extra:
+            r = tracker.get(conn, i)
+            if r is not None:
+                rows.append(_open_row(conn, r, "", live, today))
+        if rows:
+            import now_model                  # 지연 import — build 와 같은 까닭(순환 방지)
+            for o in rows:
+                o["next"] = now_model.next_pans(conn, o["id"], cap=NEXT_SHOWN)
+        return dict(w, open=rows)
+    except Exception as e:  # noqa: BLE001 — 일 층 행 하나가 사슬 상태 전부를 죽이면 안 된다
+        return _work_error(e)
+
+
+def build(conn, iid, *, live=_UNSET, now=None, work=False):
     """`iid` 가 속한 사슬의 상태(spec 5.1). 없는 이슈면 None. `live` 를 생략하면 레지스트리를 한 번 읽고, 명시한 None 은
-    「레지스트리를 못 읽었다」(`live_unknown`)다. `now` 는 날짜로 시작하는 문자열(보관 판정의 오늘)."""
+    「레지스트리를 못 읽었다」(`live_unknown`)다. `now` 는 날짜로 시작하는 문자열(보관 판정의 오늘).
+
+    `work=True` 면 키 `work` 를 더한다(이슈 #20134 판 B, 설계서 `specs/2026-12-10-work-span-design.md` 5절) —
+    `workspan.work_of` 의 dict 에 `open`(열린 막는 것·열린 남겨 둔 것 가운데 부모 칸 사슬 밖의 것, 그 차례대로 기존 `open`
+    원소와 같은 꼴, `role` 은 '')을 더한 것이고, 일 계산이 터지면 {"error": …} 다. 기존 키와 뜻은 `work` 와 상관없이 같다.
+    레지스트리는 부모 칸 구성원과 일의 막는 것·남겨 둔 것 번호를 합쳐 한 번 읽는다. 상세·`/api/issues/<id>/chain` 만 켠다 —
+    `open_chains_live` 는 뿌리마다 불러 쓰지 않을 값을 버리게 된다."""
     rows = members(conn, iid)
     if not rows:
         return None
+    ids = {r["id"] for r in rows}
+    w = _work(conn, iid) if work else None
+    extra = [] if not w or "error" in w else [i for i in w["blocking"] + w["left"] if i not in ids]
     if live is _UNSET:
-        live = live_ids(conn, [r["id"] for r in rows])
+        live = live_ids(conn, [r["id"] for r in rows] + extra)
     today = now[:10] if now else None
     open_ids = {r["id"] for r in rows if r["state"] != "done"}
-    ids = {r["id"] for r in rows}
     children = {}
     for r in rows:
         if r.get("parent_id") in ids:
@@ -549,22 +612,19 @@ def build(conn, iid, *, live=_UNSET, now=None):
         mem.append({"id": r["id"], "title": r["title"], "state": r["state"], "depth": r.get("_depth", 0),
                         "role": role, "cur": r["id"] == iid, "outside": tracker.is_outside(r),
                         "end": r.get("end_kind") or ""})
-        if r["id"] not in open_ids:
-            continue
-        k = kind_of(conn, r, live=live, today=today)
-        handoff = find_handoff(r["id"])
-        open_rows.append({"id": r["id"], "title": r["title"], "state": r["state"], "role": role, "kind": k["kind"],
-                          "word": k["word"], "why": k["why"], "miss": k["miss"], "refs": ref_ids(k),
-                          "restart": restart_text(k, r["id"], had_session=bool(_sessions(conn, r["id"])), handoff=handoff),
-                          "handoff": handoff, "at": (k["broken"] or {}).get("at") or ""})
+        if r["id"] in open_ids:
+            open_rows.append(_open_row(conn, r, role, live, today))
     if open_rows:
         import now_model                      # 지연 import — now_model 은 batch·flow 를 싣는다(순환 방지)
         for o in open_rows:
             o["next"] = now_model.next_pans(conn, o["id"], cap=NEXT_SHOWN)
     open_rows.sort(key=lambda o: (o["role"] != "tail", o["id"]))
     root = rows[0]
-    return {"root": {"id": root["id"], "title": root["title"], "state": root["state"]}, "members": mem,
-            "open": open_rows, "done": not open_rows, "live_unknown": live is None}
+    out = {"root": {"id": root["id"], "title": root["title"], "state": root["state"]}, "members": mem,
+           "open": open_rows, "done": not open_rows, "live_unknown": live is None}
+    if work:
+        out["work"] = _work_open(conn, w, extra, live, today)
+    return out
 
 
 def open_chains(conn, *, live=_UNSET):

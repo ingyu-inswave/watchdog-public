@@ -1,4 +1,5 @@
-"""쪽 머리(이슈 #2310 판 1, 시안 C 판단 1·2·3·17) — 제목 한 줄, 폰은 부제가 아래 줄, 화면 동작은 「더 보기」 판.
+"""쪽 머리(이슈 #2310 판 1, 시안 C 판단 1·2·17) — 제목 한 줄, 폰은 부제가 아래 줄. 화면 동작은 머리 「더 보기」 판이었다가
+떠 있는 메뉴의 「이 화면」 칸(`ui.page(acts=…)`, 이슈 #20111 판 3)으로 옮겼다 — 판의 꼴과 누른 채 밀기도 여기 브라우저 장면이 잰다.
 
 꼴은 CSS 질의가 정하므로 규칙 본문을 질의 블록째 읽고, 줄 수·겹침·판 동작은 진짜 브라우저(Playwright)로 잰다. 쪽은 `ui.page` 가
 그린 그대로다."""
@@ -20,70 +21,68 @@ HEAD_PHONE = "@media (max-width:1179px) and (pointer:coarse),(max-width:719.98px
 
 # ── 마크업 ──────────────────────────────────────────────────────────────
 
-def test_page_without_more_is_byte_identical():
+ACTS = (("one", "하나", "history", "one"), ("three", "셋", "description", "three"), ("two", "둘", "edit", "/two"))
+
+
+def test_page_without_acts_has_no_here_section():
     html = ui.page("제목", "몸", subtitle="가 · 나")
-    assert html == ui.page("제목", "몸", subtitle="가 · 나", more="")
-    for word in ("topmore", "hasmore", "data-more", ui.TOPMORE_JS_URL, ui.SWIPE_JS_URL):
+    assert html == ui.page("제목", "몸", subtitle="가 · 나", acts=())
+    for word in ("topmore", "hasmore", "data-more", "fabhere", ui.SWIPE_JS_URL):
         assert word not in html, word
-    assert '<div class="top"><label class="topmenu"' in html          # 종전 머리 글자 그대로
-    assert '</p><button type="button" class="topmark tipdown"' in html
+    assert '<div class="top"><label class="topmenu"' in html          # 종전 머리 글자 그대로(햄버거에 `data-pc` 만 붙었다)
+    # 부제 뒤는 보는 저장소 이름표·「다른」 칩(이슈 #20179 판 4 작업 7), 그 뒤 마킹
+    assert '</p><button type="button" class="topscope"' in html and 'hidden></button><button type="button" class="topmark tipdown"' in html
 
 
-def test_page_more_button():
-    html = ui.page("a.md", "몸", subtitle="가 · 나", more="파일 <동작>")
-    assert html.count("data-more-open") == 1
-    btn = re.search(r'<button type="button" class="topmore tipdown"[^>]*>.*?</button>(?=<button type="button" class="topmark)',
-                    html).group(0)
-    assert 'data-more-open aria-haspopup="dialog" aria-label="더 보기 — 파일 &lt;동작&gt;"' in btn
-    assert ui.tip("더 보기 — 파일 <동작>") in btn and ui.icon("more_horiz") in btn
-    assert '<div class="top hasmore">' in html
-    at = [html.index(f'<script src="{u}"></script>')
-          for u in (ui.SHELL_JS_URL, ui.SHEET_JS_URL, ui.SWIPE_JS_URL, ui.TOPMORE_JS_URL)]
-    assert at == sorted(at)                                            # 셸 → 시트 → 밀기 엔진 → 더 보기
-    assert '<div class="top hasmore" data-recent="x">' in ui.page("a", "", recent="x", more="동작")
+def test_acts_leave_the_head_alone():
+    """화면 동작은 머리에 단추를 세우지 않는다 — 머리 글자는 acts 가 있든 없든 같다."""
+    def top(h):
+        i = h.index('<div class="top"')
+        return h[i:h.index("</div>", i)]
+    assert top(ui.page("a.md", "몸", subtitle="가 · 나", acts=ACTS)) == top(ui.page("a.md", "몸", subtitle="가 · 나"))
+    assert '<div class="top" data-recent="x">' in ui.page("a", "", recent="x", acts=ACTS)
 
 
-def test_panel_page_has_no_more_button():
-    """패널(`chrome=0`)에는 시트 껍데기가 없어 판이 열릴 곳이 없다 — 눌러도 안 열리는 단추를 세우지 않는다."""
-    assert ui.page("a", "몸", more="파일 동작", chrome=False) == ui.page("a", "몸", chrome=False)
+def test_panel_page_has_no_acts():
+    """패널(`chrome=0`)에는 떠 있는 메뉴가 없다 — 칸이 설 곳이 없다."""
+    assert ui.page("a", "몸", acts=ACTS, chrome=False) == ui.page("a", "몸", chrome=False)
 
 
-def test_slot_page_has_no_more_button():
-    """칸 모드(이슈 #20088)도 시트 껍데기가 없다 — 칸은 마우스 창에서만 서고 거기서는 동작이 본문에 보인다."""
+def test_slot_page_has_no_acts():
+    """칸 모드(이슈 #20088)도 떠 있는 메뉴가 없다 — 칸은 마우스 창에서만 서고 거기서는 동작이 본문에 보인다."""
     ui.set_slot(True)
     try:
-        assert ui.page("a", "몸", more="파일 동작") == ui.page("a", "몸")
+        assert ui.page("a", "몸", acts=ACTS) == ui.page("a", "몸")
     finally:
         ui.set_slot(False)
 
 
 def test_subnav_adjacency_kept():
-    html = ui.page("코드", "몸", active="/code", subtitle="가", more="파일 동작")
-    top = html.index('<div class="top hasmore">')
+    html = ui.page("코드", "몸", active="/code", subtitle="가", acts=ACTS)
+    top = html.index('<div class="top">')
     assert re.match(r'<div class="chips[^"]*"[^>]*data-subnav', html[html.index("</div>", top) + len("</div>"):])
 
 
 # ── 꼴 ──────────────────────────────────────────────────────────────────
 
 def test_head_phone_query():
-    """두 줄 머리는 폰과 720px 미만 마우스 창, 「더 보기」 단추는 폰 판정에서만(시트가 서는 폭과 같다)."""
+    """두 줄 머리는 폰과 720px 미만 마우스 창이다. 머리 「더 보기」는 걷었다(이슈 #20111 판 3) — 폰 머리 오른쪽 자리는 다른 폭과 같다."""
     heads = _blocks(ui.CSS, HEAD_PHONE)
     assert len(heads) == 1
     assert _decls(heads[0], ".top")["flex-wrap"] == "wrap" and _decls(heads[0], ".top>.sub")["text-align"] == "left"
-    phone = "".join(_blocks(ui.CSS, PHONE_TOUCH))
-    assert _rule(ui.CSS, ".topmore")["display"] == "none"
-    for rule in (".topmore{display:flex}", ".top.hasmore{--tr:138px}"):
-        assert ui.CSS.count(rule) == 1 and rule in phone, rule
+    assert ".topmore" not in ui.CSS and "hasmore" not in ui.CSS
 
 
 def test_title_and_subtitle_one_line():
     h1, sub = _rule(ui.CSS, ".top h1"), _rule(ui.CSS, ".top>.sub")
     for d in (h1, sub):
         assert (d["white-space"], d["overflow"], d["text-overflow"], d["min-width"]) == ("nowrap", "hidden", "ellipsis", "0")
-    assert (h1["font-size"], h1["font-weight"], h1["line-height"]) == ("20px", "600", "1.4")
-    assert sub["font-size"] == "12px" and sub["flex"] == "1 1 0"
+    assert (h1["font-size"], h1["font-weight"], h1["line-height"]) == ("max(20px, calc(20px * var(--uzr, 1)))", "600", "1.4")   # 쪽 제목 하한(이슈 #20317 판단 34)
+    assert sub["font-size"] == "calc(12px * var(--uz, 1))" and sub["flex"] == "1 1 0"
     assert _rule(ui.CSS, ".sub")["color"] == "var(--muted)"
-    assert "font-size" not in "".join(re.findall(r"\n  \.top h1\{([^}]*)\}", ui.CSS))     # 폭마다 다른 제목 크기가 없다
+    # 폭마다 다른 제목 크기가 없다 — 폰 머리의 28px 상한(이슈 #20317 판단 34)만 다르고 그것도 100% 에서는 20px 로 같다
+    assert [d for d in re.findall(r"font-size:([^;}]*)", "".join(re.findall(r"\n  \.top h1\{([^}]*)\}", ui.CSS)))] \
+        == ["clamp(20px, calc(20px * var(--uzr, 1)), 28px)"]
 
 
 def test_side_space_is_two_variables():
@@ -97,12 +96,10 @@ def test_side_space_is_two_variables():
 
 LONG_T = "2026-12-03-team-shape-pan-b-server-module-그리고-아주-긴-한글-이름의-설계-문서-최종본.md"
 LONG_S = "sample-repository · worktree-i2310-a-very-long-branch-name-for-the-header-subtitle · 26,328 B · 334줄"
-BODY = ('<div class="card"><div class="acts" data-more-src="f" style="padding:24px">'
-        '<b hidden data-more-t>a.md</b><span hidden data-more-m>main · 12 B</span>'
+BODY = ('<div class="card"><div class="acts" style="padding:24px">'
         '<span class="pad">빈 자리</span><a class="seg" href="/seg">코드</a>'
-        '<span data-more-i><a href="/one">하나</a><a href="/two" hidden>둘</a></span>'
-        '<span data-more-i><a href="/three">셋</a><form method="post" action="/rv"><button>넷</button></form>'
-        '<style>.zz{color:red}</style></span></div></div>')
+        '<span><a href="/one" data-pact="one">하나</a></span>'
+        '<span><form method="post" action="/rv"><button data-pact="three">셋</button></form></span></div></div>')
 
 _JS = r"""
 import { chromium } from '__PW__';
@@ -126,7 +123,7 @@ async function open(name, opts, posts){
 function head(){
   const R = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
   const top = document.querySelector('body > .top'), h1 = top.querySelector('h1'), sub = top.querySelector('p.sub');
-  const seen = [...top.querySelectorAll('.topmenu,.topmore,.topmark,.topsend,.topsearch,.recents')]
+  const seen = [...top.querySelectorAll('.topmenu,.topmark,.topsend,.topsearch,.recents')]
     .map((e) => [e.className.split(' ')[0], R(e)]).filter((x) => x[1].w > 0);
   const hit = (a, c) => a.w > 0 && c.w > 0 && a.l < c.r - .5 && c.l < a.r - .5 && a.t < c.b - .5 && c.t < a.b - .5;
   const cs = getComputedStyle(top), de = document.documentElement;
@@ -136,31 +133,55 @@ function head(){
 }
 const W = { phone: PHONE, m640: { viewport: { width: 640, height: 800 } }, m900: { viewport: { width: 900, height: 800 } },
             m1280: { viewport: { width: 1280, height: 800 } } };
-const settle = (page) => page.waitForFunction(() => { const s = document.querySelector('.sheet');
-  return s.classList.contains('on') && s.getAnimations().length === 0; });
-const isOn = (page) => page.evaluate(() => document.querySelector('.sheet').classList.contains('on'));
+const R = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
+const fab = (page) => page.evaluate(() => {
+  const q = (s) => document.querySelector(s), R = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
+  const box = q('.fabacts'), cs = getComputedStyle(box);
+  return { on: q('#fabtog').checked, vis: cs.visibility, state: history.state, hint: !q('.fabhint').hidden, vw: innerWidth,
+    panel: R(box), main: R(q('label.fabmain')), sec: R(q('.secbtn')), nav: R(q('body > nav')),
+    cells: [...box.querySelectorAll('.fabhere .fabact')].map((c) => c.querySelector('.fabn').textContent),
+    any: [...box.querySelectorAll('.fabany .fabact')].filter((c) => c.getClientRects().length).map((c) => c.querySelector('.fabn').textContent),
+    cellH: Math.min(...[...box.querySelectorAll('.fabact')].filter((c) => c.getClientRects().length).map((c) => c.getBoundingClientRect().height)) };
+});
+/* 굴리지 않는 누른 채 밀기 — 손가락을 ＋ 에서 누르고(판이 바로 펴진다) 칸 한가운데까지 끌어 뗀다 */
+const slide = (page, sel) => page.evaluate((sel) => {
+  const m = document.querySelector('label.fabmain'), a = m.getBoundingClientRect(), o = { bubbles: true, isPrimary: true, pointerId: 7, pointerType: 'touch' };
+  m.dispatchEvent(new PointerEvent('pointerdown', { ...o, clientX: a.left + 20, clientY: a.top + 20 }));
+  return new Promise((ok) => setTimeout(() => {
+    const c = document.querySelector(sel).getBoundingClientRect(), x = c.left + c.width / 2, y = c.top + c.height / 2;
+    document.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: a.left + 10, clientY: a.top - 20 }));
+    document.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: x, clientY: y }));
+    const hov = document.querySelector(sel).classList.contains('hov');
+    document.dispatchEvent(new PointerEvent('pointerup', { ...o, clientX: x, clientY: y }));
+    ok(hov);
+  }, 350));
+}, sel);
 try {
   for (const name of Object.keys(P)) for (const [k, o] of Object.entries(W)) {
     const { ctx, page } = await open(name, o); out.head[name + '_' + k] = await page.evaluate(head); await ctx.close(); }
+  /* 폰 떠 있는 메뉴(이슈 #20111 판 3) — 탭으로 펴고 닫기, 뒤로 가기, 칸 누름, 누른 채 밀기 */
   const posts = [], { ctx, page } = await open('long', PHONE, posts);
-  await page.tap('[data-more-src] .pad'); await page.waitForTimeout(150); out.tapBody = await isOn(page);
-  /* 길게 누르기(엔진 T.hold 500ms) — 떼지 않고 기다린다 */
-  await page.evaluate(() => { const e = document.querySelector('[data-more-src] .seg'), r = e.getBoundingClientRect();
-    e.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 5, pointerType: 'touch',
-                                                      clientX: r.left + 3, clientY: r.top + 3 })); });
-  await page.waitForTimeout(700); out.holdBody = await isOn(page);
-  const openIt = async () => { await page.tap('[data-more-open]'); await settle(page); };
-  await page.goto(ORIGIN + '/code'); await openIt();
-  out.sheet = await page.evaluate(() => { const s = document.querySelector('.sheet'), t = s.querySelector('.sd-t');
-    const rows = [...s.querySelectorAll('.sd-acts.sd-lines > *')];
-    return { label: s.getAttribute('aria-label'), title: t.textContent, titleShown: !t.hidden && t.getBoundingClientRect().height > 0,
-      meta: s.querySelector('.sd-m').textContent, rows: rows.map((r) => r.textContent),
-      minH: Math.min(...rows.map((r) => r.getBoundingClientRect().height)) }; });
-  out.hit = await page.evaluate(() => { const e = document.querySelector('.topmore'), c = getComputedStyle(e, '::before');
-    return [parseFloat(c.width), parseFloat(c.height)]; });
-  await page.tap('.sheet .sd-line:text-is("넷")'); await page.waitForURL('**/rv'); out.posts = posts;
-  await page.goto(ORIGIN + '/code'); await openIt();
-  await page.tap('.sheet .sd-line:text-is("둘")'); await page.waitForURL('**/two'); out.two = true;
+  out.fab = { closed: await fab(page) };
+  await page.tap('label.fabmain'); await page.waitForTimeout(400); out.fab.open = await fab(page);
+  await page.tap('label.fabmain'); await page.waitForTimeout(400); out.fab.shut = await fab(page);
+  await page.tap('label.fabmain'); await page.waitForTimeout(400); await page.goBack(); await page.waitForTimeout(300);
+  out.fab.back = { ...(await fab(page)), url: page.url() };
+  await page.tap('label.fabmain'); await page.waitForTimeout(400);
+  await page.tap('.fabhere [data-fk="two"]'); await page.waitForURL('**/two'); out.fab.two = true;
+  await page.goBack(); await page.waitForURL('**/code'); await page.waitForTimeout(200);
+  out.fab.hintAfter = (await fab(page)).hint === false && await page.evaluate(() => localStorage.getItem('wd.fab.hint'));
+  out.fab.hov = await slide(page, '.fabhere [data-fk="three"]'); await page.waitForURL('**/rv'); out.fab.posts = posts.filter((p) => p === '/rv');
+  await page.goto(ORIGIN + '/code'); await page.waitForTimeout(200);
+  out.fab.stay = await page.evaluate(() => {   /* 그냥 떼면 펴진 채, 판 밖에서 떼면 닫힌다 */
+    const m = document.querySelector('label.fabmain'), a = m.getBoundingClientRect(), o = { bubbles: true, isPrimary: true, pointerId: 8, pointerType: 'touch' };
+    m.dispatchEvent(new PointerEvent('pointerdown', { ...o, clientX: a.left + 20, clientY: a.top + 20 }));
+    document.dispatchEvent(new PointerEvent('pointerup', { ...o, clientX: a.left + 20, clientY: a.top + 20 }));
+    const stay = document.getElementById('fabtog').checked;
+    m.dispatchEvent(new PointerEvent('pointerdown', { ...o, pointerId: 9, clientX: a.left + 20, clientY: a.top + 20 }));
+    document.dispatchEvent(new PointerEvent('pointermove', { ...o, pointerId: 9, clientX: 20, clientY: 300 }));
+    document.dispatchEvent(new PointerEvent('pointerup', { ...o, pointerId: 9, clientX: 20, clientY: 300 }));
+    return { stay, away: document.getElementById('fabtog').checked };
+  });
   await ctx.close();
 } finally { await b.close(); }
 console.log(JSON.stringify(out));
@@ -175,7 +196,7 @@ def run(tmp_path_factory):
         for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
             mp.setattr(ui, name, getattr(ui, name))
         ui.set_mine(())
-        kw = {"active": "/code", "subtitle": LONG_S, "more": "파일 동작"}
+        kw = {"active": "/code", "subtitle": LONG_S, "acts": ACTS}
         pages = {"long": ui.page(LONG_T, BODY, **kw), "short": ui.page("코드", BODY, active="/code", subtitle="가 · 나"),
                  "nosub": ui.page("코드", BODY, active="/code"), "panel": ui.page(LONG_T, BODY, chrome=False, **kw)}
         ui.set_mine(("/", "/issues", "/code"))
@@ -186,7 +207,7 @@ def run(tmp_path_factory):
         mp.undo()
     ui.set_slot(True)                                                  # 한 창 여러 칸의 칸(이슈 #20088)
     try:
-        pages["slot"] = inline_assets(ui.page(LONG_T, BODY, active="/code", subtitle=LONG_S, more="파일 동작"))
+        pages["slot"] = inline_assets(ui.page(LONG_T, BODY, active="/code", subtitle=LONG_S, acts=ACTS))
     finally:
         ui.set_slot(False)
     d = tmp_path_factory.mktemp("head2310")
@@ -215,7 +236,9 @@ def test_subtitle_takes_its_own_row_only_on_the_phone_head(run, name):
     """폰과 720px 미만 마우스 창 — 부제가 단추 아래 줄에서 머리 폭을 다 쓰고 왼쪽 맞춤이다. 그 위 폭은 제목과 같은 줄."""
     for w in ("phone", "m640"):
         m = run["head"][f"{name}_{w}"]
-        assert m["sub"]["t"] >= max(x["b"] for x in m["seen"].values()) and m["subAlign"] == "left"
+        # 폰 머리에는 단추가 없다(이슈 #20111 판 4 결정 45) — 그때는 제목 아래 줄이다
+        assert m["sub"]["t"] >= max([x["b"] for x in m["seen"].values()] + [m["h1"]["b"]]) and m["subAlign"] == "left"
+        assert (w == "phone") == (not m["seen"])
         assert abs(m["sub"]["l"] - m["top"]["l"]) < 1 and abs(m["sub"]["r"] - m["top"]["r"]) < 1
     for w in ("m900", "m1280"):
         m = run["head"][f"{name}_{w}"]
@@ -237,26 +260,40 @@ def test_no_subtitle_leaves_no_second_row(run):
 
 @needs_browser
 def test_side_space_matches_the_buttons(run):
-    """여백 계산값은 종전과 같고 폰의 `hasmore` 만 단추 하나(46px)를 더 비운다. 「더 보기」는 폰에서만 보인다."""
+    """여백 계산값 — 화면 동작(`acts`)이 있어도 폰 머리에 단추가 늘지 않는다(이슈 #20111 판 3). 폰 머리는 오른쪽 단추를 다 걷어
+    자리도 비운다(판 4 결정 45). 마우스 화면은 조수 머리 단추(`.topsec`) 몫만큼 오른쪽이 넓다(1180 밑 한 칸 46px, 이상은 글 단추
+    128px 과 틈 8px). 패널에는 그 단추가 없다."""
     side = {k: m["side"] for k, m in run["head"].items()}
-    assert side["short_phone"] == side["panel_phone"] == side["panel_m640"] == side["mine_m900"] == ["0px", "92px"]
-    assert side["long_phone"] == side["mine_phone"] == ["0px", "138px"]
-    assert side["long_m640"] == side["long_m900"] == ["46px", "92px"]
-    assert side["long_m1280"] == side["panel_m1280"] == ["0px", "294px"]
-    assert {k for k, m in run["head"].items() if "topmore" in m["seen"]} == {"long_phone", "mine_phone"}
+    assert side["short_phone"] == side["panel_phone"] == side["long_phone"] == side["mine_phone"] == ["0px", "0px"]
+    assert side["panel_m640"] == ["0px", "92px"]
+    assert side["mine_m900"] == ["0px", "138px"]
+    assert side["long_m640"] == side["long_m900"] == ["46px", "138px"]
+    assert side["long_m1280"] == ["0px", "430px"] and side["panel_m1280"] == ["0px", "294px"]
 
 
 @needs_browser
-def test_more_button_opens_the_sheet_with_every_action_in_order(run):
-    s = run["sheet"]
-    assert (s["title"], s["meta"], s["label"]) == ("a.md", "main · 12 B", "파일 동작")
-    assert s["titleShown"]                                             # 출처의 `hidden` 이 판 제목까지 숨기지 않는다
-    assert s["rows"] == ["하나", "둘", "셋", "넷"] and s["minH"] >= 44   # 문서 순서, hidden 도, <style> 은 줄이 아니다
-    assert min(run["hit"]) >= 44                                       # 단추는 38px 이지만 누르는 자리는 44px 이상
-    assert run["two"] is True and run["posts"].count("/rv") == 1       # 원래 링크·폼이 한 번 눌린다(셸이 보내는 POST 는 뺀다)
+def test_phone_floating_menu_shape(run):
+    """두 단추 꼴(시안 4.0) — 조수 단추는 하단 줄 오른쪽 끝 56x48, ＋ 는 48x48 로 오른쪽 8·하단 줄에서 12px 위. 판은 폭 328, 오른쪽
+    8, 여는 단추에서 8px 위이고 칸 높이 60. 절은 「어디서나」(내 메뉴가 없으면 「검색」까지 다섯)와 「이 화면」(acts 차례)."""
+    f = run["fab"]
+    c, o = f["closed"], f["open"]
+    assert (c["on"], c["vis"]) == (False, "hidden")
+    assert (c["sec"]["w"], c["sec"]["h"]) == (56, 48) and abs(c["vw"] - c["sec"]["r"] - 4) < 1
+    assert (c["main"]["w"], c["main"]["h"]) == (48, 48) and abs(c["vw"] - c["main"]["r"] - 8) < 1
+    assert abs(c["nav"]["t"] - c["main"]["b"] - 12) < 1.5
+    assert (o["on"], o["vis"], o["state"], o["hint"]) == (True, "visible", {"fab": 1}, True)
+    assert abs(o["panel"]["w"] - 328) < 1 and abs(o["vw"] - o["panel"]["r"] - 8) < 1 and abs(o["main"]["t"] - o["panel"]["b"] - 8) < 1
+    assert o["any"] == ["새 이슈", "인박스에 던지기", "화면 보내기", "맨위로", "검색"] and o["cells"] == ["하나", "셋", "둘"]
+    assert o["cellH"] >= 60
 
 
 @needs_browser
-def test_only_the_button_opens_the_sheet(run):
-    """판의 출처(`[data-more-src]`)는 목록 행이 아니다 — 그 자리를 누르거나 안의 링크를 길게 눌러도 판이 안 열린다."""
-    assert run["tapBody"] is False and run["holdBody"] is False
+def test_phone_floating_menu_hands(run):
+    """누름 — ＋ 다시 누르면 닫고 기록 칸을 걷는다, 기기의 뒤로는 판만 닫는다, 칸은 판을 닫고 그 일을 한다(주소 칸·본문을 대신
+    누르는 칸), 누른 채 밀어 칸 위에서 떼면 그 칸, 그냥 떼면 펴진 채, 판 밖에서 떼면 닫는다. 처음 안내는 칸을 누르면 다시 안 선다."""
+    f = run["fab"]
+    assert (f["shut"]["on"], f["shut"]["state"]) == (False, None)
+    assert f["back"]["on"] is False and f["back"]["url"].endswith("/code")
+    assert f["two"] is True and f["hintAfter"] == "1"
+    assert f["hov"] is True and f["posts"] == ["/rv"]                  # 본문의 폼 단추가 한 번 눌린다
+    assert f["stay"] == {"stay": True, "away": False}

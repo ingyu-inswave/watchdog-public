@@ -14,9 +14,11 @@
 """
 import os
 
+import wdhome
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 GAPI_DIR = os.environ.get("WATCHDOG_GOOGLE_GAPI") or os.path.join(_HERE, "gapi")
 # 옛 `tools/gmail/.venv` 폴백은 일부러 두지 않는다 — 콘솔이 도는 머신은 setup-venv 를 돌린다(계획 판 F Task 5).
 GOOGLE_PY = (os.environ.get("WATCHDOG_GOOGLE_PY")
-             or os.path.expanduser("~/.watchdog/google/venv/bin/python"))
+             or wdhome.path("google", "venv", "bin", "python"))

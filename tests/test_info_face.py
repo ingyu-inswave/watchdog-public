@@ -51,8 +51,10 @@ def test_faces_switch_live_flag_follows_the_live_session_on_both_faces():
     nav = live[live.index('<nav class="faces"'):]
     nav = nav[:nav.index("</nav>")]
     assert f'<a href="/issues/{iid}#info" aria-current="page">정보</a>' in nav
-    # 상태 낱말은 대화 링크 이름(`title`·`aria-label`)에만 있고 탭 글은 「대화」 그대로다(#2291)
-    assert re.search(rf'<a href="/issues/{iid}/talk" title="대화 — [^"]+" aria-label="대화 — [^"]+">대화<span class="tk-tabslot">', nav)
+    # 상태 낱말은 대화 링크 이름(`title`·`aria-label`)에만 있고 탭 글은 「대화」 그대로다(#2291). 정보 면의 대화 링크는
+    # 「이 화면」 「대화」 칸이 대신 누르는 탭이라 `data-pact="id-talk"` 를 단다(#20111 판 4)
+    assert re.search(rf'<a href="/issues/{iid}/talk" data-pact="id-talk" title="대화 — [^"]+" aria-label="대화 — [^"]+">대화'
+                     rf'<span class="tk-tabslot">', nav)
 
 
 def test_composer_has_two_tabs_with_the_record_first_and_the_talk_line_above():

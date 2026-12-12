@@ -15,9 +15,12 @@
 - `upfail_alert(log_entries)` — JS 없는 길에서 첨부가 실패했을 때 상세 첨부 카드 위에 서는 알림(`?upfail=1#files`).
 
 글 칸은 `textarea name=text` 하나다 — 첫 줄 제목·나머지 본문(`inbox._split`, 판단 23). `input[name=title]` 을 쓰지 않는다: 키 층
-`focusTitle`(web/keys.js)이 지금 화면의 빠른등록 칸을 찾는 이름이다. CSS 는 `web/shell.css` 「새 이슈 판」 절."""
+`focusTitle`(web/keys.js)이 옛 「지금」 화면의 빠른등록 칸을 찾던 이름이다. CSS 는 `web/shell.css` 「새 이슈 판」 절."""
+import os
 import sqlite3
+import sys
 import threading
+import time
 
 import defaults
 import inbox
@@ -171,23 +174,95 @@ def _repo_row(p, tails):
             f'<span class="rk-tail">{ui.esc(tail)}</span>{field}</div>')
 
 
+UNDECIDED_LINE = "고르지 않으면 담기만 된다 — 세션은 저장소를 고른 뒤 띄운다"
+
+
+TEAM_NOTE = "팀 이슈로 만든다 — 팀 서버 기록은 지우지 못한다. 혼자 보는 메모면 저장소 없음"
+
+
+def scope_pick(judged, scope):
+    """보는 저장소(`ui.shown_scope()`)로 미리 고를 줄 — 저장소는 그 줄, 「저장소 없음」은 그 줄, 「전체」·「안 정함」은 빈 글(「안 정함」, 판단 28).
+    세션이 못 뜨는(잠긴) 줄이거나 등록 표에 없는 키면 「안 정함」이다 — 잠긴 줄은 폼이 보내지 않는다."""
+    if scope == repos.NO_REPO:
+        return scope
+    return scope if scope and any(j["key"] == scope and j["can_launch"] for j in judged) else ""
+
+
+def pick_row(judged, tails, scope=None):
+    """저장소 화면 밖에서 연 판의 저장소 접이(이슈 #20179 판 2 갈림길 5) — 처음은 보는 저장소 `scope` 가 정한 줄이고(`scope_pick`, 판 5 작업 5),
+    「전체」·「안 정함」이면 「안 정함」이라 고르지 않으면 칸이 빈 값이라 이슈는 저장소 없이 담긴다(「담고 세션 시작」은 발사 자리가 「저장소를
+    먼저 고른다」로 거절한다). `judged` 는 `repo_pick.light_judged`(또는 `repo_state.judge_all`) 꼴이다.
+
+    접이 아래에 팀 안내 한 줄(`TEAM_NOTE`)이 따른다 — 팀에 합류한 콘솔에서 `tails` 에 든 줄(그 저장소 이슈는 만들 때 팀 서버에 먼저 생긴다,
+    `teamsync.judge`)이 골라져 있을 때만 보이고 그 줄 키는 `data-ni-team` 에 든다(스크립트가 고를 때마다 켜고 끈다). 접이 밖이라 접혀도 보인다."""
+    key = scope_pick(judged, scope)
+    st = {"key": key, "repo": repo_pick.neutral() if key == repos.NO_REPO else next((j for j in judged if j["key"] == key), None), "picked": key}
+    fold = repo_pick.fold(st, judged, tails, undecided=UNDECIDED_LINE)
+    keys = [j["key"] for j in judged if j["key"] in tails]
+    if not keys:
+        return fold
+    return fold + (f'<p class="ni-hint" data-ni-team="{ui.esc(" ".join(keys))}"{"" if key in keys else " hidden"}>{ui.esc(TEAM_NOTE)}</p>')
+
+
+PICK_TTL_S = 30.0                    # 접이 재료를 다시 짓는 간격 — 등록·묶음·신뢰 파일이 바뀌면 그 전에도 다시 짓는다
+_PICK_MEMO = {"key": None, "at": 0.0, "val": None}
+_PICK_LOCK = threading.Lock()
+
+
+def _pick_key(conn):
+    """접이 재료의 지문 — 이 DB 파일, 등록과 묶음(켜짐·팀·경로·선언), `.claude.json` 의 시각과 크기, 팀 합류 여부. 폴더가 생기고 없어지는 것은 TTL 이 맡는다."""
+    db = tuple(r[2] for r in conn.execute("PRAGMA database_list"))
+    regs = tuple((r["key"], r["enabled"], r.get("team"), r.get("label"), (er or {}).get("local_path"), (er or {}).get("manifest_sha"))
+                 for r, er in repos.pairs(conn))
+    try:
+        st = os.stat(repos._default_claude_json())
+        trust = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        trust = None
+    return db, regs, trust, teamrange.joined(conn)         # 합류하면 팀 꼬리(와 안내 줄)가 선다
+
+
+def _pick_parts():
+    """`(판정, 팀 꼬리)` — 이슈 목록 세 보기가 늘 싣는 판이라 가벼운 판정(`repo_pick.light_judged` — 등록·묶음·켜짐·신뢰만)을 쓰고
+    지문(`_pick_key`)이 같으면 `PICK_TTL_S` 동안 다시 쓴다. 무엇이 터지든 None(접이 없이 판이 선다) — 이 접이 때문에 이슈 목록이 쓰러지면
+    안 된다(이슈 #20179 판 2 리뷰)."""
+    try:
+        conn = tracker.connect()
+        try:
+            key, now = _pick_key(conn), time.monotonic()
+            with _PICK_LOCK:
+                if _PICK_MEMO["key"] == key and now - _PICK_MEMO["at"] < PICK_TTL_S:
+                    return _PICK_MEMO["val"]
+            judged = repo_pick.light_judged(conn)
+            val = (judged, repo_pick.team_tails(conn, judged))
+            with _PICK_LOCK:
+                _PICK_MEMO.update(key=key, at=now, val=val)
+            return val
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 접이는 판의 부가 칸이다
+        print(f"[newissue] 저장소 접이를 못 지었다 — {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
 def _home(conn, fields, iid):
     """마치고 돌아갈 저장소 화면 — 사람이 바꾼 저장소가 아니라 판을 연 저장소의 판이다."""
     key = _f(fields, "home_key")
     return f"{REPOS_PATH}?added={int(iid)}" + (f"#repo-{key}" if key and repos.get(conn, key) else "")
 
 
-def sheet(token, back, launch, projects="", preset=None, tails=None):
+def sheet(token, back, launch, projects="", preset=None, tails=None, pick=""):
     """판 폼 한 벌(시안 `composePane` 그대로). `launch` 는 `defaults.load(conn, "launch")` 꼴이다. `projects` 는
-    `project_field` 의 접이(합류 안 했으면 빈 글)다. `preset` 은 같은 이름 함수의 값, `tails` 는 그때의 팀 꼬리다 — 안 주면 저장소 줄이
-    없고 HTML 이 종전과 바이트까지 같다.
+    `project_field` 의 접이(합류 안 했으면 빈 글)다. `preset` 은 같은 이름 함수의 값, `tails` 는 그때의 팀 꼬리다. `pick` 은 `preset`
+    없는 판의 저장소 접이(`pick_row`)다 — 둘 다 안 주면 저장소 줄이 없고 HTML 이 종전과 바이트까지 같다.
 
     폼 하나가 세 단추를 다 싣는다 — 「담기만」은 이름 없는 제출, 「담고 세션 시작」은 `launch=1`, 접이의 둘은 `refine=1`·
     `to_claude=1`. JS 가 없으면 그 값이 그대로 가고 서버가 302 로 답한다. JS 는 같은 칸을 `FormData` 로 모아 `fmt=json` 을 싣는다.
     닫기는 `#` 링크(JS 없으면 `:target` 이 풀린다). 데이터 속성의 한도는 `issue_file` 상수 — 넣는 순간 재는 화면과 서버가 같은
     값을 본다."""
     ic = ui.icon
-    attrs = hidden = filled = repo = ""
+    attrs = hidden = filled = ""
+    repo = pick
     close, tip, rows, hint, lead = "#", CLOSE_TIP, 6, TITLE_MISSING, "세션이 처음 읽을 말"
     if preset:
         close = REPOS_PATH + (f"#repo-{preset['key']}" if preset["key"] else "")
@@ -247,10 +322,16 @@ def sheet(token, back, launch, projects="", preset=None, tails=None):
 
 def block(token, back, preset=None):
     """판 폼 + 스크립트 — 세 보기(차례별·만든 순·상태별)가 도구줄 뒤에 함께 싣는다. 스크립트는 판을 여는 길(도구줄·`n`·FAB·
-    `#new`·끌어 놓기)과 보내기를 맡는다(`window.WdNewIssue`). 저장소 화면은 `preset` 을 주고, 저장소 줄의 스타일(`ui.REPOPICK_CSS`)은 그 화면이 싣는다."""
-    form = (sheet(token, back, _launch_defaults(), _project_field(), preset, _tails(preset["judged"]))
-            if preset else sheet(token, back, _launch_defaults(), _project_field()))
-    return form + f"<script>{ui.NEWISSUE_JS}</script>"
+    `#new`·끌어 놓기)과 보내기를 맡는다(`window.WdNewIssue`). 저장소 화면은 `preset` 을 주고, 저장소 줄의 스타일(`ui.REPOPICK_CSS`)은 그 화면이 싣는다.
+    그 밖의 화면은 「안 정함」 저장소 접이(`pick_row`, 이슈 #20179 판 2 갈림길 5)를 늘 세우고 그 스타일을 자산 링크(`ui.REPOPICK_CSS_URL`)로
+    잇는다 — 판정을 못 읽으면 접이 없이 선다."""
+    if preset:
+        form = sheet(token, back, _launch_defaults(), _project_field(), preset, _tails(preset["judged"]))
+        return form + f"<script>{ui.NEWISSUE_JS}</script>"
+    parts = _pick_parts()
+    form = sheet(token, back, _launch_defaults(), _project_field(), pick=pick_row(*parts, ui.shown_scope()) if parts else "")
+    css = f'<link rel="stylesheet" href="{ui.addr(ui.REPOPICK_CSS_URL)}">' if parts else ""
+    return css + form + f"<script>{ui.NEWISSUE_JS}</script>"
 
 
 # ── 한 번 길(POST /issues/new, multipart) ────────────────────────────────────
@@ -292,7 +373,7 @@ def _repo_tags(conn, key, *, launches):
     (`launches`) 것인데 거기서 못 뜨면 `repos.PickRefused`. 담기만이면 못 띄우는 저장소여도 된다."""
     if launches:
         repos.check_pick(conn, key)
-    elif repos.get(conn, key) is None:
+    elif key != repos.NO_REPO and repos.get(conn, key) is None:       # 「저장소 없음」은 등록 행이 없어도 모르는 키가 아니다
         raise repos.PickRefused(400, key, key, repos.UNKNOWN)
     return repos.swap_tag(defaults.load(conn, "issue")["issue.tags"], key)
 
@@ -305,7 +386,7 @@ SAME_SEC = 600                                       # 같은 요청이 이 안�
 NOT_SENT_HEAD = "[화면 보내기] 담당자에게 가지 않았다 — "
 # 못 닿은 것이 아니라 서버가 이 콘솔을 안 받는다(`team.state`) — 사람이 고쳐야 간다
 _FIX_FIRST = {"refused": "팀 서버가 연결 토큰을 받지 않는다. 포털에서 토큰을 다시 받아 두면 저절로 간다.",
-              "upgrade": "팀 서버가 이 콘솔의 판을 받지 않는다. 관제소를 새 판으로 갱신하면 저절로 간다."}
+              "upgrade": "팀 서버가 이 콘솔의 버전을 받지 않는다. 관제소를 새 버전으로 갱신하면 저절로 간다."}
 
 
 def _not_sent_why(conn, iid):
@@ -443,7 +524,7 @@ def handle_post(fields, files):
     띄우기면 세션까지). 제목이 비면 400 `{ok:false, why}` 이고 아무것도 안 만든다. JS 없는 답: 띄우기 성공 302 대화 면, 담기만
     성공 302 `back?added=N`(빠른등록과 같다), 첨부 실패 302 상세 `?upfail=1#files`, 띄우기 거절·실패 302 그 이슈 머리 줄(`look=`).
 
-    칸 `repo`(저장소 화면에서 연 판)는 그 이슈의 `repo:` 태그가 된다. 못 고르는 저장소면 **만들기 전에** 거절한다. `home=repos` 면 JSON 답에
+    칸 `repo`(판의 저장소 접이 — 저장소 화면에서 연 판, 이슈 #20179 판 2 부터는 모든 판. 「안 정함」은 빈 값이다)는 그 이슈의 `repo:` 태그가 된다. 못 고르는 저장소면 **만들기 전에** 거절한다. `home=repos` 면 JSON 답에
     `home`(저장소 화면 주소)이 들고 JS 없는 담기만의 302 도 그리로 간다. 그때 `repo` 와 `home_key` 가 다 비었으면 등록 전인 폴더의 할 일이라
     등록 기본 태그의 `repo:` 도 뗀다.
 

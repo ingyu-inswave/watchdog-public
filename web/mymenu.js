@@ -18,6 +18,12 @@
      연결 실패와 거절을 가른 실패 칸을 편다. 토스트(33·65·74)는 서버가 그리고, 한 번 쓰는 쿼리는 여기서 지운다(toast_url.js 는
      고치지 않는다).
    - 세는 중(50·60): 셈 JSON 을 다시 불러 숫자 칸만 제자리에 채운다(초안 보존 — 카드를 갈아 끼우지 않는다).
+   - 「도구 모두 안」(이슈 #20252): 행을 끌거나 ⋯ 옮기기로 차례를 바꾼다. ↑·↓ 와 끌기는 묶음 끝을 넘어 옆 묶음으로 가고(묶음 옮김),
+     맨 위로·맨 아래로는 제 묶음 안이다. 옮긴 행은 `data-g`·`data-gl` 을 새 묶음으로, `data-i` 를 이웃 사이 값으로 고친다 — 내 메뉴에
+     든 행의 자리(`data-i`)를 흔들지 않아 빼기가 여전히 제자리로 돌아간다. 「도구 모두에서 숨기기」는 행을 숨긴 화면 목록으로,
+     「되살리기」는 `putBack` 으로 제 묶음 자리로. 「기본 차례로」는 행마다 서버가 그린 기본 자리(`data-dg`·`data-di`)로 돌린다.
+     차례 초안은 행의 `data-g`·`data-i` 를 묶음마다 모은 것(`toolsState`)이고, 처음 연 값과 다를 때만 저장 몸 `tools` 에 싣는다
+     (기본 차례에 숨김이 없으면 빈 글 — 서버가 행을 지운다).
 
    `web/reorder.js`·ui.py 끌기 주석에서 옮긴 함정 다섯:
    1. 포인터 capture 는 손잡이가 아니라 목록(안정 노드)에 건다 — 행은 끄는 동안 DOM 에서 옮겨 다닌다.
@@ -82,17 +88,35 @@
   // 첫 화면을 고른/푼 뒤 저장 줄 글(이슈 #20010)
   function msgHome(label, on){
     return on ? { short: label + jo(label) + ' 첫 화면으로', long: '「' + label + '」' + jo(label) + ' 첫 화면으로 골랐다 — ' + HOME_TAIL_ON + '. 저장 전' }
-      : { short: '첫 화면을 풀었다', long: '첫 화면을 풀었다 — 관제소 주소를 열면 지금 화면이 뜬다. 저장 전' };
+      : { short: '첫 화면을 풀었다', long: '첫 화면을 풀었다 — 관제소 주소를 열면 이슈 화면이 뜬다. 저장 전' };
   }
-  // 저장 몸 — `p` 는 차례 있는 반복 칸, `n` 은 그 수(서버가 목록 꼴을 잰다, 설계 6.8), `home` 은 첫 화면(빈 값은 고르지 않음)
-  function body(token, paths, home){
+  // 저장 몸 — `p` 는 차례 있는 반복 칸, `n` 은 그 수(서버가 목록 꼴을 잰다, 설계 6.8), `home` 은 첫 화면(빈 값은 고르지 않음),
+  // `tools` 는 「도구 모두」 차례·숨김 JSON(이슈 #20252 — 글자가 아니면 안 싣는다, 빈 글은 기본 차례로)
+  function body(token, paths, home, tools){
     var q = new URLSearchParams();
     q.append('token', token);
     q.append('n', String(paths.length));
     paths.forEach(function(p){ q.append('p', p); });
     if (typeof home === 'string') q.append('home', home);
+    if (typeof tools === 'string') q.append('tools', tools);
     return q.toString();
   }
+  // 「도구 모두」 글(이슈 #20252) — 숨김·되살림·묶음 옮김·기본 차례 뒤 저장 줄 글. mymenu_page.HIDE_MI·TOOLS_RESET 과 같은 말
+  function msgHide(label){
+    return { short: label + jo(label) + ' 숨겼다',
+      long: '「' + label + '」' + jo(label) + ' 「도구 모두」에서 숨겼다 — 주소·g 단축키·검색 창으로는 그대로 열린다. 저장 전' };
+  }
+  function msgShow(label, groupLabel){
+    return { short: label + jo(label) + ' 되살렸다',
+      long: '「' + label + '」' + jo(label) + ' 「도구 모두」 ' + groupLabel + ' 묶음으로 되살렸다. 저장 전' };
+  }
+  function msgGroup(label, groupLabel){
+    return { short: label + jo(label) + ' ' + groupLabel + ' 묶음으로',
+      long: '「' + label + '」' + jo(label) + ' 「도구 모두」 ' + groupLabel + ' 묶음으로 옮겼다. 저장 전' };
+  }
+  function msgReset(){ return { short: '도구 모두 기본 차례로', long: '「도구 모두」를 기본 차례로 돌렸다 — 숨긴 화면은 그대로다. 저장 전' }; }
+  // 이웃 사이 자리 — 앞·뒤 행의 `data-i`(없으면 null). 정수 자리를 피하려고 끝에서는 0.5 만큼 벗어난다
+  function between(a, b){ return a === null && b === null ? 0 : a === null ? b - 0.5 : b === null ? a + 0.5 : (a + b) / 2; }
   // 저장 응답 → 성공이면 null, 거절이면 이유 한 줄. 이유는 평문 거절만 — 프록시·서버의 text/html(413 등) 첫 줄은
   // `<!doctype` 이라 'HTTP 상태'로 쓴다
   function reason(status, ctype, t){
@@ -102,7 +126,8 @@
     return (plain && t.split('\n')[0].trim().slice(0, 120)) || 'HTTP ' + status;
   }
   window._mymenu = { jo: jo, suggest: suggest, sugCopy: sugCopy, msgIn: msgIn, msgOut: msgOut, msgHome: msgHome, badge: badge,
-    failConn: failConn, failReject: failReject, body: body, reason: reason };
+    failConn: failConn, failReject: failReject, body: body, reason: reason, msgHide: msgHide, msgShow: msgShow, msgGroup: msgGroup,
+    msgReset: msgReset, between: between };
 
   if (typeof document === 'undefined') return;
   var root = document.querySelector('section.mm');
@@ -121,6 +146,9 @@
   var stat = one('.mm-stat'), revertB = one('[data-act="revert"]'), err = one('.mm-err'), errt = one('.mm-errt');
   var form = one('form.mm-save'), saveB = one('[data-act="save"]', form);
   var groups = all('ul.mm-list[data-group]');
+  var hidList = one('ul.mm-list[data-list="hidden"]'), hidCard = one('[data-card="hidden"]');
+  var hBadge = hidCard ? one('.mm-hbadge', hidCard) : null, hEmpty = hidCard ? one('.mm-hempty', hidCard) : null;
+  var tfoot = one('.mm-tfoot', restCard);
   var cut = one('li.mm-cut', mine);
   var saved = [];
   try { saved = JSON.parse(root.getAttribute('data-saved') || '[]'); } catch (_) { saved = []; }
@@ -131,10 +159,10 @@
   var busy = false, leaving = false, failed = false, msg = null;
   var reduce = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
-  function rowsIn(list){ return Array.prototype.filter.call(list.children, function(n){ return n.classList.contains('mm-row'); }); }
+  function rowsIn(list){ return list ? Array.prototype.filter.call(list.children, function(n){ return n.classList.contains('mm-row'); }) : []; }
   function standing(){ return rowsIn(mine).filter(function(r){ return !r.classList.contains('off'); }); }
   function draft(){ return rowsIn(mine).map(function(r){ return r.getAttribute('data-p'); }); }
-  function changed(){ return draft().join('\n') !== saved.join('\n') || homeP !== savedHome; }
+  function changed(){ return draft().join('\n') !== saved.join('\n') || homeP !== savedHome || toolsState() !== tools0; }
   function narrow(){ return root.getBoundingClientRect().width < NARROW; }
   function usable(el){ return !!el && !el.disabled && !el.closest('[hidden]'); }
   function focusFirst(cands){
@@ -149,12 +177,115 @@
   }
   // 「도구 모두 안」으로 — 제 묶음 안 `data-i` 차례 자리. 꺼진 행(묶음 없음)은 떼어 둔다
   function putBack(r){
+    // 숨긴 화면(`data-hid`)은 묶음이 아니라 숨긴 화면 목록으로 돌아간다 — 내 메뉴에 고른 채 숨겼던 화면을 빼도 숨김이 산다(이슈 #20252)
+    if (r.getAttribute('data-hid') === '1' && hidList) { hidList.appendChild(r); return; }
     var ul = r.hasAttribute('data-i') ? home(r) : null;
     if (!ul) { if (r.parentNode) r.parentNode.removeChild(r); gone[r.getAttribute('data-p')] = r; return; }
     var i = +r.getAttribute('data-i'), at = null;
     rowsIn(ul).some(function(x){ if (+x.getAttribute('data-i') > i) { at = x; return true; } return false; });
     ul.insertBefore(r, at);
   }
+  /* ── 「도구 모두」 차례(이슈 #20252) ── */
+  function inRest(r){ var l = r && r.parentNode; return !!l && l.nodeType === 1 && l.hasAttribute('data-group'); }
+  // 보이는 묶음 목록의 행을 화면 차례로 — 옮기기 ↑·↓ 와 끌기가 묶음을 넘는 길
+  function restRows(){
+    var out = [];
+    groups.forEach(function(ul){ if (!ul.hidden) out = out.concat(rowsIn(ul)); });
+    return out;
+  }
+  // 끌기가 놓일 후보 — 보이는 묶음의 행(끄는 행 빼고), 행이 없는 묶음은 그 목록 자체(빈 묶음에도 놓인다)
+  function dropSlots(){
+    var out = [];
+    groups.forEach(function(ul){
+      if (ul.hidden) return;
+      var rs = rowsIn(ul).filter(function(x){ return x !== drag; });
+      if (rs.length) out = out.concat(rs); else out.push(ul);
+    });
+    return out;
+  }
+  function iOf(r){ return r ? +r.getAttribute('data-i') : null; }
+  // 옮긴 행을 지금 묶음과 이웃 사이 자리로 적는다 → 묶음이 바뀌었으면 true
+  function slot(r){
+    var ul = r.parentNode, rs = rowsIn(ul), k = rs.indexOf(r), was = r.getAttribute('data-g');
+    r.setAttribute('data-i', String(between(k > 0 ? iOf(rs[k - 1]) : null, k < rs.length - 1 ? iOf(rs[k + 1]) : null)));
+    r.setAttribute('data-g', ul.getAttribute('data-group'));
+    r.setAttribute('data-gl', ul.getAttribute('data-gl') || '');
+    return was !== r.getAttribute('data-g');
+  }
+  // 초안 — 묶음마다 그 묶음에 속한 행(내 메뉴·숨긴 화면에 있어도 제 자리를 든다)을 자리 차례로, 숨김은 글자 차례로
+  function arrange(gk, ik){
+    var by = {};
+    all('.mm-row[' + gk + ']').forEach(function(r){
+      var g = r.getAttribute(gk);
+      (by[g] = by[g] || []).push([+r.getAttribute(ik), r.getAttribute('data-p')]);
+    });
+    return groups.map(function(ul){
+      var g = ul.getAttribute('data-group');
+      return [g, (by[g] || []).sort(function(x, y){ return x[0] - y[0]; }).map(function(x){ return x[1]; })];
+    });
+  }
+  // 숨김 — 숨긴 표지(`data-hid`)가 선 행과, 이 화면에 행이 없는 저장된 숨김(사이트가 숨긴 화면·꺼진 플러그인 화면, 뿌리
+  // `data-hide-keep`) — 화면에 안 보인다고 저장에서 떨어뜨리지 않는다
+  var hideKeep = [];
+  try { hideKeep = JSON.parse(root.getAttribute('data-hide-keep') || '[]'); } catch (_) { hideKeep = []; }
+  function hiddenPaths(){
+    var seen = {};
+    all('.mm-row[data-hid="1"]').map(function(r){ return r.getAttribute('data-p'); }).concat(hideKeep)
+      .forEach(function(p){ seen[p] = 1; });
+    return Object.keys(seen).sort();
+  }
+  function toolsState(){ return JSON.stringify({ order: arrange('data-g', 'data-i'), hide: hiddenPaths() }); }
+  function atDefault(){ return JSON.stringify(arrange('data-g', 'data-i')) === JSON.stringify(arrange('data-dg', 'data-di')); }
+  // 저장 몸의 `tools` — 처음 연 값 그대로면 안 싣고, 기본 차례에 숨김이 없으면 빈 글(행을 지운다)
+  function toolsSend(){
+    var t = toolsState();
+    if (t === tools0) return undefined;
+    return atDefault() && !hiddenPaths().length ? '' : t;
+  }
+  // ↑·↓ 는 묶음 처음·끝에서 앞·다음 묶음으로 넘어간다 — 빈 묶음도 건너뛰지 않고 들어간다
+  function moveRest(r, how){
+    var ul = r.parentNode, own = rowsIn(ul), k = own.indexOf(r), g = groups.indexOf(ul), n;
+    if (how === 'up') {
+      if (k > 0) ul.insertBefore(r, own[k - 1]);
+      else if (g > 0) groups[g - 1].appendChild(r);                                                   // 앞 묶음 끝
+    } else if (how === 'down') {
+      if (k < own.length - 1) ul.insertBefore(r, own[k + 1].nextSibling);
+      else if (g < groups.length - 1) { n = groups[g + 1]; n.insertBefore(r, rowsIn(n)[0] || null); }   // 다음 묶음 처음
+    } else if (how === 'top') { if (own[0] !== r) ul.insertBefore(r, own[0]); }
+    else if (own[own.length - 1] !== r) ul.appendChild(r);
+  }
+  // 「기본 차례로」 — 자리를 기본 자리로 돌리고 묶음 목록의 행을 기본 차례로 다시 세운다(숨긴 화면은 그대로)
+  function resetTools(){
+    all('.mm-row[data-dg]').forEach(function(r){ r.setAttribute('data-g', r.getAttribute('data-dg')); r.setAttribute('data-i', r.getAttribute('data-di')); });
+    var rs = [];
+    groups.forEach(function(ul){ rs = rs.concat(rowsIn(ul)); });
+    rs.sort(function(a, b){ return iOf(a) - iOf(b); }).forEach(function(r){
+      var ul = home(r);
+      if (!ul) return;
+      r.setAttribute('data-gl', ul.getAttribute('data-gl') || '');
+      ul.appendChild(r);
+    });
+  }
+  // 처음 연 차례(「바꾼 것 버리기」가 돌아갈 곳) — 행의 자리와 세 목록의 차례
+  var snap0 = { at: {}, lists: groups.map(function(ul){ return [ul, rowsIn(ul).map(function(r){ return r.getAttribute('data-p'); })]; }),
+    hidden: rowsIn(hidList).map(function(r){ return r.getAttribute('data-p'); }) };
+  all('.mm-row[data-g]').forEach(function(r){
+    snap0.at[r.getAttribute('data-p')] = [r.getAttribute('data-g'), r.getAttribute('data-i'), r.getAttribute('data-gl'), r.getAttribute('data-hid')];
+  });
+  function restoreTools(){
+    var by = {};
+    all('.mm-row').forEach(function(r){ by[r.getAttribute('data-p')] = r; });
+    Object.keys(snap0.at).forEach(function(p){
+      var r = by[p], a = snap0.at[p];
+      if (r) {
+        r.setAttribute('data-g', a[0]); r.setAttribute('data-i', a[1]); r.setAttribute('data-gl', a[2]);
+        if (a[3] === '1') r.setAttribute('data-hid', '1'); else r.removeAttribute('data-hid');
+      }
+    });
+    snap0.lists.forEach(function(e){ e[1].forEach(function(p){ var r = by[p]; if (r && r.parentNode !== mine) e[0].appendChild(r); }); });
+    snap0.hidden.forEach(function(p){ var r = by[p]; if (r && r.parentNode !== mine && hidList) hidList.appendChild(r); });
+  }
+
   // 초안을 `paths` 차례로 다시 세운다(「바꾼 것 버리기」)
   function restore(paths){
     var by = {};
@@ -164,7 +295,7 @@
     paths.forEach(function(p){ var r = by[p]; if (r) { delete gone[p]; mine.appendChild(r); } });
   }
   function pool(){
-    return all('.mm-row[data-i]').map(function(r){
+    return all('.mm-row[data-i]').filter(function(r){ return r.parentNode !== hidList; }).map(function(r){
       var d = r.getAttribute('data-days');
       return { p: r.getAttribute('data-p'), days: d === '' || d === null ? NaN : +d, i: +r.getAttribute('data-i'),
         label: r.getAttribute('data-label'), r: r };
@@ -223,6 +354,13 @@
       if (h && h.classList.contains('mm-gsub')) h.hidden = !n;
     });
     rBadge.textContent = badge(total, 0);
+    if (hidList) {
+      var nh = rowsIn(hidList).length;
+      hidList.hidden = !nh;
+      if (hEmpty) hEmpty.hidden = !!nh;
+      if (hBadge) hBadge.textContent = badge(nh, 0);
+    }
+    if (tfoot) tfoot.hidden = atDefault();
     if (none) drawSug();
     drawHome();
   }
@@ -238,7 +376,7 @@
     });
     if (!homeLine) return;
     var n = one('.mm-homen', homeLine), t = one('.mm-homet', homeLine);
-    if (n) n.textContent = hr ? hr.getAttribute('data-label') : '지금';
+    if (n) n.textContent = hr ? hr.getAttribute('data-label') : (homeLine.getAttribute('data-home-none') || '');   // 서버 HOME_NONE
     if (t) t.textContent = ' — ' + (hr ? HOME_TAIL_ON : HOME_TAIL_OFF);
   }
   function setStat(t){ if (stat.textContent !== t) stat.textContent = t; }
@@ -304,12 +442,22 @@
   /* ── 행 메뉴 ── */
   function sync(d){
     var r = d.closest && d.closest('li.mm-row');
-    if (!r || r.parentNode !== mine) return;
-    var rs = rowsIn(mine), i = rs.indexOf(r), last = rs.length - 1;
-    all('button[data-mv]', d).forEach(function(b){
-      var m = b.getAttribute('data-mv');
-      b.disabled = ((m === 'up' || m === 'top') && i <= 0) || ((m === 'down' || m === 'bottom') && i >= last);
-    });
+    if (!r) return;
+    if (r.parentNode === mine) {
+      var rs = rowsIn(mine), i = rs.indexOf(r), last = rs.length - 1;
+      all('button[data-mv]', d).forEach(function(b){
+        var m = b.getAttribute('data-mv');
+        b.disabled = ((m === 'up' || m === 'top') && i <= 0) || ((m === 'down' || m === 'bottom') && i >= last);
+      });
+    } else if (inRest(r)) {
+      // ↑·↓ 는 묶음을 넘으니 「도구 모두」 처음·끝에서만, 맨 위로·맨 아래로는 제 묶음 처음·끝에서 막힌다
+      var own = rowsIn(r.parentNode), o = own.indexOf(r), g = groups.indexOf(r.parentNode);
+      all('button[data-mv]', d).forEach(function(b){
+        var m = b.getAttribute('data-mv');
+        b.disabled = (m === 'up' && o <= 0 && g <= 0) || (m === 'down' && o >= own.length - 1 && g >= groups.length - 1)
+          || (m === 'top' && o <= 0) || (m === 'bottom' && o >= own.length - 1);
+      });
+    }
   }
   if (!window._reorder) window._reorder = { sync: sync };
   function move(r, how){
@@ -327,7 +475,18 @@
     var b = e.target.closest && e.target.closest('button');
     if (!b || !root.contains(b)) return;
     var r = b.closest('li.mm-row'), a = b.getAttribute('data-act'), idx;
-    if (b.hasAttribute('data-mv')) {
+    if (b.hasAttribute('data-mv') && r && inRest(r)) {
+      if (b.disabled) return;
+      e.preventDefault();
+      var rd = b.closest('details.rowmenu');
+      if (!act(function(){
+        moveRest(r, b.getAttribute('data-mv'));
+        if (slot(r)) msg = msgGroup(r.getAttribute('data-label'), r.getAttribute('data-gl') || '');
+      })) return;
+      if (rd) rd.removeAttribute('open');
+      var rsum = r.querySelector('details.rowmenu > summary');
+      if (rsum) rsum.focus({ preventScroll: true });
+    } else if (b.hasAttribute('data-mv')) {
       if (b.disabled || !r || r.parentNode !== mine) return;
       e.preventDefault();
       var d = b.closest('details.rowmenu');
@@ -355,10 +514,25 @@
       idx = mineOuts().indexOf(b);
       if (!act(function(){
         putBack(r);
-        msg = msgOut(r.getAttribute('data-label'), r.getAttribute('data-gl') || '');
+        msg = msgOut(r.getAttribute('data-label'), r.getAttribute('data-hid') === '1' ? '' : r.getAttribute('data-gl') || '');
       })) return;
       var outs = mineOuts();
       focusFirst([outs[Math.min(idx, outs.length - 1)], emptyBtn(), saveB]);
+    } else if (a === 'hide' && r && inRest(r) && hidList) {
+      e.preventDefault();
+      idx = restRows().indexOf(r);
+      var hdd = b.closest('details.rowmenu');
+      if (hdd) hdd.removeAttribute('open');
+      if (!act(function(){ r.setAttribute('data-hid', '1'); hidList.appendChild(r); msg = msgHide(r.getAttribute('data-label')); })) return;
+      var left = restRows(), nx = left[Math.min(idx, left.length - 1)];
+      focusFirst([nx && nx.querySelector('details.rowmenu > summary'), one('[data-act="show"]', r)]);
+    } else if (a === 'show' && r && r.parentNode === hidList) {
+      idx = all('[data-act="show"]', hidList).indexOf(b);
+      if (!act(function(){ r.removeAttribute('data-hid'); putBack(r); r.classList.add('mm-just'); msg = msgShow(r.getAttribute('data-label'), r.getAttribute('data-gl') || ''); })) return;
+      var shows = all('[data-act="show"]', hidList);
+      focusFirst([shows[Math.min(idx, shows.length - 1)], r.querySelector('details.rowmenu > summary')]);
+    } else if (a === 'tools-reset') {
+      if (act(function(){ resetTools(); msg = msgReset(); })) focusFirst([one('ul.mm-list[data-group]:not([hidden]) details.rowmenu > summary', restCard)]);
     } else if (a === 'clear') {
       if (act(function(){ rowsIn(mine).forEach(putBack); })) focusFirst([emptyBtn(), saveB]);
     } else if (a === 'suggest') {
@@ -366,12 +540,12 @@
       pool().forEach(function(x){ by[x.p] = x.r; });
       if (act(function(){ suggest(pool(), min).forEach(function(p){ if (by[p]) mine.appendChild(by[p]); }); })) focusFirst([]);
     } else if (a === 'revert') {
-      if (act(function(){ restore(saved); homeP = savedHome; })) focusFirst([]);   // 「내 메뉴」 머리로
+      if (act(function(){ restore(saved); restoreTools(); homeP = savedHome; })) focusFirst([]);   // 「내 메뉴」 머리로
     }
   });
 
   /* ── 끌기(판단 46) ── */
-  var drag = null, pid = null, lastY = 0, sc = null, fromNext = null, order0 = '';
+  var drag = null, pid = null, lastY = 0, sc = null, fromNext = null, fromList = null, area = null, order0 = '';
   function stopScroll(){ if (sc) { clearInterval(sc.t); sc = null; } }
   function edge(y){
     var h = window.innerHeight, d = 0;
@@ -386,30 +560,47 @@
       place(lastY);
     }, TICK);
   }
-  // 놓일 자리 — 점선을 건너뛴 행의 중점으로 가른다. 점선은 놓은 뒤 draw() 가 다시 세운다
+  // 놓일 자리 — 점선을 건너뛴 행의 중점으로 가른다. 점선은 놓은 뒤 draw() 가 다시 세운다. 「도구 모두 안」은 보이는 묶음 목록의
+  // 행 전부가 후보라 묶음 머리를 넘어 옆 묶음에 놓인다(이슈 #20252)
   function place(y){
     if (!drag) return;
-    var kids = rowsIn(mine).filter(function(x){ return x !== drag; });
+    var kids = area === mine ? rowsIn(mine).filter(function(x){ return x !== drag; }) : dropSlots();
     for (var k = 0; k < kids.length; k++) {
-      var n = kids[k], b = n.getBoundingClientRect();
+      var n = kids[k], b = n.getBoundingClientRect(), l = n.parentNode;
       if (y > b.bottom) continue;
-      if (y < b.top + b.height / 2) { if (n.previousElementSibling !== drag) mine.insertBefore(drag, n); }
-      else if (n.nextElementSibling !== drag) mine.insertBefore(drag, n.nextSibling);
+      if (n.tagName === 'UL') { if (drag.parentNode !== n) n.appendChild(drag); return; }   // 빈 묶음 — 그 머리와 자리 어디든
+      if (y < b.top + b.height / 2) { if (n.previousElementSibling !== drag) l.insertBefore(drag, n); }
+      else if (n.nextElementSibling !== drag) l.insertBefore(drag, n.nextSibling);
       return;
     }
-    if (mine.lastElementChild !== drag) mine.appendChild(drag);
+    var end = kids[kids.length - 1];
+    if (area === mine) { if (mine.lastElementChild !== drag) mine.appendChild(drag); }
+    else if (end && end.tagName === 'UL') { if (drag.parentNode !== end) end.appendChild(drag); }
+    else if (end && end.nextElementSibling !== drag) end.parentNode.insertBefore(drag, end.nextSibling);
   }
-  mine.addEventListener('pointerdown', function(e){
-    if (drag || busy || e.button || e.isPrimary === false) return;   // 우클릭·보조 포인터로는 안 잡는다
-    var h = e.target.closest && e.target.closest('.mm-hdl');
-    var r = h && h.closest('li.mm-row');
-    if (!r || r.parentNode !== mine) return;
-    drag = r; pid = e.pointerId; lastY = e.clientY; fromNext = r.nextSibling; order0 = draft().join('\n');
-    r.classList.add('mm-drag');
-    try { mine.setPointerCapture(pid); } catch (_) {}
-    hap();
-    e.preventDefault();
-  });
+  // 포인터 capture 는 행이 오가는 동안 그대로 있는 노드에 건다 — 내 메뉴는 그 목록, 「도구 모두 안」은 그 카드(묶음 목록을 건너간다)
+  function grab(box){
+    return function(e){
+      if (drag || busy || e.button || e.isPrimary === false) return;   // 우클릭·보조 포인터로는 안 잡는다
+      var h = e.target.closest && e.target.closest('.mm-hdl');
+      var r = h && h.closest('li.mm-row');
+      if (!r || (box === mine ? r.parentNode !== mine : !inRest(r))) return;
+      drag = r; area = box; pid = e.pointerId; lastY = e.clientY; fromList = r.parentNode; fromNext = r.nextSibling;
+      // 「도구 모두 안」 끌기 동안은 빈 묶음도 머리와 놓을 자리를 편다 — 놓은 뒤 draw() 가 다시 접는다
+      if (box !== mine) groups.forEach(function(ul){
+        if (rowsIn(ul).length) return;
+        ul.hidden = false; ul.classList.add('mm-drop');
+        if (ul.previousElementSibling) ul.previousElementSibling.hidden = false;
+      });
+      order0 = draft().join('\n');
+      r.classList.add('mm-drag');
+      try { box.setPointerCapture(pid); } catch (_) {}
+      hap();
+      e.preventDefault();
+    };
+  }
+  mine.addEventListener('pointerdown', grab(mine));
+  restCard.addEventListener('pointerdown', grab(restCard));
   window.addEventListener('pointermove', function(e){
     if (!drag || e.pointerId !== pid) return;
     lastY = e.clientY;
@@ -419,14 +610,19 @@
   function finish(){
     var r = drag;
     drag = null; pid = null;
+    groups.forEach(function(ul){ ul.classList.remove('mm-drop'); });
     stopScroll();
     r.classList.remove('mm-drag');
     return r;
   }
   window.addEventListener('pointerup', function(e){
     if (!drag || e.pointerId !== pid) return;
-    finish();
-    if (draft().join('\n') !== order0) { quiet(); hap(); }
+    var inMine = area === mine, r = finish();
+    if (inMine) { if (draft().join('\n') !== order0) { quiet(); hap(); } }
+    else if (r.parentNode !== fromList || r.nextSibling !== fromNext) {
+      quiet(); hap();
+      if (slot(r)) msg = msgGroup(r.getAttribute('data-label'), r.getAttribute('data-gl') || '');
+    }
     draw();
     bar();
   });
@@ -434,19 +630,20 @@
   function cancel(e){
     if (!drag || e.pointerId !== pid) return;
     var r = finish();
-    if (r.nextSibling !== fromNext) mine.insertBefore(r, fromNext);
+    if (r.parentNode !== fromList || r.nextSibling !== fromNext) fromList.insertBefore(r, fromNext);
     draw();
     bar();
   }
   window.addEventListener('pointercancel', cancel);
   mine.addEventListener('lostpointercapture', function(e){ if (drag && e.target === mine) cancel(e); });
+  restCard.addEventListener('lostpointercapture', function(e){ if (drag && e.target === restCard) cancel(e); });
 
   /* ── 저장(판단 33·49·63·64) ── */
   // 성공이면 null, 거절이면 이유 한 줄. 콘솔에 닿지 못하면 거부된 약속
-  function post(paths, home){
+  function post(paths, home, tools){
     var tok = form.querySelector('input[name="token"]');
     return fetch(form.action, { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body(tok ? tok.value : '', paths, home) })
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body(tok ? tok.value : '', paths, home, tools) })
       .then(function(r){
         return r.text().then(function(t){ return reason(r.status, r.headers.get('Content-Type'), t); });
       });
@@ -472,7 +669,7 @@
     var refocus = document.activeElement === saveB;
     busy = true;
     bar();
-    post(draft(), homeP).then(function(why){
+    post(draft(), homeP, toolsSend()).then(function(why){
       if (why === null) reopen('1'); else fail(failReject(why), refocus);
     }, function(){ fail(failConn(), refocus); });
   }, true);
@@ -535,7 +732,8 @@
         undo.disabled = true;
         bar();
         var prevHome = toast.getAttribute('data-prev-home') || '';
-        post(prev, prev.indexOf(prevHome) >= 0 ? prevHome : '').then(function(why){
+        var prevTools = toast.getAttribute('data-prev-tools');     // 직전 저장이 「도구 모두」를 바꿨을 때만 있다(빈 글은 행 없음)
+        post(prev, prev.indexOf(prevHome) >= 0 ? prevHome : '', prevTools === null ? undefined : prevTools).then(function(why){
           if (why === null) reopen('undo'); else undoFail(why);
         }, function(){ undoFail('콘솔에 닿지 않는다'); });
       });
@@ -591,8 +789,10 @@
     }, POLL_MS);
   }
   var daysUrl = root.getAttribute('data-days-url');
+
   if (root.getAttribute('data-state') === 'counting' && daysUrl && window.fetch) poll(0);
 
+  var tools0 = toolsState();
   draw();
   bar();
 })();

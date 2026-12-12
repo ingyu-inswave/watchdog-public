@@ -39,6 +39,7 @@ from server import conf, db, journal, relay
 COOKIE = "wd_session"
 OAUTH_COOKIE = "wd_oauth"           # 로그인 왕복 동안만 사는 단기 쿠키 `<state>|<next>`
 OAUTH_SECONDS = 600
+LAN_COOKIE = "wd_lanstate"         # 사내 주소 로그인(이슈 #20219 판 2)의 브라우저 state — 일회용 코드를 이 브라우저에 묶는다
 SESSION_PREFIX = "wds_"
 IDLE_SECONDS = 14 * 86400           # 14일 안 쓰면 끊긴다
 ABSOLUTE_SECONDS = 30 * 86400       # 만든 지 30일이면 계속 써도 끊긴다
@@ -46,6 +47,10 @@ TOUCH_SECONDS = 60                  # last_seen 갱신은 60초에 한 번
 _STAMP = "%Y-%m-%dT%H:%M:%S"        # tracker._now() 와 같은 꼴 — 문자열 비교가 곧 시각 비교다
 _UA_MAX = 200
 VIA = "web"                         # 로그인이 쓰는 일지 행의 출처(포털과 같다)
+CODE_PREFIX = "wdl_"                # 사내 주소 일회용 로그인 코드(이슈 #20219 판 2) — `code_issue` 가 낸다
+CODE_SECONDS = 60                   # 코드 수명 — 이 안에 한 번만 쓴다
+_CODE_KEEP_SECONDS = 3600           # 이보다 오래된 코드 행은 새 코드를 낼 때 지운다
+STATE_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")     # 코드를 묶는 브라우저 state 의 꼴(`fullmatch` 로 잰다)
 
 
 def _eq(provided, token):
@@ -186,6 +191,19 @@ def login_start(conn, user_id, *, ip, ua):
         (_hash(cookie), user_id, csrf, stamp, stamp, (ip or "")[:64], (ua or "")[:_UA_MAX]))
     conn.execute("UPDATE user SET last_login=? WHERE id=?", (stamp, user_id))
     return cookie, csrf
+
+
+def code_issue(conn, user_id, token_id, state):
+    """사내 주소 일회용 로그인 코드를 낸다 → 평문 코드(`CODE_PREFIX` 로 시작). 평문은 이 반환값 한 번뿐이고 DB 엔 코드와
+    `state` 의 sha256 만 남는다. 자기 `db.tx` 안에서 한 시간 넘은 코드 행을 지우고 한 행을 쓴다 — 일지에는 남기지 않는다
+    (`conn_token`·`relay_grant` 처럼 동기화 대상이 아니다). `state` 의 꼴(`STATE_RE`)은 부르는 쪽이 먼저 잰다."""
+    code = CODE_PREFIX + secrets.token_urlsafe(32)
+    now = int(_now())
+    with db.tx(conn):
+        conn.execute("DELETE FROM login_code WHERE created < ?", (now - _CODE_KEEP_SECONDS,))
+        conn.execute("INSERT INTO login_code(code_hash, user_id, token_id, state_hash, created) VALUES (?, ?, ?, ?, ?)",
+                     (_hash(code), user_id, token_id, _hash(state), now))
+    return code
 
 
 def logout(conn, cookie_value):
@@ -352,6 +370,15 @@ def oauth_cookie_header(value, *, clear=False):
     return out + ("; Max-Age=0" if clear else f"; Max-Age={OAUTH_SECONDS}")
 
 
+def lanstate_cookie_header(value, *, clear=False):
+    """`wd_lanstate` 의 `Set-Cookie` — `oauth_cookie_header` 와 같은 꼴(경로·`Secure`·`SameSite=Lax`, 수명 10분).
+    `SameSite=Lax` 여야 콘솔 직접 주소에서 돌아오는 최상위 이동(`/auth/code`)에 실린다."""
+    out = f"{LAN_COOKIE}={value}; Path={conf.base_path()}/; HttpOnly; SameSite=Lax"
+    if conf.cookie_secure():
+        out += "; Secure"
+    return out + ("; Max-Age=0" if clear else f"; Max-Age={OAUTH_SECONDS}")
+
+
 def oauth_begin(raw_next):
     """로그인 시작 → `(GitHub 로 보낼 주소, wd_oauth Set-Cookie)`. 클라이언트 ID 가 없으면 GithubError.
 
@@ -414,3 +441,44 @@ def oauth_finish(conn, *, code, state, oauth_cookie, ip, ua):
         return LoginResult(res.status, res.location, res.cookies, _LOG_LOGIN_BAD.sub("?", who["login"])[:64])
     return LoginResult(302, safe_next(cookie_next),
                        (set_cookie_header(session_cookie), oauth_cookie_header("", clear=True)))
+
+
+_CODE_OWNER_SQL = ("SELECT 1 FROM conn_token t JOIN user u ON u.id = t.user_id"
+                   " WHERE t.id=? AND t.user_id=? AND t.revoked_at='' AND u.disabled=0 AND u.kind='person'"
+                   " AND u.github_login<>''")      # `conntoken.lookup` 과 같은 조건을 토큰 id·사람 id 로
+
+
+def code_finish(conn, *, code, state_cookie, nxt, ip, ua):
+    """사내 주소 일회용 코드(`code_issue`)를 받아 로그인 세션을 연다 → `LoginResult`. 성공은 302 `safe_next(nxt)` 에
+    (세션 쿠키, `wd_lanstate` 지움), 실패는 403 에 (`wd_lanstate` 지움)이다.
+
+    차례: 꼴(`CODE_PREFIX`) → 첫 `db.tx` 에서 행을 찾고 `used_at=0` 인 것만 태운다(rowcount 1 이 아니면 실패 — 이
+    트랜잭션은 커밋되므로 뒤의 검사가 틀려도 코드는 탄 채다. 틀린 시도 한 번이 코드를 버린다) → 수명 `CODE_SECONDS` →
+    브라우저의 `wd_lanstate` 가 코드를 낸 때의 state 와 같은가(로그인 CSRF) → 그 토큰이 아직 살아 있고 주인이 켜진
+    사람인가(60초 안에 폐기된 토큰을 막는다), 「도메인으로 열기」 스위치가 켜졌고 그 토큰이 아직 그 사람의 허용 토큰인가
+    (발급 때와 같은 판정), 그리고 `login_start` 를 둘째 `db.tx` 하나에서."""
+    fail = LoginResult(403, "", (lanstate_cookie_header("", clear=True),))
+    if not isinstance(code, str) or not code.startswith(CODE_PREFIX) or code == CODE_PREFIX:
+        return fail
+    digest = _hash(code)
+    now = int(_now())
+    with db.tx(conn):
+        row = conn.execute("SELECT user_id, token_id, state_hash, created FROM login_code WHERE code_hash=?",
+                           (digest,)).fetchone()
+        burned = row is not None and conn.execute(
+            "UPDATE login_code SET used_at=? WHERE code_hash=? AND used_at=0", (now, digest)).rowcount == 1
+    if not burned:
+        return fail
+    if not 0 <= now - row["created"] <= CODE_SECONDS:
+        return fail
+    if not state_cookie or not _eq(_hash(state_cookie), row["state_hash"]):
+        return fail
+    with db.tx(conn):              # 주인·허용 확인과 세션 쓰기를 한 쓰기 잠금 안에 — 그 사이 폐기가 끼지 못한다
+        if conn.execute(_CODE_OWNER_SQL, (row["token_id"], row["user_id"])).fetchone() is None:
+            return fail
+        # 발급 때(`POST /login-code`)와 같은 판정 — 스위치가 꺼졌거나 그 토큰이 더는 그 사람의 허용 토큰이 아니면 거절
+        if not relay.enabled(conn, fresh=True) or relay.grant_of(conn, row["user_id"]) != row["token_id"]:
+            return fail
+        session_cookie, _csrf = login_start(conn, row["user_id"], ip=ip, ua=ua)
+    return LoginResult(302, safe_next(nxt),
+                       (set_cookie_header(session_cookie), lanstate_cookie_header("", clear=True)))

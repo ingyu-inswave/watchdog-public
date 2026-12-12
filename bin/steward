@@ -117,7 +117,7 @@ def main(argv):
     ns = build_parser().parse_args(argv[1:])     # 사용법 오류는 argparse 가 2 로 끝낸다
     token, base = cli_token()
     if not token:
-        return fail(2, "토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        return fail(2, "토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     try:
         form = form_of(ns)
     except (OSError, UnicodeDecodeError) as e:

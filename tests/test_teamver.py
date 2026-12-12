@@ -6,6 +6,8 @@ import json
 import sqlite3
 import time
 
+import config
+import helpers
 import team_fixture
 import teamapi
 import teamver
@@ -186,19 +188,44 @@ def test_band_writes_update_command_from_install_json(monkeypatch, tmp_path):
     _set_state("blocked")
     b = teamver.band("/issues")
     assert 'class="sinkband"' in b and 'role="alert"' in b and "팀 이슈 맞추기가 멈췄다 — 갱신" in b
-    assert "cd &#x27;/x/my clone&#x27; &amp;&amp; git pull &amp;&amp; bin/install" in b and "최저 호환 6" in b
+    assert "cd &#x27;/x/my clone&#x27; &amp;&amp; git pull --ff-only &amp;&amp; bin/install --update" in b and "최저 호환 6" in b
     inst.unlink()
-    assert "공개 클론에서 git pull &amp;&amp; bin/install" in teamver.band("/issues")
+    assert "공개 클론에서 git pull --ff-only &amp;&amp; bin/install --update" in teamver.band("/issues")
     _set_state("blocked", mn=None)
     assert "최저 호환 모름" in teamver.band("/issues")
     _set_state("behind", server="5.40")
     b = teamver.band("/issues")
-    assert 'class="stalechip on-bar"' in b and "새 판 r40 — 갱신" in b
+    assert 'class="stalechip on-bar"' in b and "새 버전 r40 — 갱신" in b
     _set_state("behind", server="6.1")
     assert "서버 API 가 바뀌었다(호환 6) — 갱신" in teamver.band("/issues")
     _set_state("token")
     b = teamver.band("/issues")
     assert 'class="sinkband"' in b and "https://t.example/token" in b and teamapi.token_file() in b
+
+
+def test_band_links_the_update_screen_when_this_console_must_go_up(monkeypatch):
+    """뒤처짐은 칩 글이, 멈춤은 펼친 줄이 업데이트 화면(`/update`, 이슈 #20310)으로 잇는다 — 명령은 펼침에 그대로. 끊김은 연결 일이라 잇지 않는다.
+    띠 글의 관제소 버전은 「버전」이다(판단 37 — 「판」은 이슈의 판이다)."""
+    monkeypatch.setattr(teamapi, "url", lambda: "https://t.example")
+    _mine(monkeypatch, 5, 7)
+    _set_state("behind", server="5.40")
+    b = teamver.band("/issues")
+    assert '<summary><span class="msr" aria-hidden="true">history</span> <a href="/update">새 버전 r40 — 갱신</a></summary>' in b
+    assert "bin/install" in b[b.index("stalechip-more"):] and "판" not in b
+    _set_state("behind", server="5.x")
+    assert '<a href="/update">새 버전 — 갱신</a>' in teamver.band("/issues")
+    _set_state("blocked")
+    b = teamver.band("/issues")
+    more = b[b.index("sinkband-more"):]
+    assert '<a href="/update">업데이트 화면</a>' in more and "bin/install" in more and "/update" not in b[:b.index("sinkband-more")]
+    _set_state("token")
+    assert "/update" not in teamver.band("/issues")
+    _set_state("behind", server="5.40")
+    try:
+        config.set_request_base(helpers.RELAY_PREFIX)                    # 도메인으로 연 창 — 링크가 접두를 품는다
+        assert f'href="{helpers.RELAY_PREFIX}/update"' in teamver.band("/issues")
+    finally:
+        config.set_request_base(None)
 
 
 def test_band_empty_without_team_url(monkeypatch):

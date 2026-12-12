@@ -390,8 +390,9 @@ def _info_face_html():
     return re.sub(r'data-k="s:[^"]*"', 'data-k="s:"', h)
 
 
-# 판 3 앞(977829db3) `_info_face_html()` 의 sha256 — 정보 면(옛 조각)은 판 3 밖이라 글자 하나 안 바뀐다(갈림길 4)
-INFO_FACE_SHA = "f9718c22d4780f9b1b399ab44a5ee1d6eed82338fc91658019f337044f330e45"
+# 판 3 앞(977829db3) `_info_face_html()` 의 sha256 — 정보 면(옛 조각)은 판 3 밖이라 글자 하나 안 바뀐다(갈림길 4).
+# 이슈 #20149 가 도구 칸 출력(`.out`)을 쓴 대로 두는 표지 짝(`ui.as_written`)으로 감싸 값을 바꿨다 — 화면 글자는 그대로다.
+INFO_FACE_SHA = "694f463bb173249f1116e5d3fba46452fec349fec95e299b74659b25e7b8ec54"
 
 
 def test_info_face_fragment_is_byte_identical():
@@ -797,7 +798,7 @@ def test_now_line_is_hidden_only_when_ended():
     assert hides == ["#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone])",
                      "#sessionchat.talk.dc-on>.sc-dockwrap>.sc-midslot:has(.cq)",
                      "#sessionchat.talk.kbd .now .d",
-                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload]))"]
+                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit]))"]
     conn = tracker.connect()
     iid = tracker.create(conn, "지금 줄", size="S")
     ths = [_th(1, "launch")]
@@ -827,7 +828,7 @@ def test_phone_header_has_back_full_title_subtitle(monkeypatch):
     title = "[기술지원] 2026-12-05 관제소2 — 폰 머리줄이 제목을 다 보여야 한다"
     iid, page = _messenger_page(monkeypatch, title)
     head = page[page.index('<header class="hd">'):page.index("</header>")]
-    assert f'<a class="tk-back" href="/issues" title="뒤로" aria-label="뒤로">{ui.icon("chevron_left")}</a>' in head
+    assert f'<a class="tk-back" href="/issues" data-stage-back title="뒤로" aria-label="뒤로">{ui.icon("chevron_left")}</a>' in head
     tt = re.search(r'<a class="tk-tt" href="([^"]+)"[^>]*>(.*?)</a>', head, re.S)
     assert tt and tt.group(1) == f"/issues/{iid}#info"           # 정보를 고른 링크 표지(#20090)
     assert f'<span class="tk-tt1">{ui.esc(title)}</span>' in tt.group(2)
@@ -835,6 +836,22 @@ def test_phone_header_has_back_full_title_subtitle(monkeypatch):
     assert head.count(ui.icon("more_vert")) == 1             # 넓은 창 ⋮(`.tk-dmore`) 하나
     for old in ('class="tk-id"', 'class="tk-title"', '<nav class="faces"', "tk-tl", "tk-views", "tk-view1", "tk-fz1"):
         assert old in head                             # 넓은 창 손잡이는 그대로다
+
+
+def test_phone_back_goes_to_the_list_holding_the_issue(monkeypatch):
+    """‹ 링크는 목록을 안 거친 진입(알림·최근 칩·검색)의 갈 곳이다 — 그 이슈가 서는 목록(이슈 #20145 r2 8.3 → #20243 판 3). 기술지원
+    이슈(태그 「기술지원」)는 기술지원 창 목록 `/field`, 작업 이슈(제목만 「[기술지원]」도)는 맨 `/issues`. 목록에서 들어왔으면 JS 가 뒤로
+    가기를 하므로 떠난 주소 그대로다."""
+    import fieldstart
+    _iid, page = _messenger_page(monkeypatch, "현장 창", tags="repo:x,기술지원")
+    head = page[page.index('<header class="hd">'):page.index("</header>")]
+    assert f'<a class="tk-back" href="{ui.addr(fieldstart.PATH)}" data-stage-back title="뒤로"' in head
+    assert fieldstart.PATH == "/field"
+    _iid, page = _messenger_page(monkeypatch, "[기술지원] 제목만")
+    head = page[page.index('<header class="hd">'):page.index("</header>")]
+    assert '<a class="tk-back" href="/issues" data-stage-back title="뒤로"' in head
+    assert 'class="tk-back" href="/field"' in talkview._bar_html(5, "제목", tags="기술지원")
+    assert 'class="tk-back" href="/issues"' in talkview._bar_html(5, "제목")
 
 
 def test_phone_bar_has_no_more(monkeypatch):
@@ -870,7 +887,8 @@ def test_more_menu_has_three_groups_in_order(monkeypatch):
     end = page.index("</header>")
     assert page[end:].startswith('</header><div class="tk-menu" id="tk-menu" role="menu"')
     m = _menu(page)
-    assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "model", "relaunch", "tl-open", "find", "sheet", "viewset", "kill"]
+    assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset",
+                                                       "kill"]       # 새 세션으로 넘어가기(이슈 #20300)는 다시 띄우기 바로 뒤
     # 넓은 창은 둘째 묶음을 숨기고 그 끝의 「화면 보내기」만 세운다 — 제 가름줄을 따로 든다(#20110)
     assert m.count("<hr ") == 3 and m.index('class="tk-mg2"') < m.index('class="tk-mgd"') < m.index('class="tk-mg3"')
     for ic in ("push_pin", "memory", "play_circle", "info", "forum", "find_in_page", "swap_horiz", "tune", "stop_circle"):
@@ -976,18 +994,22 @@ def test_form_has_plus_drawer_with_three_file_inputs_and_no_camera_outside_it(mo
     assert all("name=" not in f for f in files)          # 보내기는 JS 가 FormData 를 지어 `img` 로 싣는다
     for tile in ("사진", "카메라", "파일", "받는 세션", "글자 크기", "이슈 정보"):
         assert f"<span>{tile}</span>" in drawer
-    cam = ui.icon("photo_camera")
-    assert form.count(cam) == drawer.count(cam) == 2     # 카메라·화면 보내기(#20110) 칸 — 글 칸 안·옆 카메라 아이콘은 없다(사용자가 버렸다)
+    cam, shot = ui.icon("photo_camera"), ui.icon("screenshot_monitor")
+    assert form.count(cam) == drawer.count(cam) == 1     # 카메라 칸 하나 — 글 칸 안·옆 카메라 아이콘은 없다(사용자가 버렸다)
+    assert drawer.count(shot) == 1                       # 화면 보내기(#20110) 칸은 카메라와 다른 아이콘(이슈 #20318)
     # 클립 칸(`name="img"`)은 지금 길 그대로 — 서랍 파일이 그 앞에 서지 않는다(`querySelector('input[type=file]')`)
     assert form.index('name="img"') < form.index('<div class="tk-drawer"')
 
 
-def test_send_long_press_menu_offers_three_whens(monkeypatch):
+def test_send_long_press_menu_offers_the_whens(monkeypatch):
+    """「보내는 때」 메뉴(이슈 #20289 판단 6) — 일하는 중 셋(멈추고 보내기·지금 끼워 넣기·끝난 뒤 보내기) 위에 쉬는 세션의 지금 보내기,
+    예약 발송 묶음, 임시저장이 한 메뉴다. 쉬는 꼴로 처음 그린다(일하는 중 줄은 숨음)."""
     _iid, page = _messenger_page(monkeypatch)
     form = _sc_form(page)
-    lp = re.search(r'<div class="tk-lp" role="menu"[^>]*hidden>(.*?)</div>', form, re.S).group(1)
-    assert re.findall(r'data-when="(\w+)"', lp) == ["now", "after", "stop"]
-    assert "지금 끼워 넣기" in lp and "끝난 뒤 보내기" in lp and "멈추고 보내기" in lp
+    lp = form[form.index('<div class="tk-lp tk-lpw"'):form.index('<div class="tk-quick"')]
+    assert re.findall(r'data-when="(\w+)"', lp) == ["stop", "now", "after", "now", "pick", "at", "sched", "sched", "sched", "sched",
+                                                    "kept"]
+    assert "지금 끼워 넣기" in lp and "끝난 뒤 보내기" in lp and "멈추고 보내기" in lp and "임시저장" in lp
 
 
 def test_quick_commands_ride_on_the_root_only_for_field_issues(monkeypatch):
@@ -1014,7 +1036,7 @@ def _slash(monkeypatch, tmp_path, title="보통 이슈", tags=""):
 
     def fake(cwd, **_kw):
         seen.append(cwd)
-        return [{"cmd": "grilling", "desc": "캐묻기", "text": "/grilling "}]
+        return [{"cmd": "grilling", "desc": "캐묻기", "text": "/grilling ", "src": "user", "path": "/srv/x/SKILL.md"}]
     monkeypatch.setattr(slashcmds, "listing", fake)
     conn = tracker.connect()
     iid = tracker.create(conn, title, size="S", tags=tags)
@@ -1033,6 +1055,7 @@ def test_render_slash_puts_field_quick_first(monkeypatch, tmp_path):
     quick = fieldstart.quick_commands({"tags": fieldstart.FIELD_TAG})
     assert code == 200 and j["items"][:len(quick)] == quick
     assert j["items"][len(quick):] == [{"cmd": "grilling", "desc": "캐묻기", "text": "/grilling "}]
+    assert all("path" not in x and "src" not in x for x in j["items"])      # 출처·경로는 브라우저로 안 나간다(R8)
 
 
 def test_render_slash_unknown_issue_is_404(monkeypatch, tmp_path):
@@ -1069,7 +1092,9 @@ def test_phone_css_hides_old_controls_and_keeps_cards_and_two_button_line():
         assert f"#sessionchat.talk>.hd>{sel}" in first_hide
     for sel in (".tk-whoslot", "label.btn", ".cmphint", ".sc-subslot>*"):
         assert sel in phone
-    assert ".sc-midslot:not(:has(.cq,.now.two,[data-act=reload])){display:none}" in phone
+    # 넘어가기 실패 줄(#20300)과 계정 한도 줄(#20290 시안 나3)은 폰에도
+    assert (".sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit])){display:none}"
+            in phone)
     # 넓은 창은 새 조각을 모두 숨긴다
     base = css[:css.index(_PHONE_HEAD)]
     tail = base[base.rindex("#sessionchat.talk .tk-back"):]
@@ -1143,7 +1168,9 @@ def test_flow_root_carries_signal_outside_the_mid_fingerprint(tmp_path, monkeypa
 
 
 def test_flow_signal_reads_subagents_once(tmp_path, monkeypatch):
-    """하위 작업 줄과 신호가 같은 읽기를 쓴다 — 하위 작업 기록 꼬리를 요청마다 두 번 풀지 않는다."""
+    """작업 목록과 하위 작업 값이 같은 읽기를 쓴다 — 기록을 요청마다 두 번 풀지 않는다(이슈 #20124). 프로세스가 선 때를 모르면 목록 없이
+    옛 읽기(`transcript.subagents`)를 한 번 쓴다."""
+    import bgtasks
     import sessionchat_data as sd
     import transcript
     conn = tracker.connect()
@@ -1152,13 +1179,47 @@ def test_flow_signal_reads_subagents_once(tmp_path, monkeypatch):
     tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("끝", ts=tk.z(5)),
                                               td.turn_end(ts=tk.z(6))])
     td.subagent(os.path.dirname(transcript.path_for(s1)), s1, "a1", [td.tool_use("Bash", "s1", ts=tk.z(4))], desc="리뷰")
-    real, calls = transcript.subagents, []
-    monkeypatch.setattr(transcript, "subagents", lambda p: calls.append(p) or real(p))
-    _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={},
-                                    registry=[sd.reg(sid=s1, bg=b1, status="busy")])
+    calls = []
+    for mod, fn in ((transcript, "subagents"), (bgtasks, "running")):
+        monkeypatch.setattr(mod, fn, lambda *a, fn=fn, real=getattr(mod, fn): calls.append((fn, bool(a[-1]))) or real(*a))
+    for started, want in ((tk.ms(0), [("running", True)]), (0, [("running", False), ("subagents", True)])):
+        calls.clear()
+        _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={},
+                                        registry=[sd.reg(sid=s1, bg=b1, status="busy", started_at=started)])
+        sig = _sig(h)[1]
+        assert calls == want and "서브에이전트" not in h
+        assert [x["name"] for x in sig.get("bg") or ()] == (["리뷰"] if started else []) and ("bg" in sig) is bool(started)
+        assert sig["ended"] == tk.ms(6) and sig["subs"]["n"] == 1 and sig["subs"]["tool"] == {"name": "Bash", "t0": tk.ms(4)}
+
+
+def test_flow_sig_lists_tasks(tmp_path, monkeypatch):
+    """조각은 목록을 싣되 명령 전문은 안 싣는다 — 하위 에이전트가 띄운 명령은 흐름의 도구 줄에도 없으니 조각 어디에도 없다."""
+    import sessionchat_data as sd
+    import transcript
+    conn = tracker.connect()
+    iid = tracker.create(conn, "작업", size="S")
+    s1, b1 = tk.session(conn, iid, 0, n=1)
+    tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("끝", ts=tk.z(5))])
+    cmd = "python3 bench.py --rounds 20 && echo 전문에만-있는-글 > /srv/u/after.log"
+    td.subagent(os.path.dirname(transcript.path_for(s1)), s1, "a1", td.shell("b1", tk.z(4), cmd=cmd, desc="벤치 <b>"), desc="리뷰")
+
+    def flow(registry):
+        return talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=registry)[1]
+    h = flow([sd.reg(sid=s1, bg=b1, status="shell", started_at=tk.ms(0))])
     sig = _sig(h)[1]
-    assert len(calls) == 1 and "리뷰" in h[h.index('class="sc-subx"'):h.index('class="sc-whox"')]
-    assert sig["ended"] == tk.ms(6) and sig["subs"]["n"] == 1 and sig["subs"]["tool"] == {"name": "Bash", "t0": tk.ms(4)}
+    b = next(x for x in sig["bg"] if x["id"] == "b1")
+    assert (b["kind"], b["name"], b["t0"], b["by"], b["byname"]) == ("shell", "벤치 <b>", tk.ms(4), "a1", "리뷰") and sig["ends"] == {}
+    assert len(sig["bg"]) == 2 and "벤치 <b>" not in h and "전문에만-있는-글" not in h and "after.log" not in h
+    off = _sig(flow([]))[1]                                                                 # 꺼진 세션
+    assert off["kind"] == "gone" and not {"bg", "ends", "subs"} & set(off)
+
+
+def test_dock_has_one_place_for_the_task_line():
+    conn = tracker.connect()
+    iid = tracker.create(conn, "자리", size="S")
+    conn.close()
+    _code, page = talkview.render_page("t", iid, agents={}, registry=[])
+    assert page.count('class="tk-bgslot"') == 1 and '<div class="tk-bgslot"></div><div class="tk-subrow">' in page
 
 
 def test_flow_signal_is_there_even_without_a_session():
@@ -1177,7 +1238,7 @@ def test_flow_signal_is_there_even_without_a_session():
 def test_working_kinds_draw_the_status_mark_instead_of_the_spinner():
     """일하는 네 종류의 아이콘 자리는 상태 점이다(판단 15) — 도는 고리 그림이 서 있으면 고장으로 읽힌다. 나머지 종류는 아이콘 그대로다."""
     marked = {k for k, (_tone, ic, _label) in sessionchat.NOW_KIND.items() if ic == sessionchat.MARK}
-    assert marked == {"busy", "waking", "relay", "shell"}
+    assert marked == {"busy", "waking", "relay", "shell", "frelay"}      # 넘기는 중(이슈 #20300)도 산 쪽이다 — 도는 고리는 지금 줄 몫
     assert all('class="msr"' in ic for k, (_tone, ic, _label) in sessionchat.NOW_KIND.items() if k not in marked)
     for kind in ("busy", "idle"):
         h = sessionchat._now_html({"kind": kind, "tool": None})
@@ -1211,3 +1272,280 @@ def test_flow_end_makes_room_for_the_find_chip():
     """대화 화면은 흐름 상자가 굴려 문서 끝 여백(.inf-spacer)이 안 먹는다 — 칩이 서 있는 동안 흐름 끝에 같은 여백(#20061 결정 22)."""
     css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
     assert "html.inf-on #sessionchat.talk>.sc-body{padding-bottom:64px}" in css
+
+
+# ── 조수 대화(이슈 #20111 판 3 작업 8) ─────────────────────────────────────────────────────────────────────
+
+def _sec_issues(conn):
+    """조수 이슈 하나와 그 자식 임시 조수 이슈 하나 — (조수 번호, 임시 조수 번호)."""
+    import secretary_ledger
+    sec = tracker.create(conn, "[조수] 관제소", size="S", tags=secretary_ledger.TAG)
+    temp = tracker.create(conn, "[임시 조수] 디스크 정리", size="S", tags=secretary_ledger.TEMP_TAG, parent_id=sec)
+    conn.commit()
+    return sec, temp
+
+
+def _root_tag(page):
+    return re.search(r'<div id="sessionchat"[^>]*>', page).group(0)
+
+
+def _markup(page):
+    """대화 면 마크업만 — 인라인 CSS·스크립트를 뺀다(그 안의 이름은 마크업이 아니다)."""
+    return re.sub(r"<(style|script)\b[^>]*>.*?</\1>", "", page[page.index('<div id="sessionchat"'):], flags=re.S)
+
+
+def test_secretary_root_carries_role_and_secretary_number(monkeypatch):
+    """뿌리 `#sessionchat` 의 `data-role`(`sec`·`temp`)과 `data-sec`(조수 번호) — 다른 이슈 대화에는 없다(태그로 가른다, 결정 12)."""
+    conn = tracker.connect()
+    sec, temp = _sec_issues(conn)
+    plain = tracker.create(conn, "보통 이슈", size="S")
+    conn.commit()
+    roots = {k: _root_tag(_page(i, monkeypatch)[1]) for k, i in (("sec", sec), ("temp", temp), ("plain", plain))}
+    assert f'data-role="sec" data-sec="{sec}"' in roots["sec"] and 'data-tname="임시 조수"' in roots["sec"]
+    assert f'data-role="temp" data-sec="{sec}"' in roots["temp"]
+    assert "data-role" not in roots["plain"] and "data-sec" not in roots["plain"] and "data-tname" not in roots["plain"]
+    assert talkview.sec_role({"id": 3, "tags": "조수", "parent_id": None}) == ("sec", 3)
+    assert talkview.sec_role({"id": 4, "tags": "repo:x,임시조수", "parent_id": 3}) == ("temp", 3)
+    assert talkview.sec_role({"id": 5, "tags": "조수장", "parent_id": None}) == ("", 0)
+
+
+def test_secwin_page_has_no_chrome(monkeypatch):
+    """조수 창 모드(이슈 #20243 작업 6, `chrome=0&secwin=1`) — 레일·머리 조수 단추(`tk-sec`)가 없고 대화 뿌리에 `data-secwin` 이
+    선다. `data-flow` 는 질의 없이 `/flow` 로 끝난다(`web/sessionchat.js` 가 그 뒤에 `?sid=` 를 잇고 `/seen` 주소를 짓는다).
+    창 모드가 아니면(패널만·보통) `data-secwin` 이 없다."""
+    conn = tracker.connect()
+    sec, _temp = _sec_issues(conn)
+    pages = {}
+    try:
+        for k, chrome, win in (("win", False, True), ("panel", False, False), ("plain", True, False)):
+            ui.set_chrome(chrome)
+            ui.set_secwin(win)
+            pages[k] = _page(sec, monkeypatch)[1]
+    finally:
+        ui.set_chrome(True)
+        ui.set_secwin(False)
+    root = _root_tag(pages["win"])
+    assert "data-secwin" in root and re.search(r'data-flow="[^"?]*/flow"', root)
+    assert "tk-sec" not in _markup(pages["win"]) and 'id="mtog"' not in pages["win"] and '<aside class="drawer">' not in pages["win"]
+    assert "data-secwin" not in _root_tag(pages["panel"]) and "data-secwin" not in _root_tag(pages["plain"])
+    # 창 모드는 대화 면 ‹ 를 안 그린다 — iframe 의 뒤로 가기가 바깥 쪽을 떠나게 한다(9-10 리뷰 I2). 창 밖은 그대로다
+    assert 'class="tk-back"' not in pages["win"] and 'class="tk-back"' in pages["panel"] and 'class="tk-back"' in pages["plain"]
+    import pathlib
+    css = (pathlib.Path(__file__).resolve().parent.parent / "web" / "secwin.css").read_text(encoding="utf-8")
+    assert "#sessionchat.talk[data-secwin]>.hd{display:none}" in css          # 머리 줄(폰 꼴 「‹ 제목」)도 창에서는 안 선다
+    assert '#sessionchat.talk[data-secwin] .tk-srow[data-act="sec-leave"]{display:none}' in css   # 서랍 「← 이슈」도 창에서는 안 선다
+    assert ui.secwin_on() is False
+
+
+def test_drawer_bottom_row_is_outside_the_tile_order(monkeypatch):
+    """결정 4·5·59 — ＋ 서랍 맨 아래 줄은 칸 열쇠(`data-d`) 없이 붙박이 「순서 바꾸기」 뒤에 선다. 다른 이슈 대화는 「조수」 줄(종·이름,
+    누르면 조수 누름 규칙), 조수·임시 조수 대화는 왼쪽 「← 이슈, 쓰던 글은 남는다」와 숨은 「대화 고르기」. ＋ 의 볼 것 수 자리는
+    다른 이슈 대화에만 있다."""
+    conn = tracker.connect()
+    sec, temp = _sec_issues(conn)
+    plain = tracker.create(conn, "보통 이슈", size="S")
+    conn.commit()
+    for iid, role in ((plain, ""), (sec, "sec"), (temp, "temp")):
+        form = _sc_form(_page(iid, monkeypatch)[1])
+        drawer = form[form.index('<div class="tk-drawer"'):]
+        tail = drawer[drawer.index('data-d="edit"'):]
+        if role:
+            assert ('<div class="tk-srow2"><button type="button" class="tk-srow" data-act="sec-leave" '
+                    'aria-label="돌아가기 · 이슈, 쓰던 글은 남는다">') in tail
+            assert '<b class="tk-bkn">이슈</b><span class="r">쓰던 글은 남는다</span>' in tail
+            assert 'class="tk-srow pk1" data-act="sec-pick" aria-haspopup="dialog" hidden' in tail and "<b>대화 고르기</b>" in tail
+            assert 'data-act="sec"' not in tail and "tk-pcnt" not in form
+        else:
+            assert f'<button type="button" class="tk-srow hi" data-act="sec" aria-label="조수">{ui.icon("room_service")}<b>조수</b>' in tail
+            assert "sec-leave" not in form and "sec-pick" not in form
+            assert '<span class="tk-pcnt" aria-hidden="true" hidden></span></button>' in form
+        assert not re.search(r'class="tk-srow[^"]*"[^>]*data-d=', drawer)
+
+
+def test_desktop_head_has_the_secretary_button_first_on_the_right(monkeypatch):
+    """결정 2 — 데스크톱 대화 머리 오른쪽 묶음의 맨 앞(제목 바로 뒤)에 값 없는 `data-sec` 단추(`web/secretary.js` 가 칠하고 받는다).
+    조수 대화에서는 「돌아가기 · 이슈」와 숨은 「대화 고르기」 글 단추. 셸 칸 문서에는 없다(칸 줄 끝 단추가 있다, 결정 1)."""
+    conn = tracker.connect()
+    sec, _temp = _sec_issues(conn)
+    plain = tracker.create(conn, "보통 이슈", size="S")
+    conn.commit()
+    heads = {}
+    for k, iid in (("plain", plain), ("sec", sec)):
+        page = _page(iid, monkeypatch)[1]
+        heads[k] = page[page.index('<header class="hd">'):page.index("</header>")]
+    for k, label in (("plain", "조수"), ("sec", "돌아가기 · 이슈")):
+        h = heads[k]
+        after = h[h.index("</span>", h.index('class="tk-title"')) + len("</span>"):]
+        assert after.startswith(f'<a class="btn ghost tk-sec" href="/secretary" role="button" data-sec aria-label="{label}" aria-pressed="false"'), after[:160]
+        # 툴팁 첫 줄은 머리 단추와 같은 꼴(판단 56) — 조수 화면이면 JS `paint` 가 「돌아가기 · <곳> — 단축키 …」로 고친다(전체 리뷰 Minor 2)
+        assert re.search(r'class="btn ghost tk-sec"[^>]*data-tip="조수 창(?: — 단축키 g 다음 \w+)?"', h), h[:600]
+        assert f'<span class="tslbl">{label}</span>' in h and '<i class="dot" aria-hidden="true" hidden></i>' in h
+    assert 'class="btn ghost tk-secpick" data-act="sec-pick" aria-haspopup="dialog" hidden>대화 고르기' in heads["sec"]
+    assert "tk-secpick" not in heads["plain"]
+    ui.set_slot(True)
+    try:
+        slot = _page(plain, monkeypatch)[1]
+    finally:
+        ui.set_slot(False)
+    assert "tk-sec" not in slot[slot.index('<header class="hd">'):slot.index("</header>")]
+
+
+def test_plain_issue_talk_keeps_its_send_menu_and_compose(monkeypatch):
+    """다른 이슈 대화는 바뀌지 않는다 — 보내는 때 메뉴는 지금 세 줄(`SEND_WHEN`), ⋮ 메뉴에 멈춤 줄이 없고, 임시 조수 붙박이가 없고,
+    작성 줄은 [칩][＋][글 칸][보내기] 그대로다. 조수·임시 조수 대화도 작성 줄에 단추를 더하지 않고, 임시 조수 대화의 메뉴는 지금 세 줄이다."""
+    conn = tracker.connect()
+    sec, temp = _sec_issues(conn)
+    plain = tracker.create(conn, "보통 이슈", size="S")
+    conn.commit()
+    page = _markup(_page(plain, monkeypatch)[1])
+    assert talkview._send_when_html() in page and "tk-lpsec" not in page
+    assert 'data-act="stop"' not in _menu(page)
+    for gone in ("tk-tfirst", "tk-tfold", "tk-closed", "tk-closedon", "data-role"):
+        assert gone not in page
+    for iid in (plain, sec, temp):
+        form = _sc_form(_page(iid, monkeypatch)[1])
+        row = form[:form.index("<textarea")]
+        assert set(re.findall(r'<button [^>]*class="([^"]+)"', row)) <= {"tk-who", "tk-plus"}
+    tpage = _markup(_page(temp, monkeypatch)[1])
+    assert talkview._send_when_html() in tpage and "tk-lpsec" not in tpage
+
+
+def test_secretary_send_menu_rows_in_order(monkeypatch):
+    """결정 25~27 — 조수 대화의 보내는 때 메뉴: 머리 「작업 중이다. 어떻게 보낼까」와 닫기, 접힌 「멈추고 보내기」(빨강)·「지금 끼워
+    넣기」, 「다른 방법」, 「임시 조수에게 보내기」, 셋이 찼을 때의 글(숨음), 맨 아래 「보내고 기다리기」. ⋮ 메뉴에는 「세션 끄기」
+    위에 숨은 멈춤 줄이 선다."""
+    import tempsec
+    conn = tracker.connect()
+    sec, temp = _sec_issues(conn)
+    page = _page(sec, monkeypatch)[1]
+    lp = page[page.index('<div class="tk-lp tk-lpsec"'):]
+    lp = lp[:lp.index('data-when="after"') + 200]
+    # 예약 발송 묶음·임시저장(이슈 #20289 빈칸 14)은 「다른 방법」과 「임시 조수에게 보내기」 사이 — 쉬는 조수면 지금 보내기 · 예약 발송 · 임시저장만
+    marks = ["작업 중이다. 어떻게 보낼까", 'data-lp="close"', '<div class="tk-lpx" hidden>',
+             'class="tk-lpi risk" role="menuitem" data-when="stop"', "멈추고 보내기", "조수가 하던 일을 세우고 읽는다",
+             'data-when="now"', "지금 끼워 넣기", 'data-lp="other"', "다른 방법",
+             'data-when="now" data-in="idle" hidden><b>지금 보내기</b>', "예약 발송", 'data-when="pick"', 'data-when="kept"',
+             'class="tk-lpi big" role="menuitem" data-when="temp"', "임시 조수에게 보내기", "임시 조수가 지금 시작한다",
+             f'<p class="tk-lpwhy" data-in="busy" hidden>{tempsec.FULL_TEXT}</p>', 'data-when="after"', "보내고 기다리기",
+             "조수가 하던 일을 끝내고 읽는다"]
+    at = [lp.index(m) for m in marks]
+    assert at == sorted(at)
+    for iid in (sec, temp):
+        menu = _menu(_page(iid, monkeypatch)[1])
+        assert menu.index('data-act="stop"') < menu.index('data-act="kill"')
+        assert '<button type="button" class="tk-mi risk tk-mg3 tk-mgp" role="menuitem" data-act="stop" hidden>' in menu
+
+
+def test_temp_talk_has_first_line_fold_and_closed_shape(monkeypatch):
+    """결정 35·36 — 임시 조수 대화: 흐름 위 첫 줄, 일하는 중이 아닐 때의 끝줄(상태 글 셋과 「부탁 접기」 — JS 가 고른다), 닫혔을 때 글
+    칸 자리의 한 줄과 「조수 대화로」(폰은 돌아가기가 나란히). 닫힌 임시 조수는 뿌리 `tk-closedon` 이고 흐름 조각은 `data-lock="closed"`
+    이며 그 잠금이 도장에 든다."""
+    conn = tracker.connect()
+    sec, temp = _sec_issues(conn)
+    page = _page(temp, monkeypatch)[1]
+    assert f'<p class="tk-tfirst">{talkview.TEMP_FIRST}</p><div class="sc-body">' in page
+    assert talkview.TEMP_FIRST == "조수가 작업 중일 때 받은 부탁 하나 — 끝나면 닫힌다"
+    fold = page[page.index('<div class="tk-tfold" hidden>'):]
+    for w, t in (("idle", "쉬고 있다. 더 시킬 것이 없으면 접는다"), ("wait", "답을 기다린다. 안 시킬 일이면 접는다"),
+                 ("gone", "결과 없이 끝났다. 글을 보내면 이어서 한다")):
+        assert f'<span class="tk-tft" data-w="{w}" hidden>{t}</span>' in fold
+    assert '<button type="button" class="btn ghost" data-act="fold">부탁 접기</button>' in fold
+    closed = page[page.index('<div class="tk-closed" hidden>'):page.index('<form id="sc-form-')]
+    assert "끝난 대화다. 이어서 시킬 말은 조수에게 보낸다." in closed and 'data-t="사진 {n}장은 임시 조수 대화에 있다"' in closed
+    assert 'data-act="sec-leave"' in closed and f'href="/secretary/{sec}">' in closed and "조수 대화로" in closed
+    assert "tk-closedon" not in _root_tag(page)
+    _code, h_open = talkview.render_flow(conn, temp, sid="", token="t", agents={}, registry=[])
+    stamp_open = re.search(r'data-stamp="([^"]+)"', h_open)[1]
+    assert 'data-lock="closed"' not in h_open
+    tracker.update(conn, temp, state="done", end_kind="완료")
+    conn.commit()
+    page2 = _page(temp, monkeypatch)[1]
+    assert 'class="sc talk tk-closedon"' in _root_tag(page2) and '<div class="tk-closed"><p>' in page2
+    _code, h = talkview.render_flow(conn, temp, sid="", token="t", agents={}, registry=[])
+    assert 'data-lock="closed"' in h and re.search(r'data-stamp="([^"]+)"', h)[1] != stamp_open
+    _code, hs = talkview.render_flow(conn, sec, sid="", token="t", agents={}, registry=[])
+    assert 'data-lock="closed"' not in hs
+
+
+def test_secretary_flow_lists_given_rows():
+    """결정 31 — 조수 대화 조각은 임시 조수에게 준 행을 `data-given="<mid>:<자식>"` 로 싣는다(보낸 기기가 그 대화로 넘어간다). 준 행이
+    없으면 속성이 없다."""
+    conn = tracker.connect()
+    sec, temp = _sec_issues(conn)
+    _code, h0 = talkview.render_flow(conn, sec, sid="", token="t", agents={}, registry=[])
+    assert "data-given" not in h0
+    cid = tracker.add_session_chat(conn, sec, "", "m77", "socket", "디스크 정리", [], state="temp")
+    tracker.set_session_chat_state(conn, cid, "given", child_id=temp)
+    conn.commit()
+    _code, h = talkview.render_flow(conn, sec, sid="", token="t", agents={}, registry=[])
+    assert f'data-given="m77:{temp}"' in h
+
+
+def test_flow_root_carries_open_decision_ids_and_moves_when_one_is_answered():
+    """조각 뿌리 `data-decs` 는 이 이슈의 열린 결정 id(이슈 #20252) — 펴 둔 결정 카드가 다른 기기에서 답한 것을 알아채는 재료다.
+    답하면 도장이 바뀌어 새 조각이 오고 그 조각의 `data-decs` 에서 빠진다."""
+    import issues
+    conn = tracker.connect()
+    iid = tracker.create(conn, "결정 둘", size="S")
+    _code, h = talkview.render_flow(conn, iid, sid="", token="t", agents={}, registry=[])
+    assert 'data-decs="" ' in h
+    for q in ("A 로 갈까 B 로 갈까", "C 로 갈까 D 로 갈까"):
+        t = f"{tracker.DECISION_PREFIX} {q}"
+        issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, t), t)
+    conn.commit()
+    dids = sorted(r["id"] for r in tracker.decisions(conn, iid, state="open"))
+    assert len(dids) == 2
+
+    def stamp():
+        return talkview.flow_stamp(conn, iid, sid="", frm="", before="", session="", registry=[], agents={}, memo={})
+    st0 = stamp()
+    _code, h = talkview.render_flow(conn, iid, sid="", token="t", agents={}, registry=[])
+    assert f'data-decs="{dids[0]},{dids[1]}" ' in h
+    tracker.answer_decision(conn, dids[0], answer="A", by="test")
+    conn.commit()
+    _code, h = talkview.render_flow(conn, iid, sid="", token="t", agents={}, registry=[])
+    assert stamp() != st0 and f'data-decs="{dids[1]}" ' in h
+
+
+# ── 이 대화에서 찾기(이슈 #20301) ──────────────────────────────────────────────────────────────────────────────
+
+def test_find_button_sits_right_after_the_faces_tabs(monkeypatch):
+    """판단 14 — 데스크톱 머리 줄 「정보·대화」 탭 뒤 첫 단추, `find_in_page` 아이콘만, 이름 「이 대화에서 찾기」(툴팁 끝 키 `f` 는 키 표
+    `ACTS`). 폰 머리 줄에서는 숨는다(＋ 서랍 칸이 같은 일)."""
+    import keytable
+    _iid, page = _messenger_page(monkeypatch)
+    head = page[page.index('<header class="hd">'):page.index("</header>")]
+    btn = (f'<button type="button" class="btn ghost tk-find" data-act="find" data-tip="이 대화에서 찾기" aria-label="이 대화에서 찾기" '
+           f'aria-haspopup="dialog" aria-expanded="false">{ui.icon("find_in_page")}</button>')
+    assert head.count(btn) == 1
+    assert head.index("</nav>") < head.index(btn) < head.index("tk-tl")
+    assert head[head.index("</nav>") + len("</nav>"):].startswith(btn)
+    assert ("#sessionchat .tk-find", "f", "") in keytable.ACTS
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    phone = css[css.index(_PHONE_HEAD):]
+    assert "#sessionchat.talk>.hd>.tk-find" in phone[:phone.index("{display:none}")]
+
+
+def test_find_nav_slot_menu_row_and_script(monkeypatch):
+    """판단 24·31 — 찾은 곳 오가기 줄 그릇은 내 글 오가기 줄 바로 뒤(안은 JS 가 짓는다), ⋮ 「이 대화에서 찾기」 줄은 그대로 서고
+    (누르면 새 판 — `web/talkmenu.js` 는 찾기 판이 없을 때만 통합 검색 창으로), 찾기 스크립트는 내 글 오가기 뒤에 실린다."""
+    _iid, page = _messenger_page(monkeypatch)
+    assert ('<div class="tk-mnav" role="group" aria-label="내 글" hidden></div>'
+            '<div class="tk-fnav" role="toolbar" aria-label="찾은 곳 오가기" hidden></div>') in page
+    menu = page[page.index('<div class="tk-menu"'):]
+    assert f'data-act="find">{ui.icon("find_in_page")}<span class="l">이 대화에서 찾기</span></button>' in menu
+    assert page.index(ui.TALKMINE_JS) < page.index(ui.TALKFIND_JS) < page.index(ui.TALKDRAWER_JS)
+    assert "if (!root.tkFind && window._sw && window._sw.open) window._sw.open('page');" in ui.TALKMENU_JS
+
+
+def test_dock_ph_of_a_round_ended_by_a_login_cut():
+    """로그인 끊김으로 끝난 회차는 「계정을 바꾼 뒤 보내면」(이슈 #20290) — 로그인이 이미 바뀌어 곧 깨울 때와 한도는 옛 글이다."""
+    import limitcase
+    th = {"n": 3}
+    wait = limitcase.Case("console", "login", None, False, "auto", "계정 바뀌면 깨움", "", "")
+    assert talkview.dock_ph({"nl": {"kind": "gone", "case": wait}}, th, "", None) == talkview.PH_LOGIN
+    assert talkview.dock_ph({"nl": {"kind": "gone", "case": wait}}, th, "", None, short=True) == "계정 바꾼 뒤 보낸다"
+    soon = wait._replace(soon=True, tail="곧 깨움")
+    assert talkview.dock_ph({"nl": {"kind": "gone", "case": soon}}, th, "", None, short=True) == "보내면 이어 띄운다"
+    lim = wait._replace(why="limit")
+    assert talkview.dock_ph({"nl": {"kind": "gone", "case": lim}}, th, "", None, short=True) == "보내면 이어 띄운다"

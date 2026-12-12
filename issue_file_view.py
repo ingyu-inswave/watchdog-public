@@ -11,7 +11,6 @@ import urllib.parse
 
 import issue_file
 import prompt_pieces
-import teamrange
 import tracker
 import ui
 from config import OPS_SVC_BASE
@@ -25,12 +24,17 @@ def body(conn, iid, fid, **wait):
     서버에서 받는다(`teampull.fetch_now`, 끊김 동안은 기다리지 않는다). 못 받아도 줄은 남아 다시 열면 다시 받는다.
     `wait` 는 `fetch_now` 의 `timeout` 이다(그림은 `IMG_WAIT`)."""
     data = issue_file.read(conn, iid, fid)
-    if data is not None or tracker.teamsync_for_issue(conn, iid) is None or not teamrange.is_team_id(conn, "issue_file", fid) \
-            or tracker.get_file(conn, iid, fid) is None:
+    if data is not None or not ensure_local(conn, iid, fid, **wait):
         return data
-    import teampull          # 합류한 콘솔만 싣는다
-    teampull.fetch_now(conn, "file", fid, **wait)
     return issue_file.read(conn, iid, fid)      # 같은 첨부를 여는 다른 요청이 먼저 받았을 수도 있다
+
+
+def ensure_local(conn, iid, fid, **wait):
+    """그 이슈 소속 첨부의 본문 파일이 디스크에 없으면 팀 서버에서 받는다 → 받았나(`tracker.fetch_team_blob`). 본문을 읽지
+    않는다 — 음성·영상(`/file/<f>/media`, 이슈 #20129)은 파일을 통째로 메모리에 올리지 않고 구간으로 낸다."""
+    if tracker.get_file(conn, iid, fid) is None:
+        return False
+    return tracker.fetch_team_blob(conn, "file", iid, fid, issue_file.path_for(iid, fid), **wait)
 
 
 def handle_upload(iid, form_fields, form_files):
@@ -54,7 +58,7 @@ def handle_upload(iid, form_fields, form_files):
 
     설명(`note`, 이슈 #1288)은 `upload_notes` 가 파일마다 짝짓는다.
 
-    기술지원·상시 비서 이슈(`sessionchat.forwards`, 이슈 #2022·#20111)에 사람이 화면에서 올린 것(출처 `web`)이면 이번 제출에 저장된
+    기술지원·조수 이슈(`sessionchat.forwards`, 이슈 #2022·#20111)에 사람이 화면에서 올린 것(출처 `web`)이면 이번 제출에 저장된
     파일들을 그 이슈의 산 세션에 넘긴다(`sessionchat.forward` — 이름·경로·설명). 넘기기 실패는 저장을 막지 않는다."""
     kind, got = _upload(iid, form_fields, form_files)
     if kind == "none":
@@ -111,7 +115,7 @@ def _upload(iid, form_fields, form_files, once=False):
         results, saved = issue_file.store_files(conn, iid, [f for f, _n in new], [n for _f, n in new], evidence=evidence)
         results += [(f["filename"], True, "") for f in form_files if f["filename"] in have]
         if saved and tracker.src_kind_now() == "web":
-            # 기술지원·상시 비서 이슈(이슈 #2022·#20111) — 사람이 첨부 카드로 올린 파일은 산 세션에 새 턴으로 넘긴다(경로를 본문에).
+            # 기술지원·조수 이슈(이슈 #2022·#20111) — 사람이 첨부 카드로 올린 파일은 산 세션에 새 턴으로 넘긴다(경로를 본문에).
             # 늦은 import — sessionchat 이 이 모듈을 싣는다. 실패는 `forward` 가 로그 한 줄로 삼킨다.
             import sessionchat
             sessionchat.forward(conn, iid, files=saved)

@@ -45,6 +45,8 @@ CHANGES_LIMIT_MAX = 1000
 VERSION_LAG_KEY = "team.version_lag"          # 판 D 3.2 의 허용 폭 — 값 검사와 기본값은 `server/settings.py` 의 표
 WWW_AUTH = (("WWW-Authenticate", "Bearer"),)
 REPO_TAG = "repo:"
+# 「저장소 없음」 표지(콘솔 `repos.NO_REPO`, 이슈 #20179) — 저장소 키가 아니다. 서버는 콘솔 모듈을 import 하지 않아 글자로 둔다.
+NO_REPO = "none"
 
 # 만들기·고치기가 받는 이슈 칸(2.3 「행의 칸」) — 나머지는 서버가 채운다.
 ISSUE_FIELDS = ("title", "body", "state", "prio", "kind", "size", "tags", "due", "end_kind", "owner",
@@ -397,7 +399,7 @@ def team_refs(conn, ids):
 
 def tag_repos(tags):
     return [t.strip()[len(REPO_TAG):].strip() for t in (tags or "").split(",")
-            if t.strip().startswith(REPO_TAG) and t.strip()[len(REPO_TAG):].strip()]
+            if t.strip().startswith(REPO_TAG) and t.strip()[len(REPO_TAG):].strip().lower() not in ("", NO_REPO)]
 
 
 def team_bound(conn, tags, pids):
@@ -812,6 +814,28 @@ def set_todo(ctx, tid):
     return run_write(ctx, op_id, raw, src, work)
 
 
+# ── 사내 로그인 코드(이슈 #20219 판 2) ────────────────────────────────
+
+def post_login_code(ctx):
+    """`POST /login-code` — 콘솔이 사내 주소 로그인에 쓸 60초 일회용 코드를 받는다. 일지·`op_id` 없는 쓰기다(코드 행은
+    동기화 대상이 아니다). 차례: 본문(400·415) → 서버 스위치(403 `relay_off`) → 이 토큰이 「도메인으로 열기」 허용
+    토큰인가(403 `relay_not_allowed`, 연결 받기 `relay._admit` 와 같은 판정) → 사내 주소가 있는가(404 `lan_off`)."""
+    from server import conf, relay, webauth
+    _raw, body = ctx.json(("state",), required=("state",))
+    state = body["state"]
+    if not isinstance(state, str) or not webauth.STATE_RE.fullmatch(state):
+        raise bad_request("state 는 32~128자의 [A-Za-z0-9_-] 다", ["state"])
+    if not relay.enabled(ctx.conn):
+        raise ApiError(403, "relay_off", "팀 서버의 「도메인으로 열기」 스위치가 꺼져 있다")
+    if relay.grant_of(ctx.conn, ctx.who.user_id) != ctx.who.token_id:
+        raise ApiError(403, "relay_not_allowed", "포털에서 이 PC 의 「도메인으로 열기」를 허용하지 않았다")
+    if not conf.lan_url():
+        raise ApiError(404, "lan_off", "이 팀 서버에는 사내 주소(server.lan_url)가 없다")
+    code = webauth.code_issue(ctx.conn, ctx.who.user_id, ctx.who.token_id, state)
+    return json_response(200, {"code": code, "expires_in": webauth.CODE_SECONDS},
+                         headers=(("Cache-Control", "no-store"),))
+
+
 # ── 라우트 ────────────────────────────────────────────────────────────
 
 def _table():
@@ -889,4 +913,5 @@ def routes():
         Route("POST", f"{API}/issues/", endpoint(_dispatcher("POST")), prefix=True,
               max_bytes=blobs.max_body(), name="issue-write"),
         Route("POST", f"{API}/todos/", endpoint(_dispatcher("POST")), prefix=True, name="todo-write"),
+        Route("POST", f"{API}/login-code", endpoint(post_login_code), name="login-code"),
     ]

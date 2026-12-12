@@ -74,11 +74,10 @@ def _rule_body(css, selector, start=0):
 
 
 def _root_tokens(dark):
-    """라이트(`:root{` 첫 블록) 또는 다크(prefers-color-scheme 블록 안) 토큰."""
+    """라이트(`:root{` 첫 블록) 또는 다크(뿌리 `data-scheme=dark` 블록 — 이슈 #20317) 토큰."""
     if dark:
-        blk = media_block(CSS, "@media (prefers-color-scheme:dark){")
-        body = blk[blk.index(":root{") + 6:]
-        body = body[:body.index("}")]
+        i = CSS.index(":root[data-scheme=dark]{")
+        body = CSS[i + len(":root[data-scheme=dark]{"):CSS.index("}", i)]
     else:
         i = CSS.index(":root{")
         body = CSS[i + 6:CSS.index("}", i)]
@@ -482,7 +481,7 @@ def test_g4_5_code_search_toggles_are_44px_and_the_case_select_is_16px():
     base = CSS.index("\n.codefind .tbtn{")
     i = CSS.index(".codefind .tbtn{height:44px;min-width:44px}")
     assert i > base and "pointer:coarse" in _media_of(CSS, ".codefind .tbtn{height:44px")
-    sel = re.search(r"\.codefind select\.tbtn\{font-size:16px\}", CSS)
+    sel = re.search(r"\.codefind select\.tbtn\{font-size:max\(16px, calc\(16px \* var\(--uz, 1\)\)\)\}", CSS)
     assert sel and "pointer:coarse" in _media_of(CSS, sel.group(0))
 
 
@@ -604,7 +603,7 @@ def test_g5_8_codebar_label_font_does_not_shrink_the_context_select():
     diff 맥락 select 가 12px — iOS 포커스 확대가 되살아났다. 라벨용 규칙을 select 밖으로."""
     assert "\n.codebar .opt{" not in CSS
     body = _rule_body(CSS, ".codebar .opt:not(select)")
-    assert _decls(body).get("font-size") == "12px"
+    assert _decls(body).get("font-size") == "calc(12px * var(--uz, 1))"
 
 
 # ── G5-14 부제 마디 ─────────────────────────────────────────────────────────

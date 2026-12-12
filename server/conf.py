@@ -9,10 +9,16 @@
 안에서 이 절은 서버 사이트의 주소를 뜻한다. 다만 기본값이 다르다: 포트 8098(콘솔 8097 과 한 호스트에 함께 뜬다),
 `cookie_secure` 참(서버는 늘 역프록시 https 뒤다). `config` 의 같은 이름 값은 콘솔 몫 기본이라 서버는 읽지 않는다.
 
-이 모듈은 `os`·`sitecfg`·`config.base_path_problem` 만 쓴다 — `env_defaults()` 앞에서 실릴 수 있어야 해서
-`tracker` 를 import 하지 않는다(`config` 는 import 때 사이트를 읽으므로 함수 안에서만 싣는다)."""
-import os
+사내 주소(이슈 #20219 판 2)는 `[server] lan_url` 이다 — 같은 서버를 사내 망 주소로도 여는 경우의 접두 포함 주소. 요청의
+`Host` 가 그 주소면 사내 출처(`origin_for`)로 본다.
 
+이 모듈은 `os`·`urllib.parse`·`sitecfg`·`relayproto`·`config.base_path_problem` 만 쓴다 — `env_defaults()` 앞에서
+실릴 수 있어야 해서 `tracker` 를 import 하지 않는다(`config` 는 import 때 사이트를 읽으므로 함수 안에서만 싣는다.
+`relayproto` 는 표준 라이브러리만 쓰고 import 때 아무것도 읽지 않아 머리에서 실어도 된다)."""
+import os
+import urllib.parse
+
+import relayproto
 import sitecfg
 
 STATE_DIR = os.path.join("~", ".watchdog-server")
@@ -75,3 +81,57 @@ def public_url():
     host = bind().strip("[]")
     host = f"[{host}]" if ":" in host else host
     return f"http://{host}:{port()}{base_path()}"
+
+
+# ── 사내 주소(이슈 #20219 판 2) ───────────────────────────────
+
+def lan_url():
+    """`[server] lan_url` 을 `relayproto.clean_base` 로 거른 값(끝 `/` 없음) — 없으면 빈 값. 있는데 꼴이 틀리면(문자열이
+    아님 포함) SiteError(`base_path` 처럼 `app.start_problem` 이 띄우기 전에 부른다)."""
+    v = sitecfg.get("server.lan_url")
+    if v is None or v == "":
+        return ""
+    good = relayproto.clean_base(v)
+    if not good:
+        raise sitecfg.SiteError(f"site.toml 의 server.lan_url 은 사용자 정보·질의·조각 없는 http(s) 절대 주소여야 한다 — "
+                                f"{sitecfg.site_path()}: {v!r}")
+    return good
+
+
+def lan_origin():
+    """사내 주소의 origin(`scheme://호스트[:포트]`) — 사내 주소가 없으면 빈 값."""
+    return relayproto.origin_of(lan_url())
+
+
+_DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+def _host_port(netloc, scheme):
+    """`호스트[:포트]` 글 → (소문자 호스트, 포트) — 포트가 없으면 스킴 기본. 꼴이 틀리면 None."""
+    if (not isinstance(netloc, str) or not netloc or any(not 0x21 <= ord(c) <= 0x7E for c in netloc)
+            or any(c in netloc for c in "@/?#\\")):
+        return None
+    try:
+        u = urllib.parse.urlsplit("//" + netloc)
+        port = u.port
+    except ValueError:
+        return None
+    if not u.hostname:
+        return None
+    return u.hostname.lower(), port if port is not None else _DEFAULT_PORT.get(scheme)
+
+
+def is_lan_host(host):
+    """요청 `Host` 머리 글이 사내 주소의 호스트·포트와 같나 — 호스트는 소문자로, 없는 포트는 스킴 기본(80·443)으로 견준다.
+    사내 주소가 없거나 `host` 가 비었으면(`None` 포함) False."""
+    lan = lan_url()
+    if not lan or not host:
+        return False
+    u = urllib.parse.urlsplit(lan)
+    want = _host_port(u.netloc, u.scheme)
+    return want is not None and _host_port(host, u.scheme) == want
+
+
+def origin_for(host):
+    """요청이 들어온 출처 — `Host` 가 사내 주소면 `lan_origin()`, 아니면 공개 주소의 origin."""
+    return lan_origin() if is_lan_host(host) else relayproto.origin_of(public_url())

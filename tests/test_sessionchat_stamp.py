@@ -3,6 +3,7 @@ import time
 import sessionchat
 import sessionchat_data as sd
 import tracker
+import transcript
 import transcript_data as td
 
 
@@ -12,7 +13,8 @@ def test_new_rows_are_sent_and_every_row_comes_back(conn):
         tracker.add_session_chat(conn, iid, sd.SID, f"c0000000{i}", "socket", str(i), [])
     rows = tracker.session_chats(conn, iid, sd.SID)
     assert len(rows) == 10 and rows[0]["state"] == "sent" and rows[0]["updated"] == rows[0]["created"]
-    assert [c for c, _ in tracker._MIGRATE_COLS["issue_session_chat"]] == ["state", "reason", "resend_of", "updated"]
+    assert [c for c, _ in tracker._MIGRATE_COLS["issue_session_chat"]] == ["state", "reason", "resend_of", "updated",
+                                                                              "child_id", "once", "due", "via"]
 
 
 def test_stamp_moves_on_each_source_and_keeps_still_otherwise(conn, tmp_path):
@@ -75,8 +77,8 @@ def test_perm_deadline_moves_the_stamp_once_without_any_write(conn, tmp_path):
 
 
 def test_stamp_moves_when_only_a_background_subagent_writes(conn, tmp_path):
-    """I4 S4 — 부모 기록이 그대로여도 배경 서브에이전트 기록이 바뀌면 도장이 움직인다(설계 5.2 서브에이전트 줄 —
-    안 움직이면 기다림이 안 깨 「배경 서브에이전트 … › 도구」 줄이 20초 304 뒤에 굳는다)."""
+    """I4 S4 — 부모 기록이 그대로여도 하위 에이전트 기록이 바뀌면 도장이 움직인다. 안 움직이면 기다림이 안 깨 뿌리 신호의 하위 작업
+    값(`subs`·`bg`)이 20초 304 뒤에 굳는다."""
     iid = sd.issue_with_session(conn)
     path = tmp_path / f"{sd.SID}.jsonl"
     path.write_text(td.lines([td.answer("x")]))
@@ -89,6 +91,36 @@ def test_stamp_moves_when_only_a_background_subagent_writes(conn, tmp_path):
         f.write(td.lines([td.tool_result("s1")]))
     assert (path.stat().st_mtime_ns, path.stat().st_size) == (main_stat.st_mtime_ns, main_stat.st_size)
     assert st() != a
+
+
+def test_stamp_moves_with_waiting_agent(conn, tmp_path, monkeypatch):
+    """자기 명령을 기다리며 선 하위 에이전트는 meta 가 `finished` 라 `transcript.subagent_stamp` 에 없다 — 깨어나 쓰기 시작하면 대화 화면의
+    도장(`talkview.flow_stamp`)이 그 기록을 따로 봐서 움직인다(이슈 #20124)."""
+    import talk_data as tk
+    import talkview
+    iid = tracker.create(conn, "기다림", size="S")
+    s1, b1 = tk.session(conn, iid, 0, n=1)
+    main = tk.transcript(tmp_path, monkeypatch, s1, [
+        td.turn_user("일", "p1", ts=tk.z(1)), td.tool_use("Agent", "toolu_a1", {"prompt": "해라"}, ts=tk.z(2)),
+        td.task_note("a1", tk.z(5), summary='Agent "리뷰" is waiting on its own background work')])
+    say = td.answer("기다린다", ts=tk.z(4))
+    say["message"]["stop_reason"] = "end_turn"
+    sub = td.subagent(main.parent, s1, "a1", [td.turn_user("해라", "p2", ts=tk.z(2)), *td.shell("b1", tk.z(3)), say],
+                      desc="리뷰", finished=True)
+    reg = [sd.reg(sid=s1, bg=b1, status="shell", started_at=tk.ms(0))]
+
+    def flow(stamp_in=""):
+        return talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=reg, stamp_in=stamp_in)
+
+    def stamp():
+        return talkview.flow_stamp(conn, iid, sid=s1, frm="", before="", session="", registry=reg, agents={}, memo={})
+    assert transcript.subagent_stamp(str(main)) == ()
+    flow()
+    a = stamp()
+    assert stamp() == a and flow(a) == (304, "")
+    with open(sub, "a") as f:
+        f.write(td.lines([dict(td.tool_use("Bash", "s2", ts=tk.z(9)), isSidechain=True)]))
+    assert stamp() != a
 
 
 def test_issue_stamp_moves_when_only_another_session_of_the_issue_starts_waiting(conn, tmp_path):

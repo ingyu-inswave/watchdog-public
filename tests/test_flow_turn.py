@@ -39,7 +39,7 @@ def _t(iid, turn, state="doing", **kw):
 # ── 구획과 글 ───────────────────────────────────────────────────────────────
 
 def test_reserved_bucket_stands_between_running_and_done():
-    assert [b for b, _n, _m in flow.BUCKETS] == ["me", "run", "resv", "done", "wait"]
+    assert [b for b, _n, _m in flow.BUCKETS] == ["me", "run", "lim", "resv", "done", "wait"]
     assert ("resv", "예약", "정한 때에 관제소가 띄웁니다") in flow.BUCKETS
 
 
@@ -254,8 +254,8 @@ def test_unknown_sessions_never_make_my_turn(board, notes, stale):
 
 
 def test_hidden_member_row_knows_its_sessions(board):
-    """사슬의 표시 이슈 뒤에서 제 행으로 선 구성원도 세션 사실을 싣는다 — 빠지면 밀어 대화로 가는 길이 안 선다(이슈 #20027).
-    세션이 끝났으니(산 세션 목록에 없다) 누르면 정보다(이슈 #20090)."""
+    """사슬의 표시 이슈 뒤에서 제 행으로 선 구성원도 세션 사실을 싣는다 — 빠지면 눌러도 밀어도 대화로 안 간다(이슈 #20027).
+    안 끝난 이슈라 세션이 끝났어도 누르면 대화다(이슈 #20145). 끝난 행 재료 없이 모아도 같다."""
     c = tracker.connect()
     a = tracker.create(c, "앞", size="S")
     b = tracker.create(c, "뒤", size="M", parent_id=a, body=_ledger("상태: 끝남 abc1234"))
@@ -263,13 +263,14 @@ def test_hidden_member_row_knows_its_sessions(board):
     tracker.update(c, a, state="doing")
     got = flow.collect(c, branches=False, done_facts=True)
     assert [i["id"] for i in got["issues"]] == [a] and list(got["member_issues"]) == [b]
-    row = _by(_build(c, done_facts=True), b)
-    assert row["bucket"] == "me" and row["sess_n"] == 1 and fv.had_session(row) and not fv.taps_talk(row)
-    assert row["talk_href"] == f"/issues/{b}/talk#s-11110000"
+    for done_facts in (True, False):
+        row = _by(_build(c, done_facts=done_facts), b)
+        assert row["bucket"] == "me" and row["sess_n"] == 1 and fv.had_session(row) and fv.taps_talk(row)
+        assert fv.row_href(row) == row["talk_href"] == f"/issues/{b}/talk#s-11110000"
 
 
 def test_reserved_doing_member_is_not_a_member_stall(board):
-    """표시 이슈가 아닌 진행 구성원도 예약이면 지금 화면의 멈춤이 아니다."""
+    """표시 이슈가 아닌 진행 구성원도 예약이면 멈춤 갈래(`now="stall"`)가 아니다."""
     c = tracker.connect()
     a = tracker.create(c, "앞", size="S")
     b = tracker.create(c, "뒤", size="M", parent_id=a, body=_ledger(f"상태: 기다림 {_day(6)} — 재기"))
@@ -280,6 +281,10 @@ def test_reserved_doing_member_is_not_a_member_stall(board):
 
 # ── 그림 ────────────────────────────────────────────────────────────────────
 
+def _keys(row):
+    return [k for k, _h in fv.panel_lines(row, token="T", phone=True)]
+
+
 def _html(row):
     return fv.row_html(row, token="T", now=NOW)
 
@@ -287,9 +292,10 @@ def _html(row):
 def test_reserved_row_draws_the_date_in_accent_and_does_not_slide():
     r = _one([_t(1, RESV, "hold")])
     h = _html(r)
-    assert '<span class="nw-k st-acc">예약 10-20</span> · 뜨면 먼저: 조건' in h
+    assert '<span class="nw-k st-mute">예약 10-20 · 뜨면 먼저: 조건</span>' in h      # 기다림 — 회색 시계(이슈 #20145 r2 6절)
+    assert 'aria-label="기다림"' in h
     assert "data-swipe-go" not in h and "/sessions/launch" not in h
-    assert h.count(fv.SHEET_OPEN) == 1 and ">열기" not in h.split('class="rp-acts"')[1]
+    assert _keys(r)[:1] == ["resv"] and "launch" not in _keys(r)          # 예약 창 둘이 세션 묶음 맨 앞이고 띄우기 줄은 없다
 
 
 def test_list_draws_the_reserved_section_with_its_count():
@@ -298,15 +304,16 @@ def test_list_draws_the_reserved_section_with_its_count():
     assert 'id="wf-g-resv" aria-label="예약"' in h and '<i class="wf-dot resv"' in h
     assert fv.subtitle(got) == "내 차례 1 · 진행 중 0 · 예약 1 · 최근 끝남 0 · 대기 0"
     close = h.split('id="wf-g-me"')[1].split("</section>")[0]
-    assert '<span class="nw-k st-warn">닫을 차례</span> · 3판 모두 끝남' in close
-    assert "/sessions/launch" not in close and "#launch" not in close
+    assert '<span class="nw-k st-warn">닫을 차례</span>' in close and "3판 모두 끝남" not in close     # r2 7절 「닫을 차례」
+    assert "/sessions/launch" not in close and fv.panel_primary(next(r for r in got if r["iid"] == 2))[0] == "info"      # 채운 단추는 띄우기가 아니다
 
 
-@pytest.mark.parametrize("turn,want", [
-    (RESV, '>예약 10-20</span> · 뜨면 먼저: 조건<'), (WAIT, '>예약</span> · #9 머지되면<'),
-    (B1, '>내 차례</span> · 띄울 차례 · 자동 발사가 막힘<')])
-def test_pinned_rows_say_the_word_once(turn, want):
-    import now_view
+@pytest.mark.parametrize("turn,want,talk", [
+    (RESV, '>예약 10-20</span> · 뜨면 먼저: 조건<', 'st-mute">예약 10-20 · 뜨면 먼저: 조건<'),
+    (WAIT, '>예약</span> · #9 머지되면<', 'st-mute">예약 · #9 머지되면<'),
+    (B1, '>내 차례</span> · 띄울 차례 · 자동 발사가 막힘<', 'st-bad">자동 발사가 막힘 4일 6시간 전<')])
+def test_pinned_rows_say_the_word_once(turn, want, talk):
+    """대화 목록 고정 줄은 「단계 낱말 · 까닭」(이슈 #20145 r2 9절 — 단계 재료 없이 지은 행은 까닭만). 옛 「지금」 고정 행은
+    판 2 로 걷었다."""
     r = _one([_t(1, turn)])
-    assert want in fv._talk_top_row(r, None, pin=True)
-    assert want in now_view._pin_row(r, "T")
+    assert talk in fv._talk_top_row(r, None, pin=True)

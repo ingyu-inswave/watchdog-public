@@ -24,23 +24,24 @@ from spk import identify
 
 # 업로드할 관제소 주소 — 관제소 config 의 `OPS_SVC_BASE`(site.toml `[console] url`, 이슈 #1051).
 CONSOLE = os.environ.get("SPK_CONSOLE") or identify._wd_config().OPS_SVC_BASE
-TOKEN_FILE = os.path.expanduser("~/.watchdog/token")
-LOG = os.path.expanduser("~/.watchdog/stt-audio-ingest.log")
+_WD_HOME = identify.WD_HOME   # 관제소 상태 뿌리(이슈 #20204) — identify 가 정한다
+TOKEN_FILE = os.path.join(_WD_HOME, "token")
+LOG = os.path.join(_WD_HOME, "stt-audio-ingest.log")
 # 처리 완료 이력 — **업로드 성공만** 이 재시도를 닫는다. inbox 파일 존재로 닫으면
 # pull 후 실패한 녹음이 영구 유실된다(stt-ingest 의 SEEN 패턴과 같은 이유).
-SEEN_FILE = os.path.expanduser("~/.watchdog/stt-audio-seen")
+SEEN_FILE = os.path.join(_WD_HOME, "stt-audio-seen")
 # 제외하고 넘긴 녹음 — **로그 중복 제거 전용**이지 처리 게이트가 아니다.
 # 5분 timer 가 같은 줄을 하루 288번 쌓지 않게만 쓴다. 나중에 이름을 붙이면
 # stem 이 달라져 이 집합에 안 걸리므로(그리고 소급 상한 안이면) 바로 수거된다.
-SKIPPED_FILE = os.path.expanduser("~/.watchdog/stt-audio-skipped")
+SKIPPED_FILE = os.path.join(_WD_HOME, "stt-audio-skipped")
 # 폴더별 마지막 목록 결과 — 전이가 있을 때만 로그를 남기기 위한 상태(로그 전용).
-DIR_STATE_FILE = os.path.expanduser("~/.watchdog/stt-audio-dirs.json")
+DIR_STATE_FILE = os.path.join(_WD_HOME, "stt-audio-dirs.json")
 # pull 이 실패한 녹음 — 알림 중복 제거 전용(처리 게이트 아님).
-PULL_FAIL_FILE = os.path.expanduser("~/.watchdog/stt-audio-pullfail")
+PULL_FAIL_FILE = os.path.join(_WD_HOME, "stt-audio-pullfail")
 # 전사 시도 횟수(stem → 횟수). 처리 게이트가 아니라 **순서와 알림**에만 쓴다 —
 # 되풀이 실패는 뒤로 밀고(앞 건이 죽어 뒤가 통째로 막히는 걸 끊는다), 문턱에서
 # 한 번 알린다. 게이트로 쓰면 되살릴 수 없는 회의가 조용히 버려진다.
-ATTEMPT_FILE = os.path.expanduser("~/.watchdog/stt-audio-attempts.json")
+ATTEMPT_FILE = os.path.join(_WD_HOME, "stt-audio-attempts.json")
 # 이 횟수째 시도에서 '되풀이 실패' 를 한 번 알린다. 2026-09-17 실측으로는 45분
 # 타임아웃 루프가 21시간(28주기) 동안 알림 없이 돌았다.
 #
@@ -76,9 +77,9 @@ def _retention_days(default=7.0):
 
 RETENTION_DAYS = _retention_days()
 MEETINGS_DIR = os.environ.get("WATCHDOG_MEETINGS_DIR",
-                              os.path.expanduser("~/.watchdog/meetings"))
+                              os.path.join(_WD_HOME, "meetings"))
 INBOX_DIR = identify.AUDIO_DIRS[1]
-CACHE_DIR = os.path.expanduser("~/.watchdog/spk-cache")
+CACHE_DIR = os.path.join(_WD_HOME, "spk-cache")
 DONE_STATUS = "완료"
 # 녹음기·통화 녹음이 파일명에 박는 자동 생성 시각. 앞뒤 숫자 경계(lookaround)가
 # 없으면 전화번호 꼬리를 시각으로 오인한다 — 예(번호는 가짜) `통화 녹음 01000000000_260528_100622`

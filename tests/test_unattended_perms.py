@@ -9,7 +9,7 @@
 규칙은 하나다 — **`run_claude` 호출부는 권한을 스스로 말한다**: `once=True`
 (`-p` 1턴 — 그 여섯 경로의 권한 모드는 이번 판 범위 밖, 별도 판정) 이거나
 `skip_perms`/`perm_mode` 키워드를 명시한다. 이슈 카드처럼 사람이 고르는 자리는 변수를 넘기면 되고,
-무인 4경로(배치·머지 수리·`/claude-run`·ntfy)는 리터럴 `True` 여야 한다.
+무인 3경로(배치·머지 수리·`/claude-run`)는 리터럴 `True` 여야 한다.
 소스 스캔인 이유: 다섯 번째 경로가 생길 때 그 경로만 빠뜨리는 것이 정확히
 이번 결함의 모양이라, 경로별 행동 테스트만으로는 새 경로를 못 잡는다.
 """
@@ -19,13 +19,9 @@ import pathlib
 from helpers import module_sources
 
 WD = pathlib.Path(__file__).resolve().parents[1]
-UNATTENDED = {"batch.py", "merge_worker.py", "console.py", "subexec.py"}
-# `subexec.py` 는 개인 home 플러그인(개인 묶음 `config.PERSONAL_SRC`)이다 — 개인 묶음이 없는 작업 체크아웃 밖
-# 사본(공개 레포)에서만 핵심 셋을 잰다(4단계 판 A · 이슈 #2294 판 A, `helpers.needs_personal` 규칙). 작업 체크아웃에서는
-# 늘 넷이다 — 옮기거나 이름이 바뀌면 아래 「못 찾았다」 단언이 빨갛게 선다.
-from helpers import in_work_checkout, personal_root  # noqa: E402
-if not in_work_checkout() and not (personal_root() and (personal_root() / "home" / "subexec.py").is_file()):
-    UNATTENDED = UNATTENDED - {"subexec.py"}
+# 핵심 셋이다 — 폰 명령 채널(개인 home 의 `subexec.py`)은 #20219 에서 걷혔다. 옮기거나 이름이 바뀌면 아래
+# 「못 찾았다」 단언이 빨갛게 선다.
+UNATTENDED = {"batch.py", "merge_worker.py", "console.py"}
 
 
 def _is_ref(node):
@@ -79,8 +75,7 @@ def test_every_run_claude_call_states_its_permissions():
 
 
 def _source(name):
-    """이름으로 생산 코드 파일 하나를 찾는다 — 핵심 최상위만이 아니라 플러그인도(subexec 는 판 C 부터
-    `watchdog-personal/home/` 에 산다). 같은 이름이 둘이면 어느 쪽을 쟀는지 모르므로 빨강."""
+    """이름으로 생산 코드 파일 하나를 찾는다 — 핵심 최상위만이 아니라 플러그인도. 같은 이름이 둘이면 어느 쪽을 쟀는지 모르므로 빨강."""
     found = [pathlib.Path(p) for p in module_sources() if pathlib.Path(p).name == name]
     assert len(found) == 1, f"{name}: {found}"
     return found[0]

@@ -386,7 +386,7 @@ def test_a_blocked_issue_is_not_woken_by_a_push(conn, tmp_path, monkeypatch):
                         lambda c, i, last, **kw: launched.append(i)
                         or "launched · ab12cd34 (push 재개)")
 
-    iid = tracker.create(conn, "push 대기", owner="claude", tags="wait:push", size="M")
+    iid = tracker.create(conn, "push 대기", owner="claude", tags="wait:push,repo:edge", size="M")
     did = _dec(conn, iid)
     # 태그가 **없는** 막힌 이슈 — 분리가 태그 필터보다 앞서면 이 이슈가 무관한
     # 로그·요약 오염을 받는다(재리뷰 I2). 로그 오염은 손으로 되돌리기 어렵다.
@@ -398,7 +398,7 @@ def test_a_blocked_issue_is_not_woken_by_a_push(conn, tmp_path, monkeypatch):
     batch.resume_on_push(tip="aaa1111")                     # 기준선
     n, summary = batch.resume_on_push(tip="bbb2222")        # push 도착
     assert n == 0 and launched == []                        # 안 깨운다
-    assert tracker.get(conn, iid)["tags"] == "wait:push"    # 태그를 안 소모한다
+    assert tracker.get(conn, iid)["tags"] == "wait:push,repo:edge"    # 태그를 안 소모한다
     assert f"#{iid} 기한 넘긴 결정이 발사를 막고 있다" in summary                        # 조용히 빠지지 않는다
     assert f"#{other}" not in summary                       # 태그 없는 놈은 무관
     assert not [e for e in tracker.logs(conn, other)
@@ -411,7 +411,7 @@ def test_a_blocked_issue_is_not_woken_by_a_push(conn, tmp_path, monkeypatch):
     batch.hold_undecided_issues(emit_fn=SILENT)
     n, _ = batch.resume_on_push(tip="ccc3333")
     assert n == 1 and launched == [iid]
-    assert tracker.get(conn, iid)["tags"] == ""             # 그제서야 태그를 뗀다
+    assert tracker.get(conn, iid)["tags"] == "repo:edge"             # 그제서야 태그를 뗀다
 
 
 def test_blocked_rows_do_not_eat_the_launch_cap(conn, tmp_path, monkeypatch):
@@ -429,12 +429,12 @@ def test_blocked_rows_do_not_eat_the_launch_cap(conn, tmp_path, monkeypatch):
                         lambda c, i, last, **kw: launched.append(i)
                         or "launched · ab12cd34 (push 재개)")
 
-    held = [tracker.create(conn, f"보류{k}", owner="claude", tags="wait:push", size="M")
+    held = [tracker.create(conn, f"보류{k}", owner="claude", tags="wait:push,repo:edge", size="M")
             for k in range(2)]
     for h in held:
         _dec(conn, h)
     batch.hold_undecided_issues(emit_fn=SILENT)
-    opened = [tracker.create(conn, f"열림{k}", owner="claude", tags="wait:push", size="M")
+    opened = [tracker.create(conn, f"열림{k}", owner="claude", tags="wait:push,repo:edge", size="M")
               for k in range(4)]
 
     batch.resume_on_push(tip="aaa1111")                     # 기준선

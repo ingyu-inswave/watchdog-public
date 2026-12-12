@@ -25,7 +25,8 @@ import ui  # noqa: E402
 from test_fold_menu import _drawer_children  # noqa: E402
 
 OFF = "/zz-off"                                                     # 꺼진 플러그인 화면 대역(모집단 밖)
-SIX = ("/", "/issues", "/decisions", "/infra", "/merge", "/batch")  # 코어 화면만 — 플러그인 상태와 무관
+# 코어 화면만 — 플러그인 상태와 무관. 맨 앞은 옛 「지금」(`/`) 자리였다 — 메뉴에서 빠져(#20145 판 2) 「문서」로 바꿨다.
+SIX = ("/docs", "/issues", "/decisions", "/infra", "/merge", "/batch")
 TEN = SIX + ("/plan", "/code", "/notifications", "/settings")
 
 
@@ -51,6 +52,15 @@ def _tab_hrefs(html):
     return re.findall(r'<a href="([^"]+)" class="(?!nsearch)', html)
 
 
+def _drawn(seq):
+    """드로어 첫 단이 그리는 차례 — 내 메뉴에 「이슈」가 있고 「기술지원」이 없으면 그 바로 뒤에 「기술지원」이 선다(`ui.FIELD_AFTER`, 이슈 #20243
+    판단 5). 저장값과 하단 탭은 그대로다."""
+    seq = list(seq)
+    if "/issues" in seq and "/field" not in seq:
+        seq.insert(seq.index("/issues") + 1, "/field")
+    return seq
+
+
 def _team_asset_urls():
     return (ui.TEAM_BOOT_URL, ui.TEAM_CSS_URL, ui.TEAM_MENU_JS_URL)
 
@@ -62,7 +72,7 @@ def test_folded_false_with_zero_or_only_disabled(mine):
         mine(paths)
         assert ui.folded() is False
         html = ui.page("이슈", "<p>b</p>", active="/issues")
-        assert html.startswith('<!doctype html><html lang="ko"><meta')
+        assert html.startswith('<!doctype html><html lang="ko" data-theme=')
         assert not any(u in html for u in _team_asset_urls())
 
 
@@ -79,7 +89,7 @@ def test_folded_marks_mine_and_loads_team_assets(mine):
     mine(("/issues",))
     assert ui.folded() is True
     html = ui.page("이슈", "<p>b</p>", active="/issues")
-    assert html.startswith('<!doctype html><html lang="ko" class="mine">')
+    assert html.startswith('<!doctype html><html lang="ko" class="mine" data-theme=')
     i_boot, i_shell, i_team = (html.index(ui.TEAM_BOOT_URL), html.index(ui.SHELL_CSS_URL), html.index(ui.TEAM_CSS_URL))
     assert i_boot < i_shell < i_team
     assert ui.TEAM_MENU_JS_URL in html
@@ -88,7 +98,7 @@ def test_folded_marks_mine_and_loads_team_assets(mine):
     assert "<title>관제소 · 이슈</title>" in html
     assert f'<link rel="icon" href="{ui.ICON_SVG}">' in html
     bare = ui.page("이슈", "<p>b</p>", active="/issues", chrome=False)
-    assert bare.startswith('<!doctype html><html lang="ko" class="mine">')
+    assert bare.startswith('<!doctype html><html lang="ko" class="mine" data-theme=')
     assert "<aside" not in bare
     assert not any(u in bare for u in _team_asset_urls())
 
@@ -96,12 +106,12 @@ def test_folded_marks_mine_and_loads_team_assets(mine):
 # ── 「도구 모두」 순서와 레일·드로어 ────────────────────────────────────────────
 
 def test_personal_fold_keeps_every_group_head(mine):
-    mine(("/", "/inbox"))
+    mine(("/docs", "/inbox"))
     first, loose, groups = ui.fold_layout()
-    assert [p for p, _l, _i in first] == ["/", "/inbox"]
+    assert [p for p, _l, _i in first] == ["/docs", "/inbox"]
     assert loose == []
     labels = [g[1] for g in groups]
-    assert "지금" in labels and "인박스" in labels
+    assert "작업" in labels and "인박스" in labels and "지금" not in labels
     inbox = next(items for _g, lb, _i, items in groups if lb == "인박스")
     assert {"/notifications", "/todos"} <= {p for p, _l, _i in inbox}
 
@@ -111,15 +121,15 @@ def test_rail_order_and_heads(mine, monkeypatch):
     mine(SIX)
     kids = _drawer_children(ui.drawer("/plan"))
     rows = re.findall(r'<a class="ditem(?: on)?" href="([^"]+)"[^>]*>(.*?)</a>', kids)
-    assert [p for p, _b in rows] == list(SIX)
+    assert [p for p, _b in rows] == _drawn(SIX)
     assert all(body.startswith('<span class="msr"') for _p, body in rows)
     i_tools = kids.index('class="dtools"')
-    assert all(kids.index(f'href="{p}"') < i_tools for p in SIX)
+    assert all(kids.index(f'href="{p}"') < i_tools for p in _drawn(SIX))
     heads = re.findall(r'<div class="dsect tfold"(?: data-g="[^"]*")?>([^<]+)</div>', kids)
-    assert heads == ["지금 묶음", "작업 묶음", "기록 묶음", "인박스 묶음", "시스템 묶음", "바로가기"]
+    assert heads == ["작업 묶음", "기록 묶음", "인박스 묶음", "시스템 묶음", "바로가기"]
     assert not re.search(r'<div class="dsect tfold"[^>]*>[^<]*<span', kids)       # 머리 안에 아이콘 없음
     tools = re.findall(r'<a class="ditem sub tfold(?: on)?" href="([^"]+)"', kids)
-    assert sorted(tools) == sorted([p for p in _screens() if p not in SIX] + ["/search", "/o", "/settings/menu"])
+    assert sorted(tools) == sorted([p for p in _screens() if p not in _drawn(SIX)] + ["/search", "/o", "/settings/menu"])
     # 화면 칸(a.ditem) 가운데 끝 줄 — 그 뒤 레일 바닥 줄(`a.drfoot`, #2345 판단 20)은 화면 칸이 아니다.
     last = re.findall(r'<a class="ditem[^"]*"[^>]*>.*?</a>', kids)[-1]
     assert 'href="/settings/menu" data-edit="1"' in last
@@ -163,6 +173,44 @@ def test_bottom_tabs(mine):
     assert '<a href="/issues" class="on">' in ui.nav("/issues")
 
 
+def test_bottom_tab_uses_short_tab_label(mine, monkeypatch):
+    """이슈 #20191 — 메뉴 등록의 짧은 이름(`reg.menu(..., tab=)`)은 하단 탭 칸에만 선다. 드로어·서브탭은 원래 이름이고,
+    칸에는 원래 이름을 `title` 로 단다. 짧은 이름이 없는 칸은 종전 글자 그대로다(`title` 없음)."""
+    import plugin_registry
+    for name in ("SUBNAV", "GROUP", "HOTKEY_DEFAULTS", "TAB_LABELS"):
+        monkeypatch.setattr(ui, name, type(getattr(ui, name))(getattr(ui, name)))
+    monkeypatch.setattr(ui, "_HK", {"map": dict(ui._HK["map"]), "on": ui._HK["on"]})
+    ui.add_menu_items([plugin_registry.MenuItem("/infra", "/zz-acct", "Claude 계정", "person", "/batch", "8",
+                                                tab="계정")])
+    mine(("/issues", "/zz-acct"))
+    html = ui.nav("/nope")
+    assert '<a href="/zz-acct" class="" title="Claude 계정"><span class="ic msr">person</span>계정</a>' in html
+    assert '<a href="/issues" class=""><span class="ic msr">' in html            # 짧은 이름 없는 칸은 그대로
+    assert "</span> Claude 계정</a>" in ui.drawer("/nope")                    # 드로어는 원래 이름
+    assert ui.tab_label("/issues", "이슈") == "이슈"
+
+
+def test_menu_tab_label_checked_and_passed():
+    """`reg.menu` 의 `tab` 은 MenuItem 으로 가고(빈 값이 기본), 공백만인 짧은 이름은 검사가 막는다(이슈 #20191)."""
+    import plugin_registry
+    reg = plugin_registry.Reg("zz")
+    reg.menu("/infra", "/zz-t", "긴 이름", "person", after="/batch", hotkey="8")
+    reg.menu("/infra", "/zz-u", "긴 이름", "person", after="/batch", hotkey="7", tab="짧")
+    assert [m.tab for m in reg.menus] == ["", "짧"]
+    ui.check_menu_items([plugin_registry.MenuItem("/infra", "/zz-t", "긴 이름", "person", "/batch", "8", tab="짧")])
+    with pytest.raises(ValueError, match="하단 탭 이름"):
+        ui.check_menu_items([plugin_registry.MenuItem("/infra", "/zz-t", "긴 이름", "person", "/batch", "8", tab="  ")])
+
+
+def test_bottom_tab_cells_are_one_line():
+    """이슈 #20191 — 접힌 메뉴의 하단 탭 칸 글은 한 줄이다(넘치면 말줄임). 같은 폭 칸 규칙(`min-width:0;overflow:hidden`)
+    위에 얹는다."""
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "team.css"),
+               encoding="utf-8").read()
+    assert (":is(html.team,html.mine) nav a,:is(html.team,html.mine) nav .nmenu"
+            "{white-space:nowrap;text-overflow:ellipsis}") in css
+
+
 def test_bottom_tabs_have_one_tap_search_before_menu(mine):
     """이슈 #2400 — 「검색」 칸이 「메뉴」 바로 앞에 늘 서고, 머리 돋보기와 같은 `data-swopen` 이라 창을 연다."""
     for paths in (("/issues",), SIX):
@@ -193,23 +241,66 @@ def test_subnav_rule(mine):
     assert not {"/issues", "/decisions", "/merge"} & set(plan)
     settings = re.findall(r'href="([^"]+)"', ui.subnav("/settings"))
     assert settings and not {"/infra", "/batch"} & set(settings)
-    for active in ("/", "/issues", "/plan", "/settings", "/merge", "/docs"):
+    # 칩이 서는 줄은 펼친 메뉴와 같은 표지(`data-subnav`, 묶음 경로)를 단다 — 메뉴 숫자가 「기술지원」 칩에 수를 달고 폰 줄이 오른쪽을
+    # 흐린다(이슈 #20243 판단 5·57). 「지금」 묶음(`"/"`)은 없어 web/swipe.js 넘기기에는 닿지 않는다. 칩 없는 화면은 빈 글 그대로다.
+    assert ui.subnav("/plan").startswith('<div class="chips" data-subnav="/issues">')
+    assert ui.subnav("/settings").startswith(f'<div class="chips" data-subnav="{ui.GROUP["/settings"]}">')
+    for active in ("/", "/issues", "/merge", "/docs"):
         assert "data-subnav" not in ui.subnav(active)
+    assert 'data-subnav="/"' not in "".join(ui.subnav(p) for p in ui.GROUP)
+
+
+# 사용자 관제소의 실제 내 메뉴(라이브 `setting.menu.mine`, 2026-12-11 읽기 전용으로 읽었다) — 플러그인 화면(`/infra/claude`·`/db`·`/meetings`)은
+# 시험 자식에 없어 그릴 때 건너뛴다
+LIVE_MINE = ("/issues", "/decisions", "/merge", "/infra/claude", "/assist", "/settings", "/infra", "/dashboard", "/requests", "/db",
+             "/gitbench", "/meetings", "/docs")
+
+
+def test_field_stands_right_after_issues_in_a_personal_menu(mine):
+    """내 메뉴에 「이슈」만 있고 「기술지원」이 없으면 드로어(레일·폰 메뉴 시트) 첫 단의 「이슈」 바로 뒤에 「기술지원」이 선다(이슈 #20243
+    판단 5, 판 3 리뷰 Important 1) — 「도구 모두」 안은 접혀 수가 안 보인다. 저장값·하단 탭·고치기 화면의 저장값은 그대로다."""
+    mine(LIVE_MINE)
+    kids = _drawer_children(ui.drawer("/issues"))
+    rows = _chosen_rows(kids)
+    standing = [p for p in LIVE_MINE if p in ui.GROUP]
+    assert rows == _drawn(standing) and rows[:2] == ["/issues", "/field"]
+    assert f'<a class="ditem" href="/field">{ui.icon("support_agent")} 기술지원</a>' in kids           # 메뉴 숫자가 칸을 찾는 꼴(a.ditem, tfold 아님)
+    assert 'class="ditem sub tfold" href="/field"' not in kids                                     # 「도구 모두」에 겹쳐 서지 않는다
+    assert _tab_hrefs(ui.nav("/issues")) == standing[:4]                                            # 하단 탭은 사람이 고른 앞 넷
+    assert ui._MINE == LIVE_MINE and "/field" not in ui.first_tier()
+    # 기술지원 화면 — 드로어 칸이 켜지고 「메뉴」 칸이 켜진다. 서브탭 줄은 메뉴 숫자와 폰 흐림이 찾는 표지(`data-subnav`)를 단다
+    html = ui.page("기술지원", "<p>x</p>", active="/field")
+    assert '<a class="ditem on" href="/field">' in html and '<label class="nmenu on"' in html
+    sub = ui.subnav("/field")
+    assert sub.startswith('<div class="chips" data-subnav="/issues">') and 'class="chip on" href="/field"' in sub
+    assert '<div class="top' in html and re.search(r'</div><div class="chips" data-subnav="/issues">', html)
+    # 이슈 화면은 첫 단이라 서브탭이 없다 — 수는 드로어 칸이 말한다
+    assert ui.subnav("/issues") == ""
+
+
+def test_field_keeps_the_place_the_person_gave_it(mine):
+    """사람이 내 메뉴에 「기술지원」을 넣었으면 그 자리 그대로다 — 「이슈」 뒤로 옮기지 않는다. 「이슈」가 없는 내 메뉴에는 세우지 않는다."""
+    mine(("/issues", "/decisions", "/merge", "/field"))
+    assert _chosen_rows(_drawer_children(ui.drawer("/plan"))) == ["/issues", "/decisions", "/merge", "/field"]
+    assert _tab_hrefs(ui.nav("/plan")) == ["/issues", "/decisions", "/merge", "/field"]
+    mine(("/docs", "/decisions"))
+    kids = _drawer_children(ui.drawer("/plan"))
+    assert _chosen_rows(kids) == ["/docs", "/decisions"] and 'class="ditem sub tfold" href="/field"' in kids
 
 
 # ── 걸러 내기와 접두 ──────────────────────────────────────────────────────────
 
 def test_disabled_path_is_skipped_everywhere(mine):
     mine((OFF, "/issues", "/decisions"))
-    assert _chosen_rows(_drawer_children(ui.drawer("/plan"))) == ["/issues", "/decisions"]
-    assert _tab_hrefs(ui.nav("/plan")) == ["/issues", "/decisions"]
+    assert _chosen_rows(_drawer_children(ui.drawer("/plan"))) == ["/issues", "/field", "/decisions"]
+    assert _tab_hrefs(ui.nav("/plan")) == ["/issues", "/decisions"]          # 하단 탭은 저장값 그대로
     assert OFF not in ui.page("계획", "<p>b</p>", active="/plan")
 
 
 def test_junk_paths_never_stand(mine):
     mine(("/search", "ext:code", "/issues"))
     kids = _drawer_children(ui.drawer("/plan"))
-    assert _chosen_rows(kids) == ["/issues"]
+    assert _chosen_rows(kids) == ["/issues", "/field"]
     assert kids.count('href="/search"') == 1
 
 
@@ -219,7 +310,7 @@ def test_base_path_prefixes_mine_rows(mine, monkeypatch):
     kids = _drawer_children(ui.drawer("/plan"))
     assert '<a class="ditem" href="/wd/issues"' in kids
     assert 'href="/wd/settings/menu" data-edit="1"' in kids
-    assert '<a href="/wd/"' in ui.nav("/plan")
+    assert '<a href="/wd/docs"' in ui.nav("/plan")
 
 
 # ── 메뉴에서 파생한 입구(`/keys`·`/infra` 화면 카드·검색 창 빈 입력·앱 바로가기) ────────────────
@@ -248,7 +339,7 @@ def test_screen_tiles_mine(mine):
     first_row = re.search(r'<div class="chips">(.*?)</div>', html).group(1)
     assert re.findall(r'href="([^"]+)"', first_row) == list(SIX)
     assert sorted(re.findall(r'<a class="chip" href="([^"]+)"', html)) == sorted(_screens())
-    assert "지금</div>" in html
+    assert "작업</div>" in html and "지금</div>" not in html
     assert "묶음</div>" not in html
 
 
@@ -289,26 +380,29 @@ def _shortcut_urls(m):
 def test_manifest_mine(mine):
     mine(SIX)
     m = ui.manifest("")
-    assert _shortcut_urls(m) == ["/issues", "/decisions", "/infra", "/merge"]
-    assert [s["name"] for s in m["shortcuts"]] == ["이슈", "결정", "현황", "머지 큐"]
+    # 첫 칸은 조수, 그 뒤 지금 차례에서 셋(이슈 #20111 판 3 시안 결정 39)
+    assert _shortcut_urls(m) == ["/secretary", "/docs", "/issues", "/decisions"]
+    assert [s["name"] for s in m["shortcuts"]] == ["조수", "문서", "이슈", "결정"]
     mine((OFF, "/plan"))
-    assert _shortcut_urls(ui.manifest("")) == ["/plan"]
+    assert _shortcut_urls(ui.manifest("")) == ["/secretary", "/plan"]
     mine(())
-    assert _shortcut_urls(ui.manifest("")) == ["/issues", "/docs", "/inbox", "/infra"]
+    assert _shortcut_urls(ui.manifest("")) == ["/secretary", "/issues", "/docs", "/inbox"]
+    mine(("/issues", "/secretary", "/plan"))
+    assert _shortcut_urls(ui.manifest("")) == ["/secretary", "/issues", "/plan"]       # 내 메뉴에 조수가 있어도 한 번만
 
 
 def test_manifest_mine_with_base(mine):
     mine(SIX)
-    assert ui.manifest("/wd")["shortcuts"][0]["url"] == "/wd/issues"
+    assert ui.manifest("/wd")["shortcuts"][1]["url"] == "/wd/docs"
 
 
-def test_only_root_chosen(mine):
+def test_root_alone_in_mine_is_zero_mine(mine):
+    """옛 「지금」(`/`)은 메뉴에서 빠졌다(#20145 판 2) — 캐시에 그것 하나만 남아도 서는 칸이 없어 0칸(지금 메뉴)과 같다."""
+    mine(())
+    zero = (ui.manifest("")["shortcuts"], ui.nav("/issues"), ui.folded())
     mine(("/",))
-    assert ui.manifest("")["shortcuts"] == []
-    html = ui.nav("/")
-    assert _tab_hrefs(html) == ["/"]
-    assert html.endswith('<span class="ic msr">menu</span>메뉴</label></nav>')
-    assert ui.subnav("/") == ""
+    assert (ui.manifest("")["shortcuts"], ui.nav("/issues"), ui.folded()) == zero
+    assert '<a href="/"' not in ui.nav("/issues")
 
 
 def _asset_json(url):
@@ -321,7 +415,7 @@ def test_set_mine_rebuilds_manifest_asset(mine):
     old = ui.MANIFEST_URL
     mine(SIX)
     assert ui.MANIFEST_URL != old
-    assert _shortcut_urls(_asset_json(ui.MANIFEST_URL)) == ["/issues", "/decisions", "/infra", "/merge"]
+    assert _shortcut_urls(_asset_json(ui.MANIFEST_URL)) == ["/secretary", "/docs", "/issues", "/decisions"]
     assert f'<link rel="manifest" href="{ui.MANIFEST_URL}">' in ui.page("이슈", "<p>b</p>", active="/issues")
     mine(())
     assert ui.MANIFEST_URL == old                                   # 내용주소라 되돌아온다
@@ -348,4 +442,4 @@ def test_mymenu_save_rebuilds_manifest(mine, monkeypatch):
         mymenu.save(c, list(SIX))
     finally:
         c.close()
-    assert _shortcut_urls(ui.MANIFEST) == ["/issues", "/decisions", "/infra", "/merge"]
+    assert _shortcut_urls(ui.MANIFEST) == ["/secretary", "/docs", "/issues", "/decisions"]

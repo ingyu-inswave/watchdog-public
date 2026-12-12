@@ -39,7 +39,7 @@ HTML_CTYPE = "text/html"
 # 바꿔 달기가 고치는 참조 칸(spec 10절) — 결정·로그·리포트·첨부 번호를 가리키는 칸. 새 칸이 생기면 시험
 # (`test_reference_columns_inventory`)이 빨갛게 된다. 보낼 칸 줄(`sync_outbox.row_id`)은 entity 마다 손으로 고친다.
 RENUMBER_REFS = frozenset({"issue_decision.log_id", "issue_decision.carried_from", "issue_decision.carried_to",
-                           "human_todo.report_id", "issue_session_chat.fids"})
+                           "human_todo.report_id", "issue_session_chat.fids", "issue_stage_log.ref"})
 
 _LIVE = ("pending", "sending")
 _FOLD_BY_ROW = ("decision_state",)                 # 같은 행의 줄을 하나로 접는다
@@ -708,9 +708,18 @@ def drop_and_refetch(conn, oid):
 # 없으면(보내는 동안 사람이 지웠다) 응답의 서버 행을 그대로 넣는다 — 서버에 간 행은 로컬에서 지울 수 없다.
 # 받기가 서버 번호의 행을 먼저 넣었으면 임시 행을 지운다.
 
+def _renumber_stage_ref(conn, old_id, new_id):
+    """단계 바뀜 기록(`issue_stage_log`, 이슈 #20328)의 까닭 사건 `issue_log:<번호>` 도 서버 번호로 — 안 바꾸면 새 번호의 같은 로그가
+    다음 훑기에서 새 사건으로 보여 되돌이 줄이 하나 더 선다. 새 번호 ref 줄이 이미 있으면(받기가 서버 행을 먼저 넣어 한 훑기가 둘 다
+    썼다) 옛 번호 줄이 되돌이 줄(from = to)일 때만 지운다 — 같은 사건의 중복이다. 단계 바뀜 줄은 지우지 않는다."""
+    old, new = f"issue_log:{old_id}", f"issue_log:{new_id}"
+    conn.execute("UPDATE OR IGNORE issue_stage_log SET ref=? WHERE ref=?", (new, old))
+    conn.execute("DELETE FROM issue_stage_log WHERE ref=? AND from_stage = to_stage", (old,))
+
+
 def renumber_log(conn, iid, old_id, new_row):
     """임시 로그 → 서버 번호. `issue_decision.log_id` 와 그 줄의 `row_id` 를 함께 바꾸고 대응표 `log` 에 적는다
-    (본문 색인은 `sj_log_upd` 트리거가 번호 바뀜을 다룬다). 바꿔 단 행은 서버 행의 `at`·글·출처를 받는다 — 결정과 한
+    `issue_stage_log.ref`(`issue_log:<번호>`)도 같이 바꾼다(본문 색인은 `sj_log_upd` 트리거가 번호 바뀜을 다룬다). 바꿔 단 행은 서버 행의 `at`·글·출처를 받는다 — 결정과 한
     묶음(`log_text`)으로 간 로그는 서버가 결정 요청의 시각으로 쓰므로 로컬 시각과 초 단위로 갈릴 수 있다(작업 12 고침)."""
     new_id = int(new_row["id"])
     if old_id != new_id:
@@ -721,6 +730,7 @@ def renumber_log(conn, iid, old_id, new_row):
                 conn.execute("UPDATE issue_log SET id=? WHERE id=?", (new_id, old_id))
         conn.execute("UPDATE issue_decision SET log_id=? WHERE log_id=?", (new_id, old_id))
         conn.execute("UPDATE sync_outbox SET row_id=? WHERE entity='log' AND row_id=?", (new_id, old_id))
+        _renumber_stage_ref(conn, old_id, new_id)
     teamapply.apply_log_row(conn, new_row)
     conn.execute("UPDATE issue_log SET at=?, text=?, src_kind=?, src_detail=? WHERE id=?",
                  (new_row["at"], new_row["text"], new_row.get("src_kind") or "", new_row.get("src_detail") or "",

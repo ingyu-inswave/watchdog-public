@@ -215,3 +215,27 @@ def test_open_ro_quotes_odd_path(tmp_path):
     ro = dash_collect.open_ro(p)
     assert len(dash_collect.collect(ro, NOW)["windows"]) == 29
     ro.close()
+
+
+def test_failed_jobs_link_to_the_screen_that_holds_them(db):
+    """설정 화면 머지 큐 카드로 옮긴 저장소 작업은 그 카드로, 그 밖은 배치 화면으로 잇는다(이슈 #20168). 읽기 전용 연결(행이 튜플)
+    로도 같고, 연결의 행 꼴은 되돌린다."""
+    import repos
+    from test_merge_card_batch import MANI
+    conn, p = db
+    repos.add(conn, "rk", github="o/rk", base="main")
+    conn.execute("INSERT INTO executor_repo(executor_id,repo_key,local_path,trusted,manifest_sha,manifest_ok,manifest_text,"
+                 "manifest_error,reported_at) VALUES('local','rk','/없는/자리',1,'abc',1,?,'','2026-11-01T00:00:00')", (MANI,))
+    conn.execute("insert into batch_job(id, key, name, repo_key, created, updated) values (1,'repo.rk.cmd','저장소 작업','rk','x','x')")
+    conn.execute("insert into batch_job(id, key, name, created, updated) values (2,'k','남의 잡','x','x')")
+    for jid in (1, 2):
+        conn.execute("insert into batch_run(job_id, at, ok) values (?,'2026-12-05T07:00:00',0)", (jid,))
+    conn.commit()
+    want = {"저장소 작업": "/settings#merge-rk", "남의 잡": "/batch"}
+    assert {r["name"]: r["href"] for r in _collect(conn)["batch_failed_24h"]} == want
+    ro = dash_collect.open_ro(p)
+    try:
+        assert {r["name"]: r["href"] for r in dash_collect.collect(ro, NOW)["batch_failed_24h"]} == want
+        assert ro.row_factory is None
+    finally:
+        ro.close()

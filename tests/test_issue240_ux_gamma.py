@@ -1,6 +1,5 @@
 """UX 감사(이슈 #240 E3, γ 묶음) — /merge 이력 상한 · /notifications 머리
-버튼·50건 페이징·칩 · /plan 「제외」 44px · /ai 기간 칩 · /projects 브리프
-3줄 · `bin/console post` CLI.
+버튼·50건 페이징·칩 · /plan 「제외」 44px · /ai 기간 칩 · `bin/console post` CLI.
 
 감사 표(docs/ux-audit-2026-09.md)의 행 문구가 계약이다."""
 import http.server
@@ -8,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import io
 import os
+import re
 import sys
 import threading
 from contextlib import redirect_stdout
@@ -19,7 +19,6 @@ import merge_queue  # noqa: E402
 import notifications  # noqa: E402
 import notify  # noqa: E402
 import plan  # noqa: E402
-import projects  # noqa: E402
 import tracker  # noqa: E402
 from helpers import LiveConsole, css_rule  # noqa: E402
 
@@ -42,6 +41,12 @@ def _seed_merges(n_closed, n_open=1):
         conn.close()
 
 
+def _markup(html):
+    """인라인 `<style>`·`<script>` 를 뺀 마크업 — 아래 단언은 화면에 선 링크·글을 잰다. 인라인된 `web/mq.css`·`web/mq.js` 의
+    주석과 옛 `?all=1` 링크를 쪽으로 돌리는 코드(이슈 #20252)의 글자에 걸리지 않게 한다."""
+    return re.sub(r"<(style|script)\b[^>]*>.*?</\1>", "", html, flags=re.S)
+
+
 def test_merge_default_shows_recent_closed_only():
     """종결 20건이면 기본 화면은 최근 15건 — 16번째(가장 오래된 쪽)는 없다.
     활성(waiting)은 개수와 무관하게 전부 있다."""
@@ -57,7 +62,7 @@ def test_merge_default_shows_recent_closed_only():
 
 def test_merge_all_shows_everything():
     _seed_merges(20)
-    html = merge_queue.render_page("T", show_all=True)
+    html = _markup(merge_queue.render_page("T", show_all=True))
     assert "closed-004" in html and "closed-000" in html
     assert "all=1" not in html and "최근만 보기" in html
 
@@ -65,7 +70,7 @@ def test_merge_all_shows_everything():
 def test_merge_no_link_when_nothing_hidden():
     """잘린 것이 없으면 「…건 더」는 없다 — 전부 보기 길(취소·옛 행)은 늘 남는다(이슈 #2413 판 1)."""
     _seed_merges(3)
-    html = merge_queue.render_page("T")
+    html = _markup(merge_queue.render_page("T"))
     assert "건 더 · " not in html and "최근만 보기" not in html
     assert "전부 보기(4건)" in html
 
@@ -187,21 +192,7 @@ def test_plan_exclude_button_44px_on_coarse_pointer():
     assert (css.index(".rowact .rowmenu>summary{min-width:26px;min-height:26px}")
             < css.index(".rowact .rowmenu>summary{min-width:44px;min-height:44px}"))
     # 데스크톱 밀도는 그대로다.
-    assert "font-size:11.5px" in css_rule(css, ".rowact button")
-
-
-# ---------------------------------------------------------- E3-21 /projects
-
-def test_projects_brief_clamped_with_title(tmp_path):
-    conn = tracker.connect()
-    try:
-        pid = tracker.project_create(conn, "long-brief", "긴 브리프")
-        tracker.brief_set(conn, pid, "# 제목\n" + "아주 긴 문단 " * 80)
-    finally:
-        conn.close()
-    html = projects.render_projects_page("tok")
-    assert "-webkit-line-clamp:3" in html
-    assert 'class="row-detail brief" title="아주 긴 문단' in html
+    assert "font-size:calc(11.5px * var(--uz, 1))" in css_rule(css, ".rowact button")
 
 
 # ------------------------------------------------------ E3-23 bin/console

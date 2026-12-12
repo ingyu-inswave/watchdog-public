@@ -39,10 +39,8 @@ def _mod_once():
 
 
 @pytest.fixture
-def mod(_mod_once, monkeypatch):
-    """CLI 는 `from config import MERGE_REPO_DEFAULT` 로 이름째 든다 — 모듈 하나를 돌려 쓰므로 테스트마다
-    루트 conftest 가 세운 기본 저장소(가짜 행의 첫 키, 4단계 판 A)로 맞춘다."""
-    monkeypatch.setattr(_mod_once, "MERGE_REPO_DEFAULT", config.MERGE_REPO_DEFAULT)
+def mod(_mod_once):
+    """모듈 하나를 돌려 쓴다. CLI 는 사이트 기본 저장소를 읽지 않는다(이슈 #20179 — git 밖이면 거절이지 기본값이 아니다)."""
     return _mod_once
 
 
@@ -161,13 +159,13 @@ def test_detect_repo_normalizes_symlinked_registry_path(mod, tmp_path):
         == ("claude", str(b))
 
 
-def test_detect_repo_falls_back_only_outside_any_git_repo(mod, tmp_path):
-    """git 저장소가 아니면 잴 게 없다 — 기본값이다. 여기서까지 막으면 임의
-    디렉토리에서 부른 세션이 등록을 못 하고 손 머지로 샌다(#170 의 반대편)."""
+def test_detect_repo_outside_any_git_repo_is_blank_not_the_default(mod, tmp_path):
+    """git 저장소가 아니면 키도 루트도 비운다 — 사이트 기본 저장소로 눕히지 않는다(이슈 #20179). 「저장소 없음」 세션의
+    중립 작업 폴더에서 부르면 기본 줄(EdgeSquare)로 가던 길이다. 브랜치 소재로 고르거나 거절하는 것은 호출부다."""
     plain = tmp_path / "plain"
     plain.mkdir()
     repos = {"edge": {"path": str(_repo(tmp_path / "a"))}}
-    assert mod.detect_repo(str(plain), repos) == (config.MERGE_REPO_DEFAULT, "")
+    assert mod.detect_repo(str(plain), repos) == ("", "")
 
 
 def test_detect_repo_refuses_to_guess_inside_an_unregistered_repo(mod,
@@ -332,13 +330,26 @@ def test_main_registers_from_outside_any_git_repo_by_branch_location(mod, monkey
     assert q["repo"] == ["claude"], "기본값(edge)이 아니라 브랜치가 있는 저장소다"
 
 
-def test_main_still_defaults_outside_any_git_repo_when_nothing_can_be_measured(mod, monkeypatch, tmp_path):
-    """등록 저장소 어디서도 못 쟀으면(가짜 경로) 지금처럼 cwd 판별 — git 밖이면 기본값이다. 서버가 다시 잰다."""
+def test_main_refuses_outside_any_git_repo_when_nothing_can_be_measured(mod, monkeypatch, tmp_path):
+    """git 밖인데 브랜치 소재로도 못 골랐으면(등록 경로가 가짜라 못 잼) 기본값으로 보내지 않고 거절한다(이슈 #20179).
+    종료는 등록 안 된 저장소 거절과 같은 꼴(`sys.exit(글)` — 종료코드 1)이다."""
     plain = tmp_path / "plain"
     plain.mkdir()
     monkeypatch.chdir(plain)
-    q = _capture(mod, monkeypatch, ["x", "7", "b", "--green", "초록"])
-    assert q["repo"] == [config.MERGE_REPO_DEFAULT]
+    _no_send(monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        mod.main(["x", "7", "b", "--green", "초록"])
+    assert isinstance(e.value.code, str), "등록 안 된 저장소 거절과 같은 종료(글 → 1)"
+    assert str(e.value) == "저장소 폴더가 아니다 — 머지할 저장소의 워크트리에서 부르거나 --repo <키> 를 준다"
+
+
+def test_main_outside_any_git_repo_passes_with_repo_flag(mod, monkeypatch, tmp_path):
+    """반대편 — git 밖이어도 `--repo` 를 주면 그 키로 보낸다."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.chdir(plain)
+    q = _capture(mod, monkeypatch, ["x", "7", "b", "--green", "초록", "--repo", "claude"])
+    assert q["repo"] == ["claude"]
 
 
 # ── 브랜치 소재로 판별(이슈 #1709) ─────────────────────────────────────────

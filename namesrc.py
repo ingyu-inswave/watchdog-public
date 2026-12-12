@@ -47,6 +47,7 @@ import reserve
 import symbols
 import textindex
 import tracker
+import workspan
 
 Item = nameindex.Item
 
@@ -327,6 +328,17 @@ def _prune_defs_trees(root):
 
 # ── tracker·화면 ───────────────────────────────────────────────────────────────
 
+def _work_index(conn):
+    """일 색인(`workspan.index`) — 이름 색인의 읽기 전용 연결은 행 꼴이 튜플이라(`_tracker_ro`) 일 색인이 이름으로 읽도록 잠깐 `sqlite3.Row` 로 바꾼다.
+    일 층이 터져도 이슈 갈래 전체가 실패하면 안 된다 — 닫힌 처음 이슈가 지금 낱말(「완료」)로 서는 쪽이 낫다(`workspan.safe_index` 가 stderr 한 줄을 남긴다)."""
+    prev = conn.row_factory
+    conn.row_factory = sqlite3.Row
+    try:
+        return workspan.safe_index(conn, "namesrc.issue_items")
+    finally:
+        conn.row_factory = prev
+
+
 def issue_items(conn, day=None):
     """이슈 항목(키 `i:<번호>`, 종류 rec). 보관 중인 이슈는 팔레트(`palette.items`)와 같은 절로 뺀다 — 끝난
     이슈는 남긴다(제목으로 찾는 것이 이 원천의 몫이다, 결정 이력 29). 본문은 예약(`reserve.state_word`)을 알 열림·진행만
@@ -334,10 +346,12 @@ def issue_items(conn, day=None):
     clause, d = tracker.archive_visible(day)
     rows = conn.execute("SELECT id, title, state, updated, CASE WHEN state IN ('open','doing') THEN body END, resv_at"
                         " FROM issue_task WHERE 1=1" + clause, (d,)).fetchall()
+    works = _work_index(conn) if any(r[2] == "done" for r in rows) else {}       # 일 색인 한 번(2.6k 건 59ms) — 닫힌 처음 이슈의 낱말(이슈 #20134 판단 49)
     out = []
     for r in rows:
         iid, title = int(r[0]), r[1] or ""
-        state = reserve.state_word({"state": r[2], "body": r[4], "resv_at": r[5]})
+        state = (workspan.pill_word(works[iid], iid) if r[2] == "done" and iid in works else None) \
+            or reserve.state_word({"state": r[2], "body": r[4], "resv_at": r[5]})
         out.append(Item(f"i:{iid}", "rec", "issue", title, "", f"#{iid} · {state}" if state else f"#{iid}",
                         f"/issues/{iid}", None, r[3]))
     return out
@@ -358,6 +372,9 @@ def screen_items():
     # (`projects`)을 import 하지 않도록 아래 「내 메뉴」처럼 글자로 적는다.
     if "/projects" not in seen:
         out.append(Item("a:/projects", "act", "screen", "프로젝트", "/projects", "작업", "/projects"))
+    # 「지금」은 이슈 화면으로 합쳐 메뉴에서 빠졌다(#20145 판 2 판단 45) — 손에 밴 「지금」으로 찾으면 이슈가 나온다.
+    if "/issues" in seen:
+        out.append(Item("a:/issues#지금", "act", "screen", "지금 → 이슈", "/issues", "작업", "/issues"))
     # 경로 글자는 `mymenu_page.PATH` 와 같다 — 이 모듈이 화면 모듈을 import 하지 않도록 글자로 적고 시험이 같은지 잰다.
     out.append(Item("a:/settings/menu", "act", "screen", "내 메뉴", "/settings/menu", "설정", "/settings/menu"))
     return out

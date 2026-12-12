@@ -8,7 +8,7 @@ git 을 부르지 않고 DB 에 쓰지 않는다(결정 62) — 연결을 `query
 보인다. 점검하는 동안의 글과 아이콘도 행과 판에 이미 들어 있어, 스크립트는 `rs-busy` 를 달기만 한다(결정 43). 점검은
 `handle_check` 하나가 받는다.
 
-손잡이: 목록 뿌리 `data-repos`, 행 `data-key="repo-<키>"`(안 고른 이슈 행은 `unpicked`, 주소 조각도 같은 이름이다), 점검 폼 `data-repo-check="<키>"`, 「모두 점검」 `data-repo-check-all`.
+손잡이: 목록 뿌리 `data-repos`, 행 `data-key="repo-<키>"`(안 정한 이슈 행은 `unpicked`, 주소 조각도 같은 이름이다), 점검 폼 `data-repo-check="<키>"`, 「모두 점검」 `data-repo-check-all`.
 더하기, 폴더 고르기, 끄고 켜기, 프로젝트 기본은 여는 단추만 여기 있다(`go_form`). 그 뒤의 걸음은 `repos_steps` 가 그린다.
 새 이슈로 맡기거나 담는 단추는 주소 `?new=<키>&for=<이름>#new` 로 가는 링크다(`new_link`). 그 쿼리일 때만 글이 채워진 새 이슈 판과 그
 스크립트가 실린다(`newissue.preset`) — 쿼리가 없으면 이 화면의 `n`·빠른 액션 단추·끌어 놓기는 다른 화면과 같다.
@@ -31,7 +31,9 @@ PATH = "/repos"
 CHECK_PATH = "/repos/check"
 FIND_PATH, PREVIEW_PATH, OFF_PATH = "/repos/find", "/repos/preview", "/repos/off"      # 걸음을 여는 길 — 받는 쪽은 `repos_steps`
 PROJECT_PATH = "/repos/project"
-UNPICKED = "unpicked"                                # 「저장소를 안 고른 이슈」 행의 `data-key` 이자 주소 조각
+UNPICKED = "unpicked"                                # 「저장소를 안 정한 이슈」 행의 `data-key` 이자 주소 조각
+NO_BASE = "기본 없음"                                # 기본 저장소를 안 정한 프로젝트 줄(이슈 #20179 판 2)
+NO_BASE_LINE = "이슈마다 저장소를 고른다"             # 프로젝트 기본 고르기의 「정하지 않음」 둘째 줄과 푼 알림
 FAIL_TEXT = "저장소를 읽지 못했다"
 
 # 상태 여섯 갈래(결정 7) → 아이콘·색. 빨강은 「세션을 못 띄운다」, 노랑은 「세션은 뜨지만 그 뒤가 막혔다」, 회색 시계는 「기다리면 된다」.
@@ -83,11 +85,6 @@ def _note(text):
     return f'<p class="rs-note">{ui.esc(text)}</p>'
 
 
-def outside():
-    """사외 길로 연 화면인가 — 더하기·묶기·켜기를 잠근 채 보인다(결정 32). 정작 막는 것은 길이다(`repos_steps.handle`)."""
-    return bool(repos.outside_refusal("add"))
-
-
 def go_form(path, token, fields, inner_html, attrs=""):
     """걸음으로 가는 폼 — 스크립트는 `data-repo-go` 를 잡아 같은 판에서 바꾸고, 없으면 답이 온전한 쪽이다. `attrs` 는 폼에 더 달 속성."""
     hidden = "".join(f'<input type="hidden" name="{k}" value="{ui.esc(v)}">' for k, v in {"token": token, **fields}.items())
@@ -118,8 +115,6 @@ def _pick_form(j, token):
 
 def _on_lock(j):
     """「다시 켜기」를 잠그는 까닭, 없으면 빈 글 — 무엇이 돌지 보일 수 없으면 확인을 못 받는다(결정 57)."""
-    if outside():
-        return "다시 켜기는 사내 화면에서만 된다."
     blind = "무엇이 돌지 보일 수 없다"
     if not j["folder"]:
         return f"{'폴더가 없어' if j['path'] else '이 PC 에 묶은 폴더가 없어'} {blind}. 폴더를 고른 뒤에 켤 수 있다."
@@ -135,7 +130,7 @@ def _power(j, token):
                            f'{waiting("이 저장소 끄기", "여는 중")}</button>'), ""
     elif why := _on_lock(j):
         act = ('<button type="button" class="rs-btn" disabled>다시 켜기</button>'
-               + (_pick_form(j, token) if not j["folder"] and not outside() else ""))
+               + (_pick_form(j, token) if not j["folder"] else ""))
     else:
         act = go_form(PREVIEW_PATH, token, {"kind": "enable", "key": j["key"]}, '<button type="submit" class="rs-btn">'
                       f'{waiting("다시 켜기", FETCHING)}</button>')
@@ -177,7 +172,7 @@ def _check_form(j, token, now):
 def _fix_box(f, j=None, token=""):
     btns = ""
     if f["pick"]:
-        btns += '<span class="rs-tail">폴더 고르기는 사내 화면에서만 된다</span>' if outside() else _pick_form(j, token)
+        btns += _pick_form(j, token)
     if f["cmd"]:
         btns += f'<button type="button" class="rs-btn rs-copy" data-copy="{ui.esc(f["cmd"])}">명령 복사</button>'
     if f.get("code"):
@@ -230,12 +225,11 @@ def _auto(j):
     return _fold(f"사람 없이 도는 일 {len(j['auto'])}", auto_list(j["auto"]))
 
 
-def _unpicked_text(j):
-    """등록 정보의 「안 고른 이슈」 — 전체 기본이면 몇 건이, 프로젝트 기본이면 몇 프로젝트가 여기로 오나."""
+def _projects_text(j):
+    """등록 정보의 「프로젝트 기본」 — 몇 프로젝트의 이슈가 여기로 오나. 안 정한 이슈는 프로젝트 기본 말고는 어느 저장소로도 안 온다
+    (이슈 #20179 판 2)."""
     n = len(j["projects"])
-    if j["default"]:
-        return f"{j['unpicked']}건이 여기" + ("서 뜬다" if j["can_launch"] else " 걸려 있다")
-    return f"프로젝트 {n}곳의 이슈가 여기로 온다" if n else "여기로 오지 않는다"
+    return f"프로젝트 {n}곳의 이슈가 여기로 온다" if n else "없음"
 
 
 def kv(rows):
@@ -247,7 +241,7 @@ def _registry(j):
             else f"정상 · 커밋 {j['sha'][:7]}" if j["manifest_ok"] else "없음 · 게이트 없음" if j.get("absent") else "깨짐")
     rows = ((repos.origin_word(j["github"]), j["github"] or "없음"), ("기본 브랜치", j["base"]), ("이 PC 의 폴더", j["path"] or "없음"),
             ("폴더 신뢰", "아직 모른다" if not j["path"] else "있음" if j["trusted"] else "없음"), ("선언 파일", decl),
-            ("소속", "팀 저장소" if j["team"] else "개인 저장소"), ("안 고른 이슈", _unpicked_text(j)))
+            ("소속", "팀 저장소" if j["team"] else "개인 저장소"), ("프로젝트 기본", _projects_text(j)))
     return _fold("등록 정보", kv(rows))
 
 
@@ -258,6 +252,8 @@ def _info(j, token, now):
           if n else "")
     if j["can_launch"]:
         go += new_link(j["key"], "", f"<b>이 저장소에 새 이슈 맡기기</b>{ui.icon('chevron_right')}", "rs-go")
+    # 게이트·내보내기·시점은 설정 화면 머지 큐 카드에 있다 — 세션을 못 띄워도 늘 선다(이슈 #20168 판단 18)
+    go += _link(f"/settings#merge-{j['key']}", f"<b>게이트·내보내기·시점 보기</b>{ui.icon('chevron_right')}", "rs-go")
     return (f'<div class="rs-k">{_check_form(j, token, now)}{_status(j, token)}{go}{_facts(j)}'
             f'<div class="rs-folds">{_auto(j)}{_registry(j)}</div>{_power(j, token)}</div>')
 
@@ -308,21 +304,13 @@ def _net(judged, now):
 
 
 def _add_form(token, label, cls):
-    """더하기 단추 — 사외면 잠긴 채 서고 까닭은 띠(`_band`)가 말한다(결정 32)."""
-    face = ui.icon("add") + label
-    if outside():
-        return f'<button type="button" class="{cls}" disabled>{face}</button>'
-    return go_form(FIND_PATH, token, {}, f'<button type="submit" class="{cls}" data-repo-add>{waiting(face, "찾는 중")}</button>')
-
-
-def _band():
-    return (f'<p class="rs-band">{ui.icon("info")}<span>사외에서 연 화면이다. 더하기, 폴더 고르기, 다시 켜기는 사내 화면에서만 된다.'
-            "</span></p>" if outside() else "")
+    return go_form(FIND_PATH, token, {}, (
+        f'<button type="submit" class="{cls}" data-repo-add>{waiting(ui.icon("add") + label, "찾는 중")}</button>'))
 
 
 def _empty(token):
     """등록이 하나도 없다 — 다음 걸음 하나만 보인다."""
-    return (f'<div data-repos><div class="rs-hd"><p class="rs-sum">등록된 저장소가 없다</p></div>{_band()}'
+    return ('<div data-repos><div class="rs-hd"><p class="rs-sum">등록된 저장소가 없다</p></div>'
             '<div class="rs-empty"><h2>아직 일할 저장소가 없다</h2>'
             '<p>저장소를 하나 더해야 세션을 띄우고 머지를 받을 수 있다.</p>'
             f'{_add_form(token, "저장소 더하기", "rs-btn rs-pri")}</div></div>')
@@ -335,7 +323,7 @@ def render_list(judged, token, *, now=None):
         return _empty(token)
     heads = "".join(f"<span>{label}</span>" for _k, label in CAPS)
     return (f'<div data-repos><div class="rs-hd"><p class="rs-sum">{ui.esc(_summary(judged))}</p>'
-            f'{_add_form(token, "더하기", "rs-btn")}</div>{_band()}'
+            f'{_add_form(token, "더하기", "rs-btn")}</div>'
             f'<section class="rs-sec"><div class="rs-sh"><h2>등록된 저장소</h2>'
             f'<span class="rs-aside">{ui.esc(_checked(judged, now))}</span>'
             f'<button type="button" class="rs-txt" data-repo-check-all data-ptr-press>{ui.icon("refresh")}모두 점검</button></div>'
@@ -344,46 +332,28 @@ def render_list(judged, token, *, now=None):
             f'<div class="rs-list">{"".join(row_html(j, token, now=now) for j in judged)}</div></section></div>')
 
 
-# ── 저장소를 안 고른 이슈 ────────────────────────────────────────────
+# ── 저장소를 안 정한 이슈 ────────────────────────────────────────────
 
-def _default_head(d, key, n):
-    """`(행 제목, 행 꼬리 HTML, 판 머리 HTML)` — 전체 기본이 서는 것, 못 뜨는 것, 등록에 없는 것, 없는 것."""
-    count = f"열린 이슈 {n}건" if n else "열린 이슈 없음"
-    rest = " · 프로젝트마다 다르게 정할 수 있다"
-    if d is None:
-        title = f"전체 기본 저장소 {key}: 등록돼 있지 않다" if key else "전체 기본 저장소가 없다"
-        say = f"안 고른 열린 이슈 {n}건이 뜰 곳이 없다" if n else "안 고른 이슈가 뜰 곳이 없다"
-        return title, f'<b class="rs-c-bad">뜰 곳 없음</b> · {count}', (
-            f'<div class="rs-st">{_ic(STATE["nolaunch"])}<p><b>{ui.esc(title)}</b><span class="rs-tail">{say}</span></p></div>')
-    cls = STATE[d["state"]][1]
-    word = f'<b class="{cls}">{ui.esc(d["word"])}</b> · ' if d["state"] != "ok" else ""
-    if d["can_launch"]:
-        title, tail = f"{d['name']} 에서 뜬다", count + rest
-        say = f"안 고른 열린 이슈 {n}건이 여기서 뜬다" if n else "안 고른 이슈가 여기서 뜬다"
-    else:
-        title, tail = d["name"], word + count + rest
-        say = f"안 고른 열린 이슈 {n}건이 여기 걸려 있다" if n else "안 고른 이슈가 뜨지 못한다"
-    return title, tail, (f'<div class="rs-st">{_ic(STATE[d["state"]])}<p><b>{ui.esc(d["name"])}</b> '
-                         f'<span class="rs-key">{ui.esc(d["key"])}</span><span class="rs-tail">{word}전체 기본. {say}</span></p></div>')
-
-
-def follow(name):
-    """「전체 기본 <이름> 을 따른다」 — `name` 이 빈 글이면(기본이 없다) 「전체 기본을 따른다」."""
-    return f"전체 기본 {repo_state.josa(name, '을', '를')} 따른다" if name else "전체 기본을 따른다"
+def _undecided_head(n):
+    """`(행 제목, 행 꼬리 HTML, 판 머리 HTML)` — 「안 정함 n」. 안 정한 이슈는 어느 저장소로도 안 가고 세션을 띄우기 전에 고른다."""
+    title = f"{repos.UNDECIDED_NAME} {n}"
+    count = f'<b class="rs-c-warn">열린 이슈 {n}건</b>' if n else "열린 이슈 없음"
+    say = "저장소를 안 정한 열린 이슈다. 세션을 띄우기 전에 이슈에서 저장소를 고른다" if n else "저장소를 안 정한 열린 이슈가 없다"
+    return title, count + " · 프로젝트마다 기본을 정할 수 있다", (
+        f'<div class="rs-st">{_ic(STATE["fix" if n else "ok"])}<p><b>{ui.esc(title)}</b><span class="rs-tail">{say}</span></p></div>')
 
 
 def default_html(judged, facts, token):
-    """「저장소를 안 고른 이슈」 절(결정 23) — 프로젝트 줄을 누르면 그 기본을 고르는 걸음이다. 전체 기본은 보이기만 한다. `facts` 는
-    `repo_state.collect` 의 값(`default`·`unpicked`·`projects`)."""
+    """「저장소를 안 정한 이슈」 절(결정 23) — 「안 정함 n」 머리와 프로젝트 기본 줄이다. 프로젝트 줄을 누르면 그 기본을 고르는 걸음이다.
+    `facts` 는 `repo_state.collect` 의 값(`unpicked`·`projects`). 「전체 기본」은 없다(이슈 #20179 판 2)."""
     by = {j["key"]: j for j in judged}
-    title, tail, head = _default_head(by.get(facts["default"]), facts["default"], facts["unpicked"])
-    base = by[facts["default"]]["name"] if facts["default"] in by else facts["default"]
+    title, tail, head = _undecided_head(facts["unpicked"])
 
     def rows(picked):
         return '<ul class="rs-rows">' + "".join(
             "<li>" + go_row(PROJECT_PATH, token, {"project": p}, name, (
                 f'<b class="rs-c-off">{ui.esc(by[k]["name"] if k in by else k)}</b> · 이 프로젝트의 기본' if k
-                else ui.esc(f"{base} · 전체 기본을 따름" if base else "전체 기본을 따름")), "여는 중") + "</li>"
+                else ui.esc(NO_BASE)), "여는 중") + "</li>"
             for p, name, k in facts["projects"] if bool(k) is picked) + "</ul>"
     own = sum(1 for _p, _name, k in facts["projects"] if k)
     rest = len(facts["projects"]) - own
@@ -392,13 +362,12 @@ def default_html(judged, facts, token):
         info += f'<h3 class="rs-sub">기본을 정한 프로젝트 {own}</h3>{rows(True)}'
     info += SAY + '<div class="rs-folds">'
     if rest:
-        info += _fold((repo_state.josa(base, "을", "를") if base else "전체 기본을") + f" 따르는 프로젝트 {rest}", rows(False))
-    info += (_note("전체 기본은 PC 의 설정 파일에서 정한다. 여기서 바꾸면 멈춘 머지 큐가 풀린 것처럼 보일 수 있어 보이기만 한다.")
-             + "</div></div>")
+        info += _fold(f"기본 없는 프로젝트 {rest}", rows(False))
+    info += "</div></div>"
     row = rowpanel.row(key=UNPICKED, icon="", icon_html="", info_html=info, cls="rs-r rs-def", attrs=rowpanel.FULL,
-                       title_html=f'<span class="rs-nm"><b>{ui.esc(title)}</b></span><span class="rs-pt">저장소를 안 고른 이슈</span>',
+                       title_html=f'<span class="rs-nm"><b>{ui.esc(title)}</b></span><span class="rs-pt">저장소를 안 정한 이슈</span>',
                        tail_html=f'<span class="rs-tl rs-mt">{tail}</span>')
-    return (f'<section class="rs-sec"><div class="rs-sh"><h2>저장소를 안 고른 이슈</h2></div>'
+    return (f'<section class="rs-sec"><div class="rs-sh"><h2>저장소를 안 정한 이슈</h2></div>'
             f'<div class="rs-list">{row}</div></section>')
 
 

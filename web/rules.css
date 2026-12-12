@@ -1,0 +1,151 @@
+/* 규칙(`/rules`, 이슈 #20293) — `rules_page.render_page` 가 그 화면에만 인라인으로 싣는다. 꼴은 시안
+   `specs/2026-12-11-rules-view-20293-mockups/work/app.css` 를 옮겼고 색은 셸(`web/shell.css`) 토큰 이름만 쓴다(새 색 0).
+   줄 48 · 구획·겹 머리 32, 간격은 4의 배수, 본문 크기는 셸 그대로(판단 32). 행은 `rowpanel`(`.rp-row`)이고, 판·시트의 내용은
+   `.ru` 밖(복제본)이라 판 안 꼴은 `ru-` 이름으로만 잡는다. 폰(`max-width:1179px`)은 꼬리가 상태 칩부터 서고 폴더·주인을 숨기며
+   줄 오른쪽을 비운다(판단 47). 데스크톱은 폴더·주인이 꼬리 앞에, 숫자가 줄 오른쪽에 선다(판단 31·53). */
+
+.ru{word-break:keep-all;overflow-wrap:anywhere}
+@media (max-width:767px){.ru{margin:0 -10px}}           /* 폰은 줄이 화면 끝까지 간다 — 셸 body 의 좌우 10px 을 되돌린다 */
+.ru b{font-weight:600}
+.ru-fix{color:var(--danger)}
+.ru-look{color:var(--warn)}
+.ru-okc{color:var(--muted)}
+.ru-m{font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.ru-blk{display:block}
+.ru-num{font-variant-numeric:tabular-nums}
+.ru .msr,.ru-file .msr,.ru-ev .msr{vertical-align:middle}
+
+/* 도구 줄(판단 22·24) — 뿌리 밖 골격. 데스크톱은 늘 서고(높이 48 = 줄 높이), 폰은 숨었다가 ＋ 판 「파일 거르기」를 누르면
+   `body.ru-find` 동안만 선다(web/rules.js). 닫기 단추는 폰에서만 */
+.ru-bar{display:flex;align-items:center;gap:4px;min-height:48px;padding:0 8px 0 16px;border-bottom:1px solid var(--border)}
+.ru-bar>.fbox{flex:0 1 320px;height:32px}
+.ru-bar>.fbox+.btn{margin-left:auto}
+.ru-bar-x{display:none}
+@media (max-width:1179px){
+  .ru-bar{display:none}
+  body.ru-find .ru-bar{display:flex;padding:0 4px 0 12px;min-height:56px}
+  body.ru-find .ru-bar>.fbox{flex:1 1 auto;height:44px}
+  body.ru-find .ru-bar>[data-pact],body.ru-find .ru-bar>[data-wd-help]{display:none}
+  body.ru-find .ru-bar-x{display:inline-flex;min-width:44px;min-height:44px;align-items:center;justify-content:center}
+}
+@media (max-width:767px){body.ru-find .ru-bar{margin:0 -10px}}   /* 뿌리(`.ru`)와 같이 화면 끝까지 */
+
+/* 맨 위 잰 시각(판단 50) · 다시 재는 중(판단 28) · 낡은 값 칩 */
+.ru-at{display:flex;align-items:center;gap:8px;min-height:32px;margin:0;padding:0 16px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.ru-busy .msr{color:var(--muted)}
+.ru-stale{padding:4px 16px}
+
+/* 구획 머리 — 「문제 · <이름> 몫」, 「실리는 규칙」, 「저장소마다」 */
+.ru-sec{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 16px;background:var(--surface-2);
+  box-shadow:inset 0 -1px 0 var(--border)}
+.ru-sec h2{margin:0;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:600;color:var(--muted)}
+.ru-rt{margin-left:auto;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums;text-align:right}
+
+/* 겹 머리 — 제목 · 실리는 때 · n개 */
+.ru-lh{display:flex;align-items:center;min-height:32px;margin:0;padding:0 16px;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:400;
+  color:var(--muted);background:var(--surface);box-shadow:inset 0 -1px 0 var(--border)}
+.ru-lh b{color:var(--text);margin-right:4px}
+
+/* 줄 — 두 줄 48(판단 33) */
+.ru [data-title][hidden]{display:none}                       /* 거르기가 단 hidden 을 줄 꼴(`.rp-row` display:flex)이 이기지 않게 */
+.ru .rp-2{min-height:48px;padding:4px 16px}
+.ru .rp-1{min-height:48px}
+.ru .rp-1 .rp-tail{font-variant-numeric:tabular-nums;text-align:right}
+.ru-tag{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;font-size:calc(12px * var(--uz, 1));line-height:1.5;background:var(--surface-2);
+  color:var(--muted);vertical-align:middle}
+.ru-st{display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums;vertical-align:bottom}
+.ru-st .msr{font-size:calc(16px * var(--uz, 1));width:16px;height:16px}
+.ru-okl{display:flex;align-items:center;gap:8px;min-height:48px;margin:0;padding:0 16px;color:var(--muted);background:var(--surface);
+  box-shadow:inset 0 -1px 0 var(--border)}
+
+/* 펼침 묶음 — 살필 것 묶음(판단 7), 공통 몫(판단 43), 「나머지 n개 — 기준 안」(판단 11). 펼침은 움직임 없이 바로 */
+.ru details>summary{display:flex;align-items:center;gap:12px;min-height:48px;padding:4px 16px;list-style:none;cursor:pointer;
+  background:var(--surface);box-shadow:inset 0 -1px 0 var(--border)}
+.ru details>summary::-webkit-details-marker{display:none}
+.ru details>summary:focus{outline:none}
+.ru details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media (hover:hover){.ru details>summary:hover{background:var(--surface-2)}}
+.ru-sumt{flex:1;min-width:0;display:flex;flex-direction:column}
+.ru-t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ru-sumt .ru-m{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ru-more,.ru-less{flex:none;display:inline-flex;color:var(--muted)}
+.ru-less{display:none}
+.ru details[open]>summary .ru-more{display:none}
+.ru details[open]>summary .ru-less{display:inline-flex}
+.ru-rest>summary .ru-t{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.ru-in .rp-row,.ru-rest .rp-row,.ru-in .ru-crit,.ru-in>details>summary{padding-left:48px}
+.ru-crit{margin:0;padding:8px 16px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);background:var(--surface);
+  box-shadow:inset 0 -1px 0 var(--border)}
+.ru-names{max-height:240px;overflow:auto;margin:0;padding:8px 16px 8px 48px;list-style:none;font-size:calc(12px * var(--uz, 1));line-height:1.5;
+  background:var(--surface);box-shadow:inset 0 -1px 0 var(--border);overscroll-behavior:contain}
+.ru-names li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 띠 — 저장소 몫 오류(판단 29) · 저장소 밖 안내(판단 27) */
+.ru-band{display:flex;align-items:flex-start;gap:8px;padding:12px 16px;background:var(--surface);box-shadow:inset 0 -1px 0 var(--border)}
+.ru-band p{margin:0}
+.ru-band p+p{margin-top:4px}
+.ru-dg{background:var(--danger-bg)}
+.ru-empty{padding:12px 16px 16px;background:var(--surface);box-shadow:inset 0 -1px 0 var(--border)}
+.ru-empty p{margin:0}
+
+/* 판·시트 안(복제본 — `.ru` 밖) */
+.ru-file,.ru-ev{font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.ru-file p,.ru-ev p{margin:0 0 8px}
+.ru-ev{margin-bottom:16px}
+.ru-lbl{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.ru-kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}
+.ru-kv dt{font-size:calc(12px * var(--uz, 1));line-height:calc(21px * var(--uz, 1));color:var(--muted)}
+.ru-kv dd{margin:0;min-width:0;font-variant-numeric:tabular-nums}
+.ru-lost{display:flex;flex-direction:column;gap:4px;margin:8px 0 0;padding:0;list-style:none}
+.ru-lost li{padding:4px 8px;border-left:2px solid var(--danger);border-radius:0 4px 4px 0;background:var(--danger-bg);
+  font-size:calc(12px * var(--uz, 1));line-height:1.5}
+.ru-file .ru-tag,.ru-ev .ru-tag{margin-left:0}
+.ru-fi>summary{cursor:pointer;font-size:calc(12px * var(--uz, 1));line-height:calc(32px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.ru-fi[open]>summary{margin-bottom:4px}
+
+/* 맡기기(판 2, 판단 19·34·56) — 판·시트 안 폼. 이름은 `ru-form` 이다(`ru-fix` 는 위 「고칠 것」 빨강 글자 이름이라 겹치면 폼
+   글이 빨개진다). 「이슈가 생긴다」 줄 → 글 칸 → 맡기기 · 빈 글 귀띔 · 글쇠(폰에서 숨김) */
+.ru-form{display:flex;flex-direction:column;gap:8px;margin:0;font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.ru-to{margin:0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.ru-lab{display:flex;flex-direction:column;gap:4px;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:600;color:var(--muted)}
+.ru-form textarea{box-sizing:border-box;width:100%;min-height:calc(96px * var(--uz, 1));resize:vertical;padding:8px;
+  border:1px solid var(--control-border);border-radius:6px;background:var(--surface);color:var(--text);font:inherit;
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;font-weight:400}
+.ru-form input[type=text]{box-sizing:border-box;width:100%;min-height:calc(32px * var(--uz, 1));padding:0 8px;
+  border:1px solid var(--control-border);border-radius:6px;background:var(--surface);color:var(--text);font:inherit;
+  font-size:calc(14px * var(--uz, 1));font-weight:400}
+.ru-go{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ru-go [hidden]{display:none}
+.ru-where{display:flex;flex-direction:column;gap:4px;margin:0;padding:0;border:0;min-width:0}
+.ru-where [hidden]{display:none}
+.ru-opt{display:flex;align-items:center;gap:8px;min-height:calc(32px * var(--uz, 1));font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.ru-opt:has(input:disabled){color:var(--muted)}
+.ru-ml{margin:0 0 8px;font-size:calc(14px * var(--uz, 1));line-height:1.5}
+/* 보낸 뒤 카드(판단 45) — 폼 자리에 `web/rules.js` 가 끼운다. 「맡겼다」 아이콘은 초록(상태 표지 한 뜻) */
+.ru-sent{display:flex;flex-direction:column;gap:8px;padding:8px 12px;border-radius:6px;background:var(--sel-bg);
+  font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.ru-sent p{margin:0}
+.ru-sent .msr{vertical-align:middle;color:var(--ok)}
+/* 「맡김」 알약(판단 21) — 줄 꼬리 앞(승인 시안 proto.html 과 같다, 다시 맡기기 전에 먼저 눈에 든다). 꼬리가 넘쳐도 잘리지 않게 앞 글이 줄어든다 */
+.ru-mark{flex:none;display:inline-block;padding:0 6px;border-radius:999px;font-size:calc(12px * var(--uz, 1));
+  line-height:1.5;background:var(--surface-2);color:var(--muted);vertical-align:middle}
+.ru .rp-tail:has(>.ru-mark){display:flex;align-items:center;gap:4px}
+.ru-sub{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ru .ru-entry[hidden]{display:none}                          /* 숨은 입구 줄 — 줄 꼴(`.rp-row` display:flex)이 숨김을 이기지 않게 */
+
+/* 폰 — 꼬리는 상태 칩부터, 폴더·주인은 시트로, 줄 오른쪽은 비운다(판단 47). 잰 시각은 「실리는 규칙」 머리로(판단 50) */
+@media (max-width:1179px){
+  .ru .ru-path,.ru .rp-cue,.ru-rd{display:none}
+  .ru-kbd{display:none}                                       /* 글쇠는 데스크톱만(판단 34) */
+  .ru-opt{min-height:44px}                                    /* 폰 누르는 자리 44(프로필 5절) */
+  .ru>.ru-at:not(.ru-busy):not(.ru-stale){display:none}
+}
+/* 데스크톱 — 폴더·주인이 꼬리 앞, 상태·글자 수·바뀐 날은 줄 오른쪽(판단 31·53) */
+@media (min-width:1180px){
+  .ru-rp{display:none}
+  .ru .ru-f .rp-tail{display:flex;align-items:center;gap:12px}
+  .ru .ru-path{order:-1;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .ru .ru-path .ru-sep{display:none}
+  .ru .ru-fig{flex:none;margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
+  .ru .rp-1{min-height:40px}                                    /* 「전체」 표·스킬 줄은 데스크톱 40(판단 33) */
+}

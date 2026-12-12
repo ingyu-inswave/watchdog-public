@@ -12,12 +12,16 @@
 못 해 큐 마크가 빠지고 머지가 빨강이다 — `_SKIP_IS_FAIL`) 은 그 레인이 **끝난 뒤** 한 번
 찍힌다(레인 안에서는 아무것도 안 찍는다). 그래서 레인 줄을 받은 때가 그 단계의 끝이고, 다음 번호 단계의 시작이다.
 첫 번호 단계(claude 는 `짧은점검`)는 게이트 명령 시작에 연다. `짧은점검` 이나 발행 게이트가 지면 claude-test 는 나머지
-레인을 돌지 않는다 — 미리 연 다음 칸은 줄이 안 와서 「안 함」(`close`)으로 닫힌다.
+레인을 돌지 않는다 — 미리 연 다음 칸은 줄이 안 와서 「안 함」(`close`)으로 닫힌다. 같이 도는 레인만 졌으면 실패한 단계는
+첫 번호 단계 `짧은점검` 이다(그 레인들이 짧은 점검의 몫이다 — 안 그러면 머지 화면이 「단계 모름」이다, 이슈 #20121).
 레인 사이 순서는 기본 목록(결정 6)을 따른다 — 목록 밖 이름(프로젝트 플러그인이 늘어 `plugin-a-b` 가 된 경우)이 오면
-미리 연 칸의 시작을 넘겨받는다. 같이 도는 레인(발행 게이트 `pubgate` — claude-home 갈래는 `laptop-run` 도)은 게이트
+미리 연 칸의 시작을 넘겨받는다. 같이 도는 레인(발행 게이트 `pubgate` 와 `개인점검` — claude-home 갈래는 `laptop-run` 과 `pubgate`)은 게이트
 시작에 열고, 줄은 겹쳐 돈 레인이 끝난 뒤(join) 찍히므로 끝은 받은 때가 아니라
 「시작 + 그 줄의 `in N s`」(받은 때보다 늦으면 받은 때)다. 정직한 근사다: 레인 줄 사이 시각은 claude-test 가
 줄을 내보낸 때이고, 머지 워커가 `PYTHONUNBUFFERED=1` 로 띄워야 레인이 끝날 때마다 줄이 온다(`merge_worker._gate_env`).
+
+**claude-quick**(`bin/claude-test --only precheck`, 이슈 #20121 판 3): claude 와 같은 줄이고 번호 단계가 `짧은점검` 하나다.
+claude 갈래로 읽으면 돌지도 않은 `pytest` 칸이 초록 게이트에서 「끝남」으로 남는다.
 
 **claude-home**(claude-home 의 `scripts/claude-home-test`, 이슈 #2294 판 A 작업 5): claude 와 같은 규칙이다. 줄 머리는
 제 레인이 `[claude-home-test]` 이고, 1단계(관제소 트리가 claude-home 안) 동안은 그 트리의 claude-test 줄(`[claude-test]`)을
@@ -46,17 +50,21 @@ DEFAULT_STAGES = {
     # 관제소 작업 레포 게이트(이슈 #2294 판 A 작업 4, spec 3.4) — 훅·laptop-run 레인은 claude-home 게이트로 갔다
     # 짧은 점검이 맨 앞이고 지면 나머지는 돌지 않는다(이슈 #20121)
     "claude": (PREP, "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report", UPLOAD),
+    "claude-quick": (PREP, "짧은점검", UPLOAD),
     # 1단계 꼴 — 옮겨 찍는 claude-test 레인(개인 플러그인은 `--skip`) 뒤에 제 레인이 온다
     "claude-home": (PREP, "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "plugin-personal", "hooks",
                     "scrub-hooks", "facade", UPLOAD),
     "edge": (PREP, "빌드", "warInitBuild", "test", "jsTest", UPLOAD),
 }
-DEFAULT_LANES = {"claude": ("pubgate",), "claude-home": ("laptop-run", "pubgate"), "edge": ()}
-_CLAUDE_PROFILES = ("claude", "claude-home")    # 같은 줄 꼴(`[<도구>] <레인> : 실행됨|실패|건너뜀`)을 읽는 갈래
+DEFAULT_LANES = {"claude": ("pubgate", "개인점검"), "claude-quick": ("pubgate", "개인점검"),
+                 "claude-home": ("laptop-run", "pubgate"), "edge": ()}
+_CLAUDE_PROFILES = ("claude", "claude-quick", "claude-home")    # 같은 줄 꼴(`[<도구>] <레인> : 실행됨|실패|건너뜀`)을 읽는 갈래
+_LANES_IN_FIRST_STAGE = ("claude", "claude-quick")      # 같이 도는 레인이 첫 번호 단계(짧은 점검)의 몫인 갈래
 GENERIC_STAGES = (PREP, GENERIC_GATE, UPLOAD)
 
 # 게이트 명령(실행 파일 이름) → 갈래. 원격 게이트도 같은 도구를 원격에서 돌리므로 spec 의 `gate` 로 고른다.
 _PROFILE_BY_TOOL = {"claude-test": "claude", "claude-home-test": "claude-home", "esq-test": "edge"}
+_QUICK_ARGS = ["--only", "precheck"]            # `claude-test` 에 이 인자만 주면 짧은 점검만 돈다
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _CLAUDE_HEAD = r"^\[(?:claude-test|claude-home-test)\] "
@@ -77,10 +85,11 @@ def strip_ansi(text):
 
 
 def profile_of(gate_argv):
-    """게이트 명령 → 'claude' · 'claude-home' · 'edge' · ''(단계를 못 가르는 명령)."""
+    """게이트 명령 → 'claude' · 'claude-quick' · 'claude-home' · 'edge' · ''(단계를 못 가르는 명령)."""
     if not gate_argv:
         return ""
-    return _PROFILE_BY_TOOL.get(os.path.basename(str(gate_argv[0])), "")
+    profile = _PROFILE_BY_TOOL.get(os.path.basename(str(gate_argv[0])), "")
+    return "claude-quick" if profile == "claude" and list(gate_argv[1:]) == _QUICK_ARGS else profile
 
 
 def gate_plan(profile):
@@ -141,7 +150,15 @@ class StageParser:
         return sorted(self.stages.values(), key=lambda s: s["seq"])
 
     def failed_stage(self):
-        return next((s["name"] for s in self.ordered() if s["result"] == "fail" and not s["lane"]), None)
+        name = next((s["name"] for s in self.ordered() if s["result"] == "fail" and not s["lane"]), None)
+        return name or self._stage_of_failed_lanes()
+
+    def _stage_of_failed_lanes(self):
+        """번호 단계는 안 지고 같이 도는 레인만 졌을 때 그 레인들이 든 첫 번호 단계 이름, 아니면 None."""
+        if self.profile not in _LANES_IN_FIRST_STAGE or self._plan[0] not in self.stages:
+            return None
+        failed = [s["lane"] for s in self.stages.values() if s["result"] == "fail"]
+        return self._plan[0] if failed and all(failed) else None
 
     # ── 먹이기 ────────────────────────────────────────────────────────────────
     def begin(self, t, offset):
@@ -262,6 +279,10 @@ class StageParser:
                 s["ended"] = t
             s["result"] = res
         self._cur = None
+        # 화면은 적힌 단계 결과로 실패 단계를 고른다(`merge_progress._fail_info`) — `failed_stage` 와 같은 답을 남긴다
+        first = None if ok else self._stage_of_failed_lanes()
+        if first is not None:
+            self.stages[first]["result"] = "fail"
 
 
 def parse_text(profile, text, head_len=0):
@@ -319,7 +340,7 @@ _FAIL_PATTERNS = {
              re.compile(r"^(FAILURE: .+)$"),
              re.compile(r"^(BUILD FAILED.*)$")),
 }
-_FAIL_PATTERNS["claude-home"] = _FAIL_PATTERNS["claude"]
+_FAIL_PATTERNS["claude-home"] = _FAIL_PATTERNS["claude-quick"] = _FAIL_PATTERNS["claude"]
 _FAIL_PATTERNS[""] = _FAIL_PATTERNS["edge"] + _FAIL_PATTERNS["claude"]
 FAIL_LINE_MAX = 300
 

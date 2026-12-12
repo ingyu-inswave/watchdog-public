@@ -227,7 +227,7 @@ def test_phone_layer_back_closes():
     assert "window.addEventListener('popstate'" in win
     assert "if (closeSheet()){ try { history.pushState({sw: 1}, '', location.href); } catch (_) {} return; }" in win
     assert "(max-width:700px), (max-width:1179px) and (pointer:coarse)" in win
-    assert "height:48px" in css_rule(ui.CSS, ".sw.sw-phone .sw-row")
+    assert "height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)))" in css_rule(ui.CSS, ".sw.sw-phone .sw-row")
 
 
 def test_phone_filter_button_outside_tab_scroller():
@@ -269,11 +269,11 @@ def test_no_raw_colors_in_search_css():
     start = css.index("/* ── 통합검색 창 하나(이슈 #1409 T11)")
     block = re.sub(r"/\*.*?\*/", "", css[start:css.index("/* 세션 목록(이슈 #1024)", start)], flags=re.S)
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(", block)
-    root = css[css.index(":root{"):css.index("@media (prefers-color-scheme:dark)")]
+    root = css[css.index(":root{"):css.index(":root[data-scheme=light]{")]
     for tok in ("--sel-bg:color-mix(in srgb, var(--accent) 14%, var(--surface))",
                 "--scrim:color-mix(in srgb, var(--text) 32%, transparent)"):
         assert tok in root
-    dark = css[css.index("@media (prefers-color-scheme:dark)"):]
+    dark = css[css.index(":root[data-scheme=dark]{"):]
     assert "--sel-bg:color-mix(in srgb, var(--accent) 22%, var(--surface))" in dark
 
 
@@ -369,7 +369,7 @@ def test_window_tab_order_puts_page_first_page_mode_unchanged():
     # 탭 줄·Tab·밀기 넘김이 모두 같은 차례를 읽는다 — S.TAB_ORDER 를 직접 읽는 곳은 tabOrder 하나뿐
     assert win.count("S.TAB_ORDER") == 2 and "var WIN_TABS = ['page'].concat(S.TAB_ORDER);" in win
     assert "var to = this.tabOrder(), i = to.indexOf(this.effTab());" in win
-    assert "var to = me.tabOrder(), i = to.indexOf(me.effTab()), ni = i + (dx < 0 ? 1 : -1);" in win
+    assert "var to = me.tabOrder(), i = to.indexOf(me.effTab()), ni = i + (off < 0 ? 1 : -1);" in win
     assert "var tabs = this.tabOrder().map(function(t){" in win
     assert "if (sw.st.tab === 'page') sw.st.tab = 'all';" in win          # 페이지 꼴에는 「화면 안」 이 없다
     node = shutil.which("node")
@@ -439,3 +439,264 @@ def test_find_hint_text_in_window_and_head_button():
     assert ("(this.mode === 'win' ? '화면 안·파일·코드 이름·이슈·대화 — 한 칸에' : '파일·코드 이름·이슈·대화 — 한 칸에')") in win
     html = ui.page("t", "<p>x</p>")
     assert "화면 안·파일·코드 이름·이슈·대화를 한 칸에서 찾는다" in html
+
+
+# ── 폰 손맛(이슈 #20186 Task 6) — 종류 탭 넘김은 esqFeel.drag, 행 길게 누르기 진행, 알림 들고 남 ─────────────────────
+
+def _gestures_src():
+    w = ui.SEARCHWIN_JS
+    i = w.index("  P.gestures = function(){")
+    return w[i:w.index("\n  };\n", i) + 5]
+
+
+def test_search_feel_constants_come_from_esqfeel():
+    """손맛 값은 `esqFeel.K` 한 곳(설계 2.2) — 창 머리의 `FEEL` 상수와 제 진동 함수가 없다. 넘김의 튕김 판정은 놓는 순간의
+    속도(`onEnd` 의 v)로 재고, 누른 때부터의 평균(`Date.now() - startT`)으로 재지 않는다. transform·전환은 `follow` 한 곳이 쓴다."""
+    win = ui.SEARCHWIN_JS
+    assert "var FEEL" not in win and "FEEL." not in win
+    assert "navigator.vibrate" not in win and "function haptic" not in win
+    g = _gestures_src()
+    assert "window.esqFeel" in g
+    for k in ("K.edge", "K.swipe", "K.flingV", "K.flingMin", "K.slop", "K.hold"):
+        assert k in g, k
+    assert "startT" not in g and not re.search(r"/\s*Math\.max\(1,\s*Date\.now\(\)", g)
+    assert "L.style.transform" not in g and "L.style.transition" not in g
+    assert "Math.abs(v) >= K.flingV" in g
+
+
+def _feel_k():
+    import json
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    out = subprocess.run([node, "-e", "var window = {};\n" + ui.FEEL_JS + "\nconsole.log(JSON.stringify(window.esqFeel.K));"],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return node, json.loads(out.stdout)
+
+
+_GEST_FAKE = r"""
+var LOG = [], TIMERS = [], DRAGS = [], RES = true, CUR = 'all', ORDER = ['page', 'all', 'file'], LEAVES = [];
+function setTimeout(f, ms){ TIMERS.push({f: f, ms: ms}); return TIMERS.length; }
+function clearTimeout(id){ if (id && TIMERS[id - 1]) TIMERS[id - 1].f = null; }
+function tick(ms){ TIMERS.slice().forEach(function(t){ if (t.f && t.ms <= ms){ var f = t.f; t.f = null; f(); } }); }
+function mk(name){
+  var on = {};
+  return {name: name, hidden: true, style: {}, textContent: '', L: {}, attrs: {},
+    classList: {add: function(c){ on[c] = 1; }, remove: function(c){ delete on[c]; }, contains: function(c){ return !!on[c]; }},
+    addEventListener: function(t, f, c){ (this.L[t + (c ? '!' : '')] = this.L[t + (c ? '!' : '')] || []).push(f); },
+    removeEventListener: function(t, f, c){ var a = this.L[t + (c ? '!' : '')] || [], i = a.indexOf(f); if (i >= 0) a.splice(i, 1); },
+    getBoundingClientRect: function(){ return {width: 400}; },
+    getAttribute: function(k){ return this.attrs[k] == null ? null : this.attrs[k]; }};
+}
+function fire(el, type, e){ (el.L[type] || []).slice().forEach(function(f){ f(e); }); }
+var document = mk('doc'), L = mk('list'), ROW = mk('row'), TOAST = mk('toast');
+ROW.attrs['data-i'] = '3';
+var TABS = {page: mk('tab-page'), all: mk('tab-all'), file: mk('tab-file')};
+var F = {to: function(x, o){ LOG.push(['to', x, o ? o.velocity : null]); return {then: function(cb){ cb(RES); }}; },
+         set: function(x){ LOG.push(['set', x]); }};
+var window = {esqFeel: {K: K_,
+  follow: function(el, axis){ LOG.push(['follow', el.name, axis]); return F; },
+  drag: function(el, o){ DRAGS.push(o); o.unbound = 0; return function(){ o.unbound++; }; },
+  hold: function(el){ LOG.push(['hold', el.name]); return {cancel: function(){ LOG.push(['cancel', el.name]); }, end: function(){ LOG.push(['end', el.name]); }}; },
+  cross: function(el, on){ if (el.classList.contains('crossed') === !!on) return; LOG.push(['cross', el.name, !!on]);
+                           if (on) el.classList.add('crossed'); else el.classList.remove('crossed'); },
+  buzz: function(){ LOG.push(['buzz']); },
+  enter: function(el){ LOG.push(['enter', el.name]); return {then: function(){}}; },
+  leave: function(el){ LOG.push(['leave', el.name]); var d = {}; LEAVES.push(d); return {then: function(cb){ d.cb = cb; }}; }}};
+function isPhone(){ return true; }
+var TOAST_MS = 3000;
+var P = {};
+"""
+
+_GEST_ME = r"""
+var me = Object.create(P);
+me.list = L; me.lpFired = false;
+me.root = {querySelector: function(s){ var m = /data-tab="([a-z]+)"/.exec(s); if (m) return TABS[m[1]] || null; return s === '.sw-toast' ? TOAST : null; }};
+me.tabOrder = function(){ return ORDER; }; me.effTab = function(){ return CUR; };
+me.setTab = function(t){ LOG.push(['setTab', t]); }; me.sheet = function(i){ LOG.push(['sheet', i]); };
+function ev(x, y, tgt){ return {isPrimary: true, button: 0, pointerId: 1, clientX: x, clientY: y,
+  target: {closest: function(s){ return s === '.sw-row' && tgt ? tgt : null; }}}; }
+function down(x, y, tgt){ fire(L, 'pointerdown!', ev(x, y, tgt)); }
+function move(x, y){ fire(L, 'pointermove', ev(x, y)); }
+function up(){ fire(document, 'pointerup!', ev(0, 0)); }
+"""
+
+
+def _run_gest(body):
+    import json
+    node, k = _feel_k()
+    w = ui.SEARCHWIN_JS
+    i = w.index("  P.toast = function(msg){")
+    toast = w[i:w.index("\n  };\n", w.index("  P.toastOut = function(", i)) + 5] if "P.toastOut" in w else w[i:w.index("\n  };\n", i) + 5]
+    src = ("var K_ = %s;\n" % json.dumps(k)) + _GEST_FAKE + _gestures_src() + "\n" + toast + "\n" + _GEST_ME + body
+    out = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_search_swipe_binds_drag_per_gesture_and_skips_left_edge():
+    """설계 2.1 — 목록에 누르는 순간(capture) `drag(list, {axis:'x'})` 를 묶고, 손짓이 끝나면(문서 capture pointerup) 다음 틱에
+    푼다. 왼쪽 가장자리 `K.edge`(20px) 안의 누름은 묶지 않는다. 처음 탭이면 오른쪽(max 0), 끝 탭이면 왼쪽(min 0)을 막는다."""
+    got = _run_gest(r"""
+    me.gestures();
+    var out = {};
+    down(10, 100); up(); tick(0); out.edge = DRAGS.length;
+    down(200, 100); var d = DRAGS[0]; out.mid = [d.axis, d.follow === F, d.min, d.max];
+    up(); out.before = d.unbound; tick(0); out.after = d.unbound;
+    CUR = 'page'; down(200, 100); up(); tick(0); out.first = [DRAGS[1].min, DRAGS[1].max];
+    CUR = 'file'; down(200, 100); up(); tick(0); out.last = [DRAGS[2].min, DRAGS[2].max];
+    out.follow = LOG.filter(function(x){ return x[0] === 'follow'; });
+    console.log(JSON.stringify(out));""")
+    assert got["edge"] == 0
+    assert got["mid"] == ["x", True, None, None]
+    assert got["before"] == 0 and got["after"] == 1          # Motion 의 onEnd 가 같은 pointerup 을 받은 뒤 걷는다
+    assert got["first"] == [None, 0] and got["last"] == [0, None]
+    assert got["follow"] == [["follow", "list", "x"]]
+
+
+def test_search_swipe_decides_on_release_velocity():
+    """놓으면 행 폭 `K.swipe`(50%) 넘게, 또는 놓는 순간 속도가 같은 쪽으로 `K.flingV`(120) 이상이고 `K.flingMin`(60) 넘게
+    움직였으면 옆 종류로 스프링한 뒤 탭을 바꾼다. 아니면 놓은 속도로 제자리 스프링. 첫 `K.slop` 이 세로였던 손짓·끝 탭 너머·
+    브라우저가 가져간 손짓(onCancel)은 탭을 안 바꾼다. 스프링이 다시 잡혀 끊기면(false) 탭을 바꾸지 않는다."""
+    got = _run_gest(r"""
+    me.gestures();
+    function trial(off, v, opt){
+      opt = opt || {}; LOG.length = 0;
+      down(200, 100); var d = DRAGS[DRAGS.length - 1];
+      if (opt.y) move(198, 130); else move(190, 101);
+      d.onStart();
+      if (opt.cancel){ d.onMove(off); d.onCancel(); } else { d.onMove(off); d.onEnd(off, v); }
+      up(); tick(0);
+      return LOG.slice();
+    }
+    var out = {
+      half: trial(-210, 0), fling: trial(-100, -300), slow: trial(-100, -50), short: trial(-50, -300),
+      against: trial(-100, 300), vert: trial(-250, -500, {y: true}), cancel: trial(-250, 0, {cancel: true})};
+    CUR = 'page'; out.edgeTab = trial(250, 0);
+    CUR = 'all'; RES = false; out.regrab = trial(-250, 0); out.regrabCls = TABS.file.classList.contains('crossed');
+    RES = true; out.right = trial(220, 0);
+    console.log(JSON.stringify(out));""")
+    assert got["half"] == [["cross", "tab-file", True], ["to", -400, 0], ["setTab", "file"], ["set", 0]]
+    assert got["fling"] == [["to", -400, -300], ["setTab", "file"], ["set", 0]]
+    assert got["slow"] == [["to", 0, -50]]
+    assert got["short"] == [["to", 0, -300]]
+    assert got["against"] == [["to", 0, 300]]
+    assert got["vert"] == [["to", 0, -500]]
+    assert got["cancel"] == [["cross", "tab-file", True], ["cross", "tab-file", False], ["to", 0, 0]]
+    assert got["edgeTab"] == [["to", 0, 0]]
+    assert got["regrab"] == [["cross", "tab-file", True], ["to", -400, 0]] and got["regrabCls"] is False
+    assert got["right"] == [["cross", "tab-page", True], ["to", 400, 0], ["setTab", "page"], ["set", 0]]
+
+
+def test_search_swipe_crossing_follows_direction():
+    """넘김 문턱을 넘나들 때 넘어갈 탭 이름에 `cross` — 방향이 바뀌면 앞 탭은 되넘김(떼기)."""
+    got = _run_gest(r"""
+    me.gestures();
+    down(200, 100); var d = DRAGS[0]; move(190, 101); d.onStart();
+    d.onMove(-100); d.onMove(-201); d.onMove(-150); d.onMove(-201); d.onMove(220);
+    console.log(JSON.stringify(LOG.filter(function(x){ return x[0] === 'cross'; })));""")
+    assert got == [["cross", "tab-file", True], ["cross", "tab-file", False], ["cross", "tab-file", True],
+                   ["cross", "tab-file", False], ["cross", "tab-page", True]]
+
+
+def test_search_row_long_press_shows_progress():
+    """행 길게 누르기 `K.hold`(500ms) — 지금 타이머가 발동하고 `esqFeel.hold(row)` 진행을 함께 시작한다. 발동이면 진행을 끝내고
+    진동·시트, `K.slop`(8px) 넘게 움직이거나 먼저 놓으면 진행을 되감고 시트는 안 연다."""
+    got = _run_gest(r"""
+    me.gestures();
+    var out = {};
+    down(200, 100, ROW); out.ms = TIMERS[TIMERS.length - 1].ms; tick(500); up(); tick(0);
+    out.fire = LOG.slice(); out.lp = me.lpFired; LOG.length = 0;
+    down(200, 100, ROW); move(209, 100); tick(500); up(); tick(0); out.moved = LOG.slice(); LOG.length = 0;
+    down(200, 100, ROW); up(); tick(500); tick(0); out.early = LOG.slice();
+    console.log(JSON.stringify(out));""")
+    assert got["ms"] == 500
+    assert got["fire"] == [["follow", "list", "x"], ["hold", "row"], ["end", "row"], ["buzz"], ["sheet", 3]]
+    assert got["lp"] is True
+    assert got["moved"] == [["hold", "row"], ["cancel", "row"]]
+    assert got["early"] == [["hold", "row"], ["cancel", "row"]]
+
+
+def test_search_toast_enters_and_leaves():
+    """검색 알림(결정 58) 들고 남 — 보일 때 `enter`, 3초 뒤나 다음 글쇠(`toast('')`)에 `leave` 가 끝난 뒤 숨긴다. 빠지는 도중 새
+    알림이 오면 새 알림이 이긴다(앞 leave 가 끝나도 숨기지 않는다). 보이는 채 글만 바뀌면 다시 들어오지 않는다."""
+    got = _run_gest(r"""
+    var out = {};
+    me.toast('a'); out.a = [TOAST.hidden, TOAST.textContent, LOG.slice()]; LOG.length = 0;
+    me.toast('b'); out.b = [TOAST.hidden, LOG.slice()];
+    me.toast(''); me.toast(''); out.leaving = [TOAST.hidden, LEAVES.length];
+    LEAVES[0].cb(); out.gone = TOAST.hidden; LOG.length = 0;
+    me.toast('c'); me.toast(''); me.toast('d'); LEAVES[LEAVES.length - 1].cb(); out.wins = [TOAST.hidden, TOAST.textContent];
+    LOG.length = 0; tick(3000); out.timer = [LOG.slice(), TOAST.hidden]; LEAVES[LEAVES.length - 1].cb(); out.timerGone = TOAST.hidden;
+    console.log(JSON.stringify(out));""")
+    assert got["a"] == [False, "a", [["enter", "toast"]]]
+    assert got["b"] == [False, []]
+    assert got["leaving"] == [False, 1]
+    assert got["gone"] is True
+    assert got["wins"] == [False, "d"]
+    assert got["timer"] == [[["leave", "toast"]], False] and got["timerGone"] is True
+
+
+def test_search_row_hold_moves_to_redrawn_row():
+    """누르는 사이 목록이 다시 그려지면(늦은 조각·「화면 안」 다시 세기 — 사본 콘솔 실측) 진행이 떨어진 옛 행에 남아 안 보인다.
+    `render` 가 목록을 쓴 뒤 `reHold` 가 누른 행 노드를 같은 결과(열쇠)의 새 자리에 옮겨 심고 새 행의 글·속성을 입힌다 — 진행은
+    끊기지 않고(새 hold 없음) 발동은 새 `data-i` 를 연다. 결과가 빠졌으면 진행을 끝내고 발동도 거둔다(옛 번호는 이제 다른 결과다)."""
+    w = ui.SEARCHWIN_JS
+    r = w[w.index("  P.render = function(){"):]
+    assert r.index("this.list.innerHTML = html;") < r.index("if (this.reHold) this.reHold();") < r.index("this.mark();")
+    got = _run_gest(r"""
+    function attrs(el){ el.style.getPropertyValue = function(k){ return this[k] || ''; }; el.style.setProperty = function(k, v){ this[k] = String(v); };
+      el.setAttribute = function(k, v){ this.attrs[k] = v; }; el.removeAttribute = function(k){ delete this.attrs[k]; if (k === 'style') this.style = {getPropertyValue: el.style.getPropertyValue, setProperty: el.style.setProperty}; };
+      Object.defineProperty(el, 'attributes', {get: function(){ var a = this.attrs; return Object.keys(a).map(function(k){ return {name: k, value: a[k]}; }); }}); }
+    var NEW = mk('row2'); attrs(NEW); attrs(ROW); NEW.attrs = {'data-i': '5', id: 'w-o5'}; NEW.innerHTML = 'new';
+    ROW.attrs = {'data-i': '3', id: 'w-o3', style: '--hold: 0.4'}; ROW.innerHTML = 'old'; ROW.style['--hold'] = '0.4';
+    var SWAP = [];
+    NEW.parentNode = {replaceChild: function(a, b){ SWAP.push([a.name, b.name]); }};
+    L.querySelector = function(s){ return s === '.sw-row[data-i="5"]' ? NEW : null; };
+    me.flat = [{key: 'a'}, {key: 'b'}, {key: 'c'}, {key: 'k3'}];
+    me.gestures();
+    ROW.isConnected = true; down(200, 100, ROW); me.reHold(); var untouched = SWAP.length;
+    ROW.isConnected = false; me.flat = [{key: 'x'}, {key: 'y'}, {key: 'z'}, {key: 'w'}, {key: 'v'}, {key: 'k3'}]; me.reHold();
+    var moved = {attrs: ROW.attrs, html: ROW.innerHTML, hold: ROW.style['--hold'], cls: ROW.classList.contains('holding'), swap: SWAP.slice()};
+    tick(500); up(); tick(0);
+    var first = LOG.filter(function(x){ return x[0] !== 'follow'; }); LOG.length = 0;
+    var R2 = mk('row3'); attrs(R2); R2.attrs = {'data-i': '1'}; me.flat = [{key: 'a'}, {key: 'gone'}];
+    R2.isConnected = true; down(200, 100, R2); R2.isConnected = false; me.flat = [{key: 'a'}]; me.reHold(); me.reHold();
+    tick(500); up(); tick(0);
+    console.log(JSON.stringify({untouched: untouched, moved: moved, first: first, gone: LOG.slice()}));""")
+    assert got["untouched"] == 0
+    assert got["moved"] == {"attrs": {"data-i": "5", "id": "w-o5"}, "html": "new", "hold": "0.4", "cls": True,
+                            "swap": [["row", "row2"]]}
+    assert got["first"] == [["hold", "row"], ["end", "row"], ["buzz"], ["sheet", 5]]
+    # 빠짐: reHold 가 진행을 한 번 끝내고 발동을 거둔다(두 번째 reHold 는 아무것도 안 한다) — 옛 번호(이제 다른 결과)를 열지 않는다
+    assert got["gone"] == [["hold", "row3"], ["end", "row3"]]
+
+
+def test_search_small_wobble_tap_still_opens_row():
+    """리뷰 고침 1회차 — `drag` 는 3px 에서 시작하므로 3~7px 흔들린 누름에도 onStart·onEnd 가 온다. 뒤따르는 누름(click)을 삼키는
+    `lpFired` 는 첫 `K.slop` 이 가로로 정해진 손짓에서만 선다(옛 `lock === 'x'` 판정) — 흔들린 누름·세로 손짓은 행을 연다."""
+    got = _run_gest(r"""
+    me.gestures();
+    var out = {};
+    down(200, 100); var d = DRAGS[0]; move(204, 101); d.onStart(); d.onMove(4); d.onEnd(4, 0); up(); tick(0); out.wobble = me.lpFired;
+    down(200, 100); d = DRAGS[1]; move(198, 130); d.onStart(); d.onCancel(); up(); tick(0); out.vertCancel = me.lpFired;
+    down(200, 100); d = DRAGS[2]; move(190, 101); d.onStart(); d.onMove(-30); d.onEnd(-30, 0); up(); tick(0); out.horiz = me.lpFired;
+    down(200, 100); d = DRAGS[3]; move(190, 101); d.onStart(); d.onCancel(); up(); tick(0); out.horizCancel = me.lpFired;
+    console.log(JSON.stringify(out));""")
+    assert got == {"wobble": False, "vertCancel": False, "horiz": True, "horizCancel": True}
+
+
+def test_search_swipe_list_follows_only_after_horizontal_lock():
+    """task-6 리뷰 Minor 2 — `drag` 는 3px 에서 시작하지만 목록은 첫 `K.slop`(8px) 방향 판정이 가로(`'x'`)로 정해진 뒤에만
+    따라간다(옛 `lock === 'x'` 뒤 translate 와 같다). 세로·아직 안 정해진 손짓은 목록을 옆으로 밀지 않는다 — `drag` 의 `gate`."""
+    got = _run_gest(r"""
+    me.gestures();
+    var out = {};
+    down(200, 100); var d = DRAGS[0]; out.has = typeof d.gate; out.none = d.gate();
+    move(204, 101); out.wobble = d.gate();
+    move(198, 130); out.vert = d.gate(); up(); tick(0);
+    down(200, 100); d = DRAGS[1]; move(190, 101); out.horiz = d.gate(); up(); tick(0);
+    console.log(JSON.stringify(out));""")
+    assert got == {"has": "function", "none": False, "wobble": False, "vert": False, "horiz": True}

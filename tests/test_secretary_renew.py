@@ -1,4 +1,4 @@
-"""상시 비서 새벽 교체(이슈 #20111 판 2) — 배치 잡 `secretary-renew`, 하루 접기(`secretary-ledger --day`), 꺼진 비서의 줄."""
+"""조수 새벽 교체(이슈 #20111 판 2) — 배치 잡 `secretary-renew`, 하루 접기(`secretary-ledger --day`), 꺼진 조수의 줄."""
 import datetime
 import json
 import runpy
@@ -71,11 +71,122 @@ def test_catalog_job_runs_the_renewal(conn, monkeypatch):
     batch.ensure_catalog_jobs(conn)
     assert tracker.batch_job_by_key(conn, "secretary-renew")["enabled"]
     (ok, line), state, _ = batch.run_plugin_job({"job": "secretary-renew"})
-    assert ok and state == "done" and "할 일이 없다" in line                  # 비서를 안 쓰는 관제소 — 이슈를 만들지 않는다
+    assert ok and state == "done" and "할 일이 없다" in line                  # 조수를 안 쓰는 관제소 — 이슈를 만들지 않는다
     assert conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0] == 0
 
 
-# ── 산 비서 ──────────────────────────────────────────────────────────────
+# ── 저장소마다 조수(이슈 #20243 작업 3) ────────────────────────────────────
+
+OTHER = "0e0e0e0e"
+
+
+def _keyed(conn, key, bg, *rows, tags=None):
+    """열쇠 `key` 의 조수 이슈와 그 세대 `bg`. `tags` 를 주면 그 태그 그대로(빈 열쇠 옛 조수)."""
+    iid = _issue(conn, body=_body(*(rows or ROWS)), key=key, tags=tags)["id"]
+    if bg:
+        tracker.add_session(conn, iid, "a", "", bg)
+    tracker.update(conn, iid, state="doing")
+    return iid
+
+
+def _each(monkeypatch, **status):
+    """산 세션마다 등록부 상태를 따로 준다(`bg=상태`), 소켓은 `/s/<bg>`."""
+    real = sessguard.registry_rows
+    monkeypatch.setattr(sessguard, "registry_rows",
+                        lambda *a, **k: [{**r, "status": status.get(r["bg"], "idle"), "sock": f"/s/{r['bg']}"} for r in real(*a, **k)])
+
+
+def _sent(monkeypatch):
+    sent = []
+    monkeypatch.setattr(secretary.dispatch, "post_chat", lambda sock, text: sent.append((sock, text)))
+    return sent
+
+
+def test_batch_renews_each_open_secretary(conn, places, reg, monkeypatch):  # noqa: F811
+    a, b = _keyed(conn, "aa", OLD), _keyed(conn, "bb", OTHER)
+    reg(OLD, OTHER)
+    _each(monkeypatch)
+    sent = _sent(monkeypatch)
+    ok, line = secretary.run_batch()
+    assert ok and sorted(s for s, _t in sent) == [f"/s/{OLD}", f"/s/{OTHER}"]
+    assert f"#{a} " in line and f"#{b} " in line and "; " in line
+    for iid, bg in ((a, OLD), (b, OTHER)):
+        assert _logs(conn, iid, secretary.RENEW_HEAD) == [f"{secretary.RENEW_HEAD} 세션 {bg} 에 원장 갱신과 교체를 시켰다"]
+
+
+def test_batch_skips_repo_without_secretary(conn, places, reg, monkeypatch):  # noqa: F811
+    places("bb")
+    _keyed(conn, "aa", OLD)
+    reg(OLD)
+    _each(monkeypatch)
+    sent = _sent(monkeypatch)
+    assert secretary.run_batch()[0] and len(sent) == 1
+    assert conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0] == 1          # bb 조수를 만들지 않는다
+
+
+def test_busy_one_is_queued_alone(conn, places, reg, monkeypatch):  # noqa: F811
+    a, _b = _keyed(conn, "aa", OLD), _keyed(conn, "bb", OTHER)
+    reg(OLD, OTHER)
+    _each(monkeypatch, **{OLD: "busy"})
+    sent = _sent(monkeypatch)
+    ok, line = secretary.run_batch()
+    assert ok and [s for s, _t in sent] == [f"/s/{OTHER}"] and "일하는 중" in line
+    job, = _jobs(conn)
+    assert job["issue_id"] == a and json.loads(job["payload"])["iid"] == a and json.loads(job["payload"])["bg"] == OLD
+    secretary.run_batch()
+    assert len(_jobs(conn)) == 1                                                  # 같은 조수 몫 대기 일은 하나다
+
+
+def test_keyless_secretary_without_session_fails_alone(conn, places, reg, monkeypatch):  # noqa: F811
+    old = _keyed(conn, "", "", tags=secretary_ledger.TAG)
+    b, calls = _keyed(conn, "bb", OTHER), []
+    reg(OTHER)
+    _each(monkeypatch)
+    sent = _sent(monkeypatch)
+    monkeypatch.setattr(issues, "_launch_core", _ok_launch(calls))
+    ok, line = secretary.run_batch()
+    assert not ok and [s for s, _t in sent] == [f"/s/{OTHER}"] and calls == []
+    assert f"#{old} 조수를 띄우지 못했다" in line and len(_logs(conn, b, secretary.RENEW_HEAD)) == 1
+
+
+def test_one_secretary_error_does_not_stop_the_rest(conn, places, reg, monkeypatch):  # noqa: F811
+    a, b = _keyed(conn, "aa", OLD), _keyed(conn, "bb", OTHER)
+    reg(OLD, OTHER)
+    _each(monkeypatch)
+    sent, real = _sent(monkeypatch), secretary.renew
+
+    def first_locked(c, iid=None, **kw):
+        if iid == a:
+            raise secretary.sqlite3.OperationalError("database is locked")
+        return real(c, iid=iid, **kw)
+    monkeypatch.setattr(secretary, "renew", first_locked)
+    ok, line = secretary.run_batch()
+    assert not ok and f"#{a} 새벽 교체 오류 — database is locked" in line and f"#{b} " in line
+    assert [s for s, _t in sent] == [f"/s/{OTHER}"] and len(_logs(conn, b, secretary.RENEW_HEAD)) == 1
+
+
+def test_run_renew_reads_old_payload(conn, places, reg, monkeypatch):  # noqa: F811
+    _a, b = _keyed(conn, "aa", OTHER), _keyed(conn, "bb", OLD)
+    reg(OLD, OTHER)
+    _each(monkeypatch)
+    sent = _sent(monkeypatch)
+    jid = work.enqueue(conn, secretary.RENEW_KIND, {"bg": OLD, "give_up": work._now(60)}, executor_id=work.LOCAL_EXECUTOR,
+                       not_before=work._now())                                   # 판 1 앞에 넣은 옛 대기 일 — 이슈 번호가 없다
+    assert work.run_queued(conn) == [jid] and _jobs(conn)[0]["state"] == "done"
+    assert [s for s, _t in sent] == [f"/s/{OLD}"] and len(_logs(conn, b, secretary.RENEW_HEAD)) == 1
+
+
+def test_renew_one_issue_only(conn, places, reg, monkeypatch):  # noqa: F811
+    a = _keyed(conn, "aa", OLD)
+    reg(OLD)
+    _each(monkeypatch)
+    sent = _sent(monkeypatch)
+    plain = _issue(conn, key="bb", tags="관제소")["id"]
+    assert secretary.renew(conn, iid=plain) == ("ok", f"#{plain} 은 열린 조수가 아니다 — 할 일이 없다", "") and sent == []
+    assert secretary.renew(conn, iid=a)[0] == "ok" and len(sent) == 1
+
+
+# ── 산 조수 ──────────────────────────────────────────────────────────────
 
 
 def test_idle_secretary_is_told_once_and_the_text_is_not_a_human_one(conn, places, reg, monkeypatch):  # noqa: F811
@@ -89,7 +200,7 @@ def test_idle_secretary_is_told_once_and_the_text_is_not_a_human_one(conn, place
     assert text.startswith(secretary.RENEW_HEAD) and "{wd_bin}" in text       # 자리표시는 실행기가 채운다
     assert conn.execute("SELECT COUNT(*) FROM issue_session_chat").fetchone()[0] == 0
     assert len(_logs(conn, iid, secretary.RENEW_HEAD)) == 1
-    assert "| 끝 |" in tracker.get(conn, iid)["body"]                         # 산 비서의 원장은 비서가 접는다
+    assert "| 끝 |" in tracker.get(conn, iid)["body"]                         # 산 조수의 원장은 조수가 접는다
 
 
 def test_busy_secretary_is_told_after_the_turn(conn, places, reg, monkeypatch):  # noqa: F811
@@ -114,7 +225,7 @@ def test_waiting_ends_when_replaced_or_too_late(conn, places, reg, monkeypatch):
     (ok, why), state, _ = secretary.run_renew({"bg": OLD, "give_up": work._now(-1)})
     assert not ok and state == "failed" and _logs(conn, iid, secretary.RENEW_HEAD) == [f"{secretary.RENEW_HEAD} 못 했다 — {why}"]
     tracker.add_session(conn, iid, "b", "", BG)
-    reg(BG)                                                                   # 그 사이 비서가 스스로 넘겼다
+    reg(BG)                                                                   # 그 사이 조수가 스스로 넘겼다
     (ok, why), state, _ = secretary.run_renew({"bg": OLD, "give_up": work._now(60)})
     assert ok and state == "done" and "이미 다음 세대로" in why and sent == []
 
@@ -194,14 +305,14 @@ def test_guest_or_unreachable_secretary_is_a_failure(conn, places, reg, monkeypa
 
     def broken(sock, text):
         raise peersock.PeerError("연결 실패")
-    assert secretary.renew(conn, post=broken)[:2] == ("fail", f"#{iid} 비서(세션 {OLD})에 글을 못 넣었다 — 연결 실패")
+    assert secretary.renew(conn, post=broken)[:2] == ("fail", f"#{iid} 조수(세션 {OLD})에 글을 못 넣었다 — 연결 실패")
     tracker.attach_session(conn, iid, BG, {}, origin="attach")
     reg(BG)
     assert _renew(conn, calls)[0] == "fail" and calls == []                   # 붙기만 한 세션에 시키지도, 그 위에 띄우지도 않는다
     assert _logs(conn, iid, secretary.RENEW_HEAD) == []
 
 
-# ── 꺼진 비서 ─────────────────────────────────────────────────────────────
+# ── 꺼진 조수 ─────────────────────────────────────────────────────────────
 
 
 def test_a_gone_secretary_starts_from_the_folded_ledger(conn, places, reg):  # noqa: F811
@@ -209,9 +320,9 @@ def test_a_gone_secretary_starts_from_the_folded_ledger(conn, places, reg):  # n
     how, line, bg = _renew(conn, calls)
     assert (how, bg) == ("ok", BG) and f"세션 {BG}" in line
     (got, _opts, prompt), = calls
-    assert got == iid and "로그 정리" in prompt and "상시 비서 2세대" in prompt
+    assert got == iid and "로그 정리" in prompt and "조수 2세대" in prompt
     table = secretary_ledger.section(tracker.get(conn, iid)["body"])
-    assert table == "\n".join([secretary_ledger.EMPTY, *ROWS[:2]]) and "머지 큐 상태" not in prompt.rsplit("## 비서 원장", 1)[1]
+    assert table == "\n".join([secretary_ledger.EMPTY, *ROWS[:2]]) and "머지 큐 상태" not in prompt.rsplit("## 조수 원장", 1)[1]
     day, = _logs(conn, iid, secretary_ledger.DAY_HEAD)
     assert day.endswith("끝 2 · 넘김 1 · 열린 일 2") and _logs(conn, iid, secretary_ledger.LOG_HEAD) == []
 
@@ -280,7 +391,7 @@ def test_folding_the_same_day_again_counts_only_new_done_rows(conn):
     assert "이미 접었다" in fold(*ROWS[:2])[1] and len(_logs(conn, iid, secretary_ledger.DAY_HEAD)) == 1
     fold(*ROWS[:3])                                                           # 접은 뒤 하나가 더 끝났다
     assert sorted(x.split(" 끝 ")[1][0] for x in _logs(conn, iid, secretary_ledger.DAY_HEAD)) == ["1", "2"]
-    conn.execute("UPDATE issue_log SET text='[비서 하루] 00-00 끝 1 · 넘김 0 · 열린 일 0' WHERE text LIKE '[비서 하루]%'")
+    conn.execute("UPDATE issue_log SET text='[조수 하루] 00-00 끝 1 · 넘김 0 · 열린 일 0' WHERE text LIKE '[조수 하루]%'")
     conn.commit()
     fold(*ROWS[:2])                                                           # 날이 바뀌면 0 이어도 남긴다
     assert len(_logs(conn, iid, secretary_ledger.DAY_HEAD)) == 3
@@ -288,7 +399,7 @@ def test_folding_the_same_day_again_counts_only_new_done_rows(conn):
 
 @pytest.mark.parametrize("at,day", [((2026, 12, 9, 4, 30), "12-08"), ((2026, 12, 9, 12, 0), "12-09"), ((2027, 1, 1, 4, 30), "12-31")])
 def test_day_before_noon_is_yesterday(at, day):
-    assert secretary_ledger.day_line([], datetime.datetime(*at)) == f"[비서 하루] {day} 끝 0 · 넘김 0 · 열린 일 0"
+    assert secretary_ledger.day_line([], datetime.datetime(*at)) == f"[조수 하루] {day} 끝 0 · 넘김 0 · 열린 일 0"
 
 
 def test_cli_day_flag_reaches_the_console(conn, tmp_path, monkeypatch):
@@ -319,7 +430,7 @@ def test_guide_tells_both_ways_of_changing():
     assert secretary.RENEW_HEAD in part and "--day" in part and secretary_ledger.DAY_HEAD in part
 
 
-# ── 꺼진 비서의 줄 ─────────────────────────────────────────────────────────
+# ── 꺼진 조수의 줄 ─────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("tags,now", [(secretary_ledger.TAG, ""), ("관제소", "stall")])

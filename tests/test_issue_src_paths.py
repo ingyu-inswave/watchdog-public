@@ -102,6 +102,12 @@ def test_malformed_header_values_are_dropped():
     assert h._req_src() == ("web", "POST /issues/new", "")
 
 
+def test_malformed_target_falls_back_to_the_raw_path():
+    """`http://[abc/x` 는 `urlparse` 가 ValueError 를 던진다 — `do_POST` 는 `_req_src` 를 `try` 밖에서 부르므로 던지면 빈 응답으로
+    끊긴다. 풀지 않은 글자의 `?` 앞을 쓴다(이슈 #20179 판 4)."""
+    assert _handler("http://[abc/x?q=1")._req_src() == ("web", "POST http://[abc/x", "")
+
+
 def test_do_post_plants_and_clears_even_on_error(monkeypatch):
     """`finally` 로 지운다 — 안 지우면 라벨이 같은 스레드의 뒤 호출에 묻어
     간다(ThreadingHTTPServer 라 보통은 요청마다 새 스레드지만, 그 전제에
@@ -350,13 +356,16 @@ _CREATION_SITES = {
     "inbox.py": 3,         # 인박스 새 항목 · 화면 마킹 묶음 · 화면 마킹 마크(#1120)
     "issues.py": 5,        # 빠른등록·후속·쪼개기·인계·병합 API
     "meetings.py": 2,      # 회의록 따오기(묶음·낱개)
+    "mineadd.py": 1,       # 한 줄 담기(#20152 판 2) — src=("web", …) 를 심는다(CLI 요청이면 None 으로 요청 문맥을 따른다)
     "merge_worker.py": 1,  # flaky 테스트 반복 이슈(이슈 #1322) — src=("batch", …) 를 심는다
     "memos.py": 2,         # 메모 따오기(묶음·낱개)
     "newissue.py": 1,      # 화면 보내기 — 관제소 담당자에게(#20110), src=tracker.SCREEN_SEND_SRC 를 심는다
     "plan.py": 1,          # 진단 탭 중복 병합(표에 없던 16번째)
-    "secretary.py": 1,     # 상시 비서 시작(#20111) — 출처는 부른 요청(화면 web · CLI cli:secretary-start)이 심은 그대로
+    "secretary.py": 1,     # 조수 시작(#20111) — 출처는 부른 요청(화면 web · CLI cli:secretary-start)이 심은 그대로
     "steward.py": 1,       # 관리인 병합 — 출처는 act 가 먼저 심는다
+    "stalesweep.py": 1,    # 묵은 이슈 정리 카드(#20259) — src=("batch", …) 를 심는다
     "teammarks.py": 2,     # 팀 포털 마킹 묶음·마크(#2182) — src=("web", …) 를 심는다(사람이 누른 불러오기)
+    "tempsec.py": 1,       # 임시 조수(#20111 판 3) — 스레드에서 불려 요청 문맥이 없어 src=("web", …) 를 심는다(사람이 대화에서 보냄)
 }
 _CREATE_RE = re.compile(r"tracker\.create\(|tracker\.merge_register\(")
 
@@ -386,4 +395,4 @@ def test_creation_paths_are_all_accounted_for():
         if n:
             found[name] = n
     assert found == _CREATION_SITES
-    assert sum(found.values()) == 26       # 화면 보내기(#20110) · 상시 비서 시작(#20111) · 팀 포털 마킹 둘(#2182) · 화면 마킹 둘(#1120)·맡길 거리 묶음(#1228)·flaky 반복(#1322)·위임 처분 셋(#1963 — 등록만·감사 이슈·자가 승인)·기술지원 시작(#2022) 포함 · + 프로젝트 플러그인 ci_check 두 자리 = 28
+    assert sum(found.values()) == 29       # 한 줄 담기(#20152) · 묵은 이슈 정리 카드(#20259) · 임시 조수(#20111 판 3) · 화면 보내기(#20110) · 조수 시작(#20111) · 팀 포털 마킹 둘(#2182) · 화면 마킹 둘(#1120)·맡길 거리 묶음(#1228)·flaky 반복(#1322)·위임 처분 셋(#1963 — 등록만·감사 이슈·자가 승인)·기술지원 시작(#2022) 포함 · + 프로젝트 플러그인 ci_check 두 자리 = 30

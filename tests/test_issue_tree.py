@@ -82,7 +82,8 @@ def test_lineage_card_indents_by_depth():
     a, b, c = _chain3(conn)
     conn.close()
     _code, html = issues.render_issue_detail("TOK", c)
-    assert 'class="row d1"' in html and 'class="row d2"' in html
+    # 일 층의 나무(이슈 #20134)는 지금 이슈 줄에 `cur` 를 더한다 — 들여쓰기 갈래 `d1`·`d2` 는 그대로다
+    assert re.search(r'class="row d1( cur)?"', html) and re.search(r'class="row d2( cur)?"', html)
 
 
 def test_expanded_sibling_branch_has_no_noise_crumb():

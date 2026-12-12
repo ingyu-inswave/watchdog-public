@@ -37,3 +37,26 @@ def transition(stateobj, name, ok, now):
         return None
     stateobj[name] = {"status": new_status, "since": now}
     return "to_ok" if ok else "to_fail"
+
+
+def confirm(stateobj, name, ok, need=2):
+    """같은 관찰이 `need` 번 이어졌을 때만 그 값을 돌려준다(아니면 None). 엎치락뒤치락하는 관찰은 셈을 새로 연다.
+
+    부르는 쪽은 None 이면 `transition` 을 부르지 않는다 — 한 번 튄 값이 알림이 되지 않게 하는 층이다.
+    셈은 `stateobj["_streak"][name] = {"ok", "n"}` 에 둔다(`n` 은 `need` 에서 멈춘다)."""
+    ok = bool(ok)
+    streaks = stateobj.setdefault("_streak", {})
+    prev = streaks.get(name)
+    same = isinstance(prev, dict) and prev.get("ok") is ok and isinstance(prev.get("n"), int)
+    n = prev["n"] + 1 if same else 1
+    streaks[name] = {"ok": ok, "n": min(n, need)}
+    return ok if n >= need else None
+
+
+def forget(stateobj, names):
+    """그 이름들의 전이 칸과 `confirm` 셈 칸을 지운다."""
+    streaks = stateobj.get("_streak")
+    for name in names:
+        stateobj.pop(name, None)
+        if isinstance(streaks, dict):
+            streaks.pop(name, None)

@@ -40,7 +40,8 @@ def test_page_shows_gate_reason():
     finally:
         conn.close()
     html = notifications.render_page("tok")
-    assert "음소거" in html
+    # 설정의 받는 방식 「끔」과 같은 낱말이다(이슈 #20044) — 「끔」은 폼 보기에도 있으니 꼬리 낱말 자리로 잰다
+    assert '<span class="nst">끔</span>' in html and "음소거" not in html
 
 
 def test_page_escapes_title():

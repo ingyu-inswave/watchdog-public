@@ -1,10 +1,10 @@
-"""머지 진행 띠 그림(이슈 #1328 라운드 1) — 이슈 상세 머리·작업 흐름 패널·「지금」 결정·머지 카드가 같이 쓴다.
+"""머지 진행 띠 그림(이슈 #1328 라운드 1) — 이슈 상세 머리·작업 흐름 패널이 같이 쓴다.
 
 재료는 `merge_progress`(띠 자료)가 냈고 여기는 그리기만 한다. 화면 결정의 정본은
 `specs/2026-10-27-merge-progress-mockups/decisions.md` 이고, 낱말과 꼴은 시안 `src/band.js` 를 옮겼다.
 
 - 그리는 함수는 하나다(결정 3·15): `band_html(b, place=…)`. 상세 머리(`head`)는 단추를 달고, 패널(`panel`)은 단추가
-  없다(결정 17). 「지금」 줄(`row_html`)은 같은 재료로 그린 줄인 꼴이다. 게이트 로그 보기 머리(`merge_gate_view`)도
+  없다(결정 17). 게이트 로그 보기 머리(`merge_gate_view`)도
   단추 없는 꼴(`panel`)을 쓰되 `.mp-slot` 자리로 감싸지 않는다 — 그 쪽 받기는 `gate.json` 하나다.
 - 머지 큐의 줄 · 손댈 것 · 도는 중 · 차례(이슈 #2413 — 옛 맨 위 요약 카드 #1217 마크 2 를 갈음)도 같은 자리 `queue`
   하나다 — 그리기는 `merge_queue.live_slot_html` 이고 도는 행의 단계 칸은 이 모듈의 `_track` 이다.
@@ -30,7 +30,6 @@ POLL_IDLE_SEC = 30          # 띠가 없거나 끝난 띠뿐일 때 — 새 요�
 KEYS_MAX = 8                # 한 받기에 묶는 자리 수 상한
 PLACES = ("head", "panel")
 NO_STAGE_WORD = "원격 게이트가 줄을 끝에 한꺼번에 보내거나 배포 전에 등록된 요청"   # 구현자 검토 11
-_ROW_TITLE_CUT = 30
 _SEG_WORD = {"done": "끝남", "run": "도는 중", "todo": "아직", "fail": "실패", "close": "안 함"}
 _RESUME_HEAD = "[머지 재개] "   # merge_worker._resume_waiters 가 머지된 이슈에 남기는 줄(자동 이어 실행이 떴다)
 
@@ -169,7 +168,8 @@ def _run_body(b, place):
     if b.get("late_sec"):
         dl = ""
         if b.get("deadline_hm"):
-            dl = (f' · {_num(b["deadline_hm"])}에 {b.get("gate_budget_min") or mp.GATE_BUDGET_SEC // 60}분 시한 — 넘기면 실패로 끊긴다')
+            dl = (f' · {_num(b["deadline_hm"])}에 {b.get("gate_budget_min") or mp.GATE_BUDGET_SEC // 60}분 시한 — 넘기면 '
+                  + ("끊고 보류한다" if b.get("deadline_holds") else "실패로 끊긴다"))
         out += f'<p class="mp-eta"><span class="mp-late num">보통보다 {ui.esc(dur(b["late_sec"]))} 늦음</span>{dl}</p>'
     else:
         bits = []
@@ -276,66 +276,6 @@ def err_html(e):
             f'<a href="{ui.addr("/merge")}">머지 큐에서 본다</a></p></section>')
 
 
-# ── 「지금」 줄 ────────────────────────────────────────────────────────────────
-
-def _run_line(b):
-    """도는 요청의 줄인 꼴 → (메타 글, 단계 칸) — 「지금」 줄(`row_html`)이 쓴다(머지 큐의 도는 행 꼬리는 이슈 #2413 부터
-    `merge_rows.run_tail` 이다). 메타는 「단계 i/N · 전체 n째 · ~쯤 끝」이고, 늦으면
-    끝 자리에 「보통보다 n 늦음」이 선다. 경과는 `data-mpel` 이라 화면이 1초마다 센다."""
-    if b.get("no_stage_data"):
-        where = "단계 자료 없음"
-    else:
-        name, _ep, _el_, _n = _cur_stage(b)
-        where = ui.esc(name) + " " + _num("%d/%d" % (b.get("idx") or 0, b.get("total") or 0))
-    when = (f'<span class="mp-late">보통보다 {ui.esc(dur(b["late_sec"]))} 늦음</span>' if b.get("late_sec")
-            else (_num(f'{b["expect_end_hm"]}쯤 끝') if b.get("expect_end_hm") else ""))
-    meta = f'{where} · 전체 {_el(b.get("start_epoch"), b.get("elapsed_sec") or 0)}' + (f" · {when}" if when else "")
-    track = _track(b, f"{where} 도는 중" if not b.get("no_stage_data") else "단계 자료 없음", "mp-track mpl-track")
-    return meta, track
-
-
-def row_html(b):
-    """「지금」 결정·머지 카드의 요청 한 줄(결정 15) — 띠와 같은 재료를 줄인 꼴. 단추는 없다."""
-    st = b["state"]
-    title = f'#{int(b["issue"])} {b.get("title") or ""}'
-    link = (f'<a class="mpl-t" href="{ui.addr("/issues/%d" % int(b["issue"]))}" title="{ui.esc(title)}">'
-            f'{ui.esc(_cut(title, _ROW_TITLE_CUT))}</a>')
-    extra = ""
-    if st == "running":
-        sign = f'{ui.icon("progress_activity")} 게이트'
-        meta, extra = _run_line(b)
-        extra += next_line(b)
-        cls = "run"
-    elif st in ("waiting", "approved"):
-        sign = (f'{ui.icon("schedule")} 자동 차례' if st == "approved" else f'{ui.icon("priority_high")} 승인 대기')
-        n = b.get("ahead_n") or 0
-        if b.get("start_unknown"):
-            when = "앞 건이 늦어 시작 시각 모름" if (b.get("ahead") or {}).get("late") else "시작 시각 모름"
-        elif st == "waiting":
-            when = "승인해야 차례에 든다"
-        else:
-            when = _num(f'{b["expect_start_hm"]}쯤 시작') if b.get("expect_start_hm") else ""
-        meta = f'앞에 {n}건' + (f" · {when}" if when else "")
-        cls = "wait"
-    elif st == "merged":
-        sign = f'{ui.icon("check_circle")} 머지됨'
-        meta = _num(b.get("finished_hm") or "") + (" · 게이트 건너뜀" if b.get("skipped") else
-                                                    (f' · 게이트 {_num(dur(b["gate_sec"]))}'
-                                                     if b.get("gate_sec") is not None else ""))
-        extra = next_line(b)
-        cls = "ok"
-    else:
-        sign = f'{ui.icon("warning")} 머지 실패'
-        stage = (b.get("fail") or {}).get("stage")
-        meta = (f'{ui.esc(stage)} 단계' if stage else "단계 모름") + f' · {_num(b.get("finished_hm") or "")}'
-        cls = "fail"
-    live = " data-mplive" if st in LIVE_STATES else ""
-    stale = (f'<span class="mp-st stale mp-off">{ui.icon("sync")} 갱신 끊김</span>' if live else "")
-    return (f'<div class="mpl" data-state="{ui.esc(b["kind"])}" data-rid="{int(b["rid"])}"{live}>'
-            f'<span class="mp-st {cls} mp-on">{sign}</span>{stale}{link}'
-            f'<p class="mpl-m">{_repo(b) + " " if _repo(b) else ""}{meta}</p>{extra}</div>')
-
-
 # ── 자료 모으기 ────────────────────────────────────────────────────────────────
 
 def _auto_hm(conn, b):
@@ -354,24 +294,6 @@ def issue_bands(conn, iid, now=None):
     for b in bands:
         b["auto_hm"] = _auto_hm(conn, b)
     return bands
-
-
-def now_rows(conn, now=None):
-    """「지금」 줄 자료 → `{"rows": [띠…], "more": N}` — `merge_progress.now_bands` 에 이슈 제목, 다음 판(도는 줄·머지된
-    줄의 「끝나면」), 같은 이슈가 두 줄이면 저장소 이름을 단다."""
-    nb = mp.now_bands(conn, now)
-    rows = nb["rows"]
-    seen = {}
-    for b in rows:
-        seen[b["issue"]] = seen.get(b["issue"], 0) + 1
-    for b in rows:
-        iss = tracker.get(conn, b["issue"])
-        b["title"] = (iss or {}).get("title") or ""
-        b["show_repo"] = seen[b["issue"]] > 1
-        if b["state"] in ("running", "merged"):
-            b["next"] = mp.next_pans(conn, b["issue"])
-            b["auto_hm"] = _auto_hm(conn, b)
-    return {"rows": rows, "more": nb["more"]}
 
 
 # ── 자리(slot) ────────────────────────────────────────────────────────────────
@@ -398,27 +320,6 @@ def issue_slot(conn, iid, *, place="head", token="", now=None):
     return _slot(f"{place}:{int(iid)}", inner, live, now)
 
 
-def now_slot_html(m, *, now=None):
-    """「지금」 결정·머지 카드 안 요청 줄 자리 — `m` 은 `now_rows` 의 값(또는 실패면 예외). 셋을 넘으면 「외 N건」."""
-    if isinstance(m, BaseException):
-        return _slot("now", err_html(m), True, now, " mpl-list")
-    rows = m.get("rows") or []
-    inner = "".join(row_html(b) for b in rows)
-    if m.get("more"):
-        inner += (f'<p class="mpl-more">외 {int(m["more"])}건 · '
-                  f'<a href="{ui.addr("/merge")}">머지 큐</a></p>')
-    live = any(b["state"] in LIVE_STATES for b in rows)
-    return _slot("now", inner, live, now, " mpl-list")
-
-
-def now_slot(conn, *, now=None):
-    try:
-        m = now_rows(conn, now)
-    except Exception as e:                                  # noqa: BLE001
-        m = e
-    return now_slot_html(m, now=now)
-
-
 def queue_slot(conn, *, token="", now=None):
     """머지 큐의 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413) — 그리기는 `merge_queue.live_slot_html` 이 한다(정지·워커·
     대기 이유·수리 상태가 거기 있다). 조각이라 행 몸통은 빈 자리다 — 브라우저가 옛 몸통을 옮겨 심는다. 함수 안 import 는
@@ -430,11 +331,11 @@ def queue_slot(conn, *, token="", now=None):
         return _slot("queue", err_html(e), True, now)
 
 
-_SOLO_KEYS = ("now", "queue")          # 이슈 id 없이 쪽에 하나뿐인 자리
+_SOLO_KEYS = ("queue",)                # 이슈 id 없이 쪽에 하나뿐인 자리(옛 「지금」 자리 `now` 는 #20192 로 걷었다)
 
 
 def parse_keys(raw):
-    """`k` 값들 → 중복 없는 [(자리, 이슈 id | None)] — `head:<n>`·`panel:<n>`·`now`·`queue` 만, `KEYS_MAX` 개까지."""
+    """`k` 값들 → 중복 없는 [(자리, 이슈 id | None)] — `head:<n>`·`panel:<n>`·`queue` 만, `KEYS_MAX` 개까지."""
     out = []
     for k in raw or ():
         k = str(k).strip()
@@ -462,11 +363,9 @@ def render_fragment(raw_keys, token, now=None):
         conn = tracker.connect()
     except Exception as e:                                  # noqa: BLE001
         return ('<div class="mp-batch">' + "".join(
-            _slot(p if p in _SOLO_KEYS else f"{p}:{i}", err_html(e), True, now,
-                  " mpl-list" if p == "now" else "") for p, i in keys) + "</div>")
+            _slot(p if p in _SOLO_KEYS else f"{p}:{i}", err_html(e), True, now) for p, i in keys) + "</div>")
     try:
-        out = [now_slot(conn, now=now) if p == "now" else
-               queue_slot(conn, token=token, now=now) if p == "queue" else
+        out = [queue_slot(conn, token=token, now=now) if p == "queue" else
                issue_slot(conn, i, place=p, token=token, now=now)
                for p, i in keys]
     finally:

@@ -379,7 +379,9 @@ def test_안_채운_판은_종전과_바이트까지_같다():
     assert hashlib.sha256(html.encode()).hexdigest() == "ee48b34726e766635185851d9e02345a4846bee13c900c9a429ca3339c957b1e"
     for mark in ("data-ni-preset", "data-ni-pc", 'name="repo"', 'name="home"', "rk-"):
         assert mark not in html
-    assert ui.REPOPICK_CSS not in newissue.block("TOK", "/issues")
+    # 이슈 화면의 판(`block`)은 이제 「안 정함」 저장소 접이와 그 스타일을 늘 싣는다(이슈 #20179 판 2 갈림길 5) — `sheet` 에 `pick` 을
+    # 안 주면 그대로다. 접이 글은 `tests/test_repo_ask_20179.py`.
+    assert ui.REPOPICK_CSS_URL in newissue.block("TOK", "/issues")
 
 
 def test_채울_것은_판정에서만_나온다():
@@ -399,8 +401,9 @@ def test_맡기기_판은_저장소를_바꿀_수_있다():
     html = _sheet(newissue.preset(js, "aa", ""), {"bb": "팀 이슈로 만든다"})
     row = html[html.index('<details class="rk-fold">'):html.index('<div class="ni-drop"')]      # 첨부 칸 앞, 접힌 채
     assert html.index("</textarea>") < html.index("rk-fold")
-    assert re.findall(r'<input type="radio" name="repo" value="(\w+)"([^>]*)>', row) == [("aa", " checked"), ("bb", ""), ("cc", " disabled")]
-    assert re.findall(r'<template data-ib-line="(\w+)">', row) == ["aa", "bb"] and "팀 이슈로 만든다" in row
+    assert re.findall(r'<input type="radio" name="repo" value="(\w+)"([^>]*)>', row) == [
+        ("aa", " checked"), ("bb", ""), ("cc", " disabled"), ("none", "")]                     # 「저장소 없음」 줄(이슈 #20179 판 5)
+    assert re.findall(r'<template data-ib-line="(\w+)">', row) == ["aa", "bb", "none"] and "팀 이슈로 만든다" in row
     assert 'type="hidden" name="repo"' not in html
     assert 'data-ni-preset="aa/"' in html and "data-ni-pc" not in html and "담고 세션 시작" in html and "다듬어 담기" in html
     assert 'name="home" value="repos"' in html and 'name="home_key" value="aa"' in html
@@ -454,6 +457,12 @@ def test_고른_저장소가_태그로_붙고_기본_태그는_남는다(token, 
             st, r = _json(c, "/issues/new", [("text", f"담기 {base}"), ("repo", "nt")])
         assert st == 200 and r["ok"] and sorted(_tags(two, r["issue"])) == sorted(want) and "home" not in r
         assert repos.repo_key_for(two, r["issue"]) == "nt"
+
+
+def test_저장소_없음을_고른_담기는_그_꼬리표를_단다(token, two, no_launch):
+    with LiveConsole() as c:
+        st, r = _json(c, "/issues/new", [("text", "메모"), ("repo", "none")])
+    assert st == 200 and r["ok"] and "repo:none" in _tags(two, r["issue"])
 
 
 def test_고른_저장소_폴더에서_뜬다(token, two, launches, tmp_path, monkeypatch):
@@ -525,9 +534,34 @@ def test_저장소_화면으로_되돌아가는_주소를_받는다():
     assert issues.safe_back("/repos") == "/repos" and issues.safe_back("/repos/x") == "/issues"
 
 
-def test_이슈_화면_판은_저장소_꼬리를_안_읽는다(conn, monkeypatch):
-    monkeypatch.setattr(repo_pick, "team_tails", lambda *a, **k: pytest.fail("이슈 화면 판이 저장소를 읽었다"))
+@pytest.mark.parametrize("exc", [RuntimeError("뜻밖"), KeyError("칸"), __import__("sqlite3").OperationalError("잠겼다")])
+def test_이슈_화면_판은_접이_재료가_터져도_접이_없이_선다(conn, monkeypatch, capsys, exc):
+    """이슈 화면의 판은 저장소 접이를 늘 세운다(이슈 #20179 판 2 갈림길 5 — 예전 그물 「저장소 꼬리를 안 읽는다」를 걷었다). 접이
+    재료(`repo_pick.light_judged`)가 무엇으로 터지든 이슈 목록은 서고 판은 접이와 그 스타일 없이 선다(리뷰 1회차) — stderr 한 줄."""
+    def broken(conn):
+        raise exc
+    monkeypatch.setitem(newissue._PICK_MEMO, "key", None)
+    monkeypatch.setattr(repo_pick, "light_judged", broken)
+    html = newissue.block("TOK", "/issues")
+    assert 'name="text"' in html and '<details class="rk-fold"' not in html and ui.REPOPICK_CSS_URL not in html
+    page = issues.render_issues_page("tok")
+    assert '<form id="new"' in page and '<details class="rk-fold"' not in page
+    assert "[newissue] 저장소 접이를 못 지었다" in capsys.readouterr().err
+
+
+def test_이슈_화면_판의_접이_재료는_지문이_같으면_다시_쓴다(conn, monkeypatch):
+    """이슈 목록이 늘 싣는 판이라 가벼운 판정을 `PICK_TTL_S` 동안 다시 쓰고, 등록이 바뀌면(지문) 그 전에도 다시 짓는다."""
+    calls, real = [], repo_pick.light_judged
+    monkeypatch.setitem(newissue._PICK_MEMO, "key", None)
+    monkeypatch.setattr(repo_pick, "light_judged", lambda c: calls.append(1) or real(c))
     newissue.block("TOK", "/issues")
+    newissue.block("TOK", "/issues")
+    assert calls == [1]
+    repos.add(conn, "zz", github="own/zz", base="main")
+    assert 'value="zz"' in newissue.block("TOK", "/issues") and calls == [1, 1]
+    monkeypatch.setitem(newissue._PICK_MEMO, "at", newissue._PICK_MEMO["at"] - newissue.PICK_TTL_S)
+    newissue.block("TOK", "/issues")
+    assert calls == [1, 1, 1]
 
 
 # ── 5. 순수 조각(node) ────────────────────────────────────────────────────────

@@ -458,3 +458,12 @@ def test_quick_groups_missing_customer_list_warns_and_skips(tmp_path, capsys):
     g = pubgate.quick_groups([("a.py", f"{CUSTOMER_LATIN}\n")], str(tmp_path / "none.txt"), local=[])
     assert isinstance(g["고객사"], pubgate.Skipped) and g["리터럴"] == []
     assert "고객사 이름 목록이 없다" in capsys.readouterr().err
+
+
+def test_customer_names_env_wins_over_site(tmp_path, monkeypatch):
+    f = tmp_path / "names.txt"
+    f.write_text("x\n")
+    monkeypatch.setenv("WATCHDOG_CUSTOMER_NAMES", str(f))
+    assert pubgate._site_customer_file() == str(f)
+    monkeypatch.setenv("WATCHDOG_CUSTOMER_NAMES", "")
+    assert pubgate._site_customer_file() != str(f)

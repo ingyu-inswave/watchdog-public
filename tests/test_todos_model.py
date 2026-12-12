@@ -82,10 +82,11 @@ def _fixture(conn):
 def test_mine_issues_reasons_and_folds(conn):
     ids = _fixture(conn)
     out = todos_model.mine_issues(conn, today="2026-11-27")
-    assert [r["iid"] for r in out["rows"]] == [ids["dispose"], ids["nolaunch"], ids["me"]]
-    assert [r["say"] for r in out["rows"]] == ["판정할 차례", "사람이 띄울 판", "내가 함"]
-    assert [r["why"] for r in out["rows"]] == ["위임 처분 요약 대기", "사람이 띄울 판", "내가 함"]
-    assert out["rows"][2]["title"] == "내가 함"
+    # owner=me 「내가 함」(기술지원 아님)은 이슈 목록 몫이라 걷혀 `direct_n` 으로 센다(#20152) — 보관·열린 결정 이슈는 안 센다
+    assert [r["iid"] for r in out["rows"]] == [ids["dispose"], ids["nolaunch"]]
+    assert [r["say"] for r in out["rows"]] == ["판정할 차례", "사람이 띄울 판"]
+    assert [r["why"] for r in out["rows"]] == ["위임 처분 요약 대기", "사람이 띄울 판"]
+    assert out["direct_n"] == 1
     assert set(out["rows"][0]) == {"iid", "title", "why", "say", "updated", "state", "field"}
     assert out["hold_n"] == 1
     assert out["none_n"] == len(tracker.list_issues(conn, owner="none", state="open"))
@@ -106,8 +107,8 @@ def test_mine_issues_excludes_open_decision_even_when_why_is_not_decision_title(
 
 
 def test_mine_issues_sorts_newest_updated_first_within_reason(conn):
-    a = _mk(conn, "먼저", owner="me")
-    b = _mk(conn, "나중", owner="me")
+    a = _mk(conn, "먼저", owner="me", tags="기술지원")      # 기술지원 「내가 함」은 이 묶음에 남는다(#20152)
+    b = _mk(conn, "나중", owner="me", tags="기술지원")
     conn.execute("update issue set updated='2026-11-01T09:00:00' where id=?", (a,))
     conn.execute("update issue set updated='2026-11-02T09:00:00' where id=?", (b,))
     conn.commit()
@@ -148,3 +149,27 @@ def test_deferred_outside_drops_decisions_of_ask_row_issues_keeping_order():
     assert [d["id"] for d in todos_model.deferred_outside(deferred, {10})] == [1, 4]
     assert todos_model.deferred_outside(deferred, []) == deferred
     assert todos_model.deferred_outside([], {10}) == []
+
+
+def test_mine_issues_drops_direct(conn):
+    """#20152 판 1 — 「내가 함」이고 기술지원이 아닌 행은 이슈 목록 몫이라 걷고 `direct_n` 으로 센다(계획이 정한 것 8).
+    기술지원 「내가 함」 행·사람이 띄울 판은 그대로, 보류는 지금처럼 접는 줄 몫이다."""
+    a = _mk(conn, "직접 맡은 일", owner="me")
+    b = _mk(conn, "가나은행 현장", owner="me", tags="기술지원")
+    hold = _mk(conn, "보류 이슈", owner="me", state="hold")
+    nolaunch = _mk(conn, "사람이 띄울", tags=tracker.NO_LAUNCH_TAG, owner="claude")
+    # 조수·임시 조수는 이슈 목록이 거르기 끝 층에만 세운다(`flow.tab_key` 의 `sec`) — 「내가 할 일」 탭에 없으니 걷지 않는다(최종 리뷰 5)
+    sec = _mk(conn, "조수 창", owner="me", tags="조수")
+    tmp = _mk(conn, "임시 조수 창", owner="me", tags="임시조수")
+    out = todos_model.mine_issues(conn, today="2026-11-27")
+    assert [r["iid"] for r in out["rows"]][0] == nolaunch
+    assert sorted(r["iid"] for r in out["rows"]) == sorted([nolaunch, b, sec, tmp])
+    assert {r["iid"]: r["why"] for r in out["rows"]}[b] == "내가 함"
+    assert {r["iid"]: r["field"] for r in out["rows"]}[b] is True
+    assert a not in [r["iid"] for r in out["rows"]] and hold not in [r["iid"] for r in out["rows"]]
+    assert out["direct_n"] == 1
+    assert out["hold_n"] == 1
+    assert todos_model.DIRECT_TAIL == "직접 맡은 일 {n}건 — 이슈에서"
+    assert todos_model.DIRECT_HREF == "/issues?t=mine"              # 걷은 행 대부분이 서는 탭(최종 리뷰 5)
+    # `mine.is_direct`(담당 판정)와 이름이 겹치지 않는다
+    assert not hasattr(todos_model, "is_direct") and callable(todos_model.is_direct_row)

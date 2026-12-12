@@ -7,7 +7,7 @@
 `claude`·`tmux`·`ssh` 는 실패하는 가짜를 PATH 앞에 둔다 — 배치 timer 의 세션 정리가 진짜 세션 목록을
 묻지 않게 한다(조회 실패는 「정리 건너뜀」으로 접힌다).
 
-하단 탭 첫 칸 「지금」은 꺼진 설치에서도 숨기지 않는다 — href 는 `/` 그대로고 `/` 는 코어 지금 화면이다(이슈 #1214,
+하단 탭 첫 칸은 꺼진 설치에서도 숨기지 않는다 — 옛 「지금」(`/`) 칸은 이슈 화면으로 합쳐져 첫 칸은 `/issues` 다(이슈 #1214·#20145,
 이 파일이 그 짝을 박는다)."""
 import json
 import os
@@ -22,7 +22,7 @@ _WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 플러그인이 하나도 없을 때 배치 카탈로그 — 핵심 다섯(`test_plugin_slots_g.test_catalog_has_core_jobs_when_only_core`,
 # 판 깨우기는 이슈 #1779).
 _CORE_JOBS = {"cut-gate-effect", "hold-review", "issue-steward", "issue-triage", "pan-wake", "dispose-digest", "dispose-sample", "retention-measure",
-              "secretary-renew"}
+              "secretary-renew", "stale-sweep"}
 _PAGES = ("/issues", "/merge", "/batch", "/settings", "/notifications")
 
 
@@ -64,9 +64,8 @@ with LiveConsole() as lc:
 nav = ui.nav("/issues")
 print(json.dumps({
     "root": [root_status, root_loc], "pages": pages,
-    "root_title": "<title>관제소 · 지금</title>" in _body,
     "plugins": sorted([r.name, r.state] for r in console.PLUGINS),
-    "now_href": re.findall(r'<a href="([^"]*)"[^>]*>(?:<span[^>]*>[^<]*</span>)?지금</a>', nav),
+    "tabs": re.findall(r'<a href="([^"]*)"', nav),
 }))
 '''.replace("PAGES", repr(_PAGES))
 
@@ -80,9 +79,9 @@ def off_console(tmp_path_factory):
 
 
 def test_root_is_now_when_all_off(off_console):
-    """`/` 는 코어 지금 화면이다(이슈 #1214) — 플러그인을 다 꺼도 선다."""
+    """`/` 는 이슈 화면으로 302 한다(이슈 #1214 → #20145 판 2) — 플러그인을 다 꺼도 같다."""
     st, _err = off_console
-    assert st["root"] == [200, ""] and st["root_title"] is True
+    assert st["root"] == [302, "/issues"]
 
 
 def test_core_pages_render_when_all_off(off_console):
@@ -97,10 +96,10 @@ def test_no_plugin_loaded_and_none_reported_off(off_console):
     assert "플러그인 꺼짐" not in err, err[-2000:]
 
 
-def test_now_tab_stays_and_points_home_when_all_off(off_console):
-    """하단 탭 첫 칸 「지금」은 숨기지 않는다 — href 는 `/` 이고, 위 테스트가 `/` 가 지금 화면임을 잰다."""
+def test_first_tab_is_issues_when_all_off(off_console):
+    """「지금」은 이슈 화면으로 합쳐 하단 탭에서 빠졌다(#20145 판 2) — 다 끈 설치도 첫 칸은 「작업」(`/issues`)이고 `/` 칸은 없다."""
     st, _err = off_console
-    assert st["now_href"] == ["/"]
+    assert st["tabs"][0] == "/issues" and "/" not in st["tabs"]
 
 
 # ── 감시 tick·배치 timer(자식 프로세스) ─────────────────────────────────────

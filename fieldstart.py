@@ -44,6 +44,10 @@ API_PATH = "/api/field/start"
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts", "field-support.md")
 SITE_MAX = 40
 LOG_HEAD = "[기술지원 시작]"
+# 기술지원 창 목록의 빈 꼴 한 줄과 「새 창」 줄 — 이슈 화면 기술지원 탭(이슈 #20145 판단 34·35)에서 옮겨 왔다(이슈 #20243 판 3 작업 13).
+# `/field` 창 목록(작업 16)이 다시 쓴다 — 「새 창」 줄의 글은 판단 40 의 낱말이다
+FIELD_EMPTY = "열린 기술지원 창이 없다"
+FIELD_NEW = "새 기술지원 창"
 # 발사 칸 — 화면 발사 폼에서 고르던 값(이슈 #1896 「발사 방법」). `issues.handle_session_launch` 가 검증한 꼴 그대로다.
 LAUNCH_OPTS = {"model": "opus", "effort": "high", "ctx_max": 90, "notify": 1,
                "skip_perms": 1, "perm_mode": "", "mode": "probe"}
@@ -64,6 +68,10 @@ QUICK = (
     ("답장", "고객에게 보낼 답변 초안", "고객에게 보낼 답변 초안을 만들어 줘"),
     ("메모", "현장 메모로 남기기", "이걸 [현장 메모]로 남겨 줘: "),
 )
+
+
+# 저장소를 안 골랐는데 설정 `[field] tags` 에 `repo:` 가 없을 때의 거절 글(이슈 #20179).
+NO_FIELD_REPO = "기술지원 창의 저장소 꼬리표가 없다 — site.toml [field] tags 에 repo:<키> 를 둔다"
 
 
 class Refused(Exception):
@@ -182,14 +190,15 @@ def _guard(conn, iid):
 
 
 def _check_repo(conn, repo, row):
-    """띄울 수 있는 저장소인가 — 아니면 `Refused`. `repo` 가 비면 새 이슈가 쓸 설정 값을 본다(있는 이슈의 값은 발사 자리가 본다)."""
+    """띄울 수 있는 저장소인가 — 아니면 `Refused`. `repo` 가 비면 새 이슈가 쓸 설정 값(`[field] tags` 의 `repo:`)을 본다(있는
+    이슈의 값은 발사 자리가 본다). 설정에 꼬리표가 없으면 사이트 기본 저장소로 떨어지지 않고 거절한다(이슈 #20179)."""
     key = repo
     if not key:
         if row is not None:
             return
-        key = repos.tag_repo(extra_tags()) or repos.unpicked_key(conn)[0]
+        key = repos.tag_repo(extra_tags())
         if not key:
-            raise Refused(f"{repos.NO_DEFAULT}. 아무것도 만들지 않았다", 409)
+            raise Refused(NO_FIELD_REPO, 409)
     try:
         repos.check_pick(conn, key)
     except repos.PickRefused as e:
@@ -408,7 +417,7 @@ def handle_form(form):
         why = "고친 뒤 다시 눌러라 — 같은 이슈에 띄운다"
     body = (ui.alert("기술지원 세션을 띄우지 못했다", obj.get("error") or f"HTTP {code}", why) + back
             + f'<p class="meta"><a href="{ui.addr(PATH)}">기술지원 시작으로 돌아가기</a></p>')
-    return code, ui.page("기술지원 시작", body, active="/issues"), ""
+    return code, ui.page("기술지원", body, active="/field"), ""
 
 
 def notice(st, ran, j):
@@ -421,7 +430,7 @@ def notice(st, ran, j):
         out = ((f"{_at(at)} 계속 돈다." if at else "지금 세션 폴더를 못 읽었다.")
                + f" 여기서는 새로 띄우지 않고 이슈의 저장소만 {to} 바꾼다. 새로 띄우는 세션부터 새 폴더에서 돈다.")
     elif now is None:
-        out = (f"등록되지 않은 저장소({st['key']})로 정해져 있다." if st["key"] else f"{repos.NO_DEFAULT}.") + f" 시작하면 {to} 바꿔 띄운다."
+        out = (f"등록되지 않은 저장소({st['key']})로 정해져 있다." if st["key"] else f"{repos.UNDECIDED}.") + f" 시작하면 {to} 바꿔 띄운다."
     elif not now["can_launch"]:
         out = f"{_to(now['name'])} 정해져 있는데 지금은 거기서 세션을 못 띄운다. 시작하면 {to} 바꿔 새로 띄운다.{left}"
     elif ran:
@@ -462,9 +471,38 @@ def _data_script(obj):
             + json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c") + "</script>")
 
 
-def render_page(token, *, today=None):
-    """GET /field — 사이트(최근 기술지원 사이트 보기 목록), 날짜(기본 오늘), 저장소(미리 고른 값 없음), 안내 칸, 시작 단추. 여는 길은
-    DB 에 쓰지 않고 git 을 부르지 않는다. 스크립트가 없으면 안내 칸 없이 같은 폼이 같은 서버 규칙을 지난다."""
+# 폰 「이 화면」 칸(`ui.page(acts=…)`, 판단 40) — 숨은 단추 `[data-pact="fw-open"]` 를 대신 누른다. 그 단추는 폼을 늘 펴고 사이트 칸에
+# 초점을 준다 — 목록 맨 위 「새 기술지원 창」 줄은 펴고 접는 단추라 그것을 누르면 연 폼이 도로 접힌다(리뷰 M1)
+FIELD_ACTS = (("new", FIELD_NEW, "add", "fw-open"),)
+
+
+def _windows(now):
+    """창 목록 HTML(이슈 #20243 판 3 작업 16) — 흐름 행은 이슈 화면과 같은 재료(`flow.collect(branches=False, pins=True)`, 세션 목록 10초
+    캐시)에서 기술지원 행만 쓴다. 읽기만 한다. 못 모으면 목록 자리에 경고 상자 하나 — 시작 폼은 산다."""
+    import flow       # 함수 안 — flow → merge_queue → batch → issues 순환(`issues.handle_pin` 과 같은 까닭)
+    import flow_view
+    import fieldwin
+    try:
+        conn = tracker.connect()
+        try:
+            conn.execute("PRAGMA query_only=1")
+            got = flow.collect(conn, branches=False, pins=True)
+            got.pop("notes", None)
+            got.pop("stale", None)
+            frows = {int(r["iid"]): r for r in flow.rows(**got) if r.get("iid") is not None and flow_view.tab_of(r) == "field"}
+            wins = fieldwin.order(fieldwin.collect(conn, frows, now=now))
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 목록만 접는다
+        print(f"[field] 창 목록을 모으지 못했다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return ui.alert("기술지원 창 목록을 모으지 못했다", f"{type(e).__name__}: {e}", "시작 폼은 쓸 수 있다. 잠시 뒤 새로 고친다")
+    return wins
+
+
+def render_page(token, *, today=None, now=None):
+    """GET /field — 맨 위 시작 폼(사이트·날짜·저장소·안내 칸·시작 단추), 그 아래 정리 띠와 기술지원 창 목록(`fieldwin.render`, 판단 31). 여는
+    길은 DB 에 쓰지 않고 git 을 부르지 않는다. 스크립트가 없으면 안내 칸 없이 같은 폼이 같은 서버 규칙을 지난다. 폰은 목록 맨 위 「새 기술지원 창」
+    줄을 누르면 폼이 그 자리에 펴진다(판단 40, 스크립트가 없으면 늘 펴져 있다). `now` 는 시험이 주는 지금(datetime, 기본 지금)이다."""
     try:
         conn = tracker.connect()
         try:
@@ -475,15 +513,23 @@ def render_page(token, *, today=None):
             conn.close()
     except Exception as e:  # noqa: BLE001 — 못 읽은 것은 화면이 말한다
         print(f"[field] 저장소를 읽지 못했다: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-        return ui.page("기술지원 시작", ui.alert("저장소를 읽지 못했다", f"{type(e).__name__}: {e}", "잠시 뒤 새로 고친다"), active="/issues")
-    day = (today or datetime.date.today()).isoformat()
+        return ui.page("기술지원", ui.alert("저장소를 읽지 못했다", f"{type(e).__name__}: {e}", "잠시 뒤 새로 고친다"), active="/field")
+    now = now or datetime.datetime.now()
+    today = today or now.date()
+    day = today.isoformat()
+    import fieldwin
+    wins = _windows(now)
+    listing = wins if isinstance(wins, str) else fieldwin.render(wins, token=token, today=today)
     opts = "".join(f'<option value="{ui.esc(s)}"></option>' for s in sites)
     names = {j["key"]: {"at": f"{j['name']}에서 시작", "to": _to(j["name"])} for j in judged if j["can_launch"]}
-    picks = (repo_pick.options(judged, None, tails=tails, name="repo", box=True) if judged else
+    picks = (repo_pick.options(judged, None, tails=tails, name="repo", box=True, no_repo=False) if judged else
              f'<p class="rk-tail">등록된 저장소가 없다. <a href="{ui.url("/repos")}">저장소 화면 열기</a></p>')
     body = (f"<style>{ui.REPOPICK_CSS}{ui.FIELD_CSS}</style>"
+            f'<button type="button" class="fw-new" aria-expanded="false" aria-controls="fd-wrap">{ui.icon("add")}'
+            f'<span><b>{ui.esc(FIELD_NEW)}</b><small>{ui.esc(_new_hint())}</small></span></button>'
+            '<button type="button" data-pact="fw-open" hidden tabindex="-1">새 기술지원 창 열기</button>'
             # 누른 단추를 「띄우는 중」으로 잠그는 것은 셸의 `submit_guard.js` 다(`data-launch`). 정본은 서버 잠금 `_START_LOCK`
-            f'<div><form class="card fd" action="{ui.base()}{START_PATH}" method="post" data-field data-launch>'
+            f'<div class="fd-wrap" id="fd-wrap"><form class="card fd" action="{ui.base()}{START_PATH}" method="post" data-field data-launch>'
             + ui.hidden("token", token) + ui.hidden("open", "")
             + '<p class="fd-lead">오늘 나가는 고객사 이름과 저장소를 고르고 누르면 기술지원 이슈를 만들고(있으면 그 이슈) 조사만 세션을 '
             '띄운 뒤 살려 둠을 켠다. 그 이슈의 세션 대화로 사진·파일을 보내면 된다. 이미 산 세션이 있으면 새로 띄우지 '
@@ -498,5 +544,10 @@ def render_page(token, *, today=None):
             f'<div><div role="status"><div class="rk-note" data-fd-note hidden><h3>{ui.icon("info")}<span></span></h3><p></p>'
             '<a class="rk-btn" href="" hidden></a></div></div>'
             f'<button type="submit" class="fd-go">{ui.icon("support_agent")}<span>기술지원 시작</span></button></div></form></div>'
-            + _data_script({"repos": names, "issues": opened}) + f"<script>{ui.FIELD_JS}</script>")
-    return ui.page("기술지원 시작", body, active="/issues")
+            + listing + _data_script({"repos": names, "issues": opened}) + f"<script>{ui.FIELD_JS}</script>")
+    return ui.page("기술지원", body, active="/field", acts=FIELD_ACTS)
+
+
+def _new_hint():
+    import fieldwin
+    return fieldwin.NEW_HINT

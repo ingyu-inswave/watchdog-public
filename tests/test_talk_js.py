@@ -212,6 +212,17 @@ def test_goto_session_on_the_talk_face_keeps_the_flow_too():
     assert r == {"sid": sd.SID2, "url": f"/issues/7/talk/flow?sid={sd.SID2}", "kept": True}
 
 
+def test_only_a_person_choosing_a_session_closes_the_task_panel():
+    """이슈 #20124 판단 26 — 사람이 받는 세션을 고르면(시트, [그 세션 보기]) 백그라운드 작업 판에 알린다. 보낸 글을 따라 저절로 바뀐 것은 아니다."""
+    r = _run("""var w = bootTalk(SRC), n = 0, o = []; w.win.WDTalkBg.swap = function(){ n++; }; w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.emit(w.one.root, 'change', {target: {name: 'tk-sid', value: SID2, getAttribute: function(){ return null; }}}); o.push(n);
+      press(w, {'data-act': 'goto-session', 'data-sid': SID}); o.push(n);
+      w.one.ta.value = '글'; w.emit(w.one.form, 'submit');
+      w.xhrs[0].respond(200, JSON.stringify({ok: true, mid: 'c1', retarget: {sid: SID2, note: 'x'}})); await flush(); o.push(n, w.one.sel.value === SID2);
+      return o;""")
+    assert r == [1, 2, 2, True]
+
+
 def test_new_lines_chip_counts_flow_lines():
     """16절 16 — 맨 아래 48px 안이면 따라 내려가고, 위로 올려 두었으면 「새 줄 n」 칩(n = 새로 선 흐름 줄 수)."""
     r = _run("""var p = talkPane(), w = p.w, o = {};
@@ -295,6 +306,34 @@ def test_lock_swaps_send_for_launch_link_and_back():
       return o;""")
     assert r["locked"] == [True, True, True, True, "/issues/7#launch", True] and r["posts"] == 0
     assert r["open"] == [False, False, False, True, "다음 회차에 보낼 글"]
+
+
+def test_relay_confirm_holds_the_composer_and_stage_placeholder():
+    """새 세션으로 넘어가기(이슈 #20300 판단 7·9) — 확인 칸이 선 동안(`scApi.relayConfirm`) 보내기는 POST 없이 확인 단추로 초점만 옮기고
+    (`tkRelay.focusGo`), 보내기 단추는 `aria-disabled`·`tk-off`, 글 칸 안내는 확인 칸이 준 글이다. 걷히면 되돌린다. 넘기는 단계
+    (`data-block="frelay"`) 동안 안내는 「다음 회차에 보낼 글」. 보낼 글 셋(`parts`)과 보낸 것만 걷기(`clearSent`)."""
+    r = _bar_run("""var w = bootTalk(SRC, {pre: function(o){ bar(o, {}); o.ta.placeholder = '세션에 보낼 글'; }}), o = {}, go = 0, api = w.one.root.scApi;
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.root.tkRelay = {focusGo: function(){ go++; }, close: function(){}};
+      api.relayConfirm(true, '3회차의 첫 글 — 안 써도 된다');
+      w.one.ta.value = '첫 글'; w.emit(w.one.form, 'submit');
+      o.on = [w.posts().length + w.xhrs.length, go, w.one.btn.getAttribute('aria-disabled'), w.one.btn.classList.contains('tk-off'),
+              w.one.ta.placeholder];
+      /* Ctrl+S(임시저장)도 확인 칸 동안은 걸지 않고 확인 단추로 초점만(리뷰 1회차 Minor 1) */
+      var ks = w.emit(w.one.ta, 'keydown', {key: 's', code: 'KeyS', ctrlKey: true});
+      o.ctrlS = [w.posts().length + w.xhrs.length, go, ks.defaultPrevented, w.one.ta.value];
+      o.parts = api.parts();
+      api.relayConfirm(false);
+      o.off = [w.one.btn.getAttribute('aria-disabled'), w.one.btn.classList.contains('tk-off'), w.one.ta.placeholder];
+      api.clearSent({text: '첫 글', files: [], kf: []}); o.cleared = w.one.ta.value;
+      w.reply(w.lastLoad(), 200, tfrag('s2').replace('data-block="idle"', 'data-block="frelay"')); await flush();
+      o.stage = w.one.ta.placeholder;
+      return o;""")
+    assert r["on"] == [0, 1, "true", True, "3회차의 첫 글 — 안 써도 된다"]
+    assert r["ctrlS"] == [0, 2, True, "첫 글"]
+    assert r["parts"] == {"text": "첫 글", "files": [], "kf": []}
+    assert r["off"] == [None, False, "세션에 보낼 글"] and r["cleared"] == ""
+    assert r["stage"] == "다음 회차에 보낼 글"
 
 
 def test_keyboard_fits_the_root_to_the_visual_viewport():
@@ -504,9 +543,11 @@ def test_o_key_cycles_the_tool_view_and_is_listed():
     import keys_page
     src = ui.KEYS_JS
     assert "case 'o':if(window.talkView){e.preventDefault();talkView.cycle();}break;" in src
-    # ? 겹침은 키 표 하나에서 그린다(#2345 판단 18) — o 줄은 대화 면 뿌리가 있을 때만
+    # ? 겹침은 키 표 하나에서 그린다(#2345 판단 18) — 대화 면의 o 줄은 대화 면 뿌리가 있을 때만. 내 요청 화면(#20161)의 o 줄은
+    # 그 화면 뿌리일 때만이다. 현황 PC 탭(#20228)의 o 줄도 그 화면 뿌리일 때만, 저장소 고르는 판(#20179 판 5)의 o 줄은 그 판이 섰을 때만 —
+    # 모두 화면 한정이라 한 화면에 겹쳐 뜨지 않는다
     import keytable
-    assert [r.when for r in keytable.ROWS if r.keys == ("o",)] == [".sc.talk"]
+    assert sorted(r.when for r in keytable.ROWS if r.keys == ("o",)) == ["#sec-pc", ".sc.talk", "[data-pcs]", "[data-rp]", "[data-rq]"]
     assert "#sessionchat.talk" not in src
     # 키 표 하나(#2345 판단 18) — 키 칸의 「대화 면」 꼬리는 줄의 자리(where)로 옮겼다
     # 12항 1 — 글 속 화살표를 말로
@@ -739,18 +780,98 @@ def test_unlanded_bubble_leaves_after_the_linger_window():
 
 
 def test_draft_text_and_files_survive_leaving_the_face_and_clear_on_send():
-    """16절 29 — 글은 `sessionStorage` `talk:draft:<iid>`(입력마다), 고른 파일은 IndexedDB(`File` 배열, 열쇠 iid). 다시 열면 둘 다
-    돌아오고, 보내면 둘 다 지운다."""
-    r = _run("""var ss = {'talk:draft:7': '쓰던 글'}, db = {'7': pics()};
-      var w = bootTalk(SRC, {win: {sessionStorage: store(ss), indexedDB: idb(db)}}); await flush(); await flush();
+    """16절 29 → 이슈 #20252 — 글은 기기 저장소 `localStorage` `talk:draft:<iid>`(입력마다 `{t, at}`), 고른 파일은 IndexedDB(`File`
+    배열, 열쇠 iid). 다시 열면(새 창이어도 — 기기 저장소라) 둘 다 돌아온다. 보낸 글은 받아질(mid) 때까지 저장소에 남고(실패하면 창을
+    바꿔도 남는다, 리뷰 2), 받아지면 지운다."""
+    r = _run("""var ls = {'talk:draft:7': JSON.stringify({t: '쓰던 글', at: 1000000})}, db = {'7': pics()};
+      var w = bootTalk(SRC, {win: {localStorage: store(ls), sessionStorage: store({}), indexedDB: idb(db)}}); await flush(); await flush();
       var o = {ta: w.one.ta.value, chips: w.one.prev.children.length};
       w.one.ta.value = '쓰던 글 더'; w.emit(w.one.ta, 'input');
-      o.saved = ss['talk:draft:7'];
+      o.saved = JSON.parse(ls['talk:draft:7']).t;
       w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
       w.emit(w.one.form, 'submit'); await flush(); await flush();
-      o.cleared = ['talk:draft:7' in ss, '7' in db];
+      o.pending = [w.one.ta.value, JSON.parse(ls['talk:draft:7']).t, '7' in db];
+      w.xhrs[0].respond(200, JSON.stringify({ok: true, mid: 'c5'})); await flush();
+      o.cleared = ['talk:draft:7' in ls, '7' in db];
       return o;""", _FILES)
-    assert r == {"ta": "쓰던 글", "chips": 3, "saved": "쓰던 글 더", "cleared": [False, False]}
+    assert r == {"ta": "쓰던 글", "chips": 3, "saved": "쓰던 글 더", "pending": ["", "쓰던 글 더", False],
+                 "cleared": [False, False]}
+
+
+def test_failed_send_keeps_the_draft_and_later_writing_wins():
+    """리뷰 2 — 관제소에 못 닿은 보내기(mid 없음)는 저장소 글을 지우지 않는다(새 창이 되살린다). 받아졌을 때 저장소 글이 그새 쓴 다른
+    글이면 그 글은 두고, 거둔 글은 글 칸으로 돌아와 다시 저장된다."""
+    r = _run("""var ls = {}, w = bootTalk(SRC, {win: {localStorage: store(ls), sessionStorage: store({})}}), o = {};
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      w.one.ta.value = '못 간 글'; w.emit(w.one.ta, 'input'); w.emit(w.one.form, 'submit'); await flush();
+      w.xhrs[0].fail(); await flush();
+      o.failed = JSON.parse(ls['talk:draft:7']).t;
+      w.one.ta.value = '새 글'; w.emit(w.one.ta, 'input'); w.emit(w.one.form, 'submit'); await flush();
+      w.one.ta.value = '그 뒤 쓴 글'; w.emit(w.one.ta, 'input');
+      w.xhrs[1].respond(200, JSON.stringify({ok: true, mid: 'c6'})); await flush();
+      o.kept = JSON.parse(ls['talk:draft:7']).t;
+      return o;""", _FILES)
+    assert r == {"failed": "못 간 글", "kept": "그 뒤 쓴 글"}
+
+
+def test_window_follows_another_windows_draft_change_unless_edited_here():
+    """리뷰 1(b) — 다른 창(폰 앱이 알림으로 연 새 창)이 쓰던 글을 보내 지우면, 이 창 글 칸이 마지막으로 맞춘 글 그대로일 때 따라 비운다
+    (`storage` 이벤트와 다시 보일 때). 이 창에서 고친 글이 있으면 그대로 둔다 — 옛 창이 한 글자로 다시 저장해 두 번 나가지 않게."""
+    r = _run("""var ls = {'talk:draft:7': JSON.stringify({t: '보낼 글', at: 1000000})}, L = {};
+      var w = bootTalk(SRC, {win: {localStorage: store(ls), sessionStorage: store({}), addEventListener: function(t, f){ L[t] = f; }}});
+      var o = {start: w.one.ta.value};
+      delete ls['talk:draft:7']; L.storage({key: 'talk:draft:7'});
+      o.cleared = w.one.ta.value;
+      ls['talk:draft:7'] = JSON.stringify({t: '다른 창 글', at: 1000000}); L.storage({key: 'talk:draft:7'});
+      o.follow = w.one.ta.value;
+      w.one.ta.value = '여기서 고침';                                  /* input 전 — 맞춘 뒤 이 창에서 바뀐 글 */
+      delete ls['talk:draft:7']; L.storage({key: 'talk:draft:7'});
+      o.mine = w.one.ta.value;
+      L.storage({key: 'talk:view'});
+      return o;""", _FILES)
+    assert r == {"start": "보낼 글", "cleared": "", "follow": "다른 창 글", "mine": "여기서 고침"}
+
+
+def test_old_tab_draft_moves_to_device_storage_once():
+    """이슈 #20252 — 옛 탭 저장소(sessionStorage)의 맨 글은 처음 열 때 기기 저장소로 한 번 옮기고 탭 쪽은 지운다. 기기 저장소를 못 쓰면
+    (던짐) 탭 저장소에 남는다 — 글을 잃지 않는다."""
+    r = _run("""var ls = {}, ss = {'talk:draft:7': '탭에 쓰던 글'};
+      var w = bootTalk(SRC, {win: {localStorage: store(ls), sessionStorage: store(ss)}}); await flush();
+      var o = {ta: w.one.ta.value, ls: JSON.parse(ls['talk:draft:7']).t, ss: 'talk:draft:7' in ss};
+      var ss2 = {'talk:draft:7': '막힌 기기'};
+      var b = bootTalk(SRC, {win: {get localStorage(){ throw new Error('막힘'); }, sessionStorage: store(ss2)}}); await flush();
+      o.blocked = [b.one.ta.value, ss2['talk:draft:7']];
+      return o;""", _FILES)
+    assert r == {"ta": "탭에 쓰던 글", "ls": "탭에 쓰던 글", "ss": False, "blocked": ["막힌 기기", "막힌 기기"]}
+
+
+def test_draft_prune_drops_old_empty_and_overflow():
+    """이슈 #20252 — 쓰던 글은 `DRAFT_DAYS`(14) 일 지난 것·빈 글을 버리고, 남은 것이 `DRAFT_MAX`(40) 를 넘으면 오래된 것부터 버린다.
+    다른 열쇠는 보지 않는다. 옛 맨 글(JSON 아님)은 막 쓴 것으로 읽는다."""
+    r = _run("""var S = bootTalk(SRC).win.scSec, D = 86400000, now = 100 * D, es = [];
+      es.push(['talk:draft:1', S.pack('새 글', now - D)]);
+      es.push(['talk:draft:2', S.pack('묵은 글', now - 15 * D)]);
+      es.push(['talk:draft:3', S.pack('  ', now)]);
+      es.push(['talk:draft:4', '옛 맨 글']);
+      es.push(['talk:7', S.pack('다른 열쇠', 0)]);
+      var many = [];
+      for (var i = 0; i < 45; i++) many.push(['talk:draft:' + (100 + i), S.pack('글', now - i * 1000)]);
+      return {drop: S.prune(es, now), over: S.prune(many, now), old: S.unpack('옛 맨 글', 5), nul: S.unpack(null, 5)};""", _FILES)
+    assert r["drop"] == ["talk:draft:2", "talk:draft:3"]
+    assert r["over"] == [f"talk:draft:{100 + i}" for i in range(40, 45)]
+    assert r["old"] == {"t": "옛 맨 글", "at": 5, "f": []} and r["nul"] is None
+
+
+def test_new_window_prunes_stale_drafts_of_other_issues():
+    """처음 열 때 기기 저장소의 묵은 쓰던 글(다른 이슈 것도)을 버린다 — 저장소가 끝없이 자라지 않게(이슈 #20252). 대역 시계는 1000000 이다."""
+    r = _run("""var D = 86400000, ls = {'talk:draft:3': JSON.stringify({t: '묵은 글', at: 1000000 - 20 * D}),
+                 'talk:draft:4': JSON.stringify({t: '새 글', at: 1000000}), 'talk:view': 'a'};
+      var st = store(ls);
+      st.key = function(i){ return Object.keys(ls)[i]; };
+      Object.defineProperty(st, 'length', {get: function(){ return Object.keys(ls).length; }});
+      bootTalk(SRC, {win: {localStorage: st, sessionStorage: store({})}}); await flush();
+      return Object.keys(ls).sort();""", _FILES)
+    assert r == ["talk:draft:4", "talk:view"]
 
 
 _SIDF = r"""
@@ -954,7 +1075,7 @@ def _seams_flow():
 
 
 def test_hash_of_the_newest_session_opens_at_the_bottom():
-    """이슈 #2377 — 「지금」 화면·세션 링크·권한 알림은 지금 회차 해시(`#s-<sid8>`)를 싣는다. 그 이음매가 흐름의 마지막 회차면
+    """이슈 #2377 — 세션 링크·권한 알림(옛 「지금」 화면도)은 지금 회차 해시(`#s-<sid8>`)를 싣는다. 그 이음매가 흐름의 마지막 회차면
     회차 첫머리가 아니라 맨 아래에서 연다(첫머리에 서면 방금 일어난 줄이 화면 밖에 남는다)."""
     r = _run("""var p = talkPane({win: {location: {hash: '#s-abcd1234'}, IntersectionObserver: FakeIO}}), w = p.w;
       w.reply(w.lastLoad(), 200, """ + _seams_flow() + """); await flush();
@@ -1064,18 +1185,109 @@ _LP = r"""
 function fireMs(w, ms){ w.timers.filter(function(t){ return t.live && t.ms === ms; }).forEach(function(t){ t.live = false; t.fn(); }); }
 function ptr(w, el, t){ return w.emit(el, t, {button: 0, clientX: 5, clientY: 5, stopPropagation: function(){}}); }
 function clk(w, el){ return w.emit(el, 'click', {stopPropagation: function(){}}); }
-function longPress(w, o){ ptr(w, o.btn, 'pointerdown'); fireMs(w, 450); var open = !o.lp.hidden; ptr(w, o.btn, 'pointerup'); return open; }
+/* 대역 `esqFeel`(web/feel.js 이슈 #20186) — `press` 가 받은 것을 적고, 발동(`onFire`)·취소(`onCancel`)는 시험이 부른다 */
+function feelStub(){
+  var S = {K: {hold: 500, eatLong: 1000}, pressed: [], buzzed: [], entered: [], left: []};
+  S.press = function(el, o){ S.pressed.push({el: el, o: o}); return function(){}; };
+  S.buzz = function(ms){ S.buzzed.push(ms === undefined ? null : ms); };
+  S.enter = function(el){ S.entered.push(el); return Promise.resolve(); };
+  S.leave = function(el){ S.left.push(el); return Promise.resolve(); };
+  return S;
+}
+function pressOf(w, o){ var l = w.win.esqFeel.pressed.filter(function(p){ return p.el === o.btn; }); return l[l.length - 1]; }
+/* 길게 누르기 — 누름(press 시작) → 다 참(onFire) → 뗌 */
+function longPress(w, o){
+  var p = pressOf(w, o);
+  ptr(w, o.btn, 'pointerdown'); p.o.onStart(); p.o.onFire(); var open = !o.lp.hidden; ptr(w, o.btn, 'pointerup'); return open;
+}
+/* 짧은 누름 — 다 차기 전에 뗌(onCancel) */
+function tapPress(w, o){ var p = pressOf(w, o); ptr(w, o.btn, 'pointerdown'); p.o.onStart(); ptr(w, o.btn, 'pointerup'); p.o.onCancel(); }
 """
+
+
+def test_no_lp_constants():
+    """이슈 #20186 — 보내기 길게 누르기의 시계·움직임 문턱은 `esqFeel.press`(Motion press 진행, `K.hold` 500ms·직선 8px)가
+    정한다. 엔진 머리의 옛 상수(450ms·축별 10px)와 직접 진동이 남지 않는다."""
+    src = ui.SESSIONCHAT_JS
+    assert "LP_MS" not in src and "LP_MOVE" not in src and "LP_EAT_MS" not in src
+    assert "navigator.vibrate" not in src
+    assert "window.Motion" not in src and "Motion." not in src
+
+
+def test_send_hold_fires_through_feel_press():
+    """보내기 단추는 `esqFeel.press` 로 묶이고(시간은 안 넘긴다 — `K.hold` 500ms), 다 차면(`onFire`) 진동하고 메뉴가 스프링으로
+    든다. 일하는 중이 아니거나 보낼 글이 없으면 다 차도 메뉴가 안 뜬다. 데스크톱(폰 판정 아님)에서도 묶인다."""
+    r = _run("""var F = feelStub();
+      var w = bootTalk(SRC, {win: {esqFeel: F}, pre: function(o){ bar(o, {lp: true}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      var o = w.one, p = pressOf(w, o);
+      var bound = {n: F.pressed.length, el: !!p && p.el === o.btn, ms: p ? (p.o.ms === undefined ? null : p.o.ms) : -1,
+                   fns: p ? [typeof p.o.onStart, typeof p.o.onFire, typeof p.o.onCancel] : []};
+      p.o.onStart(); p.o.onFire();
+      var empty = [o.lp.hidden, F.buzzed.length, F.entered.length];       /* 보낼 글이 없다 — 안 뜬다 */
+      o.ta.value = '끝나면 이것도';
+      p.o.onStart(); p.o.onFire();
+      var open = [o.lp.hidden, F.buzzed.length, F.entered.length === 1 && F.entered[0] === o.lp];
+      var eat = clk(w, o.btn).defaultPrevented;                           /* 놓은 손의 click 은 보내지 않는다 */
+      return {bound: bound, empty: empty, open: open, eat: eat, xhrs: w.xhrs.length};""", extra=_BAR + _LP)
+    assert r["bound"] == {"n": 1, "el": True, "ms": None, "fns": ["function", "function", "function"]}
+    assert r["empty"] == [True, 0, 0]
+    assert r["open"] == [False, 1, True]
+    assert r["eat"] is True and r["xhrs"] == 0
+
+
+def test_send_hold_marks_the_ring_only_when_the_menu_can_open():
+    """진행 테(`--hold`)는 메뉴가 뜰 수 있는 누름에만 보인다 — `onStart` 가 그때의 판정으로 `tk-lpon` 을 달고 뗀다(CSS 가 그것 없는
+    `holding` 의 테·눌림을 끈다)."""
+    r = _run("""var F = feelStub();
+      var w = bootTalk(SRC, {win: {esqFeel: F}, pre: function(o){ bar(o, {lp: true}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      var o = w.one, p = pressOf(w, o), on = function(){ return o.btn.classList.contains('tk-lpon'); };
+      p.o.onStart(); var empty = on(); p.o.onCancel();
+      o.ta.value = '이것도'; p.o.onStart(); var typed = on(); p.o.onCancel();
+      o.ta.value = ''; p.o.onStart(); var again = on();
+      return [empty, typed, again];""", extra=_BAR + _LP)
+    assert r == [False, True, False]
+
+
+def test_send_menu_leaves_with_feel_then_hides():
+    """메뉴 닫기는 `esqFeel.leave` 뒤에 숨긴다(들고 남 — 지우는 것은 부르는 쪽 몫). 나가는 동안 다시 누른 항목은 보내지 않는다."""
+    r = _run("""var F = feelStub();
+      var w = bootTalk(SRC, {win: {esqFeel: F}, pre: function(o){ bar(o, {lp: true}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      var o = w.one, p = pressOf(w, o);
+      o.ta.value = '이 턴 끝나면';
+      p.o.onStart(); p.o.onFire();
+      var item = {target: {closest: function(){ return {getAttribute: function(a){ return a === 'data-when' ? 'after' : null; }}; }}};
+      w.emit(o.lp, 'click', item);
+      var leaving = [o.lp.hidden, F.left.length === 1 && F.left[0] === o.lp, w.xhrs.length];
+      w.emit(o.lp, 'click', item);                                       /* 나가는 동안의 두 번째 누름 */
+      await flush();
+      return {leaving: leaving, after: [o.lp.hidden, w.xhrs.length, F.left.length]};""", extra=_BAR + _LP)
+    assert r["leaving"] == [False, True, 1]
+    assert r["after"] == [True, 1, 1]
+
+
+def test_send_hold_with_the_real_feel_module_fires_at_500ms():
+    """대역 없이 진짜 `web/feel.js`(Motion 없는 대체 경로 — 포인터 시계)가 앞에 실린 차례로 — 500ms 에 메뉴가 뜨고 옛 450ms 에는
+    안 뜬다. 움직임 줄이기 문맥(`PHONE` 대역의 matchMedia 는 다 맞음)이라 진행은 `holding` class 만 선다."""
+    r = _run("""var w = bootTalk(SRC, {win: PHONE, pre: function(o){ bar(o, {lp: true}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+      var o = w.one; o.ta.value = '끝나면 이것도'; w.emit(o.ta, 'input');
+      ptr(w, o.btn, 'pointerdown');
+      var holding = o.btn.classList.contains('holding'), at450 = w.timers.filter(function(t){ return t.live && t.ms === 450; }).length;
+      fireMs(w, 500);
+      var open = !o.lp.hidden, after = o.btn.classList.contains('holding');
+      ptr(w, o.btn, 'pointerup');
+      return {feel: !!w.win.esqFeel && w.win.esqFeel.K.hold, holding: holding, at450: at450, open: open, after: after,
+              eat: clk(w, o.btn).defaultPrevented};""", extra=_BAR + _LP)
+    assert r == {"feel": 500, "holding": True, "at450": 0, "open": True, "after": False, "eat": True}
 
 
 def test_long_press_without_a_click_does_not_swallow_the_next_tap():
     """리뷰 I2 — 메뉴를 연 뒤 click 없이 끝난 길게 누르기(Android 길게 누름·메뉴 위로 끌어 뗌)는 먹기 표지를 남겨 다음 짧은
     누름을 말없이 삼켰다. 새 누름(pointerdown)이 표지를 내리고, 누름 없이 와도(키보드) 뗀 뒤 1초면 내려간다. 길게 누른 바로
     그 손의 click 은 여전히 먹는다."""
-    r = _run("""var w = bootTalk(SRC, {pre: function(o){ bar(o, {lp: true}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
+    r = _run("""var w = bootTalk(SRC, {win: {esqFeel: feelStub()}, pre: function(o){ bar(o, {lp: true}); nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }});
       var o = w.one; o.ta.value = '끝나면 이것도';
       var opened = longPress(w, o);
-      ptr(w, o.btn, 'pointerdown'); ptr(w, o.btn, 'pointerup');
+      tapPress(w, o);
       var tap = clk(w, o.btn).defaultPrevented;
       longPress(w, o);
       var armed = w.timers.filter(function(t){ return t.live && t.ms === 1000; }).length;
@@ -1125,6 +1337,7 @@ def test_long_press_menu_sends_the_same_form_with_when():
       o.ta.value = '이 턴 끝나면 이것도';
       w.emit(o.lp, 'click', {target: {closest: function(){ return {getAttribute: function(a){ return a === 'data-when' ? 'after' : null; }}; }}});
       var x = w.xhrs[0];
+      await flush();                                     /* 닫기는 `esqFeel.leave` 뒤에 숨긴다 */
       return {url: x && x.url, parts: x ? x.body.parts : [], hidden: o.lp.hidden};""")
     assert r["url"] == "/issues/7/sessionchat"
     assert ["when", "after"] in r["parts"] and ["text", "이 턴 끝나면 이것도"] in r["parts"]
@@ -1146,8 +1359,9 @@ def test_after_answer_keeps_the_pending_bubble_like_held_and_shows_the_stop_note
 def test_talk_root_exposes_the_menu_api():
     r = _run("""var w = bootTalk(SRC); var a = w.one.root.scApi;
       return {keys: Object.keys(a).sort(), view: w.win.talkView.get()};""")
-    assert r == {"keys": ["body", "composeHold", "earlier", "from", "kill", "op", "pends", "post", "refresh", "state", "toEnd",
-                          "toLine", "unfold"], "view": "b"}
+    assert r == {"keys": ["body", "clearSent", "compose", "composeHold", "confirmSlot", "earlier", "fill", "fold", "from", "keepCompose",
+                          "kill", "op", "parts", "pends", "post", "ready", "refresh", "relayConfirm", "state", "toEnd", "toLine", "unfold"],
+                 "view": "b"}
 
 
 def test_talk_api_handles_for_stepping_through_my_messages():
@@ -1679,31 +1893,659 @@ def test_desktop_bottom_handle_opens_a_box_above_it_that_redraws_on_state_and_cl
 
 def test_view_sheet_sets_view_zoom_theme_and_opens_the_new_window_like_the_header_button():
     """결정 7 — 도구 줄 보기(`talkView.set`)·글자 크기(`talkZoom.step`/`set(14)`)·테마(`talkTheme.set`). 바뀌면 시트를 다시 그리고
-    메뉴 「보기 설정」 값을 고친다. 새 창은 머리 줄 단추와 같은 따로 창(`window.open` 같은 꼴)이고 시트를 닫는다(판정 16)."""
+    메뉴 「보기 설정」 값을 고친다. 새 창은 머리 줄 단추와 같은 따로 창(공용 부품 `wdPopout.open` 좁게, 이슈 #20297)이고 시트를 닫는다(판정 16).
+    테마는 보기 설정 판과 같은 견본 라디오 줄(`wdView.themeRows` — 여기서는 대역)이고 누르거나 화살표로 고른다(이슈 #20317 판단 13)."""
     r = _sheet_run("""var calls = [], fz = 16, th = 'default';
       var win = {winLink: '/issues/7/talk?chrome=0',
                  talkZoom: {get: function(){ return fz; }, set: function(v){ calls.push('set:' + v); fz = v; },
                             step: function(d){ calls.push('step:' + d); fz += 2 * d; }},
                  talkTheme: {THEMES: {'default': '기본', 'term-dark': '터미널 어두움'}, get: function(){ return th; },
                              set: function(v){ calls.push('th:' + v); th = v; }},
-                 open: function(u, n, f){ calls.push([u, n, f]); return {focus: function(){}}; }};
+                 wdView: {THEMES: [['default', '기본', ''], ['term-dark', '터미널 어두움', ''], ['term-hc', '고대비 어두움', '']],
+                          themeRows: function(cur, attr){ return this.THEMES.map(function(t){
+                            return '<button role="radio" aria-checked="' + (t[0] === cur) + '" ' + attr(t[0]) + '>' + t[1] + '</button>'; }).join(''); }},
+                 open: function(u, n, f){ calls.push([u, n, f]); return {focus: function(){}}; },
+                 wdPopout: {open: function(u, n, s){ calls.push([u, n, s]); return {win: {focus: function(){}}, how: 'opened'}; }}};
       var w = bootSheet({}, {win: win}), o = w.one, out = {};
       w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
       press(w, {'data-act': 'viewset'});
-      out.open = [o.box.hidden, o.box.innerHTML.indexOf('>114%<') >= 0, o.box.innerHTML.indexOf('<option value="default" selected>') >= 0,
+      out.open = [o.box.hidden, o.box.innerHTML.indexOf('>114%<') >= 0, o.box.innerHTML.indexOf('aria-checked="true" data-tm="th" data-v="default"') >= 0,
                   o.box.innerHTML.indexOf('target="wd-talk-7"') >= 0];
       tapTm(w, {'data-tm': 'v', 'data-v': 'l'});
       out.view = [w.win.talkView.get(), o.box.innerHTML.indexOf('data-tm="v" data-v="l" aria-checked="true"') >= 0, o.vs.sel['.tk-mvs'].textContent];
       tapTm(w, {'data-tm': 'z', 'data-v': '1'}); tapTm(w, {'data-tm': 'z', 'data-v': '0'});
       out.zoom = o.box.innerHTML.indexOf('>100%<') >= 0;
-      w.emit(w.doc, 'change', {target: {value: 'term-dark', getAttribute: function(a){ return a === 'data-tm' ? 'th' : null; }}});
-      out.theme = o.box.innerHTML.indexOf('<option value="term-dark" selected>') >= 0;
+      tapTm(w, {'data-tm': 'th', 'data-v': 'term-dark'});
+      out.theme = o.box.innerHTML.indexOf('aria-checked="true" data-tm="th" data-v="term-dark"') >= 0;
+      w.emit(w.doc, 'keydown', {key: 'ArrowDown', target: {getAttribute: function(a){ return {'data-tm': 'th', 'data-v': 'term-dark'}[a] || null; }}});
+      out.arrow = o.box.innerHTML.indexOf('aria-checked="true" data-tm="th" data-v="term-hc"') >= 0;
+      /* Home·End — 보기 설정 판(`web/view.js`)의 라디오 묶음과 같다: 첫 줄·끝 줄 */
+      w.emit(w.doc, 'keydown', {key: 'Home', target: {getAttribute: function(a){ return {'data-tm': 'th', 'data-v': 'term-hc'}[a] || null; }}});
+      out.home = o.box.innerHTML.indexOf('aria-checked="true" data-tm="th" data-v="default"') >= 0;
+      w.emit(w.doc, 'keydown', {key: 'End', target: {getAttribute: function(a){ return {'data-tm': 'th', 'data-v': 'default'}[a] || null; }}});
+      out.end = o.box.innerHTML.indexOf('aria-checked="true" data-tm="th" data-v="term-hc"') >= 0;
+      w.emit(w.doc, 'keydown', {key: 'End', target: {getAttribute: function(a){ return {'data-tm': 'v', 'data-v': 'b'}[a] || null; }}});
+      out.endv = w.win.talkView.get();
       var ev = tapTm(w, {'data-tm': 'win', href: '/issues/7/talk?chrome=0', target: 'wd-talk-7'});
       out.win = [ev.defaultPrevented, o.box.hidden];
       out.calls = calls;
       return out;""")
     assert r["open"] == [False, True, True, True]
     assert r["view"] == ["l", True, "줄마다 · 114%"]
-    assert r["zoom"] is True and r["theme"] is True
+    assert r["zoom"] is True and r["theme"] is True and r["arrow"] is True
+    assert r["home"] is True and r["end"] is True and r["endv"] == "l", "Home·End 는 테마 라디오에만"
     assert r["win"] == [True, True]
-    assert r["calls"] == ["step:1", "set:14", "th:term-dark", ["/issues/7/talk?chrome=0", "wd-talk-7", "popup,width=560,height=860"]]
+    assert r["calls"] == ["step:1", "set:14", "th:term-dark", "th:term-hc", "th:default", "th:term-hc",
+                          ["/issues/7/talk?chrome=0", "wd-talk-7", "narrow"]]
+
+
+# ── 조수 대화(이슈 #20111 판 3 작업 8) — 보내는 때 메뉴·폰 보내기 자리·서랍 줄·말풍선 조작·닫힌 임시 조수·준 뒤 넘어가기·열람 ─────────
+
+_SEC = _BAR + _LP + r"""
+El.prototype.getAttribute = El.prototype.getAttribute || function(){ return null; };   /* 조각 뿌리의 `data-ph-n` 을 읽는다 */
+var DOCREF = null;
+function sstore(init){
+  var d = Object.assign({}, init || {});
+  return {d: d, getItem: function(k){ return k in d ? d[k] : null; }, setItem: function(k, v){ d[k] = String(v); },
+          removeItem: function(k){ delete d[k]; }};
+}
+/* `web/secretary.js` 대역 — 판(`state`)·받을 때 부를 것(`on`)·누름 기록 */
+function secFake(b){
+  var S = {b: b, fns: [], calls: [], asks: 0};
+  S.state = function(){ return S.b; }; S.on = function(f){ S.fns.push(f); };
+  S.press = function(how){ S.calls.push(['press', how]); }; S.pick = function(how){ S.calls.push(['pick', how]); };
+  S.ask = function(){ S.asks++; };
+  S.set = function(nb){ S.b = nb; S.fns.forEach(function(f){ f(nb); }); };
+  return S;
+}
+function board(o){
+  return Object.assign({at: 1, name: '조수', sec: {id: 7, word: '쉬는 중', since: null, tail: '', url: '/secretary/7'},
+                        temps: [], see: 0, full: false, busy: false}, o || {});
+}
+function fbtn(o, store, sel, name){
+  var b = at(new El('BUTTON')); b.name = name; b.focus = function(){ DOCREF.activeElement = b; };
+  store.sel[sel] = b; o.rows[name] = b; return b;
+}
+/* 조수 꼴 보내는 때 메뉴(`talkview._sec_when_html`) 대역 */
+function secMenu(o){
+  var lp = at(new El('DIV')); lp.hidden = true; o.lp = lp; o.form.sel['.tk-lp'] = lp; o.rows = {};
+  var x = at(new El('DIV')); x.hidden = true; lp.sel['.tk-lpx'] = x; o.lpx = x;
+  var why = at(new El('P')); why.hidden = true; lp.sel['.tk-lpwhy'] = why; o.why = why;
+  fbtn(o, lp, '[data-when=stop]', 'stop'); fbtn(o, lp, '[data-when=now]', 'now'); fbtn(o, lp, '[data-lp=other]', 'other');
+  fbtn(o, lp, '[data-when=temp]', 'temp'); fbtn(o, lp, '[data-when=after]', 'after');
+  o.rows.other.setAttribute('data-lp', 'other');
+}
+function sfrag(stamp, block, attrs){
+  return '<div class="sc-frag" data-stamp="' + stamp + '" data-block="' + block + '" data-live="1" data-asked="1" data-wait="1"'
+    + ' data-sent="1000000" data-from="" ' + (attrs || 'data-lock=""') + '><div class="sc-log"></div></div>';
+}
+function secBoot(role, opts){
+  opts = opts || {};
+  var S = secFake(opts.board === undefined ? board() : opts.board), store = opts.shared || sstore(opts.store), L = {href: '', replaced: []};   /* shared: 두 창이 나눠 쓰는 저장소 */
+  L.replace = function(u){ L.replaced.push(u); };
+  var win = Object.assign({}, opts.phone ? PHONE : {}, {sessionStorage: store, location: L, esqFeel: feelStub()});   /* 보내기 길게 누르기는 esqFeel.press(이슈 #20186) */
+  if (!opts.noSec && !opts.late) win.wdSec = S;
+  win.ls = {}; win.addEventListener = function(t, f){ (win.ls[t] = win.ls[t] || []).push(f); };
+  var w = bootTalk(SRC, {win: win, pre: function(o){
+    if (role) { o.root.dataset.role = role; o.root.dataset.sec = opts.secN || '7'; o.root.dataset.tname = '임시 조수'; }
+    bar(o, {lp: role !== 'sec'});
+    if (role === 'sec') secMenu(o);
+    if (opts.pre) opts.pre(o);
+  }});
+  DOCREF = w.doc; w.S = S; w.store = store; w.L = L;
+  return w;
+}
+function choose(w, when){
+  return w.emit(w.one.lp, 'click', {target: {closest: function(s){
+    return s === '[data-when]' ? {getAttribute: function(a){ return a === 'data-when' ? when : null; }} : null; }}});
+}
+function parts(x){ var o = {}; (x ? x.body.parts : []).forEach(function(p){ o[p[0]] = p[1]; }); return o; }
+"""
+
+
+def _sec_run(scenario):
+    return _run(scenario, extra=_SEC)
+
+
+def test_menu_opens_on_tap_when_turn():
+    """결정 25·27 — 조수가 턴을 도는 중(`o.turn`)이면 짧게 눌러도, Ctrl+Enter 도, 길게 눌러도 메뉴가 서고 글은 고를 때까지 안 나간다.
+    열리면 보내기에 위쪽 화살표, 연 뒤 600ms 안의 둘째 누름은 메뉴를 안 닫는다. 고르면 같은 폼에 `when` 을 싣는다."""
+    r = _sec_run("""var w = secBoot('sec'), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+      o.ta.value = '이것도 봐 줘';
+      w.emit(o.form, 'submit', {type: 'submit'});
+      out.tap = [o.lp.hidden, w.xhrs.length, o.btn.innerHTML.indexOf('tk-up') >= 0, o.btn.getAttribute('aria-expanded')];
+      w.emit(o.form, 'submit', {type: 'submit'});                      /* 600ms 안의 둘째 누름 */
+      out.twice = o.lp.hidden;
+      w.tick(700); w.emit(o.form, 'submit', {type: 'submit'}); await flush();   /* 닫기는 esqFeel.leave 뒤에 숨긴다 */
+      out.closed = [o.lp.hidden, o.btn.innerHTML.indexOf('tk-up') >= 0];
+      w.emit(o.ta, 'keydown', {type: 'keydown', key: 'Enter', ctrlKey: true});
+      out.key = [o.lp.hidden, w.xhrs.length];
+      w.tick(700); w.emit(o.ta, 'keydown', {type: 'keydown', key: 'Enter', ctrlKey: true});
+      out.long = longPress(w, o);
+      choose(w, 'after'); await flush();
+      var p = parts(w.xhrs[0]);
+      out.sent = [w.xhrs.length, p.when, p.text, o.lp.hidden, 'once' in p];
+      return out;""")
+    assert r["tap"] == [False, 0, True, "true"]
+    assert r["twice"] is False
+    assert r["closed"] == [True, False]
+    assert r["key"] == [False, 0]
+    assert r["long"] is True
+    assert r["sent"] == [1, "after", "이것도 봐 줘", True, False]
+
+
+def test_menu_not_opened_when_unknown():
+    """Review Focus 4 — 세션 등록부를 못 읽어 상태 모름이면(턴인지 모른다) 보내기는 메뉴 없이 바로 나간다. 쉬는 중, 턴은 끝나고
+    백그라운드 작업만 도는 중(`shell`)도 바로 나간다."""
+    r = _sec_run("""var out = {};
+      async function one(block){
+        var w = secBoot('sec'), o = w.one;
+        w.reply(w.lastLoad(), 200, sfrag('s1', block)); await flush();
+        o.ta.value = '상태를 모를 때'; w.emit(o.form, 'submit', {type: 'submit'});
+        return [o.lp.hidden, w.xhrs.length, 'when' in parts(w.xhrs[0])];
+      }
+      out.unknown = await one('unknown'); out.idle = await one('idle'); out.shell = await one('shell');
+      return out;""")
+    assert r == {"unknown": [True, 1, False], "idle": [True, 1, False], "shell": [True, 1, False]}
+
+
+def test_menu_not_opened_on_plain_issue():
+    """결정 26 끝 — 다른 이슈의 대화는 지금 그대로다: 일하는 중에 짧게 누르면 바로 보내고(길게 눌러야 세 줄 메뉴), 보내기에 화살표가
+    없고, 조수 판이 있어도 글 칸 안내는 조수 꼴이 아니다."""
+    r = _sec_run("""var w = secBoot('', {board: board({busy: true, full: true})}), o = w.one;
+      nowLine(o, 'busy', '작업 중', 'ok', '1분', true);
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+      var ph = o.ta.placeholder;
+      o.ta.value = '그냥 보낸다'; w.emit(o.form, 'submit', {type: 'submit'});
+      return {lp: o.lp.hidden, n: w.xhrs.length, when: 'when' in parts(w.xhrs[0]), up: o.btn.innerHTML.indexOf('tk-up') >= 0,
+              ph: ph, exp: o.btn.getAttribute('aria-expanded')};""")
+    assert (r["lp"], r["n"], r["when"], r["up"], r["exp"]) == (True, 1, False, False, None)
+    assert r["ph"] not in ("부탁을 쓴다", "지금 보내면 차례를 기다린다", "보내면 깨어난다", "이 부탁에 덧붙일 말")
+
+
+def test_menu_rows_and_first_focus():
+    """결정 26·27 — Ctrl+Enter 로 열면 첫 초점이 바닥 「보내고 기다리기」, 위 화살표 한 번이 「임시 조수에게 보내기」, 한 번 더가
+    「다른 방법」. 「다른 방법」을 누르면 「지금 끼워 넣기」·「멈추고 보내기」가 펴지고 그 자리에 「다른 방법」은 없다. 다시 열면 접혀 있다.
+    「임시 조수에게 보내기」는 `when=temp` 에 맡기기 열쇠(16~32자 16진)를 싣는다."""
+    r = _sec_run("""var w = secBoot('sec'), o = w.one, out = {}, f = function(){ return w.doc.activeElement && w.doc.activeElement.name; };
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+      o.ta.value = '맡길 일'; w.emit(o.ta, 'keydown', {type: 'keydown', key: 'Enter', ctrlKey: true});
+      out.first = f();
+      w.emit(o.lp, 'keydown', {key: 'ArrowUp'}); out.up1 = f();
+      w.emit(o.lp, 'keydown', {key: 'ArrowUp'}); out.up2 = f();
+      w.emit(o.lp, 'keydown', {key: 'ArrowDown'}); out.down = f();
+      out.folded = [o.lpx.hidden, o.rows.other.hidden, o.rows.other.getAttribute('aria-expanded')];
+      w.emit(o.lp, 'click', {target: {closest: function(s){ return s === '[data-lp]' ? o.rows.other : null; }}});
+      out.open = [o.lpx.hidden, o.rows.other.hidden, f()];
+      w.emit(o.lp, 'keydown', {key: 'ArrowUp'}); out.top = f();
+      w.emit(o.lp, 'keydown', {key: 'ArrowUp'}); out.topStays = f();
+      w.emit(w.doc, 'keydown', {key: 'Escape', stopPropagation: function(){}}); await flush();
+      out.esc = o.lp.hidden;
+      w.tick(700); w.emit(o.ta, 'keydown', {type: 'keydown', key: 'Enter', ctrlKey: true});
+      out.again = [o.lp.hidden, o.lpx.hidden, o.rows.other.hidden];
+      choose(w, 'temp');
+      var p = parts(w.xhrs[0]);
+      out.temp = [p.when, /^[0-9a-f]{16,32}$/.test(p.once || '')];
+      return out;""")
+    assert r["first"] == "after" and r["up1"] == "temp" and r["up2"] == "other" and r["down"] == "temp"
+    assert r["folded"] == [True, False, "false"]
+    assert r["open"] == [False, True, "now"]
+    assert r["top"] == "stop" and r["topStays"] == "stop"
+    assert r["esc"] is True
+    assert r["again"] == [False, True, False]
+    assert r["temp"] == ["temp", True]
+
+
+def test_full_hides_temp_row():
+    """결정 23 — 임시 조수 셋이 찼으면 메뉴에 「임시 조수에게 보내기」가 빠지고 그 자리에 까닭 글이 선다. 글 칸 안내도 「지금 보내면
+    차례를 기다린다」라 쓰기 전에 안다. 위 화살표는 빠진 줄을 건너뛴다. 연 동안 판이 바뀌어도 메뉴는 그대로다(결정 29)."""
+    r = _sec_run("""var w = secBoot('sec', {board: board({busy: true, full: true})}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+      out.ph = o.ta.placeholder;
+      o.ta.value = '하나 더'; w.emit(o.ta, 'keydown', {type: 'keydown', key: 'Enter', ctrlKey: true});
+      out.rows = [o.rows.temp.hidden, o.why.hidden];
+      w.emit(o.lp, 'keydown', {key: 'ArrowUp'}); out.up = w.doc.activeElement.name;
+      w.S.set(board({busy: true, full: false}));
+      out.held = [o.rows.temp.hidden, o.why.hidden];
+      out.ph2 = o.ta.placeholder;
+      return out;""")
+    assert r["ph"] == "지금 보내면 차례를 기다린다"
+    assert r["rows"] == [True, False] and r["up"] == "other"
+    assert r["held"] == [True, False]
+    assert r["ph2"] == "부탁을 쓴다"
+
+
+def test_placeholders_for_secretary_and_temp():
+    """시안 10절 — 조수 「부탁을 쓴다」, 조수 종료됨 「보내면 깨어난다」, 임시 조수 「이 부탁에 덧붙일 말」. 판정의 안내를 이긴다."""
+    r = _sec_run("""var out = {};
+      async function one(role, block){
+        var w = secBoot(role), o = w.one;
+        w.reply(w.lastLoad(), 200, sfrag('s1', block)); await flush();
+        return o.ta.placeholder;
+      }
+      out.idle = await one('sec', 'idle'); out.busy = await one('sec', 'busy'); out.gone = await one('sec', 'gone');
+      out.temp = await one('temp', 'busy');
+      return out;""")
+    assert r == {"idle": "부탁을 쓴다", "busy": "부탁을 쓴다", "gone": "보내면 깨어난다", "temp": "이 부탁에 덧붙일 말"}
+
+
+def test_phone_send_is_back_when_empty():
+    """결정 59 — 폰의 조수·임시 조수 대화는 글 칸과 붙인 파일이 비면 보내기 자리가 돌아가기다(화살표와 갈 곳 이름, `wd.sec.from` —
+    없으면 「이슈」와 이슈 목록). 누르면 보내지 않고 그 주소로 간다. 글을 치면 보내기다. 데스크톱 빈 칸은 「보낼 글이나 파일이 없다」."""
+    r = _sec_run("""var out = {};
+      var w = secBoot('sec', {phone: true, store: {'wd.sec.from': JSON.stringify({url: '/issues/12', name: '#12'})}}), o = w.one;
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      out.back = [o.btn.classList.contains('tk-bkbtn'), o.btn.innerHTML.indexOf('arrow_back') >= 0, o.btn.innerHTML.indexOf('#12') >= 0,
+                  o.btn.getAttribute('aria-label')];
+      var ev = w.emit(o.form, 'submit', {type: 'submit'});
+      out.tap = [ev.defaultPrevented, w.L.href, w.xhrs.length, w.posts().length];
+      o.ta.value = '글'; w.emit(o.ta, 'input');
+      out.typed = [o.btn.classList.contains('tk-bkbtn'), o.btn.innerHTML.indexOf('send') >= 0, o.btn.getAttribute('title'),
+                   o.btn.getAttribute('aria-label')];
+      var t = secBoot('temp', {phone: true}), q = t.one;
+      t.reply(t.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      t.emit(q.form, 'submit', {type: 'submit'});
+      out.temp = [q.btn.getAttribute('aria-label'), t.L.href];
+      var d = secBoot('sec'), e = d.one;
+      d.reply(d.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      d.emit(e.form, 'submit', {type: 'submit'});
+      out.desk = [e.btn.classList.contains('tk-bkbtn'), e.err.textContent, d.L.href];
+      return out;""")
+    assert r["back"] == [True, True, True, "돌아가기 · #12"]
+    assert r["tap"] == [True, "/issues/12", 0, 0]
+    assert r["typed"] == [False, True, "이 세션에 글과 파일을 보낸다", None]       # 처음 속성으로 되돌린다(없던 aria-label 은 없다)
+    assert r["temp"] == ["돌아가기 · 이슈", "/issues"]
+    assert r["desk"] == [False, "보낼 글이나 파일이 없다", ""]
+
+
+def test_phone_send_blank_draft_is_back():
+    """결정 59 — 줄바꿈·빈칸만 든 글 칸은 빈 칸이다(폰에서 실수로 친 줄바꿈 하나). 보내기 자리는 돌아가기이고 누르면 그 주소로 간다."""
+    r = _sec_run("""var out = {};
+      var w = secBoot('sec', {phone: true, store: {'wd.sec.from': JSON.stringify({url: '/issues/12', name: '#12'})}}), o = w.one;
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      o.ta.value = '\\n  \\n'; w.emit(o.ta, 'input');
+      out.look = [o.btn.classList.contains('tk-bkbtn'), o.btn.getAttribute('aria-label')];
+      var ev = w.emit(o.form, 'submit', {type: 'submit'});
+      out.tap = [ev.defaultPrevented, w.L.href, w.xhrs.length, w.posts().length, o.err.textContent];
+      return out;""")
+    assert r["look"] == [True, "돌아가기 · #12"]
+    assert r["tap"] == [True, "/issues/12", 0, 0, ""]
+
+
+def test_sent_check_1s_noop():
+    """결정 59·10절 — 폰에서 보낸 직후 1초는 그 자리가 체크(「보냈다」)이고 눌러도 아무 일이 없다(이은 누름이 화면을 떠나게 하지
+    않는다). 1초가 지나면 돌아가기다."""
+    r = _sec_run("""var w = secBoot('sec', {phone: true}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      o.ta.value = '고마워'; w.emit(o.ta, 'input');
+      w.emit(o.form, 'submit', {type: 'submit'});
+      out.sent = [w.xhrs.length, o.btn.classList.contains('tk-sentbtn'), o.btn.getAttribute('aria-label'), o.btn.innerHTML.indexOf('check') >= 0];
+      w.tick(500);
+      var ev = w.emit(o.form, 'submit', {type: 'submit'});
+      out.tap = [ev.defaultPrevented, w.xhrs.length, w.L.href, o.err.textContent];
+      w.tick(600); fireMs(w, 1020);
+      out.after = [o.btn.classList.contains('tk-sentbtn'), o.btn.classList.contains('tk-bkbtn')];
+      return out;""")
+    assert r["sent"] == [1, True, "보냈다", True]
+    assert r["tap"] == [True, 1, "", ""]
+    assert r["after"] == [False, True]
+
+
+def test_no_stop_swap_on_secretary():
+    """결정 30 — 조수·임시 조수 대화의 폰 보내기는 일하는 중에도 멈춤으로 바뀌지 않는다(빈 칸이면 돌아가기). 다른 이슈 대화는 그대로
+    바뀐다."""
+    r = _sec_run("""var out = {};
+      ['sec', 'temp', ''].forEach(function(role){
+        var w = secBoot(role, {phone: true, pre: function(o){ nowLine(o, 'busy', '작업 중', 'ok', '1분', true); }}), o = w.one;
+        w.emit(o.form, 'submit', {type: 'submit'});
+        out[role || 'plain'] = [o.btn.classList.contains('tk-stopbtn'), o.btn.classList.contains('tk-bkbtn'),
+                                w.posts().map(function(c){ return c.url; })];
+      });
+      return out;""")
+    assert r["sec"] == [False, True, []] and r["temp"] == [False, True, []]
+    assert r["plain"] == [True, False, ["/issues/7/sessionchat/stop"]]
+
+
+def test_closed_temp_moves_draft():
+    """결정 35 — 임시 조수가 닫히면(조각 `data-lock="closed"`) 쓰던 글은 조수 초안(`talk:draft:<조수>`)으로 옮긴다 — 거기 글이 있으면
+    빈 줄 하나 뒤에 덧붙인다. 글 칸 자리에 끝난 대화 한 줄이 서고 저절로 보내지 않는다. 보낸 글이 409 `closed` 로 돌아와도 같은 길이다.
+    사진은 붙일 수 있는 수(20)만 옮기고 넘는 것은 남는다."""
+    r = _sec_run("""var out = {};
+      var w = secBoot('temp', {secN: '5', store: {'talk:draft:5': '쓰던 글\\n', 'talk:draft:7': '덧붙일 말'}, pre: function(o){
+        o.closed = at(new El('DIV')); o.closed.hidden = true; o.root.sel['.tk-closed'] = o.closed; }}), o = w.one;
+      o.ta.value = '덧붙일 말';
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle', 'data-lock="closed"')); await flush();
+      var U = function(v){ var d = w.win.scSec.unpack(v, 0); return d ? d.t : v; };   /* 쓰던 글은 {t, at} 꼴(이슈 #20252) */
+      out.moved = [U(w.store.d['talk:draft:5']), 'talk:draft:7' in w.store.d, o.ta.value, o.ta.disabled, o.btn.hidden,
+                   o.cls['tk-closedon'] === 1, o.closed.hidden, w.posts().length, w.xhrs.length];
+      var t = secBoot('temp', {secN: '5'}), q = t.one;
+      t.reply(t.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      q.ta.value = '닫히는 순간 보낸 글'; t.emit(q.form, 'submit', {type: 'submit'});
+      t.xhrs[0].respond(409, JSON.stringify({error: '이 임시 조수는 끝났다', closed: 1, sec: 5}));
+      out.late = [U(t.store.d['talk:draft:5']), t.pendCount(), q.cls['tk-closedon'] === 1, q.ta.disabled];
+      var S = t.win.scSec;
+      out.join = [S.join('', '새 글'), S.join('앞 글  \\n', '새 글')];
+      out.take = [S.take(0, 3), S.take(18, 5), S.take(20, 1), S.take(25, 1)];
+      out.word = ['idle', 'card', 'gone', 'none', 'unknown', 'busy', 'waking'].map(function(k){ return S.fold({kind: k}); });
+      out.lost = S.fold({kind: 'busy', lost: true});
+      return out;""")
+    assert r["moved"] == ["쓰던 글\n\n덧붙일 말", False, "", True, True, True, False, 0, 0]
+    assert r["late"] == ["닫히는 순간 보낸 글", 0, True, True]
+    assert r["join"] == ["새 글", "앞 글\n\n새 글"]
+    assert r["take"] == [3, 2, 0, 0]
+    assert r["word"] == ["idle", "wait", "gone", "gone", "unknown", "", ""] and r["lost"] == "unknown"
+
+
+def test_closed_temp_moves_the_draft_once_across_two_windows():
+    """리뷰 1(a) — 같은 임시 조수 대화를 연 창이 둘이면 둘 다 닫힘을 받는다. 먼저 받은 창이 저장소 글(정본)을 조수 초안에 옮기고 지우면,
+    뒤 창은 옮길 글이 없어 칸만 비운다 — 조수 초안이 「S\n\nT\n\nT」 가 되지 않는다."""
+    r = _sec_run("""var st = sstore({'talk:draft:5': '조수 글', 'talk:draft:7': JSON.stringify({t: '쓰던 글', at: 1000000})});
+      var a = secBoot('temp', {secN: '5', shared: st}), b = secBoot('temp', {secN: '5', shared: st});
+      var U = function(v){ var d = a.win.scSec.unpack(v, 0); return d ? d.t : v; };
+      var o = {start: [a.one.ta.value, b.one.ta.value]};
+      a.reply(a.lastLoad(), 200, sfrag('s1', 'idle', 'data-lock="closed"')); await flush();
+      b.reply(b.lastLoad(), 200, sfrag('s1', 'idle', 'data-lock="closed"')); await flush();
+      o.sec = U(st.d['talk:draft:5']); o.left = 'talk:draft:7' in st.d; o.fields = [a.one.ta.value, b.one.ta.value];
+      return o;""")
+    assert r == {"start": ["쓰던 글", "쓰던 글"], "sec": "조수 글\n\n쓰던 글", "left": False, "fields": ["", ""]}
+
+
+def test_temp_fold_line_follows_the_state():
+    """결정 36 — 임시 조수 대화 끝줄은 일하는 중이 아니면 상태 글(쉼·답 기다림·결과 없이 끝남)과 「부탁 접기」, 상태 모름은 단추만이고
+    일하는 중이면 없다. 누르면 `POST /secretary/<그 임시 조수>/fold`."""
+    r = _sec_run("""var out = {};
+      var w = secBoot('temp', {pre: function(o){
+        o.fold = at(new El('DIV')); o.fold.hidden = true; o.root.sel['.tk-tfold'] = o.fold; o.tw = {};
+        ['idle', 'wait', 'gone'].forEach(function(k){ var t = new El('SPAN'); t.hidden = true; o.fold.sel['[data-w=' + k + ']'] = t; o.tw[k] = t; });
+      }}), o = w.one;
+      function seen(){ return [o.fold.hidden].concat(['idle', 'wait', 'gone'].filter(function(k){ return !o.tw[k].hidden; })); }
+      var blocks = ['idle', 'busy', 'card', 'gone', 'unknown'];
+      for (var i = 0; i < blocks.length; i++) {
+        if (i) w.fire();
+        w.reply(w.lastLoad(), 200, sfrag('s' + i, blocks[i])); await flush();
+        out[blocks[i]] = seen();
+      }
+      press(w, {'data-act': 'fold'}); await flush();
+      out.post = w.posts().map(function(c){ return c.url; });
+      return out;""")
+    assert r["idle"] == [False, "idle"] and r["busy"] == [True] and r["card"] == [False, "wait"]
+    assert r["gone"] == [False, "gone"] and r["unknown"] == [False]
+    assert r["post"] == ["/secretary/7/fold"]
+
+
+def test_given_moves_only_when_front_and_empty():
+    """결정 31 — 이 기기에서 임시 조수에게 준 글의 행이 `given` 이 되는 순간(조각 `data-given="mid:자식"`), 조수 대화가 앞에 보이고
+    글 칸이 비었으면 `/secretary/<자식>` 으로 `location.replace`. 다음 글을 쓰고 있거나 가려졌으면 넘어가지 않는다. 다른 기기가 준
+    글은 따라가지 않는다."""
+    r = _sec_run("""var out = {};
+      async function give(w){
+        var o = w.one;
+        w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+        o.ta.value = '디스크 정리'; w.emit(o.form, 'submit', {type: 'submit'}); choose(w, 'temp');
+        w.xhrs[0].respond(200, JSON.stringify({ok: true, state: 'temp', mode: 'socket', mid: 'm1', chat_id: 3}));
+        await flush();
+      }
+      var w = secBoot('sec'); await give(w);
+      w.fire(); w.reply(w.lastLoad(), 200, sfrag('s2', 'busy', 'data-lock="" data-given="m0:40"')); await flush();
+      out.other = w.L.replaced.slice();
+      w.fire(); w.reply(w.lastLoad(), 200, sfrag('s3', 'busy', 'data-lock="" data-given="m1:42 m0:40"')); await flush();
+      out.front = w.L.replaced.slice();
+      var t = secBoot('sec'); await give(t);
+      t.one.ta.value = '다음 부탁';
+      t.fire(); t.reply(t.lastLoad(), 200, sfrag('s2', 'busy', 'data-lock="" data-given="m1:42"')); await flush();
+      out.typing = t.L.replaced.slice();
+      var h = secBoot('sec'); await give(h);
+      h.doc.visibilityState = 'hidden';
+      h.fire(); h.reply(h.lastLoad(), 200, sfrag('s2', 'busy', 'data-lock="" data-given="m1:42"')); await flush();
+      out.hidden = h.L.replaced.slice();
+      return out;""")
+    assert r["other"] == []
+    assert r["front"] == ["/secretary/42"]
+    assert r["typing"] == [] and r["hidden"] == []
+
+
+def test_give_and_pass_buttons_post_to_the_secretary():
+    """결정 33·34 — 들고 있는 글 말풍선의 「임시 조수에게 보내기」(`data-act="give"`)와 떴는지 모를 때의 「조수에게 넘기기」
+    (`data-act="pass"`)는 `POST /secretary/<조수>/give|pass`(mid)이고, 답이 오면 흐름을 다시 받고 조수 판을 다시 묻는다. 준 글은
+    뜨면 그 대화로 넘어간다(결정 31)."""
+    r = _sec_run("""var w = secBoot('sec'), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
+      press(w, {'data-act': 'give', 'data-mid': 'm5'}); await flush();
+      var p = w.posts()[0];
+      out.give = [p.url, String(p.o.body)];
+      var n = w.loads().length;
+      w.reply(p, 200, JSON.stringify({ok: true, state: 'temp', mid: 'm5', chat_id: 4})); await flush();
+      out.after = [w.loads().length > n, w.S.asks];
+      press(w, {'data-act': 'pass', 'data-mid': 'bad mid'});
+      out.bad = w.posts().length;
+      press(w, {'data-act': 'pass', 'data-mid': 'm6'}); await flush();
+      out.pass = w.posts()[1].url;
+      w.fire(); w.reply(w.lastLoad(), 200, sfrag('s2', 'busy', 'data-lock="" data-given="m5:44"')); await flush();
+      out.moved = w.L.replaced.slice();
+      return out;""")
+    assert r["give"] == ["/secretary/7/give", "token=tok&mid=m5"]
+    assert r["after"] == [True, 1]
+    assert r["bad"] == 1
+    assert r["pass"] == "/secretary/7/pass"
+    assert r["moved"] == ["/secretary/44"]
+
+
+def test_drawer_row_plus_count_and_picker_follow_the_board():
+    """결정 4·5 — 다른 이슈 대화: 서랍 맨 아래 「조수」 줄의 오른쪽 글은 6절 낱말이나 「볼 것 n」(작업 중이면 초록 점), 판이 없으면 상태
+    모름, 조수가 없으면 시작 전. ＋ 에는 볼 것 수만 붙고, 줄을 누르면 조수 누름 규칙(`wdSec.press('drawer')`). 조수 대화: 안 끝난 임시
+    조수가 있을 때만 「대화 고르기」가 서고(서랍·데스크톱 머리), 폰 부제가 「임시 조수 n」을 글로 말한다. 돌아가기 줄은 갈 곳 이름이다."""
+    r = _sec_run("""var out = {};
+      function drawer(o){
+        o.drawer = at(new El('DIV')); o.form.sel['.tk-drawer'] = o.drawer;
+        o.srow = at(new El('BUTTON')); o.drawer.sel['.tk-srow'] = o.srow; o.r = at(new El('SPAN')); o.srow.sel['.r'] = o.r;
+        o.plus = at(new El('BUTTON')); o.plus.setAttribute('aria-label', '첨부와 도구'); o.form.sel['.tk-plus'] = o.plus;
+        o.pcnt = at(new El('SPAN')); o.pcnt.hidden = true; o.plus.sel['.tk-pcnt'] = o.pcnt;
+        o.pk1 = at(new El('BUTTON')); o.pk1.hidden = true; o.drawer.sel['.pk1'] = o.pk1;
+        o.bkn = new El('B'); o.drawer.sel['.tk-bkn'] = o.bkn;
+        o.leave = at(new El('BUTTON')); o.drawer.sel['[data-act=sec-leave]'] = o.leave;
+        o.hpick = at(new El('BUTTON')); o.hpick.hidden = true; o.root.sel['.tk-secpick'] = o.hpick;
+      }
+      var w = secBoot('', {board: board({see: 2}), pre: drawer}), o = w.one;
+      out.see = [o.r.textContent || o.r.innerHTML, o.r.className, o.pcnt.hidden, o.pcnt.textContent, o.plus.getAttribute('aria-label')];
+      w.S.set(board({busy: true, sec: {id: 7, word: '작업 중', url: '/secretary/7'}}));
+      out.busy = [o.r.innerHTML, o.r.className, o.pcnt.hidden, o.plus.getAttribute('aria-label')];
+      w.S.set(null); out.none = o.r.innerHTML;
+      w.S.set(board({sec: null})); out.notYet = o.r.innerHTML;
+      press(w, {'data-act': 'sec'}); out.press = w.S.calls.slice();
+      var s = secBoot('sec', {phone: true, board: board({temps: [{id: 8}, {id: 9}]}),
+                              store: {'wd.sec.from': JSON.stringify({url: '/decisions', name: '결정'})}, pre: drawer}), q = s.one;
+      s.reply(s.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      out.sec = [q.pk1.hidden, q.hpick.hidden, q.bkn.textContent, q.leave.getAttribute('aria-label'),
+                 q.subw.innerHTML.replace(/<[^>]*>/g, '')];
+      s.S.set(board());
+      out.secNone = [q.pk1.hidden, q.hpick.hidden, q.subw.innerHTML.indexOf('임시 조수') >= 0];
+      press(s, {'data-act': 'sec-pick'}); out.pick = s.S.calls.slice();
+      return out;""")
+    assert r["see"] == ["볼 것 2", "r hot", False, "2", "첨부와 도구, 조수 볼 것 2"]
+    assert r["busy"] == ['<i class="mk ok" aria-hidden="true"></i>작업 중', "r ok", True, "첨부와 도구"]
+    assert r["none"] == "상태 모름" and r["notYet"] == "시작 전"
+    assert r["press"] == [["press", "drawer"]]
+    assert r["sec"][:4] == [False, False, "결정", "돌아가기 · 결정, 쓰던 글은 남는다"]
+    assert r["sec"][4].endswith("#7 · 임시 조수 2")
+    assert r["secNone"] == [True, True, False]
+    assert r["pick"] == [["pick", "click"]]
+
+
+def test_seen_post_on_new_lines():
+    """시안 7절 — 조수 대화를 보는 동안 새 줄이 오면 `POST /secretary/<n>/seen`(처음 그린 조각은 페이지 GET 이 이미 적었다). 가려진
+    창은 본 것이 아니다. 다른 이슈 대화는 적지 않는다."""
+    r = _run("""var out = {};
+      async function pane(role, vis){
+        var p = talkPane({pre: function(a){ if (role) { a.root.dataset.role = role; a.root.dataset.sec = '7'; } }}), w = p.w;
+        w.reply(w.lastLoad(), 200, tflow('s1', ['a'])); await flush();
+        var n0 = w.posts().length;
+        if (vis) w.doc.visibilityState = vis;
+        w.fire(); w.reply(w.lastLoad(), 200, tflow('s2', ['a', 'b'])); await flush();
+        w.fire(); w.reply(w.lastLoad(), 200, tflow('s3', ['a', 'b'])); await flush();       /* 새 줄 없음 */
+        return [n0].concat(w.posts().map(function(c){ return c.url; }));
+      }
+      out.sec = await pane('sec'); out.temp = await pane('temp'); out.hidden = await pane('sec', 'hidden'); out.plain = await pane('');
+      return out;""", _PANE)
+    assert r["sec"] == [0, "/secretary/7/seen"] and r["temp"] == [0, "/secretary/7/seen"]
+    assert r["hidden"] == [0] and r["plain"] == [0]
+
+
+def test_board_hook_waits_for_the_secretary_script():
+    """실제 페이지 차례 — 대화 면 인라인 `sessionchat.js` 가 셸 번들의 `secretary.js` 보다 먼저 돈다. 묶을 때 `wdSec` 이 없으면 그것이
+    실리며 내는 `wd:sec`(또는 문서 다 읽음)에 판을 받기 시작해 서랍 「조수」 줄·＋ 수·「대화 고르기」·폰 부제가 칠해진다. 한 번만 묶는다."""
+    r = _sec_run("""var out = {};
+      function drawer(o){
+        o.drawer = at(new El('DIV')); o.form.sel['.tk-drawer'] = o.drawer;
+        o.srow = at(new El('BUTTON')); o.drawer.sel['.tk-srow'] = o.srow; o.r = at(new El('SPAN')); o.srow.sel['.r'] = o.r;
+        o.plus = at(new El('BUTTON')); o.form.sel['.tk-plus'] = o.plus;
+        o.pcnt = at(new El('SPAN')); o.pcnt.hidden = true; o.plus.sel['.tk-pcnt'] = o.pcnt;
+      }
+      var w = secBoot('', {late: true, board: board({see: 3}), pre: drawer}), o = w.one;
+      out.before = [o.r.innerHTML, o.pcnt.hidden, (w.win.ls['wd:sec'] || []).length];
+      w.win.wdSec = w.S;
+      (w.win.ls['wd:sec'] || []).forEach(function(f){ f({}); });
+      out.after = [o.r.innerHTML, o.pcnt.hidden, o.pcnt.textContent, w.S.fns.length];
+      w.emit(w.doc, 'DOMContentLoaded');                                  /* 두 번째 기회는 다시 묶지 않는다 */
+      w.S.set(board({busy: true, sec: {id: 7, word: '작업 중', url: '/secretary/7'}}));
+      out.later = [o.r.innerHTML, w.S.fns.length];
+      var d = secBoot('', {late: true, board: board(), pre: drawer});
+      d.win.wdSec = d.S; d.emit(d.doc, 'DOMContentLoaded');
+      out.dcl = [d.one.r.innerHTML, d.S.fns.length];
+      return out;""")
+    assert r["before"] == ["상태 모름", True, 1]
+    assert r["after"] == ["볼 것 3", False, "3", 1]
+    assert r["later"] == ['<i class="mk ok" aria-hidden="true"></i>작업 중', 1]
+    assert r["dcl"] == ["쉬는 중", 1]
+
+
+def test_seen_beacon_while_looking_and_stops_when_idle_hidden_or_gone():
+    """보는 중 신호(이슈 #20173) — 묶자마자 한 번, 그 뒤 15초마다 `sendBeacon` 으로 `…/talk/seen` 에 토큰을 싣는다. 5분 손이 안 닿았거나
+    탭이 숨었으면 안 보낸다. 손이 닿거나 탭에 돌아오면 다시 보낸다(돌아오면 곧). 뿌리가 떨어지면 주기·리스너를 걷는다.
+    `sendBeacon` 이 없는 창(다른 시험의 가짜 창)에는 주기도 리스너도 안 단다."""
+    r = _run("""var ivs = [], beacons = [], o = {};
+      var win = {navigator: {sendBeacon: function(u, b){ beacons.push([u, b.x]); return true; }},
+                 setInterval: function(f, ms){ ivs.push({f: f, ms: ms}); return ivs.length; }, clearInterval: function(){}};
+      var w = bootTalk(SRC, {win: win}), beat = ivs.filter(function(x){ return x.ms === 15000; });
+      o.boot = [beat.length, beacons.slice()];
+      beat[0].f(); o.tick = beacons.length;
+      w.tick(300000); beat[0].f(); o.idle = beacons.length;
+      w.emit(w.doc, 'keydown', {}); beat[0].f(); o.typed = beacons.length;
+      w.show(true); beat[0].f(); o.hidden = beacons.length;
+      w.show(false); o.back = beacons.length;
+      var n = function(t){ return (w.doc.listeners[t] || []).length; }, had = ['keydown', 'pointerdown', 'wheel', 'touchstart'].map(n);
+      w.one.root.isConnected = false; beat[0].f();
+      o.gone = [beacons.length, ['keydown', 'pointerdown', 'wheel', 'touchstart'].map(function(t, i){ return had[i] - n(t); })];
+      var plain = bootTalk(SRC);
+      o.plain = (plain.doc.listeners.wheel || []).length;
+      return o;""")
+    assert r["boot"] == [1, [["/issues/7/talk/seen", "token=tok"]]]
+    assert r["tick"] == 2 and r["idle"] == 2 and r["typed"] == 3 and r["hidden"] == 3 and r["back"] == 4
+    assert r["gone"] == [4, [1, 1, 1, 1]]                # 단 넷을 다 걷었다
+    assert r["plain"] == 0
+
+
+# 조수 창 모드(이슈 #20243 작업 6) — 부모 창 대역(`wdSecWin`)과 패널 스크립트(`web/panel.js`)를 함께 싣는다. 패널은 진짜 URL 로
+# 같은 가짜 문서에 잡기 단계 누름을 거는데, 가짜 문서는 단계를 모르므로 그 손을 맨 앞으로 옮긴다(잡기가 거품보다 먼저다)
+_SECWIN = r"""
+function winBoot(on){
+  var calls = [], par = {wdSecWin: {blurOut: function(){ calls.push('blur'); }, raise: function(){ calls.push('raise'); },
+                                    follow: function(u){ calls.push('follow:' + u); }}};
+  var w = bootTalk(SRC, {win: {parent: par, location: {origin: 'https://h'}}, pre: function(o){ if (on) o.root.dataset.secwin = '1'; }});
+  new Function('document', 'location', 'URL', 'window', PANEL)(w.doc, {href: 'https://h/secretary/5?chrome=0&secwin=1', origin: 'https://h'}, URL, {});
+  w.doc.listeners.click.unshift(w.doc.listeners.click.pop());
+  w.calls2 = calls;
+  w.link = function(href){
+    var at = {href: href}, a = {getAttribute: function(k){ return k in at ? at[k] : null; }, setAttribute: function(k, v){ at[k] = String(v); }};
+    return w.emit(w.doc, 'click', {target: {closest: function(){ return a; }}}).defaultPrevented;
+  };
+  return w;
+}
+"""
+
+
+def _win_run(body):
+    return _run(body, f"var PANEL = {json.dumps(ui.PANEL_JS)};\n" + _SECWIN)
+
+
+def test_secwin_hands_esc_links_and_focus_to_the_parent_and_asks_a_compact_flow():
+    """창 모드 표지(`data-secwin`)가 있으면 글 칸 Esc 는 `blurOut` 한 번, 글 칸 초점은 `raise`, `/secretary` 밖 같은 출처 링크는 기본
+    이동을 막고 `follow(창 질의를 뗀 주소)`. `/secretary` 링크·조각·다른 출처는 창 안에 둔다. 흐름 받기 주소는 `?` 하나에 창 질의로
+    끝난다."""
+    r = _win_run("""var w = winBoot(true), o = {};
+      o.u1 = w.lastLoad().url;
+      o.esc = w.emit(w.one.ta, 'keydown', {key: 'Escape'}).defaultPrevented;
+      w.emit(w.one.ta, 'keydown', {key: 'a'});
+      w.emit(w.one.ta, 'focus');
+      o.links = [w.link('/issues/12'), w.link('/issues/12?x=1&secwin=1#info'), w.link('/secretary/9'), w.link('/secretary'),
+                 w.link('#top'), w.link('https://elsewhere/x'), w.link('https://h/code?p=a')];
+      o.calls = w.calls2;
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      o.u2 = w.lastLoad().url;
+      return o;""")
+    assert r["u1"].startswith("/issues/7/talk/flow?sid=") and r["u1"].count("?") == 1 and r["u1"].endswith("&chrome=0&secwin=1")
+    assert r["u2"].count("?") == 1 and "&chrome=0&secwin=1&stamp=s1" in r["u2"]
+    assert r["esc"] is True
+    assert r["links"] == [True, True, False, False, False, False, True]
+    assert r["calls"] == ["blur", "raise", "follow:/issues/12", "follow:/issues/12?x=1#info", "follow:/code?p=a"]
+
+
+def test_secwin_keeps_window_mode_on_secretary_moves():
+    """창 안 `/secretary…` 이동은 창 모드를 잇는다(이슈 #20243 작업 6 리뷰 I1) — 링크 누름 뒤 iframe 이 갈 주소에 `chrome=0` 과 `secwin=1`
+    이 함께 있고, `__off`(대화 면 `goTo`·조수 `nav` 가 지나는 길)도 같다. 경로 접두 밑에서도 같고, 창 밖 패널 문서는 `secwin` 을 안 단다.
+    `/secretary` 밖 주소에는 안 단다. 조합 중 Esc 는 `blurOut` 을 부르지 않는다."""
+    r = _win_run("""var w = winBoot(true), o = {};
+      function hrefAfter(href){
+        var at = {href: href}, a = {getAttribute: function(k){ return k in at ? at[k] : null; }, setAttribute: function(k, v){ at[k] = String(v); }};
+        var ev = w.emit(w.doc, 'click', {target: {closest: function(){ return a; }}});
+        return [ev.defaultPrevented, at.href];
+      }
+      o.link = hrefAfter('/secretary/9'); o.home = hrefAfter('/secretary');
+      o.ime = [w.emit(w.one.ta, 'keydown', {key: 'Escape', keyCode: 229}).defaultPrevented,
+               w.emit(w.one.ta, 'keydown', {key: 'Escape', isComposing: true}).defaultPrevented, w.calls2.slice()];
+      function offOf(href, here, base){
+        var win = {WD_BASE: base || ''}, doc = {addEventListener: function(){}};
+        new Function('document', 'location', 'URL', 'window', PANEL)(doc, {href: here, origin: 'https://h'}, URL, win);
+        return win.__off(href);
+      }
+      o.off = [offOf('/secretary/9', 'https://h/secretary/5?chrome=0&secwin=1'),
+               offOf('/issues/3', 'https://h/secretary/5?chrome=0&secwin=1'),
+               offOf('/wd/secretary/9#x', 'https://h/wd/secretary/5?chrome=0&secwin=1', '/wd'),
+               offOf('/secretary/9', 'https://h/wd/secretary/5?chrome=0&secwin=1', '/wd'),
+               offOf('/secretary/9', 'https://h/issues/5/talk?chrome=0')];
+      return o;""")
+    assert r["link"] == [False, "/secretary/9?chrome=0&secwin=1"]
+    assert r["home"] == [False, "/secretary?chrome=0&secwin=1"]
+    assert r["ime"] == [False, False, []]                       # 조합 중 Esc(229·isComposing)는 창 밖으로 안 샌다(리뷰 M5)
+    assert r["off"] == ["/secretary/9?chrome=0&secwin=1", "/issues/3?chrome=0", "/wd/secretary/9?chrome=0&secwin=1#x",
+                        "/secretary/9?chrome=0", "/secretary/9?chrome=0"]
+
+
+def test_secwin_secretary_links_replace_inside_the_frame():
+    """창 안에 두는 `/secretary…` 링크는 기본 이동(push)을 막고 iframe 주소를 바꿔 끼운다(9-10 리뷰 M2) — push 면 탭 기록에 iframe 칸이
+    쌓여 바깥 뒤로 가기가 창 속을 되돌린다. 같은 문서의 조각 링크와 다른 출처는 손대지 않는다."""
+    r = _win_run("""var reps = [];
+      var w = bootTalk(SRC, {win: {URL: URL, parent: {wdSecWin: {follow: function(){}}},
+                                   location: {origin: 'https://h', pathname: '/secretary/5', search: '?chrome=0&secwin=1',
+                                              replace: function(u){ reps.push(u); }}},
+                             pre: function(o){ o.root.dataset.secwin = '1'; }});
+      function click(href){
+        var a = {href: new URL(href, 'https://h/secretary/5').href, getAttribute: function(k){ return k === 'href' ? href : null; }};
+        return w.emit(w.doc, 'click', {target: {closest: function(){ return a; }}}).defaultPrevented;
+      }
+      return [click('/secretary/9?chrome=0&secwin=1'), click('/secretary/5?chrome=0&secwin=1#x'), click('https://elsewhere/secretary/1'), reps];""")
+    assert r == [True, False, False, ["/secretary/9?chrome=0&secwin=1"]]
+
+
+def test_without_secwin_nothing_is_handed_and_the_flow_url_is_plain():
+    """표지가 없으면(보통 대화 면·패널) Esc·링크·초점 어느 것도 부모를 부르지 않고 흐름 주소에 창 질의를 잇지 않는다. 글 칸 Esc 는
+    대화 면이 받아(흐름 상자로, 이슈 #20252 판 4) 막히지만 부모는 부르지 않는다."""
+    r = _win_run("""var w = winBoot(false), o = {};
+      o.u1 = w.lastLoad().url;
+      o.esc = w.emit(w.one.ta, 'keydown', {key: 'Escape'}).defaultPrevented;
+      w.emit(w.one.ta, 'focus');
+      o.link = w.link('/issues/12');
+      o.calls = w.calls2;
+      return o;""")
+    assert "secwin" not in r["u1"] and "chrome" not in r["u1"]
+    assert r == dict(r, esc=True, link=False, calls=[])

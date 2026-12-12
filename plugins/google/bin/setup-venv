@@ -11,7 +11,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REQ="$HERE/../gapi/requirements.txt"
-VENV="${WATCHDOG_GOOGLE_VENV:-$HOME/.watchdog/google/venv}"
+VENV="${WATCHDOG_GOOGLE_VENV:-${WATCHDOG_HOME:-$HOME/.watchdog}/google/venv}"
 PY="${PYTHON:-python3}"
 
 [ -f "$REQ" ] || { echo "실패: 고정 목록이 없다 — $REQ" >&2; exit 1; }

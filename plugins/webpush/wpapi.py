@@ -10,6 +10,9 @@
 
 설정은 사이트 설정 절 `[plugins.webpush]` 가 정본이고 env `WATCHDOG_WEBPUSH_<키 대문자>` 가 이긴다. 부를 때마다 읽는다(시험이 갈아
 끼운다). 사내 서버 주소 같은 사이트 값은 기본값을 두지 않는다 — 비면 「설정 없음」으로 부르지 않는다.
+
+트래커 DB 가 운영 자리가 아닌 프로세스(사본 콘솔)는 루프백이 아닌 서버를 부르지 않는다(`is_copy`, 이슈 #20140). 설정과 토큰 파일이 산
+콘솔과 같아서, 부르면 사본의 건수로 지은 알림이 실제 폰에 선다.
 """
 import http.client
 import json
@@ -22,12 +25,15 @@ import urllib.parse
 import urllib.request
 
 import sitecfg
+import teamapi
+import tracker
+import wdhome
 
 API_PREFIX = "/api/v2/messaging/web-push"
 TOKEN_HEADER = "X-ESQ-Api-Token"
-TIMEOUT = 5                       # ntfy 발송처와 같은 시한
+TIMEOUT = 5                       # 발송처 시한(5초)
 MAX_RESPONSE_BYTES = 64 * 1024
-DEFAULT_TOKEN_FILE = "~/.watchdog/webpush-token"
+DEFAULT_TOKEN_NAME = "webpush-token"     # 상태 뿌리(`wdhome`) 아래 — 부를 때 푼다
 KEYS = ("server", "edge_app_id", "web_app_id", "token_file", "device_prefix")
 DEVICE_KEY_RE = re.compile(r"[A-Za-z0-9_.-]{1,50}")
 DEVICE_RE = re.compile(r"[A-Za-z0-9]{4,16}")      # 브라우저가 짓는 난수 꼬리(8자) — 넉넉히 받되 글자는 좁게
@@ -41,7 +47,7 @@ class Conf:
         self.server = (server or "").rstrip("/")
         self.edge_app_id = edge_app_id or ""
         self.web_app_id = web_app_id or ""
-        self.token_file = os.path.expanduser(token_file or DEFAULT_TOKEN_FILE)
+        self.token_file = os.path.expanduser(token_file or wdhome.path(DEFAULT_TOKEN_NAME))
         self.device_prefix = device_prefix or default_prefix()
 
     def __repr__(self):
@@ -73,6 +79,11 @@ def conf(env=None):
     return Conf(**vals)
 
 
+def is_copy(c):
+    """이 서버를 부르면 안 되는 사본 DB 프로세스인가 — 잣대는 팀 동기화·사외 길과 같다(`teamapi.is_copy`)."""
+    return teamapi.is_copy(tracker.DB_PATH, c.server)
+
+
 def read_token(path):
     """토큰 파일 첫 줄 — 없거나 못 읽거나 비면 빈 글. 내용은 어디에도 찍지 않는다."""
     try:
@@ -99,7 +110,7 @@ _OPENER = urllib.request.build_opener(_NoRedirect())
 
 
 class Result(dict):
-    """호출 결과 `{status, code, data}` — status 0 은 부르지 못했다(설정·토큰 없음·연결 실패). `code` 는 서버 오류 코드나
+    """호출 결과 `{status, code, data}` — status 0 은 부르지 못했다(설정·토큰 없음·사본 DB·연결 실패). `code` 는 서버 오류 코드나
     관제소가 붙인 사유 낱말, `data` 는 성공 본문(dict). 토큰·끝점·구독 키는 들지 않는다."""
 
     @property
@@ -112,9 +123,11 @@ def _res(status, code="", data=None):
 
 
 def call(c, method, sub, query=None, body=None, timeout=TIMEOUT):
-    """연계 API 한 번. 설정이 비면 `NO_CONFIG`, 토큰이 비면 `NO_TOKEN`, 연결 실패면 `UNREACHABLE`(status 0)."""
+    """연계 API 한 번. 설정이 비면 `NO_CONFIG`, 사본 DB 면 `COPY_DB`, 토큰이 비면 `NO_TOKEN`, 연결 실패면 `UNREACHABLE`(status 0)."""
     if c.missing():
         return _res(0, "NO_CONFIG")
+    if is_copy(c):
+        return _res(0, "COPY_DB")
     token = read_token(c.token_file)
     if not token:
         return _res(0, "NO_TOKEN")

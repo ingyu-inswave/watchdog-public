@@ -181,8 +181,8 @@ def test_relocated_install_serves_home_and_issues(installed, tmp_path, plugins):
     with _Console(installed, tmp_path, env, port) as c:
         c.wait_ready()
         status, loc, body = c.get("/")
-        # `/` 는 두 꼴 모두 200 이다 — 다 켠 설치는 홈 화면, 다 끈 설치는 코어 지금 화면(이슈 #1214).
-        assert status == 200, f"/ → {status}\n{body[:500]}\n--- console ---\n{c.tail()}"
+        # `/` 는 두 꼴 모두 첫 화면으로 302 한다 — 「지금」은 이슈 화면으로 합쳤다(#20145 판 2, 고르지 않았으면 이슈).
+        assert status == 302 and (loc or "").endswith("/issues"), f"/ → {status} {loc}\n--- console ---\n{c.tail()}"
         status, _loc, body = c.get("/issues")
         assert status == 200, f"/issues → {status}\n{body[:500]}\n--- console ---\n{c.tail()}"
         assert "<html" in body.lower(), body[:500]

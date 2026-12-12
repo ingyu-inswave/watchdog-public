@@ -16,7 +16,7 @@ import sessionlist
 import tracker
 import ui
 from helpers import LiveConsole, write_session
-from test_repo_pick import issue, w  # noqa: F401 — 저장소 다섯을 세우는 fixture
+from test_repo_pick import issue, queued, titled, w  # noqa: F401 — 저장소 다섯을 세우는 fixture
 
 SID = "aaaaaaaa-1111-4222-8333-944455556666"
 BG = SID[:8]
@@ -162,7 +162,7 @@ PARTS = ["edit-tags", "fold", "line", "promote", "row", "row-v", "sheet", "tags"
 
 
 @pytest.mark.parametrize("tag,value", [
-    ("repo:bb", "관제소"), ("", "안 고름 · Alpha"), ("repo:nt", "새것 못 띄움"), ("repo:ghost", "ghost 못 띄움")])
+    ("repo:bb", "관제소"), ("", "안 정함 못 띄움"), ("repo:nt", "새것 못 띄움"), ("repo:ghost", "ghost 못 띄움")])
 def test_설정_칸의_저장소_줄이_값을_말하고_좁은_화면에서도_보인다(w, tag, value):
     """칩이 하던 일(값을 보이고 고르는 자리로 잇기)을 설정 시트의 「저장소」 줄이 맡는다(이슈 #2309)."""
     html = detail(issue(w, tag))
@@ -330,3 +330,28 @@ def test_바꾸고_온_주소를_콘솔이_읽는다(w):
     assert [' data-undo="aa"' in n for n in note_in(f"/issues/{iid}?repoed=aa&repoed_kind=open")] == [True]
     assert [' data-undo=""' in n for n in note_in(f"/issues/{other}?repoed=&repoed_kind=open")] == [True]
     assert note_in(f"/issues/{iid}?repoed=bb&repoed_kind=open") == note_in(f"/issues/{iid}") == []
+
+
+# ── 다시 고르기: 머지 잠금과 어긋남 줄(이슈 #20179 판 5 작업 6) ────────────────────────
+
+def test_머지_요청이_줄에_서_있으면_시트와_설정_칸이_고르기_전에_잠긴다(w):
+    iid = issue(w, "repo:bb")
+    html = detail(iid)
+    assert "<p class=\"rk-tail rk-merge\">" not in html
+    queued(w, iid)
+    html = detail(iid)
+    for name in ("sheet", "row"):
+        p = part(html, name)
+        assert "머지 요청이 Alpha 줄에 있다 — 끝나거나 빼고 바꾼다" in text(p)
+        assert all(" disabled" in r for r in re.findall(r"<input[^>]*type=\"radio\"[^>]*>", p))
+        assert " disabled" in buttons(p)[-1]
+
+
+def test_어긋남_줄은_시트와_설정_칸_둘_다에_서고_맞다로_닫는다(w):
+    iid = titled(w, "관제소 화면 고치기", "repo:aa")
+    html = detail(iid)
+    for name in ("sheet", "row"):
+        assert "제목은 관제소 — 꼬리표가 정본이다 맞다" in text(part(html, name))
+    assert repo_pick.handle_post(iid, form(confirm="1"))[0] == 200
+    html = detail(iid)
+    assert "<div class=\"rk-mismatch\">" not in html

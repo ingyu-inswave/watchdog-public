@@ -10,11 +10,14 @@
   로컬 게이트는 `merge_worker._low_prio_prefix` 가 사용자 매니저의 `esqgate.slice` 아래 scope 로 띄우므로 그 slice 의
   cgroup 이 곧 게이트 몫이다(머지 워커 유닛 `merge-worker.service` 는 timer tick 이라 게이트 동안 죽어 있다 — 독립 리뷰
   2026-11-16 실측). 저장소별 레인이 로컬 게이트를 동시에 돌리면(claude 게이트 + edge 로컬 폴백) **두 게이트의 합**이다 —
-  그래서 같은 장비의 로컬 게이트는 같은 게이트 몫을 보인다. 공개 발행의 시험(3시간마다, 이슈 #20121)도 같은 slice 라
+  그래서 같은 장비의 로컬 게이트는 같은 게이트 몫을 보인다. main 전체 시험과 발행의 시험(3시간마다, 이슈 #20121)도 같은 slice 라
   게이트와 겹친 동안에는 함께 더해진다.
   원격 게이트는 remote-run 실행 관리자에 `ls` 를 보내 `merge #<요청번호>` 라벨의 실행을 찾고, 그 실행 유닛
   (`remote-run-<실행 id>.service`)의 cgroup `cpu.stat` 을 일반 ssh 로 읽는다(cgroup 파일은 누구나 읽는다 — lg타워
   실측 2026-11-16). `gate_pct` 는 두 수집 사이 `usage_usec` 의 차이라 첫 수집에는 없다.
+  원격 게이트의 클라이언트가 `bin/pc-run`(등록 PC 보내기, 이슈 #20228 판 3)이면 remote-run 설정 대신 PC 실행 원장
+  (`pc_run`)에서 이 요청의 도는 행의 PC 를 찾고, 그 PC 의 부하는 `pcs.json` 보드의 표본(없으면 이름만)에서 읽는다 —
+  ssh 도 실행 관리자도 부르지 않는다.
   laptop-run(claude 저장소의 원격 길)은 `ls` 가 없어 원격일 때 부하를 비우고 장비 이름 `lt` 만 낸다(#1874 —
   상태 줄이 이름을 회색 「모름」으로 보인다).
 
@@ -96,15 +99,16 @@ def gate_slice_stat(uid=None):
     return "/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/%s/cpu.stat" % (uid, uid, GATE_SLICE)
 
 
-def probe_local(stat_path=None):
-    """이 장비의 부하와 로컬 게이트 slice 의 누적 CPU. slice 가 아직 없으면(게이트가 한 번도 안 돎) usec 은 None."""
+def probe_local(stat_path=None, host=None):
+    """이 장비의 부하와 로컬 게이트 slice 의 누적 CPU. slice 가 아직 없으면(게이트가 한 번도 안 돎) usec 은 None.
+    `host` 를 주면 장비 이름을 그 값으로 적는다(등록 PC 이름 — pc-run 갈래)."""
     usec = None
     try:
         with open(stat_path or gate_slice_stat(), encoding="utf-8") as f:
             usec = parse_cpu_usec(f.read())
     except OSError:
         usec = None
-    return {"host": host_label(os.uname().nodename), "run": GATE_SLICE, "load1": os.getloadavg()[0],
+    return {"host": host or host_label(os.uname().nodename), "run": GATE_SLICE, "load1": os.getloadavg()[0],
             "ncpu": os.cpu_count() or 1, "usec": usec}
 
 
@@ -149,9 +153,24 @@ def _remote_hosts(row):
         return []
 
 
+def _is_pcrun(client):
+    import merge_worker
+    return client == os.path.basename(merge_worker.PCRUN_CLIENT)
+
+
+def _pcs_board():
+    """`pcs.json` 의 보드 행들, 못 읽으면 []."""
+    import pcs
+    board = (pcs.read_state() or {}).get("pcs")
+    return [r for r in board if isinstance(r, dict) and r.get("name")] if isinstance(board, list) else []
+
+
 def remote_host_names(repo_key):
-    """그 저장소 원격 게이트(remote-run)의 장비 이름 목록 — 설정의 `name`, 없으면 `host`. 원격이 아니거나 설정을
-    못 읽으면 []. 관제소 머지 큐 줄 판이 장비 이름을 고를 때 쓴다(#2413 판 3 — 화면 길에서만)."""
+    """그 저장소 원격 게이트의 장비 이름 목록 — remote-run 이면 설정의 `name`(없으면 `host`), pc-run 이면 `pcs.json`
+    보드에서 이 관제소 자신(`ssh == "local"`)이 아닌 PC 이름들(차례대로). 원격이 아니거나 설정·파일을 못 읽으면 [].
+    관제소 머지 큐 줄 판이 장비 이름을 고를 때 쓴다(#2413 판 3 — 화면 길에서만)."""
+    if _is_pcrun(_remote_client({"repo": repo_key})[1]):
+        return [r["name"] for r in _pcs_board() if r.get("ssh") != "local"]
     return [h.get("name") or h["host"] for h in _remote_hosts({"repo": repo_key})]
 
 
@@ -206,6 +225,28 @@ def probe_remote(row, run=None):
     return None
 
 
+def probe_pcrun(conn, row, now=None):
+    """pc-run 게이트의 부하 — 원장에서 이 요청(`merge #<번호> …` 라벨)의 도는 행의 PC 를 찾아 보드 표본으로 낸다.
+    행이 없거나 beat 가 `pcs.RUN_STALE_S` 보다 묵었으면(부른 쪽이 죽었다) None. 그 PC 가 이 관제소 자신(`ssh == "local"`)이면
+    로컬 게이트 slice 도 같이 잰다. 표본의 코어 수가 1 보다 작으면 이름만 낸다(나눗셈이 캐시 쓰기를 깨지 않게)."""
+    import pcs
+    now = time.time() if now is None else now
+    got = conn.execute("SELECT pc FROM pc_run WHERE caller='merge' AND state='running' AND label LIKE ? AND beat >= ? "
+                       "ORDER BY id DESC LIMIT 1", ("merge #%d %%" % row["id"], int(now) - pcs.RUN_STALE_S)).fetchone()
+    pc = got[0] if got else None
+    if not pc:
+        return None
+    entry = next((r for r in _pcs_board() if r["name"] == pc), {})
+    if entry.get("ssh") == "local":
+        return probe_local(host=pc)
+    sample = entry.get("sample")
+    try:
+        load1, ncpu = float(sample["load"][0]), int(sample["nproc"])
+    except (TypeError, KeyError, IndexError, ValueError):
+        return {"host": pc}
+    return {"host": pc, "load1": load1, "ncpu": ncpu} if ncpu >= 1 else {"host": pc}
+
+
 # ── 모으기 ─────────────────────────────────────────────────────────────────────
 
 def gate_pct(prev, cur, now_epoch):
@@ -226,7 +267,7 @@ def collect(conn, now_epoch, prev=None, probe=None):
     장비 이름만 아는 {"host"}(laptop-run), 또는 None."""
     import merge_progress as mp
     import tracker
-    probe = probe or _probe
+    probe = probe or (lambda row, b: _probe(row, b, conn))
     now = dt.datetime.fromtimestamp(now_epoch)
     before = {r.get("rid"): r for r in (prev or {}).get("running") or []}
     out = {"at": now_epoch, "running": []}
@@ -249,8 +290,10 @@ def collect(conn, now_epoch, prev=None, probe=None):
     return out
 
 
-def _probe(row, b):
+def _probe(row, b, conn=None):
     if b.get("where") == "remote":
+        if conn is not None and _is_pcrun(_remote_client(row)[1]):
+            return probe_pcrun(conn, row)
         return probe_remote(row)
     return probe_local()
 

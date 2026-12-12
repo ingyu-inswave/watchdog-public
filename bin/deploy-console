@@ -5,12 +5,12 @@
 # 손 cp 로 일부 파일만 옮기면 모듈 최상단 import 실패로 콘솔 전체가 죽고
 # Restart=always 재시작 루프에 빠진다. 배포 집합은 최상위 *.py 전부 +
 # docs/ + web/ + prompts/ + plugins/ + diff-report/*.py(테스트 빼고) + 코드가 경로로 읽는 파일(`path_files`) + 최상위 고정 파일(CLAUDE.md, 발행 트리면
-# release.json) + 아래 고정 자산 목록(최상위 conftest.py 는 테스트 전용이라 뺀다)이고, 따로 개인 묶음(`config.PERSONAL_SRC` — env·site
+# release.json·release-notes.json) + 아래 고정 자산 목록(최상위 conftest.py 는 테스트 전용이라 뺀다)이고, 따로 개인 묶음(`config.PERSONAL_SRC` — env·site
 # `[paths] personal_src`·형제 `watchdog-personal` 순, 없으면 건너뜀)이 배포 자리 옆 `<배포 자리>-personal` 로 간다.
 # SOT 는 **이 스크립트**다(어느 한 glob 이 아니다) — '부분 배포'는 이 아홉을 한 커밋·한 실행으로 옮겨야 없어진다.
 #
-# bin/* 은 배포 사본으로 옮기지 않는다 — launcher 류(subexec-claude-run·
-# edgesquare-restart-slot)는 타깃 머신 ~/bin/ 에 설치되는 별도 경로다(docs/deploy.md). 발사 타깃이
+# bin/* 은 배포 사본으로 옮기지 않는다 — launcher 류(subexec-claude-run)는 타깃 머신 ~/bin/ 에 설치되는 별도
+# 경로다(docs/deploy.md). edgesquare-restart-slot 은 타깃 머신에서 사람이 손으로 쓰는 도구다. 발사 타깃이
 # 이 머신이면 발사 wrapper 둘(subexec-claude-run·hub-term)만은 아래 `launcher-install` 이 같이 깐다(이슈 #1129).
 # 사용자 머신은 세션이 저장소 트리의 bin/ 을 부른다(site.toml [paths] cli_bin).
 # 팀 설치(`bin/install`, 이슈 #1108)는 아래 울타리(`# >>> 이름` … `# <<< 이름`)를 이름으로 떼어 같이 쓰고,
@@ -21,11 +21,14 @@
 #   --site <site.toml>       발행 트리(팀 콘솔 머신)에서 돈다. 그 파일을 `~/.watchdog/site.toml` 로 깔고(같으면 그대로),
 #                            개인 묶음을 찾지 않는다(발행 트리에는 없다 — `bin/install` 과 같은 꼴).
 #   --published-sha <sha>    배포 사본에 `PUBLISHED_SHA`(한 줄)를 쓴다 — 어느 발행 커밋의 트리가 놓였는지의 표.
+# 이름 있는 벌(이슈 #20204 판 2): `WATCHDOG_HOME=<그 벌 뿌리> bin/deploy-console --site <그 벌 원본 site.toml>` — `--site` 가
+#   있어야 하고 그 파일의 `[instance] name` 이 `-<이름>` 유닛·`watchdog-<이름>` 명령·벌 목록 한 줄이 된다(세션 쪽 플러그인 등록과 `~/bin` wrapper 는 기본 벌 몫).
 # 이와 별개로 **사이트 설정이 정하는 갈래**가 있다. 루프백 바인드이고 인증서 파일이 없으면(콘솔이 평문으로 뜨는 조건,
 # `tlsserve.plain_bind`) TLS 검사 셋(인증서·옛 링크 308·미리보기 TLS)을 건너뛰고 확인 요청을 `http://<바인드>:<포트>` 로
 # 보낸다 — 역프록시 접두는 프록시가 떼고 넘겨 콘솔 라우트는 뿌리에 있다. (팀 모드의 `/login` 확인 갈래는 팀 모드와 함께
 # 걷었다, 이슈 #2294 — 사이트가 `mode = "team"` 이면 콘솔이 뜨지 않으므로 아래 도달 확인이 실패로 알린다.)
 set -euo pipefail
+WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
 
 SITE_ARG=""; PUBLISHED_SHA=""; site_given=0; sha_given=0
 while [ $# -gt 0 ]; do
@@ -54,6 +57,31 @@ fi
 # 원본은 이 스크립트의 자리다(이슈 #1052) — 심링크로 불려도 실제 자리의 부모. 배포 자리(`DST`)는 아래
 # site-install 뒤에 site.toml 에서 읽는다(깐 사이트 설정의 값을 읽어야 하므로).
 SRC="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+# 벌 가드(이슈 #20204 판 2) — 아무것도 쓰기 전에 이 배포의 벌을 정한다. 판정은 `instances.py` 한 곳이다(이름↔뿌리 규칙,
+# 자리·포트·유닛 이름 겹침). 기본 뿌리면 기본 벌(`WD_INST` 빈 값)이고 `--site` 파일에 이름이 있으면 거절한다. 기본 뿌리가
+# 아니면 `--site` 를 요구한다 — 없으면 개인 쪽 원본 site.toml(기본 벌 것)이 그 벌 뿌리를 덮는다. 이름 있는 벌은
+# 그 파일의 배포 자리·포트가 다른 벌(기본 벌 포함)과 겹치지 않는지 먼저 재고, 자식(`config`·`bin/units`)이 같은 뿌리를
+# 보게 `WATCHDOG_HOME` 을 내보낸다. 워크트리 가드보다 앞이라 시험이 워크트리에서 돌려도 rc 2 를 먼저 본다.
+if [ "$site_given" -eq 0 ]; then
+    WD_INST="$(python3 "$SRC/instances.py" resolve --root "$WD_HOME")" || {     # 그 거절 줄(또는 못 돈 까닭)은 그대로 보인다
+        echo "거절: 이름 있는 벌의 배포는 --site <그 벌 원본 site.toml> 를 준다(없으면 개인 쪽 원본이 그 벌 뿌리를 덮는다)" >&2
+        exit 2
+    }
+else
+    WD_INST="$(python3 "$SRC/instances.py" resolve --root "$WD_HOME" --site "$SITE_ARG")" || exit 2
+fi
+if [ -n "$WD_INST" ]; then
+    wd_facts="$(python3 "$SRC/instances.py" facts --site "$SITE_ARG")" || exit 2     # 이름\t배포 자리\t포트(배포 자리는 빌 수 있다)
+    wd_site_port="${wd_facts##*$'\t'}"; wd_site_dst="${wd_facts#*$'\t'}"; wd_site_dst="${wd_site_dst%$'\t'*}"
+    if [ -z "$wd_site_dst" ]; then
+        echo "거절: --site 파일($SITE_ARG)에 [paths] deploy_dir 가 없다 — 이름 있는 벌은 제 배포 자리를 적는다. 아무것도 쓰지 않았다" >&2
+        exit 2
+    fi
+    python3 "$SRC/instances.py" check --name "$WD_INST" --root "$WD_HOME" --deploy-dir "$wd_site_dst" \
+        --port "$wd_site_port" --tree "$SRC" || exit 2
+    export WATCHDOG_HOME="$WD_HOME"
+fi
+WD_SFX="${WD_INST:+-$WD_INST}"
 # 워크트리 가드 — 원본을 자기 자리에서 계산하므로 워크트리에서 부른 배포는 머지 전 코드를 내보낸다.
 # 배포는 메인 체크아웃(머지 워커가 치는 저장소 사본)에서만 한다. git 밖의 설치는 지나간다.
 git_dir="$(git -C "$SRC" rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
@@ -62,9 +90,69 @@ if [ "$git_dir" != "$git_common" ]; then
     echo "실패: 워크트리에서는 배포하지 않는다 — 메인 체크아웃의 bin/deploy-console 을 써라($SRC)" >&2
     exit 1
 fi
+# 배포 락(이슈 #20167) — 손으로 친 배포도 머지 워커의 자동 배포와 같은 `~/.watchdog/merge-deploy.lock` 을 EX 로 쥔 채
+# 돈다(`merge_worker._deploy_after_drain` 머리말). 쥐는 동안 새 워커는 뜨자마자 나가고 도는 워커는 패스를 접는다 —
+# 파일 단위 `cp` 창에 두 판이 섞인 워커가 돌지 않게. 락은 이 프로세스의 fd 9 가 닫힐 때(끝날 때) 풀린다.
+# 머지 워커는 같은 락을 쥔 채 이 스크립트를 부른다. 그래서 **락을 쥔 프로세스가 이 스크립트의 조상이면** 잡지 않는다
+# (`/proc/locks` 의 쥔 pid 를 부모 사슬과 맞춘다). 환경변수 표지로 가르지 않는 까닭: 이 판을 싣는 첫 자동 배포는 표지를
+# 모르는 옛 워커가 부르고, 셸에 새어 남은 표지는 손 배포를 락 밖으로 내보낸다. 조상이 쥔 실행에서는 세대 표식도 워커가 올린다.
+# 손 실행이 락을 못 잡으면 워커가 배포 중이라고 알리고 `WATCHDOG_DEPLOY_LOCK_WAIT` 초(기본 600 — 워커 배포 시한)까지
+# 기다린다. 그래도 안 풀리면 아무것도 쓰지 않고 rc=1 로 끝난다. 기다린 끝에 치는 배포는 그새 머지된 main 을 싣는다.
+# 배포 락은 머지 워커 락과 같이 기계 전체 — 기본 뿌리다(merge_worker.LOCK_DIR, 이슈 #20204).
+DEPLOY_LOCK="$HOME/.watchdog/merge-deploy.lock"
+deploy_lock_wait="${WATCHDOG_DEPLOY_LOCK_WAIT:-600}"
+[[ "$deploy_lock_wait" =~ ^[0-9]+$ ]] || { echo "실패: WATCHDOG_DEPLOY_LOCK_WAIT 는 초(정수)여야 한다 — '$deploy_lock_wait'" >&2; exit 2; }
+command -v flock >/dev/null || { echo "실패: flock(util-linux)이 없어 배포 락을 못 잡는다 — 배포하지 않았다" >&2; exit 1; }
+mkdir -p "$(dirname "$DEPLOY_LOCK")"
+exec 9>>"$DEPLOY_LOCK"
+# 배포 락을 EX 로 쥔 프로세스가 이 스크립트($$)의 조상인가 — rc 0 이면 그렇다. 못 재면(파일·/proc 없음) 아니다로 본다(락을 잡으러 간다).
+_deploy_lock_held_by_ancestor() {
+    python3 - "$DEPLOY_LOCK" "$$" <<'EOF'
+import os, sys
+try:
+    st = os.stat(sys.argv[1])
+    key = "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+    holders = set()
+    with open("/proc/locks") as f:          # "<n>: FLOCK  ADVISORY  WRITE <pid> <maj>:<min>:<inode> 0 EOF" — 기다리는 줄은 "->" 가 낀다
+        for ln in f:
+            w = ln.split()
+            if len(w) >= 6 and w[1] == "FLOCK" and w[3] == "WRITE" and w[5] == key:
+                holders.add(int(w[4]))
+    pid = int(sys.argv[2])
+    while pid > 1:
+        with open(f"/proc/{pid}/stat") as f:
+            pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        if pid in holders:
+            sys.exit(0)
+except (OSError, ValueError, IndexError):
+    pass
+sys.exit(1)
+EOF
+}
+if ! flock -n -x 9; then
+    if _deploy_lock_held_by_ancestor; then
+        deploy_lock_mine=0      # 머지 워커가 쥔 채 부른 실행 — 제 부모의 락을 기다리지 않는다
+    else
+        echo "머지 워커가 배포 중이다 — 끝나기를 기다린다(최대 ${deploy_lock_wait}초, $DEPLOY_LOCK)"
+        if ! flock -w "$deploy_lock_wait" -x 9; then
+            echo "실패: 머지 워커의 배포가 ${deploy_lock_wait}초 안에 안 끝났다 — 배포하지 않았다. 머지 큐(/merge)를 보고 다시 쳐라" >&2
+            exit 1
+        fi
+        deploy_lock_mine=1
+    fi
+else
+    deploy_lock_mine=1
+fi
+if [ "$deploy_lock_mine" -eq 1 ]; then
+    # 세대 표식을 올린다 — 형식은 `merge_worker._touch_deploy_stamp` 와 같다(시각 ns-pid). 쥔 동안은 도는 워커가 락으로 알아채고,
+    # 그 사이 패스를 시작해 끝낸 워커는 없다(진입이 락에 막힌다). 그래서 끝이 아니라 잡은 자리에서 올려도 같다.
+    stamp_tmp="$(dirname "$DEPLOY_LOCK")/merge-deploy.stamp.$$"
+    if printf '%s-%s\n' "$(date +%s%N)" "$$" > "$stamp_tmp" 2>/dev/null; then
+        mv -f "$stamp_tmp" "$(dirname "$DEPLOY_LOCK")/merge-deploy.stamp" 2>/dev/null || rm -f "$stamp_tmp"
+    fi
+fi
 # 상주 서비스만 재시작 — 감시 tick(tick.py)은 timer oneshot 이라 다음 주기에 새 코드로 돈다.
-# subexec 는 켠 소유자의 유닛에 있을 때만 남는다(아래 unit-names).
-SERVICES=(console.service subexec.service)
+SERVICES=("console${WD_SFX}.service")
 # 개인 플러그인(결정 947.8) — 개인 묶음 자리가 상주 사본 `<배포 자리>-personal` 로 간다(`PERSONAL_DST` 는 아래
 # deploy-dst 블록이 정한다). 콘솔은 사이트 설정 [plugins] path(이슈 #1050)로, 다른 유닛 몇은 env WATCHDOG_PLUGIN_PATH 로
 # 그 아래를 찾아 켠다. 자리는 `config.personal_src` 규칙(env `WATCHDOG_PERSONAL_SRC` → 깔린 site `[paths] personal_src`
@@ -123,7 +211,7 @@ cd "$SRC"
 # >>> site-install — tests/test_deploy_site.py 가 이 줄부터 `<<< site-install` 까지를 떼어 임시 HOME 에서 돌린다
 site_dirty=0
 site_src="${SITE_ARG:-${PERSONAL_SRC:+$PERSONAL_SRC/site.toml}}"
-site_dst="$HOME/.watchdog/site.toml"
+site_dst="${WATCHDOG_HOME:-$HOME/.watchdog}/site.toml"
 if [ -f "$site_src" ]; then
     # TOML 꼴(sitecfg)에 더해 값의 꼴(config 가 실을 때 내는 SiteError — 예: `[paths] cli_bin`)까지 잰다.
     { python3 -c 'import sitecfg, sys; sitecfg.load(sys.argv[1])' "$site_src" \
@@ -190,6 +278,21 @@ print(os.path.expanduser(config.CLI_BIN) if config.sitecfg.get("paths.cli_bin") 
 [ -x "$cli_bin/issue-new" ] \
     || echo "주의: $cli_bin/issue-new 가 없다 — 세션 발사문이 없는 경로를 가리킨다(site.toml [paths] cli_bin)" >&2
 # <<< deploy-dst
+# 벌 대조(이슈 #20204 판 2) — 깐 site 의 `[instance] name` 이 위 벌 가드가 정한 벌과 같아야 한다. 개인 쪽 site.toml 에 이름이
+# 있는 기본 뿌리 배포가 여기서 선다(가드는 `--site` 만 미리 읽는다) — 그대로 가면 맨 이름 유닛을 재시작하면서 config 는
+# 접미 이름을 말한다. 이름 있는 벌은 벌 목록에 제 줄을 적는다(`instances.py claim` 이 겹침을 다시 재고 쓴다) — `--site` 로
+# 깐 벌도 목록에 있어야 하루 정리가 그 벌 세션을 가린다(판 3). 기본 벌은 목록을 읽지도 쓰지도 않는다.
+wd_cfg_inst="$(python3 -c 'import config; print(config.INSTANCE)')" \
+    || { echo "실패: 벌 이름을 못 읽었다(config 를 못 실었다)" >&2; exit 1; }
+if [ "$wd_cfg_inst" != "$WD_INST" ]; then
+    echo "실패: 깐 사이트 설정의 [instance] name(${wd_cfg_inst:-빈 값})이 이 배포의 벌(${WD_INST:-기본 벌})과 다르다 — $site_dst 를 고쳐라" >&2
+    exit 1
+fi
+if [ -n "$WD_INST" ]; then
+    # 포트는 머리 가드가 잰 --site 파일의 값이다 — config.CONSOLE_PORT 는 env OPS_SVC_PORT 가 덮어 잰 값과 다를 수 있다.
+    python3 "$SRC/instances.py" claim --name "$WD_INST" --root "$WD_HOME" --deploy-dir "$DST" --port "$wd_site_port" \
+        --tree "$SRC" || exit 2
+fi
 # 첫 배포(팀 콘솔 머신)에는 배포 자리가 아직 없다 — 아래 세션 쪽 플러그인 단계가 그 안에 복사한다. 위 검사가 지나간 자리라 만들어도 안전하다.
 mkdir -p -- "$DST"
 # `watchdog` 명령(이슈 #1105, 결정 1103.15) — 사람·훅·세션이 관제소를 부르는 한 이름. `~/.local/bin/watchdog` 를
@@ -197,10 +300,32 @@ mkdir -p -- "$DST"
 # 안 바뀐 배포에서도 깔린다. 배포를 실패시키지 않는다: 심링크가 아닌 파일은 사람이 둔 것이라 덮지 않고 주의만
 # 찍는다. PATH 는 재지 않는다 — 머지 워커가 치는 배포의 PATH 는 사용자 셸과 달라 매번 거짓 주의가 된다.
 # >>> watchdog-link — tests/test_watchdog_cmd.py 가 이 줄부터 `<<< watchdog-link` 까지를 떼어 임시 HOME 에서 돌린다
-wd_link="$HOME/.local/bin/watchdog"
+# 이름 있는 벌(`WD_INST`, 이슈 #20204 판 2)은 `watchdog-<이름>` 이고 심링크가 아니라 `WATCHDOG_HOME` 을 싣는 작은 파일이다 —
+# 심링크는 트리만 찾고 뿌리를 못 싣는다. 글은 `instances.py link-text` 한 곳이 짓는다. 같은 글이면 말없이 지나고, 다른
+# 글이어도 이 벌 명령의 머리 주석(그 글의 둘째 줄)을 품은 일반 파일이면(트리가 옮겨졌다) 바꾼다. 심링크·남의 파일은 덮지 않는다.
+wd_link="$HOME/.local/bin/watchdog${WD_SFX:-}"
 wd_target="$cli_bin/watchdog"
 if [ ! -x "$wd_target" ]; then
     echo "주의: $wd_target 가 없다 — watchdog 명령을 깔지 않았다(site.toml [paths] cli_bin)" >&2
+elif [ -n "${WD_INST:-}" ]; then
+    wd_tmp="$(dirname -- "$wd_link")/.$(basename -- "$wd_link").new.$$"
+    if [ -L "$wd_link" ]; then
+        echo "주의: $wd_link 가 심링크다 — 이름 있는 벌의 명령은 WATCHDOG_HOME 을 싣는 파일이라 덮지 않았다. 치우고 다시 배포하면 깐다" >&2
+    elif ! { mkdir -p -- "$(dirname -- "$wd_link")" 2>/dev/null \
+            && python3 "$SRC/instances.py" link-text --name "$WD_INST" --root "$WD_HOME" --target "$wd_target" > "$wd_tmp"; }; then
+        rm -f -- "$wd_tmp"
+        echo "주의: $wd_link 를 못 깔았다(디렉터리나 권한) — 배포는 이어 간다" >&2
+    elif cmp -s -- "$wd_tmp" "$wd_link"; then
+        rm -f -- "$wd_tmp"
+    elif [ -e "$wd_link" ] && ! { [ -f "$wd_link" ] && grep -qxF -- "$(sed -n 2p -- "$wd_tmp")" "$wd_link"; }; then
+        rm -f -- "$wd_tmp"
+        echo "주의: $wd_link 가 이 벌의 watchdog 명령 파일이 아니다 — 덮지 않았다. 치우고 다시 배포하면 깐다" >&2
+    elif chmod 755 -- "$wd_tmp" && mv -f -T -- "$wd_tmp" "$wd_link"; then
+        echo "깔았다: $wd_link → $wd_target (WATCHDOG_HOME=$WD_HOME)"
+    else
+        rm -f -- "$wd_tmp"
+        echo "주의: $wd_link 를 못 깔았다(디렉터리나 권한) — 배포는 이어 간다" >&2
+    fi
 elif [ -L "$wd_link" ] && [ "$(readlink -- "$wd_link")" = "$wd_target" ]; then
     :
 elif [ -e "$wd_link" ] && [ ! -L "$wd_link" ]; then
@@ -277,14 +402,18 @@ PY
     # >>> plugin-register — bin/install --no-claude-plugin 이 이 안쪽 울타리를 걷어 복사만 한다
     claude_bin="$(command -v claude 2>/dev/null || true)"
     [ -n "$claude_bin" ] || [ ! -x "$HOME/.local/bin/claude" ] || claude_bin="$HOME/.local/bin/claude"
-    if [ -z "$claude_bin" ]; then
+    # 마켓 `watchdog`·user 범위 설치는 계정에 하나다 — 이름 있는 벌(이슈 #20204 판 2)은 복사만 하고 기본 벌 등록을 쓴다.
+    if [ -n "${WD_INST:-}" ]; then
+        echo "건너뜀: 세션 쪽 플러그인 등록 — 이름 있는 벌(${WD_INST})은 기본 벌이 등록한 플러그인을 쓴다"
+    elif [ -z "$claude_bin" ]; then
         echo "주의: claude 명령이 없다 — 세션 쪽 플러그인을 등록하지 않았다(배포 사본: $cp_dst)" >&2
     else
         # 제어 터미널 없는 새 세션(setsid -w)에서, stdin 은 /dev/null 로 돌린다. timeout 이 claude 를 백그라운드
         # 프로세스 그룹에 두므로 install 을 터미널에서 돌리면 claude 가 터미널을 건드리는 순간 SIGTTIN 으로 멈춰
         # 배포가 그 자리에 매달렸다(#1123 VM 실측). uutils timeout 은 그 신호에 자기도 멈춰 -k 가 안 듣는다 —
         # 시한은 터미널이 없을 때만 상한이 되므로 터미널을 떼는 쪽이 방어선이다.
-        _claude() { setsid -w timeout -k 5 60 "$claude_bin" "$@" </dev/null; }
+        # `9>&-` — 배포 락 fd 를 넘기지 않는다. claude 가 띄운 오래 사는 자식이 물려받으면 배포가 끝나도 락이 안 풀린다(이슈 #20167).
+        _claude() { setsid -w timeout -k 5 60 "$claude_bin" "$@" </dev/null 9>&-; }
         mk_path="$(_claude plugin marketplace list --json 2>/dev/null | python3 -c '
 import json, sys
 for m in json.load(sys.stdin):
@@ -325,9 +454,11 @@ fi
 mapfile -t files < <(ls -- *.py | grep -vx -- conftest.py)
 [ "${#files[@]}" -gt 0 ] || { echo "배포할 .py 가 없다 — SRC 확인: $SRC" >&2; exit 1; }
 # 최상위 고정 파일 — CLAUDE.md 와, 발행 트리에만 있는 발행 번호 파일 release.json(이슈 #2294 판 A spec 3.7 —
-# `release.number` 가 배포 사본에서 읽는다). 원본 트리에는 release.json 이 없어 있을 때만 싣는다.
+# `release.number` 가 배포 사본에서 읽는다)과 업데이트 기록 release-notes.json(이슈 #20313 — 업데이트 화면(이슈 #20310)이
+# 배포 사본에서 읽는다). 원본 트리에는 둘 다 없어 있을 때만 싣는다.
 top_files=(CLAUDE.md)
 [ ! -f release.json ] || top_files+=(release.json)
+[ ! -f release-notes.json ] || top_files+=(release-notes.json)
 # <<< deploy-files
 
 # diff-report/ — 콘솔의 `/code`·`/git` 이 diff 를 그리는 렌더 함수다(`codeview`·`gitlog` 가 관제소 디렉터리의
@@ -360,7 +491,7 @@ mapfile -t webfiles < <(ls -- web/*.js)
 [ -f web/shell.css ] || { echo "배포할 web/shell.css 가 없다 — 확인: $SRC/web" >&2; exit 1; }
 
 # plugins/ — 콘솔이 기동 때 `plugins/<이름>/plugin.py` 를 읽어 화면을 등록한다(이슈 #934). web 과
-# 같은 급으로 **없는 것을 실패로 센다**: 빠진 채 배포하면 배포 사본의 콘솔에서 DB 화면(`/db`)이
+# 같은 급으로 **없는 것을 실패로 센다**: 빠진 채 배포하면 배포 사본의 콘솔에서 플러그인 화면(예: DB 작업대 `/dbbench`)이
 # 404 이고, 아래 잔재 검사는 옛 최상위 DB 모듈을 지운다.
 mapfile -t pluginfiles < <(ls -- plugins/*/plugin.py)
 [ "${#pluginfiles[@]}" -gt 0 ] || { echo "배포할 플러그인이 없다 — 확인: $SRC/plugins/*/plugin.py" >&2; exit 1; }
@@ -379,8 +510,7 @@ static_assets=(assets/msr.woff2 assets/msr-icons.txt assets/LICENSE
                assets/console-icon-512.png assets/console-icon-team.svg
                assets/console-icon-team-192.png assets/console-icon-team-512.png
                # 폰 알림 아이콘 — 이슈 #20072, console.NOTIF_ASSETS 와 같은 목록
-               assets/badge-assignment-96.png assets/badge-check_circle_outline-96.png
-               assets/badge-forum-96.png assets/badge-sync-96.png assets/badge-notifications-96.png
+               assets/badge-radar-96.png assets/badge-radar-todo-96.png
                assets/notif-count-1-192.png assets/notif-count-2-192.png assets/notif-count-3-192.png
                assets/notif-count-4-192.png assets/notif-count-5-192.png assets/notif-count-6-192.png
                assets/notif-count-7-192.png assets/notif-count-8-192.png assets/notif-count-9-192.png
@@ -509,7 +639,10 @@ done
 # >>> launcher-scan — tests/test_deploy_launcher.py 가 이 줄부터 `<<< launcher-scan` 까지를 떼어 임시 HOME 에서 돌린다
 run_ssh="$(python3 -c 'from config import CLAUDE_RUN_SSH; print(CLAUDE_RUN_SSH)')"
 stale_launchers=()
-if [ "$run_ssh" = "local" ] || [ "$run_ssh" = "localhost" ] || [ "$run_ssh" = "127.0.0.1" ]; then
+if [ -n "${WD_INST:-}" ]; then
+    # `~/bin` wrapper 는 계정에 하나다 — 이름 있는 벌이 제 트리 것으로 덮으면 기본 벌 발사가 바뀐다(벌 env 싣기는 판 3).
+    echo "건너뜀: ~/bin 발사 wrapper — 계정에 하나라 기본 벌 배포가 깐다(이름 있는 벌 ${WD_INST})"
+elif [ "$run_ssh" = "local" ] || [ "$run_ssh" = "localhost" ] || [ "$run_ssh" = "127.0.0.1" ]; then
     # 로컬 길(`run_ssh = "local"`)의 발사 wrapper 는 ~/bin 이 아니라 cli_bin 사본이다(config CLAUDE_WRAPPER).
     launchers="subexec-claude-run hub-term"
     [ "$run_ssh" = "local" ] && launchers="hub-term"
@@ -530,8 +663,7 @@ fi
 # 대상이 이 이름 목록에서 온다. **개인 템플릿은 저장소의 개인 디렉터리(`$PERSONAL_SRC`)에서 읽는다** — site 의
 # `plugins.path` 는 배포 사본이고 이 검사는 복사보다 앞이라, 그대로 두면 머지된 템플릿이 아니라 옛 사본을
 # 읽는다. 자리표시자 값은 템플릿이 놓인 자리와 무관하므로 결과 글자는 같다. 렌더는 발사 타깃과 무관하게
-# 한다 — 재시작(`SERVICES`)은 늘 이 머신이다. home 을 끈 설치에는 `subexec.service` 가 없으므로 렌더에
-# 있을 때만 재시작 대상에 남긴다(없는 유닛을 재시작하다 배포가 죽지 않게).
+# 한다 — 재시작(`SERVICES`)은 늘 이 머신이다.
 # >>> unit-names — tests/test_deploy_units.py 가 이 줄부터 `<<< unit-names` 까지를 떼어 가짜 bin/units 로 돌린다
 units_out="$(WATCHDOG_PLUGIN_PATH="$PERSONAL_SRC" python3 bin/units render)" \
     || { echo "실패: 유닛 렌더 실패 — 확인: WATCHDOG_PLUGIN_PATH=$PERSONAL_SRC python3 $SRC/bin/units render" >&2; exit 1; }
@@ -539,11 +671,6 @@ unit_names=()
 while IFS=$'\t' read -r _owner unit_name; do
     [ -n "$unit_name" ] && unit_names+=("$unit_name")
 done <<< "$units_out"
-if [[ " ${unit_names[*]} " != *" subexec.service "* ]]; then
-    keep=()
-    for svc in "${SERVICES[@]}"; do [ "$svc" = "subexec.service" ] || keep+=("$svc"); done
-    SERVICES=("${keep[@]}")
-fi
 # <<< unit-names
 
 # systemd 유닛 드리프트 — 유닛도 여기서 옮기지 않지만(설치 위치는 `~/.config/systemd/user/`
@@ -658,10 +785,190 @@ if [ "$changed" -eq 0 ]; then
     exit 0
 fi
 
+# 재시작 뒤 확인이 부를 주소. 되돌리기도 이 주소로 보므로 아무것도 옮기기 전에 짓는다.
+base="$(python3 -c 'from config import OPS_SVC_BASE; print(OPS_SVC_BASE)')"
+# 루프백 평문이면 이 머신 안에서 `http://<바인드>:<포트>` 로 본다 — 공개 주소(`[console] url`)는 역프록시 도메인과 접두를 품을 수
+# 있고, 접두는 프록시가 떼고 넘겨 콘솔 라우트는 뿌리에 있다. 도메인으로 닿는지는 이 스크립트 밖(타워)에서 본다.
+if [ "$loopback_plain" -eq 1 ]; then
+    base="$(python3 -c 'import config; h = config.CONSOLE_BIND.strip("[]"); print("http://%s:%d" % ("[" + h + "]" if ":" in h else h, config.CONSOLE_PORT))')" \
+        || { echo "실패: 루프백 확인 주소를 못 지었다(config)" >&2; exit 1; }
+fi
+
 # 여기부터 복사·재시작이다 — 끝까지 지나면 `write_deployed_from` 이 걷는 미완 표식을 먼저 놓는다(위 「변경 없음」 앞이 읽는다).
-# 못 놓으면 배포 자리에 쓸 수 없는 것이라 아무것도 옮기기 전에 멈춘다.
-: > "$deploy_pending" \
+# 못 놓으면 배포 자리에 쓸 수 없는 것이라 아무것도 옮기기 전에 멈춘다. 있는 표식의 글은 지우지 않는다(`>>`) — 글이 있으면
+# 앞 배포가 도중에 끊긴 자리라는 뜻이고 아래 `rb_keep` 이 읽는다.
+: >> "$deploy_pending" \
     || { echo "실패: $deploy_pending 를 못 놓았다 — 배포 자리에 쓸 수 있는지 확인해라. 아무것도 옮기지 않았다" >&2; exit 1; }
+
+# 되돌리기(이슈 #20121) — 머지가 짧은 점검만 받고 배포되므로, 새 콘솔이 안 뜨면 직전 배포를 제자리에 놓는다.
+#   rb_keep    파일을 옮기기 전에 배포 자리와 개인 사본 자리를 `<자리>.prev` 로 복사한다. 못 하면 배포하지 않는다.
+#   rb_arm     이 뒤로는 스크립트가 어떤 길로 끝나든 되돌린다. rb_disarm 이 푼다(셸 자산 확인 뒤).
+#   종료코드   5 = 되돌렸고 옛 콘솔이 떴다. 1 = 되돌리지 못했거나 되돌리고도 안 뜬다.
+# 되돌리지 않는 것: DB, `~/bin` 실행기, 세션 쪽 플러그인 등록, 사이트 설정.
+#
+# 강제 종료(SIGKILL)는 되돌리기를 건너뛴다. 다음 배포가 마지막으로 성한 사본을 잃지 않게 하는 약속 셋이다.
+#   ① `.prev` 라는 이름에는 다 된 복사본만 놓인다(`.prev.new` 에 복사하고 이름을 바꾼다).
+#   ② 파일을 옮기는 동안 미완 표식에 글이 들어 있다. 글이 있거나 console.py 가 없는 자리는 믿을 수 없는 자리라 있는
+#      `.prev` 를 덮지 않는다. `.prev` 안의 표식은 늘 비어 있어, 되돌린 자리는 성한 자리이면서 표식도 남는다
+#      (다음 배포가 「변경 없음」으로 건너뛰지 않는다).
+#   ③ 개인 사본을 먼저, 표식이 든 배포 자리를 나중에 되돌린다. 사이에서 끊기면 표식의 글이 남아 ②를 탄다. 그때 개인
+#      쪽은 `.prev` 가 없고 자리가 이미 성하므로 그 자리를 복사한다. 끊긴 배포 앞에 개인 자리가 아예 없었어도 똑같이
+#      보인다. 그때는 되돌린 것이 아니라 끊긴 배포가 놓은 개인 사본이 `.prev` 가 된다(둘을 가르지 않는다).
+rb_mark="$deploy_pending"
+tmp_body="$(mktemp)" || { echo "실패: 임시 파일을 못 만들었다 — 아무것도 옮기지 않았다" >&2; exit 1; }
+# >>> rollback — tests/test_deploy_rollback.py 가 이 줄부터 `<<< rollback` 까지를 떼어 임시 자리와 가짜 systemctl·curl 로 돌린다
+rb_armed=0      # 1 이면 끝날 때 되돌린다
+rb_have=0       # 1 이면 되돌릴 `.prev` 가 있다(첫 설치는 0)
+rb_stage=""     # 지금 보는 것 — 되돌림 줄에 「진 확인」으로 찍힌다
+rb_trees=()     # 되돌릴 자리, 되돌리는 차례대로
+trap '_rb_end $?' EXIT
+_rb_ok() {   # $1=자리 — 비었거나 상대 경로이거나 뿌리·홈이면 1
+    case "$1" in /*) ;; *) return 1 ;; esac
+    case "$1" in */|*//*|*/.|*/..|*/./*|*/../*) return 1 ;; esac
+    [ "$1" != "${HOME:-}" ]
+}
+_rb_rm() {   # $1 — 이 블록이 만든 이름만 지운다. 앞부분이 비었거나 `/` 로 끝나면 거절한다
+    case "$1" in
+        /*[!/].prev|/*[!/].prev.new|/*[!/].bad) rm -rf -- "$1" ;;
+        *) echo "거절: 되돌리기가 지울 자리가 아니다 — '$1'" >&2; return 1 ;;
+    esac
+}
+# __pycache__ 는 뺀다 — 도는 프로세스가 그 안의 임시 파일을 만들고 지워서, 담으면 복사가 이따금 진다.
+_rb_copy() {   # $1=자리 $2=놓을 이름
+    python3 -I -c 'import shutil, sys
+try:
+    shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+except OSError as e:
+    sys.exit(str(e)[:300])' "$1" "$2"
+}
+rb_keep() {
+    local t whole=0
+    rb_have=0
+    rb_trees=()
+    [ -z "$PERSONAL_SRC" ] || rb_trees+=("$PERSONAL_DST")
+    rb_trees+=("$DST")
+    for t in "${rb_trees[@]}"; do
+        _rb_ok "$t" || { echo "실패: 되돌릴 사본을 둘 수 없는 자리다 — '$t'. 아무것도 옮기지 않았다" >&2; return 1; }
+    done
+    for t in "${rb_trees[@]}"; do
+        { _rb_rm "$t.bad" && _rb_rm "$t.prev.new"; } \
+            || { echo "실패: 앞 배포가 남긴 $t.bad 나 $t.prev.new 를 못 지웠다 — 아무것도 옮기지 않았다" >&2; return 1; }
+    done
+    if [ -f "$DST/console.py" ] && [ ! -s "$rb_mark" ]; then
+        whole=1
+    elif [ -f "$DST.prev/console.py" ]; then
+        echo "주의: 앞 배포가 도중에 끊겨 지금 배포 자리를 믿지 않는다 — 되돌릴 사본은 그 전 배포($DST.prev)를 그대로 둔다" >&2
+    else
+        [ ! -f "$DST/console.py" ] \
+            || echo "주의: 앞 배포가 끝까지 못 갔고 그 전 배포의 사본이 없다 — 이번 배포가 져도 되돌리지 못한다" >&2
+        return 0
+    fi
+    for t in "${rb_trees[@]}"; do
+        if [ "$whole" -eq 0 ] && [ -d "$t.prev" ]; then continue; fi
+        [ -d "$t" ] || continue
+        _rb_copy "$t" "$t.prev.new" || {
+            echo "실패: 되돌릴 사본을 못 떴다($t → $t.prev) — 아무것도 옮기지 않았다" >&2
+            for t in "${rb_trees[@]}"; do _rb_rm "$t.prev.new" || true; done
+            return 1
+        }
+    done
+    for t in "${rb_trees[@]}"; do
+        if [ -d "$t.prev.new" ]; then
+            { _rb_rm "$t.prev" && mv -T -- "$t.prev.new" "$t.prev"; } \
+                || { echo "실패: 되돌릴 사본을 $t.prev 에 못 놓았다 — 아무것도 옮기지 않았다" >&2; return 1; }
+        elif [ "$whole" -eq 1 ]; then      # 지금 없는 개인 자리 — 더 옛 배포의 사본이 되살아나지 않게 한다
+            _rb_rm "$t.prev" || return 1
+        fi
+    done
+    rb_have=1
+}
+rb_arm() {
+    echo "옮기는 중" > "$rb_mark" \
+        || { echo "실패: $rb_mark 에 못 썼다 — 배포 자리에 쓸 수 있는지 확인해라. 콘솔 사본은 그대로다" >&2; return 1; }
+    [ "$rb_have" -eq 1 ] || return 0
+    trap '_rb_end 130 INT' INT
+    trap '_rb_end 143 TERM' TERM
+    trap '_rb_end 129 HUP' HUP
+    trap '_rb_end 141 PIPE' PIPE
+    rb_armed=1
+}
+rb_disarm() {
+    : > "$rb_mark" || echo "주의: $rb_mark 를 못 비웠다 — 다음 배포가 이 자리를 되돌릴 사본으로 삼지 않는다" >&2
+    rb_armed=0
+    trap - INT TERM HUP PIPE
+}
+# 두 이름 바꾸기를 한 프로세스에서 한다 — 사이에는 배포 자리가 없어, 그때 뜨는 배치·훅이 import 에 실패한다.
+_rb_swap() {   # $1=자리 — 지금 것을 `.bad` 로 비키고 `.prev` 를 놓는다. `.prev` 가 없으면(직전에 없던 개인 사본) 비키기만 한다
+    _rb_rm "$1.bad" || return 1
+    python3 -I -c 'import os, sys
+d = sys.argv[1]
+prev, bad = d + ".prev", d + ".bad"
+have, moved = os.path.isdir(prev), os.path.lexists(d)
+try:
+    if moved:
+        os.rename(d, bad)
+    if have:
+        try:
+            os.rename(prev, d)
+        except OSError:
+            if moved:
+                os.rename(bad, d)
+            raise
+except OSError as e:
+    sys.exit(str(e))' "$1"
+}
+_rb_back() {   # 0 = 되돌렸고 옛 콘솔이 떴다
+    local t s code=000 end left restarted=1
+    set +eu     # 되돌리는 도중에는 한 줄이 져도 끝까지 간다. 지면 안 되는 자리는 저마다 잰다
+    echo "되돌리기: $rb_stage — 직전 배포를 제자리에 놓는다" >&2
+    for t in "${rb_trees[@]}"; do
+        _rb_ok "$t" || { echo "실패: 되돌리지 못했다 — 자리가 이상하다('$t')" >&2; return 1; }
+    done
+    [ -f "$DST.prev/console.py" ] || { echo "실패: 되돌리지 못했다 — $DST.prev 가 없다" >&2; return 1; }
+    for t in "${rb_trees[@]}"; do
+        _rb_swap "$t" || {
+            echo "실패: 되돌리지 못했다($t) — 직전 배포는 $DST.prev 에 있다. 손으로 $DST 에 놓고 재시작해라" >&2
+            return 1
+        }
+    done
+    [ -e "$rb_mark" ] || : > "$rb_mark" || echo "주의: $rb_mark 를 못 놓았다" >&2
+    # `--user` 를 뒤에 쓴다 — 배포의 재시작 줄을 글자로 찾아 차례를 재는 시험들이 이 줄을 먼저 집지 않게 한다.
+    systemctl restart --user "${SERVICES[@]}" || restarted=0
+    sleep 1
+    end=$((SECONDS + ${DEPLOY_UP_SEC:-90}))
+    while left=$((end - SECONDS)); [ "$left" -gt 0 ]; do
+        code="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time "$((left < 10 ? left : 10))" "$base/infra")"
+        [ "$code" = "200" ] && break
+        sleep 1
+    done
+    [ "$code" = "200" ] || {
+        echo "실패: 직전 배포로 되돌렸는데도 /infra 가 $code — $base/infra, journalctl --user -u console${WD_SFX:-}" >&2
+        return 1
+    }
+    [ "$restarted" -eq 1 ] || {
+        echo "실패: 직전 배포로 되돌렸지만 재시작이 실패했다 — systemctl --user status ${SERVICES[*]}" >&2
+        return 1
+    }
+    for s in "${SERVICES[@]}"; do
+        systemctl --user is-active --quiet "$s" || echo "주의: 되돌린 뒤에도 $s 가 안 떴다 — journalctl --user -u $s" >&2
+    done
+    echo "되돌림: $rb_stage — 직전 배포로 돌려놓았다" >&2
+    return 0    # 위 줄을 쓸 곳이 없어도(부른 쪽이 먼저 죽었다) 되돌린 것은 되돌린 것이다
+}
+_rb_end() {   # $1=종료코드 [$2=신호] — 신호를 먼저 막는다. 되돌리는 도중에 끊기면 배포 자리가 빈 채로 남는다
+    trap '' INT TERM HUP PIPE
+    trap - EXIT
+    local rc="$1"
+    if [ "$rb_armed" -eq 1 ]; then
+        rb_armed=0
+        [ -z "${2:-}" ] || rb_stage="$rb_stage(신호 $2)"
+        if _rb_back; then rc=5; else rc=1; fi
+    fi
+    rm -f -- "$tmp_body"
+    exit "$rc"
+}
+# <<< rollback
+rb_keep || exit 1
 
 # launcher 를 콘솔보다 먼저 깐다 — 새 wrapper 는 옛 호출에 하위 호환이고 옛 wrapper 는 새 인자를
 # 조용히 버리므로 순서가 뒤집히면 고른 옵션만 소리 없이 떨어진다(docs/deploy.md 「순서: wrapper 를
@@ -685,6 +992,9 @@ done
 # $DST 가 비면 rm -rf 가 홈을 지운다. 위의 deploy-dst 블록이 먼저 거절해 도달 불가지만,
 # 이 배치를 옮기는 사람이 방어를 잃지 않게 여기서도 명시한다.
 [ -n "$DST" ] || { echo "실패: DST 가 비었다" >&2; exit 1; }
+# 여기부터 셸 자산 확인까지, 어떤 길로 끝나든(`exit 1`, `set -e`, 신호) 직전 배포로 되돌린다.
+rb_stage="파일 옮기기"
+rb_arm || exit 1
 # web/ 을 *.py 보다 먼저 옮긴다 — 둘 사이에서 스크립트가 멈추면(set -e 든 아래 실패든)
 # 새 ui.py 가 web/ 없이 남으면 절대 안 된다. 옛 ui.py + 새 web/ 은 첫 배포에서도,
 # 파일이 늘기만 하는 배포에서도 무해하다 — 옛 ui.py 가 모르는 새 이름은 아무도 안
@@ -818,8 +1128,13 @@ fi
 # <<< residue-rm
 rm -rf "$DST/__pycache__" "$DST/diff-report/__pycache__" "$DST/secret-scrub/__pycache__"
 write_published_sha
+rb_stage="서비스 재시작"
+# 표식 줄(이슈 #20311) — 「지금 업데이트」 실행기(bin/update-run)가 이 줄을 읽고 「설치」에서 「다시 켜기」로 단계를 넘긴다.
+# 재시작 바로 앞, 첫 재시작에서만 찍는다(되돌리기의 재시작은 찍지 않는다). 사람이 돌릴 때도 찍는다 — 해가 없다.
+echo "UPDATE-STEP restart"
 systemctl --user restart "${SERVICES[@]}"
 
+rb_stage="서비스"
 sleep 1
 for s in "${SERVICES[@]}"; do
     systemctl --user is-active --quiet "$s" \
@@ -832,73 +1147,74 @@ done
 #      죽어도 `curl -sf` 는 통과한다 → 본문 마커까지 확인해야 한다.
 #   ② `/` 는 fragment 화(2026-08-14) 이후 gcal·gmail 을 동기로 부르지 않아
 #      골격은 즉시 뜬다 — 그래도 상한을 넉넉히 둔다(느린 배포 직후 재기동 등).
-# 도달 판정은 외부 의존이 없는 `/infra`(로컬 snapshot 읽기)로 한다.
-base="$(python3 -c 'from config import OPS_SVC_BASE; print(OPS_SVC_BASE)')"
-# 루프백 평문이면 이 머신 안에서 `http://<바인드>:<포트>` 로 본다 — 공개 주소(`[console] url`)는 역프록시 도메인과 접두를 품을 수
-# 있고, 접두는 프록시가 떼고 넘겨 콘솔 라우트는 뿌리에 있다. 도메인으로 닿는지는 이 스크립트 밖(타워)에서 본다.
-if [ "$loopback_plain" -eq 1 ]; then
-    base="$(python3 -c 'import config; h = config.CONSOLE_BIND.strip("[]"); print("http://%s:%d" % ("[" + h + "]" if ":" in h else h, config.CONSOLE_PORT))')" \
-        || { echo "실패: 루프백 확인 주소를 못 지었다(config)" >&2; exit 1; }
-fi
-tmp_body="$(mktemp)"; trap 'rm -f "$tmp_body"' EXIT
+# 도달 판정은 외부 의존이 없는 현황 점검 탭 `/infra/check`(로컬 snapshot 읽기)로 한다. 주소(`base`)는 복사 전에 지어 두었다.
 
-# ① 도달: /infra 는 로컬 snapshot 만 읽어 빠르고, 렌더가 죽으면 실제로 500 이
+# ① 도달: /infra/check 는 로컬 snapshot 만 읽어 빠르고, 렌더가 죽으면 실제로 500 이
 #    난다(이 라우트엔 inner try 가 없다) — 여기선 상태코드가 실측이다.
-#    '워크스페이스'는 스냅샷 유무와 무관하게 대시보드 두 경로 모두에 나오고,
+#    `data-infra-fold="screens"`(맨 아래 접힌 「모든 화면」)는 스냅샷·플러그인 유무와 무관하게 점검 탭 모든 경로에 나오고,
 #    접힌 에러 페이지(_page)에는 없다. `<nav>` 는 **모든** 페이지에 있어 아무것도
-#    재지 못했다(2026-08-11 리뷰 2R I-3).
+#    재지 못했다(2026-08-11 리뷰 2R I-3). 현황 첫 탭 `/infra` 는 성능 탭 뼈대라 점검을 그리지 않는다(이슈 #20163) — 옛 마커
+#    「워크스페이스」는 개인 home 플러그인 카드 글자라 그 탭에도, 그 카드를 걷은 뒤의 점검 탭에도 없다.
+rb_stage="/infra/check"
 # >>> reach-gate — tests/test_console.py 가 이 줄부터 `<<< reach-gate` 까지를 떼어 가짜 curl 로 돌린다
-reach_path=/infra
+reach_path=/infra/check
 # 재시작 직후에는 콘솔이 아직 포트를 안 열었을 수 있다 — 143 은 Started 뒤 14초 넘게 연결 거부였다(#1561).
 # `curl --retry` 는 연결 거부(rc=7)를 다시 하지 않고, `set -e` 아래 `code="$(curl …)"` 는 curl 이 0 아닌
 # 코드로 끝나면 **에러 줄 없이** 스크립트를 끝낸다. 그래서 대입은 `|| true` 로 받고(-w 는 실패해도 000 을
 # 찍는다) 000 인 동안 상한까지 다시 묻는다. 역프록시 뒤 주소(`OPS_SVC_BASE`)면 기동 중 답이 502·503·504 라
 # 그것도 기다린다(옛 `--retry` 가 다시 하던 코드다). 다른 답이 오면(500 등) 더 기다리지 않고 아래 판정을 탄다.
+# 횟수만으로는 연결만 받고 답을 안 하는 콘솔이 11분을 쓰고, 그 사이 워커가 배포를 끊으면 되돌릴 틈이 없다. 그래서
+# 여기서 셸 자산까지의 확인 전체에 시한(`up_until`)을 건다(이슈 #20121).
 up_tries="${DEPLOY_UP_TRIES:-60}"
+up_sec="${DEPLOY_UP_SEC:-90}"
+up_until=$((SECONDS + up_sec))
 code=000
 for ((i = 1; i <= up_tries; i++)); do
-    code="$(curl -s -o "$tmp_body" -w '%{http_code}' --connect-timeout 2 --max-time 10 \
+    left=$((up_until - SECONDS))
+    [ "$left" -gt 0 ] || break
+    code="$(curl -s -o "$tmp_body" -w '%{http_code}' --connect-timeout 2 --max-time "$((left < 10 ? left : 10))" \
             "$base$reach_path")" || true
     case "$code" in 000|502|503|504) ;; *) break ;; esac
     [ "$i" -lt "$up_tries" ] && sleep 1
 done
 [ "$code" = "200" ] \
-    || { echo "실패: /infra 가 $code — $base/infra (${up_tries}회 시도)" >&2; exit 1; }
-grep -q '워크스페이스' "$tmp_body" \
-    || { echo "실패: /infra 가 대시보드를 못 그렸다 — $base/infra" >&2; exit 1; }
+    || { echo "실패: $reach_path 가 $code — $base$reach_path (${up_tries}회·${up_sec}초 안에서 시도)" >&2; exit 1; }
+grep -q 'data-infra-fold="screens"' "$tmp_body" \
+    || { echo "실패: $reach_path 가 대시보드를 못 그렸다 — $base$reach_path" >&2; exit 1; }
 grep -q 'snapshot 없음' "$tmp_body" \
     && echo "주의: 감시 스냅샷이 없다(watch.timer 확인) — 배포와는 별개다" >&2
 # <<< reach-gate
 
-# ② 지금 화면(`/`): fragment 화(2026-08-14) 이후 골격만이라 즉시 떠야 정상이다.
-#    **지연만 관용하고 5xx·본문 결여는 실패로 센다** — 이전 판은
-#    `|| today_html=""` 로 5xx 까지 경고로 강등해, 고치려던 false red 대신
-#    false green 을 만들었다(리뷰 2R I-4).
-#    홈(`/`)은 코어 지금 화면(`now_view`)이 그린다(이슈 #1214) — google 플러그인을 켰든 껐든
-#    늘 200 이어야 한다. 아래 302 → `/issues` 한 갈래는 옛 사본(홈을 플러그인이 그리던 때, 그것을 끈
-#    설치의 `/` 가 `/issues` 로 돌았다)에 대한 관용으로만 남겼다 — **그 한 갈래만** 통과한다.
-#    다른 곳으로 도는 302·다른 3xx 는 고장이라 실패다.
+# ② 들머리(`/`): 콘솔은 `/` 를 늘 첫 화면으로 302 한다 — 내 메뉴에서 고른 첫 화면, 없거나 서지 않으면 `/issues`
+#    (`ui.home_path`). 기대 경로는 콘솔과 같은 코드에 묻는다 — `import console` 이 플러그인을 싣고 `mymenu.warm` 이 저장된
+#    내 메뉴·첫 화면을 캐시에 올린 뒤의 `ui.home_path()` 다(저장값을 못 읽으면 기대 경로를 모르니 실패다 — 기본값 `/issues`
+#    로 견주면 고른 첫 화면이 있는 설치가 거짓 빨강으로 되돌려진다). 기대 경로가 `/` 이면 제자리 고리라 실패다.
+#    `/` 가 그 경로(`$base` + 경로)로 가는 302 일 때만 통과하고,
+#    다른 곳으로 가는 302·다른 3xx·200·5xx 는 실패다. 시간 초과(000)만 경고로 둔다.
 #    `%{redirect_url}` 은 curl 이 Location 을 `$base` 기준 절대 URL 로 푼 값이다.
-# >>> root-gate — tests/test_console.py 가 이 줄부터 `<<< root-gate` 까지를 떼어 가짜 curl 로 돌린다
-x="$(curl -s -o "$tmp_body" -w '%{http_code} %{redirect_url}' --max-time 15 "$base/")" || true
+rb_stage="/"
+# >>> root-gate — tests/test_console.py 가 이 줄부터 `<<< root-gate` 까지를 떼어 가짜 python3·curl 로 돌린다
+home="$(python3 -c 'import sys, console, mymenu, ui; mymenu.warm() or sys.exit(3); print(ui.home_path())')" && rc=0 || rc=$?
+case "$rc" in
+    0) ;;
+    3) echo "실패: 첫 화면 설정을 못 읽었다(mymenu.warm — tracker DB 확인)" >&2; exit 1 ;;
+    *) echo "실패: 첫 화면 경로(ui.home_path)를 못 읽었다" >&2; exit 1 ;;
+esac
+case "$home" in
+    /?*) ;;
+    *) echo "실패: 첫 화면 경로가 이상하다 — '$home'(\`/\` 는 제자리 302 고리다)" >&2; exit 1 ;;
+esac
+x="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$base/")" || true
 code="${x%% *}"; loc="${x#* }"
 case "$code" in
-    200)
-        # 빠른등록 placeholder — DB 상태와 무관하게 지금 화면(`now_view.render_page`, 「할 일 한 줄 담기」)이
-        # 완주해야만 나온다.
-        grep -q '할 일 한 줄' "$tmp_body" || {
-            echo "실패: / 가 지금 화면을 못 그렸다 — $base/" >&2
-            grep -o '조회 실패[^<]*' "$tmp_body" | head -1 >&2
-            exit 1; }
-        ;;
     302)
-        [ "$loc" = "$base/issues" ] || {
-            echo "실패: / 가 302 인데 '$loc' 로 간다(홈이 없으면 $base/issues 여야 한다) — $base/" >&2
+        [ "$loc" = "$base$home" ] || {
+            echo "실패: / 가 302 인데 '$loc' 로 간다(첫 화면 $base$home 이어야 한다) — $base/" >&2
             exit 1; }
-        echo "홈 플러그인 없음 — / 가 /issues 로 간다(google 끔), 지금 화면 마커는 건너뛴다"
+        echo "확인: / → 첫 화면 $home"
         ;;
     000) echo "주의: / 시간 초과(외부 API 지연 가능) — 눈으로 확인해라" >&2 ;;
-    *)   echo "실패: / 가 $code — $base/" >&2; exit 1 ;;
+    *)   echo "실패: / 가 $code — $base/ (첫 화면 $base$home 으로 302 여야 한다)" >&2; exit 1 ;;
 esac
 # <<< root-gate
 
@@ -908,17 +1224,20 @@ esac
 #    목록은 **console.py 에 물어본다** — 손으로 적으면 자산을 하나 늘린 날 여기가
 #    낡고, 낡은 게이트는 곧 지워진다(④ 와 같은 논거). 건수에 하한을 두는 이유는
 #    목록이 통째로 비면 for 가 0회 돌고 "배포 완료" 가 그대로 찍히기 때문이다.
+rb_stage="고정 자산"
 names="$(python3 -c 'import console; print(*console.ASSET_STATIC)')" \
     || { echo "실패: console.py 에서 고정 자산 목록을 못 읽었다" >&2; exit 1; }
 n=0
 for a in $names; do
+    [ "$SECONDS" -lt "$up_until" ] \
+        || { echo "실패: 확인이 ${up_sec}초를 넘겼다 — 고정 자산 ${n}건까지 봤다" >&2; exit 1; }
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$base/assets/$a")" || true
     [ "$code" = "200" ] \
         || { echo "실패: 고정 자산이 $code — $base/assets/$a" >&2; exit 1; }
     n=$((n + 1))
 done
-[ "$n" -ge 28 ] \
-    || { echo "실패: 고정 자산을 28건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
+[ "$n" -ge 25 ] \
+    || { echo "실패: 고정 자산을 25건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
 
 # ④ 셸 자산(이슈 #356): CSS·JS 가 인라인에서 `/assets/<내용해시>` 로 빠졌다.
 #    이게 404 면 **글자만 있는 백지**가 뜨는데 ①②의 본문 마커 grep 은 그대로
@@ -947,6 +1266,7 @@ done
 #    가 싣으므로 `import console` 뒤의 ui 에 묻는다. 건수가 설치(켠 플러그인)마다 달라 기대
 #    건수는 리터럴이 아니라 **같은 python 이 앞머리에 찍은 개수**다 — 그래도 URL 을 센 건수와
 #    맞추므로 빈 URL 하나가 섞이면 빨개진다. 고정 셋(CSS·JS·manifest) 미만이면 실패다.
+rb_stage="셸 자산"
 # >>> shell-assets-gate — tests/test_console.py 가 이 줄부터 `<<< shell-assets-gate` 까지를 떼어 가짜 python3·curl 로 돌린다
 assets="$(python3 -c 'import console, ui; u = [ui.SHELL_CSS_URL, ui.SHELL_JS_URL, ui.MANIFEST_URL, *ui.PAGE_SCRIPT_URLS]; print(len(u), *u)')" \
     || { echo "실패: ui.py 에서 셸 자산 URL 을 못 읽었다" >&2; exit 1; }
@@ -958,6 +1278,8 @@ esac
     || { echo "실패: 셸 자산이 3건(CSS·JS·manifest) 미만이다(${want}건) — ui.py 의 URL 확인" >&2; exit 1; }
 n=0
 for a in ${assets#"$want"}; do
+    [ "$SECONDS" -lt "${up_until:-$((SECONDS + 1))}" ] \
+        || { echo "실패: 확인이 ${up_sec}초를 넘겼다 — 셸 자산 ${n}건까지 봤다" >&2; exit 1; }
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$base$a")" || true
     [ "$code" = "200" ] \
         || { echo "실패: 셸 자산이 $code — $base$a" >&2; exit 1; }
@@ -966,6 +1288,9 @@ done
 [ "$n" -eq "$want" ] \
     || { echo "실패: 셸 자산을 ${want}건(CSS·JS·manifest·플러그인 스크립트) 확인해야 하는데 ${n}건이다 — ui.py 의 URL 이 비었나" >&2; exit 1; }
 # <<< shell-assets-gate
+
+# 새 콘솔이 떴다 — 아래 둘이 져도 되돌리지 않는다(콘솔은 답하고 있다).
+rb_disarm
 
 # ⑤ 옛 링크(이슈 #732): 평문 `:8097/infra`가 https 로 308 돌아오는지 — 북마크·
 #    지난 알림·기록 문서 속 옛 `http://` 링크가 사는 유일한 길이다. `curl`이
@@ -994,7 +1319,7 @@ else
         || { echo "실패: config.py 에서 PREVIEW_PORT 를 못 읽었다" >&2; exit 1; }
     x="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$host:$preview_port/" || true)"
     [ "$x" = "404" ] \
-        || { echo "실패: 미리보기(:$preview_port)가 TLS 로 안 답한다($x) — journalctl --user -u console" >&2; exit 1; }
+        || { echo "실패: 미리보기(:$preview_port)가 TLS 로 안 답한다($x) — journalctl --user -u console${WD_SFX}" >&2; exit 1; }
 
 fi
 

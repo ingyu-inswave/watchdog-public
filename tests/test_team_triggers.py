@@ -139,7 +139,8 @@ def test_each_trigger_row_writes_one_outbox_line(conn, name, setup, act, entity,
 
 def test_local_only_columns_do_not_enqueue(conn):
     for col, value in (("rank", 3), ("pinned", 1), ("today_on", "2026-12-05"), ("archived_until", "2026-12-31"),
-                       ("sched", "am"), ("plan_days", 1.5), ("owner_hint", "claude"), ("req_id", 7)):
+                       ("sched", "am"), ("plan_days", 1.5), ("owner_hint", "claude"), ("req_id", 7),
+                       ("wait_since", "2026-12-01"), ("wait_note", "기다림")):
         conn.execute(f"UPDATE issue SET {col}=? WHERE id=?", (value, TEAM))
         conn.commit()
     did = _dec(conn, TEAM, 310)
@@ -375,7 +376,10 @@ def test_shared_fields_match_server():
 
 # ── 서버 요청은 teamapi 하나로(spec 3.11-2) ─────────────────────────────
 
-WRITE_ALLOWED = {"teampush.py": None, "teampromote.py": None, "teamsync.py": {"remote_first", "api"}}
+# relay_client.lan_login_target 의 `POST /login-code` — 사용자가 직접 주소에서 `/lan-login` 을 열 때만 내는 일회용 로그인
+# 코드 받기다(이슈 #20219 판 2). 이슈 쓰기가 아니라 로그인이고, 그 함수 하나로만 허용한다.
+WRITE_ALLOWED = {"teampush.py": None, "teampromote.py": None, "teamsync.py": {"remote_first", "api"},
+                 "relay_client.py": {"lan_login_target"}}
 
 
 def _imports(tree, module):
@@ -455,5 +459,6 @@ def test_server_requests_only_via_teamapi():
                 bad_writes.append(f"{path}:{line}")
         if _reads_teamapi_address(tree) and _loads_urllib_request(tree):
             raw_callers.append(base)
-    assert not bad_writes, f"GET 아닌 서버 요청은 teampush·teamsync.remote_first·teampromote 만 낸다: {bad_writes}"
+    assert not bad_writes, (f"GET 아닌 서버 요청은 teampush·teamsync.remote_first·teampromote·relay_client.lan_login_target 만 낸다: "
+                            f"{bad_writes}")
     assert raw_callers in ([], ["teamapi.py"]), f"teamapi 밖에서 urllib.request 로 서버를 부른다: {raw_callers}"

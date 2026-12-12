@@ -12,9 +12,11 @@ import pytest
 import config
 import console
 import helpers
+import relayproto
 import repo_add
 import repo_state
 import repos
+import repos_page
 import repos_steps
 import tlsserve
 import tracker
@@ -93,46 +95,75 @@ def test_길마다_토큰을_잰다(c, w):                              # noqa: 
     assert registry() == was
 
 
-def test_사외에서는_더하기_묶기_켜기의_모든_걸음이_막힌다(c, w, outside, monkeypatch):     # noqa: F811
+def test_도메인으로_연_주인은_더하고_묶고_끄고_켠다(c, w, outside):     # noqa: F811
+    """직접 연 화면과 같은 단추, 같은 걸음, 같은 글이다. 다른 것은 주소의 접두뿐이다."""
     w.registered()
     w.folder()
+    w.folder("Team")
+    with_conn(lambda conn: repos.add(conn, "team", github="Own/Team", base="main"))
+    page = c.get("/repos")[1]
+    assert "data-repo-add" in page and "사내" not in page and "사외" not in page
+    assert fields_of(page.split('data-key="repo-team"')[1], "/repos/find") == {"token": TOKEN, "bind": "team"}
+
+    html = step(c, "/repos/find")
+    assert 'action="/wd/c/abc/repos/preview"' in html and "New 더할 수 있음" in plain(html)
+    html = step(c, "/repos/preview", fields_of(html, "/repos/preview"))
+    code, d = post(c, "/repos/add", {**fields_of(html, "/repos/add"), "key": "new", "agree": "1"})
+    assert code == 200 and d["toast"].startswith("이름-New 를 더했다") and 'data-key="repo-new"' in d["list"]
+
+    html = step(c, "/repos/preview", {"kind": "bind", "key": "team", "path": "~/git/Team"})
+    assert post(c, "/repos/bind", {**fields_of(html, "/repos/bind"), "agree": "1"})[1]["toast"] == "이름-Team 을 ~/git/Team 에 묶었다"
+
+    html = step(c, "/repos/off", {"key": "new"})
+    assert "폴더, 이슈, 머지 기록. 다시 켤 수 있다" in plain(html) and "사내" not in html
+    assert 'action="/wd/c/abc/repos/disable"' in html and 'href="/wd/c/abc/repos#repo-new"' in html
+    assert post(c, "/repos/disable", {"key": "new"})[1]["toast"] == "이름-New 를 껐다. 다시 켜려면 행을 누른다"
+    assert raw_post(c, "/repos/disable", {"key": "new"}, headers={})[1]["location"] == "/wd/c/abc/repos#repo-new"
+    page = c.get("/repos")[1].split('data-key="repo-new"')[1]
+    html = step(c, "/repos/preview", fields_of(page, "/repos/preview"))
+    assert post(c, "/repos/enable", {**fields_of(html, "/repos/enable"), "agree": "1"})[1]["toast"] == "이름-New 를 다시 켰다"
+    assert [(r["key"], r["enabled"]) for r in table("repo")] == [("old", 1), ("team", 1), ("new", 1)]
+    assert {r["repo_key"]: r["local_path"] for r in table("executor_repo")}["team"] == str(w.home / "git" / "Team")
+
+
+TICKET = {relayproto.H_TICKET: "0123456789abcdef" * 2}
+GUEST = {relayproto.H_GUEST: "1"}
+
+
+@pytest.mark.parametrize("who,code", [({}, 200), (TICKET, 404), ({**TICKET, **GUEST}, 404), (GUEST, 404)],
+                         ids=["주인", "표", "손님의 표", "표 없는 손님"])
+def test_표와_손님은_맞는_토큰을_실어도_저장소_길에_못_닿는다(w, relay_srv, monkeypatch, who, code):     # noqa: F811
+    """같은 중계 요청을 주인, 표, 손님으로 보낸다. 화면 길과 `/api/repos/*` 를 함께 잰다."""
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    w.registered()
     off_row()
+    with_conn(lambda conn: repos.add(conn, "team", github="Own/Team", base="main"))
+    new, team = str(w.folder()), str(w.folder("Team"))
     was = registry()
-    for name in ("find", "look", "preview", "parents"):
-        monkeypatch.setattr(repo_add, name, lambda *a, **k: pytest.fail("사외 요청이 폴더를 봤다"))
-    for path in ADDING:
-        for kind in ("add", "bind", "enable"):
-            code, d = post(c, path, {"kind": kind, "key": "old", "bind": "old", "path": "~/git/New", "agree": "1"})
-            assert code == 403 and d == {"ok": False, "error": repos.OUTSIDE_TEXT}, path
-        code, _h, b = raw_post(c, path, {"kind": "add"}, headers={})
-        assert code == 403 and repos.OUTSIDE_TEXT in b, path
-    assert registry() == was
+    base = {"Content-Type": "application/x-www-form-urlencoded", "X-Watchdog-Token": TOKEN, **JSON, **who}
 
-
-def test_사외에서도_끈다(c, w, outside):                        # noqa: F811
-    w.registered()
-    w.registered("two", "Two")
-    html = step(c, "/repos/off", {"key": "two"})
-    text = plain(html)
-    assert "여기서는 다시 켤 수 없다" in text and "사내 화면에서만 다시 켤 수 있다" in text
-    assert "폴더, 이슈, 머지 기록" in text and "기록. 다시 켤 수 있다" not in text
-    assert 'action="/wd/c/abc/repos/disable"' in html and 'href="/wd/c/abc/repos#repo-two"' in html
-    code, d = post(c, "/repos/disable", {"key": "two"})
-    assert code == 200 and d["toast"] == "이름-Two 를 껐다. 사내 화면에서 다시 켤 수 있다"
-    assert [r["enabled"] for r in table("repo")] == [1, 0]
-    assert raw_post(c, "/repos/disable", {"key": "two"}, headers={})[1]["location"] == "/wd/c/abc/repos#repo-two"
-
-
-def test_화면의_단추도_사외면_잠긴다(c, w, outside):            # noqa: F811
-    w.registered()
-    with_conn(lambda conn: repos.add(conn, "team", github="Own/New", base="main"))
-    page = c.get("/repos")[1]
-    assert re.search(r'<button type="button" class="rs-btn" disabled>[^/]*/span>더하기<', page)
-    assert "사외에서 연 화면이다. 더하기, 폴더 고르기, 다시 켜기는 사내 화면에서만 된다." in page
-    assert "/repos/find" not in page and "폴더 고르기는 사내 화면에서만 된다" in page and "/repos/off" in page
-    off_row()
-    page = c.get("/repos")[1]
-    assert "다시 켜기는 사내 화면에서만 된다." in page and "/repos/preview" not in page
+    def send(url, **fields):
+        body = urllib.parse.urlencode({"token": TOKEN, **fields}).encode()
+        st, _h, b = helpers.relay_request(relay_srv, "POST", url, base, body)
+        assert st == code and (code == 200 or b == b""), (url, st, b[:200])
+    send("/repos/find")
+    for kind, key, path in (("enable", "old", ""), ("bind", "team", team), ("add", "new", new)):
+        send("/repos/preview", kind=kind, key=key, path=path)
+        seen = repo_add.preview(tracker.connect, kind=kind, key=key, path=path)
+        send(f"/repos/{kind}", key=key, path=path, seal=seen["seal"], agree="1")
+    rows, folders = registry()
+    if code == 200:
+        assert [(r["key"], r["enabled"]) for r in rows] == [("old", 1), ("team", 1), ("new", 1)]
+        assert {r["repo_key"]: r["local_path"] for r in folders} == {"old": str(w.home / "git" / "Old"), "team": team, "new": new}
+    send("/api/repos/add", key="api", github="Own/Api", base="main")
+    send("/api/repos/bind", key="team", local_path=new)
+    send("/api/repos/disable", key="old")
+    send("/api/repos/enable", key="old")
+    if code == 200:
+        assert [r["key"] for r in table("repo")] == ["old", "team", "new", "api"]
+        assert {r["repo_key"]: r["local_path"] for r in table("executor_repo")}["team"] == new
+    else:
+        assert registry() == was
 
 
 # ── 폴더 찾기 ─────────────────────────────────────────────────────────
@@ -203,8 +234,8 @@ def test_확인_화면은_선언_글자와_남는_일을_보인다(c, w):       
     text = plain(html)
     for part in ("가<나> 더하기", "더하면 사람 없이 도는 일 3", "머지 게이트", "bin/t --all", "고치는 Claude 세션", "bin/w <x>", "꺼진 채 생긴다",
                  "main 커밋", "의 선언 파일에서 읽었다.", "더한 뒤 남는 일 1", "세션을 못 띄운다", "cd ~/git/New && claude", "GitHub Own/New",
-                 "이 PC 의 폴더 ~/git/New", "소속 개인 저장소", "일 3개가 이 PC 에서 사람 없이 돌아도 된다. 앞으로 main 에 머지되는 선언이 바뀌면"
-                 " 묻지 않고 따라 바뀌는 것도 안다."):
+                 "이 PC 의 폴더 ~/git/New", "소속 개인 저장소", "이 PC 에서 사람 없이 돌아도 된다. 앞으로 main 에 머지되는 선언이 바뀌면"
+                 " 묻지 않고 따라 바뀌는 것도 안다.", "일 3개"):
         assert part in text, part
     assert "<나>" not in html and "<x>" not in html and "못 닿았다" not in text
     assert text.index("bin/w <x>") < text.index("의 선언 파일에서 읽었다") and html.index("bin/w") < html.index("data-repo-end")
@@ -319,7 +350,7 @@ def test_안_묶은_저장소는_폴더를_골라_묶는다(c, w):             #
     sent = fields_of(html, "/repos/preview")
     assert sent == {"token": TOKEN, "kind": "bind", "path": "~/git/New", "key": "team"}
     html = step(c, "/repos/preview", sent)
-    assert "이름-New 폴더 묶기 묶으면 사람 없이 도는 일 2" in plain(html) and "type=\"text\"" not in html
+    assert "이름-New 폴더 묶기" in plain(html) and "묶으면 사람 없이 도는 일 2" in plain(html) and "type=\"text\"" not in html
     assert fields_of(html, "/repos/find") == {"token": TOKEN, "bind": "team"}
     code, d = post(c, "/repos/bind", {**fields_of(html, "/repos/bind"), "agree": "1"})
     assert code == 200 and d["open"] is False and d["toast"] == "이름-New 를 ~/git/New 에 묶었다"
@@ -346,7 +377,7 @@ def test_꺼진_저장소를_묶을_때는_아직_안_돈다고_말한다(c, w):
     assert "이 PC 에 묶은 폴더가 없어 무엇이 돌지 보일 수 없다. 폴더를 고른 뒤에 켤 수 있다." in row and "disabled>다시 켜기<" in row
     assert fields_of(row, "/repos/find")["bind"] == "team"
     html = step(c, "/repos/preview", {"kind": "bind", "key": "team", "path": "~/git/New"})
-    assert "꺼져 있어 묶어도 아직 돌지 않는다. 다시 켜면 아래 일이 돈다. 다시 켜면 사람 없이 도는 일 2" in plain(html)
+    assert "꺼져 있어 묶어도 아직 돌지 않는다. 다시 켜면 아래 일이 돈다." in plain(html) and "다시 켜면 사람 없이 도는 일 2" in plain(html)
     d = post(c, "/repos/bind", {**fields_of(html, "/repos/bind"), "agree": "1"})[1]
     assert d["toast"].endswith("묶었다. 다시 켜야 일이 돈다") and table("repo")[0]["enabled"] == 0
 
@@ -360,8 +391,7 @@ def test_모르는_저장소는_말한다(c):
 
 # ── 끄기와 다시 켜기 ──────────────────────────────────────────────────
 
-FACTS = {"key": "aa", "name": "가", "enabled": True, "team": False, "default": False, "open": 0, "unpicked": 0, "waiting": 0,
-         "running": 0, "batch": False, "next": ""}
+FACTS = {"key": "aa", "name": "가", "enabled": True, "team": False, "open": 0, "waiting": 0, "running": 0, "batch": False}
 
 
 def off_text(**over):
@@ -377,26 +407,21 @@ def test_끄기_글은_하는_일만_말한다():
     busy = off_text(open=6, waiting=2, running=1, batch=True, team=True)
     assert "열린 이슈 6건이 여기 걸린다." in busy and "기다리는 2건은 차례가 오면 실패로 끝나고" in busy
     assert "시험 중인 1건은 통과하면 머지까지 간다." in busy and "이미 시작한 작업, 배치 push 세션" in busy and "팀 포털에서 끈다" in busy
-    base = off_text(default=True, open=18, unpicked=30)
-    assert "전체 기본 저장소다" in base and "열린 이슈 18건, 저장소를 안 고른 이슈 30건이 여기 걸린다." in base
-    assert "배치 세션도 모두 안 뜬다" in base and "안 고른 이슈와 배치 세션까지 서는 것을 안다" in base
-    moves = off_text(default=True, open=18, unpicked=30, next="나")
-    assert "끄면 나 쪽으로 옮겨 간다" in moves and "배치 세션은 나 폴더에서 뜬다." in moves and "옮겨 가는 것을 안다" in moves
-    assert "모두 안 뜬다" not in moves and "30건" not in moves and "열린 이슈 18건이 여기 걸린다." in moves
-    assert "agree" not in repos_steps.off_html("t", FACTS) and 'name="agree"' in repos_steps.off_html("t", {**FACTS, "default": True})
+    assert "전체 기본" not in busy and "안 고른 이슈" not in busy and "옮겨 간다" not in busy
+    assert "agree" not in repos_steps.off_html("t", FACTS) and "agree" not in repos_steps.off_html("t", {**FACTS, "open": 18})   # 동의 단계가 없다(#20179 판 2)
     gone = repos_steps.off_html("t", {**FACTS, "enabled": False, "name": "<i>"})
     assert "이미 꺼져 있다." in gone and "/repos/disable" not in gone and "<i>" not in gone
 
 
-def test_전체_기본은_확인해야_꺼지고_행은_남는다(c, w):         # noqa: F811
+def test_끄기는_행을_남긴다(c, w):                               # noqa: F811
+    """이슈 판정이 전체 기본을 안 따르므로(이슈 #20179 판 2) 첫 저장소를 끌 때도 동의 단계가 없다."""
     w.registered()
     row = c.get("/repos")[1].split('data-key="repo-old"')[1]
     html = step(c, "/repos/off", fields_of(row, "/repos/off"))
+    assert 'name="agree"' not in html and "전체 기본" not in plain(html) and "안 고른 이슈" not in plain(html)
     assert table("repo")[0]["enabled"] == 1                                # 여는 것은 쓰지 않는다
     sent = fields_of(html, "/repos/disable")
     code, d = post(c, "/repos/disable", sent)
-    assert code == 400 and repo_add.OFF_AGREE_TEXT in plain(d["step"]) and table("repo")[0]["enabled"] == 1
-    code, d = post(c, "/repos/disable", {**sent, "agree": "1"})
     assert code == 200 and d["toast"] == "이름-Old 를 껐다. 다시 켜려면 행을 누른다" and d["open"] is False
     assert table("repo")[0]["enabled"] == 0 and len(table("executor_repo")) == 1 and "꺼짐" in d["list"]
 
@@ -415,19 +440,20 @@ def test_켜기는_돌_일을_보이고_확인받는다(c, w):                # 
     assert code == 200 and d["toast"] == "이름-Old 를 다시 켰다" and table("repo")[0]["enabled"] == 1
 
 
-TOO = "안 고른 이슈의 세션과 관제소의 배치 세션도 이 폴더에서 사람 없이 뜬다"
-
-
-def test_전체_기본이_되면_안_고른_이슈와_배치_세션도_말한다(c, w, monkeypatch):     # noqa: F811
-    w.registered()
-    w.folder()
-    two = plain(preview(c))
-    assert TOO not in two and "일 2개가 이 PC" in two                         # 기본이 따로 있다
-    off_row()
-    on = plain(step(c, "/repos/preview", {"kind": "enable", "key": "old"}))
-    assert f"켜면 저장소를 {TOO}" in on and "일 2개와 안 고른 이슈, 배치 세션이 이 PC" in on
+def test_전체_기본_상자가_안_선다(c, w, monkeypatch):         # noqa: F811
+    """안 고른 이슈가 사이트 기본에서 뜨지 않으므로(이슈 #20179 판 2) 첫 저장소를 더하거나 사이트 기본을 다시 켜도 「전체 기본 저장소다」
+    상자와 「안 고른 이슈, 배치 세션」 동의가 서지 않는다."""
     monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
-    assert f"더하면 저장소를 {TOO}" in plain(preview(c))                       # 기본이 없으면 이것이 기본이 된다
+    w.folder()
+    first = plain(preview(c))
+    assert "일 2개가 이 PC 에서 사람 없이 돌아도 된다" in first
+    w.registered()
+    off_row()
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "old")
+    on = plain(step(c, "/repos/preview", {"kind": "enable", "key": "old"}))
+    assert "일 2개가 이 PC 에서 사람 없이 돌아도 된다" in on
+    for text in (first, on):
+        assert "전체 기본" not in text and "안 고른 이슈" not in text and "배치 세션" not in text, text
 
 
 def test_쓴_뒤_다시_그리지_못하면_저장은_됐다고_말한다(c, w, monkeypatch, capsys):      # noqa: F811
@@ -461,7 +487,7 @@ NONE = "정하지 않음"
 
 @pytest.fixture
 def p(w):                                                       # noqa: F811
-    """`old` 는 전체 기본, `two` 는 세션이 뜨는 저장소, `no` 는 폴더 신뢰가 없다. 프로젝트 `pj` 에 저장소를 안 고른 이슈가 하나 있다."""
+    """`old` 는 첫 저장소, `two` 는 세션이 뜨는 저장소, `no` 는 폴더 신뢰가 없다. 프로젝트 `pj` 에 저장소를 안 고른 이슈가 하나 있다."""
     paths = [w.registered(), w.registered("two", "Two")]
     w.registered("no", "No")
     w.trust(*paths)
@@ -495,27 +521,28 @@ def test_프로젝트_기본을_정하고_바꾸고_푼다(c, p):
     def panel(html):
         return plain(html[html.index('data-key="unpicked"'):])
     page = c.get("/repos")[1]
-    assert "이름-Old 를 따르는 프로젝트 1 가나 이름-Old · 전체 기본을 따름" in panel(page) and "열린 이슈 1건" in panel(page)
+    assert "기본 없는 프로젝트 1 가나 기본 없음" in panel(page) and "안 정함 1" in panel(page) and "열린 이슈 1건" in panel(page)  # 꼬리표 없는 이슈는 「안 정함」(이슈 #20179 판 2)
+    assert "전체 기본" not in panel(page)
     html = step(c, "/repos/project", fields_of(page, "/repos/project"))
     assert radios(html) == [("old", False, False), ("two", False, False), ("no", False, True), ("", True, False)]
     text = plain(html)
     assert text.startswith("가나 기본 저장소 이름-Old old ~/git/Old 이름-Two two ~/git/Two 이름-No no 세션 못 띄움 · 폴더 신뢰가 없다")
-    assert text.endswith(f"{NONE} 전체 기본 이름-Old 를 따른다 이 저장소로 정하기")
+    assert text.endswith(f"{NONE} {repos_page.NO_BASE_LINE} 이 저장소로 정하기") and "전체 기본" not in text
     assert 'href="/repos#unpicked" data-repo-back' in html and 'data-repo-row="unpicked"' in html and "data-repo-now" in html
-    assert goes(p) == "old"                                                 # 여는 것은 쓰지 않는다
+    assert goes(p) == ""                                                    # 여는 것은 쓰지 않는다 — 「안 정함」
 
     sent = {k: v for k, v in fields_of(html, "/repos/default").items() if k != "key"}
     assert sent == {"token": TOKEN, "project": "pj"}
     code, d = post(c, "/repos/default", {**sent, "key": "two"})
     assert code == 200 and (d["ok"], d["row"], d["open"], d["toast"]) == (True, "unpicked", True, "가나 기본을 이름-Two 로 정했다") and d["at"] > 0
     assert goes(p) == "two" and "기본을 정한 프로젝트 1 가나 이름-Two · 이 프로젝트의 기본" in panel(d["list"])
-    assert "따르는 프로젝트" not in panel(d["list"]) and "열린 이슈 없음" in panel(d["list"])      # 안 고른 이슈 수도 새로 왔다
+    assert "기본 없는 프로젝트" not in panel(d["list"]) and "열린 이슈 없음" in panel(d["list"])      # 안 고른 이슈 수도 새로 왔다
     assert "프로젝트 1곳의 이슈가 여기로 온다" in d["list"]
 
     assert post(c, "/repos/default", {**sent, "key": "old"})[1]["toast"] == "가나 기본을 이름-Old 로 정했다" and goes(p) == "old"
     assert radios(step(c, "/repos/project", sent))[0] == ("old", True, False)
     code, d = post(c, "/repos/default", {**sent, "key": ""})
-    assert (code, d["toast"]) == (200, "가나 기본을 풀었다. 전체 기본 이름-Old 를 따른다") and "기본을 정한 프로젝트" not in d["list"]
+    assert (code, d["toast"]) == (200, f"가나 기본을 풀었다. {repos_page.NO_BASE_LINE}") and "기본을 정한 프로젝트" not in d["list"]
     assert table("project")[0]["default_repo"] == ""
 
 
@@ -551,25 +578,23 @@ def test_못_띄우게_된_기본은_그대로_두거나_푼다(c, p):
     assert radios(step(c, "/repos/project", {"project": "pj"}))[2:] == [("no", True, True), ("", False, False)]
     code, d = post(c, "/repos/default", {"project": "pj", "key": "no"})
     assert (code, d["ok"], d["toast"]) == (200, True, "") and table("project") == was
-    assert post(c, "/repos/default", {"project": "pj", "key": ""})[0] == 200 and goes(p) == "old"
+    assert post(c, "/repos/default", {"project": "pj", "key": ""})[0] == 200 and goes(p) == ""
 
 
 def test_끝난_프로젝트는_정해_둔_기본을_풀_수_있다(c, p):
     set_by_cli("two", state="done")
     assert fields_of(c.get("/repos")[1], "/repos/project")["project"] == "pj"
     d = post(c, "/repos/default", {"project": "pj", "key": ""})[1]
-    assert d["toast"].startswith("가나 기본을 풀었다.") and goes(p) == "old" and "/repos/project" not in d["list"]      # 끝난 것은 기본이 있을 때만 선다
+    assert d["toast"].startswith("가나 기본을 풀었다.") and goes(p) == "" and "/repos/project" not in d["list"]      # 끝난 것은 기본이 있을 때만 선다
 
 
-def test_사외에서도_프로젝트_기본을_정한다(c, p, outside):
+def test_도메인으로_열어도_프로젝트_기본을_정한다(c, p, outside):
     page = c.get("/repos")[1]
     assert 'action="/wd/c/abc/repos/project"' in page
     html = step(c, "/repos/project", {"project": "pj"})
     assert 'action="/wd/c/abc/repos/default"' in html and 'href="/wd/c/abc/repos#unpicked"' in html
     assert post(c, "/repos/default", {"project": "pj", "key": "two"})[0] == 200 and goes(p) == "two"
     assert raw_post(c, "/repos/default", {"project": "pj", "key": ""}, headers={})[1]["location"] == "/wd/c/abc/repos#unpicked"
-    for path in ADDING:
-        assert post(c, path, {"project": "pj", "key": "two", "kind": "add"})[0] == 403, path
 
 
 def test_스크립트가_없어도_프로젝트_기본을_정하고_푼다(c, p):
@@ -579,19 +604,17 @@ def test_스크립트가_없어도_프로젝트_기본을_정하고_푼다(c, p)
     assert re.search(r'<button type="submit" class="rk-btn rk-save">.*?이 저장소로 정하기', b) and len(radios(b)) == 4
     for key in ("two", ""):
         code, h, _b = raw_post(c, "/repos/default", {**fields_of(b, "/repos/default"), "key": key}, headers={})
-        assert (code, h["location"], goes(p)) == (302, "/repos#unpicked", key or "old")
+        assert (code, h["location"], goes(p)) == (302, "/repos#unpicked", key)
 
 
 def test_프로젝트_기본_걸음의_팀_꼬리와_이스케이프():
     evil = "</ul><script>x"
-    j = {"key": "aa", "name": evil, "path": evil, "state": "ok", "can_launch": True, "team": True, "default": True}
-    html = repos_steps.project_html(evil, {"key": evil, "name": evil, "default_repo": ""}, [j, {**j, "key": "bb", "name": "나", "team": False}], "aa",
+    j = {"key": "aa", "name": evil, "path": evil, "state": "ok", "can_launch": True, "team": True}
+    html = repos_steps.project_html(evil, {"key": evil, "name": evil, "default_repo": ""}, [j, {**j, "key": "bb", "name": "나", "team": False}],
                                     err=evil)
     assert "<script" not in html and html.count("</ul>") == 1 and html.count(" · 팀 저장소") == 1 and html.count("팀") == 1
-    gone = plain(repos_steps.project_html("t", {"key": "p", "name": "가", "default_repo": "aa"}, [j], "zz"))
-    assert "전체 기본 zz 를 따른다 · 세션 못 띄움 · 등록되지 않은 저장소다" in gone
-    none = plain(repos_steps.project_html("t", {"key": "p", "name": "가", "default_repo": "aa"}, [j], ""))
-    assert "전체 기본을 따른다 · 세션 못 띄움 · 전체 기본 저장소가 없다" in none
+    none = plain(repos_steps.project_html("t", {"key": "p", "name": "가", "default_repo": "aa"}, [j]))
+    assert none.endswith(f"{NONE} {repos_page.NO_BASE_LINE} 이 저장소로 정하기") and "전체 기본" not in none and "세션 못 띄움" not in none
 
 
 # ── 스크립트 없이 ─────────────────────────────────────────────────────

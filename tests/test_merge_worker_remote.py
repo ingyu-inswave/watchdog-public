@@ -1144,7 +1144,7 @@ def test_local_gate_env_drops_console_plugin_vars(monkeypatch):
     콘솔의 `WATCHDOG_PLUGIN_PATH` 는 tests/ 없는 배포 사본이라, 받으면 브랜치 대신 배포본을 잰다.
     워커 자신의 환경과 다른 `WATCHDOG_*`(트래커 DB 등)는 그대로다."""
     monkeypatch.setenv("WATCHDOG_PLUGIN_PATH", "/deployed/watchdog-personal")
-    monkeypatch.setenv("WATCHDOG_PLUGINS", "ntfy")
+    monkeypatch.setenv("WATCHDOG_PLUGINS", "webpush")
     monkeypatch.setenv("WATCHDOG_RELAY_SSH", "localhost")
     local = _fake_local_gate(monkeypatch)
     merge_worker._local_gate(spec_of("claude"), ".", None)
@@ -1239,4 +1239,108 @@ def test_laptop_run_infra_line_is_what_merge_worker_reads():
     lines = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lines)
     assert merge_worker._remote_reason(lines.infra("x") + "\n", 69) == "x"
-    assert lines.INFRA_PREFIX == merge_worker._INFRA_PREFIX
+    assert lines.INFRA_PREFIX in merge_worker._INFRA_PREFIXES
+
+
+# ── 관제소 머지 게이트의 전체 시험을 등록 PC 로(`bin/pc-run`, 이슈 #20228 판 3) ─────────────────────
+
+@pytest.fixture
+def pr(repo, tmp_path, monkeypatch):
+    """`rr` 과 같되 가짜 클라이언트 자리가 `bin/pc-run` 이고 remote-run 설정 파일이 없다(gate_cwd 가 빈 edge 행을 빌린다)."""
+    d = tmp_path / "pr"
+    d.mkdir()
+    client = repo / "bin" / "pc-run"
+    client.parent.mkdir(exist_ok=True)
+    client.write_text(FAKE_CLIENT)
+    client.chmod(0o755)
+    _sh(repo, "add", ".")
+    _sh(repo, "commit", "-m", "가짜 pc-run")
+    monkeypatch.setenv("FAKE_RR_DIR", str(d))
+    monkeypatch.setenv("FAKE_RR_REPO", str(repo))
+    return d
+
+
+def _pr_spec():
+    return dict(spec_of(), gate=["bin/esq-test", "--here"],
+                remote={"client": "bin/pc-run", "args": ["claude-test", "--priority", "merge", "--wait", "--deadline", "1800"],
+                        "local_share": 1560})
+
+
+def _fake_here_gate(monkeypatch):
+    """`_fake_local_gate` 는 `--here` 없는 명령만 받는다 — 이 갈래의 로컬 한 번은 선언 명령 그대로(`--here` 포함)다."""
+    calls = []
+
+    def fake_run(cmd, *args, **kwargs):
+        assert cmd == ["bin/esq-test", "--here"], cmd
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, stdout=GREEN_OUT, stderr="")
+    monkeypatch.setattr(merge_worker, "_run_gate_cmd", fake_run)
+    return calls
+
+
+def test_pcrun_is_enabled_without_a_remote_run_config(pr, monkeypatch):
+    assert not os.path.exists(merge_worker.REMOTE_RUN_CONFIG)
+    _remote(pr, GREEN_OUT, 0)
+    _fake_here_gate(monkeypatch)
+    ok, _summary, _g = merge_worker.run_gate(_pr_spec(), "feature", "develop", 41)
+    assert ok is True
+    argv = (pr / "argv").read_text().split()
+    assert argv[:2] == ["claude-test", "--priority"] and argv[-2:] == ["--", "--here"]
+    assert "merge #41 feature" in (pr / "argv").read_text()
+
+
+def test_pcrun_off_switch_uses_the_local_gate(pr, monkeypatch):
+    open(config.PCRUN_OFF, "w").close()
+    local = _fake_here_gate(monkeypatch)
+    ok, _s, _g = merge_worker.run_gate(_pr_spec(), "feature", "develop", 42)
+    assert ok is True and len(local) == 1 and not (pr / "argv").exists()
+
+
+def test_pcrun_infra_line_folds_to_one_local_run_on_the_tower_merge_place(pr, monkeypatch):
+    _remote(pr, "PC-RUN 인프라 실패 — PC 자리 없음 — pc-b closed. 빨강이 아니다. (exit 69)\n", 69)
+    local = _fake_here_gate(monkeypatch)
+    paths = []
+    real = merge_worker._acquire_sem_a
+    monkeypatch.setattr(merge_worker, "_acquire_sem_a", lambda cap, path=None: paths.append(path) or real(cap, path))
+    ok, summary, _g = merge_worker.run_gate(_pr_spec(), "feature", "develop", 43)
+    assert ok is True and len(local) == 1
+    assert summary.endswith("로컬 폴백 게이트(원격 인프라 실패: PC 자리 없음 — pc-b closed)")
+    assert gatelog.read(43).startswith("PC-RUN 인프라 실패 — PC 자리 없음"), "pc-run 갈래의 폴백 머리는 PC-RUN 이다"
+    import pcrun
+    assert paths == [pcrun.slot_path("M")]
+
+
+def test_pcrun_judges_only_the_last_attempt_after_a_resend(pr, monkeypatch):
+    """앞 시도(PC 를 빼고 다시 보냈다)의 출력이 다음 시도와 이어 붙어 한 게이트 출력으로 판정되면, 앞 시도의 마크가 뒤 시도의
+    「안 돌았다」를 가리고(부분 문자열 판정) 앞 시도의 진 이름이 base 다시 돌기·flaky 에 섞인다. 판정은 마지막 표지 뒤만, 로그는 전부."""
+    import pcrun
+    from test_merge_worker import SKIPPED_OUT
+    _remote(pr, GREEN_OUT + pcrun.RESEND_LINE + "\n" + SKIPPED_OUT, 0)
+    _fake_here_gate(monkeypatch)
+    ok, summary, _g = merge_worker.run_gate(_pr_spec(), "feature", "develop", 44)
+    assert ok is False and "test task" in summary, summary
+    log = gatelog.read(44)
+    assert log.count("esq-test 요약") == 2 and pcrun.RESEND_LINE in log, "로그는 두 시도를 다 든다"
+
+
+def test_pcrun_last_attempt_splits_on_the_last_marker_only():
+    import pcrun
+    m = pcrun.RESEND_LINE
+    assert pcrun.last_attempt("a\nb\n") == "a\nb\n"
+    assert pcrun.last_attempt(f"a\n{m}\nb\n{m}\nc\n") == "c\n"
+    assert pcrun.last_attempt(f"a\n{m}\n") == ""
+    assert pcrun.last_attempt(f"a\nx{m}\nb\n") == f"a\nx{m}\nb\n", "줄 머리가 아니면 표지가 아니다"
+    assert pcrun.plain(m) == m and " : " not in m, "표지는 게이트 마크를 못 만든다"
+
+
+def test_quick_copy_drops_remote_and_full_copies_keep_it():
+    spec = {**_pr_spec(), "quick": {"cmd": ["bin/claude-test", "--only", "precheck"], "marks": ("m",), "timeout": 60,
+                                    "full_paths": ("x",), "full_grep": "X"}}
+    assert "remote" not in merge_worker._gate_copy(spec, ["a"], ("m",), 60, late_holds=True, remote=False)
+    assert merge_worker._gate_copy(spec, ["a"], ("m",), 60)["remote"]["client"] == "bin/pc-run"
+
+
+def test_pcrun_infra_line_is_what_merge_worker_reads():
+    """`bin/pc-run` 의 인프라 끝 줄(`pcrun.infra_line`)과 머지 워커의 사유 읽기(`_remote_reason`)를 묶는 그물."""
+    import pcrun
+    assert merge_worker._remote_reason(pcrun.infra_line("PC 자리 없음") + "\n", 69) == "PC 자리 없음"

@@ -1,0 +1,523 @@
+(function(){
+  /* 보기 값 저장소(이슈 #20317 작업 3, 시안 판단 23·24·25·26·38, 저장 계약 18절) — 관제소 모든 화면의 테마·글자 크기 하나를 든다.
+     셸 번들(`ui.SHELL_JS_PARTS` — 따로 창 `chrome=0` 문서 포함)과 셸 문서(`desk`·`stageshell`)가 싣는다. 첫 값은 머리 인라인
+     (`view.boot_script`)이 그리기 전에 문서 뿌리에 걸어 두었고, 여기서는 그 뿌리 상태에서 시작한다.
+       1. 값 — 테마 하나와 기기 꼴(`MQ`)마다 크기 하나(`fz_desk`·`fz_phone`). 바꾸면 그 자리에서 뿌리 `data-theme`·`data-scheme`·`--fz` 와
+          곱 토큰(판 2) `--uz`·`--uzr`·`data-big` 을 건다(`rootFz`).
+       2. 남기기 — 바뀐 키 하나를 `POST data-view-save`(부분 POST, 18절, 바로 남기기 표식 `_live=1`)로. 보내기 전에 `wd.view` 에 값과
+          남은 키 목록(`pending:[키…]`)·`at` 을 쓰고, 그 키가 남으면(빈 204 만) 목록에서 뺀다. 실패하면 값은 이 기기에 그대로 두고 키를
+          목록에 남긴다(판단 26).
+       3. 다시 남기기 — 시작 때 남은 키가 있으면 한 번(인라인이 기기 값을 걸었으면 서버와 다른 키를 보내고, 서버 값을 걸었으면 목록이
+          비어 있다), 다음 `set*` 때 함께, 손 `retry()`. 보내는 것은 남은 목록의 키뿐이다(키마다 한 요청) — 목록 밖 키는 다른 기기가
+          바꿨을 수 있다.
+       4. 옛 값 옮기기(판단 25) — 서버에 행이 없는 키(`data-view-unset`)만 대화 면 옛 값(`talk:fz` → 지금 기기 꼴 키, `talk:theme`)으로
+          올린다. 올렸든 안 올렸든 두 옛 키를 지운다.
+       5. 다른 창(판단 23) — `wd.view` 의 `storage` 이벤트로 뿌리를 맞추고 알린다(남기지 않는다). 뒤로가기 캐시에서 되살아나면(`pageshow`)
+          `wd.view` 를 다시 읽는다. 기기 꼴이 바뀌면(판단 38) `--fz`·곱 토큰을 그 꼴 값으로. 테마가 바뀌면 앱 창 색(`theme-color`)도.
+     `at` 은 서버 `setting.updated` 와 같은 꼴(`YYYY-MM-DDTHH:MM:SS`, 시각대 없음)을 브라우저 시계로 쓴다 — 인라인이 둘을 `Date.parse`
+     로 견주므로 같은 꼴끼리다. 기기와 관제소가 같은 시각대라는 전제다(한 사람의 관제소). 저장소·질의를 못 쓰는 창도 던지지 않는다. */
+  var D = document, R = D.documentElement;
+  if (!R || window.wdView) return;
+  /* `view.py` 와 같다 — `STORE_KEY`·`PHONE_MQ`·`STEPS`·`DEF`·`BIG`·`THEMES`·`LIGHT`(tests/test_view_js.py 가 잰다) */
+  var K = 'wd.view', MQ = '(max-width:1179px) and (pointer:coarse)', OSQ = '(prefers-color-scheme:dark)';
+  var STEPS = [8, 10, 12, 14, 16, 18, 20, 22, 24], DEF = 14, BIG = 18;
+  var THEMES = [['default', '기본', '기기 밝기 따름'], ['term-dark', '터미널 어두움', ''], ['term-light', '터미널 밝음', ''],
+                ['term-teal', '바랜 청록 어두움', ''], ['term-paper', '바랜 미색 밝음', ''], ['term-phosphor', '녹색 인광', ''],
+                ['term-amber', '호박색 단말', ''], ['term-hc', '고대비 어두움', ''], ['term-warm', '따뜻한 어두움', ''],
+                ['term-cool', '차가운 회청', '']];
+  var LIGHT = ['term-light', 'term-paper'];
+  /* 앱 창 색 — `view.SURFACE`·`ui.THEME_COLORS`(밝음, 어두움)와 같다 */
+  var SURFACE = {'term-dark': '#0d1117', 'term-light': '#ffffff', 'term-teal': '#002b36', 'term-paper': '#fdf6e3',
+                 'term-phosphor': '#050a05', 'term-amber': '#0f0a00', 'term-hc': '#000000', 'term-warm': '#272822', 'term-cool': '#2e3440'};
+  var TINT = ['#f6f7f9', '#0f1216'];
+  var NAMES = ['theme', 'fz_desk', 'fz_phone'], FIELD = {theme: 'view_theme', fz_desk: 'view_fz_desk', fz_phone: 'view_fz_phone'};
+
+  function okTheme(v){ for (var i = 0; i < THEMES.length; i++) if (THEMES[i][0] === v) return true; return false; }
+  function okFz(v){ return STEPS.indexOf(v) >= 0; }
+  function ok(k, v){ return k === 'theme' ? okTheme(v) : okFz(v); }
+  function attr(k){ try { return R.getAttribute(k); } catch (e) { return null; } }
+  function mm(q){ try { return typeof matchMedia === 'function' ? matchMedia(q) : null; } catch (e) { return null; } }
+  function load(k){ try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function drop(k){ try { localStorage.removeItem(k); } catch (e) { /* 저장소를 못 쓴다 */ } }
+  function ds(k){ try { return R.dataset ? R.dataset[k] : undefined; } catch (e) { return undefined; } }
+
+  var mqPhone = mm(MQ), mqDark = mm(OSQ);
+  function phone(){ return !!(mqPhone && mqPhone.matches); }
+  function fzKey(){ return phone() ? 'fz_phone' : 'fz_desk'; }
+
+  function parse(raw){ var q = null; try { q = JSON.parse(raw || 'null'); } catch (e) { q = null; } return q && typeof q === 'object' ? q : null; }
+  function val(o, k){ return o ? (k === 'theme' ? o[k] : +o[k]) : null; }
+  /* 남은 키 목록 — 옛 꼴 `pending:true` 는 세 키, 거짓·모르는 꼴은 없음 */
+  function keysOf(x){
+    if (x === true) return NAMES.slice();
+    var out = [], a = [].concat(x || []);
+    for (var i = 0; i < a.length; i++) if (NAMES.indexOf(a[i]) >= 0 && out.indexOf(a[i]) < 0) out.push(a[i]);
+    return out;
+  }
+  function has(a, k){ return a.indexOf(k) >= 0; }
+  function add(a, k){ if (!has(a, k)) a.push(k); }
+  function cut(a, k){ var i = a.indexOf(k); if (i >= 0) a.splice(i, 1); }
+
+  /* 문서의 서버 값 — 크기는 뿌리 속성, 테마는 인라인이 덮기 전에 둔 자리(`data-view-srv-theme` — 뿌리 `data-theme` 는 이 스크립트 앞의
+     다른 스크립트가 바꿨을 수 있다) */
+  var doc = {theme: ds('viewSrvTheme') || attr('data-theme'), fz_desk: +attr('data-fz-desk'), fz_phone: +attr('data-fz-phone')};
+  for (var i0 = 0; i0 < NAMES.length; i0++) if (!ok(NAMES[i0], doc[NAMES[i0]])) doc[NAMES[i0]] = NAMES[i0] === 'theme' ? THEMES[0][0] : DEF;
+  /* 지금 값과 남은 키 — 인라인이 고른 그대로(`view.boot_script` 의 뿌리 `wdViewBoot`). 인라인이 없는 문서면 문서 값, 남은 키 없음.
+     `srv` — 키마다 서버에 있다고 믿는 값: 남은 키는 문서 값, 나머지는 지금 값(기기 사본이 이겼으면 그 값이 서버에 이미 있다).
+     `at` — 이 기기에서 마지막으로 바꾼 시각, `base` — 사본이 맞춘 서버 값의 `at`(인라인 머리말) */
+  var boot = null;
+  try { boot = R.wdViewBoot || null; } catch (e) { boot = null; }
+  var cur = {}, srv = {}, pend = [], at = '', base = attr('data-view-at') || '';
+  for (var i1 = 0; i1 < NAMES.length; i1++) {
+    var n1 = NAMES[i1], v1 = boot && boot.v ? val(boot.v, n1) : null;
+    cur[n1] = ok(n1, v1) ? v1 : doc[n1];
+  }
+  if (boot) { pend = keysOf(boot.P); at = String(boot.at || ''); base = String(boot.srv || ''); }
+  for (var i2 = 0; i2 < NAMES.length; i2++) srv[NAMES[i2]] = has(pend, NAMES[i2]) ? doc[NAMES[i2]] : cur[NAMES[i2]];
+
+  function now(){
+    var t = new Date();
+    function z(n){ return (n < 10 ? '0' : '') + n; }
+    return t.getFullYear() + '-' + z(t.getMonth() + 1) + '-' + z(t.getDate()) + 'T' + z(t.getHours()) + ':' + z(t.getMinutes()) + ':' + z(t.getSeconds());
+  }
+  function save(){
+    try {
+      localStorage.setItem(K, JSON.stringify({theme: cur.theme, fz_desk: cur.fz_desk, fz_phone: cur.fz_phone, pending: pend.slice(), at: at, srv: base}));
+    } catch (e) { /* 저장소를 못 쓴다 — 이 창에서만 */ }
+  }
+  function scheme(t){
+    if (t === THEMES[0][0]) return mqDark && mqDark.matches ? 'dark' : 'light';
+    return LIGHT.indexOf(t) >= 0 ? 'light' : 'dark';
+  }
+  /* 앱 창 색 — 서버(`view.theme_color`)와 같은 꼴: 터미널 테마는 그 팔레트 `--surface` 한 줄, 「기본」은 OS 밝음·어두움 두 줄
+     (`ui.THEME_COLORS`). 같으면 건드리지 않는다 */
+  function tint(){
+    try {
+      var want = SURFACE[cur.theme] ? [[SURFACE[cur.theme], '']] : [[TINT[0], '(prefers-color-scheme:light)'], [TINT[1], '(prefers-color-scheme:dark)']];
+      var ms = Array.prototype.slice.call(D.querySelectorAll('meta[name="theme-color"]')), same = ms.length === want.length;
+      for (var i = 0; same && i < ms.length; i++) same = ms[i].getAttribute('content') === want[i][0] && (ms[i].getAttribute('media') || '') === want[i][1];
+      if (same || !D.head) return;
+      for (var j = 0; j < ms.length; j++) ms[j].remove();
+      for (var w = 0; w < want.length; w++) {
+        var m = D.createElement('meta');
+        m.setAttribute('name', 'theme-color');
+        m.setAttribute('content', want[w][0]);
+        if (want[w][1]) m.setAttribute('media', want[w][1]);
+        D.head.appendChild(m);
+      }
+    } catch (e) { /* 머리를 못 쓴다(가짜 문서) */ }
+  }
+  /* 곱 토큰(판 2) — 고른 px ÷ `DEF` 를 소수 여섯째 자리까지, 꼬리 0 없이(14 → "1", 16 → "1.142857"). 머리 인라인
+     (`view.boot_script`)이 같은 셈을 따로 든다(이 스크립트보다 먼저 돈다) */
+  function uz(px){ return '' + Math.round(px / DEF * 1e6) / 1e6; }
+  /* 뿌리 글자 크기 — `--fz`(대화 면 `talk.css` 가 쓴다)와 `--uz`·`--uzr`(셸 CSS 의 `calc(Npx * var(--uz, 1))` — `--uzr` 는 틀이
+     되돌리지 않는 값), 큰 글자(`BIG` 이상)면 `data-big` */
+  function rootFz(px){
+    try {
+      var z = uz(px);
+      R.style.setProperty('--fz', px + 'px');
+      R.style.setProperty('--uz', z);
+      R.style.setProperty('--uzr', z);
+      if (px >= BIG) R.setAttribute('data-big', ''); else R.removeAttribute('data-big');
+    } catch (e) { /* 뿌리를 못 쓴다 */ }
+  }
+  function apply(){
+    try { R.setAttribute('data-theme', cur.theme); R.setAttribute('data-scheme', scheme(cur.theme)); } catch (e) { /* 뿌리를 못 쓴다 */ }
+    rootFz(cur[fzKey()]);
+    tint();
+  }
+
+  /* 알림 — 보내는 동안은 실패로 알리지 않는다(판·시트의 실패 줄이 저장마다 깜빡이지 않게). 실패가 남으면 다 돌아온 뒤에 알린다 */
+  var subs = [], flying = 0, inKey = {}, dirty = {};
+  function get(){
+    return {theme: cur.theme, fz: cur[fzKey()], fz_desk: cur.fz_desk, fz_phone: cur.fz_phone, phone: phone(), pending: pend.length > 0 && flying === 0};
+  }
+  function tell(){
+    var g = get(), s = subs.slice();
+    for (var i = 0; i < s.length; i++) { try { s[i](g); } catch (e) { /* 구독자 하나가 던져도 나머지는 받는다 */ } }
+  }
+  function on(fn){
+    subs.push(fn);
+    return function(){ var i = subs.indexOf(fn); if (i >= 0) subs.splice(i, 1); };
+  }
+
+  /* 토큰 — 화면이 이미 싣는 자리(마킹 단추·조수 단추·몸의 `data-token`, 저장소 고르개, 폼 숨은 칸). 보낼 때 읽는다 */
+  function token(){
+    var e = D.querySelector('.topmark[data-token]') || D.querySelector('[data-token]');
+    if (e) return e.getAttribute('data-token') || '';
+    e = D.querySelector('[data-scope-token]');
+    if (e) return e.getAttribute('data-scope-token') || '';
+    e = D.querySelector('input[name=token]');
+    return e ? e.value || '' : '';
+  }
+  function done(){
+    if (--flying > 0) return;
+    save();
+    tell();
+  }
+  /* 키마다 보내는 요청은 하나다 — 보내는 중에 또 바뀌면 표만 해 두고(`dirty`), 돌아오면 마지막 값을 한 번 더 보낸다. 그래야 서버에
+     닿는 차례가 바꾼 차례와 같아 옛 값이 나중에 닿아 이기는 일이 없다. 남았다는 답은 빈 204 하나다(바로 남기기 표식
+     `_live=1`, `settings_page.LIVE_MARKER`) — 도메인 길의 로그인 만료(302 → `opaqueredirect`)·DB 오류(5xx)·그 밖은 실패다 */
+  function post(k){
+    if (inKey[k]) { dirty[k] = true; return; }
+    var v = cur[k], at0 = attr('data-view-save'), tk = token(), body = {token: tk, _live: '1'};
+    body[FIELD[k]] = String(v);
+    flying++; inKey[k] = true;
+    function end(good){
+      inKey[k] = false;
+      if (good) { srv[k] = v; if (cur[k] === v) cut(pend, k); } else add(pend, k);
+      if (dirty[k]) { dirty[k] = false; if (!good || cur[k] !== srv[k]) post(k); }
+      done();
+    }
+    /* 저장 주소·토큰이 없으면 보내 봐야 403 이다 — 보내지 않고 실패로 둔다(값은 이 기기에, 키는 남은 목록에) */
+    if (!at0 || !tk || typeof fetch !== 'function') { Promise.resolve().then(function(){ end(false); }); return; }
+    var r0;
+    try {
+      r0 = fetch(at0, {method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', body: new URLSearchParams(body)});
+    } catch (e) { r0 = Promise.reject(e); }
+    Promise.resolve(r0).then(function(r){ end(!!r && r.status === 204); }, function(){ end(false); });
+  }
+  /* 보낸다 — `must` 키(방금 바꾼 것·옮긴 것)와, 남은 키 가운데 보내는 중이 아니고 서버와 다른 것(서버와 같아졌으면 목록에서만 뺀다).
+     남은 목록 밖의 키는 보내지 않는다 — 그 키는 다른 기기가 바꿨을 수 있다. 새로 바꾼 것이 있으면 보내기 전에 목록과 `at` 을 남긴다 */
+  function flush(must){
+    var send = [], cut0 = false;
+    for (var i = 0; i < NAMES.length; i++) {
+      var k = NAMES[i];
+      if (has(must, k)) send.push(k);
+      else if (has(pend, k) && !inKey[k]) { if (cur[k] !== srv[k]) send.push(k); else { cut(pend, k); cut0 = true; } }
+    }
+    if (!send.length) {
+      if (cut0) { save(); tell(); }
+      return;
+    }
+    for (var j = 0; j < send.length; j++) add(pend, send[j]);
+    if (must.length) at = now();
+    save();
+    for (var m = 0; m < send.length; m++) post(send[m]);
+    tell();
+  }
+  function put(k, v){
+    if (!ok(k, v) || cur[k] === v) return;
+    cur[k] = v;
+    apply();
+    flush([k]);
+  }
+
+  /* 판(작업 4)이 아래에서 이 물건에 여닫기(`openPanel`·`closePanel`)와 꼬리 글(`sum`)을 더한다 */
+  var api = {
+    THEMES: THEMES, STEPS: STEPS, DEF: DEF, BIG: BIG,
+    pct: function(px){ return Math.round(px / DEF * 100); },
+    uz: uz,
+    get: get, on: on,
+    setTheme: function(v){ put('theme', v); },
+    setFz: function(px){ put(fzKey(), +px); },
+    /* 키를 골라 건다(설정 화면 「보기」 카드, 작업 5) — `view.theme`·`view.fz_desk`·`view.fz_phone`. 뿌리에 걸리는 것은 테마와 지금 꼴의
+       크기뿐이라 다른 꼴의 크기는 값만 바뀌고 남는다. 모르는 키·값은 버린다 */
+    setKey: function(key, v){
+      var k = String(key || '').replace(/^view\./, '');
+      if (('view.' + k) !== key || NAMES.indexOf(k) < 0) return;
+      put(k, k === 'theme' ? String(v) : +v);
+    },
+    step: function(d){
+      var i = STEPS.indexOf(cur[fzKey()]), j = Math.max(0, Math.min(STEPS.length - 1, (i < 0 ? STEPS.indexOf(DEF) : i) + (d < 0 ? -1 : 1)));
+      put(fzKey(), STEPS[j]);
+    },
+    retry: function(){ flush([]); },
+    /* 전역 키(판 2 작업 5, 판단 15·16·28) — 한 단계 바꾸고 알약 「글자 nn% · 모든 화면」을 1초 띄운다. 끝 단계에서도 띄운다(더 못 간다는
+       것이 보인다). 판 안 단추는 `step` 이라 알약이 없다(판단 28 — 판의 백분율 글이 바뀐다) */
+    bump: function(d){ api.step(d); pill(); }
+  };
+  window.wdView = api;
+
+  /* 크기 알약(판 2 작업 5, 판단 16·28·37) — 본문 칸 가로 가운데(머리 줄 `.top` 상자의 가운데 — 레일 오른쪽 칸), 위 80px·폰 머리 꼴이면
+     64px(CSS `.vzpill`). 틀이라 `--uz:1` 에 제 글자 크기다. 알림 자리(`role=status`)는 처음 쓸 때 몸에 세우고, 글은 다음 차례에 넣어 화면
+     읽기 프로그램이 바뀜으로 읽는다. 1초 뒤 글을 비우면 CSS 가 숨긴다 */
+  var PILL_MS = 1000, pillEl = null, pillT = 0;
+  function pill(){
+    try {
+      if (!D.body) return;
+      if (!pillEl || !pillEl.isConnected) {
+        pillEl = D.createElement('div');
+        pillEl.className = 'vzpill';
+        pillEl.setAttribute('role', 'status');
+        D.body.appendChild(pillEl);
+      }
+      var top = D.querySelector('body > .top') || D.querySelector('.top'), r = top && top.getBoundingClientRect ? top.getBoundingClientRect() : null;
+      pillEl.style.left = Math.round(r && r.width ? r.left + r.width / 2 : (window.innerWidth || 0) / 2) + 'px';
+      var t = '글자 ' + api.pct(get().fz) + '% · 모든 화면', el = pillEl;
+      clearTimeout(pillT);
+      setTimeout(function(){ el.textContent = t; }, 0);
+      pillT = setTimeout(function(){ el.textContent = ''; }, PILL_MS);
+    } catch (e) { /* 몸을 못 쓴다(가짜 문서) */ }
+  }
+
+  /* 옛 값 옮기기(판단 25) — 행이 없는 키만, 두 옛 키는 늘 지운다. 단계 밖 옛 크기(예 15)와 모르는 옛 테마는 올리지 않고 버린다 */
+  var unset = ' ' + (attr('data-view-unset') || '') + ' ', moved = [];
+  var oldFz = +load('talk:fz'), oldTh = load('talk:theme'), fk = fzKey();
+  if (okFz(oldFz) && unset.indexOf(' view.' + fk + ' ') >= 0) { cur[fk] = oldFz; moved.push(fk); }
+  if (okTheme(oldTh) && unset.indexOf(' view.theme ') >= 0) { cur.theme = oldTh; moved.push('theme'); }
+  drop('talk:fz');
+  drop('talk:theme');
+  if (moved.length) apply(); else tint();   /* 앱 창 색 — 인라인이 기기 값을 걸었으면 문서가 낸 색과 다르다 */
+  /* 시작 때 다시 남기기는 맨 위 창 하나만 — 셸 문서와 칸(iframe) 문서가 저마다 같은 값을 보내지 않게. 옮긴 값은 옛 키를 먼저 지운
+     문서 하나만 갖고 있으니 어느 창이든 보낸다 */
+  var topWin = false;
+  try { topWin = window.top === window; } catch (e) { topWin = false; }
+  if (moved.length || (pend.length && topWin)) flush(moved);
+
+  /* 다른 창(판단 23) — 같은 값으로 맞추고 알린다(남기지 않는다). 그 창의 남은 목록 밖 키는 서버 값이다 — 그 창이 남긴 키는 이 창의
+     목록에서도 빠진다. 뒤로가기 캐시에서 되살아난 창(`pageshow` 의 `persisted`)은 얼어 있던 동안의 `storage` 를 못 받았으니 `wd.view` 를
+     다시 읽는다 */
+  function adopt(q){
+    if (!q) return;
+    var qp = keysOf(q.pending);
+    for (var i = 0; i < NAMES.length; i++) {
+      var n = NAMES[i], v = val(q, n);
+      if (ok(n, v)) { cur[n] = v; if (!has(qp, n)) srv[n] = v; }
+    }
+    pend = qp;
+    for (var j = 0; j < NAMES.length; j++) if (inKey[NAMES[j]]) add(pend, NAMES[j]);   /* 이 창이 보내는 중인 키는 돌아와서 정한다 */
+    if (q.at) at = String(q.at);
+    if (q.srv) base = String(q.srv);
+    apply();
+    tell();
+  }
+  try {
+    window.addEventListener('storage', function(e){ if (e && e.key === K) adopt(parse(e.newValue)); });
+    window.addEventListener('pageshow', function(e){ if (e && e.persisted) adopt(parse(load(K))); });
+  } catch (e) { /* 창 듣개를 못 단다 */ }
+  /* 기기 꼴(판단 38) — 창 크기 바꿈·태블릿 돌림에 그 자리에서 다른 꼴의 크기로 */
+  function form(){ apply(); tell(); }
+  try {
+    if (mqPhone) { if (mqPhone.addEventListener) mqPhone.addEventListener('change', form); else if (mqPhone.addListener) mqPhone.addListener(form); }
+  } catch (e) { /* 질의 듣개를 못 단다 */ }
+  /* ── 보기 설정 판(작업 4, 판단 10·11·12·15·26·30·39) ─────────────────────────────────────────────────────────
+     입구는 셋이다 — 레일·드로어 바닥 묶음 줄(`ui._view_row`), 폰 메뉴 시트 줄(`web/sheet.js` `viewHtml`), 대화 면 머리 단추(작업 6이
+     `openPanel(단추)` 를 부른다). 판 꼴은 `panelHtml` 하나다: 데스크톱·드로어는 `.vpop` 겹판(레일·드로어 오른쪽 8px, 연 줄과 바닥을
+     맞춘다 — 그 밖의 단추면 단추 아래), 폰은 셸 상세 시트(`esqSheet.open`)에 싣고 한 걸음(`esqSheet.step`)을 쌓아 뒤로 가기가 메뉴로
+     돌아온다(`web/scope.js` 의 시트 길과 같다). 키 — 열면 「글자 작게」로, 판 안 Tab 은 판 안을 돈다, 테마는 라디오 묶음이라 화살표·
+     Home·End 로 고르며 바로 건다, Esc 는 판을 닫고 연 줄로(드로어면 다음 Esc 가 드로어를 닫는 길 그대로). */
+  var pop = null, opener = null, sheetOn = false, stepped = false, uid = 0;
+  function nameOf(v){ for (var i = 0; i < THEMES.length; i++) if (THEMES[i][0] === v) return THEMES[i][1]; return THEMES[0][1]; }
+  function sum(){ var g = get(); return api.pct(g.fz) + '% · ' + nameOf(g.theme); }
+  function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
+  function ic(n){ return '<span class="msr" aria-hidden="true">' + n + '</span>'; }
+  function each(sel, fn, from){ try { Array.prototype.forEach.call((from || D).querySelectorAll(sel), fn); } catch (e) { /* 문서가 없다 */ } }
+  function swatch(v){ return '<span class="vsw" data-sw="' + v + '"><i></i><i></i></span>'; }
+  /* 테마 라디오 열 줄 — 판과 대화 면 보기 설정 시트(작업 6, `web/talkmenu.js` `viewHtml`)가 같은 꼴을 쓴다. `cur` 는 고른 값(그 줄이
+     `aria-checked` 와 자판 자리를 쥔다 — 모르는 값이면 첫 줄이 자판 자리), `attr(값)` 은 줄마다 붙일 속성 글(없으면 판의 `data-vtheme`).
+     묶음(`.vthl[role=radiogroup]`)과 이름은 부르는 쪽이 감싼다 */
+  function themeRows(cur, attr){
+    var rows = '', any = okTheme(cur);
+    for (var i = 0; i < THEMES.length; i++) {
+      var t = THEMES[i], name = t[2] ? t[1] + ' — ' + t[2] : t[1], on = t[0] === cur;
+      rows += '<button type="button" class="vthi" role="radio" aria-checked="' + on + '" tabindex="' + (on || (!any && !i) ? 0 : -1) +
+        '" aria-label="' + esc(name) + '" ' + (attr ? attr(t[0]) : 'data-vtheme="' + t[0] + '"') + '>' +
+        '<span class="vswb" aria-hidden="true">' + (i ? swatch(t[0]) : swatch('light') + swatch('dark')) + '</span>' +
+        '<span class="vthn">' + esc(t[1]) + (t[2] ? '<span class="vths">' + esc(t[2]) + '</span>' : '') + '</span>' +
+        '<span class="msr vck" aria-hidden="true">check</span></button>';
+    }
+    return rows;
+  }
+  /* tail — 판 끝에 더 싣는 글(대화 면이 연 판의 「새 창으로 열기」, 작업 6). 부르는 쪽이 지은 HTML 이다.
+     키 줄(판 2 작업 5, 판단 15) — 전역 키 `-`·`=` 는 키 층(`web/keys.js`)이 받는다. 키 층은 단축키를 켰을 때만 실리니(`ui.hotkeys_on`)
+     그 표(`window._keyActs`)가 있을 때만 적는다. 폰 시트(`ph`)에는 적지 않는다 — 글쇠가 없다(시안 `.touch .vkeys`) */
+  function panelHtml(ph, tail){
+    var id = 'vthl' + (++uid), rows = themeRows(cur.theme);
+    return '<div class="vpanel' + (ph ? ' vph' : '') + '" data-vpanel><div class="vhd">' +
+      (ph ? '<button type="button" class="vib" data-vback aria-label="메뉴로" title="메뉴로">' + ic('chevron_left') + '</button>' : '') +
+      '<b class="vht">보기 설정</b><button type="button" class="vib" ' + (ph ? 'data-close="1"' : 'data-vclose') +
+      ' aria-label="닫기" title="닫기 (Esc)">' + ic('close') + '</button></div>' +
+      '<div class="vstat" role="alert" data-vstat hidden>' + ic('report_problem') +
+      '<span class="vst">이 기기에는 걸었다. 관제소에 남기지 못해 다른 기기는 지금 값 그대로다.</span>' +
+      '<button type="button" class="btn ghost sm" data-vretry>다시 남기기</button></div>' +
+      '<div class="vf"><div class="vl" data-vdev></div><div class="vz" role="group" aria-label="글자 크기">' +
+      '<button type="button" class="vzb" data-vstep="-1" aria-label="글자 작게" title="글자 작게">' + ic('remove') + '</button>' +
+      '<button type="button" class="vzb vpct" data-vstep="0" data-vpct title="기본 크기로"></button>' +
+      '<button type="button" class="vzb" data-vstep="1" aria-label="글자 크게" title="글자 크게">' + ic('add') + '</button></div></div>' +
+      '<div class="vf"><div class="vl" id="' + id + '">테마</div><div class="vthl" role="radiogroup" aria-labelledby="' + id + '">' + rows + '</div></div>' +
+      (!ph && window._keyActs ? '<p class="vkeys">글 칸 밖 어디서나 <kbd>-</kbd> 작게 · <kbd>=</kbd> 크게</p>' : '') +
+      '<a class="vgo" href="' + esc((window.WD_BASE || '') + '/settings#sec-g-view') + '">설정 화면에서 보기</a>' + (tail || '') + '</div>';
+  }
+  /* 열린 판 몸 — 겹판이거나 셸 시트 안 */
+  function box(){
+    if (pop) return pop;
+    if (!sheetOn) return null;
+    try { return D.querySelector('.sheet [data-vpanel]'); } catch (e) { return null; }
+  }
+  function paint(){
+    var g = get(), s = sum(), t = '보기 설정 — ' + s + ' (관제소 전체)' + (g.pending ? ' · 관제소에 남기지 못했다' : '');
+    each('[data-view-sum]', function(e){ e.textContent = s; });
+    each('.drview, .sview', function(b){
+      b.classList.toggle('vbad', !!g.pending);
+      if (b.classList.contains('drview')) { b.setAttribute('data-tip', t); b.setAttribute('title', t); }
+    });
+    var p = box();
+    if (!p) return;
+    var pc = api.pct(g.fz) + '%', i = STEPS.indexOf(g.fz);
+    each('[data-vdev]', function(e){ e.textContent = '글자 크기 — ' + (g.phone ? '폰' : '데스크톱') + ' · 모든 화면'; }, p);
+    each('[data-vpct]', function(e){ e.textContent = pc; e.setAttribute('aria-label', '글자 크기 ' + pc + ', 누르면 기본 크기로'); }, p);
+    each('[data-vstep="-1"]', function(e){ e.setAttribute('aria-disabled', i <= 0 ? 'true' : 'false'); }, p);
+    each('[data-vstep="1"]', function(e){ e.setAttribute('aria-disabled', i >= STEPS.length - 1 ? 'true' : 'false'); }, p);
+    each('[data-vtheme]', function(e){
+      var on = e.getAttribute('data-vtheme') === g.theme;
+      e.setAttribute('aria-checked', on ? 'true' : 'false');
+      e.tabIndex = on ? 0 : -1;
+    }, p);
+    each('[data-vstat]', function(e){ e.hidden = !g.pending; }, p);
+  }
+  /* 여닫힘 표시 — 레일·드로어 줄과, 판을 연 단추가 `aria-expanded` 를 들었으면 그 단추(대화 면 머리 단추) */
+  function expanded(on){
+    each('.drview', function(b){ b.setAttribute('aria-expanded', on ? 'true' : 'false'); });
+    if (opener && opener.hasAttribute && opener.hasAttribute('aria-expanded')) opener.setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+  /* 보이는 자리인가 — 닫힌 드로어는 자리(rect)가 있어도 `visibility:hidden` 이라 포커스를 못 받는다 */
+  function shown(el){
+    if (!el || el.isConnected === false || !(el.getClientRects && el.getClientRects().length)) return false;
+    try { return getComputedStyle(el).visibility !== 'hidden'; } catch (e) { return true; }
+  }
+  function first(){
+    var p = box(), f = p && p.querySelector('[data-vstep="-1"]');
+    if (f) f.focus({preventScroll: true});
+  }
+  /* 겹판 자리 — 레일·드로어 줄이면 그 상자 오른쪽 8px 에 줄과 바닥을 맞추고, 그 밖의 단추면 단추 아래(넘치면 위) */
+  function place(){
+    if (!pop || !opener || !opener.getBoundingClientRect) return;
+    var a = opener.getBoundingClientRect(), side = opener.closest && opener.closest('aside.drawer');
+    var w = pop.offsetWidth, h = pop.offsetHeight, W = window.innerWidth, H = window.innerHeight, x, y;
+    /* 드로어는 열리며 미끄러져 들어온다(transform) — 상자의 놓인 자리(`offset*`, transform 밖)로 잰다 */
+    if (side) { x = side.offsetLeft + side.offsetWidth + 8; y = a.bottom - h; }
+    else { x = a.left; y = a.bottom + 4; if (y + h > H - 8) y = a.top - h - 4; }
+    pop.style.left = Math.round(Math.max(8, Math.min(x, W - w - 8))) + 'px';
+    pop.style.top = Math.round(Math.max(8, Math.min(y, H - h - 8))) + 'px';
+  }
+  function open(from, tail){
+    opener = from || null;
+    var S = window.esqSheet;
+    if (mqPhone && mqPhone.matches && S) {
+      sheetOn = true; stepped = false;
+      S.open(panelHtml(true, tail), {label: '보기 설정', onClose: function(){ sheetOn = false; stepped = false; }});
+      /* 한 걸음 — 뒤로 가기(와 머리 「‹」)가 시트를 닫지 않고 메뉴로 돌아온다 */
+      stepped = !!(S.step && S.step(function(){ sheetOn = false; stepped = false; S.menu(); refocus(); }));
+    } else {
+      pop = D.createElement('div');
+      pop.className = 'vpop';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', '보기 설정');
+      pop.innerHTML = panelHtml(false, tail);
+      D.body.appendChild(pop);
+      expanded(true);
+    }
+    paint();
+    place();
+    first();
+  }
+  /* 메뉴로 돌아오면 「보기 설정」 줄로 */
+  function refocus(){ var r = D.querySelector('.sheet .sview'); if (r) r.focus({preventScroll: true}); }
+  /* stay — 포커스를 옮기지 않는다(판 밖 누름). 그 밖(Esc·닫기·여는 줄 다시 누름·드로어 닫힘·폭 바뀜)은 연 자리로 돌려주고, 연 자리가
+     안 보이거나 사라지는 중이면(`lost` — 닫히는 드로어는 미끄러지는 동안 아직 보인다) 메뉴 토글(`#mtog` — 드로어 Esc 가 돌려주는 자리와 같다)로 */
+  function close(stay, lost){
+    var back = opener;
+    if (pop) { if (pop.parentNode) pop.parentNode.removeChild(pop); pop = null; expanded(false); }
+    else if (sheetOn) { sheetOn = false; if (window.esqSheet && window.esqSheet.isOpen()) window.esqSheet.close(); }
+    opener = null;
+    if (stay === true) return;
+    if (!lost && shown(back)) back.focus({preventScroll: true});
+    if (!back || D.activeElement !== back) { var m = D.getElementById('mtog'); if (m) m.focus({preventScroll: true}); }
+  }
+  api.sum = sum;
+  /* `data-view-open` 이 아닌 단추가 부르는 길(대화 면 머리 단추, 작업 6) — 다시 누름 닫기는 부르는 쪽이 `opener()` 로 가린다.
+     연 단추 위 누름은 판 밖 누름으로 치지 않는다(아래 `onClick`) — 그 단추의 제 듣개가 닫을지 정한다 */
+  api.openPanel = function(anchor, tail){ if (box()) close(true); open(anchor, tail); };
+  api.closePanel = function(){ close(); };
+  api.opener = function(){ return box() ? opener : null; };
+  api.themeRows = themeRows;
+
+  function onClick(e){
+    if (e.defaultPrevented || !e.target || !e.target.closest) return;
+    var t = e.target, p = box(), o = t.closest('[data-view-open]'), x;
+    if (o && !(p && p.contains(o))) {
+      if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault(); e.stopPropagation();
+      if (pop && opener === o) { close(); return; }
+      if (p) close(true);
+      open(o);
+      return;
+    }
+    if (!p) return;
+    if (!p.contains(t)) {                                      /* 겹판 밖 누름은 닫는다 — 포커스는 누른 자리에 */
+      if (pop && !(opener && opener.contains && opener.contains(t))) close(true);
+      return;
+    }
+    if ((x = t.closest('[data-vstep]'))) {
+      if (x.getAttribute('aria-disabled') === 'true') return;
+      var d = +x.getAttribute('data-vstep');
+      if (d) api.step(d); else api.setFz(DEF);
+      return;
+    }
+    if ((x = t.closest('[data-vtheme]'))) { api.setTheme(x.getAttribute('data-vtheme')); x.focus({preventScroll: true}); return; }
+    if (t.closest('[data-vretry]')) { api.retry(); return; }
+    if (t.closest('[data-vclose]')) { close(); return; }
+    if (t.closest('[data-vback]')) {
+      e.preventDefault();
+      if (stepped) history.back(); else if (window.esqSheet) { sheetOn = false; window.esqSheet.menu(); refocus(); }
+    }
+  }
+  /* 판 안의 키 — 캡처로 받아 화면 키(j/k·화살표·글자)에 새지 않게 한다 */
+  function onKey(e){
+    var p = box();
+    if (!p || e.isComposing) return;
+    var t = e.target, mod = e.ctrlKey || e.metaKey || e.altKey;
+    if (e.key === 'Escape') {
+      /* 폰 시트는 셸 시트가 닫는다(상세 시트 Esc). 앞 층이 받은 Esc 는 비킨다 */
+      if (!pop || e.defaultPrevented || mod) return;
+      e.preventDefault(); e.stopPropagation();
+      close();
+      return;
+    }
+    if (mod || !t || !p.contains(t)) return;
+    var r = t.closest && t.closest('[data-vtheme]');
+    if (r && /^(ArrowDown|ArrowUp|ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
+      var list = Array.prototype.slice.call(p.querySelectorAll('[data-vtheme]')), i = list.indexOf(r), n = list.length;
+      var j = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (/Down|Right/.test(e.key) ? 1 : -1) + n) % n;
+      e.preventDefault(); e.stopPropagation();
+      api.setTheme(list[j].getAttribute('data-vtheme'));
+      list[j].focus({preventScroll: true});
+      return;
+    }
+    if (e.key === 'Tab' && pop) {
+      var f = Array.prototype.filter.call(pop.querySelectorAll('button, a[href]'), function(x){ return x.tabIndex >= 0 && shown(x); });
+      if (f.length) {
+        var k = f.indexOf(t);
+        e.preventDefault(); e.stopPropagation();
+        f[e.shiftKey ? (k <= 0 ? f.length - 1 : k - 1) : (k < 0 || k === f.length - 1 ? 0 : k + 1)].focus();
+      }
+      return;
+    }
+    if (e.key.length === 1 || e.key === 'Enter') e.stopPropagation();   /* Enter·Space 는 단추의 제 누름이다 */
+  }
+  on(paint);
+  try {
+    paint();
+    /* 누름은 문서가 다 실린 뒤에 건다 — 셸 시트(sheet.js)의 캡처가 먼저 돌아 시트 막을 눌러 닫은 손가락의 뒤따르는 click 을 먹은 것
+       (`defaultPrevented`)을 여기서 열지 않는다(web/scope.js 와 같다) */
+    if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', function(){ D.addEventListener('click', onClick, true); });
+    else D.addEventListener('click', onClick, true);
+    D.addEventListener('keydown', onKey, true);
+    /* 드로어가 닫히면(스크림·메뉴 단추) 그 오른쪽 판도 닫는다 */
+    D.addEventListener('change', function(e){ if (pop && e.target && e.target.id === 'mtog' && !e.target.checked) close(false, true); });
+    /* 폭이 1180 을 넘나들어 연 줄이 사라졌으면(레일 → 닫힌 드로어) 판을 닫는다 — 아니면 자리만 다시 잰다. 닫힌 드로어는 미끄러져 나가는
+       동안 아직 보여서 폭과 토글로 가린다 */
+    var mqRail = mm('(min-width:1180px)');
+    window.addEventListener('resize', function(){
+      if (!pop) return;
+      var mt = D.getElementById('mtog'), gone = !!(opener && opener.closest && opener.closest('aside.drawer')) &&
+        !(mqRail && mqRail.matches) && !(mt && mt.checked);
+      if (gone || !shown(opener)) close(false, true); else place();
+    });
+    if (mqPhone) {
+      var shut = function(){ if (pop) close(true); };
+      if (mqPhone.addEventListener) mqPhone.addEventListener('change', shut); else if (mqPhone.addListener) mqPhone.addListener(shut);
+    }
+  } catch (e) { /* 문서·창 듣개를 못 단다(가짜 문서) */ }
+})();

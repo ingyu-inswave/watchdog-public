@@ -249,8 +249,11 @@ def gate_html(key, spec, normal, band, hosts, lane_ans, now, *, normal_text="", 
     `normal_text`·`pace` 는 부르는 쪽이 `merge_rows` 로 고른 글이다(이 모듈은 `merge_rows` 를 import 하지 않는다)."""
     value = f"{merge_band.dur(band.get('elapsed_sec'))}째 / {normal_text}" if band else normal_text
     tool = str(((spec or {}).get("gate") or ["?"])[0])
-    bits = [tool] + ([hosts["long"]] if (hosts or {}).get("long") else []) + [
-        f"시한 {merge_band.dur(merge_worker.repo_gate_budget(key))}"]
+    quick = (spec or {}).get("quick")
+    limits = ([f"{merge_worker.QUICK_WHAT} 시한 {merge_band.dur(quick['timeout'])}",
+               f"전체 시험 시한 {merge_band.dur(merge_worker.gate_timeout(spec))}"] if quick
+              else [f"시한 {merge_band.dur(merge_worker.repo_gate_budget(key))}"])
+    bits = [tool] + ([hosts["long"]] if (hosts or {}).get("long") else []) + limits
     return step("run" if band else "", "머지 게이트", value,
                 _meta(" · ".join(bits)) + _stages_html(spec, normal, band, pace) + _bars_html(normal, lane_ans, now))
 

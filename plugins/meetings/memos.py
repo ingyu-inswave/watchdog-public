@@ -19,11 +19,12 @@ import prompt_pieces
 import repos
 import tracker
 import ui
+import wdhome
 from mdrender import md_html
 from config import OPS_SVC_BASE
 
 MEMOS_DIR = os.environ.get(
-    "WATCHDOG_MEMOS_DIR", os.path.expanduser("~/.watchdog/memos"))
+    "WATCHDOG_MEMOS_DIR", wdhome.path("memos"))
 ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}(-[a-z0-9-]+)?\Z")
 
 
@@ -113,7 +114,7 @@ PROMPT = """Read {d}/raw.txt — a Korean STT transcript of a short personal voi
 memo (single speaker: the user) titled "{title}".
 
 1. Write the cleaned-up memo to {d}/notes.md, in Korean:
-   - Fix STT misrecognitions from context. Also read ~/.watchdog/stt-glossary.tsv
+   - Fix STT misrecognitions from context. Also read {glossary}
      if it exists (tab-separated "오인식<TAB>교정" pairs, user-confirmed) and
      apply those corrections with priority — they override guesses.
    - Remove fillers (음, 어, 그니까…), false starts and repetitions; polish into
@@ -146,10 +147,10 @@ def launch(mid):
     title = meta.get("title", "음성 메모").replace('"', "")
     # 제목은 사람 글이다 — 실행기의 채우기가 그 속 `{wd_…}` 를 바꾸지 않게 감싼다(이슈 #1153)
     title = prompt_pieces.protect(title)
-    prompt = PROMPT.format(d=d, title=title, notify_done=prompt_pieces.notify_cmd(
+    prompt = PROMPT.format(d=d, title=title, glossary=meetings.GLOSSARY, notify_done=prompt_pieces.notify_cmd(
         "메모 정리: <subject>", url=f"{OPS_SVC_BASE}/memos/{mid}"))
     # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(meetings 실측)
-    # — 등록 저장소 자리에서 띄우고 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
+    # — 저장소 없는 세션이라 중립 작업 폴더에서 띄우고(이슈 #20179) 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
     # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). opus 지정(기본 Fable 회피,
     # 사용자 지시)·once(잔류 tmux 세션 누적 방지) 도 meetings 와 같은 판단.
     try:

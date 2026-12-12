@@ -142,7 +142,7 @@ def test_linkify_trailing_punct_and_quotes():
 def test_mine_rows_buttons(conn):
     dispose = _mk(conn, "위임 대기", tags=tracker.DISPOSE_HOLD_TAG)
     nolaunch = _mk(conn, "사람이 띄울", tags=tracker.NO_LAUNCH_TAG, owner="claude")
-    me = _mk(conn, "내가 할 이슈", owner="me")
+    me = _mk(conn, "내가 할 이슈", owner="me", tags="기술지원")    # 기술지원 아닌 「내가 함」은 걷힌다(#20152)
     page = todos.render_page("tok")
     row = _row_html(page, f"mine-{dispose}")
     assert "<b>판정할 차례</b>" in row and "판정" in row
@@ -228,7 +228,7 @@ def test_skeleton_section_failure_isolated(conn, monkeypatch):
 
 
 def test_todo_section_failure_isolated(conn, monkeypatch):
-    _mk(conn, "내가 함", owner="me")
+    _mk(conn, "내가 함", owner="me", tags="기술지원")
 
     def boom(*a, **k):
         raise RuntimeError("할 일 조회 실패")
@@ -373,3 +373,35 @@ def test_no_place_head_count_uses_the_row_predicate(conn):
     words = sec.count('class="td-npw"')
     m = re.search(r'주소 없는 줄 (\d+) — ', sec)
     assert words == 2 and m and int(m.group(1)) == words
+
+
+def test_mine_tail_line(conn):
+    """#20152 판 1 — 걷은 「내가 함」 수를 묶음 끝 줄로 잇는다(링크는 이슈 목록 「내가 할 일」 탭). 걷은 것이 없으면 줄이 없고,
+    걷은 뒤 행이 0 이어도 끝 줄이 있으면 묶음이 선다. 갈래 띠의 수는 걷은 뒤 행 수다."""
+    tail = '<a href="/issues?t=mine">직접 맡은 일 1건 — 이슈에서</a>'
+    a = _mk(conn, "직접 맡은 일", owner="me")
+    page = todos.render_page("tok")
+    assert 'id="td-mine"' in page                                    # 행 0 이어도 끝 줄로 선다
+    mine = page[page.index('id="td-mine"'):]
+    assert tail in mine and f'data-key="mine-{a}"' not in page
+    assert 'id="td-h-mine">내 차례 이슈</h2><span class="td-n num">0</span>' in mine
+    assert 'data-kinds="' in page and "mine" in re.search(r'data-zero data-kinds="([^"]*)"', page).group(1)   # 띠 수 0
+    b = _mk(conn, "가나은행 현장", owner="me", tags="기술지원")
+    nolaunch = _mk(conn, "사람이 띄울", tags=tracker.NO_LAUNCH_TAG, owner="claude")
+    page = todos.render_page("tok")
+    mine = page[page.index('id="td-mine"'):]
+    assert tail in mine and 'id="td-h-mine">내 차례 이슈</h2><span class="td-n num">2</span>' in mine
+    keys = [re.search(r'data-key="([^"]+)"', r).group(1) for r in _rows(page) if 'data-kind="mine"' in r]
+    assert keys == [f"mine-{nolaunch}", f"mine-{b}"]
+    # 갈래 띠 — 「내 차례 이슈」 수는 걷은 뒤 행 수(2)
+    assert 'aria-label="내 차례 이슈 2건 — 그 묶음으로"' in page
+    # 걷은 것이 없으면 끝 줄이 없다
+    tracker.update(conn, a, state="done")
+    page = todos.render_page("tok")
+    assert "직접 맡은 일" not in page
+
+
+def test_mine_tail_line_absent_without_rows_or_direct(conn):
+    """걷은 것도 행도 없으면 묶음이 서지 않는다(지금과 같음)."""
+    page = todos.render_page("tok")
+    assert 'id="td-mine"' not in page and "직접 맡은 일" not in page

@@ -247,7 +247,7 @@ def test_check_version_line_ok(srv, tmp_path, monkeypatch):
     _site(tmp_path, monkeypatch, _base(srv), _token(tmp_path, srv.tokens["alice"]))
     p = _run(tmp_path, "check")
     assert p.returncode == 0, p.stderr
-    assert p.stdout.strip().splitlines()[-1] == f"판: 이 콘솔 r{_N}(호환 1), 서버 r{_N}(호환 1), 허용 호환 -1 이상 — 맞음"
+    assert p.stdout.strip().splitlines()[-1] == f"버전: 이 콘솔 r{_N}(호환 1), 서버 r{_N}(호환 1), 허용 호환 -1 이상 — 맞음"
 
 
 def test_check_version_line_needs_update(srv, tmp_path, monkeypatch):
@@ -257,7 +257,7 @@ def test_check_version_line_needs_update(srv, tmp_path, monkeypatch):
     p = _run(tmp_path, "check")
     assert p.returncode == 1
     out = (p.stdout + p.stderr).strip().splitlines()
-    assert out[-1] == f"판: 이 콘솔 r{_N}(호환 1), 서버 r{_N}(호환 5), 허용 호환 3 이상 — 갱신 필요"
+    assert out[-1] == f"버전: 이 콘솔 r{_N}(호환 1), 서버 r{_N}(호환 5), 허용 호환 3 이상 — 갱신 필요"
 
 
 def test_check_version_line_server_older(srv, tmp_path, monkeypatch):
@@ -266,7 +266,7 @@ def test_check_version_line_server_older(srv, tmp_path, monkeypatch):
     _site(tmp_path, monkeypatch, _base(srv), _token(tmp_path, srv.tokens["alice"]))
     p = _run(tmp_path, "check")
     assert p.returncode == 0, p.stderr
-    assert p.stdout.strip().splitlines()[-1].endswith("— 서버가 옛 판")
+    assert p.stdout.strip().splitlines()[-1].endswith("— 서버가 옛 버전")
 
 
 def test_team_is_a_watchdog_subcommand(tmp_path, monkeypatch):

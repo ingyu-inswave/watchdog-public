@@ -1367,6 +1367,47 @@ def test_decisions_page_hides_expired_by_default(conn):
     assert "만료된 것" in dmod.render_page("tok", {"f": ["expired"]})
 
 
+def test_decisions_page_has_fresh_root(conn):
+    """칩 줄과 목록은 뿌리 `<div data-fresh-root>` 하나에 들고 스크립트는 그 밖에 선다 — 뒤로 되살아난 뒤 셸 신선도가
+    뿌리만 갈아 끼운다(이슈 #20200 판 1). 갈아 끼운 뿌리 안의 스크립트는 돌지 않으니 밖에 둬야 한다."""
+    import html.parser
+    import decisions as dmod
+    import ui
+
+    class Root(html.parser.HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.roots, self.inside, self.scripts_out = 0, 0, [], 0
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if self.depth:
+                if tag == "div":
+                    self.depth += 1
+                self.inside.append((tag, a.get("class") or ""))
+            elif tag == "div" and "data-fresh-root" in a:
+                self.roots += 1
+                self.depth = 1
+            elif tag == "script":
+                self.scripts_out += 1
+
+        def handle_endtag(self, tag):
+            if self.depth and tag == "div":
+                self.depth -= 1
+
+    iid = _issue(conn)
+    tracker.add_decision(conn, iid, title="뿌리 질문", body="b", options=["가", "나"])
+    for q in ({}, {"f": ["all"]}):
+        page = dmod.render_page("tok", q)
+        p = Root()
+        p.feed(page)
+        assert p.roots == 1, q
+        assert ("div", "chips") in p.inside, q                     # 거르기 칩 줄이 뿌리 안
+        assert not any(t == "script" for t, _ in p.inside), q       # 스크립트는 뿌리 밖
+        assert "뿌리 질문" in page
+    assert p.scripts_out >= 1 and str(ui.DECIDE_JS) in page         # 「전체」 보기는 답 폼 스크립트를 싣는다
+
+
 def test_decisions_registered_in_four_places():
     """등재 4곳 중 하나만 빠져도 화면이 조용히 안 보인다.
 

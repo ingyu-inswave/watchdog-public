@@ -21,10 +21,13 @@ import tracker
 from helpers import LiveConsole
 
 NOW = "2026-12-05T10:00:00"
-DAY = datetime.date.today().strftime("%Y-%m-%d")          # 머리 줄은 오늘이면 「HH:MM」만 쓴다
-LAST = f"{DAY}T14:02:00"                                  # 마지막 맞춤
 TOKEN = "tok"
 BOB, MINE, NOBODY, CAROL = 150, 151, 152, 153     # 팀 이슈 — 담당 bob·alice(나)·없음·carol(꺼짐)
+
+
+def _today(hm):
+    """오늘 그 시각 — 머리 줄은 오늘이면 「HH:MM」만 쓴다. 모듈 상수로 잡으면 수집과 실행 사이에 자정이 지날 때 어긋난다(#20138)."""
+    return f"{datetime.date.today().isoformat()}T{hm}:00"
 
 
 def _x(conn, sql, *args):
@@ -56,7 +59,7 @@ def conn(token):
     c.commit()
     for iid, who in ((BOB, "bob"), (MINE, "alice"), (NOBODY, ""), (CAROL, "carol")):
         team_fixture.team_issue(c, iid, title=f"팀 일 {iid}", size="S", assignee=who)
-    tracker.setting_set(c, "team.last_pull", LAST)
+    tracker.setting_set(c, "team.last_pull", _today("14:02"))            # 마지막 맞춤
     tracker.setting_set(c, "team.caught_up", "1")
     yield c
     c.close()
@@ -85,15 +88,15 @@ def test_status_not_joined(plain):
 def test_status_fields_when_in_step(conn):
     tracker.setting_set(conn, "team.head", "40")
     tracker.setting_set(conn, "team.cursor", "38")
-    tracker.setting_set(conn, "team.last_push", f"{DAY}T14:01:00")
+    tracker.setting_set(conn, "team.last_push", _today("14:01"))
     tracker.add_log(conn, BOB, "보낼 줄")                         # 트리거 → 보낼 칸 한 줄
     _x(conn, "INSERT INTO team_pending(issue_id, at, op_id, body, state) VALUES(20001, ?, 'op', '{}', 'wait')", NOW)
     _x(conn, "INSERT INTO team_conflict(kind, key, rule, detail, at) VALUES('repo', 'edge', 'ㄴ', 'me/edge', ?)", NOW)
     tracker.setting_set(conn, "team.orphans", json.dumps({"issue": [160], "issue_log": 2}))
-    st = teamsync.status(conn, now=f"{DAY}T14:03:00")
+    st = teamsync.status(conn, now=_today("14:03"))
     assert st["joined"] is True
     assert (st["login"], st["epoch"], st["head"], st["cursor"]) == ("alice", "e0", "40", "38")
-    assert (st["last_pull"], st["last_push"]) == (LAST, f"{DAY}T14:01:00")
+    assert (st["last_pull"], st["last_push"]) == (_today("14:02"), _today("14:01"))
     assert (st["state"], st["state_label"], st["warn"]) == ("ok", "맞음", False)
     assert st["outbox"] == 1 and st["held"] == []
     assert [p["issue_id"] for p in st["pending"]] == [20001]
@@ -116,18 +119,18 @@ def test_status_issue_left_unknown_before_catch_up(conn):
 def test_status_state_labels(conn, setup, state, label):
     for k, v in setup.items():
         tracker.setting_set(conn, k, v)
-    st = teamsync.status(conn, now=f"{DAY}T14:05:00")
+    st = teamsync.status(conn, now=_today("14:05"))
     assert (st["state"], st["state_label"]) == (state, label)
 
 
 def test_status_warn_when_down_over_ten_minutes_or_held(conn):
-    tracker.setting_set(conn, "team.down_until", f"{DAY}T15:00:00")
-    assert teamsync.status(conn, now=f"{DAY}T14:10:00")["warn"] is False      # 마지막 맞춤에서 8분
-    assert teamsync.status(conn, now=f"{DAY}T14:13:00")["warn"] is True       # 11분
+    tracker.setting_set(conn, "team.down_until", _today("15:00"))
+    assert teamsync.status(conn, now=_today("14:10"))["warn"] is False      # 마지막 맞춤에서 8분
+    assert teamsync.status(conn, now=_today("14:13"))["warn"] is True       # 11분
     tracker.setting_set(conn, "team.down_until", "")
-    assert teamsync.status(conn, now=f"{DAY}T14:13:00")["warn"] is False
+    assert teamsync.status(conn, now=_today("14:13"))["warn"] is False
     _held(conn)
-    st = teamsync.status(conn, now=f"{DAY}T14:13:00")
+    st = teamsync.status(conn, now=_today("14:13"))
     assert st["warn"] is True and [h["issue_id"] for h in st["held"]] == [BOB]
 
 
@@ -135,13 +138,13 @@ def test_status_warn_when_pull_stuck_even_after_push_success(conn):
     """결함 9(판 5) — 받기 넣기가 계속 실패해 `team.pull_fail` 이 서 있으면, 보내기가 성공해 끊김 표시가 지워지고
     `team.last_push` 가 새로워져도 마지막 받기에서 `WARN_DOWN_SEC` 가 지나면 `warn` 이 선다."""
     tracker.setting_set(conn, "team.pull_fail", "38")
-    tracker.setting_set(conn, "team.last_push", f"{DAY}T14:12:00")       # 보내기는 1분 전에 성공했다
-    st = teamsync.status(conn, now=f"{DAY}T14:10:00")                     # 마지막 받기에서 8분
+    tracker.setting_set(conn, "team.last_push", _today("14:12"))       # 보내기는 1분 전에 성공했다
+    st = teamsync.status(conn, now=_today("14:10"))                     # 마지막 받기에서 8분
     assert (st["state"], st["pull_stuck"], st["warn"]) == ("ok", False, False)
-    st = teamsync.status(conn, now=f"{DAY}T14:13:00")                     # 11분
+    st = teamsync.status(conn, now=_today("14:13"))                     # 11분
     assert (st["state"], st["pull_stuck"], st["warn"]) == ("ok", True, True)
     tracker.setting_set(conn, "team.pull_fail", "")                       # 넣기가 다시 됐다
-    assert teamsync.status(conn, now=f"{DAY}T14:13:00")["warn"] is False
+    assert teamsync.status(conn, now=_today("14:13"))["warn"] is False
 
 
 def test_status_warn_on_held_promotion(conn):
@@ -202,7 +205,7 @@ def test_team_page_upgrade(conn):
     tracker.setting_set(conn, "team.state", "upgrade")
     code, page = _team_page()
     assert code == 200 and "갱신 필요" in page
-    assert "관제소를 새 판으로 갱신한 뒤 watchdog team check" in page
+    assert "관제소를 새 버전으로 갱신한 뒤 watchdog team check" in page
 
 
 def test_team_page_left(conn):

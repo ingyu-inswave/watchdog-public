@@ -1,17 +1,16 @@
 (function(){
-  /* 다음 할 일(이슈 #1327) — 지금 화면의 손댈 것 절(#2349 부터 `now_list` 의 `.nw-todo`, 행은 공용 `.rp-row`)과 이슈 상세 머리 한 줄.
+  /* 다음 할 일(이슈 #1327) — 손댈 것 행(공용 `.rp-row`)과 이슈 상세 머리 한 줄. 옛 「지금」 손댈 것 절(`now_list`)은 #20145 판 2·#20192 로 걷었다.
      ① 「N건 더 보기」 펼침을 갈래별로 sessionStorage 에 둔다(B11) — 다시 받아도 편 채로.
      ② 「봤음」은 누르는 순간 서버에 적고 그 전 값을 받는다. 토스트 10초 안의 되돌리기가 그 값으로 다시 적는다(결정 28).
-     ③ 폰 판정일 때만 안 본 리포트 행 왼쪽 밀기 = 봤음, 멈춤 행 밀기 = 다시 띄우기·보관(10초 뒤 보냄, 이슈 #1229),
-        지금 화면 당겨서 새로고침(결정 19·20·38, 손맛 값 표).
+     ③ 폰 판정일 때만 안 본 리포트 행 왼쪽 밀기 = 봤음, 멈춤 행 밀기 = 다시 띄우기·보관(10초 뒤 보냄, 이슈 #1229).
         밀기는 공통 엔진 `web/swipe.js`(`window.esqSwipe`, 이슈 #1229)가 하고 여기는 행이 무엇을 하는지만 알려 준다.
-        손맛 값 `T`·폰 판정·진동도 그쪽 한 곳이다 — swipe.js 가 이 파일보다 먼저 실린다.
-     ④ bfcache 로 돌아오면 다음 할 일 조각을 다시 받는다(B15).
+        폰 판정·진동도 그쪽 한 곳이다 — swipe.js 가 이 파일보다 먼저 실린다.
+     ④ 「지금」 화면(`[data-own-ptr]`)의 첫 행 힌트·당겨서 새로고침·다시 받기 hook(`wdFresh.refresh`)은 그 쪽과 함께 걷었다(#20145 판 2).
      ⑤ 「방금 처리」 줄 — 밀어서 보낸 멈춤 동작·봤음을 공통 목록(web/recent_done.js)에 넣는다. 그림은 그 파일이 절 아래 자리에 한다.
      ⑥ 다시 받기 `refetch` 를 `window.nxRefetch` 로 내놓는다 — 결정 판(web/decpanel.js)이 답을 보낸 뒤 손댈 것을 다시 받는다.
      조각은 frag.js 가 끼운다 — 여기는 위임 이벤트만 쓰고, 다시 받을 주소는 조각 뿌리의 data-src 에서 읽는다. */
   if(window._nx)return;window._nx=1;
-  var S=window.esqSwipe,T=S.T,EASE=S.EASE,phone=S.phone,dur=S.dur,buzz=S.buzz;
+  var S=window.esqSwipe,EASE=S.EASE,dur=S.dur;
   function ss(k,v){try{if(v===undefined)return sessionStorage.getItem(k);if(v===null)sessionStorage.removeItem(k);else sessionStorage.setItem(k,v);}catch(e){}return null;}
 
   /* ① 펼침 — 손댈 것의 갈래와 돌고 있음 조각의 예약 절(이슈 #20018) */
@@ -123,82 +122,8 @@
     }});
   }
 
-  /* ③-3 행 탭·길게 누르기 → 상세 시트는 공용 행 → 판 부품(web/rowpanel.js — `.rp-row` 전부)이 건다(이슈 #2349). 여기서는
-     「지금」 화면(`[data-own-ptr]`)인지만 안다 — 이 파일을 함께 싣는 이슈 상세에는 힌트를 걸지 않는다 */
-  var NOW_PAGE=!!document.querySelector('[data-own-ptr]');
-
-  /* ③-4 첫 행 힌트(Task 5) — 세션당 한 번, 손댈 것의 리포트 행(봤음 밀기, #2349 판단 27). 이슈 상세(머리 한 줄)에는 걸지 않는다 */
-  if(NOW_PAGE)S.hint('.nw-todo .rp-row[data-swipe-l="seen"]');
-
-  /* ③-2 지금 화면 당겨서 새로고침(폰 판정일 때만) — 고정(이슈 #20011 판 2)·손댈 것·돌고 있음·오늘 끝남 네 조각만 다시 받는다(#2349 빈칸 14). 할 일
-     입력 값은 그대로 */
-  var pl=null,ptr=null;
-  function parts(){
-    return ['.nw-pin[data-src]','.nw-todo[data-src]','.nw-c[data-src]','.nw-done[data-src]'].map(function(s){return document.querySelector(s);})
-      .filter(Boolean);
-  }
-  /* 당기기의 주인 표식 — sheet.js 는 이 표식이 있으면 제 당기기(전체 reload)를 안 시작한다 */
-  function nowPage(){return !!document.querySelector('[data-own-ptr]');}
-  if(nowPage()&&phone()){try{document.documentElement.style.overscrollBehaviorY='contain';}catch(e){}}
-  function plStart(x,y,target){
-    pl=null;
-    if(!phone()||!nowPage()||window.scrollY>0)return;
-    if(window.esqSheet&&esqSheet.isOpen())return;   /* 시트가 열린 동안은 당기지 않는다(손짓 명세 — 시트 닫힘·맨 위일 때만) */
-    if(target&&target.closest&&target.closest('[data-swipe-l],[data-swipe-r],input,textarea,select'))return;
-    pl={x:x,y:y,on:false,dead:false,d:0,pid:null};
-  }
-  function plMove(x,y){
-    if(!pl||pl.dead)return;
-    var dx=x-pl.x,dy=y-pl.y;
-    if(!pl.on){
-      if(Math.abs(dx)<T.slop&&Math.abs(dy)<T.slop)return;
-      if(dy<=0||Math.abs(dx)>Math.abs(dy)||window.scrollY>0){pl.dead=true;return;}
-      pl.on=true;
-      var g=document.querySelector('[data-own-ptr]');
-      ptr=document.createElement('div');ptr.className='nx-ptr';ptr.setAttribute('aria-hidden','true');
-      g.parentNode.insertBefore(ptr,g);
-    }
-    pl.d=Math.max(0,dy*T.resist);
-    ptr.style.height=Math.min(pl.d,T.pull*1.5)+'px';
-    var ready=pl.d>=T.pull;ptr.classList.toggle('ready',ready);
-    ptr.innerHTML='<span class="msr" aria-hidden="true">refresh</span> '+(ready?'놓으면 새로 읽는다':'당겨서 새로 읽기');
-  }
-  function plEnd(){
-    if(!pl)return;var p=pl;pl=null;if(!p.on)return;
-    var el=ptr;ptr=null;
-    if(p.d>=T.pull){
-      buzz();
-      if(el)el.innerHTML='<span class="msr" aria-hidden="true">refresh</span> 새로 읽는 중';
-      Promise.all(parts().map(function(n){return refetch(n);})).then(function(){if(el)el.remove();});
-    }else if(el){el.remove();}
-  }
-  /* 손가락은 터치 이벤트로 받는다 — 맨 위에서 아래로 끄는 손가락은 브라우저 스크롤이 가져가 pointer 쪽은 pointercancel 로
-     끊기지만 touchmove 는 계속 온다. 마우스·펜은 아래 pointer 이벤트(폰 문맥의 마우스 — 자동 시험 레인)로 받는다. */
-  document.addEventListener('touchstart',function(e){
-    if(e.touches.length!==1)return;
-    plStart(e.touches[0].clientX,e.touches[0].clientY,e.target);
-  },{passive:true});
-  document.addEventListener('touchmove',function(e){if(pl&&pl.pid===null)plMove(e.touches[0].clientX,e.touches[0].clientY);},{passive:true});
-  function plTouchEnd(){if(pl&&pl.pid===null)plEnd();}
-  document.addEventListener('touchend',plTouchEnd);
-  document.addEventListener('touchcancel',plTouchEnd);
-  document.addEventListener('pointerdown',function(e){
-    if(e.pointerType==='touch'||!e.isPrimary||e.button!==0)return;
-    plStart(e.clientX,e.clientY,e.target);if(pl)pl.pid=e.pointerId;
-  },{passive:true});
-  document.addEventListener('pointermove',function(e){if(pl&&pl.pid===e.pointerId)plMove(e.clientX,e.clientY);},{passive:true});
-  document.addEventListener('pointerup',function(e){if(pl&&pl.pid===e.pointerId)plEnd();});
-  /* pointercancel 은 빼앗긴 손짓이다(이슈 #149) — 다시 받지 않고 표시만 걷는다 */
-  function cancel(e){if(!pl||pl.pid!==e.pointerId)return;pl=null;if(ptr){ptr.remove();ptr=null;}}
-  document.addEventListener('pointercancel',cancel);
-
   /* ⑤ 「방금 처리」 — 그림·목록은 공통 web/recent_done.js(`window.esqRecent`, 이 파일보다 먼저 실린다). 그 파일이 없는 화면
      (이슈 상세 머리 한 줄)에는 멈춤 행 밀기도 없다 */
   function recentAdd(iid,kind,extra){if(window.esqRecent)window.esqRecent.add(iid,kind,extra);}
 
-  /* ④ 다시 받기 — 당기기와 같은 조각(빈칸 14, 고정 조각은 이슈 #20011 판 2). 뒤로가기(bfcache)·탭 복귀·미는 변경 때 web/fresh.js 가 이 hook 을
-     부른다(이슈 #20004 설계 2.7). 제 pageshow 처리기는 두지 않는다 — 둘이 겹치면 조각을 두 번 받는다. fresh.js 가 이
-     파일보다 늦게 실리므로 이름 공간을 지우지 않고 잇는다. 지금 화면에서만 건다 — 이 파일을 함께 싣는 이슈 상세는 세 조각이
-     없어(빈 hook 이 되면 상세가 영영 안 바뀐다) hook 없이 fresh.js 의 reload 를 받는다 */
-  if(nowPage())(window.wdFresh=window.wdFresh||{}).refresh=function(){parts().forEach(function(n){refetch(n);});};
 })();

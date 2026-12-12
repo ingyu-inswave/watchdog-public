@@ -1,5 +1,5 @@
 """결정 알림의 보기 단추(이슈 #2406 W5) — `batch._decision_actions`, 결정 주소의 `o` 미리 고르기(`decisions.pick_option` →
-대화 결정 카드 `#dec-<id>-o<n>`). ntfy 발송처가 이 단추로 몸통 탭을 지키는지는 `plugins/ntfy/tests/test_plugin_ntfy.py`."""
+대화 결정 카드 `#dec-<id>-o<n>`)."""
 import json
 import shutil
 import subprocess

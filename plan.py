@@ -241,7 +241,7 @@ _CSS = """<style>
 .gwrap{overflow-x:auto;margin:6px -12px -11px}
 .gantt{position:relative;min-width:calc(var(--z,1.5)*100%)}
 .gscale{display:flex;border-top:1px solid var(--border)}
-.gscale .glabel{font-weight:650;color:var(--muted);font-size:11px}
+.gscale .glabel{font-weight:650;color:var(--muted);font-size:calc(11px * var(--uz, 1))}
 .gscale .gtrack{height:34px;font-size:10.5px;color:var(--muted);
   min-height:34px}
 .gscale .wk{position:absolute;top:3px;white-space:nowrap}
@@ -251,7 +251,7 @@ _CSS = """<style>
    트랙만 길어지는 게 아니라 라벨까지 왼쪽으로 흘러 나가, 확대할수록 "이게
    어느 이슈의 막대인지"를 못 읽었다. 배경을 깔아야 밑을 지나는 막대가 글자를
    뚫고 올라오지 않고, z-index 는 트랙 안 마커 최댓값(.gbadge 3)보다 커야 한다. */
-.glabel{flex:none;width:138px;padding:4px 4px 4px 10px;font-size:11.5px;
+.glabel{flex:none;width:138px;padding:4px 4px 4px 10px;font-size:calc(11.5px * var(--uz, 1));
   line-height:1.3;overflow:hidden;display:flex;align-items:center;gap:4px;
   position:sticky;left:0;z-index:6;background:var(--surface);
   border-right:1px solid var(--border)}
@@ -272,7 +272,7 @@ _CSS = """<style>
 @media (min-width:1280px){.glabel{width:340px}}
 .glabel .drag-h{margin:0}
 .glabel .tx{min-width:0}
-.glabel .id{color:var(--muted);font-size:10.5px;display:block}
+.glabel .id{color:var(--muted);font-size:calc(10.5px * var(--uz, 1));display:block}
 .glabel .nm{display:block;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap}
 .gtrack{flex:1;position:relative;min-height:38px}
@@ -316,13 +316,13 @@ _CSS = """<style>
 .gantt .row.done .nm{color:var(--muted)}
 /* 알약이 부모(.id, 10.5px)의 줄 상자를 그대로 쓰면 한글 글자가 배경에 닿아
    잘려 보인다 — inline-block 으로 제 줄높이를 갖게 한다. */
-.gtag{font-size:9.5px;font-weight:700;padding:0 4px;border-radius:4px;
-  margin-left:3px;white-space:nowrap;display:inline-block;line-height:14px}
+.gtag{font-size:calc(9.5px * var(--uz, 1));font-weight:700;padding:0 4px;border-radius:4px;
+  margin-left:3px;white-space:nowrap;display:inline-block;line-height:calc(14px * var(--uz, 1))}
 .gtag.ok{background:var(--ok-bg);color:var(--ok)}
 .gtag.on{background:var(--accent);color:var(--accent-ink)}
 /* 범례 — 글자 옆 실물 조각을 둔다(말로만 쓰면 어느 게 어느 것인지 안 붙는다) */
 .gkey{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;
-  font-size:11px;color:var(--muted);margin:4px 0 0}
+  font-size:calc(11px * var(--uz, 1));color:var(--muted);margin:4px 0 0}
 .gkey i{display:inline-block;width:18px;height:9px;border-radius:3px;
   vertical-align:-1px;margin-right:4px}
 .gkey i.k-done{background:var(--ok)}
@@ -334,6 +334,9 @@ _CSS = """<style>
   z-index:2}
 .gwait{position:absolute;top:50%;height:0;margin-top:-1px;
   border-top:2px dotted var(--muted);opacity:.75}
+/* 시간축 위 표지(.gscale .gtrack·.goff·.gmark·.gduelab·.gbadge·.glinelab)는 보기 설정 글자 크기(--uz)를
+   안 따른다 — 날짜 좌표에 선 이름표라 글자만 키우면 겹치고, 시간축은 제 확대(＋－⟲)가 있다(#20317 19절 차트와
+   같은 몫). 유령 ○ 의 탭 여백 불변식(GHOST_OFFSET_PX)도 11px 글리프를 전제한다. */
 .goff{position:absolute;top:50%;margin-top:-17px;font-size:10px;
   color:var(--muted);left:2px;white-space:nowrap}
 .gmark{position:absolute;top:50%;margin-top:-9px;font-size:11px;z-index:2;
@@ -370,7 +373,7 @@ _CSS = """<style>
 /* 끄는 동안의 목표 날짜 칩 — 트랙이 아니라 **뷰포트**에 띄운다(.gwrap 의
    overflow-x:auto 안에 두면 창 오른쪽 끝에서 글자가 잘린다). */
 .dragtip{position:fixed;transform:translateX(-50%);pointer-events:none;
-  background:var(--accent);color:var(--accent-ink);font-size:.68rem;
+  background:var(--accent);color:var(--accent-ink);font-size:calc(10.88px * var(--uz, 1));
   padding:2px 7px;border-radius:4px;white-space:nowrap;z-index:99;
   box-shadow:0 2px 6px rgba(0,0,0,.25)}
 .gbadge{position:absolute;top:50%;margin-top:-8px;font-size:10px;
@@ -386,7 +389,7 @@ _CSS = """<style>
   pointer-events:none}
 /* 절 제목은 띠는 전폭으로 두고 **글자만** 고정한다 — 띠까지 sticky 로 만들면
    배경이 트랙 폭을 못 덮어 확대 시 줄이 끊겨 보인다. */
-.seclab{display:block;padding:5px 12px;font-size:11px;
+.seclab{display:block;padding:5px 12px;font-size:calc(11px * var(--uz, 1));
   font-weight:700;color:var(--muted);border-top:1px solid var(--border);
   background:var(--surface-2);letter-spacing:.02em}
 .seclab .sk{position:sticky;left:0;display:inline-flex;align-items:center;
@@ -399,7 +402,7 @@ _CSS = """<style>
   position:sticky;right:0;z-index:6;background:var(--surface);
   border-left:1px solid var(--border)}
 .rowact .rabtns{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
-.rowact button{border:0;background:none;color:var(--muted);font-size:11.5px;
+.rowact button{border:0;background:none;color:var(--muted);font-size:calc(11.5px * var(--uz, 1));
   padding:3px 4px;cursor:pointer;white-space:nowrap}
 .rowact .rowmenu>summary{min-width:26px;min-height:26px}
 /* 계획 기간 칸(#780 3e) — 열 왼쪽(트랙 오른쪽 끝 위)에 겹쳐 띄워 행 높이·열 폭을
@@ -408,7 +411,7 @@ _CSS = """<style>
 .rowact .pdays{position:absolute;right:100%;top:50%;transform:translateY(-50%);
   margin:0 4px 0 0;opacity:0;pointer-events:none}
 .gantt .row:focus-within .rowact .pdays,.rowact:hover .pdays{opacity:1;pointer-events:auto}
-.rowact .pdays input{width:62px;padding:2px 4px;font-size:12px}
+.rowact .pdays input{width:62px;padding:2px 4px;font-size:calc(12px * var(--uz, 1))}
 /* 열린 메뉴가 다음 행들 밑에 깔린다(#780 T7-c, 리뷰 Important 1) — .rowact 가
    행마다 `position:sticky` 로 독립된 stacking context 를 만들어(z-index:6 은
    그 행 안에서만 통한다) 드롭다운(web/shell.css `.rowmenu .rmenu`, z-index:60)이 다음
@@ -436,26 +439,26 @@ _CSS = """<style>
      (수동 기간이 있는 행에서만 — 실측·재현 확인). 110 으로 넉넉히 늘린다. */
   .rowact{width:110px;padding-left:8px}
   .rowact button{min-width:44px;min-height:44px;padding:6px 4px;
-    font-size:12.5px}
+    font-size:calc(12.5px * var(--uz, 1))}
   /* ⋯ 도 44px 표적이다(#780 T7-b) — 데스크톱 26px 규칙(특이도 0,2,1)이 이
      미디어 밖 콘솔 전역 하한(ui.py, #240 E3-12)을 이겨 그대로 두면 터치에서도
      26×26 으로 남는다. */
   .rowact .rowmenu>summary{min-width:44px;min-height:44px}
-  .rowact .pdays input{width:74px;font-size:16px}
+  .rowact .pdays input{width:74px;font-size:calc(16px * var(--uz, 1))}
   /* 「끝난 것」 접이 띠는 터치의 summary 44px 하한(ui.CSS)을 받는데
      `.seclab{display:block}` 이라 글자가 윗단에 붙고 아래 25px 가 비었다
      (#760 G3-9). 띠 높이(탭 표적)는 두고 글자만 세로 가운데로 세운다. */
   details.gsec>summary.seclab{display:flex;align-items:center}
 }
 .ztools{display:flex;gap:6px;align-items:center;margin-left:auto}
-.ztools .btn{padding:3px 10px;font-size:13px}
+.ztools .btn{padding:3px 10px;font-size:calc(13px * var(--uz, 1))}
 details.gsec>summary{list-style:none;cursor:pointer}
 details.gsec>summary::-webkit-details-marker{display:none}
 .planstats{display:flex;gap:8px;margin-bottom:8px}
 .planstats .stat{flex:1;background:var(--surface);border:1px solid var(--border);
   border-radius:11px;padding:8px 10px;box-shadow:var(--shadow)}
-.planstats .v{font-size:19px;font-weight:750;letter-spacing:-.02em}
-.planstats .k{font-size:11px;color:var(--muted)}
+.planstats .v{font-size:calc(19px * var(--uz, 1));font-weight:750;letter-spacing:-.02em}
+.planstats .k{font-size:calc(11px * var(--uz, 1));color:var(--muted)}
 </style>"""
 
 
@@ -631,14 +634,14 @@ def _row(row, track_inner, *, rid=None, drag=False, act=None, num="",
     handle = (f'<span class="drag-h">{ui.icon("drag_indicator")}</span>'
               if drag else "")
     rid_attr = f' data-rid="{rid}"' if rid is not None else ""
-    manual = (' <span class="pill warn" style="font-size:9.5px">✋수동</span>'
+    manual = (' <span class="pill warn" style="font-size:calc(9.5px * var(--uz, 1))">✋수동</span>'
               if row.get("plan_days") else "")
     # 어긋남 배지(이슈 #115 D3) — 상세 메타 줄과 같은 판정 함수를 공유한다.
     # done 행엔 안 낸다(실적 행의 경고는 소음 — 리뷰 Minor).
     if (row.get("state") != "done"
             and tracker.size_sessions_mismatch(row.get("size"),
                                                row.get("sessions"))):
-        manual += (' <span class="pill warn" style="font-size:9.5px">'
+        manual += (' <span class="pill warn" style="font-size:calc(9.5px * var(--uz, 1))">'
                    f'⚠{row.get("size")}인데 {row.get("sessions")}판</span>')
     # rowact 는 버튼이 없어도 **같은 폭의 빈 칸**을 둔다 — 행마다 폭이 갈리면
     # 트랙이 행마다 다른 자가 된다(.rowact CSS 주석).
@@ -1254,7 +1257,7 @@ def render_scan(conn, token):
                 + '</span>')
 
     p_rows = "".join(
-        f'<div class="row"><span class="t" style="flex:1;font-size:13px">'
+        f'<div class="row"><span class="t" style="flex:1;font-size:calc(13px * var(--uz, 1))">'
         f'{link(a)}<br>{link(b)}<br>'
         f'<small class="meta">제목 유사도 {j * 100:.0f}%</small>'
         f'{pair_actions(a, b)}</span></div>'
@@ -1297,7 +1300,7 @@ def render_scan(conn, token):
                 '<button type="submit">에픽 사슬화</button></form>')
 
     g_rows = "".join(
-        f'<div class="row"><span style="flex:1;font-size:13px">'
+        f'<div class="row"><span style="flex:1;font-size:calc(13px * var(--uz, 1))">'
         f'<b>[{ui.esc(k)}]</b> {len(v)}건 — '
         + " · ".join(f'<a href="{ui.base()}/issues/{r["id"]}?back=/plan?tab=scan">'
                      f'#{r["id"]}</a>' for r in v)
@@ -1305,7 +1308,7 @@ def render_scan(conn, token):
         for k, v in groups.items()) or ui.empty("없음")
 
     s_rows = "".join(
-        f'<div class="row"><label class="t" style="flex:1;font-size:13px">'
+        f'<div class="row"><label class="t" style="flex:1;font-size:calc(13px * var(--uz, 1))">'
         f'<input type="checkbox" name="sids" value="{r["id"]}"> '
         f'{link(r)} <small class="meta">갱신 {ui.ts(r.get("updated")) or "?"}'
         '</small></label></div>'

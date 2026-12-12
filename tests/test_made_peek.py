@@ -164,7 +164,7 @@ def test_peek_done_without_report_says_why():
     assert '<p class="pk-note">리포트 없이 끝났다</p>' in _peek(b)
     assert "pk-rb" not in _peek(c) and "리포트" not in _peek(c)
     hd = _peek(d)
-    assert '<b class="mv-mut">보관</b> · 12-20 까지 보관' in hd and "inventory_2" in hd
+    assert '<b class="mv-mut">보관</b> · 12-20(일) 대기로' in hd and "inventory_2" in hd
 
 
 def test_reports_block_is_one_function():
@@ -218,22 +218,6 @@ def no_sessions(monkeypatch):
     monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
 
 
-def test_flow_panel_has_report_block_under_status(no_sessions):
-    conn = tracker.connect()
-    try:
-        iid = _issue(conn, "패널 리포트", state="doing", reports=4)
-        quiet = _issue(conn, "리포트 없는 진행", state="doing")
-    finally:
-        conn.close()
-    _code, h = fv.render_panel("TOK", iid, now=dt.datetime(2026, 12, 4, 15, 0))
-    stage, block = h.index('<div class="wf-stage'), h.index('<div class="pk-rb">')
-    assert stage < block and h.index("</div>", stage) < block                # 상태 글 아래
-    rb = h[block:]
-    assert len([x for x in _lines(rb) if "/report/" in x[0]]) == 3 and "리포트 4개 모두 — 이슈 상세" in rb
-    _code, hq = fv.render_panel("TOK", quiet, now=dt.datetime(2026, 12, 4, 15, 0))
-    assert "pk-rb" not in hq
-
-
 # ── 화면 스크립트 글 그물 ──────────────────────────────────────────────────────
 
 def test_made_js_contract():
@@ -267,4 +251,3 @@ def test_made_css_side_and_sheet_shapes():
     assert ".mv-cols[data-two]{display:grid;grid-template-columns:minmax(0,1fr) 400px" in css
     assert ".mv-row.sel{background:var(--sel-bg);box-shadow:inset 3px 0 0 var(--accent)}" in css
     assert "html.mv-on .sheet.sdet:has(>.pk){position:fixed" in css and "height:58vh" in css
-    assert ".wf-panel .pk-rb" in css

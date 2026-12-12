@@ -154,6 +154,13 @@ def test_sw_click_picks_the_window_seen_last():
     assert _sw(_TAP, f"[{a},{b}]")[0] == ["a", "wd-over"]                   # 적힌 창이 없으면 첫 창
 
 
+def test_sw_click_skips_popout_windows():
+    """따로 창(`?chrome=0` 최상위)은 포커스가 있어도 후보가 아니다. 후보가 따로 창뿐이면 새 창이다(이슈 #20297 설계 3.6)."""
+    pop = _win("p", over="true", focused="true", url="https://wd.example/wd/issues/1?chrome=0")
+    assert _sw(_TAP, f"[{pop},{_win('a', over='true')}]")[0] == ["a", "wd-over"]
+    assert _sw(_TAP, f"[{pop}]") == [["open", _TO]]
+
+
 def test_note_over_takes_only_console_addresses():
     """판은 같은 출처·같은 접두 안 주소만 연다 — 밖 주소와 스크립트 주소는 빈 글이다."""
     node = shutil.which("node")

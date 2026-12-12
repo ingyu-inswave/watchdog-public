@@ -172,7 +172,7 @@ def test_ledger_tasks_split_into_phases_and_records_attach():
     out = ss.assemble(_inp(ledger=lg, merges=merges))
     m = _phase(out, "머지")
     assert [s["name"] for s in m["steps"]] == ["머지 준비·등록"]
-    assert ["머지 #9", "/merge?all=1#mq9"] in m["steps"][0]["links"]          # 기록은 태스크의 결과물로
+    assert ["머지 #9", "/merge?all=1&at=9#mq9"] in m["steps"][0]["links"]          # 기록은 태스크의 결과물로
     assert ["머지 로그", "/merge/9/gate"] in m["steps"][0]["links"]   # 게이트 로그 보기(이슈 #1328 결정 20)
 
 
@@ -472,8 +472,37 @@ def test_visible_phases_keeps_trailing_dotted():
 def test_expanded_summary_says_cost_pending_without_mangru_row():
     out = ss.assemble(_inp())
     html = ss.render_steps(out, RND, token="t", rounds=[RND])
-    assert '<span title="비용 집계(agmon)가 아직 이 세션을 읽지 않았다">집계 전</span> ▸</summary>' in html
+    assert '<span title="비용 집계가 아직 이 세션을 읽지 않았다">집계 전</span> ▸</summary>' in html
     assert "—" not in html.split('class="sl-sum"')[1]
+
+
+def test_expanded_summary_shows_round_and_total_and_basis():
+    """펼친 요약은 이번 회차와 전 회차 합, 산정 기준을 함께 적는다(이슈 #20209)."""
+    m = {"estimated_cost_usd": 1.5, "sub_cost_usd": 0.3, "output_tokens": 9, "cache_read_tokens": 119991,
+         "updated_at": "2026-10-12 05:30:00"}
+    out = ss.assemble(_inp(mangru=m))
+    total = sl.CostTotal(80.7, 13, 1, 2, 2_200_000)
+    html = ss.render_steps(out, RND, token="t", rounds=[RND], cost_text="합 $80.7", cost_total=total)
+    assert "합 $80.7 ▸</summary>" in html
+    assert "이번 회차 $1.8(120K) · 13회차 합 $80.7(2.2M) · 집계 전 회차 1개 빠짐" in html
+    assert "단가를 못 찾은 모델이 든 회차 2개" in html
+    assert sl.COST_BASIS in html and "추정치" in sl.COST_BASIS and "agmon" not in sl.COST_BASIS.lower()
+    assert "단가를 못 찾은 모델이 들어 이 금액은" not in html        # 이번 회차는 단가가 다 있다
+    one = ss.render_steps(out, RND, token="t", rounds=[RND], cost_total=sl.CostTotal(1.8, 1, 0, 0))
+    assert "회차 합" not in one
+
+
+def test_cost_basis_and_unpriced_come_from_provider_row():
+    """기준 문구 뒤에는 제공자가 그 행에 단 기준이 붙고, 단가 못 찾음 표시가 있으면 비용이 0 이 아니어도 한 줄이 선다
+    (이슈 #20211). 본체 문구에는 집계기 이름이 없다(사람 답 20209.4)."""
+    assert "agmon" not in (sl.COST_BASIS + sl.COST_PENDING_TITLE).lower()
+    m = {"estimated_cost_usd": 1.5, "sub_cost_usd": 0.3, "output_tokens": 9, "updated_at": "2026-10-12 05:30:00",
+         "cost_basis": "가짜 집계기 단가표로 셌다.", "cost_unpriced_models": ["claude-zzz-9"]}
+    html = ss.render_steps(ss.assemble(_inp(mangru=m)), RND, token="t", rounds=[RND])
+    assert f"{sl.COST_BASIS} 가짜 집계기 단가표로 셌다." in html
+    assert "단가를 못 찾은 모델이 들어 이 금액은 실제보다 적다" in html
+    assert sl._unpriced(m) and not sl._unpriced({**m, "cost_unpriced_models": []})
+    assert sl._unpriced({"output_tokens": 3, "estimated_cost_usd": 0})          # 표시 없는 제공자의 옛 판정은 그대로
 
 
 def test_quiet_round_watch_link_is_the_given_href():

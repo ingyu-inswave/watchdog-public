@@ -275,7 +275,7 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
              '<p class="meta">영문 소문자(g 제외)·숫자·, . ; 한 글자. '
              '화면·바로가기끼리 겹치면 저장되지 않는다. 비우면 글자 없음. '
              '바로가기는 새 탭으로 연다.</p>'
-             f'{rows}'
+             f'{rows}{fixed_rows()}'
              '<div class="btns">'
              f'<button type="submit" class="btn pri">{ui.icon("save")} 저장'
              '</button><button type="submit" class="btn ghost" name="reset" '
@@ -290,6 +290,16 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
             + body + f'</form><script>{ui.FILTERBOX_JS}</script><script>{ui.KEYS_PAGE_JS}</script>')
     return ui.page("단축키", body, active="/keys",
                    subtitle="입력란 밖에서 듣는다(Ctrl+K 는 안에서도) · ? 로 언제든")
+
+
+def fixed_rows():
+    """고정 `g` 글자(`ui.HOTKEY_FIXED`, 이슈 #20179 판 4 작업 7 — r1 판단 33·50)의 읽기만 하는 줄 — 글자 칸 자리에 글쇠 둘이 서고 폼 칸이
+    없다(저장에 안 실린다). 다른 칸이 이 글자를 고르면 `hotkeys.validate` 가 거절한다."""
+    out = "".join(f'<div class="row ro" data-keyfix="{ui.esc(ch)}"><span class="hkin"><kbd>g</kbd><kbd>{ui.esc(ch)}</kbd></span>'
+                  f'<div class="row-main"><span class="row-name">{ui.esc(what)}</span>'
+                  '<span class="row-detail">고정 — 바꾸지 않는다. 어느 화면에서나 고르개 판을 연다</span></div></div>'
+                  for ch, what in ui.HOTKEY_FIXED.items())
+    return f'<div class="sect">고정</div><div class="rows">{out}</div>' if out else ""
 
 
 def _team_rows(row, bad):

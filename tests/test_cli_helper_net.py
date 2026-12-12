@@ -80,7 +80,7 @@ def _bare_net_calls(path):
 def test_there_are_scripts_to_check():
     """대상이 0건이면 아래 전수 검사가 조용히 통과한다(fail-open)."""
     assert len(_python_scripts()) >= 30
-    assert len(SESSION_CLIS) == 32          # 판 B(#2294)가 `executor`·`submit` 을 걷고 `merge-bump`(이슈 #2362)로 29, `show`(이슈 #20059)로 30, 상시 비서 둘(이슈 #20111)로 32
+    assert len(SESSION_CLIS) == 34          # 판 B(#2294)가 `executor`·`submit` 을 걷고 `merge-bump`(이슈 #2362)로 29, `show`(이슈 #20059)로 30, 조수 둘(이슈 #20111)로 32, `pc`(이슈 #20228)로 33, `pc-run`(이슈 #20228 판 3)으로 34
 
 
 def test_no_private_token_reader():

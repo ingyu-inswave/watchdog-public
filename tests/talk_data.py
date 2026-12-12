@@ -1,13 +1,26 @@
 """대화 면 테스트(이슈 #2245)가 함께 쓰는 값과 도우미 — 테스트 모듈이 아니다(pytest 가 안 모은다).
 
-시각은 모두 지금 기준 상대값이다(`T0` 는 여섯 시간 전). 절대 날짜를 박으면 보관 기간·하루 경계 판정이
+시각은 모두 지금 기준 상대값이다(`T0` 는 여섯 시간 전, 앞뒤 두어 시간 안에 자정이 있으면 그 앞으로 당긴다). 절대 날짜를 박으면 보관 기간·하루 경계 판정이
 날이 갈수록 갈린다."""
 import time
 
 import sessionchat_data
 import tracker
 
-T0 = int(time.time()) - 6 * 3600
+
+def _clear_of_midnight(t, before=1800, after=7200):
+    """`[t-before, t+after]` 가 지역 자정을 넘으면 그 자정 앞으로 당긴 시각, 아니면 `t`.
+
+    `T0` 를 여섯 시간 전으로만 잡으면 시험이 05:58~06:00 사이에 뜰 때 시험 글들이 자정을 넘어 날짜 줄이 끼고,
+    이어 쓴 글 표지·날짜 경계 시험이 진다(이슈 #20228 머지 큐 2633 실측). 더 이르게만 당기니 시각은 늘 지난 값이다."""
+    if time.localtime(t - before)[:3] == time.localtime(t + after)[:3]:
+        return t
+    lt = time.localtime(t + after)
+    mid = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+    return mid - after - 60
+
+
+T0 = _clear_of_midnight(int(time.time()) - 6 * 3600)
 
 
 def loc(sec):

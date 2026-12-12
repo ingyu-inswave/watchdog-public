@@ -10,8 +10,6 @@ HTML 이 선다. 스크립트는 `web/repos.js` 다. 걸음을 바꾸는 폼은 
 (스크립트가 없으면 단추로 보낸다). 확인 칸은 열린 채 나간다 — 목록 끝을 볼 때까지 잠그는 것은 스크립트이고(결정 15), 스크립트가 없어도 확인
 없이는 서버가 안 받는다.
 
-사외 길은 더하기·묶기·켜기의 모든 걸음이 403 이다(찾기와 미리 보기도 — `repo_add` 의 그 둘은 스스로 막지 않는다). 끄기와 프로젝트 기본은
-된다(`OUTSIDE_OK`).
 결정 번호와 8.n절은 `specs/2026-12-07-repos-screen-mockups/decisions.md`.
 """
 import datetime as _dt
@@ -29,8 +27,7 @@ import ui
 
 WRITES = {"/repos/add": "add", "/repos/bind": "bind", "/repos/enable": "enable"}
 DISABLE_PATH, DEFAULT_PATH = "/repos/disable", "/repos/default"
-OUTSIDE_OK = (page.OFF_PATH, DISABLE_PATH, page.PROJECT_PATH, DEFAULT_PATH)      # 사외 길에서도 받는 것(결정 48)
-PATHS = (page.FIND_PATH, page.PREVIEW_PATH, *WRITES, *OUTSIDE_OK)
+PATHS = (page.FIND_PATH, page.PREVIEW_PATH, *WRITES, page.OFF_PATH, DISABLE_PATH, page.PROJECT_PATH, DEFAULT_PATH)
 # 동작마다의 낱말 — (제목 끝, 「…면」, 「…지 않았다」, 「…한 뒤」, 단추, 보낸 동안, 못 할 때)
 _WORDS = {"add": ("더하기", "더하면", "더하지", "더한", "더하기", "더하는 중", "더할 수 없다"),
           "bind": ("폴더 묶기", "묶으면", "묶지", "묶은", "이 폴더로 묶기", "묶는 중", "묶을 수 없다"),
@@ -166,8 +163,6 @@ def confirm_html(token, p, *, name="", typed=False, key=None, err="", moved=Fals
     elif p["off"]:
         body += page._note("꺼져 있어 묶어도 아직 돌지 않는다. 다시 켜면 아래 일이 돈다.")
         when = "다시 켜면"
-    if p["default"]:
-        body += _box("fix", "전체 기본 저장소다", f"{when} 저장소를 안 고른 이슈의 세션과 관제소의 배치 세션도 이 폴더에서 사람 없이 뜬다.")
     if kind == "add":
         field, key_bad = _key_field(p, again["key"], err)
         body += field
@@ -179,10 +174,9 @@ def confirm_html(token, p, *, name="", typed=False, key=None, err="", moved=Fals
         body += f'<div class="rs-line"></div><h3 class="rs-sub">{after} 뒤 남는 일 {len(j["fixes"])}</h3>{_left(j["fixes"])}'
     body += page.kv((("화면 이름", j["name"]), (repos.origin_word(p["github"]), p["github"]), ("기본 브랜치", p["base"]), ("이 PC 의 폴더", p["path"]),
                      ("소속", "팀 저장소" if j["team"] else "개인 저장소")))
-    own_too = "와 안 고른 이슈, 배치 세션이" if p["default"] else "가"
     body += _foot(button, sending, cls="rs-pri", checked=agreed and not moved, err="" if moved or key_bad else err,
                   locked=f"일 {n}개를 끝까지 내려 보면 켤 수 있다",
-                  agree=f"일 {n}개{own_too} 이 PC 에서 사람 없이 돌아도 된다. 앞으로 {p['base']} 에 머지되는 선언이 바뀌면 묻지 않고 따라 바뀌는 것도 안다.")
+                  agree=f"일 {n}개가 이 PC 에서 사람 없이 돌아도 된다. 앞으로 {p['base']} 에 머지되는 선언이 바뀌면 묻지 않고 따라 바뀌는 것도 안다.")
     fields = {"path": p["path"], "seal": p["seal"], **({"typed": "1"} if typed else {}), **({"key": own} if own else {})}
     return _step(kind, f"{j['name']} {title}", page.go_form(f"/repos/{kind}", token, fields, body), row=_row(own), back=back)
 
@@ -191,48 +185,32 @@ def confirm_html(token, p, *, name="", typed=False, key=None, err="", moved=Fals
 
 def off_html(token, f, *, err=""):
     """끄기 확인(8.4절) — `f` 는 `repo_add.off_facts`. 지금 코드가 하는 것만 말한다."""
-    out, name, stop, keep, row = page.outside(), f["name"], page.STATE["off"], page.FACT["ok"], _row(f["key"])
+    name, stop, keep, row = f["name"], page.STATE["off"], page.FACT["ok"], _row(f["key"])
     if not f["enabled"]:
         return _step("off", f"{name} 끄기", page._note("이미 꺼져 있다."), row=row, back=_back_row(row))
-    body = ""
-    if out:
-        body += _box("fix", "여기서는 다시 켤 수 없다", "사외에서 연 화면이다. 끄면 사내 화면에서만 다시 켤 수 있다.")
-    if f["default"]:
-        body += _box("fix", "전체 기본 저장소다", "저장소를 안 고른 일이 모두 이 폴더에서 뜬다. " + (
-            f"설정에 기본 저장소를 적지 않아, 끄면 {f['next']} 쪽으로 옮겨 간다." if f["next"] else "끄면 관제소가 맡은 일 대부분이 선다."))
-    held = ([f"열린 이슈 {f['open']}건"] if f["open"] else []) + (
-        [f"저장소를 안 고른 이슈 {f['unpicked']}건"] if f["unpicked"] and not f["next"] else [])
-    stops = ["새 세션이 안 뜬다." + (f" {', '.join(held)}이 여기 걸린다." if held else "")]
-    if f["next"]:
-        stops.append(f"배치 세션은 {f['next']} 폴더에서 뜬다. 저장소를 안 고른 이슈도 관제소를 다시 켜면 그리로 간다.")
-    elif f["default"]:
-        stops.append("배치 push 처럼 기본 저장소 폴더에서 뜨는 배치 세션도 모두 안 뜬다.")
+    stops = ["새 세션이 안 뜬다." + (f" 열린 이슈 {f['open']}건이 여기 걸린다." if f["open"] else "")]
     stops.append("새 머지 요청을 받지 않는다." + (
         f" 기다리는 {f['waiting']}건은 차례가 오면 실패로 끝나고, 다시 켜도 저절로 돌아오지 않는다." if f["waiting"] else ""))
     if f["running"]:
         stops.append(f"시험 중인 {f['running']}건은 통과하면 머지까지 간다. 그 뒤의 push 와 배포는 하지 않는다.")
-    stops.append(("이 저장소의 " if f["default"] else "") + "주기 작업과 머지 뒤 작업이 안 돌고, 코드 화면에서 빠진다.")
+    stops.append("주기 작업과 머지 뒤 작업이 안 돌고, 코드 화면에서 빠진다.")
     keeps = ["이미 도는 세션과 이미 시작한 작업" + (", 배치 push 세션" if f["batch"] else ""),
-             "폴더, 이슈, 머지 기록" + ("" if out else ". 다시 켤 수 있다")]
-    body += (f'<h3 class="rs-sub">끄면</h3>{_points([(stop, ui.esc(x)) for x in stops])}'
-             f'<h3 class="rs-sub">그대로인 것</h3>{_points([(keep, ui.esc(x)) for x in keeps])}')
+             "폴더, 이슈, 머지 기록. 다시 켤 수 있다"]
+    body = (f'<h3 class="rs-sub">끄면</h3>{_points([(stop, ui.esc(x)) for x in stops])}'
+            f'<h3 class="rs-sub">그대로인 것</h3>{_points([(keep, ui.esc(x)) for x in keeps])}')
     if f["team"]:
         body += page._note("팀 저장소라 팀 서버가 이 저장소 정보를 다시 보내면 서버 값으로 돌아간다. 계속 끄려면 팀 포털에서 끈다.")
-    body += _foot(f"{name} 끄기", "끄는 중", cls="rs-dan", err=err,
-                  agree=f"안 고른 이슈와 배치 세션이 {f['next']} 쪽으로 옮겨 가는 것을 안다" if f["next"]
-                  else "안 고른 이슈와 배치 세션까지 서는 것을 안다" if f["default"] else "")
+    body += _foot(f"{name} 끄기", "끄는 중", cls="rs-dan", err=err)
     return _step("off", f"{name} 끄기", page.go_form(DISABLE_PATH, token, {"key": f["key"]}, body), row=row, back=_back_row(row))
 
 
 # ── 프로젝트 기본 ─────────────────────────────────────────────────────
 
-def project_html(token, project, judged, default, *, err=""):
-    """프로젝트의 기본 저장소 고르기(결정 23·28·37) — `project` 는 `tracker.project_get` 의 행, `default` 는 전체 기본의 키. 이 값은 이
-    콘솔의 것이라 팀 프로젝트여도 팀 서버로 안 간다."""
-    base = next((j for j in judged if j["key"] == default), None)
-    stop = repo_pick.blocked({"key": default, "repo": base})
+def project_html(token, project, judged, *, err=""):
+    """프로젝트의 기본 저장소 고르기(결정 23·28·37) — `project` 는 `tracker.project_get` 의 행. 정하지 않으면 그 프로젝트의 이슈는
+    이슈마다 고른다(「전체 기본」이 없다, 이슈 #20179 판 2). 이 값은 이 콘솔의 것이라 팀 프로젝트여도 팀 서버로 안 간다."""
     picks = repo_pick.options(judged, project["default_repo"], tails={j["key"]: "팀 저장소" for j in judged if j["team"]}, none_name="정하지 않음",
-                              none=page.follow(base["name"] if base else default) + (f" · {stop}" if stop else ""))
+                              none=page.NO_BASE_LINE, no_repo=False)    # 프로젝트 기본은 등록 저장소만 받는다(`repos.set_default`)
     body = page.go_form(DEFAULT_PATH, token, {"project": project["key"]}, (
         f'{_say(err)}{picks}<button type="submit" class="rk-btn rk-save">{page.waiting("이 저장소로 정하기", "저장하는 중")}</button>'),
         attrs=' class="rk-form" data-repo-now')
@@ -278,7 +256,7 @@ def _told(kind, j):
         return f"{who} {j['path']} 에 묶었다" + ("" if j["enabled"] else ". 다시 켜야 일이 돈다")
     if kind == "enable":
         return f"{who} 다시 켰다"
-    return f"{who} 껐다. " + ("사내 화면에서 다시 켤 수 있다" if page.outside() else "다시 켜려면 행을 누른다")
+    return f"{who} 껐다. 다시 켜려면 행을 누른다"
 
 
 def _find(form, token):
@@ -319,7 +297,7 @@ def _off(path, form, token):
     if path == DISABLE_PATH:
         conn = tracker.connect()
         try:
-            code, got = repo_add.turn_off(conn, key, repos._form(form, "agree"))
+            code, got = repo_add.turn_off(conn, key)
         finally:
             conn.close()
         if code == 200:
@@ -334,7 +312,7 @@ def _chosen(project, key, judged):
     if key:
         name = next(j["name"] for j in judged if j["key"] == key)
         return f"{project['name']} 기본을 {repo_state.josa(name, '으로', '로')} 정했다"
-    return f"{project['name']} 기본을 풀었다. " + page.follow(next((j["name"] for j in judged if j["default"]), ""))
+    return f"{project['name']} 기본을 풀었다. {page.NO_BASE_LINE}"
 
 
 def _project(path, form, token):
@@ -361,7 +339,7 @@ def _project(path, form, token):
             config.repos_reload()
             return _done(page.UNPICKED, token, lambda judged: _chosen(project, key, judged) if changed else "", show=True)
     project, facts = _read(lambda conn: (read(conn), repo_state.collect(conn)))
-    html = project_html(token, project, [repo_state.judge(k, facts) for k in facts["repos"]], facts["default"], err=err)
+    html = project_html(token, project, [repo_state.judge(k, facts) for k in facts["repos"]], err=err)
     return _shown(code, html, err)
 
 
@@ -370,8 +348,6 @@ def handle(path, form, token):
 
     걸음이면 `step`(그 걸음의 HTML)이 있고 `ok` 는 그것이 사람이 청한 걸음인가(거절해 다시 보이는 것이면 거짓과 `error`)다. 쓰기가 되면
     `row`(그 일이 딸린 행의 `data-key`)·`list`(다시 그린 본문)·`at`·`toast`·`open`(그 행의 판을 연다). 그 밖의 거절은 `error` 뿐이다."""
-    if path not in OUTSIDE_OK and (why := repos.outside_refusal(WRITES.get(path, "add"))):
-        return 403, {"ok": False, "error": why}
     try:
         if path in (page.OFF_PATH, DISABLE_PATH):
             return _off(path, form, token)

@@ -126,7 +126,7 @@ def test_board_marks_deps_with_their_state(conn):
 def test_board_marks_a_live_session(conn):
     d = new_issue(conn, "진행", state="doing")
     tracker.add_session(conn, d, "batch-x", bg_id="aaaa1111")
-    agents = {"aaaa1111": {"id": "aaaa1111", "state": "working"}}
+    agents = {"aaaa1111": {"id": "aaaa1111", "state": "working", "pid": "1"}}
     _head, lines = steward.board(conn, agents=agents)
     assert "세션 살아 있음" in next(line for line in lines if line.startswith(f"#{d} "))
 

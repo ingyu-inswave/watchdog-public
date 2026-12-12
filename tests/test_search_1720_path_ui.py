@@ -146,8 +146,13 @@ def test_window_path_memory_contract():
     assert "if (o && o.bo && typeof o.bo === 'object' && 'g' in o.bo){ delete o.bo.g; ls('sw.opts', o); }" in w
     assert "function boFrom(o){ return {c: !!o.c, w: !!o.w, re: !!o.re}; }" in w
     assert "P.keepPath = function(){ if (this.mode === 'win') ss('sw.path', this.st.path); else this.urlSync(); };" in w
-    assert "var ug = new URLSearchParams(location.search).get('g');" in w
+    assert "var up = new URLSearchParams(location.search), ug = up.get('g');" in w
     assert "if ((this.st.path || '').trim()) p.g = this.st.path.trim();          /* 페이지 꼴은 주소에 경로를 남긴다(D32) */" in w
+    # 본문 손잡이도 같은 규칙(UX 결정 42, 이슈 #20137) — 주소에 하나라도 있으면 셋 다 주소가, 없으면 기억한 값. 본문 탭 주소는
+    # 흘려보내기 요청과 같은 함수(`boParams`)로 쓴다. 동작은 사본 콘솔 점검기 tests/live/code-find.mjs [29]·[41] 이 잰다
+    assert "if (!p.has('c') && !p.has('w') && !p.has('mode')) return null;" in w
+    assert "var ub = urlBo(up);\n    if (ub) sw.st.bo = ub;" in w
+    assert "if (this.st.tab === 'body') this.boParams(p);" in w and "if (tab === 'body') this.boParams(p);" in w
 
 
 def test_window_path_keys_contract():

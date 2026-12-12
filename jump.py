@@ -19,6 +19,7 @@ import plugin_registry
 import reserve
 import tracker
 import ui
+import workspan
 
 Target = collections.namedtuple("Target", "kind label title detail href")
 
@@ -76,7 +77,8 @@ def _issue(conn, n):
         return None
     # 팀·개인 표지(이슈 #2294 판 C 3.9) — 합류하지 않은 콘솔은 빈 글이라 꼬리가 붙지 않는다.
     mark, _kind = tracker.team_mark(conn, r["id"], r["assignee"])
-    return (r["title"], "이슈 · " + reserve.state_word(r) + (f" · {mark}" if mark else ""),
+    word = (workspan.pending_word(conn, r["id"]) if r["state"] == "done" else None) or reserve.state_word(r)
+    return (r["title"], "이슈 · " + word + (f" · {mark}" if mark else ""),
             f"/issues/{int(r['id'])}")
 
 
@@ -105,10 +107,11 @@ def _merge(conn, n):
                      (n,)).fetchone()
     if r is None:
         return None
-    # 닫힌 카드는 15장까지만 실리므로 all=1 로 전부 낸 화면의 그 카드로 간다.
+    # 닫힌 카드는 15장까지만 실리므로 all=1 로 전부 낸 화면의 그 카드로 간다 — 전부 보기는 쪽으로 나뉘어 `at=` 이
+    # 그 카드가 든 쪽을 고른다(이슈 #20252).
     return (f"{r['branch']} → {r['base']}",
             "머지 큐 · " + MERGE_STATE.get(r["state"], r["state"]),
-            f"/merge?all=1#mq{int(r['id'])}")
+            f"/merge?all=1&at={int(r['id'])}#mq{int(r['id'])}")
 
 
 def _meeting(_conn, n):

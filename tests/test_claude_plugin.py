@@ -101,6 +101,10 @@ SETTINGS_LAYOUT = sorted([
     # 이슈 #2294 판 D — 팀 규칙 한 겹(새 세션·/clear·압축 뒤, subagent)
     ("SessionStart", "startup|clear|compact", "team-rules.py", "", 5, False),
     ("SubagentStart", None, "team-rules.py", "", 5, False),
+    # 이슈 #20153 — 대화 글로만 물은 턴을 결정 카드로 되돌린다
+    ("Stop", None, "ask-card.py", "", 10, False),
+    # 이슈 #20339 — 모델을 안 적은 subagent 호출에 설정 모델을 채운다
+    ("PreToolUse", "Agent|Task", "subagent-model.py", "", 5, False),
 ], key=repr)
 _SCRIPT_RE = re.compile(r'"\$\{CLAUDE_PLUGIN_ROOT\}/hooks/([\w.-]+)"')
 
@@ -257,14 +261,41 @@ def test_team_rules_hook_silent_while_placeholder(tmp_path):
         assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
 
 
-@pytest.mark.parametrize("ev", ["SessionStart", "SubagentStart"])
-def test_team_rules_repo_text_is_filled_and_emitted(ev):
-    """저장소의 규칙 글은 채워졌다(작업 6, 결정 2294.21~35) — 진짜 훅이 머리 문장부터 싣고,
+def test_team_rules_subagent_gets_short_text(tmp_path):
+    """subagent 짧은 판(이슈 #20340) — 파일이 있으면 SubagentStart 만 그 글을 싣고 머리 줄에 밝힌다. 세션 시작은 온 판이다."""
+    root = _team_rules_copy(tmp_path)
+    (root / "rules" / "team-rules-subagent.md").write_text("짧은 규칙\n", encoding="utf-8")
+    script = root / "hooks" / "team-rules.py"
+    sub = json.loads(_run_team_rules(script, json.dumps({"hook_event_name": "SubagentStart"})).stdout)
+    ctx = sub["hookSpecificOutput"]["additionalContext"]
+    assert ctx.splitlines()[0] == f"관제소 팀 규칙(플러그인 {_TR_VER}, subagent 짧은 판)"
+    assert "짧은 규칙" in ctx and "규칙 하나" not in ctx
+    main = json.loads(_run_team_rules(script, json.dumps({"hook_event_name": "SessionStart"})).stdout)
+    ctx = main["hookSpecificOutput"]["additionalContext"]
+    assert ctx.splitlines()[0] == f"관제소 팀 규칙(플러그인 {_TR_VER})"
+    assert "규칙 하나" in ctx and "짧은 규칙" not in ctx
+
+
+def test_team_rules_repo_subagent_text():
+    """저장소의 subagent 짧은 판 — 온 판보다 훨씬 짧고, subagent 가 지킬 것(바깥 안 바꿈·BLOCKED·한국어·리뷰어 안 부름)이 있다."""
+    p = _run_team_rules(_hook("team-rules.py"), json.dumps({"hook_event_name": "SubagentStart"}))
+    assert (p.returncode, p.stderr) == (0, ""), p.stderr
+    ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert ctx.splitlines()[0].endswith(", subagent 짧은 판)")
+    with open(TEAM_RULES, encoding="utf-8") as f:
+        full = f.read()
+    assert len(ctx) < len(full) / 3, len(ctx)
+    for word in ("controller", "BLOCKED", "한국어", "리뷰어", "claude.ai"):
+        assert word in ctx, word
+
+
+def test_team_rules_repo_text_is_filled_and_emitted():
+    """저장소의 규칙 글은 채워졌다(작업 6, 결정 2294.21~35) — 진짜 훅이 세션 시작에 머리 문장부터 싣고,
     관제소 흐름이 부르는 이름(독립 확인·합격선·완료/절단/인계·watchdog:code-reviewer)이 글에 있다."""
     with open(TEAM_RULES, encoding="utf-8") as f:
         text = f.read()
     assert "후보표 결정 뒤 채운다" not in text
-    p = _run_team_rules(_hook("team-rules.py"), json.dumps({"hook_event_name": ev}))
+    p = _run_team_rules(_hook("team-rules.py"), json.dumps({"hook_event_name": "SessionStart"}))
     assert (p.returncode, p.stderr) == (0, ""), p.stderr
     ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
     assert ctx.splitlines()[0].startswith("관제소 팀 규칙(플러그인 ")

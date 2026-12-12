@@ -139,4 +139,4 @@ def test_default_python_matches_setup_venv_place(monkeypatch):
         monkeypatch.undo()
         importlib.reload(google_gapi)
     src = open(os.path.join(GOOGLE, "bin", "setup-venv"), encoding="utf-8").read()
-    assert '${WATCHDOG_GOOGLE_VENV:-$HOME/.watchdog/google/venv}' in src
+    assert '${WATCHDOG_GOOGLE_VENV:-${WATCHDOG_HOME:-$HOME/.watchdog}/google/venv}' in src

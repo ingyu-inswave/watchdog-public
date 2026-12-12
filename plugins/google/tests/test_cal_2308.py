@@ -146,6 +146,24 @@ def test_day_view_undated_rows_say_pick_in_panel():
     assert f'action="/issues/{b}/date"' in row and '<input type="date" name="date" value="" required>' in row
 
 
+def test_day_rows_tap_goes_to_the_issue_but_undated_rows_open_the_panel():
+    """폰 누름은 도착지(이슈 #20169) — 날짜 옮기기 폼이 있는 행도 누름은 「이슈 열기」다(옮기기는 길게 눌러 연 시트). 마감 미지정 행은
+    꼬리가 「눌러서 판에서 마감 날짜를 고른다」라 누름도 시트다. 구글 일정 행은 「일정 열기」."""
+    import helpers
+    a, b, html = _day()
+    rows = html[html.index('<section class="card calrows"'):html.index("</section>")]
+    due = _row_of(rows, f"cal-due-{a}")
+    assert "caldate" in due and helpers.tap_dest(due).startswith(f"/issues/{a}") and helpers.go_marks(due) == 1
+    form = due[due.index("<form"):due.index("</form>")]
+    assert "data-rp-go" not in form
+    undated = _row_of(rows, f"cal-undated-{b}")
+    assert helpers.tap_dest(undated) is None and helpers.go_marks(undated) == 0
+    ev = calendar_page._day_event_row({"id": "e1", "title": "회의", "allday": False, "start_at": "2026-08-24T09:00:00",
+                                       "end_at": "2026-08-24T10:00:00", "src": "google", "location": "",
+                                       "url": "/calendar/event/e1"})
+    assert helpers.tap_dest(ev) == "/calendar/event/e1"
+
+
 def test_day_rows_show_only_on_phone_and_hide_grid_there():
     css = calendar_page._CSS
     assert ".calrows{display:none}" in css

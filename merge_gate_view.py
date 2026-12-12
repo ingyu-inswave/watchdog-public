@@ -10,13 +10,14 @@
   또는 끝으로 바뀌었으면(`live=1` 로 받던 화면이 `final` 을 봄) 처음부터 한 번 다시 준다(`rebuild`). 끝난 파일은
   정본으로 덮여 바이트가 바뀌고(구현자 검토 노트), 경계 사건이 줄보다 늦게 적히면 앞서 받은 줄이 이전 단계에 들어가
   있을 수 있어서다.
-- 머리 띠는 이슈 상세·패널·「지금」과 같은 그리기 함수 `merge_band.band_html` 이 그린다(결정 3) — 단추 없는 꼴
+- 머리 띠는 이슈 상세·패널(옛 「지금」도)과 같은 그리기 함수 `merge_band.band_html` 이 그린다(결정 3) — 단추 없는 꼴
   (`place="panel"`, 와이어프레임 「머지 띠(단추 없음)」). `.mp-slot` 자리로 감싸지 않아 `web/merge_band.js` 의 받기가
   붙지 않는다 — 이 쪽의 받기는 `gate.json` 하나이고(구현자 검토 13), 그 응답의 `band_html` 로 띠를 갈아 끼운다.
   경과(`data-mpel`)를 1초마다 세는 것과 갱신 끊김(`.mp[data-mplive]` 에 `is-stale`) 은 `web/gatelog.js` 가 한다.
 """
 import json
 
+import config
 import gatelog
 import gate_stages as gs
 import merge_band
@@ -399,7 +400,10 @@ def poll_json(conn, rid, query, now=None):
     out = poll(conn, rid, start=start, sig=one("sig"), layout=one("layout"), live=one("live") == "1", now=now)
     if out is None:
         return 404, json.dumps({"error": "머지 요청이 없다"}, ensure_ascii=False)
-    return 200, json.dumps(_public(out), ensure_ascii=False)
+    pub = _public(out)
+    # 로그 줄은 화면이 `<pre>` 에 글자로 잇는다 — 처음 그림과 같게 주소를 쓴 대로 보낸다
+    parts = config.json_as_written(json.dumps(pub.pop("parts"), ensure_ascii=False))
+    return 200, f'{json.dumps(pub, ensure_ascii=False)[:-1]}, "parts": {parts}}}'
 
 
 # ── 공개: 화면 ──────────────────────────────────────────────────────────────

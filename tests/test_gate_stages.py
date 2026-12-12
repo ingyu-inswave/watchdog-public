@@ -35,6 +35,9 @@ def test_profile_of_gate_command():
     assert gs.profile_of(["python3", "gate.py"]) == ""
     assert gs.profile_of([]) == ""
     assert gs.profile_of(["scripts/claude-home-test"]) == "claude-home"
+    assert gs.profile_of(["/x/bin/claude-test", "--only", "precheck"]) == "claude-quick"
+    assert gs.profile_of(["bin/claude-test", "--no-stop"]) == "claude", "끝까지 도는 명령은 전체 시험이다"
+    assert gs.profile_of(["scripts/claude-home-test", "--only", "precheck"]) == "claude-home"
 
 
 def test_claude_home_gate_parses_relayed_and_own_lane_lines():
@@ -70,7 +73,9 @@ def test_claude_home_gate_parses_relayed_and_own_lane_lines():
 def test_default_plans_follow_decision_6():
     assert gs.DEFAULT_STAGES["claude"] == ("준비", "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal",
                                           "plugin-hooks", "diff-report", "올리기")
-    assert gs.DEFAULT_LANES["claude"] == ("pubgate",)
+    assert gs.DEFAULT_LANES["claude"] == ("pubgate", "개인점검")
+    assert gs.DEFAULT_STAGES["claude-quick"] == ("준비", "짧은점검", "올리기")
+    assert gs.DEFAULT_LANES["claude-quick"] == ("pubgate", "개인점검")
     assert gs.DEFAULT_STAGES["edge"] == ("준비", "빌드", "warInitBuild", "test", "jsTest", "올리기")
     assert gs.DEFAULT_LANES["edge"] == ()
     assert gs.GENERIC_STAGES == ("준비", "게이트", "올리기")
@@ -129,6 +134,72 @@ def test_red_precheck_closes_the_lanes_that_never_ran():
     assert [(s["name"], s["result"]) for s in p.ordered() if not s["lane"]] == [("짧은점검", "fail"), ("pytest", "close")]
     assert p.stages["pubgate"]["result"] == "done"
     assert gs.first_fail_line("claude", text) == "FAILED tests/test_keys.py::t - x"
+
+
+_QUICK = ("[claude-test] pubgate : 실행됨 · 비밀 0 · 리터럴 0 · 고객사 0 in 40.00s\n"
+          "[claude-test] 개인점검 : 실행됨 · 114 passed in 5.00s\n"
+          "[claude-test] 짧은점검 : 실행됨 · 307 passed in 30.00s\n"
+          "[claude-test] 판정 : 초록\n")
+
+
+def _ended(profile, text, ok):
+    """게이트가 끝난 뒤 워커가 적는 꼴(`merge_worker._live_end`) — 시작 1000초, 줄은 41초부터 1초에 하나, 끝 1060초."""
+    live = _feed_all(profile, text, t=lambda i: 1000.0 + (40 + i if i else 0))
+    return gs.merge(live, gs.parse_text(profile, text), ok, 1060.0)
+
+
+def test_quick_profile_has_one_stage_and_two_lanes():
+    """짧은 점검만 도는 게이트(이슈 #20121 판 3) — 전체 갈래로 읽으면 돌지도 않은 pytest 칸이 「끝남」으로 남는다."""
+    p = _ended("claude-quick", _QUICK, True)
+    assert [(s["name"], s["result"]) for s in p.ordered() if not s["lane"]] == [("짧은점검", "done")]
+    assert {s["name"]: (s["result"], s["ended"]) for s in p.ordered() if s["lane"]} == {
+        "pubgate": ("done", 1040.0), "개인점검": ("done", 1005.0)}
+    assert p.failed_stage() is None and p.verdict_offset is not None
+    assert gs.gate_plan("claude-quick") == ("짧은점검",)
+
+
+def test_a_red_lane_alone_is_the_first_stage_failure():
+    """같이 도는 레인만 졌으면 실패한 단계는 첫 번호 단계 `짧은점검` 이다 — 안 그러면 머지 화면이 「단계 모름」이다. 화면은
+    적힌 단계 결과를 읽으므로(`merge_progress._fail_info`) 끝날 때 그 칸의 결과도 실패로 남긴다."""
+    for profile in ("claude", "claude-quick"):
+        for lane, line in (("pubgate", "pubgate : 실행됨"), ("개인점검", "개인점검 : 실행됨")):
+            text = _QUICK.replace(line, f"{lane} : 실패").replace("판정 : 초록", "판정 : RED")
+            assert gs.parse_text(profile, text).failed_stage() == "짧은점검", (profile, lane)
+            p = _ended(profile, text, False)
+            assert p.failed_stage() == "짧은점검" and p.stages["짧은점검"]["result"] == "fail"
+            assert p.stages[lane]["result"] == "fail"
+            assert "pytest" not in p.stages or p.stages["pytest"]["result"] == "close"
+            assert gs.first_fail_line(profile, text).startswith(f"[claude-test] {lane} : 실패 · ")
+
+
+def test_a_numbered_failure_still_names_itself():
+    """끝까지 도는 명령(`--no-stop`)이면 레인과 번호 단계가 같이 질 수 있다 — 번호 단계가 이긴다."""
+    text = (_QUICK.replace("pubgate : 실행됨", "pubgate : 실패").replace("[claude-test] 판정 : 초록\n", "")
+            + "[claude-test] pytest : 실패 · rc=1 · 1 failed in 90.00s\n[claude-test] 판정 : RED\n")
+    p = _ended("claude", text, False)
+    assert gs.parse_text("claude", text).failed_stage() == p.failed_stage() == "pytest"
+    assert p.stages["짧은점검"]["result"] == "done"
+
+
+def test_claude_home_lane_failure_reads_as_before():
+    """claude-home 갈래에는 짧은 점검이 없다 — 레인만 졌을 때의 읽기를 바꾸지 않는다."""
+    text = ("[claude-home-test] pytest : 실행됨 · 9 passed in 5.00s\n"
+            "[claude-home-test] laptop-run : 실패 · 1 failed in 9.00s\n[claude-home-test] 판정 : 빨강\n")
+    p = _ended("claude-home", text, False)
+    assert p.failed_stage() is None and p.stages["pytest"]["result"] == "done"
+
+
+def test_old_log_without_the_personal_precheck_line_is_not_a_failure():
+    text = _QUICK.replace("[claude-test] 개인점검 : 실행됨 · 114 passed in 5.00s\n", "")
+    for profile in ("claude", "claude-quick"):
+        p = _ended(profile, text, True)
+        assert p.stages["개인점검"]["result"] == "done" and p.failed_stage() is None
+        assert gs.parse_text(profile, text).failed_stage() is None
+
+
+def test_quick_profile_reads_the_first_failure_like_claude():
+    red = _read("claude-red.log")
+    assert gs.first_fail_line("claude-quick", red) == gs.first_fail_line("claude", red) != ""
 
 
 def test_claude_unknown_lane_name_takes_the_speculative_slot():

@@ -27,8 +27,9 @@ def _rows(conn):
 
 def test_constants():
     assert work.LOCAL_EXECUTOR == "local"
-    assert len(work.KINDS) == 14
+    assert len(work.KINDS) == 17
     assert work.PRIORITY["chat_after"] == 0
+    assert work.PRIORITY["chat_sched"] == 0
     assert work.PRIORITY["chat"] == work.PRIORITY["stop"] == work.PRIORITY["code_mail"] == 0
     assert work.PRIORITY["launch"] == work.PRIORITY["resume"] == work.PRIORITY["session"] == 1
     assert set(work.PRIORITY) == set(work.KINDS)
@@ -299,3 +300,16 @@ def test_settle_only_from_uncertain(conn):
     assert json.loads(row["result"]) == {"merged": True, "settled": "measured"}
     running = _ins(conn, "merge_local", "started")
     assert work.settle(conn, running, "done", {}, how="measured") is False
+
+
+def test_chat_sched_is_a_requeued_kind():
+    """예약 발송 일(이슈 #20289)은 콘솔 재기동 뒤 임대가 지난 것이 다시 줄에 선다 — 행의 `sched → sent` 한 문장이 한 번만 보낸다."""
+    conn = tracker.connect()
+    try:
+        wid = work.enqueue(conn, "chat_sched", {"chat_id": 1}, executor_id=work.LOCAL_EXECUTOR, not_before=work._now())
+        conn.execute("UPDATE work SET state='started', lease_until=? WHERE id=?", ("2000-01-01T00:00:00", wid))
+        conn.commit()
+        work._requeue_stale_stops(conn, work._now())
+        assert conn.execute("SELECT state FROM work WHERE id=?", (wid,)).fetchone()[0] == "queued"
+    finally:
+        conn.close()

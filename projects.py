@@ -10,6 +10,7 @@ HTML 은 여기, 저장은 tracker 만(다른 화면 모듈과 같은 분리). D
 import re
 import datetime as _dt
 import difflib
+import itertools
 import json
 import sqlite3
 import urllib.parse
@@ -18,8 +19,10 @@ import project_file   # 첨부 카드·파일 정리(순환 없음 — project_f
 import reserve
 import tracker
 import ui
+import workspan
 from mdrender import md_html
 from config import OPS_SVC_BASE
+import wdhome
 
 
 def norm_brief(text):
@@ -52,11 +55,9 @@ def _first_line(text):
     """브리프에서 "무슨 프로젝트인가" 한 줄. **머리글(`#`)은 건너뛴다.**
 
     맥락 쌓기(이슈 #68 2항)가 브리프 맨 위에 `## 2026-08-18 14:30` 을 얹으므로,
-    안 건너뛰면 한 번이라도 맥락을 쌓은 프로젝트는 목록에서도 발사 프롬프트
-    에서도 **날짜 한 줄**로 보인다 — 같은 판의 두 기능이 서로를 깼다(독립 리뷰
-    C1 실측). 이 함수의 값은 `issues._one_project_block` 의 '브리프 첫 줄'
-    (발사 프롬프트의 한 줄 손잡이)에서 쓰인다 — `/projects` 목록 행은 첫
-    **문단**을 쓴다(`_first_para`, #760 G3-29)."""
+    안 건너뛰면 한 번이라도 맥락을 쌓은 프로젝트는 발사 프롬프트에서 **날짜 한 줄**로
+    보인다 — 같은 판의 두 기능이 서로를 깼다(독립 리뷰 C1 실측). 이 함수의 값은
+    `issues._one_project_block` 의 '브리프 첫 줄'(발사 프롬프트의 한 줄 손잡이)에서 쓰인다."""
     for line in (text or "").splitlines():
         s = line.strip()
         if s and not s.startswith("#"):
@@ -64,26 +65,8 @@ def _first_line(text):
     return ""
 
 
-def _first_para(text):
-    """목록 행 요약 — 브리프의 **첫 문단**(빈 줄·머리글 전까지)을 한 줄로 잇는다
-    (#760 G3-29). 브리프는 70자 근처에서 물리 줄을 바꿔 쓰는데 첫 물리 줄만 내면
-    「…전부 머지되고」처럼 문장 중간에서 끊겼다. 행은 3줄 clamp(`_BRIEF_CSS`)라
-    더 긴 요약을 줘도 된다. 머리글(`#`)을 건너뛰는 이유는 `_first_line` 과 같다."""
-    out = []
-    for line in (text or "").splitlines():
-        s = line.strip()
-        if not s or s.startswith("#"):
-            if out:
-                break
-            continue
-        out.append(_PLAIN[0][0].sub("", s))     # 줄머리 글머리표는 줄마다
-    # 굵게·코드·링크는 이은 뒤에 한 번 걷는다 — 줄마다 걷으면 줄을 건너는 **굵게** 가
-    # 어느 줄에서도 짝이 안 맞아 별표째 남았다(A/B 스윕 /projects 폰 2건).
-    return _plain(" ".join(x for x in out if x))
-
-
 # 한 줄 요약은 **글자**로 낸다(이슈 #695 E) — 브리프 첫 줄이 `- **ESQ** \`mcp\``
-# 처럼 마크다운이면 목록 행에 별표·백틱이 원문 그대로 보였다. 걷는 것은 굵게·
+# 처럼 마크다운이면 별표·백틱이 원문 그대로 보였다. 걷는 것은 굵게·
 # 코드·링크·선두 글머리 넷뿐이다 — 렌더가 아니라 요약이라 그 이상은 안 한다.
 _PLAIN = (
     (re.compile(r"^[-*]\s+"), ""),
@@ -109,11 +92,12 @@ def _state_pill(state):
 
 # ---------------------------------------------------------------- 목록 화면
 
-def render_projects_page(token):
+def render_projects_page(token, again=None):
+    """목록 화면. again 은 방금 못 만든 「새 프로젝트」 폼의 칸 {"key","name"} — 그 글이 든 폼을 펴고 까닭을 위에 세운다."""
     try:
         conn = tracker.connect()
         try:
-            rows = tracker.project_list(conn)
+            rows = tracker.project_overview(conn)
             next_ms = {r["id"]: _next_milestone(conn, r["id"])
                        for r in rows if r["state"] not in tracker.PROJECT_CLOSED}
         finally:
@@ -123,69 +107,59 @@ def render_projects_page(token):
                        active="/projects")
     act = [r for r in rows if r["state"] not in tracker.PROJECT_CLOSED]
     done = [r for r in rows if r["state"] in tracker.PROJECT_CLOSED]
-    body = ""
-    if act:
-        body += ('<div class="card"><div class="card-head">'
-                 '<span class="card-title">프로젝트</span>'
-                 f'{ui.pill("idle", str(len(act)))}</div>'
-                 f'{"".join(_project_row(r, next_ms.get(r["id"])) for r in act)}'
-                 '</div>')
-    else:
-        body += f'<div class="card">{ui.empty("아직 프로젝트가 없다")}</div>'
+    body = (ui.alert("만들지 못했다", "key 형식(영문 대소문자·숫자·하이픈 2~32자)·이름·중복을 확인해라.")
+            if again else "")
+    title = f"프로젝트 {len(act)} · 마지막 활동 순" if act else "프로젝트"
+    body += (f'<div class="card pj-list"><div class="card-head"><span class="card-title">{title}</span></div>'
+             + _new_form(token, again)
+             + (_project_rows(act, next_ms) if act else ui.empty("아직 프로젝트가 없다")) + '</div>')
     if done:
-        body += ('<details class="card"><summary>'
-                 f'종결 {len(done)}건</summary>'
-                 f'{"".join(_project_row(r, None) for r in done)}</details>')
-    body += _new_form(token)
-    return ui.page("프로젝트", _BRIEF_CSS + body, active="/projects",
+        body += (f'<details class="card pj-list" data-keep-tab="closed"><summary>종결 {len(done)}건</summary>'
+                 f'{_project_rows(done, {})}</details>')
+    return ui.page("프로젝트", body, active="/projects",
                    subtitle="브리프가 프로젝트 맥락의 정본이다")
 
 
-# 목록 행의 브리프는 **3줄에서 자른다**(이슈 #240 E3-21). 스윕 실측 — 첫
-# 문단이 긴 프로젝트는 행이 246·281px 이 되어 폰 첫 화면에 2.5건만 들어갔다.
-# 전문은 상세(`/projects/<key>`)에 그대로 있고 `title` 로도 읽힌다.
-_BRIEF_CSS = ('<style>.row-detail.brief{display:-webkit-box;'
-              '-webkit-line-clamp:3;-webkit-box-orient:vertical;'
-              'overflow:hidden}</style>')
+def _project_rows(rows, next_ms):
+    return f'<div class="rows">{"".join(_project_row(r, next_ms.get(r["id"])) for r in rows)}</div>'
 
 
 def _project_row(r, next_ms=None):
-    brief1 = _first_para(r["brief"]) or "(브리프 없음)"
-    cnt = f' · 열린 이슈 {r["open_count"]}' if r["open_count"] else ""
-    app = f' · {ui.esc(r["app_id"])}' if r.get("app_id") else ""
-    br = f' · ⎇ {ui.esc(r["branch"])}' if r.get("branch") else ""
-    ms = ""
+    """두 줄 행 — 이름, 꼬리 「키 · 이슈 N · 열린 M · 활동 MM-DD · 다음 일정 · 브리프 없음」. 모두 같은 값(진행, 열린 0)은 쓰지 않는다.
+    일정 이름은 길이가 제각각이라 활동 뒤다 — 앞이면 폰에서 목록의 차례인 활동 날짜가 잘린다.
+    두 줄 다 넘치면 말줄임이라 전문은 `title` 이 든다."""
+    tail = [r["key"], f'이슈 {r["issue_count"]}']
+    if r["open_count"]:
+        tail.append(f'열린 {r["open_count"]}')
+    tail.append(f'활동 {r["active_at"][5:10]}')
     if next_ms:
-        ms = (f' · {ui.esc(next_ms["label"])} {ui.esc(next_ms["due"])}'
-              f' {_dday_pill(next_ms["due"])}')
+        tail.append(" ".join(x for x in (next_ms["label"], next_ms["due"][5:], _dday(next_ms["due"])[1]) if x))
+    if not r["brief"].strip():
+        tail.append("브리프 없음")
+    tail = ui.esc(" · ".join(tail))
+    name = ui.esc(r["name"])
     # 유지보수 표기(이슈 #189 5항) — 기술지원시스템 등록 대상 프로젝트 식별.
-    maint = (" " + ui.pill("warn", "유지보수", ic="build")
-             if r.get("maint") else "")
-    return (f'<a class="row" href="{ui.base()}/projects/{ui.esc(r["key"])}">'
-            '<div class="row-main">'
-            f'<div class="row-name">{ui.esc(r["name"])} '
-            f'{_state_pill(r["state"])}{maint}</div>'
-            f'<div class="row-detail brief" title="{ui.esc(brief1)}">'
-            f'{ui.esc(brief1)}</div>'
-            f'<div class="row-detail">{ui.esc(r["key"])}{app}{br}{cnt}{ms}'
-            f' · 갱신 {ui.ts(r["updated"])}</div>'
-            '</div></a>')
+    pills = ((_state_pill(r["state"]) if r["state"] != "active" else "")
+             + (ui.pill("warn", "유지보수", ic="build") if r.get("maint") else ""))
+    return (f'<a class="row" href="{ui.base()}/projects/{ui.esc(r["key"])}">{ui.icon("folder_open")}'
+            f'<div class="row-main"><div class="row-name"><span title="{name}">{name}</span>{pills}</div>'
+            f'<div class="row-detail" title="{tail}">{tail}</div></div></a>')
+
+
+def _dday(due):
+    """due(ISO) 기준 (알약 색, 글) — 지났으면 '지남 n일', 오늘 'D-day', 미래 'D-n'. 날짜가 아니면 글이 빈다(행 단위 격리)."""
+    try:
+        n = (_dt.date.fromisoformat(due) - _dt.date.fromisoformat(tracker.today_str())).days
+    except ValueError:
+        return "idle", ""
+    if n < 0:
+        return "warn", f"지남 {-n}일"
+    return ("idle", f"D-{n}") if n else ("warn", "D-day")
 
 
 def _dday_pill(due):
-    """due(ISO) 기준 D-day 알약 — 지났으면 warn '지남 n일', 오늘 'D-day',
-    미래 'D-n'. 날짜 파싱 실패는 빈 문자열(행 단위 격리)."""
-    try:
-        d = _dt.date.fromisoformat(due)
-    except ValueError:
-        return ""
-    today = _dt.date.fromisoformat(tracker.today_str())
-    n = (d - today).days
-    if n < 0:
-        return ui.pill("warn", f"지남 {-n}일")
-    if n == 0:
-        return ui.pill("warn", "D-day")
-    return ui.pill("idle", f"D-{n}")
+    kind, text = _dday(due)
+    return ui.pill(kind, text) if text else ""
 
 
 def next_milestone_of(ms, today=None):
@@ -205,21 +179,26 @@ def _next_milestone(conn, pid, today=None):
     return next_milestone_of(tracker.milestones(conn, pid), today)
 
 
-def _new_form(token):
-    return ('<div class="card"><div class="card-head">'
-            '<span class="card-title">새 프로젝트</span></div>'
+def _new_form(token, again=None):
+    """카드 머리 오른쪽 「새 프로젝트」 단추와 그 아래 펴지는 폼. 단추가 곧 `summary` 라 스크립트 없이 펴지고, 펴면 첫 칸으로 포커스를 옮긴다
+    (화면 안 찾기처럼 다른 자리에 포커스를 둔 스크립트가 편 것이면 안 옮긴다).
+    `data-fresh-ok` — 친 글은 신선도가 따로 본다. 펴기만 한 폼이 다시 받기를 막지 않게."""
+    again = again or {}
+    return (f'<details class="pj-new" data-fresh-ok{" open" if again else ""}'
+            ' ontoggle="var a=document.activeElement;if(this.open&&(a===document.body||this.contains(a)))this.querySelector(\'[name=key]\').focus()">'
+            f'<summary class="btn sm ghost">{ui.icon("add")} 새 프로젝트</summary>'
             f'<form action="{ui.base()}/projects/new" method="post">'
             + ui.hidden("token", token)
             # pattern 은 서버 검증(PROJECT_KEY_RE)에서 파생 — 따로 적으면
             # 서버만 넓히고 폼이 제출을 막는 "초록인데 안 되는" 형태가 된다
             # (2차 리뷰 C1: 대문자 key 가 정확히 그랬다).
             + '<input type="text" name="key" placeholder="key (영문·숫자·- 2~32자)"'
-              f' autocomplete="off" '
+              f' autocomplete="off" value="{ui.esc(again.get("key", ""))}" '
               f'pattern="{tracker.PROJECT_KEY_RE.pattern.strip("^$")}">'
             + '<input type="text" name="name" placeholder="프로젝트 이름"'
-              ' autocomplete="off">'
+              f' autocomplete="off" value="{ui.esc(again.get("name", ""))}">'
             + '<div class="btns"><button type="submit" class="btn wide">'
-              '만들기</button></div></form></div>')
+              '만들기</button></div></form></details>')
 
 
 # ---------------------------------------------------------------- 상세 화면
@@ -242,6 +221,10 @@ def render_project_detail(token, key, rev=None):
             files = tracker.project_files_for(conn, row["id"])
             promised = tracker.promised_issues_of_project(conn, row["id"])
             activity = _activity(conn, [i["id"] for i in issues_rows])
+            # 닫힌 처음 이슈의 일이 안 끝났나(이슈 #20134 판단 50) — 일 색인 한 번, 닫힌 이슈가 있을 때만
+            works = workspan.safe_index(conn) if any(i["state"] == "done" for i in issues_rows) else {}
+            pending = {i["id"]: w for i in issues_rows if i["state"] == "done" and works.get(i["id"])
+                       and (w := workspan.pill_word(works[i["id"]], i["id"]))}
             # 브리프·판본 메모의 `#N` 을 이슈로 잇는다(이슈 #715). 확인은
             # **화면 한 장에 한 번** — 판본이 수십이어도 쿼리는 하나다.
             known = tracker.known_refs(
@@ -254,12 +237,13 @@ def render_project_detail(token, key, rev=None):
     # 머리 「모든 프로젝트」 줄(이슈 #2348 판 2 판단 22) — 개인 메뉴에서 프로젝트 칸이 빠져 목록으로 돌아가는 길이 여기다.
     body = (f'<p class="meta"><a href="{ui.base()}/projects">{ui.icon("format_list_bulleted")} 모든 프로젝트</a></p>'
             + _brief_card(token, row, known))
-    body += _milestones_card(token, row, ms, ms_counts)
-    body += _persons_card(token, row, ppl, name_pool)
-    body += project_file.render_card(token, row["key"], files)   # 이슈 #240 1항
+    body += _with_empty_lines([
+        (ms, _milestones_card(token, row, ms, ms_counts)),
+        (ppl, _persons_card(token, row, ppl, name_pool)),
+        (files, project_file.render_card(token, row["key"], files))])   # 이슈 #240 1항
     body += _promised_card(promised)
     body += _revs_card(token, row, revs, rev, known)
-    body += _issues_card(row, issues_rows)
+    body += _issues_card(row, issues_rows, pending)
     body += _activity_card(activity)
     body += _delete_card(token, row, len(issues_rows))
     # 브랜치는 부제에 병기(이슈 #124 1항) — 이슈 처리 때 "어느 브랜치인지"를
@@ -269,6 +253,15 @@ def render_project_detail(token, key, rev=None):
                    subtitle=f'{row["key"]} · '
                             f'{tracker.PROJECT_STATE_LABEL.get(row["state"], "")}'
                             f'{br}')
+
+
+def _with_empty_lines(parts):
+    """절 [(그 절의 행, HTML)] 을 차례대로 — 찬 절은 제 카드이고, 이웃한 빈 절의 한 줄 접이(`ui.empty_fold`)는 카드 하나에 모은다."""
+    out = ""
+    for filled, group in itertools.groupby(parts, key=lambda p: bool(p[0])):
+        html = "".join(h for _rows, h in group)
+        out += html if filled else f'<div class="card nolist">{html}</div>'
+    return out
 
 
 def _edit_fields(values, state):
@@ -402,7 +395,7 @@ def _milestones_card(token, row, ms, counts=None):
     없는 마일스톤에만** 알약을 안 붙인다. 다 끝낸 마일스톤은 "잔여 0건"으로
     보여야 한다(spec 결정 5): 0건과 '아직 안 엮음'은 다른 상태고, 둘을 같은
     빈 자리로 그리면 3건 엮어 다 끝낸 일정을 "아직 아무것도 안 엮었네"로
-    읽는다(독립 리뷰 I1)."""
+    읽는다(독립 리뷰 I1). 일정이 없으면 카드 대신 접이 한 줄이다(`ui.empty_fold`)."""
     counts = counts or {}
     items = ""
     for m in ms:
@@ -420,15 +413,7 @@ def _milestones_card(token, row, ms, counts=None):
                           token, "mid", m["id"],
                           f'「{m["label"]}」 — 이 일정을 지울까요?')
             + '</div>')
-    if not items:
-        items = ui.empty("등록된 일정이 없다")
-    # 일정 행은 링크가 없어 행 자체가 j/k 의 포커스 대상이다(이슈 #780 3k) — 카드 머리·
-    # 빈 상태·추가 폼은 링크도 tabindex 도 없어 모집단에서 빠진다.
-    return ('<div class="card" data-rows><div class="card-head">'
-            f'<span class="card-title">일정</span>'
-            f'{ui.pill("idle", str(len(ms)))}</div>'
-            f'{items}'
-            f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/milestone"'
+    form = (f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/milestone"'
             ' method="post">'
             + ui.hidden("token", token)
             + '<input type="text" name="label" placeholder="무엇 (개발·테스트·오픈·납품 약속…)"'
@@ -444,7 +429,21 @@ def _milestones_card(token, row, ms, counts=None):
               '<label class="flabel" for="ms-due">마감·기준일</label>'
               '<input type="date" id="ms-due" name="due" required></div></div>'
             + '<div class="btns"><button type="submit" class="btn wide">'
-              '일정 추가</button></div></form></div>')
+              '일정 추가</button></div></form>')
+    if not ms:
+        return ui.empty_fold("event", "일정 없음", "추가", "ms-none", form, " data-fresh-ok")
+    # 일정 행은 링크가 없어 행 자체가 j/k 의 포커스 대상이다(이슈 #780 3k) — 카드 머리·
+    # 추가 접이는 링크도 tabindex 도 없어 모집단에서 빠진다.
+    return ('<div class="card" data-rows><div class="card-head">'
+            f'<span class="card-title">일정</span>'
+            f'{ui.pill("idle", str(len(ms)))}</div>'
+            f'{items}{_add_fold("일정 추가", "ms-add", form)}</div>')
+
+
+def _add_fold(label, keep, form):
+    """찬 절의 추가 폼 접이. `data-fresh-ok` — 펼침을 기억하고 친 글은 신선도가 따로 보니, 펴 둔 접이가 다시 받기를 막지 않는다."""
+    return (f'<details class="fold-inline" data-keep-tab="{keep}" data-fresh-ok>'
+            f'<summary>{ui.icon("add")} {label}</summary>{form}</details>')
 
 
 def _person_names(conn=None):
@@ -455,7 +454,7 @@ def _person_names(conn=None):
     import os
     names = set()
     try:
-        with open(os.path.expanduser("~/.watchdog/people.json"),
+        with open(wdhome.path("people.json"),
                   encoding="utf-8") as f:
             d = json.load(f)
         if isinstance(d, dict):
@@ -472,6 +471,7 @@ def _person_names(conn=None):
 
 
 def _persons_card(token, row, ppl, name_pool=()):
+    """담당·이해관계자 카드. 없으면 카드 대신 접이 한 줄이다(`ui.empty_fold`)."""
     items = ""
     for p in ppl:
         role = f' · {ui.esc(p["role"])}' if p["role"] else ""
@@ -482,14 +482,8 @@ def _persons_card(token, row, ppl, name_pool=()):
                           token, "pid", p["id"],
                           f'「{p["name"]}」 — 담당·이해관계자에서 뺄까요?')
             + '</div>')
-    if not items:
-        items = ui.empty("담당·이해관계자가 없다")
     names = "".join(f'<option value="{ui.esc(n)}">' for n in name_pool)
-    return ('<div class="card"><div class="card-head">'
-            f'<span class="card-title">담당·이해관계자</span>'
-            f'{ui.pill("idle", str(len(ppl)))}</div>'
-            f'{items}'
-            f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/person" method="post">'
+    form = (f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/person" method="post">'
             + ui.hidden("token", token)
             + '<input type="text" name="name" placeholder="이름" '
               'list="pp-names" autocomplete="off">'
@@ -497,7 +491,13 @@ def _persons_card(token, row, ppl, name_pool=()):
             + '<input type="text" name="role" placeholder="역할 (PO·담당·검수…)"'
               ' autocomplete="off">'
             + '<div class="btns"><button type="submit" class="btn wide">'
-              '추가</button></div></form></div>')
+              '추가</button></div></form>')
+    if not ppl:
+        return ui.empty_fold("people", "담당·이해관계자 없음", "추가", "pp-none", form, " data-fresh-ok")
+    return ('<div class="card"><div class="card-head">'
+            f'<span class="card-title">담당·이해관계자</span>'
+            f'{ui.pill("idle", str(len(ppl)))}</div>'
+            f'{items}{_add_fold("담당 추가", "pp-add", form)}</div>')
 
 
 def _promised_card(rows):
@@ -562,15 +562,18 @@ def _rev_detail(token, row, revs, i):
     return out
 
 
-def _issues_card(row, rows):
+def _issues_card(row, rows, pending=None):
     # issues.issue_rows 를 재사용하지 않는 이유: 그쪽 행은 완료 토글 폼(토큰)이
     # 붙는 조작 행이고, 여기는 프로젝트에서 이슈로 건너가는 **읽기 목록**이다.
+    # pending: {이슈 id: 「닫힘 · 일 아직」} — 닫혔는데 일이 안 끝난 처음 이슈는 「완료」가 아니다(이슈 #20134 판단 44·50)
+    pending = pending or {}
+
     def line(r):
         due = f' · 마감 {ui.esc(r["due"])}' if r["due"] else ""
         return (f'<a class="row" href="{ui.base()}/issues/{r["id"]}">'
                 '<div class="row-main">'
                 f'<div class="row-name">#{r["id"]} {ui.esc(r["title"])} '
-                f'{ui.pill("idle", reserve.state_word(r))}'
+                f'{ui.pill("idle", pending.get(r["id"]) or reserve.state_word(r))}'
                 f'</div><div class="row-detail">'
                 f'갱신 {ui.ts(r["updated"])}{due}</div>'
                 '</div></a>')
@@ -653,14 +656,7 @@ def handle_create(form):
     except sqlite3.Error as e:
         return _db_fail(e)
     if pid is None:
-        return 200, ui.page(
-            "프로젝트",
-            ui.alert("만들지 못했다",
-                     "key 형식(영문 대소문자·숫자·하이픈 2~32자)·이름·중복을 확인해라.",
-                     "") + f'<div class="card"><a class="row" href="{ui.base()}/projects">'
-                           '<div class="row-main"><div class="row-name">'
-                           '목록으로</div></div></a></div>',
-            active="/projects"), ""
+        return 200, render_projects_page(_f(form, "token"), again={"key": key, "name": name}), ""
     return 200, "", f"/projects/{key}"
 
 
@@ -1059,6 +1055,6 @@ def parse_project_path(path):
     if len(parts) < 2 or parts[0] != "projects":
         return None, ""
     key = parts[1]
-    if not tracker.PROJECT_KEY_RE.match(key):
+    if not tracker.PROJECT_KEY_RE.fullmatch(key):
         return None, ""
     return key, "/".join(parts[2:])

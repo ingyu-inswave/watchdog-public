@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""relay — 사외 길(사외 브라우저·폰이 팀 서버를 거쳐 이 콘솔에 닿는 길, 이슈 #2294 판 F)의 상태를 읽고 끈다.
+"""relay — 도메인으로 열기(브라우저와 폰이 팀 서버의 도메인 주소로 이 콘솔을 여는 것, 이슈 #2294 판 F)의 상태를 읽고 끈다.
 인계 이어달리기의 `relay-guard` 와 다르다.
 
-    relay status        # 한 줄: 상태·주인·사외 주소·까닭
-    relay off           # 사외 길을 끈다(스위치 `relay.enabled=0`, 연결은 곧 닫힌다)
+    relay status        # 한 줄: 상태·주인·도메인 주소·까닭
+    relay off           # 도메인으로 열기를 끈다(스위치 `relay.enabled=0`, 연결은 곧 닫힌다)
 
-**`on` 은 없다.** 켜는 일은 사내 화면 `/settings` 의 「사외 길」 칸에서만 한다 — 켜면 서버가 사외 요청을 평문으로 보게 되는
-일이라 사람이 확인 화면(누가 어디로 들어오는지)을 보고 눌러야 한다. 터미널·세션이 몰래 켜는 길을 일부러 안 열었다.
+**`on` 은 없다.** 켜는 일은 직접 주소로 연 화면 `/settings` 의 「도메인으로 열기」 칸에서만 한다 — 켜면 팀 서버를 운영하는 사람이
+도메인으로 오간 화면 내용을 볼 수 있어, 사람이 확인 화면(누가 어디로 들어오는지)을 보고 눌러야 한다. 터미널·세션이 몰래 켜는 길을 일부러 안 열었다.
 
 종료코드: 0 성공 · 1 콘솔이 거절(토큰 없음·토큰 불일치 포함) · 2 콘솔에 못 닿음·인자 오류.
 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS` — `merge-bump` 와 같은 관례다."""
@@ -43,12 +43,12 @@ def _call(path, method, src):
 def render_status(obj):
     """상태 사전 → 한 줄."""
     state = obj.get("state") or "off"
-    parts = [f"사외 길: {STATE_WORD.get(state, state)}({state})"]
+    parts = [f"도메인으로 열기: {STATE_WORD.get(state, state)}({state})"]
     parts.append("스위치 켬" if obj.get("enabled") else "스위치 끔")
     if obj.get("owner"):
         parts.append(f"주인 {obj['owner']}")
     if state == "up" and obj.get("outside_url"):
-        parts.append(f"사외 주소 {obj['outside_url']}/")
+        parts.append(f"도메인 주소 {obj['outside_url']}/")
     if state == "taken" and obj.get("holder"):
         parts.append(f"쥔 콘솔 {obj['holder']}")
     if obj.get("reason") and state not in ("off", "up"):
@@ -71,7 +71,7 @@ def run(cmd, src):
             why = text
         return f"거절: {why or f'HTTP {code}'}", 1
     if cmd == "off":
-        return "사외 길을 껐다", 0
+        return "도메인으로 열기를 껐다", 0
     try:
         obj = json.loads(text)
     except ValueError:
@@ -92,7 +92,7 @@ def main(argv):
     args = build_parser().parse_args(argv[1:])
     src = cli_token()
     if not src[0]:
-        print("거절: 토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        print("거절: 토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
         return 1
     text, rc = run(args.cmd, src)
     print(text)

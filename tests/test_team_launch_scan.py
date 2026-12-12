@@ -18,12 +18,12 @@ NO_ISSUE_LAUNCHES = {
     ("coord.py", "_launch_new"): "조정자 새 세대 — 문턱은 coord._call_locked 입구에서 건다",
     ("memos.py", "launch"): "meetings 플러그인 메모 세션 — 이슈 없음",
     ("meetings.py", "launch"): "meetings 플러그인 회의록 세션 — 이슈 없음",
-    ("subexec.py", "handle"): "개인 묶음 home 의 폰 claude-run — 이슈 없음",
 }
 
 # `resume=dispatch.resume_claude` 를 넘기는 자리(파일 이름 없는 모듈.함수) — 새 자리가 생기면 문턱이 필요한지 본다.
 RESUME_SITES = {"console.code_inbox_send", "console.sessionchat_send", "console.sessionchat_act",
-                "coord._call_locked", "coord.deliver_all", "sessionwake.start"}
+                "coord._call_locked", "coord.deliver_all", "sessionwake.start",
+                "batch.limit_wake"}
 
 ISSUE_SEQ_HEADS = ("x", "re", "ms")
 
@@ -78,7 +78,7 @@ def test_build_argv_called_only_in_two_places():
 def test_every_run_claude_carries_issue():
     """`dispatch.run_claude(…)` 를 부르는 자리마다 이슈가 실린다 — `issue_id=` 키워드, 이슈 seq 꼴(`i<번호>x|re|ms…`),
     아니면 사유를 단 허용 목록. 목록의 열쇠가 더는 없는 자리를 가리키면 그것도 빨강이다(지운 자리를 목록이 숨기지
-    않게) — 개인 묶음(`subexec.py`)은 그 묶음을 훑을 때만 잰다."""
+    않게)."""
     bare, seen, scanned = [], set(), set()
     for path in helpers.module_sources():
         name = os.path.basename(path)

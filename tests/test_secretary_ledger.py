@@ -1,4 +1,4 @@
-"""비서 원장(이슈 #20111 설계 3.4) — 파서, 쓰기 API, 라우트, `bin/secretary-ledger`."""
+"""조수 원장(이슈 #20111 설계 3.4) — 파서, 쓰기 API, 라우트, `bin/secretary-ledger`."""
 import ast
 import importlib.machinery
 import importlib.util
@@ -119,8 +119,8 @@ def test_section_and_marker_pairs():
 
 
 def test_is_secretary_compares_whole_tags():
-    assert sl.is_secretary({"tags": "x,상시비서"})
-    assert not sl.is_secretary({"tags": "상시비서아님,새비서"})
+    assert sl.is_secretary({"tags": "x,조수"})
+    assert not sl.is_secretary({"tags": "조수아님,임시조수"})
     assert not sl.is_secretary({"tags": None}) and not sl.is_secretary(None)
 
 
@@ -143,7 +143,7 @@ def conn():
 
 
 def _secretary(conn, body="설명"):
-    return tracker.create(conn, "[상시 비서] 관제소", size="L", tags=sl.TAG, body=body)
+    return tracker.create(conn, "[조수] 관제소", size="L", tags=sl.TAG, body=body)
 
 
 def _ledger_logs(conn, iid):
@@ -173,9 +173,9 @@ def test_api_logs_every_write_even_when_the_table_is_the_same(conn):
     iid = _secretary(conn)
     for _ in range(2):
         assert issues.handle_secretary_ledger_api(iid, GOOD)[0] == 200
-    assert _ledger_logs(conn, iid) == ["[비서 원장] 갱신 — 열린 일 4개"] * 2
+    assert _ledger_logs(conn, iid) == ["[조수 원장] 갱신 — 열린 일 4개"] * 2
     assert issues.handle_secretary_ledger_api(iid, sl.EMPTY) == (200, f"secretary-ledger #{iid} — 열린 일 0개")
-    assert "[비서 원장] 갱신 — 열린 일 0개" in _ledger_logs(conn, iid)
+    assert "[조수 원장] 갱신 — 열린 일 0개" in _ledger_logs(conn, iid)
 
 
 @pytest.mark.parametrize("text,word", [
@@ -192,7 +192,7 @@ def test_api_refuses_bad_text_and_writes_nothing(conn, text, word):
 
 def test_api_refuses_other_issues_and_unknown_ones(conn):
     assert issues.handle_secretary_ledger_api(999999, GOOD)[0] == 404
-    for tags in ("", "새비서", "상시비서아님", tracker.COORD_TAG):
+    for tags in ("", "임시조수", "조수아님", tracker.COORD_TAG):
         iid = tracker.create(conn, f"일반 {tags}", size="M", tags=tags, body="그대로")
         code, msg = issues.handle_secretary_ledger_api(iid, GOOD)
         assert code == 400 and f"#{iid}" in msg and sl.TAG in msg
@@ -221,7 +221,7 @@ def test_api_ignores_markers_quoted_in_prose(conn):
 
 
 def test_other_sections_refuse_the_secretary_markers():
-    """합격선·이정표 글에 비서 원장 표지 줄이 섞이면 본문에 엉뚱한 구획이 선다."""
+    """합격선·이정표 글에 조수 원장 표지 줄이 섞이면 본문에 엉뚱한 구획이 선다."""
     for m in (sl.BEGIN, sl.END):
         assert issues.marked_text(f"글\n{m}\n글", issues.SCOPE_BEGIN, issues.SCOPE_END)[1]
 

@@ -21,8 +21,17 @@ STATES = ("진행", "기다림", "끝남", "안 함")
 LOG_TAG = "[판 장부]"
 SKIP_TAG = "[판 안 함]"
 SKIP_YES, SKIP_NO = "안 한다", "이어 간다"
+# 판 하나를 다른 이슈로 나눠 머지하는 길(이슈 #20134) — 사람이 이 이슈의 「[판 나눔] 판 k」 결정에 「나눈다」로 답하고,
+# 세션이 그 뒤 만든 이슈를 처리 줄 「[판 나눔 처리] <이슈>.<순번> → #<나눈 이슈>」로 남기면 그 이슈의 착지 sha 가 판 k 의 끝남 근거다.
+SPLIT_TAG = "[판 나눔]"
+SPLIT_YES, SPLIT_NO = "나눈다", "나누지 않는다"
+SPLIT_DONE_TAG = "[판 나눔 처리]"
 
 _DONE_STATES = ("끝남", "안 함")
+# 기다림을 거는 안내의 꼬리(이슈 #20348) — 발사문·닫기 거절문·깨우기 글·예약 거절문이 같이 쓴다(`condwake.GUIDE`·`GUIDE_SHORT` 가 읽는다)
+WAIT_GUIDE = ("기다리는 것이 다른 이슈의 닫힘·판 착지나 머지 요청이면 `--cond-issue <번호>[:<판>]`·`--cond-merge <요청번호>` 를 "
+              "함께 단다 — 그게 끝나면 날짜 전에 깬다")
+WAIT_GUIDE_SHORT = "이슈·머지 요청이 끝나길 기다리면 --cond-issue <번호>[:<판>]·--cond-merge <요청번호> 도"
 # 표지는 0열 단독 줄만(issues._marker_line 과 같은 꼴). 들여쓴 줄은 코드 블록이라 표지가 아니다.
 _BEGIN_RE = re.compile(rf"^{re.escape(BEGIN)}[ \t]*\r?$")
 _END_RE = re.compile(rf"^{re.escape(END)}[ \t]*\r?$")
@@ -279,9 +288,12 @@ def prompt_block(body: str, iid: int) -> str:
         "로 넘기고 멈춘다 — 같은 이슈에 이어지고 착지하면 관제소가 다음 회차를 띄운다.",
         f"- 세션이 기다릴 수 없는 조건이 남았으면 `{{wd_bin}}/issue-followup {iid} \"<제목>\" --wait-until <날짜> "
         "--cond \"<조건>\" --pan <판>` 으로 넘긴다 — 그날 관제소가 같은 이슈를 다시 띄운다. 날짜로 말할 수 없는 "
-        "조건이면 다시 잴 날짜(기본 28일 뒤)를 단다.",
+        "조건이면 다시 잴 날짜(기본 28일 뒤)를 단다. " + WAIT_GUIDE + ".",
         f"- 모든 판이 끝남·안 함이면 결과 리포트를 쓰고 `{{wd_bin}}/issue-close {iid} --end 완료 …` 로 닫는다.",
         "- 판을 새 이슈로 나누지 않는다. 일하다 찾은 다른 일은 아래 「판 밖 발견」대로 따로 등록·발사할 수 있다.",
+        f"  이 이슈로 머지할 수 없는 저장소(팀 레포 등)라 판을 나눠야만 하면 먼저 `{SPLIT_TAG} 판 <판>` 결정을 묻고, "
+        f"사람이 「{SPLIT_YES}」로 답한 뒤 만든 이슈를 `{{wd_bin}}/issue-log {iid} \"{SPLIT_DONE_TAG} {iid}.<순번> → "
+        f"#<나눈 이슈>\"` 로 남긴다 — 그 이슈가 착지하면 `issue-pan {iid} <판> 끝남 <그 착지 sha>` 를 받는다.",
     ]
     return "\n".join(out) + "\n"
 
@@ -290,7 +302,8 @@ def prompt_block(body: str, iid: int) -> str:
 
 HUMAN_BY = ("user", "user-via-session")      # 사람이 한 답의 `answered_by`(requirement.PERSON_ANSWERED_BY 와 같다)
 GRAMMAR = ("진행 | 기다림 YYYY-MM-DD — 조건 | 끝남 <sha> | 안 함 <이슈>.<순번> | 없음"
-           " — 끝남의 sha 는 이 이슈의 착지 머지 sha, 또는 그 머지에 실려 처음 들어간 설계서·계획서 판의 커밋 sha")
+           " — 끝남의 sha 는 이 이슈의 착지 머지 sha, 또는 그 머지에 실려 처음 들어간 설계서·계획서 판의 커밋 sha,"
+           f" 또는 {SPLIT_TAG} 결정으로 나눈 이슈의 착지 머지 sha")
 NONE_VALUE = "없음"
 # 「[판 안 함] 판 2, 3 …」·「판 2·3」 — 태그 바로 뒤 판 번호 묶음만 읽는다(보기 글의 「판 3 이 남는다」는 안 센다).
 # 번호는 뒤에 구분자·공백·끝이 올 때만 센다 — 「판 3, 12월 점검」의 12 는 낱말에 붙어 판 번호가 아니다.
@@ -362,10 +375,14 @@ def sha_matches(a: str, b: str) -> bool:
 
 
 def check_done(conn, iid: int, pans: list[Pan], k: int, sha: str) -> str:
-    """끝남 <sha> 의 근거 — 이 이슈의 착지 sha 가운데 맞는 것이 있거나, 그 착지 머지에 실려 처음 들어간 커밋이고
-    (`carried_by` — 설계서·계획서 판), 다른 판의 끝남이 같은 sha 가 아니어야 한다. 실린 커밋 길은 착지 머지 sha 를
-    두 번 쓰는 길이 아니다 — 판 끝남에 적히는 것은 그 판 자신의 커밋이다."""
-    if not any(sha_matches(sha, s) for s in landed_shas(conn, iid)) and not carried_by(conn, iid, sha):
+    """끝남 <sha> 의 근거 — 셋 가운데 하나가 서고, 다른 판의 끝남이 같은 sha 가 아니어야 한다.
+
+    1. 이 이슈의 착지 sha 가운데 맞는 것이 있다.
+    2. 그 착지 머지에 실려 처음 들어간 커밋이다(`carried_by` — 설계서·계획서 판). 착지 머지 sha 를 두 번 쓰는 길이
+       아니다 — 판 끝남에 적히는 것은 그 판 자신의 커밋이다.
+    3. 사람이 허락해 판 k 를 나눈 이슈의 착지 sha 다(`split_carrier` — 이슈 #20134)."""
+    if (not any(sha_matches(sha, s) for s in landed_shas(conn, iid)) and not carried_by(conn, iid, sha)
+            and not split_carrier(conn, iid, k, sha)):
         return (f"이 이슈(#{iid})의 착지한 머지 가운데 {sha} 가 없고 그 머지에 실려 들어간 커밋도 아니다 — "
                 "끝남은 그 판의 머지가 착지한 뒤에 적는다")
     for p in pans:
@@ -374,13 +391,23 @@ def check_done(conn, iid: int, pans: list[Pan], k: int, sha: str) -> str:
     return ""
 
 
-def skip_pans(text: str) -> set[int]:
-    """`SKIP_TAG` 바로 뒤 「판 2, 3」·「판 2·3」 의 판 번호들. 태그가 없으면 빈 집합."""
-    at = (text or "").find(SKIP_TAG)
+def _tag_pans(text: str, tag: str) -> set[int]:
+    """`tag` 바로 뒤 「판 2, 3」·「판 2·3」 의 판 번호들. 태그가 없으면 빈 집합."""
+    at = (text or "").find(tag)
     if at < 0:
         return set()
-    m = _SKIP_PANS_RE.match(text, at + len(SKIP_TAG))
+    m = _SKIP_PANS_RE.match(text, at + len(tag))
     return {int(x) for x in re.findall(r"\d+", m.group(1))} if m else set()
+
+
+def skip_pans(text: str) -> set[int]:
+    """`SKIP_TAG` 바로 뒤 「판 2, 3」·「판 2·3」 의 판 번호들. 태그가 없으면 빈 집합."""
+    return _tag_pans(text, SKIP_TAG)
+
+
+def split_pans(text: str) -> set[int]:
+    """`SPLIT_TAG` 바로 뒤 판 번호들(`skip_pans` 와 같은 읽기)."""
+    return _tag_pans(text, SPLIT_TAG)
 
 
 def _chosen(row) -> str:
@@ -392,29 +419,71 @@ def _chosen(row) -> str:
     return row["answer"] or ""
 
 
-def check_skip(conn, iid: int, k: int, addr: str) -> str:
-    """안 함 <이슈>.<순번> 의 근거 — 이 이슈의 「판 안 함」 결정이 판 k 를 담고, 사람이 「안 한다」로 답했어야 한다."""
+def _pan_decision(conn, iid: int, k: int, addr: str, tag: str, yes: str, what: str):
+    """(결정 행, 사유) — 이 이슈의 `tag` 결정이 판 k 를 담고 사람이 `yes` 로 답했으면 사유 "".
+    `what` 은 거절문의 「판 안 함은 …」 자리 말이다."""
     m = re.fullmatch(r"([0-9]+)\.([0-9]+)", (addr or "").strip())
     if m is None:
-        return f"결정 주소를 못 읽었다: {addr!r} — <이슈>.<순번> 꼴이다"
+        return None, f"결정 주소를 못 읽었다: {addr!r} — <이슈>.<순번> 꼴이다"
     if int(m.group(1)) != iid:
-        return f"결정 {addr} 은 이 이슈(#{iid})의 결정이 아니다 — 판 안 함은 이 이슈에서 묻는다"
+        return None, f"결정 {addr} 은 이 이슈(#{iid})의 결정이 아니다 — {what}은 이 이슈에서 묻는다"
     row = tracker.decision_by_addr(conn, iid, int(m.group(2)))
     if row is None:
-        return f"결정 {addr} 이 없다"
+        return None, f"결정 {addr} 이 없다"
     text = f"{row['title'] or ''} {row['body'] or ''}"
-    if SKIP_TAG not in text:
-        return f"결정 {addr} 은 「{SKIP_TAG}」 결정이 아니다 — 제목 머리에 {SKIP_TAG} 를 단 결정으로 묻는다"
-    if k not in skip_pans(text):
-        return f"결정 {addr} 은 판 {k} 을 묻지 않았다"
+    if tag not in text:
+        return row, f"결정 {addr} 은 「{tag}」 결정이 아니다 — 제목 머리에 {tag} 를 단 결정으로 묻는다"
+    if k not in _tag_pans(text, tag):
+        return row, f"결정 {addr} 은 판 {k} 을 묻지 않았다"
     if row["state"] != "answered":
-        return f"결정 {addr} 에 아직 답이 없다 — 사람이 「{SKIP_YES}」로 답한 뒤에 적는다"
+        return row, f"결정 {addr} 에 아직 답이 없다 — 사람이 「{yes}」로 답한 뒤에 적는다"
     if row["answered_by"] not in HUMAN_BY:
-        return f"결정 {addr} 은 사람이 답하지 않았다({row['answered_by']}) — 판 안 함은 사람이 정한다"
+        return row, f"결정 {addr} 은 사람이 답하지 않았다({row['answered_by']}) — {what}은 사람이 정한다"
     head = re.split(r" — |\(", _chosen(row), maxsplit=1)[0].strip()
-    if head != SKIP_YES:
-        return f"결정 {addr} 의 답이 「{SKIP_YES}」가 아니다({head})"
-    return ""
+    if head != yes:
+        return row, f"결정 {addr} 의 답이 「{yes}」가 아니다({head})"
+    return row, ""
+
+
+def check_skip(conn, iid: int, k: int, addr: str) -> str:
+    """안 함 <이슈>.<순번> 의 근거 — 이 이슈의 「판 안 함」 결정이 판 k 를 담고, 사람이 「안 한다」로 답했어야 한다."""
+    return _pan_decision(conn, iid, k, addr, SKIP_TAG, SKIP_YES, "판 안 함")[1]
+
+
+# 「[판 나눔 처리] 20059.6 → #2456」 — 줄 머리의 처리 줄만 읽는다(인용한 글 속 같은 글자는 안 센다).
+_SPLIT_DONE_RE = re.compile(rf"^\s*{re.escape(SPLIT_DONE_TAG)}\s*([0-9]+\.[0-9]+)\s*(?:→|->)\s*#?([0-9]+)\b")
+
+
+def split_links(conn, iid: int) -> list[tuple[str, int]]:
+    """이 이슈 로그의 처리 줄마다 (결정 주소, 나눈 이슈 번호), 오래된 것부터. 근거 대조는 하지 않는다."""
+    out = []
+    for r in reversed(tracker.logs(conn, iid)):
+        m = _SPLIT_DONE_RE.match(r.get("text") or "")
+        if m:
+            out.append((m.group(1), int(m.group(2))))
+    return out
+
+
+def split_carrier(conn, iid: int, k: int, sha: str) -> int:
+    """`sha` 가 판 k 를 나눠 받은 이슈의 착지 머지 sha 면 그 이슈 번호, 아니면 0 (이슈 #20134).
+
+    근거는 둘이 함께 서야 한다 — ① 이 이슈의 「[판 나눔] 판 k」 결정에 사람이 「나눈다」로 답했다(`check_skip` 과 같은
+    잣대) ② 이 이슈 로그에 그 결정 주소에서 나눈 이슈로 가는 처리 줄이 있고, 그 이슈는 이 이슈가 아니며 결정보다 뒤에
+    만들어졌다(먼저 있던 아무 이슈를 끌어오지 못한다). 받는 sha 는 그 이슈 자신의 착지 머지 sha 뿐이다."""
+    if len((sha or "").strip()) < 7:
+        return 0
+    for addr, other in split_links(conn, iid):
+        if other == iid:
+            continue
+        row, why = _pan_decision(conn, iid, k, addr, SPLIT_TAG, SPLIT_YES, "판 나눔")
+        if why:
+            continue
+        orow = tracker.get(conn, other)
+        if orow is None or (orow["created"] or "")[:19] < (row["created"] or "")[:19]:
+            continue
+        if any(sha_matches(sha, s) for s in landed_shas(conn, other)):
+            return other
+    return 0
 
 
 def _line(p: Pan) -> str:
@@ -613,7 +682,7 @@ def mark_landed(conn, mr_row, sha: str) -> str:
 # 거절문이 `bin/issue-close` 의 출력 상한(MAX_ERR_CHARS)을 넘으면 맨 아래 명령부터 잘린다 —
 # 목록은 앞 몇 판만, 제목·사유·sha 는 앞자락만 싣는다(#1609 `DECISION_HEADS_MAX` 와 같은 이유).
 _GATE_LIST_MAX = 6
-_GATE_TITLE_MAX = 40
+_GATE_TITLE_MAX = 28       # 닫기 거절문이 issue-close 상한(2000자) 안에 들게 40 에서 줄였다(이슈 #20348, 3번 줄 안내가 늘었다)
 _GATE_STATE_MAX = 90       # 남은 판의 상태(describe) 한 마디
 _GATE_CLAIM_MAX = 30       # 근거가 안 선 끝남·안 함의 상태 줄 값
 _GATE_WHY_MAX = 90         # 그 사유 — 가운데를 잘라 끝의 다음 할 일(「… 뒤에 적는다」)을 남긴다
@@ -679,12 +748,13 @@ def close_gate(conn, iid: int, bin_: str) -> str:
         "판마다 하나를 골라라.",
         f"  1. 판을 끝냈는데 상태 줄이 비었으면 착지한 머지 sha 를 적는다: {bin_}/issue-pan {iid} <판> 끝남 <sha>"
         f"   (이 이슈의 착지 머지: {landed})",
-        "     설계서·계획서 판은 다음 판 머지에 실려 들어간 그 판의 커밋 sha 도 받는다(같은 명령).",
+        # 둘째 길(#1846)과 셋째 길(#20134)을 한 줄에 싣는다 — 줄을 늘리면 최악 거절문이 issue-close 상한을 넘는다.
+        f"     설계서·계획서 판은 다음 판 머지에 실린 그 판의 커밋, 나눈 판은 {SPLIT_TAG} 결정으로 나눈 이슈의 착지 sha 도 받는다.",
         f"  2. 사용자가 안 하기로 했으면 그 결정 주소를 적는다: {bin_}/issue-pan {iid} <판> 안 함 {iid}.<순번>",
         f"     결정이 아직 없으면 먼저 묻는다: {bin_}/issue-log {iid} '[결정 필요] {SKIP_TAG} 판 <번호> <제목> — "
         f"<왜 안 하려 하나> — 1) {SKIP_YES} — 판을 장부에서 닫는다 2) {SKIP_NO} — 판이 남고 다음 회차가 잇는다 · "
         "기본값(답 없으면): 없음 — 기다린다'   (권하는 보기 끝에 (권장, <이유>) 를 단다)",
         f"  3. 아직 남았으면 닫지 마라 — 판 머지를 올렸으면 {bin_}/issue-followup {iid} \"<제목>\" --wait-merge, "
-        "조건이 남았으면 --wait-until <날짜> --cond \"<조건>\" --pan <판>.",
+        "조건이 남았으면 --wait-until <날짜> --cond \"<조건>\" --pan <판>(" + WAIT_GUIDE_SHORT + ").",
         "그리고 같은 명령으로 다시 닫아라.",
     ])

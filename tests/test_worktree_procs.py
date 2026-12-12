@@ -67,6 +67,53 @@ def test_classify_reaps_orphans_and_keeps_owned_sessions_and_outside_dirs(tmp_pa
     assert reasons[107] == "부모(102)를 남긴다"
 
 
+def test_copy_console_from_deleted_worktree_is_reaped_despite_outside_dirs(tmp_path):
+    """이슈 #20264 — 사본 콘솔의 바깥 디렉터리(잡 임시 폴더·증거판 캐시)는 살려 둘 까닭이 아니다.
+
+    2026-12-11 실측 셋의 꼴: `python3 -c … console.main()`(증거판 사본), 시안 `copy.py` 와 그 자식
+    `flow_copy_console.py`. `-m http.server --directory` 서빙은 종전대로 남는다."""
+    root = _tree(tmp_path)
+    state = tmp_path / "job" / "tmp" / "copy8193"
+    state.mkdir(parents=True)
+    cache = tmp_path / "proof" / "after-env" / "8233" / "cache"
+    cache.mkdir(parents=True)
+    _proc(root, 103, cwd=f"{WT}/i4 (deleted)", ppid=50, comm="claude", argv=("claude",))      # 세션이 아직 있는 워크트리
+    _proc(root, 104, cwd=f"{WT}/i5 (deleted)", ppid=1, comm="python3",
+          argv=("python3", "-m", "http.server", "8120", "--directory", str(state)))
+    _proc(root, 110, cwd=f"{WT}/i7/tools/watchdog (deleted)", ppid=1, comm="python3",
+          argv=("python3", "-c", f"import cache; cache.CACHE_DIR='{cache}'; import console; console.main()"))
+    _proc(root, 111, cwd=f"{WT}/i8 (deleted)", ppid=1, comm="python3",
+          argv=("python3", "specs/2026-12-08-x/work/copy.py", str(state), "8193"))
+    _proc(root, 112, cwd=f"{WT}/i8 (deleted)", ppid=111, comm="python3",
+          argv=("/usr/bin/python3", "-B", f"{WT}/i8/tests/live/flow_copy_console.py", "8193", f"{state}/tracker.db"))
+    _proc(root, 113, cwd=f"{WT}/i4 (deleted)", ppid=1, comm="python3",
+          argv=("python3", "-Bc", f"import console; console.main()  # {state}"))
+    reap, keep = wp.classify(wp.scan(str(root)))
+    assert [p["pid"] for p in reap] == [110, 111, 112]
+    reasons = {p["pid"]: p["reason"] for p in keep}
+    assert reasons[104] == f"바깥 디렉터리를 쓴다({state})"
+    assert reasons[113] == f"그 워크트리에 세션이 아직 있다({state})"
+
+
+def test_runs_worktree_code_reads_entry_point():
+    wt = f"{WT}/i9"
+
+    def p(*argv, cwd=wt):
+        return {"argv": list(argv), "worktree": wt, "cwd": cwd}
+
+    assert wp.runs_worktree_code(p("python3", "-B", "tests/live/flow_copy_console.py", "8193"))
+    assert wp.runs_worktree_code(p("/usr/bin/python3", f"{wt}/x.py"))
+    assert wp.runs_worktree_code(p("python3", "-c", "import console"))
+    assert wp.runs_worktree_code(p("node", "tools/mark/adapters/docs-preview.js", cwd=f"{wt}/tools"))
+    assert wp.runs_worktree_code(p(f"{wt}/bin/serve", "--port", "1"))
+    assert wp.runs_worktree_code(p("python3", "-W", "ignore", "x.py"))
+    assert not wp.runs_worktree_code(p("python3", "-m", "http.server", "--directory", "/srv/s"))
+    assert not wp.runs_worktree_code(p("python3", "/srv/u/other/x.py"))
+    assert not wp.runs_worktree_code(p("python3", "-B", "../i9-other/x.py"))   # 이름 앞부분만 같은 옆 워크트리
+    assert not wp.runs_worktree_code(p("/usr/bin/bash", "-c", "cd /srv && make"))
+    assert not wp.runs_worktree_code(p("python3"))
+
+
 def test_summary_line_names_reaped_and_kept(tmp_path):
     root = _tree(tmp_path)
     _proc(root, 100, cwd=f"{WT}/i1 (deleted)", rss=4096)

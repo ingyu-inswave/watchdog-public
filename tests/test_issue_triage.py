@@ -516,6 +516,7 @@ def test_real_spawn_uses_systemd_run_not_setsid(monkeypatch):
     (2026-09-20) — `setsid`+`Popen`(1차 처방)은 `batch.service` 의
     `KillMode=control-group` 에 걸려 cgroup 정리에 함께 죽는다(§7 report
     의 `systemctl --user show batch.service` 실측)."""
+    monkeypatch.setattr(issue_triage.claude_run, "systemd_user_ok", lambda: True)
     calls = []
 
     def fake_run(argv, **kwargs):
@@ -549,6 +550,7 @@ def test_real_spawn_skips_when_unit_already_active(monkeypatch):
     """콘솔의 「지금 실행」이 08:10 tick 과 겹치면 같은 유닛 이름으로 두 번
     뜨려다 "unit already exists" 로 죽는다 — 이미 도는 중이면 아예 새로
     안 띄운다(옛 `nightly.kick` 의 첫 검사와 같은 이유)."""
+    monkeypatch.setattr(issue_triage.claude_run, "systemd_user_ok", lambda: True)
     calls = []
 
     def fake_run(argv, **kwargs):
@@ -562,6 +564,7 @@ def test_real_spawn_skips_when_unit_already_active(monkeypatch):
 
 
 def test_real_spawn_reports_nonzero_exit_as_failure(monkeypatch):
+    monkeypatch.setattr(issue_triage.claude_run, "systemd_user_ok", lambda: True)
     def fake_run(argv, **kwargs):
         if argv[:3] == ["systemctl", "--user", "is-active"]:
             return _CP(stdout="inactive\n")
@@ -574,12 +577,60 @@ def test_real_spawn_reports_nonzero_exit_as_failure(monkeypatch):
     assert "실패" in detail
 
 
-def test_main_ids_flag_processes_each_id(monkeypatch):
+def test_main_ids_flag_processes_each_id(monkeypatch, tmp_path):
     """자식 프로세스의 진입점(`python3 issue_triage.py --ids 1 2 3`) —
     `_run_all` 로 위임하는지만 잰다. 실제 `__main__` 실행은 서브프로세스라
     여기서 직접 못 돌리므로, argv 파싱이 호출하는 함수만 스텁해서 잰다."""
     seen = []
     monkeypatch.setattr(issue_triage, "_run_all", lambda ids: seen.append(list(ids)))
+    monkeypatch.setattr(issue_triage, "LOCK_PATH", str(tmp_path / "triage.lock"))
     monkeypatch.setattr(sys, "argv", ["issue_triage.py", "--ids", "5", "6"])
     issue_triage._main()
     assert seen == [[5, 6]]
+
+
+# ── systemd 사용자 인스턴스가 없는 자리(이슈 #20097) ──
+def test_spawn_without_systemd_detaches_instead_of_systemd_run(monkeypatch, tmp_path):
+    """매니저 없는 자리에서는 `systemctl`·`systemd-run` 을 부르지 않고 머지 일꾼과 같은 떼어 띄우기로 간다."""
+    import merge_queue
+    monkeypatch.setattr(issue_triage.claude_run, "systemd_user_ok", lambda: False)
+    monkeypatch.setattr(issue_triage, "LOCK_PATH", str(tmp_path / "triage.lock"))
+    monkeypatch.setattr(issue_triage.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("systemctl 을 불렀다")))
+    seen = []
+    monkeypatch.setattr(merge_queue, "_spawn_detached",
+                        lambda workdir, argv, **kw: seen.append((workdir, argv, kw)) or True)
+    ok, detail = _REAL_ISSUE_TRIAGE_SPAWN([401, 402])
+    assert ok is True and "떼어 띄움" in detail
+    (workdir, argv, kw), = seen
+    assert argv == [sys.executable, os.path.abspath(issue_triage.__file__), "--ids", "401", "402"]
+    assert workdir == os.path.dirname(os.path.abspath(issue_triage.__file__))
+    assert kw["log_path"] == issue_triage.LOG_PATH
+
+
+def test_spawn_without_systemd_skips_while_child_holds_lock(monkeypatch, tmp_path):
+    """앞 회차 자식이 잠금을 쥔 동안은 새로 안 띄운다 — 유닛 상태(`is-active`) 대신 이 잠금이 판별이다."""
+    import merge_queue
+    monkeypatch.setattr(issue_triage.claude_run, "systemd_user_ok", lambda: False)
+    monkeypatch.setattr(issue_triage, "LOCK_PATH", str(tmp_path / "triage.lock"))
+    monkeypatch.setattr(merge_queue, "_spawn_detached",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("띄웠다")))
+    held = issue_triage._try_lock()
+    try:
+        ok, detail = _REAL_ISSUE_TRIAGE_SPAWN([401])
+    finally:
+        held.close()
+    assert ok is False and "이미 도는 중" in detail
+
+
+def test_main_exits_when_another_child_holds_lock(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(issue_triage, "_run_all", lambda ids: seen.append(list(ids)))
+    monkeypatch.setattr(issue_triage, "LOCK_PATH", str(tmp_path / "triage.lock"))
+    monkeypatch.setattr(sys, "argv", ["issue_triage.py", "--ids", "5"])
+    held = issue_triage._try_lock()
+    try:
+        issue_triage._main()
+    finally:
+        held.close()
+    assert seen == []

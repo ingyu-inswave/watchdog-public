@@ -1,26 +1,29 @@
-"""secretary — 상시 비서(이슈 #20111)의 발사문과 시작.
+"""secretary — 조수(이슈 #20111)의 발사문과 시작.
 
-상시 비서는 닫지 않는 이슈 하나(제목 `TITLE`, 태그 `secretary_ledger.TAG`)에 묶인 세션이고 세대만 바뀐다. 지침은 이슈 본문에
+조수는 저장소마다 닫지 않는 이슈 하나(태그 `secretary_ledger.TAG` + `repo:<키>`, 제목 `title_for`)에 묶인 세션이고 세대만
+바뀐다(이슈 #20243 — 열쇠는 태그 한 쌍이고 제목은 보지 않는다). 지침은 이슈 본문에
 박지 않고 띄울 때마다 `prompts/secretary.md` 에서 읽는다 — 닫히지 않는 이슈라 본문에 박으면 고친 지침이 새 세대에 닿지 않는다.
 
-어느 길로 떠도 같은 글을 받는다: `issues.session_prompt` 가 비서 이슈면 맨 앞에서 여기로 갈리고, 두 발사 알맹이
-(`issues._launch_core`·`_auto_launch`)가 비서용 꼬리(`followup_block(mode=MODE)`)를 붙이고 살려 둠을 켠다
+어느 길로 떠도 같은 글을 받는다: `issues.session_prompt` 가 조수 이슈면 맨 앞에서 여기로 갈리고, 두 발사 알맹이
+(`issues._launch_core`·`_auto_launch`)가 조수용 꼬리(`followup_block(mode=MODE)`)를 붙이고 살려 둠을 켠다
 (`issues.keep_if_secretary`).
 
 시작하는 길은 셋이다 — 화면 `/secretary/start`(폼 토큰), API `POST /api/secretary/start`(헤더 토큰), CLI `bin/secretary-start`
-(API 를 부른다). 셋 다 `start` 하나를 지나고, 비서 이슈와 산 세션은 관제소에 하나뿐이다.
+(API 를 부른다). 셋 다 `start` 하나를 지나고 저장소 키(`repo`)를 받는다 — 조수 이슈와 산 세션은 저장소마다 하나뿐이다.
 
-넘기는 길은 하나다 — 비서가 부르는 `handoff-relay --ledger <이슈>`. 허가(`issues.handle_relay_api`)가 원장이 최신인지 재고
+넘기는 길은 하나다 — 조수가 부르는 `handoff-relay --ledger <이슈>`. 허가(`issues.handle_relay_api`)가 원장이 최신인지 재고
 (`ledger_stale`) 다음 세대의 발사문(`handover_prompt`)을 준다.
 
-새벽마다 배치 잡 `secretary-renew` 가 비서에게 교체를 시킨다(`run_batch` → `renew`). 꺼져 있으면 원장으로 새 세대를 띄운다."""
+새벽마다 배치 잡 `secretary-renew` 가 조수에게 교체를 시킨다(`run_batch` → `renew`). 꺼져 있으면 원장으로 새 세대를 띄운다."""
 import contextlib
 import fcntl
+import json
 import math
 import os
 import sqlite3
 import sys
 import time
+import urllib.parse
 
 import config
 import dispatch
@@ -40,26 +43,30 @@ import transcript
 import ui
 import work
 
-TITLE = "[상시 비서] 관제소"
+NAME = secretary_ledger.NAME       # 화면·알림의 이름 — 글마다 조사는 손으로 맞춘다(임시 쪽은 `tempsec.NAME`)
+TITLE_HEAD = "[조수] "
 MODE = "secretary"
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts", "secretary.md")
 PAGE_PATH = "/secretary/start"
 API_PATH = "/api/secretary/start"
-LOG_HEAD = "[비서 시작]"
-RESULT_HEAD = "[새 비서 결과]"
-REPO = "watchdog"                   # 새 비서 이슈를 둘 저장소 키 — 없거나 거기서 못 띄우면 전체 기본이다
+LOG_HEAD = "[조수 시작]"
+RESULT_HEAD = f"[임시 {NAME} 결과]"
+REPO = "watchdog"                   # 기본 조수(저장소를 밝히지 않은 시작·찾기)의 저장소 키 — 없거나 거기서 못 띄우면 「저장소 없음」이다
 LAUNCH_OPTS = {"model": "opus", "effort": "high", "ctx_max": 90, "notify": 1, "skip_perms": 1, "perm_mode": "", "mode": MODE}
-INTRO = "관제소의 상시 비서가 사는 이슈다. 닫지 않는다 — 세션만 세대를 바꿔 이어 간다. 시킬 일은 이 이슈의 대화로 보낸다."
+START_TITLE = f"{NAME} 시작"
+START_LEAD = f"{NAME}는 늘 떠 있는 세션 하나다. 조회와 진단은 바로 하고, 고칠 일은 이슈로 띄운다."    # 시안 10절 「화면 글」
+INTRO = "관제소의 조수가 사는 이슈다. 닫지 않는다 — 세션만 세대를 바꿔 이어 간다. 시킬 일은 이 이슈의 대화로 보낸다."
 RENEW_HEAD = "[새벽 교체]"
 RENEW_KIND = "secretary_renew"
-RENEW_MAX_SEC = 6 * 3600            # 비서의 턴이 끝나기를 이만큼 기다린다(대화의 「끝난 뒤 보내기」와 같다)
+RENEW_MAX_SEC = 6 * 3600            # 조수의 턴이 끝나기를 이만큼 기다린다(대화의 「끝난 뒤 보내기」와 같다)
 
 
 @contextlib.contextmanager
-def _start_lock():
+def _start_lock(key):
     """찾기부터 살려 둠까지를 한 줄로 세운다. 산 세션 가드는 세션 행을 보는데 그 행은 발사(최대 수십 초)가 돌아온 뒤에 서므로, 그
-    사이의 둘째 시작이 이슈를 또 만들거나 세션을 또 띄운다. 새벽 배치는 콘솔 밖 프로세스(timer)라 파일로 잠근다."""
-    with open(f"{tracker.DB_PATH}.secretary.lock", "a", encoding="utf-8") as f:
+    사이의 둘째 시작이 이슈를 또 만들거나 세션을 또 띄운다. 새벽 배치는 콘솔 밖 프로세스(timer)라 파일로 잠근다. 잠금은 열쇠(저장소
+    키)마다다 — 한 저장소의 느린 발사가 다른 저장소의 시작을 세우지 않는다. `key` 는 `start` 가 키 꼴을 잰 뒤에 온다(파일 이름이다)."""
+    with open(f"{tracker.DB_PATH}.secretary.{key}.lock", "a", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
 
@@ -78,7 +85,7 @@ def generation(conn, iid):
 
 
 def build_prompt(conn, row, *, gen, handed=""):
-    """비서 발사문(꼬리 앞) — 머리 줄, 교체 줄(`handed` 는 넘겨준 옛 세대 bg id, 비면 새로 띄운 것), 지침, 원장, 최근 이슈 기록.
+    """조수 발사문(꼬리 앞) — 머리 줄, 교체 줄(`handed` 는 넘겨준 옛 세대 bg id, 비면 새로 띄운 것), 지침, 원장, 최근 이슈 기록.
 
     제목·원장·기록은 사람 글이라 `protect` 로 감싼다. 원장은 `row` 가 아니라 지금 본문에서 읽는다 — 앞 세대가 교체 직전에
     고치므로 부른 쪽이 읽어 둔 행은 낡았을 수 있다."""
@@ -87,7 +94,7 @@ def build_prompt(conn, row, *, gen, handed=""):
         guide = f.read().replace("{{issue}}", str(iid))
     table = secretary_ledger.section((tracker.get(conn, iid) or row)["body"]) or secretary_ledger.EMPTY
     swap = (f"교체는 앞 세대({handed})가 이미 했다 — 다시 넘기지 말고 아래 「첫 턴」부터 한다.\n" if handed else "")
-    return (f"관제소 이슈 #{iid} 「{protect(row['title'])}」 — 상시 비서 {gen}세대.\n{swap}\n{guide.strip()}\n\n"
+    return (f"관제소 이슈 #{iid} 「{protect(row['title'])}」 — 조수 {gen}세대.\n{swap}\n{guide.strip()}\n\n"
             f"{secretary_ledger.HEAD}\n\n{protect(table)}\n" + protect(issues._logs_block(iid)))
 
 
@@ -98,7 +105,8 @@ def _texts(conn, iid, caller):
     """세션 `caller`(bg id)가 이 이슈에서 받은 사람 글 → (아직 안 읽은 글 수, 읽은 글마다 닿은 로컬 시각).
 
     - 관제소가 들고 있는 글: `after` 는 일 표에 있어 늘 센다. `held`·`waking` 은 넘기는 일이 콘솔 메모리에 있을 때만 센다 — 콘솔이
-      다시 뜨면 그 행은 그 상태로 영영 남는다.
+      다시 뜨면 그 행은 그 상태로 영영 남는다. 임시 조수에게 준 글(`temp`·`given`·`unsure`, 이슈 #20111 판 3)은 이 세션 몫이 아니라
+      안 센다 — 셈은 상태 이름을 하나씩 고르므로 따로 빼지 않아도 안 든다(`tests/test_tempsec_send.py` 가 잰다).
     - 닿은 글(`sent`)의 시각은 `updated` 다. `sent` 뒤에 바뀌는 것은 `failed` 뿐이고 그것은 안 센다. 일하는 세션에 닿은 글은
       큐에 섰다가 도구 사이에 읽히므로, 세션 기록에 읽은 때가 있으면 더 늦은 쪽이다 — 원장을 쓰는 동안 들어온 글은 원장에 없다.
       큐에 서고 읽은 자국이 없으면 안 읽은 글이다. 세션이 지금 프로세스에 서기 전에 큐에 선 글은 빼고 본다 — 강제로 죽은
@@ -135,9 +143,9 @@ def _texts(conn, iid, caller):
 
 
 def ledger_stale(conn, iid, caller):
-    """세션 `caller`(bg id)가 비서 이슈 `iid` 를 넘기기에 원장이 낡았나 → 사유 글(비서가 읽고 스스로 고친다), 최신이면 "".
+    """세션 `caller`(bg id)가 조수 이슈 `iid` 를 넘기기에 원장이 낡았나 → 사유 글(조수가 읽고 스스로 고친다), 최신이면 "".
 
-    마지막 `[비서 원장]` 로그보다 새롭거나 같은 초인 사람 말·결정 답·`[새 비서 결과]` 가 있으면 낡았다 — 시각이 초 단위라 같은 초는
+    마지막 `[조수 원장]` 로그보다 새롭거나 같은 초인 사람 말·결정 답·`[임시 조수 결과]` 가 있으면 낡았다 — 시각이 초 단위라 같은 초는
     어느 쪽이 먼저인지 모른다. 사람 말은 부른 세션이 받은 것만 본다(`_texts`)."""
     unread, reached = _texts(conn, iid, caller)
     if unread:
@@ -171,50 +179,123 @@ def handover_prompt(conn, row, old):
 # ── 시작 ────────────────────────────────────────────────────────────────
 
 
-def find_open(conn):
-    """열린 비서 이슈 — 제목과 태그가 둘 다 맞고 `done` 이 아닌 가장 새것 한 행, 없으면 None."""
-    for r in conn.execute("SELECT id, tags FROM issue_task WHERE title=? AND state<>'done' ORDER BY id DESC", (TITLE,)):
-        if secretary_ledger.is_secretary(r):
+def key_of(row):
+    """조수 열쇠의 저장소 몫 — 태그의 `repo:<키>`, 없으면 ""(저장소를 안 단 옛 조수)."""
+    return repos.tag_repo(row["tags"]) or ""
+
+
+def default_key(conn):
+    """저장소를 밝히지 않은 조수의 열쇠 — `REPO` 를 고를 수 있으면 `REPO`, 아니면 「저장소 없음」(`repos.NO_REPO`, 중립 작업
+    폴더), 그것도 못 띄우면 `Refused`. 대체가 꼬리표 없음이 아닌 까닭은 꼬리표가 없으면 「안 정함」이라 새 세대 발사가 저장소를 묻는
+    결정 카드에 걸려 서기 때문이다(이슈 #20179) — 표지를 달아야 사람 없이 새 세대가 중립 작업 폴더에서 뜬다."""
+    try:
+        repos.check_pick(conn, REPO)
+        return REPO
+    except repos.PickRefused:
+        pass
+    try:
+        repos.check_pick(conn, repos.NO_REPO)
+    except repos.PickRefused as e:
+        raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다")) from None
+    return repos.NO_REPO
+
+
+def title_for(conn, key):
+    """새로 만드는 조수 이슈의 제목 — `[조수] <저장소 이름>`. 찾기에는 쓰지 않는다(이름은 바뀐다, 판단 42)."""
+    return TITLE_HEAD + (repos.NO_REPO_NAME if key == repos.NO_REPO else repos.names(conn).get(key, key))
+
+
+def _open_rows(conn):
+    """열린 조수 이슈 전부(태그 `조수`, `done` 아님) — 새것부터."""
+    return [r for r in conn.execute("SELECT id, tags FROM issue_task WHERE state<>'done' AND instr(tags, ?) ORDER BY id DESC",
+                                    (secretary_ledger.TAG,)) if secretary_ledger.is_secretary(r)]
+
+
+def _default_open(conn):
+    """저장소를 밝히지 않은 찾기·시작의 열쇠 → `(열쇠, 열린 REPO 조수 행 또는 None)`. `find_open(conn, None)` 과 `start(repo=None)`
+    가 이 한 곳을 지난다 — 둘이 갈라지면 찾기가 못 본 조수 옆에 시작이 둘째 조수를 세운다.
+
+    `REPO` 열쇠의 열린 조수가 있으면 지금 고를 수 있는지와 상관없이 `REPO` 다(폴더 신뢰를 잠깐 잃어도 그 조수를 찾고, 띄워야 하면
+    발사가 같은 까닭으로 거절한다 — 옆에 「저장소 없음」 조수를 새로 만들지 않는다). 신뢰 검사(`~/.claude.json` 읽기)도 이 흔한
+    길에서는 하지 않는다. 그런 조수가 없을 때만 `default_key` 의 대체(`REPO` → 「저장소 없음」 → `Refused`)를 쓴다 — 대체는 만들 때의
+    규칙이다."""
+    for r in _open_rows(conn):
+        if key_of(r) == REPO:
+            return REPO, tracker.get(conn, r["id"])
+    return default_key(conn), None
+
+
+def find_open(conn, repo=None):
+    """열린 조수 이슈 — 태그 `조수` 이고 열쇠(`key_of`)가 `repo` 이고 `done` 이 아닌 가장 새것 한 행, 없으면 None. 제목은 보지
+    않는다. `repo` 가 None 이면 기본 열쇠(`_default_open`)다 — 만들 자리도 없으면 「저장소 없음」 열쇠로 찾는다(찾기는 거절하지 않는다).
+    `repo:` 없이 `조수` 만 단 옛 조수(열쇠 "")는 기본 찾기에 잡히지 않는다(갈림길 F1) — `open_all` 의 끝 줄로만 선다."""
+    if repo is None:
+        try:
+            repo, row = _default_open(conn)
+        except Refused:
+            repo, row = repos.NO_REPO, None
+        if row is not None:
+            return row
+    for r in _open_rows(conn):
+        if key_of(r) == repo:
             return tracker.get(conn, r["id"])
     return None
 
 
+def open_all(conn):
+    """열린 조수를 열쇠마다 가장 새것 하나씩 → 행 목록. 차례는 `config.MERGE_REPOS` 의 키 차례, 그 밖의 키는 이름 차례, 그 뒤
+    「저장소 없음」, 그 뒤 빈 열쇠(저장소를 안 단 옛 조수)."""
+    order = {k: n for n, k in enumerate(config.MERGE_REPOS)}
+    seen = {}
+    for r in _open_rows(conn):
+        seen.setdefault(key_of(r), r["id"])
+
+    def rank(key):
+        return (2, "") if key == repos.NO_REPO else (3, "") if not key else (0, order[key]) if key in order else (1, key)
+    return [tracker.get(conn, seen[k]) for k in sorted(seen, key=rank)]
+
+
 def _generations(conn, iid, live):
-    """산 세션(`sessguard.live_bound` 의 행) 가운데 비서 세대의 bg id — 새것부터. 이슈에 붙기만 한 세션은 뺀다. 잣대는
-    `issues._secretary_generation` 과 같고 태그는 안 본다 — 태그를 뗀 이슈의 비서도 살아 있다. 넘겨받아 살려 둠이 켜진 행도 세대로
-    친다 — 교체 때 발사 원장에 올리는 것만 실패했어도 비서다(`issues.schedule_prior_stop` 과 같다)."""
+    """산 세션(`sessguard.live_bound` 의 행) 가운데 조수 세대의 bg id — 새것부터. 이슈에 붙기만 한 세션은 뺀다. 잣대는
+    `issues._secretary_generation` 과 같고 태그는 안 본다 — 태그를 뗀 이슈의 조수도 살아 있다. 넘겨받아 살려 둠이 켜진 행도 세대로
+    친다 — 교체 때 발사 원장에 올리는 것만 실패했어도 조수다(`issues.schedule_prior_stop` 과 같다)."""
     ours = {s["bg_id"] for s in tracker.sessions_for(conn, iid)
             if sessionchat._forwardable(conn, s, True) or (s["origin"] == "inherit" and s["keep"])}
     return [s["bg"] for s in live if s["bg"] in ours]
 
 
-def _hidden(conn, rows):
-    """`find_open` 이 못 찾는 비서 이슈(닫혔거나 제목이나 태그가 바뀐 것)에 아직 산 비서가 있나 → 사유 또는 "". 화면에서 닫아도 세션은
-    멈추지 않고 살려 둠도 그대로다. `rows` 는 등록부의 산 세션이다."""
+def _hidden(conn, rows, key):
+    """`find_open(conn, key)` 가 못 찾는 그 열쇠의 조수 이슈(닫혔거나 조수 태그를 뗀 것 — 제목만 바꾼 열린 조수는 `find_open` 이
+    찾는다)에 아직 산 조수가 있나 → 사유
+    또는 "". 화면에서 닫아도 세션은 멈추지 않고 살려 둠도 그대로다. `rows` 는 등록부의 산 세션이다.
+
+    보는 행은 같은 열쇠(`key_of`)의 행이고, 태그 `조수` 를 달았거나 제목이 `title_for(conn, key)` 인 것이다(갈림길 F2). `repo:` 태그까지
+    바뀐 이슈의 산 조수는 다른 열쇠의 조수라 이 열쇠의 시작을 막지 않는다."""
+    title = title_for(conn, key)
     for r in conn.execute("SELECT id, title, tags, state FROM issue_task WHERE title=? OR instr(tags, ?) ORDER BY id DESC",
-                          (TITLE, secretary_ledger.TAG)).fetchall():
-        if r["title"] != TITLE and not secretary_ledger.is_secretary(r):
+                          (title, secretary_ledger.TAG)).fetchall():
+        if key_of(r) != key or (r["title"] != title and not secretary_ledger.is_secretary(r)):
             continue
         bgs = _generations(conn, r["id"], sessguard.live_bound(conn, r["id"], rows))
         if bgs:
             how = "이슈를 다시 열거나" if r["state"] == "done" else "제목과 태그를 되돌리거나"
-            return f"#{r['id']} 의 비서(세션 {', '.join(bgs)})가 아직 살아 있다 — {how} 그 세션을 멈춰라"
+            return f"#{r['id']} 의 조수(세션 {', '.join(bgs)})가 아직 살아 있다 — {how} 그 세션을 멈춰라"
     return ""
 
 
-def _guard(conn, iid):
-    """산 세션 가드의 답. 아직 이슈가 없으면(`iid` None) 세션 등록부를 읽어 다른 이슈에 산 비서가 있는지 본다(`_hidden`)."""
+def _guard(conn, iid, key):
+    """산 세션 가드의 답. 아직 이슈가 없으면(`iid` None) 세션 등록부를 읽어 그 열쇠의 다른 이슈에 산 조수가 있는지 본다(`_hidden`)."""
     if iid is not None:
         return sessguard.check_start(conn, iid)
     try:
-        why = _hidden(conn, sessguard.registry_rows())
+        why = _hidden(conn, sessguard.registry_rows(), key)
     except sessguard.RegistryError as e:
         return sessguard.Verdict(False, f"세션 레지스트리를 못 읽었다 — {e}", error=str(e))
     return sessguard.Verdict(not why, why)
 
 
 def _current(conn, iid, v):
-    """가드가 막은 답 `v` 에서 지금 비서 세대의 bg id, 없으면 "". 인계 중이면 산 새 세대다 — 옛 세대를 답하면 살려 둠이 켜져 예약된
+    """가드가 막은 답 `v` 에서 지금 조수 세대의 bg id, 없으면 "". 인계 중이면 산 새 세대다 — 옛 세대를 답하면 살려 둠이 켜져 예약된
     정지가 취소된다."""
     if not v.lease:
         return next(iter(_generations(conn, iid, v.live)), "")
@@ -225,32 +306,16 @@ def _current(conn, iid, v):
         return ""
 
 
-def _new_tags(conn):
-    """새 비서 이슈의 태그 — `REPO` 에서 띄울 수 있고 팀 저장소가 아니면 `repo:` 를 단다. 전체 기본에서도 못 띄우면 `Refused`.
-
-    팀 저장소의 태그는 이 이슈를 팀 이슈로 만들어(`teamsync.judge`), 팀원의 관제소도 같은 이슈를 자기 비서로 잡는다. 그래서 `REPO` 가
-    팀 저장소면 전체 기본으로 가고, 전체 기본으로 갈 때는 `repo:` 를 달지 않는다(안 달면 그리로 풀린다)."""
-    try:
-        repos.check_pick(conn, REPO)
-        tags, ts = repos.with_tag(secretary_ledger.TAG, REPO), tracker._teamsync(conn)
-        if ts is None or not ts.judge(conn, tags, (), None):
-            return tags
-    except repos.PickRefused:
-        pass
-    key = repos.unpicked_key(conn)[0]
-    if not key:
-        raise Refused(f"{repos.NO_DEFAULT}. 아무것도 만들지 않았다")
-    try:
-        repos.check_pick(conn, key)
-    except repos.PickRefused as e:
-        raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다")) from None
-    return secretary_ledger.TAG
+def _tags_for(key):
+    """새로 만드는 조수 이슈의 태그 — `조수` + `repo:<키>`. 팀 판정은 보지 않는다 — `teamsync.judge` 가 조수·임시 조수 태그를 팀
+    판정에서 빼므로(#20243 작업 1) 팀 저장소의 키를 달아도 이 관제소의 이슈로 남는다."""
+    return repos.with_tag(secretary_ledger.TAG, key)
 
 
-def _create(conn, tags):
-    """비서 이슈를 만든다 → 행. 본문은 안내 한 줄과 빈 원장, 담당은 `me`(담당이 비면 이슈 정리자가 「처리」로 띄운다)."""
+def _create(conn, key):
+    """조수 이슈를 만든다 → 행. 본문은 안내 한 줄과 빈 원장, 담당은 `me`(담당이 비면 이슈 정리자가 「처리」로 띄운다)."""
     body = issues._apply_marked(INTRO, secretary_ledger.BEGIN, secretary_ledger.END, secretary_ledger.HEAD, secretary_ledger.EMPTY)
-    iid = tracker.create(conn, TITLE, body=body, tags=tags, owner="me", size="S")
+    iid = tracker.create(conn, title_for(conn, key), body=body, tags=_tags_for(key), owner="me", size="S")
     if iid is None:
         raise Refused("이슈를 만들지 못했다", 500)
     tracker.set_launch_preset(conn, iid, model=LAUNCH_OPTS["model"], effort=LAUNCH_OPTS["effort"])
@@ -268,36 +333,55 @@ def _keep(conn, iid, bg):
     return {"kept": False, "note": f"살려 둠을 켜지 못했다 — {why}"}
 
 
-def start(conn, *, launch=None, guard=None, before=None):
-    """상시 비서 시작 한 번 → 결과 사전. 비서 이슈가 없으면 만들고, 산 세션이 없으면 띄운다. 이슈가 없는데 시작할 수 없으면
-    `Refused` 를 올린다(아무것도 안 만들었다). 있는 이슈의 저장소는 바꾸지 않는다.
+def _unknown(repo):
+    return Refused(f"모르는 저장소다: {repo} — 아무것도 만들지 않았다", 400)
+
+
+def start(conn, *, repo=None, launch=None, guard=None, before=None):
+    """조수 시작 한 번 → 결과 사전. 그 저장소(`repo`, None 이면 `_default_open`)의 조수 이슈가 없으면 만들고, 산 세션이 없으면
+    띄운다. 이슈가 없는데 시작할 수 없으면 `Refused` 를 올린다(아무것도 안 만들었다). 있는 이슈의 저장소는 바꾸지 않는다.
+
+    밝힌 `repo` 를 못 고르면(`repos.check_pick`) 「저장소 없음」으로 대체하지 않고 `Refused` 다 — 그 열쇠의 열린 조수가 이미 있어도
+    그렇다(갈림길 F3). 키 꼴(`repos.KEY_RE`)이 아니거나 등록에 없으면 400 이다.
 
     칸: `issue`·`created`(이번에 만들었나)·`launched`·`existing`(산 세션이 있어 안 띄웠다)·`bg`·`kept`(살려 둠이 켜졌나)·`note`.
     띄우지 못했으면 `refused`(아무것도 안 떴다) 또는 `failed`(시도했는데 실패)가 서고 `reason`·`maybe`(떠 있을 수도 있다)가
     실린다 — 이슈는 남고 다시 부르면 같은 이슈에 띄운다.
 
     `before(conn, 이슈)` 는 산 세션이 없음을 잠금 안에서 본 뒤, 발사문을 짓기 전에 돈다(새벽 교체의 하루 접기).
-    `launch`·`guard` 는 시험이 갈아 끼우는 자리다(기본 `issues._launch_core`·`_guard`). `sqlite3.Error` 는 올린다."""
+    `launch`·`guard` 는 시험이 갈아 끼우는 자리다(기본 `issues._launch_core`·`_guard` — 가드는 `(conn, 이슈, 열쇠)` 를 받는다).
+    `sqlite3.Error` 는 올린다."""
     launch, guard = launch or issues._launch_core, guard or _guard
-    with _start_lock(), tracker.manual_launch():   # 사람 발사 — 팀 번호 이슈의 담당을 넘겨받는다(세션이 부른 CLI 는 빼고)
-        return _start_locked(conn, launch, guard, before)
+    if repo is None:
+        key = _default_open(conn)[0]          # 열린 `REPO` 조수가 있으면 신뢰를 잃었어도 `REPO` — 「저장소 없음」 둘째 조수를 안 만든다
+    elif not isinstance(repo, str) or not repos.KEY_RE.fullmatch(repo):
+        raise _unknown(repo)                 # 잠금 파일 이름이 되기 전에 막는다
+    else:
+        key = repo
+    with _start_lock(key), tracker.manual_launch():   # 사람 발사 — 팀 번호 이슈의 담당을 넘겨받는다(세션이 부른 CLI 는 빼고)
+        if repo is not None:
+            try:
+                repos.check_pick(conn, key)
+            except repos.PickRefused as e:
+                raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code) from None
+        return _start_locked(conn, key, launch, guard, before)
 
 
-def _start_locked(conn, launch, guard, before):
-    row = find_open(conn)
+def _start_locked(conn, key, launch, guard, before):
+    row = find_open(conn, key)
     out = {"issue": row["id"] if row else None, "created": row is None, "launched": False, "existing": False, "bg": "",
            "kept": False, "note": ""}
-    v = guard(conn, out["issue"])
+    v = guard(conn, out["issue"], key)
     if not v.ok:
         if row is None:
             raise Refused(f"{v.reason}. 아무것도 만들지 않았다")
         bg = _current(conn, row["id"], v)
         if bg:                   # 살려 둠은 다시 켠다 — 안 켜진 채 「살아 있다」고 답하면 배치 정리가 멈춘다
             return {**out, "existing": True, "bg": bg, **_keep(conn, row["id"], bg)}
-        guest = ". 이슈에 붙기만 한 세션이라 상시 비서가 아니다 — 그 세션을 멈추고 다시 시작한다" if v.live else ""
+        guest = ". 이슈에 붙기만 한 세션이라 조수가 아니다 — 그 세션을 멈추고 다시 시작한다" if v.live else ""
         return {**out, "refused": True, "reason": v.reason + guest, "maybe": False}
     if row is None:
-        row = _create(conn, _new_tags(conn))
+        row = _create(conn, key)
         out["issue"] = row["id"]
     iid = row["id"]
     if before:
@@ -321,7 +405,7 @@ def _start_locked(conn, launch, guard, before):
 
 
 def renew_text(iid, bg):
-    """비서에게 교체를 시키는 글. 걸음을 다 적는다 — 지금 세대는 새 지침이 나오기 전에 떴을 수 있다."""
+    """조수에게 교체를 시키는 글. 걸음을 다 적는다 — 지금 세대는 새 지침이 나오기 전에 떴을 수 있다."""
     return (f"{RENEW_HEAD} 관제소 배치가 세션 {bg} 에 보낸 글이다. 사람 말이 아니니 원장에 적지 말고, 세대를 넘긴 뒤에 보여도 새 세대에 "
             "전하지 마라. 하던 일이 있으면 그것부터 원장에 옮긴다.\n"
             f"1. 원장을 갱신한다. 끝난 일은 지우지 말고 「끝」 행으로 둔 채 `{{wd_bin}}/secretary-ledger {iid} --file <원장.md> --day` 로 "
@@ -332,8 +416,8 @@ def renew_text(iid, bg):
 
 
 def _fold_day(conn, iid):
-    """꺼진 비서의 원장을 대신 접는다 — `secretary-ledger --day` 와 같은 일이다. 표가 깨졌으면 손대지 않는다. `[비서 원장]` 줄은 남기지
-    않는다 — 비서가 갱신한 것이 아니라서, 남기면 그 앞에 온 결정 답이 원장에 있는 것으로 보인다."""
+    """꺼진 조수의 원장을 대신 접는다 — `secretary-ledger --day` 와 같은 일이다. 표가 깨졌으면 손대지 않는다. `[조수 원장]` 줄은 남기지
+    않는다 — 조수가 갱신한 것이 아니라서, 남기면 그 앞에 온 결정 답이 원장에 있는 것으로 보인다."""
     body = tracker.get(conn, iid)["body"]
     table = secretary_ledger.section(body)
     rows, errs = secretary_ledger.validate(table)
@@ -347,47 +431,67 @@ def _fold_day(conn, iid):
 
 def _human_first(conn, sid):
     """이 세션에 사람 글이 걸려 있나 — 「끝난 뒤 보내기」로 들고 있거나 방금 넣었다. 등록부는 글을 넣은 직후에도 잠깐 「쉬는 중」이라
-    이것을 안 보면 사람 부탁과 새벽 글이 한 턴에 겹쳐, 부탁이 원장의 행으로만 남고 그 세대가 끝난다."""
-    return conn.execute("SELECT 1 FROM issue_session_chat WHERE sid=? AND (state='after' OR updated>=?) LIMIT 1",
+    이것을 안 보면 사람 부탁과 새벽 글이 한 턴에 겹쳐, 부탁이 원장의 행으로만 남고 그 세대가 끝난다. 임시 조수에게 준 글(`temp`·
+    `given`·`unsure`, 이슈 #20111 판 3)은 이 세션에 가지 않으므로 세지 않는다 — 조수 차례로 돌아오면 `after` 로 선다. 보내기 전 글
+    (이슈 #20289)도 아직 안 걸렸으니 세지 않는다."""
+    return conn.execute("SELECT 1 FROM issue_session_chat WHERE sid=? AND (state='after'"
+                        " OR (updated>=? AND state NOT IN ('temp','given','unsure','kept','sched'))) LIMIT 1",
                         (sid, work._now(-dispatch.IDLE_POLL_SEC))).fetchone() is not None
 
 
-def renew(conn, *, only="", launch=None, post=None):
-    """새벽 교체 한 번 → (결과, 한 줄, bg). 결과는 `ok`(시켰거나 띄웠거나 할 일이 없다)·`busy`(비서가 일하는 중이거나 사람
-    글이 먼저라 아무것도 안 했다)·`fail` 이다. 교체는 비서가 자기 턴에서 한다 — 여기는 글을 넣고 돌아온다.
+def _open_secretary(conn, iid):
+    """`iid` 가 열린 조수 이슈면 그 행, 아니면 None."""
+    row = tracker.get(conn, iid)
+    return row if row is not None and row["state"] != "done" and secretary_ledger.is_secretary(row) else None
+
+
+def renew(conn, *, iid=None, only="", launch=None, post=None):
+    """새벽 교체 한 번 → (결과, 한 줄, bg). 결과는 `ok`(시켰거나 띄웠거나 할 일이 없다)·`busy`(조수가 일하는 중이거나 사람
+    글이 먼저라 아무것도 안 했다)·`fail` 이다. 교체는 조수가 자기 턴에서 한다 — 여기는 글을 넣고 돌아온다.
 
     글은 사람이 보낸 글 표(`issue_session_chat`)에 남기지 않는다. 그 표는 알림과 내 글 찾기가 사람 말로 센다.
 
-    `only` 는 앞서 본 세대다(`run_renew`). 그 사이 다른 세대가 떴으면 이미 바뀐 것이라 시키지 않는다. 비서 이슈가 없으면 만들지
-    않는다 — 이 잡은 비서를 안 쓰는 관제소에도 켜져 있다. `launch`·`post` 는 시험이 갈아 끼우는 자리다."""
-    row = find_open(conn)
-    if row is None:
-        return "ok", "열린 상시 비서 이슈가 없다 — 할 일이 없다", ""
+    `iid` 가 None 이면 기본 열쇠의 조수(`find_open(conn)`), 있으면 그 이슈만 본다(열린 조수가 아니면 할 일이 없다). 꺼진 조수는
+    그 조수의 열쇠(`key_of`)로 `start` 해 띄운다 — 빈 열쇠 옛 조수(갈림길 F1)는 `start` 가 거절해 「띄우지 못했다」가 된다.
+
+    `only` 는 앞서 본 세대다(`run_renew`). 그 사이 다른 세대가 떴으면 이미 바뀐 것이라 시키지 않는다. 조수 이슈가 없으면 만들지
+    않는다 — 이 잡은 조수를 안 쓰는 관제소에도 켜져 있다. `launch`·`post` 는 시험이 갈아 끼우는 자리다."""
+    if iid is None:
+        row = find_open(conn)
+        if row is None:
+            return "ok", "열린 조수 이슈가 없다 — 할 일이 없다", ""
+    else:
+        row = _open_secretary(conn, iid)
+        if row is None:
+            return "ok", f"#{iid} 은 열린 조수가 아니다 — 할 일이 없다", ""
     iid = row["id"]
     v = sessguard.check_start(conn, iid)
     if v.ok:
         why = launchgate.block(conn, row, by="daily")
         if why:
-            return "ok", f"#{iid} 비서가 꺼져 있고 띄우지 않는다 — {why}", ""
-        got = start(conn, launch=launch, before=_fold_day)
-        if got["existing"]:         # 그 사이 사람이 띄웠거나 앞의 조회가 놓쳤다 — 산 비서로 다시 본다
-            return "busy", f"#{iid} 비서(세션 {got['bg']})가 살아 있다 — 다시 본다", got["bg"]
+            return "ok", f"#{iid} 조수가 꺼져 있고 띄우지 않는다 — {why}", ""
+        try:                        # 올리면 `run_batch` 가 다른 조수를 못 돈다
+            got = start(conn, repo=key_of(row), launch=launch, before=_fold_day)
+        except Refused as e:
+            return "fail", f"#{iid} 조수를 띄우지 못했다 — {e}", ""
+        if got["existing"]:         # 그 사이 사람이 띄웠거나 앞의 조회가 놓쳤다 — 산 조수로 다시 본다
+            return "busy", f"#{iid} 조수(세션 {got['bg']})가 살아 있다 — 다시 본다", got["bg"]
         if got["launched"]:
-            return "ok", f"#{iid} 비서가 꺼져 있어 원장으로 새 세대를 띄웠다 — 세션 {got['bg']}", got["bg"]
+            return "ok", f"#{iid} 조수가 꺼져 있어 원장으로 새 세대를 띄웠다 — 세션 {got['bg']}", got["bg"]
         maybe = " (떠 있을 수도 있다 — /sessions 에서 본다)" if got["maybe"] else ""
-        return "fail", f"#{iid} 비서를 띄우지 못했다 — {got['reason']}{maybe}", ""
+        return "fail", f"#{iid} 조수를 띄우지 못했다 — {got['reason']}{maybe}", ""
     if v.lease:
         return "ok", f"#{iid} 이미 세대를 바꾸는 중이다", ""
     gens = _generations(conn, iid, v.live)
     if not gens:
-        return "fail", f"#{iid} 산 비서를 못 찾았다 — {v.reason}", ""
+        return "fail", f"#{iid} 산 조수를 못 찾았다 — {v.reason}", ""
     if only and only not in gens:
         return "ok", f"#{iid} 이미 다음 세대로 바뀌었다 — 세션 {gens[0]}", gens[0]
     s = next(x for x in v.live if x["bg"] == gens[0])
     if sessionchat.turn_busy(s["status"]):
-        return "busy", f"#{iid} 비서(세션 {s['bg']})가 일하는 중이다 — 턴이 끝나면 시킨다", s["bg"]
+        return "busy", f"#{iid} 조수(세션 {s['bg']})가 일하는 중이다 — 턴이 끝나면 시킨다", s["bg"]
     if _human_first(conn, s["sid"]):
-        return "busy", f"#{iid} 비서(세션 {s['bg']})에 사람이 보낸 글이 먼저다 — 그 턴이 끝나면 시킨다", s["bg"]
+        return "busy", f"#{iid} 조수(세션 {s['bg']})에 사람이 보낸 글이 먼저다 — 그 턴이 끝나면 시킨다", s["bg"]
     try:
         if not s["sock"]:
             raise peersock.PeerError("수신 소켓이 없다")
@@ -395,44 +499,81 @@ def renew(conn, *, only="", launch=None, post=None):
         mark, text = transcript.delivery_mark(s["sid"]), renew_text(iid, s["bg"])
         (post or dispatch.post_chat)(s["sock"], text)
     except peersock.PeerError as e:
-        return "fail", f"#{iid} 비서(세션 {s['bg']})에 글을 못 넣었다 — {e}", s["bg"]
+        return "fail", f"#{iid} 조수(세션 {s['bg']})에 글을 못 넣었다 — {e}", s["bg"]
     sessionchat._after_mark(s["sid"], time.monotonic())
     if transcript.watch_delivery(mark, prompt_pieces.fill_machine(text)) == "held":
-        return "fail", f"#{iid} 새벽 글이 비서(세션 {s['bg']})의 승인 창에 걸렸다 — 그 세션에서 승인하면 넘긴다", s["bg"]
+        return "fail", f"#{iid} 새벽 글이 조수(세션 {s['bg']})의 승인 창에 걸렸다 — 그 세션에서 승인하면 넘긴다", s["bg"]
     tracker.add_log(conn, iid, f"{RENEW_HEAD} 세션 {s['bg']} 에 원장 갱신과 교체를 시켰다")
-    return "ok", f"#{iid} 비서(세션 {s['bg']})에 교체를 시켰다", s["bg"]
+    return "ok", f"#{iid} 조수(세션 {s['bg']})에 교체를 시켰다", s["bg"]
+
+
+def _queue_renew(conn, iid, bg):
+    """일하는 조수 하나의 몫 대기 일 — 같은 조수 몫이 이미 서 있으면 넣지 않는다."""
+    if conn.execute("SELECT 1 FROM work WHERE kind=? AND issue_id=? AND state IN ('queued','leased','started')",
+                    (RENEW_KIND, iid)).fetchone() is None:
+        work.enqueue(conn, RENEW_KIND, {"bg": bg, "iid": iid, "give_up": work._now(RENEW_MAX_SEC)},
+                     executor_id=work.LOCAL_EXECUTOR, issue_id=iid, not_before=work._now())
 
 
 def run_batch():
-    """배치 명령 잡 `secretary-renew` 의 몸 → (ok, 한 줄). 비서가 일하는 중이면 콘솔의 대기 일로 넘기고 돌아온다."""
+    """배치 명령 잡 `secretary-renew` 의 몸 → (ok, 한 줄). 열린 조수(`open_all`, 저장소마다 하나)를 차례로 교체한다 — 잡은 하나다.
+    일하는 조수는 그 조수 몫 콘솔 대기 일로 넘기고 다음 조수로 간다. 한 조수에서 예외가 나도 그 조수만 실패로 적고 다음 조수로
+    간다. 줄은 조수마다 `; ` 로 잇고, 하나라도 못 했으면 ok 거짓."""
     conn = tracker.connect()
     try:
-        how, line, bg = renew(conn)
-        if how == "busy" and conn.execute("SELECT 1 FROM work WHERE kind=? AND state IN ('queued','leased','started')",
-                                          (RENEW_KIND,)).fetchone() is None:
-            work.enqueue(conn, RENEW_KIND, {"bg": bg, "give_up": work._now(RENEW_MAX_SEC)}, executor_id=work.LOCAL_EXECUTOR,
-                         not_before=work._now())
-        return how != "fail", line
+        rows = open_all(conn)
+        if not rows:
+            return True, "열린 조수 이슈가 없다 — 할 일이 없다"
+        ok, lines = True, []
+        for row in rows:
+            try:
+                how, line, bg = renew(conn, iid=row["id"])
+                if how == "busy":
+                    _queue_renew(conn, row["id"], bg)
+            except Exception as e:           # DB 잠김 같은 조수 하나의 탈이 뒤 조수의 교체를 막지 않는다
+                try:                         # 커밋 안 된 반쪽 쓰기가 다음 조수의 커밋에 실려 나가지 않게
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
+                how, line = "fail", f"#{row['id']} 새벽 교체 오류 — {str(e) or e.__class__.__name__}"
+            ok = ok and how != "fail"
+            lines.append(line)
+        return ok, "; ".join(lines)
     finally:
         conn.close()
 
 
+def _renew_target(conn, p):
+    """대기 일이 볼 조수 이슈 번호, 없으면 None. 판 1 앞의 옛 대기 일은 `iid` 가 없다 — 세대 `bg` 가 그 조수의 세션인 열린 조수,
+    그것도 없으면 기본 조수다."""
+    if p.get("iid"):
+        return p["iid"]
+    for row in _open_rows(conn):
+        if any(s["bg_id"] == p["bg"] for s in tracker.sessions_for(conn, row["id"])):
+            return row["id"]
+    row = find_open(conn)
+    return row["id"] if row else None
+
+
 def run_renew(p):
-    """대기 일 `secretary_renew` 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 비서의 턴이 끝날 때까지 다시 보고, 끝나면 시킨다.
-    배치 이력은 이미 닫혔으므로 못 하면 비서 이슈에 까닭을 남긴다. 뜻밖의 DB 오류도 기한까지 다시 본다."""
+    """대기 일 `secretary_renew` 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 조수의 턴이 끝날 때까지 다시 보고, 끝나면 시킨다.
+    배치 이력은 이미 닫혔으므로 못 하면 그 조수 이슈에 까닭을 남긴다. 뜻밖의 DB 오류도 기한까지 다시 본다."""
     conn = tracker.connect()
     try:
+        iid = None
         try:
-            how, line, _bg = renew(conn, only=p["bg"])
+            iid = _renew_target(conn, p)
+            how, line, _bg = renew(conn, iid=iid, only=p["bg"])
         except sqlite3.Error as e:
             how, line = "busy", f"DB 오류 — {e}"
         if how == "busy":
             if work._now() < p["give_up"]:
                 return (False, line), "held", {"retry_sec": dispatch.IDLE_POLL_SEC, "reason": line}
             how, line = "fail", sessionchat.AFTER_TIMEOUT
-        row = find_open(conn)
-        if how == "fail" and row is not None:
-            tracker.add_log(conn, row["id"], f"{RENEW_HEAD} 못 했다 — {line}")
+        if how == "fail":
+            row = _open_secretary(conn, iid) if iid is not None else find_open(conn)
+            if row is not None:
+                tracker.add_log(conn, row["id"], f"{RENEW_HEAD} 못 했다 — {line}")
         return (how == "ok", line), "done" if how == "ok" else "failed", {"reason": line}
     finally:
         conn.close()
@@ -446,13 +587,14 @@ work.register(RENEW_KIND, lambda p: run_renew(p))
 _ANSWER = ("issue", "created", "launched", "existing", "bg", "kept", "note")
 
 
-def handle_api():
-    """POST /api/secretary/start → (코드, 응답 사전). 칸은 `ok`·`url` 과 `start` 의 칸이고 실패면 `error`(이슈가 있으면 나머지
-    칸도)다. 떴거나 산 세션이 있으면 200, 거절 409, 발사 실패 502, 떠 있을 수도 있으면(`maybe`) 500, DB 오류 500."""
+def handle_api(repo=None):
+    """POST /api/secretary/start → (코드, 응답 사전). `repo` 는 저장소 키(None 이면 기본 조수). 칸은 `ok`·`url` 과 `start` 의
+    칸이고 실패면 `error`(이슈가 있으면 나머지 칸도)다. 떴거나 산 세션이 있으면 200, 거절 409(모르는 저장소 400), 발사 실패 502,
+    떠 있을 수도 있으면(`maybe`) 500, DB 오류 500."""
     try:
         conn = tracker.connect()
         try:
-            got = start(conn)
+            got = start(conn, repo=repo)
         finally:
             conn.close()
     except Refused as e:
@@ -466,12 +608,15 @@ def handle_api():
     return code, {**obj, "ok": False, "error": got["reason"], "maybe": got["maybe"]}
 
 
-def handle_form():
-    """POST /secretary/start(화면 폼, 토큰은 라우트가 쟀다) → (코드, 본문, 302 목적지). 떴거나 산 세션이 있으면 그 이슈 상세로,
-    그 밖은 알림 화면이다."""
-    code, obj = handle_api()
+def handle_form(repo=None, *, want_json=False):
+    """POST /secretary/start(화면 폼, 토큰은 라우트가 쟀다) → (코드, 본문, 302 목적지). 떴거나 산 세션이 있으면 조수 대화
+    (`/secretary/<번호>`, 이슈 #20111 판 3)로, 그 밖은 알림 화면이다. `want_json`(요청 머리 `Accept: application/json`)이면
+    `handle_api` 의 답을 JSON 글로 그대로 낸다(목적지 "")."""
+    code, obj = handle_api(repo)
+    if want_json:
+        return code, json.dumps(obj, ensure_ascii=False), ""
     if obj["ok"]:
-        return 302, "", f"/issues/{obj['issue']}"
+        return 302, "", f"/secretary/{obj['issue']}"
     iid, why, back = obj.get("issue"), "", ""
     if obj.get("maybe"):
         why = (f"세션 {obj['bg'] or '(id 모름)'} 이 떠 있을 수도 있다 — /sessions?view=rounds 에서 확인해라. "
@@ -480,38 +625,45 @@ def handle_form():
         why = "사유를 풀고 다시 눌러라 — 같은 이슈에 띄운다"
     if iid:
         back = f'<p class="meta"><a href="{ui.url(f"/issues/{iid}")}">이슈 #{iid} 열기</a> — 이슈는 남아 있다.</p>'
-    body = (ui.alert("상시 비서를 띄우지 못했다", obj["error"], why) + back
-            + f'<p class="meta"><a href="{ui.url(PAGE_PATH)}">상시 비서 시작으로 돌아가기</a></p>')
-    return code, ui.page("상시 비서 시작", body, active="/issues"), ""
+    again = PAGE_PATH + (f"?repo={urllib.parse.quote(repo)}" if repo else "")
+    body = (ui.alert(f"{NAME}를 띄우지 못했다", obj["error"], why) + back
+            + f'<p class="meta"><a href="{ui.url(again)}">{START_TITLE}으로 돌아가기</a></p>')
+    return code, ui.page(START_TITLE, body, active="/issues"), ""
 
 
-def _is_live(conn):
-    """비서 이슈에 산 세션이 있나 — 읽기만 한다(`sessguard.check_start` 는 묵은 인계 잠금을 정리한다). 등록부를 못 읽으면 거짓이고
-    까닭은 누른 뒤 `start` 가 말한다."""
-    row = find_open(conn)
+def _is_live(conn, repo=None):
+    """그 저장소의 조수 이슈에 산 세션이 있나 — 읽기만 한다(`sessguard.check_start` 는 묵은 인계 잠금을 정리한다). 등록부를 못
+    읽으면 거짓이고 까닭은 누른 뒤 `start` 가 말한다."""
+    row = find_open(conn, repo)
     try:
         return row is not None and bool(sessguard.live_bound(conn, row["id"], sessguard.registry_rows()))
     except sessguard.RegistryError:
         return False
 
 
-def render_page(token):
-    """GET /secretary/start — 한 줄 설명과 단추 하나(「상시 비서 시작」, 산 세션이 있으면 「상시 비서 열기」). 여는 길은 DB 에 쓰지
-    않는다. 둘 다 같은 제출이다 — 「열기」로 그린 뒤 세션이 끝났으면 띄우고 연다."""
+def render_page(token, repo=None):
+    """GET /secretary/start — 한 줄 설명과 단추 하나(「조수 시작」, 산 세션이 있으면 「조수 열기」). 여는 길은 DB 에 쓰지
+    않는다. 둘 다 같은 제출이다 — 「열기」로 그린 뒤 세션이 끝났으면 띄우고 연다. `repo`(주소 `?repo=<키>`)를 밝히면 숨은 칸
+    `repo` 로 싣고 제목과 설명에 그 저장소 이름을 쓴다. 키 꼴이 아니면 밝히지 않은 것으로 본다."""
+    if repo is not None and not (isinstance(repo, str) and repos.KEY_RE.fullmatch(repo)):
+        repo = None
     try:
         conn = tracker.connect()
         try:
             conn.execute("PRAGMA query_only=1")
-            live = _is_live(conn)
+            live = _is_live(conn, repo)
+            where = "" if repo is None else title_for(conn, repo)[len(TITLE_HEAD):]
         finally:
             conn.close()
     except sqlite3.Error as e:
-        return ui.page("상시 비서 시작", ui.alert("이슈를 읽지 못했다", str(e), "잠시 뒤 새로 고친다"), active="/issues")
-    name, icon = ("상시 비서 열기", "forum") if live else ("상시 비서 시작", "play_circle")
+        return ui.page(START_TITLE, ui.alert("이슈를 읽지 못했다", str(e), "잠시 뒤 새로 고친다"), active="/issues")
+    title = f"{START_TITLE} — {where}" if where else START_TITLE
+    name, icon = (f"{NAME} 열기", "forum") if live else (START_TITLE, "play_circle")
+    lead = f"{where}의 {START_LEAD}" if where else START_LEAD
     # `data-launch` 는 누른 단추를 「띄우는 중」으로 바꾼다(`submit_guard.js`) — 열기에는 달지 않는다. 잠금은 둘 다 걸린다
     body = (f"<style>{ui.FIELD_CSS}</style>"
             f'<div><form class="card fd" action="{ui.base()}{PAGE_PATH}" method="post"{"" if live else " data-launch"}>'
-            + ui.hidden("token", token)
-            + '<p class="fd-lead">상시 비서는 늘 떠 있는 세션 하나다. 조회와 진단은 바로 하고, 고칠 일은 이슈로 띄운다.</p>'
+            + ui.hidden("token", token) + (ui.hidden("repo", repo) if repo is not None else "")
+            + f'<p class="fd-lead">{ui.esc(lead)}</p>'
             f'<div><button type="submit" class="fd-go">{ui.icon(icon)}<span>{name}</span></button></div></form></div>')
-    return ui.page("상시 비서 시작", body, active="/issues")
+    return ui.page(title, body, active="/issues")

@@ -27,7 +27,6 @@ import ui
 
 PATH = "/delegate"
 LIST_PATH = "/delegate/list"
-CARD_PATH = "/delegate/card"
 TITLE = "맡길 거리"
 
 _HINT_ABBR = ("자동 분류가 붙인 제안 — 클로드: 클로드에게 맡길 일 · 내가: 내가 직접 할 일 · "
@@ -128,8 +127,9 @@ def _later_form(r, token, *, sw=False):
             + f'<button type="submit" class="mi">{ui.icon("snooze")}나중에 — {ui.esc(day[5:])} 까지 보관</button></form>')
 
 
-def _open_item(r, label="이슈 열기"):
-    return (f'<a class="mi" href="{ui.addr(_issue_href(r["id"]))}"{ui.tip(_TIP_OPEN)}>'
+def _open_item(r, label="이슈 열기", *, go=False):
+    """「이슈 열기」 줄. go: 폰 행 누름의 도착지(`rowpanel.GO`, 이슈 #20169) — 주 동작이 맡기기 폼인 행에서 단다."""
+    return (f'<a class="mi" href="{ui.addr(_issue_href(r["id"]))}"{rowpanel.GO if go else ""}{ui.tip(_TIP_OPEN)}>'
             f'{ui.icon("open_in_new")}{ui.esc(label)}</a>')
 
 
@@ -149,7 +149,8 @@ def _tidy_btn(r, *, fill=False, label="정리하러"):
 def _acts(r, kind, token, *, sw=False):
     """판의 줄과 주 동작(시안 대응표 「맡길 거리」 줄) — 숨은 `.rp-acts` 하나. 줄 순서는 시안 판 그대로다."""
     if kind == "ready":
-        return rowpanel.acts(_tidy_item(r) + _later_form(r, token, sw=sw) + _open_item(r),
+        # 주 동작이 맡기기 폼이면 폰 누름은 이슈로 간다(이슈 #20169). 「발사 준비 화면」 링크면 그것이 도착지다
+        return rowpanel.acts(_tidy_item(r) + _later_form(r, token, sw=sw) + _open_item(r, go=not _stopped(r)),
                              _ready_item(r) if _stopped(r) else _give_form(r, token))
     if kind == "tidy":
         return rowpanel.acts(_later_form(r, token, sw=sw) + _open_item(r), _tidy_item(r))
@@ -185,7 +186,7 @@ def _phone_meta(r):
 
 
 def _phone_row(r, kind, token, *, head="", more=False):
-    """폰 두 줄 행 — 행을 누르면 아래 시트, 왼쪽 밀기는 세 묶음 모두 나중에(판단 13). 오른쪽 밀기는 없다 — 맡기기는 세션을
+    """폰 두 줄 행 — 행을 누르면 이슈로 가고 길게 누르면 아래 시트(이슈 #20169), 왼쪽 밀기는 세 묶음 모두 나중에(판단 13). 오른쪽 밀기는 없다 — 맡기기는 세션을
     띄우는 바깥 영향이라 밀기에 두지 않는다."""
     title = r.get("title") or ""
     return rowpanel.row(key=f"dlg-p-{r['id']}", icon=_ICON[kind],
@@ -285,7 +286,7 @@ def _run_line(b):
     if k == "run":
         st = f'<span class="st run">{ui.icon("progress_activity")}묶음 도는 중</span>'
     elif k == "stall":
-        st = (f'<a class="st bad" href="{ui.addr("/")}">{ui.icon("warning")}묶음 멈춤 — 지금 화면에서 다시 띄우기</a>')
+        st = (f'<a class="st bad" href="{ui.addr("/issues")}">{ui.icon("warning")}묶음 멈춤 — 이슈 목록에서 다시 띄우기</a>')
     elif k == "pending":
         st = '<span class="st">묶음 — 세션 상태 모으는 중</span>'
     else:
@@ -307,7 +308,7 @@ def _fill_target(m):
     return None, None
 
 
-_HINT_PHONE = "행을 누르면 동작 · 왼쪽으로 밀면 나중에"
+_HINT_PHONE = "길게 누르면 동작 · 왼쪽으로 밀면 나중에"   # 누름은 이슈로 간다(이슈 #20169)
 
 
 def _section(sid, title, n, desc, inner, *, hint=False):
@@ -380,6 +381,16 @@ def _rows_block(rows, kind, token, *, sid, more, cap=None, empty=""):
             f'<div class="dlg-phone"><div class="dlg-plist">{phone}</div>{pbar}</div>')
 
 
+def _direct_tail(counts):
+    """「그 밖」 끝 줄 — 걷은 담당 직접 수(`counts["direct"]`, 이슈 #20152 판 1)와 이슈 목록 링크. 0 이면 빈 글."""
+    import todos_model
+    n = int(counts.get("direct") or 0)
+    if not n:
+        return ""
+    return (f'<p class="dlg-desc dlg-direct"><a href="{ui.esc(ui.addr(todos_model.DIRECT_HREF))}">'
+            f'{ui.esc(todos_model.DIRECT_TAIL.format(n=n))}</a></p>')
+
+
 # 0건(점검표 12, 구현자 몫) — 표 머리 없이 다음에 할 일 한 줄. 새 이슈는 셸의 빠른 액션 「새 이슈」로 만든다.
 EMPTY_ALL = "맡길 거리가 없다 — 새 일은 빠른 액션 「새 이슈」로 담는다"
 
@@ -413,8 +424,9 @@ def render_list(m, *, token, more=False, bundle=None):
             '(클로드: 클로드에게 · 내가: 내가 직접 · 안 함: 할 필요가 없어 보임)</p>')
     ready_rows = (m.get("queue") or []) + (m.get("singles") or []) + [r for c in m.get("chunks") or () for r in c["rows"]]
     tidy_rows, other_rows = m.get("tidy") or [], m.get("other") or []
+    tail = _direct_tail(counts)
     if not (ready_rows or tidy_rows or other_rows or m.get("bundles")):
-        empty = f'<div class="dlg-empty dlg-none"><p>{ui.esc(EMPTY_ALL)}</p></div>'
+        empty = f'<div class="dlg-empty dlg-none"><p>{ui.esc(EMPTY_ALL)}</p>{tail}</div>'
         return f'<div class="dlg dlg-l"{attrs}>{head}{pending}{m.get("note") or ""}{empty}{foot}</div>'
 
     fill = _fill_target(m)
@@ -428,7 +440,7 @@ def render_list(m, *, token, more=False, bundle=None):
                                 cap=dm.TIDY_SHOW, empty="사람이 먼저 정리할 이슈가 없다"), hint=hint_at == "tidy")
     other = _section("dlg-other", "그 밖", counts.get("other") or 0, _DESC_OTHER,
                      _rows_block(other_rows, "other", token, sid="dlg-other", more=True,
-                                 empty="그 밖 이슈가 없다"), hint=hint_at == "other")
+                                 empty="그 밖 이슈가 없다") + tail, hint=hint_at == "other")
     return f'<div class="dlg dlg-l"{attrs}>{head}{pending}{m.get("note") or ""}{ready}{tidy}{other}{foot}</div>'
 
 
@@ -438,7 +450,7 @@ def _viewer():
 
 
 def _build(conn):
-    """목록 화면의 재료 — 맡기는 단추가 설 행에 저장소를 단다(지금 화면 카드는 안 쓴다)."""
+    """목록 화면의 재료 — 맡기는 단추가 설 행에 저장소를 단다."""
     m = dm.build(conn, **_viewer())
     dm.place(conn, m["queue"] + m["singles"] + [r for c in m["chunks"] for r in c["rows"]] + m["other"])
     return m
@@ -459,7 +471,7 @@ def render_list_fragment(token, *, more=False, bundle=None):
 
 def recent_slot(back):
     """「방금 처리」 줄 자리(이슈 #1229 D2, 결정 32) — 숨긴 빈 칸. 밀어서 보낸 동작을 스크립트가 같은 탭 sessionStorage 에서
-    그린다(맡길 거리 `web/delegate.js`, 「지금」 `web/next.js`). 목록 조각 밖에 둬야 목록을 다시 받아도 산다.
+    그린다(맡길 거리 `web/delegate.js`). 목록 조각 밖에 둬야 목록을 다시 받아도 산다.
     data-issues: 이슈 주소 머리(접두 포함), data-back: 「되살리기」 뒤 돌아올 곳."""
     return (f'<div class="dlg-recent" data-issues="{ui.esc(ui.addr("/issues/"))}" data-back="{ui.esc(back)}"'
             ' aria-live="polite" hidden></div>')
@@ -488,74 +500,6 @@ def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=No
     body += (f"<script>{ui.ROWMENU_JS}</script><script>{ui.RECENT_DONE_JS}</script>"
              f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DELEGATE_JS}</script>")
     return ui.page(TITLE, body, active=PATH)
-
-
-# ── 지금 화면 「새로 맡기기」 절(#1228 Task 8 → #2349 Task 8, 판단 60·79·빈칸 18) ────────────────────────────
-
-_CARD_NAMES = 2             # 판 덧줄 한 줄에 이름을 이만큼 잇고 넘치면 「외 K」
-
-
-def _ref(r):
-    return f'#{r["id"]} {r.get("title") or ""}'
-
-
-def _info_line(word, n, names=""):
-    return f'<p>{ui.esc(word)} <span class="num">{int(n)}</span>{(" — " + ui.esc(names)) if names else ""}</p>'
-
-
-def render_card(m):
-    """지금 화면 「새로 맡기기」 절 — 뿌리 `div.nw-dlg`. 공용 두 줄 행 하나(「맡길 거리 N」 · 꼬리 「바로 n · 정리 n · 그 밖 n」)와
-    목록 줄 「맡길 거리 모두 보기」. 행의 판: 덧줄(N · HH:MM 기준 + 세 줄 「바로 맡길 수 있음 n — 이름 … 외 k」·「사람이 먼저
-    정리할 것 n — 높음 #a · 최근 #b」·「그 밖 n」) · 판 줄(덩어리가 있으면 「묶어 맡기기」, 「맡길 거리 모두 보기」). 행 안 보이는
-    단추는 0 이다."""
-    counts = m.get("counts") or {}
-    total = int(counts.get("total") or 0)
-    sess = m.get("sess") or "ok"
-    refetch = f' data-refetch="{ui.esc(ui.addr(CARD_PATH))}"' if sess == "pending" else ""
-    at = m.get("at")
-    stamp = f' · {at.strftime("%H:%M")} 기준' if at is not None else ""
-    info = f'<p class="rp-dim">맡길 거리 <span class="num">{total}</span>{stamp}</p>'
-    lines = ""
-    if not total:
-        tail = "묶이지 않은 대기 이슈가 없다"
-    else:
-        chunks = m.get("chunks") or []
-        items = [f'{c["head"]} {len(c["rows"])}건' for c in chunks]
-        items += [_ref(r) for r in (m.get("queue") or []) + (m.get("singles") or [])]
-        names = " · ".join(items[:_CARD_NAMES]) + (f" 외 {len(items) - _CARD_NAMES}" if len(items) > _CARD_NAMES else "")
-        if chunks:
-            lines += (f'<a class="mi" href="{ui.esc(ui.addr(bundle_href(chunks[0]["head"])))}">{ui.icon("outbox")} '
-                      '묶어 맡기기</a>')
-        info += _info_line("바로 맡길 수 있음", counts.get("ready") or 0, names)
-        tidy = m.get("tidy") or []
-        high = next((r for r in tidy if r.get("prio") == "high"), None)
-        rest = [r for r in tidy if r is not high]
-        recent = max(rest, key=lambda r: (r.get("created") or "", r.get("id") or 0)) if rest else None
-        bits = ([f"높음 {_ref(high)}"] if high else []) + ([f"최근 {_ref(recent)}"] if recent else [])
-        info += _info_line("사람이 먼저 정리할 것", counts.get("tidy") or 0, " · ".join(bits))
-        other = m.get("other") or []
-        info += _info_line("그 밖", counts.get("other") or 0, " · ".join(_ref(r) for r in other[:_CARD_NAMES]))
-        tail = (f'바로 {int(counts.get("ready") or 0)} · 정리 {int(counts.get("tidy") or 0)}'
-                f' · 그 밖 {int(counts.get("other") or 0)}')
-    lines += f'<a class="mi" href="{ui.addr(PATH)}">{ui.icon("format_list_bulleted")} 맡길 거리 모두 보기</a>'
-    row = rowpanel.row(key="dlg", icon="outbox", title_html=f'맡길 거리 <span class="num">{total}</span>',
-                       tail_html=ui.esc(tail), acts_html=rowpanel.acts(lines, ""), info_html=info)
-    wait = f'<p class="nw-wait meta">{_PENDING}</p>' if sess == "pending" else ""
-    link = f'<a class="nw-link" href="{ui.addr(PATH)}">{ui.icon("format_list_bulleted")} 맡길 거리 모두 보기</a>'
-    return (f'<div class="nw-dlg"{refetch}><section class="nw-sect"><div class="nw-head"><h2>새로 맡기기</h2></div>'
-            f'{wait}{row}{link}</section></div>')
-
-
-def render_card_fragment(token):
-    """지금 화면 카드 조각(`GET /delegate/card`) — 무엇이 터져도 뿌리는 선다."""
-    try:
-        conn = tracker.connect()
-        try:
-            return render_card(dm.build(conn, **_viewer()))
-        finally:
-            conn.close()
-    except Exception as e:                                  # noqa: BLE001
-        return '<div class="nw-dlg">' + ui.alert("맡길 거리를 읽지 못했다", f"{type(e).__name__}: {e}") + "</div>"
 
 
 # ── POST 손잡이(Task 6) ───────────────────────────────────────────────────────

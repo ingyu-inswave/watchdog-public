@@ -18,10 +18,12 @@ import pytest
 import console
 import permask
 import relay_client
+import relayreach
 import settings_page
 import teamapi
 import tlsserve
 import tracker
+import ui
 from helpers import LiveConsole
 
 TOKEN = "relay-switch-token"
@@ -64,6 +66,12 @@ class FakeTeam:
         return self.reply
 
 
+@pytest.fixture(autouse=True)
+def _fresh_reach(monkeypatch):
+    """`relayreach._LAST` 를 시험마다 「아직 안 잼」으로 — 앞 시험이 쓴 재기 값이 판정에 새지 않는다."""
+    monkeypatch.setattr(relayreach, "_LAST", {"domain": None, "lan": None})
+
+
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
@@ -80,6 +88,7 @@ def live(env):
     team, client = env
     with LiveConsole() as lc:
         yield lc, team, client
+    ui.set_domain("")          # 켜기·끄기가 바꾸는 프로세스 캐시(이슈 #20149)
 
 
 @pytest.fixture
@@ -186,6 +195,89 @@ def test_status_json_and_cli(live):
     assert dead.returncode == 2 and "닿지 못했다" in dead.stdout
 
 
+@pytest.mark.parametrize("enabled, state, up, rung", [
+    (True, "up", True, "domain"), (True, "connecting", False, "direct"), (True, "down", False, "direct"),
+    (False, "up", False, "direct"), (False, "off", False, "direct"),
+])
+def test_up_answer_needs_no_token_and_carries_no_secret(live, enabled, state, up, rung):
+    """`/relay/up`(이슈 #20162, #20219 판 3) — 데스크톱 링크 처리기가 토큰 없이 묻는다. `up` 은 켜짐과 이어짐이 둘 다일 때만 참이고,
+    답 키는 `up`·`rung`·`lan` 셋뿐이다(상태 글·주인·서버 주소를 싣지 않는다). 사내 주소 칸이 없으면 `lan` 은 빈 글."""
+    lc, _team, client = live
+    client.st.update(state=state, outside_url=f"{TEAM}/c/alice", reason="이유 글", holder="bob")
+    _set_switch(enabled, "alice")
+    code, headers, text = lc.request("GET", "/relay/up")
+    assert code == 200 and headers["content-type"].startswith("application/json")
+    assert json.loads(text) == {"up": up, "rung": rung, "lan": ""}
+    assert "이유 글" not in text and "bob" not in text and TEAM not in text
+
+
+def _set_lan(value):
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, relay_client.K_LAN, value)
+    finally:
+        conn.close()
+
+
+def test_up_answer_carries_lan_root_when_known(live):
+    """사내 주소 칸이 있고 스위치가 켜져 있으면 `lan` 은 사내 화면 뿌리 `<사내 주소>/c/<주인 소문자>` — 꺼져 있으면 빈 글."""
+    lc, _team, client = live
+    client.st.update(state="up", outside_url=f"{TEAM}/c/alice")
+    _set_lan("https://192.0.2.7/watchdog")
+    _set_switch(True, "Alice")
+    code, _h, text = lc.request("GET", "/relay/up")
+    assert code == 200 and json.loads(text) == {"up": True, "rung": "domain", "lan": "https://192.0.2.7/watchdog/c/alice"}
+    _set_switch(False, "Alice")
+    code, _h, text = lc.request("GET", "/relay/up")
+    assert code == 200 and json.loads(text) == {"up": False, "rung": "direct", "lan": ""}
+
+
+def test_up_answer_rung_is_lan_when_domain_probe_failed(live, monkeypatch):
+    """도메인 재기가 실패하고 사내가 닿았으면 `rung` 은 `lan` — `up` 은 중계가 이어졌으니 그대로 참."""
+    lc, _team, client = live
+    client.st.update(state="up", outside_url=f"{TEAM}/c/alice")
+    _set_switch(True, "alice")
+    monkeypatch.setitem(relayreach._LAST, "domain", False)
+    monkeypatch.setitem(relayreach._LAST, "lan", True)
+    code, _h, text = lc.request("GET", "/relay/up")
+    assert code == 200 and json.loads(text) == {"up": True, "rung": "lan", "lan": ""}
+
+
+def test_up_answer_is_closed_when_state_cannot_be_read(live, monkeypatch):
+    lc, _team, _client = live
+    monkeypatch.setattr(console.settings_page, "relay_state", lambda: 1 / 0)
+    code, _h, text = lc.request("GET", "/relay/up")
+    assert code == 200 and json.loads(text) == {"up": False, "rung": "direct", "lan": ""}
+
+
+def test_band_and_settings_card_follow_rung_now(env):
+    """띠(`console._domain_up`)와 설정 카드의 옮기는 차례는 `relayreach.rung_now` 가 `domain` 일 때만 선다 — 도메인 재기가
+    실패하면 중계가 이어져 있어도 둘 다 물러선다."""
+    _team, client = env
+    client.st.update(state="up", outside_url=f"{TEAM}/c/alice")
+    _set_switch(True, "alice")
+    relayreach._LAST["domain"] = False
+    assert console._domain_up() is False
+    assert "이 기기에서 도메인 하나만 쓰기" not in settings_page._relay_card_live(TOKEN)
+    relayreach._LAST["domain"] = True
+    assert console._domain_up() is True
+    assert "이 기기에서 도메인 하나만 쓰기" in settings_page._relay_card_live(TOKEN)
+
+
+def test_console_main_starts_the_reach_thread(monkeypatch, _no_console_threads):
+    """콘솔 기동이 물러서기 재기 스레드를 띄운다(이슈 #20219 판 3) — 시험은 conftest 대역이 부른 이름만 센다."""
+    from test_indexer import _run_main
+    _run_main(monkeypatch)
+    assert "relay-reach" in _no_console_threads
+
+
+def test_handler_and_console_agree_on_the_up_path():
+    loader = importlib.machinery.SourceFileLoader("cao_under_test", os.path.join(ROOT, "bin", "console-app-open"))
+    h = importlib.util.module_from_spec(importlib.util.spec_from_loader("cao_under_test", loader))
+    loader.exec_module(h)
+    assert h.RELAY_UP_PATH == console.RELAY_UP_PATH
+
+
 def test_off_from_cli_and_relay(live, relay_srv):
     lc, _team, client = live
     _set_switch(True, "alice")
@@ -211,7 +303,7 @@ def test_on_requires_confirm_and_me(live):
     lc, team, client = live
     code, _loc, page = lc.post("/relay/on", {}, TOKEN)
     assert code == 200 and team.calls == 1
-    assert "켜면 alice 가 사외에서 https://h/watchdog/c/alice/ 로 이 콘솔에 들어온다" in page
+    assert "켜면 팀 서버에 alice 로 로그인한 브라우저가 https://h/watchdog/c/alice/ 로 이 관제소를 연다" in page
     assert settings_page.RELAY_RISK in page
     assert 'name="confirm" value="1"' in page and 'name="login" value="alice"' in page
     assert _switch() == ("", "") and client.wakes == 0                   # 확인 화면까지는 설정이 안 바뀐다
@@ -256,22 +348,22 @@ def test_on_refused_via_relay(live, relay_srv):
     lc, team, client = live
     body = f"token={TOKEN}&confirm=1&login=alice".encode()
     code, _h, page = _relay(relay_srv, "POST", "/relay/on", FORM, body)
-    assert code == 403 and "사내 화면에서만" in page
+    assert code == 403 and "직접 주소로 연 화면에서 켠다" in page
     assert team.calls == 0 and _switch() == ("", "") and client.wakes == 0   # 서버에 묻지도 않는다
 
 
 # ── 설정 화면 칸 ─────────────────────────────────────────────────────────────
 
 STATE_WORDS = {                                                        # 골든 — 구현의 표를 베끼지 않고 글자로 박았다
-    "off": "꺼져 있다 — 사외에서는 이 콘솔에 들어올 수 없다.",
+    "off": "꺼져 있다 — 이 관제소를 도메인으로 열 수 없다.",
     "connecting": "서버에 잇는 중이다.",
-    "up": "열려 있다 — 사외 브라우저·폰이 팀 서버를 거쳐 이 콘솔에 들어온다.",
+    "up": "켜져 있다 — 이 관제소를 도메인으로 열 수 있다.",
     "down": "끊겼다 — 곧 다시 잇는다.",
-    "taken": "다른 콘솔이 이 아이디의 사외 길을 쥐고 있다.",
-    "waiting_grant": "포털 허용을 기다린다 — 포털 「내 연결 토큰」에서 이 토큰의 사외 길을 허용해야 열린다.",
+    "taken": "다른 콘솔이 이 아이디의 도메인 주소를 쓰고 있다.",
+    "waiting_grant": "포털 허용을 기다린다 — 포털 「내 연결 토큰」에서 이 토큰에 도메인으로 열기를 허용해야 열린다.",
     "token_refused": "서버가 이 연결 토큰을 받지 않는다 — 포털에서 새 토큰을 받아 토큰 파일을 바꿔라.",
-    "upgrade": "이 콘솔의 판이 서버가 받는 폭 밖이다 — 콘솔을 올리고 다시 띄워라.",
-    "unsupported": "서버가 사외 길을 모른다(옛 판) — 서버를 올려야 한다.",
+    "upgrade": "이 콘솔의 버전이 서버가 받는 폭 밖이다 — 콘솔을 올리고 다시 띄워라.",
+    "unsupported": "서버가 도메인으로 열기를 모른다(옛 버전) — 서버를 올려야 한다.",
 }
 
 
@@ -290,12 +382,12 @@ def test_settings_card_renders_each_state():
         assert f'data-relay-state="{state}"' in html
         assert f"서버: {TEAM}" in html
     off = _card("off", enabled=False)
-    assert "켜면 서버가 사외 요청을 평문으로 본다" in off                    # 켤 때의 위험 한 줄
-    assert 'action="/relay/on"' in off and "사외 길 켜기" in off and "/relay/off" not in off
+    assert "팀 서버를 운영하는 사람은 도메인으로 오간 화면 내용을 볼 수 있다" in off                    # 켤 때의 위험 한 줄
+    assert 'action="/relay/on"' in off and "도메인으로 열기 켜기" in off and "/relay/off" not in off
     on = _card("up", enabled=True, outside_url=f"{TEAM}/c/alice")
-    assert 'action="/relay/off"' in on and "사외 길 끄기" in on and "/relay/on" not in on
-    assert "켜면 서버가 사외 요청을 평문으로" not in on
-    assert f"사외 주소: {TEAM}/c/alice/" in on and "주인: alice" in on
+    assert 'action="/relay/off"' in on and "도메인으로 열기 끄기" in on and "/relay/on" not in on
+    assert "팀 서버를 운영하는 사람" not in on
+    assert f"도메인 주소: {TEAM}/c/alice/" in on and "주인: alice" in on
     wait = _card("waiting_grant", enabled=True, next_try=1030.0)
     assert f'href="{TEAM}/token"' in wait and "다음 시도: 약 30초 뒤" in wait   # [team] url + /token 링크
     taken = _card("taken", enabled=True, holder="PC-2")

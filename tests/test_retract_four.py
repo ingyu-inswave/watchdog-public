@@ -268,9 +268,19 @@ def _merged(conn, iid, sha, repo="claude", state="merged"):
     return cur.lastrowid
 
 
-def _after(conn, label, iid, rid):
-    return _note(conn, "blocked", f"{label}: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid,
+def _after(conn, label, iid, rid, url=None):
+    return _note(conn, "blocked", f"{label}: #{iid} i1-x", url=url or f"{BASE}/merge", issue_id=iid,
                  refs={"merge_request": rid} if rid is not None else "")
+
+
+def test_push_failure_with_the_repo_in_the_url_resolves_the_same(conn, pushed):
+    """저장소를 실은 새 주소(`/merge?repo=<낱말>`, 이슈 #20179 판 6)의 행도 맨 `/merge` 옛 행과 똑같이 거둔다."""
+    iid = new_issue(conn, "머지 이슈")
+    sha = _commit(pushed, "merge")
+    row = _after(conn, "push 실패", iid, _merged(conn, iid, sha), url=f"{BASE}/merge?repo=claude")
+    assert _res(conn, row) is False
+    _sh(pushed, "push", "-q", "origin", "main")
+    assert _res(conn, row) is True
 
 
 def test_push_failure_resolved_once_the_merge_reaches_origin(conn, pushed):
@@ -317,11 +327,12 @@ def _mark(tmp_path, monkeypatch, sha):
     deploymark.reset_for_tests()
 
 
-def test_deploy_failure_resolved_once_a_later_deploy_carries_the_merge(conn, pushed, tmp_path, monkeypatch):
+@pytest.mark.parametrize("label", ["배포 실패", "배포 되돌림", "배포 수리 이슈 실패"])
+def test_deploy_failure_resolved_once_a_later_deploy_carries_the_merge(conn, pushed, tmp_path, monkeypatch, label):
     iid = new_issue(conn, "머지 이슈")
     before = _sh(pushed, "rev-parse", "HEAD")
     sha = _commit(pushed, "merge")
-    row = _after(conn, "배포 실패", iid, _merged(conn, iid, sha))
+    row = _after(conn, label, iid, _merged(conn, iid, sha))
     monkeypatch.setattr(config, "DEPLOY_DIR", str(tmp_path / "none"))
     assert _res(conn, row) is False                       # 배포 표가 없다
     _mark(tmp_path, monkeypatch, before)

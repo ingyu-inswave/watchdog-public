@@ -487,10 +487,11 @@ def _hms(ts):
 
 
 def _poll_js(iid):
-    """5초마다 상태 JSON 을 보고 'running' 이 아니면 새로고침한다. 끊겨도 다시 본다."""
+    """5초마다 상태 JSON 을 보고 'running' 이 아니면 새로고침한다. 끊겨도 다시 본다. 사람이 다른 화면으로 떠나는 중이면
+    다음 번에 본다 — 새로고침이 그 이동을 취소한다(이슈 #20132, `web/fresh.js` 의 `leaving`)."""
     return ("(function(){var u='%s/issues/%d/summary?format=json';"
             "function t(){fetch(u,{cache:'no-store'}).then(function(r){return r.json()})"
-            ".then(function(j){if(j.state!=='running'){location.reload()}"
+            ".then(function(j){var f=window.wdFresh;if(j.state!=='running'&&!(f&&f.leaving&&f.leaving())){location.reload()}"
             "else{setTimeout(t,%d)}}).catch(function(){setTimeout(t,%d)})}"
             "setTimeout(t,%d)})();") % (ui.base(), int(iid), POLL_MS, POLL_MS, POLL_MS)
 

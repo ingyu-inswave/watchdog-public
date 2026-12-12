@@ -335,23 +335,38 @@ def test_move_mark_keeps_only_known_words_and_bounded_numbers():
     assert changes.move_mark("page:now,how:open,bf:0,paint:007,ttfb:0") == "page:now,how:open,bf:0,paint:7,ttfb:0"
     assert changes.move_mark("") == ""
     assert changes.move_mark("page:merge,how:auto,bf:0,paint:90,ttfb:30") == "page:merge,how:auto,bf:0,paint:90,ttfb:30"
-    for bad in ("page:x,how:open,bf:0,paint:1,ttfb:1", "page:now,how:open,bf:2,paint:1,ttfb:1",
+    for how in ("slot", "slot-open", "slot-back", "slot-reload", "slot-auto", "slot-wake"):       # 한 창 여러 칸(이슈 #20088)
+        assert changes.move_mark(f"page:issues,how:{how},bf:0,paint:9,ttfb:-") == f"page:issues,how:{how},bf:0,paint:9,ttfb:-"
+    for bad in ("page:issues,how:slot-x,bf:0,paint:1,ttfb:1", "page:x,how:open,bf:0,paint:1,ttfb:1", "page:now,how:open,bf:2,paint:1,ttfb:1",
                 "page:now,how:open,bf:0,paint:600001,ttfb:1", "page:now,how:open,bf:0,paint:１２,ttfb:1",
                 "page:now,how:open,bf:0,paint:1,ttfb:1,x:1", "how:open,page:now,bf:0,paint:1,ttfb:1",
                 "page:now,how:open,bf:0,paint:1 ua=headless,ttfb:1", "page:now,how:open,bf:0,paint:1,ttfb:1" + "0" * 200):
         assert changes.move_mark(bad) == "bad", bad
 
 
+def test_move_mark_keeps_stage_hows():
+    """폰 단계 껍데기(이슈 #20200 판 2 작업 8)의 재는 줄 셋 — 칸은 같다(page·how·bf:0·paint·ttfb)."""
+    for how in ("stage-open", "stage-back", "stage-tab"):
+        line = f"page:issue,how:{how},bf:0,paint:42,ttfb:-"
+        assert changes.move_mark(line) == line
+    assert changes.move_mark("page:issue,how:stage-open,bf:0,paint:310,ttfb:88") == "page:issue,how:stage-open,bf:0,paint:310,ttfb:88"
+    for bad in ("page:issue,how:stage-up,bf:0,paint:42,ttfb:-", "page:issue,how:stage,bf:0,paint:42,ttfb:-"):
+        assert changes.move_mark(bad) == "bad", bad
+
+
 def test_fresh_line_drops_query_and_carries_move_tail(tmp_path, monkeypatch):
     import console
-    from helpers import LiveConsole
+    from helpers import LiveConsole, log_lines
     from test_transfer import _raw
     log = tmp_path / "ops.log"
     monkeypatch.setattr(console, "OPS_LOG", str(log))
     with LiveConsole() as c:
-        _raw(c, "/fresh?move=page%3Aissue%2Chow%3Aback%2Cbf%3A0%2Cpaint%3A84%2Cttfb%3A31")
-        _raw(c, "/fresh?move=page%3Aissue%20ua%3Dheadless")
-        _raw(c, f"/fresh?since=0&boot={changes.BOOT}")
+        # `/fresh` 는 응답을 보낸 뒤 줄을 적는다 — 요청마다 그 줄을 기다려야 차례가 선다(이슈 #20143)
+        for n, path in enumerate(("/fresh?move=page%3Aissue%2Chow%3Aback%2Cbf%3A0%2Cpaint%3A84%2Cttfb%3A31",
+                                  "/fresh?move=page%3Aissue%20ua%3Dheadless",
+                                  f"/fresh?since=0&boot={changes.BOOT}"), 1):
+            _raw(c, path)
+            log_lines(str(log), n)
     a, b, d = log.read_text().splitlines()
     assert re.match(r"^\S+ \S+ GET /fresh hdr_token=N -> 200 move=page:issue,how:back,bf:0,paint:84,ttfb:31$", a), a
     assert b.endswith("GET /fresh hdr_token=N -> 200 move=bad"), b

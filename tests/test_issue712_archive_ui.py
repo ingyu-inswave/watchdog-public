@@ -107,7 +107,9 @@ def test_pills_tell_archived_apart_from_returned(conn):
     html = issues.issue_rows(
         [dict(tracker.get(conn, keep)), dict(tracker.get(conn, back))],
         "tok", "/issues")
-    assert 'class="pill idle"' in html and "보관 ~" in html
+    # 보관 중은 그날 일어날 일을 말한다(이슈 #20147 규칙 바) — 「12-15(화) 대기로」 뒤에 ` · 보관`
+    wd = "월화수목금토일"[_dt.date.fromisoformat(_day(30)).weekday()]
+    assert 'class="pill idle"' in html and f"{_day(30)[5:]}({wd}) 대기로</span> · 보관" in html
     assert "돌아옴" in html
     # 「돌아옴」은 경고가 아니라 사실이다 — warn 은 「N일 멈춤」 몫이다.
     i = html.index("돌아옴")

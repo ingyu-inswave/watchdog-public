@@ -2,7 +2,7 @@
 대화로 넘기는 규칙(`talkview.INFO_GO_JS`), 이슈 없는 세션 판의 동작 줄.
 
 넓은 화면 올림 선택을 걷은 것과 폭마다 행 주소를 돌리지 않는 것은 `test_keys.test_flow_js_contract_strings`, 행 누름·두 번
-누름·Enter 의 갈 곳은 `test_flow_click_js`, 누르면 대화인 행(산 세션)과 밀기 행(`had_session`)은 `test_swipe_go_2376` 이 잰다."""
+누름·Enter 의 갈 곳은 `test_flow_click_js`, 누르면 대화인 행과 밀기 행(`had_session`)은 `test_swipe_go_2376` 이 잰다."""
 import json
 import os
 import re
@@ -23,27 +23,6 @@ import ui
 @pytest.fixture
 def no_sessions(monkeypatch):
     monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
-
-
-# ── 판 머리 「대화」 ────────────────────────────────────────────────────────
-
-def test_panel_head_has_talk_beside_full_screen_even_without_a_session(no_sessions):
-    """세션을 한 번도 띄운 적 없는 이슈에도 판 머리 「전체 화면」 앞에 「대화」가 선다(대화 면이 띄우기 길을 보인다).
-    「전체 화면」은 정보를 고른 링크라 표지가 붙고, 판 제목 링크는 들어가기라 표지가 없다."""
-    conn = tracker.connect()
-    try:
-        iid = new_issue(conn, "세션 없는 이슈")
-        conn.commit()
-    finally:
-        conn.close()
-    code, h = fv.render_panel("TOK", iid, now=NOW)
-    assert code == 200
-    head = h[h.index('<div class="wf-dh">'):h.index("</div>", h.index('<div class="wf-dh">'))]
-    talk = (f'<a class="wf-talk" href="/issues/{iid}/talk" title="{fv.PANEL_TALK_TIP}">{ui.icon("forum")} '
-            f'{fv.PANEL_TALK}</a>')
-    full = f'<a class="wf-full" href="/issues/{iid}#info">전체 화면</a>'
-    assert talk in head and full in head and head.index(talk) < head.index(full)
-    assert f'<h2 class="wf-dt"><a href="/issues/{iid}">' in h
 
 
 # ── 정보를 고른 링크의 표지 ──────────────────────────────────────────────────
@@ -153,12 +132,12 @@ try {
   });
   const page = await ctx.newPage();
   await page.goto(ORIGIN + '/issues');
-  await page.click('[data-key="bg-bbbbbbbb"] [data-nav-main]');
+  await page.click('[data-key="bg-bbbbbbbb"] [data-nav-main]');     // 데스크톱 한 번 누름이 판을 연다(이슈 #20255)
   await page.waitForSelector('[data-pane=detail] [data-panel="bg-bbbbbbbb"]');
   out = await page.evaluate(() => {
-    const box = document.querySelector('[data-pane=detail] [data-free-acts]');
+    const box = document.querySelector('[data-pane=detail] .wf-ls'), foot = document.querySelector('[data-pane=detail] [data-wf-foot] a');
     const vis = (x) => x.getClientRects().length > 0;
-    return { path: location.pathname, box: !!box && vis(box),
+    return { path: location.pathname, box: !!box && vis(box), foot: foot && vis(foot) ? foot.getAttribute('href') : null,
       items: box ? [...box.children].map((x) => (x.matches('form') ? 'form ' + x.getAttribute('action') + ' ' : '')
         + x.textContent.replace(/^\s*[a-z_]+\s*/, '').replace(/\s+[a-z_]+\s+/, ' ').trim()) : [],
       token: box ? (box.querySelector('input[name=token]') || {}).value : null,
@@ -171,11 +150,10 @@ console.log(JSON.stringify(out));
 
 @needs_browser
 def test_issueless_session_panel_carries_the_sheet_actions(tmp_path):
-    """넓은 화면에서 이슈 없는 백그라운드 세션 행을 누르면 판에 폰 시트와 같은 동작 줄(행 동작 「열기」, 「세션 끄기」 폼 —
-    이슈 #20052)이 선다. 재료는 그 행의 숨은 시트 덩이(`.rp-acts`)라 서버가 그린 토큰·복귀 그대로다."""
+    """이슈 없는 백그라운드 세션 행의 점 셋을 누르면 판에 폰 시트와 같은 줄(「세션 끄기」 폼 — 이슈 #20052)과 세션 목록으로 가는 단추가 선다. 재료는 그 행의 숨은 시트 덩이(`.rp-acts`)라 서버가 그린 토큰·복귀 그대로다."""
     rows = _rows([_issue(1)], sess=[{**_sess(None, "work", "working", bg="bbbbbbbb"), "stop": True}])
-    lst = '<div data-pane="list">' + "".join(fv.row_html(r, token="T") for r in rows) + "</div>"
-    page = (f'<!doctype html><meta charset="utf-8"><style>{ui.CSS}</style>'
+    lst = '<div class="wf-list" data-pane="list">' + "".join(fv.row_html(r, token="T") for r in rows) + "</div>"
+    page = (f'<!doctype html><meta charset="utf-8"><style>{ui.CSS}body{{padding-left:40px}}</style>'
             f'<div>{lst}<div data-pane="detail" hidden></div></div><script>{ui.FLOW_JS}</script>')
     assert 'class="sl-stop"' in lst                               # 끌 수 있는 행이라 시트 덩이에 끄기 폼이 있다
     (tmp_path / "p.json").write_text(json.dumps({"page": page}), encoding="utf-8")
@@ -185,20 +163,22 @@ def test_issueless_session_panel_carries_the_sheet_actions(tmp_path):
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])
     assert got["path"] == "/issues" and got["box"] and got["stopVisible"] and got["token"] == "T", got
-    assert got["items"][0] == "열기" and got["items"][-1].startswith(f"form {sl.STOP_PATH} ") and sl.STOP_LABEL in got["items"][-1], got
+    assert len(got["items"]) == 1 and got["items"][0].startswith(f"form {sl.STOP_PATH} ") and sl.STOP_LABEL in got["items"][0], got
+    assert got["foot"] == "/sessions?s=bbbbbbbb"
 
 
 def test_every_open_issue_line_carries_the_info_mark():
-    """시트·판의 「이슈 열기」와 대화 목록 「정보 면」은 정보를 고른 링크다 — 표지가 빠지면 산 세션 이슈에서 대화로 튄다(리뷰 Important).
-    지금 화면·만든 순·흐름 시트의 「이슈 열기」 자리를 글자로 모두 센다."""
+    """판의 「이슈 열기」와 대화 목록 「정보 면」은 정보를 고른 링크다 — 표지가 빠지면 산 세션 이슈에서 대화로 튄다(리뷰 Important).
+    만든 순의 「이슈 열기」 자리를 글자로 모두 센다(옛 「지금」 화면의 넷은 #20145 판 2 로 걷었다). 흐름 판과 시트의 「정보 열기」는
+    test_flow_lines.py 가 잰다."""
     import pathlib
     root = pathlib.Path(fv.__file__).parent
     seen = 0
-    for name in ("now_view.py", "made_view.py", "flow_view.py"):
+    for name in ("made_view.py",):
         for line in (root / name).read_text(encoding="utf-8").splitlines():
-            if re.search(r'_(?:line|a)\(f["\']/issues/\{[^}]+\}', line) and ("이슈 열기" in line or "SHEET_OPEN" in line):
+            if re.search(r'_(?:line|a)\(f["\']/issues/\{[^}]+\}', line) and "이슈 열기" in line:
                 seen += 1
                 assert "_info_mark()" in line, (name, line.strip())
-    assert seen >= 7
+    assert seen >= 1
     import talklist
     assert "/issues/{r.iid}{_info_mark()}" in (root / "talklist.py").read_text(encoding="utf-8")

@@ -211,11 +211,18 @@ def _cell(name):
     return {"name": name, "state": "idle", "word": "없음"}
 
 
-def _frow(iid, bucket, title="일", status="구현 · 답 기다림 3분"):
+_LEAD = {"me": "me", "run": "work", "done": "done"}
+
+
+def _frow(iid, bucket, title="일", status="구현 · 답 기다림 3분", stage=None, why=None, lead=None):
+    """흐름 행의 모양 — 대화 줄이 읽는 앞자리 표지·까닭·단계(이슈 #20145)는 상태 글의 「 · 」 뒤를 까닭으로 흉내 낸다."""
     return {"iid": iid, "title": title, "bucket": bucket, "status": status, "free": iid is None,
+            "lead": _LEAD.get(bucket, "") if lead is None else lead,
+            "why": status.split(" · ", 1)[-1] if why is None else why, "note": [],
+            **({"stage": {"w": stage}} if stage else {}),
             "slices": [_cell(n) for n in ("계획", "구현", "검증", "리포트", "닫기")], "arcs": None,
             "arcs_none": "머지 축 없음", "center": "w" if bucket == "me" else "",
-            # 진짜 `flow.collect(done_facts=False)` 행처럼 회차 자리 없는 대화 주소를 단다(리뷰 지적 — 이 키가 없으면
+            # 회차 자리 없는 대화 주소를 단다(리뷰 지적 — 이 키가 없으면
             # 「사실의 sid8 이 먼저」를 못 잰다)
             "talk_href": f"/issues/{iid}/talk" if iid else ""}
 
@@ -237,14 +244,16 @@ def _fake_flow(monkeypatch, out, seen=None):
 
 def test_menu_top_rows_come_from_flow_rows_me_then_run(monkeypatch):
     seen = {}
-    _fake_flow(monkeypatch, [_frow(1745, "me"), _frow(2294, "me"), _frow(20002, "run", status="구현 · 도는 중"),
+    _fake_flow(monkeypatch, [_frow(1745, "me"), _frow(2294, "me"), _frow(20002, "run", status="구현 · 도는 중", stage="구현"),
                              _frow(2417, "run"), _frow(2400, "done"), _frow(2401, "wait")], seen)
     html = talklist.render_list({"top": ["3"]}, now=NOW)
     assert re.findall(r'data-iid="(\d+)"', html) == ["1745", "2294", "20002"]
-    assert html.count('nw-k st-warn">내 차례<') == 2 and html.count('nw-k st-acc">진행 중<') == 1
-    assert "tl-g-me" in html and "tl-g-run" in html and "wf-ring" in html
-    assert "도는 중" in _text(html) and "구현 · 도는 중" not in _text(html)     # 둘째 줄은 단계 뒤 글
-    assert "나를 기다림" not in html and "일하는 중" not in html and "sl-sec" not in html
+    # 둘째 줄은 「단계 낱말 · 까닭」, 까닭은 앞자리 표지의 색(이슈 #20145 r2 9절) — 원판 자리는 표지다
+    assert html.count('nw-k st-warn">답 기다림 3분<') == 2 and html.count('nw-k st-ok">도는 중<') == 1
+    assert "tl-g-me" in html and "tl-g-run" in html and "wf-ring" not in html and html.count("wf-mk") == 3
+    assert '<b class="tl-sw">구현</b> · <span class="tl-k' in html
+    # 대화 목록의 묶음 낱말은 안 쓴다 — 「일하는 중」은 앞자리 표지의 읽는 이름으로만 선다
+    assert "나를 기다림" not in html and "일하는 중" not in _text(html) and "sl-sec" not in html
     assert 'href="/issues"' in html and "이슈에서 모두 보기" in _text(html)        # 끝 줄은 이슈 목록으로(판단 26)
     assert seen.get("branches") is False and not seen.get("done_facts")        # 브랜치 조회·끝난 행 재료는 안 모은다
     assert len(_rows(talklist.render_list({"top": ["1"]}, now=NOW))) == 1
@@ -300,12 +309,12 @@ def test_menu_top_puts_pins_first_outside_the_cap(monkeypatch):
     assert html.count("tl-pin") == 3 and html.count(">push_pin<") == 3
     assert 'class="msr msr--fill" aria-hidden="true">push_pin</span> <span class="tl-k' in html
     assert 'class="tl-row tl-g-hold tl-pin"' in html and 'nw-k st-mute">대기<' in html
-    assert 'class="tl-row tl-g-done tl-pin"' in html and 'nw-k st-ok">최근 끝남<' in html
+    assert 'class="tl-row tl-g-done tl-pin"' in html and 'nw-k st-mute">닫힘 2시간 전<' in html
     assert 'class="tl-row tl-g-me" href="/issues/1745/talk"' in html                # 고정 아닌 행엔 표식 없음
     assert "이슈에서 모두 보기" in _text(html)
     # 꼬리(머지 전 리뷰) — 대기 행은 「대기 · 대기」가 아니라 낱말 하나, 닫힌 행은 「닫힘」을 잃지 않는다
     t = _text(html)
-    assert "대기 · 대기" not in t and "최근 끝남 · 끝 · 닫힘 2시간 전" in t
+    assert "대기 · 대기" not in t and "닫힘 2시간 전" in t
 
 
 def test_menu_top_collects_once_with_pins(monkeypatch):
@@ -324,12 +333,14 @@ def test_menu_top_collects_once_with_pins(monkeypatch):
 
 
 def test_menu_top_closed_pin_keeps_its_whole_status(monkeypatch):
-    _fake_flow(monkeypatch, [_pin(_frow(2400, "done", status="닫힘 · 2시간 전"), 1),
-                             _pin(_frow(2402, "done", status="회차 끝 · 3분 전 · 판 2 끝"), 2),
-                             _pin(_frow(2401, "wait", status="설계 · 선행 #3 기다림"), 3)])
+    _fake_flow(monkeypatch, [_pin(_frow(2400, "done", status="닫힘 · 2시간 전", stage="쓸 수 있음",
+                                        why="관제소 10:58 배포 · 닫힘 2시간 전"), 1),
+                             _pin(_frow(2402, "done", status="회차 끝 · 3분 전 · 판 2 끝", why="띄울 차례 · 2회차 끝남 · 3분 전",
+                                        lead="me"), 2),
+                             _pin(_frow(2401, "wait", status="설계 · 선행 #3 기다림", stage="설계", lead="wait"), 3)])
     t = _text(talklist.render_list({"top": ["3"]}, now=NOW))
-    assert "최근 끝남 · 닫힘 · 2시간 전" in t and "최근 끝남 · 회차 끝 · 3분 전 · 판 2 끝" in t
-    assert "대기 · 설계 · 선행 #3 기다림" in t
+    assert "쓸 수 있음 · 관제소 10:58 배포 · 닫힘 2시간 전" in t and "띄울 차례 · 2회차 끝남 · 3분 전" in t
+    assert "설계 · 선행 #3 기다림" in t
 
 
 def test_menu_top_without_pin_material_is_the_old_lines(monkeypatch):
@@ -527,12 +538,16 @@ def test_console_routes(monkeypatch):
 def test_js_contract():
     js = ui.TALKLIST_JS
     for s in ("window.WDTalk", "mount", "data-tl-q", "data-tl-list", "data-tl-more", "data-pending", "'.tl-old'",
-              "esqSheet.open", "pointer:coarse", "navigator.vibrate", "대화 면", "정보 면",
+              "esqSheet.open", "pointer:coarse", "대화 면", "정보 면",
               "window.wdFilter.mount(input", "data-wd-total"):
         assert s in js, s
     assert "tlTerm" not in js                                            # 시트의 웹 터미널 줄은 걷었다(#2395)
     # 쉬는 시간·지우기는 공용 거르기 모듈(150ms, 이슈 #20007 판 3) 몫이다
-    assert "HOLD_MS = 500" in js and "MOVE_PX = 8" in js and "BUZZ_MS = 10" in js
+    # 손맛 값은 공용 모듈 `esqFeel.K` 한 곳이다(이슈 #20186) — 시간 `K.hold`·움직임 `K.slop`·진동 `esqFeel.buzz`, 진행은 `esqFeel.hold(행)`
+    for s in ("K().hold", "K().slop", "K().pending", "esqFeel.hold(row)", "esqFeel.buzz("):
+        assert s in js, s
+    for s in ("HOLD_MS", "MOVE_PX", "BUZZ_MS", "PENDING_MS", "navigator.vibrate"):
+        assert s not in js, s
     assert "WAIT_MS" not in js and "data-tl-clear" not in js
     assert "'/sessions" not in js and '"/sessions' not in js            # 주소는 서버가 그린 data-src·href 에서 읽는다(경로 접두 글자 없음)
 
@@ -545,3 +560,70 @@ def test_js_parses():
         pytest.skip("node 없음")
     r = subprocess.run([node, "--check", "web/talklist.js"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+# ── 행 길게 누르기(이슈 #20186) — node 위 가짜 DOM. 시계는 감싼 함수의 인자로 넘긴다 ──
+
+_LP = r"""
+var T = [], NOW = {t: 0}, LOG = [];
+function st(f, ms){ T.push({f: f, at: NOW.t + ms}); return T.length; }
+function ct(id){ if (id && T[id - 1]) T[id - 1].f = null; }
+function tick(ms){ NOW.t += ms; T.forEach(function(x){ if (x.f && x.at <= NOW.t){ var f = x.f; x.f = null; f(); } }); }
+function El(){ this.ls = {}; this.dataset = {}; this.attrs = {}; }
+El.prototype.addEventListener = function(t, f){ (this.ls[t] = this.ls[t] || []).push(f); };
+El.prototype.fire = function(t, e){ (this.ls[t] || []).forEach(function(f){ f(e); }); };
+El.prototype.getAttribute = function(k){ return this.attrs[k] || null; };
+var list = new El(); list.querySelector = function(){ return null; };
+var row = new El(); row.attrs.href = '/issues/7/talk'; row.dataset.tlInfo = '/issues/7';
+row.querySelector = function(){ return {textContent: '이슈 7'}; };
+var root = new El(); root.dataset.src = '/sessions/talk';
+root.querySelector = function(s){ return s === '[data-tl-list]' ? list : null; };
+root.contains = function(){ return true; };
+var feel = {K: {hold: 500, slop: 8, buzz: 10, pending: 5000},
+  hold: function(el){ LOG.push('hold'); return {cancel: function(){ LOG.push('cancel'); }, end: function(){ LOG.push('end'); }}; },
+  buzz: function(ms){ LOG.push('buzz' + (ms || '')); }};
+var win = new El(); win.esqFeel = feel; win.matchMedia = function(){ return {matches: true}; };
+var sheetApi = win.esqSheet = {open: function(html, o){ LOG.push('sheet:' + o.hold); return true; }};
+var doc = new El(); doc.getElementById = function(){ return null; }; doc.querySelector = function(){ return null; };
+function menu(){ var e = {p: false, preventDefault: function(){ this.p = true; }}; doc.fire('contextmenu', e); LOG.push('menu:' + (e.p ? 'blocked' : 'shown')); }
+new Function('window', 'document', 'setTimeout', 'clearTimeout', 'matchMedia', 'esqSheet', SRC)(
+  win, doc, st, ct, win.matchMedia, sheetApi);
+win.WDTalk.mount(root);
+function down(x, y){ root.fire('pointerdown', {pointerType: 'touch', button: 0, pointerId: 3, clientX: x, clientY: y,
+  target: {closest: function(){ return row; }}}); }
+"""
+
+
+def _lp(body):
+    import json
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    js = "var SRC = " + json.dumps(ui.TALKLIST_JS) + ";\n" + _LP + body + "\nconsole.log(JSON.stringify(LOG));"
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_row_hold_shows_progress_then_opens_the_sheet_at_k_hold():
+    """누르면 `esqFeel.hold(행)` 진행이 차고, `K.hold`(500ms)에 시트·진동·진행 끝. 그 전에는 아무것도 열리지 않는다."""
+    assert _lp("down(10, 10); tick(499); LOG.push('|'); tick(1);") == ["hold", "|", "sheet:3", "buzz", "end"]
+
+
+def test_row_hold_cancels_past_k_slop_and_on_release():
+    """`K.slop`(8px) 넘게 움직이거나 손을 떼면 진행을 되감고(`cancel`) 시트를 안 연다. 8px 이하 떨림은 그대로 간다."""
+    r = _lp("down(10, 10); root.fire('pointermove', {clientX: 15, clientY: 16}); tick(500);"
+            " LOG.push('|'); down(10, 10); root.fire('pointermove', {clientX: 19, clientY: 10}); tick(500);"
+            " LOG.push('|'); down(10, 10); tick(200); root.fire('pointerup', {}); tick(500);")
+    assert r == ["hold", "sheet:3", "buzz", "end", "|", "hold", "cancel", "|", "hold", "cancel"]
+
+
+def test_row_hold_blocks_link_menu_while_sheet_finger_is_down():
+    """이슈 #20254 — 시트가 먼저 열리면 브라우저 길게 누르기의 메뉴 사건은 시트(목록 밖)에서 난다. 시트를 연 손가락이 눌려 있는
+    동안은 문서 어디서 난 것이든 막고, 그 손가락을 떼면(다른 손가락의 떼기는 아니다) 다시 브라우저 몫이다. 시트 전에는 막지 않는다
+    (행 위 사건은 뿌리의 막이 몫)."""
+    r = _lp("down(10, 10); tick(200); menu(); tick(300); menu();"
+            " win.fire('pointerup', {pointerId: 9}); menu(); win.fire('pointerup', {pointerId: 3}); menu();")
+    assert r == ["hold", "menu:shown", "sheet:3", "buzz", "end", "menu:blocked", "menu:blocked", "menu:shown"]

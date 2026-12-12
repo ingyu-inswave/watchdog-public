@@ -2,7 +2,8 @@
    칸 HTML 은 `ui.filter_box`, 0건 줄은 `ui.filter_zero` 가 그린다. 화면 엔진은 「무엇을 거르나」만 넘기고(`mount(input, eng)`),
    칸 일은 여기서 한 벌로 한다 — 어느 목록이든 같은 손맛이다.
    - 치는 순간 `eng.apply(q)` → 칸 안 수(`<output>` 「{센 것} n건」, 글이 있을 때만, 서버가 아직 안 셌으면 「n건+」) · 지우기 단추 ·
-     `<kbd>` 힌트(글이 있으면 숨는다) · 0건 줄(칩 줄은 안 숨긴다) · `[data-wd-fhide]` 접기(거르는 동안 목록 밖 절) ·
+     `<kbd>` 힌트(글이 있으면 숨는다) · 0건 줄(칩 줄은 안 숨긴다. 돌려받은 것에 `beside`(센 수 밖에 보이는 행 수)가 있으면 0건이어도
+     안 켠다 — 이슈 화면의 두 탭 층, 이슈 #20145 판 3) · `[data-wd-fhide]` 접기(거르는 동안 목록 밖 절) ·
      칠하기(CSS Custom Highlight `wd-filter`, API 가 없으면 안 칠한다).
    - 그 뒤 150ms 쉬면 `data-wd-nourl` 이 아닌 칸은 주소 `q`(`history.replaceState` — 뒤로 가기 기록을 늘리지 않는다)와
      `[data-keepq]` 링크(`href`)·고르기 칸 값(`option`)·숨은 칸(`input`)의 `q` 를 고치고, `eng.server(q)` 가 있으면 서버 맞춤을 부른
@@ -19,6 +20,8 @@
    - 엔진 둘을 밖에 낸다. `basic(inp)` 는 실린 행만 거르는 기본 엔진, `paged(inp, load)` 는 나눠 싣는 목록(알림·세션, 이슈 #20007
      판 4)의 엔진이다 — 화면 행을 곧바로 거르고, 서버가 거른 조각의 표지(`<i hidden data-wd-total data-q>`)가 지금 글이면 그
      수를, 아니면 「n건+」를 낸다. 화면 엔진은 돌려받은 것에 제 일을 덧씌워 `mount` 에 넘긴다(web/listfind.js).
+   - 이슈 목록은 `match` 에 행의 `data-first`(그 행이 든 일의 처음 이슈 번호)를 넘겨 칸 글이 그 번호와 같으면 그 일의 행을 모두 맞추고, 칸 아래
+     일 상태 한 줄은 `workLine(root, q, 보이는 행)` 이 채운다(이슈 #20134 판단 46·56, web/issuefind.js).
    자리는 data 속성(data-wd-fbox·data-wd-filter·data-wd-fcount·data-wd-fclear·data-wd-fzero·data-wd-fhide·data-keepq)으로 찾는다 —
    클래스 이름에 기대지 않는다. 주소는 지금 쪽 주소(`location.pathname`)와 0건 줄 링크(`data-search`)에서 만든다 — 콘솔 경로
    글자가 없어 경로 접두가 있는 배포 사본에서도 그대로 맞다. 화면 인라인으로 싣고 두 번 실려도 한 벌이다. */
@@ -42,13 +45,15 @@
     return path + (ps.length ? '?' + ps.join('&') : '') + hash;
   }
   /* 서버 `tracker.filter_match` 와 같은 규칙(판단 45) — 공백으로 나눈 낱말 **모두**가 글에 들거나(대소문자 무시), 번호꼴
-     낱말(`12`·`#12`)은 `ids` 가운데 하나가 그 숫자로 시작해도 맞는다. 글의 공백 덩이는 한 칸으로 접는다. 빈 글은 모두 맞는다 */
-  function match(q, ids, text){
+     낱말(`12`·`#12`)은 `ids` 가운데 하나가 그 숫자로 시작해도 맞는다. 글의 공백 덩이는 한 칸으로 접는다. 빈 글은 모두 맞는다.
+     `first`(행의 `data-first` — 행 이슈가 든 일의 처음 이슈 번호, 이슈 #20134 판단 46)가 번호꼴 낱말과 **같으면**(앞자리 아님) 그 일의 행도 맞는다 */
+  function match(q, ids, text, first){
     var t = String(text == null ? '' : text).replace(/\s+/g, ' ').toLowerCase(), ws = String(q == null ? '' : q).split(/\s+/);
     ids = ids || [];
     for (var i = 0; i < ws.length; i++) {
       var w = ws[i], m = /^#?(\d+)$/.exec(w), ok = !w;
       for (var j = 0; m && !ok && j < ids.length; j++) ok = ids[j] != null && String(ids[j]).indexOf(m[1]) === 0;
+      if (m && !ok && first != null && String(first) === m[1]) ok = true;
       if (!ok && t.indexOf(w.toLowerCase()) < 0) return false;
     }
     return true;
@@ -58,6 +63,31 @@
     return String(q == null ? '' : q).trim().split(/\s+/).filter(Boolean).map(function(w){
       return (/^#\d+$/.test(w) ? w.slice(1) : w).toLowerCase();
     });
+  }
+  /* 칸 글이 번호 하나(앞 `#` 있어도, 앞 0 없이)면 그 번호 글자, 아니면 '' — 서버 `workspan.lone_number` 와 같다 */
+  function lone(q){
+    var m = /^#?(\d+)$/.exec(String(q == null ? '' : q).trim());
+    return m && String(parseInt(m[1], 10)) === m[1] ? m[1] : '';
+  }
+  /* 칸 아래 일 상태 한 줄(판단 46·56) — 목록 뿌리의 `[data-wline]` 자리를 채운다. 글은 서버 `workspan.filter_line` 과 같다:
+     뿌리 `data-works`(JSON `{처음 이슈 번호: [앞부분, 일 크기]}`)의 앞부분 + 「 · 이 일 S건 가운데 목록에 k건」, k 는 `rows`(지금 보이는
+     행)에서 `data-first` 가 그 번호인 수. 그 일이 `data-works` 에 없으면(목록에 행이 없다) 서버가 지은 줄(`data-wq` 가 지금 글)만 둔다 */
+  function workLine(root, q, rows){
+    var el = root && root.querySelector ? root.querySelector('[data-wline]') : null;
+    if (!el) return;
+    var n = lone(q), works = null, w = null;
+    try { works = JSON.parse(root.getAttribute('data-works') || 'null'); } catch (_) { works = null; }
+    w = n && works && Object.prototype.hasOwnProperty.call(works, n) ? works[n] : null;
+    if (w) {
+      var k = 0;
+      each(rows, function(x){ if (x.getAttribute('data-first') === n) k++; });
+      el.textContent = w[0] + ' · 이 일 ' + w[1] + '건 가운데 목록에 ' + k + '건';
+      el.setAttribute('data-wq', n);
+      el.hidden = false;
+    } else if (!n || el.getAttribute('data-wq') !== n || !el.textContent) {
+      el.textContent = '';
+      el.hidden = true;
+    }
   }
   function list(v, q){ v = typeof v === 'function' ? v(q) : v; return v ? (v.length === undefined ? [v] : v) : []; }
 
@@ -93,7 +123,8 @@
       apply: function(q){
         var n = 0;
         each(rows(), function(x){
-          var ok = !q || match(q, (x.getAttribute('data-ids') || '').split(' ').filter(Boolean), x.getAttribute('data-title'));
+          var ok = !q || match(q, (x.getAttribute('data-ids') || '').split(' ').filter(Boolean), x.getAttribute('data-title'),
+                               x.getAttribute('data-first'));
           x.hidden = !ok;
           if (ok) n++;
         });
@@ -195,7 +226,7 @@
       if (kbd) kbd.hidden = !!inp.value;
       var z = zero();
       if (z) {
-        var none = !!q && n === 0 && !res.more;
+        var none = !!q && n === 0 && !res.more && !res.beside;   /* `beside` — 센 수 밖에 보이는 행(이슈 화면의 두 탭 층) */
         z.hidden = !none;
         if (none) fillZero(z, q);
       }
@@ -274,5 +305,6 @@
   });
 
   /* withQ·enc 는 화면 엔진이 서버 조각 주소를 만들 때 쓴다(같은 q 규칙) */
-  window.wdFilter = {match: match, words: words, mount: mount, basic: basic, paged: paged, withQ: withQ, enc: enc};
+  window.wdFilter = {match: match, words: words, mount: mount, basic: basic, paged: paged, withQ: withQ, enc: enc,
+                     lone: lone, workLine: workLine};
 })();

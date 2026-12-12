@@ -66,7 +66,7 @@ def slug(key):
 
 def _repo(key):
     """등록된 저장소 경로 또는 None."""
-    if not isinstance(key, str) or not tracker.PROJECT_KEY_RE.match(key):
+    if not isinstance(key, str) or not tracker.PROJECT_KEY_RE.fullmatch(key):
         return None
     # 경로 글자 하나만 읽는다 — `config.merge_repo` 의 사본(deepcopy)을 안 쓴다. 이슈 화면 한 장이 워크트리마다
     # 이 길을 타 사본을 1,375번 떴다(0.06초, 이슈 #20027)
@@ -1143,8 +1143,7 @@ def _steps_html(j):
     for s in j.get("steps") or []:
         names.add(s["name"])
         st = s.get("state")
-        ic = ui.icon(_STEP_ICON.get(st, "schedule")).replace('class="msr', 'class="msr spin', 1) if st == "run" \
-            else ui.icon(_STEP_ICON.get(st, "schedule"))
+        ic = ui.icon(_STEP_ICON.get(st, "schedule"))     # 도는 단계는 `ui.icon` 이 돌린다(이슈 #20252)
         el = f"{_sec(s)}초째" if st == "run" else (f"{_sec(s)}초" if st in ("done", "fail") else "")
         note = f" — {ui.esc(s['note'])}" if s.get("note") else ""
         rows.append(f'<li class="{ui.esc(st)}">{ic}<span>{ui.esc(s["name"])}{note}</span>'
@@ -1409,21 +1408,21 @@ _STYLE = ('<style>.rvjob .steps{list-style:none;padding:0;margin:8px 0}'
           '.status>div{flex:1;min-width:0}.status p{margin:0}'
           '.status>div>p+p,.status>div>p+dl,.status>div>dl+p,.status>div>p+div{margin-top:8px}'
           '.status p code{overflow-wrap:anywhere}'
-          '.rvjob .stamp,.rvstash .stamp{color:var(--muted);font-size:13px;margin:6px 0}'
-          '.rvjob .note,.rvstash .note{color:var(--muted);font-size:13px;line-height:20px;margin:8px 0}'
+          '.rvjob .stamp,.rvstash .stamp{color:var(--muted);font-size:calc(13px * var(--uz, 1));margin:6px 0}'
+          '.rvjob .note,.rvstash .note{color:var(--muted);font-size:calc(13px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));margin:8px 0}'
           '.rvjob .note b,.rvstash .note b{color:var(--text)}'
-          '.rvjob .headmeta,.rvstash .headmeta{color:var(--muted);font-size:13px;margin-bottom:4px}'
-          '.rvjob .headmeta b,.rvstash .headmeta b{color:var(--text);font-size:15px;font-weight:600}'
-          '.rvjob .tag{display:inline-block;padding:0 8px;border-radius:999px;font-size:12px;font-weight:600;'
-          'line-height:20px;background:var(--surface-2);color:var(--muted);white-space:nowrap}'
-          '.rvjob .steps .el{color:var(--muted);font-weight:400;font-size:13px;font-variant-numeric:tabular-nums}'
+          '.rvjob .headmeta,.rvstash .headmeta{color:var(--muted);font-size:calc(13px * var(--uz, 1));margin-bottom:4px}'
+          '.rvjob .headmeta b,.rvstash .headmeta b{color:var(--text);font-size:calc(15px * var(--uz, 1));font-weight:600}'
+          '.rvjob .tag{display:inline-block;padding:0 8px;border-radius:999px;font-size:calc(12px * var(--uz, 1));font-weight:600;'
+          'line-height:calc(20px * var(--uz, 1));background:var(--surface-2);color:var(--muted);white-space:nowrap}'
+          '.rvjob .steps .el{color:var(--muted);font-weight:400;font-size:calc(13px * var(--uz, 1));font-variant-numeric:tabular-nums}'
           '.rvjob .steps li.run{font-weight:600}.rvjob .steps li.run>.msr{color:var(--accent)}'
           '.rvjob .steps li.done>.msr{color:var(--ok)}.rvjob .steps li.hold>.msr{color:var(--warn)}'
           '.rvjob .steps li.fail>.msr{color:var(--danger)}'
           '.rvjob .facts{display:grid;grid-template-columns:fit-content(40%) minmax(0,1fr);gap:4px 12px;margin:8px 0;'
-          'font-size:13px}.rvjob .facts dt{color:var(--muted)}.rvjob .facts dd{margin:0;overflow-wrap:anywhere}'
+          'font-size:calc(13px * var(--uz, 1))}.rvjob .facts dt{color:var(--muted)}.rvjob .facts dd{margin:0;overflow-wrap:anywhere}'
           '.rvstash .sect{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:32px;margin-top:12px;'
-          'padding:4px 12px;color:var(--muted);font-size:13px;background:var(--surface-2);border-radius:6px}'
+          'padding:4px 12px;color:var(--muted);font-size:calc(13px * var(--uz, 1));background:var(--surface-2);border-radius:6px}'
           '.rvstash .sect .grow{flex:1}.rvstash .sect .right{font-variant-numeric:tabular-nums;white-space:nowrap}'
           '</style>')
 

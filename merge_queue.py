@@ -32,6 +32,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 import batch
@@ -46,7 +47,7 @@ import gatelog
 import gitlog
 import links
 import merge_band    # 머지 진행 띠 자리·도는 줄(이슈 #1217 마크 2) — merge_band 는 이 모듈을 함수 안에서만 부른다
-import merge_halts    # 오늘 정지 집계 한 줄(이슈 #20102) — merge_halts 는 merge_worker·tracker 만 부른다
+import merge_halts    # 오늘 정지 집계 한 줄(이슈 #20102) — merge_halts 는 config·merge_worker·tracker 만 부른다
 import merge_lane    # 머지 큐 줄 판 단계(이슈 #2413 판 3) — merge_lane 은 이 모듈·merge_rows 를 import 하지 않는다
 import merge_predict  # 등록 전 대기열 충돌 예측(이슈 #1539) — merge_predict 는 tracker·config 만 부른다
 import merge_progress
@@ -54,6 +55,7 @@ import merge_rows_view  # 머지 큐 행·줄·절 그리기(이슈 #2413) — m
 import merge_worker
 import notify
 import pan_ledger   # 판 번호 검사·승계(이슈 #1779) — pan_ledger 는 tracker·config·gitlog 만 부른다
+import scope  # 알림 주소에 저장소 낱말을 잇는다(판 6) — scope 는 config 만 부른다
 import sessguard     # 수리 세션이 살았나(이슈 #1217 마크 1) — sessguard 는 이 모듈을 안 부른다
 import sessionlist   # 끝난 수리 세션의 잡 상태(이슈 #20030) — sessionlist 는 이 모듈을 안 부른다
 import textlinks
@@ -62,6 +64,7 @@ import transcript    # 수리 세션 대화 기록 자리(이슈 #20030)
 import ui
 import work          # 확인 불가 일 읽기(이슈 #2413 판 2) — work 는 표준 라이브러리만 부른다
 from config import OPS_SVC_BASE
+import wdhome
 
 
 def run(rid):
@@ -133,7 +136,7 @@ def run(rid):
 # 사용자 매니저의 환경에서 시작하므로, 옮기지 않으면 `console.service` 가
 # 주던 `WATCHDOG_RELAY_SSH`·jira-cred·테스트의 `WATCHDOG_TRACKER_DB` 가
 # 통째로 사라진다(그 결손은 조용하다 — 워커는 그냥 다른 DB 를 본다).
-_SPAWN_ENV_PREFIXES = ("WATCHDOG_", "OPS_SVC_", "NTFY_", "JIRA_")
+_SPAWN_ENV_PREFIXES = ("WATCHDOG_", "OPS_SVC_", "JIRA_")
 
 # 워커 transient 유닛의 런타임 상한(이슈 #708). 코드가 git·게이트·배포에 각자
 # 시간을 끊어 두지만 그 밖에서 걸리면 유닛이 무한히 남는다 — 이 값은 그 합이
@@ -145,7 +148,7 @@ _SPAWN_ENV_PREFIXES = ("WATCHDOG_", "OPS_SVC_", "NTFY_", "JIRA_")
 WORKER_RUNTIME_MAX = "90min"
 
 # systemd 사용자 인스턴스가 없는 자리에서 떼어 띄운 워커의 출력(이슈 #20089, `_spawn_detached`).
-SPAWN_LOG_PATH = os.path.expanduser("~/.watchdog/merge-worker.log")
+SPAWN_LOG_PATH = wdhome.path("merge-worker.log")
 
 
 def spawn_worker(repo=None):
@@ -500,7 +503,7 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
         # (결정 알림과 같은 계약).
         notify.emit("merge", f"🔀 머지 대기: #{iid} {title}",
                     body=f"{branch} — 초록: {green[:200]}",
-                    url=f"{OPS_SVC_BASE}/merge", issue_id=iid,
+                    url=scope.list_url(f"{OPS_SVC_BASE}/merge", repo), issue_id=iid,
                     tags=["twisted_rightwards_arrows"])
     except Exception:  # noqa: BLE001
         pass
@@ -713,14 +716,14 @@ def _cf_marks(text):
 
 
 def _confirm_form(action, token, label, ic, msg, *, ghost=False, ok="", need=None, extra="", fields=(), tip="",
-                  msg_html=None):
+                  msg_html=None, form_attrs=""):
     """확인 둘째 걸음 폼(이슈 #2413 판 2, 판단 22·25) — 브라우저 `confirm()` 을 갈음한다. 첫 단추(`data-mqcf-go`)는
     제출하지 않고 숨은 확인 상자(`.mq-cf-box`)를 연다 — `web/mq.js` 몫. 상자 안 확인 단추가 진짜 제출이고, 「그만」이
     물린다. `need` = (name, value, text) 면 그 칸을 골라야 확인 단추가 켜진다(서버가 그 칸을 다시 본다 — 강행).
 
     `action` 은 접두 없는 경로다(`/merge/12/retry`·`/merge/resume?repo=edge`·`/merge/push`). 폼 칸은 지금 서버가 받는
     칸뿐이다(`fields` — 손잡이·칸 이름 그대로). 글은 모두 `ui.esc` 를 지난 HTML 글이다 — `msg_html` 을 주면 그것이
-    확인 글이다(부르는 쪽이 이스케이프를 마친 HTML, `_cf_marks`)."""
+    확인 글이다(부르는 쪽이 이스케이프를 마친 HTML, `_cf_marks`). `form_attrs` 는 폼 여는 태그에 더할 속성(앞 공백 포함)이다."""
     cls = "btn sm ghost" if ghost else "btn sm"
     need_html = ""
     disabled = ""
@@ -729,7 +732,7 @@ def _confirm_form(action, token, label, ic, msg, *, ghost=False, ok="", need=Non
         need_html = (f'<label class="mq-cf-need"><input type="checkbox" name="{ui.esc(n)}" value="{ui.esc(v)}" '
                      f'data-mqcf-need> {ui.esc(text)}</label>')
         disabled = " disabled"
-    return (f'<form class="mq-cf" action="{ui.base()}{ui.esc(action)}" method="post" data-mqcf>'
+    return (f'<form class="mq-cf" action="{ui.base()}{ui.esc(action)}" method="post" data-mqcf{form_attrs}>'
             + ui.hidden("token", token) + "".join(ui.hidden(n, v) for n, v in fields)
             + f'<button type="button" class="{cls}" data-mqcf-go{ui.tip(tip)}>{ui.icon(ic)} {ui.esc(label)}</button>'
             + '<div class="mq-cf-box" role="group" aria-label="확인" hidden>'
@@ -1548,7 +1551,8 @@ def _settle(conn, r, rep, sess, live, sweeps, now):
     `repair_wait` 는 다른 실패의 판정에 기대므로 `_settle_waits` 가 맡는다.
     `repair_held` 는 막은 세션이 답을 기다리거나 사람이 터미널에서 띄워 쉬면 `person`, 일하는 세션이 없는데 스윕이 그 보류를 더
     집지 않으면 `unswept`, 세션을 못 읽으면 `unread` 다. 쉬는 관제소 세션은 스윕이 멈추고 수리를 띄운다
-    (`sessguard.clear_for_launch`). 수리 세션이 없거나 끝났어도(`failed`·`repair_over`) 이 이슈의 다른 세션이 일하면
+    (`sessguard.clear_for_launch`). 막은 세션이 지금 무엇을 하나는 `busy` 가 말한다(이슈 #20252) — `work`(일한다, `bg` 는 그
+    세션) · `ask`(사람 답을 기다린다) · `idle`(쉰다) · `gone`(산 세션이 없다 — 스윕이 다음 점검에 띄운다). 수리 세션이 없거나 끝났어도(`failed`·`repair_over`) 이 이슈의 다른 세션이 일하면
     `repairing`(`other`)이다 — 수리 발사가 실패하면 사람에게 이슈에서 세션을 띄우라고 한다. 묶인 세션이 있는데 등록부를 못
     읽었으면 `unread` 가 붙는다."""
     key, iid = rep["key"], int(r["issue_id"])
@@ -1568,11 +1572,15 @@ def _settle(conn, r, rep, sess, live, sweeps, now):
         at = _session_last(s["bg_id"], x.get("sid") or s.get("claude_sid") or "")
         return out if at is None else dict(out, last=_minutes_since(at.isoformat(), now))
     owned = tracker.owned_bg_ids(conn) if any(x["status"] == "idle" for _, x in alive) else ()
-    person = next((s for s, x in alive
+    person = next(((s, x) for s, x in alive
                    if x["status"] == "waiting" or x["status"] == "idle" and s["bg_id"] not in owned), None)
     if person is not None:
-        return dict(rep, stuck="person", bg=person["bg_id"], issue=iid)
-    return rep if works is not None or sweeps(r) else dict(rep, stuck="unswept")
+        s, x = person
+        return dict(rep, stuck="person", bg=s["bg_id"], issue=iid, busy="ask" if x["status"] == "waiting" else "idle")
+    if works is not None:
+        return dict(rep, bg=works[0]["bg_id"], issue=iid, busy="work")
+    rest = dict(rep, busy="idle", bg=alive[0][0]["bg_id"], issue=iid) if alive else dict(rep, busy="gone")
+    return rest if sweeps(r) else dict(rest, stuck="unswept")
 
 
 def self_heals(rep):
@@ -1585,13 +1593,21 @@ def needs_hand(rep):
     return (rep or {}).get("key") in OPEN_FAIL_KEYS and not self_heals(rep)
 
 
+def _is_contention(detail):
+    """경합 실패인가 — 고칠 것이 없다(이슈 #551). 워커가 「경합:」으로 적는다(`merge_worker._process`)."""
+    return str(detail or "").startswith("경합:")
+
+
 def halt_repair(rows, repairs, repo, meta):
     """정지한 줄을 풀 수리의 상태 — 정지를 건 이슈가 그 줄에 올린 실패마다 `repairs`(`repair_map`)를 보고, 저절로 이어지는 것이
     하나라도 있으면 그것을, 없으면 가장 새 열린 실패를 낸다. 정지 기록의 요청은 처음 실패한 것 그대로라 다시 올려 또 실패하면
     수리 세션은 뒤 요청에 붙는다. `REPAIR_RED_LIMIT` 번 이어 실패했으면 관제소가 수리를 더 띄우지 않으니 `stuck` 이 `reds` 다 —
     일하는 세션이 있으면 아니다. 상한은 발사만 막고, 그 세션이 다시 올린 요청은 정지 중에도 돌아 초록이면 정지를 푼다.
-    `rows` 는 새것부터(`tracker.merge_reqs`)."""
-    got = [repairs[int(r["id"])] for r in rows if r["state"] == "failed" and int(r["issue_id"]) == int(meta["issue"])
+    `rows` 는 새것부터(`tracker.merge_reqs`). 고른 상태에는 그 실패 행 번호가 `rid` 로 붙는다(이슈 #20252 — 수리 띄우기 단추).
+    실패 행이 없으면 `{"key": "failed"}` 이고 `rid` 가 없다."""
+    got = [dict(repairs[int(r["id"])], rid=int(r["id"]),
+                **({"contention": True} if _is_contention(r.get("detail")) else {})) for r in rows
+           if r["state"] == "failed" and int(r["issue_id"]) == int(meta["issue"])
            and int(r["id"]) >= int(meta["row"]) and _repo_of(r) == repo and repairs.get(int(r["id"]))]
     rep = (next((x for x in got if self_heals(x)), None) or next((x for x in got if x["key"] in OPEN_FAIL_KEYS), None)
            or (got[0] if got else {"key": "failed"}))
@@ -1650,16 +1666,96 @@ def repair_text(rep, full=False):
         what = {"perm": "권한 답을", "ask": "물음의 답을"}.get(rep.get("ask"), "답을")
         return f"수리 세션이 멈춰 {what} 기다린다" + (f"({merge_band.dur(mins * 60)}째)" if mins else "") + waited
     if key == "repair_held":
+        bg8, busy = str(rep.get("bg") or "")[:8], rep.get("busy")
         if rep.get("stuck") == "unswept":
-            return "수리 발사 보류 — 저절로 다시 안 뜬다"
+            return "수리 발사 보류 — 저절로 다시 안 뜬다" + (f"(세션 {bg8} 쉬는 중)" if busy == "idle" and bg8 else "")
         if rep.get("stuck") == "person":
-            return f"사람을 기다리는 세션 {str(rep['bg'])[:8]} 때문에 수리 발사 보류"
-        return (f"산 세션 {str(rep['bg'])[:8]} 때문에" if rep.get("bg") else "산 세션이 있어") + " 수리 발사 보류"
+            if busy == "ask":
+                return f"수리 발사 보류 — 막은 세션 {bg8} 이 사람 답을 기다린다"
+            if busy == "idle":
+                return f"수리 발사 보류 — 사람이 띄운 세션 {bg8} 이 쉬는 중"
+            return f"사람을 기다리는 세션 {bg8} 때문에 수리 발사 보류"
+        # 막은 세션이 지금 무엇을 하나(이슈 #20252) — id 만으로는 그 세션이 살아 일하는지 사람이 알 수 없었다
+        if busy == "work":
+            return f"수리 발사 보류 — 막은 세션 {bg8} 이 일하는 중"
+        if busy == "idle":
+            return f"수리 발사 보류 — 막은 세션 {bg8} 이 쉬는 중, 다음 점검에 관제소가 띄운다"
+        if busy == "gone":
+            return "수리 발사 보류 — 막던 세션이 끝났다, 다음 점검에 관제소가 띄운다"
+        return (f"산 세션 {bg8} 때문에" if bg8 else "산 세션이 있어") + " 수리 발사 보류"
     if key == "repair_over":
         return "수리 세션이 끝났는데 재등록 안 됨" + waited + (act if full else "")
     if key == "failed":
         return "수리 세션 상태를 못 읽음" if rep.get("unread") else "수리 세션이 뜬 적 없음"
     return ""
+
+
+def repair_who(rep):
+    """정지를 풀 수리(`halt_repair`·`merge_rows.halt_fixing` 의 값)에 **지금 일하는 세션이 있나**(이슈 #20252) →
+    `work`(세션이 일한다 — 수리 세션이거나 보류를 건 세션) · `wait`(일하는 세션은 없지만 기다리면 이어진다 — 다른 머지 기다림,
+    쉬는 관제소 세션을 다음 점검이 멈추고 띄움) · `ask`(수리 세션이 살아 사람 답을 기다린다) · `none`(아무도 안 고친다 — 수리
+    세션을 돌려야 한다) · `stuck`(사람이 다른 것을 먼저 풀어야 한다 — 기다리는 요청이 막힘·확인 불가) · `unknown`(못 읽었다) ·
+    `nofix`(고칠 실패가 없다 — 이미 들어감·재등록됨·해소됨, 남은 것은 정지 해제)."""
+    rep = rep or {}
+    key, stuck = rep.get("key"), rep.get("stuck")
+    if rep.get("unread") or stuck == "unread":
+        return "unknown"
+    if key in ("landed", "reregistered", "superseded"):
+        return "nofix"
+    if key == "repairing":                      # 확인 불가가 막아도(`unc`) 세션은 일한다
+        return "work"
+    if key == "repair_idle":
+        return "ask"
+    if stuck in ("unc", "lane"):
+        return "stuck"
+    if stuck:                                   # reds · person · unswept — 저절로 안 뜬다
+        return "none"
+    if key == "repair_held":
+        return "work" if rep.get("busy") == "work" else "wait"
+    if key == "repair_wait":
+        return "wait"
+    return "none"                               # failed(뜬 적 없음) · repair_over(끝났는데 재등록 안 됨)
+
+
+# 정지 행 꼬리의 첫 토막 — 지금 일하는 세션이 있나를 먼저 말한다(이슈 #20252)
+WHO_WORD = {"work": "수리 세션 일하는 중", "wait": "일하는 세션 없음 · 기다리면 이어진다",
+            "ask": "일하는 세션 없음 · 수리 세션이 답을 기다린다", "none": "일하는 세션 없음 · 수리 세션을 돌려야 한다",
+            "stuck": "일하는 세션 없음 · 먼저 풀 것이 있다", "unknown": "수리 세션이 일하는지 못 읽었다",
+            "nofix": "고칠 실패 없음 · 원인을 보고 정지를 푼다"}
+NEED_LAUNCH = "수리 세션을 돌려야 한다"
+
+
+def can_launch(rep):
+    """정지 행·카드에 「수리 세션 띄우기」가 서나 — 아무도 안 고치고(`repair_who` 가 `none`) 띄울 실패 행(`rid`)을 안다. 서지 않는 셋:
+    막은 세션이 사람을 기다린다(`stuck` 이 `person` — 한 이슈에 산 세션은 하나라 `sessguard.clear_for_launch` 가 거절한다, 할 일은
+    그 세션에 답하거나 끝내는 것), 이어 빨강 상한(`reds` — 워커가 일부러 멈추고 `_many_reds` 가 이미 사람을 불렀다), 경합 실패
+    (`contention` — 고칠 것이 없다)."""
+    rep = rep or {}
+    return (repair_who(rep) == "none" and bool(rep.get("rid")) and rep.get("stuck") not in ("person", "reds")
+            and not rep.get("contention"))
+
+
+def halt_since(reason):
+    """정지 사유 글 머리의 정지 시각(`merge_worker._set_halt` 가 `YYYY-MM-DDTHH:MM:SS · …` 로 적는다) → datetime 또는 None."""
+    try:
+        return _dt.datetime.fromisoformat(str(reason or "")[:19])
+    except ValueError:
+        return None
+
+
+def halt_alert(repo, meta, rep, since=""):
+    """정지했는데 아무도 안 고치는 줄의 알림 → `(dedup, 제목, 본문)` 또는 None(이슈 #20252). 정지 한 번에 한 통이다 — 열쇠가
+    저장소·정지를 건 행·이어 빨강 수(`meta["reds"]`)·정지 시각(`since`, 정지 사유 머리)이라 같은 정지는 몇 tick 이 지나도 같은
+    열쇠이고(알림 원장이 dedup 으로 거른다), 같은 이슈가 다시 빨강이거나 풀었다가 다시 서면 새 열쇠다. 누가 세웠는지 모르는
+    정지(`meta` 없음), 고치는 손이 있거나 띄울 실패 행(`rid`)을 모르는 정지, 이어 빨강 상한(`reds` — `_many_reds` 가 이미 알렸다)은
+    None."""
+    if (not meta or rep is None or repair_who(rep) != "none" or not rep.get("rid")   # None = 고친 요청이 큐에 있다
+            or rep.get("stuck") == "reds"):
+        return None
+    text = repair_text(rep)
+    return (f'halt-norepair:{repo}:{int(meta["row"])}:{int(meta["reds"])}:{since}',
+            f"{_repo_label(repo)} 머지 큐 정지 · 수리 없음",
+            f'{text + " — " if text else ""}{NEED_LAUNCH}. 머지 큐 화면 정지 행에서 띄운다.')
 
 
 # 판·시트에서 상태 글 아래 서는 「그래서 사람은」 한 줄
@@ -1733,7 +1829,30 @@ def _deploying():
         return False
 
 
-def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=None, shown=()):
+def lane_scope():
+    """지금 화면이 보는 저장소의 머지 줄(이슈 #20179 판 4 작업 6) → None(「전체」 — 줄 전부) 또는 범위 키. 잠시 보기가 이긴다
+    (`ui.shown_scope()`). 줄이 없는 범위(저장소 없음·안 정함·등록 표에 줄이 없는 키)도 그 키 그대로다 — 화면이 빈 상태를 세운다."""
+    return ui.shown_scope()
+
+
+def deploy_doc_href(label):
+    """줄 이름 → `docs/merge-and-deploy.md` 의 그 저장소 절 주소(접두 없는 콘솔 경로, 이슈 #20179 판단 63). `## 1.` 아래 `###` 절
+    가운데 머리 글자를 빈칸으로 가른 낱말 하나가 줄 이름과 **똑같은** 절이 하나일 때만이다 — 「EdgeSquare」는 1.4 만 맞는다(1.6 의
+    낱말은 「EdgeSquare-vapid」). 없거나 둘 이상이면 빈 글 — 문서 첫머리로 보내지 않는다(새로 등록한 저장소는 링크가 없다).
+    절 읽기는 `docsections.doc_info`(파일 서명이 같으면 쥔 값)다."""
+    import docs_page     # 지연 import — 문서 화면 모듈은 머지 큐 화면에만 쓴다
+    import docsections
+    if not label:
+        return ""
+    info = docsections.doc_info(os.path.join(docs_page.CONSOLE_DIR, DEPLOY_DOC))
+    hits = [s for s in info.sections if s.level == 3 and s.parent.split()[:1] == ["1."] and label in s.heading.split()]
+    return docs_page.doc_href(DEPLOY_DOC, hits[0].anchor) if len(hits) == 1 else ""
+
+
+DEPLOY_DOC = "merge-and-deploy.md"       # 머지·배포 정본(이슈 #20165) — 고른 줄의 카드 머리가 그 저장소 절로 잇는다
+
+
+def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=None, shown=(), only=None):
     """머지 큐 행·줄 재료 한 벌(`merge_rows` 의 `facts` 꼴, 이슈 #2413). 화면은 이미 읽은 `rows`·`halts`·`repairs` 와
     `pending_fn=push_pending_cached` 를 넘기고, 조각은 안 넘겨 여기서 읽는다(push 대기는 캐시만 — `push_pending_peek`).
 
@@ -1742,11 +1861,20 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
     살아 있는 행과 손댈 것 행만 — 둘 다 게이트 로그를 안 읽는 묶음 질의다. 오늘 끝남 몫은 화면이 더한다.
 
     `shown` 은 배포 판정에 더할 행(`deploy_marks` 의 둘째 인자) — 전부 보기 화면은 행 전부를 넘겨 옛 종결 행에도
-    배포 알약이 서게 한다. 기본 화면의 오늘 머지는 저장소마다 최근 `DEPLOY_PROBE` 건 안이라 빈 값이면 된다."""
+    배포 알약이 서게 한다. 기본 화면의 오늘 머지는 저장소마다 최근 `DEPLOY_PROBE` 건 안이라 빈 값이면 된다.
+
+    `only` 는 보는 저장소의 줄 키(`lane_scope`, 이슈 #20179 판 4) — 주면 행·정지가 그 줄 것만 남고 `facts["only"]` 로 줄 행
+    (`merge_rows.lane_rows`)도 그 줄 하나다. 오늘 정지 요약은 행 전부로 센다 — 끝난 실패의 판정 기억(`_HALT_MEMO`)이 범위를 바꿀
+    때마다 버려지지 않게. 그 줄 조각만 고르는 것은 정지 줄(`_halts_html` 의 `only`)이다. 수리 판정(`repair_map`)도 거르기 전 행
+    전부로 짓는다 — 해소 판정은 다른 저장소의 머지를 본다(`superseded_fn`, 이슈 #1760)."""
     import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다(순환 피하기)
     rows = tracker.merge_reqs(conn) if rows is None else rows
     halts = _halts(conn) if halts is None else halts
-    repairs = repair_map(conn, rows, now) if repairs is None else repairs
+    today = _today_halts(conn, now, rows)
+    repairs = repair_map(conn, rows, now) if repairs is None else repairs      # 해소 판정은 행 전부로(`superseded_fn` 계약)
+    if only is not None:
+        rows = [r for r in rows if _repo_of(r) == only]
+        halts = {k: v for k, v in halts.items() if k == only}
     pending_fn = pending_fn or push_pending_peek
     lb = merge_progress.live_bands(conn, now, repos=tuple(config.MERGE_REPOS))
     halt_meta = {k: merge_worker._halt_meta(conn, k) for k in halts}
@@ -1757,7 +1885,8 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
     brief_rows = list({int(r["id"]): r for r in needs_fail + meta_rows}.values())
     title_ids = [int(r["issue_id"]) for r in rows if r["state"] in ("waiting", "approved", "running")]
     title_ids += [int(r["issue_id"]) for r in needs_fail]
-    return {"now": now, "rows": rows, "halts": halts, "halt_meta": halt_meta, "repairs": repairs,
+    return {"now": now, "rows": rows, "halts": halts, "halt_meta": halt_meta, "repairs": repairs, "only": only,
+            "halts_today": today, "today": _lane_today(today),
             "bands": lb["bands"], "normals": lb["normals"],
             "briefs": merge_progress.fail_briefs(conn, brief_rows),
             "titles": tracker.issue_titles(conn, list(dict.fromkeys(title_ids))),
@@ -1768,6 +1897,29 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
             "uncertain": _uncertain_for(conn, rows, peek=pending_fn is push_pending_peek),
             "lanex": _lane_extras_for(conn, now, peek=pending_fn is push_pending_peek),
             "auto": tracker.setting_get(conn, "merge.auto", "1") == "1"}
+
+
+_HALT_MEMO = {}   # 끝난 실패 행의 정지 판정 — 번호 → (끝난 시각, 요약, 판정). 오늘 실패만 남는다(`merge_halts._verdict`)
+
+
+def _today_halts(conn, now, rows):
+    """오늘 정지 요약(`merge_halts.today_halts`, 이슈 #20179 판 3) — 줄 표 「오늘 머지」·「오늘 정지」 칸과 오늘 끝남
+    머리 아래 정지 줄이 같이 쓴다. 4초 조각 길에서도 돌므로 끝난 행의 게이트 로그는 번호로 기억한다(`_HALT_MEMO`).
+    계산이 터지면 None 이다 — 칸은 「—」, 정지 줄은 빈 글이고 화면은 선다(실패는 stderr 한 줄)."""
+    try:
+        return merge_halts.today_halts(conn, now, gatelog.read, rows=rows, memo=_HALT_MEMO)
+    except Exception as e:                              # noqa: BLE001 — 보조 셈이 화면을 죽이면 안 된다
+        print(f"[merge_queue] 오늘 정지 집계 실패: {e!r}", file=sys.stderr, flush=True)
+        return None
+
+
+def _lane_today(summary):
+    """줄마다 오늘 값 → `{키: {"merged", "halts", "minutes"}}`(등록 표 전부). 요약이 None 이면 빈 사전 — 줄 표 칸은 「—」."""
+    if summary is None:
+        return {}
+    by, merged = summary.get("by") or {}, summary.get("merged") or {}
+    return {k: {"merged": int(merged.get(k, 0)), "halts": int((by.get(k) or {}).get("n", 0)),
+                "minutes": int((by.get(k) or {}).get("minutes", 0))} for k in config.MERGE_REPOS}
 
 
 def _clean_lane_answer(ans):
@@ -1895,11 +2047,13 @@ def live_slot_html(conn, now=None, *, token="", facts=None, bodies=None):
     import merge_rows   # 지연 import — 순환 피하기
     del token
     now = now or _dt.datetime.now().replace(microsecond=0)
-    facts = queue_facts(conn, now) if facts is None else facts
+    facts = queue_facts(conn, now, only=lane_scope()) if facts is None else facts
     li = merge_rows.live_items(facts)
     needs = merge_rows.halt_items(facts) + li["needs"]      # 정지 행이 맨 위, 머리 수도 함께 센다(이슈 #20115 결정 4)
+    only = facts.get("only")                                # 보는 저장소의 줄 하나면 「<이름> 줄」과 정본 절 링크(판단 63)
+    title, doc = ("줄", "") if only is None else (f"{_repo_label(only)} 줄", deploy_doc_href(_repo_label(only)))
     inner = ('<div class="mq-live" data-mplive>' + merge_rows_view.stale_line()
-             + merge_rows_view.lanes_section(merge_rows.lane_rows(facts), bodies)
+             + merge_rows_view.lanes_section(merge_rows.lane_rows(facts), bodies, title=title, doc=doc)
              + merge_rows_view.list_section("needs", "손댈 것", str(len(needs)), needs, bodies)
              + merge_rows_view.list_section("live", "도는 중 · 차례", merge_rows.live_head(li["live"]), li["live"],
                                             bodies)
@@ -1936,6 +2090,17 @@ def _deploy_repos():
     return [k for k, spec in config.MERGE_REPOS.items() if merge_worker.deploy_spec(spec)]
 
 
+def deploy_probe(rows, key, mark_sha, shown_ids=frozenset()):
+    """(후보 행, 판정, 창 밖 머지 행이 있나) — 배포 알약이 재는 재료 한 벌. 후보는 그 저장소의 머지 sha 가 있는 행 가운데
+    최근 `DEPLOY_PROBE` 건과 `shown_ids` 에 든 행이고, 판정은 `deploymark.deployed_split` 의 (배포됨, 배포 전) 또는 None.
+    `/update` 화면(`updateinfo.author_pending`)이 같은 함수로 세어 두 화면이 같은 수를 말한다(이슈 #20310)."""
+    mine = [r for r in rows if _repo_of(r) == key and links.merge_sha_of(r)]
+    cand = [r for i, r in enumerate(mine) if i < DEPLOY_PROBE or int(r["id"]) in shown_ids]
+    split = deploymark.deployed_split((config.merge_repo(key) or {}).get("path", ""), mark_sha,
+                                      [links.merge_sha_of(r) for r in cand])
+    return cand, split, len(mine) > len(cand)
+
+
 def deploy_marks(rows, shown):
     """{저장소: 판정} — 배포하는 저장소마다. 판정 칸: `mark`(배포 표, 표가 없거나 못 쟀으면 None) · `err`(표는 있는데
     판정을 못 했다) · `state`({요청 id:
@@ -1952,10 +2117,7 @@ def deploy_marks(rows, shown):
         out[key] = info
         if mark is None:
             continue
-        mine = [r for r in rows if _repo_of(r) == key and links.merge_sha_of(r)]
-        cand = [r for i, r in enumerate(mine) if i < DEPLOY_PROBE or int(r["id"]) in shown_ids]
-        split = deploymark.deployed_split((config.merge_repo(key) or {}).get("path", ""), mark["sha"],
-                                          [links.merge_sha_of(r) for r in cand])
+        cand, split, _more = deploy_probe(rows, key, mark["sha"], shown_ids)
         if split is None:
             info["err"] = True
             continue
@@ -2001,11 +2163,14 @@ def _deploy_row(key, info):
     where = f"메인 체크아웃의 {dep['cwd']} 에서 " if dep.get("cwd") else "메인 체크아웃에서 "
     tip = (f"손 배포: {where}{' '.join(dep.get('cmd') or ())} — 머지 워커가 머지 뒤 자동으로 치고, "
            "실패 알림이 오면 사람이 친다")
-    label = _repo_label(key)
+    name = f"{ui.esc(_repo_label(key))} 배포"
+    # 관제소가 든 저장소의 배포 줄은 이름이 업데이트 화면으로 잇는다(이슈 #20310, 설계서 #20253 판 4 5절) — 그 화면이 이 관제소의 버전이다
+    if key == _self_key():
+        name = f'<a href="{ui.base()}/update" title="이 관제소의 버전 — 업데이트 화면">{name}</a>'
     mark = info["mark"]
     if mark is None:
         why = DEPLOY_ERR_TEXT if info.get("err") else DEPLOY_NONE_TEXT
-        return _srow(f'<span{ui.tip(tip)}><b>{ui.esc(label)} 배포</b> · {ui.esc(why)}</span>', "",
+        return _srow(f'<span{ui.tip(tip)}><b>{name}</b> · {ui.esc(why)}</span>', "",
                      repo=key, role="deploy")
     parts = []
     top = info["top"]
@@ -2019,8 +2184,14 @@ def _deploy_row(key, info):
         parts.append("커밋 안 된 변경 포함")
     pill = (ui.pill("ok", "최신", "check_circle") if not info["pre"]
             else ui.pill("warn", f"배포 전 {info['pre']}건", "hourglass_top"))
-    return _srow(f'<span{ui.tip(tip)}><b>{ui.esc(label)} 배포</b>'
+    return _srow(f'<span{ui.tip(tip)}><b>{name}</b>'
                  + (" — " + " · ".join(parts) if parts else "") + "</span>", pill, repo=key, role="deploy")
+
+
+def _self_key():
+    """관제소가 든 머지 저장소 키 — `updateinfo.repo_key` 와 같은 값(못 쟀으면 `watchdog`)."""
+    import updateinfo
+    return updateinfo.repo_key()
 
 
 def _auto_card(token, auto, halted_labels=()):
@@ -2085,6 +2256,10 @@ def _halt_card(token, repo, halted, *, repair=None, queued=None, fixing=None):
     else:
         note = _repair_note(fixing) if fixing else ""
         msg = f"{label} 큐를 다시 돌린다. {behind} — 원인을 봤을 때만 푼다."
+    if fixing and not repair:
+        # 지금 일하는 세션이 있나를 먼저 말한다(이슈 #20252) — 아무도 안 고치면 「수리 세션을 돌려야 한다」와 띄우기 단추
+        note = f'<p class="meta mq-who"><b>{ui.esc(WHO_WORD[repair_who(fixing)])}</b></p>' + note
+    launch = _launch_form(token, fixing) if fixing and not repair and can_launch(fixing) else ""
     waits = bool(repair) or self_heals(fixing)
     return (ui.alert(f"{label} 머지 큐가 정지했다 — 아무것도 안 밀고 있다",
                      halted,
@@ -2092,10 +2267,24 @@ def _halt_card(token, repo, halted, *, repair=None, queued=None, fixing=None):
                       if f" {merge_worker.SYNC_HALT} — " in (halted or "")
                       else "게이트 red 는 base 조합 자체가 의심스럽다는 신호라 ")
                      + ("큐를 세운다. 지금은 고치는 중이다" if waits else "큐를 세운다. 원인을 확인한 뒤 해제해야 다시 돈다"))
-            + '<div class="card">' + note
+            + '<div class="card">' + note + launch
             + _confirm_form(f"/merge/resume?repo={repo}", token, f"{label} 정지 해제 — 큐 다시 돌리기",
-                            "play_circle", msg, ghost=waits)
+                            "play_circle", msg, ghost=waits or bool(launch))
             + '</div>')
+
+
+LAUNCH_LABEL = "수리 세션 띄우기"
+
+
+def _launch_form(token, fixing):
+    """정지 카드의 「수리 세션 띄우기」(이슈 #20252) — `POST /merge/<실패 행>/repair`, 확인 둘째 걸음. 워커가 실패 때 띄우는 것과
+    같은 발사(`merge_worker.launch_repair`)라 가드·로그·알림이 같다."""
+    rid = int(fixing["rid"])
+    return _confirm_form(
+        f"/merge/{rid}/repair", token, LAUNCH_LABEL, "build",
+        f"큐 {rid} 의 수리 세션을 띄운다 — 워커가 실패 때 띄우는 것과 같은 세션이다(그 브랜치 워크트리, 권한 생략). "
+        "이 이슈에 일하는 세션이 있으면 띄우지 않고 보류로 남긴다.",
+        form_attrs=" data-launch")        # 셸 제출 가드가 누른 단추를 「띄우는 중」으로 잠근다(길면 20초)
 
 
 # ── 「지금 push」(이슈 #240 B · 저장소 축 #477 6항) ──────────────────────
@@ -2111,8 +2300,8 @@ def _halt_card(token, repo, halted, *, repair=None, queued=None, fixing=None):
 # 성질이 없는 저장소는 카드도 안 그리고 `handle_push` 도 거절한다(fail-closed).
 #
 # **edge = batch · 창 봄.** 배치 잡 `edge-push`(게이트 빌드 약 20분 뒤 push 하는
-# Claude 세션)가 제 스케줄대로 민다(시각의 정본은 /batch — 여기 적으면 낡는다,
-# #760 G3-5). 「지금 push」는 그 잡을 **수동으로 당기는
+# Claude 세션)가 제 스케줄대로 민다(시각의 정본은 설정 화면 머지 큐 카드 — 여기
+# 적으면 낡는다, #760 G3-5·#20168). 「지금 push」는 그 잡을 **수동으로 당기는
 # 것**이지 콘솔이 `git push` 를 치는 길이 아니다. 근무외·휴일은 막지 않고
 # **경고 + 강행**이다(사용자 결정 2026-09-02). 강행은 프롬프트 첫 줄
 # (`batch._force_push_prefix_line`)로 payload 1항(휴일 가드)을 넘긴다 — 근무외
@@ -2284,7 +2473,7 @@ def push_pending_cached(repo=PUSH_REPO):
 
 
 def push_pending_peek(repo=PUSH_REPO):
-    """지금 화면(이슈 #1214) 용 — `push_pending_cached` 와 같은 캐시 키를 **기다리지 않고** 읽는다.
+    """열 때 받기(`fetchstate`) 용(옛 「지금」 화면, 이슈 #1214) — `push_pending_cached` 와 같은 캐시 키를 **기다리지 않고** 읽는다.
 
     캐시가 아예 없으면(첫 기동·만료 뒤 지움) `cache.cached_nowait` 가 백그라운드 수집을 걸고 `(None, "")` —
     「push 확인 중」. 첫 화면이 `git fetch`(최대 60초)를 물면 안 된다. 절대 동기 `git fetch` 를 부르지 않는다."""
@@ -2354,7 +2543,7 @@ def _push_card(token, repo, pending, err, window, running):
     를 준다**, `running` 은 진행 중 세션의 bg id(빈 문자열이면 없음).
 
     버튼을 **안 그리는 두 경우**: 대기 0건과 진행 중 세션이 있을 때(둘이 같은
-    커밋을 밀려 든다 — 대신 `/batch` 링크). 확인 못 함(None)은 그린다 —
+    커밋을 밀려 든다 — 대신 머지 큐 설정 카드 링크). 확인 못 함(None)은 그린다 —
     fail-open. 진행 중 판정은 배치 갈래에만 있다(직접 push 는 세션을 안 띄운다).
     """
     spec = push_spec(repo) or {}
@@ -2383,13 +2572,12 @@ def _push_card(token, repo, pending, err, window, running):
     if running:
         # `/sessions` 는 이슈 #354 에서 302 로 접혔다(그때 목적지는 판정,
         # 판정이 접힌 뒤로는 `/issues`) — "세션 화면" 이라 말하면서 이슈
-        # 목록에 떨구는 꼴이다. 이 push 세션의 진행이 실제로 보이는
-        # 자리는 그 잡의 이력 행이 사는
-        # `/batch` 다(코드리뷰 라운드 2, Important-2 — 리다이렉트를 안
-        # 태우는 것은 `/pending` 이 세운 관례).
+        # 목록에 떨구는 꼴이다. 이 push 잡의 지난 실행이 보이는 자리는
+        # 설정 화면 머지 큐 카드다 — 배치 화면 목록에서는 빠졌다(이슈 #20168).
+        # 리다이렉트를 안 태우는 것은 `/pending` 이 세운 관례다.
         note = (f' · <span class="mq-sn"{ui.tip("끝나기 전엔 또 띄우지 않는다")}>'
                 f'{ui.esc(spec.get("job") or "push")} 세션 <code>{ui.esc(running)}</code> 진행 중</span>'
-                f' · <a href="{ui.base()}/batch">배치 이력</a>')
+                f' · <a href="{_merge_settings_href(repo)}">머지 큐 설정</a>')
         btn = ""
     elif pending == 0:
         why = ("밀 커밋이 없다 — " + ("누를 것이 없다." if direct else
@@ -2409,13 +2597,18 @@ def _push_card(token, repo, pending, err, window, running):
                  pill + btn, repo=repo)
 
 
+def _merge_settings_href(repo):
+    """설정 화면의 그 저장소 머지 큐 카드 — 저장소 작업의 시각·켜고 끄기·지난 실행이 사는 자리(이슈 #20168)."""
+    return f'{ui.url("/settings")}#merge-{ui.esc(repo)}'
+
+
 def _pushed_banner(bg=""):
     return ('<div class="card"><div class="card-head">'
             f'<span class="card-title">{ui.icon("upload")} 지금 push 세션을 '
             '띄웠다 — 게이트 빌드 뒤 push 한다(약 20분)</span>'
             + ui.pill("ok", "발사됨") + '</div><p class="meta">발사는 '
-            f'<a href="{ui.base()}/batch">배치</a> 이력에 <code>[수동·머지큐]</code> 로 '
-            '남는다 — 그 표시는 띄웠다는 뜻뿐이고, push 됐는지는 origin 에, 안 했다면 그 까닭은 '
+            f'<a href="{_merge_settings_href(PUSH_REPO)}">머지 큐 설정</a>의 지난 실행에 '
+            '<code>[수동·머지큐]</code> 로 남는다 — 그 표시는 띄웠다는 뜻뿐이고, push 됐는지는 origin 에, 안 했다면 그 까닭은 '
             '세션의 마지막 보고에 있다.</p></div>')
 
 
@@ -2425,7 +2618,7 @@ def _push_raced_banner():
             '처리했다 — 아무것도 안 띄웠다</span>' + ui.pill("warn", "선점")
             + '</div><p class="meta">마침 배치 시각과 겹쳤거나 edge-push 세션이 '
               '이미 진행 중이다. 다시 누르지 마라 — '
-              f'<a href="{ui.base()}/batch">배치</a> 이력에서 이미 뜬 세션을 보라.</p>'
+              f'<a href="{_merge_settings_href(PUSH_REPO)}">머지 큐 설정</a>의 지난 실행에서 이미 뜬 세션을 보라.</p>'
               '</div>')
 
 
@@ -2668,8 +2861,10 @@ def _lane_detail(token, lane, facts, window=(True, ""), running="", load=None):
         out += '<div class="card mq-status">' + "".join(rows) + "</div>"
     # 이 저장소에 무엇이 되고 안 되면 왜인가(이슈 #20028 결정 63) — 정지와 단계가 먼저라 맨 끝이다
     import repos_page   # 지연 import — repos_page 가 merge_rows 를, merge_rows 가 이 모듈을 부른다
+    # 그 아래 같은 꼴로 머지 큐 설정 카드(이슈 #20168 판단 17)
     return out + (f'<a class="mq-repo" href="{ui.url(repos_page.PATH)}#repo-{ui.esc(key)}">저장소 정보'
-                  f'{ui.icon("chevron_right")}</a>')
+                  f'{ui.icon("chevron_right")}</a>'
+                  f'<a class="mq-repo" href="{_merge_settings_href(key)}">머지 큐 설정{ui.icon("chevron_right")}</a>')
 
 
 def _help_card(halts):
@@ -2678,7 +2873,7 @@ def _help_card(halts):
     **시제**를 바꾼다 — 줄이 「정지」인데 도움말이 「머지까지 한다」 면 화면이 두 말을 한다(최종 리뷰 Fix B 부속).
     문장을 덧대는 걸로는 부족하다: 현재형 단언이 그대로 남아 있으면 그게 곧 반박이다.
 
-    push 시각을 여기 박지 않는다(#760 G3-5) — 박아 둔 「09:00·18:00」 은 배치 화면에서 스케줄이 바뀐 뒤에도 그대로라
+    push 시각을 여기 박지 않는다(#760 G3-5) — 박아 둔 「09:00·18:00」 은 머지 큐 카드에서 스케줄이 바뀐 뒤에도 그대로라
     틀린 시각을 말했고, 사람은 그 글을 보고 「지금 push」(=팀 알림 1회 더)를 누를지 판단한다. 시각은 스케줄 표에서
     그때그때 읽는다 — 표를 아는 `batch` 가 답한다(이 모듈이 표를 직접 읽으면 `tests/test_batch_eff_net.py` 의 「표를
     아는 모듈은 둘뿐」 그물이 깨진다). 답은 세 갈래다 — 켜진 스케줄이면 그 시각, 잡이나 스케줄이 꺼졌으면 「안 돈다」
@@ -2692,14 +2887,14 @@ def _help_card(halts):
     sched = batch.catalog_sched_text((push_spec(PUSH_REPO) or {}).get("job"))
     if sched:
         push = ('EdgeSquare push 는 배치 잡이 제 스케줄대로 밀고'
-                f'({html.escape(sched)} — <a href="{ui.base()}/batch">배치 화면</a>이 정본), '
+                f'({html.escape(sched)} — <a href="{_merge_settings_href(PUSH_REPO)}">머지 큐 설정</a>이 정본), '
                 '급하면 「지금 push」로 당긴다 — 팀 Discord 알림이 1회 더 간다. ')
     elif sched is None:
-        push = (f'EdgeSquare push 스케줄을 지금 못 읽었다(<a href="{ui.base()}/batch">배치 '
-                '화면</a>이 정본). 「지금 push」를 누르면 팀 Discord 알림이 1회 간다. ')
+        push = (f'EdgeSquare push 스케줄을 지금 못 읽었다(<a href="{_merge_settings_href(PUSH_REPO)}">머지 큐 '
+                '설정</a>이 정본). 「지금 push」를 누르면 팀 Discord 알림이 1회 간다. ')
     else:
         push = ('EdgeSquare 자동 push 는 지금 안 돈다(잡이나 스케줄이 꺼졌다 — '
-                f'<a href="{ui.base()}/batch">배치 화면</a>) — 밀 때는 「지금 push」이고, 누를 '
+                f'<a href="{_merge_settings_href(PUSH_REPO)}">머지 큐 설정</a>) — 밀 때는 「지금 push」이고, 누를 '
                 '때마다 팀 Discord 알림이 1회 간다. ')
     return ('<div class="card"><p class="meta">워크트리 세션이 '
             '<code>bin/merge-request</code> 로 등록하면 여기 쌓인다. 자동 '
@@ -2709,18 +2904,44 @@ def _help_card(halts):
               '창 없음).</p></div>')
 
 
-def _done_more(more, total, show_all):
+def all_href(page=1):
+    """전부 보기 한 쪽 경로(이슈 #20252, 접두 없음 — 부르는 쪽이 `ui.url`) — 1쪽은 쪽 번호를 안 단다(옛 `?all=1` 그대로)."""
+    return '/merge?all=1' + (f"&page={int(page)}" if int(page) > 1 else "")
+
+
+def pager_html(span):
+    """전부 보기 쪽 줄 — 「이전 · 101–200 / 전체 2,595 · 다음 · 최근만 보기」. 끝 쪽의 이전·다음은 글만 흐리게 남겨 자리가
+    흔들리지 않는다. 쪽이 하나면 이전·다음 없이 수와 「최근만 보기」만."""
+    n, pages, total = span["n"], span["pages"], span["total"]
+    count = (f'<span class="num">{span["start"] + 1:,}–{span["end"]:,}</span> / 전체 <span class="num">{total:,}</span>'
+             if total else "끝난 것 0건")
+    bits = []
+    if pages > 1:
+        bits.append(f'<a href="{ui.url(all_href(n - 1))}" rel="prev">{ui.icon("chevron_left")}이전</a>' if n > 1
+                    else f'<span class="mq-pg-off">{ui.icon("chevron_left")}이전</span>')
+    bits.append(f'<span class="mq-pg-n">{count}</span>')
+    if pages > 1:
+        bits.append(f'<a href="{ui.url(all_href(n + 1))}" rel="next">다음{ui.icon("chevron_right")}</a>' if n < pages
+                    else f'<span class="mq-pg-off">다음{ui.icon("chevron_right")}</span>')
+    bits.append(f'<a href="{ui.base()}/merge">최근만 보기</a>')
+    return f'<p class="mq-more mq-pager" aria-label="전부 보기 쪽 {n}/{pages}">{" · ".join(bits)}</p>'
+
+
+def _done_more(more, total, show_all, span=None):
     if show_all:
-        return f'<p class="mq-more"><a href="{ui.base()}/merge">최근만 보기</a></p>'
+        return pager_html(span) if span else f'<p class="mq-more"><a href="{ui.base()}/merge">최근만 보기</a></p>'
     text = f"오늘 {more}건 더 · 전부 보기({total}건)" if more > 0 else f"전부 보기({total}건)"
     return f'<p class="mq-more"><a href="{ui.base()}/merge?all=1">{text}</a></p>'
 
 
-def _halts_html(conn, now, rows):
+def _halts_html(facts):
     """오늘 끝남 머리 아래 정지 집계 한 줄(이슈 #20102, `merge_halts`) — 정지가 0이거나 계산이 실패하면 빈 글.
-    집계가 화면을 세우지 않는다(실패는 stderr 한 줄)."""
+    값은 `queue_facts` 가 센 요약(`halts_today`)이고, 줄마다 이름과 지금 상태를 단다(이슈 #20179 판 3 — 지금 선 줄은
+    `halts`). 흐린 글자 그대로다 — 지금 정지의 빨강은 줄 표 「지금」 칸 몫. 집계가 화면을 세우지 않는다(실패는 stderr 한 줄).
+    보는 저장소를 골랐으면 그 줄 조각만이다(`facts["only"]`, 판단 62)."""
     try:
-        text = merge_halts.halt_line(merge_halts.today_halts(conn, now, gatelog.read, rows=rows))
+        text = merge_halts.halt_line(facts.get("halts_today"), halted=tuple(facts.get("halts") or ()),
+                                     labels={k: _repo_label(k) for k in config.MERGE_REPOS}, only=facts.get("only"))
     except Exception as e:                              # noqa: BLE001 — 보조 한 줄이 화면을 죽이면 안 된다
         print(f"[merge_queue] 오늘 정지 집계 실패: {e!r}", file=sys.stderr, flush=True)
         return ""
@@ -2741,31 +2962,43 @@ def _done_section(rows, done, bodies, show_all, halts_html=""):
         return (f'<section class="mq-sec" data-sec="done"><div class="mq-sec-h">{title}</div>{halts_html}'
                 f'<p class="mq-more">{what} · {link}</p></section>')
     return merge_rows_view.list_section("done", title, done["head"], done["items"], bodies,
-                                        _done_more(done["more"], len(rows), show_all), sub_html=halts_html)
+                                        _done_more(done["more"], len(rows), show_all, done.get("page")),
+                                        sub_html=halts_html)
 
 
-def _page_parts(conn, token, rows, halts, now, show_all, agents=None):
+def _page_parts(conn, token, rows, halts, now, show_all, agents=None, page=1, at=None, only=None):
     """화면 한 장의 재료와 몸통 — (줄+손댈 것+도는 중·차례 자리, 오늘 끝남 절). 연결 하나에서 한 번씩 읽는다.
 
     몸통 재료는 **화면 한 장에 한 번**(이슈 #715): 참조 확인(`known_refs`)은 그리는 행의 글만, 브랜치 맵은 그 행의
     저장소마다, 워크트리 허용목록은 통째로 한 번 — 행마다 물으면 행 수만큼 `git worktree list` 가 뜬다(리뷰 1차 실측:
     12행 `/merge?all=1` 이 허용목록만 24회였다). 줄 안 차례(이슈 #2362)는 그리는 행이 아니라 전체 행으로 센다 —
-    `GET /api/merge` 의 `lane_pos` 와 같은 셈이다."""
+    `GET /api/merge` 의 `lane_pos` 와 같은 셈이다.
+
+    전부 보기는 `page` 쪽 행만 짓는다(이슈 #20252) — 배포 판정(`shown`)도 그 쪽 행만. `at` 은 그 큐 번호가 든 쪽으로 간다.
+
+    `only` 는 보는 저장소의 줄(`lane_scope`) — 화면 재료는 그 줄 행만이고, 재료 모음(`queue_facts`)에는 행 전부와 `only` 를 넘긴다
+    (오늘 정지 요약은 행 전부로 센다). 해소·수리 판정(`superseded_fn`·`repair_map`·`resolver_map`)도 행 전부로 짓는다."""
     import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다
-    sup = superseded_fn(rows)
-    repairs = repair_map(conn, rows, now, sup, in_base=branch_in_base)
-    facts = queue_facts(conn, now, rows=rows, halts=halts, repairs=repairs, pending_fn=push_pending_cached,
-                        shown=rows if show_all else ())
+    everything = rows
+    # 해소 판정(해소·수리·해소한 행)은 행 전부로 짓는다 — 「브랜치가 없다」 실패는 다른 저장소의 머지가 해소한다(`superseded_fn`,
+    # 이슈 #1760). 그 줄 행으로 지으면 고른 저장소에서 해소된 실패가 손댈 것 재시도로 되살아난다. 거르는 것은 그리는 재료뿐이다
+    sup = superseded_fn(everything)
+    repairs = repair_map(conn, everything, now, sup, in_base=branch_in_base)
+    resolved = merge_rows.resolver_map(everything)
+    if only is not None:
+        rows = [r for r in rows if _repo_of(r) == only]
+    shown = merge_rows.all_page(rows, repairs, resolved, page, at)[0] if show_all else ()
+    facts = queue_facts(conn, now, rows=everything, halts=halts, repairs=repairs, pending_fn=push_pending_cached,
+                        shown=shown, only=only)
     by_id = {int(r["id"]): r for r in rows}
     # 오늘 끝남은 두 번 고른다 — 첫 번은 그릴 행과 묶일 실패를 알려고, 그 행의 실패 요약·제목·게이트 시간을 읽은 뒤
     # 둘째 번이 꼬리를 쓴다(고르기는 순수 함수라 싸다).
-    resolved = merge_rows.resolver_map(rows)
-    first = merge_rows.done_items(facts, {}, show_all=show_all, resolved=resolved)
+    first = merge_rows.done_items(facts, {}, show_all=show_all, resolved=resolved, page=page, at=at)
     folded = [by_id[f] for it in first["items"] for f in it["folded"] if f in by_id]
     facts["briefs"].update(merge_progress.fail_briefs(conn, folded))
     facts["titles"].update(tracker.issue_titles(conn, [int(it["issue"]) for it in first["items"]]))
     progress = tracker.merge_progress_map(conn, [it["id"] for it in first["items"] if it["kind"] == "ok"])
-    done = merge_rows.done_items(facts, progress, show_all=show_all, resolved=resolved)
+    done = merge_rows.done_items(facts, progress, show_all=show_all, resolved=resolved, page=page, at=at)
     live = merge_rows.live_items(facts)
     lanes = merge_rows.lane_rows(facts)
     drawn = [it["row"] for it in live["needs"] + live["live"] + done["items"]] + folded
@@ -2811,10 +3044,26 @@ def _page_parts(conn, token, rows, halts, now, show_all, agents=None):
                 body += f'<p class="meta mq-prev">앞선 실패 — 큐 {int(f)}</p>' + detail(by_id[f], superseded=True)
         done_bodies[f'mq{it["id"]}'] = body
     return (live_slot_html(conn, now, token=token, facts=facts, bodies=live_bodies),
-            _done_section(rows, done, done_bodies, show_all, "" if show_all else _halts_html(conn, now, rows)))
+            _done_section(rows, done, done_bodies, show_all, "" if show_all else _halts_html(facts)))
 
 
-def render_page(token, pushed=False, raced=False, show_all=False, agents=None):
+NO_LANE_HOW = "머지 줄은 저장소마다 하나다. 이 칸의 이슈는 저장소를 정한 뒤에 머지한다."
+
+
+def no_lane_html(sc, token):
+    """머지 줄이 없는 범위(저장소 없음·안 정함·줄이 없는 키)의 빈 상태(r2 12절) — 「<이름>에는 머지 줄이 없다」, 뜻 한 줄, 「전체 줄 보기」.
+    누르면 보는 저장소를 「전체」로 바꾼다(`POST /scope` — 이슈 화면 빈 상태와 같은 셸 스크립트 `web/scope.js`), 못 바꾸면(사외 길)
+    「전체」 잠시 보기 주소로 간다. 꼴은 이슈 화면 빈 상태(`flow_view.scope_empty`)와 같고, 클래스는 `.sc-empty` 다 — 셸 CSS 가 이슈 화면 빈 상태 규칙에 함께 묶는다."""
+    import flow_view   # 지연 import — flow_view 는 merge_rows 를 거쳐 이 모듈을 부른다
+    import scope
+    # 잠시 보기 동안은 `scope_to` 가 빈 글이라 「전체」 잠시 보기 주소로 가는 맨 링크다(기억한 범위는 그대로, 이슈 #20179 판 4 작업 8)
+    go = (f'<a class="ni-new" href="{ui.esc(ui.addr(f"/merge?repo={scope.ALL}"))}"{flow_view.scope_to(scope.ALL, token)}>'
+          f'{ui.icon("account_tree")}전체 줄 보기</a>')
+    return (f'<div class="card"><div class="sc-empty"><h3>{ui.icon("account_tree")}{ui.esc(scope.name(sc))}에는 머지 줄이 없다</h3>'
+            f'<p>{NO_LANE_HOW}</p>{go}</div></div>')
+
+
+def render_page(token, pushed=False, raced=False, show_all=False, agents=None, page=1, at=None):
     """`/merge`(와 `?all=1`) — 줄 → 손댈 것 → 도는 중 · 차례 → 오늘 끝남 → 접힌 줄 셋(이슈 #2413 판 1, 시안 r1 뼈대).
 
     맨 위 요약 카드와 머리 부제는 걷었다(판단 2) — 수는 절 머리·줄 행 「차례 N」·도는 행이 한 번씩 말한다. 행을
@@ -2823,7 +3072,9 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None):
     30초 갱신 몫이다. 고른 행은 주소 조각(`#mq<id>`·`#lane-<키>`)에 남아 갱신 뒤에도 다시 고른다(`web/mq.js`).
 
     `agents` — 콘솔이 주는 세션 목록 읽기(`console._draw_target` 이 ctx 의 행으로 짓는다 — 행은 `console._merge_agents`
-    가 캐시에서 든다). 운영 콘솔은 `__main__` 이라 이 모듈이 `import console` 로 캐시를 못 읽는다(이슈 #20060)."""
+    가 캐시에서 든다). 운영 콘솔은 `__main__` 이라 이 모듈이 `import console` 로 캐시를 못 읽는다(이슈 #20060).
+
+    `page`·`at` — 전부 보기의 쪽(`?page=`)과 그 쪽을 고르는 큐 번호(`?at=`, 이슈 #20252). 기본 화면에서는 안 읽는다."""
     try:
         conn = tracker.connect()
         try:
@@ -2838,11 +3089,18 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None):
     except sqlite3.Error as e:
         return ui.page("머지 큐", ui.alert("조회 실패", str(e), ""),
                        active="/merge")
+    # 보는 저장소(이슈 #20179 판 4 작업 6) — 고른 저장소면 그 줄의 행·줄 표 한 줄·그 줄의 정지만. 줄이 없는 범위는 빈 상태(r2 12절)
+    only = lane_scope()
+    if only is not None and only not in config.MERGE_REPOS:
+        return ui.page("머지 큐", no_lane_html(only, token), active="/merge", refresh=None, acts=(ui.SCOPE_ACT,))
+    if only is not None:
+        halts = {k: v for k, v in halts.items() if k == only}
     now = _dt.datetime.now().replace(microsecond=0)
     try:
         conn = tracker.connect()
         try:
-            live, done = _page_parts(conn, token, rows, halts, now, show_all, agents=agents)
+            live, done = _page_parts(conn, token, rows, halts, now, show_all, agents=agents, page=page, at=at,
+                                     only=only)
         finally:
             conn.close()
     except Exception as e:                              # noqa: BLE001 — 재료 하나가 화면을 죽이면 안 된다
@@ -2879,7 +3137,8 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None):
             + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.MQ_JS}</script>")
     # 30초 갱신은 `web/mq.js` 타이머다 — 둘째 걸음·되돌리기 유예·글 칸 초점이면 미룬다(meta refresh 는 미룰 수
     # 없다). pushed/raced 화면은 같은 주소로 돌아오면 배너가 되살아나므로 표지를 안 단다.
-    return ui.page("머지 큐", body, active="/merge", refresh=None)
+    # 「이 화면」 칸 「보는 저장소」(이슈 #20179 판 4 판단 58) — 폰 머리 이름표를 대신 누른다
+    return ui.page("머지 큐", body, active="/merge", refresh=None, acts=(ui.SCOPE_ACT,))
 
 
 def handle_run(rid, _form):
@@ -3066,6 +3325,96 @@ def handle_dismiss(rid, form):
                               "사람이 큐에서 내림"))
 
 
+def _repair_back(rid, title, why, hint, iid=None):
+    talk = (f' · <a href="{ui.base()}/issues/{int(iid)}/talk">이슈 #{int(iid)} 대화 보기</a>' if iid else "")
+    return 200, ui.page("머지 큐", ui.alert(title, why, hint)
+                        + f'<p class="meta"><a href="{ui.base()}/merge">← 머지 큐로 돌아가기</a>{talk}</p>',
+                        active="/merge"), ""
+
+
+_REPAIR_LOCK = threading.Lock()      # 두 기기에서 같이 누른 띄우기 — 한 번에 하나만 판정하고 띄운다
+# 방금 띄운 수리 세션이 등록부에 서기 전의 창(초) — 그사이 다시 누르면 판정이 「끝났는데 재등록 안 됨」으로 읽혀 둘째 세션이 뜬다
+REPAIR_FRESH_S = 180
+
+
+def _fresh_repair(sess, rid, now):
+    """그 요청의 수리 세션 행(`merge-{id}-`)이 `REPAIR_FRESH_S` 안에 생겼나."""
+    cut = (now - _dt.timedelta(seconds=REPAIR_FRESH_S)).isoformat(timespec="seconds")
+    return any(s.get("origin") == "repair" and str(s.get("tmux") or "").startswith(_repair_label(rid))
+               and str(s.get("created") or "") >= cut for s in sess)
+
+
+def handle_repair(rid, _form):
+    """`POST /merge/<id>/repair` — 실패 행의 수리 세션을 사람이 띄운다(이슈 #20252, 정지 카드 「수리 세션 띄우기」). 워커가 실패
+    때 띄우는 발사(`merge_worker.launch_repair`)를 그대로 탄다 — 그 브랜치 워크트리·권한 생략·`repair` 묶음 행, 한 이슈에 산 세션은
+    하나(`sessguard.clear_for_launch` — 쉬는 관제소 세션은 멈추고 띄우고, 일하는·사람이 띄운 세션이 있으면 `[머지 수리 보류]` 로
+    남겨 그 세션이 끝난 뒤 tick 이 띄운다)·이슈 로그·알림이 모두 같다. verdict 는 `merge_worker.manual_verdict` 가 되짚는다.
+
+    띄우기 전에 그 행의 수리 상태를 **서버에서 다시 잰다**(화면은 낡았을 수 있다) — `repair_map`(브랜치 착지는 git 으로)의 값이
+    `can_launch` 를 못 넘으면(뒤 요청이 이어받음·이미 머지됨·이미 들어감·고치는 중·경합) 띄우지 않는다. 방금(`REPAIR_FRESH_S`) 띄운
+    수리 세션이 있으면 등록부에 서기 전이라도 띄우지 않고, 두 기기의 동시 누름은 잠금 하나로 줄 세운다 — 둘째 누름이 가드에 막혀
+    `[머지 수리 보류]` 를 남기면 그 세션이 끝난 뒤 tick 이 또 띄운다.
+
+    결과는 발사가 남긴 이슈 로그 줄로 가른다 — `[머지 수리 발사]` 면 머지 큐 그 줄로, `[머지 수리 보류]` 면 그 사유를 말하는
+    화면, 둘 다 없으면(워크트리 없음·발사 실패 — 발사가 알림으로 사유를 보냈다) 그 말을 하는 화면이다."""
+    if not _REPAIR_LOCK.acquire(blocking=False):
+        return _repair_back(rid, "수리 세션을 띄우지 않았다", "다른 화면에서 방금 띄우는 중이다", "머지 큐를 새로 본다")
+    try:
+        return _handle_repair(rid)
+    finally:
+        _REPAIR_LOCK.release()
+
+
+def _handle_repair(rid):
+    try:
+        conn = tracker.connect()
+        try:
+            row = tracker.merge_req(conn, rid)
+            if row is None or row["state"] != "failed":
+                return _repair_back(rid, "수리 세션을 띄우지 않았다", f"큐 {int(rid)} 는 실패 상태가 아니다 — 이미 다시 올렸거나 끝났다",
+                                    "머지 큐를 새로 본다")
+            row = dict(row)
+            rows = tracker.merge_reqs(conn)
+            now = _dt.datetime.now()
+            state = dict(repair_map(conn, rows, now, in_base=branch_in_base).get(int(rid)) or {}, rid=int(rid),
+                         **({"contention": True} if _is_contention(row.get("detail")) else {}))
+            if not can_launch(state) or _fresh_repair(tracker.sessions_for(conn, row["issue_id"]), rid, now):
+                return _repair_back(rid, "수리 세션을 띄우지 않았다", "이미 고치는 중이거나 고칠 것이 없다 — "
+                                    + (repair_text(state) or "뒤 요청이 이어받았거나 이미 들어갔다"),
+                                    "머지 큐를 새로 본다", row["issue_id"])
+            repo = _repo_of(row)
+            meta = merge_worker._halt_meta(conn, repo)
+            sync = (f" {merge_worker.SYNC_HALT} — " in merge_worker._halt_reason(conn, repo)
+                    and bool(meta) and int(meta["issue"]) == int(row["issue_id"]))
+            verdict = merge_worker.manual_verdict(row.get("detail"), merge_worker._held_verdict(conn, row), sync)
+            logs = tracker.logs(conn, row["issue_id"])
+            before = logs[0]["id"] if logs else 0
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, ui.page("머지 큐", ui.alert("수리 세션을 띄우지 못했다", str(e), ""), active="/merge"), ""
+    if verdict is None:
+        return _repair_back(rid, "수리 세션을 띄우지 않았다", "경합 실패는 고칠 것이 없다 — 다른 git 작업과 겹쳤을 뿐이다",
+                            "「재시도」로 다시 올린다", row["issue_id"])
+    merge_worker.launch_repair(row, verdict, row.get("detail") or "")
+    try:
+        conn = tracker.connect()
+        try:
+            new = [e["text"] or "" for e in tracker.logs(conn, row["issue_id"]) if e["id"] > before]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        new = []
+    if any(t.startswith("[머지 수리 발사]") for t in new):
+        return 200, "", f"/merge#lane-{repo}"
+    held = next((t for t in new if t.startswith("[머지 수리 보류]")), "")
+    if held:
+        return _repair_back(rid, "수리 세션을 바로 띄우지 못했다 — 보류로 남겼다", held,
+                            "그 세션이 끝나면 관제소가 띄운다. 기다리지 않으려면 그 세션에 답하거나 끝낸다", row["issue_id"])
+    return _repair_back(rid, "수리 세션을 띄우지 못했다", "워크트리가 없거나 발사가 실패했다 — 사유는 방금 간 알림에 있다",
+                        "이슈에서 세션을 띄우거나 재시도한다", row["issue_id"])
+
+
 def handle_uncertain_clear(rid, _form):
     """확인 불가 풀기 — `POST /merge/<id>/uncertain-clear`(팀 콘솔 P2).
 
@@ -3133,11 +3482,17 @@ def handle_resume(_form, repo=""):
 def _strip_queue(conn):
     """(자동 처리 켜짐, [(저장소 이름, 정지 사유)]) — 콘솔 전체 키(`_halts`)다."""
     auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
-    return auto, [(_repo_label(k), v) for k, v in _halts(conn).items()]
+    return auto, [(name, why) for _key, name, why in halt_lanes(conn)]
+
+
+def halt_lanes(conn):
+    """정지한 저장소 [(줄 키, 이름, 사유)] — `_strip_queue`·`halt_rows` 의 출처에 줄 키를 붙인 것. 메뉴 숫자가 정지를 그 줄의 범위로
+    센다(`menucount.merge_count`, 이슈 #20179 판 3)."""
+    return [(k, _repo_label(k), v) for k, v in _halts(conn).items()]
 
 
 def halt_rows(conn):
-    """정지한 저장소 [(이름, 사유)] — 이슈 화면 「내 차례」 맨 위 정지 행의 재료(이슈 #2344 판단 48). 머지 큐 띠
+    """정지한 저장소 [(이름, 사유)] — 이슈 화면 「내 차례」의 「머지 큐 몫」 층 정지 행의 재료(이슈 #2344 판단 48). 머지 큐 띠
     (`render_strip`)가 정지 배너에 쓰던 것과 같은 출처다."""
     return _strip_queue(conn)[1]
 
@@ -3311,7 +3666,7 @@ def _handle_push_direct(token, repo, form, pending):
     notify.emit("merge" if ok else "merge_fail",
                 (f"⏫ {label} push 완료 — 대기 {count}" if ok
                  else f"⚠ {label} push 실패 — 대기 {count}"),
-                body=detail[:200], url=f"{OPS_SVC_BASE}/merge",
+                body=detail[:200], url=scope.list_url(f"{OPS_SVC_BASE}/merge", repo),
                 **({} if ok else {"prio": 4}),     # 실패는 배너(prio 4), 성공 통지는 기본 우선순위
                 tags=["arrow_double_up"] if ok else ["warning"])
     return 200, _push_direct_result_page(repo, ok, detail, pending), ""
@@ -3395,7 +3750,7 @@ def handle_push(form):
                 f"⏫ 지금 push 세션 발사 — 대기 {count}"
                 + (f" · 강행({reason})" if forced else "")
                 + (" · 게이트 생략" if skip_gate else ""),
-                body=detail[:200], url=f"{OPS_SVC_BASE}/merge",
+                body=detail[:200], url=scope.list_url(f"{OPS_SVC_BASE}/merge", repo),
                 tags=["arrow_double_up"])
     return 200, "", "/merge?pushed=1"
 

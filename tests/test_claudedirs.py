@@ -102,3 +102,11 @@ def test_context_is_thread_local(tmp_path):
         t.start()
         t.join()
     assert seen == [None]
+
+
+def test_project_slug_is_claude_code_rule():
+    """Claude Code 프로젝트 폴더 이름 — 영숫자 밖 글자를 모두 `-` 로(`~` 는 홈으로 편다)."""
+    assert claudedirs.project_slug("/srv/u/git/EdgeSquare") == "-srv-u-git-EdgeSquare"
+    assert claudedirs.project_slug("/srv/u/.claude") == "-srv-u--claude"
+    assert claudedirs.project_slug("/a/b_c.d e") == "-a-b-c-d-e"
+    assert claudedirs.project_slug("~/x") == claudedirs.project_slug(os.path.expanduser("~/x"))

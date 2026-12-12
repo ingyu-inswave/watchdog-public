@@ -78,3 +78,8 @@ venv 는 `~/.watchdog/google/venv` 에 생긴다. 여러 번 돌려도 같다. �
 ```bash
 python3 plugins/google/gapi/gmail.py setup --email <자기 메일> --password <앱 비밀번호>
 ```
+
+`gmail.py send` 와 `reply` 는 사이트 설정 `[plugins.google] mail_signature` 의 서명을 본문 끝(HTML 본문이면 `</body>` 앞)에
+붙인다. `mail_signature_html`(Gmail 웹 서명의 HTML 블록)이 있으면 평문 메일에도 본문을 줄 그대로 감싼 HTML 대체본을 만들어
+그 블록을 붙인다. 비우면 붙이지 않고, 본문 끝에 이미 같은 서명이 있으면 건너뛰며, 한 번만 빼려면 `--no-signature` 를 준다. 설정 파일이
+깨져 서명을 못 읽으면 보내지 않고 멈춘다. 예시는 `site.example.toml` 의 `[plugins.google]` 절이다.

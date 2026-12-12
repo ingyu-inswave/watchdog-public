@@ -31,6 +31,7 @@
 
 서버로 쓰는(GET 아닌) 요청은 모두 `teamsync.remote_first` 를 지나고, 요청은 `teampush.build_request` 가 짓는다."""
 import hashlib
+import html
 import json
 import os
 import re
@@ -162,7 +163,8 @@ def _op_of(req):
 
 def _send_create(conn, iid, op, body):
     """만들기를 보내 새 번호를 받는다 — 서버 행을 새 사본으로 넣고(표지 안) 옛 이슈의 순서(`rank`)와 로컬 프로젝트
-    연결을 잇고, `team_pending.new_id` 를 적어 한 커밋. 실패면 `TeamPromoteBroken`."""
+    연결, 다시 챙길 날 세 칸(이슈 #20147), 처음 이슈 칸 `from_id`(이슈 #20134 — 옛 행의 값을 새 행으로,
+    옛 번호를 가리키던 것은 새 번호로), 누가 바랐나 `asker`(이슈 #20259)를 잇고, `team_pending.new_id` 를 적어 한 커밋. 실패면 `TeamPromoteBroken`."""
     req = teampush.Request("POST", "/issues", json_bytes=body.encode("utf-8"))
     row = _need(_send(conn, req, "팀 이슈 만들기"), "issue", "팀 이슈 만들기")
     new_id = int(row["id"])
@@ -171,6 +173,16 @@ def _send_create(conn, iid, op, body):
         _refuse_if_left(conn)
         teamapply.apply_issue_row(conn, row, ctx=_ctx(conn))
         conn.execute("UPDATE issue SET rank=? WHERE id=? AND rank IS NULL", (old.get("rank"), new_id))
+        # from_id(이슈 #20134)도 내 관제소 칸이다 — 옛 이슈의 처음 쪽은 새 행이 물려받고,
+        # 옛 이슈를 처음 쪽으로 둔 이슈는 새 번호를 가리킨다
+        conn.execute("UPDATE issue SET from_id=? WHERE id=? AND from_id IS NULL", (old.get("from_id"), new_id))
+        conn.execute("UPDATE issue SET from_id=? WHERE from_id=?", (new_id, iid))
+        # 누가 바랐나(이슈 #20259)도 내 관제소 칸이라 받기가 넣은 새 행은 비어 있다 — 옛 행의 값을 잇는다
+        conn.execute("UPDATE issue SET asker=? WHERE id=? AND asker=''", (old.get("asker") or "", new_id))
+        if old.get("wait_since"):
+            # 다시 챙길 날(이슈 #20147 규칙 거)은 내 관제소의 칸이라 서버로는 안 가고 새 번호로 옮긴다. 옛 번호는 봉하는 닫기가 비운다
+            conn.execute("UPDATE issue SET archived_until=?, wait_since=?, wait_note=? WHERE id=?",
+                         (old.get("archived_until"), old["wait_since"], old.get("wait_note") or "", new_id))
         conn.execute("INSERT OR IGNORE INTO issue_project(issue_id, project_id)"
                      " SELECT ?, project_id FROM issue_project WHERE issue_id=?", (new_id, iid))
         conn.execute("UPDATE team_pending SET new_id=? WHERE issue_id=?", (new_id, iid))
@@ -841,15 +853,31 @@ def _secret_rules(values=None):
     return rules
 
 
+# 글이 아닌 첨부의 머리 — 정규식 비밀값 검사는 글에만 뜻이 있다(이슈 #20303: 고객 JPG 바이트가 cli-password 에 맞았다)
+_BINARY_MAGIC = (b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"%PDF", b"PK\x03\x04", b"\x1f\x8b", b"BZh",
+                 b"\xfd7zXZ", b"7z\xbc\xaf", b"Rar!", b"RIFF", b"II*\x00", b"MM\x00*")
+_BINARY_PEEK = 8192                            # NUL 바이트를 찾는 앞부분 — git 의 바이너리 판정과 같은 폭
+
+
+def _is_binary(data):
+    """글이 아닌 바이트인가 — 이미지·PDF·압축 머리로 시작하거나 앞부분에 NUL 이 있다."""
+    return data.startswith(_BINARY_MAGIC) or b"\x00" in data[:_BINARY_PEEK]
+
+
 def _blob_hits(path, rules):
     """파일 하나(리포트 본문·첨부 내용)의 비밀값 걸린 수 → (수, 다 읽었나). 못 읽으면 (0, 참) — 그 파일은 올리기가
-    그 자리에서 막혀 알린다(`_read`)."""
+    그 자리에서 막혀 알린다(`_read`). 바이너리는 훑지 않고 (0, 참), `.html`(리포트)은 이스케이프를 풀고 훑는다 —
+    이스케이프된 자리표시(`&lt;…&gt;`)가 원래 꼴로 돌아가 scrub 패턴의 자리표시 제외를 탄다(이슈 #20303)."""
     try:
         with open(path, "rb") as f:
             data = f.read(AUTO_SCAN_MAX + 1)
     except OSError:
         return 0, True
+    if _is_binary(data):
+        return 0, True
     text = data[:AUTO_SCAN_MAX].decode("utf-8", "replace")
+    if str(path).endswith(".html"):
+        text = html.unescape(text)
     return sum(len(rx.findall(text)) for _name, rx in rules), len(data) <= AUTO_SCAN_MAX
 
 

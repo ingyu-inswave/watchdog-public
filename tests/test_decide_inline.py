@@ -366,8 +366,8 @@ def test_accept_proposals_back_to_flow(conn, monkeypatch):
 
 
 def test_accept_proposals_back_now_marks_refusal(conn, monkeypatch):
-    """리뷰 I2(b) — 지금 화면(`back=now`)에서 보낸 「제안대로」가 하나라도 받아지지 않으면 `/` 가 아니라 `/?nx=refused` 로
-    돌아온다(엔진 `backHere` 는 경로만 견주므로 「돌아왔다」는 그대로, 표식으로 거절을 가른다). 모두 받아지면 그대로 `/`."""
+    """리뷰 I2(b) — 옛 지금 화면(`back=now`)에서 보낸 「제안대로」가 하나라도 받아지지 않으면 `/issues?nx=refused` 로
+    돌아온다(표식으로 거절을 가른다). 모두 받아지면 그대로 `/issues` — 「지금」을 이슈로 합쳤다(#20145 판 2)."""
     import batch
     import decisions as dmod
     import flow
@@ -376,11 +376,11 @@ def test_accept_proposals_back_now_marks_refusal(conn, monkeypatch):
     d1, _d2, d3, d4 = ids
     good = _bulk_fields(conn, [d1])
     _c, obj, loc = dmod.handle_accept_proposals(iid, {"d": good, "back": [flow.NOW_BACK]})
-    assert obj["fail"] == [] and loc == "/"
+    assert obj["fail"] == [] and loc == "/issues"
     _c, obj, loc = dmod.handle_accept_proposals(iid, {"d": [f"{d4}:1"] + _bulk_fields(conn, [d3]),
                                                       "back": [flow.NOW_BACK]})
     assert [f["id"] for f in obj["fail"]] == [d4] and obj["ok"] == [d3]
-    assert loc == "/?nx=refused" == flow.NOW_REFUSED_LOC
+    assert loc == "/issues?nx=refused" == flow.NOW_REFUSED_LOC == flow.FLOW_REFUSED_LOC
     # 이슈 화면 패널의 결정 판(`back=flow`, 이슈 #2344 판 4)도 같은 표식 — 경로는 `/issues` 그대로(다 받은 경우는 아래 시험)
     _c, _o, loc = dmod.handle_accept_proposals(iid, {"d": [f"{d4}:1"], "back": [flow.BACK]})
     assert loc == "/issues?nx=refused" == flow.FLOW_REFUSED_LOC
@@ -600,7 +600,7 @@ def test_decision_area_vars_are_scoped():
     css = ui.CSS
     root = css[css.index(":root{"):css.index("}", css.index(":root{"))]
     assert "--fs-1" not in root and "--ctl" not in root
-    assert ".dz{--ctl:" in css and "--fs-1:15px" in css
+    assert ".dz{--ctl:" in css and "--fs-1:calc(15px * var(--uz, 1))" in css
 
 
 # --- 리뷰 지적 1: 「현 상태 유지」 단추는 모든 화면에서 통과, 맨 번호 답은 400(양 상태 매트릭스) ----------

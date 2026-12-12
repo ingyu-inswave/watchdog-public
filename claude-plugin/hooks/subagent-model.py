@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""PreToolUse 훅(matcher `Agent|Task`) — 모델을 안 적은 subagent 호출에 관제소 설정의 모델을 채운다(이슈 #20339).
+
+**왜 훅인가.** subagent 의 모델은 호출의 `model` 인자 > 정의의 `model:`(`inherit` 도 값으로 친다) >
+`CLAUDE_CODE_SUBAGENT_MODEL` > 부모 모델 차례로 정해진다(2026-12-12 실측). 모델을 안 적은 호출은 세션 모델(대개 opus)을
+물려받아 단순한 옮겨 쓰기까지 비싸게 돈다. 사람이 고른 역할별 모델(설정 화면 「subagent 모델」 카드, `defaults.SPECS` 의
+`subagent.*` 여섯 키)을 이 훅이 호출 입력에 채운다 — 입력의 `model` 은 정의의 `model:` 보다 앞선다(실측).
+
+**하는 일**
+- 호출에 `model` 이 이미 적혀 있으면(빈 글이 아닌 문자열) 손대지 않는다 — 계획서 task 가 정한 opus 같은 이름 있는 모델이 늘 이긴다.
+- `subagent_type` 을 `ROLES` 로 설정 키에 잇는다(비었으면 general-purpose). 표에 없는 종류(Explore·Plan·fork·다른 플러그인
+  에이전트)와 값이 `inherit`(채우지 않음)인 역할은 손대지 않는다.
+- 권한 모드 `auto` 면 채우지 않고 deny 로 되돌린다. 단 훅 없이도 그 모델로 돌 호출은 손대지 않는다 — 정의가 박은 모델
+  (`PLUGIN_DEFS`·`USER_DEFS`)이나, 정의 없는 general-purpose 면 `CLAUDE_CODE_SUBAGENT_MODEL` 이 설정값과 같을 때다.
+  되돌려도 결과가 같아 턴만 버린다(12-12 실측: 정의가 opus 인 셋과 env 가 sonnet 인 general-purpose 가 매번 되돌려졌다) — 사유에 쓸 모델을 적어 「model 을 넣어 다시 불러라」고 한다. auto 모드에서
+  입력을 바꾸면 자동 승인 검사가 판정을 못 내려 호출이 막힌다(실측). 기록 `action` 은 `ask`.
+- 그 밖의 모드는 `updatedInput`(입력 + `model`)만 낸다. `permissionDecision` 은 싣지 않는다 — 권한 판정은 평소대로 간다.
+  기록 `action` 은 `fill`. **이 훅은 어느 모드에서도 `allow` 를 내지 않는다.**
+
+**기록** — 채우거나 되돌릴 때마다 `<관제소 홈>/subagent-model-fills.jsonl` 에 한 줄
+`{"at","session_id","tool_use_id","subagent_type","model","action"}` 을 더한다. subagent 기록의 `meta.json` 이 같은
+`toolUseId` 를 들어 「설정이 채운 호출」을 가를 수 있다. 기록이 실패해도 출력은 그대로다.
+
+**설정 읽기** — 관제소 DB(`WATCHDOG_TRACKER_DB`, 없으면 `<관제소 홈>/tracker.db`)의 `setting` 표를 읽기 전용으로 한 번
+읽는다. 행이 없거나 고를 수 없는 값이면 공장값(`FACTORY`)이다 — `defaults.coerce` 의 select 판정과 같고, 표 셋(`ROLES`·
+`FACTORY`·`LABELS`)이 `defaults.SPECS` 와 같은지는 `tests/test_subagent_model_hook.py` 가 잰다. 트리 모듈(`defaults`)을 싣지
+않는 까닭은 무게다 — 이 훅은 Agent 호출마다 돈다.
+
+**조용히 끝나는 경우**(출력 없이 0) — 환경변수 `WATCHDOG_SUBAGENT_MODEL=off`, 표준입력이 JSON 객체가 아님, 다른 이벤트·도구,
+관제소를 못 찾음(`lib/wdtree.py`), DB 를 못 읽음, 예외. 관제소가 없는 머신에서 세션을 막지 않는다(플러그인 훅 공통 계약).
+그때 그물은 전역 settings `env.CLAUDE_CODE_SUBAGENT_MODEL` 과 정의의 고정 `model:` 이다."""
+import datetime
+import json
+import os
+import sqlite3
+import sys
+import urllib.parse
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import wdtree  # noqa: E402 — 플러그인 lib/ 의 관제소 찾기
+
+TOOLS = ("Agent", "Task")
+INHERIT = "inherit"
+CHOICES = ("sonnet", "opus", "haiku", INHERIT)
+LOG_NAME = "subagent-model-fills.jsonl"
+OFF_ENV = "WATCHDOG_SUBAGENT_MODEL"
+
+# subagent_type → 설정 키. 빈 값은 general-purpose 와 같다(Agent 도구 기본).
+ROLES = {
+    "": "subagent.model_default",
+    "general-purpose": "subagent.model_default",
+    "claude": "subagent.model_default",
+    "code-reviewer": "subagent.model_review",
+    "watchdog:code-reviewer": "subagent.model_review",
+    "watchdog:independent-checker": "subagent.model_check",
+    "watchdog:recipient-checker": "subagent.model_recipient",
+    "ui-ux-expert": "subagent.model_uiux",
+    "qa-expert": "subagent.model_qa",
+}
+# 공장값과 화면 라벨 — `defaults.SPECS` 의 같은 키와 같아야 한다(시험이 잰다).
+FACTORY = {
+    "subagent.model_default": "sonnet",
+    "subagent.model_review": "opus",
+    "subagent.model_check": "opus",
+    "subagent.model_recipient": "sonnet",
+    "subagent.model_uiux": "opus",
+    "subagent.model_qa": "opus",
+}
+# 이 플러그인 정의가 박은 모델(`claude-plugin/agents/*.md` 의 `model:` — 시험이 잰다). auto 모드에서 설정값이 이것과 같으면
+# 되돌려도 결과가 같아 턴만 버리므로 건드리지 않는다.
+PLUGIN_DEFS = {
+    "watchdog:code-reviewer": "opus",
+    "watchdog:independent-checker": "opus",
+    "watchdog:recipient-checker": "sonnet",
+}
+# 저장소 밖 사용자 정의(사용자 설정 자리의 `agents/<이름>.md`, claude-home 이 든다)가 박은 모델 — #20339 가 정한 값이다. 플러그인은
+# 홈 설정 자리를 읽지 않으니(결정 1103.13) 파일 대신 이 표로 안다. 정의를 바꾸면 이 표도 바꾼다 — 어긋나면 auto 모드에서
+# 정의의 모델이 이긴다.
+USER_DEFS = {
+    "code-reviewer": "opus",
+    "ui-ux-expert": "opus",
+    "qa-expert": "opus",
+}
+ENV_DEFAULT = "CLAUDE_CODE_SUBAGENT_MODEL"
+LABELS = {
+    "subagent.model_default": "모델을 안 적은 subagent",
+    "subagent.model_review": "머지 리뷰",
+    "subagent.model_check": "독립 확인",
+    "subagent.model_recipient": "받는 사람 점검",
+    "subagent.model_uiux": "화면 설계",
+    "subagent.model_qa": "반입물 시험",
+}
+
+
+def target(data):
+    """이 훅 입력이 채울 후보면 `(설정 키, subagent_type)`, 아니면 None(순수). 이미 모델을 적은 호출·표에 없는 종류는 None."""
+    if not isinstance(data, dict) or data.get("hook_event_name") != "PreToolUse":
+        return None
+    if data.get("tool_name") not in TOOLS:
+        return None
+    ti = data.get("tool_input")
+    if not isinstance(ti, dict):
+        return None
+    model = ti.get("model")
+    if isinstance(model, str) and model.strip():
+        return None
+    st = ti.get("subagent_type")
+    st = st.strip() if isinstance(st, str) else ""
+    key = ROLES.get(st)
+    return (key, st or "general-purpose") if key else None
+
+
+def without_hook(st, key, env_default):
+    """훅이 손대지 않으면 이 호출이 돌 모델의 별칭(정의 고정값, 정의 없는 기본 역할이면 전역 기본), 모르면 None(순수)."""
+    fixed = PLUGIN_DEFS.get(st) or USER_DEFS.get(st)
+    if fixed:
+        return fixed
+    if key == "subagent.model_default" and isinstance(env_default, str):
+        v = env_default.strip().lower()
+        for alias in ("sonnet", "opus", "haiku"):
+            if v == alias or v.startswith(f"claude-{alias}"):
+                return alias
+    return None
+
+
+def decide(data, settings, env_default=None):
+    """훅 입력(dict, `permission_mode` 칸 포함)과 설정값 `{키: 값}` → `(출력 dict 또는 None, 기록 dict 또는 None)`(순수).
+    `env_default` 는 `CLAUDE_CODE_SUBAGENT_MODEL` 값(auto 모드 건너뛰기 판정에만 쓴다).
+
+    기록은 `subagent_type`·`model`·`action` 셋이고, 시각·세션·호출 id 는 `main` 이 붙인다."""
+    hit = target(data)
+    if hit is None or not isinstance(settings, dict):
+        return None, None
+    key, st = hit
+    model = settings.get(key)
+    if model not in CHOICES or model == INHERIT:
+        return None, None
+    rec = {"subagent_type": st, "model": model}
+    if data.get("permission_mode") == "auto":
+        if without_hook(st, key, env_default) == model:
+            return None, None
+        reason = (f"이 Agent 호출에 model 이 없다. 관제소 설정 「subagent 모델」의 {LABELS[key]}(`{st}`) 값은 {model} 이다. "
+                  f"같은 호출을 model \"{model}\" 을 넣어 다시 불러라(계획서 task 가 opus 를 정했으면 그 값을 넣는다).")
+        return ({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                        "permissionDecisionReason": reason}},
+                dict(rec, action="ask"))
+    return ({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                    "updatedInput": dict(data["tool_input"], model=model)}},
+            dict(rec, action="fill"))
+
+
+def coerce(raw, key):
+    """저장값 → 쓰는 값. 고를 수 없는 값·행 없음은 공장값(`defaults.coerce` 의 select 판정과 같다)."""
+    return raw if raw in CHOICES else FACTORY[key]
+
+
+def read_settings(db_path):
+    """관제소 DB 의 `subagent.*` 여섯 값 `{키: 값}` — 읽기 전용 한 번. 못 열거나 못 읽으면 None(아무것도 안 한다)."""
+    keys = tuple(FACTORY)
+    try:
+        c = sqlite3.connect("file:" + urllib.parse.quote(db_path) + "?mode=ro", uri=True, timeout=1)
+        try:
+            rows = {k: v for k, v in c.execute(
+                f"SELECT key, value FROM setting WHERE key IN ({','.join('?' * len(keys))})", keys)}
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return None
+    return {k: coerce(rows.get(k), k) for k in keys}
+
+
+def db_path(env=None):
+    env = os.environ if env is None else env
+    return env.get("WATCHDOG_TRACKER_DB") or os.path.join(wdtree.wd_home(env), "tracker.db")
+
+
+def log(home, data, rec, now=None):
+    """기록 한 줄을 더한다. 실패는 삼킨다 — 출력을 바꾸지 않는다."""
+    try:
+        at = (now or datetime.datetime.now().astimezone()).isoformat(timespec="seconds")
+        line = {"at": at, "session_id": data.get("session_id") or "", "tool_use_id": data.get("tool_use_id") or "",
+                **rec}
+        with open(os.path.join(home, LOG_NAME), "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def main():
+    if os.environ.get(OFF_ENV, "").strip().lower() == "off":
+        return
+    try:
+        data = json.load(sys.stdin)
+    except Exception:  # noqa: BLE001
+        return
+    if target(data) is None:
+        return
+    if not wdtree.tree():
+        return
+    settings = read_settings(db_path())
+    if settings is None:
+        return
+    out, rec = decide(data, settings, os.environ.get(ENV_DEFAULT))
+    if out is None:
+        return
+    print(json.dumps(out, ensure_ascii=False))
+    sys.stdout.flush()
+    log(wdtree.wd_home(), data, rec)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:  # noqa: BLE001
+        pass
+    sys.exit(0)

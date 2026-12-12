@@ -41,18 +41,25 @@ POST 술어 행(`reg.post_match`, 판 E): 회의록 동작처럼 경로 안에 i
 싣기 전에 표의 술어 행마다 표본 주소를 풀어 겹침을 잰다(`_check_pred_samples`). POST 행은
 `max_bytes=` 로 제 413 상한을 갖는다(int 또는 인자 없는 함수 — `routes.Route.max_bytes`).
 
+다른 뜻의 `repo=` 경로(`reg.scope_skip`, 이슈 #20179 판 6): 화면이 주소 질의 `repo=` 를 제 뜻(첫 저장소 등)으로 읽으면 그 경로 접두를
+등록한다. 사외 길에서는 `repo=` 가 탭이 기억한 보는 저장소라, 이 경로는 핵심 `scope.OTHER_REPO` 처럼 탭 범위를 `wdscope=` 로 싣는다
+(`scope.add_other_repo` 가 넣고, 사외 길 문서의 `<html data-relay-skip>` 이 브라우저에 알린다).
+
+따라가는 화면(`reg.scope_follow`, 이슈 #20183 판 3): 화면이 보는 저장소를 첫 값으로 삼고 고르개의 `wd:scope` 를 들어 따라가면 그 경로와 이름을
+등록한다. 그 화면에는 「이 화면은 저장소를 가리지 않는다」 줄이 서지 않고, 고르개 판 「따라가는 화면: …」 줄에 이름이 든다(`scope.add_follow_screen`).
+
 알림함 기록은 `load_all` 이 아니라 `report` 가 한다. 콘솔은 import 될 때 플러그인을 싣는데,
-pytest 는 테스트 모듈을 모으며 콘솔을 import 하고 그때는 conftest 격리(트래커 DB·ntfy)가 아직
+pytest 는 테스트 모듈을 모으며 콘솔을 import 하고 그때는 conftest 격리(트래커 DB·발송처)가 아직
 걸리지 않는다. 그 자리에서 알리면 실패 한 건이 진짜 알림함과 폰으로 샌다. 그래서 import 때는
 stderr 에만 적고, 알림은 진짜 기동(`console.main`)이 `report` 로 보낸다.
 
-평면 이름: 켜진 플러그인 디렉터리는 sys.path 끝에 얹혀, 안의 모듈을 `import db_page` 처럼
+평면 이름: 켜진 플러그인 디렉터리는 sys.path 끝에 얹혀, 안의 모듈을 `import esq_docs` 처럼
 평면 이름으로 부른다. 2단계에서 핵심의 허용 목록 간선이 옮겨 간 모듈을 이름 그대로 계속
 불러야 점진 이사가 된다. 이름이 겹치면 sys.path 에서 먼저 잡힌 쪽이 조용히 이기므로, 경계
 그물(`tests/test_layer_boundary.py`)이 겹침을 막고 여기서는 실린 모듈이 정말 그 디렉터리
 것인지 잰다(배포 사본에 남은 옛 최상위 파일이 플러그인 모듈을 가리는 사고).
 
-별도 프로세스(watch·subexec)는 `prepare_paths` 로 켠 디렉터리만 sys.path 에 올려 발송처
+별도 프로세스(watch)는 `prepare_paths` 로 켠 디렉터리만 sys.path 에 올려 발송처
 모듈을 import 한다. 등록은 안 한다.
 
 동작 목록(`reg.op`, ⑧)과 프롬프트 조각(`reg.prompt_piece`, ⑨, 판 C): spec 과 조각의 계약은 `ops`·
@@ -87,6 +94,7 @@ import typing
 import config
 import notify
 import routes
+import scope
 import sessionref
 
 PLUGINS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
@@ -115,14 +123,17 @@ def provider_method(slot, name):
     fn = getattr(PROVIDERS.get(slot), name, None)
     return fn if callable(fn) else None
 # 화면 조각(⑦, 판 D) — 자리 이름 → [(플러그인, fn)]. fn(**ctx) -> html. 자리는 이 목록만 연다.
-FRAGMENT_SLOTS = ("infra.row",
-                  "infra.hub",      # 이슈 #1051: `/infra` 화면 타일 바로 뒤 카드(워크스페이스) — fn() -> html
-                  "infra.body",     # 판 C: 점검 카드 뒤 머신·슬롯 카드 — fn(snap, host) -> html
+FRAGMENT_SLOTS = ("infra.row",     # `ui.kv_row` 행(들)을 낸다 — 현황 점검 탭이 「슬롯 · 서버」 판으로 싼다(이슈 #20163) — fn(host) -> html
+                  "infra.hub",      # 이슈 #1051: 현황 점검 탭 오른쪽 열 맨 위 판(워크스페이스) — fn() -> html
+                  "infra.body",     # 판 C: 현황 점검 탭 오른쪽 열의 판(카드) 하나 — 기계·슬롯 — fn(snap, host) -> html
                   # 판 G: 이슈 상세 채팅 카드 — fn(token, iid) -> (html, 빈 카드 이름). 이름이 비지
                   # 않으면 이슈 상세의 빈 카드 묶음으로 간다. 값이 글이 아니라 `fragment_results` 로 읽는다.
                   "issue.chat_card",
                   "batch.footer",      # 이슈 #1051: 배치 화면 맨 아래 줄 — fn() -> html
-                  "now.tokens",        # 이슈 #1214: 지금 화면 토큰 — fn(place) -> html, place 는 "head"(머리 칩 줄)·"card"(폰 토큰 카드). 빈 글이면 그 자리가 통째로 빠진다
+                  # 이슈 #1214: 옛 「지금」 화면 토큰 칩 — fn(place) -> html, place 는 "head"·"card". 그리는 화면은 없다(#20145 판 2).
+                  # 남기는 까닭: 개인 계정 플러그인이 아직 이 자리에 등록하고, 이름이 빠지면 `fragment` 가 ValueError 로 그 플러그인
+                  # 싣기를 깬다. 개인 쪽 등록을 먼저 걷은 뒤에 이 이름을 지운다(#20192).
+                  "now.tokens",
                   # 이슈 #1327 결정 31: 다음 할 일의 「계정」 갈래 — fn() -> [{"name", "href", "why", "p5", "p7", "switch_href"}].
                   # `why` 는 "relogin"(재로그인, 기본·모르는 값) | "limit"(5시간·7일 80% 문턱, #2349), `p5`·`p7` 은 쓴 비율 정수
                   # (모르면 None), `switch_href` 는 계정 전환 확인 날 경로(없으면 ""). 값이 글이 아니라 `fragment_results` 로
@@ -152,7 +163,11 @@ FRAGMENT_SLOTS = ("infra.row",
                   # 간격을 지키지 않는다 — 15분 간격으로 뒤에서 새로 받기, 겹쳐 걸지 않기, 실패 뒤에도 15분 쉬기가 모두 플러그인 몫이다.
                   # `fragment_results` 를 거치지 않고 `statusbar._acct` 가 직접 부른다. 등록된 함수 하나라도 예외를 내면 칸과 상자가 통째로
                   # 「못 읽음」이다. 등록이 없거나 빈 목록이면 계정 칸과 상자가 빠진다
-                  "statusbar.accounts")
+                  "statusbar.accounts",
+                  # 이슈 #20149: 설정 「도메인으로 열기」 카드의 옮기는 차례 — fn(domain, direct) -> `<li>…</li>` 글(없으면 ""). `domain` 은 끝 `/`
+                  # 없는 도메인 주소, `direct` 는 직접 주소로 연 화면이면 True. 도메인이 지금 열릴 때만 부른다. 첫 걸음(앱 깔기) 뒤, 「사람이
+                  # 여는 주소」 걸음 앞에 선다
+                  "settings.domain")
 FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
 # 화면 보기(이슈 #2348 판 3) — 코어 화면 → [View](나눔 단추 순서). 플러그인은 `VIEW_SCREENS` 의 화면에만 더한다.
 # `RESERVED_VIEWS` 는 코어가 그리는 보기 이름이라 플러그인이 못 쓴다. 보기 `render` 계약:
@@ -194,7 +209,7 @@ TEAM_PLUGINS = ("edgesquare",)
 class Page:
     """플러그인 라우트 한 행 — 경로(정확 또는 접두) 하나와 페이지 함수.
 
-    페이지 함수는 `fn(path, params, token=...) -> (code, body, ctype)` 다(`db_page.handle` 꼴).
+    페이지 함수는 `fn(path, params, token=...) -> (code, body, ctype)` 다(`dbb_page.page` 꼴).
     GET 의 params 는 쿼리, POST 는 폼 본문이고 둘 다 `urllib.parse.parse_qs` 결과다. ctype 이
     None 이면 body 는 HTML 화면이다. GET 의 body 가 바이트 조각을 내는 이터레이터면 콘솔이
     헤더를 보낸 뒤 조각마다 흘려 보낸다(스트림 — SSE 등). **조각은 줄(이벤트) 단위로 끊어 낸다** — 사외 길 요청이면
@@ -217,13 +232,15 @@ class Page:
 @dataclasses.dataclass(frozen=True)
 class MenuItem:
     """`ui.SUBNAV[group]` 의 `after` 바로 뒤에 들어갈 항목과 그 화면의 `g` 단축키 글자.
-    `after` 가 None 이면 맨 앞이다(판 E) — 하단 탭은 그 그룹 서브탭의 첫 칸(`ui.group_root`)으로 간다."""
+    `after` 가 None 이면 맨 앞이다(판 E) — 하단 탭은 그 그룹 서브탭의 첫 칸(`ui.group_root`)으로 간다.
+    `tab` 은 하단 탭 칸에만 쓰는 짧은 이름이다(이슈 #20191) — 빈 값이면 `label` 그대로다(`ui.tab_label`)."""
     group: str
     path: str
     label: str
     icon: str
     after: str
     hotkey: str
+    tab: str = ""
 
 
 class LinkItem(typing.NamedTuple):
@@ -263,6 +280,8 @@ class Reg:
         self.schemas = []       # [(sql, on_issue_delete)] — ④ 표(판 G)
         self.settings = []      # [(spec, group)] — ⑥ 설정 항목(판 G)
         self.page_scripts = []  # [web/ 아래 파일 이름] — 전 화면 스크립트(판 G)
+        self.scope_skips = []   # [앱 경로 접두] — `repo=` 를 다른 뜻으로 읽는 경로(이슈 #20179 판 6)
+        self.scope_follows = []  # [(앱 경로, 이름)] — 보는 저장소를 따라가는 화면(이슈 #20183 판 3)
 
     def get(self, path, fn):
         self.pages.append(_page("GET", path, fn, "html"))
@@ -324,8 +343,11 @@ class Reg:
             raise ValueError(f"접두는 / 로 시작하고 / 로 끝나는 두 글자 이상이어야 한다: {path_prefix!r}")
         self.pages.append(_page("GET", path_prefix, fn, "html", kind="prefix"))
 
-    def menu(self, group, path, label, icon, *, after, hotkey):
-        self.menus.append(MenuItem(group, path, label, icon, after, hotkey))
+    def menu(self, group, path, label, icon, *, after, hotkey, tab=""):
+        """`tab` — 하단 탭 칸에 설 짧은 이름(이슈 #20191). 폰 하단 탭 칸은 폭 390 에서 54px 라 「Claude 계정」처럼 긴
+        이름은 칸에 안 든다. 드로어·서브탭·화면 제목은 `label` 그대로다. `hotkey=""` 는 공장값 없는 칸이다(이슈 #20183 —
+        쓰는 사람이 `/keys` 에서 글자를 준다)."""
+        self.menus.append(MenuItem(group, path, label, icon, after, hotkey, tab))
 
     def link(self, link_id, label, url, *, hotkey=""):
         """드로어 바로가기(이슈 #1051). site.toml `[[links]]` 뒤에 등록 순서대로 선다. 꼴과 글자
@@ -472,6 +494,31 @@ class Reg:
         if name in self.page_scripts:
             raise ValueError(f"전 화면 스크립트가 겹친다: {name}")
         self.page_scripts.append(name)
+
+    def scope_skip(self, path_prefix):
+        """`repo=` 질의를 다른 뜻으로 읽는 경로 접두(이슈 #20179 판 6 — 예: `/<화면>?repo=<첫 저장소>`). 사외 길에서 보는 저장소는
+        주소의 `repo=` 가 탭의 기억이라, 이 경로는 핵심 `scope.OTHER_REPO` 처럼 탭 범위를 `wdscope=` 로 싣고 제 `repo=` 는 탭 범위로 읽지 않는다.
+        접두는 `/` 로 시작하고 `/` 로 끝나지 않는 앱 경로이고(그 아래 경로 포함) 따라가는 세 화면이 아니다(`scope.check_prefix`).
+        넣는 곳은 `scope.add_other_repo`."""
+        scope.check_prefix(path_prefix)
+        if any(p == path_prefix or p.startswith(path_prefix + "/") for p, _ in self.scope_follows):
+            raise ValueError(f"따라가는 화면 아래 경로를 repo= 를 다른 뜻으로 읽는 경로로 못 둔다: {path_prefix}")
+        if path_prefix in self.scope_skips:
+            raise ValueError(f"접두가 겹친다: {path_prefix}")
+        self.scope_skips.append(path_prefix)
+
+    def scope_follow(self, path, label):
+        """보는 저장소를 따라가는 화면(이슈 #20183 판 3) — 화면이 첫 값을 보는 저장소(`ui.peek`·`ui.scope`)로 정하고 고르개의 `wd:scope` 를
+        들어 따라가는 것은 화면 몫이고, 등록은 그 사실을 셸에 알린다: 「이 화면은 저장소를 가리지 않는다」 줄을 걷고, 고르개 판 「따라가는 화면」
+        줄에 `label` 을 더한다. 경로는 `scope.check_prefix` 를 지나고 이 플러그인의 `scope_skip` 접두 아래가 아니다. 넣는 곳은 `scope.add_follow_screen`."""
+        scope.check_prefix(path)
+        if not (isinstance(label, str) and label.strip()):
+            raise ValueError(f"따라가는 화면 이름이 비었다: {path}")
+        if scope.other_repo(path) or any(path == p or path.startswith(p + "/") for p in self.scope_skips):
+            raise ValueError(f"repo= 를 다른 뜻으로 읽는 경로는 따라가는 화면이 못 된다: {path}")
+        if path in (p for p, _ in self.scope_follows):
+            raise ValueError(f"따라가는 화면이 겹친다: {path}")
+        self.scope_follows.append((path, label.strip()))
 
     def prompt_piece(self, name, fn):
         """프롬프트 조각(⑨). 계약은 `prompt_pieces.check` — 여기서는 같은 플러그인 안의 겹침만 거절한다."""
@@ -703,6 +750,8 @@ class Host:
     check_settings(entries) · add_settings(entries) : 설정 항목 묶음(⑥, `[(spec, group)]`)을 검사 /
         넣는다(판 G — `defaults.check_specs`·`add_specs`).
     add_scripts(pairs) : 전 화면 스크립트 `[(자산 이름 줄기, 본문)]` 을 넣는다(판 G — `ui.add_page_script`).
+    add_scope_skips(prefixes) : `repo=` 를 다른 뜻으로 읽는 경로 접두(`reg.scope_skip`)를 넣는다 — 기본은 `scope.add_other_repo`(이슈 #20179 판 6).
+    add_scope_follows(path, label) : 따라가는 화면 하나(`reg.scope_follow`)를 넣는다 — 기본은 `scope.add_follow_screen`(이슈 #20183 판 3).
     context : 콘솔 문맥(이름 → 함수 딕셔너리) — `load_all` 이 `CONSOLE_CTX` 에 더한다(판 G). 기본은 빈 딕셔너리."""
     route: object
     tables: dict
@@ -733,6 +782,8 @@ class Host:
     check_settings: object = _settings_check
     add_settings: object = _settings_add
     add_scripts: object = _scripts_add
+    add_scope_skips: object = None
+    add_scope_follows: object = None
     context: dict = dataclasses.field(default_factory=dict)
 
 
@@ -812,7 +863,7 @@ def load_all(host, *, plugins_dir=None, env=None, configured=...):
 def prepare_paths(env=None, plugins_dir=None):
     """켠 플러그인 디렉터리를 sys.path 끝에 얹고 돌려준다(이름 순). 등록은 안 한다.
 
-    별도 프로세스(watch·subexec)가 플러그인 안 모듈을 평면 이름으로 import 하는 길이다.
+    별도 프로세스(watch)가 플러그인 안 모듈을 평면 이름으로 import 하는 길이다.
     찾는 곳·켤 목록은 `load_all` 과 같다. 못 찾은 이름과 못 쓰는 디렉터리는 조용히 건너뛴다 —
     그 보고는 콘솔이 `load_all` 로 한다. 실린 모듈이 가려지는지 재는 `_check_shadow` 도 안 돈다 —
     별도 프로세스는 경로만 있으면 된다."""
@@ -831,7 +882,7 @@ def load_headless(kinds, env=None, plugins_dir=None):
 
     batch·merge-worker·remind·calsync·watch 는 별도 프로세스라 콘솔의 `load_all` 이 넣은 것을
     못 본다. 발송처는 `notify._dispatch` 가, 배치 잡은 `batch.run_due` 가, tick 은 `tick.main` 이
-    필요할 때 부른다. 동작(`"ops"`)은 subexec 가, 프롬프트 조각(`"pieces"`)은 배치 잡과 함께 `batch.run_due` 가
+    필요할 때 부른다. 동작(`"ops"`)은 동작을 쓰는 별도 프로세스가, 프롬프트 조각(`"pieces"`)은 배치 잡과 함께 `batch.run_due` 가
     (머지 워커에서는 `prompt_pieces.issue_chat` 이 처음 불릴 때) 부른다. 표(`"schema"`, 판 G)는 플러그인 표를
     쓰는 콘솔 밖 프로세스(calsync)가 부른다. 알림 해소 판정(`"resolvers"`, 이슈 #2355)은 거두기 쓸기(`retract.sweep`)를
     도는 tick 이 `tick.HEADLESS` 로 싣는다. 플러그인은 프로세스당 한 번 싣고(`_HEADLESS`), 종류마다 한 번 넣는다
@@ -978,6 +1029,7 @@ def _load_one(host, name, d):
         _backups_check(reg.backups, host.backups)
         _retention_check(reg.retentions, host.retentions)
         _views_check(name, reg.views, host.views)
+        _scope_check(reg)
         schemas = [(name, sql, hook) for sql, hook in reg.schemas]
         host.check_schema(schemas)
         host.check_settings(reg.settings)
@@ -1014,8 +1066,41 @@ def _load_one(host, name, d):
     host.add_schema(schemas)
     host.add_settings(reg.settings)
     host.add_scripts(scripts)
+    _scope_skips_add(host, reg.scope_skips)
+    _scope_follows_add(host, reg.scope_follows)
     _APPLIED.update((name, k) for k in HEADLESS_KINDS)
     return Result(name, "loaded", path=d)
+
+
+def _scope_skips_add(host, prefixes):
+    """`reg.scope_skip` 접두를 넣는다 — 형식은 `Reg.scope_skip` 이 이미 쟀다. Host 가 자리를 주지 않으면 `scope.add_other_repo`.
+    빼는 길은 없다 — 플러그인은 기동 때 한 번 실리므로 `scope._PLUGIN_OTHER` 는 줄지 않는다. 다시 싣기·끄기를 기동 밖에서 열면 여기서 함께 뺀다."""
+    add = host.add_scope_skips
+    for p in prefixes:
+        (add or scope.add_other_repo)(p)
+
+
+def _scope_check(reg):
+    """`scope_follow`·`scope_skip` 을 넣기 전에 이미 실린 것(핵심 `OTHER_REPO`·다른 플러그인의 skip·follow)과 겹치는지 잰다 — 넣는 자리
+    (`_scope_follows_add`)는 `_load_one` 의 try 밖이라 거기서 터지면 이 플러그인만 끄지 못하고 콘솔 기동이 깨진다(판 3 리뷰 Important)."""
+    for path, _ in reg.scope_follows:
+        if scope.other_repo(path):
+            raise ValueError(f"repo= 를 다른 뜻으로 읽는 경로는 따라가는 화면이 못 된다: {path}")
+        if scope.follow_screen(path) and path not in (p for p, _ in scope.plugin_follow()):
+            raise ValueError(f"따라가는 화면 아래 경로가 겹친다: {path}")
+        if path in (p for p, _ in scope.plugin_follow()):
+            raise ValueError(f"따라가는 화면이 겹친다: {path}")
+    for p in reg.scope_skips:
+        if any(f == p or f.startswith(p + "/") or p.startswith(f + "/") for f, _ in scope.plugin_follow()):
+            raise ValueError(f"따라가는 화면과 repo= 를 다른 뜻으로 읽는 경로가 겹친다: {p}")
+
+
+def _scope_follows_add(host, pairs):
+    """`reg.scope_follow` 의 (경로, 이름)을 넣는다 — Host 가 자리를 주지 않으면 `scope.add_follow_screen`. 빼는 길은 `_scope_skips_add` 와 같은
+    까닭으로 없다."""
+    add = host.add_scope_follows
+    for path, label in pairs:
+        (add or scope.add_follow_screen)(path, label)
 
 
 def _check_shadow(d):

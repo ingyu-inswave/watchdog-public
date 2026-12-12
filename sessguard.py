@@ -42,6 +42,8 @@ LEASE_ALERT_S = 180
 # 끊는다. 예산이 바닥나면 다음 정지를 보내지 않고 거절해, 답이 끊겨 알림 없이 「못 물어봄」이 되는 일을 막는다.
 # `claude stop` 한 번은 예산이 자르지 못한다(실측 0~1초, 상한은 `dispatch._stop_now` 의 15초).
 RELAY_STOP_BUDGET_S = 10
+# 넘기는 중 표식(이슈 #20300 새 세션으로 넘어가기)이 선 동안 다른 시작·깨우기가 받는 거절 사유.
+RELAY_MARK_WHY = "새 세션으로 넘기는 중 — 끝나면 다시 한다"
 
 
 class RegistryError(Exception):
@@ -83,14 +85,18 @@ def proc_start(pid):
 
 
 def registry_rows(read_start=None, broken=None):
-    """레지스트리의 **산** 세션 — [{sid, bg, pid, status, status_at, started_at, waiting_for, sock, cwd, kind, spare}].
+    """레지스트리의 **산** 세션 — [{sid, bg, pid, proc_start, status, status_at, started_at, waiting_for, sock, cwd, kind, spare}].
     폴더가 없으면 빈 목록, 있는데 못 읽으면 RegistryError.
+
+    `proc_start` 는 읽을 때 잰 `/proc` 시작 시각 글이고 못 읽었으면 빈 글이다 — 프로세스를 끝내는 쪽(이슈 #20300)이 죽이기
+    직전 다시 재어 견준다(다르면 pid 를 재사용한 남의 프로세스다).
 
     `status_at` 은 등록부의 `statusUpdatedAt`(그 상태가 된 시각, epoch 밀리초)이고 없거나 깨졌으면 0 이다 —
     이슈 상세 머리 줄과 세션 칸이 「쉬는 중 · N분째」를 이 값 하나로 잰다(이슈 #1487 결정 7·21).
     `started_at` 은 `startedAt`(이 프로세스에서 세션이 선 때, epoch 밀리초 — 이어 띄우면 그때다)이고 없거나 깨졌으면 0 이다(이슈 #20111).
     `waiting_for` 는 등록부의 `waitingFor`(`status` 가 `waiting` 일 때 무엇을 기다리나 — 권한 요청이면 `permission prompt`, 2.1.337
     실측)이고 없으면 빈 글이다(이슈 #20020). `cwd` 는 세션이 지금 도는 폴더이고 없으면 빈 글이다(이슈 #20028).
+    `name` 은 세션 이름(관제소가 띄운 세션은 `#<이슈> …`)이고 없으면 빈 글이다 — 닫힌 임시 조수의 늦은 세션을 이름으로 찾는다(이슈 #20111).
     `kind` 는 `bg`(백그라운드)·`interactive`(사람 터미널), `spare` 는 데몬이 미리 띄워 둔 예비 프로세스 표식이다(이슈 #20052). 예비도
     여기서는 빼지 않는다 — 일을 막 받은 세션을 죽은 것으로 세면 가드가 둘째 세션을 띄운다. 숨기는 것은 `sessionlist` 몫이다.
 
@@ -141,11 +147,11 @@ def registry_rows(read_start=None, broken=None):
                 at[k] = int(r.get(k) or 0)
             except (TypeError, ValueError):
                 at[k] = 0
-        out.append({"sid": sid, "bg": str(r.get("jobId") or sid[:8]), "pid": pid,
+        out.append({"sid": sid, "bg": str(r.get("jobId") or sid[:8]), "pid": pid, "proc_start": start,
                     "status": str(r.get("status") or ""), "status_at": at["statusUpdatedAt"], "started_at": at["startedAt"],
                     "waiting_for": str(r.get("waitingFor") or ""),
                     "sock": str(r.get("messagingSocketPath") or ""), "cwd": str(r.get("cwd") or ""),
-                    "kind": str(r.get("kind") or ""), "spare": r.get("spare") is True})
+                    "kind": str(r.get("kind") or ""), "spare": r.get("spare") is True, "name": str(r.get("name") or "")})
     return out
 
 
@@ -179,7 +185,7 @@ def describe(live):
     return ", ".join(f'{s["bg"]}({"일하는 중" if s["busy"] else "쉬는 중"})' for s in live)
 
 
-def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, stop=None, alert=None):
+def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, stop=None, alert=None, relay_ok=False):
     """이 이슈에 세션을 시작하거나 깨워도 되나 — Verdict.
 
     caller 는 시작·깨우기의 당사자(이어 깨울 세션, 인계를 부른 세션)의 bg id 다 — 자기는
@@ -198,13 +204,19 @@ def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, st
     정지가, 그 정지를 보낸 지 60초가 지나도 안 멎었으면 알림이, 관제소 밖 옛 세대면 180초가
     지났을 때 알림만 이 호출에서 나갈 수 있다. `now`·`stop`·`alert` 는 그
     정리에 그대로 넘어가는 인자다. 레지스트리 조회(`registry`)는 호출 때 풀어서
-    (`registry or registry_rows`) 테스트의 monkeypatch 가 따라온다."""
+    (`registry or registry_rows`) 테스트의 monkeypatch 가 따라온다.
+
+    넘기는 중 표식(`tracker.relay_active`, 이슈 #20300 새 세션으로 넘어가기)이 서 있으면 잠금 판정 앞에서
+    `RELAY_MARK_WHY` 로 거절한다 — 끄고 띄우는 사이의 틈에 다른 입구(자동 발사·깨우기·조수 시작)가 세션을 띄우지 않게.
+    넘기는 일 자신만 `relay_ok=True` 로 지나간다. 300초 넘게 안 바뀐 표식은 낡은 것이라 막지 않는다."""
     registry = registry or registry_rows
     resolve_leases(conn, iid=iid, registry=registry, stop=stop, alert=alert, now=now)
     try:
         rows = registry()
     except RegistryError as e:
         return Verdict(False, f"세션 레지스트리를 못 읽었다 — {e}", error=str(e))
+    if not relay_ok and tracker.relay_active(conn, iid):
+        return Verdict(False, RELAY_MARK_WHY)
     leases = tracker.leases_open(conn, iid)
     lease = leases[-1] if leases else None
     if lease and not (wake and caller and caller == lease["new_bg"]):

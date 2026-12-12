@@ -198,3 +198,14 @@ def test_before_retry_parts():
     assert "— pytest 보통보다 13% 느림" in text(h)
     h = merge_lane.before_html("EdgeSquare", halted=False, band=None, host="", pace="", merged_id=12)
     assert text(h) == "같은 브랜치의 머지 기록 있음(큐 12) — 빈 머지 커밋 걱정"
+
+
+def test_hosts_of_pcrun_gate_names_the_pc(monkeypatch):
+    import pcs
+    monkeypatch.setattr(merge_lane.statusline_merge, "host_label", lambda n: "hp")
+    monkeypatch.setattr(config, "dash_machine_names", lambda: {})
+    monkeypatch.setattr(config, "MERGE_REPOS", {"a": {"remote": {"client": "bin/pc-run", "args": []},
+                                                       "gate": ["bin/claude-test"]}})
+    pcs.write_state(config.PCS_STATE_PATH, [{"name": "tw", "ssh": "local"}, {"name": "pc-b", "ssh": "u@h"}], 1)
+    h = merge_lane.hosts_of("a")
+    assert h["short"] == "pc-b" and h["fallback"] == "원격이 안 되면 hp 로컬 한 번"

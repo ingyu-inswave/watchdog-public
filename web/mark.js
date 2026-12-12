@@ -62,13 +62,13 @@
     var pn=el.closest('[data-pane=detail] [data-panel]');
     return pn&&/^\d+$/.test(pn.getAttribute('data-panel')||'')?pn:null;
   }
-  /* 셸이 다는 질의 둘(칸 `wdslot`, 셸 아님 `desk` — 이슈 #20088)을 뺀 질의. 남으면 그 주소가 레일 없는 칸 문서로 열린다. 나머지는 글자까지 그대로다 */
+  /* 셸이 다는 질의(칸 `wdslot`, 셸 아님 `desk` — 이슈 #20088, 단계 칸 `wdstage`·껍데기 `stage` — 이슈 #20200)를 뺀 질의. 남으면 그 주소가 레일 없는 칸 문서로 열린다. 나머지는 글자까지 그대로다 */
   function query(){
-    var q=location.search.slice(1).split('&').filter(function(s){return s&&!/^(wdslot|desk)(=|$)/.test(s);}).join('&');
+    var q=location.search.slice(1).split('&').filter(function(s){return s&&!/^(wdslot|desk|wdstage|stage)(=|$)/.test(s);}).join('&');
     return q?'?'+q:'';
   }
   /* 마크의 화면 주소. 패널 안 자리면 `#sel=issue-<번호>` 를 붙여 새로 연 화면(세션의 capture shot, 서버 캡처)이
-     첫 행이 아니라 그 이슈의 패널을 열게 한다(web/flow.js init). 쿼리가 아니라 해시인 것은 쿼리가 하나라도 붙은
+     그 이슈의 패널을 열게 한다(web/flow.js init). 쿼리가 아니라 해시인 것은 쿼리가 하나라도 붙은
      `/issues` 는 서버가 흐름 화면이 아니라 옛 목록을 그리기 때문이다(console.py `/issues` 갈래).
      이슈의 정보 면이면 `#info` 를 붙인다 — 표지 없는 주소는 산 세션이 있으면 대화 면으로 넘어가(`talkview.INFO_GO_JS`) 다른 화면이 열린다. */
   function markPath(scope){
@@ -122,7 +122,7 @@
     if(v)snd.setAttribute('aria-pressed','true');else snd.removeAttribute('aria-pressed');
     snd.setAttribute('aria-label',v?'화면 마킹':'화면 보내기');
     snd.setAttribute('data-tip',t);snd.title=t;
-    if(ic)ic.textContent=v?'ads_click':'photo_camera';
+    if(ic)ic.textContent=v?'ads_click':'screenshot_monitor';
   }
   function setMode(v){
     on=v;tog.setAttribute('aria-pressed',v?'true':'false');tog.classList.toggle('on',v);

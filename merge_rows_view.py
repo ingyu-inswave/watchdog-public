@@ -12,7 +12,7 @@
 - 몸통이 없으면(조각 — 4초·30초 받기) 빈 자리 `data-mpbody="0"` 를 싣는다. `web/merge_band.js` 가 같은 `data-mpkeep` 의
   옛 몸통을 **상태 서명(`data-mpsig`)이 같을 때만** 옮겨 심고(판 1 리뷰 Minor ③ — 상태가 바뀐 행에 옛 단추를 남기지
   않는다), 처음 나타났거나 서명이 바뀐 행이면 이 안내가 그대로 선다.
-- 줄 행도 같은 꼴(`id="lane-<키>"`)이다. 한 DOM 이 두 배치를 쓴다 — 컨테이너 860 이상은 칸 다섯(`.mq-cells`)이 표처럼
+- 줄 행도 같은 꼴(`id="lane-<키>"`)이다. 한 DOM 이 두 배치를 쓴다 — 컨테이너 860 이상은 칸 일곱(`.mq-cells`)이 표처럼
   서고 꼬리·「차례 N」이 숨는다. 그 아래는 칸이 숨고 꼬리(세 줄까지)가 선다(`web/mq.css`).
 - j/k 는 목록 행만(판단 41) — 절마다 `<div class="mq-list" data-rows>`, 줄 절에는 `data-rows` 가 없다.
 
@@ -23,12 +23,18 @@ import ui
 # 상태 여섯(판단 6) + 머지 뒤 작업(줄, 판단 34 — 차례 기다림과 같은 아이콘) + 전부 보기의 취소 행.
 ICON = {"run": "progress_activity", "queue": "schedule", "post": "schedule", "wait": "priority_high",
         "halt": "pause_circle", "fail": "warning", "ok": "check_circle", "off": "delete_outline",
-        "unc": "warning", "fix": "build", "fixw": "schedule", "fixh": "schedule"}
+        "unc": "warning", "fix": "progress_activity", "fixw": "schedule", "fixh": "schedule",
+        "stop": "report_problem"}
 # 딕트 룩업이라 소스 스캔이 못 본다 — `icon_scan._constant_icons` 가 이 표를 읽는다.
 # 색 클래스 — 머지 뒤 작업은 차례 기다림과 같은 흐림이다. 그 밖은 kind 이름 그대로(`k-<kind>`).
 # 확인 불가(판 2)는 실패와 같은 색 — 손댈 것이다. 수리 중은 도는 중 색, 기다리는 수리는 차례 색이다(이슈 #20030·#20040).
-KCLASS = {"post": "queue", "unc": "fail", "fix": "run", "fixw": "queue", "fixh": "queue"}
-CELL_HEAD = ("줄", "지금", "차례", "머지 게이트", "배치 게이트", "내보내기")
+# 도는 중·수리 중 아이콘은 `ui.icon` 이 돌린다(이슈 #20252) — 수리 중도 「수리 중」 알약과 같은 도는 아이콘이다.
+# 지금 선 줄의 도는 행(`stop`, 이슈 #20179 판단 84)은 정지 색이다.
+KCLASS = {"post": "queue", "unc": "fail", "fix": "run", "fixw": "queue", "fixh": "queue", "stop": "halt"}
+CELL_HEAD = ("줄", "지금", "차례", "머지 게이트", "배치 게이트", "내보내기", "오늘 머지", "오늘 정지")
+_HEAD_RIGHT = ("차례", "오늘 머지")   # 수 칸 — 머리도 오른쪽(`.r`)
+# 머리 풍선 글(시안 r1 — 「오늘 정지」는 지난 정지라 지금 상태와 헷갈리지 않게)
+_HEAD_TITLE = {"오늘 정지": "오늘 서 있었던 횟수와 시간 — 지금 상태는 「지금」 칸"}
 
 
 def _k(kind):
@@ -107,7 +113,7 @@ def _cell_now(cell):
 
 
 def lane_html(lane, body=None):
-    """줄 행 하나 — 같은 단추 + template 꼴, `id="lane-<키>"`. 칸 다섯은 860 이상에서, 꼬리·「차례 N」은 그 아래에서
+    """줄 행 하나 — 같은 단추 + template 꼴, `id="lane-<키>"`. 칸 일곱은 860 이상에서, 꼬리·「차례 N」은 그 아래에서
     선다."""
     key = f'lane-{lane["key"]}'
     cells = lane.get("cells") or {}
@@ -126,19 +132,24 @@ def lane_html(lane, body=None):
             + f'<span class="mq-c r num">{q}</span>'
             + ''.join(f'<span class="mq-c{cls}" title="{ui.esc(cells.get(k, "—"))}">'
                       f'<span class="tx">{ui.esc(cells.get(k, "—"))}</span></span>'
-                      for k, cls in (("gate", " num"), ("batch", ""), ("out", " num")))
+                      for k, cls in (("gate", " num"), ("batch", ""), ("out", " num"), ("today_merged", " r num"),
+                                     ("today_halts", " num")))
             + '</span>'
             + f'<span class="mq-tm num">차례 {q}</span></button>'
             + '<template class="mq-sheet">' + sheet_head(f"{label} 줄 · {word}", tail)
             + _body(key, body) + '</template></div>')
 
 
-def lanes_section(lanes, bodies=None):
-    """줄 절 — 저장소마다 한 행. `data-rows` 를 달지 않는다(판단 41 — j/k 는 목록 행만)."""
+def lanes_section(lanes, bodies=None, title="줄", doc=""):
+    """줄 절 — 저장소마다 한 행. `data-rows` 를 달지 않는다(판단 41 — j/k 는 목록 행만). 보는 저장소를 고르면 `title` 이
+    「<이름> 줄」이고 `doc` 은 머리 오른쪽 「머지·배포 정본」 링크 주소(접두 없는 콘솔 경로 — 빈 글이면 링크가 없다, 이슈 #20179 판단 63)."""
     bodies = bodies or {}
     right = ' class="r"'
-    head = "".join(f'<span{right if h == "차례" else ""}>{h}</span>' for h in CELL_HEAD)
-    return ('<section class="mq-sec" data-sec="lanes"><div class="mq-sec-h">줄</div>'
+    tip = {h: ' title="' + ui.esc(t) + '"' for h, t in _HEAD_TITLE.items()}
+    head = "".join(f'<span{right if h in _HEAD_RIGHT else ""}{tip.get(h, "")}>{h}</span>' for h in CELL_HEAD)
+    link = (f'<a class="mq-doc" href="{ui.esc(ui.url(doc))}"{ui.tip("이 저장소의 머지 게이트·배포·시점 정본 절로 간다")}>'
+            f'{ui.icon("description")}머지·배포 정본</a>') if doc else ""
+    return (f'<section class="mq-sec" data-sec="lanes"><div class="mq-sec-h">{ui.esc(title)}{link}</div>'
             f'<div class="mq-lanehead" aria-hidden="true">{head}</div>'
             + "".join(lane_html(ln, bodies.get(f'lane-{ln["key"]}')) for ln in lanes)
             + '</section>')

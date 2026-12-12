@@ -11,6 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import inbox              # noqa: E402
 import issues             # noqa: E402
 import tracker            # noqa: E402
 import ui                 # noqa: E402
@@ -116,14 +117,13 @@ def test_e3_8_quickdone_form_still_posts_state_with_token():
 
 # ── E3-14 /issues 폰 — 빠른등록 접이 + 칩 줄 가로 스크롤 ────────────────────
 
-def test_e3_14_issues_page_folds_quick_form_and_home_does_not():
+def test_e3_14_issues_page_has_no_folded_quick_add():
     """상태별 쪽의 접힌 빠른등록은 새 이슈 판으로 갈음했다(이슈 #2344 판 3, 대응표: 빠른등록 → 새 이슈 판) — 폰 첫 화면을
-    밀지 않는다는 E3-14 의 뜻은 판이 닫힌 채 서는 것으로 지킨다(`#new`·누름에만 선다). 홈의 펼친 카드는 그대로다."""
+    밀지 않는다는 E3-14 의 뜻은 판이 닫힌 채 서는 것으로 지킨다(`#new`·누름에만 선다). 홈의 펼친 카드(`quick_form`)는 옛 「지금」
+    화면과 함께 걷었다(이슈 #20235)."""
     html = issues.render_issues_page("TOK")
     assert "quickfold" not in html
     assert '<form id="new" class="ni"' in html and 'class="ni on"' not in html   # 판은 닫힌 채 낸다
-    assert '<div class="card"><form action="/issues/new"' in issues.quick_form("TOK", "/")
-    assert "quickfold" not in issues.quick_form("TOK", "/")
 
 
 def test_e3_14_state_chips_row_scrolls_on_phone():
@@ -136,7 +136,7 @@ def test_e3_14_state_chips_row_scrolls_on_phone():
 # ── E3-22 빠른등록 버튼 라벨 ────────────────────────────────────────────────
 
 def test_e3_22_quick_buttons_keep_words_whole():
-    html = issues.quick_form("TOK", "/")
+    html = inbox.throw_form("TOK")          # 빠른등록(`issues.quick_form`)은 걷었고(이슈 #20235) 같은 단추 줄은 던지기 상자가 쓴다
     assert '<div class="btns qbtns">' in html
     css = ui.CSS
     q = _block(css, ".qbtns .btn{")

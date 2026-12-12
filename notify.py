@@ -62,12 +62,32 @@ KINDS = ("watch_fail", "watch_ok", "blocked", "session_end", "chain_done",
          "dispose",
          # 권한 요청 폰 답(이슈 #1992). **요구**다 — 사람이 승인·거절해야 세션이 이어 간다.
          "perm_ask",
+         # 권한 요청을 자동으로 승인했다(이슈 #20151). 할 일은 없지만 NOTICE_KINDS 에 넣지 않는다 — 통지면 기본 설정에서 낮
+         # 묶음의 건수로만 남아 무엇을 승인했는지 사람이 못 본다.
+         "perm_auto",
          # 팀 사본 동기화(이슈 #2294 판 C) — 남이 나를 담당으로 정했다·내 보낼 칸 줄이 막혔다·내 답이 졌다.
          # **요구**다 — 넘어온 이슈를 맡거나 막힌 줄·진 답을 사람이 봐야 끝난다.
          "team",
          # 팀 서버 연결(이슈 #2294 판 D) — 판 거절(426)·토큰 거절(401)에 들어선 순간 한 건. **요구**다 — 사람이 콘솔을
          # 갱신하거나 토큰을 바꿔야 끝난다. NOTICE_KINDS 에 넣지 않는다.
          "team_link",
+         # 다시 챙길 날 아침 08:30(이슈 #20147). **요구**다 — 그 이슈를 닫거나 날짜를 다시 잡아야 끝난다. NOTICE_KINDS 에 넣지 않는다.
+         "recheck",
+         # 일 끝남(이슈 #20134 판 B) — 사람이 청한 일의 마지막 막는 것이 닫혔다. **요구**다 — 통지면 기본 설정
+         # (`phone_notice=hold`)에서 폰에 안 가고 알림 배지에도 안 남는데, 승인 20134.7 답 3 은 「폰을 울리고 배지에도 선다」다.
+         "work_done",
+         # 계정 자동 전환·한도로 선 세션 깨우기(이슈 #20275). 둘 다 **통지**다 — 알림 자체로 일이 끝나서 NOTICE_KINDS 에 넣는다.
+         "acct_switch", "limit_wake",
+         # 계정 자동 전환 실패·하루 상한(이슈 #20275 최종 리뷰 I4). **요구**다 — 자동 전환이 멈췄으니 사람이 계정을 봐야
+         # 세션이 안 선다. 통지(`acct_switch`)면 기본 설정(`phone_notice=hold`)에서 폰에도 배지에도 안 간다. NOTICE_KINDS 에 넣지 않는다.
+         "acct_switch_fail",
+         # 한도 알림 카드의 소리 차례(이슈 #20290, 설계서 4.1) — 모든 계정 한도·관제소가 안 깨움·로그인 끊김 재로그인·「내 손이
+         # 필요」. **요구**다 — 사람이 계정을 바꾸거나 대화에서 보내야 끝난다. 조용한 고쳐 쓰기는 통지 `limit_wake` 로 낸다(둘 다 표지
+         # `wd.acct`). NOTICE_KINDS 에 넣지 않는다.
+         "acct_limit",
+         # 예약 발송 실패(이슈 #20289, 시안 판단 15). **요구**다 — 사람이 그 글을 다시 보내거나 고쳐야 끝난다. 보냄은 알리지 않는다
+         # (흐름 표지로만 보인다). NOTICE_KINDS 에 넣지 않는다.
+         "sched_fail",
          "briefing", "other")
 
 # 알림 두 갈래 — **통지**(일어난 일)와 **요구**(사람이 할 일이 남은 것).
@@ -95,7 +115,7 @@ KINDS = ("watch_fail", "watch_ok", "blocked", "session_end", "chain_done",
 # 분류는 **화이트리스트**다 — 목록 밖은 전부 요구다. 아무도 분류 안 한 새
 # 종류가 배지와 폰에서 조용히 사라지는 쪽이 더 나쁜 고장이라, 모르면 사람을 부른다.
 NOTICE_KINDS = ("merge", "session_end", "watch_ok", "chain_done",
-                "push_resume", "merge_resume", "decision_resume")
+                "push_resume", "merge_resume", "decision_resume", "acct_switch", "limit_wake")
 
 URGENT = 5          # 이 우선순위부터 조용시간을 관통한다
 KEEP_DAYS = 30      # 보존 = dedup 창(둘이 어긋나면 되살아나는 알림이 생긴다)
@@ -116,7 +136,7 @@ DEFAULTS = {"quiet_from": "22:00", "quiet_to": "07:30", "min_prio": 1,
             "phone_notice": "hold", "digest_at": ("12:00", "18:00")}
 
 # 종류별 받는 방식(이슈 #1236, 개인 모드만) — 설정 `notify.deliver` 의 값 네 가지. 빈 값(설정 없음)은 「중요도대로」다.
-# 폰 ntfy 는 중요도로 울림을 가른다(4~5 배너, 3 소리, 2 무음) — 그래서 배너·소리는 보내는 note 의 중요도만 바꾼다.
+# 폰 알림은 중요도로 울림을 가른다(4~5 배너, 3 소리, 2 무음) — 그래서 배너·소리는 보내는 note 의 중요도만 바꾼다.
 DELIVER_MODES = ("banner", "sound", "digest", "off")
 DELIVER_PRIO = {"banner": 4, "sound": 3}
 
@@ -204,9 +224,9 @@ def digest_kinds(pref):
 CLI_KINDS = {"": "other", "done": "report_done", "ask": "report_ask"}
 
 # 폰 알림 갈래(이슈 #20072) — note 의 `cls` 다섯 가지. 받는 쪽(웹 푸시 플러그인)이 낱장·맨 위 카드를 가르는 근거다.
-# 게이트·받는 방식·중요도 판정은 이 갈래를 안 본다 — note 에 키가 더 실릴 뿐이다(ntfy·디스코드는 모르는 키를 무시한다).
+# 게이트·받는 방식·중요도 판정은 이 갈래를 안 본다 — note 에 키가 더 실릴 뿐이다(웹 푸시·디스코드는 모르는 키를 무시한다).
 # 해소를 시스템이 아는 할 일 — 폰에서 낱장·소리, 맨 위 카드가 센다(이슈 #20072 판단 2)
-TODO_KINDS = ("merge_fail", "blocked", "decision", "perm_ask", "report_ask", "watch_fail")
+TODO_KINDS = ("merge_fail", "blocked", "decision", "perm_ask", "report_ask", "watch_fail", "recheck")
 REPLY_MIN = 15      # 사람이 그 이슈 세션에 글을 보낸 뒤 이 분 안에 온 `other` 알림은 「내 글에 온 답」이다(판단 6)
 
 
@@ -222,7 +242,7 @@ def phone_class(kind, prio, *, explicit, reply):
         return "reply"
     if explicit in ("banner", "sound"):
         return "loud"
-    if (kind in NOTICE_KINDS or kind in ("other", "notice_digest", "quiet_digest")
+    if (kind in NOTICE_KINDS or kind in ("other", "notice_digest", "quiet_digest", "perm_auto")
             or (kind == "batch" and prio <= 3)):
         return "info"
     return "check"
@@ -257,10 +277,21 @@ def _reply_to_me(conn, issue_id, at):
         return False
 
 
-def _slot(cls, nid, issue_id):
-    """note 표지 — 할 일은 `n<id>`(= `seq`), 내 글에 온 답은 `wd.talk.<이슈>`, 나머지는 `i<id>`. 행 번호가 없으면 None."""
+# 한도 알림 카드(이슈 #20290) — 이 넷은 갈래와 상관없이 표지 `wd.acct` 하나를 고쳐 쓴다(한 판에 카드 하나, 시안 판단 29).
+ACCT_KINDS = frozenset({"acct_switch", "acct_switch_fail", "limit_wake", "acct_limit"})
+ACCT_TAG = "wd.acct"
+# 그 카드의 소리 표지 — note `tags` 에 실린다. `acct_limit` 은 이 표지가 있을 때만 폰을 울리고(`plugins/webpush/wpsend.py` 가
+# 주소에 `wds=1` 을 단다), 표지 없는 `acct_limit` 은 울린 판의 조용한 고쳐 쓰기다(낮 묶음이 아니라 폰 카드를 조용히 갈아 끼운다).
+ACCT_SOUND_TAG = "wd.sound"
+
+
+def _slot(cls, nid, issue_id, kind=""):
+    """note 표지 — 계정 한도 종류(`ACCT_KINDS`)는 `wd.acct`, 할 일은 `n<id>`(= `seq`), 내 글에 온 답은 `wd.talk.<이슈>`, 나머지는
+    `i<id>`. 행 번호가 없으면 None."""
     if nid is None:
         return None
+    if kind in ACCT_KINDS:
+        return ACCT_TAG
     if cls == "todo":
         return f"n{nid}"
     if cls == "reply":
@@ -365,12 +396,13 @@ def _refs_text(refs):
 
 
 def _seen(conn, dedup, at, *, sent_only=False):
+    # 모듈 밖 호출이 하나 있다 — `workspan._send_end` 가 emit 전에 같은 판정으로 막는다(원장 중복 행 막기). 뜻을 바꾸면 함께 본다.
     if not dedup:
         return False
     since = (datetime.datetime.fromisoformat(at)
              - datetime.timedelta(days=KEEP_DAYS)).isoformat(timespec="seconds")
     # **보낸 것만 '이미 알렸다'로 친다.** 발송이 실패한 행(gate='' 인데 sent=0)
-    # 까지 세면 재시도가 영영 막힌다 — ntfy 가 잠깐 죽은 사이의 알림이 통째로
+    # 까지 세면 재시도가 영영 막힌다 — 발송처가 잠깐 죽은 사이의 알림이 통째로
     # 사라지는 길이다(2026-08-21 test_wake_quiet_decisions_publish_failure_retries
     # 가 잡았다, 이슈 #404 Task 10 전엔 옛 4h 재알림 그물의 동명 테스트였다).
     # 게이트에 막힌 행은 사람이 그렇게 정한 것이라 기본은 dedup 에 센다.
@@ -458,7 +490,10 @@ def _backoff(conn, kind, title, prio, at, issue_id=None):
     return gap < BACKOFF_MIN[n - 1]
 
 
-SUPPRESS_REASONS = ("superseded",)   # 호출부가 스스로 판단해 접는 사유
+# 호출부가 스스로 판단해 접는 사유 — `seen` 은 그 이슈 대화 면을 보는 중이라 결정 카드가 화면에 이미 열린 새 결정이다
+# (이슈 #20173, `batch.push_new_decision`). 사람이 고른 게이트처럼 거두기·폰 상태 카드(`retract.SYSTEM_GATES`)에 넣지 않는다 —
+# 떠나면 미룬 알림이 따로 나간다.
+SUPPRESS_REASONS = ("superseded", "seen")
 
 # 보내지 않았어도 「알렸다」(True)로 치는 사유 — 같은 이슈·같은 제목 알림이 이미 닿아 사람이 보러 온다.
 # False 면 `pushed` 일 때만 알림 시각을 찍는 호출부(결정 깨우기)가 tick 마다 다시 보낸다.
@@ -484,7 +519,7 @@ def register_sinks(pairs):
 
 
 def register_sink(name, send):
-    """플러그인이 발송처를 하나 더 등록한다(`ntfy`). 같은 이름을 다른 함수로 다시 넣으면 거절."""
+    """플러그인이 발송처를 하나 더 등록한다(`webpush`). 같은 이름을 다른 함수로 다시 넣으면 거절."""
     register_sinks([(name, send)])
 
 
@@ -558,7 +593,7 @@ def _load_plugin_sinks():
     """켠 발송처가 표에 없을 때 한 번만 플러그인 발송처를 싣는다. 실패는 삼킨다 — 발송은 안 막힌다.
 
     콘솔은 시작할 때 `plugin_registry.load_all` 이 등록하므로 여기는 안 탄다. batch·merge-worker·
-    remind·calsync·watch 같은 별도 프로세스가 이 길로 `ntfy` 를 얻는다(순환 import 를 피해 함수 안에서)."""
+    remind·calsync·watch 같은 별도 프로세스가 이 길로 플러그인 발송처를 얻는다(순환 import 를 피해 함수 안에서)."""
     global _SINKS_LOADED
     if _SINKS_LOADED:
         return
@@ -575,7 +610,7 @@ def preload_sinks():
 
     지연 등록은 첫 발송 때 플러그인 `plugin.py` 를 디스크에서 읽어 이미 실린 `plugin_registry.Reg` 에 넣는다. 그 사이에
     배포가 파일을 덮으면 새 플러그인이 옛 `Reg` 를 만나 등록이 깨지고 그 프로세스는 끝까지 발송처를 잃는다(2026-12-04
-    머지 워커: 자기 배포 뒤 `'Reg' object has no attribute 'sink_clear'` → 「등록 안 된 발송처: ntfy」). 배포를 거칠 수
+    머지 워커: 자기 배포 뒤 `'Reg' object has no attribute 'sink_clear'` → 「등록 안 된 발송처: <이름>」). 배포를 거칠 수
     있는 프로세스(머지 워커)는 진입점에서 이걸 불러, 실린 모듈과 같은 판의 플러그인을 쥔 채 일한다."""
     if any(n not in _SINKS for n in enabled_sinks()):
         _load_plugin_sinks()
@@ -615,11 +650,13 @@ def _sink_fail(name):
     return f"{name}: 발송 실패"
 
 
-LINKS_KEY = "relay.links"   # 콘솔 `setting` 키 — `outside` 면 알림 주소를 사외 주소로 바꾼다(`defaults.SPECS` 가 같은 이름을 든다)
 # 사외 길 스위치·주인 키 — 정본은 여기고 `relay_client.K_ENABLED`·`K_OWNER` 가 이 값을 잇는다(알림 한 건이 무거운 `relay_client`
-# 를 싣기 전에 세 키를 한 번에 읽게 — 이슈 #20014)
+# 를 싣기 전에 두 키를 한 번에 읽게 — 이슈 #20014)
 RELAY_ENABLED_KEY = "relay.enabled"
 RELAY_OWNER_KEY = "relay.owner_login"
+# 알림·링크 물러서기(이슈 #20219 판 3) — 지금 쓰는 자리(`relayreach` 가 쓴다)와 팀 서버 사내 주소(`relay_client` 가 쓴다)
+RELAY_REACH_KEY = "relay.reach"
+RELAY_LAN_KEY = "team.lan_url"
 
 
 def _ro_settings(*keys):
@@ -659,24 +696,55 @@ def outside_note(note, *, base, outside):
     return out
 
 
-def _outside_pair():
-    """알림 주소를 바꿔야 하면 `(콘솔 주소, 사외 주소)`, 아니면 `None`.
+def _reach_rung(raw):
+    """칸 `relay.reach` 글의 `rung`(`domain`·`lan`·`direct`) — 칸이 없거나 JSON 이 아니거나 셋 밖이면 `domain`(지금 그대로)."""
+    import json
+    try:
+        rung = json.loads(raw).get("rung") if raw else None
+    except (ValueError, AttributeError):
+        return "domain"
+    return rung if rung in ("lan", "direct") else "domain"
 
-    `relay.links == "outside"` 이고 `relay.enabled` 가 켜졌고 사외 주소가 설 때만 — 어느 프로세스든 DB·사이트 설정만 읽는다.
-    `relay_client` 는 무거워(`notify` 를 import 하는 쪽이라 맨 위 import 는 순환이다) 옵트인했을 때만 싣는다.
-    설정은 알림 한 건에 한 번만 연다 — 세 키를 한 번에 읽고 주인 아이디를 `outside_base` 에 넘긴다(이슈 #20014)."""
-    rows = _ro_settings(LINKS_KEY, RELAY_ENABLED_KEY, RELAY_OWNER_KEY)
-    if rows.get(LINKS_KEY, "").strip().lower() != "outside":
-        return None
+
+def _outside_pair(reach=True):
+    """알림 주소를 바꿔야 하면 `(콘솔 주소, 바꿀 주소)`, 아니면 `None`.
+
+    「도메인으로 열기」(`relay.enabled`)가 켜졌고 바꿀 주소가 설 때만 — 어느 프로세스든 DB·사이트 설정만 읽는다.
+    `reach` 가 참이면 칸 `relay.reach`(`relayreach` 가 30초마다 재어 바뀔 때만 쓴다)의 단을 따른다 — 차례는 셋이다.
+    `domain`(칸이 없거나 꼴이 틀려도 이것) → `https://<팀 서버>/c/<아이디>`, `lan` → `<team.lan_url>/c/<아이디>`(사내 주소가
+    안 서면 도메인으로 내려간다), `direct` → `None`(콘솔 주소 그대로). **`reach=False` 는 단을 보지 않고 늘 도메인 주소다** —
+    `domain_base` 가 쓴다(설치기가 처리기에 도메인을 `--domain` 으로 박으니 사내 주소가 거기 들어가면 안 된다).
+    `relay_client`·`relayreach` 는 무거워(`notify` 를 import 하는 쪽이라 맨 위 import 는 순환이다) 옵트인했을 때만 싣는다.
+    설정은 알림 한 건에 한 번만 연다 — 네 키를 한 번에 읽고 주인 아이디를 `outside_base` 에 넘긴다(이슈 #20014)."""
+    rows = _ro_settings(RELAY_ENABLED_KEY, RELAY_OWNER_KEY, RELAY_REACH_KEY, RELAY_LAN_KEY)
     try:
         import relay_client
         if not relay_client.is_on(rows.get(RELAY_ENABLED_KEY)):
             return None
-        outside = relay_client.outside_base(owner=rows.get(RELAY_OWNER_KEY, ""))
+        owner = rows.get(RELAY_OWNER_KEY, "")
+        rung = _reach_rung(rows.get(RELAY_REACH_KEY)) if reach else "domain"
+        if rung == "direct":
+            return None
+        if rung == "lan":
+            import relayreach
+            lan = relayreach.lan_base(rows.get(RELAY_LAN_KEY, ""), owner)
+            if lan:
+                return (config.OPS_SVC_BASE, lan)
+        outside = relay_client.outside_base(owner=owner)
     except Exception as e:  # noqa: BLE001 — 주소 바꾸기가 알림을 막으면 안 된다
-        print(f"[notify] 사외 주소를 못 지었다 — 사내 주소로 보낸다: {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"[notify] 알림 주소(도메인·사내)를 못 지었다 — 직접 주소로 보낸다: {type(e).__name__}: {e}", file=sys.stderr)
         return None
     return (config.OPS_SVC_BASE, outside) if outside else None
+
+
+def domain_base():
+    """「도메인으로 열기」가 켜져 있고 도메인 주소가 서면 그 주소(`https://<팀 서버>/c/<아이디>`, 끝 `/` 없음), 아니면 빈 값.
+
+    알림의 링크와 같은 잣대(`_outside_pair`)지만 **물러서지 않는다**(`reach=False`) — 사내·직접 단이어도 늘 도메인 주소다.
+    `bin/install-console-app` 이 이것을 데스크톱 처리기에 `--domain` 으로 박기 때문이다. 설정은 읽기만 한다
+    (이슈 #20149)."""
+    pair = _outside_pair(reach=False)
+    return pair[1] if pair else ""
 
 
 def outside_links(note):
@@ -690,7 +758,7 @@ def _dispatch(note):
     """켠 발송처 모두에 보낸다. 하나라도 성공이면 True(sent=1). 테스트는 이 함수를 바꾼다.
 
     실패로 끝나면 첫 사유를 `note[ERR_KEY]` 에 적는다(위 `ERR_KEY` 주석) — 사외 주소로 바꿔 보내도 사유는 부른 쪽 note 에 적는다.
-    `relay.links=outside` 면 발송처엔 주소를 바꾼 사본이 간다(`outside_note`)."""
+    「도메인으로 열기」가 켜져 있고 도메인 주소가 서면 발송처엔 주소를 바꾼 사본이 간다(`outside_note`)."""
     orig = note
     note = outside_links(note)
     ok, first = False, ""
@@ -744,8 +812,8 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     이슈 #20072)이고, 있을 때만 `actions`(아래), `url_auto`(부른 쪽이 주소를 안 줘 `url` 을 이슈 화면으로 채웠다는 표시), 원장 행이
     있으면 `seq`·`slot`(`_send_row`)이 더 실린다. 발송처는 모르는 키를 무시한다.
 
-    `actions` 는 알림 단추 목록(ntfy 액션 꼴 dict — home 인프라 감시의 복구 단추)이다. 주면(빈 목록 포함) note 의
-    `"actions"` 키로 실린다 — ntfy 는 그 단추만 싣고(빈 목록이면 단추 없음), 다른 발송처는
+    `actions` 는 알림 단추 목록(`view` 꼴 dict — 결정 보기·권한 요청 같은 열기 단추)이다. 주면(빈 목록 포함) note 의
+    `"actions"` 키로 실린다 — 웹 푸시는 그 가운데 `view` 단추만 싣고(빈 목록이면 단추 없음), 다른 발송처는
     무시한다. 원장 행에는 들어가지 않는다. 빈 목록도 「단추 없음」이라는 뜻이라 `is not None` 으로 가른다.
 
     suppress 는 **호출부가 스스로 접는 사유**다(예: 완주 알림이 대신 갔다).
@@ -840,13 +908,13 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
 def _send_row(conn, nid, note, *, issue_id=None):
     """적재된 행 하나를 발송하고 결과를 그 행에 적는다 — 성공이면 sent=1, 실패면 첫 사유.
 
-    행 번호가 있으면 note 에 표지 `seq`(`n<행 id>`)를 싣는다(이슈 #2354) — ntfy 발송처가 `sequence_id` 로 옮겨,
+    행 번호가 있으면 note 에 표지 `seq`(`n<행 id>`)를 싣는다(이슈 #2354) — 웹 푸시 발송처가 푸시 `tag` 로 옮겨,
     해소된 뒤 거두기(`retract.sweep`)가 같은 값으로 그 알림을 가리킨다. 다른 발송처는 모르는 키를 무시한다.
     note 에 갈래 `cls` 가 있으면 표지 `slot` 도 싣는다(`_slot`, 이슈 #20072) — 행 번호가 없으면 안 싣는다."""
     if nid is not None:
         note["seq"] = f"n{nid}"
     if note.get("cls"):
-        slot = _slot(note["cls"], nid, issue_id)
+        slot = _slot(note["cls"], nid, issue_id, note.get("kind", ""))
         if slot:
             note["slot"] = slot
     ok = _dispatch(note)
@@ -981,7 +1049,7 @@ def sink_health(conn, now=None):
 
 def prune(conn, days=KEEP_DAYS, now=None):
     """보존 초과 삭제. 읽음 여부와 무관하다 — 미확인을 남기면 알림함이 못 쓰게
-    된다(1차 전달은 폰 ntfy 고, 여기는 놓친 것을 되찾는 자리다). 지워진 알림의
+    된다(1차 전달은 폰 푸시고, 여기는 놓친 것을 되찾는 자리다). 지워진 알림의
     읽음 행(`notification_read`)도 같이 치운다."""
     at = now or _now()
     cut = (datetime.datetime.fromisoformat(at)

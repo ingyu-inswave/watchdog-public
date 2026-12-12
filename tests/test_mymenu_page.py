@@ -14,10 +14,11 @@ import config  # noqa: E402
 import menu_days  # noqa: E402
 import mymenu  # noqa: E402
 import mymenu_page  # noqa: E402
+import tracker  # noqa: E402
 import ui  # noqa: E402
 
 OFF = "/zz-off"
-ST_OK = {"state": "ok", "days": {"/": 30, "/issues": 29, OFF: 4}, "lo": "2026-10-29", "hi": "2026-11-27",
+ST_OK = {"state": "ok", "days": {"/docs": 30, "/issues": 29, OFF: 4}, "lo": "2026-10-29", "hi": "2026-11-27",
          "at": "2026-11-28 09:32", "err": None}
 ROW = r'<li class="mm-row[^"]*" data-p="([^"]+)"'
 
@@ -67,7 +68,7 @@ def _tag(html, needle):
 
 def test_zero_slots_lights_settings_and_lists_every_screen_once(page):
     html = page()
-    assert html.startswith('<!doctype html><html lang="ko"><meta')                 # 0칸 — 표식 없음
+    assert html.startswith('<!doctype html><html lang="ko" data-theme=')                 # 0칸 — 표식 없음
     assert re.search(r'<a class="ditem sub on" href="/settings"', html)              # 판단 55 뒷절·75 — 설정 줄이 켜진다
     rows = re.findall(ROW, html)
     assert sorted(rows) == sorted(_population()) and len(rows) == len(set(rows))
@@ -85,7 +86,7 @@ def test_empty_draft_hides_list_parts_and_shows_empty_state(page):
     html = page(("/issues",))
     assert " hidden" in _tag(html, 'class="mm-empty"') and " hidden" not in _tag(html, 'data-list="mine"')
     assert " hidden" in _tag(html, 'data-when="fresh"') and " hidden" not in _tag(html, 'data-when="cleared"')
-    assert ("폰 하단 탭은 지금·작업·기록·인박스·시스템이 된다." in html)
+    assert ("폰 하단 탭은 작업·기록·인박스·시스템이 된다." in html)       # 「지금」은 이슈로 합쳤다(#20145 판 2)
 
 
 def test_empty_draft_hides_mine_column_head(page):
@@ -98,10 +99,10 @@ def test_empty_draft_hides_mine_column_head(page):
 
 
 def test_chosen_rows_in_saved_order_and_off_row_named_by_path(page):
-    html = page(("/issues", OFF, "/"))
-    assert html.startswith('<!doctype html><html lang="ko" class="mine">')
+    html = page(("/issues", OFF, "/docs"))
+    assert html.startswith('<!doctype html><html lang="ko" class="mine" data-theme=')
     mine = _mine(html)
-    assert re.findall(r'data-p="([^"]+)"', mine) == ["/issues", OFF, "/"]
+    assert re.findall(r'data-p="([^"]+)"', mine) == ["/issues", OFF, "/docs"]
     off_tag = _tag(mine, f'data-p="{OFF}"')
     off = mine[mine.index(f'data-p="{OFF}"'):]
     assert 'class="mm-row off"' in off_tag and "플러그인 꺼짐" in off and f'<span class="mm-lb">{OFF}</span>' in off
@@ -110,19 +111,33 @@ def test_chosen_rows_in_saved_order_and_off_row_named_by_path(page):
     assert 'data-g="/issues"' in on_tag and 'data-gl="작업"' in on_tag and 'data-label="이슈"' in on_tag
     assert re.search(r'data-i="\d+"', on_tag) and 'data-days="29"' in on_tag
     rest = html[html.index('data-card="rest"'):]
-    assert 'data-p="/issues"' not in rest and 'data-p="/"' not in rest
+    assert 'data-p="/issues"' not in rest and 'data-p="/docs"' not in rest
     assert ">2칸 · 꺼짐 1<" in html and 'title="꺼진 화면은 칸 수와 폰 하단 탭에서 세지 않는다"' in html
     assert re.search(r'<a class="ditem sub tfold on" href="/settings/menu"[^>]*data-edit="1"', html)   # 판단 55
     pv = _preview(html)
-    assert re.findall(r'<li[^>]*data-pv="([^"]+)"', pv) == ["/issues", "/"]                # 꺼진 칸은 건너뛴다
+    assert re.findall(r'<li[^>]*data-pv="([^"]+)"', pv) == ["/issues", "/docs"]            # 꺼진 칸은 건너뛴다
     assert "data-p=" not in pv                                                      # data-p 는 행만 — 한 경로 한 요소
-    assert all(html.count(f'data-p="{p}"') == 1 for p in ("/issues", OFF, "/"))
-    assert "이슈" in pv and "지금" in pv and 'class="mm-mn"' in pv and "메뉴" in pv
+    assert all(html.count(f'data-p="{p}"') == 1 for p in ("/issues", OFF, "/docs"))
+    assert "이슈" in pv and "문서" in pv and 'class="mm-mn"' in pv and "메뉴" in pv
+
+
+def test_stored_root_is_dropped_not_an_off_row(page):
+    """옛 「지금」(`/`)이 저장값에 남아 있어도 읽을 때 버린다(#20145 판 2) — 다시 켜질 화면이 아니라 「플러그인 꺼짐」 행이 아니다."""
+    c = tracker.connect()
+    try:
+        tracker.setting_set(c, mymenu.KEY, json.dumps(["/", "/merge"]))
+        saved = mymenu.load(c)
+    finally:
+        c.close()
+    assert saved == ["/merge"]
+    html = page(tuple(saved))
+    assert 'data-p="/"' not in html and 'class="mm-row off"' not in html
+    assert re.findall(r'data-p="([^"]+)"', _mine(html)) == ["/merge"]
 
 
 def test_only_off_row(page):
     html = page((OFF,))
-    assert html.startswith('<!doctype html><html lang="ko"><meta')                 # 서는 칸 0 — 메뉴는 0칸
+    assert html.startswith('<!doctype html><html lang="ko" data-theme=')                 # 서는 칸 0 — 메뉴는 0칸
     assert ">0칸 · 꺼짐 1<" in html and f'data-p="{OFF}"' in html
     pv = _preview(html)
     assert re.findall(r'<li[^>]*data-pv="([^"]+)"', pv) == [] and 'class="mm-mn"' in pv
@@ -150,11 +165,11 @@ def test_emptied_group_keeps_hidden_head_and_list(page):
 
 
 def test_cut_line_after_fourth_standing(page):
-    html = page(("/", OFF, "/issues", "/decisions", "/infra", "/merge"))
+    html = page(("/docs", OFF, "/issues", "/decisions", "/infra", "/merge"))
     seq = re.findall(r'data-p="([^"]+)"|(mm-cut)', _mine(html))
-    assert [a or b for a, b in seq] == ["/", OFF, "/issues", "/decisions", "/infra", "mm-cut", "/merge"]
+    assert [a or b for a, b in seq] == ["/docs", OFF, "/issues", "/decisions", "/infra", "mm-cut", "/merge"]
     assert "폰 하단 탭은 여기까지 · 아래는 폰 메뉴 시트 바닥" in _mine(html)
-    assert "mm-cut" not in _mine(page(("/", OFF, "/issues", "/decisions", "/infra")))  # 서는 칸 넷이면 점선 없음
+    assert "mm-cut" not in _mine(page(("/docs", OFF, "/issues", "/decisions", "/infra")))  # 서는 칸 넷이면 점선 없음
 
 
 @pytest.mark.parametrize("state,note,cell", [
@@ -261,7 +276,7 @@ def test_css_contract():
 def test_sessions_is_not_a_candidate_even_if_saved(page):
     """이슈 #2417 판단 3 — `/sessions` 는 「도구 모두」 전용이라 고치기 화면 후보에 없다. 저장값에 있어도 「내 메뉴」에 안 선다."""
     assert any(p == "/sessions" for p, *_ in ui.drawer_items("/issues", "이슈"))     # 모집단에는 있다
-    html = page(mine=("/", "/issues", "/sessions"))
+    html = page(mine=("/docs", "/issues", "/sessions"))
     rest = html[html.index('data-card="rest"'):]
     assert 'data-p="/sessions"' not in rest
     assert 'data-p="/sessions"' not in _mine(html)

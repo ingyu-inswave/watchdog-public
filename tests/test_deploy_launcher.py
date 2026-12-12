@@ -40,7 +40,7 @@ def _home(tmp_path, installed=None):
     return home
 
 
-def _run(tmp_path, home, run_ssh="localhost"):
+def _run(tmp_path, home, run_ssh="localhost", extra_env=None):
     """두 블록을 임시 SRC 와 주어진 HOME 에서 돌린다."""
     src = tmp_path / "src"
     (src / "bin").mkdir(parents=True)
@@ -52,8 +52,9 @@ def _run(tmp_path, home, run_ssh="localhost"):
     (fake / "python3").write_text(f"#!/bin/sh\necho {run_ssh}\n")
     (fake / "python3").chmod(0o755)
     script = ("set -euo pipefail\nchanged=0\nSRC=\"$PWD\"\n" + _block("launcher-scan") + "\n"
-              + _block("launcher-install") + '\necho "CHANGED=$changed"\necho PASSED')
-    env = dict(os.environ, HOME=str(home), PATH=f"{fake}:{os.environ['PATH']}")
+              + _block("launcher-install") + '\necho "CHANGED=$changed"\necho "RUN_SSH=$run_ssh"\n'
+              + 'echo "STALE=${stale_launchers[*]}"\necho PASSED')
+    env = dict(os.environ, HOME=str(home), PATH=f"{fake}:{os.environ['PATH']}", **(extra_env or {}))
     return subprocess.run(["bash", "-c", script], cwd=src, env=env, capture_output=True, text=True)
 
 
@@ -130,3 +131,15 @@ def test_install_runs_after_every_gate_and_before_console_copy():
     assert SRC_TEXT.index('if [ "$changed" -eq 0 ]; then') < install
     assert install < SRC_TEXT.index("# >>> web-swap") < SRC_TEXT.index("# >>> core-copy")
     assert "다르거나 없다 — 콘솔이 기대하는 계약이 어긋난다" not in SRC_TEXT, "옛 멈춤 게이트가 남았다"
+
+
+def test_named_instance_skips_launchers(tmp_path):
+    """이름 있는 벌(이슈 #20204 판 2)은 `~/bin` 발사 wrapper 를 깔지 않는다 — 계정에 하나라 기본 벌 배포 몫이다."""
+    home = _home(tmp_path, {"subexec-claude-run": "#!/bin/sh\n# 옛 주석\n"})
+    p = _run(tmp_path, home, extra_env={"WD_INST": "pub"})
+    assert p.returncode == 0 and "PASSED" in p.stdout, p.stderr
+    assert "STALE=\n" in p.stdout and "CHANGED=0" in p.stdout, p.stdout
+    assert "RUN_SSH=localhost" in p.stdout
+    assert "건너뜀: ~/bin 발사 wrapper" in p.stdout and "pub" in p.stdout
+    assert (home / "bin" / "subexec-claude-run").read_text() == "#!/bin/sh\n# 옛 주석\n"
+    assert not (home / "bin" / "hub-term").exists()

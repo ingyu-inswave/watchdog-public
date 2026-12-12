@@ -175,7 +175,7 @@ def test_fragment_actions_back_to_todos(monkeypatch, clock):
     row = _row(h, "stall-890")
     assert 'action="/sessions/launch"' in row and 'name="back" value="todos"' in row
     assert 'action="/issues/890/archive"' in row and 'name="back" value="/todos"' in row     # 이슈 폼은 경로 back
-    assert 'value="/"' not in row                                                         # 지금 화면으로 안 간다
+    assert 'value="/"' not in row                                                         # 옛 「지금」 화면(`/`)으로 안 간다
     assert 'data-swipe-l="archive"' in row and 'data-swipe-r="resume"' in row
     assert row.count('data-sw="archive"') == 1 and row.count('data-sw="resume"') == 1
     row = _row(h, "stall-893")
@@ -208,13 +208,6 @@ def test_fragment_reuses_collect_for_two_seconds(monkeypatch, clock):
     clock.t += 2.5
     todos.render_fragment("T", part="rep")
     assert len(calls) == 2
-
-
-def test_fragment_does_not_touch_now_card_memory(monkeypatch, clock):
-    _feed(monkeypatch, _facts([_ask(1)]))
-    nv._LAST.clear()
-    todos.render_fragment("T", part="top")
-    assert nv._LAST == {}
 
 
 def test_fragment_deferred_decisions_footer(monkeypatch, clock, conn):
@@ -255,7 +248,7 @@ def real_collect(monkeypatch):
 
 
 def test_fragment_deferred_only_issue_is_a_footer_not_an_ask_row(real_collect, clock, conn):
-    """밀어 둔 결정만 열린 이슈(#1745 꼴)는 「지금」 카드처럼 답 기다림 행으로 서지 않는다 — 밀어 둔 결정이 16일째 맨 위를
+    """밀어 둔 결정만 열린 이슈(#1745 꼴)는 옛 「지금」 카드처럼 답 기다림 행으로 서지 않는다 — 밀어 둔 결정이 16일째 맨 위를
     가렸다. 그 결정은 접어 둠(골격 링크가 읽는 data-dfr)에 남는다."""
     iid = tracker.create(conn, "분류", size="S")
     did = tracker.add_decision(conn, iid, title="1단계 분류 검토", body="본문", options=["가", "나"])

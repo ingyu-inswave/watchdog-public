@@ -39,7 +39,8 @@ def _rows():
 
 # ── 키 이름 ──────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("k", [";", "r", "?", "num", "g:/issues", "g:/issues/N", "g:https://example.org/x"])
+@pytest.mark.parametrize("k", [";", "r", "?", "num", "desk:group", "desk:pane", "desk:move", "desk:count", "desk:menu",
+                               "g:/issues", "g:/issues/N", "g:https://example.org/x"])
 def test_counted_keys_are_accepted(k):
     assert keyuse.norm_key(k) == k
 
@@ -95,8 +96,8 @@ def test_day_counts_count_days_not_presses_and_keep_fixed_keys_at_zero():
         one = keyuse.day_counts(c, lo, hi, user_id=3)
     finally:
         c.close()
-    assert all_ == {";": 0, "r": 0, "?": 1, "num": 0, "g:/issues": 3}
-    assert one == {";": 0, "r": 0, "?": 1, "num": 0, "g:/issues": 1}
+    assert all_ == {";": 0, "r": 0, "?": 1, "num": 0, "desk:group": 0, "desk:pane": 0, "desk:move": 0, "desk:count": 0, "desk:menu": 0, "g:/issues": 3}
+    assert one == {";": 0, "r": 0, "?": 1, "num": 0, "desk:group": 0, "desk:pane": 0, "desk:move": 0, "desk:count": 0, "desk:menu": 0, "g:/issues": 1}
     assert keyuse.rows_sorted(all_)[:2] == [(3, "g:/issues"), (1, "?")]
 
 
@@ -110,7 +111,8 @@ def test_day_counts_without_table_is_zeros(tmp_path):
     sqlite3.connect(p).close()
     c = keyuse.connect_ro(str(p))
     try:
-        assert keyuse.day_counts(c, _d(29), _d(0)) == {";": 0, "r": 0, "?": 0, "num": 0}
+        assert keyuse.day_counts(c, _d(29), _d(0)) == {";": 0, "r": 0, "?": 0, "num": 0, "desk:group": 0, "desk:pane": 0,
+                                                    "desk:move": 0, "desk:count": 0, "desk:menu": 0}
     finally:
         c.close()
 
@@ -157,7 +159,8 @@ def test_cli_prints_days_per_key_and_json(capsys):
     out = capsys.readouterr().out.splitlines()
     assert out[0] == f"{_d(29)} ~ {_d(0)}(30일) 가운데 그 키를 쓴 날 수"
     assert [ln.split(None, 1) for ln in out[1:3]] == [["2", "g → /issues"], ["1", "숫자 답"]]
-    assert {ln.split(None, 1)[1] for ln in out[3:]} == {"; 표지", "r 글 칸", "? 이 화면 키"}
+    assert {ln.split(None, 1)[1] for ln in out[3:]} == {"; 표지", "r 글 칸", "? 이 화면 키",
+                                                   "묶음 오가기", "칸 고르기", "칸 옮기기", "칸 수", "탭 메뉴"}
     assert cli.main(["--db", tracker.DB_PATH, "--days", "2", "--json"]) == 0
     j = json.loads(capsys.readouterr().out)
     assert (j["lo"], j["hi"]) == (_d(1), _d(0))

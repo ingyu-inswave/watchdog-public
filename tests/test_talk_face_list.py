@@ -120,7 +120,8 @@ var sheetOpen = false, sheetCall = null, sheetRoot = null, moCbs = [];
 var sheetEl = {};
 var engs = [];                                            // 공용 거르기 모듈 대역 — 판이 넘긴 엔진만 모은다
 var window = {MutationObserver: function(cb){ moCbs.push(cb); this.observe = function(){}; this.disconnect = function(){}; },
-  wdFilter: {mount: function(i, e){ engs.push(e); }}};
+  wdFilter: {mount: function(i, e){ engs.push(e); }},
+  addEventListener: function(t, f){ (listeners['w:' + t] = listeners['w:' + t] || []).push(f); } };   // 손가락 막이(#20254)가 창에 건다
 var document = {
   querySelector: function(s){ return s === '.tk-tlp' ? wrap : s === 'button.tk-tl' ? btn : s === '.sheet .tk-tls .tl-root' ? sheetRoot : s === '.sheet' ? sheetEl : null; },
   getElementById: function(){ return null; },

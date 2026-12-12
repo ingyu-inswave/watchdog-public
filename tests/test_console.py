@@ -30,11 +30,11 @@ def test_render_dashboard_marks_failure_visually_and_in_words(monkeypatch):
     0건일 때와 있을 때의 머리말이 서로 달라야 한 눈에 갈린다."""
     fake_infra(monkeypatch)   # 현황 제공자 대역 — 관제소 레인엔 개인 home 이 없다
     bad = console.render_dashboard(_dash_snap())
-    assert "실패" in bad and 'class="row bad"' in bad
+    assert "실패" in bad and 'class="kr bad"' in bad
     ok_snap = {"ts": 1781478000, "checks": [
         {"name": "disk", "ok": True, "severity": "info", "detail": "42%"}]}
     good = console.render_dashboard(ok_snap)
-    assert 'class="row bad"' not in good
+    assert 'class="kr bad"' not in good
     assert "모두 정상" in good and "모두 정상" not in bad
 
 
@@ -80,8 +80,9 @@ def test_every_page_is_reachable_from_nav_or_subnav():
     등재를 못 잡고, 그러면 눌러서 302 를 맞는 탭이 생긴다."""
     reachable = {p for p, _, _ in ui.NAV}
     reachable |= {p for items in ui.SUBNAV.values() for p, _l, _ic in items}
-    for path in ("/", "/issues", "/meetings", "/inbox", "/assist", "/infra"):
+    for path in ("/issues", "/meetings", "/inbox", "/assist", "/infra"):
         assert path in reachable, path
+    assert "/" not in reachable      # 「지금」은 이슈로 합쳐 메뉴에서 빠졌다 — `/` 는 첫 화면으로 302 하는 들머리다(#20145 판 2)
     assert not (reachable & set(console.ABSORBED)), "접힌 화면이 내비에 있다"
 
 
@@ -475,7 +476,8 @@ def test_deploy_gate_checks_body_marker_not_just_status():
     200 + '조회 실패' 페이지로 접기 때문이다(리뷰 I1)."""
     src = open(os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), "bin", "deploy-console")).read()
-    assert "할 일 한 줄" in src          # / 본문 마커
+    # `/` 는 본문이 아니라 302 의 갈 곳을 잰다 — 첫 화면은 콘솔 코드(`ui.home_path`)에 묻는다(#20145 판 2)
+    assert "ui.home_path()" in src and '[ "$loc" = "$base$home" ]' in src
     assert "<nav>" in src               # /infra 본문 마커
     assert "$base/infra" in src         # 도달 판정은 외부 의존 없는 화면으로
 
@@ -648,25 +650,38 @@ def _run_gate(block, fakes, tmp_path):
                           timeout=30)
 
 
-def test_deploy_gate_accepts_root_redirect_without_home_plugin(tmp_path):
-    """google(홈 플러그인)을 끈 설치의 `/` 는 302 → `/issues` 다(판 G). 사용자 머신은 늘 200
-    이지만 팀 설치의 google 끔이 배포를 막으면 안 된다 — 그 한 갈래만 통과하고 다른 3xx 는
-    지금처럼 실패다(엉뚱한 곳으로 도는 홈은 홈이 없는 것이 아니라 고장이다)."""
-    def run(answer):
-        return _run_gate("root-gate", {"curl": f"printf '%s' {shlex.quote(answer)}"},
-                         tmp_path)
+def _root_gate(tmp_path, answer, home="/issues"):
+    """root-gate 를 가짜 `python3`(첫 화면 경로)·`curl`(`코드 redirect_url`)로 돌린다."""
+    return _run_gate("root-gate", {"python3": f"printf '%s\\n' {shlex.quote(home)}",
+                                   "curl": f"printf '%s' {shlex.quote(answer)}"}, tmp_path)
 
-    r = run("302 https://gate.test:1/issues")
-    assert r.returncode == 0 and "GATE-PASSED" in r.stdout, r.stderr
-    assert "홈 플러그인 없음" in r.stdout + r.stderr
-    for bad in ("302 https://gate.test:1/login", "301 https://gate.test:1/issues",
-                "302 ", "500 "):
-        r = run(bad)
-        assert r.returncode != 0 and "GATE-PASSED" not in r.stdout, bad
-        assert "실패" in r.stderr, bad
-    # 200 은 여전히 본문 마커를 잰다 — 빈 본문(조회 실패로 접힌 화면 흉내)은 실패다.
-    r = run("200 ")
-    assert r.returncode != 0 and "지금 화면을 못 그렸다" in r.stderr
+
+def test_deploy_root_gate_wants_redirect_to_the_first_screen(tmp_path):
+    """`/` 는 늘 첫 화면으로 302 한다(#20145 판 2) — 기대 경로는 콘솔 코드(`ui.home_path`)에 묻는다. 그 경로로 가는 302 만
+    통과하고, 다른 곳으로 가는 302·다른 3xx·200·5xx 는 실패다."""
+    for home in ("/issues", "/merge"):
+        r = _root_gate(tmp_path, f"302 https://gate.test:1{home}", home)
+        assert r.returncode == 0 and "GATE-PASSED" in r.stdout, (home, r.stderr)
+        assert f"확인: / → 첫 화면 {home}" in r.stdout
+    for answer, home in (("302 https://gate.test:1/issues", "/merge"),      # 고른 첫 화면이 아닌 곳
+                         ("302 https://gate.test:1/login", "/issues"),
+                         ("301 https://gate.test:1/issues", "/issues"),
+                         ("302 ", "/issues"), ("200 ", "/issues"), ("500 ", "/issues")):
+        r = _root_gate(tmp_path, answer, home)
+        assert r.returncode != 0 and "GATE-PASSED" not in r.stdout, (answer, home)
+        assert "실패" in r.stderr, (answer, home)
+
+
+def test_deploy_root_gate_fails_without_first_screen(tmp_path):
+    """첫 화면 경로를 못 읽거나(파이썬 실패) 저장된 설정을 못 읽거나(`mymenu.warm` 거짓 → rc 3) 경로 꼴이 아니면 curl 전에
+    실패다. 설정을 못 읽고 기본값 `/issues` 로 견주면 첫 화면을 고른 설치가 거짓 빨강으로 되돌려진다. `/` 는 제자리 고리다."""
+    r = _run_gate("root-gate", {"python3": "return 1", "curl": "printf '302 https://gate.test:1/issues'"}, tmp_path)
+    assert r.returncode != 0 and "첫 화면 경로(ui.home_path)를 못 읽었다" in r.stderr
+    r = _run_gate("root-gate", {"python3": "return 3", "curl": "printf '302 https://gate.test:1/issues'"}, tmp_path)
+    assert r.returncode != 0 and "첫 화면 설정을 못 읽었다" in r.stderr and "GATE-PASSED" not in r.stdout
+    for home in ("issues", "/", ""):
+        r = _root_gate(tmp_path, f"302 https://gate.test:1{home if home.startswith('/') else '/issues'}", home=home)
+        assert r.returncode != 0 and "첫 화면 경로가 이상하다" in r.stderr, home
 
 
 def test_deploy_reach_gate_waits_through_connection_refused(tmp_path):
@@ -681,7 +696,7 @@ def test_deploy_reach_gate_waits_through_connection_refused(tmp_path):
         curl = (f'local n=$(( $(cat {str(count)!r}) + 1 )); echo $n > {str(count)!r}; '
                 f'if [ {shlex.quote(str(refuse))} = always ] || [ $n -le {0 if refuse == "always" else refuse} ]; '
                 f"then printf 000; return 7; fi; "
-                f"printf '%s' {shlex.quote('워크스페이스')} > {str(body)!r}; printf '%s' {answer}")
+                f"printf '%s' {shlex.quote('data-infra-fold=\"screens\"')} > {str(body)!r}; printf '%s' {answer}")
         pre = f"DEPLOY_UP_TRIES={tries}; " if tries is not None else ""
         return _run_gate("reach-gate", {"curl": curl, "sleep": ":",
                                         "__pre": pre}, tmp_path)
@@ -691,21 +706,21 @@ def test_deploy_reach_gate_waits_through_connection_refused(tmp_path):
     assert count.read_text().strip() == "4"
     r = run("always", tries=5)
     assert r.returncode == 1 and "GATE-PASSED" not in r.stdout
-    assert "실패: /infra 가 000" in r.stderr, r.stderr
+    assert "실패: /infra/check 가 000" in r.stderr, r.stderr
     assert count.read_text().strip() == "5"
     # 역프록시가 기동 중에 내는 502·503·504 도 기다린다 — 끝까지면 그 코드로 실패한다.
     r = run(0, answer="503", tries=4)
-    assert r.returncode == 1 and "/infra 가 503" in r.stderr
+    assert r.returncode == 1 and "/infra/check 가 503" in r.stderr
     assert count.read_text().strip() == "4"
     # 그 밖의 답은 200 이 아니어도 더 기다리지 않고 그 코드로 실패한다(500 을 60번 두드리지 않는다).
     r = run(0, answer="500")
-    assert r.returncode == 1 and "/infra 가 500" in r.stderr
+    assert r.returncode == 1 and "/infra/check 가 500" in r.stderr
     assert count.read_text().strip() == "1"
 
 
 def test_deploy_root_gate_reports_curl_failure(tmp_path):
     """`/` 확인에서 curl 이 0 아닌 코드로 끝나도(시간 초과 rc=28 등) 조용히 죽지 않고 000 갈래로 간다(#1561)."""
-    r = _run_gate("root-gate", {"curl": "printf '000 '; return 28"}, tmp_path)
+    r = _run_gate("root-gate", {"python3": "printf '/issues\\n'", "curl": "printf '000 '; return 28"}, tmp_path)
     assert r.returncode == 0 and "GATE-PASSED" in r.stdout, r.stderr
     assert "시간 초과" in r.stderr
 
@@ -771,12 +786,14 @@ def test_confirm_page_names_claude_switch_target(monkeypatch):
 
 
 def test_claude_run_passes_bypass_and_trusted_cwd(monkeypatch, tmp_path):
-    """/claude-run 세션은 권한 프롬프트에 답할 창구가 없다 — 명시 bypass +
-    등록 저장소 자리(이슈 #267 · #1155)."""
+    """/claude-run 세션은 권한 프롬프트에 답할 창구가 없다 — 명시 bypass(이슈 #267). 이슈 없는 세션이라 등록 저장소가
+    있어도 그리로 가지 않고 중립 작업 폴더에서 뜬다(이슈 #20179)."""
     from helpers import launch_from_registry
     conn = tracker.connect()
-    cwd = launch_from_registry(monkeypatch, conn, tmp_path)
+    launch_from_registry(monkeypatch, conn, tmp_path)
     conn.close()
+    import config
+    cwd = config.NEUTRAL_DIR
     sent = {}
     monkeypatch.setattr(dispatch, "run_claude",
                         lambda prompt, seq, **kw: (sent.update(kw)
@@ -806,7 +823,7 @@ ABSORBED_EXPECTED = {
     # 달력 → 일정 보기(#2348 판 3). 보기가 등록돼 있으면 `absorbed_dest` 가 `view`·`off`·`src` 를 옮긴다
     "/calendar": "/plan",
     "/roadmap": "/issues",   # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
-    "/today": "/",           # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다
+    "/today": "/issues",     # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다. 「지금」도 이슈로(#20145 판 2)
 }
 
 
@@ -1198,6 +1215,10 @@ def test_merge_route_passes_the_cache_reader(monkeypatch):
     with LiveConsole() as c:
         code, _html = c.get("/merge?all=1")
     assert code == 200 and seen["agents"]() == [row] and seen["show_all"] is True
+    assert seen["page"] == "1" and seen["at"] is None
+    with LiveConsole() as c:
+        c.get("/merge?all=1&page=3&at=55")
+    assert (seen["page"], seen["at"]) == ("3", "55"), "전부 보기 쪽과 at 을 그대로 넘긴다(이슈 #20252)"
     monkeypatch.setattr(console, "peek_agents", lambda max_age=None: (None, None))
     with LiveConsole() as c:
         code, _html = c.get("/merge")

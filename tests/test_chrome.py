@@ -104,7 +104,7 @@ def test_panel_js_contract_strings():
 def test_keys_js_routes_fixed_navigation_through_panel_off():
     """패널(chrome=0) 안에서 n·/·? 가 chrome 켠 화면으로 튀지 않는다 — PANEL_JS 가 off 를 내놓고
     KEYS_JS 가 그것을 지난다. chrome 켠 화면엔 PANEL_JS 가 없어 그대로 이동한다."""
-    assert "window.__off=off" in ui.PANEL_JS
+    assert "window.__off=prevOff?function(u){return prevOff(off(u));}:off;" in ui.PANEL_JS   # 앞의 것(사외 길 범위 잇기)을 이어 부른다
     assert "function go(u){location.href=window.__off?window.__off(u):u;}" in ui.KEYS_JS
     for target in ("'/issues#new'", "'/search'"):     # 새 이슈는 새 이슈 판(#2344 판 3)
         assert f"go(WDB+{target})" in ui.KEYS_JS                      # 접두(`WD_BASE`)를 앞에 붙여 지난다(이슈 #1157)
@@ -175,6 +175,37 @@ def test_nav_rail_has_a_fold_handle_remembered_in_the_browser():
     desktop = ui.CSS.index("@media (min-width:1180px){")
     assert ui.CSS.index("\n.dfold{display:none}") < desktop
     assert ui.CSS.index("html.navfold{--rail:") > desktop
-    assert "html.navfold .dhead b{display:none}" in ui.CSS
+    # 접힌 레일의 머리는 보는 저장소 고르개 아이콘 하나(이슈 #20179 판 4 판단 78) — 두 줄 이름·펼침 화살표·「다른 저장소」 줄을 접는다
+    assert "html.navfold .dscope>.dsc2,html.navfold .dscope>.dsc2+.msr,html.navfold .dothers,html.navfold .dpeek{display:none}" in ui.CSS
     # 아이콘 없는 항목(바로가기 외부 링크)은 접힘 때 글리프를 빌려 빈 클릭 영역이 안 남는다.
     assert "html.navfold a.ditem:not(:has(.msr))::before{content:'open_in_new'" in ui.CSS
+
+
+# ── 손맛 모듈 싣기(이슈 #20186 설계 2.4) ──────────────────────────────────────
+
+def _head(html):
+    return html[:html.index("<body")]
+
+
+def test_page_head_loads_feel_sync_and_motion_defer():
+    """`feel.js` 는 머리에 동기로(본문 인라인 엔진이 읽자마자 `esqFeel` 을 쓴다), Motion 은 머리에 `defer` 로 — 화면을 옮길
+    때마다 206KB 를 막고 실행하지 않는다. 패널(`chrome=False`)·칸(`wdslot=1`) 문서도 같다."""
+    feel = f'<script src="{ui.FEEL_JS_URL}"></script>'
+    motion = f'<script src="{ui.MOTION_JS_URL}" defer></script>'
+    assert re.fullmatch(r"/assets/feel\.[0-9a-f]{12}\.js", ui.FEEL_JS_URL)
+    assert re.fullmatch(r"/assets/motion\.[0-9a-f]{12}\.js", ui.MOTION_JS_URL)
+    body = f"<p>x</p><script>{ui.SWIPE_JS}</script>"
+    docs = [ui.page("x", body), ui.page("x", body, chrome=False)]
+    ui.set_slot(True)
+    try:
+        docs.append(ui.page("x", body))
+    finally:
+        ui.set_slot(False)
+    for html in docs:
+        head = _head(html)
+        assert head.count(feel) == 1 and head.count(motion) == 1, head[:400]
+        assert html.count(ui.FEEL_JS_URL) == 1 and html.count(ui.MOTION_JS_URL) == 1
+        assert html.index(feel) < html.index(ui.SWIPE_JS)       # 인라인 엔진보다 앞
+    assert 'class="slot"' in docs[2]
+    got = ui.shell_asset(ui.FEEL_JS_URL[len("/assets/"):])
+    assert got is not None and got[0] == ui.FEEL_JS.encode() and got[1].startswith("text/javascript")

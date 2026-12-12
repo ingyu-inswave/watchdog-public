@@ -88,7 +88,7 @@ def test_sheet_asks_for_the_live_sessions_and_only_sheet_does(live, conn, monkey
 
     def agents():
         asked.append(1)
-        return {"aaaa1111": {"id": "aaaa1111", "state": "working"}}
+        return {"aaaa1111": {"id": "aaaa1111", "state": "working", "pid": "1"}}
     monkeypatch.setattr(issues, "_launch_agents", agents)
     status, obj = _post(live, "sheet")
     assert status == 200 and asked == [1]

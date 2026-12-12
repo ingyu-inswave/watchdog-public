@@ -426,7 +426,7 @@ def test_add_rejects_bad_key_and_duplicate(conn):
     row = repos.add(conn, "r1", github="o/n", base="develop", label="R1")
     assert row["key"] == "r1" and row["enabled"] == 1
     assert row["manifest_path"] == repos.DEFAULT_MANIFEST
-    for bad in ("a", "-x", "a b", "x" * 40, ""):
+    for bad in ("a", "-x", "a b", "x" * 40, "", "aa\n", "r9\n"):
         with pytest.raises(ValueError):
             repos.add(conn, bad, github="o/n", base="develop")
     with pytest.raises(ValueError):
@@ -470,7 +470,7 @@ def test_화면에서_프로젝트_기본을_정하고_바꾸고_푼다(conn, mo
     for key, changed in (("r2", True), ("r2", False), ("r1", True), ("", True), ("", False), ("r2", True)):
         was = now()
         assert repos.pick_default(conn, "proj", key) is changed
-        assert now()[:2] == (key or "r1", "r1") and (changed or now() == was) and not conn.in_transaction
+        assert now()[:2] == (key, "r1") and (changed or now() == was) and not conn.in_transaction
     was = now()
     for project, key, err in (("proj", "zz", repos.PickRefused), ("proj", "nt", repos.PickRefused), ("없다", "r1", ValueError), ("", "", ValueError)):
         with pytest.raises(err) as e:
@@ -940,6 +940,201 @@ def test_merge_hold_paths_rejects_bad_shapes(body, where):
     assert m is None and where in err, err
 
 
+# ------------------------------------------------------------------ #20292 [proof] widths
+
+def test_proof_widths_section_is_accepted():
+    """결과 리포트 증거 도구가 읽는 절(diff-report/proof.py repo_widths) — 머지 큐가 모르는 절로 거절하면 안 된다."""
+    m, err = repos.validate_manifest(MINIMAL + "[proof]\nwidths = [1280, 390]\n", base="develop")
+    assert err == "" and m["proof"]["widths"] == [1280, 390]
+
+
+@pytest.mark.parametrize("body,where", [
+    ('widths = []\n', "proof.widths"),
+    ('widths = [0]\n', "proof.widths"),
+    ('widths = ["390"]\n', "proof.widths"),
+    ('widths = [true]\n', "proof.widths"),
+    ('', "필수 키 없음: proof.widths"),
+    ('widths = [390]\nfoo = 1\n', "schema 밖 키: proof.foo"),
+])
+def test_proof_widths_rejects_bad_shapes(body, where):
+    m, err = repos.validate_manifest(MINIMAL + "[proof]\n" + body, base="develop")
+    assert m is None and where in err, err
+
+
+# ------------------------------------------------------------------ #20121 gate.quick
+
+# 설계서(specs/2026-12-08-main-full-check-20121-design.md) 1절의 예 그대로
+QUICK_MANIFEST = r'''schema = 1
+[repo]
+base = "develop"
+[gate]
+cmd = ["bin/claude-test"]
+all = ["bin/claude-test", "--no-stop"]     # 짧은 점검이 져도 끝까지 도는 명령
+rerun = ["bin/claude-test", "--rerun"]     # 진 시험만 다시 도는 명령
+
+[gate.quick]
+cmd = ["bin/claude-test", "--only", "precheck"]
+marks = ["pubgate : 실행됨", "짧은점검 : 실행됨", "판정 : 초록"]
+timeout = 600
+full_paths = ["merge_worker.py", "repos.py", "maincheck.py", ".watchdog/**", "bin/claude-test", "bin/main-check",
+              "bin/deploy-console", "bin/units", "systemd/**"]
+full_grep = '(CREATE|ALTER|DROP) +(TABLE|INDEX|TRIGGER|UNIQUE)|^ *\("[a-z_]+", *"(TEXT|INTEGER|REAL|BLOB)\b'
+'''
+QUICK_TAIL = ('all = ["bin/t", "--all"]\nrerun = ["bin/t", "--rerun"]\n[gate.quick]\ncmd = ["bin/t", "-q"]\nmarks = ["m"]\n'
+              'timeout = 60\nfull_paths = ["a.py"]\nfull_grep = "X"\n')
+
+
+def test_gate_quick_example_into_spec():
+    spec, err = repos.spec_of(*_rows(QUICK_MANIFEST, base="develop"), {})
+    assert err == ""
+    assert spec["gate"] == ["bin/claude-test"]
+    assert spec["gate_all"] == ["bin/claude-test", "--no-stop"] and spec["gate_rerun"] == ["bin/claude-test", "--rerun"]
+    assert spec["quick"] == {
+        "cmd": ["bin/claude-test", "--only", "precheck"],
+        "marks": ("pubgate : 실행됨", "짧은점검 : 실행됨", "판정 : 초록"), "timeout": 600,
+        "full_paths": ("merge_worker.py", "repos.py", "maincheck.py", ".watchdog/**", "bin/claude-test", "bin/main-check",
+                       "bin/deploy-console", "bin/units", "systemd/**"),
+        "full_grep": r'(CREATE|ALTER|DROP) +(TABLE|INDEX|TRIGGER|UNIQUE)|^ *\("[a-z_]+", *"(TEXT|INTEGER|REAL|BLOB)\b'}
+
+
+def test_spec_without_quick_has_no_new_keys():
+    spec, err = repos.spec_of(*_rows(MINIMAL, base="develop"), {})
+    assert err == "" and set(spec) == {"label", "path", "github", "base", "gate", "gate_cwd", "gate_marks", "slots",
+                                       "gate_ledger", "submit"}
+
+
+@pytest.mark.parametrize("old,new,where", [
+    *[(line, "", f"필수 키 없음: gate.quick.{line.split(' ')[0]}") for line in QUICK_TAIL.splitlines(True)[3:]],
+    ('all = ["bin/t", "--all"]\n', "", "필수 키 없음: gate.all"),
+    ('rerun = ["bin/t", "--rerun"]\n', "", "필수 키 없음: gate.rerun"),
+    ('all = ["bin/t", "--all"]', "all = []", "형식 오류: gate.all"),
+    ('all = ["bin/t", "--all"]', 'all = "bin/t"', "형식 오류: gate.all"),
+    ('rerun = ["bin/t", "--rerun"]', "rerun = [1]", "형식 오류: gate.rerun"),
+    ('cmd = ["bin/t", "-q"]', "cmd = []", "형식 오류: gate.quick.cmd"),
+    ('marks = ["m"]', "marks = []", "형식 오류: gate.quick.marks"),
+    ("timeout = 60", "timeout = 0", "형식 오류: gate.quick.timeout"),
+    ("timeout = 60", "timeout = true", "형식 오류: gate.quick.timeout"),
+    ('full_paths = ["a.py"]', "full_paths = []", "형식 오류: gate.quick.full_paths"),
+    ('full_paths = ["a.py"]', 'full_paths = ["a.py", " "]', "형식 오류: gate.quick.full_paths"),     # 빈 글은 모든 경로에 맞는다
+    ('full_grep = "X"', 'full_grep = ""', "형식 오류: gate.quick.full_grep"),                       # git 이 빈 -G 를 거절한다
+    ('full_grep = "X"', 'full_grep = ["X"]', "형식 오류: gate.quick.full_grep"),
+    ('full_grep = "X"', 'full_grep = "X"\ncwd = "a"', "schema 밖 키: gate.quick.cwd"),
+])
+def test_gate_quick_rejects_bad_shapes(old, new, where):
+    assert old in QUICK_TAIL
+    assert repos.validate_manifest(MINIMAL + QUICK_TAIL, base="develop")[1] == ""
+    m, err = repos.validate_manifest(MINIMAL + QUICK_TAIL.replace(old, new), base="develop")
+    assert m is None and where in err, err
+
+
+@pytest.mark.parametrize("head,tail,other", [
+    ("", '[gate.skip_check]\ncmd = ["c"]\nmarks = ["m"]\n', "skip_check"),
+    ("ledger = true\n", "", "ledger"),
+])
+def test_gate_quick_does_not_mix(head, tail, other):
+    """짧은 점검으로 머지하는 저장소는 게이트를 건너뛰지도, 기록으로 갈음하지도, 원격에 맡기지도 않는다."""
+    m, err = repos.validate_manifest(MINIMAL + head + QUICK_TAIL + tail, base="develop")
+    assert m is None and "gate.quick" in err and f"gate.{other}" in err, err
+
+
+PCRUN_TAIL = ('[pcrun.kinds.claude-test]\ncmd = ["bin/claude-test", "--here"]\nmem_mb = 6144\n'
+              'needs = ["python>=3.11", "pytest", "xdist"]\nsync = ["personal_plugins", "pubgate_names"]\n'
+              'env = { WATCHDOG_PERSONAL_SRC = "sync:personal_plugins", JAVA_HOME = "site:java_home" }\n')
+
+
+def test_gate_quick_and_remote_mix_now():
+    tail = '[gate.remote]\nclient = "bin/pc-run"\nargs = ["claude-test", "--priority", "merge"]\n'
+    m, err = repos.validate_manifest(MINIMAL + QUICK_TAIL + tail, base="develop")
+    assert err == "" and m["gate"]["remote"]["client"] == "bin/pc-run"
+
+
+@pytest.mark.parametrize("extra,ok", [
+    ('all_kind = "claude-test"\n', True), ('all_kind = "nope"\n', False), ('all_kind = 3\n', False)])
+def test_gate_all_kind_names_a_declared_kind(extra, ok):
+    head = MINIMAL.replace("[gate]\n", '[gate]\nall = ["bin/t", "--all"]\nrerun = ["bin/t", "--rerun"]\n' + extra)
+    m, err = repos.validate_manifest(head + PCRUN_TAIL, base="develop")
+    assert (err == "") is ok and (ok or "gate.all_kind" in err), err
+
+
+def test_pcrun_kinds_into_spec():
+    spec, err = repos.spec_of(*_rows(MINIMAL + PCRUN_TAIL, base="develop"), {})
+    assert err == ""
+    k = spec["pcrun"]["kinds"]["claude-test"]
+    assert k == {"cmd": ["bin/claude-test", "--here"], "mem_mb": 6144, "needs": ("python>=3.11", "pytest", "xdist"),
+                 "sync": ("personal_plugins", "pubgate_names"),
+                 "env": {"WATCHDOG_PERSONAL_SRC": "sync:personal_plugins", "JAVA_HOME": "site:java_home"},
+                 "results": False, "tower": True, "here_lock": "", "usage": ""}
+    assert "pcrun" not in repos.spec_of(*_rows(MINIMAL, base="develop"), {})[0]
+
+
+@pytest.mark.parametrize("old,new,where", [
+    ('mem_mb = 6144', 'mem_mb = 100', "형식 오류: pcrun.kinds.claude-test.mem_mb"),
+    ('mem_mb = 6144\n', '', "필수 키 없음: pcrun.kinds.claude-test.mem_mb"),
+    ('cmd = ["bin/claude-test", "--here"]', 'cmd = ["/usr/bin/x"]', "형식 오류: pcrun.kinds.claude-test.cmd"),
+    ('cmd = ["bin/claude-test", "--here"]', 'cmd = ["../x"]', "형식 오류: pcrun.kinds.claude-test.cmd"),
+    ('cmd = ["bin/claude-test", "--here"]', 'cmd = []', "형식 오류: pcrun.kinds.claude-test.cmd"),
+    ('"pytest"', '"py test"', "형식 오류: pcrun.kinds.claude-test.needs"),
+    ('"pytest"', '"node>=22"', "형식 오류: pcrun.kinds.claude-test.needs"),
+    ('mem_mb = 6144', 'mem_mb = 6144\nresults = "yes"', "형식 오류: pcrun.kinds.claude-test.results"),
+    ('"pubgate_names"]', '"Bad-Name"]', "형식 오류: pcrun.kinds.claude-test.sync"),
+    ('"site:java_home"', '"/opt/jdk"', "형식 오류: pcrun.kinds.claude-test.env"),
+    ('"sync:personal_plugins"', '"sync:other"', "형식 오류: pcrun.kinds.claude-test.env"),
+    ('mem_mb = 6144', 'mem_mb = 6144\nfoo = 1', "schema 밖 키: pcrun.kinds.claude-test.foo"),
+    ('[pcrun.kinds.claude-test]', '[pcrun.kinds."Bad"]', "형식 오류: pcrun.kinds"),
+])
+def test_pcrun_kinds_reject_bad_shapes(old, new, where):
+    assert old in PCRUN_TAIL
+    m, err = repos.validate_manifest(MINIMAL + PCRUN_TAIL.replace(old, new), base="develop")
+    assert m is None and where in err, err
+
+
+def test_pcrun_tower_and_here_lock_into_spec():
+    tail = PCRUN_TAIL + 'tower = false\nhere_lock = "esq-session"\n'
+    spec, err = repos.spec_of(*_rows(MINIMAL + tail, base="develop"), {})
+    k = spec["pcrun"]["kinds"]["claude-test"]
+    assert err == "" and k["tower"] is False and k["here_lock"] == "esq-session"
+
+
+@pytest.mark.parametrize("extra,ok", [
+    ('tower = true\n', True), ('tower = false\n', True), ('tower = "no"\n', False), ('tower = 0\n', False),
+    ('here_lock = "esq-session"\n', True), ('here_lock = "A_b-1"\n', True), ('here_lock = ""\n', False),
+    ('here_lock = "a/b"\n', False), ('here_lock = "../x"\n', False), ('here_lock = "' + "a" * 33 + '"\n', False),
+    ('here_lock = 3\n', False)])
+def test_pcrun_tower_and_here_lock_shapes(extra, ok):
+    m, err = repos.validate_manifest(MINIMAL + PCRUN_TAIL + extra, base="develop")
+    assert (m is not None) is ok and (ok or "형식 오류: pcrun.kinds.claude-test." in err), err
+
+
+@pytest.mark.parametrize("need,ok", [("java>=17.0", True), ("java>=8.0", True), ("java>=17", False), ("java>=", False),
+                                     ("jdk>=17.0", False), ("java", True)])
+def test_pcrun_needs_accept_the_java_word(need, ok):
+    m, err = repos.validate_manifest(MINIMAL + PCRUN_TAIL.replace('"pytest"', f'"{need}"'), base="develop")
+    assert (m is not None) is ok, err
+    if not ok:
+        assert "python·node·playwright·java>=M.N" in err
+
+
+def test_pcrun_usage_is_a_one_line_string_into_spec():
+    spec, err = repos.spec_of(*_rows(MINIMAL + PCRUN_TAIL + 'usage = "--harness x.mjs [--seed y]"\n', base="develop"), {})
+    assert err == "" and spec["pcrun"]["kinds"]["claude-test"]["usage"] == "--harness x.mjs [--seed y]"
+    for bad in ('usage = 3\n', 'usage = ""\n', 'usage = "a\\nb"\n', 'usage = "' + "x" * 301 + '"\n'):
+        m, err = repos.validate_manifest(MINIMAL + PCRUN_TAIL + bad, base="develop")
+        assert m is None and "형식 오류: pcrun.kinds.claude-test.usage" in err, (bad, err)
+
+
+def test_pcrun_live_kind_shape_passes():
+    tail = ('[pcrun.kinds.live]\ncmd = ["tests/live/pc_live.py"]\nmem_mb = 4096\n'
+            'needs = ["python>=3.11", "node>=22.0", "playwright>=1.59", "playwright-chromium", "openssl"]\nresults = true\n')
+    m, err = repos.validate_manifest(MINIMAL + tail, base="develop")
+    assert err == "" and m["pcrun"]["kinds"]["live"]["results"] is True
+
+
+def test_gate_all_and_rerun_stand_alone():
+    """짧은 점검 없이 `all`·`rerun` 만 선언해도 된다 — main 전체 시험이 쓴다."""
+    spec, err = repos.spec_of(*_rows(MINIMAL + 'all = ["x"]\nrerun = ["y"]\n', base="develop"), {})
+    assert err == "" and (spec["gate_all"], spec["gate_rerun"]) == (["x"], ["y"]) and "quick" not in spec
+
+
 # ------------------------------------------------------------------ GitHub 아닌 origin(이슈 #20089 작업 2)
 
 @pytest.mark.parametrize("url, want", [
@@ -1081,3 +1276,102 @@ def test_alias_dash_option_is_not_passed_to_ssh(monkeypatch):
     repos._ssh_hostname.cache_clear()
     assert repos._ssh_hostname("-oProxyCommand") is None
     repos._ssh_hostname.cache_clear()
+
+
+# ------------------------------------------------------------------ 범위(이슈 #20179 판 3)
+
+def test_no_issue_scope_never_meets_a_repo_key():
+    """이슈 없는 줄의 범위 키 `-` 는 저장소 키 규칙에 안 맞아 등록 키·「저장소 없음」·「안 정함」과 안 겹친다."""
+    assert repos.NO_ISSUE == "-" and repos.NO_ISSUE_NAME == "이슈 없음"
+    assert not repos.KEY_RE.match(repos.NO_ISSUE)
+    assert len({repos.NO_ISSUE, repos.NO_REPO, ""}) == 3
+
+
+def test_scope_is_the_one_judgment_or_no_issue(conn, monkeypatch):
+    """범위는 `repo_key_for` 하나로 판정한다 — 이슈가 없으면 `-`. 여러 이슈는 겹침을 빼고 이슈마다 한 번 묻는다."""
+    pid = tracker.project_create(conn, "proj", "프로젝트")
+    repos.add(conn, "r1", github="o/r1", base="main")
+    repos.set_default(conn, "proj", "r1")
+    tagged, by_project, none, plain = (tracker.create(conn, t, size="S", tags=tags) for t, tags in (
+        ("꼬리표", "repo:ghost"), ("프로젝트", ""), ("저장소 없음", "repo:none"), ("아무것도", "")))
+    conn.execute("INSERT INTO issue_project(issue_id, project_id) VALUES(?,?)", (by_project, pid))
+    conn.commit()
+    assert repos.scope_of(conn, None) == repos.NO_ISSUE
+    want = {tagged: "ghost", by_project: "r1", none: repos.NO_REPO, plain: ""}
+    for iid, key in want.items():
+        assert repos.scope_of(conn, iid) == key == repos.repo_key_for(conn, iid)
+    asked, real = [], repos.repo_key_for
+    monkeypatch.setattr(repos, "repo_key_for", lambda c, issue_id=None: asked.append(issue_id) or real(c, issue_id))
+    assert repos.scopes_of(conn, [plain, tagged, plain, by_project, none, tagged]) == want
+    assert sorted(asked) == sorted(want) and repos.scopes_of(conn, []) == {}
+
+
+def test_scope_ids_is_scope_of_in_bulk(conn, monkeypatch):
+    """목록 보기가 보는 저장소로 거르는 재료(이슈 #20179 판 4 작업 4) — `scope_ids(conn, 키)` 는 이슈(`issue_task`)마다 `scope_of` 를
+    부른 것과 같은 집합을 질의 몇 번으로 낸다. 갈래 다섯 — 꼬리표(빈 값은 건너뛴다)·프로젝트 기본(연결 차례 첫째)·화면 보내기로 온
+    관제소 요청·저장소 없음·안 정함. 「전체」(None)는 거르지 않는다(None)."""
+    monkeypatch.setattr(config, "SELF_REPO", ("wdself", ""))
+    for key, name in (("p1", "하나"), ("p2", "둘"), (tracker.SCREEN_SEND_PROJECT, "관제소")):
+        tracker.project_create(conn, key, name)
+    repos.add(conn, "r1", github="o/r1", base="main")
+    repos.add(conn, "r2", github="o/r2", base="main")
+    repos.set_default(conn, "p1", "r1")
+    repos.set_default(conn, "p2", "r2")
+    pid = {r["key"]: r["id"] for r in conn.execute("SELECT id, key FROM project")}
+    made = {}
+    for name, tags in (("꼬리표", "repo:r2"), ("빈 꼬리표 뒤", "repo:,repo:r1"), ("둘째 연결", ""), ("첫째 연결", ""),
+                       ("꼬리표가 이긴다", "repo:ghost"), ("보내기", ""), ("없음", "repo:none"), ("아무것도", "")):
+        made[name] = tracker.create(conn, name, size="S", tags=tags)
+    link = [("둘째 연결", "p2"), ("둘째 연결", "p1"), ("첫째 연결", "p1"), ("꼬리표가 이긴다", "p1"),
+            ("보내기", tracker.SCREEN_SEND_PROJECT)]
+    for name, key in link:
+        conn.execute("INSERT INTO issue_project(issue_id, project_id) VALUES(?,?)", (made[name], pid[key]))
+    conn.execute("UPDATE issue SET src_kind=?, src_detail=? WHERE id=?", (*tracker.SCREEN_SEND_SRC, made["보내기"]))
+    conn.commit()
+    ids = [r[0] for r in conn.execute("SELECT id FROM issue_task")]
+    one = repos.scopes_of(conn, ids)
+    assert {one[made[n]] for n in made} == {"r1", "r2", "ghost", "wdself", repos.NO_REPO, ""}
+    for key in ("r1", "r2", "ghost", "wdself", repos.NO_REPO, "", "모름"):
+        assert repos.scope_ids(conn, key) == {i for i, k in one.items() if k == key}, key
+    assert repos.scope_ids(conn, None) is None
+    monkeypatch.setattr(config, "SELF_REPO", ("", ""))                # 관제소가 든 저장소를 모르면 보내기도 「안 정함」
+    assert made["보내기"] in repos.scope_ids(conn, "") and repos.scope_of(conn, made["보내기"]) == ""
+
+
+# ------------------------------------------------------------------ 이슈 없는 줄의 범위는 작업 폴더가 정한다(이슈 #20179 판 4, 판단 55·57)
+
+def test_dir_scope_follows_the_working_folder(conn, tmp_path, monkeypatch):
+    """폴더 넷 — 등록 저장소 하위, 중립 작업 폴더, 등록 밖, 빈 글. 빈 글만 `-`(이슈 없음)이고 나머지는 저장소 키나 `none`."""
+    neutral = tmp_path / "no-repo"
+    monkeypatch.setattr(config, "NEUTRAL_DIR", str(neutral))
+    for key in ("aa", "bb"):
+        repos.add(conn, key, github=f"o/{key}", base="main")
+        repos.bind(conn, key, "local", str(tmp_path / key))
+    assert repos.dir_scope(conn, str(tmp_path / "aa" / "deep" / "er")) == "aa"
+    assert repos.dir_scope(conn, str(tmp_path / "bb")) == "bb"
+    assert repos.dir_scope(conn, str(neutral)) == repos.NO_REPO
+    assert repos.dir_scope(conn, str(neutral / "work")) == repos.NO_REPO
+    assert repos.dir_scope(conn, str(tmp_path / "elsewhere")) == repos.NO_REPO
+    assert repos.dir_scope(conn, str(tmp_path / "aa-fork")) == repos.NO_REPO      # 이름만 겹친 폴더는 남이다
+    assert repos.dir_scope(conn, "") == repos.dir_scope(conn, None) == repos.NO_ISSUE
+
+
+def test_dir_scope_takes_the_longest_registered_path_and_neutral_wins(conn, tmp_path, monkeypatch):
+    """겹친 등록 경로는 가장 긴 것이 이기고, 중립 작업 폴더가 등록 경로 안에 있어도 중립이 먼저다. 경로가 빈 등록은 건너뛴다."""
+    monkeypatch.setattr(config, "NEUTRAL_DIR", str(tmp_path / "outer" / "neutral"))
+    for key, path in (("outer", tmp_path / "outer"), ("inner", tmp_path / "outer" / "inner"), ("blank", "")):
+        repos.add(conn, key, github=f"o/{key}", base="main")
+        repos.bind(conn, key, "local", str(path))
+    assert repos.dir_scope(conn, str(tmp_path / "outer" / "inner" / "x")) == "inner"
+    assert repos.dir_scope(conn, str(tmp_path / "outer" / "other")) == "outer"
+    assert repos.dir_scope(conn, str(tmp_path / "outer" / "neutral" / "x")) == repos.NO_REPO
+
+
+def test_dir_scope_and_repo_at_share_the_path_match(tmp_path):
+    """폴더 → 저장소 견주기는 한 함수다(`repos.longest_match`) — 가장 긴 일치, 심링크는 푼다, 이름만 겹치면 남."""
+    (tmp_path / "ln").symlink_to(tmp_path / "bb")
+    entries = [("a", str(tmp_path / "aa")), ("in", str(tmp_path / "aa" / "in")), ("ln", str(tmp_path / "ln")), ("none", "")]
+    assert repos.longest_match(str(tmp_path / "aa" / "in" / "z"), entries) == "in"
+    assert repos.longest_match(str(tmp_path / "bb" / "z"), entries) == "ln"
+    assert repos.longest_match(str(tmp_path / "aa-x"), entries) is None
+    assert repos.longest_match("", entries) is None

@@ -43,7 +43,7 @@ def _last_id(conn):
 # ── phone_class: 순수 함수 ──────────────────────────────────────────────────
 
 def test_phone_class_todo_kinds():
-    assert notify.TODO_KINDS == ("merge_fail", "blocked", "decision", "perm_ask", "report_ask", "watch_fail")
+    assert notify.TODO_KINDS == ("merge_fail", "blocked", "decision", "perm_ask", "report_ask", "watch_fail", "recheck")
     for k in notify.TODO_KINDS:
         assert notify.phone_class(k, 3, explicit="", reply=False) == "todo"
         assert notify.phone_class(k, 3, explicit="banner", reply=False) == "todo"

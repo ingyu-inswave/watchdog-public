@@ -18,6 +18,13 @@
 #   6 기록      ~/.watchdog 의 설치 기록 둘(install.json, .site.installed)을 지운다
 #   7 데이터    ~/.watchdog(이슈 DB·토큰·사이트 설정·웹훅) — 지울지 묻는다. 기본은 남긴다. --yes 면 묻지 않고 남긴다
 #
+# 이름 있는 벌(이슈 #20204 판 2): `WATCHDOG_HOME=<그 벌 뿌리> bin/uninstall` — 벌 이름은 그 뿌리의 site.toml [instance] name,
+# 없으면 벌 목록(~/.config/watchdog/instances.toml)에서 찾는다. 그 벌 몫만 걷는다: 배포 자리를 가리키는 유닛(-<이름> 접미),
+# ~/.local/bin/watchdog-<이름>(이 벌 명령 글과 같을 때만), 배포 사본, 벌 목록의 그 줄(6-1), 그 벌 뿌리(7, 묻는다).
+# 배포 자리는 site.toml, 없으면 벌 목록 그 줄의 deploy_dir 다. 목록 줄은 배포 자리를 믿었고 유닛이 남지 않을 때만 뺀다.
+# 세션 쪽 플러그인은 기본 벌 등록이라 건너뛴다. 기본 뿌리에 이름이 있거나, 다른 뿌리의 이름을 모르거나, 벌 목록이
+# 깨졌거나, 배포 자리가 다른 벌(기본 벌 포함)의 자리와 겹치면 아무것도 바꾸기 전에 거절한다(rc 2).
+#
 # 건드리지 않는 것: 팀 서버 쪽 등록과 연결 토큰(서버 몫 — 안내만 한다. `watchdog team leave` 는 이 머신 DB 의 표식만
 # 바꾸므로 부르지 않는다), claude 설정(~/.claude/settings.json — 설치도 고치지 않는다), linger, 이 클론 폴더.
 #
@@ -45,9 +52,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-WD_HOME="$HOME/.watchdog"
+WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
+# 기본 벌 뿌리 — 이름 있는 벌을 걷을 때도 배포 사본 자리로 지우지 않는다(_unsafe_dst). 기본 벌에선 WD_HOME 과 같다.
+WD_DEFAULT_ROOT="$HOME/.watchdog"
 SITE="$WD_HOME/site.toml"
-WD_LINK="$HOME/.local/bin/watchdog"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 
 say() { echo "$*"; }
@@ -61,10 +69,11 @@ _unsafe_dst() {
     p="$(realpath -m -- "$1")"
     top="$(git -C "$SRC" rev-parse --show-toplevel 2>/dev/null || true)"
     top="$(realpath -m -- "${top:-$SRC}")"
-    for x in / "$(realpath -m -- "$HOME")" "$(realpath -m -- "$WD_HOME")" "$SRC" "$(dirname -- "$SRC")" "$top"; do
+    for x in / "$(realpath -m -- "$HOME")" "$(realpath -m -- "$WD_HOME")" "$(realpath -m -- "$WD_DEFAULT_ROOT")" "$SRC" \
+            "$(dirname -- "$SRC")" "$top"; do
         [ "$p" = "$x" ] && { echo "$x 자체다"; return 0; }
     done
-    for x in "$SRC" "$top" "$(realpath -m -- "$WD_HOME")"; do
+    for x in "$SRC" "$top" "$(realpath -m -- "$WD_HOME")" "$(realpath -m -- "$WD_DEFAULT_ROOT")"; do
         case "$p" in "${x%/}"/*) echo "$x 안이다"; return 0 ;; esac
     done
     case "$SRC" in "${p%/}"/*) echo "원본($SRC)을 품는 자리다"; return 0 ;; esac
@@ -80,7 +89,7 @@ _is_deploy() {
 
 # ── 1 확인 ────────────────────────────────────────────────────────────
 say "1 확인"
-SITE_DST="" TEAM_URL=""
+SITE_DST="" TEAM_URL="" SITE_INST=""
 if [ -f "$SITE" ]; then
     site_out="$(python3 -c 'import os, sys, tomllib
 try:
@@ -92,20 +101,64 @@ paths = d.get("paths") if isinstance(d.get("paths"), dict) else {}
 team = d.get("team") if isinstance(d.get("team"), dict) else {}
 dst = paths.get("deploy_dir") if isinstance(paths.get("deploy_dir"), str) else ""
 url = team.get("url") if isinstance(team.get("url"), str) else ""
+inst = d.get("instance") if isinstance(d.get("instance"), dict) else {}
+name = inst.get("name") if isinstance(inst.get("name"), str) else ""
 print("user" if paths.get("cli_bin") else "team")
 print(os.path.normpath(os.path.expanduser(dst)) if dst.strip() else "")
-print(url.strip())' "$SITE")"
-    { read -r site_kind; read -r SITE_DST || true; read -r TEAM_URL || true; } <<<"$site_out"
+print(url.strip())
+print(name)' "$SITE")"
+    { read -r site_kind; read -r SITE_DST || true; read -r TEAM_URL || true; read -r SITE_INST || true; } <<<"$site_out"
     [ "$site_kind" != "user" ] \
         || die "사용자 머신 — $SITE 가 [paths] cli_bin 을 적었다(bin/deploy-console 로 깐 자리). 이 명령은 bin/install 로 깐 자리만 걷는다. 아무것도 바꾸지 않았다"
     # 못 읽는 사이트 설정이면 사용자 머신인지도 모른다 — install 처럼 아무것도 바꾸기 전에 멈춘다.
     [ "$site_kind" != "bad" ] \
         || die "사이트 설정을 못 읽었다($SITE) — 사용자 머신인지 가릴 수 없어 아무것도 바꾸지 않았다. 고치거나 다른 이름으로 옮긴 뒤 다시 돌려라"
 fi
+# 벌 가드(이슈 #20204 판 2) — 판정은 `instances.py resolve` 한 곳이다(기본 뿌리에 이름, 다른 뿌리에 이름 없음은 거절). 이름은
+# site 가 정본이고, site 에 없을 때만 벌 목록에서 이 뿌리의 줄을 찾는다 — 기본 뿌리는 목록을 읽지 않는다(첫 resolve 가 지나간다).
+# 이름 있는 벌은 목록을 여기서 한 번 읽어 둔다(「이름\t배포 자리」) — 깨진 목록은 아무것도 지우기 전에 rc 2 로 선다(6-1 이
+# 유닛·배포 사본을 걷은 뒤에야 목록을 못 읽는 일이 없게).
+LISTED_NAME="" LISTED_DST=""
+_lookup() {
+    local lk
+    lk="$(python3 "$SRC/instances.py" lookup --root "$WD_HOME")" || exit 2
+    LISTED_NAME="${lk%%$'\t'*}"
+    LISTED_DST=""
+    [ "$LISTED_NAME" = "$lk" ] || LISTED_DST="${lk#*$'\t'}"
+}
+if ! WD_INST="$(python3 "$SRC/instances.py" resolve --root "$WD_HOME" --name "$SITE_INST" 2>/dev/null)"; then
+    if [ -z "$SITE_INST" ]; then
+        _lookup
+    fi
+    if [ -z "$SITE_INST" ] && [ -z "$LISTED_NAME" ]; then
+        echo "거절: 벌 목록에도 site.toml 에도 이 뿌리($WD_HOME)의 [instance] name 이 없다 — 걷을 벌을 모른다. 아무것도 바꾸지 않았다" >&2
+        exit 2
+    fi
+    WD_INST="$(python3 "$SRC/instances.py" resolve --root "$WD_HOME" --name "${SITE_INST:-$LISTED_NAME}")" || exit 2
+fi
+[ -z "$WD_INST" ] || _lookup
+WD_SFX="${WD_INST:+-$WD_INST}"
+WD_LINK="$HOME/.local/bin/watchdog$WD_SFX"
 DST="$SITE_DST"
+DST_FROM=""
+if [ -z "$DST" ] && [ -n "$WD_INST" ] && [ "$LISTED_NAME" = "$WD_INST" ] && [ -n "$LISTED_DST" ]; then
+    # site.toml 이 사라진 이름 있는 벌 — 명령 파일은 심링크가 아니라 자리를 못 읽으니 목록 줄의 배포 자리로 걷는다.
+    DST="$LISTED_DST"
+    DST_FROM=" (벌 목록의 줄)"
+fi
 if [ -z "$DST" ] && [ -L "$WD_LINK" ]; then
     t="$(readlink -- "$WD_LINK")"
     case "$t" in */bin/watchdog) DST="${t%/bin/watchdog}" ;; esac
+fi
+# 이름 있는 벌 — 배포 자리가 다른 벌(기본 벌 포함)의 자리와 겹치면 아무것도 바꾸기 전에 거절한다. 2단계는 배포 자리 경로로
+# 유닛을 찾으므로 겹친 자리면 그 벌의 유닛과 배포 사본까지 걷는다(리뷰 실측). 판정은 `instances.py uninstall-check`.
+if [ -n "$WD_INST" ]; then
+    case "$DST" in
+        /*) python3 "$SRC/instances.py" uninstall-check --root "$WD_HOME" --deploy-dir "$DST" || {
+                echo "거절: 이 벌의 배포 자리($DST)가 다른 벌의 자리와 겹친다 — 아무것도 바꾸지 않았다" >&2
+                exit 2
+            } ;;
+    esac
 fi
 # DST_SAFE — 2~4단계(유닛·심링크·플러그인)가 이 자리를 「우리 배포 자리」로 믿어도 되나. 겹치는 자리이거나, 있는데
 # 배포 사본 표식이 없거나 git 저장소(클론)면 믿지 않는다 — 심링크에서 찾은 자리가 클론일 때 클론을 쓰는 남의 유닛까지
@@ -121,7 +174,7 @@ elif [ ! -e "$DST" ]; then
 elif ! _is_deploy "$DST"; then
     say "  배포 자리($DST)에 관제소 배포 사본의 표식(console.py, bin/units)이 없거나 git 저장소다 — 유닛·심링크·플러그인·배포 사본을 건드리지 않는다"
 else
-    say "  배포 자리 $DST"
+    say "  배포 자리 $DST$DST_FROM"
     DST_OK=1 DST_SAFE=1
 fi
 
@@ -162,6 +215,9 @@ PY
 )" || die "유닛 자리($UNIT_DIR)를 못 읽었다 — 아무것도 바꾸지 않았다"
     [ -z "$units_out" ] || mapfile -t units <<<"$units_out"
 fi
+# UNITS_DONE — 배포 자리를 가리키는 유닛이 이 실행 뒤 남지 않는다(6-1 이 목록 줄을 빼도 되나).
+UNITS_DONE=0
+[ "$DST_SAFE" -eq 0 ] || { [ "$NO_SYSTEMD" -eq 1 ] && [ "${#units[@]}" -gt 0 ]; } || UNITS_DONE=1
 if [ "$NO_SYSTEMD" -eq 1 ]; then
     say "2 유닛 — 건너뜀(--no-systemd)"
     [ "${#units[@]}" -eq 0 ] || say "  주의: 배포 자리를 가리키는 유닛 ${#units[@]}개가 남았다: ${units[*]}"
@@ -197,11 +253,24 @@ else
 fi
 
 # ── 3 PATH ────────────────────────────────────────────────────────────
+# 이름 있는 벌의 명령은 WATCHDOG_HOME 을 싣는 일반 파일이다 — 글이 이 벌 명령(`instances.py link-text`)과 같을 때만 지운다.
 say "3 watchdog 명령 $WD_LINK"
 if [ "$DST_SAFE" -eq 0 ]; then
     say "  건너뜀(1 확인)"
 elif [ ! -e "$WD_LINK" ] && [ ! -L "$WD_LINK" ]; then
     say "  이미 없다"
+elif [ -n "$WD_INST" ]; then
+    if [ -L "$WD_LINK" ] || [ ! -f "$WD_LINK" ]; then
+        say "  이 벌의 명령 파일이 아니다(심링크이거나 일반 파일이 아니다) — 지우지 않는다"
+    elif ! cmp -s -- "$WD_LINK" <(python3 "$SRC/instances.py" link-text --name "$WD_INST" --root "$WD_HOME" \
+            --target "$DST/bin/watchdog"); then
+        say "  글이 이 벌의 명령($DST/bin/watchdog, WATCHDOG_HOME=$WD_HOME)과 다르다 — 지우지 않는다"
+    elif [ "$DRY" -eq 1 ]; then
+        plan "지운다(→ $DST/bin/watchdog, WATCHDOG_HOME=$WD_HOME)"
+    else
+        rm -f -- "$WD_LINK"
+        say "  지웠다"
+    fi
 elif [ ! -L "$WD_LINK" ]; then
     say "  심링크가 아닌 파일이다 — 지우지 않는다"
 elif [ "$(readlink -- "$WD_LINK")" != "$DST/bin/watchdog" ]; then
@@ -216,7 +285,9 @@ fi
 # ── 4 세션 쪽 플러그인 ────────────────────────────────────────────────
 claude_bin="$(command -v claude 2>/dev/null || true)"
 [ -n "$claude_bin" ] || [ ! -x "$HOME/.local/bin/claude" ] || claude_bin="$HOME/.local/bin/claude"
-if [ "$NO_PLUGIN" -eq 1 ]; then
+if [ -n "$WD_INST" ]; then
+    say "4 세션 쪽 플러그인 — 건너뜀(이름 있는 벌은 기본 벌 등록을 쓴다)"
+elif [ "$NO_PLUGIN" -eq 1 ]; then
     say "4 세션 쪽 플러그인 — 건너뜀(--no-claude-plugin)"
 elif [ "$DST_SAFE" -eq 0 ]; then
     say "4 세션 쪽 플러그인 — 건너뜀(1 확인)"
@@ -287,6 +358,24 @@ elif [ "$DRY" -eq 1 ]; then
 else
     rm -f -- "${recs[@]}"
     say "  지웠다: ${recs[*]}"
+fi
+
+# ── 6-1 벌 목록(이름 있는 벌만) ──────────────────────────────────────
+# 이 뿌리의 줄일 때만 뺀다 — 같은 이름이 다른 뿌리의 줄이면(손으로 고친 목록) 그 벌 것이라 그대로 둔다. 배포 자리를 못
+# 믿었거나 유닛이 남았으면 줄을 남긴다 — 줄이 없어지면 유닛이 그 포트로 도는데 다음 설치가 그 포트를 다시 내주고, 다시 걷을
+# 때 배포 자리를 찾을 길도 사라진다. 목록은 1 확인에서 읽어 둔 것이다(이 사이에 바꾸는 이는 이 벌의 설치·배포뿐이다).
+if [ -n "$WD_INST" ]; then
+    say "6-1 벌 목록"
+    if [ "$LISTED_NAME" != "$WD_INST" ]; then
+        say "  벌 목록 — 이미 없다: $WD_INST"
+    elif [ "$UNITS_DONE" -eq 0 ]; then
+        say "  벌 목록 — 줄을 남겼다: $WD_INST(배포 자리를 못 믿었거나 유닛이 남았다 — 고친 뒤 다시 돌려라)"
+    elif [ "$DRY" -eq 1 ]; then
+        plan "벌 목록에서 뺀다: $WD_INST"
+    else
+        rel_out="$(python3 "$SRC/instances.py" release --name "$WD_INST")" || exit 2
+        say "  $rel_out"
+    fi
 fi
 
 # ── 7 데이터 ~/.watchdog ──────────────────────────────────────────────

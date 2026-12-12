@@ -478,7 +478,7 @@ def test_auto_launch_prompt_carries_scope(tmp_path, monkeypatch,
     iid = _mkissue(conn, body=issues.apply_scope("", _SCOPE_TEXT))
     monkeypatch.setattr(issues, "live_sessions_of", lambda *a, **k: [])
     monkeypatch.setattr(issues, "_launch_agents",
-                        lambda: {"x": {"state": "working"}})
+                        lambda: {"x": {"state": "working", "pid": "1"}})
     line = issues._auto_launch(conn, iid, {})
     conn.close()
     assert not line.startswith("launch-blocked"), line
@@ -1180,7 +1180,7 @@ def test_followup_block_does_not_hardcode_push_clock():
         block = issues.followup_block(7, 70, True, **kw)
         assert "`--wait-push`" in block
         assert not re.search(r"\d\d:\d\d", block), "push 시각이 꼬리에 박혔다"
-        assert "시각은 관제소 배치 화면" in block
+        assert "시각은 관제소 설정 화면의 머지 큐 카드" in block
 
 
 def test_scope_api_warns_on_handwritten_scope_heading(tmp_path, monkeypatch):

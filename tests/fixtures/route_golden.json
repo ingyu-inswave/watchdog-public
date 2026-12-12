@@ -97,7 +97,7 @@
   },
   "GET /assets/no-such.css [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /assets/no-such.css radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /assets/no-such.css folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /assets/{css} [anon]": {
@@ -111,7 +111,7 @@
   },
   "GET /assist/chat [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /assist/chat radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /assist/chat folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /assist/mail/x [anon]": {
@@ -151,7 +151,7 @@
   },
   "GET /calendar/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /calendar/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /calendar/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /calendar/event/ [anon]": {
@@ -221,12 +221,12 @@
   },
   "GET /docs-stale/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /docs-stale/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /docs-stale/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /docs-stale/2026-01-01 [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /docs-stale/<date> radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /docs-stale/<date> folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /docs/ [anon]": {
@@ -249,7 +249,7 @@
   },
   "GET /fragment/no-such [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /fragment/no-such radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /fragment/no-such folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /git/x [anon]": {
@@ -259,7 +259,7 @@
   },
   "GET /go [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /go radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /go folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /inbox [anon]": {
@@ -284,7 +284,7 @@
   },
   "GET /infra/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /infra/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /infra/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /issues [anon]": {
@@ -428,7 +428,7 @@
   },
   "GET /issuesx [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /issuesx radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /issuesx folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /keys [anon]": {
@@ -458,7 +458,7 @@
   },
   "GET /meetings/m1/clip/1 [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/mN/clip/N radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/clip/N folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /memos [anon]": {
@@ -478,7 +478,7 @@
   },
   "GET /merge/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /merge/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /merge/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /merge/1/log [anon]": {
@@ -488,7 +488,7 @@
   },
   "GET /merge/strip [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /merge/strip radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /merge/strip folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /merge/x/log [anon]": {
@@ -498,17 +498,17 @@
   },
   "GET /nightly/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /nightly/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /nightly/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /nightly/2026-01-01 [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /nightly/<date> radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /nightly/<date> folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /no-such-route [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /no-such-route radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /no-such-route folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /notifications [anon]": {
@@ -528,7 +528,7 @@
   },
   "GET /op [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /op radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /op folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /palette/items [anon]": {
@@ -636,7 +636,7 @@
   },
   "GET /show [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /show radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /show folder_open 이슈로 search 검색",
    "status": 404
   },
   "GET /sw.js [anon]": {
@@ -656,7 +656,7 @@
   },
   "POST / [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — / radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — / folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST / [huge]": {
@@ -666,7 +666,7 @@
   },
   "POST /api/issues [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /api/issues radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /api/issues folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /api/issues [huge]": {
@@ -676,7 +676,7 @@
   },
   "POST /api/issues [token]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /api/issues radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /api/issues folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /api/issues/ [anon]": {
@@ -756,7 +756,7 @@
   },
   "POST /api/issuesx [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /api/issuesx radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /api/issuesx folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /api/issuesx [huge]": {
@@ -766,7 +766,7 @@
   },
   "POST /api/issuesx [token]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /api/issuesx radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /api/issuesx folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /assist/event [anon]": {
@@ -781,7 +781,7 @@
   },
   "POST /assist/event/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /assist/event/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /assist/event/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /assist/event/ [huge]": {
@@ -801,7 +801,7 @@
   },
   "POST /assist/event/delete/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /assist/event/delete/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /assist/event/delete/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /assist/event/delete/ [huge]": {
@@ -821,7 +821,7 @@
   },
   "POST /assist/mail-to-issue/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /assist/mail-to-issue/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /assist/mail-to-issue/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /assist/mail-to-issue/ [huge]": {
@@ -1021,7 +1021,7 @@
   },
   "POST /calendar/issue/new/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /calendar/issue/new/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /calendar/issue/new/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /calendar/issue/new/ [huge]": {
@@ -1041,7 +1041,7 @@
   },
   "POST /chat/pick/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /chat/pick/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /chat/pick/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /chat/pick/ [huge]": {
@@ -1061,7 +1061,7 @@
   },
   "POST /chat/subscribe/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /chat/subscribe/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /chat/subscribe/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /chat/subscribe/ [huge]": {
@@ -1081,7 +1081,7 @@
   },
   "POST /chat/unsubscribe/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /chat/unsubscribe/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /chat/unsubscribe/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /chat/unsubscribe/ [huge]": {
@@ -1101,7 +1101,7 @@
   },
   "POST /claude-run/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /claude-run/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /claude-run/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /claude-run/ [huge]": {
@@ -1121,7 +1121,7 @@
   },
   "POST /code-inbox/send/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /code-inbox/send/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /code-inbox/send/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /code-inbox/send/ [huge]": {
@@ -1271,7 +1271,7 @@
   },
   "POST /issues [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /issues radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /issues folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /issues [huge]": {
@@ -1281,7 +1281,7 @@
   },
   "POST /issues [token]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /issues radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /issues folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /issues/ [anon]": {
@@ -2974,7 +2974,7 @@
   },
   "POST /keys/save/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /keys/save/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /keys/save/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /keys/save/ [huge]": {
@@ -2994,7 +2994,7 @@
   },
   "POST /meetings/m1/delete/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/mN/delete/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/delete/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /meetings/m1/delete/ [huge]": {
@@ -3014,7 +3014,7 @@
   },
   "POST /meetings/m1/rerun/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/mN/rerun/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/rerun/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /meetings/m1/rerun/ [huge]": {
@@ -3034,7 +3034,7 @@
   },
   "POST /meetings/m1/reviewed/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/mN/reviewed/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/reviewed/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /meetings/m1/reviewed/ [huge]": {
@@ -3054,7 +3054,7 @@
   },
   "POST /meetings/m1/share/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/mN/share/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/share/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /meetings/m1/share/ [huge]": {
@@ -3074,7 +3074,7 @@
   },
   "POST /meetings/m1/speakers/name/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/mN/speakers/name/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/speakers/name/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /meetings/m1/speakers/name/ [huge]": {
@@ -3094,7 +3094,7 @@
   },
   "POST /meetings/m1/terms/add/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/mN/terms/add/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/terms/add/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /meetings/m1/terms/add/ [huge]": {
@@ -3114,7 +3114,7 @@
   },
   "POST /meetings/m1/to-issues/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/mN/to-issues/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/mN/to-issues/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /meetings/m1/to-issues/ [huge]": {
@@ -3134,7 +3134,7 @@
   },
   "POST /meetings/upload/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /meetings/upload/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /meetings/upload/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /meetings/upload/ [huge]": {
@@ -3154,7 +3154,7 @@
   },
   "POST /memo/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /memo/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /memo/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /memo/ [huge]": {
@@ -3174,7 +3174,7 @@
   },
   "POST /memos/m1/delete/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /memos/mN/delete/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /memos/mN/delete/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /memos/m1/delete/ [huge]": {
@@ -3194,7 +3194,7 @@
   },
   "POST /memos/m1/rerun/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /memos/mN/rerun/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /memos/mN/rerun/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /memos/m1/rerun/ [huge]": {
@@ -3214,7 +3214,7 @@
   },
   "POST /memos/m1/to-issues/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /memos/mN/to-issues/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /memos/mN/to-issues/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /memos/m1/to-issues/ [huge]": {
@@ -3234,7 +3234,7 @@
   },
   "POST /memos/upload/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /memos/upload/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /memos/upload/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /memos/upload/ [huge]": {
@@ -3454,7 +3454,7 @@
   },
   "POST /no-such-route [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /no-such-route radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /no-such-route folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /no-such-route [huge]": {
@@ -3464,7 +3464,7 @@
   },
   "POST /no-such-route/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /no-such-route/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /no-such-route/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /no-such-route/ [huge]": {
@@ -3484,7 +3484,7 @@
   },
   "POST /notifications/pref/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /notifications/pref/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /notifications/pref/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /notifications/pref/ [huge]": {
@@ -3504,7 +3504,7 @@
   },
   "POST /notifications/read/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /notifications/read/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /notifications/read/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /notifications/read/ [huge]": {
@@ -3524,7 +3524,7 @@
   },
   "POST /op/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /op/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /op/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /op/ [huge]": {
@@ -3544,7 +3544,7 @@
   },
   "POST /pending/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /pending/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /pending/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /pending/ [huge]": {
@@ -3999,7 +3999,7 @@
   },
   "POST /sessions/cleanup/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /sessions/cleanup/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /sessions/cleanup/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /sessions/cleanup/ [huge]": {
@@ -4019,7 +4019,7 @@
   },
   "POST /sessions/stop/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /sessions/stop/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /sessions/stop/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /sessions/stop/ [huge]": {
@@ -4039,7 +4039,7 @@
   },
   "POST /settings/save/ [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /settings/save/ radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /settings/save/ folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /settings/save/ [huge]": {
@@ -4049,7 +4049,7 @@
   },
   "POST /show [anon]": {
    "ctype": "text/html",
-   "marker": "관제소 | 없는 주소다 — /show radar 지금으로 search 검색",
+   "marker": "관제소 | 없는 주소다 — /show folder_open 이슈로 search 검색",
    "status": 404
   },
   "POST /show [huge]": {

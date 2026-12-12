@@ -91,7 +91,7 @@ def test_fetch_counts_one_sequence_across_cached_peek_and_handle_push_paths(monk
     merge_queue.push_pending_cached("edge")                          # /merge 화면 — 캐시가 비어 동기로 받는다
     assert fetchstate.state("edge")["fetch_no"] == 2
     cache.invalidate("merge-push-pending-edge")
-    assert merge_queue.push_pending_peek("edge") == (None, "")      # 지금 화면 — 뒤에서 받는다
+    assert merge_queue.push_pending_peek("edge") == (None, "")      # 머지 큐 조각(`queue_facts`) — 뒤에서 받는다
     assert _wait(lambda: fetchstate.state("edge")["fetch_no"] == 3)
     assert fetchstate.fetch_now(["edge"]) == {"edge": 4}            # 「지금 받기」 — 같은 캐시 키, 같은 수열
     assert fetchstate.state("claude")["fetch_no"] == 0              # 저장소마다 따로 센다

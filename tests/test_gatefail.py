@@ -1,0 +1,235 @@
+"""게이트 로그에서 진 시험 이름 읽기와 다시 돌기(이슈 #20121, `gatefail`).
+
+이 이름으로 「main 에서도 지나」를 재고 그 답으로 빨간 요청을 머지한다. 그래서 그물의 축은 하나다: **덜 읽거나 다르게 읽은
+것을 다 읽었다고 하지 않는다.** ① 진짜 게이트 로그의 줄을 읽는다 ② ` - ` 가 든 파라미터를 자르지 않고, 두 가지로 읽히면
+못 읽었다고 한다 ③ 이름 없이 진 것(시한, 중단, 발행 게이트, 잘린 목록)이 섞이면 다 못 읽은 것이다 ④ 다시 돌기는 부른 이름마다
+정확히 한 줄이 와야 쟀다고 한다.
+"""
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import pytest
+
+import gatefail
+
+RED = "[claude-test] 판정 : RED\n"
+PUB = "[claude-test] pubgate : 실행됨 · 비밀 0 · 리터럴 0 · 고객사 0 in 31.20s\n"
+
+
+def _log(*tests, lane="pytest", summary=None, head=PUB):
+    """진 줄들이 든 게이트 로그 — `tests` 는 `진 테스트 · ` 뒤의 글이다."""
+    n = len(tests)
+    summary = summary or f"rc=1 · {n} failed, 18072 passed, 6 skipped, 1 warning, 36 subtests passed in 225.18s (0:03:45)"
+    return head + f"[claude-test] {lane} : 실패 · {summary}\n" + "".join(
+        f"[claude-test] {lane} 진 테스트 · {t}\n" for t in tests) + RED
+
+
+# ── 이름 읽기 ─────────────────────────────────────────────────────────
+
+# 2026-12-05 ~ 12-09 머지 게이트 로그의 줄 그대로(개인 묶음 경로는 바꿨고 ERROR 줄부터는 지었다)
+@pytest.mark.parametrize("line,name", [
+    ("FAILED tests/test_base_path.py::test_empty_prefix_pages_byte_identical - Asse...",
+     "tests/test_base_path.py::test_empty_prefix_pages_byte_identical"),
+    ("FAILED tests/test_personal_literals.py::test_publish_tree_has_no_personal_literal",
+     "tests/test_personal_literals.py::test_publish_tree_has_no_personal_literal"),
+    ("FAILED tests/test_repo_add.py::test_확인하지_않으면_쓰지_않는다[] - subproces...",
+     "tests/test_repo_add.py::test_확인하지_않으면_쓰지_않는다[]"),
+    ("FAILED tests/test_keys.py::test_validate_rejects_bad_chars[ ] - AssertionErro...",
+     "tests/test_keys.py::test_validate_rejects_bad_chars[ ]"),
+    (r"FAILED tests/test_reserve.py::test_both_places_read_the_same[0-backstop-True-\ud68c\ucc28\uac00 \ub108\ubb34-ledger]",
+     r"tests/test_reserve.py::test_both_places_read_the_same[0-backstop-True-\ud68c\ucc28\uac00 \ub108\ubb34-ledger]"),
+    ("FAILED tests/test_remotebranch.py::test_teammates_rule_28 - TypeError: git() ...",
+     "tests/test_remotebranch.py::test_teammates_rule_28"),
+    ("FAILED ../../../../srv/personal/acc/tests/test_acc_plugin.py::test_note[to_ok]",
+     "../../../../srv/personal/acc/tests/test_acc_plugin.py::test_note[to_ok]"),
+    ("ERROR tests/test_a.py::TestX::test_y - sqlite3.OperationalError: database is locked",
+     "tests/test_a.py::TestX::test_y"),
+    ("FAILED tests/test_a.py::test_list - assert [1, 2] - [3]", "tests/test_a.py::test_list"),
+    ("FAILED tests/test_a.py::test_x[a - b] - AssertionError: 짧다", "tests/test_a.py::test_x[a - b]"),
+    ("FAILED tests/test_a.py::test_x[a - b - c]", "tests/test_a.py::test_x[a - b - c]"),
+    ("FAILED tests/test_a.py::test_x[가 - 나] - assert 0", "tests/test_a.py::test_x[가 - 나]"),
+    ('FAILED tests/test_a.py::test_x[cmd = ["bin/t", "-q"]-x - y] - assert 0',
+     'tests/test_a.py::test_x[cmd = ["bin/t", "-q"]-x - y]'),
+])
+def test_reads_names(line, name):
+    assert gatefail.parse(_log(line)) == ([("pytest", name)], True)
+
+
+def test_module_error_name_is_the_file():
+    """xdist 로 돌면 수집 오류가 있어도 나머지 시험은 다 돌고 rc=1 이다(pytest 9.0.2 실측)."""
+    text = _log("ERROR tests/test_col.py - ImportError while importing test module '/w/tests/test_co...",
+                summary="rc=1 · 18072 passed, 1 error in 225.18s (0:03:45)")
+    assert gatefail.parse(text) == ([("pytest", "tests/test_col.py")], True)
+
+
+@pytest.mark.parametrize("line", [
+    "FAILED tests/test_a.py::test_x[a - b",                             # 끝내 안 닫힌다
+    "FAILED tests/test_a.py::test_x[a - AssertionError: 짧...",
+    "FAILED tests/test_a.py::test_x[a] - b]",                           # `[a]` 인가 `[a] - b]` 인가
+    "FAILED tests/test_a.py::test_x[a] - b] - assert 0",
+    "FAILED tests/test_a.py::test_x[a] - assert [1] == [2]",            # 사유가 `]` 로 끝나도 이름일 수 있다
+    "FAILED tests - 디렉터리",
+    "ERROR    root:app.py:12 로그 글",                                  # 잡은 로그 줄이지 시험이 아니다
+    "SUBFAILED(i=0) tests/test_a.py::T::test_s - AssertionError: 0 != 5",
+])
+def test_unclosed_or_ambiguous_name_is_not_read(line):
+    names, whole = gatefail.parse(_log("FAILED tests/test_b.py::test_ok - x", line))
+    assert whole is False and names == [("pytest", "tests/test_b.py::test_ok")]
+
+
+def test_plugin_hooks_name_is_the_file_only():
+    text = (PUB + "[claude-test] plugin-hooks : 실패 · 5/7 파일 통과 · 실패: test_a.py(rc=1 · x (y)); test_b.py(타임아웃)\n"
+            "[claude-test] plugin-hooks 진 테스트 · test_a.py(rc=1 · AssertionError: f(rc=2 · z) - k)\n"
+            "[claude-test] plugin-hooks 진 테스트 · test_b.py(타임아웃)\n" + RED)
+    assert gatefail.parse(text) == ([("plugin-hooks", "test_a.py"), ("plugin-hooks", "test_b.py")], True)
+
+
+def test_lanes_stay_apart_and_repeats_fold_in_first_seen_order():
+    body = "FAILED tests/test_b.py::t - x"
+    twice = ("FAILED tests/test_a.py::t - boom", "ERROR tests/test_a.py::t - teardown")      # 본문에서 지고 정리에서 또
+    text = (_log(body, lane="짧은점검").replace(RED, "")
+            + _log(body, *twice, head="", summary="rc=1 · 2 failed, 9 passed, 1 error in 3.00s"))
+    assert gatefail.parse(text) == (
+        [("짧은점검", "tests/test_b.py::t"), ("pytest", "tests/test_b.py::t"), ("pytest", "tests/test_a.py::t")], True)
+
+
+# ── 다 못 읽은 것 ─────────────────────────────────────────────────────
+
+ONE = "FAILED tests/test_a.py::t - x"
+
+
+@pytest.mark.parametrize("text", [
+    "", RED, PUB + RED,
+    _log(ONE, "… 외 320건", summary="rc=1 · 340 failed, 1 passed in 3.00s"),
+    _log(ONE, head="[claude-test] pubgate : 실패 · 고객사 1 in 2.00s\n[claude-test] pubgate 적중 · 고객사 · a.py:1\n"),
+    _log(ONE, head="[claude-test] pubgate : 건너뜀 · 고객사 목록 없음 in 2.00s — 큐 마크를 찍지 않는다\n"),
+    _log(summary="pytest 타임아웃(900초)"),                                                # 이름 없이 진 레인
+    _log(summary="pytest 타임아웃(900초) · 돌던 시험 1개: tests/test_h.py::test_h(880초째) · 끝난 시험 9개"),
+    _log(ONE, head=PUB + "[claude-test] diff-report : 실패 · pytest 타임아웃(900초)\n"),     # 이름 있는 레인 옆의 이름 없는 레인
+    _log(ONE, summary="rc=2 · 1 error in 3.00s"),                                          # 수집에서 중단 — 나머지가 안 돌았다
+    _log(ONE, summary="rc=-9 · (출력 없음)"),
+    _log(ONE).replace(RED, ""),                                                            # 게이트가 도중에 죽었다
+    PUB + "[claude-test] pytest 진 테스트 · " + ONE + "\n" + RED,                          # 레인 줄이 없다
+    _log(ONE, summary="rc=1 · 3 failed, 9 passed in 3.00s"),                               # 요약보다 이름이 적다(unittest subTest)
+])
+def test_not_everything_was_read(text):
+    assert gatefail.parse(text)[1] is False
+
+
+@pytest.mark.parametrize("summary", [
+    "rc=1 · 2026-12-08T21:10:29 GET /api/v1/repos -> 200",                                 # 꼬리가 다른 글이면 수를 못 센다
+    "rc=1 · 1 failed, 9 passed in 3.00s · 재실행도 빨강(3 failed in 0.20s)",
+    "rc=1 · Traceback (most recent call last): · 재실행도 빨강(3 failed in 1.36s)",
+])
+def test_real_summaries_with_noise_still_read(summary):
+    assert gatefail.parse(_log(ONE, summary=summary)) == ([("pytest", "tests/test_a.py::t")], True)
+
+
+# ── 안 돈 레인 ────────────────────────────────────────────────────────
+
+MARKS = ("짧은점검 : 실행됨", "pytest : 실행됨", "pubgate : 실행됨", "판정 : 초록")
+
+
+def test_ran_all_tells_a_stopped_gate_from_a_finished_one():
+    early = "[claude-test] 짧은점검 : 실행됨 · 3 passed in 1.00s\n"
+    assert gatefail.ran_all(_log(ONE, head=PUB + early), MARKS)
+    stopped = _log(ONE, lane="짧은점검").replace(RED, "[claude-test] 멈춤 · 짧은 점검이 져서 나머지 시험은 돌지 않았다\n" + RED)
+    assert not gatefail.ran_all(stopped, MARKS)
+    assert gatefail.ran_all(stopped, ("짧은점검 : 실행됨", "pubgate : 실행됨", "판정 : 초록"))
+    assert not gatefail.ran_all(_log(ONE), ("모르는 꼴의 마크",))
+
+
+# ── 다시 돌기 ─────────────────────────────────────────────────────────
+
+NAMES = [("pytest", "tests/test_a.py::test_x[a - b · 짐]"), ("plugin-hooks", "test_b.py"), ("pytest", "tests/test_c.py::t")]
+
+
+def _rerun(out, rc=0, names=NAMES, err=""):
+    seen = []
+
+    def run(argv, cwd, env, timeout):
+        seen.append((argv, cwd, env, timeout))
+        return subprocess.CompletedProcess(argv, rc, stdout=out, stderr=err)
+    got = gatefail.rerun(["bin/t", "--rerun"], "/w", names, env={"A": "1"}, timeout=7, run=run)
+    return got, seen
+
+
+def _said(*vals):
+    return "".join(f"[claude-test] 다시 · {lane}={name} · {v}\n" for (lane, name), v in zip(NAMES, vals))
+
+
+def test_rerun_returns_a_verdict_per_name():
+    got, seen = _rerun(_said("짐", "통과", "없음"))
+    assert got == dict(zip(NAMES, ("짐", "통과", "없음")))
+    assert seen == [(["bin/t", "--rerun", "pytest=tests/test_a.py::test_x[a - b · 짐]", "plugin-hooks=test_b.py",
+                      "pytest=tests/test_c.py::t"], "/w", {"A": "1"}, 7)]
+
+
+@pytest.mark.parametrize("out,rc", [
+    (_said("짐", "짐", "짐"), 2), (_said("짐", "짐", "짐"), 1), (_said("짐", "짐", "짐"), -15),   # 0 밖이면 못 쟀다
+    (_said("짐", "짐"), 0),                                                                     # 줄이 빠졌다
+    (_said("짐", "짐", "짐") + _said("짐"), 0),                                                 # 두 번 나왔다
+    (_said("짐", "짐", "짐") + _said("통과"), 0),                                               # 말이 엇갈린다
+    (_said("짐", "짐", "짐") + "[claude-test] 다시 · pytest=tests/test_z.py::t · 짐\n", 0),     # 안 부른 이름
+    (_said("짐", "짐", "모름"), 0),
+    ("", 0),
+])
+def test_rerun_that_did_not_measure_everything_is_none(out, rc):
+    assert _rerun(out, rc)[0] is None
+
+
+def test_rerun_reads_stdout_only():
+    assert _rerun(_said("짐", "짐"), err="[claude-test] 다시 · pytest=tests/test_c.py::t · 짐\n")[0] is None
+
+
+def test_rerun_tells_why_it_did_not_measure():
+    def why(**kw):
+        def run(argv, cwd, env, timeout):
+            if "exc" in kw:
+                raise kw["exc"]
+            return subprocess.CompletedProcess(argv, kw["rc"], stdout=kw.get("out", ""), stderr=kw.get("err", ""))
+        got = []
+        assert gatefail.rerun(["bin/t"], "/w", NAMES, env={}, timeout=7, run=run, why=got) is None
+        return got
+    line = "[claude-test] 못 잼 · 'pytest=tests/test_c.py::t' · 시한 300초를 넘겼다"
+    assert why(rc=2, err=f"경고\n{line}\n\n") == [f"종료코드 2 · {line}"]
+    assert why(rc=2) == ["종료코드 2"]
+    assert why(exc=subprocess.TimeoutExpired(["x"], 7, stderr=b"a\nlast\n")) == ["시한 7초를 넘겼다 · last"]
+    assert why(exc=subprocess.TimeoutExpired(["x"], 7)) == ["시한 7초를 넘겼다"]
+    assert "FileNotFoundError" in why(exc=FileNotFoundError("bin/t"))[0]
+    assert why(rc=0, out=_said("짐")) == ["판정 줄이 부른 이름과 안 맞는다"]
+    long, = why(rc=2, err="x" * 900 + " 까닭")
+    assert long.endswith("x 까닭") and len(long) < 330
+
+
+def test_rerun_without_names_measures_nothing():
+    """빈 목록은 「모두 짐」이 참이 된다 — 부르지 않고 못 쟀다고 한다."""
+    got, seen = _rerun("", names=[])
+    assert got is None and seen == []
+
+
+@pytest.mark.parametrize("exc", [subprocess.TimeoutExpired(["x"], 7), FileNotFoundError("bin/t"), PermissionError("bin/t")])
+def test_rerun_that_could_not_run_is_none(exc):
+    def run(argv, cwd, env, timeout):
+        raise exc
+    assert gatefail.rerun(["bin/t"], "/w", NAMES, env={}, timeout=7, run=run) is None
+
+
+# ── 시한에 끊긴 레인의 시험 기록(이슈 #20218) ─────────────────────────────
+
+LATE = "pytest 타임아웃(900초) · 돌던 시험 1개: tests/test_h.py::test_h[a - b](880초째) · 끝난 시험 9개"
+
+
+def test_timed_out_reads_the_note_of_each_cut_lane():
+    text = _log(ONE, head=PUB + f"[claude-test] diff-report : 실패 · {LATE}\n"
+                "[claude-test] plugin-x : 실패 · pytest 타임아웃(900초)\n")
+    assert gatefail.timed_out(text) == [("diff-report", LATE.partition(" · ")[2])]
+    assert gatefail.timed_out(_log(ONE)) == [] and gatefail.timed_out("") == []
+
+
+def test_cut_lane_with_a_note_still_counts_as_died():
+    """기록이 붙어도 끊긴 레인은 잰 것이 없는 레인이다 — 이름 없이 되풀이되는 빨강(`unnamed`)으로 세지 않는다."""
+    assert gatefail.unnamed(_log(summary=LATE)) == {}
+    assert gatefail.unnamed(_log(summary="pytest 타임아웃(900초)")) == {}

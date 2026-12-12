@@ -245,3 +245,27 @@ def test_made_count_open_is_the_made_open_total(db):
     assert tracker.made_count(conn, state="open", today=TODAY) == want == 3
     assert tracker.made_count(conn, "대화", state="open", today=TODAY) == 1
     assert tracker.made_count(conn, state="open", today="2026-12-03") == 2              # 6 이 아직 보관
+
+
+def test_ids_narrow_rows_days_chips_and_counts(db):
+    """`ids` 는 보는 저장소의 이슈 집합(`repos.scope_ids`, 이슈 #20179 판 4 작업 4)이다 — 행·날짜별 수·칩 수·전체 수·
+    `made_count`·`list_issues` 가 모두 그 안에서만 센다(한 층에서만 거르면 칩 수와 행이 다른 말을 한다). None 은 거르지 않는다."""
+    conn, a, _ = db
+    ids = {a[1], a[3], a[7]}
+    got = tracker.made_rows(conn, ids=ids, today=TODAY)
+    assert _ids(got) == [a[7], a[3], a[1]] and got["total"] == 3
+    assert got["days"] == {"2026-12-01": 1, "2026-12-02": 1, "2026-12-04": 1}
+    assert got["chips"] == {"all": 3, "doing": 1, "resv": 0, "open": 1, "hold": 0, "done": 1, "arch": 0, "report": 1}
+    assert _ids(tracker.made_rows(conn, ids=set(), today=TODAY)) == []
+    assert tracker.made_rows(conn, ids=None, today=TODAY)["total"] == 8
+    assert tracker.made_count(conn, ids=ids) == 3 and tracker.made_count(conn, state="done", ids=ids) == 1
+    assert tracker.made_count(conn, state="open", ids=ids, today=TODAY) == 1
+    assert {r["id"] for r in tracker.list_issues(conn, ids=ids)} == {r["id"] for r in tracker.list_issues(conn)} & ids
+    assert [r["id"] for r in tracker.list_issues(conn, state="done", ids=ids)] == [a[1]]
+    assert tracker.list_issues(conn, ids=set()) == []
+
+
+def test_ids_narrow_the_processed_order(proc):
+    """처리된 순은 처리 사건 표(`pl`)와 묶여도 `ids` 가 이슈 번호로 건다."""
+    conn, a = proc
+    assert _ids(tracker.made_rows(conn, ids={a[1], a[3], a[7]}, order="done", today=TODAY)) == [a[3], a[1]]

@@ -3,6 +3,7 @@
 라우트(`POST /issues/<id>/sessionchat/<op>`)가 부르는 `act` 하나가 여덟 조작을 가른다 — 멈춤·멈춤 취소·끄기(`sessionctl`),
 카드 답(`permask.answer_card`, 마감 지났으면 새 글), 끄고 답 보내기, 다시 보내기, 거두기, 모델 바꾸기(`model`, 이슈 #20061).
 글을 넣는 갈래는 모두 `sessionchat.send` 를 지나 산 세션 하나 가드(`guard`, #841)·깨우기 자리·멈춤 풀림 1 을 그대로 받는다.
+보내기 전 글 조작(`keep/…`, 이슈 #20289)은 `chatsched.act` 에 넘긴다.
 
 - 모델 바꾸기(`model`)는 누른 때의 등록부 상태로 다시 가른다 — 일하는 중이면 「끊고 지금」(`cut`: 가드 → 끄기 → 꺼짐 확인 →
   저장 옵션 두 칸 고치기 → 「이어서 한다」 글을 보통 보내기 길로), 쉬는 중이면 끄고 옵션만 고쳐 꺼 둔다, 꺼진 세션은 옵션만
@@ -21,6 +22,7 @@ import datetime
 import json
 import threading
 
+import chatsched
 import claude_run
 import dispatch
 import peersock
@@ -42,6 +44,7 @@ BAD_PICKS = "답 꼴이 맞지 않는다"
 NOT_GONE = "못 보냈다 — 세션이 아직 꺼지지 않았다"
 MODEL_NOT_GONE = "세션을 끄라고 했으나 아직 남아 있다 — 모델은 그대로다. 잠시 뒤 다시 눌러라"
 NO_CHAT = "그 글을 못 찾았다"
+NO_WITHDRAW_TEMP = f"{sessionchat.TEMP_NAME}에게 준 글은 거두지 못한다"
 ONLY_LOST = "전달 안 됨인 글만 다시 보낸다"
 NONE_TEXT = "(하나도 안 고름)"
 # 모델 바꾸기(이슈 #20061)
@@ -176,7 +179,8 @@ def _bad(e):
 def _chat_row(conn, iid, sid, mid):
     if not mid:
         return None
-    r = conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? AND sid=? AND mid=? ORDER BY id DESC LIMIT 1",
+    r = conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? AND sid=? AND mid=? AND state NOT IN ('kept','sched')"
+                     " ORDER BY id DESC LIMIT 1",
                      (int(iid), sid, mid)).fetchone()
     return dict(r) if r is not None else None
 
@@ -188,6 +192,11 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
     `picks`(JSON), `resend`·`withdraw` 는 `mid`). `registry` 는 등록부 행 목록(못 읽었으면 None), `guard` 는 콘솔의 산 세션
     하나 가드(`send` 에 넘긴다, F6). `stop_session` 이 None 이면 `sessionctl.kill` 이 부를 때 `dispatch.stop_session` 을
     찾는다. `now` 는 epoch 초."""
+    if op in chatsched.OPS:
+        # 보내기 전 글(이슈 #20289) — 행이 이슈에 묶여 받는 세션 검사(`_check_sid`) 앞에서 넘긴다
+        return chatsched.act(conn, iid, op, fields, agents=agents, agents_err=agents_err, agents_all=agents_all,
+                             registry=registry, resume=resume, lookup=lookup, post=post, guard=guard, on_woke=on_woke,
+                             now=now)
     if op not in OPS:
         return 404, {"error": NO_OP}
     sid = _one(fields, "sid")
@@ -356,6 +365,10 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
     old = _chat_row(conn, iid, sid, _one(fields, "mid"))
     if old is None:
         return 409, {"error": NO_CHAT}
+    if old.get("state") in sessionchat.TEMP_STATES:
+        # 임시 조수에게 준 글(이슈 #20111 판 3)은 거두지 않는다 — 띄우는 중이면 곧 줌이나 조수 차례가 되고(그때 차례 글은 거둔다),
+        # 떴는지 모르면 「조수에게 넘기기」가 길이다
+        return 409, {"error": NO_WITHDRAW_TEMP, "state": old["state"]}
     if any(tracker.set_session_chat_state(conn, old["id"], "withdrawn", only_from=st) == 1 for st in sessionctl.HELD_STATES):
         return 200, {"ok": True, "state": "withdrawn"}
     now_row = _chat_row(conn, iid, sid, old["mid"]) or old

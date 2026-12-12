@@ -64,7 +64,9 @@ def test_moved_warnings_hide_only_in_a_marked_slot_document():
     rule = [ln for ln in ui.DESK_CSS.splitlines() if "data-sb" in ln and "{" in ln]
     assert rule == ["html[data-sb] body.slot :is(details.sinkband,details.stalechip.on-bar,a.teamline){display:none}"]
     shell = (pathlib.Path(ui.__file__).parent / "web" / "shell.css").read_text(encoding="utf-8")
-    assert "data-sb" not in shell and "on-bar" not in shell
+    # shell.css 에는 `data-sb` 규칙이 없다 — 이슈 밖 줄(#20145 판 2)의 두 줄은 줄과 함께 걷었다(이슈 #20256)
+    assert [ln for ln in shell.splitlines() if "data-sb" in ln and "{" in ln] == []
+    assert "on-bar" not in shell
 
 
 def test_infra_stale_is_chip_not_red_box(infra_provider):

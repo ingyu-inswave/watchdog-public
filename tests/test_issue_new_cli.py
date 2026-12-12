@@ -1049,6 +1049,14 @@ def test_main_refuses_an_unknown_repo_before_registering(monkeypatch):
     assert posts == []
 
 
+def test_repo_none_is_the_no_repo_marker_not_an_unknown_key(monkeypatch):
+    """`--repo none` 은 「저장소 없음」 표지다(이슈 #20179) — 등록 행이 없어도 모르는 키로 거절하지 않는다."""
+    assert cli.repo_error("none") == ""
+    assert cli.repo_error("nope").startswith("모르는 저장소다: nope")
+    form = _form_of(monkeypatch, ["issue-new", "제목", "--size", "S", "--repo", "none"])
+    assert form["tags"] == "repo:none"
+
+
 def test_main_leaves_the_key_to_the_server_without_a_local_registry(monkeypatch):
     """등록부가 없는 머신(팀 모드 실행기)은 키를 미리 막지 않는다 — `merge-request` 와 같은 갈래."""
     import config

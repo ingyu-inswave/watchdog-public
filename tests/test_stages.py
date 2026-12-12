@@ -1,0 +1,76 @@
+import pytest
+import desk
+import stages
+import ui
+
+MENU = [("/", "지금", "radar"), ("/issues", "이슈", "sync"), ("/decisions", "결정", "call_split"),
+        ("/merge", "머지 큐", "account_tree"), ("/code", "코드", "difference"), ("/docs", "문서", "description"),
+        ("/sessions", "세션", "hourglass_top"), ("/secretary", "조수", "room_service"), ("/assist", "비서", "support_agent"),
+        ("/meetings", "회의록", "mic")]
+
+# 단계 지도 표(index.src.html MAP)의 줄마다 한 주소 — (주소, 단계, 부모, 꼴)
+TABLE = [
+    ("/issues/12", 2, "/issues", "issue"), ("/issues/12/talk", 2, "/issues", "talk"),
+    ("/issues/12/report/3", 3, "/issues/12", "report"), ("/issues/12/file/9", 3, "/issues/12", "file"),
+    ("/issues/12/split", 3, "/issues/12", "issue-doc"), ("/issues/12/summary", 3, "/issues/12", "issue-doc"),
+    ("/issues/12/handoff", 3, "/issues/12", "issue-doc"), ("/issues/12/session", 3, "/issues/12", "issue-doc"),
+    ("/issues/12/anything", 3, "/issues/12", "issue-doc"),
+    ("/merge/40/gate", 2, "/merge", "gate"), ("/secretary/7", 2, "/secretary", "secretary"),
+    ("/assist/chat", 2, "/assist", "assist-chat"), ("/ai/s/ab12cd34", 2, "/sessions", "session"),
+    ("/docs/console/x.md", 2, "/docs", "doc"), ("/code/edge/main/blob/a.py", 2, "/code", "code"),
+    ("/meetings/2026-12-10", 2, "/meetings", "menu-child"), ("/projects/5", 2, "/issues", "project"),
+    ("/search", 2, "/issues", "search"),
+]
+APART = ["/issues/12/report/3/a/x.html", "/code/edge/main/preview/a.html", "/show/k1/proto.html",
+         "/screen/s/" + "0" * 40 + "/i.png", "/offsite/x"]
+
+
+@pytest.mark.parametrize("path,level,parent,kind", TABLE)
+def test_table_rows(path, level, parent, kind):
+    s = stages.of(path, MENU)
+    assert (s.level, s.parent, s.kind) == (level, parent, kind)
+    assert s.parent_label                                    # 빈 이름 없음
+
+
+def test_parent_labels_and_names():
+    assert stages.of("/issues/12/report/3", MENU).parent_label == "#12 정보"
+    assert stages.of("/issues/12", MENU).parent_label == "이슈"
+    assert stages.of("/ai/s/x", MENU).parent_label == "세션"
+    assert stages.of("/issues/12", MENU).name == "#12 정보"
+    assert stages.of("/issues/12/talk", MENU).name == "#12 대화"
+    assert stages.of("/merge", MENU).name == "머지 큐"
+    assert stages.of("/merge/40/gate", MENU).name == ""      # 화면 제목을 쓴다
+
+
+def test_roots_are_level_one():
+    for p, _l, _i in MENU:
+        s = stages.of(p, MENU)
+        assert (s.level, s.parent, s.parent_label, s.kind) == (1, "", "", "root")
+
+
+@pytest.mark.parametrize("path", APART)
+def test_apart_is_level_zero(path):
+    assert stages.of(path, MENU) == stages.Stage(0, "", "", "", "apart")
+
+
+def test_unknown_path_falls_back_to_home():
+    s = stages.of("/confirm", MENU)
+    assert (s.level, s.parent, s.kind) == (2, "/issues", "other")
+
+
+def test_every_menu_screen_has_a_stage():
+    """메뉴 화면 전부(실제 레일 모집단 — 내 메뉴·도구 모두·DRAWER_EXTRA·플러그인 메뉴·숨긴 화면)가 단계 1 이다."""
+    rows = desk.menu_rows()
+    assert len(rows) > 10
+    for p, _l, _i in rows:
+        assert stages.of(p, rows).level == 1, p
+
+
+def test_chain_from_root():
+    """깊은 진입 사슬(판 2 계획 11절) — 뿌리부터 자신까지, 많아야 셋. `/code/…` 는 뿌리와 자신만, 칸 밖 문서는 빈 사슬."""
+    assert stages.chain("/issues/12/report/3", MENU) == ("/issues", "/issues/12", "/issues/12/report/3")
+    assert stages.chain("/issues/12/talk", MENU) == ("/issues", "/issues/12/talk")
+    assert stages.chain("/ai/s/x", MENU) == ("/sessions", "/ai/s/x")
+    assert stages.chain("/code/e/main/blob/a.py", MENU) == ("/code", "/code/e/main/blob/a.py")
+    assert stages.chain("/merge", MENU) == ("/merge",)
+    assert stages.chain("/show/k/p.html", MENU) == ()

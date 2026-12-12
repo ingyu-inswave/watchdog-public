@@ -64,6 +64,7 @@ import symbols
 import talk
 import textindex
 import tracker
+import wdhome
 
 SCHEMA_VERSION = 2
 BUSY_TIMEOUT_SEC = 15
@@ -454,6 +455,21 @@ def _marks(ids):
     return ",".join("?" * len(ids))
 
 
+def _typed_dec(src, cache, d):
+    """결정 로그 한 줄(`[결정] …`) → 그 답이 사람이 결정 카드에 쓴 글인 결정 id, 아니면 None(이슈 #20260,
+    `decisions.typed_log_id`). 이슈마다 답한 결정을 한 번만 읽는다(`cache`)."""
+    if d["iid"] is None or not (d["text"] or "").startswith("[결정] "):
+        return None
+    import decisions                # 늦은 import — 결정 로그가 있을 때만 싣는다(decisions 가 ui 를 싣는다)
+    if d["iid"] not in cache:
+        cache[d["iid"]] = [dict(r) for r in src.execute(
+            "SELECT * FROM issue_decision WHERE issue_id=? AND state='answered' AND answered_by=?",
+            (d["iid"], decisions.TYPED_BY))]
+    if "\0me" not in cache:
+        cache["\0me"] = decisions.mine_login(src)
+    return decisions.typed_log_id(d["text"], d["at"], cache[d["iid"]], cache["\0me"])
+
+
 def _tracker_docs(src, scope=None):
     """tracker 행 → `(종류, 키, 행 서명, 문서 칸 만들기)`. 칸은 바뀐 문서만 만든다(평문화가 든다).
 
@@ -484,13 +500,19 @@ def _tracker_docs(src, scope=None):
     else:
         log_q = [(f" AND l.issue_id IN ({_marks(c)})", tuple(c)) for c in _in_chunks(scope["issue_logs"])]
         log_q += [(f" AND l.id IN ({_marks(c)})", tuple(c)) for c in _in_chunks(scope["logs"])]
+    decs = {}                       # 이슈 → 사람이 답한 결정 행(결정 로그를 볼 때만 읽는다, 이슈 #20260)
     for w, args in log_q:
         for r in src.execute(logs_sql + w, args):
             d = dict(r)
             label = f'#{d["iid"]} {d["ititle"] or "(지워진 이슈)"}'
-            yield (textindex.KIND_LOG, f'l:{d["lid"]}', doc_sig("l", label, d["text"], d["at"]),
-                   lambda d=d, label=label: dict(
-                       title="", body=_md_plain(d["text"]), label=label, href=f'/issues/{d["iid"]}',
+            href, sig = f'/issues/{d["iid"]}', doc_sig("l", label, d["text"], d["at"])
+            did = _typed_dec(src, decs, d)
+            if did is not None:     # 결정 카드에 쓴 글은 대화의 내 말풍선으로 간다 — 서명에 주소를 넣어 옛 문서도 다시 쓴다
+                href = f'/issues/{d["iid"]}/talk#m-dec-{did}'
+                sig = doc_sig("l", label, d["text"], d["at"], href)
+            yield (textindex.KIND_LOG, f'l:{d["lid"]}', sig,
+                   lambda d=d, label=label, href=href: dict(
+                       title="", body=_md_plain(d["text"]), label=label, href=href,
                        at=d["at"], meta={"iid": d["iid"]}))
     if scope is not None and not scope["projects"]:
         return
@@ -1253,8 +1275,8 @@ def _acquire_lock():
     return f
 
 
-LIVE_SEARCH_DIR = "~/.watchdog/search"
-LIVE_TRACKER_DB = "~/.watchdog/tracker.db"
+LIVE_SEARCH_DIR = wdhome.path("search")
+LIVE_TRACKER_DB = wdhome.path("tracker.db")
 
 
 def _real(path):

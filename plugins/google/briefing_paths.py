@@ -15,12 +15,13 @@ import datetime
 import os
 import re
 
+import wdhome
+
 def _dir_from_env(env):
     """`WATCHDOG_BRIEFING_DIR` 가 있으면 그 경로 — 시안 재생성이 라이브
     디렉터리를 안 건드리게 하는 문(이슈 #602). `tracker.DB_PATH` 의
     `WATCHDOG_TRACKER_DB` 관례와 같게 import 시점에 한 번 읽는다."""
-    return env.get("WATCHDOG_BRIEFING_DIR") or os.path.expanduser(
-        "~/.watchdog/briefing")
+    return env.get("WATCHDOG_BRIEFING_DIR") or wdhome.path("briefing")
 
 
 BRIEFING_DIR = _dir_from_env(os.environ)

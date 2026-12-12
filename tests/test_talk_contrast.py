@@ -32,7 +32,7 @@ def _ratio(a, b):
 
 
 def _shell_tokens():
-    """셸 토큰 라이트·다크 — 각 이름의 첫 선언이 `:root`, 둘째가 다크 질의 안이다."""
+    """셸 토큰 라이트·다크 — 각 이름의 첫 선언이 `:root`, 둘째가 어두움 덩이(`:root[data-scheme=dark]`)다."""
     css = (WEB / "shell.css").read_text(encoding="utf-8")
     light, dark = {}, {}
     for name in SHELL_VARS:
@@ -66,11 +66,11 @@ def _talk_backgrounds(tok):
 
 
 def _token_colours():
-    """`hl_css()` 의 토큰 글자색 — 라이트(질의 앞)·다크(질의 안, 뒤 규칙이 이긴다). `.err` 는 대화 면이 `inherit` 로,
+    """`hl_css()` 의 토큰 글자색 — 라이트(어두움 갈래 앞)·다크(뿌리 `data-scheme=dark` 갈래, 뒤 규칙이 이긴다). `.err` 는 대화 면이 `inherit` 로,
     `.cs` 는 `--muted` 로 덮으니 빼고 `--muted` 를 따로 잰다. `.w`(공백)는 `talkhl.hl_lines` 가 span 을 벗겨 화면에 서지 않는다."""
     css = codeview.hl_css()
     assert css, "pygments 가 없다"
-    light_part, dark_part = css.split("@media", 1)
+    light_part, dark_part = css.split(codeview._HL_DARK, 1)        # 어두움 갈래는 뿌리 `data-scheme`(이슈 #20317)
 
     def colours(part):
         got = {}

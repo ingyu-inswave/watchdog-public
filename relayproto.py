@@ -535,6 +535,50 @@ STATE_SUB = "__show/state"     # `/show/<열쇠>/` 아래 대리의 쿠키 상�
 # 넣지 않는다(까닭은 `isolate.py` 머리).
 SANDBOX = "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups"
 
+# 사내 주소(이슈 #20219 판 2) — 셋 다 `x-watchdog-relay-` 로 시작해 브라우저가 실어 오면 `request_headers` 가 지운다
+H_ORIGIN = "X-Watchdog-Relay-Origin"   # 요청마다 서버 → 콘솔: 이 요청이 들어온 출처(사내 주소냐 공개 주소냐)
+H_LAN = "X-Watchdog-Relay-Lan"         # 중계 101 응답에 서버 → 콘솔: 서버의 사내 주소
+H_DIRECT = "X-Watchdog-Relay-Direct"   # 연결 요청에 콘솔 → 서버
+BASE_MAX = 256                         # `clean_base` 가 받는 주소 길이 상한
+
+
+def clean_base(value):
+    """받을 수 있는 절대 주소면 끝 `/` 를 뗀 값, 아니면 `""`. 받는 꼴: `str`, `BASE_MAX` 자 이하, ASCII 출력 글자(0x21-0x7E)만,
+    스킴 `http`·`https`, 호스트 있음, 사용자 정보·질의·조각 없음. 글자 검사는 `urlsplit` **앞**에 원래 글에 한다 — `urlsplit` 은
+    `\\r`·`\\n`·탭을 말없이 지워 뒤에서 보면 놓친다. `\\` 도 받지 않는다(브라우저는 `/` 로 읽어 갈래가 갈린다)."""
+    if not isinstance(value, str) or not value or len(value) > BASE_MAX:
+        return ""
+    if any(not 0x21 <= ord(c) <= 0x7E for c in value) or any(c in value for c in "?#\\"):
+        return ""
+    try:
+        u = urllib.parse.urlsplit(value)
+        u.port                                 # 포트 꼴이 틀리면 ValueError
+    except ValueError:
+        return ""
+    if u.scheme not in ("http", "https") or not u.hostname or "@" in u.netloc:
+        return ""
+    if u.username is not None or u.password is not None or u.query or u.fragment:
+        return ""
+    return value.rstrip("/")
+
+
+def origin_of(url):
+    """주소 → 바깥 origin `scheme://호스트[:포트]`(IPv6 는 `[…]`, 사용자 정보는 버린다). 빈 값이거나 스킴·호스트가 안 서면 `""`.
+    `relay_client._origin` 과 같은 규칙이다 — 주소에 적힌 포트는 기본 포트여도 그대로 둔다."""
+    if not url or not isinstance(url, str):
+        return ""
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError:
+        return ""
+    host = u.hostname or ""
+    if not u.scheme or not host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{u.scheme}://{host}" + (f":{port}" if port else "")
+
 _SHA40_RE = re.compile(r"[0-9a-f]{40}")
 
 

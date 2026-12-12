@@ -96,10 +96,23 @@ def tree(conn):
     return {i: (p, a or "") for i, p, a in conn.execute("SELECT id, parent_id, archived_until FROM issue_task")}
 
 
+def sessions(conn, ids):
+    """{iid: (띄운 세션 수, 가장 나중 세션 앞 8자)} — 이 관제소의 `issue_session` 만 센다. 세션이 없던 이슈는 빠진다. sid8 은
+    `claude_sid` 가 빈 값이 아닌 가장 나중 세션(created, id 차례 — `talklist._sessions` 와 같은 규칙)이고 없으면 "". 쿼리 하나."""
+    ids = sorted(set(ids))
+    out = {}
+    if not ids:
+        return out
+    for iid, sid in conn.execute(f"SELECT issue_id, claude_sid FROM issue_session WHERE issue_id IN ({_marks(ids)})"
+                                 " ORDER BY created, id", ids):
+        n, last = out.get(iid, (0, ""))
+        out[iid] = (n + 1, sid[:8] if sid else last)
+    return out
+
+
 def facts(conn, ids):
     """{iid: {title, state, tags, end_kind, done_at, archived_until, sess_n, sid8, mine, rep_n, rep_last, rep_title,
-    files_n}} — `issue_task` 에 있는 id 만. sess_n 은 `issue_session` 행 수(판단 9), sid8 은 `claude_sid` 가 빈 값이
-    아닌 가장 나중 세션 앞 8자(created, id 차례 — `talklist._sessions` 와 같은 규칙), mine 은 마지막 보낸 글,
+    files_n}} — `issue_task` 에 있는 id 만. sess_n(판단 9)과 sid8 은 `sessions`, mine 은 마지막 보낸 글,
     rep_* 는 그 이슈 자신의 `issue_report`(판단 18), files_n 은 첨부 수. 쿼리 다섯."""
     ids = sorted(set(ids))
     if not ids:
@@ -111,12 +124,9 @@ def facts(conn, ids):
         out[r[0]] = {"title": r[1] or "", "state": r[2] or "", "tags": r[3] or "", "end_kind": r[4] or "",
                      "done_at": r[5] or "", "archived_until": r[6] or "", "sess_n": 0, "sid8": "", "mine": "",
                      "rep_n": 0, "rep_last": None, "rep_title": "", "files_n": 0}
-    for iid, sid in conn.execute(f"SELECT issue_id, claude_sid FROM issue_session WHERE issue_id IN ({q})"
-                                 " ORDER BY created, id", ids):
+    for iid, (n, sid8) in sessions(conn, ids).items():
         if iid in out:
-            out[iid]["sess_n"] += 1
-            if sid:
-                out[iid]["sid8"] = sid[:8]
+            out[iid]["sess_n"], out[iid]["sid8"] = n, sid8
     for iid, rid, title in conn.execute(f"SELECT issue_id, id, title FROM issue_report WHERE issue_id IN ({q})"
                                         " ORDER BY id", ids):
         if iid in out:
@@ -127,9 +137,11 @@ def facts(conn, ids):
                                " GROUP BY issue_id", ids):
         if iid in out:
             out[iid]["files_n"] = n
+    # 보내기 전 글(이슈 #20289)은 내 글이 아니다 — `tracker.CHAT_NOT_PRE` 와 같은 글자(donefacts 는 머리에서 tracker 를 안 싣는다)
     for iid, text in conn.execute(
             "SELECT issue_id, text FROM issue_session_chat WHERE id IN"
-            f" (SELECT MAX(id) FROM issue_session_chat WHERE issue_id IN ({q}) GROUP BY issue_id)", ids):
+            f" (SELECT MAX(id) FROM issue_session_chat WHERE issue_id IN ({q}) AND state NOT IN ('kept','sched')"
+            " GROUP BY issue_id)", ids):
         if iid in out:
             out[iid]["mine"] = screensend.bare(text)
     return out

@@ -4,8 +4,9 @@
 # exit 0 (실패는 speakers.json status 와 로그로만 남긴다).
 set -u
 MID="${1:-}"
-LOG="$HOME/.watchdog/spk-identify.log"
-VENV_PY="$HOME/.watchdog/spk-venv/bin/python"
+WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
+LOG="$WD_HOME/spk-identify.log"
+VENV_PY="$WD_HOME/spk-venv/bin/python"
 log(){ printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$LOG"; }
 
 [ -n "$MID" ] || { log "인자 없음"; exit 0; }
@@ -19,7 +20,7 @@ mid = sys.argv[1]
 try:
     identify.run(mid)
 except Exception:
-    d = os.path.join(os.path.expanduser('~/.watchdog/meetings'), mid)
+    d = os.path.join(os.path.join(os.environ.get('WATCHDOG_HOME') or os.path.expanduser('~/.watchdog'), 'meetings'), mid)
     if os.path.isdir(d):
         # 다른 쓰기와 같이 원자적으로 — 부분 기록된 speakers.json 을 남기지 않는다
         p = os.path.join(d, 'speakers.json')

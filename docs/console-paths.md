@@ -1,0 +1,82 @@
+# 관제소 실행 경로와 경계 — 저장소 CLAUDE.md 에서 옮긴 세부
+
+> 저장소 `CLAUDE.md` 의 「명령 경로」·「일일 브리핑」·「팀 서버」 절과 「배포」 절의 자리표시자 단락 원문이다.
+> 매 세션 고정 머리를 줄이려고 옮겼고(관제소 이슈 #20344) 문장은 고치지 않았다 — CLAUDE.md 에는 요지와 그물만 남았다.
+> 새 노하우는 여기나 해당 SOT 에 적는다.
+
+## 명령 경로(공리 2 준수)
+
+실행은 `dispatch.py` 공유 코어(resolve·run_op·run_claude)를 **웹 콘솔 하나**가
+호출한다. **사용자 행동에만** 실행한다 — 공리 2(외부 영향 행동 컨펌) 충족.
+
+**예외는 `batch.py` 하나다**(이슈 #68 5항, 2026-08-18; 스케줄 분리 이슈 #146).
+주기 업무 트리거라 사람 손 없이 세션을 띄운다. 그 대가로 ① 무엇을 띄울지는
+**코드**(`batch.CATALOG`)가 정하고 — 임의 프롬프트를 화면에서 등록하는 길은
+일부러 안 열었다 ② 화면에서 언제든 끄고 ③ 발사마다 `batch_run` 이력이 남는다.
+이 셋 중 하나라도 빠지면 "콘솔이 자동으로 뭘 했는지 아무도 모르는" 상태가 된다.
+계정 자동 전환과 한도 깨우기도 같은 세 조건을 지킨다 — 할 일은 코드가 정하고, 설정 화면에서 끄고, 할 때마다 전환 기록·이슈 로그·알림이 남는다([`docs/sessions.md`](sessions.md) 「계정 한도 대응」).
+
+- **token + 허용 목록**(공통): token은 gitignore 파일(`~/.watchdog/token`)에서 읽고
+  **URL에 두지 않는다**. 빈 토큰이면 fail-closed(403)·`hmac.compare_digest`(utf-8
+  bytes) 상수시간 비교. 동작은 `ops`(핵심 relay 셋·「지금 업데이트」 `update-now`와 플러그인이 등록한 것 — home 의 슬롯 종료, Claude 계정 전환)의 이름→명령으로만 — 임의 명령 불가, argv는
+  `subprocess.run(shell=False)`. 파라미터 검증(슬롯 정수만)으로 셸 인젝션 차단.
+
+### 웹 콘솔(`console.py`, wg0:8097, https)
+
+- **https 다**(이슈 #732) — `tlsserve.py` 가 연결마다 TLS/평문을 가르고 평문은 308 로 돌려보낸다. 인증서 발급·배치·게이트는 [`docs/deploy.md`](deploy.md) 「인증서」, 앱·링크는 [`docs/install-app.md`](install-app.md).
+- 화면별 노하우(이슈 트래커·결과 리포트·홈 타일·`/work`·`/assist`·fragment 캐시·
+  배포 사본) → [`docs/console-screens.md`](console-screens.md) SOT.
+- 세션(`claude --bg`) CLI 계약 → [`docs/sessions.md`](sessions.md) SOT.
+- **이슈 출처는 `/issues` 에서 보인다**(이슈 #619) — `src_kind` 10종을
+  `tracker.create`/`add_log` 목구멍 하나에서 잡아 상세 머리 카드와 로그 줄에
+  낸다. CLI 를 새로 만들면 `config.cli_src_headers()` 를 POST 마다 실어라 —
+  안 실으면 서버가 사람이 폼에서 친 것으로 기록한다(그물
+  `tests/test_cli_src_headers.py`) → [`docs/console-screens.md`](console-screens.md)
+  `/issues` 절 SOT.
+- **찾기는 검색 창 하나**(이슈 #619 → #1409) — 어느 화면 위에서나 뜨는 창(`/`·Shift 두 번·머리 단추·Ctrl+K 동작)이고
+  `/search` 는 같은 부품의 페이지 꼴이다. 이름은 이름 색인(콘솔 메모리), 관제소 갈래와 대화 1층은 본문 색인
+  (`~/.watchdog/search`, 이슈 #1382), 대화 2층은 mangru FTS(접두 `~`). 짓는 쪽은 둘이다 — 대화 캐시는
+  `talk-index.timer`, 본문·이름 색인은 색인기(콘솔 스레드 + 같은 타이머의 `indexer.py once` 백업 — 이름 색인은 스레드만).
+  **검색 경로는 절대 짓거나 갱신하지 않는다**(그물 `tests/test_talk.py`) →
+  [`docs/console-screens.md`](console-screens.md) `/search` 절 ·
+  [`docs/components.md`](components.md) 「본문 색인」·`talk.py` 절 SOT.
+- **세션에 글을 넣는 경로는 둘** — `codesend`(/code 코드 코멘트 바구니, Stop 훅 우편함)와
+  `sessionchat`(이슈 화면 세션 대화, 세션 수신 소켓 — 이슈 #807). 둘 다 사용자 행동(보내기)에만.
+  콘솔이 띄우는 bg 세션은 wrapper 가 `crossSessionInbound: accept` 를 붙이고, 그 밖의 세션(사람이 띄운 세션과 그
+  이어달리기)은 전역 설정 `~/.claude/settings.json` 의 같은 값이 받게 한다(2026-11-27) — 둘 다 없으면 소켓 글이
+  승인 창에 붙들려 사람이 없는 세션은 서 있다(2026-09-30 실측). 결정 답·같은 이슈 깨우기 글이 그렇게 붙들리면
+  `batch` 가 「전달했다」 대신 「승인 창에 걸렸다」로 적고 알린다(이슈 #2132).
+
+- soft(핵심 `ops` 의 relay 셋 `relay-start`·`relay-stop`·`relay-answer`): `POST /op` + `X-Watchdog-Token` 헤더 → 확인 화면 없이 즉시 실행.
+- hard(슬롯 종료 slot-down·Claude 계정 전환·지금 업데이트 update-now): `/confirm?name=`(토큰 없는 URL) → 브라우저 확인 폼(서버 주입 토큰)에서
+  `confirm=1` 제출 → 실행. `/op` 직접 호출은 `confirm=1` 없으면 400. 동작의 실행 전 검사(`precheck`)에 걸리면 돌리지 않고 409(이슈 #20311).
+- 화면: `/infra` 현황 — 첫 탭은 성능(5초 값 갱신), 점검 탭은 `/infra/check`(`snapshot.json`, 30초 자동 갱신, 이슈 #20163). `/claude-run` 은 이슈 #354로 내비 등재가 빠지고 `/inbox` 로 302 한다.
+  `/sessions` 는 세션 목록(이슈 #1024)이다(`/sessions/stop`·`/cleanup` POST 는
+  남는다 — 끄기 단추는 이슈 없는 백그라운드 세션에만 선다) — 상세 [`docs/console-screens.md`](console-screens.md). 감사: `~/.watchdog/ops.log`.
+
+## 일일 브리핑
+
+평일 «개시»·«마감»(시각은 배치 화면 `/batch`가 정본). google 플러그인 몫이라(판 G, 이슈 #1022)
+집계와 렌더, 발행은 `plugins/google/briefing.py` 가 하고, 배치 등록은 `plugins/google/gjobs.py` 의
+`day-open`/`day-close`, 콘솔 라우트는 `/briefing/<날짜>/<슬롯>` 이다. 세션이
+따를 note 작성 지침은 `briefing.py guide --slot <슬롯> --day <날짜>` 가 정본이다. 노하우 →
+[`docs/components.md`](components.md) `plugins/google/briefing.py` 절 SOT.
+
+## 팀 서버(서버 모듈)
+
+팀 이슈의 원본은 팀 서버(`server/`, `bin/watchdog-server`)가 든다 — 이슈 API·변경 일지·리포트와 첨부·포털·연결 토큰(이슈 #2294).
+콘솔 모듈과 플러그인을 import 하지 않는다(`tests/test_server_boundary.py`). 콘솔에서는 `teamapi.py` 와
+`watchdog team check` 로 닿는다. 팀 모드(실행기·팀 머지 큐·계정 풀)는 걷었고 되살리지 않는다(그물 `tests/test_no_team_mode.py`).
+설치·사이트 키·유닛·nginx·백업과 되돌리기는 [`docs/deploy.md`](deploy.md) 「서버 모듈」, 계약은
+`specs/2026-12-03-team-shape-pan-b-server-module.md` 2.3·2.4.
+
+**자기 PC 에 일을 나누는 것(`pcs`·`pcagent`·`pc_view`·`pcrun`·`pcsnap`·`bin/pc`·`bin/pc-run`, 이슈 #20228)은 팀 모드가 아니다** — 가르는 기준 셋이다. ① 관제소 하나가
+자기 PC 를 자기 ssh 키로 부른다. PC 쪽에 서버에서 일을 끌어가는 상주 프로그램이 없고, `pcagent` 는 ssh 강제 명령으로 호출마다 뜨고 끝난다. PC 쪽 실행은 `systemd-run --user` 유닛이다(실행 한 건마다 하나).
+② 팀 서버(`server/`)와 `teamapi` 를 거치지 않는다. 남의 PC 는 없다. ③ 계정을 나누지 않는다. PC 마다 사람이 만든 장기 토큰 한 장을 그 PC 에
+두고 관제소는 토큰을 들거나 돌리지 않는다. 그물은 `tests/test_pcs_boundary.py`(위 둘을 import 하지 않고 걷은 표를 읽지 않는다).
+
+## 위치 글자 자리표시자(「## 배포」 절에서)
+
+**발사문과 문서에 관제소 위치 글자를 적지 않는다**(이슈 #1052). 발사문·대화 글은 f-string 이든 정적 글이든 자리표시자
+`{wd_bin}`·`{wd_dir}`·`{wd_ctx}` 로 쓰고 실행기가 실행 직전 `prompt_pieces.fill_machine` 으로 채운다. 사람 글을 끼우는
+자리는 `protect` 로 감싼다(이슈 #1153). 화면·CLI 출력으로만 나가는 안내는 `config.CLI_BIN` 을 잇고, 문서는 「관제소 디렉터리」·「배포 자리」라는 이름과 `<관제소>/bin/…` 꼴로 쓴다([`docs/deploy.md`](deploy.md)).

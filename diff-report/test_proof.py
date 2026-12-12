@@ -423,7 +423,8 @@ def test_cli_dir_and_prompt(tmp_path):
     path = Path(r.stdout.strip())
     assert path == tmp_path / 'root' / '731-worktree-i731-x' and (path / 'before').is_dir()
     d = _ready(tmp_path)
-    r = subprocess.run([str(HERE / 'proof'), 'prompt', str(d)], capture_output=True, text=True, env=env)
+    r = subprocess.run([str(HERE / 'proof'), 'prompt', str(d)], capture_output=True, text=True, env=env,
+                       cwd=tmp_path)   # 저장소 밖 — 관제소는 두 폭을 선언해 지금 자리를 읽으면 거절 7 이 선다
     assert r.returncode == 0 and r.stdout.startswith('Independent check — round 1')
     assert 'subagent_type: watchdog:independent-checker' in r.stderr
 
@@ -482,9 +483,117 @@ def test_cli_prompt_and_status_warn_without_changing_the_exit_code(tmp_path):
     env = {**os.environ, 'HOME': str(home), 'SESSION_PROOF_ROOT': str(root),
            'PROOF_PROJECTS_DIR': str(tmp_path / 'projects')}
     for cmd in (['prompt', str(d)], ['status', str(d), '--verdict', '판정.']):
-        r = subprocess.run([str(HERE / 'proof'), *cmd], capture_output=True, text=True, env=env)
+        r = subprocess.run([str(HERE / 'proof'), *cmd], capture_output=True, text=True, env=env,
+                           cwd=tmp_path)   # 저장소 밖(두 폭 선언 없음)
         assert r.returncode == 0, r.stderr
         assert r.stderr.count('경고: 1번 where 가 증거 자리 안(~/.cache/session-proof/2006-x/before/1.png)') == 1
+
+
+# ── 이슈 #20292: 거절 7(두 폭 선언) ─────────────────────────────────────────
+def _decl_repo(tmp_path, body='[proof]\nwidths = [1280, 390]\n'):
+    repo = tmp_path / 'decl'
+    (repo / '.watchdog').mkdir(parents=True)
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+    if body is not None:
+        (repo / '.watchdog' / 'repo.toml').write_text('schema = 1\n' + body, encoding='utf-8')
+    return repo
+
+
+def test_widths_declaration_is_read_from_the_given_repo(tmp_path):
+    repo = _decl_repo(tmp_path)
+    assert P.repo_widths(str(repo)) == [1280, 390]
+    (repo / 'sub').mkdir()
+    assert P.repo_widths(str(repo / 'sub')) == [1280, 390]         # 저장소 안 아랫자리에서도 뿌리 파일
+    assert P.repo_widths(str(_decl_repo(tmp_path / 'b', body=None))) is None      # 파일 없음
+    assert P.repo_widths(str(_decl_repo(tmp_path / 'c', body='[repo]\nbase = "main"\n'))) is None   # 절 없음
+    assert P.repo_widths(str(tmp_path / 'nogit')) is None                          # 저장소 아님
+    with pytest.raises(P.ProofError, match=r'\[proof\] widths'):
+        P.repo_widths(str(_decl_repo(tmp_path / 'd', body='[proof]\nwidths = []\n')))
+
+
+def test_reject_7_only_when_widths_declared(tmp_path):
+    d = _pdir(tmp_path)
+    doc = _doc([_screen(d)])
+    assert P.validate(doc, str(d)) is doc                            # 선언 없음 — 예전 그대로
+    err = _errors_w(doc, d, [1280, 390])
+    assert err == ('1번: 화면 항목인데 폭 1280, 390 확인이 없다 — 두 폭(widths)을 다 재거나 '
+                   '한쪽만인 까닭(one_width)을 적어라(거절 7)')
+    assert '폭 390 확인이 없다' in _errors_w(_doc([_screen(d, widths=[1280])]), d, [1280, 390])
+    assert P.validate(_doc([_screen(d, widths=[390, 1280], after=_shots(d, 390, 1280))]), str(d), widths=[1280, 390])
+    assert P.validate(_doc([_screen(d, one_width='폰 전용 단추라 데스크톱엔 없다')]), str(d), widths=[1280, 390])
+    assert '거절 7' in _errors_w(_doc([_screen(d, one_width='  ')]), d, [1280, 390])   # 빈 까닭은 까닭이 아니다
+    # 됨이 아닌 화면, 화면 아닌 항목은 재지 않는다
+    tool = {'id': 2, 'ask': '명령이 된다', 'kind': 'tool', 'where': '$ x', 'verdict': 'done',
+            'before': {'files': [_run(d, 'before/2.json')], 'summary': '전'},
+            'after': {'files': [_run(d, 'after/2.json')], 'summary': '후'}}
+    assert P.validate(_doc([_screen(d, verdict='unverified', reason='안 떴다'), tool]), str(d), widths=[1280, 390])
+    assert 'widths 는 잰 폭' in _errors_w(_doc([_screen(d, widths=['1280'])]), d, None)
+
+
+def _png(w, h=10):
+    """가로 w 픽셀 PNG 머리(서명 + IHDR) — 거절 7 은 이 폭을 잰다."""
+    return PNG + (13).to_bytes(4, 'big') + b'IHDR' + w.to_bytes(4, 'big') + h.to_bytes(4, 'big') + b'\x08\x02\x00\x00\x00'
+
+
+def _shots(d, *ws, iid=1):
+    return {'files': [_file(d, f'after/{iid}-{w}.png', _png(w)) for w in ws], 'ref': 'abc1234'}
+
+
+def test_reject_7_measures_the_png_width(tmp_path):
+    """거절 7 은 세션이 적은 widths 만 믿지 않는다 — 후 PNG 머리의 폭으로 선언 폭마다 한 장을 찾는다(리뷰 I3)."""
+    d = _pdir(tmp_path)
+    ok = _screen(d, widths=[1280, 390], after=_shots(d, 1280, 390))
+    assert P.validate(_doc([ok]), str(d), widths=[1280, 390])
+    # 요소만 찍은 캡처(--selector)는 창 폭보다 좁다 — 폰은 390 이하, 데스크톱은 390 넘게
+    assert P.validate(_doc([_screen(d, widths=[1280, 390], after=_shots(d, 900, 360))]), str(d), widths=[1280, 390])
+    err = _errors_w(_doc([_screen(d, widths=[1280, 390], after=_shots(d, 1280))]), d, [1280, 390])
+    assert '후 증거에 폭 390 캡처가 없다' in err and '거절 7' in err          # 데스크톱만 찍고 두 폭이라 적었다
+    err = _errors_w(_doc([_screen(d, widths=[1280, 390], after=_shots(d, 390, 380))]), d, [1280, 390])
+    assert '후 증거에 폭 1280 캡처가 없다' in err                              # 폰만 두 장
+    err = _errors_w(_doc([_screen(d, widths=[1280, 390])]), d, [1280, 390])    # 폭을 못 읽는 그림은 덮지 않는다
+    assert '후 증거에 폭 1280, 390 캡처가 없다' in err
+    assert P.validate(_doc([_screen(d, one_width='폰 전용 단추')]), str(d), widths=[1280, 390])   # 까닭이 있으면 재지 않는다
+
+
+def _errors_w(doc, d, widths):
+    with pytest.raises(P.ProofError) as ei:
+        P.validate(doc, str(d), widths=widths)
+    return '\n'.join(ei.value.errors)
+
+
+def test_prompt_line_for_declared_widths_rerenders_from_prompt_json(tmp_path):
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d, one_width='폰 전용 단추')]))
+    n, text = P.make_prompt(str(d), [1280, 390])
+    line = 'Screen items: capture at each width {1280, 390} (--width N) unless the item says one_width.'
+    lines = text.splitlines()
+    assert lines[lines.index(line) - 1].startswith('Captures: ') and '   one_width: 폰 전용 단추' in lines
+    data = json.loads((d / 'check' / str(n) / 'prompt.json').read_text(encoding='utf-8'))
+    assert data['widths'] == [1280, 390] and P.render_prompt(data) == text
+    # 선언이 없으면 줄도 키도 없다 — 예전 prompt.json 과 같은 글
+    _write(d, _doc([_screen(d)]))
+    n2, plain = P.make_prompt(str(d))
+    data2 = json.loads((d / 'check' / str(n2) / 'prompt.json').read_text(encoding='utf-8'))
+    assert 'widths' not in data2 and 'Screen items' not in plain and 'one_width' not in plain
+    # 선언이 있는데 폭이 빠진 항목표로는 회차를 만들지 않는다
+    _write(d, _doc([_screen(d)]))
+    with pytest.raises(P.ProofError, match='거절 7'):
+        P.make_prompt(str(d), [1280, 390])
+    assert P.list_rounds(str(d)) == [1, 2]
+
+
+def test_cli_prompt_reads_widths_from_repo(tmp_path):
+    repo = _decl_repo(tmp_path)
+    d = _pdir(tmp_path)
+    _write(d, _doc([_screen(d)]))
+    env = {**os.environ, 'SESSION_PROOF_ROOT': str(tmp_path / 'root')}
+    r = subprocess.run([str(HERE / 'proof'), 'prompt', str(d)], capture_output=True, text=True, env=env, cwd=repo)
+    assert r.returncode == 1 and '거절 7' in r.stderr
+    _write(d, _doc([_screen(d, widths=[1280, 390], after=_shots(d, 1280, 390))]))
+    r = subprocess.run([str(HERE / 'proof'), 'prompt', str(d), '--repo', str(repo)],
+                       capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert 'capture at each width {1280, 390}' in r.stdout
 
 
 def test_checker_definition_prescribes_instead_of_forbidding():
@@ -494,7 +603,7 @@ def test_checker_definition_prescribes_instead_of_forbidding():
     agent = HERE.resolve().parent / 'claude-plugin' / 'agents' / 'independent-checker.md'
     text = agent.read_text(encoding='utf-8')
     head = text.split('---')[1]
-    assert 'name: independent-checker' in head and 'model: inherit' in head
+    assert 'name: independent-checker' in head and 'model: opus' in head   # 정의가 모델을 고정한다(이슈 #20339 설계 3)
     assert 'tools: ["Bash", "Read", "Write", "Glob", "Grep"]' in head
     for frag in ('WATCHDOG_TRACKER_DB=$(mktemp -d)/t.db', 'watchdog url', 'read-only', 'Write tool', 'result.json'):
         assert frag in text, frag
@@ -1022,7 +1131,7 @@ def test_records_of_an_earlier_generation_are_found(tmp_path, monkeypatch):
 def test_cli_status_prints_rows_and_summary(tmp_path, monkeypatch):
     d, _ = _checked(tmp_path, monkeypatch)
     r = subprocess.run([str(HERE / 'proof'), 'status', str(d), '--verdict', '판정.'],
-                       capture_output=True, text=True, env={**os.environ})
+                       capture_output=True, text=True, env={**os.environ}, cwd=tmp_path)   # 저장소 밖(두 폭 선언 없음)
     assert r.returncode == 0, r.stderr
     assert '1번 확인됨' in r.stdout and '확인자 · ' in r.stdout
     assert r.stdout.rstrip().endswith('요약: 판정. — 코드 변경 없음 · 확인됨 1/1 · 확인 못 한 것 0')

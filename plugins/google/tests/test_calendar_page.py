@@ -711,8 +711,12 @@ def test_종일_레인_제목은_한_줄_말줄임이다():
     아래 시간 그리드가 밀린다. 죽은 규칙(.calgrid.week .ev 줄바꿈)도 함께
     떠났다."""
     import cal_grid
-    assert "white-space:normal" not in cal_grid.CSS
-    assert "white-space:normal" not in calendar_page._CSS
+    import re
+    # 블록(`.ev`) 규칙만 본다 — 범례 손짓 안내(`.khint`)는 좁은 창에서 접혀야 한다(#20317 확인 3회차)
+    for css in (cal_grid.CSS, calendar_page._CSS):
+        for sel, body in re.findall(r"([^{}]*)\{([^{}]*)\}", css):
+            if ".ev" in sel:
+                assert "white-space:normal" not in body, sel
 
 
 # ── 달력 빈 칸 이슈 등록(이슈 #214) ─────────────────────────────────────

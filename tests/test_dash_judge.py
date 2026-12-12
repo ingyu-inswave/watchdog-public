@@ -178,14 +178,14 @@ def test_metric_does_not_round():
 
 
 def test_session_counts_and_verdict():
-    states = {"a": "working", "b": "busy", "c": "blocked", "d": "done", "e": "failed", "f": ""}
+    states = {"a": "working", "b": "busy", "c": "blocked", "d": "done", "e": "failed", "f": "", "g": "machine"}
     c = J.session_counts(states)
-    assert c == {"working": 2, "blocked": 1, "failed": 1, "done": 1, "unknown": 1}
+    assert c == {"working": 2, "blocked": 1, "machine": 1, "failed": 1, "done": 1, "unknown": 1}
     assert J.session_verdict(c, 30) == "warn"
     assert J.session_verdict(c, 601) == "err"
     assert J.session_verdict(c, None) == "err"
     assert J.session_verdict(c, retract.AGENTS_FRESH_S) == "warn"       # 경계는 신선
-    ok = J.session_counts({"a": "working", "b": "done", "c": "weird"})
+    ok = J.session_counts({"a": "working", "b": "done", "c": "weird", "d": "machine"})
     assert ok["unknown"] == 1 and J.session_verdict(ok, 0) == "ok"
 
 

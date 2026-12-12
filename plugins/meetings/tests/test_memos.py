@@ -171,7 +171,7 @@ def test_detail_refresh_only_before_notes(monkeypatch, tmp_path):
 def test_prompt_contract():
     # 정리 세션 계약 — 용어집 적용·알림 줄 자리(조각이 절대경로 줄을 채운다)·
     # 액션 섹션 형식(라운드 2 이슈 카드 이식 호환 훅)
-    assert "stt-glossary.tsv" in memos.PROMPT
+    assert "{glossary}" in memos.PROMPT  # 상태 뿌리의 용어집 경로로 채운다(이슈 #20204)
     assert "{notify_done}" in memos.PROMPT
     assert "## 액션 아이템" in memos.PROMPT
     assert "- [ ]" in memos.PROMPT
@@ -183,8 +183,10 @@ def test_launch_uses_opus_once_trusted_cwd(monkeypatch, tmp_path):
     _use_tmp(monkeypatch, tmp_path)
     (tmp_path / "repo").mkdir()
     conn = tracker.connect()
-    cwd = launch_from_registry(monkeypatch, conn, tmp_path / "repo")   # 발사 자리는 등록 저장소(이슈 #1155)
+    launch_from_registry(monkeypatch, conn, tmp_path / "repo")   # 등록 저장소가 있어도 그리로 가지 않는다
     conn.close()
+    import config
+    cwd = config.NEUTRAL_DIR                  # 저장소 없는 세션 — 중립 작업 폴더(이슈 #20179)
     calls = {}
     def fake_run(prompt, seq, cwd="~", model=None, once=False, sid=""):
         calls.update(prompt=prompt, cwd=cwd, model=model, once=once)
@@ -200,18 +202,20 @@ def test_launch_uses_opus_once_trusted_cwd(monkeypatch, tmp_path):
     assert memos.launch("20990101-000000") is None
 
 
-def test_launch_refused_without_registered_repo(monkeypatch, tmp_path):
-    """등록 저장소를 못 풀면 띄우지 않고 그 사유를 `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155)."""
+def test_launch_refused_without_neutral_folder_trust(monkeypatch, tmp_path):
+    """저장소 없는 세션이라 중립 작업 폴더에서 뜬다(이슈 #20179) — 거기서 못 띄우면 띄우지 않고 그 사유를 `run_claude` 실패
+    튜플 꼴로 돌려준다(이슈 #1155)."""
     import helpers
     import repos
     monkeypatch.setattr(repos, "launch_cwd", helpers._REAL_LAUNCH_CWD)   # 등록 0 인 임시 DB 를 그대로 본다
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json=None: False)
     _use_tmp(monkeypatch, tmp_path)
     calls = []
     monkeypatch.setattr(memos.dispatch, "run_claude", lambda *a, **kw: calls.append(1) or ("s", 0, ""))
     mid = memos.create_memo("본문", "memo", "paste")
     name, rc, out = memos.launch(mid)
     assert (name, rc, calls) == ("", 1, [])
-    assert out.startswith("등록된 저장소가 없다") and "watchdog repo add" in out
+    assert out.startswith("중립 작업 폴더의 폴더 신뢰가 없다")
 
 
 def test_memos_absorbed_out_of_records_subnav():

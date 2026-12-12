@@ -61,6 +61,8 @@ import config  # noqa: E402
 import notify  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
+import wdhome  # noqa: E402
+import claudedirs  # noqa: E402
 
 FACTS_SCHEMA = 2
 
@@ -87,7 +89,7 @@ _EVENTS_FETCH_CAP = 5000
 # **이 모듈이 다시 선언한다**(그 모듈을 import 하지 않는다 — 읽기만 하는
 # 이 파일이 삭제·정리 기능까지 지닌 모듈에 의존할 이유가 없다). 테스트는
 # 이 이름을 직접 monkeypatch 한다.
-WORKTREE_ARCHIVE_DIR = os.path.expanduser("~/.watchdog/worktree-archive")
+WORKTREE_ARCHIVE_DIR = wdhome.path("worktree-archive")
 
 # 휴일 가드·데이터 — **항상 홈 절대경로**로 연다(워크트리에서 실행해도 같은
 # 파일을 봐야 한다). `config.CLAUDE_HOME_PATH` 는 `WATCHDOG_CLAUDE_HOME` 로
@@ -107,18 +109,13 @@ REPOS = (("EdgeSquare", "~/git/EdgeSquare", "develop"),
 AUTHOR_FILTERS = tuple(f"--author={v}" for v in (config.ME_EMAIL, config.ME_NAME) if v)
 
 
-def _claude_project_slug(path):
-    """저장소 절대경로 → Claude 프로젝트 디렉터리 이름(영숫자 밖 글자를 `-` 로)."""
-    return re.sub(r"[^A-Za-z0-9]", "-", os.path.expanduser(path))
-
-
 # 프로젝트 메모리 색인 — `⏸`·`잔여` 줄이 「너만 풀 수 있는 것」의
 # 근거다(이슈 #602). `REPOS` 의 저장소마다 하나(이슈 #1051 — 경로에서 Claude 프로젝트 슬러그를
 # 짓는다). `WATCHDOG_MEMORY_INDEXES`(os.pathsep 구분)로 덮고,
 # 테스트는 conftest 전역 autouse 가 없는 경로로 끊는다. 읽는 코드는 이
 # 이름을 호출 시점에 모듈 속성으로 본다.
 _MEMORY_INDEX_DEFAULTS = tuple(
-    f"~/.claude/projects/{_claude_project_slug(path)}/memory/MEMORY.md" for _l, path, _r in REPOS)
+    f"~/.claude/projects/{claudedirs.project_slug(path)}/memory/MEMORY.md" for _l, path, _r in REPOS)
 
 
 def _memory_indexes_from_env(env):

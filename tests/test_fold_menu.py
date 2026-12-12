@@ -51,12 +51,12 @@ def test_personal_first_tier_is_empty(personal):
 
 
 def test_personal_app_shortcuts_unchanged(personal):
-    assert [s["url"] for s in ui.manifest("")["shortcuts"]] == ["/issues", "/docs", "/inbox", "/infra"]
+    assert [s["url"] for s in ui.manifest("")["shortcuts"]] == ["/secretary", "/issues", "/docs", "/inbox"]   # 조수가 첫 칸(#20111)
 
 
 def test_no_team_marker_in_personal_html(personal):
     html = ui.page("이슈", "<p>b</p>", active="/issues")
-    assert html.startswith('<!doctype html><html lang="ko"><meta')
+    assert html.startswith('<!doctype html><html lang="ko" data-theme=')
     for u in (ui.TEAM_CSS_URL, ui.TEAM_BOOT_URL, ui.TEAM_MENU_JS_URL):
         assert u not in html
     assert "도구 모두" not in html and "dme" not in html
@@ -103,9 +103,11 @@ def test_sheet_team_branch_contract():
 
 
 def test_sheet_personal_branches_unchanged():
-    """개인 갈래의 손맛 값과 문장은 그대로다(결정 12 — 손맛 값 문턱 6px · 길게 누르기 430ms · 닫기 26~64px)."""
+    """개인 갈래의 손맛 값과 문장은 그대로다(결정 12 — 손맛 값 문턱 6px · 닫기 26~64px). 하단 탭 길게 누르기는 이슈 #20186 에서
+    430ms → 모든 자리 한 값 `esqFeel.K.hold`(500ms)이고, 누르는 동안 `esqFeel.hold(` 진행이 찬다(발동은 지금 타이머)."""
     js = ui.SHEET_JS
-    assert "}, 430) };" in js
+    assert "}, esqFeel.K.hold), H: esqFeel.hold(a) };" in js
+    assert "430" not in js
     assert "Math.max(26, Math.min(64, room * 0.45))" in js
     assert "if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;" in js
     assert "if (openHere()) { e.preventDefault(); haptic(8); }" in js

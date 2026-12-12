@@ -398,7 +398,7 @@ def test_route_passes_replace_to_the_handler(tmp_path, monkeypatch):
         c1.close()
 
 
-# ── ⑦ 「지금」 화면의 끝나면 → 다음 판도 트랙이다 ──────────────────────────
+# ── ⑦ 이슈 흐름의 「끝나면 →」 다음 판도 트랙이다 ──────────────────────────
 
 def test_now_model_next_pans_skips_outside_child(conn):
     import now_model

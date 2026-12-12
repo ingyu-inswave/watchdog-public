@@ -1,5 +1,6 @@
-"""공유 실행 코어. front-door(subexec ntfy / console 웹)가 *검증된* 명령만 넘긴다.
-hard 게이트(confirm/nonce)는 front-door 책임 — dispatch는 resolve + 실행만 한다."""
+"""공유 실행 코어. front-door(console 웹)가 *검증된* 명령만 넘긴다.
+hard 게이트(confirm)는 front-door 책임 — dispatch는 resolve + 실행만 한다."""
+import os
 import re
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import time
 
 import claude_run
 import codeinbox
+import config
 import ops
 import peersock
 import prompt_pieces
@@ -20,6 +22,19 @@ def resolve(name, params):
     그 플러그인의 동작이 미등록이다(home 의 복구 다섯 등). 동작 함수 안에서 난 KeyError 는 `ops.get` 이
     다른 예외로 바꿔 올린다 — 「미등록」으로 접히지 않는다."""
     return ops.get(name, params)
+
+
+def precheck(op):
+    """op 의 실행 전 검사(spec `precheck`, 이슈 #20311) → 돌리면 안 되는 까닭(빈 글이면 돌려도 된다). 검사가 던지면
+    「실행 전 검사 실패: …」 — 의심스러우면 돌리지 않는다."""
+    fn = op.get("precheck")
+    if not fn:
+        return ""
+    try:
+        why = fn()
+    except Exception as e:  # noqa: BLE001
+        return f"실행 전 검사 실패: {e}"
+    return str(why or "")
 
 
 def run_op(op):
@@ -178,6 +193,18 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     return res
 
 
+def instance_env():
+    """이름 있는 벌의 세션 env(이슈 #20204 판 3, 설계서 2.3) — 기본 벌(`config.INSTANCE == ""`)이면 None.
+
+    `WATCHDOG_HOME` 은 이 벌 뿌리, `WATCHDOG_TREE` 는 세션 발사문이 부르는 관제소 트리(`config.CLI_ROOT` 를 편 자리)다.
+    트리를 `WD_DIR` 로 두지 않는 까닭 — 배포 사본에는 `bin/watchdog` 이 없어 `wdtree._is_tree` 가 그 자리를 거절한다.
+    값은 부를 때마다 읽는다(뿌리는 `WATCHDOG_HOME` 을 그때 읽는다)."""
+    if not config.INSTANCE:
+        return None
+    return {"WATCHDOG_HOME": config.wdhome.root(),
+            "WATCHDOG_TREE": os.path.realpath(os.path.expanduser(config.CLI_ROOT))}
+
+
 def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
                 effort=None, skip_perms=False, perm_mode=None, extra_env=None):
     """`run_claude` 의 몸통 — 세션 발사 디스패치(ssh 또는 로컬 셸 — claude_run.SSH). (이름, rc, 출력요약).
@@ -189,7 +216,14 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
     줄이면 안 된다 — id 는 첫 줄이지만 wrapper 가 앞에 무엇을 더 낼지는 이쪽
     계약이 아니다(그 줄만 정규식으로 찾는다). effort·skip_perms·perm_mode 는
     build_argv 로 그대로 넘긴다(이슈 #45·#197 — 검증은 그쪽 몫). `extra_env` 는 세션 env 를 래퍼의 열 번째
-    자리로 싣는다 — `run_claude` 는 주지 않는다."""
+    자리로 싣는다 — `run_claude` 는 주지 않는다.
+
+    이름 있는 벌의 bg 발사는 `instance_env()` 를 `extra_env` 에 합친다(이슈 #20204 판 3 — 호출자가 준 값이 이긴다).
+    페이로드가 아니라 여기서 합쳐 일 기록에 env 가 남지 않는다. once(콘솔 env 를 그대로 물려받는다)와 이어 띄우기
+    (`_resume_now`, 저장된 settings 가 잇는다)는 받지 않는다. 기본 벌은 argv 가 지금과 같다."""
+    inst = None if once else instance_env()
+    if inst is not None:
+        extra_env = {**inst, **(extra_env or {})}
     argv, name = claude_run.build_argv(prompt, seq, cwd, model=model, once=once,
                                        display=display, effort=effort,
                                        skip_perms=skip_perms,
@@ -344,19 +378,67 @@ IDLE_POLL_SEC = 15          # 턴 끝 기다림(`idle_by`)의 다시 보기 간�
 WAKING_BUSY = "이미 이어 띄우는 중이다 — 잠시 뒤 다시 보내라"
 
 
-def launch_place(conn, issue_id=None, *, kind="launch"):
+def launch_place(conn, issue_id=None, *, repo=None, kind="launch"):
     """(cwd, 실행기 id) — 세션을 띄울 자리(이슈 #1159 결함 D1). 이 머신(`local`)의 묶음(`repos.launch_cwd`)이고
-    실행기는 빈 값이다(`run_claude` 가 안 본다). 묶음이 없으면 `repos.NoLaunchRepo`(글이 곧 사유)."""
+    실행기는 빈 값이다(`run_claude` 가 안 본다). 묶음이 없으면 `repos.NoLaunchRepo`(글이 곧 사유). 이슈 없는 발사는
+    `repo` 로 저장소를 밝히고, 안 밝히면 중립 작업 폴더다.
+
+    이슈를 주면 먼저 답이 온 저장소 카드를 받는다(`repos.apply_repo_answer` — 재개를 거치지 않고 다시 띄우는 길). 그래도 「안 정함」
+    (`repos.UndecidedRepo`)이면 `kind` 가 가른다(이슈 #20179 판 2 작업 2):
+
+    - `auto` — 사람 없는 발사. 저장소를 묻는 카드를 올리고(열린 카드가 있으면 그것) `asked` 가 선 `UndecidedRepo` 를 낸다. 새로 올렸으면
+      그 카드의 폰 알림 한 통을 보낸다 — 부르는 쪽은 실패 글·알림을 따로 내지 않는다. 고를 보기가 없으면 카드 없이 보통의
+      `NoLaunchRepo`(`repos.NO_ASK_OPTS`)다 — 발사 자리 거절 갈래가 받는다.
+    - `oneshot` — 1회성 도우미(재해석·판 짜기)는 이슈 글만 읽고 관제소 CLI 를 부르니 중립 작업 폴더에서 뜬다(갈림길 1).
+    - 그 밖(`launch` — 사람이 누른 띄우기)은 카드 없이 「저장소를 먼저 고른다」(`repos.PICK_FIRST`, 갈림길 2)."""
     import repos
-    del kind
-    return repos.launch_cwd(conn, issue_id), ""
+    if issue_id is not None:
+        try:
+            repos.apply_repo_answer(conn, issue_id)
+        except repos.NoLaunchRepo:
+            if kind != "oneshot":          # 1회성 도우미는 꼬리표를 못 달아도 아래에서 그 자리(안 정함이면 중립 폴더)로 뜬다
+                raise
+    try:
+        return repos.launch_cwd(conn, issue_id, repo=repo), ""
+    except repos.UndecidedRepo:
+        if kind == "oneshot":
+            return repos.launch_path(conn, repos.NO_REPO), ""
+        if kind != "auto":
+            raise repos.UndecidedRepo(repos.PICK_FIRST) from None
+    did, seq, new = repos.ask_repo(conn, issue_id)
+    if new:
+        _notify_ask(conn, issue_id, did)
+    raise repos.UndecidedRepo(repos.asked_text(issue_id, seq), asked=did)
 
 
-def launch_place_open(issue_id=None, *, kind="launch"):
-    """`launch_place` — 연결이 없는 호출 자리용(`repos.launch_cwd_open` 과 같은 꼴)."""
+def _notify_ask(conn, iid, did):
+    """새 저장소 카드의 폰 알림 한 통 — 세션이 올린 결정과 같은 길(`batch.push_new_decision`). 실패는 삼킨다(재알림은 batch tick)."""
     import repos
-    del kind
-    return repos.launch_cwd_open(issue_id), ""
+    import tracker
+    try:
+        import batch     # 지연 import — batch 가 dispatch 를 싣는다
+        row = tracker.get(conn, iid)
+        batch.push_new_decision(iid, did, f"🧭 결정 필요: #{iid} {row['title'] if row else ''}".strip(), repos.ASK_BG)
+    except Exception:  # noqa: BLE001 — 알림은 카드의 부가 기능
+        pass
+
+
+def launch_place_open(issue_id=None, *, repo=None, kind="launch"):
+    """`launch_place` — 연결이 없는 호출 자리용(`repos.launch_cwd_open` 과 같은 꼴). DB 를 못 열거나 읽지 못하면 `NoLaunchRepo` 다."""
+    import sqlite3
+
+    import repos
+    import tracker
+    if issue_id is None:
+        return repos.launch_cwd_open(None, repo=repo), ""
+    try:
+        conn = tracker.connect()
+        try:
+            return launch_place(conn, issue_id, repo=repo, kind=kind)
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as e:
+        raise repos.NoLaunchRepo(f"등록 표를 못 읽었다 — {e or e.__class__.__name__}") from e
 
 
 def schedule_stop(conn, bg_id, *, issue_id=None, delay=STOP_DELAY_SEC, if_alive="", idle_by=""):
@@ -460,8 +542,8 @@ def _h_repo_probe(p):
 def _rec_launch(conn, row, state, result):
     """발사의 기록 몫 — 새로 뜬 bg 세션 id 를 원장에 남긴다.
 
-    **여기가 새 발사 기록의 유일한 자리인 것이 계약이다.** 발사 경로는 다섯이고
-    (배치·이슈·콘솔 `/claude-run`·ntfy `subexec`·머지 리페어) 앞으로 더 생길 수
+    **여기가 새 발사 기록의 유일한 자리인 것이 계약이다.** 발사 경로는 넷이고
+    (배치·이슈·콘솔 `/claude-run`·머지 리페어) 앞으로 더 생길 수
     있는데, 경로마다 기록을 심으면 빠뜨린 경로의 세션이 자동 정리
     (`batch.sweep_finished`)에서 영구히 빠지고 **그 증상이 "아무것도 안 된다"
     가 아니라 "조용히 쌓인다" 라 눈에 안 띈다**(독립 리뷰 2차 Critical — 세

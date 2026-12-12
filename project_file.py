@@ -24,9 +24,10 @@ import ui
 from config import OPS_SVC_BASE
 from issue_file import PartialSave, _size_label, _sq  # noqa: F401
 from issue_file_view import download_headers  # noqa: F401
+import wdhome
 
 FILES_DIR = os.environ.get("WATCHDOG_PROJECT_FILES_DIR",
-                           os.path.expanduser("~/.watchdog/project-files"))
+                           wdhome.path("project-files"))
 
 # 상한은 이슈 첨부와 공유 — console.post_max_bytes 가 issue_file 값을 그대로 쓴다.
 MAX_FILE_BYTES = issue_file.MAX_FILE_BYTES
@@ -180,7 +181,9 @@ def prompt_block(key, rows):
 
 
 def render_card(token, key, rows):
-    """프로젝트 상세의 첨부 카드 — issue_file_view.render_card 와 같은 모양."""
+    """프로젝트 상세의 첨부 카드 — issue_file_view.render_card 와 같은 모양. 첨부가 없으면 카드 대신 접이 한 줄(`ui.empty_fold`)이다.
+
+    두 접이에 `data-fresh-ok` 를 달지 않는다 — 고른 파일은 신선도가 「친 것」으로 못 세니(`web/fresh.js` `NOVAL`) 편 접이가 다시 받기를 막는다."""
     k = ui.esc(key)
     items = "".join(
         f'<div class="row" id="file{int(r["id"])}">'
@@ -193,10 +196,7 @@ def render_card(token, key, rows):
         f'<button type="submit" class="btn sm danger" aria-label="첨부 지우기"{ui.tip("이 첨부 파일을 지운다")}>'
         f'{ui.icon("delete")}</button>'
         '</form></div>' for r in rows)
-    rows_html = f'<div class="rows">{items}</div>' if rows else ""
-    form = ('<details class="fold-inline">'
-            f'<summary>{ui.icon("add")} 파일 올리기</summary>'
-            f'<form action="{ui.base()}/projects/{k}/file" method="post" '
+    form = (f'<form action="{ui.base()}/projects/{k}/file" method="post" '
             'enctype="multipart/form-data">'
             f'{ui.hidden("token", token)}'
             '<input type="file" name="file">'
@@ -204,8 +204,11 @@ def render_card(token, key, rows):
             'placeholder="설명 (선택) — 무슨 파일인지 한 줄, 예: KB 일정표 사진">'
             '<div class="btns"><button type="submit" class="btn wide"'
             + ui.tip("이 프로젝트의 참고자료로 붙인다 — 연결 이슈로 발사되는 세션의 프롬프트에 내려받기 명령이 실린다")
-            + f'>{ui.icon("upload")} 올리기</button></div></form></details>')
+            + f'>{ui.icon("upload")} 올리기</button></div></form>')
+    if not rows:
+        return ui.empty_fold("attach_file", "첨부 없음", "추가", "file-none", form)
     return ('<div class="card"><div class="card-head">'
             f'<span class="card-title">{ui.icon("attach_file")} 첨부 파일</span>'
-            + (ui.pill("idle", str(len(rows))) if rows else "")
-            + f'</div>{rows_html}{form}</div>')
+            f'{ui.pill("idle", str(len(rows)))}</div><div class="rows">{items}</div>'
+            '<details class="fold-inline" data-keep-tab="file-add">'
+            f'<summary>{ui.icon("add")} 파일 올리기</summary>{form}</details></div>')

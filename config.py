@@ -15,24 +15,32 @@ import urllib.request
 _WD = os.path.dirname(os.path.abspath(__file__))
 
 
-def _load_sitecfg():
-    """같은 디렉터리의 `sitecfg` 를 경로로 싣는다 — diff-report 가 이 파일을 sys.path 없이 싣는다
+def _load_sibling(name):
+    """같은 디렉터리의 모듈(`sitecfg`·`wdhome`)을 경로로 싣는다 — diff-report 가 이 파일을 sys.path 없이 싣는다
     (`diff_report.load_repo_specs`). 그 길에서 `import sitecfg` 는 `ModuleNotFoundError` 다.
-    이미 실린 `sitecfg` 가 이 디렉터리의 것이면 그것을 쓴다(캐시가 한 벌이어야 reset 이 먹는다)."""
-    path = os.path.join(_WD, "sitecfg.py")
-    mod = sys.modules.get("sitecfg")
+    이미 실린 모듈이 이 디렉터리의 것이면 그것을 쓴다(캐시가 한 벌이어야 reset 이 먹는다)."""
+    path = os.path.join(_WD, name + ".py")
+    mod = sys.modules.get(name)
     if mod is not None and os.path.realpath(getattr(mod, "__file__", "") or "") == os.path.realpath(path):
         return mod
-    spec = importlib.util.spec_from_file_location("sitecfg", path)
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    # 다른 디렉터리의 sitecfg 가 이미 실렸으면(배포 사본과 워크트리를 한 프로세스가 섞을 때) 덮지 않는다.
-    sys.modules.setdefault("sitecfg", mod)
+    # 다른 디렉터리의 같은 모듈이 이미 실렸으면(배포 사본과 워크트리를 한 프로세스가 섞을 때) 덮지 않는다.
+    sys.modules.setdefault(name, mod)
     return mod
+
+
+def _load_sitecfg():
+    return _load_sibling("sitecfg")
 
 
 # 사이트 설정(이슈 #1050, spec 5절). 상수는 「환경변수 → site.toml → 중립 기본값」 순으로 받는다.
 sitecfg = _load_sitecfg()
+# 상태 뿌리(이슈 #20204) — `WATCHDOG_HOME`, 기본 `~/.watchdog`. 아래 상태 경로 기본값은 모두 여기서 끌어낸다.
+wdhome = _load_sibling("wdhome")
+# 벌 이름·벌 목록(이슈 #20204 판 2) — 판정은 `instances.py` 한 곳이다.
+instances = _load_sibling("instances")
 # 깨진 site.toml 은 여기서 기동 거부다(`sitecfg.SiteError`) — 어느 상수가 읽기 전에 한 번 연다.
 sitecfg.get("console")
 
@@ -65,6 +73,24 @@ def _site_str(dotted, default):
     if not isinstance(v, str):
         raise sitecfg.SiteError(f"site.toml 의 {dotted} 는 문자열이어야 한다 — {sitecfg.site_path()}: {v!r}")
     return v
+
+
+def _site_instance():
+    """site `[instance] name` — 한 계정에 관제소를 여러 벌 둘 때의 벌 이름(이슈 #20204), 빈 값은 기본 벌.
+    꼴이 틀리면 `SiteError`. 환경변수 차례는 두지 않는다(새 이름을 계약으로 만들지 않는다 — `DEPLOY_DIR` 과 같다)."""
+    v = _site_str("instance.name", "")
+    try:
+        return instances.check_name(v)
+    except ValueError as e:
+        raise sitecfg.SiteError(f"site.toml 의 instance.name — {sitecfg.site_path()}: {e}") from e
+
+
+INSTANCE = _site_instance()
+
+
+def unit_name(base):
+    """이 벌의 유닛 이름 — 기본 벌은 `base` 그대로, 이름 있는 벌은 접미(`console-pub.service`)."""
+    return instances.unit_name(base, INSTANCE)
 
 
 # 위치(이슈 #1052, 3단계 판 C, 결정 1049.6). 코드는 자기 자리를 `__file__` 에서 계산한다.
@@ -240,7 +266,7 @@ def prebuild_on(env=None):
 GITHUB_LOGIN = {
     "client_id": _site_str("auth.github.client_id", ""),
     "secret_file": os.path.expanduser(
-        _site_str("auth.github.secret_file", os.path.join("~", ".watchdog", "github-login-secret"))),
+        _site_str("auth.github.secret_file", wdhome.path("github-login-secret"))),
 }
 
 
@@ -287,7 +313,8 @@ def github_fake_problem():
     if not github_fake_on():
         return ""
     import urllib.parse
-    live = os.path.realpath(os.path.expanduser("~/.watchdog"))
+    # 운영 자리는 기본 뿌리와 지금 뿌리(`WATCHDOG_HOME`) 둘 다다(이슈 #20204) — 이름 있는 벌도 운영이다.
+    lives = {os.path.realpath(wdhome.default_root()), os.path.realpath(wdhome.root())}
     if not sitecfg.is_loopback(CONSOLE_BIND):
         return f"루프백이 아닌 곳({CONSOLE_BIND!r})에 바인드했다"
     host = urllib.parse.urlsplit(OPS_SVC_BASE).hostname or ""
@@ -295,10 +322,10 @@ def github_fake_problem():
         return f"관제소 공개 주소({OPS_SVC_BASE!r})의 호스트가 루프백이 아니다(site.toml [console] url / WATCHDOG_OPS)"
     if COOKIE_SECURE:
         return "로그인 쿠키에 Secure 를 붙이는 설정이다(site.toml [console] cookie_secure 를 false 로)"
-    db = os.environ.get("WATCHDOG_TRACKER_DB", os.path.join(live, "tracker.db"))
-    if os.path.realpath(db) == os.path.join(live, "tracker.db"):
+    db = os.environ.get("WATCHDOG_TRACKER_DB", wdhome.path("tracker.db"))
+    if os.path.realpath(db) in {os.path.join(live, "tracker.db") for live in lives}:
         return "운영 DB 를 쓴다(WATCHDOG_TRACKER_DB 를 사본으로)"
-    if os.path.realpath(sitecfg.site_path()) == os.path.join(live, "site.toml"):
+    if os.path.realpath(sitecfg.site_path()) in {os.path.join(live, "site.toml") for live in lives}:
         return "운영 site.toml 을 읽는다(WATCHDOG_SITE 를 사본으로)"
     # 팀 서버의 운영 자리(이슈 #2294 판 B 3.1) — 서버는 `~/.watchdog-server/` 의 DB 와 사이트 파일을 쓴다.
     srv = os.path.realpath(os.path.expanduser("~/.watchdog-server"))
@@ -341,9 +368,9 @@ def validate_console():
 TLS_CERT_REL = ".watchdog/tls/console.crt"
 TLS_KEY_REL = ".watchdog/tls/console.key"
 TLS_CERT = os.environ.get("WATCHDOG_TLS_CERT") or os.path.expanduser(
-    _site("tls.cert", os.path.join("~", TLS_CERT_REL)))
+    _site("tls.cert", wdhome.path("tls", "console.crt")))
 TLS_KEY = os.environ.get("WATCHDOG_TLS_KEY") or os.path.expanduser(
-    _site("tls.key", os.path.join("~", TLS_KEY_REL)))
+    _site("tls.key", wdhome.path("tls", "console.key")))
 
 
 def _default_base():
@@ -408,7 +435,7 @@ CODE_OPEN_REPOS = tuple(
 # 스냅샷+rg 는 6~51ms 다(2026-09-04 실측). 스냅샷은 저장소 내용의 사본이라
 # ~/.watchdog 밖으로 안 나가고 백업 대상도 아니다(재생성 1.3초).
 CODE_CACHE_ROOT = os.environ.get("WATCHDOG_CODE_CACHE",
-                                 os.path.expanduser("~/.watchdog/code-cache"))
+                                 wdhome.path("code-cache"))
 # 통합검색 코드 본문 갈래(이슈 #1381 ③) — 로컬 `develop` 을 상시 따라가는 EdgeSquare 워크트리.
 # 돋보기는 정확 SHA 스냅샷 대신 여기를 rg 로 훑는다(스냅샷은 `/code` 전용으로 남는다).
 # env `WATCHDOG_CODE_LATEST` → site.toml `code.latest_worktree` → 빈 값. 빈 값이면 돋보기가 `edge` 저장소
@@ -417,7 +444,25 @@ CODE_LATEST_WORKTREE = os.path.expanduser(
     os.environ.get("WATCHDOG_CODE_LATEST") or _site_str("code.latest_worktree", ""))
 # 통합검색 본문 색인(이슈 #1382) — `search.db`(색인 파일)·`.lock`(색인기 단일 쓰기)·`symbols/`. 원천에서 다시
 # 짓는 파생물이라 백업 대상이 아니다(`state_backup.sources()` 에 안 적는다) — 지우면 색인기가 다시 짓는다.
-SEARCH_DIR = os.path.expanduser(os.environ.get("WATCHDOG_SEARCH_DIR") or "~/.watchdog/search")
+SEARCH_DIR = os.path.expanduser(os.environ.get("WATCHDOG_SEARCH_DIR") or wdhome.path("search"))
+# 중립 작업 폴더(이슈 #20179) — 저장소 없는 세션(이슈 없는 발사·`repo:none` 이슈)이 뜨는 자리. site `[repos] neutral_dir`,
+# 없으면 `~/.watchdog/no-repo`. 이 PC 에만 있고 처음 띄울 때 만든다(`repos.launch_path`). 빈 폴더라 백업 대상이 아니다.
+def _neutral_dir():
+    """site `[repos] neutral_dir` — 빈 값(공백뿐 포함)이거나 `~` 를 편 뒤에도 상대경로면 기본값으로 두고 stderr 에 한 줄
+    남긴다. 상대경로는 부르는 쪽 cwd 에 따라 다른 곳이 되고, 빈 값은 저장소 폴더를 잘못 가리킨다."""
+    default = wdhome.path("no-repo")
+    raw = _site_str("repos.neutral_dir", "")
+    if not raw:
+        return default
+    path = os.path.expanduser(raw.strip()) if raw.strip() else ""
+    if not path or not os.path.isabs(path):
+        print(f"[config] site.toml 의 repos.neutral_dir 는 절대경로여야 한다({raw!r}) — 기본값 {default} 를 쓴다",
+              file=sys.stderr)
+        return default
+    return path
+
+
+NEUTRAL_DIR = _neutral_dir()
 
 
 def _site_places():
@@ -434,10 +479,10 @@ def _site_places():
 
 # 통합검색 저장소 밖 허용 자리(이슈 #1409, 설계 4.2) — 자리 이름 → 경로. `/f/<자리>/<경로>`(`fileview`)와 이름 색인의
 # 밖 자리 원천이 **이 표 하나**를 읽는다. `@edge/` 로 시작하는 값은 edge 저장소 자리 아래다 — 등록 표에서 읽으니
-# import 때 풀지 않는다(`fileview.places()` 가 부를 때 푼다). site.toml `[search.places]` 가 있으면 통째로 바꾼다.
+# import 때 풀지 않는다(`fileview.places()` 가 부를 때 푼다 — `watchdog` 자리만 상태 뿌리라 import 때 정한다). site.toml `[search.places]` 가 있으면 통째로 바꾼다.
 # 팀 모드는 이 표를 쓰지 않는다(설계 4.7 — 자리를 등록하지 않는다).
 SEARCH_PLACES = _site_places() or {
-    "watchdog": "~/.watchdog",
+    "watchdog": wdhome.path(),
     "documents": "~/Documents",
     "downloads": "~/Downloads",
     "esq-qa": "~/esq-qa",
@@ -492,11 +537,11 @@ PREVIEW_DOC_ROOT = "webapp-manager/src/main/resources/ui/WebContent"
 # 을 메모리에서 만들어 내는 것과 같은 계약). 키는 스냅샷과 같은 `<저장소>/<sha>` 라
 # `codecache.evict` 가 스냅샷을 지울 때 같은 칸을 함께 지운다.
 CODE_PREVIEW_ROOT = os.environ.get("WATCHDOG_CODE_PREVIEW",
-                                   os.path.expanduser("~/.watchdog/code-preview"))
+                                   wdhome.path("code-preview"))
 
 
 # ── 사외 길 응답 바꾸기(이슈 #2294 판 F 링크 설계 3.1·3.3) ───────────────────────────────────────────────
-# 저장된 글(DB)에는 관제소 절대 주소(`OPS_SVC_BASE`·`LEGACY_OPS_BASES`)가 글자로 박혀 있어 사외 길 화면에서 사내 주소로 샌다.
+# 저장된 글(DB)에는 관제소 절대 주소(`OPS_SVC_BASE`·`LEGACY_OPS_BASES`)가 글자로 박혀 있어 사외 길 화면에서 직접 주소로 샌다.
 # 출처를 고치지 않고 **응답이 나가는 자리**(`console.Handler._send_bytes`·`send_header` 의 Location·`_plugin_stream`)에서 사외
 # 요청일 때만 바꾼다. 사내 요청은 바이트 하나 안 바뀐다. 사내 전용 주소(code-server·미리보기·터미널)는 넘기지 않고 콘솔의
 # `/offsite/<호스트:포트>/…` 안내 화면으로 바꾼다. 경계는 주소 바로 뒤 글자가 호스트·포트에 이어질 수 없는 글자이거나 끝일 때만
@@ -663,39 +708,152 @@ def _rewrite_plan(bases, internals, hosts=()):
     return plan
 
 
+# 쓴 대로 내는 글(이슈 #20149 설계 2.3) — 사람이 읽고 복사하는 코드와 명령에 든 주소는 바꾸지 않는다. 바꾸면 복사해 돌린 명령이
+# 로그인 화면을 받는다. 자리는 `<code>`·`<pre>`·고치는 칸(`<textarea>`)·`AS_WRITTEN` 표지 짝의 안쪽 글자와, 「명령 복사」 단추가 읽는
+# `data-copy` 속성 값이다. 안쪽에 선 여는 태그(`<a href>` 등)는 눌러 여는 주소라 바꾼다. 링크를 담는 복사 단추에는 `data-copy` 를 쓰지 않는다.
+# 표지 짝은 소스 줄·diff 처럼 `code`·`pre` 로 싸지 않는 칸이 낸다(`ui.as_written`) — 소스 글은 이스케이프돼 나오므로 같은 글자를 흉내 내지 못한다.
+AS_WRITTEN = ("<!--as-written-->", "<!--/as-written-->")
+# 원문 그대로 내는 형식 — 누르는 링크가 없고 사람이 읽거나 복사하거나 저장한다(게이트 로그 원문, 브리프, 저장소의 txt·csv)
+OUTSIDE_AS_IS_TYPES = ("text/plain", "text/csv", "text/markdown")
+
+
+def _as_written_rx(lt):
+    """구간을 여닫는 태그 — 묶음 1 은 닫는 `/`(JSON 의 `<\\/` 포함), 2 는 이름, 3 은 표지의 닫는 `/`, 4 는 표지 이름. `lt` 는 `<` 의 꼴."""
+    mark = re.escape(AS_WRITTEN[0][4:-3].encode())
+    return re.compile(lt + rb"(?:(\\?/)?((?i:code|pre|textarea|script))(?=[\s/>\\])|!--(/)?(" + mark + rb")--)")
+
+
+_AS_WRITTEN_TAG = _as_written_rx(rb"<")
+_AS_WRITTEN_TAG_U = _as_written_rx(rb"(?:<|\\u003c)")       # 스크립트에 싣는 JSON 은 `<` 를 `\u003c` 로 적는다
+_COPY_ATTR = re.compile(rb'data-copy=\\?"[^"]*"')
+_JSON_QUOTE = re.compile(rb'(?<!\\)(?:\\\\)*"')                 # 이스케이프 안 된 따옴표 — JSON 문자열의 끝
+
+
+def _as_written_spans(data, in_json):
+    """쓴 대로 둘 구간 [(시작, 끝)] — 자리 순서, 겹침은 바깥 것 하나로. 닫힘이 없으면 구간이 아니고, 닫는 태그는 가장 가까운 같은 이름과
+    짝이 된다. 짝은 `<script>` 를 넘지 않고(스크립트 글 속 태그 조각이 화면 글과 짝이 되지 않게) JSON 이면 문자열 하나도 넘지 않는다."""
+    rx = _AS_WRITTEN_TAG_U if b"\\u003c" in data else _AS_WRITTEN_TAG
+    stack, depth, spans, pos = [], {}, [], 0                     # stack 은 (이름, 시작), depth 는 이름마다 열린 수
+    for m in rx.finditer(data):
+        if in_json and stack and _JSON_QUOTE.search(data, pos, m.start()):
+            stack, depth = [], {}
+        pos = m.end()
+        name = (m.group(2) or m.group(4)).lower()
+        if name == b"script":
+            stack, depth = [], {}
+        elif not (m.group(1) or m.group(3)):
+            stack.append((name, m.start()))
+            depth[name] = depth.get(name, 0) + 1
+        elif depth.get(name):
+            while True:
+                top, start = stack.pop()                         # 안에서 안 닫힌 것은 함께 버린다
+                depth[top] -= 1
+                if top == name:
+                    break
+            while spans and spans[-1][0] >= start:
+                spans.pop()
+            spans.append((start, m.start()))
+    return spans
+
+
+def _in_open_tag(data, lo, hi, was):
+    """`hi` 자리가 여는 태그 안인가 — [lo, hi) 의 마지막 `<`·`>` 로 정한다. 둘 다 없으면 앞 답(`was`)이다."""
+    lt, gt = data.rfind(b"<", lo, hi), data.rfind(b">", lo, hi)
+    n = 1
+    u = data.rfind(b"\\u003c", lo, hi)
+    if u > lt:
+        lt, n = u, 6
+    gt = max(gt, data.rfind(b"\\u003e", lo, hi))
+    return was if lt == gt else lt > gt and data[lt + n:lt + n + 1].isalpha()
+
+
+def _as_written_at(data, ats, in_json):
+    """자리 목록 `ats`(오름차순) 가운데 쓴 대로 둘 것의 집합."""
+    keep = set()
+    spans = _as_written_spans(data, in_json)
+    i, lo, tag = 0, 0, False
+    for at in ats:
+        while i < len(spans) and spans[i][1] <= at:
+            i += 1
+        if i == len(spans):
+            break
+        start = spans[i][0]
+        if at < start:
+            continue
+        tag = _in_open_tag(data, max(start, lo), at, tag if lo > start else False)
+        lo = at
+        if not tag:
+            keep.add(at)
+    if b"data-copy=" in data:
+        i = 0
+        for m in _COPY_ATTR.finditer(data):
+            while i < len(ats) and ats[i] < m.start():
+                i += 1
+            while i < len(ats) and ats[i] < m.end():
+                keep.add(ats[i])
+                i += 1
+    return keep
+
+
 def outside_text_type(ctype):
-    """바꾸기 대상 글 형식인가 — 그림·영상·내려받기 바이너리는 손대지 않는다."""
+    """바꾸기 대상 글 형식인가 — 그림·영상·내려받기 바이너리와 원문 그대로 내는 형식(`OUTSIDE_AS_IS_TYPES`)은 손대지 않는다."""
     ct = (ctype or "").split(";", 1)[0].strip().lower()
-    return bool(ct) and ct.startswith(OUTSIDE_TEXT_TYPES)
+    return bool(ct) and ct.startswith(OUTSIDE_TEXT_TYPES) and ct not in OUTSIDE_AS_IS_TYPES
 
 
-def _rewrite(data, outside):
+def _rewrite(data, outside, ctype=""):
+    """`data` 속 관제소 주소를 `outside` 로. `ctype` 이 HTML·JSON 이면 쓴 대로 둘 자리(`_as_written_at`)를 건너뛴다."""
     bases, internals = console_bases(), internal_only_origins()
     if not bases and not internals:
         return data
     rx, needles, offs = _rewrite_plan(bases, internals, port_hosts())
     if not any(n in data for n in needles):
         return data
-    ob = outside.encode()
-
-    def rep(m):
+    found = list(rx.finditer(data))
+    if not found:
+        return data
+    ct = ctype.split(";", 1)[0].strip().lower()
+    in_json = "json" in ct or ct == "text/event-stream"
+    keep = _as_written_at(data, [m.start() for m in found], in_json) if in_json or ct == "text/html" else ()
+    ob, off = outside.encode(), OFFSITE_PATH.encode()
+    out, pos = [], 0
+    for m in found:
+        if m.start() in keep:
+            continue
         if m.group(1) is not None:                       # 「이 머신 포트」 갈래 — 판정 밖(관제소 포트·범위 밖)은 그대로
             hp = m.group(2) + b":" + m.group(3)
             if port_origin(m.group(1).decode(), hp.decode()) is None:
-                return m.group(0)
-            return ob + OFFSITE_PATH.encode() + m.group(1) + b"/" + hp
-        hp = offs.get(m.group(0))
-        return ob if hp is None else ob + OFFSITE_PATH.encode() + hp
-    return rx.sub(rep, data)
+                continue
+            new = ob + off + m.group(1) + b"/" + hp
+        else:
+            hp = offs.get(m.group(0))
+            new = ob if hp is None else ob + off + hp
+        out += (data[pos:m.start()], new)
+        pos = m.end()
+    out.append(data[pos:])
+    return b"".join(out)
 
 
-def outside_rewrite(data, ctype):
-    """사외 길 요청의 응답 본문에서 관제소 절대 주소를 사외 절대 주소(`request_outside_base()`)로, 사내 전용 origin 을
-    `<사외 주소>/offsite/<호스트:포트>` 로, 「이 머신 포트」(`port_origin`)를 `<사외 주소>/offsite/<스킴>/<호스트:포트>` 로
-    바꾼다. 사외 요청이 아니거나 글 형식이 아니면 받은 그대로 돌려준다."""
+def json_as_written(text):
+    """JSON 글 `text`(`json.dumps` 결과)의 문자열 속 주소가 응답 바꾸기에 걸리지 않게 `://` 를 `:\\/\\/` 로 적는다 — 푼 값은 같다. 화면이
+    코드로 그리는 **맨글** 값 몫이다(소스 줄, 로그 줄). HTML 조각이 든 값에는 쓰지 않는다 — 그 속 링크까지 안 바뀐다."""
+    return text.replace("://", ":\\/\\/")
+
+
+def _attachment(headers):
+    return any(k.lower() == "content-disposition" and v.lstrip().lower().startswith("attachment") for k, v in headers)
+
+
+def outside_rewrite(data, ctype, headers=()):
+    """중계로 온 요청의 응답 본문에서 관제소 절대 주소를 도메인 절대 주소(`request_outside_base()`)로, 사내 전용 origin 을
+    `<도메인 주소>/offsite/<호스트:포트>` 로, 「이 머신 포트」(`port_origin`)를 `<도메인 주소>/offsite/<스킴>/<호스트:포트>` 로
+    바꾼다. 코드와 명령에 든 주소는 쓴 대로 둔다(`AS_WRITTEN` 주석). 중계 요청이 아니거나 바꿀 글 형식이 아니거나 응답 머리
+    (`headers`)가 내려받기면 받은 그대로 돌려준다 — 저장하는 파일은 원본이다."""
     if not request_is_relay() or not isinstance(data, (bytes, bytearray)) or not data or not outside_text_type(ctype):
         return data
-    return _rewrite(bytes(data), request_outside_base())
+    if _attachment(headers):
+        return data
+    return _rewrite(bytes(data), request_outside_base(), ctype)
 
 
 def outside_unrewrite(text):
@@ -791,12 +949,12 @@ def outside_rewrite_url(value):
 WATCH_PERIOD_SEC = int(os.environ.get("WATCHDOG_PERIOD_SEC", "300"))
 SNAPSHOT_STALE_SEC = WATCH_PERIOD_SEC * 2   # 두 주기를 놓치면 낡음
 
-TOKEN_PATH = os.environ.get("WATCHDOG_TOKEN_FILE", os.path.expanduser("~/.watchdog/token"))
+TOKEN_PATH = os.environ.get("WATCHDOG_TOKEN_FILE", wdhome.path("token"))
 
 # 옛 실행기 자리(이슈 #1159 — 팀 모드와 함께 걷었다, #2294). 디스크에 옛 파일이 남아 있을 수 있어 파일 보기
 # (`fileview`)가 비밀 자리로 가리는 데만 쓴다. 읽는 코드는 없다.
-EXECUTOR_CONF_PATH = os.path.expanduser("~/.watchdog/executor.toml")
-SESSION_TOKEN_DIR = os.path.expanduser("~/.watchdog/executor/session-tokens")
+EXECUTOR_CONF_PATH = wdhome.path("executor.toml")
+SESSION_TOKEN_DIR = wdhome.path("executor", "session-tokens")
 
 def _ops_base():
     """개인 콘솔 주소 — env `WATCHDOG_OPS` 를 부를 때 다시 본다(지금 세션 CLI 들의 관례)."""
@@ -849,18 +1007,21 @@ def ssl_context(console):
     return ssl.create_default_context()
 
 
-def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15, opener=None, resolved=None):
+def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15, opener=None, resolved=None,
+                src_mid=""):
     """세션 CLI 의 콘솔 요청 한 자리. `cli_token` 의 토큰을 `X-Watchdog-Token` 에, `cli_src_headers(name)` 를
     싣고, 그 주소에 맞는 TLS 문맥으로 연다. `dict` 데이터는 폼 인코딩한다. `opener` 는 `.open` 을 가진
     opener(그대로 쓴다 — TLS 는 만든 쪽 몫) 또는 처리기 클래스·인스턴스(예: 리다이렉트를 안 따라가는
     처리기 — 도우미가 TLS 처리기와 함께 묶는다)다. HTTP 오류는 `urllib.error.HTTPError` 그대로 올라간다.
 
     `resolved` 는 스크립트가 이미 찾은 `cli_token()` 의 `(토큰, 주소)` 다 — 주면 다시 찾지 않는다. 한 실행 안의
-    폼 본문 토큰·헤더 토큰·출력 주소가 한 출처에서 오고, 실행기 발사 중 표식 기다림도 한 번뿐이다."""
+    폼 본문 토큰·헤더 토큰·출력 주소가 한 출처에서 오고, 실행기 발사 중 표식 기다림도 한 번뿐이다.
+
+    `src_mid` 는 이 요청을 하게 한 사람 글의 번호다(이슈 #20161 판 2) — 꼴에 맞으면 `X-Watchdog-Src-Mid` 로 싣는다."""
     token, base = resolved if resolved is not None else cli_token()
     if isinstance(data, dict):
         data = urllib.parse.urlencode(data).encode("utf-8")
-    h = dict(cli_src_headers(name))
+    h = dict(cli_src_headers(name, src_mid))
     if token:
         h["X-Watchdog-Token"] = token
     h.update(headers or {})
@@ -923,7 +1084,7 @@ def _cli_forward_note_url(resp):
     return bool(m)
 
 
-# 인프라 감시의 상수(전이 상태·스냅숏 경로, 디스크·WG·백업·TLS 문턱, 노트북 ssh, ntfy 점검 주소)는
+# 인프라 감시의 상수(전이 상태·스냅숏 경로, 디스크·WG·백업·TLS 문턱, 노트북 ssh)는
 # home 플러그인(개인 디렉터리)의 `homeconf.py` 가 갖는다. 환경변수 이름은 그대로다.
 
 # claude-run(새 세션)을 띄울 곳. 2026-08-05 노트북 → 사무실타워로 옮겼다 — 타워가
@@ -952,7 +1113,7 @@ CLAUDE_BIN = os.environ.get("WATCHDOG_CLAUDE_BIN") or _site("claude.bin", "~/.lo
 # blocked·종료 전이 감지(tick.check_agents, 스펙 2026-08-17 D·이슈 #134)가 직전 주기의
 # {bg_id: state} 스냅샷을 저장하는 자리. state.json·snapshot.json 과 같은
 # ~/.watchdog/ 아래 — 감시기가 쓰는 모든 로컬 파일의 공통 위치.
-AGENTS_STATE_PATH = os.path.expanduser("~/.watchdog/agents-state.json")
+AGENTS_STATE_PATH = wdhome.path("agents-state.json")
 
 # 대시보드 장비 행 이름(이슈 #2386) — site `[dashboard.machines]` 의 `local`·`remote`·`laptop`. 키가 없으면 `dash_model` 의
 # 중립 기본값(「이 머신」·「원격 게이트」·「노트북」)이 선다. 원격 게이트는 기록에 어느 장비인지 남지 않아 이름도 하나다.
@@ -972,23 +1133,41 @@ def dash_machine_names():
 # 핵심 자체 점검(`selfcheck`, 이슈 #1051 — 백업 신선도와 TLS 만료)의 전이 상태와 마지막 결과. home 인프라
 # 감시의 `state.json`·`snapshot.json` 과 따로 둔다 — 그쪽 tick 이 자기 파일을 통째로 load→save 한다.
 SELFCHECK_STATE_PATH = os.environ.get("WATCHDOG_SELFCHECK_STATE",
-                                      os.path.expanduser("~/.watchdog/selfcheck-state.json"))
+                                      wdhome.path("selfcheck-state.json"))
 SELFCHECK_SNAPSHOT_PATH = os.environ.get("WATCHDOG_SELFCHECK_SNAPSHOT",
-                                         os.path.expanduser("~/.watchdog/selfcheck.json"))
+                                         wdhome.path("selfcheck.json"))
+
+# PC 등록부(`pcs`, 이슈 #20228)의 마지막 표본 파일과 ssh 길. 표본 파일은 표본 스레드가 PC 마다 쓰고 selfcheck·발사문이 읽는다.
+# 키는 PC 쪽 `authorized_keys` 의 강제 명령(`pcagent`)에만 묶인 열쇠 하나, `PC_SSH_BIN` 은 시험이 가짜 실행 파일로 갈아 끼운다.
+PCS_STATE_PATH = os.environ.get("WATCHDOG_PCS_STATE", wdhome.path("pcs.json"))
+PC_SSH_KEY = os.environ.get("WATCHDOG_PC_KEY") or os.path.expanduser("~/.ssh/id_watchdog_pc")
+PC_SSH_BIN = os.environ.get("WATCHDOG_PC_SSH") or "ssh"
+# 무거운 실행 보내기(`pcrun`, 이슈 #20228 판 3) — 타워 자리 잠금 파일 디렉터리(머지 몫 `M.lock` 하나와 나머지 `1.lock`…, 머지
+# 워커의 로컬 한 번도 같은 `M` 을 잡는다)와 원격 끄기 표지 파일(있으면 PC 로 안 보낸다 — 머지 워커도 본다).
+PCRUN_SLOT_DIR = os.environ.get("WATCHDOG_PCRUN_SLOTS") or wdhome.path("pcrun-slots")
+PCRUN_OFF = wdhome.path("pcrun-off")
 
 # 보관 정책 대장(`retention`, 이슈 #2325)의 측정 기록 자리와 전이 상태. 기록(`measure.jsonl`)은 하루 한 줄씩 쌓는
 # append-only 이고 지우지 않는다 — 이 디렉터리 자체가 대장의 한 자리다(「알림만」). 전이 상태는 selfcheck·home 상태
 # 파일과 섞지 않는다 — 둘 다 자기 파일을 통째로 load→save 하므로 한 파일을 같이 쓰면 서로의 전이를 덮는다.
-RETENTION_DIR = os.environ.get("WATCHDOG_RETENTION_DIR", os.path.expanduser("~/.watchdog/retention"))
+RETENTION_DIR = os.environ.get("WATCHDOG_RETENTION_DIR", wdhome.path("retention"))
 RETENTION_LOG_PATH = os.path.join(RETENTION_DIR, "measure.jsonl")
 RETENTION_STATE_PATH = os.environ.get("WATCHDOG_RETENTION_STATE",
-                                      os.path.expanduser("~/.watchdog/retention-state.json"))
+                                      wdhome.path("retention-state.json"))
 
 # push 재개(이슈 #107 7항, batch.resume_on_push) — 직전 tick 의 origin/develop tip
 # 박제 자리. 저장소의 push 는 이 머신의 배치 push 뿐이라 remote-tracking ref 변화가
 # 곧 push 신호다(네트워크 불요). 감시 대상 저장소는 머지 저장소 기본 행의 path 다
 # (`MERGE_REPO_DEFAULT` — 행은 등록 표에서만 온다).
-PUSH_STATE_PATH = os.path.expanduser("~/.watchdog/push-state.json")
+PUSH_STATE_PATH = wdhome.path("push-state.json")
+
+# 계정 여유 스냅숏(`acctroom`) — 개인 플러그인 tick 이 적고 콘솔·배치·머지 워커가 읽는다(이슈 #20259).
+ACCT_ROOM_PATH = wdhome.path("acct-room.json")
+
+# 한도로 선 세션 깨우기(`limitwake`)가 「누구를 어느 한도 줄로 깨웠나」를 적는 자리(이슈 #20275) — 되풀이 막이의 근거다.
+LIMIT_WAKE_PATH = wdhome.path("limit-wake.json")
+# 한도 알림 카드(`limitcard`)의 판 상태 — 한 판에 카드 하나, 판의 시작·차례·울린 소리(이슈 #20290). 깨운 기록 옆에 따로 둔다.
+LIMIT_CARD_PATH = wdhome.path("limit-card.json")
 
 # 관제소·스킬·훅이 사는 저장소. 머지 큐가 저장소를 1급으로 다루기 전엔 워커가
 # EdgeSquare 하나만 알아서, claude-home 브랜치를 등록하면 EdgeSquare 에서 그
@@ -1009,6 +1188,8 @@ CLAUDE_HOME_PATH = os.environ.get("WATCHDOG_CLAUDE_HOME",
 #               (`gitlog.GH_TO_KEY`)가 이 값으로 짓는다. 없으면 그 저장소는 링크가 없다(이슈 #1051).
 #   slots:      `bin/dev-ls` 로 재는 dev 슬롯이 있는 저장소인가.
 #               `worktree_archive.safe_to_remove` 가 이 값을 그대로 받는다.
+#   quick:      머지마다 전체 시험 대신 도는 짧은 점검(`[gate.quick]`, 이슈 #20121, 선택). `gate_all`(끝까지 도는 전체 시험)과
+#               `gate_rerun`(진 시험만 다시 도는 명령)이 함께 온다. 이 저장소의 빨강은 큐를 세우지 않는다.
 #   push:       「지금 push」의 성질(이슈 #477 6항). **키가 없으면 `/merge` 는 그
 #               저장소의 push 카드를 안 그리고 `handle_push` 는 fail-closed 로
 #               거절한다** — push 는 되돌리기 어려운 바깥 행동이라, 성질을 안
@@ -1039,11 +1220,9 @@ def plugin_path(env=None):
     return [os.path.expanduser(p) for p in (raw or ()) if isinstance(p, str) and p]
 
 
-def enabled_plugin_dirs(env=None, plugins_dir=None):
-    """켤 플러그인 {이름: 디렉터리} — 규칙은 `plugin_registry._find_enabled` 와 같다(같음은
-    `test_plugin_slots_d.py::test_config_and_registry_agree_on_enabled_dirs*` 가 잰다 — 이름이
-    `[a-z][a-z0-9_]*` 가 아닌 디렉터리는 등록부 `discover` 처럼 버린다).
-    **표준 라이브러리만 쓴다** — diff-report 가 이 파일을 경로로 싣는다(sys.path 없이)."""
+def found_plugin_dirs(env=None, plugins_dir=None):
+    """찾은 플러그인 {이름: 디렉터리} — 켰든 껐든(이슈 #20187). 핵심 `plugins/` 다음 바깥 경로 순이고 앞선 이름이 이긴다.
+    `enabled_plugin_dirs` 가 이 위에서 켤 것을 고르고, `units.stale` 이 꺼진 몫의 유닛을 찾을 때 쓴다."""
     env = os.environ if env is None else env
     roots = [plugins_dir or os.path.join(_WD, "plugins")]
     roots += plugin_path(env)
@@ -1058,6 +1237,16 @@ def enabled_plugin_dirs(env=None, plugins_dir=None):
             if (_PLUGIN_NAME_RE.fullmatch(e) and e not in found
                     and os.path.isfile(os.path.join(d, "plugin.py"))):
                 found[e] = d
+    return found
+
+
+def enabled_plugin_dirs(env=None, plugins_dir=None):
+    """켤 플러그인 {이름: 디렉터리} — 규칙은 `plugin_registry._find_enabled` 와 같다(같음은
+    `test_plugin_slots_d.py::test_config_and_registry_agree_on_enabled_dirs*` 가 잰다 — 이름이
+    `[a-z][a-z0-9_]*` 가 아닌 디렉터리는 등록부 `discover` 처럼 버린다).
+    **표준 라이브러리만 쓴다** — diff-report 가 이 파일을 경로로 싣는다(sys.path 없이)."""
+    env = os.environ if env is None else env
+    found = found_plugin_dirs(env, plugins_dir)
     raw = env.get("WATCHDOG_PLUGINS")
     if raw is not None:
         want = {s.strip() for s in raw.split(",") if s.strip()}
@@ -1097,7 +1286,7 @@ def _registry_db_path():
     도중(이 모듈을 머리에서 부른 때)에 `MERGE_REPO_DEFAULT` 가 이 함수를 부를 수 있다."""
     t = sys.modules.get("tracker")
     p = getattr(t, "DB_PATH", None) if t is not None else None
-    return p or os.environ.get("WATCHDOG_TRACKER_DB", os.path.expanduser("~/.watchdog/tracker.db"))
+    return p or os.environ.get("WATCHDOG_TRACKER_DB", wdhome.path("tracker.db"))
 
 
 def _registry_ro(*, safe=False):
@@ -1542,7 +1731,7 @@ def code_repo(key):
 # 끝난 세션 자동 정리(batch.sweep_finished)의 시계를 박제하는 자리 — `seen` 은 관제소가
 # 띄운 세션(유예 15분), `free` 는 사람이 직접 띄운 세션(24시간, 이슈 #20055)이다. 파일이 없으면(첫 가동·손으로 지움) 그 tick 은 기준선만 잡고 아무것도
 # 안 멈춘다 — 옛 done 을 소급해 쓸어가지 않는다.
-SWEEP_STATE_PATH = os.path.expanduser("~/.watchdog/sweep-state.json")
+SWEEP_STATE_PATH = wdhome.path("sweep-state.json")
 # `bin/issue-close --keep-session` 이 "이 세션은 살려 둬" 를 남기는 자리(빈 파일
 # `<id8>`). **사람이 명시한 opt-out 은 무인 정리가 덮으면 안 된다** — 그 플래그의
 # 계약이 "정리를 아예 안 한다" 이기 때문이다. 세션이 사라지면 표식도 함께 지운다
@@ -1552,12 +1741,12 @@ SWEEP_STATE_PATH = os.path.expanduser("~/.watchdog/sweep-state.json")
 # `issue-close` 가 setsid 로 떼어 낸 120초 정지 예약. 예약은 `claude stop` 을 치기
 # 직전에 이 파일을 한 번 더 읽고 있으면 그만둔다 — 그 전에는 한 번 걸린 예약을
 # 끄는 길이 아예 없어서, 뒤늦게 `--keep-session` 을 불러도 세션이 조용히 죽었다.
-SWEEP_KEEP_DIR = os.path.expanduser("~/.watchdog/sweep-keep")
+SWEEP_KEEP_DIR = wdhome.path("sweep-keep")
 # 그 정지 예약이 발화·취소된 시각을 적는 자리. **이 로그가 없으면 "세션이 왜
 # 멈췄나"를 사후에 가릴 수 없다** — 예약은 떼어 낸 프로세스라 부모 출력에 아무
 # 흔적도 안 남고, 사람 눈에는 "조용히 꺼졌다"와 "일이 끝났다"가 같은 그림이다
 # (이슈 #692 증상 3항).
-STOP_LOG_PATH = os.path.expanduser("~/.watchdog/issue-close-stop.log")
+STOP_LOG_PATH = wdhome.path("issue-close-stop.log")
 
 # 최신 develop 상시 슬롯의 상태 파일·낡음 문턱·알림 상태 자리(`LATEST_SLOT_*` 셋)는 edgesquare 플러그인
 # `plugins/edgesquare/latest_slot.py` 가 갖는다(판 D #998) — 환경변수 이름은 그대로다.
@@ -1569,7 +1758,14 @@ PREFLIGHT_ADVICE = "판 짜기가 안 됐다"
 PREFLIGHT_UNREACHABLE = "도달성 검사 실패"
 
 
-def cli_src_headers(name):
+# 짝 기록(이슈 #20161 판 2) — 세션이 사람 글 하나 때문에 이슈를 만들거나·전하거나·띄우거나·답 알림을 낼 때 그 글의 번호를
+# 싣는다. 대화 글은 `c` + 16진 8자, 결정 답은 `dec-<번호>` 다. 꼴 밖이면 서버는 조용히 버리고 CLI 는 파싱에서 거절한다.
+# 이름이 `--req` 가 아닌 까닭: `issue-new --req` 는 이미 요건 번호다(`REQ_FIELDS`) — 출처 칸 가족(`src_*`)으로 둔다.
+SRC_MID_RE = re.compile(r"^(c[0-9a-f]{8}|dec-[0-9]{1,9})$")
+SRC_MID_HEADER = "X-Watchdog-Src-Mid"
+
+
+def cli_src_headers(name, src_mid=""):
     """`bin/issue-*` 가 POST 에 실을 출처 헤더 둘(이슈 #619).
 
     CLI 와 브라우저 폼은 **같은 라우트에 같은 토큰**으로 들어온다 — 서버는
@@ -1585,14 +1781,48 @@ def cli_src_headers(name):
     그물은 `tests/test_cli_src_headers.py` — 파일이 아니라 **POST 를 치는
     함수마다** 센다(헤더를 GET 에만 붙인 꼴이 파일 단위 그물을 통과했다).
 
-    토큰과 달리 URL 에 안 실린다."""
+    토큰과 달리 URL 에 안 실린다.
+
+    `src_mid`(이슈 #20161 판 2)가 꼴(`SRC_MID_RE`)에 맞을 때만 셋째 열쇠 `X-Watchdog-Src-Mid` 를 싣는다."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    return {"X-Watchdog-Src": f"cli:{name}", "X-Watchdog-Session": sid[:8]}
+    h = {"X-Watchdog-Src": f"cli:{name}", "X-Watchdog-Session": sid[:8]}
+    if isinstance(src_mid, str) and SRC_MID_RE.match(src_mid):
+        h[SRC_MID_HEADER] = src_mid
+    return h
+
+
+SRC_MID_ERROR = "--src-mid 는 대화 번호(c 로 시작하는 9자) 또는 dec-<번호>다"
+SRC_MID_HELP = "[--src-mid <대화 번호>]  사람 글 머리의 대화 번호 — 내 요청 화면이 그 글과 이 일을 잇는다"
+
+
+def split_src_mid(argv, value_opts=()):
+    """(`--src-mid <값>` 한 쌍을 뗀 나머지, 값, 오류 글) — 세션 CLI 다섯(`issue-new`·`issue-followup`·`issue-log`·
+    `issue-launch`, `bin/notify` 는 argparse 라 같은 정규식만 쓴다)이 같이 쓴다(이슈 #20161 판 2). 위치와 상관없이
+    뗀다. `value_opts` 의 옵션 뒤 값 자리는 떼지 않는다(`--body --src-mid` 의 둘째는 본문이다). 값이 없거나 꼴
+    밖이거나 두 번 주면 오류 글이 서고 나머지는 받은 그대로다."""
+    rest, mid, i = [], "", 0
+    args = list(argv)
+    while i < len(args):
+        a = args[i]
+        if a == "--src-mid":
+            val = args[i + 1].strip() if i + 1 < len(args) else ""
+            if mid or not SRC_MID_RE.match(val):
+                return args, "", SRC_MID_ERROR + (" — 한 번만 준다" if mid else "")
+            mid = val
+            i += 2
+            continue
+        if a in value_opts and i + 1 < len(args):
+            rest += [a, args[i + 1]]
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    return rest, mid, ""
 
 
 # 알림 발송처(spec 5절) — 쉼표 목록(문자열 계약). env `WATCHDOG_NOTIFY_SINKS` → site.toml `notify.sinks`
 # (목록, 문자열이면 그대로) → discord. 유닛 env 가 없는 세션 셸 CLI(`bin/notify`)도 site.toml 로 같은
 # 발송처를 받는다(이슈 #1050). `notify.enabled_sinks` 가 env 를 먼저 보고 없으면 이 값을 쓴다.
-# 문자열 하나는 원소 하나로 받아 그대로 잇는다 — 쉼표 목록 글자(`"ntfy, discord"`)도 그대로 산다.
+# 문자열 하나는 원소 하나로 받아 그대로 잇는다 — 쉼표 목록 글자(`"webpush, discord"`)도 그대로 산다.
 NOTIFY_SINKS = os.environ.get("WATCHDOG_NOTIFY_SINKS") or (
     ",".join(_site_list("notify.sinks")) or "discord")

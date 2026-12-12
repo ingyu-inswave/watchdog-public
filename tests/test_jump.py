@@ -101,7 +101,7 @@ def test_each_kind_resolves_to_its_screen(seeded):
         f"/issues/{s['iid']}/report/{s['rid']}")]
     assert jump.resolve(c, f"q{s['qid']}") == [jump.Target(
         "merge", f"큐 {s['qid']}", "i1-x → main", "머지 큐 · 승인 대기",
-        f"/merge?all=1#mq{s['qid']}")]
+        f"/merge?all=1&at={s['qid']}#mq{s['qid']}")]
     assert jump.resolve(c, f"m{s['mno']}") == [jump.Target(
         "meeting", f"M{s['mno']}", "주간 회의", "회의록 · 2026-10-12 09:00",
         f"/meetings/{s['mid']}")]

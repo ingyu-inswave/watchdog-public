@@ -142,7 +142,7 @@ def test_fix_lines_per_kind():
     assert 'href="/merge#lane-watchdog"' in h and "머지 큐 관제소 줄 — 다시 올리기는 거기서" in h
     gate = _edge_gate_fail()
     hg = cv.fix_lines([gate], NOW)
-    assert 'href="/batch"' in hg and "배치 실행 기록 — 자동 수리 12-07(월) 08:20" in hg
+    assert 'href="/settings#merge-edge"' in hg and "머지 큐 설정 지난 실행 — 자동 수리 12-07(월) 08:20" in hg
     assert "머지 큐 EdgeSquare 줄 — 지금 push 는 거기서" in hg
     dep = cs.judge(_req(3, 2403, "watchdog", "merged", "aaaaaa1"),
                    _rf("watchdog", pre=frozenset({"aaaaaa1"}), deploy={"running": False, "pending": True, "logs": {}}), NOW)
@@ -152,6 +152,15 @@ def test_fix_lines_per_kind():
     for h_ in (h, hg, hd):
         assert "<button" not in h_ and "<form" not in h_
         assert h_.count('<a class="mi" ') == 2
+
+
+def test_rolled_back_stage_does_not_offer_a_hand_deploy():
+    """같은 코드를 손으로 배포하면 또 되돌아간다."""
+    logs = {2403: [("2026-12-05T21:08:30", "[배포 되돌림] watchdog — rc=5 · 되돌림: / — 직전 배포로 돌려놓았다")]}
+    it = cs.judge(_req(3, 2403, "watchdog", "merged", "aaaaaa1"), _rf("watchdog", pre=frozenset({"aaaaaa1"}), deploy={
+        "running": False, "pending": True, "bad": True, "logs": logs}), NOW)
+    h = cv.fix_lines([it], NOW)
+    assert 'href="/issues/2403"' in h and "배포 기록 — 마지막 줄" in h and h.count('<a class="mi" ') == 1
 
 
 def test_fix_lines_waiting_running_and_push_wait():

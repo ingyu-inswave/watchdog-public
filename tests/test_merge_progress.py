@@ -1,4 +1,4 @@
-"""머지 진행 모델(이슈 #1328) — 고정 시각으로 띠·「지금」 줄·로그 보기 자료를 잰다.
+"""머지 진행 모델(이슈 #1328) — 고정 시각으로 띠·로그 보기 자료를 잰다.
 
 그물의 축: ① 게이트 보통 = 머지된 게이트만의 최근 20건 가운데 값, 5건 미만은 씨앗(로그 추정), 건너뜀·시한·폴백 제외
 ② 단계별 보통은 번호 단계 모두 5건 이상일 때만 ③ 보이는 창(머지됨 30분, 실패는 새 요청까지, 취소는 없음)
@@ -170,11 +170,14 @@ def test_stage_plan_default_follows_the_repo_gate_command(conn, monkeypatch):
     assert plan["names"] == gs.DEFAULT_STAGES["claude-home"] and plan["lanes"] == gs.DEFAULT_LANES["claude-home"]
     monkeypatch.setitem(config.MERGE_REPOS["claude"], "gate", ["bin/claude-test"])
     assert mp.stage_plan(conn, "claude")["names"] == gs.DEFAULT_STAGES["claude"]
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "gate", ["bin/claude-test", "--only", "precheck"])
+    plan = mp.stage_plan(conn, "claude")
+    assert plan["names"] == ("준비", "짧은점검", "올리기") and plan["lanes"] == ("pubgate", "개인점검")
 
 
 def test_stage_plan_last_merged_then_default_then_generic(conn):
     assert mp.stage_plan(conn, "claude")["names"] == CLAUDE
-    assert mp.stage_plan(conn, "claude")["lanes"] == ("pubgate",)
+    assert mp.stage_plan(conn, "claude")["lanes"] == ("pubgate", "개인점검")
     assert mp.stage_plan(conn, "edge")["names"] == ("준비", "빌드", "warInitBuild", "test", "jsTest", "올리기")
     assert mp.stage_plan(conn, "other")["names"] == ("준비", "게이트", "올리기")
     rid = _req(conn, 10)
@@ -316,42 +319,6 @@ def test_failure_kinds_and_prep_failure(conn):
     b = mp.band(conn, old, T0)
     assert b["fail"]["stage"] is None and b["no_stage_data"], "기록 없는 옛 실패 — 단계 모름"
     assert [s["state"] for s in b["stages"]] == ["close"] * 3
-
-
-def test_now_bands_order_and_more(conn):
-    _history(conn, 5)
-    iid_run, iid_ap, iid_ok = (tracker.create(conn, f"이슈 {k}", size="M") for k in range(3))
-    run_rid, _ = _running(conn, iid_run, T0, done=[("pytest", 10)], cur="hooks")
-    ap = _req(conn, iid_ap, state="approved", created=T0, updated=T0)
-    iid_open = tracker.create(conn, "열린 이슈", size="M")
-    fail = _req(conn, iid_open, state="failed", created=T0, updated=T0, detail="게이트 종료코드 1")
-    iid_done = tracker.create(conn, "닫힌 이슈", size="M")
-    tracker.update(conn, iid_done, state="done")
-    _req(conn, iid_done, state="failed", created=T0, updated=T0)
-    ok = _req(conn, iid_ok, state="merged", created=T0, updated=T0 + dt.timedelta(minutes=1))
-    out = mp.now_bands(conn, T0 + dt.timedelta(minutes=2))
-    assert [b["rid"] for b in out["rows"]] == [run_rid, ap, fail] and out["more"] == 1
-    assert ok not in [b["rid"] for b in out["rows"]]
-    assert mp.now_bands(conn, T0 + dt.timedelta(minutes=2), cap=10)["rows"][-1]["rid"] == ok
-
-
-def test_now_bands_reads_latest_per_issue_repo_and_merged_window(conn):
-    """후보 고르기를 SQL 로 옮겨도(이슈 #2142) 판정이 같다 — (이슈, 저장소)마다 가장 최근 요청만 보고, 그 최근 것이
-    띠 밖 상태(취소)면 옛 실패도 안 선다. 저장소가 다르면 따로 본다. 머지됨은 30분 안만."""
-    a = tracker.create(conn, "취소로 덮인 실패", size="M")
-    _req(conn, a, state="failed", created=T0, updated=T0)
-    _req(conn, a, state="canceled", created=T0, updated=T0)
-    b = tracker.create(conn, "저장소 둘", size="M")
-    b_claude = _req(conn, b, repo="claude", state="failed", created=T0, updated=T0)
-    _req(conn, b, repo="edge", state="merged", created=T0, updated=T0 - dt.timedelta(minutes=40))
-    c = tracker.create(conn, "머지됨 창", size="M")
-    _req(conn, c, repo="claude", state="failed", created=T0, updated=T0)
-    in_win = _req(conn, c, repo="claude", state="merged", created=T0, updated=T0 - dt.timedelta(minutes=29))
-    _done_run(conn, in_win, T0 - dt.timedelta(minutes=30), 60)
-    out = mp.now_bands(conn, T0, cap=10)
-    rids = [r["rid"] for r in out["rows"]]
-    assert rids == [b_claude, in_win] and out["more"] == 0
-    assert mp.now_bands(conn, T0 + dt.timedelta(minutes=2), cap=10)["rows"][-1]["rid"] == b_claude
 
 
 def test_gate_view_and_read_chunk(conn):

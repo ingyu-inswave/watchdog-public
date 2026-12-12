@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""pc-run — 무거운 실행 한 번을 등록한 PC(이슈 #20228 판 3)나 타워 자리, 아니면 부른 자리에서 돈다.
+
+    pc-run <종류> [--priority merge|batch|session] [--wait] [--deadline 초] [--pc 이름] [--label 글] [--out 자리] [--ref sha] [-- <종류 명령 뒤 인자…>]
+
+쓰는 곳은 셋이다 — 머지 게이트의 전체 시험(`--priority merge`), `bin/main-check`(`batch`), 세션의 `bin/claude-test`(`session`, 기본).
+<종류> 는 지금 작업본 뿌리 선언(`.watchdog/repo.toml`)의 `[pcrun.kinds.<종류>]` 다. 고르기·자리·원격 고리는 `pcrun` 이 하고,
+이 명령은 바깥과 닿는 셋(콘솔 API·ssh·이 머신 실행)과 끊김(SIGTERM·Ctrl+C)만 맡는다. `--wait` 는 받기만 한다 — 늘 끝까지
+기다린다(머지 선언 꼴을 `remote-run` 과 맞춘다). `--ref <sha>` 는 작업본 스냅숏 대신 이 머신 저장소의 그 커밋을 PC 에만
+보낸다(판 6 — 메인 체크아웃에서 도는 배치 게이트가 사람이 고치던 파일을 싣지 않게). 타워 자리·부른 자리에는 닿지 않는다 —
+PC 가 안 되면 사용법(머지면 69).
+
+콘솔에는 `POST /api/pcs/<list|run-begin|run-update>` 로만 닿고 DB 를 열지 않는다(`tests/test_session_cli_db.py`). 토큰은
+`WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS` — `bin/pc` 와 같은 관례다. 원격 PC 는 `pcs.call`·`call_raw`
+(ssh 한 번)로 부른다. 이 머신에서 도는 종류 명령은 제 세션(프로세스 그룹)으로 띄워 출력을 그대로 흘리고, 타워 자리에서 돌 때만
+`claude_run.low_prio_prefix()` 를 앞에 붙인다(부른 자리 「여기」는 우선순위 그대로).
+
+SIGTERM(머지 워커의 시한)·Ctrl+C 를 받으면 도는 자식 프로세스 그룹에 SIGTERM 을 넘기고(10초 뒤 SIGKILL), 원격 실행이
+돌고 있으면 `cancel` 을 한 번 보내고 원장을 `cancelled` 로 닫은 뒤 69 로 끝난다.
+
+종료코드: 종류 명령의 rc 그대로 · 69 기반 실패(콘솔·PC·자리·마감·끊김 — 끝 줄 「PC-RUN 인프라 실패 — …」) ·
+2 사용법(머지면 사용법도 69 — 머지 워커가 빨강으로 읽지 않게). 이 명령 안의 예기치 못한 예외도 우선순위와 상관없이 69
+(traceback 은 표준 오류로)."""
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import traceback
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import claude_run  # noqa: E402
+import config  # noqa: E402
+import pcrun  # noqa: E402
+import pcs  # noqa: E402
+
+STOP_GRACE_S = 10            # 자식 그룹에 SIGTERM 을 넘긴 뒤 SIGKILL 까지
+
+
+# ── 인자 ─────────────────────────────────────────────────────────────────────
+
+class _Usage(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise _Usage(message)
+
+
+def _is_merge(args):
+    """인자를 못 읽어도 머지 호출인지 — 머지면 사용법 오류도 69 다."""
+    head = args[:args.index("--")] if "--" in args else args
+    return "--priority=merge" in head or any(a == "--priority" and b == "merge" for a, b in zip(head, head[1:]))
+
+
+def parse(args):
+    """인자(프로그램 이름 뺀) → `pcrun.Opts`. 첫 `--` 뒤는 종류 명령에 그대로 붙인다. 틀리면 `_Usage`."""
+    head, extra = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
+    p = _Parser(prog="pc-run", allow_abbrev=False)
+    p.add_argument("kind", help="저장소 선언 [pcrun.kinds.<종류>] 의 종류 — 관제소는 claude-test. `--` 뒤 인자는 종류 명령에 붙는다")
+    p.add_argument("--priority", default="session", help="session(기본)·batch·merge — merge 는 PC 마다 남겨 둔 머지 몫을 쓴다")
+    p.add_argument("--wait", action="store_true", help="받기만 한다 — 늘 끝까지 기다린다")
+    p.add_argument("--deadline", type=int, default=None, help="이 초 안에 끝내지 못하면 멈춘다(기본 없음)")
+    p.add_argument("--pc", default="", help="먼저 쓸 PC 이름 — 지금 안 받으면 까닭을 한 줄 찍고 받는 자리로 간다")
+    p.add_argument("--label", default="", help="원장 행에 붙일 이름표")
+    p.add_argument("--out", default="", help="캡처를 돌려주는 종류(live)의 캡처 자리 — 그 종류에는 반드시")
+    p.add_argument("--ref", default="", help="작업본 대신 보낼 커밋 sha(16진 소문자 7~40자) — PC 에만 보낸다")
+    n = p.parse_args(head)
+    if n.deadline is not None and n.deadline <= 0:
+        raise _Usage(f"--deadline 은 양의 초다: {n.deadline}")
+    if n.ref and not pcrun.REF_RE.fullmatch(n.ref):
+        raise _Usage(f"--ref 는 16진 소문자 7~40자 커밋 sha 다: {n.ref}")
+    return pcrun.Opts(kind=n.kind, priority=n.priority, deadline=n.deadline, pick=n.pc, label=n.label, extra=extra,
+                      out=os.path.abspath(n.out) if n.out else "", ref=n.ref)
+
+
+def _usage(args, why):
+    if _is_merge(args):
+        print(pcrun.infra_line(f"사용법 — {why}"), flush=True)
+        return pcrun.INFRA_RC
+    print(pcrun.plain(f"PC-RUN 사용법 — {why}"), flush=True)
+    return 2
+
+
+# ── 바깥과 닿는 셋 ───────────────────────────────────────────────────────────
+
+def make_api(src):
+    """콘솔 API 한 번 → JSON 사전. 토큰 없음·못 닿음·HTTP 오류·꼴 틀림은 모두 `pcrun.ApiDown`."""
+    def api(action, form):
+        if not src[0]:
+            raise pcrun.ApiDown("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
+        try:
+            with config.cli_request("pc-run", f"/api/pcs/{action}", data=form, method="POST", timeout=30,
+                                    resolved=src) as r:
+                got = json.loads(r.read().decode("utf-8", "replace") or "{}")
+        except urllib.error.HTTPError as e:  # URLError 의 하위 — 먼저 가른다
+            raw = e.read().decode("utf-8", "replace").strip()
+            try:
+                why = json.loads(raw).get("error") or raw
+            except (ValueError, AttributeError):
+                why = raw
+            raise pcrun.ApiDown(f"HTTP {e.code} {why[:200]}".strip()) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise pcrun.ApiDown(f"{src[1].rstrip('/')} — {getattr(e, 'reason', None) or e}") from None
+        if not isinstance(got, dict):
+            raise pcrun.ApiDown("콘솔 답이 사전이 아니다")
+        return got
+    return api
+
+
+def ssh(target, words, input=None, raw=False, timeout=None):
+    """PC 한 곳에 한 동사 — `raw` 면 `(rc, 바이트, 오류 글)`, 아니면 `pcs.Reply`. `timeout` 은 `raw` 에만(캡처 묶음)."""
+    if raw:
+        return pcs.call_raw(target, words, input=input, **({"timeout": timeout} if timeout else {}))
+    return pcs.call(target, words)
+
+
+def _stop_group(p):
+    """자식 프로세스 그룹에 SIGTERM, `STOP_GRACE_S` 안에 안 끝나면 SIGKILL."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            p.wait(timeout=STOP_GRACE_S)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def local(argv, cwd, env, *, low_prio):
+    """이 머신에서 종류 명령 한 번 → rc. 제 세션으로 띄워 출력은 그대로 흘린다. 끊기면 자식 그룹을 멈추고 다시 던진다."""
+    full = [*claude_run.low_prio_prefix(), *argv] if low_prio else list(argv)
+    p = subprocess.Popen(full, cwd=cwd, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        return p.wait()
+    except BaseException:
+        _stop_group(p)
+        raise
+
+
+# ── 끊김 ─────────────────────────────────────────────────────────────────────
+
+def _on_term(signum, _frame):
+    """SIGTERM 한 번 → SystemExit(69)(`pcrun` 이 원격 cancel·원장 `cancelled`, `local` 이 자식 그룹을 멈춘다). 그 뒤 SIGTERM 은 무시."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(pcrun.INFRA_RC)
+
+
+def main(argv):
+    args = argv[1:]
+    try:
+        opts = parse(args)
+    except _Usage as e:
+        return _usage(args, str(e))
+    src = config.cli_token()
+    out = sys.stdout.buffer
+    signal.signal(signal.SIGTERM, _on_term)
+    try:
+        return pcrun.run(opts, cwd=os.getcwd(), env=dict(os.environ), api=make_api(src), ssh=ssh, local=local, out=out)
+    except (KeyboardInterrupt, SystemExit) as exc:
+        why = "Ctrl+C" if isinstance(exc, KeyboardInterrupt) else "SIGTERM"
+        try:
+            out.write((pcrun.infra_line(f"끊겼다({why})") + "\n").encode("utf-8"))
+            out.flush()
+        except OSError:
+            pass
+        return pcrun.INFRA_RC
+    except Exception as exc:  # noqa: BLE001 — 도구 안의 예외는 늘 기반 실패다(머지가 빨강으로 읽으면 안 된다)
+        traceback.print_exc()
+        try:
+            out.write((pcrun.infra_line(f"예기치 못한 오류 — {type(exc).__name__}: {exc}") + "\n").encode("utf-8"))
+            out.flush()
+        except OSError:
+            pass
+        return pcrun.INFRA_RC
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

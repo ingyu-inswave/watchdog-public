@@ -108,20 +108,131 @@ def test_every_old_fixed_key_survives():
 
 
 def test_new_and_changed_rows():
-    by = {r.keys: r for r in keytable.ROWS}
+    # 같은 키가 화면마다 있다(`Esc`·`o`) — 키 층 줄 가운데 먼저 나온 줄(「어디서나」)을 본다. 화면 스크립트 줄(`by`, #20292)은 빼고 센다
+    by = {r.keys: r for r in reversed(keytable.ROWS) if not r.by or "web/keys.js" in r.by}
     for k in ((";",), ("Home", "End"), ("r",)):
         assert by[k].since == keytable.SINCE and not by[k].chg
     assert by[("↓",)].alt == ("Enter",)
     assert by[("Esc",)].chg == "지금은 화면 맨 위로 빠진다"
     assert by[("1", "–", "9")].chg == "지금은 바로 보낸다" and "10초 뒤 보낸다" in by[("1", "–", "9")].d
-    assert by[("r",)].when == "[data-wd-compose]"
+    assert by[("r",)].when == "[data-wd-compose], [data-pane=list]"      # 목록 행에서는 동작 판을 연다(이슈 #20145)
     assert by[("f",)].when == by[("↓",)].when == "[data-wd-filter], #codef, [data-wd-find]"
-    assert by[("1", "–", "9")].when == "button[name=opt]"
+    assert by[("1", "–", "9")].when == "button[name=opt], #sessionchat section.dc:not([hidden])"   # 대화 면 결정 카드(#20292 가3)
     assert {r.grp for r in keytable.ROWS} <= set(keytable.GROUPS)
     # 새·바뀜이 아닌 줄은 since 가 없다 — 30일 「새」 표시가 옛 키에 붙지 않게
     assert {r.keys for r in keytable.all_rows() if r.since} == {
-        (";",), ("Home", "End"), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",)}
+        (";",), ("Home", "End"), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",),
+        ("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",), ("a",), ("i",), ("l",),
+        ("o",), ("1", "–", "4"), ("g", "9"), ("g", "r"), ("Ctrl", "Z"), ("h", "l"), ("클릭",), ("-",), ("=",),
+        ("←",), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",)} | set(_DESK_KEYS) | _PAN_20292  # Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152)
+    assert (by[("g", "9")].when, by[("g", "9")].since) == ('[data-sec=""]', "2026-12-11")
     assert (by[("s",)].when, by[("s",)].since, by[("s",)].chg) == ("bar", "2026-12-09", "")
+    # 대화 면 키(이슈 #20252 판 4) — 목록 행 → 는 대화로 바뀌었다, t 는 고정, ← 는 목록으로
+    assert (by[("←", "→")].since, by[("←", "→")].chg) == ("2026-12-12", "목록 행 → 는 동작 판을 열었다")
+    assert (by[("t",)].when, by[("t",)].since) == ("[data-pane=list] form[data-pl=pin], #sessionchat .tk-menu [data-act=pin]", "2026-12-12")
+    assert "Ctrl+T 는 쓰지 않는다" in by[("t",)].more
+    assert (by[("←",)].when, by[("←",)].since) == (".sc.talk a.tk-back", "2026-12-12")
+    # 툴팁 끝 키 — 동작 판 「고정」 줄과 대화 면 ⋮ 「이슈 고정」(dev-standards 1절)
+    assert {("[data-pane=detail] form[data-pl=pin] button", "t", ""), ("#sessionchat .tk-menu [data-act=pin]", "t", "")} <= set(keytable.ACTS)
+
+
+def test_font_size_rows():
+    """전역 글자 크기 키(이슈 #20317 판 2 작업 5, 판단 15) — 「어디서나」 두 줄, 키 층이 받는다(`by` 비움), 늘 선다(`when` 비움),
+    `=` 는 `+` 와 같다. 그림 덮개가 열린 동안은 덮개가 같은 글자를 먹으니 그 줄이 가림을 적는다."""
+    rows = {r.keys: r for r in keytable.ROWS if r.grp == "어디서나"}
+    dn, up = rows[("-",)], rows[("=",)]
+    assert (dn.d, dn.by, dn.when, dn.alt) == ("글자 작게 — 관제소 모든 화면", (), "", ())
+    assert (up.d, up.by, up.when, up.alt) == ("글자 크게 — 관제소 모든 화면", (), "", ("+",))
+    assert dn.since == up.since == "2026-12-12"
+    assert "단축키를 켰을 때만" in dn.more and "단축키를 켰을 때만" in up.more
+    media = next(r for r in keytable.ROWS if r.by == ("web/talkmedia.js",))
+    assert set(media.hides) == {"+", "-", "="}
+    j = json.loads(keytable.as_json())
+    got = [(r["k"], r["or"], r["g"], r["w"]) for r in j["rows"] if r["k"] in (["-"], ["="])]
+    assert got == [(["-"], [], "어디서나", ""), (["="], ["+"], "어디서나", "")]
+
+
+# 키 표 대조 시험이 찾아 더한 줄(이슈 #20292 가1·가2·가4·가5) — 저장소 고르개 숫자, 검색 창 바로 열기 넷, Git·DB 작업대, 관전 변경,
+# 워크트리 고르기, 그림 덮개 배율, 코드 화면 찾은 줄, 검색 창 안 Alt+P·Alt+T·Ctrl+↑↓, 대화 면 Ctrl+S 임시저장(#20289)
+_PAN_20292 = {
+    ("0", "–", "9"), ("Ctrl", "N"), ("Ctrl", "Shift", "N"), ("Ctrl", "Alt", "Shift", "N"), ("Ctrl", "Shift", "A"),
+    ("t",), (".",), ("c",), ("[", "]"), ("m",), ("u",), ("n",), ("q",), ("x",), ("j", "k"), ("n", "p"), ("1", "–", "9"),
+    ("+", "-", "0"), ("n", "Shift", "N"), ("Alt", "P"), ("Alt", "T"), ("Ctrl", "↑", "↓"), ("Ctrl", "S")}
+
+
+# 칸과 묶음 열세 새 줄의 글쇠 묶음(이슈 #20156 설계 7절, 판 1 계획 작업 9) — `s` 는 옮긴 줄이라 따로 잰다
+_DESK_KEYS = (
+    ("Alt", "1", "–", "8"), ("Ctrl", "PageDown"),
+    ("Ctrl", "1", "–", "3"), ("F6",),
+    ("←", "→", "Home", "End"), ("Enter",),
+    ("Shift", "←", "→"), ("Ctrl", "Shift", "PageUp", "PageDown"), ("Shift", "F10"), ("1", "–", "3"), ("Delete",),
+    ("Ctrl", "Enter"), ("Alt", "←"))
+
+
+def test_desk_rows():
+    """`?` 의 칸과 묶음(#20156 판단 79·118, 설계 7절) — 다섯 묶음에 2·2·2·5·3 줄, `s` 는 「화면 꼴」에서 「그 밖」으로 옮겼다.
+    열셋은 셸이 받은 칸 문서(`html[data-wd-pane]`)에서만 서고, 거르기로 찾으면 「데스크톱 앱 창」이 붙는다."""
+    heads = [g for g in keytable.GROUPS if g.startswith("칸과 묶음 — ")]
+    assert heads == ["칸과 묶음 — 묶음 오가기", "칸과 묶음 — 칸 고르기", "칸과 묶음 — 탭 줄", "칸과 묶음 — 묶음 짜기",
+                     "칸과 묶음 — 그 밖"]
+    assert list(keytable.GROUPS[-5:]) == heads
+    rows = [[r for r in keytable.ROWS if r.grp == g] for g in heads]
+    assert [len(x) for x in rows] == [2, 2, 2, 5, 3] and sum(map(len, rows)) == 14
+    flat = [r for x in rows for r in x]
+    assert tuple(r.keys for r in flat if r.keys != ("s",)) == _DESK_KEYS and flat[-1].keys == ("s",)
+    for r in flat[:-1]:
+        assert (r.when, r.where, r.since, r.chg) == ("html[data-wd-pane]", "데스크톱 앱 창", keytable.DESK_SINCE, ""), r.keys
+    dt.date.fromisoformat(keytable.DESK_SINCE)                     # `fresh()` 가 읽는다 — 날짜가 아니면 `/keys` 가 터진다
+    layer = [r for r in keytable.ROWS if not r.by or "web/keys.js" in r.by]     # Git 작업대의 `s`(즐겨찾기, #20292)는 그 화면 줄이다
+    assert not [r for r in layer if r.grp == "화면 꼴" and r.keys == ("s",)]
+    assert [r.keys for r in layer].count(("s",)) == 1              # 옮겼다 — 둘이면 셸에서 `?` 에 두 번 선다
+    by = {r.keys: r for r in flat}
+    assert by[("Alt", "1", "–", "8")].alt == ("Alt", "9") and by[("Ctrl", "PageDown")].alt == ("Ctrl", "PageUp")
+    assert by[("F6",)].alt == ("Shift", "F6") and by[("Shift", "F10")].alt == ("메뉴 키",)
+    assert by[("Ctrl", "Enter")].d == "(링크·고른 행에서) 지금 묶음을 두고 뒤에 낱탭으로 열기 — 가운데 클릭도 같다"
+    j = keytable.as_json()
+    assert "data-desk" not in j and "wdslot" not in j               # 폰 바이트 시험의 표지(`tests/test_desk.py`)
+
+
+def test_face_switch_row():
+    """이슈 정보 면 ↔ 대화 면 `i`(이슈 #20197) — 면 전환(`nav.faces`)이 있는 화면에서만 서고, 툴팁 끝 키는 지금 면이 아닌 탭에만 단다.
+    `i` 는 코드 화면의 「구현」 줄(접이)과 따로다 — 큰 표의 `i` 는 이 줄 하나."""
+    rows = [r for r in keytable.ROWS if r.keys == ("i",)]
+    assert len(rows) == 1
+    r = rows[0]
+    assert (r.grp, r.when, r.where, r.since, r.chg) == ("화면 꼴", "nav.faces", "이슈 화면", "2026-12-10", "")
+    assert ("nav.faces a:not([aria-current])", "i", "") in keytable.ACTS
+    assert any(c.keys == ("i",) and c.when == keytable._CODE for c in keytable._CODE_ROWS)
+
+
+def test_perf_rows_live_on_perf_tab_only():
+    """현황 성능 탭 키 다섯(이슈 #20163) — 그 화면(`[data-perf]`)에서만 되고, 같은 글쇠의 옛 줄(p 화면 보내기·Enter 행 열기·← → 칸
+    오가기)은 그대로 남는다. 마킹·보내기 줄은 그 글자를 제 것으로 쓰는 화면에서 빠진다(`data-nokey`)."""
+    perf = [r for r in keytable.ROWS if r.where == "현황 › 성능"]
+    assert [r.keys for r in perf] == [("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",)]
+    assert {r.when for r in perf} == {"[data-perf]"} and {r.grp for r in perf} == {"화면 꼴"}
+    assert {r.since for r in perf} == {"2026-12-09"}
+    for k in (("p",), ("Enter",), ("←", "→")):              # 칸과 묶음(#20156)의 셸 줄과 다른 화면 줄(Git 작업대 p, #20292)·대화 면 오가기 Enter(#20301)는 따로 센다
+        assert len([r for r in keytable.ROWS if r.keys == k and r.when != keytable._DESK
+                    and r.where in ("", "현황 › 성능")]) == 2, k
+    by = {r.keys: r for r in keytable.ROWS if r.where != "현황 › 성능" and (not r.by or "web/keys.js" in r.by)}
+    assert by[("m",)].when == ".topmark:not([data-nokey])" and by[("p",)].when == ".topsend:not([data-nokey])"
+    assert (".topmark:not([data-nokey])", "m", "") in keytable.ACTS
+
+
+def test_pc_rows_live_on_pc_tab_only():
+    """현황 PC 탭 키 둘(이슈 #20228 판 2, K6) — 그 화면(`[data-pcs]`)에서만 서고, 대화 면의 `o`(도구 보기)는 그대로 남는다."""
+    pc = [r for r in keytable.ROWS if r.where == "현황 › PC"]
+    assert [r.keys for r in pc] == [("o",), ("1", "–", "4")]
+    assert {r.when for r in pc} == {"[data-pcs]"} and {r.grp for r in pc} == {"화면 꼴"} and {r.since for r in pc} == {"2026-12-11"}
+    assert {".sc.talk", "[data-pcs]"} <= {r.when for r in keytable.ROWS if r.keys == ("o",)}
+
+
+def test_settings_pc_rows_live_on_the_settings_card_only():
+    """설정 「PC」 카드의 키 둘(결정 25) — `o`(판 안 빼 두기 메뉴)와 `Esc`(판 닫기)는 그 카드(`#sec-pc`)가 있는 화면에서만 선다."""
+    rows = [r for r in keytable.ROWS if r.where == "설정 › PC"]
+    assert [r.keys for r in rows] == [("o",), ("Esc",)] and {r.when for r in rows} == {"#sec-pc"}
+    assert {r.grp for r in rows} == {"화면 꼴"} and {r.since for r in rows} == {"2026-12-11"}
 
 
 def test_fresh_window():
@@ -145,6 +256,19 @@ def test_json_is_overlay_only():
     assert set(j["rows"][0]) == {"k", "or", "g", "d", "w", "at"}
     # `more` 글이 겹침에 새지 않는다(판단 17 — 200자 줄로 다시 밀리지 않게)
     assert "레일 항목 옆에 글자 배지" not in raw
+
+
+def test_hides_ride_the_overlay_json():
+    """가림(이슈 #20292, 결정 20292.1) — `hides` 는 겹침 JSON 의 `h` 로 가림이 있는 줄에만 싣고, `by` 는 싣지 않는다.
+    `p`·`m` 을 가리는 화면 줄은 늘 「어디서나」 글자만 가린다."""
+    j = json.loads(keytable.as_json())
+    rows = j["rows"] + [r for f in j["folds"] for r in f["rows"]]
+    assert all(set(r) <= {"k", "or", "g", "d", "w", "at", "h"} for r in rows)
+    gb = [r for r in rows if r.get("at") == "Git 작업대" and r.get("h")]
+    assert sorted(x for r in gb for x in r["h"]) == ["[", "]", "m", "p", "s"]
+    assert {r["w"] for r in gb} == {"#gb-root", "#gb-root .gb-panes.gb-diffmode"}     # [·] 는 차이 보기에서만 가린다(리뷰 I1)
+    assert [r["h"] for r in rows if r.get("at") == "DB 작업대" and r.get("h")] == [["n"], ["[", "]"]]
+    assert sum(1 for r in keytable.all_rows() if r.hides) == sum(1 for r in rows if "h" in r)
 
 
 def test_acts_cover_ruling_45():

@@ -45,7 +45,7 @@ def _personal_layer(src, strict):
 def _personal():
     return _personal_layer(config.PERSONAL_SRC, in_work_checkout())
 
-TEAM = ("edgesquare", "ntfy", "meetings", "google", "webpush")
+TEAM = ("edgesquare", "meetings", "google", "webpush", "gitbench", "dbbench")
 # 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502),
 # 대화 기록 압축 보관(이슈 #20100).
 PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep", "transcripts")
@@ -58,12 +58,28 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 # 최상위 모듈 — 모두 핵심이다. 근거는 spec 3절 표.
 CORE_MODULES = frozenset({
     # 핵심 — 화면 뼈대·설정·인증
-    "config", "sitecfg", "ui", "tlsserve", "routes",
+    "config", "sitecfg", "wdhome", "ui", "tlsserve", "routes",
+    "instances",                         # 벌 이름·벌 목록 판정 — 한 계정 여러 벌(이슈 #20204 판 2)
+    "instowner",                         # 세션 소속 판정 — 다른 벌 원장 읽기 전용(이슈 #20204 판 3)
     "desk",                              # 한 창 여러 칸 셸 문서·칸 모드 판정(#20088)
+    "stages",                            # 단계 지도 — 경로 → 단계·부모·뒤로 단추 이름(이슈 #20200)
+    "stageshell",                        # 폰 단계 껍데기 문서·갈아타기 부트 판정(이슈 #20200 판 2)
+    "stagelog", "stagereplay",           # 이슈 단계 바뀜 기록·원래 기록 굴리기(이슈 #20328 덩어리 ①)
+    "view",                              # 보기 설정 — 테마·글자 크기 정본 값과 문서 뿌리 값 굽기(이슈 #20317)
     "cache", "defaults", "settings_page",
+    "rules",  # 규칙 화면 재기(#20293)
+    "rules_page",  # 규칙 화면 그리기(#20293)
+    "rules_fix",  # 규칙 화면 맡기기 알맹이 — 표지·제목·본문·주인(#20293 판 2)
+    "merge_settings",  # 설정 화면 머지 큐 절 — 선언 읽기·저장소 카드(이슈 #20168)
     "changes",                           # 화면 신선도 감시기·/fresh 긴 대기(이슈 #20004)
     "boxstat",                           # 타워 수집기 — 상태 표시줄의 CPU·메모리·온도·디스크·네트워크(이슈 #20109)
     "statusbar",                         # 상태 표시줄 — 문턱 표와 줄 칸·펼친 판 조각, GET /statusbar(이슈 #20109)
+    "perf_view",                         # 현황 성능 탭 /infra — 값 JSON·뼈대·탭 줄(#20163)
+    "pcs",                               # PC 등록부·표본·판정 — pc 표·pcs.json(#20228)
+    "pcagent",                           # PC 쪽 프로그램 — PC 에 한 파일만 복사된다, 표준 라이브러리만(#20228)
+    "pcsnap",                            # 작업본 스냅숏·PC 로 push·sync 묶음(#20228)
+    "pcrun",                             # 무거운 실행 보내기 — 고르기·타워 자리·실행 고리(#20228)
+    "pc_view",                           # PC 화면의 주소·폼 동작·값 꼴 — 화면은 판 2 뒤 작업(#20228)
     "menucount",                         # 메뉴 숫자 셈과 들고 있기·/menu-counts(이슈 #20115)
     "hotkeys", "keys_page", "keyuse", "palette", "jump",
     "keytable",                          # 키 표 하나 — /keys 고정 키·키 자산(겹침·툴팁)의 정본(이슈 #2345 판단 18)
@@ -73,7 +89,6 @@ CORE_MODULES = frozenset({
     "icon_scan", "console", "state_backup",
     "rowpanel",                          # 행 → 판 공용 부품 — 행 안 단추 0, 폰 시트·데스크톱 오른쪽 판(#2308 판 2)
     "decision_panel",                    # 결정 판 HTML 서버 함수 — 지금 손댈 것 결정 행·이슈 화면이 같이 쓴다(#2349)
-    "now_list",                          # 「지금」 손댈 것 절 — 갈래 여덟의 행·판 줄·밀어 둔 결정 접힘(#2349)
     "dash_collect",                      # 대시보드 집계 — 창 29개를 tracker.db 읽기 전용으로 센다(#2386 판 1)
     "dash_judge",                        # 대시보드 판정 — 평소 범위·같은 요일·문턱을 순수 함수로(#2386 판 1)
     "dash_model",                        # 대시보드 모형 — 절·행·「살펴볼 것」을 dict 로(#2386 판 1)
@@ -84,13 +99,21 @@ CORE_MODULES = frozenset({
     "todos_model",                       # 할 일 한 화면의 재료 — 일곱 갈래 이름·기다린 시간·내 차례 이슈(#2145)
     "permask",                           # 권한 요청 폰 답 — 요청 표·1회용 키·알림·답하는 화면(#1992)
     # 핵심 — 이슈 트래커(결정·리포트·프로젝트 포함)
-    "tracker", "issues", "decisions",
+    "tracker", "issues", "issuestage", "decisions",
+    "mine",                              # 「내가 할 일」 탭의 순수 모델 — 구획·차례·메모 토막·옮기기 표(#20152 판 1)
+    "mine_view",                         # 「내가 할 일」 탭 그리기(#20152 판 1)
+    "mineact",                           # 「내가 할 일」 옮기기·되돌리기 쓰기 길(#20152 판 1)
+    "mineline",                          # 「내가 할 일」 한 줄 풀기 정본(#20152 판 2)
+    "mineadd",                           # 「내가 할 일」 한 줄 담기·되돌리기 쓰기 길(#20152 판 2)
+    "mineweek",                          # 「내가 할 일」 매주 하는 일의 순수 모델 — 차례 셈·발사 전 문·초안 상태(#20152 판 3)
+    "mineweekact",                       # 「내가 할 일」 매주 하는 일 쓰기 길 — 차례 끝·건너뛰기·요일·초안 작업·되돌리기(#20152 판 3)
     "teamrange",                         # 팀 번호대 상한의 유일한 자리 — 서버와 콘솔이 함께 싣는다(#2294)
     "teamapi",                           # 팀 서버를 부르는 콘솔 쪽 얇은 클라이언트 — `watchdog team check`(#2294 판 B 2.5)
     "teamver",                           # 콘솔과 팀 서버의 판 상태·띠(#2294 판 D)
     "teamschema",                        # 팀 사본 동기화의 표·보낼 칸 트리거·`sync_applying` 표지(#2294 판 C 3.3)
     "teamapply",                         # 받은 변경을 로컬 사본에 넣기·레포·프로젝트 부딪힘(#2294 판 C 3.7)
     "teamsync",                          # 팀 사본 동기화의 바탕 — 설정 키·서버 부르기·끊김·거절 표시(#2294 판 C)
+    "workspan",                          # 이어 생긴 이슈와 일(work) — from_id 채우기·일 계산(#20134 판 2)
     "teampush",                          # 보내기·접기·얼리기·바꿔 달기(#2294 판 C 3.4·3.5)
     "teampull",                          # 받기·커서·세대 다시 받기·본문 내려받기(#2294 판 C 3.7)
     "teampromote",                       # 팀으로 올리기 — 못 닿아 만든 팀 이슈·조각 자동 올리기(#2294 판 C 3.6)
@@ -106,17 +129,28 @@ CORE_MODULES = frozenset({
     "pathrule",                          # 경로 정규형·내어 줄 타입 표 — codeview 에서 내렸다(#2294 판 B 3.1)
     "issue_summary", "issue_triage", "commits",
     "hold_review",                       # 보류 재고 — 오래된 보류를 결정으로 묻고 답을 옮긴다(#1325)
+    "stalesweep",                        # 묵은 이슈 주 1회 정리 카드 — 안 띄운 채 멈춘 열린 이슈를 결정 한 장으로(#20259)
     "projects", "project_file", "inbox",
     "teammarks",                         # 팀 포털 화면 마크를 인박스 묶음으로 불러오기(#2182)
     "verdict", "recent", "plan",
     "timeline",                          # 이슈 상세 시간순 기록(#1081)
+    "viewing",                           # 대화 면을 보는 중이면 새 결정 알림을 미룬다(#20173)
     "issue_docs",                        # 이슈 상세 「이 판의 문서」 칸(#1331)
     "requirement",                       # 요건 줄 — 새 이슈를 어느 요건에 달지 정한다(#1556)
     "req_card",                          # 요건 카드 — 이슈 상세의 요건 카드·달린 이슈 카드·지정 제안 줄(#1556)
     "pan_ledger",                        # 판 장부 — 읽기·상태 줄·문지기(#1779)
+    "condwake",                          # 기다림의 깨울 대상 표지 — 읽기·검사(#20348)
     "reserve",                           # 예약 판정과 낱말 — 판 장부에서 계산(#20018)
     "resvact",                           # 예약 걸기와 취소 — 판 장부나 이슈 행에 적는다(#20018)
     "resv_view",                         # 예약 창 — 걸기·변경·취소·지금 띄우기(#20018)
+    "recheck",                           # 다시 챙길 날 판정과 글 — 표준 라이브러리만(#20147)
+    "recheckact",                        # 다시 챙길 날 넣기·지우기·되돌리기(#20147)
+    "recheck_view",                      # 다시 챙길 날 창(#20147)
+    "machinewait",                       # 기계가 깨울 세션인가 — 머지·push 기다림(#20142)
+    "acctroom",                          # 계정 여유 스냅숏 — 개인 플러그인이 적고 자동 발사 문이 읽는다(#20259)
+    "limitwake",                         # 한도로 선 세션 깨우기 — 활성 계정에 여유가 생기면 한도 줄로 멈춘 세션을 깨운다(#20275)
+    "limitcase",                         # 계정 한도·로그인 끊김으로 선 세션의 판정 하나 — 구획·꼬리·지금 줄·알림 카드가 같이 읽는다(#20290)
+    "limitcard",                         # 한도 알림 카드 — 한 판에 카드 하나(표지 wd.acct), 판 상태·차례·소리(#20290)
     "launchgate",                        # 자동 발사 문 — 사람이 안 누른 발사가 띄우면 안 되는 까닭(#20018)
     "diagnose",                          # 이슈 진단 — 결론·근거 여섯 줄·누르면 바뀌는 것(#20018)
     "pan_check",                         # 매일 판 장부 점검 — 멈춘 것만 아침 한 건(#1779)
@@ -125,10 +159,14 @@ CORE_MODULES = frozenset({
     "chain_view",                        # 이슈 화면 「사슬」 보기 — 열린 사슬 목록 쪽·조각(이슈 #1956)
     "chain_words",                       # 사슬 상태 공용 낱말 — 판정·화면·CLI 가 함께 쓴다(이슈 #1955)
     "remind", "steward",                 # steward: 이슈 관리인(#914)
+    "subbrake",                          # subagent 맥락 브레이크 설정 → 훅이 읽는 파일(#20341)
     "disposition",                       # 판 밖 위임 처분 — 검사·효과·요약(#1963)
     # 핵심 — 머지 큐와 워크트리 백업
     "merge_queue", "merge_worker", "worktree_archive", "worktree_procs",
     "gatelog",
+    "gatefail",                          # 게이트 로그의 진 시험 이름 읽기와 그 시험만 다시 돌기(#20121)
+    "maincheck",                         # main 전체 시험 한 차례 — 탓 찾기와 발행(#20121)
+    "mainfix",                           # main 빨강과 배포 되돌림의 수리 이슈 하나, 그 기록 파일(#20121)
     "gate_stages", "merge_progress", "merge_band",   # 머지 진행 — 게이트 단계 가르기·띠 자료·띠 그림(#1328)
     "merge_rows",                                    # 머지 큐 행·줄 자료(#2413)
     "merge_rows_view",                               # 머지 큐 행·줄·절 그리기(#2413)
@@ -137,6 +175,8 @@ CORE_MODULES = frozenset({
     "merge_gate_view",                   # 게이트 로그 보기 화면(#1328 라운드 2)
     "merge_predict",                     # 등록 전 대기열 충돌 예측(#1539)
     "deploymark",                        # 배포 표 읽기·판정 — 머지 카드 배포됨·배포 전(#2298)
+    "updateinfo",                        # 이 관제소 버전·최신 버전·업데이트 기록 읽기, 새 버전 확인(#20310)
+    "updaterun",                         # 「지금 업데이트」 실행 기록·실행 전 검사·실행기 몸통(#20311)
     "codestage",                         # 끝남 뒤 단계 셈(#2415) — 머지 요청 → 쓸 수 있음까지 단계
     "codestage_facts",                   # 끝남 뒤 단계 재료(#2415) — git 조상·배포 표·로그·조각 merge.lane
     "codestage_view",                    # 끝남 뒤 단계 그림 조각(#2415) — 아이콘·꼬리·띠·시트 몸통·다음 걸음 줄
@@ -145,13 +185,22 @@ CORE_MODULES = frozenset({
     "repo_state",                        # 저장소 판정 — 무엇이 되고 왜 안 되나(#20028)
     "repo_add",                          # 저장소 더하기·묶기·켜기·끄기의 서버 몫(#20028 판 3)
     "repo_pick",                         # 저장소 고르기 공용 부품 — 이슈 상세·기술지원·인박스·맡길 거리(#20028 판 2)
+    "repo_suggest",                      # 「안 정함」 이슈 저장소 제안·꼬리표 제목 어긋남 규칙의 정본 — 표는 사이트 설정(#20179 판 5)
+    "repo_panel",                        # 「안 정함」 정리 칸 고르는 판 조각(#20179 판 5 작업 3)
+    "scope",                             # 보는 저장소 낱말과 기기 쿠키 — 범위 키↔낱말, 요청 들머리 판정(#20179 판 4)
+    "scope_picker",                      # 보는 저장소 고르개 판 조각 `/scope/picker`·「다른 저장소 n」 셈(#20179 판 4 작업 7)
     "repos_page",                        # 「저장소」 화면 /repos — 판정을 행과 판으로(#20028)
     "repos_steps",                       # 저장소 더하기·묶기·끄고 켜기의 걸음 화면과 길(#20028 판 3)
+    "update_page",                       # 「업데이트」 화면 /update — 버전·최신 버전·업데이트 기록(#20310)
+    "skyline_model",                     # 이슈 스카이라인 모형 — 단계 칸·건물 높이·기준선·병목·문제 표지(#20328 판 2)
+    "skyline_replay",                    # 이슈 스카이라인 재생 모형 — 처음 상태 + 덮어쓰기 사건, 창 끝 맞춤·칸 폭 최대·시간 띠(#20328 판 3)
+    "skyline_page",                      # 「이슈 스카이라인」 화면 /skyline·값 /skyline/data(#20328 판 2)
     "work",                              # 일 표와 내장 실행기(팀 콘솔 P1, #1153)
     "repo_jobs",                         # 저장소 선언 작업 해석·command 일(팀 콘솔 P2, #1155)
     # 핵심 — 세션 발사·조정자·한 세션 가드
     "claude_run", "dispatch", "sessguard",
     "sessionchat", "peersock", "transcript",
+    "bgtasks",                           # 세션 기록에서 읽은 도는 백그라운드 작업 표(이슈 #20124)
     "sessionctl",                        # 세션 대화의 멈춤·끄기 — 표식 파일·session_ctl 표·정리 쓸기(#2112)
     "showreg",                           # 세션이 보여 줄 것 등록부 — show 표·허용 자리·포트 검사(#20059)
     "showroute",                         # 콘솔 `/show/<열쇠>/` — 등록한 폴더·서버 내기(#20059)
@@ -159,27 +208,37 @@ CORE_MODULES = frozenset({
     "showproxy",                         # `/show/` 사외 대리 — 쿠키 자리·주소 바꾸기·메서드 되돌리기(#20059)
     "sessionwake",                       # 세션 대화의 깨우기 일 — 이어 띄우기·등록 확인·받아 둔 글 넘기기(#2112)
     "sessionacts",                       # 세션 대화 패널의 조작 몸통 — 카드 답·끄고 답 보내기·다시 보내기·거두기(#2112)
+    "chatsched",                         # 보내기 전 글 — 임시저장·예약 발송(#20289)
+    "chatsched_view",                    # 보내기 전 글 화면 조각 — 「보내는 때」 메뉴·말풍선(#20289 판 2)
     "talkflow",                          # 이슈 대화 면의 데이터 — 세션 실·회차·이음매 종류(#2245)
     "talkhl",                            # 이슈 대화 면의 칠하기 — 렉서·줄 단위 칠하기·내용 지문 메모(#2245 판 2)
     "talkview",                          # 이슈 대화 면의 흐름 그리기 — 이력 한 줄·이음매·묶음·받는 세션 조각(#2245)
     "talklist",                          # 대화 목록 — 이슈 하나 한 줄의 행 짓기와 /sessions 대화 보기(#2348)
     "talkacts",                          # 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기 몸통(#20061)
     "talkmine",                          # 대화 면 내 글 목록 — 항목·판 표시·조각 뿌리 수(#20071)
+    "talkfind",                          # 대화 면 이 대화에서 찾기 — 모든 회차 훑기·줄 열쇠(#20301)
     "talkdrawer",                        # 대화 면 ＋ 서랍 칸 표와 차례 저장 talk.drawer(#20071)
+    "myreq",                             # 내 요청 — 내 글 모으기·짝 어림·묶기·두 보기·찾기(#20161)
+    "myreq_stage",                       # 내 요청 — 맡긴 일의 단계·띠·봤음 판정(#20161)
+    "myreq_view",                        # 내 요청 — 쪽·조각·판 HTML 과 길(#20161)
     "slashcmds",                         # 대화 입력칸 「/」 목록의 받는 세션 스킬·명령 — 디스크 훑기와 캐시(#20099)
     "talkmedia",                         # 이슈 대화 면의 미디어 순수 함수 — 오디오·비디오 판별·그림 경로·`/f/` 주소(#2245 판 3)
     "fieldstart",                        # 기술지원 시작 — 이슈·지침·발사·살려 둠 한 번에(#2022)
+    "fieldwin",                          # 기술지원 창 묶기·상태 낱말·지난 창(#20243 판 3)
+    "forcerelay",                        # 새 세션으로 넘어가기 — 기록으로 짓는 인계문·session-tail(#20300)
     "claudedirs",                        # 계정 문맥 — 세션 루트와 발사 env 를 계정 디렉터리로(무인 계정 풀, #1163)
     "oauthusage",                        # 사용량 읽기·읽기용 사슬 갱신 — 개인 /infra/claude 와 공용 실행기 계정 풀이 함께(무인 계정 풀, #1163)
-    "secretary",                         # 상시 비서 — 발사문(지침·원장·세대)(#20111)
-    "secretary_ledger",                  # 비서 원장 — 상시 비서 이슈 본문 구획의 읽기·형식 검사(#20111)
+    "secretary",                         # 조수 — 발사문(지침·원장·세대)(#20111)
+    "secretary_ledger",                  # 조수 원장 — 조수 이슈 본문 구획의 읽기·형식 검사(#20111)
+    "tempsec",                           # 임시 조수 — 만들기·띄우기·접기·끊김과 늦은 세션 쓸기(#20111 판 3)
+    "secretary_board",                   # 조수 판 — 낱말·목록·볼 것 수·`/secretary` 행선지(#20111 판 3)
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
     "donefacts",                         # 끝난 행 사실 — 후속 찾기·리포트·세션 수(#2417)
     "made_view",                         # 이슈 화면 「만든 순」 보기(#2344 판 2)
     "newissue",                          # 이슈 화면 「새 이슈 판」 — 폼·한 번 길(#2344 판 3)
-    "now_model", "now_view",             # 첫 화면 「지금」 행 모델과 그림(#1214)
+    "now_model", "now_view",             # 옛 첫 화면 「지금」 행 모델과 그림(#1214)
     "next_action", "next_view",          # 다음 할 일 판정·열람 기록과 그림(#1327)
     "delegate_model", "delegate_view",   # 맡길 거리 모델과 그림(#1228)
     "prebuild",                          # 미리 짓기 저장소·판정·짓기 프로세스 관리(#20060 판 3)
@@ -214,6 +273,7 @@ CORE_MODULES = frozenset({
     "release",                           # 발행 번호·호환 번호 읽기(#2294 판 A spec 3.7)
     "relayproto",                        # 사외 길 중계 규약 — 서버 허브와 콘솔 나가는 연결이 함께 쓴다(#2294 판 F 3.2)
     "relay_client",                      # 사외 길 콘솔 쪽 나가는 연결 — 서버가 보낸 브라우저 요청을 프로세스 안 핸들러로(#2294 판 F 3.7)
+    "relayreach",                        # 알림·링크 물러서기 — 도메인·사내·직접 판정과 relay.reach 칸(#20219 판 3)
     "isolate",                           # 격리 머리 한 벌(CSP·CORS) — 사외 `/screen/`·`/show/` 가 같이 쓴다(#20059)
     "tick",                              # 주기 작업 자리(⑤)와 핵심 tick 러너
     "selfcheck",                         # 핵심 자체 점검 — 백업 신선도와 TLS 만료(#1051)
@@ -228,6 +288,7 @@ CORE_MODULES = frozenset({
     "docsections",                       # 관제소 문서 절 가르기·절 주소(허브·md 화면, 판 2 색인기가 함께 부른다 — #1619)
     "sinks",
     "units",                             # 유닛 템플릿 렌더(#1053)
+    "timerless",                         # systemd 없는 자리의 주기 일(#20097)
     "mdrender",                          # md 렌더러
     "textlinks",                         # 글 속 경로 → 관제소 읽기 화면 주소 판정 — 실재하는 것만 링크(#1638)
 })
@@ -480,7 +541,8 @@ def test_boundary_net_catches_the_three_shapes():
 # 팀 콘솔 P3 의 새 핵심 파일(`people.py`·`auth.py`)은 `kind='claude'` 같은 사람 종류 글자가 있어 이 정규식 대신
 # `test_auth_nets.py::test_new_core_no_repo_literals`(문자열 값 전체로 잰다)가 지킨다.
 _NEW_CORE_FILES = ("repos.py", "work.py", "repo_jobs.py", "merge_lane.py", "repo_state.py", "repos_page.py",
-                   "repo_pick.py", "repo_add.py", "repos_steps.py")
+                   "repo_pick.py", "repo_add.py", "repos_steps.py", "merge_settings.py", "repo_suggest.py",
+                   "rules.py", "rules_page.py", "rules_fix.py")
 _REPO_LITERAL_RES = (
     re.compile(r"""["'](edge|claude)["']"""),
     re.compile(r"~/git/"),

@@ -146,6 +146,9 @@
   /* ── 설정 시트 — 고르면 저장 ── */
   var line=Promise.resolve();      /* 다시 그리기는 한 줄로 — 먼저 받은 옛 화면이 나중 것을 덮지 않게 */
   function hold(ms){if(window.wdFresh&&wdFresh.hold)wdFresh.hold(ms);}
+  /* 화면 신선도 표(이슈 #20299) — 보내기 전에 받아 다시 그리기(`wdParts.redraw`)에 넘긴다. 다시 그리지 않는 갈래는 `free` 로 푼다 */
+  function ticket(){return window.wdFresh&&wdFresh.mine?wdFresh.mine():null;}
+  function free(t){if(t&&window.wdFresh&&wdFresh.adopt)wdFresh.adopt(t,null);}
   function say(text,undo){if(window.nxToast)nxToast(text,undo||null,0,null,undo?UNDO_MS:SAY_MS);}
   function row(key){return one('#iset form.kvform[data-rk-part="'+key+'"]');}
   function post(url,body){
@@ -186,17 +189,17 @@
       });
     });
   }
-  function redraw(key,form){
+  function redraw(key,form,t){
     var names=['tail','line','acts',key+'-v'].concat(form?[key]:[]);
     if(key==='owner')names.push('assignee-v','assignee');      /* 담당을 정하면 비어 있던 assignee 가 함께 채워진다 */
     if(key==='proj')names.push('edit-ms');
     if(key==='tags')names=names.concat(wdParts.own);           /* 저장소 태그를 손으로 고쳤을 수 있다 */
-    return line=line.then(function(){return wdParts.redraw(names);});
+    return line=line.then(function(){return wdParts.redraw(names,t);});
   }
   /* 답을 받은 뒤 — 알리고, 다시 그리고, 잠근 줄을 푼다. `fix` 는 폼까지 다시 그릴지(친 글이 든 줄의 실패는 그 글을 둔다) */
-  function after(key,d,undo,fix,focus){
+  function after(key,d,undo,fix,focus,t){
     hold(undo?UNDO_MS:0);say(d&&d.said||LOST,undo);
-    return redraw(key,fix).then(function(){
+    return redraw(key,fix,t).then(function(){
       var f=row(key),a=document.activeElement;
       lock(f,false);
       if(d&&d.ok)mirror(key);
@@ -205,11 +208,11 @@
   }
   function undoer(key,url,token,undo){
     return function(){
-      var body=new URLSearchParams(undo);body.set('token',token);
+      var body=new URLSearchParams(undo),t=ticket();body.set('token',token);
       lock(row(key),true);hold(WAIT_MS);
       post(url,body).then(function(d){
-        if(d&&d.page){leave(url,body);return;}
-        return after(key,d,null,true);
+        if(d&&d.page){free(t);leave(url,body);return;}
+        return after(key,d,null,true,'',t);
       });
     };
   }
@@ -222,12 +225,12 @@
       body.delete('set');body.set('was',was(form.elements.state));body.set('undo_any','1');
       if(body.get('state')==='done')body.set('end','완료');
     }
-    lock(form,true);hold(WAIT_MS);
+    var t=ticket();lock(form,true);hold(WAIT_MS);
     post(url,body).then(function(d){
       var ok=!!(d&&d.ok);
       if(ok)[].forEach.call(form.elements,settle);else if(pick)form.reset();
-      if(d&&d.page){lock(form,false);leave(url,body);return;}
-      return after(key,d,ok&&d.undo?undoer(key,url,body.get('token'),d.undo):null,ok||pick,focus);
+      if(d&&d.page){free(t);lock(form,false);leave(url,body);return;}
+      return after(key,d,ok&&d.undo?undoer(key,url,body.get('token'),d.undo):null,ok||pick,focus,t);
     });
   }
   document.addEventListener('change',function(e){

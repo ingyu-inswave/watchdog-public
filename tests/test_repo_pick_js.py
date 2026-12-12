@@ -117,6 +117,31 @@ def test_확인_중으로_온_머리_줄은_저장소_칸만_바꾸고_다_지�
     assert o["o"] == ["새 칸", "옛", ["옛"]]
 
 
+CONFIRM = """var cform={at:{action:'/issues/7/repo','data-repo-confirm':'1'},classList:cls(),querySelectorAll:function(){return []},
+  getAttribute:function(k){return k in this.at?this.at[k]:null},setAttribute:function(k,v){this.at[k]=v},removeAttribute:function(k){delete this.at[k]},
+  closest:function(s){return s==='form[data-repo-pick]'?this:sheet}};
+var _fd=FormData;FormData=function(f){return f===cform?[['token','T'],['confirm','1']]:_fd(f)};"""
+
+
+def test_맞다는_저장하고_시트를_안_닫고_다시_그린_뒤_되돌리기_없이_알린다():
+    """꼬리표와 제목이 어긋난다는 줄의 「맞다」(`form[data-repo-confirm]`) — 저장소는 그대로라 되돌리기가 없고, 어긋남 줄만 지우려 자리를 다시
+    그린다. 시트는 닫지 않는다(그 줄이 시트 밖 머리 줄에도 선다). 서버 몫(`confirm=1`)은 tests/test_repo_pick.py 가 잰다(이슈 #20332)."""
+    o = run("""reply={ok:true,changed:false,prev:'aa',key:'aa',confirmed:true,toast:'꼬리표가 맞다고 적었다'};fresh=[part('tail','새')];
+        var stopped=0;fire('submit',{target:cform,preventDefault:function(){stopped++}});o.busy=cform.at['aria-busy'];await tick();
+        o.calls=calls;o.gone=gone;o.parts=parts.map(function(p){return p.v});o.says=says;o.undo=window.undo;o.holds=holds;
+        o.stopped=stopped;o.busy2=cform.at['aria-busy']||'';""", CONFIRM)
+    assert o["calls"] == [["/issues/7/repo", "token=T&confirm=1", "application/json"]]
+    assert (o["stopped"], o["busy"], o["busy2"]) == (1, "true", "")
+    assert (o["gone"], o["parts"], o["says"], o["undo"], o["holds"]) == ([], ["새", "그대로"], ["꼬리표가 맞다고 적었다"], None, [30000, 0])
+
+
+@pytest.mark.parametrize("reply", ["{ok:false,toast:'모르는 이슈다'}", "null"])
+def test_맞다가_안_되면_다시_그리지_않고_까닭을_말한다(reply):
+    o = run(f"reply={reply};fire('submit',{{target:cform,preventDefault:function(){{}}}});await tick();o.o=[swaps,says.length,gone,window.undo||null];",
+            CONFIRM)
+    assert o["o"] == [0, 1, [], None]
+
+
 MOVED = """moved={at:%s,getAttribute:function(k){return k in this.at?this.at[k]:null},remove:function(){this.gone=1}};"""
 
 
@@ -157,3 +182,26 @@ def test_다시_그리기는_저장소_값이_보이는_자리만_바꾼다():
         fetch=function(){return Promise.reject(new Error('끊김'))};o.lost=await window.wdParts.redraw(['prio']);
     """)
     assert o == {"pick": ["새", "그대로", "친 값"], "ok": True, "named": ["새", "그대로", "서버 값"], "lost": False}
+
+
+LAUNCH = """var label={textContent:'저장소를 고르면 띄운다'},cl=cls();cl.add('rk-lock');
+var btn={disabled:true,classList:cl,at:{'data-pick-lock':'','data-label':'1회차 띄우기'},
+  querySelector:function(s){return s==='.rk-lt'?label:null},getAttribute:function(k){return k in this.at?this.at[k]:null},
+  removeAttribute:function(k){delete this.at[k]}};
+var lform={querySelector:function(s){return s==='button[data-pick-lock]'&&'data-pick-lock' in btn.at?btn:null}};
+function lradio(inBox,owner){return {type:'radio',value:'bb',form:owner,closest:function(s){return s==='[data-launch-pick]'&&inBox?{}:null}}}
+"""
+
+
+def test_띄우기_판의_라디오를_고르면_잠긴_단추가_풀리고_글이_돌아온다():
+    """저장은 하지 않는다 — 띄우기 제출이 서버에서 꼬리표를 붙인다. 풀린 뒤 다시 골라도 아무 일이 없다."""
+    o = run("fire('change',{target:lradio(true,lform)});await tick();"
+            "o.o=[btn.disabled,cl.has('rk-lock'),'data-pick-lock' in btn.at,label.textContent,calls.length];"
+            "fire('change',{target:lradio(true,lform)});o.again=label.textContent;", LAUNCH)
+    assert o["o"] == [False, False, False, "1회차 띄우기", 0] and o["again"] == "1회차 띄우기"
+
+
+@pytest.mark.parametrize("inBox,owner", [(False, "lform"), (True, "null")])
+def test_띄우기_판_밖의_라디오나_폼_없는_라디오는_단추를_안_푼다(inBox, owner):
+    o = run(f"fire('change',{{target:lradio({str(inBox).lower()},{owner})}});o.o=[btn.disabled,label.textContent];", LAUNCH)
+    assert o["o"] == [True, "저장소를 고르면 띄운다"]

@@ -47,6 +47,7 @@ import textindex
 import tracker
 import ui
 import sessionref
+import workspan
 from searchq import console_terms, normalize_console
 
 # 갈래마다 상한을 둔다 — 흔한 낱말 하나가 이슈 200건을 쏟으면 나머지 갈래가
@@ -299,21 +300,29 @@ def _existing_reports(pairs):
 def issue_words(hits):
     """이슈 행(색인 Hit)들의 상태 낱말 `{키: 낱말}` — 안 끝난 것만 이슈 행을 읽어 예약이면 「예약 12-13」이다(이슈 #20018,
     보류도 읽는다 — 색인이 따라오기 전에 예약으로 옮긴 이슈를 보류라고 하지 않게).
-    색인은 상태만 들어 예약을 모른다. 나머지와 못 읽은 것은 색인의 상태 그대로다. 질의 하나에 많아야 50행, 1~2ms
-    (2026-12-07 실측)이고 열린 이슈가 없으면 DB 를 안 연다. 연결은 `_existing_reports` 와 같은 읽기 전용이다."""
+    색인은 상태만 들어 예약을 모른다. 나머지와 못 읽은 것은 색인의 상태 그대로다. 질의 하나에 많아야 50행이고 열린·닫힌 이슈가
+    없으면 DB 를 안 연다. 열린 것의 예약 판정은 1~2ms(2026-12-07 실측)다. 닫힌 것은 `workspan.pending_word` 로 처음 이슈만 일 나무를
+    걷는다 — 2026-12-11 리뷰 실측(사본 DB)으로 닫힌 처음 이슈 50건에 82ms 였고 그 절반이 낱말에 안 쓰는 「사람이 청했나」라 뺐다(이슈 #20134).
+    연결은 `_existing_reports` 와 같은 읽기 전용이다."""
     hits = [h for h in hits if h.kind == textindex.KIND_ISSUE]
     out = {h.key: tracker.STATE_LABEL.get(h.meta.get("state"), "") for h in hits}
     live = {int(h.key[2:]): h.key for h in hits if h.meta.get("state") in ("open", "doing", "hold") and h.key[2:].isdecimal()}
-    if not live:
+    done = {int(h.key[2:]): h.key for h in hits if h.meta.get("state") == "done" and h.key[2:].isdecimal()}
+    if not live and not done:
         return out
     try:
         conn = sqlite3.connect(f"file:{urllib.parse.quote(tracker.DB_PATH)}?mode=ro", uri=True,
                                timeout=tracker.BUSY_TIMEOUT_SEC)
         conn.row_factory = sqlite3.Row
         try:
-            for r in conn.execute("SELECT id, state, body, resv_at FROM issue_task WHERE id IN (%s)"
-                                  % ",".join("?" * len(live)), list(live)):
-                out[live[r["id"]]] = reserve.state_word(r)
+            if live:
+                for r in conn.execute("SELECT id, state, body, resv_at FROM issue_task WHERE id IN (%s)"
+                                      % ",".join("?" * len(live)), list(live)):
+                    out[live[r["id"]]] = reserve.state_word(r)
+            for iid, key in done.items():                  # 닫힌 처음 이슈가 일이 안 끝났으면 「완료」가 아니다(이슈 #20134 판단 49)
+                word = workspan.pending_word(conn, iid)
+                if word:
+                    out[key] = word
         finally:
             conn.close()
     except sqlite3.Error:
@@ -1152,15 +1161,30 @@ def _continue_link(q, o):
     `#hits` 조각 **안**에 둔다: 조각은 글자마다 갈아 끼워지므로, 밖에 두면 링크가
     첫 질의에 굳어 지금 친 낱말과 어긋난다. `url()` 이 빈 값을 떨어내 기본 상태면
     파라미터가 안 붙는다."""
+    href = continue_href(q, o)
+    if not href:
+        return ""
+    return f'<p class="meta"><a href="{ui.addr(ui.esc(href))}">/code 에서 이어보기</a></p>'
+
+
+def continue_href(q, o):
+    """`/code` 로 이어보는 주소(손잡이 넷을 다 싣는다), edge 저장소가 없으면 빈 글. 옛 조각의 꼬리(`_continue_link`)와
+    검색 창 페이지 꼴의 「/code 에서 이어보기」(`/search/code` 의 302, 이슈 #20137)가 이 한 곳을 쓴다 — 경로 칸 값을 rg
+    glob 으로 옮기는 규칙(`_code_g`)이 서버에만 있어, 화면 스크립트가 주소를 따로 지으면 두 벌이 갈린다."""
     spec = config.code_repo("edge")
     if spec is None:
         return ""
-    href = codeview.url("edge", spec["base"], q=q,
+    return codeview.url("edge", spec["base"], q=q,
                         mode="re" if o["regex"] else "",
                         g=_code_g(o["globs"]),
                         c=o["case"] if o["case"] != "auto" else "",
                         w="1" if o["word"] else "")
-    return f'<p class="meta"><a href="{ui.addr(ui.esc(href))}">/code 에서 이어보기</a></p>'
+
+
+def continue_location(raw_q, qs):
+    """`/search/code?q=…&c=…&w=…&g=…&mode=…` 의 302 Location — 질의는 검색 창과 같은 파서로 읽어 본문(`text`)만
+    넘긴다(옛 조각 꼬리와 같다). edge 저장소가 없으면 None(라우트가 404)."""
+    return continue_href(searchq.parse(raw_q or "").text, code_opts(qs)) or None
 
 
 # 번호 꼴 질의 판정 원문(이슈 #1381 B24) — 화면 스크립트가 이 꼴이면 빠른 조각(`jump=1`)을
@@ -1404,7 +1428,9 @@ def render_page(q, tab="all", opts=None):
     wtab = window_tab(tab)
     old = old or _PAGE_OLD_TAB[wtab]
     o = opts or code_opts()
-    body = (f'<div class="swpage" data-swpage data-q="{ui.esc(q)}" data-tab="{ui.esc(wtab)}">'
+    # `data-cont` — 본문 탭 끝 「/code 에서 이어보기」를 세울지(edge 저장소가 있을 때만, 옛 조각 꼬리와 같은 조건)
+    cont = " data-cont" if config.code_repo("edge") is not None else ""
+    body = (f'<div class="swpage" data-swpage{cont} data-q="{ui.esc(q)}" data-tab="{ui.esc(wtab)}">'
             f'<div class="swfallback">{_form(q, old, o)}{_tabs(q, wtab)}{render_hits(q, old, o)}</div></div>')
     # 머리에는 제목만 선다(이슈 #2308 판단 1·2) — 질의는 바로 아래 찾기 칸이 들고 있어 머리 부제 「"질의"」는 같은 글의 반복이었다.
     return ui.page("검색", body, active="/search")

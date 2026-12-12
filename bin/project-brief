@@ -53,7 +53,7 @@ def cmd_list():
 def cmd_set(key, path, note):
     src = cli_token()
     if not src[0]:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     try:
         with open(path, "rb") as f:
             data = f.read()

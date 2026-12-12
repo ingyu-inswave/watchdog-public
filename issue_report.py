@@ -25,9 +25,10 @@ import tarfile
 import config
 import pathrule
 import tracker
+import wdhome
 
 REPORTS_DIR = os.environ.get("WATCHDOG_REPORTS_DIR",
-                             os.path.expanduser("~/.watchdog/reports"))
+                             wdhome.path("reports"))
 
 # 보관된 리포트를 낼 때 붙이는 보안 헤더. **상수로 빼 둔 이유가 있다** — 헤더를
 # do_GET 안에 인라인으로 두었더니 CSP 를 `default-src *` 로 바꿔도 전체 스위트가

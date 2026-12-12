@@ -1,6 +1,6 @@
 # 관제소 사이트 설정 예시(site.toml) — 정본 절과 키. 개인 값은 없다.
 #
-# 자리: 환경변수 WATCHDOG_SITE 가 있으면 그 경로, 없으면 홈 아래 .watchdog/site.toml.
+# 자리: 환경변수 WATCHDOG_SITE 가 있으면 그 경로, 없으면 WATCHDOG_HOME(기본 홈 아래 .watchdog) 아래 site.toml.
 # 우선순위: 환경변수 → 이 파일 → 중립 기본값. 환경변수 이름은 그대로 계약이다.
 # 아래 값은 모두 중립 기본값이다 — 지우거나 주석으로 두어도 같은 값으로 뜬다.
 # 비밀값(토큰, 웹훅 URL, DB 비밀번호)은 이 파일에 넣지 않는다.
@@ -9,6 +9,12 @@
 # 이 관제소를 쓰는 사람. 비어 있어도 뜬다.
 name = ""
 email = ""
+
+[instance]
+# 한 계정에 관제소를 여러 벌 둘 때의 벌 이름(이슈 #20204). 빈 값은 기본 벌.
+# 영소문자·숫자·-, 16자 이하, 앞뒤는 - 가 아니다. 유닛·watchdog-<이름> 명령의 접미가 된다.
+# 바꾸지 않는다 — 바꾸면 깔린 유닛이 남는다.
+name = ""
 
 [console]
 # 바인드 주소와 포트. 루프백(127.0.0.1, ::1, localhost)이면 인증서 없이 평문으로 뜬다.
@@ -29,6 +35,20 @@ base_path = ""
 # 자주 여는 화면(지금·이슈 목록·머지 큐·이슈 상세)을 짓기 프로세스가 미리 지어 둘지. 적지 않으면 켠다.
 # 끄면 콘솔이 지금처럼 열 때마다 그린다. 환경변수 WATCHDOG_PREBUILD=0 도 끈다.
 # prebuild = true
+
+[menu]
+# 메뉴(이슈 #20203) — 새로 깐 관제소의 「내 메뉴」와 첫 화면, 이 자리에서 안 쓰는 화면. 값은 화면 경로(`/issues` 꼴)다.
+# 우선순위: DB 저장값 > 이 절 > 코드 기본값. 내 메뉴 고치기 화면(`/settings/menu`)에서 한 번이라도 저장하면 그 값이 이긴다 —
+# 「모두 빼기」로 빈 목록을 저장해도 그렇다. 환경변수 차례는 없다(목록을 환경변수에 담기 어렵다).
+# 꼴이 틀린 값(글자 배열이 아님·글자가 아님)은 그 키만 버리고 코드 기본값으로 간다 — 기동은 막지 않고 stderr 에 한 줄 남긴다.
+# 처음 내 메뉴. 적지 않으면 아래 값이다. 모르는 경로(꺼진 플러그인 화면)는 남겨 두고 그릴 때만 건너뛴다.
+# default = ["/issues", "/decisions", "/merge", "/infra", "/dashboard"]
+# 처음 첫 화면 — 관제소 주소(`/`)를 열 때 보낼 화면. 내 메뉴에 선 화면일 때만 간다. 빈 값은 고르지 않음(이슈 화면).
+# 내 메뉴만 저장돼 있고 첫 화면 행이 없으면 이 값을 쓰지 않는다.
+# home = "/issues"
+# 숨길 화면 — 메뉴(드로어·레일·하단 탭·「도구 모두」·내 메뉴 고치기 후보·앱 바로가기)와 검색(검색 창·팔레트·`/keys` 표·`g` 키)에서만
+# 빠진다. 주소는 그대로 열린다. 묶음의 화면이 다 숨겨지면 묶음도 빠진다. 이슈(`/issues`)와 설정(`/settings`)은 숨기지 못한다(돌아갈 길).
+# hide = []
 
 [auth.github]
 # 팀 모드 GitHub 로그인(GitHub App). 콜백 주소는 `url` 뒤에 /auth/github/callback 이다.
@@ -52,16 +72,12 @@ bin = "~/.local/bin/claude"
 
 [plugins]
 # 켤 플러그인 이름 목록. 키를 지우면 찾은 것 전부다.
-# enabled = ["ntfy"]
+# enabled = ["webpush"]
 # 핵심 plugins/ 밖의 플러그인 루트 목록(각 항목은 ~ 를 푼다).
 path = []
 
 # 플러그인 절 — 플러그인이 자기 값을 [plugins.<이름>] 에서 읽는다(sitecfg.section).
 # 쓰는 플러그인만 절을 둔다. 아래는 예시다.
-#
-# [plugins.ntfy]
-# # ntfy 서버 주소. 비우면 ntfy 알림을 보내지 않는다.
-# server = ""
 #
 # [plugins.webpush]
 # # 팀 웹 푸시 서버(EdgeSquare 연계 API)의 주소 — 연계 API 접두(`/api/v2/messaging/web-push`) 앞까지. 비우면 보내지 않는다.
@@ -74,6 +90,10 @@ path = []
 # # 기기 키 접두. 비우면 "wd-<호스트 이름>" — 기기 키는 팀 전체에서 고유해야 한다.
 # device_prefix = ""
 #
+# [plugins.dbbench]
+# # DB 작업대가 쓸 JDK 의 java 경로. 비우면 env WATCHDOG_JAVA, 그다음 ~/.jdks 아래 17 이상 중 가장 높은 판.
+# java = ""
+#
 # [plugins.edgesquare]
 # # EdgeSquare 체크아웃 자리와 개발 슬롯 대장(devhome) 자리.
 # checkout = "~/git/EdgeSquare"
@@ -84,14 +104,36 @@ path = []
 # phone_ssh = ""
 # # 회의록 완료 뒤 원본 음성·변환 캐시·폰 ✅ 원본을 지우기까지의 일수(업로드 시각 기준). 0 이하면 끈다.
 # audio_retention_days = 7
+#
+# [plugins.gitbench]
+# # Git 작업대가 작업 폴더로 여는 폴더들. 각 폴더 바로 아래에서 `.git` 이 있는 폴더가 `w:<이름>` 으로 선다.
+# # 관제소에 등록한 저장소(`bin/repo add`, `/repos`)는 이 키 없이도 `r:<키>` 로 선다. 비워 두면 등록 저장소만 보인다.
+# roots = ["~/project/git"]
+#
+# [plugins.google]
+# # 메일 도구(gmail.py send·reply)가 본문 끝에 붙이는 서명. 비우면 붙이지 않는다. 본문 끝에 이미 있으면 건너뛰고,
+# # 한 번만 빼려면 --no-signature. 평문은 첫 줄을 `--` 로 두면 문체 검사기가 그 줄 뒤를 서명 블록으로 읽는다.
+# mail_signature = """--
+# <이름>
+# <회사> <팀>"""
+# # HTML 서명 블록(Gmail 웹에 저장한 서명을 보낸 메일 HTML 의 gmail_signature 블록에서 옮긴다). 있으면 평문 메일에도
+# # 본문을 줄 그대로 감싼 HTML 대체본을 만들어 이 블록을 붙인다. 평문 대체본에는 위 mail_signature 가 붙는다.
+# mail_signature_html = '''<div dir="ltr" class="gmail_signature">…</div>'''
 
 [notify]
-# 알림 발송처 목록(discord, ntfy …).
+# 알림 발송처 목록(discord, webpush …).
 sinks = ["discord"]
 
 [merge]
-# 머지 큐의 기본 저장소 키. 비우면 등록된 첫 저장소다.
+# 머지 큐의 기본 저장소 키. 비우면 등록된 첫 저장소다. 이 값은 머지 줄·정지 키·push 기준선에만 쓴다 —
+# 이슈가 어느 저장소의 일인지 정하는 데는 쓰지 않는다(꼬리표·프로젝트 기본이 없으면 「안 정함」이다, 이슈 #20179).
 default_repo = ""
+
+# 중립 작업 폴더 — 저장소 없는 세션(이슈 없는 발사, repo:none 이슈)이 뜨는 자리다. 이 PC 에만 있고 처음 띄울 때
+# 만든다. 그 폴더에서 claude 를 한 번 실행해 폴더 신뢰를 골라 둬야 세션이 뜬다. 빼면 아래 값이다.
+#
+# [repos]
+# neutral_dir = "~/.watchdog/no-repo"
 
 # 저장소 덮기 — 등록 저장소(bin/repo add)마다 이 머신에서만 다른 값을 [repos.<키>] 에 둔다.
 # 받는 칸은 gate.remote 의 config, off, sem 셋뿐이고 값은 문자열이다(~ 를 푼다). 그 밖의 키나 문자열이
@@ -171,9 +213,19 @@ id_ceiling = 0
 # 비밀값 패턴이 걸린 이슈는 켜져 있어도 결정으로 묻는다. false 면 늘 사람 확인 결정을 올린다.
 # promote_without_asking = true
 
+# 「안 정함」 이슈의 저장소 제안 표(이슈 #20179 판 5, `repo_suggest.py`). 키는 등록 저장소 키와 `none`(「저장소 없음」)이고,
+# 등록 안 된 키의 표는 버린다. tags 는 이슈 꼬리표가 이 가운데 하나면(꼬리표 일치가 먼저), words 는 제목에 이 낱말이 들면
+# 그 저장소를 짚는다. 표 차례(위 절이 먼저)대로 첫 일치를 짚고, 화면은 짚기만 할 뿐 고르지 않는다. 비우면 제안이 없다.
+# [repo_suggest.<저장소 키>]
+# tags = ["꼬리표 하나", "꼬리표 둘"]
+# words = ["제목 낱말"]
+# [repo_suggest.none]
+# tags = ["문의"]
+
 [field]
 # 기술지원 시작(이슈 #2022 — `/field`·`watchdog field-start`)이 만드는 이슈에 `기술지원` 태그 말고 더 붙일 태그(쉼표 목록).
-# `repo:<저장소 키>` 는 CLI·API 가 저장소를 안 줬을 때 새 이슈가 쓰는 값이다(화면은 늘 고른다). 비우면 전체 기본 저장소다.
+# `repo:<저장소 키>` 는 CLI·API 가 저장소를 안 줬을 때 새 이슈가 쓰는 값이다(화면은 늘 고른다). 없으면 그 시작을
+# 거절한다 — 저장소를 모른 채 만들지 않는다(이슈 #20179).
 tags = ""
 
 [migrate]
@@ -216,3 +268,16 @@ repo_dir = ""
 # local = "이 머신"
 # remote = "원격 게이트"
 # laptop = "노트북"
+
+[pcrun.sync]
+# PC 로 함께 보낼 것(이슈 #20228) — 저장소 선언 [pcrun.kinds.<종류>] 의 sync 이름 → 이 머신의 파일·디렉터리 경로.
+# 토큰·자격 파일은 여기 올리지 않는다. 이름이 없으면 그 종류는 PC 로 안 가고 이 머신에서 돈다.
+# personal_plugins = "~/git/watchdog-personal"
+# pubgate_names = "~/.config/watchdog/customer-names.txt"
+# lib = "~/.claude/tools/lib"      # 개인 묶음이 관제소를 찾는 wdtree.py 자리(claude-home tools/lib)
+
+[pcrun.env]
+# 종류의 env 값 `site:<이름>` 이 읽는 값 — 이름 붙은 글만 둔다.
+# 아래 값은 PC 에서 쓰이는 경로다 — 그 PC 에 실제로 있는 자리를 적는다. 없는 이름은 그 종류가 PC 로 안 간다.
+# java_home = "/usr/lib/jvm/java-17-openjdk-amd64"     # 종류 needs 의 java>=17.0 은 이 자리의 bin/java 부터 본다
+# gradle_home = "/opt/gradle"

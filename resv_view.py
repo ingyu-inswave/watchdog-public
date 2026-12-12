@@ -13,6 +13,7 @@ import diagnose
 import flow
 import issues
 import next_view
+import recheck
 import reserve
 import resvact
 import sessionlist
@@ -90,6 +91,8 @@ def _book(conn, ctx, p, token, back):
     attrs += f' data-was-text="{ui.esc(was)}"' + (f' data-was-at="{p.old.at}" data-was-cond="{ui.esc(cond)}"' if edit else "")
     fix = p.fix._replace(changes=(*p.fix.changes, ("먼저 잴 것", "", "고치면 바뀐다"))) if edit else p.fix
     warn = [f"그날이 와도 안 뜬다 — {p.stop}"] if p.stop else []
+    if warn and recheck.on(c.row) and p.stop == recheck.held_why(c.row, c.today):      # 이슈 #20147 규칙 라
+        warn[0] += ". 먼저 날짜를 지운다"
     if _keeps(p):
         warn.append(f"오늘 {reserve.WAKE_AT} 은 지났다. 날짜를 그대로 두면 다음 {reserve.WAKE_AT} 차례다")
     if ctx.get("live"):
@@ -108,7 +111,7 @@ def _book(conn, ctx, p, token, back):
 
 
 def _now(ctx, p, token, back):
-    """`back` 은 화면 주소고 띄우기 폼은 그 이름을 받는다(`flow.back_loc`) — 지금 화면과 차례별 목록은 띄운 뒤 그 화면에 남는다."""
+    """`back` 은 화면 주소고 띄우기 폼은 그 이름을 받는다(`flow.back_loc`) — 옛 「지금」 화면과 차례별 목록은 띄운 뒤 이슈 화면에 남는다."""
     rows = list(p.fix.changes)
     if p.old is not None and p.old.pan and p.c.kind == "resv":
         at = next(i for i, x in enumerate(rows) if x[0] == "예약")

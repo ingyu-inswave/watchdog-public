@@ -38,7 +38,7 @@ def main(argv):
         sys.exit("이정표 파일이 비어 있다 — 아무것도 보내지 않았다")
     token, base = cli_token()
     if not token:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     base = base.rstrip("/")
     try:
         with cli_request("issue-milestone", f"/issues/{iid}/milestone", data=body.encode("utf-8"), method="POST",

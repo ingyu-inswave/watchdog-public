@@ -71,10 +71,10 @@ CHAT_CSS = """<style>
 .chat-spaces .chat-space[hidden]{display:none}
 .chat-space .row-main{display:flex;align-items:baseline;gap:6px;min-width:0}
 .chat-space-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:13.5px;font-weight:600}
+  font-size:calc(13.5px * var(--uz, 1));font-weight:600}
 .chat-space-type{flex:none;padding:0 6px;border:1px solid var(--border);border-radius:999px;
-  color:var(--muted);font-size:10.5px;font-weight:650;line-height:1.5}
-.chat-space-at{flex:none;margin-left:auto;color:var(--muted);font-size:11.5px;
+  color:var(--muted);font-size:calc(10.5px * var(--uz, 1));font-weight:650;line-height:1.5}
+.chat-space-at{flex:none;margin-left:auto;color:var(--muted);font-size:calc(11.5px * var(--uz, 1));
   white-space:nowrap;font-variant-numeric:tabular-nums}
 .chat-spaces .chat-space.sel{background:var(--surface-2);box-shadow:inset 3px 0 0 var(--accent)}
 .chat-space.sel .chat-space-name{color:var(--accent)}
@@ -91,16 +91,16 @@ CHAT_CSS = """<style>
 .chat-room>.card-head{flex-wrap:wrap;row-gap:6px}
 .chat-room>.card-head>.card-title{flex:1 1 180px}
 .chat-search{display:flex;align-items:center;gap:4px;flex:0 1 330px;min-width:0;margin-left:auto}
-.chat-search .chat-q{flex:1 1 auto;width:auto;min-width:0;margin:0;padding:6px 10px;font-size:14px}
-.chat-hits{flex:none;min-width:3.4em;text-align:center;color:var(--muted);font-size:12px;
+.chat-search .chat-q{flex:1 1 auto;width:auto;min-width:0;margin:0;padding:6px 10px;font-size:calc(14px * var(--uz, 1))}
+.chat-hits{flex:none;min-width:3.4em;text-align:center;color:var(--muted);font-size:calc(12px * var(--uz, 1));
   white-space:nowrap;font-variant-numeric:tabular-nums}
 .chat-search .btn{flex:none;display:inline-flex;align-items:center;justify-content:center;
   min-width:34px;min-height:34px;padding:0;border:1px solid var(--border);
-  background:var(--surface-2);color:var(--text);font-size:16px}
+  background:var(--surface-2);color:var(--text);font-size:calc(16px * var(--uz, 1))}
 @media (max-width:560px){.chat-search{flex:1 1 100%}}
 /* 16px 미만 입력은 iOS 가 포커스 때 확대한다 · 터치 표적은 44px(ui.CSS 머리말 계약) */
 @media (pointer:coarse){
-  .chat-search .chat-q{font-size:16px}
+  .chat-search .chat-q{font-size:calc(16px * var(--uz, 1))}
   .chat-search .btn{min-width:44px;min-height:44px}
 }
 .chat-ctx{margin:6px 0 0;padding:6px 10px;border-radius:8px;background:var(--surface-2)}
@@ -122,10 +122,10 @@ CHAT_CSS = """<style>
 .chat-older-bar,.chat-newer-bar{display:flex;justify-content:center;padding:8px 0 2px}
 .chat-older-bar .btn,.chat-newer-bar .btn{flex:none;display:inline-flex;align-items:center;gap:4px;
   min-height:32px;padding:5px 14px;border:1px solid var(--border);border-radius:999px;
-  background:var(--surface);color:var(--text);font-size:13px;font-weight:600;text-decoration:none}
-.chat-older-end{padding:6px 0;color:var(--muted);font-size:12px}
+  background:var(--surface);color:var(--text);font-size:calc(13px * var(--uz, 1));font-weight:600;text-decoration:none}
+.chat-older-end{padding:6px 0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .chat-day{display:flex;align-items:center;gap:10px;margin:16px 0 4px;
-  color:var(--muted);font-size:11.5px;font-weight:650}
+  color:var(--muted);font-size:calc(11.5px * var(--uz, 1));font-weight:650}
 .chat-day::before,.chat-day::after{content:"";flex:1;border-top:1px solid var(--border)}
 .chat-msg{display:flex;margin-top:10px}
 .chat-msg.chat-cont{margin-top:3px}
@@ -144,21 +144,21 @@ CHAT_CSS = """<style>
   opacity:0;pointer-events:none}
 .chat-bubble:has(.chat-pick:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
 .chat-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;margin-bottom:1px;
-  color:var(--muted);font-size:11.5px}
-.chat-sender{color:var(--text);font-size:12.5px;font-weight:650}
+  color:var(--muted);font-size:calc(11.5px * var(--uz, 1))}
+.chat-sender{color:var(--text);font-size:calc(12.5px * var(--uz, 1));font-weight:650}
 .chat-meta time{font-variant-numeric:tabular-nums}
 .chat-tag{padding:0 6px;border:1px solid var(--border);border-radius:999px;
-  background:var(--surface-2);font-size:10.5px}
+  background:var(--surface-2);font-size:calc(10.5px * var(--uz, 1))}
 .chat-cont .chat-meta{display:none}
-.chat-text{display:block;white-space:pre-wrap;font-size:14px;line-height:1.45}
-.chat-text.chat-empty{color:var(--muted);font-size:12.5px;font-style:italic}
+.chat-text{display:block;white-space:pre-wrap;font-size:calc(14px * var(--uz, 1));line-height:1.45}
+.chat-text.chat-empty{color:var(--muted);font-size:calc(12.5px * var(--uz, 1));font-style:italic}
 .chat-att{display:inline-block;margin-top:4px;padding:0 6px;border:1px solid var(--border);
-  border-radius:6px;color:var(--muted);font-size:11.5px}
+  border-radius:6px;color:var(--muted);font-size:calc(11.5px * var(--uz, 1))}
 /* 전달됨 — 옅게(본문만 muted) + 작은 알약. 알약은 링크라 누르면 이슈로 간다. */
 .chat-done .chat-bubble{border-style:dashed;background:transparent;cursor:default}
 .chat-done .chat-text{color:var(--muted)}
 .chat-done-badge{display:inline-block;margin-top:5px;padding:1px 8px;border-radius:999px;
-  background:var(--ok-bg);color:var(--ok);font-size:11px;font-weight:650;text-decoration:none}
+  background:var(--ok-bg);color:var(--ok);font-size:calc(11px * var(--uz, 1));font-weight:650;text-decoration:none}
 @media (hover:hover){
   .chat-bubble:hover{border-color:var(--muted)}
   .chat-done .chat-bubble:hover{border-color:var(--border)}
@@ -167,7 +167,7 @@ CHAT_CSS = """<style>
 .chat-on .chat-bubble{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .chat-on .chat-bubble::after{content:"check_circle";position:absolute;top:-8px;right:-8px;
   border-radius:50%;background:var(--surface);color:var(--accent);
-  font-family:'Material Symbols Rounded';font-size:18px;line-height:1;font-weight:normal;
+  font-family:'Material Symbols Rounded';font-size:calc(18px * var(--uz, 1));line-height:1;font-weight:normal;
   font-style:normal;font-variation-settings:'FILL' 1,'wght' 500,'GRAD' 0,'opsz' 20;
   pointer-events:none}
 .chat-mine.chat-on .chat-bubble::after{right:auto;left:-8px}
@@ -195,12 +195,12 @@ mark.chat-mark{padding:0;border-radius:3px;background:var(--warn-bg);color:inher
   padding:8px 14px;white-space:nowrap}
 .chat-bar .btn.chat-sub{border:1px solid var(--border);background:var(--surface-2);color:var(--text)}
 .chat-bar .btn.chat-send[disabled]{background:var(--surface-2);color:var(--muted)}
-.chat-selcount{flex:1 1 auto;min-width:5em;color:var(--muted);font-size:13px;font-weight:600;
+.chat-selcount{flex:1 1 auto;min-width:5em;color:var(--muted);font-size:calc(13px * var(--uz, 1));font-weight:600;
   font-variant-numeric:tabular-nums}
 .chat-selcount.chat-some{color:var(--accent)}
 .chat-bar input[name=issue]{flex:0 1 110px;width:110px;min-width:0;margin:0;padding:8px 10px;
   border:1px solid var(--border);border-radius:9px;background:var(--surface-2);color:var(--text);
-  font-family:inherit;font-size:16px;line-height:1.3}
+  font-family:inherit;font-size:calc(16px * var(--uz, 1));line-height:1.3}
 @media (max-width:560px){.chat-bar .chat-selcount{flex-basis:100%}}
 </style>"""
 

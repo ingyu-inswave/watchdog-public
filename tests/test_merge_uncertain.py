@@ -201,8 +201,9 @@ def test_orphan_measured_unmerged_failed_no_repair(conn, repo, monkeypatch, note
     repairs = []
     monkeypatch.setattr(merge_worker, "launch_repair",
                         lambda *a, **kw: repairs.append(a))
-    temp = repo / ".worktrees" / "_gate-feature"
-    _sh(repo, "worktree", "add", str(temp), "feature")
+    temps = [repo / ".worktrees" / f"_{kind}-feature" for kind in ("gate", "skip", "base")]
+    for t in temps:
+        _sh(repo, "worktree", "add", "--detach", str(t), "feature")
     iid, rid, wid = _dead_worker(conn)
     merge_worker.drain(repo="edge")
     req = tracker.merge_req(conn, rid)
@@ -210,7 +211,8 @@ def test_orphan_measured_unmerged_failed_no_repair(conn, repo, monkeypatch, note
     assert "base 에 머지가 없다" in req["detail"]
     assert repairs == [], "빨강을 본 것이 아니다 — 수리 세션은 없다"
     assert tracker.setting_get(conn, merge_worker.halt_key("edge"), "") == ""
-    assert not temp.exists(), "남은 게이트 임시 워크트리를 치운다"
+    assert not any(t.exists() for t in temps), "남은 게이트 임시 워크트리를 치운다"
+    assert len(_sh(repo, "worktree", "list").splitlines()) == 1, "등록도 남지 않는다"
     w = _work(conn, wid)
     assert w["state"] == "failed" and w["result"]["settled"] == "measured"
     assert any(t.startswith("[머지 실패] feature") for t in _logs(conn, iid))

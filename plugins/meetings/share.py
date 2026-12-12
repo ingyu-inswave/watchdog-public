@@ -16,10 +16,11 @@ import time
 
 import config
 import ui
+import wdhome
 
 GMAIL_DIR = os.path.expanduser("~/.claude/tools/gmail")
 PEOPLE_PATH = os.environ.get(
-    "WATCHDOG_PEOPLE", os.path.expanduser("~/.watchdog/people.json"))
+    "WATCHDOG_PEOPLE", wdhome.path("people.json"))
 # 본인은 항상 cc — 보낸 내용이 내 편지함에도 남아 수신자 관점 확인이 된다.
 # 주소는 site.toml `[me] email`(이슈 #1051). 비면 참조를 안 넣는다.
 CC_SELF = config.ME_EMAIL

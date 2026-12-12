@@ -112,7 +112,8 @@ class FakeConsole:
 
     `.status`·`.headers`(받은 이름 그대로)·`.raw_status_line`·`.body`(JSON 이면 사전). 101 이면 `.chan`(클라이언트 쪽
     `relayproto.Channel`)과 `.key`(서명 열쇠) 가 서고, 읽기 스레드가 받은 프레임을 `.frames` 에 모은다. `silent=True` 면
-    읽기 스레드를 두지 않는다(ping 에 답하지 않는 죽은 PC).
+    읽기 스레드를 두지 않는다(ping 에 답하지 않는 죽은 PC). 101 이면 서버가 그 연결을 허브에 낼 때까지 기다린 뒤 돌아온다
+    (`_wait_served`) — 만든 바로 다음 줄에서 `relay.HUB.get` 을 봐도 된다.
 
     `serve(fn)` 은 `REQ` 마다 `fn(console, stream, req_dict)` 를 **스레드 하나씩 따로** 부른다(읽기 스레드는 그 사이 본문 프레임을
     계속 받는다). 받은 요청 본문은 `body_of(stream)`·`ended(stream)` 로 본다. `auto_window`(기본 참)면 받은 `REQ_BODY` 를
@@ -161,6 +162,7 @@ class FakeConsole:
                                            self.headers["X-Watchdog-Relay-Nonce"], self.nonce)
             if not silent:
                 threading.Thread(target=self._reader, daemon=True).start()
+            self._wait_served()
         else:
             n = int(self.headers.get("Content-Length") or 0)
             raw = b""
@@ -183,6 +185,17 @@ class FakeConsole:
                 raise AssertionError(f"머리를 다 받기 전에 끊겼다: {buf!r}")
             buf += ch
         return buf[:-4]
+
+    def _wait_served(self):
+        """서버는 101 을 다 쓴 **뒤에** `mark_upgraded` 를 부르고 `HUB.get` 은 그 전까지 None 이다. 콘솔이 101 을 본 순간은 그 틈일
+        수 있다(부하가 걸리면 열에 두세 번, 이슈 #20130). 101 을 쓰는 사이 닫힌 연결은 기다리지 않는다."""
+        cid = self.headers["X-Watchdog-Relay-Conn"]
+
+        def settled():
+            with relay.HUB._lock:
+                links = list(relay.HUB._links.values())
+            return all(ln.upgraded or ln.closed for ln in links if ln.conn_id == cid)
+        wait_until(settled, step=0.002)
 
     def _reader(self):
         try:

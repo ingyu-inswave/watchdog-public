@@ -25,7 +25,7 @@ DAY_BRIEFING = ("day-open", "day-close")
 # 목요일 잡(주간보고)과 금요일 잡(효과 측정)은 안 뜬다. 파생이 아니라 리터럴이다.
 MONDAY = ("day-open", "day-close", "mail-draft-stale", "issue-triage", "issue-steward",
           "hold-review", "pan-wake", "dispose-digest", "dispose-sample", "mail-draft-prune",
-          "retention-measure", "secretary-renew")
+          "retention-measure", "secretary-renew", "stale-sweep")
 
 
 @pytest.fixture(autouse=True)
@@ -73,9 +73,23 @@ def test_day_open_and_day_close_are_registered_as_session_jobs():
     assert batch.CATALOG["day-close"]["action"] == "session"
 
 
+def test_google_session_jobs_launch_in_the_console_repo(monkeypatch):
+    """이 플러그인의 세션 잡 셋은 관제소 일이라 관제소 저장소에서 뜬다(이슈 #20179) — 등록 표에서 관제소 저장소를 못 찾으면
+    「저장소 없음」(중립 작업 폴더)이다. 사이트 기본 저장소로 떨어지지 않는다."""
+    import config
+    import repos
+    sessions = sorted(k for k, i in ITEMS.items() if i.get("action") == "session")
+    assert sessions == ["day-close", "day-open", "weekly-report"]
+    for key in sessions:
+        assert batch.session_repo(batch.CATALOG[key]) == config.SELF_REPO[0] == "claude", key
+    monkeypatch.setattr(config, "SELF_REPO", ("", ""))
+    for key in sessions:
+        assert batch.session_repo(batch.CATALOG[key]) == repos.NO_REPO, key
+
+
 def test_day_briefing_payloads_call_the_deployed_briefing_not_the_repo_copy():
-    """세션은 `~/git/EdgeSquare` 에서 뜨지만 관제소 코드는 배포 사본에만 있다 — 저장소 사본을 부르면 그 파일이
-    거기 없다. 판 G 부터 배포본 안의 자리는 플러그인 디렉터리다. 배포 사본 자리는 `{wd_dir}` 이다(이슈 #1052)."""
+    """세션은 관제소 저장소 체크아웃(못 찾으면 중립 작업 폴더)에서 뜨고 돌릴 코드는 배포 사본에 있다 — 체크아웃의 사본을
+    부르면 배포된 것과 다를 수 있다. 판 G 부터 배포본 안의 자리는 플러그인 디렉터리다. 배포 사본 자리는 `{wd_dir}` 이다(이슈 #1052)."""
     for key in DAY_BRIEFING:
         payload = batch.CATALOG[key]["payload"]
         assert "{wd_dir}/plugins/google/briefing.py" in payload, key
@@ -158,7 +172,7 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     runners = {name: (lambda: (True, "스텁")) for name in ("issue_triage", "hold_review", "pan_wake",
                                                                  "mail_draft_stale", "dispose_digest",
                                                                  "dispose_sample", "mail_draft_prune",
-                                                                 "retention_measure", "secretary_renew")}
+                                                                 "retention_measure", "secretary_renew", "stale_sweep")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

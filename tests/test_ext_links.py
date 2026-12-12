@@ -104,18 +104,18 @@ def ext_state(monkeypatch):
     monkeypatch.setattr(ui, "HOTKEY_DEFAULTS", dict(ui.HOTKEY_DEFAULTS))
 
 
-def _link(lid="t1051", label="티", url="/t1051", hotkey="9"):
+def _link(lid="t1051", label="티", url="/t1051", hotkey="7"):
     return plugin_registry.LinkItem(lid, label, url, hotkey)
 
 
 def test_link_hotkey_clash_refused(ext_state):
     ui.add_ext_links([_link()])
     assert ui.EXT_LINKS[-1] == ("t1051", "티", "/t1051")
-    assert ui.EXT_HOTKEY_DEFAULTS["ext:t1051"] == "9"
-    assert ui.hotkeys()["ext:t1051"] == "9"
+    assert ui.EXT_HOTKEY_DEFAULTS["ext:t1051"] == "7"
+    assert ui.hotkeys()["ext:t1051"] == "7"
     ui.add_ext_links([_link()])                     # 같은 것을 다시 넣으면 건너뛴다(콘솔 두 번 import)
     assert [r[0] for r in ui.EXT_LINKS].count("t1051") == 1
-    for bad in ({"lid": "t2", "hotkey": "9"},        # 이미 든 바로가기 글자
+    for bad in ({"lid": "t2", "hotkey": "7"},        # 이미 든 바로가기 글자
                 {"lid": "t2", "hotkey": "i"},        # 화면 글자(/issues)
                 {"lid": "t1051", "hotkey": ""},      # id 겹침
                 {"lid": "t2", "hotkey": "G"},        # 허용 밖 글자
@@ -126,7 +126,7 @@ def test_link_hotkey_clash_refused(ext_state):
     with pytest.raises(ValueError, match="단축키"):
         ui.check_ext_links([_link(lid="t3", hotkey="8"), _link(lid="t4", hotkey="8")])
     # 바로가기가 쥔 글자는 플러그인 메뉴가 못 쓴다
-    item = plugin_registry.MenuItem("/issues", "/x1051", "엑스", "label", "/live", "9")
+    item = plugin_registry.MenuItem("/issues", "/x1051", "엑스", "label", "/live", "7")
     with pytest.raises(ValueError, match="단축키"):
         ui.check_menu_items([item])
 

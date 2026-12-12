@@ -166,9 +166,23 @@ def test_build_groups_and_counts(conn, monkeypatch):
     m = dm.build(conn, now=NOW)
     assert [r["id"] for r in m["queue"]] == [q]
     assert [c["head"] for c in m["chunks"]] == ["배치 게이트 빨강"] and _ids(m["chunks"][0]["rows"]) == [s1, s2, s3]
-    assert _ids(m["tidy"]) == [t] and me_hint in _ids(m["other"]) and o2 in _ids(m["other"]) and o1 not in _ids(m["other"])
-    assert m["counts"] == {"ready": 4, "tidy": 1, "other": 2, "total": 7} and m["sess"] == "ok"
+    # 담당 직접(o2)은 이슈 목록 몫이라 「그 밖」에서 걷혀 `direct` 로 센다(#20152) — 분류 제안 「내가」(me_hint)는 남는다
+    assert _ids(m["tidy"]) == [t] and me_hint in _ids(m["other"]) and o2 not in _ids(m["other"]) and o1 not in _ids(m["other"])
+    assert m["counts"] == {"ready": 4, "tidy": 1, "other": 1, "total": 6, "direct": 1} and m["sess"] == "ok"
     assert m["queue_n"] == 2 and m["archived_n"] == 0            # 위임 큐 = owner claude 대기 전부(정리 행 t 포함, today 카드와 같은 수)
+
+
+def test_other_drops_direct(conn, monkeypatch):                     # #20152 판 1 계획이 정한 것 8
+    _sessions(monkeypatch)
+    d1 = _mk(conn, "직접 하나", owner="me", web=True)
+    d2 = _mk(conn, "직접 둘", size="M", owner="me", web=True)
+    u = _mk(conn, "담당 미정 M", size="M")
+    f = _mk(conn, "가나은행 현장", owner="me", tags="기술지원", web=True)   # 기술지원은 「내가 할 일」에 안 서니 남는다
+    s = _mk(conn, "조수 창", size="M", owner="me", tags="조수", web=True)  # 조수도 같다(`flow.tab_key` 의 `sec`, 최종 리뷰 5)
+    m = dm.build(conn, now=NOW)
+    assert _ids(m["other"]) == sorted([u, f, s]) and d1 not in _ids(m["other"]) and d2 not in _ids(m["other"])
+    assert m["counts"]["direct"] == 2
+    assert m["counts"]["other"] == 3 and m["counts"]["total"] == m["counts"]["ready"] + m["counts"]["tidy"] + 3
 
 
 def test_build_excludes_stalled_open_issue(conn, monkeypatch):     # 결정 39

@@ -8,7 +8,7 @@ import next_view as nv
 import ui
 from test_decpanel_js import PW, needs_browser
 from test_diag_view import snap  # noqa: F401
-from test_diagnose import NOW, _day, _issue, _pans, _quiet, _until  # noqa: F401
+from test_diagnose import _at, _day, _issue, _pans, _quiet, _until  # noqa: F401
 from test_next_view import conn  # noqa: F401
 from test_resv_view import _win
 
@@ -119,7 +119,7 @@ def test_reservation_window_in_a_real_browser(conn, tmp_path):  # noqa: F811
     _issue(conn, state="doing", body=_pans(_until(7)))
     args = {"css": ui.CSS, "diag": ui.DIAG_JS, "js": ui.RESV_JS, "plain": line(plain), "resv": line(resv), "book": _win(conn, plain, "book"),
             "edit": edit, "edit2": _win(conn, later, "edit"), "to2": diagnose.at_text(_day(9)), "two": _win(conn, two, "edit"),
-            "held": _win(conn, _issue(conn, state="doing", body=_pans(_until(0))), "edit", now=NOW.replace(hour=9)),
+            "held": _win(conn, _issue(conn, state="doing", body=_pans(_until(0))), "edit", now=_at(9, 30)),
             "links": nv.resv_links(resv, "resv", back="/issues", cls="mi"), "week": _day(7), "past": _day(-1)}
     (tmp_path / "p.json").write_text(json.dumps(args), encoding="utf-8")
     js = tmp_path / "s.mjs"

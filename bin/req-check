@@ -120,7 +120,7 @@ def fetch_context(iid):
     """`GET /api/issues/<iid>/req-context` → (맥락 dict, 오류 한 줄)."""
     resolved = cli_token()
     if not resolved[0]:
-        return None, "토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token"
+        return None, "토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)"
     base = resolved[1].rstrip("/")
     try:
         with cli_request("req-check", f"/api/issues/{iid}/req-context", timeout=15, resolved=resolved) as r:
@@ -267,7 +267,7 @@ def record(argv):
         return 1
     resolved = cli_token()
     if not resolved[0]:
-        print("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token", file=sys.stderr)
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)", file=sys.stderr)
         return 1
     base = resolved[1].rstrip("/")
     try:

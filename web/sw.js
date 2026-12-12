@@ -26,25 +26,34 @@ var ICON = (function(){
 
 /* 알림 하나의 소리·작은 아이콘(badge)·큰 아이콘(icon)을 표지(tag)와 카드 주소 쿼리로 고른다(이슈 #20072) — 순수 함수.
    표지: `n<id>` 할 일(소리), `wd.talk.<이슈>` 내 글에 온 답(소리), `i<id>` 소리를 명시한 낱장, `wd.status` 맨 위 카드(소리 없음 — 상태는
-   주소 쿼리 `wdc=new|calm|unknown`, 안 본 할 일 수는 `wdn`). 그 밖은 지금 동작(소리, 앱 아이콘, 작은 아이콘 없음).
+   주소 쿼리 `wdc=new|calm|unknown`, 안 본 할 일 수는 `wdn`. 결정·권한 요청을 묶은 카드가 울릴 차례면 `wds=1` 이 붙어 소리를 낸다, 이슈
+   #20176). 그 밖은 소리와 앱 아이콘이다.
+   작은 아이콘은 늘 관제소 레이더다 — 상태 표시줄에는 앱 이름이 없어 그림 혼자 어디서 온 알림인지 말해야 하고, 안 주면 브라우저 그림이
+   선다(이슈 #20139). 안 본 할 일(`n<id>`, `wdc=new`)에만 점이 붙은 레이더(`-todo`)를 쓴다. 그림을 바꾸면 파일 이름도 바꾼다(하루 캐시).
    자산은 고정 이름이라 위 「해시 자산 주소를 박지 않는다」에 안 걸린다 — 이름만 적고 접두는 `B` 로 붙인다. */
 function asset(name){ return B + '/assets/' + name; }
 function look(tag, url){
   tag = String(tag || '');
-  if (/^n\d+$/.test(tag)) return {silent: false, badge: asset('badge-assignment-96.png'), icon: asset('notif-todo-192.png')};
-  if (/^wd\.talk\.\d+$/.test(tag)) return {silent: false, badge: asset('badge-forum-96.png'), icon: asset('notif-reply-192.png')};
-  if (/^i\d+$/.test(tag)) return {silent: false, badge: asset('badge-notifications-96.png'), icon: ICON};
+  if (/^n\d+$/.test(tag)) return {silent: false, badge: asset('badge-radar-todo-96.png'), icon: asset('notif-todo-192.png')};
+  if (/^wd\.talk\.\d+$/.test(tag)) return {silent: false, badge: asset('badge-radar-96.png'), icon: asset('notif-reply-192.png')};
+  if (/^i\d+$/.test(tag)) return {silent: false, badge: asset('badge-radar-96.png'), icon: ICON};
   if (tag === STATUS) {
     var q = null;
     try { q = new URL(String(url || ''), self.location.origin).searchParams; } catch (e) { q = null; }
     var st = q ? q.get('wdc') : '', n = q ? parseInt(q.get('wdn') || '', 10) : NaN;
-    if (st === 'new') return {silent: true, badge: asset('badge-assignment-96.png'),
+    if (st === 'new') return {silent: !(q && q.get('wds') === '1'), badge: asset('badge-radar-todo-96.png'),
       icon: n >= 1 ? asset('notif-count-' + (n > 9 ? '9plus' : n) + '-192.png') : ICON};
-    if (st === 'calm') return {silent: true, badge: asset('badge-check_circle_outline-96.png'), icon: asset('notif-calm-192.png')};
-    if (st === 'unknown') return {silent: true, badge: asset('badge-sync-96.png'), icon: asset('notif-unknown-192.png')};
-    return {silent: true, badge: '', icon: ICON};
+    if (st === 'calm') return {silent: true, badge: asset('badge-radar-96.png'), icon: asset('notif-calm-192.png')};
+    if (st === 'unknown') return {silent: true, badge: asset('badge-radar-96.png'), icon: asset('notif-unknown-192.png')};
+    return {silent: true, badge: asset('badge-radar-96.png'), icon: ICON};
   }
-  return {silent: false, badge: '', icon: ICON};
+  if (tag === ACCT) {
+    /* 한도 알림 카드(이슈 #20290) — 소리 차례(`acct_limit` + 소리 표지)·자동 전환 실패만 주소 쿼리 `wds=1`, 표지 없는 고쳐 쓰기는 조용히(`plugins/webpush/wpsend.py`) */
+    var aq = null;
+    try { aq = new URL(String(url || ''), self.location.origin).searchParams; } catch (e) { aq = null; }
+    return {silent: !(aq && aq.get('wds') === '1'), badge: asset('badge-radar-96.png'), icon: ICON};
+  }
+  return {silent: false, badge: asset('badge-radar-96.png'), icon: ICON};
 }
 
 /* 갈 곳 없는 알림이 여는 주소 — 고른 첫 화면(이슈 #20025). 워커가 연 이동은 앱 안 링크와 머리가 같아 서버가 못 가르므로 표지를 단다 */
@@ -93,6 +102,8 @@ self.addEventListener('message', function(event){
 
 /* 맨 위 카드의 고정 표지 — `plugins/webpush/wpsend.py` 의 STATUS_TAG 와 같은 값 */
 var STATUS = 'wd.status';
+/* 한도 알림 카드의 고정 표지 — `notify.ACCT_TAG` 와 같은 값. 한 판에 카드 하나를 고쳐 쓴다 */
+var ACCT = 'wd.acct';
 
 /* 발송 번호(시각 순 정수 글)가 b 보다 뒤인가 — 19자리라 숫자로 못 바꾼다 */
 function later(a, b){ return a.length !== b.length ? a.length > b.length : a > b; }
@@ -126,8 +137,8 @@ async function onPush(event){
   if (lk.icon) opts.icon = lk.icon;
   if (lk.badge) opts.badge = lk.badge;
   if (lk.silent) opts.silent = true;
-  /* 같은 표지로 바꿔 낀 할 일·답도 소리가 나야 한다 — tag 가 있을 때만 쓸 수 있다 */
-  else if (opts.tag && (/^n\d+$/.test(opts.tag) || /^wd\.talk\.\d+$/.test(opts.tag))) opts.renotify = true;
+  /* 같은 표지로 바꿔 낀 할 일·답·울리는 맨 위 카드·한도 카드도 소리가 나야 한다 — tag 가 있을 때만 쓸 수 있다 */
+  else if (opts.tag && (/^n\d+$/.test(opts.tag) || /^wd\.talk\.\d+$/.test(opts.tag) || opts.tag === STATUS || opts.tag === ACCT)) opts.renotify = true;
   var title = typeof data.title === 'string' && data.title ? data.title : '관제소';
   if (opts.tag === STATUS) {
     try {
@@ -177,13 +188,14 @@ function inside(u){ return u.origin === self.location.origin && (u.pathname + '/
 
 /* 연다(이슈 #20043) — 마지막으로 보던 관제소 창(`lastWin`, iframe 은 뺀다)을 앞으로 가져와 그 위에 덮는다. 보던 화면은 안 바뀐다.
    덮지 못하는 화면이면 그 창을 옮기고 `wd-moved` 로 알린다(`web/noteback.js` 가 「보던 화면으로」를 낸다). 창이 없거나 막히거나 다른
-   출처 주소면 새 창이다. 건네기가 앞으로 가져오기보다 먼저다 — 앞에 온 화면이 스스로 다시 받기(`web/fresh.js`) 전에 판이 선다. */
+   출처 주소면 새 창이다. 건네기가 앞으로 가져오기보다 먼저다 — 앞에 온 화면이 스스로 다시 받기(`web/fresh.js`) 전에 판이 선다.
+   따로 창(`chrome=0`, 이슈 #20297)은 고르지 않는다 — 후보가 따로 창뿐이면 새 창이다. */
 async function openUrl(url){
   var target = new URL(url || home(), self.location.origin), win = null, id = '';
   if (inside(target)) {
     var wins = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
     id = await seenId();
-    win = lastWin(wins.filter(function(w){ return w.frameType !== 'nested' && inside(new URL(w.url)); }), id);
+    win = lastWin(wins.filter(function(w){ var u = new URL(w.url); return w.frameType !== 'nested' && inside(u) && u.searchParams.get('chrome') !== '0'; }), id);
   }
   if (win) {
     var wait = target.href === home() ? null : over(win, target.href), ms = win.id === id ? KNOWN_MS : OVER_MS;
@@ -205,6 +217,7 @@ async function tapped(n, url){
   try { await openUrl(url); }
   catch (e) {
     await self.registration.showNotification(n.title || '관제소', {body: n.body || '', data: n.data, tag: n.tag || '', icon: n.icon || '',
+      badge: look(n.tag, (n.data || {}).url).badge,
       actions: n.actions || [], silent: true});
   }
 }

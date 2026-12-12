@@ -177,3 +177,51 @@
   });
   inp.form&&inp.form.addEventListener('submit',function(e){e.preventDefault();clearTimeout(timer);go(true);});
 })();
+
+/* 코드 상자 가장자리 그림자(이슈 #20317 판단 35, CSS `.edge-r`) — 가로로 굴리는 코드 상자의 오른쪽에 더 있으면 `.edge-r` 과 굴린
+   거리 `--edge-x` 를 달고, 끝까지 밀면 뗀다. 굴림(잡는 단계에서 상자의 scroll)·창 크기·상자 크기(글자 크기를 바꾸면 줄 높이가 바뀐다)·
+   새로 붙은 상자(조각 바꿔 끼우기·대화 흐름)에 다시 잰다. 상자 안 글이 바뀌어도 그 상자를 다시 잰다. 모든 화면에 실린다 — 상자가
+   없으면 아무것도 안 한다. 다는 것은 클래스와 상자 인라인 변수 하나뿐이라 지켜보는 갈래(childList·characterData)에 다시 걸리지 않는다. */
+(function(){
+  if(typeof window==='undefined'||!document.documentElement)return;   /* 문서 없는 시험 대역 */
+  var SEL='.code,.diff,.diff.side .dl,.diff.side .dr,.md pre';
+  var seen=typeof WeakSet==='function'?new WeakSet():null,ro=null,todo=[],all=false,queued=false;
+  /* 값이 그대로면 쓰지 않는다 — 큰 파일을 그리는 동안 같은 상자가 한 프레임에 수천 번 들어와도 스타일을 다시 셈하게 하지 않는다 */
+  function mark(el){
+    var more=el.scrollLeft+el.clientWidth<el.scrollWidth-1,x=more?el.scrollLeft+'px':'';
+    if(el.style.getPropertyValue('--edge-x')!==x){if(x)el.style.setProperty('--edge-x',x);else el.style.removeProperty('--edge-x');}
+    if(more!==el.classList.contains('edge-r'))el.classList.toggle('edge-r',more);
+    if(ro&&seen&&!seen.has(el)){seen.add(el);ro.observe(el);}
+  }
+  function flush(){
+    queued=false;
+    var list=all?document.querySelectorAll(SEL):todo,done=[];all=false;todo=[];
+    for(var i=0;i<list.length;i++){if(done.indexOf(list[i])<0){done.push(list[i]);mark(list[i]);}}
+  }
+  function later(el){
+    if(el)todo.push(el);else all=true;
+    if(queued)return;queued=true;
+    (window.requestAnimationFrame||setTimeout)(flush);
+  }
+  if(typeof ResizeObserver==='function')ro=new ResizeObserver(function(es){for(var i=0;i<es.length;i++)later(es[i].target);});
+  document.addEventListener('scroll',function(e){
+    var t=e.target;if(t&&t.nodeType===1&&t.matches(SEL))mark(t);
+  },true);
+  window.addEventListener('resize',function(){later(null);});
+  window.addEventListener('load',function(){later(null);});
+  if(typeof MutationObserver==='function'){
+    new MutationObserver(function(ms){
+      for(var i=0;i<ms.length;i++){
+        var m=ms[i],t=m.target.nodeType===1?m.target:m.target.parentElement,box=t&&t.closest?t.closest(SEL):null;
+        if(box)later(box);
+        for(var j=0;j<m.addedNodes.length;j++){
+          var n=m.addedNodes[j];if(n.nodeType!==1)continue;
+          if(n.matches(SEL))later(n);
+          var inner=n.querySelectorAll(SEL);for(var k=0;k<inner.length;k++)later(inner[k]);
+        }
+      }
+    }).observe(document.documentElement,{childList:true,subtree:true,characterData:true});
+  }
+  window.wdCodeEdge=mark;
+  later(null);
+})();

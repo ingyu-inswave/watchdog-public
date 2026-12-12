@@ -47,3 +47,23 @@ def test_load_non_object_json_returns_empty(tmp_path):
     for body in ('["a"]', "3", '"x"', "null"):
         p.write_text(body)
         assert state.load(str(p)) == {}, body
+
+
+def test_confirm_needs_two_same_observations():
+    st = {}
+    assert state.confirm(st, "pc_up:a", False) is None
+    assert state.confirm(st, "pc_up:a", False) is False
+    assert state.confirm(st, "pc_up:a", True) is None          # 한 번 바뀐 관찰은 아직이다
+    assert state.confirm(st, "pc_up:a", False) is None          # 엎치락뒤치락은 셈을 새로 연다
+    assert state.confirm(st, "pc_up:a", False) is False
+    state.forget(st, ["pc_up:a"])
+    assert "pc_up:a" not in st["_streak"]
+
+
+def test_forget_drops_transition_and_streak_cells():
+    st = {"pc_up:a": {"status": "fail", "since": 1}, "keep": {"status": "ok", "since": 1}}
+    state.confirm(st, "pc_up:a", False)
+    state.confirm(st, "keep", True)
+    state.forget(st, ["pc_up:a", "never-there"])
+    assert "pc_up:a" not in st and "pc_up:a" not in st["_streak"]
+    assert "keep" in st and "keep" in st["_streak"]

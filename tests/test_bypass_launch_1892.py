@@ -73,7 +73,7 @@ def test_auto_launch_from_commit_row_uses_setting(monkeypatch, tmp_path):
     _set(**{"launch.skip_perms": "1"})
     conn = tracker.connect()
     launch_from_registry(monkeypatch, conn, tmp_path)
-    iid = tracker.create(conn, "후속", size="S")
+    iid = tracker.create(conn, "후속", size="S", tags="repo:edge")  # 꼬리표 없는 이슈는 「안 정함」(이슈 #20179 판 2)
     conn.close()
     captured = {}
     _capture(monkeypatch, captured)

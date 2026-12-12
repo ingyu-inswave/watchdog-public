@@ -184,7 +184,7 @@ def test_followup_tail_never_says_human_launches():
             assert "자동으로 뜬다" in tail, (auto, sc)
 
 
-# ── 「지금」 화면 사슬 꼬리 ───────────────────────────────────────────────
+# ── 「끝나면 →」 사슬 꼬리(이슈 흐름·머지 띠, 옛 「지금」 화면) ──────────────────
 
 def test_next_pans_follow_and_tail_words():
     conn = tracker.connect()

@@ -631,7 +631,7 @@ def test_without_fake_switch_start_goes_to_github(run, monkeypatch, tmp_path):
     assert code == 302 and r.getheader("Location") == "/login?err=github"
 
 
-# ── 사외 길 허용(이슈 #2294 판 F 작업 6) ───────────────────────────────
+# ── 도메인으로 열기 허용(이슈 #2294 판 F 작업 6) ───────────────────────────────
 
 import os
 import re
@@ -663,10 +663,10 @@ def _hub_info(run):
 def test_token_rows_show_grant_button_and_confirm(rrun):
     me = rrun.login(rrun.alice)
     code, _, text = me.get("/token")
-    assert code == 200 and "사외 길 허용" in text and 'action="/token/relay/ask"' in text and "거두기" not in text
+    assert code == 200 and "도메인으로 열기 허용" in text and 'action="/token/relay/ask"' in text and "거두기" not in text
     code, _, confirm = me.post("/token/relay/ask", {"token_id": str(rrun.tid_a)})
     assert code == 200
-    assert "타워" in confirm and "PC 의 콘솔을 사외에서" in confirm and "/c/alice/" in confirm
+    assert "타워" in confirm and "PC 의 콘솔을 <code>" in confirm and "/c/alice/" in confirm
     assert 'action="/token/relay/grant"' in confirm and f'name="token_id" value="{rrun.tid_a}"' in confirm
     assert rrun.grant_rows() == []                # 확인 화면은 쓰지 않는다
 
@@ -678,7 +678,7 @@ def test_grant_writes_row_and_log(rrun):
     assert rrun.grant_rows() == [{"user_id": rrun.alice, "token_id": rrun.tid_a}]
     assert _relay_log().count("alice grant 타워") == n + 1
     _, _, text = me.get("/token")
-    assert "사외 길 허용됨" in text and 'action="/token/relay/revoke"' in text and "거두기" in text
+    assert "도메인으로 열기 허용됨" in text and 'action="/token/relay/revoke"' in text and "거두기" in text
     assert rrun.conn.execute("SELECT COUNT(*) FROM team_change").fetchone()[0] == 0     # 일지 행 없음
 
 
@@ -746,7 +746,7 @@ def test_root_relay_line_three_states(rrun):
     assert "허용 안 함 — " in text and 'href="/token"' in text
     me.post("/token/relay/grant", {"token_id": str(rrun.tid_a)})
     _, _, text = me.get("/")
-    assert "허용됨(타워), 콘솔이 켜지 않음" in text and "열기" not in text
+    assert "허용됨(타워), 콘솔이 켜지 않음" in text and "열기</a>" not in text
     console = rrun.console(rrun.tok_a)
     assert console.status == 101 and wait_until(lambda: _hub_info(rrun))
     _, _, text = me.get(portal.ADMIN_HOME)
@@ -780,7 +780,7 @@ def test_root_stays_with_reason_after_link_is_gone(rrun):
     assert code == 200 and "허용 안 함" in text
     assert me.post("/settings", {"key": "relay.enabled", "value": "0"})[0] == 303
     code, _, text = me.get("/")
-    assert code == 200 and "서버의 사외 길이 꺼져 있음" in text
+    assert code == 200 and "팀 서버의 「도메인으로 열기」가 꺼져 있음" in text
 
 
 def test_admin_home_never_bounces_and_header_points_there(rrun):
@@ -942,7 +942,7 @@ def test_person_admin_rejects_bad_forms(run, form, code):
 def test_member_relay_line_points_at_admin_not_settings(run):
     people_srv.set_admin(run.conn, run.alice, True)
     text = run.login(run.bob).get("/")[2]
-    assert "사외 길이 꺼져 있음 — 관리자(alice)가 켠다" in text
+    assert "「도메인으로 열기」가 꺼져 있음 — 관리자(alice)가 켠다" in text
 
 
 def test_member_root_still_goes_to_linked_console(rrun):

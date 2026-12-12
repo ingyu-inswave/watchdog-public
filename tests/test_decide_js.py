@@ -87,7 +87,7 @@ function boot(src, opts){
   new Function('window', 'document', 'navigator', 'location', 'sessionStorage', 'setTimeout', 'clearTimeout',
                'setInterval', 'clearInterval', 'fetch', 'FormData', 'URLSearchParams', src)(
     win, doc, nav, loc, ss, st, ct, si, ct, fetch, FD, USP);
-  W.doc = doc; W.win = win; W.card = card; W.form = form; W.rows = rows; W.single = single;
+  W.doc = doc; W.win = win; W.loc = loc; W.card = card; W.form = form; W.rows = rows; W.single = single;
   W.emit = function(el, type, ev){
     ev = ev || {}; ev.defaultPrevented = false; ev.preventDefault = function(){ ev.defaultPrevented = true; };
     (el.listeners[type] || []).forEach(function(f){ f(ev); }); return ev;
@@ -377,3 +377,34 @@ def test_restored_hidden_page_reloads_at_quarter_second():
       w.emit(w.win, 'pageshow', {persisted: true}); var before = w.reloads;
       w.fire(); return [before, w.reloads];""")
     assert r == [0, 1]
+
+
+def test_decide_pageshow_steps_aside():
+    """셸 신선도(web/fresh.js)가 되살아난 화면을 받을 수 있으면(화면 받기 `wdFresh.refresh` 나 뿌리 `[data-fresh-root]`)
+    decide.js 는 문서를 다시 싣지 않고 비켜선다 — 그 둘이 없을 때만 지금처럼 다시 싣는다(이슈 #20200 판 1)."""
+    r = _run("""
+      var out = {};
+      function shown(w){ w.emit(w.win, 'pageshow', {persisted: true}); w.fire(); return w.reloads; }
+      var a = boot(SRC); a.win.wdFresh = {refresh: function(){}}; out.refresh = shown(a);
+      W.reloads = 0; W.timers = [];
+      var b = boot(SRC); b.win.wdFresh = {};
+      b.doc.querySelector = function(s){ return s === '[data-fresh-root]' ? new El('DIV') : null; }; out.root = shown(b);
+      W.reloads = 0; W.timers = [];
+      var c = boot(SRC); c.doc.querySelector = function(s){ return s === '[data-fresh-root]' ? new El('DIV') : null; };
+      out.rootNoFresh = shown(c);
+      W.reloads = 0; W.timers = [];
+      var d = boot(SRC); d.win.wdFresh = {}; out.neither = shown(d);
+      return out;""")
+    assert r == {"refresh": 0, "root": 0, "rootNoFresh": 1, "neither": 1}
+
+
+def test_decide_reopens_hash_decision_after_regrow():
+    """뿌리를 간 뒤(`wd:regrown`)에도 주소 조각 `#d<번호>` 의 결정 접이를 다시 편다 — 다시 싣던 때와 같다."""
+    r = _run("""
+      var w = boot(SRC), det = new El('DETAILS'), row = new El('DIV');
+      row.sel['details.more'] = det; det.open = false;
+      w.doc.getElementById = function(id){ return id === 'd12' ? row : null; };
+      w.loc.hash = '#d12';
+      w.emit(w.doc, 'wd:regrown', {detail: {sel: '[data-fresh-root]'}});
+      return det.open;""")
+    assert r is True

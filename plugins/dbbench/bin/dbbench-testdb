@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""DB 작업대 엔진 통합 시험용 컨테이너 여섯(이슈 #20183 설계 10.2) — 띄우기·내리기·접속정보 파일.
+
+    dbbench-testdb up [엔진…] [--out 파일]   컨테이너를 띄우고(기본 여섯) 준비될 때까지 기다린 뒤 접속정보 파일을 쓴다
+    dbbench-testdb down [--out 파일]          `dbbench-it-<엔진>` 여섯 이름의 컨테이너만 지우고 파일에서 그 칸을 뺀다
+    dbbench-testdb json [--out 파일]          접속정보 파일 자리를 찍는다(없으면 rc 1)
+    dbbench-testdb seed-demo [--out 파일]     postgresql 컨테이너에 화면 캡처용 표 `dbb_demo` 5행을 만든다
+
+사람이나 controller 세션이 돌린다 — 관제소 시험 레인과 구현 subagent 는 부르지 않는다.
+비밀번호는 `up` 마다 새로 짓고 argv 에 싣지 않는다. 환경 변수는 0600 임시 env 파일(`--env-file`)로 넘기고 `docker run` 뒤 지운다.
+접속정보 파일(기본 `$XDG_RUNTIME_DIR/dbbench-it/conns.json`, 폴더 0700·파일 0600)은 저장소 밖이다. 꼴은
+`{"<엔진>": {"engine", "host", "port", "database", "user", "secret", "schema"}}` 이고 `dbbench-integ` 가 읽는다.
+이미 있는 컨테이너는 덮지 않고 건너뛴다(그 엔진 칸은 파일에 있던 것을 그대로 둔다).
+"""
+import argparse
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PLUGIN)
+sys.path.insert(0, os.path.dirname(os.path.dirname(PLUGIN)))     # 관제소 루트
+
+import dbb_drivers  # noqa: E402
+import dbb_store  # noqa: E402
+
+ENGINES = ("oracle", "mariadb", "mysql", "postgresql", "mssql", "db2")
+PREFIX = "dbbench-it-"
+HOST = "127.0.0.1"
+READY_LIMIT_S = 15 * 60          # 엔진마다 준비를 기다리는 상한(db2 가 가장 길다)
+POLL_S = 3
+SETUP_TIMEOUT_S = 600
+
+# 이미지는 다이제스트로 고정한다. env 는 (이름, 값) 고정 칸, secret_env 는 비밀번호를 받는 이름들.
+# ready 는 ("log", 한 줄에 모두 든 글들) 또는 ("exec", 컨테이너 안 명령 — rc 0 이면 준비됨).
+SPECS = {
+    "oracle": {
+        "image": "gvenzl/oracle-free:23-slim-faststart@sha256:f5ff19033860d662c821cb04eb10483fa94f14f78eae252d054291ea07028093",
+        "cport": 1521, "hport": 25311, "database": "FREEPDB1", "user": "system", "schema": "SYSTEM",
+        "env": (), "secret_env": ("ORACLE_PASSWORD",),
+        "ready": ("log", ("DATABASE IS READY TO USE!",)), "privileged": False,
+    },
+    "mariadb": {
+        "image": "mariadb:11@sha256:efb4959ef2c835cd735dbc388eb9ad6aab0c78dd64febcd51bc17481111890c4",
+        "cport": 3306, "hport": 25312, "database": "dbbit", "user": "root", "schema": "dbbit",
+        "env": (("MARIADB_DATABASE", "dbbit"),), "secret_env": ("MARIADB_ROOT_PASSWORD",),
+        "ready": ("exec", ("healthcheck.sh", "--connect", "--innodb_initialized")), "privileged": False,
+    },
+    "mysql": {
+        "image": "mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378",
+        "cport": 3306, "hport": 25313, "database": "dbbit", "user": "root", "schema": "dbbit",
+        "env": (("MYSQL_DATABASE", "dbbit"),), "secret_env": ("MYSQL_ROOT_PASSWORD",),
+        # 초기화 중 임시 서버도 「ready for connections」 를 찍는다(port: 0) — 진짜 서버 줄만 센다
+        "ready": ("log", ("ready for connections", "port: 3306")), "privileged": False,
+    },
+    "postgresql": {
+        "image": "postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea",
+        "cport": 5432, "hport": 25314, "database": "dbbit", "user": "postgres", "schema": "public",
+        "env": (("POSTGRES_DB", "dbbit"),), "secret_env": ("POSTGRES_PASSWORD",),
+        # 초기화 중 임시 서버는 유닉스 소켓만 연다 — TCP 로 물어야 진짜 서버가 떴는지 안다
+        "ready": ("exec", ("pg_isready", "-h", "127.0.0.1", "-U", "postgres")), "privileged": False,
+    },
+    "mssql": {
+        "image": "mcr.microsoft.com/mssql/server:2022-latest@sha256:cf8f0ab2ebe61feec2eed2629061a07d247f791c2a8ddda74a4ac9f06a291718",
+        "cport": 1433, "hport": 25315, "database": "master", "user": "sa", "schema": "dbo",
+        "env": (("ACCEPT_EULA", "Y"),), "secret_env": ("MSSQL_SA_PASSWORD",),
+        "ready": ("log", ("SQL Server is now ready for client connections",)), "privileged": False,
+    },
+    "db2": {
+        "image": "icr.io/db2_community/db2:11.5.8.0@sha256:9002c04b6c0f11e72531b6bb72f33119aaf25f965afb29d8951cfb4a2f5d715c",
+        "cport": 50000, "hport": 25316, "database": "DBBIT", "user": "db2inst1", "schema": "DB2INST1",
+        "env": (("LICENSE", "accept"), ("DBNAME", "DBBIT")), "secret_env": ("DB2INST1_PASSWORD",),
+        "ready": ("log", ("Setup has completed",)), "privileged": True,
+    },
+}
+
+DEMO_SQL = (
+    "DROP TABLE IF EXISTS dbb_demo",
+    "CREATE TABLE dbb_demo (id int primary key, name varchar(50), created date)",
+    "INSERT INTO dbb_demo (id, name, created) VALUES "
+    "(1, '첫째 거래처', DATE '2026-12-01'), (2, '둘째 거래처', DATE '2026-12-02'), "
+    "(3, '셋째 거래처', DATE '2026-12-03'), (4, '넷째 거래처', DATE '2026-12-04'), "
+    "(5, '다섯째 거래처', DATE '2026-12-05')",
+)
+
+
+class TestDbError(Exception):
+    """사람이 읽을 글 — 명령이 rc 1 로 끝난다."""
+
+
+# ---------------------------------------------------------------- 순수 조각
+
+def name_of(engine: str) -> str:
+    return PREFIX + engine
+
+
+def new_secret() -> str:
+    """MSSQL 복잡도(대·소문자·숫자·기호)를 늘 채운다."""
+    return "Dbb" + secrets.token_urlsafe(12) + "9!"
+
+
+def default_out(env=None) -> str:
+    e = os.environ if env is None else env
+    run_dir = e.get("XDG_RUNTIME_DIR") or ""
+    if not run_dir:
+        raise TestDbError("XDG_RUNTIME_DIR 가 비었다 — --out 으로 접속정보 파일 자리를 준다")
+    return os.path.join(run_dir, "dbbench-it", "conns.json")
+
+
+def env_pairs(engine: str, secret: str) -> list:
+    spec = SPECS[engine]
+    return list(spec["env"]) + [(name, secret) for name in spec["secret_env"]]
+
+
+def write_env_file(path: str, pairs) -> None:
+    """`--env-file` 꼴(줄마다 이름=값)을 0600 으로 쓴다. 값에 줄바꿈이 들면 거절한다(env 파일은 줄 단위다)."""
+    for name, value in pairs:
+        if "\n" in value or "\r" in value:
+            raise TestDbError(f"{name} 값에 줄바꿈이 들었다")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        for name, value in pairs:
+            f.write(f"{name}={value}\n")
+
+
+def conn_info(engine: str, secret: str) -> dict:
+    spec = SPECS[engine]
+    return {"engine": engine, "host": HOST, "port": spec["hport"], "database": spec["database"],
+            "user": spec["user"], "secret": secret, "schema": spec["schema"]}
+
+
+def run_argv(engine: str, env_file: str) -> list:
+    spec = SPECS[engine]
+    argv = ["docker", "run", "-d", "--name", name_of(engine),
+            "-p", f"{HOST}:{spec['hport']}:{spec['cport']}", "--env-file", env_file]
+    if spec["privileged"]:
+        argv.append("--privileged")
+    return argv + [spec["image"]]
+
+
+def log_ready(engine: str, text: str) -> bool:
+    kind, needles = SPECS[engine]["ready"]
+    if kind != "log":
+        return False
+    return any(all(n in line for n in needles) for line in text.splitlines())
+
+
+def down_targets(names) -> list:
+    """있는 컨테이너 이름 가운데 지울 것 — 이 여섯 이름뿐이다(같은 접두의 다른 이름도 건드리지 않는다)."""
+    ours = {name_of(e) for e in ENGINES}
+    return sorted(n for n in names if n in ours)
+
+
+def read_conns(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise TestDbError(f"접속정보 파일을 못 읽었다 — {path}") from e
+    if not isinstance(data, dict):
+        raise TestDbError(f"접속정보 파일 꼴이 아니다 — {path}")
+    return data
+
+
+def write_conns(path: str, data: dict) -> None:
+    """폴더 0700(열려 있으면 좁힌다)·파일 0600 으로, 임시 파일 → `os.replace`."""
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if os.stat(d).st_mode & 0o077:
+        os.chmod(d, 0o700)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def scrub_all(text: str, secrets_) -> str:
+    for s in secrets_:
+        text = dbb_store.scrub(text, s)
+    return text
+
+
+# ---------------------------------------------------------------- docker
+
+def _docker(run, *args, check=False):
+    try:
+        p = run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise TestDbError(f"docker 를 부르지 못했다 ({e})") from None
+    if check and p.returncode != 0:
+        raise TestDbError(f"docker {args[0]} 실패(rc={p.returncode}): {(p.stderr or '').strip()[-500:]}")
+    return p
+
+
+def existing_names(run) -> set:
+    p = _docker(run, "ps", "-a", "--format", "{{.Names}}", check=True)
+    return {line.strip() for line in (p.stdout or "").splitlines() if line.strip()}
+
+
+def start(engine: str, secret: str, run) -> None:
+    tmp = tempfile.mkdtemp(prefix="dbbench-it-env-")
+    try:
+        env_file = os.path.join(tmp, "env")
+        write_env_file(env_file, env_pairs(engine, secret))
+        p = _docker(run, *run_argv(engine, env_file)[1:])
+        if p.returncode != 0:
+            raise TestDbError(f"{engine}: docker run 실패(rc={p.returncode}): "
+                              f"{scrub_all((p.stderr or '').strip()[-500:], [secret])}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _logs(engine: str, run) -> str:
+    p = _docker(run, "logs", name_of(engine))
+    return (p.stdout or "") + (p.stderr or "")
+
+
+def is_ready(engine: str, run) -> bool:
+    kind, arg = SPECS[engine]["ready"]
+    if kind == "log":
+        return log_ready(engine, _logs(engine, run))
+    return _docker(run, "exec", name_of(engine), *arg).returncode == 0
+
+
+def running(engine: str, run) -> bool:
+    p = _docker(run, "inspect", "-f", "{{.State.Running}}", name_of(engine))
+    return p.returncode == 0 and (p.stdout or "").strip() == "true"
+
+
+def wait_ready(engine: str, secret: str, run, *, sleep=time.sleep, clock=time.monotonic,
+               limit_s=READY_LIMIT_S, poll_s=POLL_S) -> str:
+    """준비되면 빈 글, 아니면 까닭(컨테이너가 멈췄으면 로그 끝 줄을 비밀번호를 가려 붙인다)."""
+    t0 = clock()
+    while True:
+        if is_ready(engine, run):
+            return ""
+        if not running(engine, run):
+            tail = "\n".join(_logs(engine, run).splitlines()[-15:])
+            return f"컨테이너가 멈췄다 — 로그 끝:\n{scrub_all(tail, [secret])}"
+        if clock() - t0 >= limit_s:
+            return f"{limit_s // 60}분 안에 준비되지 않았다"
+        sleep(poll_s)
+
+
+# ---------------------------------------------------------------- 명령
+
+def cmd_up(engines, out: str, *, run=subprocess.run, sleep=time.sleep, clock=time.monotonic, say=print) -> int:
+    conns = read_conns(out)
+    have = existing_names(run)
+    started = {}
+    bad = []
+    for e in engines:
+        if name_of(e) in have:
+            if e in conns:
+                say(f"{e}: 컨테이너 {name_of(e)} 가 이미 있다 — 건너뛴다(파일의 접속정보를 그대로 둔다)")
+            else:
+                bad.append(e)
+                say(f"{e}: 컨테이너 {name_of(e)} 가 이미 있는데 파일에 접속정보가 없다 — 건너뛴다. "
+                    f"쓰려면 down 뒤 다시 up 한다")
+            continue
+        secret = new_secret()
+        try:
+            start(e, secret, run)
+        except TestDbError as err:           # 한 엔진이 못 떠도 이미 띄운 엔진의 접속정보는 남겨야 한다
+            bad.append(e)
+            say(str(err))
+            continue
+        started[e] = secret
+        conns[e] = conn_info(e, secret)
+        write_conns(out, conns)                  # 비밀번호는 지금만 안다 — 기다림(db2 는 15분까지) 전에 남긴다
+        say(f"{e}: 띄웠다 — {HOST}:{SPECS[e]['hport']}")
+    if not started:
+        write_conns(out, conns)
+    for e, secret in started.items():
+        t0 = clock()
+        why = wait_ready(e, secret, run, sleep=sleep, clock=clock)
+        if why:
+            bad.append(e)
+            say(f"{e}: 준비 안 됨 — {why}")
+        else:
+            say(f"{e}: 준비됨({int(clock() - t0)}초)")   # 준비가 안 돼도 칸은 남는다 — 늦게 준비되면 그대로 쓴다
+    say(f"접속정보: {out}")
+    if bad:
+        say(f"못 쓰는 엔진: {', '.join(bad)} — 띄운 컨테이너는 남겨 두었다(로그는 docker logs {PREFIX}<엔진>)")
+        return 1
+    return 0
+
+
+def cmd_down(out: str, *, run=subprocess.run, say=print) -> int:
+    targets = down_targets(existing_names(run))
+    rc = 0
+    gone = []
+    for n in targets:
+        p = _docker(run, "rm", "-f", n)
+        if p.returncode == 0:
+            gone.append(n[len(PREFIX):])
+            say(f"지웠다: {n}")
+        else:
+            rc = 1
+            say(f"못 지웠다: {n} (rc={p.returncode}) {(p.stderr or '').strip()[-300:]}")
+    if not targets:
+        say("지울 컨테이너가 없다")
+    conns = read_conns(out)
+    if conns:
+        for e in gone:
+            conns.pop(e, None)
+        if conns:
+            write_conns(out, conns)
+        else:
+            os.unlink(out)
+    return rc
+
+
+def _site_java() -> str:
+    try:
+        import sitecfg
+        v = sitecfg.section("dbbench").get("java", "")
+        return v if isinstance(v, str) else ""
+    except Exception:       # 사이트 설정이 없거나 깨졌어도 명령은 돈다
+        return ""
+
+
+def bridge_conn_of(info: dict) -> dict:
+    """접속정보 칸 → 다리·`DbItSetup` 이 받는 연결 꼴(작업대 API 와 같은 URL)."""
+    row = {"engine": info["engine"], "host": info["host"], "port": int(info["port"]),
+           "database": info.get("database") or "", "user": info.get("user") or "", "options": "", "url_mode": False}
+    return dbb_store.bridge_conn(row, info.get("secret") or "")
+
+
+def run_setup(conn: dict, sql, *, run=subprocess.run, timeout=SETUP_TIMEOUT_S):
+    """`DbItSetup` 으로 준비 문장을 차례로 돌린다 → (ok, 글). 비밀번호는 stdin 으로만 가고 글에서 가린다."""
+    java = dbb_drivers.find_java(site_java=_site_java())
+    if not java:
+        return False, "JDK 17 이상을 못 찾았다"
+    line = json.dumps({"conn": conn, "sql": list(sql)}, ensure_ascii=False) + "\n"
+    try:
+        p = run([java, "-Dfile.encoding=UTF-8", "-cp", dbb_drivers.classpath(), "DbItSetup"],
+                input=line.encode("utf-8"), capture_output=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, f"DbItSetup 을 돌리지 못했다 ({type(e).__name__})"
+    lines = (p.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+    try:
+        r = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        return False, f"DbItSetup 답을 못 읽었다(rc={p.returncode})"
+    if isinstance(r, dict) and r.get("ok") is True:
+        return True, ""
+    msg = str(r.get("message") if isinstance(r, dict) else r)
+    return False, dbb_store.scrub(msg, conn.get("secret") or "")
+
+
+def cmd_seed_demo(out: str, *, say=print) -> int:
+    info = read_conns(out).get("postgresql")
+    if not info:
+        raise TestDbError(f"접속정보 파일에 postgresql 칸이 없다 — {out}. 먼저 up postgresql")
+    problem = dbb_drivers.bridge_problem(site_java=_site_java(), engines=("postgresql",))
+    if problem:
+        raise TestDbError(problem)
+    ok, msg = run_setup(bridge_conn_of(info), DEMO_SQL)
+    if not ok:
+        raise TestDbError(f"dbb_demo 를 만들지 못했다: {msg}")
+    say(f"dbb_demo 5행을 만들었다 — postgresql {info['host']}:{info['port']}/{info['database']}")
+    return 0
+
+
+def parse(argv=None):
+    ap = argparse.ArgumentParser(prog="dbbench-testdb", description="DB 작업대 엔진 통합 시험용 컨테이너")
+    ap.add_argument("cmd", choices=("up", "down", "json", "seed-demo"))
+    ap.add_argument("engines", nargs="*", help="up 만 — 기본 여섯: " + " ".join(ENGINES))
+    ap.add_argument("--out", default="", help="접속정보 파일(기본 $XDG_RUNTIME_DIR/dbbench-it/conns.json)")
+    a = ap.parse_args(argv)
+    if a.engines and a.cmd != "up":
+        ap.error(f"{a.cmd} 는 엔진 이름을 받지 않는다")
+    unknown = [e for e in a.engines if e not in ENGINES]
+    if unknown:
+        ap.error(f"모르는 엔진: {', '.join(unknown)} (가능: {' '.join(ENGINES)})")
+    a.engines = list(dict.fromkeys(a.engines)) or list(ENGINES)
+    return a
+
+
+def main(argv=None) -> int:
+    a = parse(argv)
+    try:
+        out = os.path.abspath(a.out) if a.out else default_out()
+        if a.cmd == "up":
+            return cmd_up(a.engines, out)
+        if a.cmd == "down":
+            return cmd_down(out)
+        if a.cmd == "seed-demo":
+            return cmd_seed_demo(out)
+        print(out)
+        if not os.path.isfile(out):
+            print("접속정보 파일이 아직 없다 — 먼저 up", file=sys.stderr)
+            return 1
+        return 0
+    except TestDbError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -692,7 +692,9 @@ def test_attach_routes_use_the_right_senders():
     assert "self._send_plain(code, text)" in post
     assert "self._send(" not in post, "평문 계약 경로에 HTML 을 주면 안 된다"
     j = src.index('u.path.startswith("/api/session/")')
-    get = src[j:src.index('elif u.path == "/settings":', j)]
+    # 끝은 `/api/session/` 갈래 바로 다음 갈래다 — 「/settings 앞까지」로 자르면 사이에 든 HTML 경로(`/lan-login`, 이슈 #20219
+    # 판 2)까지 재어 이 경로의 JSON 계약이 아닌 것을 탓한다
+    get = src[j:src.index("\n            elif ", j)]
     assert "self._send_json(403" in get and "self._send_json(code, text)" in get
     assert "self._send(" not in get, "/api/* 계약 경로는 JSON 이다"
     assert re.search(r"self\._send\([^)]*ctype", src) is None, \
@@ -1529,7 +1531,7 @@ def test_every_origin_has_a_round_card_label():
 def _agent(bg_id, name, started="1788746753517", state="working"):
     """`console.live_agents()` 가 내는 한 행({bg id: 행} dict 의 값)."""
     return {"id": bg_id, "sid": f"{bg_id}-x", "name": name, "kind": "background",
-            "cwd": "~", "state": state, "status": "", "startedAt": started}
+            "cwd": "~", "state": state, "status": "", "startedAt": started, "pid": "1"}
 
 
 def test_attach_form_lists_only_unlinked_live_sessions():
@@ -1562,6 +1564,9 @@ def test_attach_form_is_omitted_when_there_is_nothing_to_attach():
     assert issues._attach_form("tok", 1, [], {}) == ""
     sessions = [{"bg_id": "aaaa1111"}]
     agents = {"aaaa1111": _agent("aaaa1111", "이미 붙음")}
+    assert issues._attach_form("tok", 1, sessions, agents) == ""
+    # 막힌 채 끝난 세션은 목록에 남아도 도는 세션이 아니다(이슈 #20150)
+    agents["bbbb2222"] = {**_agent("bbbb2222", "끝난 세션", state="blocked"), "pid": ""}
     assert issues._attach_form("tok", 1, sessions, agents) == ""
 
 
@@ -2061,8 +2066,8 @@ def test_push_resume_inherits_options_from_the_launch_row(
     monkeypatch.setattr(batch, "PUSH_STATE_PATH",
                         str(tmp_path / "push-state.json"))
     conn = _conn()
-    _issue_with_launch_row_and_a_newer_attach(conn, "push 대기",
-                                              tags=batch.WAIT_PUSH_TAG)
+    _issue_with_launch_row_and_a_newer_attach(conn, "push 대기",       # 저장소를 정한 대기(이슈 #20179 판 2)
+                                              tags=batch.WAIT_PUSH_TAG + ",repo:edge")
     conn.close()
     batch.resume_on_push(tip="aaa1111")            # 기준선
     batch.resume_on_push(tip="bbb2222")            # tip 변화 → 재개
@@ -2125,7 +2130,7 @@ def test_resume_fallback_skips_a_merge_repair_row(tmp_path, monkeypatch, seen_au
                             str(tmp_path / "push-state.json"))
     conn = _conn()
     parent = tracker.create(conn, "머지된 판", size="M")
-    tag = batch.WAIT_PUSH_TAG if lane == "push" else batch.WAIT_MERGE_TAG
+    tag = batch.WAIT_PUSH_TAG + ",repo:edge" if lane == "push" else batch.WAIT_MERGE_TAG
     iid = tracker.create(conn, "수리 행이 최신", parent_id=parent, tags=tag, size="M")
     if with_attach:
         _attach_row(conn, iid, "bbbb2222", "2026-09-07T09:00:00")

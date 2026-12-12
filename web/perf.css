@@ -1,0 +1,225 @@
+/* 현황 성능 탭(이슈 #20163) — `perf_view.render_page` 가 그 화면에만 인라인으로 싣는다. 시안 3회차
+   `specs/2026-12-09-perf-tab-20163-mockups/tools/perf.css` 의 성능 판·표(150-212행)·2회차(298-337행)·3회차(359행 뒤) 규칙을 옮기되
+   모든 규칙을 `.pf` 아래로 가뒀다 — `.tabs`·`.legend`·`.btn`·`.mk` 같은 이름이 셸과 겹친다. 탭 줄(`.itabs`)은 `web/infra.css` 몫이다.
+   색은 `web/shell.css` 토큰뿐(새 색 값 0, 파생 `--cache` 하나). 간격은 4의 배수, 글자 12·14·16·20px, 굵기 400·600.
+   두 칸 문턱은 창이 아니라 본문 폭으로 잰다(`@container pf`, 3회차 구현자 몫 — 레일을 접으면 본문이 넓어진다).
+   폰은 셸의 판정 하나 `(max-width:1179px) and (pointer:coarse)` 다(docs/ux-profile.md 5절). */
+
+/* 넓은 판 — 셸의 읽기 폭 상한(1600 이상 창 1280px)을 간트·달력 같은 넓은 판 값으로 연다. 1920 창에서 CPU·메모리가 한 줄로 선다(U6) */
+@media (min-width:1180px){body:has(.pf[data-perf]){--colcap:1680px}}
+
+.pf{--cache:color-mix(in srgb, var(--bar) 32%, transparent);container:pf / inline-size;font-size:calc(14px * var(--uz, 1));line-height:1.5;
+  word-break:keep-all;overflow-wrap:anywhere;min-width:0}
+.pf .num{font-variant-numeric:tabular-nums}
+.pf .mut{color:var(--muted)}
+.pf .s12,.pf .who{font-size:calc(12px * var(--uz, 1))}
+.pf .who{color:var(--muted)}
+.pf b,.pf .b{font-weight:600}
+.pf .pf-boot,.pf .pf-empty{display:flex;align-items:center;gap:8px;color:var(--muted);margin:0;min-height:48px}
+.pf .pf-empty .msr,.pf .cmdl .msr{animation:dzspin 1s linear infinite}
+.pf .pf-foot{font-size:calc(12px * var(--uz, 1));color:var(--muted);margin:8px 0 0}
+.pf.pf-stale .pf-body{filter:saturate(0)}
+
+/* 판 */
+.pf .pn{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px 16px;min-width:0}
+.pf .ph{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.pf .ph h2{font-size:calc(14px * var(--uz, 1));font-weight:600;margin:0;line-height:1.5}
+.pf .ph .big{font-size:calc(20px * var(--uz, 1));font-weight:600;line-height:1.2;display:inline-flex;align-items:center;gap:4px}
+.pf .ph .meta{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pf .ph .end{margin-left:auto}
+.pf .mk{position:static;display:inline-block;width:8px;height:8px;flex:none;border-radius:0;transition:none}
+.pf .mk::before,.pf .mk::after{display:none}
+.pf .mk.wr{background:var(--warn);transform:rotate(45deg) scale(.88)}
+.pf .mk.dg{background:var(--danger);border-radius:1px}
+.pf .wr-t{color:var(--warn);font-weight:600}
+.pf .dg-t{color:var(--danger);font-weight:600}
+.pf .gm{display:block;flex:none;width:64px;height:8px;border:1px solid var(--control-border);border-radius:2px;overflow:hidden}
+.pf .gm>i{display:block;height:100%;background:var(--muted)}
+.pf .gm.wr>i{background:var(--warn)}
+.pf .gm.dg>i{background:var(--danger)}
+
+/* 점 그래프 */
+.pf svg.pf-dots{display:block;width:100%;overflow:visible}
+.pf .pf-dots .base{stroke:var(--control-border);stroke-width:1;vector-effect:non-scaling-stroke}
+.pf .pf-dots path{fill:none;stroke-width:2;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.pf .pf-dots path.k{stroke:var(--muted)}
+.pf .pf-dots path.t{stroke:var(--text)}
+.pf .pf-dots path.wr{stroke:var(--warn)}
+.pf .pf-dots path.dg{stroke:var(--danger)}
+.pf .pf-dots path.br{stroke:var(--bar)}
+.pf .pf-g{position:relative}
+.pf .gax{display:flex;justify-content:space-between;font-size:calc(12px * var(--uz, 1));color:var(--muted);margin-top:4px}
+.pf .gtop{display:block;text-align:right;font-size:calc(12px * var(--uz, 1));color:var(--muted);line-height:calc(16px * var(--uz, 1));margin-bottom:4px}
+.pf .cur-line{position:absolute;top:0;width:1px;background:var(--text);pointer-events:none;display:none}
+.pf .cur-tip{position:absolute;top:-24px;transform:translateX(-50%);background:var(--text);color:var(--surface);font-size:calc(12px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));
+  padding:0 8px;border-radius:4px;white-space:nowrap;pointer-events:none;display:none;z-index:2}
+.pf .pf-g:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:2px}
+.pf .pf-g.on .cur-line,.pf .pf-g.on .cur-tip{display:block}
+
+/* 기다림 줄(K9) — 한 줄 48px */
+.pf .pf-wait{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:8px 16px;min-height:48px;border-radius:8px;
+  background:var(--surface);border:1px solid var(--border);margin-bottom:12px}
+.pf .pf-wait>.msr{color:var(--ok)}
+.pf .pf-wait.warn{background:var(--warn-bg);border-color:var(--warn)}
+.pf .pf-wait.warn>.msr{color:var(--warn)}
+.pf .pf-wait .l1{font-weight:600}
+.pf .pf-wait .l2{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pf .pf-wait .l2 b{color:var(--text)}
+.pf .pf-wait .acts{margin-left:auto;display:flex;gap:8px;align-items:center}
+
+/* 단추 */
+.pf .pf-btn{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;min-height:32px;padding:0 12px;border-radius:8px;
+  border:1px solid var(--control-border);background:var(--surface);color:var(--text);font:inherit;font-size:calc(14px * var(--uz, 1));cursor:pointer;text-decoration:none}
+.pf .pf-btn .msr{font-size:calc(20px * var(--uz, 1))}
+.pf .pf-ibtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;border:0;
+  background:transparent;color:var(--muted);cursor:pointer;padding:0;font:inherit}
+.pf .pf-ibtn:hover,.pf .pf-btn:hover{background:var(--surface-2)}
+.pf :is(.pf-btn,.pf-ibtn,.seg button,a,tr.prow):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pf .seg{display:inline-flex;border-radius:8px;height:max(32px, calc(24px * var(--uz, 1)))}
+.pf .seg button{border:1px solid var(--control-border);background:var(--surface);color:var(--text);font:inherit;font-size:calc(14px * var(--uz, 1));padding:0 12px;
+  cursor:pointer;height:100%;margin:0}
+.pf .seg button:first-child{border-radius:8px 0 0 8px}
+.pf .seg button:last-child{border-radius:0 8px 8px 0}
+.pf .seg button+button{border-left:0}
+.pf .seg button[aria-pressed=true]{background:var(--sel-bg);font-weight:600}
+
+/* 짜임(U6·K1·K6) — 좁으면 CPU → 메모리 → 프로세스 → 디스크·네트워크로 쌓고, 본문 1200px 이상이면 CPU·메모리 한 줄, 프로세스 옆 400px 기둥 */
+.pf .pf-r1{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:stretch}
+.pf .pf-r2{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px;align-items:start}
+.pf .pf-side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
+@container pf (min-width:1200px){
+  .pf .pf-r1{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .pf .pf-r2{grid-template-columns:minmax(0,1fr) 400px}
+  .pf .pf-side{grid-template-columns:minmax(0,1fr)}
+}
+
+/* CPU 판(K2·K3·K4) — 그래프 높이는 점 줄 수(32 × 4 = 128px, 폰 20 × 4 = 80px)가 정한다 */
+.pf .cpu-in{display:grid;grid-template-columns:minmax(0,1fr) 296px;gap:16px;align-items:start}
+.pf .cores{display:grid;gap:0 12px;align-content:start}
+.pf .mcol{min-width:0}
+.pf .mcol .mh{font-size:calc(12px * var(--uz, 1));color:var(--muted);line-height:calc(20px * var(--uz, 1))}
+.pf .mrow{display:grid;grid-template-columns:20px minmax(0,1fr) 24px;gap:4px;align-items:center;height:calc(16px * var(--uz, 1));font-size:calc(12px * var(--uz, 1));line-height:calc(16px * var(--uz, 1))}
+.pf .mrow .mi{color:var(--muted);text-align:right}
+.pf .mrow .mv{text-align:right}
+.pf .mb{display:block;height:8px;border:1px solid var(--control-border);border-radius:2px;overflow:hidden}
+.pf .mb>i{display:block;height:100%;background:var(--muted)}
+.pf .mrow.hot .mb{border-color:var(--warn)}
+.pf .mrow.hot .mb>i{background:var(--warn)}
+.pf .mrow.hot .mv{color:var(--warn);font-weight:600}
+.pf .facts{display:grid;grid-template-columns:72px minmax(0,4fr) 72px minmax(0,3fr);gap:0 12px;align-items:center;margin-top:8px;
+  border-top:1px solid var(--border);padding-top:4px}
+.pf .facts .fk{font-size:calc(12px * var(--uz, 1));color:var(--muted);line-height:calc(32px * var(--uz, 1))}
+.pf .facts .fv{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
+.pf .facts .fv .mut{font-size:calc(12px * var(--uz, 1))}
+
+/* 메모리·swap 판(K5) */
+.pf .stack{display:flex;height:16px;border-radius:4px;overflow:hidden;border:1px solid var(--control-border)}
+.pf .stack>i{display:block;height:100%}
+.pf .stack .u,.pf .legend i.u{background:var(--bar)}
+.pf .stack .c,.pf .legend i.c{background:var(--cache)}
+.pf .stack .f,.pf .legend i.f{background:var(--surface-2)}
+.pf .stack.sm{height:8px}
+.pf .legend{display:flex;gap:4px 16px;flex-wrap:wrap;font-size:calc(12px * var(--uz, 1));color:var(--muted);margin-top:4px}
+.pf .legend>span{display:inline-flex;align-items:center;gap:4px}
+.pf .legend i{display:inline-block;flex:none;width:8px;height:8px;border-radius:2px}
+.pf .legend i.f{box-shadow:inset 0 0 0 1px var(--control-border)}
+.pf .legend b{color:var(--text)}
+.pf .mg{margin-top:8px}
+.pf .swh{display:flex;align-items:baseline;gap:8px;margin-top:12px;padding-top:8px;border-top:1px solid var(--border);flex-wrap:wrap}
+.pf .swh h3{font-size:calc(14px * var(--uz, 1));font-weight:600;margin:0}
+.pf .swh .end{margin-left:auto;font-size:calc(12px * var(--uz, 1));display:inline-flex;align-items:center;gap:4px}
+.pf .swcols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:4px}
+.pf .swdev{min-width:0}
+.pf .swdev .sh{font-size:calc(14px * var(--uz, 1));line-height:calc(24px * var(--uz, 1))}
+.pf .swdev .sd{font-size:calc(12px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));margin:4px 0}
+
+/* 디스크·네트워크 행(K6) */
+.pf .lr{padding:8px 0;border-top:1px solid var(--border)}
+.pf .ph+.lr{border-top:0;padding-top:0}
+.pf .lr .l1{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:24px}
+.pf .lr .l1 .end{margin-left:auto;display:inline-flex;align-items:center;gap:8px}
+.pf .lr .l2{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pf .lr .sp{flex:1 1 120px;min-width:96px}
+.pf .lr .sp.wide{flex:1 1 100%}
+
+/* 프로세스 표(K7·K8·K10) */
+.pf .ptool{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.pf .ptool .meta{font-size:calc(12px * var(--uz, 1));color:var(--muted);margin-left:auto}
+.pf table.pt{width:100%;border-collapse:collapse;table-layout:fixed;font-size:calc(14px * var(--uz, 1))}
+.pf .pt th{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);text-align:left;height:32px;box-shadow:inset 0 -1px 0 var(--border);padding:0 8px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pf .pt th.n,.pf .pt td.n{text-align:right;font-variant-numeric:tabular-nums}
+.pf .pt th button{all:unset;cursor:pointer;display:flex;align-items:center;gap:4px;height:32px;width:100%}
+.pf .pt th button .msr{font-size:calc(16px * var(--uz, 1))}
+.pf .pt th.n button{justify-content:flex-end}
+.pf .pt th button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pf .pt th[aria-sort] button{color:var(--text)}
+.pf .pt td{height:32px;padding:0 8px;border-bottom:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:calc(20px * var(--uz, 1))}
+.pf .pt tr.prow{cursor:pointer}
+.pf .pt tr.prow:hover td{background:var(--surface-2)}
+.pf .pt tr.prow[aria-expanded=true] td{background:var(--sel-bg)}
+.pf .pt tr.prow:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pf .pt .cnt{color:var(--muted);font-size:calc(12px * var(--uz, 1));margin-left:4px}
+.pf code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Noto Sans Mono CJK KR",monospace;font-size:calc(12px * var(--uz, 1));background:none;padding:0;border-radius:0}
+.pf .pt td.c-cmd code{color:var(--muted);overflow-wrap:normal}
+.pf .pt td.c-cmd code b,.pf code b{color:var(--text);font-weight:600}
+.pf .pt td.n .bar{display:inline-block;width:40px;height:4px;background:var(--surface-2);border-radius:2px;margin-right:8px;vertical-align:2px;overflow:hidden}
+.pf .pt td.n .bar>i{display:block;height:100%;background:var(--muted)}
+.pf .pt tr.rest td{color:var(--muted);font-size:calc(12px * var(--uz, 1));border-bottom:0}
+.pf .pt tr.det td{height:auto;white-space:normal;background:var(--sel-bg);padding:8px 8px 12px 24px;font-size:calc(12px * var(--uz, 1))}
+.pf .cmdl{display:flex;flex-direction:column;gap:4px}
+.pf .cmdl .ci{display:grid;grid-template-columns:72px minmax(0,1fr) 72px 64px;gap:0 12px;align-items:start}
+.pf .cmdl .ci code{white-space:pre-wrap;word-break:break-all;line-height:1.5}
+.pf .cmdl .ci>.num{text-align:right;line-height:calc(18px * var(--uz, 1))}
+.pf .cmdl .ci>.num:first-child{text-align:left}
+.pf>#pf-more,.pf #pf-more{margin-top:8px}
+
+/* 폰 시트 속(`window.esqSheet` 에 `<div class="pf pf-sh">` 로 넣는다) */
+.pf.pf-sh{padding:0 16px 16px}
+.pf.pf-sh h3{font-size:calc(16px * var(--uz, 1));font-weight:600;margin:0 0 4px}
+.pf.pf-sh p{margin:0 0 8px}
+.pf.pf-sh .go{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.pf.pf-sh .go .pf-btn{justify-content:center;min-height:44px}
+
+/* 좁은 본문 — CPU 그래프와 코어 격자를 위아래로 */
+@container pf (max-width:599px){
+  .pf .cpu-in{grid-template-columns:minmax(0,1fr);gap:12px}
+  .pf .facts{grid-template-columns:72px minmax(0,1fr)}
+  .pf .swcols{grid-template-columns:minmax(0,1fr)}
+  .pf .pf-side{grid-template-columns:minmax(0,1fr)}
+}
+
+/* 폰 — 행 두 줄 48px(이름·CPU / 명령줄·메모리), 누르는 자리 44px, 멈춤 단추는 없다(시안 3회차) */
+@media (max-width:1179px) and (pointer:coarse){
+  .pf .pn{padding:12px}
+  .pf .pf-wait{padding:8px 12px}
+  .pf .pf-wait .acts{display:none}
+  .pf .cpu-in{grid-template-columns:minmax(0,1fr);gap:12px}
+  .pf .facts{grid-template-columns:72px minmax(0,1fr)}
+  .pf .swcols,.pf .pf-side{grid-template-columns:minmax(0,1fr)}
+  .pf .seg{height:max(44px, calc(24px * var(--uz, 1)))}
+  .pf .pf-btn{min-height:44px}
+  .pf .pf-ibtn{width:44px;height:44px}
+  .pf .pt thead{display:none}
+  .pf .pt,.pf .pt tbody{display:block}
+  .pf .pt tr.prow{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:24px 20px;min-height:48px;padding:2px 0;
+    border-bottom:1px solid var(--border);align-content:center}
+  .pf .pt tr.prow td{display:block;height:auto;border:0;padding:0 4px}
+  .pf .pt tr.prow td.c-name{grid-column:1;grid-row:1}
+  .pf .pt tr.prow td.c-cmd{grid-column:1;grid-row:2}
+  .pf .pt tr.prow td.c-cpu{grid-column:2;grid-row:1}
+  .pf .pt tr.prow td.c-mem{grid-column:2;grid-row:2;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+  .pf .pt tr.prow td.c-pid{display:none}
+  .pf .pt tr.det{display:none}
+  .pf .pt tr.rest{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:4px 0}
+  .pf .pt tr.rest td{display:block;height:auto;border:0;padding:0 4px}
+  .pf .pt tr.rest td.c-mem{display:none}
+  .pf .pt td.n .bar{display:none}
+  .pf .ptool .meta{margin-left:0;width:100%}
+  .pf .cmdl .ci{grid-template-columns:minmax(0,1fr) auto auto;padding:4px 0;border-top:1px solid var(--border)}
+  .pf .cmdl .ci>.num:first-child{grid-column:1;grid-row:1}
+  .pf .cmdl .ci>.num:nth-child(3){grid-column:2;grid-row:1}
+  .pf .cmdl .ci>.num:nth-child(4){grid-column:3;grid-row:1}
+  .pf .cmdl .ci code{grid-column:1 / -1;grid-row:2}
+}
+@media (prefers-reduced-motion:reduce){.pf .pf-empty .msr,.pf .cmdl .msr{animation:none}}

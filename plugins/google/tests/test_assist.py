@@ -435,6 +435,28 @@ def test_mail_rows_primary_is_make_issue_and_linked_rows_open_it():
     assert linked.count("data-rp-primary") == 1 and "mail-to-issue" not in linked
 
 
+def test_mail_row_tap_opens_the_mail_never_makes_an_issue():
+    """폰 누름은 도착지(이슈 #20169) — 주 동작이 「이슈로 만들기」 폼이면 누름은 「메일 열기」다. 등록된 메일은 주 동작 「이슈 #N 열기」로."""
+    import helpers
+    rows = [{"uid": "9", "msgid": "<n@x>", "unread": False, "subject": "제목", "frm": "a", "when": ""}]
+    html = assist._mail_rows(rows, {}, "TOK")
+    assert helpers.tap_dest(html) == "/assist/mail/9" and helpers.go_marks(html) == 1
+    form = html[html.index('action="/assist/mail-to-issue"'):]
+    assert "data-rp-go" not in form[:form.index("</form>")]
+    linked = assist._mail_rows(rows, {"mail:<n@x>": 12}, "TOK")
+    assert helpers.tap_dest(linked) == "/issues/12" and helpers.go_marks(linked) == 0
+
+
+def test_calendar_row_tap_opens_the_day_never_deletes():
+    import datetime
+    import helpers
+    rows = [{"when": "2026-08-20 12:00 ~ 13:00", "title": "점심", "place": "", "id": "abc123"}]
+    html = assist._calendar_rows_with_delete(rows, "TOK", today=datetime.date(2026, 8, 18))
+    assert helpers.tap_dest(html) == "/plan?view=day&off=2" and helpers.go_marks(html) == 1
+    form = html[html.index("<form"):html.index("</form>")]
+    assert "data-rp-go" not in form
+
+
 def test_calendar_row_without_id_has_no_delete_button():
     """id 를 못 받은 행에 버튼을 그리면 눌러도 아무 일이 안 난다."""
     rows = [{"when": "x", "title": "y", "place": "", "id": ""}]

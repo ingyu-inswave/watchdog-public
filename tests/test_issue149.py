@@ -178,7 +178,14 @@ class TestNoScreenSlipsBack:
     # 세 번째 인자(`,true`)를 받는 형태도 아는 표기다 — `\)` 만 허용했더니
     # `ui.TIP_JS` 의 캡처 단계 등록을 "모르는 표기"로 세었다(실측).
     BIND = re.compile(r"""(['"])pointercancel\1\s*,\s*(\w+)\s*[,)]""")
-    OK_HANDLERS = ("cancel", "hide")   # hide = ui.TIP_JS 의 칩 숨김(저장 아님)
+    # hide = ui.TIP_JS 의 칩 숨김(저장 아님) · mcancel = web/feel.js `drag` 의 Motion 경로 취소(onCancel 로 돌리고 뒤따르는
+    # onEnd 를 삼킨다 — 같은 함수의 대체 경로가 이미 `cancel` 을 쓴다, #20186) · lpCancel = DB 작업대 길게 누르기
+    # 타이머 걷기(저장 아님 — pointerup 과 같은 함수, #20183) · dragCancel = 조수 창 폰 시트 끌기 취소(끌기 전 높이로, #20243) ·
+    # holdCancel = 조수 단추 길게 누르기 타이머 걷기(저장 아님, #20243)
+    OK_HANDLERS = ("cancel", "hide", "mcancel", "lpCancel", "dragCancel", "holdCancel")
+    # 놓음과 취소를 한 함수가 받되 이벤트 종류로 가르는 자리 — (파일, 함수). 이름만으로는 저장인지 모르니 파일을 못박고, 가르는 판정은
+    # 제 시험이 잰다: stage.js `dragEnd` 는 `release(ev.type, …)` 가 pointercancel 이면 늘 'revert'(tests/test_stage_js.py, #20200)
+    OK_BY_FILE = {("stage.js", "dragEnd")}
 
     def _sources(self):
         """**브라우저로 나가는 소스만** 센다.
@@ -209,18 +216,19 @@ class TestNoScreenSlipsBack:
         for f in self._sources():
             src = f.read_text(encoding="utf-8")
             for m in self.BIND.finditer(src):
-                if m.group(2) not in self.OK_HANDLERS:
+                if m.group(2) not in self.OK_HANDLERS and (f.name, m.group(2)) not in self.OK_BY_FILE:
                     bad.append(f"{f.name}: pointercancel → {m.group(2)}()")
         assert not bad, bad
 
     def test_every_pointercancel_binding_uses_the_known_shape(self):
         """**모르는 표기 = 실패.** 등장 횟수와 아는 표기의 매치 수가 어긋나면,
         그 차이가 곧 위 단언이 못 본 배선이다. 주석·문서 문구에서의 언급은
-        빼고 센다(`addEventListener` 붙은 것만)."""
+        빼고 센다(`addEventListener`·`removeEventListener` 붙은 것만 — 아는 표기는 떼는 줄에도 맞으니 떼는 줄도 센다,
+        안 세면 걷개를 둔 파일(web/feel.js, #20186)이 「모르는 표기」로 떨어진다)."""
         for f in self._sources():
             src = f.read_text(encoding="utf-8")
-            listens = len(re.findall(r"addEventListener\(\s*['\"]pointercancel",
-                                     src))
+            listens = len(re.findall(
+                r"(?:add|remove)EventListener\(\s*['\"]pointercancel", src))
             known = len(self.BIND.findall(src))
             assert listens == known, (
                 f"{f.name}: pointercancel 리스너 {listens}건 중 아는 표기는 "

@@ -10,10 +10,11 @@
 상한은 없다: 꼬리가 실패 이유다. 지우는 사람은 없다 — 쓰는 쪽이 정리 주체다.
 """
 import os
+import wdhome
 
 # 환경 `WATCHDOG_GATE_LOG_DIR` 이 앞선다 — 사본 콘솔이 프로세스 안에서 바꾼 자리를 짓기 프로세스가 이 환경으로 받는다
 # (`console.prebuild_manager`, 이슈 #20120).
-DIR = os.environ.get("WATCHDOG_GATE_LOG_DIR") or os.path.expanduser("~/.watchdog/merge-gate")
+DIR = os.environ.get("WATCHDOG_GATE_LOG_DIR") or wdhome.path("merge-gate")
 KEEP = 500
 
 

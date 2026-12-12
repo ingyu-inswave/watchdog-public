@@ -194,11 +194,8 @@ def _console_state(tmp_path, env, prelude=""):
     code = prelude + (
         "import json, console, ui, plugin_registry, sessionref\n"
         "print(json.dumps({'plugins': [[r.name, r.state, r.reason] for r in console.PLUGINS],"
-        " 'db': console.GET_ROUTES.resolve('GET', '/db') is not None,"
         " 'ai': console.GET_ROUTES.resolve('GET', '/ai/s/a/b') is not None,"
         " 'sessions': sessionref.NAME in plugin_registry.PROVIDERS,"
-        " 'dbq': console.POST_ROUTES.resolve('POST', '/db/q') is not None,"
-        " 'menu': '/db' in ui.GROUP, 'key': '/db' in ui.HOTKEY_DEFAULTS,"
         " 'core_posts': len(console.POST_ROUTES.routes())}))\n")
     # 켤 목록과 바깥 경로는 이 테스트가 준 것만 쓴다 — 셸에 남은 값을 물려받지 않게.
     full = {k: v for k, v in os.environ.items()
@@ -219,6 +216,6 @@ def test_mangru_off_leaves_no_session_route_or_provider(tmp_path):
     assert "플러그인 꺼짐" not in err
 
 
-# 프로젝트 플러그인의 배선 셋(`/db` 라우트·메뉴, 끄기, import 실패)은 `plugins/edgesquare/tests/
+# 프로젝트 플러그인의 배선 셋(옛 `/db` 라우트·메뉴가 없음, 끄기, import 실패)은 `plugins/edgesquare/tests/
 # test_esq_plugin_console.py` 로, 개인 경로에서 mangru 를 켜는 그물은 개인 쪽 mangru tests 로 옮겼다
 # (4단계 판 A — 관제소 레인은 두 플러그인 없이 돈다).

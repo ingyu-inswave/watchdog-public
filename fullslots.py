@@ -1,8 +1,8 @@
 """fullslots — 머지 게이트 밖 관제소 전체 시험의 자리 제한.
 
 2026-12-04 실측: 오전 4.7시간 동안 세션 23개가 전체 시험을 69번 돌렸다(머지 게이트는 12번). 한 순간 5벌이 겹쳐
-load 75(코어 24)·CPU 압박 56% 였고, 직렬로 돌던 한 벌은 1,127초 동안 CPU 를 287초만 받았다. 전체 시험은 머지
-게이트가 어차피 돈다 — 세션은 바꾼 곳의 시험만 돌리면 된다.
+load 75(코어 24)·CPU 압박 56% 였고, 직렬로 돌던 한 벌은 1,127초 동안 CPU 를 287초만 받았다. 전체 시험은 관제소가
+3시간마다 main 에 돈다(`bin/main-check`, 이슈 #20121) — 세션은 바꾼 곳의 시험만 돌리면 된다.
 
 그래서 루트 conftest 가 **게이트 밖 전체 시험**에 둘을 건다.
   · 기계 전체 동시 `SLOTS` 벌(기본 2). 자리가 없으면 바로 rc=4 로 끝나고 누가 쥐었는지와 할 일을 찍는다.
@@ -23,6 +23,7 @@ xdist 워커, 그리고 pytest 안에서 띄운 pytest(`WATCHDOG_TEST_OUTER` —
 import fcntl
 import os
 import time
+import wdhome
 
 GATE_ENV = "WATCHDOG_GATE_RUN"
 OUTER_ENV = "WATCHDOG_TEST_OUTER"
@@ -46,7 +47,7 @@ def _int_env(env, name, default):
 
 
 def slot_dir(env):
-    return env.get(DIR_ENV) or os.path.expanduser("~/.watchdog/test-slots")
+    return env.get(DIR_ENV) or os.path.join(wdhome.default_root(), "test-slots")
 
 
 def exempt_reason(env):
@@ -109,7 +110,7 @@ def try_acquire(d, n, cwd):
 def refusal(n, holders):
     who = " / ".join(holders)
     return (f"[전체 시험 자리 없음] 관제소 전체 시험이 이미 {n}벌 돌고 있다({who}).\n"
-            "전체 시험은 머지 게이트가 돈다 — 바꾼 곳의 시험 파일만 지정해 돌려라"
+            "전체 시험은 관제소가 3시간마다 main 에 돈다 — 바꾼 곳의 시험 파일만 지정해 돌려라"
             "(예: python3 -m pytest tests/test_<바꾼 모듈>.py -q).\n"
             f"꼭 전체를 돌려야 하면 {WAIT_ENV}=1 을 붙여 자리가 날 때까지 기다린다.")
 

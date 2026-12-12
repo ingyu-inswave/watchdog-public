@@ -477,11 +477,81 @@ def _source_reads(pdir, it, tag, errs):
                             + SOURCE_READ_ADVICE + '(거절 5)')
 
 
-def validate(doc, pdir, stage_keys=None):
-    """형식 오류와 거절 여섯(spec §2.4)을 모아 한 번에 거절한다(ProofError).
+# 거절 7 — 저장소가 「두 폭」을 선언했으면(`.watchdog/repo.toml` 의 `[proof] widths`, 이슈 #20292) 화면 항목은
+# 선언한 폭을 모두 재야 한다. 데스크톱만 재고 「됨」이라 적은 화면이 폰에서 깨진 채 나간 일을 막는다.
+MANIFEST = '.watchdog/repo.toml'   # 저장소 안 상대 경로(상태 뿌리 아님) — repos.DEFAULT_MANIFEST 와 같다
+
+
+def _png_width(path):
+    """PNG 머리(IHDR)의 가로 픽셀 — PNG 가 아니거나 머리가 깨졌으면 None."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(24)
+    except OSError:
+        return None
+    if len(head) < 24 or head[:8] != b'\x89PNG\r\n\x1a\n' or head[12:16] != b'IHDR':
+        return None
+    return int.from_bytes(head[16:20], 'big')
+
+
+def _shot_widths(pdir, rels, widths):
+    """후 이미지들이 덮는 선언 폭 집합. 캡처는 DPR 1 이라 PNG 폭이 곧 창 폭이다 — 요소만 찍으면(`--selector`) 더 좁아지니
+    선언 폭을 작은 쪽부터 놓고 「바로 아래 선언 폭보다 넓고 이 폭 이하」를 그 폭 캡처로 친다(가장 넓은 폭은 위로 열려 있다).
+    폭을 못 읽는 그림(PNG 아님)은 어느 폭도 덮지 않는다."""
+    ws = sorted(set(widths))
+    got = set()
+    for rel in rels:
+        iw = _png_width(os.path.join(pdir, rel))
+        if iw is None:
+            continue
+        low = 0
+        for w in ws:
+            if low < iw <= w or (w == ws[-1] and iw > low):
+                got.add(w)
+                break
+            low = w
+    return got
+
+
+def _pos_int(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def repo_widths(repo):
+    """저장소 선언 `[proof] widths` → 화면 항목이 잴 폭 목록. 선언이 없으면 None(이슈 #20292).
+
+    리포트를 만드는 저장소(`--repo`, 워크트리면 그 작업본)의 파일을 읽는다 — 이 도구가 놓인 관제소가 아니다.
+    파일이나 `[proof]` 절이 없으면 선언 없음이다. 있는데 틀렸으면 거절한다 — 조용히 넘기면 두 폭 규칙이
+    없는 것으로 읽힌다."""
+    try:
+        r = subprocess.run(['git', '-C', repo, 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+        root = r.stdout.strip() if r.returncode == 0 else ''
+    except OSError:
+        root = ''
+    path = os.path.join(root or repo, MANIFEST)
+    if not os.path.isfile(path):
+        return None
+    import tomllib
+    try:
+        with open(path, 'rb') as f:
+            m = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as ex:
+        raise ProofError([f'{path}: 저장소 선언을 못 읽었다 — {ex}'])
+    sec = m.get('proof')
+    if sec is None:
+        return None
+    w = sec.get('widths') if isinstance(sec, dict) else None
+    if not (isinstance(w, list) and w and all(_pos_int(x) for x in w)):
+        raise ProofError([f'{path}: [proof] widths 는 비지 않은 양의 정수 목록이어야 한다'])
+    return list(w)
+
+
+def validate(doc, pdir, stage_keys=None, widths=None):
+    """형식 오류와 거절 일곱(spec §2.4, 거절 7 은 이슈 #20292)을 모아 한 번에 거절한다(ProofError).
 
     `stage_keys` 는 이 저장소 사다리에서 세션이 적는 칸 이름들이다. None 이면
-    (사다리가 없거나 줄어든 리포트) stages 키를 재지 않는다."""
+    (사다리가 없거나 줄어든 리포트) stages 키를 재지 않는다. `widths` 는 저장소가 선언한
+    화면 폭(`repo_widths`)이다. None 이면 거절 7 을 재지 않는다."""
     errs = []
     if not _text(doc.get('request')):
         errs.append('request: 사용자 원문이 비었다')
@@ -537,6 +607,25 @@ def validate(doc, pdir, stage_keys=None):
             errs.append(f'{tag}: 됨인데 전 증거도, 없는 이유(before.none_reason)도 없다(거절 3)')
         if verdict in ('not_done', 'unverified') and not _text(it.get('reason')):
             errs.append(f'{tag}: {VERDICTS[verdict]}인데 이유(reason)가 없다(거절 4)')
+        got_w, one_w = it.get('widths'), it.get('one_width')
+        if got_w is not None and not (isinstance(got_w, list) and all(_pos_int(x) for x in got_w)):
+            errs.append(f'{tag}: widths 는 잰 폭(양의 정수) 목록이어야 한다')
+            got_w = []
+        if one_w is not None and not isinstance(one_w, str):
+            errs.append(f'{tag}: one_width 는 한쪽 폭만 잰 까닭(문자열)이어야 한다')
+            one_w = None
+        if widths and kind == 'screen' and verdict == 'done' and not _text(one_w):
+            missing = [w for w in widths if w not in (got_w or [])]
+            if missing:
+                errs.append(f'{tag}: 화면 항목인데 폭 {", ".join(map(str, missing))} 확인이 없다 — '
+                            f'두 폭(widths)을 다 재거나 한쪽만인 까닭(one_width)을 적어라(거절 7)')
+            else:
+                shot = _shot_widths(pdir, [r for r, t in after if t == 'image'], widths)
+                lack = [w for w in widths if w not in shot]
+                if lack:
+                    errs.append(f'{tag}: 화면 항목인데 후 증거에 폭 {", ".join(map(str, lack))} 캡처가 없다 — '
+                                f'widths 에 적은 폭마다 그 폭으로 찍은 PNG 를 after 에 둬라(capture --width N, '
+                                f'폭은 PNG 머리에서 잰다)(거절 7)')
         for side, label, got in (('before', '전', before), ('after', '후', after)):
             sval = it.get(side) if isinstance(it.get(side), dict) else {}
             if any(t == 'run' for _, t in got) and sval.get('summary') is None:
@@ -565,7 +654,7 @@ STATE_LABEL = {'confirmed': '확인됨', 'conflict': '엇갈림', 'session_only'
 _TABLE = {'done': {'done': 'confirmed', 'not_done': 'conflict', None: 'session_only'},
           'not_done': {'done': 'conflict', 'not_done': 'not_done', None: 'not_done'},
           'unverified': {'done': 'checker_only', 'not_done': 'not_done', None: 'unverified'}}
-_ITEM_KEYS = ('id', 'ask', 'kind', 'where', 'where_before')
+_ITEM_KEYS = ('id', 'ask', 'kind', 'where', 'where_before', 'one_width')
 
 
 def combine(session, checker):
@@ -789,13 +878,17 @@ PROMPT_TEMPLATE_VERSION = 1
 CAPTURE_CMD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'capture')
 
 
-def prompt_data(doc, pdir, n):
+def prompt_data(doc, pdir, n, widths=None):
     """발사문을 다시 그릴 재료. capture 경로까지 담는다 — 리포트를 머지 뒤 다른
-    자리의 도구로 다시 만들어도 같은 글이 나와야 출처 확인이 선다."""
-    return {'template': PROMPT_TEMPLATE_VERSION, 'round': n, 'request': doc['request'],
+    자리의 도구로 다시 만들어도 같은 글이 나와야 출처 확인이 선다. 저장소가 화면 폭을
+    선언했으면(`repo_widths`) `widths` 도 싣는다 — 선언이 없으면 키가 없고 글은 예전 그대로다."""
+    data = {'template': PROMPT_TEMPLATE_VERSION, 'round': n, 'request': doc['request'],
             'items': [{k: it.get(k) for k in _ITEM_KEYS} for it in doc['items']],
             'result_dir': os.path.join(os.path.realpath(pdir), 'check', str(n)),
             'capture': CAPTURE_CMD}
+    if widths:
+        data['widths'] = list(widths)
+    return data
 
 
 def render_prompt(data):
@@ -815,10 +908,14 @@ def render_prompt(data):
         lines.append(f'   where: {it["where"]}')
         if it.get('where_before'):
             lines.append(f'   where_before: {it["where_before"]}')
+        if it.get('one_width'):
+            lines.append(f'   one_width: {it["one_width"]}')
     lines += ['',
               f'Round directory (keep every file you make inside it): {rd}',
               f'Captures: {data["capture"]} shot --url URL --out {rd}/<name>.png '
               '[--width 1280] [--selector CSS] [--wait-for CSS] [--full-page]',
+              *([f'Screen items: capture at each width {{{", ".join(map(str, data["widths"]))}}} (--width N) '
+                 'unless the item says one_width.'] if data.get('widths') else []),
               f'Command output: {data["capture"]} run --out {rd}/<name>.json [--cwd DIR] -- <command>',
               f'Verdicts: write {rd}/result.json with the Write tool.']
     return '\n'.join(lines)
@@ -879,18 +976,19 @@ def _warn_where(doc, pdir):
         print(line, file=sys.stderr)
 
 
-def make_prompt(pdir):
+def make_prompt(pdir, widths=None):
     """다음 회차 check/<N>/ 를 만들고 prompt.json 을 남긴 뒤 (N, 발사문)을 돌려준다.
     틀린 항목표로는 확인자를 부르지 않는다 — 먼저 검증한다. where 가 증거 자리 안을
-    가리키면 검증 전에 stderr 로 경고한다(거절은 아니다)."""
+    가리키면 검증 전에 stderr 로 경고한다(거절은 아니다). `widths` 는 저장소 선언 폭이다
+    (CLI 는 `--repo` 에서 `repo_widths` 로 읽는다)."""
     doc = load_items(pdir)
     _warn_where(doc, pdir)
-    doc = validate(doc, pdir)
+    doc = validate(doc, pdir, widths=widths)
     rounds = list_rounds(pdir)
     n = rounds[-1] + 1 if rounds else 1
     d = os.path.join(pdir, 'check', str(n))
     os.makedirs(d)
-    data = prompt_data(doc, pdir, n)
+    data = prompt_data(doc, pdir, n, widths)
     with open(os.path.join(d, 'prompt.json'), 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     return n, render_prompt(data)
@@ -1404,9 +1502,10 @@ def provenance(pdir, n, session_id=None):
     return fail('출처 확인 안 됨 — 결과 파일이 확인자가 쓴 것과 다름')
 
 
-def assess(pdir, session_id=None, stage_keys=None):
-    """증거 자리 하나 → evaluate 결과. 리포트와 `proof status` 가 이것 하나를 부른다."""
-    doc = validate(load_items(pdir), pdir, stage_keys)
+def assess(pdir, session_id=None, stage_keys=None, widths=None):
+    """증거 자리 하나 → evaluate 결과. 리포트와 `proof status` 가 이것 하나를 부른다.
+    `widths` 는 저장소 선언 폭(`repo_widths`) — 거절 7 을 잰다."""
+    doc = validate(load_items(pdir), pdir, stage_keys, widths)
     rounds = [load_round(pdir, n) for n in list_rounds(pdir)]
     prov = provenance(pdir, rounds[-1]['n'], session_id) if rounds else {}
     return evaluate(doc, pdir, rounds, prov)
@@ -1421,7 +1520,7 @@ def _status(a):
         import diff_report as dr            # 사다리는 리포트와 같은 함수로
         lad = dr.ladder_for(os.path.abspath(a.repo), a.range, doc.get('stages'))
         stage, keys = lad['stage'], (lad['keys'] if lad['note'] is None else None)
-    ev = assess(pdir, os.environ.get('CLAUDE_CODE_SESSION_ID'), keys)
+    ev = assess(pdir, os.environ.get('CLAUDE_CODE_SESSION_ID'), keys, repo_widths(os.path.abspath(a.repo)))
     if a.range:
         import diff_report as dr            # diff 칸 링크도 리포트와 같은 함수로
         dead = dr.diff_link_errors(os.path.abspath(a.repo), a.range, ev['items'])
@@ -1454,10 +1553,11 @@ def main(argv=None):
     sd.add_argument('--branch', help='브랜치 이름(기본: 지금 저장소의 브랜치)')
     sp = sub.add_parser('prompt', help='다음 회차를 만들고 독립 확인자 발사문을 찍는다')
     sp.add_argument('dir')
+    sp.add_argument('--repo', default='.', help='화면 폭 선언([proof] widths)을 읽을 저장소')
     ss = sub.add_parser('status', help='상태 표, 출처 확인, 공통 한 줄을 리포트 없이 본다')
     ss.add_argument('dir')
     ss.add_argument('--verdict', default='(판정 미기재)', help='공통 한 줄에 넣을 판정 문장')
-    ss.add_argument('--repo', default='.', help='사다리를 잴 저장소(--range 와 함께)')
+    ss.add_argument('--repo', default='.', help='사다리를 잴 저장소(--range 와 함께), 화면 폭 선언도 여기서 읽는다')
     ss.add_argument('--range', help='리포트와 같은 커밋 범위 — 주면 단계를 사다리로 잰다')
     a = ap.parse_args(argv)
     try:
@@ -1467,7 +1567,7 @@ def main(argv=None):
                 os.makedirs(os.path.join(path, side), exist_ok=True)
             print(path)
         elif a.cmd == 'prompt':
-            n, text = make_prompt(os.path.expanduser(a.dir))
+            n, text = make_prompt(os.path.expanduser(a.dir), repo_widths(os.path.abspath(a.repo)))
             print(text)
             print(f'(회차 {n}) 위 글을 한 글자도 고치지 말고 Agent 도구 prompt 로 넘겨라 — '
                   f'subagent_type: {CHECKER_TYPE}', file=sys.stderr)

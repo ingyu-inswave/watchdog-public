@@ -16,6 +16,8 @@ URL 조립 규칙을 여기 베끼지 않는 이유는 베끼면 조용히 갈�
 """
 import collections
 import os
+import subprocess
+import time
 
 import codeopen
 import codeview
@@ -246,6 +248,98 @@ class Probe:
                         idx.setdefault(n, []).extend((key, p) for p in paths if p)
             self._by_issue = idx
         return self._by_issue.get(int(iid), [])
+
+
+    def work_state(self, iid):
+        """이슈 번호 폴더의 작업(이슈 #20145 r2 4절) — None 폴더 없음 · "?" 하나라도 못 읽음 · "code" 문서 아닌 파일을 고쳤다 ·
+        "doc" 문서만 · "none" 아무것도. 폴더마다 커밋(`base...HEAD`)과 안 커밋한 것(`git status`)을 함께 본다(`folder_state`)."""
+        hits = self.issue_folders(iid)
+        if not hits:
+            return None
+        got = [folder_state(key, path) for key, path in hits]
+        for k in ("?", "code", "doc"):
+            if k in got:
+                return k
+        return "none"
+
+
+# 작업 폴더 읽기의 기억(이슈 #20145 r2 16절) — 커밋 diff 는 (폴더, HEAD, base) sha 로, `git status` 는 30초. 화면마다 git 이 폴더 수만큼만 뜬다.
+# 열쇠는 폴더(브랜치 요청은 저장소와 브랜치)마다 마지막 sha 하나만 남긴다 — 오래 떠 있는 콘솔에서 커밋마다 쌓이지 않게
+_DIFF_MEMO, _STATUS_MEMO, _REQ_MEMO = {}, {}, {}
+STATUS_TTL_S = 30.0
+_GIT_TIMEOUT_S = 5
+
+
+def _git(path, *args):
+    # `--no-optional-locks` — `git status` 가 색인을 다시 쓰려고 잡는 index.lock 을 안 잡는다. 산 세션이 같은 워크트리에서
+    # 커밋하는 동안 목록 갱신이 돈다(`changesrc.py` 머리와 같은 까닭)
+    out = subprocess.run(["git", "--no-optional-locks", "-C", path, *args], capture_output=True, text=True, timeout=_GIT_TIMEOUT_S, check=False)
+    if out.returncode != 0:
+        raise OSError(out.stderr.strip() or f"git {args[0]} rc={out.returncode}")
+    return out.stdout
+
+
+def _porcelain_paths(text):
+    out = []
+    for line in text.splitlines():
+        p = line[3:]
+        out.append(p.split(" -> ", 1)[-1])
+    return out
+
+
+def folder_state(repo, path):
+    """워크트리 하나 → `issuestage.classify` 꼴("code"·"doc"·"none"), 못 읽으면 "?"."""
+    import issuestage
+    spec = config.merge_repo(repo)
+    base = (spec or {}).get("base") or ""
+    if not base or not path or not os.path.isdir(path):
+        return "?"
+    try:
+        head, bsha = _git(path, "rev-parse", "HEAD", base).split()[:2]
+        real, shas = os.path.realpath(path), (head, bsha)
+        old = _DIFF_MEMO.get(real)
+        if not old or old[0] != shas:
+            _DIFF_MEMO[real] = old = (shas, tuple(_git(path, "diff", "--name-only", f"{bsha}...{head}").split("\n")))
+        now = time.monotonic()
+        at, paths = _STATUS_MEMO.get(real, (None, ()))
+        if at is None or now - at > STATUS_TTL_S:
+            paths = tuple(_porcelain_paths(_git(path, "status", "--porcelain")))
+            _STATUS_MEMO[real] = (now, paths)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "?"
+    return issuestage.classify(list(old[1]) + list(paths))
+
+
+def req_paths(req):
+    """머지 요청이 담은 파일 목록, 못 읽으면 None — 머지된 것은 머지 커밋의 첫 부모와의 diff, 아니면 `base...branch`. sha 로 기억한다
+    (문서만 담은 요청을 가르는 재료, 이슈 #20145 r2 판단 3)."""
+    key = merge_queue_repo(req)
+    spec = config.merge_repo(key)
+    path = (spec or {}).get("path") or ""
+    if not path or not os.path.isdir(path):
+        return None
+    try:
+        sha = merge_sha_of(req)
+        if sha:
+            memo = (key, sha)
+            if memo not in _REQ_MEMO:
+                _REQ_MEMO[memo] = tuple(_git(path, "diff", "--name-only", f"{sha}^1", sha).split("\n"))
+            return list(_REQ_MEMO[memo])
+        branch, base = _ref(req.get("branch")), _ref(req.get("base")) or (spec.get("base") or "")
+        if not branch or not base:
+            return None
+        bsha, basesha = _git(path, "rev-parse", branch, base).split()[:2]
+        memo, old = (key, branch), _REQ_MEMO.get((key, branch))
+        if not old or old[0] != (bsha, basesha):
+            _REQ_MEMO[memo] = old = ((bsha, basesha), tuple(_git(path, "diff", "--name-only", f"{basesha}...{bsha}").split("\n")))
+        return list(old[1])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def merge_queue_repo(req):
+    """요청 행의 저장소 키 — 빈 칸은 기본 저장소(`merge_queue._repo_of` 와 같은 규칙, 그 모듈이 이 모듈을 부르므로 여기서 다시 적는다)."""
+    return ((req or {}).get("repo") or config.MERGE_REPO_DEFAULT or "").strip()
 
 
 # 이슈 하나가 가리키는 브랜치. `state` 는 **그 브랜치를 연 머지 요청의 상태**다(요청이 아니라 커밋·폴더에서

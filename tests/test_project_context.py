@@ -130,14 +130,6 @@ def test_launch_prompt_shows_content_not_the_heading():
     assert "브리프 첫 줄: ##" not in p
 
 
-def test_project_row_shows_content_not_the_heading():
-    _mk("관제소 개인 허브 — 이슈 트래커")
-    projects.handle_context_add("p1", {"text": ["오늘 정한 것"]})
-    html = projects.render_projects_page("tok")
-    assert "오늘 정한 것" in html
-    assert "## 2026" not in html
-
-
 def test_brief_edit_pane_can_be_closed_again():
     _mk("바탕")
     html = projects.render_project_detail("tok", "p1")

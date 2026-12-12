@@ -35,17 +35,16 @@
   // ③ meta refresh 대신 — 보이는 칸만 정한 초마다 다시 싣는다. 뒤에 숨은 칸(`document.hidden`)은 쉰다. 화면 보내기 창이 열렸거나 글이 남은
   // 칸(`hold`)과 읽으면 사라지는 알림이 선 칸은 건너뛴다(이슈 #20110, `fresh.js` 의 타이머와 같다). `<html>` 의 같은 속성은 셸의 것이라 안 본다.
   function held(){var n=window.wdScreenSend;return !!((n&&n.hold())||document.querySelector('body [data-fresh-hold]'));}
+  // 떠나는 중(낸 폼·눌린 링크의 답을 기다린다)에 다시 실으면 그 이동이 취소된다(이슈 #20132, `fresh.js`)
+  function going(){var f=window.wdFresh;return !!(f&&f.leaving&&f.leaving());}
   function every(){
     var b=document.body,n=b?parseInt(b.getAttribute('data-slot-refresh'),10):0;
     if(!(n>0))return;
-    setInterval(function(){if(!document.hidden&&!held())location.reload();},n*1000);
+    setInterval(function(){
+      if(document.hidden||held()||going())return;
+      window.__wdSelf=1;          // 셸의 재는 줄이 사람이 다시 읽은 것으로 안 세게 — 칸끼리 함께 쓰는 `wd.move.auto` 는 옆 칸 것을 덮는다
+      location.reload();
+    },n*1000);
   }
-  // ④ `?` 「이 화면 단축키」 목록 끝 한 줄(판단 37) — 공유 키 표(`keytable.py`)를 고치지 않고 이 문서가 든 사본(`window._WDKEYS`)의
-  // 마지막 묶음에 더한다. 셸이 받은 칸에서만: 칸 주소를 그냥 열면 가운데 클릭은 브라우저 탭이다.
-  function teach(){
-    var k=window._WDKEYS;
-    if(window.__wdDeskAdopted&&k&&k.rows&&k.groups)k.rows.push({k:[],or:[],d:'가운데 클릭·Ctrl+클릭: 뒤에 새 칸',g:k.groups[k.groups.length-1],w:''});
-  }
-  function ready(){every();teach();}
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',every);else every();
 })();

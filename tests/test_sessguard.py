@@ -1,4 +1,5 @@
 """한 이슈에 산 세션은 하나 — 판정(이슈 #841 spec 9.1·9.2)."""
+import datetime as dt
 import io
 import json
 import os
@@ -311,3 +312,50 @@ def test_interactive_session_without_job_id_counts(conn, reg):
     alive[11] = "100"
     v = sessguard.check_start(conn, iid)
     assert not v.ok and [s["bg"] for s in v.live] == ["aaaaaaaa"]
+
+
+def test_registry_rows_carries_proc_start(reg):
+    """등록부 행에 읽을 때 잰 시작 시각이 실린다 — 강제 이어달리기가 죽이기 앞에 pid 재사용을 다시 잰다(이슈 #20300)."""
+    root, alive = reg
+    write_session(root, SID_A, pid=11, proc_start="100")
+    write_session(root, SID_B, pid=12, proc_start="200")
+    alive[11] = "100"
+    alive[12] = ""          # 못 읽은 시작 시각은 빈 글
+    rows = {r["bg"]: r for r in sessguard.registry_rows()}
+    assert rows["aaaaaaaa"]["proc_start"] == "100"
+    assert rows["bbbbbbbb"]["proc_start"] == ""
+
+
+def test_relay_mark_refuses_start(conn, reg):
+    """넘기는 중 표식이 선 동안 다른 시작·깨우기는 거절이다 — 넘기는 일 자신(`relay_ok`)만 통과한다(이슈 #20300)."""
+    iid = tracker.create(conn, "판", size="M")
+    assert sessguard.check_start(conn, iid).ok
+    tracker.relay_begin(conn, iid, {})
+    v = sessguard.check_start(conn, iid)
+    assert v.ok is False and v.reason == sessguard.RELAY_MARK_WHY
+    assert sessguard.check_start(conn, iid, wake=True).ok is False
+    assert sessguard.check_start(conn, iid, relay_ok=True).ok
+
+
+def test_relay_mark_refuses_clear_for_launch(conn, reg):
+    iid = tracker.create(conn, "판", size="M")
+    tracker.relay_begin(conn, iid, {})
+    assert sessguard.clear_for_launch(conn, iid) == (False, sessguard.RELAY_MARK_WHY)
+
+
+def test_stale_relay_mark_does_not_refuse(conn, reg):
+    """300초 넘게 안 바뀐 표식(스레드가 죽었다)은 가드가 무시한다 — 표식 하나가 그 이슈를 영영 막지 않는다."""
+    iid = tracker.create(conn, "판", size="M")
+    rid = tracker.relay_begin(conn, iid, {})
+    old = (dt.datetime.now() - dt.timedelta(seconds=tracker.RELAY_STALE_SEC + 1)).strftime("%Y-%m-%dT%H:%M:%S")
+    conn.execute("UPDATE session_ctl SET updated=? WHERE id=?", (old, rid))
+    conn.commit()
+    assert sessguard.check_start(conn, iid).ok
+
+
+def test_finished_relay_mark_does_not_refuse(conn, reg):
+    iid = tracker.create(conn, "판", size="M")
+    for end in ("done", "failed"):
+        rid = tracker.relay_begin(conn, iid, {})
+        tracker.relay_set(conn, rid, end)
+        assert sessguard.check_start(conn, iid).ok

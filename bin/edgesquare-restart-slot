@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # edgesquare-restart-slot <slot> [--force]
-# hung 슬롯(JVM 생존 + 포트 무응답) 재기동. watchdog 콘솔 버튼이 부른다
-# (home 플러그인 `home_ops` 의 `edgesquare-restart-slot`, SLOT_SSH 호스트의 ~/bin 에 배포).
+# hung 슬롯(JVM 생존 + 포트 무응답) 재기동. 타깃 머신(SLOT_SSH 호스트)의 ~/bin 에 두고 사람이 손으로 쓰는 도구다
+# (관제소 동작 등록부에서는 걷었다, 이슈 #20219).
 #
 # 안전 가드 — 순서대로 전부 통과해야 재기동이 시작된다:
 #  1. registry 에 등록된 슬롯만. 워크트리 경로도 실재해야 한다.
 #  2. 이 머신에 그 워크트리의 JVM 이 실제로 있어야 한다 — 탐지 호스트와 실행
 #     호스트는 같아야 하고(2026-08-05 리뷰 C-2), 없는 것을 재기동하면 꺼진 슬롯을
 #     멋대로 켜는 버튼이 된다.
-#  3. 포트가 응답하면 hung 이 아니다 — 거부(--force 로만 우회). ntfy 액션은 만료
-#     없이 폰에 남으므로(2026-08-06 재리뷰 N-1), 몇 시간 뒤 탭했을 때 이미 회복된
+#  3. 포트가 응답하면 hung 이 아니다 — 거부(--force 로만 우회). 사람이 오래전
+#     띄운 명령을 뒤늦게 다시 쳤을 때(2026-08-06 재리뷰 N-1) 이미 회복된
 #     슬롯을 죽이는 것을 여기서 막는다.
 #  4. down 후 JVM 소멸을 확인한 뒤에만 up — H2/Nitrite 파일 잠금이 살아있는 채
 #     재기동하면 두 번째 부팅이 잠금 경합으로 죽는다(dev-up 주석의 race).
@@ -22,7 +22,8 @@ set -euo pipefail
 
 REG="$HOME/.claude/project-configs/EdgeSquare/devhome/registry.json"
 MAIN_REPO="$HOME/git/EdgeSquare"
-LOG_DIR="$HOME/.watchdog"
+WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
+LOG_DIR="$WD_HOME"
 
 usage() { echo "사용법: edgesquare-restart-slot <slot 0-9> [--force]" >&2; exit 2; }
 

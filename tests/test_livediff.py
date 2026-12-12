@@ -410,7 +410,7 @@ def test_index_fingerprint_marks_unknown_sessions_differently(wt):
 
 def _agent(cwd, **kw):
     row = {"id": "aaaa1111", "sid": "s-1", "name": "세션", "kind": "background",
-           "cwd": cwd, "state": "working", "status": "busy"}
+           "cwd": cwd, "state": "working", "status": "busy", "pid": "4242"}
     row.update(kw)
     return row
 
@@ -434,6 +434,24 @@ def test_session_in_repo_root_does_not_leak_into_the_worktree(wt):
     assert list(got) == [str(nested)]
 
 
+def test_session_of_a_closed_issue_is_not_counted(wt):
+    """닫힌 이슈에만 걸린 세션(이슈 #20158) — 사람이 fleet 화면에서 지난 회차를 열어 pid 가 서도 세지 않는다. 지문도
+    같은 거르기를 지나 목록과 갈리지 않는다."""
+    repo, work = wt
+    m = livediff.worktrees()
+    rows = {"a": _agent(str(work), state="blocked"), "b": _agent(str(work), id="bbbb2222")}
+    got = livediff.sessions_by_worktree(rows, m, closed={"aaaa1111"})
+    assert [a["id"] for a in got[str(work)]] == ["bbbb2222"]
+    assert livediff.sessions_by_worktree({"a": rows["a"]}, m, closed={"aaaa1111"}) == {}
+    assert list(livediff.sessions_by_worktree({"a": rows["a"]}, m)) == [str(work)]       # 거르기 없이는 선다
+    only = {"a": rows["a"]}
+    body = livediff.handle("/live", {}, agents=only, agents_error="", closed={"aaaa1111"}).body
+    assert "blocked · 세션" not in body
+    assert "blocked · 세션" in livediff.handle("/live", {}, agents=only, agents_error="").body
+    fp = lambda **kw: json.loads(livediff.handle("/live", {"fp": ["1"]}, agents=only, agents_error="", **kw).body)["fp"]
+    assert fp(closed={"aaaa1111"}) != fp()
+
+
 def test_session_with_unmatched_cwd_is_ignored(wt, tmp_path):
     m = livediff.worktrees()
     assert livediff.sessions_by_worktree({"a": _agent(str(tmp_path))}, m) == {}
@@ -445,6 +463,104 @@ def test_worktrees_with_sessions_sort_to_the_top(wt):
     body = h("/live", agents={"a": _agent(str(work))}).body
     order = [u for u in _rows(body)]
     assert order[0] == "/live/feat-wt", order
+
+
+# ── 목록의 두 구획 — 움직이는 것은 위, 쉬는 것은 접이(이슈 #2309 판단 9) ───
+
+def _probe(slug, n_all=0, n_wt=0, err=""):
+    return livediff.Probe(wt=livediff.WT(slug=slug, path=f"/w/{slug}", repo="/w/repo", trunk="main"), head="a" * 40, branch=slug,
+                          n_all=n_all, n_wt=n_wt, err=err)
+
+
+def _index(monkeypatch, probes, agents, err="", q=None):
+    """(움직이는 카드의 슬러그, 접이의 슬러그, 접이 머리 글 또는 None, 본문) — `agents` 는 `(슬러그, 세션 칸)` 목록이다."""
+    monkeypatch.setattr(livediff, "worktrees", lambda: {p.wt.slug: p.wt for p in probes})
+    monkeypatch.setattr(livediff, "probe_all_cached", lambda wts: list(probes))
+    rows = None if agents is None else {
+        str(i): _agent(f"/w/{slug}", id=f"{i:08d}", sid="", **kw) for i, (slug, kw) in enumerate(agents)}
+    body = h("/live", q or {"frag": ["1"]}, agents=rows, err=err).body
+    top, _, rest = body.partition("<details")
+    m = re.search(r"<summary>(.*?)</summary>", rest)
+    cut = [[u.rsplit("/", 1)[1] for u in _rows(x)] for x in (top, rest)]
+    return cut[0], cut[1], re.sub(r"<[^>]+>", "", m.group(1)) if m else None, body
+
+
+def _st(state, status=""):
+    return {"state": state, "status": status}
+
+
+def test_moving_worktrees_stand_above_the_resting_fold(monkeypatch):
+    """기다리는 것, 일하는 것 차례이고 각 안은 변경 많은 순·슬러그다. 둘 다 도는 곳은 기다리는 쪽이다."""
+    probes = [_probe("work-a", 9), _probe("work-b", 50), _probe("wait-a", 1), _probe("wait-b", 1), _probe("both", 30),
+              _probe("done", 99, 2), _probe("none", 70)]
+    top, rest, line, body = _index(monkeypatch, probes, [
+        ("work-a", _st("working")), ("work-b", _st("working")), ("wait-b", _st("blocked")), ("wait-a", _st("blocked")),
+        ("both", _st("working")), ("both", _st("blocked")), ("done", _st("done", "idle"))])
+    assert top == ["both", "wait-a", "wait-b", "work-b", "work-a"]
+    assert rest == ["done", "none"]
+    assert line == "쉬는 워크트리 2 · 미커밋 있는 것 1"
+    assert "워크트리 7개 · 움직이는 것 5<" in body
+    assert '<details class="card" data-keep-tab="rest"><summary>' in body, "처음엔 접혀 있고 펼침은 탭이 기억한다"
+
+
+@pytest.mark.parametrize("state,status,moving", [
+    ("working", "idle", True), ("blocked", "idle", True), ("done", "busy", False), ("failed", "busy", False),
+    ("", "busy", True), ("", "shell", True), ("", "waiting", True), ("", "idle", False), ("", "", False)])
+def test_session_state_decides_the_section_and_status_only_fills_in(monkeypatch, state, status, moving):
+    top, rest, _line, _body = _index(monkeypatch, [_probe("a", 1)], [("a", _st(state, status))])
+    assert (top, rest) == ((["a"], []) if moving else ([], ["a"]))
+
+
+def test_ended_session_without_pid_neither_moves_nor_wears_a_badge(monkeypatch):
+    """막힌 채 끝난 세션은 `state=blocked` 를 달고 목록에 남는다 — 산 세션이 아니다."""
+    dead = dict(_st("blocked"), pid="", name="끝난 세션")
+    top, rest, _line, body = _index(monkeypatch, [_probe("dead", 5), _probe("both", 1)],
+                                    [("dead", dead), ("both", dead), ("both", _st("working"))])
+    assert (top, rest) == (["both"], ["dead"])
+    assert "움직이는 것 1<" in body and "끝난 세션" not in body
+
+
+def test_waiting_status_ranks_with_blocked_and_wears_its_color(monkeypatch):
+    top, _rest, _line, body = _index(monkeypatch, [_probe("busy", 9), _probe("wait", 1)],
+                                     [("busy", _st("", "busy")), ("wait", _st("", "waiting"))])
+    assert top == ["wait", "busy"]
+    assert '<span class="pill warn"><span class="msr" aria-hidden="true">hourglass_top</span> waiting · 세션</span>' in body
+
+
+def test_resting_fold_puts_failures_and_uncommitted_first(monkeypatch):
+    probes = [_probe("big", 90), _probe("small", 2), _probe("dirty-s", 3, 1), _probe("dirty-b", 8, 8),
+              _probe("fail", 0, 5, err="기준선을 못 잡았다")]
+    top, rest, line, body = _index(monkeypatch, probes, [])
+    assert top == [] and rest == ["fail", "dirty-b", "dirty-s", "big", "small"]
+    assert line == "쉬는 워크트리 5 · 미커밋 있는 것 2 · 조회 실패 1"       # 실패한 행은 미커밋 수를 안 적으니 세지 않는다
+    assert "지금 움직이는 워크트리가 없다" in body and "워크트리 5개 · 움직이는 것 0<" in body
+
+
+def test_resting_line_drops_empty_parts_and_the_fold_itself(monkeypatch):
+    assert _index(monkeypatch, [_probe("a", 4)], [])[2] == "쉬는 워크트리 1"
+    assert _index(monkeypatch, [_probe("a", err="x")], [])[2] == "쉬는 워크트리 1 · 조회 실패 1"
+    top, rest, line, body = _index(monkeypatch, [_probe("a", 4)], [("a", _st("working"))])
+    assert (top, rest, line) == (["a"], [], None) and "<details" not in body
+    body = _index(monkeypatch, [], [])[3]
+    assert "워크트리가 없다" in body and "<details" not in body and "움직이는 워크트리가 없다" not in body
+
+
+def test_unknown_sessions_keep_one_open_list(monkeypatch):
+    """못 물어봤으면 무엇이 쉬는지 모른다 — 접지도 않고 「움직이는 것 0」이라고도 안 한다."""
+    top, rest, line, body = _index(monkeypatch, [_probe("a", 1), _probe("b", 7, 1), _probe("c")], None, err="ssh 실패")
+    assert (top, rest, line) == (["b", "a", "c"], [], None)
+    assert "워크트리 3개<" in body and "움직이는" not in body
+
+
+def test_index_fingerprint_follows_the_state_that_is_shown(monkeypatch):
+    """구획을 가르는 값이 지문에 없으면 상태만 바뀐 세션이 화면에 안 온다."""
+    probes = [_probe("a", 1), _probe("b", 1)]
+
+    def fp(*rows):
+        return livediff.index_fingerprint(probes, {"/w/a": [dict(id=i, state=st, status=su) for i, st, su in rows]})["fp"]
+    assert fp(("1", "", "busy")) != fp(("1", "", "idle"))
+    assert fp(("1", "done", "busy")) == fp(("1", "done", "idle")), "화면에 안 나오는 값으로 흔들리면 안 된다"
+    assert fp(("1", "", "busy"), ("1", "", "idle")) == fp(("1", "", "idle"), ("1", "", "busy"))
 
 
 def test_badge_shows_name_and_state_and_has_no_controls(wt):
@@ -945,7 +1061,7 @@ def test_index_advertised_fingerprint_equals_fp_route_on_a_cold_cache(wt):
     **식은 캐시가 조건이다** — 따뜻하게 두고 재면 통과해 버려 아무것도 안 지킨다."""
     _cold()
     fp_route = json.loads(h("/live", {"fp": ["1"]}).body)["fp"]
-    body = h("/live", {"frag": ["1"]}).body                # 여기서 제자리 정렬이 난다
+    body = h("/live", {"frag": ["1"]}).body                # 화면은 구획과 정렬을 거친다
     advertised = re.search(r'data-lvfp="([^"]*)"', body).group(1)
     assert advertised == fp_route, (advertised, fp_route)
     # 순서가 실제로 갈리는 픽스처인지 확인한다 — 안 갈리면 위 단언이 공허하다
@@ -1246,7 +1362,8 @@ def test_stream_data_attributes_stay_inside_livediff():
             "data-lvlazy", "data-lvstream", "data-lvbusy", "data-lvopen"} <= mine, mine
     others = set()
     for path in module_sources():
-        if os.path.basename(path) != "livediff.py":
+        # keytable.py 는 키 표라 그 키를 받는 화면의 선택자를 그대로 옮겨 적는다 — 이름을 새로 다는 곳이 아니다(이슈 #20292)
+        if os.path.basename(path) not in ("livediff.py", "keytable.py"):
             others |= set(re.findall(r"data-[a-z]+",
                                      open(path, encoding="utf-8").read()))
     for p in web_js_files() + web_css_files():   # ui.py 에서 옮긴 셸 스크립트·CSS(#735·#738)

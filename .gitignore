@@ -5,3 +5,4 @@ token
 /.watchdog/*
 !/.watchdog/repo.toml
 /.claude/
+/.worktrees/

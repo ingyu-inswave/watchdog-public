@@ -23,24 +23,24 @@ DONE = "끝남 abc1234"
 
 
 def _day(delta):
-    return (datetime.date.today() + datetime.timedelta(days=delta)).isoformat()
+    """`clock` 이 세운 제품의 오늘에서 센다 — 도는 중에 자정이 지나도 둘이 안 어긋난다(#20138)."""
+    return (datetime.date.fromisoformat(tracker.today_str()) + datetime.timedelta(days=delta)).isoformat()
 
 
 def _md(delta):
     return _day(delta)[5:]
 
 
-TODAY = _day(0)
-
-
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
     """오늘 07:30 의 사람 화면 요청 — `clock("08:00")` 으로 시각을 옮긴다."""
-    now = [f"{TODAY}T07:30:00"]
+    today = datetime.date.today().isoformat()
+    now = [f"{today}T07:30:00"]
     monkeypatch.setattr(tracker, "_now", lambda: now[0])
+    monkeypatch.setattr(tracker, "today_str", lambda: today)
     auth.clear()
     tracker.set_src("web", "POST /issues/1/resv", "")
-    yield lambda hm: now.__setitem__(0, f"{TODAY}T{hm}:00")
+    yield lambda hm: now.__setitem__(0, f"{today}T{hm}:00")
     auth.clear()
     tracker.clear_src()
 
@@ -76,7 +76,7 @@ def _booked(conn, place, delta=6, cond=COND, **kw):
 
 
 def _of(conn, iid):
-    return reserve.of(conn, tracker.get(conn, iid), TODAY)
+    return reserve.of(conn, tracker.get(conn, iid), _day(0))
 
 
 def _tags(conn, iid):
@@ -125,7 +125,7 @@ def test_book_puts_it_where_it_makes_a_reservation(conn, body, pan, state):
     assert any(t.startswith(f"{pan_ledger.LOG_TAG} 판 2: ") for t in _logs(conn, iid)) == bool(pan)
     assert _kind(conn, iid)["word"] == f"예약 {_md(6)}" and tracker.launch_queue(conn) == []
     other = tracker.connect()                                  # 커밋됐다
-    assert reserve.of(other, tracker.get(other, iid), TODAY) == r
+    assert reserve.of(other, tracker.get(other, iid), _day(0)) == r
     other.close()
 
 
@@ -235,7 +235,7 @@ def test_a_past_day_and_today_after_the_wake(conn, clock):
     clock("08:00")
     assert _refused(conn, lambda: _book(conn, iid, 0)) == (400, "오늘 08:00 은 지났다. 내일부터 고른다. 아무것도 바꾸지 않았다")
     clock("07:59")
-    assert _book(conn, iid, 0)[0] == 200 and _of(conn, iid).at == TODAY
+    assert _book(conn, iid, 0)[0] == 200 and _of(conn, iid).at == _day(0)
 
 
 @pytest.mark.parametrize("place", PLACES)
@@ -243,17 +243,17 @@ def test_only_the_condition_of_todays_held_reservation(conn, clock, place):
     """08:00 에 문에 막힌 오늘 예약은 다음 08:00 이 다시 본다 — 날짜를 둔 채 조건만 고칠 수 있다. 오늘을 새로 고르는 것은 여전히 안 된다."""
     iid, later = _booked(conn, place, 0), _booked(conn, place, 6)
     clock("09:00")
-    assert _book(conn, iid, 0, "다른 것", was=TODAY) == (200, "예약을 바꿨다 — 다음 08:00 에 띄운다")
-    assert (_of(conn, iid).at, _of(conn, iid).cond, _of(conn, iid).past) == (TODAY, "다른 것", False)
+    assert _book(conn, iid, 0, "다른 것", was=_day(0)) == (200, "예약을 바꿨다 — 다음 08:00 에 띄운다")
+    assert (_of(conn, iid).at, _of(conn, iid).cond, _of(conn, iid).past) == (_day(0), "다른 것", False)
     assert _logs(conn, iid)[0] == "[예약] 다음 08:00 에 띄운다 — 다른 것"
     said = (400, "오늘 08:00 은 지났다. 내일부터 고른다. 아무것도 바꾸지 않았다")
     assert _refused(conn, lambda: _book(conn, later, 0, COND, was=_day(6))) == said
-    assert _refused(conn, lambda: _book(conn, later, 0, COND, was=TODAY))[0] == 409      # 화면이 오늘이었다고 우겨도 지금 예약과 견준다
+    assert _refused(conn, lambda: _book(conn, later, 0, COND, was=_day(0)))[0] == 409      # 화면이 오늘이었다고 우겨도 지금 예약과 견준다
     if place == "ledger":                                        # 깨웠는데 못 뜬 오늘은 이미 쓴 날짜다
-        tracker.add_log(conn, iid, f"{pan_ledger.WAKE_TAG} 판 2 {TODAY} — backstop")
+        tracker.add_log(conn, iid, f"{pan_ledger.WAKE_TAG} 판 2 {_day(0)} — backstop")
     else:
-        assert tracker.resv_woke(conn, iid, TODAY, "backstop")
-    assert _refused(conn, lambda: _book(conn, iid, 0, "또 다른 것", was=TODAY)) == said
+        assert tracker.resv_woke(conn, iid, _day(0), "backstop")
+    assert _refused(conn, lambda: _book(conn, iid, 0, "또 다른 것", was=_day(0))) == said
 
 
 @pytest.mark.parametrize("place", PLACES)
@@ -316,7 +316,7 @@ def test_a_second_tab_cannot_slip_in_between_the_check_and_the_write(conn, monke
     monkeypatch.setattr(reserve, "of", slow)
     code, _said = _book(conn, iid, 9, was=_day(6)) if act == "book" else resvact.cancel(conn, iid, was=_day(6))
     other.close()
-    assert code == 200 and tried and (real(conn, tracker.get(conn, iid), TODAY) or [""])[0] == (_day(9) if act == "book" else "")
+    assert code == 200 and tried and (real(conn, tracker.get(conn, iid), _day(0)) or [""])[0] == (_day(9) if act == "book" else "")
 
 
 @pytest.mark.parametrize("act", ["book", "cancel"])
@@ -338,10 +338,10 @@ def test_a_write_that_dies_halfway_leaves_nothing(conn, monkeypatch, place, act)
 def test_a_day_this_pan_was_already_woken_for(conn):
     """오늘 08:00 앞에 사람이 배치를 손으로 돌린 뒤 — 깨운 (판, 날짜)는 다시 안 깨우니 받으면 영영 안 뜬다."""
     iid = _booked(conn, "ledger", 0)
-    tracker.add_log(conn, iid, f"{pan_ledger.WAKE_TAG} 판 2 {TODAY} — blocked")
+    tracker.add_log(conn, iid, f"{pan_ledger.WAKE_TAG} 판 2 {_day(0)} — blocked")
     for cond in (COND, "다른 조건"):
-        code, why = _refused(conn, lambda: _book(conn, iid, 0, cond, was=TODAY))
-        assert code == 400 and why.startswith(pan_ledger.woken_refusal(2, TODAY))
+        code, why = _refused(conn, lambda: _book(conn, iid, 0, cond, was=_day(0)))
+        assert code == 400 and why.startswith(pan_ledger.woken_refusal(2, _day(0)))
 
 
 @pytest.mark.parametrize("who", ["cli", "console"])
@@ -531,8 +531,58 @@ def test_undoing_a_merge_leaves_a_source_a_person_already_reopened(conn):
     assert _cols(conn, a) == (_day(9), "새로 잡은 것", "") and _cols(conn, b) == ("", "", "")
 
 
+def test_undoing_a_merge_brings_the_dropped_tags_back(conn):
+    """이슈 #20058 — 「사람이 띄울 판」이 안 돌아오면 푸는 순간 승인 대기열이 집는다. 닫을 때 안 떨어진 태그와 닫힌 뒤 붙은 태그는 그대로다."""
+    a = _issue(conn, state="open", owner="claude", tags=f"가,{tracker.NO_LAUNCH_TAG},wait:push")
+    b = _issue(conn, state="open", tags="나")
+    assert tracker.launch_queue(conn) == []
+    new = _merged(conn, a, b)
+    assert tracker.get(conn, a)["tags"] == "가"
+    tracker.update(conn, a, tags="가,다")
+    seen = []
+    conn.set_trace_callback(lambda q: seen.append(q) if q.startswith(("UPDATE issue SET", "COMMIT")) else None)
+    try:
+        assert tracker.merge_rollback(conn, new) == ([a, b], None)
+    finally:
+        conn.set_trace_callback(None)
+    assert tracker.get(conn, a)["tags"] == f"가,다,{tracker.NO_LAUNCH_TAG},wait:push" and tracker.get(conn, b)["tags"] == "나"
+    assert tracker.launch_queue(conn) == []
+    first = seen[:seen.index("COMMIT")]                          # 태그 없이 열린 순간이 없다 — 태그와 상태가 한 커밋이다
+    assert any(tracker.NO_LAUNCH_TAG in q for q in first) and any("state='open'" in q for q in first)
+    assert any(f"태그 {tracker.NO_LAUNCH_TAG}, wait:push 되살림" in t for t in _logs(conn, a))
+    assert not any("되살림" in t for t in _logs(conn, b))
+
+
+@pytest.mark.parametrize("woke", ["", "blocked: 자원이 없다"])
+def test_undoing_a_merge_brings_tags_and_reservation_in_one_commit(conn, woke):
+    """예약에 안 뜬 까닭이 있어도 나눠 쓰지 않는다 — 반만 되살아난 원본이 안 남는다."""
+    a, b = _booked(conn, "row", state="open", owner="claude", tags=tracker.NO_LAUNCH_TAG), _issue(conn)
+    assert not woke or tracker.resv_woke(conn, a, _day(6), woke)
+    new = _merged(conn, a, b)
+    seen = []
+    conn.set_trace_callback(lambda q: seen.append(q) if q.startswith(("UPDATE issue SET", "COMMIT")) else None)
+    try:
+        assert tracker.merge_rollback(conn, new)[1] is None
+    finally:
+        conn.set_trace_callback(None)
+    assert _cols(conn, a) == (_day(6), COND, woke) and tracker.get(conn, a)["tags"] == tracker.NO_LAUNCH_TAG
+    assert any("state='open'" in q for q in seen[:seen.index("COMMIT")])
+
+
+def test_undoing_a_merge_does_not_touch_a_reopened_source(conn):
+    """손으로 다시 연 원본은 태그도 상태도 그대로다 — 진행 중으로 연 것을 열림으로 되돌리면 태그 없는 이슈를 대기열이 집는다."""
+    a = _issue(conn, state="open", owner="claude", tags=tracker.NO_LAUNCH_TAG)
+    b = _issue(conn, state="open")
+    new = _merged(conn, a, b)
+    tracker.update(conn, a, state="doing")
+    assert tracker.merge_rollback(conn, new) == ([b], None)
+    row = tracker.get(conn, a)
+    assert (row["state"], row["tags"]) == ("doing", "") and tracker.launch_queue(conn) == []
+    assert any("이미 다시 열려 있어 그대로 뒀다" in t for t in _logs(conn, a))
+
+
 def test_a_merge_recorded_before_the_new_columns_still_rolls_back(conn):
-    a, b = _booked(conn, "row"), _issue(conn)
+    a, b = _booked(conn, "row", tags=tracker.NO_LAUNCH_TAG), _issue(conn)
     new = _merged(conn, a, b)
     conn.executescript("CREATE TABLE old_src (merge_id INTEGER NOT NULL, issue_id INTEGER NOT NULL, prev_state TEXT NOT NULL,"
                        " PRIMARY KEY (merge_id, issue_id));"

@@ -1,0 +1,132 @@
+/* 조수 창(이슈 #20243 판 2 작업 7·8, web/secwin.js) — 셸 CSS 자산에 조수 CSS 뒤로 붙어 실린다(ui.SHELL_CSS). 값은 specs/2026-12-11-windows-20243-mockups/
+   proto.html 과 decisions.md 1절 토큰 계획에서 옮겼다: 창 머리 40, 단추 32, 글자 12·14·16, 간격 4·8·12·16·24, 모서리 8. 밀기 패널은 선만(그림자 없음),
+   떠 있는 판(저장소 고르개)만 `--pop-shadow`. 색은 shell.css `:root` 토큰뿐이다.
+   자리: 셸은 격자 여섯째 열(web/desk.css `#secwin`), 보통 쪽은 오른쪽에 붙은 고정 판이고 `body.secopen` 이 그 폭만큼 본문을 민다. */
+.secwin{position:relative;display:flex;flex-direction:column;box-sizing:border-box;min-width:0;min-height:0;
+  background:var(--surface);border-left:1px solid var(--border);color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.secwin[hidden]{display:none}
+body:not(.desk)>.secwin{position:fixed;top:0;right:0;bottom:0;z-index:43;width:var(--secw,400px)}
+.secwin.in{animation:secwin-in var(--t-med) var(--ease-in)}
+@keyframes secwin-in{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.secwin.in{animation:none}}
+
+/* 경계 손잡이(판단 16) — 늘 보이는 4×48 막대, 올리거나 끌거나 키 포커스면 강조색 96 */
+.secgrip{position:absolute;left:-4px;top:0;bottom:0;z-index:2;width:8px;cursor:col-resize;touch-action:none}
+.secgrip::after{content:"";position:absolute;left:2px;top:50%;width:4px;height:48px;margin-top:-24px;border-radius:2px;background:var(--control-border)}
+.secgrip:hover::after,.secgrip.drag::after,.secgrip:focus-visible::after{height:96px;margin-top:-48px;background:var(--accent)}
+.secgrip:focus-visible{outline:none}
+
+/* 머리 한 줄 */
+.sechead{display:flex;align-items:center;flex:none;gap:4px;height:40px;box-sizing:border-box;padding:0 4px 0 8px;border-bottom:1px solid var(--border)}
+.secsp{flex:1;min-width:0}
+.secib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+.secib:hover{background:var(--surface-2);color:var(--text)}
+.secib:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.secib .msr{font-size:calc(20px * var(--uz, 1))}
+
+/* 저장소 칩(판단 17) · 상태 점·낱말 · 돌아가기 */
+.secchip{display:inline-flex;align-items:center;flex:0 1 auto;gap:4px;min-width:0;height:32px;padding:0 8px;border:0;border-radius:8px;
+  background:none;color:var(--text);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
+.secchip:hover,.secchip[aria-expanded="true"]{background:var(--surface-2)}
+.secchip:focus-visible,.sectemp:focus-visible,.secbk:focus-visible,.secgo:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.secchip>.msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.secchip>.msr:first-child{color:var(--accent)}
+.secchip-t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.secst{display:inline-flex;align-items:center;flex:none;gap:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+.secst[hidden]{display:none}
+.secbk{flex:none;height:32px;padding:0 8px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
+  font:inherit;font-size:calc(12px * var(--uz, 1));cursor:pointer;white-space:nowrap}
+.secbk[hidden]{display:none}
+
+/* 임시 조수 줄(판단 19) — 있을 때만 */
+.sectemps{display:flex;align-items:center;flex:none;height:32px;padding:0 8px;border-bottom:1px solid var(--border)}
+.sectemps[hidden]{display:none}
+.sectemp{display:inline-flex;align-items:center;gap:4px;height:32px;padding:0 4px;border:0;border-radius:8px;background:none;color:var(--muted);
+  font:inherit;font-size:calc(12px * var(--uz, 1));cursor:pointer}
+.sectemp:hover,.sectemp[aria-expanded="true"]{background:var(--surface-2);color:var(--text)}
+.sectemp .msr{font-size:calc(16px * var(--uz, 1))}
+
+/* 빈 꼴(판단 12) — 한 줄과 채운 주 단추 하나 */
+.secempty{display:flex;flex-direction:column;justify-content:center;align-items:flex-start;flex:1;gap:12px;min-height:0;padding:24px}
+.secempty[hidden]{display:none}
+.secempty p{margin:0}
+.secempty-t{font-size:calc(16px * var(--uz, 1));font-weight:600}
+.secgo{min-height:40px;padding:0 16px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:var(--accent-ink);
+  font:inherit;font-weight:600;cursor:pointer}
+.secgo[hidden]{display:none}
+.secgo[disabled]{opacity:.6;cursor:progress}
+.secwhy{font-size:calc(12px * var(--uz, 1));color:var(--danger)}
+.secwhy:empty{display:none}
+
+/* 고르개(저장소·임시 조수, 판단 10·41) — 창 안에 뜨는 판 */
+.secmenu{position:absolute;left:8px;z-index:5;box-sizing:border-box;min-width:min(280px,calc(100% - 16px));max-width:calc(100% - 16px);
+  max-height:calc(100% - 56px);overflow:auto;overscroll-behavior:contain;padding:4px;
+  background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:var(--pop-shadow)}
+.secmenu[hidden]{display:none}
+.secmi{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:4px 12px 4px 8px;border:0;border-radius:8px;
+  background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.secmi:hover,.secmi:focus-visible{background:var(--surface-2);outline:none}
+.secmi[aria-checked="true"]{background:var(--sel-bg)}
+.secmi-ck{display:grid;place-items:center;flex:none;width:20px;color:var(--accent)}
+.secmi-ck .msr{font-size:calc(20px * var(--uz, 1))}
+.secmi-t{display:flex;flex-direction:column;flex:1;min-width:0}
+.secmi-l1,.secmi-l2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.secmi-l2{display:flex;align-items:center;gap:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.secsee{flex:none;min-width:20px;height:20px;padding:0 4px;box-sizing:border-box;border-radius:999px;background:var(--accent);color:var(--accent-ink);
+  font-size:calc(12px * var(--uz, 1));font-weight:600;line-height:calc(20px * var(--uz, 1));text-align:center;font-variant-numeric:tabular-nums}
+
+/* 창을 열면 마지막 조수 답 말풍선에 테두리 한 번(판단 54) — 창 속 대화 문서에 걸린다(셸 CSS 자산이 그 문서에도 실린다) */
+.ln.say.secnew{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+
+/* 창 속 */
+.secframe{display:block;flex:1;min-height:0;width:100%;border:0;background:var(--bg)}
+.secframe[hidden]{display:none}
+
+/* 보통 쪽 밀기 — 본문과 그 위에 떠 있는 오른쪽 것들(FAB·흐름 상세·패널)을 창 폭만큼 옮긴다 */
+body.secopen{padding-right:calc(var(--secw,400px) + 10px)}
+body.secopen :is(.wf-detail,.rp-panel){right:var(--secw,400px)}
+body.secopen :is(.fab,.fabtog){right:calc(var(--secw,400px) + 8px)}
+@media (min-width:768px){
+  body.secopen{max-width:none;margin:0;padding-right:calc(var(--secw,400px) + 24px)}
+  /* 하단 탭은 가운데 820 칼럼이라 창 밑으로 들어간다 — 창 왼쪽 자리를 꽉 채운다 */
+  body.secopen>nav{left:0;transform:none;width:calc(100% - var(--secw,400px));max-width:none;border-radius:0}
+}
+@media (min-width:1180px){
+  body.secopen{padding-right:calc(var(--secw,400px) + var(--gut))}
+  body.secopen :is(.fab,.fabtog){right:auto}
+}
+
+/* 폰 아래 시트(판단 24~30, web/secwin.js 작업 10) — 하단 줄 위에 서고 막이 없다. 높이·바닥은 스크립트가 `visualViewport` 로 잰다. 손잡이 24 와
+   머리 48 이 한 손잡이(판단 30), 시트 안 누르는 것은 44 이상(손잡이 막대 하나 빼고). 높이 전환은 `--t-med`·`--ease-in`, 끄는 동안(`.drag`)과
+   움직임 줄이기면 0 */
+body:not(.desk)>.secwin.secsh{top:auto;left:0;right:0;width:auto;z-index:41;border-left:0;border-top:1px solid var(--border);
+  border-radius:16px 16px 0 0;box-shadow:var(--pop-shadow);overflow:hidden;transition:height var(--t-med) var(--ease-in)}
+.secwin.secsh.drag{transition:none}
+.secwin.secsh.in{animation:none}
+@media (prefers-reduced-motion:reduce){body:not(.desk)>.secwin.secsh{transition:none}}
+.secwin.secsh .secgrip{display:none}
+.sechandle{display:none}
+.secwin.secsh .sechandle,.secpick .sechandle{display:block;position:relative;flex:none;height:24px;touch-action:none}
+.sechandle::after{content:"";position:absolute;left:50%;top:10px;width:32px;height:4px;margin-left:-16px;border-radius:2px;background:var(--control-border)}
+.secwin.secsh .sechead{height:48px;border-bottom:1px solid var(--border);touch-action:none;-webkit-user-select:none;user-select:none}
+.secwin.secsh .secib{width:44px;height:44px}
+.secwin.secsh :is(.secchip,.secbk,.sectemp){height:44px}
+.secwin.secsh .sectemps{height:44px}
+.secwin.secsh .secgo{min-height:44px}
+/* 열린 동안 떠 있는 ＋ 는 숨긴다(판단 29) — 작성 줄과 겹치지 않게 */
+body:is(.secsheet,.secpicking) .fab{visibility:hidden}
+/* 창 속 대화 흐름이 끝에 닿아도 뒤 쪽이 따라 구르지 않는다 */
+html:has(#sessionchat[data-secwin]),body:has(#sessionchat[data-secwin]){overscroll-behavior:contain}
+/* 창 속 대화 면의 제 머리 줄(폰 꼴 「‹ 제목」)은 안 선다 — 창 머리가 그 몫이고(판단 17), 그 ‹ 는 iframe 이 제 기록 칸이 없어 바깥 쪽을
+   뒤로 보낸다(9-10 리뷰 I2). 창은 늘 767 밑이라 ⋮ 메뉴는 ＋ 서랍 「메뉴」 칸이 연다 — 뜬 칸 기준 `--hdh` 도 0 */
+#sessionchat.talk[data-secwin]{--hdh:0px}
+#sessionchat.talk[data-secwin]>.hd{display:none}
+/* 서랍의 「← 이슈」(조수 대화에서 떠나기)도 창에서는 안 선다 — 창 밑 화면이 그대로다. 닫기는 창 머리 × 다 */
+#sessionchat.talk[data-secwin] .tk-srow[data-act="sec-leave"]{display:none}
+/* iOS 길게 누르기 콜아웃 — 조수 단추·손잡이의 길게 누르기는 고르개 몫이다(Android 는 contextmenu 막기) */
+.secbtn,.secwin .sechandle,.secwin .sechead{-webkit-touch-callout:none}
+
+/* 폰 저장소 고르개(판단 28·25) — 아래에서 뜨는 판, 막은 여기에만 */
+.secscrim{position:fixed;inset:0;z-index:44;background:var(--scrim)}
+.secpick{position:fixed;left:0;right:0;bottom:0;z-index:45;box-sizing:border-box;max-height:70vh;overflow:auto;overscroll-behavior:contain;
+  padding:0 8px calc(8px + env(safe-area-inset-bottom));background:var(--surface);border-radius:16px 16px 0 0;box-shadow:var(--pop-shadow)}

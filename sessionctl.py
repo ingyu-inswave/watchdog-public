@@ -20,6 +20,7 @@ import peersock
 import sessguard
 import tracker
 import transcript
+import wdhome
 
 GATE_VERSION = "1"            # 이 관제소가 아는 문 판 — cap 이 이 값 이상이면 문이 있다
 STOP_HEAD = "[관제소 멈춤 "     # 문이 내는 stopReason 머리(`session-stop.py` STOP_HEAD 와 같은 글)
@@ -32,7 +33,7 @@ HELD_STATES = ("held", "after")
 
 def root():
     """표식·cap 뿌리 — env `WATCHDOG_SESSION_CTL`, 없으면 `~/.watchdog/session-ctl`. 부를 때마다 읽는다(시험이 env 로 돌린다)."""
-    return os.environ.get("WATCHDOG_SESSION_CTL") or os.path.expanduser("~/.watchdog/session-ctl")
+    return os.environ.get("WATCHDOG_SESSION_CTL") or wdhome.path("session-ctl")
 
 
 def _dir(sid):

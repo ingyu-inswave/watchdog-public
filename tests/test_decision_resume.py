@@ -1145,7 +1145,7 @@ def test_c1_push_resume_does_not_revive_marker(conn, monkeypatch, tmp_path):
     wait:decision 을 스냅숏 태그 덮어쓰기로 되살리지 않는다."""
     monkeypatch.setattr(batch, "PUSH_STATE_PATH",
                         str(tmp_path / "push-state.json"))
-    iid = tracker.create(conn, "재개 대상", tags=f"{TAG},wait:push", size="M")
+    iid = tracker.create(conn, "재개 대상", tags=f"{TAG},wait:push,repo:edge", size="M")   # 저장소를 정한 대기(이슈 #20179 판 2)
 
     def _stub(c, i, last, **kw):
         tracker.claim_issue_tag(c, i, TAG)

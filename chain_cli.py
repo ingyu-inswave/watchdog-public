@@ -2,7 +2,7 @@
 돌려준 dict 만 읽는 순수 함수다 — HTTP 도 DB 도 모른다(시험이 서버 없이 잰다)."""
 import unicodedata
 
-from chain_words import KIND_RANK, ROLE_WORD, UNKNOWN_LINE, clock_text   # chain_state 를 싣지 않는다 — `bin/chain` 기동(#1955)
+from chain_words import KIND_RANK, ROLE_WORD, UNKNOWN_LINE, blockers_more, clock_text   # chain_state 를 싣지 않는다 — `bin/chain` 기동(#1955)
 
 TITLE_COL = 48                    # 제목 칸 너비(화면 칸 수) — 상태 말이 같은 줄에 가지런히 선다
 CLOSED_WORD = "닫힘"
@@ -26,11 +26,33 @@ def _next_word(p):
     return f"#{p['id']} {p.get('title') or ''}" + (f" ({' · '.join(extra)})" if extra else "")
 
 
+def _work(d):
+    """`work`(이슈 #20134 판 B) 가 실려 있고 읽을 수 있고 이슈 둘 이상인 일이면 그 dict, 아니면 None — 일 층이 터졌거나({"error"}) 이슈 하나뿐이면
+    사슬 글은 지금 그대로다(판단 31)."""
+    w = d.get("work")
+    return w if w and "error" not in w and w.get("size", 0) >= 2 else None
+
+
 def _header(d):
     members, root = d["members"], d["root"]["id"]
     tails = [m["id"] for m in members if m["role"] == "tail" and m["id"] != root]
     head = f"사슬 #{root}" + (" → " + ", ".join(f"#{t}" for t in tails) if tails else "") + f"  ({len(members)}단)"
-    return head + (" · 모두 닫힘" if d.get("done") else "")
+    if not d.get("done"):
+        return head
+    w = _work(d)
+    if w is not None and not w["end"] and w["blocking"]:         # 사슬은 닫혔는데 일은 아직 — 닫힌 처음 이슈를 끝난 일로 읽게 두지 않는다(판단 28나·44)
+        return head + f" · 모두 닫힘 — 일은 아직(막는 것 {blockers_more(w['blocking'])})"
+    return head + " · 모두 닫힘"
+
+
+def _work_line(w):
+    """일 줄 한 줄(판단 28나) — 「일: #N · MM-DD HH:MM 시작 · 끝 아직 · 막는 것 #a #b · 남겨 둠 n건 · 이 일 S건」, 끝났으면 「끝 MM-DD HH:MM」(막는 것 없음)."""
+    parts = [f"일: #{w['first']['id']}", f"{clock_text(w['start'])} 시작"]
+    if w["end"]:
+        parts.append(f"끝 {clock_text(w['end'])}")
+    else:
+        parts += ["끝 아직", "막는 것 " + " ".join(f"#{i}" for i in w["blocking"])]
+    return " · ".join(parts + [f"남겨 둠 {len(w['left'])}건", f"이 일 {w['size']}건"])
 
 
 def format_chain(d):
@@ -38,6 +60,9 @@ def format_chain(d):
     이슈), 열린 구성원 아래 왜·막힌 줄·다시·다음. 막힌 줄·다시는 비면 줄을 싣지 않는다."""
     opened = {o["id"]: o for o in d["open"]}
     lines = [_header(d)]
+    w = _work(d)
+    if w is not None:
+        lines.append(_work_line(w))
     for m in d["members"]:
         o = opened.get(m["id"])
         if o is None:

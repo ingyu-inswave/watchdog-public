@@ -1,4 +1,4 @@
-"""손짓 하네스 씨앗(`tests/live/gestures_fixture.py`)이 「지금」 새 화면 갈래를 정말 세우나(이슈 #2349 Task 9).
+"""손짓 하네스 씨앗(`tests/live/gestures_fixture.py`)이 옛 「지금」 새 화면 갈래를 정말 세우나(이슈 #2349 Task 9).
 
 씨앗이 조용히 비면 라이브 하네스가 행을 못 찾아 SKIP·엉뚱한 FAIL 로 무너진다(README #784) — 여기서 임시 DB 로 미리 잰다."""
 import datetime as dt
@@ -42,6 +42,5 @@ def test_seed_now_lanes():
     kinds = {r["kind"]: _at(r["at"]) for r in evs}
     assert set(kinds) >= {"close", "merge"}
     assert abs((kinds["close"] - kinds["merge"]).total_seconds()) <= 60
-    assert recent.today_done(evs)[0]["kinds"][:2] == ["close", "merge"]
     assert len(tracker.merge_reqs(c, "waiting")) == 1
     assert len(tracker.merge_reqs(c, "failed")) == 1

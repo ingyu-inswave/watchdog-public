@@ -15,7 +15,9 @@ import sessionchat_data as sd
 import ui
 
 
-SRC = ui.BUSY_JS + ui.SESSIONCHAT_JS      # 대화 면이 싣는 차례 — 판정(`window.WDBusy`)이 먼저다
+# 대화 면이 싣는 차례 — 손맛(`esqFeel`, 모든 문서 머리)·판정(`WDBusy`)·작업 줄(`WDTalkBg`)이 먼저다. `feel.js` 는 `window.esqFeel` 이
+# 이미 있으면 물러서서, 시험이 대역(`win.esqFeel`)을 주면 그것이 쓰인다(이슈 #20186)
+SRC = ui.FEEL_JS + ui.BUSY_JS + ui.TALKBG_JS + ui.SESSIONCHAT_JS
 
 
 def _node(js):
@@ -33,7 +35,10 @@ def _node(js):
 # (setTimeout 등)을 덮지 않고, 스크립트가 쓰는 이름만 가짜로 묶는다.
 _HARNESS = r"""
 function El(tag){
-  this.tagName = tag; this.children = []; this.listeners = {}; this.style = {};
+  this.tagName = tag; this.children = []; this.listeners = {};
+  /* 사용자 속성 쓰기(`--hold` — web/feel.js 의 길게 누르기 진행)는 받아 둔다 — 열거되지 않게 해 `style` 을 통째로 견주는 시험은 그대로 */
+  this.style = {}; Object.defineProperty(this.style, 'setProperty', {value: function(){}});
+  Object.defineProperty(this.style, 'removeProperty', {value: function(){}});
   this.dataset = {}; this.value = ''; this.disabled = false; this.sel = {};
   this._text = ''; this._html = ''; this.first = null;
   this.classList = {contains: function(){ return false; }};
@@ -731,7 +736,7 @@ def test_scrolling_back_to_the_end_clears_the_scrolled_mark_and_the_chip():
     assert r == {"up": ["1", False], "stillUp": ["1", False], "end": [True, True]}
 
 
-# ── 판 1 미룬 Minor(판 2 Task 1b) — 패널 자리 옮기기·새 꼴 판별·첫 조각 실패·서브에이전트 줄 자리 ──────────────────
+# ── 판 1 미룬 Minor(판 2 Task 1b) — 패널 자리 옮기기·새 꼴 판별·첫 조각 실패·모델 줄 자리 ──────────────────
 
 _PAINT = _MINI + r"""
 /* 조각을 풀어 보는 가짜 — `<태그 속성="값" 불리언>` 덩이와 그 사이 글을 읽는다(글은 차례대로 `seq` 에, 엔티티는 푼다 —
@@ -778,7 +783,7 @@ E.prototype.closest = function(s){
   return null;
 };
 function slotOf(cls){ return new E('div', {'class': cls}); }
-/* 조각 한 장 — 머리 칸·기록·지금 줄·서브에이전트 줄 */
+/* 조각 한 장 — 머리 칸·기록·지금 줄·모델 줄 */
 function pane(mid, sub, stamp){
   return '<div class="sc-frag" data-stamp="' + (stamp || 's1') + '" data-block="idle" data-live="1" data-asked="1" data-sent="1000000"'
     + ' data-wait="0"><div class="sc-headx" data-k="head" data-h="H"></div><div class="sc-log" role="log"></div>'
@@ -836,7 +841,7 @@ def test_slot_keeps_the_node_when_the_hash_is_the_same():
 
 
 def test_sub_line_lives_in_its_own_slot():
-    """서브에이전트 줄(`.sc-subx`)만 지문이 바뀐 두 조각 — `.sc-midslot` 노드는 그대로이고 `.sc-subslot` 만 바뀐다. 첫 조각은 둘 다
+    """모델 줄(`.sc-subx`)만 지문이 바뀐 두 조각 — `.sc-midslot` 노드는 그대로이고 `.sc-subslot` 만 바뀐다. 첫 조각은 둘 다
     자리에 들어가 있다(본문에는 남지 않는다)."""
     r = _run(_PAINT + r"""
       var p = paneBoot(), o = {};
@@ -913,7 +918,7 @@ def test_new_form_is_told_by_parsing_not_by_the_attribute_text():
 # ── 이슈 #2112 판 2 Task 10 — 조작: 멈춤·끄기 확인·카드 답·다시 보내기·거두기·알림 줄·작성칸 접기 ─────────────────────
 
 _OPS = _PAINT + r"""
-/* 패널 한 벌 — 붙박이 자리 넷(알림 줄·확인 칸·지금 줄·서브에이전트 줄)과 접힌 작성칸 단추 */
+/* 패널 한 벌 — 붙박이 자리 넷(알림 줄·확인 칸·지금 줄·모델 줄)과 접힌 작성칸 단추 */
 function opsBoot(){
   var w = boot(SRC, {noRoot: true}), a = w.mk('8', SID), s = {};
   ['sc-headslot', 'sc-midslot', 'sc-subslot', 'sc-body', 'sc-noteslot', 'sc-confirmslot'].forEach(function(c){
@@ -1361,14 +1366,14 @@ def test_send_that_unstops_says_so_and_waking_changes_the_placeholder():
 
 
 def test_lost_fragment_also_clears_the_sub_line_until_it_is_back():
-    """판 2 Task 1b 미룸 — 못 불러옴(「상태 모름」)이면 서브에이전트 줄도 걷고, 다시 닿으면 옛 노드를 되돌린다."""
+    """판 2 Task 1b 미룸 — 못 불러옴(「상태 모름」)이면 모델 줄도 걷고, 다시 닿으면 옛 노드를 되돌린다."""
     r = _run(_OPS + r"""
       var p = opsBoot(), w = p.w, o = {};
-      await show(p, fr({mid: BUSY, sub: 'S1', subText: '배경 서브에이전트 1개'}));
+      await show(p, fr({mid: BUSY, sub: 'S1', subText: '컨텍스트 9%'}));
       var sub = p.subs.firstElementChild;
       w.fire(); w.fail(w.lastLoad(), 'Failed to fetch'); await flush();
       o.off = [p.subs.children.length, p.mid.firstElementChild.getAttribute('data-kind')];
-      w.fire(); await show(p, fr({mid: BUSY, sub: 'S1', subText: '배경 서브에이전트 1개', stamp: 'busy|2'}));
+      w.fire(); await show(p, fr({mid: BUSY, sub: 'S1', subText: '컨텍스트 9%', stamp: 'busy|2'}));
       o.back = [p.subs.firstElementChild === sub, p.subs.children.length];
       return o;
     """)
@@ -1440,8 +1445,8 @@ function cbBoot(opts){
   var a = w.mk('7', SID), s = {}, p = {w: w, a: a, extra: []};
   if (!opts.old) a.root.classList = {contains: function(c){ return c === 'talk'; }, add: function(){}, remove: function(){}};
   a.root.dataset.flow = '/issues/7/talk/flow';
-  ['sc-headslot', 'sc-midslot', 'sc-subslot', 'sc-body'].forEach(function(c){ s[c] = slotOf(c); a.root.sel['.' + c] = s[c]; });
-  p.mid = s['sc-midslot']; p.subs = s['sc-subslot']; p.body = s['sc-body'];
+  ['sc-headslot', 'sc-midslot', 'sc-subslot', 'sc-body', 'tk-bgslot'].forEach(function(c){ s[c] = slotOf(c); a.root.sel['.' + c] = s[c]; });
+  p.mid = s['sc-midslot']; p.subs = s['sc-subslot']; p.body = s['sc-body']; p.bgslot = s['tk-bgslot'];
   p.subw = a.root.sel['.tk-subw'] = new E('span', {'class': 'tk-subw'});
   p.dot = a.root.sel['.tk-dot'] = new E('i', {'class': 'tk-dot mk open'});
   a.root.querySelectorAll = function(q){ return q === '[data-tk]' ? p.mid.querySelectorAll(q).concat(p.extra) : []; };
@@ -1480,6 +1485,7 @@ function cf(p, o){
   var g = {kind: k, sub: o.sub || '', turn: ago(o.turn), row: ago(o.row), ended: ago(o.ended),
            tools: (o.tools || []).map(function(t){ return {id: t[0], name: t[1], t0: ago(t[2])}; })};
   if (o.subs) g.subs = {n: o.subs[0], sig: ago(o.subs[1]), tool: null};
+  if (o.bg) { g.bg = o.bg.map(function(x){ return Object.assign({mono: false, brief: '', by: null, doing: '', wait: null}, x, {t0: ago(x.t0)}); }); g.ends = o.ends || {}; }
   var mid = o.mid !== undefined ? o.mid : '<div class="now" data-kind="' + k + '"><span class="k ' + (o.tone || 'ok') + '"><span class="msr">progress_activity</span>'
     + (o.word || '작업 중') + '</span><span class="d">' + (o.d || '<span class="txt">생각하는 중 — 다음 도구나 답을 쓴다</span>') + '</span>'
     + (o.sec || '') + '</div>';
@@ -2041,3 +2047,324 @@ def test_subtitle_marks_the_first_word_and_wraps_the_context_apart():
       return o;
     """)
     assert r == ["작업 중 · 1분 49초 · #7 · 컨텍스트 9%", " · 컨텍스트 9%", "작업 중", "ok", "조용함 1분 14초", "ink"]
+
+
+# ── 이슈 #20124 — 백그라운드 작업 줄(폰 끝줄 단추와 데스크톱 작업 줄) ────────────────────────────────────────────────────
+
+_BG = _MARKS + r"""
+/* 시안 「세 종류가 섞였다」 — 하위 작업 slow 가 명령 slp 를 띄우고 기다린다 */
+var MIX = [{id: 'cnt', kind: 'shell', name: '숫자를 천천히 센다', t0: 90}, {id: 'tick', kind: 'monitor', name: '째깍 지켜보기', t0: 82},
+           {id: 'slow', kind: 'agent', name: '느린 하위 작업', t0: 75}, {id: 'slp', kind: 'shell', name: 'sleep 200', t0: 61, by: 'slow'}];
+var ONE = [{id: 'b', kind: 'shell', name: 'bash bake.sh after', mono: true, t0: 131}];
+function bgb(opts){
+  var p = mb(opts);
+  p.bgt = function(){ return p.body.querySelector('.tk-bgt'); };
+  p.bgl = function(){ return p.bgslot.querySelector('.tk-bgl'); };
+  /* 보이는 줄 — [글 칸들, 점, 첫 그림 이름] */
+  function seen(b){ if (!b || b.hidden) return null; var i = b.querySelector('.msr');
+    return [b.children.filter(function(c){ return !c.matches('.msr') && !c.matches('.ic'); }).map(function(c){ return c.textContent; }), p.mk(b), i ? i.textContent : '']; }
+  p.ph = function(){ return seen(p.bgt()); };
+  p.dk = function(){ return seen(p.bgl()); };
+  p.wait = function(bg, x){ return cf(p, Object.assign({kind: 'shell', row: 0, turn: 40, ended: 0, bg: bg}, x)); };
+  return p;
+}
+"""
+
+
+def test_phone_tail_names_what_the_session_waits_for():
+    """판단 1·21 — 기다리는 동안 끝줄은 단추 한 줄이고 거기에만 점이 서서 움직인다. 옛 끝줄은 없다."""
+    r = _run(_BG + r"""
+      var p = bgb(), o = {}, b;
+      await p.ans(p.wait(MIX)); b = p.bgt();
+      o.mix = p.ph(); o.run = p.where(); o.tails = p.body.querySelectorAll('.tk-tail').filter(function(x){ return !x.hidden; }).length;
+      o.at = p.body.querySelector('.sc-log').nextSibling === b;
+      o.attr = [b.tagName].concat(['class', 'type', 'data-bgo', 'aria-haspopup', 'aria-expanded', 'title'].map(function(a){ return b.getAttribute(a); }));
+      o.head = p.subw.textContent; o.desk = p.dk();
+      b.setAttribute('aria-expanded', 'true');                                   /* 판이 열렸다 — 다시 그려도 그대로다 */
+      await p.go(1); await p.ans(p.wait(ONE, {stamp: 's2'}));
+      o.one = [p.ph(), p.bgt() === b, b.getAttribute('aria-expanded'), b.getAttribute('title'), b.querySelector('.nm').getAttribute('class')];
+      return o;
+    """)
+    assert r["mix"] == [["기다리는 중 ·", "느린 하위 작업", "외 2개"], "mk ok", "expand_less"]
+    assert r["run"] == [["tail", 0]] and r["tails"] == 1 and r["at"] is True
+    assert r["attr"] == ["BUTTON", "tk-tail tk-bgt", "button", "", "dialog", "false", "느린 하위 작업"]
+    assert r["head"] == "작업 중 · 백그라운드 작업 3개 · #7" and r["desk"] is None
+    assert r["one"] == [[["기다리는 중 ·", "bash bake.sh after"], "mk ok", "expand_less"], True, "true", "bash bake.sh after", "nm mono"]
+
+
+def test_phone_line_stands_below_the_state_line_while_the_session_works():
+    """판단 3·22 — 도구를 돌거나 생각하거나 질문 카드가 선 동안은 상태 줄이 그대로이고 그 아래 「백그라운드 · 이름」이 점 없이 선다.
+    앞에서 부른 하위 작업을 기다리면 도구 줄이 남고 점은 끝줄에만 선다."""
+    r = _run(_BG + r"""
+      var p = bgb(), o = {}, T = {tools: [['a', 'Bash', 1]], log: trow('a')}, next = function(){ return p.body.querySelector('.sc-log').nextSibling; };
+      await p.ans(cf(p, Object.assign({row: 1, turn: 30, bg: MIX}, T)));
+      o.tool = [p.row('a'), p.ph(), p.where()];
+      await p.ans(cf(p, {row: 0, turn: 30, bg: MIX.slice(2), stamp: 's2'}));
+      o.think = [next().textContent, next().nextSibling === p.bgt(), p.ph(), p.where()];
+      await p.ans(cf(p, {row: 0, turn: 30, bg: MIX.slice(2), stamp: 's3', h: 'M2', mid: '<div class="cq" data-tid="q"></div>'}));
+      o.card = [p.ph(), p.subw.textContent];
+      await p.ans(cf(p, {row: 2, turn: 30, tools: [['g', 'Agent', 2]], log: trow('g'), subs: [1, 1], bg: MIX.slice(2, 3), stamp: 's4', h: 'M3'}));
+      o.fore = [p.row('g'), p.ph(), p.where().map(function(x){ return x[0]; })];
+      return o;
+    """)
+    assert r["tool"] == [["도는 중", "mk ok", "rn"], [["백그라운드 ·", "느린 하위 작업", "외 2개"], None, "hourglass_top"], [["row:t:a", 0]]]
+    line = [["백그라운드 ·", "느린 하위 작업"], None, "group"]
+    assert r["think"] == ["생각하는 중", True, line, [["tail", 0]]]
+    assert r["card"] == [line, "답 기다림 · #7"]
+    assert r["fore"] == [["도는 중", None, ""], [["기다리는 중 ·", "느린 하위 작업"], "mk ok", "expand_less"], ["tail"]]
+
+
+def test_desktop_line_lists_the_names_and_counts_one():
+    """판단 8 — 넓은 창은 바닥 칸의 작업 줄 하나다. 여럿이면 수와 이름 전부, 하나면 돈 시간이고 초는 그 칸만 바뀐다(속을 갈면 누르던
+    단추의 누름이 사라진다). 점과 움직임은 지금 줄에만 있다."""
+    r = _run(_BG + r"""
+      var p = bgb({phone: false}), o = {}, b, nm, n = function(){ return p.mid.querySelector('.now').querySelector('.k'); };
+      await p.ans(p.wait(MIX)); b = p.bgl();
+      o.mix = [p.dk(), p.ph(), p.now(), p.where()];
+      o.attr = [b.tagName].concat(['class', 'type', 'data-bgo', 'aria-haspopup', 'aria-expanded'].map(function(a){ return b.getAttribute(a); }));
+      await p.ans(p.wait(ONE, {stamp: 's2'})); nm = b.querySelector('.nm');
+      o.one = [p.dk(), b.querySelector('.tm').getAttribute('aria-hidden'), nm.querySelectorAll('.mono').length];
+      await p.go(3); o.later = [p.dk()[0][2], b === p.bgl(), nm === b.querySelector('.nm')];
+      p.set('phone', true); o.phone = [p.dk(), !!p.ph()];
+      p.set('phone', false); o.back = [!!p.dk(), p.ph(), b === p.bgl(), p.bgslot.children.length];
+      await p.ans(cf(p, {row: 0, turn: 5, bg: MIX.slice(2), tools: [['a', 'Bash', 1]], log: trow('a'), stamp: 's3'}));
+      o.tool = [p.dk(), p.mk(n())];
+      return o;
+    """)
+    names = "느린 하위 작업, 째깍 지켜보기, 숫자를 천천히 센다"
+    assert r["mix"] == [[["백그라운드 작업 3개", names, ""], None, "hourglass_top"], None,
+                        ["작업 중", "아래 작업이 끝나기를 기다리는 중", "기다린 지 0초"], [["now", 0]]]
+    assert r["attr"] == ["BUTTON", "tk-bgl", "button", "", "dialog", "false"]
+    assert r["one"] == [[["백그라운드 작업", "bash bake.sh after", "2분 11초"], None, "build"], "true", 1]
+    assert r["later"] == ["2분 14초", True, True]
+    assert r["phone"] == [None, True] and r["back"] == [True, None, True, 1]
+    assert r["tool"] == [[["하위 작업", "느린 하위 작업", "1분 15초"], None, "group"], "mk ok"]
+
+
+def test_no_line_when_lost_off_empty_or_unknown():
+    """판단 18 — 끊김, 꺼짐, 도는 것이 없음, 목록을 모름이면 줄이 없다. 기다리는데 목록을 모르면 옛 글이 옛 자리에 선다.
+    다시 닿으면 같은 노드가 돌아온다. 받는 세션을 바꾸면 옛 세션의 줄이 걷힌다."""
+    r = _run(_BG + r"""
+      var out = [];
+      for (var phone of [true, false]) {
+        ivs = []; var p = bgb({phone: phone}), o = {}, v = phone ? p.ph : p.dk, at = phone ? p.bgt : p.bgl, b;
+        var old = function(){ var t = p.body.querySelector('.tx'); t = t && t.parent; return t && !t.hidden ? t.textContent : null; };
+        await p.ans(p.wait(MIX)); b = at(); o.on = [!!v(), old()];
+        p.w.fail(p.w.lastLoad(), 'x'); await flush(); o.lost = [v(), old()];
+        await p.go(5); await p.ans(); o.back = [!!v(), at() === b];
+        await p.ans(p.wait([], {stamp: 's2'})); o.empty = [v(), old()];
+        await p.ans(p.wait(null, {stamp: 's3'})); o.unknown = [v(), old()];
+        await p.ans(p.wait(MIX, {stamp: 's4'})); o.again = [at() === b, old()];
+        p.w.emit(p.a.sel, 'change'); o.sw = v();
+        await p.ans(p.wait(MIX, {stamp: 's5'})); await p.ans(cf(p, {kind: 'gone', tone: 'idle', word: '종료됨', bg: [], stamp: 's6', h: 'M9'})); o.gone = v();
+        out.push(o);
+      }
+      return out;
+    """)
+    for o, text in zip(r, ("백그라운드 작업이 끝나기를 기다리는 중", None), strict=True):
+        assert o == {"on": [True, None], "lost": [None, None], "back": [True, True], "empty": [None, text], "unknown": [None, text],
+                     "again": [True, None], "sw": None, "gone": None}
+
+
+def test_line_does_not_redraw_and_the_mark_stays_one():
+    """조각이 같은 목록을 다시 실어 와도 속을 안 간다 — 점의 노드와 움직임이 그대로다. 조용해지면 점만 빈 고리가 된다."""
+    r = _run(_BG + r"""
+      var p = bgb(), o = {}, m;
+      await p.ans(p.wait(MIX)); m = p.bgt().querySelector('.mk');
+      await p.go(5); await p.ans(p.wait(MIX.map(function(x){ return Object.assign({}, x, {t0: x.t0 + 5}); }), {row: 5, ended: 5, stamp: 's2'}));
+      o.same = [p.bgt().querySelector('.mk') === m, anims.length, p.where()];
+      p.scroll(300); o.up = [p.where(), p.mk(p.bgt())]; p.scroll(0);
+      await p.ans(p.wait(ONE, {row: 1870, ended: 1870, stamp: 's3'}));
+      o.quiet = [p.ph(), p.subw.textContent, p.run()];
+      return o;
+    """)
+    assert r["same"] == [True, 1, [["tail", 0]]]
+    assert r["up"] == [[["head", 0]], "mk ok ring"]
+    assert r["quiet"] == [[["기다리는 중 ·", "bash bake.sh after"], "mk ink open", "expand_less"], "조용함 · 백그라운드 작업 2분 11초 · #7", []]
+
+
+def test_one_waiting_text_and_one_moving_dot_whatever_the_state():
+    """도는 작업을 아는 채로 탭에 돌아오거나, 깨우거나, 회차가 넘어가거나, 멈추는 동안 — 흐름 끝의 「기다리는 중」은 하나까지이고 움직이는 점도
+    하나까지다. 탭에 돌아와 답을 기다리는 1~5초에는 떠날 때의 앞말을 지키고 점만 빈 고리다."""
+    r = _run(_BG + r"""
+      var out = [];
+      for (var phone of [true, false]) {
+        ivs = []; anims = [];
+        var p = bgb({phone: phone}), o = {}, b = phone ? p.ph : p.dk, max = [0, 0];
+        var at = function(){
+          var t = phone ? p.body.querySelectorAll('.tk-tail') : [p.mid.querySelector('.now'), p.bgl()];
+          max = [Math.max(max[0], t.filter(function(x){ return !x.hidden && /기다리는 중/.test(x.textContent); }).length), Math.max(max[1], p.run().length)];
+          var l = b(); return [l && l[0][0], l && l[1], p.run().length];
+        };
+        var st = async function(x){ await p.ans(cf(p, Object.assign({row: 0, turn: 5, bg: MIX, stamp: 's' + p.w.calls.length, h: 'M' + p.w.calls.length}, x))); return at(); };
+        await p.ans(p.wait(MIX)); o.wait = at();
+        p.w.show(true); await flush(); await p.go(60); p.w.show(false); await flush(); o.hold = at();
+        await p.go(1.2); o.load = at(); await p.go(3); o.load4 = at();
+        await p.ans(); o.ans = at();
+        o.waking = await st({kind: 'waking', word: '깨우는 중', d: '<span class="txt">이어 띄우는 중</span>'});
+        o.relay = await st({kind: 'relay', word: '다음 회차 뜨는 중', d: '<span class="txt">다음 회차를 기다리는 중</span>'});
+        o.stop = await st({sub: 'stop', word: '멈추는 중', tools: [['a', 'Bash', 1]], log: trow('a')});
+        o.stopw = await st({sub: 'stop', word: '멈추는 중', ended: 0, turn: 9, subs: [1, 1]});
+        p.w.show(true); await flush(); await p.go(9); p.w.show(false); await flush(); await p.go(1.2); o.loadw = at();
+        await p.go(4); o.lost = at();
+        o.max = max; out.push(o);
+      }
+      return out;
+    """)
+    ph, dk = r
+    assert ph["wait"] == ph["ans"] == ["기다리는 중 ·", "mk ok", 1] and ph["hold"][0] == "기다리는 중 ·"
+    assert ph["load"] == ph["load4"] == ph["loadw"] == ["기다리는 중 ·", "mk open", 0]
+    for k in ("waking", "relay", "stop"):
+        assert ph[k][:2] == ["백그라운드 ·", None], k
+    assert ph["stopw"][:2] == ["기다리는 중 ·", "mk ok"] and ph["lost"] == [None, None, 0]
+    assert all(dk[k][0] == "백그라운드 작업 3개" for k in dk if k not in ("lost", "max")) and dk["lost"] == [None, None, 0]
+    assert ph["max"] == dk["max"] == [1, 1]
+
+
+def test_state_event_follows_the_task_count():
+    """열린 모델 시트는 `tk:state` 로 다시 그린다 — 작업이 시작하거나 끝나 수가 바뀌면 그 사건이 난다. 초만 흐르면 안 난다."""
+    r = _run(_BG + r"""
+      var n = 0, p = bgb(); p.w.win.CustomEvent = function(t){ this.type = t; }; p.a.root.dispatchEvent = function(e){ if (e.type === 'tk:state') n++; };
+      var o = [], see = async function(bg, s){ var k = n; await p.ans(p.wait(bg, {stamp: s})); o.push([n - k, p.a.root.scApi.state().bgN]); };
+      await p.ans(p.wait(MIX)); await see(MIX, 's2'); await see(MIX.slice(1), 's3'); await see(ONE, 's4'); await see(ONE, 's5');
+      var k = n; await p.go(3); o.push(n - k);
+      return o;
+    """)
+    assert r == [[0, 3], [1, 2], [1, 1], [0, 1], 0]
+
+
+def test_panel_hears_every_look():
+    """판은 초를 스스로 안 센다 — `look` 마다 받는 세션, 목록, 끝, 서버 시계를 받고, 끊기면 시계가 선다. 목록을 모르면 null 이다."""
+    r = _run(_BG + r"""
+      var p = bgb(), o = {}, got = [], at = p.srv();
+      p.w.win.WDTalkBg.look = function(st){ got.push(st); };
+      var last = function(){ var s = got[got.length - 1]; return [s.sid === SID, s.items && s.items.length, s.ends, Math.round((s.t - at) / 1000), s.lost, s.gone]; };
+      await p.ans(p.wait(MIX, {ends: {z: {status: 'completed', code: 0, at: 1}}})); o.on = last(); o.root = got[0].root === p.a.root;
+      await p.go(3); o.tick = last();
+      p.w.fail(p.w.lastLoad(), 'x'); await flush(); await p.go(2); o.lost = last();
+      await p.go(3); await p.ans(p.wait(null, {stamp: 's2'})); o.unknown = last().slice(1, 3);
+      await p.ans(cf(p, {kind: 'gone', tone: 'idle', word: '종료됨', bg: [], stamp: 's3', h: 'M9'})); o.gone = [last()[1], last()[5]];
+      return o;
+    """)
+    ends = {"z": {"status": "completed", "code": 0, "at": 1}}
+    assert r["root"] is True and r["on"] == [True, 4, ends, 0, False, False] and r["tick"] == [True, 4, ends, 3, False, False]
+    assert r["lost"] == [True, 4, ends, 3, True, False]
+    assert r["unknown"] == [None, None] and r["gone"] == [0, True]
+
+
+def test_model_sheet_counts_the_same_tasks_as_the_line():
+    """모델 시트의 「백그라운드 작업 N개」는 줄의 수와 같다 — 셸과 지켜보기도 세고, 산 하위 작업이 띄운 것은 안 센다(판단 5). 목록을 모르면
+    (`sig.bg` 가 없다) 하위 작업 수로 센다."""
+    r = _run(_BG + "window = {};\n" + ui.TALKMENU_JS + r"""
+      var p = bgb({phone: false}), o = {}, M = window.WDTalkMenu, sh = function(id, by){ return {id: id, kind: 'shell', name: id, t0: 9, by: by}; };
+      var ag = {id: 'g', kind: 'agent', name: 'g', t0: 5};
+      var cut = async function(bg, x){
+        await p.ans(p.wait(bg, Object.assign({stamp: 's' + p.w.calls.length}, x)));
+        var s = p.a.root.scApi.state(), l = p.dk(); return [M.cutWhat(s.tools, s.bgN, s.shell), l && l[0][0]]; };
+      o.mixed = await cut([sh('a'), sh('b'), ag], {subs: [1, 1]});
+      o.owned = await cut([sh('a'), sh('b', 'g'), ag], {subs: [1, 1]});
+      o.shells = await cut([sh('a'), sh('b')]);
+      o.empty = await cut([], {subs: [1, 1]});
+      o.unknown = [await cut(null, {subs: [2, 1]}), await cut(null)];
+      return o;
+    """)
+    assert r["mixed"] == ["백그라운드 작업 3개", "백그라운드 작업 3개"]
+    assert r["owned"] == r["shells"] == ["백그라운드 작업 2개", "백그라운드 작업 2개"]
+    assert r["empty"] == ["백그라운드 작업", None]
+    assert r["unknown"] == [["백그라운드 작업 2개", None], ["백그라운드 작업", None]]
+
+
+# ── 새 세션으로 넘어가기(이슈 #20300) — 소스 대조 ─────────────────────────────────────────────────────────────
+
+def _fn_src(name):
+    """`web/sessionchat.js` 맨 위 순수 함수 하나의 글 — 중괄호를 세어 끝까지 자른다."""
+    s = ui.SESSIONCHAT_JS
+    i = s.index("function " + name + "(")
+    j, depth = s.index("{", i), 0
+    for k in range(j, len(s)):
+        depth += {"{": 1, "}": -1}.get(s[k], 0)
+        if depth == 0:
+            return s[i:k + 1]
+    raise AssertionError(name)
+
+
+def test_send_timing_first_focus_splits_by_entrance():
+    """보내는 때 메뉴 첫 초점(세션 결정) — Ctrl+Shift+Enter 는 「임시저장」(#20289 판단 18), 펼침 칸·서랍 칸·길게 누르기는 보이는
+    「지금 …」 줄(#20300 판단 36). 조수 대화의 일하는 중은 키로 열면 바닥 「보내고 기다리기」 그대로다."""
+    src = _fn_src("lpFirst")
+    r = _node(src + """
+      console.log(JSON.stringify([lpFirst(false, 'busy', 'keys'), lpFirst(false, 'idle', 'open'), lpFirst(false, 'busy', 'open'),
+                                  lpFirst(false, 'idle', ''), lpFirst(true, 'busy', 'keys'), lpFirst(true, 'idle', 'keys'),
+                                  lpFirst(true, 'busy', '')]));""")
+    assert r == ["[data-when=kept]", "[data-when=now]", "[data-when=now]", None, "[data-when=after]", "[data-when=kept]", None]
+    s = ui.SESSIONCHAT_JS
+    assert "whenOpen('keys')" in s                     # Ctrl+Shift+Enter
+    assert s.count("whenOpen('open')") == 2            # 펼침 칸·서랍 칸
+    assert "lpSet(true, 'open')" in s                  # 길게 누르기
+
+
+def test_relay_confirm_disables_send_before_anything_else():
+    """확인 칸이 선 동안(판단 7·9) — 보내기는 확인 단추로 초점만 옮기고, 보내기 단추·펼침 칸에 `aria-disabled`·`tk-off` 를 단다."""
+    send = _fn_src("send")
+    body = send[send.index("{") + 1:]
+    assert body.index("relayOn") < body.index("btn.disabled")
+    assert "relayFocus()" in body[:body.index("btn.disabled")]
+    sync = _fn_src("relaySync")
+    assert "'aria-disabled'" in sync and "tk-off" in sync and "chev" in sync
+    s = ui.SESSIONCHAT_JS
+    sub = s[s.index("form.addEventListener('submit'"):]
+    assert sub.index("relayOn") < sub.index("stopOn")     # 폰 [멈춤] 꼴도 확인 칸 동안 안 돈다
+    assert "relayConfirm:" in s and "confirmSlot:" in s
+
+
+
+def test_relay_confirm_redraws_after_code_changes_and_keeps_esc():
+    """리뷰 1회차 Minor 1·5·6 — 글 칸을 코드로 바꾸는 길(보낸 것 걷기·고치기 채우기)이 확인 칸을 다시 그리고, 조수 창의 글 칸 Esc
+    (`blurOut`)는 확인 칸 동안 비켜 talkrelay.js 가 닫게 둔다. 길게 누르기 메뉴 여는 길(`how`)은 글자다."""
+    assert "relayDraw()" in _fn_src("sentClear") and "relayDraw()" in _fn_src("composeFill")
+    s = ui.SESSIONCHAT_JS
+    blur = s[s.index("if (secwin && ta && ta.addEventListener)"):]
+    blur = blur[:blur.index("w.blurOut()")]
+    assert "relayOn" in blur
+    assert "lpPress(!!" not in s and "lpPress(e && e.type === 'keydown' ? 'keys' : '')" in s
+    doc_s = s[s.index("Ctrl+S 는 대화 면 어디서나 임시저장이다"):]
+    doc_s = doc_s[:doc_s.index("schedSend('kept', '')")]
+    assert "if (relayOn) { relayFocus(); return; }" in doc_s     # 글 칸 밖 Ctrl+S 도 확인 칸 동안 임시저장하지 않는다(main 합침)
+
+
+def test_relay_row_in_the_send_timing_menu_opens_the_confirm():
+    """보내는 때 메뉴 맨 위 「새 세션으로 넘어가기」(`data-lp="relay"`)는 보내지 않고 확인 칸을 연다 — 다른 `data-lp`(조수 메뉴 닫기)
+    갈래보다 먼저 가른다. 열 때 줄이 서는지는 `WDTalkRelay` 가 판단한다(`can`)."""
+    s = ui.SESSIONCHAT_JS
+    click = s[s.index("bar.lp.addEventListener('click'"):]
+    click = click[:click.index("bar.lp.addEventListener('keydown'")]
+    assert click.index("lp === 'relay'") < click.index("lp === 'other'")
+    assert "tkRelay.open(" in click
+    assert "relayRow()" in _fn_src("lpSet")
+    row = _fn_src("relayRow")
+    assert "[data-lp=relay]" in row and "tkRelay.can()" in row and "tkRelay.sendDim()" in row
+
+
+# ── 이슈 #20289 사용성 시험 답(결정 20289.6) — Ctrl+S 는 대화 면 어디서나 임시저장 ─────────────────────────────────────────
+
+
+def test_ctrl_s_outside_the_compose_keeps_instead_of_browser_save():
+    """글 칸 밖(흐름을 누른 뒤)에서 누른 Ctrl+S 가 브라우저 「페이지 저장」으로 새지 않는다 — 빈 글 칸이면 「보낼 글을 먼저 쓴다」,
+    글이 있으면 임시저장(`when=kept`) POST 하나. 글 칸 안에서 누르면 글 칸 keydown 이 받아 POST 는 한 번뿐이다."""
+    r = _run(_CONN + r"""
+      var p = cbBoot(), w = p.w, a = p.a, o = {};
+      await p.ans(cf(p, {row: 2, turn: 20}));
+      var key = function(el){ return w.emit(el, 'keydown', {ctrlKey: true, code: 'KeyS', key: 's', target: el}); };
+      var kept = function(){ return w.posts().filter(function(c){ return c.o.body.parts.some(function(x){ return x[0] === 'when' && x[1] === 'kept'; }); }).length; };
+      var e1 = key(w.doc); await flush();
+      o.empty = [e1.defaultPrevented, a.err.textContent, kept()];
+      a.ta.value = '회의 전에 볼 말';
+      var e2 = key(w.doc); await flush();
+      o.text = [e2.defaultPrevented, kept()];
+      var e3 = w.emit(w.doc, 'keydown', {ctrlKey: true, shiftKey: true, code: 'KeyS', key: 'S', target: w.doc});
+      o.shift = e3.defaultPrevented;
+      return o;
+    """)
+    assert r["empty"] == [True, "보낼 글을 먼저 쓴다", 0]
+    assert r["text"] == [True, 1]
+    assert r["shift"] is False          # Ctrl+Shift+S 같은 다른 조합은 건드리지 않는다

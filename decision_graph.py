@@ -377,19 +377,27 @@ CSS = """
 .dg-fold .dg-svgwrap{padding:14px}
 .dg-fold .dg-row{padding:6px 14px}
 .dg-fold .dg-row .dg-ttl{font-size:12.5px}
-/* 다크(#760 SYS-D) — 리포트는 다크를 prefers-color-scheme 로만 가르는데(diff_report 의
+/* 다크(#760 SYS-D) — 리포트는 다크를 OS 어두움 질의로만 가르는데(diff_report 의
    CSS 가 같은 방식이다) 이 조각엔 그 블록이 없어서, 범례 굵은 글자가 짙은 잉크 그대로
    다크 바탕 위 1.12:1 이었고 그림 상자는 흰 카드로 튀었다. 값은 diff_report 다크 팔레트
    (바탕·카드·글자·흐린 글자·선)와 맞췄고, 글자로도 쓰이는 색 토큰은 다크 바탕·옅은 바탕
    둘 다에서 4.5:1 을 넘긴다(tests/test_ux_r3_p2.py 가 대비를 잰다). auto 는 라이트처럼
-   흐린 쪽이다 — 안 고른 길이 고른 길보다 먼저 읽히면 안 된다. */
-@media (prefers-color-scheme:dark){
-:root{
+   흐린 쪽이다 — 안 고른 길이 고른 길보다 먼저 읽히면 안 된다.
+   셸 화면은 뿌리 `data-scheme`(이슈 #20317)을 따르고, 그 속성이 없는 결과 리포트(판단 22 — `diff-report` 가 API 로 이 조각을
+   받아 싣는다)는 OS 질의 폴백이 같은 값을 건다. 두 덩이는 같은 선언이다(`tests/test_ux_r3_p2.py`). */
+:root[data-scheme=dark]{
   --dg-bg:#0d1117; --dg-ink:#e6edf3; --dg-dim:#9198a1; --dg-line:#3d444d; --dg-soft:#151b23;
   --dg-done:#3fb950; --dg-open:#f0883e; --dg-user:#4493f8; --dg-auto:#7d8590;
   --dg-carry:#d29922; --dg-session:#a5b4fc; --dg-backfill:#2dd4bf;
 }
-.dg-row{border-top-color:#21262d}
+:root[data-scheme=dark] .dg-row{border-top-color:#21262d}
+@media (prefers-color-scheme:dark){
+:root:not([data-scheme]){
+  --dg-bg:#0d1117; --dg-ink:#e6edf3; --dg-dim:#9198a1; --dg-line:#3d444d; --dg-soft:#151b23;
+  --dg-done:#3fb950; --dg-open:#f0883e; --dg-user:#4493f8; --dg-auto:#7d8590;
+  --dg-carry:#d29922; --dg-session:#a5b4fc; --dg-backfill:#2dd4bf;
+}
+:root:not([data-scheme]) .dg-row{border-top-color:#21262d}
 }
 /* 좁은 폭(#760 G2-16) — viewBox 가 940 이라 폰 326px 칸에 통째로 맞추면 0.35배로 줄어
    13px 제목이 4px 대가 됐다. 그림은 줄이지 않고 최소 폭을 두어 칸 안에서 가로로 민다.

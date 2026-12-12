@@ -14,8 +14,9 @@
   window._wdDecide=1;
   var KEY='wd.decres';
   var pend=null;          /* {form, card, rows, timer, tick, left, toast, line, at} */
-  /* 첫 누름 뒤 이 안(ms)의 둘째 누름은 빠른 두 번 누름이라 「지금 보내기」로 치지 않는다(web/swipe.js T.again 과 같은 값, 이슈 #20024) */
-  var AGAIN=600;
+  /* 첫 누름 뒤 이 안(ms)의 둘째 누름은 빠른 두 번 누름이라 「지금 보내기」로 치지 않는다(이슈 #20024). 값은 공용 손맛 모듈
+     `esqFeel.K.again`(web/feel.js, 이슈 #20186) — 모듈 없는 대역(node 시험)에서만 같은 값으로 물러선다 */
+  function againMs(){ var f = window.esqFeel; return f ? f.K.again : 600; }
 
   function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function ico(n,cls){return '<span class="msr'+(cls?' '+cls:'')+'" aria-hidden="true">'+n+'</span>';}
@@ -154,7 +155,7 @@
   function topOf(el){return el.getBoundingClientRect?el.getBoundingClientRect().top:0;}
   /* 지금 보내기 — 유예를 기다리지 않는다. `send` 가 보류분을 먼저 비우니 시간 만료·beacon 과 겹쳐도 한 번만 나간다 */
   function now(){
-    if(!pend||Date.now()-pend.at<AGAIN)return;
+    if(!pend||Date.now()-pend.at<againMs())return;
     hap();send();
   }
   function clear(){
@@ -342,9 +343,13 @@
   });
   window.addEventListener('pagehide',function(){if(pend)beacon();});
   /* 뒤로 가기 캐시에서 돌아오면 보낸 뒤의 옛 화면이다 — 다시 그린다. 되살아난 그림이 선 뒤(두 번째 그림 틀, 가려진 창은
-     0.25초)에 받는다 — 미리 지어 둔 화면은 첫 바이트가 0.01초라 바로 받으면 되살아난 그림이 서기 전에 문서가 갈린다(이슈 #20060 판 3) */
+     0.25초)에 받는다 — 미리 지어 둔 화면은 첫 바이트가 0.01초라 바로 받으면 되살아난 그림이 서기 전에 문서가 갈린다(이슈 #20060 판 3).
+     셸 신선도(web/fresh.js)가 받을 수 있는 화면(화면 받기 wdFresh.refresh 나 뿌리 [data-fresh-root])이면 비켜선다 — fresh.js 의
+     pageshow 가 같은 그림 뒤에 그 받기를 부른다. 여기서 다시 싣으면 뿌리만 가는 갈기가 문서째 다시 싣기로 돌아간다(이슈 #20200) */
   window.addEventListener('pageshow',function(e){
     if(!e||!e.persisted)return;
+    var W=window.wdFresh;
+    if(W&&(typeof W.refresh==='function'||document.querySelector('[data-fresh-root]')))return;
     var raf=window.requestAnimationFrame,done=false;
     function go(){if(done)return;done=true;location.reload();}
     if(!raf){go();return;}
@@ -354,6 +359,8 @@
   document.addEventListener('visibilitychange',function(){if(document.hidden&&pend)beacon();});
   if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));
   window.addEventListener('hashchange',function(){if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));});
+  /* 뿌리를 간 뒤(web/fresh.js F.regrow)에도 조각의 결정 접이를 다시 편다 — 다시 싣던 때와 같게 */
+  document.addEventListener('wd:regrown',function(){if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',restore);else restore();
   window._wdDecideApi={start:start,undo:undo,beacon:beacon,send:send,refresh:refresh,restore:restore,onRadio:onRadio};
 })();

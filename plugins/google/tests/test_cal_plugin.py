@@ -188,7 +188,7 @@ def off_state(tmp_path_factory):
     env = {k: v for k, v in os.environ.items()
            if k not in ("WATCHDOG_PLUGINS", "WATCHDOG_PLUGIN_PATH")}
     env.update({"HOME": str(home), "WATCHDOG_TRACKER_DB": str(tmp / "t.db"),
-                "WATCHDOG_PLUGINS": "edgesquare,meetings,ntfy", "WATCHDOG_PLUGIN_PATH": ""})
+                "WATCHDOG_PLUGINS": "edgesquare,meetings", "WATCHDOG_PLUGIN_PATH": ""})
     p = subprocess.run([sys.executable, "-c", _OFF_PROBE], cwd=ghelpers.WD, env=env,
                        capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr[-2000:]

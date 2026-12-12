@@ -2,15 +2,15 @@
    꼴은 시안 `specs/2026-12-07-repos-screen-mockups/work/app.css` 의 `.pick`·`.where` 를 옮겼고 색은 셸 토큰 이름만 쓴다.
    좁은 자리(설정 칸)는 바깥에 `rk-slim` 을 단다. */
 
-.rk-picks,.rk-line,.rk-form{--rk-tap:44px;font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.rk-picks,.rk-line,.rk-form{--rk-tap:44px;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 @media (pointer:fine){.rk-picks,.rk-line,.rk-form{--rk-tap:32px}}
 .rk-picks b,.rk-line b{font-weight:600}
 .rk-c-warn{color:var(--warn)}
 .rk-c-bad{color:var(--danger)}
 .rk-c-off{color:var(--muted)}
-.rk-tail{display:block;min-width:0;font-size:12px;line-height:1.5;color:var(--muted)}
+.rk-tail{display:block;min-width:0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
 .rk-tail b.rk-c-off{color:var(--text)}
-.rk-key{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--muted)}
+.rk-key{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 
 /* 목록 — 행 전체가 누르는 자리다 */
 .rk-form{margin:0}
@@ -19,7 +19,7 @@
 .rk-picks>li+li{border-top:1px solid var(--border)}
 .rk-box{border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface)}
 .rk-pick{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 12px;align-items:center;min-height:64px;box-sizing:border-box;width:100%;
-  margin:0;padding:8px 16px;font-size:14px;font-weight:400;color:var(--text);cursor:pointer}
+  margin:0;padding:8px 16px;font-size:calc(14px * var(--uz, 1));font-weight:400;color:var(--text);cursor:pointer}
 .rk-slim .rk-pick{min-height:48px;padding:4px 12px}
 .rk-pick input{width:20px;height:20px;min-height:0;margin:0;accent-color:var(--accent)}
 .rk-pick:has(input:checked){background:var(--sel-bg)}
@@ -32,7 +32,7 @@
 
 /* 단추 — 「바꾸기」와 스크립트가 없을 때의 저장 */
 .rk-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:auto;min-height:var(--rk-tap,44px);box-sizing:border-box;margin:0;
-  padding:4px 8px;border:0;border-radius:8px;background:none;color:var(--accent);font-family:inherit;font-size:14px;font-weight:600;line-height:1.5;
+  padding:4px 8px;border:0;border-radius:8px;background:none;color:var(--accent);font-family:inherit;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;
   text-decoration:none;cursor:pointer}
 @media (hover:hover){.rk-btn:hover{background:var(--surface-2)}}
 .rk-btn:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
@@ -49,10 +49,10 @@
 .rk-st{display:flex;flex:1 0 100%;align-items:flex-start;gap:8px}
 .rk-st>span:first-child{flex:none;display:inline-flex}
 .rk-st>span:last-child{min-width:0}
-.rk-st .msr{font-size:20px;line-height:1}
+.rk-st .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
 
 /* 산 세션의 폴더 — 「지금 세션」과 「다음 세션」을 나란히 */
-.rk-live{font-size:14px;line-height:1.5}
+.rk-live{font-size:calc(14px * var(--uz, 1));line-height:1.5}
 .rk-live dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;margin:0}
 .rk-live dt{color:var(--muted)}
 .rk-live dd{margin:0;min-width:0}
@@ -64,33 +64,44 @@
 .nx-line>.rk-where{grid-column:1/-1;min-width:0;border-top:1px solid var(--border);padding-top:8px;color:var(--text)}
 .nx-line .btn.sm.rk-lock,.lfold .btn.sm.rk-lock{background:var(--surface-2);border:1px solid var(--control-border);color:var(--muted);opacity:1;cursor:not-allowed}
 .lform .rk-line{flex-basis:100%}
+/* 「안 정함」 이슈의 띄우기 판(이슈 #20179 판 5 작업 4) — 머리 줄 아래 칸과 접이 폼 안의 저장소 라디오. 접이가 열리면 머리 줄 폼처럼 이쪽도 걷는다 */
+.rk-lpick{min-width:0;margin:0 0 8px}
+.rk-lpick>.rk-tail{margin:4px 0}
+.rk-lpick>.rk-box{margin:8px 0}
+.lform .acts .rk-lpick{flex-basis:100%;margin-bottom:0}
+.id-head:has(>.lfold[open])>.nx-line .rk-lpick,.id-head:has(>.id-hrow>.id-more[open] .lfold[open])>.nx-line .rk-lpick{display:none}
 .rk-sheet,.rk-scrim,.rk-btn.rk-nar{display:none}
 @media (max-width:999px){
   .rk-btn.rk-nar{display:inline-flex}
   .rk-btn.rk-wide{display:none}
   .rk-sheet:target{display:block;position:fixed;left:0;right:0;bottom:0;z-index:70;box-sizing:border-box;width:100%;max-width:720px;max-height:92vh;
     margin:0 auto;overflow:auto;overscroll-behavior:contain;border-radius:12px 12px 0 0;background:var(--surface);color:var(--text);box-shadow:var(--pop-shadow);
-    padding-bottom:calc(16px + env(safe-area-inset-bottom));font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+    padding-bottom:calc(16px + env(safe-area-inset-bottom));font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
   .rk-sheet:target+.rk-scrim{display:block;position:fixed;inset:0;z-index:69;background:var(--scrim)}
 }
-.rk-sh{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 8px 12px 16px;background:var(--surface);font-size:16px}
+.rk-sh{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 8px 12px 16px;background:var(--surface);font-size:calc(16px * var(--uz, 1))}
 .rk-sh b{font-weight:600}
 .rk-x{display:inline-flex;align-items:center;justify-content:center;flex:none;width:44px;height:44px;border-radius:8px;color:var(--muted);text-decoration:none}
-.rk-x .msr{font-size:20px}
+.rk-x .msr{font-size:calc(20px * var(--uz, 1))}
 .rk-x:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .rk-fix{margin:0 16px 12px;padding:12px;border-radius:8px;background:var(--surface-2)}
-.rk-fix h3{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;font-weight:600}
-.rk-fix h3 .msr{font-size:20px;color:var(--muted)}
+.rk-fix h3{display:flex;align-items:center;gap:8px;margin:0;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.rk-fix h3 .msr{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
 .rk-fix p{margin:4px 0 0}
 .rk-from{margin:0;padding:4px 16px 8px}
+.rk-merge{margin:0;padding:4px 16px 8px;color:var(--warn)}      /* 머지 요청이 줄에 서 있어 모든 줄이 잠겼다 — 이유는 목록 위에 */
+.rk-mismatch{display:flex;align-items:center;gap:4px 8px;margin:4px 16px 8px;padding:4px 4px 4px 12px;border-radius:8px;background:var(--warn-bg)}
+.rk-mismatch>.rk-tail{flex:1 1 0}
+.rk-mismatch b{color:var(--text)}
+.rk-mismatch form{margin:0}
 .rk-sheet>.rk-btn{margin:8px 8px 0}
 #iset .rk-slim{margin:0 -12px 8px}
 #iset .rk-slim .rk-from{padding:4px 12px 8px}
 
 /* 안내 칸 — 누르기 전에 무엇이 바뀌나(pan2 결정 72) */
-.rk-note{padding:12px;border-radius:8px;background:var(--surface-2);font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
-.rk-note h3{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;font-weight:600;line-height:1.5}
-.rk-note h3 .msr{flex:none;font-size:20px;line-height:1;color:var(--muted)}
+.rk-note{padding:12px;border-radius:8px;background:var(--surface-2);font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.rk-note h3{display:flex;align-items:center;gap:8px;margin:0;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5}
+.rk-note h3 .msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1;color:var(--muted)}
 .rk-note p{margin:4px 0 0}
 .rk-note .rk-btn{margin-top:8px;padding-left:0;justify-content:flex-start}
 .rk-note .rk-btn[hidden]{display:none}
@@ -99,7 +110,7 @@
 @media (pointer:fine){.rk-note{--rk-tap:32px}}
 
 /* 「바꾸기」를 누르면 폼 안에 펴지는 목록(pan2 결정 80) — 줄 전체가 누르는 자리다 */
-.rk-fold{margin:12px 0 0;font-size:14px;line-height:1.5}
+.rk-fold{margin:12px 0 0;font-size:calc(14px * var(--uz, 1));line-height:1.5}
 .rk-fold>summary{--rk-tap:44px;display:block;padding:4px 4px 4px 12px;list-style:none;cursor:pointer}
 .rk-fold>summary .rk-st{margin-bottom:4px}
 @media (pointer:fine){.rk-fold>summary{--rk-tap:32px}}
@@ -108,3 +119,42 @@
 .rk-fold[open] .rk-open,.rk-fold:not([open]) .rk-shut{display:none}
 .rk-fold>.rk-box{margin-top:12px}
 .rk-at{margin-top:12px}      /* 묶어 맡기기 확인 줄의 저장소 칸 */
+
+/* 「안 정함」 정리 칸의 고르는 판(이슈 #20179 판 5 작업 3, web/repopanel.js) — 데스크톱은 행 아래 판(`.rp-pop`), 폰은 셸 아래 시트 안(`.rp-sheet`).
+   판 안은 같은 조각(`.rp`)이다. 라디오는 `rk-slim` 줄 그대로, 짚인 줄(포커스)·고른 줄(`rp-chose`)만 더한다. */
+.rp-pop{box-sizing:border-box;margin:4px 0 8px;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);
+  box-shadow:var(--pop-shadow);overflow:hidden;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.rp-ttl{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 4px 0 16px;font-size:calc(16px * var(--uz, 1))}
+.rp-ttl b{font-weight:600}
+.rp-x{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;margin:0;padding:0;border:0;border-radius:8px;
+  background:none;color:var(--muted);cursor:pointer}
+.rp-x .msr{font-size:calc(20px * var(--uz, 1))}
+.rp-x:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media (hover:hover){.rp-x:hover{background:var(--surface-2)}}
+.rp-sheet{padding-bottom:calc(8px + env(safe-area-inset-bottom));font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.rp{--rk-tap:44px}
+@media (pointer:fine){.rp{--rk-tap:32px}}
+.rp[aria-busy=true] .rp-form{opacity:.6;pointer-events:none}
+.rp-head{padding:8px 16px}
+.rp-t{display:block;font-weight:600}
+.rp-id{color:var(--muted);font-weight:400}
+.rp-why{display:block;margin-top:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.rp-open{display:inline-flex;align-items:center;gap:4px;color:var(--accent);text-decoration:none;font-weight:600}
+.rp-open:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.rp-open kbd{font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--muted)}
+.rp-form{margin:0 16px}
+.rp-form .rk-pick{min-height:48px}
+@media (pointer:fine){.rp-form .rk-pick{min-height:40px}}
+.rk-chip{padding:0 8px;border-radius:8px;background:var(--surface-2);color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:600}
+.rp-chose{background:var(--sel-bg)}
+.rp-say{margin:8px 16px 0;font-size:calc(12px * var(--uz, 1));color:var(--danger)}
+.rp-recent{margin:8px 16px 0;padding:4px 0;border-top:1px solid var(--border)}
+.rp-rc{display:flex;align-items:center;gap:8px;min-height:var(--rk-tap);font-size:calc(12px * var(--uz, 1))}
+.rp-rc .rp-ok{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.rp-rcn{flex:1 1 0;min-width:0}
+.rp-foot{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;padding:4px 16px 8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.rp-adv{display:flex;align-items:center;gap:8px;min-height:var(--rk-tap);color:var(--text);font-size:calc(14px * var(--uz, 1));cursor:pointer}
+.rp-adv input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.rp-left{flex:1 1 0;text-align:right}
+@media (pointer:coarse){.rp-hint,.rp kbd{display:none}}
+.rp-gone{padding:12px 16px;color:var(--muted)}

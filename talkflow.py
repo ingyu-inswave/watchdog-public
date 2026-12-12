@@ -10,7 +10,9 @@ import threading
 import time
 
 import commits
+import decisions
 import screensend
+import secretary_ledger
 import sessionchat
 import timeline
 import tracker
@@ -23,6 +25,7 @@ BEFORE_MAX = 8                      # `before` 커서가 받는 세션 수
 _FROM_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}|s:[0-9a-f]{8}")
 _BEFORE_RE = re.compile(r"([0-9a-f]{8}):([0-9]{1,12})")
 _CACHE_MAX = 32
+DEC_MINE_KEY = "m:dec-{id}"         # 결정 카드에 쓴 내 글 말풍선 열쇠(이슈 #20260) — 내 요청 링크 `#m-dec-<id>` 와 짝
 _CACHE_BYTES = 128 * 1024 * 1024    # 캐시에 든 읽기의 바이트 합 상한(푼 행은 파일 크기의 1.2~1.4배, #2245 검토 실측)
 _cache = collections.OrderedDict()  # (path, full, start, since_ms, cap) → ((mtime_ns, size), (rows, cut), 읽은 바이트)
 _cache_bytes = 0
@@ -101,7 +104,7 @@ def drawable(t, session=""):
 
 
 def field_issue(issue):
-    """사람이 남긴 기록을 산 세션에 넘기는 이슈인가(`sessionchat.forwards` — 기술지원·상시 비서) — 짝 5 는 그 이슈에서만 돈다.
+    """사람이 남긴 기록을 산 세션에 넘기는 이슈인가(`sessionchat.forwards` — 기술지원·조수) — 짝 5 는 그 이슈에서만 돈다.
     `build` 와 `talkmine` 이 함께 쓴다."""
     return sessionchat.forwards(issue)
 
@@ -338,6 +341,37 @@ def _result():
     return {"drop_logs": set(), "drop_dec": set(), "who": {}, "seam_text": {}, "log_mid": {}}
 
 
+# 조수 이슈 기록의 임시 조수 줄(이슈 #20111 판 3, 시안 결정 36·38) — `<머리> #<자식> <글>`. 결과 줄은 글이 결론이고, 접음·끊김은 화면
+# 글이 정해져 있다. 머리 글자는 `tempsec` 의 상수와 같다(`tests/test_tempsec_send.py` 가 잰다 — tempsec 은 issues 를 실어 여기서 안 싣는다).
+_TEMP = secretary_ledger.TEMP_NAME
+TEMP_RESULT_HEAD = f"[{_TEMP} 결과]"
+TEMP_FOLD_HEAD = f"[{_TEMP} 접음]"
+TEMP_LOST_HEAD = f"[{_TEMP} 끊김]"
+TEMP_FIRST = {TEMP_FOLD_HEAD: f"{_TEMP}에게 맡긴 부탁을 접었다", TEMP_LOST_HEAD: f"{_TEMP}가 결과 없이 끝났다"}
+_TEMP_LINE_RE = re.compile(r"^(" + "|".join(re.escape(h) for h in (TEMP_RESULT_HEAD, TEMP_FOLD_HEAD, TEMP_LOST_HEAD))
+                           + r") #(\d{1,9})(?: (.*))?$", re.S)
+TEMP_TITLE_HEAD = f"[{_TEMP}] "
+
+
+def temp_line(conn, text):
+    """조수 이슈 기록 한 줄 → 임시 조수 결과 줄 재료 `{"head", "child", "first", "ask", "known"}` 또는 None. `first` 는 첫 줄(결과면
+    결론, 접음·끊김은 정한 글), `ask` 는 맡긴 말(자식 제목에서 `[임시 조수] ` 를 뗀 요지, 자식이 없으면 ""), `known` 은 결론에 든
+    `#번호` 가운데 있는 이슈(링크할 것)다."""
+    m = _TEMP_LINE_RE.match(text or "")
+    if m is None:
+        return None
+    head, child = m[1], int(m[2])
+    first = TEMP_FIRST.get(head) or ((m[3] or "").strip() or "결론 없이 닫았다")
+    row = tracker.get(conn, child)
+    ask = ""
+    if row is not None:
+        title = row["title"] or ""
+        ask = title[len(TEMP_TITLE_HEAD):] if title.startswith(TEMP_TITLE_HEAD) else title
+    refs = {int(n) for n in re.findall(r"#(\d{1,9})", first)} if head == TEMP_RESULT_HEAD else set()
+    known = set(tracker.issue_meta_map(conn, sorted(refs))) if refs else set()
+    return {"head": head, "child": child, "first": first, "ask": ask, "known": known}
+
+
 def _sec(at):
     """지역 시각 글 → epoch 초, 못 읽으면 None."""
     return transcript._local_epoch(str(at or "")[:19])
@@ -555,8 +589,8 @@ def _hm(ms):
 
 
 def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, registry=(), now=None,
-          path_for=transcript.path_for, relay=None):
-    """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views"}`. **아무것도 쓰지 않는다**
+          path_for=transcript.path_for, relay=None, compact=False):
+    """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views", "pre", "parked"}`. **아무것도 쓰지 않는다**
     — `commits.discover` 도 부르지 않고 페이지 GET 이 남긴 메모(`commits.remembered`)만 읽는다.
 
     `registry` 는 받은 그대로 실 풀기와 `session_view` 에 넘긴다(기본 `()` 는 빈 등록부, None 은 못 읽음) — 등록부를 스스로
@@ -569,7 +603,11 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     `bundle`(`lines`·`sid8`·`fold`). 차례는 `_order`. 같은 sid 가 여러 회차 행에 붙었으면 대화는 처음 실 한 번만 그리고
     이음매는 회차마다 선다. 남과 나눈 실은 `?session=` 꼴일 때만 대화를 싣는다(6.3).
     `relay` 는 인계 중 값(`talkview.relay_of`, 없으면 None) — 결과 `relay` 칸에 그대로 싣고, 새 세대 실의 줄은 받은 글 뜻 줄이
-    「받아 둠 — n회차가 읽기 시작하면 넘긴다」다(`LogCtx` 의 `now_kind="relay"`, 판정 C26)."""
+    「받아 둠 — n회차가 읽기 시작하면 넘긴다」다(`LogCtx` 의 `now_kind="relay"`, 판정 C26).
+    `compact`(조수 창 모드, 이슈 #20243 판단 55)면 항목을 사람 몫 줄로 좁힌다(`people_only`) — 나머지 칸은 그대로다.
+    `pre`(이슈 #20289)는 보내기 전 글과, 예약대로 못 보냈는데 어느 실도 그리지 않는 행이다 — 예약 → 임시저장 → 고아 실패 차례.
+    `parked`(이슈 #20300)는 새 세션으로 넘어가기가 받아 둔 글(`sid=''`)이다 — `chats`·짝 재료에 안 들고 id 순이다. 강제 이어달리기로
+    뜬 실의 이음매에는 `force`(`{"len": 인계문 글자 수, "sec": 조수인가}`)가 붙는다."""
     issue = tracker.get(conn, iid) or {}
     ths = threads(conn, iid, agents=agents, registry=registry, path_for=path_for)
     win = window(ths, issue.get("created") or "", frm=parse_from(frm), session=session)
@@ -585,14 +623,31 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         end_rows[last["row"]["id"]] = last["row"]
     evs = timeline.events(conn, iid, found=commits.remembered(iid), ends=timeline.round_ends(list(end_rows.values()), agents))
     logs = list(reversed(tracker.logs(conn, iid)))
-    chats = [dict(r) for r in conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? ORDER BY id", (int(iid),))]
+    # 보내기 전 글(임시저장·예약, 이슈 #20289)은 「보낸 글」이 아니다 — 짝·읽은 그림은 보낸 글로만 짓고, 그 행들은 `pre` 로 따로
+    # 싣는다(말풍선은 판 2 가 지금 줄 위에 그린다). 첨부 거르기(`sent`)는 둘 다 본다 — 보내기 전 첨부가 「첨부」 줄로 서지 않게
+    allc = [dict(r) for r in conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? ORDER BY id", (int(iid),))]
+    # 받아 둔 글(새 세션으로 넘어가기, 이슈 #20300 — `sid=''`·`via='relay'`)은 어느 실의 글도 아니다 — 짝 재료에서 빼고 `parked` 로
+    # 싣는다(말풍선은 `talkview.parked_lines` 가 흐름 끝에 그린다). 넘기는 중에 다시 보낸 사본(받아 둔 채든 넘긴 뒤든 `via='relay'`)이
+    # 가리키는 옛 글은 「아래에 다시 보냈다」다 — 사본은 다른 sid 라 그 실의 사다리가 모른다
+    parked = [c for c in allc if c["state"] == "held" and c.get("via") == "relay" and not c.get("sid")]
+    held_of = {c["resend_of"] for c in allc if c.get("via") == "relay" and c.get("resend_of") is not None
+               and c["state"] not in ("failed", "withdrawn")}
+    pids = {c["id"] for c in parked}
+    chats = [c for c in allc if c["state"] not in tracker.CHAT_PRE_STATES and c["id"] not in pids]
     paired = pair({"logs": logs, "events": evs, "chats": chats, "threads": ths, "leases": tracker.leases_of(conn, iid),
                    "decisions": tracker.decisions(conn, iid),
                    "field": field_issue(issue)})
     entries, by_mid = [], []           # by_mid — 말풍선이 그려졌을 때만 빠지는 로그 (mid, 항목), 실을 다 돈 뒤 가른다
+    me = None                      # 이 콘솔의 사람 — 사람이 쓴 결정 답이 처음 나올 때 한 번 읽는다(이슈 #20260)
     for i, ev in enumerate(evs):
         if ev["kind"] == "round" or (ev["at"] and ev["at"] < start):
             continue
+        if ev["kind"] == "child" and secretary_ledger.is_temp(ev["row"]):
+            continue                    # 임시 조수 자식은 「후속 등록」 줄이 아니다 — 준 글·결과 줄이 대신한다(이슈 #20111 판 3)
+        if ev["kind"] == "log":
+            tl = temp_line(conn, ev["row"].get("text") or "")
+            if tl is not None:
+                ev = dict(ev, temp=tl)
         if ev["kind"] == "log" and ev["row"]["id"] in paired["drop_logs"] and ev["row"]["id"] not in paired["log_mid"]:
             continue
         if ev["kind"] == "dec_q":
@@ -600,13 +655,28 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
             if not left:
                 continue
             ev = dict(ev, row=left[0], rows=left)
+        if ev["kind"] == "dec_a":
+            # 사람이 결정 카드에 쓴 글(이슈 #20260)은 결정 줄에서 빼 내 말풍선(`decmine`, 열쇠 `m:dec-<id>`)으로 세운다. 남은 답은
+            # 결정 줄 그대로 — 줄 열쇠는 묶음 첫 결정(`row`) 그대로 두어 `#da-<첫 id>` 도착이 안 깨진다
+            me = me if me is not None else decisions.mine_login(conn)
+            mine = [(d, decisions.typed_text(d, me)) for d in ev["rows"]]
+            for j, (d, typed) in enumerate(mine):
+                if typed:
+                    dms = _local_ms(timeline.norm(d.get("answered_at"))) or _local_ms(ev["at"])
+                    entries.append((_order(dms, timeline.RANK["dec_a"], -1, i + j / 100),
+                                    {"key": keys(DEC_MINE_KEY.format(id=int(d["id"]))), "ms": dms, "kind": "decmine",
+                                     "row": d, "text": typed}))
+            left = [d for d, typed in mine if not typed]
+            if not left:
+                continue
+            ev = dict(ev, rows=left)
         ms = _local_ms(ev["at"])
         ent = (_order(ms, timeline.RANK[ev["kind"]], -1, i), {"key": keys(_hist_key(ev)), "ms": ms, "kind": "hist", "ev": ev})
         if ev["kind"] == "log" and ev["row"]["id"] in paired["drop_logs"]:
             by_mid.append((paired["log_mid"][ev["row"]["id"]], ent))
         else:
             entries.append(ent)
-    sent = {int(f) for c in chats for f in (c.get("fids") or "").split(",") if f.isdecimal()}
+    sent = {int(f) for c in allc for f in (c.get("fids") or "").split(",") if f.isdecimal()}
     frows = tracker.files_for(conn, iid)
     # 「읽은 그림」 한 줄 재료(판단 18) — 이슈 전체의 보낸 글과 첨부를 흐름 한 벌에 한 번 짓고 모든 실이 나눠 쓴다(Task 4 고침 1)
     reads = sessionchat.sent_map(chats, {int(r["id"]): r.get("name") or "" for r in frows})
@@ -622,6 +692,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     logs_by_id = {lg["id"]: lg for lg in logs}
     last_handoff = next((t for t in reversed(ths) if t["seam"] == "handoff"), None)
     views, cuts, drawn, seams, last_line, shown = {}, {}, set(), [], {}, set()
+    forced = None                  # 강제 이어달리기로 뜬 실의 끝난 relay 행(new_bg → detail) — 그런 실이 있을 때 한 번 읽는다
 
     def mine_who(c):
         return paired["who"].get(c["mid"], "내 글")
@@ -639,6 +710,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
             v = view(sid, rows, sid == recv)
             if v is not None:
                 views[sid] = v
+                _mark_relay(v, t["n"], held_of)
                 if rows is not None:
                     nl = v.get("nl") or {}
                     relaying = relay is not None and bool(t["bg"]) and t["bg"] == relay["lease"]["new_bg"]
@@ -656,6 +728,11 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         seam = {"key": keys("s:" + t["sid8"]), "ms": t["ms"] or None, "kind": "seam", "th": t, "sub": "",
                 "text_log": logs_by_id.get(paired["seam_text"].get(t["bg"])) if t["bg"] else None, "cut": cut,
                 "last_handoff": t is last_handoff, "fold": fold}
+        if (t.get("lease") or {}).get("kind") == "force":       # 강제 이어달리기(이슈 #20300) — 이음매가 인계문 길이를 읽는다
+            if forced is None:
+                forced = {r["d"].get("new_bg"): r["d"] for r in tracker.relay_done_rows(conn, iid) if r["d"].get("new_bg")}
+            d = forced.get(t["bg"]) or {}
+            seam["force"] = {"len": int(d.get("brief_len") or len(d.get("brief") or "")), "sec": bool(d.get("sec"))}
         seams.append(seam)
         entries.append((_order(seam["ms"], SEAM_RANK, t["n"], -1), seam))
         for k, ln in enumerate(lines):
@@ -687,4 +764,45 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         head.append({"key": keys("f:" + win["folded"][0]["sid8"]), "ms": win["folded"][0]["ms"] or None, "kind": "fold",
                      "threads": win["folded"]})
     body = _bundle([it for _o, it in sorted(entries, key=lambda e: e[0])], keys)
-    return {"items": head + body, "threads": ths, "window": win, "cuts": cuts, "relay": relay, "views": views}
+    items = head + body
+    if compact:
+        items = [it for it in items if people_only(it)]
+    thread_sids = {t["sid"] for t in ths if t["sid"]}
+    rank = {"sched": 0, "kept": 1}
+    pre = sorted((c for c in allc if c["state"] in tracker.CHAT_PRE_STATES
+                  or (c["state"] == "failed" and c.get("via") == "sched" and c["sid"] not in thread_sids)),
+                 key=lambda c: (rank.get(c["state"], 2), c.get("due") or "", c["id"]))
+    return {"items": items, "threads": ths, "window": win, "cuts": cuts, "relay": relay, "views": views, "pre": pre,
+            "parked": parked}
+
+
+def _mark_relay(v, n, held_of):
+    """새 세션으로 넘어가기(이슈 #20300)가 그 실의 사다리에 다는 표지 — 넘긴 받아 둔 글(`via='relay'`)은 `handed`(그 실 회차 번호,
+    뜻 줄 「n회차에 넘김」), 넘기는 중에 다시 보낸 사본이 가리키는 옛 글은 `resent`(「아래에 다시 보냈다」)."""
+    lads = v.get("lads") or {}
+    for c in v.get("chats") or ():
+        lad = lads.get(c.get("mid"))
+        if lad is None:
+            continue
+        if c.get("via") == "relay":
+            lad["handed"] = n
+        if c.get("id") in held_of:
+            lad["resent"] = True
+
+
+# 창 모드(이슈 #20243 판단 55)에 남는 세션 줄 — 사람 글(`mine`)과 조수 답(`say`). 도구·첫 지시·내부 줄은 뺀다
+COMPACT_LINES = ("mine", "say")
+
+
+def people_only(it):
+    """조수 창에 싣는 항목인가 — 사람 글·조수 답, 결정 카드(물음·답과 사람이 카드에 쓴 글 `decmine`), 임시 조수 결과 로그, 앞 쪽
+    넘김(`older`). 묶음·이음매·접힌 실·첨부·다른 이력(만듦·다른 로그·커밋·리포트)은 뺀다."""
+    kind = it["kind"]
+    if kind in ("older", "decmine"):
+        return True
+    if kind == "line":
+        return it["line"].kind in COMPACT_LINES
+    if kind == "hist":
+        ev = it["ev"]
+        return ev["kind"] in ("dec_q", "dec_a") or (ev["kind"] == "log" and bool(ev.get("temp")))
+    return False

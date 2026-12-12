@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""update-run — 「지금 업데이트」의 실행기(이슈 #20311, 설계서 `specs/2026-12-11-20253-pan4-update.md` 5.1).
+
+    bin/update-run --run <id> --kind author|public
+
+콘솔의 hard op `update-now`(`updaterun.start`)가 실행 기록을 만든 뒤 `systemd-run --user` 유닛으로 띄운다 — 사람이 손으로
+치는 명령이 아니다(손으로는 `bin/deploy-console`·`bin/install --update`). 배포 락을 EX 로 쥐고 네 단계(받기 · 설치 · 다시 켜기 · 확인)를
+돌며 단계마다 `<상태 폴더>/update/run-<id>.json` 을 고쳐 쓴다. 몸통은 `updaterun.run_steps` 다.
+
+종료코드: 0 끝남 · 1 실패(기록에 까닭) · 2 사용법."""
+import argparse
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import updaterun  # noqa: E402
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="update-run", description="「지금 업데이트」 실행기 — 콘솔이 띄운다")
+    ap.add_argument("--run", required=True, help="실행 기록 id(YYYYMMDD-HHMMSS)")
+    ap.add_argument("--kind", required=True, choices=("author", "public"))
+    a = ap.parse_args(argv)
+    try:
+        rec = updaterun.run_steps(a.run, a.kind)
+    except Exception:  # noqa: BLE001 — 기록조차 못 읽은 경우(run_steps 는 기록을 running 으로 남기지 않는다)
+        traceback.print_exc()
+        return 1
+    return 0 if rec and rec.get("state") == updaterun.DONE else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

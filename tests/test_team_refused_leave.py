@@ -351,8 +351,7 @@ def test_joining_another_team_drops_the_old_teams_settings(srv, tmp_path, monkey
 
 
 def test_personal_screens_unchanged_after_join(monkeypatch):
-    """개인 이슈만 있는 DB 에서 `/issues`·첫 화면(`/` 과 손댈 것 조각 `/now/next` — 옛 `/next`)·`/decisions` 가 합류
-    앞뒤로 같다(8절 갈림 ⑦). 이슈 목록 머리의 팀 한 줄(spec 3.8, 작업 10)은 합류가 일부러 더하는 것이라 견주기 전에
+    """개인 이슈만 있는 DB 에서 `/issues`(`/` 는 이슈로 302 한다, #20145 판 2)·`/decisions` 가 합류 앞뒤로 같다(8절 갈림 ⑦). 이슈 목록 머리의 팀 한 줄(spec 3.8, 작업 10)은 합류가 일부러 더하는 것이라 견주기 전에
     걷는다."""
     c = tracker.connect()
     try:
@@ -366,7 +365,7 @@ def test_personal_screens_unchanged_after_join(monkeypatch):
     def pages():
         with LiveConsole() as lc:
             out = {}
-            for path in ("/issues", "/", "/now/next", "/decisions"):
+            for path in ("/issues", "/decisions"):
                 code, text = lc.get(path)
                 assert code == 200, (path, text[:300])
                 out[path] = _norm(text)
@@ -390,6 +389,7 @@ def test_personal_screens_unchanged_after_join(monkeypatch):
 
 _VOLATILE = [re.compile(p) for p in (
     r'<a class="teamline[^"]*"[^>]*>.*?</a>',                # 합류가 더하는 팀 한 줄(spec 3.8)
+    r'<a class="mi" href="/team">[^<]*</a>', r" · 팀 서버(?= · )",   # 같은 줄이 이슈 목록 ⋯ 에 선다(#20145 판 2 작업 5) — 칸과 풍선
     r'name="token" value="[^"]*"', r'data-token="[^"]*"', r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\b",
     r"\b\d{2}:\d{2}(:\d{2})?\b", r"[?&]v=[0-9a-f]+", r'nonce="[^"]*"',
     r'(?<=data-mpnow=")\d+(?=")')]                         # 머지 띠의 렌더 시각(epoch 초, merge_band) — 초 경계에서 바뀐다
@@ -606,6 +606,22 @@ def test_leave_purge_clears_issue_bound_local_tables_and_runs_delete_hooks(conn,
     assert [r[0] for r in conn.execute("SELECT new_issue_id FROM issue_merge")] == [mine]
     assert conn.execute("SELECT COUNT(*) FROM issue_merge_src").fetchone()[0] == 1
     assert seen == [(TEAM, True)]
+
+
+def test_leave_purge_clears_from_id_pointing_into_team_range(conn, monkeypatch):
+    """이슈 #20134 판 2 — 지운 팀 번호대 이슈를 가리키는 개인 이슈의 `from_id` 는 NULL 로 풀린다(허공을 가리키지 않게).
+    팀 번호대 밖을 가리키는 것은 그대로다."""
+    team_fixture.FakeApi(monkeypatch)
+    mine = helpers.new_issue(conn, "개인")
+    keep = helpers.new_issue(conn, "처음 개인")
+    conn.execute("UPDATE issue SET from_id=? WHERE id=?", (TEAM, mine))
+    other = helpers.new_issue(conn, "이어 개인")
+    conn.execute("UPDATE issue SET from_id=? WHERE id=?", (keep, other))
+    conn.commit()
+    rc, lines = teamsync.leave(conn, purge=True, drop_unsent=True)
+    assert rc == 0, lines
+    assert conn.execute("SELECT from_id FROM issue WHERE id=?", (mine,)).fetchone()[0] is None
+    assert conn.execute("SELECT from_id FROM issue WHERE id=?", (other,)).fetchone()[0] == keep
 
 
 def test_pull_page_after_leave_does_not_resurrect_rows(conn, monkeypatch):

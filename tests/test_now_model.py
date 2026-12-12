@@ -111,3 +111,24 @@ def test_build_ok_attaches_next_to_run_rows(monkeypatch):
     monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([srow], [], 0), ""))
     m = now_model.build(c, now=NOW)
     assert [r["iid"] for r in m["run"]] == [a] and m["run"][0]["next"] == [{"id": b, "title": "다음 판", "auto": True}]
+
+
+# ── 경고 줄 재료(옛 이슈 밖 줄 시험에서 옮김 — 줄은 이슈 #20256 에서 걷었다) ──────────────────────────
+
+def test_problems_merge_halt_then_snapshot(monkeypatch):
+    import time
+
+    import plugin_registry
+    import recent
+    ts = time.time()
+    monkeypatch.setattr(plugin_registry, "PROVIDERS", {"infra": object()})
+    monkeypatch.setattr(recent, "merge_signal", lambda conn: (0, ["claude"]))
+    snap = {"ts": ts, "checks": [{"name": "ntfy", "ok": False}], "hosts": []}
+    conn = tracker.connect()
+    try:
+        assert now_model.problems(conn, snap, now_ts=ts + 10) == [("머지 큐 정지 — claude", "/merge"),
+                                                                   ("점검 실패 — ntfy", "/infra/check")]
+        monkeypatch.setattr(plugin_registry, "PROVIDERS", {})          # 현황 제공자가 없으면 스냅숏 줄도 없다
+        assert now_model.problems(conn, snap, now_ts=ts + 10) == [("머지 큐 정지 — claude", "/merge")]
+    finally:
+        conn.close()

@@ -69,7 +69,7 @@ def main(argv):
     iid, text = parse_args(argv)
     token, base = cli_token()
     if not token:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     base = base.rstrip("/")
     try:
         with cli_request("issue-scope", f"/issues/{iid}/scope", data=text.encode("utf-8"), method="POST",

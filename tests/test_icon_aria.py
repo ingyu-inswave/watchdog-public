@@ -83,6 +83,30 @@ def test_icon_only_buttons_and_links_carry_aria_label():
     assert sum(1 for p, ic, _o in found if p == "codeview.py" and ic == "search") == 2
 
 
+def test_progress_icon_spins_unless_told_not_to():
+    """「도는 중」 아이콘은 `ui.icon` 한곳에서 돈다(이슈 #20252) — 같은 글리프라도 도는 일이 아닌 자리는 `spin=False` 로 끈다.
+    움직임 줄이기 설정이면 셸 CSS 가 멈춘다."""
+    assert ui.icon("progress_activity") == '<span class="msr spin" aria-hidden="true">progress_activity</span>'
+    assert ui.icon("progress_activity", spin=False) == '<span class="msr" aria-hidden="true">progress_activity</span>'
+    assert ui.icon("schedule") == '<span class="msr" aria-hidden="true">schedule</span>'
+    assert ui.icon("warning", fill=True) == '<span class="msr msr--fill" aria-hidden="true">warning</span>'
+    css = open(os.path.join(HERE, "web", "shell.css"), encoding="utf-8").read()
+    assert ".msr.spin{animation:" in css and "@media (prefers-reduced-motion:reduce){.msr.spin{animation:none}}" in css
+
+
+def test_progress_icon_spin_places():
+    """돌지 않는 자리 — 「조용함」 표지, 바깥 `.db-spin` 이 이미 도는 대시보드 자리표. JS 가 그리는 받는 중 아이콘도 돈다."""
+    import flow_view
+    assert 'class="msr wf-mk m-quiet"' in flow_view.lead_mark({"lead": "quiet"})
+    assert 'class="msr wf-mk m-work spin"' in flow_view.lead_mark({"lead": "work"})
+    assert "ui.icon(dash_model.LOADING_ICON, spin=False)" in open(os.path.join(HERE, "dashboard_page.py"),
+                                                                  encoding="utf-8").read()
+    for js, needle in (("myreq.js", "n === 'progress_activity' ? ' spin'"), ("talkmine.js", "n === 'progress_activity' ? ' spin'"),
+                       ("searchwin.js", "n === 'progress_activity' ? ' spin'"), ("desk.js", "name==='progress_activity'?'msr spin'"),
+                       ("keys_page.js", 'class="msr spin" aria-hidden="true">progress_activity')):
+        assert needle in open(os.path.join(HERE, "web", js), encoding="utf-8").read(), js
+
+
 def test_search_bar_button_has_a_name():
     html = search._form("", "all")
     m = re.search(r'<button type="submit" class="btn"([^>]*)><span class="msr" aria-hidden="true">search</span>'

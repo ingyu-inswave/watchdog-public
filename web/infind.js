@@ -336,6 +336,10 @@
 
   /* ── 칩·경고 줄·여백 ── */
   var chip = null, note = null, spacer = null, chipOn = false, noteT = 0, unclamped = null, landAt = 0;
+  /* 칩을 연 자리 — 검색 창을 열 때(prime) 포커스가 있던 곳. 창은 칩으로 착지하며 포커스를 되돌리지 않고 닫히니(searchwin
+     activate) 칩이 그 자리를 들고 있다가 끌 때 돌려준다(이슈 #20316). 칩 단추로 창을 다시 열면 앞 자리를 그대로 둔다 */
+  var opener = null;
+  var FOCUSABLE = 'a[href],button,input,select,textarea,summary,[tabindex]';
   function ensureChip(){
     if (chip) return;
     chip = document.createElement('div');
@@ -422,12 +426,22 @@
     note.classList.add('on'); placeChip();
     clearTimeout(noteT); noteT = setTimeout(function(){ note.classList.remove('on'); }, NOTE_MS);
   }
+  /* 연 자리가 없거나(body 에서 연 창) 사라졌을 때 대신 갈 자리 — 지금 찾은 자리를 품은 포커스 받는 요소 */
+  function hitFocusable(){
+    if (!S.n || S.cur < 0) return null;
+    var r = liveRange(S.cur); if (!r) return null;
+    var el = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+    return el && el.closest ? el.closest(FOCUSABLE) : null;
+  }
   function hide(){
     if (chip){
-      if (chip.contains(document.activeElement) && document.activeElement.blur) document.activeElement.blur();
+      var inChip = chip.contains(document.activeElement);   /* 칩 안에 있던 포커스만 돌려준다 — 화면 갱신으로 꺼질 때 다른 데 있던 포커스는 끌어오지 않는다 */
       chip.classList.remove('on');
       note.classList.remove('on'); clearTimeout(noteT);
       if (spacer.parentNode) spacer.parentNode.removeChild(spacer);
+      /* 닫은 뒤 포커스 — 칩 안에 있었으면 연 자리로(docs/dev-standards.md 1절). 돌려줄 자리가 없을 때만 푼다 — 숨은 단추에 남기지 않는다 */
+      if (inChip && window._kb0) window._kb0.giveBack(chip, opener, hitFocusable());
+      if (chip.contains(document.activeElement) && document.activeElement.blur) document.activeElement.blur();
     }
     chipOn = false;
     watchDock(false);
@@ -622,7 +636,11 @@
 
   window._inf = {
     /* 창을 열 때 — 닫혀 있는 동안 바뀐 화면(펼친 접이·고른 탭)을 놓치지 않게 열 때마다 새로 짓는다 */
-    prime: function(){ watch(); restarts = 0; if (B) B.dirty = true; buildSliced(afterRecount); },
+    prime: function(){
+      var a = document.activeElement;
+      if (!(chip && chip.contains(a))) opener = a && a !== document.body && a !== document.documentElement ? a : null;
+      watch(); restarts = 0; if (B) B.dirty = true; buildSliced(afterRecount);
+    },
     find: find,
     row: row,
     name: name,

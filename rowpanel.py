@@ -10,6 +10,9 @@
   주 동작 하나는 `data-rp-primary` 를 단 칸 안에 둔다 — 판 맨 아래 채운 단추 하나가 된다. 위험 동작은 `data-rp-danger`
   (`--danger` 글자), 한 번 더 눌러야 실행하는 동작은 `data-rp-confirm="<두 번째 글>"`.
 - 판에만 보이는 덧정보(펼침에 있던 합격선·판정 같은 것)는 숨은 `.rp-info` 에 둔다.
+- 폰 누름의 도착지(이슈 #20169) — 폰에서 행을 누르면 도착지로 바로 가고, 길게 누르면 시트다. 도착지는 `data-rp-go`(`GO`)를 단
+  줄의 링크, 그런 줄이 없으면 주 동작 칸이 링크 하나일 때 그 링크다. 주 동작이 바꾸는 폼(했다·맡기기·이슈로 만들기)인 행은 그냥
+  가는 「열기」 링크 줄에 `GO` 를 단다 — 바꾸는 동작에는 달지 않는다. 둘 다 없으면 누름도 시트다.
 
 판을 여는 쪽은 `web/rowpanel.js` 다 — 폰 판정(`(max-width:1179px) and (pointer:coarse)`)이면 공통 밀기 엔진의 상세 시트
 (`web/swipe.js` `detail`, `web/sheet.js` 껍데기), 아니면 오른쪽 판. 판의 줄은 행 동작의 복제이고 누르면 행의 원래 단추·링크를
@@ -24,6 +27,9 @@ ARIA = ' aria-controls="rp-panel" aria-expanded="false"'
 # 판 DOM(고른 값)을 지키고, 행이 사라지면 닫지 않고 「이미 답했다」를 띄운다(web/rowpanel.js `resync`)
 FULL = " data-rp-full"
 KEEP = " data-rp-keep"
+# 폰 누름의 도착지 줄(이슈 #20169) — 판 줄 가운데 그냥 가는 링크(`a[href]`, 또는 그것을 품은 칸)에만 단다. 폰에서 행을 누르면 이
+# 링크를 누른 것과 같다(web/rowpanel.js `dest`). 주 동작 칸이 이미 링크 하나면 달 필요가 없다. 폼·단추에는 달지 않는다
+GO = " data-rp-go"
 
 
 def primary(html):

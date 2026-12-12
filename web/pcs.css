@@ -1,0 +1,119 @@
+/* 현황 PC 탭(`/infra/pc`, 이슈 #20228 판 2) — `pc_view.render_page` 가 그 화면에만 인라인으로 싣는다.
+   꼴은 시안 2회차 결정표(카드 9·10·11, 빼 두기 메뉴 6, 한눈 줄 28, 손맛 값 10절). 색은 셸 토큰만 쓴다.
+   배치는 창이 아니라 본문 폭(`@container pcs`)으로 정한다 — 960px 이상 세 장, 640px 이상 두 장, 그 밑은 한 열 + 한눈 줄.
+   빼 두기 메뉴는 제품 `details.rowmenu`(web/shell.css) 위에 이 화면 몫만 덮는다(항목 14px·32px, 폰 48px·자리 차지). */
+.pcs{container:pcs/inline-size;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.pcs p{margin:0}
+.pcs .num,.pcs .fr,.pcs .tm{font-variant-numeric:tabular-nums}
+.pcs .s12{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pcs code{font-size:calc(12px * var(--uz, 1));background:var(--surface-2);padding:0 4px;border-radius:4px}
+
+/* 위 요약 · 띠 · 한눈 줄 */
+.pcs .sum{margin:0 0 12px}
+.pcs .sum b{font-weight:600}
+.pcs .sumwhy{display:none;margin-top:4px}
+.pcs .sumwhy a{font-weight:600}
+.pcs .band{display:flex;gap:8px;align-items:flex-start;padding:8px 12px;margin:0 0 12px;border-radius:8px;background:var(--warn-bg);color:var(--text)}
+.pcs .band>.msr{color:var(--warn)}
+.pcs .band.dg{background:var(--danger-bg)}
+.pcs .band.dg>.msr{color:var(--danger)}
+.pcs .band .s12{color:var(--text)}
+.pcs .glance{list-style:none;margin:8px 0 0;padding:0;border-top:1px solid var(--border)}
+.pcs .glance li{border-bottom:1px solid var(--border)}
+.pcs .glance a{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 8px;align-items:center;min-height:48px;padding:4px 0;
+  color:var(--text);text-decoration:none}
+.pcs .glance a>.msr{grid-row:1/3}
+.pcs .glance .l1{display:flex;gap:8px;align-items:baseline;min-width:0}
+.pcs .glance .l1 b{font-weight:600}
+.pcs .glance .l2{grid-column:2/4;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pcs .glance .fr{font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:right}
+
+/* 카드 줄 */
+.pcs .pgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+@container pcs (min-width:640px){
+  .pcs .pgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pcs .sumwhy{display:block}
+  .pcs .glance{display:none}
+}
+@container pcs (min-width:960px){.pcs .pgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.pcs .pc-card{display:flex;flex-direction:column;gap:8px;margin:0;padding:16px;border-radius:12px;box-shadow:none;scroll-margin-top:16px}
+.pcs .pc-card:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pcs .pc-card:focus-within{box-shadow:inset 2px 0 0 var(--accent)}
+.pcs .ph2{display:flex;align-items:center;gap:8px;min-height:24px}
+.pcs .ph2 a.nm{font-size:calc(16px * var(--uz, 1));font-weight:600;color:var(--text);text-decoration:none}
+.pcs .ph2 a.nm:hover{text-decoration:underline}
+.pcs .ph2 a.nm:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.pcs .tag{font-size:calc(12px * var(--uz, 1));color:var(--muted);border:1px solid var(--border);border-radius:12px;padding:0 8px;white-space:nowrap}
+.pcs .st{display:inline-flex;align-items:center;gap:4px;font-weight:600;white-space:nowrap}
+.pcs .ph2 .st{margin-left:auto}
+.pcs .st.ok{color:var(--ok)}
+.pcs .st.wr{color:var(--warn)}
+.pcs .st.dg{color:var(--danger)}
+.pcs .st.mut{color:var(--muted)}
+.pcs .meta{margin:0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+
+/* 까닭 칸 — 알릴 PC 만 위험색, 손볼 것·과부하는 주의색, 그 밖은 옅은 회색(결정 4) */
+.pcs .why{margin:0;padding:8px 12px;border-radius:8px;background:var(--surface-2);list-style:none;display:flex;flex-direction:column;gap:4px}
+.pcs .why.wr{background:var(--warn-bg)}
+.pcs .why.dg{background:var(--danger-bg)}
+.pcs .why li{margin:0}
+.pcs .why .t{display:block}
+.pcs .why .h{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pcs .why.wr .h,.pcs .why.dg .h{color:var(--text)}
+
+/* 값 줄 — 막대 없이 수만, 문턱을 넘은 값만 주의색 굵은 글(결정 10·11) */
+.pcs .vals{margin:0;border-top:1px solid var(--border)}
+.pcs .vals .kv{display:grid;grid-template-columns:minmax(88px,auto) minmax(0,1fr);gap:0 12px;align-items:center;min-height:32px;
+  border-bottom:1px solid var(--border)}
+.pcs .vals dt{color:var(--muted)}
+.pcs .vals dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.pcs .vals b{font-weight:600}
+.pcs .vals .u{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pcs .vals .over{color:var(--warn);font-weight:600}
+.pcs .novals{padding:8px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);color:var(--muted)}
+.pcs .foot{font-size:calc(12px * var(--uz, 1));color:var(--muted);margin:16px 0 0}
+.pcs .pempty{display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding:24px 0}
+
+/* 도는 실행 — 값 줄과 같은 글 크기, 옅은 색. 접지 않는다(폰·데스크톱 같다) */
+.pcs .pruns{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;color:var(--muted)}
+.pcs .pruns li{margin:0;overflow-wrap:anywhere}
+
+/* 단추 — 테두리 단추만(채운 주 단추를 두지 않는다, 점검표 8항) */
+.pcs .pacts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pcs .pacts form.onf{display:contents}
+.pcs .pbtn,:where(#sec-pc) .pbtn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:calc(14px * var(--uz, 1));font-weight:400;text-decoration:none;cursor:pointer;
+  white-space:nowrap}
+.pcs .pbtn:hover,:where(#sec-pc) .pbtn:hover{background:var(--surface-2)}
+.pcs .pbtn:focus-visible,:where(#sec-pc) .pbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 빼 두기 메뉴 — 제품 행 메뉴 위에 덮는다 */
+.pcs .pmenu>summary.pbtn{min-width:0;justify-content:flex-start;color:var(--text);border-radius:8px}
+.pcs .pmenu[open]>summary.pbtn{background:var(--surface-2)}
+.pcs .pmenu .rmenu{left:0;right:auto;top:calc(100% + 4px);min-width:288px;padding:4px;border-radius:8px;box-shadow:var(--pop-shadow);
+  transform-origin:top left}
+.pcs .pacts form.onf~.pmenu .rmenu{left:auto;right:0;transform-origin:top right}
+.pcs .pmenu .rmenu .hd{font-size:calc(12px * var(--uz, 1));color:var(--muted);padding:4px 8px}
+.pcs .pmenu .rmenu button.mi{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:8px;align-items:center;min-height:32px;
+  padding:0 8px;border-radius:4px;font-size:calc(14px * var(--uz, 1));font-weight:400;white-space:normal}
+.pcs .pmenu .rmenu button.mi .n,.pcs .pmenu .rmenu button.mi .tm{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pcs .pmenu .rmenu button.mi .tm{text-align:right}
+.pcs .pmenu .rmenu button.mi:hover,.pcs .pmenu .rmenu button.mi:focus-visible{background:var(--surface-2);outline:none}
+.pcs .pmenu .rmenu button.mi:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+/* 메뉴 들어옴 160ms(손맛 값 10절 — 프로필 6절 「들고 남」) */
+.pcs .pmenu[open] .rmenu{animation:pcs-pop 160ms var(--ease-in)}
+@keyframes pcs-pop{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
+
+/* 폰 — 누르는 자리 44px(메뉴 항목 48px), 메뉴는 단추 밑에 자리를 차지하며 열린 동안 줄 전체 폭 */
+@media (max-width:1179px) and (pointer:coarse){
+  .pcs .pbtn,:where(#sec-pc) .pbtn{min-height:44px;padding:0 16px}
+  .pcs .pacts>.pbtn,.pcs .pacts .pmenu,.pcs .pacts form.onf>.pbtn{flex:1 1 0}
+  .pcs .pacts .pbtn{justify-content:center}
+  .pcs .pacts .pmenu>summary.pbtn{width:100%;justify-content:center}
+  .pcs .pacts .pmenu[open]{flex:1 1 100%}
+  .pcs .ph2,.pcs .ph2 a.nm{min-height:44px}
+  .pcs .ph2 a.nm{display:inline-flex;align-items:center}
+  .pcs .pmenu .rmenu{position:static;margin-top:8px;min-width:0;box-shadow:none;scroll-margin-bottom:144px}
+  .pcs .pmenu .rmenu button.mi{min-height:48px}
+}
+@media (prefers-reduced-motion:reduce){.pcs .pmenu[open] .rmenu{animation:none}}

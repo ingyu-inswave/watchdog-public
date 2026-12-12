@@ -6,6 +6,10 @@
 `rules/team-rules.md` 를 이 훅이 새 세션·`/clear` 뒤·압축 뒤(SessionStart `startup|clear|compact` —
 재개·갈래는 앞 대화에 이미 실려 있다)와 subagent 시작(SubagentStart)에 싣는다.
 
+**subagent 에는 짧은 판을 싣는다**(이슈 #20340). 온 판 3.5k 토큰이 subagent 요청마다 실리는데 그 대부분(결정 카드,
+합격선, 머지 큐, 종료)은 controller 몫이다. SubagentStart 는 `rules/team-rules-subagent.md` 를 싣고, 그 파일이 없으면
+(옛 배포 사본) 온 판으로 물러선다. 머리 줄에 「subagent 짧은 판」을 붙여 대화 기록에서 어느 글이 실렸는지 보인다.
+
 **글 크기는 8,000자 아래로 지킨다.** 훅의 `additionalContext` 는 문자열마다 10,000자에서 잘리고 넘치면 파일
 경로와 앞 2,000자만 보인다. 머리 줄을 더한 길이를 시험(`test_team_rules_text_under_8000`)이 잰다.
 
@@ -31,6 +35,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = os.path.join(ROOT, "rules", "team-rules.md")
+RULES_SUBAGENT = os.path.join(ROOT, "rules", "team-rules-subagent.md")
 MANIFEST = os.path.join(ROOT, ".claude-plugin", "plugin.json")
 EVENTS = ("SessionStart", "SubagentStart")
 PENDING_MARK = "후보표 결정 뒤 채운다"
@@ -42,6 +47,14 @@ def _version():
             return json.load(f)["version"]
     except Exception:
         return "?"
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
 
 
 def main():
@@ -56,16 +69,16 @@ def main():
     ev = data.get("hook_event_name")
     if ev not in EVENTS:
         return
-    try:
-        with open(RULES, encoding="utf-8") as f:
-            text = f.read().strip()
-    except OSError:
-        return
+    text, label = None, ""
+    if ev == "SubagentStart":
+        text, label = _read(RULES_SUBAGENT), ", subagent 짧은 판"
+    if not text:
+        text, label = _read(RULES), ""
     if not text or PENDING_MARK in text:
         return
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": ev,
-        "additionalContext": f"관제소 팀 규칙(플러그인 {_version()})\n\n{text}",
+        "additionalContext": f"관제소 팀 규칙(플러그인 {_version()}{label})\n\n{text}",
     }}, ensure_ascii=False))
 
 

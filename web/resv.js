@@ -77,7 +77,7 @@
   }
   function load(){
     var me=++turn;
-    fetch(src+'&frag=1',{credentials:'same-origin',cache:'no-store'}).then(function(r){
+    fetch(src+(src.indexOf('?')<0?'?':'&')+'frag=1',{credentials:'same-origin',cache:'no-store'})      /* 다시 챙길 날 창(web/recheck.js)의 주소는 물음표가 없을 수 있다 */.then(function(r){
       return r.text().then(function(h){return {ok:r.ok,html:h};});
     }).then(function(x){
       if(me!==turn||!open)return;
@@ -182,5 +182,5 @@
   });
 
   var pg=document.querySelector('.rsv-pg .rsv-in');if(pg)init(pg);
-  window.wdResv={show:show,hide:function(){hide();}};
+  window.wdResv={show:show,hide:function(after){hide(false,false,after);}};      /* after: 닫히고 난 뒤(다시 챙길 날 창, web/recheck.js) */
 })();

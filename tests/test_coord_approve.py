@@ -21,6 +21,7 @@ import coord
 import disposition
 import issues
 import ledger
+import repo_state
 import tracker
 
 COORD_BG = "cccccccc"
@@ -131,7 +132,7 @@ def test_approve_creates_held_fragment_and_self_decision(conn, coord_ready):
     assert (row["size"], row["body"], row["title"], row["src_kind"]) == ("M", F["body"], F["title"], "dispose")
     mine = [d for d in tracker.decisions(conn, cid) if d["answered_by"] == "session-decided"]
     assert mine[-1]["title"] == "새 조각 안3 승인"
-    assert mine[-1]["answer"] == f"이대로 — #{new} 를 만들고 보류 풀림 뒤 띄운다" and mine[-1]["answer_opt"] == 1
+    assert mine[-1]["answer"] == f"이대로 — {repo_state.josa(f'#{new}', '을', '를')} 만들고 보류 풀림 뒤 띄운다" and mine[-1]["answer_opt"] == 1
     assert tracker.decision_options(mine[-1])[1:3] == ["고쳐서(무엇을)", "버린다"]
     assert mine[-1]["body"] == F["why"]
     line = [r for r in tracker.logs(conn, cid) if r["text"].startswith(disposition.HEAD)]

@@ -33,7 +33,8 @@ def _node(body):
 
 def test_parses_and_runs_without_a_document():
     assert _node("console.log(JSON.stringify(Object.keys(M).sort()))") == sorted(
-        ["jo", "suggest", "sugCopy", "msgIn", "msgOut", "msgHome", "badge", "failConn", "failReject", "body", "reason"])
+        ["jo", "suggest", "sugCopy", "msgIn", "msgOut", "msgHome", "badge", "failConn", "failReject", "body", "reason",
+         "msgHide", "msgShow", "msgGroup", "msgReset", "between"])          # 뒤 다섯은 「도구 모두」(이슈 #20252)
 
 
 def test_josa():
@@ -92,7 +93,7 @@ def page(monkeypatch, tmp_path):
     for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
     monkeypatch.setattr(mymenu, "_PREV", None)
-    st = {"state": "ok", "days": {"/": 30, "/issues": 29}, "lo": "2026-10-29", "hi": "2026-11-27",
+    st = {"state": "ok", "days": {"/docs": 30, "/issues": 29}, "lo": "2026-10-29", "hi": "2026-11-27",
           "at": "2026-11-28 09:32", "err": None}
     monkeypatch.setattr(menu_days, "state", lambda log_path, today=None: st)
 
@@ -104,7 +105,7 @@ def page(monkeypatch, tmp_path):
 
 def test_server_and_js_copy_agree(page):
     """서버가 처음 그린 글과 JS 가 고친 뒤 다시 그리는 글이 같다(F8) — 배지 둘, 제안 문턱(`data-sug-min`), 점선·못 셈 글."""
-    html = page(("/issues", "/zz-off", "/"))
+    html = page(("/issues", "/zz-off", "/docs"))
     mine_badge, rest_badge = re.findall(r'<span class="badge mm-badge"[^>]*>([^<]+)</span>', html)
     n_rest = len(re.findall(r'<li class="mm-row[^"]*" data-p=', html[html.index('data-card="rest"'):]))
     sug_min = int(re.search(r'data-sug-min="(\d+)"', html).group(1))

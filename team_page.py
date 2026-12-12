@@ -51,8 +51,8 @@ def _todo(st):
                             "포털 「내 연결 토큰」에서 토큰을 다시 받아 토큰 파일에 두고 watchdog team check",
                             _AGAIN + "(10분마다 스스로도 다시 본다)"))
     elif state == "upgrade":
-        out.append(ui.alert("서버가 이 콘솔의 판을 받지 않는다",
-                            "관제소를 새 판으로 갱신한 뒤 watchdog team check", _AGAIN))
+        out.append(ui.alert("서버가 이 콘솔의 버전을 받지 않는다",
+                            "관제소를 새 버전으로 갱신한 뒤 watchdog team check", _AGAIN))
     elif state == "left":
         out.append(ui.alert("이 콘솔은 팀을 떠났다",
                             "팀 사본은 읽기 전용이다 — 다시 합류하려면 watchdog team join"))

@@ -6,8 +6,9 @@ import os
 import sys
 import urllib.error
 import urllib.request
+import wdhome
 
-WEBHOOK_PATH = os.path.expanduser("~/.watchdog/discord-webhook")
+WEBHOOK_PATH = wdhome.path("discord-webhook")
 _PRIO_MARK = {5: "🔴", 4: "🟠"}
 
 

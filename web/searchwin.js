@@ -14,9 +14,7 @@
   if (!S || window._sw) return;
   var WDB = window.WD_BASE || '';
   var WAIT_WIN = 10000, WAIT_PAGE = 30000, TOAST_MS = 3000, ALT_GRADE = 7;
-  /* 손맛 값(12절) — 시작값 그대로, 한 곳의 상수(결정 45) */
-  var FEEL = {longPress: 500, moveCancel: 8, dirLock: 8, commitPct: 50, flingVel: 120, flingMin: 60, dur: 300,
-              haptic: 10, edge: 20};
+  /* 손맛 값(12절, 결정 45)은 공용 손맛 모듈 `esqFeel.K` 한 곳이다(이슈 #20186) — 넘김·길게 누르기는 `P.gestures` */
   /* 화면 안 찾기(이슈 #20007 판 2, 시안 판단 1·2·17·20) — 창 꼴에만 탭 줄 맨 앞 「화면 안」. 엔진·칩은 infind.js(window._inf)가
      쥐고 여기는 탭·「전체」 맨 위 띠·키·바닥 줄만 한다. search.js 의 TAB_ORDER 는 0건 원인·/search 페이지 꼴이 그대로 쓴다 */
   var WIN_TABS = ['page'].concat(S.TAB_ORDER);
@@ -32,19 +30,26 @@
   function isPhone(){ return !!(mqPhone && mqPhone.matches); }
 
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
-  function icon(n, fill){ return '<span class="msr' + (fill ? ' msr--fill' : '') + '" aria-hidden="true">' + n + '</span>'; }
+  /* 「받는 중」 아이콘(progress_activity)은 돈다 — 서버 `ui.icon` 과 같은 규칙(이슈 #20252) */
+  function icon(n, fill){ return '<span class="msr' + (fill ? ' msr--fill' : '') + (n === 'progress_activity' ? ' spin' : '') + '" aria-hidden="true">' + n + '</span>'; }
   function app(h){
     h = String(h || '');
     if (!h || /^[a-z]+:/i.test(h)) return h;
     return h.charAt(0) === '/' && WDB && h.indexOf(WDB + '/') !== 0 ? WDB + h : h;
   }
-  function go(h){ location.href = window.__off ? window.__off(h) : h; }
+  /* 조수(`/secretary`)로 가는 것은 누름 규칙 하나가 받는다(web/secretary.js — 고르기·돌아가기) */
+  function go(h){ if (window.wdSec && window.wdSec.claim(h)) return; location.href = window.__off ? window.__off(h) : h; }
   function token(){ var e = document.querySelector('[data-token]'); return e ? e.getAttribute('data-token') : ''; }
   function ss(k, v){ try { if (v === undefined) return JSON.parse(sessionStorage.getItem(k) || 'null'); sessionStorage.setItem(k, JSON.stringify(v)); } catch (_) { return null; } }
   /* 거르기 칸·본문 손잡이 기억(이슈 #1449 — IntelliJ 가 고른 거르기를 기억한다). 이 브라우저에만 남는 편의다 */
   function ls(k, v){ try { if (v === undefined) return JSON.parse(localStorage.getItem(k) || 'null'); localStorage.setItem(k, JSON.stringify(v)); } catch (_) { return null; } }
   function savedOpts(){ var o = ls('sw.opts') || {}; return {filt: o.filt && typeof o.filt === 'object' ? o.filt : {}, bo: o.bo && typeof o.bo === 'object' ? o.bo : {}}; }
   function boFrom(o){ return {c: !!o.c, w: !!o.w, re: !!o.re}; }
+  /* 주소의 본문 손잡이(`c`·`w`·`mode` — 이름과 값은 /code 와 같다) → bo, 하나도 없으면 null(페이지 꼴, 이슈 #20137) */
+  function urlBo(p){
+    if (!p.has('c') && !p.has('w') && !p.has('mode')) return null;
+    return {c: p.get('c') === 's', w: p.get('w') === '1', re: p.get('mode') === 're'};
+  }
   /* 경로 칸 기억(이슈 #1720 D6) — 이 브라우저 탭 동안만(sessionStorage `sw.path`). 옛 파일 마스크(localStorage `sw.opts.bo.g`)는
      옮기지 않고 지운다 — 경로가 모든 탭을 거르게 되어, 다음 날 남은 값이 결과를 조용히 지운다 */
   function savedPath(){ var g = ss('sw.path'); return typeof g === 'string' ? g.slice(0, 200) : ''; }
@@ -52,7 +57,6 @@
     var o = ls('sw.opts');
     if (o && o.bo && typeof o.bo === 'object' && 'g' in o.bo){ delete o.bo.g; ls('sw.opts', o); }
   }
-  function haptic(){ try { if (navigator.vibrate) navigator.vibrate(FEEL.haptic); } catch (_) {} }
   function bold(t, spans){
     t = String(t || '');
     if (!spans || !spans.length) return esc(t);
@@ -207,7 +211,12 @@
       var t = e.target;
       if (t.getAttribute('data-act') === 'inc'){ me.setInc(t.checked); return; }
       var f = t.getAttribute('data-f');
-      if (f) me.setFilt(f, t.checked);
+      if (f){
+        me.setFilt(f, t.checked);
+        /* 다시 그리면 누른 칸이 새 요소로 바뀌어 포커스가 body 로 떨어진다 — 같은 칸으로 되돌린다(이슈 #20292 독립 확인 4회차) */
+        var again = me.root.querySelector('.sw-filters input[data-f="' + f + '"]');
+        if (again && document.activeElement !== again) again.focus({preventScroll: true});
+      }
     });
     this.gestures();
   };
@@ -395,16 +404,27 @@
   };
   /* 흘려보내기 요청 인자 — 끈 거르기 칸(`x`)과, 본문 탭이면 손잡이(`c`·`w`·`mode`·`g` — 이름은 /code 와 같다) */
   P.params = function(q, tab, gen, cid, inc){
-    var p = {q: q, tab: tab, gen: String(gen), cid: cid, inc: inc ? '1' : '0'}, x = this.dropKeys(tab), b = this.st.bo, g = (this.st.path || '').trim();
+    var p = {q: q, tab: tab, gen: String(gen), cid: cid, inc: inc ? '1' : '0'}, x = this.dropKeys(tab), g = (this.st.path || '').trim();
     if (x.length) p.x = x.join(',');
-    if (tab === 'body'){
-      p.c = b.c ? 's' : 'i';
-      if (b.w) p.w = '1';
-      if (b.re) p.mode = 're';
-    }
+    if (tab === 'body') this.boParams(p);
     /* 경로는 동작 탭 밖 모든 탭에 닿는다(이슈 #1720 D4) — 서버가 색인 안에서 거르고 경로 없는 갈래를 띄우지 않는다 */
     if (tab !== 'act' && g) p.g = g;
     return new URLSearchParams(p);
+  };
+  /* 「/code 에서 이어보기」 — 지금 질의·손잡이·경로를 다 싣고 `/search/code` 로 간다. 거기서 서버가 `/code` 주소를 짓는다
+     (경로 칸 → rg glob 규칙이 서버에만 있다, `search.continue_href`). 행이 아니라 고르기(↑↓)에 들지 않는다 */
+  P.contHTML = function(q){
+    var p = this.boParams({q: q}), g = (this.st.path || '').trim();
+    if (g) p.g = g;
+    return '<p class="sw-legend sw-cont" role="presentation"><a href="' + esc(WDB + '/search/code?' + new URLSearchParams(p)) + '">/code 에서 이어보기</a></p>';
+  };
+  /* 본문 손잡이 → 주소 인자(이름과 값은 /code 와 같다). 흘려보내기 요청·페이지 주소·「/code 에서 이어보기」가 이 한 곳을 쓴다 */
+  P.boParams = function(p){
+    var b = this.st.bo;
+    p.c = b.c ? 's' : 'i';
+    if (b.w) p.w = '1';
+    if (b.re) p.mode = 're';
+    return p;
   };
   /* 경로가 이 탭에 닿나 — 동작 탭은 경로와 무관하다 */
   P.pathOn = function(tab){ var t = tab || this.effTab(); return t !== 'act' && t !== 'page' && !!(this.st.path || '').trim(); };
@@ -413,6 +433,9 @@
   P.urlSync = function(){
     var p = {q: this.st.q, tab: this.st.tab};
     if ((this.st.path || '').trim()) p.g = this.st.path.trim();          /* 페이지 꼴은 주소에 경로를 남긴다(D32) */
+    /* 본문 탭은 손잡이도 남긴다(UX 결정 41·42, 이슈 #20137) — 흘려보내기 요청과 같은 값(`params`). `c` 는 늘 싣는다: 셋이
+       다 꺼진 주소도 받는 쪽 기억이 아니라 주소가 정하게(mountPage 의 urlBo) */
+    if (this.st.tab === 'body') this.boParams(p);
     try { history.replaceState(history.state, '', location.pathname + '?' + new URLSearchParams(p)); } catch (_) {}
   };
 
@@ -938,6 +961,8 @@
         if (this.zeroSkip) this.skipList(binfo, q, bopt, 0, add, function(t){ html += t; });
       }
       else if (!flat.length && !html) html = '<p class="sw-legend">' + icon('progress_activity') + ' 찾는 중</p>';
+      /* 페이지 꼴 본문 탭 끝 줄(UX 판단 옛 자리 표 「/code 에서 이어보기」, 이슈 #20137) — 0건이어도 선다(옛 조각 꼬리와 같다) */
+      if (tab === 'body' && this.cont) html += this.contHTML(q);
     }
     /* 고름 — 사용자가 옮기지 않았으면 첫 행(B21 「결과가 오면 첫 행」), 옮겼으면 같은 키 */
     var selKey = st.moved && this.flat[st.sel] ? (this.flat[st.sel].key || this.flat[st.sel]._more) : null;
@@ -949,6 +974,7 @@
        첫 동작(확인 창 없이 바로 저장하는 것일 수 있다)이라 자료보다 빠른 Ctrl+K → Enter 가 그것을 눌렀다. ↓ 는 첫 행, ↑ 는 끝 행부터 */
     if (!q && tab === 'act' && !L0 && !l0failed && !st.moved) st.sel = -1;
     this.list.innerHTML = html;
+    if (this.reHold) this.reHold();                 /* 길게 누르는 사이 다시 그렸으면 진행을 새 행으로(P.gestures) */
     if (lay && this.pinOn) S.pinTop(v, lay);
     if (!flat.length) showPrev = false;
     pvb.hidden = phone || !wide;
@@ -1298,50 +1324,130 @@
     go(app(/*app*/'/search?' + new URLSearchParams(p)));
   };
 
-  /* 알림(결정 58) — 창 안 바닥 줄 위에 3초, 다음 글쇠·누름에 사라진다 */
+  /* 알림(결정 58) — 창 안 바닥 줄 위에 3초, 다음 글쇠·누름에 사라진다. 들고 남은 `esqFeel.enter`·`leave`(이슈 #20186) —
+     숨김은 leave 가 끝난 뒤다. 빠지는 도중 새 알림이 오면 새 알림이 이긴다(세대 `tg`), 보이는 채 글만 바뀌면 다시 안 들어온다 */
   P.toast = function(msg){
-    var t = this.root.querySelector('.sw-toast');
+    var t = this.root.querySelector('.sw-toast'), me = this, EF = window.esqFeel;
     if (!t) return;
     clearTimeout(this.tt);
-    if (!msg){ t.hidden = true; return; }
+    if (!msg){ this.toastOut(t); return; }
+    var was = !t.hidden && !this.tOut;
+    this.tg = (this.tg || 0) + 1; this.tOut = false;
     t.textContent = msg; t.hidden = false;
-    this.tt = setTimeout(function(){ t.hidden = true; }, TOAST_MS);
+    if (!was){ t.style.opacity = ''; t.style.transform = ''; if (EF) EF.enter(t); }
+    this.tt = setTimeout(function(){ me.toastOut(t); }, TOAST_MS);
+  };
+  P.toastOut = function(t){
+    if (t.hidden || this.tOut) return;
+    var me = this, g = this.tg, EF = window.esqFeel;
+    this.tOut = true;
+    (EF ? EF.leave(t) : {then: function(f){ f(); }}).then(function(){
+      if (me.tg !== g) return;
+      me.tOut = false; t.hidden = true; t.style.opacity = ''; t.style.transform = '';   /* 다음 들어옴이 0 에서 시작하게 */
+    });
   };
 
-  /* ── 폰(13절): 목록 좌우 넘김 = 종류 바꾸기, 길게 누르기 = 미리보기·열기 시트 ── */
+  /* ── 폰(13절): 목록 좌우 넘김 = 종류 바꾸기, 길게 누르기 = 미리보기·열기 시트 ──
+     손맛은 공용 모듈 `esqFeel`(이슈 #20186), 값은 `esqFeel.K` 한 곳. 넘김은 누르는 순간(capture) 목록에 `drag()` 를 묶고 손짓이
+     끝나면(문서 capture pointerup·pointercancel, 끌기 없는 누름 포함) 다음 틱에 푼다 — Motion·대체 경로의 onEnd 가 그 pointerup 을
+     받은 뒤다. 안 풀면 묶음이 쌓여 한 손짓에 시작이 여러 번 온다. 왼쪽 가장자리 `K.edge` 안의 누름은 묶지 않는다(OS 뒤로 가기 몫).
+     첫 `K.slop` 움직임이 세로였으면 넘김이 아니다(브라우저가 굴림으로 가져가면 onCancel). 놓으면 행 폭 `K.swipe` 넘게, 또는
+     놓는 순간의 속도(누른 때부터의 평균이 아니다)가 같은 쪽으로 `K.flingV` 이상이고 `K.flingMin` 넘게 움직였으면 옆 종류로
+     스프링한 뒤 탭을 바꾸고, 아니면 제자리 스프링. 넘김 문턱을 넘나들 때 넘어갈 탭 이름에 `crossed`(진동 포함).
+     길게 누르기는 지금 타이머(`K.hold`)가 발동하고 `esqFeel.hold(row)` 진행을 함께 시작·되감는다(`K.slop` 넘게 움직이거나 먼저 놓으면). */
   P.gestures = function(){
-    var me = this, L = this.list, t0 = null, timer = null, lock = null, dx = 0, startT = 0;
-    L.addEventListener('pointerdown', function(e){
-      if (!isPhone()) return;
-      var row = e.target.closest('.sw-row');
-      t0 = {x: e.clientX, y: e.clientY, id: e.pointerId, edge: e.clientX < FEEL.edge}; lock = null; dx = 0; startT = Date.now();
-      me.lpFired = false;
-      if (row && !row.classList.contains('sw-more') && !row.classList.contains('sw-pf') && !e.target.closest('[data-mb]'))
-        timer = setTimeout(function(){ me.lpFired = true; haptic(); me.sheet(+row.getAttribute('data-i')); }, FEEL.longPress);
-    });
-    L.addEventListener('pointermove', function(e){
-      if (!t0 || e.pointerId !== t0.id) return;
-      var mx = e.clientX - t0.x, my = e.clientY - t0.y;
-      if (Math.sqrt(mx * mx + my * my) > FEEL.moveCancel && timer){ clearTimeout(timer); timer = null; }
-      if (!lock && Math.max(Math.abs(mx), Math.abs(my)) >= FEEL.dirLock) lock = Math.abs(mx) > Math.abs(my) && !t0.edge ? 'x' : 'y';
-      if (lock === 'x'){ dx = mx; L.style.transition = 'none'; L.style.transform = 'translateX(' + dx + 'px)'; }
-    });
-    function cancel(){
-      if (!t0) return;
-      clearTimeout(timer); timer = null;
-      if (lock === 'x'){
-        var w = L.getBoundingClientRect().width, vel = Math.abs(dx) / Math.max(1, Date.now() - startT) * 1000;
-        var ok = Math.abs(dx) >= w * FEEL.commitPct / 100 || (vel >= FEEL.flingVel && Math.abs(dx) >= FEEL.flingMin);
-        var to = me.tabOrder(), i = to.indexOf(me.effTab()), ni = i + (dx < 0 ? 1 : -1);
-        L.style.transition = 'transform ' + FEEL.dur + 'ms var(--sw-move)';
-        L.style.transform = 'none';
-        if (ok && ni >= 0 && ni < to.length) me.setTab(to[ni]);
-        me.lpFired = true;
-      }
-      t0 = null; lock = null;
+    var me = this, L = this.list, EF = window.esqFeel;
+    if (!EF) return;
+    var K = EF.K, F = EF.follow(L, 'x'), g = null, later = null;
+    function tabEl(t){ return t ? me.root.querySelector('.sw-tab[data-tab="' + t + '"]') : null; }
+    /* 이 쪽으로 넘기면 갈 종류 — 끝 탭 너머는 null */
+    function side(off){
+      var to = me.tabOrder(), i = to.indexOf(me.effTab()), ni = i + (off < 0 ? 1 : -1);
+      return i >= 0 && ni >= 0 && ni < to.length ? to[ni] : null;
     }
-    L.addEventListener('pointerup', cancel);
-    L.addEventListener('pointercancel', cancel);   /* 넘김 판정만 한다 — 저장하는 동작은 없다 */
+    function back(s, v){
+      if (s.cx){ EF.cross(s.cx, false); s.cx = null; }
+      F.to(0, {velocity: v});
+    }
+    function bind(s){
+      var to = me.tabOrder(), i = to.indexOf(me.effTab());
+      s.unbind = EF.drag(L, {axis: 'x', follow: F, min: i >= 0 && i === to.length - 1 ? 0 : null, max: i === 0 ? 0 : null,
+        gate: function(){ return s.lock === 'x'; },     /* 첫 `K.slop` 이 가로로 정해지기 전엔 목록이 옆으로 밀리지 않는다 */
+        onStart: function(){ s.w = L.getBoundingClientRect().width || 1; },
+        onMove: function(off){
+          if (s.lock !== 'x') return;
+          var el = tabEl(side(off));
+          if (s.cx && s.cx !== el) EF.cross(s.cx, false);
+          s.cx = el;
+          if (el) EF.cross(el, Math.abs(off) >= s.w * K.swipe);
+        },
+        onEnd: function(off, v){
+          if (s.lock === 'x') me.lpFired = true;    /* 가로 손짓만 뒤따르는 누름을 삼킨다 — 3~7px 흔들린 누름은 행을 연다 */
+          var a = Math.abs(off), nt = side(off), el = s.cx;
+          var ok = s.lock === 'x' && (a >= s.w * K.swipe || (off * v > 0 && Math.abs(v) >= K.flingV && a >= K.flingMin));
+          if (!ok || !nt){ back(s, v); return; }
+          s.cx = null;
+          F.to(off < 0 ? -s.w : s.w, {velocity: v}).then(function(done){
+            if (el) el.classList.remove('crossed');      /* 문턱 되넘김이 아니다 — 진동 없이 뗀다 */
+            if (!done) return;                            /* 다시 잡혔다 — 새 손짓이 이어 간다 */
+            me.setTab(nt); F.set(0);
+          });
+        },
+        onCancel: function(){ if (s.lock === 'x') me.lpFired = true; back(s, 0); }});
+    }
+    function flush(){ if (later){ var u = later; later = null; u(); } }
+    /* 브라우저가 가져간 손짓 — 떼기와 같이 지금 손짓의 묶음·누르기 타이머를 걷을 뿐 아무것도 열지 않는다. 듣는 동안은 늘 `g` 가 그
+       손짓이라(`finish` 가 떼고 나서 비운다) 손짓마다 따로 만들지 않고 이 하나를 건다 — 저장이 없는 취소 처리기라는 이름으로
+       (그물 `test_issue149.TestNoScreenSlipsBack`) */
+    function cancel(ev){ if (g && ev.pointerId === g.id) finish(g); }
+    function finish(s){
+      if (s.timer){ clearTimeout(s.timer); s.timer = null; s.H.cancel(); }
+      document.removeEventListener('pointerup', s.up, true);
+      document.removeEventListener('pointercancel', cancel, true);
+      if (g === s) g = null;
+      if (s.unbind){ flush(); later = s.unbind; s.unbind = null; setTimeout(flush, 0); }
+    }
+    L.addEventListener('pointerdown', function(e){
+      if (!isPhone() || e.isPrimary === false) return;
+      if (g) finish(g);
+      flush();                                     /* 앞 손짓의 묶음은 새 묶음 전에 걷는다 */
+      var row = e.target.closest('.sw-row'), s = g = {id: e.pointerId, x: e.clientX, y: e.clientY, lock: null, cx: null, w: 1};
+      me.lpFired = false;
+      if (e.clientX >= K.edge) bind(s);
+      if (row && !row.classList.contains('sw-more') && !row.classList.contains('sw-pf') && !e.target.closest('[data-mb]')){
+        var rec = me.flat && me.flat[+row.getAttribute('data-i')];
+        s.row = row; s.key = rec && rec.key != null ? rec.key : null; s.H = EF.hold(row);
+        s.timer = setTimeout(function(){
+          s.timer = null; s.H.end(); me.lpFired = true; EF.buzz(); me.sheet(+row.getAttribute('data-i'));
+        }, K.hold);
+      }
+      s.up = function(ev){ if (ev.pointerId === s.id) finish(s); };
+      document.addEventListener('pointerup', s.up, true);
+      document.addEventListener('pointercancel', cancel, true);
+    }, true);
+    /* 누르는 사이 목록이 다시 그려지면(늦은 조각·「화면 안」 다시 세기 — 사본 콘솔 실측) 누른 행 노드를 같은 결과(열쇠)의 새 자리에
+       옮겨 심고 새 행의 글·속성을 입힌다 — 진행(`holding`·`--hold`)이 끊기지 않고, 발동은 그 행의 지금 `data-i` 를 연다. 결과가
+       빠졌으면 진행을 끝내고 발동도 거둔다(옛 번호는 이제 다른 결과다) */
+    me.reHold = function(){
+      var s = g;
+      if (!s || !s.timer || !s.row || s.row.isConnected) return;
+      var j = s.key != null ? me.flat.findIndex(function(x){ return !!x && x.key === s.key; }) : +s.row.getAttribute('data-i');
+      var nr = j >= 0 ? L.querySelector('.sw-row[data-i="' + j + '"]') : null, o = s.row;
+      if (!nr){ s.row = null; s.H.end(); clearTimeout(s.timer); s.timer = null; return; }   /* 누른 결과가 빠졌다 — 다른 결과를 열지 않는다 */
+      var h = o.style.getPropertyValue('--hold');
+      Array.prototype.slice.call(o.attributes).forEach(function(x){ o.removeAttribute(x.name); });
+      Array.prototype.slice.call(nr.attributes).forEach(function(x){ o.setAttribute(x.name, x.value); });
+      o.classList.add('holding'); if (h) o.style.setProperty('--hold', h);
+      o.innerHTML = nr.innerHTML;
+      nr.parentNode.replaceChild(o, nr);
+    };
+    L.addEventListener('pointermove', function(e){
+      var s = g;
+      if (!s || e.pointerId !== s.id) return;
+      var mx = e.clientX - s.x, my = e.clientY - s.y;
+      if (s.timer && Math.sqrt(mx * mx + my * my) > K.slop){ clearTimeout(s.timer); s.timer = null; s.H.cancel(); }
+      if (!s.lock && Math.max(Math.abs(mx), Math.abs(my)) >= K.slop) s.lock = Math.abs(mx) > Math.abs(my) ? 'x' : 'y';
+    });
     L.addEventListener('contextmenu', function(e){ if (isPhone()) e.preventDefault(); });
   };
   /* 시트는 고른 행 하나에만 묶인다: 제목·「열기」·Enter 가 같은 물건이다(결정 27) */
@@ -1395,11 +1501,12 @@
   };
 
   /* ── 창 층 하나(데스크톱: 어느 화면 위든 뜨는 창, 폰: 전체 화면 층) ── */
-  var layer = null, cur = null, back = null, sheetAt = 0;
+  var layer = null, cur = null, back = null, sheetAt = 0, sheetFrom = null;
   function sheetEl(){ ensure(); return document.getElementById('sw-sheet'); }
+  function sheetOpen(){ var s = document.getElementById('sw-sheet'); return !!(s && s.classList.contains('open')); }
   function openSheet(){
     var s = document.getElementById('sw-sheet'), sc = document.getElementById('sw-sheet-scrim');
-    sheetAt = Date.now();
+    sheetAt = Date.now(); sheetFrom = document.activeElement;
     s.classList.add('open'); sc.classList.add('open'); s.setAttribute('aria-hidden', 'false');
   }
   function closeSheet(){
@@ -1493,8 +1600,26 @@
     if (closeSheet()){ try { history.pushState({sw: 1}, '', location.href); } catch (_) {} return; }
     close(true, true);
   });
+  /* 겹친 층 Esc(이슈 #20292) — 창 안 시트가 열렸으면 시트 하나만 닫는다. 앞 층이 받았으면 비키고, 닫은 뒤 포커스는 시트를 연 자리로
+     (없으면 창 검색 칸) */
   document.addEventListener('keydown', function(e){
-    if (e.key === 'Escape' && isOpen() && closeSheet()){ e.preventDefault(); e.stopPropagation(); }
+    if (e.key !== 'Escape' || !isOpen()) return;
+    if (!sheetOpen()){
+      /* 창 안 입력칸 밖(거르기 단추·시트에서 돌아온 자리)의 Esc — 입력칸은 제 처리기(`P.key`)가 받는다. 여기서도 한 층만:
+         거르기 줄이 열렸으면 그것을 닫고 검색 칸으로, 아니면 창을 닫는다 */
+      var t = e.target, lost = !t || t === document.body || t === document.documentElement;
+      if (!lost && !layer.contains(t)) return;
+      if (!lost && t === cur.inp) return;                        /* 검색 칸 — 제 처리기(`P.key`)가 받는다 */
+      if (!lost && t.closest && t.closest('textarea,select,[contenteditable],input:not([type=checkbox]):not([type=radio])')) return;
+      if (!(window._kb0 ? window._kb0.takeEsc(e) : !e.defaultPrevented && (e.preventDefault(), true))) return;
+      e.stopPropagation();
+      if (cur && cur.st && cur.st.filters){ cur.st.filters = false; cur.render(); cur.inp.focus({preventScroll: true}); }
+      else close(true);
+      return;
+    }
+    if (!(window._kb0 ? window._kb0.takeEsc(e) : !e.defaultPrevented && (e.preventDefault(), true))) return;
+    e.stopPropagation(); closeSheet();
+    if (window._kb0) window._kb0.giveBack(document.getElementById('sw-sheet'), sheetFrom, cur && cur.inp);
   }, true);
   /* 머리 검색 단추(결정 4)·드로어 「검색」(11절 — 그대로, 누르면 창) — 스크립트가 있으면 창, 없으면 링크대로 /search.
      수정키 누름은 링크대로 */
@@ -1520,8 +1645,14 @@
     sw.st.q = host.getAttribute('data-q') || ''; sw.st.tab = host.getAttribute('data-tab') || 'all';
     if (sw.st.tab === 'page') sw.st.tab = 'all';      /* 페이지 꼴에는 「화면 안」이 없다(판단 20) */
     /* 주소의 `g=` 가 이긴다(D32) — 없으면 이 브라우저 탭의 경로 */
-    var ug = new URLSearchParams(location.search).get('g');
+    var up = new URLSearchParams(location.search), ug = up.get('g');
     sw.st.path = ug != null ? ug.slice(0, 200) : savedPath(); sw.pathIn.value = sw.st.path;
+    /* 본문 손잡이(UX 결정 42, 이슈 #20137) — `g` 와 같은 규칙: 주소에 `c`·`w`·`mode` 가 하나라도 있으면 셋 다 주소가 정하고
+       (없는 것은 끔), 하나도 없으면 이 브라우저가 기억한 값. 본문 탭 주소는 늘 `c` 를 싣는다(urlSync) — 나눈 주소가 받는 쪽의
+       기억과 섞이지 않는다. 주소로 연 값은 기억에 쓰지 않는다(누를 때만 쓴다) */
+    var ub = urlBo(up);
+    if (ub) sw.st.bo = ub;
+    sw.cont = host.hasAttribute('data-cont');
     sw.sid = Math.random().toString(36).slice(2, 12);
     sw.inp.value = sw.st.q;
     sw.inp.setAttribute('data-wd-find', '');        /* `/` 가 이 칸에 선다(keys.js focusSearch) */

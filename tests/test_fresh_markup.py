@@ -10,7 +10,7 @@ from helpers import LiveConsole
 
 @pytest.fixture
 def seeded(monkeypatch):
-    """결정 하나가 열린 이슈 — 세션 목록은 빈 채로 다 모았다(지금 화면 조각이 「모으는 중」 대신 행을 그린다)."""
+    """결정 하나가 열린 이슈 — 세션 목록은 빈 채로 다 모았다(흐름 조각 `/issues/flow` 가 「모으는 중」 대신 행을 그린다)."""
     monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
     c = tracker.connect()
     iid = tracker.create(c, "결정 남은 일", size="S")
@@ -50,10 +50,9 @@ def test_decisions_history_answer_forms_stay(seeded):
 
 
 def test_decision_rows_carry_ask_iid(seeded):
-    import next_view
     iid, _did = seeded
     with LiveConsole() as lc:
-        for path in ("/decisions", next_view.PATH, "/issues/flow"):
+        for path in ("/decisions", "/issues/flow"):        # 옛 「지금」 손댈 것 조각(`/now/next`)은 빈 조각이다(#20145 판 2)
             s, body = lc.get(path)
             assert s == 200, path
             assert f'data-ask-iid="{iid}"' in body, path
@@ -71,10 +70,12 @@ def test_screens_declare_what_they_watch(seeded):
     (그래도 `data-fresh-seq` 는 다 낸다)."""
     iid, _did = seeded
     # 맨 `/issues` 는 차례별(flow_view), 쿼리가 실리면 상태별 목록(issues.render_issues_page) — 둘 다 목록이다
-    # 권한 요청(`perms`, 이슈 #20020)은 세션 상태를 그리는 화면이 본다 — 지금은 스스로 다시 받는 때가 이것뿐이다
+    # 권한 요청(`perms`, 이슈 #20020)은 세션 상태를 그리는 화면이 본다 — 지금은 스스로 다시 받는 때가 이것뿐이다.
+    # 결정 화면은 열린 권한 요청을 맨 위에 세우니 함께 본다(이슈 #20151)
     want = {"/": "issues decisions perms", "/issues": "issues decisions perms", "/issues?view=list": "issues decisions perms",
-            "/decisions": "decisions", "/todos": "perms",
-            "/inbox": "issues decisions", "/plan": "issues", f"/issues/{iid}": f"issue:{iid}"}
+            "/decisions": "decisions perms", "/todos": "perms",
+            "/inbox": "issues decisions", "/plan": "issues", f"/issues/{iid}": f"issue:{iid}",
+            "/requests": "issues decisions perms"}
     with LiveConsole() as lc:
         for path, words in want.items():
             s, body = lc.get(path)
@@ -86,20 +87,23 @@ def test_screens_declare_what_they_watch(seeded):
             assert "data-fresh-seq=" in _body_tag(body), path
 
 
-def test_now_fragments_refresh_through_the_hook():
-    """지금 화면 조각은 fresh.js 가 부르는 `wdFresh.refresh` 로만 다시 받는다 — 제 pageshow 가 남으면 둘이 겹쳐 두 번 받는다."""
+def test_next_js_leaves_refresh_to_fresh_js():
+    """next.js 는 다시 받기 hook(`wdFresh.refresh`)을 걸지 않는다 — 걸던 「지금」 화면은 걷었고(#20145 판 2), 이 파일을 싣는
+    이슈 상세는 fresh.js 의 reload 를 받는다(빈 hook 이 되면 상세가 영영 안 바뀐다). 제 pageshow 도 두지 않는다."""
     import ui
     src = str(ui.NEXT_JS)
-    assert "wdFresh" in src and ".refresh=" in src.replace(" ", "")
+    assert ".refresh=" not in src.replace(" ", "")
     assert "addEventListener('pageshow'" not in src
 
 
 def test_flow_screen_refreshes_in_place_through_the_hook():
-    """맨 `/issues`(차례별)는 reload 대신 제자리 갱신 hook 을 건다 — 고른 행이 주소에 없어 reload 하면 열린 패널이 첫 행으로
-    돌아간다. 셸 번들이 뒤에 실리니 이름 공간을 잇는 꼴이다. 행동은 test_flow_refresh_js 가 잰다."""
+    """맨 `/issues`(차례별)는 reload 대신 제자리 갱신 hook 을 건다 — 판을 연 행이 주소에 없어 reload 하면 열린 판이
+    닫힌다. 셸 번들이 뒤에 실리니 이름 공간을 잇는 꼴이다. 행동은 test_flow_refresh_js 가 잰다."""
     import ui
     src = str(ui.FLOW_JS).replace(" ", "")
-    assert "(window.wdFresh=window.wdFresh||{}).refresh=function(){returnrefreshList();};" in src
+    # 두째 인자 forced 를 잇는다 — 보는 저장소를 바꾼 뒤의 다시 받기(`scope.js` `F.refresh('scope',true)`)는 치는 중·바쁨 검사를
+    # 건너뛰고 받아야 한다(이슈 #20179 판 4 작업 7 리뷰 고침, bc8ba89d). 미룸은 'later' 로 돌려준다
+    assert "(window.wdFresh=window.wdFresh||{}).refresh=function(w,forced){returnrefreshList(!!forced);};" in src
 
 
 def test_composer_tab_radios_are_ignored_but_their_text_is_not(seeded):

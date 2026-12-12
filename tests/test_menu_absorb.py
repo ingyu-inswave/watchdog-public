@@ -53,8 +53,9 @@ def test_project_detail_head_links_all_projects():
 
 
 def test_menu_drops_calendar_and_keeps_plan_third():
+    """달력이 빠진 뒤 일정은 셋째 칸이다 — 둘째는 기술지원(이슈 #20243 판단 5)이 섰다."""
     paths = [p for p, *_ in ui.drawer_items("/issues", "이슈")]
-    assert "/calendar" not in paths and paths[:3] == ["/issues", "/plan", "/decisions"]
+    assert "/calendar" not in paths and paths[:4] == ["/issues", "/field", "/plan", "/decisions"]
     assert ui.HOTKEY_DEFAULTS["/plan"] == "p" and "c" not in hotkeys.factory().values()
 
 
@@ -92,14 +93,14 @@ def test_saved_roadmap_slot_and_letter_load_quietly(monkeypatch):
     assert "/roadmap" not in m and "r" not in m.values()
 
 
-def test_today_redirects_to_now_dropping_query(monkeypatch):
-    """옛 `/today` 는 질의째 버리고 지금(`/`)으로 302 한다(#2348 판 4, 판단 10)."""
+def test_today_redirects_to_issues_dropping_query(monkeypatch):
+    """옛 `/today` 는 질의째 버리고 이슈(`/issues`)로 302 한다(#2348 판 4, 판단 10 → #20145 판 2 — 「지금」을 이슈로 합쳤다)."""
     from helpers import LiveConsole
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     with LiveConsole() as live:
         code, loc, _b = live.get_raw("/today?added=12&fresh=1")
-    assert code == 302 and loc == "/"
-    assert console.ABSORBED["/today"] == "/"
+    assert code == 302 and loc == "/issues"
+    assert console.ABSORBED["/today"] == "/issues"
 
 
 def test_saved_today_entry_is_dropped(monkeypatch):

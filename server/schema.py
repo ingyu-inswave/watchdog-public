@@ -1,6 +1,7 @@
-"""서버만 쓰는 표(이슈 #2294 판 B 2.4) — 변경 일지·연결 토큰·같은 쓰기 기록·사외 길 허용·미리보기 공유.
+"""서버만 쓰는 표(이슈 #2294 판 B 2.4) — 변경 일지·연결 토큰·같은 쓰기 기록·사외 길 허용·미리보기 공유·사내 로그인 코드.
 
-서버 DB 는 콘솔과 같은 `tracker` 스키마이고(`tracker.connect()` 가 만든다), 그 위에 이 다섯을 더한다.
+서버 DB 는 콘솔과 같은 `tracker` 스키마이고(`tracker.connect()` 가 만든다), 그 위에 이 여섯을 더한다.
+`login_code` 는 사내 주소 일회용 로그인 코드다(이슈 #20219 판 2) — 코드와 state 는 sha256 만, 시각은 에포크 초.
 `relay_grant` 는 이 판에서 빈 채로 만들고 판 F 가 쓴다(나중에 표를 더하는 이전을 피한다).
 스키마는 칸 더하기만 한다 — 표나 칸을 지우지 않는다."""
 
@@ -27,11 +28,14 @@ CREATE TABLE IF NOT EXISTS relay_share (
   to_user INTEGER, link TEXT UNIQUE, can_write INTEGER NOT NULL DEFAULT 0,
   expires INTEGER NOT NULL, created INTEGER NOT NULL, last_opened INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_rs_owner ON relay_share(owner_id, show_key);
+CREATE TABLE IF NOT EXISTS login_code (
+  code_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, token_id INTEGER NOT NULL, state_hash TEXT NOT NULL,
+  created INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0);
 """
 
-TABLES = ("team_change", "conn_token", "op_seen", "relay_grant", "relay_share")
+TABLES = ("team_change", "conn_token", "op_seen", "relay_grant", "relay_share", "login_code")
 
 
 def ensure(conn):
-    """다섯 표를 만든다(있으면 그대로). `executescript` 는 열린 트랜잭션을 먼저 커밋하므로 `tx()` 밖에서 부른다."""
+    """여섯 표를 만든다(있으면 그대로). `executescript` 는 열린 트랜잭션을 먼저 커밋하므로 `tx()` 밖에서 부른다."""
     conn.executescript(SCHEMA)

@@ -4,13 +4,18 @@
 
 /* 꼬리 줄 — 줄 전체가 설정을 여는 링크 하나다. 두 줄 모두 한 줄 말줄임이고 1000px 이상에서는 한 줄로 이어진다 */
 .id-tail{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:32px;margin:4px -4px 0;padding:4px;border-radius:8px;
-  color:var(--text);font-size:14px;line-height:1.5;text-decoration:none}
+  color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5;text-decoration:none}
 .id-tail .t{flex:1;min-width:0}
 .id-tail .a,.id-tail .b{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.id-tail .b{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
-.id-tail>.msr{flex:none;font-size:20px;line-height:1;color:var(--muted)}
+.id-tail .b{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.id-tail>.msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1;color:var(--muted)}
 @media (hover:hover){.id-tail:hover{background:var(--surface-2)}}
 .id-tail:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* 일 둘째 줄(이슈 #20134 판단 26) — 일 알약(일 아직·일 끝남)과 한 문장. 링크가 없다(판단 30). 폰은 두 줄까지 접힌다 */
+.id-wk{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:4px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);
+  font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:anywhere}
+.id-wk>span:not(.pill){min-width:0}
 
 /* 표지 줄 — 열린 후속 알약과 요건 칩. 요건 카드가 옆에 서는 1000px 이상에서는 칩이 없고, 칩뿐이던 줄도 없다 */
 .id-marks{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px}
@@ -25,27 +30,30 @@
 .id-more>summary{display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:32px;min-height:32px;border-radius:8px;
   list-style:none;color:var(--muted);cursor:pointer}
 .id-more>summary::-webkit-details-marker,.id-msum>summary::-webkit-details-marker{display:none}
-.id-more>summary .msr{font-size:20px;line-height:1}
+.id-more>summary .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
 .id-more[open]>summary{background:var(--surface-2);color:var(--text)}
 @media (hover:hover){.id-more>summary:hover{background:var(--surface-2);color:var(--text)}}
 .id-more>summary:focus-visible,.id-mpanel summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .id-mpanel{position:absolute;top:calc(100% + 4px);right:0;z-index:60;box-sizing:border-box;width:min(480px, calc(100vw - 48px));max-height:70vh;
   overflow-y:auto;overscroll-behavior:contain;padding:8px;border:1px solid var(--border);border-radius:12px;background:var(--surface);
-  color:var(--text);box-shadow:var(--pop-shadow);font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+  color:var(--text);box-shadow:var(--pop-shadow);font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 
 /* 안의 줄 — 접이 둘과 「다음으로」가 같은 꼴이고 정보 줄은 그 아래 흐린 글이다 */
 .id-mpanel>.lfold{margin:0}
 .id-mpanel>.lfold>summary,.id-msum>summary,.id-mnext>.btn.sm{display:flex;align-items:center;justify-content:flex-start;gap:0 8px;box-sizing:border-box;
-  width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:none;color:var(--text);font-size:14px;font-weight:600;
+  width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:none;color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:600;
   line-height:1.5;list-style:none;cursor:pointer}
-.id-mpanel>.lfold>summary .msr,.id-msum>summary .msr,.id-mnext .msr{flex:none;font-size:20px;line-height:1;color:var(--muted)}
+.id-mpanel>.lfold>summary .msr,.id-msum>summary .msr,.id-mnext .msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1;color:var(--muted)}
 .id-msum>summary{flex-wrap:wrap}
-.id-msum>summary .d{flex:1 0 100%;box-sizing:border-box;padding-left:28px;font-size:12px;font-weight:400;color:var(--muted)}
+.id-msum>summary .d{flex:1 0 100%;box-sizing:border-box;padding-left:28px;font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--muted)}
 @media (hover:hover){.id-mpanel>.lfold>summary:hover,.id-msum>summary:hover,.id-mnext>.btn.sm:hover{background:var(--surface-2)}}
 .id-msum{scroll-margin-top:96px}      /* 주소 조각으로 와도 ⋯ 단추가 위에 남는다 */
 .id-msin{padding:4px 8px 8px}
 .id-mnext{margin:0}
-.id-mpanel>.meta{margin:0;padding:4px 8px;font-size:12px}
+/* 옮기기 줄(이슈 #20259 판 C 판단 12) — 정보 줄 아래 끝, 오른쪽 흐린 덧글은 차례별 목록에서 설 자리 */
+.id-asker{margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
+.id-asker small{flex:0 1 auto;min-width:0;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--muted)}
+.id-mpanel>.meta{margin:0;padding:4px 8px;font-size:calc(12px * var(--uz, 1))}
 .id-mpanel>.meta:first-of-type{margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
 @media (min-width:701px){.id-mpanel .lform .grid{grid-template-columns:repeat(2,minmax(0,1fr))}}      /* 칸 폭 — 셋이면 고른 글이 잘린다 */
 
@@ -57,19 +65,19 @@
 }
 
 /* 기록 머리 — 새것이 위라는 한 줄 */
-.tlhead{margin:12px 4px 4px;font-size:12px;line-height:1.5;font-weight:600;color:var(--muted)}
+.tlhead{margin:12px 4px 4px;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:600;color:var(--muted)}
 
 /* 본문 — 폰은 세 줄만 보이고 라벨로 편다(체크 칸은 글보다 앞, 이름은 `issues.render_issue_detail`). 그 밖의 폭은 지금 그대로다 */
 .bodytog,.bodylbl{display:none}
 @media (max-width:1179px) and (pointer:coarse){
   .bodytog{display:block;position:absolute;width:1px;height:1px;margin:0;opacity:0}
-  .bodylbl{display:flex;align-items:center;box-sizing:border-box;min-height:44px;font-size:14px;font-weight:600;line-height:1.5;
+  .bodylbl{display:flex;align-items:center;box-sizing:border-box;min-height:44px;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;
     color:var(--accent);cursor:pointer}
   .bodylbl>span{display:inline-flex;align-items:center;gap:4px}
-  .bodylbl .msr{font-size:20px;line-height:1}
+  .bodylbl .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
   .bodytog:checked~.bodylbl>.more,.bodytog:not(:checked)~.bodylbl>.less{display:none}
   .bodytog:focus-visible~.bodylbl{outline:2px solid var(--accent);outline-offset:-2px;border-radius:8px}
-  .id-clip{font-size:14px;line-height:1.5}
+  .id-clip{font-size:calc(14px * var(--uz, 1));line-height:1.5}
   .id-clip>.md{font-size:inherit}
   .id-clip>.md>:first-child{margin-top:0}
   .bodytog:not(:checked)~.id-clip{max-height:calc(3 * 1.5em);overflow:hidden}
@@ -82,7 +90,7 @@
 
 /* 셸 시트에 옮겨 담은 설정 칸과 더 보기(web/idhead.js) — 제 틀을 벗고 시트 바탕에 선다. 바닥 여백은 알림에 가린 끝 줄을 굴려 올릴 자리다 */
 .sheet>#iset,.sheet>#iset:target{display:block;position:static;max-height:none;overflow:visible;margin:0;padding:0 16px 96px;border:0;border-radius:0;box-shadow:none;
-  font-size:14px;line-height:1.5}
+  font-size:calc(14px * var(--uz, 1));line-height:1.5}
 .sheet>#iset>.isethead{display:none}
 .sheet>#iset form.kvform:has(select)>.btns{display:none}      /* 고르면 저장이다 */
 .sheet>#iset form.kvform[aria-busy=true]{opacity:.6}
@@ -91,10 +99,10 @@
 .sheet>#iset .rk-slim{margin:0 -16px 8px}
 .sheet>.id-mpanel{position:static;width:auto;max-height:none;overflow:visible;padding:0 8px 96px;border:0;border-radius:0;box-shadow:none}
 .sheet>.shead:has(~:is(#iset,.id-mpanel)){padding:0 4px 4px 16px}
-.sheet>.shead:has(~:is(#iset,.id-mpanel))>b{font-size:16px;font-weight:600;line-height:1.5;outline:none}
+.sheet>.shead:has(~:is(#iset,.id-mpanel))>b{font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5;outline:none}
 .sheet>.shead:has(~:is(#iset,.id-mpanel))>.sclose{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0}
-.sheet>.shead>.sclose>.msr{font-size:20px;line-height:1}
-.idh-tip{margin:0;padding:0 16px 8px;font-size:12px;line-height:1.5;color:var(--muted)}
+.sheet>.shead>.sclose>.msr{font-size:calc(20px * var(--uz, 1));line-height:1}
+.idh-tip{margin:0;padding:0 16px 8px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
 /* 알림과 「되돌리기」는 그 시트 위에 선다(시트 70). 이 화면의 시트일 때만이다 */
 .sheet.on:has(>:is(#iset,.id-mpanel))~.nx-toast{z-index:71}
 @media (pointer:coarse){.toast.nx-toast:not(.nx-now) button{min-height:44px;min-width:44px;margin:-8px 0}}

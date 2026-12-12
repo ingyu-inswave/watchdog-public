@@ -114,5 +114,18 @@ def subagent(root, sid, aid, rows, *, desc="d", finished=None):
     return path
 
 
+def shell(tid, ts, *, cmd="python3 -m pytest -q", desc="시험", out=""):
+    """백그라운드로 띄운 명령의 두 행(호출과 결과) — 결과 행의 `toolUseResult` 가 작업 번호와 출력 자리를 싣는다(이슈 #20124)."""
+    res = {"stdout": "", "stderr": "", "interrupted": False, "backgroundTaskId": tid, "backgroundOutputPath": out}
+    return [tool_use("Bash", "toolu_" + tid, {"command": cmd, "description": desc, "run_in_background": True}, ts=ts),
+            dict(tool_result("toolu_" + tid, f"Command running in background with ID: {tid}", ts=ts), toolUseResult=res)]
+
+
+def task_note(tid, ts, status="completed", summary=""):
+    """백그라운드 작업의 끝 알림 — 본 기록의 큐 행이다."""
+    return queue_op("enqueue", f"<task-notification>\n<task-id>{tid}</task-id>\n<status>{status}</status>\n"
+                               f"<summary>{summary}</summary>\n</task-notification>", ts=ts)
+
+
 def lines(rows):
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)

@@ -3,8 +3,10 @@
      행은 누르는 자리 하나다: 머리 아이콘 · 두 줄 · 끝 화살표, 행 안에 보이는 단추·폼은 없다. 행 안 링크는 링크로 남는다 —
      링크·단추·폼 밖을 누를 때만 판이 열린다.
      - 폰 판정(`(max-width:1179px) and (pointer:coarse)`, web/sheet.js 와 같은 질의)이면 공통 밀기 엔진의 상세 시트다
-       (`esqSwipe.detail` — 탭·길게 누르기 모두 같은 시트). 이 파일은 그 시트를 「꼬리·덧줄 → 글 줄 → 맨 아래 채운 주 단추」로
-       짓게 알릴 뿐이다(`primary`·`lines`). 시트를 따로 만들지 않는다.
+       (`esqSwipe.detail`). 이 파일은 그 시트를 「꼬리·덧줄 → 글 줄 → 맨 아래 채운 주 단추」로 짓게 알릴 뿐이다(`primary`·`lines`).
+       시트를 따로 만들지 않는다. 폰 누름은 행의 도착지로 바로 간다(이슈 #20169, 엔진 `go` ← `dest`) — 서버가 `data-rp-go` 를 단
+       줄의 링크, 없으면 주 동작이 링크 하나일 때 그 링크. 도착지가 없는 행만 누름이 시트다. 길게 누르기는 늘 시트다.
+       바꾸는 동작(했다·맡기기·push·이슈로 만들기 같은 폼)은 누름에 걸지 않는다.
      - 그 밖(데스크톱·마우스 창)은 오른쪽 판(`aside.rp-panel`)이다. 고른 행은 왼쪽 4px 막대 + `--sel-bg`. 판은 꼬리 · 제목(16/600) ·
        덧줄 · 동작 줄 · 맨 아래 채운 주 단추 하나. Esc 로 닫는다. 판이 열린 동안 Enter 는 주 동작(맡기기의 10초 유예는 화면 스크립트가
        그대로 탄다), j/k 는 보이는 다음·앞 행으로 옮기고 판이 따라간다(결정 2308.1). 판이 닫혀 있으면 j/k 는 셸 단축키(web/keys.js)의
@@ -103,7 +105,7 @@
     var me=late;late=null;if(!me)return;
     if(me.ctl)me.ctl.abort();
     var foot=me.foot.querySelector('.dg-foot'),root=me.slot.querySelector('[data-dg]');
-    if(root)root.removeAttribute('data-dg');      /* 이제 답을 받을 판이 없다 — 한 일은 알림이 말한다(web/now.js) */
+    if(root)root.removeAttribute('data-dg');      /* 이제 답을 받을 판이 없다 — 한 일은 화면이 알림으로 말한다(`wd:diag`) */
     me.slot.inert=true;if(foot)foot.inert=true;
     var off=function(){me.slot.remove();if(foot)foot.remove();};
     if(wait)setTimeout(off,350);else off();
@@ -135,10 +137,6 @@
 
   /* ── 오른쪽 판 ── */
   var P=null,cur=null,lastRun=0;   /* lastRun: 마지막 주 동작 시각 — 그 뒤 GUARD_MS 동안 Enter 는 판을 열지도 주 동작을 하지도 않는다 */
-  /* quiet: 사람이 고르지 않고 화면이 스스로 연 판(지금 화면 데스크톱 첫 행, `open(row,keep,true)`) — 사람이 행·판을 누르거나
-     포커스를 옮기거나 화살표·j/k 를 쓰기 전에는 포커스가 아무 데도 없는(body) Enter 를 받지 않는다. 쪽을 열자마자 친 Enter 가
-     확인 없는 주 동작(띄우기·머지 승인)이 되던 길(리뷰 I3). Esc 는 받는다 */
-  var quiet=false;
   function ensure(){
     if(P)return P;
     var el=document.createElement('aside');el.className='rp-panel';el.id='rp-panel';el.hidden=true;el.tabIndex=-1;
@@ -178,9 +176,8 @@
   }
   function mark(row,on){if(row){row.classList.toggle('rp-sel',on);row.setAttribute('aria-expanded',on?'true':'false');}}
   /* 판을 연다 — 포커스는 판으로 옮긴다(줄로 Tab 이 바로 간다). 판이 닫히면 행으로 돌아온다 */
-  function open(row,keep,auto){
+  function open(row,keep){
     if(busy(row))return false;
-    quiet=!!auto;
     ensure();
     if(cur&&cur.row!==row)mark(cur.row,false);
     mark(row,true);
@@ -226,12 +223,12 @@
     }
     if(keepIt){
       if(n&&!busy(n)){
-        if(P.info.querySelector('.rp-gone')){open(n,true,quiet);return true;}   /* 사라졌던 행이 돌아왔다 — 잠근 판을 새로 짓는다 */
+        if(P.info.querySelector('.rp-gone')){open(n,true);return true;}   /* 사라졌던 행이 돌아왔다 — 잠근 판을 새로 짓는다 */
         mark(cur.row,false);mark(n,true);cur={row:n,units:units(n),key:keyOf(n)};return true;
       }
       gone();return false;
     }
-    if(n&&!busy(n)){open(n,true,quiet);return true;}   /* 다시 그려도 화면이 스스로 연 판의 Enter 막음(quiet)을 잇는다 */
+    if(n&&!busy(n)){open(n,true);return true;}
     close(false);return false;
   }
   if(window.MutationObserver)new MutationObserver(function(){if(isOpen()&&!cur.row.isConnected)resync();if(late)lateSync();})
@@ -288,7 +285,7 @@
     run(row,to,pri);
   }
 
-  /* 행 누름 — 링크·단추·폼 밖. 폰 판정이면 엔진이 시트를 연다 */
+  /* 행 누름 — 링크·단추·폼 밖. 폰 판정이면 엔진 몫이다 — 도착지(`dest`)가 있으면 그리로 가고, 없으면 시트를 연다. 길게 누르면 늘 시트 */
   document.addEventListener('click',function(e){
     if(e.defaultPrevented||e.button)return;
     var t=e.target;if(!t||!t.closest)return;
@@ -306,10 +303,6 @@
     var hit=t.closest(HIT);if(!hit||!k.contains(hit))return;
     e.preventDefault();e.stopPropagation();arm(k,hit);
   },true);
-  /* 행·판을 누르거나 그리로 포커스가 가면 사람이 고른 판이다 — quiet 를 푼다 */
-  function touch(e){var t=e.target;if(quiet&&t&&t.closest&&t.closest('.rp-row,.rp-panel'))quiet=false;}
-  document.addEventListener('pointerdown',touch,true);
-  document.addEventListener('focusin',touch,true);
   function letter(e){
     var k=e.key||'';
     if(k.length===1)return k.toLowerCase();
@@ -317,13 +310,12 @@
     return code.indexOf('Key')===0&&code.length===4?code.charAt(3).toLowerCase():'';
   }
   /* 판이 열린 동안 포커스 자리 t 의 Enter 가 주 동작인가 — 아래 판 키의 Enter 갈래가 이것만 보고, web/decpanel.js 의 그림 판 Enter
-     가로채기도 이것을 묻는다(`esqRowPanel.enterIsPrimary`, 이슈 #2403 판 3 — 따로 재면 quiet·겹창일 때 그쪽만 주 동작을 했다) */
+     가로채기도 이것을 묻는다(`esqRowPanel.enterIsPrimary`, 이슈 #2403 판 3 — 따로 재면 겹창일 때 그쪽만 주 동작을 했다) */
   function enterIsPrimary(t){
     if(!isOpen()||editable(t)||modal())return false;   /* 겹창(도움말·검색 창·시트)이 떠 있으면 그 창 몫이다 */
     var body=!t||t===document.body||t===document.documentElement,inPanel=!!(t&&t.closest&&t.closest('.rp-panel'));
     if(!inPanel&&t!==cur.row&&!body)return false;   /* 판 밖 단추·링크(토스트 「되돌리기」 등)의 Enter 는 그 단추 몫 */
     if(inPanel&&t.closest(HIT+',summary'))return false;   /* 판 안 줄에 포커스가 있으면 그 줄이 받는다(누름 → onPanelClick, 접이는 펼침) */
-    if(quiet&&body)return false;               /* 화면이 스스로 연 판 — 사람이 고르기 전 body Enter 는 주 동작이 아니다(리뷰 I3) */
     return true;
   }
   /* 판 키(결정 2308.1) — 판이 열린 동안 Enter 주 동작·j/k 다음·앞 행·Esc 닫기. 받는 것은 포커스가 판 안이거나, 고른 행이거나,
@@ -331,8 +323,8 @@
      창·시트)이 떠 있으면 Esc 까지 그 창 몫이다. 길게 눌러 오는 반복 키는 받지 않는다(주 동작 한 번) */
   document.addEventListener('keydown',function(e){
     if(e.defaultPrevented||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;
+    if(document.body.classList.contains('hk-g'))return;   /* `g` 다음 글자는 화면 이동 몫이다(body.hk-g, 이슈 #20292 가3) — j·k 를 여기서 먹지 않는다 */
     var t=e.target;if(editable(t)||modal())return;
-    if(/^Arrow/.test(e.key||''))quiet=false;   /* 화살표로 옮기는 것도 사람이 고른 것이다 */
     var body=!t||t===document.body||t===document.documentElement;
     if(isOpen()){
       var live=resync();
@@ -368,20 +360,32 @@
   }
   try{if(localStorage.getItem(SWKEY))document.documentElement.classList.add('rp-swiped');}catch(x){}
 
-  /* 폰 — 엔진의 상세 시트에 행 → 판 꼴을 알린다(탭·길게 누르기 모두). 이전·다음 넘김은 같은 절·카드 안 */
+  /* 폰 — 엔진의 상세 시트에 행 → 판 꼴을 알린다(길게 누르기, 도착지 없는 행은 탭도 — 이슈 #20169). 이전·다음 넘김은 같은 절·카드 안 */
   function lateSheet(box,row){
     var body=box.querySelector('.sd-body'),foot=box.querySelector('.sd-foot');
     if(!box.querySelector('[data-rp-src]')){lateClose();return;}
     if(!foot){foot=document.createElement('div');foot.className='sd-foot';foot.hidden=true;body.appendChild(foot);}
     lateOpen(box,row,box.querySelector('.sd-m'),box.querySelector('.sd-acts'),foot);
   }
+  /* 폰 누름의 도착지(이슈 #20169) — 행 누름은 도착지로 바로 가고 길게 누르기가 시트를 연다. 도착지는 그냥 가는 링크(`a[href]`)뿐이다:
+     ① 서버가 `data-rp-go`(rowpanel.GO)를 단 줄 — 그 줄이 링크거나 링크를 품는다(주 동작이 바꾸는 폼인 행: 했다·맡기기·이슈로 만들기 등)
+     ② 아니면 주 동작 칸의 누를 것이 폼 밖 링크 하나뿐일 때 그 링크(확인 한 번 줄 `data-rp-confirm` 은 아니다)
+     둘 다 없으면 null — 엔진이 시트를 연다(저장소 행 등). 폼·단추는 도착지로 내지 않는다 — 누름이 바꾸는 동작을 하면 안 된다 */
+  function plainLink(el){return !!el&&el.matches('a[href]')&&!el.closest('form,[data-rp-confirm]');}
+  function dest(row){
+    var g=row.querySelector('.rp-acts [data-rp-go]');
+    if(g){var a=g.matches('a[href]')?g:g.querySelector('a[href]');if(plainLink(a))return a;}
+    var p=row.querySelector('.rp-acts [data-rp-primary]');
+    if(p){var hs=hits(p);if(hs.length===1&&plainLink(hs[0]))return hs[0];}
+    return null;
+  }
   var S=window.esqSwipe;
   if(S&&S.detail)S.detail('body','.rp-row',{title:'.rp-t',meta:'.rp-tail',extra:'.rp-info',acts:'',menu:UNITS,
                                             primary:'[data-rp-primary]',lines:true,group:'section,.card',key:'data-key',
-                                            full:'[data-rp-full]',open:lateSheet,close:function(){lateClose(true);}});
+                                            full:'[data-rp-full]',open:lateSheet,close:function(){lateClose(true);},go:dest});
 
   /* 그 행을 연다 — 사람이 행을 누른 것과 같다(폰 판정이면 시트, 그 밖은 오른쪽 판) */
   function show(row){return sheetMode()?!!(S&&S.openRow&&S.openRow(row)):open(row);}
-  window.esqRowPanel={show:show,open:function(row,keep,auto){return open(row,keep,auto);},close:function(){close(false);},isOpen:isOpen,
+  window.esqRowPanel={show:show,open:function(row,keep){return open(row,keep);},close:function(){close(false);},isOpen:isOpen,
                       primary:primary,note:note,sync:lateSync,swiped:swiped,enterIsPrimary:enterIsPrimary};
 })();

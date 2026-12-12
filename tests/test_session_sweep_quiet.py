@@ -10,9 +10,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
 import batch
+import config
 import dispatch
 import sessguard
+import instowner
 import tracker
+
+# 진짜 함수 — 통합 시험이 `World` 의 대역을 걷고 다시 건다(대역은 fixture 가 건다).
+_REAL_OWNED = tracker.owned_bg_ids
+_REAL_FOREIGN = instowner.foreign_owned
 
 BG = "aaaaaaaa"
 T0 = dt.datetime.now().replace(microsecond=0)
@@ -27,6 +33,12 @@ class World:
         self.path = path
         self.agents, self.regs, self.tmux, self.owned, self.stops = {}, {}, [], set(), []
         self.reg_fail = False
+        self.foreign = set()        # 다른 벌 원장(이슈 #20204) — 예외 객체면 그것을 던진다
+
+    def foreign_owned(self, days=7, home=None):
+        if isinstance(self.foreign, Exception):
+            raise self.foreign
+        return set(self.foreign)
 
     def put(self, bg=BG, *, idle_h=-5, state="done", kind="background", **reg):
         self.agents[bg] = {"id": bg, "sid": bg + "-x", "name": f"이름 {bg}", "kind": kind, "cwd": "~",
@@ -62,6 +74,9 @@ def w(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatch, "stop_session", w.stop)
     monkeypatch.setattr(sessguard, "registry_rows", w.registry)
     monkeypatch.setattr(tracker, "owned_bg_ids", lambda conn, days=7: w.owned)
+    # 다른 벌 원장은 진짜 HOME 의 벌 목록을 읽는다 — 시험은 대역으로 막는다(통합 시험만 진짜를 다시 건다)
+    monkeypatch.setattr(instowner, "foreign_owned", w.foreign_owned)
+    monkeypatch.setattr(config, "INSTANCE", "")
     return w
 
 
@@ -208,3 +223,106 @@ def test_the_two_clocks_do_not_mix(w):
     assert w.stops == [] and w.free() == {}
     w.tick(10.3)
     assert w.stops == [BG] and _events()[0]["detail"] == f"자동 1개: {BG}"
+
+
+# ---------- 여러 벌(이슈 #20204 판 3 작업 2) ----------
+
+FOREIGN = "cccccccc"
+
+
+def test_default_instance_leaves_other_instance_sessions(w):
+    """① 기본 벌 — 다른 벌 원장에 든 하루 조용한 세션은 손 세션으로 치지 않는다. 손 세션은 그대로 꺼진다."""
+    w.put()
+    w.put(FOREIGN)
+    w.foreign = {FOREIGN}
+    w.tick(0)
+    assert w.free() == {BG: _at(0)}
+    n, summary = w.tick(25)
+    assert n == 1 and w.stops == [BG] and "실패" not in summary
+    w.tick(100)
+    assert w.stops == [BG]
+
+
+def test_default_instance_owner_error_skips_direct_sessions(w):
+    """② 다른 벌 원장을 못 읽으면 손 세션 몫을 접는다 — 관제소 발사분은 그대로 15분 정리."""
+    w.put()
+    w.put("bbbbbbbb")
+    w.owned = {"bbbbbbbb"}
+    w.tick(0)
+    w.foreign = instowner.OwnerError("pub: 깨진 DB")
+    n, summary = w.tick(25)
+    assert n == 1 and w.stops == ["bbbbbbbb"]
+    assert "다른 벌 발사 이력 조회 실패 — 직접 띄운 세션은 건너뜀: pub: 깨진 DB" in summary
+    assert w.free() == {BG: _at(0)}          # 박제는 그대로 — 다시 읽히면 잰 시간이 이어진다
+    w.foreign = set()
+    w.tick(25.2)
+    assert w.stops == ["bbbbbbbb", BG]
+
+
+def test_named_instance_never_sweeps_direct_sessions(w, monkeypatch):
+    """③ 이름 있는 벌은 손 세션을 돌지 않는다(손 세션은 기본 벌 몫) — 실패 줄 없이. 이 벌 원장의 끝난 세션은 15분 정리."""
+    monkeypatch.setattr(config, "INSTANCE", "pub")
+    w.foreign = AssertionError("이름 있는 벌은 다른 벌 원장을 읽지 않는다")
+    w.put()
+    w.put("bbbbbbbb")
+    w.owned = {"bbbbbbbb"}
+    w.tick(0)
+    w.tick(0.1)
+    assert w.stops == []
+    n, summary = w.tick(0.3)
+    assert n == 1 and w.stops == ["bbbbbbbb"] and "실패" not in summary
+    w.tick(100)
+    assert w.stops == ["bbbbbbbb"]
+
+
+def _ledger(path, ids):
+    conn = tracker.connect(str(path))
+    try:
+        for bg in ids:
+            conn.execute("INSERT INTO bg_launch(bg_id, at, via) VALUES (?,?,?)", (bg, tracker._now(), "test"))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def two(tmp_path, monkeypatch, w):
+    """진짜 `instowner.foreign_owned` — 가짜 HOME 의 벌 목록(`pub` → `<tmp>/pub-root`)과 pub 원장(FOREIGN).
+    이 벌(기본 벌) 원장은 conftest 의 임시 `tracker.DB_PATH` 다."""
+    home = tmp_path / "home"
+    dflt = home / ".watchdog"
+    dflt.mkdir(parents=True)
+    (dflt / "site.toml").write_text("[console]\nport = 8097\n", encoding="utf-8")
+    pub = tmp_path / "pub-root"
+    pub.mkdir()
+    lst = home / ".config" / "watchdog" / "instances.toml"
+    lst.parent.mkdir(parents=True)
+    lst.write_text(config.instances.dump({"pub": {"root": str(pub), "deploy_dir": str(tmp_path / "pub-dep"),
+                                                   "port": 8098}}), encoding="utf-8")
+    _ledger(pub / "tracker.db", [FOREIGN])
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("WATCHDOG_HOME", raising=False)
+    monkeypatch.setattr(tracker, "owned_bg_ids", _REAL_OWNED)
+    monkeypatch.setattr(instowner, "foreign_owned", _REAL_FOREIGN)
+    return {"home": home, "pub": pub, "list": lst}
+
+
+def test_real_foreign_owned_spares_pub_ledger(w, two):
+    """통합 — 기본 벌 하루 정리가 pub DB 원장의 세션을 손 세션 후보에서 뺀다."""
+    w.put()
+    w.put(FOREIGN)
+    w.tick(0)
+    assert w.free() == {BG: _at(0)}
+    n, summary = w.tick(25)
+    assert n == 1 and w.stops == [BG] and "실패" not in summary
+    assert sorted(os.listdir(two["pub"])) == ["tracker.db"]      # 다른 벌 DB 에 곁 파일을 안 만든다
+
+
+def test_no_instance_list_is_unchanged(w, two):
+    """④ 벌 목록이 없는 기본 벌 — 진짜 `foreign_owned` 가 빈 집합이라 지금처럼 하루 조용한 손 세션은 모두 꺼진다."""
+    two["list"].unlink()
+    w.put()
+    w.put(FOREIGN)
+    w.tick(0)
+    n, summary = w.tick(25)
+    assert n == 2 and sorted(w.stops) == sorted([BG, FOREIGN]) and summary == f"2개 정리({' '.join(w.stops)})"

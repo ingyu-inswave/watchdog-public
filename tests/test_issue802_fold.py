@@ -208,6 +208,8 @@ def test_session_list_opens_recent_three_and_keeps_live_old_ones_open():
     live = {"bg4": {"state": "working", "pid": "1", "sid": "s-4"}}
     head, fold = issues._sessions_list(1, "tok", rows, live, "t").split("<details", 1)
     assert "s4" in head and "이전 세션 1개" in fold
+    ended = {"bg4": {"state": "blocked", "pid": "", "sid": "s-4"}}              # 막힌 채 끝난 세션은 접는다(이슈 #20150)
+    assert "이전 세션 2개" in issues._sessions_list(1, "tok", rows, ended, "t")
     # 목록을 못 물어봤으면 누가 살았는지 모르니 접지 않는다.
     assert "<details" not in issues._sessions_list(1, "tok", rows, None, "t")
 

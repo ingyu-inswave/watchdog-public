@@ -15,6 +15,7 @@ pre-commit 훅에서 `--staged` 로 호출하면 staged blob 만 마스킹하고
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -26,6 +27,9 @@ from pathlib import Path
 _PW_VALUE = (
     r"(?!\[REDACTED)"          # 이미 가린 자리는 그대로 (멱등)
     r"(?!\\?[\"']?\$)"         # $VAR·${VAR}·$(cmd) 는 참조라 비밀이 아니다
+    # HTML 이스케이프된 자리표시 `&lt;값&gt;`(`&#60;`·`&#x3c;`)는 날 글 `<값>` 처럼 값이 아니다 —
+    # `&` 가 값 글자라 `&lt` 가 잡혀 리포트 훑기와 커밋본 시험 글이 가려졌다(이슈 #20305)
+    r"(?!&(?:lt|#0*60|#[xX]0*3[cC]);)"
     r"(?:"
     r"\\\"(?!\$)[^\"\\\\]{1,}\\\""   # JSON 안 이스케이프 따옴표: \"값\"
     r"|'[^'\n]{1,}'"
@@ -41,6 +45,19 @@ _PW_VALUE = (
     r'|\\?"[^\'"\s\\,:}\]]{1,}'
     r"|[A-Za-z0-9!@#$%^&*_.+=/-]{1,}"
     r")"
+)
+
+# 대입·키 자리의 값이 코드다 — 비밀번호가 아니다(이슈 #20189). 이 자리 규칙은 커밋본만
+# 고치므로, 코드 꼴 값을 가리면 작업 트리는 멀쩡해 시험은 초록인데 커밋된 파일이 깨진다
+# (실측: JS `hasPassword: false`, CSS `--rpw: 0`, Python `password=os.environ[…]`).
+#   - 리터럴 true·false·null·none·undefined·nil 이 값 전체일 때(`true123` 은 비밀번호로 본다)
+#   - 세 자리 이하 숫자가 값 전체일 때 — 네 자리부터는 PIN 일 수 있어 가린다
+#   - 함수 호출·첨자(`getpass()`, `os.environ[…]`) — 이름 뒤에 ( 나 [ 가 바로 온다
+_VAL_END = r"(?![A-Za-z0-9!@#$%^&*_.+=/-])"
+_CODE_VALUE = (
+    r"(?!(?:true|false|null|none|undefined|nil)" + _VAL_END + r")"
+    r"(?!\d{1,3}" + _VAL_END + r")"
+    r"(?![A-Za-z_][A-Za-z0-9_.]*[(\[])"
 )
 
 # DB 클라이언트 이름. -u…-p 짝을 이 명령들 안에서만 본다 — 앵커 없이 -u 만
@@ -83,6 +100,57 @@ _TOKEN_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"(PrivateKey\s*=\s*)[A-Za-z0-9+/]{42,}="), r"\1[REDACTED-WG-PRIVKEY]"),
 ]
 
+# PASSWORD= / PASSWD= / PWD= / PW= <값>  (구분자 = 또는 :) — 아래 _PW_PATTERNS 의 대입·키 두 규칙.
+# 값이 경로면 비밀번호가 아니라 파일 위치이므로 건드리지 않는다.
+# `=` 뒤에는 공백 없이 붙은 값만 — 셸 대입에 공백이 올 수 없기 때문이고,
+# 문서에서 "PWD= 14건" 처럼 패턴 이름만 언급하는 자리를 훼손하지 않는다.
+# `:` 뒤에는 공백을 허용한다(설정·표 표기가 그렇다). **같은 줄 안에서만**
+# (`[ \t]*`, `\s*` 금지) — `\s*` 는 개행을 건너 다음 줄 첫 낱말을 값으로
+# 잡는다. 실측(2026-08-27, 이슈 #197 커밋): Python 의 `if not pw:` 다음
+# 줄 `return (…)` 이 `pw: [REDACTED]` 로 접혀 **커밋본의 return 이 사라졌다**
+# — 작업트리는 멀쩡해 테스트는 초록이고 커밋된 코드만 NameError 다.
+# `==` 는 비교라 대입이 아니다 — 값 글자에 `=` 가 들어 `if pw == x:` 가 `if pw=[REDACTED…] x:` 로
+# 커밋본에서 깨졌다(이슈 #20216).
+_ASSIGN_EQ = re.compile(r"\b([A-Za-z_]*(?:PASSWORD|PASSWD|PWD|PW))[ \t]*=(?![=/])" + _CODE_VALUE + _PW_VALUE,
+                        re.IGNORECASE)
+# `:` 쪽 이름은 앞이 낱말 글자나 하이픈이 아닌 자리에서 시작한다(하이픈 낀 설정 키
+# `db-password:` 는 통째로 잡는다). 그래서 `--` 로 시작하는 CSS 사용자 속성(`--rpw: 0`,
+# `--row-pw: 4px`)은 이름 시작 자리가 없어 걸리지 않는다(이슈 #20189).
+_ASSIGN_COLON = re.compile(r"(?<![\w-])((?:[A-Za-z_][A-Za-z0-9_]*-)*[A-Za-z_]*(?:PASSWORD|PASSWD|PWD|PW))"
+                           r"[ \t]*:[ \t]*(?!/)" + _CODE_VALUE + _PW_VALUE, re.IGNORECASE)
+# 위 둘의 옛 꼴 — 코드 꼴 값도 가린다. 남이 읽는 기록(주간보고 harness 제출본·대화 보관)은 과하게
+# 가려도 잃는 것이 적고, harness 게이트(LEFTOVER)가 `pw: false` 같은 자리를 잔존으로 센다.
+_ASSIGN_EQ_STRICT = re.compile(r"\b([A-Za-z_]*(?:PASSWORD|PASSWD|PWD|PW))[ \t]*=(?![=/])" + _PW_VALUE,
+                               re.IGNORECASE)
+_ASSIGN_COLON_STRICT = re.compile(r"\b([A-Za-z_]*(?:PASSWORD|PASSWD|PWD|PW))[ \t]*:[ \t]*(?!/)"
+                                  + _PW_VALUE, re.IGNORECASE)
+_EQ_REPL, _COLON_REPL = r"\1=[REDACTED-CLI-PASSWORD]", r"\1: [REDACTED-CLI-PASSWORD]"
+# `=` 뒤에 공백을 둔 대입은 값이 따옴표로 감싸였을 때만 본다(이슈 #20216) — 소스 코드의
+# `password = "<값>"` 이 커밋본에 평문으로 남았다. 공백 뒤 맨 낱말(`PWD= 14건`, `PW = process.env.X`)은
+# 위 규칙의 까닭대로 대입으로 보지 않는다. 그룹 1 이 여는 따옴표까지 들고 닫는 따옴표는 전방탐색이라,
+# 가린 뒤에도 따옴표 짝이 남아 커밋본 코드가 문법을 잃지 않는다. 값은 공백 없는 글자만 — 공백 든
+# 문자열은 화면 문구(`"비밀번호를 입력하세요"`)다. `$`·`<`·`%`·`{` 로 시작하면 참조·자리표시·서식이다.
+# 큰따옴표 값에서 , : \ 를 빼는 까닭은 _PW_VALUE 와 같다(JSON 문자열 경계를 넘지 않는다).
+# 닫는 따옴표 뒤는 문장 끝이어야 한다 — 뒤에 `+`·`.`·`%` 가 오면 그 문자열은 식의 조각이다(실측:
+# 견본 이름을 조각으로 짓는 시험 코드 `PW = "PASS" + "WORD"` 가 걸렸다). 끝은 줄끝, `, ; ) ] }`,
+# 주석(`#`·`//`), JSON 문자열 안이면 이스케이프된 줄바꿈·따옴표(`\n`·`\"`)다.
+# 커밋·기록 두 규칙이 같은 꼴이다 — 따옴표 값은 코드 꼴 값(_CODE_VALUE)이 될 수 없다.
+_STMT_END = r"[ \t]*(?:[,;)\]}#\r\n]|//|\\[nrt\"]|$)"
+# 값이 코드 상수인 자리도 뺀다 — 세션 기록 표본(24만 파일) 대조에서 커밋본 코드를 바꿀 꼴로 나왔다.
+#   - `/` 로 시작하는 경로(`PW = '/home/…/node_modules/…'`, `CHANGE_PASSWORD = "/api/…/password"`) — 위 규칙의 (?!/) 와 같다
+#   - 밑줄 낀 대문자 이름(`ENV_PWD = "APP_ADMIN_PWD"`) — 환경변수 이름 상수다
+#   - 값이 그 낱말 자체이거나 글자로만 그 낱말로 끝남(`TAG_PASSWORD = "password"`, `= "newPassword"`) — 태그·키 이름이다
+#   - 한 글자(`SET PASSWORD = 'x'`) — 값 글자는 두 자 이상만 본다
+_NOT_CONST = (r"(?!(?-i:[A-Z][A-Z0-9]*_[A-Z0-9_]*)(?:\\?[\"']))"
+              r"(?!(?:[A-Za-z]*(?:password|passwd)|pwd|pw)(?:\\?[\"']))")
+_ASSIGN_EQ_SPACED = re.compile(
+    r"\b([A-Za-z_]*(?:PASSWORD|PASSWD|PWD|PW)[ \t]*=[ \t]+(?:\\\"|\"|'))"
+    r"(?!\[REDACTED)(?![$<%{/])" + _NOT_CONST +
+    r"(?:(?<=\\\")[^\s\"\\,:]{2,}(?=\\\"" + _STMT_END + r")"     # JSON 안 이스케이프 따옴표: \"값\"
+    r"|(?<=[ \t]\")[^\s\"\\,:]{2,}(?=\"" + _STMT_END + r")"       # "값"
+    r"|(?<=')[^\s'\\]{2,}(?='" + _STMT_END + r"))",               # '값'
+    re.IGNORECASE)
+
 # 비밀번호 *자리* 패턴. 모두 그룹 1 이 보존할 앞부분이고 그 뒤가 값이다 —
 # find_password_values 가 이 계약으로 값을 꺼낸다. 대입·키 패턴은 구분자(= :)가
 # 그룹 1 밖에 있어 _SEP_HEAD 로 떼고, URI 는 값 뒤에 그룹 2 '@' 가 붙는다.
@@ -117,12 +185,9 @@ _PW_PATTERNS: list[tuple[re.Pattern, str]] = [
     # 잡는다. 실측(2026-08-27, 이슈 #197 커밋): Python 의 `if not pw:` 다음
     # 줄 `return (…)` 이 `pw: [REDACTED]` 로 접혀 **커밋본의 return 이 사라졌다**
     # — 작업트리는 멀쩡해 테스트는 초록이고 커밋된 코드만 NameError 다.
-    (re.compile(r"\b([A-Za-z_]*(?:PASSWORD|PASSWD|PWD|PW))[ \t]*=(?!/)" + _PW_VALUE,
-                re.IGNORECASE),
-     r"\1=[REDACTED-CLI-PASSWORD]"),
-    (re.compile(r"\b([A-Za-z_]*(?:PASSWORD|PASSWD|PWD|PW))[ \t]*:[ \t]*(?!/)"
-                + _PW_VALUE, re.IGNORECASE),
-     r"\1: [REDACTED-CLI-PASSWORD]"),
+    (_ASSIGN_EQ, _EQ_REPL),
+    (_ASSIGN_EQ_SPACED, r"\1[REDACTED-CLI-PASSWORD]"),
+    (_ASSIGN_COLON, _COLON_REPL),
     # Authorization: Bearer <토큰>
     (re.compile(r"(Authorization:\s*Bearer\s+)" + _PW_VALUE, re.IGNORECASE),
      r"\1[REDACTED-BEARER-TOKEN]"),
@@ -166,7 +231,13 @@ _PW_PATTERNS: list[tuple[re.Pattern, str]] = [
      r"\1[REDACTED-CLI-PASSWORD]"),
 ]
 
+# 커밋 규칙 — 커밋본(scrub_staged)·push 검사·작업 트리 정착·발행 게이트(pubgate·teampromote·migrate 가
+# 이 이름을 읽는다)가 같은 잣대를 쓴다. 코드 꼴 값(_CODE_VALUE)은 가리지 않는다.
 PATTERNS: list[tuple[re.Pattern, str]] = _TOKEN_PATTERNS + _PW_PATTERNS
+# 기록 규칙 — 대입·키 두 규칙만 옛 꼴이다. scrub_text 의 기본값이고 find_password_values 가 쓴다.
+_STRICT_OF = {_ASSIGN_EQ: _ASSIGN_EQ_STRICT, _ASSIGN_COLON: _ASSIGN_COLON_STRICT}
+_PW_PATTERNS_STRICT: list[tuple[re.Pattern, str]] = [(_STRICT_OF.get(p, p), r) for p, r in _PW_PATTERNS]
+STRICT_PATTERNS: list[tuple[re.Pattern, str]] = _TOKEN_PATTERNS + _PW_PATTERNS_STRICT
 
 # 커밋 마스킹(scrub_staged·unscrubbed_in_push)이 건너뛰는 저장소 경로.
 # - 자기 디렉터리(새 자리 tools/watchdog/secret-scrub, 옛 자리 tools/secret-scrub — 지금은 심링크):
@@ -193,7 +264,7 @@ def find_password_values(text: str) -> "set[str]":
     값으로 다시 찾는 데 쓴다. 참조($VAR)와 이미 가린 자리는 패턴이 이미 거른다.
     """
     vals: set[str] = set()
-    for pat, _ in _PW_PATTERNS:
+    for pat, _ in _PW_PATTERNS_STRICT:
         for m in pat.finditer(text):
             v = _SEP_HEAD.sub("", m.group(0)[len(m.group(1)):])
             if pat.groups >= 2 and m.group(2):
@@ -211,8 +282,25 @@ _MIN_VALUE_LEN = 16
 _MIN_DEDICATED_LEN = 8
 
 
+class CommitValues(tuple):
+    """커밋 규칙(PATTERNS)으로 가리라는 표지가 붙은 실제 값 묶음 — 맨 tuple 이면 기록 규칙이다.
+
+    규칙 선택을 키워드가 아니라 값 묶음에 싣는 까닭: scrub_text 를 (text, values) 두 인자로 감싸
+    바꿔 끼우는 호출자가 있다(claude-home 훅 시험이 push 검사 도중 죽이려고 그렇게 한다). 키워드면
+    그 감싼 함수가 TypeError 로 죽고, 감싼 함수가 values 만 넘기면 표지는 그대로 따라간다."""
+
+
+def commit_values(values: "tuple[str, ...]" = ()) -> CommitValues:
+    return values if isinstance(values, CommitValues) else CommitValues(values)
+
+
 def scrub_text(text: str, extra_values: "tuple[str, ...]" = ()) -> "tuple[str, int]":
-    """text 에서 시크릿을 마스킹. (마스킹된 텍스트, 마스킹 건수) 반환."""
+    """text 에서 시크릿을 마스킹. (마스킹된 텍스트, 마스킹 건수) 반환.
+
+    extra_values 가 CommitValues 면 커밋 규칙(PATTERNS) — 이 파일의 커밋·push·정착·점검 경로가
+    쓴다. 맨 tuple(기본값)이면 기록 규칙(STRICT_PATTERNS)이라 이 파일 밖 호출자(harness 게이트·
+    대화 보관)는 옛 동작 그대로다."""
+    commit = isinstance(extra_values, CommitValues)
     n = 0
     # 1) 실제값 매칭 — 긴 값부터 (부분 겹침 방지). 출처별 길이 하한은 load_secret_values 가
     #    이미 걸었고, 여기 하한은 호출자가 맨 값을 넘길 때의 마지막 그물이다.
@@ -222,7 +310,7 @@ def scrub_text(text: str, extra_values: "tuple[str, ...]" = ()) -> "tuple[str, i
             text = text.replace(val, "[REDACTED-SECRET]")
             n += cnt
     # 2) 패턴 매칭
-    for pat, repl in PATTERNS:
+    for pat, repl in (PATTERNS if commit else STRICT_PATTERNS):
         text, cnt = pat.subn(repl, text)
         n += cnt
     return text, n
@@ -285,6 +373,17 @@ def _watchdog_values(wd: Path) -> "set[str]":
     return vals
 
 
+def _watchdog_dirs(home: Path) -> "list[Path]":
+    """관제소 상태 뿌리들 — 기본 뿌리와, `WATCHDOG_HOME` 이 다른 자리를 가리키면 그 뿌리(이슈 #20204)."""
+    dirs = [home / ".watchdog"]  # 기본 뿌리 — WATCHDOG_HOME 뿌리는 아래에서 더한다
+    v = os.environ.get("WATCHDOG_HOME", "").strip()
+    if v:
+        p = Path(os.path.abspath(os.path.expanduser(v)))
+        if os.path.realpath(p) != os.path.realpath(dirs[0]):
+            dirs.append(p)
+    return dirs
+
+
 def load_secret_values(home: Path) -> "tuple[str, ...]":
     """gitignored 시크릿 저장처에서 마스킹할 실제 값 수집 (스크립트에 비저장).
 
@@ -306,7 +405,9 @@ def load_secret_values(home: Path) -> "tuple[str, ...]":
     generic |= _assign_values(home / ".claude" / "channels" / "discord" / ".env",
                               re.compile(r"TOKEN|SECRET|KEY|PASS", re.I))
     # 전용 비밀 파일 — ~/.watchdog/ 와 Claude Code 본 계정 OAuth
-    dedicated = _watchdog_values(home / ".watchdog")
+    dedicated: set[str] = set()
+    for wd in _watchdog_dirs(home):
+        dedicated |= _watchdog_values(wd)
     dedicated |= _oauth_values(home / ".claude" / ".credentials.json")
     # claude-home 이 추적하는 Discord 웹훅 URL — 이 파일 자체는 가리지 않는다(TRACKED_SECRETS),
     # 같은 값이 다른 파일(세션 기록·메모리)에 적히면 가린다.
@@ -443,7 +544,7 @@ def scrub_staged(home: Path) -> int:
 
     가려야 하는데 못 가린 경우(blob 을 못 읽음·새 blob 을 못 씀·index 갱신 실패)는
     ScrubError 로 올린다. 조용히 넘기면 가림 전 값이 그대로 커밋된다(이슈 #741)."""
-    extra = load_secret_values(home)
+    extra = commit_values(load_secret_values(home))
     # --no-renames: 세션 기록이 프로젝트 디렉터리 사이를 옮겨 다니면 rename(R) 으로 짝지어져
     # ACM 에서 빠진다 — 옮겨진 기록이 가림 없이 커밋됐다(이슈 #821). 짝짓기를 끄면 새 경로는 A 다.
     out = _git(["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACM"])
@@ -503,7 +604,7 @@ def unscrubbed_in_push(home: Path, ref_lines: "list[str]") -> "list[tuple[str, i
     패턴 검사는 이 규칙으로 이미 잰 blob(_cache_path)을 건너뛴다 — 정규식이라 느리다.
     새로 통과한 blob 은 `_FLUSH_EVERY` 개마다 목록에 적는다 — 시간 상한에 끊긴 push 도
     잰 만큼은 남겨, 다음 push 가 이어서 잰다(끝에 한 번만 적으면 끊길 때마다 0 부터다)."""
-    extra = load_secret_values(home)
+    extra = commit_values(load_secret_values(home))
     hits: "list[tuple[str, int]]" = []
     seen: "set[str]" = _cache_load()
     done: "set[str]" = set()
@@ -582,7 +683,7 @@ def settle_worktree(home: Path, min_idle_sec: int = 3600) -> "list[str]":
     import os
     import time
 
-    extra = load_secret_values(home)
+    extra = commit_values(load_secret_values(home))
     top = _git(["rev-parse", "--show-toplevel"]).stdout.decode().strip()
     st = _git(["status", "--porcelain", "-z", "--untracked-files=no"])
     if st.returncode != 0:
@@ -653,14 +754,14 @@ def main(argv: "list[str]") -> int:
         return 0
     if "--check" in argv:  # 파일 인자에서 시크릿 발견 시 1
         files = [a for a in argv if not a.startswith("--")]
-        extra = load_secret_values(home)
+        extra = commit_values(load_secret_values(home))
         hit = 0
         for f in files:
             _, n = scrub_text(Path(f).read_text(encoding="utf-8", errors="ignore"), extra)
             hit += n
         return 1 if hit else 0
     if "--files" in argv:  # 지정 파일 in-place 마스킹
-        extra = load_secret_values(home)
+        extra = commit_values(load_secret_values(home))
         for f in [a for a in argv if not a.startswith("--")]:
             p = Path(f)
             s, n = scrub_text(p.read_text(encoding="utf-8", errors="ignore"), extra)

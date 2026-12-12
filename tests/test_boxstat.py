@@ -81,6 +81,63 @@ class Box:
         (self.proc / str(pid) / "stat").unlink()
         (self.proc / str(pid)).rmdir()
 
+    def pressure(self, cpu=None, mem=None, io=None):
+        """`/proc/pressure/*` — None 인 것은 파일을 안 둔다(PSI 없는 커널)."""
+        (self.proc / "pressure").mkdir(exist_ok=True)
+        for name, v in (("cpu", cpu), ("memory", mem), ("io", io)):
+            if v is not None:
+                self.put(f"pressure/{name}", f"some avg10={v:.2f} avg60=0.00 avg300=0.00 total=1\n"
+                                             "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+
+    def swaps(self, rows):
+        """`rows` = [(이름, Type, KiB, 쓴 KiB, 우선순위)]."""
+        self.put("swaps", "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+                          + "".join(f"{n:<40}{t}\t\t{sz}\t{u}\t\t{p}\n" for n, t, sz, u, p in rows))
+
+    def zram(self, n, orig, compr, used):
+        d = self.sys / "block" / f"zram{n}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "mm_stat").write_text(f"{orig} {compr} {used} 0 {used} 0 0 0 0\n")
+
+    def vmstat(self, pin, pout):
+        self.put("vmstat", f"nr_free_pages 1\npswpin {pin}\npswpout {pout}\npgfault 9\n")
+
+    def diskstats(self, rows):
+        """`rows` = {이름: (읽은 섹터, 쓴 섹터, io_ticks ms)} — 그 밖의 칸은 아무 값이다."""
+        self.put("diskstats", "".join(f" 259 {i} {n} 1 2 {r} 4 5 6 {w} 8 0 {t} 11 0 0 0 0\n"
+                                      for i, (n, (r, w, t)) in enumerate(rows.items())))
+
+    def block(self, name, parent=None, rotational=None, temp=None):
+        """`/sys/block/<디스크>`(파티션은 그 밑)와 `/sys/class/block/<이름>` 링크 — 실물 sysfs 의 꼴이다."""
+        d = self.sys / "block" / (f"{parent}/{name}" if parent else name)
+        d.mkdir(parents=True, exist_ok=True)
+        link = self.sys / "class" / "block"
+        link.mkdir(exist_ok=True)
+        (link / name).symlink_to(d)
+        if parent:
+            (d / "partition").write_text("2\n")
+        if rotational is not None:
+            (d / "queue").mkdir()
+            (d / "queue" / "rotational").write_text(f"{rotational}\n")
+        if temp is not None:
+            (d / "device" / "hwmon1").mkdir(parents=True)
+            (d / "device" / "hwmon1" / "temp1_input").write_text(f"{temp}\n")
+
+    def cmdline(self, pid, text):
+        (self.proc / str(pid)).mkdir(exist_ok=True)
+        (self.proc / str(pid) / "cmdline").write_bytes(text.encode())
+
+    def topo(self, p=None, e=None, core_ids=()):
+        """`p`·`e` 는 `cpu_core`·`cpu_atom` 의 `cpus` 글(None 이면 없다), `core_ids` 는 논리 CPU 순의 `core_id`."""
+        for kind, v in (("cpu_core", p), ("cpu_atom", e)):
+            if v is not None:
+                (self.sys / "devices" / kind).mkdir(parents=True)
+                (self.sys / "devices" / kind / "cpus").write_text(v + "\n")
+        for i, c in enumerate(core_ids):
+            d = self.sys / "devices" / "system" / "cpu" / f"cpu{i}" / "topology"
+            d.mkdir(parents=True)
+            (d / "core_id").write_text(f"{c}\n")
+
 
 @pytest.fixture
 def box(tmp_path, monkeypatch):
@@ -103,7 +160,24 @@ def test_cpu_ticks_counts_iowait_as_idle_and_guest_once():
 
 def test_mem_free_is_memavailable():
     assert boxstat.mem("MemTotal: 1000 kB\nMemFree: 1 kB\nMemAvailable: 400 kB\nHugePages_Total: 0\n") == {
-        "used": 600 * 1024, "total": 1000 * 1024, "free": 400 * 1024}
+        "used": 600 * 1024, "total": 1000 * 1024, "free": 400 * 1024, "swap_used": 0, "swap_total": 0,
+        "cache": 399 * 1024, "memfree": 1024}
+
+
+def test_mem_has_cache_and_memfree():
+    """비울 수 있는 캐시 = MemAvailable − MemFree(이슈 #20163). 옛 키는 그대로다 — 상태 표시줄이 `{**m}` 로 받는다."""
+    got = boxstat.mem("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\n")
+    assert (got["cache"], got["memfree"]) == (300 * 1024, 100 * 1024)
+    assert (got["used"], got["total"], got["free"]) == (600 * 1024, 1000 * 1024, 400 * 1024)
+    assert boxstat.mem("MemTotal: 1000 kB\nMemFree: 500 kB\nMemAvailable: 400 kB\n")["cache"] == 0
+    got = boxstat.mem("MemTotal: 1000 kB\nMemAvailable: 400 kB\n")     # MemFree 줄이 없으면 그 둘만 못 읽음
+    assert (got["cache"], got["memfree"], got["used"]) == (None, None, 600 * 1024)
+
+
+def test_mem_reads_swap():
+    """스왑은 `SwapTotal - SwapFree` — zram 도 든다(이슈 #20163)."""
+    got = boxstat.mem("MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 800 kB\nSwapFree: 600 kB\n")
+    assert (got["swap_used"], got["swap_total"]) == (200 * 1024, 800 * 1024)
 
 
 def test_load_and_net_text():
@@ -116,12 +190,231 @@ def test_proc_stat_reads_names_with_parens_and_spaces(name):
     assert boxstat.proc_stat(_pstat(42, name, 300, 17, 9000).encode()) == (name, 300, 17, 9000)
 
 
+def test_pressure_reads_some_avg10():
+    assert boxstat.pressure("some avg10=13.40 avg60=1.89 avg300=4.70 total=1\nfull avg10=0.00 avg60=0 avg300=0 total=0\n") == 13.4
+
+
+def test_procs_counts():
+    assert boxstat.procs_counts("cpu  1 2 3 4 5 6 7 8 0 0\nprocs_running 7\nprocs_blocked 1\n") == (7, 1)
+
+
+def test_swaps_sorts_by_priority_and_names_zram():
+    t = ("Filename Type Size Used Priority\n/swap64.img file 67108860 0 -1\n"
+         "/dev/zram0 partition 32226780 19024424 100\n")
+    assert boxstat.swaps(t) == [
+        {"name": "/dev/zram0", "kind": "zram", "size": 32226780 * 1024, "used": 19024424 * 1024, "prio": 100},
+        {"name": "/swap64.img", "kind": "file", "size": 67108860 * 1024, "used": 0, "prio": -1}]
+
+
+def test_zram_vmstat_diskstats():
+    assert boxstat.zram_stat("18816991232 8418003924 8551157760 0 1 2 3 4 5\n") == {
+        "orig": 18816991232, "compr": 8418003924, "mem_used": 8551157760}
+    assert boxstat.vmstat_swap("nr_free_pages 1\npswpin 413651251\npswpout 799830667\n") == (413651251, 799830667)
+    assert boxstat.diskstats(" 259 0 nvme0n1 1 2 300 4 5 6 700 8 0 900 11\n")["nvme0n1"] == (300, 700, 900)
+
+
+def test_cpu_list():
+    assert boxstat.cpu_list("0-3,8,10-11\n") == [0, 1, 2, 3, 8, 10, 11]
+
+
+def test_mount_devs():
+    got = boxstat.mount_devs("/dev/nvme0n1p2 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n"
+                             "/dev/sda4 /mnt/hp\\040archive ext4 rw 0 0\n")
+    assert got == {"/": "nvme0n1p2", "/mnt/hp archive": "sda4"}
+
+
+def _cli(text):
+    """명령줄 견본의 `~` 를 `-` 로 — 커밋 훅(`secret-scrub`)이 `sshpass -p 값`·`-u 이름 -p값` 꼴의 견본 자체를 가려 시험이 커밋본에서
+    깨진다(이 파일 `de0c3748` 실측). 소스에는 그 꼴이 안 서게 짓는다."""
+    return text.replace("~", "-")
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("app --token=abc123 --x", "app --token=‹가림› --x"),
+    ("app --api-key abc123", "app --api-key ‹가림›"),
+    ("db pass" + "word=hunter2 host=a", "db pass" + "word=‹가림› host=a"),
+    ("curl -H Authorization: Bear" + "er xyz.abc -s", "curl -H Authorization: ‹가림›"),   # 머리 값은 따옴표·줄 끝까지
+    ("git clone https://me:" + "pw@host/r.git", "git clone https://‹가림›@host/r.git"),
+    ("x " + "a1" * 21, "x ‹가림›"),                                                   # [A-Za-z0-9_-] 40자 넘는 낱말
+    ("x eyJhbGciOi.eyJzdWIi.sig-_x", "x ‹가림›"),                                      # JWT
+    ("chrome --password-store=basic", "chrome --password-store=‹가림›"),               # 넉넉히 가린다(r2 구현자 몫)
+    ("/usr/bin/python3 /srv/app/watchdog/console.py", "/usr/bin/python3 /srv/app/watchdog/console.py"),
+    # 이름 없이 자리로 받는 비밀번호와 `key`·`pwd` 이름(리뷰 실측 — 그대로 샜다)
+    (_cli("curl ~u admin:pw1 https://h"), _cli("curl ~u admin:‹가림› https://h")),
+    (_cli("curl ~~user=admin:pw1 x"), _cli("curl ~~user=admin:‹가림› x")),
+    (_cli("sshpass ~p pw1 ssh h"), _cli("sshpass ~p ‹가림› ssh h")),
+    (_cli("/usr/bin/mysql ~uroot ~pPW1 db"), _cli("/usr/bin/mysql ~uroot ~p‹가림› db")),
+    ("app --key=" + "abc --pw" + "d=def", "app --key=‹가림› --pw" + "d=‹가림›"),
+    ("ssh -p 22 host", "ssh -p 22 host"),                                              # mysql 이 아니면 -p 는 포트
+    ("java -Dkeyboard.layout=us Main", "java -Dkeyboard.layout=us Main"),             # key 는 낱말 끝에서만
+])
+def test_mask_cmdline(raw, want):
+    assert boxstat.mask_cmdline(raw) == want
+
+
+# 40자 넘는 낱말 — 글자와 숫자가 맞붙어 자주 바뀌는(무작위로 보이는) 것만 가린다. 견본은 조각을 이어 짓는다(secret-scrub 훅).
+_HEX40 = "9f3c2e7a1b" + "4d6e8f0a2c" + "5b7d9e1f3a" + "0c2e4f6a8b"
+_B62 = "Zq8Lm3Kp0Xv" + "7Rt2Wy9Hd4N" + "s6Jb1Fc5Ge8" + "Ua3Qo0Pi7Tl"
+
+
+@pytest.mark.parametrize("raw", [
+    "x " + _HEX40,                                                  # git SHA·hex 토큰
+    "x --k " + _B62,                                                # 대소문자·숫자 섞인 토큰
+    "x /tmp/run/" + _B62 + "/sock",                                 # 경로 칸에 든 토큰도 가린다
+])
+def test_mask_long_random_word(raw):
+    out = boxstat.mask_cmdline(raw)
+    assert boxstat.MASK in out and _HEX40 not in out and _B62 not in out
+
+
+@pytest.mark.parametrize("raw", [
+    "python3 -m pytest tests/test_hold_review.py::test_hold_review_keeps_the_round_when_the_reviewer_session_dies -q",
+    "python3 -m pytest tests/test_issue_20163_check_tab.py::test_order_is_checks_disk_then_machines_slots_relay_screens",
+    "node /opt/ms-playwright/chromium_headless_shell-1200/chrome-linux/headless_shell_some_long_component",
+    "java -Dspring.profiles.active=local_development_profile_with_a_long_name com.example.Application",
+    "/usr/lib/jvm/java-17-openjdk-amd64/bin/java -cp sha256_verification_of_downloaded_archive_files_x.jar Main",
+])
+def test_mask_keeps_long_identifiers_paths_and_test_names(raw):
+    """pytest 노드 id·모듈 경로·긴 식별자는 낱말이 길어도 가리지 않는다 — 글자와 숫자가 맞붙어 바뀌는 곳이 거의 없다(사본 하네스
+    실측: `tests/test_hold_review.py::test_…` 가 「‹가림›」으로 나갔다)."""
+    assert boxstat.mask_cmdline(raw) == raw
+
+
 # ── 총량 ────────────────────────────────────────────────────────────────────────
 
 def test_view_before_any_tick(s):
     v = s.view()
     assert v == {"at": None, "cores": None, "cpu": None, "core_pct": [], "cpu_hist": [], "load": None, "temp": None,
-                 "mem": None, "disk": None, "net": [], "procs": {"state": "off", "by_cpu": []}}
+                 "mem": None, "disk": None, "net": [], "procs": {"state": "off", "by_cpu": []},
+                 "t_hist": [], "temp_hist": [], "mem_hist": [], "psi": None, "psi60": None, "tasks": None, "swaps": [],
+                 "swap_io": {"in": None, "out": None, "hist": []}, "disk_io": [], "topo": None}
+
+
+def test_tick_keeps_rings_for_mem_temp_and_time(box, s):
+    box.hwmon(1, "coretemp", temp1_label="Package id 0", temp1_input=50000)
+    s.tick(T0)
+    box.wall += 5
+    box.put("meminfo", "MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 300 kB\n")
+    s.tick(T0 + 5)
+    v = s.view()
+    assert v["t_hist"] == [box.wall - 5, box.wall] and v["t_hist"][-1] == box.wall
+    assert v["temp_hist"] == [50.0, 50.0] and v["mem_hist"] == [600 * 1024, 700 * 1024]
+
+
+def test_psi_and_tasks(box, s):
+    box.pressure(cpu=13.4, mem=0, io=2.5)
+    box.put("stat", _stat((0, 0, 0)).replace("ctxt 99", "ctxt 99\nprocs_running 7\nprocs_blocked 1"))
+    s.tick(T0)
+    v = s.view()
+    assert v["psi"] == {"cpu": 13.4, "memory": 0.0, "io": 2.5} and v["tasks"] == {"running": 7, "blocked": 1}
+    box.drop("pressure/io")                                  # 하나만 못 읽으면 그 값만 None
+    s.tick(T0 + 5)
+    assert s.view()["psi"] == {"cpu": 13.4, "memory": 0.0, "io": None}
+
+
+def test_psi60_reads_avg60_for_cpu_and_memory(box, s):
+    box.pressure(io=1)
+    box.put("pressure/cpu", "some avg10=1.00 avg60=7.50 avg300=0 total=1\n")
+    box.put("pressure/memory", "some avg10=0.50 avg60=22.00 avg300=0 total=1\n")
+    s.tick(T0)
+    v = s.view()
+    assert v["psi60"] == {"cpu": 7.5, "memory": 22.0} and v["psi"]["cpu"] == 1.0
+    assert boxstat.pressure("some avg10=1.00 avg60=7.50 avg300=0 total=1\n", "avg60") == 7.5
+    box.drop("pressure/memory")                              # 하나만 못 읽으면 그 값만 None
+    s.tick(T0 + 5)
+    assert s.view()["psi60"] == {"cpu": 7.5, "memory": None}
+
+
+def test_psi60_none_without_pressure_files(box, s):
+    s.tick(T0)
+    assert s.view()["psi60"] is None
+
+
+def test_swap_io_rate_is_pages_times_page_over_dt(box, s):
+    box.vmstat(100, 200)
+    s.tick(T0)
+    assert s.view()["swap_io"] == {"in": None, "out": None, "hist": [[None, None]]}
+    box.vmstat(110, 200)
+    s.tick(T0 + 5)
+    assert s.view()["swap_io"] == {"in": 10 * 4096 / 5, "out": 0.0, "hist": [[None, None], [10 * 4096 / 5, 0.0]]}
+    box.vmstat(5, 5)                                         # 줄었다 — 이 표본은 버린다
+    s.tick(T0 + 10)
+    assert s.view()["swap_io"]["in"] is None
+
+
+def test_swaps_rings_per_device_and_zram_stat(box, s):
+    box.zram(0, 3000, 1000, 1200)
+    box.swaps([("/dev/zram0", "partition", 100, 10, 100), ("/swap64.img", "file", 400, 0, -1)])
+    s.tick(T0)
+    box.swaps([("/dev/zram0", "partition", 100, 20, 100)])  # swap 파일을 껐다 — 그 고리는 버린다
+    s.tick(T0 + 5)
+    box.swaps([("/dev/zram0", "partition", 100, 30, 100), ("/swap64.img", "file", 400, 1, -1)])
+    s.tick(T0 + 10)
+    z, f = s.view()["swaps"]
+    assert (z["name"], z["kind"], z["hist"]) == ("/dev/zram0", "zram", [10 * 1024, 20 * 1024, 30 * 1024])
+    assert z["zram"] == {"orig": 3000, "compr": 1000, "mem_used": 1200}
+    assert (f["name"], f["kind"], f["used"], f["hist"], f["zram"]) == ("/swap64.img", "file", 1024, [1024], None)
+
+
+def test_disk_io_rates_busy_and_parent_disk(box, s, monkeypatch):
+    box.put("mounts", "/dev/nvme0n1p2 / ext4 rw 0 0\n/dev/sda4 /mnt/hp ext4 rw 0 0\n")
+    box.block("nvme0n1", temp=49850)
+    box.block("nvme0n1p2", parent="nvme0n1")
+    box.block("sda", rotational=1)
+    box.block("sda4", parent="sda")
+    monkeypatch.setattr(retention, "df_rows", lambda paths: [{"path": "/"}, {"path": "/mnt/hp"}])
+    box.diskstats({"nvme0n1": (1000, 2000, 100), "nvme0n1p2": (1, 1, 1), "sda": (0, 0, 0)})
+    s.tick(T0)
+    box.diskstats({"nvme0n1": (1000 + 10, 2000 + 30, 100 + 2500), "nvme0n1p2": (1, 1, 1), "sda": (0, 0, 9999)})
+    s.tick(T0 + 5)
+    a, b = s.view()["disk_io"]
+    assert a == {"path": "/", "dev": "nvme0n1", "kind": "NVMe SSD", "temp": 49.85,
+                 "r": 10 * 512 / 5, "w": 30 * 512 / 5, "busy": 50.0, "hist": [None, 40 * 512 / 5]}
+    assert (b["path"], b["dev"], b["kind"], b["temp"], b["r"], b["busy"]) == ("/mnt/hp", "sda", "HDD", None, 0.0, 100.0)
+
+
+def test_disk_temp_is_read_every_30s(box, s, monkeypatch):
+    """NVMe 온도 읽기는 장치 명령이라 비싸다 — 30초마다 한 번, 그 사이는 앞 값이다."""
+    box.put("mounts", "/dev/nvme0n1 / ext4 rw 0 0\n")
+    box.block("nvme0n1", temp=40000)
+    monkeypatch.setattr(retention, "df_rows", lambda paths: [{"path": "/"}])
+    f = box.sys / "block" / "nvme0n1" / "device" / "hwmon1" / "temp1_input"
+    seen = []
+    for i in range(8):
+        f.write_text(f"{40000 + i * 1000}\n")
+        s.tick(T0 + 5 * i)
+        seen.append(s.view()["disk_io"][0]["temp"])
+    assert seen == [40.0] * 6 + [46.0, 46.0]
+
+
+def test_topology_hybrid(box, s):
+    box.topo(p="0-15", e="16-23", core_ids=[*(i // 2 for i in range(16)), *range(32, 40)])
+    s.tick(T0)
+    assert s.view()["topo"] == {"kind": "hybrid", "p": list(range(16)), "e": list(range(16, 24)),
+                                "p_cores": 8, "threads": 2}
+
+
+def test_topology_plain_and_missing(box, s, tmp_path):
+    box.topo(core_ids=[0, 1, 2, 3, 0, 1, 2, 3])
+    s.tick(T0)
+    assert s.view()["topo"] == {"kind": "plain", "cores": 4, "threads": 2}
+    bare = boxstat.Sampler(proc=str(box.proc), sys=str(tmp_path / "none"), clock=lambda: T0, wall=lambda: 1.0)
+    bare.tick(T0)
+    assert bare.view()["topo"] == {"kind": "plain", "cores": None, "threads": None}
+
+
+def test_missing_extras_are_none(box, s, monkeypatch):
+    """PSI·swap·vmstat·diskstats 가 없는 기계 — 그 값만 비고 나머지는 선다."""
+    box.put("mounts", "/dev/sda1 / ext4 rw 0 0\n")
+    monkeypatch.setattr(retention, "df_rows", lambda paths: [{"path": "/"}])
+    s.tick(T0)
+    s.tick(T0 + 5)
+    v = s.view()
+    assert v["psi"] is None and v["swaps"] == [] and v["tasks"] is None
+    assert (v["swap_io"]["in"], v["swap_io"]["out"]) == (None, None)
+    (d,) = v["disk_io"]
+    assert (d["path"], d["dev"], d["r"], d["w"], d["busy"], d["temp"], d["kind"]) == ("/", "sda1", None, None, None, None, "")
+    assert v["mem"]["used"] == 600 * 1024 and v["load"] == (1.5, 2.25, 3.0) and v["cpu_hist"] == [None, None]
 
 
 def test_first_tick_has_totals_but_no_rates(box, s, monkeypatch):
@@ -132,7 +425,17 @@ def test_first_tick_has_totals_but_no_rates(box, s, monkeypatch):
     v = s.view()
     assert (v["at"], v["cores"], v["cpu"], v["core_pct"], v["cpu_hist"]) == (box.wall, 2, None, [None, None], [None])
     assert v["load"] == (1.5, 2.25, 3.0) and v["mem"]["used"] == 600 * 1024
-    assert v["disk"] == row and asked == [["/"]]
+    assert v["disk"] == [row] and asked == [["/"]]           # 가짜 /proc 에 mounts 가 없으면 `/` 하나다
+
+
+def test_disk_lists_every_mounted_disk(box, s, monkeypatch):
+    """`/proc/mounts` 의 실물 디스크를 모두 잰다 — 부팅·snap·tmpfs 는 뺀다(이슈 #20163)."""
+    box.put("mounts", "/dev/nvme0n1p2 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n/dev/nvme0n1p1 /boot/efi vfat rw 0 0\n"
+                      "/dev/sda4 /mnt/hparchive ext4 rw 0 0\n/dev/loop3 /snap/x/1 squashfs ro 0 0\n")
+    asked = []
+    monkeypatch.setattr(retention, "df_rows", lambda paths: asked.append(paths) or [{"path": p} for p in paths[1:]])
+    s.tick(T0)
+    assert asked == [["/", "/", "/mnt/hparchive"]] and [r["path"] for r in s.view()["disk"]] == ["/", "/mnt/hparchive"]
 
 
 def test_cpu_pct_is_the_delta_between_samples(box, s):
@@ -364,6 +667,48 @@ def test_procs_walks_too_close_keep_the_base(box, s):
     box.ps(1, "java", 600)
     s.tick(T0 + 5)
     assert s.view()["procs"]["by_cpu"][0]["cpu"] == 100.0
+
+
+def test_proc_table_lists_every_pid_by_cpu(box, s):
+    box.ps(1, "java", 1000, rss=10, start=5)
+    box.ps(2, "java", 500, rss=20, start=6)
+    box.ps(3, "tmux: server", 100, rss=5, start=7)
+    _ask(box, s, T0)
+    s.tick(T0)
+    assert s.proc_table() == {"at": None, "count": 0, "rows": ()}
+    box.ps(1, "java", 2000, rss=10, start=5)                 # 10초에 1000틱 = 코어 하나
+    box.ps(2, "java", 1000, rss=20, start=6)
+    box.ps(3, "tmux: server", 110, rss=5, start=7)
+    box.wall += 10
+    s.tick(T0 + 10)
+    t = s.proc_table()
+    assert t["at"] == box.wall and t["count"] == 3
+    assert [tuple(r) for r in t["rows"]] == [(1, 5, "java", 100.0, 10 * 4096), (2, 6, "java", 50.0, 20 * 4096),
+                                             (3, 7, "tmux: server", 1.0, 5 * 4096)]
+    assert t["rows"][0].pid == 1 and t["rows"][0].cpu == 100.0
+    assert s.view()["procs"] == {"state": "ready", "by_cpu": [                  # 이름별 다섯은 전과 같은 꼴
+        {"name": "java", "n": 2, "cpu": 150.0, "rss": 30 * 4096},
+        {"name": "tmux: server", "n": 1, "cpu": 1.0, "rss": 5 * 4096}]}
+    s.tick(T0 + 30)                                          # 묻는 창이 닫히면 표도 빈다
+    assert s.proc_table() == {"at": None, "count": 0, "rows": ()}
+
+
+def test_cmdline_checks_start_and_cuts(box, s):
+    box.ps(7, "python3", 10, start=42)
+    box.cmdline(7, "python3\0/x/console.py\0--token=abc\0")
+    assert s.cmdline(7, 41) is None                          # 시작 틱이 다르다 — pid 가 다시 쓰였다
+    assert s.cmdline(7, 42) == "python3 /x/console.py --token=‹가림›"
+    (box.proc / "7" / "cmdline").unlink()
+    (box.proc / "7" / "stat").unlink()
+    assert s.cmdline(7, 42) == "python3 /x/console.py --token=‹가림›"     # 들고 있던 값 — 다시 읽지 않는다
+    box.ps(8, "kworker/0:1", 1, start=3)
+    box.cmdline(8, "")
+    assert s.cmdline(8, 3) == ""                             # 커널 스레드
+    box.ps(9, "long", 1, start=3)
+    box.cmdline(9, "\0".join(["ab"] * 1250))
+    got = s.cmdline(9, 3)
+    assert len(got) == 2001 and got.endswith("…") and got[:2000] == " ".join(["ab"] * 1250)[:2000]
+    assert s.cmdline(99, 1) is None                          # 없는 pid
 
 
 # ── 못 읽을 때 ──────────────────────────────────────────────────────────────────

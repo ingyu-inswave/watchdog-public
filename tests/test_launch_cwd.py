@@ -1,9 +1,13 @@
 """팀 콘솔 P1(이슈 #1153) Task 7 · P2(이슈 #1155) Task 10 — `repos.launch_cwd`: 발사 자리는 등록 저장소다.
 
-순서: 이슈에 연결된 프로젝트(연결 순서)의 `default_repo` → site `merge.default_repo` → `config.MERGE_REPO_DEFAULT`.
+순서: 이슈 태그 `repo:<키>` → 이슈에 연결된 프로젝트(연결 순서)의 `default_repo` → 그 밖은 「안 정함」(빈 키 — 사이트 기본으로
+떨어지지 않는다, 이슈 #20179 판 2).
 못 풀면 폴백 자리로 떨어지지 않고 `repos.NoLaunchRepo` 로 거절한다(하위 설계 3 의 6절 3·4, P1 잔여 ②) —
-그 글이 곧 사람에게 보일 사유다."""
+그 글이 곧 사람에게 보일 사유다. 이슈 없는 발사는 사이트 기본이 아니라 부른 쪽이 준 저장소(`repo=`)나 「저장소 없음」의
+중립 작업 폴더(`config.NEUTRAL_DIR`)에서 뜬다(이슈 #20179) — 등록 표의 판정을 재는 시험은 그래서 이슈를 지나 부른다."""
 import ast
+import inspect
+import json
 import os
 import pathlib
 import sys
@@ -18,6 +22,7 @@ import repos  # noqa: E402
 import tracker  # noqa: E402
 
 WD = pathlib.Path(__file__).resolve().parent.parent
+_REAL_TRUSTED = repos.trusted          # 아래 autouse 가 덮기 전 — 신뢰 판정 자체를 재는 시험이 되돌린다
 
 
 @pytest.fixture(autouse=True)
@@ -62,6 +67,13 @@ def _issue(conn, *project_keys):
     return iid
 
 
+def _tagged(conn, key):
+    """`repo:<key>` 꼬리표를 단 이슈 — 프로젝트 없이 그 저장소로 풀린다."""
+    iid = _issue(conn)
+    tracker.update(conn, iid, tags=repos.REPO_TAG_PREFIX + key)
+    return iid
+
+
 def _refused(fn, *a, **kw):
     with pytest.raises(repos.NoLaunchRepo) as ei:
         fn(*a, **kw)
@@ -92,21 +104,12 @@ def test_project_without_default_is_skipped(conn, tmp_path):
     assert repos.launch_cwd(conn, iid) == str(tmp_path / "a")
 
 
-def test_site_default_repo(conn, monkeypatch, tmp_path):
-    _site(monkeypatch, "sitekey")
-    _reg(conn, "sitekey", _dir(tmp_path, "site"))
-    assert repos.launch_cwd(conn) == str(tmp_path / "site")
-    iid = _issue(conn)                            # 프로젝트가 없어도 site 기본으로 간다
-    assert repos.launch_cwd(conn, iid) == str(tmp_path / "site")
-
-
 def test_tilde_path_is_checked_expanded_and_returned_as_bound(conn, monkeypatch, tmp_path):
     """`~` 는 대상 셸이 확장한다(`build_argv`) — 돌려주는 값은 묶인 글자 그대로, 있는지는 확장해 잰다."""
     monkeypatch.setenv("HOME", str(tmp_path))
     _dir(tmp_path, "proj")
-    _site(monkeypatch, "sitekey")
     _reg(conn, "sitekey", "~/proj")
-    assert repos.launch_cwd(conn) == "~/proj"
+    assert repos.launch_cwd(conn, _tagged(conn, "sitekey")) == "~/proj"
 
 
 def test_repo_tag_beats_project_and_site(conn, monkeypatch, tmp_path):
@@ -129,15 +132,15 @@ def test_blank_repo_tag_is_ignored(conn, monkeypatch, tmp_path):
     _reg(conn, "sitekey", _dir(tmp_path, "site"))
     iid = _issue(conn)
     tracker.update(conn, iid, tags="repo:,repo: ,wait:push")
-    assert repos.repo_key_for(conn, iid) == "sitekey"
+    assert repos.repo_key_for(conn, iid) == ""                            # 「안 정함」 — site 기본이 아니다
 
 
-def test_no_repo_tag_keeps_the_old_order(conn, monkeypatch, tmp_path):
+def test_non_repo_tag_is_undecided(conn, monkeypatch, tmp_path):
     _site(monkeypatch, "sitekey")
     _reg(conn, "sitekey", _dir(tmp_path, "site"))
     iid = _issue(conn)
     tracker.update(conn, iid, tags="관제소,repository")                   # `repo:` 꼴이 아니면 태그가 아니다
-    assert repos.repo_key_for(conn, iid) == "sitekey"
+    assert repos.repo_key_for(conn, iid) == ""
 
 
 def test_unknown_repo_tag_refuses_launch(conn, monkeypatch, tmp_path):
@@ -153,23 +156,37 @@ def test_unknown_repo_tag_refuses_launch(conn, monkeypatch, tmp_path):
 # ------------------------------------------------------------------ 거절
 
 def test_no_registry_refuses(conn):
-    msg = _refused(repos.launch_cwd, conn)
+    msg = _refused(repos.launch_cwd, conn, _tagged(conn, "edge"))
     assert "등록된 저장소가 없다" in msg and "watchdog repo add" in msg
     assert "watchdog repo bind" in msg
-    assert "watchdog repo add" in _refused(repos.launch_cwd, conn, _issue(conn))
 
 
-def test_empty_key_refuses(conn, monkeypatch):
-    """키를 하나도 못 풀어도(플러그인 행도 site 값도 없다) 같은 안내다."""
+def test_undecided_issue_refuses_with_undecided_repo(conn, monkeypatch, tmp_path):
+    """꼬리표·프로젝트 기본이 없는 이슈는 「안 정함」이다 — 사이트 기본이 등록·묶여 있어도 거기서 뜨지 않고 `UndecidedRepo` 로
+    거절한다(이슈 #20179 판 2). 그 글이 사람에게 보일 사유이고 `why` 는 저장소 이름을 따로 말하는 화면의 짧은 까닭이다."""
+    _site(monkeypatch, "sitekey")
+    _reg(conn, "sitekey", _dir(tmp_path, "site"))
+    iid = _issue(conn)
+    assert repos.repo_key_for(conn, iid) == ""
+    with pytest.raises(repos.UndecidedRepo) as e:
+        repos.launch_cwd(conn, iid)
+    assert isinstance(e.value, repos.NoLaunchRepo)
+    assert str(e.value) == repos.UNDECIDED_TEXT == "저장소를 안 정한 이슈다 — 이슈 정보에서 저장소를 고른다"
+    assert e.value.why == repos.UNDECIDED == "저장소를 안 정했다"
+
+
+def test_empty_key_is_undecided_even_without_registry(conn, monkeypatch):
+    """등록이 0 이고 사이트 기본도 없어도 빈 키는 「안 정함」이다 — 「저장소 없음」(`repo:none`)을 고를 길이 늘 있다."""
     monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
-    msg = _refused(repos.launch_cwd, conn)
-    assert "등록된 저장소가 없다" in msg and "watchdog repo add" in msg
+    with pytest.raises(repos.UndecidedRepo):
+        repos.launch_cwd(conn, _issue(conn))
+    with pytest.raises(repos.UndecidedRepo):
+        repos.launch_path(conn, "")
 
 
 def test_unregistered_key_with_other_repos_names_the_key(conn, monkeypatch, tmp_path):
     _reg(conn, "repo-a", _dir(tmp_path, "a"))
-    _site(monkeypatch, "ghost")
-    msg = _refused(repos.launch_cwd, conn)
+    msg = _refused(repos.launch_cwd, conn, _tagged(conn, "ghost"))
     assert "ghost" in msg and "watchdog repo add" in msg
 
 
@@ -178,8 +195,7 @@ def test_disabled_repo_refuses(conn, monkeypatch, tmp_path):
     tracker.project_create(conn, "proj-a", "A")
     repos.set_default(conn, "proj-a", "off-repo")
     assert _refused(repos.launch_cwd, conn, _issue(conn, "proj-a")) == "저장소 off-repo 가 꺼져 있다"
-    _site(monkeypatch, "off-repo")
-    assert _refused(repos.launch_cwd, conn) == "저장소 off-repo 가 꺼져 있다"
+    assert _refused(repos.launch_cwd, conn, _tagged(conn, "off-repo")) == "저장소 off-repo 가 꺼져 있다"
 
 
 def test_unbound_executor_refuses(conn, monkeypatch, tmp_path):
@@ -188,34 +204,31 @@ def test_unbound_executor_refuses(conn, monkeypatch, tmp_path):
     repos.set_default(conn, "proj-b", "unbound")
     msg = _refused(repos.launch_cwd, conn, _issue(conn, "proj-b"))
     assert msg == "이 실행기에 unbound 저장소가 없다 — watchdog repo bind <경로>"
-    _site(monkeypatch, "sitekey")
     _reg(conn, "sitekey", _dir(tmp_path, "site"))
-    msg = _refused(repos.launch_cwd, conn, executor_id="other")    # 다른 실행기엔 묶지 않았다
+    msg = _refused(repos.launch_cwd, conn, _tagged(conn, "sitekey"), executor_id="other")    # 다른 실행기엔 묶지 않았다
     assert msg == "이 실행기에 sitekey 저장소가 없다 — watchdog repo bind <경로>"
 
 
 def test_blank_local_path_refuses(conn, monkeypatch):
-    _site(monkeypatch, "sitekey")
     _reg(conn, "sitekey", "")
-    assert "이 실행기에 sitekey 저장소가 없다" in _refused(repos.launch_cwd, conn)
+    assert "이 실행기에 sitekey 저장소가 없다" in _refused(repos.launch_cwd, conn, _tagged(conn, "sitekey"))
 
 
 def test_launch_refused_when_bound_path_missing(conn, monkeypatch, tmp_path):
     """묶인 경로가 사라졌으면 없는 디렉터리에서 뜨지 않고 사유를 말하며 거절한다(P1 잔여 ②)."""
-    _site(monkeypatch, "sitekey")
     path = _dir(tmp_path, "gone")
     _reg(conn, "sitekey", path)
-    assert repos.launch_cwd(conn) == path
+    iid = _tagged(conn, "sitekey")
+    assert repos.launch_cwd(conn, iid) == path
     os.rmdir(path)
-    msg = _refused(repos.launch_cwd, conn)
+    msg = _refused(repos.launch_cwd, conn, iid)
     assert msg == f"묶인 경로가 없다: {path} — watchdog repo bind {path} 로 다시 묶어라"
 
 
 def test_other_executor_path_is_not_checked_locally(conn, monkeypatch):
     """원격 실행기의 경로는 그 머신 것이다 — 이 머신에 없다고 거절하지 않는다."""
-    _site(monkeypatch, "sitekey")
     _reg(conn, "sitekey", "/no/such/remote/path", executor="other")
-    assert repos.launch_cwd(conn, executor_id="other") == "/no/such/remote/path"
+    assert repos.launch_cwd(conn, _tagged(conn, "sitekey"), executor_id="other") == "/no/such/remote/path"
 
 
 def test_no_fallback_argument():
@@ -229,15 +242,17 @@ def test_no_fallback_argument():
 def test_open_variant_uses_registry_and_closes(monkeypatch, tmp_path):
     c = tracker.connect()
     try:
-        _site(monkeypatch, "sitekey")
         _reg(c, "sitekey", _dir(tmp_path, "site"))
+        iid = _tagged(c, "sitekey")
     finally:
         c.close()
-    assert repos.launch_cwd_open() == str(tmp_path / "site")
+    assert repos.launch_cwd_open(iid) == str(tmp_path / "site")
+    assert repos.launch_cwd_open(repo="sitekey") == str(tmp_path / "site")
+    assert repos.launch_cwd_open() == config.NEUTRAL_DIR       # 이슈도 저장소도 없으면 사이트 기본이 아니다
 
 
 def test_open_variant_refuses_without_registry():
-    assert "watchdog repo add" in _refused(repos.launch_cwd_open)
+    assert "watchdog repo add" in _refused(repos.launch_cwd_open, repo="ghost")
 
 
 def test_open_variant_refuses_when_db_unreadable(monkeypatch):
@@ -248,6 +263,7 @@ def test_open_variant_refuses_when_db_unreadable(monkeypatch):
     monkeypatch.setattr(tracker, "connect", boom)
     msg = _refused(repos.launch_cwd_open)
     assert msg.startswith("등록 표를 못 읽었다 — ") and "unable to open" in msg
+    assert _refused(repos.launch_cwd_open, repo="sitekey").startswith("등록 표를 못 읽었다 — ")
 
 
 # ------------------------------------------------------------------ 호출 자리
@@ -276,7 +292,7 @@ def test_issue_launch_shows_refusal(conn, monkeypatch):
     import issues
     calls = []
     monkeypatch.setattr(dispatch, "run_claude", lambda *a, **kw: calls.append(1) or ("n", 0, "ok"))
-    iid = _issue(conn)
+    iid = _tagged(conn, "edge")
     msg = issues._launch_reinterpret(conn, tracker.get(conn, iid))
     assert calls == []
     assert msg.startswith("발사하지 못했다: 등록된 저장소가 없다") and "watchdog repo add" in msg
@@ -298,7 +314,7 @@ def test_manual_launch_refusal_says_nothing_launched(conn, monkeypatch):
     monkeypatch.setattr(preflight, "check_body", lambda b: ([], ""))
     monkeypatch.setattr(dispatch, "run_claude",
                         lambda *a, **kw: pytest.fail("거절이면 run_claude 를 부르지 않는다"))
-    iid = tracker.create(conn, "이슈", body=issues.apply_milestone("본문", "계획"), size="M")
+    iid = tracker.create(conn, "이슈", body=issues.apply_milestone("본문", "계획"), size="M", tags="repo:edge")
     code, page, loc = issues.handle_session_launch(iid, {"token": ["T"]})
     assert code == 409 and loc == ""
     assert "발사를 거절했다" in page and "등록된 저장소가 없다" in page
@@ -313,13 +329,14 @@ def test_coord_and_claude_run_refuse(conn, monkeypatch):
     import dispatch
     calls = []
     monkeypatch.setattr(dispatch, "run_claude", lambda *a, **kw: calls.append(1) or ("n", 0, "ok"))
-    iid = tracker.create(conn, "조정 시험", size="S")
+    iid = tracker.create(conn, "조정 시험", size="S", tags="repo:edge")
     ok, line = coord._launch_new(conn, iid, who="me", text="t", model="", effort="", gen=1,
                                  why="시험", run=None, registry={})
     assert ok is False and line.startswith("launch-failed: 등록된 저장소가 없다"), line
     monkeypatch.setattr(console, "_read_token", lambda: "T")
-    code, html = console.handle_claude_run("T", "do stuff")
-    assert code == 200 and "실패: 등록된 저장소가 없다" in html
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json=None: False)
+    code, html = console.handle_claude_run("T", "do stuff")         # 이슈 없는 발사 — 중립 작업 폴더의 거절
+    assert code == 200 and "실패: 중립 작업 폴더의 폴더 신뢰가 없다" in html
     assert calls == []
 
 
@@ -328,12 +345,139 @@ def test_batch_session_refusal_does_not_consume(monkeypatch):
     import batch
     calls = []
     monkeypatch.setattr(batch.dispatch, "run_claude", lambda *a, **kw: calls.append(1) or ("n", 0, "ok"))
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json=None: False)
     monkeypatch.setitem(batch.CATALOG, "fake-sess", {"action": "session", "payload": "p"})
     job = {"id": 7, "key": "fake-sess", "catalog_key": "fake-sess", "repo_key": "",
            "model": "", "effort": ""}
     ok, detail, consume = batch._launch(job, {"id": None, "dow": "*", "at": "18:00"})
     assert (ok, consume, calls) == (False, False, [])
-    assert detail.startswith("등록된 저장소가 없다")
+    assert detail.startswith("중립 작업 폴더의 폴더 신뢰가 없다")
+
+
+# ------------------------------------------------------------------ 저장소 없음(이슈 #20179)
+
+def _neutral(monkeypatch, tmp_path):
+    """중립 작업 폴더를 아직 없는 임시 자리로 — 진짜 `~/.watchdog/no-repo` 를 건드리지 않는다."""
+    p = str(tmp_path / "neutral" / "no-repo")
+    monkeypatch.setattr(config, "NEUTRAL_DIR", p)
+    return p
+
+
+def test_no_repo_marker_is_none_and_reserved(conn):
+    """표지는 `repo:none` 이고 `none` 은 예약어다 — 등록 키로 받으면 「저장소 없음」 태그가 그 저장소로 읽힌다.
+    대소문자만 다른 키도 막는다(태그 거르기가 대소문자를 안 가린다)."""
+    import repo_add
+    assert repos.NO_REPO == "none" and repos.REPO_TAG_PREFIX + repos.NO_REPO == "repo:none"
+    assert repos.KEY_RE.match("none"), "정규식은 통과한다 — 그래서 예약어로 따로 막는다"
+    for key in ("none", "None", "NONE"):
+        with pytest.raises(ValueError):
+            repos.add(conn, key, github="o/" + key, base="main")
+        assert "저장소 없음" in repo_add._key_refusal(key, [])
+    assert repos.rows(conn) == []
+    assert repo_add._key_refusal("nonesuch", []) == ""
+
+
+def test_no_repo_launches_in_the_neutral_folder_without_the_registry(conn, monkeypatch, tmp_path):
+    """등록 표를 보지 않는다(등록 0 이어도 뜬다). 폴더가 없으면 만든다."""
+    path = _neutral(monkeypatch, tmp_path)
+    assert not os.path.exists(path)
+    assert repos.launch_path(conn, repos.NO_REPO) == path
+    assert os.path.isdir(path)
+    assert repos.launch_path(conn, repos.NO_REPO) == path       # 있어도 그대로
+
+
+def test_no_repo_read_path_does_not_create_the_folder(conn, monkeypatch, tmp_path):
+    """뜰 수 있나만 재는 읽기 길(`make=False` — 이슈 화면의 판정 `repo_pick.neutral`, 카드 보기)은 폴더를 만들지 않는다(이슈 #20332).
+    폴더 신뢰는 경로로 재니 없는 폴더여도 답이 같고, 실제로 띄우는 길이 그때 만든다."""
+    path = _neutral(monkeypatch, tmp_path)
+    assert repos.launch_path(conn, repos.NO_REPO, make=False) == path
+    assert not os.path.exists(path)
+    import repo_pick
+    assert repo_pick.neutral(conn)["can_launch"] is True and not os.path.exists(path)
+    monkeypatch.setattr(repos, "trusted", _REAL_TRUSTED)
+    cj = tmp_path / "claude.json"
+    cj.write_text(json.dumps({"projects": {}}), encoding="utf-8")
+    with pytest.raises(repos.NoLaunchRepo) as e:
+        repos.launch_path(conn, repos.NO_REPO, claude_json=str(cj), make=False)
+    assert e.value.why == "폴더 신뢰가 없다" and not os.path.exists(path)
+
+
+def test_no_repo_refuses_without_folder_trust(conn, monkeypatch, tmp_path):
+    path = _neutral(monkeypatch, tmp_path)
+    monkeypatch.setattr(repos, "trusted", _REAL_TRUSTED)
+    cj = tmp_path / "claude.json"
+    cj.write_text(json.dumps({"projects": {}}), encoding="utf-8")
+    with pytest.raises(repos.NoLaunchRepo) as e:
+        repos.launch_path(conn, repos.NO_REPO, claude_json=str(cj))
+    assert str(e.value) == (f"중립 작업 폴더의 폴더 신뢰가 없다: {path} — "
+                            "PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라")
+    assert e.value.why == "폴더 신뢰가 없다"
+    cj.write_text(json.dumps({"projects": {os.path.realpath(path): {"hasTrustDialogAccepted": True}}}),
+                  encoding="utf-8")
+    assert repos.launch_path(conn, repos.NO_REPO, claude_json=str(cj)) == path
+
+
+def test_no_repo_refuses_on_a_remote_executor(conn, monkeypatch, tmp_path):
+    """중립 폴더는 이 PC 에만 있다 — 원격 실행기면 거절하고 이 PC 에 폴더도 만들지 않는다."""
+    path = _neutral(monkeypatch, tmp_path)
+    with pytest.raises(repos.NoLaunchRepo) as e:
+        repos.launch_path(conn, repos.NO_REPO, executor_id="other")
+    assert e.value.why == "중립 폴더는 이 PC 에만 있다"
+    assert not os.path.exists(path)
+
+
+def test_issueless_launch_goes_to_the_neutral_folder_not_the_site_default(conn, monkeypatch, tmp_path):
+    """이슈 없는 발사는 사이트 기본(`merge.default_repo`)으로 떨어지지 않는다 — 부른 쪽이 `repo=` 로 저장소를
+    밝히지 않으면 중립 작업 폴더다. 꼬리표 없는 이슈도 사이트 기본이 아니라 「안 정함」이다(판 2)."""
+    path = _neutral(monkeypatch, tmp_path)
+    _site(monkeypatch, "sitekey")
+    _reg(conn, "sitekey", _dir(tmp_path, "site"))
+    assert repos.launch_cwd(conn) == path
+    assert repos.launch_cwd(conn, None) == path
+    assert repos.launch_cwd(conn, repo=repos.NO_REPO) == path
+    assert repos.launch_cwd(conn, repo="sitekey") == str(tmp_path / "site")
+    with pytest.raises(repos.UndecidedRepo):
+        repos.launch_cwd(conn, _issue(conn))
+    assert repos.launch_cwd(conn, _tagged(conn, "sitekey")) == str(tmp_path / "site")
+    assert "등록되지 않았다" in _refused(repos.launch_cwd, conn, repo="ghost")
+
+
+def test_issue_and_repo_together_is_a_caller_bug(conn, monkeypatch, tmp_path):
+    """이슈의 저장소는 이슈가 정한다 — 둘을 함께 주면 조용히 하나를 버리지 않고 ValueError."""
+    _neutral(monkeypatch, tmp_path)
+    with pytest.raises(ValueError):
+        repos.launch_cwd(conn, _issue(conn), repo="sitekey")
+    with pytest.raises(ValueError):
+        repos.launch_cwd_open(1, repo="sitekey")
+
+
+def test_no_repo_tag_launches_the_issue_in_the_neutral_folder(conn, monkeypatch, tmp_path):
+    path = _neutral(monkeypatch, tmp_path)
+    _site(monkeypatch, "sitekey")
+    _reg(conn, "sitekey", _dir(tmp_path, "site"))
+    iid = _issue(conn)
+    tracker.update(conn, iid, tags="관제소,repo:none")
+    assert repos.repo_key_for(conn, iid) == repos.NO_REPO
+    assert repos.launch_cwd(conn, iid) == path
+
+
+def test_launch_place_passes_repo_through(conn, monkeypatch, tmp_path):
+    import dispatch
+    path = _neutral(monkeypatch, tmp_path)
+    _site(monkeypatch, "sitekey")
+    _reg(conn, "sitekey", _dir(tmp_path, "site"))
+    site = str(tmp_path / "site")
+    assert dispatch.launch_place(conn, None, kind="oneshot") == (path, "")
+    assert dispatch.launch_place(conn, None, repo="sitekey", kind="session") == (site, "")
+    assert dispatch.launch_place_open(kind="oneshot") == (path, "")
+    assert dispatch.launch_place_open(None, repo="sitekey", kind="session") == (site, "")
+
+
+def test_repo_is_keyword_only_everywhere():
+    import dispatch
+    for fn in (repos.launch_cwd, repos.launch_cwd_open, dispatch.launch_place, dispatch.launch_place_open):
+        p = inspect.signature(fn).parameters.get("repo")
+        assert p is not None and p.kind is p.KEYWORD_ONLY and p.default is None, fn.__name__
 
 
 # ------------------------------------------------------------------ 걷기

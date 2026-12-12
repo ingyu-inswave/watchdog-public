@@ -1,5 +1,5 @@
-"""bin/deploy-console 의 유닛 대조(이슈 #1053, 3단계 판 D) — 켠 소유자 몫만 요구하고, subexec 재시작은
-렌더에 있을 때만.
+"""bin/deploy-console 의 유닛 대조(이슈 #1053, 3단계 판 D) — 켠 소유자 몫만 요구하고, 재시작 대상은
+렌더에 무엇이 있든 console.service 하나다(#20219 — 다른 유닛은 손으로 다룬다).
 
 스크립트 전체는 돌리지 않는다(배포 사본을 건드리고 상주 서비스를 재시작한다). `unit-names` 블록과
 `unit-check` 블록을 떼어 임시 SRC 에서 돌린다 — 임시 SRC 의 `bin/units` 는 가짜다: `render` 는
@@ -40,7 +40,7 @@ def _block(name):
     return "\n".join(lines[begin[0] + 1:end[0]])
 
 
-def _run(tmp_path, render_out=RENDER_ALL, check_rc=0, render_rc=0, run_ssh="localhost"):
+def _run(tmp_path, render_out=RENDER_ALL, check_rc=0, render_rc=0, run_ssh="localhost", sfx=""):
     fake = tmp_path / "fake"
     fake.mkdir(parents=True)
     (fake / "render-out").write_text(render_out, encoding="utf-8")
@@ -51,7 +51,9 @@ def _run(tmp_path, render_out=RENDER_ALL, check_rc=0, render_rc=0, run_ssh="loca
     (src / "bin").mkdir(parents=True)
     (src / "bin" / "units").write_text(FAKE_UNITS, encoding="utf-8")
     personal = tmp_path / "personal"
-    script = ("set -euo pipefail\nSERVICES=(console.service subexec.service)\n"
+    script = (f"set -euo pipefail\nSERVICES=(console{sfx}.service)\n"
+              + (f"WD_SFX={sfx}\n" if sfx else "")
+              +
               f'SRC="{src}"\nPERSONAL_SRC="{personal}"\nrun_ssh={run_ssh}\n'
               + _block("unit-names") + "\n" + _block("unit-check") + "\n"
               + 'echo "SERVICES=${SERVICES[*]}"\necho "UNITS=${unit_names[*]}"\necho PASSED')
@@ -66,17 +68,13 @@ def _val(out, key):
     return next(l.split("=", 1)[1] for l in out.splitlines() if l.startswith(key + "="))
 
 
-def test_deploy_drops_subexec_when_not_rendered(tmp_path):
-    p, _calls, _ = _run(tmp_path, render_out=RENDER_NO_HOME)
-    assert p.returncode == 0 and "PASSED" in p.stdout, p.stderr
-    assert _val(p.stdout, "SERVICES") == "console.service"
-    assert _val(p.stdout, "UNITS") == "console.service watchdog.timer"
-
-
-def test_deploy_keeps_subexec_when_rendered(tmp_path):
-    p, _calls, _ = _run(tmp_path)
-    assert p.returncode == 0 and "PASSED" in p.stdout, p.stderr
-    assert _val(p.stdout, "SERVICES") == "console.service subexec.service"
+def test_deploy_restarts_console_only_whatever_is_rendered(tmp_path):
+    """렌더에 다른 유닛(개인 묶음의 것 포함)이 있어도 재시작 대상은 늘지도 줄지도 않는다."""
+    for sub, render in (("all", RENDER_ALL), ("nohome", RENDER_NO_HOME)):
+        p, _calls, _ = _run(tmp_path / sub, render_out=render)
+        assert p.returncode == 0 and "PASSED" in p.stdout, p.stderr
+        assert _val(p.stdout, "SERVICES") == "console.service"
+    p, _calls, _ = _run(tmp_path / "units")
     assert _val(p.stdout, "UNITS") == "console.service watchdog.timer subexec.service ttyd-term.service"
 
 
@@ -110,3 +108,10 @@ def test_unit_blocks_sit_before_reload_gate_and_restart():
     assert SRC_TEXT.index('run_ssh="$(python3 -c') < names < check < reload_
     assert reload_ < SRC_TEXT.index('systemctl --user restart "${SERVICES[@]}"')
     assert "for u in systemd/" not in SRC_TEXT                       # 옛 저장소 유닛 고리가 없다
+
+
+def test_deploy_named_instance_services(tmp_path):
+    """이름 있는 벌(이슈 #20204 판 2) — 접미 이름으로 거르고 재시작한다."""
+    p, _calls, _ = _run(tmp_path, render_out="core\tconsole-pub.service\n", sfx="-pub")
+    assert p.returncode == 0 and "PASSED" in p.stdout, p.stderr
+    assert _val(p.stdout, "SERVICES") == "console-pub.service"

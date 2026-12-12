@@ -58,8 +58,10 @@
      행은 창의 행 꼴(kind 'act', `_act` 에 요소, `_grp` 에 「이 행」·「이 화면」)이다. */
   function collect(back){
     var out=[],seen={},backRow=back?ka.rowOf(back):null;
-    function add(el,ctx,grp){
-      var n=label(el);if(!n)return;
+    /* 작업 흐름의 동작 판 안이면 그 판을 부른 행이다(이슈 #20145) — 판의 줄은 저마다 항목이라 줄을 행으로 잡으면 나머지 줄이 빠진다 */
+    if(back&&back.closest&&back.closest('[data-pane=detail]'))backRow=document.querySelector('[data-pane=list] .sel[data-key]')||backRow;
+    function add(el,ctx,grp,name){
+      var n=name||label(el);if(!n)return;
       var k=n+'\n'+dest(el);if(seen[k])return;seen[k]=1;
       var hint=keyOf(el);
       out.push({kind:'act',key:'p:'+location.pathname+'\n'+n,title:ctx?n+' ('+ctx+')':n,_act:el,_grp:grp,
@@ -71,7 +73,14 @@
          부른다(spec 3b: disabled 는 뺀다). */
       var rm=backRow.querySelector('details.rowmenu');
       if(rm&&!rm.open&&window._reorder&&window._reorder.sync)window._reorder.sync(rm);
-      Array.prototype.forEach.call(backRow.querySelectorAll(ACT),function(el){
+      /* 작업 흐름 행의 동작은 행에 숨겨 싣는 폰 시트의 줄이다(flow_view._sheet) — 판은 닫힌 동안 비어 있다. 고르는 줄은 보기마다 동작 하나고,
+         결정의 「답하기」는 고른 것이 있어야 하니 뺀다 */
+      if(backRow.matches('[data-lp]'))Array.prototype.forEach.call(backRow.querySelectorAll('.rp-acts a, .rp-acts button, .rp-acts option'),function(el){
+        if(el.disabled||el.matches('[data-dp-go], [data-wf-alt], select~button'))return;
+        var g=el.querySelector('.g');      /* 줄 이름만 — 오른쪽 덧글은 뺀다 */
+        add(el,ctx,'이 행',el.tagName==='OPTION'?el.closest('form').getAttribute('aria-label')+' — '+el.textContent:g?g.textContent:'');
+      });
+      else Array.prototype.forEach.call(backRow.querySelectorAll(ACT),function(el){
         if(el.disabled)return;
         if(!visible(el)&&!inClosedMenu(el))return;
         add(el,ctx,'이 행');
@@ -90,6 +99,7 @@
      다시 닫는다) — 포커스를 준 채 눌러야 행 메뉴 스크립트가 열림에서 첫 활성 항목으로 포커스를 옮긴다(spec 3i, 판정 T12-a). */
   function run(el){
     if(!el||!document.contains(el))return;
+    if(el.tagName==='OPTION'){el.parentNode.value=el.value;el.closest('form').requestSubmit();return;}
     var d=el.closest('.rmenu')&&el.closest('details.rowmenu');
     if(d&&!d.open)d.open=true;
     if(el.matches('summary'))el.focus({preventScroll:true});

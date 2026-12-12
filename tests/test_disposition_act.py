@@ -9,6 +9,7 @@ import pytest
 
 import decisions
 import disposition
+import repo_state
 import tracker
 from helpers import new_issue
 
@@ -43,7 +44,7 @@ def test_register_creates_held_issue_and_handles_its_own_decision(conn, origin_b
     mine = _mine(conn, o)
     assert mine[-1]["title"].startswith("[판 밖 등록]")
     assert mine[-1]["title"] == "[판 밖 등록] x 오타"
-    assert mine[-1]["answer"] == f"등록만 — #{new} 를 띄우지 않고 위임 처분 요약에 싣는다"
+    assert mine[-1]["answer"] == f"등록만 — {repo_state.josa(f'#{new}', '을', '를')} 띄우지 않고 위임 처분 요약에 싣는다"
     seq = mine[-1]["seq"]
     assert f"결정 {o}.{seq}" in text and "hold:no-launch·위임대기" in text
     texts = [r["text"] for r in tracker.logs(conn, o)]

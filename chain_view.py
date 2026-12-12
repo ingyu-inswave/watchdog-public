@@ -119,13 +119,19 @@ def render_fragment(*, conn=None, live=_UNSET, now=None):
     """`GET /issues/chains` — 조각 HTML. `conn` 을 주면 그 연결로 읽고 닫지 않는다(렌더 확인 스크립트·시험). `live` 를 생략하면
     세션 레지스트리를 한 번 읽는다(`chain_state.open_chains_live` — `open_chains` 와 한 계산이다. 못 읽으면 None, 그때 목록 위에
     `UNKNOWN_LINE`).
-    `now` 는 「HH:MM 기준」 시각(콘솔 서버 지역 시각, 판정을 마친 뒤)."""
+    `now` 는 「HH:MM 기준」 시각(콘솔 서버 지역 시각, 판정을 마친 뒤).
+    보는 저장소(`ui.shown_scope()`, 이슈 #20179 판 4 작업 4 — 잠시 보기가 이긴다)로 거른다 — 줄 머리(`chain_cli.head_item`, 줄이 가리키는
+    이슈)가 그 범위에 드는 사슬만 남는다. 판정과 순서는 그대로다."""
+    import repos
     own = conn is None
     try:
         if own:
             conn = tracker.connect()
         try:
             live, chains = chain_state.open_chains_live(conn, live=live)
+            scoped = repos.scope_ids(conn, ui.shown_scope())
+            if scoped is not None:
+                chains = [c for c in chains if (chain_cli.head_item(c) or {}).get("id") in scoped]
         finally:
             if own:
                 conn.close()
@@ -141,6 +147,6 @@ def render_page():
     보기라 폼 토큰을 받지 않는다. 다른 거르기 쿼리는 부르는 쪽이 넘기지 않는다(I15 — 판정이 거르기를 모른다). 도구줄은
     나눔 단추가 눌린 칸 없이 서고 거르기 칸이 없다(이슈 #2344 판단 47 — 들어온 길은 ⋯ 「사슬 보기」)."""
     import flow_view
-    body = (flow_view._sink_band() + flow_view.toolbar("chains")
-            + ui.frag(FRAG_PATH, FRAG_TITLE, "account_tree"))
+    body = (flow_view._sink_band(team=True) + flow_view.toolbar("chains")
+            + ui.frag(ui.with_peek(FRAG_PATH), FRAG_TITLE, "account_tree"))     # 조각이 잠시 보기를 잇는다(이슈 #20179 판 4)
     return ui.page(flow_view.TITLE, body, active="/issues")

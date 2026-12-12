@@ -2,10 +2,13 @@
 
 시각은 지금 기준 상대값이다(`talk_data.loc`·`z`, 판정 C10) — 세션 행 `created` 를 `loc(0)` 으로 옮기고 기록 줄은 그 뒤
 `z(10)` 이다."""
+import json
+import os
 import re
 
 import pytest
 
+import bgtasks
 import commits
 import console
 import sessionchat_data as sd
@@ -43,6 +46,11 @@ def test_paths():
     assert console.parse_issue_path("/issues/5/talk/") == (5, "talk")
     for bad in ("/issues/5/talk/x", "/issues/5/talk/flow/x", "/issues/5/flow", "/issues/5/state/talk"):
         assert console.parse_issue_path(bad) == (None, "")
+    # 새 세션으로 넘어가기(이슈 #20300) — 같은 4조각 예외(GET 만)
+    assert console.parse_issue_path("/issues/5/relay-now/preview") == (5, "relay-now/preview")
+    assert console.parse_issue_path("/issues/5/relay-now/brief") == (5, "relay-now/brief")
+    for bad in ("/issues/5/relay-now/x", "/issues/5/relay-now/preview/x", "/issues/5/relay-now"):
+        assert console.parse_issue_path(bad) == (None, "")
 
 
 def test_page_moves_the_dock_and_flow_get_writes_nothing(env, tmp_path, monkeypatch):
@@ -78,6 +86,55 @@ def test_page_moves_the_dock_and_flow_get_writes_nothing(env, tmp_path, monkeypa
     assert "세션의 답" in frag3
     assert code4 == 200 and 'class="st ' in st
     assert snap() == before
+
+
+def test_secwin_flow_get_is_compact(env, tmp_path, monkeypatch):
+    """조수 창 모드(이슈 #20243 작업 6) — 흐름 GET 에 `chrome=0&secwin=1` 이 함께 실릴 때만 사람 몫 줄로 좁혀 그린다(`compact`).
+    `secwin=1` 만이거나 `chrome=0` 만이면 그대로다. 페이지 GET 은 같은 두 질의로 뿌리에 `data-secwin` 을 단다."""
+    conn = tracker.connect()
+    iid = _issue(conn)
+    tk.transcript(tmp_path, monkeypatch, sd.SID, [td.turn_user("일", "p1", ts=tk.z(1)), td.tool_use("Bash", "t1", ts=tk.z(5)),
+                                                  td.tool_result("t1", ts=tk.z(6)), td.answer("세션의 답", ts=tk.z(10))])
+    monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
+    seen, real = [], talkflow.build
+    monkeypatch.setattr(talkflow, "build", lambda *a, **kw: (seen.append(kw.get("compact", False)), real(*a, **kw))[1])
+    with LiveConsole() as c:
+        frags = {q: c.get(f"/issues/{iid}/talk/flow?sid={sd.SID}{q}")
+                 for q in ("&chrome=0&secwin=1", "&secwin=1", "&chrome=0", "")}
+        win_page = c.get(f"/issues/{iid}/talk?chrome=0&secwin=1")[1]
+        panel_page = c.get(f"/issues/{iid}/talk?chrome=0")[1]
+    assert seen == [True, False, False, False]
+    assert all(code == 200 and "세션의 답" in h for code, h in frags.values())
+    assert 'data-k="t:t1"' not in frags["&chrome=0&secwin=1"][1] and 'data-k="t:t1"' in frags[""][1]
+    assert re.search(r'<div id="sessionchat"[^>]*\sdata-secwin[\s=>]', win_page)
+    assert not re.search(r'<div id="sessionchat"[^>]*\sdata-secwin[\s=>]', panel_page)
+
+
+def test_window_flow_draws_its_lines_once(env, tmp_path, monkeypatch):
+    """창 모드 흐름 GET 은 줄을 한 번만 그린다(7·8 리뷰 M7) — 도장(`flow_stamp`)이 그린 줄과 열쇠 수를 `render_flow` 가 이어 받는다.
+    이어 받은 조각이 처음부터 그린 조각과 글자까지 같다."""
+    conn = tracker.connect()
+    iid = _issue(conn)
+    tk.transcript(tmp_path, monkeypatch, sd.SID, [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("세션의 답", ts=tk.z(10))])
+    monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
+    calls, real = [], talkview.render_items
+    monkeypatch.setattr(talkview, "render_items", lambda *a, **kw: (calls.append(1), real(*a, **kw))[1])
+    with LiveConsole() as c:
+        once = c.get(f"/issues/{iid}/talk/flow?sid={sd.SID}&chrome=0&secwin=1")
+        n = len(calls)
+    assert once[0] == 200 and "세션의 답" in once[1] and n == 1
+
+
+def test_secretary_entry_redirect_keeps_window_mode(env, monkeypatch):
+    """창 안 `/secretary` 입구의 302 는 `chrome=0` 과 `secwin=1` 을 함께 잇는다(이슈 #20243 리뷰 I1) — 창 밖 패널은 `chrome=0` 만."""
+    import secretary_board
+    monkeypatch.setattr(secretary_board, "dest", lambda conn, **kw: ("go", "/secretary/7"))
+    monkeypatch.setattr(console.Handler, "_secretary_board", staticmethod(lambda conn: None))
+    with LiveConsole() as c:
+        win = c.get_raw("/secretary?chrome=0&secwin=1")
+        panel = c.get_raw("/secretary?chrome=0")
+    assert win[0] == 302 and win[1].endswith("/secretary/7?chrome=0&secwin=1")
+    assert panel[0] == 302 and panel[1].endswith("/secretary/7?chrome=0")
 
 
 def test_same_stamp_is_304_and_missing_issue_or_foreign_session_is_404(env, tmp_path, monkeypatch):
@@ -140,6 +197,57 @@ def test_other_issue_log_does_not_wake_a_talk_face(tmp_path, monkeypatch):
     assert stamp() == a
     tracker.add_log(tracker.connect(), iid, "내 로그")
     assert stamp() != a
+
+
+def test_account_snapshot_alone_moves_the_flow_stamp(tmp_path, monkeypatch):
+    """계정 스냅숏·깨우기 상태 파일만 바뀌어도 도장이 옮긴다(이슈 #20290) — 한도 지금 줄의 판정이 그 둘을 읽는다. 한도·로그인
+    끊김으로 선 세션이 있을 때만이다(리뷰 m3) — 아니면 5분마다 다시 쓰이는 스냅숏이 모든 대화를 다시 그리게 한다."""
+    import config
+    monkeypatch.setenv("WATCHDOG_CLAUDE_PROJECTS", str(tmp_path / "projects"))
+    conn = tracker.connect()
+    iid = _issue(conn)
+    memo = {}
+    stamp = lambda: talkview.flow_stamp(conn, iid, sid=sd.SID, frm="", before="", session="", registry=[],  # noqa: E731
+                                        agents=None, memo=memo)
+    rows = [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("첫 답", ts=tk.z(5))]
+    tk.transcript(tmp_path, monkeypatch, sd.SID, rows)
+    a = stamp()
+    with open(config.ACCT_ROOM_PATH, "w") as f:
+        f.write("{}")
+    assert stamp() == a                                                   # 한도로 안 선 세션 — 스냅숏이 바뀌어도 그대로
+    rows.append(dict(td.answer("You've hit your weekly limit · resets 12am (Asia/Seoul)", ts=tk.z(9)),
+                     isApiErrorMessage=True, uuid="lim-1"))
+    tk.transcript(tmp_path, monkeypatch, sd.SID, rows)
+    a = stamp()
+    assert stamp() == a
+    with open(config.ACCT_ROOM_PATH, "w") as f:
+        f.write("{ }")
+    b = stamp()
+    assert b != a
+    with open(config.LIMIT_WAKE_PATH, "w") as f:
+        f.write("{}")
+    assert stamp() != b
+
+
+def test_compact_stamp_ignores_tool_lines(tmp_path, monkeypatch):
+    """창 모드 도장(`compact=True`, 리뷰 M2)은 도구 줄만 는 기록에는 안 움직이고(창 조각이 같다) 조수 답이 붙으면 움직인다. 보통 도장은 둘 다에
+    움직인다."""
+    monkeypatch.setenv("WATCHDOG_CLAUDE_PROJECTS", str(tmp_path / "projects"))
+    conn = tracker.connect()
+    iid = _issue(conn)
+    rows = [td.turn_user("일", "p1", ts=tk.z(1)), td.answer("첫 답", ts=tk.z(5))]
+    tk.transcript(tmp_path, monkeypatch, sd.SID, rows)
+    memo, wmemo = {}, {}
+    stamp = lambda m, c: talkview.flow_stamp(conn, iid, sid=sd.SID, frm="", before="", session="", registry=[],  # noqa: E731
+                                             agents=None, memo=m, compact=c)
+    a, wa = stamp(memo, False), stamp(wmemo, True)
+    rows += [td.tool_use("Bash", "t1", ts=tk.z(8)), td.tool_result("t1", ts=tk.z(9))]
+    tk.transcript(tmp_path, monkeypatch, sd.SID, rows)
+    b, wb = stamp(memo, False), stamp(wmemo, True)
+    assert b != a and wb == wa
+    rows += [td.answer("둘째 답", ts=tk.z(12))]
+    tk.transcript(tmp_path, monkeypatch, sd.SID, rows)
+    assert stamp(memo, False) != b and stamp(wmemo, True) != wb
 
 
 def test_history_sql_runs_only_when_data_version_moves(tmp_path, monkeypatch):
@@ -267,3 +375,107 @@ def test_tool_full_view_is_read_only_and_scoped_to_this_issue(env, tmp_path, mon
     assert miss[0] == bad[0] == foreign[0] == gone[0] == dotted[0] == 404
     assert snap() == before
     assert console.parse_issue_path("/issues/5/talk/tool") == (5, "talk/tool")
+
+
+OTHER = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+
+
+@pytest.fixture
+def task(env, tmp_path, monkeypatch):
+    """도는 명령 `b1` 이 있는 세션 → `(이슈 번호, 기록 경로, 출력 경로, 등록부 행 목록)`. 목록을 비우면 세션이 꺼진 것이다."""
+    conn = tracker.connect()
+    iid = _issue(conn)
+    conn.close()
+    root = tmp_path / "claude-tmp"
+    out = root / "-srv-u-repo" / sd.SID / "tasks" / "b1.output"
+    out.parent.mkdir(parents=True)
+    out.write_text("<b>첫 줄</b>\n")
+    monkeypatch.setattr(bgtasks, "TMP_ROOT", str(root))
+    path = tk.transcript(tmp_path, monkeypatch, sd.SID, [td.turn_user("일", "p1", ts=tk.z(9)),
+                                                         *td.shell("b1", tk.z(10), cmd="python3 bench.py > a.log", out=str(out))])
+    reg = [sd.reg(status="shell", started_at=tk.ms(0))]
+    monkeypatch.setattr(console, "_registry_or_none", lambda: (reg, ""))
+    return iid, path, out, reg
+
+
+def test_task_detail_route(task):
+    iid, path, out, _reg = task
+    conn = tracker.connect()
+    snap = lambda: tuple(conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                         for t in ("issue_session_chat", "issue_log", "issue_file", "search_journal"))
+    before = snap()
+    assert console.parse_issue_path("/issues/5/talk/task") == (5, "talk/task")
+    with LiveConsole() as c:
+        def ask(v=""):
+            code, hdrs, body = c.request("GET", f"/issues/{iid}/talk/task?sid={sd.SID}&id=b1&v={v}")
+            assert hdrs["cache-control"] == "no-store"
+            return code, hdrs.get("content-type", ""), body
+        code, ctype, body = ask()
+        d = json.loads(body)
+        assert code == 200 and ctype.startswith("application/json") and d["cmd"] == "python3 bench.py > a.log" and d["to"] == "a.log"
+        assert d["out"]["text"] == "<b>첫 줄</b>" and (d["kind"], d["miss"], d["agent"], d["end"]) == ("shell", False, None, None)
+        same = ask(d["v"])
+        assert same[0] == 304 and same[2] == ""
+        with open(out, "a") as f:
+            f.write("둘째 줄\n")
+        code, _ctype, body = ask(d["v"])
+        e = json.loads(body)
+        assert code == 200 and e["out"]["text"] == "<b>첫 줄</b>\n둘째 줄" and ask(e["v"])[0] == 304
+        with open(path, "a") as f:
+            f.write(td.lines([td.task_note("b1", tk.z(60), "failed", "x failed with exit code 144")]))
+        code, _ctype, body = ask(e["v"])
+        g = json.loads(body)
+        assert code == 200 and g["end"] == {"status": "failed", "code": 144, "at": tk.ms(60)} and g["out"] == e["out"]
+    assert snap() == before
+
+
+def test_task_detail_survives_broken_text_in_the_record(task):
+    """기록의 글에 짝 잃은 서로게이트가 있어도 답한다 — UTF-8 로 못 쓰는 글자다."""
+    iid, path, _out, _reg = task
+    with open(path, "a") as f:
+        f.write(td.lines(td.shell("b2", tk.z(20), cmd="XX")).replace("XX", "echo \\ud83d"))
+    with LiveConsole() as c:
+        code, body = c.get(f"/issues/{iid}/talk/task?sid={sd.SID}&id=b2")
+    assert code == 200 and json.loads(body)["cmd"] == "echo \ud83d"
+
+
+def test_task_detail_is_scoped_to_this_issue_and_process(task, tmp_path, monkeypatch):
+    iid, path, out, reg = task
+    conn = tracker.connect()
+    other = sd.issue_with_session(conn, claude_sid=OTHER, bg="ef567890")
+    conn.execute("UPDATE issue_session SET created=? WHERE issue_id=?", (tk.loc(0), other))
+    conn.commit()
+    reg.append(sd.reg(sid=OTHER, bg="ef567890", status="shell", started_at=tk.ms(0)))
+    with open(path, "a") as f:
+        f.write(td.lines(td.shell("b.1", tk.z(20), out=str(out))))                 # 표에 있어도 번호 꼴이 어긋나면 안 연다
+    tk.transcript(tmp_path, monkeypatch, OTHER, td.shell("b9", tk.z(10)))
+    with LiveConsole() as c:
+        def ask(i, sid, tid):
+            return c.get(f"/issues/{i}/talk/task?sid={sid}&id={tid}")
+        assert ask(other, OTHER, "b9")[0] == 200 and ask(iid, sd.SID, "b1")[0] == 200
+        for q in ((iid, OTHER, "b9"), (other, sd.SID, "b1"), (iid, sd.SID, "b9"), (iid, sd.SID, "zz"), (iid, sd.SID, "b.1"),
+                  (iid, sd.SID, "..%2Fb1"), (iid, sd.SID, ""), (iid, "", "b1"), (99999, sd.SID, "b1")):
+            assert ask(*q) == (404, ""), q
+        reg[0]["started_at"] = tk.ms(30)                                           # 다시 뜬 프로세스의 작업이 아니다
+        assert ask(iid, sd.SID, "b1") == (404, "")
+        reg[0]["started_at"] = tk.ms(0)
+        del reg[0]                                                                 # 세션이 꺼졌다
+        assert ask(iid, sd.SID, "b1") == (404, "")
+        monkeypatch.setattr(console, "_registry_or_none", lambda: (None, "못 읽음"))
+        assert ask(iid, sd.SID, "b1") == (404, "")
+
+
+def test_task_detail_path_is_not_taken_from_the_request(task, tmp_path):
+    """요청의 어떤 값도 여는 자리가 되지 않는다 — 기록에 적힌 자리가 이 세션의 작업 폴더가 아니면 그 파일도 안 연다."""
+    iid, path, out, _reg = task
+    (tmp_path / "secret").write_text("비밀")
+    with open(path, "a") as f:
+        f.write(td.lines(td.shell("b2", tk.z(20), out=str(tmp_path / "secret"))))
+    os.symlink(tmp_path / "secret", out.parent / "b3.output")
+    with open(path, "a") as f:
+        f.write(td.lines(td.shell("b3", tk.z(21), out=str(out.parent / "b3.output"))))
+    with LiveConsole() as c:
+        for tid in ("b2", "b3"):
+            code, body = c.get(f"/issues/{iid}/talk/task?sid={sd.SID}&id={tid}&out={tmp_path}/secret&path={tmp_path}/secret")
+            d = json.loads(body)
+            assert code == 200 and d["out"] is None and d["miss"] is True and "비밀" not in body

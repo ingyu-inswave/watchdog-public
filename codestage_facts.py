@@ -5,8 +5,8 @@
 
 - **git 조상 판정**은 `deploymark.deployed_split` 하나다 — 같은 (저장소, ref sha, sha 묶음)은 기억한 답, 실패는 기억하지
   않는다(판단 31). 못 쟀으면 그 저장소 `err` 에 사유를 적고, 그 저장소 머지 행은 「단계 모름」이 된다(판단 16).
-- **배포 저장소**(`merge_worker.deploy_spec`): 배포 표 `DEPLOYED_FROM` 의 sha 조상 · 배포 락 · 미완 표식 · 이슈 로그의
-  `[배포]`/`[배포 실패]` 줄(실패 줄 머리는 `[배포 실패]` 다 — `merge_worker` 의 배포 뒤 로그). 착지 시각은 그 이슈의
+- **배포 저장소**(`merge_worker.deploy_spec`): 배포 표 `DEPLOYED_FROM` 의 sha 조상 · 배포 락 · 미완 표식 · 안 뜬 사본(`.bad`) · 이슈 로그의
+  `[배포]`/`[배포 실패]`/`[배포 되돌림]` 줄(`merge_worker` 의 배포 뒤 로그). 착지 시각은 그 이슈의
   머지 뒤 첫 `[배포] <키> — rc=0` 줄, 없으면 비운다(표의 `at` 은 마지막 배포 시각이지 그 머지가 놓인 시각이 아니다).
 - **push 저장소**: 로컬 `origin/<base>` 조상. push 시각은 그 ref 의 reflog 에서 머지 뒤 항목을 차례로 걸어 그 sha 를
   처음 품은 항목(걸음 `PUSH_WALK` 상한, 못 찾으면 시각 없이). 그 셈은 (저장소, origin sha, 착지 sha 묶음, 창 시작 날짜)
@@ -30,7 +30,7 @@ import tracker
 
 ISO = "%Y-%m-%dT%H:%M:%S"
 PUSH_WALK = 5                         # push 시각 찾기 — sha 마다 reflog 항목 다섯까지만 판정한다
-DEPLOY_LINES = ("[배포] ", "[배포 실패] ")
+DEPLOY_LINES = ("[배포] ", "[배포 실패] ", "[배포 되돌림] ")
 HANDOFF_LINE = ("[인계]",)
 NO_PATH = "저장소 자리를 모른다"
 NO_ORIGIN = "원격 ref 를 못 읽었다 — 다음 갱신에 다시 잰다"
@@ -135,7 +135,8 @@ def _deploy_facts(conn, rf, path, merged):
         return
     dep, pre = split
     logs = tracker.log_lines_like(conn, {int(r["issue_id"]) for r, _s in merged}, DEPLOY_LINES)
-    rf["deploy"] = {"running": bool(merge_worker.deploy_running()), "pending": deploymark.pending(), "logs": logs}
+    rf["deploy"] = {"running": bool(merge_worker.deploy_running()), "pending": deploymark.pending(),
+                    "bad": deploymark.bad_copy(), "logs": logs}
     landed = {}
     for r, s in merged:
         if s not in dep:
@@ -283,6 +284,17 @@ def for_issues(conn, iids, now, *, flows=None):
             for iid in iids}
 
 
+def own_stages(conn, by_iid, now):
+    """이슈 id → 그 이슈 **자신의** 요청만 본 `Stage`(이슈 #20145 r2 판단 6 — 사슬의 다른 이슈 머지를 제 것이라 하지 않는다).
+    by_iid: {이슈 id: [요청 행]} — 부르는 쪽이 단계로 칠 요청만 넘긴다(장부 없는 열린 이슈의 문서만 담은 요청은 뺀다). 재료 한 벌."""
+    by_iid = {int(i): list(rs) for i, rs in by_iid.items()}
+    if not by_iid:
+        return {}
+    facts = gather(conn, [r for rs in by_iid.values() for r in rs], now, only_requested=True)
+    metas, hand = _metas(conn, list(by_iid))
+    return {iid: codestage.issue_stage(metas[iid], rs, facts, now, handoff=hand.get(iid, "")) for iid, rs in by_iid.items()}
+
+
 def for_rows(conn, rows, now):
     """흐름 행(`flow.build` 행)마다 `row["code"] = Stage` 와 `row["code_meta"]`(그 meta)를 단다(자유 행 — 이슈 없는 세션 — 은 건너뛴다). 요청은 사슬
     구성원(`member_ids`) 전체의 것, 열린 이슈의 R23 재료는 행 자신(`bucket`·`layer`·`session.live`)."""
@@ -316,27 +328,3 @@ def repo_rows(conn, now):
     facts = gather(conn, probe, now)
     superseded = merge_queue.superseded_fn(rows)
     return [codestage.repo_stage(rf, rows, now, superseded) for rf in facts.values()]
-
-
-def earlier(conn, today_ids, now):
-    """「전에 끝남 · 아직 못 씀」(R22) — 오늘 묶음(`today_ids`)에 없는 이슈 가운데 7일 안 머지가 끝 단계 전인 것,
-    `[(이슈 id, Stage)]` 를 그 이슈의 가장 늦은 머지 요청 id 내림차순으로. 상한 없음(자르기는 그림 몫)."""
-    today_ids = {int(i) for i in today_ids}
-    rows = tracker.merge_reqs(conn)
-    since = (now - _dt.timedelta(days=codestage.EARLIER_DAYS)).strftime(ISO)
-    last_merge = {}
-    for r in rows:
-        iid = int(r["issue_id"])
-        if r.get("state") == "merged" and (r.get("updated") or "") >= since and iid not in today_ids:
-            last_merge[iid] = max(last_merge.get(iid, 0), int(r["id"]))
-    if not last_merge:
-        return []
-    by = _by_issue(r for r in rows if int(r["issue_id"]) in last_merge)
-    facts = gather(conn, [r for iid in last_merge for r in by.get(iid, ())], now, only_requested=True)
-    metas, hand = _metas(conn, list(last_merge))
-    out = []
-    for iid in sorted(last_merge, key=lambda i: -last_merge[i]):
-        st = codestage.issue_stage(metas[iid], by.get(iid, []), facts, now, handoff=hand.get(iid, ""))
-        if st["k"] not in ("ok", "none"):
-            out.append((iid, st))
-    return out

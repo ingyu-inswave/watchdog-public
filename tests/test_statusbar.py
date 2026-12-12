@@ -22,6 +22,7 @@ import merge_worker
 import notify
 import permask
 import plugin_registry
+import relayproto
 import sessionlist
 import settings_page
 import statusbar as sb
@@ -33,7 +34,7 @@ NOW = dt.datetime.now().replace(microsecond=0)
 TS = NOW.timestamp()
 GB = 1 << 30
 EVIL = '<img src=x onerror=1>"&'
-KEYS = ["dec", "turn", "perm", "sink", "merge", "sess", "batch", "acct", "infra", "conn", "cpu", "load", "temp", "mem", "disk"]
+KEYS = ["scope", "dec", "turn", "perm", "sink", "sec", "merge", "sess", "batch", "acct", "infra", "conn", "ver", "cpu", "load", "temp", "mem", "disk"]
 
 
 def iso(d=NOW, **back):
@@ -58,8 +59,8 @@ class Box:
         self.asked = 0
         self.v = {"at": TS, "cores": 4, "cpu": 12.0, "core_pct": [10.0, 95.0, 0.0, None], "cpu_hist": [None, 5.0, 95.0, 12.0],
                   "load": (1.5, 2.0, 2.5), "temp": {"now": 60.0, "high": 80.0},
-                  "mem": {"used": 48 * GB, "total": 64 * GB, "free": 16 * GB},
-                  "disk": {"path": "/", "pct": 62, "used": 600 * GB, "size": 1800 * GB, "avail": 900 * GB},
+                  "mem": {"used": 48 * GB, "total": 64 * GB, "free": 16 * GB, "swap_used": 20 * GB, "swap_total": 80 * GB},
+                  "disk": [{"path": "/", "pct": 62, "used": 600 * GB, "size": 1800 * GB, "avail": 900 * GB}],
                   "net": [{"dev": "eno1", "rx": 2048.0 * 1024, "tx": 1024.0, "rx_hist": [None, 2048.0 * 1024], "tx_hist": [None, 1024.0]}],
                   "procs": {"state": "off", "by_cpu": []}, **over}
 
@@ -87,6 +88,9 @@ def _quiet(monkeypatch):
     monkeypatch.setattr(teamapi, "url", lambda: "")
     monkeypatch.setattr(sessionlist, "_LIVE_N", (None, None))
     monkeypatch.setattr(sb, "_STAGE_MEMO", (None, {}))
+    monkeypatch.setattr(sb, "_VER_MEMO", (None, None))
+    monkeypatch.setattr(sb, "_VER_FAIL", [None, 0.0])
+    monkeypatch.setattr(config, "DEPLOY_DIR", "")          # 배포 자리 없음 — 「버전」 칸은 「모름」(라이브 배포 사본을 읽지 않는다)
     tracker.connect().close()
 
 
@@ -142,7 +146,8 @@ def test_infra_screen_reads_the_same_disk_limit():
 
 def test_reply_shape_and_quiet_console():
     got = board().reply()
-    assert list(got) == ["at", "line", "pane"] and got["at"] == TS and got["pane"] is None
+    assert list(got) == ["at", "line", "asks", "turns", "pane"] and got["at"] == TS and got["asks"] == [] and got["pane"] is None
+    assert got["turns"] == {}
     assert list(got["line"]) == KEYS
     ln = got["line"]
     assert [k for k in KEYS if not ln[k]] == ["sink", "acct", "infra", "conn"]          # 플러그인도 팀도 없는 콘솔
@@ -151,6 +156,290 @@ def test_reply_shape_and_quiet_console():
     assert "sb-calm" in cls(ln["merge"]) and "쉼" in text(ln["merge"])
     assert "sb-calm" in cls(ln["batch"]) and "sb-calm" in cls(ln["temp"]) and "sb-calm" in cls(ln["mem"])
     assert "sb-calm" not in cls(ln["cpu"]) + cls(ln["load"]) + cls(ln["disk"])        # 좁아져도 남는 타워 칸
+
+
+def test_reply_asks_follow_the_decision_tally():
+    """탭의 「답할 것」(이슈 #20088) — 「결정」 칸과 같은 셈의 이슈 번호다. 4초 안에는 줄과 같은 답이고 판을 물어도 같다."""
+    clock, tally = Clock(), [mc.Tally(8, [_dec(1, 5)], perms=1, iids=[3, 5, 9])]
+    b = board(clock=clock, menu=lambda: {mc.DECISIONS: tally[0], mc.ISSUES: mc.Tally(0)})
+    got = b.reply()
+    assert got["asks"] == [3, 5, 9] and '<b class="sb-big">7</b>' in got["line"]["dec"]
+    tally[0] = mc.Tally(0)
+    assert b.reply("me")["asks"] == [3, 5, 9]
+    clock.t += 4
+    assert b.reply()["asks"] == []
+
+
+def test_reply_asks_none_when_decisions_fail():
+    """못 읽은 것을 「답할 것 없음」으로 말하지 않는다 — 셸은 앞 값을 둔다."""
+    def boom():
+        raise RuntimeError("x")
+    for m in (menu(None), menu(...), None, boom):        # 60초 넘게 못 셌다 · 아직 못 셌다 · 손잡이 없음 · 손잡이가 던진다
+        assert board(menu=m).reply()["asks"] is None
+
+
+# ── 대화 신호 turns(이슈 #20156 판 2) ─────────────────────────────────────────
+
+@pytest.mark.parametrize("kind, want", [
+    ("busy", "run"), ("shell", "run"), ("waking", "run"), ("relay", "run"),
+    ("card", "halt"), ("perm", "halt"), ("perm_term", "halt"), ("wait", "halt"), ("ask", "halt"), ("held", "halt"), ("limit", "halt"),
+    ("idle", "wait"), ("merge", "wait"), ("push", "wait"), ("unknown", "wait"), ("loading", "wait"), ("무슨 낱말", "wait"), ("", "wait"),
+    ("gone", "end"), ("new", "end")])
+def test_turn_state_words(kind, want):
+    """머리 상태(`transcript.now_line` 의 kind — 대화 면과 같은 값)를 네 낱말로 — 모르는 종류는 쉬는 쪽이다."""
+    assert sb.turn_state(kind) == want
+
+
+def _row(kind, **kw):
+    return {"type": kind, "timestamp": "2026-12-10T00:00:00Z", **kw}
+
+
+def _say(text):
+    return _row("assistant", message={"content": [{"type": "text", "text": text}]})
+
+
+def _use(name="Bash"):
+    return _row("assistant", message={"content": [{"type": "tool_use", "id": "t", "name": name, "input": {}}]})
+
+
+def _result():
+    return _row("user", message={"content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}, toolUseResult={})
+
+
+def _human(text, **kw):
+    return _row("user", message={"content": text}, **kw)
+
+
+def test_talk_lines_counts_what_the_talk_face_draws():
+    """사람 글 하나·답 글 하나·이어진 도구 한 묶음이 각각 한 줄이다. 도구 묶음은 글이 나오면 끝난다."""
+    rows = [_human("시작"), _use(), _result(), _use("Read"), _result(), _say("됐다"), _use(), _result()]
+    assert sb.talk_lines(rows, False) == (4, True)
+    assert sb.talk_lines([_use(), _result()], True) == (0, True)          # 앞 조각에서 이어진 도구 묶음이다
+    assert sb.talk_lines([_say("끝"), _use()], True) == (2, True)         # 글이 묶음을 끊어 새 묶음이 선다
+    assert sb.talk_lines([_use(), _say("글"), _use()], False) == (3, True)
+
+
+def test_talk_lines_skips_what_is_not_a_line():
+    rows = [_human("메타", isMeta=True), _human("   "), _result(), _say("  "), _row("attachment", attachment={"type": "queued_command"}),
+            _row("system"), _row("assistant", isSidechain=True, message={"content": [{"type": "text", "text": "곁가지"}]}), "깨진 줄"]
+    assert sb.talk_lines(rows, False) == (0, False)
+    assert sb.talk_lines([_human("글"), _say("답")], True) == (2, False)
+
+
+def _append(path, rows):
+    with open(path, "a", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def test_turns_counts_only_changed_transcripts(monkeypatch, tmp_path):
+    """같은 기록은 다시 읽지 않고, 늘어난 뒤쪽만 읽어 더한다. 반쯤 쓰인 마지막 줄은 다음에 읽는다. 줄었거나 자리가 바뀌면 처음부터 센다."""
+    calls = []
+    real = sb.talk_lines
+    monkeypatch.setattr(sb, "talk_lines", lambda rows, last: calls.append(len(rows)) or real(rows, last))
+    f, memo = str(tmp_path / "a.jsonl"), {}
+    _append(f, [_human("하나"), _use(), _result()])
+    assert sb._count_of(memo, "s1", f) == 2 and calls == [3]
+    assert sb._count_of(memo, "s1", f) == 2 and calls == [3]            # 안 바뀌었다 — 파서를 다시 안 부른다
+    _append(f, [_use(), _say("답")])
+    assert sb._count_of(memo, "s1", f) == 3 and calls == [3, 2]         # 뒤쪽 둘만 읽었다 — 이어진 도구 묶음은 더하지 않는다
+    with open(f, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(_say("반쪽"), ensure_ascii=False)[:20])      # 줄바꿈 없이 쓰다 만 줄
+    assert sb._count_of(memo, "s1", f) == 3 and calls == [3, 2]
+    with open(f, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(_say("반쪽"), ensure_ascii=False)[20:] + "\n")
+    assert sb._count_of(memo, "s1", f) == 4 and calls == [3, 2, 1]
+    g = str(tmp_path / "b.jsonl")
+    _append(g, [_human("작다")])
+    assert sb._count_of(memo, "s1", g) == 1                              # 자리가 바뀌었다 — 처음부터
+    open(g, "w").close()
+    assert sb._count_of(memo, "s1", g) == 0                              # 줄었다 — 처음부터
+
+
+def test_count_of_missing_file_is_zero(tmp_path):
+    assert sb._count_of({}, "s1", str(tmp_path / "없다.jsonl")) == 0
+
+
+class _Reg:
+    """등록부 한 줄을 흉내 — `sessguard.registry_rows` 의 꼴."""
+
+    def __init__(self, sid, bg, status):
+        self.row = {"sid": sid, "bg": bg, "pid": 1, "status": status, "status_at": 0, "waiting_for": "", "started_at": 0, "sock": "",
+                    "cwd": "", "kind": "bg", "spare": False}
+
+
+SID_A, SID_B = "aaaaaaaa-1111-4222-8333-444444444444", "bbbbbbbb-1111-4222-8333-444444444444"
+
+
+def test_turns_for_issues_with_live_sessions(monkeypatch, conn, tmp_path):
+    """산 세션이 붙은 이슈만 싣는다 — 상태는 머리 상태에서, 줄 수는 받는 세션의 기록에서. 산 세션이 없는 이슈는 답에 없다."""
+    a, b, c = (tracker.create(conn, t, size="S") for t in ("가", "나", "다"))
+    tracker.add_session(conn, a, "t-a", claude_sid=SID_A, bg_id=SID_A[:8])
+    tracker.add_session(conn, b, "t-b", claude_sid=SID_B, bg_id=SID_B[:8])
+    path = tmp_path / f"{SID_A}.jsonl"
+    _append(path, [_human("시작"), _say("답")])
+    reg = [_Reg(SID_A, SID_A[:8], "waiting").row]                       # 가 — 권한 요청 기다림, 나 는 산 행이 없다
+    monkeypatch.setattr(sb.sessguard, "registry_rows", lambda **k: reg)
+    monkeypatch.setattr(sb.transcript, "path_for", lambda sid: str(path) if sid == SID_A else None)
+    got = sb._turns(conn, NOW, {}, {})
+    assert list(got) == [a] and got[a]["sid"] == SID_A[:8] and got[a]["n"] == 2
+    assert got[a]["state"] == "halt"
+    assert c not in got and b not in got
+
+
+def _two_live(monkeypatch, conn, tmp_path):
+    """산 세션이 붙은 이슈 둘(가·나) — 둘 다 쉬는 중이고 기록에 글이 둘씩 있다. (가, 나) 번호를 돌려준다."""
+    a, b = (tracker.create(conn, t, size="S") for t in ("가", "나"))
+    paths = {}
+    for iid, sid in ((a, SID_A), (b, SID_B)):
+        tracker.add_session(conn, iid, f"t-{iid}", claude_sid=sid, bg_id=sid[:8])
+        paths[sid] = str(tmp_path / f"{sid}.jsonl")
+        _append(paths[sid], [_human("시작"), _say("답")])
+    reg = [_Reg(sid, sid[:8], "idle").row for sid in paths]
+    monkeypatch.setattr(sb.sessguard, "registry_rows", lambda **k: reg)
+    monkeypatch.setattr(sb.transcript, "path_for", lambda sid: paths.get(sid))
+    return a, b
+
+
+def _break_count(monkeypatch, bad):
+    """`bad` 에 든 기록 자리를 셀 때 던지게 덧댄다 — 줄 수 세기가 깨진 기록 하나를 만난 것."""
+    real = sb._count_of
+
+    def count(memo, sid, path):
+        if path in bad:
+            raise ValueError("깨진 기록")
+        return real(memo, sid, path)
+    monkeypatch.setattr(sb, "_count_of", count)
+
+
+def test_one_failing_issue_keeps_its_last_value_and_the_others(monkeypatch, conn, tmp_path):
+    """이슈 하나의 셈이 던져도 다른 이슈는 그대로 서고, 그 이슈는 앞 짓기의 값을 싣는다 — 빼면 셸이 「산 세션 없음」으로 읽는다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    memo = {}
+    first = sb._turns(conn, NOW, memo, {})
+    assert sorted(first) == [a, b] and first[a]["n"] == first[b]["n"] == 2 and memo["failed"] == {}
+    _append(str(tmp_path / f"{SID_A}.jsonl"), [_say("셋")])                 # 가 는 늘고 나 는 깨진다
+    _append(str(tmp_path / f"{SID_B}.jsonl"), [_say("셋")])
+    bad = {str(tmp_path / f"{SID_B}.jsonl")}
+    _break_count(monkeypatch, bad)
+    got = sb._turns(conn, NOW, memo, {})
+    assert got[a]["n"] == 3                                                  # 다른 이슈는 새 값
+    assert got[b] == first[b] and set(memo["failed"]) == {b} and "깨진 기록" in memo["failed"][b]
+    bad.clear()                                                              # 다시 나으면 새 값, 실패 기록은 비운다
+    healed = sb._turns(conn, NOW, memo, {})
+    assert healed[b]["n"] == 3 and memo["failed"] == {}
+
+
+def test_failing_issue_without_a_previous_value_is_omitted(monkeypatch, conn, tmp_path):
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    _break_count(monkeypatch, {str(tmp_path / f"{SID_B}.jsonl")})
+    memo = {}
+    got = sb._turns(conn, NOW, memo, {})
+    assert list(got) == [a] and set(memo["failed"]) == {b}
+
+
+def test_failing_issue_is_told_once_and_cleared_when_it_recovers(monkeypatch, conn, tmp_path, capsys):
+    """까닭은 이슈마다 한 번만 적고(5초마다 짓는다), 그 이슈가 다시 서면 적은 기억을 지워 다음 실패는 또 적는다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    bad = {str(tmp_path / f"{SID_B}.jsonl")}
+    _break_count(monkeypatch, bad)
+    clock = Clock()
+    br = board(clock=clock, connect=tracker.connect)
+    for _ in range(2):
+        got = br.reply()["turns"]
+        clock.t += 5
+    assert list(got) == [str(a)]                                             # 통째 null 이 아니다
+    err = capsys.readouterr().err
+    assert err.count(f"[statusbar] turns.{b}: ValueError: 깨진 기록") == 1 and "[statusbar] turns:" not in err
+    healed = set(bad)
+    bad.clear()
+    assert sorted(br.reply()["turns"]) == [str(a), str(b)] and f"turns.{b}" not in br._told
+    bad.update(healed)
+    clock.t += 5
+    br.reply()
+    assert capsys.readouterr().err.count(f"turns.{b}:") == 1                  # 다시 깨지면 다시 적는다
+
+
+def test_talk_lines_survives_a_malformed_row_only_per_issue(monkeypatch, conn, tmp_path):
+    """깨진 행(`message` 가 글) — 셈이 던져도 그 이슈만 접고 오프셋은 안 나아간다. 나머지 이슈는 선다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    _append(str(tmp_path / f"{SID_B}.jsonl"), [_row("user", message="글")])
+    memo = {}
+    got = sb._turns(conn, NOW, memo, {})
+    assert a in got and b not in got and "AttributeError" in memo["failed"][b]
+
+
+def _registry(monkeypatch, rows, broken=()):
+    """등록부를 갈아 끼운다 — `rows` 는 산 행 목록(바꾸면 다음 짓기에 보인다), `broken` 은 그 조회가 건너뛴 깨진 파일 이름."""
+    def read(read_start=None, broken=None):
+        if broken is not None:
+            broken.extend(bad)
+        return list(rows)
+    bad = list(broken)
+    monkeypatch.setattr(sb.sessguard, "registry_rows", read)
+
+
+def test_broken_registry_file_is_unknown_not_gone(monkeypatch, conn, tmp_path):
+    """등록부 파일이 쓰는 중·사라짐으로 깨져 그 세션 행이 빠졌으면 「끝났다」가 아니라 「모른다」다 — 앞 짓기의 값을 그대로 싣는다
+    (`sessionchat._after_claim` 과 같은 갈래, 이슈 #1159). 빼면 셸이 `end` 로 읽고, 다음 짓기가 같은 값을 내면 사유가 안 갈린다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    memo = {}
+    first = sb._turns(conn, NOW, memo, {})
+    rows = [_Reg(SID_A, SID_A[:8], "idle").row]                              # 나 의 등록부 파일이 깨졌다
+    _registry(monkeypatch, rows, broken=[f"{SID_B}.json"])
+    got = sb._turns(conn, NOW, memo, {})
+    assert got[b] == first[b] and got[a] == first[a]
+    assert SID_B in memo["count"]                                            # 깨진 짓기 뒤에도 줄 수 기억이 남는다
+    _append(str(tmp_path / f"{SID_B}.jsonl"), [_say("셋")])                 # 다시 읽히면 새 값 — 줄 수 기억도 살아 있다
+    rows.append(_Reg(SID_B, SID_B[:8], "idle").row)
+    _registry(monkeypatch, rows)
+    healed = sb._turns(conn, NOW, memo, {})
+    assert healed[b]["n"] == 3
+
+
+def test_ended_session_drops_out_when_nothing_is_broken(monkeypatch, conn, tmp_path):
+    """행이 빠졌고 깨진 파일이 없으면 정말 끝난 것 — 그 이슈를 빼 셸이 「세션이 끝났다」로 읽는다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    memo = {}
+    sb._turns(conn, NOW, memo, {})
+    _registry(monkeypatch, [_Reg(SID_A, SID_A[:8], "idle").row])
+    got = sb._turns(conn, NOW, memo, {})
+    assert list(got) == [a] and b not in memo["last"]
+
+
+def test_turns_empty_when_nothing_lives(monkeypatch, conn):
+    monkeypatch.setattr(sb.sessguard, "registry_rows", lambda **k: [])
+    assert sb._turns(conn, NOW, {}, {}) == {}
+
+
+def test_reply_turns_follow_the_gather_and_keys_are_text(monkeypatch):
+    got = {7: {"sid": "abcd1234", "state": "run", "n": 3}}
+    monkeypatch.setattr(sb, "_turns", lambda conn, now, memo, agents=None: got)
+    assert board().reply()["turns"] == {"7": {"sid": "abcd1234", "state": "run", "n": 3}}
+
+
+def test_reply_turns_none_when_gather_fails(monkeypatch, capsys):
+    """못 지은 것을 「대화 신호 없음」으로 말하지 않는다 — 셸은 앞 값을 둔다. 까닭은 한 번만 적는다."""
+    monkeypatch.setattr(sb, "_turns", lambda conn, now, memo, agents=None: sb.Fail("등록부 못 읽음"))
+    clock = Clock()
+    b = board(clock=clock)
+    assert b.reply()["turns"] is None
+    clock.t += 5
+    assert b.reply()["turns"] is None
+    assert capsys.readouterr().err.count("[statusbar] turns: 등록부 못 읽음") == 1
+
+    def boom(conn, now, memo, agents=None):
+        raise RuntimeError("x")
+    monkeypatch.setattr(sb, "_turns", boom)
+    assert board().reply()["turns"] is None
+
+
+def test_board_hands_its_agents_handle_to_the_gather(monkeypatch):
+    seen = []
+    monkeypatch.setattr(sb, "_turns", lambda conn, now, memo, agents=None: seen.append(agents) or {})
+    board(agents=lambda: {"x": 1}).reply()
+    board().reply()
+    assert seen == [{"x": 1}, None]
 
 
 def test_unknown_pane_is_null_and_only_box_asks_processes():
@@ -309,8 +598,7 @@ def test_every_focusable_in_a_pane_has_its_own_key(monkeypatch, conn):
     _slot(monkeypatch, [_acc("a1", me=True)])
     helpers.fake_infra(monkeypatch, _snap([]))
     _relay(monkeypatch, "up")
-    halt = {"key": "halt-관제소", "iid": None, "title": "관제소", "word": "멈춤", "href": "/merge"}
-    b = board(menu=menu(mc.Tally(9, [_dec(1, 5), _dec(2, 5), dict(_dec(1, 5), key="card-1")]), mc.Tally(9, [halt, _turn(1), _turn(5)])))
+    b = board(menu=menu(mc.Tally(9, [_dec(1, 5), _dec(2, 5), dict(_dec(1, 5), key="card-1")]), mc.Tally(9, [_turn(1), _turn(5)])))
     for p in sb.BOXES:
         t = _Tags()
         t.feed(b.reply(p)["pane"]["html"])
@@ -546,10 +834,16 @@ def test_permission_cell_and_box(conn):
     b = board()
     got = b.reply("me")
     h = got["line"]["perm"]
-    assert cls(h) == ["sb-c", "sb-hand", "sb-keep"] and '<b class="sb-big">7</b>' in h and 'href="/todos"' in h
+    assert cls(h) == ["sb-c", "sb-hand", "sb-keep"] and '<b class="sb-big">7</b>' in h and 'href="/decisions"' in h
     p = got["pane"]["html"]
     assert "echo 명령0" in p and "echo 명령4" in p and "echo 명령5" not in p and "외 2건" in text(p)
     assert "20분째" in text(p)
+
+
+def test_permission_requests_are_not_in_the_decision_cell(conn):
+    """메뉴의 결정 수는 권한 요청까지 세지만 이 줄에서는 옆 칸이 센다(이슈 #20151)."""
+    got = {mc.DECISIONS: mc.Tally(3, [], 2), mc.ISSUES: mc.Tally(0)}
+    assert sb._tally(got, mc.DECISIONS) == mc.Tally(1, [])
 
 
 def test_permission_row_opens_the_approval_screen(conn, monkeypatch):
@@ -588,15 +882,14 @@ def test_decision_cell_and_box():
 
 
 def test_turn_cell_and_box():
-    halt = {"key": "halt-관제소", "iid": None, "title": "관제소", "word": "멈춤", "href": "/merge?repo=watchdog"}
     free = {"key": "bg-aaaaaaaa", "iid": None, "title": "이슈 없는 물음", "word": "단계 모름 · 물음", "href": "/sessions?s=aaaaaaaa"}
-    got = board(menu=menu(turn=mc.Tally(7, [halt, _turn(12, "사진 옮기기"), free]))).reply("me")
+    got = board(menu=menu(turn=mc.Tally(6, [_turn(12, "사진 옮기기"), free]))).reply("me")
     h = got["line"]["turn"]
-    assert cls(h) == ["sb-c", "sb-hand", "sb-keep"] and '<b class="sb-big">7</b>' in h and 'href="/issues"' in h
-    assert "내 차례 7건 — 관제소 멈춤 · #12 사진 옮기기 · 이슈 없는 물음 외 4건" in h
-    box = _boxes(got["pane"]["html"])["내 차례 7"]
-    assert text(box) == "내 차례 7 관제소 멈춤 #12 사진 옮기기 구현 · 물음 3분째 이슈 없는 물음 단계 모름 · 물음 외 4건 모두 보기"
-    assert 'href="/merge?repo=watchdog">관제소</a><i class="sb-mk sb-dg"></i>' in box and 'data-k="me.turn.issue-12" href="/issues/12"' in box
+    assert cls(h) == ["sb-c", "sb-hand", "sb-keep"] and '<b class="sb-big">6</b>' in h and 'href="/issues"' in h
+    assert "내 차례 6건 — #12 사진 옮기기 · 이슈 없는 물음 외 4건" in h
+    box = _boxes(got["pane"]["html"])["내 차례 6"]
+    assert text(box) == "내 차례 6 #12 사진 옮기기 구현 · 물음 3분째 이슈 없는 물음 단계 모름 · 물음 외 4건 모두 보기"
+    assert 'data-k="me.turn.issue-12" href="/issues/12"' in box
 
 
 @pytest.mark.parametrize("handle, word, why", [
@@ -621,7 +914,8 @@ def test_numbers_are_the_menu_numbers_and_follow_an_answer(conn, monkeypatch):
         issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, ln), ln)
     conn.commit()
     monkeypatch.setattr(console, "_PREBUILD", None)
-    monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
+    asks = [{"iid": i, "bg": f"{i:08d}", "group": "wait", "kind": "ask", "title": "t", "wait_min": 3} for i in (a, b)]      # 물음이 함께 있어 두 칸에 선다
+    monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([dict(x) for x in asks], [], 0), ""))
     c, seq = console.menu_counter(), [0]
     bd = board(menu=c.view, seq=lambda: seq[0])
     got = bd.reply()["line"]
@@ -636,6 +930,43 @@ def test_numbers_are_the_menu_numbers_and_follow_an_answer(conn, monkeypatch):
     boxes = _boxes(got["pane"]["html"])
     assert "결정 대기 1" in boxes and "내 차례 2" in boxes
     assert "첫 " not in boxes["결정 대기 1"] and "첫 &lt;이슈&gt;" in boxes["내 차례 2"]
+
+
+# ── 조수(이슈 #20111 판 3, 시안 결정 57) ─────────────────────────────────────────
+
+def _sec_board(monkeypatch, **over):
+    v = {"at": TS, "name": "조수", "sec": {"id": 7, "word": "쉬는 중", "since": None, "tail": "", "url": "/secretary/7"},
+         "temps": [], "see": 0, "full": False, "busy": False, **over}
+    monkeypatch.setattr(sb, "_sec", lambda conn, now: v)
+    return line()["sec"]
+
+
+def test_secretary_cell_three_shapes(monkeypatch):
+    """쉬면 이름만, 작업 중이면 초록 점과 낱말, 볼 것이 있으면 채운 칸과 수(볼 것이 작업 중을 이긴다). 임시 조수가 있으면 위로
+    펴지는 화살표. 링크는 `/secretary` 이고 `data-sec` 를 단다."""
+    rest = _sec_board(monkeypatch)
+    assert cls(rest) == ["sb-c"] and text(rest) == "조수" and 'data-sec role="button" href="/secretary"' in rest
+    assert 'aria-label="조수"' in rest and "expand_less" not in rest and "mk ok" not in rest
+    busy = _sec_board(monkeypatch, busy=True)
+    assert '<i class="mk ok" aria-hidden="true"></i>' in busy and text(busy) == "조수 작업 중"
+    assert 'class="sb-sub sb-sw">작업 중<' in busy and 'aria-label="조수 — 작업 중"' in busy
+    see = _sec_board(monkeypatch, busy=True, see=2, temps=[{"id": 9}])
+    assert cls(see) == ["sb-c", "sb-hand", "sb-keep"] and '<b class="sb-big">2</b>' in see and "mk ok" not in see
+    assert '<span class="msr" aria-hidden="true">expand_less</span>' in see
+    assert 'aria-label="조수 — 볼 것 2 · 대화 고르기"' in see
+
+
+def test_secretary_cell_from_the_real_board(conn):
+    """조수 이슈가 없는 콘솔 — 칸은 이름만으로 선다."""
+    assert text(line()["sec"]) == "조수"
+
+
+def test_secretary_cell_word_drops_first_when_narrow():
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "statusbar.css"),
+              encoding="utf-8") as f:
+        css = f.read()
+    assert 'footer.sb.t1 [data-c="sec"] .sb-sw{display:none}' in css
+    assert not re.search(r'\[data-c="sec"\][^{]*\.sb-lb\{display:none', css)       # 이름은 끝까지 남는다
 
 
 def test_quiet_mine_pane():
@@ -660,7 +991,7 @@ def test_merge_halt_wins_and_pane_lists_every_lane(conn):
     tracker.setting_set(conn, merge_worker.halt_key("edge"), f"{iso(hours=1)} · 큐 7 #3 b {merge_worker.GATE_HALT} — 빨강 둘")
     got = board().reply("ops")
     h = got["line"]["merge"]
-    assert cls(h) == ["sb-c", "sb-stop"] and text(h) == "머지 멈춤" and "빨강 둘" in h
+    assert cls(h) == ["sb-c", "sb-stop"] and text(h) == "머지 · EdgeSquare 줄 정지" and "빨강 둘" in h      # 판단 79(이슈 #20179 판 4)
     t = text(got["pane"]["html"])
     assert re.search(r"EdgeSquare 멈춤 게이트 실패 \S* ?\d\d:\d\d 대기 2", t), t
     for k in config.MERGE_REPOS:
@@ -686,6 +1017,138 @@ def test_merge_running_shows_step_and_reads_bands_only_then(conn, monkeypatch):
     tracker.merge_stage_put(conn, rid, "pytest", seq=1, lane=0, started_at=iso(minutes=1), result="run")
     clock.t += 5
     assert "pytest" in b.reply("ops")["pane"]["html"] and len(calls) == 2
+
+
+def _halt(conn, *keys):
+    for k in keys:
+        tracker.setting_set(conn, merge_worker.halt_key(k), f"{iso(hours=1)} · 큐 7 #3 b {merge_worker.GATE_HALT} — 빨강")
+    conn.commit()
+
+
+def test_merge_fresh_memory_is_not_reset_by_another_scope():
+    """시각을 못 읽은 줄 정지는 처음 본 때로 잰다 — 다른 범위(그 줄이 빠진 칸)를 그려도 그 기억을 지우지 않는다. 안 그러면 범위가 다른 두
+    기기가 번갈아 물을 때마다 「막 켜짐」으로 되살아난다(작업 3 리뷰 Minor 2)."""
+    clock, fail = Clock(), sb.Fail("x")
+    fresh = sb.Fresh(clock)
+    lane = {"key": "edge", "repo": "EdgeSquare", "halt": None, "run": None, "wait": 0}
+    other = {"key": "claude", "repo": "claude-home", "halt": None, "run": None, "wait": 0}
+
+    def drew(scope, halt):
+        vals = {"dec": fail, "turn": fail, "perm": fail, "merge": [{**lane, "halt": halt}, other]}
+        return "sb-fresh" in cls(sb._c_merge(sb._narrow(vals, scope)["merge"], None, fresh))
+    halt = {"why": "gate", "at": "", "text": "빨강"}
+    assert drew("edge", None) is False              # 칸을 한 번 본다 — 그 뒤에 켜진 것만 새것이다
+    assert drew("edge", halt) is True
+    clock.t += sb.FRESH_S + 1
+    assert drew("claude", halt) is False            # 그 줄이 없는 범위
+    assert drew("edge", halt) is False              # 처음 본 때를 기억한다
+    assert drew(None, halt) is False
+
+
+def test_merge_halt_mark_stands_wherever_the_icon_is_gone():
+    """머지 칸은 관제소 묶음(ops)이라 아이콘이 t3 부터 빠진다(statusbar.css `footer.sb.t3 [data-g="ops"] .sb-c>.msr`) —
+    줄 정지 ■ 도 t3 부터 서야 t3~t4 에 표지 없는 정지 칸이 없다(이슈 #20179 판 4, 작업 3 리뷰 Minor 1)."""
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "statusbar.css"),
+              encoding="utf-8") as f:
+        css = f.read()
+    assert 'footer.sb.t3 [data-g="ops"] .sb-c>.msr{display:none}' in css
+    assert 'footer.sb:not(.t3) [data-c="merge"].sb-stop>.sb-mk{display:none}' in css
+
+
+def test_merge_cell_names_the_halted_lane_in_all_and_says_halt_in_a_scope(conn):
+    """판단 79 — 「전체」에서 한 줄이 서면 「머지 · <줄> 줄 정지」, 둘 이상이면 「머지 · n줄 정지」, 저장소를 고른 동안은 「머지 정지」(첫 칸이
+    범위를 말한다). 아이콘도 `report_problem` 이다. 고른 범위 밖 줄의 정지는 이 칸에 안 선다 — 첫 칸이 말한다."""
+    _req(conn, "waiting", repo="claude")
+    _halt(conn, "edge")
+    b = board()
+    h = b.reply()["line"]["merge"]
+    assert cls(h) == ["sb-c", "sb-stop"] and text(h) == "머지 · EdgeSquare 줄 정지" and ">report_problem<" in h and "account_tree" not in h
+    h = b.reply(scope="edge")["line"]["merge"]
+    assert cls(h) == ["sb-c", "sb-stop"] and text(h) == "머지 정지" and ">report_problem<" in h
+    h = b.reply(scope="claude")["line"]["merge"]
+    assert "sb-stop" not in cls(h) and text(h) == "머지 대기 1" and "EdgeSquare" not in h and ">account_tree<" in h
+    t = text(b.reply("ops", scope="claude")["pane"]["html"])
+    assert "claude-home" in t and "EdgeSquare" not in t
+    _halt(conn, "claude")
+    assert text(board().reply()["line"]["merge"]) == "머지 · 2줄 정지"
+
+
+def test_hand_cells_and_boxes_follow_the_scope():
+    """결정·내 차례 칸은 `by`·행의 `repo` 로, 권한 칸은 행의 `scope` 로 거른다. 결정 칸은 범위 몫에서 그 범위의 권한 요청(`pby`)을 뺀다.
+    그린 줄은 (접두, 범위)마다 따로 든다 — 같은 값을 다시 읽지 않는다."""
+    turns = [dict(_turn(i, f"aa {i}"), repo="aa") for i in range(1, 7)] + [dict(_turn(9, "bb 9"), repo="bb")]
+    decs = [dict(_dec(1, 1, "aa 결정"), repo="aa"), dict(_dec(2, 9, "bb 결정"), repo="bb")]
+    turn = mc.Tally(8, turns[:5] + turns[6:], by={"aa": 7, "bb": 1})
+    dec = mc.Tally(5, decs, perms=3, by={"aa": 2, "bb": 3}, pby={"aa": 1, "bb": 2})
+    b = board(menu=menu(dec, turn))
+    whole = b.reply("me")
+    assert '<b class="sb-big">8</b>' in whole["line"]["turn"] and '<b class="sb-big">2</b>' in whole["line"]["dec"]
+    assert "외 3건" in whole["line"]["turn"] and "#9 bb 9" not in whole["line"]["turn"]          # 「전체」는 앞 다섯
+    got = b.reply("me", scope="bb")
+    assert '<b class="sb-big">1</b>' in got["line"]["turn"] and "#9 bb 9" in got["line"]["turn"] and "aa 1" not in got["line"]["turn"]
+    assert '<b class="sb-big">1</b>' in got["line"]["dec"] and "bb 결정" in got["line"]["dec"] and "aa 결정" not in got["line"]["dec"]
+    boxes = _boxes(got["pane"]["html"])
+    assert "내 차례 1" in boxes and "결정 대기 1" in boxes and "aa 1" not in boxes["내 차례 1"]
+    got = b.reply("me", scope="aa")
+    assert '<b class="sb-big">7</b>' in got["line"]["turn"] and "외 2건" in got["line"]["turn"]
+    assert cls(b.reply(scope="cc")["line"]["turn"]) == ["sb-c", "sb-hand", "sb-keep", "sb-zero"]
+    b._build = lambda seq: pytest.fail("다시 읽었다")
+    assert b.reply(scope="bb")["line"] == b.reply(scope="bb")["line"] != b.reply()["line"]
+
+
+def test_permission_cell_follows_the_scope(conn, monkeypatch):
+    rows = [{"id": i, "iid": None, "scope": "aa" if i < 7 else "bb", "who": "w", "line": f"명령 {i}", "created": iso(minutes=3),
+             "path": "/sessions"} for i in range(1, 9)]
+    monkeypatch.setattr(permask, "waiting", lambda conn, now=None: [dict(r) for r in rows])
+    b = board()
+    assert '<b class="sb-big">8</b>' in b.reply()["line"]["perm"]
+    got = b.reply("me", scope="bb")
+    assert '<b class="sb-big">2</b>' in got["line"]["perm"] and "명령 7" in got["line"]["perm"] and "명령 1" not in got["line"]["perm"]
+    got = b.reply("me", scope="aa")
+    p = _boxes(got["pane"]["html"])["권한 요청 6"]
+    assert "명령 5" in p and "명령 6" not in p and "외 1건" in text(p)
+    assert "sb-zero" in cls(b.reply(scope="cc")["line"]["perm"])
+
+
+def test_scope_cell_is_first_and_says_what_follows(conn):
+    """판단 61·78 — 맨 앞 칸이 보는 저장소다. 「전체」는 이름만, 저장소를 고르면 「다른 n」(이슈·결정 두 칸의 범위 밖 몫, 판단 64)과 다른 줄의
+    문제·정지가 빨간 글로 붙는다. 툴팁이 「결정·내 차례·권한·머지 칸이 따라간다」를 말한다."""
+    assert list(sb.CELLS)[0] == "scope"
+    turn = mc.Tally(5, [], by={"edge": 2, "claude": 3}, bad=2, bad_by={"claude": 1, "edge": 1})
+    dec = mc.Tally(4, [], perms=1, by={"edge": 1, "claude": 3}, pby={"claude": 1})
+    _halt(conn, "claude")
+    b = board(menu=menu(dec, turn))
+    h = b.reply()["line"]["scope"]
+    assert text(h) == "전체" and "sb-stop" not in cls(h) and ">source<" in h
+    assert "결정·내 차례·권한·머지 칸이 따라간다" in h and 'aria-label="보는 저장소 전체' in h
+    h = b.reply(scope="edge")["line"]["scope"]
+    assert text(h) == "EdgeSquare · 다른 6 · claude-home 문제 1 · claude-home 줄 정지"
+    assert h.count('class="sb-n sb-dg"') == 2 and "결정·내 차례·권한·머지 칸이 따라간다" in h
+    h = b.reply(scope="claude")["line"]["scope"]
+    assert text(h) == "claude-home · 다른 3 · EdgeSquare 문제 1"                     # 고른 줄의 정지는 머지 칸이 말한다
+    assert text(b.reply(scope="")["line"]["scope"]) == "안 정함 · 다른 9 · EdgeSquare 문제 1 · claude-home 문제 1 · claude-home 줄 정지"
+    assert text(b.reply(scope="none")["line"]["scope"]).startswith("저장소 없음 · 다른 9")
+
+
+@pytest.mark.parametrize("handle, tail", [(menu(None, None), "· 다른 ?"), (menu(..., ...), "")])
+def test_scope_cell_never_shows_a_false_other_count(handle, tail):
+    """못 셈은 「다른 ?」(판단 75 — 판 3 의 「?」 그대로), 아직 안 셈은 아무것도 안 붙인다. 거짓 0 이 없다."""
+    h = board(menu=handle).reply(scope="edge")["line"]["scope"]
+    assert text(h) == f"EdgeSquare {tail}".strip()
+
+
+def test_route_draws_the_remembered_scope(conn, monkeypatch):
+    """라우트가 요청 쿠키의 기억한 범위로 그린다 — 잠시 보기(`?repo=`)는 따르지 않는다(판단 47)."""
+    import repos
+    from test_transfer import _raw
+    monkeypatch.setattr(config, "CONSOLE_PORT", 8097)
+    repos.add(conn, "edge", github="own/edge", base="main")
+    conn.commit()
+    monkeypatch.setattr(sb, "BOARD", board())
+    with helpers.LiveConsole() as c:
+        assert text(json.loads(c.get(sb.PATH)[1])["line"]["scope"]) == "전체"
+        code, _h, body = _raw(c, sb.PATH + "?repo=all", {"Cookie": "wd_repo_8097=edge"})
+    assert code == 200 and text(json.loads(body)["line"]["scope"]).startswith("EdgeSquare")
 
 
 # ── 세션 ──────────────────────────────────────────────────────────────────────
@@ -898,7 +1361,7 @@ def test_offsite_part(monkeypatch, state, on, want, word):
     h = line()["conn"]
     assert h == "" if want is None else (cls(h), text(h)) == (want, word)
     if want:
-        assert 'href="/settings"' in h and "사외" in text(pane("ops"))
+        assert 'href="/settings"' in h and "도메인" in text(pane("ops"))
 
 
 @pytest.mark.parametrize("kind, want, word", [("behind", ["sb-c", "sb-conn"], "연결 뒤처짐"), ("blocked", ["sb-c", "sb-conn", "sb-stop"], "연결 멈춤"),
@@ -913,7 +1376,8 @@ def test_team_version_part(monkeypatch, conn, kind, want, word):
     if want is None:
         assert h == ""
         return
-    assert (cls(h), text(h)) == (want, word) and 'href="/team"' in h
+    # 뒤처짐·멈춤은 올릴 일이라 업데이트 화면으로, 끊김은 연결 일이라 팀 화면으로(이슈 #20310)
+    assert (cls(h), text(h)) == (want, word) and f'href="{"/team" if kind == "token" else "/update"}"' in h
     assert teamver.words(st)[0] in text(got["pane"]["html"])
     tracker.setting_set(conn, "team.state", "left")
     assert line()["conn"] == ""                         # 떠난 콘솔은 서버를 더 안 불러 막힘이 풀린 것을 모른다
@@ -965,7 +1429,7 @@ def test_version_warning_does_not_swallow_the_team_line(monkeypatch, conn, over,
     assert text(h) == "연결 뒤처짐" and "sb-stop" not in cls(h)
     for words in (h, p):
         assert all(s in words for s in ("서버 API 가 바뀌었다", *says))
-    assert got["pane"]["html"].count('data-k="ops.conn.team"') == 1
+    assert got["pane"]["html"].count('data-k="ops.conn.update"') == 1 and 'data-k="ops.conn.team"' not in got["pane"]["html"]
 
 
 @pytest.mark.parametrize("kind", ["behind", "blocked", "token", "ok"])
@@ -996,19 +1460,19 @@ def test_recovery_lines_stay_under_a_worse_sync_state(monkeypatch, conn):
                         "pending": [], "outbox": 0, "pull_stuck": False, "warn": False})
     got = board().reply("ops")
     assert text(got["line"]["conn"]) == "연결 연결 거절"
-    assert re.search(r"서버 API 가 바뀌었다.*?<code[^>]*>[^<]*bin/install</code>", got["pane"]["html"])
+    assert re.search(r"서버 API 가 바뀌었다.*?<code[^>]*>[^<]*bin/install --update</code>", got["pane"]["html"])
 
 
 def test_one_unreadable_link_leaves_the_other_warning(monkeypatch, conn, capsys):
-    """팀과 사외는 따로 못 읽는다 — 한쪽의 예외가 다른 쪽 경고를 ○ 로 덮으면, 화면 머리의 팀 띠도 감춘 때라 말하는 곳이 없다."""
+    """팀과 도메인은 따로 못 읽는다 — 한쪽의 예외가 다른 쪽 경고를 ○ 로 덮으면, 화면 머리의 팀 띠도 감춘 때라 말하는 곳이 없다."""
     monkeypatch.setattr(teamapi, "url", lambda: "https://team.example")
     tracker.setting_set(conn, teamver.KEY, json.dumps({"state": "blocked", "since": iso(hours=2), "server": "99.9"}))
     monkeypatch.setattr(settings_page, "relay_state", lambda: 1 / 0)
     b = board()
     got = b.reply("ops")
     h, p = got["line"]["conn"], text(got["pane"]["html"])
-    assert (cls(h), text(h)) == (["sb-c", "sb-conn", "sb-stop"], "연결 멈춤") and "사외 길 — 못 읽음: division by zero" in h
-    assert "팀 팀 이슈 맞추기가 멈췄다" in p and "사외 못 읽음 — division by zero" in p
+    assert (cls(h), text(h)) == (["sb-c", "sb-conn", "sb-stop"], "연결 멈춤") and "도메인으로 열기 — 못 읽음: division by zero" in h
+    assert "팀 팀 이슈 맞추기가 멈췄다" in p and "도메인 못 읽음 — division by zero" in p
     b._kept = None
     b.reply()
     assert capsys.readouterr().err.count("division by zero") == 1                    # 한쪽만 못 읽어도 저널에 한 번 적는다
@@ -1017,7 +1481,7 @@ def test_one_unreadable_link_leaves_the_other_warning(monkeypatch, conn, capsys)
     monkeypatch.setattr(teamver, "state", lambda conn: {}["x"])
     got = board().reply("ops")
     h, p = got["line"]["conn"], text(got["pane"]["html"])
-    assert (cls(h), text(h)) == (["sb-c", "sb-conn", "sb-stop"], "연결 끊김") and "팀 못 읽음" in p and "사외 " + settings_page.RELAY_STATE_WORDS["down"].partition(" — ")[0] in p
+    assert (cls(h), text(h)) == (["sb-c", "sb-conn", "sb-stop"], "연결 끊김") and "팀 못 읽음" in p and "도메인 " + settings_page.RELAY_STATE_WORDS["down"].partition(" — ")[0] in p
 
     monkeypatch.setattr(settings_page, "relay_state", lambda: 1 / 0)
     h = line()["conn"]
@@ -1051,7 +1515,7 @@ def test_worst_part_names_the_connection_cell(monkeypatch, conn):
 
 def test_box_cells_and_thresholds():
     ln = line(Box(cpu=96.4, load=(4.1, 1.0, 1.0), temp={"now": 91.0, "high": 80.0}, mem={"used": 58 * GB, "total": 64 * GB, "free": 6 * GB},
-                  disk={"path": "/", "pct": 86, "used": 1, "size": 1800 * GB, "avail": 244 * GB}))
+                  disk=[{"path": "/", "pct": 86, "used": 1, "size": 1800 * GB, "avail": 244 * GB}]))
     assert [text(ln[k]) for k in ("cpu", "load", "temp", "mem", "disk")] == ["CPU 96%", "부하 4.1", "온도 91°", "메모리 91%", "디스크 86%"]
     assert cls(ln["temp"]) == ["sb-c", "sb-stop"] and "sb-mk sb-dg" in ln["temp"]
     assert all("sb-mk sb-wr" in ln[k] and "sb-stop" not in cls(ln[k]) for k in ("cpu", "load", "mem", "disk"))
@@ -1068,11 +1532,62 @@ def test_box_pane():
     box = Box(procs={"state": "ready", "by_cpu": [{"name": "pytest", "n": 18, "cpu": 1140.4, "rss": 8 * GB}, {"name": "qemu", "n": 1, "cpu": 3.0, "rss": GB}]})
     t = text(pane("box", box))
     assert "CPU · 4코어" in t and "1.5 / 4 2.0 2.5" in t and "60° / 80" in t
-    assert "메모리 48.0G / 64.0G" in t and "남음 16.0G" in t and "62% 900G 남음" in t
+    assert "메모리 48.0G / 64.0G" in t and "남음 16.0G" in t and "swap 20.0G / 80.0G" in t and "62% 900G 남음" in t
     assert "받음 2.0M" in t and "보냄 1.0K" in t
     assert "pytest ×18 1140% 8.0G qemu 3% 1.0G" in t
-    assert "90% 이상 1 / 4" in t and pane("box", box).count('style="--v:') >= 4
+    assert "코어 90% 넘은 코어 1 개 메모리" in t and pane("box", box).count('style="--v:') >= 4
+    assert "실행·대기 작업 수 평균, 1분 값이 코어 수 4 를 넘으면 주의" in t
     assert "재는 중" in text(pane("box"))                # 프로세스 순위는 물은 뒤 몇 초 걸린다
+
+
+def test_box_links_go_to_perf_tab():
+    """타워 칸과 타워 판 상자 머리는 현황의 성능 탭(`/infra`) 판으로 간다(이슈 #20163, 사용자 답 20163.4)."""
+    href = lambda h: re.search(r'href="([^"]*)"', h).group(1)       # noqa: E731
+    ln = line()
+    assert {k: href(ln[k]) for k in ("cpu", "load", "temp", "mem", "disk")} == {
+        "cpu": "/infra#cpu", "load": "/infra#cpu", "temp": "/infra#cpu", "mem": "/infra#mem", "disk": "/infra#disk"}
+    assert all("누르면 성능" in ln[k] and "누르면 현황" not in ln[k] for k in ("cpu", "load", "temp", "mem", "disk"))
+    box = Box(procs={"state": "ready", "by_cpu": [{"name": "x", "n": 1, "cpu": 1.0, "rss": GB}]})
+    heads = re.findall(r'<a class="sb-bxh" data-k="([^"]*)" href="([^"]*)"', pane("box", box))
+    assert heads == [("box.cpu", "/infra#cpu"), ("box.mem", "/infra#mem"), ("box.net", "/infra#net"), ("box.procs", "/infra#procs")]
+
+
+def test_check_links_go_to_check_tab(monkeypatch):
+    """현황 칸과 「현황 · 연결」 상자는 점검 상태를 보이니 점검 탭(`/infra/check`)으로 간다."""
+    helpers.fake_infra(monkeypatch, _snap([("dev", "high", "무응답")]))
+    got = board().reply("ops")
+    assert 'href="/infra/check"' in got["line"]["infra"]
+    assert '<a class="sb-bxh" data-k="ops.infra" href="/infra/check">' in got["pane"]["html"]
+
+
+def test_limits_has_psi():
+    assert sb.judge("psi", 10) == "warn" and sb.judge("psi", 9) == "" and sb.warn_at("psi") == 10
+
+
+def test_swap_in_cell_tip_and_pane():
+    """swap 은 메모리 칸의 풍선과 판의 메모리 상자에 선다 — swap 이 없으면 판에 「없음」(이슈 #20163)."""
+    assert "swap 20.0G / 80.0G(25%)" in line()["mem"]
+    no = {"used": 48 * GB, "total": 64 * GB, "free": 16 * GB, "swap_used": 0, "swap_total": 0}
+    assert "swap 없음" in line(Box(mem=no))["mem"] and "swap 없음" in text(pane("box", Box(mem=no)))
+    old = {"used": 48 * GB, "total": 64 * GB, "free": 16 * GB}                     # 스왑 줄이 없는 값(옛 수집기)도 그린다
+    assert "swap 없음" in text(pane("box", Box(mem=old)))
+
+
+def test_every_disk_in_pane_fullest_in_cell():
+    """디스크가 여럿이면 판은 모두, 줄 칸은 가장 찬 것 하나와 풍선의 모두(이슈 #20163)."""
+    disks = [{"path": "/", "pct": 76, "used": 1, "size": 1800 * GB, "avail": 420 * GB},
+             {"path": "/mnt/hparchive", "pct": 91, "used": 1, "size": 911 * GB, "avail": 80 * GB}]
+    box = Box(disk=disks)
+    t = text(pane("box", box))
+    assert "디스크 / 76% 420G 남음" in t and "디스크 hparchive 91% 80.0G 남음" in t and 'title="/mnt/hparchive"' in pane("box", box)
+    h = line(box)["disk"]
+    assert text(h) == "디스크 91%" and "sb-mk sb-wr" in h
+    assert "디스크 2개 — / 76%" in h and "/mnt/hparchive 91%" in h and "가장 찬 /mnt/hparchive" in h
+
+
+def test_load_tip_says_how_it_is_counted():
+    h = line()["load"]
+    assert "load average" in h and "코어 수 4 를 넘으면" in h and "1분 값 ÷ 코어 수" in h
 
 
 def test_network_sums_devices_and_lists_them():
@@ -1169,10 +1684,241 @@ def test_route_answers_json_without_an_audit_line(tmp_path, monkeypatch):
         code, body = c.get(sb.PATH + "?pane=zzz")
         assert code == 200 and json.loads(body)["pane"] is None
         c.get("/fresh")
+        helpers.log_lines(str(log), 1)              # 줄은 응답 뒤에 선다(이슈 #20143)
     assert [ln.split()[3] for ln in log.read_text().splitlines()] == [changes.PATH]
 
 
-def test_route_is_closed_on_the_offsite_path(relay_srv, monkeypatch):
+def test_owner_through_the_domain_gets_the_same_answer(relay_srv, monkeypatch):
+    """도메인으로 연 주인 — 직접 연 것과 같은 값이고 링크만 그 주소의 접두를 단다. 창 둘이 번갈아 물어도 서로의 링크를 안 받는다."""
+    monkeypatch.setattr(sb, "BOARD", board())
+    links = lambda got: re.findall(r'href="([^"]*)"', "".join(got["line"].values()) + got["pane"]["html"])       # noqa: E731
+    with helpers.LiveConsole() as c:
+        for key in sb.BOXES:
+            for _turn in range(2):
+                direct = json.loads(c.get(f"{sb.PATH}?pane={key}")[1])
+                code, headers, body = helpers.relay_request(relay_srv, "GET", f"{sb.PATH}?pane={key}")
+                assert code == 200 and headers["content-type"] == "application/json; charset=utf-8"
+                assert headers["cache-control"] == "no-store"
+                got = json.loads(body)
+                assert links(direct) and all(x.startswith("/") and not x.startswith(helpers.RELAY_PREFIX) for x in links(direct))
+                assert links(got) == [helpers.RELAY_PREFIX + x for x in links(direct)]
+                assert json.loads(json.dumps(got).replace(helpers.RELAY_PREFIX, "")) == direct
+
+
+def test_second_address_does_not_age_a_fresh_warning(monkeypatch):
+    """같은 값을 접두마다 한 번씩 그린다 — 두 번째로 그린 줄에서도 막 켜진 경고는 막 켜진 것이고, 값은 다시 읽지 않는다."""
+    clock = Clock()
+    b = board(clock=clock)
+    _relay(monkeypatch, "up", since=clock.t)
+    b.reply()
+    clock.t += 5
+    _relay(monkeypatch, "down", since=clock.t)
+    first = b.reply()["line"]["conn"]
+    monkeypatch.setattr(b, "_build", lambda seq: pytest.fail("다시 읽었다"))
+    try:
+        config.set_request_base(helpers.RELAY_PREFIX)
+        second = b.reply()["line"]["conn"]
+    finally:
+        config.set_request_base(None)
+    assert cls(first) == cls(second) and second != first and second.replace(helpers.RELAY_PREFIX, "") == first
+
+
+@pytest.mark.parametrize("who", [{relayproto.H_TICKET: "0123456789abcdef" * 2},
+                                 {relayproto.H_TICKET: "0123456789abcdef" * 2, relayproto.H_GUEST: "1"},
+                                 {relayproto.H_GUEST: "1"}], ids=["표", "손님의 표", "표 없는 손님"])
+def test_route_is_closed_to_tickets_and_guests(relay_srv, monkeypatch, who):
     monkeypatch.setattr(sb, "BOARD", None)
-    code, headers, body = helpers.relay_request(relay_srv, "GET", sb.PATH + "?pane=box")
+    code, headers, body = helpers.relay_request(relay_srv, "GET", sb.PATH + "?pane=box", who)
     assert code == 404 and body == b"" and "application/json" not in headers.get("content-type", "")
+
+
+# ── 「버전」 칸(이슈 #20310, 설계서 #20253 판 4 판단 26) ──────────────────────────────────────────────────
+
+import subprocess  # noqa: E402
+
+import deploymark  # noqa: E402
+import updateinfo  # noqa: E402
+
+
+def _git(repo, *args):
+    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return p.stdout.strip()
+
+
+@pytest.fixture
+def ver_home(tmp_path, monkeypatch):
+    """배포 자리·상태 폴더를 임시로 — 망과 공개 클론 git 에 닿으면 넘어진다(칸은 저장값만 읽는다)."""
+    dst = tmp_path / "deploy"
+    dst.mkdir()
+    monkeypatch.setattr(config, "DEPLOY_DIR", str(dst))
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wdhome"))
+
+    def boom(*a, **k):
+        raise AssertionError("상태 표시줄이 망·공개 클론 git 에 닿았다")
+    monkeypatch.setattr(updateinfo, "_fetch", boom)
+    monkeypatch.setattr(updateinfo, "_git", boom)
+    deploymark.reset_for_tests()
+    yield dst
+    deploymark.reset_for_tests()
+
+
+def _release(dst, n, published="2026-12-09"):
+    (dst / "release.json").write_text(json.dumps({"number": n, "compat": 1, "source": "a" * 40, "published": published}), encoding="utf-8")
+
+
+def _checked(latest, error=""):
+    updateinfo._write_check({"latest": latest, "notes": None, "at": "2026-12-11T14:22:00+09:00", "error": error,
+                             "ok_at": "" if error else "2026-12-11T14:22:00+09:00"})
+
+
+def test_version_cell_unknown_says_unknown_and_opens_the_update_screen(ver_home):
+    h = line()["ver"]
+    assert text(h) == "버전 모름" and 'href="/update"' in h and "sb-off" in h and "sb-calm" not in cls(h)
+
+
+@pytest.mark.parametrize("latest, error, want, warn", [
+    (None, "", "버전 r80", False),                          # 아직 확인 안 함
+    (80, "", "버전 r80", False),                            # 최신
+    (82, "", "버전 r80 · 새 버전 r82", True),               # 새 버전을 안다(판단 26)
+    (82, "공개 저장소에 닿지 못했다", "버전 r80 · 새 버전 r82", True),     # 닿지 못해도 마지막으로 안 최신을 그대로
+])
+def test_version_cell_public_reads_only_the_stored_check(ver_home, latest, error, want, warn):
+    _release(ver_home, 80)
+    if latest is not None or error:
+        _checked(latest, error)
+    h = line()["ver"]
+    assert text(h) == want and 'href="/update"' in h
+    assert ("sb-wr" in h) is warn
+    assert (error in h) if error else "확인 못 함" not in h
+
+
+def test_version_cell_public_new_version_is_fresh_then_old(ver_home):
+    """새 버전은 막 켜진 경고다 — 칸이 처음 볼 때 이미 있던 것은 오래된 것이고, 그 뒤 새로 안 것은 10분 동안 바탕을 갖는다."""
+    _release(ver_home, 80)
+    clock = Clock()
+    b = board(clock=clock)
+    assert "sb-fresh" not in cls(b.reply()["line"]["ver"])
+    _checked(81)
+    clock.t += 5
+    assert "sb-fresh" in cls(b.reply()["line"]["ver"])
+    clock.t += sb.FRESH_S + 5
+    assert "sb-fresh" not in cls(b.reply()["line"]["ver"])
+
+
+def test_broken_release_file_is_unknown(ver_home):
+    (ver_home / "release.json").write_text("{not json", encoding="utf-8")
+    assert text(line()["ver"]) == "버전 모름"
+
+
+@pytest.fixture
+def author(ver_home, tmp_path, monkeypatch):
+    """(A) 작성자 관제소 — 관제소가 든 저장소(시험 자리 `claude`)를 임시 git 저장소(c1 → c2 → c3)로."""
+    r = tmp_path / "repo"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "main")
+    _git(r, "config", "user.email", "t@t")
+    _git(r, "config", "user.name", "t")
+    shas = []
+    for i in range(3):
+        (r / "f.txt").write_text(f"{i}\n")
+        _git(r, "add", ".")
+        _git(r, "commit", "-q", "-m", f"c{i + 1}")
+        shas.append(_git(r, "rev-parse", "HEAD"))
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "path", str(r))
+    assert updateinfo.repo_key() == "claude"
+
+    def mark(sha, dirty=False):
+        (ver_home / "DEPLOYED_FROM").write_text(json.dumps({"sha": sha, "at": "2026-12-11T13:26:00+09:00", "dirty": dirty}), encoding="utf-8")
+    return shas, mark
+
+
+def _merged(conn, sha, branch):
+    iid = tracker.create(conn, f"이슈 {branch}", size="M")
+    rid = tracker.merge_req_create(conn, iid, branch, "초록", repo="claude", base="main")
+    tracker.merge_req_mark(conn, rid, "merged", f"{sha[:9]} 머지됨")
+    return rid
+
+
+def test_version_cell_author_counts_what_the_merge_pill_counts(conn, author):
+    (c1, c2, c3), mark = author
+    for sha, b in ((c1, "one"), (c2, "two"), (c3, "three")):
+        _merged(conn, sha, b)
+    mark(c1)
+    base = config.MERGE_REPOS["claude"].get("base") or "main"
+    h = line()["ver"]
+    pill = merge_queue.deploy_marks(tracker.merge_reqs(conn), [])["claude"]["pre"]
+    assert pill == 2
+    assert text(h) == f"버전 {base} {c1[:8]} · 배포 전 2" and "sb-wr" in h and 'href="/update"' in h
+    assert "12-11 13:26 배포" in h
+    # 양 상태 — 배포가 c3 까지 오면 수가 빠지고 sha 만 남는다(기억한 값이 아니라 새 표로 다시 잰다)
+    mark(c3, dirty=True)
+    h = line()["ver"]
+    assert text(h) == f"버전 {base} {c3[:8]}" and "sb-wr" not in h and "커밋 안 된 변경 포함" in h and "최신" in h
+
+
+def test_version_cell_author_recounts_after_a_new_merge(conn, author):
+    """머지가 하나 더 오면 열쇠가 바뀌어 다시 센다 — 같은 열쇠면 머지 요청을 다시 읽지 않는다."""
+    (c1, c2, c3), mark = author
+    _merged(conn, c2, "two")
+    mark(c1)
+    clock = Clock()
+    b = board(clock=clock)
+    assert text(b.reply()["line"]["ver"]).endswith("배포 전 1")
+    real = updateinfo.author_pending
+    calls = []
+    sb_mp = pytest.MonkeyPatch()
+    try:
+        sb_mp.setattr(updateinfo, "author_pending", lambda c, m: calls.append(1) or real(c, m))
+        clock.t += sb.KEEP_S + 1
+        assert text(b.reply()["line"]["ver"]).endswith("배포 전 1") and calls == []
+        _merged(conn, c3, "three")
+        clock.t += sb.KEEP_S + 1
+        assert text(b.reply()["line"]["ver"]).endswith("배포 전 2") and calls == [1]
+    finally:
+        sb_mp.undo()
+
+
+def test_version_cell_author_without_a_count_still_says_the_version(author, monkeypatch):
+    """배포 전 수를 못 세도(DB 를 못 열었다) 칸은 sha 를 말한다 — 「못 읽음」으로 접지 않는다."""
+    (c1, _c2, _c3), mark = author
+    mark(c1)
+    b = board(connect=lambda: (_ for _ in ()).throw(sqlite3.OperationalError("잠김")))
+    h = b.reply()["line"]["ver"]
+    assert text(h).endswith(c1[:8]) and "못 쟀다" in h and "못 읽음" not in text(h)
+
+
+def test_version_cell_author_does_not_remember_a_failed_count(conn, author, monkeypatch):
+    """배포 전 수를 못 잰 결과는 기억하지 않는다 — 60초 쉰 뒤 같은 열쇠로 다시 잰다(한때의 git 실패가 다음 머지까지 굳지 않게)."""
+    (c1, c2, _c3), mark = author
+    _merged(conn, c2, "two")
+    mark(c1)
+    real = updateinfo.author_pending
+    calls = []
+    fail = [True]
+    monkeypatch.setattr(updateinfo, "author_pending",
+                        lambda c, m: calls.append(1) or ({"merges": 0, "issues": [], "over": False, "err": True} if fail[0] else real(c, m)))
+    now = [1000.0]
+    monkeypatch.setattr(sb.time, "monotonic", lambda: now[0])
+    line()
+    assert calls == [1]
+    line()
+    assert calls == [1]                     # 60초 안 — 다시 두드리지 않는다
+    fail[0] = False
+    now[0] += 61
+    assert text(line()["ver"]).endswith("배포 전 1") and calls == [1, 1]
+
+
+def test_version_cell_reading_does_not_write(author, conn, monkeypatch):
+    (c1, c2, _c3), mark = author
+    _merged(conn, c2, "two")
+    mark(c1)
+    monkeypatch.setattr(tracker, "connect", lambda *a, **k: pytest.fail("쓰기 연결을 열었다"))
+    assert "배포 전 1" in text(line()["ver"])
+
+
+def test_version_cell_stands_in_the_ops_group_after_the_team():
+    import desk
+    ops = desk.BAR["ops"][1]
+    assert ops[-1] == "ver" and ops[-2] == "conn" and sb.CELLS["ver"][0] == "/update"
+    assert "tag" in open(os.path.join(os.path.dirname(sb.__file__), "assets", "msr-icons.txt"), encoding="utf-8").read().split()

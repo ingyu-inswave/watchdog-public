@@ -1,4 +1,4 @@
-"""대화 면 statusline 값 줄(이슈 #2301) — `statusline-command.sh` 가 남긴 입력 JSON 을 읽어(`statusline_of`) 서브에이전트 줄
+"""대화 면 statusline 값 줄(이슈 #2301) — `statusline-command.sh` 가 남긴 입력 JSON 을 읽어(`statusline_of`) 모델 줄
 자리(`.sc-subx`)에 한 줄로 그린다(`_statusline_html`). 파일 자리는 conftest 가 `WATCHDOG_STATUSLINE_DIR` 로 tmp 에 둔다."""
 import json
 import os
@@ -97,7 +97,8 @@ def test_old_panel_fragment_carries_the_line_in_the_sub_slot(tmp_path, monkeypat
         assert code == 200
         return html[html.index('class="sc-subx"'):]
     assert '<div class="sc-sl">' in sub([sd.reg(status="idle")])
-    assert "sc-sl" not in sub([])                                        # 등록부에 산 행 없음 → 종료됨
+    gone = sub([])                                                       # 등록부에 산 행 없음 → 종료됨
+    assert '<div class="sc-sl">' not in gone and "세션이 끝났다 — 마지막 값" in gone     # 까닭 줄(이슈 #20252)
 
 
 def test_both_stamps_move_with_shown_values_but_not_with_the_wall_clock(tmp_path, monkeypatch):
@@ -144,7 +145,25 @@ def test_talk_dock_carries_the_line_in_the_sub_slot(monkeypatch):
     assert '<div class="sc-sl">' in sub and "컨텍스트 42%" in sub
 
 
-def test_talk_dock_has_no_line_for_a_gone_session_or_no_file():
-    assert "sc-sl" not in _dock(_view("idle"))                # 파일 없음(다른 머신 세션)
+def test_talk_dock_says_why_for_a_gone_session_or_no_file():
+    """값이 안 서는 까닭을 한 줄로 말한다(이슈 #20252) — 줄이 통째로 비면 끝난 세션·파일 없음·고장이 똑같이 보였다."""
+    sub = _dock(_view("idle"))                                # 파일 없음(다른 머신 세션)
+    assert '<div class="sc-sl off">' in sub and sessionchat.SL_NOFILE in sub and "sl-u" not in sub
+    sub = _dock(_view("gone"))                                # 끝났고 파일도 없다
+    assert "세션이 끝났다 — 남은 값이 없다" in sub
     _put(FULL)
-    assert "sc-sl" not in _dock(_view("gone"))
+    os.utime(os.path.join(os.environ["WATCHDOG_STATUSLINE_DIR"], sessionchat.STATUSLINE_NAME.format(sid=SID)),
+             (1_000_000, 1_000_000))
+    sub = _dock(_view("gone"))
+    at = time.strftime("%m-%d %H:%M", time.localtime(1_000_000))
+    assert f"세션이 끝났다 — 마지막 값 {at}" in sub
+    # 지난 값은 흐린 글(`.sl-o`)로만 — 산 값 칸(`.sl-u`)과 「모델 바꾸기」 단추는 서지 않는다(폰 머리 「컨텍스트 N%」가 안 읽는다)
+    assert '<span class="sl-o">컨텍스트 42%</span>' in sub and "sl-u" not in sub and 'data-act="model"' not in sub
+
+
+def test_statusline_line_keeps_the_live_line_and_drops_broken_values():
+    _put(FULL)
+    assert sessionchat.statusline_line(SID, True) == sessionchat._statusline_html(FULL)
+    _put({"cost": {"total_lines_added": 0}})                  # 파일은 있는데 보일 값이 없다 → 지금처럼 걷는다
+    assert sessionchat.statusline_line(SID, True) == ""
+    assert sessionchat.statusline_line("", False) == "" and sessionchat.statusline_line("", True) == ""

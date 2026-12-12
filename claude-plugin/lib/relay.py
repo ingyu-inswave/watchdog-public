@@ -5,8 +5,7 @@ handoff 스킬 Write 모드가 `HANDOFF.md` 를 저장(`handoff-relay save`)한 
 ① 같은 cwd 에 새 bg 세션을 띄워 그 문서를 Resume 모드로 읽게 하고 ② 새 id 를
 로그(와 관제소 원장 — 이 세션이 관제소 소유일 때만)에 남기고 ③ 이 세션이 bg
 세션이면 지연 자기정지를 예약한다. 사람이 손으로 하던 "새 세션 생성 → resume
-→ 옛 세션 stop" 세 걸음이 이 명령 하나다. 팀 모드(실행기가 띄운 세션)면 ①·③ 을 관제소가 그 실행기에
-일로 넣는다(아래 「관제소」 문단).
+→ 옛 세션 stop" 세 걸음이 이 명령 하나다.
 
 승계 출처는 `~/.claude/jobs/<id8>/state.json` 이다 — `respawnFlags` 에 모델·
 권한 모드·agent 가 하네스 자신의 재시작 형식 그대로 있고(2026-09-05 실측:
@@ -29,27 +28,26 @@ blob 이 파일과 같다. 전환기라 옛 방식(브랜치가 추적 중이고
 
 **관제소(이슈 #841·#1159).** 이 명령은 관제소 DB 를 열지 않고 `config` 도 싣지 않는다 — 관제소에 닿는 길은
 `bin/relay-guard` 하나다(토큰·주소·TLS 찾기를 그 CLI 의 공용 도우미가 한다, 두 벌 두지 않는다). 둘을 묻는다.
-- 허가(`relay-guard permit <옛 id> --json`, 발사 앞): 관제소가 옛 세션이 묶인 열린 이슈(주 이슈 먼저)와 모드를
-  답한다. 남의 산 세션이 있거나 인계 중이면 거절이다. 거절이거나 물어보지 못하면 아무것도 띄우지 않는다(rc=4) —
+- 허가(`relay-guard permit <옛 id> --json`, 발사 앞): 관제소가 옛 세션이 묶인 열린 이슈(주 이슈 먼저)를
+  답한다(답의 `team` 칸은 옛 호환으로 늘 `false` 다 — 형식만 보고 쓰지 않는다). 남의 산 세션이 있거나 인계 중이면 거절이다. 거절이거나 물어보지 못하면 아무것도 띄우지 않는다(rc=4) —
   한 이슈에 산 세션은 하나다(관제소 spec 9.3). 이슈에 안 묶인 세션도 묻는다(묶였는지는 관제소만 안다).
-- 이어달리기(`relay-guard relay <주 이슈|0> …` → `POST /api/issues/<N>/relay`): 개인 모드는 이 머신에서 띄운 새
-  id 를 실어 부르고, 관제소가 원장(옛 세션이 관제소 소유일 때만 `via=handoff-relay`)·승계(묶인 열린 이슈마다
-  `inherit`)·인계 잠금·늦춘 정지(`stop` 일, 새 세션이 살아 있을 때만)를 한다. 팀 모드는 띄우지 않고 프롬프트를
-  실어 부른다 — 관제소가 옛 세션의 실행기에 `launch` 를 넣고, 떴다는 보고가 오면 `stop` 을 넣는다.
+- 이어달리기(`relay-guard relay <주 이슈|0> …` → `POST /api/issues/<N>/relay`): 이 머신에서 띄운 새 id 를 실어
+  부르고, 관제소가 원장(옛 세션이 관제소 소유일 때만 `via=handoff-relay`)·승계(묶인 열린 이슈마다
+  `inherit`)·인계 잠금·늦춘 정지(`stop` 일, 새 세션이 살아 있을 때만)를 한다.
 관제소를 못 찾는 머신(`watchdog` 명령 없음)이면 묻지 않고 혼자 이어달린다 — 그때 자기정지는 이 머신의 setsid
 예약이다(setsid 로 떼어내지 않으면 자기가 죽을 때 예약도 같이 죽는다).
 
     handoff-relay save [--cwd DIR] [-m 제목]   # HANDOFF.md 를 refs/handoff/<브랜치> 판으로 저장
     handoff-relay [--cwd DIR] [--goal 문장] [--name 이름] [--no-stop] [--dry-run]
-    handoff-relay --ledger <이슈>          # 상시 비서의 교체 — HANDOFF.md 대신 관제소의 비서 원장으로 넘긴다
+    handoff-relay --ledger <이슈>          # 조수의 교체 — HANDOFF.md 대신 관제소의 조수 원장으로 넘긴다
     handoff-relay measure [--cwd DIR]     # 인계문 작성·신선도 대조가 재는 값을 한 번에 출력
     handoff-relay check [--cwd DIR]       # 판과 지금 상태를 대조해 판정 한 줄(어긋남 0 → rc 0, 어긋남·판정 불가 → rc 1)
     handoff-relay restore <브랜치> --base <기준> [--name 새브랜치] [--cwd DIR]   # 착지한 브랜치의 판으로 새 워크트리
 
-**원장으로 넘기기(이슈 #20111).** 관제소의 상시 비서는 인계문이 이슈 본문의 원장이라 `HANDOFF.md` 를 쓰지 않는다. `--ledger <이슈>`
+**원장으로 넘기기(이슈 #20111).** 관제소의 조수는 인계문이 이슈 본문의 원장이라 `HANDOFF.md` 를 쓰지 않는다. `--ledger <이슈>`
 는 저장 검사 대신 허가 답을 전제로 삼는다 — 관제소가 원장이 최신인지 재고 새 세대의 발사문과 폴더를 준다(`--cwd`·`--goal` 은 안 쓴다).
 이름·모델·effort 승계, 관제소 기록, 늦춘 정지는 같은 길이다. 관제소가 없거나 세션 id 가 없으면 rc 2, 거절이거나 답에 발사문·폴더가
-없으면(옛 관제소) rc 4 이고 아무것도 안 띄운다. 거꾸로 상시 비서가 `--ledger` 없이 부르면 관제소가 거절한다.
+없으면(옛 관제소) rc 4 이고 아무것도 안 띄운다. 거꾸로 조수가 `--ledger` 없이 부르면 관제소가 거절한다.
 
 **판(이슈 #1136).** 인계문은 브랜치에 커밋하지 않는다 — 인계 전용 커밋이 --no-ff 머지로 팀 develop
 이력에 쌓였다. 살아남기(워크트리 삭제·reset 뒤에도 남는 것)는 공용 git 디렉터리의 ref 가 맡는다:
@@ -78,7 +76,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -1246,8 +1243,8 @@ _UNREACHED = dict(_NOT_ASKED, unreached=True)       # 관제소가 답하지 못
 
 def guard_permit(old_id, run=None, ledger=0):
     """새 세대를 띄워도 되나 — (허가?, 사유, 관제소 답). 답은 `{"asked", "issues", "team"}` — 물었는가, 옛 세션이
-    묶인 열린 이슈(주 이슈 먼저), 팀 모드인가. `ledger`(상시 비서 이슈 번호, 이슈 #20111)를 주면 관제소가 지은 `prompt`·`cwd` 도
-    실린다 — 둘 중 하나라도 없으면(`--ledger` 를 모르는 옛 관제소) 거절이다.
+    묶인 열린 이슈(주 이슈 먼저), 옛 호환 칸(관제소는 팀 모드를 걷어 늘 `False` 를 보낸다 — 형식만 보고 쓰지
+    않는다). `ledger`(조수 이슈 번호, 이슈 #20111)를 주면 관제소가 지은 `prompt`·`cwd` 도 실린다 — 둘 중 하나라도 없으면(`--ledger` 를 모르는 옛 관제소) 거절이다.
 
     옛 id 가 없으면(대화형 세션 밖) 묻지 않고 허가다. 관제소를 못 찾는 머신이면 묻지 않고 허가다(관제소 없는
     이어달리기). 그 밖에는 **늘 묻는다** — 묶였는지는 관제소만 안다(relay 는 DB 를 열지 않는다). 거절·못 물어봄·
@@ -1285,32 +1282,16 @@ def guard_permit(old_id, run=None, ledger=0):
     return True, msg, seen
 
 
-def console_relay(iid, old_id, *, run=None, old_sid="", new_id="", cwd="", prompt="", name="", model="",
-                  effort="", delay=STOP_DELAY_SEC, stop=False):
+def console_relay(iid, old_id, *, run=None, old_sid="", new_id="", delay=STOP_DELAY_SEC, stop=False):
     """`bin/relay-guard relay <N> …` 한 번 — (됐나, 관제소가 준 줄 목록 또는 사유). `N` 은 주 이슈(묶인 이슈가
-    없으면 0). 개인 모드는 `new_id`(여기서 띄운 새 세대)를 싣고, 팀 모드는 `prompt` 를 싣는다 — 프롬프트는 0600 임시
-    파일로 넘기고 다 쓰면 지운다(argv 에 글을 싣지 않는다)."""
+    없으면 0). `new_id` 는 여기서 띄운 새 세대다."""
     args = ["relay", str(int(iid)), "--old-id8", old_id, "--delay", str(max(0, int(delay)))]
-    for flag, val in (("--old-sid", old_sid), ("--new-id8", new_id), ("--cwd", cwd), ("--name", name),
-                      ("--model", model), ("--effort", effort)):
+    for flag, val in (("--old-sid", old_sid), ("--new-id8", new_id)):
         if val:
             args += [flag, val]
     if stop:
         args.append("--stop")
-    path = ""
-    try:
-        if prompt:
-            fd, path = tempfile.mkstemp(prefix="handoff-relay-", suffix=".txt")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(prompt)
-            args += ["--prompt-file", path]
-        rc, out, said = _ask_guard(args, run or subprocess.run)
-    finally:
-        if path:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+    rc, out, said = _ask_guard(args, run or subprocess.run)
     if rc == 0:
         return True, [ln for ln in out.splitlines() if ln.strip()]
     return False, said or f"관제소 답 없음(rc={rc})"
@@ -1322,12 +1303,12 @@ def _line_value(lines, head):
     return next((ln[len(pre):] for ln in lines if ln.startswith(pre)), "")
 
 
-LEDGER_NAME = "상시 비서"                        # 잡 기록에 이름이 없는 비서의 옛 이름 — 허가 뒤 관제소 이름으로 다시 짓는다
+LEDGER_NAME = "조수"                        # 잡 기록에 이름이 없는 조수의 옛 이름 — 허가 뒤 관제소 이름으로 다시 짓는다
 LEDGER_LATER = "(관제소 허가 답에서 온다)"
 
 
 def ledger_refusal(a, old_id):
-    """`--ledger` 를 이렇게 부를 수 있나 → 거부 사유 또는 "". 상시 비서의 교체는 관제소 허가 없이는 설 수 없다."""
+    """`--ledger` 를 이렇게 부를 수 있나 → 거부 사유 또는 "". 조수의 교체는 관제소 허가 없이는 설 수 없다."""
     if a.command != "relay":
         return f"이어달리기에만 쓴다({a.command} 와 함께 못 쓴다)"
     if a.ledger <= 0:
@@ -1365,7 +1346,7 @@ def main(argv=None):
     ap.add_argument("--effort", default="", choices=("",) + EFFORT_LEVELS,
                     help="새 세션 effort(기본: 옛 세션이 실제 쓰던 effort)")
     ap.add_argument("--ledger", type=int, default=None, metavar="이슈",
-                    help="상시 비서의 교체 — HANDOFF.md 대신 그 이슈의 비서 원장으로 넘긴다(발사문과 폴더는 관제소가 준다)")
+                    help="조수의 교체 — HANDOFF.md 대신 그 이슈의 조수 원장으로 넘긴다(발사문과 폴더는 관제소가 준다)")
     ap.add_argument("--no-stop", action="store_true", help="옛 세션 자기정지를 예약하지 않음")
     ap.add_argument("--delay", type=int, default=STOP_DELAY_SEC, help="자기정지 지연 초")
     ap.add_argument("--dry-run", action="store_true", help="발사·정지 없이 계획만 출력")
@@ -1474,7 +1455,7 @@ def main(argv=None):
 
     if not by_ledger:
         ensure_exclude(cwd)                # dry-run 은 아무것도 안 바꾼다 — 여기부터가 실제 이어달리기다
-    # 관제소가 허가해야 띄운다 — 남의 산 세션이 있거나 인계 중이면 거절이다. 답에 묶인 이슈와 모드가 온다.
+    # 관제소가 허가해야 띄운다 — 남의 산 세션이 있거나 인계 중이면 거절이다. 답에 묶인 이슈가 온다.
     permitted, why_permit, seen = guard_permit(old_id, ledger=a.ledger) if by_ledger else guard_permit(old_id)
     print(f"허가    {why_permit}")
     if not permitted:
@@ -1498,26 +1479,6 @@ def main(argv=None):
             print(f"이름    「{name}」 — 관제소가 #{primary} 이름으로 지었다")
     old_sid = own_sid()
 
-    if seen["team"]:
-        # 팀 모드 — 이 머신에서 띄우지 않는다. 새 세대는 관제소가 옛 세션의 실행기에 넣는다(세션 토큰·맥박이
-        # 그 길로만 선다). 정지도 떴다는 보고가 닿은 뒤 관제소가 넣는다. model·effort 는 손 지정일 때만 싣는다
-        # (관제소는 옛 세션 발사 옵션을 물려준다).
-        ok, got = console_relay(primary, old_id, old_sid=old_sid, cwd=cwd, prompt=prompt, name=name,
-                                model=a.model, effort=a.effort, delay=a.delay, stop=will_stop)
-        if not ok:
-            print(f"handoff-relay: 거부 — 관제소가 새 세대를 넣지 않았다({got}). 옛 세션은 그대로 둔다.",
-                  file=sys.stderr)
-            append_log(f"REFUSED old={old_id} cwd={cwd} {got}")
-            return 4
-        for line in got:
-            print(line)
-        if not _line_value(got, "정지"):
-            print(f"정지    {stop_note}")
-        append_log(f"old={old_id} new={_line_value(got, '발사')!r} name={name!r} cwd={cwd} {why_me} "
-                   f"ledger={_line_value(got, '원장')} 승계={_line_value(got, '승계')} "
-                   f"lease={_line_value(got, '잠금')} stop={_line_value(got, '정지') or stop_note}")
-        return 0
-
     rc, out, new_id = launch(argv_new, cwd)
     if not new_id:
         print(f"handoff-relay: 발사 실패(rc={rc}) — id 를 못 읽었다. 옛 세션은 그대로 둔다. "
@@ -1527,13 +1488,13 @@ def main(argv=None):
 
     keep_line = left_line = ""
     if seen["asked"]:
-        # 개인 모드 — 새 세대는 떴다. 원장·승계·인계 잠금·늦춘 정지는 관제소가 한다. 기록이 실패해도 이어달리기는
+        # 새 세대는 떴다. 원장·승계·인계 잠금·늦춘 정지는 관제소가 한다. 기록이 실패해도 이어달리기는
         # 계속한다(새 세대는 이미 떴다) — 다만 정지를 예약했다고 말하지 않는다.
         ok, got = console_relay(primary, old_id, old_sid=old_sid, new_id=new_id, delay=a.delay, stop=will_stop)
         if ok:
             ledger_why, why_inherit, why_lease = (_line_value(got, h) or "?" for h in ("원장", "승계", "잠금"))
             stop_line = _line_value(got, "정지") or stop_note
-            keep_line = _line_value(got, "살려 둠")      # 이 줄과 다음 줄은 상시 비서에만 온다
+            keep_line = _line_value(got, "살려 둠")      # 이 줄과 다음 줄은 조수에만 온다
             left_line = _line_value(got, "남은 글")
         else:
             ledger_why = why_inherit = why_lease = f"관제소 기록 실패: {got}"

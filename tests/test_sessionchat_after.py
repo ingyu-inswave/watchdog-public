@@ -425,3 +425,14 @@ def test_queue_pass_with_two_rows_of_one_session_posts_one(conn, tmp_path, monke
     monkeypatch.setattr(sessionchat.sessionctl, "release", lambda db, sid: False)
     assert len(work.run_queued(conn, now=work._now(60))) == 2
     assert len(env.posts) == 1 and [j["state"] for j in _jobs(conn)] == ["done", "queued"]
+
+
+def test_enqueue_after_rebuilds_body_from_the_row(conn):
+    """`enqueue_after`(이슈 #20111 판 3) — 본문을 안 주면 글 행으로 다시 짓는다. 임시 조수 폴백이 이 한 길로 조수 차례에 넣는다."""
+    iid = sd.issue_with_session(conn)
+    cid = tracker.add_session_chat(conn, iid, sd.SID, "c0000000a", "socket", "들고 있는 글", [], state="after")
+    sessionchat.enqueue_after(conn, _chat(conn, cid))
+    (job,) = _jobs(conn)
+    p = json.loads(job["payload"])
+    assert (p["iid"], p["sid"], p["chat_id"], p["mid"]) == (iid, sd.SID, cid, "c0000000a")
+    assert p["body"].startswith(f"[관제소 이슈 #{iid} 대화 c0000000a ") and "들고 있는 글" in p["body"] and p["give_up"]

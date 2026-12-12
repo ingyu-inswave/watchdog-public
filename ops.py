@@ -1,8 +1,9 @@
 """동작 목록(⑧, 판 C) — 이름 → (티어·실행). 임의 명령 실행 불가 — 여기 든 것만 돈다.
 
-핵심 동작은 relay 셋이다(세션 쪽이라 핵심에 남는다: `/infra` relay 요약·`POST /pending`).
-플러그인은 `reg.op(name, spec)` 으로 동작을 더한다 — 콘솔은 `load_all`, 별도 프로세스(subexec)는
-`plugin_registry.load_headless(("ops",))` 가 `CATALOG` 를 채운다. `dispatch.resolve` 가 `get` 으로 읽는다.
+핵심 동작은 relay 셋(세션 쪽이라 핵심에 남는다: `/infra` relay 요약·`POST /pending`)과 `update-now`(hard — 「지금 업데이트」,
+이슈 #20311, `updaterun`)다.
+플러그인은 `reg.op(name, spec)` 으로 동작을 더한다 — 콘솔은 `load_all`, 별도 프로세스는
+`plugin_registry.load_headless(("ops",))` 로 `CATALOG` 를 채울 수 있다. `dispatch.resolve` 가 `get` 으로 읽는다.
 
 argv 는 subprocess.run(shell=False)로 실행한다. 파라미터는 정수 등으로 엄격 검증.
 
@@ -85,12 +86,25 @@ def _relay_answer_argv(track, answer):
 
 NAME_RE = re.compile(r"[a-z][a-z0-9-]*")
 PARAM_TYPES = ("int", "pid", "track", "text")   # 그 밖은 검증 함수 fn(raw) -> 값(틀리면 ValueError)
-CATALOG = {}    # 플러그인 동작(⑧) — 이름 → spec. 콘솔은 load_all, subexec 는 load_headless(("ops",)) 가 채운다
+CATALOG = {}    # 플러그인 동작(⑧) — 이름 → spec. 콘솔은 load_all, 별도 프로세스는 load_headless(("ops",)) 가 채운다
+
+
+def _update_now():
+    import updaterun  # 지연 import — ops 를 싣는 프로세스가 업데이트 모듈을 끌어오지 않게
+    return updaterun.start()
+
+
+def _update_precheck():
+    import updaterun
+    return updaterun.precheck()
 
 
 def _core():
-    """핵심 동작 — relay 셋(세션 쪽이라 핵심에 남는다: `/infra` relay 요약·`POST /pending`)."""
+    """핵심 동작 — relay 셋(세션 쪽이라 핵심에 남는다: `/infra` relay 요약·`POST /pending`)과 `update-now`(hard, 이슈 #20311 —
+    `/update` 의 확인 창이 곧 확인 폼이다. 실행 전 검사로 배포 중·도는 업데이트·고정된 설치를 409 로 돌려보내고, 띄우면 303 으로 `/update`)."""
     return {
+        "update-now": {"tier": "hard", "call": _update_now, "precheck": _update_precheck,
+                       "back": "/update", "go": "/update"},
         "relay-start": {"tier": "soft", "argv_fn": _relay_start_argv,
                         "params": {"track": "track"}},
         "relay-stop": {"tier": "soft", "argv_fn": _relay_stop_argv,
@@ -106,7 +120,9 @@ def _catalog():
 
 def check(catalog):
     """넣지 않고 검사만. spec 키: tier(soft|hard), 실행 하나(argv 목록 | argv_fn+params | call 함수),
-    선택 back(확인 화면의 돌아갈 경로), after(콘솔이 성공·실패와 무관하게 실행 뒤 부르는 함수)."""
+    선택 back(확인 화면의 돌아갈 경로), after(콘솔이 성공·실패와 무관하게 실행 뒤 부르는 함수),
+    precheck(실행 전 검사 `() -> str` — 빈 글이면 돌리고, 까닭 한 문장이면 콘솔이 돌리지 않고 409),
+    go(성공하면 콘솔이 「실행됨」 화면 대신 303 으로 보낼 콘솔 안 경로)."""
     core = _core()
     for name, spec in catalog.items():
         if not (isinstance(name, str) and NAME_RE.fullmatch(name)):
@@ -118,12 +134,15 @@ def check(catalog):
         runs = [k for k in ("argv", "argv_fn", "call") if k in spec]
         if len(runs) != 1:
             raise ValueError(f"{name}: argv·argv_fn·call 중 정확히 하나가 있어야 한다: {runs}")
-        for k in ("argv_fn", "call", "after"):
+        for k in ("argv_fn", "call", "after", "precheck"):
             if k in spec and not callable(spec[k]):
                 raise ValueError(f"{name}: {k} 가 함수가 아니다")
         for pname, ptype in spec.get("params", {}).items():
             if not (ptype in PARAM_TYPES or callable(ptype)):
                 raise ValueError(f"{name}: 모르는 파라미터 꼴 {pname}={ptype!r}")
+        if "go" in spec and not (isinstance(spec["go"], str) and spec["go"].startswith("/")
+                                 and not spec["go"].startswith(("//", "/\\"))):
+            raise ValueError(f"{name}: go 는 콘솔 안 경로(/…)다")
 
 
 def add(catalog):
@@ -169,17 +188,16 @@ def _param(pname, ptype, raw):
 
 def get(name, params):
     """allowlist 조회 + 파라미터 검증. 반환 dict 에 실행용 argv 또는 call 키, spec 이 주면
-    back·after 도 싣는다(콘솔은 back 이 없을 때 기본값을 만들지 않는다 — G6-21).
+    back·after·precheck·go 도 싣는다(콘솔은 back 이 없을 때 기본값을 만들지 않는다 — G6-21).
 
     KeyError: 미등록 이름(그것 하나뿐이다). ValueError: 파라미터 형식 위반. 플러그인의 argv 함수나
-    검증 함수 안에서 난 KeyError 는 RuntimeError 로 바꿔 올린다 — 호출자(콘솔 `/op`·`/confirm`, 폰
-    `subexec`)는 KeyError 를 「미등록 동작」으로 접으므로, 그대로 두면 등록된 동작의 결함이 이름 오타로
+    검증 함수 안에서 난 KeyError 는 RuntimeError 로 바꿔 올린다 — 호출자(콘솔 `/op`·`/confirm`)는 KeyError 를 「미등록 동작」으로 접으므로, 그대로 두면 등록된 동작의 결함이 이름 오타로
     보인다."""
     spec = _catalog().get(name)
     if spec is None:
         raise KeyError(name)
     out = {"name": name, "tier": spec["tier"]}
-    for k in ("back", "after"):
+    for k in ("back", "after", "precheck", "go"):
         if spec.get(k):
             out[k] = spec[k]
     try:

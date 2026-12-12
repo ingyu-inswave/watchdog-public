@@ -51,6 +51,13 @@ def tree(env=None):
     return _tree_of(os.path.join(home, ".local", "bin", "watchdog"))
 
 
+def wd_home(env=None):
+    """관제소 상태 뿌리(이슈 #20204) — 트리를 싣지 않는 훅이 쓴다. 값은 손대지 않는다: 셸 훅과 같은 자리를 봐야
+    하고, 절대경로가 아닌 값은 관제소(`wdhome.check`)가 기동을 거절하므로 그런 벌은 없다."""
+    env = os.environ if env is None else env
+    return env.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
+
+
 def cli(name, env=None):
     """관제소 `bin/<name>` 의 절대경로 — 트리가 없거나 실행 파일이 아니면 빈 문자열."""
     t = tree(env)

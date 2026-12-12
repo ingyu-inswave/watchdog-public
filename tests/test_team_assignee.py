@@ -29,6 +29,7 @@ import next_view
 import pan_ledger
 import preflight
 import sessguard
+import stalesweep
 import steward
 import team_fixture
 import teamsync
@@ -647,10 +648,16 @@ def _site_launch_queue(conn, mp):
     return {r["id"] for r in tracker.launch_queue(conn, limit=None)}
 
 
+def _site_stale_sweep(conn, mp):
+    """묵은 이슈 정리 카드의 대상(이슈 #20259) — 오래 안 움직인 열린 이슈."""
+    _world(conn, updated=OLD)
+    return {r["id"] for r in stalesweep.candidates(conn, NOW)}
+
+
 SITES = [_site_triage, _site_hold_review_candidates, _site_hold_review_withdraw, _site_hold_review_apply,
          _site_dispose_release, _site_dispose_digest, _site_dispose_sample, _site_pan_wake, _site_steward,
          _site_wake_quiet, _site_warn_defaults, _site_apply_defaults, _site_hold_undecided, _site_settle_closed,
-         _site_push_waiters, _site_slot_waiters, _site_merge_waiters, _site_launch_queue]
+         _site_push_waiters, _site_slot_waiters, _site_merge_waiters, _site_launch_queue, _site_stale_sweep]
 
 
 @pytest.mark.parametrize("site", SITES, ids=[s.__name__[6:] for s in SITES])
@@ -778,11 +785,14 @@ def test_attached_session_issue_new_takes_assignee(conn):
     assert issues._bound_assignee(conn, BG) == "bob"
 
 
-@pytest.mark.parametrize("bound, want", [((TEAM,), "bob"), ((TEAM, 171), ""), ((171,), "alice"), ((20501,), "")],
-                         ids=["one", "split", "mine", "personal"])
+@pytest.mark.parametrize("bound, want", [((TEAM,), "bob"), ((TEAM, 171), "zoe"), ((171,), "alice"), ((20501,), "zoe"),
+                                         ((), "zoe")],
+                         ids=["one", "split", "mine", "personal", "unbound"])
 def test_session_issue_new_takes_bound_issue_assignee(conn, bound, want):
-    """세션이 부모 없이 `issue-new` 로 만든 이슈 — 묶인 팀 이슈의 담당을 잇는다(갈리거나 개인 이슈뿐이면 빈 값)."""
+    """세션이 부모 없이 `issue-new` 로 만든 이슈 — 묶인 팀 이슈의 담당을 잇는다. 갈리거나 개인 이슈뿐이거나 묶인 이슈가
+    없으면 이 콘솔의 사람(`team.login`)이다(이슈 #20177 — 빈 담당이면 머지 뒤 자동 발사가 멈춘다)."""
     teamsync.mark_down(conn)                       # 서버에 못 닿는 동안에도 올라갈 값으로 남는다
+    tracker.setting_set(conn, "team.login", "zoe")  # 묶인 팀 이슈의 담당(alice·bob)과 가른다
     team_fixture.team_issue(conn, 171, size="S", tags="repo:edge", assignee="alice")
     team_fixture.team_issue(conn, 20501, size="S", tags="repo:edge")
     for i in bound:
@@ -791,7 +801,8 @@ def test_session_issue_new_takes_bound_issue_assignee(conn, bound, want):
     prev = tracker.src_planted()
     tracker.set_src("cli", "issue-new", BG)
     try:
-        iid, why, _hint = issues.create_core(conn, {"title": ["판 밖 발견"], "size": ["S"], "tags": ["repo:edge"]})
+        iid, why, _hint = issues.create_core(conn, {"title": ["판 밖 발견"], "size": ["S"], "tags": ["repo:edge"],
+                                                    **({} if bound else {"req": ["none"]})})
     finally:
         tracker.set_src(*prev)
     assert iid and not why, why
@@ -804,7 +815,23 @@ def test_register_only_disposition_takes_origin_assignee(conn):
     teamsync.mark_down(conn)                       # 서버에 못 닿는 동안에도 올라갈 값으로 남는다
     tracker.attach_session(conn, TEAM, BG, {"sid": BG + "-2222-3333", "name": "x", "started": NOW}, origin="launch")
     code, text = disposition.act(conn, "등록만", TEAM, {"title": "로그 줄 오타", "body": "재현: 로그 한 줄", "why": "판 밖",
-                                                     "size": "S"}, BG, agents={BG: {"state": "working"}})
+                                                     "size": "S"}, BG, agents={BG: {"state": "working", "pid": "1"}})
     assert code == 200, text
     row = conn.execute("SELECT parent_id, assignee FROM issue WHERE title LIKE '%로그 줄 오타%'").fetchone()
     assert tuple(row) == (None, "bob")
+
+
+def test_register_only_from_personal_origin_takes_console_login(conn):
+    """개인 번호대 발견처의 `등록만` 이 팀 번호대에 연 이슈 — 담당은 이 콘솔의 사람이다(이슈 #20177)."""
+    teamsync.mark_down(conn)
+    tracker.setting_set(conn, "team.login", "zoe")
+    team_fixture.team_issue(conn, 20501, size="S", tags="repo:edge")
+    assert tracker.teamsync_for_issue(conn, 20501) is None
+    tracker.attach_session(conn, 20501, BG, {"sid": BG + "-2222-3333", "name": "x", "started": NOW}, origin="launch")
+    code, text = disposition.act(conn, "등록만", 20501, {"title": "로그 줄 오타", "body": "재현: 로그 한 줄", "why": "판 밖",
+                                                       "size": "S"}, BG, agents={BG: {"state": "working", "pid": "1"}})
+    assert code == 200, text
+    row = conn.execute("SELECT id, assignee FROM issue WHERE title LIKE '%로그 줄 오타%'").fetchone()
+    # 서버에 못 닿는 동안이라 개인 번호로 서고 올라갈 차례(`team_pending`)에 담당이 실린다
+    assert conn.execute("SELECT 1 FROM team_pending WHERE issue_id=?", (row["id"],)).fetchone()
+    assert row["assignee"] == "zoe"

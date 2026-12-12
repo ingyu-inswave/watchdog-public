@@ -46,7 +46,8 @@ def held_reset(monkeypatch):
     (["tests/test_fullslots.py", "tests/test_tracker.py"], ROOT, False),
     (["plugins"], ROOT, False),                                # 플러그인 시험만 — 관제소 tests/ 가 아니다
     (["tests/plugin_hooks"], ROOT, False),
-])
+], ids=["tests", "tests-slash", "dot", "no-args", "no-args-in-tests", "tests-and-plugins", "root-from-outside",
+        "one-file", "one-test", "two-files", "plugins", "plugin-hooks"])      # 체크아웃 경로가 든 이름은 다른 워크트리에서 못 잰다
 def test_full_run_is_any_path_containing_the_tests_dir(args, cwd, full):
     assert fullslots.is_full_run(args, cwd, ROOT) is full
 
@@ -91,7 +92,7 @@ def test_full_run_with_no_free_slot_is_refused_with_holders_and_way_out(tmp_path
         held.close()
     assert msg.startswith("[전체 시험 자리 없음]")
     assert "i2342-talk" in msg and "1벌" in msg
-    assert "머지 게이트" in msg and fullslots.WAIT_ENV in msg
+    assert "바꾼 곳의 시험 파일만" in msg and fullslots.WAIT_ENV in msg
     assert env[fullslots.OUTER_ENV] == "1"
 
 

@@ -9,7 +9,7 @@
 
 | 하려는 일 | 읽을 절 |
 |---|---|
-| 어떤 점검이 있고 임계와 복구가 무엇인지 찾는다 | 「점검 세트 v1」 |
+| 어떤 점검이 있고 임계가 무엇인지 찾는다 | 「점검 세트 v1」 |
 | 같은 실패가 왜 한 번만 울리는지 안다 | 「상태 전이 알림(소음 억제)」 |
 | 상시 슬롯(slot 11) 알림의 간격, 복구 판정, flap 처리를 고친다 | 「상시 슬롯 실패 알림」 |
 | 발사 세션이 입력을 기다릴 때 오는 알림을 따진다 | 「blocked 진입 알림」 |
@@ -17,18 +17,21 @@
 
 ## 점검 세트 v1
 
-인프라 점검 여섯 개의 방법, 임계, 복구 수단을 모은 절입니다. 점검을 더하거나 임계를 바꿀 때 읽습니다.
+인프라 점검 다섯 개의 방법과 임계를 모은 절입니다. 점검을 더하거나 임계를 바꿀 때 읽습니다.
 
 ### 누가 돌리나
 
 핵심 tick 러너(`tick.py`)가 5분마다 두 자리를 돕니다.
 
-- home 개인 플러그인(`watchdog-personal/home/` 의 `watch`, `checks`, `collectors`)의 tick(`infra`)이 넷을 잽니다(`ntfy`,
-  `wg_tunnel`, `edgesquare_dev`, `disk`). 상태는 `~/.watchdog/state.json`, 결과는 `snapshot.json` 입니다.
+- home 개인 플러그인(`watchdog-personal/home/` 의 `watch`, `checks`, `collectors`)의 tick(`infra`)이 셋을 잽니다(`wg_tunnel`,
+  `edgesquare_dev`, `disk`). 상태는 `~/.watchdog/state.json`, 결과는 `snapshot.json` 입니다.
 - 핵심 자체 점검(`selfcheck.py`, 이슈 #1051, 결정 1049.8)이 둘을 잽니다(`backup_state`, `tls_cert`). 관제소 자신을 재는
   점검이라 핵심에 있습니다. 상태는 `~/.watchdog/selfcheck-state.json`, 결과는 `selfcheck.json` 으로 home 과 따로 둡니다.
+- 같은 핵심 자체 점검이 PC 알림 셋(`pc_up:<이름>`, `pc_setup:<이름>`, `pc_busy:<이름>`)을 더 잽니다(이슈 #20228). 콘솔 표본 스레드가 30초마다 쓰는
+  `~/.watchdog/pcs.json` 을 읽을 뿐 PC 에 ssh 를 하지 않습니다. 같은 상태 파일에 두지만 결과 파일(`selfcheck.json`)과 점검 줄에는
+  싣지 않습니다. 셋 다 PC 를 등록한 설치에만 생깁니다.
 
-`/` 와 `/infra` 의 점검 줄은 home 현황 제공자(`infra_view.snapshot`)가 핵심 결과를 자기 넷 뒤에 이어 붙여 여섯 줄로
+`/` 와 `/infra` 의 점검 줄은 home 현황 제공자(`infra_view.snapshot`)가 핵심 결과를 자기 셋 뒤에 이어 붙여 다섯 줄로
 냅니다. home 을 끈 관제소는 핵심 둘의 알림만 받고 점검 카드는 없습니다.
 
 핵심 둘은 자리가 없으면 꺼집니다. site.toml `[backup] dir` 가 비면 백업도 `backup_state` 점검도 없고,
@@ -36,14 +39,39 @@
 
 ### 점검 표
 
-| 점검 | 방법 | 임계 | 복구(티어) |
-|---|---|---|---|
-| `ntfy` | `GET :24680/v1/health`(타워 로컬) | 무응답 또는 unhealthy | soft: `docker restart ntfy`(로컬, ssh 없음) |
-| `wg_tunnel` | iptime `wg/server/show` active 와 `wg/peer/show` 핸드셰이크 age | age > 5분 또는 서버 inactive | **hard**: 공유기 재부팅(`router-reboot` = `reboot/now`) |
-| `edgesquare_dev` | 타워 로컬 `registry.json` 과 프로세스, 포트. 실행 JVM 의 포트 생존과 orphan JVM 을 본다 | JVM 은 살아 있는데 포트 무응답, 또는 registry 밖 JVM | soft: 해당 슬롯 재기동. hard: orphan JVM 정리(`zombie-kill`) |
-| `disk` | 타워의 `df`, 그리고 ssh 로 lig-x1 `df`(도달할 때만 잰다. 꺼진 호스트는 디스크 문제가 아니다) | 사용률 > 85% | 알림만 |
-| `backup_state` | `systemctl --user show` 로 `backup-state.service` 의 마지막 실행과 `.timer` 의 가동, `state_backup.latest()` 로 최신 스냅샷의 나이(이슈 #534) | 마지막 실행 실패, 타이머가 안 떠 있음, 스냅샷 없음, 최신 스냅샷이 48시간(`BACKUP_MAX_AGE_SEC`)보다 낡음, 못 읽음. 모두 high 이고 걸린 것을 함께 적는다 | 알림만 |
-| `tls_cert` | `openssl x509 -enddate`(`config.TLS_CERT`, 이슈 #732) | 30일 안(`TLS_WARN_DAYS`)이면 high, 만료되었거나 못 읽으면 urgent | 알림만. 갱신은 손으로 한다([`deploy.md`](deploy.md) 「인증서」) |
+| 점검 | 방법 | 임계 |
+|---|---|---|
+| `wg_tunnel` | iptime `wg/server/show` active 와 `wg/peer/show` 핸드셰이크 age | age > 5분 또는 서버 inactive |
+| `edgesquare_dev` | 타워 로컬 `registry.json` 과 프로세스, 포트. 실행 JVM 의 포트 생존과 orphan JVM 을 본다 | JVM 은 살아 있는데 포트 무응답, 또는 registry 밖 JVM |
+| `disk` | 타워의 `df`, 그리고 ssh 로 lig-x1 `df`(도달할 때만 잰다. 꺼진 호스트는 디스크 문제가 아니다) | 사용률 > 85% |
+| `backup_state` | `systemctl --user show` 로 `backup-state.service` 의 마지막 실행과 `.timer` 의 가동, `state_backup.latest()` 로 최신 스냅샷의 나이(이슈 #534) | 마지막 실행 실패, 타이머가 안 떠 있음, 스냅샷 없음, 최신 스냅샷이 48시간(`BACKUP_MAX_AGE_SEC`)보다 낡음, 못 읽음. 모두 high 이고 걸린 것을 함께 적는다 |
+| `tls_cert` | `openssl x509 -enddate`(`config.TLS_CERT`, 이슈 #732) | 30일 안(`TLS_WARN_DAYS`)이면 high, 만료되었거나 못 읽으면 urgent. 갱신은 손으로 한다([`deploy.md`](deploy.md) 「인증서」) |
+| `pc_up:<이름>` | `pcs.json` 의 까닭 `down`(ssh 로 닿는가). 「늘 켜 둠」으로 등록했고 사람이 빼 두지 않았고 한 번이라도 잰 PC 만 센다 | 닿지 않음. high, 알림 본문은 PC 화면과 같은 까닭 첫 글(「닿지 않는다 — 마지막 닿음 HH:MM」 등). 연속 두 번 관찰 뒤에만 |
+| `pc_setup:<이름>` | `pc_up` 과 같은 PC 가운데 닿는 것(`down` 이 아닌 것)만. 까닭 `auth`(관제소 키·호스트 키)·`agent`(PC 쪽 프로그램이 없거나 낡음) | 둘 중 하나라도 있으면 실패. high, 알림 본문은 그 까닭 글(사람이 칠 `bin/pc check <이름>` 줄 포함)을 ` / ` 로 이은 것. 연속 두 번 관찰 뒤에만 |
+| `pc_busy:<이름>` | `pcs.json` 의 표본 — 닿는 PC 만 센다. 「가끔 켬」 PC 도 센다 | 15분 부하/코어 > 1.5, 메모리 기다림(PSI memory some avg60) > 20%, 쓸 수 있는 메모리 < 5% 중 하나. info(prio 3), 알림 본문에 세 값을 적는다. 연속 두 번 관찰 뒤에만 |
+| `rules:common`·`rules:<저장소 키>` | 규칙 화면 「전체」 재기의 몫별 고칠 것 수(캐시는 1800초까지, 아래 「규칙 점검」). 점검 줄에는 싣지 않는다 | 고칠 것 1개 이상. info(prio 3), 재기 오류인 저장소는 관찰 없음. 연속 두 번 세기 없이 전이 규칙을 곧바로 따른다 |
+
+사람이 빼 둔 PC(「빼 둠」)는 세 점검 모두 안 셉니다 — 빼 두고 끄는 일이 울면 안 되기 때문입니다. 그 밖에 일을 안 받는 PC(전원·사내망·
+PC 에서 닫음)는 `pc_busy` 만 안 셉니다. `pc_up`·`pc_setup` 은 계속 세므로 닿지 않던 PC 가 닫힌 채 돌아와도 복구 알림이 나갑니다. 아직 한 번도 안 잰 PC 는
+`pc_up`·`pc_setup` 관찰이 아닙니다. 알림은 PC 화면(`/infra/pc`)으로 이어집니다.
+
+알림 제목은 점검 이름이 아니라 말입니다(`selfcheck.pc_results` 의 `say`). 실패는 🔴 「PC <이름> 닿지 않음」·「PC <이름> 손볼 것」·「PC <이름> 과부하」,
+복구는 ✅ 「PC <이름> 다시 닿음」·「PC <이름> 손볼 것 풀림」·「PC <이름> 과부하 풀림」입니다.
+
+**닿지 않게 되면 `pc_setup` 결과는 결과 목록에서 사라집니다.** `pc_setup` 은 닿는 PC 에만 내기 때문입니다. 그래도 상태 파일의 옛 `pc_setup` 실패는
+지워지지 않고 그대로 남습니다(결과가 없는 이름은 전이를 부르지 않고 셈만 버립니다). PC 가 다시 닿아 손볼 것이 풀려 있으면 그때 연속 두 번 관찰 뒤 「손볼 것
+풀림」 복구 알림이 나가고, 아직 손볼 것이면 실패 알림은 이미 나간 상태라 다시 울리지 않습니다. 곧 `pc_setup` 의 「실패」 칸은 닿지 않은 동안에도 낡은 채로
+있을 수 있습니다. PC 화면의 현재 판정과 어긋나 보이면 이쪽 상태 파일이 아니라 화면을 믿습니다.
+
+### 규칙 점검(`rules:<저장소 키>`·`rules:common`)
+
+규칙 화면(`/rules`, 이슈 #20293 판 2)의 「고칠 것」을 알립니다. 공통 몫 하나와 등록 저장소마다 하나를 세고, 고칠 것이 0이면 ok, 하나라도 있으면 fail 입니다. 살필 것은 세지 않습니다. 같은 관찰이 두 번 이어져야 하는 PC 층은 거치지 않고 전이 규칙을 곧바로 따릅니다 — 규칙 재기는 흔들리지 않기 때문입니다. 처음 fail 에 한 번, 풀리면 복구로 한 번 알립니다. 등급은 info(우선순위 3)라 폰 통지 설정(`notify.emit_detail` 의 게이트)을 따릅니다. 알림 제목은 「규칙에 고칠 것이 생겼다 — <몫 이름> <첫 고칠 것 제목> 외 N」, 복구는 「규칙 고칠 것이 풀렸다 — <몫 이름>」이고 알림은 그 범위의 규칙 화면(`/rules?repo=<낱말>`)으로 이어집니다.
+
+두 가지는 일부러 다릅니다. 첫째, 재기 자체가 틀린 저장소(재기 오류)는 결과를 내지 않습니다. ok 도 fail 도 아닌 관찰 없음이라 상태 칸이 그대로입니다. 오류를 ok 로 읽으면 가짜 복구가 나가고 fail 로 읽으면 가짜 실패가 나갑니다. 등록에서 빠진 저장소의 칸은 지웁니다. 둘째, 규칙 문제는 기반 시설 고장이 아니므로 점검 줄(`checks`)과 스냅샷에는 싣지 않고 알림과 전이만 합니다. 상태는 핵심 점검과 같은 `selfcheck-state.json` 에 `rules:` 로 시작하는 이름으로 둡니다.
+
+재기 결과는 「전체」 범위의 캐시를 `ALERT_TTL_S`(1800초) 안이면 그대로 받아 쓰고, 넘었거나 없으면 tick 이 기다려 직접 잽니다. 화면의 SWR 처럼 낡은 값을 내고 뒤에서 다시 재면, tick 프로세스가 곧 끝나 그 재기를 잃기 때문입니다. 직접 재다 실패했을 때 낡은 파일이 남아 있어도 쓰지 않고 이번 회차는 관찰 없음으로 접습니다 — 며칠 묵은 값으로 전이를 만들지 않으려는 나이 상한입니다. 이 상한은 설정이 아닌 코드 상수입니다. 규칙 재기가 깨져도 핵심 점검의 상태 저장은 갑니다(한 줄 stderr 만 남깁니다).
+
+배포 뒤 첫 tick 에는 이미 고칠 것이 있는 몫마다 알림이 한 번씩 나갑니다. 상태 칸이 없어서 첫 관찰이 fail 이면 알리는 전이 규칙 그대로입니다.
 
 ### 설계 핵심
 
@@ -60,23 +88,39 @@ crash 또는 hang 이고, registry 밖의 JVM 은 orphan 입니다. 이렇게 �
 
 ### 전이 규칙
 
-`state.json`(핵심 둘은 `selfcheck-state.json`)에 점검별 `{status, since}` 를 두고, 상태가 바뀌었을 때만 발행합니다.
+`state.json`(핵심 둘은 `selfcheck-state.json`)에 점검별 `{status, since}` 를 두고, 상태가 바뀌었을 때만 발행합니다. PC 알림(`pc_up`·`pc_setup`·`pc_busy`)은 같은 관찰이 두 번 이어졌을 때만 상태로 인정하므로, 그 셈은 점검 이름을 열쇠로 한 최상위 `_streak` 키에 따로 둡니다. 이 키는 점검 칸이 아닙니다.
 
 | 전이 | 발행 |
 |---|---|
-| `ok → fail` | 심각도별 우선순위로 발행하고 복구 버튼을 붙인다 |
-| `fail → ok` | 복구 알림. 낮은 우선순위이고 버튼이 없다 |
+| `ok → fail` | 심각도별 우선순위로 발행한다. 알림에는 단추가 없다 |
+| `fail → ok` | 복구됨 알림. 우선순위 3 이다 |
 | 같은 상태 반복 | 발행하지 않는다(중복 억제) |
 | 최초 관측이 ok | 기준선이라 발행하지 않는다 |
 | 최초 관측이 fail | 발행한다 |
 
-### 심각도와 ntfy 매핑
+### 연속 두 번 관찰 층(PC 점검)
 
-| 심각도 | priority | 태그 |
-|---|---|---|
-| urgent(WG 또는 서버 down) | 5 | `rotating_light` |
-| high(disk, edgesquare) | 4 | `warning` |
-| 복구됨 | 3 | `white_check_mark` |
+PC 점검(`pc_up`·`pc_setup`·`pc_busy`)은 전이 규칙 앞에 한 층이 더 있습니다. `state.confirm` 이 같은 관찰이 두 번 이어졌을 때만 값을 내고(5분 tick
+두 번), 그제야 `transition` 이 부릅니다. 한 번 튄 값은 셈만 올리고 상태를 안 바꿉니다. 엎치락뒤치락하면 셈을 새로 엽니다. 셈은
+`selfcheck-state.json` 의 `_streak` 칸에 있습니다.
+
+- `pcs.json` 이 없거나 10분(`pcs.STATE_FRESH_S`) 넘게 낡았으면 이 층은 상태를 아무것도 안 바꿉니다. 표본 스레드가 멎은 것을
+  「PC 가 닿지 않음」 으로 읽어 알리지 않기 위해서입니다. 파일이 낡은 것을 알리는 일은 이 층의 몫이 아닙니다.
+- PC 를 등록부에서 지우면 그 PC 의 전이 칸과 셈 칸이 지워집니다. 빼 둔 동안 결과가 없던 PC 는 셈을 버려, 떨어진 두 관찰을 한 쌍으로 세지 않습니다.
+- 점검 탭 줄에는 안 싣습니다. 알림 제목은 위 점검 표 아래에 적은 말(「PC <이름> 닿지 않음」 등)이고 누르면 `/infra/pc` 로 갑니다.
+
+### 심각도와 알림 긴급도
+
+알림 note 의 `prio` 가 발송처마다 이렇게 읽힙니다. 웹 푸시는 `plugins/webpush/wpsend.py` 의 `_urgency` 가 `prio` 를 푸시 `urgency`
+로 바꾸고(note 가 `urgency` 를 직접 실으면 그 값이 먼저), discord 는 `sinks.py` 의 `format_note` 가 제목 앞 표지를 붙입니다.
+
+| 심각도 | `prio` | 웹 푸시 `urgency` | discord 표지 |
+|---|---|---|---|
+| urgent(WG 또는 서버 down) | 5 | `high` | 🔴 |
+| high(disk, edgesquare) | 4 | `high` | 🟠 |
+| 복구됨 | 3 | `normal` | 없음 |
+
+`prio` 2 이하는 `low`, 없으면 3 으로 읽습니다. note 의 `tags`(옛 이모지 단축어)를 읽는 곳은 이제 없습니다.
 
 `tls_cert` 는 점검 표의 기준대로 30일 안이면 high, 만료되었거나 못 읽으면 urgent 로 나갑니다.
 
@@ -205,7 +249,10 @@ crash 또는 hang 이고, registry 밖의 JVM 은 orphan 입니다. 이렇게 �
 
 1. `claude agents --json`(타워 로컬)으로 세션 목록을 모읍니다.
 2. 이전 스냅샷(`~/.watchdog/agents-state.json`, `config.AGENTS_STATE_PATH`)과 비교해 working→blocked 신규 전이만 고릅니다.
-3. 그 bg_id 에 딸린 세션 가운데 `notify=1` 인 것에 ntfy 로 발행합니다(`claude-watch` 토픽, view 는 이슈 URL). 우선순위는 4 라서 배너로 뜨지만 조용시간은 뚫지 못합니다(prio 4 는 이슈 #1231 이 정했습니다).
+3. 그 bg_id 에 딸린 세션 가운데 `notify=1` 인 것에 알림을 발행합니다(알림 발송처로, view 는 이슈 URL). 우선순위는 4 라서 배너로 뜨지만 조용시간은 뚫지 못합니다(prio 4 는 이슈 #1231 이 정했습니다).
+
+기계가 깨울 세션(머지·push 기다림, 이슈 #20142)은 스냅샷에 `machine` 으로 적고 알리지 않습니다. 판정은 화면과 같은
+`sessionlist` 것입니다. 기다리던 머지가 실패해 사람 몫으로 돌아오면 `blocked` 로 바뀌어 그때 알립니다.
 
 blocked 가 이어지는 동안에는 다시 알리지 않습니다(전이 기반). 같은 세션이 나중에 다시 blocked 로 넘어가면 전이로는 다시
 잡힙니다. 다만 지금 코드는 발행에 `dedup=blocked:<bg_id>` 를 걸기 때문에, 같은 세션의 두 번째 알림은 `notify` 의 dedup 창

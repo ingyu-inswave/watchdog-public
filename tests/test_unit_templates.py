@@ -25,7 +25,7 @@ CORE_UNITS = sorted([
     "issue-remind.service", "issue-remind.timer", "merge-worker.service", "merge-worker.timer",
     "talk-index.service", "talk-index.timer", "watchdog.service", "watchdog.timer"])
 
-# 핵심·팀 플러그인 템플릿에 글자로 남는 홈 아래 경로(`.watchdog/` 상태 자리 밖) — {(상대경로, 글자): 이유}.
+# 핵심·팀 플러그인 템플릿에 글자로 남는 홈 아래 경로 — {(상대경로, 글자): 이유}. 상태 뿌리는 `@WD_HOME@` 이다(이슈 #20204).
 UNIT_HOME_PATHS = {
     ("plugins/meetings/systemd/stt-ingest.path.in", "%h/stt-inbox"):
         "받은 편지함 자리 — 같은 글자를 bin/stt-ingest(`$HOME/stt-inbox`)가 쓴다",
@@ -67,7 +67,7 @@ def test_unit_templates_have_no_literal_path():
         if "/" + "home" + "/" in text:
             bad.append(f"{rel} [/home/]")
         for m in re.finditer(r"%h/[^\s)`'\"]*", text):
-            if m.group(0).startswith("%h/.watchdog/") or (rel, m.group(0)) in UNIT_HOME_PATHS:
+            if (rel, m.group(0)) in UNIT_HOME_PATHS:
                 continue
             bad.append(f"{rel} [%h] {m.group(0)}")
     assert bad == [], "템플릿에 사이트 값이 글자로 남았다 — 자리표시자(units.NAMES)로:\n" + "\n".join(bad)
@@ -126,3 +126,10 @@ def test_unit_templates_leave_site_values_to_site():
                 if line.startswith(("Environment=WATCHDOG_NOTIFY_SINKS", "Environment=WATCHDOG_PLUGIN_PATH")):
                     bad.append(f"{os.path.relpath(p, os.path.dirname(WD))}:{i}: {line.strip()}")
     assert bad == [], bad
+
+
+def test_jira_cred_comes_from_state_root_placeholder():
+    """세 서비스의 Jira 자격 파일은 상태 뿌리 자리표시자로 읽는다(이슈 #20204 판 2) — 이름 있는 벌은 제 뿌리를 본다."""
+    for rel in ("systemd/console.service.in", "systemd/batch.service.in", "systemd/merge-worker.service.in"):
+        with open(os.path.join(WD, rel), encoding="utf-8") as f:
+            assert "EnvironmentFile=-@WD_HOME@/jira-cred\n" in f.read(), rel

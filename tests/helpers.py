@@ -1,4 +1,5 @@
 """테스트 공용 헬퍼."""
+import ast
 import json
 import pathlib
 import re
@@ -18,6 +19,71 @@ def close_listener(sock, thread, timeout=5.0):
     thread.join(timeout)
     sock.close()
     assert not thread.is_alive(), "듣는 스레드가 안 끝났다"
+
+
+def log_lines(path, n, timeout=10.0):
+    """감사 로그(`console.OPS_LOG`)에 다 적힌 줄이 `n` 개 설 때까지 기다려 줄 목록을 낸다.
+
+    여러 길(`/fresh`·플러그인 GET·`_send_bytes` 뒤 `_log`)은 응답을 **보낸 뒤** 처리 스레드가 줄을 적는다. 응답을 받자마자
+    파일을 읽으면 줄이 아직 없거나, 요청마다 스레드가 따로라 앞 요청의 줄이 뒤 요청보다 늦게 선다. 차례를 재는 시험은
+    요청마다 이것으로 그 줄을 기다린 뒤 다음 요청을 보낸다(이슈 #20143 — 머지 게이트에서 세 번 흔들렸다). 기한이 지나면
+    그때까지 선 줄을 내고, 판정은 부르는 쪽 assert 가 한다. 쓰다 만 끝 줄(줄바꿈 전)은 세지 않는다."""
+    import os
+    import time
+    end = time.monotonic() + timeout
+    while True:
+        text = ""
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        lines = text.split("\n")[:-1]
+        if len(lines) >= n or time.monotonic() >= end:
+            return lines
+        time.sleep(0.01)
+
+
+def this_thread_only(fn):
+    """`fn` 을 이 시험의 스레드가 부를 때만 돌리는 대역. 다른 스레드가 부르면 아무것도 하지 않는다.
+
+    `console._log` 처럼 모듈 전역을 `monkeypatch` 로 갈아 끼우면 같은 프로세스의 **모든 스레드**가 그 대역을 부른다.
+    `LiveConsole` 은 끌 때 처리 스레드를 기다리지 않고(`ThreadingHTTPServer` 의 daemon 스레드), 여러 길은 응답을 보낸
+    **뒤에** `_log` 를 부른다. 부하 때 앞 시험의 처리 스레드가 늦게 깨면 그 줄이 다음 시험의 목록에 섞인다 —
+    `logged == [206]` 이 `[200, 206]` 이 되어 공개 발행이 빨갰다(이슈 #20081). 소켓 없이 `do_GET` 을 직접 태우는 시험은
+    대역을 이것으로 감싼다."""
+    import threading
+    me = threading.get_ident()
+
+    def stand_in(*a, **k):
+        if threading.get_ident() == me:
+            return fn(*a, **k)
+        return None
+    return stand_in
+
+
+class ThisThreadStderr:
+    """이 시험의 스레드가 쓴 stderr 만 모으고, 다른 스레드가 쓴 글은 원래 stderr 로 흘려 보낸다.
+
+    `capsys` 는 모든 스레드의 `sys.stderr` 쓰기를 모은다 — 앞 시험의 늦은 처리 스레드가 남긴 traceback 이 이 시험의
+    「traceback 없음」 단언을 깨뜨린다(이슈 #20081). `monkeypatch.setattr(sys, "stderr", ThisThreadStderr(sys.stderr))`
+    로 끼우고 `.text()` 로 읽는다. **시험 본체 안에서 끼운다** — 고정구(fixture)에서 끼우면 pytest 가 본체에 들어갈 때
+    `sys.stderr` 를 자기 포획으로 되돌려 대역이 아무것도 못 받고, 「traceback 없음」 단언이 늘 초록이 된다."""
+
+    def __init__(self, real):
+        import threading
+        self._real, self._me, self._parts = real, threading.get_ident(), []
+
+    def write(self, s):
+        import threading
+        if threading.get_ident() == self._me:
+            self._parts.append(s)
+            return len(s)
+        return self._real.write(s)
+
+    def flush(self):
+        self._real.flush()
+
+    def text(self):
+        return "".join(self._parts)
 
 
 # payload 안의 시각 문구를 찾는 한 벌(이슈 #146 D4, 독립 리뷰 W8). 옛 그물은
@@ -66,7 +132,8 @@ def media_block(css, head):
 # 본문이 한 글자만 달라져도 같이 갈린다.
 _ASSET_REF_RE = re.compile(
     r'<link rel="stylesheet" href="/assets/([^"]+)">'
-    r'|<script src="/assets/([^"]+)"></script>')
+    # 키 스크립트는 `data-*` 속성(`data-promo`·`data-hk-old`, #20145 판 2)을 단다 — 그런 참조도 본문으로 되돌린다
+    r'|<script src="/assets/([^"]+)"(?: data-[a-z-]+="[^"]*")*></script>')
 
 
 def inline_assets(html):
@@ -470,15 +537,18 @@ _REGEX_AFTER = set("(,=:[!&|?{};+-*%<>~^")
 _REGEX_KEYWORDS = ("return", "typeof", "case", "do", "else", "in", "of", "void", "delete")
 
 
-def _js_mask(js):
+def _js_mask(js, strings=True):
     """주석·문자열·템플릿 글자·정규식 본문을 공백으로 바꾼 같은 길이의 글. 템플릿의
-    `${…}` 안은 코드라 남긴다."""
+    `${…}` 안은 코드라 남긴다. `strings=False` 면 주석만 지우고 문자열·템플릿·정규식 글자는
+    남긴다(키 표 대조 `tests/keyscan.py` 가 `'n'` 같은 키 글자를 읽는다, 이슈 #20292)."""
     out = list(js)
     n = len(js)
     i = 0
     tpl = []            # 템플릿 `${` 안에서 센 중괄호 깊이의 더미
 
-    def blank(a, b):
+    def blank(a, b, lit=True):
+        if lit and not strings:
+            return
         for k in range(a, b):
             if out[k] != "\n":
                 out[k] = " "
@@ -513,13 +583,13 @@ def _js_mask(js):
         if js.startswith("//", i):
             j = js.find("\n", i)
             j = n if j < 0 else j
-            blank(i, j)
+            blank(i, j, lit=False)
             i = j
         elif js.startswith("/*", i):
             j = js.find("*/", i + 2)
             if j < 0:
                 raise JsScanError("닫히지 않은 주석")
-            blank(i, j + 2)
+            blank(i, j + 2, lit=False)
             i = j + 2
         elif c in "'\"":
             j = i + 1
@@ -605,16 +675,16 @@ def js_function_decls(js):
 
 
 def write_session(root, sid, *, pid=4242, status="idle", proc_start="100", sock="", waiting_for="", status_at=0, cwd="",
-                  started_at=0):
+                  started_at=0, name=""):
     """가짜 CLI 세션 레지스트리 파일(`<root>/<pid>.json`) — sessguard·coord 테스트용(이슈 #841).
 
     산 판정은 `/proc` 를 읽으므로 테스트는 `sessguard.proc_start` 도 함께 바꾼다
     (예: `monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)`). `waiting_for`(무엇을 기다리나), `status_at`(그 상태가
-    된 때, epoch 밀리초), `cwd`(세션의 폴더), `started_at`(이 프로세스에서 세션이 선 때, epoch 밀리초)은 줄 때만 싣는다."""
+    된 때, epoch 밀리초), `cwd`(세션의 폴더), `started_at`(이 프로세스에서 세션이 선 때, epoch 밀리초), `name`(세션 이름)은 줄 때만 싣는다."""
     import json
     import os
     extra = {k: v for k, v in (("waitingFor", waiting_for), ("statusUpdatedAt", status_at), ("cwd", cwd),
-                                 ("startedAt", started_at)) if v}
+                                 ("startedAt", started_at), ("name", name)) if v}
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, f"{pid}.json")
     with open(path, "w", encoding="utf-8") as f:
@@ -694,9 +764,10 @@ def known_other_repo(monkeypatch):
 
 # ── 관제소 트리 밖 자리(4단계 판 A 이슈 #1084 · 이슈 #2294 판 A 작업 4, spec 3.4) ───────────────────
 # 관제소 시험 가운데 claude-home 자리(`notes/`, `settings.json`, 형제 도구 등)나 개인 묶음(`config.PERSONAL_SRC`)을
-# 재는 것이 있다. 공개 레포 클론에는 둘 다 없다. 판정은 `in_work_checkout()` 하나다 — **작업 체크아웃에서 그 자리가
+# 재는 것이 있다. 공개 레포 클론에는 둘 다 없다. 판정은 `in_work_checkout()` 이다 — **작업 체크아웃에서 그 자리가
 # 없으면 빨강**(옮기거나 이름을 바꾼 그물이 조용히 건너뛰기로 바뀌지 않게), 밖이면 건너뛴다. 경로는 자리 뿌리 기준
-# 조각으로 준다.
+# 조각으로 준다. claude-home 자리만은 `claude_home_here()` 로 가른다 — 등록 PC 의 스냅숏 체크아웃(이슈 #20228)은 작업
+# 체크아웃이지만 그 머신에 claude-home 이 없다. 개인 묶음은 PC 에도 실려 가므로 `in_work_checkout()` 그대로다.
 WD_DIR = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -750,6 +821,14 @@ def claude_home_root():
     return pathlib.Path(os.path.expanduser(config.CLAUDE_HOME_PATH))
 
 
+def claude_home_here():
+    """작업 체크아웃이고 이 머신에 claude-home 저장소가 있나 — `claude_home_root()` 에 `.git`(워크트리면 파일)이 있어야
+    한다. 등록 PC 에서 도는 `bin/claude-test` 는 스냅숏 체크아웃이라 작업 체크아웃이지만 claude-home 이 없다(이슈 #20228
+    판 4 — 한 PC 는 `~/.claude` 가 git 이 아니고, 다른 PC 는 그 자리가 없다). 실행 표지(`WATCHDOG_PCRUN_INSIDE`)로 가르지
+    않는다 — 타워에서 부른 자리로 돌 때도 그 표지가 붙어 타워의 그물이 풀린다."""
+    return in_work_checkout() and (claude_home_root() / ".git").exists()
+
+
 def personal_root():
     """개인 묶음 자리 — `config.PERSONAL_SRC`, 빈 값이면 None(개인 묶음이 없는 체크아웃)."""
     import config
@@ -770,23 +849,26 @@ def report_name(path):
     return p.as_posix()
 
 
-def _require(base, parts, what):
-    """`base` 아래 `parts` 자리가 있으면 그 Path. 없으면(또는 `base` 가 None) 작업 체크아웃에서는 **실패**(옮기거나 이름을
-    바꾼 것이다 — 그물을 따라 고쳐라), 밖(공개 레포 클론 등)에서는 건너뛴다."""
+def _require(base, parts, what, strict=None, outside="작업 체크아웃 밖 사본"):
+    """`base` 아래 `parts` 자리가 있으면 그 Path. 없으면(또는 `base` 가 None) `strict`(기본 작업 체크아웃인가)면 **실패**
+    (옮기거나 이름을 바꾼 것이다 — 그물을 따라 고쳐라), 아니면(공개 레포 클론 등) 건너뛴다 — 건너뛰는 글의 괄호가 `outside`."""
     import pytest
     p = base.joinpath(*parts) if base is not None else None
     if p is None or not p.exists():
         where = "/".join(parts)
-        if in_work_checkout():
+        if in_work_checkout() if strict is None else strict:
             pytest.fail(f"작업 체크아웃인데 {what} 자리가 없다: {base if base is not None else '(빈 값)'} 아래 {where}"
                         " — 옮겼거나 이름을 바꿨으면 이 그물의 경로를 함께 고쳐라", pytrace=False)
-        pytest.skip(f"{what} 자리가 없다(작업 체크아웃 밖 사본): {where}")
+        pytest.skip(f"{what} 자리가 없다({outside}): {where}")
     return p
 
 
 def skip_without_claude_home(*parts):
-    """claude-home 자리(`claude_home_root()`) 아래 `parts` — `_require` 규칙."""
-    return _require(claude_home_root(), parts, "claude-home")
+    """claude-home 자리(`claude_home_root()`) 아래 `parts` — `_require` 규칙이되 실패는 `claude_home_here()` 일 때만이다.
+    작업 체크아웃이어도 이 머신에 claude-home 이 없으면(등록 PC) 건너뛴다."""
+    here = claude_home_here()
+    outside = "작업 체크아웃 밖 사본" if not in_work_checkout() else "이 머신에 claude-home 이 없다"
+    return _require(claude_home_root(), parts, "claude-home", strict=here, outside=outside)
 
 
 def skip_without_personal(*parts):
@@ -977,6 +1059,9 @@ _REAL_AGENTS = dispatch.agents
 _REAL_AGENTS_ALL = dispatch.agents_all
 _REAL_STOP_SESSION = dispatch.stop_session
 _REAL_TMUX_SESSIONS = dispatch.tmux_sessions
+# 다른 벌 원장 읽기(이슈 #20204) — 루트 conftest 가 빈 집합으로 막고, 벌 가르기 시험이 임시 HOME 을 둔 뒤 되돌린다.
+import instowner  # noqa: E402
+_REAL_FOREIGN_OWNED = instowner.foreign_owned
 # 요약설명(이슈 #552) 데몬 스레드 발사 — 진짜 스레드를 재는 테스트가 되돌릴 때 쓴다.
 _REAL_SUMMARY_SPAWN = issue_summary._spawn
 # 이슈 분류기(이슈 #703) 자식 프로세스 발사 — 진짜 setsid+Popen 모양을 재는
@@ -1010,6 +1095,8 @@ _REAL_TEAM_SYNC = console._team_sync
 _REAL_SEARCH_INDEXER = console._search_indexer
 _REAL_FRESH_WATCHER = console._fresh_watcher
 _REAL_BOX_STAT = console._box_stat
+_REAL_STAGE_LOG = console._stage_log
+_REAL_PC_SAMPLER = console._pc_sampler
 _REAL_GC_TUNE = console._gc_tune
 # 알림 발송(`notify._dispatch`)의 진짜 구현(이슈 #949) — 켠 발송처 표를 도는 그 함수를 재는
 # 테스트가 되돌릴 때 쓴다(autouse `_isolate_sinks` 가 이미 덮어썼다).
@@ -1389,3 +1476,94 @@ def make_preview_snapshot(tmp_path, monkeypatch):
     sha = git_commit(path, "[#380] 루트 밖 심링크")
     monkeypatch.setitem(config.MERGE_REPOS["edge"], "path", str(path))
     return codecache.snapshot("edge", sha)
+
+
+# ── 폰 행 누름의 도착지(이슈 #20169) ─────────────────────────────────────────
+
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
+def _tree(html):
+    """HTML → 가벼운 요소 나무(`{"tag", "attrs", "kids", "up"}`). 도착지 셈에만 쓴다 — 닫는 태그가 어긋나면 가장 가까운 같은 태그까지 올린다."""
+    from html.parser import HTMLParser
+    root = {"tag": "#root", "attrs": {}, "kids": [], "up": None}
+
+    class P(HTMLParser):
+        cur = root
+
+        def handle_starttag(self, tag, attrs):
+            el = {"tag": tag, "attrs": {k: (v if v is not None else "") for k, v in attrs}, "kids": [], "up": self.cur}
+            self.cur["kids"].append(el)
+            if tag not in _VOID:
+                self.cur = el
+
+        def handle_endtag(self, tag):
+            n = self.cur
+            while n is not root and n["tag"] != tag:
+                n = n["up"]
+            if n is not root:
+                self.cur = n["up"]
+
+    P(convert_charrefs=True).feed(html)
+    return root
+
+
+def _walk(el):
+    for k in el["kids"]:
+        yield k
+        yield from _walk(k)
+
+
+def _hit(el):
+    t = el["tag"]
+    return t in ("button", "a") or (t == "input" and el["attrs"].get("type") == "submit")
+
+
+def _plain_link(el):
+    """`web/rowpanel.js` `plainLink` 와 같은 판정 — 폼·확인 한 번 줄 밖의 `a[href]`."""
+    if el is None or el["tag"] != "a" or "href" not in el["attrs"]:
+        return False
+    n = el
+    while n is not None:
+        if n["tag"] == "form" or "data-rp-confirm" in n["attrs"]:
+            return False
+        n = n["up"]
+    return True
+
+
+def tap_dest(row_html):
+    """폰에서 `.rp-row` 행을 누르면 가는 곳 — `web/rowpanel.js` `dest` 를 서버 HTML 로 그대로 셈한다. 도착지 링크의 href, 없으면
+    None(시트). ① `.rp-acts` 안 `[data-rp-go]` 의 링크 ② 아니면 `[data-rp-primary]` 의 누를 것이 폼 밖 링크 하나뿐일 때 그 링크.
+    행 html 은 행 하나만 넘긴다(첫 `.rp-acts` 가 그 행의 것이다)."""
+    root = _tree(row_html)
+    acts = next((e for e in _walk(root) if "rp-acts" in e["attrs"].get("class", "").split()), None)
+    if acts is None:
+        return None
+    inside = list(_walk(acts))
+    g = next((e for e in inside if "data-rp-go" in e["attrs"]), None)
+    if g is not None:
+        a = g if g["tag"] == "a" and "href" in g["attrs"] else next(
+            (e for e in _walk(g) if e["tag"] == "a" and "href" in e["attrs"]), None)
+        if _plain_link(a):
+            return a["attrs"]["href"]
+    p = next((e for e in inside if "data-rp-primary" in e["attrs"]), None)
+    if p is not None:
+        hs = [e for e in [p, *_walk(p)] if _hit(e)]
+        if len(hs) == 1 and _plain_link(hs[0]):
+            return hs[0]["attrs"]["href"]
+    return None
+
+
+def go_marks(row_html):
+    """행 html 안 `data-rp-go` 표식 수 — 한 행에 하나를 넘지 않아야 한다."""
+    return len(re.findall(r"\sdata-rp-go\b", row_html))
+
+
+def imports_of(tree):
+    """`ast` 한 그루의 import 줄 → `(줄 번호, 맨 위 패키지 이름)`. 상대 import 는 안 센다(`test_no_team_mode`·`test_pcs_boundary` 공용)."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                yield node.lineno, a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            yield node.lineno, node.module.split(".")[0]

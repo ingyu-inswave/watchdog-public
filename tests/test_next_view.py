@@ -2,7 +2,6 @@
 「봤음」 손잡이, 라우트(열람으로 세는 GET 과 세지 않는 요청)."""
 import json
 import re
-import sqlite3
 
 import pytest
 
@@ -31,8 +30,6 @@ def _ok_sessions(monkeypatch):
     monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
     # 등록된 저장소가 없는 임시 DB 라 띄우기가 모두 잠긴다 — 저장소 줄과 잠금은 `tests/test_issue_repo.py` 가 잰다
     monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))
-    nv._LAST.clear()
-    nv._ASK_COUNT.clear()
 
 
 def _mk(c, title, **kw):
@@ -42,7 +39,7 @@ def _mk(c, title, **kw):
 
 def _rows_html(rows, **kw):
     """행 html 을 갈래 차례로 잇는다 — 옛 「지금」 카드(`render_card`, #2349 로 지움)의 행 시험이 알림함 묶음 머리가 쓰는
-    `row_html` 을 그대로 잰다. 카드 꼴(수 줄·더 보기·빈·세는 중)은 `tests/test_now_list.py` 가 잰다."""
+    `row_html` 을 그대로 잰다. 옛 손댈 것 카드 꼴의 시험(`tests/test_now_list.py`)은 그 모듈과 함께 걷었다(#20192)."""
     return "".join(nv.row_html(d, **kw) for k in na.ORDER for d in (rows or {}).get(k, ()))
 
 
@@ -206,29 +203,6 @@ def test_stall_icon_not_filled():
     assert '<span class="msr" aria-hidden="true">pause_circle</span>' in h and "msr--fill" not in h
 
 
-def test_fragment_read_failure_keeps_last_value(conn, monkeypatch):
-    a = _mk(conn, "a")
-    tracker.add_report(conn, a, "판", 1)
-    h = nv.render_fragment("T")
-    assert f'data-iid="{a}"' in h and "nx-stale" not in h
-
-    def boom(*a, **kw):
-        raise sqlite3.OperationalError("database is locked")
-    monkeypatch.setattr(na, "collect", boom)
-    h = nv.render_fragment("T")
-    assert "nx-stale" in h and "관제소 DB 가 잠깐 잠겨 다음 할 일을 새로 읽지 못했다." in h and f'data-iid="{a}"' in h
-    assert 'title="OperationalError: database is locked"' in h and 'data-refetch="/now/next"' in h and "다시 받기" in h
-    nv._LAST.clear()
-    h = nv.render_fragment("T")
-    assert "손댈 것을 읽지 못했다" in h and 'data-refetch="/now/next"' in h and h.startswith('<div class="nw-todo"')
-
-
-def test_fragment_remembers_ask_count_for_tile(conn):
-    assert nv.last_ask_count() is None
-    nv.render_fragment("T")
-    assert nv.last_ask_count() == 0
-
-
 def test_base_path_prefix(monkeypatch):
     monkeypatch.setattr(config, "BASE_PATH", "/watchdog")
     h = _rows_html({"rep": [_d(_rep(7, rid=8))]}, token="T")
@@ -346,15 +320,16 @@ def test_handle_seen_json_and_undo(conn):
     me = na.reader(conn)
     tracker.seen_set(conn, a, me, "2026-10-01T00:00:00")
     code, body, loc = nv.handle_seen(a, {"fmt": ["json"]})
-    assert code == 200 and loc == "" and json.loads(body) == {"ok": True, "prev": "2026-10-01T00:00:00"}
+    assert code == 200 and loc == "" and json.loads(body) == {"ok": True, "prev": "2026-10-01T00:00:00", "said": "봤음으로 적었다",
+                                                              "undo": {"undo": "1", "prev": "2026-10-01T00:00:00"}}
     assert tracker.seen_get(conn, a, me) > "2026-10-01T00:00:00"
     code, body, _ = nv.handle_seen(a, {"fmt": ["json"], "undo": ["1"], "prev": ["2026-10-01T00:00:00"]})
-    assert json.loads(body) == {"ok": True} and tracker.seen_get(conn, a, me) == "2026-10-01T00:00:00"
+    assert json.loads(body) == {"ok": True, "said": "안 본 것으로 되돌렸다"} and tracker.seen_get(conn, a, me) == "2026-10-01T00:00:00"
 
 
 def test_handle_seen_plain_form_goes_back(conn):
     a = _mk(conn, "a")
-    assert nv.handle_seen(a, {"back": ["now"]}) == (200, "", "/")
+    assert nv.handle_seen(a, {"back": ["now"]}) == (200, "", "/issues")
     code, _b, loc = nv.handle_seen(a, {})
     assert code == 200 and loc.startswith(f"/issues/{a}")
     assert nv.handle_seen(999999, {})[0] == 404
@@ -378,8 +353,9 @@ def _seen(iid):
 
 
 def test_next_fragment_route(lc):
+    """옛 「지금」 손댈 것 조각 — 이슈 화면으로 합쳐(#20145 판 2) 빈 조각 한 줄이다(다시 받기 표식 없음)."""
     code, body = lc.get("/now/next")
-    assert code == 200 and body.lstrip().startswith('<div class="nw-todo"')
+    assert code == 200 and body.lstrip().startswith('<div class="nw-gone"') and "data-refetch" not in body
 
 
 def test_detail_get_records_view_after_drawing_line(lc, conn):
@@ -438,19 +414,62 @@ def test_nextline_fragment_route_keeps_landing_report(lc, conn):
 def test_seen_post_route(lc, conn):
     a = _mk(conn, "a")
     code, loc, body = lc.post(f"/issues/{a}/seen", {"fmt": "json"}, TOKEN)
-    assert code == 200 and json.loads(body)["ok"] is True and _seen(a) is not None
+    j = json.loads(body)
+    assert code == 200 and j["ok"] is True and _seen(a) is not None
+    # 판의 10초 「되돌리기」가 그대로 보낼 칸과 알림 글(이슈 #20145 판 2 작업 7) — 연 적 없던 이슈라 그 전 값은 빈 글
+    assert j["said"] == "봤음으로 적었다" and j["prev"] == "" and j["undo"] == {"undo": "1", "prev": ""}
+    code, loc, body = lc.post(f"/issues/{a}/seen", {"fmt": "json", **j["undo"]}, TOKEN)
+    assert code == 200 and json.loads(body) == {"ok": True, "said": "안 본 것으로 되돌렸다"} and _seen(a) is None
+    lc.post(f"/issues/{a}/seen", {"fmt": "json"}, TOKEN)
+    first = _seen(a)
+    j = json.loads(lc.post(f"/issues/{a}/seen", {"fmt": "json"}, TOKEN)[2])
+    assert j["prev"] == first and j["undo"] == {"undo": "1", "prev": first}     # 되돌리면 그 전 열람 시각으로
     code, loc, _ = lc.post(f"/issues/{a}/seen", {"back": "now"}, TOKEN)
-    assert code == 302 and loc == "/"
+    assert code == 302 and loc == "/issues"
+    code, loc, _ = lc.post(f"/issues/{a}/seen", {"back": "flow", "undo": "1", "prev": ""}, TOKEN)     # 판의 폼 길(JS 없음)
+    assert code == 302 and loc == "/issues" and _seen(a) is None
     assert lc.post(f"/issues/{a}/seen", {"fmt": "json"}, "wrong")[0] == 403
 
 
+# ── 열람 조사 결과(이슈 #20145 판 2 작업 7) — 대화 면 GET 은 열람을 적으러 간다. 안 적히는 것은 `tracker.seen_mark` 의 문턱이고
+#    의도다(#20060 작업 1 — 새 리포트·확인 요청이 없으면 쓰지 않아 미리 지은 본문을 무효로 만들지 않는다) ──────────────
+
+def test_talk_open_records_view_when_report_is_newer(lc, conn):
+    a = _mk(conn, "a")
+    tracker.add_report(conn, a, "1차 구현", 1)
+    assert lc.get(f"/issues/{a}/talk")[0] == 200
+    assert _seen(a) is not None
+
+
+def test_talk_open_keeps_old_seen_without_newer_report(lc, conn):
+    a = _mk(conn, "a")
+    tracker.add_report(conn, a, "1차 구현", 1, at="2026-10-14T09:00:00")
+    old = "2026-10-14T10:00:00"                              # 리포트 뒤에 본 적이 있다
+    tracker.seen_set(conn, a, na.reader(conn), old)
+    assert lc.get(f"/issues/{a}/talk")[0] == 200
+    assert _seen(a) == old                                   # 문턱 — 그 뒤 새 리포트가 없으면 안 쓴다
+    tracker.add_report(conn, a, "2차 구현", 1, at="2026-10-14T11:00:00")
+    lc.get(f"/issues/{a}/talk")
+    assert _seen(a) > old                                    # 새 리포트가 나오면 대화를 연 것이 열람이다
+
+
+def test_talk_flow_fragment_does_not_record_view(lc, conn):
+    a = _mk(conn, "a")
+    tracker.add_report(conn, a, "1차 구현", 1)
+    assert lc.get(f"/issues/{a}/talk/flow")[0] == 200
+    assert _seen(a) is None
+
+
 def test_root_toast_after_retry(lc):
-    code, body = lc.get("/?nx=retry")
-    assert code == 200 and "머지 큐에 다시 올렸다" in body
+    """머지 실패 행의 재시도 뒤 착지는 이슈 화면(차례별)의 토스트다(#20145 판 2 — 옛 `/?nx=` 도 302 로 그리 간다)."""
+    code, body = lc.get("/issues?nx=retry")
+    assert code == 200 and '<div class="toast">머지 큐에 다시 올렸다</div>' in body and 'data-pane="list"' in body
+    assert '<div class="toast">머지 큐에 다시 올렸다</div>' in lc.get("/?nx=retry")[1]     # 302 를 따라간 착지
     # 리뷰 I2(b) — 「제안대로」가 받아지지 않은 표식(JS 없이 폼으로 보냈을 때 보이는 토스트)
-    code, body = lc.get("/?nx=refused")
+    code, body = lc.get("/issues?nx=refused")
     assert code == 200 and '<div class="toast">받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다</div>' in body
-    assert "<script" not in lc.get("/?nx=%3Cscript%3E")[1].split("nw-pg")[0][-200:]
+    code, body = lc.get("/issues?nx=%3Cscript%3E")
+    assert code == 200 and '<div class="toast">' not in body and "%3Cscript" not in body
 
 
 # ── 이슈 #1487 덩이 2 — 머리 줄 「띄울 차례」·산 세션·경고 줄·실패 줄·한 번 설명·옵션 접이 ─────────────────────
@@ -647,7 +666,7 @@ def test_no_unsplit_warning_for_a_multi_pan_milestone_issue(conn, alive):
 
 def test_in_progress_issue_whose_round_ended_is_due_not_stalled(conn, alive):
     """회차가 보통으로 끝난 진행 이슈 — 「멈춤」이 아니라 「띄울 차례 · N회차 끝남」이다(결정 20018.5). 단추는 「다시 띄우기」 한 번 누름이고
-    상세에서 누른 것은 「지금」으로 가지 않는다(이슈 #1487 대응표)."""
+    상세에서 누른 것은 이슈 목록(`now`)으로 가지 않는다(이슈 #1487 대응표)."""
     a = tracker.create(conn, "끝난 회차", size="M")
     tracker.add_session(conn, a, "s1", "", "a0000001")
     tracker.update(conn, a, state="doing")

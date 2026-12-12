@@ -36,7 +36,7 @@ def pair(conn):
     """같은 모양의 요건 하나와 거기 달린 이슈 하나 — (요건 id, 달린 이슈 id)."""
     req = new_issue(conn, "요건 하나", is_req=1, size="M")
     att = new_issue(conn, "달린 이슈", size="M")
-    requirement.attach(conn, att, req)      # 부모 없이 단다 — 열린 부모가 있으면 「지금」 모집단에서 빠진다
+    requirement.attach(conn, att, req)      # 부모 없이 단다 — 열린 부모가 있으면 맡길 거리 모집단에서 빠진다
     assert tracker.get(conn, att)["req_id"] == req
     return req, att
 
@@ -112,7 +112,7 @@ def test_requirement_not_in_hold_review(conn):
     assert att in got and req not in got
 
 
-# ── 지금 화면 ───────────────────────────────────────────────────────────
+# ── 맡길 거리 모집단·「끝나면 →」 사슬 ────────────────────────────────────────
 
 def test_requirement_not_in_now(conn, pair):
     req, att = pair

@@ -422,7 +422,7 @@ def test_detail_calls_build_once(monkeypatch):
 
 def _card_row_ids(html):
     card = html[html.find("계보"):]
-    return [int(x) for x in re.findall(r'<div class="row[^"]*"><div class="row-main"><div class="row-name">.*?#(\d+) ', card)]
+    return [int(x) for x in re.findall(r'<(?:div|a) class="row[^"]*"(?: href="[^"]*"| aria-current="true")?><div class="row-main"><div class="row-name">.*?#(\d+)(?: |</span>)', card)]
 
 
 def test_detail_card_rows_match_chain_members_under_idea():

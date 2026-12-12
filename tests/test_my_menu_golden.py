@@ -27,7 +27,8 @@ _CODE_LINK = '[[links]]\nid = "code"\nlabel = "code-server"\nurl = "/o"\nhotkey 
 _ACCT = ('def register(reg):\n'
          '    reg.menu("/infra", "/infra/claude", "Claude 계정", "person", after="/batch", hotkey="q")\n')
 
-SEED = ["/", "/issues", "/decisions", "/infra", "/merge", "/infra/claude", "/db"]
+# 맨 앞은 옛 「지금」(`/`) 자리였다 — 메뉴에서 빠져(#20145 판 2) 읽을 때 버리므로 「문서」로 바꿨다.
+SEED = ["/docs", "/issues", "/decisions", "/infra", "/merge", "/infra/claude", "/db"]
 
 _CODE = r'''
 import json, re, sys
@@ -117,7 +118,7 @@ def test_chrome_pages_carry_mine_marker_and_team_assets(now):
     pages = {k: v for k, v in now.items() if k.startswith("page ") and not k.endswith("chrome=off")}
     assert pages
     for k, v in pages.items():
-        assert v.startswith('<!doctype html><html lang="ko" class="mine">'), k
+        assert v.startswith('<!doctype html><html lang="ko" class="mine" data-theme='), k
         for asset in ("/assets/team.css", "/assets/teamboot.js", "/assets/teammenu.js"):
             assert asset in v, (k, asset)
 

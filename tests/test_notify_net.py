@@ -10,14 +10,10 @@ import sys
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# home 의 subexec.py 는 **알림이 아니라 회신**이다 — 폰에서 방금 보낸 명령의 ack 라,
-# 게이트를 태우면 조용시간에 명령을 보냈을 때 ack 가 안 와 명령 채널이 깨진다
-# (사람이 그 자리에서 기다리는 응답이다). 원장에 쌓을 값어치도 없다.
 # 면제는 여기 한 줄로만 늘려라 — 늘릴 때마다 사유를 적는다.
 # 면제는 **ROOT 기준 상대경로**로만 한다(파일 이름만 같다고 통과시키지 않는다).
-# `sinks.py` 는 핵심 Discord 발송처, `plugins/ntfy/publish.py` 는 ntfy 발송처 자신이다. subexec 의 회신은
-# ntfy 발송처 함수(`notify.sink("ntfy")`)를 직접 부르고, 명령 토픽 구독(`urlopen`)도 그 파일에 산다.
-ALLOWED = {"notify.py", "sinks.py", "plugins/ntfy/publish.py", os.path.join("watchdog-personal", "home", "subexec.py")}
+# `sinks.py` 는 핵심 Discord 발송처 자신이다.
+ALLOWED = {"notify.py", "sinks.py"}
 
 
 # 스캔에서 뺄 디렉터리 — 테스트 자신과 빌드 산물.
@@ -152,7 +148,7 @@ def test_basename_exemption_is_gone(tmp_path, monkeypatch):
     옛 그물은 `os.path.basename(rel) in ALLOWED` 로 봐서, 아무 디렉터리에 `publish.py`
     를 만들어 직접 발행해도 이름 때문에 지나갔다. 임시 트리에 `plugins/x/publish.py` 를
     두고(저장소엔 파일을 남기지 않는다) 그물이 그것을 잡는지 본다."""
-    for rel in ("plugins/x/publish.py", "plugins/ntfy/publish.py"):
+    for rel in ("plugins/x/publish.py", "sinks.py"):
         f = tmp_path / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(_DIRECT_CALL, encoding="utf-8")
@@ -161,4 +157,4 @@ def test_basename_exemption_is_gone(tmp_path, monkeypatch):
         test_no_module_calls_publish_directly()
     msg = str(e.value)
     assert "plugins/x/publish.py:publish.publish(" in msg
-    assert "plugins/ntfy/publish.py" not in msg     # 이름 아닌 경로로 면제된 쪽은 그대로 지나간다
+    assert "sinks.py" not in msg     # 이름 아닌 경로로 면제된 쪽은 그대로 지나간다

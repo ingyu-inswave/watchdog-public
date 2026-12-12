@@ -106,6 +106,9 @@ def test_switch_waits_ten_seconds_and_can_be_undone(world, tmp_path):
       out.words = await page.evaluate((s) => [...document.querySelectorAll(s + ' .bt-st, ' + s + ' .bt-vals dd')].map((e) => e.innerText), T(a));
       out.stay = await spot() === was;
       await page.click('.nx-toast button'); await page.clock.runFor(100);
+      // 토스트는 빠지는 움직임(esqFeel.leave, 이슈 #20186) 끝에 걷힌다 — Motion 은 opacity 를 문서 시계(WAAPI)로, y 를 rAF 로 돌려
+      // 가짜 시계와 진짜 시간을 함께 조금씩 지나며 걷히기를 기다린다(2초 상한)
+      for (let i = 0; i < 40 && await toast(page); i++) { await page.clock.runFor(50); await wait(50); }
       out.undo = [await say(page, a) === ON, await toast(page)];
       await page.clock.runFor(11000); await wait(100);
       out.undone = [posts.length, await srv(a)];

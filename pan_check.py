@@ -36,7 +36,7 @@ LAUNCH_MISS_HEADS = (
     "[결정 재개 안 함]", "[결정 재개 보류]", "[결정 재개 실패]", "[결정 재개 대기]",
     "[push 재개 보류]", "[push 재개 실패]", "[push 재개 끔]", "[push 재개 대기]",
     "[머지 재개 보류]", "[머지 재개 실패]", "[머지 수리 보류]", "[머지 수리 미발사]", BACKSTOP_TAG,
-    SELF_RESUME_TAG, WAKE_TAG)
+    "[계정 여유 재개 실패]", SELF_RESUME_TAG, WAKE_TAG)
 DELIVERY_FAIL = "전달 실패"
 PUSH_OFF_TAG = "[push 재개 끔]"               # batch 의 push 재개 예약 끔
 DECISION_WAIT_HEAD = "[결정 재개 대기] 남은 결정"   # batch.resume_on_decision 의 대기 줄

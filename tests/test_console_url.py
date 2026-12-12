@@ -3,8 +3,6 @@
 https 전환 전에 DB·알림·브리핑에 쌓인 URL 은 옛 http origin 으로 남는다.
 `OPS_SVC_BASE` 접두로 거르는 허용목록 두 곳이 그걸 '외부'로 판정하면
 알림은 `/notifications` 로 떨어지고 브리핑 제안은 링크를 조용히 잃는다."""
-import os
-
 import pytest
 
 import config
@@ -20,9 +18,8 @@ def OLD(monkeypatch, legacy_console_base):
 
 
 def test_default_console_base_is_neutral_without_site():
-    """사이트 설정이 없으면 루프백 평문이다(이슈 #1050). 사용자 관제소의 https 주소는 site.toml 이 준다."""
-    if os.environ.get("WATCHDOG_OPS"):
-        pytest.skip("WATCHDOG_OPS 로 덮은 실행")
+    """사이트 설정이 없으면 루프백 평문이다(이슈 #1050). 사용자 관제소의 https 주소는 site.toml 이 준다.
+    셸의 `WATCHDOG_OPS` 는 루트 conftest 가 지워 여기 오지 않는다(이슈 #20296)."""
     assert config.OPS_SVC_BASE == "http://127.0.0.1:8097"
     assert config.LEGACY_OPS_BASES == ()
 

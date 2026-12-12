@@ -20,13 +20,17 @@ _HARNESS = r"""
 function flush(){ return new Promise(function(r){ setImmediate(r); }).then(function(){ return new Promise(function(r){ setImmediate(r); }); }); }
 function attrs(o){ return function(k){ return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null; }; }
 /* 행 — 서버가 싣는 data-ids·data-title 을 든다. 숨으면(hidden) offsetParent 가 null 이다(진짜 브라우저와 같다) */
-function row(id, shown, title, over){
+function row(id, shown, title, over, extra){
+  /* 다섯째 인자 — 글이면 두 탭 가로지르는 층 이름('same'·'xtab'), 객체면 그 밖의 서버 표식(data-first·data-wwait …) */
+  var layer = typeof extra === 'string' ? extra : null, more = extra && typeof extra === 'object' ? extra : null;
   var a = {'data-key': 'issue-' + id, 'data-ids': String(id), 'data-title': title || ''};
+  var lay = layer ? {hidden: false, kind: layer, hasAttribute: function(k){ return k === 'data-' + layer; }} : null;   /* 서버 조각의 두 탭 가로지르는 층(`data-same`·`data-xtab`) 안 행 */
   if (over) a['data-wover'] = '';                 /* 대기 「모두」 줄 뒤에 숨은 채 선 행(서버가 hidden 으로 싣는다) */
+  Object.keys(more || {}).forEach(function(k){ a[k] = more[k]; });     /* 그 밖의 서버 표식(data-other·data-wwait) */
   var r = {hidden: !!over, key: 'issue-' + id,
     getAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k) ? a[k] : null; },
     hasAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k); },
-    closest: function(){ return null; }, matches: function(){ return false; },
+    closest: function(s){ return lay && s === '[data-same],[data-xtab]' ? lay : null; }, layer: lay, matches: function(){ return false; },
     querySelectorAll: function(){ return [{getAttribute: function(){ return '/issues/' + id; }}]; }};
   Object.defineProperty(r, 'offsetParent', {get: function(){ return r.hidden || !shown ? null : {}; }});
   return r;
@@ -65,6 +69,12 @@ function boot(o){
       querySelector: function(s){ return s === '[data-gt]' ? span : s === 'span' ? icon : null; },
       querySelectorAll: function(s){ return s === 'span' ? [icon, span] : s === '[data-gt]' ? [span] : []; }};
     halts = halts || [];
+    /* 일 상태 한 줄 자리(`guide` 의 `data-wline`)와 서버가 싣는 `data-works` — 시험이 o.works(JSON 글)·o.wline(서버가 지은 줄)을 준다 */
+    var wl = {hidden: true, textContent: '', at: {}, getAttribute: function(k){ return this.at[k] === undefined ? null : this.at[k]; },
+              setAttribute: function(k, v){ this.at[k] = v; }};
+    if (o.wline) { wl.hidden = false; wl.textContent = o.wline[0]; wl.at['data-wq'] = o.wline[1]; }
+    if (o.works) at['data-works'] = o.works;
+    W.wl = wl;
     var guides = {hidden: !q, children: [guideA], querySelector: function(s){ return s === 'a[data-sw-q]' ? guideA : null; }};
     /* 0건 줄(ui.filter_zero) — 글 자리(data-wd-fzt)를 모듈이 채운다 */
     var fzt = {textContent: ''};
@@ -77,11 +87,14 @@ function boot(o){
       /* 차례별 길잡이 「끝난 이슈까지 만든 순에서 보기 — n건」의 수 자리(서버가 센 글 data-mq)와 대기 「모두」 줄 */
       mn: {hidden: false, getAttribute: function(k){ return k === 'data-mq' ? q : null; }}, wmore: {hidden: false},
       querySelectorAll: function(s){ return s === '[data-key^="halt-"]' ? halts : s === 'details' ? []
+        : s === 'details[data-auto]' ? (this.autos || [])          /* 접힌 구획 「세션이 연 이슈」(이슈 #20259 판 C) — 시험이 단다 */
         : s === '[data-wmore]' ? [this.wmore] : rows; },
       querySelector: function(s){
         if (s === '[data-wd-fzero]') return this.fzero;
+        if (s === '[data-wline]') return wl;
         if (s === '[data-mn]') return this.mn;
         if (s === '[data-guides]') return this.guides;
+        if (s === '[data-same] [data-key]') return rows.filter(function(r){ return r.layer && r.layer.kind === 'same'; })[0] || null;
         var m = /issue-(\d+)/.exec(s); return rows.filter(function(r){ return m && r.key === 'issue-' + m[1]; })[0] || null; },
       replaceWith: function(n){ W.root = n; W.swapped++; },
       matches: function(s){ return s === '[data-pane=ilist]'; },
@@ -145,6 +158,16 @@ def _run(scenario):
                  + "(async function(){\n" + scenario + "\n})().then(function(r){"
                    "console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e);"
                    " process.exit(3); });")
+
+
+def test_list_body_fragment_keeps_the_peek():
+    """상태별 몸통 조각은 지금 주소에서 짓는다 — 잠시 보기 `repo=`(이슈 #20179 판 4)가 그대로 실린다."""
+    got = _run(r"""
+      var w = boot({view: 'list', search: '?view=list&repo=edge'});
+      w.type('ab'); w.tick(); await flush();
+      return {calls: w.calls};
+    """)
+    assert got["calls"] == ["/issues?view=list&repo=edge&q=ab&frag=rows"]
 
 
 def test_typing_on_list_view_updates_address_links_and_swaps_body():
@@ -288,6 +311,110 @@ def test_enter_right_after_typing_picks_from_the_rows_filtered_on_screen():
     assert got == {"nav": "/issues/2", "refreshed": 0}
 
 
+def test_instant_filter_counts_only_the_visible_tab_rows():
+    """치는 순간 거르기는 보이는 탭 행만 거르고 센다(#20145 판 3, 16절) — 서버 조각의 앞 「번호가 같은 이슈」 층(`data-same`)과 끝
+    「다른 탭에서 n」 층(`data-xtab`)은 앞 글의 것이라 글이 바뀌면 숨기고(센 수에도 안 든다), 그 글로 서버가 받은 조각에서만 선다.
+    (「번호가 같은 이슈」 행이 고친 글에도 맞으면 서는 것은 `test_same_number_row_stays_while_the_edited_text_still_matches_it`.)"""
+    got = _run(r"""
+      var r = {};
+      var tab = row(1, true, '머지 큐 손보기'), other = row(2, true, '머지 큐 기술지원', false, 'xtab');
+      var same = row(3, true, '셋째 이슈', false, 'same');
+      var w = boot({view: 'turn', rows: [same, tab, other]});            // 목록 뿌리는 아직 그 글로 걸러진 적이 없다(옛 조각)
+      w.type('머지');
+      r.stale = {out: w.out.textContent, tab: tab.hidden, other: other.hidden, otherLayer: other.layer.hidden, same: same.hidden, sameLayer: same.layer.hidden};
+      w.type('');
+      r.cleared = {other: other.hidden, otherLayer: other.layer.hidden};
+      tab = row(1, true, '머지 큐 손보기'); other = row(2, true, '머지 큐 기술지원', false, 'xtab'); same = row(3, true, '셋째 이슈', false, 'same');
+      w = boot({view: 'turn', value: '머지', rootQ: '머지', rows: [same, tab, other]});   // 서버가 그 글로 걸러 준 조각
+      r.fresh = {out: w.out.textContent, tab: tab.hidden, other: other.hidden, otherLayer: other.layer.hidden, same: same.hidden, sameLayer: same.layer.hidden};
+      w.type('머지 큐');                                                  // 글이 더 바뀌면 다시 옛 조각이다 — 서버 조각이 올 때까지 숨는다
+      r.next = {out: w.out.textContent, other: other.hidden, otherLayer: other.layer.hidden, same: same.hidden};
+      return r;
+    """)
+    assert got["stale"] == {"out": "이슈 1건", "tab": False, "other": True, "otherLayer": True, "same": True, "sameLayer": True}
+    assert got["cleared"] == {"other": True, "otherLayer": True}
+    assert got["fresh"] == {"out": "이슈 1건", "tab": False, "other": False, "otherLayer": False, "same": False, "sameLayer": False}
+    assert got["next"] == {"out": "이슈 1건", "other": True, "otherLayer": True, "same": True}
+
+
+def test_zero_tab_rows_with_visible_layer_rows_keep_the_count_but_not_the_zero_line():
+    """지금 탭에 맞는 행이 0이어도 두 탭 층(「다른 탭에서 n」·「번호가 같은 이슈」)에 보이는 행이 있으면 — 수는 지금 탭 행 그대로
+    「이슈 0건」이지만 0건 줄(「…에 맞는 이슈가 없다」)은 켜지 않고 길잡이 「본문까지 찾기」 줄도 숨기지 않는다(#20145 판 3 리뷰).
+    층에도 보이는 행이 없으면 0건 줄이 선다."""
+    got = _run(r"""
+      var r = {};
+      var tab = row(1, true, '다른 제목'), other = row(2, true, '머지 큐 기술지원', false, 'xtab');
+      var w = boot({view: 'turn', value: '머지', rootQ: '머지', rows: [tab, other]});   // 서버가 그 글로 걸러 준 조각
+      w.type('머지');
+      r.layer = {out: w.out.textContent, zero: w.root.fzero.hidden, other: other.hidden, guide: w.root.guideA.hidden};
+      tab = row(1, true, '다른 제목');
+      w = boot({view: 'turn', rows: [tab]});
+      w.type('머지');
+      r.none = {out: w.out.textContent, zero: w.root.fzero.hidden};
+      return r;
+    """)
+    assert got["layer"] == {"out": "이슈 0건", "zero": True, "other": False, "guide": False}
+    assert got["none"] == {"out": "이슈 0건", "zero": False}
+
+
+def test_same_number_row_stays_while_the_edited_text_still_matches_it():
+    """번호로 거른 뒤 글을 고치면 — 「번호가 같은 이슈」 층(`data-same`)의 행은 서버 조각이 올 때까지도 고친 글에 맞으면 선다(서버도 그
+    행을 어딘가에 싣는다 — 번호 앞자리·제목 낱말이 맞으니까). 안 맞으면 숨는다. 수에는 안 든다(지금 탭 행만 센다, #20145 판 3 리뷰).
+    「다른 탭에서 n」 층은 머리의 n 이 옛 글의 수라 그대로 숨는다."""
+    got = _run(r"""
+      var r = {};
+      var tab = row(3, true, '비슷한 제목'), same = row(12, true, '사슬 표시 이슈', false, 'same'), x = row(125, true, '다른 탭', false, 'xtab');
+      var w = boot({view: 'turn', value: '12', rootQ: '12', rows: [same, tab, x]});   // 서버가 '12' 로 걸러 준 조각
+      w.type('1');
+      r.prefix = {out: w.out.textContent, same: same.hidden, sameLayer: same.layer.hidden, x: x.hidden};
+      w.type('12 사슬');
+      r.word = {same: same.hidden, sameLayer: same.layer.hidden};
+      w.type('13');
+      r.off = {same: same.hidden, sameLayer: same.layer.hidden, zero: w.root.fzero.hidden};
+      return r;
+    """)
+    assert got["prefix"] == {"out": "이슈 0건", "same": False, "sameLayer": False, "x": True}   # 탭 행 3 은 '1' 에 안 맞는다
+    assert got["word"] == {"same": False, "sameLayer": False}
+    assert got["off"] == {"same": True, "sameLayer": True, "zero": False}
+
+
+def test_reapply_after_a_swap_hides_layers_of_an_older_text_and_keeps_current_ones():
+    """조각 갱신(flow.js)이 앞 글('abc')의 조각을 갈아 끼웠는데 칸은 벌써 'abcd' 다 — 갈아 낀 뒤 부르는 `_wfindApply` 가 그 조각의
+    두 탭 층(뿌리 `data-q` 가 지금 글이 아님)을 숨긴다. 글이 같으면('abc') 층은 선다. 글이 비어도 돈다(층만 숨기고 행은 다시 편다)."""
+    got = _run(r"""
+      function made(q){ var t = row(1, true, 'abc 가'), s = row(3, true, 'abc 3', false, 'same'), x = row(2, true, 'abc 나', false, 'xtab');
+        return {t: t, s: s, x: x, root: w.mkRoot(q, [s, t, x])}; }
+      var w = boot({view: 'turn', value: 'abcd'}), r = {}, m = made('abc');
+      w.root = m.root; w.win._wfindApply();                      // 글은 'abcd', 갈아 낀 조각은 'abc' 의 것
+      r.older = {same: m.s.layer.hidden, xtab: m.x.layer.hidden, sameRow: m.s.hidden, tab: m.t.hidden};
+      w = boot({view: 'turn', value: 'abc'}); m = made('abc');
+      w.root = m.root; w.win._wfindApply();
+      r.same = {same: m.s.layer.hidden, xtab: m.x.layer.hidden, tab: m.t.hidden};
+      w = boot({view: 'turn', value: ''}); m = made('abc');
+      w.root = m.root; w.win._wfindApply();
+      r.empty = {same: m.s.layer.hidden, xtab: m.x.layer.hidden, tab: m.t.hidden, lq: m.root.getAttribute('data-lq')};
+      return r;
+    """)
+    assert got["older"] == {"same": True, "xtab": True, "sameRow": True, "tab": True}   # 'abcd' 에 'abc 가' 는 안 맞는다
+    assert got["same"] == {"same": False, "xtab": False, "tab": False}
+    assert got["empty"] == {"same": True, "xtab": True, "tab": False, "lq": None}
+
+
+def test_enter_goes_to_the_same_number_layer_row_when_the_server_fragment_has_one():
+    """번호를 친 Enter — 서버 조각에 「번호가 같은 이슈」 층(`data-same`)이 있으면 그 행으로 간다(`topIssue`, 판단 28). 사슬 행은
+    표시 이슈 번호가 친 번호와 달라 `data-key` 정확 일치로는 못 찾고, 층 앞이 아닌 행이 앞에 서 있어도 층이 이긴다."""
+    got = _run(r"""
+      var tab = row(3, true, '12 와 비슷한 제목'), same = row(15, true, '사슬 표시 이슈', false, 'same');   // 15 는 12 를 구성원으로 든 사슬
+      var w = boot({view: 'turn', value: '12', rootQ: '12', rows: [tab, same]});
+      w.enter();
+      var r = {nav: w.nav};
+      w = boot({view: 'turn', value: '12', rootQ: '12', rows: [row(3, true, '12 와 비슷한 제목')]});    // 층이 없으면 맨 위 보이는 행
+      w.enter(); r.plain = w.nav;
+      return r;
+    """)
+    assert got == {"nav": "/issues/15", "plain": "/issues/3"}
+
+
 def test_local_filter_rewrites_the_one_guide_line_after_a_server_filtered_list():
     """서버가 「이슈 화면」으로 거른 목록 위에서 글을 바꿔 치면 길잡이 줄은 하나이고 지금 글을 그대로(대소문자도) 말한다 —
     아이콘 span 에 글을 써 넣어 아이콘 글꼴로 커다란 「…ZZ」 줄과 옛 글 줄이 나란히 섰다(사본 콘솔 실측, 리뷰)."""
@@ -401,3 +528,172 @@ def test_names_are_the_name_spots_of_the_rows_left_on_screen():
         return r;
       })().then(function(r){ console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e); process.exit(3); });""")
     assert got == {"word": [1, 3], "clear": [1, 2, 3]}
+
+
+def test_names_add_the_first_fragment_when_the_box_holds_the_first_number():
+    """판단 46·58 — 칸 글이 행이 든 일의 처음 이슈 번호(`data-first`, 글자 그대로 같을 때 — 앞 `#` 있어도)면 구성원 행 꼬리 값 「처음 이슈 #N」
+    (`.wf-v[data-v="first"]`, 이슈 #20284)도 칠할 자리다. 처음 이슈 행 자신의 값·앞자리만 맞는 번호·앞 0 붙은 번호·구성원 번호에는 안 더한다."""
+    import flow_view
+    work = {"first": 20059, "first_state": "done", "first_closed": "", "end": None, "blocking": [20134],
+            "left": [], "size": 3, "start": ""}
+    member = dict(flow_view.tail_values({"iid": 20134, "work": work, "bucket": "wait"}))["first"]
+    assert member == "처음 이슈 #20059"                                    # 칠하기가 고르는 머리(`FIRST_FRAG`)와 서버 글이 같다
+    assert "first" not in dict(flow_view.tail_values({"iid": 20059, "work": work, "bucket": "wait"}))   # 처음 이슈 행엔 그 값이 없다
+    spy = "\nvar _m = window.wdFilter.mount; window.wdFilter.mount = function(i, e){ window._eng = e; return _m(i, e); };"
+    got = _node(f"var SRC = {json.dumps(ui.ISSUEFIND_JS)}, FB = {json.dumps(ui.FILTERBOX_JS + spy)};\n"
+                f"var FRAG = {json.dumps(member, ensure_ascii=False)};\n" + _HARNESS + r"""
+      (async function(){
+        var rows = [row(20059, true, '처음', false, {'data-first': '20059'}), row(20134, true, '막는 것', false, {'data-first': '20059'}),
+                    row(7, true, '혼자 20059 아님')];
+        var frags = ['', FRAG, ''];
+        rows.forEach(function(x, i){ x.nm = {id: 'n' + x.key}; x.wk = {id: 'w' + x.key, textContent: frags[i]};
+          x.querySelectorAll = function(s){ return s === '[data-wd-name]' ? [x.nm] : s === '.wf-v[data-v="first"]' && x.wk.textContent ? [x.wk] : []; }; });
+        var w = boot({view: 'turn', rows: rows}), r = {};
+        function ids(q){ return w.win._eng.names(q).map(function(e){ return e.id; }); }
+        w.type('20059'); r.first = ids('20059'); r.hash = ids('#20059');
+        r.prefix = ids('2005'); r.zero = ids('020059'); r.member = ids('20134'); r.none = ids('');
+        return r;
+      })().then(function(r){ console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e); process.exit(3); });""")
+    assert got["first"] == ["nissue-20059", "nissue-20134", "wissue-20134", "nissue-7"]
+    assert got["hash"] == got["first"]
+    assert "wissue-20134" not in got["prefix"] + got["zero"] + got["member"] + got["none"]
+    assert "wissue-20059" not in got["first"]                              # 처음 이슈 행 제 조각은 칠할 자리가 아니다(제 번호는 제목 칸)
+
+
+def test_bucket_recount_skips_the_work_waiting_row():
+    """이슈 #20134 판단 45 — 「일 아직」 행(`data-wwait`)은 거르는 동안 보여도 묶음 수에 안 든다(서버 `flow_view.count_slot` 과 같은 셈).
+    결정 칸이 세는 행(`data-other`)도 그대로 빠진다. 글을 지우면 서버가 센 처음 값으로 돌아간다."""
+    got = _run(r"""
+      var rows = [row(7, true, '처음 일 닫힘', false, {'data-wwait': ''}), row(8, true, '처음 일 막는 것'),
+                  row(9, true, '처음 일 결정', false, {'data-other': ''}), row(10, true, '무관')];
+      var w = boot({view: 'turn', rows: rows}), r = {};
+      var pill = {textContent: '2', at: {}, hasAttribute: function(k){ return k in this.at; },
+                  getAttribute: function(k){ return this.at[k]; }, setAttribute: function(k, v){ this.at[k] = v; }};
+      var sec = {tagName: 'SECTION', hidden: false, hasAttribute: function(){ return false; },
+                 querySelectorAll: function(s){ return s === '[data-title]' ? rows : []; },
+                 querySelector: function(s){ return s === 'h2 .pill' ? pill : null; }};
+      w.root.children = [sec];
+      w.type('처음 일'); r.typed = {pill: pill.textContent, hid: rows.map(function(x){ return x.hidden; }), sec: sec.hidden};
+      w.type(''); r.clear = pill.textContent;
+      return r;
+    """)
+    assert got["typed"] == {"pill": "1", "hid": [False, False, False, True], "sec": False}     # 셋이 보이고 #8 하나만 센다
+    assert got["clear"] == "2"
+
+
+# ── 거르기 칸 처음 번호 맞춤과 일 상태 한 줄(이슈 #20134 판단 46·56) ─────────────────────────────────────────────────
+
+_BRIEF = {"first": 20059, "first_state": "done", "first_closed": "2026-12-10T09:00:00", "start": "2026-12-09T10:00:00", "end": None,
+          "blocking": [20134], "left": [20150], "size": 6, "ids": [20059, 20134, 20150, 20151, 20152, 20153], "blocks": False}
+
+
+def _works(b=_BRIEF):
+    import flow_view as fv
+    attr, _line = fv.work_filter("", [b])
+    import html
+    import re
+    return html.unescape(re.search(r"data-works='([^']*)'", attr).group(1))
+
+
+def test_first_number_filters_the_whole_work_and_the_line_matches_the_server():
+    import workspan
+    got = _run(r"""
+      var rows = [row(20059, true, '처음', false, {'data-first': '20059'}), row(20134, true, '막는 것', false, {'data-first': '20059'}),
+                  row(20150, true, '남겨 둠', false, {'data-first': '20059'}), row(7, true, '혼자')];
+      var w = boot({view: 'turn', rows: rows, works: %s});
+      var r = {};
+      w.type('20059'); r.hidden = rows.map(function(x){ return x.hidden; }); r.line = [w.wl.textContent, w.wl.hidden];
+      w.type('2005'); r.prefix = [rows.map(function(x){ return x.hidden; }), w.wl.hidden];   // 앞자리 — 처음 번호 맞춤도 한 줄도 없다
+      w.type('20134'); r.member = [rows.map(function(x){ return x.hidden; }), w.wl.hidden];  // 구성원 번호 — 한 줄이 안 선다
+      w.type('20059 막는'); r.words = [rows.map(function(x){ return x.hidden; }), w.wl.hidden];
+      w.type(''); r.clear = [rows.map(function(x){ return x.hidden; }), w.wl.hidden];
+      return r;
+    """ % json.dumps(_works(), ensure_ascii=False))
+    assert got["hidden"] == [False, False, False, True]
+    assert got["line"] == [workspan.filter_line(_BRIEF, 3), False]        # 서버 글과 한 글자도 다르지 않다
+    assert got["prefix"] == [[False, True, True, True], True]              # 2005 는 20059 행만(번호 앞자리) — 구성원을 끌고 오지 않는다
+    assert got["member"] == [[True, False, True, True], True]              # 20134 는 제 행만 — 처음 이슈 행도 한 줄도 없다
+    assert got["words"][1] is True                                         # 낱말이 둘이면 한 줄은 안 선다
+    assert got["clear"] == [[False, False, False, False], True]
+
+
+def test_server_line_for_a_work_with_no_listed_row_stays_until_the_text_changes():
+    """목록에 그 일의 행이 하나도 없으면 `data-works` 에 없다 — 서버가 지은 줄(`data-wq` 가 지금 글)을 그 글인 동안만 둔다."""
+    got = _run(r"""
+      var w = boot({view: 'turn', value: '20093', rootQ: '20093', rows: [], wline: ['#20093 · 일 끝남 12-10 09:59 · 이 일 5건 가운데 목록에 0건', '20093']});
+      var r = {};
+      w.type('20093'); r.same = [w.wl.textContent, w.wl.hidden];
+      w.type('200931'); r.other = [w.wl.textContent, w.wl.hidden];
+      return r;
+    """)
+    assert got["same"] == ["#20093 · 일 끝남 12-10 09:59 · 이 일 5건 가운데 목록에 0건", False]
+    assert got["other"] == ["", True]
+
+
+def test_hash_first_number_filters_and_shows_the_line_but_other_hash_numbers_stay_jumps():
+    """판단 46 「앞 `#` 있어도」 — `#N` 의 N 이 목록 행의 `data-first` 와 같으면 화면이 그 일을 거르고 한 줄을 낸다(맨 숫자 N 과 같은 글).
+    그 밖의 `#번호`(구성원 번호·목록에 없는 번호)는 지금처럼 목록을 그대로 두는 번호 바로 가기다. Enter 는 어느 쪽이든 번호 바로 가기."""
+    import workspan
+    got = _run(r"""
+      function mk(){
+        var rows = [row(20059, true, '처음', false, {'data-first': '20059'}), row(20134, true, '막는 것', false, {'data-first': '20059'}),
+                    row(20150, true, '남겨 둠', false, {'data-first': '20059'}), row(7, true, '혼자')];
+        return {rows: rows, w: boot({view: 'turn', rows: rows, works: %s})};
+      }
+      function hid(m){ return m.rows.map(function(x){ return x.hidden; }); }
+      var r = {}, m = mk();
+      m.w.type('#20059'); r.first = [hid(m), m.w.wl.textContent, m.w.wl.hidden];
+      m.w.tick(); await flush();
+      r.first_after_tick = [m.w.calls.length, m.w.refreshed, m.w.url];          // 서버 맞춤·주소 싣기는 번호 바로 가기 그대로(없다)
+      m.w.enter(); r.first_enter = m.w.nav;
+      m = mk(); m.w.type('20059'); r.bare = m.w.wl.textContent;
+      m = mk(); m.w.type('#20134'); r.member = [hid(m), m.w.wl.hidden];          // 구성원 번호 — 순수 바로 가기
+      m.w.enter(); r.member_enter = m.w.nav;
+      m = mk(); m.w.type('#99999'); r.none = [hid(m), m.w.wl.hidden];            // 목록에 없는 번호
+      return r;
+    """ % json.dumps(_works(), ensure_ascii=False))
+    line = workspan.filter_line(_BRIEF, 3)
+    assert got["first"] == [[False, False, False, True], line, False]
+    assert got["bare"] == line
+    assert got["first_after_tick"] == [0, 0, None]
+    assert got["first_enter"] == "/issues?q=%2320059"
+    assert got["member"] == [[False, False, False, False], True] and got["member_enter"] == "/issues?q=%2320134"
+    assert got["none"] == [[False, False, False, False], True]
+
+
+def test_typing_opens_the_session_opened_fold_without_saving_and_clearing_restores_it():
+    """이슈 #20259 판 C 판단 7 — 치는 동안 접힌 구획 「세션이 연 이슈」를 펴고 맞는 행만 세며(다른 구획과 같은 셈 — `data-wwait` 은 빼고),
+    갈래 덧글·「더 보기」는 숨고 층 머리 수는 보이는 수다. 기억(localStorage)은 건드리지 않고, 글을 지우면 flow.js 의 기억(`_wfAutoOpen`)으로
+    돌린다 — 처음 수로 돌아간다."""
+    got = _run(r"""
+      var rows = [row(3, true, '세션 진행 abc'), row(1, true, '세션 대기 abc', false, {'data-wwait': ''}), row(6, true, '세션 대기 xyz'),
+                  row(7, false, '세션 대기 abc 숨은', true)];
+      var head = {hasAttribute: function(k){ return k === 'aria-level'; }};
+      head.nextElementSibling = rows[0]; rows[0].nextElementSibling = rows[1]; rows[1].nextElementSibling = rows[2];
+      rows[2].nextElementSibling = rows[3]; rows[3].nextElementSibling = null;
+      function spot(t){ return {textContent: t, at: {}, hidden: false, hasAttribute: function(k){ return k in this.at; },
+        getAttribute: function(k){ return this.at[k]; }, setAttribute: function(k, v){ this.at[k] = v; },
+        closest: function(s){ return s === '[aria-level]' ? head : null; }}; }
+      var aln = spot('4'), brk = spot('진행 중 1 · 대기 3'), more = spot('대기 1건 더 보기'), pill = spot('4');
+      var d = {open: false, querySelectorAll: function(s){
+        return s === '[data-abrk],[data-amore]' ? [brk, more] : s === '[data-aln]' ? [aln] : s === '[data-title]' ? rows : []; }};
+      var w = boot({view: 'turn', rows: rows}), r = {}, restored = 0;
+      w.win._wfAutoOpen = function(root){ restored++; d.open = false; };
+      w.root.autos = [d];
+      var sec = {tagName: 'SECTION', hidden: false, hasAttribute: function(){ return false; },
+                 querySelectorAll: function(s){ return s === '[data-title]' ? rows : []; },
+                 querySelector: function(s){ return s === 'h2 .pill' ? pill : null; }};
+      w.root.children = [sec];
+      w.type('abc');
+      r.typed = {open: d.open, pill: pill.textContent, aln: aln.textContent, brk: brk.hidden, more: more.hidden,
+                 hid: rows.map(function(x){ return x.hidden; }), store: Object.keys(w.store), restored: restored};
+      w.type('');
+      r.clear = {open: d.open, pill: pill.textContent, aln: aln.textContent, brk: brk.hidden, more: more.hidden, restored: restored,
+                 hid: rows.map(function(x){ return x.hidden; })};
+      return r;
+    """)
+    # #3·#7(숨은 대기 뒤 행도 거를 때는 선다)이 세이고 「일 아직」 #1 은 보여도 안 센다 — 서버 bucket_counts(filtering=True) 와 같은 셈
+    assert got["typed"] == {"open": True, "pill": "2", "aln": "2", "brk": True, "more": True,
+                            "hid": [False, False, True, False], "store": [], "restored": 0}
+    assert got["clear"] == {"open": False, "pill": "4", "aln": "4", "brk": False, "more": False, "restored": 1,
+                            "hid": [False, False, False, True]}

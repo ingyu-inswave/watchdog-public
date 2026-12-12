@@ -1,7 +1,7 @@
-"""머지 진행 띠 그림(이슈 #1328 라운드 1) — 상세 머리·작업 흐름 패널·「지금」 줄·묶음 조각·받는 스크립트.
+"""머지 진행 띠 그림(이슈 #1328 라운드 1) — 상세 머리·작업 흐름 패널·묶음 조각·받는 스크립트.
 
 그물의 축: ① 상태마다 낱말(시안 r1b `src/band.js`·결정 7·9~13·31) ② 패널은 단추가 없다(결정 17) ③ 단계 자료 없음은
-칸 셋(결정 33)·갱신 끊김 꼴은 숨겨 그려 둔다(결정 32) ④ 「지금」 줄 순서·셋까지·「외 N건」(결정 15·22) ⑤ 묶음 조각이
+칸 셋(결정 33)·갱신 끊김 꼴은 숨겨 그려 둔다(결정 32) ④ 「끝나면 →」 다음 판 한 줄(「지금」 줄 그물은 그 줄과 함께 걷었다, #20192) ⑤ 묶음 조각이
 자리마다 하나, 살아 있는 요청이면 4초·아니면 30초(결정 14, 구현자 검토 12~14·23) ⑥ 세 화면에 자리와 스크립트가 선다.
 고정 시각은 `test_merge_progress` 의 `T0`(2026-10-27 19:00:00)·재료 함수를 그대로 쓴다.
 """
@@ -258,7 +258,7 @@ def test_slot_failure_is_a_gray_band_that_keeps_polling(conn, monkeypatch):
 
 def test_parse_keys():
     assert mb.parse_keys(["head:12", "panel:7", "now", "now", "head:12", "bogus:1", "head:x", "head:", "panel:-1",
-                          "head:1234567890"]) == [("head", 12), ("panel", 7), ("now", None)]
+                          "head:1234567890"]) == [("head", 12), ("panel", 7)]     # 옛 「지금」 자리 `now` 는 버린다(#20192)
     assert len(mb.parse_keys([f"head:{i}" for i in range(20)])) == mb.KEYS_MAX
 
 
@@ -270,55 +270,8 @@ def test_fragment_batches_every_key(conn):
     h = mb.render_fragment([f"head:{a}", f"panel:{b}", "now", "nonsense"], "TOK", now=T0 + dt.timedelta(seconds=90))
     assert h.startswith('<div class="mp-batch">') and h.endswith("</div>")
     keys = re.findall(r'class="mp-slot[^"]*" data-mpk="([^"]+)" data-mppoll="(\d+)"', h)
-    assert keys == [(f"head:{a}", "4"), (f"panel:{b}", "30"), ("now", "4")]
+    assert keys == [(f"head:{a}", "4"), (f"panel:{b}", "30")]
     assert mb.render_fragment([], "TOK") == '<div class="mp-batch"></div>'
-
-
-# ── 「지금」 줄 ────────────────────────────────────────────────────────────────
-
-def test_now_rows_order_cap_and_more(conn):
-    _history(conn, 5)
-    run_i, ap_i, ok_i, fail_i = (tracker.create(conn, f"이슈 {k}", size="M") for k in range(4))
-    run_rid, _ = _running(conn, run_i, T0, done=[("pytest", 10)], cur="hooks")
-    ap = _req(conn, ap_i, state="approved", created=T0, updated=T0)
-    fail = _failed(conn, fail_i)
-    ok = _req(conn, ok_i, created=T0, updated=T0 + dt.timedelta(seconds=50))
-    _done_run(conn, ok, T0, 50)
-    m = mb.now_rows(conn, T0 + dt.timedelta(minutes=2))
-    assert [b["rid"] for b in m["rows"]] == [run_rid, ap, fail] and m["more"] == 1
-    h = mb.now_slot_html(m, now=T0 + dt.timedelta(minutes=2))
-    assert h.startswith('<div class="mp-slot mpl-list" data-mpk="now" data-mppoll="4"')
-    rows = re.findall(r'<div class="mpl" data-state="(\w+)"', h)
-    assert rows == ["run", "queue", "fail"]
-    t = _text(h)
-    assert f"#{run_i} 이슈 0" in t and "hooks 5/7 · 전체 2분째 · 19:03쯤 끝" in t
-    assert "앞에 1건 · " in t and "pytest 단계 · 19:01" in t
-    assert "외 1건 · 머지 큐" in t and 'href="/merge">머지 큐</a>' in h
-    assert "끝나면 이어지는 판 없음" in t, "도는 줄은 「끝나면」을 단다"
-    assert "mp-btn" not in h and "<form" not in h
-    m2 = mb.now_rows(conn, T0 + dt.timedelta(minutes=2))
-    m2["rows"] = m2["rows"][:0]
-    assert 'data-mppoll="30"' in mb.now_slot_html(m2)
-
-
-def test_now_side_card_carries_rows_under_its_first_line():
-    iid = 5
-    row = {"rid": 9, "issue": iid, "title": "도는 판", "state": "merged", "kind": "ok", "finished_hm": "19:02",
-           "gate_sec": 152, "skipped": False, "next": [], "show_repo": False, "repo": "claude"}
-    repo = {"key": "claude", "label": "claude-home", "k": "ok", "word": "쓸 수 있음", "det": "머지 기록 없음",
-            "notyet": [], "fails": [], "top": None, "run": [], "steps": ("머지 게이트",)}
-    h = now_view.merge_row({"decisions": 0, "merges": 0, "push": 0, "problems": [], "repos": [repo],
-                            "mrows": {"rows": [row], "more": 0}}, token="T")
-    assert "머지 큐 비어 있음" not in h, "옛 한 행 제목은 저장소 행으로 바뀌었다(#2415)"
-    assert '<span class="w">claude-home</span> · <span class="nw-k st-ok">쓸 수 있음</span>' in h
-    assert h.index('data-key="merge-') < h.index('data-mpk="now"')        # 머지·내보내기 행 아래에 요청 줄 자리(#2349 Task 8)
-    assert "check_circle 머지됨 #5 도는 판 19:02 · 게이트 2분 32초" in _text(h[h.index('data-mpk="now"'):])
-    # 재료가 없으면(옛 호출) 빈 자리 — 30초마다 새 요청을 본다
-    h0 = now_view.merge_row({"decisions": 0, "merges": 0, "push": 0, "problems": []}, token="T")
-    assert "<h2>머지·내보내기 " in h0 and 'data-mpk="now" data-mppoll="30"' in h0
-    herr = now_view.merge_row({"decisions": 0, "merges": 0, "push": 0, "problems": [],
-                               "mrows": RuntimeError("x")}, token="T")
-    assert "머지 진행을 못 읽었다" in herr
 
 
 # ── 세 화면과 라우트 ────────────────────────────────────────────────────────────
@@ -348,18 +301,16 @@ def test_flow_panel_band_sits_under_big_cells_without_buttons(monkeypatch):
         conn.close()
     code, h = fv.render_panel("TOK", iid, now=T0)
     assert code == 200
-    i_big, i_slot, i_stage = h.index('class="wf-big"'), h.index(f'data-mpk="panel:{iid}"'), h.index('class="wf-stage')
-    assert i_big < i_slot < i_stage
-    band = h[i_slot:i_stage]
+    i_big, i_slot, i_foot = h.index('class="wf-big"'), h.index(f'data-mpk="panel:{iid}"'), h.index("data-wf-foot")
+    assert i_big < i_slot < i_foot
+    band = h[i_slot:i_foot]
     assert "머지 실패" in band and "mp-btn" not in band and f"/merge/{rid}/retry" not in band
 
 
-def test_flow_and_now_pages_carry_the_script(monkeypatch):
+def test_flow_page_carries_the_script(monkeypatch):
     monkeypatch.setattr(merge_queue, "push_repos", lambda: [])
-    monkeypatch.setattr(fv, "_build", lambda now: ([], [], ""))
+    monkeypatch.setattr(fv, "_build", lambda now: ([], [], "", {}, {}))
     assert ui.MERGE_BAND_JS in fv.render_page("TOK")
-    h = now_view.render_page("TOK")
-    assert ui.MERGE_BAND_JS in h and 'data-mpk="now"' in h
 
 
 def test_route_through_the_socket(monkeypatch):
@@ -372,7 +323,7 @@ def test_route_through_the_socket(monkeypatch):
     with LiveConsole() as c:
         s, body = c.get(f"/merge/bands?k=head:{iid}&k=now&k=x")
         assert s == 200 and body.startswith('<div class="mp-batch">')
-        assert re.findall(r'data-mpk="([^"]+)"', body) == [f"head:{iid}", "now"]
+        assert re.findall(r'data-mpk="([^"]+)"', body) == [f"head:{iid}"]
         assert "자동 차례" in body
 
 
@@ -392,21 +343,7 @@ def test_script_contract():
 # ── 머지 큐 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413 — 옛 요약 카드 #1217 마크 2) ─────────
 
 def test_parse_keys_accepts_the_queue_slot():
-    assert mb.parse_keys(["queue", "now", "queue", "queue:1"]) == [("queue", None), ("now", None)]
-
-
-def test_run_line_is_shared_by_the_now_row(conn):
-    """「지금」 줄 몫만 — 머지 큐의 도는 행 꼬리는 `merge_rows.run_tail` 이 잰다(이슈 #2413 — 요약 카드 걷음)."""
-    _history(conn, 5)
-    iid = tracker.create(conn, "도는 이슈", size="M")
-    rid, _ = _running(conn, iid, T0, done=[("pytest", 85)], cur="plugin-edgesquare")
-    now = T0 + dt.timedelta(seconds=100)
-    b = mp.band(conn, rid, now, with_next=False)
-    meta, track = mb._run_line(b)
-    assert "plugin-edgesquare" in meta and "3/7" in meta and "data-mpel" in meta and "19:03쯤 끝" in meta
-    assert 'class="mp-track mpl-track"' in track
-    row = mb.row_html(b)
-    assert meta in row and track in row, "「지금」 줄은 _run_line 을 그대로 쓴다"
+    assert mb.parse_keys(["queue", "now", "queue", "queue:1"]) == [("queue", None)]
 
 
 def test_fragment_redraws_the_queue_slot(conn):
@@ -414,7 +351,7 @@ def test_fragment_redraws_the_queue_slot(conn):
     _req(conn, iid, state="approved", created=T0, updated=T0)
     h = mb.render_fragment(["queue", "now"], "TOK", now=T0)
     keys = re.findall(r'class="mp-slot[^"]*" data-mpk="([^"]+)" data-mppoll="(\d+)"', h)
-    assert keys == [("queue", "30"), ("now", "4")]
+    assert keys == [("queue", "30")]
     assert 'data-sec="lanes"' in h and 'data-sec="live"' in h
 
 
@@ -444,3 +381,29 @@ def test_merge_band_js_carries_open_rows_and_bodies():
                    "getAttribute('data-mpbody')==='0'", "carry(old,nu)"):
         assert needle in js, needle
     assert "_mpCarry" not in js
+
+
+_BAND_HARNESS = r"""
+function run(search){
+  var calls = [], listeners = {};
+  var at = {'data-mpk': 'queue', 'data-mpsrc': '/merge/bands', 'data-mppoll': '4', 'data-mpnow': '0'};
+  var slot = {getAttribute: function(a){ return a in at ? at[a] : null; }, querySelectorAll: function(){ return []; }};
+  var doc = {visibilityState: 'visible', querySelectorAll: function(s){ return s === '.mp-slot[data-mpk]' ? [slot] : []; },
+             addEventListener: function(t, f){ listeners[t] = f; }};
+  function fetch(u){ calls.push(u); return new Promise(function(){}); }
+  new Function('window', 'document', 'location', 'fetch', 'setInterval', SRC)({}, doc, {search: search}, fetch, function(){});
+  listeners.visibilitychange();
+  return calls;
+}
+"""
+
+
+def test_merge_band_fragment_url_keeps_the_peek():
+    """머지 띠 4초 받기가 지금 주소의 잠시 보기(`repo=`, 이슈 #20179 판 4)를 잇는다 — 빈 값과 다른 이름은 싣지 않는다."""
+    import json
+    from test_sessionchat_js import _node
+    got = _node(f"var SRC = {json.dumps(ui.MERGE_BAND_JS)};\n" + _BAND_HARNESS
+                + "console.log(JSON.stringify([run(''), run('?repo=edge'), run('?f=x&repo=none'), run('?repo='),"
+                  " run('?xrepo=a')]));")
+    assert got == [["/merge/bands?k=queue"], ["/merge/bands?k=queue&repo=edge"], ["/merge/bands?k=queue&repo=none"],
+                   ["/merge/bands?k=queue"], ["/merge/bands?k=queue"]]

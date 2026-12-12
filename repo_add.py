@@ -31,7 +31,6 @@ _EXECUTOR = "local"
 _USUAL = ("main", "master", "develop")             # `origin/HEAD` 가 없을 때 찾아보는 기본 브랜치(결정 50)
 KEY_TEXT = "키는 영문이나 숫자로 시작하고 영문, 숫자, 하이픈으로 2~32자다"
 AGREE_TEXT = "사람 없이 도는 일을 보고 확인 칸을 켜야 한다"
-OFF_AGREE_TEXT = "전체 기본 저장소다. 안 고른 이슈와 배치 세션이 어떻게 되는지 확인해야 끈다"
 NO_BASE = "기본 브랜치를 모른다. PC 에서 git remote set-head origin -a 를 한 번 실행한다"
 OUT_OF_HOME = "내 홈 폴더 안의 폴더만 더한다"
 NO_FOLDER = "그 폴더가 없다"
@@ -299,8 +298,10 @@ def suggest_key(github, keys):
 
 def _key_refusal(key, keys):
     """새 저장소에 못 쓰는 키인 까닭, 되면 빈 글. 대소문자만 다른 키도 막는다 — 태그 거르기가 대소문자를 안 가린다."""
-    if not repos.KEY_RE.match(key):
+    if not repos.KEY_RE.fullmatch(key):
         return KEY_TEXT
+    if repos.reserved_key(key):
+        return f"{key} 는 「{repos.NO_REPO_NAME}」 표지라 저장소 키로 못 쓴다"
     same = next((k for k in keys if k.lower() == key.lower()), "")
     return f"이미 있는 키다: {same}" if same else ""
 
@@ -380,7 +381,7 @@ def _plan(conn_factory, kind, path, key, *, fetch, runner=None):
         got["why"], got["raw"] = str(e), e.raw
         return got, None
     judged = repo_state.judge(new["key"], facts)
-    got.update(ok=True, default=judged["default"] or not facts["default"], seal=hashlib.sha256("\0".join((real, got["github"], base, text)).encode()).hexdigest(), sha=sha,
+    got.update(ok=True, seal=hashlib.sha256("\0".join((real, got["github"], base, text)).encode()).hexdigest(), sha=sha,
                net=not miss_at, held_at=held_at, off=bool(row) and not row["enabled"],
                judged=judged, absent=bool(absent))
     return got, {"local": local, "real": real, "github": got["github"], "base": base, "label": new["label"],
@@ -406,7 +407,6 @@ def preview(conn_factory, *, kind, path="", key="", runner=None):
     - `absent` 선언 파일이 없어 게이트 없이 도는가(이슈 #20089 작업 5)
     - `net` 이 거짓이면 원격에 못 닿아 받아 둔 선언이고 `held_at` 이 그것을 받은 시각이다(모르면 빈 글)
     - `off` 지금 꺼진 저장소인가 — 묶기에서 참이면 묶어도 아직 안 돌고 `auto` 는 켜면 돌 일이다
-    - `default` 마치면 전체 기본 저장소인가 — 안 고른 이슈와 배치 세션도 여기서 뜬다. 기본이 아직 없으면 첫 저장소가 기본이 된다
     - `key_why`(더하기만) `key` 를 못 쓰는 까닭, 되면 빈 글"""
     return _plan(conn_factory, kind, path, key, fetch=True, runner=runner)[0]
 
@@ -437,10 +437,7 @@ def commit(conn_factory, *, kind, path="", key="", seal="", agree=False):
 
     - 200 `{"ok": True, "key", "name"}`
     - 400 `{"ok": False, "why", "preview"}` 거절 — `preview` 는 지금 다시 읽은 것이고 그 `ok` 도 거짓일 수 있다
-    - 409 같은 꼴 — 본 뒤 선언·origin·브랜치나 등록 행이 바뀌었다. `preview` 를 다시 보이고 확인 칸을 끈다
-    - 403 같은 꼴이고 `preview` 는 None — 사외 길이다"""
-    if outside := repos.outside_refusal(kind):
-        return 403, {"ok": False, "why": outside, "preview": None}
+    - 409 같은 꼴 — 본 뒤 선언·origin·브랜치나 등록 행이 바뀌었다. `preview` 를 다시 보이고 확인 칸을 끈다"""
     view, w = _plan(conn_factory, kind, path, key, fetch=False)
 
     def no(code, why):
@@ -473,31 +470,24 @@ def commit(conn_factory, *, kind, path="", key="", seal="", agree=False):
 def off_facts(conn, key):
     """끄기 확인 글의 재료. 모르는 키면 `Refused`.
 
-    `key`·`name`·`enabled`(지금)·`team`·`default`(전체 기본인가), `open` 이 저장소를 고른 열린 이슈 수, `unpicked` 저장소를 안 골라
-    여기로 오는 열린 이슈 수(전체 기본이 아니면 0), `waiting` 기다리는 머지 요청 수, `running` 시험 중인 요청 수, `batch` 꺼도 이
-    저장소의 배치 push 가 그대로 도나 — 끈 모습을 같은 판정에 물은 답이라 전체 기본이면 거짓이다. `next` 는 전체 기본을 끄면 대신
-    기본이 될 저장소 이름이다: 사이트 설정에 기본을 안 적었으면 새로 뜨는 프로세스(배치는 늘 그렇다)가 켜진 첫 저장소를 기본으로 안다
-    (`config._first_registry_key`). 설정에 적었거나 다른 켜진 저장소가 없으면 빈 글."""
+    `key`·`name`·`enabled`(지금)·`team`, `open` 이 저장소를 고른 열린 이슈 수, `waiting` 기다리는 머지 요청 수, `running` 시험 중인
+    요청 수, `batch` 꺼도 이 저장소의 배치 push 가 그대로 도나(끈 모습을 같은 판정에 물은 답이다). 안 정한 이슈는 어느 저장소로도
+    오지 않아 끄는 저장소를 따라 서거나 옮겨 가지 않는다(이슈 #20179 판 2)."""
     reg = _Reg(conn, key)
     row, er = reg.own
     facts = repo_state.collect(conn, pairs=reg.with_own((dict(row, enabled=0), er)))
     j = repo_state.judge(key, facts)
     mine = [r["state"] for r in facts["rows"] if merge_queue._repo_of(r) == key]
     running = mine.count("running")
-    left = [r["key"] for r, _er in reg.pairs if r["enabled"] and r["key"] != key]
-    heir = reg.names[left[0]] if j["default"] and left and not config._site("merge.default_repo", "") else ""
-    return {"key": key, "name": j["name"], "enabled": bool(row["enabled"]), "team": j["team"], "default": j["default"],
-            "open": j["open_issues"], "unpicked": j["unpicked"], "waiting": len(mine) - running, "running": running, "next": heir,
-            "batch": j["caps"]["push"]["s"] == "ok"}
+    return {"key": key, "name": j["name"], "enabled": bool(row["enabled"]), "team": j["team"],
+            "open": j["open_issues"], "waiting": len(mine) - running, "running": running, "batch": j["caps"]["push"]["s"] == "ok"}
 
 
-def turn_off(conn, key, agree=False):
-    """끈다(`enabled=0`, 행은 남는다) → `(200, {"ok": True, "key", "name"})` 또는 `(400, {"ok": False, "why"})`. 전체 기본 저장소는
-    `agree`(`True`·`"1"`)가 있어야 한다. 사외에서도 된다(결정 39)."""
+def turn_off(conn, key):
+    """끈다(`enabled=0`, 행은 남는다) → `(200, {"ok": True, "key", "name"})` 또는 `(400, {"ok": False, "why"})`. 동의 단계는 없다 — 끄면
+    따라 서던 안 정한 이슈가 없다(이슈 #20179 판 2 갈림길 3)."""
     try:
         name = _Reg(conn, key).names[key]
-        if key == repos.repo_key_for(conn) and agree not in (True, "1"):
-            raise Refused(OFF_AGREE_TEXT)
         repos.set_enabled(conn, key, False)
     except Refused as e:
         return 400, {"ok": False, "why": str(e)}

@@ -11,6 +11,7 @@
 경로 값은 모두 `tmp_path` 아래다.
 """
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -36,6 +37,8 @@ def _tree(tmp_path, site_text=None, *, sibling=True):
     script.write_text(_prefix() + '\necho "SRC=$SRC"\necho "DST=$DST"\necho "PERSONAL_DST=$PERSONAL_DST"\n'
                       '\necho "PERSONAL_SRC=$PERSONAL_SRC"\n', encoding="utf-8")
     script.chmod(0o755)
+    # 벌 가드(이슈 #20204 판 2)는 `python3 "$SRC/instances.py"` 로 경로를 불러 PYTHONPATH 로는 안 닿는다 — 그 파일만 옆에 둔다.
+    shutil.copy2(os.path.join(HERE, "instances.py"), wd / "instances.py")
     if not sibling:
         return script
     personal = tmp_path / "repo" / "tools" / "watchdog-personal"

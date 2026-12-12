@@ -164,28 +164,10 @@ def _r(at, kind, iid, seq=0):
     return {"at": at, "kind": kind, "issue_id": iid, "detail": "", "seq": seq}
 
 
-def test_today_done_merges_within_60s():
-    rows = [_r("2026-12-04T22:10:00", "report", 2), _r("2026-12-04T22:06:37", "close", 1),
-            _r("2026-12-04T22:06:24", "merge", 1), _r("2026-12-04T21:00:00", "report", 1)]
-    got = recent.today_done(rows)
-    assert [g["issue_id"] for g in got] == [2, 1]
-    assert got[0]["kinds"] == ["report"]
-    assert got[1]["kinds"] == ["close", "merge"] and got[1]["at"] == "2026-12-04T22:06:37"
-    assert got[1]["last"] == "close"
 
 
-def test_today_done_kind_order_is_close_merge_report():
-    rows = [_r("2026-12-04T10:00:30", "report", 1), _r("2026-12-04T10:00:10", "merge", 1),
-            _r("2026-12-04T10:00:00", "close", 1)]
-    (g,) = recent.today_done(rows)
-    assert g["kinds"] == ["close", "merge", "report"] and g["last"] == "report"
 
 
-def test_today_done_limit_and_none_issue():
-    rows = [_r("2026-12-04T12:00:00", "close", None)] + [
-        _r(f"2026-12-04T11:{59 - i:02d}:00", "report", 100 + i) for i in range(5)]
-    got = recent.today_done(rows, limit=3)
-    assert [g["issue_id"] for g in got] == [100, 101, 102]
 
 
 def test_today_counts():
@@ -209,6 +191,5 @@ def test_old_recent_address_goes_to_done_order(monkeypatch):
 
 
 def test_done_destination_is_one_address():
-    import console, flow, now_view
-    assert (console.ABSORBED["/recent"] == flow.DONE_MORE_HREF == now_view.DONE_MORE
-            == "/issues?view=made&order=done")
+    import console, flow
+    assert console.ABSORBED["/recent"] == flow.DONE_MORE_HREF == "/issues?view=made&order=done"

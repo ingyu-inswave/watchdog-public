@@ -76,7 +76,8 @@ def test_render_fills_placeholders(tmp_path):
     _home, vals = _child_values(tmp_path, site)
     assert vals == {"WD_DIR": "%h/src/wd", "DEPLOY_DIR": "%h/dep",
                     "TLS_CERT": "%h/.watchdog/tls/a.crt", "TLS_KEY": "%h/k.key",
-                    "CONSOLE_BIND": "192.0.2.10", "PYTHON": "/usr/bin/python3", "PATH_ENV": ""}
+                    "CONSOLE_BIND": "192.0.2.10", "PYTHON": "/usr/bin/python3", "PATH_ENV": "",
+                    "WD_HOME": "%h/.watchdog"}
     assert set(vals) == set(units.NAMES)
     text = ("A=@WD_DIR@ B=@DEPLOY_DIR@-personal C=@TLS_CERT@ D=@TLS_KEY@ E=@CONSOLE_BIND@ F=@PYTHON@"
             " f=user@example.com\n")
@@ -406,3 +407,333 @@ def test_render_out_refuses_nonempty_dir(tmp_path):
     # 임시 HOME 밖의 관제소 디렉터리라 `%h` 꼴이 아니라 절대 경로 그대로다.
     assert (out / "unitprobe.service").read_text(encoding="utf-8") == f"ExecStart={WD}/probe.py\n"
     assert "unitprobe.service" in os.listdir(out) and "유닛" in p.stdout
+
+
+# ── 꺼진 플러그인의 남은 유닛(이슈 #20187) ─────────────────────────────────────
+
+def test_stale_finds_only_our_units_of_disabled_plugins(tree, tmp_path):
+    """플러그인을 켜고 깐 뒤 끄면 그 유닛이 남는다 — 렌더 글과 같거나 배포 자리를 가리키는 일반 파일만 「우리 것」이다."""
+    env_on = tree["env"]
+    env_off = {**tree["env"], "WATCHDOG_PLUGINS": "beta"}               # alpha 를 껐다
+    unit_dir = tmp_path / "user"
+    unit_dir.mkdir()
+    full = units.render(env=env_on, plugins_dir=tree["plugins"])
+    for name, (_o, text) in full.items():                                 # 켠 채 깐 상태
+        (unit_dir / name).write_text(text, encoding="utf-8")
+    off = units.render(env=env_off, plugins_dir=tree["plugins"])
+    got = units.stale(off, env=env_off, plugins_dir=tree["plugins"], unit_dir=str(unit_dir))
+    # alpha-sync.service 는 배포 자리를 가리키고 alpha-sync.timer 는 렌더 글과 같다 — 둘 다 걷는다.
+    assert got == [("alpha", "alpha-sync.service"), ("alpha", "alpha-sync.timer")]
+    # 남이 고친 같은 이름(배포 자리도 렌더 글도 아님)과 심링크는 건드리지 않는다.
+    (unit_dir / "alpha-sync.timer").write_text("[Timer]\nOnCalendar=daily\n", encoding="utf-8")
+    (unit_dir / "alpha-sync.service").unlink()
+    (unit_dir / "alpha-sync.service").symlink_to(unit_dir / "tick.service")
+    assert units.stale(off, env=env_off, plugins_dir=tree["plugins"], unit_dir=str(unit_dir)) == []
+    # 켠 채면 남은 것이 없다.
+    assert units.stale(full, env=env_on, plugins_dir=tree["plugins"], unit_dir=str(unit_dir)) == []
+
+
+def test_install_retires_stale_units_before_reload(tree, tmp_path):
+    unit_dir = tmp_path / "user"
+    unit_dir.mkdir()
+    (unit_dir / "alpha-sync.timer").write_text("[Timer]\n", encoding="utf-8")
+    rendered = {"tick.timer": ("core", "[Timer]\n")}
+    fake = FakeSystemctl(enabled={"tick.timer"}, active={"tick.timer"})
+    done = units.install(rendered, unit_dir=str(unit_dir), systemctl=fake,
+                         retire=[("alpha", "alpha-sync.timer")])
+    assert not (unit_dir / "alpha-sync.timer").exists()
+    assert fake.calls.index(["disable", "--now", "alpha-sync.timer"]) < fake.calls.index(["daemon-reload"])
+    assert "걷었다 alpha-sync.timer (꺼진 플러그인 alpha)" in done
+    # 끄기가 실패하면 파일을 지우지 않고 멈춘다.
+    (unit_dir / "alpha-sync.timer").write_text("[Timer]\n", encoding="utf-8")
+
+    def broken(args):
+        return (1, "") if args[0] == "disable" else fake(args)
+    with pytest.raises(units.UnitError):
+        units.install(rendered, unit_dir=str(unit_dir), systemctl=broken, retire=[("alpha", "alpha-sync.timer")])
+    assert (unit_dir / "alpha-sync.timer").exists()
+
+
+# ── 벌 접미와 `@WD_HOME@`(이슈 #20204 판 2) ─────────────────────────────────────
+
+BASE_COMMIT = "a463ce78"             # 판 2 앞 — 템플릿에 `%h/.watchdog/jira-cred` 가 글자로 있던 마지막 판
+JIRA_CRED_TEMPLATES = ("systemd/console.service.in", "systemd/batch.service.in", "systemd/merge-worker.service.in")
+
+
+def _base_template(rel):
+    p = subprocess.run(["git", "show", f"{BASE_COMMIT}:{rel}"], cwd=WD, capture_output=True, text=True,
+                       encoding="utf-8")
+    if p.returncode != 0:
+        pytest.skip(f"판 {BASE_COMMIT} 을 읽을 수 없다(얕은 복제?): {p.stderr.strip()}")
+    return p.stdout
+
+
+def _repo_templates():
+    return sorted(glob.glob(os.path.join(WD, "systemd", "*.in"))
+                  + glob.glob(os.path.join(WD, "plugins", "*", "systemd", "*.in")))
+
+
+def test_default_instance_renders_byte_identical_to_base(tmp_path):
+    """기본 벌은 글자 그대로다 — 판 2 앞 템플릿을 지금 엔진·기본 벌 값으로 렌더한 글 == 지금 템플릿의 렌더.
+    `@WD_HOME@` 은 기본 뿌리에서 `%h/.watchdog` 이 되어 깔린 유닛에 어긋남이 안 생긴다."""
+    _home, vals = _child_values(tmp_path, "")
+    assert vals["WD_HOME"] == "%h/.watchdog"
+    got = _child_render_real(tmp_path, "")
+    checked = 0
+    for fn in _repo_templates():
+        rel = os.path.relpath(fn, WD)
+        name = os.path.basename(fn)[:-len(units.SUFFIX)]
+        assert got[name] == units.render_text(_base_template(rel), vals), name
+        assert "WATCHDOG_HOME" not in got[name], name
+        checked += 1
+    assert checked >= 13
+    for rel in JIRA_CRED_TEMPLATES:
+        name = os.path.basename(rel)[:-len(units.SUFFIX)]
+        assert "EnvironmentFile=-%h/.watchdog/jira-cred\n" in got[name], name
+
+
+def _child_render_env(tmp_path, **extra):
+    code = "import json, units; print(json.dumps({n: t for n, (_o, t) in units.render().items()}))"
+    p = subprocess.run([sys.executable, "-c", code], cwd=WD, capture_output=True, text=True, timeout=120,
+                       env=_clean_env(WATCHDOG_PLUGINS="google,meetings", WATCHDOG_PLUGIN_PATH="", **extra))
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+
+
+def test_named_instance_renders_suffixed_units(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    root = tmp_path / "pub"
+    root.mkdir()
+    (root / "site.toml").write_text('[instance]\nname = "pub"\n', encoding="utf-8")
+    base = _child_render_env(tmp_path, HOME=str(home), WATCHDOG_SITE=str(tmp_path / "nosite.toml"))
+    got = _child_render_env(tmp_path, HOME=str(home), WATCHDOG_HOME=str(root))
+    assert set(got) == {config.instances.unit_name(n, "pub") for n in base}
+    assert {"console-pub.service", "batch-pub.timer", "stt-ingest-pub.path", "calsync-pub.timer"} <= set(got)
+    assert "Unit=batch-pub.service\n" in got["batch-pub.timer"]
+    assert "Unit=stt-ingest-pub.service\n" in got["stt-ingest-pub.path"]
+    for n in ("stt-ingest-pub.service", "stt-audio-ingest-pub.service"):
+        assert "After=console-pub.service\n" in got[n], n
+    con = got["console-pub.service"]
+    assert "After=network-online.target\n" in con and "Wants=network-online.target\n" in con
+    env_line = f"Environment=WATCHDOG_HOME={root}"
+    for n, t in got.items():
+        lines = t.splitlines()
+        if n.endswith(".service"):
+            assert lines.count(env_line) == 1, n
+            assert lines[lines.index("[Service]") + 1] == env_line, n
+        else:
+            assert "WATCHDOG_HOME" not in t, n
+        assert "%h/.watchdog" not in t, n
+    for rel in JIRA_CRED_TEMPLATES:
+        n = config.instances.unit_name(os.path.basename(rel)[:-len(units.SUFFIX)], "pub")
+        assert f"EnvironmentFile=-{root}/jira-cred\n" in got[n], n
+
+
+def _service_tree(tree):
+    """`tree` 의 `.service` 템플릿에 `[Service]` 절을 단다 — 이름 있는 벌 렌더는 그 줄 다음에 뿌리를 넣는다."""
+    for p in [str(tree["core"] / "systemd" / "tick.service.in"),
+              *glob.glob(os.path.join(tree["plugins"], "*", "systemd", "*.service.in"))]:
+        with open(p, encoding="utf-8") as f:
+            text = f.read()
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("[Service]\n" + text)
+    return tree
+
+
+def test_named_render_needs_service_section(tree, tmp_path):
+    with pytest.raises(units.UnitError, match=r"\[Service\]"):
+        units.render(env=tree["env"], plugins_dir=tree["plugins"], instance="pub", root=str(tmp_path / "pub"))
+    # 기본 벌은 그대로 렌더한다(절이 없어도).
+    assert "tick.service" in units.render(env=tree["env"], plugins_dir=tree["plugins"], instance="")
+
+
+def test_named_render_renames_partners_only(tree, tmp_path):
+    _service_tree(tree)
+    (tree["core"] / "systemd" / "tick.timer.in").write_text(
+        "[Unit]\n# Unit=tick.service 주석은 그대로\nAfter=network-online.target  tick.service\n"
+        "[Timer]\nUnit=tick.service\n", encoding="utf-8")
+    root = str(tmp_path / "pub")
+    got = units.render(env=tree["env"], plugins_dir=tree["plugins"], instance="pub", root=root)
+    assert sorted(got) == ["alpha-sync-pub.service", "alpha-sync-pub.timer", "beta-pub.service",
+                           "tick-pub.service", "tick-pub.timer"]
+    assert got["tick-pub.timer"][1] == ("[Unit]\n# Unit=tick.service 주석은 그대로\n"
+                                        "After=network-online.target  tick-pub.service\n[Timer]\nUnit=tick-pub.service\n")
+    # 기본 벌 렌더는 손대지 않는다.
+    plain = units.render(env=tree["env"], plugins_dir=tree["plugins"], instance="")
+    assert plain["tick.timer"][1].count("tick.service") == 3 and "WATCHDOG_HOME" not in plain["tick.service"][1]
+    assert got["tick-pub.service"] == ("core", plain["tick.service"][1].replace(
+        "[Service]\n", f"[Service]\nEnvironment=WATCHDOG_HOME={root}\n"))
+
+
+def test_named_render_refuses_root_systemd_cannot_hold(tree, tmp_path):
+    _service_tree(tree)
+    with pytest.raises(units.UnitError, match="WATCHDOG_HOME"):
+        units.render(env=tree["env"], plugins_dir=tree["plugins"], instance="pub", root=str(tmp_path / "a b"))
+
+
+def _lay(unit_dir, rendered):
+    for name, (_o, text) in rendered.items():
+        (unit_dir / name).write_text(text, encoding="utf-8")
+
+
+def test_stale_looks_only_at_own_instance_names(tree, tmp_path):
+    _service_tree(tree)
+    home = str(tmp_path / "home")
+    root = str(tmp_path / "pub")
+    env_on = tree["env"]
+    env_off = {**tree["env"], "WATCHDOG_PLUGINS": "beta"}               # alpha 를 껐다
+    unit_dir = tmp_path / "user"
+    unit_dir.mkdir()
+    kw = dict(plugins_dir=tree["plugins"], home=home)
+    d_on = units.render(env=env_on, instance="", **kw)
+    n_on = units.render(env=env_on, instance="pub", root=root, **kw)
+    _lay(unit_dir, d_on)
+    _lay(unit_dir, n_on)
+    ud = str(unit_dir)
+    # 켠 채면 어느 벌도 남은 것이 없다 — 기본 벌은 `alpha-sync-pub.*` 를, 이름 있는 벌은 맨 이름을 세지 않는다.
+    assert units.stale(d_on, env=env_on, unit_dir=ud, instance="", **kw) == []
+    assert units.stale(n_on, env=env_on, unit_dir=ud, instance="pub", root=root, **kw) == []
+    d_off = units.render(env=env_off, instance="", **kw)
+    n_off = units.render(env=env_off, instance="pub", root=root, **kw)
+    assert units.stale(d_off, env=env_off, unit_dir=ud, instance="", **kw) == [
+        ("alpha", "alpha-sync.service"), ("alpha", "alpha-sync.timer")]
+    assert units.stale(n_off, env=env_off, unit_dir=ud, instance="pub", root=root, **kw) == [
+        ("alpha", "alpha-sync-pub.service"), ("alpha", "alpha-sync-pub.timer")]
+    # 이름 있는 벌 몫이 없으면 맨 이름이 남아 있어도 이름 있는 벌은 셀 것이 없다.
+    for n in ("alpha-sync-pub.service", "alpha-sync-pub.timer"):
+        (unit_dir / n).unlink()
+    assert units.stale(n_off, env=env_off, unit_dir=ud, instance="pub", root=root, **kw) == []
+
+
+def test_stale_named_marks_own_root_line(tree, tmp_path):
+    """이름 있는 벌의 「우리 것」 표식에 `Environment=WATCHDOG_HOME=<뿌리>` 줄이 든다 — 옛 판이라 글이 달라도 센다."""
+    _service_tree(tree)
+    root = str(tmp_path / "pub")
+    unit_dir = tmp_path / "user"
+    unit_dir.mkdir()
+    (unit_dir / "alpha-sync-pub.service").write_text(
+        f"[Service]\nEnvironment=WATCHDOG_HOME={root}\nExecStart=/옛/자리/a.py\n", encoding="utf-8")
+    (unit_dir / "beta-pub.service").write_text("[Service]\nExecStart=/남의/것\n", encoding="utf-8")
+    kw = dict(env={**tree["env"], "WATCHDOG_PLUGINS": ""}, plugins_dir=tree["plugins"], instance="pub", root=root)
+    assert units.stale(units.render(**kw), unit_dir=str(unit_dir), **kw) == [("alpha", "alpha-sync-pub.service")]
+    # 다른 뿌리의 표식(`…/pub2`)은 이 벌 것이 아니다.
+    (unit_dir / "alpha-sync-pub.service").write_text(
+        f"[Service]\nEnvironment=WATCHDOG_HOME={root}2\nExecStart=/옛/자리/a.py\n", encoding="utf-8")
+    assert units.stale(units.render(**kw), unit_dir=str(unit_dir), **kw) == []
+
+
+def test_instance_problem_root_and_name(tree, tmp_path):
+    home = str(tmp_path / "home")
+    kw = dict(env=tree["env"], plugins_dir=tree["plugins"], entries={}, home=home)
+    dflt = os.path.join(home, ".watchdog")
+    assert units.instance_problem(instance="", root=dflt, **kw) == []
+    why = units.instance_problem(instance="", root=str(tmp_path / "pub"), **kw)
+    assert len(why) == 1 and "벌 이름" in why[0]
+    why = units.instance_problem(instance="pub", root=dflt, **kw)
+    assert len(why) == 1 and "기본 뿌리" in why[0]
+    assert units.instance_problem(instance="pub", root=str(tmp_path / "pub"), **kw) == []
+
+
+def test_instance_problem_unit_clash(tree, tmp_path):
+    home = str(tmp_path / "home")
+    (tree["core"] / "systemd" / "watchdog.service.in").write_text("[Service]\n", encoding="utf-8")
+    # 지금 렌더에 안 실려도(꺼진 플러그인 gamma) 템플릿이면 겹침이다.
+    _plugin(tmp_path / "plugins", "gamma", {"watchdog-executor.service.in": "[Service]\n"})
+    env = {**tree["env"], "WATCHDOG_PLUGINS": "alpha,beta"}
+    why = units.instance_problem(env=env, plugins_dir=tree["plugins"], instance="executor",
+                                 root=str(tmp_path / "x"), entries={}, home=home)
+    assert any("watchdog-executor.service" in w for w in why), why
+    # 목록의 다른 벌과 접미 이름이 같으면 겹침(템플릿 x + 벌 b-a == 템플릿 x-b + 벌 a).
+    (tree["core"] / "systemd" / "x.service.in").write_text("[Service]\n", encoding="utf-8")
+    (tree["core"] / "systemd" / "x-b.service.in").write_text("[Service]\n", encoding="utf-8")
+    other = {"b-a": {"root": str(tmp_path / "ba"), "deploy_dir": str(tmp_path / "ba-dep"), "port": 8099}}
+    why = units.instance_problem(env=env, plugins_dir=tree["plugins"], instance="a", root=str(tmp_path / "a"),
+                                 entries=other, home=home)
+    assert any("x-b-a.service" in w and "b-a" in w for w in why), why
+
+
+def test_instance_problem_reads_list_and_refuses_broken(tree, tmp_path):
+    home = tmp_path / "home"
+    lst = home / ".config" / "watchdog" / "instances.toml"
+    lst.parent.mkdir(parents=True)
+    lst.write_text("[pub\n", encoding="utf-8")
+    why = units.instance_problem(env=tree["env"], plugins_dir=tree["plugins"], instance="pub",
+                                 root=str(tmp_path / "pub"), home=str(home))
+    assert len(why) == 1 and "벌 목록" in why[0]
+    # 기본 벌은 목록을 읽지 않는다(깨져 있어도 통과).
+    assert units.instance_problem(env=tree["env"], plugins_dir=tree["plugins"], instance="",
+                                  root=str(home / ".watchdog"), home=str(home)) == []
+
+
+def test_foreign_refuses_unmarked_same_name(tree, tmp_path):
+    _service_tree(tree)
+    root = str(tmp_path / "pub")
+    unit_dir = tmp_path / "user"
+    unit_dir.mkdir()
+    ud = str(unit_dir)
+    rendered = units.render(env=tree["env"], plugins_dir=tree["plugins"], instance="pub", root=root)
+    assert units.foreign(rendered, unit_dir=ud, instance="pub", root=root) == []         # 빈 자리
+    _lay(unit_dir, rendered)
+    assert units.foreign(rendered, unit_dir=ud, instance="pub", root=root) == []         # 같은 글
+    (unit_dir / "tick-pub.service").write_text(
+        f"[Service]\nEnvironment=WATCHDOG_HOME={root}\nExecStart=/옛/tick.py\n", encoding="utf-8")
+    (unit_dir / "tick-pub.timer").write_text("[Timer]\nOnCalendar=daily\n", encoding="utf-8")
+    # 표식 있는 옛 판과, 짝 서비스가 이 벌 것인 옛 timer 는 덮어도 된다.
+    assert units.foreign(rendered, unit_dir=ud, instance="pub", root=root) == []
+    (unit_dir / "tick-pub.service").write_text("[Service]\nExecStart=/남의/tick\n", encoding="utf-8")
+    why = units.foreign(rendered, unit_dir=ud, instance="pub", root=root)
+    assert [w.split()[0] for w in why] == [str(unit_dir / "tick-pub.service"), str(unit_dir / "tick-pub.timer")]
+    # 심링크도 표식이 없으면 남의 것이다.
+    (unit_dir / "beta-pub.service").unlink()
+    (unit_dir / "beta-pub.service").symlink_to(unit_dir / "tick-pub.service")
+    assert any(w.startswith(str(unit_dir / "beta-pub.service")) for w in
+               units.foreign(rendered, unit_dir=ud, instance="pub", root=root))
+    # 기본 벌은 따지지 않는다.
+    assert units.foreign(rendered, unit_dir=ud, instance="", root=root) == []
+
+
+def _cli_named(tmp_path, *args, site_text='[instance]\nname = "pub"\n', root=None):
+    """임시 HOME, 뿌리 `<tmp>/pub`(site 는 그 아래), 바깥 플러그인 경로에 `[Service]` 가 있는 `unitprobe` 하나."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    root = root or tmp_path / "pub"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "site.toml").write_text(site_text, encoding="utf-8")
+    extra = tmp_path / "extra-named"
+    if not extra.exists():
+        _plugin(extra, "unitprobe", {"unitprobe.service.in": "[Service]\nExecStart=@WD_DIR@/probe.py\n"})
+    env = _clean_env(HOME=str(home), WATCHDOG_HOME=str(root), WATCHDOG_PLUGIN_PATH=str(extra))
+    return subprocess.run([sys.executable, BIN, *args], cwd=WD, env=env, capture_output=True, text=True,
+                          timeout=120)
+
+
+@pytest.mark.parametrize("verb", ["render", "check", "install"])
+def test_cli_refuses_other_root_without_name(tmp_path, verb):
+    p = _cli_named(tmp_path, verb, site_text="")
+    assert p.returncode == 2, (p.stdout, p.stderr)
+    assert "실패:" in p.stderr and "벌 이름" in p.stderr
+    assert not (tmp_path / "home" / ".config" / "systemd").exists()
+
+
+def test_cli_refuses_name_on_default_root(tmp_path):
+    p = _cli_named(tmp_path, "render", root=tmp_path / "home" / ".watchdog")
+    assert p.returncode == 2 and "기본 뿌리" in p.stderr, (p.stdout, p.stderr)
+
+
+def test_cli_named_render_and_foreign_install(tmp_path):
+    p = _cli_named(tmp_path, "render")
+    assert p.returncode == 0, p.stderr
+    assert "unitprobe\tunitprobe-pub.service" in p.stdout.splitlines()
+    assert "unitprobe\tunitprobe.service" not in p.stdout.splitlines()
+    p = _cli_named(tmp_path, "install")                                   # 계획만 — 쓰지 않는다
+    assert p.returncode == 0, p.stderr
+    assert "new\tunitprobe-pub.service" in p.stdout
+    unit_dir = tmp_path / "home" / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    theirs = "[Service]\nExecStart=/남의/probe\n"
+    (unit_dir / "unitprobe-pub.service").write_text(theirs, encoding="utf-8")
+    p = _cli_named(tmp_path, "install")
+    assert p.returncode == 2, (p.stdout, p.stderr)
+    assert "unitprobe-pub.service" in p.stderr and "실패:" in p.stderr
+    assert (unit_dir / "unitprobe-pub.service").read_text(encoding="utf-8") == theirs

@@ -21,8 +21,9 @@ import shutil
 import subprocess
 import sys
 import time
+import wdhome
 
-ARCHIVE_DIR = os.path.expanduser("~/.watchdog/worktree-archive")
+ARCHIVE_DIR = wdhome.path("worktree-archive")
 GIT_TIMEOUT_SEC = 60
 # `bin/dev-ls` 는 /proc 전수 스캔을 한 번 돈다 — 실측 0.44s(중지 9 슬롯)에서
 # 최대 6.8s 였다. 넉넉히 주되 무한 대기는 막는다(제거는 어차피 다음 tick 이 있다).
@@ -507,7 +508,7 @@ def main(argv=None):
     # 가드(`hooks/worktree-archive-guard.py`)에는 있는 오버라이드가 여기 없으면,
     # 가드가 안내하는 명령의 e2e 스모크를 운영 아카이브에 쓰지 않고는 못 돌린다.
     ap.add_argument("--archive-dir", default=None,
-                    help="백업을 담을 디렉토리(기본 ~/.watchdog/worktree-archive)")
+                    help="백업을 담을 디렉토리($WATCHDOG_HOME/worktree-archive, 기본 ~/.watchdog/worktree-archive)")
     a = ap.parse_args(argv)
 
     wt = os.path.abspath(os.path.expanduser(a.worktree))

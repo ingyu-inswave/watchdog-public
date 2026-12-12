@@ -123,7 +123,7 @@ def _row_html(kinds, stale=False, group="work"):
     (["quiet"], True, "mk open", "조용함", "tl-g-work tl-old"),
 ])
 def test_working_row_mark_and_word(kinds, stale, mark, word, cls):
-    """일하는 중 행의 점과 낱말(이슈 #20026) — 모양은 「지금」과 같은 셋이고, 조용하면 낱말도 「조용함」이다."""
+    """일하는 중 행의 점과 낱말(이슈 #20026) — 모양은 옛 「지금」과 같던 셋이고, 조용하면 낱말도 「조용함」이다."""
     h = _row_html(kinds, stale)
     assert f'<span class="tl-ic"><i class="{mark}" aria-hidden="true"></i></span>' in h
     assert f'<span class="tl-k">{word}</span>' in h and f'class="tl-row {cls}"' in h

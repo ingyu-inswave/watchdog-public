@@ -47,6 +47,7 @@ import socket  # noqa: E402
 import subprocess  # noqa: E402
 
 import console  # noqa: E402
+import settings_page  # noqa: E402
 import tracker  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 from test_route_characterization import FORM_CT, GET_PATHS, PK  # noqa: E402
@@ -60,7 +61,9 @@ _ATTR_RE = re.compile(r"""(?<![\w-])([a-z][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')
 NOT_ADDRESS_ATTRS = {"value", "placeholder", "title", "alt", "aria-label", "content", "data-tip", "data-back", "data-key",
                      "data-sid", "data-name", "data-dir", "data-path", "data-lvpath", "data-lvsig", "data-lvfp", "data-keep",
                      "data-panel", "data-recent", "data-after", "data-token", "data-hk", "data-slot", "data-pane", "data-field",
-                     "data-subnav"}   # data-subnav: 서브탭 줄의 묶음 이름(`"/"` = 「지금」 묶음, 이슈 #1229) — 주소가 아니다
+                     "data-subnav", "data-parent", "data-relay-skip"}   # data-subnav: 서브탭 줄의 묶음 이름(`"/"` = 「지금」 묶음, 이슈 #1229) — 주소가 아니다
+# data-parent: 단계 지도의 부모 앱 경로 값(이슈 #20200 — 판단 33, 접두 없음). 스크립트가 `WD_BASE` 를 붙여 쓴다(`data-back` 과 같다)
+# data-relay-skip: 사외 길 SKIP 앱 경로 접두 목록(이슈 #20179 판 6, 접두 없음) — `web/scope.js` `relayKey` 가 접두를 뗀 경로와 견준다
 # 갱신 meta 의 `url=` 도 주소다.
 _REFRESH_RE = re.compile(r"""http-equiv=["']?refresh["']?[^>]*content=["']\s*\d+\s*;\s*url=([^"']*)""", re.I)
 # 쪽 안 스크립트(<script> 본문)에서 콘솔 경로 리터럴로 시작하는 호출·대입(서버가 풀어 넣은 접두 리터럴 `"/watchdog" +` 자체는 아니다)
@@ -386,6 +389,13 @@ ADDR_EXPR_OK = {
     ("href", "html.escape(g['key'])"),                                    # 리포트 묶음 안 상대 주소 — 묶음 속 정적 한 장(콘솔 화면이 아니라 접두를 붙이면 깨진다, 이슈 #1556)
     ("src", "src"),                                                       # 같은 묶음 안 상대 주소(이미지)
     ("href", "offsite_abs"),                                              # 사내 망 전용 링크 안내의 원래 주소(바깥 절대 주소, 이슈 #20105)
+    ("href", "esc(dom_href)"),                                            # 도메인 주소(팀 서버의 바깥 절대 주소, 이슈 #20149)
+    ("href", "ui.esc(dom_href)"),
+    ("href", "ui.esc(auto_href)"),                                        # 설정 머지 큐 절 — 같은 쪽 조각(`#set-…`, 이슈 #20168)
+    ("href", "_merge_settings_href(repo)"),                               # 머지 큐 화면 → 설정 머지 큐 카드 — 도우미가 `ui.url` 로 접두를 붙인다(이슈 #20168)
+    ("href", "_merge_settings_href(key)"),
+    ("href", "_merge_settings_href(PUSH_REPO)"),
+    ("href", "esc(console_href)"),                                       # 사내 로그인 단추 — 내 콘솔 직접 주소(서버 경로가 아닌 바깥 절대 주소, 이슈 #20219)
 }
 _DATA_ADDR_NAME = re.compile(r"url|href|frag|link", re.I)             # data-* 칸의 값 식 이름이 주소처럼 읽히면 접두를 요구한다
 
@@ -510,7 +520,7 @@ def test_page_head_carries_base_only_when_prefixed(monkeypatch):
 
 
 def test_css_and_manifest_follow_base():
-    assert ui.css_with_base("") == ui.CSS and "url(/assets/msr.woff2" in ui.CSS
+    assert ui.css_with_base("") == ui.SHELL_CSS and "url(/assets/msr.woff2" in ui.CSS
     css = ui.css_with_base(BASE)
     assert "url(/watchdog/assets/msr.woff2" in css and "url(/assets/" not in css
     m = ui.manifest("")
@@ -592,12 +602,14 @@ def _plain_console(monkeypatch):
 # 예전엔 세 화면의 sha256 을 고정값으로 박아 견줬는데, 공유 자산(shell.css·셸 스크립트·인라인 web/*.js)을 고친 가지마다 값이
 # 바뀌어 머지 큐에서 한 가지가 착지하면 뒤에 선 가지가 줄줄이 빨개졌다(이슈 #20102, 하루 정지 7번). 그래서 고정값 대신 같은
 # 프로세스·같은 트리에서 빈 접두 출력과 사외 접두(`RELAY_PREFIX`) 출력을 받아, 알려진 접두 차이만 걷은 뒤 바이트 같음을 잰다.
-# 걷는 것은 넷뿐이다 — ① 머리의 `ui.base_head()`(접두가 빌 때는 아예 안 나간다) ② 접두가 든 자산 두 벌(셸 CSS·manifest)의 내용
+# 걷는 것은 다섯뿐이다 — ① 머리의 `ui.base_head()`(접두가 빌 때는 아예 안 나간다) ② 접두가 든 자산 두 벌(셸 CSS·manifest)의 내용
 # 해시와 사외 manifest 의 `crossorigin` ③ 인라인 `BasedJS` 의 접두 조각(`var WDB`·`WDB +` — 등록부로 원문에 되돌린다)
-# ④ 주소 앞의 접두 글자. 그 밖의 차이는 무엇이든 빨갛다.
+# ④ 주소 앞의 접두 글자 ⑤ `<html>` 의 사외 길 표지 `data-relay-scope`(이슈 #20179 판 6 — 사외 길의 기억은 탭의 주소라 `web/scope.js` 가 읽는다,
+# `ui.relay_doc_attrs` — 플러그인 SKIP 경로 `data-relay-skip` 이 뒤에 붙는다). 그 밖의 차이는 무엇이든 빨갛다.
 _PREFIX_ASSET_RES = (re.compile(rb'/assets/shell\.[0-9a-f]+\.css"'),                  # 글꼴 url( 이 접두를 품는다
                      re.compile(rb'/assets/manifest\.[0-9a-f]+\.webmanifest"'))        # start_url·scope 가 접두를 품는다
 _MANIFEST_CRED_RE = re.compile(rb'(<link rel="manifest" href="[^"]*") crossorigin="use-credentials">')
+_RELAY_MARK_RE = re.compile(rb'(<html lang="ko"[^>]*?) data-relay-scope="[^"]*"(?: data-relay-skip="[^"]*")?')
 
 
 def _undate_archive(raw):
@@ -618,7 +630,7 @@ def _unclock(raw):
 
 
 def _unprefix(raw):
-    """사외 접두 출력에서 알려진 접두 차이(위 주석 ①~④)만 걷는다. ①은 정확히 한 번 있어야 한다 — 없으면 견주기가 헛돈다."""
+    """사외 접두 출력에서 알려진 접두 차이(위 주석 ①~⑤)만 걷는다. ①은 정확히 한 번 있어야 한다 — 없으면 견주기가 헛돈다."""
     head = ui.base_head()                                   # 사외 요청 접두가 심긴 채로 부른다(호출 자리)
     assert head and RELAY_PREFIX in head
     assert raw.count(head.encode()) == 1, "사외 출력 머리의 접두 알림이 한 번이 아니다"
@@ -631,6 +643,8 @@ def _unprefix(raw):
         if based != str(js):
             raw = raw.replace(based.encode(), str(js).encode())
     raw = _MANIFEST_CRED_RE.sub(rb'\1>', raw)               # ② 사외 manifest 만 자격을 싣고 가져온다(판 F 3.9)
+    assert raw.count(b" data-relay-scope=") == 1, "사외 출력의 사외 길 표지가 한 번이 아니다"
+    raw = _RELAY_MARK_RE.sub(rb'\1', raw, count=1)            # ⑤ 사외 길 표지(판 6)
     # ④ 주소 앞 접두만 지운다 — 맨 접두 값(따옴표 안)은 ①·③ 이 원문으로 되돌렸다. 접두를 아무 데서나 지우면 빈 접두 쪽에
     # 무조건 나가는 빈 값(`data-x=""`)이 사외 쪽 `data-x="<접두>"` 와 같아져 원래 목적(#20068·#20069)을 놓친다(머지 전 리뷰).
     return raw.replace((RELAY_PREFIX + "/").encode(), b"/")
@@ -659,9 +673,9 @@ def _settled(get):
 
 
 def _both_prefixes(lc, cookie, relay_srv):
-    """세 화면마다 {경로: (빈 접두 (상태, 본문), 사외 접두 (상태, 본문))}."""
+    """두 화면마다 {경로: (빈 접두 (상태, 본문), 사외 접두 (상태, 본문))}."""
     out = {}
-    for path in ("/", "/issues", "/settings"):
+    for path in ("/issues", "/settings"):    # `/` 는 이슈로 302 한다(#20145 판 2)
         plain = _settled(lambda: lc.request("GET", path, cookie))
         relay = _settled(lambda: _relay(relay_srv, "GET", path, cookie))
         out[path] = (plain, relay)
@@ -688,7 +702,10 @@ def test_empty_prefix_pages_byte_identical(monkeypatch, relay_srv):
             assert b'name="wd-base"' not in plain and b'window.WD_BASE="' not in plain, path
             # 사외 출력은 접두를 품는다 — 아니면 아래 견주기가 헛돈다
             assert (RELAY_PREFIX + "/assets/").encode() in relay and b'name="wd-base"' in relay, path
-            norm = _unhash(_unprefix(relay))
+            # 설정의 바로 열기 켬끔은 도메인으로 연 화면에만 선다(이슈 #20149) — 그 한 줄을 걷으면 같다
+            row = settings_page.direct_row().encode()
+            assert (relay.count(row), plain.count(row)) == ((1, 0) if path == "/settings" else (0, 0)), path
+            norm = _unhash(_unprefix(relay.replace(row, b"")))
             assert _unhash(plain) == norm, f"{path} 빈 접두 출력이 사외 출력과 접두 차이 밖에서 갈린다\n" + _first_diff(
                 _unhash(plain), norm)
     finally:

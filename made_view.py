@@ -28,14 +28,17 @@ import time
 import urllib.parse
 
 import flow_view
+import recheck
 import tracker
 import ui
+import workspan
 
 VIEW = "made"
 HREF = flow_view.MADE_HREF
 ROWS_PATH = "/issues/made/rows"
 PAGE = tracker.MADE_PAGE
-# 상태 칸 열쇠 → (낱말, 아이콘, 색 class) — 판단 14. 진행과 예약은 강조색, 끝남은 초록, 나머지는 흐린 글
+# 상태 칸 열쇠 → (낱말, 아이콘, 색 class) — 판단 14. 진행과 예약은 강조색, 끝남은 초록, 나머지는 흐린 글.
+# 「진행」 아이콘은 돌리지 않는다(이슈 #20252) — 이슈 상태 칸이지 지금 도는 일이 아니라, 진행 이슈 수십 줄이 다 돈다.
 STATE = {"doing": ("진행", "progress_activity", "mv-acc"),
          "resv": ("예약", "event", "mv-acc"),
          "open": ("대기", "schedule", "mv-mut"),
@@ -81,25 +84,45 @@ def href(p, **over):
 
 
 def fetch(p, *, today=None):
-    """`tracker.made_rows` 를 거르기 dict 로 부른다. 예약 행에는 상태 자리에 설 낱말 `word` 를 싣는다."""
+    """`tracker.made_rows` 를 거르기 dict 로 부른다. 예약 행에는 상태 자리에 설 낱말 `word` 를 싣는다. 행·칩 수·날짜별 수는 지금 화면이
+    보는 저장소(`ui.shown_scope()`, 이슈 #20179 판 4 — 잠시 보기가 이긴다) 안에서만 센다."""
     import issues                # 늦은 import — 보기 모듈은 issues 를 함수 안에서만 싣는다(`flow_view` 와 같다, 순환)
+    import repos
     conn = tracker.connect()
+    sc = ui.shown_scope()
     try:
         turns = issues.reserved_turns(conn)
+        # 일 요약(이슈 #20134 판단 46) — 행의 `data-first`·거르기 칸 아래 한 줄·거르기 SQL 의 처음 번호 맞춤이 같은 색인 하나(한 요청에 한 번).
+        # 이슈 둘 이상인 일만 든다. 못 읽으면 일 없이 그린다
+        works = workspan.safe_index(conn, "made_view.fetch")
         got = tracker.made_rows(conn, q=p["q"], state=p["st"] if p["st"] != "arch" else None,
                                 archived=p["st"] == "arch", report=p["report"], frm=p["from"] or None,
-                                order=p["order"], offset=p["offset"], limit=PAGE, today=today, resv=turns)
+                                order=p["order"], offset=p["offset"], limit=PAGE, today=today, resv=turns, works=works,
+                                ids=repos.scope_ids(conn, sc))
+        # 정리 칸(이슈 #20179 판 5 작업 2) — 꼬리의 제안·어긋남 글, 「안 정함」 범위의 어긋남 절 행. 못 읽으면 빠진다
+        got["repo"] = flow_view.repo_ctx(conn)
+        mis = []
+        if sc == "" and got["repo"] and got["repo"]["mis_ids"] and not p["offset"] and not p["q"] \
+                and not (p["st"] or p["report"] or p["from"]):
+            mis = tracker.made_rows(conn, order="desc", limit=PAGE, today=today, resv=turns, works=works,
+                                    ids=set(got["repo"]["mis_ids"]))["rows"]
     finally:
         conn.close()
-    for r in got["rows"]:
+    for r in got["rows"] + mis:
+        r["work"] = works.get(r["id"])
         if r["st"] == "resv":
             r["word"] = turns[r["id"]]["word"]
+    got["mis_rows"] = mis
+    got["works"] = works
     return got
 
 
 def state_of(r):
-    """행이나 판 dict → (낱말, 아이콘, 색 class). 예약은 사슬 판정의 낱말(`word` — 「예약 12-13」)이 이름을 대신한다."""
+    """행이나 판 dict → (낱말, 아이콘, 색 class). 예약은 사슬 판정의 낱말(`word` — 「예약 12-13」)이 이름을 대신한다.
+    닫혔는데 일이 안 끝난 처음 이슈는 「끝남」 대신 「닫힘 · 일 아직」·기다림 시계·흐린 글이다(이슈 #20134 판단 44·50 — 표 밖 자리 대조에서 찾았다)."""
     word, icon, cls = STATE[r["st"]]
+    if r["st"] == "done" and (r.get("pending") or (r.get("work") and workspan.pill_word(r["work"], r["id"]))):
+        return workspan.PILL_CLOSED_PENDING, "schedule", "mv-mut"
     return r.get("word") or word, icon, cls
 
 
@@ -155,7 +178,10 @@ def tail(r, today, *, done=False):
     elif r["st"] == "doing" and r.get("started_at"):
         parts.append(ui.esc(when(r["started_at"], today) + " 시작"))
     elif r["st"] == "arch" and r.get("archived_until"):
-        parts.append(ui.esc(str(r["archived_until"])[5:10] + " 까지"))
+        # 그날 일어날 일(이슈 #20147 계획 1절 마) — 「보관 · 12-15(화) 대기로」·「보관 · 12-14(월) 내 차례로 · 글 · 14일째」
+        parts.append(ui.esc(recheck.park_tail(r, today[:10])))
+    elif r["st"] == "open" and (rc := recheck.due(r, today[:10])):
+        parts.append(ui.esc(recheck.row_text(rc)))      # 돌아온 다시 챙길 날 — 차례별과 같은 글(규칙 바)
     if r.get("reports"):
         parts.append(f'리포트 {int(r["reports"])}')
     if r.get("parent_id"):
@@ -180,13 +206,15 @@ def row_html(r, today, *, done=False):
     if done:
         done_at, dtip = proc_at(r), ""
     day = row_day(r, done)
+    note = r.get("_repo_note")
+    t2 = " · ".join(x for x in (note, tail(r, today, done=done)) if x)         # 정리 칸 글이 둘째 줄 앞에 선다(이슈 #20179 판 5)
     return (f'<a class="mv-row" href="{ui.base()}/issues/{iid}" data-nav-item data-key="issue-{iid}" data-id="{iid}"'
-            f' data-ids="{iid}" data-title="{ui.esc(r["title"])}" data-day="{ui.esc(day)}"'
-            f' title="#{iid} {ui.esc(r["title"])}">'
-            f'<span class="mv-ic {cls}">{ui.icon(icon)}</span>'
+            f' data-ids="{iid}"{workspan.first_attr(r.get("work"))} data-title="{ui.esc(r["title"])}" data-day="{ui.esc(day)}"'
+            f'{flow_view.repo_attrs(r, iid)} title="#{iid} {ui.esc(r["title"])}">'
+            f'<span class="mv-ic {cls}">{ui.icon(icon, spin=False)}</span>'
             f'<span class="mv-no">{iid}</span>'
             f'<span class="mv-ti"><span class="mv-t1" data-wd-name><span class="mv-hn">#{iid}</span> {ui.esc(r["title"])}</span>'
-            f'<span class="mv-t2">{tail(r, today, done=done)}</span></span>'
+            f'<span class="mv-t2{" mv-rn" if note else ""}">{t2}</span></span>'
             f'<span class="mv-st {cls}"{ui.tip(r.get("word"))}>{ui.esc(word)}</span>'
             f'<span class="mv-rp">{int(r["reports"]) if r.get("reports") else ""}</span>'
             f'<span class="mv-dt"{dtip}>{ui.esc(done_at)}</span></a>')
@@ -197,13 +225,16 @@ def day_tail(ev):
     return " · ".join(f"{PROC_WORD[k]} {int(ev.get(k, 0)):,}" for k in tracker.PROC_KINDS)
 
 
-def rows_html(rows, days, today, dayev=None):
+def rows_html(rows, days, today, dayev=None, repo=None):
     """행 덩이 — 만든 날이 바뀌는 자리마다 머리(「12-04 금 · 오늘 15건」, 수는 거른 결과 전체의 그날 수 — 문항 13). 덧붙이는
     덩이의 첫 머리는 앞 덩이의 마지막 날과 같을 수 있다 — 조각은 앞 덩이를 몰라 그대로 싣고 `madelist.js` 가 그 머리를 버린다.
-    dayev: 처리된 순이면 {처리 날: 갈래별 수} — 날은 마지막 처리 날이고 머리 꼬리가 「닫힘 n · 리포트 n · 머지 n」이다."""
+    dayev: 처리된 순이면 {처리 날: 갈래별 수} — 날은 마지막 처리 날이고 머리 꼬리가 「닫힘 n · 리포트 n · 머지 n」이다.
+    repo: 정리 칸 사실(`flow_view.repo_ctx`) — 있으면 행 사본에 제안·어긋남 글과 고르는 판의 표지를 단다(이슈 #20179 판 5 작업 2)."""
     done = dayev is not None
     out, cur = [], ""
+    sc = ui.shown_scope()
     for r in rows:
+        r = flow_view.repo_mark(r, repo, sc) if repo else r
         d = row_day(r, done)
         if d != cur:
             cur = d
@@ -282,27 +313,51 @@ def _stamp():
     return time.strftime("%m-%d %H:%M")
 
 
-def pane(p, got, today):
+def _mis_section(rows, repo, today):
+    """「저장소와 제목이 어긋나 보이는 것 n건」 절(이슈 #20179 판 5 작업 2, 판단 37) — 「안 정함」 범위의 표 아래. 차례별의 절과 같은 머리 글이고 행은 이 보기의 행이다
+    (꼬리는 「지금 X · 제목은 Y」). 표 뿌리·행 칸 표지(`data-mv-*`)는 안 단다 — 다음 100건·거르기 스크립트가 이 표를 목록으로 읽지 않게."""
+    sc = ""
+    body = "".join(row_html(flow_view.repo_mark(r, repo, sc, sec=True), today) for r in rows)
+    return flow_view.mis_block(len(rows), f'<div class="mv-tbl"><div class="mv-rows">{body}</div></div>')
+
+
+def pane(p, got, today, token=""):
     """몸통 뿌리 `[data-pane=made]` — 거르기 줄, 머리 줄, 표(열 머리 · 날짜 머리 · 행), 다음 100건, 0건 줄과 「본문까지 찾기」.
     뿌리에 `data-q`(서버가 거른 글 — 판 1 Enter 가 본다)·`data-mv-src`(조각 주소 — `data-rows` 가 아니다: 그 이름은 셸 j/k 의
     「자식 하나하나가 행」 표식이라 뿌리의 자식(거르기 줄·표)이 행으로 잡혀 j 가 첫 행에 갇힌다)·`data-at`(받은 시각 — 「못 받음」 줄)·
-    `data-sel`(판 3) 을 단다."""
+    `data-sel`(판 3) 을 단다.
+
+    정리 칸(이슈 #20179 판 5 작업 2): 보는 저장소가 「안 정함」이고 거르기가 없으면 머리 줄 아래에 머리 글(`flow_view.sort_lead`), 표 아래에 어긋남 절. 「저장소 없음」이
+    아무 거르기 없이 0건이면 그 칸의 빈 상태(`flow_view.scope_empty` — 제안이 그것인 안 정함 이슈 포함). token: 빈 상태의 「안 정함 n건 보기」 누름용 쓰기 토큰."""
+    import repos
     q = p["q"]
     rows = got["rows"]
+    repo, sc = got.get("repo"), ui.shown_scope()
+    lead = ""
+    # 머리 글의 수는 거르기와 상관없는 「안 정함」 전체다 — 상태·리포트·날짜로 거른 일부 목록에는 어긋남 절(`fetch`)처럼 세우지 않는다(이슈 #20332)
+    if sc == "" and repo and not (q or p["st"] or p["report"] or p["from"]) \
+            and any(flow_view.repo_mark(r, repo, sc).get("_repo_pick") == "sort" for r in rows):
+        lead = flow_view.sort_lead(repo["unpicked"])
     if rows:
         last = "마지막 처리" if p["order"] == "done" else "끝난 때"
         body = ('<div class="mv-tbl" data-mv-tbl><div class="mv-th" aria-hidden="true"><span></span>'
                 '<span class="mv-no">번호</span><span>제목</span><span>상태</span><span class="mv-rp">리포트</span>'
                 f'<span class="mv-dt">{last}</span></div>'
-                f'<div class="mv-rows" data-mv-rows>{rows_html(rows, got["days"], today, got.get("dayev"))}</div></div>'
+                f'<div class="mv-rows" data-mv-rows>{rows_html(rows, got["days"], today, got.get("dayev"), got.get("repo"))}</div></div>'
                 + more_html(p, got))
+    elif sc == repos.NO_REPO and repo and not (q or p["st"] or p["report"] or p["from"]):
+        body = flow_view.scope_empty(sc, repo["unpicked"], token, repo["sug_none"])
     else:
         body = "" if q else '<p class="empty">이 거르기에 맞는 이슈가 없다</p>'
+    if got.get("mis_rows") and sc == "":
+        body += _mis_section(got["mis_rows"], repo, today)
     # data-wd-total — 이 글(`data-q`)로 센 전체 수(판단 45, 머리 줄 수와 같다). 거르기 칸 「이슈 n건」이 서버 수를 쓴다
+    # data-works·일 상태 한 줄(이슈 #20134 판단 46·56) — 이 쪽에 선 행의 일만(「목록에 k건」은 이 쪽 행 수다)
+    works_attr, wline = flow_view.work_filter(q, [r.get("work") for r in rows], lambda: got["works"])
     return (f'<div class="mv" data-pane="made"' + (f' data-q="{ui.esc(q)}" data-wd-total="{int(got["total"])}"' if q else "")
-            + f' data-mv-src="{ui.esc(ui.addr(ROWS_PATH))}" data-at="{ui.esc(_stamp())}" data-sel="{ui.esc(p["sel"])}">'
-            + filters_html(p, got["chips"], today) + order_line(p) + head_html(p, got["total"]) + body
-            + flow_view.guide(q, nomatch=bool(q) and not rows) + "</div>")
+            + works_attr + f' data-mv-src="{ui.esc(ui.addr(ROWS_PATH))}" data-at="{ui.esc(_stamp())}" data-sel="{ui.esc(p["sel"])}">'
+            + flow_view.wline_html(q, wline) + filters_html(p, got["chips"], today) + order_line(p) + head_html(p, got["total"]) + lead + body
+            + flow_view.guide(q, nomatch=bool(q) and not rows, wline=None) + "</div>")
 
 
 def render_rows(qs, *, today=None):
@@ -315,8 +370,9 @@ def render_rows(qs, *, today=None):
     except Exception as e:  # noqa: BLE001 — 실패는 화면의 「못 받음」 몫이다
         return 500, ui.esc(str(e) or e.__class__.__name__)
     if not p["offset"]:
-        return 200, pane(p, got, today)
-    return 200, (f'<div data-mv-chunk>{rows_html(got["rows"], got["days"], today, got.get("dayev"))}'
+        import auth                  # 늦은 import — 빈 상태의 누름용 토큰(조각도 쪽과 같은 토큰을 낸다)
+        return 200, pane(p, got, today, auth.page_token())
+    return 200, (f'<div data-mv-chunk>{rows_html(got["rows"], got["days"], today, got.get("dayev"), got.get("repo"))}'
                  f'{more_html(p, got)}</div>')
 
 
@@ -363,11 +419,13 @@ def _peek_status(d, today):
         parts.append(f'<b class="mv-wrn">결정 답 기다림 {wait}</b>')
     end = d.get("end_kind") or ""
     if d["st"] == "done" and d.get("done_at"):
-        parts.append(ui.esc(when(d["done_at"], today) + " 끝남" + ("" if end in _END_QUIET else " · " + end)))
+        parts.append(ui.esc(when(d["done_at"], today) + (" 닫힘" if d.get("pending") else " 끝남") + ("" if end in _END_QUIET else " · " + end)))
     elif d["st"] == "doing" and d.get("started_at"):
         parts.append(ui.esc(when(d["started_at"], today) + " 시작"))
     elif d["st"] == "arch" and d.get("archived_until"):
-        parts.append(ui.esc(str(d["archived_until"])[5:10] + " 까지 보관"))
+        parts.append(ui.esc(recheck.park_tail(d, today[:10])))       # 이슈 #20147 — 그날 일어날 일
+    elif d["st"] == "open" and (rc := recheck.due(d, today[:10])):
+        parts.append(ui.esc(recheck.row_text(rc)))
     if d.get("created"):
         parts.append(ui.esc(when(d["created"], today) + " 만듦"))
     return " · ".join(parts)
@@ -397,7 +455,7 @@ def peek_html(d, today):
     if par:
         body += _line(f'/issues/{int(par["id"])}', "article", f'앞 이슈 #{int(par["id"])} {par["title"]}')
     return (f'<div class="pk" data-pk="{iid}" data-title="{ui.esc(d["title"])}">'
-            + _peek_head(iid, f'<span class="mv-ic {cls}"{ui.tip(word)}>{ui.icon(icon)}</span>', ui.esc(d["title"]),
+            + _peek_head(iid, f'<span class="mv-ic {cls}"{ui.tip(word)}>{ui.icon(icon, spin=False)}</span>', ui.esc(d["title"]),
                          _peek_status(d, today))
             + f'<div class="pk-b">{body}</div></div>')
 
@@ -414,6 +472,8 @@ def render_peek(iid, *, today=None):
             turn = issues.reserved_turns(conn, iid=int(iid)).get(int(iid)) if d else None
             if turn:
                 d.update(st="resv", word=turn["word"])
+            elif d and d["st"] == "done":
+                d["pending"] = workspan.pending_word(conn, int(iid))      # 이슈 한 건 — 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20134 판단 44·50)
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 판 하나만 접는다(목록은 산다)
@@ -447,14 +507,20 @@ def render_page(qs, *, today=None, token=""):
         got = fetch(p, today=today)
     except Exception as e:  # noqa: BLE001 — 목록을 못 만들면 경고 하나(차례별과 같은 관용)
         return ui.page(flow_view.TITLE, bar + ui.alert("만든 순 목록을 만들 수 없다", str(e) or e.__class__.__name__,
-                                                       "차례별·상태별 보기는 그대로 열린다"), active="/issues")
+                                                       "차례별·상태별 보기는 그대로 열린다"), active="/issues",
+                       acts=flow_view.view_acts(VIEW, p["q"]), act_on=VIEW)
     # 목록과 가벼운 판(판단 18·36) — 판 자리(`aside[data-mv-side]`)는 몸통 뿌리 밖 형제다: 거르기 칸의 서버 맞춤(`_mvRefresh`)이
     # 뿌리째 갈아 끼워도 판은 남는다. 처음엔 숨어 목록이 폭 전부를 쓰고, 1180px 이상에서 행을 고르면 400px 로 선다(`web/made.js`)
-    body = (flow_view._sink_band() + bar
-            + f'<div class="mv-cols" data-mv-cols>{pane(p, got, today)}'
+    body = (flow_view._sink_band(team=True) + bar
+            + f'<div class="mv-cols" data-mv-cols>{pane(p, got, today, token)}'
               '<aside class="mv-side" data-mv-side hidden tabindex="-1" aria-label="고른 이슈"></aside></div>'
-            + f"<script>{ui.MADELIST_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script><script>{ui.MADE_JS}</script>")
-    return ui.page(flow_view.TITLE, body, active="/issues")
+            + f"<script>{ui.MADELIST_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script><script>{ui.MADE_JS}</script>"
+            + flow_view.panel_scripts())      # 「안 정함」 정리 칸의 고르는 판(이슈 #20179 판 5 작업 3)
+    # 폰 떠 있는 메뉴 「이 화면」 — 보기 셋과 ⋯ 「더 보기」(이슈 #20111 판 4 결정 48)
+    # 머리 줄 끝 「안 정함 n · 어긋남 m」 — 차례별과 같은 링크다(이 보기는 갱신 조각이 없어 쪽을 열 때의 수다)
+    repo = got.get("repo")
+    return ui.page(flow_view.TITLE, body, active="/issues", acts=flow_view.view_acts(VIEW, p["q"]), act_on=VIEW,
+                   head_end=flow_view.unpicked_link(ui.shown_scope(), repo["unpicked"], token, len(repo["mis_ids"])) if repo else "")
 
 
 def _info_mark():

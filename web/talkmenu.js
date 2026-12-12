@@ -9,14 +9,16 @@
   /* 터미널에서 연 세션 — 서버 `sessionacts.TERMINAL` 과 같은 글(빈칸 6) */
   var TERMINAL = '이 세션은 터미널에서 연 것이라 여기서 모델을 바꾸지 못한다';
   var MOVED = '그새 세션이 일을 시작했다. 아직 바꾸지 않았다.';
-  /* 손맛 값 — 알림 줄 머무는 시간(ms)·누름 막기(ms)·진동(ms) */
-  var FEEL = {note: 4000, guard: 600, haptic: 10};
+  /* 손맛 값 — 알림 줄 머무는 시간 `note`·누름 막기 `again`·진동 `buzz` 는 공용 손맛 모듈 `esqFeel.K`(web/feel.js — 모든 문서 머리에
+     동기로 실린다) 한 곳이다(이슈 #20186). 부를 때 읽는다 */
+  function K(){ return window.esqFeel.K; }
   var MODELS = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['fable', 'Fable']];
   var EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
 
   var WAIT = {perm: 1, card: 1, perm_term: 1, wait: 1, ask: 1, held: 1, limit: 1};
-  var REST = {loading: 1, unknown: 1, waking: 1, relay: 1};
-  var OFF = {gone: 1, none: 1, '': 1};
+  /* `frelay`·`frelay_fail` — 새 세션으로 넘기는 중과 띄우기 실패(이슈 #20300). 실패 뒤에는 산 세션이 없어 「다시 띄우기」 자리다 */
+  var REST = {loading: 1, unknown: 1, waking: 1, relay: 1, frelay: 1};
+  var OFF = {gone: 1, none: 1, '': 1, frelay_fail: 1};
 
   /* 판정(`verdict` + 신호 `sig.sub`) → 메뉴가 보는 다섯 갈래. 5절 상태표의 행이다 */
   function cls(v){
@@ -25,14 +27,16 @@
     if (v.lost || REST[k] || v.sub === 'kill') return 'rest';
     if (k === 'busy' || k === 'shell') return 'busy';
     if (WAIT[k]) return 'wait';
-    if (k === 'idle') return 'idle';
+    if (k === 'idle' || k === 'merge' || k === 'push') return 'idle';      /* 머지·push 를 기다리며 쉰다 */
     if (OFF[k]) return 'off';
     return 'rest';
   }
 
   /* ⋮ 메뉴의 줄 — 상태표(5절)에 따라 무엇이 서는지.
      `relaunch` 는 서버가 알린 갈래('' | 'launch' | 'next'), `live` 는 등록부에 산 세션이 있다는 신호(없으면 거짓) — 회차가 없어도
-     산 세션이 있으면 서버가 look=live 로 거절하니 「띄우기」를 세우지 않는다. 회차 글자는 호출 쪽이 라이브 `rounds` 를 넘긴다. */
+     산 세션이 있으면 서버가 look=live 로 거절하니 「띄우기」를 세우지 않는다. 회차 글자는 호출 쪽이 라이브 `rounds` 를 넘긴다.
+     `relay` 는 「새 세션으로 넘어가기」(이슈 #20300 판단 2·13) — 산 세션이 있을 때(busy·idle·wait)만, 조정 이슈와 넘기는 중(`fr`)이면
+     없다. 꺼졌으면 그 자리에 「다시 띄우기」가 선다(둘이 함께 서지 않는다) */
   function plan(st){
     var c = st.c, pinned = !!st.pinned, rounds = st.rounds | 0;
     return {
@@ -41,7 +45,9 @@
       relaunch: c === 'off' && st.relaunch && !st.live
         ? {label: st.relaunch === 'launch' ? '띄우기' : '다시 띄우기', round: rounds + 1} : null,
       sid: rounds >= 2,
-      kill: c === 'busy' || c === 'idle' || c === 'wait'
+      kill: c === 'busy' || c === 'idle' || c === 'wait',
+      relay: !st.coord && (c === 'busy' || c === 'idle' || c === 'wait') && !st.fr
+        ? {round: rounds, dim: rounds + '회차를 끄고 ' + (rounds + 1) + '회차로'} : null
     };
   }
 
@@ -70,13 +76,13 @@
     return {name: name, model: model, effort: effort};
   }
 
-  /* 끊기는 것의 이름(빈칸 3) — 도구 하나 「Bash」, 여럿 「Bash 외 2개」, 배경 작업만 「배경 작업 2개」(수를 모르면 「배경 작업」),
-     도구 없이 생각 중이면 빈 글(호출 쪽이 덧말 없이 「하던 일이 결과 없이 끊긴다」만 쓴다) */
+  /* 끊기는 것의 이름(빈칸 3) — 도구 하나 「Bash」, 여럿 「Bash 외 2개」, 백그라운드 작업만 「백그라운드 작업 2개」(수를 모르면
+     「백그라운드 작업」), 도구 없이 생각 중이면 빈 글(호출 쪽이 덧말 없이 「하던 일이 결과 없이 끊긴다」만 쓴다) */
   function cutWhat(tools, bgN, shell){
     tools = tools || [];
     if (tools.length) return tools.length === 1 ? tools[0] : tools[0] + ' 외 ' + (tools.length - 1) + '개';
-    if (bgN > 0) return '배경 작업 ' + bgN + '개';
-    return shell ? '배경 작업' : '';
+    if (bgN > 0) return '백그라운드 작업 ' + bgN + '개';
+    return shell ? '백그라운드 작업' : '';
   }
 
   function same(a, b){ return !!a && !!b && a.model === b.model && a.effort === b.effort; }
@@ -184,27 +190,28 @@
   }
   /* 새 창 이름 — 머리 줄 링크와 같은 `wd-talk-<id>`(같은 이슈는 같은 창) */
   function winName(href){ var m = /\/issues\/(\d+)\/talk/.exec(href || ''); return m ? 'wd-talk-' + m[1] : '_blank'; }
-  /* 보기 설정 시트(결정 7) — v = {view, pct, theme, themes: [[값, 이름]], win: href|''}. 새 창 링크는 셸 없는 창이면 없다 */
+  /* 보기 설정 시트(결정 7) — v = {view, pct, theme, win: href|''}. 새 창 링크는 셸 없는 창이면 없다. 글자 크기와 테마는 관제소 전체
+     보기 값이고(이슈 #20317 판단 13) 테마는 보기 설정 판과 같은 견본 라디오 열 줄(`wdView.themeRows`)을 폰 판의 두 줄 격자(`.vph`)로
+     싣는다 — 줄마다 `data-tm="th"` 라 이 시트의 누름·화살표 듣개가 받는다. 도구 줄 보기만 이 기기에 남는다 */
+  function thAttr(x){ return 'data-tm="th" data-v="' + esc(x) + '"'; }
   function viewHtml(v){
-    var vn = views();
-    var h = head('보기 설정') + '<p class="tm-lead">이 기기에만 남는다.</p>'
+    var vn = views(), wv = window.wdView;
+    var h = head('보기 설정') + '<p class="tm-lead">글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.</p>'
       + '<div class="tm-fld"><div class="tm-lg">도구 줄 보기</div>'
       + seg('v', '도구 줄 보기', ['b', 'l', 'a'].map(function(k){ return [k, (vn[k] || VIEWN[k])[0]]; }), v.view) + '</div>'
       + '<div class="tm-fld"><div class="tm-lg">글자 크기<span class="tm-hint">흐름을 두 손가락으로 집어도 바뀐다</span></div><div class="tm-row2">'
       + '<button type="button" class="tm-b" data-tm="z" data-v="-1" aria-label="글자 작게" title="글자 작게">' + icon('remove') + '</button>'
       + '<button type="button" class="tm-b" data-tm="z" data-v="0" aria-label="기본 크기로" title="기본 크기로">' + esc(v.pct) + '%</button>'
       + '<button type="button" class="tm-b" data-tm="z" data-v="1" aria-label="글자 크게" title="글자 크게">' + icon('add') + '</button></div></div>'
-      + '<div class="tm-fld"><label class="tm-lg" for="tk-msh-th">대화 테마</label><select class="tm-sel" id="tk-msh-th" data-tm="th">'
-      + (v.themes || []).map(function(t){
-        return '<option value="' + esc(t[0]) + '"' + (t[0] === v.theme ? ' selected' : '') + '>' + esc(t[1]) + '</option>'; }).join('')
-      + '</select></div>';
+      + '<div class="tm-fld vph"><div class="tm-lg" id="tk-msh-thl">테마</div><div class="vthl" role="radiogroup" aria-labelledby="tk-msh-thl">'
+      + (wv && wv.themeRows ? wv.themeRows(v.theme, thAttr) : '') + '</div></div>';
     if (v.win) h += '<a class="btn wide tm-b" data-tm="win" href="' + esc(v.win) + '" target="' + winName(v.win) + '">' + icon('open_in_new')
       + '<span>새 창으로 열기</span></a>';
     return '<div class="tm-sh">' + h + '</div>';
   }
 
   window.WDTalkMenu = {
-    PICK: PICK, SLOW: SLOW, TERMINAL: TERMINAL, FEEL: FEEL, MODELS: MODELS, EFFORT: EFFORT,
+    PICK: PICK, SLOW: SLOW, TERMINAL: TERMINAL, MODELS: MODELS, EFFORT: EFFORT,
     cls: cls, plan: plan, sheet: sheet, cutWhat: cutWhat, ro: ro, label: label, parseCur: parseCur, noteText: noteText, bind: bind,
     modelHtml: modelHtml, viewHtml: viewHtml
   };
@@ -225,20 +232,23 @@
     if (!menu) return;
     var iid = String(menu.dataset.iid || root.dataset.iid || '');
     /* 작업 8 이 모델 시트·보기 설정 시트를 채운다 — 누름은 여기 이름으로 간다(시험이 갈아 끼운다) */
-    var T = root.tkMenu = {sync: sync, note: note, openModel: openModel, openView: openView, close: shut};
+    /* `pin` — 키 `t`(web/keys.js `pinKey`, 이슈 #20252 판 4)가 「이슈 고정」 줄을 누른 것과 같은 길로 부른다(누름 막기·알림 줄·되돌리기 그대로) */
+    var T = root.tkMenu = {sync: sync, note: note, unnote: function(){ unnote(); }, openModel: openModel, openView: openView, close: shut,
+                           pin: function(){ if (guard()) pin(d().pinned !== '1'); return true; }};
     function url(op){ return String(root.dataset.flow || '').replace(/\/flow$/, '/' + op); }
 
     /* 둘째 누름 막기·진동(9절) */
     var lastAt = -1e9;
-    function guard(){ var t = Date.now(); if (t - lastAt < FEEL.guard) return false; lastAt = t; return true; }
-    function buzz(){ try { var nv = window.navigator; if (nv && nv.vibrate) nv.vibrate(FEEL.haptic); } catch (x) { /* 진동 없는 기기 */ } }
+    function guard(){ var t = Date.now(); if (t - lastAt < K().again) return false; lastAt = t; return true; }
+    function buzz(){ window.esqFeel.buzz(K().buzz); }          /* 진동 없는 기기는 모듈이 삼킨다 */
 
     function d(){ return menu.dataset; }
     function rounds(st){ return Math.max(st.round | 0, parseInt(d().rounds, 10) || 0); }   /* 판정 17 — 라이브 회차가 앞선다 */
     /* 메뉴 줄을 지금 사실에 맞춘다 — `tk:state` 와 ⋮ 를 열 때 */
     function sync(){
       var st = api.state(), c = cls(st), live = c === 'busy' || c === 'idle' || c === 'wait';
-      var p = plan({c: c, pinned: d().pinned === '1', coord: d().coord === '1', relaunch: st.relaunch, rounds: rounds(st), live: st.ilive});
+      var p = plan({c: c, pinned: d().pinned === '1', coord: d().coord === '1', relaunch: st.relaunch, rounds: rounds(st), live: st.ilive,
+                    fr: !!st.fr});
       var pr = q1(menu, '[data-act=pin]'), pic = q1(pr, '.msr');
       if (pr) {
         if (pr.getAttribute('aria-checked') !== String(p.pin.on)) pr.setAttribute('aria-checked', String(p.pin.on));
@@ -264,10 +274,16 @@
       var rl = q1(menu, '[data-act=relaunch]');
       hide(rl, !p.relaunch);
       if (rl && p.relaunch) { setText(q1(rl, '.l'), p.relaunch.label); setText(q1(rl, '.tk-mround'), p.relaunch.round + '회차'); }
+      var rr = q1(menu, '[data-act=relay-now]');
+      hide(rr, !p.relay);
+      if (rr && p.relay) setText(q1(rr, '.tk-mrel'), p.relay.dim);
       hide(q1(menu, '[data-act=sheet]'), !p.sid);
       hide(q1(menu, '[data-act=kill]'), !p.kill);
       hide(q1(menu, 'hr.tk-mg3'), !p.kill);
-      hide(q1(menu, '[data-act=find]'), !(window._sw && window._sw.open));
+      /* 조수 대화의 멈춤(이슈 #20111 결정 30) — 폰 보내기가 멈춤으로 바뀌지 않는 대신 「세션 끄기」 위에 선다. 턴이 도는 중이고 멈추는·
+         끄는 중이 아닐 때만(넓은 창은 CSS 가 숨긴다 — 지금 줄의 멈춤이 그대로다). 다른 이슈 대화에는 이 줄이 없다 */
+      hide(q1(menu, '[data-act=stop]'), !(st.kind === 'busy' && !st.sub && !st.lost));
+      hide(q1(menu, '[data-act=find]'), !(root.tkFind || (window._sw && window._sw.open)));
       var tv = window.talkView, tz = window.talkZoom, vs = q1(menu, '.tk-mvs');
       if (vs && tv && tv.VIEWS && tv.get) {
         var pct = Math.round((tz && tz.get ? tz.get() : 14) / 14 * 100);
@@ -275,8 +291,8 @@
       }
     }
 
-    /* 작성 줄 위 알림 한 줄(결정 5·23) — `n` 은 `noteText` 의 꼴, `o` 는 {icon, fill, undo(), retry()}. 새 알림이 앞 것을 갈고, 붉지 않으면
-       `FEEL.note` 뒤에 걷힌다. 붉은 줄(안 닿음·오류)은 다음 알림까지 남는다 */
+    /* 작성 줄 위 알림 한 줄(결정 5·23) — `n` 은 `noteText` 의 꼴, `o` 는 {icon, fill, undo(), retry(), ms(머무는 시간, 없으면 `K.note`)}. 새 알림이 앞 것을 갈고, 붉지 않으면
+       `K.note` 뒤에 걷힌다. 붉은 줄(안 닿음·오류)은 다음 알림까지 남는다 */
     var shown = null, noteT = null;
     function note(n, o){
       if (!slot) return;
@@ -290,7 +306,7 @@
         + '</div>';
       if (!n.bad) {
         var mine = shown;
-        noteT = setTimeout(function(){ if (shown === mine) unnote(); }, FEEL.note);
+        noteT = setTimeout(function(){ if (shown === mine) unnote(); }, o.ms || K().note);    /* `o.ms` — 보내기 전 글 지우기의 10초 되돌리기(#20289) */
       }
     }
     function unnote(){ shown = null; clearTimeout(noteT); if (slot) slot.textContent = ''; }
@@ -442,11 +458,10 @@
               draft: sh.draft, cut: cutWhat(st.tools, st.bgN, st.shell), unread: st.unread, moved: sh.moved};
     }
     function vfacts(){
-      var tv = window.talkView, tz = window.talkZoom, tt = window.talkTheme, th = tt && tt.THEMES ? tt.THEMES : {};
+      var tv = window.talkView, tz = window.talkZoom, tt = window.talkTheme;
       var w = q1(root, '.tk-win') || q1(root, '.tk-win1');
       return {view: tv && tv.get ? tv.get() : 'b', pct: Math.round((tz && tz.get ? tz.get() : 14) / 14 * 100),
-              theme: tt && tt.get ? tt.get() : 'default', themes: Object.keys(th).map(function(k){ return [k, th[k]]; }),
-              win: w && w.getAttribute ? w.getAttribute('href') || '' : ''};
+              theme: tt && tt.get ? tt.get() : 'default', win: w && w.getAttribute ? w.getAttribute('href') || '' : ''};
     }
 
     function openModel(a, extra){
@@ -555,6 +570,8 @@
       });
     }
 
+    /* 테마 값 차례 — 시트 견본 줄과 같은 표(`wdView.THEMES`) */
+    function themeVals(){ var w = window.wdView; return w && w.THEMES ? w.THEMES.map(function(t){ return t[0]; }) : []; }
     /* 보기 설정 — 값이 바뀌면 시트를 다시 그리고 메뉴의 「묶음 · 100%」를 고친다 */
     function viewAct(tm, v, e, b){
       var tv = window.talkView, tz = window.talkZoom, tt = window.talkTheme;
@@ -562,17 +579,18 @@
       else if (tm === 'z' && tz) { if (v === '0') tz.set(14); else tz.step(v === '1' ? 1 : -1); }
       else if (tm === 'th' && tt && tt.set) tt.set(v);
       else if (tm === 'win') {
-        /* 새 창 — 머리 줄 단추(sessionchat.js `newWin`)와 같은 따로 창. 막히면 링크 기본 동작에 맡긴다. 수정키는 브라우저 몫 */
+        /* 새 창 — 머리 줄 단추(sessionchat.js `newWin`)와 같은 따로 창. 막히면 링크 기본 동작에 맡긴다. 수정키는 브라우저 몫.
+           공용 부품(`web/popout.js`)으로 연다 — 같은 화면을 든 같은 이름 창이면 다시 싣지 않는다(이슈 #20297) */
         if (!(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button)) {
-          var w = null, href = b.getAttribute('href') || '';
-          try { w = window.open ? window.open(href, b.getAttribute('target') || winName(href), 'popup,width=560,height=860') : null; } catch (x) { w = null; }
-          if (w) { if (e.preventDefault) e.preventDefault(); try { w.focus(); } catch (x) { /* 창은 이미 떴다 */ } }
+          var r = null, href = b.getAttribute('href') || '';     /* {win, how} — 앞으로 가져오기는 부품이 한다(web/popout.js 머리말) */
+          try { r = window.wdPopout ? window.wdPopout.open(href, b.getAttribute('target') || winName(href), 'narrow') : null; } catch (x) { r = null; }
+          if (r && e.preventDefault) e.preventDefault();
         }
         shut(true);
         return;
       }
       sync();
-      redraw(tm === 'th' ? '[data-tm=th]' : '[data-tm="' + tm + '"][data-v="' + v + '"]');
+      redraw('[data-tm="' + tm + '"][data-v="' + v + '"]');
     }
 
     /* 시트 안 누름 — 문서에 하나(셸 시트는 뿌리 밖이다). `data-tm` 만 받고, 그 밖 누름은 뜬 칸(`.tk-msheet`)이면 바깥 누름이라 닫는다.
@@ -597,24 +615,25 @@
         if (tm === 'shut') shut();
         else if (sh.kind === 'model' && (tm === 'm' || tm === 'e')) pick(tm, v);
         else if (sh.kind === 'model') run(tm);
-        else if (tm !== 'th') viewAct(tm, v, e, b);
+        else viewAct(tm, v, e, b);
       });
-      document.addEventListener('change', function(e){
-        var t = e.target;
-        if (sh && sh.kind === 'view' && t && t.getAttribute && t.getAttribute('data-tm') === 'th') viewAct('th', t.value, e, t);
-      });
-      /* Esc 는 뜬 칸만(셸 시트는 그쪽 Esc), ←→↑↓ 는 라디오 칸 안에서 옮기며 고른다 */
+      /* Esc 는 뜬 칸만(셸 시트는 그쪽 Esc), ←→↑↓ 는 라디오 칸 안에서 옮기며 고른다. 테마 라디오는 Home·End 로 첫 줄·끝 줄도(보기 설정
+         판 `web/view.js` 의 라디오 묶음과 같다) */
       document.addEventListener('keydown', function(e){
         if (!sh) return;
         /* 셸 단축키(keys.js)의 Esc 가 같이 돌지 않게 잡는 단계에서 끊는다(sessionchat.js 메뉴 Esc 와 같은 꼴) */
-        if (e.key === 'Escape' && !sh.shell) { e.preventDefault(); e.stopPropagation(); shut(); return; }
-        var mv = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key], t = e.target;
-        var tm = mv && t && t.getAttribute ? t.getAttribute('data-tm') : '';
-        var list = tm === 'm' ? MODELS.map(function(r){ return r[0]; }) : tm === 'e' ? EFFORT : tm === 'v' ? ['b', 'l', 'a'] : null;
-        if (!list) return;
+        /* 겹친 층 Esc(이슈 #20292) — 앞 층이 받았으면 비킨다 */
+        if (e.key === 'Escape' && !sh.shell) { if (!e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); shut(); } return; }
+        var mv = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key], t = e.target, he = e.key === 'Home' || e.key === 'End';
+        var tm = (mv || he) && t && t.getAttribute ? t.getAttribute('data-tm') : '';
+        if (he && tm !== 'th') return;
+        var list = tm === 'm' ? MODELS.map(function(r){ return r[0]; }) : tm === 'e' ? EFFORT : tm === 'v' ? ['b', 'l', 'a']
+          : tm === 'th' ? themeVals() : null;
+        if (!list || !list.length) return;
         e.preventDefault();
-        var i = list.indexOf(t.getAttribute('data-v')), nv = list[((i < 0 ? (mv > 0 ? -1 : 0) : i) + mv + list.length) % list.length];
-        if (tm === 'v') viewAct('v', nv, e, t); else pick(tm, nv);
+        var i = list.indexOf(t.getAttribute('data-v'));
+        var nv = he ? list[e.key === 'Home' ? 0 : list.length - 1] : list[((i < 0 ? (mv > 0 ? -1 : 0) : i) + mv + list.length) % list.length];
+        if (tm === 'v' || tm === 'th') viewAct(tm, nv, e, t); else pick(tm, nv);
       }, true);
     }
 
@@ -630,7 +649,10 @@
         if (!f || !guard()) return;
         buzz();
         if (typeof f.requestSubmit === 'function') f.requestSubmit(); else f.submit();
-      } else if (act === 'find') { if (window._sw && window._sw.open) window._sw.open('page'); }
+      } else if (act === 'find') {
+        /* 「이 대화에서 찾기」 줄(#20301 판단 31) — 찾기 판(`web/talkfind.js`, 뿌리 위임으로 연다)이 없을 때만 통합 검색 창의 「화면 안」 */
+        if (!root.tkFind && window._sw && window._sw.open) window._sw.open('page');
+      }
       else if (act === 'model') {
         if (d().coord === '1' || b.getAttribute('aria-disabled') === 'true' || cls(api.state()) === 'rest') return;
         T.openModel(b);

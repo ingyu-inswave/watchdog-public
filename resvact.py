@@ -9,6 +9,7 @@ import datetime as _dt
 import re
 
 import chain_state
+import condwake
 import config
 import coord
 import disposition
@@ -34,7 +35,7 @@ def clean_cond(cond):
 def followup_hint(iid):
     """세션이 예약을 거는 명령 — 세션의 보류와 화면 예약을 거절하는 글이 같이 쓴다."""
     return (f'{config.CLI_BIN}/issue-followup {iid} "<제목>" --wait-until <날짜> --cond "<조건>"'
-            " (판 장부 이슈면 --pan <판> 도)")
+            f" (판 장부 이슈면 --pan <판> 도, {condwake.GUIDE_SHORT})")
 
 
 def unfit(conn, row, resv=None):
@@ -204,7 +205,7 @@ def _write(conn, row, old, at, cond, now, *, bg=""):
 
 
 def cancel(conn, iid, *, was):
-    """사람이 예약을 취소한다 → (코드, 한 일이나 까닭). 날짜 예약과 사건 예약(`wait:push`·`wait:merge`·`wait:slot`)을 함께 걷고 「사람이
+    """사람이 예약을 취소한다 → (코드, 한 일이나 까닭). 날짜 예약과 사건 예약(`wait:push`·`wait:merge`·`wait:slot`·`wait:acct`)을 함께 걷고 「사람이
     띄울 판」 표식을 단다. `was` 는 `book` 과 같고, 날짜 없는 사건 예약이면 "" 다."""
     if why := _session_refusal(iid):
         return 409, why

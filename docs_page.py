@@ -168,19 +168,34 @@ def _bar(origin=None):
     else:
         links = a("/docs", "문서 허브", first=True, back=bool(origin))
     links += a("/", "관제소", color="#8b949e")
+    # 폰 뒤로 단추(이슈 #20200) — 지금 링크는 그대로 두고 맨 앞에 더한다. 이 창은 아이콘 폰트·셸 CSS 가 없어 인라인 SVG 다.
+    # 단계 2(`/docs/…`)·부모는 문서 허브, 이름은 메뉴의 「문서」다. 속성의 부모는 접두 없는 앱 주소다.
+    parent = "/docs"
     return (
+        f'<style>{ui.STAGE_BACK_FLOAT_CSS}</style>'
         '<div style="font:13px/1.4 -apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,'
         '&quot;Malgun Gothic&quot;,sans-serif;background:#1f2328;color:#d1d9e0;'
-        'padding:0 8px;display:flex;gap:2px;align-items:center;flex-wrap:wrap">'
-        f'{links}</div>'
+        f'padding:0 8px;display:flex;gap:2px;align-items:center;flex-wrap:wrap" data-stage="2" data-parent="{parent}">'
+        f'{ui.stage_back_html(parent, _docs_menu_name(), svg=True)}{links}</div>'
     ).encode("utf-8")
 
 
+def _docs_menu_name():
+    """뒤로 단추의 이름 — 메뉴(`desk.menu_rows()`)에서 `/docs` 의 이름. 못 읽으면 「문서」."""
+    try:
+        import desk
+        return next((label for path, label, _ic in desk.menu_rows() if path == "/docs"), "문서")
+    except Exception:       # 메뉴를 못 읽어도 줄은 선다 — 이름은 편의다
+        return "문서"
+
+
 def _arrive_style():
-    """안내서 창에 닿은 절의 칠과 위 띄우기(결정 26) — `<h2>`·`<h3>` 의 `:target`."""
+    """안내서 창에 닿은 절의 칠과 위 띄우기(결정 26) — `<h2>`·`<h3>` 의 `:target`. 어두움은 뿌리 `data-scheme` 을 따르고, 그
+    속성이 없는 묶음의 독립 html(판단 22)은 OS 질의 폴백이 같은 값을 건다(이슈 #20317)."""
     light = _MARK[0].strip() if _MARK else "#fbe2a2"
     dark = _MARK[1].strip() if len(_MARK) > 1 else light
-    return ('<style>:root{--dm-mark:' + light + '}@media (prefers-color-scheme:dark){:root{--dm-mark:' + dark + '}}'
+    return ('<style>:root{--dm-mark:' + light + '}:root[data-scheme=dark]{--dm-mark:' + dark + '}'
+            '@media (prefers-color-scheme:dark){:root:not([data-scheme]){--dm-mark:' + dark + '}}'
             ':is(h2,h3)[id]{scroll-margin-top:16px}'
             ':is(h2,h3):target{background:var(--dm-mark);border-radius:4px;padding-left:8px;padding-right:8px}</style>')
 
@@ -426,7 +441,8 @@ def adapt_html(data, ctype, referer=None):
     화면 마킹 토글을 얹는다. 산출 파일은 건드리지 않는다(응답 스트림에서만). 관제소 묶음 html 도 같은 길이다.
 
     `referer` 를 주면(콘솔은 관제소 묶음 html 에만 준다) 복귀 줄 맨 앞에 떠나온 화면이 서고(결정 25), 닿은 절의
-    칠과 뒤로 가기 동작(`web/docs_back.js`)을 함께 싣는다(결정 26). 브랜드 매뉴얼은 종전 줄 그대로다.
+    칠과 뒤로 가기 동작(`web/docs_back.js`)을 함께 싣는다(결정 26). 브랜드 매뉴얼은 그 둘 없이 종전 줄이다.
+    폰 뒤로 단추와 그 스크립트(`stageback.js`)는 둘 다 싣는다(이슈 #20200).
 
     `<body>` 를 못 찾으면 바는 그냥 안 넣는다 — 주입은 편의이지 계약이 아니다
     (못 넣었다고 문서를 안 보여 줄 이유가 없다)."""
@@ -442,6 +458,8 @@ def adapt_html(data, ctype, referer=None):
     if referer is not None:
         bar = _bar(origin_of(referer))
         extra = (_arrive_style() + f"<script>{ui.DOCS_BACK_JS}</script>").encode("utf-8")
+    # 뒤로 단추 스크립트(이슈 #20200) — 바가 선 곳이면 늘 싣는다(허브 밖 브랜드 매뉴얼도). WD_BASE 를 먼저 적고, 마킹 묶음보다 앞이다.
+    extra += ui.stageback_script().encode("utf-8")
     # 바 뒤에 화면 마킹 묶음(이슈 #1132) — 문서 CSP(console.DOCS_CSP)가 인라인 스크립트와
     # `connect-src 'self'` 를 이미 열어 nonce 가 필요 없다. 응답마다 새로 그린다(토큰·단축키 설정).
     return data.replace(b"<body>", b"<body>" + bar + extra + ui.mark_float().encode("utf-8"), 1)

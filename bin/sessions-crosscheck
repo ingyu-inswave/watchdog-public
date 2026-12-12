@@ -28,6 +28,7 @@ import plugin_registry  # noqa: E402
 import sessionlist as sl  # noqa: E402
 import sessionref  # noqa: E402
 import sessionsteps as ss  # noqa: E402
+import wdhome  # noqa: E402
 
 # 개인 묶음(`config.PERSONAL_SRC`, 이슈 #2294 판 A)의 mangru — 빈 값이면 개인 묶음이 없는 체크아웃이다.
 MANGRU = os.path.join(config.PERSONAL_SRC, "mangru", "ai_sessions.py") if config.PERSONAL_SRC else ""
@@ -56,6 +57,10 @@ def _load_mangru():
     if not MANGRU or not os.path.isfile(MANGRU):
         sys.exit(f"개인 묶음의 mangru 가 없다({MANGRU or '개인 묶음 자리 없음'}) — "
                  "env WATCHDOG_PERSONAL_SRC 나 site [paths] personal_src 로 개인 묶음 자리를 정해라")
+    # mangru 의 형제 모듈(`ccusage_cost` 등, #20211)을 찾게 그 자리를 앞에 둔다 — 콘솔은 플러그인 로더가 해 주지만 여기는 파일로만 싣는다
+    place = os.path.dirname(MANGRU)
+    if place not in sys.path:
+        sys.path.insert(0, place)
     spec = importlib.util.spec_from_file_location("sessions_crosscheck_ai", MANGRU)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -195,7 +200,7 @@ def check(conn, agmon, cases):
 
 def main(argv=None, cases=None):
     ap = argparse.ArgumentParser(prog="sessions-crosscheck")
-    ap.add_argument("--tracker", default=os.path.expanduser("~/.watchdog/tracker.db"))
+    ap.add_argument("--tracker", default=wdhome.path("tracker.db"))
     ap.add_argument("--agmon", default=os.path.expanduser("~/.agmon/data.db"))
     a = ap.parse_args(argv)
     conn = open_ro(a.tracker)

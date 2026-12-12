@@ -141,7 +141,7 @@ def main(argv=None):
     p = sub.add_parser("plan", help="옮길 이슈 제안과 글 검사")
     p.add_argument("--out", required=True, help="쓸 TSV 경로")
     p.add_argument("--mark", action="store_true", help="move 제안 이슈에 hold:migrate 를 단다")
-    p.add_argument("--db", help="tracker.db 경로(기본: WATCHDOG_TRACKER_DB 또는 ~/.watchdog/tracker.db)")
+    p.add_argument("--db", help="tracker.db 경로(기본: WATCHDOG_TRACKER_DB 또는 $WATCHDOG_HOME/tracker.db(기본 ~/.watchdog/tracker.db))")
     p = sub.add_parser("export", help="승인한 이슈만 묶음으로 담는다(개인 DB 읽기만)")
     p.add_argument("--plan", required=True, help="승인본 TSV")
     p.add_argument("--out", required=True, help="묶음 디렉터리(비었거나 없는 자리)")

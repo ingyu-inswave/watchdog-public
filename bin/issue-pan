@@ -8,7 +8,9 @@
 
 이슈 본문 이정표 구획의 `### 판 k/N` 블록에서 `상태:` 줄 한 줄만 바꾼다(`없음` 은 지운다). 서버가 근거를
 댄다 — 끝남은 이 이슈의 착지한 머지 sha 가 있어야 하고(설계서·계획서 판은 다음 판 머지에 실려 처음 들어간
-그 판의 커밋 sha 도 받는다 — 이슈 #1846), 안 함은 사람이 「안 한다」로 답한 이 이슈의
+그 판의 커밋 sha 도 받는다 — 이슈 #1846. 다른 이슈로 나눠 머지한 판은 사람이 「나눈다」로 답한 이 이슈의
+「[판 나눔] 판 k」 결정과 처리 줄 「[판 나눔 처리] <이슈>.<순번> → #<나눈 이슈>」가 있으면 그 이슈의 착지 sha 도
+받는다 — 이슈 #20134), 안 함은 사람이 「안 한다」로 답한 이 이슈의
 「[판 안 함]」 결정 주소가 있어야 한다. 진행은 판 하나뿐이고, 기다림 날짜는 오늘보다 앞일 수 없다.
 판 장부가 없는 이슈는 먼저 `issue-milestone <이슈> --file <장부.md>` 로 등록한다.
 
@@ -39,7 +41,7 @@ def main(argv):
         sys.exit(USAGE)
     token, base = cli_token()
     if not token:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     base = base.rstrip("/")
     try:
         with cli_request("issue-pan", f"/issues/{iid}/pan?k={k}", data=value.encode("utf-8"), method="POST",

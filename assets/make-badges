@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 폰 알림 아이콘 PNG 스무 장 생성(이슈 #20072) — 글리프를 바꿀 때만 다시 돌린다.
+# 폰 알림 아이콘 PNG 열여섯 장 생성(이슈 #20072) — 그림을 바꿀 때만 다시 돌린다.
 # 산출 PNG 를 커밋한다(콘솔은 표준 라이브러리만 쓰는 런타임이라 서빙 시점에 변환기를 두지 않는다).
-#   작은 아이콘 badge-<글리프>-96.png    96×96, 투명 바탕 + 흰 글리프(알파만 의미 — 안드로이드가 단색으로 칠한다)
+#   작은 아이콘 badge-radar[-todo]-96.png  96×96, 투명 바탕 + 흰 레이더(알파만 의미 — 안드로이드가 단색으로 칠한다). 원본은 badge-radar[-todo].svg(이슈 #20139)
 #   큰 아이콘   notif-*-192.png          192×192, 지름 꽉 찬 색 원 + 흰 글리프·숫자, 바깥 투명
 #     notif-count-1..9, notif-count-9plus  파랑 #0b63ce + 흰 숫자(9plus 는 「9+」)
 #     notif-calm 회색 #5b6570 + check · notif-unknown 노랑 #8a5a00 + sync
 #     notif-todo 파랑 + assignment · notif-reply 회색 + forum
-# 글리프는 self-host 부분 글꼴(assets/msr.woff2, ligature 이름)로 찍는다 — 없는 이름은 글자로 찍히니 눈으로 확인한다.
+# 큰 아이콘의 글리프는 self-host 부분 글꼴(assets/msr.woff2, ligature 이름)로 찍는다 — 없는 이름은 글자로 찍히니 눈으로 확인한다.
 # 의존: google-chrome(래스터화) + python3-PIL(축소·합성). 둘 다 개발 머신에만 필요하다.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -33,7 +33,7 @@ HTML
 }
 
 # 찍은 흰 이미지의 알파 bbox 를 잘라 캔버스 한가운데에 맞춰 얹는다(광학 정렬이 아니라 bbox 중앙 — 숫자가 쏠리지 않게).
-# 인자: 입력 PNG, 출력 PNG, 캔버스 px, 글리프 최대 변 px, 원 색(없으면 -).
+# 인자: 입력 PNG, 출력 PNG, 캔버스 px, 글리프 최대 변 px, 원 색.
 compose() {
   python3 - "$@" <<'PY'
 import sys
@@ -49,21 +49,29 @@ k = (fit * SS) / max(g.size)
 g = g.resize((max(1, round(g.width * k)), max(1, round(g.height * k))), Image.LANCZOS)
 big = size * SS
 canvas = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-if color != "-":
-    ImageDraw.Draw(canvas).ellipse((0, 0, big - 1, big - 1), fill=color)
+ImageDraw.Draw(canvas).ellipse((0, 0, big - 1, big - 1), fill=color)
 canvas.alpha_composite(g, ((big - g.width) // 2, (big - g.height) // 2))
-if color == "-":  # 작은 아이콘 — 알파만 의미 있으니 흰색으로 못 박는다
-    a = canvas.getchannel("A")
-    canvas = Image.merge("RGBA", (a.point(lambda v: 255), a.point(lambda v: 255), a.point(lambda v: 255), a))
 canvas.resize((size, size), Image.LANCZOS).save(out, optimize=True)
 print("생성:", out)
 PY
 }
 
-# 작은 아이콘 — 96px 캔버스에 글리프 최대 변 84px.
-for g in assignment check_circle_outline forum sync notifications; do
-  shot glyph "$g" "$tmp/$g.png"
-  compose "$tmp/$g.png" "badge-$g-96.png" 96 84 -
+# 작은 아이콘 — SVG 캔버스 그대로 줄인다. 큰 아이콘처럼 bbox 로 자르면 점이 붙은 쪽만 레이더가 작아지고 쏠린다.
+for b in badge-radar badge-radar-todo; do
+  printf '<!doctype html><style>html,body{margin:0;background:transparent}img{display:block;width:768px;height:768px}</style><img src="file://%s">' \
+    "$PWD/$b.svg" >"$tmp/b.html"
+  google-chrome --headless=new --disable-gpu --hide-scrollbars --user-data-dir="$tmp/profile" \
+    --default-background-color=00000000 --window-size=768,768 --screenshot="$tmp/$b.png" "file://$tmp/b.html" >/dev/null 2>&1
+  python3 - "$tmp/$b.png" "$b-96.png" <<'PY'
+import sys
+from PIL import Image
+a = Image.open(sys.argv[1]).convert("RGBA").getchannel("A").resize((96, 96), Image.LANCZOS)
+if a.getbbox() is None:
+    sys.exit(f"그림이 안 찍혔다: {sys.argv[1]}")
+w = Image.new("L", a.size, 255)  # 알파만 의미 있으니 흰색으로 못 박는다
+Image.merge("RGBA", (w, w, w, a)).save(sys.argv[2], optimize=True)
+print("생성:", sys.argv[2])
+PY
 done
 
 # 큰 아이콘 — 192px 원. 글리프는 지름의 약 55%(106px), 숫자는 높이 기준 약 52%(100px).

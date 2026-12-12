@@ -67,7 +67,7 @@ def test_every_kind_maps_to_one_of_six_branches_with_the_decided_icons():
     for k in notify.KINDS:
         assert notifications.branch_of(k) in notifications.BRANCHES
     assert {k for k in notify.KINDS if notifications.branch_of(k) == "decision"} == {"decision", "decision_resume"}
-    assert {k for k in notify.KINDS if notifications.branch_of(k) == "report"} == {"report_done", "report_ask"}
+    assert {k for k in notify.KINDS if notifications.branch_of(k) == "report"} == {"report_done", "report_ask", "work_done"}
     assert {k for k in notify.KINDS if notifications.branch_of(k) == "blocked"} == {"blocked", "launch_blocked"}
     assert notifications.branch_of("merge_fail") == "fail"
     assert notifications.branch_of("ci") == "fail"                # CI 빨강

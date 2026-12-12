@@ -1,0 +1,35 @@
+/* 「보내는 때」 메뉴 줄 꼴(이슈 #20289 판 2) — 대화 면(`talkview`)과 「내 요청」(`/requests`)이 함께 싣는다. 대화 면의 옛 메뉴 규칙
+   (`#sessionchat.talk .tk-lpi` — id 특이도)보다 앞서게 고르개마다 `:is(#sessionchat,body)` 를 앞에 둔다(「내 요청」은 메뉴를 body 로 옮긴다).
+   색은 셸 토큰만(새 색 없음). 정본: specs/2026-12-11-20253-pan2-mockups/decisions.md 1.4절·판단 6·7·37·40 */
+:is(#sessionchat,body) .tk-lp.tk-lpb{position:fixed;z-index:40;display:flex;flex-direction:column;box-sizing:border-box;width:min(300px,calc(100vw - 16px));
+  max-height:70vh;overflow-y:auto;overscroll-behavior:contain;padding:4px;background:var(--surface);color:var(--text);
+  border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow);font-size:var(--fs-body,14px)}
+:is(#sessionchat,body) .tk-lp.tk-lpb[hidden]{display:none}
+:is(#sessionchat,body) .tk-lp.tk-lpb[data-at=ph]{left:8px;right:8px;bottom:8px;top:auto;width:auto}
+:is(#sessionchat,body) .tk-lp .tk-lph{display:flex;align-items:center;justify-content:space-between;padding-left:12px;color:var(--muted);font-size:var(--fs-meta,12px)}
+:is(#sessionchat,body) .tk-lp .tk-lpx0{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;margin:0;padding:0;border:0;
+  border-radius:999px;background:none;color:var(--muted);cursor:pointer}
+:is(#sessionchat,body) .tk-lp .tk-lpband{margin:4px 0;padding:8px 12px;border-radius:8px;background:var(--warn-bg);color:var(--warn);font-size:var(--fs-meta,12px);
+  line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+:is(#sessionchat,body) .tk-lp .tk-lpg{padding:8px 12px 4px;color:var(--muted);font-size:var(--fs-meta,12px);font-weight:600}
+:is(#sessionchat,body) .tk-lp hr{width:100%;margin:4px 0;border:0;border-top:1px solid var(--border)}
+:is(#sessionchat,body) .tk-lp [hidden]{display:none !important}
+:is(#sessionchat,body) .tk-lp .tk-lpi.tk-lpr{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:12px;width:100%;min-height:40px;
+  margin:0;padding:4px 12px;border:0;border-radius:8px;background:none;color:var(--text);font:inherit;font-size:var(--fs-body,14px);
+  text-align:left;cursor:pointer}
+:is(#sessionchat,body) .tk-lp .tk-lpi.tk-lpr:hover,:is(#sessionchat,body) .tk-lp .tk-lpi.tk-lpr:focus-visible{background:var(--surface-2)}
+:is(#sessionchat,body) .tk-lp .tk-lpr>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+:is(#sessionchat,body) .tk-lp .tk-lpr>.l{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto;color:var(--text);
+  font-size:var(--fs-body,14px);white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
+:is(#sessionchat,body) .tk-lp .tk-lpr .l b{font-weight:400}
+:is(#sessionchat,body) .tk-lp .tk-lpr .l span{color:var(--muted);font-size:var(--fs-meta,12px)}
+:is(#sessionchat,body) .tk-lp .tk-lpr .r{flex:none;margin-left:auto;color:var(--muted);font-size:var(--fs-meta,12px);font-variant-numeric:tabular-nums;white-space:nowrap}
+:is(#sessionchat,body) .tk-lp .tk-lpr .r kbd{font:inherit;padding:0 4px;border:1px solid var(--border);border-radius:4px}
+:is(#sessionchat,body) .tk-lp .tk-lpr.risk b,:is(#sessionchat,body) .tk-lp .tk-lpr.risk>.msr{color:var(--danger)}
+:is(#sessionchat,body) .tk-lp .tk-lpdt{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 12px 8px 44px}
+:is(#sessionchat,body) .tk-lp .tk-lpdt input{flex:1 1 160px;min-width:0;min-height:32px;font:inherit;font-variant-numeric:tabular-nums}
+:is(#sessionchat,body) .tk-lp .tk-lpdt .btn{display:inline-flex;align-items:center;gap:4px}
+@media (max-width:1179px) and (pointer:coarse),(max-width:767px){
+  :is(#sessionchat,body) .tk-lp .tk-lpi.tk-lpr{min-height:48px}
+  :is(#sessionchat,body) .tk-lp .tk-lpr .r kbd,:is(#sessionchat,body) .tk-lp .tk-lpr .r:has(kbd){display:none}
+}

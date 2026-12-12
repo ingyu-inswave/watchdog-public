@@ -413,7 +413,7 @@ def test_console_restore_md_keeps_its_words():
     meta = {"sources": {"tracker.db": {"rows": {"issue": 1}, "source": "/x/tracker.db"}},
             "backed_up_at": "2026-12-04T04:00:00", "same_device_as_source": False}
     md = state_backup._restore_md("2026-12-04", "/bk/2026-12-04", meta)
-    assert "systemctl --user stop console.service subexec.service" in md
+    assert "systemctl --user stop console.service" in md
     assert "mv ~/.watchdog/tracker.db ~/.watchdog/tracker.db.before-restore" in md
     assert "# 복원 — 관제소 상태 저장소 (2026-12-04)" in md
     assert "new-epoch" not in md

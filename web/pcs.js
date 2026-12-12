@@ -1,0 +1,118 @@
+/* 현황 PC 탭(`/infra/pc`, 이슈 #20228 판 2 — 시안 2회차 결정 25·28, K6) — `pc_view.render_page` 가 그 화면에만 인라인으로 싣는다.
+   - `o`(단축키를 켰을 때만): 포커스가 든 카드의 빼 두기 메뉴를 열고 첫 항목으로. 빼 둔 PC 면 「다시 쓰기」를 누른다.
+   - 열린 빼 두기 메뉴에서 `1`~`4`: 그 차례의 기한으로 바로 보낸다. `↑↓`·`Esc`·바깥 누름·하나만 열림은 `web/rowmenu.js` 몫이다.
+   - 메뉴가 열리면 메뉴 끝이 화면 안(폰은 하단 탭 위 — `scroll-margin-bottom`)에 들게 한다.
+   - 요약·한눈 줄의 PC 이름(`a[data-jump]`)을 누르면 주소 조각으로 그 카드에 가고 포커스도 카드로 옮긴다.
+   설정 화면의 「PC」 카드(`#sec-pc`, 시안 2회차 결정 25)도 같은 파일이 맡는다 — 뿌리가 `[data-pcs]` 가 아니라 그 카드이고, 카드 자리는 열린 고치기 판
+   (`.pc-ed:target`)이다. 판이 열리면 포커스가 판으로 가고(`o`·`Esc` 가 판 안에서 돈다), `o` 는 그 PC 의 빼 두기 메뉴(빼 둔 PC 면 다시 쓰기),
+   `Esc` 는 판을 닫고(열린 지우기 확인이 있으면 그것부터) 포커스를 판을 연 링크로 돌린다. 글 칸 안·열린 메뉴 안의 `Esc` 는 건드리지 않는다.
+   서버가 그린 폼만 보낸다 — 주소를 짓지 않는다. */
+(function () {
+  if (window._pcsTab) return; window._pcsTab = 1;
+  var tab = document.querySelector('[data-pcs]');
+  var root = tab || document.getElementById('sec-pc');
+  if (!root) return;
+  var settings = !tab;
+  function editing(e) {
+    var K0 = window._kb0;
+    if (K0 && K0.isEdit) return K0.isEdit(e.target);
+    return !!(e.target && e.target.matches && e.target.matches('input,textarea,select,[contenteditable],[contenteditable] *'));
+  }
+  function layered(e) {
+    var t = e.target;
+    return !!(t && t.closest && t.closest('[role=dialog],[aria-modal=true],.sheet'));
+  }
+  function letter(e) {
+    var K0 = window._kb0;
+    if (K0 && K0.ch) return K0.ch(e);
+    return e.key && e.key.length === 1 ? e.key.toLowerCase() : '';
+  }
+  function items(d) { return Array.prototype.slice.call(d.querySelectorAll('.rmenu button.mi')); }
+  function openMenu(d) {
+    d.open = true;
+    var f = items(d)[0];
+    if (f) f.focus({preventScroll: true});
+  }
+  function cardOf(el) { return el && el.closest ? el.closest(settings ? '.pc-ed' : '.pc-card') : null; }
+  function shown(el) { return !!(el && (el.offsetParent || (el.getClientRects && el.getClientRects().length))); }
+
+  // 설정 카드 — 열린 판(`:target`)과 그 판을 연 링크
+  var opener = null;
+  function openPanel() { return settings ? root.querySelector('.pc-ed:target') : null; }
+  function focusPanel() { var p = openPanel(); if (p) p.focus({preventScroll: true}); }
+  function closePanel(p) {
+    var from = opener && document.contains(opener) && shown(opener) ? opener : null;
+    if (!from) {
+      var links = root.querySelectorAll('a[href="#' + p.id + '"]');
+      for (var i = 0; i < links.length && !from; i++) if (shown(links[i])) from = links[i];
+    }
+    location.replace('#sec-pc');            // 기록을 더하지 않는다 — 뒤로 가기가 방금 닫은 판을 다시 열지 않게
+    setTimeout(function () { if (from) from.focus(); }, 0);
+  }
+  if (settings) {
+    root.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[href^="#pc-"]');
+      if (a) opener = a;
+    });
+    window.addEventListener('hashchange', focusPanel);
+    focusPanel();
+    // 「그만」과 판 안 폼의 `#sec-pc` 링크도 Esc 처럼 기록을 더하지 않고 닫는다(뒤로 가기가 닫은 판을 다시 열지 않게)
+    root.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a.pc-end, .pc-ed a[href="#sec-pc"]');
+      var p = a && openPanel();
+      if (!p || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      closePanel(p);
+    });
+  }
+
+  root.addEventListener('toggle', function (e) {
+    var d = e.target;
+    if (!d.matches || !d.matches('details.pmenu') || !d.open) return;
+    var m = d.querySelector('.rmenu');
+    if (m && m.scrollIntoView) requestAnimationFrame(function () { m.scrollIntoView({block: 'nearest'}); });
+  }, true);
+
+  root.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[data-jump]');
+    if (!a) return;
+    var t = document.getElementById((a.getAttribute('href') || '').slice(1));
+    if (t) setTimeout(function () { t.focus({preventScroll: true}); }, 0);
+  });
+
+  window.addEventListener('keydown', function (e) {
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || layered(e)) return;
+    var open = root.querySelector('details.pmenu[open]'), done = false;
+    var panel = openPanel();
+    var cls = document.body.classList;
+    // 셸이 먼저 받는 `Esc`(대기 중인 `g` 취소 — `hk-g`, 힌트 모드 끝 — `hinting`)와 다른 카드의 `Esc`(머지 큐 시각 편집 등)는 건드리지 않는다:
+    // 포커스가 이 카드 안이거나 어디에도 없을 때(body)만 판을 닫는다
+    var at = document.activeElement;
+    var mine = !at || at === document.body || root.contains(at);
+    if (panel && e.key === 'Escape' && !open && !e.shiftKey && !editing(e) && mine && !cls.contains('hk-g') && !cls.contains('hinting')) {
+      var del = panel.querySelector('details.pc-del[open]');
+      if (del) { del.open = false; var sm = del.querySelector('summary'); if (sm) sm.focus(); } else closePanel(panel);
+      done = true;
+    } else if (open && /^[1-4]$/.test(e.key) && !e.shiftKey && !editing(e)) {
+      var b = items(open)[+e.key - 1];
+      if (b) { b.click(); done = true; }
+    } else if (!open && !e.shiftKey && !e.repeat && !editing(e) && document.documentElement.classList.contains('hkon')
+               && !cls.contains('hk-g') && !cls.contains('hinting') && letter(e) === 'o') {
+      var c = cardOf(document.activeElement);
+      if (c) {
+        var on = c.querySelector('button[data-on]');
+        if (on) on.click();
+        else { var d = c.querySelector('details.pmenu'); if (d) openMenu(d); }
+        done = true;
+      }
+    }
+    if (done) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+
+  // 빼 두기·다시 쓰기 뒤 `/infra/pc#pc-<이름>` 으로 다시 그린 쪽 — 그 카드로 포커스(스크롤은 브라우저가 이미 했다)
+  if (!settings) {
+    var h = (location.hash || '').slice(1);
+    var c = h.indexOf('pc-') === 0 && document.getElementById(h);
+    if (c && c.matches('.pc-card')) c.focus({preventScroll: true});
+  }
+})();

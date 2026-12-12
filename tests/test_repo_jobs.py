@@ -174,6 +174,22 @@ def test_sync_creates_disabled_and_seeds_schedule(conn, tmp_path):
     assert len(tracker.batch_jobs_of_repo(conn, "rk")) == 2
 
 
+def test_sync_renames_a_row_to_its_declaration(conn, tmp_path):
+    """이름은 선언 소유다(이슈 #20121). 사람이 정한 켜짐과 시각은 그대로다."""
+    clone = _register(conn, tmp_path, _manifest(NIGHTLY))
+    batch.sync_repo_jobs(conn, "2026-10-16T01:00:00")
+    job = _job(conn, "repo.rk.nightly")
+    tracker.batch_set_enabled(conn, job["id"], True)
+    s, = tracker.batch_schedules(conn, job["id"])
+    tracker.batch_sched_set(conn, s["id"], "5,6", "04:00")
+    _push_change(clone, _manifest(NIGHTLY).replace('"야간"', '"새 이름"'))
+    assert batch.sync_repo_jobs(conn, "2026-10-16T01:10:00") == ["repo.rk.nightly: 이름을 선언대로 바꿨다(야간 → 새 이름)"]
+    after = _job(conn, "repo.rk.nightly")
+    assert (after["id"], after["name"], after["enabled"]) == (job["id"], "새 이름", 1)
+    assert [(x["dow"], x["at"]) for x in tracker.batch_schedules(conn, job["id"])] == [("5,6", "04:00")]
+    assert batch.sync_repo_jobs(conn, "2026-10-16T01:20:00") == []
+
+
 def test_sync_before_slot_leaves_today_open(conn, tmp_path):
     _register(conn, tmp_path, _manifest(NIGHTLY))
     batch.sync_repo_jobs(conn, "2026-10-16T01:00:00")
@@ -192,6 +208,23 @@ def test_sync_disables_removed_task(conn, tmp_path):
     assert _job(conn, "repo.rk.after-merge")["enabled"] == 0      # 행은 남고 꺼진다
     assert _job(conn, "repo.rk.nightly")["enabled"] == 1
     assert batch.sync_repo_jobs(conn, "2026-10-16T01:20:00") == []  # 이미 끈 행은 다시 말하지 않는다
+
+
+def test_deleted_declared_row_comes_back_off_with_declared_times(conn, tmp_path):
+    """「잡 삭제」로 지운 저장소 작업 행은 다음 동기화가 꺼진 채 선언 시각으로 다시 세운다 — 카드의 삭제 안내가 이 사실을 말한다
+    (`batch.REPO_DELETE_NOTE`, 이슈 #20168). 사람이 바꾼 시각·켜짐은 돌아오지 않는다."""
+    _register(conn, tmp_path, _manifest(NIGHTLY))
+    batch.sync_repo_jobs(conn, "2026-10-16T01:00:00")
+    job = _job(conn, "repo.rk.nightly")
+    tracker.batch_set_enabled(conn, job["id"], True)
+    s, = tracker.batch_schedules(conn, job["id"])
+    tracker.batch_sched_set(conn, s["id"], "5,6", "04:00")
+    assert batch.handle_delete(job["id"], {"token": ["t"], "confirm": ["1"]})[2] == "/batch"
+    assert _job(conn, "repo.rk.nightly") is None
+    assert batch.sync_repo_jobs(conn, "2026-10-16T01:10:00") == ["repo.rk.nightly: 꺼진 채 만들었다(schedule)"]
+    back = _job(conn, "repo.rk.nightly")
+    assert back["id"] != job["id"] and back["enabled"] == 0
+    assert [(x["dow"], x["at"]) for x in tracker.batch_schedules(conn, back["id"])] == [("0,1,2,3,4", "02:00")]
 
 
 def test_sync_leaves_rows_when_manifest_broken(conn, tmp_path):

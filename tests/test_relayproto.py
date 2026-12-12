@@ -734,3 +734,31 @@ def test_request_headers_drop_the_guest_referer_only():
     pairs = [("Referer", "https://h/c/bob/issues/7?q=x"), ("Accept", "*/*")]
     assert relayproto.request_headers(pairs) == [list(p) for p in pairs]
     assert relayproto.request_headers(pairs, guest=True) == [["Accept", "*/*"]]
+
+
+# ── 사내 주소 꼴과 출처(이슈 #20219 판 2) ───────────────────────
+
+@pytest.mark.parametrize("raw,want", [
+    ("https://192.0.2.143/watchdog", "https://192.0.2.143/watchdog"),
+    ("https://192.0.2.143/watchdog/", "https://192.0.2.143/watchdog"),
+    ("http://127.0.0.1:8098", "http://127.0.0.1:8098"),
+    ("https://user@h/x", ""), ("https://h/x?y=1", ""), ("https://h/x#f", ""), ("ftp://h", ""),
+    ("https:///x", ""), ("https://h/a b", ""), ("https://h/\r\nX: y", ""), ("", ""), (None, ""), (7, ""),
+    ("https://h/" + "a" * 300, ""), ("https://한글.example", ""), ("javascript:alert(1)", ""),
+])
+def test_clean_base(raw, want):
+    assert relayproto.clean_base(raw) == want
+
+
+def test_origin_of():
+    assert relayproto.origin_of("https://192.0.2.143/watchdog") == "https://192.0.2.143"
+    assert relayproto.origin_of("https://user@h.example:8443/x") == "https://h.example:8443"
+    assert relayproto.origin_of("http://[::1]:9/x") == "http://[::1]:9"
+    assert relayproto.origin_of("") == ""
+
+
+def test_lan_header_names_are_dropped_from_browsers():
+    assert (relayproto.H_ORIGIN, relayproto.H_LAN, relayproto.H_DIRECT) == (
+        "X-Watchdog-Relay-Origin", "X-Watchdog-Relay-Lan", "X-Watchdog-Relay-Direct")
+    pairs = [(relayproto.H_ORIGIN, "https://evil.example"), ("x-watchdog-relay-lan", "x"), ("Accept", "a")]
+    assert relayproto.request_headers(pairs) == [["Accept", "a"]]

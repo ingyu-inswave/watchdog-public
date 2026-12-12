@@ -331,6 +331,15 @@ def test_stopped_turn_without_a_hook_row_says_the_press_came_before_a_quiet_end(
     assert html.count("멈춤을 누른 뒤") == 1
 
 
+def test_background_task_end_opens_a_turn_with_one_line(conn, tmp_path, monkeypatch):
+    """백그라운드 작업이 끝나 저절로 연 턴은 한 줄로 시작한다. 낱말은 작업 줄과 같다(이슈 #20124 판단 17)."""
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, [td.turn_user("<task-notification>x", "p1", kind="task-notification", ts=T(1)),
+                                         td.answer("a", ts=T(2)), td.turn_end(ts=T(3), ms=2000)])
+    html = _frag(conn, iid)
+    assert '<span class="meta">백그라운드 작업 끝 알림</span>' in html and "배경 작업" not in html and "task-notification" not in html
+
+
 @pytest.mark.parametrize("state, updated, note", [
     ("asked", "2026-09-30T11:20:02", True),        # 표식이 아직 서 있다 — 누른 뒤 도구 없이 끝났다
     ("cleared", "2026-09-30T11:20:07", True),      # 턴이 끝난 뒤에 풀렸다(다음 글을 보냈다) — 그 턴 안엔 표식이 있었다
@@ -471,7 +480,7 @@ def _killdata(html):
 
 def test_kill_data_lists_unread_queue_and_held_rows_inside_the_mid_fingerprint(conn, tmp_path, monkeypatch):
     """끄기 확인 칸 자료 — 큐에 남은 글(표지 글은 본문 앞 40자, 다른 세션 글은 보낸 쪽 이름 `who`, F16)과 관제소가
-    들고 있는 글. 배경 작업 끝 알림(`<task-notification>`)은 사람 글이 아니라 세지 않는다(Task 5 넘김)."""
+    들고 있는 글. 백그라운드 작업 끝 알림(`<task-notification>`)은 사람 글이 아니라 세지 않는다(Task 5 넘김)."""
     iid = sd.issue_with_session(conn)
     peer = '<cross-session-message from="uds:/x.sock" from-name="옆 세션">옆에서 온 글</cross-session-message>'
     sd.rows_file(tmp_path, monkeypatch, [

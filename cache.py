@@ -16,9 +16,10 @@ import sys
 import tempfile
 import threading
 import time
+import wdhome
 
-LIVE_CACHE_DIR = os.path.expanduser("~/.watchdog/cache")
-_LIVE_DB = os.path.expanduser("~/.watchdog/tracker.db")
+LIVE_CACHE_DIR = wdhome.path("cache")
+_LIVE_DB = wdhome.path("tracker.db")
 
 
 def resolve_dir(env=None):

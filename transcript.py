@@ -47,6 +47,7 @@ WRITE_TOOL = "Write"
 # 2026-10-03: `You've hit your session limit · resets 7:20pm (Asia/Seoul)`, `You've hit your weekly limit ·
 # resets Oct 5, 2pm (Asia/Seoul)`. 재설정 글은 시각 형식이 두 가지라 해석하지 않고 그대로 싣는다.
 LIMIT_RE = re.compile(r"^You've hit your (session|weekly) limit · resets (.+)$")
+LOGIN_PREFIX = "Please run /login"      # 로그인이 끊긴 세션의 API 오류 글 머리(이슈 #20290, 설계서 4.3)
 
 
 def projects_root():
@@ -253,7 +254,8 @@ CARD_DEADLINE_MARKS = ("[관제소 질문 카드 마감]", "The user has not ans
 def late_card(rows):
     """마감 deny 로 닫힌 채 답을 기다리는 질문 카드 → (이름, input) 또는 None(이슈 #2391). 마지막 tool_use 가 `ASK_TOOL`
     이고 그 결과가 마감 글(`is_error` + `CARD_DEADLINE_MARKS`)이며, 그 결과 뒤에 user 행이 없다 — 사람 글(대화 답)이
-    오거나 세션이 다른 도구를 쓰면 user 행이 붙어 내려간다. 세션이 턴을 끝내며 남긴 assistant 글은 가리지 않는다."""
+    오거나 세션이 다른 도구를 쓰면 user 행이 붙어 내려간다. 세션이 턴을 끝내며 남긴 assistant 글은 가리지 않는다. 멈춤 훅이
+    되돌린 글(`rowSource` 가 `hook`)도 user 행이지만 사람 답이 아니라 세지 않는다(이슈 #20153)."""
     last, res_at, marked = None, None, False
     for i, r in enumerate(rows):
         if not _wanted(r):
@@ -267,7 +269,7 @@ def late_card(rows):
                 marked = b.get("is_error") is True and any(m in text for m in CARD_DEADLINE_MARKS)
     if not last or last[1] != ASK_TOOL or res_at is None or not marked:
         return None
-    if any(_wanted(r) and (r.get("type") == "user" or _marked_queue(r)) for r in rows[res_at + 1:]):
+    if any(_wanted(r) and r.get("rowSource") != "hook" and (r.get("type") == "user" or _marked_queue(r)) for r in rows[res_at + 1:]):
         return None
     return last[1], last[2]
 
@@ -661,8 +663,9 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
     None(못 읽음). `waking`·`forwarding` 은 이 세션의 깨우기 일이 콘솔 메모리에 있나(`sessionwake.running`), `kills` 는
     `session_ctl` kill 행 dict 목록(detail JSON 의 `unread` 표지).
     → `{mid: {st, recv, read, ans, first, branch, why, turn, base, ctx, resent}}`. 시각은 UTC `…Z`, 없으면 None.
-    `st` 는 sent·recv·read·ans·old·lost 에 거둔 글 `drop` 이 더해진다. `ctx` 는 보냄에 붙는 까닭(`waking` 깨우는 중 · `held`
-    받아 둠 · `after` 턴 끝을 기다림(#2395, `why` 에 행 reason) · ""), `resent` 는 다른 글의 `resend_of` 가 이 행 id 다(「아래에 다시 보냈다」).
+    `st` 는 sent·recv·read·ans·old·lost 에 거둔 글 `drop`, 임시 조수에게 준 글 `given`(#20111 판 3, `child` 에 자식 이슈)이 더해진다.
+    `ctx` 는 보냄에 붙는 까닭(`waking` 깨우는 중 · `held` 받아 둠 · `after` 턴 끝을 기다림(#2395, `why` 에 행 reason) · `temp` 임시
+    조수를 띄우는 중 · `unsure` 임시 조수가 떴는지 모름(`child`) · ""), `resent` 는 다른 글의 `resend_of` 가 이 행 id 다(「아래에 다시 보냈다」).
     꼬리 첫 행보다 먼저 만든 withdrawn·failed·held(일 없음) 행은 다른 글처럼 `old` 다 — 도는 일의 held·waking 은 아니다.
     행 상태가 읽음 판정보다 먼저다(설계 5.8): withdrawn → drop · failed → lost(행 reason) · held 는 넘기기 일이 있으면 받아 둠,
     없으면 lost(콘솔이 다시 떴다 — 메모리 사건이라 `alive` 를 보지 않는다) · waking 은 일이 있을 때만 깨우는 중이고, 일이
@@ -701,7 +704,7 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
         state = c.get("state") or "sent"
         aged = created_e is not None and first_e is not None and created_e < first_e
         live_job = (state == "held" and forwarding) or (state == "waking" and waking)
-        if aged and state in ("withdrawn", "failed", "held") and not live_job:
+        if aged and state in ("withdrawn", "failed", "held", "given") and not live_job:
             lad["st"] = "old"                   # 꼬리 밖 행 상태 글도 개수로 접는다 — 끝 턴 뒤에 영영 남지 않게(9a 리뷰 I2)
         elif state == "withdrawn":
             lad["st"], lad["recv"] = "drop", None
@@ -714,6 +717,13 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
                 lad["st"], lad["recv"], lad["why"] = "lost", None, WHY_HELD_LOST
         elif state == "waking" and waking:
             lad["recv"], lad["ctx"] = None, "waking"
+        elif state == "temp":
+            # 임시 조수를 띄우는 중(이슈 #20111 판 3) — 이 세션에는 안 넘긴다. 뜻 줄이 「띄우는 중」이다
+            lad["recv"], lad["ctx"] = None, "temp"
+        elif state == "unsure":
+            lad["recv"], lad["ctx"], lad["child"] = None, "unsure", c.get("child_id")
+        elif state == "given":
+            lad["st"], lad["recv"], lad["child"] = "given", None, c.get("child_id")
         elif state == "after":
             # 끝난 뒤 보내기(이슈 #2395) — 일은 메모리가 아니라 일 표(`chat_after`)에 있어 콘솔이 다시 떠도 산다. 행 reason 은
             # 「멈춤을 걸었다」(멈추고 보내기) 또는 빈 값이고 뜻 줄이 붙여 읽는다
@@ -895,7 +905,8 @@ def watch_delivery(mark, text, *, wait=None, step=DELIVERY_STEP_S, sleep=time.sl
 
 
 def limit_hit(rows):
-    """마지막 assistant 줄이 계정 한도 안내면 `{"window": "session"|"weekly", "resets": "<글 그대로>"}`, 아니면 None.
+    """마지막 assistant 줄이 계정 한도 안내면 `{"window": "session"|"weekly", "resets": "<글 그대로>", "uuid": 줄 uuid,
+    "at": 줄 timestamp}`, 아니면 None. uuid·at 은 줄에 없으면 빈 글(이슈 #20275 — 한도 깨우기가 줄 단위로 한 번만 깨운다).
     `isApiErrorMessage` 가 서 있는 줄만 본다 — 사람·모델이 쓴 글에 같은 낱말이 있어도 한도가 아니다.
     그 뒤에 assistant 답이 이어졌으면(사람이 다시 말을 걸어 풀렸다) 마지막 줄이 아니라 None 이다. 세션이 끝난
     뒤에도 판정이 남아야 해서 `block` 과 따로 부른다(`block` 은 끝난 세션에 `gone` 을 먼저 낸다)."""
@@ -903,13 +914,34 @@ def limit_hit(rows):
     if last is None or last.get("isApiErrorMessage") is not True:
         return None
     m = LIMIT_RE.match("\n".join(_texts(last)).strip())
-    return {"window": m.group(1), "resets": m.group(2)} if m else None
+    return {"window": m.group(1), "resets": m.group(2), "why": "limit",
+            "uuid": str(last.get("uuid") or ""), "at": str(last.get("timestamp") or "")} if m else None
+
+
+def login_hit(rows):
+    """마지막 assistant 줄이 로그인 끊김 안내(`isApiErrorMessage` + 글이 `Please run /login` 으로 시작)면 `{"at": 줄 timestamp,
+    "uuid": 줄 uuid, "why": "login"}`, 아니면 None(이슈 #20290, 설계서 4.3). 그 뒤 assistant 답이 이어졌으면 None — `limit_hit` 과
+    같은 규칙이다. 한도와 같은 갈래(`block == "limit"`)에 까닭 `login` 으로 선다."""
+    last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") == "assistant"), None)
+    if last is None or last.get("isApiErrorMessage") is not True:
+        return None
+    if not "\n".join(_texts(last)).strip().startswith(LOGIN_PREFIX):
+        return None
+    return {"at": str(last.get("timestamp") or ""), "uuid": str(last.get("uuid") or ""), "why": "login"}
+
+
+def limit_case(rows):
+    """한도(`limit_hit`)나 로그인 끊김(`login_hit`) 중 선 쪽, 없으면 None. 둘 다 마지막 assistant 줄 하나를 보므로 겹치지 않는다."""
+    return limit_hit(rows) or login_hit(rows)
 
 
 def _spoken_after_limit(rows):
     """한도 글(마지막 assistant 줄) 뒤에 user 줄이 이어졌나 — 사람이 다시 말을 걸어 세션이 도는 중이다."""
     i = max((n for n, r in enumerate(rows) if _wanted(r) and r.get("type") == "assistant"), default=-1)
     return any(_wanted(r) and r.get("type") == "user" for r in rows[i + 1:])
+
+
+spoken_after_limit = _spoken_after_limit       # 공개 이름 — batch 의 push 세션 판정이 쓴다(이슈 #20307)
 
 
 def card_question(rows):
@@ -933,7 +965,7 @@ def block(rows, *, live, status, state, asked, waiting_for=""):
         return "gone"
     if _held(rows):
         return "held"
-    if limit_hit(rows) and not (status == "busy" and _spoken_after_limit(rows)):
+    if limit_case(rows) and not (status == "busy" and _spoken_after_limit(rows)):
         return "limit"
     t = _open_tool(rows)
     if (t and t[0] == ASK_TOOL) or (t is None and late_card(rows)):
@@ -970,7 +1002,7 @@ def _ends_with_say(rows):
 
 
 def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm_open=False, perm_answered=False, pending=False,
-             waking_t0=None, stop=False, killing=False):
+             waking_t0=None, stop=False, killing=False, machine=None):
     """세션이 지금 하는 일 한 줄의 판정(이슈 #2112 설계 5.2). 위에서부터 먼저 맞는 것이 이긴다.
     `perm_open` 은 이 세션(그 안의 subagent 포함)의 권한 요청이 승인 화면에서 답을 기다리나 — 등록부가 `busy` 여도 `perm` 이다(이슈
     #20020). `perm_pending` 은 그 요청이 닫혔어도 보기를 그릴 행이 있나, `perm_answered` 는 방금 답을 받아 등록부의 기다림이 늦었나다.
@@ -979,6 +1011,7 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
     「깨우는 중」이다. `stop` 은 멈춤 표식이 있나, `killing` 은 끄기 요청 뒤 산 행이 아직 있나(`sessionctl.killing`).
     → `{kind, tool, turn_t0, at, pending, limit, sub}` — 시각은 모두 epoch 밀리초 또는 None, `tool` 은 `open_tool_at` 꼴.
     `sub` 는 busy 의 「멈추는 중」(`stop`)·「끄는 중」(`kill`), idle 의 「멈춤」(`stopped`), 그 밖 `""`. 설계 표 차례대로
+    `machine` 은 이슈가 기다리는 기계 일(`machinewait.Wait`, 이슈 #20142) — 막혔다고 적고 쉬는 세션이면 `ask` 대신 그 종류(`merge`·`push`)다.
     「멈추는 중」(busy + 표식)이 「끄는 중」 위다(F10). 「끄는 중」은 busy 가 아니어도(쉬는 세션을 끄는 중) 선다."""
     def K(kind, **kw):
         return {"kind": kind, "tool": None, "turn_t0": None, "at": None, "pending": False, "limit": None, "sub": "",
@@ -1009,10 +1042,13 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
             return K("perm" if perm_pending else "perm_term", tool=t)
         return K("perm_term" if perm_wait(st, reg.get("waiting_for")) else "wait")
     if st == "idle" and ask_state == "blocked" and _ends_with_say(rows):
-        return K("ask")
+        if machine and not (_held(rows) or limit_case(rows) or late_card(rows)):
+            return busy("kill") if killing else K(machine.kind, wait=machine)
+        if not limit_case(rows):          # 한도·로그인 끊김 글로 선 세션은 물음이 아니라 아래 한도 갈래다(이슈 #20290, `block` 차례)
+            return K("ask")
     if _held(rows):
         return K("held")
-    lim = limit_hit(rows)
+    lim = limit_case(rows)          # 로그인 끊김도 같은 갈래(이슈 #20290)
     if lim and not (st == "busy" and _spoken_after_limit(rows)):
         return K("limit", limit=lim)
     if st == "busy" and stop:

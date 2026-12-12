@@ -332,7 +332,7 @@ def test_fill_launch_queue_respects_concurrency_headroom(conn, monkeypatch):
         bg = f"live{i:04x}"
         tracker.add_session(conn, busy, f"t{i}", bg_id=bg, skip_perms=1)
         conn.execute("UPDATE issue SET state='doing' WHERE id=?", (busy,))
-        agents[bg] = {"id": bg, "state": "working"}
+        agents[bg] = {"id": bg, "state": "working", "pid": "1"}
     monkeypatch.setattr(issues, "_launch_agents", lambda: agents)
     ready = _claude_issue(conn, "대기 중 — 안 떠야 한다")
     conn.commit()
@@ -364,7 +364,7 @@ def test_fill_launch_queue_dead_doing_session_does_not_consume_headroom(
     conn.commit()
     monkeypatch.setattr(
         issues, "_launch_agents",
-        lambda: {"other0000": {"id": "other0000", "state": "working"}})
+        lambda: {"other0000": {"id": "other0000", "state": "working", "pid": "1"}})
     ready = _claude_issue(conn, "대기 중 — 떠야 한다")
     tracker.setting_set(conn, "launch.queue_cap", "2")
     n, msg = batch.fill_launch_queue()
@@ -408,7 +408,7 @@ def test_fill_launch_queue_launches_only_into_the_free_slots_oldest_first(
 
     def agents():
         asked.append(1)
-        return {"live0000": {"id": "live0000", "state": "working"}}
+        return {"live0000": {"id": "live0000", "state": "working", "pid": "1"}}
     monkeypatch.setattr(issues, "_launch_agents", agents)
     ids = [_claude_issue(conn, f"대기 {i}") for i in range(3)]
     tracker.setting_set(conn, "launch.queue_cap", "3")
@@ -540,12 +540,14 @@ def test_the_live_count_is_unknown_not_zero_when_the_agents_lookup_failed(conn, 
     tracker.add_session(conn, busy, "t0", bg_id="live0000", skip_perms=1)
     conn.execute("UPDATE issue SET state='doing' WHERE id=?", (busy,))
     conn.commit()
-    up = {"live0000": {"id": "live0000", "state": "working"}}
+    up = {"live0000": {"id": "live0000", "state": "working", "pid": "1"}}
     monkeypatch.setattr(issues, "_launch_agents", lambda: None)
     assert issues._live_claude_active_count(conn) is None
     assert issues._live_claude_active_count(conn, None) is None
     assert issues._live_claude_active_count(conn, {}) == 0
     assert issues._live_claude_active_count(conn, up) == 1
+    ended = {"live0000": {"id": "live0000", "state": "blocked", "pid": ""}}     # 막힌 채 끝난 세션(이슈 #20150)
+    assert issues._live_claude_active_count(conn, ended) == 0
     monkeypatch.setattr(issues, "_launch_agents", lambda: up)
     assert issues._live_claude_active_count(conn) == 1
 

@@ -59,7 +59,7 @@ def test_merge_resume_inherits_ancestor_launch_options(conn, got):
 
 
 def test_push_resume_inherits_ancestor_launch_options(conn, got):
-    _root, child = _chain(conn, "wait:push")
+    _root, child = _chain(conn, "wait:push,repo:edge")         # 저장소를 정한 대기(이슈 #20179 판 2)
     n, _ = _push()
     assert n == 1
     (iid, last, kw), = got

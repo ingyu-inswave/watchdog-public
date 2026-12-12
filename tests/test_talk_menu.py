@@ -15,7 +15,7 @@ import ui  # noqa: E402
 
 def test_sessions_is_not_a_subtab_any_more():
     paths = [p for p, *_ in ui.SUBNAV["/issues"]]
-    assert paths[:6] == ["/issues", "/plan", "/decisions", "/merge", "/code", "/live"]   # 판단 28(뒤는 플러그인 칸)
+    assert paths[:8] == ["/issues", "/field", "/plan", "/decisions", "/requests", "/merge", "/code", "/live"]   # 판단 28(뒤는 플러그인 칸, 둘째는 #20243 기술지원)
     assert "/sessions" not in paths
 
 
@@ -25,9 +25,47 @@ def test_sessions_stays_in_tools_as_sessions():
 
 
 def test_saved_sessions_is_skipped_in_first_tier(monkeypatch):
-    monkeypatch.setattr(ui, "_MINE", ("/", "/issues", "/decisions", "/sessions", "/merge"))
+    monkeypatch.setattr(ui, "_MINE", ("/docs", "/issues", "/decisions", "/sessions", "/merge"))   # 옛 `/` 는 메뉴에서 빠졌다(#20145 판 2)
     assert "/sessions" not in ui.first_tier()
     first, _loose, groups = ui.fold_layout()
-    assert [p for p, *_ in first][:4] == ["/", "/issues", "/decisions", "/merge"]   # 넷째 칸이 머지 큐로 당겨진다
+    assert [p for p, *_ in first][:4] == ["/docs", "/issues", "/decisions", "/merge"]   # 넷째 칸이 머지 큐로 당겨진다
     assert any(p == "/sessions" for *_g, items in groups for p, *_ in items)          # 「도구 모두」에는 남는다
     assert ui._MINE[3] == "/sessions"                                               # 저장값(캐시)은 그대로
+
+
+import datetime  # noqa: E402
+import re  # noqa: E402
+
+import chatsched_view  # noqa: E402
+import talkview  # noqa: E402
+
+_FACTS = {"pinned": False, "coord": False, "pm": "", "pe": "", "dm": "", "de": "", "rounds": 2}
+
+
+def test_relay_row_after_relaunch():
+    """⋮ 「새 세션으로 넘어가기」(이슈 #20300) — 「다시 띄우기」 줄 바로 뒤, 숨은 채로(JS 가 산 세션일 때 켠다). 조정 이슈는 없다."""
+    m = talkview._menu_html(7, None, token="t", facts=_FACTS)
+    acts = re.findall(r'data-act="([a-z-]+)"', m)
+    assert acts[acts.index("relaunch") + 1] == "relay-now"
+    row = re.search(r'<button [^>]*data-act="relay-now"[^>]*>.*?</button>', m)[0]
+    assert " hidden" in row and ui.icon("forward") in row and "새 세션으로 넘어가기" in row and '<span class="dim tk-mrel"></span>' in row
+    m = talkview._menu_html(7, {"n": 6}, token="t", facts=_FACTS)             # 받는 세션 회차를 알면 덧글 처음 값을 그린다
+    assert '<span class="dim tk-mrel">6회차를 끄고 7회차로</span>' in m
+    assert 'data-act="relay-now"' not in talkview._menu_html(7, None, token="t", facts=dict(_FACTS, coord=True))
+
+
+def test_send_when_menu_relay_row():
+    now = datetime.datetime(2026, 12, 11, 10, 0)
+    m = chatsched_view.menu_html("compose", now=now, relay=True)
+    first = re.search(r'<[a-z]+ [^>]*role="menuitem"[^>]*>', m)[0]
+    assert 'data-lp="relay"' in first and "data-when" not in first
+    assert "새 세션으로" in m[:m.index('data-lp="relay"')] and "새 세션으로 넘어가기" in m and '<span class="tk-lprn"></span>' in m
+    assert '<span class="tk-lprn">쓴 글은 7회차 첫 글로</span>' in chatsched_view.menu_html("compose", now=now, relay=True, relay_n=6)
+    assert '<span class="tk-lprn">쓴 글은 3회차 첫 글로</span>' in talkview._sec_when_html(now, relay_n=2)
+    assert 'data-lp="relay"' not in chatsched_view.menu_html("compose", now=now)
+    assert 'data-lp="relay"' not in chatsched_view.menu_html("compose", now=now, relay=False)
+    assert 'data-lp="relay"' not in chatsched_view.menu_html("pre", now=now, relay=True)
+    sec = talkview._sec_when_html(now)
+    first = re.search(r'<[a-z]+ [^>]*role="menuitem"[^>]*>', sec)[0]
+    assert 'data-lp="relay"' in first and "data-in" not in first
+    assert 'data-lp="relay"' in talkview._send_when_html(now) and 'data-lp="relay"' not in talkview._send_when_html(now, relay=False)

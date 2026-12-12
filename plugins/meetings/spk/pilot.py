@@ -60,7 +60,7 @@ def load_encoder(savedir=None):
     """ECAPA 인코더. savedir 캐시가 이미 있으므로 무인 실행이 네트워크에 매달리지
     않게 오프라인을 우선한다(실패 시 1회 온라인 폴백). 기본 캐시는 `~/.watchdog/spk-pilot/ecapa`."""
     import os
-    savedir = savedir or os.path.expanduser("~/.watchdog/spk-pilot/ecapa")
+    savedir = savedir or os.path.join(os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog"), "spk-pilot", "ecapa")
     from speechbrain.inference.speaker import EncoderClassifier
     src = "speechbrain/spkrec-ecapa-voxceleb"
     if os.path.isdir(savedir):

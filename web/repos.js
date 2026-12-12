@@ -6,7 +6,7 @@
      바꾼다. 못 쟀으면(`ok` 거짓·끊김) 앞 결과를 두고 `rs-undone` 이 그 행에서 「점검하지 못했다」를 켠다(8.10절).
    - 판과 시트: 답이 왔을 때 **그 저장소를 보이며 열려 있는** 것만 새 내용으로 바꾼다(`views`). 여는 일은 하지 않으므로 그새 닫았거나 다른
      행을 열었으면 손대지 않는다. 행 요소를 갈지 않고 속만 바꿔, 행 판의 고른 표식과 포커스가 그대로다. 펼친 접이와 스크롤 자리도 잇는다.
-   - `#repo-<키>` 나 `#unpicked`(저장소를 안 고른 이슈)로 열면 그 판을 열고 조각을 주소에서 지운다 — 남겨 두면 닫은 판이 뒤로가기 때마다
+   - `#repo-<키>` 나 `#unpicked`(저장소를 안 정한 이슈)로 열면 그 판을 열고 조각을 주소에서 지운다 — 남겨 두면 닫은 판이 뒤로가기 때마다
      다시 열린다. 모르는 키면 아무 일도 없다.
    - 걸음(`repos_steps` — 폴더 찾기, 확인, 끄기, 프로젝트 기본): `form[data-repo-go]` 를 보내 답의 `step` 을 같은 판·시트에 세운다. 앞 걸음은 노드째 쥐고
      있어 뒤로(`[data-repo-back]`)가 적은 글과 스크롤을 그대로 되돌린다. 답은 **보낸 때 보이던 것이 그대로일 때만** 받는다(`shown`) — 그새 닫거나
@@ -87,7 +87,7 @@
     headAt=d.at;
     ['.rs-sum','.rs-net'].forEach(function(s){var o=one(document,s),n=one(fresh,s);if(o&&n)o.textContent=n.textContent;});
     var n=one(fresh,'.rs-aside');if(n)asideText=n.textContent;
-    var o=find(document,'unpicked'),u=find(fresh,'unpicked');if(!o||!u)return;       /* 기본 저장소의 이름과 상태, 프로젝트 기본을 말한다 */
+    var o=find(document,'unpicked'),u=find(fresh,'unpicked');if(!o||!u)return;       /* 「안 정함」 수와 프로젝트 기본을 말한다 */
     takeRow(o,u);
     [].forEach.call(document.querySelectorAll(OPEN),function(k){if(k.hasAttribute('data-repo-unpicked'))takeView(k,o);});
   }

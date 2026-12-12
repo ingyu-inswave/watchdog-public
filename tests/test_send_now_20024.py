@@ -14,9 +14,15 @@ _PRESS = "t.children[t.children.length-1].listeners.click[0]();"
 
 
 def test_guard_is_the_same_everywhere():
-    got = [re.search(p, str(js)).group(1) for p, js in
-           ((r"again:(\d+)", ui.SWIPE_JS), (r"var AGAIN=(\d+);", ui.DECIDE_JS), (r"var AGAIN = (\d+);", ui.DECCARD_JS))]
-    assert got == ["600"] * 3
+    """둘째 누름 막이 600ms 는 공용 손맛 모듈 `esqFeel.K.again` 한 곳이다(이슈 #20186). 결정 쪽 셋은 `feel.js` 없는 대역(node 시험·
+    손으로 지은 시험 쪽)에서도 돌아 모듈이 없을 때만 같은 값으로 물러선다 — 그 값이 `K.again` 과 같아야 한다."""
+    k = re.search(r"again:(\d+)", ui.FEEL_JS).group(1)
+    assert k == "600"
+    m = re.search(r"again:(\d+)", ui.SWIPE_JS)                  # 행 밀기 엔진은 Task 8 이 `esqFeel.K` 별칭으로 옮긴다
+    assert m is None or m.group(1) == k
+    for js in (ui.DECIDE_JS, ui.DECPANEL_JS, ui.DECCARD_JS):
+        assert "AGAIN" not in js
+        assert re.findall(r"function againMs\(\)\{ var f = window\.esqFeel; return f \? f\.K\.again : (\d+); \}", js) == [k]
 
 
 def test_engine_now_ignores_a_fast_double_press_then_sends_once():

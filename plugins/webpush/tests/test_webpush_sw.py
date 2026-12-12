@@ -62,17 +62,17 @@ def test_look_picks_sound_badge_and_icon_by_tag_and_card_query():
     got = _sw("OUT = " + json.dumps(cases) + ".map(function(c){ return look(c[0], c[1]); });")
     ico = A + "i.png"
     assert got == [
-        {"silent": False, "badge": A + "badge-assignment-96.png", "icon": A + "notif-todo-192.png"},
-        {"silent": False, "badge": A + "badge-forum-96.png", "icon": A + "notif-reply-192.png"},
-        {"silent": False, "badge": A + "badge-notifications-96.png", "icon": ico},
-        {"silent": True, "badge": A + "badge-assignment-96.png", "icon": A + "notif-count-4-192.png"},
-        {"silent": True, "badge": A + "badge-assignment-96.png", "icon": A + "notif-count-9plus-192.png"},
-        {"silent": True, "badge": A + "badge-check_circle_outline-96.png", "icon": A + "notif-calm-192.png"},
-        {"silent": True, "badge": A + "badge-sync-96.png", "icon": A + "notif-unknown-192.png"},
-        {"silent": True, "badge": "", "icon": ico},                                    # 쿼리 없음 — 지금처럼 앱 아이콘
-        {"silent": True, "badge": A + "badge-assignment-96.png", "icon": ico},         # 안 본인데 수가 없다 — 큰 아이콘은 앱 아이콘
-        {"silent": False, "badge": "", "icon": ico},
-        {"silent": False, "badge": "", "icon": ico},
+        {"silent": False, "badge": A + "badge-radar-todo-96.png", "icon": A + "notif-todo-192.png"},
+        {"silent": False, "badge": A + "badge-radar-96.png", "icon": A + "notif-reply-192.png"},
+        {"silent": False, "badge": A + "badge-radar-96.png", "icon": ico},
+        {"silent": True, "badge": A + "badge-radar-todo-96.png", "icon": A + "notif-count-4-192.png"},
+        {"silent": True, "badge": A + "badge-radar-todo-96.png", "icon": A + "notif-count-9plus-192.png"},
+        {"silent": True, "badge": A + "badge-radar-96.png", "icon": A + "notif-calm-192.png"},
+        {"silent": True, "badge": A + "badge-radar-96.png", "icon": A + "notif-unknown-192.png"},
+        {"silent": True, "badge": A + "badge-radar-96.png", "icon": ico},                                    # 쿼리 없음 — 앱 아이콘
+        {"silent": True, "badge": A + "badge-radar-todo-96.png", "icon": ico},         # 안 본인데 수가 없다 — 큰 아이콘은 앱 아이콘
+        {"silent": False, "badge": A + "badge-radar-96.png", "icon": ico},
+        {"silent": False, "badge": A + "badge-radar-96.png", "icon": ico},
     ]
 
 
@@ -96,17 +96,36 @@ def test_push_shows_with_look_options_and_renotify_for_sounded_tags_only():
               "await push({title: 'd', tag: 'i9', eventId: '4'});"
               "OUT = log.map(function(l){ return [l.title, !!l.o.silent, !!l.o.renotify, l.o.badge || '', l.o.icon || '']; });")
     assert got == [
-        ["a", False, True, A + "badge-assignment-96.png", A + "notif-todo-192.png"],
-        ["b", False, True, A + "badge-forum-96.png", A + "notif-reply-192.png"],
-        ["c", True, False, A + "badge-check_circle_outline-96.png", A + "notif-calm-192.png"],
-        ["d", False, False, A + "badge-notifications-96.png", A + "i.png"],
+        ["a", False, True, A + "badge-radar-todo-96.png", A + "notif-todo-192.png"],
+        ["b", False, True, A + "badge-radar-96.png", A + "notif-reply-192.png"],
+        ["c", True, False, A + "badge-radar-96.png", A + "notif-calm-192.png"],
+        ["d", False, False, A + "badge-radar-96.png", A + "i.png"],
     ]
+
+
+def test_ringing_status_card_sounds_and_renotifies():
+    """이슈 #20176 — 묶은 할 일이 울릴 차례인 맨 위 카드(`wds=1`)만 소리와 renotify, 같은 카드라도 쿼리가 없으면 소리 없음.
+    본 할 일만 남은 카드(`wdc=calm`)는 `wds` 가 붙어 와도 울리지 않는다."""
+    got = _sw("await push({title: 'r', tag: 'wd.status', eventId: '1', url: '/wd/?wdc=new&wdn=2&wds=1'});"
+              "await push({title: 's', tag: 'wd.status', eventId: '2', url: '/wd/?wdc=new&wdn=2'});"
+              "await push({title: 'c', tag: 'wd.status', eventId: '3', url: '/wd/?wdc=calm&wdn=0&wds=1'});"
+              "OUT = log.map(function(l){ return [l.title, !!l.o.silent, !!l.o.renotify]; });")
+    assert got == [["r", False, True], ["s", True, False], ["c", True, False]]
 
 
 def test_push_without_tag_has_no_renotify_and_keeps_app_icon():
     """tag 가 없으면 renotify 를 못 쓴다(브라우저가 TypeError) — 켜지 않는다."""
-    got = _sw("await push({title: 'x'}); OUT = [!!log[0].o.renotify, log[0].o.icon, 'badge' in log[0].o];")
-    assert got == [False, A + "i.png", False]
+    got = _sw("await push({title: 'x'}); OUT = [!!log[0].o.renotify, log[0].o.icon, log[0].o.badge];")
+    assert got == [False, A + "i.png", A + "badge-radar-96.png"]
+
+
+def test_reshown_notification_keeps_the_radar_badge():
+    """탭했는데 창을 못 열어 되돌린 알림도 같은 작은 아이콘이다 — 안 실으면 브라우저 그림이 선다(이슈 #20139)."""
+    got = _sw("var out = [];"
+              "for (var d of [{tag: 'n5', data: {url: ''}}, {tag: 'wd.status', data: {url: '/wd/?wdc=new&wdn=2'}}, {tag: 'i1', data: null}])"
+              " { await tapped(Object.assign({title: 't'}, d), 'https://wd.example/wd/'); out.push(log.pop().o.badge); }"
+              "OUT = out;")
+    assert got == [A + "badge-radar-todo-96.png", A + "badge-radar-todo-96.png", A + "badge-radar-96.png"]
 
 
 def test_notificationclose_records_a_close_event():
@@ -192,6 +211,7 @@ const box = {window: win, document: doc, location: loc, localStorage: {getItem: 
                    removeItem: () => { throw new Error('표지는 fresh.js 가 지운다'); }},
   Notification: {permission: 'granted'}, navigator: {serviceWorker: {getRegistration: async () => reg}},
   fetch: async (u, o) => { if (o && o.method === 'POST' && String(u).includes('/webpush/seen')) posts++; return {json: async () => ({ok: true, tags: []})}; }};
+if ('shell' in C) win.parent = {wdDesk: {auto: w => w === win ? C.shell : 'x'}};
 if (C.nav) box.performance = win.performance = {getEntriesByType: () => [{type: C.nav}]};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), box);
 const tick = () => new Promise(r => setTimeout(r, 20));
@@ -234,13 +254,28 @@ def test_load_without_a_human_waits_for_input_or_return():
     assert _load(hidden=True, nav="navigate", then=["visible", "keydown"]) == [0, 1, 1]
 
 
+def test_slot_asks_the_desk_shell_first():
+    """한 창 여러 칸(이슈 #20088)의 칸은 왜 실렸는지를 셸에 묻는다 — 표지는 칸끼리 함께 써서 옆 칸이 덮고, 셸이 스스로 새로 읽으면 칸의 이동은
+    reload 가 아니다. 셸이 모르면(null) 지금 판정으로 간다. 가려진 칸과 간격마다 새로 고치는 칸은 셸의 답과 상관없이 기다린다."""
+    for c in ({"nav": "reload", "mark": "/wd/other"}, {"nav": "navigate"}, {"nav": "navigate", "boom": True}):
+        assert _load(shell=True, then=["pointerdown", "keydown"], **c) == [0, 1, 1], c
+    assert _load(shell=False, nav="reload", mark=HERE, then=["keydown"]) == [1, 1]
+    assert _load(shell=None, nav="reload", mark=HERE, then=["keydown"]) == [0, 1]
+    assert _load(shell=None, nav="navigate", then=["keydown"]) == [1, 1]
+    assert _load(shell=False, hidden=True, then=["visible"]) == [0, 1]
+    assert _load(shell=False, meta="data-slot-refresh", then=["keydown"]) == [0, 1]
+
+
 def test_screens_that_reload_themselves_leave_the_mark():
     """스스로 다시 읽는 스크립트(신선도·머지 큐 30초)는 같은 표지를 남기고 다시 읽는다 — 표지를 읽는 쪽과 열쇠가 같다."""
     key = "wd.move.auto"
     assert f"'{key}'" in _read(WEBPUSH) and f"AUTO='{key}'" in _read(os.path.join(_ROOT, "web", "fresh.js"))
     mq = _read(os.path.join(_ROOT, "web", "mq.js"))
-    timer = mq[mq.index("root.hasAttribute('data-mqreload')"):]
-    assert timer.index(f"sessionStorage.setItem('{key}',location.pathname+location.search)") < timer.index("location.reload()")
+    # 머지 큐의 30초 틱(`regrow`)은 목록 칸만 갈아 끼우고(이슈 #20200 판 1) 문서를 다시 싣는 것은 셸이 없는 창 하나뿐이다 — 그 다시 싣기에 표지가 앞선다
+    grow = mq[mq.index("function regrow("):mq.index("function settled(")]
+    assert grow.count("location.reload()") == 1
+    assert grow.index(f"sessionStorage.setItem('{key}',location.pathname+location.search)") < grow.index("location.reload()")
+    assert "regrow('tick'" in mq[mq.index("root.hasAttribute('data-mqreload')"):]
 
 
 def test_screen_has_icon_test_button():
@@ -249,3 +284,13 @@ def test_screen_has_icon_test_button():
     js = _read(WEBPUSH)
     for tag in ("notif-todo", "notif-count-4", "notif-calm", "notif-unknown", "wd.icontest."):
         assert tag in js, tag
+
+
+def test_acct_card_sounds_and_renotifies_only_with_wds():
+    """한도 알림 카드(이슈 #20290, 판단 29·30) — 표지 `wd.acct` 는 소리 차례(주소 쿼리 `wds=1`)만 소리와 renotify, 고쳐 쓰기는 조용히."""
+    got = _sw("await push({title: 's', tag: 'wd.acct', eventId: '1', url: '/wd/issues?wds=1#wf-g-lim'});"
+              "await push({title: 'q', tag: 'wd.acct', eventId: '2', url: '/wd/issues#wf-g-lim'});"
+              "OUT = log.map(function(l){ return [l.title, !!l.o.silent, !!l.o.renotify, l.o.tag]; });")
+    assert got == [["s", False, True, "wd.acct"], ["q", True, False, "wd.acct"]]
+    src = _read(SW)
+    assert "var ACCT = 'wd.acct'" in src and "opts.tag === ACCT" in src

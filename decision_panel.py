@@ -1,5 +1,5 @@
 """결정 판(이슈 #2349 Task 4, 설계 #2280 판단 37·38·39·52·53·57·58·65·76·80·81·82, 문항 28·29, 빈칸 10) — 손댈 것 결정 행의
-판 HTML 을 짓는 서버 함수 하나(`render`)와 그 행의 꼬리(`tail`)·판 줄(`acts`)·앞 기록 두 줄(`prior_lines`)·첫 주소(`first_url`).
+판 HTML 을 짓는 서버 함수 하나(`render`)와 판 줄(`lines`)·주 동작 단추(`go`)·앞 기록 두 줄(`prior_lines`)·첫 주소(`first_url`).
 
 판은 복제본이다 — 원본은 행의 숨은 `.rp-info` 안에 있고 `web/rowpanel.js`·`web/swipe.js` 가 판·시트로 복제한다(복제 때 `id`
 를 뗀다). 그래서 이 HTML 에는 `id`·`for` 를 쓰지 않고 라벨은 감싸는 `<label>` 로 단다. 서버는 처음 상태를 그린다 — 밀어 두지 않은
@@ -12,7 +12,7 @@ import urllib.parse
 
 import decisions
 import issue_file
-import rowpanel
+import recheck
 import textlinks
 import tracker
 import ui
@@ -131,6 +131,10 @@ def model(row, *, pre=False):
         if opts:
             qs.append({"name": "", "field": "opt", "opts": opts})
         has_prop = sq_prop or (bool(opts) and chosen is not None)
+    # 일괄에 안 드는 결정(팀으로 올리기, 이슈 #20302)은 화면 제안이 없는 것으로 친다 — 「제안대로 n건 고르기」가 세지도 채우지도 않고,
+    # 하나짜리 카드가 제안 그대로여도 `accept-proposals` 가 아니라 답 칸으로 보낸다(사람이 고른 답이라야 올린다). 보기의 「제안」 표는 남는다.
+    if not m["bulk"]:
+        has_prop = sq_prop = False
     m["sq_prop"] = sq_prop
     m["qs"] = qs
     m["free"] = not qs
@@ -206,6 +210,40 @@ def _bg_list(pre, cls):
             + _ul(rest) + '</details>')
 
 
+ASK_LINES = 5            # 흐름 꼴(이슈 #20145 판단 36)은 물음을 이 줄 수까지 보이고 나머지는 「물음 전부 보기」다
+_ASK_COLS = 26           # 360px 판의 12px 글 한 줄에 드는 한글 수 — 라틴 글자는 반으로 센다
+ASK_ALL = "물음 전부 보기"
+
+
+def _ask_rows(html):
+    """물음 HTML 이 좁은 판에서 차지할 줄 수 어림 — 문단마다 올림한다."""
+    n = 0
+    for part in re.split(r"</(?:p|li)>", re.sub(r'<span class="msr[^>]*>[a-z0-9_]+</span>', "", html)):
+        text = re.sub(r"<[^>]+>", "", part).strip()
+        if text:
+            n += -(-sum(1 if ord(c) > 0x2E80 else 0.55 for c in text) // _ASK_COLS)
+    return n
+
+
+def _what_flow(row, m, iid, prior):
+    """흐름 꼴의 물음 — `_what` 과 같은 글을 접이 없이 잇고 다섯 줄에서 자른다. 자르면 「물음 전부 보기」가 펴며 결정 앞 기록으로 가는 줄은
+    그 안에 든다. 짧은 물음은 자르지 않고 그 줄도 보인다. 볼 것 링크는 답하기 전에 열 것이라 자르는 글 밖에 선다. 자르고 펴는 것은 CSS
+    하나다(`.dp-clip:has(+.dp-ask…)`) — 시트는 복제본이다."""
+    pre = (m["pre"] or "").strip()
+    text, see = decisions.ctx_html({**m, "see": ()}), decisions.ctx_html({**m, "goal": ""})
+    if m.get("metrics"):
+        text += f'<p class="dp-pre">{ui.esc(decisions.metric_text(m["metrics"]))}</p>'
+    bg = decisions.bg_lines_nl(pre)
+    text += (f'<p class="dp-pre">{textlinks.esc(bg[0])}</p>' if len(bg) == 1 else
+             '<ul class="dp-pre dbl">' + "".join(f"<li>{textlinks.esc(x)}</li>" for x in bg) + "</ul>" if bg else "")
+    text += "".join(f'<p class="dp-l"><span class="num">{ui.esc(hm)}</span> {ui.esc(t)}</p>' for hm, t in prior)
+    acts = _what_links(row, m, iid, prior)
+    if _ask_rows(text) <= ASK_LINES:
+        return f'<div class="dp-what">{text}{see}{acts}</div>'
+    return (f'<div class="dp-what dp-clip">{text}</div><details class="dp-ask" data-wf-fold="ask-{int(_g(row, "id"))}">'
+            f'<summary><span class="on">{ASK_ALL}</span><span class="off">접기</span></summary>{acts}</details>{see}')
+
+
 def _what(row, m, iid, prior):
     pre = (m["pre"] or "").strip()
     # 머리 아래 차례(이슈 #2416): 이 이슈가 하려는 것 → 볼 것 링크 → 수치 → 배경 줄 목록
@@ -217,6 +255,12 @@ def _what(row, m, iid, prior):
         out += _bg_list(pre, "dp-pre")
     for hm, t in prior:
         out += f'<p class="dp-l"><span class="num">{ui.esc(hm)}</span> {ui.esc(t)}</p>'
+    return f'<div class="dp-what">{out}{_what_links(row, m, iid, prior)}</div>'
+
+
+def _what_links(row, m, iid, prior):
+    """물음 아래 링크 줄 — 물음 글의 첫 주소와 결정 앞 기록."""
+    pre, out = (m["pre"] or "").strip(), ""
     # 볼 것 칸이 있으면 그 링크가 위에 섰다 — 배경 속 첫 주소 링크를 또 내면 겹친다
     got = None if m.get("see") else first_url([pre] + [t for _hm, t in prior] + [_g(row, "body", "")])
     if got:
@@ -227,7 +271,7 @@ def _what(row, m, iid, prior):
     anchor = f"#log{int(lid)}" if lid else ""
     out += (f'<a class="dp-act" href="{ui.base()}/issues/{iid}{anchor}">{ui.icon("format_list_bulleted")} '
             f'결정 앞 기록 전부 보기 — 이슈 기록</a>')
-    return f'<div class="dp-what">{out}</div>'
+    return out
 
 
 SUG = '<span class="dp-sug">제안</span>'
@@ -246,13 +290,22 @@ def _opt_html(name, o):
             f'{" checked" if o["pre"] else ""}><span><span class="dp-oh">{textlinks.esc(o["head"])}{sug}</span>{ot}</span></label>')
 
 
-def _block(row, m, iid, prior, many):
+def parked_line(title, n=1):
+    """접힌 밀어 둔 결정의 손잡이(이슈 #20145 판단 36) — 「밀어 둔 결정 — 제목」과 펴기·접기. 흐름 판과 시트, 흐름 꼴 판 안 블록이 같이 쓴다."""
+    return (f'{ui.icon("snooze")} <span class="g">밀어 둔 결정{f" {n}건" if n > 1 else ""} — {ui.esc(title)}</span>'
+            '<small><span class="on">펴기</span><span class="off">접기</span></small>')
+
+
+def _block(row, m, iid, prior, many, flow=False):
     did = int(_g(row, "id"))
-    head = f'<legend class="dp-dt">{ui.esc(_g(row, "title", ""))}</legend>' if many else ""
+    title = ui.esc(_g(row, "title", ""))
+    head = f'<legend class="dp-dt">{"결정 — " if flow else ""}{title}</legend>' if many or flow else ""
     qs = ""
     off = " off" if m["sq_pre"] else ""     # 현 상태 유지를 켠 결정의 다른 물음은 흐린다(decpanel.js `touched` 와 같은 꼴)
     for q in m["qs"]:
-        qs += (f'<fieldset class="dp-q{off}"><legend>{ui.esc(q["name"] or "답")}</legend>'
+        # 흐름 꼴은 물음이 바로 위에 서 있어 이름 없는 물음의 「답」 머리를 뺀다 — 묶음 이름은 남긴다
+        lg = ' aria-label="답">' if flow and not q["name"] else f'><legend>{ui.esc(q["name"] or "답")}</legend>'
+        qs += (f'<fieldset class="dp-q{off}"{lg}'
                + "".join(_opt_html(f"d{did}_{q['field']}", o) for o in q["opts"]) + "</fieldset>")
     if m["free"]:
         qs += f'<fieldset class="dp-q{off}"><legend>답</legend><textarea name="d{did}_text" aria-label="답"></textarea></fieldset>'
@@ -263,7 +316,7 @@ def _block(row, m, iid, prior, many):
     parked = ' data-parked="1"' if _g(row, "deferred_at") else ""
     return (f'<fieldset class="dp-d" data-did="{did}" data-kind="{_kind(m)}" data-sug="{m["sug"]}" '
             f'data-sq="{int(m["sq"]) if m["sq"] else ""}" data-seq="{int(_g(row, "seq", 0))}" data-nq="{_nq(m)}"{parked}>'
-            f'{head}{_what(row, m, iid, prior)}{qs}{_pics(many)}</fieldset>')
+            f'{head}{(_what_flow if flow else _what)(row, m, iid, prior)}{qs}{_pics(many or flow)}</fieldset>')
 
 
 PANEL_PICS = "사진"
@@ -326,48 +379,45 @@ def _send(rows, ms):
     return f'<p class="dp-send" data-send>{"<br>".join(body)}</p>'
 
 
-def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=False, back="now", parked=0):
+def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=False, back="flow", flow=False, own=False):
     """판 덧줄(`.rp-info` 안) — 한 이슈의 열린 결정들을 폼 하나로. issue: 이슈 행(`id`·`title`), rows: 그 이슈의 결정 행들
-    (`seq` 순), prior: {결정 id: `prior_lines` 결과}, parked: 그 이슈의 밀어 둔 결정 가운데 rows 에 싣지 않은 수(지금 화면). 폼은
+    (`seq` 순), prior: {결정 id: `prior_lines` 결과}, back: 보낸 뒤 돌아올 화면(`flow.BACK` 값 — 이슈 화면). 폼은
     `POST /decisions` 꼴이지만 실제 보내기는 `web/decpanel.js` 가 값을 읽어 POST 목록으로 바꾼다(묶음은 `note`, 한 물음은 `text`
-    로 — 판단 80). `data-word` 는 토스트가 읽는 세션 낱말이다."""
+    로 — 판단 80). `data-word` 는 토스트가 읽는 세션 낱말이다.
+
+    flow: 이슈 화면의 동작 판과 시트 꼴(이슈 #20145 판단 36) — 결정이 하나여도 제목이 서고, 물음은 다섯 줄에서 잘리며, 열린 결정 곁의 밀어 둔
+    결정은 한 줄로 접힌다. 모두 밀어 둔 판(deferred)은 부르는 쪽이 통째로 접는다. own: 판의 이슈와 같은 이슈라 번호 줄이 되풀이다 — 「보내는
+    중」 표지가 설 빈 자리만 남긴다."""
     iid = int(_g(issue, "id"))
     rows = list(rows)
     ms = models(rows)
-    snz = ('<p class="dp-snz">밀어 둔 결정 — 답하지 않으면 결정 화면 맨 아래 접힌 구역에 남는다</p>' if deferred else "")
-    blocks = "".join(_block(r, m, iid, (prior or {}).get(int(_g(r, "id")), ()), len(rows) > 1)
-                     for r, m in zip(rows, ms))
+    snz = ('<p class="dp-snz">밀어 둔 결정 — 답하지 않으면 결정 화면 맨 아래 「밀어 둔 결정」에 남는다</p>' if deferred else "")
+    blocks = ""
+    for r, m in zip(rows, ms):
+        b = _block(r, m, iid, (prior or {}).get(int(_g(r, "id")), ()), len(rows) > 1, flow)
+        if flow and not deferred and _g(r, "deferred_at"):
+            b = (f'<details class="dp-dfr" data-wf-fold="dp-{int(_g(r, "id"))}"><summary>{parked_line(_g(r, "title", ""))}</summary>{b}</details>')
+        blocks += b
     note = ('<details class="dp-note"><summary>' + ui.icon("edit_note") + ' 글 덧붙이기</summary>'
             '<textarea name="note" aria-label="덧붙일 글"></textarea></details>')
-    head = f'<p class="dp-it" data-fr-head>#{iid} {ui.esc(_g(issue, "title", ""))}</p>'
+    head = f'<p class="dp-it" data-fr-head>{"" if own else "#%d %s" % (iid, ui.esc(_g(issue, "title", "")))}</p>'
     n = fill_n(rows, ms)
     if n:
         head = (f'<div class="dp-top">{head}<button type="button" class="dp-all" data-dp-all title="{ui.esc(FILL_TIP.format(n=n))}">'
                 f'{ui.esc(FILL.format(n=n))}</button></div>')
-    word = session_word(live, wait_tag, parked_left(rows, parked))
+    word = session_word(live, wait_tag, parked_left(rows))
+    # 다시 챙길 날이 걸린 이슈(이슈 #20147 규칙 다) — 답해도 세션이 안 뜬다고 보내기 위에서 말한다
+    rc = recheck.answer_note(issue, live)
+    rc = f'<p class="dp-snz">{ui.esc(rc)}</p>' if rc else ""
     return (f'<form class="dp" data-dkey="dec-{iid}" data-iid="{iid}" data-word="{ui.esc(word)}" '
-            f'action="{ui.base()}/decisions" method="post">' + ui.hidden("token", token) + ui.hidden("back", back)
-            + snz + head + blocks + note + _send(rows, ms) + "</form>")
-
-
-def tail(rows, *, live, wait_tag, age, parked=0):
-    """결정 행 꼬리 HTML — 「결정 · 물음 n · N분째 · 세션 낱말」(판단 34·76). 결정이 여럿이면 「결정 n건」, 모두 밀어 둔
-    결정이면 머리 낱말이 「밀어 둔 결정」(흐린 색). parked 는 `render` 와 같다."""
-    rows = list(rows)
-    deferred = bool(rows) and all(_g(r, "deferred_at") for r in rows)
-    head = ('<span class="nw-k st-mute">밀어 둔 결정</span>' if deferred else '<span class="nw-k st-warn">결정</span>')
-    cnt = f"결정 {len(rows)}건" if len(rows) > 1 else f"물음 {_nq(model(rows[0]))}" if rows else ""
-    bits = [head] + [x for x in (cnt,) if x]
-    if age:
-        bits.append(f'<span class="num">{ui.esc(age)}</span>')
-    bits.append(ui.esc(session_word(live, wait_tag, parked_left(rows, parked))))
-    return " · ".join(bits)
+            f'action="{ui.base()}/decisions" method="post"{" data-flow" if flow else ""}>' + ui.hidden("token", token) + ui.hidden("back", back)
+            + snz + head + blocks + note + rc + _send(rows, ms) + "</form>")
 
 
 TALK_ANSWER = decisions.TALK_ANSWER   # 「사진·글로 답하기 — 대화에서」(이슈 #2403 판단 26·27)
 
 
-def lines(token, issue_id, rows, *, deferred=False, back="now", issue_link=True):
+def lines(token, issue_id, rows, *, deferred=False, back="flow", issue_link=True):
     """판 줄 HTML — 밀어 두기(밀어 둔 결정이면 되올리기 — 결정이 여럿이면 첫 결정 것, 그 밖은 결정 화면에서) · 사진·글로 답하기
     — 대화에서(#2403) · 결정 화면에서 보기 · 이슈 열기(`issue_link`). 자식 하나가 줄 하나다. 이슈 화면 패널(#2344)은
     「전체 화면」이 이미 있어 이슈 열기를 뺀다."""
@@ -390,12 +440,6 @@ def go(issue_id, rows):
     label, locked = go_label(models(list(rows)))
     return (f'<button type="button" class="dp-go" data-dp-go data-dkey="dec-{int(issue_id)}"'
             f'{" disabled" if locked else ""}>{ui.esc(label)}</button>')
-
-
-def acts(token, issue_id, rows, *, deferred=False, back="now"):
-    """판 줄과 주 동작 — `rowpanel.acts(lines(...), go(...))`(숨은 묶음, 행 → 판 부품)."""
-    rows = list(rows)
-    return rowpanel.acts(lines(token, issue_id, rows, deferred=deferred, back=back), go(issue_id, rows))
 
 
 # ── 대화 화면 결정 카드(이슈 #2403 판단 8·11·12·29·30·31·42) ──────────────────────────────────────────────
@@ -669,4 +713,11 @@ def talk_card(token, issue, rows, *, live=False, wait_tag=False, next_iid=None):
             f' data-word="{ui.esc(word)}" data-live="{1 if live else 0}" data-wait="{1 if wait_tag else 0}"'
             f' data-next="{int(next_iid) if next_iid else ""}" data-grace="{decisions.BULK_GRACE_SECONDS}"{limit_attrs()}'
             f' aria-label="{CARD_LABEL.format(n=len(opn))}" hidden>' + ui.hidden("token", token)
-            + head + f'<div class="dc-cards">{arts}</div>' + _card_ans(iid, rows[cur], ms[cur], many) + _card_review() + '</section>')
+            + head + f'<div class="dc-cards">{arts}</div>' + _card_rc(issue, live) + _card_ans(iid, rows[cur], ms[cur], many)
+            + _card_review() + '</section>')
+
+
+def _card_rc(issue, live):
+    """다시 챙길 날이 걸린 이슈의 안내 줄(이슈 #20147 규칙 다) — 답 줄 칸 바로 위. 산 세션이 있거나 날짜가 없으면 ''."""
+    rc = recheck.answer_note(issue, live)
+    return f'<p class="dc-note info" data-dc-rc>{ui.icon("event_busy")}<span>{ui.esc(rc)}</span></p>' if rc else ""

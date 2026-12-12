@@ -21,8 +21,9 @@
      같은 파일 방문이 이름이 똑같은 칩 둘로 선다(독립 리뷰 I-3, 이슈 #390 보정 2 가
      `/code` 에서 고친 바로 그 상태를 blob 화면에서 되살렸다). `/code` 칩은 이름이
      `코드 · <질의>` 로 갈리므로 질의가 다르면 그대로 둘 다 남는다. */
+  /* 옛 「지금」 칩(`/`)은 버린다 — 「지금」은 이슈 화면으로 합쳤고 `/` 는 첫 화면으로 302 하는 들머리다(#20145 판 2) */
   list=list.filter(function(x){return x&&typeof x.p==='string'&&typeof x.t==='string'
-                                      &&x.p!==here&&x.t!==name;});
+                                      &&x.p!==here&&x.t!==name&&x.t!=='지금';});
   var show=list.filter(function(x){return x.p.split('?')[0]!==location.pathname;}).slice(0,SHOW);
   if(show.length){
     var wrap=document.createElement('span');wrap.className='recents';

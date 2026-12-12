@@ -74,17 +74,22 @@ def test_secret_value_never_reaches_the_page():
 # ── 절 이동 칩과 저장 줄 ────────────────────────────────────────────────────
 
 def test_jump_chips_match_the_standing_cards_in_order():
-    for desk_on in (None, True):
-        html = settings_page.render_page("T", desk_on)
-        nav = re.search(r'<div class="set-jump" role="navigation" aria-label="절 이동">(.*?)</div>', html).group(1)
-        hrefs = re.findall(r'<a href="#([^"]+)">', nav)
-        cards = re.findall(r'<div class="card(?: set-sec)?" id="([^"]+)">', html)
-        assert hrefs == cards and len(set(hrefs)) == len(hrefs) >= 9
-        assert html.count('<div class="card"') + html.count('<div class="card ') == len(cards)      # 이름표 없는 카드가 없다
-        assert ("데스크톱" in nav) == (desk_on is not None)
-        names = re.findall(r'">([^<]+)</a>', nav)
-        assert names[:3] == ["내 메뉴", "화면·동작", "세션 발사"] and names[-2:] == ["알림 게이트", "단축키"]
-        assert "chips" not in nav                                           # 셸의 `body>.top+.chips` 는 서브탭 몫이다
+    html = settings_page.render_page("T")
+    nav = re.search(r'<div class="set-jump" role="navigation" aria-label="절 이동">(.*?)</div>', html).group(1)
+    hrefs = re.findall(r'<a href="#([^"]+)">', nav)
+    cards = re.findall(r'<(?:div class="card(?: set-sec)?"|section class="mset") id="([^"]+)">', html)   # 머지 큐 절(#20168 C10)
+    assert hrefs == cards and len(set(hrefs)) == len(hrefs) >= 9
+    assert (html.count('<div class="card"') + html.count('<div class="card ')
+            + html.count('<section class="mset"')) == len(cards)                      # 이름표 없는 카드가 없다
+    assert "데스크톱" not in nav and "sec-desk" not in html                  # 「데스크톱」 카드는 걷었다(이슈 #20219)
+    names = re.findall(r'">([^<]+)</a>', nav)
+    # 「보기」는 저장 폼 밖 카드라 「화면·동작」 위에 선다(이슈 #20317 판단 14)
+    assert names[:4] == ["내 메뉴", "보기", "화면·동작", "세션 발사"] and names[-2:] == ["알림 게이트", "단축키"]
+    assert names.index("머지 큐") == names.index("도메인으로 열기") - 1
+    assert names.index("PC") == names.index("도메인으로 열기") + 1 and names.index("PC") == names.index("폰") - 1   # 이슈 #20228 K7
+    # 「폰」(이슈 #20200 판 2)은 늘 선다 — 알림 게이트 바로 앞. 보임은 폰 판정 CSS 몫이다
+    assert names.index("폰") == names.index("알림 게이트") - 1 and names.count("폰") == 1
+    assert "chips" not in nav                                           # 셸의 `body>.top+.chips` 는 서브탭 몫이다
 
 
 def test_save_bar_closes_the_form_and_works_without_script():

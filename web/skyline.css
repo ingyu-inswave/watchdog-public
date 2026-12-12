@@ -1,0 +1,180 @@
+/* 이슈 스카이라인(`/skyline`, 이슈 #20328 판 2·3) — `skyline_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다).
+   시안 `mockup-r4/src/sky.css` 의 지금 보기 몫을 옮겼다. 늘 어두운 바탕(시안 R4-27)이라 셸 테마와 상관없이 어두움 토큰 값을 이 뿌리에
+   다시 적는다. 셸 이름(`.top`·`.sheet`·`.btn`·`.tag`)과 겹치지 않게 모든 이름은 `sk-` 로 시작한다. 건물·꼴·글의 자리는 지도 계산값이라
+   `web/skyline.js` 가 인라인으로 준다. */
+.skyr{color-scheme:dark;
+  --bg:#0f1216;--surface:#171b21;--surface-2:#1e242c;--text:#e7ecf2;--muted:#9aa6b2;--border:#2a323c;
+  --accent:#4c9aff;--accent-ink:#08121f;--ok:#5ddb9a;--warn:#f0b866;--danger:#ff8a80;--control-border:#6b7785;
+  --sel-bg:color-mix(in srgb,var(--accent) 22%,var(--surface));
+  --lo:var(--control-border);--hi:var(--muted);--col-bg:var(--surface);
+  --ease-std:cubic-bezier(0.2,0,0,1);--fly:700ms;--grow:300ms;--pulse:600ms;
+  --f-s:calc(14px * var(--uz, 1));--f-m:clamp(calc(16px * var(--uz, 1)),2.2vmin,calc(20px * var(--uz, 1)));--f-l:clamp(calc(22px * var(--uz, 1)),4.2vmin,calc(40px * var(--uz, 1)));
+  --f-xl:clamp(calc(48px * var(--uz, 1)),12vmin,calc(112px * var(--uz, 1)));--hit:44px;
+  position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto auto;
+  background:var(--bg);color:var(--text);overflow:hidden;min-height:200px;
+  font-size:var(--f-s);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;transition:transform 2s linear}
+@media (pointer:fine) and (min-width:1180px){.skyr{--hit:32px}}
+.skyr b{font-weight:600}
+.skyr .num{font-variant-numeric:tabular-nums}
+.skyr .msr.sm{font-size:var(--f-m);vertical-align:-0.18em}
+/* 전광판 — 셸을 덮는 한 화면. 아래 줄은 누를 때만 잠깐 보인다(R4-20) */
+.skyr.sk-kiosk{position:fixed;inset:0;z-index:90;height:auto!important;margin:0!important}
+/* 이 쪽은 머리 아래가 한 장의 어두운 면이다 — 셸의 쪽 아래 여백을 걷고 창 바닥(폰은 하단 탭 위)까지 뿌리가 채운다(`fit`) */
+body:has(>#sky-root){padding-bottom:0!important}
+.sk-night{position:absolute;inset:0;background:var(--bg);opacity:.4;pointer-events:none;z-index:5}
+
+/* 상태 꼴 여섯 — 동그라미 = 움직이는 쪽(일하는 중 채움 · 기다림 테), 네모 = 선 쪽(멈춤 채움 · 한도 테), 마름모 = 빨강, 세모 = 사람 답 */
+.sk-sh{display:inline-block;width:12px;height:12px;flex:none;vertical-align:-1px}
+.s-work{background:var(--ok);border-radius:50%}
+.s-wait{border-radius:50%;box-shadow:inset 0 0 0 2px var(--muted)}
+.s-stop{background:var(--warn);border-radius:2px}
+.p-red{background:var(--danger);transform:rotate(45deg) scale(.84)}
+.p-me{background:var(--accent);clip-path:polygon(50% 0,100% 100%,0 100%)}
+.p-limit{border-radius:2px;box-shadow:inset 0 0 0 3px var(--warn)}
+.p-conflict{transform:rotate(45deg) scale(.8);box-shadow:inset 0 0 0 2px var(--muted)}
+
+/* 머리 — #20225 수(사용자 답 20328.1). 줄 수와 높이는 고정이다(R4-17 — 갱신에 지도가 흔들리지 않게) */
+.sk-top{display:flex;align-items:center;gap:4px 16px;padding:8px 16px 4px;border-top:4px solid transparent}
+.sk-side{flex:1;min-width:0;display:flex;flex-direction:column}
+.sk-big{display:flex;align-items:baseline;gap:8px;flex:none;white-space:nowrap}
+.sk-big b{font-size:var(--f-xl);line-height:1;color:var(--warn)}.sk-big b.z{color:var(--muted)}
+.sk-big span{font-size:var(--f-m);font-weight:600;white-space:nowrap}
+.sk-split{display:flex;gap:4px 12px;flex-wrap:wrap;font-size:var(--f-m)}
+.sk-split .k{white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+.sk-meta{font-size:var(--f-s);color:var(--muted)}
+.sk-meta b{color:var(--text)}
+.sk-meta .sk-stale{color:var(--warn);font-weight:600}
+.skyr:not(.land) .sk-top{flex-wrap:wrap}
+.skyr:not(.land) .sk-meta{flex-basis:100%;height:calc(3em + 4px)}
+.skyr:not(.land) .sk-split{height:calc(3em + 4px);align-content:flex-start}
+.skyr.land .sk-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skyr.st-error .sk-big b,.skyr.st-error .sk-split{color:var(--muted)}
+/* 다시 보기 — 머리 위 테와 꼬리표가 강조색(R4-18). 꼬리표는 같은 한 줄 안이라 머리 높이가 그대로다(R4-17) */
+.skyr.sk-rep .sk-top{border-top-color:var(--accent)}
+.sk-repchip{display:inline-flex;align-items:center;gap:4px;padding:0 8px;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:600;white-space:nowrap}
+.sk-repchip .msr{color:var(--accent-ink)}
+
+/* 지도 */
+.sk-stage{position:relative;min-height:0;overflow:hidden}
+.sk-sky{position:absolute;inset:0}
+.st-error .sk-sky,.st-old .sk-sky{opacity:.45}
+.sk-col{position:absolute;background:var(--col-bg);border-radius:8px 8px 0 0}
+.sk-col.bn::before{content:"";position:absolute;left:0;right:0;top:-4px;height:4px;background:var(--text);border-radius:2px}
+.sk-ground{position:absolute;height:2px;background:var(--control-border)}
+.sk-hd{position:absolute;text-align:center;line-height:1.2}
+.sk-hd .n{display:block;font-size:var(--f-l);font-weight:600}
+.sk-hd .l{display:block;font-size:var(--f-s);color:var(--muted);line-height:1.5}
+.sk-hd .l b{color:var(--text)}
+.sk-hd.zero .n,.sk-hd.start .n{color:var(--muted)}
+.sk-hd .nw2{font-size:var(--f-s);color:var(--muted);display:block;line-height:1.5}
+.sk-hd .ob{display:block;font-size:var(--f-s);color:var(--muted);line-height:1.5;white-space:normal}.sk-hd .ob>span{white-space:nowrap}
+.skyr.short .sk-hd:not(.stk) .n,.skyr.short .sk-hd:not(.stk) .l{display:inline;margin:0 4px}
+.skyr.short .sk-hd{white-space:nowrap}.skyr.short .sk-hd.stk{white-space:normal}
+.sk-tick{position:absolute;font-size:var(--f-s);color:var(--muted);line-height:1.5;white-space:nowrap;transform:translateY(-50%)}
+.sk-sky svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.sk-sky svg .gl{stroke:var(--border);stroke-width:1}
+.sk-sky svg .thr{stroke:var(--muted);stroke-width:2;stroke-dasharray:6 4}
+.sk-sky svg .lp{fill:none;stroke:var(--control-border);stroke-width:2;transition:stroke 300ms}
+.sk-sky svg .lp.on-red{stroke:var(--danger)}.sk-sky svg .lp.on-pan{stroke:var(--text)}
+.sk-lpt{position:absolute;font-size:var(--f-s);line-height:1.5;text-align:center;white-space:nowrap}
+.sk-lpt .r,.sk-hd .lp.r{color:var(--danger)}.sk-lpt .p{color:var(--muted)}
+/* 눕힘(폰 세로) — 줄 = 단계, 왼쪽 땅에서 오른쪽으로 나이(R4-7) */
+.hz .sk-col{border-radius:0 8px 8px 0}
+.hz .sk-col.bn::before{left:-4px;top:0;bottom:0;right:auto;width:4px;height:auto}
+.hz .sk-hd{text-align:left;white-space:nowrap;line-height:1.3}
+.hz .sk-hd .n{display:inline;margin-right:4px}.hz .sk-hd .l{display:inline;line-height:1.5}
+.hz .sk-hd .lp{display:block;font-size:var(--f-s);line-height:1.5;color:var(--muted)}.hz .sk-hd .lp.r{color:var(--danger)}
+.sk-tick.hz{transform:translate(-50%,-50%)}.sk-tick.hz.first{transform:translate(0,-50%)}
+button.sk-hit{all:unset;position:absolute;cursor:pointer;border-radius:8px}
+button.sk-hit:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sk-kiosk button.sk-hit{cursor:default}
+
+/* 건물 — 땅에서 위로(눕히면 오른쪽으로). 기준 아래 몫 `--lo`, 넘은 몫 `--hi`. 들어온 때가 추정이어도 같은 채움이고 꼭대기에 얇은 점선 뚜껑만
+   단다(R4-2·R4-4) — 지금 이슈 대부분이 30일 추정 들이기라 테만 그리면 스카이라인 실루엣이 사라진다(#20328 판 2 눈 점검) */
+.sk-bars{position:absolute;inset:0;pointer-events:none}
+.sk-bd{position:absolute;left:0;top:0;width:0;height:0;transition:transform var(--fly) var(--ease-std),opacity 300ms}
+.sk-bd>*{pointer-events:auto;cursor:pointer}.sk-kiosk .sk-bd>*{pointer-events:none}
+.sk-bd .lo,.sk-bd .hi{position:absolute;left:0;bottom:0;width:var(--bw);transition:height var(--grow) var(--ease-std),bottom var(--grow) var(--ease-std)}
+.sk-bd .lo{background:var(--lo)}.sk-bd .hi{background:var(--hi)}
+.sk-bd.ap .hi{border-top:2px dashed var(--text)}   /* 뚜껑 — 넘은 몫이 0 이어도 건물 꼭대기에 선다(높이 0 + 위 테) */
+.sk-bd .cap,.sk-bd .pm{position:absolute;left:calc(var(--bw) / 2 - var(--cs) / 2);width:var(--cs);height:var(--cs);transition:bottom var(--grow) var(--ease-std),box-shadow 200ms}
+.sk-bd.gone{opacity:0}
+/* 맥박 — 사건이 닿은 건물 꼭대기(빨강은 붉은 테, R4-10). 길이는 `esqFeel.K.skyPulse` */
+@keyframes sk-pulse{0%{box-shadow:0 0 0 0 var(--pc)}35%{box-shadow:0 0 0 4px var(--pc)}100%{box-shadow:0 0 0 0 transparent}}
+.sk-bd.hit .cap{--pc:var(--accent);animation:sk-pulse var(--pulse) var(--ease-std)}
+.sk-bd.hit-red .cap{--pc:var(--danger)}
+.hz .sk-bd .lo,.hz .sk-bd .hi{bottom:auto;top:0;height:var(--bw);transition:width var(--grow) var(--ease-std),left var(--grow) var(--ease-std)}
+.hz .sk-bd.ap .hi{border-top:0;border-right:2px dashed var(--text)}
+.hz .sk-bd .cap,.hz .sk-bd .pm{left:0;bottom:auto;top:calc(var(--bw) / 2 - var(--cs) / 2);transition:left var(--grow) var(--ease-std),box-shadow 200ms}
+.sk-tag{position:absolute;font-size:var(--f-s);white-space:nowrap;color:var(--text);line-height:1.5;pointer-events:none}
+
+/* 시간 띠(R4-15) — 지도 아래 바닥 위. 조작 단추 + 띠(30분 칸 막대 20px · 시각 글 21px = 44px). 끌기는 가로라 `touch-action:none` */
+.sk-band{display:flex;align-items:center;gap:8px;padding:4px 16px 0;min-width:0}
+.sk-band[hidden]{display:none}
+.sk-bctl{display:flex;gap:4px;flex:none}
+.sk-bctl [hidden]{display:inline-flex;visibility:hidden}   /* 자리는 남긴다 — 지금 보기에서 띠를 누르는 순간 단추가 나타나 띠가 좁아지면 누른 자리의 시각이 튄다(독립 확인 1회차) */
+.sk-btn.sk-ib{padding:0}
+.sk-tl{position:relative;flex:1;min-width:0;height:44px;touch-action:none;border-radius:4px;cursor:pointer;user-select:none;-webkit-user-select:none}
+.sk-tl:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sk-tl svg{position:absolute;left:0;right:0;top:0;width:100%;height:20px;pointer-events:none}
+.sk-tl svg .rec{fill:var(--muted)}.sk-tl svg .est{fill:var(--control-border)}.sk-tl svg .red{fill:var(--danger)}
+.sk-tl .now{position:absolute;right:0;top:0;height:20px;width:2px;background:var(--text)}
+.sk-tl .cur{position:absolute;top:0;height:20px;width:4px;background:var(--accent);transform:translateX(-2px);display:none;pointer-events:none}
+.sk-rep .sk-tl .cur{display:block}
+.sk-tks{position:absolute;left:0;right:0;bottom:0;height:21px;font-size:var(--f-s);color:var(--muted);pointer-events:none}
+.sk-tks span{position:absolute;top:0;line-height:1.5;white-space:nowrap}
+.sk-bmsg{margin:0;min-height:44px;display:flex;align-items:center;gap:4px;font-size:var(--f-s);color:var(--muted)}
+.sk-fetching .sk-tl{cursor:progress}
+/* 낮은 가로 셸 안(눕힌 폰) — 띠가 지도 높이를 48px 먹으면 건물이 머리 글과 겹친다. 띠와 문제 줄을 한 줄에 나란히 둔다 */
+.skyr.land.short:not(.sk-kiosk){grid-template-columns:minmax(0,1fr) fit-content(64%);grid-template-rows:auto minmax(0,1fr) auto}
+.skyr.land.short:not(.sk-kiosk)>.sk-top,.skyr.land.short:not(.sk-kiosk)>.sk-stage,.skyr.land.short:not(.sk-kiosk)>.sk-bar{grid-column:1/-1}
+.skyr.land.short:not(.sk-kiosk)>.sk-band{grid-column:1;padding-bottom:8px}
+.skyr.land.short:not(.sk-kiosk)>.sk-band[hidden]+.sk-foot{grid-column:1/-1}
+.skyr.land.short:not(.sk-kiosk)>.sk-foot{grid-column:2;justify-content:center;padding-right:72px}   /* 셸 ＋ 단추(오른쪽 아래)가 문제 줄 끝을 덮지 않게 */
+.skyr.land.short:not(.sk-kiosk) .sk-probs .zero,.skyr.land.short:not(.sk-kiosk) [data-sk-now] span:not(.msr){display:none}   /* 0건 줄과 「지금」 글은 접는다(단추 이름은 aria-label) */
+.sk-kiosk .sk-tl{height:33px;cursor:default}.sk-kiosk .sk-tl svg,.sk-kiosk .sk-tl .now,.sk-kiosk .sk-tl .cur{height:12px}
+
+/* 바닥 — 문제 수 한 줄 · 읽는 법 한 줄 · 단추 줄(R4-13) */
+.sk-foot{padding:4px 16px 8px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.sk-probs{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:var(--f-m);align-items:center}
+.sk-probs .p{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.sk-probs button.p{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;
+  min-height:var(--hit);padding:0 4px;margin:0 -4px;border-radius:8px}
+.sk-probs button.p:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sk-probs .zero{color:var(--muted);font-size:var(--f-s)}
+.sk-key{display:flex;flex-wrap:wrap;gap:0 16px;font-size:var(--f-s);color:var(--muted);align-items:center}
+.sk-key span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.sk-key i{display:inline-block;flex:none}
+.sk-key .k-thr{width:16px;height:0;border-top:2px dashed var(--muted)}
+.sk-key .k-hi{width:8px;height:16px;background:var(--lo);box-shadow:inset 0 8px 0 var(--hi)}
+.sk-key .k-ap{width:12px;height:14px;background:var(--lo);border-top:2px dashed var(--text)}
+.sk-key .sk-sp{margin-left:auto}
+.sk-btn{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  min-height:var(--hit);min-width:var(--hit);padding:0 12px;border-radius:8px;border:1px solid var(--control-border);font-size:var(--f-s);color:var(--text)}
+.sk-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sk-btn .msr{color:var(--text)}
+/* 전광판 단추는 폰에도 선다 — 충전하며 세워 두는 벽 화면이 폰 세로의 쓰임이다(#20328 판 2 눈 점검). 「이 화면」 메뉴에도 같은 칸이 있다 */
+.sk-kiosk .sk-key .sk-wallb{display:none}
+.sk-top .sk-wallt{flex:none;align-self:flex-start;padding:0}
+.skyr.land.short:not(.sk-kiosk) .sk-key{display:none}   /* 낮은 가로 셸 안 — 지도 칸 자리를 위해 읽는 법 줄을 접는다(전광판에서는 보인다) */
+.skyr:not(.sk-kiosk) .sk-bar{display:none}
+.sk-kiosk .sk-bar{display:none}
+.sk-kiosk.peek .sk-bar{display:flex}
+.sk-bar{display:flex;align-items:center;gap:8px;padding:4px 16px 8px;border-top:1px solid var(--border)}
+
+/* 상태 셋 — 빈·읽는 중·못 읽음(R4-21) */
+.sk-msg{position:absolute;left:16px;right:16px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.sk-msg .msr{font-size:calc(40px * var(--uz, 1));color:var(--muted)}
+.sk-msg p{margin:0;font-size:var(--f-m)}
+.sk-msg .sub{font-size:var(--f-s);color:var(--muted)}
+.sk-err{position:absolute;left:16px;right:16px;top:8px;z-index:2;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;
+  background:var(--surface-2);border:1px solid var(--warn);font-size:var(--f-s)}
+.sk-err .msr{color:var(--warn)}
+.sk-err[hidden]{display:none}
+.sk-err .sk-btn{margin-left:auto}
+
+/* 행 → 판 재료 — 보이는 자리 밖에 그려 둔다(판·시트는 그려진 행만 연다) */
+.sk-rows{position:fixed;left:-10000px;top:0;width:360px}
+.rp-panel .rp-line[data-iid]{display:block;padding:8px 4px;line-height:1.45}   /* 줄 글 안 `<b>`(다음 할 일)가 flex 칸으로 좁게 접히지 않게 */
+.rp-panel a[data-iid].sk-sel{background:var(--sel-bg)}
+@media (prefers-reduced-motion:reduce){.skyr,.skyr *{transition:none !important;animation:none !important}}

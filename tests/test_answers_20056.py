@@ -246,7 +246,7 @@ def test_answers_back_marks_refusal(conn, resumed):
     import flow
     iid, (a, b) = _issue(conn, PLAIN, PLAIN)
     _c, _o, loc = decisions.handle_answers(iid, {"d": [str(a)], f"d{a}_opt": ["1"], "back": [flow.NOW_BACK]})
-    assert loc == "/"
+    assert loc == "/issues"
     for back, want in ((flow.NOW_BACK, flow.NOW_REFUSED_LOC), (flow.BACK, flow.FLOW_REFUSED_LOC),
                        ("decisions", "/decisions?nx=refused")):
         _c, _o, loc = decisions.handle_answers(iid, {"d": [str(b)], "back": [back]})

@@ -1,4 +1,4 @@
-"""설정 레지스트리 `defaults`(이슈 #240 C) — 공장값=오늘 동작 · 주인 판정 동치 ·
+"""설정 레지스트리 `defaults`(이슈 #240 C) — 공장값=오늘 동작(첫 예외 launch.acct_floor — test_factory_launch_equals_todays_literals 주석) · 주인 판정 동치 ·
 독자 grep 그물 · 발사/등록 배선."""
 import inspect
 import os
@@ -31,13 +31,42 @@ def test_factory_launch_equals_todays_literals():
     assert defaults.factory("launch") == {
         "launch.mode": "do",
         "launch.model": "opus", "launch.effort": "-", "launch.perm_mode": "-",
+        # 회차 성격 갈래(이슈 #20336) — 「물려받기」는 칸을 건너뛰어 오늘 고르는 값과 같다.
+        "launch.next_model": "inherit", "launch.next_effort": "inherit",
+        "launch.resume_model": "inherit", "launch.resume_effort": "inherit",
+        # 단계 상한(이슈 #20356) — 사람이 고른 공장값 high. 구현 단계 이후 자동 발사만 깎는다.
+        "launch.impl_effort_cap": "high",
         "launch.ctx_max": 70,
-        "launch.skip_perms": False, "launch.notify": False,
+        "launch.skip_perms": False, "launch.perm_answer": "ask", "launch.notify": False,
         # 판 밖 발사(이슈 #768) — 새 경로라 오늘 동작과 겹치지 않는다.
         "launch.spawn_model": "opus", "launch.spawn_effort": "medium",
         "launch.spawn_ctx_max": 40, "launch.spawn_cap": 2,
         # 승인 대기열(이슈 #914) — 하루 한 번 2건 발사를 대신하는 동시 상한이라 오늘 동작과 겹치지 않는다.
-        "launch.queue_cap": 3}
+        "launch.queue_cap": 3,
+        # 계정 여유 기준(이슈 #20259) — 「공장값 = 오늘 동작」의 첫 예외다. 계정 스냅숏이 없는 관제소(공개판)에서는
+        # 막지 않으므로 오늘 동작과 같고, 있는 관제소에서는 남은 10%를 사람이 직접 시키는 일 몫으로 둔다.
+        "launch.acct_floor": 90,
+        # 한도로 선 세션 깨우기(이슈 #20275) — 계정 스냅숏이 없으면 아무것도 안 하므로 오늘 동작과 겹친다.
+        "launch.limit_wake": "any", "launch.limit_wake_batch": "1"}
+
+
+def test_limit_wake_specs_registered():
+    """한도로 선 세션 깨우기 두 키(이슈 #20275) — 공장값과 거절."""
+    assert defaults.coerce("launch.limit_wake", None) == "any"
+    assert defaults.coerce("launch.limit_wake_batch", None) == "1"
+    assert defaults.accepts("launch.limit_wake", "after_switch") and defaults.accepts("launch.limit_wake_batch", "0")
+    assert not defaults.accepts("launch.limit_wake", "bogus")
+    assert not defaults.accepts("launch.limit_wake_batch", "bogus")
+
+
+def test_acct_floor_choices_and_off():
+    assert defaults.choices("launch.acct_floor") == defaults.ACCT_FLOOR_CHOICES == (0, 80, 85, 90, 95, 100)
+    assert defaults.coerce("launch.acct_floor", "0") == 0
+    assert defaults.coerce("launch.acct_floor", "50") == 50          # 수 칸은 직접 적는다(이슈 #20252) — 범위 0~100
+    assert defaults.coerce("launch.acct_floor", "101") == 90
+    assert defaults.coerce("launch.acct_floor", None) == 90
+    assert defaults.accepts("launch.acct_floor", "95") and defaults.accepts("launch.acct_floor", "50")
+    assert not defaults.accepts("launch.acct_floor", "101") and not defaults.accepts("launch.acct_floor", "-1")
 
 
 def test_factory_issue_equals_tracker_create_signature():
@@ -70,7 +99,8 @@ def test_load_without_rows_is_factory():
 def test_select_outside_list_falls_back_to_configured_default():
     assert defaults.coerce("launch.model", "gpt-9") == "opus"
     assert defaults.coerce("issue.prio", "urgent") == "normal"
-    assert defaults.coerce("launch.ctx_max", "55") == 70
+    assert defaults.coerce("launch.ctx_max", "95") == 70          # 폭(10~90) 밖
+    assert defaults.coerce("launch.ctx_max", "55") == 55          # 보기 밖이어도 폭 안이면 받는다(이슈 #20252)
     assert defaults.coerce("launch.ctx_max", "50") == 50
     # 저장된 오염 값도 독자에겐 공장값이다(CLI·옛 행이 남긴 값을 안 믿는다)
     _set(**{"issue.prio": "urgent", "issue.tags": "a\nb"})
@@ -134,6 +164,14 @@ def test_options_equal_their_sot():
     assert defaults.choices("issue.owner") == tracker.OWNERS
     assert defaults.choices("issue.size") == tracker.SIZES
     assert defaults.choices("launch.ctx_max") == defaults.CTX_CHOICES
+    # 회차 성격 갈래(이슈 #20336) — 「물려받기」 + 발사 폼과 같은 목록(한 자리에서 파생)
+    for key in ("launch.next_model", "launch.resume_model"):
+        assert defaults.spec(key).options == (("inherit", "물려받기"),) + defaults.SESSION_MODEL_OPTIONS, key
+        assert defaults.choices(key) == ("inherit",) + defaults.SESSION_MODELS, key
+    for key in ("launch.next_effort", "launch.resume_effort"):
+        assert defaults.spec(key).options == (("inherit", "물려받기"),) + defaults.SESSION_EFFORT_OPTIONS, key
+        assert defaults.choices(key) == ("inherit", "-") + claude_run.EFFORT_LEVELS, key
+    assert defaults.choices("launch.impl_effort_cap") == ("-",) + claude_run.EFFORT_LEVELS
 
 
 def test_issues_reexports_are_the_same_objects():
@@ -142,7 +180,8 @@ def test_issues_reexports_are_the_same_objects():
                  "SESSION_PERM_OPTIONS", "SESSION_PERM_MODES",
                  "CTX_CHOICES", "CTX_DEFAULT", "parse_ctx"):
         assert getattr(issues, name) is getattr(defaults, name), name
-    assert issues.parse_ctx("55", default=50) == 50
+    assert issues.parse_ctx("95", default=50) == 50
+    assert issues.parse_ctx("55", default=50) == 55               # 받는 값은 보기가 아니라 폭이다(이슈 #20252)
 
 
 def test_ctx_max_25_survives_as_saved_default():
@@ -153,24 +192,27 @@ def test_ctx_max_25_survives_as_saved_default():
     assert issues.parse_ctx("25") == 25
 
 
-def test_int_setting_is_judged_by_its_own_choices():
-    """int 칸의 독자 판정은 그 키의 선택지를 본다(이슈 #768). 컨텍스트 목록
-    (25~90)으로 재면 동시 상한 3 을 저장해도 공장값 2 로 접힌다 — 계획 작성
-    중 실측한 결함이다."""
+def test_int_setting_is_judged_by_its_own_range():
+    """int 칸의 독자 판정은 그 키의 폭을 본다(이슈 #768 → #20252). 컨텍스트 폭
+    (10~90)으로 재면 동시 상한 3 을 저장해도 공장값 2 로 접힌다 — 계획 작성
+    중 실측한 결함이다. 보기(선택지)는 화면 제안이고 받는 값은 폭이다."""
     assert defaults.SPAWN_CAP_CHOICES == (1, 2, 3, 4)
     assert defaults.choices("launch.spawn_cap") == (1, 2, 3, 4)
+    assert defaults.bounds("launch.spawn_cap") == (1, 10, 1)
     assert defaults.coerce("launch.spawn_cap", "3") == 3
     assert defaults.coerce("launch.spawn_cap", "1") == 1
-    assert defaults.coerce("launch.spawn_cap", "9") == 2
+    assert defaults.coerce("launch.spawn_cap", "9") == 9          # 보기 밖, 폭 안
     assert defaults.coerce("launch.spawn_cap", "40") == 2
+    assert defaults.coerce("launch.spawn_cap", "0") == 2
     assert defaults.coerce("launch.spawn_cap", "x") == 2
     assert defaults.coerce("launch.spawn_cap", None) == 2
-    assert defaults.accepts("launch.spawn_cap", "4")
+    assert defaults.accepts("launch.spawn_cap", "4") and defaults.accepts("launch.spawn_cap", "9")
     assert not defaults.accepts("launch.spawn_cap", "40")
-    # 컨텍스트 칸은 종전 판정 그대로(parse_ctx 와 같은 결과)
+    # 컨텍스트 칸은 parse_ctx 와 같은 결과
     assert defaults.coerce("launch.spawn_ctx_max", "60") == 60
-    assert defaults.coerce("launch.spawn_ctx_max", "55") == 40
-    assert defaults.coerce("launch.ctx_max", "55") == 70
+    assert defaults.coerce("launch.spawn_ctx_max", "55") == 55
+    assert defaults.coerce("launch.spawn_ctx_max", "95") == 40
+    assert defaults.coerce("launch.ctx_max", "95") == 70
     assert defaults.coerce("launch.ctx_max", "25") == 25
 
 
@@ -180,10 +222,11 @@ def test_queue_cap_is_zero_to_five_and_zero_means_off():
     assert defaults.choices("launch.queue_cap") == defaults.QUEUE_CAP_CHOICES == (0, 1, 2, 3, 4, 5)
     assert defaults.coerce("launch.queue_cap", "0") == 0
     assert defaults.coerce("launch.queue_cap", "5") == 5
-    assert defaults.coerce("launch.queue_cap", "6") == 3
+    assert defaults.coerce("launch.queue_cap", "6") == 6          # 보기 밖, 폭(0~10) 안 — 이슈 #20252
+    assert defaults.coerce("launch.queue_cap", "11") == 3
     assert defaults.coerce("launch.queue_cap", None) == 3
     assert defaults.accepts("launch.queue_cap", "0")
-    assert not defaults.accepts("launch.queue_cap", "6")
+    assert not defaults.accepts("launch.queue_cap", "11")
 
 
 def test_spawn_selects_share_the_launch_option_lists():
@@ -222,9 +265,11 @@ def test_defaults_imports_stay_light():
 
 def test_every_key_has_a_reader_outside_registry():
     """설정 키마다 독자가 있다 — 화면에만 있고 아무도 안 읽는 키는 사용자를
-    속이는 스위치다. 소스 grep(레지스트리·설정 화면·테스트 제외)."""
+    속이는 스위치다. 소스 grep(레지스트리·설정 화면·테스트 제외). 세션 쪽 플러그인 훅(`claude-plugin/hooks/*.py`)도
+    독자다 — `subagent.*` 는 그 훅이 관제소 DB 를 직접 읽는다(이슈 #20339)."""
     skip = {"defaults.py", "settings_page.py"}
     sources = [p for p in map(pathlib.Path, module_sources()) if p.name not in skip]
+    sources += sorted((WD / "claude-plugin" / "hooks").glob("*.py"))
     for key in defaults.keys():
         needle = f'"{key}"'
         hits = [p.name for p in sources
@@ -272,18 +317,18 @@ def _capture(monkeypatch, captured):
 
 
 def test_launch_parse_out_of_list_falls_back_to_settings(monkeypatch, tmp_path):
-    """목록 밖 model·ctx 제출 → 설정 기본. cwd 는 폼 필드가 아니라 등록 저장소 자리.
+    """목록 밖 model·폭 밖 ctx 제출 → 설정 기본. cwd 는 폼 필드가 아니라 등록 저장소 자리.
     위험 플래그는 설정이 켜져 있어도 제출에 "1" 이 없으면 꺼진다."""
     _set(**{"launch.model": "sonnet", "launch.ctx_max": "50",
             "launch.skip_perms": "1"})
     conn = tracker.connect()
     cwd = launch_from_registry(monkeypatch, conn, tmp_path)
-    iid = tracker.create(conn, "제목", size="M")
+    iid = tracker.create(conn, "제목", size="M", tags="repo:edge")  # 꼬리표 없는 이슈는 「안 정함」(이슈 #20179 판 2)
     conn.close()
     captured = {}
     _capture(monkeypatch, captured)
     code, _b, loc = issues.handle_session_launch(iid, {
-        "token": ["t"], "model": ["gpt-9"], "ctx_max": ["55"],
+        "token": ["t"], "model": ["gpt-9"], "ctx_max": ["95"],
         "pf_force": ["1"]})
     assert code == 200 and loc, loc
     assert captured["model"] == "sonnet"
@@ -299,7 +344,7 @@ def test_launch_parse_out_of_list_falls_back_to_settings(monkeypatch, tmp_path):
 def test_launch_parse_without_rows_is_todays_kwargs(monkeypatch, tmp_path):
     conn = tracker.connect()
     cwd = launch_from_registry(monkeypatch, conn, tmp_path)
-    iid = tracker.create(conn, "제목", size="M")
+    iid = tracker.create(conn, "제목", size="M", tags="repo:edge")  # 꼬리표 없는 이슈는 「안 정함」(이슈 #20179 판 2)
     conn.close()
     captured = {}
     _capture(monkeypatch, captured)
@@ -318,7 +363,7 @@ def test_auto_launch_last_wins_settings_fill_only_blanks(monkeypatch, tmp_path):
             "launch.skip_perms": "1", "launch.notify": "1"})
     conn = tracker.connect()
     cwd = launch_from_registry(monkeypatch, conn, tmp_path)
-    iid = tracker.create(conn, "제목", size="M")
+    iid = tracker.create(conn, "제목", size="M", tags="repo:edge")  # 꼬리표 없는 이슈는 「안 정함」(이슈 #20179 판 2)
     conn.close()
     captured = {}
     _capture(monkeypatch, captured)

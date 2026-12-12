@@ -62,13 +62,14 @@ def test_list_row_is_one_link_with_icon_and_two_lines(conn):
     assert ">contact_support<" in row and ">chevron_right<" in row
     assert '<span class="dl-tt">먼저 물은 결정</span><span class="dl-more">외 1건</span>' in row
     sub = re.search(r'<span class="dl-sub">(.*?)</span></span>', row).group(1)
-    assert sub.startswith(f'<span class="dl-k">결정</span> · <span class="num">#{iid}</span> · <span class="num">30분째</span>')
+    # 「전체」(쿠키 없음)면 꼬리 줄 맨 앞에 소속 이름이 선다 — 저장소 없이 만든 이슈라 「안 정함」(이슈 #20179 판 4 작업 6, 판단 60)
+    assert sub.startswith(f'<span class="dl-rp un">안 정함</span> · <span class="dl-k">결정</span> · <span class="num">#{iid}</span> · <span class="num">30분째</span>')
     assert sub.endswith("답은 다음 회차가 읽는다")
     assert 'aria-label="먼저 물은 결정 외 1건 — #' in row
     assert "답할 결정" in h and "<form" not in row
 
 
-def test_list_session_word_and_parked_fold(conn):
+def test_list_session_word_and_parked_rows(conn):
     iid = tracker.create(conn, "이어 발사 이슈", size="S")
     tracker.add_decision(conn, iid, title="열린 것", body="b", options=["가", "나"])
     conn.execute("UPDATE issue SET tags=? WHERE id=?", (tracker.WAIT_DECISION_TAG, iid))
@@ -78,11 +79,12 @@ def test_list_session_word_and_parked_fold(conn):
     conn.commit()
     h = dmod.render_page("tok", {})
     assert "답하면 세션이 이어 뜬다" in h
-    fold = h[h.index('<details class="dfr">'):]
+    at = h.index('<h3 class="meta dl-h">')          # 밀어 둔 소제목(3건까지는 접지 않는다, 이슈 #2309)
+    fold = h[at:]
     # 밀어 둔 줄은 그 밀어 둔 결정에서 카드를 편다(`#dec` 는 첫 열린 결정이다), 열쇠는 구역으로 가른다
     assert f'href="/issues/{pi}/talk#dec-{pd}"' in fold and '<span class="dl-ic mute">' in fold and ">snooze<" in fold
     assert f'data-key="park-{pi}"' in fold
-    assert h.index(f'href="/issues/{iid}/talk#dec"') < h.index('<details class="dfr">')
+    assert h.index(f'href="/issues/{iid}/talk#dec"') < at
 
 
 def test_list_issue_in_both_sections_keeps_distinct_keys(conn):
@@ -93,7 +95,7 @@ def test_list_issue_in_both_sections_keeps_distinct_keys(conn):
     tracker.defer_decision(conn, pd, True)
     conn.commit()
     h = dmod.render_page("tok", {})
-    head, fold = h.split('<details class="dfr">', 1)
+    head, fold = h.split('<h3 class="meta dl-h">', 1)
     assert f'data-key="dec-{iid}"' in head and f'href="/issues/{iid}/talk#dec"' in head
     assert f'data-key="park-{iid}"' in fold and f'href="/issues/{iid}/talk#dec-{pd}"' in fold
 

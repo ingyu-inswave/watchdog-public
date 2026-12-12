@@ -184,7 +184,7 @@ def _attach_records(phases, inp):
             ("리포트", inp.reports,
              lambda r: [[f"리포트 #{r['id']}", f"/issues/{inp.rnd.iid}/report/{r['id']}"]]),
             ("머지", inp.merges,
-             lambda m: [[f"머지 #{m['id']}", f"/merge?all=1#mq{m['id']}"], ["머지 로그", f"/merge/{m['id']}/gate"]])):
+             lambda m: [[f"머지 #{m['id']}", f"/merge?all=1&at={m['id']}#mq{m['id']}"], ["머지 로그", f"/merge/{m['id']}/gate"]])):
         tasks = [s for s in phases[stage] if s["kind"] == "task"]
         for r in rows:
             if tasks:
@@ -336,7 +336,8 @@ def _cost(inp):
             "cache_read": both("cache_read_tokens"),
             "new_input": both("input_tokens") + both("cache_creation_tokens"),
             "output": both("output_tokens"),
-            "age_min": _mins((inp.now - up).total_seconds()) if up else None}
+            "age_min": _mins((inp.now - up).total_seconds()) if up else None,
+            "basis": sl.cost_basis(m), "unpriced": sl._unpriced(m)}
 
 
 # ── 조립 ────────────────────────────────────────────────────────────────────
@@ -659,7 +660,29 @@ def _step_li(st, ctx):
             f'<div class="sl-sb"{"" if open_ else " hidden"}>{inner}</div></li>')
 
 
-def _summary(steps, rnd, cost_text):
+def _total_line(total, c):
+    """펼친 요약의 전 회차 합 줄(이슈 #20209) — 회차가 하나면 없다."""
+    if total is None or total.rounds <= 1:
+        return ""
+    here = f"{sl.money(c['usd'])}({sl.tok_text(c['total'])})" if c else sl.COST_PENDING
+    whole = sl.money(total.usd) + ("" if total.tokens is None else f"({sl.tok_text(total.tokens)})")
+    out = f"이번 회차 {here} · {total.rounds}회차 합 {whole}"
+    if total.pending:
+        out += f" · 집계 전 회차 {total.pending}개 빠짐"
+    line = f'<p class="sl-one">{ui.esc(out)}</p>'
+    if total.unpriced:
+        line += f'<p class="sl-dim">단가를 못 찾은 모델이 든 회차 {total.unpriced}개 — 합이 실제보다 적다</p>'
+    return line
+
+
+def _unpriced_line(c):
+    """이번 회차에 단가를 못 찾은 모델이 들었으면 한 줄(이슈 #20211) — 그 모델 몫이 0 으로 빠져 금액이 모자란다."""
+    if not c.get("unpriced"):
+        return ""
+    return '<p class="sl-dim">단가를 못 찾은 모델이 들어 이 금액은 실제보다 적다</p>'
+
+
+def _summary(steps, rnd, cost_text, total=None):
     w = steps.get("wait") or {}
     segs = "".join(f'<i class="{"m" if k == "m" else "w"}" style="flex:{max(0.0, float(f)):.4f}"></i>'
                    for k, f in (w.get("segs") or []))
@@ -667,15 +690,15 @@ def _summary(steps, rnd, cost_text):
     money = ""
     if c:
         def tok(n):
-            n = int(n or 0)
-            return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}K" if n >= 1e3 else str(n)
+            return sl.tok_text(n or 0)
         age = f" · {c['age_min']}분 전 기준" if c.get("age_min") is not None else ""
         money = (f'<p class="sl-one">총 토큰 {tok(c["total"])} · 캐시 읽기 {tok(c["cache_read"])}'
                  f' · 새 입력 {tok(c["new_input"])} · 출력 {tok(c["output"])}</p>'
                  f'<p class="sl-one">본 세션 {sl.money(c["main_usd"])} · 하위 에이전트 {int(c["sub_n"])}개'
-                 f' {sl.money(c["sub_usd"])}</p><p class="sl-dim">API 단가 환산{age}</p>')
+                 f' {sl.money(c["sub_usd"])}</p>{_total_line(total, c)}'
+                 f'{_unpriced_line(c)}<p class="sl-dim">{ui.esc(c.get("basis") or sl.COST_BASIS)}{age}</p>')
     else:
-        money = f'<p class="sl-dim">{ui.esc(sl.COST_PENDING_TITLE)}</p>'
+        money = f'<p class="sl-dim">{ui.esc(sl.COST_PENDING_TITLE)}</p>{_total_line(total, c)}'
     run = sl.run_text(w.get("run_min") or 0, False)
     cost_text = cost_text or sl.money(c["usd"] if c else None)
     cost = (f'<span title="{ui.esc(sl.COST_PENDING_TITLE)}">{ui.esc(cost_text)}</span>'
@@ -697,7 +720,7 @@ def _free_decided(free):
 
 
 def render_steps(steps, rnd, *, token, rounds, watch="", relaunch=False, quiet=False,
-                 open_step=None, cost_text=None):
+                 open_step=None, cost_text=None, cost_total=None):
     """회차 하나의 펼친 조각(spec 4.4) — 지난 회차 줄 · 알림 · 띄우기 · 큰 단계와 단계 줄 ·
     세션이 정한 것 · 단계를 모르는 결정·카드 · 관전 링크 · 요약.
     watch: 관전 주소 — 호출부가 브랜치 바로가기 묶음(`links.branch_entries`)에서 얻는다(이슈 #1119). 비면 링크가 없다."""
@@ -730,4 +753,4 @@ def render_steps(steps, rnd, *, token, rounds, watch="", relaunch=False, quiet=F
                  + "".join(_step_li(st, ctx) for st in un) + "</ul></details>")
     if quiet and watch:
         html += f'<p class="sl-lk"><a href="{ui.addr(ui.esc(watch))}">{ui.esc(links.WATCH_LABEL)} ▸</a></p>'
-    return html + _summary(steps, rnd, cost_text)
+    return html + _summary(steps, rnd, cost_text, cost_total)

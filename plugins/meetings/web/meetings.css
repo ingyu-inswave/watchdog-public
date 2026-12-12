@@ -9,11 +9,11 @@
 .mt-head .mt-done,.mt-acts .mt-done,.mt-tools .mt-done,.mt-row .mt-done{color:var(--ok)}
 
 /* ── 도구 줄 ── 차례 · 거르기 칸 · 오른쪽 끝에 총수와 STT 업로드 */
-.mt-n{flex:none;margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
-.mt-up{flex:none;margin-left:8px;display:inline-flex;align-items:center;gap:4px;min-height:32px;font-size:14px;text-decoration:none}
-.mt-up .msr{font-size:18px}
+.mt-n{flex:none;margin-left:auto;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.mt-up{flex:none;margin-left:8px;display:inline-flex;align-items:center;gap:4px;min-height:32px;font-size:calc(14px * var(--uz, 1));text-decoration:none}
+.mt-up .msr{font-size:calc(18px * var(--uz, 1))}
 .mt-up:hover{text-decoration:underline}
-.mt-x{flex:none;display:inline-flex;align-items:center;min-height:32px;font-size:14px}
+.mt-x{flex:none;display:inline-flex;align-items:center;min-height:32px;font-size:calc(14px * var(--uz, 1))}
 @media (pointer:coarse){.mt-up,.mt-x{min-height:44px}}
 /* 셸이 거르기 칸을 한 줄 전부로 벌리는 폭 — 칸을 둘째 줄로 내려 첫 줄에 차례와 총수가 함께 선다 */
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){.mt-bar>.fbox{order:1}}
@@ -55,9 +55,9 @@
 .mt-head{display:flex;align-items:center;gap:16px;margin-bottom:16px;padding:12px 16px}
 .mt-head>div{flex:1;min-width:0}
 .mt-head>form{flex:none;margin:0}
-.mt-t{margin:0;font-size:16px;font-weight:600;line-height:1.5;word-break:keep-all}
-.mt-tail{margin:4px 0 0;font-size:12px;line-height:1.5;color:var(--muted);word-break:keep-all}
-.mt-tail .msr{font-size:16px;vertical-align:-3px}
+.mt-t{margin:0;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5;word-break:keep-all}
+.mt-tail{margin:4px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);word-break:keep-all}
+.mt-tail .msr{font-size:calc(16px * var(--uz, 1));vertical-align:-3px}
 .mt-tail>span:first-child{font-weight:600}
 .mt-tail .ts{border-bottom:0}
 
@@ -66,29 +66,29 @@
 @media (min-width:1180px) and (pointer:fine){.mt-two{grid-template-columns:minmax(0,1fr) 340px}}
 .mt-sum~*{align-self:start;min-width:0;margin:0;word-break:keep-all}   /* 액션 폼, 액션 없음 카드, DB 실패 상자 — 요약만큼 늘어나지 않는다 */
 .mt-sum{margin:0;padding:8px 16px}
-.mt-sum>.md{display:flow-root;font-size:14px;line-height:1.6;word-break:keep-all;overflow:hidden}
+.mt-sum>.md{display:flow-root;font-size:calc(14px * var(--uz, 1));line-height:1.6;word-break:keep-all;overflow:hidden}
 /* 폰에서 긴 요약을 접었을 때만 서는 단추(web/meetings.js) — 카드 아래 가장자리까지 채운다 */
 .mt-rest{display:flex;align-items:center;justify-content:center;width:calc(100% + 32px);min-height:44px;margin:8px -16px -8px;padding:8px 16px;
-  border:0;border-top:1px solid var(--border);background:none;color:var(--accent);font-size:14px;font-weight:600;line-height:1.5;cursor:pointer}
+  border:0;border-top:1px solid var(--border);background:none;color:var(--accent);font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;cursor:pointer}
 .mt-rest[hidden]{display:none}
 
 /* ── 한 건: 액션 아이템 ── 고르는 동안 뜻을 읽게 제목은 두 줄까지 */
 .mt-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;padding:0 16px 8px}
-.mt-h h2{margin:0;font-size:14px;font-weight:600;line-height:1.5}
-.mt-h>span{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mt-h h2{margin:0;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5}
+.mt-h>span{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
 .mt-acts{margin:0;padding:0;border-radius:8px;box-shadow:none;overflow:hidden}
 .mt-act{position:relative;gap:12px;min-height:64px;padding:8px 16px;border-top:0}
 .mt-act::after{content:"";position:absolute;left:48px;right:0;bottom:0;border-bottom:1px solid var(--border)}
 .mt-act:last-child::after{display:none}
 .mt-act input[type=checkbox]{width:20px;height:20px}
 .mt-act>.mt-done{flex:none;width:20px;height:20px}
-.mt-act>.mt-done .msr{font-size:20px;vertical-align:top}
-.mt-act .row-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;line-height:1.5;word-break:keep-all}
+.mt-act>.mt-done .msr{font-size:calc(20px * var(--uz, 1));vertical-align:top}
+.mt-act .row-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all}
 .mt-act .row-detail{line-height:1.5}
-.mt-more>summary{display:flex;align-items:center;min-height:48px;padding:0 16px;color:var(--muted);font-size:14px;cursor:pointer;list-style:none}
+.mt-more>summary{display:flex;align-items:center;min-height:48px;padding:0 16px;color:var(--muted);font-size:calc(14px * var(--uz, 1));cursor:pointer;list-style:none}
 .mt-more>summary::-webkit-details-marker{display:none}
 /* 접이 표식은 셸의 한 벌(`expand_more`)을 쓰되 체크 칸 자리에 세운다 */
-.mt-more>summary::before{content:"expand_more";width:32px;font:normal 20px/1 'Material Symbols Rounded'}
+.mt-more>summary::before{content:"expand_more";width:calc(32px * var(--uz, 1));font:normal calc(20px * var(--uz, 1))/1 'Material Symbols Rounded'}
 .mt-more[open]>summary::before{content:"expand_less"}
 .mt-mp,.mt-more:not([open]) .mt-mo,.mt-more[open] .mt-mw{display:none}
 .mt-pmore{display:none}
@@ -97,19 +97,19 @@
 .mt-take .btn{border:1px solid transparent}
 .mt-take .btn.ghost{border-color:var(--control-border)}
 .mt-take .btn[disabled]{background:var(--surface-2);color:var(--muted);border-color:var(--border);opacity:1;filter:none}
-.mt-hint{margin:8px 0 0;font-size:12px;line-height:1.5;color:var(--muted)}
+.mt-hint{margin:8px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
 .mt-take:has(input[name=pick]:checked) .mt-hint{display:none}
 
 /* ── 한 건: 손질 ── 접힌 한 줄. 편 안은 줄 하나가 한 동작이고 펴지는 줄에만 오른쪽에 접이 표식이 선다.
    `details` 를 붙이는 까닭은 셸의 `details.card>summary`·`details.fold-inline>summary` 와 특이도를 맞추려는 것이다 */
 .mt-tools{padding:0;margin-bottom:16px}
-details.mt-tools>summary{min-height:48px;padding:0 16px;gap:12px;font-size:14px;font-weight:400;color:var(--muted)}
-details.mt-tools>summary::after{order:-1;margin:0;width:20px;font-size:20px}
+details.mt-tools>summary{min-height:48px;padding:0 16px;gap:12px;font-size:calc(14px * var(--uz, 1));font-weight:400;color:var(--muted)}
+details.mt-tools>summary::after{order:-1;margin:0;width:calc(20px * var(--uz, 1));font-size:calc(20px * var(--uz, 1))}
 .mt-tool{margin:0;border-top:1px solid var(--border);scroll-margin-top:8px}
 details.mt-tool>summary,.mt-tool>button,.mt-note{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:48px;padding:8px 16px;
-  border:0;background:none;color:var(--text);font-size:14px;font-weight:400;line-height:1.5;text-align:left;cursor:pointer}
+  border:0;background:none;color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:400;line-height:1.5;text-align:left;cursor:pointer}
 .mt-note{border-top:1px solid var(--border);color:var(--muted);cursor:default}
-.mt-tool>summary>.msr,.mt-tool>button>.msr,.mt-note>.msr{flex:none;font-size:20px}
+.mt-tool>summary>.msr,.mt-tool>button>.msr,.mt-note>.msr{flex:none;font-size:calc(20px * var(--uz, 1))}
 .mt-tool>summary>span:last-child{flex:1;min-width:0}
 .mt-tool.mt-del>button{color:var(--danger)}
 .mt-tool .ts{border-bottom:0}
@@ -123,7 +123,7 @@ details.mt-tool>summary,.mt-tool>button,.mt-note{display:flex;align-items:center
 @media (hover:hover){.mt-tools>summary:hover,.mt-tool>summary:hover,.mt-tool>button:hover,.mt-more>summary:hover{background:var(--surface-2)}}
 .mt-tools summary:focus-visible,.mt-tool>button:focus-visible,.mt-more>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .mt-raw{padding:0 16px}
-details.mt-raw>summary{min-height:48px;padding:0;font-size:14px;font-weight:400;color:var(--muted)}
+details.mt-raw>summary{min-height:48px;padding:0;font-size:calc(14px * var(--uz, 1));font-weight:400;color:var(--muted)}
 .mt-raw>.meta{margin:0 0 8px}
 
 @media (max-width:1179px) and (pointer:coarse){

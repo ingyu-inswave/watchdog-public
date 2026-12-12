@@ -196,13 +196,13 @@ def test_push_resume_turns_off_after_consecutive_failures(conn, tmp_path, monkey
                     dedup=f"preflight_block:{i}:{tracker._now()[:10]}", dedup_sent_only=True)
         return "launch-blocked: 프리플라이트 실패 — 경로 없음 (자원 복구 후 발사는 관제소에서)"
     monkeypatch.setattr(issues, "_auto_launch", blocked)
-    iid = tracker.create(conn, "push 대기", owner="claude", tags="wait:push", size="M")
+    iid = tracker.create(conn, "push 대기", owner="claude", tags="wait:push,repo:edge", size="M")
     batch.resume_on_push(tip="t0")                                  # 기준선
     for k in range(1, batch.PUSH_FAIL_OFF):
         batch.resume_on_push(tip=f"t{k}")
-        assert tracker.get(conn, iid)["tags"] == "wait:push"        # 아직 끄지 않는다
+        assert tracker.get(conn, iid)["tags"] == "wait:push,repo:edge"        # 아직 끄지 않는다
     _, summary = batch.resume_on_push(tip="tN")
-    assert tracker.get(conn, iid)["tags"] == ""                     # 예약을 껐다
+    assert tracker.get(conn, iid)["tags"] == "repo:edge"                     # 예약을 껐다
     assert "예약 끔" in summary
     logs = [e["text"] for e in tracker.logs(conn, iid)]
     assert any(t.startswith("[push 재개 끔]") for t in logs)

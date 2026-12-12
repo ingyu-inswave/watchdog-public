@@ -21,6 +21,7 @@ import re
 
 import reserve
 import tracker
+import workspan
 
 # 거절문에 싣는 열린 요건 수 — 한 줄 거절문이 화면 한 장을 먹으면 읽히지 않는다.
 OPEN_LIMIT = 15
@@ -371,6 +372,18 @@ LINE_CHARS = 140
 PERSON_ANSWERED_BY = ("user", "user-via-session")
 
 
+def _works(conn, kids):
+    """달린 이슈 목록의 일 요약 — 닫힌 이슈가 하나라도 있을 때만 `workspan.index` 를 한 번 읽는다(행마다 읽지 않는다)."""
+    return workspan.safe_index(conn) if any(k["state"] == "done" for k in kids) else {}
+
+
+def _word(works, k):
+    """달린 이슈의 상태 낱말 — 닫혔는데 일이 안 끝난 처음 이슈는 「완료」 대신 「닫힘 · 일 아직」(이슈 #20134 판단 44·50), 그 밖은 `reserve.state_word`.
+    `works` 는 `_works` 의 값이다."""
+    return (workspan.pill_word(works.get(k["id"]), k["id"]) if k["state"] == "done" and works.get(k["id"]) else None) \
+        or reserve.state_word(k)
+
+
 def _one_line(text, limit=LINE_CHARS):
     text = " ".join((text or "").split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
@@ -393,8 +406,9 @@ def digest(conn, req_id):
     verdicts = tracker.latest_verdicts_map(conn, [k["id"] for k in kids])
     if kids:
         out.append("")
+    works = _works(conn, kids)
     for k in kids:
-        out.append(f"#{k['id']} {_one_line(k['title'])} [{reserve.state_word(k)}]")
+        out.append(f"#{k['id']} {_one_line(k['title'])} [{_word(works, k)}]")
         if (verdicts.get(k["id"]) or "").strip():
             out.append(f"  리포트: {_one_line(verdicts[k['id']])}")
         for d in tracker.decisions(conn, k["id"], state="answered"):
@@ -697,8 +711,10 @@ def card_data(conn, iid):
     req = row if row["is_req"] else tracker.get(conn, rid)
     if req is None:
         return None
-    kids = [{"id": r["id"], "title": r["title"], "status": r["state"], "word": reserve.state_word(r)} for r in conn.execute(
-        "SELECT id, title, state, body, resv_at FROM issue_task WHERE req_id=? ORDER BY id LIMIT ?", (rid, CARD_ROWS))]
+    kid_rows = list(conn.execute(
+        "SELECT id, title, state, body, resv_at FROM issue_task WHERE req_id=? ORDER BY id LIMIT ?", (rid, CARD_ROWS)))
+    works = _works(conn, kid_rows)
+    kids = [{"id": r["id"], "title": r["title"], "status": r["state"], "word": _word(works, r)} for r in kid_rows]
     reports = list(conn.execute(
         "SELECT r.id, r.issue_id, r.title, r.created, r.no_change_reason FROM issue_report r"
         " JOIN issue_task i ON i.id=r.issue_id"

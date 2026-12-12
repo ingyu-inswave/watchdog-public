@@ -203,6 +203,8 @@
   /* 판 키 — 문서 잡기 단계에서 받고 처리하면 막는다(keys.js 는 defaultPrevented 를 보고 비킨다). 포커스가 행·판 안·body 일 때만 */
   document.addEventListener('keydown', function(e){
     if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    /* `g` 다음 글자는 화면 이동 몫이다(body.hk-g, 이슈 #20292 가3) — 여기서 먹으면 `g 9`·`g j` 같은 이동이 깨진다 */
+    if (document.body.classList.contains('hk-g')) return;
     var t = e.target;
     if ((t && t.closest && t.closest(EDIT)) || modal()) return;
     var body = !t || t === document.body || t === document.documentElement;

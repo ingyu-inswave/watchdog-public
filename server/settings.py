@@ -9,7 +9,7 @@
 | `team.label` | 글, 기본 「팀」 | 포털 머리와 콘솔의 「팀」 표시 |
 | `team.version_lag` | 정수 0~20, 기본 2 | 판 비교의 허용 폭 L(판 D) |
 | `team.console_keeper` | 사람 아이디, 기본 빈 글(정하지 않음) | 콘솔의 「화면 보내기」(`screensend.keeper`, 이슈 #20110) |
-| `relay.enabled` | 참거짓, 기본 거짓 | 사외 길 전체 스위치(판 F) |
+| `relay.enabled` | 참거짓, 기본 거짓 | 「도메인으로 열기」 전체 스위치(판 F) |
 
 값은 `setting` 표에 글로 둔다 — 정수는 십진 글, 참거짓은 `1`·`0`. 저장된 값이 꼴 밖이면(손으로 고친 DB 등) 읽기는
 기본값이다. 쓰기(`put`)는 부르는 쪽의 `tx()` 안에서 값 검사 → `setting` 쓰기 → 일지 `setting` `upsert` 한 행이다.
@@ -44,8 +44,8 @@ KEYS = (
     Key("team.console_keeper", "person", "", "관제소 담당자",
         "팀원이 「화면 보내기」로 보낸 관제소 개선 요청을 맡는 사람이다. 켜진 사람 가운데 고르고, 비워 두면 팀원의 창에 담당자가 서지 않는다.",
         max_len=39, allow_empty=True),
-    Key("relay.enabled", "bool", False, "사외 길",
-        "사외에서 사람 콘솔로 닿는 길 전체를 켜고 끈다."),
+    Key("relay.enabled", "bool", False, "도메인으로 열기",
+        "팀원이 자기 콘솔을 팀 서버의 도메인 주소로 여는 기능을 팀 전체에서 켜고 끈다."),
 )
 BY_KEY = {k.key: k for k in KEYS}
 

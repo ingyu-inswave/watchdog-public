@@ -306,7 +306,11 @@ def inject_shim(html, cfg):
     앞이다. `<head>` 태그가 없는 문서도 같다(머리는 `<body` 까지). JSON 의 `<`·`>`·`&` 는 유니코드 이스케이프 — 값 속 `</script>` 가 태그를 닫지 못한다."""
     data = (json.dumps(cfg, ensure_ascii=True, separators=(",", ":"))
             .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
-    tag = f"<script>window.__SHOW__={data};</script><script>{ui.SHOWSHIM_JS}</script>".encode("utf-8")
+    return inject_tag(html, f"<script>window.__SHOW__={data};</script><script>{ui.SHOWSHIM_JS}</script>".encode("utf-8"))
+
+
+def inject_tag(html, tag):
+    """`tag`(바이트)를 `inject_shim` 과 같은 자리에 끼운다 — 폴더·파일 등록의 저장소 대역(`showroute`, 이슈 #20166)도 쓴다."""
     m = _HEAD_RE.search(html) or _HTML_RE.search(html) or _DOCTYPE_RE.search(html)
     at = m.end() if m else 0
     if m:

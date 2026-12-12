@@ -77,7 +77,7 @@
       var skip = opt.skip == null ? '.markui,div.ss,.ss-view,.ss-toast,.hkpromo' : opt.skip;      /* 맨 `.ss` 는 코드 색칠의 `span.ss` 까지 뺀다. `.hkpromo` 는 찍기 단추를 누른 탓에 뜬 익히기 알림 */
       var doc = document.implementation.createHTMLDocument('');          /* 죽은 문서 — 복제한 그림·영상이 다시 받지 않는다 */
       var masked = 0, inAddr = false, asked = [], seen = new Set();
-      new URLSearchParams(location.search).forEach(function(v, k){ if (v.trim() && k !== 'wdslot' && k !== 'desk') asked.push(v.trim()); });
+      new URLSearchParams(location.search).forEach(function(v, k){ if (v.trim() && k !== 'wdslot' && k !== 'desk' && k !== 'wdstage' && k !== 'stage') asked.push(v.trim()); });
 
       /* 스타일 — 미디어 조건은 지금 화면에서 판정한다(pointer·hover·prefers-* 는 그림 안에서 안 맞는다). 글꼴은 쓰인 것만 싣는다 */
       var live = {}, css = [], wait = [], names = {}, inner = {}, vals = [], lost = [], sels = ['[style*="position"]', 'dialog[open]', '[popover]'];
@@ -318,7 +318,7 @@
           c = swap(n, cs, 'div');
           if (tag === 'IFRAME') {
             put(c, 'background:var(--surface-2);color:var(--muted)');
-            d = c.appendChild(doc.createElement('div')); d.textContent = NOTE; put(d, 'padding:8px;font-size:12px;line-height:16px');
+            d = c.appendChild(doc.createElement('div')); d.textContent = NOTE; put(d, 'padding:8px;font-size:calc(12px * var(--uz, 1));line-height:calc(16px * var(--uz, 1))');
           }
           return c;
         }
@@ -344,9 +344,10 @@
       }
 
       var hs = getComputedStyle(H), bs = getComputedStyle(B), top = walk(H, { display: 'block', whole: false, clip: [0, 0, vw, vh] });
-      /* 문서 뿌리 노릇 — 접힘 막기, 굴린 만큼 당기기, 화면으로 넘어갔던 overflow 되돌리기, 밝고 어두움 못 박기 */
+      /* 문서 뿌리 노릇 — 접힘 막기, 굴린 만큼 당기기, 화면으로 넘어갔던 overflow 되돌리기, 밝고 어두움 못 박기
+         (밝고 어두움은 뿌리 `data-scheme` 이 정한다 — 셸 CSS 가 그 값(없으면 OS 어두움 폴백)으로 `color-scheme` 을 하나로 박으니 셸 화면에서 둘 다 남는 것은 속성 없는 밝은 창뿐이다, 이슈 #20317) */
       put(top, 'display:flow-root!important;position:relative!important;width:' + cw + 'px!important;margin:' + -scrollY + 'px 0 0 ' + -scrollX + 'px!important;overflow:visible!important;color-scheme:'
-        + (/light/.test(hs.colorScheme) && /dark/.test(hs.colorScheme) ? (media('(prefers-color-scheme:dark)').matches ? 'dark' : 'light') : hs.colorScheme));
+        + (/light/.test(hs.colorScheme) && /dark/.test(hs.colorScheme) ? (H.getAttribute('data-scheme') === 'dark' ? 'dark' : 'light') : hs.colorScheme));
       if (hs.overflowX === 'visible' && hs.overflowY === 'visible') put(top.querySelector('body'), 'overflow:visible!important');
       var back = /^(transparent|rgba\(0, 0, 0, 0\))$/.test(hs.backgroundColor) ? bs.backgroundColor : hs.backgroundColor;
 

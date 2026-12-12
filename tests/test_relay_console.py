@@ -479,11 +479,12 @@ def _snap():
             "checks": [{"name": "disk", "ok": True, "severity": "info", "detail": "42%"}]}
 
 
-def test_dashboard_shows_track_summary_with_cost():
+def test_dashboard_shows_track_summary_without_cost():
+    """누적 비용은 `/relay` 화면의 값이다 — 현황 relay 행에서는 걷었다(이슈 #20163 시안 3회차)."""
     rows = [{"name": "nightly", "running": True, "turn": 7, "cost_usd": 8.42},
             {"name": "smoke", "running": False, "pending": False, "cost_usd": 3.1495}]
     out = console.render_dashboard(_snap(), rows, None)
-    assert "nightly" in out and "11.5695" in out
+    assert "트랙 2(nightly)" in out and "11.5695" not in out
 
 
 def test_dashboard_flags_waiting_track():
@@ -864,7 +865,7 @@ def test_the_same_requests_reach_dispatch_without_the_guest_header(relay_srv, pa
     """위 시험의 짝 — 손님 머리만 떼면 `/show` 행이 실제로 답한다. 이 대역이 안 서면 위 시험은 아무것도 재지 않는다."""
     owner = {k: v for k, v in GUEST_HDRS.items() if k != relayproto.H_GUEST}
     assert _relay(relay_srv, "GET", "/show", owner, origin=ORIGIN)[::2] == (200, b"list")
-    assert _relay(relay_srv, "POST", "/show", owner, b"a=1", origin=ORIGIN)[::2] == (200, b"list")
+    assert _relay(relay_srv, "POST", "/show", {}, b"a=1", origin=ORIGIN)[::2] == (200, b"list")       # 표로 온 POST 는 아래 시험이 잰다
     assert past_gate.count("route /show") == 2
     assert {"_forward_sealed", "parse_post_length", "_relay_unrewrite_body"} <= set(past_gate)
     # 사내 요청은 손님 머리를 꾸며 실어도 손님이 아니다
@@ -872,6 +873,16 @@ def test_the_same_requests_reach_dispatch_without_the_guest_header(relay_srv, pa
     with LiveConsole() as lc:
         assert _inside(lc, "/show", {relayproto.H_GUEST: "1"})[::2] == (200, b"list")
     assert "route /show" in past_gate
+
+
+def test_ticket_post_outside_show_key_is_refused_even_for_the_owner(relay_srv, past_gate, monkeypatch):
+    """주인의 표로 온 `POST` 도 `/show/<열쇠>/…` 밖이면 라우트에 닿지 않는다 — 맞는 쓰기 토큰을 실어도 같다."""
+    monkeypatch.setattr(console, "_read_token", lambda: "s3cr3t-write-token")
+    hdrs = {relayproto.H_TICKET: TICKET, "X-Watchdog-Token": "s3cr3t-write-token", "Content-Type": "application/x-www-form-urlencoded"}
+    for path in ("/show", "/repos/add", "/api/repos/enable", "/issues/1/log", "/op", "/no-such"):
+        assert _relay(relay_srv, "POST", path, hdrs, b"token=s3cr3t-write-token", origin=ORIGIN)[::2] == (404, b""), path
+    assert past_gate == []
+    assert _relay(relay_srv, "POST", f"/show/{GUEST_KEY}/a", hdrs, b"a=1", origin=ORIGIN)[2].decode("utf-8") == "처리기"
 
 
 def test_guest_show_key_goes_to_the_show_handler_and_nowhere_else(relay_srv, past_gate):

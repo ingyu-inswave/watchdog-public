@@ -1401,7 +1401,7 @@ class ConsoleGuard(unittest.TestCase):
         self.assertFalse(relay.guard_permit("aaaaaaaa", run=slow)[0])
 
     def test_guard_permit_with_a_ledger_needs_the_prompt_and_the_folder(self):
-        """상시 비서(이슈 #20111) — 발사문과 폴더는 관제소가 준다. `--ledger` 를 모르는 옛 관제소는 허가만 주므로 거절로 친다
+        """조수(이슈 #20111) — 발사문과 폴더는 관제소가 준다. `--ledger` 를 모르는 옛 관제소는 허가만 주므로 거절로 친다
         (빈 발사문으로 띄우지 않는다)."""
         base = {"ok": True, "msg": "ok", "issues": [7], "team": False}
         calls = []
@@ -1421,21 +1421,20 @@ class ConsoleGuard(unittest.TestCase):
             self.assertIn("발사문", why)
             self.assertEqual(seen, NOT_ASKED)
 
-    def test_console_relay_passes_the_prompt_through_a_private_file(self):
+    def test_console_relay_sends_the_new_id_and_stop(self):
         seen = []
 
         def run(argv, **kw):
-            path = argv[argv.index("--prompt-file") + 1]
-            seen.append((argv, oct(os.stat(path).st_mode & 0o777), open(path, encoding="utf-8").read()))
-            return _Done(0, "발사    queued #3\n\n원장    y\n")
-        ok, lines = relay.console_relay(7, "aaaaaaaa", run=run, cwd="/w", prompt="둘째\n줄", name="판 3", stop=True)
-        self.assertEqual((ok, lines), (True, ["발사    queued #3", "원장    y"]))
-        [(argv, mode, text)] = seen
+            seen.append(argv)
+            return _Done(0, "발사    beef0000\n\n원장    y\n")
+        ok, lines = relay.console_relay(7, "aaaaaaaa", run=run, old_sid="s1", new_id="beef0000", stop=True)
+        self.assertEqual((ok, lines), (True, ["발사    beef0000", "원장    y"]))
+        [argv] = seen
         self.assertEqual(argv[:6], [relay.GUARD_CLI, "relay", "7", "--old-id8", "aaaaaaaa", "--delay"])
-        self.assertEqual((mode, text), ("0o600", "둘째\n줄"))
-        self.assertFalse(os.path.exists(argv[argv.index("--prompt-file") + 1]))
+        self.assertEqual(argv[argv.index("--new-id8") + 1], "beef0000")
+        self.assertEqual(argv[argv.index("--old-sid") + 1], "s1")
         self.assertIn("--stop", argv)
-        self.assertNotIn("--new-id8", argv)
+        self.assertNotIn("--prompt-file", argv)              # 팀 모드 갈래(프롬프트를 실어 부르기)는 걷었다
         ok, why = relay.console_relay(0, "aaaaaaaa", run=lambda *a, **k: _Done(1, "refused: x\n"), new_id="beef0000")
         self.assertEqual((ok, why), (False, "refused: x"))
 
@@ -1507,14 +1506,14 @@ class MainGuard(unittest.TestCase):
         self.assertIn("정지    옛 세션 abcd1234 을 120초 뒤 자동 정지\n", out)
         self.assertIn(" lease=lease: 1건 ", m["log"].call_args[0][0])
 
-    LEDGER_OK = (True, "ok: 묶인 이슈 1건", {"asked": True, "issues": [7], "team": False, "prompt": "비서 발사문", "cwd": "/w/repo"})
+    LEDGER_OK = (True, "ok: 묶인 이슈 1건", {"asked": True, "issues": [7], "team": False, "prompt": "조수 발사문", "cwd": "/w/repo"})
 
     def _ledger(self, *extra, **kw):
         """`--ledger 7` — 저장소도 HANDOFF.md 도 없는 폴더에서 부른다."""
         with tempfile.TemporaryDirectory() as d, \
              mock.patch.object(relay, "ensure_exclude") as excl, \
              mock.patch.object(relay, "handoff_gate", side_effect=AssertionError("HANDOFF.md 를 보지 않는다")):
-            got = self._main(d, "--ledger", "7", *extra, **{"permit": self.LEDGER_OK, "old_name": "#7 1회 [상시 비서] 관제소", **kw})
+            got = self._main(d, "--ledger", "7", *extra, **{"permit": self.LEDGER_OK, "old_name": "#7 1회 [조수] 관제소", **kw})
         excl.assert_not_called()
         return got
 
@@ -1526,8 +1525,8 @@ class MainGuard(unittest.TestCase):
         self.assertEqual([c[0] for c in m["order"].mock_calls], ["permit", "launch", "record"])
         m["permit"].assert_called_once_with("abcd1234", ledger=7)
         argv, cwd = m["launch"].call_args[0]
-        self.assertEqual((argv[-1], cwd), ("비서 발사문", "/w/repo"))
-        self.assertEqual(argv[argv.index("--name") + 1], "#7 2회 [상시 비서] 관제소")
+        self.assertEqual((argv[-1], cwd), ("조수 발사문", "/w/repo"))
+        self.assertEqual(argv[argv.index("--name") + 1], "#7 2회 [조수] 관제소")
         args, kw = m["record"].call_args
         self.assertEqual((args, kw["new_id"], kw["stop"]), ((7, "abcd1234"), "beef0000", True))
         self.assertIn("살려 둠    켬\n남은 글    2건 — 새 세대에 넘겨라\n정지    ", out)
@@ -1535,12 +1534,12 @@ class MainGuard(unittest.TestCase):
 
     def test_ledger_relay_renames_without_losing_the_prompt(self):
         """잡 기록이 없거나 손 이름이면 허가 뒤에 관제소 이름으로 다시 짓는다 — 발사문과 폴더는 그대로다."""
-        facts = dict(title="t", pos=None, root=7, next_name="#7 4회 상시 비서", pan=None)
+        facts = dict(title="t", pos=None, root=7, next_name="#7 4회 조수", pan=None)
         for old_name in ("", "손 이름"):
             rc, out, err, m = self._ledger(old_name=old_name, facts=facts)
             self.assertEqual(rc, 0, err)
             argv, cwd = m["launch"].call_args[0]
-            self.assertEqual((argv[argv.index("--name") + 1], argv[-1], cwd), ("#7 4회 상시 비서", "비서 발사문", "/w/repo"))
+            self.assertEqual((argv[argv.index("--name") + 1], argv[-1], cwd), ("#7 4회 조수", "조수 발사문", "/w/repo"))
 
     def test_ledger_relay_launches_nothing_when_refused(self):
         rc, out, err, m = self._ledger(permit=(False, "refused: #7 원장부터 갱신하라", NOT_ASKED))

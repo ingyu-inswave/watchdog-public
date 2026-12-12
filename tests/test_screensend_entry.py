@@ -32,7 +32,7 @@ def test_head_has_one_visible_button_and_hidden_mark_toggle(monkeypatch):
     monkeypatch.setattr(ui, "_page_token", lambda: "tok-1")
     html = ui.page("t", "<p>b</p>")
     (send,), (mark,) = _SEND.findall(html), _MARK.findall(html)
-    assert ' data-ss-open' in send and ' aria-label="화면 보내기"' in send and ui.icon("photo_camera") in send
+    assert ' data-ss-open' in send and ' aria-label="화면 보내기"' in send and ui.icon("screenshot_monitor") in send
     assert 'title="화면 보내기 (p) · 화면 마킹 (m)"' in send and "aria-pressed" not in send
     # 화면 마킹 토글은 감춘 채 남는다 — mark.js 가 이것으로 서고 keys.js·screensend.js 가 토큰을 여기서 읽는다
     head = mark[:mark.index(">")]
@@ -60,14 +60,14 @@ def test_dial_order():
     order = re.findall(r'새 이슈|인박스에 던지기|화면 보내기|class="fabsep"|맨위로', dial)
     assert order == ["새 이슈", "인박스에 던지기", "화면 보내기", 'class="fabsep"', "맨위로"]
     b = re.search(r'<button type="button" class="fabact" data-ss-open="\.topsend">.*?</button>', dial, re.S).group(0)
-    assert ui.icon("photo_camera") in b and "<kbd>p</kbd>" in b
+    assert ui.icon("screenshot_monitor") in b and "<kbd>p</kbd>" in b
 
 
 def test_key_table_lists_p_where_the_button_is():
-    (r,) = [r for r in keytable.ROWS if r.keys == ("p",)]
+    (r,) = [r for r in keytable.ROWS if r.keys == ("p",) and not r.by]   # 성능 탭 그래프 줄(#20163)·Git 작업대 Push(#20292)는 화면 줄(`by`)이라 따로
     assert (r.grp, r.d, r.when) == ("어디서나", "화면 보내기", ".topsend:not([data-nokey])")
     acts = {a[0]: a[1] for a in keytable.ACTS}
-    assert acts[".topmark"] == acts[".topsend[aria-pressed]"] == "m" and acts[".topsend:not([aria-pressed]):not([data-nokey])"] == "p"
+    assert acts[".topmark:not([data-nokey])"] == acts["body:not(:has(.topmark[data-nokey])) .topsend[aria-pressed]"] == "m" and acts[".topsend:not([aria-pressed]):not([data-nokey])"] == "p"
 
 
 def test_float_window_has_no_screen_send():
@@ -79,12 +79,12 @@ def test_float_window_has_no_screen_send():
 
 
 def test_talk_surface_entries_and_saved_drawer_order():
-    assert talkdrawer.TILES[-1] == "screen"
-    assert talkdrawer.order(["last", "pic"], talkdrawer.TILES)[-1] == "screen"          # 차례를 저장해 둔 사람에게도 끝에 보인다
+    assert talkdrawer.TILES[-2:] == ("screen", "when")                                  # 끝은 「보내는 때」(#20289 판 2), 그 앞이 화면 보내기
+    assert talkdrawer.order(["last", "pic"], talkdrawer.TILES)[-2:] == ["screen", "when"]  # 차례를 저장해 둔 사람에게도 끝에 보인다
     h = talkview._drawer_html(7, None, "", saved=["last"], mine=1)
     tiles = re.findall(r' data-d="([a-z]+)"', h)
-    assert tiles[-2:] == ["screen", "edit"]
-    assert f'data-d="screen" data-ss-open=".tk-plus">{ui.icon("photo_camera")}<span>화면 보내기</span>' in h
+    assert tiles[-3:] == ["screen", "when", "edit"]
+    assert f'data-d="screen" data-ss-open=".tk-plus">{ui.icon("screenshot_monitor")}<span>화면 보내기</span>' in h
     facts = {"pinned": False, "coord": False, "pm": "", "pe": "", "dm": "", "de": "", "rounds": 2}
     m = talkview._menu_html(7, None, token="t", facts=facts)
     names = re.findall(r'<span class="l">([^<]+)</span>', m)
@@ -171,7 +171,9 @@ S.mkey = async () => {
 };
 for (const phone of [false, true]) S['modes' + (phone ? '390' : '')] = async () => {
   const x = await start({ phone }), { page } = x, r = {};
-  await x.hit('.topsend'); await x.ready(); await x.type('쓰던 글'); await x.hit('.ss [data-a=mark]');
+  /* 폰 머리에는 화면 보내기가 없다(시안 결정 45) — 떠 있는 메뉴 「어디서나」의 칸으로 연다 */
+  if (phone) { await x.hit('.fabmain'); await sleep(250); await x.hit('.fabact[data-ss-open]'); } else await x.hit('.topsend');
+  await x.ready(); await x.type('쓰던 글'); await x.hit('.ss [data-a=mark]');
   r.mark = [await page.evaluate(() => wdScreenSend.isOpen()), await face(page)]; r.bar = await page.$$eval('.markbar button', (l) => l.map((b) => b.textContent));
   r.box = await page.evaluate(() => { const b = document.querySelector('.markbar').getBoundingClientRect();
     return [b.left >= 0, b.right <= innerWidth, [...document.querySelectorAll('.markbar button')].every((e) => e.getBoundingClientRect().right <= b.right), document.documentElement.scrollWidth <= innerWidth]; });
@@ -209,6 +211,30 @@ for (const phone of [false, true]) S['dial' + (phone ? '390' : '')] = async () =
   const x = await start({ phone }), { page } = x; await x.hit('.fabmain'); await page.waitForTimeout(250); const kbd = await page.isVisible('.fabact[data-ss-open] kbd');
     await x.hit('.fabact[data-ss-open]'); await x.ready();
   return { at: await page.evaluate(() => __at), kbd, open: await page.evaluate(() => document.querySelector('#fabtog').checked), x };
+};
+/* 폰 — 머리 단추가 감춰져 있으니 찍는 동안 도는 표시는 보이는 여는 단추(＋ `.fabmain`)에 서고, 닫은 뒤 초점도 그 단추의 토글로 간다(시안 결정 58).
+   떠 있는 메뉴의 칸과 마킹 띠의 「화면 보내기」 둘 다. 머리 단추는 제 아이콘 그대로다 */
+S.phonespin = async () => {
+  const x = await start({ phone: true }), { page } = x, r = {};
+  await page.evaluate(() => { const o = wdBake; window.wdBake = () => o().then((v) => new Promise((k) => setTimeout(() => k(v), 500))); });
+  const peek = () => page.evaluate(() => { const m = document.querySelector('label.fabmain'), t = document.querySelector('.topsend');
+    return [m.querySelector('.msr').textContent, m.getAttribute('aria-busy'), m.getClientRects().length > 0, t.querySelector('.msr').textContent, t.hasAttribute('aria-busy'), t.getClientRects().length]; });
+  r.head = await page.evaluate(() => [...document.querySelectorAll('.top .topsend, .top .topsearch, .top .topmark')].map((e) => e.getClientRects().length));
+  await x.hit('.fabmain'); await sleep(250); await x.hit('.fabact[data-ss-open]'); await sleep(100); r.dial = await peek();
+  await x.ready(); r.after = await peek(); await x.hit('.ss [data-a=close]'); await sleep(400);
+    r.focus = await page.evaluate(() => [document.activeElement.id, document.activeElement.getClientRects().length > 0]);
+  await page.keyboard.press('m'); await x.hit('.markbar [data-ss-open]'); await sleep(100); r.band = await peek(); await x.ready(); r.band2 = await peek();
+  await x.hit('.ss [data-a=close]'); await sleep(400); r.focus2 = await page.evaluate(() => document.activeElement.id);
+  return { ...r, x };
+};
+/* 데스크톱은 지금 그대로 — 머리 단추가 돌고 초점도 그리로 돌아간다 */
+S.deskspin = async () => {
+  const x = await start(), { page } = x, r = {};
+  await page.evaluate(() => { const o = wdBake; window.wdBake = () => o().then((v) => new Promise((k) => setTimeout(() => k(v), 500))); });
+  await x.hit('.fabmain'); await sleep(250); await x.hit('.fabact[data-ss-open]'); await sleep(100);
+    r.dial = await page.evaluate(() => [document.querySelector('.topsend .msr').textContent, document.querySelector('label.fabmain').hasAttribute('aria-busy')]);
+  await x.ready(); await x.hit('.ss [data-a=close]'); await sleep(400); r.focus = await page.evaluate(() => document.activeElement.className);
+  return { ...r, x };
 };
 /* 찍는 동안 m 을 쳐도 창과 마킹이 겹쳐 서지 않고, 머리 단추는 제 아이콘으로 돌아온다 */
 S.race = async () => {
@@ -253,7 +279,7 @@ def scene(harness):
     return run_scene(harness)
 
 
-REST = ["photo_camera", None, "화면 보내기 (p) · 화면 마킹 (m)", "화면 보내기", False]
+REST = ["screenshot_monitor", None, "화면 보내기 (p) · 화면 마킹 (m)", "화면 보내기", False]
 ON = ["ads_click", "true", "화면 마킹 끄기 (m)", "화면 마킹", True]
 
 
@@ -292,7 +318,7 @@ def test_mark_mode_from_window_then_back_keeps_draft(scene, name):
     r = scene(name)
     assert r["mark"] == [False, ON] and r["bar"] == ["화면 전체", "화면 보내기", "끄기"] and r["box"] == [True] * 4
     assert r["back"] == ["쓰던 글", True, REST, 0]
-    assert len(r["at"]) == 2 and not r["at"][1]["bar"] and r["at"][1]["ic"] == "photo_camera"         # 마킹을 끄고 새로 찍는다
+    assert len(r["at"]) == 2 and not r["at"][1]["bar"] and r["at"][1]["ic"] == "screenshot_monitor"         # 마킹을 끄고 새로 찍는다
 
 
 @needs_browser
@@ -334,6 +360,24 @@ def test_dial_closes_before_the_shot(scene, name, kbd):
 
 
 @needs_browser
+def test_phone_spinner_and_focus_go_to_the_visible_opener(scene):
+    r = scene("phonespin")
+    assert r["head"] == [0, 0, 0]                                         # 폰 머리의 셋은 걷었다
+    assert r["dial"] == ["progress_activity", "true", True, "screenshot_monitor", False, 0]
+    assert r["after"] == ["add", None, True, "screenshot_monitor", False, 0]
+    assert r["focus"] == ["fabtog", True]
+    assert r["band"][:3] == ["progress_activity", "true", True] and r["band2"][:2] == ["add", None]
+    assert r["focus2"] == "fabtog"
+
+
+@needs_browser
+def test_desktop_spinner_stays_on_the_head_button(scene):
+    r = scene("deskspin")
+    assert r["dial"] == ["progress_activity", False]
+    assert "topsend" in r["focus"]
+
+
+@needs_browser
 def test_p_stays_out_of_the_search_window(scene):
     r = scene("sw")
     assert r["win"] == [False, False] and r["none"] == r["none2"] == [0, False] and r["sheet"] is False
@@ -342,9 +386,13 @@ def test_p_stays_out_of_the_search_window(scene):
 
 def test_layers_above_the_window_are_known():
     """창(78)보다 높은 층을 새로 세우면 `p` 가 그 밑에 창을 여는지 본다(`keys.js` `sendScreen`). 검색 창과 그 시트는 막았고, 마킹의 셋은 마킹 중
-    이라 띠의 단추가 맡고, 툴팁은 눌리지 않는 글이며, 크게 보기와 알림은 이 창의 것이다."""
+    이라 띠의 단추가 맡고, 툴팁은 눌리지 않는 글이며, 크게 보기와 알림은 이 창의 것이다. 보는 저장소 고르개 겹판(`.scp-pop`)은 열린 동안
+    글자 키를 캡처로 먹어 `p` 가 닿지 않고(`scope.js`), 고르개의 받는 중·실패 한 줄(`.scp-line`)은 어느 층 위에서도 보여야 하는 알림이라
+    창 위에 남는 것이 뜻이다(이슈 #20179 판 4 작업 7, 판단 35). 보기 설정 겹판(`.vpop`, 이슈 #20317 작업 4)은 열면 판 안에 포커스를 두고
+    판 안 글자 키를 캡처로 먹으며(`view.js` `onKey`) 판 밖 누름은 판을 닫아 `p` 가 그 밑에 창을 열 수 없다."""
     over = {re.split(r"[:{]", m.group(1).strip())[0] for m in re.finditer(r"([^{}/]+)\{[^{}]*z-index:(\d+)", ui.CSS) if int(m.group(2)) > 78}
-    assert over == {".sw-layer", ".sw-sheet-scrim", ".sw-sheet", ".markhl", ".markbar", ".markbox", ".tipbox", ".ss-view", ".ss-toast"}
+    assert over == {".sw-layer", ".sw-sheet-scrim", ".sw-sheet", ".markhl", ".markbar", ".markbox", ".tipbox", ".ss-view", ".ss-toast",
+                    ".scp-pop", ".scp-line", ".vpop"}
 
 
 @needs_browser
@@ -409,7 +457,7 @@ def test_talk_drawer_and_menu_entries(tmp_path, monkeypatch):
     js = write_payload(tmp_path, monkeypatch, lambda: talkview.render_page("tok-1", iid, agents={}, registry=None)[1], _TALK_SCENES)
     get = run_scene((js, tmp_path / "p.json"))
     r = get("talk390")
-    assert r["tiles"][-2:] == ["screen", "edit"] and r["edit"] == 0
+    assert r["tiles"][-3:] == ["screen", "when", "edit"] and r["edit"] == 0
     assert len(r["at"]) == 1 and not r["at"][0]["drawer"] and r["plus"] == "add"
     assert r["menu"] is False and r["info"] is True                   # 폰은 서랍 칸이 입구다 — ⋮ 에 또 세우지 않는다
     r = get("talk")

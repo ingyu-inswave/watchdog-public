@@ -30,6 +30,8 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
+from typing import NamedTuple
 
 import chain_state  # 작업 중 사라진 회차 판정(이슈 #20112) — chain_state 는 batch 를 모른다
 import claude_run
@@ -39,30 +41,39 @@ import defaults
 import dispatch
 import disposition  # 위임 처분 요약(이슈 #1963) — disposition 은 batch 를 모른다
 import hold_review  # 보류 재고(이슈 #1325) — hold_review 는 batch 를 모른다
+import stalesweep   # 묵은 이슈 정리 카드(이슈 #20259) — stalesweep 은 batch 를 모른다
 import issue_triage
 import issues     # 판 밖 발사·결정 재개·승인 대기열(이슈 #914 fill_launch_queue).
                    # issues 는 batch 를 import 하지 않으므로 순환이 안 생긴다(컨트롤러 R16 재확인).
 import launchgate  # 자동 발사 문(이슈 #20018) — launchgate 는 batch 를 모른다
+import limitwake   # 한도로 선 세션 깨우기(이슈 #20275) — limitwake 는 batch 를 모른다(부수효과는 인자로 받는다)
+import limitcard   # 한도 알림 카드(이슈 #20290) — limitcard 는 batch 를 모른다
+import mineweek    # 매주 하는 일 초안 작업의 문·첫머리 한 줄(이슈 #20152 판 3) — 순수 모듈
 import notify
+import condwake  # 기다림의 깨울 대상 표지(이슈 #20348) — condwake 는 batch 를 모른다
 import pan_ledger  # 착지 때 같은 이슈 깨우기의 대상 판별(이슈 #1779 D2-2) — pan_ledger 는 batch 를 모른다
 import peersock   # 발사분 없는 이슈의 결정 답 전달(이슈 #1047)
 import prompt_pieces
+import recheck     # 다시 챙길 날(이슈 #20147) — 표준 라이브러리만 싣는다
 import repo_jobs  # 저장소 선언 작업 해석·`command` 일 처리기(이슈 #1155)
 import repos
 import reserve     # 장부의 기다림과 이슈 행 예약 가운데 무엇이 깨우나(이슈 #20018) — reserve 는 batch 를 모른다
 import retention  # 보관 자리 측정(이슈 #2325) — retention 은 잡 상태를 읽을 때만 batch 를 함수 안에서 부른다
-import secretary         # 상시 비서 새벽 교체(이슈 #20111)
-import secretary_ledger  # 상시 비서 판정(이슈 #20111) — 표준 라이브러리만 싣는다
+import secretary         # 조수 새벽 교체(이슈 #20111)
+import secretary_ledger  # 조수 판정(이슈 #20111) — 표준 라이브러리만 싣는다
 import sessguard   # 착지 때 같은 이슈 깨우기의 산 세션 판정(이슈 #1779 D2-2) — sessguard 는 batch 를 모른다
 import sessionref
+import instowner  # 세션 소속 판정(이슈 #20204) — 다른 벌 원장을 읽기 전용으로만 연다
 import state
 import steward     # 이슈 관리인(이슈 #914) — steward 는 batch 를 모른다
 import tracker
 import transcript  # 산 세션에 넣은 글이 승인 창에 걸렸나(이슈 #2132) — transcript 는 batch 를 모른다
 import ui
+import viewing     # 대화 면을 보는 중이면 새 결정 알림을 미룬다(이슈 #20173) — viewing 은 batch 를 모른다
 import work
 from config import (OPS_SVC_BASE, PUSH_STATE_PATH,
                     SWEEP_KEEP_DIR, SWEEP_STATE_PATH, upgrade_console_url)
+import wdhome
 
 WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 # 24시간 HH:MM 만. `<input type=time>` 이 이미 거르지만 폼은 손으로도
@@ -91,6 +102,10 @@ _AT_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 # `push_path` 는 배치 push 잡만 두는 선택 칸이다(이슈 #20028) — 그 잡의 지시문이 미는 폴더다. 저장소 화면이 등록
 # 저장소의 폴더와 대어 「이 잡이 이 저장소를 미나」를 정한다(선언의 `push.job` 이 같아도 폴더가 다르면 남의 것이다).
 # 실행기는 읽지 않는다. 없으면 임자를 따지지 않는다.
+#
+# `repo` 는 session 항목이 세션을 띄울 저장소다(이슈 #20179) — 등록된 저장소 키나 「저장소 없음」(`repos.NO_REPO`). 값이
+# 함수면 부를 때 푼다(관제소 저장소 키는 등록 표를 읽어야 안다 — `_SELF_REPO`). 칸이 없거나 비면 「저장소 없음」이라 중립
+# 작업 폴더에서 뜬다 — 사이트 기본 저장소로 떨어지지 않는다. 읽는 자리는 `session_repo` 하나다.
 _CUT_GATE_EFFECT_PAYLOAD = (
     "관제소 이슈 #536 — 절단 보류 게이트(#535)가 실제로 이득인지 재라.\n"
     "\n"
@@ -141,14 +156,19 @@ _CUT_GATE_EFFECT_PAYLOAD = (
     "그것은 새 판이다 — 사용자 확정 없이 코드를 고치지 마라.")
 
 
-# 이슈 관리인(이슈 #914) — 역할 지시문은 배포본에서 읽게 한다(관제소 코드는 세션 cwd 인
-# EdgeSquare 에 없다). 정책은 관제소가 강제하므로 여기는 길만 알려 준다.
+# 이슈 관리인(이슈 #914) — 역할 지시문은 배포본에서 읽게 한다(세션 cwd 는 관제소 저장소 체크아웃이라 배포된 것과
+# 다를 수 있다, 이슈 #20179). 정책은 관제소가 강제하므로 여기는 길만 알려 준다.
 # 경로는 자리표시자 `{wd_dir}`(배포 사본 자리)·`{wd_bin}`(CLI 디렉터리)이고 실행기가 실행 직전
 # `prompt_pieces.fill_machine` 으로 채운다(이슈 #1052·#1153).
 _STEWARD_PAYLOAD = """
-정리 회차다(이슈 #914). 너는 이슈 정리자를 맡은 이슈 정리 세션이다. 역할 지시문 `{wd_dir}/prompts/steward.md` 를 끝까지 읽고 그대로 따른다. **경로는 배포본이다** — 세션은 `~/git/EdgeSquare` 에서 뜨지만 관제소 코드는 거기 없다.
+정리 회차다(이슈 #914). 너는 이슈 정리자를 맡은 이슈 정리 세션이다. 역할 지시문 `{wd_dir}/prompts/steward.md` 를 끝까지 읽고 그대로 따른다. **경로는 배포본이다** — 세션은 관제소 저장소 체크아웃(못 찾으면 중립 작업 폴더)에서 뜨지만 그 자리의 코드는 배포된 것과 다를 수 있다.
 
 명령은 `{wd_bin}/steward` 하나다. 먼저 `steward sheet` 를 읽고, 이슈마다 행동 하나를 고르고, 끝에 반드시 `steward done` 을 부른다. 정책 검사는 관제소가 한다 — 거절을 받아도 우회하지 않는다. 거절 사유마다 무엇을 할지는 지시문의 「종료 코드」 절에 있다. 코드·문서를 고치거나 커밋하거나 세션을 직접 띄우지 않는다.""".lstrip("\n")
+
+
+def _self_repo():
+    """관제소 트리가 든 저장소 키(`config.SELF_REPO[0]`) — 못 찾으면 빈 글이고 `session_repo` 가 「저장소 없음」으로 읽는다."""
+    return config.SELF_REPO[0]
 
 
 CATALOG = {
@@ -162,6 +182,7 @@ CATALOG = {
         # 작성자 관제소의 기록과 기준선을 재는 잡이라 새 설치에는 꺼진 채 심는다(이슈 #20117).
         "seed_enabled": False,
         "seed": [("4", "08:50")],
+        "repo": _self_repo,
         "payload": _CUT_GATE_EFFECT_PAYLOAD,
         "gate": "effect_every_4_weeks",
     },
@@ -207,6 +228,15 @@ CATALOG = {
         "run": "dispose_sample",
         "seed": [("0", "10:10")],
     },
+    # 묵은 이슈 정리(이슈 #20259 설계 5) — 한 번도 안 띄운 채 7일 넘게 멈춘 열린 이슈를 결정 한 장(기본값 없음)에 싣는다
+    # (`stalesweep.run`). 세션을 안 띄우는 command 다. 월요일 10:40 인 까닭: 같은 날 보류 재고(08:20)·위임 처분 요약(09:10)·
+    # 표본 대조(10:10)와 겹치지 않아 알림이 한꺼번에 몰리지 않는다.
+    "stale-sweep": {
+        "name": "묵은 이슈 정리",
+        "action": "command",
+        "run": "stale_sweep",
+        "seed": [("0", "10:40")],
+    },
     # 판 깨우기(이슈 #1779 D3) — 기다림 판(`issue-followup --wait-until`)의 날짜가 되면 같은 이슈를 다시 띄운다. 세션을
     # 직접 띄우는 잡이 아니라 command 다 — 발사는 `issues._auto_launch` 의 관문을 모두 탄다(`wake_waiting_pans`).
     # 매일인 까닭: 날짜는 요일을 가리지 않는다. 놓친 날의 판은 다음 실행이 깨운다(날짜가 오늘 이하).
@@ -226,11 +256,11 @@ CATALOG = {
         "run": "retention_measure",
         "seed": [("*", "03:50")],
     },
-    # 상시 비서 새벽 교체(이슈 #20111) — 비서에게 원장을 갱신하고 다음 세대로 넘기라는 글을 넣는다. 꺼져 있으면 원장으로 새
-    # 세대를 띄우고, 비서를 안 쓰는 관제소에서는 아무것도 안 한다. 세션 잡이 아니라 command 다 — 교체는 비서가 자기 턴에서 한다.
+    # 조수 새벽 교체(이슈 #20111) — 조수에게 원장을 갱신하고 다음 세대로 넘기라는 글을 넣는다. 꺼져 있으면 원장으로 새
+    # 세대를 띄우고, 조수를 안 쓰는 관제소에서는 아무것도 안 한다. 세션 잡이 아니라 command 다 — 교체는 조수가 자기 턴에서 한다.
     # 04:30 인 까닭: 사람이 안 쓰는 때이고 03:50 크기 재기와 개인 플러그인의 새벽 칸(04:00·04:10·매시 :20·:40)을 피한다.
     "secretary-renew": {
-        "name": "상시 비서 교체",
+        "name": "조수 교체",
         "action": "command",
         "run": "secretary_renew",
         "seed": [("*", "04:30")],
@@ -245,6 +275,7 @@ CATALOG = {
         "action": "session",
         "seed": [("0,1,2,3,4", "09:00"), ("0,1,2,3,4", "13:00"),
                  ("0,1,2,3,4", "17:00")],
+        "repo": _self_repo,
         "payload": _STEWARD_PAYLOAD,
         "gate": "steward_has_work",
         "after_launch": "steward_open_lease",
@@ -286,19 +317,18 @@ def steward_has_work(manual=False):
 _PUSH_RUN_SCAN = 20
 
 
-def running_push_session(jid, agents=None):
-    """진행 중인 배치 push 세션의 bg id — 없으면 "". **조회 실패도 ""** 다(fail-open — 못 물어봤다고 버튼을
-    감추거나 발사를 접으면 그 push 는 영영 못 당긴다). 판정: 그 잡의 최근 이력에서 **가장 최근 발사 줄**
-    (`LAUNCH_DETAIL_FMT`, 접힘·실패 행은 건너뛴다)의 세션이 목록에 있고 `claude_run.finished` 가 아니다.
+def push_session_state(jid, agents=None):
+    """그 잡의 배치 push 세션 상태 — `(bg, 상태)`. 상태는 `""`(없음)·`"running"`(진행 중)·`"limit"`(계정 한도 글로
+    선 채, 이슈 #20307). **조회 실패도 `("", "")`** 다(fail-open — 못 물어봤다고 버튼을 감추거나 발사를 접으면 그 push 는
+    영영 못 당긴다). 판정: 그 잡의 최근 이력에서 **가장 최근 발사 줄**(`LAUNCH_DETAIL_FMT`, 접힘·실패 행은 건너뛴다)의
+    세션이 목록에 있고 `claude_run.finished` 가 아니면 산 세션이다. 산 세션의 마지막 assistant 줄이 한도 글이고 그 뒤에 사람
+    글이 없으면(`transcript.limit_hit`) `"limit"` 이다 — 한도로 선 push 세션은 스스로 다시 돌지 않고, 한도 깨우기도 push 잡을
+    일부러 건너뛴다(잡 표지 `limit_wake: False`, 결정 20195.1·20195.5). 그것을 「진행 중」으로 치면 다음 회차가 영영 접힌다
+    (12-10~11 실측: 회차 다섯이 79e93f92 에 접혔다). 기록을 못 읽으면 `"running"` 으로 둔다(접는 쪽이 둘째 세션보다 싸다).
 
-    머지 큐 카드(버튼 감춤)와 발사 게이트 `push_session_idle` 이 같은 판정을 본다(이슈 #2059) — 판정이 머지
-    큐에만 있던 동안 배치 「지금 실행」이 같은 게이트 실행에 두 번째 세션을 붙였다. `merge_queue` 가 batch 를
-    import 하므로 판정은 이쪽에 산다(반대 방향이면 순환이다).
-
-    `agents` — 살아 있는 세션 행 목록을 내는 함수(`dispatch.agents` 꼴, 못 물어봤으면 던진다). 안 주면 지금 묻는다: 발사
-    게이트(`push_session_idle`)는 늘 지금 묻고, 머지 큐 화면만 콘솔 캐시를 준다(이슈 #20060)."""
+    `agents` — 살아 있는 세션 행 목록을 내는 함수(`dispatch.agents` 꼴, 못 물어봤으면 던진다). 안 주면 지금 묻는다."""
     if jid is None:
-        return ""
+        return "", ""
     try:
         conn = tracker.connect()
         try:
@@ -307,24 +337,92 @@ def running_push_session(jid, agents=None):
             conn.close()
         bg = next((b for b in (tracker.launch_bg_id(r["detail"]) for r in rows) if b), "")
         if not bg:
-            return ""
+            return "", ""
         live = [a for a in (agents or dispatch.agents)() if a.get("id") == bg]
         if not live or claude_run.finished(live):
-            return ""
-        return bg
+            return "", ""
+        state = live[0].get("state")
+        if state in ("stopped", "failed"):
+            # 꺼진 세션(이 게이트가 방금 껐거나 사람이 손으로 껐다) — 목록에 남아도 push 하지 않는다. `stop` 뒤 기록이
+            # `failed` 로 남는 일도 있다(docs/sessions.md, 2026-12-09 실측). 다시 「한도」로 읽어 또 끄려 들면 중복 알림이나
+            # 헛경보가 난다(수리 잡의 발사 뒤 표식이 새 발사 줄보다 먼저 돈다).
+            return "", ""
     except Exception:                                       # noqa: BLE001
-        return ""
+        return "", ""
+    if state == "working":
+        return bg, "running"                                # 일하는 중 — 기록 끝이 무엇이든 진행 중이다
+    return bg, ("limit" if _limit_stopped(live[0].get("sid")) else "running")
+
+
+def _limit_stopped(sid):
+    """그 세션이 계정 한도 글로 선 채인가 — 마지막 assistant 줄이 한도 글이고 그 뒤에 user 줄이 없다(사람이 다시 말을
+    걸었으면 도는 중일 수 있다). 기록을 못 찾거나 못 읽으면 거짓(진행 중으로 둔다)."""
+    if not sid:
+        return False
+    try:
+        path = transcript.path_for(sid)
+        if not path:
+            return False
+        rows = transcript.tail_rows(path)
+        return bool(transcript.limit_hit(rows)) and not transcript.spoken_after_limit(rows)
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
+def running_push_session(jid, agents=None):
+    """진행 중인 배치 push 세션의 bg id — 없으면 "". 한도 글로 선 세션은 진행 중이 아니다(`push_session_state`).
+
+    머지 큐 카드(버튼 감춤)와 발사 게이트 `push_session_idle` 이 같은 판정을 본다(이슈 #2059) — 판정이 머지
+    큐에만 있던 동안 배치 「지금 실행」이 같은 게이트 실행에 두 번째 세션을 붙였다. `merge_queue` 가 batch 를
+    import 하므로 판정은 이쪽에 산다(반대 방향이면 순환이다). 머지 큐 화면만 콘솔 캐시(`agents`)를 준다(이슈 #20060)."""
+    bg, state = push_session_state(jid, agents=agents)
+    return bg if state == "running" else ""
 
 
 def push_session_idle(manual=False, *, job=None):
-    """`GATES` 용 — 그 잡이 띄운 push 세션이 아직 돌면 접는다(이슈 #2059). `(띄울까, 사유)`.
+    """`GATES` 용 — 그 잡이 띄운 push 세션이 아직 돌면 접는다(이슈 #2059). `(띄울까, 사유[, 기록할 줄])`.
     수동 「지금 실행」·머지 큐 「지금 push」도 같은 판정을 받는다 — 둘째 세션은 같은 게이트 실행에 붙어
-    push 를 두 번 시도한다. 판정 실패는 `running_push_session` 이 ""(띄움)로 접는다."""
+    push 를 두 번 시도한다. 판정 실패는 `push_session_state` 가 「없음」(띄움)으로 접는다.
+
+    한도 글로 선 세션(이슈 #20307)은 `claude stop` 으로 끄고 띄운다 — 깨우기가 아니다(깨우지 않는다는 사람 결정
+    20195.1·20195.5 는 그대로다). 새 회차가 최신 develop 을 다시 게이트한다. 끈 일은 셋째 값으로 발사 줄 아래에 남고
+    알림이 한 건 나간다. 끄기가 실패하면(`claude stop` 은 없는 id 에도 rc 0 이라 출력으로 판정한다) 접고 경보를 낸다 —
+    옛 세션이 남은 채 둘째를 띄우지 않는다."""
     del manual
-    bg = running_push_session((job or {}).get("id"))
-    if bg:
+    bg, state = push_session_state((job or {}).get("id"))
+    if state == "running":
         return False, f"진행 중인 push 세션 {bg} 이 있다 — 그 세션이 민다"
-    return True, "진행 중인 push 세션 없음"
+    if state != "limit":
+        return True, "진행 중인 push 세션 없음"
+    return stop_limit_stopped(bg, (job or {}).get("key") or "push")
+
+
+def stop_limit_stopped(bg, name):
+    """한도 글로 선 배치 세션 `bg` 를 `claude stop` 으로 끈다(이슈 #20307). `(띄울까, 사유[, 기록할 줄])` — 게이트가 그대로
+    돌려준다. 끄면 통과·셋째 값·통지 알림, 못 끄면(출력 판정 — 없는 id 에도 rc 0) 접고 요구 알림이다. edge-push 게이트와
+    게이트 수리 잡(`ci_check.push_gate_failed`)이 같이 쓴다."""
+    try:
+        ok, out = dispatch.stop_session(bg)
+    except Exception as e:                                  # noqa: BLE001
+        ok, out = False, f"{e.__class__.__name__}: {e}"
+    out = " ".join(str(out).split())[:120]
+    if not ok:
+        _notify_push_limit("batch", f"한도로 선 {name} 세션 {bg} 을 못 껐다",
+                           f"새 회차를 접었다 — `claude stop {bg}` 출력: {out}")
+        return False, f"한도로 선 {name} 세션 {bg} 을 못 껐다({out}) — 새 회차를 접는다"
+    note = f"한도로 선 {name} 세션 {bg} 을 껐다(이슈 #20307)"
+    _notify_push_limit("push_resume", f"한도로 선 {name} 세션 {bg} 을 껐다",
+                       "옛 세션은 계정 한도 글로 서 있었다 — 그 일은 새 회차가 최신 develop 으로 다시 맡는다.")
+    return True, note, note
+
+
+def _notify_push_limit(kind, title, body):
+    """한도로 선 push 세션을 끈 일의 알림 — 알림이 실패해도 게이트 판정은 그대로다. 끄고 띄움은 통지(`push_resume` —
+    멈췄던 push 가 다시 돈다), 못 끔은 요구(`batch` — 사람이 그 세션을 봐야 push 가 풀린다)다."""
+    try:
+        notify.emit(kind, title, body=body)
+    except Exception:                                       # noqa: BLE001
+        pass
 
 
 def steward_open_lease(note=""):
@@ -372,6 +470,7 @@ RUNNERS = {
     "dispose_sample": disposition.run_sample_batch,
     "retention_measure": retention.run_batch,
     "secretary_renew": secretary.run_batch,
+    "stale_sweep": stalesweep.run_batch,
 }
 
 # 이름 → 발사해도 되나. `(통과할까, 사유)` 를 돌려준다. 게이트가 접으면 세션을 안 띄우되
@@ -868,7 +967,7 @@ def _manual_prefix_line():
     세션이다" 라는 거짓 전제를 준다. 이 줄은 화면 문구가 아니라 발사된
     세션이 읽고 제 행동의 근거로 삼는 프롬프트 1행이라 값싸게 넘길 수
     없다."""
-    return "관제소 배치 화면에서 사람이 방금 「지금 실행」을 눌러 띄운 세션이다."
+    return "관제소(배치 화면이나 설정 화면 머지 큐 카드)에서 사람이 방금 「지금 실행」을 눌러 띄운 세션이다."
 
 
 # 머지 큐의 「지금 push」(이슈 #240 B1) — `_manual_prefix_line` 과 같은 계약이다:
@@ -940,6 +1039,139 @@ def job_states(conn):
         out["key"][row["key"]] = st
         if row.get("catalog_key"):
             out["catalog"].setdefault(row["catalog_key"], st)
+    return out
+
+
+# ------------------------------------------------------------------ 설정 화면 머지 큐 카드(이슈 #20168)
+# 저장소 작업은 설정 화면의 저장소 카드가 든다 — 시각·켜고 끄기·지금 실행·지난 실행. 어느 잡이 어느 카드 몫인지는 잡 표를
+# 아는 이 모듈이 정한다(`tests/test_batch_eff_net.py`). 쓰기는 종전 처리기가 하고 `back` 하나로 카드로 돌아간다.
+
+MERGE_BACK_RE = re.compile(r"^/settings#merge-[A-Za-z0-9][A-Za-z0-9-]{1,31}$")   # 키 꼴은 `tracker.PROJECT_KEY_RE` 와 같다
+
+
+def safe_back(form):
+    """폼 `back` 이 같은 콘솔의 `/settings#merge-<키>` 꼴이면 그 글, 아니면 빈 글 — 손으로 지은 바깥 주소·따옴표·줄바꿈은 받지 않는다."""
+    raw = (form.get("back") or [""])[0]
+    return raw if isinstance(raw, str) and MERGE_BACK_RE.fullmatch(raw) else ""
+
+
+def _back_loc(back, **q):
+    """`back` 에 쿼리를 조각(`#`) 앞에 끼운다 — `_back_loc("/settings#merge-rk", saved=5) == "/settings?saved=5#merge-rk"`."""
+    query = "&".join(f"{k}={v}" for k, v in q.items() if v is not None)
+    if not query:
+        return back
+    path, hashed, frag = back.partition("#")
+    return f"{path}?{query}{hashed}{frag}"
+
+
+class MergeJob(NamedTuple):
+    """카드 한 줄의 잡 — `rel` 은 `""`(저장소 작업 행) · `"push"`(선언 `[push] job` 의 카탈로그 잡) · `"follow"`(그 push 잡을
+    `follows` 하는 카탈로그 잡)."""
+    job: dict
+    rel: str
+
+
+def _card_manifest(repo, er):
+    """`(검증본 또는 None, push 를 읽을 사전 또는 None)` — 꺼진 저장소도 저장된 선언 사본을 읽는다(`repos.manifest` 는 꺼짐이면
+    None 이라 쓰지 않는다). 검증을 못 지나면 push 방식만 검증 없이 읽는다(`repos.loose_manifest`)."""
+    text = (er or {}).get("manifest_text") or ""
+    m = repos.validate_manifest(text, base=repo["base"])[0] if er and er.get("manifest_ok") else None
+    return m, m if m is not None else repos.loose_manifest(text)
+
+
+def merge_card_jobs(conn):
+    """저장소 키 → 카드 차례의 `MergeJob` 목록. 등록 순이고 꺼진 저장소도 든다. **읽기만 한다.**
+
+    차례는 선언 `[[jobs]]` 행(선언 차례) → push 잡 → 따라가는 잡(`CATALOG` 차례) → `[[on.push]]` 행 → `[[on.merge]]` 행이다.
+    선언을 검증할 수 있으면 선언 작업 키와 맞는 행만 싣는다 — 선언에서 빠진 행은 카드에 없다. 못 읽으면 키가
+    `repo.<키>.` 로 시작하는 행 전부다. 카탈로그 잡 행은 같은 `catalog_key` 의 id 가 가장 작은 것(`job_states` 와 같다)이고,
+    앞 저장소가 이미 가진 잡은 뒤 저장소가 갖지 않는다. 한 저장소가 깨져도 나머지는 선다(그 저장소는 빈 목록)."""
+    _ensure_plugin_jobs()
+    rows = tracker.batch_jobs(conn)
+    by_key = {r["key"]: r for r in rows}
+    by_cat = {}
+    for r in sorted(rows, key=lambda r: r["id"]):
+        if r.get("catalog_key"):
+            by_cat.setdefault(r["catalog_key"], r)
+    taken, out = set(), {}
+    for repo, er in repos.pairs(conn):
+        rk = repo["key"]
+        got = []
+
+        def put(row, rel=""):
+            if row is not None and row["id"] not in taken:
+                taken.add(row["id"])
+                got.append(MergeJob(row, rel))
+        try:
+            m, loose = _card_manifest(repo, er)
+            tasks = repo_jobs.tasks_of(m) if m is not None else []
+            if m is not None:
+                for t in tasks:
+                    if t.trigger == "schedule":
+                        put(by_key.get(repo_jobs.job_key(rk, t.key)))
+            else:
+                for r in rows:
+                    if r["key"].startswith(f"repo.{rk}."):
+                        put(r)
+            push = (loose or {}).get("push") if isinstance(loose, dict) else None
+            job = push.get("job") if isinstance(push, dict) and push.get("how") == "batch" else None
+            if isinstance(job, str) and job:
+                put(by_cat.get(job), "push")
+                for k, item in CATALOG.items():
+                    if item.get("follows") == job:
+                        put(by_cat.get(k), "follow")
+            for trig in ("push", "merge"):
+                for t in tasks:
+                    if t.trigger == trig:
+                        put(by_key.get(repo_jobs.job_key(rk, t.key)))
+        except Exception as e:                              # noqa: BLE001 — 저장소 하나 탓에 카드 절이 통째로 안 서면 안 된다
+            print(f"[batch] 머지 큐 카드 잡 판정 실패({rk}): {e.__class__.__name__}: {e}", file=sys.stderr, flush=True)
+            taken.difference_update(x.job["id"] for x in got)
+            got = []
+        out[rk] = got
+    return out
+
+
+def job_homes(conn):
+    """잡 id → 그 잡을 보는 화면 주소 — 설정 화면 머지 큐 카드 몫이면 `/settings#merge-<저장소 키>`, 아니면 없다(부르는 쪽이
+    `/batch` 로 접는다). 대시보드 「되풀이 실패」가 잡마다 갈 곳을 고르는 자리다(이슈 #20168). **읽기만 한다** — 행이 `sqlite3.Row`
+    인 연결을 받는다."""
+    return {m.job["id"]: f"/settings#merge-{rk}" for rk, v in merge_card_jobs(conn).items() for m in v}
+
+
+def draft_jobs(conn):
+    """「내가 할 일」 매주 하는 일의 초안 작업 목록(이슈 #20152 판 3) — 켜진 저장소가 없으면 None(「초안」 줄이 안 선다).
+
+    켜진 저장소마다 선언(`repos.manifest`)의 주기(`schedule`) 작업 가운데 `action == "session"` 인 것을 선언 차례로
+    `{"key", "name", "on"(잡 켜짐), "scheds"([(요일 집합(월=0), "HH:MM")] 켜진 스케줄), "when"(첫 켜진 스케줄 「매주 목 08:30」,
+    없으면 빈 글), "jid"}` 로 낸다. 행이 아직 없는 작업(동기화 앞)은 고를 수 없어 빠진다. 스케줄 `*` 는 이레 모두다(`_dows`).
+    **읽기만 한다** — `mineweekact`·`flow_view` 가 부른다(잡 표를 아는 모듈은 여기와 tracker 뿐이다, 표 주인 그물
+    `tests/test_batch_eff_net.py`). 한 저장소가 깨져도 나머지는 선다(`merge_card_jobs` 의 접기와 같다)."""
+    enabled = repos.rows(conn, enabled_only=True)
+    if not enabled:
+        return None
+    by_key = {r["key"]: r for r in tracker.batch_jobs(conn)}
+    out = []
+    for repo in enabled:
+        rk = repo["key"]
+        try:
+            m = repos.manifest(conn, rk)
+            got = []
+            for t in repo_jobs.tasks_of(m) if m is not None else ():
+                if t.trigger != "schedule" or t.action != "session":
+                    continue
+                row = by_key.get(repo_jobs.job_key(rk, t.key))
+                if row is None:
+                    continue
+                on = [s for s in tracker.batch_schedules(conn, row["id"]) if s.get("enabled", 1)]
+                when = f"{dow_label(on[0]['dow'])} {(on[0]['at'] or '').strip()}" if on else ""
+                got.append({"key": row["key"], "name": row["name"], "on": bool(row["enabled"]),
+                            "scheds": [(_dows(s["dow"]), (s["at"] or "").strip()) for s in on], "when": when,
+                            "jid": row["id"]})
+        except Exception as e:                              # noqa: BLE001 — 저장소 하나 탓에 목록이 통째로 안 서면 안 된다
+            print(f"[batch] 초안 작업 목록 실패({rk}): {e.__class__.__name__}: {e}", file=sys.stderr, flush=True)
+            got = []
+        out.extend(got)
     return out
 
 
@@ -1024,6 +1256,15 @@ def _command_item(job, item):
     return work.run("plugin_job", payload, requested_by=f"batch:{key}")
 
 
+def session_repo(item):
+    """카탈로그 session 항목이 세션을 띄울 저장소 키 — 항목의 `repo`(함수면 불러서), 없거나 비면 「저장소 없음」
+    (`repos.NO_REPO`, 중립 작업 폴더). 사이트 기본 저장소로 떨어지는 길은 없다(이슈 #20179)."""
+    repo = (item or {}).get("repo")
+    if callable(repo):
+        repo = repo()
+    return repo or repos.NO_REPO
+
+
 def _launch(job, sched, prefix=None, manual=False, *, claim=None):
     """(ok, 한 줄 요약, 슬롯 소진할까). 예외까지 여기서 접는다 — 한 잡의 ssh
     실패가 다음 잡을 못 띄우게 하면, 실패한 잡 하나가 그 아침 전체를 삼킨다.
@@ -1082,13 +1323,17 @@ def _launch(job, sched, prefix=None, manual=False, *, claim=None):
         if gate is None:
             return False, f"카탈로그가 없는 게이트를 가리킨다: {gate_name}", False
         try:
-            allowed, why = (gate(manual=manual, job=job) if gate_name in JOB_GATES
-                            else gate(manual=manual))
+            res = (gate(manual=manual, job=job) if gate_name in JOB_GATES
+                   else gate(manual=manual))
+            # 셋째 값은 발사 줄 아래에 남길 한 줄이다(이슈 #20307 — 한도로 선 push 세션을 끈 일). 둘이면 종전 그대로.
+            allowed, why = res[0], res[1]
+            gate_note = str(res[2]) if len(res) > 2 and res[2] else ""
         except Exception as e:                              # noqa: BLE001
             # **fail-open 이다(fail-closed 가 아니다).** 판정을 못 했다는 이유로 실패한
             # 밤의 수리를 건너뛰면 그 밤이 통째로 방치되고, 아침에 남는 것은 침묵뿐이다.
             # 못 미더우면 띄우고 세션이 판단하게 한다 — 세션은 판정을 다시 할 수 있다.
             allowed, why = True, f"게이트 판정 실패({e.__class__.__name__}) — 띄운다"
+            gate_note = ""
         if not allowed:
             # `ok=None` 은 "아무것도 안 띄웠다" 다 — 실패(False)와 다른 축이라
             # `_fire`·`run_one` 이 이것을 실패로 렌더하면 사람이 다시 눌러 본다.
@@ -1100,11 +1345,14 @@ def _launch(job, sched, prefix=None, manual=False, *, claim=None):
     # 콘솔 `load_all`(「지금 실행」)이 실었다.
     payload = prompt_pieces.fill(f'{line}\n\n{item["payload"]}')
     try:
-        cwd, _eid = dispatch.launch_place_open(kind="session")
+        cwd, _eid = dispatch.launch_place_open(repo=session_repo(item), kind="session")
     except repos.NoLaunchRepo as e:
         # 띄우기 전이다 — 슬롯을 태우지 않는다(정의가 깨진 잡과 같은 계약). 사유가 곧 실패 줄이다.
         return False, str(e)[:200], False
-    return _launch_session(job, item, payload, cwd, model, effort)
+    ok, detail, burn = _launch_session(job, item, payload, cwd, model, effort)
+    if gate_name and gate_note:
+        detail = f"{detail}\n{gate_note}"
+    return ok, detail, burn
 
 
 def _launch_session(job, item, payload, cwd, model, effort):
@@ -1166,6 +1414,7 @@ def sync_repo_jobs(conn, now=None):
       작업 키가 절 사이에서도 하나라(선언 검증) 트리거가 하나로 정해진다. 주기로 옮겨 왔는데 스케줄이 하나도
       없으면 그때 한 번 `when` 을 심는다. 주기에서 떠난 행의 스케줄은 그대로 둔다(화면 소유 — `run_due` 는
       주기 행만 쏜다).
+    - 이름도 선언 소유다 — 이미 있는 행의 이름이 다르면 선언대로 바꾼다. 켜짐과 시각은 그대로다(이슈 #20121).
     - 선언에서 사라진 작업의 켜진 행은 끈다. 행은 지우지 않는다.
     한 저장소의 실패가 다른 저장소를 막지 않게 저장소마다 접는다."""
     now = now or tracker._now()
@@ -1185,6 +1434,9 @@ def sync_repo_jobs(conn, now=None):
                 want.add(jk)
                 row = have.get(jk)
                 if row is not None:
+                    if row["name"] != t.name:
+                        tracker.batch_job_rename(conn, row["id"], t.name)
+                        out.append(f"{jk}: 이름을 선언대로 바꿨다({row['name']} → {t.name})")
                     old = row.get("trigger") or "schedule"
                     if old != t.trigger:
                         tracker.batch_job_set_trigger(conn, row["id"], t.trigger)
@@ -1557,6 +1809,67 @@ REPO_SPAWNED = "저장소 작업을 띄웠다(분리 실행)"
 REPO_DELAYED = "미뤘다 — 다음 tick 에 다시 한다"
 
 
+def _week_gate(job, task, manual):
+    """초안 작업의 발사 전 문(이슈 #20152 판 3) → `(줄, 까닭)`. 줄은 이 작업을 쥔 반복 줄에 `due`(이슈 기한)를 얹은 사본이다.
+
+    주기(`schedule`) 작업이고 어느 이슈의 반복 줄이 그 작업 키를 쥘 때만 본다 — 아니면 `(None, "")`(지금과 바이트 그대로).
+    수동(「지금 실행」)은 문을 안 보고 이번 차례로 세되, 이슈가 닫혔거나 기한이 없으면 첫머리 한 줄 없이 `(None, "")`.
+    자동은 `mineweek.gate`(작업이 도는 날은 `tracker.today_str`, 도는 요일은 켜진 스케줄을 합친 것 — `draft_jobs` 와 같은
+    `_dows`)가 거짓이면 `(None, 까닭)`."""
+    if task.trigger != "schedule":
+        return None, ""
+    conn = tracker.connect()
+    try:
+        rep = tracker.repeat_by_job(conn, job["key"])
+        if rep is None:
+            return None, ""
+        row = tracker.get(conn, rep["issue_id"])
+        runs = set()
+        for s in tracker.batch_schedules(conn, job["id"]):
+            if s.get("enabled", 1):
+                runs |= _dows(s["dow"])
+    finally:
+        conn.close()
+    state = row["state"] if row else None
+    due = (row["due"] if row else "") or ""
+    if manual:
+        if not state or state == "done" or mineweek._date(due) is None:
+            return None, ""
+        return dict(rep, due=due), ""
+    ok, why = mineweek.gate(state=state, due=due, days=rep["days"], draft_due=rep["draft_due"],
+                            today=_dt.date.fromisoformat(tracker.today_str()), iid=rep["issue_id"], runs=runs)
+    return (dict(rep, due=due), "") if ok else (None, why)
+
+
+def _week_mark(iid, due, at):
+    """이번 차례(`due`)로 초안을 띄웠다는 표식 — 띄우기가 성사됐을 때만 부른다(제 접속을 연다)."""
+    conn = tracker.connect()
+    try:
+        tracker.repeat_mark_draft(conn, iid, mineweek._date(due).isoformat(), at)
+    finally:
+        conn.close()
+
+
+def draft_runs(conn, job_key, since):
+    """그 작업의 `since`(`YYYY-MM-DDTHH:MM:SS`, 빈 값이면 전부) 뒤 이력 — 새것 먼저 `{"at", "ok", "bg", "first"}`.
+
+    `bg` 는 발사 줄에서 읽은 세션 번호 8자(없으면 빈 글), `first` 는 `detail` 첫 줄 80자. 작업이 없으면 빈 목록.
+    읽기만 한다 — `flow_view` 가 부른다(잡 표를 아는 모듈은 여기와 tracker 뿐이다)."""
+    job = job_by_key(conn, job_key)
+    if job is None:
+        return []
+    floor = mineweek._stamp(since)
+    out = []
+    for r in tracker.batch_runs(conn, limit=50, job_id=job["id"]):
+        at = mineweek._stamp(r.get("at"))
+        if floor is not None and (at is None or at < floor):
+            continue
+        detail = r.get("detail") or ""
+        out.append({"at": r.get("at") or "", "ok": bool(r.get("ok")), "bg": tracker.launch_bg_id(detail),
+                    "first": (detail.splitlines() or [""])[0][:80]})
+    return out
+
+
 def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
     """`_launch` 의 저장소 갈래 — 같은 `(ok, 한 줄, 소진할까)`.
 
@@ -1583,8 +1896,30 @@ def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
         if opt_err:
             return False, opt_err, False
         line = prefix if prefix is not None else _prefix_line(sched)
-        payload = prompt_pieces.fill(f"{line}\n\n{task.prompt}")
-        return _launch_session(job, {}, payload, path, model, effort)
+        # 판단 59·60 — 이슈가 고른 작업이면 첫머리 한 줄과 발사 전 문. 문은 카탈로그 `gate` 와 같은 꼴로 접는다(초록
+        # 이력·슬롯 소진). 표식은 띄우기가 성사됐을 때만 — 실패는 슬롯이 되돌려져 다음 tick 이 다시 한다.
+        try:
+            rep, why = _week_gate(job, task, manual)
+        except Exception as e:                              # noqa: BLE001 — 문이 터져 밤의 작업이 서면 안 된다(fail-open)
+            print(f"[batch] 초안 작업 문 실패({job['key']}) — 문 없이 띄운다: {e.__class__.__name__}: {e}",
+                  file=sys.stderr, flush=True)
+            rep, why = None, ""
+        if rep is None and why:
+            return None, f"{_GATE_PREFIX}발사 안 함: {why}"[:200], True
+        if rep is None:
+            payload = prompt_pieces.fill(f"{line}\n\n{task.prompt}")
+            return _launch_session(job, {}, payload, path, model, effort)
+        iid, due = rep["issue_id"], rep["due"]
+        payload = prompt_pieces.fill(f"{mineweek.prefix_line(iid, due)}\n{line}\n\n{task.prompt}")
+        ok, detail, burn = _launch_session(job, {}, payload, path, model, effort)
+        if ok:
+            try:
+                _week_mark(iid, due, tracker._now())
+            except Exception as e:                          # noqa: BLE001 — 발사 결과는 그대로 돌려준다
+                print(f"[batch] 초안 표식 실패({job['key']}, #{iid}): {e.__class__.__name__}: {e}",
+                      file=sys.stderr, flush=True)
+                detail = f"{detail}\n초안 표식을 못 남겼다"
+        return ok, detail, burn
     slot, prev = claim if claim else ("", None)
     # push 뒤 작업은 그 대기의 끝을 자식에게 넘긴다 — 머지 락을 못 잡으면 자식이 같은 끝으로 대기를 되살린다.
     tip = (job.get("hook_tip") or "") if task.trigger == "push" else ""
@@ -1595,7 +1930,7 @@ def _launch_repo(job, sched, prefix=None, manual=False, claim=None):
 
 
 # systemd 사용자 인스턴스가 없는 자리에서 떼어 띄운 저장소 작업의 출력(이슈 #20089, `_spawn_repo_job`).
-REPO_JOB_LOG_PATH = os.path.expanduser("~/.watchdog/repo-job.log")
+REPO_JOB_LOG_PATH = wdhome.path("repo-job.log")
 
 
 def _spawn_repo_job(job, slot, sched_id, tip="", *, prev=None, timeout=repo_jobs.DEFAULT_TIMEOUT, issues=()):
@@ -1912,7 +2247,9 @@ def run_due(now=None):
             if j.get("repo_key") and (j.get("trigger") or "schedule") == "schedule"])}
         jobs = [j for j in all_jobs
                 if (j.get("catalog_key") or "") in CATALOG or j["id"] in repo_ids]
-        held, refusal = _held_session_jobs(conn, jobs, now)
+        held, refusals, refused = _held_session_jobs(conn, jobs, now)
+        refusal = " · ".join(f"{n}: {r}" for n, r in refusals)
+        refused_names = " · ".join(n for n, _r in refusals)
         launched, failed = 0, []
         for job in jobs:
             if job["id"] in held:
@@ -1958,33 +2295,51 @@ def run_due(now=None):
                     url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
     if held:
         notify.emit("batch", "배치 세션 발사 거절",
-                    body=f"{refusal} — 세션 잡 {len(held)}개를 띄우지 않고 기다린다(슬롯은 그대로, 고치면 "
-                         "다음 tick 에 돈다)"[:400],
+                    # 400자에서 잘리니 거절된 저장소 이름은 모두 앞에 모으고 사유(길 수 있다)는 뒤에 싣는다.
+                    body=f"{refused_names} — 세션 잡 {len(held)}개를 띄우지 않고 기다린다(슬롯은 그대로, 고치면 "
+                         f"다음 tick 에 돈다). 사유: {' / '.join(r for _n, r in refusals)}"[:400],
                     url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"],
-                    dedup=f'batch_launch_refused:{_parse_now(now).strftime("%Y-%m-%d")}')
+                    # 하루 한 번은 거절된 저장소 묶음마다다 — 같은 날 다른 저장소가 거절되면 앞 알림에 묻히지 않는다.
+                    dedup=f'batch_launch_refused:{_parse_now(now).strftime("%Y-%m-%d")}:{"+".join(refused)}')
     return launched, len(failed)
 
 
 def _held_session_jobs(conn, jobs, now):
-    """이 tick 에 띄우지 않고 둘 카탈로그 session 잡 — (잡 id 집합, 거절 사유).
+    """이 tick 에 띄우지 않고 둘 카탈로그 session 잡 — (잡 id 집합, 거절 `[(저장소 이름, 사유)]`(저장소 키 차례), 거절된 저장소 키의 정렬 튜플).
 
-    돌 차례인 session 잡이 하나라도 있으면 발사 자리(`dispatch.launch_place_open`)를 tick 에 한 번 잰다. 거절이면
-    그 잡들은 `_fire` 에 넣지 않는다 — 슬롯을 태우지도 되돌리지도 않으니 같은 날 고치면 다음 tick 에 돈다.
+    돌 차례인 session 잡이 있으면 그 잡들이 뜰 저장소(`session_repo`)마다 발사 자리(`dispatch.launch_place_open`)를 tick 에
+    한 번 잰다(이슈 #20179). 거절된 저장소의 잡만 `_fire` 에 넣지 않는다 — 슬롯을 태우지도 되돌리지도 않으니 같은 날 고치면
+    다음 tick 에 돈다. 다른 저장소의 잡은 그대로 뜬다. 사유는 저장소마다 이름과 따로 준다 — 부르는 쪽이 로그에는 「이름: 사유」로, 알림 본문에는 이름을 앞에 모으고 사유를 뒤에 싣는다.
     `_fire` 로 보내면 `_launch` 가 거절을 실패로 내고 슬롯을 되돌려, 다음 tick 에 또 차례가 되어 자정까지
-    10분마다 「배치 실패」가 울린다(이슈 #1155 Task 10 리뷰). 알림은 `run_due` 가 하루 한 번(dedup 에 날짜)
-    낸다. command 잡과 저장소 작업 행은 여기서 거르지 않는다(저장소 작업은 `_repo_rows_firable` 이 거른다).
+    10분마다 「배치 실패」가 울린다(이슈 #1155 Task 10 리뷰). 알림은 `run_due` 가 거절된 저장소 묶음마다
+    하루 한 번(dedup 에 날짜와 저장소 키) 낸다. command 잡과 저장소 작업 행은 여기서 거르지 않는다(저장소 작업은 `_repo_rows_firable` 이 거른다).
     `_launch` 의 거절 받기는 `run_one`(수동)과 경합 대비 뒷그물로 남는다."""
-    due = [j for j in jobs
-           if not j.get("repo_key")
-           and (CATALOG.get(j.get("catalog_key") or "") or {}).get("action") == "session"
-           and due_scheds(j, tracker.batch_schedules(conn, j["id"]), now)]
-    if not due:
-        return set(), ""
+    by_repo = {}
+    for j in jobs:
+        item = CATALOG.get(j.get("catalog_key") or "") or {}
+        if (not j.get("repo_key") and item.get("action") == "session"
+                and due_scheds(j, tracker.batch_schedules(conn, j["id"]), now)):
+            by_repo.setdefault(session_repo(item), []).append(j["id"])
+    held, why, refused = set(), {}, []
+    for repo, ids in by_repo.items():
+        try:
+            dispatch.launch_place_open(repo=repo, kind="session")
+        except repos.NoLaunchRepo as e:
+            held.update(ids)
+            why[repo] = (_repo_name(conn, repo), str(e))
+            refused.append(repo)
+    refused = tuple(sorted(refused))
+    return held, [why[r] for r in refused], refused
+
+
+def _repo_name(conn, key):
+    """거절 글에 다는 저장소 이름 — 「저장소 없음」이거나 등록 화면 이름, 못 읽으면 키 그대로."""
+    if key == repos.NO_REPO:
+        return repos.NO_REPO_NAME
     try:
-        dispatch.launch_place_open(kind="session")
-    except repos.NoLaunchRepo as e:
-        return {j["id"] for j in due}, str(e)
-    return set(), ""
+        return repos.names(conn).get(key, key)
+    except Exception:                                       # noqa: BLE001 — 이름은 꾸밈이다, 거절 판정을 막지 않는다
+        return key
 
 
 # ── 결정 기본값 자동 확정·야간 정지·push 재개(이슈 #107·#404) ───────────
@@ -2106,10 +2461,10 @@ DECISION_BTN_LABEL_MAX = 30
 
 
 def _decision_actions(row, url):
-    """결정 알림의 단추(이슈 #2406 W5) — ntfy `view` 꼴 목록 또는 None(단추 없이 지금 그대로).
+    """결정 알림의 단추(이슈 #2406 W5) — `view` 꼴 목록 또는 None(단추 없이 지금 그대로).
 
     보기가 둘 이상이면 앞 두 보기를 `{url}&o=<보기 번호>`(결정 화면이 그 보기를 미리 고른 채 연다 — 답은 사람이 한 번 더
-    누른다) 단추로, 셋째로 결정 주소 그대로의 「결정 열기」를 단다. 셋째가 있어야 ntfy 발송처가 몸통 탭(`click`)을 지킨다
+    누른다) 단추로, 셋째로 결정 주소 그대로의 「결정 열기」를 단다. 셋째가 있어야 몸통 탭이 결정 주소를 지킨다
     (note 주소와 같은 view 단추가 있을 때만 단다). 웹 푸시 발송처는 셋째를 빼고 앞 둘을 단추로 싣는다. 보기 이름은 `=>`·` — `
     앞 글을 30자로 자른다. 묶음 결정(물음 여럿)이거나 보기가 없거나 하나면 None."""
     import decisions as dmod  # 지연 import — apply_decision_defaults 와 같은 이유
@@ -2133,6 +2488,36 @@ def new_decision_actions(conn, did, url):
     except Exception as e:  # noqa: BLE001 — 단추는 알림의 부가 기능
         print(f"[batch] 결정 {did} 알림 단추를 못 만들었다: {type(e).__name__}: {e}", file=sys.stderr)
         return None
+
+
+def push_new_decision(iid, did, title, body, *, recheck=False):
+    """새 결정의 첫 폰 알림 한 통 → 폰에 갔나(`notify.emit_detail` 의 첫 값). `issues._notify_new_decision`·`teamapply` 가 같이 쓴다.
+
+    도달했을 때만 `notified_at` 을 박는다 — 1시간 자동 확정 기한이 이 시각부터 돈다. 그 이슈의 대화 면을 지금 보고
+    있으면(`viewing.seen`, 이슈 #20173) 결정 카드가 그 화면에 이미 열린다 — 보내지 않고 원장에 사유 `seen` 한 줄을 남긴
+    뒤(`notified_at` 은 비운 채) `viewing.defer` 로 미룬다. 화면을 떠나면 타이머가 이 함수를 `recheck=True` 로 다시
+    부른다 — 다시 불린 판은 1분마다 `seen` 줄을 더 쌓지 않는다. 콘솔이 다시 떠 타이머를 잃어도 `wake_quiet_decisions`
+    가 `notified_at` 이 빈 결정을 다음 tick 에 민다."""
+    durl = f"{OPS_SVC_BASE}/decisions?d={did}"
+    conn = tracker.connect()
+    try:
+        actions = new_decision_actions(conn, did, durl)     # 보기 단추(이슈 #2406 W5)
+    finally:
+        conn.close()
+    kw = dict(body=body, url=durl, prio=4, issue_id=iid, tags=["compass"], actions=actions)
+    if viewing.seen(iid):
+        if not recheck:
+            notify.emit_detail("decision", title, suppress="seen", **kw)
+        viewing.defer(did, iid, lambda: push_new_decision(iid, did, title, body, recheck=True))
+        return False
+    pushed, _gate = notify.emit_detail("decision", title, **kw)
+    if pushed:
+        conn = tracker.connect()
+        try:
+            tracker.mark_decision_notified(conn, did)
+        finally:
+            conn.close()
+    return pushed
 
 
 def _in_quiet(conn, now_dt):
@@ -2183,6 +2568,8 @@ def wake_quiet_decisions(now=None, emit_fn=None):
             if stale and stale_today >= STALE_DECISION_WAKE_PER_DAY:
                 continue
             if not _decision_issue_live(conn, row):
+                continue
+            if viewing.seen(row["issue_id"]):   # 대화 면을 보는 중 — 카드가 화면에 열려 있다(이슈 #20173). 원장에도 안 남긴다
                 continue
             issue = tracker.get(conn, row["issue_id"])
             rnd = _decision_notify_round(conn, row["id"])
@@ -2539,7 +2926,10 @@ def hold_undecided_issues(now=None, emit_fn=None):
         # ── 막는다 ──────────────────────────────────────────────────
         for iid, rows in sorted(blocking.items()):
             issue = tracker.get(conn, iid)
-            if issue is None or issue["state"] != "open" or launchgate.block_marked(conn, iid):
+            if (issue is None or issue["state"] != "open" or launchgate.block_marked(conn, iid)
+                    or stalesweep.is_card(issue)):
+                # 묵은 정리 카드 이슈(이슈 #20259)는 띄우지 않는 이슈라 차단 로그·알림은 소음이다.
+                #
                 # **`doing` 은 건드리지 않는다.** 세션이 그 이슈를 지금 붙들고
                 # 있고, 문도 진행은 안 막는다(사용자가 "세션을 멈춘다"를 명시
                 # 기각했다 — 이 판이 막는 것은 *다음* 발사다). 그 세션이 끝나
@@ -2714,9 +3104,14 @@ def resume_on_push(now=None, tip=None, repo=None):
     conn = tracker.connect()
     try:
         waiting, held = push_waiters(conn)
+        # 계정 여유 대기로 맡긴 이슈는 `resume_on_acct` 몫이다(띄우며 `wait:push` 도 뗀다) — 여기서 밀면 push 마다
+        # `[push 재개 보류]` 가 쌓인다(최종 리뷰 M2). `retry_missed_wakes` 와 같은 거르기다.
+        waiting = [r for r in waiting if not _acct_parked(r)]
+        held = [r for r in held if not _acct_parked(r)]
         # 그 저장소의 이슈만(하위 설계 3 의 8.2) — 남의 저장소 push 로 깨면 확인할 게 없는 회차가 뜬다.
-        waiting = [r for r in waiting if repos.repo_key_for(conn, r["id"]) == repo]
-        held = [r for r in held if repos.repo_key_for(conn, r["id"]) == repo]
+        # 빈 키는 「안 정함」이다 — 어느 push 에도 안 깬다(`repo` 가 비어 있어도 같은 키를 깨우지 않게 여기서 못 박는다)
+        waiting = [r for r in waiting if repo and repos.repo_key_for(conn, r["id"]) == repo]
+        held = [r for r in held if repo and repos.repo_key_for(conn, r["id"]) == repo]
         # 상한 앞에서 거른다 — 안 깨울 이슈가 발사 자리를 먹으면 깨울 이슈가 밀린다.
         waiting = [r for r in waiting if _push_carries_merge(conn, r["id"], tip)]
         for row in held:
@@ -2737,7 +3132,7 @@ def resume_on_push(now=None, tip=None, repo=None):
             opts = _resume_opts(conn, iid)
             line = issues._auto_launch(conn, iid, opts,
                                        auto_next=bool(opts.get("auto_next")),
-                                       why="push 재개", by="event")
+                                       why="push 재개", by="event", kind=issues.ROUND_RESUME)
             held_why = launchgate.held_why(line)
             if held_why is not None:
                 # 고른 뒤 막혔다(그새 예약을 걸었다) — 실패가 아니라 연속 실패 셈(`_push_fail_streak`)에 들지 않는다.
@@ -3075,13 +3470,18 @@ def resume_on_slot(now=None):
     **대기가 없으면 상한 계산으로 가지 않는다**(최종 리뷰 FR-M8) —
     `issues._launch_agents()` 는 `claude agents --json` 서브프로세스를
     부른다. 배치 tick(10분마다)은 대부분 대기가 없는 채로 돈다 — 그때마다
-    그 조회를 하면 아무 일도 안 하는 tick 에 헛돈이 나간다."""
+    그 조회를 하면 아무 일도 안 하는 tick 에 헛돈이 나간다.
+
+    **계정 여유가 없으면 그 조회 앞에서 접는다**(이슈 #20259, 길 `event`) — 떼고 띄우면 `_spawn_fire` 가 막혀
+    표식을 되달 뿐이라, 10분마다 떼기·되달기와 `claude agents` 조회만 돈다. 여유가 돌아온 tick 이 띄운다."""
     del now
     launched, lines = 0, []
     conn = tracker.connect()
     try:
         if not slot_waiters(conn):
             return 0, ""
+        if launchgate.acct_block(conn, "event"):
+            return 0, ""                   # 계정 여유가 없다(이슈 #20259) — 세지도 띄우지도 않고 표식을 둔다
         room = issues._spawn_cap(conn) - issues._spawn_live_count(
             conn, issues._launch_agents())
         if room <= 0:
@@ -3097,6 +3497,167 @@ def resume_on_slot(now=None):
                 launched += 1
             elif line.startswith(launchgate.HELD_HEAD):
                 tracker.add_issue_tag(conn, row["id"], tracker.WAIT_SLOT_TAG)
+    finally:
+        conn.close()
+    return launched, " · ".join(lines)
+
+
+# 계정 여유 재개(이슈 #20259 설계 4.3) — 자동 발사가 계정 여유에 막혀 맡긴(`wait:acct`) 회차를 여유가 돌아오면 다시 띄운다.
+# 실패 머리는 `pan_check.LAUNCH_MISS_HEADS`·`next_view.AUTO_MISS_HEADS` 에도 있다 — 사슬 판정이 B1 로 세운다(preflight F3).
+ACCT_RESUME_MAX = 3
+ACCT_RESUME_HEAD = "[계정 여유 재개]"
+ACCT_RESUME_FAIL_HEAD = "[계정 여유 재개 실패]"
+# 재개가 `launch-blocked`(산 세션·인계 잠금·프리플라이트 등 막은 것이 풀리면 지나가는 막힘)로 막혀 표식을 되단 줄 — 이슈마다 하루 한 줄.
+# 실패가 아니라 위 두 목록에 **넣지 않는다**(넣으면 사슬 판정이 B1 으로 세워 사람이 다시 띄울 판처럼 보인다, 최종 리뷰 I1).
+ACCT_RESUME_HELD_HEAD = "[계정 여유 재개 보류]"
+ACCT_RESUME_WHY = "계정 여유 재개"
+_BLOCKED_TAIL = re.compile(r"\s*\([^()]*관제소에서\)\s*$")     # 「(… 발사는 관제소에서)」 — 표식을 되달면 거짓이 된다
+
+
+def _acct_parked(row) -> bool:
+    """계정 여유 대기로 맡긴 이슈인가(`wait:acct`) — 다른 재개 길(push·날짜·놓친 머지 깨우기)은 이 이슈를 밀지 않는다."""
+    return tracker.WAIT_ACCT_TAG in (row["tags"] or "").split(",")
+
+
+def acct_waiters(conn):
+    """계정 여유 대기 이슈 — [(이슈 행, 사건 detail, 사건 id, 사건 시각)], 사건 id 오름차순(먼저 맡긴 것부터).
+
+    닫히지 않았고 요건이 아니며 `wait:acct` 를 단 내 담당 이슈마다 가장 최근 `acct_wait` 사건을 붙인다. 사건이 없으면
+    id 0·detail {}·시각 "" 이다(맨 앞에 서고 길은 `event` 로 띄운다)."""
+    mine = tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+    rows = conn.execute(
+        "SELECT * FROM issue_task WHERE state<>'done' AND is_req=0"
+        f" AND instr(',' || tags || ',', ',{tracker.WAIT_ACCT_TAG},') > 0 AND {mine} ORDER BY id").fetchall()
+    out = []
+    for r in rows:
+        ev = conn.execute("SELECT id, at, detail FROM session_event WHERE issue_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+                          (r["id"], issues.ACCT_WAIT_EV)).fetchone()
+        try:
+            detail = json.loads(ev["detail"]) if ev else {}
+        except ValueError:
+            detail = {}
+        out.append((dict(r), detail if isinstance(detail, dict) else {}, ev["id"] if ev else 0, ev["at"] if ev else ""))
+    return sorted(out, key=lambda w: w[2])
+
+
+def _acct_resume_held(conn, iid, line):
+    """재개가 `launch-blocked` 로 막혔을 때 남길 줄 — 오늘 이 이슈에 같은 머리 줄이 있으면 남기지 않는다(10분 tick 마다 쌓이지 않게).
+    줄 몸은 `launch-blocked:` 머리와 「(… 발사는 관제소에서)」 꼬리를 벗긴 까닭이다 — 표식을 되달아 사람이 띄울 일이 아니다."""
+    if conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND at>=? AND text LIKE ? LIMIT 1",
+                    (iid, tracker._now()[:10], ACCT_RESUME_HELD_HEAD + "%")).fetchone():
+        return
+    why = _BLOCKED_TAIL.sub("", line.removeprefix("launch-blocked:")).strip()
+    tracker.add_log(conn, iid, f"{ACCT_RESUME_HELD_HEAD} {why[:150]} — 표식을 되달았다, 막은 것이 풀리면 다시 띄운다")
+
+
+def limit_wake(now=None):
+    """한도로 선 세션 깨우기(이슈 #20275 설계 5.6). (깨운 세션 수, 요약).
+
+    **연결만 한다** — 판정과 흐름은 `limitwake.run` 이고, 산 세션에 글 넣기(`_post_live`)·이어 띄우기(`dispatch.resume_claude`)·
+    이슈 로그·알림은 여기서 인자로 넘긴다. 깨운 결과는 한도 알림 카드(`limitcard.after_wake`, 이슈 #20290)가 받는다 — `notify` 는
+    `card` 가 없을 때의 옛 길이라 남긴다. 이어 깨우는 것이라 `check_wake` 는 `resume=True` 로 묻는다. 후보 수집이
+    레지스트리를 못 읽어 던지면 그대로 올라간다(호출한 tick 블록이 접는다) — 사람 터미널 세션을 못 가린 채 깨우면 안 된다.
+    `skip_jobs` 는 잡 행 표지(`limit_wake: False`)에서 읽는다 — 이 파일은 잡 이름을 모른다.
+    now 는 epoch 초이고, 안 주거나 tick 인자(날짜 글)면 지금이다."""
+    ts = float(now) if isinstance(now, (int, float)) else time.time()
+    conn = tracker.connect()
+    try:
+        return limitwake.run(
+            conn, now=ts, state_path=config.LIMIT_WAKE_PATH, skip_jobs=limitwake.skip_jobs_of(CATALOG),
+            collect=lambda c: limitwake.collect_live(
+                c, registry=sessguard.registry_rows, agents_all=dispatch.agents_all,
+                catalog=CATALOG, live_of=_decision_live_session, now=ts),
+            post_live=_post_live, resume=dispatch.resume_claude,
+            check_wake=lambda c, bg: coord.check_wake(c, bg, resume=True),
+            log_issue=lambda c, iid, line: tracker.add_log(c, iid, line),
+            notify=lambda kind, title, body: notify.emit(kind, title, body=body, url=f"{OPS_SVC_BASE}/sessions"),
+            card=limitcard.after_wake)
+    finally:
+        conn.close()
+
+
+def limit_card(now=None):
+    """한도 알림 카드의 판 진행(이슈 #20290, 설계서 4.1 차례 1·1′·1″·판 닫기) — 세션 목록 행을 읽어 `limitcard.tick` 에 넘긴다.
+    깨우기(`limit_wake`) 뒤에 돌아 같은 tick 에 깨운 판의 차례 2 카드를 1 로 되돌리지 않는다. now 는 epoch 초, 아니면 지금."""
+    ts = float(now) if isinstance(now, (int, float)) else time.time()
+    conn = tracker.connect()
+    try:
+        return limitcard.tick(conn, now=ts)
+    finally:
+        conn.close()
+
+
+def resume_on_acct(now=None):
+    """계정 여유 대기(`wait:acct`) 재개(이슈 #20259 설계 4.3). (발사 수, 요약).
+
+    맡긴 것이 없으면 계정 여유도 묻지 않는다. 여유가 아직 없으면(`launchgate.acct_block`, 길 `own` — 막는 길 넷이
+    같은 기준이다) 아무것도 안 하고 돌아간다. 여유가 있으면 먼저 맡긴 것부터 `ACCT_RESUME_MAX` 건을 맡길 때의 길(`by`)·
+    옵션·부른 세션(`caller`·`lease_kind`) 그대로 `issues._auto_launch` 로 다시 부른다(사건 `acct_wait` 의 detail). 부른 세션을
+    빼면 이어달리기를 맡긴 세션이 아직 살아 있을 때 재발사 가드가 막는다(최종 리뷰 I1).
+
+    표식은 **띄우기 전에** 조건부로 뗀다(`claim_issue_tag` — tick 이 겹쳐도 한쪽만 띄운다). 맡긴 뒤 세션 행이 붙었으면(사람이
+    띄웠다) 표식만 떼고 건너뛴다 — 같은 초에 붙은 행도 센다(시각이 초 단위다). 떴으면 `wait:push`·`wait:merge` 도 뗀다(그
+    재개가 한 번 더 띄우지 않게). 날짜 깨우기(`by="date"`)였으면 깨운 줄을 `_wake_due` 와 같은 꼴로 남긴다(`_wake_mark`) —
+    안 남기면 다음 날 08:00 판 깨우기가 같은 이슈를 또 깨운다.
+
+    못 띄운 줄은 셋으로 가른다. 계정 까닭으로 다시 막히면 표식만 되단다 — `_auto_launch` 는 `acct_park=False` 로 불러 새
+    로그·사건을 안 남기니 처음 맡긴 사건이 줄의 제자리를 지킨다. `launch-blocked`(산 세션·인계 잠금·프리플라이트처럼 막은 것이
+    풀리면 지나가는 막힘)도 같이 표식만 되달고 `[계정 여유 재개 보류]` 를 이슈마다 하루 한 줄 남긴다 — 이 건은 한 tick 의 몫을
+    먹지 않는다(줄 맨 앞에 서 있어 몫을 먹으면 뒤의 것이 영영 못 뜬다). 그 밖(`launch-failed` 등 진짜 실패)은 실패 줄 하나만
+    남기고 표식은 되달지 않는다 — 10분마다 같은 실패를 되풀이하는 대신 사람에게 넘긴다(B1).
+    now 는 시그니처 통일용(안 쓴다)."""
+    del now
+    launched, lines = 0, []
+    conn = tracker.connect()
+    try:
+        waiters = acct_waiters(conn)
+        if not waiters or launchgate.acct_block(conn, "own"):
+            return 0, ""
+        left = ACCT_RESUME_MAX
+        for row, d, _eid, at in waiters:
+            if left <= 0:
+                break
+            iid = row["id"]
+            if not tracker.claim_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG):
+                continue                   # 다른 tick 이 먼저 집었다
+            left -= 1
+            if conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND created>=?", (iid, at)).fetchone():
+                tracker.add_log(conn, iid, f"{ACCT_RESUME_HEAD} 그새 세션이 떠 건너뛴다")
+                lines.append(f"#{iid} 그새 세션이 떠 건너뛴다")
+                continue
+            by = d.get("by") or "event"
+            try:
+                line = issues._auto_launch(
+                    conn, iid, d.get("last"), auto_next=bool(d.get("auto_next")), why=d.get("why") or ACCT_RESUME_WHY,
+                    use_preset=d.get("use_preset", True), skip_perms_override=d.get("skip_perms_override"),
+                    caller=d.get("caller") or "", lease_kind=d.get("lease_kind") or "",
+                    by=by, acct_note=d.get("wake"), acct_park=False,
+                    # 맡길 때의 회차 성격(이슈 #20336) — 이 기능 전에 맡긴 사건은 칸이 없어 성격 없음(종전 규칙)으로 뜬다
+                    kind=d.get("kind") or issues.ROUND_NONE)
+            except sqlite3.Error as e:
+                if conn.in_transaction:
+                    conn.rollback()
+                line = f"launch-failed: DB 조회 실패({e})"
+            lines.append(f"#{iid} {line}")
+            if line.startswith("launched"):
+                launched += 1
+                tracker.claim_issue_tag(conn, iid, WAIT_PUSH_TAG)
+                tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
+                tracker.add_log(conn, iid, f"{ACCT_RESUME_HEAD} 여유가 돌아와 다시 띄웠다({by})")
+                wake = d.get("wake")
+                if by == "date" and isinstance(wake, dict) and wake.get("date"):
+                    _wake_mark(conn, iid, wake.get("k") or 0, wake["date"], "launched")
+            elif launchgate.is_acct(launchgate.held_why(line)):
+                # 계정 까닭으로 다시 막혔다 — 표식만 되단다. 로그·사건을 새로 안 남겨 처음 맡긴 사건이 가장 최근 사건으로 남고
+                # (`acct_waiters` 가 그것으로 줄 세운다) 대기열의 제자리를 지킨다.
+                tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
+            elif line.startswith("launch-blocked"):
+                # 막은 것(산 세션 등)이 풀리면 지나간다 — 같은 제자리로 되달고, 이 건은 이번 tick 의 몫에서 돌려준다.
+                tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
+                _acct_resume_held(conn, iid, line)
+                left += 1
+            else:
+                tracker.add_log(conn, iid, f"{ACCT_RESUME_FAIL_HEAD} {line[:150]} — 표식은 되달지 않는다")
     finally:
         conn.close()
     return launched, " · ".join(lines)
@@ -3128,13 +3689,18 @@ def fill_launch_queue(now=None):
     담당·상태가 바뀌었다」와 문에 막힌 「대기 — 12-13 예약이다」도 여기다)과 조정 이슈의 일시 줄(`launch_ready_now` 항목 7 과 같은 판정이다:
     `coord.retry_later` 는 접두만 보므로 조정 이슈인지까지 본다). 한 건의 예외는 `[발사 시도 예외]`
     줄(`issues.launch_exception_line` — 이슈 로그에도 남는다)로 남기고 나머지를 이어 간다. now 는
-    시그니처 통일용(안 쓴다)."""
+    시그니처 통일용(안 쓴다).
+
+    **계정 여유가 없으면 대기열을 보지도 않는다**(이슈 #20259, 길 `queue`) — 보면 건마다 선점했다 되돌려 10분마다
+    `updated`·`started_at` 이 밀리고 `claude agents` 조회가 돈다. 여유가 돌아온 tick 이 그대로 채운다."""
     del now
     launched, lines = 0, []
     conn = tracker.connect()
     try:
         cap = defaults.get(conn, "launch.queue_cap")
         if cap <= 0:
+            return 0, ""
+        if launchgate.acct_block(conn, "queue"):
             return 0, ""
         queue = tracker.launch_queue(conn, limit=cap)
         if not queue:
@@ -3385,7 +3951,7 @@ def _launch_waiter(conn, iid: int, merged_id: int, sha: str, where: str, caller:
     opts = _merge_resume_opts(conn, iid, merged_id)
     line = issues._auto_launch(conn, iid, opts,
                                auto_next=bool(opts.get("auto_next")),
-                               why="머지 재개", by="event",
+                               why="머지 재개", by="event", kind=issues.ROUND_RESUME,
                                # 곧 멈출 세션 하나뿐이면 그 세션을 가드에서 빼고 인계 잠금으로 띄운다 — 없으면 종전 호출 그대로
                                **({"caller": caller, "lease_kind": "continue"} if caller else {}))
     ok = line.startswith("launched")
@@ -3395,7 +3961,9 @@ def _launch_waiter(conn, iid: int, merged_id: int, sha: str, where: str, caller:
         tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
         tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — 세션 자동 발사")
     elif (held_why := launchgate.held_why(line)) is not None:
-        tracker.add_log(conn, iid, f"[머지 재개 보류] {where} 머지 완료({sha[:7]}) — {held_why} — 깨우지 않는다(태그 유지)")
+        # 계정 여유면 `_auto_launch` 가 이미 맡겼다(`wait:acct`) — 여유가 돌아오면 다시 띄우니 「깨우지 않는다」고 쓰지 않는다
+        tail = "계정 여유 대기로 맡겼다(태그 유지)" if launchgate.is_acct(held_why) else "깨우지 않는다(태그 유지)"
+        tracker.add_log(conn, iid, f"[머지 재개 보류] {where} 머지 완료({sha[:7]}) — {held_why} — {tail}")
     else:
         tracker.add_log(conn, iid, f"[머지 재개 실패] {where} 머지 완료({sha[:7]})"
                                    f" — {line[:150]} (태그 유지, 발사는 관제소에서)")
@@ -3446,6 +4014,10 @@ def retry_missed_wakes(conn) -> dict:
     for iid in ids:
         m = _missed_wake(conn, iid)
         if m is None or iid not in {r["id"] for r in merge_waiters(conn, m["src"], m["rid"])[0]}:
+            continue
+        if tracker.WAIT_ACCT_TAG in (tracker.get(conn, iid)["tags"] or "").split(","):
+            # 계정 여유 대기로 맡긴 이슈는 `resume_on_acct` 몫이다 — 여기서 밀면 5분마다 `[머지 재개 보류]` 가 쌓인다
+            out["waiting"] += 1
             continue
         src, sha, branch, rid = m["src"], m["sha"], m["branch"], m["rid"]
         try:
@@ -3631,7 +4203,8 @@ def _wake_waiter_live(conn, iid: int, text: str) -> tuple[str, str, str]:
 
 
 def _wake_same_issue(conn, iid: int, head: str, *, why: str, by: str, live_text: str = "",
-                     unknown_head: str = SELF_RESUME_TAG, live_head: str = SELF_RESUME_TAG) -> tuple[str, str]:
+                     unknown_head: str = SELF_RESUME_TAG, live_head: str = SELF_RESUME_TAG,
+                     acct_note: dict | None = None) -> tuple[str, str]:
     """머지가 착지한 이슈 자신이나 날짜가 된 이슈를 깨운다(이슈 #1779 D2-2·D3) — (outcome, 줄).
 
     outcome 은 `launched`·`delivered`·`held`·`blocked`·`backstop`·`unknown` 이다. 줄은 여기서 이슈 로그에 남긴 줄(머리
@@ -3648,7 +4221,8 @@ def _wake_same_issue(conn, iid: int, head: str, *, why: str, by: str, live_text:
     점검이 그 줄을 센다). 그다음이 자동 발사 문(`launchgate`, 길은 `by`)이다 — 막히면 로그도 `[잔여 본문]` 도 없이 `held` 다.
     그다음이 회차 백스톱이고, 넘긴 세션이 정확히 하나 살아 있으면 `caller` 로 가드에서 빼고 정지가 큐에 없으면 넣는다.
     그 뒤 `head` 를 이번 인계(있으면 빈 줄 하나 뒤)와 함께 `[잔여 본문]` 으로 남기고 `issues._auto_launch` 로 띄운다 —
-    산 세션 하나 가드·프리플라이트·인계 잠금은 그 안에 있다."""
+    산 세션 하나 가드·프리플라이트·인계 잠금은 그 안에 있다. 계정 여유에 막히면 `_auto_launch` 가 맡기고(`wait:acct`)
+    `held` 다 — `acct_note` 는 그 맡김 사건의 `wake` 칸으로 간다(날짜 깨우기가 다시 띄울 때 남길 줄의 판·날짜)."""
     import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
 
     def log(text):
@@ -3658,6 +4232,8 @@ def _wake_same_issue(conn, iid: int, head: str, *, why: str, by: str, live_text:
     try:
         rows = sessguard.registry_rows()
     except sessguard.RegistryError as e:
+        if not unknown_head:           # 빈 머리는 「줄을 남기지 마라」 — 되풀이하는 조건 깨우기(`wake_cond_met`)가 다음 tick 에 다시 본다
+            return "unknown", ""
         return "unknown", log(f"{unknown_head} 세션 확인 실패, 띄우지 않음: {str(e)[:150]}")
     live = sessguard.live_bound(conn, iid, rows)
     handed = handed_off_bgs(conn, iid)
@@ -3689,9 +4265,13 @@ def _wake_same_issue(conn, iid: int, head: str, *, why: str, by: str, live_text:
     # 머리의 자리표시는 남기기 앞에서 채운다 — 발사문은 `[잔여 본문]` 을 사람 글로 감싸(`protect`) 실행기가 안 채운다.
     issues._log_continue_body(conn, iid, prompt_pieces.fill_machine(head) + (f"\n\n{cur['body']}" if cur else ""))
     last, _src = _decision_resume_opts(conn, iid)
+    # 회차 성격(이슈 #20336) — 다시 뜨는 회차라 재개다. 이 이슈에 세션 기록이 하나도 없으면(새 이슈에 건 날짜 예약) 첫
+    # 회차라 성격이 없다 — 승인 대기열 첫 발사와 같은 까닭(설계 3절).
+    kind = issues.ROUND_RESUME if tracker.sessions_for(conn, iid) else issues.ROUND_NONE
     try:
         line = issues._auto_launch(conn, iid, last, auto_next=bool(last.get("auto_next")), why=why, by=by,
-                                   caller=caller, lease_kind="continue" if caller else "")
+                                   caller=caller, lease_kind="continue" if caller else "", acct_note=acct_note,
+                                   kind=kind)
     except sqlite3.Error as e:
         line = f"launch-failed: DB 조회 실패({e}) — 발사는 관제소에서"
     held = launchgate.held_why(line)
@@ -3777,8 +4357,11 @@ def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, 
         live_text=_self_resume_live(iid, pan, short))
     text = f"{SELF_RESUME_TAG} {where} · {outcome}"
     if outcome == SELF_RESUME_HELD:
-        text += f" — {line}, 띄우지 않았다"
-        if by == "own" and tracker.add_issue_tag(conn, iid, WAIT_MERGE_TAG):
+        acct = launchgate.is_acct(line)
+        text += f" — {line}, {'계정 여유 대기로 맡겼다' if acct else '띄우지 않았다'}"
+        # 계정 여유면 되달지 않는다(이슈 #20259) — `_auto_launch` 가 `wait:acct` 로 맡겼고 여유가 돌아오면 다시 띄운다.
+        # `wait:merge` 까지 되달면 표식이 둘이라 다음 착지가 한 번 더 띄운다.
+        if by == "own" and not acct and tracker.add_issue_tag(conn, iid, WAIT_MERGE_TAG):
             # 보관 같은 것에 막혔다 — 위에서 쓴 자기 대기를 되돌린다. 안 되돌리면 막은 것이 풀린 뒤 무엇을 기다리던 이슈인지
             # 남지 않아 조용히 묻힌다. 되돌리면 사슬 판정이 「기다리던 머지가 안 옴」으로 사람 앞에 세운다. 적는 번호는 방금 들어온
             # 요청이다 — 기다리던 번호는 같은 브랜치의 옛 실패일 수 있고, 「이미 들어왔다」(`issues.self_merge_landed`)를 이것으로 가른다.
@@ -3807,36 +4390,71 @@ WAKE_TAG = pan_ledger.WAKE_TAG          # 「[판 깨움]」 — 정의는 pan_l
 # 발사 실패(B1)로 선다. 깨웠는지는 이 줄이 아니라 `resv_woke` 가 안다.
 ROW_WAKE_TAG, ROW_WAKE_FAIL_TAG = "[예약 깨움]", "[예약 깨움 실패]"
 PAN_WAKE_WHY = "판 깨우기"
+# 조건 대상이 끝나 날짜 전에 깨운 줄(이슈 #20348) — `[판 깨움]` 줄 뒤에 한 줄 더 선다. 대상 머지 요청이 실패·취소로 끝났다는 줄과 그 사건.
+COND_WAKE_TAG, COND_FAIL_TAG, COND_FAIL_EV = "[조건 깨움]", "[조건 대상 실패]", "cond_target_failed"
+# 「X 머지 뒤 깨운다」의 X 가 실패·취소로 끝났다는 줄과 그 사건(detail 은 요청 번호)
+MERGE_WAIT_FAIL_TAG, MERGE_WAIT_FAIL_EV = "[머지 대기 대상 실패]", "merge_wait_target_failed"
 
 
-def _pan_wake_sentence(iid, p):
+def _pan_wake_sentence(iid, p, met=""):
     """날짜 깨우기 글의 첫 줄 — 발사 회차의 머리와 산 세션에 전하는 글이 같이 쓴다. 조건은 사람이 적은 글이라
-    `protect` 로 감싼다(채우기가 그 안의 `{wd_…}` 를 자리표시로 읽지 않게). `p.k` 가 0 이면 장부 없는 예약이다."""
+    `protect` 로 감싼다(채우기가 그 안의 `{wd_…}` 를 자리표시로 읽지 않게). `p.k` 가 0 이면 장부 없는 예약이다.
+    `met` 가 있으면 조건 대상이 끝나 날짜 전에 깨우는 것이다(이슈 #20348, `wake_cond_met`) — 첫 줄이 「기다리던
+    대상(<met>)이 끝났다 — 날짜(<날짜>) 전에 깨운다」로 바뀐다."""
+    early = (f"기다리던 대상({met})이 끝났다 — 날짜({p.date}) 전에 깨운다. 남은 조건이 있어 다시 기다리면 끝난 대상은 "
+             "표지에서 빼고(`--cond-issue`·`--cond-merge` 없이) 더 늦은 날짜로 건다.")
     if not p.k:
-        first = f"예약한 날짜({p.date})가 됐다. 남은 일을 이어라."
+        first = f"{early} 남은 일을 이어라." if met else f"예약한 날짜({p.date})가 됐다. 남은 일을 이어라."
         return first if not p.cond else (
             f"{first} 먼저 이것을 잰다: {prompt_pieces.protect(p.cond)}. 아직이면 `{{wd_bin}}/issue-followup {iid} \"<제목>\" "
-            "--wait-until <새 날짜> --cond \"<조건>\"` 로 날짜를 다시 잡는다.")
-    return (f"판 {p.k} 의 기다림 날짜({p.date})가 됐다. 조건 「{prompt_pieces.protect(p.cond)}」을 재라. 찼으면 "
+            f"--wait-until <새 날짜> --cond \"<조건>\"` 로 날짜를 다시 잡는다. {condwake.GUIDE}.")
+    lead = f"{early} 판 {p.k} 의" if met else f"판 {p.k} 의 기다림 날짜({p.date})가 됐다."
+    return (f"{lead} 조건 「{prompt_pieces.protect(p.cond)}」을 재라. 찼으면 "
             f"`{{wd_bin}}/issue-pan {iid} {p.k} 진행` 으로 판을 잇고, 아직이면 `{{wd_bin}}/issue-followup {iid} "
             f"\"<제목>\" --wait-until <새 날짜> --cond \"<조건>\" --pan {p.k}` 로 다시 기다리고, 사람만 아는 조건이면 "
-            "결정을 올려라.")
+            f"결정을 올려라. {condwake.GUIDE}.")
 
 
-def _pan_wake_live(iid, p):
+def _pan_wake_live(iid, p, met=""):
     """날짜 깨우기가 일하는 산 세션에 전하는 글 — 되살리기 줄 없이 판 깨움 문장과 「지금 자리에서」(`_self_resume_live`
     와 같은 까닭)."""
-    return f"{_pan_wake_sentence(iid, p)}\n지금 자리에서 이어라 — 이 세션의 워크트리를 그대로 쓴다(새 워크트리를 만들지 않는다)."
+    return f"{_pan_wake_sentence(iid, p, met)}\n지금 자리에서 이어라 — 이 세션의 워크트리를 그대로 쓴다(새 워크트리를 만들지 않는다)."
 
 
-def _pan_wake_head(iid, p, last_mr):
+def _pan_wake_head(iid, p, last_mr, met=""):
     """날짜 깨우기 앞머리 글 — 띄우는 다음 회차 `[잔여 본문]` 의 머리(산 세션에 전하는 글은 `_pan_wake_live`). 이 이슈의
     마지막 머지 요청 행에 브랜치가 있으면 되살리기 줄(`_restore_line`)을 잇는다. 그 머지가 판을 닫았으면(`pan > 0`) 잇지
     않는다 — 착지 깨우기(`_self_resume_head`)와 같은 까닭으로, 그 브랜치의 refs/handoff 는 닫힌 판의 인계문이다(이슈 #2006)."""
-    head = _pan_wake_sentence(iid, p)
+    head = _pan_wake_sentence(iid, p, met)
     if last_mr and last_mr.get("branch") and not int(last_mr.get("pan") or 0):
         head += "\n" + _restore_line(last_mr["branch"], last_mr.get("base") or "")
     return head
+
+
+def _wake_booked(conn) -> str:
+    """깨우기 행 고르기의 「화면 보내기 요청 거르기」 SQL 조각(이슈 #20110) — 사람이 눌러야 시작하는 요청은 붙여 넣은 장부의 날짜로
+    뜨지 않고, 이 콘솔에서 예약을 건 것만 깨운다. 진행인 것은 다른 사람이 일하다 넘긴 것이라 종전대로 깨운다(장부는 그 사람의 것이다)."""
+    return (f"(state<>'open' OR NOT {tracker.by_hand_clause(conn, 'issue_task.id')} OR EXISTS (SELECT 1 FROM session_event e"
+            f" WHERE e.issue_id=issue_task.id AND e.kind='{pan_ledger.RESV_ON_EV}'))")
+
+
+def _wake_rows(conn, where, arg=None):
+    """닫히지 않은 내 담당 이슈 가운데 `where` 에 맞는 행과 그 판 장부 — 날짜 깨우기(`wake_waiting_pans`)와 조건 깨우기
+    (`wake_cond_met`)가 같이 쓰는 행 고르기다. 행은 깨우기 바로 앞에서 다시 읽는다 — 앞 이슈를 띄우는 몇 초 사이에 사람이 날짜를
+    바꿀 수 있다. 팀 이슈는 내 담당만(판 C 3.9)."""
+    sql = f"FROM issue_task WHERE state<>'done' AND {where} AND {tracker.mine_clause(conn, 'issue_task.id')}"
+    args = () if arg is None else (arg,)
+    for r in conn.execute(f"SELECT id {sql} ORDER BY id", args).fetchall():
+        row = conn.execute(f"SELECT * {sql} AND id=?", (*args, r["id"])).fetchone()
+        if row is not None:
+            yield row, pan_ledger.parse_ledger(row["body"] or "") or []
+
+
+def _wake_ledger_rows(conn):
+    """판 장부가 있는 이슈 행과 장부 — 장부가 예약이 아니거나 계정 여유 대기로 맡긴 이슈는 뺀다(이슈 행의 안 쓴 예약이 앞선다)."""
+    for row, pans in _wake_rows(conn, f"body LIKE ? AND {_wake_booked(conn)}", f"%{pan_ledger.BEGIN}%"):
+        if not (reserve.row_leads(row, pans) or _acct_parked(row)):
+            yield row, pans
 
 
 def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
@@ -3868,6 +4486,9 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
     깨웠는지는 로그가 아니라 칸이 안다 — 뜨거나 산 세션에 전했으면 칸을 비우고, 막힘과 백스톱은 `resv_woke` 에 까닭을 적어 되풀이하지
     않는다.
 
+    계정 여유 대기로 맡긴 이슈(`wait:acct`)는 건너뛴다 — `resume_on_acct` 가 맡길 때의 날짜(`wake`)로 띄우고 깨운 줄을 남긴다.
+    다시 밀면 아침마다 `[잔여 본문]` 을 새로 쓴다(최종 리뷰 M1).
+
     요약의 「판 깨움 n건」은 깨운 판 수이고 「전달」은 그 가운데 산 세션에 글로 전한 수, 「막힘」은 띄우지도 전하지도
     못한 수(`blocked`·`backstop`·`unknown`·예외)다. 「막혀서 미룸」(`held`)은 깨운 수에 들지 않는다."""
     own = conn is None
@@ -3875,30 +4496,14 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
         conn = tracker.connect()
     try:
         today = (now or tracker._now())[:10]
-        mine = tracker.mine_clause(conn, "issue_task.id")      # 팀 이슈는 내 담당만(판 C 3.9)
-        # 화면 보내기 요청(이슈 #20110)은 사람이 눌러야 시작한다 — 붙여 넣은 장부의 날짜로 뜨지 않고, 이 콘솔에서 예약을 건 것만 깨운다.
-        # 진행인 것은 다른 사람이 일하다 넘긴 것이라 종전대로 깨운다(장부는 그 사람의 것이다)
-        booked = (f"(state<>'open' OR NOT {tracker.by_hand_clause(conn, 'issue_task.id')} OR EXISTS (SELECT 1 FROM session_event e"
-                  f" WHERE e.issue_id=issue_task.id AND e.kind='{pan_ledger.RESV_ON_EV}'))")
         outs = []
-
-        def rows(where, arg):
-            # 행은 깨우기 바로 앞에서 다시 읽는다 — 앞 이슈를 띄우는 몇 초 사이에 사람이 날짜를 바꿀 수 있다.
-            sql = f"FROM issue_task WHERE state<>'done' AND {where} AND {mine}"
-            for r in conn.execute(f"SELECT id {sql} ORDER BY id", (arg,)).fetchall():
-                row = conn.execute(f"SELECT * {sql} AND id=?", (arg, r["id"])).fetchone()
-                if row is not None:
-                    yield row, pan_ledger.parse_ledger(row["body"] or "") or []
-
-        for row, pans in rows(f"body LIKE ? AND {booked}", f"%{pan_ledger.BEGIN}%"):
-            if reserve.row_leads(row, pans):
-                continue
+        for row, pans in _wake_ledger_rows(conn):
             p = next((x for x in pan_ledger.wait_due(pans, today)
                       if not pan_ledger.pan_woken(conn, row["id"], x.k, x.date)), None)
             if p is not None:
                 outs.append(_wake_due(conn, row, p))
-        for row, pans in rows("resv_at<>'' AND resv_at<=? AND resv_woke=''", today):
-            if reserve.row_leads(row, pans):
+        for row, pans in _wake_rows(conn, "resv_at<>'' AND resv_at<=? AND resv_woke=''", today):
+            if reserve.row_leads(row, pans) and not _acct_parked(row):
                 p = pan_ledger.Pan(k=0, n=0, title="", date=row["resv_at"], cond=row["resv_cond"])
                 outs.append(_wake_due(conn, row, p))
         delivered, held, human = (outs.count(o) for o in ("delivered", SELF_RESUME_HELD, "human"))
@@ -3910,9 +4515,13 @@ def wake_waiting_pans(now=None, conn=None) -> tuple[bool, str]:
             conn.close()
 
 
-def _wake_due(conn, row, p) -> str:
+def _wake_due(conn, row, p, met="") -> str:
     """날짜가 된 예약 하나를 깨우고 결과를 남긴다 — `_wake_same_issue` 의 outcome, 예외가 났으면 `error`, 사람 보류라 안 깨웠으면 `human`,
-    그새 사람이 상태를 바꿨으면 "". `p` 는 기다림 판이고, `k` 가 0 이면 이슈 행에 적은 예약이다."""
+    그새 사람이 상태를 바꿨으면 "". `p` 는 기다림 판이고, `k` 가 0 이면 이슈 행에 적은 예약이다.
+
+    `met`(이슈 #20348, `wake_cond_met`)는 날짜 전에 조건 대상이 끝나 깨우는 것이다 — 그 대상 글이다. 깨우는 길은 같고 로그는
+    깨운 머리 뒤에 `[조건 깨움]` 한 줄이 더 선다. 되풀이하는 tick 이 부르므로 깨운 것이 아닌 결과(막힘 보류·레지스트리 실패·사람 보류)는
+    아무 줄도 남기지 않고(`unknown_head` 를 비워 `_wake_same_issue` 도 줄을 안 남긴다), 같은 예외 줄은 한 번만 남긴다."""
     iid = row["id"]
     if row["state"] == "hold" and not pan_ledger.wait_hold_is_ours(conn, iid):
         return "human"
@@ -3926,15 +4535,19 @@ def _wake_due(conn, row, p) -> str:
                 return ""          # 그새 사람이 상태를 바꿨다 — 그 손이 이긴다
             tracker.add_event(conn, pan_ledger.WAIT_UNBLOCK_EV, issue_id=iid)
         reqs = tracker.merge_reqs_for(conn, iid)
-        outcome, line = _wake_same_issue(conn, iid, _pan_wake_head(iid, p, reqs[-1] if reqs else None),
-                                         why=PAN_WAKE_WHY, by="date", live_text=_pan_wake_live(iid, p),
-                                         unknown_head=f"{fail_tag} {what} —",
-                                         live_head=SELF_RESUME_TAG if p.k else f"{tag} {what} —")
+        outcome, line = _wake_same_issue(conn, iid, _pan_wake_head(iid, p, reqs[-1] if reqs else None, met),
+                                         why=PAN_WAKE_WHY, by="date", live_text=_pan_wake_live(iid, p, met),
+                                         unknown_head="" if met else f"{fail_tag} {what} —",
+                                         live_head=SELF_RESUME_TAG if p.k else f"{tag} {what} —",
+                                         acct_note={"k": p.k, "date": p.date})
     except Exception as e:                       # noqa: BLE001 — 한 이슈가 뒤 이슈를 막지 않게
         if conn.in_transaction:
             conn.rollback()
         try:
-            tracker.add_log(conn, iid, f"{fail_tag} {what} — error: {type(e).__name__}: {str(e)[:150]}")
+            text = f"{fail_tag} {what} — error: {type(e).__name__}: {str(e)[:150]}"
+            if not (met and conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND text=? LIMIT 1",
+                                         (iid, text)).fetchone()):
+                tracker.add_log(conn, iid, text)
         except sqlite3.Error:
             pass
         return "error"
@@ -3946,15 +4559,176 @@ def _wake_due(conn, row, p) -> str:
     said = outcome
     if outcome == "blocked" and line and not line.startswith("["):
         said += f": {line[:150]}"
-    if not p.k and outcome in ("launched", "delivered"):      # 둘 다 그 날짜가 그대로일 때만 — 그새 다시 잡은 예약은 남는다
-        tracker.resv_clear(conn, iid, at=p.date)
-    elif not p.k:
-        tracker.resv_woke(conn, iid, p.date, said)
-    tracker.add_log(conn, iid, f"{tag} {what} — {said}")
+    _wake_mark(conn, iid, p.k, p.date, said)
+    if met:
+        tracker.add_log(conn, iid, f"{COND_WAKE_TAG} {f'판 {p.k}' if p.k else f'예약 {p.date[5:]}'} — 대상({met})이 끝나 "
+                                   f"날짜 {p.date} 전에 깨웠다 — {said}")
     return outcome
 
 
+def _wake_mark(conn, iid, k, date, said):
+    """날짜 깨우기를 깨운 것으로 남긴다 — `[판 깨움] 판 k 날짜 — <said>`(`pan_ledger.pan_woken` 이 이 줄을 본다) 또는, `k` 가 0 인
+    이슈 행 예약이면 예약 칸을 비우거나(`launched`·`delivered`) `resv_woke` 에 까닭을 적고 `[예약 깨움] MM-DD — <said>` 를 남긴다.
+    `_wake_due` 와 계정 여유 재개(`resume_on_acct`, 이슈 #20259)가 함께 부른다 — 줄 꼴이 어긋나면 다음 날 08:00 이 또 깨운다."""
+    if k:
+        tracker.add_log(conn, iid, f"{WAKE_TAG} 판 {k} {date} — {said}")
+        return
+    if said in ("launched", "delivered"):        # 둘 다 그 날짜가 그대로일 때만 — 그새 다시 잡은 예약은 남는다
+        tracker.resv_clear(conn, iid, at=date)
+    else:
+        tracker.resv_woke(conn, iid, date, said)
+    tracker.add_log(conn, iid, f"{ROW_WAKE_TAG} {date[5:]} — {said}")
+
+
 RUNNERS["pan_wake"] = wake_waiting_pans
+
+
+# ── 조건 대상이 끝나면 날짜 전에 깨운다(이슈 #20348) ─────────────────────────────
+
+_MERGE_FAIL = ("failed", "canceled")
+_MERGE_FAIL_WORD = {"failed": "실패", "canceled": "취소"}
+
+
+def _cond_failed_notice(conn, row, p, req) -> bool:
+    """조건 대상 머지 요청 `req` 가 실패·취소로 끝났다고 이 이슈에 한 번 알린다 — 로그 한 줄과 알림 한 통. (이슈, 판, 요청)마다 한 번이다
+    (사건 `cond_target_failed`, detail `<판>:<요청>`). 알렸으면 True. 기다림은 날짜까지 남고 자동 재시도는 하지 않는다."""
+    iid, detail = row["id"], f"{p.k}:{req['id']}"
+    if conn.execute("SELECT 1 FROM session_event WHERE issue_id=? AND kind=? AND detail=? LIMIT 1",
+                    (iid, COND_FAIL_EV, detail)).fetchone() is not None:
+        return False
+    tracker.add_event(conn, COND_FAIL_EV, issue_id=iid, detail=detail)
+    word = _MERGE_FAIL_WORD.get(req["state"], req["state"])
+    what = f"판 {p.k}" if p.k else f"예약 {p.date[5:]}"
+    line = (f"{COND_FAIL_TAG} {what} — 큐 {req['id']}(#{req['issue_id']} {req['branch']})이 {word}로 끝나 깨우지 않는다 — "
+            f"기다림은 날짜({p.date})까지 남는다. 다시 올려 착지해도 이 표지는 옛 요청 번호다")
+    tracker.add_log(conn, iid, line)
+    notify.emit("merge_resume", f"기다리던 머지가 {word}: #{iid} {row['title']}", body=line[:400],
+                url=f"{OPS_SVC_BASE}/issues/{iid}", issue_id=iid, tags=["warning"])
+    return True
+
+
+def _cond_step(conn, row, p, targets, res) -> bool:
+    """기다림 하나(`p`)의 깨울 대상을 재고 깨운다 — 이 이슈를 건드렸으면 True(같은 이슈의 다음 판은 이번 tick 에 보지 않는다)."""
+    states = [(t, condwake.state(conn, t)) for t in targets]
+    failed = [t for t, st in states if st == condwake.FAILED]
+    if failed:
+        for t in failed:
+            req = tracker.merge_req(conn, t.n)
+            if req is not None and _cond_failed_notice(conn, row, p, req):
+                res["failed_notice"] += 1
+        return False
+    if any(st != condwake.MET for _t, st in states):
+        return False
+    out = _wake_due(conn, row, p, met=condwake.describe_all(targets))
+    if out in (SELF_RESUME_HELD, "unknown", "human"):
+        res["held"] += 1
+    elif out not in ("", "error"):
+        res["woken"] += 1
+    return out != ""
+
+
+def wake_cond_met(conn=None, now=None) -> dict:
+    """기다림의 조건 대상이 모두 끝났으면 날짜 전에 깨운다(이슈 #20348) — 머지 워커 `--tick`(5분)의 한 단계. 센 값 dict
+    (`woken` 깨운 수 · `failed_notice` 실패 알림 수 · `held` 막혀 미룬 수)를 돌려준다.
+
+    대상은 날짜 깨우기와 같은 행 고르기(`_wake_ledger_rows`·`_wake_rows`)로 고른 이슈의 기다림 판과 이슈 행 예약 가운데 조건 글 끝에
+    깨울 대상 표지(`condwake`)가 있고 아직 안 깨운 것이다(판은 `pan_ledger.pan_woken`, 예약은 `resv_woke`). 깨우기 길은 날짜 깨우기와 같은
+    `_wake_due` 라 `[판 깨움]` 줄이나 예약 칸 비우기가 남고, 그날 아침의 날짜 깨우기는 같은 기다림을 다시 깨우지 않는다. 이슈마다 한 tick 에
+    판 하나만 본다. 대상 가운데 머지 요청이 실패·취소로 끝났으면 깨우지 않고 한 번만 알린다(`_cond_failed_notice`).
+    막힘 보류·레지스트리 실패·사람 보류는 아무 줄도 남기지 않는다 — 다음 tick 이 다시 본다. 표지가 없으면 하는 일이 없다."""
+    own = conn is None
+    if own:
+        conn = tracker.connect()
+    res = {"woken": 0, "failed_notice": 0, "held": 0}
+    try:
+        for row, pans in _wake_ledger_rows(conn):
+            for p in pans:
+                if p.state != "기다림" or not p.date:
+                    continue
+                targets = condwake.parse(p.cond)
+                if not targets or pan_ledger.pan_woken(conn, row["id"], p.k, p.date):
+                    continue
+                if _cond_step(conn, row, p, targets, res):
+                    break
+        for row, pans in _wake_rows(conn, "resv_at<>'' AND resv_woke=''"):
+            if not reserve.row_leads(row, pans) or _acct_parked(row):
+                continue
+            p = pan_ledger.Pan(k=0, n=0, title="", date=row["resv_at"], cond=row["resv_cond"])
+            targets = condwake.parse(p.cond)
+            if targets:
+                _cond_step(conn, row, p, targets, res)
+        return res
+    finally:
+        if own:
+            conn.close()
+
+
+def _waiter_failed_requests(conn, w) -> list[dict]:
+    """`wait:merge` 를 문 이슈 `w` 가 기다리는 머지 요청 가운데 실패·취소로 끝난 것 — `merge-request --wait` 로 건 대기면 그 요청,
+    아니면 부모와 확정 선행(`merge_waiters` 와 같은 관계) 가운데 닫히지 않은 이슈의 마지막 머지 요청이다."""
+    import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
+    last = issues._last_merge_wait(conn, w["id"])
+    if last is not None and last["kind"] == issues.CONFLICT_WAIT_EV and (last["detail"] or "").isdigit():
+        req = tracker.merge_req(conn, int(last["detail"]))
+        if req is None or req["state"] not in _MERGE_FAIL:
+            return []
+        # 같은 (저장소, 브랜치)로 이미 다시 올렸으면 그 요청의 착지가 깨운다(`_lands_awaited`) — 알릴 것이 없다
+        again = conn.execute("SELECT 1 FROM merge_request WHERE repo=? AND branch=? AND id>? AND state IN (%s) LIMIT 1"
+                             % ",".join("?" * len(tracker.MERGE_OPEN_STATES)),
+                             (req["repo"], req["branch"], req["id"], *tracker.MERGE_OPEN_STATES)).fetchone()
+        return [] if again else [req]
+    ids = [d for (d,) in conn.execute("SELECT dep_id FROM issue_dep WHERE issue_id=? AND proposed=0 ORDER BY dep_id", (w["id"],))]
+    if w["parent_id"]:
+        ids.insert(0, w["parent_id"])
+    out = []
+    for x in dict.fromkeys(ids):
+        xrow = tracker.get(conn, x)
+        reqs = tracker.merge_reqs_for(conn, x) if xrow is not None and xrow["state"] != "done" else []
+        if reqs and reqs[-1]["state"] in _MERGE_FAIL:
+            out.append(reqs[-1])
+    return out
+
+
+def notice_failed_merge_waits(conn) -> dict:
+    """「X 머지 뒤 깨운다」(`wait:merge`)가 X 의 머지 요청이 실패·취소로 끝나 아무도 모르게 서는 것을 알린다(이슈 #20348) — 머지 워커
+    `--tick` 의 한 단계. 센 값 dict(`waiters` 로그 남긴 대기자 수 · `requests` 알림 낸 요청 수)를 돌려준다.
+
+    닫히지 않은 내 이슈 가운데 `wait:merge` 를 문 것마다 자기 머지 대기(`self_merge_waiting`)면 건너뛰고(자기 머지 실패는 머지 워커가
+    그 이슈에 알린다), 나머지는 `_waiter_failed_requests` 로 대상 요청을 찾는다. (대기자, 요청)마다 한 번(사건 `merge_wait_target_failed`,
+    detail 요청 번호) 대기자 로그에 줄을 남기고, 알림은 요청마다 한 통(대기자 목록을 본문에)이다. 태그는 그대로 둔다 — 다시 올린 요청이
+    착지하면 종전대로 깬다."""
+    import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
+    res = {"waiters": 0, "requests": 0}
+    mine = tracker.mine_clause(conn, "issue_task.id")
+    asked: dict[int, bool] = {}                 # 요청 번호 → 이 실행이 처음 알리나
+    fresh: dict[int, tuple[dict, list]] = {}
+    for w in conn.execute("SELECT * FROM issue_task WHERE state<>'done' AND tags LIKE '%wait:merge%' "
+                          f"AND {mine} ORDER BY id").fetchall():
+        if WAIT_MERGE_TAG not in (w["tags"] or "").split(",") or issues.self_merge_waiting(conn, w["id"]):
+            continue
+        for req in _waiter_failed_requests(conn, w):
+            rid = str(req["id"])
+            if conn.execute("SELECT 1 FROM session_event WHERE issue_id=? AND kind=? AND detail=? LIMIT 1",
+                            (w["id"], MERGE_WAIT_FAIL_EV, rid)).fetchone() is not None:
+                continue
+            if req["id"] not in asked:        # 알림은 요청마다 한 통 — 앞 tick 이 이미 낸 요청이면 이 대기자는 로그만
+                asked[req["id"]] = conn.execute("SELECT 1 FROM session_event WHERE kind=? AND detail=? LIMIT 1",
+                                                (MERGE_WAIT_FAIL_EV, rid)).fetchone() is None
+            tracker.add_event(conn, MERGE_WAIT_FAIL_EV, issue_id=w["id"], detail=rid)
+            word = _MERGE_FAIL_WORD.get(req["state"], req["state"])
+            tracker.add_log(conn, w["id"], f"{MERGE_WAIT_FAIL_TAG} 큐 {rid}(#{req['issue_id']} {req['branch']})이 {word}로 끝났다 — "
+                            f"#{req['issue_id']} 가 다시 올려 착지해야 깬다(`wait:merge` 는 그대로 둔다)")
+            res["waiters"] += 1
+            if asked[req["id"]]:
+                fresh.setdefault(req["id"], (req, []))[1].append(w)
+    for req, waiters in fresh.values():
+        names = " · ".join(f"#{w['id']} {w['title']}" for w in waiters)
+        word = _MERGE_FAIL_WORD.get(req["state"], req["state"])
+        notify.emit("merge_resume", f"기다리던 머지가 {word}: 큐 {req['id']}(#{req['issue_id']} {req['branch']})",
+                    body=f"기다리는 이슈 {names} — #{req['issue_id']} 가 다시 올려 착지해야 깬다"[:400],
+                    url=f"{OPS_SVC_BASE}/issues/{waiters[0]['id']}", issue_id=waiters[0]["id"], tags=["warning"])
+        res["requests"] += 1
+    return res
 
 
 # 결정 답 재개(이슈 #580) — push·머지에 이은 셋째 재개 축. 설계서
@@ -4191,7 +4965,7 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     각자 한다(`resume_on_merge(conn=)` 과 같은 계약).
 
     발사는 두 재개 함수와 같은 `issues._auto_launch` 한 벌이다. 이 함수가 표식을 떼는 길은
-    `tracker.claim_issue_tag` 를 부르는 넷이고, 발사로 이어지는 것은 ① 하나다. ④ 발사분이 없는
+    `tracker.claim_issue_tag` 를 부르는 아래 갈래들이고, 발사로 이어지는 것은 ① 하나다. ④ 발사분이 없는
     이슈(`_decision_resume_no_opts`, 이슈 #1047)는 산 세션에 답을 넣거나 알린 뒤 뗀다. ① 발사
     직전의 선점 — 사람 답 둘이 마지막 두 결정에 겹쳐도 한쪽만 띄우고(설계서 8.1), 발사가
     실패하면 되살린다. ② 마지막 답이 `user-via-session`(사용자가 대화로 한 답을 세션이 옮겨
@@ -4200,10 +4974,11 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     비사람 출처(`default-auto`·`session-default`·`session-decided` 등)는 표식을 그대로
     둔다. ③ 이미 닫힌(`done`) 이슈에 표식이 남은 판 — 답의 출처나 남은 결정보다 먼저
     걸러 표식만 뗀다. 이슈를 닫을 때 완료 전이(`tracker.update`)가 표식을 먼저 떼므로
-    드물게만 닿는다. 그 완료 전이와 손으로 끄는 `issue-wait-decision --off` 는 이 함수
+    드물게만 닿는다. ⑤ 마지막 답이 저장소 카드의 「현 상태 유지」(글 답도)인 판(`repos.unkeyed_answer`, 이슈 #20179 판 2) — 발사
+    없이 표식만 뗀다(띄우면 같은 카드가 곧바로 다시 선다). 그 완료 전이와 손으로 끄는 `issue-wait-decision --off` 는 이 함수
     밖의 길이다.
 
-    상시 비서 이슈(이슈 #20111)는 결정이 남아도 사람 답이면 띄운다 — 카드가 서로 다른 부탁이라, 다 기다리면 승인한 일이 남의 답에
+    조수 이슈(이슈 #20111)는 결정이 남아도 사람 답이면 띄운다 — 카드가 서로 다른 부탁이라, 다 기다리면 승인한 일이 남의 답에
     묶인다. 산 세션이 없을 때만이고(있으면 넣기만 하고 표식을 둔다), 남은 카드의 표식은 새 세대가 첫 턴에 다시 단다.
 
     조정 이슈(태그 `조정`, 이슈 #841)는 발사 옵션을 못 찾아도 `no-opts` 로 접지 않고 `{}` 로
@@ -4219,6 +4994,14 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     def _log(text):
         tracker.add_log(conn, iid, text)
         return text
+
+    # 저장소를 묻는 카드의 답(이슈 #20179 판 2) — 답이 오는 길은 모두 여기를 지나니 꼬리표는 이 머리 한 곳에서 단다. 아래 갈래가 띄우지
+    # 않는 판(사람 아닌 답·발사분 없음·다시 챙길 날·보류·wait:push/merge)에도 붙는다. 남이 담당인 팀 이슈는 담당 PC 의 재개가 단다.
+    if tracker.is_mine(conn, iid):
+        try:
+            repos.apply_repo_answer(conn, iid)
+        except repos.NoLaunchRepo as e:
+            _log(f"[결정 재개] 저장소 카드 답을 꼬리표로 못 달았다 — {e}")
 
     # 산 세션에 답 넣기(이슈 #2098) — 답 경로의 사람 답 하나하나가 대상이다. 보류를 푸는 tick
     # (`hold-release`)은 옛 답을 다시 부르는 길이라 넣지 않고, 세션 경로 답(`user-via-session`·
@@ -4254,14 +5037,14 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
             return "waiting", ""
         live, sec = "", secretary_ledger.is_secretary(row)
         if push:
-            # 남은 결정이 있어도 답 하나하나를 산 세션에 넣는다(이슈 #2098) — 발사는 마지막 답에서만(상시 비서는 예외).
+            # 남은 결정이 있어도 답 하나하나를 산 세션에 넣는다(이슈 #2098) — 발사는 마지막 답에서만(조수는 예외).
             live, _line = _push_answer_to_live(conn, iid, _log, left=left, dids=dids, tail=f"남은 결정 {left}건, " + (
                 "산 세션이 있어 새 세션은 띄우지 않는다" if sec else "발사는 모두 답한 뒤"))
         if live or not push or not sec:
             return "waiting", _log(f"[결정 재개 대기] 남은 결정 {left}건 — " + (
                 "산 세션이 있어 띄우지 않는다. 세션이 꺼진 뒤면 다음 답 하나에 발사한다" if live and sec
                 else "모두 답하면 발사한다"))
-    # 여기부터 `left` 가 남은 것은 산 세션이 없는 상시 비서뿐이다 — 차단 사건은 남은 결정의 것이라 풀었다고 적지 않는다.
+    # 여기부터 `left` 가 남은 것은 산 세션이 없는 조수뿐이다 — 차단 사건은 남은 결정의 것이라 풀었다고 적지 않는다.
     if (not left and source != "hold-release" and row["state"] != "hold"
             and launchgate.block_marked(conn, iid)):
         # 답이 마지막 결정을 닫았고 재개는 여기서 한 번 판정한다 — 푸는 사건도 여기서 남긴다. 안 남기면 다음 tick 이 같은
@@ -4330,6 +5113,17 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     # 떼지 않는다(`claim_issue_tag` 를 안 부른다) — 기한이 차면 그 이슈가
     # 판정 큐로 저절로 돌아오고, 그때 사람이 화면에서 쏜다. 바로 아래
     # `hold` 갈래와 같은 모양이다.
+    # 다시 챙길 날(이슈 #20147 규칙 다)은 날짜가 지나도 잡혀 있다 — 답은 적히고 새 세션은 안 뜬다. 산 세션이 있으면 지금처럼
+    # 그 세션에 답이 간다(아래 보통 길과 같이 넣었으면 표식을 뗀다). 못 넣었으면 표식은 그대로 두고, 날짜를 지울 때 규칙 나가
+    # 그 표식을 보고 「사람이 띄울 판」을 단다.
+    if recheck.on(row):
+        if push and not left:
+            st, line = _push_answer_to_live(conn, iid, _log, dids=dids,
+                                            tail="다시 챙길 날이 걸려 있어 새 세션은 띄우지 않는다")
+            if st in ("delivered", "held"):
+                tracker.claim_issue_tag(conn, iid, tag)
+                return st, line
+        return "skipped", _log(recheck.DECISION_SKIP)
     _au = row["archived_until"] or ""
     if _au > tracker.today_str():
         # 문안이 "관제소에서 발사해라"면 거짓이다(재리뷰 실측) — 표식을 남긴
@@ -4353,6 +5147,14 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
                                    "푸는 tick(10분 이내)에 발사한다")
         return "skipped", _log("[결정 재개 안 함] 사람이 내린 보류다 — 풀고 "
                                "관제소에서 발사해라")
+    if repos.unkeyed_answer(conn, iid) is not None:
+        # 저장소 카드에 「현 상태 유지」(글 답도)로 답했다(이슈 #20179 판 2 리뷰 Important 1) — 꼬리표 없이 「안 정함」에 둔다. 여기서
+        # 띄우면 발사 자리가 같은 카드를 곧바로 다시 올린다(카드 둘·알림 둘). 표식만 떼고 알림은 내지 않는다 — 답한 사람이 앞에 있다.
+        # 다시 묻는 것은 다음의 진짜 무인 발사(발사 큐·push/머지 재개·인계 후속)다. 조정 이슈도 같다 — 조정자 세대 발사가 같은 발사
+        # 자리(`kind="auto"`)를 지나 같은 카드를 다시 올린다(재리뷰 실측).
+        tracker.claim_issue_tag(conn, iid, tag)
+        return "skipped", _log("[결정 재개 안 함] 저장소 카드에 저장소를 고르지 않고 답했다(현 상태 유지나 글 답) — "
+                               "저장소를 고른 뒤 띄운다")
     if not allow_launch:
         line = _log("[결정 재개 보류] 한 tick 발사 상한(PUSH_RESUME_MAX) "
                     "초과 — 발사는 관제소에서")
@@ -4384,13 +5186,16 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     # 세션이 `--no-launch` 로 잔여만 남기고 결정 답을 기다리며 멈춘 바로 그 판이다.
     result = issues._auto_launch(conn, iid, opts,
                                  auto_next=bool(opts.get("auto_next")),
-                                 why=DECISION_RESUME_WHY, by="answer")
+                                 why=DECISION_RESUME_WHY, by="answer", kind=issues.ROUND_RESUME)
     if result.startswith("launched"):
-        # 판에 정한 모델·effort 가 발사분을 이겼으면 출처에 덧붙인다(이슈 #1400) — 권한 우회·알림은 여전히 발사분
-        # 몫이라 출처를 갈아 끼우지 않고 꼬리만 단다. 조정 이슈 갈래는 판에 정한 값을 안 쓴다(`_coord_launch`).
-        if not coord.is_coord(row) and (
-                issues.effective_launch_opts(conn, iid, opts)["src"] == issues.PRESET_SRC):
-            origin += f" · 모델·effort 는 {issues.PRESET_SRC}"
+        # 판에 정한 값이나 재개 회차 설정이 발사분을 이겼으면 출처에 덧붙인다(이슈 #1400·#20336) — 권한 우회·알림은
+        # 여전히 발사분 몫이라 출처를 갈아 끼우지 않고 꼬리만 단다. 조정 이슈 갈래는 둘 다 안 쓴다(`_coord_launch`).
+        eff = {} if coord.is_coord(row) else issues.effective_launch_opts(conn, iid, opts, kind=issues.ROUND_RESUME)
+        src = eff.get("src", "")
+        if src in (issues.PRESET_SRC, issues.RESUME_SRC):
+            origin += f" · 모델·effort 는 {src}"
+        if eff.get("capped"):
+            origin += f" · {issues._cap_text(eff)}"     # 단계 상한(이슈 #20356)
         # 앞 세대 정지(이슈 #2419) — 결정을 물은 앞 회차는 프로세스가 사라져도 agents 목록에 Needs input 으로 남는다.
         # 조정 이슈는 새 세션이 아니라 조정자 호출이라 걸지 않는다.
         stop_tail = "" if coord.is_coord(row) else issues.schedule_prior_stop(
@@ -4404,6 +5209,9 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
         return "launched", line
     tracker.add_issue_tag(conn, iid, tag)
     held = launchgate.held_why(result)
+    if held is not None and repos.ASKED in held:
+        # 「안 정함」 이슈 — 발사 자리가 저장소를 묻는 카드를 올리고 표식을 달았다. 카드 알림이 이미 갔으니 실패 글·알림은 내지 않는다.
+        return "waiting", _log(f"[결정 재개 대기] {held}")
     if held is not None:                 # 답하는 사이 보류·보관이 섰다 — 실패가 아니다
         return "skipped", _log(f"[결정 재개 안 함] {held} — 표식은 그대로 둔다, 풀고 관제소에서 발사해라")
     line = _log(f"[결정 재개 실패] {result[:150]} (표식 유지, 발사는 "
@@ -4530,6 +5338,33 @@ def sweep_targets(seen, rows, attached=(), keep=(), owned=None, now=None):
     return targets, keep_out
 
 
+# 닫힌 이슈의 지난 회차가 남긴 막힌 기록(이슈 #20158) — 턴 도중에 죽은 회차는 `claude agents` 에 `blocked`·pid 없음으로
+# 남는다. 사람이 fleet 화면에서 그것을 열면 데몬이 **처음 띄운 cwd**(대개 메인 체크아웃 — 워크트리는 이미 지워졌다)에서
+# 되살리고, 그 세션이 닫힌 이슈의 일을 이어 하려 든다. 그래서 열리기 전에 `stop` 으로 `stopped` 로 바꿔 둔다 — 대화와
+# 워크트리는 그대로라 다시 열 수 있고, `rm` 은 워크트리를 지우므로 쓰지 않는다. `failed` 는 고르지 않는다 — `stop` 이
+# "stopped" 를 찍고도 상태가 `failed` 로 남아(2026-12-09 실측) 매 tick 끝없이 다시 시도하게 된다.
+CLOSED_BLOCKED_STATE = "blocked"
+
+
+def closed_blocked_candidates(rows):
+    """닫힌 이슈 정리의 후보 id — 백그라운드·`blocked`·pid 없음. 순수. 이슈가 닫혔는지는 부르는 쪽이
+    `tracker.closed_bg_ids` 로 가른다(이 함수는 DB 를 모른다)."""
+    return sorted({a["id"] for a in rows
+                   if a.get("kind") == claude_run.BG_KIND and a.get("state") == CLOSED_BLOCKED_STATE
+                   and not a.get("pid")})
+
+
+def sweep_closed_targets(rows, closed, attached=(), keep=()):
+    """닫힌 이슈에만 걸린 막힌 기록 중 이번에 멈출 id 목록(이슈 #20158) — 순수.
+
+    `closed` 는 `tracker.closed_bg_ids` 의 결과(연결된 이슈가 모두 닫힌 id). 유예는 없다 — pid 가 없으니 이미 죽은
+    기록이고, 기다리는 동안 사람이 열면 그것이 바로 막으려는 일이다. 7일 창(`owned`)도 두지 않는다 — 이슈 연결 줄이
+    소유의 근거다. 창구가 열렸거나(`attached`) 살려 둠(`keep`)이면 고르지 않는다 — 사람이 일부러 둔 것이다.
+    pid 가 있는(사람이 이미 열어 살린) 세션은 후보에서부터 빠진다 — 그것은 화면이 '끝남' 으로 보이기만 한다."""
+    closed, attached, keep = set(closed), set(attached), set(keep)
+    return [b for b in closed_blocked_candidates(rows) if b in closed and b not in attached and b not in keep]
+
+
 def _quiet_since(reg):
     """등록부 행(`sessguard.registry_rows`)이 쉬기 시작한 때. 쉬는 중이 아니거나(`busy`·`waiting`, 백그라운드 명령이
     도는 `shell`), 예비 프로세스거나, 행이나 시각이 없으면 None — 조용한지 모르는 세션은 끄지 않는다."""
@@ -4575,11 +5410,21 @@ def _still_quiet(bg_id, quiet):
         return False
 
 
+def _still_closed_blocked(bg_id):
+    """멈추기 직전에 목록을 다시 읽는다(이슈 #20158 독립 리뷰 Minor) — 고른 뒤 앞선 멈춤들(건당 최대 15초)을 지나는 사이
+    사람이 그 기록을 열어 pid 가 섰으면 False. 못 읽어도 False 다 — 산 세션을 끄는 것보다 다음 tick 이 싸다."""
+    try:
+        return bg_id in closed_blocked_candidates(dispatch.agents())
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
 def sweep_finished(now=None):
     """끝난 세션 자동 정리. (멈춘 수, 한 줄 요약) 반환.
 
     관제소가 띄운 세션은 `sweep_targets`, 사람이 직접 띄운 세션은 `sweep_quiet_targets` 가 고른다. 등록부를 못 읽으면
-    뒤쪽만 접고 그 박제를 그대로 둔다 — 앞쪽은 등록부를 안 쓴다.
+    뒤쪽만 접고 그 박제를 그대로 둔다 — 앞쪽은 등록부를 안 쓴다. 뒤쪽은 기본 벌만 돌고, 다른 벌 원장의 세션은 빼며,
+    그 원장을 못 읽으면 등록부 실패처럼 접는다(이슈 #20204).
 
     **조회 실패는 '없다'로 접지 않는다**(dispatch.agents 계약) — 그때는 상태
     박제도 건너뛴다. 시각 기반 유예라 낡은 박제가 유예를 줄이지는 않는다.
@@ -4604,6 +5449,7 @@ def sweep_finished(now=None):
             owned = tracker.owned_bg_ids(conn)
             kept = _sweep_kept_ids(conn)
             kept_ever = _sweep_kept_ids(conn, days=None)
+            closed = tracker.closed_bg_ids(conn, closed_blocked_candidates(rows))
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
@@ -4621,14 +5467,30 @@ def sweep_finished(now=None):
     targets, seen = sweep_targets(prev, rows, attached=attached,
                                   keep=marks | kept, owned=owned, now=now)
     stopped, failed = [], []
-    try:
-        quiet, free = sweep_quiet_targets(prev_free, rows, sessguard.registry_rows(), attached=attached,
-                                          keep=marks | kept_ever, owned=owned, now=now)
-    except sessguard.RegistryError as e:
-        quiet, free = {}, prev_free
-        failed.append(f"세션 등록부 조회 실패 — 직접 띄운 세션은 건너뜀: {e}")
-    for bg_id in targets + list(quiet):
+    # 손으로 띄운 세션은 기본 벌 몫이다(이슈 #20204 설계서 2.3) — 이름 있는 벌은 이 몫을 돌지 않는다. 정상 경로라 실패
+    # 줄이 없고, 박제는 그대로 둔다. 기본 벌은 다른 벌 원장에 든 세션을 손 세션 후보에서 뺀다 — 그 원장을 못 읽으면
+    # 남의 세션일 수 있으니 손 세션 몫을 통째로 접는다(fail-closed, `instowner`). 관제소 발사분(`sweep_targets`)은
+    # 이 벌 원장만 보므로 다른 벌 세션이 원래 안 든다.
+    quiet, free = {}, prev_free
+    if not config.INSTANCE:
+        try:
+            foreign = instowner.foreign_owned()
+        except instowner.OwnerError as e:
+            foreign = None
+            failed.append(f"다른 벌 발사 이력 조회 실패 — 직접 띄운 세션은 건너뜀: {e}")
+        if foreign is not None:
+            try:
+                quiet, free = sweep_quiet_targets(prev_free, rows, sessguard.registry_rows(), attached=attached,
+                                                  keep=marks | kept_ever, owned=owned | foreign, now=now)
+            except sessguard.RegistryError as e:
+                failed.append(f"세션 등록부 조회 실패 — 직접 띄운 세션은 건너뜀: {e}")
+    # 닫힌 이슈의 막힌 기록 — 살려 둠은 창 없이 읽는다(닫힌 이슈의 묵은 회차가 바로 7일 창 밖에 있다).
+    closed_targets = sweep_closed_targets(rows, closed, attached=attached, keep=marks | kept_ever)
+    for bg_id in dict.fromkeys(targets + list(quiet) + closed_targets):
         if bg_id in quiet and not _still_quiet(bg_id, quiet[bg_id]):
+            continue
+        if bg_id in closed_targets and bg_id not in targets and bg_id not in quiet \
+                and not _still_closed_blocked(bg_id):
             continue
         try:
             ok, out = dispatch.stop_session(bg_id)
@@ -4649,11 +5511,17 @@ def sweep_finished(now=None):
         try:
             conn = tracker.connect()
             try:
-                ours = [b for b in stopped if b not in quiet]
+                ours = [b for b in stopped if b not in quiet and b not in closed_targets]
                 if ours:
                     tracker.add_event(conn, "cleanup",
                                       detail=f"자동 {len(ours)}개: "
                                              + " ".join(ours))
+                gone = [b for b in stopped if b in closed_targets]
+                if gone:
+                    tracker.add_event(conn, "cleanup",
+                                      detail=f"자동 {len(gone)}개: 닫힌 이슈의 지난 회차가 남긴 막힌 기록 — 사람이 열어 "
+                                             f"닫힌 이슈의 일을 이어 하지 않게 멈췄다(대화 기록·워크트리는 남는다): "
+                                             + " ".join(gone))
                 # 직접 띄운 세션은 하나씩 적는다 — 사람이 나중에 "내 세션이 왜 꺼졌나" 를 이름으로 찾는다
                 names = {a["id"]: a["name"] for a in rows}
                 for b in (b for b in stopped if b in quiet):
@@ -4795,6 +5663,11 @@ def run_label(job, ok, detail=""):
     return LAUNCHED_LABEL
 
 
+# 세션 옵션 칸이 실린 폼의 표지(이슈 #20168) — 폼 읽기(`parse_qs`)가 빈 값을 버려 「지정 안 함」(`model=`)과
+# 「칸이 안 실림」(옛 탭)이 같은 모양이 된다. 표지가 있으면 빠진 칸은 빈 값(지정 안 함)으로 읽는다.
+OPTS_SHOWN = '<input type="hidden" name="opts_shown" value="1">'
+
+
 def _opts_rows(job):
     """세션 발사 옵션 칸 — **세션을 띄우는 잡에만** 낸다(이슈 #477 Task 3).
 
@@ -4805,6 +5678,7 @@ def _opts_rows(job):
     return (
         '<div class="row"><div class="row-main">'
         '<span class="flabel">세션 옵션</span>'
+        + OPTS_SHOWN
         + _select("model", JOB_MODEL_OPTIONS, (job.get("model") or "")) + " "
         + _select("effort", JOB_EFFORT_OPTIONS, (job.get("effort") or ""))
         + '<div class="row-detail">둘 다 「지정 안 함」이면 지금처럼 플래그 '
@@ -5221,6 +6095,176 @@ def _job_card(token, job, scheds, runs, now, refs=None, first=False, state=None)
         f'<section class="bt-hist"><h3>지난 실행</h3>{hist}</section></div></details></article>')
 
 
+def merge_card_loaded(conn, now):
+    """설정 화면 머지 큐 카드의 자료 — `({저장소 키: [(잡, 스케줄, 최근 실행, 상태, rel)]}, refs)`. 차례는 `merge_card_jobs` 이고
+    이력·상태는 배치 화면과 같은 `_load` 로 읽는다. `refs` 는 `run_refs` 한 번이다. **읽기만 한다.**"""
+    owned = merge_card_jobs(conn)
+    rel = {m.job["id"]: m.rel for v in owned.values() for m in v}
+    loaded = _load(conn, [m.job for v in owned.values() for m in v], now)
+    by_id = {x[0]["id"]: x for x in loaded}
+    cards = {rk: [by_id[m.job["id"]] + (rel[m.job["id"]],) for m in v] for rk, v in owned.items()}
+    return cards, _loaded_refs(conn, loaded)
+
+
+def _mq_tail(job, scheds, runs, now, st, rel):
+    """카드 행 둘째 줄 — (실패·놓침이면) 빨간 머리 → 관계 → 시각 → 지난 실행 → 다음(꺼지면 숨는다). 꺼짐은 맨 앞 「꺼짐 · 」."""
+    bits = []
+    if st["kind"] == "fail":
+        bits.append(f'<b class="t-bad">지난 실패 {_mdhm(st["bad"]["at"])}</b>')
+    elif st["kind"] == "miss":
+        bits.append(f'<b class="t-bad">{_mdhm(st["slot"])} 몫 기록 없음</b>')
+    hook = "push 뒤" if rel == "follow" else _hook_word(job)
+    if hook:
+        bits.append(hook)
+    ticks = _ticks(job)
+    if ticks:
+        bits.append(ui.esc(_sched_summary(scheds)))
+    if st["kind"] != "fail":
+        if runs:
+            word = _run_word(job, runs[0])
+            bits.append(f'{_LAST_WORD.get(word, word)} {_mdhm(runs[0]["at"])}')
+        else:
+            bits.append("실행 기록 없음")
+    block = _block_text(st)
+    if block:
+        nxt = _two(f" · {ui.esc(block)}")
+    elif ticks:
+        nxt = _two(f" · 다음 {_next_word(job, scheds, now)}")
+    else:
+        nxt = ""
+    return _two("", "꺼짐 · ") + " · ".join(bits) + nxt
+
+
+def _mq_times(job, scheds):
+    """시각 칸 — 줄마다 요일 고르기(「직접」이면 같은 줄의 요일 상자가 CSS 로 열린다)·시각·빼기, 끝에 「시각 더하기」 한 줄.
+    `id` 를 두지 않는다 — 폰 시트가 칸을 통째로 복제한다. 이름표는 `aria-label` 이다."""
+    def preset(name, cur):
+        opts = "".join(f'<option value="{k}"{" selected" if k == cur else ""}>{lab}</option>' for k, lab in PRESET_LABELS)
+        return f'<select name="{name}" aria-label="요일">{opts}</select>'
+
+    def days(name, picked):
+        return ('<span class="tdow">' + "".join(
+            f'<label><input type="checkbox" name="{name}" value="{i}"{" checked" if i in picked else ""}>{ui.esc(w)}</label>'
+            for i, w in enumerate(WEEKDAYS)) + "</span>")
+    rows = []
+    for s in sorted(scheds, key=lambda s: _at_minutes(s.get("at"))):
+        sid = s["id"]
+        rows.append(
+            f'<div class="tr">{ui.hidden("sid", sid)}{preset(f"preset_{sid}", _preset_of(s.get("dow")))}'
+            f'<input type="time" name="at_{sid}" value="{ui.esc((s.get("at") or "").strip())}" aria-label="시각" required>'
+            f'{days(f"dow_{sid}", _dows(s.get("dow")))}'
+            f'<label class="t-del"><input type="checkbox" name="del_{sid}" value="1">빼기</label></div>')
+    add = (f'<details class="t-add"><summary>{ui.icon("add")}시각 더하기</summary>'
+           f'<div class="tr">{preset("new_preset", "weekday")}<input type="time" name="new_at" aria-label="새 시각">'
+           f'{days("new_dow", ())}</div></details>')
+    return f'<fieldset class="times"><legend>시각</legend>{"".join(rows)}{add}</fieldset>'
+
+
+def _mq_opts(job):
+    """세션 옵션 칸 — 배치 화면 `_opts_rows` 와 같은 칸 이름(`model`·`effort`)·같은 목록이고 **세션을 띄우는 잡에만** 낸다.
+    꼴만 카드 시각 칸을 따른다(이름표는 `aria-label`)."""
+    if not is_session_job(job):
+        return ""
+
+    def sel(name, options, cur, lab):
+        opts = "".join(f'<option value="{ui.esc(v)}"{" selected" if v == cur else ""}>{ui.esc(t)}</option>' for v, t in options)
+        return f'<select name="{name}" aria-label="{lab}">{opts}</select>'
+    return ('<fieldset class="times opts"><legend>세션 옵션</legend>' + OPTS_SHOWN + '<div class="tr">'
+            + sel("model", JOB_MODEL_OPTIONS, (job.get("model") or ""), "모델")
+            + sel("effort", JOB_EFFORT_OPTIONS, (job.get("effort") or ""), "effort")
+            + '</div><p class="o-note">둘 다 「지정 안 함」이면 플래그 없이 뜬다(계정·CLI 기본).</p></fieldset>')
+
+
+def _mq_vals(job, runs, st, refs):
+    """펼친 칸 맨 위 값 줄 — 배치 화면 `_values_html` 에서 카드 행 둘째 줄이 안 싣는 것만: 세션 잡의 발사 옵션과, 지난 실행
+    `RUNS_SHOWN` 줄 밖으로 밀린 마지막 실패의 글 전부. 둘 다 없으면 빈 글."""
+    rows = []
+    if is_session_job(job):
+        rows.append(("세션 옵션", ui.esc(opts_summary(job.get("model") or "", job.get("effort") or "") or "지정 안 함 — 계정·CLI 기본")))
+    bad = st.get("bad")
+    if bad and bad.get("id") not in {r.get("id") for r in runs[:RUNS_SHOWN]}:
+        rows.append(("마지막 실패", f'{_mdhm(bad["at"])}<span class="bt-d">{_detail_html(bad.get("detail"), refs)}</span>'))
+    if not rows:
+        return ""
+    return '<dl class="mq-vals">' + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in rows) + "</dl>"
+
+
+DELETE_TIP = "잡과 스케줄을 지운다 — 실행 이력은 남는다"
+REPO_DELETE_NOTE = "선언에 있는 작업이면 다음 배치 확인 때 꺼진 채 선언 시각으로 다시 선다"
+
+
+def merge_job_html(token, item, now, refs, *, back, hint=""):
+    """설정 화면 머지 큐 카드의 작업 행 하나(이슈 #20168 판단 12). 접힌 행은 상태 아이콘·이름·둘째 줄뿐이고 통째로 누르는
+    자리 하나다 — 스위치·시각(세션 잡은 세션 옵션도)·지금 실행·지난 실행·잡 삭제는 펼친 칸(`.mq-ed`)에 있다. 배치 화면 타일이
+    하던 일은 여기서 다 된다(리뷰 — 카드로 옮기며 잃는 동작이 없게). 데스크톱은 제자리에 펼치고 폰은 셸 상세 시트가
+    칸을 복제한다(`web/mergeset.js`) — 그래서 칸은 `id` 를 두지 않고 폼마다 `token`·`back` 을 싣고 `data-job`·`.off` 를 제 몸에
+    든다. 스위치는 배치 화면 타일과 같은 `data-bt-sw` 라 `web/batch.js` 의 유예·되돌리기가 그대로 돈다. 쓰기는 종전 처리기다."""
+    job, scheds, runs, st, rel = item
+    jid, off = job["id"], "" if job["enabled"] else " off"
+    name = ui.esc(job["name"])
+    kind = _KIND.get(st["kind"]) if st["kind"] in ("fail", "miss") else None
+    ic = (ui.icon(kind[0]) + f'<span class="vh">{kind[1]}</span>' if kind
+          else _two(ui.icon("check_circle"), ui.icon("pause_circle")) + f'<span class="vh">{_two("켜짐", "꺼짐")}</span>')
+
+    def form(action, inner, cls=""):
+        return (f'<form action="{ui.base()}/batch/{jid}/{action}" method="post"{cls}>' + ui.hidden("token", token)
+                + ui.hidden("back", back) + inner + "</form>")
+    hook = _hook_word(job)
+    switch = form("toggle", ui.hidden("on", "0" if job["enabled"] else "1")
+                  + f'<button type="submit" role="switch" aria-checked="{"true" if job["enabled"] else "false"}" class="sw" data-bt-sw>'
+                    f'<span class="knob" aria-hidden="true"></span>{f"{hook}에 돌기" if hook else "스케줄대로 돌기"}</button>',
+                  ' class="ed-sw"')
+    times = ""
+    ses = is_session_job(job)
+    # 세션 잡은 시각 폼이 세션 옵션도 싣는다(배치 화면 「스케줄·세션 옵션 편집」과 같은 한 폼 — `handle_schedules`).
+    # 스케줄을 안 보는 잡(머지 뒤·push 뒤)은 세션 옵션도 없다 — `is_session_job` 은 카탈로그 잡이고 카탈로그 잡은 늘 스케줄을 본다.
+    if _ticks(job) or ses:
+        note = f'<p class="hint">{ui.icon("info")}<span>{hint}</span></p>' if hint else ""
+        times = form("schedules", _mq_times(job, scheds) + _mq_opts(job) + note
+                     + '<div class="ed-acts"><button type="reset" class="btn ghost">취소</button>'
+                       '<button type="submit" class="btn sm"' + ui.tip("저장은 작업을 띄우지 않는다")
+                     + f'>{"저장" if ses else "시각 저장"}</button></div>',
+                     ' class="ed-times"')
+    run_btn = form("run", '<button type="submit" class="btn ghost"' + ui.tip("지금 한 번 돌린다 — 확인을 한 번 더 묻는다")
+                   + f'>{ui.icon("play_arrow")}지금 실행</button>', ' class="ed-run"')
+    tip = DELETE_TIP + (f" · {REPO_DELETE_NOTE}" if job.get("repo_key") else "")
+    del_btn = form("delete", '<button type="submit" class="btn sm danger"' + ui.tip(tip)
+                   + f'>{ui.icon("delete")}잡 삭제</button>', ' class="ed-del"')
+    hist = ('<ul class="bt-runs">' + "".join(_run_li(job, r, refs) for r in runs[:RUNS_SHOWN]) + "</ul>" if runs
+            else '<p class="bt-none">아직 실행 기록이 없다</p>')
+    return (
+        f'<li class="mq-job{off}" data-job="{jid}" data-title="{name}" data-key="job-{jid}">'
+        f'<details name="mq"><summary class="jrow"><span class="jic">{ic}</span>'
+        f'<span class="jtx"><span class="mq-jn" title="{name}">{name}</span>'
+        f'<span class="mq-jt">{_mq_tail(job, scheds, runs, now, st, rel)}</span></span>'
+        f'<span class="j-exp">{ui.icon("expand_more")}</span><span class="j-go">{ui.icon("chevron_right")}</span></summary>'
+        f'<div class="mq-ed{off}" data-job="{jid}">{_mq_vals(job, runs, st, refs)}{switch}{times}{run_btn}'
+        f'<section class="mq-hist"><h4>지난 실행</h4>{hist}</section>{del_btn}</div></details></li>')
+
+
+def merge_push_hint(items):
+    """push 행 편집 칸의 알림 글(판단 16) — 이 카드의 다른 시각 작업을 이름·시각으로 늘어놓는다. 없으면 빈 글. HTML 로 안전하다."""
+    others = [f"{ui.esc(job['name'])} {ui.esc(_sched_summary(scheds))}"
+              for job, scheds, _runs, _st, rel in items if rel != "push" and _ticks(job) and scheds]
+    if not others:
+        return ""
+    return ("push 시각을 옮길 때는 앞뒤 작업 시각도 맞춘다 — " + " · ".join(others)
+            + ". 저절로 따라 옮겨지지 않으니 이 카드의 제 줄에서 고친다")
+
+
+def merge_banners(items, now, *, saved=None, raced=None, gated=None):
+    """카드 시점 블록 맨 위 배너 — 배치 화면과 같은 `_saved_banner`·`_raced_banner`·`_gated_banner` 를 그 잡에만."""
+    out = []
+    for job, scheds, _runs, st, _rel in items:
+        if saved == job["id"]:
+            out.append(_saved_banner(job, scheds, now, _block_text(st)))
+        if raced == job["id"]:
+            out.append(_raced_banner(job))
+        if gated == job["id"]:
+            out.append(_gated_banner(job))
+    return "".join(out)
+
+
 def _new_job_card(token):
     opts = "".join(f'<option value="{k}">{ui.esc(v["name"])}</option>'
                    for k, v in CATALOG.items())
@@ -5277,10 +6321,32 @@ def _section(name, count, right, tiles, more="", folded=()):
             + (f'<span class="bt-r">{right}</span>' if right else "") + f"</div>{_grid(tiles)}{fold}</section>")
 
 
+def _counts(loaded):
+    """`(상태마다 센 수, 켜진 잡 수)` — 실패·놓침·회복을 센다. 건강 줄·부제는 화면 전체를, 절은 보이는 타일만 넘긴다."""
+    n = {k: sum(x[3]["kind"] == k for x in loaded) for k in ("fail", "miss", "recovered")}
+    return n, sum(1 for x in loaded if x[0]["enabled"])
+
+
+def _repo_lines_html(cards, names):
+    """저장소마다 한 줄 — 「<저장소> 머지 큐 작업 N개 — 머지 큐 설정에서 본다」가 설정 화면 그 카드로 잇는다(이슈 #20168). 카드 몫
+    잡은 배치 타일에서 빠지니 지금도 실패·놓침은 이 줄이 센다. `cards` 는 `{저장소 키: [_load 줄]}`, 카드 몫이 없는 저장소는 줄이 없다."""
+    out = []
+    for rk, items in cards.items():
+        if not items:
+            continue
+        n, _on = _counts(items)
+        bad = "".join(f' · <span class="bad">{w} {n[k]}</span>' for k, w in (("fail", "지금도 실패"), ("miss", "놓침")) if n[k])
+        # 거르기 칸이 옮겨 간 잡 이름·키로도 이 줄을 찾는다(`data-wd-mq`, web/listfind.js) — 「edge-push」를 치면 그 잡이 간 카드로 잇는 줄이 남는다
+        find = " ".join([names.get(rk) or rk, rk] + [w for x in items for w in (x[0]["name"], x[0]["key"])])
+        out.append(f'<a class="bt-mq" href="{ui.base()}/settings#merge-{ui.esc(rk)}" data-wd-mq="{ui.esc(find)}">{ui.icon("schedule")}'
+                   f'<span><b>{ui.esc(names.get(rk) or rk)}</b> 머지 큐 작업 {len(items)}개 — 머지 큐 설정에서 본다{bad}</span>'
+                   f'{ui.icon("chevron_right")}</a>')
+    return f'<div class="bt-mqs" data-wd-mqs>{"".join(out)}</div>' if out else ""
+
+
 def _sections_html(token, loaded, now, refs):
     """상태로 묶은 세 절(판단 4) — 최근 7일 실패·놓침, 켜짐(다음 실행 순), 꺼짐. 한 잡은 한 절에만 선다."""
-    n = {k: sum(st["kind"] == k for *_x, st in loaded) for k in ("fail", "miss", "recovered")}
-    on = sum(1 for job, *_x in loaded if job["enabled"])
+    n, on = _counts(loaded)
 
     def when(x):                                    # 실패·놓침 묶음 안의 차례 — 최근 것 먼저
         st = x[3]
@@ -5312,6 +6378,29 @@ def _sections_html(token, loaded, now, refs):
     return out, n, on
 
 
+def _load(conn, jobs, now):
+    """잡들 → `[(잡, 스케줄, 최근 실행, 상태)]`(받은 차례). 배치 화면과 설정 화면 머지 큐 카드가 함께 쓴다.
+
+    스케줄·7일 실패는 질의 한 번씩, 실행은 잡마다 `RUNS_SHOWN` 줄, 저장소 사정(`_repo_fact`)은 저장소마다 한 번이다(잡마다가 아니다)."""
+    by_job = {}
+    for s in tracker.batch_schedules(conn):
+        by_job.setdefault(s["job_id"], []).append(s)
+    fails = tracker.batch_recent_failures(conn, _days_ago(now, FAIL_DAYS))
+    facts = {k: _repo_fact(conn, k) for k in sorted({j["repo_key"] for j in jobs if j.get("repo_key")})}
+    loaded = []
+    for job in jobs:
+        scheds, fail = by_job.get(job["id"], []), fails.get(job["id"])
+        runs = tracker.batch_runs(conn, limit=RUNS_SHOWN, job_id=job["id"])
+        loaded.append((job, scheds, runs, job_state(job, scheds, runs, fail, now, _after_fail(conn, job, runs, fail),
+                                                    facts.get(job.get("repo_key")))))
+    return loaded
+
+
+def _loaded_refs(conn, loaded):
+    """`_load` 의 실행 행이 가리키는 것들 — 마지막 실패 행은 보이는 다섯 줄 밖일 수 있어 그 글의 링크도 같은 한 번에 확인한다."""
+    return run_refs(conn, [r for _j, _s, runs, _st in loaded for r in runs] + [st["bad"] for *_x, st in loaded if st["bad"]])
+
+
 def _days_ago(now, days):
     return (_parse_now(now) - _dt.timedelta(days=days)).isoformat(timespec="seconds")
 
@@ -5332,23 +6421,19 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
             # 표를 쓰게 되어 그 값싼 이득이 경합을 산다. 등록(`ensure_catalog_jobs`)
             # 은 잡을 *만드는* 일이라 화면이 즉시 보여야 할 값이 있지만, 이관은
             # 이미 있는 잡의 시각을 옮기는 일이라 그렇지 않다.
-            by_job = {}
-            for s in tracker.batch_schedules(conn):
-                by_job.setdefault(s["job_id"], []).append(s)
-            fails = tracker.batch_recent_failures(conn, _days_ago(now, FAIL_DAYS))
             # 카드를 그리기 **전에** 이력을 모은다(이슈 #715) — 참조 확인을
             # 카드마다 하면 잡 수만큼 쿼리가 늘어난다.
-            loaded, jobs = [], tracker.batch_jobs(conn)
-            # 저장소 사정은 저장소마다 한 번만 잰다(잡마다가 아니다)
-            facts = {k: _repo_fact(conn, k) for k in sorted({j["repo_key"] for j in jobs if j.get("repo_key")})}
-            for job in jobs:
-                scheds, fail = by_job.get(job["id"], []), fails.get(job["id"])
-                runs = tracker.batch_runs(conn, limit=RUNS_SHOWN, job_id=job["id"])
-                loaded.append((job, scheds, runs, job_state(job, scheds, runs, fail, now, _after_fail(conn, job, runs, fail),
-                                                            facts.get(job.get("repo_key")))))
-            # 마지막 실패 행은 보이는 다섯 줄 밖일 수 있다 — 그 글의 링크도 같은 한 번에 확인한다
-            refs = run_refs(conn, [r for _j, _s, runs, _st in loaded for r in runs] + [st["bad"] for *_x, st in loaded if st["bad"]])
-            sections, n, on = _sections_html(token, loaded, now, refs)
+            loaded = _load(conn, tracker.batch_jobs(conn), now)
+            refs = _loaded_refs(conn, loaded)
+            # 저장소 작업은 설정 화면 머지 큐 카드가 든다(이슈 #20168) — 타일에서 빼고 저장소마다 한 줄로 잇는다.
+            # 건강 줄·부제는 빠진 잡까지 센다 — 빨강이 화면에서 사라지면 안 된다.
+            owned = merge_card_jobs(conn)
+            by_id = {x[0]["id"]: x for x in loaded}
+            cards = {rk: [by_id[m.job["id"]] for m in v if m.job["id"] in by_id] for rk, v in owned.items()}
+            hide = {x[0]["id"] for v in cards.values() for x in v}
+            names = repos.display_names([(row, repos.declared_label(er)) for row, er in repos.pairs(conn)]) if hide else {}
+            sections, _n, _on = _sections_html(token, [x for x in loaded if x[0]["id"] not in hide], now, refs)
+            n, on = _counts(loaded)
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
@@ -5358,7 +6443,9 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
                      + _gated_banner(job) * (gated == job["id"]) for job, scheds, _runs, st in loaded)
     # 타일 하나하나가 키 층의 항목이다(#1078 — j/k·↑↓ 는 줄, ← → 는 좌우). 새 잡 만들기 폼은 묶음 밖이다.
     # 거르기 칸(이슈 #20007 판 4)은 타일을 이름으로 거른다(web/listfind.js). 묶음 밖 절은 거르는 동안 접는다(`data-wd-fhide`).
+    # 저장소 줄은 접지 않고 제 잡 이름으로 걸러진다(`data-wd-mq`) — 카드로 옮긴 잡을 치면 그리로 잇는 줄이 보여야 한다.
     cards_html = (f"<style>{ui.BATCH_CSS}</style>" + _health_html(now, n, on, len(loaded) - on) + banner
+                  + (_repo_lines_html(cards, names) if hide else "")
                   + '<div class="fbox-bar">' + ui.filter_box("배치 이름", "배치", q=q, lst="[data-wd-tiles]") + '</div>'
                   f'<div data-wd-tiles>{sections}</div>' + ui.filter_zero("배치가"))
 
@@ -5366,8 +6453,8 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
     body = cards_html + '<div data-wd-fhide>' + _new_job_card(token) + (
         '<p class="meta">배치는 10분마다 도는 <code>batch.timer</code> 가 이 표를 '
         '읽어 실행한다. <b>무엇을 띄우는지는 코드</b>(<code>batch.py</code> 의 '
-        '<code>CATALOG</code>)가 들고, <b>언제 몇 번 도는지는 이 화면</b>이 든다.'
-        '</p>'
+        '<code>CATALOG</code>)가 들고, <b>언제 몇 번 도는지는 이 화면</b>이 든다. '
+        '저장소 작업은 설정 화면의 머지 큐 카드가 든다.</p>'
         + f'<p class="meta">{ui.esc(SESSION_RESULT_NOTE)}</p>'
         # 맨 아래 줄은 조각 자리(이슈 #1051) — edgesquare 가 143 야간 봇 리포트 줄을 꽂는다.
         + plugin_registry.render_fragments("batch.footer")
@@ -5393,7 +6480,7 @@ def handle_toggle(jid, form):
             tracker.batch_set_enabled(conn, jid, want)
     finally:
         conn.close()
-    return 200, "", "/batch"
+    return 200, "", safe_back(form) or "/batch"
 
 
 def parse_sched_form(form, sid):
@@ -5470,6 +6557,8 @@ def parse_opts_form(job, form):
         return None, ""
     cur_m = (job.get("model") or "").strip()
     cur_e = (job.get("effort") or "").strip()
+    if form.get("opts_shown"):                      # 칸이 실린 폼 — 빠진 칸은 「지정 안 함」을 고른 것이다
+        cur_m = cur_e = ""
     model = (form.get("model") or [cur_m])[0].strip()
     effort = (form.get("effort") or [cur_e])[0].strip()
     if model not in JOB_MODELS:
@@ -5479,15 +6568,21 @@ def parse_opts_form(job, form):
     return (model, effort), ""
 
 
-def _err_page(msg, hint="요일을 고르고 HH:MM 시각을 넣어라"):
+def _err_page(msg, hint="요일을 고르고 HH:MM 시각을 넣어라", back=""):
+    """저장 오류 화면. `back`(`safe_back` 을 지난 값)이 있으면 설정 화면 머지 큐 카드로 돌아간다(이슈 #20168)."""
+    if back:
+        return (200, ui.page(
+            "설정", ui.alert("스케줄을 저장하지 못했다", msg, hint)
+            + f'<p class="meta"><a href="{ui.esc(ui.addr(back))}">← 머지 큐 설정으로 돌아가기</a></p>', active="/settings"), "")
     return (200, ui.page(
         "배치", ui.alert("스케줄을 저장하지 못했다", msg, hint)
         + f'<p class="meta"><a href="{ui.base()}/batch">← 배치로 돌아가기</a></p>', active="/batch"), "")
 
 
 def handle_schedules(jid, form, now=None):
-    """스케줄 표 저장 — 수정·삭제·추가를 한 번에 받는다. (code, body, loc)."""
+    """스케줄 표 저장 — 수정·삭제·추가를 한 번에 받는다. (code, body, loc). `back` 이 맞으면 설정 화면 카드로 돌아간다."""
     now = now or tracker._now()
+    back = safe_back(form)
     conn = tracker.connect()
     try:
         job = tracker.batch_job(conn, jid)
@@ -5498,7 +6593,7 @@ def handle_schedules(jid, form, now=None):
         # 두면 목록 밖 값 하나가 스케줄만 절반 바뀐 상태를 남긴다.
         opts, opt_err = parse_opts_form(job, form)
         if opt_err:
-            return _err_page(opt_err, hint="모델·effort 는 목록에서 골라라")
+            return _err_page(opt_err, hint="모델·effort 는 목록에서 골라라", back=back)
         cur = {s["id"]: s for s in tracker.batch_schedules(conn, jid)}
         parsed, dels = [], []
         for raw in (form.get("sid") or []):
@@ -5510,18 +6605,19 @@ def handle_schedules(jid, form, now=None):
                 continue
             dow, at, err = parse_sched_form(form, sid)
             if err:
-                return _err_page(err)
+                return _err_page(err, back=back)
             parsed.append((sid, dow, at))
         new_at = (form.get("new_at") or [""])[0].strip()
         new_row = None
         if new_at:
             dow, at, err = parse_sched_form(form, "new")
             if err:
-                return _err_page(err)
+                return _err_page(err, back=back)
             new_row = (dow, at)
-        if not parsed and not new_row:
+        # 지금 스케줄이 하나도 없는 세션 잡은 세션 옵션만 저장할 수 있다 — 지울 스케줄이 없으니 「하나도 안 남는다」가 아니다.
+        if not parsed and not new_row and (cur or opts is None):
             return _err_page("스케줄이 하나도 안 남는다 — 잡을 지우려면 "
-                             "「잡 삭제」를 써라")
+                             "「잡 삭제」를 써라", back=back)
         for sid, dow, at in parsed:
             _carry_today(conn, job, cur[sid], dow, at, now)
             tracker.batch_sched_set(conn, sid, dow, at)
@@ -5542,7 +6638,7 @@ def handle_schedules(jid, form, now=None):
         tracker.batch_job_touch(conn, jid)
     finally:
         conn.close()
-    return 200, "", f"/batch?saved={jid}"
+    return 200, "", _back_loc(back, saved=jid) if back else f"/batch?saved={jid}"
 
 
 def handle_new(form, now=None):
@@ -5590,17 +6686,18 @@ def handle_new(form, now=None):
 
 
 def _confirm_page(title, msg, action, token, label, *, back="/batch",
-                  page_title="배치", extra=""):
+                  page_title="배치", extra="", active=None):
     """확인 1단 페이지. `back`·`page_title` 은 다른 화면(머지 큐의 「지금
     push」, 이슈 #240 B2)이 빌려 쓸 때의 돌아갈 곳이고, `extra` 는 확인
-    버튼 위에 끼우는 HTML(강행 체크박스) — 기본값이면 종전 그대로다."""
+    버튼 위에 끼우는 HTML(강행 체크박스) — 기본값이면 종전 그대로다.
+    `active` 는 내비에서 밝힐 화면이다 — None 이면 `back`(설정 화면 카드처럼 조각이 붙은 `back` 은 부르는 쪽이 준다)."""
     return ui.page(
         page_title, ui.alert(title, msg, "")
         + f'<div class="card"><form action="{ui.addr(action)}" method="post">'
         + ui.hidden("token", token) + ui.hidden("confirm", "1") + extra
         + f'<div class="btns"><button type="submit" class="btn wide">{label}'
           '</button></div></form>'
-          f'<p class="meta"><a href="{ui.addr(back)}">← 그만두기</a></p></div>', active=back)
+          f'<p class="meta"><a href="{ui.addr(back)}">← 그만두기</a></p></div>', active=back if active is None else active)
 
 
 def _launches_session(conn, job):
@@ -5618,8 +6715,9 @@ def _launches_session(conn, job):
 
 def handle_run(jid, form):
     """「지금 실행」 — 확인 1단을 거친다. 카드에서 끄기 바로 옆에 있던 시절
-    폰에서 오터치가 쉬웠다."""
+    폰에서 오터치가 쉬웠다. `back` 이 맞으면(설정 화면 머지 큐 카드, 이슈 #20168) 확인 화면이 그 값을 싣고 결과도 그리로 간다."""
     token = (form.get("token") or [""])[0]
+    back = safe_back(form)
     if (form.get("confirm") or [""])[0] != "1":
         conn = tracker.connect()
         try:
@@ -5631,27 +6729,36 @@ def handle_run(jid, form):
             return 404, ui.page("배치", ui.empty("없는 잡이다"),
                                 active="/batch"), ""
         title, what = ("정말 지금 띄울까", "세션을 한 번 띄운다.") if ses else ("정말 지금 돌릴까", "작업을 한 번 돌린다.")
-        return 200, _confirm_page(title, f'{job["name"]} {what}', f"/batch/{jid}/run", token, "지금 실행"), ""
+        return 200, _confirm_page(title, f'{job["name"]} {what}', f"/batch/{jid}/run", token, "지금 실행",
+                                  back=back or "/batch", page_title="설정" if back else "배치",
+                                  extra=ui.hidden("back", back) if back else "", active="/settings" if back else None), ""
     ok, detail = run_one(jid, manual=True)
     if ok is None and detail.startswith(_GATE_PREFIX):
         # 게이트가 접었다 — 선점 패배와 다른 사실이라 다른 배너로 보낸다.
-        return 200, "", f"/batch?gated={jid}"
+        return 200, "", _back_loc(back, gated=jid) if back else f"/batch?gated={jid}"
     if ok is None:
         # 다른 발사기가 이 슬롯을 방금 먼저 처리했다 — "/batch" 로 그냥
         # 돌아가면 saved 배너와 똑같이 아무 표시 없는 카드로 보여 방금
         # 발사한 것과 구분이 안 된다(재리뷰 승격, F2 를 UX 가 돌아서
         # 재발시키던 지점). saved=<jid> 리다이렉트 배너와 같은 자리에
         # raced=<jid> 로 얹어 이 카드에만 표시한다.
-        return 200, "", f"/batch?raced={jid}"
+        return 200, "", _back_loc(back, raced=jid) if back else f"/batch?raced={jid}"
     if not ok:
+        if back:
+            return 200, ui.page(
+                "설정", ui.alert("실행 실패", detail, "")
+                + f'<p class="meta"><a href="{ui.esc(ui.addr(back))}">← 머지 큐 설정으로 돌아가기</a></p>', active="/settings"), ""
         return 200, ui.page(
             "배치", ui.alert("실행 실패", detail, "")
             + f'<p class="meta"><a href="{ui.base()}/batch">← 배치로 돌아가기</a></p>', active="/batch"), ""
-    return 200, "", "/batch"
+    return 200, "", back or "/batch"
 
 
 def handle_delete(jid, form):
+    """「잡 삭제」 — 확인 1단을 거친다. `back` 이 맞으면(설정 화면 머지 큐 카드, 이슈 #20168) 확인 화면이 그 값을 싣고 지운 뒤에도
+    그리로 간다. 저장소 작업 행은 지워도 다음 배치 확인(`sync_repo_jobs`)이 선언대로 꺼진 채 다시 세운다 — 확인 글이 그렇게 말한다."""
     token = (form.get("token") or [""])[0]
+    back = safe_back(form)
     conn = tracker.connect()
     try:
         job = tracker.batch_job(conn, jid)
@@ -5661,15 +6768,18 @@ def handle_delete(jid, form):
         return 404, ui.page("배치", ui.empty("없는 잡이다"),
                             active="/batch"), ""
     if (form.get("confirm") or [""])[0] != "1":
+        more = f" {REPO_DELETE_NOTE}." if job.get("repo_key") else ""
         return 200, _confirm_page(
             "정말 지울까", f'{job["name"]} 과 그 스케줄을 지운다. '
-            '실행 이력은 남는다.', f"/batch/{jid}/delete", token, "잡 삭제"), ""
+            f'실행 이력은 남는다.{more}', f"/batch/{jid}/delete", token, "잡 삭제",
+            back=back or "/batch", page_title="설정" if back else "배치",
+            extra=ui.hidden("back", back) if back else "", active="/settings" if back else None), ""
     conn = tracker.connect()
     try:
         tracker.batch_job_delete(conn, jid)
     finally:
         conn.close()
-    return 200, "", "/batch"
+    return 200, "", back or "/batch"
 
 
 def parse_batch_path(path):
@@ -5764,6 +6874,14 @@ if __name__ == "__main__":
     except Exception as _e:                                 # noqa: BLE001
         print(f"[batch] hold-review 실패: {_e}", file=sys.stderr, flush=True)
     try:
+        # 답한 묵은 이슈 정리 카드를 옮긴다(이슈 #20259) — 묻기는 주 1회 잡(`stale-sweep`)이고 적용은 여기다.
+        _closed, _skipped = stalesweep.apply_answers(_now_arg)
+        if _closed or _skipped:
+            print(f"[batch] stale-sweep: 닫음 {_closed}건 · 건너뜀 {_skipped}건",
+                  file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] stale-sweep 실패: {_e}", file=sys.stderr, flush=True)
+    try:
         # 기본값 **없는** 결정의 기한 동작(이슈 #534) — 확정 **뒤**다. 앞에
         # 두면 방금 확정될 결정이 아직 열려 있어, 같은 tick 이 이슈를 막았다
         # 바로 다음 tick 에 푸는 왕복이 생긴다.
@@ -5790,6 +6908,26 @@ if __name__ == "__main__":
                   flush=True)
     except Exception as _e:                                 # noqa: BLE001
         print(f"[batch] slot-resume 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 한도로 선 세션 깨우기(이슈 #20275) — 계정 여유 재개 바로 앞이다. 활성 계정에 여유가 없거나 끈 설정이면 그 자리에서 돌아간다.
+        _n, _summary = limit_wake(_now_arg)
+        if _summary:
+            print(f"[batch] limit-wake: {_summary}", file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] limit-wake 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 계정 여유 대기 재개(이슈 #20259) — 판 밖 발사 재개와 같은 급의 자동 발사 경로라 그 옆, 정리 앞이다.
+        # 맡긴 것이 없거나 여유가 아직 없으면 그 자리에서 돌아간다.
+        _n, _summary = resume_on_acct(_now_arg)
+        if _summary:
+            print(f"[batch] acct-resume: {_summary}", file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] acct-resume 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 한도 알림 카드의 판 진행(이슈 #20290) — 깨우기 뒤라 깨운 판은 차례 2 로 남는다. 세션 목록 행을 한 번 모은다.
+        limit_card(_now_arg)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] limit-card 실패: {_e}", file=sys.stderr, flush=True)
     try:
         # 승인 대기열 채우기(이슈 #914) — 옛 issue-launch 잡(하루 한 번)을 대신해 tick
         # 마다 동시 상한까지 띄운다. 판 밖 발사 재개와 같은 급의 자동 발사 경로라 그

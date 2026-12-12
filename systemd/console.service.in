@@ -13,7 +13,7 @@ Environment=WATCHDOG_RELAY_SSH=localhost
 # /work 페이지 Jira 수집용. SOT 는 ~/.claude/.env(export 형식, 머신별 수기 작성) —
 # systemd 는 export 를 못 읽어 ~/.watchdog/jira-cred 에 KEY=VALUE 사본을 둔다(600).
 # `-` 접두: 파일이 없어도 콘솔은 뜬다(Jira 카드만 수집 실패로 접힘).
-EnvironmentFile=-%h/.watchdog/jira-cred
+EnvironmentFile=-@WD_HOME@/jira-cred
 ExecStart=@PYTHON@ @DEPLOY_DIR@/console.py
 Restart=always
 RestartSec=5

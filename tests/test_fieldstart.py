@@ -39,8 +39,12 @@ def _label(conn, key, name):
 
 @pytest.fixture(autouse=True)
 def folders(tmp_path, monkeypatch):
-    """저장소 셋 — `aa`(이름 「Alpha」, 전체 기본), `bb`(「관제소」), `nt`(「새것」, 폴더 신뢰 없음). 발사 자리 판정은 진짜다."""
+    """저장소 셋 — `aa`(이름 「Alpha」, 전체 기본), `bb`(「관제소」), `nt`(「새것」, 폴더 신뢰 없음). 발사 자리 판정은 진짜다.
+    사이트 설정 `[field] tags` 는 `repo:aa` 다 — 저장소를 안 고른 시작은 이 꼬리표로만 간다(이슈 #20179, 고치는 것은 `site_tags`)."""
     monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "aa")
+    (tmp_path / "site.toml").write_text('[field]\ntags = "repo:aa"\n', encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_SITE", str(tmp_path / "site.toml"))
+    sitecfg.reset_for_tests()
     monkeypatch.setattr(repos, "launch_cwd", helpers._REAL_LAUNCH_CWD)
     monkeypatch.setenv("HOME", str(tmp_path))
     c = tracker.connect()
@@ -116,6 +120,13 @@ def test_template_has_no_location_literal_or_single_braces():
                 .replace("{{quick}}", ""))
     assert "{" not in stripped and "}" not in stripped
     assert "tools/watchdog" not in text and "curl" not in text
+
+
+def test_template_tells_to_pass_src_mid():
+    """짝 기록(이슈 #20161 판 2) — 사람 글 때문에 한 일에 그 글의 대화 번호를 붙이라는 한 줄."""
+    body = fieldstart.render_body("사이트", "2026-01-01", 7)
+    assert "--src-mid <대화 번호>" in body
+    assert "issue-log <새 번호> --src-mid <둘째 글>" in body
 
 
 def test_quick_commands_only_for_field_issues(conn):
@@ -356,11 +367,17 @@ def test_모르는_키와_못_띄우는_저장소는_만들기_전에_거절한�
     assert (e.value.code, str(e.value)) == (code, said) and _count(conn) == 0
 
 
-def test_뜰_저장소가_하나도_없으면_만들지_않는다(conn, monkeypatch):
-    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
+NO_FIELD_TAG = "기술지원 창의 저장소 꼬리표가 없다 — site.toml [field] tags 에 repo:<키> 를 둔다"
+
+
+@pytest.mark.parametrize("default", ["aa", ""])
+def test_설정에_저장소_꼬리표가_없으면_만들지_않는다(conn, monkeypatch, site_tags, default):
+    """저장소를 안 고르고 설정에도 `repo:` 가 없으면 사이트 기본 저장소로 떨어지지 않고 거절한다(이슈 #20179) — 기본이 있어도."""
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", default)
+    site_tags("현장")
     with pytest.raises(fieldstart.Refused) as e:
         _start(conn)
-    assert (e.value.code, str(e.value)) == (409, "전체 기본 저장소가 없다. 아무것도 만들지 않았다") and _count(conn) == 0
+    assert (e.value.code, str(e.value)) == (409, NO_FIELD_TAG) and _count(conn) == 0
 
 
 def test_있는_이슈에_못_띄우는_저장소면_바꾸지_않는다(conn):
@@ -371,7 +388,7 @@ def test_있는_이슈에_못_띄우는_저장소면_바꾸지_않는다(conn):
 
 
 @pytest.mark.parametrize("was,prev,name,note", [
-    ("repo:aa", "aa", "Alpha", "Alpha 에서 바꿈"), ("x", "", "안 고름(Alpha)", "Alpha 에서 바꿈"),
+    ("repo:aa", "aa", "Alpha", "Alpha 에서 바꿈"), ("x", "", "안 정함", "고른 값"),     # 꼬리표 없으면 「안 정함」(이슈 #20179 판 2)
     ("repo:nt", "nt", "새것", "새것에서 바꿈"), ("repo:ghost", "ghost", "ghost", "ghost 에서 바꿈")])
 def test_산_세션이_없으면_바꾸고_거기서_띄운다(conn, was, prev, name, note):
     iid, calls = _issue(conn, was), []
@@ -381,8 +398,23 @@ def test_산_세션이_없으면_바꾸고_거기서_띄운다(conn, was, prev, 
     assert _picks(conn, iid) == [f"[저장소] {name} → 관제소 — 기술지원 시작에서 골랐다"]
 
 
+def test_머지_요청이_줄에_선_이슈는_저장소를_안_바꾸고_안_띄운다(conn):
+    """다시 고르기의 서버 규칙(이슈 #20179 판 2 작업 3)이 기술지원 시작에도 걸린다."""
+    iid, calls = _issue(conn, "repo:aa"), []
+    conn.execute("INSERT INTO merge_request(issue_id, repo, branch, state, created, updated) VALUES(?,'aa','wt','waiting','t','t')",
+                 (iid,))
+    conn.commit()
+    with pytest.raises(fieldstart.Refused) as e:
+        _start(conn, "bb", launch=_ok_launch(calls))
+    assert (e.value.code, str(e.value)) == (409, "머지 요청이 줄에 서 있다 — 머지되거나 빠진 뒤 바꾼다. 아무것도 바꾸지 않았다")
+    assert calls == [] and _tags(conn, iid) == "기술지원,repo:aa" and _picks(conn, iid) == []
+
+
 def test_풀리는_저장소가_같으면_조용히_붙인다(conn):
     iid = _issue(conn, "x")
+    tracker.project_create(conn, "pj", "프로젝트")                                 # 프로젝트 기본으로 aa 에 풀린다
+    repos.set_default(conn, "pj", "aa")
+    assert tracker.set_issue_projects(conn, iid, [tracker.project_get(conn, "pj")["id"]])
     got = _start(conn, "aa")
     assert (got["prev"], got["repo_note"], got["launched"]) == (None, "고른 값", True)
     assert _tags(conn, iid) == "기술지원,x,repo:aa"
@@ -573,7 +605,7 @@ LIVE = " 여기서는 새로 띄우지 않고 이슈의 저장소만 관제소�
 
 @pytest.mark.parametrize("tags,ran,live,said", [
     ("repo:aa", False, None, "Alpha 로 정해져 있고 아직 띄운 세션이 없다. 시작하면 관제소로 바꿔 띄운다."),
-    ("x", False, None, "Alpha 로 정해져 있고 아직 띄운 세션이 없다. 시작하면 관제소로 바꿔 띄운다."),
+    ("x", False, None, "저장소를 안 정했다. 시작하면 관제소로 바꿔 띄운다."),
     ("repo:aa", True, None, f"Alpha 에서 돌던 세션은 끝났다. {START_B}{LEFT}"),
     ("repo:nt", False, None, f"새것으로 정해져 있는데 지금은 거기서 세션을 못 띄운다. {START_B}"),
     ("repo:nt", True, None, f"새것으로 정해져 있는데 지금은 거기서 세션을 못 띄운다. {START_B}{LEFT}"),
@@ -695,6 +727,8 @@ def test_설정이_팀_저장소여도_개인_저장소를_고르면_개인_이�
 
 
 def test_남의_팀_이슈는_뜬_뒤에만_담당을_넘겨받고_바꾼_저장소가_서버로_간다(team, conn, folders, web):
+    conn.execute("UPDATE repo SET team=1 WHERE key='bb'")                   # 팀 이슈는 팀 저장소 안에서만 바꾼다(#20179 판 2)
+    conn.commit()
     team_fixture.team_issue(conn, 150, title=TITLE, size="S", tags="기술지원,repo:aa", assignee="bob")
     team.rc = 1
     got = fieldstart.start(conn, "한빛", "2026-11-24", repo="bb")
@@ -704,6 +738,15 @@ def test_남의_팀_이슈는_뜬_뒤에만_담당을_넘겨받고_바꾼_저장
     team.rc = 0
     got = fieldstart.start(conn, "한빛", "2026-11-24", repo="bb")
     assert got["launched"] and _assignee(conn, 150) == "alice" and team.launched[-1] == (150, str(folders / "bb"))
+
+
+def test_팀_이슈를_팀_밖_저장소로는_안_바꾸고_안_띄운다(team, conn, web):
+    team_fixture.team_issue(conn, 150, title=TITLE, size="S", tags="기술지원,repo:aa", assignee="alice")
+    with pytest.raises(fieldstart.Refused) as e:
+        fieldstart.start(conn, "한빛", "2026-11-24", repo="bb")
+    assert (e.value.code, str(e.value)) == (
+        409, "팀 이슈는 팀 저장소 안에서만 바꾼다 — 서버 기록은 지우지 못한다. 아무것도 바꾸지 않았다")
+    assert team.launched == [] and repos.issue_tag_repo(conn, 150) == "aa" and _picks(conn, 150) == []
 
 
 def test_세션이_부른_시작은_남의_담당을_넘겨받지_않는다(team, conn, web):
@@ -785,3 +828,90 @@ def test_cli_help_and_usage(tmp_path):
     r = subprocess.run([sys.executable, os.path.join(WD, "bin", "field-start"), "x"], cwd=WD, env=env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 1 and "닿지 못했다" in r.stderr
+
+
+# ── 기술지원 창 목록(이슈 #20243 판 3 작업 16·17) ────────────────────────────
+
+NOW = datetime.datetime(2026, 11, 24, 12, 0)
+
+
+def _win(conn, title, *, chat=None, state="doing"):
+    iid = tracker.create(conn, title, tags="기술지원,repo:aa", owner="me", size="S")
+    tracker.update(conn, iid, state=state)
+    if chat:
+        conn.execute("INSERT INTO issue_session_chat(issue_id,sid,mid,mode,text,created,updated) VALUES(?,?,?,?,?,?,?)",
+                     (iid, "s", f"m{iid}", "send", "글", chat, chat))
+        conn.commit()
+    return iid
+
+
+def _rows(page):
+    return re.findall(r'<tr class="fw-r"[^>]*>', page)
+
+
+def _fw(page):
+    """창 목록 자리(`<section class="fw"` … `</section>`) — 스크립트·스타일 글과 시작 폼의 보기 목록을 뺀다."""
+    return re.search(r'<section class="fw".*?</section>', page, flags=re.S).group(0)
+
+
+def test_field_page_lists_windows(conn):
+    """씨앗 창 셋(하나만 날짜가 지났고 글이 없다) → 정리 띠 「날짜가 지난 열린 창 1」, 표 행 셋, 채운 주 단추는 시작 폼 하나, 서브탭 칩이 켜진다."""
+    old = _win(conn, "[기술지원] 2026-11-20 지난곳")
+    _win(conn, "[기술지원] 2026-11-24 오늘곳", chat="2026-11-24T10:00:00")
+    _win(conn, "[기술지원] 2026-11-24 둘째곳")
+    page = fieldstart.render_page("t", today=DAY, now=NOW)
+    assert re.search(r'data-fw-band>.*?날짜가 지난 열린 창 <b data-fw-stale-n>1</b>', page)
+    assert len(_rows(page)) == 3 and "<thead>" in page
+    assert page.count('class="fd-go"') == 1 and "pri" not in _fw(page)
+    assert re.search(r'<a[^>]*href="/field"[^>]*aria-current="page"|<a[^>]*aria-current="page"[^>]*href="/field"', page)
+    assert f'data-fw-row="{old}" data-fw-now="{old}" data-fw-close="{old}:doing" data-fw-stale' in page
+    assert f'href="/issues/{old}/talk" data-fw-go>지난곳</a>' in page          # 행 누름 → 지금 세대 대화
+    table = _fw(page)
+    assert table.index("오늘곳") < table.index("둘째곳")                        # 마지막 글 최근 순, 글 없는 창은 끝
+    assert 'class="fw-new"' in page and fieldstart.FIELD_NEW in page               # 폰 「새 기술지원 창」 줄
+    # 「이 화면」 칸은 펴고 접는 줄이 아니라 늘 펴는 숨은 단추를 누른다(리뷰 M1)
+    assert page.count('<button type="button" data-pact="fw-open" hidden') == 1 and 'data-pact="fw-new"' not in page
+    assert fieldstart.FIELD_ACTS[0][3] == "fw-open"
+
+
+def test_field_page_empty(conn):
+    """창이 하나도 없으면 띠·표 머리 없이 빈 꼴 한 줄 — 시작 폼은 그대로 선다."""
+    page = fieldstart.render_page("t", today=DAY, now=NOW)
+    assert "data-fw-band" not in _fw(page) and "<thead>" not in page and not _rows(page)
+    assert f"<p>{fieldstart.FIELD_EMPTY}.</p>" in page and "data-field" in page
+
+
+def test_field_page_closed_section_and_generations(conn):
+    """닫힌 창은 「닫힘 n」 구획에(다시 열기 단추), 이어받은 세대는 한 줄에 「2세대」로 접히고 그 줄은 지금 세대를 연다."""
+    root = _win(conn, "[기술지원] 2026-11-22 이어곳")
+    kid = tracker.create(conn, "이어곳 이어받기", tags="기술지원,repo:aa", owner="me", size="S", parent_id=root)
+    tracker.update(conn, root, state="done")
+    gone = _win(conn, "[기술지원] 2026-11-10 끝난곳", state="done")
+    page = fieldstart.render_page("t", today=DAY, now=NOW)
+    assert f'data-fw-row="{root}" data-fw-now="{kid}" data-fw-close="{kid}:open"' in page and " · 2세대</span>" in page
+    closed = page.split("<tbody data-fw-closed>")[1]
+    assert f'data-fw-row="{gone}"' in closed and "닫힘 <span data-fw-closed-n>1</span>" in closed and "data-fw-reopen" in closed
+    assert f'data-fw-row="{root}"' not in closed
+
+
+def test_field_page_list_failure_keeps_the_form(conn, monkeypatch):
+    """흐름 재료를 못 모으면 목록 자리에 경고 상자 하나 — 시작 폼은 산다."""
+    import flow
+
+    def boom(*a, **k):
+        raise RuntimeError("세션 목록 고장")
+    monkeypatch.setattr(flow, "collect", boom)
+    page = fieldstart.render_page("t", today=DAY, now=NOW)
+    assert "기술지원 창 목록을 모으지 못했다" in page and "세션 목록 고장" in page and "data-field" in page and "<section class=\"fw\"" not in page
+
+
+def test_pick_form_prechecks_the_pick_windows(conn):
+    """고르기 꼴(작업 17) — 지난 열린 창만 체크 칸이 있고, 미리 고른 칸 수가 `pick`(24시간 사람 글 없음) 수와 같다."""
+    _win(conn, "[기술지원] 2026-11-20 조용한곳")                              # 지남·글 없음 → 미리 고름
+    _win(conn, "[기술지원] 2026-11-21 쓰는곳", chat="2026-11-24T09:00:00")    # 지남·오늘 글 → 칸만
+    _win(conn, "[기술지원] 2026-11-19 묵은곳", chat="2026-11-22T09:00:00")    # 지남·이틀 전 글 → 미리 고름
+    _win(conn, "[기술지원] 2026-11-24 오늘곳")                                # 오늘 창 → 칸 없음
+    page = fieldstart.render_page("t", today=DAY, now=NOW)
+    boxes = re.findall(r'<input type="checkbox" class="fw-cb"[^>]*>', page)
+    assert len(boxes) == 3 and sum(" checked" in b for b in boxes) == 2
+    assert "data-fw-confirm" in page and "data-fw-pick" in page

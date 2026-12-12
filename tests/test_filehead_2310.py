@@ -1,7 +1,8 @@
-"""파일 보기 머리(이슈 #2310 판 1, 시안 C 판단 3·12·13·21) — 폰은 경로와 보기 단추 한 줄 다음이 본문이고 동작은 「더 보기」 판.
+"""파일 보기 머리(이슈 #2310 판 1, 시안 C 판단 3·12·13·21) — 폰은 경로와 보기 단추 한 줄 다음이 본문이고 동작은 떠 있는 메뉴의
+「이 화면」 칸(이슈 #20111 판 3 — 머리 「더 보기」 판을 걷었다).
 
-동작을 두 벌 그리지 않으므로 마크업은 링크가 한 번씩만 있는지, 판의 표식이 맞는지를 보고, 한 줄·앞 말줄임·판의 줄이 가는 곳은
-진짜 브라우저(Playwright)로 잰다."""
+동작을 두 벌 그리지 않으므로 마크업은 링크가 한 번씩만 있는지, 칸의 표식(`data-pact`)이 맞는지를 보고, 한 줄·앞 말줄임·칸이 가는
+곳은 진짜 브라우저(Playwright)로 잰다."""
 import json
 import os
 import re
@@ -35,14 +36,14 @@ def _page(path, q=None):
 def _head(body):
     """파일 머리 카드 — `(카드 클래스, 경로 HTML, .meta HTML, .acts HTML)`."""
     m = re.search(r'<div class="(card filehead[^"]*)"><div class="crumbs">(.*?)</div><p class="meta">(.*?)</p>'
-                  r'<div class="acts" data-more-src="file">(.*?)</div>', body, re.S)
+                  r'<div class="acts">(.*?)</div>', body, re.S)
     assert m
     return m.groups()
 
 
 def _rows(acts):
-    """판의 줄이 될 글 — `[data-more-i]` 무리 둘의 링크·단추 글자(문서 순서)."""
-    groups = re.split(r'<span class="agrp[^"]*" role="group" aria-label="[^"]*" data-more-i>', acts)[1:]
+    """칸이 될 글 — 동작 무리 둘의 링크·단추 글자(문서 순서)."""
+    groups = re.split(r'<span class="agrp[^"]*" role="group" aria-label="[^"]*">', acts)[1:]
     assert len(groups) == 2
     return [re.sub(r'<span class="msr".*?</span>|<[^>]+>', "", x).strip()
             for g in groups for x in re.findall(r'<(?:a|button)\b.*?</(?:a|button)>', g, re.S)]
@@ -54,29 +55,36 @@ def _sub(body):
 
 # ── 마크업 ──────────────────────────────────────────────────────────────
 
-def test_acts_is_the_source_of_the_more_sheet(repo):
-    _path, (_s1, s2) = repo
+def _here(body):
+    """떠 있는 메뉴 「이 화면」 칸의 대신 누를 열쇠(문서 순서 — `ui.seat` 자리)."""
+    i = body.index('<div class="fabsec fabhere"')
+    return re.findall(r'data-fab-pact="([a-z]+)"', body[i:body.index('<label class="fabmain"', i)])
+
+
+def test_acts_are_the_floating_menu_cells(repo):
     body = _page("/code/edge/main/blob/src/A.java")
     cls, _c, _m, acts = _head(body)
-    assert cls == "card filehead titled" and body.count('data-more-src="') == 1
-    assert '<b hidden data-more-t>A.java</b>' in acts
-    assert f'<span hidden data-more-m>main {s2[:10]} · {A_SIZE} B · 3줄</span>' in acts
+    assert cls == "card filehead titled" and "data-more" not in acts
     assert _rows(acts) == ["기록", "문자열 기록", "직전 diff", "원문", "이 폴더 검색", "편집↗"]
-    assert acts.index('class="seg"') < acts.index("data-more-i")          # 보기 단추는 판에 안 간다
+    assert re.findall(r'data-pact="([a-z]+)"', acts) == ["log", "pick", "diff", "raw", "dir", "edit"]
+    assert acts.index('class="seg"') < acts.index('class="agrp"')        # 보기 단추는 칸이 안 된다
+    assert sorted(_here(body)) == sorted(["log", "pick", "diff", "raw", "dir", "edit"])
     assert body.count('href="/code/edge/main/log/src/A.java') == 1        # 동작을 두 벌 그리지 않는다
 
 
-def test_every_file_screen_has_the_more_button(repo):
+def test_every_file_screen_has_the_cells(repo):
     for act in ("blob", "log", "blame", "pick", "diff"):
         body = _page(f"/code/edge/main/{act}/src/A.java")
-        assert body.count("data-more-open aria-haspopup") == 1 and 'aria-label="더 보기 — 파일 동작"' in body, act
+        assert "log" in _here(body) and "topmore" not in body, act
 
 
-def test_binary_has_no_view_buttons_but_keeps_the_sheet(repo):
-    for p, name in (("img/x.png", "x.png"), ("bin/blob.bin", "blob.bin")):
-        _cls, _c, _m, acts = _head(_page(f"/code/edge/main/blob/{p}"))
-        assert 'class="seg"' not in acts and f"data-more-t>{name}</b>" in acts
+def test_binary_has_no_view_buttons_but_keeps_the_cells(repo):
+    for p in ("img/x.png", "bin/blob.bin"):
+        body = _page(f"/code/edge/main/blob/{p}")
+        _cls, _c, _m, acts = _head(body)
+        assert 'class="seg"' not in acts
         assert _rows(acts) == ["기록", "직전 diff", "원문", "이 폴더 검색"]
+        assert sorted(_here(body)) == ["diff", "dir", "log", "raw"]
 
 
 def test_uncommitted_new_file_has_no_commit_actions(changes_wt):
@@ -89,17 +97,17 @@ def test_gone_file_has_the_sheet_and_no_size(changes_wt):
     _repo, work = changes_wt
     (work / "src/keep.py").unlink()
     body = _page("/code/edge/feat/blob/src/keep.py")
-    cls, _c, _m, acts = _head(body)
-    assert "작업 트리에서 지웠다" in body and "data-more-open aria-haspopup" in body and cls == "card filehead titled"
-    assert _sub(body) == "EdgeSquare · feat" and " · 이 시점엔 없음</span>" in acts
+    cls, _c, meta, _acts = _head(body)
+    assert "작업 트리에서 지웠다" in body and _here(body) and cls == "card filehead titled"
+    assert _sub(body) == "EdgeSquare · feat" and "이 시점엔 없음" in meta
 
 
 def test_remote_branch_form_is_a_sheet_row(rc):
     _push(rc, {"src/a.txt": "1\n"})
     acts = _head(_get("blob", "src/a.txt"))[3]
     tools = acts[acts.index('class="agrp tools"'):]
-    assert "data-more-i>" in tools[:120] and '<form method="post" action="/o/remote-view/edge/switch"' in tools
-    assert _rows(acts)[-1] == "원격 보기 바꿔 이 파일 열기"
+    assert 'data-pact="rv"' in tools and '<form method="post" action="/o/remote-view/edge/switch"' in tools
+    assert _rows(acts)[-1] == "원격 보기 바꿔 이 파일 열기" and "rv" in _here(_get("blob", "src/a.txt"))
 
 
 def test_subtitle_carries_size_and_lines(repo):
@@ -163,7 +171,7 @@ def test_phone_rules_live_in_the_phone_query_and_spare_the_panel(repo):
     # 동작을 본문에 되살리는 줄은 스크립트가 없을 때만이고 같은 폰 판정 안이다
     ns = re.findall(r"<noscript>.*?</noscript>", _page("/code/edge/main/blob/src/A.java"))
     ns = [x for x in ns if "filehead" in x]
-    assert len(ns) == 1 and PHONE_TOUCH in ns[0] and ".agrp{display:" in ns[0] and ".topmore{display:none" in ns[0]
+    assert len(ns) == 1 and PHONE_TOUCH in ns[0] and ".agrp{display:" in ns[0] and ".fabhere{display:none" in ns[0]
 
 
 # ── 브라우저 ────────────────────────────────────────────────────────────
@@ -195,11 +203,9 @@ function look(){
   return { over: de.scrollWidth - de.clientWidth, head: R(q('.filehead')), box, seg: R(seg), links, text: cr.textContent,
     leaf: R(cr.querySelector('b')).w, agrp: [...document.querySelectorAll('.filehead .agrp')].filter((e) => e.getClientRects().length).length,
     segH: seg ? Math.min(...[...seg.children].map((a) => a.getBoundingClientRect().height)) : 0,
-    base: R(q('.fbase')).w, wt: R(q('.fwt')), more: !!(q('.topmore') && q('.topmore').getClientRects().length),
+    base: R(q('.fbase')).w, wt: R(q('.fwt')), here: !!(q('.fabhere') && getComputedStyle(q('.fabhere')).display !== 'none'),
     md: R(md), mdScroll: md && [...md.querySelectorAll('.mdt,pre')].map((e) => e.scrollWidth - e.clientWidth), code: code && R(code.parentNode) };
 }
-const opened = (page) => page.waitForFunction(() => { const s = document.querySelector('.sheet');
-  return s.classList.contains('on') && s.getAnimations().length === 0; });
 try {
   const W = { phone: PHONE, nojs: { ...PHONE, javaScriptEnabled: false }, m390: { viewport: { width: 390, height: 844 } }, desk: { viewport: { width: 1600, height: 900 } } };
   for (const name of Object.keys(P)) for (const [k, o] of Object.entries(W)) {
@@ -207,21 +213,20 @@ try {
   /* 앞이 잘린 경로에서 보이는 마지막 폴더를 손가락으로 누른다 */
   { const { ctx, page, seen } = await open('deep', PHONE), l = (await page.evaluate(look)).links.pop();
     await page.touchscreen.tap(l.x, l.y); await page.waitForURL((u) => u.pathname !== '/start'); out.crumbTap = seen; await ctx.close(); }
+  /* 떠 있는 메뉴의 「이 화면」 칸 — 칸마다 본문의 원래 링크·폼이 가는 곳으로 한 번 간다 */
   { const { ctx, page } = await open('remote', PHONE);
-    await page.tap('[data-more-open]'); await opened(page);
-    out.sheet = await page.evaluate(() => { const s = document.querySelector('.sheet'), word = (e) => { const k = e.cloneNode(true);
-        k.querySelectorAll('.msr').forEach((x) => x.remove()); return k.textContent.trim(); };
-      return { t: s.querySelector('.sd-t').textContent, m: s.querySelector('.sd-m').textContent, rows: [...s.querySelectorAll('.sd-lines > *')].map(word),
-        want: [...document.querySelectorAll('.filehead [data-more-i] > :not(style)')].map((e) => e.matches('form')
-          ? 'POST ' + new URL(e.action).pathname : 'GET ' + decodeURIComponent(new URL(e.href).pathname)) }; });
+    await page.tap('label.fabmain'); await page.waitForTimeout(400);
+    out.sheet = await page.evaluate(() => { const cells = [...document.querySelectorAll('.fabhere .fabact')];
+      return { rows: cells.map((c) => c.querySelector('.fabn').textContent), keys: cells.map((c) => c.getAttribute('data-fab-pact')),
+        want: Object.fromEntries([...document.querySelectorAll('.filehead [data-pact]')].map((e) => [e.getAttribute('data-pact'),
+          e.matches('button') ? 'POST ' + new URL(e.form.action).pathname : 'GET ' + decodeURIComponent(new URL(e.href).pathname)])) }; });
     await ctx.close(); }
   out.rows = [];
-  for (let i = 0; i < out.sheet.rows.length; i++) {
+  for (const k of out.sheet.keys) {
     const { ctx, page, seen } = await open('remote', PHONE);
-    await page.tap('[data-more-open]'); await opened(page);
-    const row = page.locator('.sheet .sd-lines .sd-line').nth(i); await row.scrollIntoViewIfNeeded(); await row.tap();
+    await page.tap('label.fabmain'); await page.waitForTimeout(400); await page.tap(`.fabhere [data-fab-pact="${k}"]`);
     for (let n = 0; n < 100 && !seen.length; n++) await page.waitForTimeout(50);
-    out.rows.push(seen); await ctx.close();
+    out.rows.push([k, seen]); await ctx.close();
   }
 } finally { await b.close(); }
 console.log(JSON.stringify(out));
@@ -269,17 +274,17 @@ def _check_phone_head(m):
     assert {k: v["over"] for k, v in m.items() if v["over"]} == {}                   # 어느 폭, 패널, 긴 브랜치에서도 문서 넘침 0
     for name in ("md", "deep", "log", "png", "remote"):
         x = m[f"{name}_phone"]
-        assert x["agrp"] == 0 and x["more"] and x["base"] == 0, name
+        assert x["agrp"] == 0 and x["here"] and x["base"] == 0, name
         assert x["box"]["h"] == 44, name                                           # 경로는 한 줄
         if x["seg"]:                                                               # 보기 단추는 같은 줄이고 안 겹친다
             assert x["segH"] >= 44 and x["seg"]["t"] < x["box"]["b"] and x["box"]["r"] <= x["seg"]["l"], name
-        assert m[f"{name}_nojs"]["agrp"] == 2 and not m[f"{name}_nojs"]["more"], name   # 스크립트가 없으면 동작이 본문에
+        assert m[f"{name}_nojs"]["agrp"] == 2 and not m[f"{name}_nojs"]["here"], name   # 스크립트가 없으면 동작이 본문에
         for w in ("m390", "desk"):
             y = m[f"{name}_{w}"]
-            assert y["agrp"] == 2 and not y["more"] and y["base"] > 0 and y["leaf"] > 0, (name, w)
+            assert y["agrp"] == 2 and not y["here"] and y["base"] > 0 and y["leaf"] > 0, (name, w)
     assert m["png_phone"]["head"]["h"] < 60 and m["log_phone"]["head"]["h"] < 60
     assert m["png_phone"]["box"]["w"] > 330                                        # 나눔 단추가 없으면 경로가 폭 전부
-    assert m["panel_phone"]["agrp"] == 2 and not m["panel_phone"]["more"]          # 패널은 동작이 본문에 남는다
+    assert m["panel_phone"]["agrp"] == 2 and not m["panel_phone"]["here"]          # 패널은 동작이 본문에 남는다
     assert m["md_phone"]["wt"]["h"] < 32 and m["md_phone"]["wt"]["w"] > 100        # 작업 트리 상태 한 줄
     # 앞 말줄임 — 마디는 왼쪽부터 제 차례이고 끝이 보이며 앞이 잘린다. 파일 이름은 파일 보기에서만 감춘다
     for name in ("deep", "log", "remote"):
@@ -292,11 +297,10 @@ def _check_phone_head(m):
 
 
 def _check_sheet(out):
-    """판의 줄은 본문 링크가 가는 곳으로 한 번 간다 — 원격 보기는 POST 폼 하나."""
+    """칸은 본문 링크가 가는 곳으로 한 번 간다 — 원격 보기는 POST 폼 하나. 칸 자리는 `ui.seat`(앞 넷이 아랫줄, 첫째가 오른쪽 끝)."""
     s = out["sheet"]
-    assert s["t"] == "M.py" and s["m"].startswith("origin/mate ") and s["m"].endswith(" · 300 B · 50줄")
-    assert s["rows"] == ["기록", "문자열 기록", "직전 diff", "원문", "이 폴더 검색", "원격 보기 바꿔 이 파일 열기"]
-    assert out["rows"] == [[w] for w in s["want"]] and s["want"][-1] == "POST /o/remote-view/edge/switch"
+    assert s["rows"] == ["원격 보기", "이 폴더 검색", "원문", "직전 diff", "문자열 기록", "기록"]
+    assert out["rows"] == [[k, [s["want"][k]]] for k in s["keys"]] and s["want"]["rv"] == "POST /o/remote-view/edge/switch"
 
 
 def _check_reading_width(d, c):

@@ -119,7 +119,7 @@ try {
     await page.clock.runFor(2100); await wait(50);
     out.twoToast = await toast(page);
     await ctx.close(); }
-  /* 지금 화면 판(복제본) — 되돌리면 고른 것과 채운 표식이 원본으로 돌아와 다시 열었을 때 그대로다 */
+  /* 옛 「지금」 화면 판(복제본) — 되돌리면 고른 것과 채운 표식이 원본으로 돌아와 다시 열었을 때 그대로다 */
   { const { ctx, page, log } = await open(P.row);
     const B = '.rp-panel';
     await page.click('.rp-row .rp-cue');
@@ -147,7 +147,7 @@ console.log(JSON.stringify(out));
 
 
 def _page(body):
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FRESH_JS))
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FRESH_JS))
     return f'<!doctype html><meta charset="utf-8"><style>{ui.CSS}</style><body>{body}{scripts}</body>'
 
 
@@ -180,7 +180,8 @@ def test_pick_all_then_send_once_in_a_browser(seeded, tmp_path):
         return _page('<section class="wf-dec" data-dp-root>' + decision_panel.render("TOK", issue, rs, prior={}, back="flow", wait_tag=True)
                      + f'<div class="wf-dgo">{decision_panel.go(iid, rs)}</div></section>')
     row = rowpanel.row(key=f"nw-ask-{iid}", icon="", icon_html="", title_html=f"#{iid}", tail_html="",
-                       acts_html=decision_panel.acts("TOK", iid, rows), info_html=decision_panel.render("TOK", issue, rows, prior={}),
+                       acts_html=rowpanel.acts(decision_panel.lines("TOK", iid, rows), decision_panel.go(iid, rows)),
+                       info_html=decision_panel.render("TOK", issue, rows, prior={}),
                        attrs=f' data-kind="ask" data-iid="{iid}"' + rowpanel.FULL + rowpanel.KEEP)
     (tmp_path / "p.json").write_text(json.dumps({"dids": dids, "root": root(rows), "two": root(rows[:2]),
                                                  "row": _page(f'<section class="nw-todo">{row}</section>')}), encoding="utf-8")

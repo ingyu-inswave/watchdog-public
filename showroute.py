@@ -25,6 +25,7 @@ import codeview
 import config
 import fileview
 import isolate
+import mdrender
 import relayproto
 import showproxy
 import showreg
@@ -42,7 +43,8 @@ _NO_STORE = (("Cache-Control", "no-store"),)
 _DOC_DESTS = ("", "document", "iframe", "frame")
 _TEXT = "; charset=utf-8"
 
-# 낼 확장자 → 형식. 여기 없는 확장자는 404 다(정적 웹 형식과 mp4 만 — 설계 4.2).
+# 낼 확장자 → 형식. 정적 웹 형식과 mp4 만이다(설계 4.2). 마크다운은 표 밖이다 — `MD_EXTS` 가 HTML 로 렌더해 낸다(이슈 #20180).
+# 그 밖의 확장자는 404 지만 글이 「없는 파일」이 아니라 「이 형식은 보여 주지 않는다」다 — 링크가 틀렸는지 형식이 막혔는지 가른다.
 TYPES = {
     "html": "text/html" + _TEXT, "htm": "text/html" + _TEXT, "css": "text/css" + _TEXT,
     "js": "text/javascript" + _TEXT, "mjs": "text/javascript" + _TEXT,
@@ -53,6 +55,27 @@ TYPES = {
     "woff": "font/woff", "woff2": "font/woff2", "ttf": "font/ttf", "otf": "font/otf",
     "wasm": "application/wasm", "mp4": "video/mp4",
 }
+
+MD_EXTS = ("md", "markdown")
+
+# 폴더·파일 등록이 낸 HTML 문서에 끼우는 저장소 대역(이슈 #20166). `sandbox` 에 `allow-same-origin` 을 여는 길은 고르지 않았다 —
+# 문서가 관제소와 같은 출처가 되어 `isolate` 머리말의 사슬(콘솔 DOM → 토큰 → 상태 변경 POST)이 되열린다.
+STORE_TAG = f"<script>{ui.SHOWSTORE_JS}</script>".encode("utf-8")
+
+# 렌더한 마크다운 화면의 꼴 — 콘솔 CSS 가 닿지 않는 격리 문서라 스스로 완결한다(표는 `md_html(email=True)` 가 인라인 스타일을 박는다).
+_MD_STYLE = (
+    "body{margin:0 auto;max-width:860px;padding:16px 18px 48px;font:16px/1.65 system-ui,-apple-system,'Noto Sans KR',sans-serif;"
+    "color:#1f2328;background:#fff;word-break:keep-all;overflow-wrap:anywhere}"
+    "header{display:flex;gap:12px;align-items:baseline;justify-content:space-between;border-bottom:1px solid #d0d7de;"
+    "padding-bottom:8px;margin-bottom:12px;font-size:13px;color:#59636e}header b{font-size:14px;color:inherit}"
+    "a{color:#0969da}pre{overflow:auto;background:#f6f8fa;padding:10px 12px;border-radius:6px;font-size:13px;line-height:1.5}"
+    "code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em}"
+    "blockquote{margin:0;padding:0 12px;border-left:3px solid #d0d7de;color:#59636e}"
+    "table{display:block;overflow-x:auto;max-width:100%}h3,h4,h5,h6{line-height:1.3}h3{font-size:1.5em}h4{font-size:1.25em}"
+    "@media (prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}header{border-color:#30363d;color:#9198a1}"
+    "a{color:#4493f8}pre{background:#161b22}blockquote{border-color:#30363d;color:#9198a1}"
+    "table th,table td{border-color:#30363d!important}table th{background:#161b22!important}}"
+)
 
 _WHY = {
     "down": "미리보기 서버(포트 {port})가 꺼져 있다",
@@ -193,8 +216,26 @@ def inside_location(row, rest, query, host_header):
     return f"{p.scheme}://{netloc}/{rest}" + (f"?{query}" if query else "")
 
 
-def _serve_local(handler, method, row, rest, front_url):
-    """폴더·파일 등록 — 콘솔이 직접 읽어 낸다. 탈출(`..`·링크·`.git`·비밀 이름)·형식 밖·상한 넘김은 404."""
+def _md_page(name, data, query):
+    """마크다운 한 파일 → (본문 바이트, 형식). `?raw=1` 이면 날 글이다. 렌더는 escape-first 렌더러(`mdrender.md_html`)라 md 속
+    `<script>` 는 글자로 남는다. 메일 꼴(`email=True`)로 렌더한다 — 콘솔 CSS 가 없는 문서이고, 글 속 경로를 관제소 `/code` 로
+    거는 링크는 격리 문서 안에서 갈 곳이 틀린다."""
+    text = data.decode("utf-8", errors="replace")
+    if "raw=1" in query.split("&"):
+        return data, TYPES["txt"]
+    title = html.escape(name)
+    raw = html.escape(urllib.parse.quote(name, safe="") + "?raw=1", quote=True)
+    page = ('<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{title}</title><style>{_MD_STYLE}</style></head><body>"
+            f'<header><b>{title}</b><a href="./{raw}">원문 보기</a></header>'
+            f"<main>{mdrender.md_html(text, email=True)}</main></body></html>")
+    return page.encode("utf-8"), TYPES["html"]
+
+
+def _serve_local(handler, method, row, rest, front_url, query=""):
+    """폴더·파일 등록 — 콘솔이 직접 읽어 낸다. 탈출(`..`·링크·`.git`·비밀 이름)은 「없는 파일」 404 다(비밀은 있는지도 말하지
+    않는다). 그 검사를 지난 실제 파일이 형식 밖이거나 상한을 넘으면 404 의 글로 까닭을 가른다(이슈 #20180)."""
     if method != "GET":
         send_error(handler, front_url, 405, "읽기만 된다")
         return 405
@@ -217,13 +258,22 @@ def _serve_local(handler, method, row, rest, front_url):
                       else fileview.resolve_under(root, parts))
         if code != 200:
             path = None
-    ctype = TYPES.get(os.path.splitext(path)[1][1:].lower()) if path else None
     try:
-        size = os.stat(path).st_size if ctype else 0
+        size = os.stat(path).st_size if path else None
     except OSError:
-        ctype = None
-    if ctype is None or (ctype != "video/mp4" and size > FILE_MAX):
+        size = None
+    if size is None:
         send_error(handler, front_url, 404, "없는 파일이다")
+        return 404
+    ext = os.path.splitext(path)[1][1:].lower()
+    md = ext in MD_EXTS
+    ctype = TYPES.get(ext)
+    if ctype is None and not md:
+        send_error(handler, front_url, 404,
+                   f"이 형식({'.' + ext if ext else '확장자 없음'})은 보여 주지 않는다 — 파일은 있다")
+        return 404
+    if ctype != "video/mp4" and size > FILE_MAX:
+        send_error(handler, front_url, 404, f"파일이 {FILE_MAX // (1024 * 1024)}MiB 를 넘어 보여 주지 않는다 — 파일은 있다")
         return 404
     if ctype == "video/mp4":
         return _send_media(handler, front_url, path, size, ctype)
@@ -235,6 +285,11 @@ def _serve_local(handler, method, row, rest, front_url):
     if data is None or len(data) > FILE_MAX:
         send_error(handler, front_url, 404, "없는 파일이다")
         return 404
+    if md:
+        data, ctype = _md_page(os.path.basename(path), data, query)
+    elif ctype == TYPES["html"]:
+        # 격리 문서는 저장소에 닿으면 던져 시안·시제품 스크립트가 멈춘다 — 메모리 저장소 대역을 머리 첫 자리에(이슈 #20166)
+        data = showproxy.inject_tag(data, STORE_TAG)
     handler._send_bytes(200, data, ctype, base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
     return 200
 
@@ -266,7 +321,7 @@ def handle(handler, method, u, length):
             return 502
         _touch(key)
     if row.get("kind") in ("folder", "file"):
-        return _serve_local(handler, method, row, rest, front_url)
+        return _serve_local(handler, method, row, rest, front_url, u.query)
     if not relay:
         if method != "GET":
             send_error(handler, front_url, 405, "읽기만 된다")

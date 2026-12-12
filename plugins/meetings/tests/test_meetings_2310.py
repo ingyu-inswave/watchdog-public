@@ -212,12 +212,16 @@ def test_tool_bar_holds_order_filter_count_and_upload(five):
     assert f"<style>{meetings.CSS}</style>" in page and f"<script>{meetings.JS}</script>" in page
 
 
-def test_phone_more_sheet_source_has_the_upload_line(five):
+def test_meetings_upload_act_and_swipe_loaded(five):
+    """폰은 머리 「더 보기」 대신 떠 있는 메뉴의 「이 화면」 칸 「STT 업로드」(이슈 #20111 판 3). 밀기 엔진은 화면이 직접 싣는다."""
     page = _list()
-    assert 'aria-label="더 보기 — 회의록 동작"' in page
-    src = re.search(r'<div data-more-src="meetings" hidden>(.*?)</div></div>', page, re.S).group(1)
-    assert "<b data-more-t>회의록</b>" in src
-    assert f'<div data-more-i><a href="/meetings?upload=1">{ui.icon("mic")} STT 업로드</a>' in src
+    here = page[page.index('<div class="fabsec fabhere"'):page.index('<label class="fabmain"')]
+    assert f'<a class="fabact" href="/meetings?upload=1" data-fk="upload">{ui.icon("mic")}<span class="fabn">STT 업로드</span></a>' in here
+    assert "data-more-src" not in page and "topmore" not in page
+    swipe = f'<script src="{ui.SWIPE_JS_URL}"></script>'
+    assert page.count(swipe) == 1 and page.index(f"<script>{meetings.JS}</script>") < page.index(swipe)
+    asked = _list(upload=True)                                                    # 폼이 펴졌으면 칸도 엔진도 없다(`mt-press`)
+    assert "fabhere" not in asked and swipe not in asked and "mt-press" in asked
 
 
 def test_upload_form_stands_only_when_asked_or_when_empty(five, monkeypatch):
@@ -227,11 +231,11 @@ def test_upload_form_stands_only_when_asked_or_when_empty(five, monkeypatch):
     assert meetings._UPLOAD_JS in asked and "data-wd-fhide>" not in asked          # 칸 위에 선 카드가 접히면 칸이 튄다
     assert re.search(r'<a [^>]*href="/meetings">닫기</a>', asked)
     assert len(_rows(asked)) == 5                                                  # 목록은 그대로 선다
-    assert "data-more-src=" not in asked and 'class="mt-up"' not in asked          # 편 화면으로 다시 가는 길은 두지 않는다
+    assert "fabhere" not in asked and 'class="mt-up"' not in asked                # 편 화면으로 다시 가는 길은 두지 않는다
     monkeypatch.setattr(meetings, "list_meetings", lambda: [])
     empty = _list()
     assert 'action="/meetings/upload"' in empty and meetings._UPLOAD_JS in empty
-    assert "닫기</a>" not in empty and 'class="wf-bar' not in empty and "data-more-src=" not in empty
+    assert "닫기</a>" not in empty and 'class="wf-bar' not in empty and "fabhere" not in empty
 
 
 # ── 돌아가는 주소 ───────────────────────────────────────────────────────────

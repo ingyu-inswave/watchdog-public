@@ -205,6 +205,26 @@
         return '<a class="sli" href="' + esc(c.href) + '" target="_blank" rel="noopener">' +
           esc(c.label) + '</a>'; }).join('') + '</div>';
   }
+  /* 맨 아래 「보는 저장소」 줄(이슈 #20179 판 4 작업 7, r2 판단 5) — 이름은 드로어 고르개(`.dscope`)에서 읽고 「· 다른 n」은 메뉴 숫자
+     스크립트(web/menucnt.js)가 채운다. 누르면 고르개 판(web/scope.js 가 `data-scope-open` 을 받아 이 시트 자리에 연다) */
+  function scopeHtml(){
+    var n = drawer.querySelector('.dscope [data-scope-name]');
+    if (!n) return '';
+    return '<button type="button" class="sscope" data-scope-open aria-haspopup="dialog">' + ic('source') +
+      '<span class="ssl">보는 저장소</span><span class="ssn"><span data-scope-name>' + esc(n.textContent) +
+      '</span><span data-scope-otxt></span></span>' + ic('chevron_right') + '</button>';
+  }
+  /* 「보는 저장소」 바로 위 「보기 설정」 줄(이슈 #20317 작업 4, 판단 12·30) — 꼬리 글은 지금 기기 꼴의 값(`wdView.sum()`), 남기기 실패면
+     `report_problem`. 누르면 보기 설정 판(web/view.js 가 `data-view-open` 을 받아 이 시트 자리에 열고, 뒤로 가기가 메뉴로 돌아온다) */
+  function viewHtml(){
+    var v = window.wdView;
+    if (!v || !v.sum) return '';
+    return '<button type="button" class="sscope sview' + (v.get().pending ? ' vbad' : '') + '" data-view-open aria-haspopup="dialog">' +
+      ic('tune') + '<span class="ssl">보기 설정</span><span class="ssn" data-view-sum>' + esc(v.sum()) + '</span>' +
+      '<span class="msr dvbad" aria-hidden="true">report_problem</span>' + ic('chevron_right') + '</button>';
+  }
+  /* 메뉴 시트 바닥 두 줄 — 보기 설정, 보는 저장소 */
+  function footRows(){ return viewHtml() + scopeHtml(); }
   function meHtml(){
     var me = drawer.querySelector(':scope > .dme');
     return me ? me.outerHTML : '';
@@ -254,7 +274,7 @@
       '<div class="slist">' + items.map(function(it){
         return '<a class="sli' + (it.path === here ? ' on' : '') +
           '" href="' + esc(it.path) + '">' + ic(it.icon) + esc(it.label) +
-          '</a>'; }).join('') + '</div>' +
+          '</a>'; }).join('') + '</div>' + footRows() +
       groupBarHtml(gpath);
   }
   function allHtml(){
@@ -271,7 +291,7 @@
     });
     /* 전 화면은 그룹 바 자리가 비므로 그 자리에 닫기 바를 세운다 — 바닥은
        내용 높이와 무관하게 늘 같은 자리라 엄지가 외운 곳이 안 바뀐다. */
-    return out + extHtml(true) + meHtml() + '<div class="sgbar"><button class="gb" type="button" ' +
+    return out + extHtml(true) + meHtml() + footRows() + '<div class="sgbar"><button class="gb" type="button" ' +
       'data-close="1">' + ic('clear') + '닫기</button></div>';
   }
 
@@ -298,7 +318,7 @@
             '" href="' + esc(it.path) + '">' + ic(it.icon) +
             '<span>' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
     });
-    out += extHtml(false) + meHtml();
+    out += extHtml(false) + meHtml() + (MINE ? '' : footRows());     /* 내 메뉴 시트는 바닥(mineFoot)에 붙은 줄 위에 선다 */
     if (MINE) return out + mineFoot(foot, here);
     return out + '<div class="sgbar"><button class="gb" type="button" ' +
       'data-close="1">' + ic('clear') + '닫기</button></div>';
@@ -315,7 +335,7 @@
      거기서 아래로 끌어도 닫힌다. [내 메뉴 고치기]의 주소·글·아이콘은 드로어 끝 줄(`EDIT`)에서 읽는다. */
   function mineFoot(foot, here){
     return '<div class="smfoot">' +
-      (foot.length ? '<div class="ssect">내 메뉴</div>' + mineGrid(foot, here) : '') +
+      (foot.length ? '<div class="ssect">내 메뉴</div>' + mineGrid(foot, here) : '') + footRows() +
       '<div class="sgbar smbar"><button class="gb" type="button" data-close="1">' + ic('clear') + '닫기</button>' +
       (EDIT ? '<a class="gb' + (EDIT.path === here ? ' on' : '') + '" href="' + esc(EDIT.path) + '">' +
         ic(EDIT.icon || 'edit') + esc(EDIT.label || '내 메뉴 고치기') + '</a>' : '') +
@@ -325,16 +345,21 @@
 
   /* ── 열고 닫기 ──────────────────────────────────────────────────────── */
   var peek = null;
-  /* 상세 시트(이슈 #1229 Task 4) — 「지금」·맡길 거리 행을 탭하거나 길게 누르면 같은 껍데기에 행 내용을 싣는다
+  /* 상세 시트(이슈 #1229 Task 4) — 맡길 거리 행(옛 「지금」 행도)을 탭하거나 길게 누르면 같은 껍데기에 행 내용을 싣는다
      (`window.esqSheet`, 내용은 web/swipe.js 가 짓는다). 메뉴 시트와 갈리는 것은 `det` 이 있을 때만이다:
      58% 로 열리고 위로 24px 넘게 끌면 92%, 시트 안 가로 끌기가 시트 폭 30% 를 넘으면 `onSide(±1)`, 닫기 문턱은
      아래로 시트 높이 25% 또는 튕김, Esc. `det` 이 없으면(메뉴 시트) 아래 코드는 종전과 같은 길을 탄다. */
-  var det = null, hold = null, rowFull = false;   /* rowFull: 92% 가 행 표식(opts.full)으로 켜졌나 — 사람이 끌어 올린 것과 가른다 */
+  /* rowFull: 92% 가 행 표식(opts.full)으로 켜졌나 — 사람이 끌어 올린 것과 가른다. detFrom: 상세 시트를 연 자리 — Esc 로 닫으면 그리로(이슈 #20292) */
+  var det = null, hold = null, rowFull = false, detFrom = null;
   /* 폰 뒤로 가기 = 상세 시트 닫기(이슈 #2349 판단 86, 모든 상세 시트) — 처음 열 때 기록 칸 하나를 쌓는다(hist).
      ×·뒤 막·끌기·Esc 로 닫으면 그 칸을 걷는다(backing — 그 popstate 는 무시). 동작 때문에 닫히면('act') 동작이 화면을 떠날 수
      있어 칸을 남겨 둔다(stale) — 화면에 남았으면 다음 상세 시트가 그 칸을 다시 쓰고, 사람이 뒤로 가면 남은 칸을 걷고 마저 간다.
-     메뉴 시트는 기록을 건드리지 않는다. */
-  var hist = false, backing = false, stale = false;
+     메뉴 시트는 기록을 건드리지 않는다.
+     걸음(이슈 #20124) — 시트 속이 한 단계 더 들어가면(목록에서 상세) `esqSheet.step(onBack)` 이 칸을 하나 더 쌓는다. 뒤로 가기가 그 칸을
+     걷으면 시트는 그대로이고 `onBack()` 이 속을 되돌린다. hist 는 이 시트가 쥔 칸 수(걸음 포함), stale 은 남겨 둔 칸 수이고, 걸음의 칸은
+     몇째 칸인지(`n`)를 적는다. 닫을 때는 쥔 칸을 한 번에 걷는다(몇 칸을 물러서도 popstate 는 하나다) */
+  var hist = 0, backing = false, stale = 0, steps = [];
+  function rewind(n){ if (n > 1) history.go(-n); else history.back(); }
   function plain(){                      /* 메뉴 시트로 열 때 상세 표식을 걷는다 */
     if (det) return;
     sheet.classList.remove('sdet', 'full');
@@ -350,15 +375,23 @@
     if (window.wdMenuCnt) window.wdMenuCnt.paint();      /* 칸마다 내가 볼 건수(web/menucnt.js, 이슈 #20115) */
     if (html.indexOf('data-talktop') >= 0) talkLoad();
   }
-  function show(){ sheet.classList.add('on'); scrim.classList.add('on'); }
+  function show(){
+    /* 끌어 닫던 스프링 위에서 다시 열면 그 스프링을 세운다 — 끝 콜백(settle)이 숨기지 않고, CSS 가 그 자리에서 끌어올린다 */
+    if (spr) { spr = null; SF().stop(); unpin(false); }
+    sheet.classList.add('on'); scrim.classList.add('on');
+  }
   function isOpen(){ return sheet.classList.contains('on'); }
   function closeSheet(how){
     var wasDet = !!det;
+    /* 열리던(제자리로 가던) 스프링 위에서 닫으면 세우고 CSS 전환에 넘긴다 — 그 자리에서 내려간다. 끌어 닫는 스프링은 그대로 둔다 */
+    if (spr && !spr.shut) { spr = null; SF().stop(); unpin(false); }
+    unsize();
     sheet.classList.remove('on'); scrim.classList.remove('on'); peek = null;
     if (wasDet && hist) {
-      hist = false;
-      if (how==='act') stale = true;
-      else if (how!=='pop') { backing = true; try { history.back(); } catch (e) { backing = false; } }
+      var n = hist;
+      hist = 0; steps = [];
+      if (how==='act') stale = n;
+      else if (how!=='pop') { backing = true; try { rewind(n); } catch (e) { backing = false; } }
     }
     if (det) {
       /* 상세 표식(높이)은 내려가는 움직임이 끝난 뒤 걷는다 — 바로 걷으면 내려가는 동안 높이가 툭 바뀐다 */
@@ -366,7 +399,8 @@
       det = null; hold = null;
       if (gone) gone(how);
       clearTimeout(closeSheet._t);
-      closeSheet._t = setTimeout(plain, 320);
+      /* 끌어 닫는 스프링이 아직 내려가면 그 끝(settle)이 걷는다 — 스프링은 이 시한보다 길 수 있다 */
+      closeSheet._t = setTimeout(function(){ if (!(spr && spr.shut)) plain(); }, 320);
     }
   }
   function openSheet(html, g){
@@ -375,7 +409,7 @@
        사람이 셀 수 없다. */
     var mt = document.getElementById('mtog'); if (mt) mt.checked = false;
     var ft = document.getElementById('fabtog'); if (ft) ft.checked = false;
-    if (det && hist) { hist = false; stale = true; }   /* 상세 시트 위에 메뉴가 섰다 — 남은 칸은 뒤로 가기가 걷는다 */
+    if (det && hist) { stale = hist; hist = 0; steps = []; }   /* 상세 시트 위에 메뉴가 섰다 — 남은 칸은 뒤로 가기가 걷는다 */
     if (det && det.onClose) det.onClose('menu');
     det = null; hold = null;             /* 남은 상세 상태가 메뉴 시트로 새지 않게 — plain() 은 det 이 있으면 손대지 않는다 */
     plain();
@@ -386,6 +420,11 @@
   function openDetail(html, opts){
     if (!html) return false;
     opts = opts || {};
+    /* 연 자리 — 길게 누름은 행에 포커스를 주지 않아 activeElement 가 body 다. 그때는 연 쪽이 넘긴 자리(opts.from, 그 행 링크)로 */
+    if (!(det && isOpen())){
+      var ae = document.activeElement;
+      detFrom = (opts.from && (!ae || ae === document.body || ae === document.documentElement)) ? opts.from : ae;
+    }
     var mt = document.getElementById('mtog'); if (mt) mt.checked = false;
     var ft = document.getElementById('fabtog'); if (ft) ft.checked = false;
     clearTimeout(closeSheet._t);
@@ -395,11 +434,28 @@
     sheet.classList.add('sdet'); sheet.classList.toggle('full', !!opts.full); rowFull = !!opts.full;
     sheet.setAttribute('aria-label', opts.label || '행 자세히');
     fill(html); sheet.scrollTop = 0; show();
+    steps = [];                          /* 열린 시트를 갈아 끼웠으면 앞 시트의 걸음은 없다 — 그 칸은 이 시트가 닫힐 때 함께 걷힌다 */
     if (!hist) {
-      if (stale) stale = false;          /* 앞 시트가 남긴 칸 위에 있다 — 그 칸을 다시 쓴다 */
-      else { try { history.pushState({esqSheet:1}, ''); } catch (e) {} }
-      hist = true;
+      hist = stale || 1;                 /* 앞 시트가 남긴 칸 위에 있으면 그 칸을 다시 쓴다 */
+      if (!stale) { try { history.pushState({esqSheet:1}, ''); } catch (e) {} }
+      stale = 0;
     }
+    return true;
+  }
+  function stepIn(onBack){
+    if (!det || !hist || !isOpen()) return false;
+    try { history.pushState({esqSheet:1, n:hist + 1}, ''); } catch (e) { return false; }
+    hist++; steps.push(onBack);
+    return true;
+  }
+  /* 뒤로 가기가 이 시트의 앞 칸에 내려앉았다 — 걷힌 걸음의 속을 되돌린다. 앞 시트가 남긴 칸이었으면 되돌릴 속이 없으니 닫는다 */
+  function stepBack(){
+    var n = history.state && history.state.esqSheet ? history.state.n || 1 : 0;
+    if (n > hist) { backing = true; rewind(n - hist); return true; }       /* 되돌린 걸음의 칸으로 「앞으로」 왔다 — 속이 없으니 제 칸으로 물러선다 */
+    if (!n || n === hist) return false;
+    var back = steps.splice(Math.max(0, steps.length - (hist - n)))[0];
+    hist = n;
+    if (back) back(); else closeSheet();
     return true;
   }
   function swapDetail(html, opts){
@@ -413,8 +469,8 @@
      시트 위에 연다)이 걷힌 것이다 — 시트는 그대로 둔다(이슈 #20007 판 3: 검색 창을 닫으면 대화 목록 시트까지 닫혔다) */
   window.addEventListener('popstate', function(){
     if (backing) { backing = false; return; }
-    if (det && isOpen()) { if (history.state && history.state.esqSheet) return; closeSheet('pop'); return; }
-    if (stale && !isOpen()) { stale = false; history.back(); }
+    if (det && isOpen()) { if (stepBack()) return; if (history.state && history.state.esqSheet) return; closeSheet('pop'); return; }
+    if (stale && !isOpen()) { var n = stale; stale = 0; rewind(n); }
   });
   function openGroup(gpath){ return openSheet(groupHtml(gpath), gpath); }
   function openAll(){ return openSheet(allHtml(), null); }
@@ -423,17 +479,31 @@
     var g = curGroup();
     return g ? openGroup(g) : openAll();
   }
-  /* 그룹만 갈아끼운다 — 높이 차이를 0.18s 에 태워 출렁임을 없앤다 */
+  /* 그룹만 갈아끼운다 — 높이 차이를 스프링에 태워 출렁임을 없앤다 */
   function swapSheet(html, g){
+    reshape(function(){ peek = g; fill(html); });
+  }
+  /* 높이 바뀜(그룹 갈아끼우기·상세 시트 92%)은 스프링이다(이슈 #20186) — `change()` 로 바뀐 뒤의 제 높이를 재고, 앞 높이에서 그
+     높이까지 `esqFeel.glide` 로 굴린 뒤 inline 높이를 걷는다. 재는 동안·도는 동안은 CSS 높이 전환을 끈다(안 끄면 재는 값이 전환
+     첫 값이고, 스프링 값마다 전환이 다시 걸려 늦게 따라온다). 움직임 줄이기·Motion 없음이면 glide 가 끝값으로 바로 끝낸다 */
+  var sizing = null;
+  function reshape(change){
     var h0 = sheet.offsetHeight;
-    sheet.style.height = h0 + 'px';
+    unsize();
+    sheet.style.transition = 'none';
+    change();
+    var h1 = sheet.offsetHeight;
+    if (!(Math.abs(h1 - h0) > 0.5)) { sheet.style.transition = ''; return; }
     sheet.classList.add('resizing');
-    peek = g; fill(html);
-    var h1 = sheet.scrollHeight;
-    requestAnimationFrame(function(){ sheet.style.height = h1 + 'px'; });
-    clearTimeout(swapSheet._t);
-    swapSheet._t = setTimeout(function(){
-      sheet.style.height = ''; sheet.classList.remove('resizing'); }, 220);
+    sheet.style.height = h0 + 'px';
+    var g = sizing = esqFeel.glide(h0, h1, function(v){ sheet.style.height = Math.max(0, v) + 'px'; },
+                                   { spring: esqFeel.K.sheet });
+    g.then(function(){ if (sizing === g) unsize(); });
+  }
+  function unsize(){
+    if (!sizing) return;
+    var g = sizing; sizing = null; g.stop();
+    sheet.style.height = ''; sheet.style.transition = ''; sheet.classList.remove('resizing');
   }
 
   /* ── 시트를 손가락에 붙인다 ────────────────────────────────────────────
@@ -456,17 +526,76 @@
     clearTimeout(armSuppress._t);
     armSuppress._t = setTimeout(function(){ suppressClick = false; }, 450);
   }
+  /* 시트를 손가락에 붙이는 값은 하나다 — `esqFeel.follow(시트,'y')`(0 = 완전히 열림, h = 완전히 닫힘). 끄는 동안은 지금 코드
+     (본문 끌기·하단 탭 끌어 열기)나 머리의 `esqFeel.drag` 가 그 값을 바꾸고, 놓으면 같은 값이 놓은 속도를 이어 스프링으로 간다
+     (이슈 #20186). 값이 inline transform 을 쥔 동안은 `dragging`(전환 없음·보임)을 달고, 스프링이 끝나면 inline 을 걷어 CSS 에
+     돌려준다(`unpin`). */
+  function SF(){ return esqFeel.follow(sheet, 'y'); }
   function sheetSet(off){        /* off: 0 = 완전히 열림, h = 완전히 닫힘 */
     var h = sheet.offsetHeight || 1;
     var r = Math.max(0, Math.min(h, off));
-    sheet.style.transform = 'translateY(' + r + 'px)';
+    SF().set(r);
     scrim.style.opacity = String(1 - r / h);
   }
-  function sheetRelease(){
-    sheet.style.transform = ''; scrim.style.opacity = '';
-    sheet.classList.remove('dragging'); scrim.classList.remove('dragging');
+  /* 놓은 뒤 도는 시트 스프링 — { shut: 닫는 쪽인가 }. 다시 잡기·다시 열기·닫기가 이어받으면 null 이 되거나 다른 것으로 바뀐다 */
+  var spr = null;
+  /* 거리만으로 닫히나 — 끄는 동안의 문턱 신호(`esqFeel.cross`)와 놓은 뒤 판정이 같은 식을 본다 */
+  function farEnough(dy, y0){
+    if (det) return dy > (sheet.offsetHeight || 1) * esqFeel.K.close;   /* 상세 시트 — 시트 높이 25% */
+    /* 메뉴 시트 — 닫기 문턱은 시트 높이가 아니라 **손가락이 아래로 갈 수 있는 거리**로
+       잰다. 「높이의 절반」으로 재면 523px 짜리 작업 시트는 262px 을 끌어야
+       하는데, 엄지가 닿는 바닥 그룹 바(y=811)에서 시작하면 화면 끝까지
+       41px 뿐이라 **물리적으로 못 닫는다**(시안 실측: 40px 끌기 실패).
+       시작점이 아래일수록 문턱이 낮아져야 한다. */
+    var room = window.innerHeight - y0;
+    var need = Math.max(26, Math.min(64, room * 0.45));
+    return dy > need;
+  }
+  /* 닫힘 판정 — v 는 놓는 순간 속도(px/s, 아래로 양수 — 누른 때부터의 평균이 아니다). 상세 시트는 손맛 상수대로 튕김(초당
+     120px 이상이고 60px 이상), 메뉴 시트는 종전 값(초당 280px 넘게) */
+  function shuts(dy, v, y0){
+    var K = esqFeel.K;
+    if (farEnough(dy, y0)) return true;
+    return det ? (v >= K.flingV && dy >= K.flingMin) : v / 1000 > 0.28;
+  }
+  /* 스프링으로 끝자리(0 열림 · h 닫힘)에 간다. 닫힘은 스프링이 다 내려온 뒤에만 숨긴다 — 끊긴 스프링(다시 잡기)·이어받은
+     스프링·그 사이 다시 열린 시트는 숨기지 않는다 */
+  function settle(to, v, shut){
+    var my = spr = { shut: shut };
+    sheet.classList.add('dragging');
+    SF().to(to, { velocity: v, spring: esqFeel.K.sheet }).then(function(ok){
+      if (spr !== my) return;
+      spr = null;
+      if (!ok) return;
+      if (!shut) { unpin(false); return; }
+      if (isOpen()) return;
+      unpin(true);
+      plain();
+    });
+  }
+  /* inline 을 걷어 CSS 에 돌려준다. hide: 닫힌 시트를 지연 없이 숨긴다 — `.sheet` 의 visibility 지연(#20185)은 CSS 전환으로 닫는
+     길 몫이라, 스프링이 다 내려온 뒤에 그 지연을 또 기다리지 않게 전환을 끈 채 한 번 그린다 */
+  function unpin(hide){
+    if (hide) sheet.style.transition = 'none';
+    sheet.classList.remove('dragging'); sheet.style.transform = '';
+    if (hide) { void sheet.offsetHeight; sheet.style.transition = ''; }
+  }
+  /* 끌기를 시작할 때 — 도는 스프링이 있으면 그 자리에서 세우고(다시 잡기) 그 자리를 돌려준다. 없으면 열린 자리(0)에서 */
+  function regrab(){
+    var F = SF();
+    if (spr) { spr = null; return F.stop().at; }
+    F.set(0); sheet.style.transform = '';
+    return 0;
+  }
+  /* 놓은 뒤 — 열림이면 제자리로, 닫힘이면 닫고(기록 칸·상태) 시트 높이까지 스프링. 막은 CSS 전환이 맡는다 */
+  function land(open, v, quiet){
+    scrim.classList.remove('dragging'); scrim.style.opacity = '';
+    sheet.classList.remove('crossed');   /* 표식은 조용히 뗀다 — 되넘음 진동은 손가락이 문턱 아래로 돌아올 때만 */
+    if (open) { show(); if (!quiet) haptic(8); settle(0, v, false); }
+    else { closeSheet(); settle(sheet.offsetHeight || 1, v, true); }
   }
   function sdStart(y0, pid, kind){
+    var base = 0;
     if (kind === 'open') {
       if (isOpen()) return false;
       var g = TEAM ? null : curGroup();
@@ -479,14 +608,15 @@
       plain();
       fill(html);
       /* 크기를 재려면 먼저 보여야 한다 — 보이되 완전히 아래에 세운다 */
-      sheet.classList.add('dragging'); scrim.classList.add('dragging');
       show();
+      sheet.classList.add('dragging'); scrim.classList.add('dragging');
       sheetSet(sheet.offsetHeight);
     } else {
       if (!isOpen()) return false;
+      base = regrab();
       sheet.classList.add('dragging'); scrim.classList.add('dragging');
     }
-    sd = { kind: kind, y0: y0, y: y0, pid: pid, t0: Date.now() };
+    sd = { kind: kind, y0: y0, y: y0, pid: pid, base: base };
     body.classList.add('gesturing');
     return true;
   }
@@ -495,50 +625,101 @@
     sd.y = e.clientY;
     var h = sheet.offsetHeight || 1;
     var dy = sd.y - sd.y0;
-    sheetSet(sd.kind === 'open' ? h + dy : dy);
+    sheetSet(sd.kind === 'open' ? h + dy : sd.base + dy);
+    if (sd.kind === 'close') esqFeel.cross(sheet, farEnough(sd.base + dy, sd.y0));
     if (e.cancelable) e.preventDefault();
   }
+  /* 본문 끌어 닫기·하단 탭 끌어 열기를 놓았다 — 판정은 지금 식, 속도는 따라가기 값의 놓는 순간 속도 */
   function sdEnd(){
     if (!sd) return;
+    var s = sd; sd = null;
     var h = sheet.offsetHeight || 1;
-    var dy = sd.y - sd.y0;
-    var dt = Math.max(1, Date.now() - sd.t0);
-    var v = dy / dt;                      /* px/ms — 아래로가 양수 */
-    var off = sd.kind === 'open' ? h + dy : dy;
+    var dy = s.y - s.y0;
+    var v = SF().velocity();              /* px/s — 아래로가 양수 */
     var open;
-    if (sd.kind === 'close') {
-      /* 닫기 문턱은 시트 높이가 아니라 **손가락이 아래로 갈 수 있는 거리**로
-         잰다. 「높이의 절반」으로 재면 523px 짜리 작업 시트는 262px 을 끌어야
-         하는데, 엄지가 닿는 바닥 그룹 바(y=811)에서 시작하면 화면 끝까지
-         41px 뿐이라 **물리적으로 못 닫는다**(시안 실측: 40px 끌기 실패).
-         시작점이 아래일수록 문턱이 낮아져야 한다. */
-      var room = window.innerHeight - sd.y0;
-      var need = Math.max(26, Math.min(64, room * 0.45));
-      open = !(dy > need || v > 0.28);
-      /* 상세 시트는 손맛 값 표(web/swipe.js `T`)대로 — 아래로 시트 높이 25% 또는 튕김(120px/s 이고 60px 이상) */
-      if (det) open = !(dy > h*0.25 || (v * 1000 >= feel().flingV && dy >= feel().flingMin));
-    } else {
+    if (s.kind === 'close') open = !shuts(s.base + dy, v, s.y0);
+    else {
       /* 던지면(속도) 거리와 무관하게 그 방향으로 끝낸다 — 짧게 튕기는 손짓이
          거리 문턱에 걸려 되돌아가면 「반응이 없다」로 읽힌다. */
-      open = (v < -0.45) ? true : (v > 0.45) ? false : (off < h * 0.5);
+      var vm = v / 1000;                  /* px/ms */
+      open = (vm < -0.45) ? true : (vm > 0.45) ? false : (h + dy < h * 0.5);
     }
-    var moved = Math.abs(dy) > 8;
-    sheetRelease();
-    if (open) { show(); haptic(8); } else { closeSheet(); }
     /* 끌기가 길면 브라우저가 click 을 안 내지만, 짧게 끌다 만 손짓은 **링크
        위에서 click 을 낸다** — 그대로 두면 시트를 닫으려다 그 링크로 간다. */
-    if (moved) armSuppress();
-    sd = null;
+    if (Math.abs(dy) > 8) armSuppress();
+    land(open, v);
   }
 
-  /* ── 롱프레스: 켜진 탭이 아니어도 그 그룹을 연다(여는 길 3) ─────────── */
+  /* ── 머리 끌기(이슈 #20186) ─────────────────────────────────────────────
+     시트의 스크롤하지 않는 머리 셋(손잡이·머리·그룹 바, `touch-action:none`)에서 누르면 그때(문서 잡기 단계 pointerdown — 요소
+     리스너보다 먼저라 그 누름부터 받는다) `esqFeel.drag` 를 묶고 손짓이 끝나면(끌기가 안 일어난 누름 포함) 푼다. 본문에는 묶지
+     않는다 — 묶으면 본문을 굴려도 굴러가지 않고 끌린다(설계 2.1). 방향 가르기는 지금 코드(`pend`)가 그대로 한다: 아래로면
+     닫기(`down`), 가로면 옆 그룹·옆 행(`side` — 놓으면 제자리), 위로면 92%(값은 0 아래로 안 간다 — `min:0`). */
+  var HEAD = '.shandle,.shead,.sgbar';
+  var hd = null;
+  function headBind(e, head){
+    headUnbind();
+    var F = SF();
+    if (!spr) { F.set(0); sheet.style.transform = ''; }   /* 도는 스프링이 있으면 그 자리에서 다시 잡는다(drag 가 시작 때 세운다) */
+    var g = hd = { pid: e.pointerId, y0: e.clientY, on: false, down: false, side: false, done: false };
+    g.un = esqFeel.drag(head, { axis: 'y', follow: F, min: 0,
+      onStart: function(){
+        if (hd !== g) return;
+        spr = null; g.on = true;
+        sheet.classList.add('dragging'); scrim.classList.add('dragging');
+        body.classList.add('gesturing');
+      },
+      onMove: function(off){
+        if (hd !== g) return;
+        var h = sheet.offsetHeight || 1, r = Math.max(0, Math.min(h, off));
+        scrim.style.opacity = String(1 - r / h);
+        esqFeel.cross(sheet, g.down && !g.side && farEnough(off, g.y0));
+      },
+      onEnd: function(off, v){ if (hd === g) headLand(g, off, v, false); },
+      /* 브라우저가 가져간 손짓 — 실행(닫기) 없이 그 자리에서 제자리로 */
+      onCancel: function(){ if (hd === g) headLand(g, 0, 0, true); } });
+  }
+  function headLand(g, off, v, cancelled){
+    if (g.done) return;
+    g.done = true;
+    var shut = !cancelled && g.down && !g.side && isOpen() && shuts(off, v, g.y0);
+    if (Math.abs(off) > 8) armSuppress();
+    if (shut || !isOpen()) { land(false, v); return; }   /* 끄는 사이 다른 길(Esc·뒤로 가기)이 닫았으면 내려가 숨는다 */
+    if (g.down && !cancelled) { land(true, v); return; }
+    land(true, cancelled ? 0 : v, true);
+  }
+  /* 손짓 끝 — 두 프레임 뒤에 푼다(Motion 의 onEnd 는 다음 프레임 postRender 에 온다 — 0ms 타이머는 Chromium 밖 엔진에서 그보다 먼저 돌아
+     끌어 닫기를 되돌렸다, #20186 머지 리뷰). 끌기가 시작됐는데 끝 소식이 없었으면 제자리로.
+     움직임 줄이기면 뗀 그 자리(`up` — pointerup)에서 같은 판정으로 끝자리에 보낸다 — Motion 의 onEnd 는 다음 프레임에 와서 놓은 첫
+     프레임에 시트가 아직 끈 자리였다(#20186 Task 9, 행 밀기 swipe.js 와 같은 꼴). 뒤따르는 onEnd 는 `g.done` 이라 아무것도 안 한다 */
+  function afterEnd(fn){ var r = window.requestAnimationFrame; if (r) r(function(){ r(fn); }); else setTimeout(fn, 0); }
+  function headDone(id, up){
+    var g = hd;
+    if (!g || (id !== null && id !== g.pid)) return;
+    if (up && g.on && !g.done && esqFeel.still()) headLand(g, SF().get(), SF().velocity(), false);
+    afterEnd(function(){
+      if (g.un) g.un();
+      if (hd === g) hd = null;
+      if (g.on && !g.done) headLand(g, 0, 0, true);
+    });
+  }
+  function headUnbind(){
+    var g = hd; hd = null;
+    if (!g) return;
+    g.done = true;                       /* 풀린 묶음의 늦은 끝 소식(headDone 의 다음 틱)은 아무것도 하지 않는다 */
+    if (g.un) g.un();
+  }
+
+  /* ── 롱프레스: 켜진 탭이 아니어도 그 그룹을 연다(여는 길 3) ───────────
+     시간은 손맛 상수 `K.hold`(500ms, 모든 자리 한 값 — 이슈 #20186)이고 발동은 이 타이머가 한다. 누르는 동안 `esqFeel.hold`
+     진행(`--hold`·`holding`)이 함께 차고, 취소하면 되감긴다. 눌러앉는 `pressing` 은 그대로다. */
   var lp = null;
   function lpStart(e, a){
     var href = a.getAttribute('href');
     if (!TEAM && (!href || href.charAt(0) !== '/')) return;
     lp = { a: a, pid: e.pointerId, t: setTimeout(function(){
       if (!lp) return;
-      var a2 = lp.a; lp = null;
+      var a2 = lp.a; lp.H.end(); lp = null;
       a2.classList.remove('pressing');
       /* 손짓으로 연 것이라 뒤따르는 click 은 **이동이 아니다** — 안 삼키면
          시트를 띄운 그 손짓이 곧바로 그 탭으로 이동해 버린다. */
@@ -546,13 +727,13 @@
       /* 팀: 어느 칸을 길게 눌러도 같은 메뉴 시트(결정 19) */
       if (TEAM) { openMenu(); return; }
       if (!openGroup(href)) openAll();
-    }, 430) };
+    }, esqFeel.K.hold), H: esqFeel.hold(a) };
     a.classList.add('pressing');
     body.classList.add('gesturing');
   }
   function lpCancel(){
     if (!lp) return;
-    clearTimeout(lp.t); lp.a.classList.remove('pressing'); lp = null;
+    clearTimeout(lp.t); lp.H.cancel(); lp.a.classList.remove('pressing'); lp = null;
   }
 
   /* ── 당겨서 새로고침 ────────────────────────────────────────────────
@@ -562,28 +743,67 @@
      ② 글을 쓰는 중이면 안 건다 — `page(refresh=)` 가 자동 갱신을 화면마다 끄고
         켜게 만든 이유(입력 중인 답이 통째로 날아간다)가 여기서도 그대로다.
      손짓의 시작점이 입력칸이면 `owned()` 가 이미 막지만, 딴 데를 눌렀다 놓은
-     뒤 당기는 길이 남는다. */
+     뒤 당기는 길이 남는다. 포커스를 떠났어도 친 글이 남은 칸(web/fresh.js 의 `dirty` — 그 파일이 자동 다시 받기를 미루는
+     잣대와 같다, `[data-fresh-ignore]` 는 뺀다)이 있으면 안 건다(이슈 #20038).
+     ③ 손짓이 떠 있는 층(`position:fixed` — 대화상자·옆 판·시트)이나 위로 굴려 둔 안쪽 스크롤 칸에서 시작했으면 그 층을 굴리는
+     손짓이다. 맨 위인 안쪽 칸도 제 끝에서 넘침을 막아 둔 칸(`overscroll-behavior`)이면 브라우저처럼 쪽으로 넘기지 않는다.
+     터치에서는 브라우저가 손짓을 가져간 뒤에도 당기기를 이어 받으므로(아래 터치 이어받기) 그 층들의 스크롤이 당기기가 된다. */
+  function typed(){
+    var P = window.wdFresh && window.wdFresh.pure;
+    if (!P || !P.dirty) return false;
+    var els = document.querySelectorAll('input, textarea, select');
+    for (var i = 0; i < els.length; i++)
+      if (!els[i].closest('[data-fresh-ignore]') && P.dirty(els[i])) return true;
+    return false;
+  }
   function blocked(){
     if (document.querySelector('#mtog:checked,#fabtog:checked')) return true;
     var a = document.activeElement;
     return !!(a && (a.isContentEditable ||
-                    /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)));
+                    /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) || typed();
   }
-  var pd = null, ptrEl = document.querySelector('.ptr');
-  function ptrSet(dy){
-    if (!ptrEl) return;
-    var k = Math.min(1, dy / 80);
+  function ptrSpot(t){
+    for (var el = t; el && el.nodeType === 1 && el !== document.body && el !== document.documentElement; el = el.parentNode) {
+      var cs = window.getComputedStyle(el);
+      if (cs.position === 'fixed') return false;
+      if (/(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1 &&
+          (el.scrollTop > 0 || (cs.overscrollBehaviorY && cs.overscrollBehaviorY !== 'auto'))) return false;
+    }
+    return true;
+  }
+  /* 당겨서 새로고침 동그라미(이슈 #20186) — 문턱은 `esqFeel.K.pull`(web/feel.js, 머리에 동기로 실린다) 한 곳이고 판정은 손가락
+     거리가 문턱을 「넘으면」(`ptrOver`, 종전 그대로)이다. 끄는 동안 같은 식으로 문턱 신호(`esqFeel.cross` — 진동·`.crossed`, 아이콘이
+     돌기 시작한다)를 내고, 놓으면 표시 거리를 0 까지 스프링으로 되감은 뒤 inline 꼴을 지운다(`esqFeel.glide` — 움직임 줄이기·
+     Motion 없음이면 바로). 되감는 도중 새 당기기가 오면 되감기를 멈추고 손가락을 따른다. */
+  var pd = null, ptrEl = document.querySelector('.ptr'), ptrAt = 0, ptrBack = null;
+  function ptrOver(d){ return d > esqFeel.K.pull; }
+  function ptrDraw(dy){
+    var k = Math.min(1, dy / esqFeel.K.pull);
     ptrEl.style.opacity = String(k);
     ptrEl.style.transform = 'translateY(' + (dy * 0.45 - 14) + 'px) scale(' +
       (0.8 + k * 0.2) + ') rotate(' + (dy * 2.2) + 'deg)';
   }
+  function ptrSet(dy){
+    if (!ptrEl) return;
+    if (ptrBack) { ptrBack.stop(); ptrBack = null; }
+    ptrAt = dy; ptrDraw(dy);
+    esqFeel.cross(ptrEl, ptrOver(dy));
+  }
+  function ptrClear(){ ptrEl.style.opacity = ''; ptrEl.style.transform = ''; }
   function ptrReset(){
     if (!ptrEl) return;
-    ptrEl.style.opacity = ''; ptrEl.style.transform = '';
-    ptrEl.classList.remove('spin');
+    if (ptrBack) { ptrBack.stop(); ptrBack = null; }
+    /* 표식은 조용히 뗀다 — 되넘음 진동은 손가락이 문턱 아래로 돌아올 때(ptrSet)만 */
+    ptrEl.classList.remove('spin', 'crossed');
+    var from = ptrAt; ptrAt = 0;
+    if (!(from > 0)) { ptrClear(); return; }
+    var g = ptrBack = esqFeel.glide(from, 0, ptrDraw);
+    g.then(function(){ if (ptrBack === g) { ptrBack = null; ptrClear(); } });
   }
   function ptrFire(){
     if (ptrEl) {
+      if (ptrBack) { ptrBack.stop(); ptrBack = null; }
+      ptrAt = 0;   /* 발동한 동그라미는 제자리(10px)에 선다 — 뒤에 걷을 때(`[data-ptr-press]`) 되감지 않고 바로 지운다(종전 그대로) */
       ptrEl.classList.add('spin');
       ptrEl.style.opacity = '1';
       ptrEl.style.transform = 'translateY(10px) scale(1)';
@@ -595,7 +815,7 @@
     /* 화면이 `[data-ptr-go]` 를 두면 그 주소로 간다(비서는 `?fresh=1` — 조각이 SWR 캐시를 건너뛰고 새로 받는다, 이슈 #2348
        판단 32). 주소는 화면이 DOM 에 둔다 — 이 스크립트는 화면 경로를 들지 않는다 */
     var go = document.querySelector('[data-ptr-go]');
-    if (go && go.getAttribute('data-ptr-go')) location.href = go.getAttribute('data-ptr-go');
+    if (go && go.getAttribute('data-ptr-go')) location.href = window.__off ? window.__off(go.getAttribute('data-ptr-go')) : go.getAttribute('data-ptr-go');   /* 사외 길 탭 범위(web/scope.js) */
     else location.reload();
   }
 
@@ -657,6 +877,13 @@
      아무것도 시작하지 않는다 — 바로 시작하면 탭 한 번에도 시트가 딸려 나온다. */
   var pend = null;
 
+  /* 머리 끌기 묶기 — 잡기 단계라 그 누름이 머리 요소에 닿기 전에 묶인다(그래야 Motion 이 이 누름부터 받는다) */
+  document.addEventListener('pointerdown', function(e){
+    if (!usable(e) || !isOpen()) return;
+    var head = e.target.closest(HEAD);
+    if (head && sheet.contains(head)) headBind(e, head);
+  }, true);
+
   document.addEventListener('pointerdown', function(e){
     if (!usable(e)) return;
     var tab = !isOpen() && e.target.closest(TEAM ? 'body > nav a[href],body > nav .nmenu' : 'body > nav a[href]');
@@ -670,7 +897,7 @@
          그냥 세로면 브라우저 스크롤. 손잡이·머리·그룹 바에서 시작했으면
          스크롤 위치와 무관하게 닫기로 본다(스크롤하지 않는 크롬이다). */
       pend = { kind: 'sheet', x0: e.clientX, y0: e.clientY, pid: e.pointerId,
-               head: !!e.target.closest('.shandle,.shead,.sgbar'),
+               head: !!e.target.closest(HEAD),
                /* 빠른 이동 줄은 **가로로 스크롤되는 줄**이다 — 여기서 시작한
                   가로 손짓을 그룹 넘기기로 가로채면 그 줄을 못 훑는다. */
                hscroll: !!e.target.closest('.srec') };
@@ -680,23 +907,38 @@
     if (e.target.closest('body > nav, .edgeband')) {
       pend = { kind: 'open', x0: e.clientX, y0: e.clientY, pid: e.pointerId,
                band: !!e.target.closest('.edgeband') };
-    } else if (!blocked() && !document.querySelector('[data-own-ptr]') && !document.querySelector('[data-no-ptr]') &&
-               (window.scrollY || document.documentElement.scrollTop || 0) <= 0) {
-      /* `data-own-ptr` 를 단 화면(지금 — 이슈 #1327 결정 20)은 당기기를 제가 받아
-         조각만 다시 읽는다. 여기서도 받으면 둘이 한 손짓에 같이 돌고 이쪽의
-         reload 가 이겨 할 일 입력 값이 날아간다. `data-no-ptr`(대화 면, 이슈 #2245)은 문서가 늘 맨 위라 흐름을 위로
+    } else if (!blocked() && !document.querySelector('[data-no-ptr]') &&
+               (window.scrollY || document.documentElement.scrollTop || 0) <= 0 && ptrSpot(e.target)) {
+      /* `data-no-ptr`(대화 면, 이슈 #2245)은 문서가 늘 맨 위라 흐름을 위로
          굴리는 손짓마다 당기기가 걸린다 — 그 화면은 당기기를 아예 끈다. */
-      pend = { kind: 'ptr', x0: e.clientX, y0: e.clientY, pid: e.pointerId };
+      pend = { kind: 'ptr', x0: e.clientX, y0: e.clientY, pid: e.pointerId, touch: e.pointerType === 'touch' };
     }
   }, { passive: true });
+
+  /* 당기기 한 걸음 — 포인터(마우스·펜, 터치는 브라우저가 가져가기 전까지)와 터치 이어받기가 같이 부른다. 같은 움직임을 둘이 함께
+     넘겨도 결과가 같다(거리만 다시 적는다). 쪽이 굴러 내려갔으면(위로 되민 손가락이 쪽을 굴렸다) 그 손짓은 스크롤이다. */
+  function ptrTrack(x, y){
+    if (pd) {
+      var pdy = y - pd.y0;
+      if (pdy <= 0 || (window.scrollY || document.documentElement.scrollTop || 0) > 0) { ptrReset(); pd = null; return; }
+      ptrSet(pdy); pd.d = pdy;
+      return;
+    }
+    if (!pend || pend.kind !== 'ptr') return;
+    var dy = y - pend.y0, dx = x - pend.x0;
+    if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+    if (dy > 0 && Math.abs(dy) > Math.abs(dx)) {
+      pd = { pid: pend.pid, y0: pend.y0, d: dy, touch: pend.touch }; pend = null;
+      body.classList.add('gesturing'); ptrSet(dy); return;
+    }
+    pend = null;
+  }
 
   window.addEventListener('pointermove', function(e){
     if (sd) { sdMove(e); return; }
     if (pd && e.pointerId === pd.pid) {
-      var pdy = e.clientY - pd.y0;
-      if (pdy <= 0) { ptrReset(); pd = null; return; }
-      ptrSet(pdy); pd.d = pdy;
-      if (e.cancelable) e.preventDefault();
+      ptrTrack(e.clientX, e.clientY);
+      if (pd && e.cancelable) e.preventDefault();
       return;
     }
     if (hs && e.pointerId === hs.pid) { hs.x = e.clientX; return; }
@@ -710,17 +952,21 @@
          (peek 없음)에서는 안 넘긴다: 옆 그룹이라는 개념이 없다. */
       if ((peek || (det && det.onSide)) && !pend.hscroll &&
           Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        if (pend.head && hd) hd.side = true;   /* 머리 끌기는 놓으면 제자리 — 닫기 판정을 하지 않는다 */
         hs = { x0: pend.x0, x: e.clientX, pid: pend.pid };
         body.classList.add('gesturing'); pend = null; return;
       }
-      /* 상세 시트 58% → 위로 24px 넘게 끌면 92%(스크롤하지 않는 머리에서, 또는 맨 위까지 올라간 본문에서) */
+      /* 상세 시트 58% → 위로 `K.full`(24px) 넘게 끌면 바로 92%(스크롤하지 않는 머리에서, 또는 맨 위까지 올라간 본문에서) —
+         높이 바뀜만 스프링이다(`reshape`) */
       if (det && dy < 0 && Math.abs(dy) > Math.abs(dx) && (pend.head || sheet.scrollTop <= 0) &&
           !sheet.classList.contains('full')) {
-        if (dy<-24) { sheet.classList.add('full'); haptic(6); armSuppress(); pend = null; }
+        if (dy < -esqFeel.K.full) { reshape(function(){ sheet.classList.add('full'); }); haptic(6); armSuppress(); pend = null; }
         return;
       }
       if (dy > 0 && Math.abs(dy) > Math.abs(dx) &&
           (pend.head || sheet.scrollTop <= 0)) {
+        /* 머리에서 시작한 아래 끌기는 머리에 묶인 `esqFeel.drag` 가 따라가고 놓은 속도로 판정한다 — 여기서는 방향만 적는다 */
+        if (pend.head && hd) { hd.down = true; pend = null; return; }
         if (sdStart(pend.y0, pend.pid, 'close')) { pend = null; sdMove(e); return; }
       }
       /* 세로로 확실히 흐르면 손을 뗀다 — 그 뒤는 브라우저 스크롤 몫이다 */
@@ -730,19 +976,41 @@
     if (pend.kind === 'open' && dy < 0 && Math.abs(dy) > Math.abs(dx)) {
       lpCancel();
       if (sdStart(pend.y0, pend.pid, 'open')) { pend = null; sdMove(e); return; }
-    } else if (pend.kind === 'ptr' && dy > 0 && Math.abs(dy) > Math.abs(dx)) {
-      pd = { pid: pend.pid, y0: pend.y0, d: dy }; pend = null;
-      body.classList.add('gesturing'); ptrSet(dy); return;
+    } else if (pend.kind === 'ptr') {
+      lpCancel(); ptrTrack(e.clientX, e.clientY); return;
     }
     lpCancel(); pend = null;
   }, { passive: false });
 
-  /* 맨 위에서 아래로 끄는 손가락은 브라우저가 스크롤로 가져가 pointercancel 이 오고 당기기가 끊긴다(CDP 터치 실측, 이슈 #20028).
-     당기기가 시작됐으면(`pd`) 그 터치를 먹는다 — pointermove 가 같은 움직임의 touchmove 보다 먼저라 첫 터치부터 먹는다. 스크롤을
-     기다리게 하는 처리기라 당기기에 단추를 건 화면(`[data-ptr-press]`)에만 단다. */
-  if (document.querySelector('[data-ptr-press]')) {
-    document.addEventListener('touchmove', function(e){ if (pd && e.cancelable) e.preventDefault(); }, { passive: false });
+  /* ── 터치 이어받기(이슈 #20038) ──────────────────────────────────────
+     맨 위에서 아래로 끄는 손가락은 브라우저가 스크롤로 가져가 pointercancel 이 오고 pointer 쪽은 거기서 끊긴다 — 그래서 폰에서는
+     어느 화면도 당겨지지 않았다(CDP 터치 실측, 이슈 #20028·#20038. 마우스로 재는 하네스는 이 끊김을 못 본다). touchmove 는 그 뒤에도
+     오므로 당기기 대기(`pend`)나 당기는 중(`pd`)이 터치면 cancel 이 그것을 남기고 여기서 이어 받는다. 처리기는 passive 다 — 막지
+     않으니 스크롤이 이 처리기를 기다리지 않고, 쪽이 맨 위라 브라우저가 가져간 손짓은 굴릴 것이 없다(body 의 넘침 막이가 기본
+     당겨서 새로고침도 끈다). 같은 길로 받던 「지금」 화면(web/next.js `plStart`)은 걷었다(#20145 판 2). */
+  function ptrTouch(){ return (pd && pd.touch) || (pend && pend.kind === 'ptr' && pend.touch); }
+  function ptrDrop(){
+    if (pd) ptrReset();
+    if (pd && pd.touch) pd = null;
+    if (pend && pend.kind === 'ptr' && pend.touch) pend = null;
+    if (!sd && !pd && !hs && !lp) body.classList.remove('gesturing');
   }
+  document.addEventListener('touchmove', function(e){
+    if (!ptrTouch()) return;
+    /* 둘째 손가락이 닿았으면 확대다 — 당기기를 놓는다 */
+    if (e.touches.length !== 1) { ptrDrop(); return; }
+    ptrTrack(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: true });
+  document.addEventListener('touchend', function(e){
+    if (!ptrTouch() || e.touches.length) return;
+    /* 스크롤 중의 touchmove 는 브라우저가 띄엄띄엄 보낸다 — 손을 뗀 자리로 마지막 거리를 다시 잰다 */
+    var c = e.changedTouches && e.changedTouches[0];
+    if (c) ptrTrack(c.clientX, c.clientY);
+    if (pd && pd.touch) { if (ptrOver(pd.d)) ptrFire(); else ptrReset(); pd = null; }
+    ptrDrop();
+  }, { passive: true });
+  /* touchcancel 은 시스템이 손짓을 빼앗은 것이다(알림 창 등) — 판정하지 않고 걷는다 */
+  document.addEventListener('touchcancel', function(){ if (ptrTouch()) ptrDrop(); }, { passive: true });
 
   /* 상태마다 **자기 pointerId 만** 본다(독립 리뷰 I4). 이 저장소의 다른 드래그
      층 넷이 전부 `if(!g||e.pointerId!==g.pid)return` 으로 시작하는 것과 같은
@@ -766,13 +1034,14 @@
   function endAll(e){
     var id = e ? e.pointerId : null;
     if (mine(lp, id)) lpCancel();
+    headDone(id, true);
     if (mine(sd, id)) sdEnd();
     else if (!sd && mine(pend, id) && pend.kind === 'scrim') closeByUp(e);
     else if (!sd && mine(pend, id) && pend.kind === 'open' && pend.band && e &&
              Math.abs(e.clientX - pend.x0) < 8 && Math.abs(e.clientY - pend.y0) < 8) {
       passThrough(e.clientX, e.clientY);
     }
-    if (mine(pd, id)) { if (pd.d > 80) ptrFire(); else ptrReset(); pd = null; }
+    if (mine(pd, id)) { if (ptrOver(pd.d)) ptrFire(); else ptrReset(); pd = null; }
     if (hold !== null && e && e.pointerId === hold) { hold = null; armSuppress(); }
     if (mine(hs, id) && det) {
       /* 상세 시트 안 좌우 넘김 — 문턱은 시트 폭 30%. 왼쪽으로 끌면 다음(+1), 오른쪽이면 앞(-1) */
@@ -799,15 +1068,17 @@
   function cancel(e){
     var id = e ? e.pointerId : null;
     if (mine(lp, id)) lpCancel();
+    headDone(id);
     if (mine(sd, id)) {
       var kind = sd.kind;
       sd = null;
-      sheetRelease();
-      if (kind === 'open') closeSheet(); else show();
+      land(kind !== 'open', 0, true);
     }
-    if (mine(pd, id)) { ptrReset(); pd = null; }
+    /* 터치 당기기는 빼앗긴 게 아니라 터치 이어받기로 넘어간다(이슈 #20038) — 이벤트 없는 전체 초기화(`id === null`)만 걷는다 */
+    var keep = id !== null && ptrTouch();
+    if (mine(pd, id) && !keep) { ptrReset(); pd = null; }
     if (mine(hs, id)) hs = null;
-    if (mine(pend, id)) pend = null;
+    if (mine(pend, id) && !keep) pend = null;
     if (hold !== null && (id === null || id === hold)) hold = null;
     if (!sd && !pd && !hs && !lp) body.classList.remove('gesturing');
   }
@@ -817,12 +1088,14 @@
      칸의 지우기, 이슈 #20007 판 3 판단 31)는 그쪽 몫이라 닫지 않는다 */
   document.addEventListener('keydown', function(e){
     if(!det)return;
-    if (e.key==='Escape' && !e.defaultPrevented && isOpen()) { e.preventDefault(); closeSheet(); }
+    if (e.key==='Escape' && !e.defaultPrevented && isOpen()) {
+      e.preventDefault(); closeSheet();
+      if (window._kb0) window._kb0.giveBack(sheet, detFrom, null);   /* 닫은 뒤 포커스 — 연 자리로(이슈 #20292) */
+    }
   });
-  /* 닫기 튕김의 손맛 값은 web/swipe.js 한 곳에서 읽는다(상세 시트는 그 파일이 열기 때문에 늘 있다) */
-  function feel(){ return (window.esqSwipe && window.esqSwipe.T) || { flingV: 120, flingMin: 60 }; }
-  /* owned — 남의 끌기 자리(OWNED). 화면 넘기기(web/swipe.js)도 거기서는 시작하지 않는다 */
-  window.esqSheet={open:openDetail,swap:swapDetail,close:closeSheet,isOpen:isOpen,owned:owned};
+  /* owned — 남의 끌기 자리(OWNED). 화면 넘기기(web/swipe.js)도 거기서는 시작하지 않는다.
+     menu·here — 폰 단계 껍데기(web/stage.js, 이슈 #20200 판 2)가 하단 「메뉴」와 켜진 탭 다시 누름을 맨 칸 문서에 시킨다 */
+  window.esqSheet={open:openDetail,swap:swapDetail,step:stepIn,close:closeSheet,isOpen:isOpen,owned:owned,menu:openMenu,here:openHere};
 
   /* ── I5: bfcache 로 돌아오면 메뉴가 열린 채로 온다 ─────────────────────
      시트 항목은 전부 `<a href>` 라 정상 흐름이 「열기 → 항목 탭 → 이동」이고 그
@@ -834,7 +1107,11 @@
   window.addEventListener('pageshow', function(e){
     if (!e.persisted) return;
     cancel(null);
+    headUnbind();
     closeSheet();
+    /* 캐시에 들어간 순간 돌던 스프링·높이 바뀜도 턴다 — 닫힌 시트는 바로 숨는다 */
+    spr = null; SF().stop(); unpin(true); unsize();
+    sheet.classList.remove('crossed');
     sheet.style.height = ''; sheet.classList.remove('resizing');
     body.classList.remove('gesturing', 'navhide');
     suppressClick = false; eatClick = null; lastY = 0;

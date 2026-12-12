@@ -593,7 +593,7 @@ NAV = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
 
 def test_stored_body_keeps_header_rule(live):
     lc, iid, mgr, proc = live
-    for path in ("/issues", f"/issues/{iid}", "/merge", "/now/cards"):
+    for path in ("/issues", f"/issues/{iid}", "/merge"):
         n0 = len(proc.calls)
         a = _fetch(lc, path, NAV)
         assert len(proc.calls) == n0 + 1, path                     # 처음은 짓는다
@@ -608,6 +608,23 @@ def test_stored_body_keeps_header_rule(live):
         assert c[1]["Cache-Control"] == "no-store" and c[2] == b[2], path
         assert len(proc.calls) == n1, path
     assert mgr.stats()["serve"] >= 8
+
+
+def test_slot_has_its_own_stored_body(live):
+    """칸과 보통 화면은 저장소에 따로 선다 — 서로의 본문을 내지 않고, DB 가 바뀌면 둘 다 새로 짓는다(이슈 #20088)."""
+    lc, _iid, mgr, proc = live
+    slot_nav = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"}
+    plain, slot = _fetch(lc, "/issues", NAV), _fetch(lc, "/issues?wdslot=1", slot_nav)
+    n = len(proc.calls)
+    assert b'<body class="slot"' in slot[2] and b'<body class="slot"' not in plain[2]
+    assert _fetch(lc, "/issues?wdslot=1", slot_nav) == slot and _fetch(lc, "/issues", NAV) == plain and len(proc.calls) == n
+    assert set(mgr.store.keys()) == {("/issues", None, True, None), ("/issues", None, "slot", None)}
+    conn = tracker.connect()
+    try:
+        tracker.create(conn, "새로 선 이슈", state="doing", prio="high", size="M")
+    finally:
+        conn.close()
+    assert "새로 선 이슈" in _fetch(lc, "/issues?wdslot=1", slot_nav)[2].decode()
 
 
 def test_db_commit_is_never_served_old(live):
@@ -646,7 +663,7 @@ def test_query_and_post_bypass_store(live):
     assert proc.calls == [] and len(mgr.store) == 0
     got = []
     mgr.get = lambda *a, **k: got.append(a) or (200, "")
-    fake = types.SimpleNamespace(command="POST", headers={}, _target_key=lambda p: (p, None, True))
+    fake = types.SimpleNamespace(command="POST", headers={}, _target_key=lambda p: (p, None, True, None))
     code, body = console.Handler._target_body(fake, console.urllib.parse.urlparse("/issues"), {})
     assert got == [] and code == 200 and "미리 짓기 이슈" in body
 
@@ -687,7 +704,7 @@ def test_real_worker_through_manager(tmp_path, monkeypatch):
     proc = prebuild.Proc(spawn, prebuild_worker.fingerprint(), log=lambda m: None)
     try:
         assert proc.start(), (tmp_path / "worker.err").read_text()
-        key = ("/issues", None, True)
+        key = ("/issues", None, True, None)
         for _ in range(3):
             ctx = console.target_ctx(key)
             a = console.render_target(key, ctx)
@@ -922,3 +939,52 @@ def test_worker_gets_console_paths_in_env(monkeypatch):
     assert got["env"]["WATCHDOG_TRACKER_DB"] == "/tmp/pb-db-x.db"
     assert got["env"]["WATCHDOG_GATE_LOG_DIR"] == "/tmp/pb-gate-x"
     assert got["env"].get("PATH") == os.environ.get("PATH")
+
+
+# ── 보는 저장소(이슈 #20179 판 4 작업 4) ───────────────────────────────────────────────────────────────
+
+def _add_repo(key):
+    import repos
+    conn = tracker.connect()
+    try:
+        repos.add(conn, key, github=f"own/{key}", base="main")
+    finally:
+        conn.close()
+
+
+def test_scope_has_its_own_stored_body(live, monkeypatch):
+    """열쇠의 넷째 칸은 기기가 기억한 범위다 — 범위가 다른 두 요청은 저장소에 따로 서고 서로의 본문을 내지 않는다.
+    그리는 동안 `ui.scope()` 가 그 열쇠의 범위라, 짓기 프로세스도 범위에 맞춘 화면을 그린다."""
+    import scope
+    import ui
+    lc, _iid, mgr, proc = live
+    _add_repo("aa")
+    seen = []
+    draw = console._draw_target
+
+    def probe(kind, path, ctx, q):
+        seen.append(ui.scope())
+        return draw(kind, path, ctx, q)
+    monkeypatch.setattr(console, "_draw_target", probe)
+    aa = {**NAV, "Cookie": f"{scope.cookie_name()}=aa"}
+    plain, mine = _fetch(lc, "/issues", NAV), _fetch(lc, "/issues", aa)
+    n = len(proc.calls)
+    assert _fetch(lc, "/issues", aa) == mine and _fetch(lc, "/issues", NAV) == plain and len(proc.calls) == n
+    assert set(mgr.store.keys()) == {("/issues", None, True, None), ("/issues", None, True, "aa")}
+    assert set(seen) == {None, "aa"}
+
+
+def test_repo_query_bypasses_store_and_stays_on_turn_view(live):
+    """`?repo=` 는 그 화면만의 잠시 보기라 질의 붙은 주소처럼 직접 그린다 — 저장소를 안 거치고, 상태별로 빠지지 않고 차례별이다."""
+    lc, _iid, mgr, proc = live
+    _add_repo("aa")
+    code, _h, body = _fetch(lc, "/issues?repo=aa", NAV)
+    assert code == 200 and proc.calls == [] and len(mgr.store) == 0
+    page = body.decode()
+    assert 'data-pane="list"' in page and 'data-pane="ilist"' not in page
+
+
+def test_detail_key_borrows_scope():
+    """덧붙여 짓는 상세는 최근 상세 열쇠의 접두·꼴·범위를 빌린다 — 범위 밖 머리(판단 49)와 레일 고르개가 범위에 따라 다르다."""
+    assert console._pb_detail_key(7, ("/issues/3", "/p", "slot", "aa")) == ("/issues/7", "/p", "slot", "aa")
+    assert console._pb_detail_key(7, None) == ("/issues/7", None, True, None)

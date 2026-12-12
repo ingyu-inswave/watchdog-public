@@ -10,7 +10,7 @@ import json
 import ui
 from test_sessionchat_js import _node
 
-_HEAD = "var window = {};\n" + ui.TALKDRAWER_JS + "\nvar D = window.WDTalkDrawer;\n"
+_HEAD = "var window = {};\n" + ui.FEEL_JS + "\n" + ui.TALKDRAWER_JS + "\nvar D = window.WDTalkDrawer;\n"
 
 
 def _js(expr):
@@ -65,20 +65,35 @@ def test_to_saved_keeps_hidden_known_keys_in_their_saved_place():
         ["pic", "last", "menu", "cam", "file", "sid", "fz", "info", "list", "gone"]
 
 
-def test_words_and_feel_values():
-    r = _js("[D.T, D.FEEL]")
-    assert r[0]["hint"] == "끌어서 옮기거나, 칸을 고른 뒤 ‹ › 로 옮긴다"
-    assert r[0]["enter"] == "순서 바꾸기 — 칸을 끌거나 고른 뒤 ‹ › 로 옮긴다"
-    assert r[0]["fail"] == "순서를 저장하지 못했다 — 이 화면에서만 바뀌었다"
-    assert (r[0]["done"], r[0]["reset"], r[0]["undo"]) == ("완료", "기본 순서로", "되돌리기")
-    assert r[1] == {"press": 500, "slop": 8, "buzz": 10, "eat": 450}
+def test_words():
+    r = _js("D.T")
+    assert r["hint"] == "끌어서 옮기거나, 칸을 고른 뒤 ‹ › 로 옮긴다"
+    assert r["enter"] == "순서 바꾸기 — 칸을 끌거나 고른 뒤 ‹ › 로 옮긴다"
+    assert r["fail"] == "순서를 저장하지 못했다 — 이 화면에서만 바뀌었다"
+    assert (r["done"], r["reset"], r["undo"]) == ("완료", "기본 순서로", "되돌리기")
+
+
+def test_drawer_reads_feel_k():
+    """손맛 값은 공용 손맛 모듈 `esqFeel.K` 한 곳이다(이슈 #20186) — 서랍 머리의 `FEEL` 표는 없고, 길게 누르기 시간은 부를 때 `K.hold` 를
+    읽는다(값을 700 으로 바꾸면 500ms 에는 안 들고 700ms 에 든다). 들 때 진동은 `K.buzz`(10ms)."""
+    src = ui.TALKDRAWER_JS
+    assert "var FEEL" not in src and "FEEL." not in src and "esqFeel.K" in src
+    assert _js("[typeof D.FEEL, window.esqFeel.K.hold, window.esqFeel.K.slop, window.esqFeel.K.eat]") == ["undefined", 500, 8, 450]
+    r = _run("""var root = page(), m = mid(T('menu')), out = {};
+      window.esqFeel.K.hold = 700;
+      pdown(T('menu'), m.x, m.y); tick(500); out.at500 = on();
+      tick(200); out.at700 = [on(), buzz.slice()];
+      return out;""")
+    assert r["at500"] is False and r["at700"] == [True, [10]]
 
 
 # ── 화면 — 작은 DOM(사건은 문서 → 대상 잡기 단계, 대상 → 문서 거품) ───────────────────────────────────────────────────────────
 
 _DOM = r"""
 function N(tag){ this.tagName = String(tag).toUpperCase(); this.a = {}; this.children = []; this.parentNode = null; this.ls = {}; this.cap = {};
-  this.hidden = false; this.style = {}; this.text = null; }
+  this.hidden = false; this.style = {}; this.text = null;
+  Object.defineProperty(this.style, 'setProperty', {value: function(k, v){ this[k] = String(v); }});
+  Object.defineProperty(this.style, 'removeProperty', {value: function(k){ delete this[k]; }}); }
 N.prototype.getAttribute = function(k){ if (k === 'hidden') return this.hidden ? '' : null; return k in this.a ? this.a[k] : null; };
 N.prototype.setAttribute = function(k, v){ if (k === 'hidden') { this.hidden = true; return; } this.a[k] = String(v); };
 N.prototype.removeAttribute = function(k){ if (k === 'hidden') this.hidden = false; delete this.a[k]; };
@@ -129,6 +144,9 @@ N.prototype.getBoundingClientRect = function(){
     var vis = p.children.filter(function(c){ return c.text === null && c.classList.contains('tk-dt') && !c.hidden
       && !(edit && c.getAttribute('data-d') === 'edit'); });
     var i = vis.indexOf(this), left = (i % 4) * 80, top = 400 + Math.floor(i / 4) * 70;
+    /* 진짜 브라우저처럼 — 칸의 transform(`translate(Xpx,Ypx)`)만큼 옮겨 잰다 */
+    var tf = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(this.style.transform || '');
+    if (tf) { left += parseFloat(tf[1]); top += parseFloat(tf[2]); }
     return {left: left, top: top, right: left + 80, bottom: top + 70, width: 80, height: 70};
   }
   return {left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0};
@@ -229,7 +247,7 @@ function page(o){
     + '" data-save="/x/talk/drawer" data-dflt="pic,cam,file,sid,fz,info,menu,list,last">'
     + order.map(function(k){ return tile(k, (o.lock || []).indexOf(k) >= 0); }).join('')
     + '<button type="button" class="tk-dt" data-d="edit" data-act="drawer-edit"><span class="msr" aria-hidden="true">drag_indicator</span>'
-    + '<span>순서 바꾸기</span></button></div></form></div></div>';
+    + '<span>순서 바꾸기</span></button>' + (o.tail || '') + '</div></form></div></div>';
   var r = root.firstElementChild;
   env.root = r; env.drawer = r.querySelector('.tk-drawer'); env.bar = r.querySelector('.tk-dbar'); env.hint = r.querySelector('.tk-dhint');
   (o.lock || []).forEach(function(k){ var i = env.drawer.querySelector('[data-d=' + k + ']').querySelector('input'); i.disabled = true; });
@@ -262,12 +280,23 @@ function sent(i){ return JSON.parse(env.posts[i].data.order); }
 function hintText(){ var v = env.hint.querySelector('.tk-dht'); return v ? v.textContent : ''; }
 function said(){ var v = env.hint.querySelector('.srlive'); return v ? v.textContent : ''; }
 function on(){ return env.root.classList.contains('tk-dedit'); }
+/* 움직이는 문맥 — 움직임 줄이기가 아니고(다른 물음은 참) Motion 대역이 있다. 대역 `animate` 는 부른 것을 `anims` 에 적고, 시험이
+   `o.onUpdate(v)`·`o.onComplete()`·`done()`(약속 풀기)을 손으로 부른다 */
+var anims = [];
+function moving(){
+  window.matchMedia = function(q){ return {matches: !/reduce/.test(q)}; };
+  window.Motion = {animate: function(a, b, o){
+    var r = {a: a, b: b, o: o || {}, stopped: false}, p = new Promise(function(res){ r.done = res; });
+    r.h = {then: function(f, g){ return p.then(f, g); }, stop: function(){ r.stopped = true; }};
+    anims.push(r); return r.h; }};
+}
+function hold(el){ return el.style['--hold']; }
 """
 
 
 def _run(scenario):
     js = ("var window = {};\n" + _DOM
-          + "(function(setTimeout, clearTimeout, Date, navigator){\n" + ui.TALKDRAWER_JS
+          + "(function(setTimeout, clearTimeout, Date, navigator){\n" + ui.FEEL_JS + "\n" + ui.TALKDRAWER_JS
           + "\n})(fakeSetTimeout, fakeClearTimeout, fakeDate, fakeNav);\n(async function(){\n" + scenario
           + "\n})().then(function(r){ console.log(JSON.stringify(r)); },"
             " function(e){ console.error(e && e.stack || e); process.exit(3); });")
@@ -528,6 +557,140 @@ def test_exit_by_done_esc_outside():
     assert r["leave"] is False and r["idleEsc"] is False
 
 
+def test_hold_progress_starts_and_rewinds():
+    """길게 누르기 진행(이슈 #20186, `esqFeel.hold`) — 모드 밖 칸을 누르면 `holding` 과 `--hold` 0→1(500ms, 곧은 곡선)이 서고, 300ms 에
+    놓거나 8px 넘게 움직이면 그 자리에서 0 까지 스프링으로 되감긴 뒤 `holding` 이 빠진다(모드에 안 든다). 500ms 면 발동은 지금 타이머가
+    하고 진행은 걷힌다(들린 칸에 `holding` 없음). 모드 안 누름은 진행을 세우지 않는다(끌기·고르기 자리)."""
+    r = _run("""moving(); var root = page(), m = mid(T('fz')), out = {};
+      pdown(T('fz'), m.x, m.y);
+      out.start = [T('fz').classList.contains('holding'), hold(T('fz')), anims.length, anims[0].a, anims[0].b, anims[0].o.duration];
+      anims[0].o.onUpdate(0.6); out.mid = hold(T('fz'));
+      tick(300); pup(T('fz'), m.x, m.y);
+      var rw = anims[anims.length - 1];
+      out.rewind = [on(), anims[0].stopped, rw.a, rw.b, rw.o.type, T('fz').classList.contains('holding')];
+      rw.o.onUpdate(0.3); out.back = hold(T('fz'));
+      rw.o.onComplete(); out.done = [T('fz').classList.contains('holding'), hold(T('fz'))];
+      var c = mid(T('cam')); pdown(T('cam'), c.x, c.y); var a1 = anims[anims.length - 1]; a1.o.onUpdate(0.2);
+      pmove(T('cam'), c.x + 9, c.y); var rw2 = anims[anims.length - 1];
+      out.moved = [on(), rw2.a, rw2.b, T('cam').classList.contains('holding')];
+      rw2.o.onComplete(); pup(T('cam'), c.x + 9, c.y); tick(600);
+      out.movedEnd = [on(), T('cam').classList.contains('holding')];
+      var mm = mid(T('menu')); pdown(T('menu'), mm.x, mm.y); tick(499); out.early = [on(), T('menu').classList.contains('holding')];
+      tick(1); out.fired = [on(), T('menu').classList.contains('holding'), T('menu').classList.contains('tk-dlift'), buzz.slice()];
+      pup(T('menu'), mm.x, mm.y);
+      var n = anims.length, p = mid(T('pic')); pdown(T('pic'), p.x, p.y);
+      out.inMode = [T('pic').classList.contains('holding'), anims.length === n];
+      return out;""")
+    assert r["start"] == [True, "0", 1, 0, 1, 0.5]
+    assert r["mid"] == "0.6"
+    assert r["rewind"] == [False, True, 0.6, 0, "spring", True]
+    assert r["back"] == "0.3"
+    assert r["done"] == [False, "0"]
+    assert r["moved"] == [False, 0.2, 0, True]
+    assert r["movedEnd"] == [False, False]
+    assert r["early"] == [False, True]
+    assert r["fired"] == [True, False, True, [10]]
+    assert r["inMode"] == [False, True]
+
+
+def test_hold_progress_when_still_is_class_only():
+    """움직임 줄이기 — 진행은 움직임 없이 `holding`(색)만, 놓으면 바로 빠진다. 발동은 같은 500ms."""
+    r = _run("""var root = page(), m = mid(T('fz')), out = {};
+      pdown(T('fz'), m.x, m.y); out.start = [T('fz').classList.contains('holding'), hold(T('fz')) === undefined];
+      tick(300); pup(T('fz'), m.x, m.y); out.off = [T('fz').classList.contains('holding'), on()];
+      pdown(T('fz'), m.x, m.y); tick(500); out.fired = [on(), T('fz').classList.contains('holding')];
+      return out;""")
+    assert r["start"] == [True, True]
+    assert r["off"] == [False, False]
+    assert r["fired"] == [True, False]
+
+
+def test_neighbours_spring_aside_and_the_dropped_tile_springs_home():
+    """끌어 옮길 때 이웃 칸이 옛 자리에서 새 자리로 스프링으로 비킨다(FLIP — 옛 자리만큼 `translate` 를 두고 0 까지 굴린다,
+    `esqFeel.glide`, 거리는 px). 자리가 안 바뀐 칸은 그대로. 놓으면 끌던 칸이 손가락 자리에서 제자리로 스프링(`tk-dback` 동안 위에 선다),
+    끝나면 inline transform 이 걷힌다. 판정(가장 가까운 칸 자리)은 비키는 중인 칸도 제자리로 잰다."""
+    r = _run("""moving(); var root = page(), out = {};
+      click(T('edit')); var f = mid(T('fz')), a = mid(T('last'));
+      pdown(T('fz'), f.x, f.y); pmove(T('fz'), a.x + 2, a.y);
+      out.keys = keys();
+      out.tf = ['last', 'menu', 'pic', 'cam', 'sid', 'info', 'list'].map(function(k){ return T(k).style.transform || ''; });
+      var gl = anims.filter(function(x){ return typeof x.a === 'number' && x.b === 0 && x.o.type === 'spring'; });
+      out.glides = gl.map(function(x){ return Math.round(x.a); });
+      var lastG = gl[0]; lastG.o.onUpdate(40); out.half = T('last').style.transform;
+      out.drag = T('fz').style.transform;
+      /* 비키는 중(last 가 -40px 에 서 있다)에 손가락을 그 칸 제자리 위로 — 제자리로 잰다 */
+      var b = {x: 126, y: 443}; pmove(T('fz'), b.x, b.y); out.keys2 = keys(); out.drag2 = T('fz').style.transform;
+      pup(T('fz'), b.x, b.y);
+      var home = anims[anims.length - 1];
+      out.drop = [T('fz').classList.contains('tk-dlift'), T('fz').classList.contains('tk-dback'), !!T('fz').style.transform, home.b, home.o.type];
+      home.o.onUpdate(0); home.done(); await flush();
+      out.after = [T('fz').classList.contains('tk-dback'), T('fz').style.transform || ''];
+      gl.forEach(function(x){ x.done(); }); anims.forEach(function(x){ if (x.done) x.done(); }); await flush();
+      out.clean = ['last', 'menu', 'pic', 'cam', 'sid'].map(function(k){ return T(k).style.transform || ''; });
+      return out;""")
+    assert r["keys"] == ["fz", "last", "menu", "pic", "cam", "file", "sid", "info", "list"]
+    # 한 칸씩 뒤로 — 같은 줄은 왼쪽(옛 자리)에서, 줄 끝을 넘은 cam 은 윗줄 끝(240, -70)에서. 안 바뀐 info·list 는 그대로
+    assert r["tf"] == ["translate(-80px,0px)", "translate(-80px,0px)", "translate(-80px,0px)", "translate(240px,-70px)",
+                       "translate(-80px,0px)", "", ""]
+    assert sorted(r["glides"]) == [80, 80, 80, 80, 80, 250]                   # last·menu·pic·cam·file·sid
+    assert r["half"] == "translate(-40px,0px)"
+    assert r["drag"].startswith("translate(")
+    assert r["keys2"] == ["last", "fz", "menu", "pic", "cam", "file", "sid", "info", "list"]
+    assert r["drag2"] == "translate(6px,8px)"                  # 손가락이 제자리(80,400)+잡은 점(40,35)에서 (6,8) 비켜 있다
+    assert r["drop"] == [False, True, True, 0, "spring"]
+    assert r["after"] == [False, ""]
+    assert r["clean"] == ["", "", "", "", ""]
+
+
+def test_cancel_springs_back_to_the_start_order():
+    """취소(이슈 #149)도 들기 전 차례로 돌아가는 움직임은 스프링 — 저장하지 않는 것은 그대로. 비키던 칸은 지금 보이는 자리에서
+    들기 전 제자리로 간다(반쯤 비킨 last 는 +40px 에서, 아직 안 움직인 menu 는 이미 제자리라 움직임 없음)."""
+    r = _run("""moving(); var root = page(), out = {};
+      click(T('edit')); var f = mid(T('fz')), a = mid(T('last'));
+      pdown(T('fz'), f.x, f.y); pmove(T('fz'), a.x, a.y);
+      anims.filter(function(x){ return x.a === 80; })[0].o.onUpdate(40);   /* last — 옛 자리(0)에서 새 자리(80)로 반쯤 */
+      out.half = T('last').style.transform;
+      var n = anims.length;
+      fire(T('fz'), 'pointercancel', {pointerId: 1});
+      out.back = [keys(), env.posts.length, T('fz').classList.contains('tk-dlift'), T('fz').classList.contains('tk-dback'),
+                  !!T('fz').style.transform, T('last').style.transform, T('menu').style.transform || '', anims.length - n];
+      return out;""")
+    assert r["half"] == "translate(-40px,0px)"
+    assert r["back"] == [_ORDER, 0, False, True, True, "translate(40px,0px)", "", 2]
+
+
+def test_edit_bar_enters_and_leaves():
+    """손잡이 줄(편집 줄)은 `esqFeel.enter` 로 들고 `leave` 로 난다. 나가는 동안은 작성 줄을 빌린 채 줄이 보이고(`tk-dbye`), 다 난 뒤
+    숨기고 작성 줄을 돌려준다. 나가는 도중 다시 들어오면 그대로 남고, 서랍 칸을 누르면(칸 동작이 작성 줄을 빌릴 수 있다) 바로 끝낸다."""
+    r = _run("""moving(); var root = page(), out = {};
+      click(T('edit'), 0);
+      var en = anims.filter(function(x){ return x.a === env.bar; });
+      out.enter = [env.bar.hidden, en.length, en[0] && JSON.stringify(en[0].b.opacity)];
+      click(B('done'));
+      var lv = anims.filter(function(x){ return x.a === env.bar; }).pop();
+      out.leaving = [on(), env.bar.hidden, env.bar.classList.contains('tk-dbye'), env.calls.slice(), lv.b.opacity];
+      lv.done(); await flush();
+      out.left = [env.bar.hidden, env.bar.classList.contains('tk-dbye'), env.calls.slice()];
+      click(T('edit'), 0); click(B('done'));
+      var lv2 = anims.filter(function(x){ return x.a === env.bar; }).pop();
+      click(T('edit'), 0); lv2.done(); await flush();
+      out.again = [on(), env.bar.hidden, env.bar.classList.contains('tk-dbye'), env.calls.slice(-1)];
+      click(B('done'));
+      var lv3 = anims.filter(function(x){ return x.a === env.bar; }).pop();
+      var order = []; env.root.addEventListener('click', function(){ order.push(env.calls.slice(-1)[0][1]); });
+      click(T('last'));
+      out.tile = [env.bar.hidden, env.bar.classList.contains('tk-dbye'), order, env.acts.slice(-1)];
+      lv3.done(); await flush();
+      out.late = env.calls.length;
+      return out;""")
+    assert r["enter"] == [False, 1, "[0,1]"]
+    assert r["leaving"] == [False, False, True, [["hold", True]], 0]
+    assert r["left"] == [True, False, [["hold", True], ["hold", False]]]
+    assert r["again"] == [True, False, False, [["hold", True]]]
+    assert r["tile"] == [True, False, [False], ["last"]]
+    assert r["late"] == 5                         # 늦게 끝난 leave 는 작성 줄을 다시 돌려주지 않는다
+
+
 _HID_SAVED = ["last", "list", "pic", "cam", "file", "sid", "fz", "info", "menu"]
 
 
@@ -583,3 +746,18 @@ def test_page_has_the_hint_and_bar_slots_and_the_script(monkeypatch):
             in page)
     assert '<div class="tk-dhint" role="status"></div><div class="tk-drawer"' in page
     assert page.index(f"<script>{ui.TALKMINE_JS}</script>") < page.index(f"<script>{ui.TALKDRAWER_JS}</script>")
+
+
+def test_secretary_row_stays_last_and_is_not_a_tile():
+    """이슈 #20111 결정 4 — 서랍 맨 아래 「조수」 줄(`.tk-srow`, `data-d` 없음, 서버 `talkview._srow_html`)은 사람이 정한 칸 차례에 들지
+    않는다. 칸을 옮겨도 붙박이 「순서 바꾸기」 뒤 맨 끝에 남고 저장하는 차례에 안 든다."""
+    r = _run("""var root = page({tail: '<button type="button" class="tk-srow hi" data-act="sec"><b>조수</b></button>'}), m = mid(T('menu')), out = {};
+      pdown(T('menu'), m.x, m.y); tick(500);
+      var a = mid(T('last'));
+      pmove(T('menu'), a.x + 2, a.y); pup(T('menu'), a.x + 2, a.y);
+      var kids = env.drawer.children.filter(function(c){ return c.text === null; });
+      out.last = [kids[kids.length - 1].className, kids[kids.length - 2].getAttribute('data-d')];
+      out.keys = keys(); out.sent = sent(0);
+      return out;""")
+    assert r["last"] == ["tk-srow hi", "edit"]
+    assert r["keys"][:2] == ["menu", "last"] and "sec" not in r["sent"]

@@ -338,7 +338,7 @@ def test_a_tick_during_an_in_flight_launch_does_not_launch_the_same_issue_again(
                 for bg in launched]
 
     def agents():
-        return [{"id": bg, "sid": f"{bg}-0000-0000", "state": "working"} for bg in launched]
+        return [{"id": bg, "sid": f"{bg}-0000-0000", "state": "working", "pid": "1"} for bg in launched]
 
     def run_claude(prompt, seq, **kw):
         bg = f"{len(launched) + 1:08x}"

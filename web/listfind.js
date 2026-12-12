@@ -4,6 +4,7 @@
      절(`[data-bt-sec]`)을 숨긴다. 글을 지우면 접이는 거르기 전대로 돌아간다(이슈 #2310) ② 보이는 첫 타일만 `tabindex=0`(숨은
      타일이 쥐고 있으면 Tab 이 격자에 못 들어간다) ③ Enter 는 맨 위 타일을 펼치고 타일에 포커스를 준다(타일에서 Enter 를 누른
      것과 같다, keys.js `enter`). 머리를 눌러서 펼치므로 폰에서는 그 누름을 받는 화면 스크립트(`ui.BATCH_JS`)가 시트를 연다.
+     ④ 목록 밖 저장소 줄(`[data-wd-mq]`, 설정 화면 머지 큐 카드로 옮긴 잡의 이름·키)도 같은 글로 거르고 맞은 수에 넣는다.
    - `[data-wd-nlist]`(알림) — 나눠 싣는 목록(`paged`). 지금 주소의 `q` 만 바꿔 조각(`frag=list`)을 받아 뿌리 안쪽을 간다.
      친 글과 목록이 안 맞은 동안 「더 보기」(`[data-wd-nmore]`)를 숨기고(옛 글의 다음 쪽이다), 글이 있으면 「모두 읽음」
      (`[data-wd-readall]`)에 대상 수(`data-n`)를 박는다 — 그 동작은 거른 것만이 아니라 전부를 읽음으로 바꾼다.
@@ -37,8 +38,21 @@
       each(root, '[data-bt-sec]', function(s){ s.hidden = !!q && !hit(s); });
       if (!q && was) { was.forEach(function(w){ w[0].open = w[1]; }); was = null; }
     }
+    /* 저장소 줄(`[data-wd-mq]`, 이슈 #20168) — 설정 화면 카드로 옮긴 잡의 이름·키를 든 줄. 그 글에 맞으면 남고 맞은 수에 든다
+       (0건 줄이 「없다」고 하지 않게). 다 빠지면 줄 묶음(`[data-wd-mqs]`)도 숨는다 */
+    function mq(q){
+      var n = 0;
+      each(document, '[data-wd-mq]', function(x){
+        var ok = !q || F.match(q, [], x.getAttribute('data-wd-mq'));
+        x.hidden = !ok;
+        if (ok && q) n++;
+      });
+      each(document, '[data-wd-mqs]', function(b){ b.hidden = !!q && !Array.prototype.some.call(b.querySelectorAll('[data-wd-mq]'), function(x){ return !x.hidden; }); });
+      return n;
+    }
     eng.apply = function(q){
-      var res = apply(q), f;
+      var res = apply(q), f, n = mq(q);
+      if (n && res && typeof res.n === 'number') res.n += n;
       folds(q);
       f = first();
       each(root, '[data-title]', function(t){ t.setAttribute('tabindex', t === f ? '0' : '-1'); });

@@ -224,7 +224,7 @@ def test_cli_without_token_exits_like_bin_issue(monkeypatch, capsys):
     monkeypatch.setattr(config, "cli_token", lambda: ("", "http://127.0.0.1:9"))
     monkeypatch.setattr(config, "cli_request", lambda *a, **k: pytest.fail("토큰이 없으면 요청하지 않는다"))
     rc, out, err = _run_cli(monkeypatch, capsys, "5")
-    assert rc == "토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token" and out == ""
+    assert rc == "토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)" and out == ""
 
 
 def test_cli_non_json_200_exits_2(monkeypatch, capsys):

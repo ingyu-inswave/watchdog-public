@@ -12,7 +12,6 @@ import decisions as dmod
 import flow_view
 import issue_file
 import issues
-import now_view
 import timeline
 import tracker
 import ui
@@ -87,9 +86,8 @@ def test_status_quo_dimming_skips_the_photo_row():
 
 
 def test_pages_with_the_panel_load_the_shared_sender_first():
-    """공유 판을 싣는 두 화면(지금·이슈 흐름)과 대화 화면은 보내기 공용(web/decsend.js)을 판·카드보다 먼저 싣는다."""
-    h = now_view.render_page("T")
-    assert h.index(f"<script>{ui.DECSEND_JS}</script>") < h.index(f"<script>{ui.DECPANEL_JS}</script>")
+    """공유 판을 싣는 화면(이슈 흐름)과 대화 화면은 보내기 공용(web/decsend.js)을 판·카드보다 먼저 싣는다(옛 「지금」 쪽은
+    #20145 판 2 로 걷었다)."""
     src = inspect.getsource(flow_view)
     assert "<script>{ui.DECSEND_JS}</script><script>{ui.DECPANEL_JS}</script>" in src
 

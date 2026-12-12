@@ -111,6 +111,117 @@ def test_parse_takes_only_the_answer_shape():
     assert _pure("""P.parse('{"at": 1, "n": {"/issues": "3", "/merge": -1}}')""") == {"at": 1, "n": {}}
 
 
+def test_parse_takes_the_problem_count_and_drops_bad_shapes():
+    """답의 `b`({경로: 문제 수}, 작업 1·#20145 판 3) — 1 이상의 정수만, 하나도 없으면 키째 뺀다(옛 답·옛 저장값과 같은 꼴)."""
+    ok = '{"at": 1, "n": {"/issues": 3}, "b": {"/issues": 1, "/other": 4}}'
+    assert _pure(f"P.parse({json.dumps(ok)})") == {"at": 1, "n": {"/issues": 3}, "b": {"/issues": 1}}
+    for bad in ('"b": 1', '"b": null', '"b": []', '"b": {"/issues": "1"}', '"b": {"/issues": 0}', '"b": {"/issues": -1}',
+                '"b": {"/issues": 1.5}', '"b": {}'):
+        got = _pure("P.parse(" + json.dumps('{"at": 1, "n": {"/issues": 3}, ' + bad + "}") + ")")
+        assert got == {"at": 1, "n": {"/issues": 3}}, bad
+    raw = json.dumps({"at": 1, "t": NOW, "n": {"/issues": 3}, "b": {"/issues": 2}})
+    assert _pure(f"P.saved({json.dumps(raw)}, {NOW})")["b"] == {"/issues": 2}
+    old = json.dumps({"at": 1, "t": NOW, "n": {"/issues": 3}})                          # b 가 없던 때 저장한 값
+    assert _pure(f"P.saved({json.dumps(old)}, {NOW})") == {"at": 1, "t": NOW, "n": {"/issues": 3}}
+
+
+def test_parse_takes_the_scope_fields_and_drops_bad_shapes():
+    """판 4 작업 3 의 칸 — `by`(경로 → {범위: 수} | null), `s`(기억한 범위 키, 전체면 null), `bby`(경로 → {범위: 문제 수}), `halt`(선 줄 키).
+    없거나 꼴이 틀린 칸은 키째 빠진다 — 옛 답·옛 저장값과 같은 꼴. 「안 정함」 키는 빈 글이라 `s: ""` 도 산다."""
+    ok = {"at": 1, "n": {"/issues": 3, "/decisions": 2, "/merge": None},
+          "by": {"/issues": {"aa": 2, "": 1}, "/decisions": {"bb": 2, "x": -1, "y": "2"}, "/merge": None, "/other": {"aa": 1}},
+          "s": "aa", "bby": {"/issues": {"aa": 1, "bb": 0}, "/other": {"aa": 1}}, "halt": ["edge", 3, "claude"]}
+    assert _pure(f"P.parse({json.dumps(json.dumps(ok))})") == {
+        "at": 1, "n": {"/issues": 3, "/decisions": 2, "/merge": None},
+        "by": {"/issues": {"aa": 2, "": 1}, "/decisions": {"bb": 2}, "/merge": None}, "s": "aa", "bby": {"/issues": {"aa": 1}},
+        "halt": ["edge", "claude"]}
+    assert _pure("P.parse(" + json.dumps(json.dumps({"at": 1, "n": {}, "s": ""})) + ")") == {"at": 1, "n": {}, "s": ""}
+    for bad in ({"s": None}, {"s": 3}, {"by": 1}, {"by": []}, {"bby": {}}, {"bby": {"/issues": {"aa": 0}}}, {"halt": None}, {"halt": "edge"}):
+        assert _pure("P.parse(" + json.dumps(json.dumps({"at": 1, "n": {}, **bad})) + ")") == {"at": 1, "n": {}}, bad
+    raw = json.dumps({**ok, "t": NOW})
+    got = _pure(f"P.saved({json.dumps(raw)}, {NOW})")
+    assert (got["s"], got["halt"], got["bby"], got["by"]["/issues"]) == ("aa", ["edge", "claude"], {"/issues": {"aa": 1}}, {"aa": 2, "": 1})
+
+
+def test_merge_carries_the_scope_fields():
+    """`by`·`bby` 는 그 칸의 수를 따라가고(`b` 처럼), `halt` 는 답 하나의 값이라 새 답에 있으면 새 답, 없으면(머지 칸을 못 셌다) 든 것이다.
+    `s` 는 늘 새 답의 것이다 — 서버는 답마다 싣고 전체면 null(parse 가 뺀다)이라, 든 값을 두면 전체로 바꾼 창이 옛 범위를 그린다."""
+    held = f'{{at: 10, t: {NOW}, n: {{"/issues": 3, "/merge": 1}}, by: {{"/issues": {{"aa": 3}}, "/merge": {{"edge": 1}}}}, s: "aa", halt: ["edge"], bby: {{"/issues": {{"aa": 1}}}}}}'
+    got = _pure(f'P.merge({held}, {{at: 11, n: {{"/issues": 2}}, by: {{"/issues": {{"bb": 2}}}}, s: "", halt: []}}, {NOW + 1000})')
+    assert got == {"at": 11, "t": NOW + 1000, "n": {"/issues": 2, "/merge": 1}, "by": {"/issues": {"bb": 2}, "/merge": {"edge": 1}},
+                   "s": "", "halt": []}
+    got = _pure(f'P.merge({held}, {{at: 11, n: {{"/merge": 0}}}}, {NOW + 1000})')
+    assert (got["halt"], got["bby"], got["by"]) == (["edge"], {"/issues": {"aa": 1}}, {"/issues": {"aa": 3}}) and "s" not in got
+    # 전체로 돌아간 답(`s` 가 null 이라 parse 가 뺐다)이 와도 든 범위가 남지 않는다
+    got = _pure(f'P.merge({held}, P.parse(\'{{"at": 11, "n": {{"/issues": 3}}, "s": null}}\'), {NOW + 1000})')
+    assert "s" not in got and got["n"]["/issues"] == 3
+    # 든 값이 이기는 때(서버 시각이 늦은 든 값)는 든 값 통째다
+    assert _pure(f'P.merge({held}, {{at: 9, n: {{"/issues": 8}}, s: "bb"}}, {NOW + 1000})')["s"] == "aa"
+
+
+def test_shown_number_follows_the_remembered_scope():
+    """배지 — 기억한 범위(`s`)가 없으면 `n`, 있으면 `by[경로][s]`(없으면 0). 못 셈(null)은 그대로 「?」이고 문제 표지도 그 범위 몫이다."""
+    held = ('{at: 1, t: 0, n: {"/issues": 5, "/decisions": 2, "/merge": null}, by: {"/issues": {"aa": 3, "bb": 2}, "/decisions": {"bb": 2}, '
+            '"/merge": null}, s: "aa", bby: {"/issues": {"bb": 1}}}')
+    assert _pure(f"[P.shown({held}, null, '/issues'), P.shown({held}, null, '/decisions'), P.shown({held}, null, '/merge')]") == [3, 0, None]
+    assert _pure(f"(function(h){{ delete h.s; return P.shown(h, null, '/issues'); }})({held})") == 5
+    assert _pure(f"[P.badOf({held}, '/issues'), P.badOf(Object.assign({held}, {{s: 'bb'}}), '/issues')]") == [0, 1]
+    assert _pure("P.badOf({at: 1, n: {'/issues': 3}, b: {'/issues': 2}}, '/issues')") == 2          # 전체면 `b`
+    assert _pure(f"P.shown(Object.assign({held}, {{s: ''}}), null, '/issues')") == 0                # 「안 정함」 범위
+    # 범위를 골랐는데 그 칸의 `by` 가 없다(꼴이 틀려 parse 가 뺐다) — 전체 수를 범위 몫으로 그리지 않고 그린 것을 둔다(작업 3 리뷰 Minor 3)
+    assert _pure(f"(function(h){{ delete h.by['/issues']; return P.shown(h, null, '/issues') === undefined; }})({held})") is True
+
+
+def test_other_count_is_issues_and_decisions_outside_the_scope():
+    """「다른 저장소 n」(판단 64) — 이슈·결정 두 칸의 `n - by[경로][s]` 합. 전체면 0, 못 센 칸이 있으면 null, 아직 모르면 undefined."""
+    held = ('{at: 1, t: 0, n: {"/issues": 5, "/decisions": 3, "/merge": 4}, by: {"/issues": {"aa": 3, "bb": 2}, "/decisions": {"bb": 2, "aa": 1}, '
+            '"/merge": {"aa": 4}}, s: "aa"}')
+    assert _pure(f"P.other({held})") == 4
+    assert _pure(f"(function(h){{ delete h.s; return P.other(h); }})({held})") == 0
+    assert _pure(f"P.other(Object.assign({held}, {{n: {{'/issues': null, '/decisions': 3}}}}))") is None
+    assert _pure(f"P.other(Object.assign({held}, {{n: {{'/issues': 5}}}})) === undefined") is True
+    assert _pure("P.other(null) === undefined") is True
+    assert _pure(f"(function(h){{ delete h.by['/decisions']; return P.other(h) === undefined; }})({held})") is True   # 범위 몫을 모른다
+
+
+def test_scoped_answer_draws_the_scope_share():
+    say = ("say = {at: 7, n: {'/issues': 5, '/decisions': 2, '/merge': 1}, b: {'/issues': 2}, "
+           "by: {'/issues': {'aa': 3, 'bb': 2}, '/decisions': {'bb': 2}, '/merge': {'edge': 1}}, bby: {'/issues': {'bb': 2}}, s: 'aa', halt: ['edge']};")
+    r = _flow("await run(0); out.nav = all(nav); out.saved = JSON.parse(store['wd.menucnt']);", setup=say)
+    assert r["nav"]["이슈"] == "3|내 차례 3건" and r["nav"]["결정"] == "" and r["nav"]["머지 큐"] == ""
+    assert r["saved"]["s"] == "aa" and r["saved"]["halt"] == ["edge"]
+
+
+def test_label_carries_the_problem_mark_only_on_a_counted_number():
+    got = _pure("[P.label(1, '내 차례', 1), P.label(14, '내 차례', 2), P.label(1, '내 차례', 0), P.label(1, '내 차례'), "
+                "P.label(0, '내 차례', 1), P.label(null, '내 차례', 1), P.label(128, '', 3)]")
+    assert got[0] == {"t": "1", "say": "내 차례 1건 · 문제 1", "cls": "mcnt bad", "bad": 1}
+    assert got[1] == {"t": "14", "say": "내 차례 14건 · 문제 2", "cls": "mcnt w2 bad", "bad": 2}
+    assert got[2] == got[3] == {"t": "1", "say": "내 차례 1건", "cls": "mcnt"}            # 문제 0 이면 지금 꼴 그대로
+    assert got[4] is None                                                              # 0 이면 수도 표지도 안 그린다
+    assert got[5] == {"t": "?", "say": "개수를 못 셌다", "cls": "mcnt unk"}               # 못 센 칸에는 안 단다
+    assert (got[6]["t"], got[6]["say"]) == ("99+", "128건 · 문제 3")
+
+
+def test_merge_keeps_the_problem_count_with_its_number():
+    held = f'{{at: 10, t: {NOW}, n: {{"/issues": 3, "/merge": 1}}, b: {{"/issues": 2}}}}'
+    # 새 답이 수를 주면 문제 수도 그 답을 따른다 — b 가 없으면 문제가 풀린 것이다
+    assert _pure(f'P.merge({held}, {{at: 11, n: {{"/issues": 3}}}}, {NOW + 1000})') == {
+        "at": 11, "t": NOW + 1000, "n": {"/issues": 3, "/merge": 1}}
+    assert _pure(f'P.merge({held}, {{at: 11, n: {{"/issues": 5}}, b: {{"/issues": 1}}}}, {NOW + 1000})')["b"] == {"/issues": 1}
+    # 새 답에 그 칸이 없으면 든 것을 둔다
+    assert _pure(f'P.merge({held}, {{at: 11, n: {{"/merge": 0}}}}, {NOW + 1000})')["b"] == {"/issues": 2}
+    assert _pure(f'P.merge(null, {{at: 11, n: {{"/issues": 5}}, b: {{"/issues": 1}}}}, {NOW})')["b"] == {"/issues": 1}
+
+
+def test_speaking_for_hidden_entries_carries_the_problem_mark():
+    def bad(paths, **b):
+        return _pure(f"P.speakBad({json.dumps(paths)}, function(p){{ return ({json.dumps({'/' + k: v for k, v in b.items()})})[p]; }})")
+    assert bad(["/issues", "/merge"], issues=2) == 2
+    assert bad(["/issues", "/merge"]) == 0
+    assert bad([]) == 0
+
+
 def test_shown_question_mark_rules():
     held = '{at: 1, t: 0, n: {"/issues": 3, "/merge": null}}'
     assert _pure(f"P.shown({held}, null, '/issues')") == 3
@@ -146,8 +257,8 @@ def test_speaking_for_hidden_entries():
                      f" return r === undefined ? 'wait' : r; }})({vals})")
     both, three = ["/decisions", "/merge"], ["/issues", "/decisions", "/merge"]
     assert speak([]) == 0
-    assert speak(both, decisions=2, merge=1) == 3                       # 이슈가 없으면 합
-    assert speak(three, issues=4, decisions=2, merge=1) == 4            # 이슈가 안에 있으면 이슈 수
+    assert speak(both, decisions=2, merge=1) == 3
+    assert speak(three, issues=4, decisions=2, merge=1) == 7            # 세 칸은 겹치지 않는다(이슈 #20141)
     assert speak(both, decisions=2, merge=None) is None                 # 하나라도 못 셌으면 「?」
     assert speak(three, issues=0, decisions=0, merge=None) is None
     assert speak(both, decisions=2) == "wait"                           # 모자란 합을 그리지 않는다
@@ -283,7 +394,7 @@ drawer = box([['/', 'ditem', '지금'], ['/plan', 'ditem', '일정'], [null, 'dt
 say = {at: 7, n: {'/issues': 4, '/decisions': 2, '/merge': 1}};"""
     body = "await run(0); out.menu = all(nav)['메뉴']; out.rail = all(drawer);"
     r = _flow(body, setup=setup % "")
-    assert r["menu"] == "4|4건" == r["rail"]["도구 모두"]
+    assert r["menu"] == "7|7건" == r["rail"]["도구 모두"]
     assert (r["rail"]["이슈"], r["rail"]["결정"]) == ("4|내 차례 4건", "2|답할 결정 2건")
     # 이슈 화면을 보고 있으면 그 줄은 닫혀도 남는다 — 나머지의 합을 말한다
     assert _flow(body, setup=setup % " on")["rail"]["도구 모두"] == "3|3건"
@@ -291,13 +402,84 @@ say = {at: 7, n: {'/issues': 4, '/decisions': 2, '/merge': 1}};"""
     assert r["rail"]["도구 모두"] == "?|개수를 못 셌다"
 
 
-def test_default_menu_work_tab_shows_the_issue_number():
+def test_default_menu_work_tab_speaks_for_its_hidden_cells():
     r = _flow("await run(0); out.nav = all(nav);",
               setup="say = {at: 7, n: {'/issues': 3, '/decisions': 2, '/merge': 1}};"
                     "nav = box([['/', '', '지금'], ['/issues', 'on', '작업'], ['/docs', '', '기록']]);")
-    assert r["nav"] == {"지금": "", "작업": "3|내 차례 3건", "기록": ""}
+    assert r["nav"] == {"지금": "", "작업": "6|6건", "기록": ""}
     # 기본 메뉴의 「작업」 탭은 이슈 화면으로 간다(결정 9)
     assert dict((lb, p) for p, lb, _i in ui.NAV)["작업"] == ui.group_root("/issues") == "/issues"
+
+
+def test_issue_cell_shows_the_problem_mark_and_zero_is_the_old_look():
+    setup = "say = {at: 7, n: {'/issues': 1, '/decisions': 2}, b: {'/issues': 1}};"
+    r = _flow("""await run(0); out.nav = all(nav); out.rail = all(drawer);
+var m = nav.children[0].children.filter(function(c){ return c.classList.contains('mcnt'); })[0];
+out.cls = m.className; out.icon = m.children.slice(2).map(function(c){ return [c.className, c.textContent, c.attrs['aria-hidden']]; });
+var d = drawer.children[1].children[0]; out.deccls = d.className; out.decKids = d.children.length;""", setup=setup)
+    assert r["nav"]["이슈"] == r["rail"]["이슈"] == "1|내 차례 1건 · 문제 1"
+    assert r["nav"]["결정"] == "2|답할 결정 2건"                                  # 문제 표지는 이슈 칸에만
+    assert r["cls"] == "mcnt bad" and r["icon"] == [["msr msr--fill", "warning", "true"]]
+    assert (r["deccls"], r["decKids"]) == ("mcnt", 2)
+    # 문제 0 이면 지금 꼴 그대로 — 경고 글자가 없다
+    r = _flow("await run(0); var m = nav.children[0].children[0]; out.cls = m.className; out.kids = m.children.length; out.nav = all(nav);",
+              setup="say = {at: 7, n: {'/issues': 1}};")
+    assert (r["cls"], r["kids"], r["nav"]["이슈"]) == ("mcnt", 2, "1|내 차례 1건")
+    # 문제가 풀리면 표지만 떨어지고 수는 그대로다
+    r = _flow("await run(0); say = {at: 8, n: {'/issues': 1}}; await run(5); out.nav = all(nav);", setup=setup)
+    assert r["nav"]["이슈"] == "1|내 차례 1건"
+
+
+def test_old_saved_value_without_problem_count_still_draws():
+    raw = json.dumps({"at": 7, "t": NOW, "n": {"/issues": 4}})
+    r = _flow("out.first = all(nav)['이슈']; await run(0); out.saved = JSON.parse(store['wd.menucnt']);",
+              setup=f"store['wd.menucnt'] = {json.dumps(raw)}; say = 'hang';")
+    assert r["first"] == "4|내 차례 4건"
+    r = _flow("out.first = all(nav)['이슈']; await run(0); out.saved = JSON.parse(store['wd.menucnt']);",
+              setup=f"store['wd.menucnt'] = {json.dumps(raw)}; say = {{at: 8, n: {{'/issues': 4}}, b: {{'/issues': 1}}}};")
+    assert r["first"] == "4|내 차례 4건" and r["saved"]["b"] == {"/issues": 1}
+
+
+def test_problem_mark_follows_the_speaker_for_hidden_cells():
+    # 닫힌 「도구 모두」·「메뉴」: 든 칸 가운데 이슈 칸이 문제면 같은 표지(8.2 끝 줄)
+    setup = """nav = box([['/', '', '지금'], ['/plan', '', '일정'], [null, 'nmenu', '메뉴']]);
+drawer = box([['/', 'ditem', '지금'], [null, 'dtools', '도구 모두'],
+              ['/issues', 'ditem sub tfold', '이슈'], ['/decisions', 'ditem sub tfold', '결정']]);
+say = {at: 7, n: {'/issues': 4, '/decisions': 2}, b: {'/issues': 1}};"""
+    r = _flow("await run(0); out.menu = all(nav)['메뉴']; out.rail = all(drawer);", setup=setup)
+    assert r["menu"] == "6|6건 · 문제 1" == r["rail"]["도구 모두"]
+    # 문제가 이슈 칸에 없으면 표지도 없다
+    r = _flow("await run(0); out.menu = all(nav)['메뉴'];", setup=setup.replace(", b: {'/issues': 1}", ""))
+    assert r["menu"] == "6|6건"
+    # 기본 메뉴의 「작업」 탭이 결정·머지 큐 칸을 함께 말할 때도 같다
+    r = _flow("await run(0); out.nav = all(nav);",
+              setup="say = {at: 7, n: {'/issues': 3, '/decisions': 2, '/merge': 1}, b: {'/issues': 1}};"
+                    "nav = box([['/', '', '지금'], ['/issues', 'on', '작업'], ['/docs', '', '기록']]);")
+    assert r["nav"]["작업"] == "6|6건 · 문제 1"
+    # 못 센 칸이 하나라도 있으면 「?」 — 표지는 안 단다
+    r = _flow("await run(0); out.nav = all(nav);",
+              setup="say = {at: 7, n: {'/issues': 3, '/decisions': null}, b: {'/issues': 1}};"
+                    "nav = box([['/', '', '지금'], ['/issues', 'on', '작업'], ['/docs', '', '기록']]);")
+    assert r["nav"]["작업"] == "?|개수를 못 셌다"
+
+
+def test_field_cell_takes_its_count_and_problem_mark():
+    """서브탭 「기술지원」(`/field`, 이슈 #20243 판단 5) — 답의 `/field` 칸을 받아 「손댈 창 n건 · 문제 m」으로 그린다. 레일·시트 칸과
+    서브탭 줄의 그 칩에 서고, 서브탭 줄의 다른 칩(이슈·결정·머지 큐)에는 안 단다 — 그 수는 하단 탭·레일이 말한다."""
+    assert _pure("""P.parse('{"at": 1, "n": {"/field": 2}, "b": {"/field": 1}}')""") == {"at": 1, "n": {"/field": 2}, "b": {"/field": 1}}
+    assert _pure("P.pathOf('/field', '')") == "/field"
+    setup = """drawer = box([['/issues', 'ditem', '이슈'], ['/field', 'ditem sub', '기술지원'], ['/decisions', 'ditem sub', '결정']]);
+sheet = [row(['/field', 'sgi', '기술지원']), row(['/field', 'chip', '기술지원']), row(['/issues', 'chip on', '이슈']),
+         row(['/decisions', 'chip', '결정'])];
+say = {at: 7, n: {'/issues': 3, '/decisions': 1, '/field': 2}, b: {'/field': 1}};"""
+    r = _flow("await run(0); out.rail = all(drawer); out.sheet = sheet.map(seen);"
+              "var m = sheet[1].children[0]; out.cls = m.className; out.icon = m.children[2].textContent;", setup=setup)
+    assert r["rail"]["기술지원"] == "2|손댈 창 2건 · 문제 1" and r["rail"]["이슈"] == "3|내 차례 3건"
+    assert r["sheet"] == ["2|손댈 창 2건 · 문제 1", "2|손댈 창 2건 · 문제 1", "", ""]
+    assert (r["cls"], r["icon"]) == ("mcnt bad", "warning")
+    # 0 이면 칩에서도 걷힌다
+    r = _flow("await run(0); say = {at: 8, n: {'/field': 0}}; await run(5); out.sheet = sheet.map(seen);", setup=setup)
+    assert r["sheet"] == ["", "", "", ""]
 
 
 def test_unchanged_number_is_not_redrawn():
@@ -329,7 +511,8 @@ def test_script_follows_the_drawer_and_html_has_no_number(monkeypatch, keys_on, 
     assert html.count(tag) == 1 and "</aside>" + tag in html
     assert 'class="mcnt' not in html and "menu-counts" not in html
     assert tag not in ui.page("이슈", "<p>x</p>", active="/issues", chrome=False)
-    assert ui.drawer("").endswith(tag)
+    # 드로어 끝은 메뉴 숫자, 그 뒤 보는 저장소 스크립트(이슈 #20179 판 4 작업 7)
+    assert ui.drawer("").endswith(tag + f'<script src="{ui.addr(ui.SCOPE_JS_URL)}"></script>')
 
 
 def test_no_live_region_and_no_motion():
@@ -349,12 +532,13 @@ _LIVE = r"""
 import { chromium } from '__PW__';
 import fs from 'fs';
 const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https://wd.test', out = {};
-let N = { '/issues': 3, '/decisions': 14, '/merge': 128 }, at = 1;
+/* 서버는 이슈 칸을 세면 서브탭 「기술지원」(`/field`, 이슈 #20243) 칸도 늘 함께 낸다 — 0 이어도 낸다(없으면 「메뉴」의 합이 기다린다) */
+let N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0 }, B = {}, at = 1;
 const b = await chromium.launch();
 async function open(name, opts){
   const ctx = await b.newContext(opts);
   await ctx.route('**/*', (route) => { const u = new URL(route.request().url());
-    if (u.pathname === '/menu-counts') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ at: ++at, n: N }) });
+    if (u.pathname === '/menu-counts') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ at: ++at, n: N, b: B }) });
     if (u.pathname === '/inbox') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P[name] });
     return route.fulfill({ status: 200, contentType: 'text/html', body: '<p>x</p>' }); });
   const page = await ctx.newPage(); await page.goto(ORIGIN + '/inbox');
@@ -378,11 +562,11 @@ try {
     await page.tap('body > nav .nmenu'); await page.waitForFunction(() => document.querySelector('.sheet.on') && !document.querySelector('.sheet').getAnimations().length);
     out.sheet = (await look(page, '.sheet a.sgi')).filter((x) => x.t);
     out.sheetOther = await page.$$eval('.sheet a:not(.sgi):not(.sli) .mcnt', (x) => x.length);
-    N = { '/issues': 3, '/decisions': 1, '/merge': 2 };
+    N = { '/issues': 3, '/decisions': 1, '/merge': 2, '/field': 0 };
     await page.evaluate(() => wdMenuCnt.ask(true)); await page.waitForFunction(() => document.querySelector('.sheet a.sgi > .mcnt').firstChild.textContent === '2');
     out.sheetLater = (await look(page, '.sheet a.sgi')).filter((x) => x.t).map((x) => x.t);
     await ctx.close(); }
-  N = { '/issues': 3, '/decisions': 14, '/merge': 128 };
+  N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0 };
   { const { ctx, page } = await open('mine', { viewport: { width: 1280, height: 800 } });
     out.rail = await look(page, 'aside.drawer > a.ditem:not(.tfold), aside.drawer > .dtools');
     await page.click('.dfold'); out.fold = await look(page, 'aside.drawer > a.ditem:not(.tfold), aside.drawer > .dtools');
@@ -394,13 +578,67 @@ try {
     const t = async () => (await look(page, '.dtools'))[0]; out.tools = [await t()];
     await page.click('.dtools'); out.tools.push(await t());
     await page.click('.dfold'); out.tools.push(await t()); await ctx.close(); }
+  /* 문제 표지 — 알약이 넓어져도 안 잘리고 아이콘 위로 덜 올라온다. 한 자리·두 자리·「99+」 */
+  out.bad = [];
+  for (const n of [3, 14, 128]) {
+    N = { '/issues': n, '/decisions': 0, '/merge': 0, '/field': 0 }; B = { '/issues': 1 };
+    { const { ctx, page } = await open('mine', PHONE);
+      const x = (await look(page, 'body > nav > a')).find((y) => y.href === '/issues');
+      x.ic = await page.$eval('body > nav > a[href="/issues"] > .mcnt > .msr', (e) => { const c = getComputedStyle(e), r = e.getBoundingClientRect();
+        return { color: c.color, bg: c.backgroundColor, w: r.width, left: r.left, numLeft: e.parentNode.firstChild.getBoundingClientRect().left, txt: e.textContent }; });
+      out.bad.push(x); await ctx.close(); }
+  }
+  /* 경고 글자의 크기·색이 레일·시트의 `.msr` 규칙에 안 밀린다 — 접힌 레일(20px)·켜진 줄·「도구 모두」, 폰 시트의 지금 화면 칸(--accent-ink) */
+  const glyph = (page, sel) => page.$eval(sel, (e) => { const c = getComputedStyle(e), r = e.getBoundingClientRect(), p = e.parentNode.getBoundingClientRect();
+    return { size: c.fontSize, color: c.color, w: r.width, h: r.height, inside: r.left >= p.left - 0.5 && r.right <= p.right + 0.5, numLeft: e.parentNode.firstChild.getBoundingClientRect().left, right: r.right }; });
+  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 0 }; B = { '/issues': 1 };
+  { const { ctx, page } = await open('mine', { viewport: { width: 1280, height: 800 } });
+    out.glyph = { open: await glyph(page, 'aside.drawer > a.ditem[href="/issues"] > .mcnt > .msr') };
+    await page.click('.dfold'); out.glyph.fold = await glyph(page, 'aside.drawer > a.ditem[href="/issues"] > .mcnt > .msr'); await ctx.close(); }
+  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 0 }; B = { '/issues': 1 };
+  { const { ctx, page } = await open('tools', { viewport: { width: 1280, height: 800 } });
+    /* 이 페이지는 이슈 칸이 「도구 모두」 밖이라 문제가 안 선다 — 같은 꼴의 알약을 손으로 달아 team.css 의 `.dtools .msr` 규칙과 겨룬다 */
+    await page.evaluate(() => { const t = document.querySelector('aside.drawer > .dtools'), m = document.createElement('span'), i = document.createElement('i');
+      m.className = 'mcnt bad'; i.className = 'msr msr--fill'; i.setAttribute('aria-hidden', 'true'); i.textContent = 'warning';
+      const n = document.createElement('span'); n.textContent = '3'; m.append(n, i); t.append(m); });
+    out.glyph.tools = await glyph(page, 'aside.drawer > .dtools > .mcnt.bad > .msr'); await page.click('.dfold');
+    out.glyph.toolsFold = await glyph(page, 'aside.drawer > .dtools > .mcnt.bad > .msr'); await ctx.close(); }
+  { const { ctx, page } = await open('sheeton', PHONE);
+    await page.tap('body > nav .nmenu'); await page.waitForFunction(() => document.querySelector('.sheet.on') && !document.querySelector('.sheet').getAnimations().length);
+    out.glyph.sheetOn = await page.$$eval('.sheet .sgi.on > .mcnt.bad, .sheet .sli.on > .mcnt.bad', (x) => x.length);
+    if (out.glyph.sheetOn) out.glyph.sheet = await glyph(page, '.sheet .sgi.on > .mcnt.bad > .msr, .sheet .sli.on > .mcnt.bad > .msr');
+    await ctx.close(); }
+  N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0 }; B = {};
   { const { ctx, page } = await open('personal', { viewport: { width: 1000, height: 800 } });
     out.wide = await look(page, 'body > nav > a'); await ctx.close(); }
   { const { ctx, page } = await open('nokeys', { viewport: { width: 1280, height: 800 } });
     out.nokeys = (await look(page, 'aside.drawer > a.ditem')).filter((x) => x.t); await ctx.close(); }
+  /* 사용자 관제소의 내 메뉴(「이슈」 첫 단, 「기술지원」 없음) 위 기술지원 화면 — 드로어 첫 단 「이슈」 뒤 자동 자리(이슈 #20243 판단 5)와
+     서브탭 줄(`data-subnav`)의 「기술지원」 칩에 수와 경고, 폰 줄의 오른쪽 흐림(판단 57) */
+  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 2 }; B = { '/field': 1 };
+  const chip = (page) => page.$eval('body > .top + .chips[data-subnav] > a.chip[href="/field"]', (e) => {
+    const m = e.querySelector(':scope > .mcnt'), row = e.parentNode, cs = getComputedStyle(row);
+    return { t: m ? m.firstChild.textContent : '', cls: m ? m.className : '', say: m ? m.getAttribute('data-say') : '',
+             mask: cs.webkitMaskImage || cs.maskImage, pr: cs.paddingRight }; });
+  { const { ctx, page } = await open('live', PHONE);
+    out.live = { chip: await chip(page) };
+    await page.tap('body > nav .nmenu'); await page.waitForFunction(() => document.querySelector('.sheet.on') && !document.querySelector('.sheet').getAnimations().length);
+    out.live.sheet = await page.$$eval('.sheet a.sgi', (els) => els.map((e) => { const m = e.querySelector(':scope > .mcnt');
+      return [e.getAttribute('href'), m ? m.firstChild.textContent : '', m ? m.className : '']; }));
+    await ctx.close(); }
+  { const { ctx, page } = await open('live', { viewport: { width: 1280, height: 800 } });
+    out.live.wide = await chip(page);
+    out.live.rail = await page.$$eval('aside.drawer > a.ditem:not(.tfold)', (els) => els.map((e) => { const m = e.querySelector(':scope > .mcnt');
+      return [e.getAttribute('href'), m ? m.firstChild.textContent : '', m ? m.className : '']; }));
+    await ctx.close(); }
 } finally { await b.close(); }
 console.log(JSON.stringify(out));
 """
+
+
+# 사용자 관제소의 실제 내 메뉴(라이브 `setting.menu.mine`) — 시험 자식에 없는 플러그인 화면은 그릴 때 건너뛴다
+LIVE_MINE = ("/issues", "/decisions", "/merge", "/infra/claude", "/assist", "/settings", "/infra", "/dashboard", "/requests", "/db",
+             "/gitbench", "/meetings", "/docs")
 
 
 @pytest.fixture(scope="module")
@@ -413,13 +651,18 @@ def live(tmp_path_factory):
         mp.setattr(ui, "hotkeys_on", lambda: True)
         ui.set_mine(())
         pages = {"personal": ui.page("인박스", "<p>x</p>", active="/issues")}
-        ui.set_mine(("/issues", "/decisions", "/", "/infra", "/merge"))         # 머지 큐는 다섯째 — 폰에서는 「메뉴」 안
+        ui.set_mine(("/issues", "/decisions", "/docs", "/infra", "/merge"))         # 머지 큐는 다섯째 — 폰에서는 「메뉴」 안
         pages["mine"] = ui.page("인박스", "<p>x</p>", active="/issues")
-        ui.set_mine(("/", "/issues"))
+        ui.set_mine(("/docs", "/issues"))       # 「지금」(`/`)은 메뉴에서 빠졌다(#20145 판 2) — 세지 않는 칸 「문서」
         pages["tools"] = ui.page("인박스", "<p>x</p>", active="/inbox")            # 결정·머지 큐는 「도구 모두」 안
+        ui.set_mine(("/docs", "/infra", "/decisions", "/merge", "/issues"))         # 이슈가 다섯째 — 폰 시트의 칸이고 지금 화면이다
+        pages["sheeton"] = ui.page("인박스", "<p>x</p>", active="/issues")
         mp.setattr(ui, "hotkeys_on", lambda: False)
-        ui.set_mine(("/issues", "/decisions", "/", "/infra", "/merge"))
+        ui.set_mine(("/issues", "/decisions", "/docs", "/infra", "/merge"))
         pages["nokeys"] = ui.page("인박스", "<p>x</p>", active="/inbox")
+        mp.setattr(ui, "hotkeys_on", lambda: True)
+        ui.set_mine(LIVE_MINE)
+        pages["live"] = ui.page("기술지원", "<p>x</p>", active="/field")
         pages = {k: inline_assets(v) for k, v in pages.items()}
     finally:
         mp.undo()
@@ -470,5 +713,70 @@ def test_closed_tools_speak_and_open_tools_do_not(live):
 @needs_browser
 def test_wide_tabs_keep_the_number_beside_the_icon_and_no_keys_still_count(live):
     work = _by(live["wide"])["/issues"]
-    assert work["t"] == "3" and 0 < work["dx"] < 20
+    assert work["t"] == "99+" and -10 < work["dx"] < 20                  # 기본 메뉴는 「작업」이 3 + 14 + 128 을 함께 말한다
     assert [x["t"] for x in live["nokeys"]] == ["3", "14", "99+"]
+
+
+@needs_browser
+def test_field_count_shows_in_a_personal_menu_in_a_browser(live):
+    """사용자 관제소의 내 메뉴(「이슈」 첫 단, 「기술지원」 없음)에서도 기술지원 수가 보인다(이슈 #20243 판단 5·57, 판 3 리뷰 Important 1) —
+    데스크톱 레일과 폰 메뉴 시트의 「이슈」 바로 뒤 「기술지원」 칸, 기술지원 화면 서브탭 줄의 그 칩. 폰 줄은 오른쪽 32px 를 흐린다."""
+    lv = live["live"]
+    for c in (lv["chip"], lv["wide"]):
+        assert (c["t"], c["cls"], c["say"]) == ("2", "mcnt bad", "손댈 창 2건 · 문제 1"), c
+    assert "linear-gradient" in lv["chip"]["mask"] and lv["chip"]["pr"] == "32px"
+    assert lv["wide"]["mask"] in ("none", "")                                       # 데스크톱 줄은 흐리지 않는다
+    rail = [h for h, _t, _c in lv["rail"]]
+    assert rail[:2] == ["/issues", "/field"] and ["/field", "2", "mcnt bad"] in lv["rail"]
+    sheet = {h: (t, c) for h, t, c in lv["sheet"]}
+    assert sheet.get("/field") == ("2", "mcnt bad"), lv["sheet"]
+
+
+def test_every_ask_tells_the_window():
+    """물을 때마다 `window` 에 `wd:ask` 하나 — 조수 단추(web/secretary.js)가 같은 때 묻는다. 묻는 중이라 건너뛴 때와 가려진 창은 안 낸다."""
+    r = _flow("""await run(0); out.load = ev.slice(); await run(10); out.ten = ev.length;
+M.ask(); M.ask(); out.mid = ev.length; S.vis = 'hidden'; fire('visibilitychange'); M.ask(); await run(30); out.hidden = ev.length;""",
+              setup="var ev = []; window.dispatchEvent = function(e){ ev.push(e.type); }; say = 'hang';")
+    assert r["load"] == ["wd:ask"] and r["ten"] == 2 and r["mid"] == 2 and r["hidden"] == 2
+
+
+@needs_browser
+def test_problem_mark_fits_the_phone_tab_and_sits_before_the_number(live):
+    """폰 하단 탭(49px 칸) — 경고 글자가 든 알약도 안 잘리고, 글자가 수 앞에 서며, 빨강은 호박 위가 아니라 표면색 동그라미 위에 선다."""
+    assert [x["t"] for x in live["bad"]] == ["3", "14", "99+"]
+    for x in live["bad"]:
+        assert x["cut"] == 0 and x["h"] == 16 and x["over"] < 0.4, x          # 아이콘 위로 덜 올라온다(실측 0.24~0.37)
+        assert x["ic"]["txt"] == "warning" and x["ic"]["w"] == 12 and x["ic"]["left"] < x["ic"]["numLeft"], x
+        assert x["ic"]["color"] != x["ic"]["bg"] and x["ic"]["bg"] != "rgba(0, 0, 0, 0)", x
+
+
+@needs_browser
+def test_problem_glyph_keeps_its_size_and_colour_on_rail_and_sheet(live):
+    """12px 동그라미 안의 경고 글자는 접힌 레일(20px `.msr` 규칙)·켜진 레일 줄·「도구 모두」·시트의 지금 화면 칸(`.on .msr` 색)에서도 12px `--danger` 다."""
+    g = live["glyph"]
+    assert g["sheetOn"] >= 1, "시트에 켜진 칸이 없어 이 시험이 아무것도 못 잰다"
+    for k in ("open", "fold", "tools", "toolsFold", "sheet"):
+        assert g[k]["size"] == "12px" and g[k]["w"] == 12 and g[k]["h"] == 12, (k, g[k])
+        assert g[k]["color"] == "rgb(179, 38, 30)", (k, g[k])                         # --danger(밝은 테마)
+        assert g[k]["inside"] and g[k]["right"] <= g[k]["numLeft"] + 0.5, (k, g[k])   # 알약 안이고 수를 안 덮는다
+
+
+# ── 보는 저장소 자리(이슈 #20179 판 4 작업 7 — 판단 9·78·80·83) ──────────────────────────────────────
+
+def test_parse_and_merge_carry_the_scope_names():
+    got = _pure("[P.parse(JSON.stringify({at: 1, n: {}, nm: {aa: 'AA', bb: 3, '': '안 정함'}})).nm, "
+                "P.merge({at: 1, n: {}, t: 0, nm: {aa: 'AA'}}, {at: 2, n: {}}, 0).nm, P.parse(JSON.stringify({at: 1, n: {}})).nm === undefined]")
+    assert got == [{"aa": "AA", "": "안 정함"}, {"aa": "AA"}, True]
+
+
+def test_others_name_the_problems_and_halted_lanes_outside_the_scope():
+    """「다른 저장소 n」 자리의 값 — 수는 `other`, 빨간 줄은 다른 범위의 문제(이슈 칸 `bby`)와 선 줄(`halt`)이다. 차례는 `nm` 차례(서버가 등록
+    차례로 싣는다), 문제 먼저. 고른 범위의 것은 빠진다. 전체면 그리지 않는다(null), 묻기가 60초 넘게 실패하면 수는 「?」(null)다."""
+    held = ('{at: 1, t: 0, n: {"/issues": 5, "/decisions": 3}, by: {"/issues": {"aa": 3, "bb": 2}, "/decisions": {"aa": 1, "cc": 2}}, '
+            'bby: {"/issues": {"bb": 2, "aa": 1, "dd": 1}}, halt: ["cc", "aa"], nm: {cc: "CC", bb: "BB", aa: "AA"}, s: "aa"}')
+    got = _pure(f"[P.others({held}, null), P.others({held}, 61000), P.others(Object.assign({held}, {{s: undefined}}), null), "
+                f"P.reds(Object.assign({held}, {{s: 'cc'}}))]")
+    assert got[0] == {"n": 4, "red": ["BB 문제 2", "dd 문제 1", "CC 줄 정지"]}
+    assert got[1]["n"] is None and got[1]["red"] == got[0]["red"]
+    assert got[2] is None
+    assert got[3] == ["BB 문제 2", "AA 문제 1", "dd 문제 1", "AA 줄 정지"]

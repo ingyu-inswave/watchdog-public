@@ -111,7 +111,9 @@ document.addEventListener('pointerup',function(){
   if(cur)setTimeout(hide,1600);
 },true);
 document.addEventListener('pointercancel',hide,true);
-document.addEventListener('scroll',function(){hide();hideKey();},true);
+document.addEventListener('scroll',function(){
+  hide();backToFocus();
+},true);
 document.addEventListener('click',function(e){
   if(!eat)return;
   eat=false;e.preventDefault();e.stopPropagation();
@@ -128,25 +130,57 @@ function tipTargets(a){
 document.addEventListener('mouseover',function(e){
   var k=keyedFrom(e.target);
   if(k===kcur&&k)return;
-  if(kcur)hideKey();
   if(k){showKey(k);return;}
+  if(kcur)backToFocus();
   var el=e.target.closest&&e.target.closest('[data-tip]');
   if(el&&!(e.relatedTarget&&el.contains(e.relatedTarget))){el.classList.remove('tipk');place(el);}   /* tipk — 글이 바뀌어 이제 이 길인 단추(머리 단추가 마킹을 끈 뒤) */
 },true);
-document.addEventListener('mouseout',function(e){if(kcur&&!e.relatedTarget)hideKey();},true);
+document.addEventListener('mouseout',function(e){if(kcur&&!e.relatedTarget)backToFocus();},true);
 document.addEventListener('focusin',function(e){tipTargets(e.target).forEach(place);});
-/* 키보드 포커스(:focus-visible)면 키 있는 툴팁도 — 편집 토글 체크박스는 짝 라벨의 것(tipTargets) */
-document.addEventListener('focusin',function(e){
-  var t=e.target,fv=false;
+/* 키보드 포커스(:focus-visible)면 키 있는 툴팁도. 편집 토글 체크박스는 포커스 링이 선 라벨(shell.css `.edittog:focus-visible~.pane`)
+   하나에만 띄운다 — 이슈 상세는 머리에도 같은 토글의 「편집」이 있어, 거기 띄우면 링 선 라벨의 ::after 와 둘이 된다(#20135).
+   그 라벨이 화면 밖이면 상자를 띄우지 않는다(가장자리에 떠 주인 없이 보인다) — ::after 가 라벨과 함께 있다. */
+function isTog(t){return !!(t&&t.classList&&t.classList.contains('edittog'));}
+function ringed(t){return tipTargets(t).filter(function(l){return l.closest('.pane')&&l.getClientRects().length;})[0];}
+function focusTip(t){
+  var fv=false;
   try{fv=t.matches(':focus-visible');}catch(_){}
   if(!fv)return;
-  var cs=[t].concat(tipTargets(t));
-  for(var i=0;i<cs.length;i++)if(keyOf(cs[i])){showKey(cs[i]);return;}
+  if(!isTog(t)){if(keyOf(t))showKey(t);return;}
+  hideKey();
+  var el=ringed(t);
+  if(!el||el.classList.contains('tipoff'))return;
+  el.classList.remove('tipk');place(el);
+  var r=el.getBoundingClientRect();
+  if(r.bottom>0&&r.top<window.innerHeight)showKey(el);
+}
+/* 상자를 거두되 편집 토글이 포커스를 쥐고 있으면 링 선 라벨로 되돌린다 — 스크롤하거나 마우스가 지나가도 그 툴팁은 남는다 */
+function backToFocus(){hideKey();if(isTog(document.activeElement))focusTip(document.activeElement);}
+document.addEventListener('focusin',function(e){
+  var t=e.target,el=isTog(t)&&!t.checked&&t.matches(':focus-visible')&&ringed(t);
+  /* 브라우저는 1px 체크박스만 화면에 들인다 — 링과 툴팁이 서는 라벨은 본문 아래라 잘린 채 남는다. 편집을 편 채면
+     라벨(「읽기로」)이 긴 폼 끝이라 그대로 둔다 */
+  if(el&&el.scrollIntoView){var r=el.getBoundingClientRect();if(r.top<0||r.bottom>window.innerHeight)el.scrollIntoView({block:'nearest'});}
+  focusTip(t);
 });
+/* Space 로 펴고 접으면 링이 다른 pane 의 라벨로 옮겨 간다 — 포커스는 그대로라 focusin 이 없다 */
+document.addEventListener('change',function(e){if(isTog(e.target))focusTip(e.target);});
+/* 풍선이 선 초점 요소 — 키보드로 들어왔거나 초점에 둔 채 키를 눌렀다(그 키부터 브라우저가 `:focus-visible` 로 친다) */
+var fvAt=null;
+function fvOf(t){try{return t&&t.matches&&t.matches(':focus-visible')?t:null;}catch(_){return null;}}
+document.addEventListener('focusin',function(e){fvAt=fvOf(e.target);},true);
+document.addEventListener('keydown',function(){var a=document.activeElement;setTimeout(function(){if(document.activeElement===a)fvAt=fvOf(a);},0);},true);
 document.addEventListener('keydown',function(e){
   if(e.key!=='Escape')return;
+  /* 떠 있던 풍선을 닫았으면 그 Esc 에 표지(`wdTipClosed`)를 단다 — 잠시 보기 Esc(web/scope.js)가 그것을 보고 비켜 가 한 번에 두 일을 하지 않는다.
+     `preventDefault` 는 쓰지 않는다: 풍선 단 단추에 초점이 있을 때 다른 Esc 손잡이(행 돌아가기·판 닫기 — `defaultPrevented` 를 본다)까지 멈춘다 */
+  /* 풍선은 `:focus-visible` 일 때만 선다(CSS) — 마우스로 눌러 초점만 남은 단추는 풍선이 없으니 표지를 달지 않는다. 브라우저는 이 Esc 를
+     받는 순간 초점을 `:focus-visible` 로 바꾸므로 지금 값이 아니라 Esc 앞의 값(`fvAt`)을 본다 */
+  var a=document.activeElement,was=fvAt===a;
+  var shown=was?tipTargets(a).filter(function(el){return !el.classList.contains('tipoff');}):[];
+  if(kcur||shown.length)e.wdTipClosed=true;
   hideKey();
-  tipTargets(document.activeElement).forEach(function(el){el.classList.add('tipoff');});
+  shown.forEach(function(el){el.classList.add('tipoff');});
 });
 document.addEventListener('focusout',function(e){
   tipTargets(e.target).forEach(function(el){el.classList.remove('tipoff');});

@@ -16,6 +16,7 @@ import datetime
 import json
 import sys
 
+import recheck
 import teamrange
 import teamschema
 
@@ -109,9 +110,14 @@ def apply_issue_row(conn, row, *, fields=None, ctx, create=False):
     if create:
         server += [c for c in _ISSUE_CREATE_COLS if c in row]
     every = cols + server
-    if every:
-        conn.execute(f"UPDATE issue SET {', '.join(f'{c}=?' for c in every)} WHERE id=?",
-                     tuple(row[c] for c in every) + (iid,))
+    sets = [f"{c}=?" for c in every]
+    if "state" in cols and row["state"] == "done" and before is not None and before["state"] != "done":
+        # 받은 닫기도 로컬 닫기(`tracker.update`)처럼 다시 챙길 날 세 칸을 비운다(이슈 #20147 규칙 너) — 동료가 닫은 팀 이슈에
+        # 날짜가 남으면 「최근 끝남」에서 숨고, 닫힌 이슈라 창에서 지울 수도 없고, 다시 열면 옛 날짜가 돌아온다. 받은 다시
+        # 열기는 아무것도 되살리지 않는다.
+        sets.append(recheck.CLOSE_CLEAR_SQL)
+    if sets:
+        conn.execute(f"UPDATE issue SET {', '.join(sets)} WHERE id=?", tuple(row[c] for c in every) + (iid,))
     _see(ctx, "issue", iid)
     return set(cols)
 
@@ -506,7 +512,6 @@ def run_after(conn, ctx):
             # 함수 안에서 싣는다 — 무거운 모듈이고 넣기 자체는 이것 없이 돈다. 싣기 실패도 아래에서 삼킨다.
             import config
             import notify
-            import tracker
             if kind == "resume":
                 import batch
                 _, iid, by = item
@@ -524,11 +529,7 @@ def run_after(conn, ctx):
             elif kind == "notify_decision":
                 import batch
                 _, title, body, iid, did = item
-                durl = f"{config.OPS_SVC_BASE}/decisions?d={did}"
-                pushed, _gate = notify.emit_detail("decision", title, body=body or title, url=durl, prio=4,
-                                                   issue_id=iid, tags=["compass"],
-                                                   actions=batch.new_decision_actions(conn, did, durl))
-                if pushed:
-                    tracker.mark_decision_notified(conn, did)
+                # 내 결정 알림과 같은 길(대화 면을 보는 중이면 미룬다, 이슈 #20173)
+                batch.push_new_decision(iid, did, title, body or title)
         except Exception as exc:  # noqa: BLE001 — 커밋 뒤 부가 일이라 넣기를 되돌리지 않는다
             _warn(kind, exc)

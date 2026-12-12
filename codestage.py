@@ -16,7 +16,7 @@
 `RepoFacts` 꼴(`codestage_facts.gather` 가 만든다)::
 
     {"key", "label", "base", "steps": tuple, "push_how": "direct"|"batch"|"", "err": str,
-     "landed": {sha: iso}, "pre": frozenset, "deploy": None | {"running", "pending", "logs": {iid: [(at, text)]}},
+     "landed": {sha: iso}, "pre": frozenset, "deploy": None | {"running", "pending", "bad", "logs": {iid: [(at, text)]}},
      "gate": None | {"name", "cover": {sha: {"start", "finish", "ok", "failed_lanes"}}, "running_since",
                      "last_start", "next", "repair_next"},
      "push_next": iso | "", "progress": {rid: {"stage", "idx", "total", "start_hm", "remote"}}}
@@ -41,7 +41,9 @@ EARLIER_DAYS = 7         # 「끝 단계 전 머지」·「전에 끝남」 창(
 ISSUE_REQ_CAP = 20       # 이슈마다 보는 최근 요청 수(R14)
 EARLIER_CAP = 6          # 「전에 끝남 · 아직 못 씀」 행 상한(R22) — 자르기는 그림 몫
 _WD = "월화수목금토일"    # `datetime.weekday()` 차례
-_DEPLOY_LINE = re.compile(r"\[배포(?: 실패)?\] (\S+) — rc=(-?\d+)(?: · (.*))?")
+BACK_HEAD = "[배포 되돌림]"
+_BACK_FAILED = re.compile("실패: (?:되돌리지 못했다|직전 배포로 되돌렸)")      # `bin/deploy-console` 의 되돌리기가 진 줄(시험이 대조한다)
+_DEPLOY_LINE = re.compile(r"\[배포(?: 실패| 되돌림)?\] (\S+) — rc=(-?\d+)(?: · (.*))?")
 
 
 # ── 시각 글 ──
@@ -186,12 +188,21 @@ def _deploy(req, rf, sha, now):
         return _item(req, rf, "run", "배포 중", f"{L} {hm(fin)} 머지 · 배포 도는 중", 1,
                      [("run", DEPLOY, "복사·재시작 중(배포 락이 잡혀 있다)", fin),
                       ("wait", CHECK, "배포가 끝나면 헬스체크", "")])
-    if dep.get("pending"):
+    line = _deploy_line_after(dep.get("logs") or {}, req, rf["key"])
+    cut = line is not None and (line[1] == 124 or line[1] < 0 or bool(_BACK_FAILED.search(line[2])))
+    # 되돌린 자리에도 미완 표식은 남는다. 안 뜬 사본(`bad`)이 함께 있으면 앞 배포가 떠 있는 자리라 이 이슈의 줄이 말한다. 다만 되돌리기가
+    # 졌거나 도중에 끊긴 배포(`cut`)도 그 사본을 남긴다.
+    if dep.get("pending") and (cut or not dep.get("bad")):
         return _item(req, rf, "fail", "배포 확인 실패", f"{L} 재시작 뒤 확인 못 지남", 2,
                      [("ok", DEPLOY, "복사·재시작은 지났다(미완 표식 남음)", fin),
-                      ("fail", CHECK, "헬스체크를 못 지났다 — 상주 콘솔이 옛 코드거나 멈췄을 수 있다", "")],
+                      ("fail", CHECK, "헬스체크를 못 지났다 — 상주 콘솔이 옛 코드거나 멈췄을 수 있다"
+                       + (f". 배포 기록: {line[2]}" if cut else ""), "")],
                      fix="deploy")
-    line = _deploy_line_after(dep.get("logs") or {}, req, rf["key"])
+    if line is not None and line[2].startswith(BACK_HEAD):
+        when_at, _rc, text = line
+        return _item(req, rf, "fail", "되돌림", f"{L} 상주 콘솔은 앞 배포다", 1,
+                     [("fail", DEPLOY, f"새 콘솔이 확인을 못 지나 직전 배포로 되돌렸다. 배포 기록: {text}", when_at),
+                      ("wait", CHECK, "다음 배포가 이 머지를 담고 지나야 한다", "")], fix="back", fix_at=when_at)
     if line is not None and line[1] != 0:
         when_at, _rc, text = line
         return _item(req, rf, "fail", "배포 실패", f"{L} 복사 전에 멈춤 · 상주 콘솔은 앞 코드", 1,
@@ -203,7 +214,7 @@ def _deploy(req, rf, sha, now):
 
 
 def _deploy_line_after(logs, req, key):
-    """그 이슈 로그에서 머지 끝 시각 뒤 첫 `[배포]`·`[배포 실패]` 줄(그 저장소 것만) → (시각, rc, 줄 글) 또는 None(R8)."""
+    """그 이슈 로그에서 머지 끝 시각 뒤 첫 `[배포]`·`[배포 실패]`·`[배포 되돌림]` 줄(그 저장소 것만) → (시각, rc, 줄 글) 또는 None(R8)."""
     fin = req.get("updated") or ""
     for at, text in logs.get(int(req["issue_id"])) or ():
         if at < fin:

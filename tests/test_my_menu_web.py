@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import ui  # noqa: E402
-from test_my_menu import TEN, mine  # noqa: E402,F401 — mine 은 픽스처다
+from test_my_menu import TEN, _drawn, mine  # noqa: E402,F401 — mine 은 픽스처다
 from test_fold_menu import _selectors  # noqa: E402
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -164,7 +164,7 @@ def test_drawer_renders_what_the_mine_sheet_reads(mine, monkeypatch):
     mine(TEN)
     kids = _kids(ui.drawer("/"))
     picks = [a["href"] for t, a, _x in kids if t == "a" and "ditem" in _cls(a) and "sub" not in _cls(a)]
-    assert picks == list(TEN)
+    assert picks == _drawn(TEN)                    # 「이슈」 뒤 「기술지원」 자동 자리(`ui.FIELD_AFTER`, #20243 판단 5)
     edits = [a for _t, a, _x in kids if a.get("data-edit") == "1"]
     assert len(edits) == 1 and edits[0]["href"] == "/settings/menu" and "ditem" in _cls(edits[0])
     nav = ui.nav("/")

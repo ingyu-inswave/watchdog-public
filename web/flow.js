@@ -1,35 +1,81 @@
-/* 작업 흐름(이슈 #1082, spec 1055 §3.3 A·§5.4 태스크 7·8) — 상세 패널 바꿔 끼우기와 30초 조각 갱신.
-   목록·패널은 서버가 그린다(`/issues/flow`·`/issues/<id>/panel`) — 여기서는 갈아 끼우기만 한다. 머지 큐 띠는 이 화면에서
+/* 작업 흐름(이슈 #1082, spec 1055 §3.3 A·§5.4 태스크 7·8 → #20145) — 부를 때만 여는 동작 판과 30초 조각 갱신.
+   목록·판은 서버가 그린다(`/issues/flow`·`/issues/<id>/panel`) — 여기서는 갈아 끼우기만 한다. 머지 큐 띠는 이 화면에서
    뺐다(이슈 #2344 판단 3).
-   - 1180px 이상: 고른 행(누름, 포커스)의 패널을 `[data-pane=detail]` 에 끼우고 행에 `.sel` 을 단다. 마우스를 올리기만
-     해서는 고르지 않는다 — 판 단추로 가는 길에 스친 행이 판을 갈아 치웠다(이슈 #20090). 행을 누르면 패널이고, 두 번
-     누름·Enter 는 행 링크대로 들어간다 — 산 세션이 있는 이슈는 대화, 없으면 상세(폰 누름과 같은 규칙, 이슈 #20090).
-     「답하기」(`…#idec`)는 상세로 가지 않고 패널의 결정 판(공유 결정 판 — web/decpanel.js 가 보낸다, 이슈 #2344 판 4)에
-     포커스를 준다. 판에서 낸 답이 받아지면 decpanel.js 가 `window._wfAnswered` 로 패널과 목록을 다시 받게 한다.
-   - 더 좁으면 패널은 숨은 채고 행 누름·Enter 가 링크대로 간다 — 산 세션이 있는 이슈는 대화, 없으면 상세(이슈 #20027 → #20090). 폰은 행을 길게 누르면 동작 시트다(`sheet`, 이슈 #2344 판 4).
+   - 폰 판정이면 행을 한 번 누르면 행 링크(`[data-nav-main]`)대로 들어간다. 대화·정보·결정 카드 가운데 어디인지는 서버가 정한다
+     (`flow_view.row_href`). 세션이 멈췄어도 안 끝난 이슈는 대화다. 두 번 누르던 손의 둘째 누름은 먹는다(이슈 #20145 판단 24).
+   - 그 밖의 화면은 행을 한 번 누르면 그 행의 동작 판(`[data-pane=detail]`)이 열리고, 두 번 누르면 행 링크대로 들어간다(이슈 #20255,
+     결정 20253.2 — 판단 24 를 뒤집었다). Enter·가운데 누름·Ctrl 누름은 링크대로다. 키 `.`·`r`(keys.js → `window._wfPanel`)도 판을 연다. `→` 는 판이 열려 있을 때만 판이고
+     닫혀 있으면 Enter 처럼 링크대로 들어간다(이슈 #20252 판 4).
+     닫힌 동안은 숨고 비어 있으며 고른 행(`.sel`)도 없다. 올림·포커스로는 열리지 않고, 열려 있으면 j·k 로 옮긴 행을 따라간다.
+     닫기 단추(`[data-wf-close]`)·Esc 가 닫고 포커스를 그 행으로 돌린다. 판은 목록을 덮을 뿐 밀지 않는다.
+     판의 결정 판(공유 결정 판, 이슈 #2344 판 4)은 web/decpanel.js 가 보내고, 받아지면 `window._wfAnswered` 로 판과 목록을 다시 받게 한다.
+   - 판과 폰 시트 맨 아래의 채운 단추는 하나다(`prim`) — 편 밀어 둔 결정의 「답하기」, 300ms 안에 온 진단의 단추, 행이 가는 곳 차례다.
+     멈춘 행의 진단(`[data-wf-diag]`)은 판이나 시트가 열린 뒤 받는다(`diag`). 진단 안의 닫기·취소는 web/diag.js 다.
+   - 폰 판정이면 판이 없다 — 행을 길게 누르면 동작 시트다(`sheet`, 이슈 #2344 판 4).
    - 30초마다(탭이 보일 때만) 목록을 다시 받는다. 글을 쓰는 중이거나 접이·행 메뉴가 열려 있거나 결정 답이 유예 중이면 건너뛴다. 거르기 칸
      (`[data-wd-filter]`, issuefind.js)은 글 쓰는 칸으로 치지 않고, 받는 조각이 그 칸의 글(`?q=`)을 싣는다 — 거르기 칸도
-     같은 함수(`window._wfRefresh`)로 목록을 받는다(이슈 #2344).
-     패널 작성칸에 안 낸 글이 남아 있으면 패널만 그대로 둔다. 패널에는 세션 대화가 없다(대화 면, 이슈 #2245).
-   - 거르기가 고른 행을 빼면 고름·상세 칸이 걸린 첫 행으로 옮겨 가고, 0건이면 상세 칸에 안내 한 줄만 선다(`follow`, 이슈 #2368).
-   - 패널 뿌리는 `data-panel`(이슈 번호, 또는 이슈 없는 행의 열쇠)을 단다 — keys.js 의 → 가 그것으로 고른 행의 패널인지 본다.
-     포커스와 `.sel`, 패널은 `_focusKeep`(scroll_keep.js)과 열쇠(data-key)로 지킨다. meta refresh 는 쓰지 않는다.
-   클래스 이름에 기대지 않는다 — 자리는 data 속성(data-pane, data-key, data-slot)으로 찾는다. 시트 재료만 행 → 판 공용 부품의
+     같은 함수(`window._wfRefresh`)로 목록을 받는다(이슈 #2344). 누르려는 순간 행이 바뀌지 않게 손이 목록에서 움직이는 동안은 갈기를
+     미루고 간 직후의 누름을 먹는다(이슈 #20145 판단 33).
+     판은 열려 있을 때만 다시 받고, 작성칸에 안 낸 글이 남아 있으면 그대로 둔다. 판에는 세션 대화가 없다(대화 면, 이슈 #2245).
+   - 거르기가 판을 연 행을 빼면 판을 닫는다(`follow`). 30초 갱신으로 빠지면 판을 두고 「목록에서 빠졌다」를 세운다(`left`).
+   - 판·시트에 쓴 기록 글과 고른 결정 보기는 이슈마다 그 탭에 남는다(`keep`·`redraft`, 판단 40). 완료·보관·고정·상태 줄은 JSON 으로 내고
+     10초 되돌리기 알림을 세운다(판단 41·42).
+   - 제목 줄 탭(작업·내가 할 일, 이슈 #20145 판 3 → #20243 판 3 → #20152 판 1)은 링크다. 갱신이 조각 뿌리의 `data-tabcount` 로 탭 옆 수를
+     고치고(`tabNums`), 조각 주소는 지금 탭을 싣는다(`fq`). 탭 위 ← → 는 옆 탭으로 포커스를 옮긴다. 걷은 기술지원 탭(`/field` 로 옮겼다)의
+     옛 기억은 실릴 때 지운다.
+   - 판 뿌리는 `data-panel`(이슈 번호, 또는 이슈 없는 행의 열쇠)을 단다.
+     포커스와 `.sel` 은 열쇠(data-key)로 지킨다(`_focusKeep`, scroll_keep.js). meta refresh 는 쓰지 않는다.
+   클래스 이름에 기대지 않는다 — 자리는 data 속성(data-pane, data-key, data-panel)으로 찾고, 서버 조각이 없는 판을 지을 때만 판의 꼴을 옮겨 적는다. 시트 재료만 행 → 판 공용 부품의
    숨은 덩이 이름(`.rp-info`·`.rp-acts`, rowpanel.py)을 읽는다. */
 (function(){
   if (window._wf) return;
   window._wf = 1;
-  var WIDE = window.matchMedia('(min-width:1180px)');
+  /* 탭 기억(탭 열쇠 + 경로 접두, `flow_view.TAB_KEY` — 읽고 쓰는 쪽은 서버 탭 맞춤 `tab_fit`)이 지금 탭(작업·내가 할 일)이 아니면 지운다 —
+     걷은 기술지원 탭의 옛 기억(`field`, 이슈 #20243 판 3)이 남아 있어도 아무것도 옮기지 않게. 지금 탭이면 그대로 둔다(이슈 #20152 판 1).
+     접두는 서버가 풀어 넣는다(ui `_WEB_BASE_EDITS`) */
+  try {
+    var IK = 'wd.itab', iv = window.localStorage.getItem(IK);
+    if (iv !== null && iv !== 'work' && iv !== 'mine') window.localStorage.removeItem(IK);
+  } catch (x) { /* 막힌 저장소 */ }
+  var PHONE = window.matchMedia('(max-width:1179px) and (pointer:coarse)');      /* 폰 판정 — 판 대신 시트 */
   var EDIT = 'input,textarea,select,[contenteditable]';
   function list(){ return document.querySelector('[data-pane=list]'); }
   function pane(){ return document.querySelector('[data-pane=detail]'); }
+  /* ── 접힌 구획 「세션이 연 이슈」(이슈 #20259 판 C 판단 3·6) ── 펼침은 기기마다 localStorage 의 'wd.autoOpen' 에 접두를 붙인 열쇠(기본 접힘, 못 읽으면
+     접힘). 사람이 머리(summary)를 누르거나 Enter·Space 로 연 것만 적는다 — 거르기가 편 것(issuefind.js)은 적지 않는다(`toggle` 이벤트는
+     둘을 못 가른다). 30초 조각 갈이·거르기를 지운 뒤에는 `window._wfAutoOpen(뿌리)` 가 기억을 다시 입힌다. 첫 그림은 render_page 의 작은
+     인라인 스크립트(`flow_view.AUTO_OPEN_JS`)가 같은 열쇠로 연다. 대기 층 「n건 더 보기」(`data-amore`)는 숨은 행을 그 자리에서 펴고 기억하지 않는다 */
+  var AUTO_K = 'wd.autoOpen';
+  function autoSaved(){ try { return window.localStorage.getItem(AUTO_K) === '1'; } catch (x) { return false; } }
+  window._wfAutoOpen = function(root){
+    var d = (root || document).querySelector('details[data-auto]');
+    if (d) d.open = autoSaved();
+  };
+  document.addEventListener('click', function(e){
+    var t = e.target && e.target.closest ? e.target : null;
+    var s = t && t.closest('details[data-auto] > summary'), m = t && t.closest('[data-amore]');
+    if (s && !e.defaultPrevented) {
+      var want = !s.parentNode.open;                         /* click 은 접이가 바뀌기 전에 온다 */
+      try { if (want) window.localStorage.setItem(AUTO_K, '1'); else window.localStorage.removeItem(AUTO_K); } catch (x) { /* 막힌 저장소 — 이번 쪽만 */ }
+    }
+    if (m) {
+      var x = m.previousElementSibling, first = null;
+      for (; x && x.hasAttribute('data-wover'); x = x.previousElementSibling) { x.removeAttribute('data-wover'); x.hidden = false; first = x; }
+      if (first && m === document.activeElement) {           /* 키보드로 누른 사람은 편 첫 행으로 — 단추가 사라져 포커스가 body 로 떨어지지 않게 */
+        var a = first.querySelector('[data-nav-main]');
+        (a || first).focus();
+      }
+      m.remove();
+    }
+  });
   if (!list() || !pane()) return;
 
-  /* 행을 누르면 대화로 바뀌었다는 한 번 알림(이슈 #20027, 서버 `flow_view.talk_hint`) — 폰 판정에서만 보이고, 「알았다」가 열쇠
-     하나(`flow_view.HINT_KEY`)에 '1' 을 적어 다시 뜨지 않는다. 저장소가 막히면(사생활 창 등) 알림은 보이고 닫으면 이 쪽에서만 숨는다 */
+  /* 바뀐 누름을 한 번 알리는 안내 줄(이슈 #20145 판단 28 → #20255 → #20284, 서버 `flow_view.talk_hint`) — 폰과 데스크톱에 다 서고,
+     「알았다」가 그 폭의 열쇠(`flow_view.HINT_KEY`·`HINT_KEY_DESK`)에 '1' 을 적어 다시 뜨지 않는다. 글이 바뀌면 열쇠도 새로 받아 닫은
+     사람에게 한 번 더 뜬다(#20284 숨은 값·관련 이슈 펼침). 저장소가 막히면(사생활 창 등) 알림은 보이고 닫으면 이 쪽에서만 숨는다 */
   (function(){
-    var h = document.querySelector('[data-talk-hint]'), KEY = 'wd:tap-talk-hint2';
-    if (!h || !window.matchMedia('(max-width:1179px) and (pointer:coarse)').matches) return;
+    var h = document.querySelector('[data-talk-hint]'), KEY = PHONE.matches ? 'wd:row-values-hint' : 'wd:row-values-hint-desk';
+    if (!h) return;
     var seen = null;
     try { seen = window.localStorage.getItem(KEY); } catch (e) { seen = null; }
     if (seen === '1') return;
@@ -41,85 +87,174 @@
     });
   })();
 
-  /* 목록 행 — 접이 손잡이(fold-…)는 행이 아니다 */
+  /* 목록 행 — 접이 손잡이(fold-…)는 행이 아니다. 펼친 자리의 자식 행(`kid-<부모>-<번호>`, 이슈 #20284)은 행이다 */
   function rowOf(el){
     var r = el && el.closest ? el.closest('[data-nav-item][data-key]') : null, l = list();
-    return r && l && l.contains(r) && /^(issue|bg)-/.test(r.getAttribute('data-key')) ? r : null;
+    return r && l && l.contains(r) && /^(issue|bg|kid)-/.test(r.getAttribute('data-key')) ? r : null;
+  }
+  /* 열쇠가 가리키는 이슈 번호 — `issue-<번호>`·자식 행 `kid-<부모>-<번호>`(이슈 #20284 — 같은 이슈가 목록 행과 자식 행에 함께 서도 열쇠가
+     겹치지 않게 부모를 싣는다). 이슈 없는 세션(`bg-…`)은 빈 글. 행이 있으면 `data-panel-iid` 가 먼저다 */
+  function keyIid(k){
+    var m = /^issue-(\d+)$/.exec(k || '') || /^kid-\d+-(\d+)$/.exec(k || '');
+    return m ? m[1] : '';
+  }
+  function iidOf(r){
+    if (!r || !r.getAttribute) return '';
+    return r.getAttribute('data-panel-iid') || keyIid(r.getAttribute('data-key'));
   }
   function selRow(){ var l = list(); return l ? l.querySelector('.sel[data-key]') : null; }
-  function firstRow(){
-    var l = list(), rs = l ? l.querySelectorAll('[data-nav-item][data-key]') : [];
-    for (var i = 0; i < rs.length; i++) if (rowOf(rs[i]) && rs[i].offsetParent !== null) return rs[i];
-    return null;
-  }
   function setSel(r){
     var l = list();
     if (l) l.querySelectorAll('.sel').forEach(function(x){ if (x !== r) x.classList.remove('sel'); });
     if (r) r.classList.add('sel');
   }
-  function show(on){
-    var p = pane();
-    p.hidden = !on;
-    if (on) p.parentElement.setAttribute('data-two', '');
-    else p.parentElement.removeAttribute('data-two');
-  }
   function esc(t){ return String(t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
 
-  var loaded = '', seq = 0;
-  /* 패널을 행 r 의 것으로. 이미 그 행이면 다시 받지 않는다(force 면 받는다). then 은 패널이 선 뒤에 부른다. */
+  /* 판 닫기 단추 — 여기서 짓는 조각(이슈 없는 세션, 받기 실패)에 싣는다. 서버가 그린 판은 제 것을 달고 온다(flow_view.PANEL_X) */
+  var X = '<button type="button" data-wf-close aria-label="판 닫기 (Esc)" title="판 닫기 (Esc)"><span class="msr" aria-hidden="true">close</span></button>';
+  /* cur — 판을 부른 행의 열쇠, 닫혀 있으면 빈 글(받는 중에도 선다). loaded — 지금 판에 든 조각의 열쇠 */
+  var cur = '', loaded = '', seq = 0, ft = null;
+  function toRow(r){
+    if (!r.hasAttribute('tabindex')) r.setAttribute('tabindex', '-1');
+    r.focus({preventScroll: true});
+  }
+  /* 판을 닫는다 — back 이거나 포커스가 판 안이었으면 그 행으로 돌린다. 받는 중인 조각은 버린다 */
+  function close(back){
+    if (!cur) return;
+    var r = selRow(), p = pane(), had = p.contains(document.activeElement);
+    ++seq; clearTimeout(ft);
+    cur = loaded = '';
+    setSel(null);
+    p.hidden = true; p.innerHTML = '';
+    if (r && (back || had)) toRow(r);
+  }
+  /* 판을 행 r 의 것으로 열고, 열 수 있으면 true. 이미 그 행이면 다시 받지 않는다(force 면 받는다). then 은 판이 선 뒤에 부른다. */
   function load(r, then, force){
-    if (!WIDE.matches || !r) return;
-    var key = r.getAttribute('data-key'), p = pane(), n = ++seq;
-    setSel(r);
-    if (key === loaded && !force) { show(true); if (then) then(); return; }
-    if (key.indexOf('issue-') !== 0) {
-      p.innerHTML = '<div class="card" data-panel="' + esc(key) + '"><p class="meta">이슈 없는 세션이라 상세가 없다 — <a href="/sessions?s='
-        + encodeURIComponent(key.slice(3)) + '">세션 목록에서 보기</a></p></div>';
-      /* 폰 시트와 같은 동작 줄(행 동작, 백그라운드 세션이면 「세션 끄기」 — 이슈 #20052)을 판에도 싣는다(이슈 #20090). 재료는 그 행의
-         숨은 시트 덩이(`.rp-acts`, flow_view._sheet)라 서버가 그린 폼(토큰·복귀) 그대로다 */
-      var acts = r.querySelector('.rp-acts'), c = p.firstChild;
-      if (acts && acts.children.length) {
-        var box = document.createElement('div');
-        box.setAttribute('data-free-acts', '');     // 클래스 이름은 flow_view 몫이라 data 속성으로 단다(CSS 는 그 속성)
-        Array.prototype.forEach.call(acts.children, function(x){ box.appendChild(x.cloneNode(true)); });
-        c.appendChild(box);
-      }
-      loaded = key; show(true); return;
+    if (PHONE.matches || !r) return false;
+    var key = r.getAttribute('data-key'), id = iidOf(r), p = pane(), n = ++seq;
+    clearTimeout(ft);
+    setSel(r); cur = key;
+    if (key === loaded && !force) { if (then) then(); return true; }
+    if (!id) {
+      /* 이슈 없는 세션 — 서버 조각이 없다. 그 행의 글과 숨은 시트 덩이(`.rp-acts`, flow_view._sheet — 「세션 끄기」 줄과 세션 목록 단추)로
+         같은 꼴의 판을 짓는다. 폼은 서버가 그린 것(토큰·복귀) 그대로다(이슈 #20052·#20090) */
+      p.innerHTML = '<div class="wf-panel" data-panel="' + esc(key) + '"><div class="wf-pb" data-wf-body><div class="wf-dh"><p class="wf-dm">'
+        + html(r, '[data-lp-m]') + '</p>' + X + '</div><h2 class="wf-dt">' + html(r, '[data-lp-t]')
+        + '</h2><div class="wf-ls"></div></div><div class="wf-pf" data-wf-foot></div></div>';
+      var ls = p.querySelector('[data-wf-body]').lastElementChild, pf = p.querySelector('[data-wf-foot]');
+      Array.prototype.forEach.call(r.querySelectorAll('.rp-acts > *'), function(x){
+        if (x.hasAttribute('data-rp-primary')) pf.innerHTML = x.innerHTML; else ls.appendChild(x.cloneNode(true));
+      });
+      loaded = key; p.hidden = false;
+      if (then) then();
+      return true;
     }
-    var id = key.slice(6), ok = false, kept = false;
+    var ok = false, kept = false;
     /* 30초 갱신(force, 같은 행)은 사람이 패널에 들어와 있거나 쓰기 시작했거나 이미지·보기를 골랐으면 갈지 않는다 — 받기 전과
-       응답 사이에 패널 조회가 수 초 걸릴 수 있어 응답 때 다시 본다(이슈 #1181 리뷰). 그런 패널은 실패해도 경고 상자로 갈지 않는다 */
-    function held(){ return force && key === loaded && (p.contains(document.activeElement) || dirty()); }
-    fetch('/issues/' + encodeURIComponent(id) + '/panel', {credentials: 'same-origin'})
+       응답 사이에 패널 조회가 수 초 걸릴 수 있어 응답 때 다시 본다(이슈 #1181 리뷰). 그런 패널은 실패해도 경고 상자로 갈지 않는다.
+       방금 진단에서 닫아 「취소」가 선 판도 그렇다. force 가 'hard' 면 판 안에서 한 일이라 포커스가 있어도 간다 */
+    function held(){
+      return force && key === loaded && ((force !== 'hard' && p.contains(document.activeElement)) || dirty() || !!p.querySelector('[data-dg-undo]'));
+    }
+    /* 자식 행(`data-panel-iid`)은 그 이슈 자신의 판 — 사슬에 접힌 구성원이어도 대표 판이 오지 않게 own=1(이슈 #20284) */
+    fetch('/issues/' + encodeURIComponent(id) + '/panel' + (r.getAttribute('data-panel-iid') ? '?own=1' : ''), {credentials: 'same-origin'})
       .then(function(res){ ok = res.ok; return res.text(); })   /* 404 도 경고 상자 조각을 싣고 온다 */
       .then(function(t){
         if (n !== seq) return;                            /* 그 사이 다른 행을 골랐다 */
         /* 갈지 않는 패널 — 받은 것이 성한 패널 조각일 때만 결정 판이 그새 답해졌는지 본다(오류 쪽·경고 상자는 「없음」이 아니다) */
         if (held()) { kept = true; if (ok && okPanel(t)) gone(t); return; }
-        /* 같은 행을 다시 받을 때(30초 갱신)는 사람이 고른 작성칸 탭을 되살린다 — 안 하면 「기록」으로 옮긴 탭이
-           산 세션 기본(「세션에 보내기」)으로 튄다(이슈 #1181). 작성칸 탭은 자리(ptab<id>-N)가 아니라 종류(pane 의
-           cp-send·cp-log)로 되살린다 — 갱신 사이에 세션이 죽으면 탭 순서가 바뀌어 자리로는 다른 탭이 골라진다.
-           작성칸 밖 라디오는 종전대로 id 로. */
-        var kinds = [], ids = [];
-        if (key === loaded) Array.prototype.forEach.call(p.querySelectorAll('input[type=radio][id]:checked'), function(x){
-          var pn = /(^| )ctab( |$)/.test(x.className) ? p.querySelector('.cpane[data-tab="' + x.id + '"]') : null;
-          var m = pn && /(?:^| )(cp-[a-z]+)(?: |$)/.exec(pn.className);
-          if (m) kinds.push(m[1]); else ids.push(x.id);
-        });
-        p.innerHTML = t; loaded = key; show(true);
-        ids.forEach(function(id){ var x = document.getElementById(id); if (x && p.contains(x)) x.checked = true; });
-        kinds.forEach(function(k){
-          var pn = p.querySelector('.cpane.' + k), x = pn && document.getElementById(pn.getAttribute('data-tab'));
-          if (x && p.contains(x)) x.checked = true;
-        });
+        var was = key === loaded ? snap(p) : null;
+        p.innerHTML = t; loaded = key; p.hidden = false;
+        fill(p, was);
+        if (ok && okPanel(t)) redraft(p.querySelector('[data-panel]'), id);
         if (then) then();
       })
       .catch(function(){
         if (n !== seq || kept || held()) return;          /* 지키는 패널(안 낸 글·고른 보기)은 그대로 둔다 */
-        p.innerHTML = '<div class="alert" data-panel="' + esc(id) + '"><b>상세를 불러오지 못했다</b> <a href="/issues/' + esc(id) + '#info">전체 화면</a></div>';
-        loaded = ''; show(true);
+        p.innerHTML = '<div class="wf-panel" data-panel="' + esc(id) + '" data-fail><div class="wf-pb" data-wf-body><div class="wf-dh"><p class="wf-dm">#' + esc(id)
+          + '</p>' + X + '</div><div class="alert"><b>상세를 불러오지 못했다</b></div></div><div class="wf-pf" data-wf-foot><a data-wf-pri href="/issues/' + esc(id)
+          + '#info">정보 열기</a></div></div>';
+        loaded = ''; p.hidden = false;
       });
+    return true;
   }
+  function html(r, sel){ var x = r.querySelector(sel); return x ? x.innerHTML : ''; }
+  /* 같은 판을 새 조각으로 갈 때 남길 것 — 굴린 자리, 펴 둔 접이(기록 쓰기·물음 전부 보기·밀어 둔 결정), 이미 선 진단과 그 단추 */
+  function snap(p){
+    var b = p.querySelector('[data-wf-body]'), d = p.querySelector('[data-wf-diag]'), root = p.querySelector('[data-panel]');
+    return {top: b ? b.scrollTop : 0, diag: d && d.querySelector('[data-dg]') ? d : null, dfoot: p.querySelector('[data-dg-foot]'),
+            fast: !!(root && root._fast),
+            open: Array.prototype.map.call(p.querySelectorAll('details[data-wf-fold][open]'), function(x){ return x.getAttribute('data-wf-fold'); })};
+  }
+  function fill(p, was){
+    var root = p.querySelector('[data-panel]'), b = p.querySelector('[data-wf-body]');
+    if (!root) return;
+    if (was) Array.prototype.forEach.call(p.querySelectorAll('details[data-wf-fold]'), function(x){
+      if (was.open.indexOf(x.getAttribute('data-wf-fold')) >= 0) x.open = true;
+    });
+    diag(root, was);
+    unseenLine(root, root.getAttribute('data-panel'));
+    if (was && b) b.scrollTop = was.top;
+  }
+
+  /* ── 채운 단추와 진단(1회차 4.3절) — b 는 판 뿌리(`[data-panel]`)이거나 폰 시트의 몸(`.sd-body`)이다 ── */
+  var FAST = 300;                                           /* 판이 서는 전환 안에 온 진단만 채운 단추가 된다 — 누르려던 단추가 바뀌지 않게 */
+  function prim(b){
+    var f = b.querySelector('[data-wf-foot], .sd-foot'), g = b.querySelector('[data-dg-foot]'), h = b.querySelector('[data-wf-dgl]'),
+        go = b.querySelector('[data-wf-dgo]'), acts = b.querySelector('.sd-acts'), was = b.getAttribute('data-pri');
+    if (!f) return;
+    var open = Array.prototype.some.call(b.querySelectorAll('details[data-wf-fold^="dfr-"]'), function(d){ return d.open; });
+    var want = was === 'answer' ? was : open ? 'dfr' : b._fast && g && g.querySelector('a,button:not([data-dg-dead])') ? 'diag' : '';      /* 눌러도 안 되는 단추(까닭만 선다)는 줄이다 */
+    if (g && h) (want === 'diag' ? f : h).appendChild(g);
+    if (go && acts) {                                       /* 시트 — 밀어 둔 결정의 「답하기」는 숨은 줄로 왔다가 펴면 바닥에 선다 */
+      (want === 'dfr' ? f : acts).appendChild(go);
+      go.querySelector('button').className = want === 'dfr' ? 'sd-b sd-pri' : 'sd-b sd-line';
+    }
+    if (want) b.setAttribute('data-pri', want); else b.removeAttribute('data-pri');
+  }
+  document.addEventListener('toggle', function(e){
+    var d = e.target, b = d && d.matches && d.matches('details[data-wf-fold^="dfr-"]') ? d.closest('[data-panel], .sd-body') : null;
+    if (b) prim(b);
+  }, true);
+  function diag(b, was){
+    var s = b.querySelector('[data-wf-diag]'), D = window.wdDiag, iid = s && s.getAttribute('data-iid');
+    if (s && was && was.diag) {                             /* 같은 판을 다시 받았다 — 선 진단을 옮겨 놓고 그 자리에서 다시 받는다 */
+      s.replaceWith(was.diag);
+      if (was.dfoot && !was.diag.contains(was.dfoot)) b.querySelector('[data-wf-dgl]').appendChild(was.dfoot);
+      b._fast = was.fast;
+      prim(b);
+      if (D) D.again(iid);
+      return;
+    }
+    prim(b);
+    if (!s) return;
+    if (D) D.forget(iid);                                   /* 앞에 열었을 때의 알림·고른 값을 잇지 않는다 */
+    take(b, s, Date.now());
+  }
+  function take(b, s, at){
+    fetch(s.getAttribute('data-wf-diag'), {credentials: 'same-origin', cache: 'no-store'}).then(function(res){
+      if (!res.ok) throw new Error(res.status);
+      return res.text();
+    }).then(function(t){
+      if (!s.isConnected) return;                           /* 그 사이 판을 닫았거나 다른 행으로 갔다 */
+      s.innerHTML = t;
+      b._fast = Date.now() - at <= FAST;
+      prim(b);
+    }).catch(function(){
+      if (s.isConnected) s.innerHTML = '<p class="dgn-fail">진단을 읽지 못했다</p><button type="button" class="btn sm ghost nx-b" data-wf-again>'
+        + '<span class="msr" aria-hidden="true">refresh</span> 다시 받기</button>';
+    });
+  }
+  document.addEventListener('click', function(e){
+    var a = e.target && e.target.closest ? e.target.closest('[data-wf-again]') : null, s = a && a.closest('[data-wf-diag]');
+    if (!s) return;
+    a.disabled = true;
+    take(s.closest('[data-panel], .sd-body'), s, 0);
+  });
+
+  /* 키 층(keys.js)이 여닫는 손잡이. open 은 폰 판정이면 false, key 는 판을 부른 행의 열쇠 */
+  window._wfPanel = {open: function(r, then){ return load(r, then); }, close: close, isOpen: function(){ return !!cur; },
+                     key: function(){ return cur; }};
   function focusIn(el){
     if (!el) return false;
     /* 폼 칸·단추·링크는 제 자리에서 포커스를 받는다 — tabindex=-1 을 달면 Tab 순서에서 빠진다 */
@@ -128,81 +263,398 @@
     el.scrollIntoView({block: 'nearest'});
     return true;
   }
-  /* 패널의 결정 판(공유 결정 판, 이슈 #2344 판 4) — 고른 보기, 없으면 첫 보기 줄(자유 글 결정은 글 칸), 보기가 없으면 주
-     단추. 판이 없으면(그새 답했다) 패널 첫 항목 */
-  function focusDecision(){
-    var p = pane(), d = p.querySelector('[data-dp-root]') || p, f = d.querySelector('form[data-dkey]');
-    focusIn((f && (f.querySelector('input[type=radio]:checked, input[type=checkbox]:checked')
-                   || f.querySelector('input[type=radio], input[type=checkbox], textarea')))
-            || d.querySelector('[data-dp-go]') || p.querySelector('[data-nav-item]'));
-  }
   /* 목록 행의 → (keys.js `across`) — 패널에 결정 판이 있으면 판 뿌리(`[data-dp-root]`)에 포커스를 주고 true. 없으면 false(키 층이
-     패널 첫 항목으로). 보기(라디오)가 아니라 뿌리다 — 라디오 위 ← → 는 브라우저가 고른 보기를 바꾼다. 보기는 Tab 으로 들어간다 */
+     패널 첫 항목으로). 보기(라디오)가 아니라 뿌리다 — 라디오 위 ← → 는 브라우저가 고른 보기를 바꾼다. 보기는 Tab 으로 들어간다. 접힌 밀어 둔 결정은 줄 하나라 결정으로 치지 않는다 */
   window._wfFocusDecision = function(){
-    var d = WIDE.matches && !pane().hidden ? pane().querySelector('[data-dp-root]') : null;
-    return focusIn(d);
+    return focusIn(Array.prototype.filter.call(pane().querySelectorAll('[data-dp-root]'), function(x){ return !x.closest('details:not([open])'); })[0]);
   };
-  /* 판 뿌리에서 ← 는 목록의 고른 행으로 — 키 층은 판 뿌리를 항목으로 세지 않아 ← 를 흘린다 */
+  /* 판 안 키 둘 — ← 는 판을 둔 채 그 행으로, 글 칸의 Esc 는 판을 닫고 그 행으로. 글 칸의 ← 와 보기(라디오)의 ← 는 브라우저 몫이다.
+     이 파일은 셸 번들 앞에 실려 키 바탕(kbdbase.js — 글 칸 Esc 를 칸 밖으로 나오는 데 쓴다)과 키 층보다 먼저 받는다. 펴 둔 행 메뉴가 먼저다 */
   document.addEventListener('keydown', function(e){
-    if (e.key !== 'ArrowLeft' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    var a = document.activeElement, r = selRow(), K = window._kb0;
-    if (!a || !a.matches || !a.matches('[data-dp-root]') || !pane().contains(a) || !r || !K) return;
-    var rs = K.rows();
-    for (var i = 0; i < rs.length; i++) if (rs[i].row === r) { e.preventDefault(); K.focusRow(rs, i); return; }
+    var left = e.key === 'ArrowLeft';
+    if ((!left && e.key !== 'Escape') || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    var a = document.activeElement, r = selRow();
+    if (!cur || !a || !a.closest || !pane().contains(a) || a.closest('details.rowmenu[open]') || !!a.closest(EDIT) === left) return;
+    if (left) { if (r) { e.preventDefault(); toRow(r); } }
+    else if (!/^(checkbox|radio)$/.test(a.type || '')) { e.preventDefault(); close(true); }
   });
-
-  var ft = null;
-  document.addEventListener('focusin', function(e){
-    var r = rowOf(e.target);
-    if (!r || !WIDE.matches) return;
-    clearTimeout(ft);
-    ft = setTimeout(function(){ if (r.isConnected) load(r); }, 80);
-  });
-  /* 올려 놓기로는 고르지 않는다(이슈 #20090) — 150ms 머묾도 목록을 지나 판 단추로 가는 길에 걸려 판을 갈아 치웠다.
-     고르기는 누름(아래 click)과 키보드 포커스(위 focusin)뿐이다. */
-
-  /* 행 누름(#2280 판단 42, 이슈 #2344 판 4) — 넓은 화면에서 행 본문 링크(`[data-nav-main]`)를 마우스로 누르면 상세로 가지
-     않고 그 행의 패널을 열고 행을 고른다(.sel). 두 번 누르면 상세 — 같은 링크를 합성 누름으로 누른다(Enter 와 같은 길이라
-     결정 판의 10초 유예도 swipe.js 가 떠나기 전에 보낸다). 합성·키보드 누름(detail 0 — keys.js·kbdbase.js 의 Enter)과
-     수정 키·가운데 단추는 링크대로 간다. 머지 정지 행(halt-)은 행이 아니라(rowOf) 링크대로 머지 큐로 간다 */
-  /* 누르면 대화인 행(`data-tap="talk"` — 산 세션이 있는 이슈, 이슈 #20027 → #20090)의 링크는 서버가 대화 주소로 싣는다. 폭과
-     상관없이 같은 곳이다 — 넓은 화면의 두 번 누름·Enter·새 탭도 대화, 산 세션이 없는 행은 상세. 그래서 폭마다 주소를 돌리지 않는다 */
-  function rowLink(e){
-    if (!WIDE.matches || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return null;
-    var a = e.target && e.target.closest ? e.target.closest('a[data-nav-main][href]') : null, r = rowOf(a);
-    return r && !pane().contains(a) ? {a: a, r: r} : null;
-  }
-  document.addEventListener('click', function(e){
-    var h = e.detail > 0 ? rowLink(e) : null;
-    if (!h) return;
-    e.preventDefault();
-    load(h.r);
-  });
-  document.addEventListener('dblclick', function(e){
-    var h = rowLink(e);
-    if (h) h.a.click();
-  });
-
-  /* 「답하기」 가로채기 — 넓은 화면에서는 상세로 가지 않고 패널의 결정 판으로. 목록 행의 것(숨은 원본)이든 패널 상태 줄의
-     것이든 같다 — 패널 안이면 지금 고른 행의 패널이다 */
-  document.addEventListener('click', function(e){
-    var a = e.target && e.target.closest ? e.target.closest('a[href$="#idec"]') : null;
-    if (!a || !WIDE.matches || e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    var r = pane().contains(a) ? selRow() : rowOf(a);
-    if (!r) return;
-    e.preventDefault();
-    load(r, focusDecision);
-  });
-
-  /* 좁은 화면의 행 Enter 는 행 본문 링크대로(세션이 있던 이슈는 대화, 없던 이슈는 상세) — 키 층(keys.js)보다 먼저 받는다(capture) */
+  /* 단축키를 껐을 때(키 층 keys.js 가 없다)의 Esc 와 행 Enter — 켜져 있으면 키 층이 겹친 것(글자 표·숫자 답 유예)을 가려 같은 일을 한다.
+     창에서 받는다 — 행 메뉴와 겹창이 문서에서 먼저 받고 막는다 */
   window.addEventListener('keydown', function(e){
-    if (e.key !== 'Enter' || WIDE.matches || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing) return;
-    var r = rowOf(document.activeElement);
-    if (!r || r !== document.activeElement) return;
-    var a = r.querySelector('a[href^="/issues/"]');
-    e.preventDefault();
-    location.href = a ? a.getAttribute('href') : '/sessions?s=' + encodeURIComponent(r.getAttribute('data-key').slice(3));
+    if (window._hk || e.defaultPrevented || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.key === 'Escape' && cur && !document.querySelector('dialog[open], html.sw-open')) { e.preventDefault(); close(true); return; }
+    var a = document.activeElement, m = e.key === 'Enter' && a && rowOf(a) === a && a.querySelector('a[data-nav-main]');
+    if (m) { e.preventDefault(); m.click(); }
+  });
+
+  /* 열린 판이 j·k 를 따라간다 — 마우스로 누른 행의 포커스는 따라가지 않는다(그 누름은 아래 행 누름이 판을 열거나 들어가는 중이다) */
+  var byPtr = false;
+  function own(t){ return !!(t && t.closest && t.closest('[data-mb-own]')); }
+  document.addEventListener('pointerdown', function(){ byPtr = true; }, true);
+  document.addEventListener('keydown', function(){ byPtr = false; }, true);
+  document.addEventListener('focusin', function(e){
+    var r = cur && !byPtr && !own(e.target) ? rowOf(e.target) : null;      /* 메모 글 칸에 들어간 포커스는 판을 옮기지 않는다 */
+    if (!r) return;
+    clearTimeout(ft);
+    ft = setTimeout(function(){ if (r.isConnected && cur) load(r); }, 80);
+  });
+
+  /* 누름 막기(판단 33 → 이슈 #20255) — 목록을 간 뒤 400ms 와 들어가는 누름 뒤 400ms 는 목록의 누름을 먹는다. 막 바뀐 차례의 다른 이슈가
+     열리지 않고, 세 번 누른 손의 셋째가 같은 곳을 또 열지 않는다. 판을 여는 첫 누름 뒤에는 먹지 않는다 — 둘째 누름이 들어가기다.
+     키보드·스크립트가 낸 누름(detail 0)은 자리가 아니라 행을 고른 것이라 그대로 둔다. 들어간 쪽에 걸 시각은 `wd:entered` 에 적고
+     web/entered.js 가 읽는다 */
+  var EAT_MS = 400, eatTo = 0;
+  function inList(t){ var l = list(); return !!l && !!t && l.contains(t); }
+  ['click', 'auxclick'].forEach(function(n){
+    window.addEventListener(n, function(e){
+      if (e.detail > 0 && Date.now() < eatTo && inList(e.target)) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
+  });
+  function entering(){
+    eatTo = Date.now() + EAT_MS;
+    try { window.sessionStorage.setItem('wd:entered', String(Date.now())); } catch (x) { /* 막힌 저장소 — 들어간 쪽은 안 막는다 */ }
+  }
+  /* 행 누름(이슈 #20255, 결정 20253.2 — #20145 판단 24 를 뒤집었다) — 폰 판정이 아닌 화면에서 행 본문 링크(`[data-nav-main]`)를 마우스로
+     한 번 누르면 들어가지 않고 그 행의 동작 판을 연다. 같은 행을 두 번 누르면(둘째 누름의 detail 2, 판이 그 행 것) 링크를 합성 누름으로
+     눌러 들어간다 — Enter 와 같은 길이라 결정 판의 10초 유예도 swipe.js 가 떠나기 전에 보낸다. 판이 연 행을 한 번 더 눌러도 닫지 않는다
+     (닫으면 두 번 누름의 첫 누름이 닫기가 된다) — 닫기는 판의 닫기 단추·Esc 다. 수정 키·가운데 단추·Enter(detail 0)는 링크대로 간다.
+     이슈 없는 세션 행도 같다(판은 행 글로 짓는다). 머지 정지 행(halt-)은 행이 아니라(rowOf) 한 번 누름에 링크대로 간다.
+     판은 목록 오른쪽을 덮는다(fixed 360px) — 첫 누름이 연 판이 둘째 누름 자리를 가리면 둘째가 판에 떨어진다. 그래서 첫 누름 뒤 DBL_MS
+     동안 판이 누름을 지나 보낸다(`pointer-events:none`). 그새 포인터가 누른 자리에서 SLIP px 넘게 움직이면 두 번 누름이 아니니(두 번
+     누름은 제자리다) 곧바로 판이 누름을 받는다 — 판으로 손을 옮기는 사람은 기다리지 않는다. 두 번 누름의 둘째 누름 때 아직 안 온 판
+     조각은 버려(seq) 들어가기 전에 판이 새로 서지 않는다. 크롬은 링크 글을 두 번 눌러도 낱말을 고르지 않아(사본 실측) 막지 않는다 */
+  /* 거르기 끝 층·「번호가 같은 이슈」 층의 조수 행(이슈 #20243 판 3 작업 12, 서버 `flow_view.row_html(hide=True)`) — 행의 `data-sec-repo` 가 그 조수의 열쇠다.
+     누르면(한 번) 조수 창을 그 저장소로 연다 — 창은 이 문서(보통 쪽·폰)나 셸(칸 문서의 부모)이 짓는다. 창을 짓는 문서가 없거나(창 모드 문서)
+     수정 키·가운데 단추면 링크(그 조수의 대화)대로 둔다. 임시 조수 행은 열쇠가 없어 대화로 간다. 판 누름(아래 press)보다 먼저 받는다 */
+  function secWin(){
+    var w = window.wdSecWin, p;
+    if (w && w.host && w.host()) return w;
+    try { p = window.parent; w = p && p !== window && p.wdSecWin; return w && w.host && w.host() ? w : null; } catch (x) { return null; }
+  }
+  window.addEventListener('click', function(e){
+    if (e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    /* 행의 주 링크만 받는다 — 같은 행 안의 리포트·후속 링크는 제 주소로 간다(판 3 리뷰 M3) */
+    var a = e.target && e.target.closest ? e.target.closest('a[data-nav-main]') : null, r = a && a.closest('[data-sec-repo]'), w;
+    if (!r || !inList(r) || !(w = secWin())) return;
+    e.preventDefault(); e.stopPropagation();
+    w.open('click', {repo: r.getAttribute('data-sec-repo'), focus: true, origin: r});
   }, true);
+  var DBL_MS = 500, SLIP = 6, thru = 0, at = null;
+  function press(e){
+    if (PHONE.matches || !(e.detail > 0) || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return null;
+    /* 「내가 할 일」 행의 메모 자리(`[data-mb-own]` — 메모 펴기·쓰기·완료, web/minememo.js)는 판을 열지 않는다 */
+    if (own(e.target)) return null;
+    var a = e.target && e.target.closest ? e.target.closest('a[data-nav-main][href]') : null, r = rowOf(a);
+    return r && !pane().contains(a) && !r.hasAttribute('data-direct') ? {a: a, r: r} : null;   /* 숨긴 창 행은 링크대로 */
+  }
+  function solid(){ clearTimeout(thru); at = null; pane().style.pointerEvents = ''; }
+  function through(e){
+    pane().style.pointerEvents = 'none';
+    at = {x: e.clientX, y: e.clientY};
+    clearTimeout(thru);
+    thru = setTimeout(solid, DBL_MS);
+  }
+  document.addEventListener('pointermove', function(e){
+    if (at && Math.abs(e.clientX - at.x) + Math.abs(e.clientY - at.y) > SLIP) solid();
+  }, {capture: true, passive: true});
+  document.addEventListener('click', function(e){
+    var t = e.target && e.target.closest ? e.target : null, h = press(e);
+    if (h) {
+      e.preventDefault();
+      if (e.detail > 1 && cur === h.r.getAttribute('data-key')) {
+        ++seq; clearTimeout(ft); solid();
+        entering();
+        h.a.click();
+      } else { load(h.r); toRow(h.r); through(e); }
+    } else if (t && cur && pane().contains(t.closest('[data-wf-close]'))) close(true);
+    else if (t && e.detail > 0 && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey
+             && inList(t.closest('a[data-nav-main][href]'))) entering();
+  });
+  /* 목록에서 들어간 이슈(이슈 #20252 판 4) — 행 주 링크로 들어가면(두 번 누름·Enter·→ — 판을 여는 한 번 누름은 막혀 여기 안 온다) 그 이슈 번호·
+     행 열쇠·목록 주소(경로+질의)를 이 탭에 적는다(`wd.talkfrom`). 대화 면의 ←(keys.js `talkBack`)가 읽어, 앞 화면이 이 목록이면 뒤로 가고
+     아니면 머리 「‹」 의 목록을 열어 그 행으로 돌아온다 — 목록 주소는 뒤로 가기를 가를 때만 쓴다(묵은 거르기 주소로 가지 않게). 폰은 ← 가 없어 적지 않는다. 문서 거품 단계 — 위 판 누름(press)이 막은 누름은 비킨다 */
+  document.addEventListener('click', function(e){
+    if (PHONE.matches || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[data-nav-main][href]') : null, r = inList(a) ? rowOf(a) : null;
+    var m = r && /\/issues\/(\d+)(?:\/|$)/.exec(a.pathname || '');
+    if (!m) return;
+    try {
+      window.sessionStorage.setItem('wd.talkfrom', JSON.stringify({iid: m[1], key: r.getAttribute('data-key'),
+                                                                   list: location.pathname + location.search}));
+    } catch (x) { /* 막힌 저장소 — ← 는 목록을 새로 연다 */ }
+  });
+
+  /* ── 펼친 자리(이슈 #20284 2회차 R1·R2-12·R2-14) ── 관련 이슈가 있는 목록 행(`[data-rel]`)은 본문 링크 밖 형제로 펼침 칸(행의 자식
+     `button[aria-controls]`)을 달고, 행 바로 뒤 형제로 숨긴 펼친 자리(`[data-rel-of]`)를 둔다(서버 `flow_view.rel_html`). 열림의 정본은 칸의
+     aria-expanded 다 — 거르기가 부모 행을 숨기면 자리도 숨고 다시 서면 칸대로 선다(issuefind.js). 칸 누름은 자리를 여닫을 뿐 위 한 번
+     누름(판)·두 번 누름(들어가기) 판정에 들지 않는다. 폰 칸 위 길게 누름은 시트이고, 손을 뗀 click 은 web/sheet.js 의 「손짓 뒤 click 막기
+     450ms」가 문서 캡처에서 먹는다 — 그래서 칸 누름은 문서 bubble 에서 받는다(창·캡처에서 받으면 막기보다 먼저 돈다). 칸은 끌기 자리
+     (sheet.js OWNED)가 아니다 — 칸 위 길게 누름도 시트다. 「남겨 둔 것 n건」(자리의 자식 `button[aria-expanded]`, aria-controls 없음)은 바로 뒤 숨은 둘째 층을 여닫는다.
+     30초 갱신(refreshList)은 갈기 전에 연 자리를 적고(openKeys) 새 목록에서 다시 편다(restore). 탭 기억에는 적지 않는다 — 화면을 떠나면
+     접힌다(R2-14). 키(keys.js)는 `window._wfRel` 로 같은 일을 한다 */
+  var XP = 'button[aria-controls]', FOLD = 'button[aria-expanded]:not([aria-controls])';   /* 행의 펼침 칸, 자리의 「남겨 둔 것」 — 둘 다 직계 자식 */
+  var LEFT2 = ' left';                                      /* openKeys 의 둘째 층 — 「<행 열쇠> left」 */
+  function relOf(row){
+    var c = row && row.hasAttribute && row.hasAttribute('data-rel') ? row.querySelector(':scope > ' + XP) : null, a = c && row.nextElementSibling;
+    /* 짝은 칸이 가리키는 id 로 확인한다 — 바로 뒤 형제가 남의 자리면(고정 행 끌기 등) 그것을 제 것으로 삼지 않는다 */
+    if (c && (!a || !a.hasAttribute('data-rel-of') || a.id !== c.getAttribute('aria-controls'))) a = document.getElementById(c.getAttribute('aria-controls'));
+    return c && a ? {c: c, a: a} : null;
+  }
+  /* 행의 펼친 자리를 연다(open 참)·닫는다(거짓)·뒤집는다(생략) — 돌려주는 값은 그 뒤 열려 있나(펼칠 것이 없는 행은 false) */
+  function relSet(row, open){
+    var p = relOf(row);
+    if (!p) return false;
+    var on = open == null ? p.c.getAttribute('aria-expanded') !== 'true' : !!open;
+    p.c.setAttribute('aria-expanded', on ? 'true' : 'false');
+    ['aria-label', 'title'].forEach(function(n){              /* 「관련 이슈 n건 펼치기」 ↔ 「… 접기」 */
+      var v = p.c.getAttribute(n);
+      if (v) p.c.setAttribute(n, v.replace(/(펼치기|접기)$/, on ? '접기' : '펼치기'));
+    });
+    /* 접는 자리 안에 초점이 있었으면 부모 행으로 — 숨은 자리에 초점이 남지 않게(칸 누름·← 어느 쪽이든) */
+    if (!on && p.a.contains(document.activeElement)) {
+      var g = row.querySelector(':scope > a[data-nav-main][href]');
+      if (g) g.focus({preventScroll: true}); else toRow(row);
+    }
+    p.a.hidden = !on || row.hidden;
+    return on;
+  }
+  function foldSet(f, open){
+    var l = f && f.nextElementSibling;
+    if (!l) return false;
+    var on = open == null ? f.getAttribute('aria-expanded') !== 'true' : !!open;
+    f.setAttribute('aria-expanded', on ? 'true' : 'false');
+    l.hidden = !on;
+    return on;
+  }
+  function foldOf(row){ var p = relOf(row); return p ? p.a.querySelector(':scope > ' + FOLD) : null; }
+  function openKeys(){
+    var l = list(), out = [];
+    if (l) each(l, '[data-rel] > button[aria-controls][aria-expanded="true"]', function(c){
+      var row = c.getAttribute('aria-expanded') === 'true' ? c.closest('[data-rel][data-key]') : null, f, k;
+      if (!row || !relOf(row)) return;
+      k = row.getAttribute('data-key'); f = foldOf(row);
+      out.push(k);
+      if (f && f.getAttribute('aria-expanded') === 'true') out.push(k + LEFT2);
+    });
+    return out;
+  }
+  function relRestore(keys){
+    var l = list();
+    if (!l || !keys || !keys.length) return;
+    each(l, '[data-rel][data-key]', function(row){
+      var k = row.getAttribute('data-key'), f;
+      if (keys.indexOf(k) < 0) return;
+      relSet(row, true);
+      if (keys.indexOf(k + LEFT2) >= 0 && (f = foldOf(row))) foldSet(f, true);
+    });
+  }
+  window._wfRel = {toggle: relSet, openKeys: openKeys, restore: relRestore};
+  document.addEventListener('click', function(e){
+    var c = e.target && e.target.closest ? e.target.closest('[data-rel] > ' + XP + ', [data-rel-of] > ' + FOLD) : null;
+    if (!c || !inList(c) || e.defaultPrevented) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!c.hasAttribute('aria-controls')) foldSet(c); else relSet(c.closest('[data-rel]'));
+  });
+  /* 읽던 자리 닻(판단 20) — 갈기 전 화면 맨 위에 보이는 첫 행의 열쇠와 화면 위치를 적고, 간 뒤 같은 열쇠의 행이 그 자리에 오도록 굴린다.
+     행 높이(64↔75)·펼친 자리·경고 줄이 바뀌어도 읽던 행이 밀리지 않는다. 그 행이 없어졌으면 굴리지 않는다. 맨 위(굴리지 않은 쪽)는
+     잡지 않는다 — 위에 새로 선 행이 보여야 한다(CSS overflow-anchor 와 같은 규칙) */
+  function anchorOf(l){
+    if (!l || (window.scrollY || window.pageYOffset || 0) <= 0) return null;
+    var rs = l.querySelectorAll('[data-nav-item][data-key]');
+    for (var i = 0; i < rs.length; i++) {
+      if (!rs[i].getClientRects().length) continue;
+      var b = rs[i].getBoundingClientRect();
+      if (b.bottom > 0) return {key: rs[i].getAttribute('data-key'), top: b.top};
+    }
+    return null;
+  }
+  function keepAnchor(an){
+    var r = an ? rowByKey(an.key) : null;
+    if (!r || !r.getClientRects().length) return;
+    var d = r.getBoundingClientRect().top - an.top;
+    if (Math.abs(d) >= 1) window.scrollBy(0, d);
+  }
+
+  /* ── 판에서 한 일과 되돌리기(이슈 #20145 판단 41·42) ── 판과 폰 시트의 완료·보관·고정·상태 줄은 쪽을 옮기지 않고 JSON 으로 낸다.
+     완료·보관은 행을 빼고 판을 닫는다. 고정·상태는 판이 그 행을 따라간다(목록을 다시 받고 판도 다시 받는다). 어느 것이든 10초 「되돌리기」
+     알림을 세우되, 서버가 되돌릴 칸을 안 주면 알림만 선다. 서버가 거절하면 그 글이 알림으로 서고 행과 판이 그대로다. 닫기 전 경고(판 밖
+     등록)는 폼을 그대로 내 화면을 거친다. 「다음으로」는 앞 값이 없어 폼대로 낸다. fetch 가 없으면 폼이 종전대로 쪽을 옮긴다.
+     폼에 단 것 — 그릴 때의 상태 `data-wf-was`(완료·상태), 고정은 차례를 주고받는 길 `data-wf-json`(flow_view._pin_form).
+     「내 목록으로」·「세션이 연 이슈로」(`asker`, 이슈 #20259 판단 10)는 고정처럼 판이 그 행을 따라가고 줄이 뒤집힌다 — 되돌리기 칸은 서버가 준다.
+     「내가 할 일」 매주 하는 일의 「반복 그만두기 — 이슈를 닫는다」(`wstop`, 이슈 #20152 판 3)는 완료와 같은 닫기 폼이라 완료와 같이 다룬다.
+     매주 쓰기 폼(`form[data-mw]`)은 여기 안 들어온다 — web/mineweek.js 가 받는다 */
+  var ACTS = {done: 1, wstop: 1, state: 1, archive: 1, pin: 1, seen: 1, unseen: 1, asker: 1}, CLOSE = {done: 1, wstop: 1};
+  /* ── 「봤음」 뒤 「안 봄으로」(1회차 4.2·4.3절) ── 「봤음」이 받아지면 그 탭에 `wd:seen:<행 번호>` = {prev: 그 전 열람 시각, to: 보낸 곳}을
+     적는다. 판·시트를 채울 때 그 열쇠가 있으면 서버가 숨겨 그린 「안 봄으로」(`[data-pl=unseen]`, flow_view._seen_lines)를 펴고 prev·보낼
+     곳을 채운다 — 10초 알림이 지난 뒤에도 그 탭에서는 되돌릴 수 있다. 다른 탭은 열쇠가 없어 숨은 채다. 사슬에서 다음 구성원의 「봤음」이
+     서도 열쇠는 남는다(둘 다 선다). 「봤음」이 열쇠가 적은 바로 그 이슈를 다시 가리키면(그새 새 리포트) 낡은 열쇠라 지운다.
+     「안 봄으로」를 내면 폼이 아니라 열쇠의 값을 보낸다 — 시트의 원본 행은 30초 갱신이 새로 그린 숨은 폼일 수 있다.
+     열쇠의 보낼 곳은 같은 출처의 `…/issues/<번호>/seen` 일 때만 쓴다(`seenTo`) — 아니면 서버가 그린 폼의 주소대로다 */
+  var SEEN = 'wd:seen:';
+  function seenTo(to){
+    try {
+      var u = new URL(String(to || ''), location.href);
+      if (to && u.origin === location.origin && /\/issues\/\d+\/seen$/.test(u.pathname)) return u.origin + u.pathname;
+    } catch (x) { /* 못 읽는 값 — 버린다 */ }
+    return '';
+  }
+  function unseenLine(box, id){
+    if (!box || !id) return;
+    var e = ssGet(SEEN + id), to = e ? seenTo(e.to) : '';
+    if (to && Array.prototype.some.call(box.querySelectorAll('form[data-pl=seen]'), function(f){ return seenTo(f.action) === to; })) {
+      ssSet(SEEN + id, null); e = null;
+    }
+    each(box, 'form[data-pl=unseen]', function(f){
+      var pv = f.querySelector('input[name=prev]');
+      if (e) { f.hidden = false; f.removeAttribute('data-wf-off'); if (pv) pv.value = e.prev || ''; if (to) f.action = to; }
+      else { f.hidden = true; f.setAttribute('data-wf-off', ''); }
+    });
+  }
+  /* 목록 행의 「안 본 리포트」 표지에서 방금 본 이슈를 뺀다 — 다음 30초 갱신은 서버 판정을 따른다. 같은 이슈의 목록 행과 자식 행(펼친 자리의
+     복사본, `data-panel-iid`)도 함께 뺀다 — 자식 행이 연 판에서 보내도 목록 행이 낡지 않는다(이슈 #20284) */
+  function unmark(r, url){
+    var n = /\/issues\/(\d+)\/seen/.exec(url || ''), id = iidOf(r), l = list(), rs = r ? [r] : [];
+    if (!r || !n) return;
+    if (id && l) each(l, '[data-panel-iid="' + id + '"], [data-key="issue-' + id + '"]', function(k){ if (k !== r) rs.push(k); });
+    rs.forEach(function(x){ dropUnseen(x, n[1]); });
+  }
+  /* 꼬리 값(`[data-v=unseen]`, flow_view.row_tail)은 값 밖 「 · 」 글로 이어진다 — 값을 지울 때 뒤 가운뎃점을, 끝 값이면 앞 가운뎃점을
+     하나 지워 「 ·  · 」나 끝에 매달린 점이 남지 않게 한다 */
+  var SEP = ' · ';
+  function dropUnseen(r, n){
+    var m = r.querySelector('[data-unseen]');
+    if (!m) return;
+    var left = m.getAttribute('data-unseen').split(' ').filter(function(x){ return x && x !== n; });
+    if (left.length) { m.setAttribute('data-unseen', left.join(' ')); return; }
+    var v = m.parentNode && m.parentNode.hasAttribute && m.parentNode.hasAttribute('data-v') ? m.parentNode : m,
+        nx = v.nextSibling, pv = v.previousSibling;
+    if (nx && nx.nodeType === 3 && nx.data.indexOf(SEP) === 0) { nx.data = nx.data.slice(SEP.length); if (!nx.data) nx.remove(); }
+    else if (pv && pv.nodeType === 3 && pv.data.slice(-SEP.length) === SEP) { pv.data = pv.data.slice(0, -SEP.length); if (!pv.data) pv.remove(); }
+    v.remove();
+  }
+  function say(text, undo){
+    var S = window.esqSwipe, F = window.wdFresh;
+    if (S && S.toast) S.toast(text, undo || null);
+    else if (F && F.toast) F.toast(text);
+  }
+  /* 빈 값과 null 은 싣지 않는다 — 닫기 취소는 빈 칸을 폼에서 뺀다(`issues._undo_close`) */
+  function send(url, fields){
+    var body = new URLSearchParams();
+    Object.keys(fields).forEach(function(n){ if (fields[n] != null && fields[n] !== '') body.set(n, fields[n]); });
+    return fetch(url, {method: 'POST', credentials: 'same-origin', cache: 'no-store', body: body}).then(function(res){
+      return res.json().catch(function(){ return {ok: false, said: '응답 ' + res.status}; });
+    });
+  }
+  function refused(j){ return !j || j.ok === false || !!j.error; }
+  /* 제 쓰기 표(web/fresh.js `wdFresh.mine`/`adopt`, 이슈 #20326) — 판·행 동작과 그 되돌리기는 보내기 전에 표를 받고, 쓰기 뒤 다시 받은
+     목록 조각(뿌리가 `data-fresh-seq` 를 싣는다)을 돌려준다. 그 사이 밀려온 변경이 조각 번호 안이고 이 이슈 것뿐이면 내 쓰기가 부른 것이라
+     「새 변경 있음」 줄을 세우지 않고, 그 뒤 번호거나 다른 이슈 번호가 섞였으면(남의 변경) 지금처럼 줄이 선다. 사슬 고정처럼 여러 이슈를 바꾸는
+     쓰기는 남의 변경으로 읽혀 줄이 선다(종전 그대로). 조각을 못 받았으면 표만 푼다(null) */
+  /* id — 쓰는 이슈 번호. 그 밖 이슈의 변경이 섞여 밀려오면(남이 같은 순간에 썼다) 표가 그것까지 덮지 않는다 */
+  function ticket(id){ var F = window.wdFresh; return F && F.mine ? F.mine(id ? [+id] : null) : null; }
+  function adopt(t, node){ var F = window.wdFresh; if (t && F && F.adopt) F.adopt(t, node || null); }
+  /* 낸 폼의 행 열쇠 — 판이면 판을 부른 행, 목록 행 안 숨은 줄(폰 시트가 원래 단추를 누른다)이면 그 행, 시트 복제본이면 시트의 행 */
+  function whose(f){
+    if (pane().contains(f)) return cur;
+    var l = list(), r = l && l.contains(f) ? f.closest('[data-key]') : null;
+    if (r) return r.getAttribute('data-key');
+    return f.closest('.sheet') && sid ? 'issue-' + sid : '';
+  }
+  function rowByKey(key){
+    var l = list(), hit = null;
+    if (l) l.querySelectorAll('[data-key]').forEach(function(x){ if (!hit && x.getAttribute('data-key') === key) hit = x; });
+    return hit;
+  }
+  /* 판이 그 행에 남는다 — 목록을 다시 받고(행이 구획을 옮겼을 수 있다) 판도 다시 받는다. 판 안에 포커스가 있었으면(키보드로 낸 줄)
+     다시 받은 판의 같은 자리로 돌린다 — 판을 통째 갈아 포커스가 `body` 로 떨어지지 않게(docs/dev-standards.md 1절, 이슈 #20152 판 3) */
+  function stay(key, t){
+    var a = document.activeElement, had = pane().contains(a), pl = had && a.closest ? a.closest('[data-pl]') : null;
+    var spot = pl ? {pl: pl.getAttribute('data-pl'), v: a.value || ''} : null;
+    return refreshList(false, true, t).then(function(){
+      var t = selRow();
+      if (!t || cur !== key) return;
+      if (t.scrollIntoView) t.scrollIntoView({block: 'nearest'});
+      load(t, had ? function(){ refocus(spot); } : null, 'hard');
+    });
+  }
+  /* 다시 받은 판에서 — 같은 줄(`data-pl`)의 같은 값 단추, 없으면 그 줄의 첫 단추, 줄이 없으면 판의 첫 자리(`wd:diag` 의 돌려주기와 같은 끝) */
+  function refocus(spot){
+    var p = pane(), f = spot && p.querySelector('[data-pl="' + spot.pl + '"]'), el = null;
+    if (p.contains(document.activeElement)) return;
+    if (f) el = (spot.v && f.querySelector('button[value="' + spot.v + '"]')) || f.querySelector('button, select, a[href]');
+    focusIn(el || p.querySelector('[data-nav-item]') || p);
+  }
+  /* 빠진 행 다음의 보이는 행 — 키보드로 닫은 사람의 자리 */
+  function after(r){
+    var l = list(), rs = l ? Array.prototype.slice.call(l.querySelectorAll('[data-nav-item][data-key]')) : [], i = rs.indexOf(r);
+    for (var j = i + 1; i >= 0 && j < rs.length; j++) if (rs[j].getClientRects().length && rowOf(rs[j])) return rs[j];
+    return null;
+  }
+  function undoOf(k, id, j){
+    if (k !== 'pin') return j.undo || null;
+    if (j.pinned) return {on: '0'};
+    var ids = j.ids || [];                                  /* 사슬의 다른 구성원까지 풀었으면 이 행 하나로는 못 되돌린다 */
+    return ids.length === 1 && String(ids[0]) === id ? {on: '1', rank: (j.ranks || {})[id]} : null;
+  }
+  function pinSaid(j){ return j.pinned ? '고정했다' : '고정을 풀었다' + ((j.ids || []).length > 1 ? ' — 사슬 ' + j.ids.length + '건' : ''); }
+  function lost(id, key, t){
+    say('#' + id + ' 보냈는지 모른다 — 목록을 다시 받았다. 그대로면 다시 누른다');
+    if (cur === key) stay(key, t); else refreshList(false, true, t);
+  }
+  function undo(k, key, url, token, fields){
+    var id = keyIid(key), fd = {token: token, fmt: 'json'};
+    Object.keys(fields).forEach(function(n){ fd[n] = fields[n]; });
+    var t = ticket(id);
+    send(url, fd).then(function(j){
+      if (refused(j)) say('#' + id + ' 되돌리지 못했다 — ' + (j.said || j.error));
+      else {
+        if (k === 'seen') ssSet(SEEN + id, null);             /* 알림에서 되돌렸다 — 판의 「안 봄으로」도 거둔다 */
+        say('#' + id + ' ' + (k === 'pin' ? pinSaid(j) : j.said || '되돌렸다'));
+      }
+      if (cur === key) stay(key, t); else refreshList(false, true, t);
+    }, function(){ lost(id, key, t); });
+  }
+  document.addEventListener('submit', function(e){
+    var f = e.target, k = f && f.getAttribute ? f.getAttribute('data-pl') : '';
+    if (e.defaultPrevented || !ACTS[k] || f._wfBusy || !window.fetch || !window.URLSearchParams || !window.FormData) return;
+    var key = whose(f);
+    var id = keyIid(key);
+    if (!id) return;
+    var url = f.getAttribute('data-wf-json') || f.action, fd = {};
+    new FormData(f).forEach(function(v, n){ fd[n] = v; });
+    fd.fmt = 'json';
+    if (CLOSE[k]) { fd.end = '완료'; fd.was = f.getAttribute('data-wf-was'); }
+    if (k === 'state') { fd.undo_any = '1'; fd.was = f.getAttribute('data-wf-was'); }
+    var se = k === 'unseen' ? ssGet(SEEN + id) : null;
+    if (se) { fd.prev = se.prev || ''; url = seenTo(se.to) || url; }
+    e.preventDefault();
+    f._wfBusy = true;
+    var t = ticket(id);
+    send(url, fd).then(function(j){
+      f._wfBusy = false;
+      if (j && j.page) {                                    /* 닫기 전 경고 — 화면으로 거친다(web/diag.js 와 같다) */
+        adopt(t, null);
+        if (!f.isConnected) { f.hidden = true; document.body.appendChild(f); }
+        f.submit();
+        return;
+      }
+      if (refused(j)) { adopt(t, null); say('#' + id + ' ' + (j.said || j.error)); return; }
+      var leave = !!CLOSE[k] || (k === 'archive' && j.archived === true), back = undoOf(k, id, j), r = rowByKey(key);
+      var token = fd.token, to = j.undo_to || url;
+      if (k === 'seen') { ssSet(SEEN + id, {prev: j.prev || '', to: seenTo(url)}); unmark(r, url); }
+      if (k === 'unseen') ssSet(SEEN + id, null);
+      if (leave) {
+        var had = pane().contains(document.activeElement), next;
+        if (r) relSet(r, false);                            /* 펼친 자리도 함께 — 자식 행이 위 행 밑에 붙어 서지 않고, 다음 행이 그 자식이 되지 않게 */
+        next = r && after(r);
+        if (cur === key) close(false);
+        if (r) r.hidden = true;
+        if (had && next) toRow(next);
+      }
+      say('#' + id + ' ' + (k === 'pin' ? pinSaid(j) : j.said), back && function(){ undo(k, key, to, token, back); });
+      if (!leave && cur === key) stay(key, t); else refreshList(false, true, t);
+    }, function(){ f._wfBusy = false; lost(id, key, t); });
+  });
 
   /* 패널 안 폼(결정 답, 로그, 행 동작)을 내면 다음 화면에서 고른 목록 행으로 돌아온다 — scroll_keep 의 기록(capture)을
      고른 행의 열쇠로 덮어쓴다. 확인 창에서 취소한 제출(defaultPrevented)은 그대로 둔다. */
@@ -220,9 +672,13 @@
     if (el && !(el.tagName === 'INPUT' && /^(checkbox|radio|hidden)$/i.test(el.type || ''))
         && !(el.matches && el.matches('[data-wd-filter]'))) return true;
     if (window.esqSwipe && window.esqSwipe.pending && window.esqSwipe.pending()) return true;
-    /* 고정 구획을 끄는 중(`[data-pinsort].dnd`, web/pinsort.js — 이슈 #20011)이면 목록을 갈지 않는다 — 갈면 끌던 행이 사라진다 */
-    return !!document.querySelector('[data-pane=list] details[open], [data-pane=detail] details[open],'
-      + ' details.rowmenu[open], dialog[open], [data-pinsort].dnd');
+    /* 고정 구획을 끄는 중(`[data-pinsort].dnd`, web/pinsort.js — 이슈 #20011)이거나 「내가 할 일」 행을 들고 있으면(`[data-mine-board].dnd`,
+       web/minedrag.js — 이슈 #20152) 목록을 갈지 않는다 — 갈면 끌던 행이 사라진다 */
+    /* 판의 이름 있는 접이(`data-wf-fold`)는 펴 둔 채 갈아도 다시 펴지니(`fill`) 세지 않는다 — 세면 펴 둔 동안 목록이 멈춘다 */
+    /* 정리 칸 고르는 판(`[data-rp]`, web/repopanel.js — 이슈 #20179 판 5)이 목록 안에 서 있는 동안도 갈지 않는다 — 갈면 판이 사라진다 */
+    /* 접힌 구획 「세션이 연 이슈」(`details[data-auto]`)도 펴 둔 채 간다 — 갈이 뒤 기억(`_wfAutoOpen`)이 다시 편다 */
+    return !!document.querySelector('[data-pane=list] details[open]:not([data-auto]), [data-pane=detail] details[open]:not([data-wf-fold]),'
+      + ' details.rowmenu[open], dialog[open], [data-pinsort].dnd, [data-mine-board].dnd, [data-pane=list] [data-rp]');
   }
   /* 패널 작성칸에 아직 안 낸 글이 있다 — 포커스가 밖으로 나갔어도 30초 갱신이 패널을 갈아 그 글을 지우면 안 된다.
      뿌리에 `data-unsent="1"` 이 선 것(파일을 JS 가 쥐고 있어 입력값에 안 보이는 칸)과 바꿔 둔 고르기도 안 낸 것으로
@@ -248,15 +704,95 @@
     }
     return false;
   }
+  /* ── 안 낸 글(이슈 #20145 판단 40) ── 기록 칸의 글과 사람이 고른 결정 보기는 이슈마다 그 탭에 둔다(`wd:pd:<번호>` =
+     {log, dec: {결정 id: {on: ['이름=값'], text: {이름: 글}, note}}}). 판·시트 안에서 치거나 고를 때마다 적어 두므로 닫기·Esc·다른 행의
+     판 옮기기·들어가기·거르기가 묻지 않고 지나가도 잃지 않는다. 판이나 시트를 채울 때 되살리고, 기록을 내면 그 글을 지운다. 결정은 사람이
+     만진 폼(`data-dirty`, web/decpanel.js)만 적는다 — 서버가 미리 고른 제안은 사람이 고른 것이 아니다. 그림(파일)은 되살리지 못한다 */
+  var PD = 'wd:pd:', redrafting = false;
+  function ssGet(k){ try { return JSON.parse(window.sessionStorage.getItem(k) || 'null'); } catch (x) { return null; } }
+  function ssSet(k, v){
+    try { if (v) window.sessionStorage.setItem(k, JSON.stringify(v)); else window.sessionStorage.removeItem(k); } catch (x) { /* 막힌 저장소 — 이 쪽에서만 산다 */ }
+  }
+  function each(box, sel, f){ Array.prototype.forEach.call(box.querySelectorAll(sel), f); }
+  function logBox(box){ return box.querySelector('[data-pl=log] textarea'); }
+  /* 지금 판·시트(box)에 쓴 것을 이슈 id 의 열쇠에 적는다. 기록 칸이 없는 시트는 적어 둔 기록 글을 그대로 둔다 */
+  function keep(box, id){
+    if (redrafting || !box || !id) return;
+    var k = PD + id, was = ssGet(k) || {}, lg = logBox(box), o = {}, dec = {};
+    each(box, 'form.dp[data-dirty]', function(f){
+      var head = null;
+      each(f, 'fieldset.dp-d[data-did]', function(d){
+        var e = {on: [], text: {}};
+        each(d, 'input[type=radio],input[type=checkbox]', function(i){ if (i.checked) e.on.push(i.name + '=' + i.value); });
+        each(d, 'textarea[name]', function(t){ if (t.value) e.text[t.name] = t.value; });
+        dec[d.getAttribute('data-did')] = e;
+        head = head || e;
+      });
+      var nt = f.querySelector('textarea[name=note]');
+      if (head && nt && nt.value) head.note = nt.value;
+    });
+    var log = lg ? lg.value : was.log;
+    if (log) o.log = log;
+    if (Object.keys(dec).length) o.dec = dec;
+    ssSet(k, o.log || o.dec ? o : null);
+    drafted(box, !!o.log);
+  }
+  /* 「기록 쓰기」 줄의 「쓰던 글 있음」 */
+  function drafted(box, on){
+    var s = box.querySelector('[data-pl=log] > summary'), m = s && s.querySelector('[data-wf-draft]');
+    if (on && s && !m) s.querySelector('.g').insertAdjacentHTML('afterend', '<small data-wf-draft>쓰던 글 있음</small>');
+    else if (!on && m) m.remove();
+  }
+  function fire(el, type){ el.dispatchEvent(new Event(type, {bubbles: true})); }
+  /* 적어 둔 것을 새로 그린 판·시트에 되살린다 — 고른 보기는 change 를 내어 decpanel.js 가 단추 글·고른 표지를 맞추게 한다. 그 뒤 다시
+     적어 그새 답해져 판에 없는 결정을 걷는다 */
+  function redraft(box, id){
+    var e = ssGet(PD + id);
+    if (e) {
+      redrafting = true;
+      try {
+        var lg = logBox(box);
+        if (lg && e.log && !lg.value) lg.value = e.log;
+        Object.keys(e.dec || {}).forEach(function(did){
+          var d = box.querySelector('fieldset.dp-d[data-did="' + String(did).replace(/\D/g, '') + '"]'), x = e.dec[did];
+          if (!d || !x) return;
+          each(d, 'input[type=radio],input[type=checkbox]', function(i){
+            var want = (x.on || []).indexOf(i.name + '=' + i.value) >= 0;
+            if (i.checked !== want) { i.checked = want; fire(i, 'change'); }
+          });
+          Object.keys(x.text || {}).forEach(function(n){
+            each(d, 'textarea[name]', function(t){ if (t.name === n && !t.value) { t.value = x.text[n]; fire(t, 'input'); } });
+          });
+          var f = d.closest('form'), nt = x.note && f && f.querySelector('textarea[name=note]');
+          if (nt && !nt.value) { nt.value = x.note; if (nt.closest('details')) nt.closest('details').open = true; fire(nt, 'input'); }
+        });
+      } finally { redrafting = false; }
+    }
+    keep(box, id);
+  }
+  ['input', 'change'].forEach(function(n){
+    document.addEventListener(n, function(e){
+      var t = e.target;
+      if (keyIid(cur) && pane().contains(t)) keep(pane().querySelector('[data-panel]'), keyIid(cur));
+      else if (sbox && sbox.contains(t)) keep(sbox, sid);
+    });
+  });
+  /* 기록을 냈다 — 그 글을 지운다(고른 결정 보기는 남는다) */
+  document.addEventListener('submit', function(e){
+    var f = e.target, id = e.defaultPrevented || !f.closest || !f.closest('[data-pl=log]') ? '' : pane().contains(f) ? keyIid(cur) : '';
+    var o = id ? ssGet(PD + id) : null;
+    if (o) { delete o.log; ssSet(PD + id, o.dec ? o : null); }
+  });
+
   /* 갈지 않고 둔 패널의 결정 판 가운데 새로 받은 패널 조각(t)에 없는 것 — 그 사이 다른 곳에서 답했다(#2280 판단 85, 지금 쪽은
      rowpanel.js `gone`). 판 위에 「이미 답했다 — 다른 곳에서」 한 줄을 얹고 그 판의 주 단추를 잠근다(decpanel.js 가 잠금을 지킨다 —
      `handle_answer` 는 열린 결정인지 보지 않아 보내면 답한 결정을 고쳐 답한다). 고른 표지(data-dirty)는 떼어 다음 갱신이 패널을
      갈게 한다 */
-  /* 받은 글이 성한 패널 조각인가 — 뿌리가 data-panel 을 달았고, 뿌리 바로 안이 경고 상자(`flow_view._panel_fail` — 조회 실패도 200
-     으로 온다)가 아니다. 응답 코드(2xx)는 부르는 쪽이 본다 */
+  /* 받은 글이 성한 패널 조각인가 — 뿌리가 data-panel 을 달았고 실패 표식(`data-fail`, `flow_view._panel_fail` — 조회 실패도 200 으로
+     온다)이 없다. 응답 코드(2xx)는 부르는 쪽이 본다 */
   function okPanel(t){
     var m = /^\s*<div\b[^>]*\sdata-panel="[^"]*"[^>]*>/.exec(String(t));
-    return !!m && !/^\s*<div class="alert"/.test(String(t).slice(m[0].length));
+    return !!m && !/\sdata-fail[\s>]/.test(m[0]);
   }
   function gone(t){
     Array.prototype.forEach.call(pane().querySelectorAll('form[data-dkey]'), function(f){
@@ -334,39 +870,127 @@
       return t.content.firstElementChild;
     });
   }
-  /* 거르기 칸의 글 — 조각 주소의 쿼리(`?q=…`). 칸이 없거나 비면 빈 글이라 주소는 종전 그대로다 */
+  /* 조각 주소의 쿼리 — 거르기 칸의 글(`q`)과 지금 탭(`t`, 목록 뿌리의 서버가 그린 `data-tab`). 작업 탭이고 칸이 없거나 비면 빈 글이라
+     주소는 종전 그대로다. 탭을 안 실으면 `?t=mine` 쪽이 30초 갱신이나 거르기 첫 글자에 작업 탭으로 돌아간다(이슈 #20145 판 3,
+     #20152 판 1). 지금 주소의 잠시 보기 `repo=` 도 잇는다 — 안 이으면 잠시 본 범위가 30초 뒤 기억한 범위로 돌아간다 */
   function fq(){
-    var f = document.querySelector('[data-wd-filter]'), v = f ? f.value.trim() : '';
-    return v ? '?q=' + encodeURIComponent(v) : '';
+    var f = document.querySelector('[data-wd-filter]'), v = f ? f.value.trim() : '', l = list(), p = [],
+        t = l ? l.getAttribute('data-tab') : '', rp = /[?&]repo=([^&#]*)/.exec(location.search || '');
+    if (v) p.push('q=' + encodeURIComponent(v));
+    if (t === 'mine') p.push('t=' + t);
+    if (rp && rp[1]) p.push('repo=' + rp[1]);            /* 잠시 보기(이슈 #20179 판 4) — 주소의 글 그대로. 기억한 범위는 쿠키가 싣는다 */
+    return p.length ? '?' + p.join('&') : '';
+  }
+  /* 제목 줄 탭(서버 `flow_view.tabs_html`) — 받은 목록 뿌리의 `data-tabcount`({"work":[수, 문제 수], …}, 거르기 전 전체 셈)로 탭(`a[data-wtab]`)
+     옆 수 칸(`[data-tn]`)을 다시 짓는다. 꼴은 서버 `tab_num` 과 같다 — 0 이면 칸이 없고, 문제가 있으면 수 앞에 채운 경고와 탭 줄
+     `data-badtip` 의 올림 글. 「내가 할 일」 탭은 수 앞에 탭 줄 `data-todayword`(「오늘 」 — 폰은 CSS 가 그 탭 옆 수 칸의 낱말을 숨긴다)를 단다.
+     목록이 아닌 조각이면 부르지 않는다(탭도 그대로) */
+  function tabNums(node){
+    var js = node.getAttribute('data-tabcount'), d = null;
+    if (!js) return;
+    try { d = JSON.parse(js); } catch (e) { return; }
+    document.querySelectorAll('a[data-wtab]').forEach(function(a){
+      var v = d[a.getAttribute('data-wtab')] || [], n = +v[0] || 0, b = +v[1] || 0, old = a.querySelector('[data-tn]'),
+          box = a.closest('[data-badtip]'), tip = String((box && box.getAttribute('data-badtip')) || '').replace('{n}', b),
+          word = a.getAttribute('data-wtab') === 'mine' && box ? box.getAttribute('data-todayword') || '' : '';
+      if (old) old.remove();
+      if (n) a.insertAdjacentHTML('beforeend', '<span class="wf-tn" data-tn' + (b ? ' title="' + esc(tip) + '">'
+        + '<span class="msr msr--fill" aria-hidden="true">warning</span>' : '>')
+        + (word ? '<span class="wf-tnw">' + esc(word) + '</span>' : '') + n + '</span>');
+    });
+  }
+  /* 탭 위 ← → (판단 30 — 새 키를 안 만든다) — 포커스를 옆 탭으로 옮기고, 끝에서는 멈춘 채 키를 먹는다. Enter 는 링크 그대로 연다.
+     포커스가 탭 밖이면 손대지 않는다 — 본문의 ← → 는 키 층(keys.js)의 보기 바꾸기다. 이 파일이 키 층보다 먼저 받는다 */
+  document.addEventListener('keydown', function(e){
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.defaultPrevented || e.isComposing
+        || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    var a = document.activeElement, t = a && a.closest ? a.closest('a[data-wtab]') : null;
+    if (!t) return;
+    var ts = Array.prototype.slice.call(t.parentNode.querySelectorAll('a[data-wtab]')),
+        j = ts.indexOf(t) + (e.key === 'ArrowRight' ? 1 : -1);
+    e.preventDefault();
+    if (j >= 0 && j < ts.length) ts[j].focus();
+  });
+  /* 머리 요약 줄 끝 「안 정함 n · 어긋남 m」(이슈 #20179 판 5 작업 2) — 목록 뿌리의 `data-unpicked`·`data-mis` 로 글을 갈고 둘 다 0 이면 숨긴다(링크는 서버가
+     숨은 채로도 세워 둔다 — 수가 생기면 켠다). 앞 낱말(「전체」)은 링크의 `data-unl`. 한 수라도 못 센 조각(속성 없음)이면 그대로 둔다. 링크가
+     없는 화면(폰 머리, 「안 정함」을 보는 중)은 아무 일도 안 한다 */
+  function unlink(node){
+    var a = document.querySelector('a[data-unl]'), t = a && a.querySelector('[data-unl-t]'),
+        n = node.getAttribute('data-unpicked'), m = node.getAttribute('data-mis');
+    if (!t || n === null || m === null) return;
+    n = +n || 0; m = +m || 0;
+    t.textContent = (a.getAttribute('data-unl') || '') + '안 정함 ' + n.toLocaleString('en-US') + (m ? ' · 어긋남 ' + m.toLocaleString('en-US') : '');
+    a.hidden = !n && !m;
   }
   var lseq = 0;
+  /* 손이 목록에서 막 움직였으면(1초) 멈출 때까지 목록 갈기를 미룬다(판단 33). 길어도 5초 — 미루기 시작한 때부터 세어, 그새 더 새 요청이
+     나가도 다시 5초를 벌지 않는다. 미루기 시작한 때(h.at)는 받는 쪽마다 따로 둔다 */
+  var moved = 0, lh = {at: 0};
+  ['pointermove', 'touchmove'].forEach(function(n){
+    document.addEventListener(n, function(e){ if (inList(e.target)) moved = Date.now(); }, {capture: true, passive: true});
+  });
+  function still(h){
+    if (!h.at) h.at = Date.now();
+    return new Promise(function(done){
+      (function look(){
+        if (Date.now() - moved >= 1000 || Date.now() - h.at >= 5000) done();
+        else setTimeout(look, 100);
+      })();
+    });
+  }
   /* force: 거르기 칸이 부른 받기 — 목록 안 접이·행 메뉴가 열려 있어도 목록을 바꾼다(안 바꾸면 치는 글이 아무 일도 안 하고
      Enter 가 걸러지기 전 목록에서 고른다, 이슈 #2344 리뷰). 패널은 다시 받지 않는다 — 안 낸 글(dirty)을 지킬 일도 없다 */
-  function refreshList(force, kept){
+  /* 약속은 갈았으면 참, 받지 못했으면(경고 줄이 선다) 거짓, 더 새 받기에 밀렸거나 바빠 미뤘으면 'later' 다 — 보는 저장소를 바꾼 뒤
+     받기가 실패하면 앞 범위로 되돌리는 web/scope.js 가 읽는다(이슈 #20179 판 4 작업 7). 미룬 것은 실패도 성공도 아니다 */
+  /* t: 제 쓰기 표(`ticket`) — 받은 조각을 돌려주고 푼다. 더 새 받기에 밀렸으면 그 받기가 이 조각보다 새 목록을 세우니 이 조각의 번호로 돌려주고,
+     바빠 못 갈았거나 못 받았으면 표만 푼다(미룬 변경은 줄로 간다) */
+  function refreshList(force, kept, t){
     var n = ++lseq;
     return frag('/issues/flow' + fq()).then(function(node){
-      if (n !== lseq) return;                              /* 그 사이 더 새 요청이 나갔다(치는 중) */
-      if (!force && busy()) return;                        /* 받는 사이 글을 쓰기 시작했다 */
-      if (!node || !node.matches('[data-pane=list]')) { setStale(nodeWhy(node)); return; }
-      var old = list(), fk = window._focusKeep && window._focusKeep.key(old), sel = selRow();
-      var sk = sel && sel.getAttribute('data-key');
+      return force ? node : still(lh).then(function(){ return node; });
+    }).then(function(node){
+      var ok = !!node && node.matches('[data-pane=list]');
+      if (n !== lseq) { adopt(t, ok ? node : null); return 'later'; }   /* 그 사이 더 새 요청이 나갔다(치는 중) — 그 받기가 간다 */
+      lh.at = 0;
+      if (!force && busy()) { adopt(t, null); return 'later'; }        /* 받는 사이 글을 쓰기 시작했다 */
+      if (!ok) { adopt(t, null); setStale(nodeWhy(node)); return false; }
+      var old = list(), fk = window._focusKeep && window._focusKeep.key(old), rk = openKeys(), an = anchorOf(old);
+      /* 표식 없던 목록에 표식이 새로 왔다 — 쓰기가 세션 목록 캐시를 비웠다(이슈 #20314). 5초 재조회 여섯 번을 이 일로 새로 센다 —
+         안 세면 한 화면에서 여섯 번째 쓰기부터 재조회가 안 돌아 옛 세션 칸이 30초 갱신까지 남는다 */
+      if (!old.querySelector('[data-pending]') && node.querySelector('[data-pending]')) chased = 0;
       old.replaceWith(node);
-      if (sk) {
+      relRestore(rk);                                      /* 펼친 자리를 거르기보다 먼저 편다 — 거르기가 숨긴 부모의 자리는 거르기가 숨긴다 */
+      window._wfAutoOpen(node);                              /* 접힌 구획의 그 기기 펼침 — 거르는 중이면 아래 화면 거르기가 다시 편다 */
+      /* 받는 사이 글이 더 바뀌었을 수 있다(거르기 모듈은 그때 apply 를 건너뛴다) — 새 뿌리에 지금 글로 화면 거르기를 다시 건다.
+         안 걸면 앞 글의 「번호가 같은 이슈」·「다른 탭에서 n」·「조수·기술지원에서 n」 층이 다음 조각까지 남는다 */
+      if (window._wfindApply) window._wfindApply();
+      /* 「내가 할 일」 탭(web/minememo.js, 이슈 #20152 판 1) — 편 구획·편 행·쓰던 글을 새 뿌리에 다시 건다 */
+      if (window._mineApply) window._mineApply(node);
+      eatTo = Date.now() + EAT_MS;
+      if (cur) {                                           /* 판을 부른 행이 한 번 빠졌다 돌아와도 다시 고른 행이다 */
         var twin = null;
-        node.querySelectorAll('[data-key]').forEach(function(x){ if (!twin && x.getAttribute('data-key') === sk) twin = x; });
+        node.querySelectorAll('[data-key]').forEach(function(x){ if (!twin && x.getAttribute('data-key') === cur) twin = x; });
         if (twin) twin.classList.add('sel');
+        left(!twin);
       }
       if (fk) window._focusKeep.restore(node, fk);
       setSub(node.getAttribute('data-sub'));
+      tabNums(node);
+      unlink(node);
       gotAt = hm(new Date());
       setStale('');
+      keepAnchor(an);                                      /* 머리 줄·경고 줄까지 바뀐 뒤에 잰다 */
       if (force) follow();
+      /* 목록을 갈았다 — 보는 저장소의 미룸 줄(web/scope.js)이 이것을 보고 걷힌다 */
+      try { document.dispatchEvent(new CustomEvent('wf:swapped')); } catch (e) {}
       /* 패널도 새로 받는다 — 그 안에 포커스가 있거나 안 낸 글이 있으면 받기만 하고 갈지 않는다(load 의 force 검사). 받은
          조각은 결정 판이 그새 답해졌는지 보는 데 쓴다(`gone`). kept: 부른 쪽이 패널을 이미 다시 받았다 */
       var s2 = selRow();
-      if (!force && !kept && s2 && WIDE.matches) load(s2, null, true);
+      if (!force && !kept && s2) load(s2, null, true);
       chase();
-    }).catch(function(e){ setStale(errWhy(e)); });
+      adopt(t, node);
+      return true;
+    }).catch(function(e){ lh.at = 0; adopt(t, null); setStale(errWhy(e)); return false; });
   }
   /* 결정 판(web/decpanel.js)에서 낸 답이 받아졌거나 거절됐다(이슈 #2344 판 4, #2280 판단 83) — root 는 그 판의 뿌리
      (`[data-dp-root]`). 패널이 아직 그 판을 품고 있으면 고른 행의 패널을 다시 받는다 — 그 판 안의 글·고른 보기는 답으로 나갔으니
@@ -374,7 +998,7 @@
      「이미 답했다」로 잠근다(load force → held → gone). 목록 조각도 새로 받는다(행의 차례·꼬리가 바뀐다). 폰 시트에서 낸 답은
      패널이 없어 목록만 */
   window._wfAnswered = function(root){
-    var r = selRow(), mine = !!root && pane().contains(root) && !!r && WIDE.matches;
+    var r = selRow(), mine = !!root && pane().contains(root) && !!r;
     if (mine) {
       var a = document.activeElement;
       if (dirty(root) || (pane().contains(a) && !root.contains(a))) load(r, null, true);
@@ -382,8 +1006,9 @@
     }
     refreshList(false, mine);
   };
-  /* 세션 목록을 아직 못 모았다(서버 첫 기동 — 목록 안 `[data-pending]` 알림): 30초를 기다리지 않고 5초 뒤 다시 받는다.
-     조립은 서버가 백그라운드로 하고 있다. 여섯 번(30초)까지만 — 그 뒤는 평소 30초 갱신이 맡는다. */
+  /* 세션 목록을 아직 못 모았다(서버 첫 기동 — 목록 안 `[data-pending]` 알림, 또는 상태 바꾸기 뒤 옛 세션 칸을 낸 숨은 표식 —
+     `sessionlist.KEPT`, 이슈 #20314): 30초를 기다리지 않고 5초 뒤 다시 받는다. 조립은 서버가 백그라운드로 하고 있다.
+     여섯 번(30초)까지만 — 그 뒤는 평소 30초 갱신이 맡는다. 표식이 새로 올 때마다 다시 센다(refreshList). */
   var chased = 0;
   function chase(){
     var l = list();
@@ -391,51 +1016,52 @@
     chased++;
     setTimeout(function(){ if (!busy()) refreshList(); else chase(); }, 5000);
   }
-  /* 거르기가 고른 행을 뺐다(키보드 층 판단 36 앞 절, 이슈 #2368) — 고른 행이 목록에 없거나 거르기가 숨겼으면(`[hidden]`
-     안) 걸린 첫 행으로 고름과 상세 칸을 옮기고, 걸린 행이 없으면 상세 칸을 안내 한 줄로 바꾼다. 안내에는 글 칸·결정 답
-     단추가 없어 r·숫자 키가 목록에 없는 이슈로 가지 않는다(keys.js 는 보이는 글 칸이 없으면 상태 줄로 알린다). 고름도
-     푼다 — 거르기를 풀면 다시 걸린 첫 행이 선다. 패널에 안 낸 글이 있으면 두고(지우지 않는다), 좁은 폭은 상세 칸이 없다.
-     부르는 곳은 둘이다 — 거르기 칸의 받기(refreshList force)와 화면 거르기(issuefind.js localFilter, `window._wfFollow`). */
-  var NOSEL = '고른 이슈가 없다 — 거른 목록에서 행을 고르면 여기 선다';
-  function out(r){ return !r || !!(r.closest && r.closest('[hidden]')); }
+  /* 거르기가 판을 연 행을 뺐다(이슈 #20145 판단 41) — 그 행이 목록에 없거나 거르기가 숨겼으면(`[hidden]` 안) 판을 닫는다. 다른 행의 판을
+     열지 않는다. 안 낸 글은 그 탭에 적혀 있어(`keep`) 닫아도 잃지 않는다. 부르는 곳은 둘이다 — 거르기 칸의 받기(refreshList force)와 화면
+     거르기(issuefind.js localFilter, `window._wfFollow`). */
   function follow(){
-    if (!WIDE.matches || !out(selRow()) || dirty()) return;
-    var l = list(), r = firstRow();
-    if (!r && l) Array.prototype.some.call(l.querySelectorAll('[data-nav-item][data-key]'), function(x){
-      return !out(x) && rowOf(x) ? (r = x) : false;              /* 보이는 행이 없으면 접이 안의 걸린 행 */
-    });
-    if (r) { load(r); return; }
-    ++seq; setSel(null); loaded = '';                             /* 받는 중인 패널은 버린다 */
-    pane().innerHTML = '<div data-panel="" data-nosel><p class="meta">' + NOSEL + '</p></div>';
-    show(true);
+    var r = selRow();
+    if (cur && (!r || r.closest('[hidden]'))) close(false);
   }
   window._wfFollow = follow;
-  /* 예약 창(web/resv.js)에서 예약을 걸거나 바꿨다 — 한 일을 알리고 목록과 고른 패널을 다시 받는다 */
+  /* 갱신으로 판을 연 행이 빠졌다(판단 41) — 판은 두고(남이 한 일로 읽던 것이 사라지지 않게) 머리에 한 줄을 세운다. 돌아오면 걷는다 */
+  function left(on){
+    var p = pane(), x = p.querySelector('[data-wf-close]'), h = x && x.parentNode, m = p.querySelector('[data-wf-left]');      /* 머리 = 닫기 단추의 줄 */
+    if (on && h && !m) h.insertAdjacentHTML('afterend', '<p class="wf-left" data-wf-left role="status">목록에서 빠졌다</p>');
+    else if (!on && m) m.remove();
+  }
+  /* 예약 창(web/resv.js)이나 진단(web/diag.js)에서 한 일 — 목록을 다시 받는다. 판에 그 이슈의 진단이 서 있으면 한 일과 「취소」는 그 안에 서니
+     알림을 띄우지 않는다. 판도 새로 받되, 취소를 기다리거나 거절당한 판은 그대로 둔다 */
   document.addEventListener('wd:diag', function(e){
     e.preventDefault();
-    if (window.wdFresh && window.wdFresh.toast) window.wdFresh.toast('#' + e.detail.iid + ' ' + e.detail.said);
-    var r = selRow(), mine = !!r && WIDE.matches, had = pane().contains(document.activeElement);
-    if (mine && dirty()) load(r, null, true);
-    else if (mine) { loaded = ''; load(r, had ? function(){ focusIn(pane().querySelector('details.rowmenu summary') || pane()); } : null); }
-    refreshList(false, mine);
+    var d = e.detail, r = selRow(), told = document.querySelector('[data-dg="' + d.iid + '"]'), had = pane().contains(document.activeElement);
+    /* 다시 챙길 날(web/recheck.js)은 제 알림 막대(되돌리기)를 세운다 — 여기서 알리면 그 막대를 덮는다 */
+    if (!told && !d.quiet && window.wdFresh && window.wdFresh.toast) window.wdFresh.toast('#' + d.iid + ' ' + d.said);
+    if (r && d.ok && !d.undo) load(r, had ? function(){
+      if (!pane().contains(document.activeElement)) focusIn(pane().querySelector('[data-dg]') || pane().querySelector('[data-nav-item]') || pane());
+    } : null, 'hard');
+    refreshList(false, true);
   });
   window._wfRefresh = function(){ return refreshList(true); };
-  /* 미는 변경·뒤로가기·탭 복귀(이슈 #20004, 셸의 web/fresh.js) — reload 대신 30초 갱신과 같은 길로 제자리에서 받는다. 고른 행은
-     주소에 없어 reload 하면 열린 패널이 첫 행으로 돌아간다. 비강제라 받는 사이 바빠졌으면 갈지 않고, 패널도 다시 받되 안 낸 글은
-     지킨다. 셸 번들이 이 파일 뒤에 실리니 이름 공간을 지우지 않고 잇는다 */
-  (window.wdFresh = window.wdFresh || {}).refresh = function(){ return refreshList(); };
+  /* 판 밖 스크립트가 판의 이슈를 바꿨다(「내가 할 일」 옮기기, web/minememo.js `_mineMove`) — 판이 그 행 것이면 판에서 한 일처럼 목록과 판을
+     다시 받는다(`stay` — 판 안에 포커스가 있어도 간다). 아니면 false 이고 부른 쪽이 목록만 다시 받는다 */
+  window._wfStay = function(key){ return cur && cur === key ? stay(key) : false; };
+  /* 미는 변경·뒤로가기·탭 복귀(이슈 #20004, 셸의 web/fresh.js) — reload 대신 30초 갱신과 같은 길로 제자리에서 받는다. 판을 연
+     행은 주소에 없어 reload 하면 판이 닫힌다. 비강제면 받는 사이 바빠졌을 때 갈지 않고, 패널도 다시 받되 안 낸 글은
+     지킨다. 강제(`forced` — 사람이 누른 받기, 보는 저장소를 바꾼 뒤의 받기 web/scope.js)면 거르기 칸의 받기처럼 열린 접이·행 메뉴가 있어도
+     목록을 간다(안 그러면 범위 이름만 바뀌고 목록은 옛 범위로 남는다, 이슈 #20179 판 4 리뷰). 셸 번들이 이 파일 뒤에 실리니 이름 공간을
+     지우지 않고 잇는다 */
+  (window.wdFresh = window.wdFresh || {}).refresh = function(w, forced){ return refreshList(!!forced); };
+
   setInterval(function(){
-    if (document.visibilityState !== 'visible' || busy()) return;
-    refreshList();
+    if (document.visibilityState !== 'visible') return;
+    if (!busy()) refreshList();
   }, 30000);
 
-  /* 폭이 넘나들면 패널을 열고 닫는다 */
-  WIDE.addEventListener('change', function(){
-    if (WIDE.matches) { loaded = ''; load(selRow() || rowOf(document.activeElement) || firstRow()); }
-    else { show(false); setSel(null); }
-  });
+  /* 폰 판정으로 넘어가면 판을 닫는다 — 거기는 시트다 */
+  PHONE.addEventListener('change', function(){ if (PHONE.matches) close(false); });
   /* 주소 해시 `#sel=issue-<번호>` 가 가리키는 행(이슈 #1181 리뷰) — 화면 마킹이 패널 안 자리를 찍을 때 싣는다. 새로 연
-     화면(세션의 capture shot, 서버 캡처)이 첫 행이 아니라 그 이슈의 패널을 열게 한다. 접이 안에 숨은 행도 받는다.
+     화면(세션의 capture shot, 서버 캡처)이 그 이슈의 판을 연 채 서게 한다. 그 밖에는 닫힌 채 연다. 접이 안에 숨은 행도 받는다.
      쿼리가 아니라 해시다 — `q` 말고 다른 쿼리가 붙은 `/issues` 는 서버가 흐름 화면이 아니라 상태별 목록을 그린다. */
   function wanted(){
     var m = /^#sel=(issue-\d+)$/.exec(location.hash || ''), l = list();
@@ -444,20 +1070,39 @@
   /* 폰 길게 누름 → 동작 시트(#2280 판단 41, 이슈 #2344 판 4) — 공통 밀기 엔진의 상세 시트(web/swipe.js `detail`)에 흐름 행
      (`[data-lp]` — 서버 `flow_view._sheet`)을 알린다. 엔진은 폰 판정(`(max-width:1179px) and (pointer:coarse)`)에서만 손짓을
      받는다. 행 본문이 링크라 탭은 링크대로 이슈 상세고(엔진은 링크 위 탭을 건너뛴다), 500ms 길게 누르면 시트다. 시트는 행의 숨은
-     덩이(`.rp-info` — 열린 결정이 있으면 공유 결정 판, `.rp-acts` — 행 동작·다음 회차·세션에 보내기·이슈 열기, 결정이면 주 단추)의
-     복제이고, 줄을 누르면 엔진이 행의 원래 단추·링크를 누른다(결정 판 주 단추는 decpanel.js 가 받아 10초 유예로 보낸다). 30초
+     덩이(`.rp-info` — 세션 줄·열린 결정·진단 자리, `.rp-acts` — 판과 같은 줄과 채운 단추)의 복제이고, 줄을 누르면 엔진이 행의 원래 단추·링크를 누른다(결정 판 주 단추는 decpanel.js 가 받아 10초 유예로 보낸다). 30초
      갱신이 목록을 갈아도 시트와 그 안 고른 보기는 그대로다 — 시트는 목록 밖이고 엔진이 `data-key` 로 새 행을 다시 찾는다(판단 85).
      데스크톱 오른쪽 판(web/rowpanel.js)은 이 화면에 싣지 않는다. 엔진(SWIPE_JS)이 이 스크립트 뒤에 실리므로 문서를 다 읽은 뒤 알린다 */
+  var sbox = null, sid = '';                                /* 열린 시트의 몸, 그 행의 이슈 번호(닫힌 뒤에도 마지막 것 — 줄을 누르면 시트가 먼저 닫힌다) */
+  function sheetOpen(s, row){
+    sbox = s.querySelector('.sd-body');
+    sid = iidOf(row);                                       /* 자식 행 시트는 그 이슈(`data-panel-iid`) */
+    if (sbox.querySelector('.sd-foot [data-dp-go]')) sbox.setAttribute('data-pri', 'answer');
+    diag(sbox);
+    unseenLine(sbox, sid);
+    if (sid) redraft(sbox, sid);
+  }
+  /* 시트는 내려가는 동안 보이므로 그 뒤에 진단을 뗀다 — 남으면 같은 id 의 폼이 둘이 되고 고른 칸이 화면 신선도(web/fresh.js)를 붙든다 */
+  function sheetClose(){
+    var b = sbox, d = b && b.querySelector('[data-wf-diag] [data-dg]');
+    sbox = null;
+    if (!d) return;
+    d.removeAttribute('data-dg');
+    setTimeout(function(){
+      Array.prototype.forEach.call(b.querySelectorAll('[data-wf-diag], [data-dg-foot]'), function(x){ x.remove(); });
+    }, 350);
+  }
   function sheet(){
     var S = window.esqSwipe;
-    if (S && S.detail) S.detail('[data-pane=list]', '[data-lp][data-key]', {title: '[data-lp-t]', meta: '[data-lp-m]',
+    /* 시트 머리에 행 꼬리(`[data-lp-m]`)를 복제하지 않는다 — 같은 값은 덧줄 맨 앞 값 표(flow_view.value_table)가 줄 제한 없이 싣는다(이슈 #20284 S4) */
+    if (S && S.detail) S.detail('[data-pane=list]', '[data-lp][data-key]', {title: '[data-lp-t]',
       extra: '.rp-info', acts: '', menu: '.rp-acts > *', primary: '[data-rp-primary]', lines: true, group: 'section',
-      key: 'data-key', full: '[data-rp-full]'});
+      key: 'data-key', full: '[data-rp-full]', open: sheetOpen, close: sheetClose,
+      /* 「내가 할 일」 탭(이슈 #20152 r2 판단 16·35) — 길게 눌러 든다(web/minedrag.js `_mineLift`). 그 탭의 판 안 행만, 다른 탭은 시트 그대로 */
+      lift: function(r, pid, x, y){ return !!(window._mineLift && r.closest('[data-mine-board]') && window._mineLift(r, pid, x, y)); }});
   }
-  /* 처음 — 넓은 화면이면 주소가 고른 행, 포커스가 돌아온 행(scroll_keep), 아니면 첫 행의 패널을 연다 */
   function init(){
-    if (!WIDE.matches || selRow()) return;
-    load(wanted() || rowOf(document.activeElement) || firstRow());
+    if (!cur) load(wanted());
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ sheet(); setTimeout(init, 0); });
   else setTimeout(function(){ sheet(); init(); }, 0);

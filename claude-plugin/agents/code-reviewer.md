@@ -2,7 +2,7 @@
 name: code-reviewer
 description: |
   Use this agent when a major project step has been completed and needs to be reviewed against the original plan and coding standards. Dispatched with a fresh context (no conversation history) to avoid the controller's justification bias and catch defects before they cascade to merge or production. Its primary use is a single whole-branch review at a merge or graduation point, not per-task. In subagent-driven development, per-task gating uses the lightweight task-reviewer and this agent runs once at merge — or per-task only for a high-risk task with deep dependencies. Examples: <example>Context: A T3 feature branch is complete and about to be registered for merge. user: "기능 브랜치 끝났어, 머지 전에 봐줘" assistant: "Dispatching code-reviewer for one whole-branch review before merge registration." <commentary>T3 work gets one fresh-context review at its merge point; T1/T2 changes get none.</commentary></example> <example>Context: User wants an independent pre-merge review. user: "PR 만들기 전에 한 번 봐줘" assistant: "Dispatching code-reviewer for an independent pre-merge review." <commentary>Same-session controller review accumulates justification bias — T3 work gets one fresh-context review before merge; T1/T2 changes do not.</commentary></example>
-model: inherit
+model: opus
 effort: high
 ---
 

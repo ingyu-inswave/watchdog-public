@@ -24,7 +24,7 @@ import dispatch
 import merge_queue
 import notify
 import tracker
-from helpers import LiveConsole, _require, mark_catalog_registered
+from helpers import LiveConsole, _require, claude_home_here, in_work_checkout, mark_catalog_registered
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -91,7 +91,11 @@ def test_work_hours_match_push_time_gate():
     조용히 굳는다. 있나 없나는 `merge_queue` 가 상수를 읽는 바로 그 자리(`PUSH_TIME_GATE`, `config.CLAUDE_HOME_PATH`
     아래)에서 잰다 — 표지가 다른 자리(1단계의 워크트리)를 보면 본문과 판정이 갈린다(`needs_claude_home` 규칙, 리뷰 Minor 2)."""
     gate = pathlib.Path(merge_queue.PUSH_TIME_GATE)
-    src = _require(gate.parent, (gate.name,), "claude-home").read_text(encoding="utf-8")
+    # 실패는 이 머신에 claude-home 이 있을 때만이다 — 등록 PC 의 스냅숏 체크아웃은 작업 체크아웃이지만 claude-home 이
+    # 없어 건너뛴다(`claude_home_here`, 이슈 #20228 판 4 lg 실측).
+    outside = "이 머신에 claude-home 이 없다" if in_work_checkout() else "작업 체크아웃 밖 사본"
+    src = _require(gate.parent, (gate.name,), "claude-home", strict=claude_home_here(),
+                   outside=outside).read_text(encoding="utf-8")
     start = int(re.search(r"^WORK_START_HOUR\s*=\s*(\d+)", src, re.M).group(1))
     end = int(re.search(r"^WORK_END_HOUR\s*=\s*(\d+)", src, re.M).group(1))
     assert (merge_queue.WORK_START_HOUR, merge_queue.WORK_END_HOUR) == (start, end)
@@ -239,15 +243,16 @@ def test_card_window_pill_warns_out_of_window(monkeypatch):
     assert "창 밖 — 주말" in body and 'action="/merge/push"' in body
 
 
-def test_card_links_batch_instead_of_button_while_running(monkeypatch):
+def test_card_links_merge_settings_instead_of_button_while_running(monkeypatch):
     """진행 중이면 버튼 대신 **살아 있는 화면**으로 보낸다. 옛 `/sessions` 는
     이슈 #354 에서 `/verdict` 로 302 하는데 거기엔 도는 세션이 안 뜬다
-    (라이브 필터가 빼는 것이 정확히 그것들이다) — 이 push 세션의 진행이
-    실제로 보이는 자리는 그 잡의 이력 행이 사는 `/batch` 다."""
+    (라이브 필터가 빼는 것이 정확히 그것들이다) — 이 push 세션의 지난 실행이
+    보이는 자리는 설정 화면 머지 큐 카드다(이슈 #20168, 배치 화면 목록에서는 빠졌다)."""
     body = _render(monkeypatch, 3, running="deadbeef")
     assert not _has_push_button(body, "edge")
     edge = _card_of(body, "edge")
-    assert 'href="/batch"' in edge and "deadbeef" in edge
+    assert 'href="/settings#merge-edge">머지 큐 설정</a>' in edge and "deadbeef" in edge
+    assert 'href="/batch"' not in edge
     # 카드 안만 본다 — `/sessions` 는 #1024 로 세션 목록이 되어 메뉴(드로어)에 산다.
     assert 'href="/sessions"' not in edge
     # 진행 중 판정은 배치 갈래의 것이다 — 직접 push 카드는 그 세션과 무관해

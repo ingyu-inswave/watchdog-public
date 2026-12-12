@@ -1,8 +1,8 @@
 """마감으로 닫힌 질문 카드가 남는 자리(이슈 #2391).
 
-지키는 것: 마감 deny 로 닫힌 카드도 「지금」·흐름·이슈 목록 판정(`transcript.block`)에서 질문 카드이고 물음 첫 줄을
+지키는 것: 마감 deny 로 닫힌 카드도 흐름·이슈 목록 판정(`transcript.block`)에서 질문 카드이고 물음 첫 줄을
 그대로 낸다 · 사람 글(대화 답·관제소 글)이나 다음 도구가 오면 내려간다 · 다른 거절(마감 글 아닌 is_error)은 카드가 아니다 ·
-훅의 마감 글은 한국어 첫 줄 + 「지금」이 알아보는 표지로 시작하고 세션에게 물음을 다시 적으라고 한다 ·
+훅의 마감 글은 한국어 첫 줄 + 흐름이 알아보는 표지로 시작하고 세션에게 물음을 다시 적으라고 한다 ·
 `/decisions` 머리 줄은 답을 기다리는 카드만(답한 것·터미널 닫힘·꺼진 세션·사람 글이 온 것은 뺀다) 그 이슈 대화로 잇는다.
 시각은 모두 지금 기준 상대값이다(절대 날짜 금지).
 """
@@ -74,6 +74,13 @@ def test_late_card_goes_down_when_a_console_message_is_queued():
     assert transcript.late_card(_late_rows() + [td.queued("<task-notification>x", kind="task")]) is not None
 
 
+def test_late_card_stays_when_a_stop_hook_sends_the_turn_back():
+    """멈춤 훅이 되돌린 글은 user 행이지만 사람 답이 아니다(이슈 #20153, 12-03 기록의 행 꼴)."""
+    back = dict(td.user("Stop hook feedback:\n다시 적어라", ts="2026-09-30T02:28:00.000Z"), isMeta=True, rowSource="hook", hookText=True)
+    rows = _late_rows() + [back, td.answer("카드가 이미 서 있습니다.", ts="2026-09-30T02:29:00.000Z")]
+    assert transcript.late_card(rows) is not None and _block(rows) == "card"
+
+
 def test_late_card_goes_down_when_the_session_moves_on():
     rows = _late_rows() + [td.tool_use("Bash", tid="toolu_b", ts="2026-09-30T03:00:00.000Z")]
     assert transcript.late_card(rows) is None and transcript.card_question(rows) == ""
@@ -99,7 +106,7 @@ def test_open_card_still_reads_as_before():
 def test_deadline_message_speaks_to_the_person_first_and_asks_to_restate():
     msg = _hook().CARD_DEADLINE_MSG
     first = msg.splitlines()[0]
-    assert first.startswith(transcript.CARD_DEADLINE_MARKS[0])        # 「지금」이 알아보는 표지
+    assert first.startswith(transcript.CARD_DEADLINE_MARKS[0])        # 흐름이 알아보는 표지
     assert "대화" in first and "답하면" in first                        # 사람 몫 — 어디서 답하나
     assert "restate the question" in msg and "next message" in msg     # 세션 몫 — 물음을 다시 적고 기다린다
 

@@ -31,9 +31,9 @@ PIECES = {}     # 이름 → fn — 콘솔은 load_all, 배치는 load_headless(
 # 지연 적재 깃발 — `issue_chat` 이 조각을 못 찾았을 때 한 번만 `load_headless(("pieces",))` 를 부른다.
 _LAZY_LOADED = False
 _MARK = re.compile(r"\{notify_cmd\|(alert|link=[^|}]*|)\|([^}]*)\}")
-# 기계 자리표시 셋 — 콘솔은 남기고 실행기가 실행 직전에 채운다(이슈 #1153).
-MACHINE = ("wd_bin", "wd_dir", "wd_ctx")
-_MACHINE_RE = re.compile(r"(?<!\{)\{(wd_bin|wd_dir|wd_ctx)\}(?!\})")
+# 기계 자리표시 — 콘솔은 남기고 실행기가 실행 직전에 채운다(이슈 #1153). `wd_home` 은 상태 뿌리(이슈 #20204).
+MACHINE = ("wd_bin", "wd_dir", "wd_ctx", "wd_home")
+_MACHINE_RE = re.compile(r"(?<!\{)\{(" + "|".join(MACHINE) + r")\}(?!\})")
 _ESCAPED_RE = re.compile(r"\{\{(wd_\w+)\}\}")
 _LEFT_RE = re.compile(r"(?<!\{)\{wd_\w+\}(?!\})")
 # 사람 글 속 `{wd_…}`(앞뒤 중괄호 겹 수와 상관없이) — `protect` 가 한 겹씩 더 감싼다.
@@ -109,9 +109,9 @@ def issue_chat(iid):
 
 def paths():
     """위치 자리표시자의 값 — `{wd_bin}` 은 `CLI_BIN`, `{wd_dir}` 은 `DEPLOY_DIR`(없으면 `WD_DIR`),
-    `{wd_ctx}` 는 `CTX_CMD`."""
+    `{wd_ctx}` 는 `CTX_CMD`, `{wd_home}` 은 상태 뿌리(`WATCHDOG_HOME`, 이슈 #20204)."""
     return {"wd_bin": config.CLI_BIN, "wd_dir": config.DEPLOY_DIR or config.WD_DIR,
-            "wd_ctx": config.CTX_CMD}
+            "wd_ctx": config.CTX_CMD, "wd_home": config.wdhome.path()}
 
 
 def fill(text):

@@ -330,18 +330,6 @@ def test_busy_now_line_names_the_tool_and_hands_start_times(conn, tmp_path, monk
     assert 'data-act="stop"' in mid and "멈추는 중" not in mid       # 판 2 — 표식 없는 작업 중은 [멈춤] 하나(Task 9a)
 
 
-def test_background_subagent_line_sits_under_the_now_line_even_when_idle(conn, tmp_path, monkeypatch):
-    iid = sd.issue_with_session(conn)
-    path = sd.rows_file(tmp_path, monkeypatch, [td.answer("x")])
-    td.subagent(path.parent, sd.SID, "a1", [td.tool_use("Bash", "s1", {"command": "pytest -q"}, ts=T(4))], desc="리뷰")
-    td.subagent(path.parent, sd.SID, "a2", [td.answer("생각")], desc="조사")
-    html = _frag(conn, iid, [td.answer("x")], tmp_path, monkeypatch, status="idle")
-    mid = _mid(html)
-    assert mid.index("쉬는 중") < mid.index("배경 서브에이전트 2개 · ")
-    assert ("리뷰 › Bash pytest -q" in H.unescape(mid)) or ("조사 › 생각하는 중" in H.unescape(mid))
-    assert "리뷰" in mid and "조사" in mid                                   # 툴팁에 모든 설명
-
-
 def test_mid_fingerprint_does_not_move_with_the_clock(conn, tmp_path, monkeypatch):
     """R20 — 1초마다 바뀌는 숫자는 JS 가 센다. 서버는 초 칸(`data-tk`)을 빈 채로 보내므로 `now` 만 다른 두 그리기의
     `.sc-mid` 지문이 같다 — 지문이 시각을 따라 움직이면 패널이 그릴 때마다 붙박이를 갈아 카드 안 스크롤 등을 잃는다."""
@@ -421,20 +409,18 @@ def test_perm_url_refuses_protocol_relative(conn, tmp_path, monkeypatch):
     assert "권한 요청 · Bash" in html and "evil" not in html and "승인 화면</a>" not in html
 
 
-def test_sub_line_is_keyed_apart_from_the_mid(conn, tmp_path, monkeypatch):
-    """서브에이전트 줄은 `.sc-mid` 지문 밖이다 — 열쇠 `sub` 로 따로 서고, `.sc-mid` 안에는 그 글이 없다. 서브에이전트가 없어도
-    빈 열쇠 줄이 서서 JS 가 자리를 비운다."""
+def test_sub_line_is_keyed_apart_from_the_mid_and_says_nothing_about_subagents(conn, tmp_path, monkeypatch):
+    """statusline 값 줄 자리는 `.sc-mid` 지문 밖에 열쇠 `sub` 로 따로 선다. 도는 하위 작업은 이 줄도 지금 줄도 말하지 않는다 — 뿌리의
+    신호로 화면이 그린다(이슈 #20124). 하위 작업이 생겨도 두 지문은 그대로다."""
     iid = sd.issue_with_session(conn)
     path = sd.rows_file(tmp_path, monkeypatch, [td.answer("x")])
     empty = _frag(conn, iid, [td.answer("x")], tmp_path, monkeypatch, status="idle")
-    assert 'class="sc-subx" data-k="sub"' in empty and "배경 서브에이전트" not in empty
     td.subagent(path.parent, sd.SID, "a1", [td.tool_use("Bash", "s1", {"command": "pytest -q"}, ts=T(4))], desc="리뷰")
     html = _frag(conn, iid, [td.answer("x")], tmp_path, monkeypatch, status="idle")
-    at = html.index('class="sc-subx"')
-    mid, sub = html[html.index('class="sc-mid"'):at], html[at:]
-    assert 'class="sc-subx" data-k="sub"' in html and html.index('data-k="mid"') < at
-    assert "배경 서브에이전트" not in mid and "배경 서브에이전트 1개" in sub
-    assert sub.endswith("</div></div>")                                   # 조각의 맨 끝, `{mid}{sub}` 차례
+    at = html.index('class="sc-subx" data-k="sub"')
+    assert html.index('data-k="mid"') < at and html[at:] == empty[empty.index('class="sc-subx" data-k="sub"'):]
+    assert _mid(html) == _mid(empty) and "서브에이전트" not in html and "리뷰" not in html
+    assert html.endswith("</div></div>")                                  # 조각의 맨 끝, `{mid}{sub}` 차례
 
 
 def test_stamp_moves_when_a_late_answer_claims_the_row_in_the_same_second(conn, tmp_path, monkeypatch):

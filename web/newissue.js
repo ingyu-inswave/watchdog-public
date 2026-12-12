@@ -145,9 +145,11 @@
     if (on && W.location.hash !== '#new') W.history.replaceState(null, '', bare + '#new');
     if (!on && W.location.hash === '#new') W.history.replaceState(null, '', bare);
   }
+  var opener = null;            /* 판을 연 자리 — 닫으면 그리로 포커스를 돌린다(이슈 #20292 닫은 뒤 포커스) */
   function open(){
     var fab = doc.getElementById('fabtog'); if (fab) fab.checked = false;
     if (!opened) {
+      opener = doc.activeElement;
       opened = true; F.classList.add('on'); root.classList.add('ni-open');
       var d = preset || !T.value ? ss(KD) : ''; if (d) T.value = d;
       draw();
@@ -163,7 +165,12 @@
     }
     opened = false; F.classList.remove('on'); root.classList.remove('ni-open'); setHash(false);
     if (mode === 'lfail' || mode === 'net') { mode = 'edit'; say(''); drawSteps(null); draw(); }
-    var b = doc.querySelector('[data-wd-new]'); if (b && b.offsetParent) try { b.focus(); } catch (e) {}
+    /* 대신 갈 자리 — 보이는 「새 이슈」 단추(데스크톱 도구줄). 폰은 그것이 숨고 FAB 메뉴 단추도 닫히면 숨으니 FAB 본체로 */
+    var seen = function(sel){ return [].filter.call(doc.querySelectorAll(sel), function(x){
+      return x.getClientRects().length && getComputedStyle(x).visibility !== 'hidden'; })[0] || null; };
+    var fb = seen('[data-wd-new]') || seen('label.fabmain');
+    if (W._kb0) W._kb0.giveBack(F, opener, fb); else if (fb) try { fb.focus(); } catch (e) {}
+    opener = null;
   }
   function clearDraft(){
     files.forEach(function(x){ if (x.url) try { URL.revokeObjectURL(x.url); } catch (e) {} });
@@ -386,20 +393,34 @@
     e.preventDefault(); open();
   });
   doc.addEventListener('keydown', function(e){
-    if (opened && e.key === 'Escape' && (e.target === doc.body || !e.target)) close();
+    /* 겹친 층 Esc(이슈 #20292) — 앞 층이 받았으면 비키고, 받으면 막아 키 층이 비키게 한다 */
+    if (opened && e.key === 'Escape' && (e.target === doc.body || !e.target)
+        && (W._kb0 ? W._kb0.takeEsc(e) : !e.defaultPrevented && (e.preventDefault(), true))) close();
   });
   W.addEventListener('hashchange', function(){ if (W.location.hash === '#new') open(); });
 
   /* 저장소를 바꾸면 접이 머리를 그 저장소의 띄우기 줄(`template`, `repo_pick.fold`)로 갈아 끼운다 — `web/inbox.js` 와 같은 꼴. 새로 고치면
      브라우저가 고른 행을 되살린 뒤(`pageshow`) 다시 정한다 */
   var rf = F.querySelector('.rk-fold');
+  /* 팀 안내 줄(`[data-ni-team]` — 접이 밖, 팀 이슈가 되는 줄의 키들)은 그 줄이 골라졌을 때만 보인다(이슈 #20179 판 5 작업 5) */
+  var tn = F.querySelector('[data-ni-team]');
   function repoLine(){
     var on = rf.querySelector('input[name=repo]:checked:not(:disabled)'); if (!on) return;
+    if (tn) tn.hidden = (' ' + tn.getAttribute('data-ni-team') + ' ').indexOf(' ' + on.value + ' ') < 0;
     Array.prototype.forEach.call(rf.querySelectorAll('template[data-ib-line]'), function(t){
       if (t.getAttribute('data-ib-line') === on.value) rf.querySelector('summary').replaceChildren(t.content.cloneNode(true));
     });
   }
   if (rf) { rf.addEventListener('change', repoLine); W.addEventListener('pageshow', function(){ setTimeout(repoLine, 0); }); }
+  /* 보는 저장소를 이 화면에서 바꾸면(`wd:scope`, web/scope.js) 닫혀 있는 판의 저장소 줄도 그 범위로 다시 고른다 — 서버 `scope_pick` 과 같은
+     규칙: 저장소·「저장소 없음」은 그 줄(잠긴 줄이면 「안 정함」), 「전체」·「안 정함」은 「안 정함」 줄. 열린 판은 사람이 고르는 중이라 두지 않는다 */
+  if (rf) doc.addEventListener('wd:scope', function(e){
+    if (opened) return;
+    var w = (e.detail && e.detail.word) || '', key = (w === 'all' || w === 'undecided') ? '' : w;
+    var to = key && rf.querySelector('input[name=repo][value="' + key.replace(/"/g, '') + '"]:not(:disabled)');
+    to = to || rf.querySelector('input[name=repo][value=""]');
+    if (to) { to.checked = true; repoLine(); }
+  });
 
   W.WdNewIssue = {open: open, close: close, isOpen: function(){ return opened; }};
 
@@ -415,5 +436,21 @@
       setTimeout(function(){ if (el.parentNode) el.parentNode.removeChild(el); }, 4000);
     } catch (e) {}
   }
-  if (preset || W.location.hash === '#new') open(); else draw();
+  /* 문서를 읽는 중에 열면 글 칸이 포커스를 잃는다(이슈 #20136) — 브라우저가 읽기를 마치며 주소 조각 `#new` 로 가는데, 폼은 포커스를 못 받아
+     그때 포커스가 있던 칸을 푼다. 사람이 누르지 않았는데 풀린 칸에 한 번 돌려준다. 그 사이 사람이 다른 칸으로 옮겼으면 그 칸이 돌려받고,
+     빈 자리를 눌러 푼 것은 그대로 둔다. */
+  function keepFocus(){
+    var hand = false;
+    /* 누름이 포커스를 옮기는 것은 mousedown 바로 뒤다(터치 탭도 같고, 터치 스크롤에는 안 온다) */
+    function down(){ hand = true; setTimeout(function(){ hand = false; }, 0); }
+    function out(e){
+      if (hand || e.relatedTarget || !opened || doc.activeElement !== doc.body) return;      /* 창을 떠난 것이면 activeElement 가 그대로다 */
+      stop(); try { e.target.focus({preventScroll: true}); } catch (er) {}      /* 미루지 않는다 — 풀린 사이에 친 글자가 사라진다 */
+    }
+    function stop(){ doc.removeEventListener('mousedown', down, true); doc.removeEventListener('focusout', out); }
+    doc.addEventListener('mousedown', down, true); doc.addEventListener('focusout', out);
+    /* 조각 이동은 load 바로 앞이나 그다음 그리기에 온다 — 두 번 그린 뒤 듣기를 끝낸다 */
+    W.addEventListener('load', function(){ W.requestAnimationFrame(function(){ W.requestAnimationFrame(function(){ setTimeout(stop, 0); }); }); });
+  }
+  if (preset || W.location.hash === '#new') { if (doc.readyState !== 'complete') keepFocus(); open(); } else draw();
 })();

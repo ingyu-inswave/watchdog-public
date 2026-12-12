@@ -149,6 +149,16 @@ def _registered(registry, sid):
         return None
 
 
+def _sched_failed(db, chat_id):
+    """줄 서 있다 실패한 글이 예약 발송이면(`via='sched'`) 실패 알림 한 통(#20289 — 예약 발송은 실패만 알린다).
+    `chatsched` 가 이 모듈을 import 하므로 늦은 import. 알림 실패가 깨우기 일을 막지 않는다."""
+    try:
+        import chatsched
+        chatsched.notify_if_sched_failed(db, chat_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _forward(db, sid, items, lookup, post):
     """받아 둔 글을 id 차례로 소켓에 넘긴다. `held → sent` 가 1행일 때만 보낸다(거두기가 먼저 쳤으면 0행 — 안 보낸다)."""
     for cid, body in sorted(items, key=lambda x: x[0]):
@@ -160,8 +170,9 @@ def _forward(db, sid, items, lookup, post):
                 raise peersock.PeerError("레지스트리에 그 세션이 없다")
             post(row["sock"], body)
         except Exception as e:  # noqa: BLE001 — 한 글의 실패를 행에 남기고 다음 글로 간다
-            tracker.set_session_chat_state(db, cid, "failed", reason=f"{sessionchat.SOCKET_FAIL}: {e}",
-                                           only_from="sent")
+            if tracker.set_session_chat_state(db, cid, "failed", reason=f"{sessionchat.SOCKET_FAIL}: {e}",
+                                              only_from="sent") == 1:
+                _sched_failed(db, cid)
 
 
 def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, connect,
@@ -240,7 +251,8 @@ def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, c
             sessionchat._release_wake(sid, got and fail != WHY_GONE)
             for held_id, _body in left:
                 if fail and db is not None:
-                    tracker.set_session_chat_state(db, held_id, "failed", reason=fail, only_from="held")
+                    if tracker.set_session_chat_state(db, held_id, "failed", reason=fail, only_from="held") == 1:
+                        _sched_failed(db, held_id)
         finally:
             if db is not None:
                 db.close()

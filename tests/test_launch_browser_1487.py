@@ -71,7 +71,7 @@ def test_detail_page_loads_launch_js_and_draws_the_toast(conn, alive):
 
 def test_shell_css_tokens_and_new_line_rules():
     css = ROOT_CSS
-    root = css[css.index(":root{"):css.index("@media (prefers-color-scheme:dark)")]
+    root = css[css.index(":root{"):css.index(":root[data-scheme=dark]{")]
     assert "--t-med:300ms;" in root
     assert "--ease-std:cubic-bezier(0.2,0,0,1);" in root and "--ease-in:cubic-bezier(0.05,0.7,0.1,1);" in root
     # 접이를 펴면 머리 줄 띄우기 단추가 물러나고 옵션 줄 글이 바뀐다 — 머리 카드는 `.id-head` 다
@@ -225,7 +225,7 @@ function stopForm(fold){
 
 
 def _launch(body, *, q="{}", hash_="", still=False):
-    return _node(_HARNESS + _stop_form() + "var q = " + q + "; W.doc = mkdoc(q);\nrun(" + json.dumps(ui.LAUNCH_JS)
+    return _node(_HARNESS + _stop_form() + "var q = " + q + "; W.doc = mkdoc(q);\nrun(" + json.dumps(ui.FEEL_JS + "\n" + ui.LAUNCH_JS)
                  + ", W.doc, {hash: " + json.dumps(hash_) + ", still: " + ("true" if still else "false") + "});\n"
                  + body)
 
@@ -437,3 +437,11 @@ new Function('location', 'history', %s)(location, {replaceState: function(a, b, 
 console.log(JSON.stringify(got));
 """ % (json.dumps(href), json.dumps(ui.TOAST_URL_JS)))
     assert out == expect
+
+
+def test_feel_values_come_from_the_shared_module():
+    """토스트 4초·누를 때 진동은 공용 손맛 모듈 `esqFeel.K`(`note`·`buzz`) 한 곳이다(이슈 #20186) — 머리에 따로 안 둔다.
+    동작(진동 [10]·토스트 4000ms)은 위 시험이 페이지처럼 `feel.js` 를 먼저 실은 채 잰다."""
+    js = ui.LAUNCH_JS
+    assert "K().note" in js and "window.esqFeel.buzz(" in js
+    assert "BUZZ_MS" not in js and "TOAST_MS" not in js and "vibrate" not in js

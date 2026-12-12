@@ -412,7 +412,7 @@ def test_relay_guard_relay_roundtrip_personal(conn, monkeypatch, capsys, tmp_pat
     assert [w["payload"] for w in _work(conn, "stop")] == [{"bg_id": OLD, "if_alive": NEW}]
 
 
-# ── 6. relay.main — 개인은 띄우고 기록, 팀은 콘솔이 넣는다 ─────────────────────────
+# ── 6. relay.main — 허가 뒤 이 머신에서 띄우고 관제소에 기록한다 ─────────────────────────
 
 class _Done:
     def __init__(self, rc, out="", err=""):
@@ -495,54 +495,36 @@ def test_main_personal_record_failure_does_not_claim_a_stop(monkeypatch, tmp_pat
     assert stop and "예약 못 함" in stop[0] and "손으로 닫아라" in stop[0], out
 
 
-def test_main_team_hands_the_launch_to_the_console(monkeypatch, tmp_path, capsys):
+def test_main_hand_named_session_takes_the_console_name(monkeypatch, tmp_path, capsys):
+    """이슈 #1994 — 손 이름 세션(`판 2`)이 주 이슈에 묶였으면 관제소가 지은 이름(relay-facts `next_name`)으로 띄운다."""
     relay = _load_relay()
-    calls = []
-    monkeypatch.setattr(relay, "launch", lambda *a, **k: pytest.fail("팀 모드는 이 머신에서 띄우지 않는다"))
-    monkeypatch.setattr(relay, "schedule_stop", lambda *a, **k: pytest.fail("팀 모드는 콘솔이 정지를 넣는다"))
-    answer = (0, "발사    queued #9 — x\n원장    y\n승계    z\n잠금    w\n정지    v\n")
-    rc, out, err = _main(relay, monkeypatch, tmp_path, capsys,
-                         _guard(calls, {"ok": True, "msg": "ok", "issues": [7, 8], "team": True}, answer),
-                         extra=("--model", "opus", "--effort", "high"))
-    assert rc == 0, err
-    rel = calls[1]
-    assert rel[:3] == ["/bin/relay-guard-stub", "relay", "7"]
-    assert "--new-id8" not in rel and rel[rel.index("--cwd") + 1] == str(tmp_path)
-    assert rel[rel.index("--name") + 1] == "판 3"
-    assert (rel[rel.index("--model") + 1], rel[rel.index("--effort") + 1]) == ("opus", "high")
-    assert "3세대" in calls[2]                                   # 프롬프트 파일의 글
-    assert not os.path.exists(rel[rel.index("--prompt-file") + 1])   # 다 쓰면 지운다
-    assert "발사    queued #9 — x" in out.splitlines()
-
-
-def test_main_team_hands_the_console_name_for_a_hand_named_session(monkeypatch, tmp_path, capsys):
-    """이슈 #1994 — 손 이름 세션(`판 2`)이 주 이슈에 묶였으면 관제소가 지은 이름(relay-facts `next_name`)으로 넣는다."""
-    relay = _load_relay()
-    calls, asked = [], []
-    monkeypatch.setattr(relay, "launch", lambda *a, **k: pytest.fail("팀 모드는 이 머신에서 띄우지 않는다"))
-    monkeypatch.setattr(relay, "schedule_stop", lambda *a, **k: pytest.fail("팀 모드는 콘솔이 정지를 넣는다"))
-    answer = (0, "발사    queued #9 — x\n원장    y\n승계    z\n잠금    w\n정지    v\n")
+    launched, calls, asked = [], [], []
+    monkeypatch.setattr(relay, "launch", lambda argv, cwd: launched.append(argv) or (0, "", NEW))
+    monkeypatch.setattr(relay, "schedule_stop", lambda *a, **k: pytest.fail("로컬 setsid 정지는 관제소가 없을 때만"))
     facts = (0, json.dumps({"title": "구현", "pos": None, "root": 7, "next_name": "#7 4회 구현", "pan": None},
                            ensure_ascii=False))
     rc, out, err = _main(relay, monkeypatch, tmp_path, capsys,
-                         _guard(calls, {"ok": True, "msg": "ok", "issues": [7, 8], "team": True}, answer,
+                         _guard(calls, {"ok": True, "msg": "ok", "issues": [7, 8], "team": False},
                                 facts=facts, asked_facts=asked))
     assert rc == 0, err
     assert asked == ["7"]
-    rel = calls[1]
-    assert rel[:3] == ["/bin/relay-guard-stub", "relay", "7"]
-    assert rel[rel.index("--name") + 1] == "#7 4회 구현"
+    assert len(launched) == 1 and launched[0][launched[0].index("--name") + 1] == "#7 4회 구현"
+    assert calls[1][:3] == ["/bin/relay-guard-stub", "relay", "7"]
     assert "새 세션  「판 3」" in out and "이름    「#7 4회 구현」 — 관제소가 #7 이름으로 지었다" in out.splitlines()
 
 
-def test_main_team_refusal_launches_nothing(monkeypatch, tmp_path, capsys):
+def test_main_old_team_flag_in_the_permit_answer_still_launches_here(monkeypatch, tmp_path, capsys):
+    """이슈 #20291 — 팀 모드는 걷었다. 허가 답의 `team` 칸은 옛 호환으로 형식만 보고, true 여도 이 머신에서 띄운다."""
     relay = _load_relay()
-    calls = []
-    monkeypatch.setattr(relay, "launch", lambda *a, **k: pytest.fail("띄우면 안 된다"))
+    launched, calls = [], []
+    monkeypatch.setattr(relay, "launch", lambda argv, cwd: launched.append(argv) or (0, "", NEW))
+    monkeypatch.setattr(relay, "schedule_stop", lambda *a, **k: pytest.fail("로컬 setsid 정지는 관제소가 없을 때만"))
     rc, out, err = _main(relay, monkeypatch, tmp_path, capsys,
-                         _guard(calls, {"ok": True, "msg": "ok", "issues": [7], "team": True},
-                                (1, "refused: #7 산 세션\n")))
-    assert rc == 4 and "refused: #7 산 세션" in err
+                         _guard(calls, {"ok": True, "msg": "ok", "issues": [7], "team": True}))
+    assert rc == 0, err
+    assert len(launched) == 1
+    rel = calls[1]
+    assert rel[rel.index("--new-id8") + 1] == NEW and "--prompt-file" not in rel
 
 
 @pytest.mark.parametrize("answer", [

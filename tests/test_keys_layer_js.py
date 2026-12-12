@@ -33,7 +33,7 @@ def _run(body):
     if not node:
         pytest.skip("node 없음 — keys.js 순수 함수 검사를 건너뛴다")
     js = _STUB % (json.dumps(ui.KBDBASE_JS), json.dumps(ui.KEYS_JS)) + body
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)   # 키 표가 커서 -e 인자 한도(128KB)를 넘는다
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 
@@ -149,6 +149,18 @@ console.log(JSON.stringify([P.whenOk(''), P.whenOk('.x'), P.whenOk('.y'), P.when
     assert got == [True, True, False, False, False]
 
 
+def test_when_ok_desk_pane_selector():
+    """칸과 묶음 줄(#20156 설계 7절)의 `when` 은 낱말이 아니라 선택자다 — 셸이 받은 칸 문서(`<html data-wd-pane>`)에서만 참이고,
+    셸 없이 연 칸 주소·폰·브라우저 탭(속성 없음)에서는 거짓. 그래서 `keys.js` 를 안 고친다."""
+    got = _run("""
+var on = false;
+document.querySelector = function(s){ return s === 'html[data-wd-pane]' && on ? {} : null; };
+var a = P.whenOk('html[data-wd-pane]'); on = true; var b = P.whenOk('html[data-wd-pane]');
+console.log(JSON.stringify([a, b]));
+""")
+    assert got == [False, True]
+
+
 _TABLE = {
     "groups": ["어디서나", "결정"],
     "rows": [
@@ -233,7 +245,7 @@ def _run_off(parts, body):
     if not node:
         pytest.skip("node 없음 — 끔 키 검사를 건너뛴다")
     js = _DOC + "".join("(new Function('window', 'document', %s))(W, document);\n" % json.dumps(p) for p in parts) + body
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)   # 키 표가 커서 -e 인자 한도(128KB)를 넘는다
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 
@@ -334,7 +346,7 @@ def _run_keys(body):
     if not node:
         pytest.skip("node 없음 — 키 듣개 검사를 건너뛴다")
     js = _KEYDOC % (json.dumps(ui.KBDBASE_JS), json.dumps(ui.KEYS_JS)) + body
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)   # 키 표가 커서 -e 인자 한도(128KB)를 넘는다
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 
@@ -491,3 +503,151 @@ def test_s_does_nothing_without_a_shell(top):
     """폰과 브라우저 탭 — 키를 막지 않고 흘린다. `?` 겹침에도 줄이 안 선다."""
     assert _s(top, "var q = W._keyActs.pure; console.log(JSON.stringify([key('s'), tog, q.whenOk('bar')]));") == [False, 0, False]
     assert _s(_SHELL, "console.log(JSON.stringify(W._keyActs.pure.whenOk('bar')));") is True
+
+
+def test_g_letter_to_the_secretary_goes_through_its_press_rule():
+    """`g 9` 처럼 `/secretary` 로 가는 글자는 조수 누름 규칙(web/secretary.js `wdSec.claim`)이 받는다 — 받으면 주소로 안 간다.
+    다른 화면은 그대로 간다(`claim` 이 거절한다). 조수 스크립트가 없는 창도 그대로 간다."""
+    body = """links['9'] = {href: '/secretary', getAttribute: function(){ return null; }};
+var claimed = [];
+W.wdSec = {claim: function(h){ claimed.push(h); return h === '/secretary'; }};
+key('g'); key('9', {code: 'Digit9'}); var a = location.href;
+key('g'); key('s'); var b = location.href;
+delete W.wdSec; location.href = '/issues'; key('g'); key('9', {code: 'Digit9'});
+console.log(JSON.stringify([a, b, claimed, location.href]));"""
+    assert _s("null", body) == ["/issues", "/assist", ["/secretary", "/assist"], "/secretary"]
+
+
+_HIDE_TABLE = {
+    "groups": ["어디서나", "화면 꼴"],
+    "rows": [
+        {"k": ["p"], "or": [], "g": "어디서나", "d": "화면 보내기", "w": "", "at": ""},
+        {"k": ["s"], "or": [], "g": "그 밖", "d": "상태 표시줄", "w": "bar", "at": ""},
+        {"k": ["n"], "or": [], "g": "어디서나", "d": "새 이슈", "w": "", "at": ""},
+        {"k": ["p"], "or": [], "g": "화면 꼴", "d": "Push", "w": "#gb-root", "at": "Git 작업대", "h": ["p"]},
+    ],
+    "folds": [{"t": "코드 화면에서만",
+               "rows": [{"k": ["n"], "or": [], "g": "", "d": "찾은 줄", "w": ".code", "at": "", "h": ["n"]}]}],
+}
+
+
+def _hide_groups(q, present=()):
+    return _run("""
+W._WDKEYS = %s; var HAVE = %s;
+document.querySelector = function(s){ return HAVE.indexOf(s) >= 0 ? {} : null; };
+console.log(JSON.stringify(P.helpGroups(%s)));
+""" % (json.dumps(_HIDE_TABLE, ensure_ascii=False), json.dumps(list(present)), json.dumps(q)))
+
+
+def test_help_groups_drop_hidden_everywhere_rows():
+    """키 표 hides(이슈 #20292, 결정 20292.1) — 화면 줄이 가린 「어디서나」 글자의 줄은 그 화면 `?` 에서 빠진다. Git 작업대에서 `?` 를
+    누르면 「p 화면 보내기」 대신 「p Push」만 선다. 거르기로 찾아도 가려진 줄은 안 나온다. 접이 줄의 가림도 그 화면에서 먹는다."""
+    def ds(g):
+        return [r["d"] for x in g for r in x["rows"]]
+    assert "화면 보내기" in ds(_hide_groups(""))                       # 그 화면이 아니면 그대로
+    on = _hide_groups("", present=("#gb-root",))
+    assert "화면 보내기" not in ds(on) and "Push" in ds(on) and "새 이슈" in ds(on)
+    assert "화면 보내기" not in ds(_hide_groups("보내기", present=("#gb-root",)))
+    code = _hide_groups("", present=(".code",))
+    assert "새 이슈" not in ds(code) and "화면 보내기" in ds(code)
+
+
+# 겹친 층 Esc·닫은 뒤 포커스(이슈 #20292, docs/dev-standards.md 1절) — 열린 층이 부르는 `_kb0.takeEsc`·`_kb0.giveBack`.
+# 키 바탕만 대역 문서 위에 올리고 가짜 이벤트·가짜 요소로 잰다(DOM 없이). 짓는 쪽 그물은 tests/test_layer_esc.py.
+_KB0 = """
+var noop = function(){};
+var body = {tagName: 'BODY'};
+var document = {documentElement: {}, body: body, activeElement: body, addEventListener: noop,
+  querySelector: function(){ return null; }, querySelectorAll: function(){ return []; }};
+var W = {addEventListener: noop};
+globalThis.getComputedStyle = function(x){ return {visibility: x.hid ? 'hidden' : 'visible'}; };
+(new Function('window', 'document', %s))(W, document);
+var K = W._kb0;
+function ev(o){ var e = {key: 'Escape', defaultPrevented: false, preventDefault: function(){ this.defaultPrevented = true; }};
+  for (var k in o) e[k] = o[k]; return e; }
+function node(name, o){ var n = {name: name, isConnected: true, offsetParent: {}, kids: [],
+  getClientRects: function(){ return this.offsetParent ? [{}] : []; },
+  contains: function(x){ return x === this || this.kids.indexOf(x) >= 0; },
+  focus: function(){ document.activeElement = this; }};
+  for (var k in o) n[k] = o[k]; return n; }
+"""
+
+
+def _kb0(body):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — 겹친 층 Esc 검사를 건너뛴다")
+    js = _KB0 % json.dumps(ui.KBDBASE_JS) + body
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)   # 키 표가 커서 -e 인자 한도(128KB)를 넘는다
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_take_esc_one_layer_at_a_time():
+    """앞 층이 받은 Esc(defaultPrevented)는 비키고, 받으면 막아 다음 층이 비키게 한다. Esc 가 아니거나 한글 조합 중이면 안 받는다."""
+    got = _kb0("var a = ev({}), first = K.takeEsc(a), second = K.takeEsc(a);"
+               "console.log(JSON.stringify([first, a.defaultPrevented, second,"
+               " K.takeEsc(ev({key: 'Enter'})), K.takeEsc(ev({isComposing: true})), K.takeEsc(ev({keyCode: 229})),"
+               " K.takeEsc(ev({defaultPrevented: true}))]));")
+    assert got == [True, True, False, False, False, False, False]
+
+
+def test_give_back_returns_focus_to_opener():
+    """닫은 층 안이나 body 에 포커스가 떨어졌으면 연 자리로. 연 자리가 빠졌거나 안 보이면 대신 갈 자리로. 포커스가 이미 다른 데
+    있으면 손대지 않는다."""
+    got = _kb0("var layer = node('layer'), inner = node('inner'), op = node('opener'), fb = node('fallback'), other = node('other');"
+               "layer.kids.push(inner); var out = [];"
+               # body 에 떨어짐 → 연 자리
+               "document.activeElement = body; out.push(K.giveBack(layer, op, fb), document.activeElement.name);"
+               # 층 안에 남음 → 연 자리
+               "document.activeElement = inner; out.push(K.giveBack(layer, op, fb), document.activeElement.name);"
+               # 연 자리가 문서에서 빠짐 → 대신 갈 자리
+               "document.activeElement = body; op.isConnected = false; out.push(K.giveBack(layer, op, fb), document.activeElement.name);"
+               # 연 자리가 안 그려짐(상자 없음) → 대신 갈 자리
+               "document.activeElement = body; op.isConnected = true; op.offsetParent = null;"
+               " out.push(K.giveBack(layer, op, fb), document.activeElement.name);"
+               # 떠 있는 단추(position:fixed — offsetParent 는 null 이지만 상자가 있다) → 연 자리
+               "document.activeElement = body; op.getClientRects = function(){ return [{}]; };"
+               " out.push(K.giveBack(layer, op, fb), document.activeElement.name);"
+               # 포커스가 이미 층 밖 다른 자리 → 그대로
+               "op.offsetParent = {}; document.activeElement = other; out.push(K.giveBack(layer, op, fb), document.activeElement.name);"
+               # 갈 자리가 없다 → 그대로
+               "document.activeElement = body; out.push(K.giveBack(layer, null, null), document.activeElement === body);"
+               "console.log(JSON.stringify(out));")
+    assert got == [True, "opener", True, "opener", True, "fallback", True, "fallback", True, "opener", False, "other",
+                   False, True]
+
+
+def test_give_back_skips_hidden_and_reports_a_failed_focus():
+    """브라우저 확인(#20292 2회): 닫힌 FAB 메뉴의 단추는 상자가 있어도 visibility:hidden 이라 focus() 가 조용히 실패한다 —
+    연 자리든 대신 갈 자리든 숨었으면 건너뛰고, 옮겨지지 않았으면 false 다."""
+    got = _kb0("var layer = node('layer'), op = node('opener'), fb = node('fallback'), out = [];"
+               # 연 자리가 숨음 → 대신 갈 자리
+               "document.activeElement = body; op.hid = true; out.push(K.giveBack(layer, op, fb), document.activeElement.name);"
+               # 둘 다 숨음 → 그대로 body, false
+               "document.activeElement = body; fb.hid = true; out.push(K.giveBack(layer, op, fb), document.activeElement === body);"
+               # focus() 가 안 먹는 자리 → false
+               "document.activeElement = body; op.hid = false; op.focus = function(){}; out.push(K.giveBack(layer, op, fb),"
+               " document.activeElement === body);"
+               "console.log(JSON.stringify(out));")
+    assert got == [True, "fallback", False, True, False, True]
+
+
+def test_f_opens_the_talk_find_panel_when_no_filter_field_is_shown():
+    """이슈 #20301 판단 15 — `f` 는 보이는 거르기 칸이 있으면 그 칸이 먼저(`focusFind`), 없으면 대화 면의 찾기 판을 연다
+    (`#sessionchat` 의 `tkFind.open`). 대화 면이 아니면 아무 일 없다."""
+    r = _run_keys("""
+var opened = [], talk = {tkFind: {open: function(o){ opened.push(o); }}}, here = talk;
+document.getElementById = function(id){ return id === 'sessionchat' ? here : null; };
+var e1 = key('f', 'KeyF');
+var out = {first: [opened.slice(), e1.defaultPrevented]};
+here = null; opened = [];
+key('f', 'KeyF'); out.none = opened.length;
+var fld = {offsetParent: 1, getClientRects: function(){ return [1]; }, focus: function(){ out.focused = true; }, select: noop,
+           closest: function(){ return null; }, matches: function(){ return false; }};
+here = talk; document.querySelectorAll = function(s){ return s.indexOf('[data-wd-filter]') === 0 ? [fld] : []; };
+key('f', 'KeyF'); out.filter = [opened.length, !!out.focused];
+console.log(JSON.stringify(out));
+""")
+    assert r["first"] == [[None], True] and r["none"] == 0
+    assert r["filter"][1] is True and r["filter"][0] == 0

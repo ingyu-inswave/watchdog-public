@@ -13,7 +13,7 @@ Type=oneshot
 WorkingDirectory=@DEPLOY_DIR@
 Environment=WATCHDOG_RELAY_SSH=localhost
 # 알림 발송처와 개인 플러그인 경로는 사이트 설정(~/.watchdog/site.toml 의 [notify]·[plugins])에서 받는다(이슈 #1050·#1053).
-EnvironmentFile=-%h/.watchdog/jira-cred
+EnvironmentFile=-@WD_HOME@/jira-cred
 # console.service 와 **같은 env**(`WATCHDOG_RELAY_SSH`, jira-cred)를 준다 — 한쪽에만 설정하면
 # 두 front-door 가 다른 ssh 대상을 보게 된다(독립 리뷰 Minor).
 ExecStart=@DEPLOY_DIR@/batch.py

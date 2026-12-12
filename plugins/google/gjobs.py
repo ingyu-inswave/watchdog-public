@@ -7,8 +7,16 @@
 계약(시각·요일을 payload 에 적지 않는다, `seed` 는 처음 한 번만 심는다)과 `run` 이름의 계약은 `batch.py`
 의 `CATALOG`·`RUNNERS` 머리말이 정본이다(`mail_drafts.check` 는 관측·알림 전용 러너의 예외 쪽이다).
 """
+import config
 import draft_prune
 import mail_drafts
+
+
+def _self_repo():
+    """세션 잡 셋이 뜰 저장소(이슈 #20179) — 관제소 일이라 관제소 트리가 든 저장소다(`config.SELF_REPO[0]`). 못 찾으면 빈 글이고
+    `batch.session_repo` 가 「저장소 없음」(중립 작업 폴더)으로 읽는다. 등록 표를 읽어야 알아서 부를 때 푼다."""
+    return config.SELF_REPO[0]
+
 
 # ── 일일 브리핑 둘(이슈 #559) ───────────────────────────────────────────
 #
@@ -19,7 +27,7 @@ import mail_drafts
 # 잡이 둘이다). note 계약과 작성 규칙은 `briefing.py guide` 가 출력한다(이슈 #602).
 _DAY_OPEN_PAYLOAD = """
 평일 아침 «개시» 브리핑이다. 사실은 `collect` 가 코드로 재고, 이 세션은 그 사실을 읽고 판단을 `note.json` 에 쓴 뒤 발행한다.
-1. `python3 {wd_dir}/plugins/google/briefing.py collect --slot open --json` 을 돌린다. **경로는 배포본이다** — 세션은 `~/git/EdgeSquare` 에서 뜨지만 관제소 코드는 거기 없다. 종료코드 **3** 이면 접는 날(주말·공휴일)이라 아무것도 쓰지 않고 끝낸다. **1** 이면 stderr 의 오류를 그대로 보고하고 끝낸다. **0** 이면 stdout 의 JSON 이 facts 다.
+1. `python3 {wd_dir}/plugins/google/briefing.py collect --slot open --json` 을 돌린다. **경로는 배포본이다** — 세션은 관제소 저장소 체크아웃(못 찾으면 중립 작업 폴더)에서 뜨지만 그 자리의 코드는 배포된 것과 다를 수 있다. 종료코드 **3** 이면 접는 날(주말·공휴일)이라 아무것도 쓰지 않고 끝낸다. **1** 이면 stderr 의 오류를 그대로 보고하고 끝낸다. **0** 이면 stdout 의 JSON 이 facts 다.
 2. `python3 {wd_dir}/plugins/google/briefing.py guide --slot open` 을 돌려 나온 지침을 끝까지 읽는다. note 의 필드와 상한과 근거 규칙은 그 지침이 정본이다.
 3. 지침이 알려 준 자리에 `note.json` 을 쓴다.
 4. `python3 {wd_dir}/plugins/google/briefing.py publish --slot open` 을 돌린다. **`--no-notify` 를 붙이지 마라** — 사람에게 알리는 것이 이 잡의 목적이다.
@@ -27,7 +35,7 @@ _DAY_OPEN_PAYLOAD = """
 
 _DAY_CLOSE_PAYLOAD = """
 평일 저녁 «마감» 브리핑이다. 사실은 `collect` 가 코드로 재고, 이 세션은 그 사실을 읽고 판단을 `note.json` 에 쓴 뒤 발행한다.
-1. `python3 {wd_dir}/plugins/google/briefing.py collect --slot close --json` 을 돌린다. **경로는 배포본이다** — 세션은 `~/git/EdgeSquare` 에서 뜨지만 관제소 코드는 거기 없다. 종료코드 **3** 이면 접는 날(주말·공휴일)이라 아무것도 쓰지 않고 끝낸다. **1** 이면 stderr 의 오류를 그대로 보고하고 끝낸다. **0** 이면 stdout 의 JSON 이 facts 다.
+1. `python3 {wd_dir}/plugins/google/briefing.py collect --slot close --json` 을 돌린다. **경로는 배포본이다** — 세션은 관제소 저장소 체크아웃(못 찾으면 중립 작업 폴더)에서 뜨지만 그 자리의 코드는 배포된 것과 다를 수 있다. 종료코드 **3** 이면 접는 날(주말·공휴일)이라 아무것도 쓰지 않고 끝낸다. **1** 이면 stderr 의 오류를 그대로 보고하고 끝낸다. **0** 이면 stdout 의 JSON 이 facts 다.
 2. `python3 {wd_dir}/plugins/google/briefing.py guide --slot close` 을 돌려 나온 지침을 끝까지 읽는다. note 의 필드와 상한과 규칙은 그 지침이 정본이다.
 3. 지침이 알려 준 자리에 `note.json` 을 쓴다.
 4. `python3 {wd_dir}/plugins/google/briefing.py publish --slot close` 을 돌린다. **`--no-notify` 를 붙이지 마라** — 사람에게 알리는 것이 이 잡의 목적이다.
@@ -39,6 +47,7 @@ _ITEMS = {
         "name": "주간 업무 보고 작성",
         "action": "session",
         "seed": [("3", "08:30")],
+        "repo": _self_repo,
         "payload": (
             "/weekly-report\n\n"
             "이번 주 업무 보고서를 작성하라. 위 슬래시 커맨드(= `weekly-report` "
@@ -56,12 +65,14 @@ _ITEMS = {
         "name": "일일 브리핑 — 업무 개시",
         "action": "session",
         "seed": [("0,1,2,3,4", "08:10")],
+        "repo": _self_repo,
         "payload": _DAY_OPEN_PAYLOAD,
     },
     "day-close": {
         "name": "일일 브리핑 — 업무 마감",
         "action": "session",
         "seed": [("0,1,2,3,4", "18:10")],
+        "repo": _self_repo,
         "payload": _DAY_CLOSE_PAYLOAD,
     },
     # 사람 기억에 걸려 있던 트리거의 알림화(이슈 #363). **둘 다 `command`

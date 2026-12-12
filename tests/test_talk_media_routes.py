@@ -6,6 +6,7 @@ import base64
 import builtins
 import http.client
 import os
+import sys
 
 import pytest
 
@@ -16,7 +17,7 @@ import sessionchat_data as sd
 import talk_data as tk
 import tracker
 import transcript_data as td
-from helpers import LiveConsole
+from helpers import LiveConsole, ThisThreadStderr, this_thread_only
 
 PNG_B64 = base64.b64encode(sd.PNG).decode()
 JPEG_B64 = base64.b64encode(sd.JPEG).decode()
@@ -262,15 +263,20 @@ class _GoneWire:
 
 
 @pytest.mark.parametrize("exc", [BrokenPipeError(32, "Broken pipe"), ConnectionResetError(104, "reset")])
-def test_media_client_gone_mid_body_ends_quietly(env, monkeypatch, capsys, exc):
+def test_media_client_gone_mid_body_ends_quietly(env, monkeypatch, exc):
     """최종 리뷰 Minor 1 — 본문을 보내는 중 받는 쪽이 끊으면(브라우저가 `preload="metadata"` 뒤 `bytes=0-` 를 끊는다)
     `_do_get` 의 500 갈래로 가지 않는다: 감사 로그는 보낸 상태(206) 하나, `_send(500)` 덧쓰기 없음, traceback 없음,
-    연결은 닫는다. 소켓 없이 `do_GET` 을 태우고 쓰기 쪽만 끊긴 소켓으로 바꾼다."""
+    연결은 닫는다. 소켓 없이 `do_GET` 을 태우고 쓰기 쪽만 끊긴 소켓으로 바꾼다.
+
+    감사 로그 대역과 stderr 는 이 스레드 것만 센다 — 앞 시험(`LiveConsole`)의 처리 스레드가 부하로 늦게 `_log(…, 200)`
+    을 부르면 목록에 섞여 공개 발행이 빨갰다(이슈 #20081)."""
     conn = tracker.connect()
     iid = _issue(conn)
     fid = _attach(conn, iid, "big.webm", b"\x1a\x45\xdf\xa3" + os.urandom(300 * 1024))
     logged, sent = [], []
-    monkeypatch.setattr(console, "_log", lambda m, p, tok, code: logged.append(code))
+    monkeypatch.setattr(console, "_log", this_thread_only(lambda m, p, tok, code: logged.append(code)))
+    err_cap = ThisThreadStderr(sys.stderr)
+    monkeypatch.setattr(sys, "stderr", err_cap)
     h = console.Handler.__new__(console.Handler)
     h.headers = {"Range": "bytes=0-"}
     h.path = f"/issues/{iid}/file/{fid}/media"
@@ -280,7 +286,7 @@ def test_media_client_gone_mid_body_ends_quietly(env, monkeypatch, capsys, exc):
     h.wfile = _GoneWire(exc)
     h._send = lambda code, body: sent.append(code)
     h.do_GET()
-    err = capsys.readouterr().err
+    err = err_cap.text()
     assert len(h.wfile.writes) == 1 and h.wfile.writes[0].split(b"\r\n", 1)[0].endswith(b" 206 Partial Content")
     assert logged == [206] and sent == [] and h.close_connection is True
     assert "Traceback" not in err, err

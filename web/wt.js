@@ -42,6 +42,7 @@
      렌더 카드에는 `.code` 가 없어(mdrender.md_html 은 `<pre><code>` 만 낸다) `.wtcode
      .code` 로 좁히면 그 화면에서 선택이 하나도 안 지켜졌다(리뷰 I4). */
   function wtBusy(){
+    if(window.wdFresh&&window.wdFresh.leaving&&window.wdFresh.leaving())return true;   // 떠나는 중에 다시 열면 그 이동이 취소된다(이슈 #20132)
     var card=document.querySelector('.wtcode'),sel=window.getSelection();
     if(card&&sel&&!sel.isCollapsed&&sel.rangeCount&&card.contains(sel.getRangeAt(0).commonAncestorContainer))return true;
     if(document.querySelector('.wtcode .diff-frag'))return true;

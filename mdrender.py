@@ -28,6 +28,12 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
 _MD_COMMENT_LINE_RE = re.compile(r"^<!--(?:(?!-->).)*-->$")
 
 
+def is_marker_line(line):
+    """줄 전체가 HTML 주석(기계용 구획 표지 `<!-- 합격선:시작 -->` 등)인가 — 본문 그림(`render`)이 안 그리는 줄. 앞뒤 빈칸은 본다.
+    다른 곳(「내가 할 일」 메모, `mine._memo_lines`)이 같은 줄을 거를 때 정규식을 베끼지 않고 이것을 부른다."""
+    return bool(_MD_COMMENT_LINE_RE.match((line or "").strip()))
+
+
 def _md_inline(escaped, email=False, local=False):
     escaped = _MD_CODE_RE.sub(r"<code>\1</code>", escaped)
     escaped = _MD_BOLD_RE.sub(r"<b>\1</b>", escaped)

@@ -1,6 +1,6 @@
 """세션이 보여 줄 것의 등록부 — `show` 표와 허용 자리 검사(이슈 #20059 판 2, 설계 4.2).
 
-`watchdog show <폴더 | HTML 파일 | 주소>` 가 여기서 열쇠를 받고, 콘솔의 `/show/<열쇠>/` 가 열쇠로 대상을 찾는다.
+`watchdog show <폴더 | HTML·md 파일 | 주소>` 가 여기서 열쇠를 받고, 콘솔의 `/show/<열쇠>/` 가 열쇠로 대상을 찾는다.
 이 모듈이 **어떤 폴더·파일을 관제소 주소로 내놓아도 되는가**의 경계다.
 
 허용 자리는 넷이다 — (가) 등록된 저장소와 그 워크트리 아래, (나) 잡 작업 폴더 `JOBS_ROOT/<잡>/<하위>`(끝난 잡이
@@ -36,15 +36,16 @@ import fileview
 import relayproto
 import teamapi
 import tracker
+import wdhome
 
 JOBS_ROOT = os.path.expanduser("~/.claude/jobs")
 JOBS_ARCHIVE_ROOT = os.path.expanduser("~/.claude/jobs-archive")
 # `diff-report/proof.py` 의 PROOF_ROOT 와 같은 값이다(같은 환경변수가 앞선다).
 PROOF_ROOT = os.environ.get("SESSION_PROOF_ROOT") or os.path.join(os.path.expanduser("~"), ".cache", "session-proof")
-SERVED_ROOT = os.path.expanduser("~/.watchdog/diff-report/served")
+SERVED_ROOT = wdhome.path("diff-report", "served")
 PURGE_DAYS = 30
 KEY_RE = re.compile(r"[0-9a-f]{32}")
-FILE_EXTS = (".html", ".htm")
+FILE_EXTS = (".html", ".htm", ".md", ".markdown")       # md 는 `showroute` 가 렌더해 낸다(이슈 #20180)
 TOUCH_GAP_SEC = 60
 SHARE_PATH_MAX = 300        # 포털이 받는 첫 경로의 길이 — `server/share.py` 의 PATH_MAX 와 같은 값(서버 모듈을 싣지 않는다)
 SHARE_NAME_MAX = 40
@@ -139,12 +140,12 @@ def check_folder(path):
 
 
 def check_file(path):
-    """보여 줄 HTML 파일 → 실제 경로. 허용 뿌리 바로 아래 파일도 받는다. 확장자는 `.html`·`.htm` 만."""
+    """보여 줄 HTML·md 파일 → 실제 경로. 허용 뿌리 바로 아래 파일도 받는다. 확장자는 `FILE_EXTS` 만."""
     real, _area, trail = _walk(path)
     if not trail or not stat.S_ISREG(os.lstat(real).st_mode):
         raise Refused(f"파일이 아니다: {path}")
     if not real.lower().endswith(FILE_EXTS):
-        raise Refused(f"HTML 파일(.html·.htm)만 받는다: {path}")
+        raise Refused(f"HTML·md 파일(.html·.htm·.md·.markdown)만 받는다: {path}")
     return real
 
 
@@ -758,7 +759,7 @@ def handle_api(action, form, session):
         port = urllib.parse.urlsplit(row["target"]).port if row["kind"] == "port" else None
         if port and loopback_only(port):
             warn.append(f"{port} 가 루프백(127.0.0.1·::1)에만 듣는다 — 사내 링크를 다른 기기(VPN 폰·다른 PC)에서 열려면 "
-                        f"0.0.0.0 으로 띄운다(사외 길은 관제소를 거쳐 그대로 열린다)")
+                        f"0.0.0.0 으로 띄운다(도메인 주소로는 관제소를 거쳐 그대로 열린다)")
         if warn:
             res["warn"] = "\n".join(warn)
         return 200, res

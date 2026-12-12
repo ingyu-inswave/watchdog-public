@@ -372,12 +372,16 @@ def test_사외_요청도_받는다(world, monkeypatch):
 
 # ── 머지 큐에서 이어진다 ──────────────────────────────────────────────
 
-def test_머지_큐_줄_판_끝에_저장소_정보가_선다():
+def test_머지_큐_줄_판_끝에_저장소_정보와_머지_큐_설정이_선다():
     with LiveConsole() as c:
         _st, html = c.get("/merge")
     key = next(iter(config.MERGE_REPOS))
     link = f'<a class="mq-repo" href="/repos#repo-{key}">저장소 정보'
     at = html.index(link)
     body = html[html.rindex("<template", 0, at):html.index("</template>", at)]
-    assert body.index("mq-status") < body.index(link) and body.split(link)[1].split("</a>", 1)[1].replace("</div>", "").strip() == ""
+    mset = f'<a class="mq-repo" href="/settings#merge-{key}">머지 큐 설정'
+    # 저장소 정보 바로 뒤에 같은 꼴로 「머지 큐 설정」이 서고 판은 거기서 끝난다(#20168 판단 17)
+    rest = body.split(link)[1].split("</a>", 1)[1]
+    assert body.index("mq-status") < body.index(link) and rest.startswith(mset)
+    assert rest.split("</a>", 1)[1].replace("</div>", "").strip() == ""
     assert "meta links" not in body.split("mq-status")[1]      # Enter 가 집는 메타 줄이 아니다

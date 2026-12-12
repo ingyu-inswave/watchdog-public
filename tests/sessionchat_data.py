@@ -49,9 +49,9 @@ def issue_with_session(conn, claude_sid=SID, bg=BG):
     return iid
 
 
-def reg(sid=SID, bg=BG, status="idle", status_at=1790734800000, pid=4242):
-    """등록부 행(`sessguard.registry_rows` 모양) 하나."""
-    return {"sid": sid, "bg": bg, "pid": pid, "status": status, "status_at": status_at, "sock": ""}
+def reg(sid=SID, bg=BG, status="idle", status_at=1790734800000, pid=4242, started_at=0):
+    """등록부 행(`sessguard.registry_rows` 모양) 하나. `started_at` 이 0 이면 프로세스가 선 때를 모르는 행이다."""
+    return {"sid": sid, "bg": bg, "pid": pid, "status": status, "status_at": status_at, "started_at": started_at, "sock": ""}
 
 
 def rows_file(tmp_path, monkeypatch, rows, sid=SID):

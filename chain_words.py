@@ -10,6 +10,14 @@ UNKNOWN_LINE = "※ 세션을 확인하지 못했다 — 도는 중·끊김·지
 KIND_RANK = {"broken": 0, "past": 0, "close": 0, "ask": 1, "idle": 2}
 
 
+def blockers_more(blocking):
+    """일을 막는 것 번호 글(이슈 #20134 판단 27) — 「#M」, 둘 이상이면 「#M 외 n건」. 없으면 ''(방어). `workspan` 과 `bin/chain` 이 함께 쓴다 —
+    `bin/chain` 은 tracker 를 싣지 않아 이 모듈에 둔다."""
+    if not blocking:
+        return ""
+    return f"#{blocking[0]}" + (f" 외 {len(blocking) - 1}건" if len(blocking) > 1 else "")
+
+
 def clock_text(stamp):
     """`2026-11-11T11:01:00` → `11-11 11:01`. 모르는 꼴이면 ''."""
     stamp = stamp or ""

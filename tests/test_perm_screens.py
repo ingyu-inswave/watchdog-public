@@ -17,7 +17,6 @@ import flow_view
 import issues
 import next_action as na
 import next_view
-import now_list
 import permask
 import sessguard
 import sessionlist as sl
@@ -90,6 +89,11 @@ def _flow_row(conn, iid, now=NOW):
     return flow.one(conn, iid, now=now)
 
 
+def _lines(r):
+    """이슈 목록 판의 채운 단추와 줄(`panel_primary`·`panel_lines`) — 옛 행 동작 하나(`flow_view.action`)는 「지금」 쪽과 함께 걷었다."""
+    return flow_view.panel_primary(r, token="t")[1] + "".join(h for _k, h in flow_view.panel_lines(r, token="t"))
+
+
 # ── 판정 ──
 
 def test_subagent_request_reads_as_permission_request(conn, monkeypatch):
@@ -112,7 +116,7 @@ def test_registry_alone_says_permission_request_but_only_opens_the_session(conn,
     s = _srow()
     assert (s["kind"], s["wait_min"], s["perm"]) == ("perm", 4, None)
     r = _flow_row(conn, iid)
-    html = flow_view.action(r, token="t")
+    html = _lines(r)
     assert r["action"]["kind"] == "reply" and r["now"] == "ask" and "열기" in html and "/perm/" not in html
 
 
@@ -143,8 +147,6 @@ def test_permission_request_outranks_an_open_decision_and_keeps_its_count(conn, 
     assert r["action"]["kind"] == "perm" and r["decisions"] == 1 and r["action"]["dec_iid"] == iid
     d = na.decide([na.ask_hit(conn, r, NOW)])
     assert (d["hit"]["word"], d["hit"]["wait_min"], d["also"]) == ("권한 요청", 3, ["결정 1건"])
-    html = now_list.row_html(d, {}, token="t")
-    assert "결정 1건" in html and f'href="/issues/{iid}#idec"' in html and f'href="/perm/{KEY}"' in html
 
 
 @pytest.mark.parametrize("kw", [{"seen": 61}, {"state": "expired", "reason": permask.DENIED_REASON, "answered": _at(60)},
@@ -214,7 +216,7 @@ def test_issueless_session_goes_to_the_approval_page(conn, monkeypatch):
     _ask(conn)
     r = next(x for x in flow.rows(**{k: v for k, v in flow.collect(conn, now=NOW).items() if k not in ("notes", "stale")})
              if x["free"])
-    assert r["action"]["kind"] == "perm" and f'href="/perm/{KEY}"' in flow_view.action(r, token="t")
+    assert r["action"]["kind"] == "perm" and f'href="/perm/{KEY}"' in _lines(r)
 
 
 # ── 화면 ──
@@ -222,15 +224,14 @@ def test_issueless_session_goes_to_the_approval_page(conn, monkeypatch):
 def test_every_screen_links_to_the_approval_page_and_none_approves(conn, monkeypatch):
     iid = _session(conn, monkeypatch)
     _ask(conn)
-    now_html = now_list.render(now_list.gather(conn, now=NOW), token="t")
-    flow_html = flow_view.action(_flow_row(conn, iid), token="t")
+    flow_html = _lines(_flow_row(conn, iid))
     monkeypatch.setattr(sl, "list_state", lambda note: "ok")
     head = next_view.render_line_for(conn, iid, token="t", now=NOW)
     todo = todos.render_fragment("t", part="top", now=NOW)
-    for name, html in (("지금", now_html), ("이슈 목록", flow_html), ("이슈 상세", head), ("할 일", todo)):
+    for name, html in (("이슈 목록", flow_html), ("이슈 상세", head), ("할 일", todo)):
         assert f'href="/perm/{KEY}"' in html and "승인 화면" in html, name
         assert "/answer" not in html and "권한 창" not in html, name
-    for name, html in (("지금", now_html), ("이슈 상세", head), ("할 일", todo)):
+    for name, html in (("이슈 상세", head), ("할 일", todo)):
         assert "권한 요청" in html and "3분" in html and "grep -rn" in html, name
     assert "권한 요청이 답을 기다린다 · 3분째" in head
 
@@ -243,7 +244,7 @@ def test_approval_links_carry_the_console_prefix(conn, monkeypatch):
     d = na.decide([na.ask_hit(conn, r, NOW)])
     monkeypatch.setattr(config, "BASE_PATH", "/watchdog")
     want = f'href="/watchdog/perm/{KEY}"'
-    assert want in flow_view.action(r, token="t") and want in now_list.row_html(d, {}, token="t")
+    assert want in _lines(r)
     assert want in next_view._main_action(d, token="t")[0]
 
 
@@ -258,13 +259,13 @@ def test_issue_list_and_detail_pills_say_permission_request(conn, monkeypatch):
     iid = _session(conn, monkeypatch)
     _ask(conn)
     monkeypatch.setattr(permask, "_now", lambda: NOW)
-    assert issues._live_by_issue(conn, {BG: {"state": "working", "sid": SID}}) == {iid: "perm"}
+    assert issues._live_by_issue(conn, {BG: {"state": "working", "sid": SID, "pid": "1"}}) == {iid: "perm"}
     reg = issues.with_perm_asks(conn, sessguard.registry_rows())
     row = tracker.sessions_for(conn, iid)[0]
     assert "권한 요청" in issues._session_row(iid, "t", row, {}, "x", reg=reg)
     conn.execute("UPDATE perm_ask SET seen_at=?", (_at(61),))
     conn.commit()
-    assert issues._live_by_issue(conn, {BG: {"state": "working", "sid": SID}}) == {iid: "working"}
+    assert issues._live_by_issue(conn, {BG: {"state": "working", "sid": SID, "pid": "1"}}) == {iid: "working"}
 
 
 def test_a_design_round_stuck_on_a_request_is_not_design_done(conn, monkeypatch):

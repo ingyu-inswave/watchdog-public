@@ -37,6 +37,18 @@ def test_drawer_includes_merge_queue():
     assert "머지 큐" in html
 
 
+def test_field_cell_follows_issues():
+    """서브탭 「기술지원」(`/field`, 이슈 #20243 판단 5)은 「이슈」 바로 뒤다 — 단축키 공장 글자는 없다(소문자·숫자가 다 찼다).
+    기술지원 화면은 그 칸을 켠다."""
+    import fieldstart
+    assert [p for p, _l, _i in ui.SUBNAV["/issues"]][:2] == ["/issues", "/field"]
+    assert ui.SUBNAV["/issues"][1] == ("/field", "기술지원", "support_agent")
+    assert ui.HOTKEY_DEFAULTS["/field"] == "" and ui.GROUP["/field"] == "/issues"
+    assert 'href="/field" aria-current' in ui.subnav("/field")
+    src = open(fieldstart.__file__, encoding="utf-8").read()
+    assert 'active="/issues"' not in src and src.count('active="/field"') == 3
+
+
 def test_drawer_includes_search():
     assert 'href="/search"' in ui.drawer("/")
 
@@ -67,13 +79,15 @@ def test_drawer_extra_duplicate_of_subnav_is_dropped(monkeypatch):
 
 def test_drawer_extra_on_subnavless_group_not_dropped(monkeypatch):
     """서브탭 없는 그룹에 붙은 DRAWER_EXTRA 가 무증상 탈락하면 안 된다(리뷰
-    I-2) — 그룹 대표 링크도 함께 절 안에 서야 한다."""
+    I-2) — 그룹 대표 링크도 함께 절 안에 서야 한다. 그런 코어 그룹이던 「지금」(`/`)이 메뉴에서 빠져(#20145 판 2)
+    가짜 그룹 하나를 NAV 에 넣고 잰다."""
+    monkeypatch.setattr(ui, "NAV", ui.NAV + (("/zz", "지지", "inbox"),))
     extra = dict(ui.DRAWER_EXTRA)
-    extra["/"] = (("/x", "엑스", "label"),)
+    extra["/zz"] = (("/x", "엑스", "label"),)
     monkeypatch.setattr(ui, "DRAWER_EXTRA", extra)
-    hrefs = _drawer_hrefs(ui.drawer("/"))
+    hrefs = _drawer_hrefs(ui.drawer("/zz"))
     assert "/x" in hrefs
-    assert "/" in hrefs
+    assert "/zz" in hrefs
 
 
 def test_drawer_extra_item_reaches_drawer_keys_and_tiles(monkeypatch):

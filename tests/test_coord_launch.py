@@ -401,6 +401,18 @@ def test_a_refused_launch_line_is_a_409_and_leaves_no_success_log(conn, monkeypa
     assert len(_isolate_dispatch_run_claude) == 1
 
 
+def test_an_account_brake_refusal_tells_the_coordinator_to_call_again(conn, _isolate_dispatch_run_claude):
+    """조각 발사는 맡기지 않는다(`acct_park=False`) — 409 줄이 「관제소가 띄운다」고 하면 조정자가 다시 안 불러 조각이 「대기」로
+    남는다. 아무것도 안 띄우고 다시 부르라고 말한다(이슈 #20259 최종 리뷰 I2)."""
+    import acctroom
+    acctroom.publish([{"name": "a1", "weekly_pct": 95, "resets_at": None, "active": True}])
+    cid, (f1,) = _plan(conn, [("조각1", "—", "opus·max", "대기")])
+    code, obj = issues.handle_coord_launch_api(f1, "")
+    assert code == 409 and not obj["ok"] and _isolate_dispatch_run_claude == []
+    assert obj["msg"] == "launch-held: 계정 여유가 없다(a1 주간 95%, 기준 90%) (맡기지 않았다 — 여유가 돌아온 뒤 다시 불러라)"
+    assert tracker.WAIT_ACCT_TAG not in (tracker.get(conn, f1)["tags"] or "").split(",")
+
+
 def test_a_log_failure_after_the_launch_does_not_turn_the_answer_into_an_error(conn, monkeypatch):
     """세션은 이미 떴다 — 기록 실패를 500 으로 접으면 조정자가 안 떴다고 읽고 다시 부른다."""
     cid, (f1,) = _plan(conn, [("조각1", "—", "opus·high", "대기")])
@@ -638,10 +650,12 @@ def test_role_prompt_quotes_refusal_phrases_the_gate_really_says():
     quoted = [p for line in prompt.splitlines() if line.startswith("  - 「")
               for p in re.findall(r"「([^」]+)」", line.split("→", 1)[0])]
     assert quoted == ["원장 형식 오류", "합격선이 없다", "보류 중이다", "보관 중이다", "이미 진행 중이다",
-                      "닫혔다", "위임 처분 요약 뒤에 풀린다", "아직 이슈가 아니다"], "지시문의 거절 목록이 바뀌었다 — 이 기대와 launch_gate 를 같이 맞춰라"
+                      "닫혔다", "위임 처분 요약 뒤에 풀린다", "계정 여유가 없다", "아직 이슈가 아니다"], "지시문의 거절 목록이 바뀌었다 — 이 기대와 launch_gate 를 같이 맞춰라"
     fn = ast.parse(inspect.getsource(coord.launch_gate)).body[0]
     doc = fn.body[0].value if isinstance(fn.body[0], ast.Expr) else None
     literals = [n.value for n in ast.walk(fn)
                 if isinstance(n, ast.Constant) and isinstance(n.value, str) and n is not doc]
+    import launchgate
+    literals.append(launchgate.ACCT_HEAD)  # 계정 여유 거절(이슈 #20259)은 launch_gate 밖 launchgate 가 낸다
     for phrase in quoted:
         assert any(phrase in s for s in literals), f"launch_gate 의 거절 줄에 「{phrase}」가 없다 — 지시문과 판정의 문구가 갈렸다"

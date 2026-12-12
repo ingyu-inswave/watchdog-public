@@ -28,10 +28,12 @@ import claude_run
 import config
 import defaults
 import dispatch
+import launchgate
 import ledger
 import notify
 import peersock
 import prompt_pieces
+import recheck
 import repos
 import sessguard
 import sessionchat
@@ -317,8 +319,13 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
     except Exception as e:  # noqa: BLE001 — 띄우기 전이다: 칸·사건은 그대로 두고 줄로 돌려준다
         return False, f"launch-failed: 이슈 조정 세션 발사문을 못 지었다 — {_err(e)}"
     try:
-        cwd, _eid = dispatch.launch_place(conn, iid)
+        # 조정자 세대 발사는 늘 사람 없는 길이다 — 「안 정함」이면 발사 자리가 저장소를 묻는 카드를 올린다(이슈 #20179 판 2)
+        cwd, _eid = dispatch.launch_place(conn, iid, kind="auto")
     except repos.NoLaunchRepo as e:      # 띄우기 전이다 — 칸·사건은 그대로, 사유를 줄로 돌려준다
+        if getattr(e, "asked", None):
+            # 저장소를 묻는 카드를 올렸다 — 실패가 아니라 막힌 줄이다(`_auto_launch` 와 같은 꼴). 카드 알림 하나만 가게 부르는 쪽
+            # (결정 재개·사건 배달·발사 큐)은 이 줄에 실패 글·알림을 내지 않는다. 답하면 결정 재개가 다시 부른다.
+            return False, f"{launchgate.HELD_HEAD} {e}"
         return False, f"launch-failed: {e}"
     opts = dict(cwd=cwd,
                 model=None if model in ("", "-") else model,
@@ -391,9 +398,10 @@ _VIA_CONSOLE_FAIL = "launch-failed: 콘솔에 못 물어봄 — "
 
 def retry_later(line):
     """조정자 호출(`call`·`call_via_console`)의 결과 줄이 호출자가 그냥 다시 부르면 되는 일시 상태인가 —
-    `launch-blocked`(방금 띄웠다·깨우는 중·인계 중)와 콘솔에 못 물어봄(`_VIA_CONSOLE_FAIL`)이다. 둘 다 알림을
+    `launch-blocked`(방금 띄웠다·깨우는 중·인계 중)와 콘솔에 못 물어봄(`_VIA_CONSOLE_FAIL`), 그리고 막힌 줄(`launch-held` — 저장소를
+    묻는 카드를 올렸다, 이슈 #20179 판 2)이다. 모두 알림을
     안 내고 다음 호출이 다시 시도하는 몫이라, 부른 쪽이 이슈를 사람 차례로 넘기지 않는다(이슈 #914)."""
-    return line.startswith(("launch-blocked", _VIA_CONSOLE_FAIL))
+    return line.startswith(("launch-blocked", _VIA_CONSOLE_FAIL, launchgate.HELD_HEAD))
 
 
 def record_event(conn, frag_iid, kind, text):
@@ -455,7 +463,8 @@ def deliver_all(*, conn=None, registry=None, agents_all=None, post=None, resume=
                 run=None, alert=None):
     """못 보낸 사건을 모두 묶어 현재 조정자에게 보낸다 — 결과 한 단어(spec 8절): `none`(보낼 것
     없음)·`no-coordinator`(칸이 비었다 — 우편에 남아 다음 조정자 발사문이 싣는다)·`posted`·`woke`·
-    `launched`(새 세대가 발사문에 싣는다)·`waking`(뜨는 중이거나 깨우는 중 — 다음 찌르기가 보낸다)·
+    `launched`(새 세대가 발사문에 싣는다)·`waking`(뜨는 중이거나 깨우는 중 — 다음 찌르기가 보낸다)·`held`(새 세대를 띄울
+    조정 이슈가 저장소를 안 정해 발사 자리가 카드를 올렸다 — 실패로 세지 않는다, 이슈 #20179 판 2)·
     `failed`·`busy`(잠금을 못 잡았다).
 
     **콘솔 프로세스 안에서만 부른다**(`/api/coord/deliver`·`poke`, 모듈 독스트링) — 칸 경로는 `call` 과
@@ -503,6 +512,10 @@ def _deliver_locked(conn, *, registry, agents_all, post, resume, run, alert):
         ok, line = _launch_new(conn, evs[0]["coord_issue"], who="조각 사건", text="",
                                model=last.get("model") or "", effort=last.get("effort") or "",
                                gen=slot["gen"] + 1, why=x, run=run, registry=registry)
+        if not ok and launchgate.held_why(line) is not None:
+            # 저장소를 안 정한 조정 이슈 — 발사 자리가 카드를 올렸다. 실패로 세지 않고 우편에 둔다(위에서 이미 풀었다) — 답한 뒤
+            # 결정 재개가 띄운 새 세대가 발사문에 싣는다.
+            return "held"
         return "launched" if ok else _failed(conn, ids, alert, line)
     why = {"unknown": "이슈 조정 세션 상태를 못 물어봤다", "post-failed": "소켓",
            "wake-failed": "이어 깨우기"}[way]
@@ -599,12 +612,12 @@ def call_via_console(conn, iid, *, who, model, effort, urlopen=None):
 STALL_MIN = 15
 # 멈춤 후보의 시계 — `{"조각 번호": "처음 본 시각"}` JSON 하나(`tracker.setting_get/set`).
 STALL_SEEN_KEY = "coord.stall_seen"
-# 이 표식이 있으면 그 재개(push·머지 재개, 판 밖 발사 자리)가 조각에 세션을 띄우므로 멈춤이 아니라 대기다.
+# 이 표식이 있으면 그 재개(push·머지 재개, 판 밖 발사 자리, 계정 여유 — 이슈 #20259)가 조각에 세션을 띄우므로 멈춤이 아니라 대기다.
 # `wait:decision` 은 넣지 않는다 — 열린 결정이 있으면 이미 후보가 아니고, 결정이 다 닫혔는데 남은 표식은
 # 낡아서 아무것도 띄우지 않는다(#863 이 그 꼴이었다). 이름은 `issues.WAIT_TAGS` 에서 결정 표식을 뺀 것과
 # 같아야 한다 — coord 는 issues·batch 를 맨 위에서 import 할 수 없어(둘이 coord 를 부른다) 한 번 더 적고,
 # 같은지는 tests/test_coord_stall.py 가 잰다.
-STALL_WAIT_TAGS = ("wait:push", "wait:merge", tracker.WAIT_SLOT_TAG)
+STALL_WAIT_TAGS = ("wait:push", "wait:merge", tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG)
 
 
 def check_stalled(conn, *, now=None, registry=None, alert=None):
@@ -644,7 +657,7 @@ def check_stalled(conn, *, now=None, registry=None, alert=None):
     alert = alert or notify.emit
     day, cands = at[:10], []
     for row in tracker.coord_fragments(conn):
-        if (row["state"] not in ("open", "doing") or (row["archived_until"] or "") > day
+        if (row["state"] not in ("open", "doing") or recheck.held(row, day)
                 or set((row["tags"] or "").split(",")) & set(STALL_WAIT_TAGS)):
             continue
         reqs = tracker.merge_reqs_for(conn, row["id"])              # 등록 순
@@ -770,6 +783,8 @@ def launch_gate(conn, frag):
                       "(멈춘 조각 재발사는 이 판 밖)"),
         }.get(row["state"], f"#{frag} 의 상태가 「{row['state']}」다 — 「open」만 띄운다"), "", ""
     parked = row["archived_until"] or ""
+    if recheck.on(row):                    # 다시 챙길 날은 날짜가 지나도 잡혀 있다(이슈 #20147 규칙 가)
+        return False, recheck.refusal(row, f"조각 #{frag}"), "", ""
     if parked > tracker.today_str():       # `issues._handoff_continue` 의 보관 게이트와 같은 식이다
         return False, f"조각 #{frag} 은 {parked} 까지 보관 중이다 — 사람이 풀어야 띄운다", "", ""
     cid = parent_coord(conn, frag, row)

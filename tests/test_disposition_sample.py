@@ -144,7 +144,7 @@ def test_sample_skips_closed_doing_or_live_targets(conn):
     approved = new_issue(conn, "자가 승인 조각")
     tracker.update(conn, approved, state="doing")
     _effect(conn, origin, f"자가 승인 안3 → #{approved} 「자가 승인 조각」", "자가 승인")
-    assert _sample(conn, 5, agents={"bbbb2222": {"state": "working"}}) == []
+    assert _sample(conn, 5, agents={"bbbb2222": {"state": "working", "pid": "1"}}) == []
     # 세션 조회가 실패하면(None) 세션이 붙은 이슈는 모르는 채 달지 않는다
     assert disposition.sample(conn, _t(), k=5, rng=random.Random(1), agents=None) == []
     # 세션이 끝났으면 단다

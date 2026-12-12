@@ -1,5 +1,6 @@
 """프로젝트 맥락관리(이슈 #26) — tracker 저장층 + projects 화면·핸들러."""
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -173,7 +174,7 @@ def test_render_projects_page_smoke(tmp_path, monkeypatch):
     c.close()
     html = projects.render_projects_page("tok")
     assert "ESQ MCP &lt;트랙&gt;" in html          # esc
-    assert "현재 상태: T10 대기" in html            # 첫 줄 미리보기
+    assert "현재 상태: T10 대기" not in html        # 브리프는 상세가 보인다
     assert 'name="token"' in html                  # 새 프로젝트 폼 CSRF
 
 
@@ -781,9 +782,233 @@ def test_detail_has_delete_form(tmp_path, monkeypatch):
 
 
 def test_first_line_is_plain_text():
-    """목록 행의 브리프 한 줄에 `**`·백틱이 원문 그대로 보였다(이슈 #695 E)."""
-    assert projects._first_line("# 2026-08-18\n- **ESQ** `mcp` [문서](http://x) 트랙") == "ESQ mcp 문서 트랙"
+    """발사 프롬프트에 싣는 브리프 한 줄에 `**`·백틱이 원문 그대로 보였다(이슈 #695 E). 첫 물리 줄이지 문단이 아니다."""
+    assert projects._first_line("# 2026-08-18\n- **ESQ** `mcp` [문서](http://x) 트랙\n둘째 줄") == "ESQ mcp 문서 트랙"
     assert projects._first_line("평범한 줄") == "평범한 줄"
+
+
+# ── 목록의 두 줄 행과 마지막 활동 순(이슈 #2309 판단 13) ──────────────────
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
+    c = tracker.connect()
+    yield c
+    c.close()
+
+
+def _log_at(c, iid, at):
+    """이슈 기록을 `at` 한 줄로 — 만들 때 선 기록이 시험 날짜를 덮지 않게 걷는다."""
+    c.execute("DELETE FROM issue_log WHERE issue_id=?", (iid,))
+    c.execute("INSERT INTO issue_log(issue_id,at,text) VALUES(?,?,'기록')", (iid, at))
+    c.commit()
+
+
+def _proj(c, key, created="2026-01-02T09:00:00", log="", rev="", name="", **kw):
+    """프로젝트 하나 — 만든 때, 달린 이슈 기록 때, 브리프 고친 때를 준 대로 세운다."""
+    pid = tracker.project_create(c, key, name or f"이름 {key}")
+    if rev:
+        assert tracker.brief_set(c, pid, "브리프")
+        c.execute("UPDATE project_rev SET at=? WHERE project_id=?", (rev, pid))
+    if log:
+        iid = tracker.create(c, f"{key} 일", size="M")
+        assert tracker.set_issue_projects(c, iid, [pid])
+        _log_at(c, iid, log)
+    if kw:
+        assert tracker.project_update(c, pid, **kw)
+    c.execute("UPDATE project SET created=? WHERE id=?", (created, pid))
+    c.commit()
+    return pid
+
+
+def _rows(html):
+    """{키: 행 안쪽} — 행은 통째로 상세 링크 하나다. 차례는 화면 차례."""
+    return dict(re.findall(r'<a class="row" href="/projects/([^"]+)">(.*?)</a>', html, re.S))
+
+
+def _tail(html, key):
+    return re.search(r'<div class="row-detail"[^>]*>([^<]*)</div>', _rows(html)[key]).group(1)
+
+
+def test_overview_orders_by_last_activity(db):
+    """활동은 이슈 기록과 브리프 고침 가운데 늦은 것, 둘 다 없으면 만든 때다."""
+    _proj(db, "made", created="2026-03-05T09:00:00")
+    _proj(db, "log-late", log="2026-03-07T09:00:00", rev="2026-03-01T09:00:00")
+    _proj(db, "rev-late", log="2026-03-02T09:00:00", rev="2026-03-06T09:00:00")
+    _proj(db, "log-only", log="2026-03-04T09:00:00")
+    _proj(db, "rev-only", rev="2026-03-03T09:00:00")
+    _proj(db, "paused", log="2026-03-08T09:00:00", state="paused")      # 쉬는 중도 활동 순에 섞인다
+    assert [(r["key"], r["active_at"][5:10]) for r in tracker.project_overview(db)] == [
+        ("paused", "03-08"), ("log-late", "03-07"), ("rev-late", "03-06"), ("made", "03-05"),
+        ("log-only", "03-04"), ("rev-only", "03-03")]
+    html = projects.render_projects_page("tok")
+    assert list(_rows(html)) == ["paused", "log-late", "rev-late", "made", "log-only", "rev-only"]
+    assert _tail(html, "rev-late") == "rev-late · 이슈 1 · 열린 1 · 활동 03-06"
+
+
+def test_overview_counts_like_project_list(db):
+    """조각은 이슈 수에도 활동에도 안 든다. 이슈와 브리프 판이 여럿이어도 서로 곱해지지 않는다."""
+    pid = _proj(db, "pj", rev="2026-03-01T09:00:00")
+    assert tracker.brief_set(db, pid, "둘째 판")
+    db.execute("UPDATE project_rev SET at='2026-03-01T09:00:00'")
+    ids = [tracker.create(db, f"일 {n}", size="M") for n in range(3)]
+    idea = tracker.create(db, "조각", kind="idea")
+    for i in (*ids, idea):
+        assert tracker.set_issue_projects(db, i, [pid])
+        _log_at(db, i, "2026-03-02T09:00:00")
+    tracker.update(db, ids[0], state="done")
+    _log_at(db, ids[0], "2026-03-04T09:00:00")      # 끝난 이슈의 기록도 활동이다
+    _log_at(db, idea, "2026-03-09T09:00:00")
+    row, = tracker.project_overview(db)
+    assert (row["issue_count"], row["open_count"], row["active_at"]) == (3, 2, "2026-03-04T09:00:00")
+    assert row["open_count"] == tracker.project_list(db)[0]["open_count"]
+
+
+def test_overview_is_one_statement_that_reads_logs_by_index(db):
+    """기록 표는 크다 — 훑지 않고 달린 이슈마다 색인으로 찾는다."""
+    seen = []
+    db.set_trace_callback(seen.append)
+    tracker.project_overview(db)
+    db.set_trace_callback(None)
+    assert len(seen) == 1
+    plan = [r["detail"] for r in db.execute("EXPLAIN QUERY PLAN " + seen[0])]
+    assert any("idx_log_issue" in d for d in plan), plan
+    assert not any(re.search(r"SCAN (l|issue_log|i|issue)\b", d) for d in plan), plan
+
+
+def test_row_tail_parts(db, monkeypatch):
+    monkeypatch.setattr(tracker, "today_str", lambda: "2026-03-10")
+    bare = _proj(db, "bare", created="2026-03-01T09:00:00")
+    full = _proj(db, "full", log="2026-03-09T09:00:00", rev="2026-03-01T09:00:00", app_id="app-x", branch="develop")
+    shut = _proj(db, "shut", log="2026-03-08T09:00:00", rev="2026-03-01T09:00:00")
+    db.execute("UPDATE issue SET state='done' WHERE id IN (SELECT issue_id FROM issue_project WHERE project_id=?)", (shut,))
+    db.commit()
+    for pid, label, due in ((full, "지난 것", "2026-03-01"), (full, "나중", "2026-04-20"), (full, "오픈", "2026-03-20"),
+                            (bare, "지난 것", "2026-03-01")):
+        assert tracker.milestone_add(db, pid, label, due)
+    html = projects.render_projects_page("tok")
+    assert _tail(html, "full") == "full · 이슈 1 · 열린 1 · 활동 03-09 · 오픈 03-20 D-10"
+    assert _tail(html, "bare") == "bare · 이슈 0 · 활동 03-01 · 브리프 없음"      # 열린 0 과 지난 일정은 안 쓴다
+    assert _tail(html, "shut") == "shut · 이슈 1 · 활동 03-08"
+    assert "app-x" not in html and "⎇" not in html
+
+
+def test_row_state_only_when_not_active(db):
+    _proj(db, "on-1", log="2026-03-09T09:00:00")
+    _proj(db, "rest", log="2026-03-08T09:00:00", state="paused", maint=1, name="쉬는 <것>")
+    rows = _rows(projects.render_projects_page("tok"))
+    assert "pill" not in rows["on-1"] and "folder_open" in rows["on-1"]
+    assert "쉬는 중" in rows["rest"] and "유지보수" in rows["rest"] and "쉬는 &lt;것&gt;" in rows["rest"]
+
+
+def _new_fold(html):
+    i = html.index('<details class="pj-new"')
+    return html[i:html.index("</details>", i)]
+
+
+def test_list_head_holds_the_new_form(db):
+    """「새 프로젝트」는 카드 머리 단추다 — 누르면 행 위에 폼이 펴진다. 프로젝트가 없어도 선다."""
+    html = projects.render_projects_page("tok")
+    fold = _new_fold(html)
+    assert html.index(fold) < html.index("아직 프로젝트가 없다")
+    assert re.search(r'^<details [^>]*><summary class="btn sm ghost"', fold)
+    assert not re.search(r"^<details[^>]* open\b", fold)
+    assert all(x in fold for x in ('action="/projects/new"', 'name="key"', 'name="name"', 'name="token"'))
+    assert html.count('action="/projects/new"') == 1
+    _proj(db, "pj", log="2026-03-09T09:00:00")
+    _proj(db, "p2", log="2026-03-08T09:00:00")
+    _proj(db, "gone", log="2026-03-07T09:00:00", state="done")
+    html = projects.render_projects_page("tok")
+    assert '<span class="card-title">프로젝트 2 · 마지막 활동 순</span>' in html
+    assert html.index(_new_fold(html)) < html.index('href="/projects/pj"')
+    closed = html[html.index('<details class="card pj-list" data-keep-tab="closed">'):]
+    assert "종결 1건" in closed and list(_rows(closed)) == ["gone"]
+    assert _tail(closed, "gone") == "gone · 이슈 1 · 열린 1 · 활동 03-07 · 브리프 없음"
+    assert "종결" in _rows(closed)["gone"]
+
+
+def test_create_error_returns_the_list_with_the_form_open(db):
+    """못 만들면 까닭과 함께 친 글이 든 폼이 펴진 목록으로 돌아온다 — 접힌 폼을 다시 펴서 처음부터 치지 않게."""
+    _proj(db, "dup", log="2026-03-09T09:00:00")
+    code, html, loc = projects.handle_create({"token": ["tok"], "key": ["dup"], "name": ['새 "것"']})
+    assert (code, loc) == (200, "") and "만들지 못했다" in html
+    fold = _new_fold(html)
+    assert re.search(r"^<details[^>]* open\b", fold)
+    assert 'value="dup"' in fold and 'value="새 &quot;것&quot;"' in fold and 'value="tok"' in fold
+    assert list(_rows(html)) == ["dup"]
+    assert projects.handle_create({"key": ["new-1"], "name": ["새 것"]})[2] == "/projects/new-1"
+
+
+# ── 상세의 빈 절은 한 줄 접이(이슈 #2309 판단 12) ─────────────────────────
+
+_ACTIONS = {"ms": "/projects/pj/milestone", "pp": "/projects/pj/person", "file": "/projects/pj/file"}
+
+
+def _detail(db, *filled):
+    pid = tracker.project_create(db, "pj", "프젝")
+    if "ms" in filled:
+        tracker.milestone_add(db, pid, "오픈", "2099-10-15")
+    if "pp" in filled:
+        tracker.person_add(db, pid, "정민호", "PO")
+    if "file" in filled:
+        tracker.add_project_file(db, pid, "안.pdf", 10, "")
+    return projects.render_project_detail("tok", "pj")
+
+
+def _folds(html):
+    """{펼침 이름: 접이 조각} — 세 절의 폼 접이."""
+    return {m.group(1): m.group(0) for m in re.finditer(
+        r'<details[^>]* data-keep-tab="((?:ms|pp|file)-[^"]+)"[^>]*>.*?</form></details>', html, re.S)}
+
+
+def _label(fold):
+    """접이 머리의 보이는 글(아이콘 이름은 뺀다)."""
+    head = re.sub(r'<span class="msr[^>]*>[^<]*</span>', "", fold[:fold.index("</summary>")])
+    return " ".join(re.sub(r"<[^>]+>", "", head).split())
+
+
+def test_empty_sections_are_lines_in_one_card(db):
+    html = _detail(db)
+    i = html.index('<div class="card nolist">')
+    folds = _folds(html[i:html.index('<div class="card', i + 5)])
+    assert {k: _label(f) for k, f in folds.items()} == {
+        "ms-none": "일정 없음 · 추가", "pp-none": "담당·이해관계자 없음 · 추가", "file-none": "첨부 없음 · 추가"}
+    assert list(folds) == ["ms-none", "pp-none", "file-none"]
+    for (k, action), ic in zip(_ACTIONS.items(), ("event", "people", "attach_file")):
+        f = folds[f"{k}-none"]
+        assert f.count(f'action="{action}"') == 1 and 'name="token"' in f and f">{ic}</span>" in f
+        assert not re.search(r"^<details[^>]* open\b", f)
+        assert html.count(f'action="{action}"') == 1
+    assert "data-rows" not in html.split("<body", 1)[1].split("<script", 1)[0]
+
+
+@pytest.mark.parametrize("filled, cards", [
+    (("ms",), [["pp-none", "file-none"]]),
+    (("pp",), [["ms-none"], ["file-none"]]),
+    (("ms", "file"), [["pp-none"]]),
+    (("ms", "pp", "file"), []),
+])
+def test_neighbouring_empty_sections_share_a_card(db, filled, cards):
+    """찬 절은 제 카드에 행과 접힌 추가 폼을 갖고, 빈 절은 이웃끼리만 모인다. 절의 차례는 그대로다."""
+    html = _detail(db, *filled)
+    assert [re.findall(r'data-keep-tab="([^"]+)"', part) for part in re.split(r'(?=<div class="card)', html)
+            if part.startswith('<div class="card nolist">')] == cards
+    folds = _folds(html)
+    assert list(folds) == [f"{k}-add" if k in filled else f"{k}-none" for k in _ACTIONS]
+    for k in filled:
+        f = folds[f"{k}-add"]
+        assert f.startswith('<details class="fold-inline"') and f'action="{_ACTIONS[k]}"' in f
+        assert _label(f) == {"ms": "일정 추가", "pp": "담당 추가", "file": "파일 올리기"}[k]
+        assert not re.search(r"^<details[^>]* open\b", f)
+    assert ('<div class="card" data-rows>' in html) == ("ms" in filled)
+
+
+def test_first_item_moves_the_form_to_another_keep_name(db):
+    """빈 접이를 펴서 첫 항목을 넣고 돌아오면 추가 폼은 다른 이름이라 접힌 채 선다."""
+    before = set(_folds(_detail(db)))
+    tracker.milestone_add(db, tracker.project_get(db, "pj")["id"], "오픈", "2099-10-15")
+    after = set(_folds(projects.render_project_detail("tok", "pj")))
+    assert before - after == {"ms-none"} and after - before == {"ms-add"}
 
 
 # ── 브리프의 이슈 참조 링크(이슈 #715 작업 6) ───────────────────────────

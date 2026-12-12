@@ -58,7 +58,7 @@ def test_hamburger_is_hidden_on_the_touch_phone_but_stays_in_dom():
     """시트가 서는 터치 폭에서 햄버거를 걷는다 — 하단 탭이 같은 드로어·시트를 연다. 단축키·`.mtog` 계약 때문에 DOM 은 남는다."""
     assert any(_decls(b, ".topmenu").get("display") == "none" for b in _blocks(ui.CSS, PHONE_TOUCH) if ".topmenu{" in b)
     html = ui.page("인박스", "<p>x</p>", active="/inbox")
-    assert '<label class="topmenu" for="mtog" aria-label="메뉴">' in html
+    assert '<label class="topmenu" for="mtog" aria-label="메뉴" data-pc>' in html   # 폰에서 감추는 머리 손잡이 표식(이슈 #20111 판 3)
 
 
 def test_folded_menu_hides_hamburger_at_every_width():
@@ -134,8 +134,8 @@ def test_recent_row_reuses_the_existing_filters():
 def test_fab_is_named_quick_action_with_dial_head_and_divider():
     html = ui.page("인박스", "<p>x</p>", active="/inbox")
     dial = re.search(r'<div class="fab"><div class="fabacts">(.*?)</div><label class="fabmain"', html).group(1)
-    order = [m.group(0) for m in re.finditer(r'class="fab(?:head|sep)"|> 새 이슈<|인박스에 던지기|화면 보내기|맨위로', dial)]
-    assert order == ['class="fabhead"', "> 새 이슈<", "인박스에 던지기", "화면 보내기", 'class="fabsep"', "맨위로"]
+    order = [m.group(0) for m in re.finditer(r'class="fab(?:head|sep)"|>새 이슈<|인박스에 던지기|화면 보내기|맨위로', dial)]
+    assert order == ['class="fabhead"', ">새 이슈<", "인박스에 던지기", "화면 보내기", 'class="fabsep"', "맨위로"]
     assert '<span class="fabhead" aria-hidden="true">빠른 액션</span>' in dial
     assert '<hr class="fabsep" aria-hidden="true">' in dial
     assert ('<label class="fabmain" for="fabtog" aria-label="빠른 액션" title="빠른 액션">'
@@ -148,7 +148,7 @@ def test_fab_is_named_quick_action_with_dial_head_and_divider():
 
 def test_fab_light_style_and_rail_label():
     d = _rule(ui.CSS, ".fabmain")
-    assert d["background"] == "var(--sel-bg)" and d["color"] == "var(--accent)"
+    assert d["background"] == "var(--sel-bg)" and d["color"] == "var(--text)"   # 고른 칸 바탕 위 글자는 --text(이슈 #20317 판단 17)
     assert d["border-radius"] == "16px" and "box-shadow" not in d
     assert _rule(ui.CSS, ".fablbl") == {"display": "none"}
     rail = _blocks(ui.CSS, "@media (min-width:1180px)")
@@ -219,12 +219,31 @@ def test_phone_subtab_is_one_underlined_44px_scrolling_line():
     assert sel + "{display:none}" not in ui.CSS
 
 
-def test_now_group_subtab_shows_on_phone_with_swipe_contract():
-    """지금 묶음(지금·맡길 거리·오늘)도 같은 줄이 보인다 — swipe.js 가 읽는 `data-subnav="/"`·이웃 칩·인접 형제는 그대로."""
+def test_phone_subtab_fades_its_right_32px():
+    """넘치는 폰 서브탭은 오른쪽 끝 32px 를 흐린다(이슈 #20243 판단 57) — 가림막이라 새 색이 없고, 끝까지 넘기면 마지막 칸이 흐림 밖에
+    서도록 같은 폭의 오른쪽 여백을 둔다. 빈 자리 표지·본문 필터 칩에는 안 걸리게 `[data-subnav]` 로 좁힌다."""
+    sel = "body:not(.nochrome) > .top + .chips[data-subnav]"
+    row = next(_decls(b, sel) for b in _blocks(ui.CSS, PHONE_ANY) if sel + "{" in b)
+    assert row["padding-right"] == "32px"
+    assert row["mask-image"] == row["-webkit-mask-image"] == "linear-gradient(to left,transparent,#000 32px)"
+
+
+def test_delegate_subtab_shows_on_phone_with_swipe_contract():
+    """맡길 거리도 같은 줄이 보인다 — swipe.js 가 읽는 `data-subnav`·이웃 칩·인접 형제는 그대로. 옛 「지금」 묶음이 이슈로
+    합쳐져(#20145 판 2 판단 21) 칩 줄은 이슈 묶음(`data-subnav="/issues"`)이고 「지금」 칩은 없다."""
     html = ui.page("맡길 거리", "<p>x</p>", active="/delegate")
-    row = re.search(r'</a></div>(<div class="chips" data-subnav="/">.*?</div>)', html).group(1)   # `.top` 바로 뒤
-    assert '<a class="chip" href="/">지금</a>' in row
+    row = re.search(r'</a></div>(<div class="chips" data-subnav="/issues">.*?</div>)', html).group(1)   # `.top` 바로 뒤
+    assert '<a class="chip" href="/issues">이슈</a>' in row and 'href="/">' not in row
     assert '<a class="chip on" href="/delegate" aria-current="page">맡길 거리</a>' in row
+
+
+def test_page_head_tabs_only_when_given():
+    """제목 줄 탭 자리(이슈 #20145 판단 24 → #20243 판 3 에 걷었다가 #20152 판 1 이 작업·내가 할 일 두 탭으로 다시 세웠다) — 안 주면
+    `<h1>` 바로 뒤가 부제다(바이트 그대로). 주면 `<h1>` 바로 뒤에 선다."""
+    assert '<h1>이슈</h1><p class="sub">' in ui.page("이슈", "<p>b</p>", subtitle="내 차례 1")
+    assert ui.page("이슈", "<p>b</p>", subtitle="한") == ui.page("이슈", "<p>b</p>", subtitle="한", head_tabs="")
+    assert '<h1>이슈</h1><nav class="wf-tabs">탭</nav><p class="sub">' in ui.page(
+        "이슈", "<p>b</p>", subtitle="내 차례 1", head_tabs='<nav class="wf-tabs">탭</nav>')
 
 
 def test_current_tab_is_scrolled_into_view_at_load():

@@ -32,7 +32,7 @@ def test_go_redirects_each_kind_to_its_screen():
     did = _seed()
     with LiveConsole() as lc:
         for q, want in (("%231", "/issues/1"), ("1.1", f"/decisions?d={did}"),
-                        ("r1", "/issues/1/report/1"), ("q1", "/merge?all=1#mq1"),
+                        ("r1", "/issues/1/report/1"), ("q1", "/merge?all=1&at=1#mq1"),
                         ("2", "/issues/2")):
             status, loc, _body = lc.get_raw("/go?q=" + q)
             assert (status, loc) == (302, want), q
@@ -44,7 +44,7 @@ def test_go_lists_candidates_for_an_ambiguous_number():
         status, loc, body = lc.get_raw("/go?q=1")
     assert status == 200 and loc == ""
     assert 'id="jump"' in body
-    for href in ("/issues/1", "/issues/1/report/1", "/merge?all=1#mq1"):
+    for href in ("/issues/1", "/issues/1/report/1", "/merge?all=1&amp;at=1#mq1"):
         assert f'href="{href}"' in body
 
 
@@ -131,7 +131,7 @@ def test_search_page_redirects_only_without_a_tab():
         assert lc.get_raw("/search?q=%231")[:2] == (302, "/issues/1")
         status, _loc, body = lc.get_raw("/search?q=q1&tab=all")
         assert status == 200
-        assert 'data-go="/merge?all=1#mq1"' in body and 'id="jump"' in body
+        assert 'data-go="/merge?all=1&amp;at=1#mq1"' in body and 'id="jump"' in body
         assert lc.get_raw("/search?q=%231&tab=name")[0] == 200
         # 옛 탭 이름은 새 이름으로 302(이슈 #1409 UX 결정 42) — 번호 주소의 302 와는 다른 갈래다
         assert lc.get_raw("/search?q=%231&tab=symbol")[:2] == (302, "/search?q=%231&tab=name")
@@ -169,9 +169,9 @@ def test_redirect_carries_the_panel_flag_and_only_then():
     _seed()
     with LiveConsole() as lc:
         assert lc.get_raw("/issues?q=%231&chrome=0")[:2] == (302, "/issues/1?chrome=0")
-        assert lc.get_raw("/search?q=q1&chrome=0")[:2] == (302, "/merge?all=1&chrome=0#mq1")
+        assert lc.get_raw("/search?q=q1&chrome=0")[:2] == (302, "/merge?all=1&at=1&chrome=0#mq1")
         assert lc.get_raw("/go?q=hello&chrome=0")[:2] == (302, "/search?q=hello&chrome=0")
         # 표시가 없으면 종전과 같은 글자다 — 바로 앞 요청이 chrome=0 이었어도 새지 않는다
         assert lc.get_raw("/go?q=%231")[:2] == (302, "/issues/1")
-        assert lc.get_raw("/search?q=q1")[:2] == (302, "/merge?all=1#mq1")
+        assert lc.get_raw("/search?q=q1")[:2] == (302, "/merge?all=1&at=1#mq1")
         assert lc.get_raw("/go?q=hello")[:2] == (302, "/search?q=hello")

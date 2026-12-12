@@ -57,19 +57,26 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # (`plan`·`probe`·`design` 밖 전부)을 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
 # #20089 판 2 가 같은 절의 develop·edge-push 글을 저장소 기준 브랜치·push 일반 글로 바꿔 그 글이 실리는 다섯 값
 # (`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
+# #20153 이 「사람에게 물을 때」 절 첫 줄(물음은 늘 카드로, `--short`)을 더해 열두 값을 모두 다시 쟀다 — 그 줄을 빼면 앞 값과 같다.
+# #20168 이 「머지와 대기」 절 --wait-push 줄의 push 시각 자리(배치 화면 → 설정 화면 머지 큐 카드)를 고쳐 그 줄이 실리는
+# 다섯 값(`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
+# #20259 가 본 갈래 꼬리 끝에 「사람 글 번호」 절(issues._SRC_MID_BLOCK)을 더해 그 절이 실리는 여덟 값(plan·probe·design·fragment 밖 전부)을 다시 쟀다 — 그 절을 빼면 앞 값과 같다.
+# #20344 가 「사람에게 물을 때」·「판 밖 발견」 두 절의 긴 명령 꼴을 session-report ⑤ 로 미뤄 열두 값을 모두 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
+# #20348 이 날짜 기다림 줄(`issues._wait_line`)에 깨울 대상 표지 안내(`--cond-issue`·`--cond-merge`)를 더해 그 줄이 실리는 다섯 값
+# (`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 다시 쟀다 — 그 문장을 빼면 앞 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "b94b50102d3e5d08"),
-    "scope": ({"scope": "- 안: x"}, "fdce15c18ed0fe87"),
-    "next_pan": ({"next_pan": 8}, "26ac278f13c37150"),
-    "fragment": ({"fragment_of": 900}, "59638934af3983fd"),
-    "plan": ({"perm_mode": "plan"}, "36f491a6947505c3"),
-    "probe": ({"mode": "probe"}, "1893e53a05faf57c"),
-    "design": ({"mode": "design"}, "a6c95c4fe45f1228"),
-    "spawned": ({"spawned": True}, "16a703d42c758e82"),
-    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "fed79d744fce17dc"),
-    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "1311fe66704f355b"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "765999b22b0d0a27"),
-    "auto_next": ({"auto_next": True}, "b94b50102d3e5d08"),
+    "plain": ({}, "622420b6b98a084e"),
+    "scope": ({"scope": "- 안: x"}, "7a8770ce46b35ce8"),
+    "next_pan": ({"next_pan": 8}, "90c193f72de5791e"),
+    "fragment": ({"fragment_of": 900}, "76f45afb6f405070"),
+    "plan": ({"perm_mode": "plan"}, "d024834622a8b898"),
+    "probe": ({"mode": "probe"}, "12991b6449cc0d2a"),
+    "design": ({"mode": "design"}, "8d7f95323d261487"),
+    "spawned": ({"spawned": True}, "8229b42ab89425da"),
+    "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "f4a94a7bed83d6fa"),
+    "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "6e9222611739b478"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "706e3abcacef08c1"),
+    "auto_next": ({"auto_next": True}, "622420b6b98a084e"),
 }
 
 

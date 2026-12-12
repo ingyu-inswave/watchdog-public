@@ -57,10 +57,11 @@ def test_manifest_carries_a_stable_id():
 
 def test_shortcuts_follow_the_nav_instead_of_a_second_hand_written_list():
     """같은 목록을 두 곳에 적으면 갈린다 — 화면을 하나 늘린 날 앱 바로가기만
-    옛 목록으로 남는 자리다."""
+    옛 목록으로 남는 자리다. 첫 칸은 조수이고 그 뒤 셋이다(이슈 #20111 판 3 시안 결정 39) — 넷째 NAV 칸(시스템)이 빠진다."""
     got = [(s["name"], s["url"]) for s in ui.MANIFEST["shortcuts"]]
-    assert got == [(label, path) for path, label, _ic in ui.NAV if path != "/"]
-    assert got and all(url != "/" for _n, url in got)
+    assert got == [("조수", "/secretary")] + [(label, path) for path, label, _ic in ui.NAV][:3]
+    # 「지금」(`/`)이 메뉴에서 빠져도(#20145 판 2) 넷이다 — `/` 는 start_url 이라 바로가기에 서지 않는다
+    assert len(got) == 4 and all(url != "/" for _n, url in got)
 
 
 def test_icons_are_served_and_are_the_size_they_claim():
@@ -109,6 +110,18 @@ def test_theme_color_is_declared_for_both_schemes():
     html = ui.page("t", "<p>x</p>")
     assert 'media="(prefers-color-scheme:light)"' in html
     assert 'media="(prefers-color-scheme:dark)"' in html
+
+
+def test_theme_color_follows_a_terminal_theme():
+    """터미널 테마를 고르면 앱 창 색은 그 팔레트 바탕 한 줄이다(이슈 #20317) — OS 질의 두 줄이 남으면 고른 색과 싸운다."""
+    import view
+    ui.bind_request_view(dict(view.factory(), theme="term-paper"))
+    try:
+        html = ui.page("t", "<p>x</p>")
+    finally:
+        ui.clear_request_view()
+    assert f'<meta name="theme-color" content="{view.SURFACE["term-paper"]}">' in html
+    assert 'media="(prefers-color-scheme' not in html.split("<body")[0]
 
 
 # ── 개인 콘솔의 이름·아이콘·창 색(이슈 #1263 — 팀 모드 갈래는 #2294 에서 걷었다) ─────────────
@@ -383,7 +396,7 @@ def test_outside_manifest_scope_and_name():
     finally:
         config.set_request_base(None)
     assert m["id"] == m["scope"] == m["start_url"] == OUTSIDE + "/"
-    assert m["name"] == m["short_name"] == "관제소 사외"
+    assert m["name"] == m["short_name"] == "관제소"                    # 늘 쓰는 쪽이 본이름이다 — 켬끔 네 경우는 test_one_address
     assert all(i["src"].startswith(OUTSIDE + "/assets/") for i in m["icons"])
     assert m["shortcuts"] and all(s["url"].startswith(OUTSIDE + "/") for s in m["shortcuts"])
     assert 'rel="manifest"' in page and 'crossorigin="use-credentials"' in page
@@ -420,11 +433,11 @@ def test_set_mine_clears_prefix_cache(monkeypatch):
     config.set_request_base(OUTSIDE)
     try:
         before = ui.manifest_url()
-        ui.set_mine(("/", "/issues", "/decisions", "/infra", "/merge", "/batch"))
+        ui.set_mine(("/issues", "/decisions", "/infra", "/merge", "/batch"))
         assert ui._PREFIX_ASSETS == {}
         after = ui.manifest_url()
         assert after != before
         assert [s["url"] for s in _manifest_of(after)["shortcuts"]] == [
-            OUTSIDE + p for p in ("/issues", "/decisions", "/infra", "/merge")]
+            OUTSIDE + p for p in ("/secretary", "/issues", "/decisions", "/infra")]
     finally:
         config.set_request_base(None)

@@ -1,4 +1,4 @@
-"""첫 화면 「지금」의 오른쪽 단 재료(이슈 #1214, 판 1 Task 3) — 결정·머지 수, push 대기(기다리지 않는 peek),
+"""옛 첫 화면 「지금」의 오른쪽 단 재료(이슈 #1214, 판 1 Task 3) — 결정·머지 수, push 대기(기다리지 않는 peek),
 문제 있을 때만 서는 경고 줄(머지 정지 → 스냅숏 낡음 → 점검 실패 → 응답 없는 슬롯)."""
 import pytest
 
@@ -68,12 +68,12 @@ def test_stale_snapshot_is_one_line_and_hides_details(monkeypatch):
     monkeypatch.setattr(plugin_registry, "PROVIDERS", {"infra": object()})
     snap = {"ts": 1_760_000_000, "checks": [{"name": "ntfy", "ok": False}]}
     probs = now_model.side(tracker.connect(), snap, now_ts=1_760_000_000 + config.SNAPSHOT_STALE_SEC + 60)["problems"]
-    assert [h for _w, h in probs] == ["/infra"] and probs[0][0].startswith("감시 스냅숏 낡음")
+    assert [h for _w, h in probs] == ["/infra/check"] and probs[0][0].startswith("감시 스냅숏 낡음")
 
 
 def test_missing_snapshot_with_provider(monkeypatch):
     monkeypatch.setattr(plugin_registry, "PROVIDERS", {"infra": object()})
-    assert now_model.side(tracker.connect(), None)["problems"] == [("감시 스냅숏 없음", "/infra")]
+    assert now_model.side(tracker.connect(), None)["problems"] == [("감시 스냅숏 없음", "/infra/check")]
 
 
 def test_no_provider_no_snapshot_lines(monkeypatch):

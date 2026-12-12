@@ -120,7 +120,8 @@ def test_search_rows_say_reserved(conn, place):
 
 
 def test_search_words_read_one_query_and_fall_back_to_the_index(conn, monkeypatch):
-    """행을 못 읽으면 색인의 상태로 선다. 열린 이슈가 없으면 DB 를 열지 않고, 쓰기 연결(`tracker.connect`)은 안 부른다."""
+    """행을 못 읽으면 색인의 상태로 선다. 열린·닫힌 이슈가 없으면 DB 를 열지 않고, 쓰기 연결(`tracker.connect`)은 안 부른다.
+    닫힌 줄도 일 상태(닫힌 처음 이슈의 「닫힘 · 일 아직」, 이슈 #20134 판단 49)를 읽으려고 같은 읽기 전용 연결 하나를 연다."""
     booked, done = _issue(conn), _issue(conn, "예약바늘 끝난 일", state="done")
     sync_index(["tracker"])
     hits = textindex.search("예약바늘", kinds=(textindex.KIND_ISSUE,), limit=50).hits
@@ -137,7 +138,8 @@ def test_search_words_read_one_query_and_fall_back_to_the_index(conn, monkeypatc
             return real(*a, **k)
     monkeypatch.setattr(search, "sqlite3", Spy)
     assert search.issue_words(hits) == {f"i:{booked}": WORD, f"i:{done}": "완료"} and len(opened) == 1
-    assert search.issue_words([h for h in hits if h.key == f"i:{done}"]) == {f"i:{done}": "완료"} and len(opened) == 1
+    assert search.issue_words([h for h in hits if h.key == f"i:{done}"]) == {f"i:{done}": "완료"} and len(opened) == 2     # 닫힌 줄도 읽는다(일 상태)
+    assert search.issue_words([]) == {} and len(opened) == 2                                                          # 줄이 없으면 열지 않는다
     monkeypatch.setattr(tracker, "DB_PATH", tracker.DB_PATH + ".없음")
     assert search.issue_words(hits) == {f"i:{booked}": "진행", f"i:{done}": "완료"}
 

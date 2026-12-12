@@ -29,8 +29,8 @@ MARKER_RE = re.compile(r"(\d+) (\S+) (\d+)")
 
 
 def marker_path():
-    root = os.environ.get("WATCHDOG_SESSION_CTL") or os.path.join(os.path.expanduser("~"), ".watchdog",
-                                                                   "session-ctl")
+    wd_home = os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
+    root = os.environ.get("WATCHDOG_SESSION_CTL") or os.path.join(wd_home, "session-ctl")
     return os.path.join(root, os.environ.get("CLAUDE_CODE_SESSION_ID") or "none", "stop")
 
 

@@ -79,15 +79,16 @@ def test_record_is_always_the_first_tab_on_both_places(no_sessions, agents):
 
 
 def test_a_session_puts_the_talk_face_line_above_the_record(no_sessions):
-    """세션 행이 있으면 정보 면 작성칸 위와 흐름 패널 기록 칸 위에 「대화 면에서 보내기」 한 줄 — `data-live` 는 산 세션
-    판단(`talkview.face_live`)이다. 세션 행이 없으면 줄이 없다(판단 26)."""
+    """세션 행이 있으면 정보 면 작성칸 위에 「대화 면에서 보내기」 한 줄, 흐름 동작 판에는 같은 표지가 숨어 선다(줄은 「대화 열기」가 맡는다,
+    이슈 #20145) — `data-live` 는 산 세션 판단(`talkview.face_live`)이고 화면 마킹이 읽는다. 세션 행이 없으면 둘 다 없다(판단 26)."""
     iid = _issue()
     go = f'<p class="tk-go" data-iid="{iid}" data-live='
     link = f'href="/issues/{iid}/talk">'
-    for h, comp in ((_detail(iid, sd.live()), '<div class="composer"'), (_panel(iid, sd.live()), '<form class="wf-plog"')):
-        at = h.index(go + '"1">')
-        assert at < h.index(link, at) < h.index(comp, at) and "대화 면에서 보내기" in h[at:h.index(comp, at)]
-    assert go + '"0">' in _detail(iid, {}) and go + '"0">' in _panel(iid, {})
+    h, comp = _detail(iid, sd.live()), '<div class="composer"'
+    at = h.index(go + '"1">')
+    assert at < h.index(link, at) < h.index(comp, at) and "대화 면에서 보내기" in h[at:h.index(comp, at)]
+    mark = f'<span class="tk-go" data-iid="{iid}" data-live="%d" hidden></span>'
+    assert go + '"0">' in _detail(iid, {}) and mark % 1 in _panel(iid, sd.live()) and mark % 0 in _panel(iid, {})
     conn = tracker.connect()
     try:
         bare = tracker.create(conn, "세션 없는 이슈", size="M")
@@ -101,12 +102,12 @@ def test_panel_route_passes_the_live_list(monkeypatch, no_sessions):
     monkeypatch.setattr(console, "_agents_or_none", lambda: (sd.live(), ""))
     with LiveConsole() as c:
         s, body = c.get(f"/issues/{iid}/panel")
-    assert s == 200 and f'<p class="tk-go" data-iid="{iid}" data-live="1">' in body
+    assert s == 200 and f'<span class="tk-go" data-iid="{iid}" data-live="1" hidden>' in body
 
 
 def test_issues_page_no_longer_preloads_the_chat_script(monkeypatch):
     """패널에 세션 대화가 없어 /issues 가 sessionchat.js 를 미리 싣지 않는다 — flow.js 도 `scBind` 를 부르지 않는다."""
-    monkeypatch.setattr(flow, "build", lambda conn, now=None: ([], [], ""))
+    monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: ([], [], ""))
     h = fv.render_page("TOK")
     assert ui.SESSIONCHAT_JS not in h and f"<script>{ui.FLOW_JS}</script>" in h
     assert "scBind" not in ui.FLOW_JS and "#sessionchat" not in ui.FLOW_JS

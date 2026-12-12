@@ -65,7 +65,7 @@ def _declared_push(text):
 
 def _tasks(key, manifest, states, when_text, ahead):
     """선언 작업(`[[jobs]]`·`[[on.merge]]`·`[[on.push]]`)과 배치 행의 켜짐. 주기의 시각은 행의 스케줄이 이긴다 — 심은 뒤
-    스케줄은 배치 화면 몫이다(`batch.sync_repo_jobs`). 행이 아직 없으면 꺼진 것이다. 앞으로의 모습을 재는 중이면(`ahead`) 그것을
+    스케줄은 설정 화면 머지 큐 카드 몫이다(`batch.sync_repo_jobs`). 행이 아직 없으면 꺼진 것이다. 앞으로의 모습을 재는 중이면(`ahead`) 그것을
     「꺼진 채 생긴다」고 말한다(`born`, 결정 17)."""
     out = []
     for t in repo_jobs.tasks_of(manifest):
@@ -126,7 +126,7 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
     metas = {k: merge_worker._halt_meta(conn, k) for k in halts}
     live = tracker.merge_reqs_live(conn)
     return {
-        "now": now, "home": os.path.expanduser("~"), "repos": items, "default": repos.repo_key_for(conn),
+        "now": now, "home": os.path.expanduser("~"), "repos": items,
         "auto": tracker.setting_get(conn, merge_worker.auto_key(), "1") == "1",
         # 아래 넷은 `merge_rows` 의 `facts` 꼴이다 — `repair_row`·`_unc_in` 이 그대로 읽는다.
         "halts": halts, "halt_meta": metas, "rows": live, "uncertain": merge_queue.uncertain_map(conn, live),
@@ -138,7 +138,8 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
                      "path": owners[j], "real": os.path.realpath(os.path.expanduser(owners[j])) if owners[j] else ""}
                  for j in sorted(jobs)},
         "open": tracker.open_tag_counts(conn, [repos.REPO_TAG_PREFIX + k for k in items]),
-        # 저장소를 안 고른 이슈(결정 23) — 전체 기본으로 오는 열린 이슈 수와 프로젝트마다의 기본(`repos.project_defaults`).
+        # 저장소를 안 정한 이슈(결정 23) — 「안 정함」 열린 이슈 수와 프로젝트마다의 기본(`repos.project_defaults`). 어느 저장소로도 오지
+        # 않는다(이슈 #20179 판 2 — 「전체 기본」이 없다).
         "unpicked": repos.unpicked_open(conn), "projects": repos.project_defaults(conn),
     }
 
@@ -370,13 +371,13 @@ def _push_job(r, facts):
 
 
 def _push(key, r, facts, stop):
-    """push 줄(8.5절). 배치 push 는 저장소 행이 아니라 잡이 도는 것이라 선언이 깨지거나 저장소를 꺼도 돈다 — 전체 기본
-    저장소를 끈 때만 배치 세션이 뜰 자리가 없어 함께 선다(8.4절). 폴더가 없으면 잡도 할 일이 없다."""
+    """push 줄(8.5절). 배치 push 는 저장소 행이 아니라 잡이 도는 것이라 선언이 깨지거나 저장소를 꺼도 돈다(8.4절). 폴더가 없으면
+    잡도 할 일이 없다."""
     p = r["push"]
     if p == {} and (r["path"] or not r["enabled"]):
         return _NOT_USED, []
     job, j, foreign = _push_job(r, facts)
-    if stop and not (job and not foreign and r["exists"] and (r["enabled"] or key != facts["default"])):
+    if stop and not (job and not foreign and r["exists"]):
         return stop, []
     if not job:
         return (("ok", "바로", "머지 뒤 바로") if p["after_merge"] else ("ok", "손으로", "머지 큐에서 손으로 민다")), []
@@ -406,8 +407,10 @@ def _push(key, r, facts, stop):
     else:
         text, lines = "배치 작업이 꺼져 있다", [
             f"배치 작업 {josa(job, '이', '가')} 꺼져 있다." if not j["enabled"] else f"배치 작업 {job} 에 켜진 시각이 없다.",
-            "배치 화면에서 켠다." if not j["enabled"] else "배치 화면에서 시각을 켜거나 더한다."]
-    return ("bad", "안 돎", text), [(_fix("fix", "push 가 저절로 돌지 않는다", lines, go=("배치 화면 열기", "/batch")),
+            "머지 큐 설정에서 켠다." if not j["enabled"] else "머지 큐 설정에서 시각을 켜거나 더한다."]
+    # 잡 행이 없으면 새 잡 폼이 있는 배치 화면, 있으면 그 잡이 서는 머지 큐 카드다(이슈 #20168)
+    go = ("배치 화면 열기", "/batch") if not j["made"] else ("머지 큐 설정 열기", f"/settings#merge-{key}")
+    return ("bad", "안 돎", text), [(_fix("fix", "push 가 저절로 돌지 않는다", lines, go=go),
                                   "push 안 됨", "머지까지만 된다")]
 
 
@@ -435,8 +438,13 @@ def _auto(r, facts):
         out.append({"when": when, "what": what, "cmd": cmd})
     if spec.get("sync"):
         add("머지할 때마다 시험 앞에서", "원 저장소 따라 받기", " ".join(spec["sync"]["cmd"]))
-    rem, gate = spec.get("remote"), " ".join(spec["gate"])
-    if gate:                                       # 선언이 없는 저장소는 게이트가 없다(이슈 #20089 작업 5)
+    rem, gate, quick = spec.get("remote"), " ".join(spec["gate"]), spec.get("quick")
+    if quick:                                      # 머지마다 짧은 점검, 전체 시험은 골라서 먼저(이슈 #20121)
+        add("머지마다", "짧은 점검", " ".join(quick["cmd"]))
+        add(f"먼저 전체 시험을 받는 것 · {', '.join(quick['full_paths'])} 를 바꾼 요청과 DB 스키마를 고친 요청", "전체 시험", gate)
+        add("시험이 지면 기준 브랜치에서", "진 시험만 다시 돌기", " ".join(spec["gate_rerun"]))
+        add("전체 시험이 기준 브랜치에서도 지는 짧은 점검에 걸려 멈췄으면", "끝까지 도는 전체 시험", " ".join(spec["gate_all"]))
+    elif gate:                                    # 선언이 없는 저장소는 게이트가 없다(이슈 #20089 작업 5)
         # 기록 저장소가 아니면 브랜치가 기준 브랜치 최신을 이미 담았을 때 워커가 시험을 건너뛴다(`merge_worker` 의 `gate_ran`,
         # 이슈 #20089) — 「머지할 때마다」라고 적으면 건너뛴 머지를 본 사람이 고장으로 읽는다.
         when = "머지할 때마다 도는 시험" if spec.get("gate_ledger") else GATE_WHEN
@@ -468,8 +476,7 @@ def judge(key, facts):
     - `key`·`name`·`github`·`base`·`path`(홈은 `~`, 안 묶었으면 빈 글)·`team`·`enabled`·`trusted`·`redirect`
     - `folder` 묶은 폴더가 지금 있는가, `manifest_ok`·`sha` 마지막 점검의 선언 판정과 커밋(점검 전이면 거짓과 빈 글), `absent`
       선언 파일이 없어 게이트 없이 도는가(깨짐이 아니다 — `manifest_ok` 는 거짓이다)
-    - `default` 전체 기본인가, `unpicked` 저장소를 안 골라 여기로 오는 열린 이슈 수(전체 기본이 아니면 0), `projects` 이 저장소를
-      기본으로 정한 프로젝트 이름들
+    - `projects` 이 저장소를 기본으로 정한 프로젝트 이름들(안 정한 이슈는 그 밖에 어느 저장소로도 안 온다 — 이슈 #20179 판 2)
     - `state` 는 `ok`·`wait`(기다리면 된다)·`fix`(손볼 것이 있다, 세션은 뜬다)·`nolaunch`(세션을 못 띄운다)·`off`.
       `word` 행 낱말, `tail` 꼬리(「외 n」은 안 든다), `more` 앞세운 것 말고 남은 손볼 것 수(기다리면 되는 것은 안 센다)
     - `can_launch` 세션이 뜨는가 — 켜짐, 묶은 폴더, 폴더가 있음, 신뢰
@@ -512,7 +519,6 @@ def judge(key, facts):
         "key": key, "name": r["name"], "github": r["github"], "base": r["base"], "path": shown, "team": r["team"],
         "enabled": r["enabled"], "trusted": r["trusted"], "redirect": r["redirect"],
         "folder": r["exists"], "manifest_ok": r["manifest_ok"], "absent": r["absent"], "sha": r["sha"],
-        "default": key == facts["default"], "unpicked": facts["unpicked"] if key == facts["default"] else 0,
         "projects": [name for _p, name, k in facts["projects"] if k == key],
         "state": state, "word": word, "tail": tail,
         "more": sum(1 for f, _w, _t in found[1:] if f["kind"] != "wait"),

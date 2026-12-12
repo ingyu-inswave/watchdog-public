@@ -20,15 +20,19 @@ F = {"title": "로그 줄 오타", "body": "재현: 로그 한 줄", "why": "판
 
 
 @pytest.fixture(autouse=True)
-def _clean_src():
+def _clock_and_src(monkeypatch):
+    """제품과 시험(`_t`)이 오늘 12:00 에 멈춘 한 시계를 읽는다 — 자정 앞뒤에 돌아도 몇 분 뒤가 다음 날이 되지 않는다(#20138)."""
+    noon = datetime.date.today().isoformat() + "T12:00:00"
+    monkeypatch.setattr(tracker, "_now", lambda: noon)
+    monkeypatch.setattr(tracker, "today_str", lambda: noon[:10])
     tracker.clear_src()
     yield
     tracker.clear_src()
 
 
 def _t(days=0, minutes=0):
-    """지금(실제 시계)에서 민 `tracker._now()` 꼴 시각 — 로그 줄 `at` 은 실제 시계로 찍힌다."""
-    d = datetime.datetime.now() + datetime.timedelta(days=days, minutes=minutes)
+    """멈춘 시계에서 민 `tracker._now()` 꼴 시각 — 로그 줄 `at` 도 그 시계로 찍힌다."""
+    d = datetime.datetime.fromisoformat(tracker._now()) + datetime.timedelta(days=days, minutes=minutes)
     return d.strftime("%Y-%m-%dT%H:%M:%S")
 
 

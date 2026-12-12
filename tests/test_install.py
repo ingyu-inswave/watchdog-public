@@ -248,7 +248,9 @@ def test_install_copies_cli_bin(installed):
         assert (dst / rel).exists(), rel
     # 코드가 경로로 읽는 파일이 설치본에 다 있다(이슈 #20019) — 비밀 거름 규칙이 빠지면 「팀으로 올리기」 카드가 안 선다
     # `server/` 는 뺀다 — 팀 서버는 배포 사본을 거치지 않고 저장소 트리에서 돈다(docs/deploy.md 「서버 모듈」).
-    assert runtime_paths.missing(HERE, str(dst), skip=("server/systemd",)) == []
+    # `dbbench-integ` 의 통합 시험 파일도 뺀다 — 플러그인 tests/ 는 사본에 안 실리고, 그 명령은 저장소 트리에서만 돌며
+    # 사본에서 부르면 파일이 없다고 말하고 rc=2 로 선다(이슈 #20183).
+    assert runtime_paths.missing(HERE, str(dst), skip=("server/systemd", "plugins/dbbench/tests/integ_engines.py")) == []
     # 저장소 트리를 원본으로 삼는 둘은 배포 사본에 가지 않는다. 개인 플러그인 사본·lib 도 없다.
     for name in ("deploy-console", "install", "publish", "claude-test", "regen-msr-subset", "uninstall"):
         assert not (dst / "bin" / name).exists(), name
@@ -711,15 +713,38 @@ def test_install_no_team_skips_team_steps(tmp_path, stub):
     assert "\n# [team]\n" in text and "team" not in tomllib.loads(text)
 
 
-def test_install_existing_site_without_team_url_prints_lines(tmp_path, stub):
-    """있는 site.toml 은 덮지 않는다 — [team] url 이 없는데 주소를 받았으면 넣을 두 줄을 찍는다."""
+def test_install_existing_site_without_team_appends_url(tmp_path, stub):
+    """개인으로 깔았다가 --team-url 로 합류 — [team] 절이 없으면 끝에 두 줄을 덧붙이고 나머지 줄은 그대로다(이슈 #20187)."""
     w = World(tmp_path, stub)
     w.run_ok(*BASIC, "--webhook-file", str(w.hook_file), "--no-team")
+    site = w.home / ".watchdog" / "site.toml"
+    before = site.read_text(encoding="utf-8")
+    url = f"http://127.0.0.1:{_closed_port()}"
+    r = w.run_ok(*_team_args(w, url), "--dry-run")
+    assert f"  (dry-run) [team] url 을 덧붙인다: {url}\n" in r.stdout, r.stdout
+    assert site.read_text(encoding="utf-8") == before
+    r = w.run_ok(*_team_args(w, url))
+    assert f"  [team] url 을 덧붙였다: {url}\n" in r.stdout, r.stdout
+    assert "덧붙이지 못했다" not in r.stdout
+    after = site.read_text(encoding="utf-8")
+    assert after.startswith(before) and after[len(before):] == f'\n[team]\nurl = "{url}"\n'
+    assert tomllib.loads(after)["team"] == {"url": url}
+    r = w.run_ok(*_team_args(w, url))   # 두 번째는 덧붙이지 않는다
+    assert "덧붙" not in r.stdout and site.read_text(encoding="utf-8") == after
+
+
+def test_install_existing_empty_team_table_prints_lines(tmp_path, stub):
+    """[team] 절은 있는데 url 이 없으면 사람이 고친 자리라 손대지 않고 넣을 두 줄만 찍는다."""
+    w = World(tmp_path, stub)
+    w.run_ok(*BASIC, "--webhook-file", str(w.hook_file), "--no-team")
+    site = w.home / ".watchdog" / "site.toml"
+    site.write_text(site.read_text(encoding="utf-8") + "\n[team]\n", encoding="utf-8")
+    before = site.read_text(encoding="utf-8")
     url = f"http://127.0.0.1:{_closed_port()}"
     r = w.run_ok(*_team_args(w, url))
-    assert "[team] url 이 없다 — 이 두 줄을" in r.stdout
+    assert "[team] url 이 없다 — 덧붙이지 못했다" in r.stdout, r.stdout
     assert "    [team]\n" in r.stdout and f'    url = "{url}"\n' in r.stdout
-    assert "team" not in tomllib.loads((w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8"))
+    assert site.read_text(encoding="utf-8") == before
 
 
 def test_install_team_url_changes_existing_site_url_with_notice(tmp_path, stub):
@@ -833,7 +858,7 @@ def test_install_dry_run_prints_new_steps_writes_nothing(tmp_path, stub):
     tok.write_text(TEAM_TOKEN + "\n", encoding="utf-8")
     r = w.run_ok("--dry-run", "--yes", "--no-systemd", "--webhook-file", str(w.hook_file),
                  "--team-url", "https://t.example", "--team-token-file", str(tok))
-    for s in ("0 판 ", "4-1 팀 서버 https://t.example", "4-2 연결 토큰", "4-3 개인 번호대", "9 기록",
+    for s in ("0 버전 ", "4-1 팀 서버 https://t.example", "4-2 연결 토큰", "4-3 개인 번호대", "9 기록",
               "watchdog team check → 통과하면 watchdog team join(이미 합류면 건너뛴다)",
               'url = "https://t.example"'):
         assert s in r.stdout, s
@@ -849,13 +874,13 @@ def test_install_release_line_reads_clone_and_deploy(tmp_path, stub):
     (clone / "release.json").write_text(json.dumps(rel), encoding="utf-8")
     args = (*BASIC, "--webhook-file", str(w.hook_file))
     r = w.run_ok(*args, install=clone / "bin" / "install")
-    assert "0 판 r5(호환 1) (처음 설치)" in r.stdout, r.stdout
+    assert "0 버전 r5(호환 1) (처음 설치)" in r.stdout, r.stdout
     assert "옛 판으로 내린다" not in r.stdout
     data = json.loads((w.home / ".watchdog" / "install.json").read_text(encoding="utf-8"))
     assert data["src"] == str(clone) and data["release"] == "1.5"
     (clone / "release.json").write_text(json.dumps({**rel, "number": 3}), encoding="utf-8")
     r = w.run_ok(*args, install=clone / "bin" / "install")
-    assert "0 판 r3(호환 1) (지난 설치 r5)" in r.stdout and "  옛 판으로 내린다 — 이어 간다" in r.stdout
+    assert "0 버전 r3(호환 1) (지난 설치 r5)" in r.stdout and "  옛 버전으로 내린다 — 이어 간다" in r.stdout
     assert json.loads((w.home / ".watchdog" / "install.json").read_text(encoding="utf-8"))["release"] == "1.3"
 
 
@@ -888,7 +913,7 @@ def test_install_json_written_once(installed):
 
 def test_install_prints_claude_version(installed):
     line = [ln for ln in installed.first.stdout.splitlines() if ln.startswith("  python3 ")]
-    assert len(line) == 1 and "claude 판 2.1.999 (Claude Code)" in line[0], line
+    assert len(line) == 1 and "claude 버전 2.1.999 (Claude Code)" in line[0], line
 
 
 def test_install_hints_cross_session_inbound(tmp_path, stub):
@@ -959,3 +984,118 @@ def test_install_team_upgrade_hint_names_server_version(tmp_path, stub):
     assert "?" not in out.split("갱신 필요")[1], out
     assert "  고친 뒤: watchdog team check && watchdog team join\n" in out
     assert "합류:" not in out
+
+
+# ── 갱신 `--update`(이슈 #20311) — 「지금 업데이트」가 공개 클론에서 `git pull --ff-only && bin/install --update` ──────
+
+UPDATE_REFUSE = "지난 설치(install.json)가 없다 — 처음 설치는 bin/install 로"
+
+
+def test_install_update_refuses_without_install_json(tmp_path, stub):
+    """지난 설치가 없으면 아무것도 쓰기 전에 거절한다 — 묻지 않는 채로 처음 설치를 반쯤 까지 않게."""
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    for extra in ((), ("--dry-run",), ("--no-systemd", "--webhook-file", str(w.hook_file))):
+        r = w.run("--update", *extra, stdin="y\n")
+        assert r.returncode == 2, r.stdout + r.stderr
+        assert r.stderr.strip() == UPDATE_REFUSE, r.stderr
+        assert r.stdout == "", r.stdout                       # 1단계도 찍지 않았다
+        assert _snapshot(w.home, skip=None) == {}, "거절했는데 HOME 에 썼다"
+    assert w.log("claude.log") == [] and w.log("systemctl.log") == [] and _Stub.posts == []
+
+
+def test_install_update_asks_nothing_and_sends_no_test_notification(tmp_path, stub):
+    """`--update` 는 묻지 않는다 — 표준입력의 「n」을 하나라도 읽었다면(팀 주소·연결 토큰·도착 질문) 0 이 아니게 끝났을
+    것이다. 시험 알림을 보내지 않고, 사이트 설정·웹훅·팀 주소·연결 토큰을 그대로 둔다(HOME 이 첫 설치 뒤와 같다)."""
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    url = f"http://127.0.0.1:{_closed_port()}"
+    w.run_ok(*_team_args(w, url))
+    assert len(_Stub.posts) == 1
+    before = _snapshot(w.home)
+    site_before = (w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8")
+    r = w.run_ok("--update", "--no-systemd", stdin="n\nn\nn\nn\n")
+    assert len(_Stub.posts) == 1, "--update 가 시험 알림을 보냈다"
+    assert "  --update — 시험 알림은 보내지 않는다\n" in r.stdout and "도착 확인" not in r.stdout
+    assert "--yes — 도착 질문은 건너뛴다" not in r.stdout
+    assert f"4-1 팀 서버 {url}\n" in r.stdout                                # 팀 주소는 site.toml 의 것
+    assert "이미 있다(600) — 그대로 둔다" in r.stdout.split("4-2 연결 토큰")[1].split("4-3")[0]
+    assert "  이미 있다(600)\n" in r.stdout.split("4 웹훅")[1].split("4-1")[0]
+    assert (w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8") == site_before
+    assert (w.home / ".watchdog" / "discord-webhook").read_text(encoding="utf-8").strip() == w.hook_url
+    assert (w.home / ".watchdog" / "team-token").read_text(encoding="utf-8") == TEAM_TOKEN + "\n"
+    assert _snapshot(w.home) == before, sorted(set(before.items()) ^ set(_snapshot(w.home).items()))[:10]
+    assert "  이미 같다 — 건드리지 않았다" in r.stdout                          # 바뀐 단계만 쓴다
+    assert r.stdout.splitlines()[-1] == "설치 끝 — 갱신은 git pull --ff-only 뒤 bin/install --update"
+    # dry-run 도 시험 알림을 보내겠다고 적지 않는다
+    r = w.run_ok("--update", "--dry-run", "--no-systemd", stdin="n\n")
+    assert "  (dry-run) 시험 알림은 보내지 않는다(--update)\n" in r.stdout and "notify --test" not in r.stdout
+
+
+def test_install_update_without_webhook_stops_without_asking(tmp_path, stub):
+    """지난 설치가 있어도 웹훅 파일이 없으면 묻지 않고 멈춘다 — 빈 값으로 채우지 않는다."""
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+    (w.home / ".watchdog" / "discord-webhook").unlink()
+    r = w.run("--update", "--no-systemd", stdin=w.hook_url + "\n")
+    assert r.returncode == 1 and "웹훅이 없다" in r.stderr, r.stderr
+    assert not (w.home / ".watchdog" / "discord-webhook").exists(), "--update 가 웹훅을 입력으로 받았다"
+
+
+def test_install_update_reuses_first_install_flags(tmp_path, stub):
+    """`--update` 는 처음 설치의 `--no-systemd`·`--no-claude-plugin` 을 install.json 의 flags 에서 다시 쓴다 — 「지금 업데이트」
+    실행기는 깃발 없이 `bin/install --update` 만 부른다(#20311 리뷰). 깃발 없이 다시 깔면 flags 가 빠진다."""
+    _Stub.posts.clear()
+    w = World(tmp_path, stub)
+    w.run_ok(*BASIC, "--no-claude-plugin", "--webhook-file", str(w.hook_file))
+    rec = json.loads((w.home / ".watchdog" / "install.json").read_text(encoding="utf-8"))
+    assert rec["flags"] == ["no-systemd", "no-claude-plugin"]
+    before = _snapshot(w.home)
+    r = w.run_ok("--update", stdin="n\n")
+    assert "복사만 한다(--no-claude-plugin" in r.stdout, r.stdout
+    assert w.log("systemctl.log") == [] and w.log("claude.log") == []
+    assert _snapshot(w.home) == before                       # flags 가 같으니 install.json 도 그대로
+    w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))     # --no-claude-plugin 없이 다시 깐다
+    rec = json.loads((w.home / ".watchdog" / "install.json").read_text(encoding="utf-8"))
+    assert rec["flags"] == ["no-systemd"]
+
+
+def test_install_update_marker_only_before_console_restart(tmp_path, stub):
+    """콘솔을 다시 켤 때만, 재시작 바로 앞에 `UPDATE-STEP restart` 한 줄 — 바뀐 것이 없어 재기동하지 않으면 찍지 않는다."""
+    w = World(tmp_path, stub, systemctl=FAKE_SYSTEMCTL_LIVE)
+    env = w.env(WATCHDOG_OPS=stub)
+    r = w.run_ok("--name", "시험", "--webhook-file", str(w.hook_file), stdin="\ny\n", env=env)
+    lines = r.stdout.splitlines()
+    assert lines.count("UPDATE-STEP restart") == 1
+    assert lines[lines.index("UPDATE-STEP restart") + 1] == "  console.service 를 (재)기동했다"
+    # 바뀐 것이 없다 — 재기동도 표식도 없다
+    n = len(w.log("systemctl.log"))
+    r = w.run_ok("--update", stdin="n\n", env=env)
+    assert "재기동하지 않았다" in r.stdout and "UPDATE-STEP" not in r.stdout
+    assert not any("restart" in c for c in w.log("systemctl.log")[n:])
+    # site.toml 을 고쳤다 — 재기동하고 그 앞에 표식
+    with open(w.home / ".watchdog" / "site.toml", "a", encoding="utf-8") as f:
+        f.write("# 손으로 고쳤다\n")
+    n = len(w.log("systemctl.log"))
+    r = w.run_ok("--update", stdin="n\n", env=env)
+    lines = r.stdout.splitlines()
+    assert lines.count("UPDATE-STEP restart") == 1
+    assert lines[lines.index("UPDATE-STEP restart") + 1] == "  console.service 를 (재)기동했다"
+    assert "--user restart console.service" in w.log("systemctl.log")[n:]
+
+
+def test_install_and_deploy_marker_sits_right_before_first_console_restart():
+    """정적 그물 — 두 명령 모두 표식 줄이 한 번뿐이고 콘솔 재시작 줄 바로 윗줄이다(되돌리기의 재시작 앞에는 없다)."""
+    for path, restart in ((INSTALL, 'systemctl --user restart "$console_unit"'),
+                          (DEPLOY, 'systemctl --user restart "${SERVICES[@]}"')):
+        lines = [ln.strip() for ln in open(path, encoding="utf-8").read().splitlines()]
+        marks = [i for i, ln in enumerate(lines) if ln.startswith('echo "UPDATE-STEP restart"')]
+        assert len(marks) == 1, (path, marks)
+        first_restart = next(i for i, ln in enumerate(lines) if ln == restart)
+        assert marks[0] == first_restart - 1, (path, marks[0], first_restart)
+
+
+def test_install_help_lists_update():
+    r = subprocess.run(["bash", INSTALL, "--help"], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and "[--update]" in r.stdout, r.stdout

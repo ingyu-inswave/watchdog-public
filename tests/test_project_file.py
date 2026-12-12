@@ -299,11 +299,25 @@ def test_upload_route_unknown_project_404(monkeypatch):
         assert code == 404
 
 
-def test_render_card_empty_has_only_upload_form():
+def test_render_card_empty_is_one_fold_line():
+    """첨부가 없으면 카드가 아니라 접이 한 줄이다 — 감싸는 카드는 상세가 이웃한 빈 절과 함께 그린다."""
     html = project_file.render_card("tok", "pj", [])
-    assert 'class="rows"' not in html
-    assert 'action="/projects/pj/file"' in html
+    assert html.startswith("<details ") and html.endswith("</details>")
+    assert 'class="card' not in html and 'class="rows"' not in html
+    assert 'action="/projects/pj/file"' in html and 'enctype="multipart/form-data"' in html
     assert 'name="token"' in html
+
+
+def test_attached_rows_stay_outside_the_upload_fold():
+    """`#file<번호>` 로 오는 주소가 접힌 곳을 가리키지 않는다."""
+    conn = _conn()
+    fid = project_file.save(conn, _proj(conn), "a.txt", b"A")
+    conn.close()
+    html = projects.render_project_detail("tok", "pj")
+    i = html.index(f'id="file{fid}"')
+    assert "<details" not in html[html.rindex('<div class="card"', 0, i):i]
+    assert html.index('data-keep-tab="file-add"') > i
+    assert "첨부 없음" not in html
 
 
 # ── 삭제 캐스케이드 ──────────────────────────────────────────────────────

@@ -9,8 +9,9 @@
      4. 화면이 보는 변경 — <body data-fresh="issues decisions issue:12"> 낱말(셸이 data-fresh-seq·data-fresh-boot 와 함께 싣는다).
      5. 재는 줄 — 위층 창이 화면이 선 뒤·되살아날 때 GET /fresh?move= 한 줄(이슈 #20060).
      6. 스스로 새로 고치는 화면(`ui.page(refresh=)`, <meta name=wd-refresh> 의 초)의 타이머 — 화면 보내기 창이 서 있으면 건너뛰고, 다른 이동이 시작되면 거둔다(이슈 #20110).
-   다시 받기는 화면이 건 window.wdFresh.refresh(why) 를 부르고, 없으면 location.reload() 다. 바쁜 화면(친 글·포커스·
-   열린 시트·보내는 중·숫자 키 답 유예·2초 안 손가락/스크롤)은 미루고 머리 아래에 「새 변경 있음」 줄을 세운다. 한가해지면
+   다시 받기는 화면이 건 window.wdFresh.refresh(why, forced) 를 부르고, 없으면 뿌리([data-fresh-root])가 있으면 그 뿌리만
+   갈아 끼우고(F.regrow, 이슈 #20200), 그것도 없으면 location.reload() 다. 바쁜 화면(친 글·포커스·
+   열린 시트·보내는 중·다른 화면으로 떠나는 중·숫자 키 답 유예·2초 안 손가락/스크롤)은 미루고 머리 아래에 「새 변경 있음」 줄을 세운다. 한가해지면
    (3초 잇달아) 스스로 다시 받는다. 다시 받기는 5초에 한 번까지로 묶는다(밀려온 변경 여럿은 한 번).
    브라우저 전역(history·fetch·AbortController)은 처리기 안에서만 만진다 — tests/test_fresh_js.py 가 그 전역 없이 싣는다.
    DOM 없는 판정은 F.pure 에 모았다(같은 시험이 node 로 잰다).
@@ -18,10 +19,16 @@
    location.replace 한다(리다이렉트 없는 200 은 원래 제출로 다시, 4xx·5xx·끊김은 「못 보냈다」 알림).
    입력 표지(설계 2.6) — F.mark(행, 'sending'|'saved'|null) 가 행 머리 앞에 「답함 · 보내는 중」/「저장됨 HH:MM」을 두고,
    F.pendPut/F.pendDone 이 localStorage wd.pendans 칸을 고쳐 같은 브라우저의 다른 화면·탭이 결정 행([data-ask-iid])에
-   「답함 · 보내는 중」 알약을 붙인다(storage 이벤트, 60초 지나면 스스로 버린다). 답 data-stay 폼은 여기서 그 둘을 건다. */
+   「답함 · 보내는 중」 알약을 붙인다(storage 이벤트, 60초 지나면 스스로 버린다). 답 data-stay 폼은 여기서 그 둘을 건다.
+   내 쓰기(이슈 #20299) — 화면이 쓰기를 보내기 전에 F.mine() 으로 표를 받고, 그 쓰기가 바꾼 자리를 다시 그린 쪽(전체 쪽 문서나 번호를 실은 조각 뿌리)을 받으면
+   F.adopt(표, 문서) 로 돌려준다. 표가 살아 있는 동안 밀려온 변경은 띠도 다시 받기도 미뤄 두고, 돌려받을 때 그 쪽의 변경 번호
+   (body data-fresh-seq)까지 기준 번호를 당긴다 — 미룬 변경이 그 번호 안이면 내 쓰기가 부른 것이라 버리고, 그 뒤 번호거나 표를 받기 전부터
+   못 받은 변경이 있었으면 지금처럼 띠·다시 받기로 간다. 옛 번호로 나간 묻기의 답이 당긴 뒤에 오면 당긴 번호로 다시 묻는다.
+   F.mine(이슈 번호들)로 표에 내 쓰기의 이슈를 적으면, 표가 사는 동안 그 밖 이슈의 변경이 섞여 밀려왔을 때 번호 안이어도 띠로 간다 — 감시기는
+   한 회차의 커밋을 번호 하나로 묶어 남이 같은 순간에 쓴 것을 번호로는 못 가른다(이슈 #20326 독립 확인). */
 (function(){
   var F=window.wdFresh=window.wdFresh||{};   /* 화면 스크립트가 먼저 refresh 를 걸었어도 지우지 않는다 */
-  var GAP_MS=5000,TOUCH_MS=2000,IDLE_MS=3000,RETRY_MS=5000,TICK_MS=1000;
+  var GAP_MS=5000,TOUCH_MS=2000,IDLE_MS=3000,RETRY_MS=5000,TICK_MS=1000,LEAVE_MS=60000;
   var NOTE='wd.freshnote',AT='wd.fresh.at',AUTO='wd.move.auto',PEND='wd.pendans',PEND_MS=60000;
 
   /* ── 순수 판정 ── */
@@ -79,6 +86,7 @@
     if(s.focus)return 'focus';
     if(s.sheet)return 'sheet';
     if(s.pending>0)return 'pending';
+    if(s.leaving)return 'leaving';
     if(s.grace)return 'grace';
     if(s.touchAgo!=null&&s.touchAgo<TOUCH_MS)return 'touch';
     return '';
@@ -175,6 +183,22 @@
   }
   /* 뒤로가기 캐시를 놓친 뒤로가기(이슈 #20060 판 2) — 그때 Chrome 은 HTTP 캐시 저장본을 서버에 묻지 않고 쓴다(no-cache 여도).
      본문이 캐시에서 왔으면 옛 화면일 수 있다. transferSize 가 없는 옛 브라우저는 모른다(false) */
+  /* 내 쓰기(이슈 #20299) — 표를 받을 때 못 받은 변경 번호 had, 지금 못 받은 변경 번호 need, 다시 그린 쪽의 번호 s.
+     미룬 변경이 모두 내 쓰기가 다시 그린 쪽 안에 들었나 */
+  function ownCovers(had,need,s){return !had&&need>0&&need<=s;}
+  /* 표가 사는 동안 밀려온 변경의 이슈 번호(got)에 내 쓰기의 이슈(mine) 밖 번호가 섞였나 — 남이 같은 회차에 바꿨다(이슈 #20326). 감시기는 한 회차에
+     본 커밋을 번호 하나로 묶으니 번호만으로는 못 가른다. 표가 이슈를 안 적었으면(mine 없음) 가르지 않는다 */
+  function alien(got,mine){
+    if(!mine||!got)return false;
+    for(var i=0;i<got.length;i++)if(mine.indexOf(+got[i])<0)return true;
+    return false;
+  }
+  /* 묻기 답(번호 got)이 왔을 때 — 보낸 번호 sent 와 지금 번호 cur 가 다르면(그새 F.adopt 가 당겼다) 그 답은 옛 번호 뒤의 합이다.
+     '' 그대로 받는다 · 'skip' 당긴 번호까지 이미 받았다 · 'again' 그 뒤 변경도 있다, 당긴 번호로 다시 묻는다 */
+  function staleAnswer(sent,cur,got){
+    if(got==null||sent===cur)return '';
+    return got<=cur?'skip':'again';
+  }
   function cachedBack(nav){
     if(!nav||nav.type!=='back_forward')return false;
     return nav.deliveryType==='cache'||(typeof nav.transferSize==='number'&&nav.transferSize===0);
@@ -182,8 +206,8 @@
 
   F.pure={words:words,wants:wants,dirty:dirty,busyWhy:busyWhy,delay:delay,step:step,shouldWait:shouldWait,
           focusBusy:focusBusy,sheetTarget:sheetTarget,
-          stayResult:stayResult,markText:markText,pendLoad:pendLoad,pendPut:pendPut,pendDrop:pendDrop,hhmm:hhmm,
-          movePage:movePage,moveHow:moveHow,moveMark:moveMark,cachedBack:cachedBack,
+          stayResult:stayResult,alien:alien,markText:markText,pendLoad:pendLoad,pendPut:pendPut,pendDrop:pendDrop,hhmm:hhmm,
+          movePage:movePage,moveHow:moveHow,moveMark:moveMark,cachedBack:cachedBack,ownCovers:ownCovers,staleAnswer:staleAnswer,
           GAP_MS:GAP_MS,TOUCH_MS:TOUCH_MS,IDLE_MS:IDLE_MS,PEND_MS:PEND_MS};
   F.FAIL='못 보냈다 — 다시 눌러 주세요';
 
@@ -217,11 +241,28 @@
   var ws=words(attr('data-fresh'));
   var seq=attr('data-fresh-seq')||'';
   var boot=attr('data-fresh-boot')||'';
+  function num(v){var n=parseInt(v,10);return n>=0?n:0;}
 
   /* ── 바쁨 상태 ── */
   var pend=0;        /* 이 문서가 보내는 중인 답·쓰기 수 — Task 5·6 이 올리고 내린다 */
   var holdTo=0;      /* 화면이 「되돌리기」 알림을 세운 동안 — 스스로 다시 받으면 알림이 걷혀 되돌릴 길이 없다(web/repopick.js) */
   F.hold=function(ms){holdTo=ms>0?Date.now()+ms:0;};
+  /* 떠나는 중(이슈 #20132) — 이동이 시작된 뒤(beforeunload: 링크·낸 폼·스크립트 이동 모두) 이 문서를 새로 고치면 답을 기다리던 이동이
+     취소돼 옛 화면에 남는다. 서버가 쓴 변경은 그 폼의 답보다 먼저 밀려오고, 단축키로 낸 폼은 손가락 2초 묶음에도 안 걸린다. 이동이 이 문서에
+     머문 채 끝나는 경우(내려받기·취소)는 알 길이 없어 60초 뒤에 푼다 — 그동안은 줄이 서서 눌러 받을 수 있다. 세지 않는 것은 둘이다: 제 새로
+     고침(잇달아 밀려온 변경이 갈리는 화면에 줄을 세운다)과 한 창 여러 칸의 셸이 물어보려고 만든 사건(desk.js, isTrusted 거짓) */
+  var leaveTo=0,ownGo=false;
+  window.addEventListener('beforeunload',function(e){
+    if(e&&e.isTrusted===false)return;
+    if(ownGo){ownGo=false;return;}
+    leaveTo=Date.now()+LEAVE_MS;
+  });
+  F.leaving=function(){return Date.now()<leaveTo;};
+  function reloadSelf(){
+    try{sessionStorage.setItem(AUTO,here());}catch(e){}   /* 다시 실린 문서의 재는 줄이 how:auto 로 적게 */
+    ownGo=true;
+    window.location.reload();
+  }
   var lastTouch=null;
   function touched(){lastTouch=Date.now();}
   var opt={capture:true,passive:true};
@@ -265,7 +306,7 @@
   }
   function state(){
     /* `data-fresh-hold` — 다시 읽으면 사라지는 것이 서 있다(닫은 자리의 「취소」, 거절 글. web/diag.js) */
-    return {dirty:anyDirty(),focus:focused(),sheet:sheetOpen(),pending:pend,
+    return {dirty:anyDirty(),focus:focused(),sheet:sheetOpen(),pending:pend,leaving:F.leaving(),
             grace:graceOn()||Date.now()<holdTo||!!document.querySelector('[data-fresh-hold]'),
             touchAgo:lastTouch==null?null:Date.now()-lastTouch};
   }
@@ -315,6 +356,89 @@
     bar=null;
   }
 
+  /* ── 뿌리 갈기(이슈 #20200 판 1) — 같은 주소를 다시 받아 뿌리(sel) 하나만 갈아 끼운다. 문서를 다시 싣지 않아 되살아난 뒤에도
+     머리·스크롤·뒤로 기록이 그대로다. 받는 사이 바빠졌으면(친 글·포커스·시트 등) 갈지 않고 「새 변경 있음」 줄로 미룬다.
+     forced(사람이 줄·경고 단추를 누른 받기)는 옛 reloadSelf 와 같다 — 바쁨을 보지 않고 간다(폼 든 접이를 `#d<번호>` 로 편 결정 화면은
+     영영 바빠서, 미루면 눌러도 안 받는다). 받기가 실패하면(200 아님·뿌리 없음·끊김) 옛 뿌리를 두고 경고 하나를 세운다 — 스스로 다시
+     싣기로 물러서지 않는다(판단 30). 다만 forced 받기가 200 아닌 답이나 뿌리 없는 문서(세션이 끝나 로그인 화면으로 간 302 등)를
+     받으면 사람이 누른 것이니 다시 싣는다 — 경고만 되풀이하면 로그인 화면으로 갈 길이 없다. 망이 끊긴 것(받기 자체 실패)은 다시
+     실어도 오류 화면뿐이라 forced 여도 경고다. 경고는 뿌리 맨 앞 자식이다: 뿌리 앞 형제면 머지 큐의 두 칸 격자(.mq-grid)에서 칸
+     하나를 먹는다. 다음 성공은 뿌리째 갈아 경고도 함께 걷힌다. 같은 뿌리를 받는 중이면 그 받기를 돌려준다(겹쳐 받지 않는다) —
+     그때 forced 로 불렀으면 받는 중인 받기를 forced 로 올린다. 간 뒤 document 에 wd:regrown{detail:{sel}} 을 낸다 ── */
+  var growing={};
+  function warnStale(sel){
+    if(document.querySelector('.fresh-stale'))return;    /* 하나만 — 되풀이된 실패가 쌓이지 않게 */
+    var a=document.createElement('div');
+    a.className='alert fresh-stale';a.setAttribute('role','alert');
+    var t=document.createElement('b');t.textContent='새 목록을 받지 못했다';a.appendChild(t);
+    var b=document.createElement('button');
+    b.type='button';b.className='btn ghost sm';b.textContent='다시 받기';
+    b.addEventListener('click',function(){F.check('stale',true);});
+    a.appendChild(b);
+    var root=document.querySelector(sel);
+    if(root)root.insertBefore(a,root.firstChild);else placeBar(a);
+  }
+  function unstale(){
+    var s=document.querySelector('.fresh-stale');
+    if(s&&s.parentNode)s.parentNode.removeChild(s);
+  }
+  /* 화면이 「새 변경 있음」 줄을 세운다 — 머지 큐가 보내는 중이라 누른 받기를 미룰 때(web/mq.js) */
+  F.bar=function(w){showBar(w||'bar');};
+  /* 받기 시한(15초) — 폰 망이 바뀔 때(셀↔Wi-Fi, wg 굴) 낡은 연결 위 fetch 는 거절도 없이 멈출 수 있다. 멈춘 받기가 growing 을 쥐면
+     뒤 받기가 모두 그 약속에 올라타 경고도 없이 영영 서 있다(옛 다시 싣기는 도는 표시라도 보였다). 시한이 지나면 끊고 망 실패로 친다
+     — 경고 하나, forced 여도 다시 싣지 않는다. 누른 받기가 시한 절반(7.5초)보다 오래 받는 중인 받기를 만나면 그것을 끊고 새로 받는다.
+     AbortController 가 없는 창은 시한 없이 지금처럼 받는다. F.GROW_MS 는 시험이 짧게 잡는 자리다 */
+  F.GROW_MS=15000;
+  /* renew — 받는 중인 받기가 어려도 끊고 새로 받는다: 보는 저장소를 바꾼 뒤의 받기(web/scope.js·web/mq.js)다. 받는 중인 받기는 `POST /scope`
+     앞에 옛 쿠키로 나가 옛 범위 본문을 받는다 */
+  F.regrow=function(sel,forced,renew){
+    var cur=growing[sel],ms=F.GROW_MS;
+    if(cur){
+      if(!renew&&!(forced&&cur.ctl&&Date.now()-cur.at>ms/2)){if(forced)cur.forced=true;return cur.p;}
+      cur.dropped=true;delete growing[sel];   /* 오래 멈춘 받기 — 끊고 새로 받는다(끊긴 쪽은 경고 없이 false) */
+      try{cur.ctl.abort();}catch(e){}
+    }
+    var AC=window.AbortController;
+    var job={forced:!!forced,p:null,at:Date.now(),ctl:AC?new AC():null,timer:0,dropped:false};
+    if(job.ctl)job.timer=setTimeout(function(){try{job.ctl.abort();}catch(e){}},ms);
+    function gone(why_){var x=new Error('regrow '+why_);x.answer=true;return x;}   /* 답은 왔는데 뿌리를 못 얻었다 */
+    job.p=Promise.resolve().then(function(){
+      var o={credentials:'same-origin',cache:'no-store'};
+      if(job.ctl)o.signal=job.ctl.signal;
+      return fetch(window.location.href,o);
+    }).then(function(r){
+      if(!r||r.status!==200)throw gone(r&&r.status);
+      return r.text();
+    }).then(function(text){
+      var nu=new DOMParser().parseFromString(String(text||''),'text/html').querySelector(sel);
+      var old=document.querySelector(sel);
+      if(!nu||!old)throw gone('no '+sel);
+      if(job.dropped)return false;   /* 끊기기 전에 답이 왔다 — 새 받기가 간다 */
+      var w=job.forced?'':why();
+      if(w){showBar(w);return false;}   /* 받는 사이 글을 쓰기 시작했다 */
+      var K=window._focusKeep,fk=null;
+      try{fk=K&&K.key?K.key(old):null;}catch(e){fk=null;}
+      var node=document.importNode(nu,true);
+      old.replaceWith(node);
+      try{if(fk)K.restore(node,fk);}catch(e){}
+      unstale();hideBar();
+      try{document.dispatchEvent(new CustomEvent('wd:regrown',{detail:{sel:sel}}));}
+      catch(e){if(window.console)console.warn('fresh',e);}
+      return true;
+    }).then(null,function(e){
+      if(job.dropped)return false;   /* 누른 받기가 이 받기를 끊고 새로 받는다 — 경고는 그쪽 몫이다 */
+      /* 이 갈래는 던지지 않는다 — 던지면 약속이 거절된 채 growing 에 남아 뒤 받기가 모두 같은 약속에 올라탄다 */
+      try{if(window.console)console.warn('fresh regrow',e);}catch(x){}
+      if(job.forced&&e&&e.answer){reloadSelf();return false;}
+      try{warnStale(sel);}catch(x){}   /* 망 실패·시한 — forced 여도 경고다 */
+      return false;
+    }).then(function(v){clearTimeout(job.timer);return v;});
+    growing[sel]=job;
+    function clear(){if(growing[sel]===job)delete growing[sel];}
+    job.p.then(clear,clear);
+    return job.p;
+  };
+
   /* ── 다시 받기 ── */
   var rTimer=0,holdPaint=false;
   function run(w,forced,nogap){
@@ -326,12 +450,12 @@
        닿으면 곧이어 밀려온 변경이 5초를 기다려 옛 상태가 선다(신선도 하네스 s3a, 이슈 #20060 판 2) */
     if(!nogap)markAt();
     hideBar();
+    need=0;   /* 다시 받은 쪽이 지금까지의 변경을 다 싣는다 */
+    /* 차례는 화면이 건 받기 → 뿌리 갈기([data-fresh-root]) → 다시 싣기다. forced(사람이 누름)는 받기에 넘긴다 — 바쁨을 보지 않고 간다 */
     if(typeof F.refresh==='function'){
-      try{F.refresh(w);}catch(e){if(window.console)console.warn('fresh',e);}
-    }else{
-      try{sessionStorage.setItem(AUTO,here());}catch(e){}   /* 다시 실린 문서의 재는 줄이 how:auto 로 적게 */
-      window.location.reload();
-    }
+      try{F.refresh(w,forced);}catch(e){if(window.console)console.warn('fresh',e);}
+    }else if(document.querySelector('[data-fresh-root]'))F.regrow('[data-fresh-root]',forced);
+    else reloadSelf();
   }
   /* nogap — 5초 묶음을 이 한 번 건너뛴다(되살아난 뒤, 이슈 #20060 판 2). 바쁨은 그대로 줄로 미룬다 */
   F.check=function(w,forced,nogap){
@@ -344,6 +468,36 @@
     rTimer=setTimeout(function(){rTimer=0;run(w,!!forced,!!nogap);},st.delay);
   };
 
+  /* ── 내 쓰기(이슈 #20299) ── */
+  /* need — 이 화면이 보는 변경 가운데 아직 다시 받지 않은 가장 큰 번호(0 이면 없다). own — 살아 있는 표 수, put — 표가 사는 동안 미룬 받기의 까닭.
+     표는 OWN_MS 뒤 스스로 풀린다 — 다시 그리기가 끝내 안 오면(망이 끊김) 미룬 받기를 놓지 않게 */
+  var need=0,own=0,put='',OWN_MS=30000,owns=[];
+  function release(t){
+    if(!t||t.done)return;
+    t.done=true;clearTimeout(t.timer);
+    owns=owns.filter(function(x){return x!==t;});
+    own=Math.max(0,own-1);
+    if(!own&&put){var w=put;put='';if(need)F.check(w);}
+  }
+  /* iids — 이 쓰기가 바꾸는 이슈 번호(고를 수 있다). 주면 표가 사는 동안 그 밖 이슈의 변경이 밀려왔을 때 돌려받아도 줄로 간다(alien) */
+  F.mine=function(iids){
+    var t={had:need,done:false,timer:0,iids:iids&&iids.length?iids.map(Number):null,alien:false};
+    own++;owns.push(t);
+    t.timer=setTimeout(function(){release(t);},OWN_MS);
+    return t;
+  };
+  /* doc — 그 쓰기 뒤에 받은 전체 쪽(DOMParser 문서)이거나 번호를 실은 조각 뿌리(data-fresh-seq·data-fresh-boot 를 단 요소 — 작업 탭
+     목록 조각, 이슈 #20326). 없으면(다시 그리기 실패) 표만 푼다. 당겼으면 true */
+  F.adopt=function(t,doc){
+    var b=doc&&(doc.body||doc),s=b&&b.getAttribute?parseInt(b.getAttribute('data-fresh-seq'),10):NaN,ok=false;
+    if(t&&!t.done&&s>=0&&(b.getAttribute('data-fresh-boot')||'')===boot){
+      if(s>num(seq))seq=String(s);
+      if(!t.alien&&ownCovers(t.had,need,s)){need=0;ok=true;}
+    }
+    release(t);
+    return ok;
+  };
+
   /* 스스로 새로 고치는 화면(현황 30초, relay 20초 등) — meta refresh 는 미룰 길이 없어 스크립트가 꺼진 브라우저에만 남겼다. 미루는 것은 화면
      보내기 창과 다시 읽으면 사라지는 알림뿐이고, 그 밖의 바쁨(만진 지 2초·편 접이)은 안 본다 — 전처럼 간격마다 새로 고친다.
      meta refresh 는 다른 이동이 시작되면 스스로 물러났다 — 타이머도 그래야 한다. 간격마다 도는 타이머는 답을 기다리는 이동(스냅샷 준비 중 화면의
@@ -352,16 +506,15 @@
      간격이 더 길면 간격) 뒤에 다시 건다. 되살아난 문서(pageshow persisted)는 간격으로 다시 건다 — 어느 경우에도 타이머는 하나다 */
   var tickBack=null,tick=document.querySelector('meta[name="wd-refresh"]'),every=tick&&tick.getAttribute?parseInt(tick.getAttribute('content'),10):0;
   if(every>0){
-    var tickT=0,TICK_WAIT=60000;
+    var tickT=0;
     var armTick=function(ms){if(tickT)clearTimeout(tickT);tickT=setTimeout(onTick,ms);};
     var onTick=function(){
       tickT=0;
       if(sending()||document.querySelector('[data-fresh-hold]')){armTick(every*1000);return;}
-      try{sessionStorage.setItem(AUTO,here());}catch(e){}
-      window.location.reload();   /* 이 새로 고침도 beforeunload 를 부른다 — 답이 오기 전에 또 부르지 않는다 */
+      reloadSelf();   /* 이 새로 고침도 beforeunload 를 부른다 — 답이 오기 전에 또 부르지 않는다 */
     };
     armTick(every*1000);
-    window.addEventListener('beforeunload',function(){armTick(Math.max(TICK_WAIT,every*1000));});
+    window.addEventListener('beforeunload',function(){armTick(Math.max(LEAVE_MS,every*1000));});
     tickBack=function(){armTick(every*1000);};   /* 되살아난 문서 — 아래 pageshow 듣개가 부른다 */
   }
 
@@ -575,12 +728,29 @@
     if(signal)o.signal=signal;
     return fetch(url()+extra,o);
   }
-  /* 200 답 — 번호를 갈고, 이 화면이 보는 변경이면 다시 받기를 청한다 */
-  function take(j,w){
-    if(!j)return;
-    if(j.seq!=null)seq=String(j.seq);
-    if(j.boot)boot=String(j.boot);
-    if(wants(ws,j))F.check(w);
+  /* 200 답 — 번호를 갈고, 이 화면이 보는 변경이면 다시 받기를 청한다. sent 는 이 묻기가 실은 번호다 — 그새 F.adopt 가 번호를 당겼으면
+     답에 내 쓰기가 섞였으니 당긴 번호까지는 버리고, 그 뒤 변경이 있으면 true(당긴 번호로 다시 묻는다) */
+  function take(j,w,sent){
+    if(!j)return false;
+    var nb=j.boot?String(j.boot):boot,got=j.seq!=null?num(j.seq):null;
+    if(nb===boot){
+      var st=staleAnswer(num(sent),num(seq),got);
+      if(st)return st==='again';
+    }
+    if(got!=null){
+      if(nb!==boot)need=0;   /* 기동이 바뀌었다 — 옛 번호는 뜻이 없다 */
+      seq=String(got);
+    }
+    boot=nb;
+    if(wants(ws,j)){
+      need=Math.max(need,got||0);
+      if(own){   /* 내 쓰기가 오가는 중 — 다시 그린 쪽을 받은 뒤 가른다(F.adopt). 내 이슈 밖 번호가 섞였으면 그 표는 덮지 못한다 */
+        owns.forEach(function(t){if(alien(j.iids,t.iids))t.alien=true;});
+        put=w;return false;
+      }
+      F.check(w);
+    }
+    return false;
   }
   var gen=0,ctl=null,waiting=false,wTimer=0;
   function later(ms){clearTimeout(wTimer);wTimer=setTimeout(loop,ms);}
@@ -588,13 +758,13 @@
     wTimer=0;
     if(waiting||!window.fetch||!shouldWait(isTop(),visible(),hasFocus(),ws))return;
     waiting=true;
-    var g=gen;
+    var g=gen,sent=seq;
     ctl=window.AbortController?new AbortController():null;
     ask('&wait=1',ctl&&ctl.signal).then(function(r){
       if(g!==gen)return -1;
       if(r.status===200)return r.json().then(function(j){
         if(g!==gen)return -1;
-        take(j,'push');
+        if(take(j,'push',sent))return 0;   /* 당긴 번호로 곧바로 다시 묻는다 — 서버 번호와 달라 긴 대기 없이 답한다 */
         return j&&j.wait===0?RETRY_MS:0;   /* 자리가 없었다 — 5초 간격 묻기로 내린다 */
       });
       if(r.status===304)return 0;
@@ -619,12 +789,12 @@
   /* 돌아옴(탭이 보이게 됨·창이 포커스를 받음) — 곧바로 한 번 묻고, 이 화면이 보는 변경이 그새 있었으면 다시 받은 뒤 긴 대기를 잇는다 */
   function resume(){
     if(!ws.length||!window.fetch){loop();return;}
-    var g=gen;
+    var g=gen,sent=seq;
     ask('').then(function(r){
       return r.status===200?r.json():null;
     }).then(function(j){
       if(g!==gen)return;
-      take(j,'tab');
+      take(j,'tab',sent);   /* 다시 물을 것이면 아래 긴 대기가 당긴 번호로 묻는다 */
       loop();
     },function(){
       if(g===gen)loop();
@@ -659,6 +829,7 @@
   window.addEventListener('pageshow',function(e){
     if(!e||!e.persisted)return;
     if(tickBack)tickBack();
+    leaveTo=0;ownGo=false;     /* 떠났던 이동은 끝났다 */
     lastTouch=null;            /* 떠나기 전 누른 손가락이 되살아나 「바쁨」으로 읽히지 않게 */
     moveBack(e);
     afterPaint(function(){holdPaint=false;F.check('back',false,true);if(visible())loop();});   /* 긴 대기의 첫 답도 다시 받기를 부른다 */

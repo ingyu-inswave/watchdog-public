@@ -222,3 +222,18 @@ def test_comments_quotes_tilde_big_settings_and_cache_cap(tree):
     for i in range(slashcmds._CACHE_MAX + 5):
         _cmds(tree, cwd=f"/none/{i}", now=i)
     assert len(slashcmds._cache) == slashcmds._CACHE_MAX
+
+
+def test_items_carry_source_and_path(tree):
+    by = {x["cmd"]: x for x in slashcmds.listing(tree["cwd"], cfg=tree["cfg"], home=tree["home"])}
+    assert by["grilling"]["src"] == "user"
+    assert by["grilling"]["path"] == os.path.join(tree["cfg"], "skills", "grilling", "SKILL.md")
+    assert by["team:deploy"]["path"] == os.path.join(tree["cfg"], "commands", "team", "deploy.md")
+    assert by["proj-skill"]["src"] == "project" and by["here"]["src"] == "project"
+    assert by["hookify:writing-rules"]["src"] == "plugin"
+    assert by["hookify:writing-rules"]["path"] == os.path.join(tree["plug"], "skills", "writing-rules", "SKILL.md")
+
+
+def test_plugin_roots_are_enabled_install_paths(tree):
+    assert slashcmds.plugin_roots(tree["cwd"], cfg=tree["cfg"], home=tree["home"]) == [("hookify", tree["plug"])]
+    assert slashcmds.plugin_roots(None, cfg=tree["cfg"], home=tree["home"]) == [("hookify", tree["plug"])]

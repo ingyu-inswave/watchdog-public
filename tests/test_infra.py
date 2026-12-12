@@ -108,7 +108,7 @@ def test_live_infra_reads_an_unreadable_or_future_ts_as_stale(monkeypatch):
         for raw in cases:
             snap = dict(json.loads('{"ts": %s}' % raw), checks=checks)
             monkeypatch.setattr(console, "_load_snapshot", lambda s=snap: s)
-            code, body = c.get("/infra")
+            code, body = c.get("/infra/check")
             assert code == 200, raw
             assert "갱신 안 됨" in body, raw
             assert "시각을 알 수 없다" in body, raw
@@ -144,15 +144,9 @@ def test_screen_is_named_and_tab_carries_the_brand():
 def test_notifications_carry_no_sender_prefix():
     """알림 제목은 사건만 말한다 — 발신자 접두("<이름> · ")를 되살리지 마라
     (2026-08-20 제거). 접두가 돌아오면 폰 잠금화면처럼 좁은 곳에서 매번 같은
-    단어가 제목 앞을 먹어 정작 무슨 일인지가 잘린다. relay 와 ntfy 세션 알림이 같은
-    규약을 쓰므로 여기서 함께 붙든다(인프라 전이 알림의 제목은 home `test_recovery` 가 잰다)."""
+    단어가 제목 앞을 먹어 정작 무슨 일인지가 잘린다. relay 알림이 이 규약을 쓰므로 여기서 붙든다
+    (인프라 전이 알림의 제목은 home `test_recovery` 가 잰다)."""
     import importlib, sys
-    wd = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sys.path.insert(0, os.path.join(wd, "plugins", "ntfy"))    # publish 는 ntfy 플러그인 안에 있다
-    import publish
-    # 상수가 되살아나면 접두도 따라 돌아온다 — 이름 자체를 막는다.
-    assert not hasattr(publish, "SENDER")
-    assert publish.build_note("배치 실패", "본문")["title"] == "배치 실패"
     # relay 는 claude-home 도구다 — 없는 사본(공개 레포)은 여기서 건너뛴다(4단계 판 A · 이슈 #2294 판 A).
     sys.path.insert(0, str(skip_without_claude_home("tools", "relay", "relay.py").parent))
     relay = importlib.import_module("relay")
@@ -221,7 +215,7 @@ def test_live_infra_without_provider_is_200(monkeypatch):
     monkeypatch.delitem(plugin_registry.PROVIDERS, "infra", raising=False)
     monkeypatch.setattr(console, "fetch_relay_status", lambda: [])
     with LiveConsole() as c:
-        code, body = c.get("/infra")
+        code, body = c.get("/infra/check")
     assert code == 200 and "snapshot 없음" not in body and "<h1>현황</h1>" in body
 
 

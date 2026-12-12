@@ -1,0 +1,900 @@
+"""무거운 실행 보내기(`pcrun`, 이슈 #20228 판 3) — 고르기·타워 자리·실행 고리·출력 줄.
+
+머지 게이트의 전체 시험, `bin/main-check`, 세션의 `bin/claude-test` 가 `bin/pc-run` 을 거쳐 부른다. 콘솔에는 API(`list`·
+`run-begin`·`run-update`)로만 닿고 DB 를 열지 않는다. 바깥과 닿는 셋은 주입이다 — `api(action, form) -> dict`(못 닿으면
+`ApiDown`), `ssh(target, words, input=None, raw=False, timeout=None)`(`pcs.Reply`, `raw` 면 `(rc, bytes, err)` —
+`timeout` 은 캡처 묶음 `results` 에만 싣는다),
+`local(argv, cwd, env, *, low_prio) -> rc`(출력은 부른 쪽 표준 출력으로 흘린다, 우선순위 낮춤 접두는 `local` 몫).
+
+고르기는 등록부 차례(rank)이고, 자리 셈은 PC 쪽 `pcagent.admit` 과 같다(머지 몫 하나는 늘 비워 둔다). 타워(`ssh = local`)는
+원격 유닛이 아니라 자리 잠금 파일(`config.PCRUN_SLOT_DIR` 의 `M` 하나 + `1`~`slots-1`)을 잡고 이 머신에서 돈다. 원격은
+`sync` 맞추기 → 씨앗 묻기(`seed-has`) → 스냅숏 push → `submit` → `poll`·`log` 고리이고, 받는 저장소의 ref 가 이 머신에
+있는 커밋을 하나도 안 가리키는 PC 는 push 하지 않고 뺀다(저장소 전체를 보내다 push 시한을 넘긴다 — 사람이
+`bin/pc seed <PC>` 로 한 번 심는다). 거절·닿지 않음·`lost` 면
+원장 `note` 에 `<PC> <까닭>` 을 잇고 다음 후보로 간다. 기다리는 동안 30초(`BOARD_S`)마다 등록부를 다시 읽어 그 PC 가 사람·조건으로 빠졌으면(`TAKEN_OUT`)
+`cancel` 하고 다른 PC 로 다시 보낸다 — 과부하(`busy`)는 취소하지 않는다. 앞 시도가 출력을 흘렸으면 다음 시도 앞에
+`RESEND_LINE` 한 줄을 찍고, 머지 워커는 마지막 그 줄 뒤만 판정한다(`last_attempt` — 로그는 전부 남는다).
+
+이 모듈이 스스로 찍는 줄은 모두 `plain` 을 거쳐 게이트 마크(`X : 실행됨` 꼴)를 만들지 않는다. 원격 실행의 출력은 받은
+바이트 그대로 흘린다(종류 명령의 마크는 살아야 한다). 기반 실패의 끝 줄은 `infra_line` 이고 rc 는 `INFRA_RC`(69)다.
+
+원장 호출은 실패해도 실행을 막지 않는다(한 줄 경고). 상태 없는 `run-update` 는 살아 있다는 표지(beat)뿐이라 끝난 행을
+되살리지 못하고, 끝 상태(`done`·`failed`·`cancelled`)는 beat 고리·스레드를 멈춘 뒤에만 보낸다.
+"""
+import base64
+import contextlib
+import dataclasses
+import fcntl
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import zlib
+
+import config
+import pcagent
+import pcs
+import pcsnap
+import repos
+import sitecfg
+
+INFRA_RC = 69
+POLL_S = 10                  # 원격 실행 poll·log 간격
+BOARD_S = 30                 # 등록부 다시 읽기·beat 간격 — `pcs.RUN_STALE_S`(120) 보다 짧아야 한다
+SESSION_WAIT_S = 60          # 세션이 빈 자리를 기다리는 한도 — 넘으면 「여기서 돈다」
+CONN_RETRY_S = 180           # poll 이 이보다 오래 안 닿으면 그 PC 를 버리고 다음으로
+DRAIN_TRIES = 3              # 끝난 뒤 출력 끝을 받는 시도 수 — 다 실패하면 머지는 인프라(69), 그 밖은 경고 한 줄
+DRAIN_GAP_S = 2              # 그 시도 사이 쉼
+RESULTS_TIMEOUT_S = 300      # 캡처 묶음(`results`) 한 번 받는 ssh 시한 — 시도 수·쉼은 `DRAIN_TRIES`·`DRAIN_GAP_S`
+TAKEN_OUT = pcs.TAKEN_OUT
+TOWER_DEFAULT_SLOTS = 2      # 콘솔에 못 닿아 등록부가 없을 때 타워 자리 수
+DEADLINE_DEFAULT_S = 7200    # 마감이 없는 실행이 PC 에 싣는 `deadline_s`
+REF_RE = re.compile(r"[0-9a-f]{7,40}")      # `--ref` 꼴 — 줄인 sha 도 받는다(전체 일치로 본다)
+DEADLINE_MIN_S = 60          # PC 가 받는 `deadline_s` 하한 — 남은 마감이 이보다 짧으면 마감에 닿은 것으로 본다
+DEADLINE_MAX_S = 14400       # PC 가 받는 `deadline_s` 상한
+_NOTE_MAX = 200              # 원장 note 한 조각 — API 는 한 번에 300자까지 받는다
+_LABEL_MAX = 200
+
+
+class ApiDown(Exception):
+    """콘솔 API 에 못 닿음·토큰 없음·HTTP 오류."""
+
+
+class _Deadline(Exception):
+    """마감에 닿았거나 타워 자리를 끝내 못 잡았다 — `run` 이 원장 `failed` 와 인프라 끝 줄로 접는다(글이 비면 마감)."""
+
+
+@dataclasses.dataclass
+class Opts:
+    kind: str
+    priority: str = "session"
+    deadline: int | None = None          # 초 — None 이면 부른 쪽 마감이 없다
+    pick: str = ""                       # 먼저 써 볼 PC 이름(안 받으면 무시)
+    label: str = ""
+    extra: list = dataclasses.field(default_factory=list)      # 종류 명령 뒤에 붙일 인자
+    out: str = ""                        # 캡처 자리 — 캡처를 돌려주는 종류(`results`)에만, 그 종류에는 반드시
+    ref: str = ""                        # 보낼 커밋(`--ref`) — 주면 작업본 스냅숏 대신 그 커밋을 PC 에만 보낸다
+
+
+# ── 줄 ───────────────────────────────────────────────────────────────────────
+
+def plain(text):
+    """클라이언트가 지은 줄 — `" : "` 를 `" - "` 로 바꿔 게이트 마크(`X : 실행됨`·`판정 : 초록`)를 못 만든다."""
+    return str(text).replace(" : ", " - ")
+
+
+def infra_line(reason):
+    """기반 실패 끝 줄 — 머지 워커가 이 머리로 「빨강이 아니다」를 가른다."""
+    return plain(f"PC-RUN 인프라 실패 — {reason}. 빨강이 아니다. (exit {INFRA_RC})")
+
+
+# 다시 보낼 때 앞 시도가 출력을 흘렸으면 찍는 줄 — 머지 워커는 마지막 이 줄 뒤만 판정한다(`last_attempt`). `plain` 을
+# 거쳐도 그대로인 글이라 게이트 마크를 못 만든다.
+RESEND_LINE = plain("PC-RUN 다시 보낸다 — 이 줄 위는 앞 시도의 출력이라 판정에 넣지 않는다")
+
+
+def last_attempt(text):
+    """pc-run 출력에서 마지막 시도의 몫 — 줄 하나가 통째로 `RESEND_LINE` 인 마지막 줄 뒤, 없으면 전부."""
+    lines = (text or "").splitlines(keepends=True)
+    cut = max((i for i, ln in enumerate(lines) if ln.rstrip("\r\n") == RESEND_LINE), default=None)
+    return text if cut is None else "".join(lines[cut + 1:])
+
+
+# ── 고르기 ───────────────────────────────────────────────────────────────────
+
+def free_for(pc, priority, runs):
+    """그 PC 에 지금 `priority` 실행이 들어갈 자리 수 — `pcagent.admit` 과 같은 셈(`state == "running"` 행만 센다)."""
+    mine = [r for r in runs if r.get("pc") == pc["name"] and r.get("state") == "running"]
+    slots = int(pc.get("slots") or 0)
+    if priority == "merge":
+        return 1 if not any(r.get("caller") == "merge" for r in mine) and len(mine) < slots else 0
+    return max(0, slots - 1 - sum(1 for r in mine if r.get("caller") != "merge"))
+
+
+def candidates(board, runs, priority, *, pick="", skip=(), tower=True):
+    """받고(`takes`) `skip` 밖이고 빈 자리가 있는 PC 를 등록부 차례대로. `pick` 이 그 안에 있으면 맨 앞(없으면 무시).
+    `tower` 가 거짓(종류 선언 `tower = false`)이면 타워 자리(`ssh == "local"`)는 후보가 아니다."""
+    ok = [p for p in board if p.get("takes") and p.get("name") not in skip and free_for(p, priority, runs) > 0
+          and (tower or p.get("ssh") != "local")]
+    ok.sort(key=lambda p: p.get("rank") or 0)
+    if pick:
+        ok.sort(key=lambda p: p.get("name") != pick)
+    return ok
+
+
+# ── 타워 자리 ────────────────────────────────────────────────────────────────
+
+def slot_path(name):
+    """타워 자리 잠금 파일 — 부를 때마다 `config.PCRUN_SLOT_DIR` 을 읽는다(시험이 갈아 끼운다)."""
+    return os.path.join(config.PCRUN_SLOT_DIR, f"{name}.lock")
+
+
+def tower_slot(priority, slots, *, wait_s, clock=time.monotonic, sleep=time.sleep):
+    """타워 자리 하나를 잡아 그 열린 파일을 돌려준다(닫으면 풀린다). 머지는 `M` 하나, 나머지는 `1`~`slots-1` 가운데 빈 것.
+    1초마다 다시 보고 `wait_s` 를 넘기면 None. `slots <= 1` 이면 머지 아닌 것은 늘 None."""
+    names = ["M"] if priority == "merge" else [str(i) for i in range(1, int(slots))]
+    if not names:
+        return None
+    os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
+    end = clock() + wait_s
+    while True:
+        for name in names:
+            f = open(slot_path(name), "a+")
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return f
+            except OSError:
+                f.close()
+        if clock() >= end:
+            return None
+        sleep(1)
+
+
+# ── 선언 ─────────────────────────────────────────────────────────────────────
+
+def _kinds_and_why(root):
+    path = os.path.join(root, repos.DEFAULT_MANIFEST)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return {}, f"선언 파일이 없다: {path}"
+    base = ((repos.loose_manifest(text) or {}).get("repo") or {}).get("base")
+    if not isinstance(base, str):
+        return {}, "선언에 repo.base 가 없다"
+    m, why = repos.validate_manifest(text, base=base)
+    if m is None:
+        return {}, why
+    kinds = (m.get("pcrun") or {}).get("kinds") or {}
+    return {n: {"cmd": list(k["cmd"]), "mem_mb": k["mem_mb"], "needs": list(k.get("needs", [])),
+                "sync": list(k.get("sync", [])), "env": dict(k.get("env", {})),
+                "results": bool(k.get("results", False)), "tower": bool(k.get("tower", True)),
+                "here_lock": k.get("here_lock", ""), "usage": k.get("usage", "")} for n, k in kinds.items()}, ""
+
+
+def kinds_at(root):
+    """`<root>/<repos.DEFAULT_MANIFEST>` 의 검증한 `pcrun.kinds` — 종류 → `{cmd, mem_mb, needs, sync, env, results, tower, here_lock, usage}`. 없거나 깨졌으면 `{}`."""
+    return _kinds_and_why(root)[0]
+
+
+def _git_out(cwd, *args):
+    try:
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def _roots(cwd):
+    """`(작업본 뿌리, 메인 체크아웃 뿌리)` — 워크트리면 둘이 다르다. 저장소 키는 메인 뿌리로 정한다(`bin/merge-request`
+    `detect_repo` 와 같은 규칙), 스냅숏·선언은 작업본에서 읽는다. git 이 아니면 `("", "")`."""
+    top = _git_out(cwd, "rev-parse", "--show-toplevel")
+    if not top:
+        return "", ""
+    common = _git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return top, (os.path.dirname(common.rstrip("/")) if common else top)
+
+
+def unpack_results(data, dest):
+    """PC 의 `results` 묶음(tar.gz, 구성원은 `out/` 아래) → `dest` 에 같은 상대 경로로 옮긴 파일 수. `dest` 아래 임시
+    자리에 `pcagent.unpack_members` 로 다 푼 뒤에만 옮기고 임시 자리는 늘 지운다 — 풀기 실패(`pcagent.Refusal`·
+    `tarfile.TarError`·`EOFError`·`zlib.error`·`OSError`)는 그대로 던지고 `dest` 에 반쯤 쓴 파일을 남기지 않는다."""
+    os.makedirs(dest, exist_ok=True)
+    stage = tempfile.mkdtemp(prefix=".pcrun-results-", dir=dest)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+            pcagent.unpack_members(tf, stage, "out", allow_empty=True)
+        top, n = os.path.join(stage, "out"), 0
+        for d, _dirs, files in os.walk(top):
+            to = os.path.normpath(os.path.join(dest, os.path.relpath(d, top)))
+            for f in files:
+                os.makedirs(to, exist_ok=True)
+                os.replace(os.path.join(d, f), os.path.join(to, f))
+                n += 1
+        return n
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _new_rid():
+    return time.strftime("r%y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+
+
+def _b64(obj):
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _is_rc(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+# ── 실행 고리 ────────────────────────────────────────────────────────────────
+
+class _Run:
+    def __init__(self, opts, *, cwd, env, api, ssh, local, out, clock, sleep, site):
+        self.o, self.cwd, self.env = opts, cwd, env
+        self.api, self.ssh, self.local, self.out = api, ssh, local, out
+        self.clock, self.sleep, self.site = clock, sleep, site
+        self.t0 = clock()
+        self.top = self.root = ""
+        self.spec = None
+        self.lid = None                  # 원장 행 id(못 남겼으면 None)
+        self.repo = ""
+        self.board, self.runs = [], []
+        self.skip = set()
+        self.pick_told = False           # `--pc` 로 집은 PC 를 못 쓰는 까닭을 이미 찍었나
+        self.notes = []
+        self.remote_off = ""             # 원격 후보를 모두 뺀 까닭(빈 글이면 원격도 쓴다)
+        self.env_out = {}                # PC 에 실을 종류 env(`site:` 를 푼 값)
+        self.snap = None                 # 보낼 커밋 `{sha, tree, head}` — `--ref` 면 들머리에서, 아니면 첫 원격 후보에서
+        self.packs = {}                  # sync 이름 → (바이트, sha256) 또는 예외
+        self.active = None               # 지금 기다리는 원격 실행 `(target, rid)`
+        self.relayed = False             # 이번 시도가 원격 출력을 흘렸나 — 다음 시도 앞에 `RESEND_LINE` 을 찍는다
+        self.beat_warned = False
+
+    # ── 줄·원장 ──
+
+    def say(self, text):
+        self.out.write((plain(text) + "\n").encode("utf-8"))
+        self.out.flush()
+
+    def ledger(self, **fields):
+        """`run-update` 한 번 — 실패해도 실행을 막지 않는다. 칸이 없으면 beat 뿐이다."""
+        if self.lid is None:
+            return
+        form = {"id": str(self.lid)}
+        form.update({k: str(v) for k, v in fields.items()})
+        try:
+            self.api("run-update", form)
+        except Exception as exc:          # 원장은 기록일 뿐 — 어떤 실패도 실행을 막지 않는다
+            if fields or not self.beat_warned:
+                self.say(f"PC-RUN 경고 — 원장에 못 적었다({type(exc).__name__}: {exc})")
+            self.beat_warned = self.beat_warned or not fields
+
+    def attempt_start(self):
+        """새 시도(원격 실행·로컬 실행) 바로 앞 — 앞 시도가 출력을 흘렸으면 `RESEND_LINE` 한 줄."""
+        if self.relayed:
+            self.say(RESEND_LINE)
+            self.relayed = False
+
+    def note(self, text):
+        text = text[:_NOTE_MAX]
+        self.notes.append(text)
+        self.ledger(note=text)
+
+    def finish(self, state, rc=None):
+        fields = {"state": state}
+        if _is_rc(rc) and -999 <= rc <= 999:
+            fields["rc"] = rc
+        self.ledger(**fields)
+
+    @contextlib.contextmanager
+    def beating(self):
+        """막고 도는 로컬 실행 동안 `BOARD_S` 마다 beat — 끝나면 스레드를 멈추고 기다린 뒤 돌아간다."""
+        if self.lid is None:
+            yield
+            return
+        stop = threading.Event()
+
+        def loop():
+            while not stop.wait(BOARD_S):
+                self.ledger()
+        t = threading.Thread(target=loop, name="pcrun-beat", daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            t.join()
+
+    # ── 등록부 ──
+
+    def read_board(self):
+        got = self.api("list", {"root": self.root})
+        if not isinstance(got, dict) or not isinstance(got.get("pcs"), list):
+            raise ApiDown("콘솔 답의 꼴이 맞지 않는다")
+        self.board = got["pcs"]
+        self.runs = [r for r in got.get("runs") or [] if self.lid is None or r.get("id") != self.lid]
+        self.repo = got.get("repo") or self.repo
+
+    def refresh(self):
+        """등록부 다시 읽기 — 못 읽으면 앞 값을 그대로 쓴다."""
+        try:
+            self.read_board()
+            return True
+        except ApiDown:
+            return False
+
+    def deadline_left(self):
+        if self.o.deadline is None:
+            return None
+        return self.o.deadline - (self.clock() - self.t0)
+
+    def check_deadline(self):
+        left = self.deadline_left()
+        if left is not None and left < DEADLINE_MIN_S:
+            raise _Deadline()
+
+    def choices(self):
+        got = candidates(self.board, self.runs, self.o.priority, pick=self.o.pick, skip=self.skip,
+                         tower=self.tower_ok)
+        if self.o.pick and not self.pick_told and self.o.pick not in self.skip \
+                and not any(p.get("name") == self.o.pick for p in got):
+            self.pick_told = True           # 집은 PC 를 못 쓰는 까닭은 한 번만 — 고르기는 받는 자리로 그대로 간다
+            self.say(f"PC-RUN 집은 PC {self.o.pick} — 지금 못 쓴다({self.pick_why()}) — 받는 자리로 간다")
+        return [p for p in got if p.get("ssh") == "local"] if self.remote_off else got
+
+    def pick_why(self):
+        row = next((p for p in self.board if p.get("name") == self.o.pick), None)
+        if row is None:
+            return "등록된 PC 가 아니다"
+        if not row.get("takes"):
+            why = row.get("reasons") or []
+            return (why[0].get("text") if why else "") or "일을 안 받는다"
+        return "빈 자리가 없다"
+
+    @property
+    def tower_ok(self):
+        """타워 자리를 후보로 쓰나 — 종류 선언 `tower` 가 참이고 `--ref` 가 없을 때만(그 커밋은 PC 에만 보낸다)."""
+        return self.spec["tower"] and not self.o.ref
+
+    def tower_row(self):
+        return next((p for p in self.board if p.get("ssh") == "local"), None)
+
+    # ── 들머리 ──
+
+    def go(self):
+        o = self.o
+        if o.priority not in pcs.RUN_CALLERS:
+            return self.usage(f"priority 는 {'·'.join(pcs.RUN_CALLERS)} 중 하나다: {o.priority}")
+        self.top, self.root = _roots(self.cwd)
+        if not self.top:
+            return self.usage(f"git 저장소가 아니다: {self.cwd}")
+        kinds, why = _kinds_and_why(self.top)
+        self.spec = kinds.get(o.kind)
+        if self.spec is None:
+            return self.usage(f"선언 [pcrun.kinds] 에 종류 {o.kind} 가 없다" + (f" — {why}" if why else ""))
+        if self.spec["results"] and not o.out:
+            return self.usage(f"종류 {o.kind} 는 캡처를 돌려준다 — --out <자리> 가 필요하다")
+        if o.out and not self.spec["results"]:
+            return self.usage(f"종류 {o.kind} 는 캡처를 돌려주지 않는다 — --out 을 뺀다")
+        if o.ref:
+            why = self.resolve_ref()
+            if why:
+                return self.usage(why)
+        try:
+            self.read_board()
+        except ApiDown as exc:
+            return self.console_down(str(exc))
+        self.begin()
+        try:
+            return self.loop()
+        except _Deadline as exc:
+            return self.deadline_hit(exc)
+        except BaseException as exc:
+            self.abort(exc)
+            raise
+
+    def resolve_ref(self):
+        """`--ref` 를 PC 고르기 전에 가른다 → 틀린 까닭(빈 글이면 됐다). 꼴은 `REF_RE`, 이 머신 저장소에 있는 커밋이어야
+        하고, 되면 `self.snap` 을 그 커밋(전체 sha·트리)으로 채운다 — 작업본은 보지 않는다. 씨앗도 그 커밋으로 민다."""
+        ref = self.o.ref
+        if not REF_RE.fullmatch(ref):
+            return f"--ref 는 16진 소문자 7~40자 커밋 sha 다: {ref}"
+        try:
+            ok = subprocess.run(["git", "cat-file", "-e", f"{ref}^{{commit}}"], cwd=self.top, capture_output=True,
+                                timeout=30).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        sha = _git_out(self.top, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") if ok else ""
+        tree = _git_out(self.top, "rev-parse", "--verify", "-q", f"{sha}^{{tree}}") if sha else ""
+        if not tree:
+            return f"--ref {ref} — 이 머신 저장소에 그런 커밋이 없다"
+        self.snap = {"sha": sha, "tree": tree, "head": sha}
+        return ""
+
+    def ref_here(self, where):
+        """`--ref` 실행이 타워 자리·부른 자리에 닿았다 — 그 커밋을 이 머신에서 돌 길은 없다. 원장은 `failed`, 사용법(머지면 69)."""
+        self.finish("failed")
+        return self.usage(f"--ref 는 PC 에만 보낸다 — {where}에서는 그 커밋을 돌 수 없다")
+
+    def usage(self, why):
+        if self.o.priority == "merge":
+            self.say(infra_line(f"사용법 — {why}"))
+            return INFRA_RC
+        self.say(f"PC-RUN 사용법 — {why}")
+        return 2
+
+    def console_down(self, why):
+        """콘솔에 못 닿음 — 원장 행은 못 남긴다. 머지는 69, 배치는 타워 자리, 세션은 여기서."""
+        self.say(f"PC-RUN 콘솔에 못 닿음 — {why}")
+        if self.o.priority == "merge":
+            self.say(infra_line(f"콘솔에 못 닿음 — {why}"))
+            return INFRA_RC
+        if self.o.priority == "batch" and not self.tower_ok:      # 타워 자리를 안 쓰는 종류 — 부른 쪽이 타워 로컬을 고른다
+            self.say(infra_line(f"콘솔에 못 닿음 — {why}"))
+            return INFRA_RC
+        if self.o.priority == "batch":
+            try:
+                return self.tower_wait(TOWER_DEFAULT_SLOTS, "")
+            except _Deadline as exc:
+                return self.deadline_hit(exc)
+        try:
+            return self.here(f"콘솔에 못 닿음 — {why}")
+        except _Deadline as exc:                      # `here_lock` 을 마감 안에 못 잡음
+            return self.deadline_hit(exc)
+
+    def begin(self):
+        """원장 행을 연다. 원격으로 못 가는 까닭(저장소 키·사이트 설정·원격 끔)을 미리 가른다."""
+        sha = self.snap["sha"] if self.o.ref else _git_out(self.top, "rev-parse", "--verify", "-q", "HEAD")
+        form = {"root": self.root, "kind": self.o.kind, "caller": self.o.priority,
+                "label": self.o.label[:_LABEL_MAX], "sha": sha}
+        try:
+            got = self.api("run-begin", form)
+            self.lid = int(got["id"])
+            self.repo = self.repo or got.get("repo") or ""
+            self.runs = [r for r in self.runs if r.get("id") != self.lid]
+        except Exception as exc:          # 원장 없이도 돈다
+            self.say(f"PC-RUN 경고 — 원장 행을 못 열었다({type(exc).__name__}: {exc})")
+        why = self.remote_blocker()
+        if why:
+            self.remote_off = why
+            self.say(f"PC-RUN 원격 안 감 — {why}")
+            self.note(f"원격 안 감 — {why}")
+
+    def remote_blocker(self):
+        if os.path.exists(config.PCRUN_OFF):
+            return "원격을 꺼 뒀다(pcrun-off 표지)"
+        if not self.repo:
+            return "등록 안 된 저장소다"
+        sync = self.site("pcrun.sync", {}) or {}
+        missing = [n for n in self.spec["sync"] if not isinstance(sync, dict) or not isinstance(sync.get(n), str)]
+        if missing:
+            return "사이트 설정 [pcrun.sync] 에 없다: " + ", ".join(missing)
+        self.env_out, missing = self.resolve_env()
+        if missing:
+            return "사이트 설정 [pcrun.env] 에 없다: " + ", ".join(missing)
+        return ""
+
+    def resolve_env(self):
+        """종류 `env` — `site:<이름>` 은 사이트 설정 `[pcrun.env]` 값으로 푼다(없거나 줄바꿈이면 빠진 것), `sync:` 는 PC 가 푼다."""
+        table = self.site("pcrun.env", {}) or {}
+        got, missing = {}, []
+        for key, val in self.spec["env"].items():
+            kind, _, ref = val.partition(":")
+            if kind == "site":
+                v = table.get(ref) if isinstance(table, dict) else None
+                if not isinstance(v, str) or "\n" in v or "\r" in v:
+                    missing.append(ref)
+                    continue
+                val = v
+            got[key] = val
+        return got, missing
+
+    # ── 고리 ──
+
+    def loop(self):
+        while True:
+            got = self.pick_once()
+            if got is not None:
+                return got
+            if self.o.priority == "merge":
+                why = ", ".join(self.notes) or "받는 PC 가 없다"
+                self.finish("failed")
+                self.say(infra_line(f"PC 자리 없음 — {why}"))
+                return INFRA_RC
+            if self.o.priority == "batch" and not self.tower_ok:
+                why = ", ".join(self.notes) or "받는 PC 가 없다"       # 타워 자리를 안 쓰는 종류 — 부른 쪽이 타워 로컬을 고른다
+                self.finish("failed")
+                self.say(infra_line(f"PC 자리 없음 — {why}"))
+                return INFRA_RC
+            if self.o.priority == "batch":
+                tower = self.tower_row()
+                slots = tower["slots"] if tower else TOWER_DEFAULT_SLOTS
+                return self.tower_wait(slots, tower["name"] if tower else "")
+            waitable = [p for p in self.board if p.get("takes") and p.get("name") not in self.skip
+                        and (p.get("ssh") == "local" and self.tower_ok
+                             or p.get("ssh") != "local" and not self.remote_off)]
+            if waitable and self.clock() - self.t0 < SESSION_WAIT_S:
+                self.sleep(POLL_S)
+                self.refresh()
+                continue
+            why = self.remote_off or ", ".join(self.notes) or (
+                "빈 자리가 없다" if waitable else "받는 PC 가 없다")
+            return self.here(why)
+
+    def pick_once(self):
+        """후보를 차례로 써 본다 → 끝난 rc, 받은 곳이 없으면 None."""
+        tried = set()
+        while True:
+            self.check_deadline()
+            left = [p for p in self.choices() if p["name"] not in tried]
+            if not left:
+                return None
+            pc = left[0]
+            tried.add(pc["name"])
+            if pc.get("ssh") == "local":
+                f = tower_slot(self.o.priority, pc.get("slots") or 0, wait_s=0, clock=self.clock, sleep=self.sleep)
+                if f is None:
+                    continue
+                return self.run_local(f, pc["name"], pc["name"], low_prio=True, why="타워 자리")
+            if not self.ensure_snapshot():
+                continue
+            got = self.remote(pc)
+            if got is not None:
+                return got
+            self.refresh()
+
+    def ensure_snapshot(self):
+        """첫 원격 후보에서 한 번 — 못 만들거나 폴백이면 원격 후보를 모두 뺀다."""
+        if self.snap is not None:
+            return True
+        try:
+            snap = pcsnap.make(self.top)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            snap = {"sha": None, "fallback": f"{type(exc).__name__}: {exc}", "warnings": []}
+        for w in snap.get("warnings") or []:
+            self.say(f"PC-RUN 스냅숏 — {w}")
+        if snap.get("fallback") or not snap.get("sha"):
+            why = f"스냅숏을 못 싣는다 — {snap.get('fallback') or 'sha 없음'}"
+            self.remote_off = why
+            self.say(f"PC-RUN 원격 안 감 — {why}")
+            self.note(f"원격 안 감 — {why}")
+            return False
+        self.snap = snap
+        return True
+
+    # ── 로컬 ──
+
+    def local_argv(self):
+        return [*self.spec["cmd"], *self.o.extra]
+
+    def run_local(self, slot, pc, shown, *, low_prio, why, note=""):
+        """자리(있으면)를 쥔 채 종류 명령을 이 머신에서 돈다 — 도는 동안 beat, 끝 상태는 beat 를 멈춘 뒤.
+        `pc` 는 원장에 적을 등록 이름(모르면 빈 글), `shown` 은 줄에 쓸 이름. 명령은 작업본 뿌리에서 돈다(종류 명령은
+        저장소 상대 경로다 — PC 에서도 워크트리 뿌리에서 돈다). `--out` 이 있으면 그 자리를 만들어 `WATCHDOG_PCRUN_OUT`
+        으로 넘긴다 — 여기서 돌면 캡처가 그 자리에 바로 쓰인다."""
+        env = dict(self.env, WATCHDOG_PCRUN_INSIDE="1")
+        if self.o.out:
+            os.makedirs(self.o.out, exist_ok=True)
+            env["WATCHDOG_PCRUN_OUT"] = self.o.out
+        self.attempt_start()
+        self.say(f"PC-RUN {shown} 에서 돈다 — {why}")
+        self.ledger(pc=pc, state="running", **({"note": note[:_NOTE_MAX]} if note else {}))
+        start = self.clock()
+        try:
+            with self.beating():
+                rc = self.local(self.local_argv(), self.top, env, low_prio=low_prio)
+        finally:
+            if slot is not None:
+                slot.close()
+        return self.ended(shown, rc, start)
+
+    def tower_wait(self, slots, name):
+        """타워 자리가 날 때까지(남은 마감까지) 기다렸다가 돈다 — 기다리는 동안도 beat."""
+        if self.o.ref:
+            return self.ref_here("타워 자리")
+        left = self.deadline_left()
+        if left is not None and left <= 0:
+            raise _Deadline()
+        if int(slots) <= 1:                       # 자리 1 = 머지 몫뿐 — 기다려도 안 난다
+            raise _Deadline("타워에 배치 자리가 없다(자리 1 은 머지 몫)")
+        wait_s = DEADLINE_DEFAULT_S if left is None else left
+        self.say("PC-RUN 타워 자리를 기다린다")
+        with self.beating():
+            f = tower_slot(self.o.priority, slots, wait_s=wait_s, clock=self.clock, sleep=self.sleep)
+        if f is None:
+            raise _Deadline(f"타워 자리를 {int(wait_s)}초 안에 못 잡았다")
+        return self.run_local(f, name, name or "타워", low_prio=True, why="타워 자리")
+
+    def here_slot(self):
+        """종류 선언 `here_lock` 이 있으면 `here-<이름>.lock` 을 한 번에 하나만 쥐도록 기다려 그 열린 파일을 돌려준다
+        (없으면 None). 기다리는 동안도 beat — 줄은 한 번만, 마감을 넘기면 `_Deadline`."""
+        name = self.spec["here_lock"]
+        if not name:
+            return None
+        os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
+        f = open(slot_path(f"here-{name}"), "a+")
+        told = False
+        try:
+            with self.beating():
+                while True:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        return f
+                    except OSError:
+                        pass
+                    if not told:
+                        told = True
+                        self.say(f"PC-RUN 여기서 도는 자리를 기다린다 — {name}")
+                    left = self.deadline_left()
+                    if left is not None and left <= 0:
+                        raise _Deadline(f"여기서 도는 자리({name})를 마감 안에 못 잡았다")
+                    self.sleep(1)
+        except BaseException:
+            f.close()
+            raise
+
+    def here(self, why):
+        """「여기서 돈다」 — 부른 자리에서 우선순위 그대로. 종류에 `here_lock` 이 있으면 그 잠금을 쥐고 돈다."""
+        if self.o.ref:
+            return self.ref_here("부른 자리")
+        slot = self.here_slot()
+        self.say(f"PC-RUN 여기서 돈다 — {why}")
+        return self.run_local(slot, "", "여기", low_prio=False, why="부른 자리", note=f"여기서 돈다 — {why}")
+
+    def ended(self, name, rc, start):
+        self.finish("done", rc)
+        self.say(f"PC-RUN 끝 — {name} rc={rc} {(self.clock() - start) / 60:.1f}분")
+        if self.o.priority == "merge" and rc not in (0, 1, 2):
+            self.say(infra_line(f"{name} 의 종류 명령이 rc={rc} 로 끝났다"))
+            return INFRA_RC
+        return rc
+
+    # ── 원격 ──
+
+    def drop(self, name, why):
+        self.skip.add(name)
+        self.note(f"{name} {why}")
+
+    def pack(self, name):
+        if name not in self.packs:
+            path = os.path.expanduser((self.site("pcrun.sync", {}) or {})[name])
+            try:
+                self.packs[name] = pcsnap.pack(path, name)
+            except (ValueError, OSError) as exc:
+                self.packs[name] = exc
+        return self.packs[name]
+
+    def sync_to(self, pc):
+        """종류의 `sync` 묶음을 그 PC 에 맞춘다 → 됐나. 안 되면 그 PC 만 버린다."""
+        for name in self.spec["sync"]:
+            got = self.pack(name)
+            if isinstance(got, Exception):
+                self.drop(pc["name"], f"sync {name} 묶기 실패 — {got}")
+                return False
+            data, digest = got
+            has = self.ssh(pc["ssh"], ["sync-has", self.repo, name, digest])
+            if has.kind != "ok":
+                self.drop(pc["name"], "닿지 않음" if has.kind in ("resolve", "conn", "timeout") else has.kind)
+                return False
+            if has.data.get("same"):
+                continue
+            rc, _out, err = self.ssh(pc["ssh"], ["sync-put", self.repo, name, digest], input=data, raw=True)
+            if rc != 0:
+                self.drop(pc["name"], f"sync-put {name} 실패 — {(err or '').strip()[-120:] or f'rc {rc}'}")
+                return False
+        return True
+
+    def seeded(self, pc):
+        """그 PC 의 받는 저장소에 이 머신에도 있는 커밋을 가리키는 ref(씨앗·실행 ref)가 있나 → 보내도 되나. 없으면 그 PC 를
+        버린다 — 씨앗이 없거나 이 머신에 없는 커밋만 가리키면 push 가 저장소 전체를 보내다 시한을 넘긴다. 판정은
+        `bin/pc check` 와 같은 `pcs.seed_verdict` 다. 낡은 PC 쪽 프로그램이 `seed-has` 를 모르면(`bad-request` 거절)
+        묻지 못한 것이라 예전처럼 push 해 본다. 그 밖의 거절은 그 까닭으로 버린다."""
+        name = pc["name"]
+        has = self.ssh(pc["ssh"], ["seed-has", self.repo])
+        data = has.data if isinstance(has.data, dict) else {}
+        if has.kind == "agent" and data.get("code") == "bad-request":
+            return True
+        if has.kind != "ok":
+            if has.kind == "agent":
+                why = f"씨앗을 못 물었다 — {data.get('code') or 'agent'} {data.get('reason') or has.err or ''}".strip()
+            else:
+                why = "닿지 않음" if has.kind in ("resolve", "conn", "timeout") else has.kind
+            self.drop(name, why)
+            return False
+        shas = pcs.seed_shas(data)
+        verdict = pcs.seed_verdict(data, pcsnap.local_commits(self.top, shas) if shas else set())
+        if verdict in ("seeded", "unknown"):          # 못 대조했으면 예전처럼 push 해 본다
+            return True
+        why = f"{'씨앗 없음' if verdict == 'none' else pcs.SEED_FOREIGN} — {config.CLI_BIN}/pc seed {name}"
+        self.say(f"PC-RUN {name} {why}")
+        self.drop(name, why)
+        return False
+
+    def remote(self, pc):
+        """한 PC 에 보내고 끝까지 기다린다 → 끝난 rc, 그 PC 를 버렸으면 None."""
+        name, target = pc["name"], pc["ssh"]
+        if not self.sync_to(pc) or not self.seeded(pc):
+            return None
+        rid = _new_rid()
+        ok, why = pcsnap.push(self.top, target, self.repo, rid, self.snap["sha"], head=self.snap.get("head"),
+                              key=config.PC_SSH_KEY, ssh_bin=config.PC_SSH_BIN)
+        if not ok:
+            self.say(f"PC-RUN {name} push 실패 — {why}")
+            self.drop(name, why or "push 실패")
+            return None
+        if why:                                   # 실행 ref 는 갔고 씨앗만 못 바꿨다 — 실행은 그대로 간다
+            self.say(f"PC-RUN 경고 — {name} {why}")
+        left = self.deadline_left()
+        if left is not None and left < DEADLINE_MIN_S:
+            raise _Deadline()
+        req = {"proto": 1, "id": rid, "repo": self.repo, "kind": self.o.kind, "priority": self.o.priority,
+               "sha": self.snap["sha"], "tree": self.snap["tree"], "cmd": list(self.spec["cmd"]), "pc_name": name,
+               "args": list(self.o.extra), "env": dict(self.env_out), "mem_mb": self.spec["mem_mb"],
+               "slots": int(pc.get("slots") or 1), "needs": list(self.spec["needs"]), "sync": list(self.spec["sync"]),
+               "cond": {"power": bool(pc.get("only_on_power")), "net": pc.get("only_on_net") or ""},
+               "label": self.o.label[:_LABEL_MAX],
+               "deadline_s": DEADLINE_DEFAULT_S if left is None else min(int(left), DEADLINE_MAX_S)}
+        reply = self.ssh(target, ["submit", _b64(req)])
+        if reply.kind != "ok":
+            if reply.kind == "timeout":          # 받았는지 모른다 — 떠 있으면 내린다
+                self.cancel(target, rid)
+            if reply.kind == "agent" and isinstance(reply.data, dict) and reply.data.get("code"):
+                code, text = reply.data["code"], reply.data.get("reason") or ""
+            elif reply.kind in ("resolve", "conn", "timeout"):
+                code, text = "닿지 않음", reply.err
+            else:
+                code, text = reply.kind, reply.err
+            self.say(f"PC-RUN {name} 거절 — {code}" + (f"({text.strip()[-120:]})" if text and text.strip() else ""))
+            self.drop(name, code)
+            return None
+        self.ledger(pc=name, run_id=rid, state="running")
+        self.attempt_start()
+        self.say(f"PC-RUN {name} 에서 돈다 — {rid}")
+        self.active = (target, rid)
+        got = self.wait_remote(pc, rid)
+        self.active = None              # 정상으로 돌아올 때만 비운다 — 끊김이면 `abort` 가 이 실행에 cancel 을 보낸다
+        return got
+
+    def cancel(self, target, rid):
+        try:
+            self.ssh(target, ["cancel", rid])
+        except Exception:                 # 한 번만 보낸다 — 못 보내도 PC 쪽 RuntimeMaxSec 가 끝낸다
+            pass
+
+    def drain(self, target, rid, offset):
+        rc, data, _err = self.ssh(target, ["log", rid, str(offset)], raw=True)
+        if rc != 0 or not data:
+            return offset, rc == 0
+        self.out.write(data)
+        self.out.flush()
+        self.relayed = True
+        return offset + len(data), True
+
+    def final_drain(self, target, rid, offset):
+        """끝난 뒤 출력 끝을 받는다 — 빠른 일의 출력을 잃지 않게 한 번 더, ssh 가 실패하면 `DRAIN_GAP_S` 쉬고 다시
+        (모두 `DRAIN_TRIES` 번) → 받았나. 빈 출력에 rc 0 이면 받은 것이다."""
+        for i in range(DRAIN_TRIES):
+            if i:
+                self.sleep(DRAIN_GAP_S)
+            offset, got = self.drain(target, rid, offset)
+            if got:
+                return True
+        return False
+
+    def fetch_results(self, target, rid):
+        """끝난 원격 실행의 캡처 묶음을 받아 `--out` 에 푼다 → 받았나. ssh 가 rc 0 이 아니면 `DRAIN_GAP_S` 쉬고 다시(모두
+        `DRAIN_TRIES` 번) — rc 0 이 아닌 답의 표준 출력은 풀지 않는다(거절·반쯤 쓴 묶음). 풀기 실패는 다시 받지 않는다."""
+        why = ""
+        for i in range(DRAIN_TRIES):
+            if i:
+                self.sleep(DRAIN_GAP_S)
+            rc, data, err = self.ssh(target, ["results", rid], raw=True, timeout=RESULTS_TIMEOUT_S)
+            if rc != 0:
+                why = " ".join((err or "").split())[-120:] or f"rc {rc}"
+                continue
+            try:
+                n = unpack_results(data, self.o.out)
+            except (pcagent.Refusal, tarfile.TarError, EOFError, zlib.error, OSError) as exc:
+                self.say(f"PC-RUN 경고 — 캡처를 못 풀었다({type(exc).__name__}: {exc})")
+                return False
+            self.say(f"PC-RUN 캡처 {n}개 — {self.o.out}")
+            return True
+        self.say(f"PC-RUN 경고 — 캡처를 못 받았다(results {DRAIN_TRIES}번 실패 — {why})")
+        return False
+
+    def wait_remote(self, pc, rid):
+        name, target = pc["name"], pc["ssh"]
+        start = last_ok = self.clock()
+        next_board = start + BOARD_S
+        offset = 0
+        while True:
+            left = self.deadline_left()
+            if left is not None and left <= 0:
+                self.cancel(target, rid)
+                self.drain(target, rid, offset)
+                self.note(f"{name} 마감")
+                raise _Deadline()
+            self.sleep(POLL_S if left is None else max(0, min(POLL_S, left)))
+            reply = self.ssh(target, ["poll", rid])
+            offset, _ = self.drain(target, rid, offset)
+            if reply.kind == "ok":
+                last_ok = self.clock()
+                state = reply.data.get("state")
+                if state == "done":
+                    got = self.final_drain(target, rid, offset)
+                    rc = reply.data.get("rc")
+                    if not _is_rc(rc):
+                        self.drop(name, "rc 없이 끝남")
+                        return None
+                    if not got:
+                        self.say(f"PC-RUN 경고 — {name} 의 출력을 다 못 받았다(log {DRAIN_TRIES}번 실패)")
+                    fetched = self.fetch_results(target, rid) if self.spec["results"] else True
+                    code = self.ended(name, rc, start)
+                    if not fetched:
+                        # 캡처 없이 rc 만 넘기면 부른 쪽이 빈 자리를 결과로 읽는다 — rc 는 원장과 끝 줄에 남는다
+                        self.say(infra_line(f"{name} 의 캡처를 못 받았다 — rc={rc}"))
+                        return INFRA_RC
+                    if not got and self.o.priority == "merge" and code != INFRA_RC:
+                        # 마크가 빠진 rc 를 넘기면 워커가 빨강으로 읽는다 — 끝 줄이 없을 뿐 판정할 출력이 아니다
+                        self.say(infra_line(f"{name} 의 출력을 다 못 받았다"))
+                        return INFRA_RC
+                    return code
+                if state != "running":
+                    why = reply.data.get("end_reason")
+                    self.say(f"PC-RUN {name} {state}" + (f" — {why}" if why else ""))
+                    self.drop(name, f"{state}({why})" if why else str(state))
+                    return None
+            elif self.clock() - last_ok > CONN_RETRY_S:
+                self.cancel(target, rid)
+                self.say(f"PC-RUN {name} 닿지 않음 — {CONN_RETRY_S}초 넘게 poll 이 안 닿았다")
+                self.drop(name, "닿지 않음")
+                return None
+            if self.clock() >= next_board:
+                next_board = self.clock() + BOARD_S
+                self.ledger()
+                if self.refresh():
+                    taken = self.taken_out(name)
+                    if taken:
+                        self.cancel(target, rid)
+                        self.say(f"PC-RUN {name} 안 받는다({taken}) — 다른 PC 로")
+                        self.skip.add(name)
+                        self.note(f"{name} 안 받는다({taken}) — 다른 PC 로")
+                        return None
+
+    def taken_out(self, name):
+        """그 PC 가 사람·조건으로 빠졌으면 까닭 글, 아니면 빈 글. 등록부에서 사라져도 빠진 것이다."""
+        row = next((p for p in self.board if p.get("name") == name), None)
+        if row is None:
+            return "등록에서 빠졌다"
+        hit = [r for r in row.get("reasons") or [] if r.get("code") in TAKEN_OUT]
+        return (hit[0].get("text") or hit[0]["code"]) if hit else ""
+
+    # ── 끝 ──
+
+    def deadline_hit(self, exc):
+        self.finish("failed")
+        self.say(infra_line(str(exc) or f"마감 {self.o.deadline}초에 닿았다"))
+        return INFRA_RC
+
+    def abort(self, exc):
+        """끊김(SIGTERM 을 받은 `bin/pc-run`·Ctrl+C)이나 버그 — 도는 원격 실행에 cancel 한 번, 원장 끝 상태."""
+        if self.active:
+            self.cancel(*self.active)
+        self.finish("cancelled" if isinstance(exc, (KeyboardInterrupt, SystemExit)) else "failed")
+
+
+def run(opts, *, cwd, env, api, ssh, local, out, clock=time.monotonic, sleep=time.sleep, site=sitecfg.get):
+    """무거운 실행 한 번 → 종료 코드(종류 명령의 rc, `INFRA_RC` 기반 실패, 2 사용법 — 머지면 사용법도 69).
+    `out` 은 바이트 스트림(원격 출력은 받은 그대로, 지은 줄은 `plain`)."""
+    return _Run(opts, cwd=cwd, env=env, api=api, ssh=ssh, local=local, out=out, clock=clock, sleep=sleep,
+                site=site).go()

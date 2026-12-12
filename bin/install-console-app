@@ -23,6 +23,13 @@
 # 기본 앱으로 건다 — 전환 뒤 관제소가 발행하는 링크는 전부 https 라 http 만 걸면
 # 데스크톱에서 탭으로 열린다. 대가로 이 머신의 모든 https 링크가 `console-app-open`
 # 을 지나게 되고, 그 폴백(예외가 나면 원래 URL 로 Chrome)은 `tests/test_pwa.py` 가 묶는다.
+#
+# 앱은 둘일 수 있다(이슈 #20149). 정책이 까는 것은 **직접 주소**(`https://<머신>:8097`)의 앱이다.
+# 팀 서버를 거쳐 여는 **도메인 주소**(`https://<팀 서버>/c/<아이디>`)의 앱은 사람이 Chrome 에서
+# 한 번 깐다 — 로그인 뒤에 있는 주소라 정책으로 까는 길을 믿을 수 없다. 여기서는 데스크톱에서
+# 누른 링크를 어느 앱으로 보낼지만 정한다: 이 머신 콘솔의 「도메인으로 열기」가 켜져 있고 도메인 주소가
+# 서면 처리기에 `--domain` 을 함께 건다. 콘솔이 없는 머신(노트북)은 설정이 없으니 `--domain <주소>` 로
+# 준다. 주소는 깔 때 정해진다 — 도메인 주소나 그 설정을 바꾸면 이 스크립트를 다시 돌린다.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -36,20 +43,47 @@ SCHEMES=(http https)
 
 usage() {
     cat >&2 <<EOS
-사용법: install-console-app [--remove]
-  (인자 없음)  이 머신의 Chrome 에 관제소를 설치형 앱으로 등록한다
-  --remove     정책 파일을 지운다(Chrome 을 껐다 켜면 설치본도 사라진다)
+사용법: install-console-app [--domain <주소> | --no-domain | --remove]
+  (인자 없음)      이 머신의 Chrome 에 관제소를 설치형 앱으로 등록한다. 데스크톱에서 누른
+                   관제소 링크는 이 머신 콘솔의 「도메인으로 열기」가 켜져 있으면 도메인으로 연다
+  --domain <주소>  설정과 상관없이 이 도메인 주소의 앱으로 연다(https://<팀 서버>/c/<아이디>)
+  --no-domain      설정과 상관없이 직접 주소의 앱으로 연다
+  --remove         정책과 링크 처리기를 지운다(Chrome 을 껐다 켜면 정책이 깐 앱도 사라진다)
 EOS
     exit 2
 }
 
 # 아는 인자만 받는다 — `--remve` 오타가 설치로 떨어지면 sudo 가 돈다.
-[ "$#" -le 1 ] || usage
-case "${1:-}" in
-    "") action=install ;;
-    --remove) action=remove ;;
+# 넷 중 하나만이다(`--remove` 와 다른 것을 섞으면 무엇을 바랐는지 모른다).
+action=install
+domain_from=setting
+domain=""
+case "$#:${1:-}" in
+    0:) ;;
+    1:--remove) action=remove ;;
+    1:--no-domain) domain_from=off ;;
+    2:--domain) domain_from=arg; domain="$2" ;;
     *) usage ;;
 esac
+
+# 도메인 주소의 꼴. 이 값은 .desktop 의 Exec 줄에 따옴표 없이 들어간다 — 그래서 막을 글자를
+# 세지 않고 받을 글자만 센다(`%`·따옴표·공백·`~`·`?`·`#` 은 그 줄에서 뜻이 있다). 처리기의
+# `_DOMAIN` 과 같은 꼴이다.
+DOMAIN_RE='^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*/c/[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
+domain_ok() {
+    local LC_ALL=C
+    [[ "$1" =~ $DOMAIN_RE ]] && [[ ! "$1" =~ /\.\.?/ ]]
+}
+
+# 먼저 본다 — 틀린 주소면 아무것도 묻거나 고치기 전에 그친다.
+if [ "$domain_from" = arg ]; then
+    domain="${domain%/}"
+    domain_ok "$domain" || {
+        echo "실패: 도메인 주소의 꼴이 아니다($domain)" >&2
+        echo "      https://<팀 서버>/c/<아이디> 여야 한다. 관제소 설정 「도메인으로 열기」 카드의 주소를 그대로 준다." >&2
+        exit 1
+    }
+fi
 
 # --remove 전용: install 이 그 스킴에 적어 둔 값을 그대로 읽는다(지금 xdg-mime 이
 # 우리를 가리키는지는 안 본다 — Chrome 의 "기본으로 설정" 버튼이 조용히 자기로
@@ -104,8 +138,14 @@ if [ "$action" = remove ]; then
     exit 0
 fi
 
-base="$(python3 -c 'from config import OPS_SVC_BASE; print(OPS_SVC_BASE)')" \
-    || { echo "실패: config.OPS_SVC_BASE 를 못 읽었다" >&2; exit 1; }
+# `WATCHDOG_OPS` 를 먼저 보는 것은 `config.OPS_SVC_BASE` 의 차례와 같다. 파일 몇 개만 복사해 온
+# 머신에서는 config 가 안 실리니(옆에 `sitecfg.py` 가 있어야 한다) 그때는 이 값이 유일한 길이다.
+base="${WATCHDOG_OPS:-}"
+[ -n "$base" ] || base="$(python3 -c 'from config import OPS_SVC_BASE; print(OPS_SVC_BASE)')" || {
+    echo "실패: config.OPS_SVC_BASE 를 못 읽었다. 콘솔이 없는 머신이면 주소를 준다:" >&2
+    echo "      WATCHDOG_OPS=https://<관제소 주소>:8097 bash $0" >&2
+    exit 1
+}
 origin="${base%/}"
 
 # 값도 덮기 전에 본다. `OPS_SVC_BASE` 는 env `WATCHDOG_OPS` 로 갈리는 **실재하는
@@ -122,7 +162,35 @@ case "$origin" in
     *) echo "실패: https origin 이 아니다($origin) — 정책이 무의미하다" >&2; exit 1 ;;
 esac
 
-printf '이 주소를 앱으로 깐다:\n  %s\n계속할까? [y/N] ' "$origin"
+# 도메인 주소 — 이 머신 콘솔의 설정에서(읽기만 한다). 복사해 온 파일만 있는 머신에는 `notify.py` 가
+# 없고 그것은 「도메인 없음」이다.
+if [ "$domain_from" = setting ] && [ -f notify.py ]; then
+    domain="$(python3 -c 'import notify; print(notify.domain_base())')" || {
+        domain=""
+        echo "이 머신 콘솔의 설정을 못 읽었다 — 도메인 주소 없이 간다(주려면 --domain <주소>)" >&2
+    }
+    if [ -n "$domain" ] && ! domain_ok "$domain"; then
+        echo "설정의 도메인 주소가 링크 처리기가 받는 꼴이 아니라 안 쓴다: $domain" >&2
+        domain=""
+    fi
+fi
+
+# 무엇이 걸리는지 먼저 보인다. 지금 깔린 것이 다르면 그것도 — 노트북에서 `--domain` 을 빠뜨리고 다시
+# 돌리면 도메인이 조용히 빠진다.
+was=""
+[ ! -f "$HANDLER_DESKTOP" ] || was="$(sed -n 's/^Exec=.* --domain \([^ ]*\) .*/\1/p' "$HANDLER_DESKTOP")"
+printf '이 주소를 앱으로 깐다(직접 주소):\n  %s\n' "$origin"
+if [ -n "$domain" ]; then
+    printf '데스크톱에서 누른 관제소 링크는 도메인 앱으로 연다:\n  %s\n' "$domain"
+else
+    printf '데스크톱에서 누른 관제소 링크는 직접 앱으로 연다.\n'
+fi
+if [ -n "$was" ] && [ "$was" != "$domain" ]; then
+    printf '  (지금은 %s 앱으로 열고 있다 — 이번에 바뀐다)\n' "$was"
+elif [ -f "$HANDLER_DESKTOP" ] && [ -z "$was" ] && [ -n "$domain" ]; then
+    printf '  (지금은 직접 앱으로 열고 있다 — 이번에 바뀐다)\n'
+fi
+printf '계속할까? [y/N] '
 read -r ok
 case "$ok" in [yY]*) ;; *) echo "그만둔다."; exit 0 ;; esac
 
@@ -175,7 +243,7 @@ Type=Application
 Version=1.0
 Name=관제소 링크 열기
 Comment=관제소 주소는 앱 창으로, 나머지 링크는 Chrome 으로
-Exec=$HANDLER_BIN --origin $origin %u
+Exec=$HANDLER_BIN --origin $origin${domain:+ --domain $domain} %u
 NoDisplay=true
 MimeType=x-scheme-handler/http;x-scheme-handler/https;
 X-ESQ-Previous-Handler-http=$prev_http
@@ -194,14 +262,30 @@ legacy="http://${origin#https://}"
 cat <<EOS
 
 다음은 사람 몫이다:
- 1) 잠시 뒤 런처에 '관제소' 가 생긴다(Chrome 이 정책 디렉터리 변경을 읽는다 —
-    타워 Chrome 153 은 1분 안). 몇 분이 지나도 안 보이면 chrome://policy 에서
-    '정책 다시 로드' 를 누르거나 Chrome 을 완전히 껐다 켠다.
- 2) chrome://apps 에 관제소가 보이면 설치는 끝이다.
+ 1) 잠시 뒤 런처에 '관제소' 가 생긴다(「도메인으로 열기」를 켠 관제소면 '관제소 (직접)').
+    Chrome 이 정책 디렉터리 변경을 읽는다 — 타워 Chrome 153 은 1분 안. 몇 분이 지나도
+    안 보이면 chrome://policy 에서 '정책 다시 로드' 를 누르거나 Chrome 을 완전히 껐다 켠다.
+ 2) chrome://apps 에 그 앱이 보이면 설치는 끝이다.
+EOS
+if [ -n "$domain" ]; then
+    cat <<EOS
+ 3) 도메인 앱을 깐다(한 번). Chrome 에서 $domain/ 을 열어 로그인하고
+    주소창 오른쪽의 「앱 설치」를 누른다. 이미 깔았으면 건너뛴다. 깔기 전까지 직접
+    주소의 링크는 직접 앱으로, 도메인 주소의 링크는 탭으로 열린다.
+ 4) xdg-open $origin/issues 를 한 번, $legacy 를 한 번 — 둘 다 탭이 아니라
+    도메인 앱 창으로 열리면 된다. 도메인이 0.5초 안에 안 닿고 직접 주소가 닿으면 직접
+    앱으로 열린다.
+EOS
+else
+    cat <<EOS
  3) xdg-open $origin/issues 를 두 번, $legacy 를 한 번 더 — 셋 다 탭이 아니라
-    앱 창으로 열리면 된다(#776 부터 링크마다 새 앱 창이 뜬다). 확인은
-    gio mime x-scheme-handler/http 와 gio mime x-scheme-handler/https 둘로. 탭으로 가면 docs/install-app.md 의
-    "링크가 여전히 탭으로 열리면".
+    앱 창으로 열리면 된다(#776 부터 링크마다 새 앱 창이 뜬다).
+EOS
+fi
+cat <<EOS
 
-깐 앱은 Chrome UI 로는 못 지운다(정책이 깐 것이라) — 되돌리기는 --remove 다.
+링크가 이 처리기로 오는지는 gio mime x-scheme-handler/http 와 gio mime x-scheme-handler/https
+둘로 본다. 탭으로 가면 docs/install-app.md 의 "링크가 여전히 탭으로 열리면".
+도메인 주소나 「도메인으로 열기」의 켬끔을 바꾸면 이 설치기를 다시 돌린다.
+정책이 깐 앱(직접 주소)은 Chrome UI 로는 못 지운다 — 되돌리기는 --remove 다.
 EOS

@@ -116,9 +116,10 @@ _SHEET = """<section><p>칩 줄</p><div id="iset"><div data-band="red"></div><in
 _REPO = """<p>칩 줄</p><section id="irepo" class="rk-sheet"><div data-band="red"></div><p>저장소</p></section><a class="rk-scrim" href="#"></a><div style="height:3000px"></div>"""
 _FOLD = """<div class="f"><input type="checkbox" class="tgl"><label class="fh">접이</label><div class="fc">
   <div><p id="L1">첫 줄</p></div><div style="height:%dpx"></div><div data-band="lime"></div></div></div><div data-band="blue"></div><div style="height:3000px"></div>"""
-# 포커스나 마우스가 있을 때만 서는 줄 — 글 칸 안내 줄(`.cmphint`)과 이슈 행의 단계 칸(`.wf-cells`)
+# 포커스나 마우스가 있을 때만 서는 줄 — 글 칸 안내 줄(`.cmphint`)과 올린 행에만 펴지는 칸(옛 이슈 행의 아홉 칸 꼴, 이슈 #20145 가 걷어
+# 장면 CSS 로 옮겼다)
 _FOCUS = """<form><input id="fi"><span class="cmphint"><span class="ch-in">보내는 키</span></span></form><div data-band="lime"></div>
-<div class="wf-row" id="hv" style="display:flex"><span class="wf-cells"><i style="width:90px;height:20px"></i></span><div data-band="blue" style="width:60px"></div></div>
+<div class="wf-row" id="hv" style="display:flex"><span class="hvc"><i style="width:90px;height:20px"></i></span><div data-band="blue" style="width:60px"></div></div>
 <button data-tip="말풍선">단추</button>"""
 
 # 줄 높이의 반올림은 화면 배율마다 다르다 — 줄마다 조금씩 어긋나 쌓이는 목록(이슈 목록의 행과 같은 꼴)
@@ -217,7 +218,7 @@ SCENES = {
     "inner": _scene(_INNER, _BANDS + ".hd{position:sticky;top:0}"), "has": _scene(_HAS, _HAS_CSS),
     "sheet": _scene(_SHEET, _BANDS, hash="#iset", **_PHONE), "repo": _scene(_REPO, ui.REPOPICK_CSS + _BANDS, hash="#irepo", **_PHONE),
     "fold": _scene(_FOLD % 200, _BANDS, hash="#L1"), "foldpast": _scene(_FOLD % 700, _BANDS, hash="#L1"),
-    "focus": _scene(_FOCUS, _BANDS, hover="#hv"),
+    "focus": _scene(_FOCUS, _BANDS + ".hvc{display:none;align-items:center;gap:2px;flex:none} #hv:hover .hvc{display:inline-flex}", hover="#hv"),
     "tall1280": _scene(_TALL, _TALL_CSS), "tall390": _scene(_TALL, _TALL_CSS, **_PHONE),
     "rows2": _scene(_ROWS, _BANDS, **_PHONE), "rows2.625": _scene(_ROWS, _BANDS, scale=2.625, w=500, h=800), "rows1.25": _scene(_ROWS, _BANDS, scale=1.25, w=500, h=800),
     "hands": _scene(_BASE + _INNER, _BANDS), "gone": _scene('<div id="list"><p>있던 줄</p><div data-band="lime"></div></div><div style="height:400px"></div>', _BANDS),

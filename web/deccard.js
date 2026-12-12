@@ -29,11 +29,12 @@
 
   /* ── 손맛 값(이슈 #20056 「손맛 값 표」, docs/ux-profile.md 6절) ── */
   var AUTO = true;       /* 한 물음 결정은 고르면 저절로 다음으로 */
-  var DWELL = 200;       /* 고른 것을 보이는 시간(ms) — 쪽 바뀜까지 더해 AGAIN 안에 끝난다 */
+  var DWELL = 200;       /* 고른 것을 보이는 시간(ms) — 쪽 바뀜까지 더해 `K.again` 안에 끝난다 */
   var TRANS = 300, SHIFT = 24, EASE = 'cubic-bezier(0.05,0.7,0.1,1)';      /* 쪽 바뀜 — ms·밀리는 px·곡선 */
-  /* 첫 누름 뒤 이 안(ms)의 둘째 누름은 빠른 두 번 누름이다(web/swipe.js T.again 과 같은 값, 이슈 #20024) — 「지금 보내기」로도, 바뀐 쪽의
-     보기나 보내기로도 치지 않는다 */
-  var AGAIN = 600;
+  /* 첫 누름 뒤 이 안(ms)의 둘째 누름은 빠른 두 번 누름이다(이슈 #20024) — 「지금 보내기」로도, 바뀐 쪽의 보기나 보내기로도 치지 않는다.
+     값은 공용 손맛 모듈 `esqFeel.K.again`(web/feel.js, 이슈 #20186) — 모듈 없는 대역(node 시험·손으로 지은 시험 쪽)에서만 같은 값으로
+     물러선다 */
+  function againMs(){ var f = window.esqFeel; return f ? f.K.again : 600; }
   var SLOP = 8;          /* 누른 자리에서 이만큼(px) 넘게 움직였으면 글을 긁은 것이지 고른 것이 아니다 */
   var VIB = 10;          /* 진동(ms) */
 
@@ -171,14 +172,50 @@
     if (o.locked) return 'lock';
     return c === 'd' ? 'prop' : c;
   }
+  /* 카드 펴기·접기 키 `a`(이슈 #20220) — 접혀 있으면 펴고 초점을 카드로, 펴져 있으면 접고 초점을 띠로(Esc 와 같다). 글 칸에 쓰는
+     중·겹창·Ctrl 류·카드가 없는 화면(남은 결정 0)이면 키가 아니다(셸로 흘린다). o: {ch, mod, typing, dialog, has(띠나 카드가 서 있다),
+     open(카드가 펴졌다)}. 돌려줌: 'fold' · 'unfold' · '' */
+  function foldKeyOf(o){
+    o = o || {};
+    if (String(o.ch || '') !== 'a' || o.mod || o.typing || o.dialog || !o.has) return '';
+    return o.open ? 'fold' : 'unfold';
+  }
   /* 여는 주소 조각(판단 9, 이슈 #2406 W5) — `#dec`·`#dec-<id>`·`#dec-<id>-o<보기 번호>`(알림 단추가 그 보기를 미리 고른 채 연다).
      돌려줌: {did(''이면 첫 열린 결정), o(보기 번호, 없으면 0)} 또는 null(결정 카드 주소가 아니다) */
   function hashOf(h){
     var m = /^#dec(?:-(\d+)(?:-o(\d{1,3}))?)?$/.exec(h || '');
     return m ? {did: m[1] || '', o: m[2] ? +m[2] : 0} : null;
   }
+  /* 새 결정 저절로 펴기(이슈 #20171) — 흐름 조각을 그릴 때마다 흐름의 열린 결정 번호(`dids`)를 본다. 결정 번호는 늘기만 하니 지금까지 본
+     가장 큰 번호(`base` — 처음은 페이지가 그린 카드의 결정들)보다 큰 것이 새로 들어온 결정이다. 앞 회차 줄을 받아 올라온 옛 결정·새로 고침
+     전부터 있던 결정은 이 번호를 넘지 못해 펴지 않는다. o: {seen(창이 보인다), typing(글 칸에 글을 쓰는 중), dialog(겹창이 열렸다),
+     open(카드가 이미 펴졌다)}. 돌려줌: {did(펼 결정 — 새것 가운데 먼저 물은 것, 펴지 않으면 ''), fresh(새것이 있었다), base(새 기준)}.
+     가로채지 않는 때도 기준은 올린다 — 쓰기를 마친 뒤 엉뚱한 때에 뒤늦게 펴지 않게(그때는 흐름 줄이 남는다) */
+  function freshOf(dids, base, o){
+    o = o || {};
+    var b = +base || 0, news = (dids || []).map(Number).filter(function(n){ return n > b; });
+    if (!news.length) return {did: '', fresh: false, base: b};
+    var top = Math.max.apply(null, news), first = Math.min.apply(null, news);
+    var quiet = !o.seen || o.typing || o.dialog || o.open;
+    return {did: quiet ? '' : String(first), fresh: true, base: top};
+  }
+  /* 카드가 서버와 어긋났나(이슈 #20252) — 다른 기기·탭에서 답한(또는 다시 연) 결정. 흐름 조각 뿌리의 `data-decs`(서버의 열린 결정
+     id, 쉼표) 와 그려 둔 카드의 장을 견준다. cardOpen: 카드에서 열린 장 id, cardAll: 카드의 모든 장 id, server: `data-decs` 글(속성이
+     없으면 null — 옛 조각이라 견주지 않는다). 카드에서 열렸는데 서버에서 닫혔거나, 카드에서 답했는데 서버에서 다시 열렸으면 true.
+     카드에 없는 새 결정은 `freshOf` 몫이다 */
+  function driftOf(cardOpen, cardAll, server){
+    if (server == null) return false;
+    var s = {}, all = {};
+    String(server).split(',').forEach(function(v){ if (/^\d+$/.test(v)) s[v] = 1; });
+    (cardAll || []).forEach(function(v){ all[String(v)] = 1; });
+    var open = {};
+    (cardOpen || []).forEach(function(v){ open[String(v)] = 1; });
+    return Object.keys(open).some(function(v){ return !s[v]; })
+      || Object.keys(s).some(function(v){ return all[v] && !open[v]; });
+  }
   window.esqDecCard = {pick: pick, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, bulkOf: bulkOf,
-                       wordOf: wordOf, keyOf: keyOf, hashOf: hashOf, sumText: sumText, allText: allText, whatText: whatText};
+                       wordOf: wordOf, keyOf: keyOf, foldKeyOf: foldKeyOf, hashOf: hashOf, sumText: sumText, allText: allText, whatText: whatText,
+                       freshOf: freshOf, driftOf: driftOf};
 
   /* ── 화면 ── */
   var root = document.getElementById ? document.getElementById('sessionchat') : null;
@@ -206,6 +243,7 @@
   var D = {};
   /* 카드 밖 줄(이슈 #20050) — {kind, dids, names([{addr, title}]), how, bulk, …}. kind: 'wait'(유예 → sent 보내는 중 → saved 저장됨) ·
      'up'(그림 올리는 중) · 'left'(떠날 때 beacon 으로 냈다) · 'fail'(못 보냈다) · 'gone'(다른 곳에서 이미 답했다) */
+  var mine = false;               /* 이 화면에서 보낸 답이 받아진 적이 있다 — 다 답했을 때 알림 판을 걷는 조건(이슈 #20325) */
   var G = [], lastGo = 0;         /* lastGo: 쪽이 바뀌는 누름(고르기·다음·보낼 답 보기·제안대로 고르기·보내기)을 누른 때 — 바로 뒤 둘째
                                      누름이 바뀐 쪽에 닿지 않게 */
 
@@ -860,13 +898,16 @@
   }
 
   /* 머리 띠(판단 28) — 「남은 결정 n건 · m건 중 k건 답함」, 골라 두고 안 보냈으면 「고른 k건은 아직 안 보냈다」(이슈 #20056 판단 13 — 다
-     골라 놓고 보낸 줄 안다). 카드가 펴지면 숨는다(CSS `.dc-on`) */
+     골라 놓고 보낸 줄 안다). 카드가 펴지면 카드 아래에서 「접기」가 된다(이슈 #20252) */
   function band(){
     var b = root.querySelector('a.tk-dec');
     if (!b) return;
     var all = card ? arts() : [], n = all.filter(todo).length, done = all.length - n, held = card && rv() ? outgo().length : 0;
     b.hidden = !n;
     b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    /* 띠는 카드 바로 아래에 남아 펴진 동안 「접기」다(이슈 #20252 — 펴기·접기가 바닥 한 자리) */
+    var dl = b.querySelector('.tk-decl'), lb = open ? '결정 카드 접기' : '결정 카드 펴기';
+    if (dl && dl.textContent !== lb) dl.textContent = lb;
     var dn = b.querySelector('.tk-decn'), dd = b.querySelector('.tk-decd');
     if (dn && dn.firstChild && dn.firstChild.nodeType === 3) dn.firstChild.nodeValue = '남은 결정 ' + n + '건';
     if (dd) dd.textContent = (done ? ' · ' + all.length + '건 중 ' + done + '건 답함' : '')
@@ -983,6 +1024,15 @@
       + (nx ? '<a class="dc-next" href="' + esc(WDB + '/issues/' + nx + '/talk#dec') + '">다음 결정 #' + nx + icon('chevron_right') + '</a>' : '')
       + '<a href="' + esc(WDB + '/decisions') + '">결정 목록</a></p>';
     band();
+    closeOver('결정 ' + n + '건 답함');
+  }
+  /* 알림 판(`web/noteover.js`) 안이면 판을 걷게 한다(이슈 #20325) — 여기서 보낸 답이 받아졌고, 못 보냄·이미 답함 줄이 없을 때만.
+     다른 곳에서 답해 비었거나 실패가 남았으면 판을 두어 이 화면이 까닭을 말하게 한다 */
+  function closeOver(text){
+    if (!mine || window.parent === window || G.some(function(g){ return g.kind === 'fail' || g.kind === 'gone'; })) return;
+    var nv = null;
+    try { nv = window.parent.esqNoteOver; } catch (x) { nv = null; }      /* 다른 출처 부모는 읽기가 던진다 */
+    if (nv && nv.answered) nv.answered(window, text);
   }
   function src(){ return (card && card.getAttribute('data-src')) || (WDB + '/issues/' + iid + '/talk/deccard'); }
   /* 조각을 다시 받아 칸을 바꾼다 — then(있음 true|없음 false|받지 못함 null). soft: 뒤에서 맞추는 것(`sync`) */
@@ -1112,7 +1162,7 @@
     if (!ret) to = all.slice(i + 1).filter(function(a){ return todo(a) && !parked(a); })[0];
     if (to) show(didOf(to)); else review();
   }
-  function tapNext(){ if (Date.now() - lastGo < AGAIN) return; lastGo = Date.now(); next(); }
+  function tapNext(){ if (Date.now() - lastGo < againMs()) return; lastGo = Date.now(); next(); }
   /* 사람이 이 장의 보기를 골랐다 — names: 고른 라디오 이름들. 그 물음의 채운 표식이 떨어진다(「채운 n건 비우기」가 비우지 않는다) */
   function chose(a, names){
     var d = st(didOf(a)), n = ('d' + didOf(a) + '_').length, sq = names.some(function(x){ return /_sq$/.test(x); });
@@ -1140,7 +1190,7 @@
   /* 제안대로 고르기 — 빈 물음만 채우고 「보낼 답」을 연다. 아직 나가지 않는다 */
   function fillAll(){
     var B = bulkNow();
-    if (!B.length || Date.now() - lastGo < AGAIN) return;
+    if (!B.length || Date.now() - lastGo < againMs()) return;
     lastGo = Date.now();
     saveText();
     B.forEach(function(x){
@@ -1215,7 +1265,7 @@
     var a = cur();
     if (!isOpen(a) || gated(a)) return;            /* 여럿이면 「보낼 답」에서만 나간다 */
     var k = look(a), d = k.d;
-    if (d.done || busy(d) || k.L.off || Date.now() - lastGo < AGAIN) return;      /* 받아진 결정은 다시 보내지 않는다(Ctrl+Enter 도 여기로 온다) */
+    if (d.done || busy(d) || k.L.off || Date.now() - lastGo < againMs()) return;      /* 받아진 결정은 다시 보내지 않는다(Ctrl+Enter 도 여기로 온다) */
     if (over(d)) { toLimit(); return; }            /* 상한을 넘은 결정은 보내지 않는다(판단 23) */
     var ta = $('[data-dc-text]');
     if (ta) d.text = ta.value;
@@ -1241,7 +1291,7 @@
      본 그 보기가 나간다 */
   function sendAll(){
     var go = rev ? outgo().map(function(a){ var k = look(a); k.a = a; return k; }) : [], put = [];
-    if (!go.length || Date.now() - lastGo < AGAIN) return;
+    if (!go.length || Date.now() - lastGo < againMs()) return;
     lastGo = Date.now();
     go.forEach(function(k){
       var d = k.d, did = k.m.did, f = fields(k.m, k.s, {mode: k.mode, text: d.text, imgs: d.imgs.length});
@@ -1301,7 +1351,7 @@
   }
   /* 「지금 보내기」(이슈 #20024) — 그 줄의 답만 */
   function now(g){
-    if (g.sent || !g.go || Date.now() - g.at < AGAIN) return;
+    if (g.sent || !g.go || Date.now() - g.at < againMs()) return;
     buzz();
     g.go();
   }
@@ -1373,6 +1423,7 @@
     if (gone.length) addRow({kind: 'gone', dids: gone, names: gone.map(name)});
     Object.keys(by).forEach(function(w){ addRow({kind: 'fail', dids: by[w], names: by[w].map(name), why: w, rev: true}); });
     if (ok.length) {
+      mine = true;
       g.names = ok.map(name); g.dids = ok;
       if (g.bulk) g.how = g.how.replace(/\d+건/, ok.length + '건');
       g.kind = 'wait'; g.sent = g.out = true; g.saved = new Date();
@@ -1501,7 +1552,7 @@
      동안은 되돌리기만 받는다(잡기 단계, 이슈 #20050). 좌우 화살표와 보낼 답의 행은 이 시계를 켜지 않는다(이슈 #20056 판단 28) */
   document.addEventListener('click', function(e){
     var t = e.target;
-    if (!lastGo || Date.now() - lastGo >= AGAIN || !t || !t.closest || !root.contains(t) || t.closest('[data-dc-undo]')) return;
+    if (!lastGo || Date.now() - lastGo >= againMs() || !t || !t.closest || !root.contains(t) || t.closest('[data-dc-undo]')) return;
     e.preventDefault(); e.stopImmediatePropagation();
   }, true);
   /* 마우스로 보기 글을 긁은 것은 고른 것이 아니다 — 고르면 저절로 넘어가는 카드에서만 거른다 */
@@ -1521,9 +1572,10 @@
   document.addEventListener('click', function(e){
     var t = e.target, b;
     if (!t || !t.closest) return;
-    /* 여는 길 — 띠(`#dec`)·흐름 「결정 카드에서 답하기」(`#dec-<id>`) */
+    /* 여는 길 — 띠(`#dec`)·흐름 「결정 카드에서 답하기」(`#dec-<id>`). 펴진 동안의 띠는 접는 길이다(이슈 #20252) */
     if ((b = t.closest('a[data-dec]')) && root.contains(b)) {
       e.preventDefault();
+      if (open && card && !b.getAttribute('data-dec')) { fold(true); return; }
       openCard(b.getAttribute('data-dec') || '', true);
       return;
     }
@@ -1622,12 +1674,14 @@
      키와 같은 켬·끔. 상한을 넘은 결정은 답하지 않고 막는 줄로 초점. 잡기 단계라 셸 키(keys.js 의 숫자 키 `answerRow`)는 같이 돌지 않는다 */
   document.addEventListener('keydown', function(e){
     if (!window._keyActs || e.isComposing || e.defaultPrevented) return;
+    /* `g` 다음 글자는 화면 이동 몫이다(body.hk-g, 이슈 #20292 가3) — 여기서 먹으면 `g 9`·`g j` 같은 이동이 깨진다 */
+    if (document.body && document.body.classList.contains('hk-g')) return;
     var K0 = window._kb0, t = e.target, a = cur(), d = a && isOpen(a) ? st(curDid) : null;
     var act = keyOf({ch: K0 && K0.ch ? K0.ch(e) : String(e.key || '').toLowerCase(), mod: e.ctrlKey || e.metaKey || e.altKey,
                      open: open && !!card && (!!d || rev),
                      typing: K0 && K0.isEdit ? K0.isEdit(t)
                        : !!(t && t.closest && t.closest('textarea,select,[contenteditable],input:not([type=radio]):not([type=checkbox])')),
-                     dialog: !!document.querySelector('dialog[open]'), locked: rev || !!(d && busy(d)) || e.repeat || Date.now() - lastGo < AGAIN});
+                     dialog: !!document.querySelector('dialog[open]'), locked: rev || !!(d && busy(d)) || e.repeat || Date.now() - lastGo < againMs()});
     if (!act) return;
     e.preventDefault(); e.stopPropagation();
     if (act === 'lock') return;
@@ -1652,6 +1706,21 @@
     if (d.mode === 'free') d.mode = '';   /* 번호를 눌렀으면 그 보기로 답한다 — 글·그림은 덧붙임(판 3 실행 이탈 Task D) */
     chose(a, names);
     if (!many && !hold) send();
+  }, true);
+  /* 펴기·접기 키 `a`(이슈 #20220) — 잡기 단계라 셸 키(keys.js)보다 먼저 받는다. 숫자 키처럼 단축키를 끈 화면(`_keyActs` 없음)에서는
+     받지 않는다. 펴기는 띠를 누른 것과 같은 길(`openCard`), 접기는 접기 단추·Esc 와 같은 길(`fold(true)`) */
+  document.addEventListener('keydown', function(e){
+    if (!window._keyActs || e.isComposing || e.defaultPrevented || e.repeat) return;
+    if (document.body && document.body.classList.contains('hk-g')) return;   /* g 다음 글자는 화면 이동 몫(위와 같다) */
+    var K0 = window._kb0, t = e.target, b = root.querySelector('a.tk-dec');
+    var act = foldKeyOf({ch: K0 && K0.ch ? K0.ch(e) : String(e.key || '').toLowerCase(), mod: e.ctrlKey || e.metaKey || e.altKey,
+                         typing: K0 && K0.isEdit ? K0.isEdit(t)
+                           : !!(t && t.closest && t.closest('textarea,select,[contenteditable],input:not([type=radio]):not([type=checkbox])')),
+                         dialog: !!document.querySelector('dialog[open]'),
+                         has: !!card && (open || !!(b && !b.hidden)), open: open && !!card});
+    if (!act) return;
+    e.preventDefault(); e.stopPropagation();
+    if (act === 'fold') fold(true); else openCard('', true);
   }, true);
   /* 끌어 놓기(판단 22, 데스크톱) — 펴진 카드 위로 파일을 끌어 오면 놓을 자리 표시(`dc-drop`), 놓으면 `add`(그림 아닌 파일은 경고 줄
      규칙 그대로). 파일이 아닌 끌기(글·링크)는 손대지 않는다. 대화 뿌리(web/sessionchat.js)도 놓기를 받아 작성 줄에 붙이니 잡기
@@ -1695,10 +1764,44 @@
   }
   if (midslot && window.MutationObserver) new MutationObserver(watchCq).observe(midslot, {childList: true, subtree: true});
   window.addEventListener('hashchange', function(){ var h = hashDid(); if (h) openCard(h.did, false, h.o); });
+  /* 새 결정 저절로 펴기(이슈 #20171, `freshOf`) — 흐름 조각을 그린 뒤(`tk:frag`, web/sessionchat.js) 본다. 글 칸에 쓰던 글이 있거나(초점만 있고
+     빈 칸은 쓰는 중이 아니다 — 데스크톱은 들어오자마자 글 칸에 초점이 있다) 겹창(`dialog`·popover)이 열렸으면 가로채지 않는다. 카드가 이미
+     펴졌으면 보던 장은 두고 뒤에서 맞춰 새 장만 더한다. 질문 카드가 서 있으면 `openCard` 가 띠로만 둔다(판단 10) */
+  var decBase = 0;
+  function flowDids(){
+    var log = root.querySelector('.sc-log');
+    return log ? [].map.call(log.querySelectorAll('a[data-dec]'), function(a){ return a.getAttribute('data-dec'); }).filter(function(v){ return /^\d+$/.test(v); }) : [];
+  }
+  function writing(){
+    var t = document.activeElement, K0 = window._kb0;
+    var ed = !!t && (K0 && K0.isEdit ? K0.isEdit(t)
+      : !!(t.closest && t.closest('textarea,[contenteditable],input:not([type=radio]):not([type=checkbox])')));
+    return ed && !!String(t.value != null ? t.value : t.textContent || '').trim();
+  }
+  /* 겹창 — `dialog[open]`, 검색 창처럼 `aria-modal` 을 단 층(web/searchwin.js — 닫혀도 hidden 으로 DOM 에 남으니 보이는 것만 센다,
+     web/made.js `modal` 과 같은 잣대), 시트가 열린 셸(`sw-open`), popover */
+  function overlaid(){
+    if (document.documentElement.classList.contains('sw-open')) return true;
+    if ([].some.call(document.querySelectorAll('dialog[open],[aria-modal=true]'), function(el){
+      return (!card || !card.contains(el)) && el.getClientRects().length > 0;
+    })) return true;
+    try { return !!document.querySelector(':popover-open'); } catch (x) { return false; }
+  }
+  root.addEventListener('tk:frag', function(){
+    var r = freshOf(flowDids(), decBase, {seen: document.visibilityState !== 'hidden', typing: writing(), dialog: overlaid(), open: open && !!card});
+    decBase = r.base;
+    if (r.did) { openCard(r.did, false); return; }
+    if (r.fresh && open && card) { sync(); return; }
+    /* 다른 기기·탭에서 답했다(이슈 #20252) — 펴 있든 접혀 있든 뒤에서 맞춘다: 보던 장은 답한 장으로, 띠 수는 남은 것으로, 다
+       답했으면 「결정 n건 답함」 줄. 조각은 결정이 답해질 때 도장이 바뀌어 오니 따로 묻지 않는다 */
+    var fr = root.querySelector('.sc-frag');
+    if (card && fr && driftOf(arts().filter(isOpen).map(didOf), arts().map(didOf), fr.getAttribute('data-decs'))) sync();
+  });
 
   /* 처음 — 페이지가 그린 카드를 잡고, `#dec`·`#dec-<id>` 로 왔으면 편다 */
   card = slotEl.querySelector('section.dc');
   if (card) { lastN = arts().length; lastNext = card.getAttribute('data-next') || ''; lastWord = wordOf(flag('live'), flag('wait'), 0); restore(); preset(); curDid = pickDid(''); band(); }
+  decBase = freshOf((card ? arts().map(didOf) : []).concat(flowDids()), 0, {}).base;
   loadImgs();
   watchCq();
   var h0 = hashDid();

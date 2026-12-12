@@ -141,13 +141,13 @@ def test_headless_load_does_not_import_console(tmp_path):
 # ── 켠 콘솔의 홈 ─────────────────────────────────────────────────────────────
 
 def test_today_page_moved_when_google_on():
-    """옛 `/today` 는 google 이 켜져 있어도 지금(`/`)으로 302 한다(#2348 판 4) — 루트는 코어 지금 화면이다."""
+    """옛 `/today` 는 google 이 켜져 있어도 이슈(`/issues`)로 302 한다(#2348 판 4 → #20145 판 2) — 루트도 코어가 이슈로 보낸다."""
     import console
     with LiveConsole() as lc:
         code, loc, _body = lc.get_raw("/today")
-        rcode, _rloc, rbody = lc.get_raw("/")
-    assert (code, loc) == (302, "/")
-    assert rcode == 200 and "<title>관제소 · 지금</title>" in rbody
+        rcode, rloc, _rbody = lc.get_raw("/")
+    assert (code, loc) == (302, "/issues")
+    assert (rcode, rloc) == (302, "/issues")
     assert console.GET_ROUTES.resolve("GET", "/") is None              # 루트는 코어 사슬이 받는다
 
 
@@ -196,7 +196,7 @@ def off_console(tmp_path_factory):
     env = {k: v for k, v in os.environ.items()
            if k not in ("WATCHDOG_PLUGINS", "WATCHDOG_PLUGIN_PATH")}
     env.update({"HOME": str(home), "WATCHDOG_TRACKER_DB": str(tmp / "t.db"),
-                "WATCHDOG_PLUGINS": "meetings,ntfy", "WATCHDOG_PLUGIN_PATH": "",
+                "WATCHDOG_PLUGINS": "meetings", "WATCHDOG_PLUGIN_PATH": "",
                 "CHAT_SQL": chat.SCHEMA})
     p = subprocess.run([sys.executable, "-c", _OFF_PROBE], cwd=ghelpers.WD, env=env,
                        capture_output=True, text=True, timeout=180)
@@ -205,10 +205,10 @@ def off_console(tmp_path_factory):
 
 
 def test_root_is_core_now_when_no_home_plugin(off_console):
-    """google 을 뺀 설치의 `/` 는 코어 지금 화면이다(이슈 #1214 — 옛 폴백은 이슈 목록 302)."""
+    """google 을 뺀 설치의 `/` 도 코어가 이슈 화면으로 302 한다(이슈 #1214 → #20145 판 2)."""
     st, _err = off_console
     assert ["google", "off"] in st["plugins"]
-    assert st["root"] == [200, ""]
+    assert st["root"] == [302, "/issues"]
 
 
 def test_google_off_leaves_core_screens_whole(off_console):
@@ -239,14 +239,10 @@ def test_deploy_gate_markers_exist_in_rendered_pages():
     이전 판 테스트는 `assert "오늘 할 일" in src` 라 주석에만 있어도 통과했고,
     문구를 바꾸면 게이트가 영구 red 가 되는데 테스트는 초록이었다(리뷰 2R I-7)."""
     import console
-    import now_view
-    pages = now_view.render_page("TOK") + console.render_dashboard(None)
+    pages = console.render_dashboard(None)       # 옛 「지금」 쪽은 #20145 판 2 로 걷었다
     markers = _deploy_gate_markers()
     assert markers, "게이트가 본문을 아예 안 본다"
-    import plugin_registry
     for m in markers:
         if m == "snapshot 없음":
             continue          # 이건 '있으면 경고' 쪽 마커다
-        if m == "워크스페이스" and not plugin_registry.FRAGMENTS.get("infra.hub"):
-            continue          # 개인 home 의 `infra.hub` 조각 글자다 — 그 플러그인을 켠 레인(home tests)이 잰다
         assert m in pages, f"게이트 마커 '{m}' 가 어느 화면에도 없다"

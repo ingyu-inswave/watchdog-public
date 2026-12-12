@@ -1,21 +1,21 @@
-/* 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 와 상시 비서 시작(`secretary.render_page`)이 인라인으로 싣는다. 저장소 목록과 안내 칸은
+/* 기술지원 시작(`/field`, 이슈 #20028 판 2) — `fieldstart.render_page` 와 조수 시작(`secretary.render_page`)이 인라인으로 싣는다. 저장소 목록과 안내 칸은
    `repopick.css` 이고 여기는 폼의 배치와 시작 단추다. 꼴은 시안 `specs/2026-12-07-repos-screen-mockups/pan2/shots/` 를 따른다. */
 /* 폼은 `<div>` 안에 있다 — 셸이 `body` 바로 아래 것의 폭을 정해 `max-width` 를 덮는다 */
 .fd{--fd-tap:44px;display:grid;gap:16px;box-sizing:border-box;width:100%;max-width:640px;margin:0 0 16px;padding:16px;
-  font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 .fd>*{min-width:0}
 .fd .rk-note{margin:-4px 0 12px}
-.fd-lead{margin:0;font-size:12px;line-height:1.5;color:var(--muted)}
+.fd-lead{margin:0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
 .fd-two{display:grid;gap:16px}
 .fd-f{display:block;min-width:0;margin:0}
-.fd-f>span{display:block;margin:0 0 4px;font-size:14px;font-weight:600;line-height:1.5;color:var(--text)}
+.fd-f>span{display:block;margin:0 0 4px;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;color:var(--text)}
 /* 글자 16px — 그보다 작으면 폰 사파리가 칸을 누를 때 화면을 키운다 */
-.fd .fd-f>input{box-sizing:border-box;width:100%;height:var(--fd-tap);margin:0;padding:0 12px;border:1px solid var(--control-border);
-  border-radius:8px;background:var(--surface);font-size:16px;line-height:1.5}
+.fd .fd-f>input{box-sizing:border-box;width:100%;height:max(var(--fd-tap), calc(32px * var(--uz, 1)));margin:0;padding:0 12px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);font-size:max(16px, calc(16px * var(--uz, 1)));line-height:1.5}
 .fd-go{display:flex;align-items:center;justify-content:center;gap:8px;box-sizing:border-box;width:100%;min-height:var(--fd-tap);margin:0;
   padding:8px 16px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:var(--accent-ink);font-family:inherit;
-  font-size:14px;font-weight:600;line-height:1.5;cursor:pointer}
-.fd-go .msr{flex:none;font-size:20px;line-height:1}
+  font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;cursor:pointer}
+.fd-go .msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1}
 .fd-go:disabled{border-color:var(--control-border);background:var(--surface-2);color:var(--muted);cursor:not-allowed}
 .fd-go:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media (min-width:768px){
@@ -24,7 +24,211 @@
 }
 @media (pointer:fine){
   .fd{--fd-tap:32px}
-  .fd .fd-f>input{font-size:14px}
+  .fd .fd-f>input{font-size:calc(14px * var(--uz, 1))}
   .fd-go{padding:4px 16px}
   .fd .rk-pick{min-height:52px;padding:4px 12px}
 }
+
+/* ── 기술지원 창 목록(이슈 #20243 판 3 작업 16·17, 시안 `specs/2026-12-11-windows-20243-mockups/index.html` 5절·6절 ④) ──
+   `fieldwin.render` 의 정리 띠·확인 줄·표. 데스크톱은 표(행 40), 폰(폭 767 이하, 또는 1179 이하 굵은 포인터 — 셸의 폰 판정)은 같은 행을
+   두 줄(64)로 접는다. 색은 셸 토큰뿐이다. 시작 폼은 데스크톱 넓은 창(1180 이상)에서 가로 한 줄로 접힌다. */
+.fw{--fw-tap:32px;margin:0 0 16px;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all}
+.fw-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.fw-sp{flex:1}
+.fw-num{text-align:right;font-variant-numeric:tabular-nums}
+.fw-note{margin:0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.fw-empty{display:grid;gap:8px;padding:24px 16px}
+.fw-empty p{margin:0}
+/* 테두리 단추 — 「골라 닫기」·「n개 닫기」·「그만두기」·「다시 열기」. 채운 단추는 시작 폼의 하나뿐이다(판단 39) */
+.fw-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:var(--fw-tap);box-sizing:border-box;margin:0;padding:0 12px;
+  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1));
+  font-weight:600;line-height:1.5;white-space:nowrap;cursor:pointer}
+.fw-btn.fw-strong{border-color:var(--text)}
+.fw-btn:disabled{color:var(--muted);border-color:var(--border);cursor:not-allowed}
+.fw-btn:focus-visible,.fw-more:focus-visible,.fw-mi:focus-visible,.fw-go:focus-visible,.fw-new:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (hover:hover){.fw-btn:not(:disabled):hover{background:var(--surface-2)}}
+/* 정리 띠(판단 37) — 있을 때만 선다 */
+.fw-band,.fw-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:8px;box-sizing:border-box;min-height:48px;margin:0 0 8px;padding:4px 12px;
+  border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.fw-band[hidden],.fw-confirm[hidden]{display:none}
+.fw-band>.msr{color:var(--muted)}
+.fw-band b{font-weight:600}
+.fw-bnote{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.fw-confirm{border-color:var(--control-border)}
+.fw-say{font-weight:600}
+.fw-confirm .fw-bnote{flex:1 1 240px}
+/* 표 */
+.fw-t{width:100%;border-collapse:collapse;table-layout:fixed;background:var(--surface);border:1px solid var(--border);border-radius:8px}
+/* 열 폭은 머리 칸에 둔다(고정 표 배치는 첫 줄 폭을 쓴다) — 좁은 창에서 열을 접으면 그 머리 칸째 빠진다 */
+.fw-t th.fw-c0{width:40px}.fw-t th.fw-date{width:72px}.fw-t th.fw-repo{width:128px}.fw-t th.fw-st{width:136px}.fw-t th.fw-last{width:112px}
+.fw-t th.fw-notes{width:calc(80px * var(--uz, 1))}.fw-t th.fw-wu{width:80px}.fw-t th.fw-act{width:96px}
+.fw-t th{height:32px;padding:0 8px;border-bottom:1px solid var(--border);font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);text-align:left;white-space:nowrap}
+.fw-t th.fw-num{text-align:right}
+.fw-t td{height:40px;padding:0 8px;border-bottom:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fw-t tbody tr:last-child td{border-bottom:0}
+.fw-t td.fw-st,.fw-t td.fw-act{overflow:visible;text-overflow:clip}      /* 상태는 줄이지 않는다(136px), 동작 판은 칸 밖으로 뜬다 */
+.fw-r{cursor:pointer}
+@media (hover:hover){.fw-r:hover>td{background:var(--surface-2)}}
+.fw[data-picking] .fw-r:has(.fw-cb:checked)>td{background:var(--sel-bg)}
+.fw-go{color:inherit;text-decoration:none;font-weight:600}
+.fw-no,.fw-gen{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.fw-pd{display:none}
+.fw-date,.fw-wu{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.fw-c0{text-align:center}
+.fw-c0 .msr,.fw-pin .msr{font-size:calc(16px * var(--uz, 1));color:var(--muted)}
+.fw-cb{display:none;width:16px;height:16px;margin:0;accent-color:var(--accent);vertical-align:-3px}
+.fw-w{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.fw-w .msr{font-size:calc(16px * var(--uz, 1))}
+.fw-ok{color:var(--ok)}.fw-warn{color:var(--warn)}.fw-danger{color:var(--danger)}.fw-muted{color:var(--muted)}
+.fw-w.fw-ok,.fw-w.fw-warn,.fw-w.fw-danger{font-weight:600}
+.fw-dot{display:inline-block;width:8px;height:8px;margin:0 4px;border-radius:50%;background:var(--ok)}
+.fw-wu .fw-ok{display:inline-flex;align-items:center;gap:2px}
+.fw-wu .fw-ok .msr{font-size:calc(14px * var(--uz, 1))}
+.fw-sec th{height:32px;padding:8px 8px 0;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);background:var(--bg)}
+.fw-t tbody[hidden],.fw-none[hidden]{display:none}
+.fw-none td{color:var(--muted)}
+tbody[data-fw-closed] .fw-r>td{color:var(--muted)}
+tbody[data-fw-closed] .fw-go{font-weight:400}
+/* 동작 칸 — 열린 창은 ⋯(동작 판), 닫힌 창은 「다시 열기」(판단 52). 행을 구획 사이로 옮기면 칸이 저절로 바뀐다 */
+.fw-act{text-align:right}
+tbody[data-fw-open] .fw-reopen,tbody[data-fw-closed] .fw-menu,.fw-r[data-fw-pending] .fw-reopen{display:none}
+.fw-reopen{min-height:28px;padding:0 8px;font-size:calc(12px * var(--uz, 1))}
+.fw-menu{position:relative;display:inline-block}
+.fw-more{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;color:var(--muted);list-style:none;cursor:pointer}
+.fw-more::-webkit-details-marker{display:none}
+@media (hover:hover){.fw-more:hover{background:var(--surface-2);color:var(--text)}}
+.fw-pop{position:absolute;right:0;top:100%;z-index:30;min-width:200px;padding:4px 0;border:1px solid var(--border);border-radius:8px;
+  background:var(--surface);box-shadow:var(--pop-shadow);text-align:left}
+.fw-ph{margin:0;padding:4px 12px;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fw-pop form{margin:0}
+.fw-mi{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;box-sizing:border-box;margin:0;padding:0 12px;border:0;background:none;
+  color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1));font-weight:400;text-decoration:none;text-align:left;cursor:pointer}
+.fw-mi .msr{font-size:calc(18px * var(--uz, 1));color:var(--muted)}
+@media (hover:hover){.fw-mi:hover{background:var(--surface-2)}}
+/* 고르기 꼴(작업 17) — 지난 열린 창만 남기고 체크 칸을 세운다 */
+.fw[data-picking] .fw-t tbody[data-fw-closed],.fw[data-picking] .fw-r:not([data-fw-stale]),.fw[data-picking] .fw-band,
+.fw[data-picking] .fw-pin,.fw[data-picking] .fw-act>*{display:none}
+.fw[data-picking] .fw-cb{display:inline-block}
+.fw-r[data-fw-pending] .fw-st{color:var(--muted)}
+.fw-msg:empty{display:none}
+.fw-msg{display:grid;gap:4px;margin:8px 0 0}
+.fw-err{display:flex;align-items:flex-start;gap:8px;margin:0;padding:8px 12px;border:1px solid var(--danger);border-radius:8px;background:var(--danger-bg)}
+.fw-err .msr{color:var(--danger)}
+.fw-err a{color:inherit}
+/* 폰 「새 기술지원 창」 줄(판단 40) — 데스크톱에는 없다. 스크립트가 폼을 접은(`data-fold`) 뒤에만 폼이 숨는다 */
+.fw-new{display:none}
+/* 데스크톱(셸의 폰 판정 밖)의 폼 접기·열 접기·두 줄 꼴은 화면 폭이 아니라 그 칸의 폭(컨테이너 질의)으로 가른다 — 조수 창(판 2)은 화면 폭을
+   그대로 두고 본문만 좁힌다(보통 쪽은 `body.secopen` 의 오른쪽 여백). 1440 에 창을 열면 본문 752, 960 은 584 다(리뷰 I1, 판단 15 ③).
+   폰 판정 안에는 컨테이너를 두지 않는다 — 폰 동작 판은 `position:fixed` 시트라 칸이 그 기준이 되면 안 된다. */
+@media (min-width:1180px),(min-width:768px) and (pointer:fine){
+  .fw{container:fw/inline-size}
+  .fd-wrap{container:fdw/inline-size}
+}
+/* 시작 폼 — 칸이 600 이상이면 「사이트·날짜·시작」 한 줄 + 저장소 칸 가로 격자(판단 31 「위 한 줄」), 880 이상이면 저장소까지 한 줄 */
+@container fdw (min-width:600px){
+  .fd-wrap .fd{max-width:none;grid-template-columns:minmax(160px,1fr) 168px auto;align-items:end;gap:8px 12px}
+  .fd-wrap .fd>.fd-lead{grid-column:1/-1}
+  .fd-wrap .fd-two,.fd-wrap .fd>div:last-child{display:contents}
+  .fd-wrap .fd>.fd-two>.fd-f:first-child{grid-column:1;grid-row:2}
+  .fd-wrap .fd>.fd-two>.fd-f+.fd-f{grid-column:2;grid-row:2}
+  .fd-wrap .fd>.fd-f{grid-column:1/-1;grid-row:3;min-width:0}
+  .fd-wrap .fd>.fd-f>span{margin:0 0 4px}
+  .fd-wrap .fd .rk-picks{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(200px,100%),1fr))}   /* 큰 글자로 칸이 200 밑이면 한 열(#20317) */
+  .fd-wrap .fd .rk-picks>li{min-width:0;border-top:1px solid var(--border);margin-top:-1px}
+  .fd-wrap .fd .rk-picks>li+li{border-top:1px solid var(--border)}
+  .fd-wrap .fd .rk-pick{min-height:var(--fd-tap);padding:4px 12px;gap:0 8px}
+  .fd-wrap .fd .rk-tail{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fd-wrap .fd .rk-key{display:none}
+  .fd-wrap .fd [role=status]{grid-column:1/-1;order:9}
+  .fd-wrap .fd [role=status]:has(>[data-fd-note][hidden]){display:none}
+  .fd-wrap .fd .rk-note{margin:0}
+  .fd-wrap .fd-go{grid-column:3;grid-row:2;white-space:nowrap}
+}
+@container fdw (min-width:880px){
+  .fd-wrap .fd{grid-template-columns:minmax(160px,240px) 168px minmax(0,1fr) auto}
+  .fd-wrap .fd>.fd-f{grid-column:3;grid-row:2}
+  .fd-wrap .fd-go{grid-column:4}
+}
+/* 목록 칸이 940 밑 — 저장소·현장 기록 열을 폭 0 으로 접는다(이름 있는 열 합 744 + 사이트 열 약 200). `display:none` 이면 구획 머리의 colspan 이
+   빈 열 둘을 만들어 남는 폭을 먹는다 */
+@container fw (max-width:939px){
+  .fw-t th.fw-repo,.fw-t th.fw-notes{width:0}
+  .fw-t .fw-repo,.fw-t .fw-notes{padding:0;visibility:hidden}
+}
+/* 목록 칸이 720 밑(접은 표 536 + 사이트 열 약 180) — 폰과 같은 두 줄 행. 마우스 손이라 ⋯ 은 남기고 동작 판은 칸 아래로 뜬다 */
+@container fw (max-width:719px){
+  .fw-t,.fw-t tbody{display:block;border:0;background:none}
+  .fw-t thead{display:none}
+  .fw-t tbody[data-fw-open]{border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+  .fw-t tbody[data-fw-closed]{margin:8px 0 0}
+  .fw-r{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;grid-template-areas:"c0 site site act" "c0 st last act";align-items:center;
+    column-gap:4px;box-sizing:border-box;min-height:56px;padding:4px 8px 4px 12px;border-bottom:1px solid var(--border)}
+  .fw-t tbody>.fw-r:last-child{border-bottom:0}
+  .fw-r>td{display:none;height:auto;padding:0;border:0}
+  .fw-r>td.fw-c0{display:block;grid-area:c0}
+  .fw-r>td.fw-c0:empty{display:none}
+  .fw-r>td.fw-site{display:block;grid-area:site}
+  .fw-r>td.fw-st{display:block;grid-area:st;font-size:calc(12px * var(--uz, 1))}
+  .fw-r>td.fw-last{display:block;grid-area:last;font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:left}
+  .fw-r>td.fw-last::before{content:"· "}
+  .fw-r>td.fw-act{display:block;grid-area:act;padding-left:8px}
+  .fw-no{display:none}
+  .fw-pd,.fw-gen{display:inline;font-size:calc(14px * var(--uz, 1));color:var(--text)}
+  .fw-sec,.fw-none{display:block}
+  .fw-sec th{display:block;height:auto;padding:8px 12px 4px;background:none}
+  .fw-none td{display:block;padding:16px}
+  .fw-r>td,.fw[data-picking] .fw-r:has(.fw-cb:checked)>td{background:none}
+  .fw[data-picking] .fw-r:has(.fw-cb:checked){background:var(--sel-bg)}
+  @media (hover:hover){.fw-r:hover{background:var(--surface-2)}.fw-r:hover>td{background:none}}
+}
+@media (max-width:767px),(max-width:1179px) and (pointer:coarse){
+  .fw{--fw-tap:44px}
+  .fw-new{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:64px;margin:0 0 8px;padding:8px 16px;
+    border:1px solid var(--border);border-radius:8px;background:var(--surface-2);color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1));text-align:left;cursor:pointer}
+  .fw-new>.msr{color:var(--muted)}
+  .fw-new>span{display:grid;min-width:0}
+  .fw-new b{font-weight:600}
+  .fw-new small{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+  .fw-new[aria-expanded=true]>.msr{color:var(--accent)}
+  .fd-wrap[data-fold]:not([data-open]){display:none}
+  .fw-band{min-height:48px}
+  .fw-band .fw-bnote,.fw-confirm .fw-bnote{display:none}
+  .fw-t,.fw-t tbody{display:block;border:0;background:none}
+  .fw-t thead{display:none}
+  .fw-t tbody[data-fw-open]{border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface)}
+  .fw-t tbody[data-fw-closed]{margin:8px 0 0}
+  .fw-r{display:grid;grid-template-columns:auto auto minmax(0,1fr);grid-template-areas:"c0 site site" "c0 st last";align-items:center;column-gap:4px;
+    box-sizing:border-box;min-height:64px;padding:8px 16px;border-bottom:1px solid var(--border);background:var(--surface);
+    -webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+  .fw-r>td{display:none;height:auto;padding:0;border:0;background:none}
+  .fw-r>td.fw-c0{display:block;grid-area:c0}
+  .fw-r>td.fw-c0:empty{display:none}
+  .fw-r>td.fw-site{display:block;grid-area:site;font-size:calc(14px * var(--uz, 1))}
+  .fw-r>td.fw-st{display:block;grid-area:st;font-size:calc(12px * var(--uz, 1))}
+  .fw-r>td.fw-last{display:block;grid-area:last;font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:left}
+  .fw-r>td.fw-last::before{content:"· "}
+  .fw-r>td.fw-act{grid-area:c0}
+  .fw-no{display:none}
+  .fw-pd,.fw-gen{display:inline;font-size:calc(14px * var(--uz, 1));color:var(--text)}
+  .fw-go{font-weight:400}
+  .fw-c0{padding-right:8px}
+  .fw[data-picking] .fw-cb{width:20px;height:20px}
+  .fw[data-picking] .fw-r:has(.fw-cb:checked){background:var(--sel-bg)}
+  .fw[data-picking] .fw-r:has(.fw-cb:checked)>td{background:none}
+  .fw-sec,.fw-none{display:block}
+  .fw-sec th{display:block;height:auto;padding:8px 16px 4px;background:none}
+  .fw-none td{display:block;padding:16px}
+  tbody[data-fw-closed] .fw-r{grid-template-columns:auto auto minmax(0,1fr) auto;grid-template-areas:"c0 site site act" "c0 st last act"}
+  tbody[data-fw-closed] .fw-r>td.fw-act{display:block;grid-area:act;padding-left:8px}
+  .fw-reopen{min-height:44px;padding:0 12px;font-size:calc(14px * var(--uz, 1))}
+  /* 길게 누르기로 연 동작 판 — 아래에서 오르는 판(시트 꼴) */
+  .fw-r>td.fw-act:has(.fw-menu[open]){display:block}
+  .fw-menu>summary{display:none}
+  .fw-menu[open] .fw-pop{position:fixed;left:0;right:0;top:auto;bottom:0;z-index:60;min-width:0;padding:8px 0 calc(8px + env(safe-area-inset-bottom));
+    border-radius:16px 16px 0 0;border-width:1px 0 0}
+  .fw-menu[open] .fw-mi{min-height:48px;padding:0 16px}
+  .fw-menu[open] .fw-ph{padding:8px 16px;font-size:calc(14px * var(--uz, 1));font-weight:600;color:var(--text)}
+  .fw-confirm{position:sticky;bottom:72px;z-index:5;box-shadow:var(--pop-shadow)}
+  .fw-confirm .fw-btn{min-height:44px}
+}
+@media (prefers-reduced-motion:reduce){.fw *{transition:none!important}}

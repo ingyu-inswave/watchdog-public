@@ -91,20 +91,26 @@ def test_outside_note_local_port_goes_offsite(https_console_base):
         assert notify.outside_note({"url": keep}, base=base, outside=O)["url"] == keep
 
 
-def test_direct_or_switch_off_unchanged(monkeypatch, conn):
+def test_switch_off_unchanged(monkeypatch, conn):
     for kv in ({},                                                                       # 아무것도 안 만짐
-               {"relay.links": "direct", "relay.enabled": "1", "relay.owner_login": "Alice"},
-               {"relay.links": "outside", "relay.enabled": "0", "relay.owner_login": "Alice"},
-               {"relay.links": "outside", "relay.enabled": "1", "relay.owner_login": ""}):   # 주인이 비면 사외 주소가 안 선다
-        for k in ("relay.links", "relay.enabled", "relay.owner_login"):
+               {"relay.enabled": "0", "relay.owner_login": "Alice"},                     # 스위치 끔
+               {"relay.enabled": "1", "relay.owner_login": ""}):                         # 주인이 비면 사외 주소가 안 선다
+        for k in ("relay.enabled", "relay.owner_login"):
             tracker.setting_set(conn, k, "")
         _set(conn, **kv)
         sent = _dispatch_sent(monkeypatch, _note())
         assert sent == _note(), kv
 
 
+def test_old_links_row_is_ignored(monkeypatch, conn):
+    """DB 에 `relay.links=direct` 행이 남아 있어도(이주 없음) 스위치가 켜져 있으면 도메인이다 — 아무도 그 행을 읽지 않는다."""
+    _set(conn, **{"relay.links": "direct", "relay.enabled": "1", "relay.owner_login": "Alice"})
+    sent = _dispatch_sent(monkeypatch, _note())
+    assert sent["url"] == TEAM + "/c/alice/issues/12"
+
+
 def test_outside_when_on_and_switch_on(monkeypatch, conn):
-    _set(conn, **{"relay.links": "outside", "relay.enabled": "1", "relay.owner_login": "Alice"})
+    _set(conn, **{"relay.enabled": "1", "relay.owner_login": "Alice"})
     note = _note()
     sent = _dispatch_sent(monkeypatch, note)
     assert sent["url"] == TEAM + "/c/alice/issues/12"
@@ -114,7 +120,7 @@ def test_outside_when_on_and_switch_on(monkeypatch, conn):
 
 
 def test_failure_reason_lands_on_callers_note(monkeypatch, conn):
-    _set(conn, **{"relay.links": "outside", "relay.enabled": "1", "relay.owner_login": "alice"})
+    _set(conn, **{"relay.enabled": "1", "relay.owner_login": "alice"})
     monkeypatch.setattr(notify, "_dispatch", _REAL_DISPATCH)
     monkeypatch.setattr(notify, "_SINKS", {"cap": lambda n: False})
     monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "cap")
@@ -131,7 +137,7 @@ def test_outside_in_other_process(tmp_path):
     site.write_text(f'[team]\nurl = "{TEAM}"\n')
     c = tracker.connect(db)
     try:
-        _set(c, **{"relay.links": "outside", "relay.enabled": "1", "relay.owner_login": "Alice"})
+        _set(c, **{"relay.enabled": "1", "relay.owner_login": "Alice"})
     finally:
         c.close()
     code = ("import json, notify\n"
@@ -149,12 +155,9 @@ def test_outside_in_other_process(tmp_path):
     assert got[0]["actions"][0]["url"] == TEAM + "/c/alice/merge"
 
 
-def test_relay_links_spec():
-    assert notify.LINKS_KEY == "relay.links"
-    s = defaults.spec("relay.links")
-    assert [v for v, _l in s.options] == ["direct", "outside"] and s.default == "direct"
-    assert defaults.factory()["relay.links"] == "direct"
-    assert defaults.accepts("relay.links", "outside") and not defaults.accepts("relay.links", "both")
+def test_relay_links_spec_is_gone():
+    assert not hasattr(notify, "LINKS_KEY")
+    assert "relay.links" not in set(defaults.keys()) and "relay.links" not in defaults.factory()
     names = set(defaults.keys())
     assert relay_client.K_ENABLED not in names and relay_client.K_OWNER not in names
 
@@ -164,7 +167,7 @@ def test_outside_links_is_the_dispatch_rewrite(monkeypatch, conn):
     monkeypatch.setattr(notify.config, "OPS_SVC_BASE", B)
     monkeypatch.setattr(teamapi, "url", lambda: TEAM)
     assert notify.outside_links(_note()) == _note()
-    _set(conn, **{"relay.links": "outside", "relay.enabled": "1", "relay.owner_login": "Alice"})
+    _set(conn, **{"relay.enabled": "1", "relay.owner_login": "Alice"})
     note = _note()
     got = notify.outside_links(note)
     assert got["url"] == TEAM + "/c/alice/issues/12" and got["actions"][0]["url"] == TEAM + "/c/alice/merge"
@@ -174,7 +177,7 @@ def test_outside_links_is_the_dispatch_rewrite(monkeypatch, conn):
 def test_outside_pair_opens_settings_once(monkeypatch, conn):
     """알림 한 건이 콘솔 DB 를 한 번만 연다(이슈 #20014) — 예전엔 링크 키·스위치·주인을 따로 세 번 열었다."""
     import sqlite3
-    _set(conn, **{"relay.links": "outside", "relay.enabled": "1", "relay.owner_login": "Alice"})
+    _set(conn, **{"relay.enabled": "1", "relay.owner_login": "Alice"})
     monkeypatch.setattr(teamapi, "url", lambda: TEAM)
     opens, real = [], sqlite3.connect
 
@@ -193,3 +196,58 @@ def test_switch_value_judged_by_public_function():
     with open(os.path.join(WD, "notify.py"), encoding="utf-8") as f:
         assert "relay_client._" not in f.read()
     assert relay_client.K_ENABLED == notify.RELAY_ENABLED_KEY and relay_client.K_OWNER == notify.RELAY_OWNER_KEY
+
+
+# ── 링크 물러서기(이슈 #20219 판 3) — 칸 `relay.reach` 로 도메인·사내·직접을 고른다 ──
+
+LAN = "https://192.0.2.7/watchdog"
+
+
+def _reach_on(conn, reach, lan=LAN):
+    """스위치 켬·주인 alice·`team.lan_url` 에 `relay.reach` 칸(`None` 이면 안 둠)을 둔다."""
+    _set(conn, **{"relay.enabled": "1", "relay.owner_login": "Alice", notify.RELAY_LAN_KEY: lan or ""})
+    if reach is not None:
+        _set(conn, **{notify.RELAY_REACH_KEY: reach})
+
+
+@pytest.mark.parametrize("reach, want", [
+    (None, "domain"),                                   # 칸 없음 — 지금 그대로
+    ('{"rung": "domain", "since": "t"}', "domain"),
+    ('{"rung": "lan", "since": "t"}', "lan"),
+    ('{"rung": "direct", "since": "t"}', "direct"),
+    ("not json", "domain"), ('{"rung": "moon"}', "domain"),
+    ('["lan"]', "domain"), ('{"rung": ["lan"]}', "domain"),
+])
+def test_reach_picks_the_link(monkeypatch, conn, reach, want):
+    _reach_on(conn, reach)
+    sent = _dispatch_sent(monkeypatch, _note())
+    base = {"domain": TEAM + "/c/alice", "lan": LAN + "/c/alice", "direct": B}[want]
+    assert sent["url"] == base + "/issues/12"
+    assert sent["actions"][0]["url"] == base + "/merge"
+    assert sent["actions"][1]["url"] == B + "/op?name=x"       # http 단추는 어느 단이든 그대로
+
+
+def test_lan_rung_without_lan_url_falls_back_to_domain(monkeypatch, conn):
+    """칸이 lan 인데 사내 주소(`team.lan_url`)가 없거나 꼴이 틀리면 도메인 — 직접으로 떨어지지도, 깨지지도 않는다."""
+    for lan in ("", "not a url", "https://192.0.2.7/x?q=1"):
+        _reach_on(conn, '{"rung": "lan", "since": "t"}', lan=lan)
+        sent = _dispatch_sent(monkeypatch, _note())
+        assert sent["url"] == TEAM + "/c/alice/issues/12", lan
+
+
+def test_domain_base_ignores_reach(monkeypatch, conn):
+    """`domain_base()` 는 칸이 lan·direct 여도 늘 도메인 주소다 — 설치기가 처리기에 `--domain` 으로 박는다."""
+    monkeypatch.setattr(teamapi, "url", lambda: TEAM)
+    for reach in (None, '{"rung": "lan", "since": "t"}', '{"rung": "direct", "since": "t"}'):
+        _reach_on(conn, reach)
+        assert notify.domain_base() == TEAM + "/c/alice", reach
+    _reach_on(conn, '{"rung": "lan", "since": "t"}')
+    assert notify._outside_pair(reach=False)[1] == TEAM + "/c/alice"
+    assert notify._outside_pair()[1] == LAN + "/c/alice"
+
+
+def test_reach_rung_off_switch_stays_unchanged(monkeypatch, conn):
+    """스위치가 꺼져 있으면 칸이 무엇이든 그대로(직접) — 칸은 스위치 뒤의 고르기다."""
+    _set(conn, **{"relay.enabled": "0", "relay.owner_login": "Alice", notify.RELAY_LAN_KEY: LAN,
+                  notify.RELAY_REACH_KEY: '{"rung": "lan", "since": "t"}'})
+    assert _dispatch_sent(monkeypatch, _note()) == _note()

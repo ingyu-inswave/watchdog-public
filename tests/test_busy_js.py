@@ -10,7 +10,7 @@ import pytest
 import ui
 from test_sessionchat_js import _node
 
-_HEAD = "var window = {};\n" + ui.BUSY_JS + r"""
+_HEAD = "var window = {};\n" + ui.BUSY_JS + ui.TALKBG_JS + r"""
 var B = window.WDBusy;
 /* 초로 적은 상황 → 밀리초. `sig` 는 시안의 이름이고 서버 신호로는 본 세션의 마지막 줄(`row`)이다 */
 function ms(v){ return v === null || v === undefined ? v : Math.round(v * 1000); }
@@ -20,6 +20,10 @@ function facts(o){
   s.row = ms(s.sig); delete s.sig;
   s.tools = s.tools.map(function(x){ return {id: x[2] || 'x', name: x[0], t0: ms(x[1])}; });
   if (s.subs) s.subs = {n: s.subs.n, sig: ms(s.subs.sig), tool: s.subs.tool ? {name: s.subs.tool[0], t0: ms(s.subs.tool[1])} : null};
+  if (s.bg) {                          /* 도는 작업 [종류, 시작, 기다림] — 화면(`look`)처럼 요약을 `bgs` 로 넣는다 */
+    s.bg = s.bg.map(function(x, i){ return {id: 'b' + i, kind: x[0], name: 'b' + i, t0: ms(x[1]), by: null, doing: '', wait: x.length > 2 ? ms(x[2]) : null}; });
+    s.bgs = window.WDTalkBg.sum(s.bg);
+  }
   return s;
 }
 function J(o){ return B.judge(facts(o)); }
@@ -92,9 +96,60 @@ def test_desktop_and_tail_texts_follow_the_table(what, o, d, ds, tail):
     assert bool(r["tool"]) == ("도구" in what)
 
 
+@pytest.mark.parametrize("what, o, shape, w, rest, ds", [
+    ("하나 — 작업 시작부터 센다", dict(t=141, ok=141, ended=130, kind="shell", bg=[["shell", 10]]),
+     "prog", "작업 중", "백그라운드 작업 2분 11초", "기다린 지 11초"),
+    ("여럿", dict(t=163, ok=163, ended=100, kind="shell", bg=[["shell", 10], ["monitor", 20], ["agent", 30]],
+                subs=dict(n=1, sig=160, tool=None)), "prog", "작업 중", "백그라운드 작업 3개", "기다린 지 1분 3초"),
+    ("하위 작업만", dict(t=110, ok=110, ended=100, bg=[["agent", 10], ["agent", 20]], subs=dict(n=2, sig=108, tool=None)),
+     "prog", "작업 중", "하위 작업 2개", "기다린 지 10초"),
+    ("앞에서 부른 하위 작업", dict(t=90, ok=90, tools=[["Agent", 5]], bg=[["agent", 5]], subs=dict(n=1, sig=85, tool=None)),
+     "prog", "작업 중", "하위 작업 1분 25초", "기다린 지 1분 30초"),
+    ("여럿인 채 조용", dict(t=1970, ok=1970, ended=100, kind="shell", bg=[["shell", 10], ["shell", 20]]),
+     "open", "조용함 31분 10초", "백그라운드 작업 2개", "기다린 지 31분 10초"),
+    ("하나인 채 조용", dict(t=1970, ok=1970, ended=100, kind="shell", bg=[["shell", 10]]),
+     "open", "조용함", "백그라운드 작업 32분 40초", "기다린 지 31분 10초"),
+    # 조용한 시간은 하위 작업 기록의 마지막 줄부터, 기다린 시간은 턴 끝부터다
+    ("하위 작업 여럿인 채 조용", dict(t=300, ok=300, ended=100, bg=[["agent", 10], ["agent", 20]], subs=dict(n=2, sig=200, tool=None)),
+     "open", "조용함 1분 40초", "하위 작업 2개", "기다린 지 3분 20초"),
+    ("턴 끝을 모른다", dict(t=141, ok=141, sig=None, turn=None, kind="shell", bg=[["shell", 10]]),
+     "alive", "작업 중", "백그라운드 작업 2분 11초", ""),
+])
+def test_waiting_names_the_tasks_when_the_list_is_known(what, o, shape, w, rest, ds):
+    """이슈 #20124 판단 2·8 — 하나면 그 작업이 돈 시간, 여럿이면 개수. 끝줄 글은 비고 단추(`bgw`)가 대신 선다."""
+    r = _judge(**o)
+    assert (r["shape"], " ".join(filter(None, (r["w"], r["wt"]))), r["rest"], r["ds"]) == (shape, w, rest, ds)
+    assert (r["bgw"], r["d"], r["tail"]) == (True, "아래 작업이 끝나기를 기다리는 중", "")
+
+
+def test_a_session_that_works_or_an_unknown_list_keeps_the_old_texts():
+    """기다리는 때가 아니면 작업이 돌아도 그대로이고(판단 3), 목록이 비었거나 모르면 이름 없는 글이다(판단 18)."""
+    works = [dict(t=62, ok=62, sig=20, tools=[["Bash", 20]]), dict(t=109, ok=109, sig=100), dict(t=180, ok=180, sig=106),
+             dict(t=5, ok=5, kind="idle"), dict(t=40, ok=10, kind="shell")]
+    waits = [dict(t=300, ok=300, kind="shell"), dict(t=190, ok=190, kind="shell", subs=dict(n=2, sig=185, tool=None))]
+    for o, bg in [*((o, [["shell", 0]]) for o in works), *((o, []) for o in waits)]:
+        old = _judge(**o)
+        assert _judge(**o, bg=bg) == old
+        assert old["bgw"] is False
+
+
+def test_stopping_text_wins_over_the_waiting_text():
+    """멈추는 중의 글은 언제 서는지를 말한다(#20026) — 작업 이름을 알아도 그 글이 선다."""
+    r = _judge(t=20, ok=20, sub="stop", text="지금 글", tools=[["Agent", 5]], bg=[["agent", 5]], subs=dict(n=1, sig=18, tool=None))
+    assert (r["w"], r["d"], r["rest"], r["bgw"]) == ("멈추는 중", "지금 글", "하위 작업 15초", True)
+
+
+def test_agent_waiting_on_its_own_command_is_alive_for_1800_seconds():
+    """판단 10 — 그 하위 작업의 턴 끝부터 센다(본 세션의 턴 끝이 아니다). 기다리지 않는 하위 작업은 지금처럼 60초다."""
+    def shape(t, wait):
+        return _judge(t=t, ok=t, ended=40, bg=[["agent", 10, wait]], subs=dict(n=1, sig=50, tool=None))["shape"]
+    assert [shape(109, 50), shape(110, 50), shape(1849, 50), shape(1850, 50)] == ["prog", "alive", "alive", "open"]
+    assert [shape(110, None), shape(1849, None)] == ["open", "open"]
+
+
 def test_every_kind_has_its_shape_and_first_word():
-    """4.7 표 — 지금 줄 종류 16개와 세션 없음."""
-    kinds = ["loading", "busy", "shell", "waking", "relay", "card", "perm", "perm_term", "wait", "ask", "held", "limit", "idle", "gone",
+    """4.7 표 — 지금 줄 종류 18개와 세션 없음."""
+    kinds = ["loading", "busy", "shell", "waking", "relay", "card", "perm", "perm_term", "wait", "ask", "held", "limit", "merge", "push", "idle", "gone",
              "unknown", "new", "none"]
     got = _node(_HEAD + f"var K = {json.dumps(kinds)};" + r"""
       console.log(JSON.stringify(K.map(function(k){ var r = J({t: 18, ok: 18, kind: k, text: '지금 글'});
@@ -108,12 +163,19 @@ def test_every_kind_has_its_shape_and_first_word():
         ["relay", "prog", "ok", "다음 회차 뜨는 중", True, "다음 회차 뜨는 중 · 18초 · #7 · 컨텍스트 9%"],
         me("card", "답 기다림"), me("perm", "답 기다림", " · 권한 요청"), me("perm_term", "나를 기다림", " · 권한 요청"),
         me("wait", "나를 기다림"), me("ask", "나를 기다림"), me("held", "나를 기다림"), me("limit", "계정 한도"),
+        ["merge", "rest", "", "머지 기다림", False, "머지 기다림 · #7 · 컨텍스트 9%"],
+        ["push", "rest", "", "push 기다림", False, "push 기다림 · #7 · 컨텍스트 9%"],
         ["idle", "rest", "", "쉬는 중", False, "쉬는 중 · #7 · 컨텍스트 9%"],
         ["gone", "rest", "", "종료됨", False, "종료됨 · #7 · 컨텍스트 9%"],
         ["unknown", "open", "", "상태 모름", False, "상태 모름 · #7"],
         ["new", "open", "", "상태 모름", False, "상태 모름 · #7"],
         ["none", "", "", "", False, "#7 · 컨텍스트 9%"],
     ]
+
+
+def test_merge_wait_names_the_issue_it_waits_for():
+    assert _judge(t=65, ok=65, kind="merge", ref="#20132")["w"] == "#20132 머지 기다림"
+    assert _judge(t=65, ok=65, kind="merge", ref="#20132", card=True)["kind"] == "card"
 
 
 def test_quiet_words_for_waking_and_a_late_card_wins_over_idle():
@@ -189,3 +251,40 @@ def test_dot_classes():
       B.mkCls(J({t: 5, ok: 5})), B.mkCls(J({t: 5, ok: 5}), true), B.mkCls(J({t: 211, ok: 211, tools: [['Bash', 0]]}), true),
       B.mkCls(J({t: 74, ok: 74}), true), B.mkCls(J({kind: 'card'})), B.mkCls(J({kind: 'idle'})), B.mkCls(J({kind: 'none'}))]));""")
     assert got == ["mk ok", "mk ok ring", "mk ok", "mk ink open", "mk warn", "mk", "mk no"]
+
+
+def test_turn_is_true_only_while_a_turn_runs():
+    """이슈 #20111 판 3 시안 6절 첫 표 — 조수 대화의 보내기는 `o.turn` 일 때만 「보내는 때」 메뉴를 연다. 턴이 도는 중(조용함도 든다)이면
+    참, 턴은 끝났고 하위 작업·백그라운드 셸만 돌면 거짓, 멈추는·끄는 중이면 거짓, 끊겼거나 쉬거나 모르면 거짓이다."""
+    running = [_judge(t=5, ok=5)["turn"], _judge(t=120, ok=120)["turn"],              # 생각하는 중, 조용함(60초 넘음)
+               _judge(t=30, ok=30, tools=[["Bash", 0]])["turn"]]
+    ended = [_judge(t=90, ok=90, turn=10, ended=50, subs=dict(n=1, sig=85, tool=None))["turn"],
+             _judge(t=30, ok=30, kind="shell")["turn"]]
+    stopping = [_judge(t=5, ok=5, sub="stop")["turn"], _judge(t=5, ok=5, sub="kill")["turn"]]
+    other = [_judge(t=40, ok=10, sig=8)["turn"], _judge(kind="idle")["turn"], _judge(kind="unknown")["turn"],
+             _judge(kind="waking")["turn"], _judge(kind="perm")["turn"]]
+    assert running == [True, True, True]
+    assert ended == [False, False]
+    assert stopping == [False, False]
+    assert other == [False, False, False, False, False]
+
+
+def test_force_relay_stage_words():
+    """새 세션으로 넘어가기(이슈 #20300 판단 34) — 폰 부제는 단계 동안 「새 세션으로 넘기는 중」, 띄우기 실패 뒤 회색 「띄울 차례」.
+    단계는 일하는 세션이 아니다(`work` 거짓) — 참이면 `nowSync` 가 서버가 그린 단계 글(「n회차를 끄는 중」)을 판정 글로 덮는다."""
+    a, b = _node(_HEAD + "console.log(JSON.stringify([J({kind: 'frelay'}), J({kind: 'frelay_fail'})]));")
+    assert (a["w"], a["tone"], a["shape"], a["work"], a["turn"]) == ("새 세션으로 넘기는 중", "ok", "alive", False, False)
+    assert (b["w"], b["tone"], b["shape"], b["work"]) == ("띄울 차례", "", "rest", False)
+    assert a["d"] == "" and b["d"] == ""        # 지금 줄 글은 서버 몫 — 판정은 덧글을 짓지 않는다
+
+
+def test_limit_subtitle_reads_the_case_tail():
+    """한도 판정이 실리면(`lim`, 서버 `sessionchat.limit_sig`) 폰 부제는 「계정 한도 · 00:00 깨움」(시안 나3) — 관제소 몫은 흐린 점,
+    사람 몫은 호박. 한도로 끝난 세션(`gone`)도 「종료됨」이 아니라 같은 꼴이다(이슈 #20290)."""
+    got = _node(_HEAD + r"""
+      var L = [['limit', {w: '계정 한도', rest: '00:00 깨움', me: false}], ['gone', {w: '로그인 끊김', rest: '계정 바뀌면 깨움', me: false}],
+               ['limit', {w: '계정 한도', rest: '00:00 풀림', me: true}]];
+      console.log(JSON.stringify(L.map(function(x){ var r = J({t: 18, ok: 18, kind: x[0], lim: x[1]});
+        return [r.shape, r.tone, B.subtitle(r, 7, '').filter(Boolean).join(' · ')]; })));""")
+    assert got == [["rest", "", "계정 한도 · 00:00 깨움 · #7"], ["rest", "", "로그인 끊김 · 계정 바뀌면 깨움 · #7"],
+                    ["me", "warn", "계정 한도 · 00:00 풀림 · #7"]]

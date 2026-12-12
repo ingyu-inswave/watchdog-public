@@ -4,15 +4,26 @@
    (`[data-tl-list]`)을 가는 일(`server`)과 수(`apply` — 받은 조각 맨 앞 표지 `data-wd-total`, 그 표지의 `data-q` 가 지금 글일
    때만), Enter 로 남은 맨 위 행 열기(`top` — 행이 없으면 모듈이 검색 창)만 넘긴다. 칸은 주소에 안 남긴다(`data-wd-nourl`). 「더 보기」
    (`button[data-tl-more]`)는 `&p=N` 을 받아 그 단추 자리에 줄을 붙인다. 폰(`(pointer:coarse)`)에서 행을 길게 누르면
-   (500ms · 8px 움직이면 취소 · 진동 10ms — 판단 38) 시트(`window.esqSheet`)가 대화 면·정보 면을 연다(웹 터미널 줄은 이슈 #2395 에서 걷었다).
+   (`K.hold` 500ms · `K.slop` 8px 움직이면 취소 · 진동 `K.buzz` — 판단 38, 값은 공용 손맛 모듈 `esqFeel.K` 한 곳 — 이슈 #20186) 시트
+   (`window.esqSheet`)가 대화 면·정보 면을 연다(웹 터미널 줄은 이슈 #2395 에서 걷었다). 누르는 동안 행에 `esqFeel.hold` 진행
+   (`--hold`·`holding`)이 차고, 움직임·떼기로 취소하면 되감긴다 — 발동은 이 파일의 타이머다.
    목록과 줄은 서버가 그린다 — 여기서는 갈아 끼우기만 한다. 페이지 로드 때 `#tl` 에 저절로 붙는다. */
 (function(){
   if (window.WDTalk) return;
-  var HOLD_MS = 500, MOVE_PX = 8, BUZZ_MS = 10, PENDING_MS = 5000;
+  /* 손맛 값은 `esqFeel.K`(web/feel.js — 모든 문서 머리에 동기로 실린다) 한 곳이다: hold·slop·buzz·pending */
+  function K(){ return window.esqFeel.K; }
 
   function tlEsc(s){
     return String(s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; });
   }
+
+  /* 시트를 연 손가락(pointerId) — 시트가 먼저 열리면 브라우저 길게 누르기의 contextmenu 는 손가락 자리를 덮은 시트(목록 밖)에서
+     난다. 그 손가락이 눌려 있는 동안은 어디서 난 것이든 막는다(이슈 #20254, web/swipe.js 의 같은 막이). 뿌리마다가 아니라 한 번 건다 */
+  var held = null;
+  document.addEventListener('contextmenu', function(e){ if (held !== null) e.preventDefault(); });
+  ['pointerup', 'pointercancel'].forEach(function(n){
+    window.addEventListener(n, function(e){ if (held !== null && e.pointerId === held) held = null; }, true);
+  });
 
   function mount(root){
     if (!root) return null;
@@ -38,7 +49,7 @@
     function later(){
       var wait = list.querySelector('[data-pending]');
       if (!wait && !list.querySelector('.tl-old')) { olds = 0; return; }
-      if (wait || ++olds <= 3) retry = setTimeout(load, PENDING_MS);
+      if (wait || ++olds <= 3) retry = setTimeout(load, K().pending);
     }
 
     function load(){
@@ -122,8 +133,9 @@
       return esqSheet.open(html, {hold: pid, label: '대화 고르기'});
     }
 
+    /* 발동 전 취소 — 진행을 그 자리에서 되감는다 */
     function cancel(){
-      if (hold) { clearTimeout(hold.t); hold = null; }
+      if (hold) { clearTimeout(hold.t); hold.H.cancel(); hold = null; }
     }
 
     root.addEventListener('pointerdown', function(e){
@@ -131,15 +143,17 @@
       var row = e.target.closest && e.target.closest('a.tl-row[data-tl-info]');
       if (!row || !root.contains(row)) return;
       cancel();
-      hold = {x: e.clientX, y: e.clientY, t: setTimeout(function(){
+      var me = hold = {x: e.clientX, y: e.clientY, H: window.esqFeel.hold(row), t: setTimeout(function(){
         var pid = e.pointerId;
+        if (hold !== me) return;
         hold = null;
         /* 손가락을 뗄 때의 click 은 시트가 삼킨다(esqSheet.open 의 hold) */
-        if (sheet(row, pid) && navigator.vibrate) { try { navigator.vibrate(BUZZ_MS); } catch (x) {} }
-      }, HOLD_MS)};
+        if (sheet(row, pid)) { held = pid; window.esqFeel.buzz(); }
+        me.H.end();
+      }, K().hold)};
     });
     root.addEventListener('pointermove', function(e){
-      if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > MOVE_PX) cancel();
+      if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > K().slop) cancel();
     });
     ['pointerup', 'pointercancel', 'pointerleave', 'scroll'].forEach(function(n){
       root.addEventListener(n, function(){ if (hold) cancel(); }, true);
@@ -240,7 +254,7 @@
        칸 밖의 Esc 에만 닫는다(칸에서 나간 뒤 한 번 더). 캡처 단계라 칸 듣개보다 먼저 돈다 — 여기서 비키지 않으면 첫 Esc 가
        글 대신, 두 번째 Esc 가 칸 나가기 대신 판을 닫는다 */
     document.addEventListener('keydown', function(e){
-      if (!mode || e.key !== 'Escape' || e.isComposing) return;
+      if (!mode || e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;   /* 앞 층이 받았으면 비킨다(이슈 #20292) */
       var t = e.target;
       if (t && t.matches && t.matches('input[data-wd-filter]')) return;
       /* 위에 검색 창이 떠 있으면(0건 줄 단추가 연다) 그 Esc 는 창을 닫는 것 하나다 — 판까지 한 번에 닫지 않는다 */

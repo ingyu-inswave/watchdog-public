@@ -1,5 +1,5 @@
 (function(){
-  /* 이슈 진단(이슈 #20018 판 3) — 이슈 상세의 머리 줄(`.nx-line`)과 지금 화면 시트의 진단 조각(`.dgn`, `/issues/N/diag?on=now`)이 같이 쓴다.
+  /* 이슈 진단(이슈 #20018 판 3) — 이슈 상세의 머리 줄(`.nx-line`)과 이슈 목록 시트·판의 진단 조각(`.dgn`, `/issues/N/diag?on=flow`)이 같이 쓴다.
      듣기는 document 에 위임하고 새로 끼운 뿌리는 MutationObserver 가 잡는다 — 조각을 끼우는 쪽은 innerHTML 만 하면 된다.
      서버 마크업의 손잡이:
        [data-dg="N"]        뿌리. 다시 받을 주소 `data-src`, 아직 다 모르면 `data-frag`, 갈래 `data-dgk`
@@ -10,10 +10,12 @@
        [data-dg-go="N"]     닫기 단추. `form=` 으로 폼을 가리키므로 뿌리 밖(시트 바닥)에 있어도 된다. [data-dg-hint="N"] 은 옆 한 줄
      닫으면 「완료로 닫았다 · 취소」가 뿌리 안에 남고 쪽을 다시 읽으면 사라진다. 취소 값은 서버가 준 `undo` 를 그대로 되보낸다.
      한 일은 document 의 `wd:diag` 이벤트({iid, ok, said, undo})로도 알린다 — 목록을 든 화면이 행을 다시 받는다.
+     머리 「완료」를 떠 있는 메뉴 「이 화면」 칸으로 눌렀으면(폰은 머리 단추가 걷혀 그려지지 않는다, 이슈 #20111 판 4 결정 47) 한 일을 아래
+     알림 줄에도 낸다 — 취소가 있으면 10초 「되돌리기」이고, 누르면 진단 줄 「취소」와 같은 길이다.
      스크립트가 없으면 폼이 보통으로 나간다(안 고르면 `required` 가 막는다). */
   if(window.wdDiag)return;
   var WORD={'완료':'완료로','절단':'절단으로','인계':'인계로'},WAITS=[0,1000,2000,4000,8000,16000];
-  var pick={},note={},tries={},busy={},seq={},gen={},shut={},GUARD_MS=1000;
+  var pick={},note={},tries={},busy={},seq={},gen={},shut={},cell={},own={},GUARD_MS=1000,UNDO_MS=10000,SAY_MS=4000;
   function ss(k,v){try{if(v===undefined)return sessionStorage.getItem(k);sessionStorage.setItem(k,v);}catch(e){}return null;}
   function idOf(el){return el.getAttribute('data-dg');}
   function roots(n){return [].slice.call(document.querySelectorAll('[data-dg'+(n?'="'+n+'"':'')+']'));}
@@ -137,7 +139,14 @@
   function post(url,fd){
     return fetch(url,{method:'POST',credentials:'same-origin',body:new URLSearchParams(fd)}).then(function(r){return r.json();});
   }
+  /* 화면 신선도 표(이슈 #20299) — 보내기를 잠글 때 받고, 상세 머리를 다시 그리면(head) 그 쪽과 함께 돌려준다. 다른 화면이나 실패면 그냥 푼다 */
+  function ticket(n){
+    if(own[n])fresh(own[n],null);
+    own[n]=window.wdFresh&&wdFresh.mine?wdFresh.mine():null;
+  }
+  function fresh(t,doc){if(t&&window.wdFresh&&wdFresh.adopt)wdFresh.adopt(t,doc);}
   function lock(n,on){
+    if(on)ticket(n);
     busy[n]=on;if(on)seq[n]=(seq[n]||0)+1;
     roots(n).forEach(function(r){
       if(on&&!r.matches('.dgn'))r.setAttribute('data-fresh-hold','');else r.removeAttribute('data-fresh-hold');
@@ -153,11 +162,29 @@
     /* 머리 「완료」 폼의 `was` 를 지금 상태로 — 진단 줄로 보류를 풀거나 닫은 뒤 머리로 누르면 그새 바뀌었다고 거절된다(머지 전 리뷰) */
     if(j.ok&&j.state)[].forEach.call(document.querySelectorAll('[data-dg="'+n+'"][data-dg-btn] input[name=was]'),function(w){w.value=j.state;});
     roots(n).forEach(paint);
+    var t=own[n];delete own[n];
+    if(!(j.ok&&head(n,t)))fresh(t,null);
+    if(cell[n])tell(n,j);
     /* 누른 단추는 잠기며 초점을 놓는다 — 키보드로 이어 취소할 수 있게 한 일 자리로 옮긴다 */
     var a=document.activeElement,r0=fed(n)||roots(n)[0];if(r0&&(!a||a===document.body||a.disabled||(a.closest&&a.closest('[hidden]'))))focusIn(r0);      /* 숨긴 머리 단추에 남은 초점도 옮긴다 */
     var q=seq[n],fin=function(){if(q===seq[n])lock(n,false);};      /* 그새 취소를 눌렀으면 그쪽이 푼다 */
     document.dispatchEvent(new CustomEvent('wd:diag',{detail:{iid:+n,ok:!!j.ok,said:j.said,undo:!!j.undo}}));
     return again(n).then(fin,fin);
+  }
+  /* 이 이슈의 상세 화면이면 상태가 서는 자리 — 꼬리 줄과 설정 칸의 상태 값·고르기 — 를 서버가 다시 그린 것으로 바꾼다(이슈 #20144).
+     머리 「완료」·진단 줄 닫기·보류 풀기·취소가 다 여기를 지난다. 바꾸기는 설정 시트와 같은 `wdParts.redraw`(web/repopick.js)다.
+     설정의 다른 줄은 친 글이 있을 수 있어 두고, 진단 줄은 again 이 받는다. 어느 이슈의 상세인지는 상태 줄 폼 주소로 가린다 */
+  var HEAD=['tail','state-v','state'];
+  function head(n,t){
+    var f=document.querySelector('#iset form[data-rk-part="state"]'),m=f&&/\/issues\/(\d+)\/set$/.exec(f.getAttribute('action')||'');
+    if(!(m&&m[1]===String(n)&&window.wdParts))return false;
+    wdParts.redraw(HEAD,t);return true;
+  }
+  /* 칸으로 누른 머리 「완료」의 아래 알림 줄(web/swipe.js 토스트 — 화면에 하나) */
+  function tell(n,j){
+    var say=window.nxToast||(window.esqSwipe&&esqSwipe.toast);if(!say)return;
+    var u=j.ok&&j.undo;
+    say(j.said,u?function(){undo(n);}:null,0,null,u?UNDO_MS:SAY_MS);
   }
   var LOST='보냈는지 모른다 — 아래가 지금 상태다. 그대로면 다시 누른다';
   document.addEventListener('submit',function(e){
@@ -165,6 +192,9 @@
     var root=f.closest('[data-dg]'),n=root&&idOf(root);if(!n)return;
     e.preventDefault();if(busy[n])return;
     var fd=new FormData(f);fd.set('fmt','json');
+    /* 그려지지 않은 머리 단추가 제출됐다 — 「이 화면」 칸이 대신 누른 것이다 */
+    var sb=e.submitter||f.querySelector('button[type=submit]');
+    cell[n]=root.hasAttribute('data-dg-btn')&&!!sb&&!sb.getClientRects().length;
     lock(n,true);
     post(f.action,fd).then(function(j){
       if(j.page){lock(n,false);f.submit();return;}          /* 판 밖 등록 경고는 화면으로 거친다 */
@@ -185,12 +215,16 @@
     }
     var n=t.getAttribute('data-dg-undo'),x=note[n];if(!x||!x.undo||busy[n])return;
     if(!e.detail&&Date.now()-(shut[n]||0)<GUARD_MS)return;      /* 닫기에 두 번 친 Enter — 초점이 「취소」로 와 있어 방금 닫은 것을 푼다 */
+    undo(n);
+  });
+  function undo(n){
+    var x=note[n];if(!x||!x.undo||busy[n])return;
     var fd=new FormData();
     Object.keys(x.undo).forEach(function(k){fd.set(k,x.undo[k]);});
     fd.set('token',x.token);fd.set('fmt','json');
     lock(n,true);
     post(x.url,fd).then(function(j){return done(n,j,x.url,x.token);},function(){return done(n,{ok:false,said:LOST});});
-  });
+  }
 
   /* ── 끼워진 조각 ── */
   roots().forEach(function(r){if(r.hasAttribute('data-frag'))tries[idOf(r)]=1;apply(r);});      /* 첫 그림의 data-frag 는 web/frag.js 가 받는다 */
@@ -205,5 +239,5 @@
   /* 조각을 새로 여는 쪽(시트·판)이 부른다 — 앞에 열었을 때의 알림과 고른 방식을 새 조각에 잇지 않는다. 보내는 중인 것은 둔다 */
   function forget(n){if(busy[n])return;delete note[n];delete pick[n];tries[n]=0;}
   /* 이 이슈에 한 일을 밖(예약 창 web/resv.js)에서 했다 — j 는 `{ok, said}`. 닫기와 똑같이 남기고 다시 받는다 */
-  window.wdDiag={apply:apply,again:again,forget:forget,said:function(n,j){lock(n,true);return done(n,j);}};
+  window.wdDiag={apply:apply,again:again,forget:forget,said:function(n,j){cell[n]=false;lock(n,true);return done(n,j);}};
 })();

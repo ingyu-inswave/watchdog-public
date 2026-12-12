@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 import config
 import selfcheck
 import state_backup
@@ -21,6 +23,12 @@ from helpers import capture_notes, notices_to_phone
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 수집 시점의 진짜 구현 — autouse 스텁은 테스트 함수가 돌 때 걸린다.
 _REAL_UNIT_STATUS = selfcheck.unit_status
+
+
+@pytest.fixture(autouse=True)
+def _no_rules_measure(monkeypatch):
+    """`run` 이 규칙 재기(이슈 #20293)를 실제로 돌려 알림을 더하지 않게 한다 — 규칙 알림은 `test_selfcheck_rules.py` 가 잰다."""
+    monkeypatch.setattr(selfcheck, "_rules_data", lambda: None)
 
 
 # ── check_backup_state: 백업이 죽은 밤이 사람에게 닿는가(이슈 #534, home 에서 옮김) ──────────
@@ -48,7 +56,7 @@ def _bs(service=OKSVC, timer=OKTMR, latest=None, now=NOW, max_age_sec=2 * DAY):
 def test_backup_all_green():
     r = _bs()
     assert r["ok"] is True and r["name"] == "backup_state"
-    assert r["severity"] == "high" and r["recoveries"] == []
+    assert r["severity"] == "high" and "recoveries" not in r
 
 
 def test_backup_service_failed_is_a_fail():
@@ -94,7 +102,7 @@ def test_backup_unit_unreadable_is_not_ok():
     r = selfcheck.check_backup_state(None, None, _fresh(), now=NOW, max_age_sec=2 * DAY)
     assert r["ok"] is False
     assert r["detail"].count("못 읽었다") == 2, r["detail"]
-    assert r["recoveries"] == []
+    assert "recoveries" not in r
 
 
 def test_backup_every_failing_part_is_reported_together():
@@ -131,7 +139,7 @@ def test_tls_cert_unknown_expired_soon_ok():
     r = selfcheck.check_tls_cert(now + 10 * day, now, 30 * day)
     assert (r["ok"], r["severity"]) == (False, "high") and "10일" in r["detail"]
     r = selfcheck.check_tls_cert(now + 400 * day, now, 30 * day)
-    assert r["ok"] is True and r["recoveries"] == []
+    assert r["ok"] is True and "recoveries" not in r
 
 
 def test_g6_14_tls_expiry_reads_as_time_left():
@@ -357,7 +365,7 @@ def test_tls_check_off_without_cert(monkeypatch, tmp_path):
 # ── run — 전이 때만 알리고 결과를 따로 둔 파일에 남긴다 ─────────────────────────────────────
 
 def _res(name, ok, severity="high", detail="d"):
-    return {"name": name, "ok": ok, "severity": severity, "detail": detail, "recoveries": []}
+    return {"name": name, "ok": ok, "severity": severity, "detail": detail}
 
 
 def test_selfcheck_publishes_on_transition(monkeypatch):
@@ -374,7 +382,7 @@ def test_selfcheck_publishes_on_transition(monkeypatch):
     n = sent[0]
     assert (n["kind"], n["title"], n["prio"], n["tags"]) == ("watch_fail", "🔴 backup_state", 4, ["warning"])
     assert n["body"] == "백업 스냅샷이 한 장도 없다"
-    assert n["url"] == f"{config.OPS_SVC_BASE}/infra" and n["actions"] == []
+    assert n["url"] == f"{config.OPS_SVC_BASE}/infra/check" and n["actions"] == []
     cur[:] = [_res("backup_state", True, detail="백업 정상")]
     selfcheck.run(400)
     assert len(sent) == 2
@@ -442,7 +450,7 @@ def test_checks_stale_result_turns_every_line_into_a_failure():
     assert [c["ok"] for c in got] == [False, False]
     assert [c["severity"] for c in got] == ["high", "high"]
     assert all("자체 점검 결과가 낡았다" in c["detail"] for c in got), got
-    assert all(c["recoveries"] == [] for c in got)
+    assert all("recoveries" not in c for c in got)
 
 
 def test_checks_without_ts_is_stale():

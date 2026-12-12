@@ -231,3 +231,131 @@ def test_slot_precedes_the_quick_line_in_both_sheets():
     assert "recentHtml() + talkHtml()" in js_all
     js_group = re.search(r"function groupHtml\(gpath\)\{.*?\n  \}\n", JS, re.S).group(0)
     assert "talkHtml" not in js_group
+
+
+# ── 걸음 — 상세 시트 속이 한 단계 더 들어간다(이슈 #20124, `esqSheet.step`) ──
+
+# 브라우저 기록 흉내 — 물러서기는 늦게 오고(popstate), 몇 칸을 물러서도 popstate 는 하나다
+HIST = r"""
+var H = {list: [null], at: 0, pops: 0, calls: []}, wl = {};
+var history = {get state(){ return H.list[H.at]; },
+  pushState: function(s){ H.list = H.list.slice(0, H.at + 1).concat([s]); H.at++; },
+  back: function(){ H.calls.push('back'); move(-1); }, go: function(n){ H.calls.push(n); move(n); }};
+function move(n){ setTimeout(function(){ H.at = Math.max(0, H.at + n); H.pops++; (wl.popstate || []).forEach(function(f){ f({state: history.state}); }); }, 0); }
+"""
+STEPS = r"""
+var E = window.esqSheet, log = [];
+function on(){ return sheet.classList.contains('on'); }
+function open(x){ E.open('<p>' + (x || 'a') + '</p>', {onClose: function(how){ log.push(['close', x || 'a', how === undefined ? null : how]); }}); }
+function step(x){ return E.step(function(){ log.push(['back', x]); }); }
+async function settle(){ for (var i = 0; i < 4; i++) await tick(); }
+async function back(){ history.back(); await settle(); }
+async function shut(how){ E.close(how); await settle(); }
+"""
+
+
+def _hist(body):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — sheet.js 동작 검사를 건너뛴다")
+    # 위 대역의 창과 부르는 줄에 기록을 더한다
+    h = HARNESS.replace("addEventListener: function(){} };\nvar sessionStorage",
+                        "addEventListener: function(t, f){ (wl[t] = wl[t] || []).push(f); } };\nvar sessionStorage")
+    h = h.replace("'localStorage', SRC)(", "'localStorage', 'history', SRC)(").replace("location, localStorage);", "location, localStorage, history);")
+    assert "'history', SRC" in h and "wl[t]" in h and "localStorage, history);" in h
+    js = (f"var SRC = {json.dumps(JS)}, MODE = [], BASE = '', NAVLINKS = [['/g', true]];\n" + HIST + h + STEPS
+          + "(async function(){\n" + body + "\n})().then(function(r){ console.log(JSON.stringify(r)); });")
+    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_back_takes_one_step_then_closes():
+    got = _hist("""
+      open(); var s = step('list'), n = H.at;
+      await back(); var a = [on(), H.at, log.slice()];
+      await back();
+      return {s: s, n: n, a: a, b: [on(), H.at, log]};
+    """)
+    assert got == {"s": True, "n": 2, "a": [True, 1, [["back", "list"]]], "b": [False, 0, [["back", "list"], ["close", "a", "pop"]]]}
+
+
+def test_close_from_a_step_leaves_no_history_entry():
+    """× 는 쌓은 칸까지 한 번에 걷고 그 popstate 하나를 삼킨다 — 다음 시트와 다음 뒤로 가기가 제대로 돈다."""
+    got = _hist("""
+      open(); step('x'); await shut();
+      var a = [on(), H.at, H.pops, H.calls.slice(), log.slice()];
+      open('b'); var n = H.at; await back();
+      return {a: a, n: n, b: [on(), H.at, log.slice(1)]};
+    """)
+    assert got == {"a": [False, 0, 1, [-2], [["close", "a", None]]], "n": 1, "b": [False, 0, [["close", "b", "pop"]]]}
+
+
+def test_step_again_after_back_and_close():
+    got = _hist("""
+      open(); step('1'); await back(); step('2'); var n = H.at; await shut();
+      return [n, on(), H.at, log];
+    """)
+    assert got == [2, False, 0, [["back", "1"], ["close", "a", None]]]
+
+
+def test_two_steps_taken_back_at_once_restore_the_lower_one():
+    got = _hist("""
+      open(); step('1'); step('2'); history.go(-2); await settle(); var a = [on(), H.at, log.slice()];
+      await shut();
+      return [a, on(), H.at];
+    """)
+    assert got == [[True, 1, [["back", "1"]]], False, 0]
+
+
+def test_forward_onto_a_step_already_taken_back_is_undone():
+    """되돌린 걸음의 칸으로 브라우저 「앞으로」를 눌러도 시트 속은 그대로다 — 제 칸으로 물러서고 그 popstate 를 삼킨다. 닫으면 남는 칸이 없다."""
+    got = _hist("""
+      open(); step('x'); await back(); history.go(1); await settle(); var a = [on(), H.at, log.slice()];
+      await shut();
+      return [a, on(), H.at];
+    """)
+    assert got == [[True, 1, [["back", "x"]]], False, 0]
+
+
+def test_another_entry_above_a_step_does_not_count_as_a_step():
+    """시트 위에 선 검색 창(`{sw:1}`)의 칸이 걷힌 뒤로 가기는 걸음이 아니다."""
+    got = _hist("""
+      open(); step('x'); history.pushState({sw: 1}, ''); await back(); var a = [on(), H.at, log.length];
+      await back();
+      return [a, on(), H.at, log];
+    """)
+    assert got == [[True, 2, 0], True, 1, [["back", "x"]]]
+
+
+def test_leaving_by_an_action_inside_a_step_keeps_the_entries_as_stale():
+    """시트 안 동작으로 닫히면('act') 칸을 남긴다 — 화면에 남아 뒤로 가면 쌓은 수만큼 마저 간다."""
+    got = _hist("""
+      history.pushState({page: 1}, ''); open(); step('x'); await shut('act'); var a = [on(), H.at];
+      await back();
+      return {a: a, at: H.at, calls: H.calls};
+    """)
+    assert got == {"a": [False, 3], "at": 0, "calls": ["back", -2]}
+
+
+def test_next_sheet_reuses_the_stale_entries_and_one_back_closes_it():
+    got = _hist("""
+      open(); step('x'); await shut('act'); open('b'); var n = H.at; await back();
+      var a = [on(), H.at, log.slice(1)];
+      open('c'); step('y'); E.open('<p>d</p>', {}); await shut();            // 열린 시트를 갈아 끼웠다
+      return {n: n, a: a, b: [on(), H.at]};
+    """)
+    assert got == {"n": 2, "a": [False, 0, [["close", "b", None]]], "b": [False, 0]}
+
+
+def test_sheets_without_steps_keep_the_old_history():
+    """걸음을 안 쓰는 시트 — 칸 하나(`{esqSheet:1}`)를 쌓고 `history.back()` 한 번으로 걷는다. 닫힌 시트에는 걸음이 없다."""
+    got = _hist("""
+      var no = step('x');
+      open(); var st = history.state; await shut(); var a = [on(), H.at, H.calls.slice()];
+      open(); await back(); var b = [on(), H.at, log.slice(1)];
+      open(); await shut('act'); var kept = H.at; open('b'); var again = H.at; await shut();
+      return {no: no, st: st, a: a, b: b, kept: kept, again: again, end: H.at};
+    """)
+    assert got == {"no": False, "st": {"esqSheet": 1}, "a": [False, 0, ["back"]], "b": [False, 0, [["close", "a", "pop"]]],
+                   "kept": 1, "again": 1, "end": 0}

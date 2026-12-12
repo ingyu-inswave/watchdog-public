@@ -52,7 +52,7 @@ def main(argv):
         sys.exit(f"{err}\n{USAGE}")
     token, base = cli_token()
     if not token:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     base = base.rstrip("/")
     qs = []
     if pending:

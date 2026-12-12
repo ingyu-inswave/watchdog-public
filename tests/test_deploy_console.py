@@ -122,8 +122,9 @@ class Box:
 
     def rules(self, base, *, plain=False):
         """건강한 콘솔이 낼 답 표(주소 → [코드, 본문, 리다이렉트])."""
-        r = {f"{base}/infra": [200, "워크스페이스", ""],
-             f"{base}/": [200, "할 일 한 줄", ""]}
+        r = {f"{base}/infra/check": [200, 'data-infra-fold="screens"', ""],
+             f"{base}/infra": [200, "", ""],              # 되돌린 뒤의 도달 확인(`rollback`)은 현황 첫 탭의 200 만 본다
+             f"{base}/": [302, "", f"{base}/issues"]}       # 들머리는 첫 화면으로 302 다(#20145 판 2)
         if not plain:
             host = base.split("://", 1)[1]
             r[f"http://{host}/infra"] = [308, "", f"{base}/infra"]
@@ -199,6 +200,8 @@ GOLDEN = {
         "깔았다: <H>/.watchdog/site.toml",
         "깔았다: <H>/.local/bin/watchdog → <R>/repo/tools/watchdog/bin/watchdog",
         "갱신: *",
+        "UPDATE-STEP restart",                   # 「지금 업데이트」 실행기가 읽는 표식(이슈 #20311) — 재시작 바로 앞
+        "확인: / → 첫 화면 /issues",              # 들머리 게이트(#20145 판 2) — `/` 는 첫 화면으로 302 다
         "배포 완료 — 모듈 <N>개+assets, console.service 재시작·화면 마커·고정 자산·셸 자산 확인 · 옛 링크 308 · 미리보기 TLS",
     ],
     "stderr": [
@@ -209,7 +212,7 @@ GOLDEN = {
         "systemctl --user show -p NeedDaemonReload --value console.service",
         "systemctl --user restart console.service",
         "systemctl --user is-active --quiet console.service",
-        "curl https://192.0.2.8:8097/infra",
+        "curl https://192.0.2.8:8097/infra/check",
         "curl https://192.0.2.8:8097/",
         "curl https://192.0.2.8:8097/assets/msr.woff2",
         "curl https://192.0.2.8:8097/assets/console-icon.svg",
@@ -226,7 +229,10 @@ GOLDEN = {
     ],
     "tree": [
         "home/.local/bin/watchdog",
+        "home/.watchdog/merge-deploy.lock",     # 손 배포도 배포 락을 잡고 세대 표식을 올린다(이슈 #20167)
+        "home/.watchdog/merge-deploy.stamp",
         "home/.watchdog/site.toml",
+        "home/.watchdog/tracker.db",            # 들머리 게이트가 첫 화면을 읽으려 내 메뉴를 데운다(#20145 판 2)
         "home/deploy/.claude-plugin/",
         "home/deploy/assets/",
         "home/deploy/claude-plugin/",
@@ -314,7 +320,8 @@ def test_loopback_plain_skips_tls_checks(tmp_path, wd_template):
     calls = box.calls()
     assert all(c.startswith(("systemctl", f"curl {TEAM_BASE}/")) for c in calls), calls    # 평문 루프백 한 곳만 부른다
     assert not any(":8100" in c for c in calls), calls
-    assert sum(1 for c in calls if c.endswith("/infra")) == 1, calls   # 도달 확인 한 번뿐 — 옛 링크 308 확인은 건너뛴다
+    assert sum(1 for c in calls if c.endswith("/infra/check")) == 1, calls   # 도달 확인 한 번뿐
+    assert not any(c.endswith("/infra") for c in calls), calls             # 옛 링크 308 확인은 건너뛴다
 
 
 def test_loopback_with_cert_still_checks_tls(tmp_path, wd_template, tls_pki):
@@ -343,7 +350,7 @@ def test_site_arg_without_team_mode_still_checks_infra(tmp_path, wd_template):
     r = _team_run(box, rules=rules)
     assert r.returncode == 0, r.stderr
     calls = box.calls()
-    assert f"curl {TEAM_BASE}/infra" in calls and f"curl {TEAM_BASE}/" in calls and f"curl {TEAM_BASE}/login" not in calls
+    assert f"curl {TEAM_BASE}/infra/check" in calls and f"curl {TEAM_BASE}/" in calls and f"curl {TEAM_BASE}/login" not in calls
 
 
 def test_writes_published_sha(tmp_path, wd_template):
@@ -375,6 +382,61 @@ def test_no_args_second_run_is_a_noop_without_sha_file(tmp_path, wd_template, tl
     assert r.returncode == 0 and "변경 없음 — 복사·재시작 생략" in r.stdout, r.stdout
     assert not any("restart" in c for c in box.calls()[before:])
     assert not (box.dst / "PUBLISHED_SHA").exists()
+
+
+def _named_box(tmp_path, wd_template, *, name="pub", port=8098):
+    """발행 트리 + 이름 있는 벌의 site 파일(이슈 #20204 판 2). 벌 뿌리와 배포 자리는 임시 홈 아래 `.watchdog-<이름>`·`watchdog-<이름>`."""
+    box = Box(tmp_path, wd_template, "published", dst_exists=False)
+    box.dst = box.home / f"watchdog-{name}"
+    box.wd_home = box.home / f".watchdog-{name}"
+    box.site_file = box.root / f"site-{name}.toml"
+    box.site_file.write_text(f'[instance]\nname = "{name}"\n' + box.site_text(bind="127.0.0.1", port=port),
+                             encoding="utf-8")
+    return box
+
+
+def test_named_instance_deploy(tmp_path, wd_template):
+    """이름 있는 벌의 배포 — 접미 유닛을 재시작하고 벌 목록에 적고 `watchdog-<이름>` 명령 파일을 깐다. 기본 벌의 site·링크·
+    세션 쪽 플러그인 등록·`~/bin` wrapper 는 건드리지 않고, 배포 락은 기본 뿌리에 그대로 둔다."""
+    box = _named_box(tmp_path, wd_template)
+    base = "http://127.0.0.1:8098"
+    env = {"WATCHDOG_HOME": str(box.wd_home)}
+    r = box.run("--site", str(box.site_file), rules=box.rules(base, plain=True), env_extra=env)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (box.wd_home / "site.toml").read_text(encoding="utf-8") == box.site_file.read_text(encoding="utf-8")
+    assert not (box.home / ".watchdog" / "site.toml").exists()
+    assert (box.home / ".watchdog" / "merge-deploy.lock").exists()          # 기계 자원은 기본 뿌리(판 1 결정)
+    assert (box.dst / "console.py").is_file()
+    calls = box.calls()
+    assert "systemctl --user restart console-pub.service" in calls, calls
+    assert not any(c.startswith("systemctl") and " console.service" in c for c in calls), calls
+    assert f"curl {base}/infra/check" in calls
+    lst = (box.home / ".config" / "watchdog" / "instances.toml").read_text(encoding="utf-8")
+    assert "[pub]" in lst and f'root = "{box.wd_home}"' in lst and f'deploy_dir = "{box.dst}"' in lst and "port = 8098" in lst
+    cmd = box.home / ".local" / "bin" / "watchdog-pub"
+    assert cmd.is_file() and not cmd.is_symlink() and f"WATCHDOG_HOME={box.wd_home}" in cmd.read_text(encoding="utf-8")
+    assert not os.path.lexists(box.home / ".local" / "bin" / "watchdog")
+    assert not (box.home / "bin").exists()
+    assert "건너뜀: 세션 쪽 플러그인 등록" in r.stdout and "건너뜀: ~/bin 발사 wrapper" in r.stdout
+    assert "console-pub.service 재시작" in r.stdout
+
+    r = box.run("--site", str(box.site_file), rules=box.rules(base, plain=True), env_extra=env)   # 두 번째 — 변경 없음
+    assert r.returncode == 0 and "변경 없음" in r.stdout, (r.stdout, r.stderr)
+    assert (box.home / ".config" / "watchdog" / "instances.toml").read_text(encoding="utf-8") == lst
+    assert "벌 목록 — 이미 같다: pub" in r.stdout
+
+
+def test_named_instance_site_name_mismatch_stops(tmp_path, wd_template):
+    """깐 site 의 `[instance] name` 이 이 배포의 벌과 다르면 site-install 뒤에 멈춘다(rc 1) — 개인 쪽 site.toml 에 이름이 있는
+    기본 뿌리 배포가 그 길이다(머리 가드는 `--site` 만 미리 읽는다). 재시작도 벌 목록 쓰기도 없다."""
+    box = Box(tmp_path, wd_template, "repo")
+    (box.personal / "site.toml").write_text('[instance]\nname = "pub"\n' + box.site_text(bind="127.0.0.1"),
+                                            encoding="utf-8")
+    r = box.run(rules=box.rules(TEAM_BASE, plain=True))
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "[instance] name" in r.stderr
+    assert not any("restart" in c for c in box.calls())
+    assert not (box.home / ".config" / "watchdog" / "instances.toml").exists()
 
 
 def test_plain_bind_rule(tmp_path):
@@ -463,9 +525,9 @@ def test_deployed_from_dirty_ignores_show_untracked_setting(tmp_path, wd_templat
 def test_deployed_from_not_written_when_health_check_fails(tmp_path, wd_template, tls_pki):
     box = _git_box(tmp_path, wd_template, tls_pki)
     rules = box.rules("https://192.0.2.8:8097")
-    rules["https://192.0.2.8:8097/infra"] = [500, "조회 실패", ""]
+    rules["https://192.0.2.8:8097/infra/check"] = [500, "조회 실패", ""]
     r = box.run(rules=rules)
-    assert r.returncode == 1 and "/infra 가 500" in r.stderr, r.stderr
+    assert r.returncode == 1 and "/infra/check 가 500" in r.stderr, r.stderr
     assert any("restart" in c for c in box.calls())       # 복사·재시작까지 갔다
     assert not (box.dst / "DEPLOYED_FROM").exists()
     assert not list(box.dst.glob("DEPLOYED_FROM.new.*"))
@@ -480,7 +542,7 @@ def test_failed_deploy_rerun_redoes_restart_and_checks(tmp_path, wd_template, tl
     탄다(미완 표식). 여전히 실패면 표가 없고, 통과해야 표가 서고 표식이 걷힌다."""
     box = _git_box(tmp_path, wd_template, tls_pki)
     bad = box.rules("https://192.0.2.8:8097")
-    bad["https://192.0.2.8:8097/infra"] = [500, "조회 실패", ""]
+    bad["https://192.0.2.8:8097/infra/check"] = [500, "조회 실패", ""]
     pending = box.dst / "DEPLOYED_FROM.pending"
     r = box.run(rules=bad)
     assert r.returncode == 1 and _restarts(box) == 1
@@ -663,3 +725,142 @@ def test_path_file_drift_and_residue(tmp_path, wd_template, tls_pki):
     r = box.run(rules=rules)
     assert r.returncode == 1 and "secret-scrub/scrub.py" in r.stderr
     assert (box.dst / "secret-scrub" / "scrub.py").is_file()
+
+
+# ── 배포 락(이슈 #20167) — 손 배포도 머지 워커의 자동 배포와 같은 `merge-deploy.lock` 안에서 돈다 ──────────────
+
+LOCK_REL = os.path.join(".watchdog", "merge-deploy.lock")
+STAMP_REL = os.path.join(".watchdog", "merge-deploy.stamp")
+# 재시작 때 배포 락이 잡혀 있었는지 적는 가짜 systemctl — 새로 연 파일로 잡아 보므로 스크립트가 쥐고 있으면 못 잡는다.
+FAKE_SYSTEMCTL_LOCKSPY = '''#!/bin/sh
+echo "systemctl $*" >> "$FAKE_LOG"
+case "$*" in
+  *restart*) if flock -n -s "$HOME/.watchdog/merge-deploy.lock" true; then echo "lock free" >> "$FAKE_LOG"; else echo "lock held" >> "$FAKE_LOG"; fi ;;
+esac
+case "$*" in *NeedDaemonReload*) echo no ;; esac
+exit 0
+'''
+
+
+def _hold_deploy_lock(box):
+    """이 시험 프로세스가 배포 락을 EX 로 쥔다 → 열린 파일(닫으면 풀린다). 스크립트의 **조상**이 쥔 꼴 — 머지 워커가 쥔 채 부른 배포다."""
+    import fcntl
+    path = box.home / LOCK_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def _hold_deploy_lock_elsewhere(box, secs):
+    """다른 프로세스(스크립트의 조상이 아니다)가 배포 락을 `secs` 초 쥔다 — 머지 워커의 배포 도중에 손으로 친 꼴."""
+    path = box.home / LOCK_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    p = subprocess.Popen([sys.executable, "-c",
+                          "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX);"
+                          " print('ok', flush=True); time.sleep(float(sys.argv[2]))", str(path), str(secs)],
+                         stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "ok"
+    return p
+
+
+def _spy_box(tmp_path, wd_template, tls_pki):
+    box = _personal_box(tmp_path, wd_template, tls_pki)
+    (box.fake / "systemctl").write_text(FAKE_SYSTEMCTL_LOCKSPY)
+    return box
+
+
+def _lock_seen(box):
+    return {c for c in box.calls() if c.startswith("lock ")}
+
+
+def test_manual_deploy_holds_the_deploy_lock_and_bumps_the_stamp(tmp_path, wd_template, tls_pki):
+    """손 배포는 재시작하는 동안 배포 락을 쥐고, 세대 표식을 올린다 — 도는 워커가 패스를 접고 새 코드로 다시 뜬다."""
+    box = _spy_box(tmp_path, wd_template, tls_pki)
+    r = box.run(rules=box.rules("https://192.0.2.8:8097"))
+    assert r.returncode == 0, r.stderr
+    assert _lock_seen(box) == {"lock held"}, box.calls()
+    assert (box.home / STAMP_REL).read_text(encoding="utf-8").strip()
+
+
+def test_manual_deploy_waits_while_the_worker_deploys_then_gives_up(tmp_path, wd_template, tls_pki):
+    """머지 워커가 배포 중이면(남이 락을 쥐었으면) 그렇다고 알리고 기다린다 — 시한 안에 안 풀리면 아무것도 쓰지 않고 끝낸다."""
+    box = _spy_box(tmp_path, wd_template, tls_pki)
+    holder = _hold_deploy_lock_elsewhere(box, 30)
+    try:
+        r = box.run(rules=box.rules("https://192.0.2.8:8097"), env_extra={"WATCHDOG_DEPLOY_LOCK_WAIT": "1"})
+    finally:
+        holder.kill()
+        holder.wait()
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "머지 워커가 배포 중" in r.stdout, r.stdout
+    assert "배포하지 않았다" in r.stderr, r.stderr
+    assert box.calls() == [] and not (box.home / ".watchdog" / "site.toml").exists()
+    assert not (box.home / STAMP_REL).exists()
+
+
+def test_manual_deploy_runs_once_the_worker_lets_go(tmp_path, wd_template, tls_pki):
+    """기다리는 중에 워커가 락을 놓으면 그 뒤에 배포한다."""
+    box = _spy_box(tmp_path, wd_template, tls_pki)
+    holder = _hold_deploy_lock_elsewhere(box, 1.5)
+    try:
+        r = box.run(rules=box.rules("https://192.0.2.8:8097"), env_extra={"WATCHDOG_DEPLOY_LOCK_WAIT": "60"})
+    finally:
+        holder.wait()
+    assert r.returncode == 0, r.stderr
+    assert "머지 워커가 배포 중" in r.stdout, r.stdout
+    assert _lock_seen(box) == {"lock held"}, box.calls()
+    assert (box.home / STAMP_REL).exists()
+
+
+@pytest.mark.parametrize("via_shell", [False, True])
+def test_worker_called_deploy_does_not_wait_for_its_own_lock(tmp_path, wd_template, tls_pki, via_shell):
+    """락을 쥔 프로세스가 스크립트의 조상이면(머지 워커가 쥔 채 부른 실행) 제 락을 기다리지 않는다 — 사이에 셸이 끼어도 같다.
+    세대 표식은 워커가 올린다. 이 판을 싣는 첫 배포를 부르는 옛 워커도 표지 없이 이 길을 탄다."""
+    box = _spy_box(tmp_path, wd_template, tls_pki)
+    if via_shell:
+        wrapped = box.script.with_name("deploy-console-wrapped")
+        wrapped.write_text(f'#!/bin/sh\n"{box.script}" "$@"\nexit $?\n')
+        wrapped.chmod(0o755)
+        box.script = wrapped
+    held = _hold_deploy_lock(box)
+    try:
+        r = box.run(rules=box.rules("https://192.0.2.8:8097"), env_extra={"WATCHDOG_DEPLOY_LOCK_WAIT": "1"})
+    finally:
+        held.close()
+    assert r.returncode == 0, r.stderr
+    assert "머지 워커가 배포 중" not in r.stdout + r.stderr
+    assert not (box.home / STAMP_REL).exists()
+
+
+def test_named_instance_claim_uses_site_port_not_env(tmp_path, wd_template):
+    """벌 목록 줄의 포트는 머리 가드가 잰 `--site` 파일의 포트다 — env `OPS_SVC_PORT` 가 config.CONSOLE_PORT 를 덮어도 그 값을
+    적지 않는다(리뷰 Minor 2)."""
+    box = _named_box(tmp_path, wd_template)
+    rules = {**box.rules("http://127.0.0.1:8098", plain=True), **box.rules("http://127.0.0.1:8123", plain=True)}
+    env = {"WATCHDOG_HOME": str(box.wd_home), "OPS_SVC_PORT": "8123"}
+    box.run("--site", str(box.site_file), rules=rules, env_extra=env)
+    lst = (box.home / ".config" / "watchdog" / "instances.toml").read_text(encoding="utf-8")
+    assert "port = 8098" in lst and "8123" not in lst
+
+
+def test_named_instance_site_without_deploy_dir_names_the_key(tmp_path, wd_template):
+    """`--site` 에 `[paths] deploy_dir` 가 없으면 그 키를 말하고 아무것도 쓰기 전에 선다(리뷰 Minor 3)."""
+    box = _named_box(tmp_path, wd_template)
+    box.site_file.write_text("\n".join(l for l in box.site_file.read_text(encoding="utf-8").splitlines()
+                                       if not l.startswith("deploy_dir")) + "\n", encoding="utf-8")
+    r = box.run("--site", str(box.site_file), rules={}, env_extra={"WATCHDOG_HOME": str(box.wd_home)})
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "[paths] deploy_dir 가 없다" in r.stderr and "절대경로" not in r.stderr
+    assert not box.wd_home.exists() and not (box.home / ".config").exists() and box.calls() == []
+
+
+def test_default_root_broken_site_arg_keeps_old_error(tmp_path, wd_template):
+    """기본 뿌리의 `--site` 가 깨졌으면 옛 길 그대로 — site-install 의 rc 1 「사이트 설정이 깨졌다」(벌 가드의 rc 2 거절이
+    아니다, 리뷰 Minor 1)."""
+    box = _team_box(tmp_path, wd_template)
+    box.site_file.write_text("[console\nbroken", encoding="utf-8")
+    r = _team_run(box)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "사이트 설정이 깨졌다" in r.stderr and "거절:" not in r.stderr
+    assert not (box.home / ".watchdog" / "site.toml").exists()

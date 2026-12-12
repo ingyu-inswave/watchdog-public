@@ -784,6 +784,32 @@ def test_search_code_tab_has_continue_link(monkeypatch):
         "q": ["def"], "mode": ["re"], "g": ["**/*.py"], "c": ["i"], "w": ["1"]}   # 경로 말 → rg glob 꼴(#1720 15.1 규칙 4)
 
 
+def test_search_code_continue_route_keeps_every_knob():
+    """페이지 꼴 본문 탭 끝 「/code 에서 이어보기」(이슈 #20137)는 `/search/code` 를 거친다 — 302 가 옛 조각 꼬리와 같은
+    주소를 짓는다(경로 말 → rg glob 은 서버 규칙). 값 하나만 빠져도 저쪽에서 다른 결과가 나온다."""
+    with LiveConsole() as c:
+        code, loc, _h = c.get_raw("/search/code?q=def&c=s&w=1&g=%2A.py&mode=re")
+        page = c.get("/search?q=def&tab=body")[1]
+    assert code == 302, code
+    u = urllib.parse.urlsplit(loc)
+    assert u.path.endswith("/code/edge/develop"), u.path
+    assert urllib.parse.parse_qs(u.query) == {
+        "q": ["def"], "mode": ["re"], "g": ["**/*.py"], "c": ["s"], "w": ["1"]}
+    # 이어보기 줄을 세울 자리라고 부품에 알린다(edge 저장소가 있을 때만 — 옛 조각 꼬리와 같은 조건)
+    assert re.search(r"<div class=\"swpage\" data-swpage data-cont ", page)
+
+
+def test_search_code_continue_without_edge_is_404(monkeypatch):
+    """edge 저장소가 없는 콘솔(팀 콘솔 등)은 이어볼 곳이 없다 — 302 가 빈 주소로 가지 않고, 부품에 이어보기 표지도 없다."""
+    import config
+    monkeypatch.setattr(config, "code_repo", lambda key: None)
+    with LiveConsole() as c:
+        code, _h = c.get("/search/code?q=def")
+        page = c.get("/search?q=def&tab=body")[1]
+    assert code == 404
+    assert "data-swpage data-q=" in page and "data-cont" not in page
+
+
 def test_search_still_does_not_build_snapshot(monkeypatch, tmp_path):
     """돋보기가 1.3초 내보내기를 트리거하면 안 된다 — 기존 계약.
 

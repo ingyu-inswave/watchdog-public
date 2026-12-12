@@ -148,31 +148,32 @@ def _word(v):
     return re.split(r"\s#", str(v or ""), maxsplit=1)[0].strip().strip("'\"").lower()
 
 
-def _item(cmd, text, overrides):
-    """파일 글 → 항목 하나, 빼야 하면 None."""
+def _item(cmd, text, overrides, src, path):
+    """파일 글 → 항목 하나, 빼야 하면 None. `src`(user·project·plugin)·`path`(읽은 파일 절대경로)를 싣는다."""
     meta, body = front(text)
     if _word(meta.get("disable-model-invocation")) == "true" or _word(meta.get("user-invocable")) == "false":
         return None
     if overrides.get(cmd) in _OFF:
         return None
     desc = meta.get("description") or next((ln.strip().lstrip("#").strip() for ln in body if ln.strip()), "")
-    return {"cmd": cmd, "desc": one_line(desc), "text": "/" + cmd + " "}
+    return {"cmd": cmd, "desc": one_line(desc), "text": "/" + cmd + " ", "src": src, "path": path}
 
 
-def _skills(sc, d, prefix, overrides):
+def _skills(sc, d, prefix, overrides, src):
     out = []
     for name, isdir in sc.entries(d):
         if not isdir or name.startswith("."):
             continue
-        text = sc.read(os.path.join(d, name, "SKILL.md"))
+        p = os.path.join(d, name, "SKILL.md")
+        text = sc.read(p)
         if text is not None:
-            it = _item(prefix + name, text, overrides)
+            it = _item(prefix + name, text, overrides, src, p)
             if it:
                 out.append(it)
     return out
 
 
-def _commands(sc, d, prefix, overrides, deep=True):
+def _commands(sc, d, prefix, overrides, src, deep=True):
     out = []
     for name, isdir in sc.entries(d):
         if name.startswith("."):
@@ -180,11 +181,11 @@ def _commands(sc, d, prefix, overrides, deep=True):
         p = os.path.join(d, name)
         if isdir:
             if deep:
-                out += _commands(sc, p, prefix + name + ":", overrides)
+                out += _commands(sc, p, prefix + name + ":", overrides, src)
         elif name.endswith(".md"):
             text = sc.read(p)
             if text is not None:
-                it = _item(prefix + name[:-3], text, overrides)
+                it = _item(prefix + name[:-3], text, overrides, src, p)
                 if it:
                     out.append(it)
     return out
@@ -216,9 +217,8 @@ def _install_path(rows, dirs):
     return path if isinstance(path, str) and path else None
 
 
-def _scan(cfg, home, cwd):
-    sc = _Scan()
-    dirs = _project_dirs(cwd, home)
+def _settings(sc, cfg, dirs):
+    """설정 덮기 → (skillOverrides, enabledPlugins). 사용자 위에 바깥 층부터 프로젝트 층을 키마다 덮는다."""
     overrides, enabled = {}, {}
     for p in [os.path.join(cfg, "settings.json")] + [os.path.join(d, ".claude", n) for d in reversed(dirs)
                                                      for n in ("settings.json", "settings.local.json")]:
@@ -227,24 +227,51 @@ def _scan(cfg, home, cwd):
             v = settings.get(key)
             if isinstance(v, dict):
                 into.update(v)
-    user = _by_cmd(_skills(sc, os.path.join(cfg, "skills"), "", overrides)
-                   + _commands(sc, os.path.join(cfg, "commands"), "", overrides))
+    return overrides, enabled
+
+
+def _plugins(sc, cfg, enabled, dirs):
+    """켠 플러그인 → [(키, installPath)] 키 차례. 설치 행을 못 고르면 뺀다."""
+    keys = sorted(k for k, v in enabled.items() if v is True)
+    if not keys:
+        return []
+    installed = sc.json(os.path.join(cfg, "plugins", "installed_plugins.json")).get("plugins")
+    installed = installed if isinstance(installed, dict) else {}
+    out = []
+    for key in keys:
+        path = _install_path(installed.get(key), dirs)
+        if path:
+            out.append((key, path))
+    return out
+
+
+def plugin_roots(cwd, *, cfg=None, home=None):
+    """켠 플러그인의 `[(이름, installPath)]` 이름 차례(이름은 키의 `@` 앞). 캐시를 타지 않는다."""
+    home = home or os.path.expanduser("~")
+    if isinstance(cwd, str) and (cwd == "~" or cwd.startswith("~/")):
+        cwd = home + cwd[1:]
+    cfg = cfg or claudedirs.current() or os.path.join(home, ".claude")
+    sc = _Scan()
+    dirs = _project_dirs(cwd, home)
+    _overrides, enabled = _settings(sc, cfg, dirs)
+    return sorted((key.split("@", 1)[0], path) for key, path in _plugins(sc, cfg, enabled, dirs))
+
+
+def _scan(cfg, home, cwd):
+    sc = _Scan()
+    dirs = _project_dirs(cwd, home)
+    overrides, enabled = _settings(sc, cfg, dirs)
+    user = _by_cmd(_skills(sc, os.path.join(cfg, "skills"), "", overrides, "user")
+                   + _commands(sc, os.path.join(cfg, "commands"), "", overrides, "user"))
     proj = []
     for d in dirs:
-        proj += _skills(sc, os.path.join(d, ".claude", "skills"), "", overrides)
-        proj += _commands(sc, os.path.join(d, ".claude", "commands"), "", overrides)
+        proj += _skills(sc, os.path.join(d, ".claude", "skills"), "", overrides, "project")
+        proj += _commands(sc, os.path.join(d, ".claude", "commands"), "", overrides, "project")
     plug = []
-    keys = sorted(k for k, v in enabled.items() if v is True)
-    if keys:
-        installed = sc.json(os.path.join(cfg, "plugins", "installed_plugins.json")).get("plugins")
-        installed = installed if isinstance(installed, dict) else {}
-        for key in keys:
-            path = _install_path(installed.get(key), dirs)
-            if not path:
-                continue
-            pre = key.split("@", 1)[0] + ":"
-            plug += _skills(sc, os.path.join(path, "skills"), pre, overrides)
-            plug += _commands(sc, os.path.join(path, "commands"), pre, overrides, deep=False)
+    for key, path in _plugins(sc, cfg, enabled, dirs):
+        pre = key.split("@", 1)[0] + ":"
+        plug += _skills(sc, os.path.join(path, "skills"), pre, overrides, "plugin")
+        plug += _commands(sc, os.path.join(path, "commands"), pre, overrides, "plugin", deep=False)
     seen, items = set(), []
     for it in user + _by_cmd(proj) + _by_cmd(plug):
         if it["cmd"] not in seen:
@@ -258,7 +285,7 @@ def _signature(sig):
 
 
 def listing(cwd, *, cfg=None, home=None, now=None):
-    """받는 세션(cwd)이 부를 수 있는 스킬·명령 → `[{"cmd", "desc", "text"}]`(`text` = `"/" + cmd + " "`). 차례는 사용자(가나다)
+    """받는 세션(cwd)이 부를 수 있는 스킬·명령 → `[{"cmd", "desc", "text", "src", "path"}]`(`text` = `"/" + cmd + " "`, `src` = user·project·plugin, `path` = 읽은 파일). 차례는 사용자(가나다)
     · 프로젝트 · 플러그인, 같은 `cmd` 는 앞이 이긴다. cwd 의 앞 `~` 는 홈으로 편다. `now` 는 monotonic 시각(시험용). 읽기만 한다."""
     home = home or os.path.expanduser("~")
     if isinstance(cwd, str) and (cwd == "~" or cwd.startswith("~/")):

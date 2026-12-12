@@ -20,6 +20,17 @@ import ui
 from config import OPS_SVC_BASE
 
 
+def body(conn, iid, rid):
+    """화면이 연 리포트의 본문 바이트, 없으면 None — `issue_report.read` 에 팀 서버 받기를 더한 것(이슈 #20129). 닫힌 지 30일이
+    넘은 팀 이슈의 리포트는 메타만 와 있다(`teamapply.apply_report_meta`, `lazy`) — 처음 열 때 받는다
+    (`tracker.fetch_team_blob`, 끊김 동안은 기다리지 않는다). 못 받아도 줄은 남아 다시 열면 다시 받는다."""
+    data = issue_report.read(conn, iid, rid)
+    if data is not None or tracker.get_report(conn, iid, rid) is None \
+            or not tracker.fetch_team_blob(conn, "report", iid, rid, issue_report.path_for(iid, rid)):
+        return data
+    return issue_report.read(conn, iid, rid)
+
+
 def report_view_headers(nonce):
     """리포트 **열람** 응답 헤더(이슈 #1132) — `REPORT_CSP` 에 nonce 하나만 연다. 열람 창에 얹는
     화면 마킹(`ui.mark_float`)의 스크립트가 그 nonce 를 들고, 리포트 본문의 스크립트는 nonce 를 몰라
@@ -208,8 +219,13 @@ _VIEWPORT_RE = re.compile(rb"<meta\b[^>]*\bname\s*=\s*[\"']?viewport\b", re.IGNO
 def view_bar(iid, issue_title, report_title):
     """바 한 줄(str). `#N 제목 · 회차 제목 → 관제소 이슈로`."""
     iid = int(iid)
-    return (f'<style>p.back:has(a[href$="/issues/{iid}"]){{display:none}}{_BAR_CSS}</style>'
-            f'<div style="{_BAR_STYLE}" data-issue-bar="{iid}">'
+    parent = f"/issues/{iid}"
+    # 폰 뒤로 단추(이슈 #20200) — 아이콘 폰트·셸 CSS 가 없는 창이라 인라인 SVG. 지금 링크(→ 관제소 이슈로)는 그대로 두고 맨 앞에 더한다.
+    # 단계 3(이슈 안 문서)·부모는 이슈 정보다 — 속성의 부모는 접두 없는 앱 주소다(`stageback.js` 가 접두를 붙인다).
+    return (f'<style>p.back:has(a[href$="/issues/{iid}"]){{display:none}}{_BAR_CSS}{ui.STAGE_BACK_FLOAT_CSS}</style>'
+            f'<div style="{_BAR_STYLE}" data-issue-bar="{iid}" data-stage="3" data-parent="{parent}"'
+            f' data-stage-name="#{iid} 리포트">'
+            f'{ui.stage_back_html(parent, f"#{iid} 정보", svg=True)}'
             f'<b style="font-weight:650">#{iid} {ui.esc(issue_title)}</b>'
             # 구분점은 줄지 않는다 — 폰 말줄임 규칙이 span 에 걸리는데, 이 한
             # 글자가 줄면 「·」 가 말줄임표로 바뀐다.
@@ -377,7 +393,7 @@ def with_view_bar(conn, iid, rid, data, nonce=None):
     if len(reports) > 1:
         bar += sibling_nav(iid, rid, reports, report_rounds(conn, iid, reports))
     if nonce:
-        bar += ui.mark_float(nonce)
+        bar += ui.mark_float(nonce) + ui.stageback_script(nonce)
     return inject_bar(with_bundle_links(iid, rid, data), bar)
 
 

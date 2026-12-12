@@ -331,14 +331,6 @@ def test_filter_keeps_owner_in_the_list_body():
     assert "owner=claude" in body
 
 
-# ------------------------------------------------------------ 12. quick_form
-
-def test_quick_form_has_to_claude_button_and_single_text_field():
-    html = issues.quick_form("tok", "/issues")
-    assert 'name="to_claude" value="1"' in html
-    assert html.count('type="text"') == 1
-
-
 # ------------------------------------------------------------ 13. handle_owner
 
 def test_handle_owner_rejects_out_of_range_value():

@@ -287,8 +287,9 @@ def test_issue_page_shows_team_link_on_top():
     assert code == 200
     url = f"{TEAM}/issues/{s['a']}"
     i = html.index(f'href="{url}"')
-    assert html.index("moved-note") < html.index("id-head")    # 머리 카드보다 위
-    assert i < html.index("id-head")
+    head = html.index('class="card id-head"')      # 요소로 찾는다 — 실린 CSS 에도 `.id-head` 글자가 있다(web/repopick.css)
+    assert html.index('class="card moved-note"') < head    # 머리 카드보다 위
+    assert i < head
     assert "팀 콘솔로 옮김" in html
     # 남길 이슈 화면에는 없다
     code, html = issues.render_issue_detail("tok", s["b"])

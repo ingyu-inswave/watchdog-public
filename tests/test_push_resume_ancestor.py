@@ -69,12 +69,12 @@ def _merged(conn, iid, sha):
 
 
 def test_merge_not_in_tip_keeps_waiting(conn, repo, launched):
-    iid = tracker.create(conn, "대기", tags="ci,wait:push", size="M")
+    iid = tracker.create(conn, "대기", tags="ci,wait:push,repo:edge", size="M")
     _merged(conn, iid, repo["c3"])
     batch.resume_on_push(tip=repo["c1"])                    # 기준선
     n, _ = batch.resume_on_push(tip=repo["c2"])             # 남의 push
     assert n == 0 and launched == []
-    assert tracker.get(conn, iid)["tags"] == "ci,wait:push"
+    assert tracker.get(conn, iid)["tags"] == "ci,wait:push,repo:edge"
     waits = [e["text"] for e in tracker.logs(conn, iid)
              if e["text"].startswith("[push 재개 대기]")]
     assert len(waits) == 1 and repo["c3"][:10] in waits[0]
@@ -96,26 +96,26 @@ def _commit(r, name):
 
 
 def test_merge_in_tip_wakes(conn, repo, launched):
-    iid = tracker.create(conn, "대기", tags="ci,wait:push", size="M")
+    iid = tracker.create(conn, "대기", tags="ci,wait:push,repo:edge", size="M")
     _merged(conn, iid, repo["c2"])
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
     assert n == 1 and launched == [iid]
-    assert tracker.get(conn, iid)["tags"] == "ci"
+    assert tracker.get(conn, iid)["tags"] == "ci,repo:edge"
 
 
 def test_latest_merge_decides(conn, repo, launched):
     """옛 회차 머지(c1, 이미 push 됨)가 아니라 가장 최근 머지(c3)로 판정한다."""
-    iid = tracker.create(conn, "대기", tags="wait:push", size="M")
+    iid = tracker.create(conn, "대기", tags="wait:push,repo:edge", size="M")
     _merged(conn, iid, repo["c1"])
     _merged(conn, iid, repo["c3"])
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
-    assert n == 0 and tracker.get(conn, iid)["tags"] == "wait:push"
+    assert n == 0 and tracker.get(conn, iid)["tags"] == "wait:push,repo:edge"
 
 
 def test_no_merge_record_wakes_as_before(conn, repo, launched):
-    iid = tracker.create(conn, "CI 만 본다", tags="wait:push", size="M")
+    iid = tracker.create(conn, "CI 만 본다", tags="wait:push,repo:edge", size="M")
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
     assert n == 1 and launched == [iid]
@@ -123,11 +123,11 @@ def test_no_merge_record_wakes_as_before(conn, repo, launched):
 
 def test_waiting_issue_does_not_eat_cap(conn, repo, launched):
     """안 깨우는 이슈가 발사 상한 자리를 차지하면 깨워야 할 이슈가 밀린다."""
-    held = [tracker.create(conn, f"대기{i}", tags="wait:push", size="M")
+    held = [tracker.create(conn, f"대기{i}", tags="wait:push,repo:edge", size="M")
             for i in range(batch.PUSH_RESUME_MAX)]
     for iid in held:
         _merged(conn, iid, repo["c3"])
-    free = tracker.create(conn, "CI 만", tags="wait:push", size="M")
+    free = tracker.create(conn, "CI 만", tags="wait:push,repo:edge", size="M")
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
     assert n == 1 and launched == [free]
@@ -135,7 +135,7 @@ def test_waiting_issue_does_not_eat_cap(conn, repo, launched):
 
 def test_unknown_sha_fails_open(conn, repo, launched):
     """저장소에 없는 sha(이력 재작성 등)는 판정 불가 — 영영 잠들지 않게 종전대로 깨운다."""
-    iid = tracker.create(conn, "대기", tags="wait:push", size="M")
+    iid = tracker.create(conn, "대기", tags="wait:push,repo:edge", size="M")
     _merged(conn, iid, "deadbeef00")
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
@@ -156,8 +156,8 @@ def test_other_repo_judged_against_its_origin_base(conn, repo, tmp_path,
     unpushed = _commit(str(r), "h2")
     spec = dict(config.MERGE_REPOS["claude"], path=str(r))
     monkeypatch.setitem(config.MERGE_REPOS, "claude", spec)
-    a = tracker.create(conn, "푸시됨", tags="wait:push", size="M")
-    b = tracker.create(conn, "안 푸시됨", tags="wait:push", size="M")
+    a = tracker.create(conn, "푸시됨", tags="wait:push,repo:edge", size="M")
+    b = tracker.create(conn, "안 푸시됨", tags="wait:push,repo:edge", size="M")
     for iid, sha in ((a, pushed), (b, unpushed)):
         rid = tracker.merge_req_create(conn, iid, f"i{iid}", "초록",
                                        repo="claude")
@@ -165,7 +165,7 @@ def test_other_repo_judged_against_its_origin_base(conn, repo, tmp_path,
     batch.resume_on_push(tip=repo["c1"])
     batch.resume_on_push(tip=repo["c2"])
     assert launched == [a]
-    assert tracker.get(conn, b)["tags"] == "wait:push"
+    assert tracker.get(conn, b)["tags"] == "wait:push,repo:edge"
 
 
 # ── 이슈 #2248 — 자기 머지 기록이 없으면 확인 대상(선행·조상)의 머지로 판정한다 ──
@@ -175,12 +175,12 @@ def test_other_repo_judged_against_its_origin_base(conn, repo, tmp_path,
 def test_child_waits_for_parent_merge(conn, repo, launched):
     parent = tracker.create(conn, "머지한 판", size="M")
     _merged(conn, parent, repo["c3"])
-    child = tracker.create(conn, "라이브 확인", tags="wait:push", size="M",
+    child = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M",
                            parent_id=parent)
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])             # 부모 머지 없는 push
     assert n == 0 and launched == []
-    assert tracker.get(conn, child)["tags"] == "wait:push"
+    assert tracker.get(conn, child)["tags"] == "wait:push,repo:edge"
     waits = [e["text"] for e in tracker.logs(conn, child)
              if e["text"].startswith("[push 재개 대기]")]
     assert len(waits) == 1
@@ -190,7 +190,7 @@ def test_child_waits_for_parent_merge(conn, repo, launched):
 def test_child_wakes_when_parent_merge_pushed(conn, repo, launched):
     parent = tracker.create(conn, "머지한 판", size="M")
     _merged(conn, parent, repo["c2"])
-    child = tracker.create(conn, "라이브 확인", tags="wait:push", size="M",
+    child = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M",
                            parent_id=parent)
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
@@ -204,18 +204,18 @@ def test_nearest_merged_ancestor_decides(conn, repo, launched):
     mid = tracker.create(conn, "머지한 판", size="M", parent_id=root)
     _merged(conn, mid, repo["c3"])
     hop = tracker.create(conn, "머지 없는 후속", size="M", parent_id=mid)
-    leaf = tracker.create(conn, "라이브 확인", tags="wait:push", size="M",
+    leaf = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M",
                           parent_id=hop)
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
-    assert n == 0 and tracker.get(conn, leaf)["tags"] == "wait:push"
+    assert n == 0 and tracker.get(conn, leaf)["tags"] == "wait:push,repo:edge"
 
 
 def test_own_merge_beats_parent(conn, repo, launched):
     """자기 머지가 있으면 그것이 확인 대상이다 — 부모의 안 실린 머지로 막지 않는다."""
     parent = tracker.create(conn, "부모", size="M")
     _merged(conn, parent, repo["c3"])
-    child = tracker.create(conn, "자기 판", tags="wait:push", size="M",
+    child = tracker.create(conn, "자기 판", tags="wait:push,repo:edge", size="M",
                            parent_id=parent)
     _merged(conn, child, repo["c2"])
     batch.resume_on_push(tip=repo["c1"])
@@ -227,11 +227,11 @@ def test_dep_merge_decides(conn, repo, launched):
     """부모 없이 확정 선행으로 건 확인 이슈 — 선행의 머지가 실린 push 에만 깬다."""
     target = tracker.create(conn, "머지할 판", size="M")
     _merged(conn, target, repo["c3"])
-    iid = tracker.create(conn, "라이브 확인", tags="wait:push", size="M")
+    iid = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M")
     assert tracker.add_dep(conn, iid, target) is None
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
-    assert n == 0 and tracker.get(conn, iid)["tags"] == "wait:push"
+    assert n == 0 and tracker.get(conn, iid)["tags"] == "wait:push,repo:edge"
     assert any(f"#{target}" in e["text"] for e in tracker.logs(conn, iid)
                if e["text"].startswith("[push 재개 대기]"))
 
@@ -240,7 +240,7 @@ def test_proposed_dep_is_not_a_target(conn, repo, launched):
     """제안 선행(proposed=1)은 아직 사람이 확정하지 않은 줄이라 확인 대상이 아니다 — 머지 재개와 같은 선."""
     target = tracker.create(conn, "제안만 된 선행", size="M")
     _merged(conn, target, repo["c3"])
-    iid = tracker.create(conn, "CI 만 본다", tags="wait:push", size="M")
+    iid = tracker.create(conn, "CI 만 본다", tags="wait:push,repo:edge", size="M")
     conn.execute("INSERT INTO issue_dep(issue_id, dep_id, created, proposed) "
                  "VALUES (?,?,?,1)", (iid, target, tracker._now()))
     conn.commit()
@@ -251,7 +251,7 @@ def test_proposed_dep_is_not_a_target(conn, repo, launched):
 
 def test_parent_without_merge_wakes_as_before(conn, repo, launched):
     parent = tracker.create(conn, "머지 없는 부모", size="M")
-    child = tracker.create(conn, "CI 만 본다", tags="wait:push", size="M",
+    child = tracker.create(conn, "CI 만 본다", tags="wait:push,repo:edge", size="M",
                            parent_id=parent)
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])

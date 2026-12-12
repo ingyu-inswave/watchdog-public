@@ -28,6 +28,7 @@ import tomllib
 
 import config
 import repo_jobs
+import teamrange
 import tracker
 
 KEY_RE = tracker.PROJECT_KEY_RE
@@ -50,6 +51,21 @@ _PLUGIN_RUN_RE = re.compile(r"^[a-z][a-z0-9_]*\.[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 NO_PATH = "이 실행기에 경로가 없다 — watchdog repo bind <경로>"
 
+# 「저장소 없음」 표지(이슈 #20179) — 태그 `repo:none`. 표지는 저장소가 없다는 사실을 말하고, 그런 세션은 중립 작업
+# 폴더(`config.NEUTRAL_DIR`)에서 뜬다(`launch_path`). 키 정규식을 통과하므로 예약어로 막는다 — 대소문자만 달라도 막는
+# 까닭은 태그 거르기가 대소문자를 안 가려서다.
+NO_REPO = "none"
+NO_REPO_NAME = "저장소 없음"
+# 이슈 없는 줄(이슈 없는 세션·권한 요청)의 범위 키(이슈 #20179 판 3) — 메뉴 숫자를 범위별로 나눌 때만 쓴다. 저장소 키 규칙(`KEY_RE`)에
+# 안 맞아 등록 키와 안 겹치고, 「저장소 없음」(`NO_REPO`)·「안 정함」(빈 키)과도 다르다. 판정(`repo_key_for`)은 이 값을 내지 않는다.
+NO_ISSUE = "-"
+NO_ISSUE_NAME = "이슈 없음"
+
+
+def reserved_key(key):
+    """등록 키로 못 쓰는 키인가 — 「저장소 없음」 표지(`NO_REPO`)."""
+    return isinstance(key, str) and key.lower() == NO_REPO
+
 
 # ------------------------------------------------------------------ 등록부
 
@@ -66,8 +82,10 @@ def rows(conn, *, enabled_only=False):
 
 def add(conn, key, *, github, base, label="", project_key="", manifest_path=DEFAULT_MANIFEST, commit=True):
     """등록. 키 형식 위반·중복·빈 base·모르는 프로젝트는 ValueError. `commit=False` 면 부른 쪽이 연 트랜잭션 안에 남긴다."""
-    if not isinstance(key, str) or not KEY_RE.match(key):
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key):
         raise ValueError(f"저장소 키 형식이 아니다: {key!r}")
+    if reserved_key(key):
+        raise ValueError(f"{key} 는 「{NO_REPO_NAME}」 표지라 저장소 키로 못 쓴다")
     if not isinstance(base, str) or not _BASE_RE.match(base):
         raise ValueError(f"base 브랜치 이름이 아니다: {base!r}")
     if not manifest_path or not isinstance(manifest_path, str):
@@ -495,17 +513,8 @@ def _public(conn, repo):
     return out
 
 
-OUTSIDE_TEXT = "저장소 더하기·묶기·켜기는 사내 화면에서만 된다"
-
-
-def outside_refusal(action):
-    """사외 길(중계)로 온 요청이 하면 안 되는 동작인가 — 막는 글, 아니면 빈 글(이슈 #20028 결정 48). 사람 없이 도는 일을 늘리는
-    셋만 막는다. 화면 길과 `/api/repos/*` 가 같이 부른다 — 헤더 토큰은 사외에서도 API 에 닿는다."""
-    return OUTSIDE_TEXT if action in ("add", "bind", "enable") and config.request_is_relay() else ""
-
-
 def handle_api(action, form, *, by="cli:repo"):
-    """POST /api/repos/<동작> → `(HTTP 코드, 사전)`. 오류는 400 `{"error"}`, 모르는 동작은 404, 사외에서 못 하는 동작은 403.
+    """POST /api/repos/<동작> → `(HTTP 코드, 사전)`. 오류는 400 `{"error"}`, 모르는 동작은 404.
 
     동작: add·list·show·check·enable·disable·set-default·bind·redirect(`url` 빈 값이면 푼다, 이슈 #1165). 쓰기 뒤에는 `config.repos_reload()` 로
     채운 사전을 버린다. `check` 는 `repo_probe` 일을 `work.run` 으로 돌려 `work` 에 행이 남게 한다(재기는 처리기,
@@ -513,8 +522,6 @@ def handle_api(action, form, *, by="cli:repo"):
     if action not in ("add", "list", "show", "check", "enable", "disable", "set-default", "bind",
                       "redirect"):
         return 404, {"error": f"모르는 동작: {action}"}
-    if outside := outside_refusal(action):
-        return 403, {"error": outside}
     key = _form(form, "key")
     conn = tracker.connect()
     try:
@@ -581,7 +588,7 @@ def handle_api(action, form, *, by="cli:repo"):
 
 # ------------------------------------------------------------------ 화면의 점검(받고 나서 잰다)
 
-CHECK_FETCH_SEC = 20          # 다른 받기를 기다리는 시간까지 합친 상한 — 사외 길은 30초 안에 답 머리를 받아야 한다
+CHECK_FETCH_SEC = 20          # 다른 받기를 기다리는 시간까지 합친 상한 — 중계로 온 요청은 30초 안에 답 머리를 받아야 한다
 
 
 def _fetch_runner(limit):
@@ -651,12 +658,102 @@ def repo_key_for(conn, issue_id=None):
 
     순서(하위 설계 3 의 6절, ⓪은 이슈 #1709): ⓪ 이슈 태그 `repo:<키>`(쉼표 구분 태그 중 첫 번째, 값 앞뒤 공백은
     지우고 빈 값은 건너뛴다) ① 이슈에 연결된 프로젝트를 **연결 순서**(`issue_project` rowid)로 읽어
-    `default_repo` 가 빈 값이 아닌 첫 프로젝트의 키, 화면 보내기로 온 관제소 요청이면 관제소가 든 저장소(이슈 #20110)
-    ② site `merge.default_repo` ③ `config.MERGE_REPO_DEFAULT`(켜진 등록 행의 첫 키). 이슈 없는 물음은 `issue_id=None`(②부터). 프로젝트 이름순
+    `default_repo` 가 빈 값이 아닌 첫 프로젝트의 키, 화면 보내기로 온 관제소 요청이면 관제소가 든 저장소(이슈 #20110).
+    그 밖은 「안 정함」(빈 키)이다 — 사이트 기본(`merge.default_repo`·`config.MERGE_REPO_DEFAULT`)으로 떨어지지 않는다(이슈
+    #20179 판 2). 이슈 없는 물음(`issue_id=None`)도 빈 키다. 프로젝트 이름순
     `tracker.projects_of_issue` 는 쓰지 않는다 — 첫 연결이 이긴다. 키가 등록됐는지는 보지 않는다(모르는 키면
     `launch_cwd` 가 거절한다). ⓪ 이 있는 까닭: 프로젝트 연결이 거의 없어 다른 저장소의 이슈 세션도 site 기본
     저장소에서 떴고, 그 cwd 가 머지 등록 저장소를 잘못 고르게 했다(큐 1426)."""
     return (issue_tag_repo(conn, issue_id) if issue_id is not None else "") or unpicked_key(conn, issue_id)[0]
+
+
+def scope_of(conn, iid):
+    """센 것 하나의 범위 키(이슈 #20179 판 3) — 이슈가 없으면 `NO_ISSUE`, 있으면 `repo_key_for` 그대로(키·`NO_REPO`·「안 정함」 빈 키).
+    판정 길은 `repo_key_for` 하나다 — 여기서 새로 정하지 않는다."""
+    return NO_ISSUE if iid is None else repo_key_for(conn, iid)
+
+
+def longest_match(cwd, entries):
+    """`cwd` 나 그 조상이 `entries` 의 경로(`[(값, 경로)]`)와 같은 것 가운데 경로가 가장 긴 것의 값, 없으면 None. 둘 다 `realpath` 로
+    풀어 견주고(`~` 는 편다), 폴더 이름만 겹치는 것(`aa`·`aa-fork`)은 남으로 본다. `realpath` 는 없는 경로에도 던지지 않는다 — 못 읽음은
+    빈 `cwd`·빈 경로뿐이다. 세션 작업 폴더 → 저장소의 견주기 하나다(`dir_scope`·`repo_pick.repo_at`, 이슈 #20179 판 4)."""
+    at, size, best = os.path.realpath(cwd) if cwd else "", 0, None
+    for value, path in entries:
+        root = os.path.realpath(os.path.expanduser(path)) if path else ""
+        if root and len(root) > size and (at + "/").startswith(root.rstrip("/") + "/"):
+            size, best = len(root), value
+    return best
+
+
+def dir_scope_fn(conn):
+    """작업 폴더 → 범위 키 함수 — 등록 경로 표를 지금 한 번 읽어 쥔다(여러 폴더를 물을 때 질의 하나, 연결이 닫혀도 쓴다).
+    함수의 규칙은 `dir_scope` 다."""
+    entries = [(row["key"], (er or {}).get("local_path") or "") for row, er in pairs(conn)]
+    neutral = [(NO_REPO, config.NEUTRAL_DIR)]
+
+    def scope(cwd):
+        if not cwd:
+            return NO_ISSUE
+        return longest_match(cwd, neutral) or longest_match(cwd, entries) or NO_REPO
+    return scope
+
+
+def dir_scope(conn, cwd):
+    """이슈 없는 줄(세션·권한 요청)의 범위 — 세션이 도는 작업 폴더의 저장소다(이슈 #20179 판 4, 판단 55·57). 빈 `cwd`(폴더를 못 읽음)는
+    `NO_ISSUE`, 중립 작업 폴더(`config.NEUTRAL_DIR`) 안은 `NO_REPO`(등록 경로가 그 폴더를 품어도 중립이 먼저다), 등록 경로
+    (`pairs` 의 `local_path`, 꺼진 저장소도) 가운데 가장 긴 일치는 그 키, 어디에도 안 들면 `NO_REPO`."""
+    return dir_scope_fn(conn)(cwd)
+
+
+def scopes_of(conn, iids):
+    """이슈 번호들 → `{번호: 범위 키}` — 겹침을 빼고 이슈마다 `scope_of` 를 한 번 부른다. 빈 목록은 빈 dict."""
+    return {iid: scope_of(conn, iid) for iid in dict.fromkeys(iids)}
+
+
+def scope_ids(conn, key):
+    """범위 키 하나에 드는 이슈(`issue_task`) 번호 집합 — 목록 보기가 보는 저장소로 거르는 재료(이슈 #20179 판 4 작업 4). 「전체」(None)는
+    거르지 않아 None 이다. 판정은 `scope_of`(= `repo_key_for`) 그대로를 이슈 전부에 질의 몇 번으로 한다 — 몇천 건을 이슈마다 물으면
+    목록 하나에 질의가 만 번 가깝다. 갈래와 차례는 `repo_key_for` 의 ⓪ 꼬리표 → ① 프로젝트 기본(연결 차례 첫째) → 화면 보내기로 온 관제소
+    요청(관제소가 든 저장소, 모르면 빈 키) → 「안 정함」 빈 키다. 같은 집합인지는 시험이 `scopes_of` 와 견준다."""
+    if key is None:
+        return None
+    return {iid for iid, got in _scoped(conn, "SELECT id, tags FROM issue_task") if got == key}
+
+
+def _scoped(conn, sql, args=()):
+    """`sql`(이슈 `id`·`tags` 를 내는 질의)의 행마다 `(번호, 범위 키)` — `scope_ids` 의 판정 그대로(꼬리표 → 프로젝트 기본(연결 차례 첫째) →
+    화면 보내기로 온 관제소 요청 → 「안 정함」 빈 키). 프로젝트 표는 질의 한 번으로 먼저 쥔다."""
+    first = {}
+    for r in conn.execute("SELECT ip.issue_id, p.default_repo FROM issue_project ip JOIN project p ON p.id=ip.project_id"
+                          " WHERE p.default_repo<>'' ORDER BY ip.rowid"):
+        first.setdefault(r[0], r[1])
+    sent = {r[0] for r in conn.execute(_SENT, _SENT_ARGS)}
+    self_key = None                      # 관제소가 든 저장소 — 맞는 이슈가 있을 때만 읽는다(빈 값이면 읽을 때마다 git 을 부른다)
+    for r in conn.execute(sql, args):
+        iid = r["id"]
+        got = tag_repo(r["tags"]) or first.get(iid)
+        if not got and iid in sent:
+            if self_key is None:
+                self_key = config.SELF_REPO[0] or ""
+            got = self_key
+        yield iid, got or ""
+
+
+def open_counts(conn):
+    """열린 이슈(보관 중인 것은 뺀다 — `unpicked_open` 과 같은 모집단) 수를 범위 키마다 — `{키: 수}`, 0 은 없다. 판정은 `scope_ids` 와
+    같은 `_scoped` 이고 「안 정함」 빈 키 몫은 `unpicked_open` 과 같은 수다. 보는 저장소 고르개(이슈 #20179 판 4 작업 7)의 줄마다 「열린 이슈」."""
+    clause, day = tracker.archive_visible()
+    out = {}
+    for _iid, got in _scoped(conn, "SELECT id, tags FROM issue_task WHERE state<>'done'" + clause, (day,)):
+        out[got] = out.get(got, 0) + 1
+    return out
+
+
+def open_scopes(conn):
+    """열린 이슈(보관 중인 것은 뺀다 — `open_counts`·`unpicked_open` 과 같은 모집단)마다 범위 키 — `{이슈 번호: 키}`. 판정은 `scope_ids` 와 같은
+    `_scoped` 다. 정리 칸(이슈 #20179 판 5 작업 2)이 모든 보기에서 같은 열린 이슈를 읽는 길이다."""
+    clause, day = tracker.archive_visible()
+    return dict(_scoped(conn, "SELECT id, tags FROM issue_task WHERE state<>'done'" + clause, (day,)))
 
 
 # 화면 보내기로 온 관제소 요청 — 출처가 그 창이고 그 요청의 프로젝트에 묶였다. `config.SELF_REPO` 는 빈 값이면 읽을 때마다 git 을 불러 맞는 이슈에서만 읽는다
@@ -666,8 +763,8 @@ _SENT_ARGS = (*tracker.SCREEN_SEND_SRC, tracker.SCREEN_SEND_PROJECT)
 
 
 def unpicked_key(conn, issue_id=None):
-    """저장소를 안 골랐을 때의 `(키, 출처)` — `repo_key_for` 의 ①~③. 출처는 `project`(프로젝트 기본)·`self`(화면 보내기로 온 관제소
-    요청 — 관제소가 든 저장소)·`default`(전체 기본). `self` 가 없으면 받은 요청이 담당자 콘솔의 전체 기본(제품 저장소)에서 뜬다."""
+    """저장소를 안 골랐을 때의 `(키, 출처)` — `repo_key_for` 의 ①. 출처는 `project`(프로젝트 기본)·`self`(화면 보내기로 온 관제소
+    요청 — 관제소가 든 저장소)·`undecided`(둘 다 아니다 — 키는 빈 글, 「안 정함」). 사이트 기본으로 떨어지지 않는다(이슈 #20179 판 2)."""
     if issue_id is not None:
         r = conn.execute(
             "SELECT p.default_repo FROM issue_project ip JOIN project p ON p.id=ip.project_id"
@@ -677,12 +774,12 @@ def unpicked_key(conn, issue_id=None):
             return r["default_repo"], "project"
         if conn.execute(_SENT + " AND i.id=?", (*_SENT_ARGS, issue_id)).fetchone() and config.SELF_REPO[0]:
             return config.SELF_REPO[0], "self"
-    return config._site("merge.default_repo", "") or config.MERGE_REPO_DEFAULT or "", "default"
+    return "", "undecided"
 
 
 def unpicked_open(conn):
-    """저장소를 안 골라 전체 기본으로 오는 열린 이슈 수(보관 중인 것은 뺀다) — `repo_key_for` 가 ②·③ 까지 내려가는 이슈다:
-    `repo:` 태그도, 기본 저장소를 정한 프로젝트 연결도 없고, 관제소 저장소로 가는 화면 요청도 아니다."""
+    """「안 정함」 열린 이슈 수(보관 중인 것은 뺀다) — `repo_key_for` 가 빈 키를 내는 이슈다: `repo:` 태그도, 기본 저장소를 정한
+    프로젝트 연결도 없고, 관제소 저장소로 가는 화면 요청도 아니다."""
     clause, day = tracker.archive_visible()
     by_project = {r[0] for r in conn.execute(
         "SELECT ip.issue_id FROM issue_project ip JOIN project p ON p.id=ip.project_id WHERE p.default_repo<>''")}
@@ -707,7 +804,7 @@ def tag_repo(tags):
         if tag.startswith(REPO_TAG_PREFIX):
             key = tag[len(REPO_TAG_PREFIX):].strip()
             if key:
-                return key
+                return NO_REPO if reserved_key(key) else key   # `repo:None` 도 「저장소 없음」 — 다른 키는 그대로
     return ""
 
 
@@ -726,7 +823,7 @@ def missing_repo_refusal(lead):
     """`repo:` 를 못 정해 등록을 거절하는 한 줄 — 앞머리(`lead`)에 고칠 길과 등록된 저장소 키를 잇는다."""
     keys = " · ".join(config.MERGE_REPOS) or "(없음)"
     return (f"{lead} — 이슈 세션이 뜰 저장소 폴더는 `repo:` 태그가 정한다. "
-            f"--repo <키> 를 줘라. 저장소 키: {keys}")
+            f"--repo <키> 를 줘라(저장소를 안 쓰는 일이면 `--repo {NO_REPO}` — 「{NO_REPO_NAME}」). 저장소 키: {keys}")
 
 
 def resolve_new_repo(conn, *, sid, cli, parent_id, tags):
@@ -776,28 +873,73 @@ class NoLaunchRepo(RuntimeError):
         self.why = why or text
 
 
+class UndecidedRepo(NoLaunchRepo):
+    """이슈의 저장소를 안 정했다(판정이 빈 키 — 「안 정함」, 이슈 #20179 판 2). 사이트 기본으로 떨어지지 않으니 사람이 고를 때까지
+    못 띄운다 — 발사 자리가 이 갈래를 따로 알아본다. `asked` 는 무인 발사 자리(`dispatch.launch_place(kind="auto")`)가 저장소를 묻는
+    결정을 올렸거나 이미 열려 있을 때 그 결정 id 다 — 부르는 쪽은 그때 실패 글·알림을 따로 내지 않는다(카드 알림 하나만 간다)."""
+
+    def __init__(self, text=None, *, asked=None):
+        super().__init__(text or UNDECIDED_TEXT, UNDECIDED)
+        self.asked = asked
+
+
 _REGISTER = "watchdog repo add … 뒤 watchdog repo bind <경로>"
 UNKNOWN = "등록되지 않은 저장소다"
-NO_DEFAULT = "전체 기본 저장소가 없다"
+UNDECIDED = "저장소를 안 정했다"                                   # 짧은 까닭(`NoLaunchRepo.why`)
+UNDECIDED_TEXT = "저장소를 안 정한 이슈다 — 이슈 정보에서 저장소를 고른다"   # 사람에게 보일 사유
+UNDECIDED_NAME = "안 정함"                                       # 빈 키를 부르는 이름
+PICK_FIRST = "저장소를 안 정한 이슈다 — 저장소를 먼저 고른다"          # 사람 앞 띄우기의 거절 글(갈림길 2, 카드 없이)
 
 
-def launch_cwd(conn, issue_id=None, *, executor_id="local", claude_json=None):
-    """세션을 띄울 폴더 — `repo_key_for` 가 고른 저장소의 `launch_path`. 못 풀면 `NoLaunchRepo` 로 거절한다(하위 설계 3 의 6절
-    3·4). 폴백 자리는 없다 — 홈으로 떨어지는 길을 두지 않는다."""
-    return launch_path(conn, repo_key_for(conn, issue_id), executor_id=executor_id, claude_json=claude_json)
+def launch_cwd(conn, issue_id=None, *, repo=None, executor_id="local", claude_json=None):
+    """세션을 띄울 폴더 — 이슈가 있으면 `repo_key_for` 가 고른 저장소, 없으면 부른 쪽이 밝힌 `repo`(없으면 「저장소 없음」의
+    중립 작업 폴더)의 `launch_path`. 이슈 없는 발사는 사이트 기본 저장소로 떨어지지 않는다(이슈 #20179). 이슈와 `repo` 를 함께
+    주면 `ValueError` 다 — 이슈의 저장소는 이슈가 정한다. 못 풀면 `NoLaunchRepo` 로 거절한다(하위 설계 3 의 6절 3·4). 폴백
+    자리는 없다 — 홈으로 떨어지는 길을 두지 않는다."""
+    if issue_id is not None:
+        if repo is not None:
+            raise ValueError("이슈와 저장소를 함께 주지 않는다 — 이슈의 저장소는 이슈가 정한다")
+        key = repo_key_for(conn, issue_id)
+    else:
+        key = repo or NO_REPO
+    return launch_path(conn, key, executor_id=executor_id, claude_json=claude_json)
 
 
-def launch_path(conn, key, *, executor_id="local", claude_json=None):
+def _neutral_path(executor_id, claude_json, make=True):
+    """「저장소 없음」의 자리 — 중립 작업 폴더(`config.NEUTRAL_DIR`). 이 PC 에만 있으니 원격 실행기면 거절하고, 여기서는 폴더 신뢰를
+    잰다. 없는 폴더는 `make` 일 때만 만든다 — 뜰 수 있나만 재는 읽기 길(`make=False`)은 디스크를 바꾸지 않는다(폴더 신뢰는 경로로
+    재니 폴더가 없어도 답이 같다, 이슈 #20332)."""
+    path = config.NEUTRAL_DIR
+    if executor_id != "local":
+        raise NoLaunchRepo(f"저장소 없는 세션은 이 PC 에서만 뜬다 — 실행기 {executor_id} 에는 중립 작업 폴더가 없다",
+                           "중립 폴더는 이 PC 에만 있다")
+    if make:
+        try:
+            os.makedirs(path, exist_ok=True)
+        except OSError as e:
+            raise NoLaunchRepo(f"중립 작업 폴더를 못 만들었다: {path} — {e.strerror or e}", "폴더가 없다") from e
+    if not trusted(path, claude_json):
+        raise NoLaunchRepo(f"중립 작업 폴더의 폴더 신뢰가 없다: {path} — PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
+                           "폴더 신뢰가 없다")
+    return path
+
+
+def launch_path(conn, key, *, executor_id="local", claude_json=None, make=True):
     """저장소 `key` 에서 세션을 띄울 폴더 — 이 실행기에 묶인 글자 그대로다(`~` 는 대상 셸이 확장한다). 등록돼 있고 켜져 있고
     (`enabled=1`) 경로가 묶여 있어야 하고 아니면 `NoLaunchRepo` 다. 실행기가 `local` 이면 그 경로가 지금 있는 디렉터리인지(없는
     자리에서 띄우면 세션이 홈으로 떨어진다, P1 잔여 ②)와 Claude 의 폴더 신뢰가 있는지(없으면 CLI 가 띄우지 못한다)도 잰다.
-    `claude_json` 은 `.claude.json` 자리(없으면 기본 자리)."""
-    repo = get(conn, key) if key else None
+    `claude_json` 은 `.claude.json` 자리(없으면 기본 자리). 「저장소 없음」(`NO_REPO`)은 등록 표를 보지 않고 중립 작업 폴더다.
+    빈 키는 「안 정함」이라 등록 표와 상관없이 `UndecidedRepo` 다(이슈 #20179 판 2). `make=False` 는 뜰 수 있나만 재는 읽기 길이다 —
+    중립 작업 폴더가 없어도 만들지 않는다(`_neutral_path`)."""
+    if key == NO_REPO:
+        return _neutral_path(executor_id, claude_json, make)
+    if not key:
+        raise UndecidedRepo()
+    repo = get(conn, key)
     if repo is None:
-        why = UNKNOWN if key else NO_DEFAULT
-        if key and rows(conn):
-            raise NoLaunchRepo(f"저장소 {key} 가 등록되지 않았다 — {_REGISTER}", why)
-        raise NoLaunchRepo(f"등록된 저장소가 없다 — {_REGISTER}", why)
+        if rows(conn):
+            raise NoLaunchRepo(f"저장소 {key} 가 등록되지 않았다 — {_REGISTER}", UNKNOWN)
+        raise NoLaunchRepo(f"등록된 저장소가 없다 — {_REGISTER}", UNKNOWN)
     if not repo["enabled"]:
         raise NoLaunchRepo(f"저장소 {key} 가 꺼져 있다", "꺼져 있다")
     er = _er(conn, key, executor_id)
@@ -813,13 +955,13 @@ def launch_path(conn, key, *, executor_id="local", claude_json=None):
     return path
 
 
-def launch_cwd_open(issue_id=None, *, executor_id="local"):
+def launch_cwd_open(issue_id=None, *, repo=None, executor_id="local"):
     """`launch_cwd` — 연결이 없는 호출 자리용. DB 를 짧게 열고 닫는다(발사 동안 쥐지 않는다).
     DB 를 못 열거나 읽지 못하면 그것도 `NoLaunchRepo` 다 — 어느 저장소인지 모르는 채 띄우지 않는다."""
     try:
         conn = tracker.connect()
         try:
-            return launch_cwd(conn, issue_id, executor_id=executor_id)
+            return launch_cwd(conn, issue_id, repo=repo, executor_id=executor_id)
         finally:
             conn.close()
     except (sqlite3.Error, OSError) as e:
@@ -829,15 +971,19 @@ def launch_cwd_open(issue_id=None, *, executor_id="local"):
 # ------------------------------------------------------------------ 이슈의 저장소 고르기(이슈 #20028)
 
 PICK_HEAD = "[저장소]"                              # 바꾼 기록 — `[저장소] A → B — <어디서>`
+# 다시 고르기의 서버 규칙(이슈 #20179 판 2 작업 3, 설계 판단 41~43) — 저장소가 아니라 이슈가 막는 까닭이라 글 그대로 보인다.
+MERGE_QUEUED = "머지 요청이 줄에 서 있다 — 머지되거나 빠진 뒤 바꾼다"
+TEAM_ONLY = "팀 이슈는 팀 저장소 안에서만 바꾼다 — 서버 기록은 지우지 못한다"
 
 
 class PickRefused(Exception):
-    """저장소를 못 바꾼다 — 아무것도 안 썼다. `code` 는 HTTP 상태(404 없는 이슈, 400 모르는 키, 409 세션을 못 띄우는 저장소),
-    `name` 은 화면 이름(모르면 키), `why` 는 짧은 까닭."""
+    """저장소를 못 바꾼다 — 아무것도 안 썼다. `code` 는 HTTP 상태(404 없는 이슈, 400 모르는 키, 409 세션을 못 띄우는 저장소나
+    이슈 규칙), `name` 은 화면 이름(모르면 키), `why` 는 짧은 까닭. `rule` 은 저장소가 아니라 이슈의 규칙(`MERGE_QUEUED`·
+    `TEAM_ONLY`)이 막았다는 표지다 — 그때 `why` 는 「<저장소>에서 세션을 못 띄운다」에 끼우지 않고 그대로 보일 글이다."""
 
-    def __init__(self, code, key, name, why):
+    def __init__(self, code, key, name, why, *, rule=False):
         super().__init__(f"{name}: {why}")
-        self.code, self.key, self.name, self.why = code, key, name, why
+        self.code, self.key, self.name, self.why, self.rule = code, key, name, why, rule
 
 
 def names(conn):
@@ -846,23 +992,28 @@ def names(conn):
 
 
 def check_pick(conn, key):
-    """골라도 되는 저장소인가 — 모르는 키이거나 거기서 세션을 못 띄우면 `PickRefused`."""
-    if get(conn, key) is None:
+    """골라도 되는 저장소인가 — 모르는 키이거나 거기서 세션을 못 띄우면 `PickRefused`. 「저장소 없음」(`NO_REPO`)은 등록 행이
+    없어도 모르는 키가 아니다 — 중립 작업 폴더에서 못 띄울 때만 거절한다."""
+    if key != NO_REPO and get(conn, key) is None:
         raise PickRefused(400, key, key, UNKNOWN)
     try:
         launch_path(conn, key)
     except NoLaunchRepo as e:
-        raise PickRefused(409, key, names(conn).get(key, key), e.why) from None
+        raise PickRefused(409, key, NO_REPO_NAME if key == NO_REPO else names(conn).get(key, key), e.why) from None
 
 
 def check_launch(conn, iid):
     """이슈(인박스 조각도)가 지금 풀리는 저장소에서 세션을 띄울 수 있나 — 못 띄우면 `PickRefused`(409). 이슈를 만들거나 올린 **뒤에**
-    거절하면 반쪽이 남으므로 그런 길은 쓰기 앞에서 부른다."""
+    거절하면 반쪽이 남으므로 그런 길은 쓰기 앞에서 부른다. 「안 정함」 이슈는 카드 없이 「저장소를 먼저 고른다」(`PICK_FIRST`, 이슈 규칙의
+    거절이라 글 그대로 보인다 — 갈림길 2)."""
     try:
         launch_cwd(conn, iid)
+    except UndecidedRepo:
+        raise PickRefused(409, "", UNDECIDED_NAME, PICK_FIRST, rule=True) from None
     except NoLaunchRepo as e:
         key = repo_key_for(conn, iid)
-        raise PickRefused(409, key, names(conn).get(key, key) or "기본 저장소", e.why) from None
+        name = NO_REPO_NAME if key == NO_REPO else names(conn).get(key, key) or UNDECIDED_NAME
+        raise PickRefused(409, key, name, e.why) from None
 
 
 def swap_tag(tags, key):
@@ -874,12 +1025,41 @@ def swap_tag(tags, key):
         t for t in parts[:at] + new + parts[at:] if t in new or not t.startswith(REPO_TAG_PREFIX)))
 
 
+def team_pick_keys(conn, iid):
+    """팀 이슈가 골라도 되는 저장소 키 — 등록된 팀 저장소(`repo.team`, 저장소 화면 판정의 `team`) 전부, 등록 순. 꺼졌거나 세션을
+    못 띄우는 것도 든다(그 거절은 `check_pick` 몫이다). 팀 번호 이슈가 아니면(합류 안 한 콘솔도) None — 규칙이 없다. 「저장소
+    없음」·「안 정함」(빈 키)은 어느 쪽이든 들지 않는다. `pick` 의 팀 규칙과 저장소를 묻는 결정 카드의 보기가 함께 쓴다."""
+    if not teamrange.is_team_id(conn, "issue", iid):
+        return None
+    return [r["key"] for r in rows(conn) if r.get("team")]
+
+
+def merge_queued(conn, iid):
+    """이 이슈의 머지 요청이 줄에 서 있나(`tracker.MERGE_OPEN_STATES`) — 서 있으면 저장소를 다시 고르지 못한다."""
+    marks = ",".join("?" * len(tracker.MERGE_OPEN_STATES))
+    return conn.execute(f"SELECT 1 FROM merge_request WHERE issue_id=? AND state IN ({marks}) LIMIT 1",
+                        (iid, *tracker.MERGE_OPEN_STATES)).fetchone() is not None
+
+
+def merge_queued_repo(conn, iid):
+    """줄에 선 머지 요청이 선 줄의 저장소 키 — 요청이 없으면 None. 요청 행의 `repo` 칸 그대로다: 칸이 빈 옛 행은 빈 글을 낸다(그 줄이
+    기본 저장소라는 뜻이지만 여기서 기본 저장소를 읽지 않는다 — 이슈 판정 파일은 기본 저장소를 안 읽는다, `tests/test_no_default_judge.py`).
+    요청이 여럿이면 먼저 선 것. 다시 고르기 화면이 「머지 요청이 X 줄에 있다」를 미리 말할 때 쓴다."""
+    marks = ",".join("?" * len(tracker.MERGE_OPEN_STATES))
+    r = conn.execute(f"SELECT repo FROM merge_request WHERE issue_id=? AND state IN ({marks}) ORDER BY id LIMIT 1",
+                     (iid, *tracker.MERGE_OPEN_STATES)).fetchone()
+    return None if r is None else r[0] or ""
+
+
 def pick(conn, iid, key, *, where, undo=False):
     """이슈의 저장소를 `key` 로 바꾼다(빈 글이면 「안 고름」) → `{"prev": 앞 태그 키(없으면 빈 글), "key", "changed"}`.
 
     `repo:` 태그만 갈아 끼우고 로그 `[저장소] A → B — <where>` 한 줄을 같은 거래로 남긴다. 지금 값과 같으면 아무것도 안 쓴다.
     못 바꾸면 `PickRefused`. `undo` 는 되돌리기다 — 마지막 `[저장소]` 로그가 바꾼 바로 그 앞 값이면 모르는 키나 못 띄우는 저장소라도
-    되돌린다. 커밋하므로 거래 밖에서 부른다."""
+    되돌린다. 다시 고르기의 서버 규칙 둘(이슈 #20179 판 2) — 이 이슈의 머지 요청이 줄에 서 있으면(`merge_queued`) `MERGE_QUEUED`,
+    팀 이슈가 팀 저장소(`team_pick_keys`) 밖으로 가면 `TEAM_ONLY`(둘 다 409) — 은 되돌리기에도 걸리고 저장소 검사보다 먼저다
+    (팀 이슈에 모르는 키는 팀 규칙이 막는다). 산 세션은 막지 않는다 — 고르고, 화면이 「지금 폴더에서 계속 돈다」를
+    말한다. 커밋하므로 거래 밖에서 부른다."""
     team_was, label = tracker.team_was(conn, iid), _pick_label(conn, iid)
     with conn:
         conn.execute("BEGIN IMMEDIATE")             # 태그를 읽고 쓰는 사이에 남의 태그 저장이 끼지 않게
@@ -889,6 +1069,11 @@ def pick(conn, iid, key, *, where, undo=False):
         prev = tag_repo(row["tags"])
         if prev == key:
             return {"prev": prev, "key": key, "changed": False}
+        allowed = team_pick_keys(conn, iid)
+        if merge_queued(conn, iid):
+            raise PickRefused(409, key, label(key), MERGE_QUEUED, rule=True)
+        if allowed is not None and key not in allowed:
+            raise PickRefused(409, key, label(key), TEAM_ONLY, rule=True)
         if key and not (undo and last_pick(conn, iid).startswith(f"{PICK_HEAD} {label(key)} → {label(prev)} — ")):
             check_pick(conn, key)
         tracker.update(conn, iid, commit=False, tags=swap_tag(row["tags"], key))
@@ -913,9 +1098,11 @@ def pick_default(conn, project_key, key):
 
 
 def _pick_label(conn, iid):
-    """`[저장소]` 로그가 키를 부르는 이름 — 빈 키는 「안 고름(풀리는 저장소)」."""
-    named, base = names(conn), unpicked_key(conn, iid)[0]
-    return lambda k: named.get(k, k) if k else f"안 고름({named.get(base, base)})" if base else "안 고름"
+    """`[저장소]` 로그가 키를 부르는 이름 — 빈 키는 「안 고름(풀리는 저장소)」(프로젝트·화면 보내기 기본이 있을 때)이고 그것도
+    없으면 「안 정함」, `NO_REPO` 는 「저장소 없음」. 옛 로그 「안 고름(<전체 기본>)」과는 글이 달라 배포 전에 고른 것의 되돌리기만
+    못 맞춘다(이슈 #20179 판 2 — 받아들였다)."""
+    named, base = {**names(conn), NO_REPO: NO_REPO_NAME}, unpicked_key(conn, iid)[0]
+    return lambda k: named.get(k, k) if k else f"안 고름({named.get(base, base)})" if base else UNDECIDED_NAME
 
 
 def picked_from(conn, iid, prev):
@@ -931,6 +1118,119 @@ def last_pick(conn, iid):
     r = conn.execute("SELECT text FROM issue_log WHERE issue_id=? AND substr(text,1,?)=? ORDER BY id DESC LIMIT 1",
                      (iid, len(PICK_HEAD), PICK_HEAD)).fetchone()
     return r["text"] if r else ""
+
+
+# ------------------------------------------------------------------ 저장소를 묻는 결정(이슈 #20179 판 2 작업 2)
+# 「안 정함」 이슈의 무인 발사는 발사 자리에서 멈추고 이 카드 하나를 올린다. 카드는 제목 글자로 알아보고, 보기 글에 키를 실어 답에서
+# 되읽는다(결정 표에 칸을 더하지 않는다 — 갈림길 3). 답은 재개 머리(`batch.resume_on_decision`)와 발사 자리가 `apply_repo_answer` 로 받는다.
+
+ASK_TITLE = "세션을 띄울 저장소"
+ASK_BG = "이 이슈는 어느 저장소 일인지 안 정해져 사람 없이 띄우지 않았다"
+ASK_NONE = "저장소 없음 — 중립 작업 폴더에서 뜬다"
+ASK_OPT = "{name} — repo:{key} 를 달고 그 저장소에서 뜬다"
+_ASK_KEY_RE = re.compile(r" — repo:(\S+) 를 달고 그 저장소에서 뜬다$")
+ASKED = "저장소를 묻는 결정을 올렸다"
+ASK_LOG = "[발사 자리]"                     # 카드를 올린 기록 머리
+NO_ASK_OPTS = "띄울 수 있는 저장소가 없다"   # 보기가 비어 카드를 올리지 않은 거절의 짧은 까닭
+
+
+def asked_text(iid, seq):
+    """카드를 올린(또는 이미 열린) 무인 발사의 거절 글."""
+    return f"{UNDECIDED} — {ASKED}({iid}.{seq}), 답하면 그 저장소에서 뜬다"
+
+
+def ask_options(conn, iid):
+    """카드 보기 `[(키, 글)]` — 세션을 띄울 수 있는 등록 저장소마다 하나(등록 차례)와 「저장소 없음」(`NO_REPO`, 중립 작업 폴더). 팀
+    이슈면 다시 고르기의 팀 규칙(`team_pick_keys`)이 허락하는 팀 저장소만 두고 「저장소 없음」은 두지 않는다 — 보기마다 `pick` 이 받고
+    그 자리에서 뜬다. 못 띄우는 것(꺼짐·안 묶음·폴더 없음·신뢰 없음)은 빠진다."""
+    allowed, named, out = team_pick_keys(conn, iid), names(conn), []
+    for r in rows(conn):
+        if allowed is not None and r["key"] not in allowed:
+            continue
+        try:
+            launch_path(conn, r["key"])
+        except NoLaunchRepo:
+            continue
+        out.append((r["key"], ASK_OPT.format(name=named.get(r["key"], r["key"]), key=r["key"])))
+    if allowed is None:
+        try:
+            launch_path(conn, NO_REPO, make=False)
+            out.append((NO_REPO, ASK_NONE))
+        except NoLaunchRepo:
+            pass
+    return out
+
+
+def open_ask(conn, iid):
+    """이 이슈에 답을 기다리는 저장소 카드 — 없으면 None(가장 최근 것)."""
+    return conn.execute("SELECT * FROM issue_decision WHERE issue_id=? AND title=? AND state='open' ORDER BY id DESC LIMIT 1",
+                        (iid, ASK_TITLE)).fetchone()
+
+
+def ask_repo(conn, iid):
+    """저장소를 묻는 카드를 올린다 → `(결정 id, seq, 새로 올렸나)`. 이미 열린 카드가 있으면 그것을 돌려주고 아무것도 안 쓴다. 올리면
+    `wait:decision` 표식을 달고(답하면 재개가 띄운다) `[발사 자리]` 기록 한 줄을 남긴다. 권장도 기본값도 없다 — 기본값이 없어 자동 확정되지
+    않는다. 폰 알림은 부르는 쪽(`dispatch.launch_place`) 몫이다. 커밋한다. 띄울 수 있는 보기가 없으면(`ask_options` 가 빈 목록 — 띄울
+    팀 저장소가 없는 팀 이슈 등) 아무것도 안 쓰고 `UndecidedRepo` 가 아닌 보통의 `NoLaunchRepo` 다(발사 자리 거절 갈래가 받는다)."""
+    row = open_ask(conn, iid)
+    if row is not None:
+        return row["id"], row["seq"], False
+    opts = ask_options(conn, iid)
+    if not opts:
+        # 고를 보기가 없으면 카드는 「현 상태 유지」 하나뿐이라 물을 것이 없다(리뷰 Minor 1) — 카드 대신 보통의 발사 자리 거절이다
+        raise NoLaunchRepo(f"{UNDECIDED} — {NO_ASK_OPTS}, 저장소를 묻는 결정을 올리지 않았다", NO_ASK_OPTS)
+    did = tracker.add_decision(conn, iid, title=ASK_TITLE, body=ASK_BG, options=[t for _k, t in opts])
+    seq = tracker.get_decision(conn, did)["seq"]
+    tracker.add_issue_tag(conn, iid, tracker.WAIT_DECISION_TAG)
+    tracker.add_log(conn, iid, f"{ASK_LOG} {UNDECIDED} — 사람 없이 띄우지 않고 {ASKED}({iid}.{seq})")
+    return did, seq, True
+
+
+def answer_key(row):
+    """답한 저장소 카드의 키 — 보기 글에서 되읽는다. 「저장소 없음」 보기는 `NO_REPO`, 「현 상태 유지」·글 답·모르는 글은 None(「안 정함」에
+    둔다 — 다음 무인 발사 때 다시 묻는다)."""
+    opts = tracker.decision_options(row)
+    n = row["answer_opt"]
+    if not n or not 1 <= n <= len(opts):
+        return None
+    text = opts[n - 1]
+    if text == ASK_NONE:
+        return NO_REPO
+    m = _ASK_KEY_RE.search(text)
+    return m.group(1) if m else None
+
+
+def unkeyed_answer(conn, iid):
+    """이 이슈에서 가장 최근에 답한 결정이 저장소 카드이고 그 답이 키로 안 읽히면(「현 상태 유지」·글 답, `answer_key` 가 None) 그 카드
+    행, 아니면 None. 꼬리표가 있으면(그새 골랐다) None 이다. 재개 머리가 이 답으로는 띄우지 않는 데 쓴다 — 띄우면 발사 자리가 같은 카드를
+    곧바로 다시 올린다(리뷰 Important 1). 다른 결정에 나중에 답했으면 그 답이 재개의 방아쇠라 None 이다."""
+    d = conn.execute("SELECT * FROM issue_decision WHERE issue_id=? AND state='answered'"
+                     " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,)).fetchone()
+    if d is None or d["title"] != ASK_TITLE or issue_tag_repo(conn, iid) or answer_key(d) is not None:
+        return None
+    return d
+
+
+def apply_repo_answer(conn, iid):
+    """답이 온 저장소 카드가 있고 그 뒤로 꼬리표가 안 붙었으면 답한 저장소로 고른다 → `pick` 의 값, 할 것이 없으면 None.
+
+    가장 최근에 답한 저장소 카드 하나만 본다. 지금 꼬리표가 있거나 답한 뒤 `[저장소]` 기록이 있으면(이미 받았거나 사람이 따로 골랐다)
+    아무것도 안 한다. 답의 출처는 가리지 않는다 — 꼬리표는 재개가 띄우지 않는 길에서도 붙는다. `pick` 이 거절하면(`PickRefused`)
+    `NoLaunchRepo` 다(부르는 쪽은 그것만 받는다). 바꾸면 커밋하므로 거래 밖에서 부른다."""
+    d = conn.execute("SELECT * FROM issue_decision WHERE issue_id=? AND title=? AND state='answered'"
+                     " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid, ASK_TITLE)).fetchone()
+    if d is None or issue_tag_repo(conn, iid):
+        return None
+    key = answer_key(d)
+    if key is None:
+        return None
+    if conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND substr(text,1,?)=? AND at>=? LIMIT 1",
+                    (iid, len(PICK_HEAD), PICK_HEAD, d["answered_at"] or "")).fetchone():
+        return None
+    try:
+        return pick(conn, iid, key, where=f"결정 {iid}.{d['seq']} 답")
+    except PickRefused as e:
+        raise NoLaunchRepo(f"결정 {iid}.{d['seq']} 답의 저장소({e.name})로 못 바꿨다 — {e.why}", e.why) from None
 
 
 # ------------------------------------------------------------------ 선언 검증(순수)
@@ -975,7 +1275,7 @@ def _tasks(items, where, *, extra=()):
         w = f"{where}[{i}]"
         _keys(t, w, _TASK_KEYS + tuple(extra), ("key", "action"))
         key = t["key"]
-        _type(isinstance(key, str) and bool(KEY_RE.match(key)), f"{w}.key", "키 형식 문자열")
+        _type(isinstance(key, str) and bool(KEY_RE.fullmatch(key)), f"{w}.key", "키 형식 문자열")
         if key in seen:
             raise _Bad(f"키 중복: {where} 의 {key}")
         seen.add(key)
@@ -1035,8 +1335,58 @@ def _tasks(items, where, *, extra=()):
                 raise _Bad(f"형식 오류: {w}.detach 와 lock = true 는 함께 쓰지 않는다")
 
 
+_PCRUN_HERE_LOCK_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")                        # 「여기서 돈다」 잠금 파일 이름(`here-<이름>.lock`)
+_PCRUN_KIND_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")             # `pcs.KIND_RE` 와 같은 식(repos 는 pcs 를 import 하지 않는다)
+_PCRUN_NEED_RE = re.compile(r"(?:python|node|playwright|java)>=[0-9]+\.[0-9]+|[A-Za-z0-9_.-]{1,64}")
+_PCRUN_SYNC_RE = re.compile(r"[a-z0-9_]{1,32}")
+_PCRUN_ENVKEY_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
+_PCRUN_ENVVAL_RE = re.compile(r"(sync|site):([a-z0-9_]{1,32})")
+
+
+def _pcrun(pc):
+    """`[pcrun.kinds.<종류>]` — 무거운 일을 PC 로 보낼 때 종류마다 명령·메모리·필요한 것·맞출 것·환경(이슈 #20228 판 3)."""
+    _keys(pc, "pcrun", ("kinds",), ("kinds",))
+    ks = pc["kinds"]
+    _type(isinstance(ks, dict) and bool(ks), "pcrun.kinds", "비지 않은 표")
+    for name, k in ks.items():
+        _type(bool(_PCRUN_KIND_RE.fullmatch(name)), "pcrun.kinds", "[a-z0-9][a-z0-9-]{0,31} 꼴 종류 이름의 표")
+        w = f"pcrun.kinds.{name}"
+        _keys(k, w, ("cmd", "mem_mb", "needs", "sync", "env", "results", "tower", "here_lock", "usage"),
+              ("cmd", "mem_mb"))
+        c = k["cmd"]
+        _type(_str_list(c, nonempty=True) and not c[0].startswith("/") and ".." not in c[0].split("/"),
+              f"{w}.cmd", "비지 않은 문자열 목록(첫 칸은 절대경로·.. 없는 저장소 상대 경로)")
+        _type(_is_int(k["mem_mb"]) and 256 <= k["mem_mb"] <= 65536, f"{w}.mem_mb", "256~65536 정수")
+        if "needs" in k:
+            _type(_str_list(k["needs"]) and all(_PCRUN_NEED_RE.fullmatch(x) for x in k["needs"]),
+                  f"{w}.needs", "python·node·playwright·java>=M.N 이나 [A-Za-z0-9_.-]{1,64} 꼴 문자열 목록")
+        if "results" in k:
+            _type(isinstance(k["results"], bool), f"{w}.results", "참·거짓")
+        if "tower" in k:
+            _type(isinstance(k["tower"], bool), f"{w}.tower", "참·거짓")
+        if "here_lock" in k:
+            _type(isinstance(k["here_lock"], str) and bool(_PCRUN_HERE_LOCK_RE.fullmatch(k["here_lock"])),
+                  f"{w}.here_lock", "[A-Za-z0-9_-]{1,32} 꼴 문자열")
+        if "usage" in k:
+            _type(isinstance(k["usage"], str) and 0 < len(k["usage"]) <= 300 and "\n" not in k["usage"],
+                  f"{w}.usage", "한 줄 문자열(1~300자) — 발사문에 `pc-run <종류> --out <자리> -- ` 뒤로 실리는 쓰는 법")
+        if "sync" in k:
+            _type(_str_list(k["sync"]) and all(_PCRUN_SYNC_RE.fullmatch(x) for x in k["sync"]),
+                  f"{w}.sync", "[a-z0-9_]{1,32} 꼴 문자열 목록")
+        if "env" in k:
+            e = k["env"]
+            _type(isinstance(e, dict) and all(_PCRUN_ENVKEY_RE.fullmatch(a) and isinstance(v, str)
+                                              and _PCRUN_ENVVAL_RE.fullmatch(v) for a, v in e.items()),
+                  f"{w}.env", "{대문자 이름 = \"sync:<이름>\" 또는 \"site:<이름>\"} 표")
+            for a, v in e.items():
+                kind, _, ref = v.partition(":")
+                if kind == "sync" and ref not in k.get("sync", []):
+                    raise _Bad(f"형식 오류: {w}.env 의 {a} 는 이 종류의 sync 에 없는 {ref} 를 가리킨다")
+
+
 def _check(m, base):
-    _keys(m, "", ("schema", "repo", "gate", "merge", "sync", "submit", "push", "deploy", "code", "jobs", "on"),
+    _keys(m, "", ("schema", "repo", "gate", "merge", "sync", "submit", "push", "deploy", "code", "jobs", "on", "pcrun",
+                  "proof"),
           ("schema", "repo", "gate"))
     _type(_is_int(m["schema"]) and m["schema"] == 1, "schema", "1")
 
@@ -1048,7 +1398,8 @@ def _check(m, base):
         raise _Bad(f"base 불일치: 선언 {m['repo']['base']} ≠ 등록 {base}")
 
     g = m["gate"]
-    _keys(g, "gate", ("cmd", "cwd", "marks", "slots", "remote", "timeout", "ledger", "skip_check"), ("cmd",))
+    _keys(g, "gate", ("cmd", "cwd", "marks", "slots", "remote", "timeout", "ledger", "skip_check", "all", "rerun", "quick",
+                      "all_kind"), ("cmd",))
     _type(_str_list(g["cmd"], nonempty=True), "gate.cmd", "비지 않은 문자열 목록")
     if "cwd" in g:
         _type(isinstance(g["cwd"], str), "gate.cwd", "문자열")
@@ -1083,6 +1434,38 @@ def _check(m, base):
         _type(_str_list(sc["marks"], nonempty=True), "gate.skip_check.marks", "비지 않은 문자열 목록")
         if "timeout" in sc:
             _type(_is_int(sc["timeout"]) and sc["timeout"] > 0, "gate.skip_check.timeout", "양의 정수")
+    for k in ("all", "rerun"):
+        # `all` 은 앞 시험이 져도 끝까지 도는 전체 시험, `rerun` 은 진 시험만 다시 도는 명령이다(이슈 #20121)
+        if k in g:
+            _type(_str_list(g[k], nonempty=True), f"gate.{k}", "비지 않은 문자열 목록")
+    if "quick" in g:
+        # 머지마다 전체 시험 대신 도는 짧은 점검과, 전체 시험을 먼저 받을 요청을 고르는 두 칸(이슈 #20121,
+        # `merge_worker._gate_quick`). 빨강이면 `rerun` 으로 기준 브랜치와 견주고 `all` 로 끝까지 도니 둘 다 있어야 한다.
+        q = g["quick"]
+        cells = ("cmd", "marks", "timeout", "full_paths", "full_grep")
+        _keys(q, "gate.quick", cells, cells)
+        _type(_str_list(q["cmd"], nonempty=True), "gate.quick.cmd", "비지 않은 문자열 목록")
+        _type(_str_list(q["marks"], nonempty=True), "gate.quick.marks", "비지 않은 문자열 목록")
+        _type(_is_int(q["timeout"]) and q["timeout"] > 0, "gate.quick.timeout", "양의 정수")
+        fp = q["full_paths"]
+        _type(_str_list(fp, nonempty=True) and all(x.strip() for x in fp), "gate.quick.full_paths",
+              "빈 글 없는 비지 않은 문자열 목록")
+        _type(isinstance(q["full_grep"], str) and bool(q["full_grep"]), "gate.quick.full_grep", "비지 않은 문자열")
+        for k in ("all", "rerun"):
+            if k not in g:
+                raise _Bad(f"필수 키 없음: gate.{k}(gate.quick 이 쓴다)")
+        # `remote` 는 함께 쓴다(이슈 #20228 판 3) — 짧은 점검이 로컬이든 PC 든 같은 `[gate.quick]` 이다.
+        for k in ("skip_check", "ledger"):
+            if g.get(k):
+                raise _Bad(f"형식 오류: gate.quick 은 gate.{k} 와 함께 쓰지 않는다")
+    if "pcrun" in m:
+        _pcrun(m["pcrun"])
+    if "all_kind" in g:
+        # main 점검의 전체 시험(`all`)을 보낼 pc-run 종류 이름(이슈 #20228 판 4, `maincheck._pcrun_argv`). 머지 게이트의
+        # 전체 시험은 이 칸이 아니라 `[gate.remote]` 가 PC 로 보낸다.
+        ak = g["all_kind"]
+        _type(isinstance(ak, str) and "all" in g and ak in m.get("pcrun", {}).get("kinds", {}), "gate.all_kind",
+              "gate.all 과 함께 쓰는, pcrun.kinds 에 선언한 종류 이름")
 
     if "merge" in m:
         # 이 경로를 바꾸는 브랜치는 머지하지 않고 보류한다(이슈 #20114, `merge_worker.hold_paths_reason`). git glob 꼴이고
@@ -1137,6 +1520,14 @@ def _check(m, base):
             _type(isinstance(d["cwd"], str), "deploy.cwd", "문자열")
         if "timeout" in d:
             _type(_is_int(d["timeout"]) and d["timeout"] > 0, "deploy.timeout", "양의 정수")
+
+    if "proof" in m:
+        # 결과 리포트 증거 도구가 읽는 절(이슈 #20292) — 화면 항목이 잴 폭(데스크톱·폰). 읽는 곳은
+        # `diff-report/proof.py` `repo_widths` 이고 머지 큐는 읽지 않는다. 거기도 같은 꼴만 받는다.
+        _keys(m["proof"], "proof", ("widths",), ("widths",))
+        w = m["proof"]["widths"]
+        _type(isinstance(w, list) and bool(w) and all(_is_int(x) and x > 0 for x in w), "proof.widths",
+              "비지 않은 양의 정수 목록")
 
     if "code" in m:
         _keys(m["code"], "code", ("snapshot_exclude",))
@@ -1429,7 +1820,7 @@ def _overrides_remote(overrides):
 
 def spec_of(repo_row, er_row, overrides):
     """등록 행 + 실행기 행(선언 사본) + 덮기 → 지금 명세 사전 모양(`label`·`path`·`github`·`base`·
-    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
+    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`gate_all`·`gate_rerun`·`quick`(선언에 있을 때만, 이슈 #20121)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
     `code`·`jobs`·`on` 은 명세에 넣지 않는다(P1 은 검증만)."""
     repo_row = dict(repo_row)
     er_row = dict(er_row) if er_row else None
@@ -1473,6 +1864,20 @@ def spec_of(repo_row, er_row, overrides):
         sc = g["skip_check"]
         spec["skip_check"] = {"cmd": list(sc["cmd"]), "cwd": sc.get("cwd", ""), "marks": tuple(sc["marks"]),
                               "timeout": sc.get("timeout", SKIP_CHECK_TIMEOUT_DEFAULT)}
+    for k in ("all", "rerun"):
+        if k in g:
+            spec[f"gate_{k}"] = list(g[k])
+    if "quick" in g:
+        q = g["quick"]
+        spec["quick"] = {"cmd": list(q["cmd"]), "marks": tuple(q["marks"]), "timeout": q["timeout"],
+                         "full_paths": tuple(q["full_paths"]), "full_grep": q["full_grep"]}
+    if "pcrun" in m:
+        spec["pcrun"] = {"kinds": {n: {"cmd": list(k["cmd"]), "mem_mb": k["mem_mb"], "needs": tuple(k.get("needs", ())),
+                                       "sync": tuple(k.get("sync", ())), "env": dict(k.get("env", {})),
+                                       "results": bool(k.get("results", False)),
+                                       "tower": bool(k.get("tower", True)), "here_lock": k.get("here_lock", ""),
+                                       "usage": k.get("usage", "")}
+                                   for n, k in m["pcrun"]["kinds"].items()}}
     if m.get("merge", {}).get("hold_paths"):
         spec["hold_paths"] = tuple(m["merge"]["hold_paths"])
     if "sync" in m:

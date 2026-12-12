@@ -164,6 +164,12 @@ def pending(dst=None):
     return bool(dst) and os.path.exists(os.path.join(dst, PENDING))
 
 
+def bad_copy(dst=None):
+    """안 뜬 사본(`<배포 자리>.bad`)이 있나 — 배포 명령이 되돌릴 때 비켜 놓고(되돌리기가 져도 남는다) 다음 배포가 파일을 옮기기 전에 지운다."""
+    dst = deploy_dir() if dst is None else dst
+    return bool(dst) and os.path.isdir(dst + ".bad")
+
+
 def _naive_local(stamp):
     """`2026-12-05T18:44:02+09:00` → 로컬 naive `2026-12-05T18:44:02`. 못 읽으면 ""."""
     try:

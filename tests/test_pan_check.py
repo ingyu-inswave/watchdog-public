@@ -561,8 +561,8 @@ def _archive(conn, iid, until):
     conn.commit()
 
 
-@pytest.mark.parametrize("until, shown", [(_day(1), False), (_day(0), True), (_day(-3), True)])
-def test_archived_issue_is_left_out_until_its_day(conn, until, shown):
+@pytest.mark.parametrize("delta, shown", [(1, False), (0, True), (-3, True)])      # 날짜는 시험이 돌 때 센다(#20138)
+def test_archived_issue_is_left_out_until_its_day(conn, delta, shown):
     """보관 중(`archived_until > 오늘`)인 이슈는 어느 항목에도 안 오른다 — 그 날짜 당일부터는 다시 오른다
     (`tracker.archive_visible` 과 같은 경계). 열린 이슈 a, 로그 창 f(닫힌 이슈도 센다), 자식 질의 j, 닫힌 이슈 g 넷으로 잰다."""
     stalled = _issue(conn, _ledger(), session=True)
@@ -574,7 +574,7 @@ def test_archived_issue_is_left_out_until_its_day(conn, until, shown):
     tracker.update(conn, orphan_parent, state="done")
     closed_left = _issue(conn, _ledger("상태: 진행"), state="done")       # 닫힌 이슈 쪽 질의(g)
     for iid in (stalled, backstop, orphan, closed_left):
-        _archive(conn, iid, until)
+        _archive(conn, iid, _day(delta))
     found = _check(conn)
     assert (_ids(found, "a"), _ids(found, "f"), _ids(found, "j"), _ids(found, "g")) == \
         (([stalled], [backstop], [orphan], [closed_left]) if shown else ([], [], [], []))

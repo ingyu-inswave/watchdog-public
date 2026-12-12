@@ -3,55 +3,112 @@
    화면이면 어디나 따라온다. HTML 에는 숫자가 없고, 화면 머리에 그려진 수도 읽지 않는다 — 늘 서버(`GET /menu-counts`)가 센 값이다.
      1. 실릴 때 `localStorage` 의 마지막 답(60초 안)을 첫 그림 전에 그리고 바로 묻는다. 이때 하단 탭은 아직 문서에 없어, 들어오는 때 그린다.
      2. 묻는 때 — 실릴 때, 뒤로가기로 되살아날 때, 보이거나 포커스를 받을 때, 이 창에서 답이 저장된 때(`ask(true)` — fresh.js 의 pendDone 과
-        sessionchat.js 의 질문 카드), 보이는 동안 5초마다(포커스가 없으면 30초). 가려진 창은 묻지 않는다.
+        sessionchat.js 의 질문 카드), 보이는 동안 5초마다(포커스가 없으면 30초). 가려진 창은 묻지 않는다. 물을 때마다 `window` 에
+        `wd:ask` 사건을 낸다 — 조수 단추(web/secretary.js)가 같은 때 묻는다.
      3. 답에 없는 칸은 지금 그린 것을 두고, `null` 은 「?」, 0 은 아무것도 없다. 묻기가 60초 이어 실패하면 모두 「?」다.
-     4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가 대신 말한다(결정 8). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
+     3-1. 답의 `b`({경로: 문제 수})는 센 건수 가운데 고장이 든 칸의 표지다(이슈 #20145 판 3, 8.2 끝 줄). 수 앞에 빨간 경고가 서고 읽는 글에
+        「 · 문제 n」이 붙는다. 수는 그대로다. 0 이거나 `b` 가 없으면(옛 저장값) 지금 꼴 그대로, 못 센 칸(「?」)에는 안 단다.
+     3-2. 답의 `s`(이 기기가 기억한 보는 저장소의 범위 키, 이슈 #20179 판 4)가 있으면 칸의 수는 `by[경로][s]`(없으면 0), 문제 수는
+        `bby[경로][s]` 다. 숫자는 주소의 잠시 보기(`?repo=`)를 따르지 않는다(판단 47). 「다른 저장소 n」은 `pure.other` 다.
+     3-3. 보는 저장소를 고른 동안(작업 7, 판단 9·78·80·83) — 레일 고르개 아래 「다른 저장소 n」 줄과 다른 범위의 빨간 「<이름> 문제 n」·
+        「<이름> 줄 정지」 줄(`[data-scope-others]`), 접힌 레일 고르개의 작은 배지와 빨간 테(`.dscope`), 폰 「다른」 칩(`.topother`), 메뉴 시트의
+        「보는 저장소」 줄 끝 「· 다른 n」(`[data-scope-otxt]`)을 같은 값으로 그린다. 이름은 답의 `nm`(범위 키 → 이름)이다. 모두 누르면 고르개다.
+     3-4. 서브탭 「기술지원」(`/field`, 이슈 #20243 판단 5)도 같은 칸 하나다 — 레일·시트·서브탭 줄의 그 칩에 선다. 작업 수와 겹치지 않아 대신
+        말하는 합에 그대로 더한다.
+     4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가, 「메뉴」 칸이 없는 기본 메뉴는 「작업」 탭이 대신 말한다(결정 8, 이슈 #20141). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
    숨은 글까지 `.mcnt` 안에 두어 keys.js `keyName` 과 sheet.js `labelOf` 의 이름에 개수가 섞이지 않는다. 움직임도 `aria-live` 도 없다(결정 17).
    DOM 없는 판정은 `pure` 에 모았다(tests/test_menucnt_js.py 가 node 로 잰다). */
 (function(){
   if(window.wdMenuCnt)return;
-  var ISSUES=/*app*/'/issues',WORD={};
-  WORD[ISSUES]='내 차례';WORD[/*app*/'/decisions']='답할 결정';WORD[/*app*/'/merge']='손댈 것';
+  var ISSUES=/*app*/'/issues',FIELD=/*app*/'/field',DECS=/*app*/'/decisions',WORD={};
+  WORD[ISSUES]='내 차례';WORD[DECS]='답할 결정';WORD[/*app*/'/merge']='손댈 것';
+  WORD[FIELD]='손댈 창';      /* 서브탭 「기술지원」(이슈 #20243 판단 5) — 답이 왔거나 탈 난 기술지원 창. 이슈 칸 셈이 함께 낸다 */
   var ASK_MS=5000,AWAY_MS=30000,STALE_MS=60000,LIMIT_MS=10000;
   var UNK='개수를 못 셌다';
 
-  /* ── 순수 판정. 든 값 held = {at 서버 시각, n {경로: 수|null}, t 받은 때(이 기기 시각)} ── */
+  /* ── 순수 판정. 든 값 held = {at 서버 시각, n {경로: 수|null}, t 받은 때(이 기기 시각)[, b, by, bby, s, halt]} ──
+     판 4 작업 3(이슈 #20179)의 칸 — by {경로: {범위 키: 수}|null}, bby {경로: {범위 키: 문제 수}}, s 기기가 기억한 범위 키(전체면 없다 —
+     「안 정함」은 빈 글이라 typeof 로 가른다), halt 지금 선 머지 줄 키. 배지는 s 가 있으면 by[경로][s] 다 */
   function within(now,t){return typeof t==='number'&&now-t>=0&&now-t<STALE_MS;}
-  /* 답 글 → {at, n} 또는 null(실패). 로그인 화면 같은 HTML 도 여기서 실패가 된다. 모양이 틀린 칸은 빠진 칸으로 친다 */
+  /* {범위 키: min 이상의 정수} 만 남긴 사본 — 객체가 아니면 null, min 이 1 이상인데 하나도 없으면 null */
+  function cnt(m,min){
+    var o={},k,has=false;
+    if(!m||typeof m!=='object'||Array.isArray(m))return null;
+    for(k in m)if(Object.prototype.hasOwnProperty.call(m,k)&&typeof m[k]==='number'&&m[k]>=min&&m[k]%1===0){o[k]=m[k];has=true;}
+    return has||!min?o:null;
+  }
+  function obj(m){return !!m&&typeof m==='object'&&!Array.isArray(m);}
+  /* 답 글 → {at, n[, b, by, bby, s, halt]} 또는 null(실패). 로그인 화면 같은 HTML 도 여기서 실패가 된다. 모양이 틀린 칸은 빠진 칸으로 친다.
+     `b` 는 1 이상의 정수만 받고, 하나도 없으면 키째 뺀다(옛 저장값과 같은 꼴). 판 4 칸도 없거나 틀리면 키째 빠진다 — `s` 가 null(전체)이면 없다 */
   function parse(text){
-    var j=null,n={},k;
+    var j=null,n={},b={},by={},bby={},k,has=false,hasBy=false,hasBby=false,o,m;
     try{j=JSON.parse(text);}catch(e){return null;}
     if(!j||typeof j.at!=='number'||!j.n||typeof j.n!=='object')return null;
     for(k in WORD)if(j.n[k]===null||(typeof j.n[k]==='number'&&j.n[k]>=0))n[k]=j.n[k];
-    return {at:j.at,n:n};
+    if(j.b&&typeof j.b==='object')for(k in WORD)if(typeof j.b[k]==='number'&&j.b[k]>=1&&j.b[k]%1===0){b[k]=j.b[k];has=true;}
+    if(obj(j.by))for(k in WORD){
+      if(j.by[k]===null){by[k]=null;hasBy=true;}
+      else if((m=cnt(j.by[k],0))){by[k]=m;hasBy=true;}
+    }
+    if(obj(j.bby))for(k in WORD)if((m=cnt(j.bby[k],1))){bby[k]=m;hasBby=true;}
+    o={at:j.at,n:n};
+    if(has)o.b=b;
+    if(hasBy)o.by=by;
+    if(hasBby)o.bby=bby;
+    if(typeof j.s==='string')o.s=j.s;
+    if(Array.isArray(j.halt))o.halt=j.halt.filter(function(x){return typeof x==='string';});
+    if(obj(j.nm)){m={};for(k in j.nm)if(Object.prototype.hasOwnProperty.call(j.nm,k)&&typeof j.nm[k]==='string')m[k]=j.nm[k];o.nm=m;}
+    return o;
   }
   /* 저장해 둔 답 — 60초 안의 것만 */
   function saved(raw,now){
     var h=parse(raw),j;
     if(!h)return null;
     j=JSON.parse(raw);
-    return within(now,j.t)?{at:h.at,n:h.n,t:j.t}:null;
+    if(!within(now,j.t))return null;
+    h.t=j.t;
+    return h;
   }
   /* 엇갈린 두 답은 서버 시각이 늦은 쪽이 이긴다. 든 값을 받은 지 60초가 넘었으면 새 답이 이긴다(서버 시계가 뒤로 간 때 붙들리지 않게).
-     새 답에 없는 칸은 든 값을 둔다 */
+     새 답에 없는 칸은 든 값을 둔다. 문제 수와 범위별 수는 그 칸의 수를 따라 간다 — 새 답이 수를 주면 그 답의 `b`·`by`·`bby` 가(없으면
+     없음), 안 주면 든 것이. `halt` 는 새 답에 있으면 새 답, 없으면(머지 칸을 못 셌다) 든 것이다. `s` 는 늘 새 답의 것이다 — 서버가 답마다
+     싣고 전체면 null(parse 가 뺀다)이라, 든 값을 두면 전체로 바꾼 창이 옛 범위를 그린다 */
   function merge(held,got,now){
-    var n={},k;
+    var n={},b={},by={},bby={},k,has=false,hasBy=false,hasBby=false,o,src;
     if(held&&held.at>got.at&&within(now,held.t))return held;
     for(k in WORD){
-      if(got.n[k]!==undefined)n[k]=got.n[k];
-      else if(held&&held.n[k]!==undefined)n[k]=held.n[k];
+      src=got.n[k]!==undefined?got:held&&held.n[k]!==undefined?held:null;
+      if(!src)continue;
+      n[k]=src.n[k];
+      if(src.b&&src.b[k]){b[k]=src.b[k];has=true;}
+      if(src.by&&src.by[k]!==undefined){by[k]=src.by[k];hasBy=true;}
+      if(src.bby&&src.bby[k]){bby[k]=src.bby[k];hasBby=true;}
     }
-    return {at:got.at,n:n,t:now};
+    o={at:got.at,n:n,t:now};
+    if(has)o.b=b;
+    if(hasBy)o.by=by;
+    if(hasBby)o.bby=bby;
+    if(typeof got.s==='string')o.s=got.s;
+    if(got.halt)o.halt=got.halt;else if(held&&held.halt)o.halt=held.halt;
+    if(got.nm||held&&held.nm)o.nm=got.nm||held.nm;
+    return o;
+  }
+  /* 든 값에서 그 칸의 수 — 기억한 범위가 있으면 그 범위 몫(없으면 0), 없으면 전체. 못 셈(null)·모름(undefined)은 그대로 */
+  function pick(held,path){
+    var v=held.n[path],m;
+    if(typeof v!=='number'||typeof held.s!=='string')return v;
+    m=held.by&&held.by[path];
+    return obj(m)?(m[held.s]||0):undefined;     /* 범위 몫을 모른다 — 전체 수를 범위 몫으로 그리지 않고 그린 것을 둔다 */
   }
   /* 칸에 그릴 값 — 수, null(「?」), undefined(아직 모른다: 그린 것을 둔다). lost 는 묻기가 이어 실패한 길이(첫 실패에서 마지막 실패까지 ms,
      실패 중이 아니면 null). 지금 시각으로 재지 않는다 — 가려졌다 돌아온 창이 묻기도 전에 「?」를 그린다 */
   function shown(held,lost,path){
-    var v=held?held.n[path]:undefined;
+    var v=held?pick(held,path):undefined;
     if(lost!=null&&(v===undefined||lost>=STALE_MS))return null;
     return v;
   }
-  /* 안 보이는 칸들을 대신 말하는 값(결정 8) — 못 센 칸이 있으면 「?」, 이슈가 안에 있으면 이슈 수, 없으면 합. 아직 모르는 칸이 있으면
-     모자란 합을 그리지 않는다 */
+  /* 안 보이는 칸들을 대신 말하는 값(결정 8) — 세 칸은 같은 일을 겹쳐 세지 않아(이슈 #20141) 그대로 더한다. 못 센 칸이 있으면 「?」, 아직
+     모르는 칸이 있으면 모자란 합을 그리지 않는다 */
   function speak(paths,val){
     var sum=0,i,v,wait=false;
     for(i=0;i<paths.length;i++){
@@ -59,15 +116,64 @@
       if(v===null)return null;
       if(v===undefined)wait=true;else sum+=v;
     }
-    if(paths.indexOf(ISSUES)>=0)return val(ISSUES);
     return wait?undefined:sum;
   }
-  /* 칸 글 — {t 보이는 글, say 읽는 글, cls}, 0 이면 null */
-  function label(v,word){
+  /* 칸 글 — {t 보이는 글, say 읽는 글, cls[, bad]}, 0 이면 null. bad 는 센 것 가운데 문제 수(1 이상)이고 못 센 칸(「?」)에는 안 단다 */
+  function label(v,word,bad){
     if(v===0)return null;
     if(v===null)return {t:'?',say:UNK,cls:'mcnt unk'};
-    var t=v>99?'99+':String(v);
-    return {t:t,say:(word?word+' ':'')+v+'건',cls:'mcnt'+(t.length>1?' w'+t.length:'')};
+    var t=v>99?'99+':String(v),o;
+    o={t:t,say:(word?word+' ':'')+v+'건',cls:'mcnt'+(t.length>1?' w'+t.length:'')};
+    if(bad>0){o.say+=' · 문제 '+bad;o.cls+=' bad';o.bad=bad;}
+    return o;
+  }
+  /* 여러 칸을 대신 말하는 자리의 문제 수 — 든 칸 가운데 문제가 하나라도 있으면 그 합(8.2 끝 줄), 없으면 0 */
+  function speakBad(paths,badOf){
+    var sum=0,i;
+    for(i=0;i<paths.length;i++)sum+=badOf(paths[i])||0;
+    return sum;
+  }
+  /* 그 칸의 문제 수 — 기억한 범위가 있으면 `bby[경로][s]`, 없으면 `b[경로]`. 없으면 0 */
+  function badOf(held,path){
+    var m;
+    if(!held)return 0;
+    if(typeof held.s==='string'){m=held.bby&&held.bby[path];return m&&m[held.s]>0?m[held.s]:0;}
+    return held.b&&held.b[path]>0?held.b[path]:0;
+  }
+  /* 「다른 저장소 n」(판단 64) — 이슈·결정 두 칸의 `n - by[경로][s]` 합(이슈 칸은 이미 결정 묶 행을 뺀 수다). 전체면 0, 못 센 칸이 있으면
+     null, 아직 모르는 칸이 있으면 undefined */
+  function other(held){
+    var sum=0,ps=[ISSUES,DECS],i,v,m;
+    if(!held)return undefined;
+    if(typeof held.s!=='string')return 0;
+    for(i=0;i<ps.length;i++){
+      v=held.n[ps[i]];
+      if(v===null)return null;
+      if(v===undefined)return undefined;
+      m=held.by&&held.by[ps[i]];
+      if(!obj(m))return undefined;
+      sum+=v-(m[held.s]||0);
+    }
+    return sum;
+  }
+  /* 다른 범위의 급한 것(판단 80) — 이슈 칸의 문제(`bby`)와 선 머지 줄(`halt`) 가운데 기억한 범위 밖의 것, 글 목록. 이름은 `nm`, 차례는
+     `nm` 의 차례(서버가 등록 차례로 싣는다) — 문제 먼저, 줄 정지 뒤(표시줄 첫 칸 `statusbar._scope_val` 과 같다). 전체면 빈 목록 */
+  function reds(held){
+    var out=[],nm=held&&held.nm||{},order=Object.keys(nm),k,m,i;
+    if(!held||typeof held.s!=='string')return out;
+    m=held.bby&&held.bby[ISSUES]||{};
+    var ks=Object.keys(m).filter(function(x){return x!==held.s;});
+    ks.sort(function(a,b){var x=order.indexOf(a),y=order.indexOf(b);return (x<0?1e9:x)-(y<0?1e9:y);});
+    for(i=0;i<ks.length;i++)out.push((nm[ks[i]]||ks[i])+' 문제 '+m[ks[i]]);
+    for(i=0;i<(held.halt||[]).length;i++){k=held.halt[i];if(k!==held.s)out.push((nm[k]||k)+' 줄 정지');}
+    return out;
+  }
+  /* 「다른 저장소」 자리의 값 — {n 수|null(못 셈)|undefined(아직), red 글 목록}. 전체면 null(그리지 않는다). 묻기가 60초 넘게 실패하면 「?」 */
+  function others(held,lost){
+    if(!held||typeof held.s!=='string')return null;
+    var n=other(held);
+    if(lost!=null&&(n===undefined||lost>=STALE_MS))n=null;
+    return {n:n,red:reds(held)};
   }
   /* 다음 물음까지의 간격 — 가려졌으면 -1(묻지 않는다) */
   function gap(visible,focus){return !visible?-1:focus?ASK_MS:AWAY_MS;}
@@ -86,15 +192,17 @@
   function load(){var raw=null;try{raw=localStorage.getItem(key());}catch(e){}return raw?saved(raw,Date.now()):null;}
   function newer(){var s=load();if(s&&(!held||s.at>held.at))held=s;}      /* 다른 창이 받은 더 늦은 답 */
   function val(p){return shown(held,lost,p);}
+  /* 칸의 문제 수 — 못 센 칸(「?」)과 0 에는 안 센다. 옛 저장값에는 b 가 없다. 기억한 범위가 있으면 그 범위 몫이다 */
+  function bad(p){var v=val(p);return typeof v==='number'&&v>0?badOf(held,p):0;}
 
   /* ── 그리기 ── */
   function has(el,c){return !!(el.classList&&el.classList.contains(c));}
   function each(list,f){Array.prototype.forEach.call(list||[],f);}
-  function put(el,v,word){
+  function put(el,v,word,nbad){
     var old=null,m=null,o;
     if(v===undefined)return;
     each(el.children,function(c){if(has(c,'mcnt'))old=c;});
-    o=label(v,word);
+    o=label(v,word,nbad);
     if(old&&o&&old.getAttribute('data-say')===o.say)return;
     if(o){
       m=document.createElement('span');m.className=o.cls;m.setAttribute('data-say',o.say);
@@ -102,6 +210,12 @@
       a.setAttribute('aria-hidden','true');a.textContent=o.t;
       b.className='srlive';b.textContent=' '+o.say;
       m.appendChild(a);m.appendChild(b);
+      /* 문제 표지 — 열린 글자(msr)로 `warning` 채움. 뒤에 붙이고 보이는 자리는 CSS order 가 앞으로 옮긴다(`.mcnt` 의 첫째 자식이 수다) */
+      if(o.bad){
+        var w=document.createElement('i');
+        w.className='msr msr--fill';w.setAttribute('aria-hidden','true');w.textContent='warning';
+        m.appendChild(w);
+      }
     }
     if(old)el.removeChild(old);
     if(m)el.appendChild(m);
@@ -109,30 +223,77 @@
   function link(a){return pathOf(a.getAttribute('href'),base());}
   function paint(){
     var nav=document.querySelector('body > nav:not(.faces)'),dr=document.querySelector('aside.drawer');
-    var tabs={},all=[],fold=[],menu=null,tools=null;
+    var tabs={},all=[],fold=[],menu=null,tools=null,p;
     each(nav&&nav.children,function(el){
       if(has(el,'nmenu')){menu=el;return;}
       var p=link(el);
-      if(p){tabs[p]=1;put(el,val(p),WORD[p]);}
+      if(p)tabs[p]=el;
     });
     each(dr&&dr.children,function(el){
       if(has(el,'dtools')){tools=el;return;}
       var p=has(el,'ditem')?link(el):'';
       if(!p)return;
-      all.push(p);put(el,val(p),WORD[p]);
+      all.push(p);put(el,val(p),WORD[p],bad(p));
       if(has(el,'tfold')&&!has(el,'on'))fold.push(p);      /* 켜진 화면 줄은 닫혀도 남는다(team.css) */
     });
-    if(tools)put(tools,speak(fold,val),'');
-    if(menu)put(menu,speak(all.filter(function(p){return !tabs[p];}),val),'');
-    /* 폰 시트의 화면 칸 — 「최근」 칩과 대화 줄에는 달지 않는다 */
-    each(document.querySelectorAll('.sheet a.sgi, .sheet a.sli'),function(el){
-      var p=link(el);if(p)put(el,val(p),WORD[p]);
+    if(tools)put(tools,speak(fold,val),'',speakBad(fold,bad));
+    var rest=all.filter(function(p){return !tabs[p];});
+    if(menu)put(menu,speak(rest,val),'',speakBad(rest,bad));
+    /* 기본 메뉴는 「메뉴」 칸이 없어 폰에서 결정·머지 큐 칸이 안 보인다 — 그 칸들이 든 묶음의 「작업」 탭이 함께 말한다 */
+    for(p in tabs){
+      if(p===ISSUES&&!menu&&rest.length)put(tabs[p],speak([p].concat(rest),val),'',speakBad([p].concat(rest),bad));
+      else put(tabs[p],val(p),WORD[p],bad(p));
+    }
+    /* 폰 시트의 화면 칸 — 「최근」 칩과 대화 줄에는 달지 않는다. 서브탭 줄(`.chips[data-subnav]`)은 「기술지원」 칩에만 단다(이슈 #20243
+       판단 5) — 그 칸은 하단 탭이 없어 폰에서 수가 보이는 자리가 이 줄이다. 다른 칩의 수는 하단 탭·레일이 말한다 */
+    each(document.querySelectorAll('.sheet a.sgi, .sheet a.sli, .chips[data-subnav] a.chip'),function(el){
+      var p=link(el);if(p&&(!has(el,'chip')||p===FIELD))put(el,val(p),WORD[p],bad(p));
+    });
+    paintScope();
+  }
+  /* 보는 저장소 자리(3-3) — 값이 같으면 다시 그리지 않는다 */
+  function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function msr(n){return '<span class="msr" aria-hidden="true">'+n+'</span>';}
+  function num(n){return n===null?'<span class="mcnt unk" aria-hidden="true">?</span>':'<span class="mcnt" aria-hidden="true">'+(n>99?'99+':n)+'</span>';}
+  /* 자리마다 그린 값을 `data-scope-said` 로 단다 — 같은 값이면 다시 그리지 않는다. 드로어 뒤에서 먼저 그릴 때는 머리(`.top`)와 시트가 아직 없어
+     값이 같아도 뒤에 선 자리는 그 자리대로 그린다 */
+  function fresh(el,key){if(!el||el.getAttribute('data-scope-said')===key)return false;el.setAttribute('data-scope-said',key);return true;}
+  function paintScope(){
+    var v=others(held,lost),key=JSON.stringify(v);
+    var count=v&&(v.n===null||v.n>0),said=v?[count?(v.n===null?'다른 저장소 '+UNK:'다른 저장소에 손댈 것 '+v.n+'건'):''].concat(v.red).filter(Boolean).join(', '):'';
+    var box=document.querySelector('[data-scope-others]');
+    if(fresh(box,key)){
+      var h='';
+      if(count)h+='<button type="button" class="dother" data-scope-open title="눌러서 저장소별로 본다"><span class="lb">다른 저장소</span>'+num(v.n)+
+        '<span class="srlive"> '+esc(said)+'</span>'+msr('chevron_right')+'</button>';
+      (v?v.red:[]).forEach(function(t){
+        h+='<button type="button" class="dother bad" data-scope-open title="눌러서 저장소별로 본다">'+msr('report_problem')+'<span class="lb">'+esc(t)+'</span>'+msr('chevron_right')+'</button>';
+      });
+      box.innerHTML=h;box.hidden=!h;
+    }
+    var t=document.querySelector('.dscope'),b=t&&t.querySelector('.dscb');
+    if(fresh(t,key)){
+      t.classList.toggle('hot',!!(v&&v.red.length));
+      if(b){b.textContent=count?(v.n===null?'?':v.n>99?'99+':String(v.n)):'';b.hidden=!count;}
+      var nm=t.querySelector('[data-scope-name]');
+      t.setAttribute('aria-label','보는 저장소: '+(nm?nm.textContent:'')+(said?' · '+said:'')+' — 바꾸기');
+    }
+    var c=document.querySelector('.topother');
+    if(fresh(c,key)){
+      var hot=!!(v&&v.red.length);
+      c.classList.toggle('hot',hot);
+      c.innerHTML=(hot?msr('report_problem'):'')+'<span class="lb">다른</span>'+(count?num(v.n):'');
+      c.setAttribute('aria-label',(said||'다른 저장소')+' — 눌러서 저장소별로 본다');
+      c.hidden=!(count||hot);
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-scope-otxt]'),function(el){
+      if(fresh(el,key))el.textContent=count?(v.n===null?' · 다른 ?':' · 다른 '+v.n):' ';
     });
   }
   /* 접힌 레일 툴팁에 잇는 글(tip.js) — 「 · 답할 결정 3건」. data-tip 으로 달면 keyName 이 이름으로 읽는다 */
   function tip(el){
     var p=document.documentElement.classList.contains('navfold')&&has(el,'ditem')?link(el):'';
-    var v=p?val(p):undefined,o=v===undefined?null:label(v,WORD[p]);
+    var v=p?val(p):undefined,o=v===undefined?null:label(v,WORD[p],bad(p));
     return o?' · '+o.say:'';
   }
 
@@ -173,6 +334,8 @@
     me.to=setTimeout(function(){var c=me.ctl;done(null);if(c)c.abort();},LIMIT_MS);
     var o={cache:'no-store',credentials:'same-origin'};
     if(me.ctl)o.signal=me.ctl.signal;
+    /* 같은 때 묻는 이웃(조수 단추 — web/secretary.js)에게 알린다 */
+    try{if(window.dispatchEvent&&typeof Event==='function')window.dispatchEvent(new Event('wd:ask'));}catch(e){}
     fetch(base()+'/menu-counts',o).then(function(r){return r.ok?r.text():'';})
       .then(function(t){done(parse(t));},function(){done(null);});
   }
@@ -188,7 +351,7 @@
   function back(){newer();paint();ask();}
 
   window.wdMenuCnt={ask:ask,paint:paint,tip:tip,
-    pure:{parse:parse,saved:saved,merge:merge,shown:shown,speak:speak,label:label,gap:gap,pathOf:pathOf}};
+    pure:{parse:parse,saved:saved,merge:merge,shown:shown,badOf:badOf,other:other,reds:reds,others:others,speak:speak,speakBad:speakBad,label:label,gap:gap,pathOf:pathOf}};
 
   document.addEventListener('visibilitychange',function(){if(visible())back();else stop();});
   window.addEventListener('focus',function(){ask();});

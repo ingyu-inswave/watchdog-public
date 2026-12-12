@@ -22,6 +22,7 @@ import time
 
 import config
 import notify
+import scope
 import state
 import state_backup
 import tlsserve
@@ -29,8 +30,9 @@ import tlsserve
 # 상태 저장소 백업(이슈 #531)의 신호. 백업이 조용히 죽는 걸 막는 유일한 장치라, 유닛 이름은 여기 한 벌만
 # 둔다(`systemd/backup-state.{service,timer}.in` 템플릿의 유닛 이름과 같아야 한다 — 어긋나면 `systemctl show` 가 rc=0 에
 # `LoadState=not-found` 를 내고, 그 함정은 `unit_status` 가 None 으로 접어 "못 읽었다" 로 운다).
-BACKUP_SERVICE_UNIT = "backup-state.service"   # 실행 1회 — 실패하면 여기 남는다
-BACKUP_TIMER_UNIT = "backup-state.timer"       # 꺼지면 그 뒤로 한 번도 안 돈다
+# 이름 있는 벌(이슈 #20204)은 벌 접미가 붙는다(`config.unit_name`).
+BACKUP_SERVICE_UNIT = config.unit_name("backup-state.service")   # 실행 1회 — 실패하면 여기 남는다
+BACKUP_TIMER_UNIT = config.unit_name("backup-state.timer")       # 꺼지면 그 뒤로 한 번도 안 돈다
 # 스냅샷 실물의 나이 임계. 타이머가 **매일 04:00** 이라(그 유닛의 `OnCalendar`) 48시간이면 *한 밤을 통째로
 # 거른 것*까지는 봐준다 — 재부팅·정전으로 한 회차가 빠지는 일은 실재하고, 그때마다 울면 그 경보는 곧 아무도
 # 안 보는 배경음이 된다. 날카로운 그물은 A(실행 실패)·B(타이머 미가동) 쪽이고 **이 축은 둘이 다 놓친 경우를
@@ -44,7 +46,7 @@ RETENTION_MAX_AGE_SEC = 48 * 3600
 # 6시간이면 넉넉하다. 잡이 한 번도 안 돌았으면(갓 배포한 설치) 울지 않는다 — 첫 03:50 을 기다리는 중이다.
 RETENTION_FIRST_GRACE_SEC = 6 * 3600
 
-# 알림 모양 — home `recovery.note` 와 같은 표(복구 단추가 없는 점검이라 그 표의 우선순위·태그만 쓴다).
+# 알림 모양 — home `recovery.note` 와 같은 표(우선순위·태그만 쓰고 단추는 없다).
 _PRIO = {"urgent": 5, "high": 4, "info": 3}
 _TAG = {"urgent": "rotating_light", "high": "warning", "info": "information_source"}
 
@@ -103,9 +105,8 @@ def unit_status(unit):
 
 # ── 판정(순수) ────────────────────────────────────────────────────────────
 
-def _result(name, ok, severity, detail, recoveries):
-    return {"name": name, "ok": ok, "severity": severity, "detail": detail,
-            "recoveries": recoveries if not ok else []}
+def _result(name, ok, severity, detail):
+    return {"name": name, "ok": ok, "severity": severity, "detail": detail}
 
 
 def _age_text(sec):
@@ -138,7 +139,7 @@ def check_backup_state(service, timer, latest, now, max_age_sec):
     **못 읽은 것은 정상이 아니다** — 미측정을 초록으로 발행하면 `state.transition` 이 직전의 진짜 실패를
     '✅ 복구' 로까지 쏜다.
 
-    복구 동작은 없다(`recoveries=[]`). 백업 실패를 기계가 자동으로 되돌릴 길이 없고, 되돌리는 척하는
+    복구 동작은 없다. 백업 실패를 기계가 자동으로 되돌릴 길이 없고, 되돌리는 척하는
     버튼이 오히려 사람을 안 오게 만든다."""
     parts = []
     # A. 마지막 실행. `Result` 와 `ActiveState` 는 **따로 뒤집힌다** — 시그널로 죽은 회차는
@@ -165,9 +166,9 @@ def check_backup_state(service, timer, latest, now, max_age_sec):
             parts.append(f"최신 스냅샷이 {_age_text(age)} 전이다"
                          f"(임계 {_age_text(max_age_sec)})")
     if parts:
-        return _result("backup_state", False, "high", "백업 " + " / ".join(parts), [])
+        return _result("backup_state", False, "high", "백업 " + " / ".join(parts))
     return _result("backup_state", True, "high",
-                   f"백업 정상 — 최신 스냅샷 {_age_text(now - latest['at'])} 전", [])
+                   f"백업 정상 — 최신 스냅샷 {_age_text(now - latest['at'])} 전")
 
 
 def check_tls_cert(not_after, now, warn_sec):
@@ -175,19 +176,19 @@ def check_tls_cert(not_after, now, warn_sec):
 
     mkcert leaf 는 약 27개월짜리이고 갱신 자동화가 없다 — 만료 날 폰 앱·데스크톱 앱·CLI 가 한꺼번에
     끊긴다. 못 읽음·만료는 urgent, `warn_sec` 안이면 high. **못 읽은 것은 정상이 아니다.** 복구 동작은
-    없다(`recoveries=[]`) — 갱신은 손으로 한다(docs/deploy.md 「인증서」)."""
+    없다 — 갱신은 손으로 한다(docs/deploy.md 「인증서」)."""
     fix = " — 갱신: docs/deploy.md 「인증서」"
     if not_after is None:
-        return _result("tls_cert", False, "urgent", "TLS 인증서 만료일을 못 읽었다" + fix, [])
+        return _result("tls_cert", False, "urgent", "TLS 인증서 만료일을 못 읽었다" + fix)
     left = not_after - now
     if left <= 0:
-        return _result("tls_cert", False, "urgent", "TLS 인증서가 만료됐다" + fix, [])
+        return _result("tls_cert", False, "urgent", "TLS 인증서가 만료됐다" + fix)
     days = int(left // 86400)
     # 「만료까지 N일」 이다(#760 G6-14) — 「만료 N일 전」 은 콘솔 전역의 「N일 전」(과거)과 같은 꼴이라
     # 멀쩡한 인증서가 820일 전에 만료된 것으로 읽혔다.
     if left < warn_sec:
-        return _result("tls_cert", False, "high", f"TLS 인증서 만료까지 {days}일" + fix, [])
-    return _result("tls_cert", True, "high", f"TLS 인증서 정상(만료까지 {days}일)", [])
+        return _result("tls_cert", False, "high", f"TLS 인증서 만료까지 {days}일" + fix)
+    return _result("tls_cert", True, "high", f"TLS 인증서 정상(만료까지 {days}일)")
 
 
 def check_retention_measure(last_ts, job_enabled, now, max_age_sec, job_last_at=None):
@@ -205,12 +206,12 @@ def check_retention_measure(last_ts, job_enabled, now, max_age_sec, job_last_at=
         if not job_enabled or job_last_at is None or now - job_last_at <= RETENTION_FIRST_GRACE_SEC:
             return None
         return _result("retention_measure", False, "high",
-                       "보관 측정 기록이 한 줄도 없다 — 측정 배치 잡은 켜져 있다(배치 화면의 마지막 결과를 봐라)", [])
+                       "보관 측정 기록이 한 줄도 없다 — 측정 배치 잡은 켜져 있다(배치 화면의 마지막 결과를 봐라)")
     age = now - last_ts
     if age > max_age_sec:
         return _result("retention_measure", False, "high",
-                       f"보관 측정이 멎었다 — 마지막 측정 {_age_text(age)} 전(임계 {_age_text(max_age_sec)})", [])
-    return _result("retention_measure", True, "high", f"보관 측정 정상 — 마지막 측정 {_age_text(age)} 전", [])
+                       f"보관 측정이 멎었다 — 마지막 측정 {_age_text(age)} 전(임계 {_age_text(max_age_sec)})")
+    return _result("retention_measure", True, "high", f"보관 측정 정상 — 마지막 측정 {_age_text(age)} 전")
 
 
 def _retention_measure(now):
@@ -220,7 +221,7 @@ def _retention_measure(now):
         import retention
         got = retention.selfcheck_inputs()
     except Exception as e:  # noqa: BLE001 — 못 읽은 것은 정상이 아니다
-        return _result("retention_measure", False, "high", f"보관 측정 점검을 못 했다: {e}", [])
+        return _result("retention_measure", False, "high", f"보관 측정 점검을 못 했다: {e}")
     last_ts, job_enabled, job_last_at = got
     return check_retention_measure(last_ts, job_enabled, now, RETENTION_MAX_AGE_SEC, job_last_at)
 
@@ -243,14 +244,15 @@ def gather(now):
     return out
 
 
-def _publish(event, res):
+def _publish(event, res, url=None):
+    say = res.get("say")                # 있으면 제목이 말이다(PC 알림 — 이슈 #20228). 없으면 점검 이름 꼴
     if event == "to_ok":
-        kind, title, prio, tags = "watch_ok", f"✅ 복구: {res['name']}", 3, ["white_check_mark"]
+        kind, title, prio, tags = "watch_ok", f"✅ {say['ok']}" if say else f"✅ 복구: {res['name']}", 3, ["white_check_mark"]
     else:
-        kind, title = "watch_fail", f"🔴 {res['name']}"
+        kind, title = "watch_fail", f"🔴 {say['fail']}" if say else f"🔴 {res['name']}"
         prio, tags = _PRIO[res["severity"]], [_TAG[res["severity"]]]
     sent, gate = notify.emit_detail(kind, title, body=res["detail"],
-                                    url=f"{config.OPS_SVC_BASE}/infra",
+                                    url=url or f"{config.OPS_SVC_BASE}/infra/check",     # 기본은 점검 탭(이슈 #20163)
                                     prio=prio, tags=tags, actions=[])
     if not sent and not gate:
         # 상태 파일은 이미 새 상태로 넘어가므로, 여기서 조용히 지나가면 다음 회차에도 "같은 상태 반복"으로
@@ -258,6 +260,162 @@ def _publish(event, res):
         print(f"[watch] 알림 발송 실패 — {event} {res['name']}: {res['detail']}", file=sys.stderr)
     elif gate:
         print(f"[watch] {event} {res['name']} 게이트({gate})로 미발송", file=sys.stderr)
+
+
+# ── PC 점검(이슈 #20228 판 2) ─────────────────────────────────────────────
+
+PC_PREFIXES = ("pc_up:", "pc_setup:", "pc_busy:")
+
+
+def _pct(v):
+    return "?" if v is None else f"{round(v, 1):g}%"
+
+
+def _busy_detail(name, sample):
+    load = sample.get("load15_core")
+    return (f"{name} 15분 부하 {'?' if load is None else f'{load:.2f}'}/코어"
+            f" · 메모리 기다림 {_pct(sample.get('psi_mem60'))} · 쓸 수 있는 메모리 {_pct(sample.get('mem_avail_pct'))}")
+
+
+def _pc_rows(data, now):
+    """`pcs.read_state()` 값이 신선한 사전이면 그 보드 목록, 아니면 None(없음·낡음·꼴 이상 — 아무것도 안 바꾼다)."""
+    import pcs
+    if not isinstance(data, dict):
+        return None
+    ts = data.get("ts")
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool) or now - ts > pcs.STATE_FRESH_S:
+        return None
+    rows = data.get("pcs")
+    if not isinstance(rows, list):
+        return None
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("name"), str)]
+
+
+def pc_results(data, now):
+    """`pcs.json` 한 장 → `pc_up:`·`pc_setup:`·`pc_busy:<이름>` 결과 목록(순수). 파일이 없거나 낡았으면 [].
+
+    결과마다 `say = {"fail", "ok"}` 가 붙어 알림 제목이 점검 이름이 아니라 말이 된다(`_publish`).
+    - `pc_up`   : 늘 켜 둠(`on_mode == "always"`)인 PC. ok 는 ssh 가 닿는가(`down` 까닭이 없음). 아직 안 잰 PC 는 안 낸다.
+    - `pc_setup`: `pc_up` 과 같은 PC 중 `down` 이 아닌 것. ok 는 설정이 갖춰짐(`auth`·`agent` 까닭이 없음) — 손볼 것은 닿는 것과 따로 울린다.
+    - `pc_busy` : 닿고 표본이 있는 PC. ok 는 과부하가 아님. 일을 안 받는 PC(`pcs.TAKEN_OUT` 까닭)는 안 센다.
+    - 사람이 빼 둔 PC(`off`)는 셋 다 안 낸다 — 빼 두고 끄는 일이 울리면 안 된다. 전원·사내망·PC 에서 닫음은 `pc_up`·`pc_setup` 만 센다
+      (닿는지는 그대로 중요하고, 닫힌 채 돌아와도 복구 알림이 나가야 한다)."""
+    import pcs
+    out = []
+    for r in _pc_rows(data, now) or ():
+        name = r["name"]
+        why = [x for x in (r.get("reasons") or []) if isinstance(x, dict)]
+        codes = {x.get("code") for x in why}
+        if "off" in codes:
+            continue
+        reach = bool(r.get("reach"))
+        if r.get("on_mode") == "always" and "unseen" not in codes:
+            down = "down" in codes
+            detail = ((why[0].get("text") if why else None) or f"{name} 에 닿지 않는다") if down else f"{name} 에 닿는다"
+            res = _result(f"pc_up:{name}", not down, "high", detail)
+            res["say"] = {"fail": f"PC {name} 닿지 않음", "ok": f"PC {name} 다시 닿음"}
+            out.append(res)
+            if not down:
+                fix = [x.get("text") for x in why if x.get("code") in ("auth", "agent") and x.get("text")]
+                res = _result(f"pc_setup:{name}", not {"auth", "agent"} & codes, "high",
+                              " / ".join(fix) if fix else f"{name} 손볼 것 없음")
+                res["say"] = {"fail": f"PC {name} 손볼 것", "ok": f"PC {name} 손볼 것 풀림"}
+                out.append(res)
+        sample = r.get("sample")
+        if reach and isinstance(sample, dict) and not codes & set(pcs.TAKEN_OUT):
+            res = _result(f"pc_busy:{name}", not pcs.overloaded(sample), "info", _busy_detail(name, sample))
+            res["say"] = {"fail": f"PC {name} 과부하", "ok": f"PC {name} 과부하 풀림"}
+            out.append(res)
+    return out
+
+
+def pc_round(st, now, data):
+    """PC 결과를 연속 두 번 같은 관찰일 때만 `transition` 에 넘긴다. 다룬 이름 목록을 돌려준다.
+
+    `data` 가 없거나 낡았으면 아무것도 안 바꾼다. 신선하면 보드에서 사라진 PC 의 칸을 지우고, 이번에 결과가
+    없는 PC(빼 둠 등)의 `confirm` 셈은 버린다 — 떨어져 있던 두 관찰을 이어진 것으로 세지 않는다."""
+    rows = _pc_rows(data, now)
+    if rows is None:
+        return []
+    results = pc_results(data, now)
+    names = [r["name"] for r in results]
+    live = {r["name"] for r in rows}
+    held = set(st) | set(st.get("_streak") or {})
+    state.forget(st, [k for k in held if k.startswith(PC_PREFIXES) and k.split(":", 1)[1] not in live])
+    for k in list(st.get("_streak") or {}):
+        if k.startswith(PC_PREFIXES) and k not in names:
+            del st["_streak"][k]
+    for res in results:
+        ok = state.confirm(st, res["name"], res["ok"])
+        if ok is None:
+            continue
+        ev = state.transition(st, res["name"], ok, now)
+        if ev:
+            _publish(ev, res, url=f"{config.OPS_SVC_BASE}/infra/pc")
+    return names
+
+
+# ── 규칙 점검(이슈 #20293 판 2) ───────────────────────────────────────────
+
+RULES_PREFIX = "rules:"
+ALERT_TTL_S = 1800      # 알림이 받아 쓰는 「전체」 재기 캐시 나이 상한 — 넘거나 없으면 tick 이 동기로 잰다(안전 막이, 설계 빈 곳 11)
+
+
+def _rules_data():
+    """「전체」 재기 결과 — 캐시가 `ALERT_TTL_S` 안이면 그것, 아니면 기다려 잰다. `rules.cached` 를 쓰지 않는다 — 낡은 값을
+    내고 데몬 스레드로 다시 재는데 tick 프로세스는 곧 끝나 그 재기를 잃는다."""
+    import cache
+    import rules
+    import tracker
+    conn = tracker.connect()
+    try:
+        lim = rules.limits(conn)
+    finally:
+        conn.close()
+    name = rules.cache_name(None, lim)
+    hit = cache.load(name, ttl=ALERT_TTL_S)
+    if hit:
+        return hit[0]
+    rows, _age, err, _refreshing = cache.cached(name, lambda: rules.measure(None, lim=lim), fresh=True, ttl=rules.TTL_S)
+    # 재기가 실패하면 `cache.cached` 는 낡은 파일이 있을 때 그 값을 오류와 함께 낸다 — 며칠 묵은 값으로 전이를
+    # 만들지 않도록 관찰 없음(None)으로 접는다(`ALERT_TTL_S` 가 이 길에서도 나이 상한이 되게).
+    return None if err else rows
+
+
+def _rules_result(key, name, fix, first):
+    res = _result(RULES_PREFIX + (key or "common"), fix == 0, "info",
+                  f"고칠 것 {fix}" + (f" — {first['title']}" if first else ""))
+    head = f"{name} {first['title']}" + (f" 외 {fix - 1}" if fix > 1 else "") if first else name
+    res["say"] = {"fail": f"규칙에 고칠 것이 생겼다 — {head}", "ok": f"규칙 고칠 것이 풀렸다 — {name}"}
+    res["word"] = scope.word_of(key) if key else scope.NONE
+    return res
+
+
+def rules_results(got):
+    """재기 결과 → 점검 결과 — 공통 하나와 저장소마다 하나. 재기 오류인 저장소는 결과가 없다(관찰 없음, 설계 빈 곳 7)."""
+    c = got["common"]
+    first = next(({"title": p["title"], "kind": p["kind"]} for p in c["problems"] if p["st"] == "fix"), None)
+    out = [_rules_result("", "공통", c["fix"], first)]
+    for s in got.get("repos") or ():
+        if not s.get("error"):
+            out.append(_rules_result(s["key"], s["name"], s["fix"], s.get("first")))
+    return out
+
+
+def rules_round(st, now, got):
+    """규칙 결과를 `transition` 에 넘긴다(연속 두 번 세기 없음 — 재기는 흔들리지 않는다). 등록에서 빠진 저장소의 칸은 지운다.
+    재기 오류인 저장소는 결과가 없어 칸이 그대로다(ok 도 fail 도 아닌 관찰 없음).
+    점검 줄(`checks`)에는 싣지 않는다 — 규칙 문제는 기반 시설 고장이 아니다(설계 빈 곳 10)."""
+    if not got:
+        return []
+    results = rules_results(got)
+    live = {RULES_PREFIX + "common"} | {RULES_PREFIX + s["key"] for s in got.get("repos") or ()}
+    state.forget(st, [k for k in list(st) if isinstance(k, str) and k.startswith(RULES_PREFIX) and k not in live])
+    for res in results:
+        ev = state.transition(st, res["name"], res["ok"], now)
+        if ev:
+            _publish(ev, res, url=f"{config.OPS_SVC_BASE}/rules?repo={res['word']}")
+    return [r["name"] for r in results]
 
 
 def run(now=None):
@@ -269,6 +427,15 @@ def run(now=None):
         ev = state.transition(st, res["name"], res["ok"], now)
         if ev:
             _publish(ev, res)
+    try:
+        import pcs
+        pc_round(st, now, pcs.read_state())    # PC 결과는 점검 줄(`checks`)에 안 싣는다 — 알림과 전이만
+    except Exception as e:  # noqa: BLE001 — PC 점검이 깨져도 핵심 점검의 상태 저장은 간다
+        print(f"[watch] PC 점검 실패: {e}", file=sys.stderr)
+    try:
+        rules_round(st, now, _rules_data())     # 규칙 화면의 고칠 것(이슈 #20293 판 2) — 전이·알림만
+    except Exception as e:  # noqa: BLE001 — 규칙 재기가 깨져도 핵심 점검의 상태 저장은 간다
+        print(f"[watch] 규칙 점검 실패: {e}", file=sys.stderr)
     state.save(config.SELFCHECK_STATE_PATH, st)
     path = config.SELFCHECK_SNAPSHOT_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -309,5 +476,5 @@ def checks(ref_ts=None):
     why = (f"자체 점검 결과가 낡았다(마지막 결과 {_age_text(ref - ts)} 전)"
            if isinstance(ts, (int, float)) and not isinstance(ts, bool)
            else "자체 점검 결과가 낡았다(시각 없음)")
-    return [_result(str(c.get("name") or "?"), False, c.get("severity") or "high", why, [])
+    return [_result(str(c.get("name") or "?"), False, c.get("severity") or "high", why)
             for c in rows]

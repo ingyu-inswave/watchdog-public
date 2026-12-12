@@ -14,59 +14,45 @@ import flow_view as fv
 import tracker
 import ui
 from test_decpanel_js import PW, needs_browser
-from test_flow_page import NOW, _closed, _fact, _issue, _round_end, _rows, _sess
+from test_flow_page import NOW, _closed, _fact, _issue, _rows, _sess
 
 
 def _hidden_tail(h):
-    """행의 숨은 시트 재료 — `.wf-a` 뒤(`.rp-acts`·`.rp-info`)."""
+    """행의 숨은 시트 재료(`.rp-acts`·`.rp-info`)."""
     return h[h.index('<div class="rp-acts" hidden>'):]
 
 
-def _lines(h):
-    """시트 줄(`.rp-acts` 의 자식)의 글 — 아이콘 글자를 뺀 이름."""
-    acts = re.search(r'<div class="rp-acts" hidden>(.*?)(?:<div class="rp-p"|</div>$|</div><div class="rp-info")',
-                     _hidden_tail(h), re.S).group(1)
-    names = re.findall(r'<span class="msr"[^>]*>[a-z_]+</span> ([^<]+)</(?:a|button)>', acts)
-    return [n.strip() for n in names]
+def _info(h):
+    return h[h.index('<div class="rp-info" hidden>'):] if '<div class="rp-info" hidden>' in h else ""
 
 
-# ── 서버: 숨은 시트 재료 ──────────────────────────────────────────────────────
+def _primary(h):
+    return re.search(r'<div class="rp-p" data-rp-primary>(.*?)</div></div>', _hidden_tail(h), re.S).group(1)
 
-def test_issue_row_sheet_lines_in_order_without_decision():
-    """결정 없는 이슈 행 — 줄은 행 동작(늘 아이콘+글) · 세션에 보내기(대화 면) · 이슈 열기. 주 단추·덧줄·결정 표식 없음."""
+
+# ── 서버: 숨은 시트 재료(줄의 차례와 조건은 test_flow_lines.py) ───────────────────
+
+def test_sheet_carries_the_same_lines_as_the_panel_without_the_log():
+    """데스크톱 판과 같은 줄(기록 쓰기만 뺀다, 이슈 #20145 판단 39)과 채운 단추 하나. 줄 하나가 `.rp-acts` 의 자식 하나라 엔진이 줄마다 복제한다."""
     (r,) = _rows([_issue(5)])
     h = fv.row_html(r, token="T")
-    assert r["action"]["kind"] == "launch"
-    assert re.search(r'<div class="wf-row" data-nav-item data-key="issue-5"[^>]* data-lp>', h)
-    assert "data-dp-root" not in h and "data-rp-full" not in h
-    # 덧줄은 「세션 n번 띄움」 한 줄뿐(이슈 #2417 판단 8·9 — 결정 판 없음)
-    assert '<div class="rp-info" hidden><p class="wf-si">세션 0번 띄움</p></div>' in h
-    assert "data-rp-primary" not in h
-    assert _lines(h) == ["띄우기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
-    tail = _hidden_tail(h)
-    assert 'href="/issues/5#launch"' in tail and 'href="/issues/5/talk"' in tail and 'href="/issues/5#info"' in tail
-    assert h.count("data-nav-main") == 1                       # Enter 표적은 본문 링크 하나
-    assert h.index('<div class="wf-a">') < h.index('<div class="rp-acts" hidden>')
+    assert re.search(r'<div class="wf-row" data-nav-item data-key="issue-5"[^>]* data-lp data-rp-full>', h) and "data-dp-root" not in h
+    assert _info(h) == ""                                      # 띄운 적도 다음 판도 없으면 덧줄이 없다
+    acts = _hidden_tail(h)
+    for _k, line in fv.panel_lines(r, token="T", phone=True):
+        assert line in acts
+    assert _primary(h) == fv.panel_primary(r, token="T")[1] and 'href="/issues/5#info"' in _primary(h)
+    # 묶음 사이 빈 자리 — 띄우기 | 고정…값 고치기 | 완료로(넓게)
+    assert re.findall(r'<hr class="([^"]+)">(?:<[a-z]+ data-pl="([a-z]+)")', acts) == [("wf-gap", "pin"), ("wf-gap end", "done")]
+    assert h.count("data-nav-main") == 1 and h.count("data-nav-item") == 1
     assert '<span class="wf-t" data-lp-t data-wd-name>' in h and '<span class="wf-st" data-lp-m ' in h
 
 
-def test_round_end_row_adds_next_round_line_before_talk():
-    (r,) = _rows([_issue(5)])
-    r["next_bg"] = "abcd1234"
+def test_issueless_row_sheet_is_short_and_goes_to_the_session_list():
+    (r,) = _rows([], sess=[dict(_sess(None, "wait", "question", bg="dddddddd"), stop=True)])
     h = fv.row_html(r, token="T")
-    assert _lines(h) == ["띄우기", fv.SHEET_ROUND, fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
-    form = re.search(r'<form action="/sessions/launch" method="post">(.*?)</form>', _hidden_tail(h), re.S).group(1)
-    for k, v in (("token", "T"), ("iid", "5"), ("s", "abcd1234"), ("back", "flow")):
-        assert f'name="{k}" value="{v}"' in form, k
-
-
-def test_issueless_row_sheet_is_the_row_action_only():
-    (r,) = _rows([], sess=[_sess(None, "wait", "question", bg="dddddddd")])
-    h = fv.row_html(r, token="T")
-    assert r["free"] and "data-lp>" in h
-    # 웹 터미널 「답하기」는 걷었다(#2395) — 그 세션을 보는 화면 「열기」 한 줄이다
-    assert _lines(h) == ["열기"] and fv.SHEET_TALK not in h and fv.SHEET_OPEN not in h
-    assert 'target="_blank"' not in _hidden_tail(h)
+    assert r["free"] and "data-lp>" in h                        # 줄 하나라 반 높이로 연다
+    assert "세션 끄기" in _hidden_tail(h) and 'href="/sessions?s=dddddddd"' in _primary(h) and 'href="/issues/' not in h
 
 
 def test_halt_row_has_no_sheet():
@@ -76,7 +62,7 @@ def test_halt_row_has_no_sheet():
 
 def test_decision_row_carries_the_shared_board_and_its_primary():
     """열린 결정이 있는 행(`row["board"]`) — 행이 판의 원본 뿌리(`data-dp-root`)·시트 92%·판 보존 표식을 달고, 숨은 덧줄에
-    공유 결정 판(복귀 `back=flow`), 줄 끝에 주 단추(`decision_panel.go`)."""
+    공유 결정 판(흐름 꼴, 복귀 `back=flow`)과 그 줄, 줄 끝에 주 단추(`decision_panel.go`)."""
     conn = tracker.connect()
     try:
         iid = new_issue(conn, "결정 행")
@@ -92,17 +78,17 @@ def test_decision_row_carries_the_shared_board_and_its_primary():
     h = fv.row_html(r, token="T")
     assert re.search(rf' data-lp data-dp-root data-rp-full data-rp-keep data-ask-iid="{iid}">', h)   # #20004 2.6 보내는 중 자리
     tail = _hidden_tail(h)
-    assert _lines(h) == ["답하기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
     pri = re.search(r'<div class="rp-p" data-rp-primary>(<button[^>]*>)', tail).group(1)
     assert f'data-dp-go data-dkey="dec-{iid}"' in pri
     info = tail[tail.index('<div class="rp-info" hidden>'):]
     assert f'<form class="dp" data-dkey="dec-{iid}"' in info and 'name="back" value="flow"' in info
+    assert "밀어 두기" in info and "결정 화면에서 보기" in info and "dp-dfr" not in info
     assert h.count('<form class="dp"') == 1 and h.count("data-dp-go") == 1 and h.count("data-nav-main") == 1
 
 
 def test_attach_boards_picks_the_latest_member_with_open_decisions():
-    """사슬 구성원 가운데 열린 결정이 있는 가장 늦은 이슈(「답하기」 `dec_iid` 와 같은 규칙) 하나 — 결정 없는 행·이슈 없는 행은
-    판이 없다."""
+    """답할 결정을 품은 이슈(`ask_iid`)가 없으면 사슬 구성원 가운데 열린 결정이 있는 가장 늦은 이슈 하나 — 결정 없는 행·이슈 없는 행은
+    판이 없다(`ask_iid` 가 먼저인 것은 test_flow_lines.py)."""
     conn = tracker.connect()
     try:
         a, b, c = (new_issue(conn, t) for t in ("앞", "뒤", "결정 없음"))
@@ -120,24 +106,7 @@ def test_attach_boards_picks_the_latest_member_with_open_decisions():
     assert "board" not in rows[1] and "board" not in rows[2]
 
 
-# ── 이슈 #2417 — 최근 끝남 행 시트 줄 차례·주 단추·덧줄(판단 8·9·24), 그 밖 행의 세션 줄 ─────────────────
-
-def _primary(h):
-    """주 단추 — (글, href 또는 폼 action)."""
-    m = re.search(r'<div class="rp-p" data-rp-primary>(.*?)</div></div>', _hidden_tail(h), re.S)
-    if not m:
-        return None
-    p = m.group(1)
-    text = re.sub(r"<[^>]+>", "", re.sub(r'<span class="msr"[^>]*>[a-z_]+</span>', "", p)).strip()
-    ref = re.search(r'(?:href|action)="([^"]+)"', p).group(1)
-    ic = re.search(r'<span class="msr"[^>]*>([a-z_]+)</span>', p).group(1)
-    return text, ref, ic
-
-
-def _info(h):
-    t = _hidden_tail(h)
-    return t[t.index('<div class="rp-info" hidden>'):] if '<div class="rp-info" hidden>' in t else ""
-
+# ── 덧줄 ─────────────────────────────────────────────────────────────────────
 
 def _done(issues_, fups, facts, **kw):
     """닫힌 #1 과 그 후속 — 최근 끝남 #1 행."""
@@ -145,76 +114,15 @@ def _done(issues_, fups, facts, **kw):
     return next(r for r in rows if r["iid"] == 1)
 
 
-def test_done_launch_row_sheet_order_and_primary():
-    r = _done([_closed(1), _issue(2408)], [(2408, "부모 연결")],
-              {1: _fact(1, "done", rep_n=1), 2408: _fact(2408, title="새 판")})
-    assert r["verdict"] == "launch"
-    h = fv.row_html(r, token="T")
-    assert _lines(h) == ["리포트 열기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
-    assert _primary(h) == ("후속 #2408 띄우러 가기", "/issues/2408#launch", "launch")
-    tail = _hidden_tail(h)
-    assert 'href="/issues/1/report/91"' in tail and 'href="/issues/1/talk"' in tail
-    info = _info(h)
-    assert '<p class="wf-si"><b>후속 #2408</b> <span class="nw-k st-warn">대기 · 띄운 적 없음</span> · 새 판 (부모 연결)</p>' in info
-    assert "리포트 1개 · 최신: 리포트" in info and "세션 0번 띄움" in info and "첨부 파일" not in info
-
-
-def test_done_many_followups_sheet():
-    fids = [1619, 1620, 1621, 1622]
-    rows = _rows([_closed(1611), _closed(1619)] + [_issue(i) for i in fids[1:]],
-                 followups={1611: [(i, "부모 연결") for i in fids]},
-                 ffacts={1611: _fact(1611, "done", rep_n=1), 1619: _fact(1619, "done"),
-                         **{i: _fact(i) for i in fids[1:]}})
-    r = next(x for x in rows if x["iid"] == 1611)
-    h = fv.row_html(r, token="T")
-    assert _primary(h) == ("후속 #1620 띄우러 가기", "/issues/1620#launch", "launch")
-    assert _lines(h) == ["후속 #1621 띄우러 가기", "후속 #1622 띄우러 가기", "후속 #1619 열기 (닫힘)", "리포트 열기",
-                         fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
-    tail = _hidden_tail(h)
-    assert 'href="/issues/1621#launch"' in tail and 'href="/issues/1619"' in tail
-
-
-def test_done_check_row_primary_opens_first_open_followup():
-    r = _done([_closed(1), _issue(4, "doing")], [(4, "[인계] 로그")], {4: _fact(4, "doing", sess_n=1)},
-              sess=[_sess(4, "work", "working")])
-    assert r["verdict"] == "check"
-    h = fv.row_html(r, token="T")
-    assert _primary(h) == ("후속 #4 열기", "/issues/4", "arrow_right_alt")
-    assert _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
-    assert "· 이슈 4 ([인계] 로그)" in _info(h) and "리포트 없음" in _info(h)
-
-
-def test_done_end_row_primary_is_latest_report_of_n():
-    r = _done([_closed(1)], [], {1: _fact(1, "done", rep_n=3)})
-    assert r["verdict"] == "end"
-    h = fv.row_html(r, token="T")
-    assert _primary(h) == ("최신 리포트 열기 (3개 중)", "/issues/1/report/93", "description")
-    assert _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
-
-
-def test_done_end_row_without_report_primary_is_open_issue():
+def test_done_row_info_says_sessions_files_and_a_lost_followup():
     r = _done([_closed(1)], [], {1: dict(_fact(1, "done"), files_n=2, mine="이어서 <b>해</b>", sess_n=3)})
-    h = fv.row_html(r, token="T")
-    assert _primary(h) == (fv.SHEET_OPEN, "/issues/1#info", "article")      # 정보를 고른 링크 표지(#20090)
-    assert _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK]                                         # 위 줄에 「이슈 열기」 없음
-    info = _info(h)
-    assert "리포트 없음" in info and "첨부 파일 2개 · 이슈 정보 면에서" in info
+    info = _info(fv.row_html(r, token="T"))
+    assert "첨부 파일 2개 · 이슈 정보 면에서" in info
     assert "세션 3번 띄움 · 나: 이어서 &lt;b&gt;해&lt;/b&gt;" in info and "<b>해</b>" not in info
+    assert fv.FU_MISSING in _info(fv.row_html(dict(r, fu_missing=True), token="T"))
 
 
-def test_round_end_row_primary_is_next_round_form():
-    (r,) = _rows([_issue(5)], sess=[_round_end(5, bg="abcd1234ffff")])
-    assert r["verdict"] == "launch" and r["next_bg"] == "abcd1234"
-    h = fv.row_html(r, token="T")
-    text, ref, ic = _primary(h)
-    assert (text, ref, ic) == (fv.SHEET_ROUND, "/sessions/launch", "play_circle")
-    assert fv.SHEET_ROUND not in _lines(h) and _lines(h) == [fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
-    pri = re.search(r'<div class="rp-p" data-rp-primary>(.*?)</div></div>', _hidden_tail(h), re.S).group(1)
-    for k, v in (("token", "T"), ("iid", "5"), ("s", "abcd1234"), ("back", "flow")):
-        assert f'name="{k}" value="{v}"' in pri, k
-
-
-def test_done_row_with_code_keeps_2415_fix_lines_first_and_info_block():
+def test_done_row_with_code_keeps_2415_fix_lines_and_info_block():
     import codestage_view
     from test_flow_view import _code
     r = _done([_closed(1), _issue(2408)], [(2408, "부모 연결")], {1: _fact(1, "done", rep_n=1), 2408: _fact(2408)})
@@ -224,22 +132,131 @@ def test_done_row_with_code_keeps_2415_fix_lines_first_and_info_block():
     r["code_meta"] = {"state": "done", "end_kind": "완료", "done_at": "2026-10-14T12:00:00"}
     _lp, sheet = fv._sheet(r, token="T", now=NOW)
     fix = codestage_view.fix_lines(r["code"]["items"], NOW)
-    acts = sheet[sheet.index('<div class="rp-acts" hidden>') + len('<div class="rp-acts" hidden>'):]
-    assert acts.startswith(fix)                                                 # #2415 다음 걸음이 맨 앞
+    lines = re.findall(r'href="([^"]+)"', dict(fv.panel_lines(r, token="T", phone=True, now=NOW))["merge"])
+    assert lines == re.findall(r'href="([^"]+)"', fix) and all(f'href="{x}"' in sheet for x in lines)     # 다음 걸음은 세션·머지 묶음의 줄
     info = sheet[sheet.index('<div class="rp-info" hidden>'):]
     block = codestage_view.issue_info(r["code"], r["code_meta"], NOW)
-    assert block in info and info.index(block) < info.index("<b>후속 #2408</b>")
-    assert _primary(fv.row_html(r, token="T", now=NOW))[0] == "후속 #2408 띄우러 가기"
+    assert block in info
 
 
-def test_other_rows_keep_their_lines_with_talk_href_and_session_line():
+def test_running_row_sheet_opens_the_latest_session_spot():
     (r,) = _rows([_issue(1, "doing")], sess=[_sess(1, "work", "working")],
                  ffacts={1: dict(_fact(1, "doing", sess_n=2), sid8="abcd1234", mine="계속")})
-    assert r["bucket"] == "run" and r["talk_href"] == "/issues/1/talk#s-abcd1234"
     h = fv.row_html(r, token="T")
-    assert _lines(h) == ["열기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN] and _primary(h) is None
-    assert 'href="/issues/1/talk#s-abcd1234"' in _hidden_tail(h)
-    assert '<p class="wf-si">세션 2번 띄움 · 나: 계속</p>' in _info(h)
+    assert 'href="/issues/1/talk#s-abcd1234"' in _primary(h)
+    assert '<p class="wf-si">세션 2번 띄움 · 1회차 · 나: 계속</p>' in _info(h)
+
+
+# ── 값 표(이슈 #20284 S4) ─────────────────────────────────────────────────────
+
+VT_ORDER = ["stage", "now", "block", "report", "merge", "first", "left", "closed", "repo", "note"]
+
+
+def _brief(first, *, state="open", closed="", blocking=(), left=()):
+    """목록 요약(`workspan.index` 값) 꼴 — 값 표와 `issues._work_span` 이 읽는 키만."""
+    return {"first": first, "first_state": state, "first_closed": closed, "end": None, "blocking": list(blocking),
+            "left": list(left), "size": 2 + len(blocking) + len(left), "start": "2026-10-13T09:00:00",
+            "first_title": "처음 이슈 제목", "last_closer": first, "reopen": None}
+
+
+def _vt(h):
+    """값 표 html 하나 — `<dl class="wf-vt">…</dl>`."""
+    m = re.search(r'<dl class="wf-vt">.*?</dl>', h, re.S)
+    return m.group(0) if m else ""
+
+
+def _vt_keys(h):
+    return re.findall(r'<div data-vt="([a-z]+)">', _vt(h))
+
+
+def _vt_row(h, key):
+    m = re.search(rf'<div data-vt="{key}"><dt>([^<]+)</dt><dd>(.*?)</dd></div>', _vt(h), re.S)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _subseq(keys, order):
+    it = iter(order)
+    return all(k in it for k in keys)
+
+
+def _nums(text):
+    return {int(n) for n in re.findall(r"#(\d+)", text)}
+
+
+def _linked(dd):
+    """dd 안의 번호 링크 — 번호마다 `<a href="/issues/N">#N</a>` 여야 센다."""
+    return {int(n) for href, n in re.findall(r'<a href="([^"]+)">#(\d+)</a>', dd) if href == ui.addr(f"/issues/{n}")}
+
+
+def test_value_table_rows_and_links():
+    """닫힌 처음 이슈 — 막는 것 셋·남겨 둔 것 둘·닫힌 때. 줄 차례는 단계 · 지금 · 막는 것 … 의 부분열, 막는 것·남겨 둔 것 번호는
+    `workspan.list_title` 의 번호와 같고 번호마다 그 이슈 링크다."""
+    import workspan
+    w = _brief(20181, state="done", closed="2026-10-14T09:00:00", blocking=[20182, 20190, 20183], left=[20300, 20301])
+    from test_flow_view import _stage
+    (r,) = _rows([_closed(20181)])
+    # 흐름이 「일 아직」 행에 다는 값(test_workspan_list 경우 2) — 기다림 표지, 까닭·덧말 없음, 단계 dict 는 그대로
+    r = dict(r, work=w, work_wait=True, lead="wait", why="", note=[], closed_text="닫힘 6시간 전",
+             stage=_stage(closed=True, reqs=[{"id": 1, "state": "merged"}]))
+    h = fv.value_table(r)
+    keys = _vt_keys(h)
+    assert keys[:3] == ["stage", "now", "block"] and _subseq(keys, VT_ORDER) and "left" in keys and "closed" in keys
+    blocks, lefts = workspan.list_title(w, 20181).split("\n")
+    name, dd = _vt_row(h, "block")
+    assert name == "막는 것" and _plain(dd).startswith("일 아직 — ") and "이것들이 닫혀야 일이 끝난다" in dd
+    assert _linked(dd) == _nums(blocks) == {20182, 20183, 20190}
+    assert re.findall(r"#(\d+)", _plain(dd)) == ["20182", "20183", "20190"]          # 작은 번호부터
+    name, dd = _vt_row(h, "left")
+    assert name == "남겨 둔 것" and _linked(dd) == _nums(lefts) == {20300, 20301}
+    assert workspan.LEFT_TITLE_TAIL.removeprefix(" — ") in dd
+    assert _vt_row(h, "closed") == ("닫힌 때", "닫힘 6시간 전")
+    name, dd = _vt_row(h, "stage")
+    assert name == "단계" and f"<b>{fv.WAIT_STAGE}</b>" in dd
+    assert _vt_row(h, "now")[0] == "지금" and fv.WAIT_MARK in _vt_row(h, "now")[1]
+    # 열린 처음 이슈가 자기도 막으면 「이 이슈」가 맨 앞이다
+    own = dict(r, work=_brief(20181, blocking=[20181, 20190]), work_wait=False, closed=False, closed_text="")
+    assert _plain(_vt_row(fv.value_table(own), "block")[1]).startswith("일 아직 — 이 이슈 · #20190")
+
+
+def test_value_table_member_row_merge_report_repo_note():
+    """구성원 행 — 「처음 이슈」 링크, why 의 「큐 N」 마디는 「머지」 줄로 가고 「지금」 줄에는 없다, 안 본 리포트, 「전체」의 저장소, 덧말."""
+    (r,) = _rows([_issue(20190)])
+    r = dict(r, work=_brief(20181, blocking=[20181, 20190]), lead="wait", why="머지 차례 · 큐 2630", note=["조용함 28분", "안 닫힘"],
+             unseen=[20190], repo="")
+    h = fv.value_table(r, names=True)
+    keys = _vt_keys(h)
+    assert _subseq(keys, VT_ORDER) and {"now", "report", "merge", "first", "repo", "note"} <= set(keys) and "block" not in keys
+    assert _vt_row(h, "merge") == ("머지", "큐 2630")
+    now = _plain(_vt_row(h, "now")[1])
+    assert "머지 차례" in now and "큐 2630" not in now
+    name, dd = _vt_row(h, "first")
+    assert name == "처음 이슈" and _linked(dd) == {20181} and "처음 이슈 제목" in dd
+    assert fv.UNSEEN_WORD in _vt_row(h, "report")[1] and "data-unseen" not in h and "wf-unseen" not in h   # 「봤음」 지우기(`unmark`)는 행 꼬리 표지만 본다
+    assert _vt_row(h, "note") == ("덧말", "조용함 28분 · 안 닫힘")
+    import scope
+    assert _vt_row(h, "repo") == ("저장소", scope.name(""))
+    assert "repo" not in _vt_keys(fv.value_table(r))                                  # 「전체」가 아니면 저장소 줄이 없다
+    # 저장소 글 안의 큐(「관제소 큐 12 차례 기다림」)도 머지 줄로 가고 지금 줄은 남은 글이다
+    q = fv.value_table(dict(r, why="관제소 큐 12 차례 기다림"))
+    assert _vt_row(q, "merge")[1] == "큐 12" and _plain(_vt_row(q, "now")[1]).endswith("관제소 차례 기다림")
+
+
+def test_sheet_has_value_table_once():
+    """시트 덧줄 맨 앞이 값 표 하나 — 옛 일 알약 줄(`wf-swk`)은 없고, 계보 세 줄 가운데 「일 시작」·「일 끝」만 뒤에 남는다(「처음 이슈」는 값 표에만)."""
+    (r,) = _rows([_issue(20190)])
+    r = dict(r, work=_brief(20181, blocking=[20181, 20190]))
+    _lp, sheet = fv._sheet(r, token="T", now=NOW)
+    info = _info(sheet)
+    assert info.startswith('<div class="rp-info" hidden><dl class="wf-vt">') and info.count('class="wf-vt"') == 1
+    assert "wf-swk" not in sheet
+    assert "<dt>일 시작</dt>" in info and "<dt>일 끝</dt>" in info and info.count("<dt>처음 이슈</dt>") == 1
+    assert info.index("<dt>처음 이슈</dt>") < info.index("</dl>") < info.index("<dt>일 시작</dt>")
+    (lone,) = _rows([_issue(5)])                                      # 값이 하나도 없는 행 — 빈 값 표를 두지 않는다
+    assert "wf-vt" not in fv.row_html(lone, token="T") and fv.value_table(lone) == ""
+
+
+def _plain(h):
+    return re.sub(r"<[^>]+>", "", h)
 
 
 # ── 스크립트: 등록과 30초 갱신 ─────────────────────────────────────────────────
@@ -249,9 +266,10 @@ def test_flow_js_registers_the_long_press_sheet_on_list_rows():
     m = re.search(r"S\.detail\('\[data-pane=list\]', '\[data-lp\]\[data-key\]', \{(.*?)\}\);", js, re.S)
     assert m, "흐름 행 시트 등록이 없다"
     cfg = m.group(1)
-    for part in ("title: '[data-lp-t]'", "meta: '[data-lp-m]'", "extra: '.rp-info'", "menu: '.rp-acts > *'",
-                 "primary: '[data-rp-primary]'", "lines: true", "key: 'data-key'", "full: '[data-rp-full]'"):
+    for part in ("title: '[data-lp-t]'", "extra: '.rp-info'", "menu: '.rp-acts > *'",
+                 "primary: '[data-rp-primary]'", "lines: true", "key: 'data-key'", "full: '[data-rp-full]'", "open: sheetOpen", "close: sheetClose"):
         assert part in cfg, part
+    assert "meta:" not in cfg                                      # 시트 머리 꼬리 복제(`.sd-m`)는 값 표가 대신한다(이슈 #20284 S4)
     assert "esqRowPanel" not in js and "rp-panel" not in js        # 데스크톱 오른쪽 판(rowpanel.js)은 이 화면 몫이 아니다
 
 
@@ -288,7 +306,8 @@ async function open(opts){
     if (req.method() === 'POST') { log.posts.push({ path: u.pathname, body: req.postData() || '' });
       return route.fulfill({ status: 200, contentType: 'text/html', body: '<p>ok</p>' }); }
     log.gets.push(u.pathname + u.search);
-    const body = u.pathname === '/issues' ? P.page : u.pathname === '/issues/flow' ? P.list : `<p>쪽 ${u.pathname}</p>`;
+    const body = u.pathname === '/issues' ? P.page : u.pathname === '/issues/flow' ? P.list
+      : `<p>쪽 ${u.pathname}</p>`;
     return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body });
   });
   const page = await ctx.newPage();
@@ -314,19 +333,19 @@ const sheet = (page) => page.evaluate(() => { const s = document.querySelector('
   const on = !!s && s.classList.contains('on');
   return { on, full: on && s.classList.contains('full'), path: location.pathname,
     title: on ? (s.querySelector('.sd-t') || {}).textContent : null,
-    lines: on ? [...s.querySelectorAll('.sd-lines .sd-b')].map((x) => x.textContent.replace(/^\s*[a-z_]+\s*/, '').trim()) : [],
+    lines: on ? [...s.querySelectorAll('.sd-lines [data-pl]')].filter((x) => x.getClientRects().length).map((x) => x.getAttribute('data-pl')) : [],
     board: on && !!s.querySelector('.rp-info form.dp'),
-    foot: on ? [...s.querySelectorAll('.sd-foot .sd-b')].map((x) => ({ text: x.textContent, disabled: x.disabled })) : [] }; });
+    foot: on ? [...s.querySelectorAll('.sd-foot .sd-b')].map((x) => ({ text: x.textContent, disabled: !!x.disabled })) : [] }; });
 const toast = (page) => page.evaluate(() => { const t = document.querySelector('.nx-toast span'); return t ? t.textContent : null; });
 const n = (log, p) => log.gets.filter((x) => x === p).length;
 try {
-  /* 탭 = 링크대로 이슈 상세(시트 아님) */
+  /* 탭 = 링크대로 결정 카드가 펴진 대화(시트 아님, 이슈 #20145) */
   { const { ctx, page } = await open(PHONE);
     await tap(page, link('issue-' + IID));
-    await page.waitForURL('**/issues/' + IID);
-    out.tap = new URL(page.url()).pathname;
+    await page.waitForURL('**/issues/' + IID + '/talk#dec');
+    out.tap = new URL(page.url()).pathname + new URL(page.url()).hash;
     await ctx.close(); }
-  /* 길게 누름 = 시트(결정 판 92%·줄·주 단추), 주소 그대로. 뒤로 = 시트만 닫힘(판단 86). 결정 없는 행은 줄만, 줄 「이슈 열기」 = 상세 */
+  /* 길게 누름 = 시트(결정 판 92%·줄·주 단추), 주소 그대로. 뒤로 = 시트만 닫힘(판단 86). 결정 없는 행은 줄만, 채운 「정보 열기」 = 상세 */
   { const { ctx, page } = await open(PHONE);
     const cdp = await ctx.newCDPSession(page);
     await hold(page, cdp, link('issue-' + IID));
@@ -335,8 +354,8 @@ try {
     out.back = await sheet(page);
     await hold(page, cdp, link('issue-' + PLAIN));
     out.plain = await sheet(page);
-    /* 「이슈 열기」는 정보를 고른 링크라 표지(#info)를 단다 — 산 세션이어도 정보 면이 대화로 넘기지 않는다(이슈 #20090) */
-    await tap(page, '.sheet.on .sd-lines a.sd-b[href$="/issues/' + PLAIN + '#info"]');
+    /* 「정보 열기」는 정보를 고른 링크라 표지(#info)를 단다 — 산 세션이어도 정보 면이 대화로 넘기지 않는다(이슈 #20090) */
+    await tap(page, '.sheet.on .sd-foot a.sd-b[href$="/issues/' + PLAIN + '#info"]');
     await page.waitForURL((u) => u.pathname === '/issues/' + PLAIN);
     out.plainOpen = new URL(page.url()).pathname;
     await ctx.close(); }
@@ -382,6 +401,7 @@ try {
   /* 데스크톱 — 길게 눌러도 시트가 없고 오른쪽 판(rowpanel.js 의 aside#rp-panel)도 서지 않는다 */
   { const { ctx, page } = await open({ viewport: { width: 1280, height: 900 } });
     const at = await centre(page, link('issue-' + IID));
+    await page.evaluate(() => window.addEventListener('click', (e) => e.preventDefault()));      /* 손을 떼면 링크대로 들어간다 */
     await page.mouse.move(at.x, at.y); await page.mouse.down(); await page.clock.runFor(700); await page.mouse.up();
     out.desk = { sheet: (await sheet(page)).on, rpPanel: await page.evaluate(() => !!document.getElementById('rp-panel')) };
     /* Space — 결정 행의 숨은 판 안 접이(「글 덧붙이기」)를 열지 않는다. 열면 보이는 것 없이 키를 삼키고 30초 갱신이 멈춘다 */
@@ -405,7 +425,7 @@ def _no_sessions(monkeypatch):
 
 @needs_browser
 def test_long_press_sheet_back_and_answer_in_a_browser(_no_sessions, tmp_path):
-    """폰(390, 터치) 실제 `/issues` 쪽(render_page, 셸 자산 인라인) — 탭은 상세, 길게 누름은 시트(열린 결정이 있으면 결정 판
+    """폰(390, 터치) 실제 `/issues` 쪽(render_page, 셸 자산 인라인) — 탭은 결정 카드, 길게 누름은 시트(열린 결정이 있으면 결정 판
     92%·주 단추), 뒤로는 시트만 닫는다. 시트에서 고른 보기는 30초 갱신을 지나도 남고, 주 단추는 새 행의 원본을 눌러 10초
     유예로 `back=flow` 답을 보낸다 — 유예 중 갱신은 목록을 갈지 않는다. 데스크톱은 시트도 오른쪽 판도 없다."""
     import issues
@@ -429,16 +449,17 @@ def test_long_press_sheet_back_and_answer_in_a_browser(_no_sessions, tmp_path):
     p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=240)
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])
-    assert got["tap"] == f"/issues/{iid}"
+    assert got["tap"] == f"/issues/{iid}/talk#dec"
     held = got["held"]
     assert held["on"] and held["full"] and held["path"] == "/issues" and held["board"]
     assert held["title"] == f"#{iid} 결정 걸린 이슈"   # 시트 머리도 번호와 제목 사이 띄움(행 CSS 여백이 시트엔 없다 — live 실측)
-    assert held["lines"] == ["답하기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
+    rest = ["launch", "pin", "asker", "next", "recheck", "archive", "state", "edit", "done"]   # 다시 챙길 날 줄(#20147)은 보관 바로 위
+    assert held["lines"] == ["info", *rest]
     assert held["foot"] == [{"text": "물음 1개 중 0개 골랐다", "disabled": True}]
     assert got["back"]["on"] is False and got["back"]["path"] == "/issues"
     pl = got["plain"]
-    assert pl["on"] and not pl["full"] and not pl["board"] and pl["foot"] == []
-    assert pl["lines"] == ["띄우기", fv.SHEET_PIN, fv.SHEET_TALK, fv.SHEET_OPEN]
+    assert pl["on"] and pl["full"] and not pl["board"] and [x["text"].split()[-2:] for x in pl["foot"]] == [["정보", "열기"]]
+    assert pl["lines"] == rest
     assert got["plainOpen"] == f"/issues/{plain}"
     assert got["picked"]["foot"] == [{"text": "고른 대로 답하기", "disabled": False}]
     assert got["swapped"] is True                                    # 30초 갱신이 목록을 갈았다
@@ -461,3 +482,16 @@ def test_long_press_sheet_back_and_answer_in_a_browser(_no_sessions, tmp_path):
     assert got["listGets"] == 2                                      # 받아진 뒤 목록만 다시 받는다(패널 없음)
     assert got["desk"] == {"sheet": False, "rpPanel": False}
     assert got["space"] == {"prevented": False, "open": 0}       # 숨은 접이를 열지도, 키를 삼키지도 않는다
+
+
+def test_mine_sheet_move_line():
+    """폰 시트 재료에도 판과 같은 「옮기기」 단추 넷이 있고, 채운 단추는 「완료」다(이슈 #20152 판 1 작업 4)."""
+    import mine_view
+    import test_flow
+    from test_flow_view import _me
+    (r,) = test_flow._rows([_me(6)])
+    r["mb"] = mine_view.item_of(r, NOW.date())
+    _lp, sheet = fv._sheet(r, token="T", now=NOW)
+    acts = sheet[sheet.index('<div class="rp-acts" hidden>'):]
+    assert re.findall(r'data-mine-to="(\w+)"', acts) == ["now", "wait", "todo", "decide"]
+    assert 'data-pl="done"' in _primary(sheet)

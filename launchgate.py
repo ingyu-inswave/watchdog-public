@@ -3,9 +3,13 @@
 사람이 안 누른 발사가 이 이슈를 띄워도 되는지를 여기 하나가 답한다. 고르는 쪽이 한 번 묻고 `issues._auto_launch` 가 발사
 바로 앞에서 한 번 더 묻는다. 막힌 것은 발사 실패가 아니다 — 로그도 알림도 없고, 막은 것이 풀리면 그 길이 다시 본다.
 발사하는 자리와 자리마다의 `by` 는 `tracker.launch_queue` 주석이 센다.
+계정 여유는 `block()` 밖이다 — `acct_block` 을 `_auto_launch` 가 `block()` 다음에 한 번 묻는다(이슈 #20259).
 
 읽기만 한다. `issues`·`batch` 가 이 모듈을 싣으므로 그쪽을 싣지 않는다."""
+import acctroom
+import defaults
 import pan_ledger
+import recheck
 import reserve
 import secretary_ledger
 import tracker
@@ -13,12 +17,19 @@ import tracker
 HELD_HEAD = "launch-held:"
 _HELD_TAIL = " (발사는 관제소에서)"
 
+# 계정 여유 브레이크(이슈 #20259 설계 4.2)가 보는 길 — answer·daily·hand 는 사람이 시킨 일이라 안 본다.
+ACCT_BYS = ("own", "event", "queue", "date")
+ACCT_HEAD = "계정 여유가 없다"
+_ACCT_TAIL = " (여유가 돌아오면 관제소가 띄운다)"
+# 맡기지도 다시 고르지도 않는 자리(조각 발사 `issues.handle_coord_launch_api`)의 꼬리 — 다시 띄울 쪽은 부른 쪽이다(최종 리뷰 I2)
+_ACCT_CALL_AGAIN_TAIL = " (맡기지 않았다 — 여유가 돌아온 뒤 다시 불러라)"
+
 # 길(`by`)마다 보는 까닭 — 앞의 것이 먼저 말한다. 안 보는 것의 까닭:
 #   date    자기 날짜라 예약이 막지 않는다
 #   event   기본값 결정을 열어 둔 채 잇는 것이 정상 길이라 열린 결정을 안 본다. 선행은 머지 대기자 고르기가 따로 본다
 #   own     세션이 방금 밝힌 뜻이거나 자기 머지를 기다린 것이라 예약까지 이긴다
-#   answer  사람의 답이 방아쇠라 사람이 띄울 판도 지나간다. 상시 비서면 남은 결정의 차단도 지나간다(`_why` 의 dblock)
-#   daily   상시 비서의 새벽 교체다(이슈 #20111). 비서의 카드와 원장은 서로 다른 부탁이라 사람이 세운 것만 본다
+#   answer  사람의 답이 방아쇠라 사람이 띄울 판도 지나간다. 조수면 남은 결정의 차단도 지나간다(`_why` 의 dblock)
+#   daily   조수의 새벽 교체다(이슈 #20111). 조수의 카드와 원장은 서로 다른 부탁이라 사람이 세운 것만 본다
 #   hand    사람이 누른 띄우기다
 _SEES = {
     "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv"),
@@ -56,16 +67,15 @@ def _why(key, conn, row, by, today):
     iid = row["id"]
     if key == "hold":
         return "사람이 보류했다" if row["state"] == "hold" and not pan_ledger.wait_hold_is_ours(conn, iid) else ""
-    if key == "arch":
-        until = row["archived_until"] or ""
-        return f"{until[5:]} 까지 보관 중이다" if until > today else ""
+    if key == "arch":           # 앞날 보관, 그리고 다시 챙길 날은 날짜가 지나도 잡혀 있다(이슈 #20147 규칙 가)
+        return recheck.held_why(row, today) if recheck.held(row, today) else ""
     if key == "manual":         # 넘긴 세션, 발사 실패, 예약 취소가 같은 표식을 단다 — 셋에 다 맞는 말만 한다(`diagnose.mark_by` 가 가른다)
         return "사람이 띄울 판이다" if tracker.NO_LAUNCH_TAG in (row["tags"] or "").split(",") else ""
     if key == "ask":
         left = tracker.unanswered_decisions(conn, iid)
         return f"답을 기다리는 결정이 있다({iid}.{left[0]['seq']})" if left else ""
     if key == "dblock":
-        if by == "answer" and secretary_ledger.is_secretary(row):       # 비서의 카드는 서로 다른 부탁이다(이슈 #20111)
+        if by == "answer" and secretary_ledger.is_secretary(row):       # 조수의 카드는 서로 다른 부탁이다(이슈 #20111)
             return ""
         return "기한 넘긴 결정이 발사를 막고 있다" if decision_blocked(conn, row) else ""
     if key == "dep":
@@ -91,11 +101,44 @@ def block(conn, row, *, by, today=None) -> str | None:
     return "판 기다림으로 보류 중이다" if row["state"] == "hold" and by != "date" else None
 
 
-def held_line(why: str) -> str:
-    """막힌 발사의 응답 한 줄(`issues._auto_launch` 의 반환)."""
-    return f"{HELD_HEAD} {why}{_HELD_TAIL}"
+def acct_block(conn, by: str, *, now: float | None = None) -> str | None:
+    """`by` 길의 자동 발사를 계정 여유가 막으면 그 까닭, 아니면 None.
+
+    활성 계정의 주간 사용 % 가 `launch.acct_floor` 이상이면 막는다 — 자동 전환이 켜져 있으면 활성 계정과 바꿀 계정 중 여유가 큰 쪽으로 판정한다
+    (이슈 #20275, `acctroom` 머리글). 기준 0 은 끔이고, 스냅숏이 없거나 낡았으면
+    (`acctroom.read` 가 None) 막지 않는다. `block()` 에 넣지 않는 까닭은 머리말."""
+    if by not in ACCT_BYS:
+        return None
+    floor = defaults.get(conn, "launch.acct_floor")
+    if not floor:
+        return None
+    room = acctroom.read(now=now)
+    if room is None:
+        return None
+    pct, name, _age = room
+    return f"{ACCT_HEAD}({name} 주간 {pct}%, 기준 {floor}%)" if pct >= floor else None
+
+
+def is_acct(why: str | None) -> bool:
+    """까닭이 계정 여유 브레이크의 것인가."""
+    return bool(why) and why.startswith(ACCT_HEAD)
+
+
+def held_line(why: str, *, requeued: bool = True) -> str:
+    """막힌 발사의 응답 한 줄(`issues._auto_launch` 의 반환). 계정 여유면 관제소가 다시 띄운다는 꼬리를 단다.
+
+    `requeued=False` 는 그 줄을 받은 자리가 맡기지도(`wait:acct`) 다시 고르지도(승인 대기열 tick·`wait:slot`) 않을 때다 — 그때
+    계정 여유 꼬리는 「다시 불러라」다. 계정 여유가 아닌 까닭은 어느 쪽이든 「발사는 관제소에서」다."""
+    if not is_acct(why):
+        return f"{HELD_HEAD} {why}{_HELD_TAIL}"
+    return f"{HELD_HEAD} {why}{_ACCT_TAIL if requeued else _ACCT_CALL_AGAIN_TAIL}"
 
 
 def held_why(line: str) -> str | None:
-    """발사 줄이 막힌 줄이면 그 까닭, 아니면 None."""
-    return line[len(HELD_HEAD):].strip().removesuffix(_HELD_TAIL.strip()).strip() if line.startswith(HELD_HEAD) else None
+    """발사 줄이 막힌 줄이면 그 까닭(꼬리 셋 다 벗긴다), 아니면 None."""
+    if not line.startswith(HELD_HEAD):
+        return None
+    why = line[len(HELD_HEAD):].strip()
+    for tail in (_HELD_TAIL, _ACCT_TAIL, _ACCT_CALL_AGAIN_TAIL):
+        why = why.removesuffix(tail.strip())
+    return why.strip()

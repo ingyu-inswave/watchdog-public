@@ -34,6 +34,7 @@ ANSWERED_BY_LABEL = {"user": "직접", "default-auto": "자동 기본값",
                      "session-decided": "세션이 스스로 정했다"}
 # 자동 확정분이 되돌림 구역에 머무는 기간(스펙 §8.2).
 REVERT_DAYS = 7
+PARKED_INLINE = 3      # 열림 보기에서 밀어 둔 결정을 접지 않고 행으로 세우는 수까지(이슈 #2309 판단 6)
 
 # 경계 결정(이슈 #1474) — 합격선·원칙·규칙 예외처럼 판의 범위나 규칙을 정하는 결정. 숫자 기본값이 있어도 기한 뒤
 # 자동 확정·세션 기본값 진행을 안 받고 사람 답을 기다린다 — 무응답 기본값이 세부에선 판을 안 멈추게 하지만, 경계에선
@@ -226,6 +227,111 @@ def gone_map(conn, rows):
 def gone_fids(conn, iid, answer):
     """답 하나의 `gone` — `gone_map` 의 한 행 꼴."""
     return gone_map(conn, [{"id": 0, "issue_id": iid, "state": "answered", "answer": answer}]).get(0, frozenset())
+
+
+TYPED_BY = "user"           # 사람이 화면에서 답한 행만 — 세션이 옮겨 적은 답·자동 확정·세션이 정한 것은 사람이 쓴 글이 아니다
+_BUNDLE_SEL_MAX = 4096      # 묶음 답 조합을 견줄 때 상한 — 물음 다섯·보기 넷이면 1024 조합이다
+
+
+def _bundle_match(b, text):
+    """묶음 결정의 답 글 → (고른 조합 `sel`, 「이 조합으로 답」이 엮은 글(`bundle_text`)을 뗀 나머지 — 「 — 」 뒤 덧붙일 글, 없으면
+    ''), 엮은 꼴이 아니면 None. 조합을 다 견주되 `_BUNDLE_SEL_MAX` 를 넘으면 견주지 않는다(None)."""
+    import itertools
+    sizes = [len(s["opts"]) for s in b["subs"]]
+    n = 1
+    for k in sizes:
+        n *= max(k, 1)
+    if not sizes or n > _BUNDLE_SEL_MAX:
+        return None
+    for sel in itertools.product(*(range(k) for k in sizes)):
+        made = bundle_text(b, sel)
+        if text == made:
+            return sel, ""
+        if text.startswith(made + " — "):
+            return sel, text[len(made) + 3:].strip()
+    return None
+
+
+def _bundle_rest(b, text):
+    """`_bundle_match` 의 나머지 글만 — 엮은 꼴이 아니면 None."""
+    m = _bundle_match(b, text)
+    return None if m is None else m[1]
+
+
+IMAGE_ONLY_TEXT = "(그림으로 답했다)"   # 글 없이 그림만 보낸 답에 서버가 넣는 글 — 사람이 쓴 글이 아니다
+
+
+def mine_login(conn):
+    """결정 답의 `answered_login` 과 견줄 이 콘솔의 사람(`tracker.console_login`, 합류하지 않았으면 '') — `typed_text` 의 `me`."""
+    return tracker.console_login(conn) or ""
+
+
+def typed_text(row, me=""):
+    """답한 결정 행 → 사람이 결정 카드에 직접 쓴 글(이슈 #20260), 없으면 ''.
+
+    사람이 화면에서 답한 행(`answered_by == TYPED_BY`)만 본다. 답 글(그림 꼬리를 뗀 것)이 고른 보기 글 그대로(`N) 보기`)이거나
+    묶음의 「이 조합으로 답」이 엮은 글뿐이면 사람이 쓴 글이 없다. 보기를 고르고 덧붙인 글은 답 글이 그 글 자체이고(`_save_answer`
+    는 글이 있으면 글을 저장한다), 묶음에 덧붙인 글은 엮은 글 뒤 「 — 」 다음이다. 보기 없이 자유 글로 답한 것은 그 글 전부다."""
+    if (row["answered_by"] or "") != TYPED_BY or row["state"] != "answered":
+        return ""
+    # 팀 서버에서 받은 남의 답도 `answered_by='user'` 다 — 누가 답했는지는 `answered_login` 에만 있다. 빈 값은 이 콘솔에서 답한 것
+    login = ((row["answered_login"] if "answered_login" in row.keys() else "") or "").strip()
+    if login and login.casefold() != (me or "").strip().casefold():
+        return ""
+    text = split_answer_images(row["answer"] or "")[0].strip()
+    if not text or text == IMAGE_ONLY_TEXT:
+        return ""
+    opts = tracker.decision_options(row)
+    # 옛 답은 번호 없이 보기 글만 적혔다(「문서를 실측에 맞춘다 — …」) — 그것도 고른 보기다
+    if any(text in (f"{i}) {o}".strip(), o.strip()) for i, o in enumerate(opts, 1)):
+        return ""
+    b = parse_bundle(row)
+    if b:
+        rest = _bundle_rest(b, text)
+        if rest is not None:
+            return rest
+    return text
+
+
+DEC_LOG_WINDOW = 5          # 답 로그 ↔ 결정 짝의 시각 허용(초) — 대화 흐름 짝 2(`talkflow.PAIR_WINDOW`)와 같은 값
+
+
+def _iso_sec(at):
+    try:
+        return datetime.datetime.fromisoformat(str(at or "")[:19]).timestamp()
+    except ValueError:
+        return None
+
+
+def typed_log_id(text, at, rows, me=""):
+    """`[결정] <제목> → <답>` 로그 한 줄 → 그 답이 사람이 결정 카드에 쓴 글(`typed_text`)인 결정 id, 아니면 None(이슈 #20260 —
+    검색 창의 결정 로그 결과가 대화의 내 말풍선 `#m-dec-<id>` 로 간다). `rows` 는 그 이슈의 답한 결정 행들이다. 짝은 대화 흐름
+    짝 2 와 같은 잣대다 — 제목 머리가 맞고 `answered_at` 이 로그 시각 ±`DEC_LOG_WINDOW` 초."""
+    text = text or ""
+    if not text.startswith("[결정] "):
+        return None
+    when = _iso_sec(at)
+    if when is None:
+        return None
+    for d in rows:
+        got = _iso_sec(d["answered_at"])
+        if (got is not None and abs(got - when) <= DEC_LOG_WINDOW
+                and text.startswith(f"[결정] {d['title'] or ''} → ") and typed_text(d, me)):
+            return int(d["id"])
+    return None
+
+
+def picked_label(row):
+    """답한 결정 행이 고른 보기의 머리(「1) 보기 머리」), 고른 보기가 없으면 ''. 말풍선 머리 아래 작은 줄(이슈 #20260)."""
+    opt, opts = row["answer_opt"], tracker.decision_options(row)
+    if not opt:
+        # 묶음 답은 보기 번호 없이 엮은 글로 저장된다 — 고른 조합의 한 줄 요약(「고칠 곳을 적는다 · 아래」)
+        b = parse_bundle(row)
+        m = b and _bundle_match(b, split_answer_images(row["answer"] or "")[0].strip())
+        return bundle_short(b, m[0]) if m else ""
+    if not (1 <= int(opt) <= len(opts)):
+        return ""
+    return f"{int(opt)}) {split_label(opts[int(opt) - 1])['head']}"
 
 
 def answer_html(row):
@@ -449,7 +555,7 @@ def handle_answer(did, form, files=()):
             return 400, img_err, None
         tail = answer_images_suffix(imgs)
         if opt is None and not text:
-            text = "(그림으로 답했다)"
+            text = IMAGE_ONLY_TEXT
         saved = _save_answer(conn, row, opt, text, by=by, tail=tail)
         _clear_soon()
         import sessionlist  # 지연 import — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
@@ -524,6 +630,16 @@ def _back(form, did, iid=None):
     return f"/sessions?s={s}" + (f"&step={step}" if step.isdecimal() and len(step) < 4 else "")
 
 
+def _promote_ask(conn, did):
+    """결정 `did` 가 팀으로 올리기 결정인가(DB 표 `promote_ask`, 이슈 #20080) — 표·모듈이 없거나 깨지면 거짓."""
+    try:
+        import teampromote  # 지연 import — teampromote 가 이 모듈을 부른다
+        return teampromote.is_ask(conn, did)
+    except Exception as e:  # noqa: BLE001 — 판정 실패는 올리기 결정이 아닌 것으로(종전 길)
+        print(f"[decisions] 올리기 결정 판정 실패 {did}: {e}", file=sys.stderr, flush=True)
+        return False
+
+
 def _bulk_row(conn, iid, did):
     """여러 건 답의 결정 한 행 — (행 또는 None, 거절 글). 이 이슈의 열린 결정만 받는다."""
     row = tracker.get_decision(conn, did)
@@ -566,14 +682,14 @@ def _bulk_after(conn, iid, ok, dids=None):
 
 
 def _bulk_loc(form, iid, fail):
-    """여러 건 답 뒤 갈 곳(JSON 을 안 받는 요청). 지금 화면·이슈 화면은 못 받은 결정이 있으면 거절 표식을 단다."""
+    """여러 건 답 뒤 갈 곳(JSON 을 안 받는 요청). 옛 「지금」 화면(`back=now`)·이슈 화면은 못 받은 결정이 있으면 거절 표식을 단다."""
     import flow     # 함수 안 — `_back` 과 같은 이유(import 사슬)
     import issues
     loc = flow.back_loc(form) or issues.detail_loc(int(iid), issues.safe_back(_f(form, "iback") or "/issues"))
     if _f(form, "back") == "decisions":
         loc = "/decisions"              # `/decisions` 묶음 카드의 일괄 줄(이슈 #2389) — JS 없이 POST 된 때 그 화면으로
     if fail and _f(form, "back") == flow.NOW_BACK:
-        loc = flow.NOW_REFUSED_LOC      # 지금 화면 — 받지 않은 결정이 있다는 표식(리뷰 I2, web/swipe.js 가 거절로 센다)
+        loc = flow.NOW_REFUSED_LOC      # 옛 「지금」 화면 — 받지 않은 결정이 있다는 표식(리뷰 I2, web/swipe.js 가 거절로 센다)
     elif fail and _f(form, "back") == flow.BACK:
         loc = flow.FLOW_REFUSED_LOC     # 이슈 화면 패널의 결정 판(이슈 #2344 판 4) — 같은 표식
     return loc
@@ -610,6 +726,11 @@ def handle_accept_proposals(iid, form):
             if row is None:
                 fail.append({"id": did, "why": why})
                 continue
+            if _promote_ask(conn, did):
+                # 올리기는 사람이 카드에서 한 건씩 고른 답만 확인으로 친다(teampromote.promote_on_answer) — 일괄이 답으로
+                # 소비하면 결정은 닫히고 올라가지는 않아 머지 등록이 막힌 채 다시 묻는다(이슈 #20302). 열린 채 둔다.
+                fail.append({"id": did, "why": PROMOTE_ASK_BULK_WHY})
+                continue
             p = decision_model(row)["suggest"]
             if p is None:
                 fail.append({"id": did, "why": "제안이 없는 결정이다 — 직접 답한다"})
@@ -631,10 +752,6 @@ def handle_accept_proposals(iid, form):
             addrs.append(f'{row["issue_id"]}.{row["seq"]}')
         if ok:
             _answer_log(conn, iid, f'[모두 제안대로] {len(ok)}건 — {" · ".join(addrs)}')
-        for did, opt in zip(ok, opts):
-            # 올리기 결정(이슈 #20080) — 제안대로 보내기는 한 건씩 고른 답이 아니라 확인이 아니다. 올리지 않고 「사람이
-            # 고른 답이 아니라」 로그만 남긴다(사람 아닌 출처로 같은 판정 갈래를 탄다).
-            _promote_on_answer(conn, did, opt, "session-default", src=("web", "", ""))
         resume = _bulk_after(conn, iid, ok)
         left = len(tracker.unanswered_decisions(conn, iid))
     finally:
@@ -867,7 +984,7 @@ def handle_wait_decision(iid, form):
 def handle_defer(did, form):
     """POST /decisions/<id>/defer — 열린 결정 밀어두기·되올리기(이슈 #1936).
 
-    `on` 은 "1"(밀어두기)·"0"(되올리기)이고 그 밖은 400. 밀어 둔 결정은 `/decisions` 열림 보기 맨 아래 접힌
+    `on` 은 "1"(밀어두기)·"0"(되올리기)이고 그 밖은 400. 밀어 둔 결정은 `/decisions` 열림 보기 맨 아래
     구역으로 가고 메뉴 배지·첫 화면 합계·재알림에서 빠진다(`tracker.defer_decision`). 사람이 되올릴 때까지 머문다 —
     날짜로 저절로 올라오지 않는다(사용자 결정). 자동 확정 타이머는 손대지 않았다(합의한 범위 밖) — 알림이 이미 간
     결정은 밀어 둬도 `batch` 의 예고·기본값 확정·발사 차단이 그대로 돈다. 알림 전에 밀어 두면 `wake_quiet_decisions` 가
@@ -1236,6 +1353,27 @@ GOAL_PREFIX_RE = re.compile(r"^목적\s*[:：]\s*")
 _SEE_URL = r"(?:https?://\S+|/(?![/\\])\S+)"
 _SEE_LINE_RE = re.compile(r"^볼\s*것\s*[:：]\s*(\S.*?)\s+(" + _SEE_URL + r")$", re.S)
 SEE_URL_RE = re.compile(r"^" + _SEE_URL + r"$")
+# 한 줄에 「라벨 주소」 가 여럿일 때 가르는 낱말(이슈 #20252) — 줄 가운데서는 http(s) 주소와 `/` 가 둘 이상 든 관제소 경로만 주소로
+# 본다(「/batch 화면」 같은 라벨 첫 낱말을 주소로 떼지 않게). 줄 끝 낱말은 지금처럼 `_SEE_URL` 이다
+_SEE_MID_URL_RE = re.compile(r"^(?:https?://\S+|/(?![/\\])\S*/\S*)$")
+
+
+def _see_pairs(label, url):
+    """`_SEE_LINE_RE` 가 뗀 (라벨, 끝 주소) → [(라벨, 주소)…]. 라벨 안에 주소가 또 있으면(「볼 것: 계획서 <주소> 시안 <주소>」 —
+    세션이 한 줄에 몰아 적은 것) 주소마다 한 링크로 가른다. 지금까지는 앞 주소들이 라벨 글이 되어 끝 주소 하나로 가는 링크
+    하나로 뭉쳤다(이슈 #20252). 라벨 없는 주소는 주소 글이 라벨이다."""
+    toks = label.split()
+    if not any(_SEE_MID_URL_RE.match(t) for t in toks):
+        return [(label, url)]
+    out, words = [], []
+    for i, t in enumerate(toks + [url]):
+        if i == len(toks) or _SEE_MID_URL_RE.match(t):
+            t = t if i == len(toks) else t.rstrip(",;.")     # 「주소, 시안 주소」·「주소. 시안 주소」 의 문장 부호는 주소가 아니다
+            out.append((" ".join(words) or t, t))
+            words = []
+        else:
+            words.append(t)
+    return out
 
 
 def bg_lines_nl(text):
@@ -1253,7 +1391,7 @@ def ctx_fields(text):
             continue
         s = _SEE_LINE_RE.match(ln)
         if s:
-            see.append((s.group(1).strip(), s.group(2)))
+            see.extend(_see_pairs(s.group(1).strip(), s.group(2)))
             hit = True
             continue
         rest.append(ln)
@@ -1435,6 +1573,21 @@ def suggestion(opts, b, proposal):
     return dict(_opt_choice(opts, hit[0]), src="rec") if len(hit) == 1 else None
 
 
+# 팀으로 올리기 결정(이슈 #20080)의 제목 — `teampromote.ASK_TITLE` 과 같은 글이다(그물 tests/test_bulk_promote_20302.py).
+# teampromote 가 이 모듈을 부르므로 여기서 그쪽을 import 하지 않고 글을 한 벌 둔다.
+PROMOTE_ASK_TITLE = "팀으로 올리기"
+PROMOTE_ASK_BULK_WHY = "팀으로 올리기는 카드에서 직접 고른다"
+
+
+def is_promote_ask(row):
+    """화면이 보는 올리기 결정 표 — 제목으로 가른다(행만 받는 화면 함수라 DB 를 못 본다). 일괄 끝점은 이것 말고
+    `teampromote.is_ask`(DB 표)로 거절한다 — 화면이 놓쳐도 서버가 답으로 소비하지 않는다(이슈 #20302)."""
+    try:
+        return str(row["title"] or "").strip() == PROMOTE_ASK_TITLE
+    except (KeyError, IndexError, TypeError):
+        return False
+
+
 def decision_model(row):
     """결정 한 건의 답 모델 — 화면(`_decision_row`)과 일괄 끝점이 같은 이 함수로 제안을 계산한다.
 
@@ -1443,7 +1596,8 @@ def decision_model(row):
     {kind:'bundle', picks, text, short} — 기본값만 본다) · suggest(사람이 누르는 「제안」, 권장까지 본다 — `suggestion`) ·
     memo(제안 메모) · pre(배경, 수치 칸을 뗀 글) · note(저장된 기본값 메모 원문) ·
     metrics(판 밖 등록 수치 칸 — `reg_metrics` 의 dict 또는 None, 이슈 #2373) · goal(목적 칸 글 또는 '') ·
-    see(볼 것 칸 [(라벨, 주소)…]) — 두 칸은 `ctx_fields` 가 배경에서 뗀다(이슈 #2416)."""
+    see(볼 것 칸 [(라벨, 주소)…]) — 두 칸은 `ctx_fields` 가 배경에서 뗀다(이슈 #2416) ·
+    bulk(「제안대로」 일괄에 드는가 — 제안이 있고 팀으로 올리기 결정이 아니다, `is_promote_ask`, 이슈 #20302)."""
     opts = tracker.decision_options(row)
     sq = next((i + 1 for i, o in enumerate(opts) if o.startswith(tracker.STATUS_QUO_PREFIX)), None)
     rec = next((i + 1 for i, o in enumerate(opts) if _REC_RE.search(o)), None)
@@ -1461,8 +1615,10 @@ def decision_model(row):
         memo = _NOTE_NUM_RE.sub("", note, count=1).strip()
     metrics, pre = reg_metrics(b["pre"] if b and b["pre"] else _preamble(row, body))
     goal, see, pre = ctx_fields(pre)
+    sug = suggestion(opts, b, proposal)
     return {"opts": opts, "sq": sq, "bundle": b, "rec": rec, "proposal": proposal,
-            "suggest": suggestion(opts, b, proposal), "memo": memo, "pre": pre, "note": note, "metrics": metrics, "goal": goal, "see": see}
+            "suggest": sug, "bulk": sug is not None and not is_promote_ask(row),
+            "memo": memo, "pre": pre, "note": note, "metrics": metrics, "goal": goal, "see": see}
 
 
 # ------------------------------------------------------------ 결정과 함께 남긴 글(이슈 #1498 §5.3)
@@ -1644,6 +1800,9 @@ def _reason_line(m):
     k = sum(1 for x in _rec_picks(b) if x >= 0) if b else 0
     if k:
         return (f'<p class="why-out">물음 {len(b["subs"])}개 중 {k}개에만 세션 권장이 있다 — 나머지를 골라 답한다.</p>')
+    if is_short_note(m["note"]):
+        pick = "하나를 고르거나 " if len(m["opts"]) > 1 else ""
+        return f'<p class="why-out">세션의 짧은 물음이다 — {pick}글로 답한다.</p>'
     note = f' (「{textlinks.esc(m["note"])}」)' if m["note"] else ""
     return f'<p class="why-out">세션이 제안을 남기지 않았다{note} — 하나를 골라 답한다.</p>'
 
@@ -1735,7 +1894,11 @@ def _bulk_html(token, iid, a, b, *, on, kept, where="위", parked=()):
     쓴다. `a` 는 제안이 있는 (행, 모델), `b` 는 빠지는 직접 답할 결정. 폼에는 화면이 「든다」고 보인 결정만 싣는다.
     `where` 는 덮는 목록이 줄의 위인지 아래인지 — `web/decide.js` 가 `data-where` 로 읽어 건수 글을 다시 쓴다(글을 고치면
     그쪽 `refresh` 도 같이). `parked` 는 빠지는 밀어 둔 결정 행. 나갈 답이 단추 곁에 펼쳐져 있어 「고르기」가 아니라 「보내기」다(이슈 #20056 판단 14·31)."""
-    ex = f' · {", ".join(_jump(r) for r, _m in b)}은 제안이 없어 빠진다' if b else ""
+    none = [r for r, m in b if not m["suggest"]]
+    own = [r for r, m in b if m["suggest"]]
+    ex = f' · {", ".join(_jump(r) for r in none)}은 제안이 없어 빠진다' if none else ""
+    if own:
+        ex += f' · {", ".join(_jump(r) for r in own)}은 {PROMOTE_ASK_BULK_WHY}'
     if parked:
         ex += f' · 밀어 둔 {", ".join(_jump(r) for r in parked)}은 그대로 둔다'
     n = len(a)
@@ -1760,8 +1923,9 @@ def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, to
     dk = f' data-key="{ui.esc(data_key)}"' if data_key else ""
     models = [(r, decision_model(r)) for r in rows]
     z = [(r, m) for r, m in models if r["deferred_at"]]
-    a = [(r, m) for r, m in models if m["suggest"] and not r["deferred_at"]]
-    b = [(r, m) for r, m in models if not m["suggest"] and not r["deferred_at"]]
+    a = [(r, m) for r, m in models if m["bulk"] and not r["deferred_at"]]
+    # 제안이 있어도 일괄에 안 드는 결정(팀으로 올리기, 이슈 #20302)은 직접 답할 결정에 선다 — 한 건씩 「제안대로 답」은 산다
+    b = [(r, m) for r, m in models if not m["bulk"] and not r["deferred_at"]]
     out = []
     if a:
         rows_a = "".join(_open_row(token, r, m, af="", dk=dk, kept=kept, ctx=ctx.get(r["id"], ())) for r, m in a)
@@ -1850,6 +2014,17 @@ def waiting_cards(conn):
     return permask.card_waits(conn, live=live)
 
 
+def waiting_perms(conn):
+    """열린 권한 요청(`permask.waiting`, 이슈 #20151)에 이슈 제목을 단다. 무엇이 실패하든 빈 목록 — `question_cards` 와 같다."""
+    import permask
+    try:
+        got = permask.waiting(conn)
+        titles = tracker.issue_titles(conn, [p["iid"] for p in got if p["iid"] is not None])
+        return [{**p, "title": titles.get(p["iid"]) or ""} for p in got]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def question_cards(conn):
     """`/decisions` 머리 줄의 질문 카드(이슈 #2391) — `waiting_cards` 에 이슈 제목을 단다. 질문 카드는
     결정 행이 아니라 이슈 대화 면의 카드라(#2112 설계 5.6) 이 화면은 답하는 자리가 아니라 그 자리로 잇는 줄이다. 무엇이 실패하든 빈 목록 — 머리 줄 하나가 결정 대기함을 죽이면 안 된다."""
@@ -1863,6 +2038,8 @@ def question_cards(conn):
         return []
 
 
+PERM_TITLE = "권한 요청 {n}건 — 세션이 승인을 기다린다"
+PERM_HINT = "누르면 명령 전문이 있는 승인 화면이 열린다 — 승인과 거절은 그 화면에서 한다"
 QCARD_TITLE = "질문 카드 {n}건 — 세션이 답을 기다린다"
 QCARD_HINT = "결정이 아니라 이슈 대화 화면의 카드다 — 카드에서 고르거나 대화 글로 답하면 세션이 이어 간다"
 QCARD_LATE = "30분 마감 지남 · 카드는 대화 화면에 남아 있다"
@@ -1886,13 +2063,15 @@ def _list_row(href, *, icon, title, more="", sub, tip, aria, mute=False, key="",
             f'<span class="dl-go">{ui.icon("chevron_right")}</span></a>')
 
 
-def _question_card_block(cards):
+def _question_card_block(cards, names=None):
     """질문 카드 줄(이슈 #2391 → #2403 판단 5) — 결정 줄과 같은 목록 꼴로 맨 위. 첫 줄은 물음, 둘째 줄은 「질문 카드 · #번호
-    · 세션이 답을 기다린다」(마감이 지났으면 그 말), 누르면 그 회차 대화 화면으로 간다(여기서 답하지 않는다)."""
+    · 세션이 답을 기다린다」(마감이 지났으면 그 말), 누르면 그 회차 대화 화면으로 간다(여기서 답하지 않는다). `names` 는
+    「전체」의 이름 머리 재료 `{이슈: 범위 키}`(`repo_tag`, 이슈 #20179 판단 60) — None 이면 이름이 없다."""
     rows = "".join(
         _list_row(c["path"], icon="contact_support",
                   title=c.get("question") or "(물음 글을 못 읽었다)",
-                  sub=(f'<span class="dl-k">질문 카드</span> · <span class="num">#{int(c["iid"])}</span> · '
+                  sub=((repo_tag(names.get(c["iid"])) if names is not None else "")
+                       + f'<span class="dl-k">질문 카드</span> · <span class="num">#{int(c["iid"])}</span> · '
                        + ui.esc(QCARD_LATE if c.get("late") else "세션이 답을 기다린다")),
                   tip=f'#{int(c["iid"])} {c.get("title") or ""}',
                   aria=f'{c.get("question") or ""} — #{int(c["iid"])} 대화에서 답하기', key=f'qc-{int(c["iid"])}')
@@ -1902,8 +2081,26 @@ def _question_card_block(cards):
             f'<p class="meta">{ui.esc(QCARD_HINT)}</p>{rows}</div>')
 
 
+def _perm_block(perms, now, names=False):
+    """열린 권한 요청 줄(이슈 #20151) — 질문 카드 줄과 같은 꼴로 맨 위. 첫 줄은 명령, 둘째 줄은 「권한 요청 · #번호 · n분째 · 세션
+    이름」(이슈 없는 세션은 「이슈 없음」), 누르면 승인 화면이다. `names`(「전체」)면 둘째 줄 맨 앞에 요청의 범위 이름(`repo_tag` —
+    이슈 없는 요청은 작업 폴더의 저장소, 이슈 #20179 판단 56·60)."""
+    def line(p):
+        no = "이슈 없음" if p["iid"] is None else f'#{int(p["iid"])}'
+        age = _age_word(p["created"], now)
+        head = repo_tag(p.get("scope"), free=p["iid"] is None) if names else ""
+        sub = head + " · ".join(x for x in ('<span class="dl-k">권한 요청</span>', f'<span class="num">{no}</span>',
+                                     f'<span class="num">{ui.esc(age)}</span>' if age else "",
+                                     ui.esc(p["who"].removeprefix(no).strip())) if x)       # 발사 세션 이름은 「#번호」로 시작한다
+        return _list_row(p["path"], icon="lock_open", title=p["line"], sub=sub, tip=f'{no} {p["title"] or p["who"]}',
+                         aria=f'권한 요청 {p["line"]} — {no} 승인 화면 열기', key=f'perm-{p["id"]}')
+    return ('<div class="card qcards dlist"><div class="card-head"><span class="card-title">'
+            f'{ui.esc(PERM_TITLE.format(n=len(perms)))}</span></div>'
+            f'<p class="meta">{ui.esc(PERM_HINT)}</p>{"".join(map(line, perms))}</div>')
+
+
 def _age_word(created, now):
-    """「N분째」 — 가장 먼저 물은 결정부터 지금까지(지금 화면 결정 행 꼬리 `next_action.age_text` 와 같은 글). 모르면 ''."""
+    """「N분째」 — 가장 먼저 물은 결정부터 지금까지(옛 「지금」 결정 행 꼬리였던 `next_action.age_text` 와 같은 글). 모르면 ''."""
     import sessionlist   # 함수 안 — sessionlist 는 sessguard·transcript 를 싣는다
     at = sessionlist.kst(created)
     if at is None:
@@ -1925,18 +2122,50 @@ def _live_issues(conn, ids):
         return set()
 
 
-def _decision_line(iid, items, *, title, word, now, parked=False):
+def _parked_days(rows):
+    """밀어 둔 결정 행들의 민 날(겹침 없이 이른 차례). 하나라도 못 읽으면 [] — 가장 이른 날이라고 말할 수 없다."""
+    try:
+        return sorted({datetime.datetime.strptime((r["deferred_at"] or "")[:10], "%Y-%m-%d") for r in rows})
+    except ValueError:
+        return []
+
+
+def _parked_title(rows):
+    """밀어 둔 결정만 남았을 때의 카드 제목 — 「답할 결정 N건 — MM-DD 에 밀어 둔 것」(민 날이 여럿이면 가장 이른 날 「부터」)."""
+    days = _parked_days(rows)
+    when = f'{days[0]:%m-%d} {"부터" if len(days) > 1 else "에"} ' if days else ""
+    return f"답할 결정 {len(rows)}건 — {when}밀어 둔 것"
+
+
+def repo_tag(key, *, free=False):
+    """「전체」 결정 화면 줄의 둘째 줄 맨 앞 저장소 이름(이슈 #20179 판단 60) — 「관제소 · 결정 · #n · …」. 이름은 `scope.name`(표시줄·
+    고르개·이슈 화면 이름 칸과 같은 이름), 본문색 굵게이고 「안 정함」은 경고색(`.un`). 이슈 없는 줄(`free`)은 이슈의 판정이 아니라
+    작업 폴더의 판정이라 「<저장소> 폴더」, 폴더를 못 읽었으면 「폴더 모름」이다(판단 56 — `flow_view.repo_cell` 과 같은 규칙)."""
+    import repos
+    import scope
+    if free:
+        text = scope.name(key or repos.NO_ISSUE) + ("" if key in (None, repos.NO_ISSUE) else " 폴더")
+    else:
+        text = scope.name(key)
+    un = " un" if not free and key == "" else ""
+    return f'<span class="dl-rp{un}">{ui.esc(text)}</span> · '
+
+
+def _decision_line(iid, items, *, title, word, now, parked=False, repo=None):
     """결정 목록 한 줄 — 이슈 하나. 첫 줄은 그 이슈의 첫(물은 차례) 결정 제목, 여럿이면 「외 n건」. 누르면 대화 화면 결정
-    카드가 펴진 채 열린다(`#dec`, 판단 3). 밀어 둔 구역 줄은 `snooze` 와 「밀어 둔 결정」(흐린 색)이고 그 줄의 첫 밀어 둔
-    결정에서 카드를 편다(`#dec-<id>` — `#dec` 는 첫 열린 결정이라 같은 이슈의 밀어 두지 않은 결정이 펴진다). 같은 이슈가 두
-    구역에 다 서면 줄 열쇠(`data-key`)를 구역으로 가른다."""
+    카드가 펴진 채 열린다(`#dec`, 판단 3). 밀어 둔 구역 줄은 `snooze` 와 「MM-DD 밀어 둠」(흐린 색, 그 줄에서 가장 이른
+    날 — 못 읽으면 「밀어 둔 결정」)이고 그 줄의 첫 밀어 둔 결정에서 카드를 편다(`#dec-<id>` — `#dec` 는 첫 열린
+    결정이라 같은 이슈의 밀어 두지 않은 결정이 펴진다). 같은 이슈가 두 구역에 다 서면 줄 열쇠(`data-key`)를 구역으로 가른다. `repo` 는 「전체」의 이름 머리(`repo_tag`)에
+    쓸 이슈의 범위 키 — None 이면 이름이 없다(범위를 골랐다)."""
     items = sorted(items, key=lambda r: r["seq"])
     first, n = items[0], len(items)
     more = f"외 {n - 1}건" if n > 1 else ""
     age = _age_word(min((r["created"] or "") for r in items), now)
-    k = '<span class="dl-k mute">밀어 둔 결정</span>' if parked else '<span class="dl-k">결정</span>'
-    sub = (f'{k} · <span class="num">#{int(iid)}</span>' + (f' · <span class="num">{ui.esc(age)}</span>' if age else "")
-           + f' · {ui.esc(word)}')
+    days = _parked_days(items) if parked else []
+    k = (f'<span class="dl-k mute">{f"{days[0]:%m-%d} 밀어 둠" if days else "밀어 둔 결정"}</span>' if parked
+         else '<span class="dl-k">결정</span>')
+    sub = ((repo_tag(repo) if repo is not None else "") + f'{k} · <span class="num">#{int(iid)}</span>'
+           + (f' · <span class="num">{ui.esc(age)}</span>' if age else "") + f' · {ui.esc(word)}')
     href = f"/issues/{int(iid)}/talk#dec-{int(first['id'])}" if parked else f"/issues/{int(iid)}/talk#dec"
     return _list_row(href, icon="snooze" if parked else "contact_support",
                      title=first["title"] or "", more=more, sub=sub, tip=f"#{int(iid)} {title}",
@@ -1948,7 +2177,8 @@ def focus_redirect(q):
     """`/decisions?d=<id>`(알림·판 링크)가 열린 결정(밀어 둔 것 포함)을 가리키면 그 결정에서 대화 화면 결정 카드를 펴는 주소
     (`/issues/<iid>/talk#dec-<id>`, 이슈 #2403 판단 7·31), 열려 있지 않은 결정이면 기록에서 그 행에 초점을 둔 「전체」 보기
     (`/decisions?f=all&d=<id>`, 판단 7). 그 밖(형식 밖·18자리 넘는 수·없는 결정)은 None(지금처럼 결정 화면을 그린다). 열림
-    보기(`f` 빈 값)만 넘긴다 — 다른 보기는 기록을 훑는 자리다. 알림 보기 단추의 `&o=<n>`(이슈 #2406 W5)은 열린 결정일 때
+    보기(`f` 빈 값)만 넘긴다 — 다른 보기는 기록을 훑는 자리다. 닫힌 결정의 이슈가 기기가 기억한 범위 밖이면 `&repo=<낱말>` 을
+    더해 그 범위로 잠시 본다(`_peek_for`, 이슈 #20179 판단 73) — 열린 결정의 대화 면은 이슈 정보라 범위를 안 따른다. 알림 보기 단추의 `&o=<n>`(이슈 #2406 W5)은 열린 결정일 때
     `#dec-<id>-o<n>` 으로 옮겨 카드가 그 보기를 미리 고른다(`pick_option`).
 
     기대는 곳: 대화 결정 카드(`web/deccard.js`)는 답 POST 가 302(`_back` 기본 `/decisions?d=<id>`)를 따라 `/decisions` 경로에
@@ -1965,14 +2195,34 @@ def focus_redirect(q):
     conn = tracker.connect()
     try:
         row = tracker.get_decision(conn, did)
+        peek = _peek_for(conn, row["issue_id"]) if row is not None and row["state"] != "open" else ""
     finally:
         conn.close()
     if row is None:
         return None
     if row["state"] != "open":
-        return f"/decisions?f=all&d={did}"
+        return f"/decisions?f=all&d={did}{peek}"
     o = pick_option(q, row)
     return f'/issues/{int(row["issue_id"])}/talk#dec-{did}' + (f"-o{o}" if o else "")
+
+
+def _peek_for(conn, iid):
+    """닫힌 결정 알림의 잠시 보기 꼬리(이슈 #20179 판단 73, 갈림길 2) — 그 결정이 달린 이슈의 범위가 **기기가 기억한 범위**(`ui.scope()`)
+    밖이면 `&repo=<낱말>`, 안이거나 기억한 범위가 「전체」면 빈 글. 들어온 주소의 잠시 보기는 보지 않는다 — 302 뒤 화면은 새 주소의
+    `repo=` 가 없으면 기억한 범위로 거른다. 낱말이 없거나 지금 등록 밖인 키(잠시 보기가 「없음」으로 접힌다)는 「전체」로 잠시 본다 —
+    그래야 초점 행이 선다. 302 는 방문 기록을 늘리지 않아 `history.replaceState` 가 필요 없다."""
+    import repos
+    import scope
+    mem = ui.scope()
+    if mem is None:
+        return ""
+    key = repos.scope_of(conn, iid)
+    if key == mem:
+        return ""
+    word = scope.word_of(key)
+    if word is None or word == scope.ALL or not scope.parse(word, conn)[0]:
+        word = scope.ALL
+    return f"&repo={urllib.parse.quote(word)}"
 
 
 def pick_option(q, row):
@@ -2034,7 +2284,7 @@ def _by_recent(gs):
 
 
 def open_issue_order(conn):
-    """결정 화면 열림 보기 목록(「답할 결정」)의 이슈 차례 — 밀어 둔 결정은 빼고 센다(밀어 둔 것뿐인 이슈는 목록 밖 접힌 구역이라
+    """결정 화면 열림 보기 목록(「답할 결정」)의 이슈 차례 — 밀어 둔 결정은 빼고 센다(밀어 둔 것뿐인 이슈는 목록 아래 밀어 둔 구역이라
     빠진다). `render_page` 의 열림 보기와 같은 행·같은 정렬이다(이슈 #2403 판단 34)."""
     gs = {}
     for r in tracker.decisions(conn, state="open"):
@@ -2069,6 +2319,39 @@ def _wait_toggle(token, iid, on, back):
 
 
 TALK_LINK = "대화"
+
+
+def _scope_test(conn, f, sc, rows):
+    """결정 행 거르기 재료(이슈 #20179 판 4 작업 6) → `({이슈: 범위 키}, 이슈가 범위 안인가)`. 열림 보기는 이슈가 몇 안 돼 이슈마다
+    범위를 읽는다(`repos.scopes_of` — 「전체」면 줄의 이름 머리 재료다). 기록 보기(「전체」·「만료」·「되돌릴 수 있음」)는 이슈가 수백이라
+    범위가 설 때만 이슈 전부를 한 번 훑는 집합(`repos.scope_ids`, 같은 판정)으로 가르고 이름은 쓰지 않는다. 「전체」(`sc` None)는 늘 참."""
+    import repos
+    if f == "":
+        of = repos.scopes_of(conn, sorted({r["issue_id"] for r in rows}))
+        if sc is None:
+            return of, lambda iid: True
+        return of, lambda iid: (of[iid] if iid in of else repos.scope_of(conn, iid)) == sc
+    if sc is None:
+        return {}, lambda iid: True
+    inn = repos.scope_ids(conn, sc)
+    return {}, lambda iid: iid in inn
+
+
+SCOPE_PICK = "저장소 고르기"
+
+
+def scope_empty(sc, others=0):
+    """보는 저장소에 답할 것이 0건일 때(r2 12절) — 「<이름>에 답할 결정 0건」, 다른 저장소에 손댈 것(`others` — 내 차례 + 결정, 고르개의
+    「다른 저장소 n」과 같은 셈)이 있으면 「다른 저장소에 손댈 것이 n건 있다.」와 「저장소 고르기」. 그 링크는 고르개(`web/scope.js`)가
+    `data-scope-open` 을 받아 판을 열고, 스크립트가 없으면 「전체」 잠시 보기(`?repo=all`)로 간다. 꼴은 이슈 화면 빈 상태(`flow_view.scope_empty`)와 같고, 클래스는 `.sc-empty` 다 — 셸 CSS 가 이슈 화면 빈 상태 규칙에 함께 묶는다."""
+    import scope
+    more = ""
+    if others:
+        more = (f'<p>다른 저장소에 손댈 것이 {int(others):,}건 있다.</p>'
+                f'<a class="ni-new" href="{ui.esc(ui.addr(f"/decisions?repo={scope.ALL}"))}" data-scope-open>'
+                f'{ui.icon("source")}{SCOPE_PICK}</a>')
+    return (f'<div class="card"><div class="sc-empty"><h3>{ui.icon("check_circle")}'
+            f'{ui.esc(scope.name(sc))}에 답할 결정 0건</h3>{more}</div></div>')
 
 
 def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, gone=None):
@@ -2124,6 +2407,14 @@ def render_page(token, q):
             rows = []
         else:
             rows = tracker.decisions(conn, state="open")
+        # 보는 저장소(이슈 #20179 판 4 작업 6) — 결정 행은 그 이슈의 범위로 거른다(잠시 보기가 이긴다). 열림 보기는 이슈가 몇 안 돼
+        # 이슈마다 범위를 읽고(「전체」면 이름 머리 재료로도 쓴다), 기록 보기는 이슈 전부를 한 번 훑는 집합(`repos.scope_ids`)으로 가른다.
+        sc = ui.shown_scope()
+        rscope, inside = _scope_test(conn, f, sc, rows)
+        others = 0
+        if sc is not None:
+            others = sum(1 for r in rows if not inside(r["issue_id"]) and not r["deferred_at"]) if f == "" else 0
+            rows = [r for r in rows if inside(r["issue_id"])]
         ids = sorted({r["issue_id"] for r in rows})
         titles, waiting = {}, set()
         if ids:
@@ -2162,7 +2453,7 @@ def render_page(token, q):
                 (r for r in tracker.decisions(conn, state="answered")
                  if r["answered_by"] in ("default-auto", "session-default",
                                          "session-decided")
-                 and (r["answered_at"] or "") >= cutoff),
+                 and (r["answered_at"] or "") >= cutoff and inside(r["issue_id"])),
                 key=lambda r: ((r["answered_at"] or ""), r["issue_id"],
                                r["seq"]), reverse=True)
         # 팀 이슈의 서버에 간 결정은 되돌리기가 거절된다(이슈 #2294 판 C 3.3) — 되돌림 단추를 그리지 않는다.
@@ -2181,10 +2472,20 @@ def render_page(token, q):
         ctx = context_lines(conn, [r for r in rows if r["state"] == "open"]) if f else {}
         live = _live_issues(conn, ids) if f == "" else set()
         cards = question_cards(conn) if f == "" else []
+        perms = waiting_perms(conn) if f == "" else []
+        # 질문 카드는 카드 이슈의 범위, 권한 요청은 `permask.waiting` 이 단 범위(이슈 없는 요청은 작업 폴더의 저장소, 판단 55)로 거른다
+        if cards:
+            import repos
+            rscope.update(repos.scopes_of(conn, [c["iid"] for c in cards if c["iid"] not in rscope]))
+        if sc is not None:
+            others += sum(1 for c in cards if rscope.get(c["iid"]) != sc) + sum(1 for p in perms if p.get("scope") != sc)
+            cards = [c for c in cards if rscope.get(c["iid"]) == sc]
+            perms = [p for p in perms if p.get("scope") == sc]
     finally:
         conn.close()
+    names = sc is None    # 「전체」면 줄 둘째 줄 맨 앞에 저장소 이름(판단 60)
 
-    # 밀어 둔 결정(이슈 #1936)은 열림 보기에서만 갈라 맨 아래 접힌 구역으로 보낸다. 전체·만료 보기는 종전대로
+    # 밀어 둔 결정(이슈 #1936)은 열림 보기에서만 갈라 맨 아래 구역으로 보낸다. 전체·만료 보기는 종전대로
     # 한 목록이다 — 그 보기들은 「지금 답할 것」이 아니라 기록을 훑는 자리다.
     parked = [r for r in rows if f == "" and r["deferred_at"]]
     if parked:
@@ -2214,11 +2515,13 @@ def render_page(token, q):
     # 결정의 created** 다 — 오래된 이슈에 오늘 달린 결정이 "최근" 이고,
     # id 로 세우면 그게 화면 바닥으로 내려간다. created 가 같거나 비면
     # issue_id·seq 가 tiebreak(둘 다 단조 증가라 흔들리지 않는다).
+    if perms:
+        body.append(_perm_block(perms, datetime.datetime.now(), names=names))
     if cards:
-        body.append(_question_card_block(cards))
+        body.append(_question_card_block(cards, rscope if names else None))
     if f == "":
-        # 열림 보기는 목록만(이슈 #2403 판단 1·2·4) — 이슈마다 한 줄, 누르면 대화 화면 결정 카드. 정렬·밀어 둔 구역 접기는
-        # 지금 그대로다. 답 폼·「제안대로 n건 보내기」·이어 발사 스위치는 대화 결정 카드와 정보 면 결정 카드에 산다.
+        # 열림 보기는 목록만(이슈 #2403 판단 1·2·4) — 이슈마다 한 줄, 누르면 대화 화면 결정 카드.
+        # 답 폼·「제안대로 n건 보내기」·이어 발사 스위치는 대화 결정 카드와 정보 면 결정 카드에 산다.
         import decision_panel   # 함수 안 — decision_panel 은 이 모듈을 싣는다
         now = datetime.datetime.now()
         pgroups = _groups(parked)
@@ -2229,23 +2532,50 @@ def render_page(token, q):
 
         def _lines(gs, parked=False):
             return "".join(
-                _decision_line(iid, items, title=titles.get(iid) or "", now=now, parked=parked, word=_word(iid))
+                _decision_line(iid, items, title=titles.get(iid) or "", now=now, parked=parked, word=_word(iid),
+                               repo=rscope.get(iid) if names else None)
                 for iid, items in _by_recent(gs))
-        if groups or parked:
-            n_open = sum(len(v) for v in groups.values())
-            fold = ""
+        label = f'{ui.icon("snooze")}밀어 둔 결정 {len(parked)}건 — 배지·재알림에서 빠짐'
+        if not groups and perms:
+            # 위에 권한 요청이 있고 답할 결정은 0건 — 빈 카드(「대기 중인 결정 없음」)를 세우지 않는다. 할 일이 있는데 「다 됐다」로
+            # 읽힌다(판단 86). 밀어 둔 결정이 있으면 그 한 줄(접힌 줄)만 — 펴면 행이 선다. 질문 카드만 있을 때는 판단 밖이라 지금 그대로다
             if parked:
-                fold = (f'<details class="dfr"><summary class="meta">{ui.icon("snooze")}'
-                        f'밀어 둔 결정 {len(parked)}건 — 배지·재알림에서 빠짐{ui.icon("expand_more")}</summary>'
-                        + _lines(pgroups, parked=True) + '</details>')
-            empty = ("" if groups else
-                     f'<p class="meta dl-empty">{ui.esc("지금 답할 결정 없음 — 밀어 둔 결정만 아래에 있다")}</p>')
-            body.append('<div class="card dlist"><div class="card-head"><span class="card-title">답할 결정</span>'
-                        f'<span class="pill idle num">{n_open}</span></div>'
-                        + empty + _lines(groups) + fold + '</div>')
+                body.append(f'<div class="card dlist"><details class="dfr" data-keep-tab="parked"><summary class="meta">{label}'
+                            f'{ui.icon("expand_more")}</summary>{_lines(pgroups, parked=True)}</details></div>')
+        elif groups or parked:
+            # 카드 머리 알약은 새 결정만 센다 — 메뉴 배지와 같은 수다(`menucount.decision_count`). 밀어 둔 수는 그 구역 머리가 든다.
+            if groups:
+                # 잠시 보기 동안은 목록 카드 머리가 그 범위 이름을 단다(이슈 #20179 판 4 작업 8, 판단 81) — 레일 배지(기억한 범위)와 본문이 같은 것으로
+                # 읽히지 않게
+                pk = ui.peek_here()
+                cap = "답할 결정" if pk is None else f"{ui.peek_name(pk)} 답할 결정"
+                head = (f'<span class="card-title">{ui.esc(cap)}</span>'
+                        f'<span class="pill idle num">{sum(len(v) for v in groups.values())}</span>')
+                hint = ""
+            else:
+                head = f'<span class="card-title wrap">{ui.esc(_parked_title(parked))}</span>'
+                hint = '<p class="meta dl-hint">새로 온 결정은 없다. 밀어 둔 결정은 배지와 재알림에서 빠지므로 여기서만 보인다.</p>'
+            below = _lines(pgroups, parked=True)
+            if len(parked) > PARKED_INLINE:
+                below = (f'<details class="dfr" data-keep-tab="parked"><summary class="meta">{label}{ui.icon("expand_more")}</summary>'
+                         f'{below}</details>')
+            elif parked and groups:
+                below = f'<h3 class="meta dl-h">{label}</h3>{below}'
+            body.append(f'<div class="card dlist"><div class="card-head">{head}</div>{hint}{_lines(groups)}{below}</div>')
+        elif sc is not None:
+            # 「다른 저장소에 손댈 것 n」은 고르개·레일의 「다른 저장소 n」과 같은 셈(메뉴 숫자의 내 차례 + 결정, `scope_picker.other_count`,
+            # 판단 64)이다(이슈 #20179 판 4 작업 7). 메뉴 셈이 없을 때(손잡이가 안 꽂힌 시험·셈 실패)만 이 화면이 거른 결정·카드·권한 수다
+            import scope_picker
+            menu = scope_picker.menu_other(sc)
+            body.append(scope_empty(sc, others if menu is None else menu))
         else:
             body.append(ui.empty("대기 중인 결정 없음"))
     else:
+        # 기록 보기(되돌릴 수 있음·만료·전체)는 목록 카드가 이슈마다라 머리가 없다 — 잠시 보기 동안은 그 범위 이름 머리 한 줄(판단 81, 갈림길 2 의
+        # 범위 밖 닫힌 결정 알림이 오는 `?f=all&d=<n>&repo=<낱말>`)
+        pk = ui.peek_here()
+        if pk is not None:
+            body.append(f'<h2 class="pkh">{ui.icon("visibility")}{ui.esc(ui.peek_name(pk))} 결정 · {dict(_FILTERS).get(f, "열림")}</h2>')
         body.extend(_cards(groups))
         if not groups and f != "revert":
             # "revert" 는 rows 가 늘 비어(위 분기) groups 도 늘 빈다 — 그걸
@@ -2275,10 +2605,12 @@ def render_page(token, q):
     chips = "".join(ui.filter_chip(label, "/decisions" + ("?f=" + v if v else ""), f == v) for v, label in _FILTERS)
     # 답 폼 스크립트(`web/decide.js`)는 폼이 서는 보기만 — 열림 보기는 목록만이라 싣지 않는다(이슈 #2403 판단 1)
     # 기록 보기(「되돌릴 수 있음」·「전체」·「만료」)의 답 그림 줄은 누르면 같은 화면 덮개로 연다(이슈 #2403 판단 25, `web/talkmedia.js`)
-    return ui.page("결정", f'<div class="chips">{chips}</div>'
-                   + "".join(body) + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
+    # 칩 줄과 목록은 뿌리 하나(`data-fresh-root`)에 든다 — 뒤로 되살아난 뒤 셸 신선도(`web/fresh.js` F.regrow)가 문서를 다시 싣지 않고
+    # 이 뿌리만 갈아 끼운다(이슈 #20200 판 1). 스크립트는 뿌리 밖이다 — 갈아 끼운 뿌리 안의 스크립트는 돌지 않는다
+    return ui.page("결정", f'<div data-fresh-root><div class="chips">{chips}</div>'
+                   + "".join(body) + '</div>' + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
                    + (f'<script>{ui.TALKMEDIA_JS}</script>' if f else ""),
-                   active="/decisions", fresh="decisions")
+                   active="/decisions", fresh="decisions perms", acts=(ui.SCOPE_ACT,))
 
 
 # ------------------------------------------------------------ 백필(Task 12)
@@ -2553,8 +2885,44 @@ def _lint_join(nums):
 _LINT_NO_RESULT = "에 「— <고르면 생기는 일>」 이 없다."
 
 
+# 짧은 물음(이슈 #20153) — 대화 중 되묻기(「어느 사이트인가요?」)를 카드로 올리는 가벼운 꼴. 결정 글 꼬리의 기본값 메모가 표지라
+# 제목에 머리표가 안 붙고 저장 칸도 안 는다. 기본값이 없어 자동 확정되지 않고, 보기가 없으면 글로 답한다.
+SHORT_NOTE = "없음 — 짧은 물음"
+SHORT_OPTS_MAX = 4
+_SHORT_YESNO = re.compile(r"승인|(?:할|될|바꿀|둘|넣을|뺄)까요")
+
+
+def is_short_note(note):
+    return (note or "").strip() == SHORT_NOTE
+
+
+def is_short_text(text):
+    return is_short_note(tracker.parse_decision(text)["default_note"])
+
+
+def _lint_short(text):
+    """짧은 물음의 검사 — 배경·보기별 결과·제안은 안 본다. 사람이 무게를 달아 골라야 하는 결정(판 밖 등록, 보기를 준 경계 낱말)이
+    이 꼴로 배경 없이 올라가는 것은 막는다. 보기가 없으면 해도 되냐는 물음(「합격선을 이대로 승인하시나요?」)일 때만 경계 낱말을
+    본다 — 「예외가 어디서 났나요?」는 정하는 일이 아니라 알려 달라는 물음이다."""
+    d = tracker.parse_decision(text)
+    n = len(d["options"])
+    problems = []
+    if not d["title"].strip():
+        problems.append("물음: 비었다.")
+    if n == 1 or n > SHORT_OPTS_MAX:
+        problems.append(f"보기: {n}개다 — 짧은 물음의 보기는 없거나 2~{SHORT_OPTS_MAX}개다.")
+    word = next((w for w in BOUNDARY_WORDS if w in d["title"]), "") if n or _SHORT_YESNO.search(d["title"]) else ""
+    if REG_TAG_RE.match(_lint_head(text)) or word:
+        what = f"「{word}」 을 정하는 결정" if word else "판 밖 등록"
+        problems.append(f"짧은 물음: {what}은 배경과 보기별 결과를 보고 골라야 한다 — "
+                        "보통 결정(issue-ask --title …)으로 올린다.")
+    return problems
+
+
 def lint_decision(text):
     """`[결정 필요]` 원문 한 줄 → 빠진 칸마다 한 줄(「배경: …」 꼴). 빈 목록이면 통과(설계 §3.2)."""
+    if is_short_text(text):
+        return _lint_short(text)
     body, _clause = _cut_default(_lint_head(text))
     marks = tracker._option_marks(body)
     problems = []
@@ -2831,13 +3199,61 @@ def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None, g
     return ("" if hints else text), hints
 
 
-def _ask_roundtrip(text, *, title, bg, pairs, pick, wait, metric, goal="", see=()):
+def compose_short(*, ask, bg=(), opts=(), goal="", see=()):
+    """짧은 물음 → (`[결정 필요]` 한 줄, 고칠 말 목록) — `bin/issue-ask --short`(이슈 #20153). `opts` 는 보기 글 목록이고 `=>` 결과는
+    있어도 되고 없어도 된다. 목적·볼 것·배경 칸과 되읽기 대조는 보통 결정과 같다."""
+    hints = []
+    ask = " ".join((ask or "").split())
+    bg = [" ".join(b.split()) for b in (bg or []) if b and b.strip()]
+    if not ask:
+        hints.append(_ask_hint("--short", "비었다", "물음을 한 줄로 적는다"))
+    elif re.search(r"[—·]", ask):
+        hints.append(_ask_hint("--short", "「—」·「·」 가 있다 — 그 자리에서 끊긴다", "쉼표로 바꾸거나 뒷부분을 --bg 로 옮긴다"))
+    elif len(ask) > tracker._TITLE_MAX:
+        hints.append(_ask_hint("--short", f"{len(ask)}자다(상한 {tracker._TITLE_MAX}자)", "줄이고 나머지는 --bg 로 옮긴다"))
+    elif h := _inner_hint("--short", ask):
+        hints.append(h)
+    for k, b in enumerate(bg, 1):
+        if " — " in b:
+            hints.append(_ask_hint(f"--bg {k}번째", "「 — 」 가 있어 카드에서 두 줄로 갈린다",
+                                   "쉼표로 바꾸거나 --bg 를 둘로 나눈다"))
+    pairs = []
+    for k, o in enumerate(opts or (), 1):
+        head, _sep, res = (o or "").partition(ASK_OPT_SEP)
+        head, res = " ".join(head.split()), " ".join(res.split())
+        if not head:
+            hints.append(_ask_hint(f"--opt {k}번째", "비었다", "보기 글을 적는다"))
+        elif h := _inner_hint(f"--opt {k}번째", f"{head} {res}"):
+            hints.append(h)
+        pairs.append((head, res))
+    if len(pairs) == 1 or len(pairs) > SHORT_OPTS_MAX:
+        hints.append(_ask_hint("--opt", f"{len(pairs)}개다", f"짧은 물음의 보기는 없거나 2~{SHORT_OPTS_MAX}개다"))
+    see_pairs = []
+    for k, sv in enumerate(see or (), 1):
+        label, sep, url = (sv or "").partition(ASK_OPT_SEP)
+        label, url = " ".join(label.split()), url.strip()
+        if not (sep and label and SEE_URL_RE.match(url)) or " — " in label:
+            hints.append(_ask_hint(f"--see {k}번째", f"「<라벨> {ASK_OPT_SEP} <주소>」 꼴이 아니다",
+                                   "라벨에 「 — 」 를 쓰지 않고 http(s) 주소나 / 로 시작하는 관제소 경로를 준다"))
+        see_pairs.append((label, url))
+    if hints:
+        return "", hints
+    segs = [ask] + ([f"{GOAL_HEAD} {goal}"] if goal else []) + bg + [f"{SEE_HEAD} {lb} {u}" for lb, u in see_pairs]
+    if pairs:
+        segs.append(" ".join(f"{k}) {h}" + (f" — {r}" if r else "") for k, (h, r) in enumerate(pairs, 1)))
+    text = f"{tracker.DECISION_PREFIX} " + " — ".join(segs) + f" · 기본값(답 없으면): {SHORT_NOTE}"
+    hints = _ask_roundtrip(text, title=ask, bg=bg, pairs=pairs, pick=None, wait=True, metric=False, goal=goal, see=see_pairs,
+                           title_flag="--short")
+    return ("" if hints else text), hints
+
+
+def _ask_roundtrip(text, *, title, bg, pairs, pick, wait, metric, goal="", see=(), title_flag="--title"):
     """조립한 줄을 화면 파서로 되읽어 입력과 다른 칸마다 힌트 한 줄 — 같으면 빈 목록. 검사기 거절도 여기서 미리 본다."""
     hints = [f"검사기: {p}" for p in lint_decision(text)]
     d = tracker.parse_decision(text)
     if d["title"] != title:
-        hints.append(_ask_hint("--title", f"되읽으니 제목이 「{d['title']}」 다", "괄호 짝을 맞추거나 짧게 줄인다"))
-    want = [f"{h} — {r}" for h, r in pairs]
+        hints.append(_ask_hint(title_flag, f"되읽으니 제목이 「{d['title']}」 다", "괄호 짝을 맞추거나 짧게 줄인다"))
+    want = [f"{h} — {r}" if r else h for h, r in pairs]
     got = [_REC_RE.sub("", o).strip() for o in d["options"]]
     if got != want:
         bad = next((k for k, (a, b) in enumerate(zip(got, want), 1) if a != b), min(len(got), len(want)) + 1)

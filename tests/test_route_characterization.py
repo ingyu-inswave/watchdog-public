@@ -15,8 +15,8 @@ do_GET·_do_post 의 if/elif 사슬을 라우트 표(`routes.py`)로 옮기는 �
         python3 -m pytest tests/test_route_characterization.py -q -p no:cacheprovider
 
 **골든은 셋으로 나뉜다**(4단계 판 A, 결정 1083.12). 이 파일의 골든은 핵심(관제소 레인 — 일반 팀
-플러그인까지)의 경로만 든다. 프로젝트 플러그인이 받는 경로(`/db`, `/db/q`)는 그 플러그인 `tests/` 의
-골든이, 개인 플러그인이 받는 경로(`/ai/usage`, `/ai/s/…`, `/infra/claude`)는 개인 쪽 그 플러그인 `tests/`
+플러그인까지)의 경로만 든다. 프로젝트 플러그인이 받는 경로는 그 플러그인 `tests/` 의
+골든이(있으면), 개인 플러그인이 받는 경로(`/ai/usage`, `/ai/s/…`, `/infra/claude`)는 개인 쪽 그 플러그인 `tests/`
 의 골든이 잰다 — 모두 옮긴 값 그대로다. 플러그인 쪽 그물은 이 파일의 `cases`·`replay`·`compare`·
 `sealed` 를 가져다 쓴다. 핵심 골든에 플러그인 경로가 없음은 `test_route_golden_core_has_no_plugin_route`
 가 잰다.
@@ -105,10 +105,8 @@ ALLOW.update({
     "POST /issues/99999/close [anon]": ("닫기는 평문 라우트", _as(_403, _PLAIN)),
     "POST /issues/99999/close [token]": ("닫기는 평문 라우트 — 없는 이슈 404 도",
                                          _as({"status": 404}, _PLAIN)),
-    # (3) /db/q — 토큰 불일치를 맨 문자열 text/html 로 냈다. 부르는 쪽(bin/db 의
-    #     format=json 호출·/db 화면 폼 제출) 둘 다 평문을 그대로 읽는다 —
-    #     console.FALLBACK_POST_RESP 주석. 413 도 같은 평문.
-    # (3) /db/q 둘은 프로젝트 플러그인 골든으로 옮겼다(4단계 판 A) — 그 플러그인 tests/ 의 골든 그물이 잰다.
+    # (3) 옛 EdgeSquare 질의 POST 둘(토큰 불일치·413 평문)은 프로젝트 플러그인 골든으로 옮겼다가(4단계 판 A) 그 화면과 함께
+    #     걷었다(이슈 #20190).
     # (4) JSON 계약 경로의 413 — 403 은 이미 JSON 이었다. /api/ 아래는 표에 없는
     #     경로(없는 주소)도 413 을 JSON 으로 낸다(404 는 그대로 HTML — 413 은
     #     라우팅 앞이라 경로 접두만 본다).
@@ -155,14 +153,14 @@ ALLOW["GET /calendar [anon]"] = ("#2348 판 3 — 달력은 일정의 보기로"
 # ── 이슈 #2348 판 3: 로드맵을 걷고 옛 `/roadmap` 은 이슈로 302(질의는 버린다) ──
 ALLOW["GET /roadmap [anon]"] = ("#2348 판 3 — 로드맵 폐기", {"status": 302, "location": "/issues"})
 
-# ── 이슈 #1214: 루트는 코어 지금 화면(오늘 화면은 google 의 `/today` 로 옮겼다가 #2348 판 4 로 걷었다) ──
-ALLOW["GET / [anon]"] = ("#1214 — 루트는 코어 지금 화면",
-                         {"status": 200, "ctype": "text/html", "marker": "관제소 · 지금"})
+# ── 이슈 #1214 → #20145 판 2: 루트는 코어 지금 화면이었다가 이슈 화면으로 합쳤다 — `/` 는 첫 화면(기본 이슈)으로 302 ──
+ALLOW["GET / [anon]"] = ("#20145 판 2 — 「지금」을 이슈로 합쳤다, 들머리 302",
+                         {"status": 302, "location": "/issues"})
 
 # ── 이슈 #2348 판 4: 오늘 화면의 조각 여섯을 걷었다 — 골든이 든 `/fragment/dash-tiles` 는 없는 주소(404)가 된다 ──
 ALLOW["GET /fragment/dash-tiles [anon]"] = (
     "#2348 판 4 — 오늘 조각 걷음", {"status": 404, "ctype": "text/html",
-                                    "marker": "관제소 | 없는 주소다 — /fragment/dash-tiles radar 지금으로 search 검색"})
+                                    "marker": "관제소 | 없는 주소다 — /fragment/dash-tiles folder_open 이슈로 search 검색"})
 
 # ── 이슈 #2406 W1: 서비스 워커 `/sw.js` 신설 — 들이기 전엔 404 였다(골든 값은 손으로 넣은 들이기 전 응답, `/sessions/talk` 선례) ──
 ALLOW["GET /sw.js [anon]"] = ("#2406 — 서비스 워커", {"status": 200, "ctype": "text/javascript"})
@@ -188,7 +186,7 @@ for _p in ("/issues/flow", "/issues/{id}/panel", "/merge/strip"):
                                  {"status": 200, "ctype": "text/html"})
 
 # ── 이슈 #20018 판 3: 진단 조각 신설 — 들이기 전엔 404 였다 ──
-ALLOW["GET /issues/{id}/diag [anon]"] = ("#20018 — 지금 화면 시트의 진단 조각", {"status": 200, "ctype": "text/html"})
+ALLOW["GET /issues/{id}/diag [anon]"] = ("#20018 — 옛 「지금」 화면 시트의 진단 조각", {"status": 200, "ctype": "text/html"})
 
 # ── 이슈 #20018 판 4: 예약 창 신설 — 들이기 전엔 GET·POST 다 404 였다. 빈 폼은 모르는 동작이라 400 까닭 화면이다 ──
 ALLOW["GET /issues/{id}/resv [anon]"] = ("#20018 — 예약 창", {"status": 200, "ctype": "text/html", "marker": "관제소 · 예약 띄우기"})
@@ -245,7 +243,7 @@ GET_PATHS = [
     "/issues/flow", "/issues/{id}/panel", "/merge/strip",
     # 이슈 #2348 — 대화 목록 조각. 골든 값은 들이기 전 코드의 응답(404)이다
     "/sessions/talk",
-    # 이슈 #20018 판 3 — 지금 화면 시트의 진단 조각. 골든 값은 들이기 전 코드의 응답(404)이다
+    # 이슈 #20018 판 3 — 옛 「지금」 화면 시트의 진단 조각. 골든 값은 들이기 전 코드의 응답(404)이다
     "/issues/{id}/diag",
     # 이슈 #20018 판 4 — 예약 창. 골든 값은 들이기 전 코드의 응답(404)이다
     "/issues/{id}/resv",

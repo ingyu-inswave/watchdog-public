@@ -21,9 +21,10 @@
 # 지우지 않는다.
 set -euo pipefail
 
-ROOT="${DIFF_REPORT_ROOT:-$HOME/.watchdog/diff-report/served}"
+WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
+ROOT="${DIFF_REPORT_ROOT:-$WD_HOME/diff-report/served}"
 PORT="${DIFF_REPORT_PORT:-8120}"
-PIDDIR="$HOME/.watchdog/diff-report/.run"
+PIDDIR="$WD_HOME/diff-report/.run"
 OLD_HOME="$HOME/.claude/tools/diff-report"
 OLD_ROOT="$OLD_HOME/served"
 OLD_PIDDIR="$OLD_HOME/.run"

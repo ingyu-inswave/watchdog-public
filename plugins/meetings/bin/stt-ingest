@@ -7,10 +7,11 @@
 # 로 보고 되돌린다). 대신 처리한 파일 경로를 이력에 남겨 중복 업로드만 막는다.
 set -u
 INBOX="$HOME/stt-inbox"
-SEEN="$HOME/.watchdog/stt-ingest-seen"
-TOKEN_FILE="$HOME/.watchdog/token"
-LOG="$HOME/.watchdog/stt-ingest.log"
-mkdir -p "$HOME/.watchdog"; touch "$SEEN"
+WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
+SEEN="$WD_HOME/stt-ingest-seen"
+TOKEN_FILE="$WD_HOME/token"
+LOG="$WD_HOME/stt-ingest.log"
+mkdir -p "$WD_HOME"; touch "$SEEN"
 log(){ printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$LOG"; }
 
 # 업로드할 관제소 주소 — env 가 없으면 관제소 config 의 OPS_SVC_BASE(site.toml [console] url,

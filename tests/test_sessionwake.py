@@ -276,3 +276,26 @@ def test_conftest_spawn_records_without_running(conn, _isolate_sessionwake, monk
     iid = sd.issue_with_session(conn)
     sessionwake.start(_job(conn, iid))
     assert len(_isolate_sessionwake) == 1 and sessionwake.running(sd.SID)
+
+
+def test_queued_scheduled_row_that_fails_sends_one_alert_and_a_plain_row_none(conn, monkeypatch):
+    """#20289 리뷰 뒤 — 깨우는 중인 세션의 줄에 섰던 예약 글(`via='sched'`)이 일 끝에 실패하면 실패 알림 한 통이다.
+    사람이 지금 보낸 글(`via=''`)은 화면이 알리므로 알림이 없다."""
+    import notify
+    sent = []
+    monkeypatch.setattr(notify, "emit", lambda kind, title, **kw: sent.append((kind, kw.get("issue_id"))))
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held", via="sched")
+    b = tracker.add_session_chat(conn, iid, sd.SID, "c00000002", "socket", "나", [], state="held")
+    assert sessionwake.hold(sd.SID, a, "본문 가") and sessionwake.hold(sd.SID, b, "본문 나")
+    c, sizes = Clock(), iter([0, 10])
+    sessionwake.run(job, resume=lambda *x: (True, "woke"), registry=lambda: [], size_of=lambda p: next(sizes, 10),
+                    job_state=lambda id8: {"state": "stopped", "updatedAt": 9e12}, read_rows=lambda p: [],
+                    lookup=lambda s: None, post=lambda *x: (_ for _ in ()).throw(AssertionError("보내면 안 된다")),
+                    connect=tracker.connect, sleep=c.sleep, clock=c)
+    st = {r["id"]: r["state"] for r in tracker.session_chats(conn, iid, sd.SID)}
+    assert st[a] == "failed" and st[b] == "failed"
+    assert sent == [("sched_fail", iid)]

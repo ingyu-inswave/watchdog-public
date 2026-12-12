@@ -196,6 +196,87 @@ def test_close_no_notify_when_not_opted(conn, monkeypatch):
     assert sent == []
 
 
+# ── 일 층(이슈 #20134 판 B) — 일 끝남·일 아직 ────────────────────────────────
+
+def _blocker_from(conn, a):
+    """`a` 에서 이어 생긴, 띄운 이슈 — 막는 것이다(손으로 넣는 `from_id`)."""
+    b = tracker.create(conn, "이어 생긴 것", size="M")
+    conn.execute("UPDATE issue SET from_id=? WHERE id=?", (a, b))
+    conn.commit()
+    tracker.add_session(conn, b, "i1x2", bg_id="bbbb2222")
+    return b
+
+
+def _first_by_hand(conn):
+    """사람이 화면에서 만든 처음 이슈(`src_kind='web'` — 「일 끝남」 대상)."""
+    a = tracker.create(conn, "처음", size="M")
+    conn.execute("UPDATE issue SET src_kind='web' WHERE id=?", (a,))
+    conn.commit()
+    return a
+
+
+def test_close_ending_work_sends_only_work_done(conn, monkeypatch):
+    """마지막 막는 것을 닫기 처리기로 닫으면 원장에 「일 끝남」만 — 사슬 완주는 없다."""
+    a = _first_by_hand(conn)
+    b = _blocker_from(conn, a)
+    tracker.update(conn, a, state="done")
+    tracker.add_session(conn, b, "i1x1", bg_id="abcd1234", notify=1)
+    _attach_report(conn, b)
+    sent = capture_notes(monkeypatch)
+    code, _out = issues.handle_close_api(b, "끝", end="완료")
+    assert code == 200
+    rows = conn.execute("SELECT kind, title, issue_id FROM notification").fetchall()
+    assert [(r["kind"], r["title"], r["issue_id"]) for r in rows] == [("work_done", f"#{a} 일 끝남", a)]
+    assert [n["kind"] for n in sent] == ["work_done"]                  # 요구라 폰에 간다
+
+
+def test_close_first_with_blocker_retitles_chain_done(conn, monkeypatch):
+    """처음 이슈를 닫았는데 띄운 b 가 열려 있으면 사슬 완주 제목에 막는 것을 쓰고 본문은 따로 알린다는 말로 시작한다."""
+    a = _first_by_hand(conn)
+    b = _blocker_from(conn, a)
+    tracker.add_session(conn, a, "i1x1", bg_id="abcd1234", notify=1)
+    _attach_report(conn, a)
+    capture_notes(monkeypatch)
+    code, _out = issues.handle_close_api(a, "끝", end="완료")
+    assert code == 200
+    rows = conn.execute("SELECT kind, title, body FROM notification").fetchall()
+    assert [(r["kind"], r["title"]) for r in rows] == [("chain_done", f"#{a} 이슈 닫힘 · 일 아직 — 막는 것 #{b}")]
+    assert rows[0]["body"].startswith("일이 끝나면 따로 알린다.")
+
+
+def test_close_unrequested_work_keeps_chain_done_text(conn, monkeypatch):
+    """사람이 청하지 않은 일(처음 이슈가 세션 CLI 로 생김)은 일 끝남이 안 오니 「따로 알린다」 약속도 없다 — 완주 그대로."""
+    a = tracker.create(conn, "처음", size="M")
+    conn.execute("UPDATE issue SET src_kind='cli', src_session='zzzz9999' WHERE id=?", (a,))
+    conn.commit()
+    _blocker_from(conn, a)
+    tracker.add_session(conn, a, "i1x1", bg_id="abcd1234", notify=1)
+    _attach_report(conn, a)
+    capture_notes(monkeypatch)
+    code, _out = issues.handle_close_api(a, "끝", end="완료")
+    assert code == 200
+    rows = conn.execute("SELECT kind, title, body FROM notification").fetchall()
+    assert [(r["kind"], r["title"]) for r in rows] == [("chain_done", f"🏁 사슬 완주: #{a} 처음")]
+    assert rows[0]["body"] == "끝"
+
+
+def test_close_survives_work_layer_failure(conn, monkeypatch):
+    """일 계산이 터져도 닫힘과 사슬 완주는 지금 그대로다."""
+    import workspan
+
+    def boom(*a, **kw):
+        raise RuntimeError("일 층 고장")
+    monkeypatch.setattr(workspan, "work_of", boom)
+    iid = tracker.create(conn, "작업", size="M")
+    tracker.add_session(conn, iid, "i1x1", bg_id="abcd1234", notify=1)
+    _attach_report(conn, iid)
+    capture_notes(monkeypatch)
+    code, _out = issues.handle_close_api(iid, "끝", end="완료")
+    assert code == 200 and tracker.get(conn, iid)["state"] == "done"
+    rows = conn.execute("SELECT kind, title FROM notification").fetchall()
+    assert [r["kind"] for r in rows] == ["chain_done"] and "완주" in rows[0]["title"]
+
+
 def test_close_route_requires_header_token(monkeypatch):
     """CLI 경로라 토큰이 헤더로 온다 — 폼 토큰 관례와 다르다."""
     assert console.is_close_call("/issues/7/close")

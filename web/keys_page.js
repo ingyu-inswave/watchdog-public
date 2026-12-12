@@ -45,7 +45,7 @@
       save.disabled=true;save.dataset.guard='1';
       save.dataset.wasHtml=was;delete save.dataset.was;
       save.setAttribute('aria-busy','true');
-      save.innerHTML='<span class="msr" aria-hidden="true">progress_activity</span> 저장하는 중';
+      save.innerHTML='<span class="msr spin" aria-hidden="true">progress_activity</span> 저장하는 중';
     },0);
   });
   window.addEventListener('pageshow',function(){if(save)save.removeAttribute('aria-busy');});

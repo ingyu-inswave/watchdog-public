@@ -22,15 +22,37 @@ FREE = next(ch for ch in "abcdefhijklmnopqrstuvwxyz0123456789" if ch not in hotk
 
 # 설정 키 전수 표 — (키, scope). `defaults.SPECS` 와 글자 그대로 같아야 한다(한쪽만 늘면 여기서 선다).
 SCOPES = {
-    "merge.auto": "team", "relay.links": "team",
+    "merge.auto": "team",
     "launch.mode": "team", "launch.model": "team", "launch.effort": "team", "launch.perm_mode": "team",
-    "launch.ctx_max": "team", "launch.skip_perms": "team", "launch.notify": "team",
+    "launch.next_model": "team", "launch.next_effort": "team",          # 회차 성격 갈래(이슈 #20336)
+    "launch.resume_model": "team", "launch.resume_effort": "team",
+    "launch.impl_effort_cap": "team",                                     # 단계 상한(이슈 #20356)
+    "launch.ctx_max": "team", "launch.skip_perms": "team", "launch.perm_answer": "team", "launch.notify": "team",
     "launch.spawn_model": "team", "launch.spawn_effort": "team", "launch.spawn_ctx_max": "team",
     "launch.spawn_cap": "team", "launch.queue_cap": "team",
+    "launch.acct_floor": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
+    "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339
+    "subagent.model_recipient": "team", "subagent.model_uiux": "team", "subagent.model_qa": "team",
     "issue.prio": "team", "issue.kind": "team", "issue.owner": "team", "issue.size": "team",
     "issue.tags": "team", "issue.channel": "team",
     "steward.mode": "team", "steward.daily_cap": "team", "steward.focus": "team",
     "dispose.on": "team", "dispose.daily_cap": "team", "dispose.issue_cap": "team", "dispose.sample_k": "team",
+    "rules.claude_md_limit": "team", "rules.near_ratio": "team", "rules.memory_index_target": "team",
+    "rules.fix_launch": "team",
+    "update.auto_check": "team", "update.check_every": "team",
+    "subagent.brake_cut": "team", "subagent.brake_step": "team", "subagent.brake_scope": "team",   # subagent 맥락(이슈 #20341)
+    "subagent.read_rule": "team", "subagent.ux_round": "team",
+    "sessions.cost_view": "person", "issues.row_title_lines": "person",
+    "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
+    "repo.pick_advance": "person",
+    "view.fz_desk": "person", "view.fz_phone": "person", "view.theme": "person",
+    "mine.proj_order": "person",
+    "mine.week_lead": "person",
+    "stagemap.base_days": "team", "stagemap.base_pct": "team",      # 이슈 스카이라인(이슈 #20328 판 2)
+    "stagemap.wall_night": "team", "stagemap.wall_shift": "team",
+    "stagemap.window_h": "team", "stagemap.replay_s": "team", "stagemap.skip_lead": "team",     # 다시 보기·전광판 순환(판 3)
+    "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
+    "stagemap.wall_replay_s": "team",
 }
 
 
@@ -48,7 +70,7 @@ def test_scope_person_is_exactly_the_person_keys_that_have_a_spec():
     assert set(people.PERSON_KEYS) - person_specs == {
         "hk.map", "hk.enabled", "notify.quiet_from", "notify.quiet_to", "notify.quiet_last",
         "notify.mute_kinds", "notify.min_prio", "notify.phone_notice", "notify.digest_at", "notify.deliver",
-        "menu.mine"}  # 설계 #1647 8절 「일부러 고치는 시험」
+        "menu.mine", "menu.tools"}  # 설계 #1647 8절 「일부러 고치는 시험」 · 「도구 모두」 차례(#20252)
 
 
 def test_plugin_settings_default_to_team_scope():
@@ -80,7 +102,7 @@ def test_every_literal_pref_key_in_the_source_is_a_person_key():
                     and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)):
                 used.add(node.args[1].value)
     assert used <= set(people.PERSON_KEYS), used - set(people.PERSON_KEYS)
-    assert {hotkeys.KEY_MAP, hotkeys.KEY_ON, mymenu.KEY} <= set(people.PERSON_KEYS)  # 상수로 넘기는 셋 — 설계 #1647 8절 「일부러 고치는 시험」
+    assert {hotkeys.KEY_MAP, hotkeys.KEY_ON, mymenu.KEY, mymenu.TOOLS_KEY} <= set(people.PERSON_KEYS)  # 상수로 넘기는 셋 — 설계 #1647 8절 「일부러 고치는 시험」
     for key in people.PERSON_KEYS:
         assert f'"{key}"' in text, key
 
@@ -133,7 +155,10 @@ def test_full_form_writes_every_key_like_before():
     c = tracker.connect()
     try:
         have = {r[0] for r in c.execute("SELECT key FROM setting")}
-        assert {s.key for s in defaults.SPECS} <= have
+        live = {s.key for s in defaults.SPECS if s.group == settings_page.LIVE_GROUP}
+        assert {s.key for s in defaults.SPECS} - live <= have
+        # 「보기」 칸은 전체 폼이 쓰지 않는다 — 행을 만들면 옛 값 옮기기(이슈 #20317 판단 25)가 막힌다
+        assert live and not live & have
     finally:
         c.close()
 

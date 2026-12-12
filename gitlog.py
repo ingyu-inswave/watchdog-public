@@ -356,7 +356,7 @@ def render_diff_cards(diffs):
             omitted += 1
             continue
         head = ui.esc(path) + (f' <span class="pill warn">잘림 · {shown}줄</span>' if trunc else "")
-        content = (f'<div class="diff">{body}</div>' if body else
+        content = (f'<div class="diff">{ui.as_written(body)}</div>' if body else
                    '<p class="meta">전체 예산을 넘겨 본문을 생략했다.</p>')
         if trunc and body:
             content += '<p class="meta">잘림 — 전체는 code-server 에서.</p>'

@@ -84,7 +84,7 @@ def test_internal_only_origins_go_offsite(relay_req):
 def test_text_types_only(relay_req):
     raw = f"{TEST_OPS_BASE}/x".encode()
     for ct in ("application/json", "application/javascript", "application/x-ndjson; charset=utf-8", "image/svg+xml",
-               "application/manifest+json", "text/plain; charset=utf-8", "TEXT/CSS"):
+               "application/manifest+json", "TEXT/CSS"):
         assert config.outside_rewrite(raw, ct) == f"{OUT}/x".encode(), ct
     png = b"\x89PNG\r\n\x1a\n" + raw + b"\x00\xff"
     for ct in ("image/png", "application/octet-stream", "video/mp4", "application/zip", None, ""):
@@ -183,7 +183,7 @@ def test_offsite_origin_only_lists_internal(bases):
         assert config.offsite_origin(bad) is None, bad
 
 
-# ── 거꿀(보낸 글) — 사외 화면의 고치기 폼이 바뀐 글을 싣고 와도 저장된 글은 사내 주소 그대로 ─────────────────────
+# ── 거꿀(보낸 글) — 사외 화면의 고치기 폼이 바뀐 글을 싣고 와도 저장된 글은 직접 주소 그대로 ─────────────────────
 
 def test_unrewrite_reverses_outside_and_offsite(relay_req):
     cs_hp = TEST_CODE_SERVER_BASE.split("://")[1]
@@ -255,14 +255,13 @@ def test_offsite_target_rebuilds_original(bases, monkeypatch):
 
 
 def test_offsite_page_shows_original_even_through_relay(relay_req):
-    """안내 화면도 사외 길 응답이라 바꾸기를 지난다 — 원래 주소가 다시 `/offsite/` 로 바뀌어 보이지 않아야 한다."""
+    """안내 화면도 도메인 응답이라 바꾸기를 지난다 — 원래 주소가 다시 `/offsite/` 로 바뀌어 보이지 않아야 한다."""
     code, body = console.offsite_page("/offsite/192.0.2.8:8100/p/a", "q=1&r=2")
-    assert code == 200 and "사내 망 전용이라 사외 길로는 열어 주지 못한다" in body
+    assert code == 200 and "사내 망이나 VPN 에서 열립니다" in body
     sent = config.outside_rewrite(body.encode(), HTML).decode()
     assert f'value="{PREVIEW}/p/a?q=1&r=2"' in _html.unescape(sent)
     # 「원래 주소로 열기」(이슈 #20105) — 바꾸기를 지나도 href 가 원래 주소로 풀린다(새 창)
     assert f'id="offsite-open" href="{PREVIEW}/p/a?q=1&r=2" target="_blank"' in _html.unescape(sent)
-    assert "사외(폰 데이터망 등)에서는 눌러도 열리지 않는다" in body
     assert "/offsite/192.0.2.8:8100" not in sent
     code, body = console.offsite_page("/offsite/192.0.2.8:8100/p", 'x="><script>alert(1)</script>')
     assert code == 200 and "<script>alert(1)" not in body                      # 쿼리는 이스케이프돼 실린다
@@ -357,7 +356,7 @@ def test_offsite_legacy_form_get_only(bases, monkeypatch):
     calls = _fake_reg(monkeypatch, {})
     monkeypatch.setattr(console.auth, "form_ok", lambda t: True)
     code, body, loc = console.offsite_route("GET", "/offsite/192.0.2.8:8100/p", "", {})
-    assert (code, loc) == (200, None) and "사외 길로는 열어 주지 못한다" in body
+    assert (code, loc) == (200, None) and "사내 망이나 VPN 에서 열립니다" in body
     assert console.offsite_route("POST", "/offsite/192.0.2.8:8100/p", "", {"token": ["ok"]})[0] == 404
     assert calls == []
 
@@ -408,9 +407,14 @@ def test_report_view_links_go_outside(seeded, relay_srv):
     assert TEST_OPS_BASE.encode() not in body and LEGACY_TEST_BASE.encode() not in body
     assert int(h["content-length"]) == len(body)
     # 압축 길 — 바꾼 뒤에 민다
-    status, h, gz = _relay(relay_srv, "GET", path + "?dl=1", {**cookie, "Accept-Encoding": "gzip"}, origin=ORIGIN)
+    status, h, gz = _relay(relay_srv, "GET", path, {**cookie, "Accept-Encoding": "gzip"}, origin=ORIGIN)
     assert status == 200 and h.get("content-encoding") == "gzip"
     assert f'href="{OUT}/issues/{iid}"'.encode() in gzip.decompress(gz)
+    # 내려받는 파일은 저장본 그대로다
+    status, h, gz = _relay(relay_srv, "GET", path + "?dl=1", {**cookie, "Accept-Encoding": "gzip"}, origin=ORIGIN)
+    assert status == 200 and h.get("content-encoding") == "gzip"
+    saved = gzip.decompress(gz)
+    assert f'href="{TEST_OPS_BASE}/issues/{iid}"'.encode() in saved and OUT.encode() not in saved
     # 사내 요청은 저장본 그대로
     status, _h, text = lc.request("GET", path, cookie)
     assert status == 200 and f'href="{TEST_OPS_BASE}/issues/{iid}"' in text and OUT not in text
@@ -424,7 +428,8 @@ def test_issue_log_autolink_goes_outside(seeded, relay_srv):
     assert f"{OUT}/issues/{iid}/report/1" in page
     cs_hp = TEST_CODE_SERVER_BASE.split("://")[1]
     assert f"{OUT}/offsite/{cs_hp}/?folder=/w" in page
-    assert TEST_OPS_BASE not in page and TEST_CODE_SERVER_BASE not in page
+    seen = re.sub(r"<textarea.*?</textarea>", "", page, flags=re.S)                 # 고치는 칸은 저장된 글 그대로다(test_as_written)
+    assert TEST_OPS_BASE not in seen and TEST_CODE_SERVER_BASE not in seen
     status, _h, text = lc.request("GET", f"/issues/{iid}", cookie)
     assert status == 200 and f"{TEST_OPS_BASE}/issues/{iid}/report/1" in text and OUT not in text
 
@@ -434,7 +439,7 @@ def test_offsite_route_through_relay(seeded, relay_srv):
     cs_hp = TEST_CODE_SERVER_BASE.split("://")[1]
     status, _h, body = _relay(relay_srv, "GET", f"/offsite/{cs_hp}/?folder=/w", cookie, origin=ORIGIN)
     page = body.decode()
-    assert status == 200 and "사외 길로는 열어 주지 못한다" in page
+    assert status == 200 and "사내 망이나 VPN 에서 열립니다" in page
     assert f"{TEST_CODE_SERVER_BASE}/?folder=/w" in _html.unescape(page)
     assert f'href="{TEST_CODE_SERVER_BASE}/?folder=/w" target="_blank"' in _html.unescape(page)   # 이슈 #20105 열기 링크
     status, _h, _b = _relay(relay_srv, "GET", "/offsite/evil.example/x", cookie, origin=ORIGIN)
@@ -531,9 +536,9 @@ def test_infra_route_passes_console_host_through_relay(seeded, relay_srv, monkey
     seen = []
     monkeypatch.setattr(console, "fetch_relay_status", lambda: [])
     monkeypatch.setattr(console, "render_dashboard", lambda *a, host="", **k: seen.append(host) or "<p>infra</p>")
-    status, _h, _b = _relay(relay_srv, "GET", "/infra", cookie, origin=ORIGIN)
+    status, _h, _b = _relay(relay_srv, "GET", "/infra/check", cookie, origin=ORIGIN)
     assert status == 200 and seen[-1] == "192.0.2.8:8097", seen
-    status, _h, _t = lc.request("GET", "/infra", cookie)
+    status, _h, _t = lc.request("GET", "/infra/check", cookie)
     assert status == 200 and seen[-1] != "192.0.2.8:8097" and seen[-1], seen
 
 
@@ -544,7 +549,7 @@ def _edit_form_body(page):
 
 
 def test_outside_edit_form_save_keeps_stored_text(seeded, relay_srv):
-    """사외 길로 편집 폼을 열고(본문 칸에 사외 주소·/offsite 가 보인다) 그 값 그대로 저장해도 DB 본문은 원래 글 그대로다."""
+    """중계로 연 편집 폼의 본문 칸은 저장된 글 그대로다 — 그대로 저장하면 DB 본문이 같고, 사람이 붙여 넣은 도메인 주소는 되돌려 저장한다."""
     lc, iid, cookie, _nid, _rid = seeded
     original = f"본문 {TEST_OPS_BASE}/issues/{iid} 코드 {TEST_CODE_SERVER_BASE}/?folder=/w 옛 {LEGACY_TEST_BASE}/todos"
     conn = tracker.connect()
@@ -554,8 +559,8 @@ def test_outside_edit_form_save_keeps_stored_text(seeded, relay_srv):
         conn.close()
     status, _h, body = _relay(relay_srv, "GET", f"/issues/{iid}", cookie, origin=ORIGIN)
     shown = _edit_form_body(body.decode())
-    assert status == 200 and OUT in shown and "/offsite/" in shown and TEST_OPS_BASE not in shown
-    form = urllib.parse.urlencode({"token": TOKEN, "title": "접두 이슈", "body": shown, "state": "doing",
+    assert status == 200 and shown == original
+    form = urllib.parse.urlencode({"token": TOKEN, "title": "접두 이슈", "body": f"{shown} 붙임 {OUT}/todos", "state": "doing",
                                    "back": f"/issues/{iid}"}).encode()
     status, _h, _b = _relay(relay_srv, "POST", f"/issues/{iid}", {**cookie, "Content-Type": FORM_CT}, form,
                             origin=ORIGIN)
@@ -565,8 +570,7 @@ def test_outside_edit_form_save_keeps_stored_text(seeded, relay_srv):
         stored = tracker.get(conn, iid)["body"]
     finally:
         conn.close()
-    # 옛 http 주소는 사외 응답에서 사외 주소가 됐으므로 저장 때 지금 관제소 주소로 접힌다(upgrade 와 같은 결과)
-    assert stored == original.replace(f"{LEGACY_TEST_BASE}/todos", f"{TEST_OPS_BASE}/todos"), stored
+    assert stored == f"{original} 붙임 {TEST_OPS_BASE}/todos", stored
     assert OUT not in stored and RELAY_PREFIX not in stored
 
 

@@ -8,8 +8,12 @@
   --mk-accent:#0b63ce;--mk-accent-ink:#fff;--mk-danger:#b3261e;
   font-family:system-ui,-apple-system,"Segoe UI","Noto Sans KR",sans-serif;line-height:1.4;
   box-sizing:border-box;letter-spacing:normal;text-transform:none}
+/* 어두움 — 뿌리 `data-scheme`(셸·`/docs` 틀이 단다)를 따르고, 그 속성이 없는 문서(묶음의 독립 html, 판단 22)는 OS 질의 폴백이 같은 값을 건다 */
+:root[data-scheme=dark] .markui,:root[data-scheme=dark] .markfloat{
+  --mk-surface:#171b21;--mk-surface-2:#1e242c;--mk-text:#e7ecf2;--mk-muted:#9aa6b2;--mk-border:#2a323c;
+  --mk-accent:#4c9aff;--mk-accent-ink:#08121f;--mk-danger:#ff8a80}
 @media (prefers-color-scheme:dark){
-  .markui,.markfloat{
+  :root:not([data-scheme]) .markui,:root:not([data-scheme]) .markfloat{
     --mk-surface:#171b21;--mk-surface-2:#1e242c;--mk-text:#e7ecf2;--mk-muted:#9aa6b2;--mk-border:#2a323c;
     --mk-accent:#4c9aff;--mk-accent-ink:#08121f;--mk-danger:#ff8a80}
 }

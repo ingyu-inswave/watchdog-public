@@ -19,6 +19,28 @@ https 전환 뒤(이슈 #732)에는 `x-scheme-handler/http`·`x-scheme-handler/h
 쓴 뒤 앱으로 보낸다(탭으로 열어 308 을 받게 하면 앱으로 안 넘어간다 — #718 그대로
 캡처가 안 잡힌다). 관제소가 아닌 https 는 `google-chrome.desktop` 이 하던 대로
 프로필 없이 그대로 넘기고, 무엇이든 예외가 나면 원래 URL 로 Chrome 을 띄운다.
+
+`--domain <https://팀 서버/c/아이디>` 를 받으면(이슈 #20149) 열리는 주소는 도메인
+하나다. 직접 주소(`--origin`)의 화면 링크를 도메인 앱으로 열고, 도메인이 안 닿고 직접
+주소가 닿을 때만 직접 앱으로 연다. 둘 다 안 닿으면 도메인이다 — 사내 망 밖의 느린
+회선이면 도메인이 0.5초를 넘길 수 있는데, 그때 직접 주소로 보내면 아예 안 열린다.
+닿는지는 관제소 링크이고 답에 따라 갈 곳이 달라질 때만 재고, 네트워크 모듈도 그때
+싣는다. 이 머신의 다른 웹 링크가 늦어지지 않게 하려는 것이다.
+
+팀 서버가 살아 있어도 내 콘솔이 이어져 있지 않으면 도메인 앱은 팀 서버의 「연결 없음」 글 한 장이다
+(이슈 #20162). 그래서 도메인을 잴 때 직접 주소의 콘솔에도 `/relay/up` 을 함께 묻는다. 답은 JSON 하나 —
+`up`(「도메인으로 열기」가 켜져 있고 중계가 이어졌나), `rung`(콘솔의 물러서기 단 `domain`·`lan`·`direct`), `lan`(사내 화면
+뿌리 또는 빈 글)이고 처리기는 `up`·`lan` 을 읽는다. `up` 이 거짓이면(껐거나 중계가 끊겼다) 직접 앱으로 연다. 콘솔이 답하지 않으면(안 닿음, 이 경로가 없는 옛 콘솔)
+묻기 전 판정 그대로다. 둘은 함께 돌아 기다림 상한은 여전히 `PROBE_SEC` 하나이고, 도메인이 닿으면 콘솔 답은 시작부터
+0.15초(`SECOND_GRACE`)까지만 기다린다 — 사내 망 밖에서 링크마다 0.5초가 늘지 않게. 이 경로는 토큰이 없다 — 토큰
+파일이 없는 팀원 기기도 물어야 해서다.
+
+열 곳의 차례는 도메인 → 사내 → 직접이다(이슈 #20219 판 3). 콘솔은 그 답의 `lan` 에 팀 서버의 사내 화면 뿌리
+(`<사내 주소>/c/<아이디>`)를 준다. 처리기는 그 값을 호스트가 사설 IP 글자(`ipaddress.is_private`)이고 끝의 아이디가
+`--domain` 의 주인 아이디와 같을 때만 쓴다 — 콘솔 답은 인증서를 확인하지 않고 받으므로 가로챈 쪽이 넣은 호스트를 막는다.
+도메인이 안 닿고 그 사내 주소가 닿으면(health 를 이어 한 번, `PROBE_SEC`) 사내 주소를 도메인 앱의 프로필로 탭에 연다 —
+앱 범위가 도메인 출처라 앱 창이 받지 않는다. 사내 주소도 안 닿거나 쓸 사내 주소가 없으면(옛 콘솔·꼴이 틀림·사설 IP 가
+아님·남의 아이디) 앞의 판정 그대로 직접 주소다.
 """
 import glob
 import os
@@ -32,6 +54,17 @@ _APP_ID = re.compile(r"--app-id=([a-p]{32})")
 #   --profile-directory=Default --app-id=…        (타워)
 #   "--profile-directory=Profile 1" --app-id=…    (노트북)
 _PROFILE = re.compile(r'--profile-directory=([^"\n]+?)"?\s+--app-id=')
+# 도메인 주소의 꼴 — (스킴과 호스트)(팀 서버의 경로)(아이디). 설치기의 `DOMAIN_RE` 와 같은 꼴이다.
+_DOMAIN = re.compile(r"(https://[A-Za-z0-9.-]+(?::[0-9]+)?)((?:/[A-Za-z0-9._-]+)*)"
+                     r"/c/([A-Za-z0-9][A-Za-z0-9-]{0,38})")
+# 경로에 든 `.`·`..` 마디 — Chrome 이 접으면 다른 자리가 된다.
+_DOTS = re.compile(r"[/\\](?:\.|%2e){1,2}(?:[/\\]|$)", re.I)
+# 공유 주소의 열쇠 마디 `/~<32자>` — 팀 서버가 읽고 떼는 것이라 직접 주소에는 없다.
+_TICKET = re.compile(r"^/~[0-9a-f]{32}(?=[/?#]|$)")
+PROBE_SEC = 0.5
+SERVER_NAME = "watchdog-server"        # 팀 서버의 health 답에 든 이름(`server/app.py`)
+RELAY_UP_PATH = "/relay/up"            # 콘솔이 `up`·`rung`·`lan` 을 내는 경로(`console.RELAY_UP_PATH`)
+SECOND_GRACE = 0.15                    # 도메인이 닿을 때 콘솔 답을 기다리는 몫(시작부터) — `together`
 
 
 def in_scope(url, origin):
@@ -54,7 +87,7 @@ def to_https(url, origin):
     return url
 
 
-def find_app(origin, apps_dir=APPS_DIR):
+def find_app(origin, apps_dir=APPS_DIR, other=None):
     """`(app_id, profile)` — Chrome 이 앱을 깔며 만든 바로가기
     (`chrome-<id>-<profile>.desktop`)에서 읽는다. manifest 의 id 를 해시로 재현하는
     길은 Chrome 내부 규칙에 묶이므로 안 간다 — 파일에 적힌 값이 곧 사실이다.
@@ -62,14 +95,17 @@ def find_app(origin, apps_dir=APPS_DIR):
 
     프로필도 같이 읽는 이유: 프로필이 둘이고 시작 시 선택창이 켜진 머신(노트북)
     에선 프로필 없는 발사가 선택창에 묻혀 아무것도 안 뜬다(2026-09-21 실측).
-    앱이 깔린 그 프로필로 못 박으면 두 갈래 다 선택창을 안 거친다."""
+    앱이 깔린 그 프로필로 못 박으면 두 갈래 다 선택창을 안 거친다.
+
+    `other` 가 든 파일은 건너뛴다. 직접 주소와 팀 서버의 호스트와 포트가 같으면 직접
+    주소가 도메인 주소의 앞부분이라, 직접 앱을 찾다 도메인 앱을 집는다."""
     for path in sorted(glob.glob(os.path.join(apps_dir, "chrome-*.desktop"))):
         try:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
         except OSError:
             continue
-        if origin + "/" not in text:
+        if origin + "/" not in text or (other and other + "/" in text):
             continue
         m = _APP_ID.search(text)
         if m:
@@ -84,32 +120,258 @@ def route(url, origin, app_id, profile=None):
     프로필은 알면 두 갈래 모두에 박는다 — 앱 창은 그 프로필에 깔려 있고, 탭도
     같은 프로필로 가야 선택창을 안 거친다. 관제소가 아닌 https 에는 프로필을
     박지 않는다(#732) — https 는 `google-chrome.desktop` 이 받던 자리라 그
-    명령과 같게 둔다."""
+    명령과 같게 둔다. 관제소 주소의 탭(앱 id 없이 프로필만 받은 사내 주소, #20219)
+    에는 https 여도 박는다."""
     if app_id and in_scope(url, origin):
         argv = [CHROME] + ([f"--profile-directory={profile}"] if profile else [])
         return argv + [f"--app-id={app_id}",
                        f"--app-launch-url-for-shortcuts-menu-item={url}"]
-    if profile and not url.startswith("https://"):
+    if profile and (in_scope(url, origin) or not url.startswith("https://")):
         return [CHROME, f"--profile-directory={profile}", url]
     return [CHROME, url]
 
 
+# ── 도메인 주소(이슈 #20149) — `--domain` 을 받았을 때만 쓴다 ──────────────
+
+def canon_domain(domain):
+    """도메인 주소를 견줄 꼴로(호스트와 아이디는 소문자) — 꼴이 틀리면 빈 값.
+    팀 서버는 아이디의 대문자를 소문자로 308 하고 앱의 범위도 소문자다."""
+    m = _DOMAIN.fullmatch(domain)
+    return f"{m.group(1).lower()}{m.group(2)}/c/{m.group(3).lower()}" if m else ""
+
+
+def _bare(path):
+    """질의와 조각을 뗀 경로."""
+    return re.split(r"[?#]", path, maxsplit=1)[0]
+
+
+def _rooted(rest):
+    """주소의 나머지를 `/` 로 시작하게 — 앱의 범위가 `…/c/<아이디>/` 라 끝 `/` 없는 주소는 범위 밖이다."""
+    return rest if rest.startswith("/") else "/" + rest
+
+
+def domain_path(url, domain):
+    """내 도메인 주소면 그 아래 경로(질의와 조각까지), 남의 것이나 다른 주소면 None.
+
+    호스트와 아이디는 대소문자를 가리지 않고 http 로 적힌 것도 내 주소로 본다. 경계는
+    `in_scope` 처럼 본다 — `…/c/alice` 가 `…/c/alice2` 를 삼키지 않는다."""
+    url = re.sub(r"^https?://", "https://", url, flags=re.I)
+    head, rest = url[:len(domain)], url[len(domain):]
+    if canon_domain(head) != domain or rest[:1] not in ("", "/", "?", "#") or _DOTS.search(_bare(rest)):
+        return None
+    return _rooted(rest)
+
+
+def screen_path(url, origin):
+    """직접 주소의 관제소 화면이면 그 경로, 아니면 None.
+
+    `/o/<이름>`(편집기)과 `/show/<열쇠>/`(미리보기)는 화면이 아니라 바로 여는 주소다.
+    이름 없는 `/o`·`/o/`(고르는 화면)와 `/show`(목록)는 화면이다."""
+    if not in_scope(url, origin):
+        return None
+    path = _rooted(url[len(origin):])
+    bare = _bare(path)
+    if bare.startswith("/show/") or (bare.startswith("/o/") and bare != "/o/") or _DOTS.search(bare):
+        return None
+    return path
+
+
+def within(fn):
+    """`fn()` 이 `PROBE_SEC` 초 안에 참을 냈나 — 예외는 거짓이다.
+
+    소켓 시한으로는 못 묶는다. 동작마다 따로 걸리고(조금씩 흘려 보내는 서버면 끝없이
+    늘어난다) 이름 풀이에는 안 걸린다. 그래서 실 하나에 맡기고 그만큼만 기다린다. 남은
+    실은 곧 이어지는 `execvp` 가 없앤다."""
+    import threading
+    got = []
+
+    def run():
+        try:
+            got.append(bool(fn()))
+        except Exception:  # noqa: BLE001 — 못 이은 까닭이 무엇이든 「안 닿는다」
+            pass
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(PROBE_SEC)
+    return bool(got and got[0])
+
+
+def domain_up(domain):
+    """팀 서버가 닿나 — health 가 200 이고 관제소 팀 서버의 답이다. 앞단만 산 502 나 로그인
+    화면으로 돌려보내는 공용 와이파이는 닿은 것이 아니다."""
+    import json
+    import urllib.request
+    url = domain[:domain.rindex("/c/")] + "/api/v1/health"
+
+    def ask():
+        with urllib.request.urlopen(url, timeout=PROBE_SEC) as r:
+            return r.status == 200 and json.loads(r.read(65536))["server"] == SERVER_NAME
+    return within(ask)
+
+
+def _unverified():
+    """인증서를 확인하지 않고 프록시도 타지 않는 opener — 콘솔 묻기와 사내 주소 재기가 쓴다."""
+    import ssl
+    import urllib.request
+    ctx = ssl.create_default_context()
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+
+
+def _private_ip_host(address):
+    """주소의 호스트가 사설 IP 글자인가 — 이름이나 공인 IP 면 거짓이다."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    try:
+        return ipaddress.ip_address(urlsplit(address).hostname or "").is_private
+    except ValueError:
+        return False
+
+
+def relay_reply(origin):
+    """직접 주소의 콘솔 답 `{"up": 참·거짓, "lan": 사내 화면 뿌리 또는 ""}` — 답이 없거나 `up` 이 참·거짓이 아니면 None.
+
+    `up` 은 「도메인으로 열기가 켜져 있고 중계가 이어졌다」 참·거짓이다(답의 `rung` 은 읽지 않는다). `lan` 은 도메인 주소와 같은 꼴이고 호스트가 사설 IP
+    글자일 때만 그 값(끝 `/` 뗌)이고 아니면 빈 글이다 — 주인 아이디 대조는 `domain_route` 가 한다. `lan` 이 없는 옛 콘솔의
+    답도 `up` 은 읽는다.
+
+    인증서는 확인하지 않는다. 콘솔은 사람마다 제 mkcert 인증서라 이 기기 파이썬이 그 뿌리를 믿는다는 보장이 없고, 보내는
+    비밀도 없다. 그래서 직접 주소 길을 가로챈 쪽이 `lan` 에 제 호스트를 넣을 수 있다 — 사설 IP 만 받는 까닭이다. 공인 CA 는
+    사설 IP 에 인증서를 내주지 않아 바꿔치기한 호스트는 Chrome 이 믿는 인증서를 못 내고 Chrome 이 경고한다(팀 CA 가 없는
+    기기는 어느 쪽이든 경고를 보는데, 그것은 이미 받아들인 몫이다). 프록시도 안 탄다 — 직접 주소는 사내 망이나 VPN 의 주소다."""
+    import json
+    opener = _unverified()
+    got = []
+
+    def ask():
+        with opener.open(origin + RELAY_UP_PATH, timeout=PROBE_SEC) as r:
+            v = json.loads(r.read(4096)) if r.status == 200 else None
+        if isinstance(v, dict) and isinstance(v.get("up"), bool):
+            lan = v.get("lan")
+            lan = lan.rstrip("/") if isinstance(lan, str) else ""
+            ok = _DOMAIN.fullmatch(lan) and _private_ip_host(lan)
+            got.append({"up": v["up"], "lan": lan if ok else ""})
+        return bool(got)
+    return got[0] if within(ask) else None
+
+
+def lan_up(lan):
+    """팀 서버의 사내 주소가 닿나 — `domain_up` 과 같은 잣대(health 200, 관제소 팀 서버의 답)다.
+
+    인증서는 확인하지 않는다(계획의 「설계서와 어긋난 것 3」) — 사내 CA 는 Chrome 저장소에만 들어가 이 기기 파이썬이
+    믿는다는 보장이 없고, 답이 바꾸는 것은 어느 주소를 여나뿐이며 보내는 비밀도 없다. 프록시도 안 탄다."""
+    import json
+    url = lan[:lan.rindex("/c/")] + "/api/v1/health"
+    opener = _unverified()
+
+    def ask():
+        with opener.open(url, timeout=PROBE_SEC) as r:
+            return r.status == 200 and json.loads(r.read(65536))["server"] == SERVER_NAME
+    return within(ask)
+
+
+def _owner(address):
+    """도메인 꼴 주소의 아이디(소문자) — 꼴이 틀리면 빈 값."""
+    m = _DOMAIN.fullmatch(address)
+    return m.group(3).lower() if m else ""
+
+
+def together(first, second):
+    """`(first(), second())` — 둘째를 실 하나에 맡겨 함께 돌린다. 둘 다 제 안에서 `PROBE_SEC` 로 묶이므로 합쳐도 그만큼이다.
+
+    첫째가 참이면 둘째는 시작부터 `SECOND_GRACE` 까지만 기다린다. 도메인이 닿는데 직접 주소는 안 닿는 곳(사내 망 밖, VPN 없음)에서
+    콘솔 묻기가 상한까지 걸려 관제소 링크마다 0.5초가 늘지 않게 하려는 것이다. 직접 주소가 닿는 곳의 콘솔은 그 안에 답한다."""
+    import threading
+    import time
+    got, start = [], time.monotonic()
+    t = threading.Thread(target=lambda: got.append(second()), daemon=True)
+    t.start()
+    a = first()
+    t.join(max(0.0, start + (SECOND_GRACE if a else PROBE_SEC * 2) - time.monotonic()))
+    return a, (got[0] if got else None)
+
+
+def direct_up(origin):
+    """직접 주소의 포트가 열리나(TCP 연결까지만)."""
+    import socket
+    from urllib.parse import urlsplit
+    u = urlsplit(origin)
+    addr = (u.hostname, u.port or (443 if u.scheme == "https" else 80))
+
+    def dial():
+        socket.create_connection(addr, timeout=PROBE_SEC).close()
+        return True
+    return within(dial)
+
+
+def say(msg):
+    """까닭 한 줄. 적을 곳이 없어도(stderr 를 닫고 부른 프로그램) 링크는 열려야 하니 던지지 않는다."""
+    try:
+        sys.stderr.write(f"console-app-open: {msg}\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def domain_route(url, origin, domain):
+    """`(argv, url)` — argv 가 None 이면 돌려준 url 을 `--domain` 이 없을 때처럼 연다."""
+    path = domain_path(url, domain)
+    mine = path is not None
+    if not mine:
+        path = screen_path(url, origin)
+        if path is None:
+            return None, url
+    app_id, profile = find_app(domain)
+    if app_id is None and not mine:        # 도메인이 닿든 말든 직접 앱이다 — 재지 않는다
+        say(f"{domain} 앱 바로가기가 없어 직접 주소로 연다")
+        return None, url
+    back = origin + _rooted(_TICKET.sub("", path) if mine else path)
+    up, reply = together(lambda: domain_up(domain), lambda: relay_reply(origin))
+    linked = reply["up"] if reply else None
+    lan = reply["lan"] if reply else ""
+    if lan and _owner(lan) != _owner(domain):      # 남의 화면으로 보내지 않는다
+        lan = ""
+    if linked is False:                    # 콘솔이 답했다 — 도메인은 「연결 없음」 글 한 장이다
+        say(f"{origin} 이 「도메인으로 열기」가 꺼졌거나 중계가 끊겼다고 답해 직접 주소로 연다")
+        return None, back
+    if not up:
+        if lan and lan_up(lan):
+            say(f"{domain} 이 안 닿아 사내 주소 탭으로 연다")
+            return route(lan + path, lan, None, profile), url
+        if linked or direct_up(origin):    # 콘솔이 답했으면 이미 닿은 것이다
+            say(f"{domain} 이 {PROBE_SEC}초 안에 안 닿아 직접 주소로 연다")
+            return None, back
+        say(f"{domain} 도 {origin} 도 {PROBE_SEC}초 안에 안 닿아 도메인으로 연다")
+    if app_id is None:
+        say(f"{domain} 앱 바로가기가 없어 탭으로 연다")
+    return route(domain + path, domain, app_id, profile), url
+
+
 def main(argv):
-    if len(argv) != 4 or argv[1] != "--origin":
-        sys.stderr.write("사용법: console-app-open --origin <https://host:port> <url>\n")
+    with_domain = len(argv) == 6 and argv[3] == "--domain"
+    if not (len(argv) == 4 or with_domain) or argv[1] != "--origin":
+        sys.stderr.write("사용법: console-app-open --origin <https://host:port>"
+                         " [--domain <https://팀 서버/c/아이디>] <url>\n")
         return 2
-    origin, url = argv[2].rstrip("/"), argv[3]
+    origin, url = argv[2].rstrip("/"), argv[-1]
     try:
         url = to_https(url, origin)
-        app_id, profile = find_app(origin)
-        if app_id is None:
-            sys.stderr.write(f"console-app-open: {origin} 앱 바로가기가 없어 탭으로 연다\n")
-        cmd = route(url, origin, app_id, profile)
+        cmd, domain = None, None
+        if with_domain:
+            domain = canon_domain(argv[4].rstrip("/"))
+            if domain:
+                cmd, url = domain_route(url, origin, domain)
+            else:
+                say(f"도메인 주소의 꼴이 아니라 안 쓴다: {argv[4]}")
+        if cmd is None:
+            app_id, profile = find_app(origin, other=domain)
+            if app_id is None:
+                say(f"{origin} 앱 바로가기가 없어 탭으로 연다")
+            cmd = route(url, origin, app_id, profile)
     except Exception as e:  # noqa: BLE001 — 모든 웹 링크가 이 줄을 지난다
         # http·https 두 스킴의 기본 핸들러라 여기서 죽으면 **모든** 링크가 안 열린다.
         # 무엇이 틀렸든 원래 URL 을 Chrome 에 넘긴다(#732 검토 초점 1).
-        sys.stderr.write(f"console-app-open: {e.__class__.__name__}: {e} — Chrome 으로 넘긴다\n")
-        cmd = [CHROME, argv[3]]
+        say(f"{e.__class__.__name__}: {e} — Chrome 으로 넘긴다")
+        cmd = [CHROME, argv[-1]]
     os.execvp(CHROME, cmd)
 
 

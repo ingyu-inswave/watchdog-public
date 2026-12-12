@@ -14,8 +14,17 @@
   var T = {
     loading: '회차 받는 중', outside: '회차 밖', noRound: '이 글이 어느 회차인지 못 찾았다',
     tooLong: '이 글이 있는 앞부분이 길어 흐름에 다 못 실었다 — 목록에서 글을 읽는다',
-    failPress: '내 글 목록을 못 받았다 — 다시 누른다'
+    failPress: '내 글 목록을 못 받았다 — 다시 누른다',
+    noAnswer: '이 답이 있는 앞부분은 흐름에 안 실렸다 — 정보 면의 결정에서 본다'
   };
+  /* 주소 조각 도착(이슈 #20161) — 내 요청 화면(`/requests`)의 줄이 내 글은 `#m-<mid>`(결정 카드에 쓴 글은 `#m-dec-<결정 id>`, 이슈 #20260), 보기만 고른 결정 답은 `#da-<첫 결정 id>`(흐름 답 줄 열쇠
+     `h:dec_a:<id>`)로 온다. 그 밖(`#dec-…` 열린 결정 카드, `#s-…` 회차 이음매)은 그쪽 처리기 몫이라 null */
+  function hashTarget(h){
+    var s = String(h == null ? '' : h), m = /^#m-(c[0-9a-f]{8}|dec-\d{1,9})$/.exec(s);
+    if (m) return {kind: 'm', mid: m[1]};
+    m = /^#da-(\d{1,9})$/.exec(s);
+    return m ? {kind: 'da', id: m[1]} : null;
+  }
 
   /* 서버 목록 ∪ 보내는 중(`scApi.pends()` — {mid, text, files}). `mid` 가 겹치면 서버 것, 보내는 중은 맨 뒤(가장 새 글).
      아직 서버가 `mid` 를 안 준 말풍선은 `pend:<차례>` 를 이름으로 쓰고 열쇠가 없다(흐름 줄이 아니다) */
@@ -146,7 +155,8 @@
   }
 
   window.WDTalkMine = {LAND: LAND, T: T, merge: merge, seq: seq, step: step, pos: pos, emptyLabel: emptyLabel, match: match,
-                       groups: groups, pointCss: pointCss, listHtml: listHtml, bodyHtml: bodyHtml, bind: bind};
+                       groups: groups, pointCss: pointCss, listHtml: listHtml, bodyHtml: bodyHtml, hashTarget: hashTarget, bind: bind,
+                       seeker: seeker};
 
   /* ── 화면에 붙이기 ──────────────────────────────────────────────────────────────────────────────────────────────────
      대화 면 뿌리(id 가 sessionchat 이고 class 가 talk)에 `root.scApi`(web/sessionchat.js)가 있을 때 한 번 묶는다(`root.tkMine`).
@@ -156,38 +166,22 @@
      넓은 창 판을 연다(`openList` — 줄 누름은 `go(mid)`). 목록 꼴은 순수 `listHtml`·`bodyHtml` 이다 */
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
   /* 아이콘은 `icon('…')` 리터럴로 쓴다 — 아이콘 폰트 재생성 걷기(`icon_scan`)가 이 이름을 보고 subset 에 넣는다 */
-  function icon(n){ return '<span class="msr" aria-hidden="true">' + n + '</span>'; }
+  /* 「받는 중」 아이콘(progress_activity)은 돈다 — 서버 `ui.icon` 과 같은 규칙(이슈 #20252) */
+  function icon(n){ return '<span class="msr' + (n === 'progress_activity' ? ' spin' : '') + '" aria-hidden="true">' + n + '</span>'; }
   function q1(el, s){ return el && typeof el.querySelector === 'function' ? el.querySelector(s) : null; }
   function hide(el, off){ if (el && el.hidden !== !!off) el.hidden = !!off; }
   function aria(el, k, v){ if (el && el.getAttribute(k) !== v) el.setAttribute(k, v); }
   var PHONEQ = '(max-width:1179px) and (pointer:coarse),(max-width:767px)';
-  /* 오가기 줄(결정 8) — [× ][제자리로][목록] · 「내 글 n/m」 · [↑][↓]. 엄지 쪽(오른쪽)에 ↑ ↓ */
-  var NAV = '<button type="button" class="tk-mb tk-mi1" data-mn="close" aria-label="오가기 끄기 — 이 자리에 머문다" title="끄기 — 이 자리에 머문다 (Esc)">'
-    + icon('close') + '</button>'
-    + '<button type="button" class="tk-mb" data-mn="home" title="오가기 전에 읽던 자리로">제자리로</button>'
-    + '<button type="button" class="tk-mb" data-mn="list" title="내 글 모아 보기">목록</button>'
-    + '<span class="tk-mpos" aria-live="polite"></span>'
-    + '<button type="button" class="tk-mb tk-mi1 tk-mwalk" data-mn="up" aria-label="더 앞 내 글" title="더 앞 내 글 (Enter)">' + icon('arrow_upward') + '</button>'
-    + '<button type="button" class="tk-mb tk-mi1 tk-mwalk" data-mn="down" aria-label="더 뒤 내 글" title="더 뒤 내 글 (Shift+Enter)">' + icon('arrow_downward') + '</button>';
 
-  function bind(root){
-    if (!root || root.tkMine || !root.scApi || !root.classList || !root.classList.contains('talk')) return;
-    var api = root.scApi, nav = q1(root, '.tk-mnav'), warnEl = q1(root, '.tk-mwarn'), mined = q1(root, '.tk-mined');
-    var drawer = q1(root, '.tk-drawer'), plus = q1(root, '.tk-plus'), ptEl = null;
-    /* on 오가는 중 · cur 가리킨 글 mid · home 오가기 전 자리 · list 서버 목록 · v 그 판 표시 · busy 받는 중 · loading 앞 회차
-       받는 중({mid, sid8, n, stage, steps, after}) · frags 본 조각 수 · warn 경고 글 · order 마지막에 그린 차례(사라진 글 옮기기) ·
-       keep 목록이 열린 동안(모아 보기가 켠다 — 그동안도 판 표시가 바뀌면 다시 받는다, 12절 5) · waits 받는 중에 온 다른 받기 요청 */
-    var S = {on: false, cur: null, home: null, list: null, v: '', busy: false, loading: null, frags: 0, warn: '', order: [], keep: false, waits: []};
-    root.tkMine = {go: go, last: last, close: function(){ off('x'); }, fetch: fetchList, items: all, state: S};
-    if (nav) nav.innerHTML = NAV;
-    var posEl = q1(nav, '.tk-mpos'), upB = q1(nav, '[data-mn=up]'), downB = q1(nav, '[data-mn=down]');
-
-    function url(){ return String(root.dataset.flow || '').replace(/\/flow$/, '/mine'); }
-    function frag(){ return q1(api.body, '.sc-frag') || q1(root, '.sc-frag'); }
-    function mineN(){ var f = frag(); return f ? parseInt(f.getAttribute('data-mine'), 10) : NaN; }
-    function mineV(){ var f = frag(); return f ? f.getAttribute('data-mine-v') || '' : ''; }
-    function all(){ return seq(merge(S.list || [], api.pends ? api.pends() : [])); }
-    function find(mid){ var l = all(), i = at(l, mid); return i < 0 ? null : l[i]; }
+  /* ── 흐름의 한 줄로 가기(이슈 #20301) — 「내 글」 오가기와 「이 대화에서 찾기」 오가기가 함께 쓴다. 전에는 `bind()` 안 클로저가
+     내 글 목록 mid 로만 항목을 찾았다(`find(L.mid)`). 항목 출처를 받게 밖으로 뺐다.
+     `o` — state: 상태 그릇(`loading`·`frags`·`warn` 을 여기 둔다 — 부르는 쪽이 `frags` 를 `tk:frag` 마다 늘린다) · find(id) → 항목|null ·
+     land() → 도착 자리(흐름 위 끝에서 px) · ring(key) → 가리킴 CSS · styleId(가리킴 `<style>` id) · paint() 오가기 줄 다시 그리기 ·
+     gone() 받는 동안 항목이 사라졌을 때 · onArrive(el, it) 도착해 굴리기 바로 전(도구 칸 펴기 따위, `it` 은 null 일 수 있다).
+     항목: id(find 의 열쇠) · key(흐름 `data-k`) · n(회차, 없으면 null) · sid8 · mid(내 글이면 — 말풍선 `m:<mid>` 로 한 번 더 찾는다) · pending ·
+     from(회차가 없는 곳의 지역 시각 — 찾기의 첫 회차 전 이력 줄, #20301. 있으면 회차 대신 그 시각부터 흐름을 받는다) */
+  function seeker(root, o){
+    var api = root.scApi, S = o.state, warnEl = q1(root, '.tk-mwarn'), ptEl = null;
     function byKey(k){
       var l = q1(api.body, '.sc-log');
       return k && l ? q1(l, '[data-k="' + String(k).replace(/["\\]/g, '\\$&') + '"]') : null;
@@ -200,6 +194,144 @@
       if (!el && it.mid && !it.pending && it.key !== 'm:' + it.mid) el = byKey('m:' + it.mid);
       return el;
     }
+    /* 경고 줄 — 작성 줄 바로 위(12절 6·10). 받기 실패 글은 다음 동작에서 걷힌다 */
+    function warn(t){
+      S.warn = t;
+      if (!warnEl) return;
+      warnEl.innerHTML = t ? icon('warning_amber') + '<span>' + esc(t) + '</span>' : '';
+      hide(warnEl, !t);
+    }
+    function point(it){
+      if (!ptEl && typeof document !== 'undefined' && document.createElement) {
+        ptEl = document.createElement('style');
+        ptEl.id = o.styleId;
+        root.appendChild(ptEl);
+      }
+      var css = it && it.key ? o.ring(it.key) : '';
+      if (ptEl && ptEl.textContent !== css) ptEl.textContent = css;
+    }
+    /* 가리킴은 찾은 줄의 열쇠로(말풍선이면 칸, 이력 줄이면 줄 전체) */
+    function pointAt(el){ point(el && el.getAttribute ? {key: el.getAttribute('data-k')} : null); }
+    function seek(it){
+      S.loading = null;
+      if (it.pending) { point(null); o.paint(); return; }          /* 보내는 중 말풍선은 흐름 아래 제자리에 늘 보인다 */
+      var el = lineOf(it);
+      if (el) { arrive(el, it); return; }
+      if (it.n == null && !it.from) { point(null); warn(T.noRound); o.paint(); return; }
+      S.loading = {id: it.id, sid8: it.sid8, n: it.n, from: it.n == null ? it.from : '', stage: 0, steps: 0, after: S.frags};
+      point(null);
+      o.paint();
+      advance(true);
+    }
+    /* 흐름에서 못 찾은 글(12절 10) — 그 회차부터 받고(`from`), 이음매는 있는데 줄이 없으면 잘린 앞부분을 세 걸음까지 넓힌다. 다음
+       걸음은 새 조각이 온 뒤에만 딛는다(상태만 바뀐 `tk:state` 로는 안 딛는다). 줄이 생기면 어느 사건에서든 도착 */
+    function advance(now){
+      var L = S.loading;
+      if (!L) return;
+      var it = o.find(L.id);
+      if (!it) { S.loading = null; if (o.gone) o.gone(); return; }
+      var el = lineOf(it);
+      if (el) { S.loading = null; arrive(el, it); return; }
+      if (!now && S.frags <= L.after) return;
+      /* 회차가 없는 곳(첫 회차 전) — 그 시각부터 한 번 받고, 그래도 줄이 없으면 경고 */
+      if (L.from) {
+        if (L.stage < 1 && api.from) { L.stage = 1; L.after = S.frags; api.from(L.from); return; }
+        miss(null); return;
+      }
+      var seam = byKey('s:' + L.sid8);
+      if (!seam) {
+        if (L.stage < 1 && api.from) { L.stage = 1; L.after = S.frags; api.from('s:' + L.sid8); return; }
+        miss(null); return;
+      }
+      if (L.steps < WIDEN && api.earlier && api.earlier(L.sid8)) { L.steps++; L.stage = 2; L.after = S.frags; return; }
+      miss(seam);
+    }
+    function miss(seam){
+      S.loading = null;
+      point(null);
+      warn(T.tooLong);
+      if (seam && api.toLine) api.toLine(seam, o.land());
+      o.paint();
+    }
+    /* 흐름 바로 아래 줄(`.sc-log` 의 자식) — 묶음 안 도구 줄은 그 묶음이다. 못 찾으면 그 줄 */
+    function topOf(el){
+      for (var x = el; x && x.parentNode; x = x.parentNode) {
+        var p = x.parentNode;
+        if (p.classList && p.classList.contains('sc-log')) return x;
+      }
+      return el;
+    }
+    /* 도착 — 접힌 배치 세션 줄이면 먼저 편다(묶음 안 줄이면 그 묶음의 접힘). 도착 자리는 `o.land()`, 즉시 */
+    function arrive(el, it){
+      var f = el.getAttribute ? el.getAttribute('data-fold') : null, t = topOf(el);
+      if (!f && t !== el && t.getAttribute) f = t.getAttribute('data-fold');
+      if (f && api.unfold) api.unfold(f);
+      if (o.onArrive) o.onArrive(el, it);
+      pointAt(el);
+      if (api.toLine) api.toLine(el, o.land());
+      o.paint();
+    }
+    /* 흐름 상자 위 끝에 걸친 첫 줄의 열쇠와 어긋남(줄 위 끝 − 상자 위 끝) — 면을 떠날 때 남기는 자리(`sessionchat.js` `leave`)와 같은 꼴 */
+    function topRow(){
+      var b = api.body, l = q1(b, '.sc-log');
+      if (!l || !b.getBoundingClientRect) return null;
+      var top = b.getBoundingClientRect().top, kids = l.children || [];
+      for (var i = 0; i < kids.length; i++) {
+        var x = kids[i], k = x.getAttribute ? x.getAttribute('data-k') : null, r = k && x.getBoundingClientRect ? x.getBoundingClientRect() : null;
+        if (r && r.bottom > top) return {k: k, off: r.top - top};
+      }
+      return null;
+    }
+    /* 제자리 — 굴린 값만으로는 앞 회차를 받거나 넓힌 뒤(`keepView` 가 끼운 높이만큼 옮긴다) 다른 줄이 된다. 보던 첫 줄을 열쇠로 남긴다 */
+    function here(){
+      var b = api.body;
+      return {top: b.scrollTop, end: b.scrollHeight - b.scrollTop - b.clientHeight <= 8, row: topRow()};
+    }
+    /* 「제자리로」 — 맨 아래였으면 맨 아래, 보던 줄이 있으면 같은 어긋남으로, 없으면 처음 굴린 값 */
+    function back(h){
+      if (!h) return;
+      var row = h.row && !h.end ? byKey(h.row.k) : null;
+      if (h.end && api.toEnd) api.toEnd();
+      else if (!(row && api.toLine && api.toLine(row, h.row.off))) api.body.scrollTop = h.top;
+    }
+    return {byKey: byKey, lineOf: lineOf, warn: warn, point: point, pointAt: pointAt, seek: seek, advance: advance, arrive: arrive,
+            here: here, back: back};
+  }
+  /* 오가기 줄(결정 8) — [× ][제자리로][목록] · 「내 글 n/m」 · [↑][↓]. 엄지 쪽(오른쪽)에 ↑ ↓ */
+  var NAV = '<button type="button" class="tk-mb tk-mi1" data-mn="close" aria-label="오가기 끄기 — 이 자리에 머문다" title="끄기 — 이 자리에 머문다 (Esc)">'
+    + icon('close') + '</button>'
+    + '<button type="button" class="tk-mb" data-mn="home" title="오가기 전에 읽던 자리로">제자리로</button>'
+    + '<button type="button" class="tk-mb" data-mn="list" title="내 글 모아 보기">목록</button>'
+    + '<span class="tk-mpos" aria-live="polite"></span>'
+    + '<button type="button" class="tk-mb tk-mi1 tk-mwalk" data-mn="up" aria-label="더 앞 내 글" title="더 앞 내 글 (Enter)">' + icon('arrow_upward') + '</button>'
+    + '<button type="button" class="tk-mb tk-mi1 tk-mwalk" data-mn="down" aria-label="더 뒤 내 글" title="더 뒤 내 글 (Shift+Enter)">' + icon('arrow_downward') + '</button>';
+
+  function bind(root){
+    if (!root || root.tkMine || !root.scApi || !root.classList || !root.classList.contains('talk')) return;
+    var api = root.scApi, nav = q1(root, '.tk-mnav'), mined = q1(root, '.tk-mined');
+    var drawer = q1(root, '.tk-drawer'), plus = q1(root, '.tk-plus');
+    /* on 오가는 중 · cur 가리킨 글 mid · home 오가기 전 자리 · list 서버 목록 · v 그 판 표시 · busy 받는 중 · loading 앞 회차
+       받는 중({id, sid8, n, stage, steps, after} — `seeker` 가 쓴다) · frags 본 조각 수 · warn 경고 글 · order 마지막에 그린 차례(사라진 글 옮기기) ·
+       keep 목록이 열린 동안(모아 보기가 켠다 — 그동안도 판 표시가 바뀌면 다시 받는다, 12절 5) · waits 받는 중에 온 다른 받기 요청 */
+    var S = {on: false, cur: null, home: null, list: null, v: '', busy: false, loading: null, frags: 0, warn: '', order: [], keep: false, waits: []};
+    /* 줄로 가기(`seeker`) — 항목은 내 글 목록에서 mid 로 찾는다(항목의 `id` 가 mid) */
+    var K = seeker(root, {state: S, styleId: 'tk-minept', land: function(){ return LAND; },
+                          ring: function(k){ return pointCss(k, !/^m:/.test(k)); },
+                          find: function(id){ var it = find(id); return it ? Object.assign({id: it.mid}, it) : null; },
+                          paint: function(){ paint(); }, gone: function(){ reconcile(); }});
+    var byKey = K.byKey, lineOf = K.lineOf, warn = K.warn, point = K.point, pointAt = K.pointAt, arrive = K.arrive;
+    /* 찾기 오가기(`web/talkfind.js`)·찾기 판과 한 번에 하나(#20301 판단 24·44) — `quiet` 는 초점을 옮기지 않고 끈다 */
+    root.tkMine = {go: go, last: last, close: function(){ off('x'); }, quiet: function(){ off('auto'); }, fetch: fetchList, items: all, state: S,
+                   closeList: function(){ closeList('choose'); }};
+    if (nav) nav.innerHTML = NAV;
+    var posEl = q1(nav, '.tk-mpos'), upB = q1(nav, '[data-mn=up]'), downB = q1(nav, '[data-mn=down]');
+
+    function url(){ return String(root.dataset.flow || '').replace(/\/flow$/, '/mine'); }
+    function frag(){ return q1(api.body, '.sc-frag') || q1(root, '.sc-frag'); }
+    function mineN(){ var f = frag(); return f ? parseInt(f.getAttribute('data-mine'), 10) : NaN; }
+    function mineV(){ var f = frag(); return f ? f.getAttribute('data-mine-v') || '' : ''; }
+    function all(){ return seq(merge(S.list || [], api.pends ? api.pends() : [])); }
+    function find(mid){ var l = all(), i = at(l, mid); return i < 0 ? null : l[i]; }
     function phone(){ try { return !!(window.matchMedia && window.matchMedia(PHONEQ).matches); } catch (x) { return false; } }
     function focus(el){ if (el && el.focus) try { el.focus({preventScroll: true}); } catch (x) { /* 초점 못 줌 */ } }
 
@@ -227,24 +359,6 @@
         }, function(){ S.busy = false; done(false); });
     }
 
-    /* 경고 줄 — 작성 줄 바로 위(12절 6·10). 받기 실패 글은 다음 동작에서 걷힌다 */
-    function warn(t){
-      S.warn = t;
-      if (!warnEl) return;
-      warnEl.innerHTML = t ? icon('warning_amber') + '<span>' + esc(t) + '</span>' : '';
-      hide(warnEl, !t);
-    }
-    function point(it){
-      if (!ptEl && typeof document !== 'undefined' && document.createElement) {
-        ptEl = document.createElement('style');
-        ptEl.id = 'tk-minept';
-        root.appendChild(ptEl);
-      }
-      var css = it && it.key ? pointCss(it.key, !/^m:/.test(it.key)) : '';
-      if (ptEl && ptEl.textContent !== css) ptEl.textContent = css;
-    }
-    /* 가리킴은 찾은 줄의 열쇠로(말풍선이면 칸, 이력 줄이면 줄 전체) */
-    function pointAt(el){ point(el && el.getAttribute ? {key: el.getAttribute('data-k')} : null); }
     function paint(){
       if (!nav) return;
       hide(nav, !S.on);
@@ -267,26 +381,14 @@
       hide(q1(mined, '[data-act=mine-last]'), gone);
     }
 
-    /* 흐름 상자 위 끝에 걸친 첫 줄의 열쇠와 어긋남(줄 위 끝 − 상자 위 끝) — 면을 떠날 때 남기는 자리(`sessionchat.js` `leave`)와 같은 꼴 */
-    function topRow(){
-      var b = api.body, l = q1(b, '.sc-log');
-      if (!l || !b.getBoundingClientRect) return null;
-      var top = b.getBoundingClientRect().top, kids = l.children || [];
-      for (var i = 0; i < kids.length; i++) {
-        var x = kids[i], k = x.getAttribute ? x.getAttribute('data-k') : null, r = k && x.getBoundingClientRect ? x.getBoundingClientRect() : null;
-        if (r && r.bottom > top) return {k: k, off: r.top - top};
-      }
-      return null;
-    }
     function start(){
       if (S.on) return;
-      var b = api.body;
-      /* 제자리 — 굴린 값만으로는 앞 회차를 받거나 넓힌 뒤(`keepView` 가 끼운 높이만큼 옮긴다) 다른 줄이 된다. 보던 첫 줄을 열쇠로 남긴다 */
-      S.home = {top: b.scrollTop, end: b.scrollHeight - b.scrollTop - b.clientHeight <= 8, row: topRow()};
+      S.home = K.here();
       S.on = true;
-      /* 찾은 자리 칩과 한 번에 하나(결정 11) */
+      /* 찾은 자리 칩·찾기 오가기와 한 번에 하나(결정 11, #20301 판단 24) */
       var inf = window._inf;
       try { if (inf && inf.state && inf.state().chip && inf.hide) inf.hide(); } catch (x) { /* 칩 없는 화면 */ }
+      if (root.tkFind && root.tkFind.quiet) root.tkFind.quiet();
       if (api.composeHold) api.composeHold(true);
     }
     /* 끄기 — `home` 은 오가기 전 자리로(제자리로), `x` 는 지금 자리에서(× ·Esc), `auto` 는 남은 글이 없어 꺼질 때(초점 안 옮김) */
@@ -296,65 +398,17 @@
       S.on = false; S.cur = null; S.loading = null; S.home = null;
       point(null); warn(''); paint();
       if (api.composeHold) api.composeHold(false);
-      if (how === 'home' && h) {
-        var row = h.row && !h.end ? byKey(h.row.k) : null;
-        if (h.end && api.toEnd) api.toEnd();
-        else if (!(row && api.toLine && api.toLine(row, h.row.off))) api.body.scrollTop = h.top;
-      }
+      if (how === 'home') K.back(h);
       if (how !== 'auto') focus(phone() ? plus : q1(mined, '[data-act=mine-last]'));
     }
     /* 그 글로 간다 — 오가기를 켠다(목록 줄·마지막 내 글이 부른다) */
     function go(mid){
-      var it = find(mid);
-      if (!it) return;
+      var x = find(mid);
+      if (!x) return;
       start();
       S.cur = mid;
       warn('');
-      seek(it);
-    }
-    function seek(it){
-      S.loading = null;
-      if (it.pending) { point(null); paint(); return; }          /* 보내는 중 말풍선은 흐름 아래 제자리에 늘 보인다 */
-      var el = lineOf(it);
-      if (el) { arrive(el, it); return; }
-      if (it.n == null) { point(null); warn(T.noRound); paint(); return; }
-      S.loading = {mid: it.mid, sid8: it.sid8, n: it.n, stage: 0, steps: 0, after: S.frags};
-      point(null);
-      paint();
-      advance(true);
-    }
-    /* 흐름에서 못 찾은 글(12절 10) — 그 회차부터 받고(`from`), 이음매는 있는데 줄이 없으면 잘린 앞부분을 세 걸음까지 넓힌다. 다음
-       걸음은 새 조각이 온 뒤에만 딛는다(상태만 바뀐 `tk:state` 로는 안 딛는다). 줄이 생기면 어느 사건에서든 도착 */
-    function advance(now){
-      var L = S.loading;
-      if (!L) return;
-      var it = find(L.mid);
-      if (!it) { S.loading = null; reconcile(); return; }
-      var el = lineOf(it);
-      if (el) { S.loading = null; arrive(el, it); return; }
-      if (!now && S.frags <= L.after) return;
-      var seam = byKey('s:' + L.sid8);
-      if (!seam) {
-        if (L.stage < 1 && api.from) { L.stage = 1; L.after = S.frags; api.from('s:' + L.sid8); return; }
-        miss(null); return;
-      }
-      if (L.steps < WIDEN && api.earlier && api.earlier(L.sid8)) { L.steps++; L.stage = 2; L.after = S.frags; return; }
-      miss(seam);
-    }
-    function miss(seam){
-      S.loading = null;
-      point(null);
-      warn(T.tooLong);
-      if (seam && api.toLine) api.toLine(seam, LAND);
-      paint();
-    }
-    /* 도착 — 접힌 배치 세션 줄이면 먼저 편다. 흐름 위 끝에서 16px, 즉시 */
-    function arrive(el, it){
-      var f = el.getAttribute ? el.getAttribute('data-fold') : null;
-      if (f && api.unfold) api.unfold(f);
-      pointAt(el);
-      if (api.toLine) api.toLine(el, LAND);
-      paint();
+      K.seek(Object.assign({id: x.mid}, x));
     }
     function walk(dir){
       if (!S.on || S.loading) return;
@@ -362,7 +416,8 @@
       if (!mid) return;
       S.cur = mid;
       warn('');
-      seek(find(mid));
+      var x = find(mid);
+      K.seek(Object.assign({id: x.mid}, x));
     }
     /* 「마지막 내 글」(서랍 칸·넓은 창 단추) — 목록을 받고(처음이면) 마지막 내 글로. 받는 중·앞 회차 받는 중의 둘째 누름은 버린다 */
     function last(){
@@ -452,6 +507,7 @@
     }
     function openList(){
       if (L) { if (L.mode === 'panel' && host()) focus(q1(L.el, '[data-mlq]')); return; }
+      if (root.tkFind && root.tkFind.closePanel) root.tkFind.closePanel();     /* 찾기 판과 한 번에 하나(#20301 판단 44) */
       var sheet = phone() && sheetOk(), mine = {mode: sheet ? 'sheet' : 'panel', q: '', fail: false, html: '', el: null,
         opener: typeof document !== 'undefined' ? document.activeElement : null};
       var st = S.list ? '' : 'loading', cur = S.on ? S.cur : null, gs = groups(all());
@@ -502,7 +558,7 @@
       var fv = mineV();
       if ((S.on || S.keep) && S.list && fv && fv !== S.v && !S.busy) fetchList(function(ok){ if (ok) reconcile(); drawList(); });
       if (S.on && !S.loading && !find(S.cur)) reconcile();
-      else if (S.loading) advance(false);
+      else if (S.loading) K.advance(false);
       else paint();
       drawList();
     }
@@ -549,13 +605,28 @@
         drawList();
       });
       document.addEventListener('keydown', function(e){
-        if (e.key !== 'Escape' || !L || L.mode !== 'panel') return;
+        if (e.key !== 'Escape' || !L || L.mode !== 'panel' || e.defaultPrevented) return;   /* 앞 층이 받았으면 비킨다(이슈 #20292) */
         e.preventDefault(); e.stopPropagation();
         closeList();
       }, true);
     }
-    root.addEventListener('tk:frag', function(){ S.frags++; sync(); });
+    /* 주소 조각 도착(이슈 #20161) — 첫 그림(첫 `tk:frag`, 처음 자리를 잡은 뒤) 한 번과 `hashchange`. 내 글은 목록을 받아 `go`(오가기 줄·
+       맨 아래 따라가기 멈춤·앞 회차 받기·못 찾으면 그 경고), 결정 답은 흐름의 답 줄로 가서 줄 전체에 테를 두르고 없으면 경고 한 줄.
+       주소 조각은 지우지 않는다(뒤로 가기·새로 고침이 같은 자리) */
+    var landed = false;
+    function hashNow(){ try { return typeof location !== 'undefined' && location ? String(location.hash || '') : ''; } catch (x) { return ''; } }
+    function land(){
+      var h = hashTarget(hashNow());
+      if (!h) return;
+      if (h.kind === 'm') { fetchList(function(ok){ if (ok) go(h.mid); }); return; }
+      var el = byKey('h:dec_a:' + h.id);
+      if (!el) { warn(T.noAnswer); return; }
+      warn('');
+      arrive(el, null);
+    }
+    root.addEventListener('tk:frag', function(){ S.frags++; sync(); if (!landed) { landed = true; land(); } });
     root.addEventListener('tk:state', sync);
+    if (typeof window.addEventListener === 'function') window.addEventListener('hashchange', land);
     tiles();
   }
 

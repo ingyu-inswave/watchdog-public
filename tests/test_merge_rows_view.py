@@ -1,7 +1,7 @@
 """머지 큐 행·줄·절 그리기(이슈 #2413 판 1) — `merge_rows_view` 와 `web/mq.css`.
 
 그물의 축: ① 행 summary 안에 링크·단추·폼 0(판단 3·4), 앵커·열쇠·꼬리 머리 「큐 N · 저장소 · 」 ② 몸통 또는 빈 자리
-③ 상태 여섯 아이콘·색 클래스 ④ 줄 행의 칸 다섯과 꼬리 ⑤ 빈 절은 빠지고 줄 절은 j/k 밖 ⑥ `mq.css` 는 `.mq` 아래 토큰만.
+③ 상태 여섯 아이콘·색 클래스 ④ 줄 행의 칸 일곱과 꼬리 ⑤ 빈 절은 빠지고 줄 절은 j/k 밖 ⑥ `mq.css` 는 `.mq` 아래 토큰만.
 """
 import os
 import re
@@ -115,7 +115,11 @@ def test_icons_and_classes_are_the_six():
             "fail": ("warning", "k-fail"), "ok": ("check_circle", "k-ok"), "off": ("delete_outline", "k-off")}
     for kind, (ic, cls) in want.items():
         s = _summary(V.item_html(_item(1, kind, "w")))
-        assert f'<span class="mq-ic {cls}"><span class="msr" aria-hidden="true">{ic}</span></span>' in s, kind
+        spin = " spin" if kind == "run" else ""      # 도는 중만 돈다(이슈 #20252)
+        assert f'<span class="mq-ic {cls}"><span class="msr{spin}" aria-hidden="true">{ic}</span></span>' in s, kind
+    fix = _summary(V.item_html(_item(1, "fix", "w")))
+    assert '<span class="mq-ic k-run"><span class="msr spin" aria-hidden="true">progress_activity</span>' in fix, \
+        "수리 중 행은 수리 중 알약과 같은 도는 아이콘이다"
     lane = V.lane_html(_lane(kind="halt"))
     assert '<span class="mq-ic k-halt"><span class="msr" aria-hidden="true">pause_circle</span>' in lane
     post = V.lane_html(_lane(kind="post", word="머지 뒤 작업"))
@@ -136,9 +140,17 @@ def test_lane_html_cells_and_tail():
     assert ('<span class="mq-l2" title="#2351 jsTest 실패로 정지 · 수리 없음 — 눌러서 정지 해제 · push 대기 3">'
             in s)
     cells = re.search(r'<span class="mq-cells">(.*?)</span><span class="mq-tm', s, re.S).group(1)
-    assert cells.count('class="mq-c') == 5
+    assert cells.count('class="mq-c') == 7
     assert "정지 — #2351 jsTest 실패" in cells and ">2<" in cells and "보통 12분 48초" in cells
     assert ">—<" in cells and "push 대기 3" in cells
+    # 오늘 머지(오른쪽 수)·오늘 정지(보통 글자 — 빨강은 「지금」 칸 몫) 칸이 내보내기 뒤에 선다(이슈 #20179 판 3)
+    lane = _lane(cells=dict(_lane()["cells"], today_merged="3", today_halts="2번 · 39분"))
+    c2 = re.search(r'<span class="mq-cells">(.*?)</span><span class="mq-tm', V.lane_html(lane), re.S).group(1)
+    assert c2.endswith('<span class="mq-c r num" title="3"><span class="tx">3</span></span>'
+                       '<span class="mq-c num" title="2번 · 39분"><span class="tx">2번 · 39분</span></span>')
+    assert c2.index("push 대기 3") < c2.index(">3<")
+    assert cells.endswith('<span class="mq-c r num" title="—"><span class="tx">—</span></span>'
+                          '<span class="mq-c num" title="—"><span class="tx">—</span></span>')
     assert '<span class="mq-tm num">차례 2</span>' in s
     assert '<span class="w">EdgeSquare</span>' in s and '<span class="w">정지</span>' in s
     assert 'aria-label="EdgeSquare 줄 정지"' in s
@@ -164,6 +176,11 @@ def test_sections_drop_when_empty_and_lanes_are_not_walkable():
     assert 'data-sec="lanes"' in lanes and 'id="lane-edge"' in lanes and 'id="lane-claude"' in lanes
     assert 'data-mpbody="1"><b>C</b>' in lanes
     assert 'class="mq-lanehead" aria-hidden="true"' in lanes
+    assert V.CELL_HEAD == ("줄", "지금", "차례", "머지 게이트", "배치 게이트", "내보내기", "오늘 머지", "오늘 정지")
+    head = re.search(r'<div class="mq-lanehead" aria-hidden="true">(.*?)</div>', lanes).group(1)
+    assert head == ('<span>줄</span><span>지금</span><span class="r">차례</span><span>머지 게이트</span>'
+                    '<span>배치 게이트</span><span>내보내기</span><span class="r">오늘 머지</span>'
+                    '<span title="오늘 서 있었던 횟수와 시간 — 지금 상태는 「지금」 칸">오늘 정지</span>')
 
 
 def test_stale_and_fold():
@@ -195,6 +212,51 @@ def _rules(css):
     return out
 
 
+def test_lane_grid_has_a_track_per_head_and_fits_the_narrowest_desktop():
+    """줄 표 grid 는 머리 칸마다 한 열이고, 열 바닥 합이 컨테이너 바닥 860(줄 절 테두리 둘 빼고 858) 안이다 — 넘치면
+    좁은 데스크톱에서 끝 칸이 `.mq-sec` 의 overflow 로 잘린다(이슈 #20179 판 3 — 6열 → 8열)."""
+    decl = next(d for s, d in _rules(CSS) if ".mq .mq-lanehead" in s and "grid-template-columns" in d)
+    cols = re.search(r"grid-template-columns:([^;]+)", decl).group(1).strip()
+    tracks = re.findall(r"minmax\([^)]*\)|\S+", cols)
+    assert len(tracks) == len(V.CELL_HEAD), tracks
+    floor = sum(int(re.match(r"(?:minmax\()?(\d+)px", t).group(1)) if re.match(r"(?:minmax\()?\d+px", t) else 0
+                for t in tracks)
+    assert floor <= 858, floor
+
+
+def _lane_widths(width):
+    """줄 표 grid 를 `width`(px) 에 풀었을 때 열 폭 — 고정 `Npx` 와 `minmax(Npx,Kfr)` 만 안다(그 밖 꼴이면 시험이 진다).
+    fr 풀기는 CSS Grid 의 「fr 크기 찾기」 그대로다 — 바닥이 제 몫보다 큰 열은 바닥에 묶고 남는 폭을 다시 나눈다."""
+    decl = next(d for s, d in _rules(CSS) if ".mq .mq-lanehead" in s and "grid-template-columns" in d)
+    cols = re.search(r"grid-template-columns:([^;]+)", decl).group(1).strip()
+    spec = []
+    for t in re.findall(r"minmax\([^)]*\)|\S+", cols):
+        m = re.fullmatch(r"(\d+)px", t) or re.fullmatch(r"minmax\((\d+)px,\s*(\d*\.?\d+)fr\)", t)
+        assert m, t
+        spec.append((int(m.group(1)), float(m.group(2)) if m.lastindex == 2 else 0.0))
+    size = [b if k == 0 else None for b, k in spec]
+    while True:
+        flex = [i for i, s in enumerate(size) if s is None]
+        left = width - sum(s for s in size if s is not None)
+        fr = left / sum(spec[i][1] for i in flex) if flex else 0
+        tight = [i for i in flex if spec[i][0] > fr * spec[i][1]]
+        if not tight:
+            return [s if s is not None else fr * spec[i][1] for i, s in enumerate(size)]
+        for i in tight:
+            size[i] = spec[i][0]
+
+
+def test_lane_grid_keeps_out_cell_wide_at_1280():
+    """1280 뷰포트의 `.mq` 984(테두리 빼고 982)에서 내보내기 칸이 「push 대기 세는 중 · 배포 최신」(글 약 185 + 여백 24)을,
+    배치 게이트 칸이 「17:20부터 도는 중」(여백 포함 약 139)을 싣는다 — 새 오늘 칸 둘이 옛 칸을 좁히지 않게(이슈 #20179
+    판 3 리뷰·1280 캡처, 시안 판단 30). 860 에서도 넘치지 않는다."""
+    w = dict(zip(V.CELL_HEAD, _lane_widths(982)))
+    assert w["내보내기"] >= 208.5, w           # 358 × 1.4/2.4 = 208.8
+    assert w["머지 게이트"] >= 148, w           # 358 × 1/2.4 = 149.2
+    assert w["배치 게이트"] >= 148, w
+    assert sum(_lane_widths(858)) <= 858 + 0.5
+
+
 def test_mq_css_tokens_only():
     code = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)       # 주석의 이슈 번호(#2413)는 색이 아니다
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", code)
@@ -209,6 +271,7 @@ def test_mq_css_tokens_only():
             # @container/@media 머리는 _rules 가 지운다 — 남는 것은 선택자뿐
             assert part.startswith(".mq"), (sel, part)
         for size in re.findall(r"font-size:\s*([^;]+)", decl):
+            size = re.sub(r"^calc\((\d+px) \* var\(--uz, 1\)\)$", r"\1", size.strip())   # 글자 크기 곱 토큰(이슈 #20317 판 2)
             ok = (size.strip() in ("14px", "12px") or (".msr" in sel and size.strip() == "20px")
                   or (".mq-sh-t" in sel and size.strip() == "16px"))     # 시트·판 제목만 16(§3)
             assert ok, (sel, size)
@@ -221,7 +284,7 @@ def test_mq_css_tokens_only():
     assert ".mq .mq-item:target{" in CSS
     assert ".mq .mq-live:not(.is-stale) .mq-stale{display:none}" in CSS
     assert "@container (min-width:860px)" in CSS and "@media (prefers-reduced-motion:reduce)" in CSS
-    assert ".mq{container-type:inline-size;font-size:14px;line-height:1.5" in CSS
+    assert ".mq{container-type:inline-size;font-size:calc(14px * var(--uz, 1));line-height:1.5" in CSS
     # 셸 이름을 새로 정의하지 않는다
     for shell in (".row", ".drow", ".sec", ".panel", ".sheet", ".btn"):
         assert not re.search(r"\.mq\s+\%s[\s{,:.]" % re.escape(shell), CSS), shell

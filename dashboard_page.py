@@ -417,7 +417,7 @@ def _skeleton(now):
     for key, rows in _SKEL:
         row_html = "".join(
             f'<div class="db-r db-load" aria-busy="true"><span class="rp-ic">'
-            f'<span class="db-v-load db-spin">{ui.icon(dash_model.LOADING_ICON)}</span></span>'
+            f'<span class="db-v-load db-spin">{ui.icon(dash_model.LOADING_ICON, spin=False)}</span></span>'
             f'<span class="db-nm"><b>{ui.esc(n)}</b></span><span class="db-vl"><span class="db-skel"></span></span>'
             f'<span class="db-mt">읽는 중</span><span class="db-sw db-v-load">읽는 중</span></div>'
             for n in (rows or mach)[:3])

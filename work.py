@@ -24,14 +24,17 @@ LOCAL_EXECUTOR = "local"
 # 일 종류는 닫힌 목록이다(하위 설계 2 의 3.1). 목록 밖은 `refused`.
 KINDS = (
     "launch", "resume", "stop", "chat", "code_mail", "diff", "command", "session",
-    "oneshot", "repo_probe", "merge_local", "plugin_job", "chat_after", "secretary_renew",
+    "oneshot", "repo_probe", "merge_local", "plugin_job", "chat_after", "secretary_renew", "temp_give",
+    "chat_sched", "force_relay",
 )
 
 # 0 대화·멈춤 · 1 발사·재개·머지 · 2 유지관리. `chat_after` 는 세션 대화의 끝난 뒤 보내기(이슈 #2395, `sessionchat.run_after`),
-# `secretary_renew` 는 일하는 비서의 새벽 교체(이슈 #20111, `secretary.run_renew`).
+# `secretary_renew` 는 일하는 조수의 새벽 교체(이슈 #20111, `secretary.run_renew`), `temp_give` 는 조수 대화에서 준 글을 임시
+# 조수로 넘기기(이슈 #20111 판 3, `tempsec.run_give` — 콘솔이 다시 떠도 남는 몫, 보통은 보낼 때 띄운 스레드가 먼저 집는다). `chat_sched` 는 예약 발송(이슈 #20289, `chatsched.run_sched`)이다.
+# `force_relay` 는 새 세션으로 넘어가기(이슈 #20300, `forcerelay.run_job`) — 누를 때 띄운 스레드가 `run` 으로 도는 장부 행일 뿐이다.
 PRIORITY = {k: 2 for k in KINDS}
-PRIORITY.update({"chat": 0, "stop": 0, "code_mail": 0, "chat_after": 0, "secretary_renew": 0,
-                 "launch": 1, "resume": 1, "session": 1, "merge_local": 1})
+PRIORITY.update({"chat": 0, "stop": 0, "code_mail": 0, "chat_after": 0, "secretary_renew": 0, "temp_give": 0,
+                 "chat_sched": 0, "force_relay": 0, "launch": 1, "resume": 1, "session": 1, "merge_local": 1})
 
 # 처리기가 「아직 아니다」(`held`)를 낸 일을 다시 내주기까지(이슈 #1163·#2117).
 HELD_RETRY_SEC = 300
@@ -591,17 +594,18 @@ def _settle_cancelled(conn, work_id, state, result):
 def _requeue_stale_stops(conn, now):
     """내장 실행기의 늦춘 멈춤 가운데 이 고리가 집은 채(`leased`·`started`) 임대가 지난 것을 `queued` 로 되돌린다 — 처리
     도중 콘솔이 재기동되면 그 일을 끝낼 쪽이 없어 그 세션의 정리 예약이 조용히 사라진다(머지 전 리뷰 Minor). 이 고리는
-    콘솔 프로세스의 스레드 하나라, 임대가 지난 행은 도는 처리기가 없는 행이다. `stop`·`chat_after`·`secretary_renew` 만 — 끝난 세션을 다시
-    멈추는 것은 해가 없고, 새벽 교체(`secretary_renew`)는 돌 때마다 산 비서를
+    콘솔 프로세스의 스레드 하나라, 임대가 지난 행은 도는 처리기가 없는 행이다. `stop`·`chat_after`·`chat_sched`·`secretary_renew`·`temp_give` 만 — 끝난 세션을 다시
+    멈추는 것은 해가 없고, 새벽 교체(`secretary_renew`)는 돌 때마다 산 조수를
     다시 보고 글이 두 번 가도 교체는 한 번이며, 끝난 뒤 보내기(이슈 #2395)는 글 행의 `after → sent` 한 문장이 한 번만 넘기게 한다(at-most-once 를
-    풀어도 되는 종류). 안 돌리면 그 글이 영영 「관제소가 들고 있다」로 남는다. `run` 의 장부 행(`not_before` 없음)은 건드리지 않는다."""
+    풀어도 되는 종류). 예약 발송(이슈 #20289)도 글 행의 `sched → sent` 한 문장이 한 번만 보낸다. 임시 조수 넘기기(`temp_give`)는 잠금 안에서 행이 아직 `temp` 일 때만 띄운다. 안 돌리면 그 글이 영영 「관제소가
+    들고 있다」로 남는다. `run` 의 장부 행(`not_before` 없음)은 건드리지 않는다."""
     cur = conn.execute(
-        "UPDATE work SET state='queued', lease_until=NULL, updated=? WHERE executor_id=? AND kind IN ('stop','chat_after','secretary_renew')"
+        "UPDATE work SET state='queued', lease_until=NULL, updated=? WHERE executor_id=? AND kind IN ('stop','chat_after','chat_sched','secretary_renew','temp_give')"
         " AND state IN ('leased','started') AND COALESCE(not_before,'')<>'' AND lease_until<?",
         (now, LOCAL_EXECUTOR, now))
     conn.commit()
     if cur.rowcount:
-        print(f"[work] 임대가 지난 늦춘 멈춤·끝난 뒤 보내기·새벽 교체 {cur.rowcount}건을 다시 넣었다(콘솔 재기동)", file=sys.stderr,
+        print(f"[work] 임대가 지난 늦춘 멈춤·끝난 뒤 보내기·예약 발송·새벽 교체·임시 조수 넘기기 {cur.rowcount}건을 다시 넣었다(콘솔 재기동)", file=sys.stderr,
               flush=True)
 
 

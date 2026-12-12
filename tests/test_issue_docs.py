@@ -388,8 +388,8 @@ def test_round_uses_timeline_normalization_for_utc_times(monkeypatch):
     ("waiting", "/merge#mq5", "승인 대기", "schedule"),
     ("running", "/merge#mq5", "진행 중", "progress_activity"),
     ("failed", "/merge#mq5", "실패", "warning"),
-    ("merged", "/merge?all=1#mq5", "머지됨", "check_circle"),
-    ("canceled", "/merge?all=1#mq5", "취소", "close"),
+    ("merged", "/merge?all=1&at=5#mq5", "머지됨", "check_circle"),
+    ("canceled", "/merge?all=1&at=5#mq5", "취소", "close"),
 ])
 def test_merge_queue_entrance_links_by_state(state, href, word, ic):
     reqs = [{"id": 3, "repo": "edge", "state": "failed"}, {"id": 5, "repo": "edge", "state": state}]

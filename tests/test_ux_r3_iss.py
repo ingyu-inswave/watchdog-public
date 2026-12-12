@@ -146,45 +146,6 @@ def test_g2_1_confirm_fires_only_for_drop():
     assert len(got["asked"]) == 1 and "미응답 결정 1건" in got["asked"][0]
 
 
-# ── G2-12 가로 폰에서 빠른등록 자동 펼침 ─────────────────────────────────
-
-_MQ_FAKE = r"""
-function mq(w,h,p){return function(q){
-  var ok=q.split(/\s+and\s+/).every(function(a){
-    var m=/^\((min-width|min-height|max-width|max-height|pointer):\s*([a-z0-9]+?)(px)?\)$/.exec(a.trim());
-    if(!m)throw new Error('모르는 질의 '+a);
-    var v=m[2];
-    if(m[1]==='min-width')return w>=+v;if(m[1]==='max-width')return w<=+v;
-    if(m[1]==='min-height')return h>=+v;if(m[1]==='max-height')return h<=+v;
-    return p===v;});
-  return {matches:ok};}}
-function run(src,w,h,p){
-  var d={tagName:'DETAILS',open:false};
-  var document={currentScript:{previousElementSibling:d}};
-  var matchMedia=mq(w,h,p);
-  eval(src);
-  return d.open;}
-"""
-
-
-def test_g2_12_quick_add_auto_opens_only_where_it_leaves_room():
-    """가로 폰(844×390, 손가락)은 폭만 보면 데스크톱이라 폼이 펼쳐져 목록이
-    0행이었다. 폭 701+ 에 더해 (높이 600+ 또는 마우스)여야 연다."""
-    page = issues.quick_form("TOK", "/issues", fold=True)
-    src = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
-    cases = {"land": (844, 390, "coarse"), "desk": (1280, 800, "fine"),
-             "tablet": (1024, 768, "coarse"), "phone": (390, 844, "coarse"),
-             "shortdesk": (1280, 500, "fine")}
-    got = _node(_MQ_FAKE + "var src=" + json.dumps(src) + ";var r={};"
-                + "".join(f"r[{json.dumps(k)}]=run(src,{w},{h},'{p}');"
-                          for k, (w, h, p) in cases.items())
-                + "console.log(JSON.stringify(r))")
-    assert got == {"land": False, "desk": True, "tablet": True,
-                   "phone": False, "shortdesk": True}
-
-
-# ── G2-18 상세 머리 제목 줄바꿈 ──────────────────────────────────────────
-
 def test_g2_18_detail_head_title_carries_wrap_class():
     conn = tracker.connect()
     iid = tracker.create(conn, "아주 긴 제목 " * 6, size="M")
@@ -478,6 +439,11 @@ def _merge_help_card():
     return html[html.rindex('<div class="card">', 0, i):html.index("</div>", i)]
 
 
+def _settings_href():
+    """도움말의 정본 링크 — 기본 저장소의 머지 큐 설정 카드(이슈 #20168, 배치 화면 목록에서는 빠졌다)."""
+    return f'href="/settings#merge-{merge_queue.PUSH_REPO}"'
+
+
 def _push_job_key():
     """기본 저장소 행이 선언한 push 잡 키 — 핵심 테스트가 플러그인 잡 이름을 적지 않는다(판 D)."""
     return merge_queue.push_spec(merge_queue.PUSH_REPO)["job"]
@@ -497,7 +463,7 @@ def _edge_push_job(*scheds, on=True):
 def test_g3_5_merge_help_has_no_hardcoded_batch_clock():
     card = _merge_help_card()
     assert clocks_in(card) == [], clocks_in(card)
-    assert 'href="/batch"' in card
+    assert _settings_href() in card
 
 
 def test_g3_5_merge_help_says_live_schedule():
@@ -505,7 +471,7 @@ def test_g3_5_merge_help_says_live_schedule():
     _edge_push_job(("0,1,2,3,4", "07:30"), ("0,1,2,3,4", "12:00"))
     card = _merge_help_card()
     assert sorted(clocks_in(card)) == ["07:30", "12:00"], clocks_in(card)
-    assert 'href="/batch"' in card
+    assert _settings_href() in card
 
 
 def test_g3_5_merge_help_hides_clock_of_disabled_job():
@@ -513,7 +479,7 @@ def test_g3_5_merge_help_hides_clock_of_disabled_job():
     _edge_push_job(("0,1,2,3,4", "07:30"), on=False)
     card = _merge_help_card()
     assert clocks_in(card) == [], clocks_in(card)
-    assert 'href="/batch"' in card
+    assert _settings_href() in card
 
 
 @pytest.mark.parametrize("job", ["off", "none"])
@@ -524,7 +490,7 @@ def test_g3_5_merge_help_says_auto_push_is_off(job):
         _edge_push_job(("0,1,2,3,4", "07:30"), on=False)
     card = _merge_help_card()
     assert "제 스케줄대로" not in card
-    assert "자동 push 는 지금 안 돈다" in card and 'href="/batch"' in card
+    assert "자동 push 는 지금 안 돈다" in card and _settings_href() in card
 
 
 def test_g3_5_merge_help_says_unknown_when_the_schedule_cannot_be_read(monkeypatch):
@@ -537,7 +503,7 @@ def test_g3_5_merge_help_says_unknown_when_the_schedule_cannot_be_read(monkeypat
     assert batch.catalog_sched_text(_push_job_key()) is None
     card = _merge_help_card()
     assert "제 스케줄대로" not in card and "안 돈다" not in card
-    assert "스케줄을 지금 못 읽었다" in card and 'href="/batch"' in card
+    assert "스케줄을 지금 못 읽었다" in card and _settings_href() in card
 
 
 # ── G3-7 프로젝트 상세 담당자·일정 삭제 ──────────────────────────────────
@@ -683,30 +649,6 @@ def test_g3_25_milestone_form_has_labelled_date_fields():
     assert re.search(r'<input type="date" id="ms-start" name="start">', form)
     assert re.search(r'<input type="date" id="ms-due" name="due" required>', form)
     assert "위는 시작일" not in html
-
-
-def test_g3_29_project_list_summary_is_the_first_paragraph():
-    brief = ("## 2026-09-16\n"
-             "현재 상태: #619 구현 판이 닫혔다(2026-09-16). 계획서 단계 1~8 이 "
-             "전부 머지되고\n**판 2** 가 시작됐다.\n\n다음 문단은 요약이 아니다")
-    conn = tracker.connect()
-    pid = tracker.project_create(conn, "hub", "관제소 허브")
-    tracker.brief_set(conn, pid, brief)
-    conn.close()
-    html = projects.render_projects_page("tok")
-    m = re.search(r'<div class="row-detail brief" title="([^"]*)">([^<]*)</div>',
-                  html)
-    assert m.group(2).endswith("전부 머지되고 판 2 가 시작됐다."), m.group(2)
-    assert "다음 문단" not in m.group(2) and "**" not in m.group(2)
-    # 발사 프롬프트 쪽(issues.py 의 브리프 첫 줄)은 첫 물리 줄 그대로다
-    assert projects._first_line(brief).endswith("전부 머지되고")
-
-
-def test_g3_29_bold_that_crosses_a_line_break_is_stripped_too():
-    # 줄마다 평문화하면 여는 ** 와 닫는 ** 가 다른 줄이라 둘 다 남는다.
-    brief = "관제소는 이제 **어느 경로로\n만들어졌는지** 를 적는다.\n- `코드` 와 [링크](x) 도"
-    assert projects._first_para(brief) == \
-        "관제소는 이제 어느 경로로 만들어졌는지 를 적는다. 코드 와 링크 도"
 
 
 # ── G3-20 /merge 종결 카드의 초록 ────────────────────────────────────────

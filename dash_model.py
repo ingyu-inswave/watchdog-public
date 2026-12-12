@@ -450,8 +450,8 @@ def _merge(data, M, repo_label):
     return sec
 
 
-_SESS_WORD = {"working": "일하는 중", "busy": "일하는 중", "blocked": "답 기다림", "failed": "실패로 멈춤", "done": "끝남(세지 않음)"}
-_SESS_ORDER = {"blocked": 0, "failed": 1, "working": 2, "busy": 2, "done": 3}
+_SESS_WORD = {"working": "일하는 중", "busy": "일하는 중", "blocked": "답 기다림", "machine": "머지·push 기다림", "failed": "실패로 멈춤", "done": "끝남(세지 않음)"}
+_SESS_ORDER = {"blocked": 0, "failed": 1, "working": 2, "busy": 2, "machine": 3, "done": 4}
 
 
 def _snow(now, agents, age_s):
@@ -468,20 +468,21 @@ def _snow(now, agents, age_s):
         tail = " · ".join(x for x in (f"답 기다림 {c['blocked']}" if c["blocked"] else "",
                                       f"실패로 멈춤 {c['failed']}" if c["failed"] else "") if x)
     cx = (f"일하는 중 {c['working']} · 답 기다림 {c['blocked']}" + (f" · 실패로 멈춤 {c['failed']}" if c["failed"] else "")
+          + (f" · 머지·push 기다림 {c['machine']}" if c["machine"] else "")
           + (f" · 알 수 없음 {c['unknown']}" if c["unknown"] else "") + (f" · 세션 상태 {at}" if at else "")) if agents else ""
     items = []
-    for k, v in sorted(states.items(), key=lambda kv: _SESS_ORDER.get(kv[1], 4)):
+    for k, v in sorted(states.items(), key=lambda kv: _SESS_ORDER.get(kv[1], 5)):
         iss = issues.get(k)
         items.append({"b": f"#{iss['issue_id']} {iss['title']}" if iss else k,
                       "t": _SESS_WORD.get(v) or f"알 수 없음({v or '빈 값'})",
                       "href": f"/issues/{iss['issue_id']}/talk" if iss else "/sessions"})
     fresh_min, tick_min = retract.AGENTS_FRESH_S // 60, retract.AGENTS_FRESH_S // 2 // 60
-    row = _row("snow", "지금 도는 세션", st, f"{c['working'] + c['blocked']}개" if agents else "—", cx=cx, tail=tail, hero=True,
+    row = _row("snow", "지금 도는 세션", st, f"{c['working'] + c['blocked'] + c['machine']}개" if agents else "—", cx=cx, tail=tail, hero=True,
                sheet=_sheet("지금 도는 세션", head_of(st, None) + (f" · 세션 상태 {at}" if at else ""),
                             "지금 몇 개가 일하고 몇 개가 내 답을 기다리나", "답 기다림이 있으면 그 대화로 가서 답한다",
                             (f"세션 상태({at} 에 분류, " if at else "세션 상태(지금은 읽지 못했다, ")
                             + f"{tick_min}분마다 새로 쓴다). 지금 값 하나라 띠를 그리지 않는다",
-                            ("지금 화면 열기", "/"),
+                            ("이슈 열기", "/issues"),
                             rule=(f"답을 기다리거나 실패로 멈춘 세션이 하나라도 있으면 주의. 세션 상태가 {fresh_min}분 넘게 새로 "
                                   "쓰이지 않았으면 확인 못 함"),
                             list_html=_list("세션 — 누르면 그 이슈의 대화", items)))
@@ -493,8 +494,8 @@ _SESS_COUNTS = (("launched", "띄움", "회", "회차를 몇 번 띄웠나(손�
                  "리포트보다 훨씬 많으면 회차가 헛돈다 — 리포트 행과 견준다", "세션 기록 — 띄움", ("대화 목록 열기", "/issues")),
                 ("reports", "리포트", "건", "세션이 결과 리포트를 몇 건 냈나 — 세션이 일을 끝내는 속도",
                  "평소 범위 아래면 세션이 막혔거나 한도에 걸렸는지 본다", "세션 기록 — 리포트", ("이슈 열기", "/issues")),
-                ("closed", "닫힌 이슈", "건", "이슈가 몇 건 닫혔나", "리포트는 많은데 닫힘이 적으면 내 확인이 쌓였다 — 지금 화면",
-                 "세션 기록 — 닫힘", ("지금 열기", "/")))
+                ("closed", "닫힌 이슈", "건", "이슈가 몇 건 닫혔나", "리포트는 많은데 닫힘이 적으면 내 확인이 쌓였다 — 이슈 화면",
+                 "세션 기록 — 닫힘", ("이슈 열기", "/issues")))
 
 
 def _sess_rows(M):
@@ -548,13 +549,14 @@ def _batch(data, M):
     tail = f"{top['name']} {top['n']}번" if top else ""
     cx = (f"{top['name']} {top['n']}번 · 마지막 {_hm(top['last_at'])}" + (f" 외 {len(rep) - 1}" if len(rep) > 1 else "")
           if top else f"24시간에 {REPEAT_MIN}번 이상 실패한 작업 없음")
-    items = [{"b": j["name"], "t": f"{j['n']}번 · 마지막 {_rel(j['last_at'])}", "href": "/batch"} for j in rows24]
+    # 갈 곳은 잡마다 — 설정 화면 머지 큐 카드로 옮긴 저장소 작업은 그 카드다(이슈 #20168, `dash_collect._with_home`)
+    items = [{"b": j["name"], "t": f"{j['n']}번 · 마지막 {_rel(j['last_at'])}", "href": j.get("href") or "/batch"} for j in rows24]
     sec["rows"].append(_row("brep", "되풀이 실패", st, f"작업 {len(rep)}개" if rep else "없음", cx=cx, tail=tail, sheet=_sheet(
-        "되풀이 실패", head_of(st, None), "한 작업이 계속 떨어지나", "그 작업의 마지막 출력을 배치 화면에서 연다",
+        "되풀이 실패", head_of(st, None), "한 작업이 계속 떨어지나", "그 작업의 마지막 출력을 연다(저장소 작업은 설정 화면 머지 큐 카드, 그 밖은 배치 화면)",
         "배치 실행 기록", ("배치 열기", "/batch"),
         rule=f"같은 배치 작업이 24시간에 {REPEAT_MIN}번 이상 실패하면 주의. 작업이 여럿이면 행은 하나이고 수만 늘어난다",
         empty="" if rep else f"지난 24시간에 {REPEAT_MIN}번 이상 실패한 작업이 없다.",
-        list_html=_list("지난 24시간 실패한 작업 — 누르면 배치 화면", items))))
+        list_html=_list("지난 24시간 실패한 작업 — 누르면 그 작업을 보는 화면", items))))
     if _quiet(data, "batch", run0):
         sec["rows"].insert(0, _mrow("brun", "배치 실행", M["brun"], "번", hero=True, read="배치가 하루에 몇 번 돌았나",
                                     act="0 이면 배치 화면에서 스케줄이 꺼졌는지, 실행기가 멈췄는지 본다", src="배치 실행 기록",

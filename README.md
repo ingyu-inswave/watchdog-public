@@ -60,7 +60,7 @@ cd ~/git/watchdog-public && bin/install --team-url <팀 운영자가 알려 주�
 2. `~/.watchdog` 디렉터리(권한 700)
 3. 토큰 파일. 없을 때만 만들고 값은 어디에도 찍지 않는다
 4. 사이트 설정 `~/.watchdog/site.toml` 초안과 웹훅 파일 `~/.watchdog/discord-webhook`. 팀 서버 주소를 받았으면 초안에
-   `[team] url` 도 적는다. 이미 있는 사이트 설정은 덮지 않고, `[team] url` 이 없으면 넣을 두 줄을 찍어 준다
+   `[team] url` 도 적는다. 이미 있는 사이트 설정은 덮지 않는다. 다만 `[team]` 절이 아예 없으면 받은 주소로 끝에 두 줄을 덧붙인다(개인으로 깔았다가 나중에 팀 서버에 붙는 길)
    - 4-1 팀 서버. 주소는 `https://` 로 시작해야 한다(이 머신 안의 시험 서버만 `http://127.0.0.1`, `localhost`)
    - 4-2 연결 토큰 `~/.watchdog/team-token`. `--team-token-file` 을 주면 그 첫 줄로 둔다(이미 있어도 바꾼다 — 토큰을 새로 받은 날). 주지 않으면 없을 때만 화면에 안 보이는 입력으로 받는다. 값은 찍지 않는다
    - 4-3 개인 번호대. 이 관제소가 새로 만드는 이슈 번호를 20001 부터로 올린다. 그 아래는 팀 이슈의 번호다.
@@ -182,7 +182,7 @@ Discord 채널에 「시험 알림」이 한 번 더 오면 정상이다. `--dry
 
 ### 팀 규칙 한 겹
 
-세션 쪽 플러그인 `watchdog` 의 훅이 새 세션, `/clear`, 압축 뒤, subagent 에 `claude-plugin/rules/team-rules.md` 를 싣는다.
+세션 쪽 플러그인 `watchdog` 의 훅이 새 세션, `/clear`, 압축 뒤에 `claude-plugin/rules/team-rules.md` 를 싣고, subagent 에는 짧은 판 `claude-plugin/rules/team-rules-subagent.md` 를 싣는다.
 팀이 함께 지키는 규칙 한 겹이다. 개인 `~/.claude` 설정(CLAUDE.md, 훅 등)은 그대로 함께 실린다.
 끄려면 환경변수 `WATCHDOG_TEAM_RULES=off` 를 준다.
 
@@ -231,7 +231,7 @@ bin/install [--yes] [--webhook-file <경로>] [--name <이름>] [--email <메일
 | `--team-url <주소>` | 팀 서버 주소. `https://` 로 시작한다(루프백만 `http://`). 없으면 묻는다(`--yes` 면 묻지 않고 개인으로) |
 | `--team-token-file <경로>` | 연결 토큰을 이 파일의 첫 줄에서 읽는다 — 이미 있는 `~/.watchdog/team-token` 도 바꾼다 |
 | `--no-team` | 팀 서버 단계를 건너뛴다. 개인으로만 쓴다 |
-| `--no-systemd` | 유닛 설치와 관제소 기동을 건너뛴다. 시험 알림은 그대로 보낸다. systemd 사용자 인스턴스가 없는 자리(컨테이너, systemd 를 끈 WSL)에서는 세션과 머지 일꾼을 콘솔이 직접 떼어 띄운다. 타이머가 없으니 보류하거나 미룬 머지는 다음 머지 등록이나 승인 때 다시 돈다 |
+| `--no-systemd` | 유닛 설치와 관제소 기동을 건너뛴다. 시험 알림은 그대로 보낸다. systemd 사용자 인스턴스가 없는 자리(컨테이너, systemd 를 끈 WSL)에서는 세션과 머지 일꾼을 콘솔이 직접 떼어 띄우고, 타이머 유닛의 주기 일(배치·감시 점검·머지 재시도·대화 색인·백업)도 콘솔이 떠 있는 동안 같은 일정으로 돌린다(`python3 timerless.py plan` 으로 확인). 콘솔이 꺼진 동안 놓친 회차는 따라잡지 않는다 |
 | `--no-claude-plugin` | claude 가 없어도 멈추지 않는다. 세션 쪽 플러그인은 복사만 하고 등록하지 않는다 |
 | `--dry-run` | 아무 데도 쓰지 않고 할 일만 찍는다. 시험 알림도 보내지 않는다 |
 

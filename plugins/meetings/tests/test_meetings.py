@@ -99,8 +99,10 @@ def test_launch_builds_prompt_and_dispatches(monkeypatch, tmp_path):
     _use_tmp(monkeypatch, tmp_path)
     (tmp_path / "repo").mkdir()
     conn = tracker.connect()
-    cwd = launch_from_registry(monkeypatch, conn, tmp_path / "repo")   # 발사 자리는 등록 저장소(이슈 #1155)
+    launch_from_registry(monkeypatch, conn, tmp_path / "repo")   # 등록 저장소가 있어도 그리로 가지 않는다
     conn.close()
+    import config
+    cwd = config.NEUTRAL_DIR                  # 저장소 없는 세션 — 중립 작업 폴더(이슈 #20179)
     mid = meetings.create_meeting("녹취", "주간 스크럼", "file")
     calls = []
     def mock_run_claude(prompt, seq, cwd="~", model=None, once=False):
@@ -122,18 +124,20 @@ def test_launch_builds_prompt_and_dispatches(monkeypatch, tmp_path):
                                     url=meetings.OPS_SVC_BASE + f"/meetings/{mid}") in p
 
 
-def test_launch_refused_without_registered_repo(monkeypatch, tmp_path):
-    """등록 저장소를 못 풀면 띄우지 않고 그 사유를 `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155)."""
+def test_launch_refused_without_neutral_folder_trust(monkeypatch, tmp_path):
+    """저장소 없는 세션이라 중립 작업 폴더에서 뜬다(이슈 #20179) — 거기서 못 띄우면 띄우지 않고 그 사유를 `run_claude` 실패
+    튜플 꼴로 돌려준다(이슈 #1155)."""
     import helpers
     import repos
     monkeypatch.setattr(repos, "launch_cwd", helpers._REAL_LAUNCH_CWD)   # 등록 0 인 임시 DB 를 그대로 본다
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json=None: False)
     _use_tmp(monkeypatch, tmp_path)
     mid = meetings.create_meeting("녹취", "주간 스크럼", "file")
     calls = []
     monkeypatch.setattr(meetings.dispatch, "run_claude", lambda *a, **kw: calls.append(1) or ("s", 0, ""))
     name, rc, out = meetings.launch(mid)
     assert (name, rc, calls) == ("", 1, [])
-    assert out.startswith("등록된 저장소가 없다") and "watchdog repo add" in out
+    assert out.startswith("중립 작업 폴더의 폴더 신뢰가 없다")
     assert meetings.load_meta(mid)["run"]["rc"] == 1     # 실패도 발사 결과로 남는다(이슈 #801)
 
 
@@ -609,7 +613,9 @@ def test_terms_card_lists_uncertain_marks(monkeypatch, tmp_path):
 
 
 def test_prompt_references_glossary():
-    assert "stt-glossary.tsv" in meetings.PROMPT
+    # 용어집 자리는 상태 뿌리에서 채운다(이슈 #20204) — 틀에는 자리표시, 채운 글에는 그 벌의 경로.
+    assert "{glossary}" in meetings.PROMPT
+    assert meetings.GLOSSARY.endswith("stt-glossary.tsv")
 
 
 def test_prompt_tells_the_session_to_keep_no():

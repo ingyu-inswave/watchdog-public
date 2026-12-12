@@ -1,0 +1,146 @@
+"""게이트 로그에서 진 시험 이름을 읽고, 그 시험만 다시 돈다(이슈 #20121).
+
+머지 워커는 빨강이 이 요청 탓인지 기준 브랜치 탓인지 이 둘로 가르고, 기준 브랜치 탓이면 빨간 채로 머지한다. 그래서 **덜 읽거나
+짐작한 것을 다 읽었다고 하지 않는다** — 못 읽은 이름 하나가 그 요청이 깬 시험이면 깨진 채로 들어간다. 못 읽었다고 하면 그 요청
+탓이 될 뿐이다. 줄의 꼴은 `bin/claude-test` 가 찍는 것이다(`_print_pytest_lane`, `run_plugin_hooks`, `--rerun`).
+
+`merge_halts` 의 정규식을 같이 쓰지 않는다. 그쪽은 화면에 보일 원인 이름이라 첫 ` - ` 에서 잘라도 된다.
+"""
+import re
+import subprocess
+from collections import Counter
+
+_HEAD = r"^\[[\w-]+\] "
+_LANE = re.compile(_HEAD + r"(?P<lane>\S+) : (?P<state>실패|건너뜀) · (?P<rest>.*)$", re.M)
+_TEST = re.compile(_HEAD + r"(?P<lane>\S+) 진 테스트 · (?P<what>.*)$", re.M)
+_RED = re.compile(_HEAD + r"판정 : RED\s*$", re.M)
+# nodeid 의 파라미터 앞까지 — 경로와 이름에는 빈칸이 없다
+_NODE = re.compile(r"(?:FAILED|ERROR) (?P<node>[^\s\[\]]+?\.py(?:::[^\s\[\]:]+)*)(?P<rest>.*)")
+_HOOK = re.compile(r"(?P<name>test_[^/\s()]*\.py)\((?:rc=-?\d+ · .*|타임아웃)\)")
+# pytest 마지막 줄의 진 수 — 레인 요약에 이 꼴이 있을 때만 이름 수와 맞춘다(다른 글이 마지막 줄을 차지하기도 한다)
+_COUNTS = re.compile(r"rc=1 · (?P<counts>(?:\d+ [a-z]+(?: passed)?(?:, )?)+) in [\d.]+s")
+_AGAIN = re.compile(_HEAD + r"다시 · (?P<arg>.*) · (?P<verdict>짐|통과|없음)$", re.M)
+
+
+def _nodeid(what):
+    """`FAILED <nodeid> - <사유>` → nodeid, 하나로 안 정해지면 None. 파라미터에도 사유에도 ` - ` 와 `]` 가 들 수 있어 이름이
+    끝날 수 있는 자리(`]` 뒤가 줄 끝이거나 ` - `)를 다 본다. 둘 이상이면 어느 쪽인지 모른다."""
+    m = _NODE.fullmatch(what)
+    if m is None:
+        return None
+    node, rest = m["node"], m["rest"]
+    if not rest or rest.startswith(" - "):
+        return node
+    if not rest.startswith("[") or "::" not in node:
+        return None
+    ends = [i for i, c in enumerate(rest, 1) if c == "]" and (i == len(rest) or rest.startswith(" - ", i))]
+    return node + rest[:ends[0]] if len(ends) == 1 else None
+
+
+def _name(what):
+    m = _HOOK.fullmatch(what)
+    return m["name"] if m else _nodeid(what)
+
+
+def _lane_explained(rest, got):
+    """진 레인 하나의 요약 `rest` 를 읽은 진 줄들 `got`(글 그대로)이 다 설명하나. pytest 는 rc=1 일 때만 다 돌고 진 것이다 — 2~4 는
+    중단이라 나머지가 안 돌았다. 이름 수가 요약보다 적으면 빠진 것이 있다(unittest `subTest` 의 실패는 `FAILED` 줄이 없다)."""
+    if not got:
+        return False
+    if all(_HOOK.fullmatch(w) for w in got):
+        return True
+    if not rest.startswith("rc=1 · "):
+        return False
+    m = _COUNTS.match(rest)
+    return m is None or len(got) == sum(int(n) for n in re.findall(r"(\d+) (?:failed|errors?)\b", m["counts"]))
+
+
+def parse(text):
+    """게이트 로그 → `([(레인, 이름)…], 다 읽었나)`. 이름은 겹치지 않게 처음 본 차례다.
+
+    다 읽은 것은 판정 줄까지 찍힌 빨강이고, 진 레인마다 진 시험의 이름이 빠짐없이 하나로 읽힌 것이다. 발행 게이트(`pubgate`)가
+    졌거나 건너뛰었으면 시험으로 다시 잴 수 없어 다 읽은 것이 아니다."""
+    text = text or ""
+    names, got, whole = [], {}, bool(_RED.search(text))
+    for m in _TEST.finditer(text):
+        what = m["what"].rstrip()
+        name = _name(what)
+        got.setdefault(m["lane"], []).append(what)
+        if name is None:
+            whole = False
+        else:
+            names.append((m["lane"], name))
+    failed = set()
+    for m in _LANE.finditer(text):
+        if m["lane"] == "pubgate":
+            whole = False
+        elif m["state"] == "실패":
+            failed.add(m["lane"])
+            whole = whole and _lane_explained(m["rest"], got.get(m["lane"]))
+    return list(dict.fromkeys(names)), whole and bool(names) and failed == set(got)
+
+
+# 이름 없이 끝난 레인 가운데 잰 것이 없는 것 — 시한, 신호로 죽은 pytest(`rc=-9`), 게이트 자신의 예외(디스크가 찬 것 등)
+# 시한 꼴 뒤에는 끊길 때 돌던 시험 기록이 ` · ` 로 붙을 수 있다(claude-test `timeline_note`, 이슈 #20218)
+_DIED = re.compile(r"rc=-\d+ · |레인 예외: |.*타임아웃\(\d+초\)(?: · .*)?$")
+_TIMED_OUT = re.compile(r"pytest 타임아웃\(\d+초\) · (?P<note>.+)")
+
+
+def timed_out(text):
+    """시한에 끊긴 레인마다 끊길 때의 시험 기록 → `[(레인, 기록)…]`(로그 차례). 기록은 claude-test 가 레인 요약 끝에 붙인
+    `돌던 시험 …`·`오래 걸린 시험 …` 이다. 기록 없이 끊긴 레인(옛 게이트, 기록을 못 남긴 판)은 내지 않는다."""
+    return [(m["lane"], t["note"].rstrip()) for m in _LANE.finditer(text or "")
+            if m["state"] == "실패" and (t := _TIMED_OUT.fullmatch(m["rest"].rstrip()))]
+
+
+def unnamed(text):
+    """이름으로 다시 잴 수 없는 실패가 든 레인 → `{레인: 요약}`. 발행 게이트, 중단된 pytest, 하위 시험(`SUBFAILED`)처럼 이름 없이 되풀이되는
+    빨강이다. 기계 사정으로 끝난 레인(`_DIED`)은 잰 것이 없어 빼고, 잘린 목록(`… 외 N건`)은 읽은 이름들이 그 레인을 대신한다."""
+    got = {}
+    for m in _TEST.finditer(text):
+        got.setdefault(m["lane"], []).append(m["what"].rstrip())
+    return {m["lane"]: m["rest"].rstrip() for m in _LANE.finditer(text) if m["state"] == "실패" and (
+        any(_name(w) is None and not w.startswith("… 외 ") for w in got[m["lane"]]) if m["lane"] in got
+        else not _DIED.match(m["rest"].rstrip()))}
+
+
+def ran_all(text, marks):
+    """선언한 마크의 레인이 다 돌았나 — 빠진 마크가 모두 진 레인(과 그 탓인 판정)의 것인가. 앞 시험이 져서 멈춘 게이트와 건너뛴
+    레인은 거짓이다. 그 레인의 시험은 아무도 안 쟀다."""
+    failed = {m["lane"] for m in _LANE.finditer(text) if m["state"] == "실패"} | {"판정"}
+    return all(mark in text or mark.rpartition(" : ")[0] in failed for mark in marks)
+
+
+WHY_MAX = 300
+
+
+def _last_line(text):
+    """마지막 비지 않은 줄 — 길면 앞을 자른다. `--rerun` 의 stderr 줄은 이름 뒤에 까닭이 온다."""
+    text = text.decode("utf-8", "replace") if isinstance(text, bytes) else text or ""
+    line = next((" ".join(ln.split()) for ln in reversed(text.splitlines()) if ln.strip()), "")
+    return line if len(line) <= WHY_MAX else "…" + line[1 - WHY_MAX:]
+
+
+def rerun(argv, cwd, names, *, env, timeout, run, why=None):
+    """`argv` 뒤에 `<레인>=<이름>` 들을 붙여 한 번 부르고 `{(레인, 이름): "짐"|"통과"|"없음"}` 을 준다. 이름 하나라도 못 쟀으면
+    None 이다: 종료코드가 0 이 아님, 시한, 명령 없음, 줄이 빠지거나 겹치거나 안 부른 이름의 줄. `run` 은
+    `merge_worker._run_gate_cmd` 와 같은 꼴이다. `why` 에 목록을 주면 못 쟀을 때 까닭 한 줄(있으면 stderr 마지막 줄까지)을 넣는다."""
+    def blind(what, err=""):
+        if why is not None:
+            why.append(" · ".join(x for x in (what, _last_line(err)) if x))
+
+    want = {f"{lane}={name}": (lane, name) for lane, name in names}
+    if not want:
+        return blind("다시 돌 이름이 없다")
+    try:
+        p = run([*argv, *want], cwd=cwd, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        return blind(f"시한 {timeout}초를 넘겼다", e.stderr)
+    except OSError as e:
+        return blind(f"명령을 못 돌렸다({e.__class__.__name__})", str(e))
+    if p.returncode != 0:
+        return blind(f"종료코드 {p.returncode}", p.stderr)
+    said = [(m["arg"], m["verdict"]) for m in _AGAIN.finditer(p.stdout or "")]
+    if Counter(arg for arg, _v in said) != Counter(list(want)):
+        return blind("판정 줄이 부른 이름과 안 맞는다", p.stderr)
+    return {want[arg]: v for arg, v in said}

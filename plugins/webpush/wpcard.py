@@ -12,6 +12,7 @@
 - 판단 20: 세다가 예외·DB 잠김·`CARD_COUNT_SEC` 넘김이면 「할 일 수 확인 못 함」이다 — 「없음」이라 말하지 않는다.
 """
 import datetime
+import json
 import re
 import sqlite3
 import sys
@@ -19,6 +20,7 @@ import time
 import unicodedata
 
 import notify
+import recheck
 import retract
 import tracker
 
@@ -30,11 +32,15 @@ BUSY_MS = 2000                  # 카드 셈 연결의 잠김 대기(밀리초)
 
 # 갈래(Item `cat`)와 카드에 쓰는 이름 — 이 차례가 제목·본문의 차례다(판단 10)
 LANES = (("merge_fail", "머지 실패"), ("blocked", "막힘"), ("decision", "결정"), ("perm_ask", "권한 요청"),
-         ("report_ask", "확인 요청"), ("watch_fail", "감시 실패"), ("login", "Claude 로그인"))
+         ("report_ask", "확인 요청"), ("watch_fail", "감시 실패"), ("login", "Claude 로그인"),
+         # 챙길 차례(이슈 #20147 규칙 타)는 맨 끝 — 앞의 것들은 세션이나 관제소가 서서 사람을 기다린다
+         ("recheck", "챙길 차례"))
 LANE_NAME = dict(LANES)
 _LANE_ORDER = [c for c, _ in LANES]
 
-_ROW_KINDS = tuple(k for k in notify.TODO_KINDS if k != "decision")    # 결정은 원장 행이 아니라 열린 결정에서 센다
+# 결정과 챙길 차례는 원장 행이 아니라 이슈에서 센다(열린 결정, 다시 챙길 날이 돌아온 이슈)
+_ROW_KINDS = tuple(k for k in notify.TODO_KINDS if k not in ("decision", "recheck"))
+RECHECK_AT = "08:30:00"         # 챙길 차례가 카드에 서는 때 — 목록에는 자정부터, 카드와 소리는 08:30 부터(규칙 타)
 _USER_OFF = ("off", "digest")
 _LOGIN_HEADS = ("claude-deadline:", "claude-relogin:")
 _PERM_DEDUP = re.compile(r"perm_ask(?:_again|_expired)?:(\d+)\Z")
@@ -132,8 +138,9 @@ def _label(cat, n, issue, issue_title, what):
     return _cut(f"{lane} {what}".strip(), ISSUE_TITLE_MAX + len(lane) + 1)
 
 
-def _todo_rows(conn, since, pref):
-    """할 일 원장 행 — 끝나지 않았고(`cleared_at` 없음) 창 안이고, 나갔거나 시스템 게이트에 막힌 것(판단 15). 쓸기 시작점
+def _todo_rows(conn, since, pref, sending=None):
+    """할 일 원장 행 — 끝나지 않았고(`cleared_at` 없음) 창 안이고, 나갔거나 시스템 게이트에 막힌 것(판단 15). `sending` 은 지금
+    카드로 나가는 할 일 행 번호다(이슈 #20176 — 발송이 끝나야 sent=1 이 되니 그 행만 미리 센다). 쓸기 시작점
     (`retract.FROM_KEY`) 뒤의 행만 센다 — 쓸기는 그 뒤 행에만 `cleared_at` 을 적어서 앞 행은 끝나도 영영 남는다. 시작점이
     비면 원장 할 일 행은 하나도 안 센다(열린 결정은 따로 센다)."""
     start = tracker.setting_get(conn, retract.FROM_KEY, "")
@@ -143,8 +150,8 @@ def _todo_rows(conn, since, pref):
     gates = ",".join("?" * len(retract.SYSTEM_GATES))
     rows = conn.execute(
         "SELECT id, at, kind, title, prio, issue_id, dedup, gate FROM notification"
-        f" WHERE kind IN ({kinds}) AND cleared_at IS NULL AND at>=? AND id>? AND (sent=1 OR gate IN ({gates}))"
-        " ORDER BY id", (*_ROW_KINDS, since, int(start), *retract.SYSTEM_GATES)).fetchall()
+        f" WHERE kind IN ({kinds}) AND cleared_at IS NULL AND at>=? AND id>? AND (sent=1 OR gate IN ({gates}) OR id=?)"
+        " ORDER BY id", (*_ROW_KINDS, since, int(start), *retract.SYSTEM_GATES, int(sending or 0))).fetchall()
     min_prio = pref.get("min_prio", notify.DEFAULTS["min_prio"])
     return [r for r in rows
             if notify.deliver_of(r["kind"], pref) not in _USER_OFF and r["prio"] >= min_prio]
@@ -189,6 +196,41 @@ def _decision_groups(conn, since, pref):
             g = out[f"decision:{r['issue_id']}"]
             g["marks"].append((f"n{r['id']}", r["at"]))
             g["tag"] = f"n{r['id']}"
+    return out
+
+
+def _recheck_groups(conn, now_l, pref):
+    """다시 챙길 날이 돌아온 이슈를 하나씩(이슈 #20147 규칙 타). 그날 것은 08:30 부터 선다(`at` = 그날 08:30). 표지는 그 이슈를
+    `refs` 에 실은 챙길 차례 알림 행 — 밀어 치움 판정에 쓴다. `ord` 는 갈래 안 차례(`recheck.order_key`, 목록과 같다). 챙길 차례
+    종류가 끔·낮 묶음이면 없다."""
+    if notify.deliver_of("recheck", pref) in _USER_OFF:
+        return {}
+    today = now_l[:10]
+    ids = tracker.recheck_due_ids(conn, today)
+    if not ids:
+        return {}
+    out = {}
+    for r in conn.execute(f"SELECT id, state, archived_until, wait_since, wait_note FROM issue_task"
+                          f" WHERE id IN ({','.join('?' * len(ids))})", tuple(ids)):
+        rc = recheck.due(dict(r), today)
+        at = f"{r['archived_until']}T{RECHECK_AT}"
+        if rc is None or at > now_l:
+            continue
+        key = f"recheck:{r['id']}"
+        out[key] = {"cat": "recheck", "key": key, "issue": r["id"], "at": at, "ats": [at], "tag": "", "title": "",
+                    "marks": [], "n": 1, "ord": recheck.order_key(rc, r["id"])}
+    if out:
+        since = min(g["at"] for g in out.values())[:10]       # 그 첫날 자정부터 — 08:30 보다 앞서 찍힌 행도 표지로 본다
+        for r in conn.execute("SELECT id, at, refs FROM notification WHERE kind='recheck' AND at>=? ORDER BY id", (since,)):
+            try:
+                got = (json.loads(r["refs"] or "") or {}).get("recheck")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            for iid in got if isinstance(got, dict) else ():
+                g = out.get(f"recheck:{iid}")
+                if g is not None:
+                    g["marks"].append((f"n{r['id']}", r["at"]))
+                    g["tag"] = f"n{r['id']}"
     return out
 
 
@@ -239,7 +281,7 @@ def _folded(conn, since, seen, pref):
     return check, info
 
 
-def collect(conn, now, *, seen_at, dismissed, pref):
+def collect(conn, now, *, seen_at, dismissed, pref, sending=None):
     """카드 모형 — `{"unseen": [Item], "seen": [Item], "check": [(종류 이름, 제목)], "info": [제목], "counted_at": now}`.
 
     Item 은 `{"cat", "key", "issue", "label", "at", "tag", "n"}` 이다. `n` 은 그 Item 이 세는 할 일 수 — 결정은 그 이슈의 열린
@@ -250,8 +292,9 @@ def collect(conn, now, *, seen_at, dismissed, pref):
     seen = _local(seen_at)
     since = (datetime.datetime.fromisoformat(now_l)
              - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
-    groups = _group(_todo_rows(conn, since, pref))
+    groups = _group(_todo_rows(conn, since, pref, sending))
     groups.update(_decision_groups(conn, since, pref))
+    groups.update(_recheck_groups(conn, now_l, pref))
     titles = tracker.issue_titles(conn, [g["issue"] for g in groups.values() if g["issue"] is not None])
     unseen, rest = [], []
     for g in groups.values():
@@ -260,10 +303,10 @@ def collect(conn, now, *, seen_at, dismissed, pref):
                 lst.append({"cat": g["cat"], "key": g["key"], "issue": g["issue"],
                             "label": _label(g["cat"], part["n"], g["issue"], titles.get(g["issue"], ""),
                                             _what(g["cat"], g["key"], g["title"])),
-                            "at": part["at"], "tag": g["tag"], "n": part["n"]})
+                            "at": part["at"], "tag": g["tag"], "n": part["n"], **({"ord": g["ord"]} if "ord" in g else {})})
     for lst in (unseen, rest):
         lst.sort(key=lambda i: i["at"], reverse=True)
-        lst.sort(key=_lane_key)
+        lst.sort(key=lambda i: (_lane_key(i), i.get("ord", ())))     # 챙길 차례만 목록 차례(`ord`), 나머지는 늦은 것이 위
     check, info = _folded(conn, since, seen, pref)
     return {"unseen": unseen, "seen": rest, "check": check, "info": info, "counted_at": now}
 
@@ -324,7 +367,7 @@ def _card(title, parts, state, n, url_path, fold):
             "url_path": url_path, "fold": fold, "parts": parts}
 
 
-def count(now, *, seen_at, dismissed):
+def count(now, *, seen_at, dismissed, sending=None):
     """자기 연결로 `collect` 를 부른다. 예외(DB 잠김 `sqlite3.OperationalError` 포함)·`CARD_COUNT_SEC` 넘김이면 None(판단 20).
     셈이 상한을 넘으면 진행 처리기가 쿼리를 끊는다 — 끊긴 쿼리도 예외라 None 이다."""
     start = time.monotonic()
@@ -334,7 +377,8 @@ def count(now, *, seen_at, dismissed):
         conn = tracker.connect()
         conn.execute(f"PRAGMA busy_timeout={BUSY_MS}")
         conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10000)
-        model = collect(conn, now, seen_at=seen_at, dismissed=dismissed, pref=notify.load_pref(conn))
+        model = collect(conn, now, seen_at=seen_at, dismissed=dismissed, pref=notify.load_pref(conn),
+                        sending=sending)
     except Exception as e:  # noqa: BLE001 — 못 센 것은 「할 일 없음」이 아니라 「확인 못 함」이다
         kind = "DB 잠김" if isinstance(e, sqlite3.OperationalError) else "예외"
         print(f"[wpcard] 할 일 수를 못 셌다({kind}): {e}", file=sys.stderr)

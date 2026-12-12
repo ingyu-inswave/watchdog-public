@@ -251,8 +251,10 @@
        화살표는 반복도 먹고(길게 누르면 줄이 흐른다), n/N 만 아래서 반복을 거른다. */
     if(e.defaultPrevented||e.isComposing)return;
     var editing=!!(e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable]'));
+    /* 글자는 물리 자리로 읽는다(kbdbase ch — 한글 자판의 ㄷ·ㅜ 도 e·n, 이슈 #20292). 대문자도 소문자로 오니 N 은 Shift 로 가른다 */
+    var K0=window._kb0,kc=K0&&K0.ch?K0.ch(e):String(e.key||'').toLowerCase();
     /* Ctrl+C 에 선택이 없으면 커서 줄을 선택해 두고 기본 복사에 맡긴다(7차 2) — 막지 않는다. */
-    if((e.ctrlKey||e.metaKey)&&!e.altKey&&(e.key==='c'||e.key==='C')&&!editing){
+    if((e.ctrlKey||e.metaKey)&&!e.altKey&&kc==='c'&&!editing){
       var sel=window.getSelection(),all=lines(),i=current(all);
       if(i>=0&&(!sel||sel.isCollapsed))select(all,i,i);
       return;
@@ -309,7 +311,7 @@
     /* e: 커서 줄로 편집기(code-server)를 연다(7차 3) — 머리의 편집 링크(gotoLineMode)가 이미
        hashchange 로 :줄:1 을 물고 있다(위 apply). 링크가 없는 ref(워크트리 없음·sha 뷰)면 흘린다.
        이 주석에 그 링크의 라벨 글자를 쓰지 마라 — 「링크 없는 ref 엔 그 글자가 없다」 그물이 있다. */
-    if(e.key==='e'&&!e.repeat){
+    if(kc==='e'&&!e.shiftKey&&!e.repeat){
       var ed=document.querySelector('.acts a[href*="gotoLineMode"]');
       if(ed){
         e.preventDefault();e.stopImmediatePropagation();
@@ -320,10 +322,10 @@
       }
       return;
     }
-    if(e.key!=='n'&&e.key!=='N')return;
+    if(kc!=='n')return;
     if(e.repeat||!marks().length)return;
     e.preventDefault();e.stopImmediatePropagation();
-    step(e.key==='n'?1:-1);
+    step(e.shiftKey?-1:1);
   });
 })();
 (function(){
@@ -490,8 +492,10 @@
   document.addEventListener('keydown',function(e){
     if(e.defaultPrevented||e.isComposing||e.repeat)return;
     if(e.target&&e.target.closest&&e.target.closest('input,textarea,select,[contenteditable]'))return;
-    var grow=(e.key==='w'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey)||(e.key==='ArrowRight'&&e.altKey&&e.shiftKey),
-        back=(e.key==='W'&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey)||(e.key==='ArrowLeft'&&e.altKey&&e.shiftKey);
+    /* 글자는 물리 자리로 읽는다(kbdbase ch — 한글 자판의 ㅈ 도 w, 이슈 #20292). W 는 Shift 로 가른다 */
+    var K0=window._kb0,kc=K0&&K0.ch?K0.ch(e):String(e.key||'').toLowerCase();
+    var grow=(kc==='w'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey)||(e.key==='ArrowRight'&&e.altKey&&e.shiftKey),
+        back=(kc==='w'&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey)||(e.key==='ArrowLeft'&&e.altKey&&e.shiftKey);
     if(!grow&&!back)return;
     if(!e.altKey&&document.body.classList.contains('hk-g'))return;   /* g w 는 전역 화면 이동(#749) */
     if(grow?extend():shrink()){e.preventDefault();e.stopImmediatePropagation();}

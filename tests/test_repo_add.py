@@ -1,7 +1,8 @@
-"""저장소 더하기·묶기·켜기·끄기의 서버 몫(이슈 #20028 판 3 작업 1) — `repo_add` 와 `repos.outside_refusal`.
+"""저장소 더하기·묶기·켜기·끄기의 서버 몫(이슈 #20028 판 3 작업 1) — `repo_add`.
 
 폴더는 임시 홈 아래의 진짜 git 이고 GitHub 는 `hub/` 의 맨 저장소다. 주소는 `git@github.com:…` 그대로 두고 ssh 대역(`GIT_SSH`)이
 `hub/` 로 잇는다 — 받기가 진짜로 돈다. 결정 번호와 8.n절은 `specs/2026-12-07-repos-screen-mockups/decisions.md`."""
+import inspect
 import json
 import os
 import sqlite3
@@ -468,7 +469,7 @@ def test_미리_보기는_마친_모습의_판정이고_등록부를_안_바꾼�
     was = registry()
     seen = preview()
     assert registry() == was
-    assert set(seen) == {"ok", "why", "raw", "kind", "key", "dir", "path", "github", "base", "judged", "default", "seal", "sha", "net",
+    assert set(seen) == {"ok", "why", "raw", "kind", "key", "dir", "path", "github", "base", "judged", "seal", "sha", "net",
                          "held_at", "off", "key_why", "absent"}
     assert (seen["ok"], seen["key"], seen["path"], seen["net"], seen["held_at"], seen["off"], seen["absent"]) == (
         True, "new", "~/git/New", True, "", False, False)
@@ -841,20 +842,19 @@ def test_무엇이_돌지_못_보이면_켜지_않는다(w):
 
 # ── 끄기(8.4절) ───────────────────────────────────────────────────────────────
 
-def off(key, agree=False):
-    return with_conn(lambda c: repo_add.turn_off(c, key, agree))
+def off(key):
+    return with_conn(lambda c: repo_add.turn_off(c, key))
 
 
-def test_끄기는_행을_남기고_전체_기본은_확인을_받는다(w):
+def test_끄기는_행을_남긴다(w):
+    """이슈 판정이 전체 기본을 안 따르므로(이슈 #20179 판 2) 첫 저장소(`MERGE_REPO_DEFAULT`)도 동의 없이 꺼진다 — 끌 때 동의 단계가 없다."""
+    assert not hasattr(repo_add, "OFF_AGREE_TEXT") and list(inspect.signature(repo_add.turn_off).parameters) == ["conn", "key"]
     w.registered()
     w.registered("two", "Two")
     assert off("two") == (200, {"ok": True, "key": "two", "name": "이름-Two"})
     assert [(r["key"], r["enabled"]) for r in table("repo")] == [("old", 1), ("two", 0)] and len(table("executor_repo")) == 2
     assert config.merge_repo("two") is None
-    for agree in (False, "", "0"):
-        code, got = off("old", agree)
-        assert (code, got) == (400, {"ok": False, "why": repo_add.OFF_AGREE_TEXT}) and table("repo")[0]["enabled"] == 1
-    assert off("old", "1")[0] == 200 and table("repo")[0]["enabled"] == 0
+    assert off("old")[0] == 200 and table("repo")[0]["enabled"] == 0
     assert off("zz") == (400, {"ok": False, "why": "등록되지 않은 저장소: zz"}) and off("")[0] == 400
 
 
@@ -877,44 +877,42 @@ def test_끄기_글의_재료(w, monkeypatch):
     with_conn(seed)
     was = registry()
     assert with_conn(lambda c: repo_add.off_facts(c, "two")) == {
-        "key": "two", "name": "둘", "enabled": True, "team": True, "default": False, "open": 2, "unpicked": 0, "waiting": 2,
-        "running": 1, "batch": True, "next": ""}
+        "key": "two", "name": "둘", "enabled": True, "team": True, "open": 2, "waiting": 2, "running": 1, "batch": True}
     got = with_conn(lambda c: repo_add.off_facts(c, "old"))
-    assert (got["default"], got["unpicked"], got["waiting"], got["running"], got["batch"]) == (True, 3, 1, 0, False)
-    assert got["next"] == "둘" and config._first_registry_key() == "old"                             # 설정에 기본이 없으면 옮겨 간다
+    assert (got["waiting"], got["running"], got["batch"]) == (1, 0, False) and config._first_registry_key() == "old"
     with_conn(lambda c: repos.set_enabled(c, "old", False))
     assert config._first_registry_key() == "two"
     with_conn(lambda c: repos.set_enabled(c, "old", True))
-    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "two")                                        # 전체 기본이면 배치 세션도 선다
-    assert with_conn(lambda c: repo_add.off_facts(c, "two"))["batch"] is False
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "two")                    # 이슈 판정은 전체 기본을 안 따른다(#20179 판 2)
+    assert with_conn(lambda c: repo_add.off_facts(c, "two"))["batch"] is True
     assert registry() == was
     with pytest.raises(repo_add.Refused):
         with_conn(lambda c: repo_add.off_facts(c, "zz"))
     monkeypatch.setattr(sitecfg, "get", lambda k, _real=sitecfg.get: "old" if k == "merge.default_repo" else _real(k))
-    got = with_conn(lambda c: repo_add.off_facts(c, "old"))
-    assert (got["default"], got["next"]) == (True, "")                                               # 적었으면 안 옮겨 간다
+    assert set(with_conn(lambda c: repo_add.off_facts(c, "old"))) == {"key", "name", "enabled", "team", "open", "waiting", "running", "batch"}
 
 
-# ── 사외 길(결정 48) ──────────────────────────────────────────────────────────
+# ── 접속 경로로 가르지 않는다(이슈 #20149) ────────────────────────────────────
 
-def test_사외에서는_늘리는_동작을_막고_나머지는_된다(w, relay, monkeypatch):
+def test_도메인으로_온_요청도_같은_답이다(w, relay):
+    """`commit` 의 더하기·묶기·켜기와 API 의 모든 동작."""
     w.registered()
-    was, real = registry(), tracker.connect
-    monkeypatch.setattr(tracker, "connect", lambda *a, **k: pytest.fail("연결을 열었다"))
-    for action in ("add", "bind", "enable"):
-        assert repos.handle_api(action, {"key": "old", "github": "o/n", "base": "main"}) == (
-            403, {"error": "저장소 더하기·묶기·켜기는 사내 화면에서만 된다"})
-        assert repo_add.commit(tracker.connect, kind=action, key="old", agree=True) == (
-            403, {"ok": False, "why": repos.OUTSIDE_TEXT, "preview": None})
-    monkeypatch.setattr(tracker, "connect", real)
-    assert registry() == was and repos.handle_api("drop", {})[0] == 404
-    for action in ("list", "show", "check", "disable", "redirect"):
-        assert repos.outside_refusal(action) == "" and repos.handle_api(action, {"key": "old"})[0] == 200
-    assert table("repo")[0]["enabled"] == 0
-    assert off("old", True)[0] == 200
+    path = w.folder()
+    with_conn(lambda c: repos.add(c, "team", github="Own/Team", base="main"))
+    w.folder("Team")
+    assert commit(preview())[0] == 200 and off("new")[0] == 200
+    for kw in ({"kind": "enable", "path": "", "key": "new"}, {"kind": "bind", "path": "~/git/Team", "key": "team"}):
+        assert commit(preview(**kw), **kw)[0] == 200, kw
+    assert [(r["key"], r["enabled"]) for r in table("repo")] == [("old", 1), ("team", 1), ("new", 1)]
+    assert len(table("executor_repo")) == 3
+    for action in ("list", "show", "check", "disable", "enable", "redirect"):
+        assert repos.handle_api(action, {"key": "old"})[0] == 200, action
+    assert repos.handle_api("add", {"key": "aa", "github": "Own/Aa", "base": "main"})[0] == 200
+    assert repos.handle_api("bind", {"key": "aa", "local_path": str(path)})[0] == 200
+    assert repos.handle_api("drop", {})[0] == 404
 
 
-def test_사내의_API_는_확인_없이_그대로다(w):
+def test_API_는_확인_없이_그대로다(w):
     path = w.folder()
     assert repos.handle_api("add", {"key": "aa", "github": "Own/New", "base": "main"})[0] == 200
     assert repos.handle_api("bind", {"key": "aa", "local_path": str(path)})[0] == 200
@@ -926,16 +924,16 @@ def test_사내의_API_는_확인_없이_그대로다(w):
 
 def test_등록_0_에서_첫_저장소를_더하면_같은_프로세스의_이슈_화면이_바로_띄운다(w, monkeypatch):
     """등록 0 으로 뜬 콘솔(기본 저장소 키가 빈 값)에서 화면 길로 첫 저장소를 더하면, 다시 켜지 않아도 안 고른 이슈가 그 저장소에서
-    뜬다고 해야 한다(발견 #6 — 재시작 전까지 「뜰 저장소가 없다」·단추 없음)."""
+    뜬다고 해야 한다(발견 #6 — 재시작 전까지 띄울 저장소가 없다고 했고 단추가 없었다)."""
     import repo_pick
     monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
     config.repos_reload()
-    iid = with_conn(lambda c: tracker.create(c, "안 고른 이슈", size="S"))
+    iid = with_conn(lambda c: tracker.create(c, "고른 이슈", size="S", tags="repo:new"))      # 꼬리표 없으면 「안 정함」(#20179 판 2)
     st = with_conn(lambda c: repo_pick.state(c, tracker.get(c, iid), repo_state.judge_all(c)))
-    assert (st["key"], repo_pick.blocked(st)) == ("", "세션 못 띄움 · 전체 기본 저장소가 없다")
+    assert (st["key"], repo_pick.blocked(st)) == ("new", "세션 못 띄움 · 등록되지 않은 저장소다")
     path = w.folder()
     w.trust(path)
     seen = preview()
     assert commit(seen)[0] == 200
     st = with_conn(lambda c: repo_pick.state(c, tracker.get(c, iid), repo_state.judge_all(c)))
-    assert (st["key"], st["source"], repo_pick.blocked(st)) == ("new", "default", "")
+    assert (st["key"], st["source"], repo_pick.blocked(st)) == ("new", "issue", "")

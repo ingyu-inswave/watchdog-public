@@ -975,6 +975,45 @@ def test_card_ref_query_runs_once_per_page(conn, monkeypatch):
     assert len(calls) == 1
 
 
+def test_pager_links_first_middle_last():
+    """전부 보기 쪽 줄(이슈 #20252) — 첫 쪽은 이전이 흐린 글, 끝 쪽은 다음이 흐린 글, 1쪽 주소는 옛 `?all=1` 그대로."""
+    import merge_rows
+    first = merge_queue.pager_html(merge_rows.page_span(2595, 1))
+    assert 'href="/merge?all=1&page=2" rel="next"' in first and 'rel="prev"' not in first
+    assert '<span class="mq-pg-off">' in first and "1–100" in first and "전체 <span class=\"num\">2,595</span>" in first
+    assert 'href="/merge">최근만 보기</a>' in first
+    mid = merge_queue.pager_html(merge_rows.page_span(2595, 2))
+    assert 'href="/merge?all=1" rel="prev"' in mid and 'href="/merge?all=1&page=3" rel="next"' in mid
+    assert "101–200" in mid and "mq-pg-off" not in mid
+    last = merge_queue.pager_html(merge_rows.page_span(2595, 99))
+    assert "2,501–2,595" in last and 'href="/merge?all=1&page=25" rel="prev"' in last and 'rel="next"' not in last
+    one = merge_queue.pager_html(merge_rows.page_span(3, 1))
+    assert "이전" not in one and "다음" not in one and "1–3" in one
+
+
+def test_show_all_page_renders_only_that_page(conn):
+    """전부 보기는 그 쪽 행만 짓는다 — 숨긴 행이 HTML 에 없다(서버에서 자른다)."""
+    import merge_rows
+    iid = tracker.create(conn, "기준", size="M")
+    ids = []
+    for i in range(merge_rows.ALL_PAGE + 5):
+        rid = tracker.merge_req_create(conn, iid, f"i1-p{i}", "초록")
+        tracker.merge_req_mark(conn, rid, "merged", f"{i:012x} 머지")
+        conn.execute("UPDATE merge_request SET updated=? WHERE id=?", (f"2026-11-01T00:{i // 60:02d}:{i % 60:02d}", rid))
+        ids.append(rid)
+    conn.commit()
+    p1 = merge_queue.render_page("tok", show_all=True)
+    assert f'id="mq{ids[-1]}"' in p1 and f'id="mq{ids[4]}"' not in p1 and f'id="mq{ids[5]}"' in p1
+    assert 'href="/merge?all=1&page=2" rel="next"' in p1
+    p2 = merge_queue.render_page("tok", show_all=True, page="2")
+    assert [f'id="mq{r}"' in p2 for r in ids[:6]] == [True] * 5 + [False]
+    assert 'href="/merge?all=1" rel="prev"' in p2 and "101–105" in p2
+    assert merge_queue.render_page("tok", show_all=True, page="7").count('class="mq-item"') == \
+        p2.count('class="mq-item"'), "범위 밖 쪽은 끝 쪽으로 붙는다"
+    at = merge_queue.render_page("tok", show_all=True, at=str(ids[0]))
+    assert f'id="mq{ids[0]}"' in at and "101–105" in at, "at= 은 그 행이 든 쪽을 연다"
+
+
 # ── 화면 입구(이슈 #715·#1119) — 행에서 코드·code-server·관전으로 ────────────────────
 
 @pytest.fixture
@@ -1401,8 +1440,8 @@ def test_repairing_failure_pill_names_the_live_session(conn, monkeypatch):
     write_session(sessguard.root(), sid, pid=11, status="busy")
     html = merge_queue.render_page("T")
     card = _card(html, rid)
-    assert ('<span class="pill warn"><span class="msr" aria-hidden="true">progress_activity</span> 수리 중</span>'
-            in card)
+    assert ('<span class="pill warn"><span class="msr spin" aria-hidden="true">progress_activity</span> 수리 중</span>'
+            in card), "수리 중 아이콘은 돈다(이슈 #20252)"
     assert re.search(r'수리 세션 [^<]*<a href="/issues/%d/talk#s-%s">세션 %s 대화 보기</a>' % (iid, BG_1217, BG_1217), card)
     live = html[html.index('data-sec="live"'):html.index("</section>", html.index('data-sec="live"'))]
     assert f'id="mq{rid}"' in live and "· 수리 1 ·" in live, "수리 중은 도는 중 · 차례에 선다(이슈 #20030)"
@@ -1425,7 +1464,8 @@ def test_held_failure_pill_reads_the_held_log_line(conn):
     tracker.merge_req_mark(conn, rid, "failed", "충돌: 선병합 실패")
     tracker.add_log(conn, iid, f"[머지 수리 보류] i7-fix (큐 {rid} · 머지 충돌) — 산 세션 있음")
     card = _card(merge_queue.render_page("T"), rid)
-    assert "수리 보류</span>" in card and "산 세션이 있어 수리 발사 보류" in card
+    # 막던 세션이 이제 없다 — 보류 글이 그것을 말한다(이슈 #20252, 옛 글은 「산 세션이 있어」였다)
+    assert "수리 보류</span>" in card and "수리 발사 보류 — 막던 세션이 끝났다, 다음 점검에 관제소가 띄운다" in card
     # 재개 줄이 뒤에 오면 보류가 풀린다
     tracker.add_log(conn, iid, f"[머지 수리 재개] i7-fix (큐 {rid})")
     card = _card(merge_queue.render_page("T"), rid)
@@ -1709,6 +1749,20 @@ def test_deploy_status_row_shows_time_and_dirty(conn, deployed):
     write(c1, dirty=True, at="2026-12-03T14:20:05")
     text = re.sub(r"<[^>]+>", "", _deploy_srow(merge_queue.render_page("T")))
     assert "12-03 14:20" in text and "커밋 안 된 변경 포함" in text
+
+
+def test_deploy_row_name_opens_the_update_screen(conn, deployed, monkeypatch):
+    """관제소가 든 저장소의 배포 줄은 이름이 업데이트 화면으로 잇는다(이슈 #20310) — 표가 없어도, 남의 저장소 배포 줄은 잇지 않는다."""
+    (c1, _c2, _c3), write, dst = deployed
+    _merged(conn, "claude", c1, "cl-one")
+    link = '<a href="/update" title="이 관제소의 버전 — 업데이트 화면">claude-home 배포</a>'
+    assert link in _deploy_srow(merge_queue.render_page("T"))                    # 표가 없어도(「배포 기록 없음」)
+    write(c1)
+    row = _deploy_srow(merge_queue.render_page("T"))
+    assert link in row and "최신" in re.sub(r"<[^>]+>", "", row)
+    monkeypatch.setattr(config, "SELF_REPO", ("edge", ""))
+    row = _deploy_srow(merge_queue.render_page("T"))
+    assert "/update" not in row and "<b>claude-home 배포</b>" in row
 
 
 def test_no_deploy_pill_on_edgesquare_cards(conn, deployed):
@@ -2184,7 +2238,7 @@ def test_mq_js_escape_yields_to_other_overlays():
     i = src.index("if(e.key!=='Escape')return;")
     esc = src[i:src.index("},true);", i)]
     assert "querySelector(CF_ON)" in esc and "if(!inside&&overlay(f))return;" in esc
-    assert "OVERLAY='dialog[open],[aria-modal=true]'" in src and "sw-open" in src
+    assert "OVERLAY='dialog[open],[aria-modal=true],.scp-pop'" in src and "sw-open" in src   # 저장소 고르개도 겹창(#20292)
 
 
 def test_mq_js_stale_body_refresh_link_reloads():
@@ -2504,3 +2558,275 @@ def test_halt_row_tops_needs_and_head_counts_it(conn, monkeypatch):
         assert '손댈 것 <span class="n num">2</span>' in n and n.index('id="halt-edge"') < n.index(f'id="mq{rid}"')
     tracker.setting_set(conn, merge_worker.halt_key("edge"), "")
     assert '손댈 것 <span class="n num">1</span>' in _needs_sec(merge_queue.render_page("T"))
+
+
+# ── 정지 줄 — 지금 일하는 세션이 있나·수리 띄우기·알림 한 통(이슈 #20252) ──────────────────────────────
+
+def test_repair_who_states():
+    W = merge_queue.repair_who
+    assert W({"key": "repairing", "mins": 3}) == "work"
+    assert W({"key": "repairing", "stuck": "unc"}) == "work", "확인 불가가 막아도 세션은 일한다"
+    assert W({"key": "repair_held", "busy": "work", "bg": "a"}) == "work"
+    assert W({"key": "repair_held", "busy": "idle", "bg": "a"}) == "wait"       # 다음 점검이 멈추고 띄운다
+    assert W({"key": "repair_held", "busy": "gone"}) == "wait"
+    assert W({"key": "repair_wait", "wait": 9}) == "wait"
+    assert W({"key": "repair_wait", "wait": 9, "stuck": "lane"}) == "stuck"
+    assert W({"key": "repair_idle", "ask": "perm"}) == "ask"
+    for x in ({"key": "failed"}, {"key": "repair_over"}, {"key": "repair_held", "stuck": "person", "busy": "ask"},
+              {"key": "repair_held", "stuck": "unswept", "busy": "gone"}, {"key": "repair_over", "stuck": "reds"}):
+        assert W(x) == "none", x
+    assert W({"key": "failed", "unread": True}) == "unknown" and W({"key": "repair_held", "stuck": "unread"}) == "unknown"
+    assert W({"key": "landed"}) == "nofix" and W(None) == "none"
+
+
+def test_can_launch_needs_a_row_and_nobody_blocking():
+    C = merge_queue.can_launch
+    assert C({"key": "failed", "rid": 5}) and C({"key": "repair_over", "rid": 5})
+    assert C({"key": "repair_held", "stuck": "unswept", "rid": 5})
+    assert not C({"key": "failed"}), "띄울 실패 행을 모른다"
+    assert not C({"key": "repair_held", "stuck": "person", "busy": "ask", "rid": 5}), "산 세션이 있으면 가드가 거절한다"
+    assert not C({"key": "repairing", "rid": 5}) and not C({"key": "repair_idle", "rid": 5})
+
+
+def test_held_text_says_whether_the_blocker_works():
+    T = merge_queue.repair_text
+    assert T({"key": "repair_held", "busy": "work", "bg": "43fe0abc11"}) == "수리 발사 보류 — 막은 세션 43fe0abc 이 일하는 중"
+    assert T({"key": "repair_held", "busy": "idle", "bg": "43fe0abc"}) == \
+        "수리 발사 보류 — 막은 세션 43fe0abc 이 쉬는 중, 다음 점검에 관제소가 띄운다"
+    assert T({"key": "repair_held", "busy": "gone"}) == "수리 발사 보류 — 막던 세션이 끝났다, 다음 점검에 관제소가 띄운다"
+    assert T({"key": "repair_held", "stuck": "person", "busy": "ask", "bg": "43fe0abc"}) == \
+        "수리 발사 보류 — 막은 세션 43fe0abc 이 사람 답을 기다린다"
+    assert T({"key": "repair_held", "stuck": "person", "busy": "idle", "bg": "43fe0abc"}) == \
+        "수리 발사 보류 — 사람이 띄운 세션 43fe0abc 이 쉬는 중"
+    assert T({"key": "repair_held", "bg": "43fe0abc"}) == "산 세션 43fe0abc 때문에 수리 발사 보류", "옛 꼴 그대로"
+
+
+def test_settle_reads_the_blocker_from_the_registry(conn, monkeypatch):
+    """보류(`repair_held`)는 막은 세션의 등록부 상태를 `busy` 로 싣는다 — 일함·답 기다림·쉼(관제소 세션)·없음."""
+    r = {"id": 5, "issue_id": 7}
+    sess = [{"issue_id": 7, "bg_id": "aaaa1111", "claude_sid": "s1", "created": "2026-12-11T09:00:00"}]
+    held = {"key": "repair_held", "bg": "aaaa1111", "issue": 7}
+    now = _dt1217.datetime(2026, 12, 11, 10, 0)
+    monkeypatch.setattr(merge_queue, "_session_last", lambda bg, sid: None)
+
+    def settle(status, owned=(), sweeps=True, live=True):
+        monkeypatch.setattr(tracker, "owned_bg_ids", lambda c, days=7: set(owned))
+        rows = [{"bg": "aaaa1111", "sid": "s1", "status": status, "waiting_for": ""}] if live else []
+        return merge_queue._settle(conn, r, dict(held), sess, rows, lambda _r: sweeps, now)
+    got = settle("busy")
+    assert (got["busy"], got.get("stuck"), got["bg"]) == ("work", None, "aaaa1111")
+    assert merge_queue.repair_who(got) == "work" and merge_queue.self_heals(got)
+    got = settle("waiting")
+    assert (got["busy"], got["stuck"]) == ("ask", "person")
+    got = settle("idle")
+    assert (got["busy"], got["stuck"]) == ("idle", "person"), "사람이 띄운 쉬는 세션"
+    got = settle("idle", owned={"aaaa1111"})
+    assert (got["busy"], got.get("stuck")) == ("idle", None) and merge_queue.repair_who(got) == "wait"
+    got = settle("idle", owned={"aaaa1111"}, sweeps=False)
+    assert (got["busy"], got["stuck"]) == ("idle", "unswept") and merge_queue.can_launch(dict(got, rid=5))
+    got = settle("busy", live=False)
+    assert (got["busy"], got.get("stuck")) == ("gone", None) and merge_queue.repair_who(got) == "wait"
+
+
+def test_halt_alert_once_per_halt():
+    meta = {"issue": 7, "row": 40, "branch": "b", "reds": 1}
+    since = "2026-12-11T09:00:00"
+    got = merge_queue.halt_alert("edge", meta, {"key": "repair_over", "rid": 40}, since=since)
+    assert got is not None
+    key, title, body = got
+    assert key == f"halt-norepair:edge:40:1:{since}" and "정지" in title and "수리 없음" in title
+    assert "수리 세션을 돌려야 한다" in body and body.startswith("수리 세션이 끝났는데 재등록 안 됨")
+    assert merge_queue.halt_alert("edge", meta, {"key": "repair_over", "rid": 40}, since=since)[0] == key, \
+        "같은 정지는 같은 열쇠"
+    assert merge_queue.halt_alert("edge", dict(meta, reds=2), {"key": "failed", "rid": 41}, since=since)[0] != key
+    assert merge_queue.halt_alert("edge", meta, {"key": "failed", "rid": 40}, since="2026-12-11T15:00:00")[0] != key, \
+        "풀었다가 같은 행으로 다시 선 정지는 새 열쇠"
+    for x in ({"key": "repairing", "rid": 40}, {"key": "repair_wait", "wait": 3, "rid": 40}, {"key": "repair_idle", "rid": 40},
+              {"key": "repair_held", "busy": "work", "rid": 40}, {"key": "failed", "unread": True, "rid": 40},
+              {"key": "landed", "rid": 40}, {"key": "failed"}, {"key": "repair_over", "stuck": "reds", "rid": 40}):
+        assert merge_queue.halt_alert("edge", meta, x, since=since) is None, x
+    assert merge_queue.halt_alert("edge", None, {"key": "failed", "rid": 40}) is None, "누가 세웠는지 모르면 안 보낸다"
+    assert merge_queue.halt_alert("edge", meta, None) is None, "고친 요청이 큐에 있다"
+
+
+def test_can_launch_refuses_reds_and_contention():
+    assert not merge_queue.can_launch({"key": "repair_over", "stuck": "reds", "rid": 5}), "_many_reds 가 이미 불렀다"
+    assert not merge_queue.can_launch({"key": "failed", "rid": 5, "contention": True}), "경합은 고칠 것이 없다"
+    assert merge_queue.halt_since("2026-12-11T09:00:00 · 큐 3 #7 b 게이트 red — x") == _dt1217.datetime(2026, 12, 11, 9)
+    assert merge_queue.halt_since("게이트 red — 큐 1") is None and merge_queue.halt_since(None) is None
+
+
+def _old_halt(conn, at="2026-12-11T09:00:00"):
+    """정지 사유 머리에 정지 시각을 적는다(`merge_worker._set_halt` 꼴)."""
+    tracker.setting_set(conn, merge_worker.halt_key("edge"), f"{at} · 큐 1 #1 i1-red 게이트 red — x")
+    conn.commit()
+
+
+NOON = _dt1217.datetime(2026, 12, 11, 12, 0)
+
+
+def test_unrepaired_halt_notifies_once(conn, monkeypatch):
+    """tick 단계(`merge_worker.notify_unrepaired_halts`)는 같은 정지를 한 번만 알린다 — 폰에 닿은 행으로 dedup 한다."""
+    _no_sessions(monkeypatch)
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
+    sent = capture_notes(monkeypatch)
+    _halt_seed(conn, with_repair=False)
+    _old_halt(conn)
+    first = merge_worker.notify_unrepaired_halts(conn, now=NOON)
+    again = merge_worker.notify_unrepaired_halts(conn, now=NOON)
+    assert len(first["sent"]) == 1 and first["sent"][0].startswith("halt-norepair:edge:")
+    assert first["sent"][0].endswith(":2026-12-11T09:00:00")
+    assert again["sent"] == first["sent"], "판정은 tick 마다 같다"
+    rows = conn.execute("SELECT gate, sent FROM notification WHERE dedup=?", (first["sent"][0],)).fetchall()
+    assert [tuple(r) for r in rows].count(("", 1)) == 1 and [r[0] for r in rows].count("dedup") == 1, rows
+    assert len(sent) == 1, "폰에는 한 통"
+    _old_halt(conn, "2026-12-11T10:30:00")              # 풀었다가 다시 섰다 — 새 정지
+    new = merge_worker.notify_unrepaired_halts(conn, now=NOON)["sent"]
+    assert new != first["sent"]
+    # 새 열쇠는 dedup 에 안 걸린다 — 방금 같은 이슈 알림이 닿아 몰림(burst)에 걸리면 폰에 닿은 행이 아니라 다음 tick 이 다시 낸다
+    gates = [r[0] for r in conn.execute("SELECT gate FROM notification WHERE dedup=?", (new[0],))]
+    assert gates and "dedup" not in gates
+
+
+def test_unrepaired_halt_waits_a_tick_and_skips_quiet_hours(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
+    calls = []
+
+    def emit(*a, **k):
+        calls.append(k)
+    _halt_seed(conn, with_repair=False)
+    _old_halt(conn, "2026-12-11T11:57:00")              # 3분 전 — 발사 결과가 아직 판정에 안 들었다
+    assert merge_worker.notify_unrepaired_halts(conn, now=NOON, emit=emit)["sent"] == [] and not calls
+    _old_halt(conn, "2026-12-11T01:00:00")
+    out = merge_worker.notify_unrepaired_halts(conn, now=_dt1217.datetime(2026, 12, 11, 3, 0), emit=emit)
+    assert out == {"sent": [], "skipped": "quiet"} and not calls, "조용시간엔 원장에 쌓지 않는다"
+    assert merge_worker.notify_unrepaired_halts(conn, now=NOON, emit=emit)["sent"] and calls[0]["sent_only"] is True
+
+
+def test_unrepaired_halt_is_quiet_when_landed_or_queued(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    calls = []
+    _halt_seed(conn, with_repair=False)
+    _old_halt(conn)
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: True)     # 다른 브랜치에 얹혀 이미 들어갔다
+    assert merge_worker.notify_unrepaired_halts(conn, now=NOON, emit=lambda *a, **k: calls.append(a))["sent"] == []
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
+    iid = conn.execute("SELECT issue_id FROM merge_request WHERE branch='i1-red'").fetchone()[0]
+    fix = tracker.merge_req_create(conn, iid, "i1-fix", "초록")            # 고친 요청이 큐에 있다
+    tracker.merge_req_mark(conn, fix, "approved", "자동 처리 대기")
+    conn.commit()
+    assert merge_worker.notify_unrepaired_halts(conn, now=NOON, emit=lambda *a, **k: calls.append(a))["sent"] == []
+    assert not calls
+
+
+def test_halt_row_and_card_offer_the_repair_launch(conn, monkeypatch):
+    _no_sessions(monkeypatch)
+    _halt_seed(conn, with_repair=False)
+    conn.commit()
+    html = merge_queue.render_page("T")
+    halt = mq_item(html, "halt-edge")
+    assert "일하는 세션 없음 — 수리 세션이 뜬 적 없음 · 수리 세션을 돌려야 한다 — 눌러서 띄우기" in halt
+    lane = mq_item(html, "lane-edge")
+    red = conn.execute("SELECT id FROM merge_request WHERE branch='i1-red'").fetchone()[0]
+    assert f'action="/merge/{red}/repair" method="post" data-mqcf data-launch>' in lane and "수리 세션 띄우기" in lane
+    assert "일하는 세션 없음 · 수리 세션을 돌려야 한다" in lane
+    assert lane.index(f"/merge/{red}/repair") < lane.index("/merge/resume?repo=edge")
+    assert 'class="btn sm ghost" data-mqcf-go' in lane, "띄우기가 있으면 정지 해제는 테두리로 낮아진다"
+
+
+def _repair_world(conn, monkeypatch, detail="충돌: 선병합 실패"):
+    _no_sessions(monkeypatch)
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+    tracker.merge_req_mark(conn, rid, "failed", detail)
+    conn.commit()
+
+    def log(text):
+        c = tracker.connect()
+        tracker.add_log(c, iid, text)
+        c.commit()
+        c.close()
+    return iid, rid, log
+
+
+def test_handle_repair_takes_the_worker_launch(conn, monkeypatch):
+    iid, rid, log = _repair_world(conn, monkeypatch)
+    got = []
+
+    def launched(row, verdict, detail):
+        got.append((row["id"], verdict, detail))
+        log("[머지 수리 발사] i7-fix — 세션 abcd1234")
+    monkeypatch.setattr(merge_worker, "launch_repair", launched)
+    code, body, loc = merge_queue.handle_repair(rid, {})
+    assert got == [(rid, "conflict", "충돌: 선병합 실패")] and loc == "/merge#lane-edge"
+    monkeypatch.setattr(merge_worker, "launch_repair", lambda *a: None)
+    code, body, loc = merge_queue.handle_repair(rid, {})
+    assert loc == "" and "수리 세션을 띄우지 못했다" in body
+    monkeypatch.setattr(merge_worker, "launch_repair",
+                        lambda row, v, d: log(f"[머지 수리 보류] i7-fix (큐 {rid} · 머지 충돌) — 산 세션 일하는 중"))
+    code, body, loc = merge_queue.handle_repair(rid, {})
+    assert loc == "" and "보류로 남겼다" in body and "산 세션 일하는 중" in body
+    tracker.merge_req_mark(conn, rid, "merged", "끝")
+    conn.commit()
+    code, body, loc = merge_queue.handle_repair(rid, {})
+    assert loc == "" and "실패 상태가 아니다" in body
+
+
+@pytest.mark.parametrize("case", ["superseded", "reregistered", "landed", "contention", "held", "repairing"])
+def test_handle_repair_does_not_launch_what_needs_no_launch(conn, monkeypatch, case):
+    """화면이 낡았어도 서버가 그 행의 수리 상태를 다시 잰다 — 이어받음·이미 머지됨·이미 들어감·경합·보류·고치는 중은 안 띄운다."""
+    iid, rid, log = _repair_world(conn, monkeypatch, detail="경합: 겹침" if case == "contention" else "게이트 red")
+    if case == "superseded":
+        later = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+        tracker.merge_req_mark(conn, later, "merged", "abc 머지")
+    elif case == "reregistered":
+        later = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
+        tracker.merge_req_mark(conn, later, "approved", "자동 처리 대기")
+    elif case == "landed":
+        monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: True)
+    elif case == "held":
+        log(f"[머지 수리 보류] i7-fix (큐 {rid} · 머지 게이트 red) — 산 세션 있음")
+    elif case == "repairing":
+        sid = "aaaaaaaa-1111-4222-8333-944455556666"
+        tracker.add_session(conn, iid, f"merge-{rid}-i7-fix", sid, BG_1217, origin="repair")
+        monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [
+            {"bg": BG_1217, "sid": sid, "pid": 11, "status": "busy", "status_at": 0, "waiting_for": ""}])
+    conn.commit()
+    calls = []
+    monkeypatch.setattr(merge_worker, "launch_repair", lambda *a: calls.append(a))
+    code, body, loc = merge_queue.handle_repair(rid, {})
+    assert not calls and loc == "" and "이미 고치는 중이거나 고칠 것이 없다" in body, case
+
+
+def test_handle_repair_second_press_does_not_leave_a_held_line(conn, monkeypatch):
+    """두 기기에서 누름 — 첫 누름이 띄운 수리 세션이 등록부에 서기 전에 둘째가 와도 다시 띄우지 않는다. 둘째가 가드에 막혀
+    `[머지 수리 보류]` 를 남기면 그 세션이 끝난 뒤 tick 이 또 띄운다."""
+    iid, rid, log = _repair_world(conn, monkeypatch)
+    calls = []
+
+    def launched(row, verdict, detail):
+        calls.append(row["id"])
+        c = tracker.connect()
+        tracker.add_session(c, iid, f"merge-{rid}-i7-fix", "", "c0ffee11", origin="repair", skip_perms=1)
+        c.commit()
+        c.close()
+        log("[머지 수리 발사] i7-fix — 세션 c0ffee11")
+    monkeypatch.setattr(merge_worker, "launch_repair", launched)
+    assert merge_queue.handle_repair(rid, {})[2] == "/merge#lane-edge"
+    code, body, loc = merge_queue.handle_repair(rid, {})          # 등록부는 아직 비었다(_no_sessions)
+    assert calls == [rid] and loc == "" and "이미 고치는 중이거나 고칠 것이 없다" in body
+    assert not any((e["text"] or "").startswith("[머지 수리 보류]") for e in tracker.logs(conn, iid))
+    assert merge_queue._REPAIR_LOCK.acquire(blocking=False)
+    try:                                                          # 다른 누름이 판정·발사 중이면 기다리지 않고 돌려보낸다
+        code, body, loc = merge_queue.handle_repair(rid, {})
+        assert "다른 화면에서 방금 띄우는 중" in body and calls == [rid]
+    finally:
+        merge_queue._REPAIR_LOCK.release()
+
+
+def test_manual_verdict():
+    V = merge_worker.manual_verdict
+    assert V("충돌: x") == "conflict" and V("게이트 red") == "gate_red" and V("경합: y") is None
+    assert V("충돌: x", held="gate_red") == "gate_red" and V("게이트 red", sync=True) == "sync_conflict"

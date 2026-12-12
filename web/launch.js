@@ -10,15 +10,16 @@
      ④ 「다시 재기」는 조각을 받아 줄을 제자리에서 바꾼다(결정 28). 줄이 바뀌면(조각·다시 받기) 접이의 `pf_seen` 을 맞춘다.
      누른 단추와 머리 줄 「띄우는 중」 글은 셸의 submit_guard.js 몫이다. */
   if(window._lnch)return;window._lnch=1;
-  var TOAST_MS=4000;   /* 토스트 보이는 시간(손맛 값 표 — M3 Snackbar short) */
-  var BUZZ_MS=10;      /* 띄우기를 누를 때 진동(손맛 값 표) — iOS Safari 에는 없다, 머리 줄 글 바뀜이 주 신호다 */
+  /* 손맛 값은 공용 손맛 모듈 `esqFeel.K`(web/feel.js — 모든 문서 머리에 동기로 실린다) 한 곳이다(이슈 #20186) — 토스트 보이는
+     시간 `note`(M3 Snackbar short), 띄우기를 누를 때 진동 `buzz`(iOS Safari 에는 없다, 머리 줄 글 바뀜이 주 신호다) */
+  function K(){return window.esqFeel.K;}
   function still(){return !!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);}
   function dur(){
     if(still())return 0;
     var v=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--t-med'));
     return isNaN(v)?300:v;
   }
-  function buzz(){try{if(navigator.vibrate)navigator.vibrate(BUZZ_MS);}catch(e){}}
+  function buzz(){window.esqFeel.buzz(K().buzz);}
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   var RISK='권한 확인 생략';
   function optHtml(t){
@@ -123,7 +124,7 @@
   function toast(){
     var t=document.querySelector('.toast.lt[data-launched]');if(!t)return;
     t.hidden=false;void t.offsetWidth;t.classList.add('on');
-    setTimeout(function(){t.classList.remove('on');setTimeout(function(){t.remove();},dur());},TOAST_MS);
+    setTimeout(function(){t.classList.remove('on');setTimeout(function(){t.remove();},dur());},K().note);
     var ln=line();if(ln){try{ln.focus({preventScroll:true});}catch(e){ln.focus();}}
   }
 

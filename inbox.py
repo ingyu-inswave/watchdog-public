@@ -1027,7 +1027,8 @@ def render_detail(token, iid):
                            dflt["launch.perm_mode"])
                  + _select("ctx_max",
                            [(str(c), f"컨텍스트 상한 {c}%")
-                            for c in defaults.CTX_CHOICES],
+                            # 설정에 적은 수가 보기 밖이어도 그 값이 첫 선택이다(이슈 #20252 — 이슈 발사 폼과 같은 규칙)
+                            for c in sorted(set(defaults.CTX_CHOICES) | {dflt["launch.ctx_max"]})],
                            str(dflt["launch.ctx_max"]))
                  # 권한 확인 생략(이슈 #1892) — 이 칸이 없던 동안 폼이 값을 안 보내 인박스 발사가 늘 0(auto 모드)으로 떴다.
                  + '<label style="display:block;margin:6px 0">'
@@ -1037,7 +1038,7 @@ def render_detail(token, iid):
                  + '<label style="display:block;margin:6px 0">'
                    '<input type="checkbox" name="notify" value="1"'
                  + (" checked" if dflt["launch.notify"] else "")
-                 + '> 폰 알림 — 세션이 막히거나 끝나면 ntfy 로 알린다</label>'
+                 + '> 폰 알림 — 세션이 막히거나 끝나면 폰으로 알린다</label>'
                  + '<p class="meta">프롬프트는 위 조각 + 덧붙임 + 묶인 조각을 '
                    '모두 이어 붙여 서버가 만든다 — 여기서 따로 쓰지 않는다.</p>' + where
                  + '<div class="btns"><button type="submit" class="btn wide"'

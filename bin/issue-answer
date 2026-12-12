@@ -229,7 +229,7 @@ def main(argv):
 
     src = cli_token()
     if not src[0]:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
 
     if seq is None:
         # 이슈 번호만 줬다 — --all-default 전용 자리.

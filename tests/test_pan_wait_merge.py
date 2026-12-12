@@ -256,7 +256,7 @@ def test_close_gate_line3_names_wait_merge(conn):
     iid = tracker.create(conn, "트랙", size="L", body=LEDGER)
     why = pan_ledger.close_gate(conn, iid, "/opt/wd/bin")
     assert (f'  3. 아직 남았으면 닫지 마라 — 판 머지를 올렸으면 /opt/wd/bin/issue-followup {iid} "<제목>" '
-            '--wait-merge, 조건이 남았으면 --wait-until <날짜> --cond "<조건>" --pan <판>.') in why.splitlines()
+            '--wait-merge, 조건이 남았으면 --wait-until <날짜> --cond "<조건>" --pan <판>(이슈·머지 요청이 끝나길 기다리면 --cond-issue <번호>[:<판>]·--cond-merge <요청번호> 도).') in why.splitlines()
 
 
 def test_ledger_issue_decision_gate_does_not_send_to_followup(conn):

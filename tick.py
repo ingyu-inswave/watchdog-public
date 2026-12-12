@@ -5,10 +5,12 @@
 `check_latest_slot` 감싸기와 같은 이유). 실패 줄은 `run` 이 한 줄 찍고 러너는 다시 찍지 않는다.
 
 `main` 의 순서: ① 켠 플러그인의 화면 밖 자리 적재(`HEADLESS`, 실패는 한 줄로 삼킨다) ② 플러그인
-tick(등록 순) ③ 핵심 여덟 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료) → 세션 막힘·종료
-(`check_agents`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) → 조용시간
-digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기. 여덟은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
-배달된다.
+tick(등록 순) ③ 핵심 열 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료, 보관 측정 신선도, 등록한 PC 의 `pc_up`·`pc_busy` 를 `pcs.json` 에서 읽어 재고 같은 관찰 두 번을 세는 `_streak` 키를 상태 파일에 두고, 규칙 화면의 고칠 것을 몫마다 알리는 `rules_round` 가 `run` 안 끝자리에 선다 — 점검 줄에는 싣지 않는다) → 세션 막힘·종료
+(`check_agents`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) →
+일 끝남 그물(`workspan.sweep`, 닫기 처리기 밖에서 닫힌 이슈) → 조용시간
+digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기 → 새 버전 확인(`update_check` —
+`updateinfo.tick_check`, 공개 설치에서 설정 간격이 지났을 때만 공개 저장소에 닿는다, 이슈 #20310). 열은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
+배달된다. 새 버전 확인은 맨 끝이다 — fetch 가 20초까지 걸려도 앞의 점검을 늦추지 않는다.
 
 timer 는 이 파일을 `__main__` 으로 돈다. 등록부가 `import tick` 으로 일을 넣으므로 같은 모듈을
 가리키게 한다 — 안 그러면 표가 둘이 되어 넣은 일이 안 보인다(배치와 같은 이유)."""
@@ -69,7 +71,27 @@ def run(now=None):
 SESSION_END_GRACE_MIN = 10   # 이 안에 이슈가 닫혔으면 완주 알림이 대신 갔다
 
 
-def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None):
+def _machine_waits(bg_ids):
+    """막힌 세션 가운데 「세션 막힘」을 내지 않을 것 — 화면과 같은 판정(`sessionlist.context_for`)이다.
+
+    - 기계가 깨울 것(머지·push 기다림, 이슈 #20142).
+    - 계정 한도·로그인 끊김으로 선 것(대화 기록 갈래 `block == "limit"`, 이슈 #20290 시안 판단 29) — 한도 알림 카드(`limitcard`)가
+      한 판에 카드 하나로 대신 알린다. 다른 갈래(물음·카드·권한)는 그대로 알린다."""
+    import machinewait
+    import sessionlist
+    out = set()
+    conn = tracker.connect()
+    try:
+        for bg in bg_ids:
+            got = sessionlist.context_for(conn, bg)
+            if got is not None and (got[0].v.kind in machinewait.WORD or getattr(got[0].sig, "block", "") == "limit"):
+                out.add(bg)
+    finally:
+        conn.close()
+    return out
+
+
+def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None, machine_fn=None):
     """opt-in 발사 세션의 blocked 진입 + 종료를 한 번에 본다.
 
     **스냅샷을 두 번 쓰지 않는다.** 검사마다 state 를 읽고 쓰면 뒤에 쓰는 쪽이
@@ -78,6 +100,9 @@ def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None):
 
     수집 실패는 감시 본체를 막지 않고 **스냅샷도 갱신하지 않는다**(실패 후
     복귀 주기의 전이 오탐 방지).
+
+    `machine_fn` 이 고른 막힌 세션은 `machine` 으로 적는다 — 알리지 않고, 앞서 보낸 알림은 거두기가 내리고(`retract._session_blocked`),
+    기다리던 머지가 실패해 사람 몫으로 돌아오면 `blocked` 로 바뀌어 그때 알린다.
 
     막힘은 사람이 답해야 풀리는 요구라 결정과 같은 `prio=4` 다. 두 갈래 모두 `emit_detail` 의 사유를 보고,
     사유가 있으면(조용시간·dedup·음소거, 종료는 통지 보류 `notice` 까지 — 이슈 #1231) 발행 실패로 찍지 않는다 —
@@ -94,6 +119,12 @@ def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None):
         print(f"[watch] agents 수집 실패 — 전이 감지 건너뜀: {e}",
               file=sys.stderr)
         return
+    stuck = sorted(b for b, s in cur.items() if s == "blocked")
+    if machine_fn is not None and stuck:
+        try:
+            cur.update(dict.fromkeys(machine_fn(stuck), "machine"))
+        except Exception as e:  # noqa: BLE001 — 못 가르면 사람 몫으로 알린다
+            print(f"[watch] 기계 대기 판정 실패: {e}", file=sys.stderr)
     prev = state.load(state_path)
     blocked = claude_run.blocked_transitions(prev, cur)
     ended = claude_run.ended_transitions(prev, cur)
@@ -361,6 +392,16 @@ def _notify_targets(bg_ids):
         conn.close()
 
 
+def deliver_parked():
+    """5분 점검 몫 — `forcerelay.deliver_orphans`(받아 둔 글만, 넘기는 중인 relay 행은 건드리지 않는다) → 넘긴 수."""
+    import forcerelay           # 늦은 import — forcerelay 는 issues 를 싣는다
+    conn = tracker.connect()
+    try:
+        return forcerelay.deliver_orphans(conn)
+    finally:
+        conn.close()
+
+
 def main(now=None):
     """감시 timer 의 진입점. 로그 머리 `[watch]` 는 유닛 이름(`watchdog.service`)과 journal 습관을 따른다."""
     now = int(time.time()) if now is None else now
@@ -378,7 +419,7 @@ def main(now=None):
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 자체 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
     import dispatch
-    check_agents(dispatch.agents, config.AGENTS_STATE_PATH, _notify_targets)
+    check_agents(dispatch.agents, config.AGENTS_STATE_PATH, _notify_targets, machine_fn=_machine_waits)
     # 해소된 폰 알림 거두기(이슈 #2354, retract.sweep) — `check_agents` 가 상태 맵을 이번 회차 값으로 갈아 쓴 뒤라야
     # 세션 막힘 판정이 최신이다. 실패가 감시기를 죽이면 안 된다.
     try:
@@ -402,6 +443,18 @@ def main(now=None):
             conn.close()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 권한 요청 다시 알리기 실패: {e}", file=sys.stderr)
+    # 일 끝남 그물(이슈 #20134 판 B) — 닫기 처리기 밖의 닫기 길(동기화·관리인·화면 상태 바꾸기)로 일이 끝났을 때 「일 끝남」을
+    # 보낸다. 같은 세대(다시 열림)는 dedup 이 막는다. 자리는 조용시간 digest 앞이다(계획서 Task 7). 실패가 감시기를 죽이면 안 된다.
+    try:
+        import workspan
+        conn = tracker.connect()
+        try:
+            for line in workspan.sweep(conn):
+                print(f"[watch] {line}", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 일 끝남 그물 실패: {e}", file=sys.stderr)
     # 조용시간 해제 digest — 억제분이 있었을 때만 한 건. 이어서 낮 통지 묶음(칸마다 한 건, 쌓인 게 있을 때만).
     # 앞의 실패가 뒤를 삼키지 않게 따로 가둔다.
     try:
@@ -436,6 +489,15 @@ def main(now=None):
             conn.close()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 인계 잠금 정리 실패: {e}", file=sys.stderr)
+    # 받아 둔 글 넘기기(이슈 #20300 새 세션으로 넘어가기) — 넘기기 일이 새 세션 소켓을 못 보고 끝났거나 띄우기에 실패해 남은
+    # 글을 지금 산 묶인 세션 소켓에 넘긴다(깨우기·이어 띄우기는 없다). 넘기는 중인 이슈는 건드리지 않는다(도는 일이 넘긴다).
+    # 실패가 감시기를 죽이면 안 된다.
+    try:
+        n = deliver_parked()
+        if n:
+            print(f"[watch] 받아 둔 글 {n}개를 넘겼다", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 받아 둔 글 넘기기 실패: {e}", file=sys.stderr)
     # 멈춘 조각 감시(이슈 #883, coord.check_stalled) — 머지됐는데 열린 채 산 세션이 없는 조각이 15분 이어지면
     # 조정자 우편에 멈춤 사건 하나를 쓰고 사람에게 한 번 알린다. 우편만 쓰고 보내기는 바로 아래 찌르기가
     # 콘솔에 맡긴다 — 콘솔 밖인 여기서 배달하면 같은 세션에 `--resume` 이 두 번 나간다(#746). 그래서 이
@@ -460,6 +522,13 @@ def main(now=None):
             conn.close()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 조정 사건 찌르기 실패: {e}", file=sys.stderr)
+    # 새 버전 확인(`update_check`, 이슈 #20310) — 공개 설치에서 `update.auto_check` 가 켜져 있고 `check.json` 이 `update.check_every`
+    # 분보다 오래됐을 때만 fetch 한다. `tick_check` 는 던지지 않지만, 싣기 실패도 감시기를 죽이면 안 된다.
+    try:
+        import updateinfo
+        updateinfo.tick_check(now)
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 새 버전 확인 실패: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

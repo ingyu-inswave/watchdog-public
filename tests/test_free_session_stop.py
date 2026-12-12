@@ -91,7 +91,7 @@ def test_finished_free_session_reads_as_ended_not_running(conn):
     assert r["ended_at"] == "2026-12-07T17:30:00"
     [f] = _flow(conn)
     assert (f["bucket"], f["status"]) == ("done", "끝남 · 1시간 전 · 초안을 보냈다")
-    assert now_model.partition([f], now=NOW, last_sess={}, updated={})["free"] == []                # 「지금」 돌고 있음 수에 안 든다
+    assert now_model.partition([f], now=NOW, last_sess={}, updated={})["free"] == []                # `free`(옛 「지금」 돌고 있음 수)에 안 든다
     html = flow_view.render_list([f], token="t", now=NOW)
     assert "단계 모름" not in html and "wf-s-g" not in html and "메일 초안" in html and "리포트 없음" not in html
 

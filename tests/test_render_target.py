@@ -12,7 +12,7 @@ import auth
 import changes
 import config
 import console
-import now_view
+import flow_view
 import tracker
 import ui
 from helpers import LiveConsole
@@ -58,7 +58,7 @@ def env(monkeypatch):
 
 
 def _direct(path):
-    key = (path, None, True)
+    key = (path, None, True, None)
     return console.render_target(key, console.target_ctx(key))
 
 
@@ -74,7 +74,7 @@ def _same(lc, path):
 
 
 def _targets(iid):
-    return ["/", *console.TARGET_FRAGS, "/issues", "/merge", f"/issues/{iid}"]
+    return ["/issues", "/merge", f"/issues/{iid}"]
 
 
 def test_route_body_is_render_target_body(env):
@@ -85,19 +85,35 @@ def test_route_body_is_render_target_body(env):
     assert "미리 짓기 이슈" in _direct(f"/issues/{iid}")[1]
 
 
+def test_slot_form_is_the_slot_route_body(env):
+    """칸 꼴(이슈 #20088) — 열쇠의 `"slot"` 이 라우트의 `wdslot=1` 과 같은 본문을 내고, 그린 뒤 칸 표시가 남지 않는다."""
+    lc, iid = env
+    for path in ("/issues", "/merge", f"/issues/{iid}"):
+        key = (path, None, "slot", None)
+        for _ in range(3):
+            a = console.render_target(key, console.target_ctx(key))
+            got = lc.get(path + "?wdslot=1")
+            if a == console.render_target(key, console.target_ctx(key)):
+                break
+        assert got == a and '<body class="slot"' in a[1] and '<body class="slot"' not in _direct(path)[1], path
+    assert not ui.slot_on()
+
+
 def test_target_kind():
-    assert [console.target_kind(p) for p in ("/", "/now/cards", "/issues", "/merge", "/issues/7", "/issues/7/")] == \
-        ["home", "frag", "issues", "merge", "detail", "detail"]
-    for p in ("/issues/7/panel", "/issues/flow", "/delegate", "/todos/next", "/code", "/issues/x"):
+    assert [console.target_kind(p) for p in ("/issues", "/merge", "/issues/7", "/issues/7/")] == \
+        ["issues", "merge", "detail", "detail"]
+    # `/` 는 이슈로 302 하고 옛 「지금」 조각은 빈 조각이다(#20145 판 2) — 미리 짓지 않는다
+    for p in ("/", "/now/cards", "/now/next", "/delegate/card",
+              "/issues/7/panel", "/issues/flow", "/delegate", "/todos/next", "/code", "/issues/x"):
         assert console.target_kind(p) is None, p
     with pytest.raises(ValueError):
-        console.render_target(("/code", None, True), {"stamp": ["b", 0]})
+        console.render_target(("/code", None, True, None), {"stamp": ["b", 0]})
 
 
 def test_ctx_round_trips_through_json(env):
     _lc, iid = env
     for path in _targets(iid):
-        key = (path, None, True)
+        key = (path, None, True, None)
         ctx = console.target_ctx(key)
         want = console.render_target(key, ctx)
         key2, ctx2 = json.loads(json.dumps([key, ctx]))
@@ -111,32 +127,32 @@ def test_ctx_round_trips_through_json(env):
 
 def test_ctx_schema(env):
     _lc, iid = env
-    ctx = console.target_ctx((f"/issues/{iid}", None, True))
+    ctx = console.target_ctx((f"/issues/{iid}", None, True, None))
     assert set(ctx) == {"token", "stamp", "dv", "agents", "shell", "fails", "repos"}
     assert ctx["repos"] == {"gen": config.REPOS_GEN, "default": config.MERGE_REPO_DEFAULT}       # 등록 판(이슈 #20089)
     assert ctx["token"] == "tok" and ctx["stamp"] == [changes.BOOT, 0] and ctx["dv"] is None
     assert ctx["agents"]["rows"] == {ROW["id"]: ROW} and ctx["agents"]["error"] == ""
     assert set(ctx["agents"]) == {"rows", "error", "at", "gen"}
-    assert set(ctx["shell"]) == {"hk", "mine", "home"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
-    assert console.target_ready((f"/issues/{iid}", None, True), ctx)
+    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "view", "popout"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
+    assert console.target_ready((f"/issues/{iid}", None, True, None), ctx)
 
 
 def test_empty_or_stale_cache_is_not_ready(env):
     """세션 목록 캐시가 비었거나 `PANEL_AGENTS_AGE` 를 넘었으면 ctx 의 agents 가 None — 상세·`/merge` 는 짓지 않는다."""
     _lc, iid = env
     console._agents_cache.update(at=time.time() - console.PANEL_AGENTS_AGE - 1)
-    ctx = console.target_ctx(("/merge", None, True))
+    ctx = console.target_ctx(("/merge", None, True, None))
     assert ctx["agents"] is None
-    assert not console.target_ready(("/merge", None, True), ctx)
-    assert not console.target_ready((f"/issues/{iid}", None, True), ctx)
-    assert console.target_ready(("/issues", None, True), ctx) and console.target_ready(("/now/cards", None, True), ctx)
+    assert not console.target_ready(("/merge", None, True, None), ctx)
+    assert not console.target_ready((f"/issues/{iid}", None, True, None), ctx)
+    assert console.target_ready(("/issues", None, True, None), ctx) and not console.target_ready(("/now/cards", None, True, None), ctx)
     console._agents_cache.update(rows=None)
-    assert console.target_ctx(("/merge", None, True))["agents"] is None
+    assert console.target_ctx(("/merge", None, True, None))["agents"] is None
 
 
 def test_stamp_comes_from_ctx():
     """`<body>` 의 신선도 번호는 ctx 값이다 — 짓기 프로세스의 기동 id 가 아니라 콘솔이 실어 보낸 것."""
-    key = ("/", None, True)
+    key = ("/issues", None, True, None)
     ctx = {**console.target_ctx(key), "stamp": ["b9", 7], "dv": [2, 41]}
     _code, body = console.render_target(key, ctx)
     assert 'data-fresh-seq="7" data-fresh-boot="b9"' in body
@@ -156,12 +172,13 @@ def _assert_clear():
     assert not config.request_is_relay() and getattr(config._RB, "origin", "") == ""
     assert getattr(ui._REQ, "chrome", None) is None and ui.request_path() is None and getattr(ui._REQ, "hk", None) is None
     assert getattr(changes._REQ, "held", None) is None and getattr(changes._REQ, "dv", None) is None
+    assert getattr(ui._REQ, "scope", None) is None and getattr(ui._REQ, "peek", None) is None
 
 
 def test_locals_are_cleared_after_render(monkeypatch):
     monkeypatch.setattr(changes, "_W", None)
     _assert_clear()
-    key = ("/now/cards", "/watchdog/c/alice", False)
+    key = ("/issues", "/watchdog/c/alice", False, None)
     ctx = console.target_ctx(key)
     code, body = console.render_target(key, ctx)
     assert code == 200 and body
@@ -172,18 +189,18 @@ def test_locals_are_cleared_on_exception(monkeypatch):
     monkeypatch.setattr(changes, "_W", None)
     seen = {}
 
-    def boom(token):
+    def boom(token, **_kw):
         seen.update(base=config.base_path(), chrome=ui.chrome_on(), stamp=changes.stamp(), dv=changes.dv_key(),
                     token=auth.page_token(), path=ui.request_path(), hk=ui.hotkeys())
         raise RuntimeError("그리기 실패")
-    monkeypatch.setattr(now_view, "render_cards_fragment", boom)
-    key = ("/now/cards", "/watchdog/c/alice", False)
+    monkeypatch.setattr(flow_view, "render_page", boom)
+    key = ("/issues", "/watchdog/c/alice", False, None)
     ctx = {**console.target_ctx(key), "token": "T2", "stamp": ["bb", 3], "dv": [1, 9],
            "shell": {"hk": {"map": {"/x": "q"}, "on": True, "promo": False}, "mine": [], "home": ""}}
     with pytest.raises(RuntimeError, match="그리기 실패"):
         console.render_target(key, ctx)
     assert seen == {"base": "/watchdog/c/alice", "chrome": False, "stamp": ("bb", 3), "dv": (1, 9), "token": "T2",
-                    "path": "/now/cards", "hk": {"/x": "q"}}
+                    "path": "/issues", "hk": {"/x": "q"}}
     _assert_clear()
 
 
@@ -198,7 +215,7 @@ def test_request_locals_are_restored(monkeypatch):
     changes.begin()
     try:
         before = _locals()
-        console.render_target(("/now/pins", "/watchdog/c/bob", True), console.target_ctx(("/now/pins", None, True)))
+        console.render_target(("/issues", "/watchdog/c/bob", True, None), console.target_ctx(("/issues", None, True, None)))
         assert _locals() == before
         assert config.request_outside_base() == "https://out.example/watchdog/c/bob"
     finally:
@@ -213,7 +230,7 @@ def test_request_locals_are_restored(monkeypatch):
 
 
 def test_relay_prefix_is_planted():
-    key = ("/issues", "/watchdog/c/alice", True)
+    key = ("/issues", "/watchdog/c/alice", True, None)
     _code, body = console.render_target(key, console.target_ctx(key))
     assert "/watchdog/c/alice/issues" in body
     assert not config.request_is_relay()
@@ -256,8 +273,8 @@ def test_relay_route_body_is_render_target_body(env):
     """사외 길 열쇠(접두)도 라우트 본문과 같다 — 접두가 열쇠의 몫인 까닭. 절대 주소 바꿔 쓰기는 보낼 때 몫이라 견주기 전에 같게 입힌다."""
     _lc, iid = env
     prefix = "/watchdog/c/alice"
-    for path in ("/", "/now/cards", "/issues", "/merge", f"/issues/{iid}"):
-        key = (path, prefix, True)
+    for path in ("/issues", "/merge", f"/issues/{iid}"):
+        key = (path, prefix, True, None)
         for _ in range(3):
             a = console.render_target(key, console.target_ctx(key))
             got = _relay_get(path, prefix)
@@ -269,17 +286,89 @@ def test_relay_route_body_is_render_target_body(env):
 
 def test_adopt_shell_only_in_worker(monkeypatch):
     """내 메뉴·첫 화면 프로세스 캐시는 `adopt_shell=True`(짓기 프로세스)일 때만 ctx 값으로 갈아 끼운다 — 콘솔은 주인이라 안 끼운다."""
-    for name in ("_MINE", "_HOME", "MANIFEST", "MANIFEST_URL"):
+    for name in ("_MINE", "_HOME", "_TOOLS", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
     ui.set_mine(ui._MINE)     # 기동의 `mymenu.warm` 꼴 — import 때 manifest 는 플러그인을 싣기 전 모집단이라 바탕을 맞춘다
-    key = ("/", None, True)
+    key = ("/issues", None, True, None)
     ctx = console.target_ctx(key)
     want = console.render_target(key, ctx)
     ui.set_mine(("/issues", "/merge"))
     ui.set_home("/issues")
+    ui.set_tools([("/infra", ["/batch"])], ["/dashboard"])            # 「도구 모두」 차례·숨김(이슈 #20252)
     other = console.render_target(key, ctx)
     assert other != want and ui._MINE == ("/issues", "/merge")      # 콘솔 몫: 캐시를 안 건드린다
+    assert ui.tools_hidden() == {"/dashboard"}
     got = console.render_target(key, ctx, adopt_shell=True)
     assert ui._MINE == tuple(ctx["shell"]["mine"]) and ui._HOME == ctx["shell"]["home"]
+    assert ui.tools_shell() == ctx["shell"]["tools"]
     # 분 경계를 넘으면 상대 시각 글자가 바뀐다 — 그때는 갈아 끼운 뒤(캐시 = ctx 값) 다시 그린 것과 견준다
     assert got == want or got == console.render_target(key, ctx)
+
+
+def test_adopt_shell_takes_popout():
+    """따로 열기 단추·창 크기(이슈 #20297)도 셸 값이다 — 짓기 프로세스는 ctx 값으로 갈아 끼우고, 콘솔은 안 끼운다."""
+    key = ("/issues", None, True, None)
+    try:
+        ui.set_popout(True, "mid")
+        ctx = console.target_ctx(key)
+        assert ctx["shell"]["popout"] == {"btn": True, "size": "mid"}
+        ctx["shell"]["popout"] = {"btn": False, "size": "wide"}
+        console.render_target(key, ctx)
+        assert ui.popout_shell() == {"btn": True, "size": "mid"}          # 콘솔 몫: 캐시를 안 건드린다
+        console.render_target(key, ctx, adopt_shell=True)
+        assert ui.popout_shell() == {"btn": False, "size": "wide"}
+    finally:
+        ui.set_popout(True, "mid")
+
+
+def test_tools_reach_the_worker_and_change_the_prebuild_fingerprint(monkeypatch):
+    """「도구 모두」 숨김이 미리 지은 화면에도 서고(짓기 프로세스가 셸 값을 끼운다), 그 값만 바뀌어도 지문이 바뀌어 다시 짓는다(이슈 #20252)."""
+    for name in ("_MINE", "_HOME", "_TOOLS", "MANIFEST", "MANIFEST_URL"):
+        monkeypatch.setattr(ui, name, getattr(ui, name))
+    ui.set_mine(("/issues", "/merge"))
+    key = ("/issues", None, True, None)
+    ui.set_tools((), ())
+    before = console.target_ctx(key)
+    ui.set_tools((), ["/dashboard"])
+    after = console.target_ctx(key)
+    assert after["shell"]["tools"] == {"order": [], "hide": ["/dashboard"]}
+    before["dv"] = after["dv"] = [1, 1]                              # DB 번호는 같다 — 셸 값만 다르다
+    assert None is not console._pb_state(before, 0, key) != console._pb_state(after, 0, key)
+    ui.set_tools((), ())                                             # 짓기 프로세스는 옛 값을 들고 있다
+    body = console.render_target(key, after, adopt_shell=True)[1]
+    assert ui.tools_hidden() == {"/dashboard"}
+    assert 'class="ditem sub tfold" href="/dashboard"' not in body
+
+
+# ── 보는 저장소(이슈 #20179 판 4 작업 4) ───────────────────────────────────────────────────────────────
+
+def test_scope_is_planted_from_key_and_restored(monkeypatch):
+    """열쇠 넷째 칸(기억한 범위)이 그리는 동안 `ui.scope()` 다. 질의 없이 미리 짓는 화면이라 잠시 보기는 없다 — 부르는 스레드에
+    잠시 보기가 있어도 지은 본문에 새지 않는다. 라우트의 질의 붙은 주소(`q`)면 그 요청의 잠시 보기를 둔다. 그린 뒤 요청 값으로 돌아간다."""
+    import scope
+    monkeypatch.setattr(changes, "_W", None)
+    seen = {}
+
+    def probe(token, **_kw):
+        seen.update(scope=ui.scope(), peek=ui.peek(), shown=ui.shown_scope())
+        return "x"
+    monkeypatch.setattr(flow_view, "render_page", probe)
+    key = ("/issues", None, True, "aa")
+    ui.set_scope("bb", scope.PEEK_ALL)
+    try:
+        console.render_target(key, console.target_ctx(key))
+        assert seen == {"scope": "aa", "peek": None, "shown": "aa"}
+        assert (ui.scope(), ui.peek()) == ("bb", scope.PEEK_ALL)
+        ui.set_scope("aa", "cc")
+        console.render_target(key, console.target_ctx(key), {"repo": ["cc"]})
+        assert seen == {"scope": "aa", "peek": "cc", "shown": "cc"}
+    finally:
+        ui.clear_scope()
+        del ui._REQ.scope, ui._REQ.peek
+    console.render_target(key, console.target_ctx(key))
+    _assert_clear()
+
+
+def test_target_locals_carry_scope():
+    names = [n for o, n in console._TARGET_LOCALS if o is ui._REQ][0]
+    assert {"scope", "peek"} <= set(names)

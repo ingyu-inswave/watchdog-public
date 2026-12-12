@@ -1,4 +1,4 @@
-"""이슈 진단 그리기(이슈 #20018 판 3) — 머리 줄의 결론·근거·고치는 자리와 시트 조각 `GET /issues/N/diag?on=now`.
+"""이슈 진단 그리기(이슈 #20018 판 3) — 머리 줄의 결론·근거·고치는 자리와 시트 조각 `GET /issues/N/diag?on=flow`.
 
 글과 판정은 `test_diagnose.py` 가 잰다. 여기는 그것이 화면에 어떻게 서는지만 본다."""
 import re
@@ -143,11 +143,11 @@ def test_sheet_fragment_is_open_and_its_foot_can_move(conn):
     iid = _issue(conn, state="doing", body=_pans("끝남 08ee24e271"), rounds=1)
     h = nv.render_diag_for(conn, iid, token="T", registry=((), ""))
     assert h.startswith('<div class="dgn"') and f'data-dg="{iid}"' in h and "<details" not in h and h.count("<dt>") == 9
-    assert f'data-src="/issues/{iid}/diag?on=now&amp;measure=1"' in h and "data-frag" not in h
+    assert f'data-src="/issues/{iid}/diag?on=flow&amp;measure=1"' in h and "data-frag" not in h
     foot = h[h.index('class="dg-foot"'):]
     # 단추는 폼 밖 바닥에 있고 `form=` 으로 폼을 가리킨다 — 시트가 바닥 자리로 옮겨도 고른 방식이 함께 간다
     assert f'form="dgc-{iid}"' in foot and "</form>" not in foot
-    assert _hidden(h)["back"] == "/" and 'id="launch"' not in h
+    assert _hidden(h)["back"] == "/issues" and 'id="launch"' not in h      # 이슈 목록으로 돌아온다(`DIAG_ON`)
 
 
 def test_sheet_fragment_launch_goes_through_the_one_launch_form(conn, tmp_path):
@@ -155,7 +155,7 @@ def test_sheet_fragment_launch_goes_through_the_one_launch_form(conn, tmp_path):
     _job(tmp_path, "b0000001", "done")
     h = nv.render_diag_for(conn, iid, token="T", registry=((), ""))
     (action, _attrs, body), = _launch_forms(h)
-    assert action == f"/issues/{iid}/session" and _hidden(body)["quick"] == "1" and _hidden(body)["back"] == "now"
+    assert action == f"/issues/{iid}/session" and _hidden(body)["quick"] == "1" and _hidden(body)["back"] == "flow"
     assert "띄울 차례 · 1회차 끝남" in h and "다시 띄우기" in h[h.index('class="dg-foot"'):]
 
 
@@ -165,7 +165,7 @@ def test_sheet_fragment_answers_before_it_measures(conn, monkeypatch):
     monkeypatch.setattr(preflight, "probe", lambda r, **kw: calls.append(1) or [{"label": "/x", "ok": True, "detail": ""}])
     iid = _issue(conn)
     h = nv.render_diag_for(conn, iid, token="T", registry=((), ""))
-    assert calls == [] and f'data-frag="/issues/{iid}/diag?on=now&amp;measure=1"' in h and "확인 중" in h
+    assert calls == [] and f'data-frag="/issues/{iid}/diag?on=flow&amp;measure=1"' in h and "확인 중" in h
     h = nv.render_diag_for(conn, iid, token="T", measure=True, registry=((), ""))
     assert calls == [1] and "data-frag" not in h
 
@@ -180,7 +180,7 @@ def test_sheet_fragment_offers_nothing_while_sessions_are_unknown(conn, monkeypa
 
 def test_sheet_fragment_route(lc, conn):      # noqa: F811
     iid = _issue(conn)
-    code, body = lc.get(f"/issues/{iid}/diag?on=now")
+    code, body = lc.get(f"/issues/{iid}/diag?on=now")      # 열린 옛 「지금」 쪽이 보내는 값도 받는다(`flow` 로 떨어진다, 이슈 #20235)
     assert code == 200 and 'class="dgn"' in body
-    assert lc.get("/issues/999999/diag?on=now")[0] == 404
+    assert lc.get("/issues/999999/diag?on=flow")[0] == 404
     assert lc.post(f"/issues/{iid}/diag", {}, token=TOKEN)[0] == 404

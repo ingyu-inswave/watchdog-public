@@ -4,7 +4,8 @@
 `{ok, code, …}` 만 싣는다 — 끝점·구독 키·토큰은 응답·로그에 없다. 쓰기(POST)는 다른 플러그인 POST 와 같이 콘솔이 폼 칸
 `token` 을 먼저 잰다. 공개키(`GET /webpush/key`)는 비밀이 아니라 GET 이다.
 
-설정 화면에는 플러그인이 줄을 꽂는 자리가 없어 이 화면 하나와 드로어 바로가기(`reg.link`)로 둔다(화면 개편은 이번 판 밖).
+화면은 이것 하나와 드로어 바로가기(`reg.link`)다. 설정 화면에는 「도메인으로 열기」 카드의 옮기는 차례에만 걸음 둘을 꽂는다
+(`move_steps`, 조각 자리 `settings.domain`, 이슈 #20149).
 """
 import json
 
@@ -24,13 +25,49 @@ def _json(code, obj):
     return code, json.dumps(obj, ensure_ascii=False), JSON
 
 
+def _where():
+    """어느 주소에서 구독하나 — 「도메인으로 열기」가 켜져 있으면 도메인 하나다."""
+    import config
+    import ui
+    if not ui.domain():
+        return ('평소 여는 바로가기로 들어와서 구독한다. 직접 주소와 도메인 주소는 브라우저에 서로 다른 앱이라, 한쪽에서 구독하면 '
+                '다른 쪽을 열 때는 끝난 일의 알림이 바로 닫히지 않고 다음 알림이 올 때 닫힌다.')
+    both = '직접 주소와 도메인 주소는 브라우저에 서로 다른 앱이라, 둘 다 구독하면 알림이 두 번 온다.'
+    if config.request_is_relay():
+        return f'구독은 도메인으로 연 이 화면에서 한다. {both} 직접 주소의 구독은 직접 주소로 연 이 화면에서 해지한다.'
+    dom_href = ui.domain() + PATH
+    return (f'구독은 <a href="{ui.esc(dom_href)}" target="_blank" rel="noopener">도메인으로 연 화면</a>에서 한다. {both} '
+            '이 주소의 구독은 위 「해지」로 끈다.')
+
+
+def move_steps(domain, direct):
+    """옮기는 차례의 알림 걸음 둘 — 도메인으로 연 화면에서 구독하기, 이 주소의 구독 끄기. 구독은 출처마다 따로라 끄는 단추는 직접 주소로
+    연 화면에서만 뜻이 있다. 상태와 동작은 `/webpush` 카드와 같은 스크립트(`web/webpush.js`)가 `data-wp-*` 를 보고 맡는다.
+    보내는 설정이 비었으면 걸음이 없다."""
+    import ui
+    if wpapi.conf().missing():
+        return ""
+    dom_href = domain + PATH
+    sub = (f'<li><a href="{ui.esc(dom_href)}" target="_blank" rel="noopener">도메인으로 연 화면에서 알림을 구독한다</a></li>')
+    why = '<p class="meta">끄지 않으면 알림이 두 번 온다.</p>'
+    if not direct:
+        return (f'{sub}<li>직접 주소의 알림 구독을 끈다{why}'
+                '<p class="meta">직접 주소로 연 설정 화면의 이 자리에 끄는 단추가 있다.</p></li>')
+    return (f'{sub}<li id="webpush-move" data-icon="{ui.esc(ui.addr(ui.icons()[1]))}">이 주소의 알림 구독을 끈다{why}'
+            '<div class="btns"><button type="button" class="btn sm ghost" data-wp-act="unsub" data-wp-off disabled>알림 구독 끄기</button>'
+            '<span class="meta" data-wp-msg aria-live="polite"></span></div>'
+            '<p class="meta" data-wp-state aria-live="polite"></p></li>')
+
+
 def page(path, params, token=""):
     """`GET /webpush` — 상태 줄과 단추 넷(구독·해지·시험 알림·아이콘 시험). 상태와 동작은 전 화면 스크립트(`web/webpush.js`)가 이 카드를 보고 채운다."""
     import ui     # 함수 안 — 콘솔 밖(발송처만 싣는 tick·배치)에서 화면 모듈을 끌지 않는다
     c = wpapi.conf()
     miss = c.missing()
     cfg = (f'<p class="meta">사이트 설정 <code>[plugins.webpush]</code> 에 빠진 칸: {ui.esc(", ".join(miss))} — '
-           '채우기 전에는 구독·발송을 하지 않는다.</p>' if miss else "")
+           '채우기 전에는 구독·발송을 하지 않는다.</p>' if miss else
+           '<p class="meta">사본 DB 로 뜬 콘솔이다 — 웹 푸시 서버를 부르지 않아 구독·해지·시험 알림이 안 된다.</p>'
+           if wpapi.is_copy(c) else "")
     body = (
         f'<div class="card" id="webpush-card" data-icon="{ui.esc(ui.addr(ui.icons()[1]))}">'
         '<div class="card-head"><span class="card-title">이 기기에 웹 푸시 받기</span></div>'
@@ -47,8 +84,7 @@ def page(path, params, token=""):
         '<div class="card"><div class="card-head"><span class="card-title">알아 둘 것</span></div>'
         '<p class="meta">기기마다 따로 구독한다. 알림은 관제소 알림과 같은 것이 이 기기에도 온다. '
         '알림 권한을 거절했으면 브라우저 사이트 설정에서 다시 허용해야 한다.</p>'
-        '<p class="meta">평소 여는 바로가기로 들어와서 구독한다. 사내 주소와 사외 주소는 브라우저에 서로 다른 앱이라, 한쪽에서 구독하면 '
-        '다른 쪽을 열 때는 끝난 일의 알림이 바로 닫히지 않고 다음 알림이 올 때 닫힌다.</p></div>')
+        f'<p class="meta">{_where()}</p></div>')
     return 200, ui.page("웹 푸시", body, active="/settings"), None
 
 
@@ -90,11 +126,14 @@ def subscribe(path, form, token=""):
 
 
 def test(path, form, token=""):
-    """`POST /webpush/test` — 발송처로 시험 알림 한 건(주소는 관제소 첫 화면 절대 주소). `{ok, code, eventId, candidateCount}`."""
+    """`POST /webpush/test` — 발송처로 시험 알림 한 건. 주소는 관제소 첫 화면이고, 실제 알림과 같은 바꾸기(`notify.outside_links`)를
+    거친다. `{ok, code, eventId, candidateCount}`."""
     import config
+    import notify
     import wpsend
-    r = wpsend.send({"title": "관제소 시험 알림", "body": "웹 푸시가 이 기기에 닿았다 — 누르면 관제소 첫 화면이 열린다.",
-                     "url": config.OPS_SVC_BASE.rstrip("/") + "/", "prio": 3, "tags": []})
+    r = wpsend.send(notify.outside_links({
+        "title": "관제소 시험 알림", "body": "웹 푸시가 이 기기에 닿았다 — 누르면 관제소 첫 화면이 열린다.",
+        "url": config.OPS_SVC_BASE.rstrip("/") + "/", "prio": 3, "tags": []}))
     out = {"ok": r["ok"], "code": r["code"], "eventId": r["eventId"], "candidateCount": r["candidateCount"]}
     if not r["ok"]:
         out["status"] = r["status"]

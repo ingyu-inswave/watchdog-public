@@ -32,9 +32,10 @@ import shutil
 import sqlite3
 
 import tracker
+import wdhome
 
 FILES_DIR = os.environ.get("WATCHDOG_FILES_DIR",
-                           os.path.expanduser("~/.watchdog/files"))
+                           wdhome.path("files"))
 
 # 파일 **하나**의 상한. 화면 녹화(실측 47MB 가 20MB 상한에 거절, 이슈 #1312)에
 # 여유를 두되 무한은 아니다(콘솔이 본문을 메모리로 읽는다 — 리포트 8MB 와 같은

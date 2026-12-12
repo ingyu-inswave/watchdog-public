@@ -105,7 +105,7 @@
       if(b&&!b.disabled)f.requestSubmit(b);
     }else if(e.key==='Escape'){
       var c=f.querySelector('[data-act=cancel]');
-      if(c){e.preventDefault();location.href=c.href;}
+      if(c&&!e.defaultPrevented){e.preventDefault();location.href=c.href;}   /* 앞 층이 받은 Esc 는 비킨다(이슈 #20292) */
     }
   });
   /* 폰 줄 왼쪽 밀기(폰 판정일 때만, 엔진 몫) — 표식은 서버가 다는 줄의 `data-swipe-l="later"`, 그 폼은 줄 안 `form[data-sw="later"]` */

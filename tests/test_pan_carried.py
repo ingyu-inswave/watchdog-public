@@ -143,7 +143,7 @@ def test_unreachable_repo_is_closed_side(conn, repo, monkeypatch):
 def test_close_gate_names_carried_commit_path(conn):
     iid = tracker.create(conn, "트랙", size="L", body=LEDGER)
     text = pl.close_gate(conn, iid, "/opt/wd/bin")
-    assert "설계서·계획서 판은 다음 판 머지에 실려 들어간 그 판의 커밋 sha 도 받는다(같은 명령)." in text
+    assert "설계서·계획서 판은 다음 판 머지에 실린 그 판의 커밋," in text
     assert f"/opt/wd/bin/issue-pan {iid} <판> 끝남 <sha>" in text
 
 

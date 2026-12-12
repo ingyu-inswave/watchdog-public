@@ -181,8 +181,16 @@ def test_decpanel_wiring():
     js = str(ui.DECPANEL_JS)
     for s in ("[data-dp-go]", "esqSwipe.defer(", "posts:", "{s}초 뒤 보냄", "esqRowPanel.open(",
               "손댈 것을 다 끝냈다", "data-dirty", "esqRecent.add(", "window.nxRefetch", "rp-gone",
-              "이미 답했다 — 다른 곳에서", "결정 다시 열기", "new URLSearchParams("):
+              "이미 답했다 — 다른 곳에서", "new URLSearchParams("):
         assert s in js, s
+
+
+def test_sent_toast_points_at_the_issue_record_not_the_now_screen():
+    """답 알림의 되돌리기 안내(#20145 판 2) — 「지금」 화면과 그 「방금 처리」는 걷혔다. 사람이 답한 결정의 「다시 열기」는 이슈 정보 면
+    기록에 있다(`timeline._reopen_form`). 그림 없는 답과 그림과 함께 보낸 답 두 알림이 같은 글이다."""
+    js = str(ui.DECPANEL_JS)
+    assert js.count("+'되돌리려면 이슈 정보의 기록에서 「다시 열기」'") == 2
+    assert "「지금」 화면 " not in js and "「방금 처리」에서 「결정 다시 열기」" not in js
 
 
 def test_posts_carry_their_decision_ids():
@@ -295,8 +303,11 @@ const marks = (pg) => pg.evaluate(() => { const r = document.querySelector('[dat
   return { mark: r ? [].map.call(r.querySelectorAll('.fr-mark'), (m) => m.textContent) : null,
            pills: r ? r.querySelectorAll('.fr-pend').length : null, pend: localStorage.getItem('wd.pendans') }; });
 async function untilEval(pg, f){ for (let i = 0; i < 60; i++) { if (await pg.evaluate(f)) return; await wait(50); } }
+/* 그 행의 동작 판을 연다 — 데스크톱 행 한 번 누름(이슈 #20255) */
+const call = (pg, id) => pg.click(`[data-key="issue-${id}"] [data-nav-main]`);
 async function desk(){
   const o = await open(P.desk, DESK);
+  await call(o.page, IID);
   await until(() => n(o.log, PANEL) >= 1); await o.page.clock.runFor(100);
   await o.page.waitForSelector('[data-pane=detail] [data-dp-root] [data-dp-go]');
   return o;
@@ -338,7 +349,7 @@ try {
     await ctx.close(); }
   /* 다른 탭(같은 브라우저) — 그 탭의 같은 결정 자리에 알약, 누른 탭은 표지 하나만(알약과 겹쳐 서지 않는다). 되돌리면 둘 다 걷힌다 */
   { const { ctx, page, log } = await desk();
-    const p2 = await ctx.newPage(); await p2.goto(ORIGIN + '/issues');
+    const p2 = await ctx.newPage(); await p2.goto(ORIGIN + '/issues'); await call(p2, IID);
     await p2.waitForSelector('[data-pane=detail] [data-dp-root] [data-dp-go]');
     await page.click('[data-pane=detail] .dp-opt:has(input[value="2"])');
     await page.click('[data-pane=detail] [data-dp-go]'); await page.clock.runFor(400);
@@ -396,15 +407,15 @@ try {
     await until(() => n(log, '/issues/flow') >= 1);
     out.phone = { posts: log.posts.map((p) => p.path), panelGets: n(log, PANEL), listGets: n(log, '/issues/flow') };
     await ctx.close(); }
-  /* 리뷰 I1 — 유예 중인 결정이 답할 수 있는 꼴로 다시 서도 두 번째 누름은 POST 를 또 보내지 않는다. 데스크톱: 답 → 다른 행 누름 →
-     처음 행으로 돌아와 아직 열린 판을 새로 받음 → 보기는 잠겼고 주 단추가 「지금 보내기」라 처음 답이 바로 나간다(이슈 #20024) */
+  /* 리뷰 I1 — 유예 중인 결정이 답할 수 있는 꼴로 다시 서도 두 번째 누름은 POST 를 또 보내지 않는다. 데스크톱: 답 → 다른 행의 판 →
+     처음 행의 판으로 돌아와 아직 열린 판을 새로 받음 → 보기는 잠겼고 주 단추가 「지금 보내기」라 처음 답이 바로 나간다(이슈 #20024) */
   { const { ctx, page, log } = await desk();
     await page.click('[data-pane=detail] .dp-opt:has(input[value="2"])');
     await page.click('[data-pane=detail] [data-dp-go]'); await page.clock.runFor(400);
     const t0 = await toast(page);
-    await page.click('[data-key="issue-90"] [data-nav-main]');
+    await call(page, 90);
     await until(() => n(log, "/issues/90/panel") >= 1); await wait(100); await page.clock.runFor(50);
-    await page.click(`[data-key="issue-${IID}"] [data-nav-main]`);
+    await call(page, IID);
     await until(() => n(log, PANEL) >= 2); await wait(100); await page.clock.runFor(50);
     await page.waitForSelector('[data-pane=detail] [data-dp-root] [data-dp-go]');
     const t1 = await toast(page);
@@ -465,7 +476,7 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
            f'<a class="wf-go" data-nav-main href="/issues/{iid}">#{iid}</a></div>'
            f'<div class="wf-row" data-nav-item data-key="issue-90"><a class="wf-go" data-nav-main href="/issues/90">#90</a></div></div>')
     # 셸 번들(web/fresh.js 포함)은 화면 스크립트 뒤에 실린다 — 진짜 차례대로
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.RECENT_DONE_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FLOW_JS, ui.FRESH_JS))
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.RECENT_DONE_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FLOW_JS, ui.FRESH_JS))
     desk = f'<!doctype html><meta charset="utf-8"><div>{lst}<div data-pane="detail" hidden></div></div>{scripts}'
     board = decision_panel.render("TOK", issue, rows, prior={}, back="flow") + decision_panel.go(iid, rows)
     phone_list = (f'<div data-pane="list"><div class="wf-row" data-nav-item '
@@ -494,7 +505,7 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     assert post["path"] == f"/issues/{iid}/decisions/answers"
     assert urllib.parse.parse_qsl(post["body"]) == [("token", "TOK"), ("back", "flow"), ("d", str(did)), (f"d{did}_opt", "2")]
     assert got["panelGets"] == 2 and got["listGets"] == 1
-    assert got["sentToast"] == f"#{iid} 답을 보냈다 — 되돌리려면 「지금」 화면 「방금 처리」에서 「결정 다시 열기」"
+    assert got["sentToast"] == f"#{iid} 답을 보냈다 — 되돌리려면 이슈 정보의 기록에서 「다시 열기」"
     assert got["recent"] == [[iid, "answer", [did]]]
     assert got["boardBack"] is True                               # 다시 받은 패널(사본 서버는 같은 판을 낸다)
     assert got["undo"] == {"posts": 0, "panelGets": 1, "shown": True, "marks": {"mark": [], "pills": 0, "pend": None}}

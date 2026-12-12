@@ -1,0 +1,368 @@
+"""현황 PC 탭(`/infra/pc`, 이슈 #20228 판 2 작업 8) — 카드·까닭·빼 두기 폼·탭 표지·빈 화면·값 멈춤 띠.
+
+화면 꼴은 시안 2회차 결정표(카드 값 줄 10·상태 여섯 3·까닭 색 4·빼 두기 메뉴 5·6·위 요약 12·한눈 줄 28·다음 할 일 30)를 따른다.
+「안 받는다」는 요약 줄·한눈 줄에도 나오므로 있음·없음은 카드의 까닭 칸(`ul.why`)으로 좁혀 잰다(Rulings P12)."""
+import re
+import time
+
+import pc_view
+import pcs
+import helpers
+from test_pcs_judge import ROW, _st, NOW
+
+
+def _board(**over):
+    return pcs.board([{**ROW, **over}], {"lap": _st()}, NOW)
+
+
+def _card(h, name):
+    m = re.search(r'<section class="card pc-card[^"]*" data-pc-name="%s".*?</section>' % re.escape(name), h, re.S)
+    assert m, name
+    return m.group(0)
+
+
+def _why(card):
+    m = re.search(r'<ul class="why[^"]*">.*?</ul>', card, re.S)
+    return m.group(0) if m else ""
+
+
+def _page(board, **kw):
+    return pc_view.render_page(board, bad=None, warn="", now=NOW, token="T", **kw)
+
+
+def test_card_per_pc_with_reason_and_off_form():
+    h = _page(pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW))
+    assert h.count('data-pc-name="lap"') == 1
+    card = _card(h, "lap")
+    assert "빼 둠 — 다시 켤 때까지" in _why(card) and "다시 쓰기 전까지 안 받는다" in _why(card)
+    assert 'action="/settings/pc/on"' in card and 'name="back" value="/infra/pc"' in card and 'name="token" value="T"' in card
+    assert "기한 바꾸기" in card and 'action="/settings/pc/off"' in card
+    h = _page(_board())
+    card = _card(h, "lap")
+    assert 'action="/settings/pc/off"' in card and 'name="for"' in card and 'action="/settings/pc/on"' not in card
+    assert _why(card) == "" and "받는다" in card                      # 받는 PC 는 까닭 칸이 없다
+
+
+def test_off_menu_four_durations_with_release_times():
+    h = _page(_board())
+    vals = re.findall(r'<button class="mi"[^>]*name="for" value="([^"]+)"', h)
+    assert vals == ["1h", "3h", "today", "until_on"]
+    for v in ("1h", "3h", "today"):
+        until = pcs.parse_for(v, NOW)
+        same = time.localtime(until)[:3] == time.localtime(NOW)[:3]
+        assert time.strftime("%H:%M" if same else "%m-%d %H:%M", time.localtime(until)) + " 까지" in h, v
+    assert "기한 없음" in h and "lap 에 새 일을 보내지 않는다 — 풀리는 시각" in h
+    assert '<details class="rowmenu pmenu"' in h                     # 제품 행 메뉴 꼴 — 바깥 누름·Esc·화살표는 rowmenu.js
+
+
+def test_card_values_and_threshold_marks():
+    h = _page(pcs.board([ROW], {"lap": _st(load5_core=0.3, load15_core=1.8, psi_cpu60=3.4, psi_mem60=0.7,
+                                             mem_total=64 << 30, mem_avail=24 << 30, mem_avail_pct=37.5)}, NOW))
+    card = _card(h, "lap")
+    assert "빈 실행 자리" in card and "CPU 기다림" in card and "쓸 수 있는 메모리" in card and "메모리 기다림" in card
+    assert "<b>0.30</b>" in card and '<span class="over">1.80</span>' in card    # 15분 부하가 문턱(1.5)을 넘었다
+    assert "<b>24.0</b> / 64.0" in card and "<b>3.4%</b>" in card and "<b>0.7%</b>" in card
+    assert "과부하" in _why(card) and "15분 부하 코어당 1.80 — 1.5 를 넘었다" in _why(card)
+
+
+def test_states_icons_and_colors():
+    rows = [{**ROW, "name": "a", "on_mode": "always"}, {**ROW, "name": "b"}, {**ROW, "name": "c", "on_mode": "always"},
+            {**ROW, "name": "d"}, {**ROW, "name": "e"}]
+    states = {"a": _st("conn"), "b": _st("conn"), "c": _st("hostkey"), "d": _st(accepting=False)}
+    h = _page(pcs.board(rows, states, NOW))
+    a, b, c, d, e = (_card(h, n) for n in "abcde")
+    assert '<span class="st dg">' in a and "priority_high" in a and "닿지 않음" in a and 'class="why dg"' in a
+    assert "5분 점검에서 두 번 이어지면 알린다" in a
+    assert '<span class="st mut">' in b and "닿지 않음" in b and 'class="why"' in b and "알리지 않는다" in b
+    assert "build" in c and "손볼 것" in c and "이 PC 의 호스트 키를 모른다 — bin/pc check c" in c and "10분 뒤" in c
+    assert '<span class="st dg">' in c                               # 늘 켜 둔 PC 의 손볼 것은 알릴 PC 다
+    assert "pause_circle" in d and "안 받는다</span>" in d and "PC 에서 닫음" in _why(d) and "pcagent.py open" in _why(d)
+    assert "progress_activity" in e and "재는 중" in e and "30초 안에 잰다" in _why(e)
+    assert "값 없음 — 닿으면 다음에 잴 때 찬다" in a and "값 없음" not in e
+
+
+def test_summary_names_pcs_not_taking():
+    rows = [{**ROW, "name": "a"}, {**ROW, "name": "b", "slots": 2}]
+    h = _page(pcs.board(rows, {"a": _st(accepting=False), "b": _st()}, NOW))
+    assert re.search(r"일을 받는 PC <b[^>]*>1</b> / 2 · 빈 실행 자리 <b[^>]*>2</b>", h)
+    assert re.search(r'안 받는 PC — <a href="#pc-a"[^>]*>a</a> 안 받는다', h)
+    assert 'class="glance"' in h and h.count('<li><a href="#pc-') == 2       # 폰 한눈 줄 — PC 마다 한 줄
+
+
+def test_empty_board_points_to_settings():
+    h = _page([])
+    assert "등록한 PC 가 없다" in h and 'href="/settings#sec-pc"' in h and "<section" not in h
+
+
+def test_unreadable_board_shows_error_band():
+    h = _page(None, error="OperationalError")
+    assert "PC 값을 못 읽었다" in h and "OperationalError" in h and 'href="/settings#sec-pc"' in h
+
+
+def test_stale_band_reads_console_clock_of_reachable_pcs():
+    """K1 — 닿은 PC 의 보드 항목 `at`(콘솔 쪽 회차 벽시계)이 모두 120초 넘게 묵었으면 띠 하나. 모두 안 닿으면 띠를 안 낸다.
+    PC 시계(`sample.at`)는 보지 않는다 — 어긋난 PC 시계가 띠를 움직이면 안 된다."""
+    h = _page(pcs.board([ROW], {"lap": {**_st(), "at": NOW - 200}}, NOW))
+    assert "값이 2분 넘게 안 바뀌었다" in h
+    assert "값이 2분 넘게" not in _page(_board())
+    assert "값이 2분 넘게" not in _page(pcs.board([ROW], {"lap": {**_st("conn"), "at": NOW - 900}}, NOW))
+    skewed = _st()
+    skewed["sample"]["at"] = NOW - 86400          # PC 시계가 하루 늦다 — 콘솔은 방금 쟀다
+    assert "값이 2분 넘게" not in _page(pcs.board([ROW], {"lap": skewed}, NOW))
+    ahead = {**_st(), "at": NOW - 200}
+    ahead["sample"]["at"] = NOW                   # PC 시계는 지금이라 해도 콘솔이 200초째 못 쟀으면 띠
+    assert "값이 2분 넘게 안 바뀌었다" in _page(pcs.board([ROW], {"lap": ahead}, NOW))
+
+
+def test_card_says_when_measured_even_unreached():
+    st = {**_st("conn"), "at": NOW - 30}
+    h = _page(pcs.board([ROW], {"lap": st}, NOW))
+    assert time.strftime("%H:%M:%S", time.localtime(NOW - 30)) + " 잼" in _card(h, "lap")
+
+
+def test_trouble_splits_unreached_and_setup():
+    b = pcs.board([{**ROW, "on_mode": "always"}, {**ROW, "name": "b", "on_mode": "always", "off_until": -1},
+                   {**ROW, "name": "c"}, {**ROW, "name": "d", "on_mode": "always"}],
+                  {"lap": _st("conn"), "b": _st("conn"), "c": _st("conn"), "d": _st("auth")}, NOW)
+    assert pc_view.trouble(b) == {"down": 1, "fix": 1}
+    assert pc_view.trouble(pcs.board([{**ROW, "on_mode": "always"}], {}, NOW)) == {"down": 0, "fix": 0}
+    assert pc_view.trouble(None) is None
+
+
+def test_tab_badge_and_keys_hook():
+    b = pcs.board([{**ROW, "on_mode": "always"}], {"lap": _st("conn")}, NOW)
+    h = _page(b)
+    tab = re.search(r'<a class="tab" href="/infra/pc"[^>]*>.*?</a>', h).group(0)
+    assert 'aria-current="page"' in tab and 'aria-label="PC — 닿지 않음 1대"' in tab
+    assert '<i class="mk dg" aria-hidden="true"></i><span class="tc">1</span>' in tab
+    assert "data-pcs" in h and "data-rows" in h and "wd-refresh" in h       # 30초마다 쪽 전체(결정 42)
+
+
+def test_cards_do_not_carry_the_phone_hide_marker():
+    """셸의 `data-pc` 는 「폰에서 걷는 손잡이」 표식이다(web/shell.css `body:not(.nochrome,.slot) [data-pc]{display:none}`).
+    카드에 그 이름을 달면 폰에서 카드가 통째로 사라진다(사본 콘솔 390 실측) — PC 이름은 `data-pc-name` 이다."""
+    body = _page(_board()).split('<div class="pcs" data-pcs>', 1)[1]
+    assert not re.search(r"\sdata-pc[\s=>]", body)
+
+
+def test_route_pc_tab(monkeypatch):
+    import console
+    monkeypatch.setattr(console, "_load_snapshot", lambda: None)
+    with helpers.LiveConsole() as c:
+        code, body = c.get(pc_view.PATH)
+    assert code == 200 and "<h1>현황</h1>" in body and 'aria-current="page"' in body.split('href="/infra/pc"')[1][:40]
+
+
+def test_route_survives_board_failure(monkeypatch):
+    import console
+
+    def boom(now=None):
+        raise RuntimeError("db")
+    monkeypatch.setattr(console, "_load_snapshot", lambda: None)
+    monkeypatch.setattr(pcs, "current_board", boom)
+    with helpers.LiveConsole() as c:
+        code, body = c.get(pc_view.PATH)
+        code2, body2 = c.get("/infra")
+    assert code == 200 and "PC 값을 못 읽었다" in body
+    assert code2 == 200 and 'href="/infra/pc"' in body2 and "닿지 않음" not in body2
+
+
+# ── 설정 화면 「PC」 카드(작업 9) ─────────────────────────────────────────────────
+
+def _panel(h, name):
+    start = h.index(f'<div class="pc-ed" id="pc-edit-{name}"')
+    nxt = h.find('<div class="pc-ed" id="pc-', start + 1)
+    return h[start:nxt if nxt > 0 else len(h)]
+
+
+def _new_panel(h):
+    start = h.index('<div class="pc-ed" id="pc-new"')           # 새 PC 판은 늘 맨 뒤다
+    return h[start:]
+
+
+def test_settings_card_forms_and_fields():
+    h = pc_view.settings_card("T", _board())
+    assert h.startswith('<div class="card" id="sec-pc">')
+    for p in ("/settings/pc/update", "/settings/pc/delete", "/settings/pc/add", "/settings/pc/off"):
+        assert f'action="{p}"' in h
+    for name in ("ssh", "slots", "jobs", "session_slots", "on_mode", "rank", "only_on_power", "only_on_net", "wd_dir"):
+        assert f'name="{name}"' in h
+    assert 'value="sometimes"' in h and "bin/pc check" in h and 'name="token" value="T"' in h
+    assert "key" not in re.findall(r'name="([^"]+)"', h)
+    forms = re.findall(r"<form\b.*?</form>", h, re.S)
+    assert len(forms) >= 4
+    for f in forms:                                               # 모든 폼에 토큰과 돌아갈 곳
+        assert 'name="token" value="T"' in f and 'name="back" value="/settings"' in f, f[:120]
+
+
+def test_settings_card_escapes_values():
+    h = pc_view.settings_card("T", pcs.board([{**ROW, "wd_dir": '/x"><b>', "only_on_net": "<i>", "ssh": 'a"b'}], {}, NOW))
+    assert '/x"><b>' not in h and "/x&quot;&gt;&lt;b&gt;" in h and "<i>" not in h and 'a"b' not in h
+    assert '"><u>' not in pc_view.settings_card('t"><u>', _board())
+
+
+def test_settings_card_panel_per_pc_and_new():
+    """판은 서버가 PC 마다(+ 새 PC) 다 그려 두고 `:target` 으로 하나만 보인다(결정 18) — 이름 있는 판에만 지우기·빼 두기가 있다."""
+    h = pc_view.settings_card("T", _board(), now=NOW)
+    assert h.count('class="pc-ed"') == 2 and 'id="pc-edit-lap"' in h and 'id="pc-new"' in h
+    new = _new_panel(h)
+    assert 'action="/settings/pc/add"' in new and 'name="name"' in new and 'type="hidden" name="name"' not in new
+    assert "지우기" not in new and "pc-now" not in new and "폰에서는 등록 값까지만" in new        # 새 PC 판은 칸만(결정 20·35)
+    lap = _panel(h, "lap")
+    assert 'action="/settings/pc/update"' in lap and 'type="hidden" name="name" value="lap"' in lap
+    assert lap.count('name="name"') == 3                                 # 고치기 폼·빼 두기 폼·지우기 폼
+    assert '<details class="pc-del"' in lap and "lap 을 지운다" in lap and "이 PC 저장" in lap and "그만" in lap
+    assert 'href="#sec-pc"' in lap and 'href="#pc-edit-lap"' in h and 'href="#pc-new"' in h
+
+
+def test_settings_card_edit_panel_shows_status_reason_and_off_menu():
+    h = pc_view.settings_card("T", pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW), now=NOW)
+    lap = _panel(h, "lap")
+    assert "다시 쓰기 전까지 안 받는다" in lap and 'action="/settings/pc/on"' in lap and "기한 바꾸기" in lap
+    assert 'name="back" value="/infra/pc"' not in h
+    lap = _panel(pc_view.settings_card("T", _board(), now=NOW), "lap")
+    assert re.findall(r'<button class="mi"[^>]*name="for" value="([^"]+)"', lap) == ["1h", "3h", "today", "until_on"]
+    assert 'action="/settings/pc/on"' not in lap
+
+
+def test_settings_card_list_and_table_rows():
+    b = pcs.board([{**ROW, "name": "tower", "ssh": "local", "jobs": "run", "on_mode": "always", "only_on_power": 1,
+                    "only_on_net": "192.0.2.0/24", "rank": 1}, ROW], {}, NOW)
+    h = pc_view.settings_card("T", b, now=NOW)
+    assert re.search(r"\sdata-pc[\s=>]", h) is None                       # 셸이 폰에서 걷는 표식(T8-a)
+    assert h.count('data-pc-name="lap"') >= 1 and h.index('data-pc-name="tower"') < h.index('data-pc-name="lap"')
+    assert "이 머신 · local" in h and "전원에 꽂혔을 때만" in h and "사내망 192.0.2.0/24" in h and "무거운 실행만" in h
+    assert h.count("data-rows") == 2                                      # 표 몸과 폰 목록 — `j`/`k` 가 걷는다
+    assert 'href="#pc-edit-tower"' in h
+
+
+def test_settings_card_new_pc_defaults():
+    new = pc_view.settings_card("T", pcs.board([{**ROW, "rank": 7}, {**ROW, "name": "x", "rank": 998}], {}, NOW))
+    new = _new_panel(new)
+    assert re.search(r'name="rank"[^>]*value="999"', new) and re.search(r'name="slots"[^>]*value="1"', new)
+    assert re.search(r'name="session_slots"[^>]*value="0"', new)
+    assert re.search(r'value="run" checked', new) and re.search(r'value="always" checked', new)
+    top = pc_view.settings_card("T", pcs.board([{**ROW, "rank": 999}], {}, NOW))
+    assert re.search(r'name="rank"[^>]*value="999"', _new_panel(top))        # 1000 으로 넘지 않는다
+    one = pc_view.settings_card("T", [])
+    assert re.search(r'name="rank"[^>]*value="1"', one) and "등록한 PC 가 없다" in one and "local" in one
+
+
+def test_settings_card_browser_rules_match_validate():
+    """칸마다 브라우저가 먼저 막는다(결정 39) — 범위가 `pcs.validate` 와 같다."""
+    new = _new_panel(pc_view.settings_card("T", _board()))
+    assert re.search(r'<input[^>]*name="name"[^>]*required', new) and re.search(r'<input[^>]*name="ssh"[^>]*required', new)
+    assert re.search(r'name="slots"[^>]*min="0"[^>]*max="64"', new) and re.search(r'name="session_slots"[^>]*min="0"[^>]*max="16"', new)
+    assert re.search(r'name="rank"[^>]*min="1"[^>]*max="999"', new)
+
+
+def test_settings_card_words():
+    """화면 낱말(결정 32·21) — 쓰지 않는 말이 없고, 칸 이름이 결정과 같다."""
+    h = pc_view.settings_card("T", pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW), now=NOW)
+    text = re.sub(r"<[^>]+>", " ", h)
+    for bad in ("쉬는 중", "받는 중", "머지 몫", "표본", "순번", "꺼짐"):
+        assert bad not in text, bad
+    for word in ("받는 일", "실행 자리", "세션 자리", "켜 두는 방식", "쓸 조건", "차례", "ssh 대상", "PC 쪽 관제소 디렉터리",
+                 "무거운 실행만", "세션까지", "늘 켜 둠", "가끔 켬", "전원에 꽂혔을 때만"):
+        assert word in text, word
+
+
+def test_settings_card_icons_are_owned():
+    h = pc_view.settings_card("T", pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW), now=NOW)
+    owned = set(open("assets/msr-icons.txt", encoding="utf-8").read().split())
+    names = set(re.findall(r'<span class="msr[^"]*" aria-hidden="true">([^<]+)</span>', h))
+    assert {"add", "edit", "save", "delete", "expand_more", "play_arrow"} <= names
+    assert names <= owned, names - owned
+
+
+def test_settings_card_unreadable_board():
+    h = pc_view.settings_card("T", None, error="OperationalError")
+    assert h.startswith('<div class="card" id="sec-pc">') and "못 읽었다: OperationalError" in h and "<form" not in h
+
+
+def test_settings_page_has_pc_card_outside_the_save_form():
+    import settings_page
+    h = settings_page.render_page("T")
+    assert h.index("</form>", h.index('class="set-form"')) < h.index('id="sec-pc"')
+    assert h.index('id="relay-card"') < h.index('id="sec-pc"') < h.index('id="sec-notify"')
+
+
+def test_settings_page_survives_pc_card_failure(monkeypatch):
+    import settings_page
+
+    def boom(now=None):
+        raise RuntimeError("db")
+    monkeypatch.setattr(pcs, "current_board", boom)
+    h = settings_page.render_page("T")
+    assert '<div class="card" id="sec-pc">' in h and "못 읽었다: RuntimeError" in h and 'id="sec-notify"' in h
+
+
+def test_stale_band_has_no_forbidden_word():
+    """결정 32 — 화면에 「표본」을 쓰지 않는다. 값이 묵었다는 뜻은 그대로다."""
+    h = _page(pcs.board([ROW], {"lap": {**_st(), "at": NOW - 600}}, NOW))
+    text = re.sub(r"<[^>]+>", " ", h)
+    assert "값이 2분 넘게 안 바뀌었다" in text and "표본" not in text
+
+
+def test_new_pc_panel_cannot_collide_with_a_pc_named_new():
+    """PC 이름 `new` 는 규칙을 지나는 이름이다 — 그 PC 의 판·칸 아이디가 새 PC 판과 겹치면 더하기 폼에 닿을 수 없다."""
+    h = pc_view.settings_card("T", pcs.board([{**ROW, "name": "new"}, {**ROW, "name": "add", "rank": 4}], {}, NOW), now=NOW)
+    ids = re.findall(r'\sid="([^"]+)"', h)
+    assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+    assert 'id="pc-edit-new"' in h and 'id="pc-new"' in h and 'id="pc-edit-add"' in h
+    assert h.count('href="#pc-new"') == 1                                          # 「PC 더하기」 만 새 판으로 간다
+    new = _new_panel(h)
+    assert 'action="/settings/pc/add"' in new and 'name="name"' in new and 'type="hidden" name="name"' not in new
+
+
+def test_settings_take_out_summary_advertises_o_not_dot(monkeypatch):
+    """결정 25 — 설정 판의 빼 두기 요약은 `.` 가 아니라 `o`(web/pcs.js)를 알린다. `.` 는 `[data-rows]` 줄 안 메뉴만 열어(web/keys.js menu)
+    판 안 메뉴에는 안 돈다. 알림 표는 위에서 먼저 맞는 줄이 이긴다."""
+    import keytable
+    acts = [(sel, key) for sel, key, _ in keytable.ACTS]
+    pc = acts.index(("#sec-pc details.pmenu>summary", "o"))
+    assert pc < acts.index(("details.rowmenu>summary", "."))
+    h = pc_view.settings_card("T", _board(), now=NOW)
+    assert 'title="빼 두기 (o)"' in _panel(h, "lap") and "(.)" not in h
+    # 알림 줄의 선택자 `#sec-pc details.pmenu>summary` 가 실제 쪽에서 판 안 요약에 맞아야 한다 — 맞지 않으면 일반 `.` 줄이 이긴다.
+    # 쪽 전체에서 `details.pmenu` 요약이 모두 `#sec-pc` 카드 안(알림 게이트 카드 앞)에 있다.
+    import settings_page
+    monkeypatch.setattr(pcs, "current_board", lambda now=None: _board())
+    page = settings_page.render_page("T")
+    lo, hi = page.index('<div class="card" id="sec-pc">'), page.index('id="sec-notify"')
+    at = [m.start() for m in re.finditer(r'<details class="rowmenu pmenu"><summary', page)]
+    assert at and all(lo < i < hi for i in at), (lo, hi, at)
+    assert re.search(r'<summary class="pbtn" aria-haspopup="menu" title="빼 두기 \(o\)">', page[lo:hi])
+
+
+def test_pcs_js_roots_on_both_screens():
+    """한 파일이 현황 탭(`[data-pcs]`)과 설정 카드(`#sec-pc`)를 다 맡는다 — 설정은 열린 판(`.pc-ed:target`)에서 `o`·`Esc`."""
+    import ui
+    js = ui.PCS_JS
+    assert "document.querySelector('[data-pcs]')" in js and "getElementById('sec-pc')" in js and ".pc-ed:target" in js
+    assert "!cls.contains('hk-g') && !cls.contains('hinting')" in js and "location.replace('#sec-pc')" in js      # 셸의 Esc 를 안 뺏고 기록을 안 더한다
+    assert "a.pc-end" in js and "a[href=\"#sec-pc\"]" in js            # 「그만」도 기록을 안 더한다(Minor 4)
+    assert "'.pc-card'" in js and "location.hash" in js                 # 빼 둔 뒤 다시 그린 쪽에서 그 카드로(관찰 20228.17)
+    import settings_page
+    h = settings_page.render_page("T")
+    assert js in h and h.index(js) > h.index('id="sec-pc"')
+
+
+def test_card_lists_running_runs_and_menu_says_they_move():
+    b = pcs.board([ROW], {"lap": _st()}, NOW, runs=[
+        {"id": 1, "pc": "lap", "state": "running", "caller": "merge", "repo": "claude", "kind": "claude-test",
+         "issue_id": 20228, "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW - 600))}])
+    h = _card(_page(b), "lap")
+    assert '<ul class="pruns">' in h and "claude claude-test · #20228 · 10분째" in h
+    assert "도는 실행 1건은 다른 PC 로 옮긴다" in h
+
+
+def test_card_runs_oldest_first_capped_at_three_and_no_runs_no_list():
+    def run(i, age, issue):
+        return {"id": i, "pc": "lap", "state": "running", "caller": "session", "repo": "r", "kind": "k", "issue_id": issue,
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW - age))}
+    b = pcs.board([{**ROW, "slots": 6}], {"lap": _st()}, NOW, runs=[run(1, 60, 1), run(2, 900, None), run(3, 300, 3), run(4, 120, 4)])
+    h = _card(_page(b), "lap")
+    assert h.index("r k · 15분째") < h.index("r k · #3 · 5분째") < h.index("r k · #4 · 2분째")
+    assert "#1 · 1분째" not in h and "… 그리고 1건" in h
+    assert "pruns" not in _card(_page(_board()), "lap") and "도는 실행" not in _card(_page(_board()), "lap")

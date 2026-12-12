@@ -21,6 +21,8 @@ import pytest
 
 import console
 import notify
+import permask
+import tracker
 from helpers import LiveConsole, capture_notes
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -307,6 +309,18 @@ def test_end_to_end_with_the_real_console(tmp_path, job, monkeypatch):
     assert _decision(json.loads(out)) == {"behavior": "allow"}
 
 
+def test_auto_approval_answers_the_unchanged_hook(tmp_path, job, monkeypatch):
+    """설정이 자동이면(이슈 #20151) 사람 손 없이 훅이 allow 를 낸다."""
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    monkeypatch.setattr(permask, "_later", lambda fn, *a: None)
+    c = tracker.connect()
+    tracker.setting_set(c, permask.MODE_KEY, "auto")
+    c.close()
+    with LiveConsole() as lc:
+        out, err = _start(_env(tmp_path, lc.base, job), INPUT).communicate(timeout=30)
+    assert _decision(json.loads(out)) == {"behavior": "allow"}, err
+
+
 # ── 질문 카드(이슈 #2112 설계 5.6) ──────────────────────────────────────────
 
 CARD_IN = dict(INPUT, tool_name="AskUserQuestion",
@@ -331,8 +345,17 @@ def test_terminal_answer_closes_the_row_without_a_decision(tmp_path, job):
     tp.write_text("")
     fake = Fake(create={"id": 7, "key": "k" * 32, "expires_at": _iso(30), "ttl_sec": 30, "wait": True}, states=("pending",))
     data = dict(CARD_IN, transcript_path=str(tp))
-    threading.Timer(0.3, lambda: tp.write_text(json.dumps({"type": "user", "toolUseResult": {
-        "questions": CARD_IN["tool_input"]["questions"], "answers": {"A와 B 중?": "A"}}}) + "\n")).start()
+    row = json.dumps({"type": "user", "toolUseResult": {
+        "questions": CARD_IN["tool_input"]["questions"], "answers": {"A와 B 중?": "A"}}}) + "\n"
+
+    def answer_after_create():
+        # 고정 타이머로 쓰면 부하에 훅이 늦게 떠 기록 크기를 답 뒤에서 잰다(이슈 #20194). 훅은 카드를 만들기 전에
+        # 크기를 재니, 만들기 POST 를 받은 뒤에 쓰면 답은 늘 그 뒤에 붙는다.
+        end = time.monotonic() + 30
+        while time.monotonic() < end and ("POST", "/api/perm") not in [s[:2] for s in fake.seen]:
+            time.sleep(0.02)
+        tp.write_text(row)
+    threading.Thread(target=answer_after_create, daemon=True).start()
     try:
         assert _run(_env(tmp_path, fake.base, job), data=data) is None
         assert ("POST", "/api/perm/7/terminal") in [s[:2] for s in fake.seen]

@@ -20,10 +20,8 @@ COND = "전환 뒤 이레 지켜보기"
 
 
 def _day(delta):
+    """부르는 때의 오늘에서 센다 — 모듈 상수로 잡으면 수집과 실행 사이에 자정이 지날 때 제품의 오늘과 어긋난다(#20138)."""
     return (datetime.date.today() + datetime.timedelta(days=delta)).isoformat()
-
-
-TODAY = _day(0)
 
 
 def _wait(delta, cond=COND):
@@ -45,8 +43,8 @@ def _issue(conn, *states, state="open"):
     return iid
 
 
-def _of(conn, iid, today=TODAY):
-    return reserve.of(conn, tracker.get(conn, iid), today)
+def _of(conn, iid):
+    return reserve.of(conn, tracker.get(conn, iid), _day(0))
 
 
 def _woke(conn, iid, k, delta, tail="launched"):
@@ -73,7 +71,7 @@ def _booked(conn, place, delta, *, cond=COND, woke="", state="open"):
 
 
 def _of_body(body):
-    return reserve.of_row({"body": body}, TODAY)
+    return reserve.of_row({"body": body}, _day(0))
 
 
 # ── of_row(순수) ──────────────────────────────────────────────────────
@@ -111,20 +109,20 @@ def test_date_before_today_is_past_and_today_is_not():
 @pytest.mark.parametrize("body", [None, "장부 없는 글", _body("끝남 abc1234"), _body("진행", ""), _body(_wait(2), "")],
                          ids=["none", "plain", "finished", "two-open", "one-waits"])
 def test_a_row_date_is_a_reservation_when_the_ledger_is_not(body):
-    got = reserve.of_row({"body": body, "resv_at": _day(6), "resv_cond": COND, "resv_woke": ""}, TODAY)
+    got = reserve.of_row({"body": body, "resv_at": _day(6), "resv_cond": COND, "resv_woke": ""}, _day(0))
     assert got == reserve.Resv(at=_day(6), cond=COND, pan=0, n=0, left=0, past=False, why="")
 
 
 def test_the_ledger_wins_over_the_row_date():
     row = {"state": "doing", "body": _body(_wait(6)), "resv_at": _day(-2), "resv_cond": "행", "resv_woke": "backstop"}
-    r = reserve.of_row(row, TODAY)
+    r = reserve.of_row(row, _day(0))
     assert (r.at, r.pan, r.cond, r.past) == (_day(6), 1, COND, False)
     assert reserve.row_date(row) == _day(6)
 
 
 @pytest.mark.parametrize("row", [{}, {"body": ""}, {"body": "", "resv_at": ""}, {"body": None, "resv_at": None}])
 def test_a_row_without_the_columns_is_no_reservation(row):
-    assert reserve.of_row(row, TODAY) is None
+    assert reserve.of_row(row, _day(0)) is None
 
 
 # ── of(깨움 기록·이슈 상태) ─────────────────────────────────────────────
@@ -145,7 +143,7 @@ def test_both_places_read_the_same(conn, place, delta, woke, past, why):
 def test_a_human_hold_and_a_closed_issue_have_no_reservation_in_either_place(conn, place):
     iid = _booked(conn, place, 6, state="hold")
     assert _of(conn, iid) is None
-    assert reserve.of_row(tracker.get(conn, iid), TODAY).at == _day(6)          # 멈춘 예약의 날짜는 남는다 — 보류를 풀면 되살아난다
+    assert reserve.of_row(tracker.get(conn, iid), _day(0)).at == _day(6)          # 멈춘 예약의 날짜는 남는다 — 보류를 풀면 되살아난다
     conn.execute("UPDATE issue SET state='done' WHERE id=?", (iid,))
     conn.commit()
     assert _of(conn, iid) is None
@@ -239,12 +237,12 @@ def test_all_woken_is_past_at_the_latest_woken_date(conn):
 
 def test_today_before_the_wake_is_not_past(conn):
     r = _of(conn, _issue(conn, _wait(0)))
-    assert r.at == TODAY and not r.past
+    assert r.at == _day(0) and not r.past
 
 
 def test_failed_wake_line_is_not_a_wake(conn):
     iid = _issue(conn, _wait(0))
-    tracker.add_log(conn, iid, f"{pan_ledger.WAKE_FAIL_TAG} 판 1 {TODAY} — 세션 확인 실패, 띄우지 않음: x")
+    tracker.add_log(conn, iid, f"{pan_ledger.WAKE_FAIL_TAG} 판 1 {_day(0)} — 세션 확인 실패, 띄우지 않음: x")
     assert not _of(conn, iid).past
 
 
@@ -282,7 +280,7 @@ def test_future_reservation_costs_no_query(conn):
     seen = []
     conn.set_trace_callback(seen.append)
     try:
-        got = [reserve.of(conn, r, TODAY) for r in rows]
+        got = [reserve.of(conn, r, _day(0)) for r in rows]
     finally:
         conn.set_trace_callback(None)
     assert [g is not None for g in got] == [True, True, True, False] and seen == []
@@ -406,11 +404,11 @@ def test_made_after_reads_the_ledger_log_in_row_order(conn):
     before = tracker.add_log(conn, iid, "[발사 실패] 앞")
     assert pan_ledger.apply(conn, iid, 1, _wait(6))[0] == 200
     after = tracker.add_log(conn, iid, "[발사 실패] 뒤")
-    stamp = f"{TODAY}T07:00:00"
+    stamp = f"{_day(0)}T07:00:00"
     conn.execute("UPDATE issue_log SET at=? WHERE issue_id=?", (stamp, iid))     # 같은 초 — 행 번호로 가른다
     conn.commit()
     assert reserve.made_after(conn, iid, stamp, before) and not reserve.made_after(conn, iid, stamp, after)
-    assert reserve.made_after(conn, iid, f"{TODAY}T06:00:00", after)             # 시각이 앞서면 행 번호는 안 본다
+    assert reserve.made_after(conn, iid, f"{_day(0)}T06:00:00", after)             # 시각이 앞서면 행 번호는 안 본다
 
 
 def test_made_after_ignores_other_ledger_changes(conn):
@@ -437,22 +435,22 @@ def _resv(delta, **kw):
 
 
 def test_word():
-    assert reserve.word(_resv(6), TODAY) == f"예약 {_day(6)[5:]}"
-    assert reserve.word(_resv(0), TODAY) == "예약 오늘 08:00"
-    assert reserve.word(_resv(1), TODAY) == "예약 내일 08:00"
-    assert reserve.word(_resv(-3, past=True, why="x"), TODAY) == f"지난 예약 {_day(-3)[5:]}"
-    assert reserve.word(_resv(0, past=True, why="x"), TODAY) == f"지난 예약 {TODAY[5:]}"
+    assert reserve.word(_resv(6), _day(0)) == f"예약 {_day(6)[5:]}"
+    assert reserve.word(_resv(0), _day(0)) == "예약 오늘 08:00"
+    assert reserve.word(_resv(1), _day(0)) == "예약 내일 08:00"
+    assert reserve.word(_resv(-3, past=True, why="x"), _day(0)) == f"지난 예약 {_day(-3)[5:]}"
+    assert reserve.word(_resv(0, past=True, why="x"), _day(0)) == f"지난 예약 {_day(0)[5:]}"
 
 
 def test_text_says_the_condition_is_checked_after_the_launch():
-    assert reserve.text(_resv(6), TODAY) == f"예약 {_day(6)[5:]} · 뜨면 먼저: {COND}"
-    assert reserve.text(_resv(-3, past=True, why="까닭"), TODAY) == f"지난 예약 {_day(-3)[5:]} · 까닭"
+    assert reserve.text(_resv(6), _day(0)) == f"예약 {_day(6)[5:]} · 뜨면 먼저: {COND}"
+    assert reserve.text(_resv(-3, past=True, why="까닭"), _day(0)) == f"지난 예약 {_day(-3)[5:]} · 까닭"
 
 
 def test_an_empty_condition_leaves_no_dangling_separator():
     bare = _resv(6, cond="", pan=0, n=0, left=0)
-    assert reserve.tail(bare) == "" and reserve.text(bare, TODAY) == f"예약 {_day(6)[5:]}"
-    assert reserve.text(bare._replace(past=True, why="까닭"), TODAY) == f"지난 예약 {_day(6)[5:]} · 까닭"
+    assert reserve.tail(bare) == "" and reserve.text(bare, _day(0)) == f"예약 {_day(6)[5:]}"
+    assert reserve.text(bare._replace(past=True, why="까닭"), _day(0)) == f"지난 예약 {_day(6)[5:]} · 까닭"
 
 
 def test_wake_clock_is_the_batch_seed():

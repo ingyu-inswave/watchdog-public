@@ -75,44 +75,24 @@ def test_decide_empty_is_none_and_action_names():
 
 
 def test_order_fail_stall_before_ask():
-    """갈래 차례(#2349 답 2349.2 의 3) — 머지 실패·멈춤이 답 기다림보다 앞선다. 지금 화면의 판정 차례 `LANES` 는 그 앞뒤에
-    경고·승인 대기를 끼운다(판단 72)."""
+    """갈래 차례(#2349 답 2349.2 의 3) — 머지 실패·멈춤이 답 기다림보다 앞선다."""
     assert na.ORDER == ("fail", "stall", "ask", "acct", "rep")
     assert [na.NAMES[k] for k in na.ORDER] == ["머지 실패", "멈춤", "답 기다림", "계정", "안 본 리포트"]
-    assert na.LANES == ("warn", "fail", "stall", "ask", "appr", "acct", "rep")
     d = na.decide([{"kind": "ask", "iid": 1}, {"kind": "fail", "iid": 1}])
     assert d["kind"] == "fail" and d["also"] == ["답 기다림"]
 
 
-def test_decide_appr_after_ask():
-    d = na.decide([{"kind": "appr", "iid": 1}, {"kind": "ask", "iid": 1}])
-    assert d["kind"] == "ask" and d["also"] == ["승인 대기"]
-    one = na.decide([{"kind": "appr", "iid": 1}])
-    assert one["kind"] == "appr" and one["action"] == {"kind": "approve", "label": "머지 승인"}
-    assert na.decide([{"kind": "warn", "iid": None}])["action"] == {"kind": "open", "label": "그 화면 열기"}
-
-
-def test_card_lanes_rows_and_sort():
-    hits = {1: [{"kind": "appr", "iid": 1, "at": "2026-10-14T12:00:00"}],
-            2: [{"kind": "appr", "iid": 2, "at": "2026-10-14T08:00:00"}]}
-    loose = [{"kind": "warn", "iid": None, "text": "둘", "href": "/b", "seq": 1},
-             {"kind": "warn", "iid": None, "text": "하나", "href": "/a", "seq": 0}]
-    c = na.card(dict(_facts(hits, loose=loose), lanes=na.LANES))
-    assert tuple(c["rows"]) == na.LANES and tuple(c["counts"]) == na.LANES
-    assert [d["hit"]["text"] for d in c["rows"]["warn"]] == ["하나", "둘"]     # 들어온 차례
-    assert [d["iid"] for d in c["rows"]["appr"]] == [2, 1]                    # 오래된 것 먼저
-    assert c["counts"]["warn"] == 2 and c["counts"]["appr"] == 2
-
-
-def test_card_without_now_inputs_never_has_warn_or_appr_lanes():
-    """R1 — 경고·승인 대기 갈래는 부르는 쪽이 그 후보를 줄 때만 선다. 할 일·알림 묶음·이슈 머리 줄처럼 `collect` 만
-    부르는 쪽의 카드 갈래·수 열쇠는 `ORDER` 그대로다."""
-    c = na.card(_facts({1: [{"kind": "rep", "iid": 1, "at": "x"}]}))
+def test_card_lanes_are_order_and_unknown_kinds_drop():
+    """R1 — 카드 갈래·수 열쇠는 `ORDER` 그대로다. 옛 「지금」 화면만 받던 경고·승인 대기 갈래(이슈 #20235 로 걷었다) 같은 모르는
+    갈래 후보는 섞여 들어와도 버린다."""
+    c = na.card(_facts({1: [{"kind": "rep", "iid": 1, "at": "x"}], 2: [{"kind": "appr", "iid": 2}]},
+                       loose=[{"kind": "warn", "iid": None, "text": "x", "href": "/a", "seq": 0}]))
     assert tuple(c["rows"]) == na.ORDER and tuple(c["counts"]) == na.ORDER
-    assert "warn" not in c["rows"] and "appr" not in c["counts"]
+    assert [d["iid"] for d in c["rows"]["rep"]] == [1] and sum(map(len, c["rows"].values())) == 1
+    assert na.decide([{"kind": "appr", "iid": 1}]) is None
 
 
-def test_collect_alone_gives_no_warn_or_appr_but_now_facts_does(conn, monkeypatch):
+def test_collect_gives_no_warn_or_appr(conn, monkeypatch):
     monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
     a = _mk(conn, "승인 기다리는 이슈")
     _req(conn, a, "waiting")
@@ -120,25 +100,6 @@ def test_collect_alone_gives_no_warn_or_appr_but_now_facts_does(conn, monkeypatc
     assert tuple(plain["rows"]) == na.ORDER
     assert all(h["kind"] not in ("warn", "appr") for hs in na.collect(conn)["hits"].values() for h in hs)
     assert na.for_issue(conn, a)["next"] is None
-    nowc = na.card(na.now_facts(conn, problems=[("머지 큐 정지 — edge", "/merge")]))
-    assert tuple(nowc["rows"]) == na.LANES
-    assert [d["iid"] for d in nowc["rows"]["appr"]] == [a]
-    assert [d["hit"]["href"] for d in nowc["rows"]["warn"]] == ["/merge"]
-
-
-def test_warn_hits_shape():
-    (h,) = na.warn_hits([("머지 큐 정지 — edge", "/merge")])
-    assert h == {"kind": "warn", "iid": None, "text": "머지 큐 정지 — edge", "href": "/merge", "seq": 0}
-
-
-def test_appr_hits_from_waiting_requests(conn):
-    a = _mk(conn, "승인 대기")
-    rid = _req(conn, a, "waiting", at="2026-10-14T13:00:00")
-    _req(conn, 99999, "waiting")                                       # 지워진 이슈의 요청 — 빠진다
-    _req(conn, a, "merged", branch="old")
-    (h,) = na.appr_hits(conn, NOW)
-    assert (h["kind"], h["iid"], h["rid"], h["title"], h["at"]) == ("appr", a, rid, "승인 대기", "2026-10-14T13:00:00")
-    assert h["repo_label"] == merge_queue._repo_label("edge") and h["wait_min"] is not None
 
 
 def test_account_hits_carry_limit_fields(monkeypatch):
@@ -178,7 +139,6 @@ def test_card_one_row_per_issue_and_counts_by_row():
 def test_card_session_branches_unknown_while_pending():
     c = na.card(_facts({1: [{"kind": "rep", "iid": 1, "at": "x"}]}, sess="pending"))
     assert c["counts"]["ask"] is None and c["counts"]["stall"] is None and c["counts"]["rep"] == 1
-    assert na.ask_count_known(c) is None
 
 
 def test_card_sorts_within_branch():
@@ -446,6 +406,16 @@ def test_collect_merges_branches_and_accounts(conn, monkeypatch):
     c = na.card(na.collect(conn))
     assert c["counts"] == {"ask": 0, "fail": 1, "stall": 0, "acct": 1, "rep": 1}
     assert c["rows"]["fail"][0]["also"] == ["안 본 리포트"] and c["rows"]["rep"][0]["iid"] == b
+
+
+def test_collect_drops_limit_accounts(conn, monkeypatch):
+    """할 일 화면의 계정 묶음은 다시 로그인할 계정만 — 한도 문턱 계정은 「재로그인 필요」로 잘못 서던 것을 뺀다(이슈 #20256)."""
+    monkeypatch.setitem(plugin_registry.FRAGMENTS, na.FRAG_SLOT, [
+        ("x", lambda: [{"name": "edge02", "why": "limit", "p7": 100}, {"name": "edge03", "why": "limit", "p5": 85},
+                       {"name": "fin_02"}])])
+    loose = na.collect(conn)["loose"]
+    assert [h["name"] for h in loose if h["kind"] == "acct"] == ["fin_02"]
+    assert na.card(na.collect(conn))["counts"]["acct"] == 1
 
 
 def test_fail_count_and_row_when_an_issue_has_both_a_failure_and_a_decision(conn, monkeypatch):

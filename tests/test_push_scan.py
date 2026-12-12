@@ -59,13 +59,13 @@ def _no_site_default(monkeypatch):
 
 def test_push_state_seeded_from_legacy_file(conn, legacy, launched):
     legacy.write_text(json.dumps({"origin/develop": "aaa"}), encoding="utf-8")
-    iid = tracker.create(conn, "대기", tags="wait:push", size="M")
+    iid = tracker.create(conn, "대기", tags="wait:push,repo:edge", size="M")
     n, _ = batch.resume_on_push(tip="bbb")                 # 표는 비었다 — 파일 값이 기준선이다
     assert n == 1 and launched == [iid]
     assert tracker.repo_push_get(conn, config.MERGE_REPO_DEFAULT) == "bbb"
     assert json.loads(legacy.read_text(encoding="utf-8")) == {"origin/develop": "aaa"}   # 파일은 더 안 쓴다
     # 기본 저장소가 아니면 옛 파일을 보지 않는다 — 기준선만 잡는다.
-    tracker.update(conn, iid, tags="wait:push")
+    tracker.update(conn, iid, tags="wait:push,repo:edge")
     launched.clear()
     assert batch.resume_on_push(tip="bbb", repo="claude") == (0, "")
     assert tracker.repo_push_get(conn, "claude") == "bbb" and launched == []
@@ -74,7 +74,7 @@ def test_push_state_seeded_from_legacy_file(conn, legacy, launched):
     conn.commit()
     legacy.unlink()
     assert batch.resume_on_push(tip="ccc") == (0, "")
-    assert launched == [] and tracker.get(conn, iid)["tags"] == "wait:push"
+    assert launched == [] and tracker.get(conn, iid)["tags"] == "wait:push,repo:edge"
     assert tracker.repo_push_get(conn, config.MERGE_REPO_DEFAULT) == "ccc"
 
 
@@ -95,12 +95,12 @@ def test_waiter_woken_only_by_its_repo(conn, legacy, launched, monkeypatch):
     repos.set_default(conn, "home", "claude")
     a = tracker.create(conn, "홈 대기", tags="wait:push", size="M")
     assert tracker.set_issue_projects(conn, a, [tracker.project_get(conn, "home")["id"]]) is True
-    b = tracker.create(conn, "프로젝트 없는 대기", tags="wait:push", size="M")
+    b = tracker.create(conn, "프로젝트 없는 대기", tags="wait:push,repo:edge", size="M")
     for repo in ("claude", "edge"):
         batch.resume_on_push(tip=A, repo=repo)               # 기준선
     n, _ = batch.resume_on_push(tip=B, repo="claude")
     assert n == 1 and launched == [a]
-    assert tracker.get(conn, b)["tags"] == "wait:push"
+    assert tracker.get(conn, b)["tags"] == "wait:push,repo:edge"
     n, _ = batch.resume_on_push(tip=B, repo="edge")
     assert n == 1 and launched == [a, b]
 
@@ -120,7 +120,7 @@ def test_repo_tagged_waiter_woken_only_by_that_repo(conn, legacy, launched, monk
 def test_held_waiter_logged_only_by_its_repo(conn, legacy, launched, monkeypatch):
     """보류 이슈의 「깨우지 않음」 로그도 제 저장소의 push 에만 남는다."""
     _no_site_default(monkeypatch)
-    iid = tracker.create(conn, "보류 대기", tags="wait:push", size="M")
+    iid = tracker.create(conn, "보류 대기", tags="wait:push,repo:edge", size="M")
     tracker.update(conn, iid, state="hold")
     for repo in ("claude", "edge"):
         batch.resume_on_push(tip=A, repo=repo)
@@ -130,21 +130,54 @@ def test_held_waiter_logged_only_by_its_repo(conn, legacy, launched, monkeypatch
     assert any("[push 재개 보류]" in e["text"] for e in tracker.logs(conn, iid))
 
 
-def test_repo_key_for_falls_back_to_merge_repo_default(conn, monkeypatch):
+def _site_default(monkeypatch, value):
+    real = config._site
+    monkeypatch.setattr(config, "_site",
+                        lambda d, default: value if d == "merge.default_repo" else real(d, default))
+
+
+def test_repo_key_for_without_tag_or_project_is_undecided(conn, monkeypatch):
+    """꼬리표도 프로젝트 기본도 없으면 「안 정함」(빈 키)이다 — 사이트 기본(`merge.default_repo`·`MERGE_REPO_DEFAULT`)으로
+    떨어지지 않는다(이슈 #20179 판 2)."""
     _no_site_default(monkeypatch)
     assert config.MERGE_REPO_DEFAULT == "edge"
     iid = tracker.create(conn, "프로젝트 없음", size="S")
-    assert repos.repo_key_for(conn, iid) == "edge"
-    assert repos.repo_key_for(conn) == "edge"
-    # site 값이 있으면 그 값이 먼저다(P1 `launch_cwd` 의 순서).
-    monkeypatch.setattr(config, "_site", lambda d, default: "sitekey" if d == "merge.default_repo" else default)
-    assert repos.repo_key_for(conn, iid) == "sitekey"
-    # 프로젝트 기본 저장소가 가장 먼저다(연결 순서).
+    assert repos.repo_key_for(conn, iid) == "" and repos.repo_key_for(conn) == ""
+    assert repos.unpicked_key(conn, iid) == ("", "undecided") and repos.unpicked_key(conn) == ("", "undecided")
+    _site_default(monkeypatch, "sitekey")                     # site 값이 있어도 「안 정함」이다
+    assert repos.repo_key_for(conn, iid) == "" and repos.repo_key_for(conn) == ""
+    # 프로젝트 기본 저장소는 그대로 먼저다(연결 순서).
     repos.add(conn, "repo-a", github="o/a", base="develop")
     tracker.project_create(conn, "proj-a", "A")
     repos.set_default(conn, "proj-a", "repo-a")
     assert tracker.set_issue_projects(conn, iid, [tracker.project_get(conn, "proj-a")["id"]]) is True
     assert repos.repo_key_for(conn, iid) == "repo-a"
+
+
+def test_undecided_waiter_wakes_on_no_push_until_tagged(conn, legacy, launched, monkeypatch):
+    """「안 정함」 `wait:push` 이슈는 어느 저장소 push 에도 안 깬다(사이트 기본이 있어도) — `repo:<키>` 를 단 뒤엔 그 저장소
+    push 에만 깬다(이슈 #20179 판 2, 설계 5.2)."""
+    _site_default(monkeypatch, "edge")
+    iid = tracker.create(conn, "안 정함 대기", tags="wait:push", size="M")
+    for repo in ("claude", "edge"):
+        batch.resume_on_push(tip=A, repo=repo)               # 기준선
+    for repo in ("claude", "edge"):
+        assert batch.resume_on_push(tip=B, repo=repo)[0] == 0
+    assert launched == [] and tracker.get(conn, iid)["tags"] == "wait:push"
+    tracker.update(conn, iid, tags="wait:push,repo:claude")
+    assert batch.resume_on_push(tip=C, repo="edge")[0] == 0 and launched == []
+    assert batch.resume_on_push(tip=C, repo="claude")[0] == 1 and launched == [iid]
+
+
+def test_empty_repo_never_matches_an_undecided_waiter(conn, legacy, launched, monkeypatch):
+    """등록 0 이라 기본 저장소 키가 비어도(`repo == ""`) 「안 정함」(빈 키) `wait:push` 이슈를 깨우지 않는다 — 두 빈 키가 같다고 읽지 않게
+    `resume_on_push` 가 못 박는다(이슈 #20179 판 2)."""
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
+    monkeypatch.setattr(batch, "_repo_tip", lambda key: B)       # 저장소 행이 없어도 tip 이 있다고 치고 조기 반환을 가린다
+    tracker.repo_push_set(conn, "", A)
+    iid = tracker.create(conn, "안 정함 대기", tags="wait:push", size="M")
+    assert batch.resume_on_push(repo="") == (0, "") and launched == []
+    assert tracker.get(conn, iid)["tags"] == "wait:push"
 
 
 # ------------------------------------------------------------------ scan_pushes
@@ -393,7 +426,7 @@ def test_push_hook_lock_miss_restores_and_refires(conn, tmp_path, legacy, monkey
 def test_no_launch_waiter_is_held_not_launched(conn, legacy, launched, monkeypatch):
     """세션이 띄우지 말라고 넘긴 `wait:push` 판(이슈 #1481)은 push 가 와도 안 뜨고 보류 로그만 남는다."""
     _no_site_default(monkeypatch)
-    iid = tracker.create(conn, "띄우지 말 대기", tags=f"wait:push,{tracker.NO_LAUNCH_TAG}", size="M")
+    iid = tracker.create(conn, "띄우지 말 대기", tags=f"wait:push,repo:edge,{tracker.NO_LAUNCH_TAG}", size="M")
     batch.resume_on_push(tip=A, repo="edge")
     n, _ = batch.resume_on_push(tip=B, repo="edge")
     assert n == 0 and launched == []

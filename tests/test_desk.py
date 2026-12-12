@@ -1,10 +1,12 @@
 """한 창 여러 칸(이슈 #20088) 판 1 작업 1 — 칸 모드(`wdslot=1`)와 셸 문서 내기(서버 몫).
 
-셸 문서는 쿠키 `wd_desk=1` · `Sec-Fetch-Dest: document` · `Sec-CH-UA-Mobile: ?0` · 사외 길 아님 · 끔 질의 없음 · 화면 열쇠가
-모두 설 때만 나간다. 폰·사외 길·힌트 없는 요청은 지금 바이트 그대로여야 한다(공유 묶음을 고치지 않는다).
+셸 문서는 켬 표지 · `Sec-Fetch-Dest: document` · `Sec-CH-UA-Mobile: ?0` · 끔 질의 없음이 모두 설 때만 나간다. 켬 표지는 두 길 모두
+주소의 `desk=1` 하나다(이슈 #20219 — 옛 쿠키 `wd_desk` 는 읽지 않는다). 폰·힌트 없는 요청은 어느 길이든 지금 바이트
+그대로여야 한다(공유 묶음을 고치지 않는다).
 """
 import hashlib
 import os
+import pathlib
 import re
 import sys
 import urllib.parse
@@ -22,7 +24,7 @@ from test_base_path import _plain_console, _settled as _settled_get  # noqa: E40
 
 MENU = ["/", "/issues", "/decisions", "/merge", "/code", "/infra", "/infra/claude"]
 DOC = {"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-CH-UA-Mobile": "?0"}
-ON = {**DOC, "Cookie": "wd_desk=1"}
+ON = dict(DOC)          # 켬 표지는 쿠키가 아니라 주소의 `desk=1` 이다 — 셸을 기대하는 곳이 질의를 싣는다
 TOKEN = "desk-token"
 FORM_CT = "application/x-www-form-urlencoded"
 
@@ -47,7 +49,7 @@ def test_screen_key():
     assert desk.screen_key("/issues/20060/report/3", MENU) is None
     assert desk.screen_key("/issues/20060/talk/x", MENU) is None
     assert desk.screen_key("/issues", MENU) == "/issues"
-    assert desk.screen_key("/", MENU) == "/"
+    assert desk.screen_key("/", MENU) == "/issues"          # 들머리 302 의 갈 곳(#20145 판 2) — 옛 `/` 칸이 이슈 칸과 갈리지 않게
     assert desk.screen_key("/infra/claude/x", MENU) == "/infra/claude"
     assert desk.screen_key("/infra", MENU) == "/infra"
     assert desk.screen_key("/ai/s/abc", MENU) is None
@@ -55,12 +57,14 @@ def test_screen_key():
     assert desk.screen_key("/issuesx", MENU) is None          # 접두는 경로 마디로만 — `/issues` 가 `/issuesx` 를 먹지 않는다
 
 
-def test_cookie_and_hint_readers():
-    assert desk.cookie({"Cookie": "a=1; wd_desk=1; b=2"}, "wd_desk") == "1"
-    assert desk.cookie({"Cookie": "xwd_desk=1"}, "wd_desk") is None
-    assert desk.cookie({}, "wd_desk") is None
-    assert desk.device({"Cookie": "wd_desk=0"}) == "0"
-    assert desk.device({"Cookie": "wd_desk=yes"}) is None
+def test_screen_key_ignores_tab():
+    """열쇠는 경로만 보고 질의는 보지 않는다 — 옛 기술지원 탭 주소(`/issues?t=field`, #20243 판 3 부터 `/field` 로 302)가 칸에 남아도 이슈 칸 하나다."""
+    for target in ("/issues", "/issues?t=field", "/issues?t=field&q=%EB%A8%B8%EC%A7%80"):
+        assert desk.screen_key(urllib.parse.urlsplit(target).path, MENU) == "/issues"
+    assert desk._gate("GET", "/issues", {"t": ["field"]}, ON)        # 질의 `t` 는 셸 끔 질의가 아니다
+
+
+def test_hint_reader():
     assert desk.desktop_hint({"Sec-CH-UA-Mobile": "?0"}) is True
     assert desk.desktop_hint({"Sec-CH-UA-Mobile": "?1"}) is False
     assert desk.desktop_hint({}) is False
@@ -77,22 +81,44 @@ def test_menu_rows_follow_drawer_population():
 
 
 def test_wants_shell_gate():
-    q = {}
-    assert desk.wants_shell("GET", "/issues", q, ON, False) is True
-    assert desk.wants_shell("GET", "/issues", q, {**ON, "Cookie": "wd_desk=0"}, False) is False
-    assert desk.wants_shell("GET", "/issues", q, {k: v for k, v in ON.items() if k != "Cookie"}, False) is False
-    assert desk.wants_shell("GET", "/issues", q, {**ON, "Sec-Fetch-Dest": "iframe"}, False) is False
-    assert desk.wants_shell("GET", "/issues", q, {**ON, "Sec-CH-UA-Mobile": "?1"}, False) is False
-    assert desk.wants_shell("GET", "/issues", q, {k: v for k, v in ON.items() if k != "Sec-CH-UA-Mobile"}, False) is False
-    assert desk.wants_shell("GET", "/issues", {"chrome": ["0"]}, ON, False) is False
-    assert desk.wants_shell("GET", "/issues", {"wdslot": ["1"]}, ON, False) is False
-    assert desk.wants_shell("GET", "/issues", {"slot": ["1"]}, ON, False) is True       # `slot` 은 칸 표시가 아니다(JVM 슬롯 매개변수)
-    assert desk.wants_shell("GET", "/issues/20060/att/x", q, ON, False) is False
-    assert desk.wants_shell("GET", "/issues", {"desk": ["0"]}, ON, False) is False
-    assert desk.wants_shell("POST", "/issues", q, ON, False) is False
-    assert desk.wants_shell("GET", "/issues", q, ON, True) is False
-    assert desk.wants_shell("GET", "/ai/s/abc", q, ON, False) is False      # 열쇠 None
-    assert desk.wants_shell("GET", "/issues", {"view": ["list"]}, ON, False) is True
+    q = {"desk": ["1"]}
+    assert desk.wants_shell("GET", "/issues", q, ON) is True
+    assert desk.wants_shell("GET", "/issues", {}, ON) is False              # 켬 표지(`desk=1`)가 없으면 셸이 아니다
+    assert desk.wants_shell("GET", "/issues", {"desk": ["0"]}, ON) is False
+    assert desk.wants_shell("GET", "/issues", q, {**ON, "Sec-Fetch-Dest": "iframe"}) is False
+    assert desk.wants_shell("GET", "/issues", q, {**ON, "Sec-CH-UA-Mobile": "?1"}) is False
+    assert desk.wants_shell("GET", "/issues", q, {k: v for k, v in ON.items() if k != "Sec-CH-UA-Mobile"}) is False
+    assert desk.wants_shell("GET", "/issues", {**q, "chrome": ["0"]}, ON) is False
+    assert desk.wants_shell("GET", "/issues", {**q, "wdslot": ["1"]}, ON) is False
+    assert desk.wants_shell("GET", "/issues", {**q, "slot": ["1"]}, ON) is True      # `slot` 은 칸 표시가 아니다(JVM 슬롯 매개변수)
+    assert desk.wants_shell("POST", "/issues", q, ON) is False
+    assert desk.wants_shell("GET", "/issues", {**q, "view": ["list"]}, ON) is True
+
+
+def test_old_cookie_is_ignored():
+    """옛 쿠키 `wd_desk` 는 읽지 않는다(설계 3.1, 그물 1) — 켬·끔 어느 값이어도 쿠키 없을 때와 같다."""
+    for cookie in ("wd_desk=1", "wd_desk=0"):
+        h = {**DOC, "Cookie": cookie}
+        assert desk.wants_shell("GET", "/issues", {}, h) is desk.wants_shell("GET", "/issues", {}, DOC) is False
+        assert desk.wants_shell("GET", "/issues", {"desk": ["1"]}, h) is True
+        assert desk.boot_wanted("GET", "/issues", {}, h) is desk.boot_wanted("GET", "/issues", {}, DOC) is True
+
+
+def test_boot_never_on_shell_address():
+    """질의에 `desk=1` 이 있는 문서에는 부트가 없다 — 셸이 섰거나 `_gate` 가 막았다(끝없는 갈아타기 그물)."""
+    assert not desk.boot_wanted("GET", "/issues", {"desk": ["1"]}, DOC)
+    assert not desk.boot_wanted("GET", "/issues", {"desk": ["1"], "chrome": ["0"]}, DOC)
+
+
+def test_isolated_documents_are_not_wrapped():
+    """출처를 끊은 문서(시안·미리보기)는 칸에 서지 못한다(셸이 읽지 못해 「이 칸을 열지 못했다」가 된다) — 메뉴 경로 아래여도 셸도 부트도 없다."""
+    for p in ("/show/8d8ddcff/proto.html", "/show/8d8ddcff/", "/code/watchdog/main/preview/specs/x.html",
+              "/screen/x/" + "a" * 40 + "/i.html", "/issues/5/report/7/a/p.html"):
+        assert desk.wants_shell("GET", p, {}, ON) is False, p
+        assert desk.wants_shell("GET", p, {"desk": ["1"]}, DOC) is False, p
+        assert desk.boot_wanted("GET", p, {}, ON) is False, p
+    for p in ("/show", "/code/watchdog/main/blob/specs/x.html"):
+        assert desk.wants_shell("GET", p, {"desk": ["1"]}, ON) is True, p
 
 
 # ── 칸 모드 화면 ─────────────────────────────────────────────────────────────
@@ -129,8 +155,8 @@ def test_slot_page_parts():
 
 def test_slot_drops_meta_refresh():
     with LiveConsole() as c:
-        _s, full = c.get("/infra")
-        s, html = c.get("/infra?wdslot=1")
+        _s, full = c.get("/infra/check")
+        s, html = c.get("/infra/check?wdslot=1")
     assert s == 200
     assert 'http-equiv="refresh"' in full and '<meta name="wd-refresh"' in full   # 대조군
     assert 'http-equiv="refresh"' not in html
@@ -170,11 +196,11 @@ def test_slot_redirect_keeps_slot(monkeypatch):
 
 def test_shell_served_on_document():
     with LiveConsole() as c:
-        s, h, html = c.request("GET", "/issues/20060", ON)
-        s2, _h2, plain = c.request("GET", "/issues", {**ON, "Cookie": "wd_desk=0"})
+        s, h, html = c.request("GET", "/issues/20060?desk=1", ON)
+        s2, _h2, plain = c.request("GET", "/issues", ON)
     assert s == 200
     assert 'id="desk-strip"' in html and 'role="tablist"' in html and 'id="desk-slots"' in html
-    assert 'data-desk-target="/issues/20060"' in html
+    assert 'data-desk-target="/issues/20060?desk=1"' in html
     assert "data-desk-menu=" in html and "data-fresh-seq=" in html and "data-fresh-boot=" in html
     assert "tl-row" not in html and 'class="top"' not in html            # 화면 몸통은 없다
     assert '<aside class="drawer">' in html and 'class="fabmain"' in html  # 레일·FAB 는 셸이 한 번
@@ -198,6 +224,45 @@ def test_shell_carries_the_empty_statusbar(monkeypatch):
     assert out.count("갱신 --:--") == sum(map(len, statusbar.BOXES.values())) and "sb-big" not in out
 
 
+def test_bar_order_is_the_cells_order():
+    """표시줄 묶음의 칸 차례가 서버 칸 표(`statusbar.CELLS`)의 차례와 같다 — 조수 칸(이슈 #20111)은 「내 몫」 끝이다."""
+    assert [c for _name, cells in desk.BAR.values() for c in cells] == list(statusbar.CELLS)
+    me = list(desk.BAR["me"][1])
+    assert me[-1] == "sec" and me == [c for c in statusbar.CELLS][:len(me)]
+
+
+def test_shell_has_secwin_column():
+    """조수 창(이슈 #20243 작업 7) — 셸 격자 여섯째 열에 창 뼈대(`#secwin`, 감춤)가 상태 표시줄 앞에 서고, 창 스크립트는 조수 공용 스크립트 뒤."""
+    out = desk.render_shell("/", stamp=("b", "3"))
+    assert out.count('id="secwin"') == 1 and re.search(r'<aside id="secwin" class="secwin"[^>]* hidden', out)
+    assert out.index('id="desk-slots"') < out.index('id="secwin"') < out.index('<footer class="sb"')
+    assert ui.SECWIN_JS_URL in out and out.index(ui.SECRETARY_JS_URL) < out.index(ui.SECWIN_JS_URL)
+    assert "#secwin{grid-column:6;grid-row:1 / 4}" in ui.DESK_CSS
+    assert "var(--secw,0px)" in ui.DESK_CSS and "#desk-slots{grid-column:2 / 6" in ui.DESK_CSS
+
+
+def test_shell_carries_the_sec_button(monkeypatch):
+    """칸 줄 끝 조수 단추(이슈 #20111 판 3 → 이슈 #20243 판단 20·56) — 탭 줄 바로 뒤, 값 없는 `data-sec`, 종·이름·단축키 글쇠 둘, 툴팁 「조수 창 —
+    단축키 g 다음 9」, 칠할 자리는 감춘 채. 덮는 조수 칸의 「돌아가기」·임시 조수 펼침 자리는 없다. 공용 스크립트는 셸 문서에도 실리고(표시줄 스크립트
+    뒤) 맡기는 칸이 읽을 토큰이 단추에 있다. 단축키를 끄면 글쇠를 안 그리고 툴팁은 「조수 창」이다."""
+    import secretary_ledger
+    monkeypatch.setattr(ui, "_page_token", lambda: "tok")
+    out = desk.render_shell("/", stamp=("b", "3"))
+    btn = re.search(r'<button type="button" id="desk-sec"[^>]*>.*?</button>', out).group(0)
+    assert out.index('id="desk-strip"') < out.index('id="desk-sec"') < out.index('id="desk-slots"')
+    assert ' data-sec ' in btn and 'data-token="tok"' in btn and 'aria-pressed="false"' in btn
+    assert f'<span class="lbl">{secretary_ledger.NAME}</span>' in btn and "room_service" in btn and "<kbd>g</kbd><kbd>9</kbd>" in btn
+    assert f'title="{secretary_ledger.NAME} 창 — 단축키 g 다음 9"' in btn
+    for cls in ("sd", "sn", "pill"):
+        assert re.search(rf'class="{cls}"[^>]*hidden', btn), cls
+    assert not re.search(r'class="(cr|bk2)"', btn) and "arrow_back" not in btn
+    assert not re.search(r'class="(dot|cnt|sx)"', btn)          # 공용 스크립트의 칠할 자리 이름을 안 쓴다 — 셸이 칠한다
+    assert out.index(ui.STATUSBAR_JS_URL) < out.index(ui.SECRETARY_JS_URL)
+    monkeypatch.setattr(ui, "hotkeys_on", lambda: False)
+    off = desk.sec_button()
+    assert "<kbd" not in off and "단축키" not in off and f'title="{secretary_ledger.NAME} 창"' in off
+
+
 def test_statusbar_shows_the_s_key_only_while_hotkeys_are_on(monkeypatch):
     """단축키를 끈 콘솔은 `s` 가 안 먹는다 — 안 먹는 키를 그리지 않는다."""
     def bar(on):
@@ -209,8 +274,8 @@ def test_statusbar_shows_the_s_key_only_while_hotkeys_are_on(monkeypatch):
 
 def test_shell_target_keeps_query():
     with LiveConsole() as c:
-        _s, _h, html = c.request("GET", "/issues?view=list", ON)
-    assert 'data-desk-target="/issues?view=list"' in html
+        _s, _h, html = c.request("GET", "/issues?view=list&desk=1", ON)
+    assert 'data-desk-target="/issues?view=list&amp;desk=1"' in html
 
 
 def test_shell_menu_json_matches_rows():
@@ -235,16 +300,17 @@ def test_phone_and_relay_bytes_unchanged(monkeypatch, relay_srv):
     marks = [m.encode() for m in ('id="desk-strip"', "/assets/statusbar", "sb-tab", ui.DESKBOOT_URL, ui.SLOT_JS_URL, "data-desk", "wdslot", "이 기기에서 한 창 여러 칸")]
     lc, _iid, cookie = _plain_console(monkeypatch)
     with lc:
-        # 폰(힌트 `?1`)은 켬 쿠키를 실어도 지금 화면 그대로다
-        for path in ("/", "/issues", "/settings"):
+        # 폰(힌트 `?1`)은 `desk=1` 을 실어도 지금 화면 그대로다(`/` 는 이슈로 302 한다, #20145 판 2)
+        for path in ("/issues", "/settings"):
             plain = _settled_get(lambda: lc.request("GET", path, cookie))
             phone = _settled_get(lambda: lc.request("GET", path, {**cookie, **ON, "Sec-CH-UA-Mobile": "?1"}))
             assert plain[0] == 200 and phone == plain, path
             assert not [m for m in marks if m in plain[1]], path       # 힌트 없는 요청에는 칸 장치가 한 글자도 없다
-        # 사외 길은 켬 쿠키·데스크톱 힌트를 실어도 쿠키 없는 사외 요청과 바이트가 같다
+        # 사외 길의 폰도 그대로다 — 셸 주소(`desk=1`)를 받아 열어도 그 질의 없는 화면과 바이트가 같다(이슈 #20148)
+        # 맨 쪽도 같은 문서 이동 머리로 받는다 — 사외 길 크롬 문서에는 폰 단계 부트가 실린다(이슈 #20200 판 2), 견주는 것은 `desk=1` 하나다
         for path in ("/issues", "/settings"):
-            bare = _settled_get(lambda: relay_request(relay_srv, "GET", path, cookie))
-            on = _settled_get(lambda: relay_request(relay_srv, "GET", path, {**cookie, **ON}))
+            bare = _settled_get(lambda: relay_request(relay_srv, "GET", path, {**cookie, **ON, "Sec-CH-UA-Mobile": "?1"}))
+            on = _settled_get(lambda: relay_request(relay_srv, "GET", path + "?desk=1", {**cookie, **ON, "Sec-CH-UA-Mobile": "?1"}))
             assert bare[0] == 200 and on == bare, path
             assert not [m for m in marks if m in on[1]], path
 
@@ -254,24 +320,77 @@ def test_first_entry_boot_only_for_desktop_hint(relay_srv):
         _s, _h, first = c.request("GET", "/issues", DOC)
         _s, _h, mobile = c.request("GET", "/issues", {**DOC, "Sec-CH-UA-Mobile": "?1"})
         _s, _h, nohint = c.request("GET", "/issues", {k: v for k, v in DOC.items() if k != "Sec-CH-UA-Mobile"})
-        _s, _h, off = c.request("GET", "/issues", {**DOC, "Cookie": "wd_desk=0"})
         _s, _h, frame = c.request("GET", "/issues", {**DOC, "Sec-Fetch-Dest": "iframe"})
         _s, _h, slot = c.request("GET", "/issues?wdslot=1", DOC)
     _s, _h, relay = relay_request(relay_srv, "GET", "/issues", DOC)
     assert ui.DESKBOOT_URL in first
     head = first[:first.index("<body")]
     assert head.index(ui.DESKBOOT_URL) < head.index(ui.SHELL_CSS_URL)   # 첫 그리기 전에 갈아탄다
-    for html in (mobile, nohint, off, frame, slot):
+    for html in (mobile, nohint, frame, slot):
         assert ui.DESKBOOT_URL not in html
-    assert ui.DESKBOOT_URL.encode() not in relay
+    # 직접 주소와 도메인은 같은 규칙이다 — 데스크톱 힌트 문서마다 싣는다(이슈 #20219)
+    assert ui.DESKBOOT_URL.encode() in relay
 
 
-def test_deskboot_writes_cookie_only_when_window_fits():
+def test_shell_by_address_on_both_paths(relay_srv):
+    """셸은 직접 주소와 사외 길 모두 주소의 `desk=1` 이 표지다(이슈 #20219). 셸 문서는 `desk=1` 주소에서만 서고 부트는 싣지 않는다."""
+    with LiveConsole() as c:
+        s, h, direct = c.request("GET", "/issues?view=list&desk=1", DOC)
+        _s, _h, plain = c.request("GET", "/issues", DOC)
+        _s, _h, off = c.request("GET", "/issues?desk=0", DOC)
+        _s, _h, slot = c.request("GET", "/issues?desk=1&wdslot=1", DOC)
+        _s, _h, frame = c.request("GET", "/issues?desk=1", {**DOC, "Sec-Fetch-Dest": "iframe"})
+    assert s == 200 and 'id="desk-strip"' in direct and h["cache-control"] == "no-store"
+    assert ui.DESKBOOT_URL not in direct
+    for html in (plain, off, slot, frame):
+        assert 'id="desk-strip"' not in html
+    for html in (off, slot, frame):
+        assert ui.DESKBOOT_URL not in html
+    assert ui.DESKBOOT_URL in plain
+
+
+def test_relay_shell_by_address(relay_srv):
+    """사외 길(이슈 #20148)은 중계가 쿠키를 떼어 주소의 `desk=1` 이 켬 표지다. 셸은 위층 주소에 그 표지를 늘 단다(`data-desk-keep`)."""
+    s, h, shell = relay_request(relay_srv, "GET", "/issues?view=list&desk=1", DOC)
+    _s, _h, plain = relay_request(relay_srv, "GET", "/issues", DOC)
+    _s, _h, off = relay_request(relay_srv, "GET", "/issues?desk=0", DOC)
+    _s, _h, slot = relay_request(relay_srv, "GET", "/issues?desk=1&wdslot=1", DOC)
+    _s, _h, frame = relay_request(relay_srv, "GET", "/issues?desk=1", {**DOC, "Sec-Fetch-Dest": "iframe"})
+    assert s == 200 and b'id="desk-strip"' in shell and b" data-desk-keep" in shell
+    assert h["cache-control"] == "no-store"
+    assert re.search(rb'<link rel="manifest" [^>]*crossorigin="use-credentials">', shell)      # 없으면 문지기가 로그인으로 돌려보낸다
+    assert "use-credentials" not in desk.render_shell("/", stamp=("b", "3"))
+    assert '<footer class="sb" aria-label="관제소 상태">'.encode() in shell     # 직접 연 창과 같은 줄이다(이슈 #20149)
+    for html in (plain, off, slot, frame):
+        assert b'id="desk-strip"' not in html
+    for html in (off, slot, frame):
+        assert ui.DESKBOOT_URL.encode() not in html
+    assert "data-desk-keep" not in desk.render_shell("/", stamp=("b", "3"))      # 직접 주소는 로그인 풀림 감시·manifest 쿠키가 필요 없다
+
+
+def test_relay_ticket_and_guest_never_get_the_shell(relay_srv):
+    """표 주소(격리 문서·손님)는 `desk=1` 을 달아도 셸이 아니다 — 남의 화면에 주인의 메뉴와 표시줄이 서면 안 된다."""
+    import relayproto
+    tick = {relayproto.H_TICKET: "a" * 32, relayproto.H_VIEWER: "b" * 16}
+    for extra in (tick, {**tick, relayproto.H_GUEST: "1"}, {relayproto.H_GUEST: "1"}):
+        for path in ("/show/k1/?desk=1", "/issues?desk=1"):
+            _s, _h, html = relay_request(relay_srv, "GET", path, {**DOC, **extra})
+            assert b'id="desk-strip"' not in html and ui.DESKBOOT_URL.encode() not in html, (path, extra)
+
+
+def test_deskboot_has_no_cookie():
+    """부트는 쿠키를 읽지도 쓰지도 않는다 — 창 꼴만 보고 `desk=1` 로 갈아탄다(설계 3.2)."""
     js = ui.DESKBOOT_JS
+    assert "cookie" not in js and "wd_desk" not in js
+    assert "location.reload" not in js          # 새로 읽기 갈래 없음 — 끝없는 갈아타기 그물
     assert "display-mode: standalone" in js and "pointer:fine" in js and "innerWidth>=768" in js
-    assert "wd_desk=1; path=/; max-age=315360000; SameSite=Strict; Secure" in js
-    assert "location.reload()" in js
-    assert "wd_desk=0" not in js                                       # 「아님」을 쿠키로 굳히지 않는다
+    assert "location.replace" in js and "desk=1" in js
+
+
+def test_shell_js_has_no_power_switch():
+    js = (pathlib.Path(__file__).resolve().parents[1] / "web" / "desk.js").read_text(encoding="utf-8")
+    for gone in ("wd_desk", "D.power", "stayOn", "parted", "LATE_MS"):
+        assert gone not in js, gone
 
 
 def test_slot_js_parts():
@@ -283,17 +402,17 @@ def test_slot_js_parts():
 
 
 def test_confirm_slot_param_untouched_by_desk(monkeypatch):
-    """home 의 `slot-down` 확인 화면은 `slot`(JVM 슬롯 번호)을 매개변수로 싣는다 — 켬 쿠키·데스크톱 힌트가 있어도 셸·칸 모드가
+    """home 의 `slot-down` 확인 화면은 `slot`(JVM 슬롯 번호)을 매개변수로 싣는다 — 데스크톱 힌트가 있어도 셸·칸 모드가
     끼지 않고 바이트가 같다(`/confirm` 은 화면 열쇠가 없다)."""
     fake_ops(monkeypatch)
     path = "/confirm?name=slot-down&slot=3"
     with LiveConsole() as c:
         s1, _h1, plain = c.request("GET", path)
-        s2, _h2, desk_on = c.request("GET", path, ON)
+        s2, _h2, desk_hint = c.request("GET", path, ON)
         s3, _h3, slot_one = c.request("GET", "/confirm?name=slot-down&slot=1", ON)
     assert s1 == s2 == s3 == 200 and 'name="slot" value="3"' in plain
-    assert _norm(plain) == _norm(desk_on)
-    for html in (plain, desk_on, slot_one):
+    assert _norm(plain) == _norm(desk_hint)
+    for html in (plain, desk_hint, slot_one):
         assert 'id="desk-strip"' not in html and 'class="slot"' not in html and ui.SLOT_JS_URL not in html
 
 
@@ -356,86 +475,68 @@ def test_desk_off_query_keeps_plain_page():
     assert _norm(off) == _norm(plain)
 
 
-def test_prebuild_bypassed_for_slot_and_first_entry(monkeypatch):
-    """미리 지은 판엔 칸 모드도 첫 진입 부트도 없다 — 그 둘을 실을 요청은 저장소를 거치지 않고 직접 그린다."""
-    class Store:
-        calls = 0
+def test_prebuild_key_tells_slot_and_boot_added(monkeypatch):
+    """칸은 제 열쇠로 저장소를 본다 — 칸 질의가 떼여 주소는 맨 화면과 같다. 패널(`chrome=0`)은 질의가 남아 안 본다. 미리 지은 판엔 첫 진입
+    부트가 없어 저장소 판에 끼운다(#20148)."""
+    keys = []
 
-        def get(self, *a, **kw):
-            Store.calls += 1
-            return 200, "<!doctype html><p>PREBUILT</p>"
+    class Store:
+        def get(self, key, *a, **kw):
+            assert not ui.desk_boot_on()
+            keys.append(key)
+            return 200, f'<!doctype html><script src="{ui.NAVFOLD_BOOT_URL}"></script><p>PREBUILT</p>'
     monkeypatch.setattr(console, "_PREBUILD", Store())
     with LiveConsole() as c:
         _s, _h, plain = c.request("GET", "/issues")
         _s, _h, slot = c.request("GET", "/issues?wdslot=1")
+        _s, _h, panel = c.request("GET", "/issues?chrome=0&wdslot=1")
         _s, _h, boot = c.request("GET", "/issues", DOC)
-    assert "PREBUILT" in plain and Store.calls == 1                 # 대조군 — 맨 주소는 저장소에서
-    assert "PREBUILT" not in slot and 'class="slot"' in _body_tag(slot)
-    assert "PREBUILT" not in boot and ui.DESKBOOT_URL in boot
+    assert all("PREBUILT" in x for x in (plain, slot, boot))
+    assert keys == [("/issues", None, True, None), ("/issues", None, "slot", None), ("/issues", None, True, None)]
+    assert "PREBUILT" not in panel and 'class="nochrome"' in _body_tag(panel)
+    assert boot.count(ui.DESKBOOT_URL) == 1 and ui.DESKBOOT_URL not in plain
 
 
-# ── 이 기기 켬끔(판단 31) · `?` 한 줄(판단 37) ───────────────────────────────
+def test_added_boot_is_byte_identical():
+    """끼운 부트와 켜고 그린 부트가 같은 바이트다 — `page` 가 부트 자리를 옮기면 여기서 걸린다."""
+    plain = ui.page("제목", "본문")
+    ui.set_desk_boot(True)
+    drawn = ui.page("제목", "본문")
+    assert ui.DESKBOOT_URL in drawn and ui.add_desk_boot(plain) == drawn
 
-ROW = "이 기기에서 한 창 여러 칸"
 
+# ── 설정에 데스크톱 카드 없음(이슈 #20219) · `?` 한 줄(판단 37) ───────────────
 
-def _row_box(html):
-    return re.search(r'<input type="checkbox" id="set-desk"[^>]*>', html).group(0)
-
-
-def test_settings_desk_row_only_desktop(relay_srv):
-    """설정의 켬끔 한 줄은 데스크톱 힌트(`?0`)가 있고 사외 길이 아닐 때만 — 칸(iframe) 안에서도 선다. 그 밖은 지금 바이트 그대로다."""
+def test_settings_has_no_desk_card(relay_srv):
+    """설정에 「데스크톱」 카드가 없다 — 데스크톱 힌트가 있어도, 사외 길에서도(설계 3.2)."""
     with LiveConsole() as c:
-        _s, _h, plain = c.request("GET", "/settings")
-        _s, _h, phone = c.request("GET", "/settings", {**ON, "Sec-CH-UA-Mobile": "?1"})
-        _s, _h, first = c.request("GET", "/settings?desk=0", DOC)
-        _s, _h, slot = c.request("GET", "/settings?wdslot=1", {**ON, "Sec-Fetch-Dest": "iframe"})
-        _s, _h, off = c.request("GET", "/settings", {**DOC, "Cookie": "wd_desk=0"})
-    _s, _h, relay0 = relay_request(relay_srv, "GET", "/settings")
-    s, _h, relay = relay_request(relay_srv, "GET", "/settings", {**ON, "Cookie": "wd_desk=0"})
-    for html in (first, slot, off):
-        assert html.count(ROW) == 1
-        box = _row_box(html)
-        assert "data-fresh-ignore" in box                          # 누른 것만으로 설정 칸이 「쓰는 중」이 되지 않는다
-        assert "name=" not in box                                  # 저장 폼에 실리는 서버 설정이 아니다
-        form = html[html.index('action="/settings/save"'):]
-        assert 'id="set-desk"' not in form[:form.index("</form>")]
-    assert " checked" in _row_box(first) and " checked" in _row_box(slot)      # 기본 켬(쿠키 없음) · 켬
-    assert " checked" not in _row_box(off)
-    for html in (plain, phone):
-        assert ROW not in html and "set-desk" not in html
-    assert _norm(phone) == _norm(plain)
-    assert s == 200 and ROW.encode() not in relay and _norm(relay) == _norm(relay0)
+        s, _h, page = c.request("GET", "/settings", DOC)
+        _s, _h, slot = c.request("GET", "/settings?wdslot=1", {**DOC, "Sec-Fetch-Dest": "iframe"})
+    s2, _h, relay = relay_request(relay_srv, "GET", "/settings?wdslot=1", {**DOC, "Sec-Fetch-Dest": "iframe"})
+    assert s == 200 and s2 == 200
+    for html in (page, slot, relay.decode()):
+        # 옛 켬끔 칸은 `id="set-desk"` 였다 — 화면·동작 카드의 따로 창 두 칸(`set-desk_popout_*`, 이슈 #20297)은 그 칸이 아니다
+        assert 'id="sec-desk"' not in html and "sec-desk" not in html and 'id="set-desk"' not in html
+        assert "이 기기에서 한 창 여러 칸" not in html
 
 
-def test_cookie_written_the_same_everywhere():
-    """쿠키를 쓰는 자리 셋(첫 진입 부트·셸·설정 한 줄)의 꼬리가 같다 — 경로나 속성이 다르면 같은 이름의 쿠키가 둘 선다."""
-    import settings_page
-    tail = f"; {desk.COOKIE_TAIL}'"
-    assert desk.COOKIE_TAIL == "path=/; max-age=315360000; SameSite=Strict; Secure"
-    for js in (ui.DESKBOOT_JS, ui.DESK_JS, settings_page.desk_card(True)):
-        sets = [ln for ln in js.splitlines() if "document.cookie='wd_desk=" in ln]
-        assert sets and all(tail in x for x in sets), js[:80]
-
-
-def test_help_row_only_in_slot():
-    """`?` 목록의 한 줄은 칸 문서에만 — 공유 키 표(`keytable`, 폰·사외 길·`/keys` 가 읽는다)에는 없다."""
+def test_help_rows_live_in_keytable():
+    """`?` 의 뒤에 열기 줄은 공유 키 표(`keytable`)의 「칸과 묶음 — 그 밖」이 든다(#20156 판단 79, 설계 7절) — 칸 문서(`slot.js`)가
+    제 사본에 덧붙이던 한 줄은 걷었다. 칸 문서에서만 서는 것은 그 줄의 `when`(`html[data-wd-pane]`)이 맡는다."""
     import keytable
-    line = "가운데 클릭·Ctrl+클릭: 뒤에 새 칸"
-    assert line in ui.SLOT_JS and "_WDKEYS" in ui.SLOT_JS
-    assert "뒤에 새 칸" not in keytable.as_json() and "뒤에 새 칸" not in ui.KEYS_JS
+    assert "가운데 클릭" in keytable.as_json()
+    assert "뒤에 새 칸" not in ui.SLOT_JS and "_WDKEYS" not in ui.SLOT_JS
+    assert "data-wd-pane" in ui.DESK_JS
 
 
 def test_own_address_keeps_shell_outside_menu(relay_srv):
-    """`desk=1` 은 셸이 위층에 적은 자기 주소 — 메뉴 밖 화면에서 새로 읽어도 셸이 돌아온다. 쿠키·힌트·사외 길 조건은 그대로 본다."""
+    """`desk=1` 은 셸이 위층에 적은 자기 주소 — 메뉴 밖 화면에서 새로 읽어도 셸이 돌아온다. 데스크톱 힌트 조건은 그대로 본다."""
     path = "/git/watchdog/abc"
-    assert not desk.wants_shell("GET", path, {}, ON, False)
-    assert desk.wants_shell("GET", path, {"desk": ["1"]}, ON, False)
-    assert not desk.wants_shell("GET", path, {"desk": ["1"]}, ON, True)
-    assert not desk.wants_shell("GET", path, {"desk": ["1"]}, DOC, False)
-    assert not desk.wants_shell("GET", path, {"desk": ["1"]}, {**ON, "Sec-CH-UA-Mobile": "?1"}, False)
-    assert not desk.wants_shell("GET", path, {"desk": ["1"], "wdslot": ["1"]}, ON, False)
-    assert not desk.boot_wanted("GET", path, {"desk": ["1"]}, DOC, False)
+    assert not desk.wants_shell("GET", path, {}, ON)
+    assert desk.wants_shell("GET", path, {"desk": ["1"]}, ON)
+    assert not desk.wants_shell("GET", path, {"desk": ["1"]}, {**ON, "Sec-CH-UA-Mobile": "?1"})
+    assert not desk.wants_shell("GET", path, {"desk": ["1"], "wdslot": ["1"]}, ON)
+    assert not desk.boot_wanted("GET", path, {"desk": ["1"]}, DOC)
 
 
 # ── 칸 문서의 폭 문턱 — 칸(iframe)의 미디어 질의는 레일을 뺀 폭을 본다 ─────────────────
@@ -469,7 +570,10 @@ def test_slot_page_loads_moved_css():
         _s, plain = srv.get("/issues")
         _s, slot = srv.get("/issues?wdslot=1")
         links = re.findall(r'<link rel="stylesheet" href="(/assets/[^"]+)"', slot)
-        assert links[-1] == ui.DESK_CSS_URL and all("/assets/slot-" in x for x in links[:-1]) and len(links) >= 2
+        # 머리의 셸 자산 뒤에 칸 판(desk)이 선다. 화면 몸이 잇는 자산(새 이슈 판의 저장소 접이 `ui.REPOPICK_CSS_URL`, 이슈 #20179 판 2)은
+        # 그 뒤에 오고 그것도 칸 판으로 옮겨진다
+        desk = links.index(ui.DESK_CSS_URL)
+        assert desk >= 1 and all("/assets/slot-" in x for x in links[:desk] + links[desk + 1:])
         assert "/assets/slot-" not in plain
         # 주소만으로 되짓는다 — 재시작 뒤 첫 요청이나 다른 프로세스가 지은 문서도 받는다
         name = links[0][len("/assets/"):]

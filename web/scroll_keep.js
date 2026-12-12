@@ -25,18 +25,20 @@
   document.addEventListener('change',function(e){
     if(e.target&&e.target.matches&&e.target.matches('input[type=checkbox][data-keep-tab]'))note(e.target,e.target.checked);
   });
-  function apply(){
-    var mem=read()[location.pathname],to=null;
-    if(!mem)return;
+  /* root 는 맞출 자리(없으면 문서), old 는 방금 떼어 낸 옛 조각 — 거기서 펴져 있던 접이는 누른 기록이 없어도(찾기가 편 것) 잇는다 */
+  function apply(root,old){
+    var mem=read()[location.pathname]||{},to=null,was={};
+    if(old)old.querySelectorAll('details[data-keep-tab][open]').forEach(function(d){was[d.getAttribute('data-keep-tab')]=1});
     try{to=location.hash.length>1&&document.getElementById(decodeURIComponent(location.hash.slice(1)))}catch(_){}
-    document.querySelectorAll('[data-keep-tab]').forEach(function(el){
-      var v=mem[el.getAttribute('data-keep-tab')];
+    (root||document).querySelectorAll('[data-keep-tab]').forEach(function(el){
+      var k=el.getAttribute('data-keep-tab'),v=was[k]||mem[k];
       if(v==null)return;
       if(el.type==='checkbox')el.checked=!!v;
       else if(v||!to||to===el||!el.contains(to))el.open=!!v;    /* 주소가 가리킨 것을 숨기지 않는다 */
     });
   }
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',apply);
+  window._keepTab=apply;        /* 조각을 통째로 가는 화면(관전 목록)이 갈아 낀 뒤 부른다 */
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){apply()});
   else apply();
 })();
 
@@ -76,7 +78,7 @@
 })();
 
 /* 포커스 복원(이슈 #1077, 계획서 #1055 §3.4) — 제출 새로고침이나 조각 교체 뒤 다음 키가 첫 행부터 다시
-   시작하지 않게 한다. 항목 열쇠는 `data-key`(예: issue-1049), 없으면 포커스가 있던 링크의 주소다.
+   시작하지 않게 한다. 항목 열쇠는 `data-key`(예: issue-1049), 없으면 포커스가 있던 링크의 주소나 접이 머리의 `data-keep-tab` 이름이다.
    제출 직전에 열쇠를 적고(위 스크롤 보존과 같은 자리·같은 경로 조건), 새 DOM 에서 같은 항목에
    포커스를 되돌린다. 조각 교체(frag.js)와 목록 재구성(sessions.js)은 key()/restore() 를 직접 부른다. */
 (function(){
@@ -84,6 +86,8 @@
       /* 열쇠를 갖는 것은 목록 항목뿐이다 — 계획 막대도 data-key 를 쓰지만(같은 값 여럿) 항목이 아니다 */
       ITEM='.row[data-key], .sl-item[data-key], [data-nav-item][data-key], .tilegrid > [data-key]';
   function here(){return location.pathname+location.search}
+  /* 칸 표시(`wdslot=1`, 데스크톱 앱 창의 칸 문서)를 뗀 주소 — 대화 칸의 ← 가 적은 목록 주소(「‹」 링크)와 칸에 선 목록 주소를 같은 것으로 본다 */
+  function bare(u){return String(u||'').replace(/([?&])wdslot=1(&|$)/,function(_m,a,b){return b?a:''})}
   function keyOf(el){
     if(!el||el===document.body||!el.closest)return null;
     var it=el.closest(ITEM);
@@ -94,7 +98,8 @@
       return 'k:'+it.getAttribute('data-key')+'\n'+sub;
     }
     var a=el.closest('a[href]');
-    return a?'h:'+a.getAttribute('href'):null;
+    if(a)return 'h:'+a.getAttribute('href');
+    return el.matches('details[data-keep-tab]>summary')?'t:'+el.parentNode.getAttribute('data-keep-tab'):null;
   }
   function target(el){
     if(el.matches(SELF)){if(!el.hasAttribute('tabindex'))el.setAttribute('tabindex','-1');return el;}
@@ -110,7 +115,7 @@
       var hit=sub==='b'?it.querySelector('[role=button]'):sub.charAt(0)==='h'?it.querySelector('a[href="'+sub.slice(1)+'"]'):null;
       return hit||target(it);
     }
-    return root.querySelector('a[href="'+v+'"]');
+    return root.querySelector(k.charAt(0)==='t'?'details[data-keep-tab="'+v+'"]>summary':'a[href="'+v+'"]');
   }
   function restore(root,k){
     if(!k)return false;
@@ -131,7 +136,13 @@
     try{if(k)sessionStorage.setItem(FK,JSON.stringify({p:here(),k:k,t:Date.now()}))}catch(_){}
     return !!k;
   }
-  window._focusKeep={key:key,restore:restore,keyOf:keyOf,save:save};
+  /* 다른 화면에서 돌아갈 자리를 적는다(이슈 #20252 판 4) — 대화 면의 ←(keys.js `talkBack`)가 목록 주소 p(경로+질의)의 행 열쇠 dataKey
+     (`issue-<번호>`)로. 목록이 새로 실리면 그 행 자체에 포커스하고 화면 가운데로 굴린다(`v`). 뒤로 가기가 보관된 목록(bfcache)을 되살리면
+     스크립트가 다시 돌지 않아 자리는 그대로고, 적은 것은 아래 pageshow 가 지운다 */
+  function saveFor(p,dataKey){
+    try{sessionStorage.setItem(FK,JSON.stringify({p:p,k:'k:'+dataKey+'\ns',t:Date.now(),v:1}))}catch(_){}
+  }
+  window._focusKeep={key:key,restore:restore,keyOf:keyOf,save:save,saveFor:saveFor};
   document.addEventListener('submit',function(e){
     if(e.defaultPrevented)return;
     var k=keyOf(document.activeElement)||keyOf(e.target);
@@ -140,13 +151,13 @@
       else sessionStorage.removeItem(FK);
     }catch(_){}
   },true);
-  var want=null;
+  var want=null,view=false;
   try{
     var raw=sessionStorage.getItem(FK);
     if(raw){
       sessionStorage.removeItem(FK);
       var v=JSON.parse(raw);
-      if(v&&v.p===here()&&!location.hash&&Date.now()-v.t<60000)want=v.k;
+      if(v&&(v.v?bare(v.p)===bare(here()):v.p===here())&&!location.hash&&Date.now()-v.t<60000){want=v.k;view=!!v.v;}
     }
   }catch(_){}
   function apply(){
@@ -154,8 +165,32 @@
     var a=document.activeElement;
     /* 화면이 스스로 포커스를 준 경우(#new 제목 칸 등)는 그쪽이 이긴다 */
     if(a&&a!==document.body&&a!==document.documentElement){want=null;return;}
-    if(restore(document,want))want=null;
+    if(restore(document,want)){
+      want=null;
+      var t=document.activeElement;
+      if(view&&t&&t.scrollIntoView)t.scrollIntoView({block:'center'});
+    }
   }
+  /* 칸으로 산 목록이 다시 앞에 섰다(데스크톱 앱 창, 이슈 #20252 판 4) — 대화 칸의 ← 가 목록을 다시 싣지 않고 앞으로 부르면(셸 `desk.js` 가
+     열린 목록 칸을 앞으로 내고 그 창에 포커스를 준다) 실릴 때의 복원이 돌지 않는다. 창이 포커스를 받거나 보이게 될 때 `saveFor` 가 적은
+     자리(`v`)가 이 목록 것이면 지우고, 포커스가 본문에 있으면 그 행으로 간다(포커스가 이미 칸 안 다른 자리면 둔다). 제출 때 적은 자리(`v` 없음)는
+     여기서 쓰지 않는다 — 실릴 때만 쓴다 */
+  function fronted(){
+    var raw=null,v=null;
+    try{raw=sessionStorage.getItem(FK);v=raw&&JSON.parse(raw)}catch(_){return}
+    if(!v||!v.v||bare(v.p)!==bare(here())||Date.now()-v.t>=60000)return;
+    try{sessionStorage.removeItem(FK)}catch(_){}
+    /* 한 박자 뒤 — 셸은 칸을 앞에 낸 같은 차례 안에서 칸 틀과 창에 포커스를 다시 주고, 그때 Chrome 이 칸 문서의 포커스 원소를 푼다(사본 셸 실측) */
+    setTimeout(function(){
+      var a=document.activeElement;
+      if(a&&a!==document.body&&a!==document.documentElement)return;
+      if(restore(document,v.k)){var t=document.activeElement;if(t&&t.scrollIntoView)t.scrollIntoView({block:'center'});}
+    },0);
+  }
+  window.addEventListener('focus',fronted);
+  document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')fronted()});
+  /* 보관된 쪽(bfcache)으로 돌아왔다 — 이 쪽 스크립트는 다시 돌지 않으니 다른 화면이 적어 둔 자리는 쓰지 않고 지운다(다음 새로 고침에 끼지 않게) */
+  window.addEventListener('pageshow',function(e){if(e.persisted){try{sessionStorage.removeItem(FK)}catch(_){}}});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',apply);
   else apply();
   window.addEventListener('load',function(){apply();want=null});

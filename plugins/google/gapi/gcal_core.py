@@ -32,12 +32,13 @@ _GCAL_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gcal.py")
 def scope_help(missing):
     """사람이 읽고 곧장 행동할 수 있는 안내. 무엇이 없고 무엇을 치면 되는지
     둘 다 든다 — 둘 중 하나만 있으면 게이트가 벽이 된다."""
+    home = os.environ.get("WATCHDOG_HOME") or "~/.watchdog"   # 안내 글이라 기본은 펼치지 않은 글자
     lines = ["권한이 모자랍니다. 아래 scope 가 아직 없습니다:"]
     lines += [f"  - {s}" for s in missing]
     lines += [
         "",
         "브라우저가 있는 자리에서 다음을 실행해 다시 동의해 주세요:",
-        f"  ~/.watchdog/google/venv/bin/python {_GCAL_PY} auth",
+        f"  {home}/google/venv/bin/python {_GCAL_PY} auth",
         "  (실행기가 다른 자리면 WATCHDOG_GOOGLE_PY 의 python 으로 — 판 F)",
     ]
     return "\n".join(lines)

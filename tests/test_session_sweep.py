@@ -401,11 +401,11 @@ def _fake_ssh(monkeypatch, out, rc=0):
 
 
 def test_every_launch_path_lands_in_the_ledger(monkeypatch):
-    """**이 테스트가 커버리지 계약이다.** 발사 경로는 다섯이고(배치·이슈·콘솔
-    `/claude-run`·ntfy `subexec`·머지 리페어) 전부 `dispatch.run_claude` 를
+    """**이 테스트가 커버리지 계약이다.** 발사 경로는 넷이고(배치·이슈·콘솔
+    `/claude-run`·머지 리페어) 전부 `dispatch.run_claude` 를
     지난다 — 기록을 거기 한 자리에 두면 빠뜨린 경로가 생길 수 없다.
 
-    경로마다 기록을 심던 판에서는 콘솔·ntfy·머지 리페어 세 경로가 실제로
+    경로마다 기록을 심던 판에서는 콘솔·머지 리페어와 당시 있던 ntfy 길 세 경로가 실제로
     누락돼, 그 세션들이 자동 정리에서 영구히 빠졌다(독립 리뷰 2차 Critical).
     증상이 "조용히 쌓인다" 라 어떤 테스트도 그걸 겨냥하지 않았다."""
     monkeypatch.setattr(tracker, "owned_bg_ids", _REAL_OWNED)
@@ -597,3 +597,133 @@ def test_a_quiet_tick_writes_no_event(sweep_state, stops, no_tmux, monkeypatch):
             "WHERE kind='cleanup'").fetchone()["c"] == 0
     finally:
         conn.close()
+
+
+# ── 닫힌 이슈의 막힌 기록(이슈 #20158) ───────────────────────────────────
+# 턴 도중 죽은 지난 회차는 `blocked`·pid 없음으로 목록에 남고, 사람이 fleet 화면에서 열면 처음 cwd 에서 되살아난다.
+# 연결된 이슈가 모두 닫혔으면 유예 없이 멈춘다. 7일 창(`owned`)은 보지 않는다 — 이슈 연결 줄이 소유의 근거다.
+
+def _blocked(bg_id, pid="", state="blocked"):
+    a = _agent(bg_id, state=state)
+    a["pid"] = pid
+    return a
+
+
+def _link(bg_by_state):
+    """{bg_id: [이슈 상태, …]} — 상태마다 이슈를 하나씩 만들어 그 bg id 를 붙인다."""
+    conn = tracker.connect()
+    try:
+        for bg, states in bg_by_state.items():
+            for st in states:
+                iid = tracker.create(conn, f"이슈 {bg} {st}", size="M")
+                tracker.add_session(conn, iid, f"cc-{bg}", bg_id=bg)
+                conn.execute("UPDATE issue SET state=? WHERE id=?", (st, iid))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def owned_none(monkeypatch):
+    """7일 창 밖 — `owned` 에 아무것도 없어도 닫힌 이슈의 막힌 기록은 고른다."""
+    monkeypatch.setattr(tracker, "owned_bg_ids", lambda conn, days=7: set())
+
+
+def test_a_blocked_record_of_a_closed_issue_is_stopped_at_once(sweep_state, stops, no_tmux,
+                                                                owned_none, monkeypatch):
+    _link({"aaaaaaaa": ["done"], "bbbbbbbb": ["done", "done"]})
+    _agents(monkeypatch, [_blocked("aaaaaaaa"), _blocked("bbbbbbbb")])
+    n, summary = batch.sweep_finished(T0)           # 유예 없음 — 첫 tick 에 멈춘다
+    assert n == 2 and sorted(stops) == ["aaaaaaaa", "bbbbbbbb"]
+    # 15분 유예의 박제에는 안 실린다(그 시계는 done 몫이다)
+    assert _seen(sweep_state) == {}
+    conn = tracker.connect()
+    try:
+        evs = [r["detail"] for r in conn.execute("SELECT detail FROM session_event WHERE kind='cleanup'")]
+    finally:
+        conn.close()
+    assert len(evs) == 1 and "닫힌 이슈" in evs[0] and "aaaaaaaa" in evs[0] and "bbbbbbbb" in evs[0]
+
+
+@pytest.mark.parametrize("states", [["open"], ["doing"], ["hold"], ["done", "open"], []])
+def test_an_open_or_mixed_or_unlinked_issue_keeps_its_record(sweep_state, stops, no_tmux,
+                                                             owned_none, monkeypatch, states):
+    """하나라도 열린 이슈에 걸렸거나 아무 이슈에도 안 걸렸으면 손대지 않는다."""
+    _link({"aaaaaaaa": states})
+    _agents(monkeypatch, [_blocked("aaaaaaaa")])
+    assert batch.sweep_finished(T_MUCH_LATER)[0] == 0 and stops == []
+
+
+def test_a_live_session_of_a_closed_issue_is_not_stopped(sweep_state, stops, no_tmux,
+                                                         owned_none, monkeypatch):
+    """pid 가 있으면 사람이 이미 열어 살린 세션이다 — 끄지 않는다(화면은 '끝남' 으로만 보인다)."""
+    _link({"aaaaaaaa": ["done"]})
+    _agents(monkeypatch, [_blocked("aaaaaaaa", pid="4242")])
+    assert batch.sweep_finished(T_MUCH_LATER)[0] == 0 and stops == []
+
+
+@pytest.mark.parametrize("state", ["failed", "working", "stopped", ""])
+def test_only_blocked_records_are_targets(sweep_state, stops, no_tmux, owned_none, monkeypatch, state):
+    """`failed` 는 `stop` 뒤에도 `failed` 로 남아 매 tick 다시 고르게 된다(2026-12-09 실측) — 고르지 않는다."""
+    _link({"aaaaaaaa": ["done"]})
+    _agents(monkeypatch, [_blocked("aaaaaaaa", state=state)])
+    assert batch.sweep_finished(T_MUCH_LATER)[0] == 0 and stops == []
+
+
+def test_an_attached_blocked_record_is_not_stopped(sweep_state, stops, owned_none, monkeypatch):
+    _link({"aaaaaaaa": ["done"]})
+    monkeypatch.setattr(dispatch, "tmux_sessions",
+                        lambda: [{"name": "cc-aaaaaaaa", "created": "0", "attached": False}])
+    _agents(monkeypatch, [_blocked("aaaaaaaa")])
+    assert batch.sweep_finished(T_MUCH_LATER)[0] == 0 and stops == []
+
+
+def test_a_kept_blocked_record_is_not_stopped(sweep_state, stops, no_tmux, owned_none, monkeypatch):
+    """살려 둠 칸은 창 없이 읽는다 — 닫힌 이슈의 묵은 회차는 7일 창 밖에 있기 쉽다. 옛 표식 파일도 지킨다."""
+    _link({"aaaaaaaa": ["done"], "bbbbbbbb": ["done"], "cccccccc": ["done"]})
+    conn = tracker.connect()
+    try:
+        conn.execute("UPDATE issue_session SET keep=1, created='2020-01-01T00:00:00' WHERE bg_id='aaaaaaaa'")
+        conn.commit()
+    finally:
+        conn.close()
+    os.makedirs(batch.SWEEP_KEEP_DIR, exist_ok=True)
+    with open(os.path.join(batch.SWEEP_KEEP_DIR, "cccccccc"), "w"):
+        pass
+    _agents(monkeypatch, [_blocked("aaaaaaaa"), _blocked("bbbbbbbb"), _blocked("cccccccc")])
+    assert batch.sweep_finished(T0)[0] == 1 and stops == ["bbbbbbbb"]
+
+
+def test_sweep_closed_targets_is_pure():
+    rows = [_blocked("aaaaaaaa"), _blocked("bbbbbbbb", pid="1"), _blocked("cccccccc", state="failed"),
+            _blocked("dddddddd"), _blocked("eeeeeeee"), dict(_blocked("ffffffff"), kind="interactive")]
+    closed = {"aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd", "ffffffff"}
+    assert batch.sweep_closed_targets(rows, closed, attached={"dddddddd"}) == ["aaaaaaaa"]
+    assert batch.sweep_closed_targets(rows, closed, keep={"aaaaaaaa"}) == ["dddddddd"]
+
+
+def test_closed_bg_ids_needs_every_linked_issue_done():
+    _link({"aaaaaaaa": ["done"], "bbbbbbbb": ["done", "open"], "cccccccc": ["hold"]})
+    conn = tracker.connect()
+    try:
+        got = tracker.closed_bg_ids(conn, ["aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd", ""])
+        assert tracker.closed_bg_ids(conn, []) == set()
+    finally:
+        conn.close()
+    assert got == {"aaaaaaaa"}
+
+
+def test_a_record_reopened_between_pick_and_stop_is_not_stopped(sweep_state, stops, no_tmux,
+                                                                 owned_none, monkeypatch):
+    """고른 뒤 멈추기 전에 사람이 열어 pid 가 섰으면 끄지 않는다(독립 리뷰 Minor) — 멈추기 직전에 목록을 다시 읽는다.
+    다시 읽기가 실패해도 끄지 않는다."""
+    _link({"aaaaaaaa": ["done"]})
+    seen = iter([[_blocked("aaaaaaaa")], [_blocked("aaaaaaaa", pid="4242")]])
+    monkeypatch.setattr(dispatch, "agents", lambda: next(seen))
+    assert batch.sweep_finished(T0)[0] == 0 and stops == []
+
+    def broken():
+        raise RuntimeError("agents 조회 실패")
+    calls = iter([lambda: [_blocked("aaaaaaaa")], broken])
+    monkeypatch.setattr(dispatch, "agents", lambda: next(calls)())
+    assert batch.sweep_finished(T0)[0] == 0 and stops == []

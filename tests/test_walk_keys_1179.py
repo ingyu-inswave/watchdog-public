@@ -26,9 +26,8 @@ def test_view_chip_rows_carry_data_tabs():
     assert "data-tabs" not in plan.view_bar("gantt", [])      # 보기가 없으면 나눔 자체가 없다
     assert "data-tabs" in search._tabs("x", "issues")
     assert "data-tabs" in livediff._view_chips("s", livediff.VIEWS[0][0])
-    # 여섯째였던 `/db` 는 이슈 #2190 에서 탭을 걷고 한 화면 두 칸이 되어 data-tabs 를 달지 않는다 — 그 계약은 프로젝트
-    # 플러그인 레인(`plugins/edgesquare/tests/test_db_page.py`)이 잰다. 관제소 레인은 그 플러그인을 켜지 않아 여기서
-    # import 하면 게이트에서 깨진다(머지 큐 921).
+    # 여섯째였던 EdgeSquare `/db` 는 이슈 #2190 에서 탭을 걷고 한 화면 두 칸이 되어 data-tabs 를 달지 않았고, 이슈 #20190 이
+    # 그 화면을 걷었다. 프로젝트 플러그인 화면은 관제소 레인이 켜지 않아 여기서 import 하면 게이트에서 깨진다(머지 큐 921).
 
 
 def test_subnav_is_not_a_view_tab_row(monkeypatch):
@@ -47,7 +46,7 @@ def test_arrow_goes_to_view_tab_from_body_and_plain_rows():
     ar = _fn(js, "arrow")
     assert "if(!rs.length)return body&&side&&viewTab(k);" in ar
     assert "if(!g)return false;" in ar                           # 목록 행 포커스는 종전대로(본문 포커스만)
-    assert "if(paneOf(it))return across(rs,i,k);" in ar          # 2단은 지금처럼 목록↔상세
+    assert "if(paneOf(it))return relKey(rs,i,k)||across(rs,i,k);" in ar   # 2단은 지금처럼 목록↔상세(펼침 할 일이 먼저, #20284)
     # 칩 포커스 분기가 viewTab 보다 앞 — 칩에 포커스가 있으면 포커스만 옮긴다
     assert ar.index("var tab=a&&a.closest&&a.closest('.chips .chip');") < ar.index("viewTab(k)")
 

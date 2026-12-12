@@ -1,0 +1,216 @@
+"""PC 등록 폼·API·값 길(이슈 #20228 판 2 작업 6) — `/settings/pc/*`·`/api/pcs/*`·`/infra/pc/data` 와 `pcs.handle_*`·`pc_view.reply`."""
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import pytest
+
+import auth
+import console
+import helpers
+import pc_view
+import pcs
+import relayproto
+import tracker
+from helpers import LiveConsole
+
+TOKEN = "pc-route-token"
+FORM = {"name": "pc-a", "ssh": "user@pc-a.example", "slots": "2", "jobs": "run", "session_slots": "0",
+        "on_mode": "always", "rank": "2", "only_on_net": "", "wd_dir": ""}
+
+
+@pytest.fixture
+def lc(monkeypatch):
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    kicks = []
+    monkeypatch.setattr(pcs.SAMPLER, "kick", lambda name=None: kicks.append(name))
+    with LiveConsole() as c:
+        c.kicks = kicks
+        yield c
+
+
+def _api(lc, action, fields=None, token=TOKEN, session=""):
+    headers = {"X-Watchdog-Token": token}
+    if session:
+        headers["X-Watchdog-Session"] = session
+    req = urllib.request.Request(lc.base + "/api/pcs/" + action, method="POST",
+                                 data=urllib.parse.urlencode(fields or {}).encode(), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def _row(name):
+    c = tracker.connect()
+    try:
+        return pcs.get(c, name)
+    finally:
+        c.close()
+
+
+def test_form_add_off_on_delete_roundtrip(lc):
+    code, loc, _ = lc.post("/settings/pc/add", FORM, token=TOKEN)
+    assert (code, loc) == (303, "/settings#sec-pc")
+    code, loc, _ = lc.post("/settings/pc/off", {"name": "pc-a", "for": "3h", "back": "/infra/pc"}, token=TOKEN)
+    assert (code, loc) == (303, "/infra/pc#pc-pc-a")
+    r = _row("pc-a")
+    assert r["off_until"] > 0 and r["off_by"] == "화면"
+    assert lc.post("/settings/pc/on", {"name": "pc-a"}, token=TOKEN)[0] == 303
+    code, loc, _ = lc.post("/settings/pc/on", {"name": "pc-a", "back": "/settings"}, token=TOKEN)
+    assert (code, loc) == (303, "/settings#sec-pc")
+    assert _row("pc-a")["off_until"] == 0
+    assert lc.post("/settings/pc/delete", {"name": "pc-a"}, token=TOKEN)[0] == 303
+    assert _row("pc-a") is None
+    assert lc.post("/settings/pc/on", {"name": "pc-a"}, token=TOKEN)[0] == 404
+
+
+def test_form_off_records_the_acting_user(lc, monkeypatch):
+    """로그인한 사람이 있는 콘솔이면 빼 둔 이로 그 사람이 남는다(개인 콘솔은 None 이라 「화면」)."""
+    monkeypatch.setattr(auth, "acting_user", lambda: "dana")
+    lc.post("/settings/pc/add", FORM, token=TOKEN)
+    assert lc.post("/settings/pc/off", {"name": "pc-a", "for": "1h"}, token=TOKEN)[0] == 303
+    assert _row("pc-a")["off_by"] == "dana"
+
+
+def test_form_off_lengths_the_screens_send(lc):
+    lc.post("/settings/pc/add", FORM, token=TOKEN)
+    for length in ("1h", "3h", "today"):
+        assert lc.post("/settings/pc/off", {"name": "pc-a", "for": length}, token=TOKEN)[0] == 303, length
+        assert _row("pc-a")["off_until"] > 0
+    assert lc.post("/settings/pc/off", {"name": "pc-a", "for": "until_on"}, token=TOKEN)[0] == 303
+    assert _row("pc-a")["off_until"] == pcs.OFF_UNTIL_ON
+    code, _loc, body = lc.post("/settings/pc/off", {"name": "pc-a", "for": "8d"}, token=TOKEN)
+    assert code == 400 and "저장 못 했다" in body
+    assert lc.post("/settings/pc/off", {"name": "nope", "for": "1h"}, token=TOKEN)[0] == 404
+
+
+def test_form_refuses_bad_token_and_bad_fields(lc):
+    assert lc.post("/settings/pc/add", FORM, token="nope")[0] == 403
+    assert _row("pc-a") is None
+    code, _loc, body = lc.post("/settings/pc/add", {**FORM, "ssh": "-oProxyCommand=x"}, token=TOKEN)
+    assert code == 400 and "저장 못 했다" in body
+    assert lc.post("/settings/pc/add", {**FORM, "back": "https://evil.example/"}, token=TOKEN)[1] == "/settings#sec-pc"
+    code, _loc, body = lc.post("/settings/pc/add", FORM, token=TOKEN)          # 같은 이름 — 거절이지 500 이 아니다
+    assert code == 400 and "이미 있는 이름" in body
+
+
+def test_form_update_missing_is_404_and_bad_is_400(lc):
+    assert lc.post("/settings/pc/update", FORM, token=TOKEN)[0] == 404
+    lc.post("/settings/pc/add", FORM, token=TOKEN)
+    assert lc.post("/settings/pc/update", {**FORM, "slots": "99"}, token=TOKEN)[0] == 400
+    assert lc.post("/settings/pc/update", {**FORM, "slots": "3"}, token=TOKEN)[0] == 303
+    assert _row("pc-a")["slots"] == 3
+
+
+def test_update_without_checkbox_clears_only_on_power(lc):
+    lc.post("/settings/pc/add", {**FORM, "only_on_power": "1"}, token=TOKEN)
+    assert _row("pc-a")["only_on_power"] == 1
+    lc.post("/settings/pc/update", FORM, token=TOKEN)
+    assert _row("pc-a")["only_on_power"] == 0
+
+
+def test_writes_kick_the_sampler_for_that_pc(lc):
+    lc.post("/settings/pc/add", FORM, token=TOKEN)
+    lc.post("/settings/pc/update", {**FORM, "ssh": "user@pc-b.example"}, token=TOKEN)
+    lc.post("/settings/pc/off", {"name": "pc-a", "for": "1h"}, token=TOKEN)
+    lc.post("/settings/pc/on", {"name": "pc-a"}, token=TOKEN)
+    lc.post("/settings/pc/add", {**FORM, "ssh": "-x"}, token=TOKEN)            # 거절은 안 깨운다
+    assert lc.kicks == ["pc-a", "pc-a", "pc-a"]                                 # add·update·on — 빼 두기·거절은 아니다
+
+
+def test_update_retargets_only_when_ssh_changes(lc, monkeypatch):
+    seen = []
+    monkeypatch.setattr(pcs.SAMPLER, "retarget", lambda name: seen.append(name))
+    assert lc.post("/settings/pc/add", FORM, token=TOKEN)[0] == 303
+    assert lc.post("/settings/pc/update", {**FORM, "slots": "3"}, token=TOKEN)[0] == 303
+    assert lc.post("/settings/pc/on", {"name": "pc-a"}, token=TOKEN)[0] == 303
+    assert lc.post("/settings/pc/update", {**FORM, "ssh": "user@pc-b.example"}, token=TOKEN)[0] == 303
+    assert seen == ["pc-a", "pc-a"]                  # 더하기와 대상 바꾸기
+
+
+def test_api_list_off_on(lc):
+    lc.post("/settings/pc/add", FORM, token=TOKEN)
+    code, got = _api(lc, "list")
+    assert code == 200 and [p["name"] for p in got["pcs"]] == ["pc-a"] and got["pcs"][0]["reasons"][0]["code"] == "unseen"
+    code, got = _api(lc, "off", {"name": "pc-a", "for": "until_on"}, session="abcd1234")
+    assert code == 200 and got["until"] == pcs.OFF_UNTIL_ON and got["text"] == "빼 둠 — 다시 켤 때까지"
+    assert _row("pc-a")["off_by"] == "cli:abcd1234"
+    assert _api(lc, "off", {"name": "pc-a", "for": "8d"})[0] == 400
+    assert _api(lc, "off", {"name": "nope", "for": "1h"})[0] == 404
+    assert _api(lc, "on", {"name": "pc-a"}) == (200, {"ok": True})
+    assert _api(lc, "off", {"name": "pc-a", "for": "30m"})[0] == 200 and _row("pc-a")["off_by"] == "cli"
+    assert _api(lc, "on", {"name": "nope"})[0] == 404
+    assert _api(lc, "list", token="nope")[0] == 403
+    assert _api(lc, "zap")[0] == 404
+
+
+def test_api_answers_400_for_non_string_values():
+    """JSON 본문이 글이 아닌 값을 실어도 검증 실패는 400 이다(500 이 아니다)."""
+    assert pcs.handle_api("off", {"name": 7, "for": "1h"}, "", now=1.0)[0] == 400
+    assert pcs.handle_api("off", {"name": "pc-a", "for": ["1h"]}, "", now=1.0)[0] in (400, 404)
+    assert pcs.handle_form("add", {"name": "pc-a", "ssh": None}, by="화면", now=1.0)[0] == 400
+    assert pcs.handle_form("update", {"name": {"x": 1}}, by="화면", now=1.0)[0] == 400
+    assert pcs.handle_form("zap", {}, by="화면", now=1.0)[0] == 404
+
+
+def test_data_answers_json_without_audit(lc, tmp_path, monkeypatch):
+    log = tmp_path / "ops.log"
+    monkeypatch.setattr(console, "OPS_LOG", str(log))
+    with urllib.request.urlopen(lc.base + pc_view.DATA_PATH, timeout=10) as r:
+        assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
+        assert r.headers["Content-Type"] == "application/json; charset=utf-8"
+        assert set(json.load(r)) == {"ts", "pcs"}
+    lc.get("/fresh")                                    # 뒤 요청의 줄이 서면 앞 요청 줄이 있었다면 같이 서 있다
+    helpers.log_lines(str(log), 1)
+    assert pc_view.DATA_PATH not in log.read_text()      # 주기로 묻는 값이라 감사 줄을 남기지 않는다
+
+
+def test_reply_copies_and_leaves_out_hist():
+    board = [{"name": "pc-a", "reasons": [], "hist": [1, 2]}]
+    got = pc_view.reply(board, 1796796674.9)
+    assert got == {"ts": 1796796674, "pcs": [{"name": "pc-a", "reasons": []}]}
+    got["pcs"][0]["reasons"].append("x")
+    assert board == [{"name": "pc-a", "reasons": [], "hist": [1, 2]}]      # 사본이다
+
+
+def test_constants():
+    assert pc_view.FORM_PATHS == tuple(f"/settings/pc/{op}" for op in ("add", "update", "delete", "off", "on"))
+    assert pc_view.BACKS == {"/settings": "/settings#sec-pc", "/infra/pc": "/infra/pc"}
+
+
+@pytest.mark.parametrize("who", [{relayproto.H_TICKET: "0123456789abcdef" * 2}, {relayproto.H_GUEST: "1"}])
+def test_data_is_closed_to_tickets_and_guests(relay_srv, who):
+    code, headers, body = helpers.relay_request(relay_srv, "GET", pc_view.DATA_PATH, who)
+    assert code == 404 and body == b""
+
+
+_WHO = [{relayproto.H_TICKET: "0123456789abcdef" * 2}, {relayproto.H_GUEST: "1"}]
+_FORM_BODY = {**FORM, "for": "3h", "token": TOKEN, "back": "/settings"}
+
+
+@pytest.mark.parametrize("who", _WHO)
+@pytest.mark.parametrize("path", pc_view.FORM_PATHS)
+def test_forms_are_closed_to_tickets_and_guests(relay_srv, monkeypatch, path, who):
+    """사외 길 표와 손님은 폼을 못 쏜다 — 토큰이 맞아도 등록부가 안 바뀐다(작업 6 검토 이월)."""
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    kicks = []
+    monkeypatch.setattr(pcs.SAMPLER, "kick", lambda name=None: kicks.append(name))
+    body = urllib.parse.urlencode(_FORM_BODY).encode()
+    code, headers, out = helpers.relay_request(relay_srv, "POST", path,
+                                               {**who, "Content-Type": "application/x-www-form-urlencoded"}, body)
+    assert code == 404 and out == b"", (code, out[:80])
+    assert _row("pc-a") is None and kicks == []
+
+
+@pytest.mark.parametrize("who", _WHO)
+@pytest.mark.parametrize("action", ["off", "on"])
+def test_api_writes_are_closed_to_tickets_and_guests(relay_srv, monkeypatch, action, who):
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    body = urllib.parse.urlencode({"name": "pc-a", "for": "3h"}).encode()
+    code, headers, out = helpers.relay_request(
+        relay_srv, "POST", "/api/pcs/" + action,
+        {**who, "Content-Type": "application/x-www-form-urlencoded", "X-Watchdog-Token": TOKEN}, body)
+    assert code == 404 and out == b"", (code, out[:80])

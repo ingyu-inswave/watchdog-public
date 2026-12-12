@@ -1,0 +1,140 @@
+"""보기 설정(이슈 #20317) — 글자 크기·테마를 관제소 모든 화면에 거는 사람 설정 셋의 정본 값과 문서 뿌리 값 굽기.
+
+- 키 셋(`KEYS`)은 `defaults.SPECS` 의 「보기」 그룹이고 사람 설정이다(`people.PERSON_KEYS`). 값은 `setting` 표 한 행씩.
+- `state` 가 표를 읽어 화면이 쓸 값으로 접고(모르는 값은 공장값), `root_attrs` 가 그 값을 문서 뿌리 `<html>` 속성으로,
+  `boot_script` 가 그리기 전에 기기 값·기기 꼴을 가려 거는 머리 인라인 한 줄을 낸다(시안 판단 24).
+- 표준 라이브러리만 싣는다 — `ui`·`defaults`·`talkview` 가 이 모듈을 싣는다. `ui` 는 주소 짓기(`root_attrs`)에서만 부를 때 싣는다.
+"""
+import functools
+import html
+import json
+
+# 테마 — (값, 이름). 첫 값이 기본이다. 대화 면(`talkview.THEMES`)도 이 표를 가리킨다(정본 하나)
+THEMES = (("default", "기본"), ("term-dark", "터미널 어두움"), ("term-light", "터미널 밝음"), ("term-teal", "바랜 청록 어두움"),
+          ("term-paper", "바랜 미색 밝음"), ("term-phosphor", "녹색 인광"), ("term-amber", "호박색 단말"),
+          ("term-hc", "고대비 어두움"), ("term-warm", "따뜻한 어두움"), ("term-cool", "차가운 회청"))
+# 밝은 터미널 테마 — 나머지 term-* 는 어두움이다. 「기본」은 OS 질의를 따른다
+LIGHT = frozenset({"term-light", "term-paper"})
+# 터미널 테마의 칸 바탕(`--surface`) — 앱 창 색(`theme-color`) 한 줄 몫. 셸 CSS 팔레트와 같아야 한다(`tests/test_view.py` 가 잰다)
+SURFACE = {"term-dark": "#0d1117", "term-light": "#ffffff", "term-teal": "#002b36", "term-paper": "#fdf6e3",
+           "term-phosphor": "#050a05", "term-amber": "#0f0a00", "term-hc": "#000000", "term-warm": "#272822",
+           "term-cool": "#2e3440"}
+# 글자 크기 단계(px) — 14 가 100% 다. 대화 면 `web/talkzoom.js` 의 STEPS·DEF 와 같다
+STEPS = (8, 10, 12, 14, 16, 18, 20, 22, 24)
+DEF = 14
+# 큰 글자 문턱(px, 판 2) — 고른 크기가 이 값 이상이면 뿌리에 `data-big` 을 단다(행 두 줄·제목 하한이 기댄다). `web/view.js` 와 같다
+BIG = 18
+KEYS = ("view.theme", "view.fz_desk", "view.fz_phone")
+# 폰 판정(설계 2절) — 이 질의가 참인 창은 `view.fz_phone`, 아니면 `view.fz_desk`
+PHONE_MQ = "(max-width:1179px) and (pointer:coarse)"
+# 기기 사본 키(판단 24) — `{theme, fz_desk, fz_phone, pending, at, srv}` JSON(`boot_script` 머리말). `web/view.js` 와 같다
+STORE_KEY = "wd.view"
+
+_THEME_SET = frozenset(v for v, _n in THEMES)
+
+
+def pct(px):
+    """글자 크기 px → 화면 표기(14 = 100%)."""
+    return f"{round(int(px) / DEF * 100)}%"
+
+
+def factory():
+    """공장값 — 표를 못 읽었거나 아직 아무 값도 남기지 않은 사람."""
+    return {"theme": THEMES[0][0], "fz_desk": DEF, "fz_phone": DEF, "at": "", "unset": KEYS}
+
+
+def _fz(raw):
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        return DEF
+    return v if v in STEPS else DEF
+
+
+def state(conn, user):
+    """`setting` 표의 세 키 → `{"theme", "fz_desk", "fz_phone", "at", "unset"}`. 모르는 값은 공장값으로 접는다.
+
+    `at` 은 세 키 행의 `updated` 가운데 가장 늦은 값(행이 없으면 `""`), `unset` 은 행이 없는 키다(판단 25 「값 없음」 —
+    공장값을 저장한 것과 갈린다). `user` 는 받기만 한다 — 개인 콘솔의 사람 설정은 `setting` 표 하나다(`people.pref_get`).
+    DB 오류는 그대로 올린다 — 부르는 쪽(요청 들머리)이 공장값으로 접는다."""
+    del user
+    rows = {r[0]: (r[1], r[2]) for r in conn.execute(
+        f"SELECT key, value, updated FROM setting WHERE key IN ({','.join('?' * len(KEYS))})", KEYS)}
+    theme = (rows.get("view.theme") or ("",))[0]
+    return {"theme": theme if theme in _THEME_SET else THEMES[0][0],
+            "fz_desk": _fz((rows.get("view.fz_desk") or ("",))[0]),
+            "fz_phone": _fz((rows.get("view.fz_phone") or ("",))[0]),
+            "at": max((u or "" for _v, u in rows.values()), default=""),
+            "unset": tuple(k for k in KEYS if k not in rows)}
+
+
+def root_attrs(st):
+    """문서 뿌리 `<html>` 속성(앞 공백 포함). 「기본」은 `data-scheme` 를 박지 않는다 — 머리 인라인이 OS 질의로 정한다.
+    `data-view-save` 는 기기 스크립트가 값을 남기는 주소다(저장 계약 18절)."""
+    import ui                       # ui 가 이 모듈을 싣는다 — 머리에서 싣으면 순환이다
+    theme = st.get("theme") if st.get("theme") in _THEME_SET else THEMES[0][0]
+    esc = html.escape
+    out = f' data-theme="{esc(theme)}"'
+    if theme != THEMES[0][0]:
+        out += f' data-scheme="{"light" if theme in LIGHT else "dark"}"'
+    return (out + f' data-fz-desk="{_fz(st.get("fz_desk"))}" data-fz-phone="{_fz(st.get("fz_phone"))}"'
+            f' data-view-at="{esc(str(st.get("at") or ""))}" data-view-unset="{esc(" ".join(st.get("unset") or ()))}"'
+            f' data-view-save="{esc(ui.url("/settings/save"))}"')
+
+
+def theme_color(st, colors):
+    """앱 창 색 `<meta name="theme-color">` — 「기본」은 OS 밝음·어두움 두 줄(`colors` = (밝음, 어두움)), 터미널 테마는 그
+    팔레트 `--surface` 한 줄."""
+    theme = st.get("theme")
+    if theme in SURFACE:
+        return f'<meta name="theme-color" content="{SURFACE[theme]}">'
+    light, dark = colors
+    return (f'<meta name="theme-color" content="{light}" media="(prefers-color-scheme:light)">'
+            f'<meta name="theme-color" content="{dark}" media="(prefers-color-scheme:dark)">')
+
+
+@functools.lru_cache(maxsize=1)
+def boot_script():
+    """첫 그리기 전 머리 인라인(판단 24) — 뿌리 `<html>` 바로 뒤, 셸 CSS 앞에 선다.
+
+    기기 사본 `wd.view` 는 `{theme, fz_desk, fz_phone, pending, at, srv}` 다 — `pending` 은 그 기기에 못 남긴 키 목록(옛 꼴 참·거짓도
+    받는다: 참은 세 키), `at` 은 그 기기에서 마지막으로 바꾼 시각(브라우저 시계), `srv` 는 사본이 맞춘 서버 값의 `at`(서버 시계 — 옛
+    꼴에 없으면 남은 키가 없을 때 `at` 으로 읽는다).
+    이긴다: 문서의 서버 `at`(뿌리 `data-view-at`)이 `srv` 보다 늦으면(`fresh`) 서버가 새것을 안다 — 남은 키 밖은 서버 값이고, 남은 키는
+    그 `at` 이 서버 `at` 보다 늦을 때(서버 값이 없어도)만 기기 값이다(아니면 다른 기기가 더 늦게 남긴 값이 이긴다). 그때만 `wd.view` 를
+    고른 값으로 덮는다. 아니면(같다·이르다 — HTTP 캐시로 다시 선 옛 문서, 빈 `at` 은 DB 를 못 읽은 문서) 사본이 새것이다 — 모든 키가
+    기기 값이고 `wd.view` 를 쓰지 않는다(쓰면 다른 창에 `storage` 가 가서 옛 값으로 되돌린다).
+    남은 키가 남으면 뿌리에 `data-view-pending="1"` 을 단다. 서버 테마는 늘 `data-view-srv-theme` 에 둔다(다시 남길 키를 서버 값과
+    견주는 몫 — 뿌리 `data-theme` 는 뒤의 다른 스크립트가 바꿀 수 있다). 고른 결과는 뿌리 `wdViewBoot`(`{v, P, at, srv}`)로
+    `web/view.js` 에 넘긴다. 그 뒤 `data-theme`·`data-scheme`(터미널은 `LIGHT` 로, 「기본」은 OS 질의 — 그 질의가 바뀌면 다시)·
+    `--fz`(기기 꼴로 고른 px — 질의를 못 쓰면 데스크톱 꼴)와 곱 토큰(판 2) `--uz`·`--uzr`(px ÷ `DEF`, 소수 여섯째 자리까지 — 14 는
+    `1`)·`data-big`(px ≥ `BIG` 일 때만)을 건다. 곱 토큰 셈은 `web/view.js` `rootFz` 와 같다. 저장소·질의를 못 쓰는 창도 던지지 않는다."""
+    themes = json.dumps([v for v, _n in THEMES])
+    light = json.dumps(sorted(LIGHT))
+    steps = json.dumps(list(STEPS))
+    names = json.dumps([k.removeprefix("view.") for k in KEYS])
+    return ("<script>(function(){var d=document.documentElement;"
+            "function g(k){return d.getAttribute(k)}function t(s){return Date.parse(s)}"
+            f"var T={themes},L={light},F={steps},N={names},K='{STORE_KEY}',at=g('data-view-at')||'',"
+            "S={theme:T.indexOf(g('data-theme'))>=0?g('data-theme'):T[0],"
+            f"fz_desk:F.indexOf(+g('data-fz-desk'))>=0?+g('data-fz-desk'):{DEF},"
+            f"fz_phone:F.indexOf(+g('data-fz-phone'))>=0?+g('data-fz-phone'):{DEF}}},v={{}},p=null,P=[],m=null,sv,fr,pk,i,k,x,pa;"
+            "try{p=JSON.parse(localStorage.getItem(K)||'null')}catch(e){}"
+            "if(!p||typeof p!=='object')p=null;"
+            "if(p)P=p.pending===true?N.slice():[].concat(p.pending||[]).filter(function(k){return N.indexOf(k)>=0});"
+            "pa=p&&p.at?String(p.at):'';sv=p?String(p.srv||(P.length?'':pa)):'';"
+            "fr=!p||!!(at&&(!sv||t(at)>t(sv)));pk=!!(P.length&&(!at||(pa&&t(pa)>t(at))));"
+            "for(i=0;i<N.length;i++){k=N[i];x=p?(k==='theme'?p[k]:+p[k]):null;"
+            "v[k]=p&&(k==='theme'?T:F).indexOf(x)>=0&&(!fr||(pk&&P.indexOf(k)>=0))?x:S[k]}"
+            "if(fr){if(!pk)P=[];if(!pk)pa=at;sv=at;"
+            "try{localStorage.setItem(K,JSON.stringify({theme:v.theme,fz_desk:v.fz_desk,fz_phone:v.fz_phone,pending:P,at:pa,srv:sv}))}catch(e){}}"
+            "try{d.wdViewBoot={v:v,P:P,at:pa,srv:sv};d.dataset.viewSrvTheme=S.theme;if(P.length)d.dataset.viewPending='1'}catch(e){}"
+            "try{m=matchMedia('(prefers-color-scheme:dark)')}catch(e){}"
+            "function sc(){var t=g('data-theme');"
+            "d.setAttribute('data-scheme',t===T[0]||T.indexOf(t)<0?(m&&m.matches?'dark':'light'):(L.indexOf(t)>=0?'light':'dark'))}"
+            "try{d.setAttribute('data-theme',v.theme)}catch(e){}sc();"
+            "try{if(m){if(m.addEventListener)m.addEventListener('change',sc);else if(m.addListener)m.addListener(sc)}}catch(e){}"
+            f"x=v.fz_desk;try{{if(matchMedia('{PHONE_MQ}').matches)x=v.fz_phone}}catch(e){{}}"
+            f"try{{k=''+Math.round(x/{DEF}*1e6)/1e6;d.style.setProperty('--fz',x+'px');d.style.setProperty('--uz',k);"
+            f"d.style.setProperty('--uzr',k);if(x>={BIG})d.setAttribute('data-big','');else d.removeAttribute('data-big')}}catch(e){{}}"
+            "})()</script>")

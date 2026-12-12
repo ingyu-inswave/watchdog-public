@@ -1,5 +1,5 @@
 # assets/msr.woff2 가 실제로 가진 ligature 이름 (bin/regen-msr-subset 이 출력 폰트에서 추출 — 손으로 고치지 마라)
-# sha256:97e2059c8012802171c14810564392678328380d10ad41b62b89d508abb17caf
+# sha256:a6058cfc89846ef7496d1cec7335b2e9ad9dae69d153d5fefb193595166c5a3f
 access_time
 access_time_filled
 account_tree
@@ -16,6 +16,7 @@ assistant_photo
 attach_file
 bedtime_off
 build
+calendar_month
 call_split
 camera_alt
 chat
@@ -27,18 +28,25 @@ chevron_left
 chevron_right
 clear
 close
+cloud_download
+cloud_off
 code
+commit
 contact_support
+content_copy
 create
 crop_original
 data_saver_off
 data_usage
+database
 delete
 delete_outline
+deployed_code_update
 description
 device_reset
 difference
 download
+draft
 drag_indicator
 edit
 edit_note
@@ -47,9 +55,12 @@ event
 event_busy
 expand_less
 expand_more
+fact_check
+fast_forward
 file_download
 file_upload
 filter_list
+filter_list_off
 find_in_page
 flag
 flag_filled
@@ -57,13 +68,18 @@ folder_open
 format_list_bulleted
 format_size
 forum
+forward
 get_app
+google_plus_reshare
+gps_fixed
+grade
 group
 history
 hourglass_top
 image
 inbox
 info
+insert_drive_file
 insert_invitation
 insert_photo
 inventory_2
@@ -82,6 +98,7 @@ match_word
 memory
 menu
 menu_book
+merge
 message
 mic
 mic_none
@@ -91,11 +108,14 @@ mode_edit_outline
 monitoring
 more_horiz
 more_vert
+my_location
 navigate_before
 navigate_next
+note
 note_add
 notifications
 notifications_none
+open_in_browser
 open_in_new
 outbox
 outlined_flag
@@ -118,6 +138,7 @@ priority_high
 progress_activity
 push_pin
 radar
+receipt_long
 refresh
 regular_expression
 remove
@@ -126,13 +147,22 @@ replay
 report_problem
 restart_alt
 restore
+room_service
+rule
 save
 save_alt
 schedule
+schedule_send
+screenshot_monitor
 search
 send
+shortcut
+skip_next
 snooze
 source
+star
+star_border
+star_outline
 sticky_note_2
 stop
 stop_circle
@@ -142,6 +172,7 @@ sync
 tag
 terminal
 today
+token
 tools_wrench
 topic
 trending_down
@@ -150,6 +181,7 @@ tune
 undo
 unfold_less
 unfold_more
+update
 upload
 vertical_align_top
 visibility

@@ -256,3 +256,73 @@ def test_detail_is_capped(tmp_path):
     row = tracker.get(c, tracker.create(c, "x", src=("web", "가" * 5000), size="M"))
     assert len(row["src_detail"]) == tracker._SRC_DETAIL_MAX
     c.close()
+
+
+# ── 짝 기록 src_mid(이슈 #20161 판 2) ─────────────────────────────────────
+
+def test_src_mid_columns_exist(tmp_path):
+    c = _conn(tmp_path)
+    for table in ("issue", "issue_log"):
+        cols = {r["name"]: r for r in c.execute(f"PRAGMA table_info({table})")}
+        assert "src_mid" in cols and cols["src_mid"]["dflt_value"] == "''"
+    c.close()
+
+
+def test_create_and_add_log_store_src_mid(tmp_path):
+    c = _conn(tmp_path)
+    iid = tracker.create(c, "제목", size="S", src_mid="c0123abcd")
+    lid = tracker.add_log(c, iid, "같은 이슈로 묶음", src_mid="c0123abce")
+    assert c.execute("SELECT src_mid FROM issue WHERE id=?", (iid,)).fetchone()[0] == "c0123abcd"
+    assert c.execute("SELECT src_mid FROM issue_log WHERE id=?", (lid,)).fetchone()[0] == "c0123abce"
+    assert tracker.add_log(c, iid, "꼴 밖", src_mid="hello")
+    assert c.execute("SELECT src_mid FROM issue_log ORDER BY id DESC").fetchone()[0] == ""
+    other = tracker.create(c, "결정 답 때문", size="S", src_mid="dec-42")
+    assert c.execute("SELECT src_mid FROM issue WHERE id=?", (other,)).fetchone()[0] == "dec-42"
+    bad = tracker.create(c, "9자 mid", size="S", src_mid="c0123abcde")
+    assert c.execute("SELECT src_mid FROM issue WHERE id=?", (bad,)).fetchone()[0] == ""
+    c.close()
+
+
+def test_create_does_not_read_the_planted_mid(tmp_path):
+    """스레드에 심긴 짝 값은 핸들러가 골라 넘길 때만 적힌다 — 인계 후속의 부모 줄이 짝으로 잡히지 않게."""
+    c = _conn(tmp_path)
+    tracker.set_src_mid("c0123abcd")
+    iid = tracker.create(c, "제목", size="S")
+    tracker.add_log(c, iid, "줄")
+    assert c.execute("SELECT src_mid FROM issue WHERE id=?", (iid,)).fetchone()[0] == ""
+    assert c.execute("SELECT src_mid FROM issue_log WHERE issue_id=?", (iid,)).fetchone()[0] == ""
+    c.close()
+
+
+def test_set_src_mid_validates_and_clears():
+    tracker.set_src_mid("dec-42")
+    assert tracker.src_mid_now() == "dec-42"
+    tracker.set_src_mid("c01")
+    assert tracker.src_mid_now() == ""
+    tracker.set_src_mid(None)
+    assert tracker.src_mid_now() == ""
+    tracker.set_src_mid("c0123abcd")
+    tracker.clear_src()
+    assert tracker.src_mid_now() == ""
+
+
+def test_old_rows_keep_empty_src_mid(tmp_path, monkeypatch):
+    """칸이 없던 옛 DB 의 행은 마이그레이션 뒤 빈 값이다(기록이 빠진 넘김의 사후 채우기는 판 밖)."""
+    p = str(tmp_path / "old.db")
+    cols = dict(tracker._MIGRATE_COLS)
+    for t in ("issue", "issue_log"):
+        cols[t] = tuple((c, d) for c, d in cols[t] if not c.startswith("src_"))
+    monkeypatch.setattr(tracker, "_MIGRATE_COLS", cols)
+    old = tracker.connect(p)
+    for t in ("issue", "issue_log"):
+        assert "src_mid" not in {r["name"] for r in old.execute(f"PRAGMA table_info({t})")}
+    old.execute("INSERT INTO issue(title,created,updated)"
+                " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
+    old.execute("INSERT INTO issue_log(issue_id,at,text) VALUES(1,'2026-01-01T00:00:00','옛 줄')")
+    old.commit()
+    old.close()
+    monkeypatch.undo()
+    c = tracker.connect(p)
+    assert c.execute("SELECT src_mid FROM issue WHERE title='옛 이슈'").fetchone()[0] == ""
+    assert c.execute("SELECT src_mid FROM issue_log WHERE text='옛 줄'").fetchone()[0] == ""
+    c.close()

@@ -103,6 +103,8 @@
     if(!keys.length||!src)return;
     busy=true;last=Date.now();
     var q=keys.map(function(k){return 'k='+encodeURIComponent(k)}).join('&');
+    /* 잠시 보기(이슈 #20179 판 4) — 지금 주소의 repo= 를 글 그대로 잇는다. 기억한 범위는 쿠키가 싣는다 */
+    var rp=/[?&]repo=([^&#]*)/.exec(location.search||'');if(rp&&rp[1])q+='&repo='+rp[1];
     fetch(src+'?'+q,{cache:'no-store',credentials:'same-origin'}).then(function(r){
       if(!r.ok)throw new Error(r.status);
       return r.text();

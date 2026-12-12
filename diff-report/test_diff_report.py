@@ -704,6 +704,34 @@ def test_folded_file_still_gets_code_link(tmp_path):
     assert 'class="code-link"' in html
 
 
+def test_huge_line_file_is_folded_by_bytes(tmp_path):
+    """줄 수로만 자르면 한 줄에 자료가 박힌 시안 HTML(실측 한 줄 85만 자, 셋 합 4.8MB — #20156)이
+    600줄 안이라 통째로 실려 리포트가 업로드 상한 8MB 를 넘는다. 바이트 상한을 넘는 파일 diff 는 접는다."""
+    repo = tmp_path / 'g'
+    repo.mkdir()
+    env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
+           'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t',
+           'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin'}
+
+    def g(*a):
+        subprocess.run(['git', '-C', str(repo), *a], check=True,
+                       capture_output=True, text=True, env=env)
+    g('init', '-q', '-b', 'main')
+    (repo / 'seed.txt').write_text('s\n')
+    g('add', '.'); g('commit', '-qm', 'c0')
+    (repo / 'seed.txt').write_text('s2\n')
+    g('add', '.'); g('commit', '-qm', 'c1')
+    blob = 'Q' * (dr.MAX_FILE_DIFF_BYTES + 10)
+    (repo / 'mock.html').write_text(f'<p>시안</p>\n<img src="data:{blob}">\n')
+    (repo / 'small.py').write_text('x = 1\n')
+    g('add', '.'); g('commit', '-qm', 'c2 mockup')
+    html = _build(repo, tmp_path / 'r.html')
+    assert 'mock.html' in html                    # 목록에는 남는다
+    assert blob not in html                       # 자료 줄은 싣지 않는다
+    assert '커서 diff 를 싣지 않았습니다' in html
+    assert 'x = 1' in html                         # 작은 파일은 그대로
+
+
 def test_code_base_malformed_fails_loudly():
     """조용히 빠진 링크는 '기능이 없다'로 읽힌다 — 형식 오류는 즉시 실패."""
     for bad in ['', 'h:8443', 'ftp://h', '  ']:
@@ -2101,9 +2129,10 @@ def test_토큰은_환경변수가_없으면_파일에서_읽는다(mini_repo, t
     home = tmp_path / "home"
     (home / ".watchdog").mkdir(parents=True)
     (home / ".watchdog" / "token").write_text("FILETOK\n", encoding="utf-8")
+    # `WATCHDOG_HOME` 이 있으면 토큰 자리가 그리로 간다(`_wd_home`) — PC 로 보낸 실행은 그 값을 늘 준다(이슈 #20228 판 4).
     _build(mini_repo, tmp_path / 'r.html',
            extra=CARD + ['--decision-graph', dg_server["url"]],
-           env_extra={'HOME': str(home), 'WATCHDOG_TOKEN': ''})
+           env_extra={'HOME': str(home), 'WATCHDOG_TOKEN': '', 'WATCHDOG_HOME': ''})
     sent = [t for p_, t in dg_server["hits"] if p_.startswith('/api/')]
     assert sent == ['FILETOK'], dg_server["hits"]
 
@@ -2115,7 +2144,7 @@ def test_토큰은_환경변수가_파일을_이긴다(mini_repo, tmp_path, dg_s
     (home / ".watchdog" / "token").write_text("FILETOK\n", encoding="utf-8")
     _build(mini_repo, tmp_path / 'r.html',
            extra=CARD + ['--decision-graph', dg_server["url"]],
-           env_extra={'HOME': str(home), 'WATCHDOG_TOKEN': 'ENVTOK'})
+           env_extra={'HOME': str(home), 'WATCHDOG_TOKEN': 'ENVTOK', 'WATCHDOG_HOME': ''})
     sent = [t for p_, t in dg_server["hits"] if p_.startswith('/api/')]
     assert sent == ['ENVTOK'], dg_server["hits"]
 
@@ -3457,6 +3486,18 @@ def test_text_item_with_after_only_says_where_the_before_is(mini_repo, tmp_path,
     two = h[h.index('id="pv-2"'):h.index('id="limits"')]
     assert '문구 변경 — 전 상태는 아래 「변경 내용」' in two and '전 상태 없음' not in two
     assert 'href="#f-one.txt"' in two
+
+
+def test_report_reads_widths_declaration_from_the_reported_repo(mini_repo, tmp_path, monkeypatch):
+    """거절 7(이슈 #20292) — 리포트는 --repo 저장소의 `[proof] widths` 를 읽는다. 선언이 없으면 예전 그대로."""
+    d = _proof_dir(tmp_path)
+    _build_proof(mini_repo, tmp_path / 'a.html', d, ['--verdict', '판정.'], monkeypatch)   # 선언 없음
+    (mini_repo / '.watchdog').mkdir()
+    (mini_repo / '.watchdog' / 'repo.toml').write_text('[proof]\nwidths = [1280, 390]\n', encoding='utf-8')
+    out = tmp_path / 'b.html'
+    with pytest.raises(SystemExit) as ei:
+        _build_proof(mini_repo, out, d, ['--verdict', '판정.'], monkeypatch)
+    assert '1번: 화면 항목인데 폭 1280, 390 확인이 없다' in str(ei.value) and not out.exists()
 
 
 @pytest.mark.parametrize('diff, code', [(['tmp.txt'], 1), (['one.txt'], 0)])

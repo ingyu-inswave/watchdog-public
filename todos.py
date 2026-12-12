@@ -128,15 +128,18 @@ def age_text(created, now=None):
 
 # 조각 경로 — 골격은 `?part=top`(답 기다림·머지 실패·멈춤·계정)과 `?part=rep`(안 본 리포트) 두 자리를 둔다
 NEXT_PATH = "/todos/next"
-# 갈래 아이콘(시안 9절) — 앞 넷과 안 본 리포트는 「지금」 카드(`next_view._ic`)와 같은 얼굴
+# 갈래 아이콘(시안 9절) — 앞 넷과 안 본 리포트는 옛 「지금」 카드(`next_view._ic`)와 같은 얼굴
 _KIND_ICON = {"ask": "contact_support", "fail": "report_problem", "stall": "pause_circle", "acct": "perm_identity",
               "todo": "assignment", "rep": "description", "mine": "notifications"}
 TODO_DESC = "세션 리포트의 「당신이 할 일」 — 끝냈으면 「했다」"
-MINE_DESC = "판정할 차례 → 사람이 띄울 판 → 내가 함, 안에서는 최근에 바뀐 것 먼저"
+MINE_DESC = "판정할 차례 → 사람이 띄울 판 → 내가 함 → 보류 풀림 기다림, 안에서는 최근에 바뀐 것 먼저"
 # 내 차례 사유 → 할 것(판단 26) — 펼침과 단추 `title` 에 선다
 _MINE_HOW = {"위임 처분 요약 대기": "위임 처분이 등록만 해 둔 판 — 클로드·내가·안 함 가운데 고른다",
              "사람이 띄울 판": "내가 띄울 때까지 안 뜬다 — 상세의 발사 줄에서 경고를 보고 띄운다",
-             "내가 함": "담당이 나다 — 상세에서 이어 한다"}
+             "내가 함": "담당이 나다 — 상세에서 이어 한다",
+             # 안내 행(이슈 #20306 결정 2) — 판정 단추도 완료도 없다. 판정 칸은 조각을 거절한다(`issues.handle_row_verdict`)
+             tracker.COORD_HOLD_WORD: "이슈 조정자가 스스로 승인한 조각 — 위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다. "
+                                      "할 것은 없다"}
 _FAILED = "failed"     # `band_html` counts 값 — 그 골격 묶음을 못 읽었다(「못 읽음」)
 _SPIN = '<span class="msr spin" aria-hidden="true">progress_activity</span>'
 _ISSUE_BACK = "?back=/todos"
@@ -150,8 +153,9 @@ _REF_RE = re.compile(r"(?<![\w&/])(?:(/[A-Za-z][A-Za-z0-9_\-./]*)|#(\d+)(?!\d))"
 
 
 def _console_paths():
-    """관제소 화면 경로 — 전 화면 모집단(`ui.drawer_items`)에서 맨 `/` 를 뺀 것. 부를 때 읽는다(플러그인 메뉴 포함)."""
-    out = set()
+    """관제소 화면 경로 — 전 화면 모집단(`ui.drawer_items`)에서 맨 `/` 를 뺀 것. 부를 때 읽는다(플러그인 메뉴 포함). 사이트가
+    숨긴 화면(이슈 #20203)도 든다 — 메뉴에서만 빠지고 주소는 열린다."""
+    out = {p for p, _l, _i in ui.hidden_rows()}
     for gpath, glabel, gic in ui.NAV:
         out.update(p for p, _l, _i in ui.drawer_items(gpath, glabel, gic) if p != "/")
     return out
@@ -336,7 +340,8 @@ def _todo_row(token, r, now, group_ids, known_ids):
     main = _post("/todos/done", token, [tid], "했다", "check", main=True, sw="done", tip="끝냈다 — 목록에서 빠진다")
     sec = ""
     if iid is not None and r.get("report_title") is not None:
-        sec = (f'<a class="{_btn_cls(True)}" href="{ui.base()}/issues/{int(iid)}/report/{int(r["report_id"])}"'
+        # 폰 누름의 도착지(이슈 #20169) — 주 동작 「했다」는 바꾸는 폼이라 행 누름은 이 리포트로 간다
+        sec = (f'<a class="{_btn_cls(True)}" href="{ui.base()}/issues/{int(iid)}/report/{int(r["report_id"])}"{rowpanel.GO}'
                f'{ui.tip("이 할 일이 나온 리포트를 연다")}>{ui.icon("description")} 리포트</a>')
     if len(group_ids) > 1 and group_ids[0] == tid:
         sec += _post("/todos/done", token, group_ids, f"이 이슈 할 일 {len(group_ids)}건 모두 했다", "check",
@@ -378,7 +383,8 @@ def mine_close_form(token, iid, state, *, field=False):
 
 def _mine_row(m, now, token=""):
     """내 차례 이슈 행 — 사유 말 + 이슈 제목, 단추는 판단 12, 펼침은 사유 원문·할 것·이슈 링크.
-    판정할 차례(위임 처분 요약 대기)가 아니면 줄 「완료」와 왼쪽 밀기 완료가 선다(이슈 #20074) — 그 행은 판정이 할 일이라 닫기를 두지 않는다."""
+    판정할 차례(위임 처분 요약 대기)가 아니면 줄 「완료」와 왼쪽 밀기 완료가 선다(이슈 #20074) — 그 행은 판정이 할 일이라 닫기를 두지 않는다.
+    스스로 승인한 조각(보류 풀림 기다림, 이슈 #20306)은 안내 행이다 — 「열기」만 서고 닫기도 판정도 없다."""
     iid = int(m["iid"])
     why = m.get("why") or ""
     how = _MINE_HOW.get(why, "")
@@ -392,7 +398,7 @@ def _mine_row(m, now, token=""):
         href, label = f"/issues/{iid}{_ISSUE_BACK}", "열기"
     main = (f'<a class="{_btn_cls()}" data-nav-main href="{ui.esc(ui.addr(href))}"{ui.tip(how or "이슈 상세를 연다")}>'
             f'{ui.icon("open_in_new")} {label}</a>')
-    closable = bool(token) and why != "위임 처분 요약 대기"
+    closable = bool(token) and why not in ("위임 처분 요약 대기", tracker.COORD_HOLD_WORD)
     sec = mine_close_form(token, iid, m.get("state"), field=bool(m.get("field"))) if closable else ""
     detail = (f'<dl><dt>사유</dt><dd>{ui.esc(why or "—")}</dd>'
               + (f'<dt>할 것</dt><dd>{ui.esc(how)}</dd>' if how else "")
@@ -419,7 +425,7 @@ def _section(kind, n, desc, inner, foot="", lead=""):
 
 
 # 절 머리 아래 한 줄 안내(이슈 #2308 판단 16) — 리포트 할 일 묶음에만. 폰 글과 데스크톱 글을 함께 싣고 CSS 가 하나를 보인다
-TODO_HINT_PHONE = "행을 누르면 「했다」 · 왼쪽으로 밀어도 「했다」"
+TODO_HINT_PHONE = "길게 누르면 「했다」 · 왼쪽으로 밀어도 「했다」"   # 누름은 리포트로 간다(이슈 #20169)
 TODO_HINT_DESK = "행을 누르면 오른쪽 판에 「했다」 · 판이 열린 동안 Enter 「했다」 · j·k 다음·앞 행 · Esc 닫기"
 
 
@@ -474,10 +480,15 @@ def _todo_section(token, rows, done, now, known_ids):
 
 
 def _mine_section(mine, now, token=""):
-    if not mine["rows"]:
+    import todos_model
+    direct_n = int(mine.get("direct_n") or 0)
+    if not mine["rows"] and not direct_n:
         return ""
+    # 걷은 「내가 함」(이슈 #20152 판 1) — 행이 0 이어도 이 줄이 있으면 묶음이 선다. 0 이면 줄이 없다
+    tail = (f'<span><a href="{ui.esc(ui.addr(todos_model.DIRECT_HREF))}">'
+            f'{ui.esc(todos_model.DIRECT_TAIL.format(n=direct_n))}</a></span>') if direct_n else ""
     # 보류·미정은 0 이어도 선다(시안 index.html 접는 줄) — 「없다」도 그 묶음이 답하는 말이다
-    foot_html = (f'<div class="td-gfoot"><span>보류 <span class="num">{int(mine.get("hold_n") or 0)}</span>건 — '
+    foot_html = (f'<div class="td-gfoot">{tail}<span>보류 <span class="num">{int(mine.get("hold_n") or 0)}</span>건 — '
                  f'<a href="{ui.base()}/issues?state=hold">이슈에서</a></span>'
                  f'<span>담당 미정인 열린 이슈 <span class="num">{int(mine.get("none_n") or 0)}</span>건(위 행 일부 포함) — '
                  f'<a href="{ui.base()}/issues?owner=none&amp;state=open">이슈에서 판정</a></span></div>')
@@ -486,7 +497,7 @@ def _mine_section(mine, now, token=""):
 
 def _folded_links(folded):
     """접어 둠 링크 — 보류·담당 미정인 열린 이슈·밀어 둔 결정(판단 13). 보류·미정 수는 그 링크가 여는 목록과 같은 조회다.
-    밀어 둔 결정 수는 답 기다림 행에 선 이슈의 것을 뺀 수라(`data-dfr`) 결정 화면의 접힌 구역보다 작을 수 있다."""
+    밀어 둔 결정 수는 답 기다림 행에 선 이슈의 것을 뺀 수라(`data-dfr`) 결정 화면의 「밀어 둔 결정」보다 작을 수 있다."""
     if not folded:
         return []
     out = []
@@ -500,7 +511,7 @@ def _folded_links(folded):
     if deferred:
         # `data-dfr` — 위 조각이 답 기다림 행에 선 이슈의 결정을 뺀 목록(`data-dfr`)을 실으면 `web/todos.js` 가 이 링크의
         # 수·`?d=` 를 그것으로 줄이거나 링크를 걷는다(골격은 답 기다림 행을 모른다)
-        out.append(f'<a data-dfr href="{ui.base()}/decisions?d={int(deferred[0]["id"])}" title="결정 화면 맨 아래 접힌 구역 — 답 기다림 행에 선 이슈의 것은 뺀 수">'
+        out.append(f'<a data-dfr href="{ui.base()}/decisions?d={int(deferred[0]["id"])}" title="결정 화면 맨 아래 「밀어 둔 결정」 — 답 기다림 행에 선 이슈의 것은 뺀 수">'
                    f'밀어 둔 결정 <span class="num">{len(deferred)}</span></a>')
     return out
 
@@ -556,7 +567,7 @@ def band_html(counts, folded):
 def _empty_block(folded):
     """빈 화면(판단 20, 시안 12절 9) — 숨긴 채 골격에 둔다. 일곱 갈래가 모두 0이고 세션 상태가 `ok` 이고 두 조각을 다 읽었을
     때만 `web/todos.js` 가 편다(그 셋은 조각이 와야 안다). 접어 둔 것이 남으면 그 수와 링크를 문장에 잇는다(띠의 접어 둠과 같은
-    링크). 다음 행동은 「지금」 빈 카드와 같은 [맡길 거리 고르기] 하나."""
+    링크). 다음 행동은 옛 「지금」 빈 카드와 같던 [맡길 거리 고르기] 하나."""
     import delegate_view
     import next_view
     fold = _folded_links(folded)
@@ -605,21 +616,20 @@ def render_page(token, now=None):
             + todo_html
             + _frag("rep", "안 본 리포트 불러오는 중…")
             + mine_html + "</div>")
-    # 손짓·유예 — 밀기 엔진이 먼저(`now_view.render_page` 관용), 행 ⋯ 메뉴 닫기는 「지금」 화면과 같은 rowmenu.js
+    # 손짓·유예 — 밀기 엔진이 먼저(쓰는 쪽이 읽자마자 `esqSwipe` 를 쓴다), 행 ⋯ 메뉴 닫기는 rowmenu.js
     scripts = (f"<script>{ui.ROWMENU_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
                f"<script>{ui.TODOS_JS}</script>")
     return ui.page("할 일", body + scripts, active="/todos", fresh="perms")
 
 
 # ── 조각 `GET /todos/next?part=top|rep`(이슈 #2145) — 다섯 갈래(답 기다림·머지 실패·멈춤·계정·안 본 리포트)와 머지 큐
-# 정지 행. 재료와 판정은 「지금」 카드와 같은 `next_action.collect` → `card` 다(판단 4). 행은 `hub_row` 로 그리고 단추·메뉴·
+# 정지 행. 재료와 판정은 옛 「지금」 카드와 같던 `next_action.collect` → `card` 다(판단 4). 행은 `hub_row` 로 그리고 단추·메뉴·
 # 글은 `next_view`·`now_view` 함수를 부른다 — 알림함 묶음 머리 행 HTML(`next_view.row_html`)은 건드리지 않는다
 # (시안 12절 1). 옛 「지금」 카드(`render_card`)는 #2349 에서 손댈 것 절(`now_list`)로 바뀌며 지웠다.
 
 PARTS = ("top", "rep")              # 위 자리(답 기다림·머지 실패·멈춤·계정) · 아래 자리(안 본 리포트)
 FRAG_REUSE_S = 2                    # 두 자리가 한 번 모은 재료를 나눠 쓰는 창(시안 12절 2)
 # 보는 사람 → (monotonic, 재료) — 2초 안이면 다시 모으지 않고, 읽기 실패 때는 `next_view.LAST_TTL_S` 까지 다시 낸다.
-# `next_view._LAST` 와 따로 둔다 — 「지금」 카드의 마지막 값과 엮지 않는다
 _FRAG = {}
 # 묶음 머리 설명 — 답 기다림·안 본 리포트는 시안 index.html 글, 머지 실패·멈춤·계정은 시안에 행이 없어 같은 꼴로 지었다
 _DESC = {"ask": "세션 물음·권한 요청·결정 — 답해야 세션이 간다",
@@ -674,7 +684,7 @@ def _iss_title(h):
 
 def _ask_row(d, token, at):
     """답 기다림 — 앞머리는 물은 말 「…」, 없으면 상태 낱말(판단 25). 권한 요청은 앞머리가 늘 「권한 요청」이고 명령 한 줄이 뒤를
-    잇는다 — 명령만 서면 무엇을 하라는 줄인지 안 읽힌다(이슈 #20020). 주 동작은 「지금」 카드와 같은 [답하기]·[승인 화면]·[열기]."""
+    잇는다 — 명령만 서면 무엇을 하라는 줄인지 안 읽힌다(이슈 #20020). 주 동작은 옛 「지금」 카드와 같던 [답하기]·[승인 화면]·[열기]."""
     import flow
     import next_view
     import todos_model
@@ -709,7 +719,7 @@ def _fail_row(d, token, at):
     items = now_view._form(f'/merge/{h["rid"]}/dismiss', token, (("back", flow.TODOS_BACK),),
                            "내리기", ui.icon("delete_outline"), cls="mi")
     if iid is not None:
-        items += next_view._open_item(iid)
+        items += next_view._open_item(iid, go=True)   # 폰 누름은 이슈로(#20169) — 주 동작이 재시도 폼이다
     first = ((h.get("detail") or "").splitlines() or [""])[0]
     wait, wait_title = _wait(h.get("at"), at, "실패한 때")
     detail = (f'<dl><dt>머지</dt><dd>{next_view._fail_line(h)}</dd>'
@@ -757,7 +767,9 @@ def _stall_row(d, token):
                    (chain_state.LAUNCH_WORD if r.get("ran") else _STALL_WORD.get(r.get("stall"), "멈춤")),
                    text_html=ui.esc(h.get("title") or r.get("title") or ""), iid=iid,
                    wait=todos_model.wait_text(r.get("stall_min")), wait_title=f"{_STALL_SINCE[src]} {stamp}" if stamp else "",
-                   main_html=main, sec_html=sec, menu_html=next_view._menu(next_view._open_item(iid)),
+                   main_html=main, sec_html=sec,
+                   # 주 동작이 「다시 띄우기」 폼이면 폰 누름은 이슈로 간다(이슈 #20169). 링크면(열기·발사 폼 자리) 그 링크가 도착지다
+                   menu_html=next_view._menu(next_view._open_item(iid, go=next_view._stall_resumes(r))),
                    detail_html=detail, swipe_l=left, swipe_r="resume" if next_view._stall_resumes(r) else "",
                    title=_iss_title(h))
 

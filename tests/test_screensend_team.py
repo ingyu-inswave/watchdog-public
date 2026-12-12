@@ -350,7 +350,7 @@ def test_other_creates_refused_as_not_team_keep_the_project_and_the_log(member, 
     assert _rows(member, "SELECT text FROM issue_log") == [("팀 서버가 팀 이슈로 받지 않았다(x)",)]
 
 
-@pytest.mark.parametrize("code,says", [(401, "연결 토큰"), (426, "새 판으로 갱신")])
+@pytest.mark.parametrize("code,says", [(401, "연결 토큰"), (426, "새 버전으로 갱신")])
 def test_rejected_console_says_what_to_fix_first(member, monkeypatch, code, says):
     """토큰이 거절됐거나 콘솔이 낡은 것은 못 닿은 것이 아니다 — 담아 두되 무엇을 고칠지 답한다. 두 번째는 서버를 부르지도 않는다."""
     _api(monkeypatch, issue=(code, {"error": "x"}))

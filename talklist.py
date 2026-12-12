@@ -13,6 +13,7 @@ import time
 import urllib.parse
 from typing import NamedTuple
 
+import machinewait
 import screensend
 import sessionlist
 import tracker
@@ -121,7 +122,7 @@ def _latest(conn):
         " WHERE kind IN ('close','report') AND issue_id IS NOT NULL GROUP BY issue_id")}
     chat = {iid: (_kst(at), screensend.bare(text)) for iid, at, text in conn.execute(
         "SELECT issue_id, created, text FROM issue_session_chat"
-        " WHERE id IN (SELECT MAX(id) FROM issue_session_chat GROUP BY issue_id)")}
+        f" WHERE id IN (SELECT MAX(id) FROM issue_session_chat WHERE {tracker.CHAT_NOT_PRE} GROUP BY issue_id)")}
     return ev, chat
 
 
@@ -197,8 +198,8 @@ def _row_html(r, kinds=(), stale=False, *, now=None):
     word, icon, _tone = GROUP_WORD.get(r.group, GROUP_WORD["ended"])
     head, cls = ui.icon(icon) if icon else "", ""
     if r.group == "work":
-        quiet = bool(kinds) and all(k == "quiet" for k in kinds)
-        word = QUIET_WORD if quiet else word
+        quiet = bool(kinds) and all(k in sessionlist.STILL for k in kinds)
+        word = next((machinewait.WORD[k] for k in kinds if k in machinewait.WORD), QUIET_WORD) if quiet else word
         head, cls = sessionlist.mark(kinds, stale), " tl-old" if stale else " tl-quiet" if quiet else ""
     mine = f'<span class="tl-s">나: {ui.esc(r.mine)}</span>' if r.mine else ""
     return (f'<a class="tl-row tl-g-{r.group}{cls}" href="{ui.addr(href(r))}" data-iid="{r.iid}"'
@@ -267,7 +268,7 @@ def _pin_material(conn, now):
     hit = _PIN_MEMO.get("rows")
     if hit and hit[0] == sig and t - hit[1] < PIN_TTL:
         return hit[2]
-    rows = flow_view.pin_rows(conn, **viewer)
+    rows = flow_view.pin_rows(conn, stages=True, **viewer)
     _PIN_MEMO["rows"] = (sig, t, rows)
     return rows
 

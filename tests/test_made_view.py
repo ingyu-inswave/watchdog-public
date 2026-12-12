@@ -1,6 +1,6 @@
 """만든 순 보기 쪽·조각(이슈 #2344 판 2, 판단 9~17·32·33·36·38, r1 점검 문항 3·6·13·14·30) — `made_view`.
 
-- 도구줄: 나눔 단추 셋(차례별 · 만든 순 · 상태별, 만든 순이 가운데), ⋯ 에 차례 뒤집기, 「칸 읽는 법」 없음.
+- 도구줄: 나눔 단추 셋(차례별 · 만든 순 · 상태별, 만든 순이 가운데), ⋯ 에 차례 뒤집기, 「행 읽는 법」 없음.
 - 거르기 줄: 상태 칩 일곱(수 포함)과 같은 수의 고르기 칸, 「리포트 있음」(`report=1`), 「날짜로 가기」(`from=`).
 - 몸통: 만든 날 머리(거른 결과 전체의 그날 수), 행(판 1 화면 거르기 재료 `data-ids`·`data-title`, 판 3 이 붙을 `data-id`),
   「다음 100건 보기 — 남은 n건」, 0건 줄. 조각 `/issues/made/rows` 는 offset 0 이면 몸통째, 그 뒤는 덧붙일 덩이.
@@ -77,7 +77,7 @@ def test_menu_has_order_flip_and_no_legend(seeded):
     first = re.search(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', menu)
     assert first.group(2) == "만든 순을 오래된 번호부터"
     assert html.unescape(first.group(1)) == "/issues?view=made&order=asc&q=%EB%8C%80%ED%99%94"
-    assert "칸 읽는 법" not in menu and "사슬 보기" in menu
+    assert "행 읽는 법" not in menu and "사슬 보기" in menu
     flip = _page(order="asc")
     assert "만든 순을 최신 번호부터" in flip and "오래된 번호부터 · 만든 날로 묶음" in flip
 
@@ -133,6 +133,7 @@ def test_rows_day_headers_and_shapes(seeded):
     assert '<span class="mv-t2"><b class="mv-ok">끝남</b> · 12-03 10:30 · 리포트 1</span>' in done
     run = h[h.index(f'data-id="{c}"'):]
     assert 'progress_activity' in run[:run.index("</a>")] and 'mv-acc' in run[:run.index("</a>")]
+    assert ' spin"' not in run[:run.index("</a>")], "「진행」은 이슈 상태 칸이라 돌지 않는다(이슈 #20252)"
     assert '<span class="mv-dt">끝난 때</span>' in h                       # 열 머리
     assert '<div class="mv" data-pane="made" data-mv-src="/issues/made/rows"' in h        # 거르지 않으면 data-q 없음
     assert "window._mvl" in h and "window._wfind" in h                  # 두 스크립트가 실린다
@@ -146,7 +147,7 @@ def test_tail_words():
     assert mv.tail({**r, "done_at": "2025-11-02T09:04:00", "end_kind": ""}, TODAY).startswith(
         '<b class="mv-ok">끝남</b> · 25-11-02 · ')
     assert mv.tail({"st": "doing", "started_at": "2026-12-04T09:28:00"}, TODAY) == '<b class="mv-acc">진행</b> · 09:28 시작'
-    assert mv.tail({"st": "arch", "archived_until": "2026-12-20"}, TODAY) == '<b class="mv-mut">보관</b> · 12-20 까지'
+    assert mv.tail({"st": "arch", "archived_until": "2026-12-20"}, TODAY) == '<b class="mv-mut">보관</b> · 12-20(일) 대기로'
     assert mv.day_label("2025-12-31", TODAY) == "2025-12-31 수"
 
 

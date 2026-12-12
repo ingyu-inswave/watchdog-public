@@ -65,7 +65,7 @@ SECRET_GLOBS = ("*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.en
 def _secret_paths():
     """관제소 상수에서 나온 비밀 자리(실제 경로) — 부를 때 읽는다(시험·site.toml 이 바꾼다)."""
     tls_home = os.path.expanduser(os.path.join("~", os.path.dirname(config.TLS_KEY_REL)))
-    raw = (config.TLS_KEY, tls_home, config.TOKEN_PATH, config.EXECUTOR_CONF_PATH,
+    raw = (config.TLS_KEY, tls_home, config.wdhome.path("tls"), config.TOKEN_PATH, config.EXECUTOR_CONF_PATH,
            os.path.dirname(config.SESSION_TOKEN_DIR), config.sitecfg.site_path(),
            (config.GITHUB_LOGIN or {}).get("secret_file"))
     out = set()

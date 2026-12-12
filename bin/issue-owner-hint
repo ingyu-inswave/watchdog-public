@@ -47,7 +47,7 @@ def main(argv):
         sys.exit(f"모르는 옵션이다: {why.strip()} — 이유로 보내지 않는다\n{USAGE}")
     token, base = cli_token()
     if not token:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     base = base.rstrip("/")
     params = urllib.parse.urlencode({"why": why})
     try:

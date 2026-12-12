@@ -20,17 +20,19 @@ from pubgate import PROJECT_PLUGINS
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 SUBNAV = {
-    '/': (('/', '지금', 'radar'), ('/delegate', '맡길 거리', 'outbox')),
-    '/issues': (('/issues', '이슈', 'sync'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye')),
+    # 「지금」 묶음은 이슈로 합쳤다(#20145 판 2 판단 21) — 맡길 거리는 이슈 묶음 끝(플러그인 칸 뒤)이다.
+    # 기술지원(`/field`)은 「이슈」 바로 뒤다(#20243 판단 5) — 공장 글자는 없다.
+    '/issues': (('/issues', '이슈', 'sync'), ('/field', '기술지원', 'support_agent'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/requests', '내 요청', 'send'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/dbbench', 'DB 작업대', 'database'), ('/delegate', '맡길 거리', 'outbox')),
     '/docs': (('/meetings', '회의록', 'mic'), ('/docs', '문서', 'description')),
     '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/todos', '할 일', 'assignment')),
-    '/infra': (('/infra', '현황', 'monitoring'), ('/dashboard', '대시보드', 'data_saver_off'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/repos', '저장소', 'source'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
+    '/infra': (('/infra', '현황', 'monitoring'), ('/dashboard', '대시보드', 'data_saver_off'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/repos', '저장소', 'source'), ('/gitbench', 'Git', 'commit'), ('/rules', '규칙', 'rule'), ('/update', '업데이트', 'update'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
 }
 
-HOTKEY_DEFAULTS = {'/': 'h', '/delegate': '2', '/issues': 'i', '/plan': 'p', '/decisions': 'u', '/merge': 'm', '/code': 'v', '/live': 'w', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/dashboard': '5', '/repos': '6', '/show': '0', '/settings': ',', '/keys': 'y'}
+# 「지금」(`/`)의 `h` 는 놓은 글자다(`ui.HOTKEY_RETIRED`, #20145 판 2 판단 22).
+HOTKEY_DEFAULTS = {'/delegate': '2', '/issues': 'i', '/plan': 'p', '/field': '', '/decisions': 'u', '/requests': '1', '/secretary': '9', '/merge': 'm', '/code': 'v', '/live': 'w', '/dbbench': 'e', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/dashboard': '5', '/repos': '6', '/rules': '', '/update': '', '/gitbench': 'x', '/show': '0', '/settings': ',', '/keys': 'y'}
 # code-server 바로가기는 사용자 site.toml `[[links]]` 줄이다(이슈 #1051) — 자식의 사이트 설정에 그 줄을 둔다.
-# 세션은 서브탭 칸이 없다(이슈 #2417 판단 3·28) — 이 꼬리 두 줄이 「도구 모두」의 「세션」·「보여 주는 화면」(이슈 #20059)으로 선다.
-DRAWER_EXTRA = {'/issues': (('/sessions', '세션', 'hourglass_top'), ('/show', '보여 주는 화면', 'image'))}
+# 세션은 서브탭 칸이 없다(이슈 #2417 판단 3·28) — 이 꼬리 세 줄이 「도구 모두」의 「조수」(이슈 #20111 판 3)·「세션」·「보여 주는 화면」(이슈 #20059)으로 선다.
+DRAWER_EXTRA = {'/issues': (('/secretary', '조수', 'room_service'), ('/sessions', '세션', 'hourglass_top'), ('/show', '보여 주는 화면', 'image'))}
 EXT_HOTKEY_DEFAULTS = {'ext:code': 'k'}
 # 글자 없이 서는 바로가기 칸 — 웹 푸시 플러그인의 `/webpush` 바로가기(이슈 #2406 W2, `reg.link`). `/keys` 에 미배정 칸으로 선다.
 EXT_UNASSIGNED = {'ext:webpush': ''}

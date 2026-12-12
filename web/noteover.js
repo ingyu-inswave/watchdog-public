@@ -8,6 +8,9 @@
      - 닫는 길은 단추, Esc, 뒤로 가기, 판 안 대화 면의 [‹](`shut`)다. 브라우저는 포커스가 든 창에만 닫기 신호를 주어, 판 안을 만진 뒤의 뒤로 가기는
        `<dialog>` 에 안 온다 — 그래서 방문 기록을 한 칸 쌓아 `popstate` 로 닫는다. 판 안에서 답을 보내면 기록이 더 쌓이므로 걷을 때는 한 칸
        뒤로가 아니라 열기 전 자리(Navigation API 열쇠)로 간다. 우리 몫 `popstate` 는 시트·덮개의 처리기에 넘기지 않는다.
+     - 판 안에서 답이 받아지면(결정 카드를 다 답했다 `web/deccard.js`, 승인 화면이 답을 받았다 `permask.py` `data-answered`) 그 화면이 잠깐
+       「답했다」를 보인 뒤 판을 저절로 걷고 밑 화면에 같은 말을 토스트로 남긴다(이슈 #20325). 답이 실패했거나 이미 답한 것이면 표지가 없어
+       판이 남고 그 화면이 까닭을 말한다. 읽기만 하는 화면(리포트 등)은 알리지 않으니 닫히지 않는다. 걷는 길은 닫기 단추와 같은 `close` 다.
      - 스스로 새로 고치는 화면(`<meta name=wd-refresh>`, web/fresh.js)에는 안 덮는다 — 답하는 중에 판이 사라진다. 글 칸이 없는 현황 화면이라 옮겨도 된다.
      열린 `<dialog>` 는 `web/fresh.js`·`web/mq.js` 가 바쁜 화면으로 보아 밑의 쪽을 다시 받지 않고, `web/keys.js` 도 쉰다. */
   var B = window.WD_BASE || '';
@@ -19,7 +22,10 @@
     u.searchParams.set('chrome', '0');
     return u.href;
   }
-  var stack = [], skip = 0;      /* 열린 판들 {d, f, src, at, base, own}, 우리가 일으킨 popstate 수 */
+  var stack = [], skip = 0;      /* 열린 판들 {d, f, src, at, base, own, done}, 우리가 일으킨 popstate 수 */
+  var DONE_MS = 1500;      /* 판 안 「답했다」를 보이는 시간 */
+  /* 밑 화면 토스트가 서 있는 시간은 공용 손맛 모듈 `esqFeel.K.note`(web/feel.js) 한 곳이다 — 모듈 없는 대역(node 시험)에서만 같은 값으로 물러선다 */
+  function noteMs(){ var f = window.esqFeel; return f ? f.K.note : 4000; }
   function top(){ return stack[stack.length - 1]; }
   function at(){ var n = window.navigation; return n && n.currentEntry ? n.currentEntry.key : ''; }
   function href(o){ try { return o.f.contentWindow.location.href; } catch (e) { return ''; } }
@@ -39,6 +45,19 @@
     o.d.close();
     return true;
   }
+  /* 판 안 화면이 「답이 받아졌다」고 알린다 — 잠깐 두었다가 판을 걷고 밑 화면에 토스트(`text`). 맨 위 판만 걷는다(밑에 깔린 판을 먼저 걷으면
+     위 판의 기록 칸이 엉킨다). 판 안이 아니거나 이미 걷는 중이면 false */
+  function answered(win, text){
+    var o = stack.filter(function(x){ return x.f.contentWindow === win; })[0];
+    if (!o || o.done || o !== top()) return false;
+    o.done = setTimeout(function(){
+      if (stack.indexOf(o) < 0) return;            /* 그사이 사람이 닫았다 */
+      o.d.close();
+      var S = window.esqSwipe;
+      if (text && S && S.toast) S.toast(String(text), null, null, null, noteMs());
+    }, DONE_MS);
+    return true;
+  }
   function onload(o){
     var doc, win = o.f.contentWindow;
     try { doc = o.f.contentDocument; if (!doc) return; } catch (e) { return; }      /* 다른 출처로 간 판 — 손대지 않는다 */
@@ -54,6 +73,9 @@
       }
     }
     /* 승인 화면의 「이슈 대화로」 링크도 판 안에서는 메뉴 없는 꼴로 연다(셸 화면은 `panel.js` 가 한다) */
+    /* 승인 화면에서 답이 받아진 쪽 — 판 안에서 넘어온 쪽일 때만(처음 연 쪽이 이미 답한 요청이면 사람이 읽으러 온 것이다) */
+    var got = doc.querySelector('main[data-perm][data-answered]');
+    if (got && href(o) !== o.at) { var h = doc.querySelector('h1'); answered(win, h ? h.textContent : '답했다'); }
     if (doc.querySelector('[data-perm]')) doc.querySelectorAll('a[href]').forEach(function(a){ a.href = inner(a.href, location.href) || a.href; });
     /* 판 안 Esc — 그 화면이 안 쓴 것만. 글이 든 칸에서는 칸만 벗어나고 한 번 더 누르면 닫는다 */
     win.addEventListener('keydown', function(e){
@@ -86,7 +108,9 @@
     if (o.base) { history.pushState(history.state, ''); o.own = at(); }
     return true;
   }
-  window.esqNoteOver = {inner: inner, shut: shut};
+  /* 그 iframe 창을 든 판이 있나 — 판 안 화면이 Esc 를 판에 넘길지 정할 때 읽는다(web/stageback.js `inOver`, 이슈 #20252 판 4) */
+  function has(win){ return stack.some(function(x){ return x.f.contentWindow === win; }); }
+  window.esqNoteOver = {inner: inner, shut: shut, answered: answered, has: has};
   if (typeof document === 'undefined' || window.top !== window) return;      /* node 시험 · 판 안 화면 */
   window.addEventListener('popstate', function(e){
     if (skip) { skip--; e.stopImmediatePropagation(); return; }

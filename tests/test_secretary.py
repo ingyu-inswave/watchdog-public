@@ -1,4 +1,4 @@
-"""상시 비서(이슈 #20111) — 발사문(`secretary.build_prompt`), 꼬리 갈래, 어느 발사 길이든 같은 것(발사문·꼬리·살려 둠),
+"""조수(이슈 #20111) — 발사문(`secretary.build_prompt`), 꼬리 갈래, 어느 발사 길이든 같은 것(발사문·꼬리·살려 둠),
 하나만 뜨는 시작(`secretary.start`)과 세 입구(API·화면·CLI).
 
 시작 시험의 발사는 사람 발사 알맹이(`issues._launch_core`)의 대역이거나, 그 안의 `dispatch.run_claude` 를 루트 conftest 의
@@ -40,8 +40,8 @@ import transcript
 import transcript_data as td
 from helpers import LiveConsole
 
-GUIDE_HEAD = "## 이 세션은 관제소의 상시 비서다"
-TAIL_HEAD = "## 세대를 이어 가는 법 (상시 비서)"
+GUIDE_HEAD = "## 이 세션은 관제소의 조수다"
+TAIL_HEAD = "## 세대를 이어 가는 법 (조수)"
 ASK = "로그 정리해 줘"
 BG = "0a1b2c3d"
 
@@ -51,10 +51,13 @@ def _body(*rows):
     return f"머리글\n\n{secretary_ledger.BEGIN}\n{secretary_ledger.HEAD}\n\n{table}\n{secretary_ledger.END}\n"
 
 
-def _issue(conn, *, tags=secretary_ledger.TAG, ask=ASK, body=None):
+def _issue(conn, *, tags=None, ask=ASK, body=None, key=repos.NO_REPO):
+    """조수 이슈 한 행 — 열쇠는 태그 `조수` + `repo:<key>`(시작 시험의 `places` 에서 기본 열쇠는 「저장소 없음」이다)."""
     if body is None:
         body = _body(f"| 12-08 17:36 | {ask} | 진행 | — | 남은 두 곳을 본다 |")
-    return tracker.get(conn, tracker.create(conn, secretary.TITLE, body=body, tags=tags, size="S"))
+    if tags is None:
+        tags = repos.with_tag(secretary_ledger.TAG, key)
+    return tracker.get(conn, tracker.create(conn, secretary.title_for(conn, key), body=body, tags=tags, size="S"))
 
 
 @pytest.fixture
@@ -96,7 +99,7 @@ def test_prompt_carries_guide_ledger_and_generation(conn):
     row = _issue(conn)
     tracker.add_log(conn, row["id"], "사람이 남긴 줄")
     text = secretary.build_prompt(conn, row, gen=3)
-    assert text.startswith(f"관제소 이슈 #{row['id']} 「{secretary.TITLE}」 — 상시 비서 3세대.\n")
+    assert text.startswith(f"관제소 이슈 #{row['id']} 「{row['title']}」 — 조수 3세대.\n")
     at = [text.index(s) for s in (GUIDE_HEAD, f"\n{secretary_ledger.HEAD}\n", ASK, "사람이 남긴 줄")]
     assert at == sorted(at)                                     # 지침, 원장, 최근 기록 차례
     assert "머리글" not in text and secretary_ledger.BEGIN not in text
@@ -169,9 +172,9 @@ def test_every_launch_path_gets_secretary_prompt(conn):
     tracker.add_session(conn, row["id"], "a", "", "aaaaaaaa")
     for text in (issues.session_prompt(row), issues.session_prompt(row, "do"),
                  issues.session_prompt(row, "design"), issues.session_prompt(row, "probe")):
-        assert GUIDE_HEAD in text and "상시 비서 2세대" in text
+        assert GUIDE_HEAD in text and "조수 2세대" in text
         assert "issue-report" not in text and "issue-close" not in text
-    other = _issue(conn, tags="상시비서실")                       # 태그 전체가 같아야 비서 이슈다
+    other = _issue(conn, tags="조수실")                       # 태그 전체가 같아야 조수 이슈다
     assert GUIDE_HEAD not in issues.session_prompt(other) and "issue-report" in issues.session_prompt(other)
 
 
@@ -195,7 +198,7 @@ def test_both_launch_cores_use_secretary_prompt_and_tail(conn, launched):
         assert GUIDE_HEAD in text and text.count(TAIL_HEAD) == 1
         assert "## 이 판을 끝내는 법" not in text and "## 예산" not in text
         prompt_pieces.fill_machine(text)                        # 실행기가 거절할 자리표시가 남지 않았다
-    for mode in ("probe", "design"):                            # 사람이 방향을 골라 띄워도 비서 꼬리다
+    for mode in ("probe", "design"):                            # 사람이 방향을 골라 띄워도 조수 꼬리다
         _core(conn, _issue(conn), mode=mode)
         assert TAIL_HEAD in launched.pop()
 
@@ -207,7 +210,7 @@ def test_issue_screen_launch_is_a_secretary(conn, launched):
     shown = prompt_pieces.fill_machine(issues.session_prompt(row))
     _code, page, loc = issues.handle_session_launch(row["id"], {"prompt": [shown], "pf_force": ["1"], "mode": ["probe"]})
     assert loc and not page, page
-    assert "상시 비서 2세대" in launched[0] and launched[0].count(TAIL_HEAD) == 1
+    assert "조수 2세대" in launched[0] and launched[0].count(TAIL_HEAD) == 1
     assert sorted(_keep(conn, row["id"])) == [0, 1]             # 새 세대만 켠다
 
 
@@ -235,7 +238,7 @@ def test_keep_failure_is_logged_not_raised(conn, launched, monkeypatch, go):
     monkeypatch.setattr(issues, "_keep_session", broken)
     row = _issue(conn)
     go(conn, row)
-    assert f"[비서] 세션 {BG} 의 살려 둠을 켜지 못했다 — database is locked" in [
+    assert f"[조수] 세션 {BG} 의 살려 둠을 켜지 못했다 — database is locked" in [
         e["text"] for e in tracker.logs(conn, row["id"])]
 
 
@@ -259,7 +262,7 @@ def _tags(conn, iid):
 
 
 def test_followups_do_not_become_secretaries(conn):
-    """후속이 태그를 물려받으면 둘째 상시 비서가 뜬다 — 다른 태그(`관제소`)는 물려받는다."""
+    """후속이 태그를 물려받으면 둘째 조수가 뜬다 — 다른 태그(`관제소`)는 물려받는다."""
     sec = _issue(conn, tags=f"{secretary_ledger.TAG},관제소")
     by_split = issues._spawn_child(conn, sec, "쪼갠 판")
     issues.handle_followup(sec["id"], {"title": ["화면 후속"], "size": ["S"]})
@@ -285,16 +288,16 @@ def test_session_followup_is_refused_on_the_secretary_issue(conn, launched, kw):
 
 
 def test_ordinary_followup_still_launches(conn, launched):
-    row = _issue(conn, tags="상시비서실")
+    row = _issue(conn, tags="조수실")
     code, text = issues.handle_handoff_api(row["id"], "잔여", "본문", size="S")
     assert code == 200 and re.match(r"followup #\d+", text) and len(launched) == 1 and GUIDE_HEAD not in launched[0]
 
 
 def test_secretary_is_not_merged_into_another_issue(conn):
-    """병합은 원본 태그를 모아 새 이슈에 달고 원본을 닫는다 — 둘 다 비서 이슈에 맞지 않는다."""
+    """병합은 원본 태그를 모아 새 이슈에 달고 원본을 닫는다 — 둘 다 조수 이슈에 맞지 않는다."""
     sec, plain = _issue(conn), _issue(conn, tags="")
     new, why = tracker.merge_register(conn, [plain["id"], sec["id"]], "합친 것", "")
-    assert new is None and why == f"#{sec['id']} 는 상시 비서 이슈다 — 병합 대상이 아니다"
+    assert new is None and why == f"#{sec['id']} 는 조수 이슈다 — 병합 대상이 아니다"
     assert [tracker.get(conn, r["id"])["state"] for r in (sec, plain)] == ["open", "open"]
 
 
@@ -330,7 +333,7 @@ def _answered(conn, row):
 
 @pytest.mark.parametrize("tags,want", [(secretary_ledger.TAG, [OLD]), ("", [])])
 def test_answer_launch_stops_the_superseded_generation(conn, launched, monkeypatch, tags, want):
-    """비서 세대는 모두 살려 둠이라, 그대로 건너뛰면 옛 세대가 끝없이 남는다. 보통 이슈의 살려 둔 세션은 그대로 둔다."""
+    """조수 세대는 모두 살려 둠이라, 그대로 건너뛰면 옛 세대가 끝없이 남는다. 보통 이슈의 살려 둔 세션은 그대로 둔다."""
     row = _issue(conn, tags=tags)
     tracker.add_session(conn, row["id"], "a", "", OLD)
     issues._keep_session(conn, row["id"], OLD)
@@ -372,7 +375,7 @@ def _backdate(conn):
 @pytest.mark.parametrize("origin,tags,want", [("launch", secretary_ledger.TAG, [OLD]), ("inherit", secretary_ledger.TAG, [OLD]),
                                               ("attach", secretary_ledger.TAG, []), ("launch", "", [])])
 def test_a_generation_older_than_the_window_is_still_stopped(conn, launched, monkeypatch, origin, tags, want):
-    """비서 한 세대는 7일보다 오래 뜬다. 보통 이슈의 오래된 발사분과 사람이 띄워 붙인 세션은 그대로 둔다."""
+    """조수 한 세대는 7일보다 오래 뜬다. 보통 이슈의 오래된 발사분과 사람이 띄워 붙인 세션은 그대로 둔다."""
     def old():
         row = _issue(conn, tags=tags)
         if origin == "launch":
@@ -415,7 +418,7 @@ def _one_answer(conn, iid, did, by="user", source="answer"):
 
 @pytest.mark.parametrize("blocked", [False, True])
 def test_answer_wakes_a_gone_secretary_with_cards_left(conn, launched, blocked):
-    """비서의 카드는 서로 다른 부탁이다 — 남은 카드를 다 기다리면 승인한 일이 남의 답에 묶인다. 남은 카드가 기한을 넘겨 발사를 막고
+    """조수의 카드는 서로 다른 부탁이다 — 남은 카드를 다 기다리면 승인한 일이 남의 답에 묶인다. 남은 카드가 기한을 넘겨 발사를 막고
     있어도(`launchgate` 의 결정 차단) 사람 답이면 뜬다. 차단 사건은 남은 카드의 것이라 풀었다고 적지 않는다."""
     iid, (first, _second) = _two_cards(conn)
     if blocked:
@@ -451,14 +454,14 @@ def test_undeliverable_answer_does_not_launch_over_a_live_secretary(conn, launch
 @pytest.mark.parametrize("tags,by,source", [("", "user", "answer"), (secretary_ledger.TAG, "default-auto", "auto-confirm"),
                                             (secretary_ledger.TAG, "user-via-session", "answer")])
 def test_cards_left_still_wait_otherwise(conn, launched, tags, by, source):
-    """보통 이슈와, 비서라도 사람이 화면에서 한 답이 아니면 예전처럼 남은 결정을 기다린다."""
+    """보통 이슈와, 조수라도 사람이 화면에서 한 답이 아니면 예전처럼 남은 결정을 기다린다."""
     iid, (first, _second) = _two_cards(conn, tags)
     assert _one_answer(conn, iid, first, by, source)[0] == "waiting"
     assert launched == [] and tracker.WAIT_DECISION_TAG in _tags(conn, iid)
 
 
 def test_only_an_answer_passes_the_decision_block(conn):
-    """다른 자동 발사 길에서는 비서도 막힌다 — 보통 이슈는 사람 답 길에서도 막힌다."""
+    """다른 자동 발사 길에서는 조수도 막힌다 — 보통 이슈는 사람 답 길에서도 막힌다."""
     for tags, by, held in ((secretary_ledger.TAG, "answer", False), (secretary_ledger.TAG, "event", True), ("", "answer", True)):
         iid, _dids = _two_cards(conn, tags)
         tracker.add_event(conn, "decision_block", issue_id=iid)
@@ -467,18 +470,18 @@ def test_only_an_answer_passes_the_decision_block(conn):
 
 def test_ledger_log_lines_do_not_fill_the_prompt_window(conn):
     row = _issue(conn)
-    tracker.add_log(conn, row["id"], "[새 비서 결과] #7 다 했다")
+    tracker.add_log(conn, row["id"], "[임시 조수 결과] #7 다 했다")
     for k in range(issues.PROMPT_LOG_MAX + 2):
         tracker.add_log(conn, row["id"], f"{secretary_ledger.LOG_HEAD} 갱신 — 열린 일 {k}개")
     text = secretary.build_prompt(conn, row, gen=2)
-    assert "[새 비서 결과] #7 다 했다" in text and f"{secretary_ledger.LOG_HEAD} 갱신" not in text
+    assert "[임시 조수 결과] #7 다 했다" in text and f"{secretary_ledger.LOG_HEAD} 갱신" not in text
 
 
 def test_session_cannot_close_the_secretary_issue(conn):
-    """세션 시작 안내는 붙은 이슈를 `issue-close` 로 닫으라고 말한다 — 비서 이슈는 서버가 거절한다. 사람 화면은 닫는다."""
+    """세션 시작 안내는 붙은 이슈를 `issue-close` 로 닫으라고 말한다 — 조수 이슈는 서버가 거절한다. 사람 화면은 닫는다."""
     iid = _issue(conn)["id"]
     code, text = issues.handle_close_api(iid, "끝", no_report="작은 일", end="완료")
-    assert (code, text) == (409, f"상시 비서 이슈 #{iid} 는 닫지 않고 늘 열어 둔다 — 세대는 `handoff-relay --ledger {iid}` 로 넘긴다. "
+    assert (code, text) == (409, f"조수 이슈 #{iid} 는 닫지 않고 늘 열어 둔다 — 세대는 `handoff-relay --ledger {iid}` 로 넘긴다. "
                             "사람은 이슈 화면에서 닫는다.")
     assert tracker.get(conn, iid)["state"] == "open"
     plain = _issue(conn, tags="")["id"]
@@ -503,7 +506,7 @@ def test_guide_and_tail_ask_so_that_the_answer_comes_back(conn):
 @pytest.fixture
 def places(tmp_path, monkeypatch):
     """저장소를 등록하는 함수 — 전체 기본은 `aa`(등록해 둔다)이고 발사 자리 판정은 진짜다. `trusted=False` 면 거기서 못 띄우고, 같은
-    키로 다시 부르면 신뢰만 준다."""
+    키로 다시 부르면 신뢰만 준다. 중립 작업 폴더는 신뢰해 두고 `distrust_neutral()` 로 뺀다."""
     monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "aa")
     monkeypatch.setattr(repos, "launch_cwd", helpers._REAL_LAUNCH_CWD)
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -518,8 +521,17 @@ def places(tmp_path, monkeypatch):
             c.close()
         if trusted:
             ok[str(tmp_path / key)] = {"hasTrustDialogAccepted": True}
+        write()
+
+    def write():
         (tmp_path / ".claude.json").write_text(json.dumps({"projects": ok}), encoding="utf-8")
+
+    def distrust_neutral():
+        ok.pop(config.NEUTRAL_DIR, None)
+        write()
+    ok[config.NEUTRAL_DIR] = {"hasTrustDialogAccepted": True}       # 「저장소 없음」의 중립 작업 폴더(이슈 #20179)
     put("aa")
+    put.root, put.distrust_neutral = str(tmp_path), distrust_neutral
     return put
 
 
@@ -532,18 +544,18 @@ def _ok_launch(calls, bg=BG):
     return launch
 
 
-def _free(conn, iid):
+def _free(conn, iid, key=None):
     return sessguard.Verdict(True)
 
 
-def _live(conn, iid):
+def _live(conn, iid, key=None):
     """이슈가 있고 세션 행이 있으면 그 세션이 살아 있다는 가드."""
     row = iid and conn.execute("SELECT bg_id FROM issue_session WHERE issue_id=?", (iid,)).fetchone()
     return sessguard.Verdict(False, "이 이슈에 산 세션이 있다", live=({"bg": row[0]},)) if row else _free(conn, iid)
 
 
-def _start(conn, calls=None, guard=_free, launch=None):
-    return secretary.start(conn, launch=launch or _ok_launch([] if calls is None else calls), guard=guard)
+def _start(conn, calls=None, guard=_free, launch=None, repo=None):
+    return secretary.start(conn, repo=repo, launch=launch or _ok_launch([] if calls is None else calls), guard=guard)
 
 
 def _count(conn):
@@ -560,18 +572,18 @@ def test_start_creates_issue_once(conn, places):
     iid = got["issue"]
     assert got == {"issue": iid, "created": True, "launched": True, "existing": False, "bg": BG, "kept": True, "note": ""}
     row = tracker.get(conn, iid)
-    assert (row["title"], row["owner"], row["size"]) == ("[상시 비서] 관제소", "me", "S")
-    assert "상시비서" in row["tags"].split(",") and (row["launch_model"], row["launch_effort"]) == ("opus", "high")
+    assert (row["title"], row["owner"], row["size"]) == ("[조수] 저장소 없음", "me", "S")     # `places` 의 기본 열쇠
+    assert "조수" in row["tags"].split(",") and (row["launch_model"], row["launch_effort"]) == ("opus", "high")
     assert secretary_ledger.markers_ok(row["body"]) and secretary_ledger.section(row["body"]) == secretary_ledger.EMPTY
     (at, opts, prompt), = calls
-    assert at == iid and "상시 비서 1세대" in prompt and GUIDE_HEAD in prompt
+    assert at == iid and "조수 1세대" in prompt and GUIDE_HEAD in prompt
     assert opts == {"model": "opus", "effort": "high", "ctx_max": 90, "notify": 1, "skip_perms": 1, "perm_mode": "",
                     "mode": "secretary"}
-    assert _keep(conn, iid) == [1] and f"[비서 시작] 세션 {BG} — 살려 둠 켬" in _texts(conn, iid)
+    assert _keep(conn, iid) == [1] and f"[조수 시작] 세션 {BG} — 살려 둠 켬" in _texts(conn, iid)
 
     again = _start(conn, calls, launch=_ok_launch(calls, bg="beef0002"))         # 앞 세션은 죽었다
     assert (again["issue"], again["created"], again["launched"], again["bg"]) == (iid, False, True, "beef0002")
-    assert "상시 비서 2세대" in calls[1][2] and _count(conn) == 1
+    assert "조수 2세대" in calls[1][2] and _count(conn) == 1
 
 
 def test_start_live_session_is_not_relaunched(conn, places):
@@ -608,20 +620,134 @@ def test_two_starts_at_once_launch_one(conn, places):
     assert sorted((g["launched"], g["existing"]) for g in got) == [(False, True), (True, False)]
 
 
-def test_find_open_needs_title_and_tag(conn):
-    tracker.create(conn, secretary.TITLE, size="S", tags="다른")
-    tracker.create(conn, secretary.TITLE, size="S", tags="상시비서실")
-    tracker.create(conn, "다른 제목", size="S", tags="상시비서")
-    tracker.update(conn, tracker.create(conn, secretary.TITLE, size="S", tags="상시비서"), state="done")
-    assert secretary.find_open(conn) is None
-    iid = tracker.create(conn, secretary.TITLE, size="S", tags="x,상시비서")
-    assert secretary.find_open(conn)["id"] == iid
+def test_find_open_by_repo_tag_pair(conn):
+    """열쇠는 태그 `조수` + `repo:<키>` 한 쌍이다 — 제목은 보지 않는다(판단 42)."""
+    aa = tracker.create(conn, "아무 제목", size="S", tags="조수,repo:aa")
+    bb = tracker.create(conn, "[조수] 관제소", size="S", tags="repo:bb,조수")
+    tracker.create(conn, "[조수] 관제소", size="S", tags="다른")
+    tracker.create(conn, "[조수] 관제소", size="S", tags="조수실,repo:cc")
+    tracker.update(conn, tracker.create(conn, "[조수] 관제소", size="S", tags="조수,repo:cc"), state="done")
+    assert secretary.find_open(conn, "aa")["id"] == aa and secretary.find_open(conn, "bb")["id"] == bb
+    assert secretary.find_open(conn, "cc") is None
+    newer = tracker.create(conn, "딴 제목", size="S", tags="x,조수,repo:aa")
+    assert secretary.find_open(conn, "aa")["id"] == newer
+
+
+def test_find_open_default_key_skips_keyless(conn, places):
+    """기본 찾기는 기본 열쇠만 본다 — `repo:` 없이 `조수` 만 단 옛 조수(열쇠 "")는 찾지 않는다(갈림길 F1)."""
+    tracker.create(conn, "[조수] 관제소", size="S", tags="조수")
+    assert secretary.default_key(conn) == repos.NO_REPO and secretary.find_open(conn) is None
+    none = tracker.create(conn, "x", size="S", tags="조수,repo:none")
+    assert secretary.find_open(conn)["id"] == none
+    places("watchdog")
+    assert secretary.default_key(conn) == "watchdog" and secretary.find_open(conn) is None
+    wd = tracker.create(conn, "x", size="S", tags="조수,repo:watchdog")
+    assert secretary.find_open(conn)["id"] == wd and secretary.find_open(conn, repos.NO_REPO)["id"] == none
+
+
+def test_open_all_one_per_key(conn):
+    """열쇠마다 가장 새 열린 조수 하나 — 등록 차례, 그 뒤 「저장소 없음」, 그 뒤 빈 열쇠."""
+    keyless = tracker.create(conn, "x", size="S", tags="조수")
+    none = tracker.create(conn, "x", size="S", tags="조수,repo:none")
+    tracker.create(conn, "x", size="S", tags="조수,repo:aa")
+    aa = tracker.create(conn, "x", size="S", tags="조수,repo:aa")
+    tracker.update(conn, tracker.create(conn, "x", size="S", tags="조수,repo:bb"), state="done")
+    tracker.create(conn, "x", size="S", tags="임시조수,repo:bb")
+    assert [r["id"] for r in secretary.open_all(conn)] == [aa, none, keyless]
+    assert [secretary.key_of(r) for r in secretary.open_all(conn)] == ["aa", "none", ""]
+
+
+def test_open_all_follows_registry_order(conn, monkeypatch):
+    monkeypatch.setattr(config, "MERGE_REPOS", {"zz": {}, "bb": {}})
+    got = [tracker.create(conn, "x", size="S", tags=f"조수,repo:{k}") for k in ("none", "bb", "qq", "zz")]
+    assert [secretary.key_of(r) for r in secretary.open_all(conn)] == ["zz", "bb", "qq", "none"]
+    assert sorted(r["id"] for r in secretary.open_all(conn)) == sorted(got)
+
+
+def test_title_for_uses_the_repo_name(conn, places):
+    assert secretary.title_for(conn, repos.NO_REPO) == "[조수] 저장소 없음"
+    assert secretary.title_for(conn, "aa") == f"[조수] {repos.names(conn)['aa']}"
+    assert secretary.title_for(conn, "zz") == "[조수] zz"
+
+
+def test_start_per_repo_creates_one_each(conn, places):
+    places("bb")
+    a, b = _start(conn, repo="aa"), _start(conn, repo="bb", launch=_ok_launch([], bg="beef0002"))
+    assert a["created"] and b["created"] and a["issue"] != b["issue"] and _count(conn) == 2
+    names = repos.names(conn)
+    for got, key in ((a, "aa"), (b, "bb")):
+        row = tracker.get(conn, got["issue"])
+        assert (row["title"], row["tags"]) == (f"[조수] {names[key]}", repos.with_tag(secretary_ledger.TAG, key))
+        assert secretary.find_open(conn, key)["id"] == got["issue"]
+    again = _start(conn, guard=_live, repo="aa")
+    assert (again["issue"], again["existing"], again["created"]) == (a["issue"], True, False) and _count(conn) == 2
+
+
+def test_start_explicit_repo_does_not_fall_back(conn, places):
+    """밝힌 저장소를 못 고르면 「저장소 없음」으로 대체하지 않는다 — 그 열쇠의 조수가 이미 있어도 거절이다(갈림길 F3)."""
+    places("bb", trusted=False)
+    with pytest.raises(secretary.Refused) as e:
+        _start(conn, repo="bb")
+    assert e.value.code == 409 and str(e.value).endswith("아무것도 만들지 않았다") and _count(conn) == 0
+    tracker.create(conn, "x", size="S", tags="조수,repo:bb")
+    calls = []
+    with pytest.raises(secretary.Refused):
+        _start(conn, calls, repo="bb")
+    assert calls == [] and _count(conn) == 1
+    for bad in ("zz", "../x", "", "aa\n"):
+        with pytest.raises(secretary.Refused) as e:
+            _start(conn, repo=bad)
+        assert e.value.code == 400 and "모르는 저장소다" in str(e.value)
+    assert _count(conn) == 1
+    assert not os.path.exists(f"{tracker.DB_PATH}.secretary.aa\n.lock")        # 끝 줄바꿈 열쇠는 잠금 파일 이름이 되기 전에 막는다
+
+
+def test_start_lock_is_per_repo(conn, places):
+    """`aa` 의 느린 시작이 잠금을 쥔 동안 `bb` 시작은 기다리지 않는다 — 잠금 파일이 열쇠마다다."""
+    places("bb")
+    held, done = threading.Event(), {}
+    inner = _ok_launch([])
+
+    def slow(c, iid, row, opts, prompt):
+        held.set()
+        time.sleep(3)
+        return inner(c, iid, row, opts, prompt)
+
+    def one(key, launch):
+        c = tracker.connect()
+        try:
+            secretary.start(c, repo=key, launch=launch, guard=_free)
+            done[key] = time.monotonic()
+        finally:
+            c.close()
+    ta = threading.Thread(target=one, args=("aa", slow))
+    ta.start()
+    assert held.wait(10)
+    t0 = time.monotonic()
+    one("bb", _ok_launch([], bg="beef0002"))
+    assert done["bb"] - t0 < 2 and "aa" not in done                         # 잠금을 3초 쥔다 — 부하에 흔들려도 2초면 안 기다린 것이다
+    ta.join(10)
+    assert "aa" in done and _count(conn) == 2
+
+
+def test_hidden_is_per_repo(conn, places, reg):
+    """닫힌 `aa` 조수의 산 세대는 `aa` 시작만 막는다 — 다른 열쇠의 시작은 막지 않는다(갈림길 F2)."""
+    places("bb")
+    iid = _issue(conn, key="aa")["id"]
+    tracker.add_session(conn, iid, "a", "", OLD)
+    tracker.update(conn, iid, state="done")
+    reg(OLD)
+    with pytest.raises(secretary.Refused) as e:
+        _real_start(conn, [], repo="aa")
+    assert str(e.value) == f"#{iid} 의 조수(세션 {OLD})가 아직 살아 있다 — 이슈를 다시 열거나 그 세션을 멈춰라. 아무것도 만들지 않았다"
+    got = _real_start(conn, [], repo="bb")
+    assert got["created"] and got["launched"] and _count(conn) == 2
 
 
 def test_guard_refusal_creates_nothing(conn, places, monkeypatch):
     calls = []
     with pytest.raises(secretary.Refused) as e:
-        _start(conn, calls, guard=lambda c, i: sessguard.Verdict(False, "레지스트리를 못 읽었다"))
+        _start(conn, calls, guard=lambda c, i, k: sessguard.Verdict(False, "레지스트리를 못 읽었다"))
     assert (e.value.code, str(e.value)) == (409, "레지스트리를 못 읽었다. 아무것도 만들지 않았다")
     monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))   # 폴더 아님 = 못 읽음
     with pytest.raises(secretary.Refused) as e:                                          # 기본 가드
@@ -631,7 +757,7 @@ def test_guard_refusal_creates_nothing(conn, places, monkeypatch):
 
 def test_guard_refusal_on_existing_issue_changes_nothing(conn, places):
     iid, calls = _start(conn)["issue"], []
-    got = _start(conn, calls, guard=lambda c, i: sessguard.Verdict(False, "인계 중"))
+    got = _start(conn, calls, guard=lambda c, i, k: sessguard.Verdict(False, "인계 중"))
     assert got["refused"] and (got["issue"], got["reason"], got["launched"], got["existing"]) == (iid, "인계 중", False, False)
     assert calls == []
 
@@ -652,16 +778,17 @@ def reg(tmp_path, monkeypatch):
     return put
 
 
-def _real_start(conn, calls):
-    return secretary.start(conn, launch=_ok_launch(calls))
+def _real_start(conn, calls, repo=None):
+    return secretary.start(conn, repo=repo, launch=_ok_launch(calls))
 
 
-@pytest.mark.parametrize("change,how", [({"state": "done"}, "이슈를 다시 열거나"), ({"title": "딴 제목"}, "제목과 태그를 되돌리거나"),
-                                        ({"tags": "관제소"}, "제목과 태그를 되돌리거나")])
+@pytest.mark.parametrize("change,how", [({"state": "done"}, "이슈를 다시 열거나"),
+                                        ({"tags": "관제소,repo:aa"}, "제목과 태그를 되돌리거나")])
 @pytest.mark.parametrize("origin", ["launch", "inherit"])
 def test_a_living_secretary_out_of_sight_blocks_a_new_one(conn, places, reg, change, how, origin):
-    """화면에서 닫거나 제목이나 태그를 바꿔도 세션은 산다 — 비서 이슈를 못 찾았다고 새로 만들면 비서가 둘이다."""
-    iid, calls = _issue(conn)["id"], []
+    """화면에서 닫거나 조수 태그를 떼도 세션은 산다 — 조수 이슈를 못 찾았다고 새로 만들면 같은 저장소에 조수가 둘이다. 막는 것은
+    같은 열쇠(`repo:aa`)의 행뿐이다(갈림길 F2). 태그를 뗀 행은 제목이 `title_for` 와 같아 알아본다."""
+    iid, calls = _issue(conn, key="aa")["id"], []
     if origin == "launch":
         tracker.add_session(conn, iid, "a", "", OLD)
     else:
@@ -670,13 +797,50 @@ def test_a_living_secretary_out_of_sight_blocks_a_new_one(conn, places, reg, cha
     tracker.update(conn, iid, **change)
     reg(OLD)
     with pytest.raises(secretary.Refused) as e:
-        _real_start(conn, calls)
+        _real_start(conn, calls, repo="aa")
     assert (e.value.code, str(e.value)) == (
-        409, f"#{iid} 의 비서(세션 {OLD})가 아직 살아 있다 — {how} 그 세션을 멈춰라. 아무것도 만들지 않았다")
+        409, f"#{iid} 의 조수(세션 {OLD})가 아직 살아 있다 — {how} 그 세션을 멈춰라. 아무것도 만들지 않았다")
     assert calls == [] and _count(conn) == 1
     reg()                                                       # 멈추면 새 이슈가 선다
-    got = _real_start(conn, calls)
+    got = _real_start(conn, calls, repo="aa")
     assert got["created"] and got["launched"] and got["issue"] != iid and _count(conn) == 2
+
+
+def test_a_renamed_secretary_is_still_found(conn, places, reg):
+    """제목은 열쇠가 아니다 — 제목만 바꾼 조수는 그대로 찾혀 산 세션을 답한다(판단 42)."""
+    iid = _issue(conn, key="aa")["id"]
+    tracker.add_session(conn, iid, "a", "", OLD)
+    tracker.update(conn, iid, title="딴 제목")
+    reg(OLD)
+    got = _real_start(conn, [], repo="aa")
+    assert (got["issue"], got["existing"], got["bg"]) == (iid, True, OLD) and _count(conn) == 1
+
+
+def test_default_keeps_the_open_watchdog_secretary_when_trust_is_lost(conn, places, reg):
+    """열린 `조수,repo:watchdog` 조수가 있으면 `watchdog` 을 지금 못 골라도(폴더 신뢰를 잃음) 기본 찾기·시작은 그 조수다 — 「저장소
+    없음」으로 대체해 옆에 둘째 조수를 세우지 않는다. 띄워야 하면 발사가 같은 신뢰 까닭으로 거절한다."""
+    places("watchdog", trusted=False)
+    assert secretary.default_key(conn) == repos.NO_REPO           # 만들 때의 대체는 그대로다
+    iid = _issue(conn, key=secretary.REPO)["id"]
+    assert secretary.find_open(conn)["id"] == iid
+    tracker.add_session(conn, iid, "a", "", OLD)
+    reg(OLD)
+    got = _real_start(conn, [])
+    assert (got["issue"], got["existing"], got["bg"]) == (iid, True, OLD) and _count(conn) == 1
+    reg()                                                       # 꺼졌다 — 띄워야 하는데 신뢰가 없다
+    got = secretary.start(conn)
+    assert got["issue"] == iid and got.get("refused") and not got["launched"] and "신뢰" in got["reason"]
+    assert _count(conn) == 1 and secretary.find_open(conn, repos.NO_REPO) is None
+
+
+def test_a_secretary_moved_to_another_repo_does_not_block(conn, places, reg):
+    """`repo:` 태그까지 바뀐 이슈의 산 조수는 옛 열쇠의 시작을 막지 않는다(갈림길 F2)."""
+    iid = _issue(conn, key="aa")["id"]
+    tracker.add_session(conn, iid, "a", "", OLD)
+    tracker.update(conn, iid, tags="관제소")
+    reg(OLD)
+    got = _real_start(conn, [], repo="aa")
+    assert got["created"] and got["issue"] != iid
 
 
 def test_reopening_the_closed_secretary_issue_finds_its_session(conn, places, reg):
@@ -690,8 +854,8 @@ def test_reopening_the_closed_secretary_issue_finds_its_session(conn, places, re
 
 
 def test_other_living_sessions_do_not_block_a_new_secretary(conn, places, reg):
-    """닫힌 비서 이슈에 붙기만 한 세션, 태그가 비슷할 뿐인 이슈의 세션은 비서가 아니다."""
-    closed, near = _issue(conn)["id"], tracker.create(conn, "다른 일", size="S", tags="상시비서실")
+    """닫힌 조수 이슈에 붙기만 한 세션, 태그가 비슷할 뿐인 이슈의 세션은 조수가 아니다."""
+    closed, near = _issue(conn)["id"], tracker.create(conn, "다른 일", size="S", tags="조수실")
     tracker.attach_session(conn, closed, OTHER, {})
     tracker.add_session(conn, near, "a", "", OLD)
     tracker.update(conn, closed, state="done")
@@ -720,14 +884,14 @@ def test_start_during_a_handover_answers_the_new_generation(conn, places, reg, m
 
 
 def test_a_guest_session_is_not_the_secretary(conn, places, reg):
-    """비서 이슈에 붙기만 한 세션만 살아 있으면 「이미 있다」가 아니라 까닭을 말하고, 그 세션의 살려 둠은 건드리지 않는다."""
+    """조수 이슈에 붙기만 한 세션만 살아 있으면 「이미 있다」가 아니라 까닭을 말하고, 그 세션의 살려 둠은 건드리지 않는다."""
     iid, calls = _issue(conn)["id"], []
     tracker.add_session(conn, iid, "a", "", OLD)
-    tracker.attach_session(conn, iid, OTHER, {"started": "2099-01-01T00:00:00"})        # 비서보다 새것이다
+    tracker.attach_session(conn, iid, OTHER, {"started": "2099-01-01T00:00:00"})        # 조수보다 새것이다
     reg(OTHER)
     got = _real_start(conn, calls)
     assert got["refused"] and not got["existing"] and not got["launched"] and calls == []
-    assert OTHER in got["reason"] and "상시 비서가 아니다" in got["reason"] and _keep(conn, iid) == [0, 0]
+    assert OTHER in got["reason"] and "조수가 아니다" in got["reason"] and _keep(conn, iid) == [0, 0]
     reg(OTHER, OLD)
     got = _real_start(conn, calls)
     assert (got["existing"], got["bg"]) == (True, OLD) and calls == []
@@ -737,7 +901,7 @@ def test_a_guest_session_is_not_the_secretary(conn, places, reg):
 
 
 def test_relayed_generation_missing_from_launch_ledger_is_still_the_secretary(conn, places, reg):
-    """교체 때 발사 원장 등재만 실패한 세대도 비서다 — 손님으로 보면 시작이 거절되거나, 이슈를 닫은 뒤 둘째 비서가 뜬다."""
+    """교체 때 발사 원장 등재만 실패한 세대도 조수다 — 손님으로 보면 시작이 거절되거나, 이슈를 닫은 뒤 둘째 조수가 뜬다."""
     iid, calls = _issue(conn)["id"], []
     tracker.attach_session(conn, iid, BG, {}, origin="inherit")
     conn.execute("UPDATE issue_session SET keep=1 WHERE bg_id=?", (BG,))
@@ -750,9 +914,9 @@ def test_relayed_generation_missing_from_launch_ledger_is_still_the_secretary(co
         _real_start(conn, calls)
 
 
-def test_repo_prefers_watchdog_then_default(conn, places, monkeypatch):
-    """`watchdog` 이 등록되지 않았거나 거기서 못 띄우면 전체 기본이다. 그때 `repo:` 태그는 달지 않는다 — 전체 기본이 팀 저장소면
-    태그가 이 이슈를 팀 이슈로 만들어 팀원의 관제소도 같은 이슈를 자기 비서로 잡는다."""
+def test_repo_prefers_watchdog_then_no_repo(conn, places, monkeypatch):
+    """`watchdog` 이 등록되지 않았거나 거기서 못 띄우면 「저장소 없음」(`repo:none`, 중립 작업 폴더)이다 — 전체 기본(팀 저장소일 수
+    있는 제품 저장소)으로 가지 않는다(이슈 #20179)."""
     def made():
         got = secretary.start(conn)["issue"]
         tracker.update(conn, got, state="done")
@@ -763,27 +927,29 @@ def test_repo_prefers_watchdog_then_default(conn, places, monkeypatch):
         cwds.append(cwd)
         return "n", 0, f"backgrounded · {BG} · x"
     monkeypatch.setattr(dispatch, "run_claude", run)
-    assert made() == ("", "aa")
+    assert made() == (repos.NO_REPO, repos.NO_REPO)
     places("watchdog", trusted=False)
-    assert made() == ("", "aa")
+    assert made() == (repos.NO_REPO, repos.NO_REPO)
     places("watchdog")
     assert made() == ("watchdog", "watchdog")
-    assert [os.path.basename(c) for c in cwds] == ["aa", "aa", "watchdog"]
+    assert cwds == [config.NEUTRAL_DIR, config.NEUTRAL_DIR, places.root + "/watchdog"]
 
 
 def test_team_default_repo_does_not_make_it_a_team_issue(conn, places, monkeypatch):
-    """합류한 콘솔의 전체 기본이 팀 저장소여도 비서 이슈는 이 관제소의 것이다 — 팀 서버에 만들지 않는다."""
+    """합류한 콘솔의 전체 기본이 팀 저장소여도 조수 이슈는 이 관제소의 것이다 — 팀 서버에 만들지 않는다. `watchdog` 이 없으면
+    전체 기본이 아니라 「저장소 없음」으로 간다(이슈 #20179)."""
     conn.execute("UPDATE repo SET team=1 WHERE key='aa'")
     conn.commit()
     team_fixture.joined(conn)
     api = team_fixture.FakeApi(monkeypatch)
     got = _start(conn)
     assert got["launched"] and api.calls == [] and not teamrange.is_team_id(conn, "issue", got["issue"])
-    assert repos.repo_key_for(conn, got["issue"]) == "aa"
+    assert repos.repo_key_for(conn, got["issue"]) == repos.NO_REPO
 
 
-def test_team_watchdog_repo_is_not_tagged_either(conn, places, monkeypatch):
-    """저장소 `watchdog` 가 팀 저장소인 콘솔 — 태그를 달면 같은 일이 난다. 합류하지 않았으면 팀 이슈가 될 길이 없어 그대로 단다."""
+def test_team_watchdog_repo_keeps_its_tag(conn, places, monkeypatch):
+    """저장소 `watchdog` 가 팀 저장소인 콘솔 — 합류한 뒤에도 조수는 그 관제소의 것이라 `repo:watchdog` 태그를 그대로 달고
+    팀 서버에 가지 않는다(#20243 — 조수·임시 조수는 팀 판정에서 빠진다)."""
     places("watchdog")
     conn.execute("UPDATE repo SET team=1 WHERE key='watchdog'")
     conn.commit()
@@ -794,32 +960,36 @@ def test_team_watchdog_repo_is_not_tagged_either(conn, places, monkeypatch):
     api = team_fixture.FakeApi(monkeypatch)
     got = _start(conn, launch=_ok_launch([], bg="beef0002"))
     assert got["launched"] and api.calls == [] and not teamrange.is_team_id(conn, "issue", got["issue"])
-    assert tracker.get(conn, got["issue"])["tags"] == secretary_ledger.TAG and repos.repo_key_for(conn, got["issue"]) == "aa"
+    assert tracker.get(conn, got["issue"])["tags"] == repos.with_tag(secretary_ledger.TAG, "watchdog")
 
 
 def test_existing_issue_keeps_its_repo(conn, places):
     places("watchdog")
-    iid = tracker.create(conn, secretary.TITLE, size="S", tags="상시비서,repo:aa")
-    got = _start(conn)
-    assert got["issue"] == iid and tracker.get(conn, iid)["tags"] == "상시비서,repo:aa"
+    iid = tracker.create(conn, "[조수] 관제소", size="S", tags="조수,repo:aa")
+    got = _start(conn, repo="aa")
+    assert got["issue"] == iid and tracker.get(conn, iid)["tags"] == "조수,repo:aa"
+    other = _start(conn)                                        # 기본 열쇠는 `watchdog` — 다른 조수다
+    assert other["created"] and other["issue"] != iid
+    assert repos.tag_repo(tracker.get(conn, other["issue"])["tags"]) == "watchdog"
 
 
-@pytest.mark.parametrize("default,said", [("", "전체 기본 저장소가 없다. 아무것도 만들지 않았다"),
-                                          ("ghost", "모르는 저장소다: ghost — 아무것도 만들지 않았다"),
-                                          ("nt", "nt 에서 세션을 못 띄운다 — 폴더 신뢰가 없다. 아무것도 만들지 않았다")])
-def test_no_place_to_launch_creates_nothing(conn, places, monkeypatch, default, said):
-    places("nt", trusted=False)
+@pytest.mark.parametrize("default", ["", "aa"])
+def test_no_place_to_launch_creates_nothing(conn, places, monkeypatch, default):
+    """`watchdog` 도 중립 작업 폴더도 못 띄우면 만들지 않는다 — 전체 기본이 띄울 수 있어도 그리 가지 않는다(이슈 #20179)."""
+    places("watchdog", trusted=False)
+    places.distrust_neutral()
     monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", default)
     with pytest.raises(secretary.Refused) as e:
         _start(conn)
-    assert (e.value.code, str(e.value)) == (409, said) and _count(conn) == 0
+    assert (e.value.code, str(e.value)) == (409, "저장소 없음에서 세션을 못 띄운다 — 폴더 신뢰가 없다. 아무것도 만들지 않았다")
+    assert _count(conn) == 0
 
 
 def test_start_through_the_real_core_says_keep_once(conn, places, launched):
     """발사 알맹이가 이미 살려 둠을 켠다 — `start` 가 또 켜도 실패 줄이 서지 않고 답은 실제 상태다."""
     got = secretary.start(conn)
     assert got["kept"] and _keep(conn, got["issue"]) == [1] and launched[0].count(TAIL_HEAD) == 1
-    assert [t for t in _texts(conn, got["issue"]) if "살려 둠" in t] == [f"[비서 시작] 세션 {BG} — 살려 둠 켬"]
+    assert [t for t in _texts(conn, got["issue"]) if "살려 둠" in t] == [f"[조수 시작] 세션 {BG} — 살려 둠 켬"]
 
 
 def test_start_reports_keep_failure(conn, places, monkeypatch):
@@ -828,7 +998,7 @@ def test_start_reports_keep_failure(conn, places, monkeypatch):
     monkeypatch.setattr(issues, "_keep_session", broken)
     got = _start(conn)
     assert got["launched"] and not got["kept"] and got["note"] == "살려 둠을 켜지 못했다 — database is locked"
-    assert f"[비서 시작] 세션 {BG} — 살려 둠을 켜지 못했다 — database is locked" in _texts(conn, got["issue"])
+    assert f"[조수 시작] 세션 {BG} — 살려 둠을 켜지 못했다 — database is locked" in _texts(conn, got["issue"])
 
 
 def test_launch_failure_keeps_the_issue_for_the_next_try(conn, places):
@@ -854,7 +1024,7 @@ def _utc(hms):
 
 
 def _ledgered(conn):
-    """10:00:00 에 빈 표로 원장을 갱신한 비서 이슈 번호."""
+    """10:00:00 에 빈 표로 원장을 갱신한 조수 이슈 번호."""
     iid = _issue(conn, body=_body())["id"]
     tracker.add_session(conn, iid, "t", sd.SID, CALLER)
     tracker.add_log(conn, iid, f"{secretary_ledger.LOG_HEAD} 갱신 — 열린 일 0개", at=AT)
@@ -878,7 +1048,7 @@ def test_ledger_is_fresh_after_an_empty_update_and_stale_without_one(conn):
 
 @pytest.mark.parametrize("at,stale", [("09:59:59", False), ("10:00:00", True), ("10:00:01", True)])
 def test_ledger_is_stale_when_anything_is_as_new(conn, at, stale):
-    """사람 말, 결정 답, 새 비서 결과 — 원장과 같은 초면 어느 쪽이 먼저인지 몰라 낡은 것으로 친다."""
+    """사람 말, 결정 답, 임시 조수 결과 — 원장과 같은 초면 어느 쪽이 먼저인지 몰라 낡은 것으로 친다."""
     def say(i):
         _said(conn, i, at)
 
@@ -887,8 +1057,8 @@ def test_ledger_is_stale_when_anything_is_as_new(conn, at, stale):
         tracker.answer_decision(conn, did, answer="그래", by="web", at=_clock(at))
 
     def result(i):
-        tracker.add_log(conn, i, "[새 비서 결과] #5 다 했다", at=_clock(at))
-    for make, name in ((say, "사람 말"), (answer, "결정 답"), (result, "[새 비서 결과]")):
+        tracker.add_log(conn, i, "[임시 조수 결과] #5 다 했다", at=_clock(at))
+    for make, name in ((say, "사람 말"), (answer, "결정 답"), (result, "[임시 조수 결과]")):
         iid = _ledgered(conn)
         make(iid)
         why = secretary.ledger_stale(conn, iid, CALLER)
@@ -924,6 +1094,21 @@ def test_undelivered_text_blocks_only_while_someone_will_deliver_it(conn, monkey
     for n, state in enumerate(("after", "sent")):
         _said(conn, iid, "10:30:00", state=state, sid=sd.SID2, mid=f"c0000000{n}")
     assert secretary.ledger_stale(conn, iid, CALLER) == ""
+
+
+def test_texts_ignores_parked_rows(conn, monkeypatch):
+    """새 세션으로 넘어가기(이슈 #20300)의 받아 둔 행(`sid=''`)은 옛 세대 셈에 안 든다 — 깨우기 일이 돌아도. 새 세대 sid 로
+    `sent` 가 되면 그 세대 셈에 든다."""
+    monkeypatch.setattr(sessionwake, "running", lambda sid: True)
+    iid = _ledgered(conn)
+    tracker.add_session(conn, iid, "t", sd.SID2, sd.SID2[:8])
+    cid = tracker.park_chat(conn, iid, "c0000000p", "넘길 글", [], kind="gap")
+    assert secretary._texts(conn, iid, CALLER) == (0, [])
+    assert secretary._texts(conn, iid, sd.SID2[:8]) == (0, [])
+    assert tracker.unpark_chat(conn, cid, sid=sd.SID2, state="sent") == 1
+    assert secretary._texts(conn, iid, CALLER) == (0, [])
+    unread, reached = secretary._texts(conn, iid, sd.SID2[:8])
+    assert unread == 0 and len(reached) == 1
 
 
 def test_caller_texts_are_found_when_the_bg_id_is_not_the_sid_head(conn):
@@ -998,7 +1183,7 @@ def test_handover_prompt_is_the_launch_prompt_filled(conn):
     text = secretary.handover_prompt(conn, row, CALLER)
     assert text == prompt_pieces.fill_machine(secretary.build_prompt(conn, row, gen=2, handed=CALLER)
                                               + issues.followup_block(row["id"], 90, 0, mode="secretary"))
-    assert "상시 비서 2세대" in text and f"앞 세대({CALLER})가 이미 했다" in text and TAIL_HEAD in text
+    assert "조수 2세대" in text and f"앞 세대({CALLER})가 이미 했다" in text and TAIL_HEAD in text
     assert text.count("{wd_") == 1 and "{wd_bin}/x 가 안 된다" in text
 
 
@@ -1006,7 +1191,7 @@ def test_handover_prompt_is_the_launch_prompt_filled(conn):
 
 
 def test_forward_reaches_secretary_issue(conn):
-    for tags, want in ((secretary_ledger.TAG, "sent"), ("기술지원", "sent"), ("상시비서실,repo:x", "skip")):
+    for tags, want in ((secretary_ledger.TAG, "sent"), ("기술지원", "sent"), ("조수실,repo:x", "skip")):
         iid, posts = sd.issue_with_session(conn), []
         tracker.update(conn, iid, tags=tags)
         res, why = sessionchat.forward(
@@ -1018,7 +1203,7 @@ def test_forward_reaches_secretary_issue(conn):
 @pytest.mark.parametrize("tags,relayed,want", [(secretary_ledger.TAG, True, "sent"), (secretary_ledger.TAG, False, "skip"),
                                                ("기술지원", True, "skip")])
 def test_forward_reaches_relayed_generation(conn, tags, relayed, want):
-    """2세대부터는 handoff-relay 가 띄워 출처가 `inherit` 다. 관제소가 넘긴 것(`bg_launch`)이면 비서 이슈에서만 닿는다 — 앞 세대가
+    """2세대부터는 handoff-relay 가 띄워 출처가 `inherit` 다. 관제소가 넘긴 것(`bg_launch`)이면 조수 이슈에서만 닿는다 — 앞 세대가
     관제소 세션이 아니면(사람이 띄워 붙인 세션) 등재되지 않고, 기술지원 이슈는 예전 그대로다."""
     iid, old, posts = tracker.create(conn, "x", size="S", tags=tags), "aaaaaaaa", []
     if relayed:
@@ -1035,7 +1220,7 @@ def test_forward_reaches_relayed_generation(conn, tags, relayed, want):
 
 def test_a_secretary_older_than_the_ownership_window_still_passes_it_on(conn):
     """소유 계보는 7일 창으로 잰다 — 한 세대가 그보다 오래 떠 있었으면 새 세대가 원장에 안 서고, 그 뒤 모든 세대가 기록을 못
-    받는다. 비서 이슈에 묶인 관제소 세션이면 창과 상관없이 잇는다. 보통 이슈와 사람이 띄워 붙인 세션은 예전 그대로다."""
+    받는다. 조수 이슈에 묶인 관제소 세션이면 창과 상관없이 잇는다. 보통 이슈와 사람이 띄워 붙인 세션은 예전 그대로다."""
     def old(tags, origin):
         iid, bg = tracker.create(conn, "x", size="S", tags=tags), f"{old.n:08x}"
         old.n += 1
@@ -1075,7 +1260,7 @@ def _api(c, token="tok"):
 
 def test_api_codes(conn, places, tok, monkeypatch):
     guard = [sessguard.Verdict(False, "못 읽었다")]
-    monkeypatch.setattr(secretary, "_guard", lambda c, i: guard[0])
+    monkeypatch.setattr(secretary, "_guard", lambda c, i, k: guard[0])
     with LiveConsole() as c:
         assert _api(c, "bad")[0] == 403
         assert _api(c) == (409, {"ok": False, "error": "못 읽었다. 아무것도 만들지 않았다"}) and _count(conn) == 0
@@ -1099,6 +1284,57 @@ def test_api_codes(conn, places, tok, monkeypatch):
         assert (code, obj["existing"], obj["launched"], obj["issue"]) == (200, True, False, iid) and _count(conn) == 1
 
 
+def test_api_and_form_take_repo(conn, places, tok, monkeypatch):
+    """API 는 폼 본문이나 JSON `{"repo"}`, 화면 폼은 칸 `repo` 를 받는다. 폼에 `Accept: application/json` 이면 API 의 답 그대로다."""
+    places("bb")
+    form = "application/x-www-form-urlencoded"
+    with LiveConsole() as c:
+        code, _h, raw = c.request("POST", secretary.API_PATH, {"X-Watchdog-Token": "tok", "Content-Type": form}, b"repo=aa")
+        obj = json.loads(raw)
+        assert code == 200 and obj["ok"] and repos.tag_repo(tracker.get(conn, obj["issue"])["tags"]) == "aa"
+        code, _h, raw = c.request("POST", secretary.API_PATH, {"X-Watchdog-Token": "tok", "Content-Type": "application/json"},
+                                  json.dumps({"repo": "bb"}).encode())
+        obj = json.loads(raw)
+        assert code == 200 and repos.tag_repo(tracker.get(conn, obj["issue"])["tags"]) == "bb"
+        code, _h, raw = c.request("POST", secretary.API_PATH, {"X-Watchdog-Token": "tok", "Content-Type": "application/json"},
+                                  b'{"repo": "zz"}')
+        assert code == 400 and "모르는 저장소다" in json.loads(raw)["error"]
+        code, h, raw = c.request("POST", secretary.PAGE_PATH, {"Accept": "application/json", "Content-Type": form},
+                                 b"token=tok&repo=bb")
+        obj = json.loads(raw)
+        assert code == 200 and obj["ok"] and obj["issue"] == secretary.find_open(conn, "bb")["id"]
+        assert h["content-type"].startswith("application/json") and "location" not in h      # 창의 빈 꼴 시작 단추(#20243 작업 5)
+        code, _h, raw = c.request("POST", secretary.PAGE_PATH, {"Accept": "application/json", "Content-Type": form},
+                                  b"token=tok&repo=zz")
+        assert code == 400 and json.loads(raw)["ok"] is False
+        code, page = c.get(secretary.PAGE_PATH + "?repo=bb")
+        assert code == 200 and 'name="repo" value="bb"' in page and repos.names(conn)["bb"] in page
+    assert _count(conn) == 2
+
+
+def test_broken_json_body_is_refused(conn, places, tok):
+    """JSON 이라 밝힌 본문이 깨졌으면 기본 조수를 조용히 띄우지 않고 400 이다(#20243 리뷰)."""
+    with LiveConsole() as c:
+        for bad in (b'{"repo": ', b'["bb"]'):
+            code, h, raw = c.request("POST", secretary.API_PATH, {"X-Watchdog-Token": "tok", "Content-Type": "application/json"}, bad)
+            obj = json.loads(raw)
+            assert code == 400 and obj["ok"] is False and "JSON" in obj["error"] and h["content-type"].startswith("application/json")
+    assert _count(conn) == 0
+
+
+def test_form_token_mismatch_answers_json_when_asked(conn, places, tok):
+    """창의 시작 단추(`Accept: application/json`)는 토큰 불일치도 JSON 으로 받는다 — 화면 폼은 그대로 HTML 이다."""
+    form = "application/x-www-form-urlencoded"
+    with LiveConsole() as c:
+        code, h, raw = c.request("POST", secretary.PAGE_PATH, {"Accept": "application/json", "Content-Type": form},
+                                 b"token=nope&repo=aa")
+        assert code == 403 and h["content-type"].startswith("application/json")
+        assert json.loads(raw) == {"ok": False, "error": "토큰 불일치"}
+        code, h, raw = c.request("POST", secretary.PAGE_PATH, {"Content-Type": form}, b"token=nope")
+        assert code == 403 and h["content-type"].startswith("text/html")
+    assert _count(conn) == 0
+
+
 def test_page_starts_then_opens(conn, places, tok, tmp_path, monkeypatch):
     sid = "deadbeef-1111-4222-8333-444444444444"
     monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "reg"))
@@ -1106,24 +1342,24 @@ def test_page_starts_then_opens(conn, places, tok, tmp_path, monkeypatch):
     form = re.compile(r'<form [^>]*action="/secretary/start"[^>]*>')
     with LiveConsole() as c:
         code, page = c.get(secretary.PAGE_PATH)
-        assert code == 200 and "상시 비서 시작</span></button>" in page and " data-launch" in form.search(page).group()
+        assert code == 200 and "조수 시작</span></button>" in page and " data-launch" in form.search(page).group()
         assert c.post(secretary.PAGE_PATH, {}, token="bad")[0] == 403 and _count(conn) == 0
         code, loc, body = c.post(secretary.PAGE_PATH, {}, token="tok")
         iid = secretary.find_open(conn)["id"]
-        assert (code, loc) == (302, f"/issues/{iid}"), body
+        assert (code, loc) == (302, f"/secretary/{iid}"), body          # 시작한 뒤 도착은 조수 대화(이슈 #20111 판 3)
         helpers.write_session(str(tmp_path / "reg"), sid)
         _code, page = c.get(secretary.PAGE_PATH)
-        assert "상시 비서 열기</span></button>" in page and "상시 비서 시작</span>" not in page
+        assert "조수 열기</span></button>" in page and "조수 시작</span>" not in page
         assert " data-launch" not in form.search(page).group()          # 열기는 「띄우는 중」이라고 말하지 않는다
-        assert c.post(secretary.PAGE_PATH, {}, token="tok")[:2] == (302, f"/issues/{iid}")
+        assert c.post(secretary.PAGE_PATH, {}, token="tok")[:2] == (302, f"/secretary/{iid}")
     assert _count(conn) == 1 and _keep(conn, iid) == [1]
 
 
 def test_page_is_read_only_and_survives_a_broken_registry(conn, places, monkeypatch):
-    tracker.create(conn, secretary.TITLE, size="S", tags="상시비서")
+    tracker.create(conn, "[조수] 저장소 없음", size="S", tags="조수,repo:none")
     before = conn.execute("PRAGMA data_version").fetchone()[0]
     monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))
-    assert "상시 비서 시작</span></button>" in secretary.render_page("t")
+    assert "조수 시작</span></button>" in secretary.render_page("t")
     assert conn.execute("PRAGMA data_version").fetchone()[0] == before
     monkeypatch.setattr(config, "BASE_PATH", "/ext")
     assert 'action="/ext/secretary/start"' in secretary.render_page("t")
@@ -1190,3 +1426,21 @@ def test_cli_help_usage_and_unreachable(tmp_path):
     assert code == 2 and "usage: secretary-start" in err
     code, _out, err = run()
     assert code == 1 and "닿지 못했다" in err
+    code, _out, err = run("--repo", "none", "--json")                   # 「저장소 없음」은 등록 없이도 고르는 키다
+    assert code == 1 and "닿지 못했다" in err
+    for bad in (("--repo",), ("--repo", "a", "--repo", "b"), ("--json", "--json")):
+        assert run(*bad)[0] == 2, bad
+
+
+def test_cli_repo_flag(conn, places, tok, monkeypatch, capsys):
+    """`--repo <키>` 는 그 저장소의 조수를 띄운다. 등록에 없는 키는 보내기 전에 rc 2 다."""
+    places("bb")
+    m = _cli()
+    monkeypatch.setattr(config, "MERGE_REPOS", {"aa": {}, "bb": {}})
+    assert m.main(["secretary-start", "--repo", "zz"]) == 2
+    assert "모르는 저장소 키다: zz" in capsys.readouterr().err
+    with LiveConsole() as c:
+        assert m.run(False, ("tok", c.base), "bb") == 0
+        iid = secretary.find_open(conn, "bb")["id"]
+        assert capsys.readouterr().out.startswith(f"launched #{iid} ")
+        assert repos.tag_repo(tracker.get(conn, iid)["tags"]) == "bb" and _count(conn) == 1

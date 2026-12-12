@@ -32,17 +32,16 @@
 | 층 | 사는 곳 | 발행 | 예 |
 |---|---|---|---|
 | 핵심 | 관제소 디렉터리(이 레포의 뿌리) | 이 레포에 든다 | 위 「핵심과 플러그인」의 목록 |
-| 팀 선택 플러그인 | 이 레포의 `plugins/<이름>/`, 또는 다른 프로젝트 레포 | 이 레포나 그 프로젝트 레포에 든다 | `google`, `meetings`, `ntfy`, `edgesquare` |
+| 팀 선택 플러그인 | 이 레포의 `plugins/<이름>/`, 또는 다른 프로젝트 레포 | 이 레포나 그 프로젝트 레포에 든다 | `google`, `meetings`, `edgesquare` |
 | 개인 플러그인 | 각자의 바깥 디렉터리 | 발행하지 않는다 | 소유자의 홈 인프라 감시, 계정 전환 같은 것 |
 
-팀 선택 플러그인은 넷이다.
+팀 선택 플러그인은 셋이다.
 
 | 플러그인 | 담는 것 | 켜기 전에 필요한 것 |
 |---|---|---|
 | `google` | 캘린더, 메일 초안, Chat(비서의 채팅 절과 방 화면 `/assist/chat`), 브리핑, 주간 현황 | 각자의 Google OAuth 클라이언트([`plugins/google/README.md`](../plugins/google/README.md)) |
 | `meetings` | 회의록, 메모, STT | 음성 인식 도구와 녹음 자리 |
-| `ntfy` | ntfy 로 폰 알림 보내기 | 닿을 수 있는 ntfy 서버 |
-| `edgesquare` | EdgeSquare 머지 저장소 명세, CI 잡, 개발 슬롯 정보, DB 조회(`/db`), 매뉴얼 화면 | EdgeSquare 체크아웃 |
+| `edgesquare` | EdgeSquare 머지 저장소 명세, CI 잡, 개발 슬롯 정보, 세션용 DB 도구(`bin/db`·`bin/db-move`), 매뉴얼 화면 | EdgeSquare 체크아웃 |
 
 `edgesquare` 는 이 레포에 없다. EdgeSquare 레포의 `tools/watchdog-plugins/edgesquare/` 로 발행되고, 관제소는 아래
 「바깥 플러그인 경로」로 그것을 찾는다. EdgeSquare 를 쓰지 않는 사람은 신경 쓰지 않아도 된다.

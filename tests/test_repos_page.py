@@ -42,7 +42,7 @@ def judged(key="aa", **over):
     caps.update(over.pop("caps", {}))
     j = {"key": key, "name": f"이름-{key}", "github": f"own/{key}", "base": "main", "path": f"~/{key}", "team": False,
          "enabled": True, "trusted": True, "redirect": "", "folder": True, "manifest_ok": True, "sha": "e74764f0123",
-         "default": False, "unpicked": 0, "projects": [], "state": "ok", "word": "작업 가능",
+         "projects": [], "state": "ok", "word": "작업 가능",
          "tail": "세션 · 머지 · push · 코드", "more": 0, "can_launch": True, "caps": caps, "fixes": [],
          "auto": [{"when": "머지할 때마다 도는 시험", "what": "머지 게이트", "cmd": "bin/t --all"},
                   {"when": "시험이 실패하면", "what": "고치는 Claude 세션", "cmd": ""}],
@@ -127,12 +127,12 @@ def test_등록_정보의_주소_칸은_GitHub_일_때만_GitHub_다():
 
 def test_판_차례_정상():
     html = info(repos_page.row_html(judged(), "tok", now=NOW))
-    order(html, "10:35 점검한 결과", "점검 다시", "세션을 띄워 일을 맡길 수 있다", "열린 이슈 4건 보기", "이 저장소에 새 이슈 맡기기", "되는 일",
-          "~/aa 에서 뜬다", "사람 없이 도는 일 2", "bin/t --all", "등록 정보", "own/aa")
+    order(html, "10:35 점검한 결과", "점검 다시", "세션을 띄워 일을 맡길 수 있다", "열린 이슈 4건 보기", "이 저장소에 새 이슈 맡기기",
+          "게이트·내보내기·시점 보기", "되는 일", "~/aa 에서 뜬다", "사람 없이 도는 일 2", "bin/t --all", "등록 정보", "own/aa")
     assert 'href="/issues?view=list&amp;tag=repo:aa"' in html
     assert 'href="/merge#lane-aa"' in html and 'href="/code/aa"' in html
     assert html.count("<details") == 2 and not re.search(r"<details[^>]* open", html)     # 둘 다 접혀 있다
-    assert "정상 · 커밋 e74764f<" in html and "개인 저장소" in html and "여기로 오지 않는다" in html
+    assert "정상 · 커밋 e74764f<" in html and "개인 저장소" in html and "<dt>프로젝트 기본</dt><dd>없음</dd>" in html
 
 
 def test_판_차례_손볼_것이_있으면_상태_줄이_없다():
@@ -147,6 +147,8 @@ def test_판_차례_손볼_것이_있으면_상태_줄이_없다():
     assert re.findall(r'class="rs-fix rs-f-(\w+)"', html) == ["bad", "fix", "wait"]
     assert "<summary>검사 결과 원문</summary>" in html and "schema 밖 키: a&lt;b" in html
     assert '<a class="rs-btn" href="/batch">배치 화면 열기</a>' in html
+    # 세션을 못 띄워도 머지 큐 카드 바로 가기는 선다(#20168 판단 18)
+    assert '<a class="rs-go" href="/settings#merge-aa"><b>게이트·내보내기·시점 보기</b>' in html
     assert 'data-copy="cd ~/aa &amp;&amp; claude"' in html
     # 「명령 복사」는 붙여 넣을 곳이 있는 기기에만 선다(결정 38)
     css = re.sub(r"\s+", "", ui.REPOS_CSS)
@@ -176,13 +178,12 @@ def test_사람_없이_도는_일이_없을_때의_글():
 def test_등록_정보의_갈래():
     def row(**kw):
         return repos_page.row_html(judged(**kw), "t", now=NOW)
-    html = row(default=True, unpicked=30, team=True, manifest_ok=False)
-    assert "30건이 여기서 뜬다" in html and "팀 저장소" in html and "<dd>깨짐</dd>" in html
+    html = row(team=True, manifest_ok=False)
+    assert "<dt>프로젝트 기본</dt><dd>없음</dd>" in html and "팀 저장소" in html and "<dd>깨짐</dd>" in html
+    assert "안 고른 이슈" not in html                                    # 「전체 기본」이 없어 안 고른 이슈는 어느 저장소로도 안 온다(#20179 판 2)
     unbound = row(path="", folder=False, trusted=False, probed_at="", sha="", manifest_ok=False)
     assert "아직 모른다" in unbound and "아직 못 읽었다" in unbound and "아직 점검하지 않았다" in unbound
-    assert "프로젝트 2곳의 이슈가 여기로 온다" in row(projects=["가", "나"])
-    blocked = row(default=True, unpicked=30, can_launch=False)
-    assert "30건이 여기 걸려 있다" in blocked and "30건이 여기서 뜬다" not in blocked
+    assert "<dt>프로젝트 기본</dt><dd>프로젝트 2곳의 이슈가 여기로 온다</dd>" in row(projects=["가", "나"])
 
 
 def test_열린_이슈가_없으면_그_줄도_없다():
@@ -196,7 +197,7 @@ def test_이름과_명령을_이스케이프한다():
                auto=[{"when": evil, "what": evil, "cmd": evil + "\n둘째"}],
                caps={"session": cap(cell=evil, text=evil)})
     html = repos_page.render_list([j], "tok", now=NOW) + repos_page.default_html(
-        [j], {"default": "aa", "unpicked": 1, "projects": [(evil, evil, "aa"), (evil, evil, ""), (evil, evil, evil)]}, evil)
+        [j], {"unpicked": 1, "projects": [(evil, evil, "aa"), (evil, evil, ""), (evil, evil, evil)]}, evil)
     assert "<script" not in html and "&lt;script&gt;" in html
 
 
@@ -225,28 +226,28 @@ def test_빈_목록은_표_머리_없이_더하기_하나만():
 # ── 저장소를 안 고른 이슈 ─────────────────────────────────────────────
 
 def test_안_고른_이슈_행과_판():
-    facts = {"default": "aa", "unpicked": 30, "projects": [("p1", "가", ""), ("p2", "나", "bb"), ("p3", "다", "")]}
-    html = repos_page.default_html([judged("aa", default=True), judged("bb")], facts, "tok")
-    assert "이름-aa 에서 뜬다" in html and "열린 이슈 30건" in html
-    order(info(html), "안 고른 열린 이슈 30건이 여기서 뜬다", "기본을 정한 프로젝트 1", "<b>나</b>", "이름-bb",
-          "이름-aa 를 따르는 프로젝트 2", ">가<", ">다<", "전체 기본은 PC 의 설정 파일에서 정한다")
+    """「안 정함 n」 머리와 프로젝트 기본 줄만 선다 — 「전체 기본」 글이 없다(이슈 #20179 판 2)."""
+    facts = {"unpicked": 30, "projects": [("p1", "가", ""), ("p2", "나", "bb"), ("p3", "다", "")]}
+    html = repos_page.default_html([judged("aa"), judged("bb")], facts, "tok")
+    title = re.search(r'<span class="rs-nm"><b>(.*?)</b></span>', html).group(1)
+    assert title == "안 정함 30" and "열린 이슈 30건" in html
+    order(info(html), "<b>안 정함 30</b>", "세션을 띄우기 전에 이슈에서 저장소를 고른다", "기본을 정한 프로젝트 1", "<b>나</b>", "이름-bb",
+          "기본 없는 프로젝트 2", ">가<", ">다<")
     assert 'data-key="unpicked"' in html and "set-default" not in html and "PC 명령" not in html
     assert re.findall(r'action="([^"]*)" data-repo-go><input type="hidden" name="token" value="tok"><input type="hidden" name="project" value="(\w+)">',
                       html) == [("/repos/project", "p2"), ("/repos/project", "p1"), ("/repos/project", "p3")]
-    assert html.count("이 프로젝트의 기본") == 1 and html.count("이름-aa · 전체 기본을 따름") == 2
+    assert html.count("이 프로젝트의 기본") == 1 and html.count("기본 없음") == 2
+    for gone in ("전체 기본", "따르는 프로젝트", "따름", "PC 의 설정 파일", "에서 뜬다"):
+        assert gone not in html, gone
     assert "기본을 정한 프로젝트" not in repos_page.default_html([judged("aa")], {**facts, "projects": [("p1", "가", "")]}, "tok")
     all_own = repos_page.default_html([judged("aa")], {**facts, "projects": [("p1", "가", "zz")]}, "tok")
-    assert "따르는 프로젝트" not in all_own and "zz</b> · 이 프로젝트의 기본" in all_own
+    assert "기본 없는 프로젝트" not in all_own and "zz</b> · 이 프로젝트의 기본" in all_own
 
 
-def test_안_고른_이슈의_기본이_못_뜨거나_없으면_그렇게_말한다():
-    facts = {"default": "aa", "unpicked": 3, "projects": []}
-    stuck = repos_page.default_html([judged("aa", state="off", word="꺼짐", can_launch=False)], facts, "tok")
-    assert "에서 뜬다" not in stuck and "꺼짐" in stuck and "3건이 여기 걸려 있다" in stuck
-    gone = repos_page.default_html([judged("bb")], facts, "tok")
-    assert "전체 기본 저장소 aa: 등록돼 있지 않다" in gone and "에서 뜬다" not in gone
-    none = repos_page.default_html([judged("bb")], {**facts, "default": "", "projects": [("p1", "가", "")]}, "tok")
-    assert "전체 기본 저장소가 없다" in none and "전체 기본을 따르는 프로젝트 1" in none
+def test_안_정한_이슈가_없으면_그렇게_말한다():
+    html = repos_page.default_html([judged("bb")], {"unpicked": 0, "projects": [("p1", "가", "")]}, "tok")
+    assert "<b>안 정함 0</b>" in html and "열린 이슈 없음" in html and "저장소를 안 정한 열린 이슈가 없다" in html
+    assert "기본 없는 프로젝트 1" in html and "전체 기본" not in html
 
 
 # ── 화면 ──────────────────────────────────────────────────────────────
@@ -276,18 +277,18 @@ def test_화면이_판정을_그린다(world):
     b = body(html)
     assert "2곳 · 세션 못 띄우는 곳 1" in b and "aa&lt;i&gt;" in b and "<i>" not in b
     assert re.findall(r'data-key="([\w-]+)"', b) == ["repo-aa", "repo-bb", "unpicked"]
-    assert "폴더가 없다" in b and "aa&lt;i&gt; 에서 뜬다" in b
+    assert "폴더가 없다" in b and "<b>안 정함 0</b>" in b and "전체 기본" not in b      # 이슈 판정은 전체 기본을 안 따른다(#20179 판 2)
     at = [html.index(js) for js in (ui.SWIPE_JS, ui.ROWPANEL_JS, ui.REPOS_JS)]      # 밀기 엔진 → 판 → 이 화면
     assert at == sorted(at)
 
 
 def test_걸음을_여는_단추의_자리(world):
-    """머리에 「더하기」, 판 맨 끝에 「끄기」, 폴더가 없는 저장소의 손볼 것 칸에 「폴더 고르기」. 사외에서 잠기는 것은 test_repos_steps 가 잰다."""
+    """머리에 「더하기」, 판 맨 끝에 「끄기」, 폴더가 없는 저장소의 손볼 것 칸에 「폴더 고르기」."""
     b = body(repos_page.render_page("tok"))
     order(b, "data-repo-add", 'data-key="repo-aa"', "등록 정보", "이 저장소 끄기", 'data-key="repo-bb"', "폴더가 없다", "폴더 고르기")
     assert b.count("폴더 고르기") == 1 and b.count('action="/repos/off"') == 2
     assert b.count("이 저장소에 새 이슈 맡기기") == 1                                  # 세션이 뜨는 `aa` 만
-    for text in ("다시 켜기", "세션에 맡기기", "할 일로 담기", "사외에서", "disabled"):
+    for text in ("다시 켜기", "세션에 맡기기", "할 일로 담기", "disabled"):
         assert text not in b, text
 
 
@@ -457,7 +458,7 @@ def test_판도_사외_접두를_단다(world):
 
 def test_메뉴_자리와_단축키와_아이콘(world):
     items = [p for p, _l, _i in ui.SUBNAV["/infra"]]
-    assert items.index("/repos") == items.index("/settings") - 1
+    assert items.index("/repos") < items.index("/settings")   # 사이에 플러그인 메뉴(Git 작업대, 이슈 #20182)가 낄 수 있다
     assert ui.GROUP["/repos"] == "/infra" and ui.HOTKEY_DEFAULTS["/repos"] == "6"
     assert 'class="chip on" href="/repos" aria-current="page"' in repos_page.render_page("tok")
     icons = {i for p, _l, i in ui.SUBNAV["/infra"] if p == "/repos"} | {i for i, _c in repos_page.STATE.values()} | {

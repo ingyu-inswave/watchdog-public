@@ -10,8 +10,9 @@
 
   var T = {hint: '끌어서 옮기거나, 칸을 고른 뒤 ‹ › 로 옮긴다', enter: '순서 바꾸기 — 칸을 끌거나 고른 뒤 ‹ › 로 옮긴다',
            fail: '순서를 저장하지 못했다 — 이 화면에서만 바뀌었다', done: '완료', reset: '기본 순서로', undo: '되돌리기'};
-  /* 손맛 값(7절) — 길게 누르기(ms)·움직이면 취소이자 끌기 시작(px, 넘으면)·들 때 진동(ms)·길게 누르기·끌기 뒤 click 막기(ms) */
-  var FEEL = {press: 500, slop: 8, buzz: 10, eat: 450};
+  /* 손맛 값(7절)은 공용 손맛 모듈 `esqFeel.K` 한 곳이다(이슈 #20186, web/feel.js — 모든 문서 머리에 동기로 실린다). 쓰는 것:
+     길게 누르기 `K.hold`(ms)·움직이면 취소이자 끌기 시작 `K.slop`(px, 넘으면)·들 때 진동 `K.buzz`·길게 누르기·끌기 뒤 click 막기 `K.eat` */
+  function K(){ return window.esqFeel.K; }
   var EDIT = 'edit';
 
   /* `order` 에서 `key` 를 `to` 자리로(끝을 넘으면 끝) — 새 배열. 없는 열쇠면 그대로 */
@@ -46,13 +47,18 @@
   function picked(name){ return '「' + name + '」 골랐다'; }
   function moved(name, n){ return '「' + name + '」 ' + n + '번째로 옮겼다'; }
 
-  window.WDTalkDrawer = {T: T, FEEL: FEEL, move: move, stepMove: stepMove, toSaved: toSaved, bind: bind};
+  window.WDTalkDrawer = {T: T, move: move, stepMove: stepMove, toSaved: toSaved, bind: bind};
 
   /* ── 화면에 붙이기 ──────────────────────────────────────────────────────────────────────────────────────────────────
      대화 면 뿌리(class talk, `root.scApi` 있음)에 한 번 묶는다(`root.tkDrawer`). 모드는 뿌리 class `tk-dedit` 이고 서랍은 열린 채,
      작성 줄 자리는 손잡이 줄(`.tk-dbar`)이 빌린다(`scApi.composeHold` — 오가기 줄과 같은 길). 서랍 click 은 잡기 단계에서 먼저 받아
      모드 동안·길게 누르기 뒤에는 칸 동작(파일 고르기·⋮ 메뉴·내 글 오가기·목록·시트·이슈 정보·서랍 닫기)까지 사건이 가지 않게 한다.
-     포인터는 `web/reorder.js`·`web/sheet.js` 꼴 — 칸을 들면 포인터를 잡고, 놓은 뒤 450ms 안의 click 은 먹는다. 상태는 메모리에만 */
+     포인터는 `web/reorder.js`·`web/sheet.js` 꼴 — 칸을 들면 포인터를 잡고, 놓은 뒤 450ms 안의 click 은 먹는다. 상태는 메모리에만.
+
+     움직임(이슈 #20186, 공용 손맛 모듈 `esqFeel`) — 판정은 이 파일의 포인터 코드 그대로다(길게 누른 그 손가락을 넘겨받는 길이
+     Motion `drag()` 에 없다 — 설계 2.1 표). 길게 누르는 동안 `esqFeel.hold(칸)` 진행(발동은 이 타이머), 차례가 바뀌면 자리를 옮긴
+     칸들이 옛 자리에서 새 자리로 스프링(FLIP — `esqFeel.glide`, 칸 하나는 x·y 를 함께 움직여 `follow` 가 아니다), 놓거나 취소하면
+     끌던 칸이 손가락 자리에서 제자리로 스프링, 손잡이 줄은 `enter`/`leave`. 움직임 줄이기면 모두 끝자리로 바로 간다. */
   function q1(el, s){ return el && typeof el.querySelector === 'function' ? el.querySelector(s) : null; }
   function qa(el, s){ return el && typeof el.querySelectorAll === 'function' ? Array.prototype.slice.call(el.querySelectorAll(s)) : []; }
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
@@ -67,14 +73,15 @@
   var STEP = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -4, ArrowDown: 4};
 
   function bind(root){
-    if (!root || root.tkDrawer || !root.scApi || !root.classList || !root.classList.contains('talk')) return;
+    if (!root || root.tkDrawer || !root.scApi || !root.classList || !root.classList.contains('talk') || !window.esqFeel) return;
     var api = root.scApi, drawer = q1(root, '.tk-drawer'), bar = q1(root, '.tk-dbar'), hint = q1(root, '.tk-dhint');
     if (!drawer || !bar) return;
     /* on 모드 · pick 고른 칸 · prev 「기본 순서로」 직전 보이는 차례와 저장값({vis, base}, 「되돌리기」 동안만) · base 마지막으로 보낸 저장값(보이지 않는 열쇠 보존) ·
-       press 누르는 중({t, x, y, pid, ev, timer, fired}) · drag 든 칸({el, key, dx, dy, pid, start}) · eatUntil 이때까지 click 을 먹는다 ·
-       kbAt 글쇠로 고른 때(뒤따르는 click 을 다시 고르지 않게) · flight 저장 요청이 도는 중 · queued 그 뒤 보낼 마지막 값 · failed 저장 실패 */
+       press 누르는 중({t, x, y, pid, ev, timer, fired, H — esqFeel.hold 손잡이}) · drag 든 칸({el, key, dx, dy, pid, start}) ·
+       eatUntil 이때까지 click 을 먹는다 · kbAt 글쇠로 고른 때(뒤따르는 click 을 다시 고르지 않게) · flight 저장 요청이 도는 중 ·
+       queued 그 뒤 보낼 마지막 값 · failed 저장 실패 · bye 나가는 중인 손잡이 줄의 표(`leave` 가 끝나기 전) */
     var S = {on: false, pick: '', prev: null, base: savedRaw(), press: null, drag: null, eatUntil: 0, kbAt: 0,
-             flight: false, queued: null, failed: false, said: ''};
+             flight: false, queued: null, failed: false, said: '', bye: null};
     root.tkDrawer = {enter: enter, exit: exit, state: S};
     bar.innerHTML = BAR;
     var doneB = q1(bar, '[data-e=done]'), resetB = q1(bar, '[data-e=reset]'), prevB = q1(bar, '[data-e=prev]'), nextB = q1(bar, '[data-e=next]');
@@ -135,6 +142,55 @@
       if (S.drag && S.drag.el.setPointerCapture && S.drag.pid != null) try { S.drag.el.setPointerCapture(S.drag.pid); } catch (x) { /* 손을 뗐다 */ }
     }
 
+    /* ── 칸 움직임 — 칸마다 지금 transform 으로 비킨 거리 {x, y} 와 도는 스프링(`esqFeel.glide` 약속, `.stop()`). 칸의 제자리(판정·FLIP 이
+       재는 자리)는 보이는 자리에서 이 거리를 뺀 것이다 */
+    var off = new Map();
+    function offOf(t){ return off.get(t) || {x: 0, y: 0}; }
+    function slot(t){ var r = t.getBoundingClientRect(), o = offOf(t); return {x: r.left - o.x, y: r.top - o.y, vx: r.left, vy: r.top}; }
+    function r1(v){ return Math.round(v * 10) / 10; }
+    function paint(t, x, y){ t.style.transform = x || y ? 'translate(' + r1(x) + 'px,' + r1(y) + 'px)' : ''; }
+    /* 그 자리에 바로 — 도는 스프링은 멈춘다(손가락이 칸을 다시 잡았다) */
+    function place(t, x, y){
+      var o = off.get(t);
+      if (o && o.g) o.g.stop();
+      t.classList.remove('tk-dback');
+      if (!x && !y) { off.delete(t); paint(t, 0, 0); return; }
+      off.set(t, {x: x, y: y, g: null});
+      paint(t, x, y);
+    }
+    /* 지금 비킨 거리에서 제자리(0)로 스프링 — 거리(px)를 굴려 x·y 를 같은 비로 줄인다(멈춤 문턱이 px 눈금이라 0~1 로 굴리지 않는다).
+       `back` 이면 도는 동안 위에 선다(놓은 칸). 끝나면 inline transform 을 걷는다 */
+    function home(t, back){
+      var o = off.get(t);
+      if (!o) return;
+      if (o.g) o.g.stop();
+      var x = o.x, y = o.y, d = Math.sqrt(x * x + y * y), me = {x: x, y: y, g: null};
+      off.set(t, me);
+      if (back) t.classList.add('tk-dback'); else t.classList.remove('tk-dback');
+      me.g = window.esqFeel.glide(d, 0, function(v){
+        if (off.get(t) !== me) return;
+        var k = d ? v / d : 0;
+        me.x = x * k; me.y = y * k;
+        paint(t, me.x, me.y);
+      });
+      me.g.then(function(ok){
+        if (!ok || off.get(t) !== me) return;
+        off.delete(t); paint(t, 0, 0); t.classList.remove('tk-dback');
+      });
+    }
+    /* 차례 바꾸기 + FLIP — `order` 로 다시 세우고, 제자리가 바뀐 칸은 보이던 자리에서 새 제자리로 스프링. 제자리가 그대로인 칸(도는
+       스프링 포함)은 건드리지 않는다. `skip` 은 손가락이 따라가는 칸 */
+    function shift(order, skip){
+      var els = shown().filter(function(t){ return t !== skip; }), was = els.map(slot);
+      apply(order);
+      els.forEach(function(t, i){
+        var b = was[i], n = slot(t);
+        if (n.x === b.x && n.y === b.y) return;
+        place(t, b.vx - n.x, b.vy - n.y);
+        home(t);
+      });
+    }
+
     /* 저장 — 앞 요청이 도는 중이면 마지막 값만 남겨 두었다가 끝난 뒤 한 번 보낸다. 결과는 마지막 요청의 것으로 판다 */
     function save(arr){
       S.base = arr;
@@ -158,7 +214,7 @@
     function commit(order, key, keepPrev){
       var vis = visible();
       if (order.join(',') === vis.join(',')) { sync(); return false; }
-      apply(order);
+      shift(order);
       if (!keepPrev) S.prev = null;
       if (key) say(moved(nameOf(tileOf(key)), order.indexOf(key) + 1));
       save(saving(order, S.base));
@@ -182,14 +238,22 @@
     }
     function enter(pick, how){
       if (S.on) return;
+      S.bye = null; bar.classList.remove('tk-dbye');                    /* 나가는 도중 다시 — 줄은 그대로 남는다 */
       S.on = true; S.pick = pick || ''; S.prev = null;
       root.classList.add('tk-dedit');
       if (api.composeHold) api.composeHold(true);
       bar.hidden = false;
+      window.esqFeel.enter(bar);
       inputs(true);
       sync();
       say(T.enter);
       if (how === 'tile') focus(shown()[0]);
+    }
+    /* 손잡이 줄을 숨기고 작성 줄을 돌려준다 — 나가는 움직임(`leave`)이 끝난 뒤, 움직임 줄이기면 바로 */
+    function shut(){
+      S.bye = null; bar.classList.remove('tk-dbye');
+      bar.hidden = true;
+      if (api.composeHold) api.composeHold(false);
     }
     function exit(how){
       if (!S.on) return;
@@ -197,11 +261,17 @@
       cancelPress();
       S.on = false; S.pick = ''; S.prev = null;
       root.classList.remove('tk-dedit');
-      if (api.composeHold) api.composeHold(false);
-      bar.hidden = true;
       inputs(false);
       sync();
       say('');
+      var EF = window.esqFeel;
+      if (EF.still()) shut();
+      else {
+        /* 나가는 동안 줄은 작성 줄 자리를 빌린 채 보인다(`tk-dbye` — 누름은 받지 않는다). 그새 다시 들어오면(`enter`) 표가 바뀌어 아무것도 안 한다 */
+        var me = S.bye = {};
+        bar.classList.add('tk-dbye');
+        EF.leave(bar).then(function(){ if (S.bye === me) shut(); });
+      }
       if (how === 'done' || how === 'esc') focus(editTile());
     }
     function toggle(t){
@@ -212,12 +282,15 @@
     }
 
     /* ── 길게 누르기·끌기 ── 모드 밖은 500ms 길게 눌러야 들고(8px 넘게 움직이면 취소), 모드 안은 8px 넘게 끌면 든다 */
-    function cancelPress(){ if (S.press) { clearTimeout(S.press.timer); S.press = null; } }
-    function buzz(){
-      try { if (typeof navigator !== 'undefined' && navigator && typeof navigator.vibrate === 'function') navigator.vibrate(FEEL.buzz); }
-      catch (x) { /* 진동 없는 기기 */ }
+    /* 누름 걷기 — 발동 전이면 진행을 그 자리에서 되감는다(`esqFeel.hold` cancel) */
+    function cancelPress(){
+      var p = S.press;
+      if (!p) return;
+      clearTimeout(p.timer); S.press = null;
+      if (p.H && !p.fired) p.H.cancel();
     }
     function lift(t, ev){
+      place(t, 0, 0);                                                   /* 제자리로 돌아가던 칸을 다시 잡았다 */
       var r = t.getBoundingClientRect(), k = t.getAttribute('data-d');
       S.drag = {el: t, key: k, dx: ev.clientX - r.left, dy: ev.clientY - r.top, pid: ev.pointerId, start: visible().join(',')};
       t.classList.add('tk-dlift');
@@ -225,31 +298,32 @@
       S.pick = k;
       sync();
     }
-    /* 손가락 아래 가장 가까운 칸 자리로 든 칸을 옮긴다(다른 칸은 바로 비킨다). 든 칸 자기 자리가 가장 가까우면 그대로 */
+    /* 손가락 아래 가장 가까운 칸 자리로 든 칸을 옮긴다(다른 칸은 스프링으로 비킨다). 든 칸 자기 자리가 가장 가까우면 그대로.
+       가까움은 칸의 제자리로 잰다 — 비키는 중인 칸의 보이는 자리가 아니다(전과 같은 판정) */
     function follow(ev){
       var d = S.drag, el = d.el, best = null, bd = Infinity;
-      el.style.transform = '';
+      place(el, 0, 0);
       shown().forEach(function(x){
-        var r = x.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        var r = x.getBoundingClientRect(), o = offOf(x), cx = r.left - o.x + r.width / 2, cy = r.top - o.y + r.height / 2;
         var dd = (cx - ev.clientX) * (cx - ev.clientX) + (cy - ev.clientY) * (cy - ev.clientY);
         if (dd < bd) { bd = dd; best = x; }
       });
       if (best && best !== el) {
         var vis = visible();
-        apply(move(vis, d.key, vis.indexOf(best.getAttribute('data-d'))));
+        shift(move(vis, d.key, vis.indexOf(best.getAttribute('data-d'))), el);
         S.prev = null;
         sync();
       }
       var lr = el.getBoundingClientRect();
-      el.style.transform = 'translate(' + Math.round(ev.clientX - d.dx - lr.left) + 'px,' + Math.round(ev.clientY - d.dy - lr.top) + 'px)';
+      place(el, Math.round(ev.clientX - d.dx - lr.left), Math.round(ev.clientY - d.dy - lr.top));
     }
-    /* 놓기 — 서랍 밖에서 놓아도 마지막으로 비킨 자리. 차례가 바뀌었으면 한 번 저장 */
+    /* 놓기 — 서랍 밖에서 놓아도 마지막으로 비킨 자리(손가락 자리에서 스프링으로 간다). 차례가 바뀌었으면 한 번 저장 */
     function drop(){
       var d = S.drag;
       if (!d) return;
       S.drag = null;
       d.el.classList.remove('tk-dlift');
-      d.el.style.transform = '';
+      home(d.el, true);
       S.pick = d.key;
       var vis = visible();
       if (vis.join(',') !== d.start) {
@@ -265,14 +339,17 @@
       var t = tileFrom(e.target);
       if (!t || isEdit(t) || t.hidden || (e.pointerType === 'mouse' && e.button !== 0)) return;
       cancelPress();
-      var p = S.press = {t: t, x: e.clientX, y: e.clientY, pid: e.pointerId, ev: e, timer: 0, fired: false};
-      if (!S.on) p.timer = setTimeout(function(){
+      var p = S.press = {t: t, x: e.clientX, y: e.clientY, pid: e.pointerId, ev: e, timer: 0, fired: false, H: null};
+      if (S.on) return;                                                 /* 모드 안 누름은 끌기·고르기 — 진행 없음 */
+      p.H = window.esqFeel.hold(t, K().hold);
+      p.timer = setTimeout(function(){
         if (S.press !== p) return;
         p.fired = true;
+        p.H.end();
         enter(t.getAttribute('data-d'), 'press');
         lift(t, p.ev);
-        buzz();
-      }, FEEL.press);
+        window.esqFeel.buzz(K().buzz);
+      }, K().hold);
     });
     if (typeof document !== 'undefined' && document.addEventListener) {
       document.addEventListener('pointermove', function(e){
@@ -284,7 +361,7 @@
         }
         var p = S.press;
         if (!p || (p.pid != null && e.pointerId != null && e.pointerId !== p.pid)) return;
-        if (Math.abs(e.clientX - p.x) <= FEEL.slop && Math.abs(e.clientY - p.y) <= FEEL.slop) return;
+        if (Math.abs(e.clientX - p.x) <= K().slop && Math.abs(e.clientY - p.y) <= K().slop) return;
         cancelPress();
         if (!S.on) return;                                              /* 모드 밖 — 길게 누르기 취소 */
         lift(p.t, p.ev);
@@ -294,10 +371,11 @@
         var p = S.press;
         if (p && p.pid != null && e.pointerId != null && e.pointerId !== p.pid && !S.drag) return;
         cancelPress();
-        if (S.drag) { drop(); S.eatUntil = now() + FEEL.eat; }
-        else if (p && p.fired) S.eatUntil = now() + FEEL.eat;
+        if (S.drag) { drop(); S.eatUntil = now() + K().eat; }
+        else if (p && p.fired) S.eatUntil = now() + K().eat;
       };
-      /* 취소는 놓기가 아니다(이슈 #149) — 브라우저·OS 가 손짓을 가져갔다. 든 칸을 들기 전 차례로 되돌리고 저장하지 않는다(모드는 남는다) */
+      /* 취소는 놓기가 아니다(이슈 #149) — 브라우저·OS 가 손짓을 가져갔다. 든 칸을 들기 전 차례로 되돌리고 저장하지 않는다(모드는 남는다).
+         돌아가는 움직임은 스프링 — 이웃은 FLIP, 끌던 칸은 손가락 자리에서 들기 전 제자리로 */
       var cancel = function(e){
         var p = S.press, d = S.drag;
         if (d && d.pid != null && e.pointerId != null && e.pointerId !== d.pid) return;
@@ -305,11 +383,14 @@
         if (d) {
           S.drag = null;
           d.el.classList.remove('tk-dlift');
-          d.el.style.transform = '';
-          apply(d.start.split(','));
+          var was = slot(d.el);
+          shift(d.start.split(','), d.el);
+          var n = slot(d.el);
+          place(d.el, was.vx - n.x, was.vy - n.y);
+          home(d.el, true);
           sync();
         }
-        if (d || (p && p.fired)) S.eatUntil = now() + FEEL.eat;
+        if (d || (p && p.fired)) S.eatUntil = now() + K().eat;
       };
       document.addEventListener('pointerup', up);
       document.addEventListener('pointercancel', cancel);
@@ -321,7 +402,7 @@
       }, true);
       /* Esc — 문서 잡기 단계에서 먹는다(서랍 닫기·셸 Esc 보다 먼저) */
       document.addEventListener('keydown', function(e){
-        if (!S.on || e.key !== 'Escape') return;
+        if (!S.on || e.key !== 'Escape' || e.defaultPrevented) return;   /* 겹친 층 Esc(이슈 #20292) — 앞 층이 받았으면 비킨다 */
         e.preventDefault(); e.stopPropagation();
         exit('esc');
       }, true);
@@ -329,6 +410,7 @@
     /* 칸 click — 잡기 단계. 길게 누르기·끌기 뒤 450ms 안이면 먹고(모드 밖이어도), 붙박이 칸이면 들어가고, 모드 동안은 고르기만 */
     drawer.addEventListener('click', function(e){
       var t = tileFrom(e.target);
+      if (S.bye && t && !isEdit(t)) shut();                             /* 나가는 줄은 칸 동작 전에 끝낸다(작성 줄을 빌리는 동작이 있다) */
       if (S.eatUntil && now() < S.eatUntil) { S.eatUntil = 0; e.preventDefault(); e.stopPropagation(); return; }
       if (!t) return;
       if (isEdit(t)) {
@@ -371,14 +453,14 @@
         back = back.concat(vis.filter(function(k){ return back.indexOf(k) < 0; }));
         S.base = S.prev.base;                                         /* 숨은 칸의 자리도 바로 전 저장값 그대로 */
         S.prev = null;
-        apply(back);
+        shift(back);
         save(saving(back, S.base));
       } else {
         /* 기본 차례 — 숨은 아는 칸은 저장값에서 빼 서버가 기본 자리에 그리게 한다(모르는 열쇠는 남긴다) */
         var d = dflt(vis), kn = known();
         S.prev = {vis: vis, base: S.base};
         S.base = S.base.filter(function(k){ return kn.indexOf(k) < 0; });
-        apply(d);
+        shift(d);
         save(saving(d, S.base));
       }
       sync();

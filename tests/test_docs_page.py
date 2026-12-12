@@ -291,3 +291,38 @@ def test_live_console_bundle(console_docs):
         assert c.get("/docs/console/b.md%00")[0] == 404
         st, loc, _b = c.get_raw("/docs/console")
         assert st == 302 and loc == "/docs"
+
+
+# ── 폰 뒤로 단추(이슈 #20200 판 1 작업 3) ───────────────────────────────
+
+def test_docs_html_bar_has_stage_and_back_button():
+    bar = docs_page._bar().decode("utf-8")
+    assert 'data-stage="2" data-parent="/docs"' in bar
+    first = re.search(r"<a\b[^>]*>", bar).group(0)
+    assert 'class="stg-back"' in first and 'href="/docs"' in first and "data-stage-back" in first
+    assert "<svg" in bar and "msr" not in bar            # 아이콘 폰트가 없는 창 — 인라인 SVG
+    assert 'aria-label="뒤로 — ' in first
+    # 지금 링크(허브·관제소)는 그대로, 뒤로 단추가 맨 앞이다
+    assert bar.index("stg-back") < bar.index("문서 허브") < bar.index("관제소")
+    assert "a.stg-back[data-stage-back]{display:none}" in bar
+
+
+def test_docs_html_bar_keeps_return_line_with_origin():
+    bar = docs_page._bar(("/merge", "머지 큐")).decode("utf-8")
+    assert "data-back" in bar and "머지 큐 화면으로" in bar
+    assert bar.index("stg-back") < bar.index("머지 큐 화면으로")
+
+
+def test_docs_html_runs_stageback(hub):
+    raw = b"<html><body><p>D</p></body></html>"
+    for ref in (None, "https://h/merge"):
+        out = docs_page.adapt_html(raw, docs_page.HTML_TYPE, referer=ref).decode("utf-8")
+        assert "wd.stage.names" in out and out.index("data-stage-back") < out.index("wd.stage.names")
+
+
+def test_docs_html_bar_under_relay_prefix(hub, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "base_path", lambda: "/watchdog/c/alice")
+    out = docs_page.adapt_html(b"<html><body>x</body></html>", docs_page.HTML_TYPE).decode("utf-8")
+    assert 'data-parent="/docs"' in out and 'class="stg-back" href="/watchdog/c/alice/docs"' in out
+    assert out.index('window.WD_BASE="/watchdog/c/alice"') < out.index("wd.stage.names")

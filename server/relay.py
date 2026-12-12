@@ -33,6 +33,10 @@
   404 한 장이다(쿠키도 안 준다). 보는 사람은 `/s/` 아래에만 가는 쿠키 `wd_link` 로 가른다 — 표의 `sess` 가 `link:<그 값>` 이다.
 - **확인 요청** `gate_options`(`OPTIONS` `/c/`, raw) — 표 주소에 온 CORS 확인 요청에 서버가 직접 204 로 답한다(콘솔에 안 간다).
 - **허용** `grant`·`revoke_grant` — 포털 단추가 부르는 쓰기. 한 사람 한 행(`relay_grant`).
+- **사내 주소 머리**(이슈 #20219 판 2) — `X-Watchdog-Relay-Lan`: `[server] lan_url` 이 있으면 101 응답에만 싣는다(공개
+  `/api/v1/health` 에는 없다). `X-Watchdog-Relay-Direct`: 콘솔이 연결 요청에 실은 직접 주소를 `relayproto.clean_base` 로 걸러 그
+  연결(`Link.direct`)에만 쥔다 — 메모리뿐이고 DB 에 쓰지 않는다(`direct_url`). `X-Watchdog-Relay-Origin`: 요청마다 그 요청이 들어온
+  출처(`conf.origin_for(Host)`)를 넘기는 머리 맨 끝에 붙인다 — 브라우저가 실은 같은 이름은 `request_headers` 가 지운다.
 
 `conntoken`·`webauth`·`people_srv` 가 맨 위에서 이 모듈을 싣는다. 그래서 이 모듈은 그것들을 `from server import conntoken`
 꼴로 싣고 **속성은 부를 때만 읽는다**(`from server.x import y` 는 고리를 되돌려 `ImportError`) — `tests/test_server_relay.py`
@@ -96,7 +100,7 @@ _enabled_cache = {"path": None, "at": 0.0, "value": False}
 
 
 def enabled(conn=None, *, fresh=False):
-    """서버의 사외 길 스위치(`relay.enabled`) — 2초 캐시. **어떤 예외든 False 로 닫는다**(DB 를 못 열어도 연결 처리기가
+    """「도메인으로 열기」 스위치(`relay.enabled`) — 2초 캐시. **어떤 예외든 False 로 닫는다**(DB 를 못 열어도 연결 처리기가
     던져 소켓이 끊기지 않고 꺼짐 응답이 나가게). `fresh` 면 캐시를 건너뛴다."""
     now = time.monotonic()
     path = tracker.DB_PATH
@@ -222,9 +226,10 @@ class Stream:
 class Link:
     """사람 하나의 산 연결."""
 
-    def __init__(self, user_id, token_id, label, chan, *, login, prefix, conn_id, key):
+    def __init__(self, user_id, token_id, label, chan, *, login, prefix, conn_id, key, direct=""):
         self.user_id, self.token_id, self.label = user_id, token_id, label
         self.chan, self.login, self.prefix, self.conn_id, self.key = chan, login, prefix, conn_id, key
+        self.direct = direct                # 콘솔이 알린 직접 주소(걸러진 값, 없거나 꼴이 틀리면 빈 값) — 메모리에만
         self.since = tracker._now()
         self.closed = False
         self.upgraded = False               # 101 을 다 썼다 — 그 전에는 이 소켓에 어떤 프레임도 쓰지 않는다(`mark_upgraded`)
@@ -493,9 +498,9 @@ class Hub:
         self._lock = threading.Lock()
         self._links = {}
 
-    def claim(self, user_id, token_id, label, chan, *, login, prefix, conn_id, key):
+    def claim(self, user_id, token_id, label, chan, *, login, prefix, conn_id, key, direct=""):
         """연결을 쥔다 — 같은 토큰의 옛 연결은 닫고 바꾸며, 다른 토큰이 살아 있으면 `Taken(이름표)`."""
-        link = Link(user_id, token_id, label, chan, login=login, prefix=prefix, conn_id=conn_id, key=key)
+        link = Link(user_id, token_id, label, chan, login=login, prefix=prefix, conn_id=conn_id, key=key, direct=direct)
         with self._lock:
             old = self._links.get(user_id)
             if old is not None and not old.closed and old.token_id != token_id:
@@ -516,6 +521,14 @@ class Hub:
         with self._lock:
             link = self._links.get(user_id)
         return link if link is not None and not link.closed else None
+
+    def direct_of(self, login):
+        """그 아이디(소문자)의 산 연결(101 을 다 쓴, 닫히지 않은)이 알린 직접 주소 — 연결이 없으면 None."""
+        with self._lock:
+            for link in self._links.values():
+                if link.login.lower() == login and link.upgraded and not link.closed:
+                    return link.direct
+        return None
 
     def info(self, user_id):
         link = self.get(user_id)
@@ -553,6 +566,11 @@ class Hub:
 
 
 HUB = Hub()
+
+
+def direct_url(login):
+    """그 아이디의 콘솔이 연결 때 알린 직접 주소 — 산 연결이 없으면 None, 안 알렸거나 꼴이 틀렸으면 `""`."""
+    return HUB.direct_of(login)
 
 
 def reset_for_tests():
@@ -773,13 +791,13 @@ def _admit(req):
         conn = None
     try:
         if not enabled(conn):
-            raise _Deny(403, "relay_off", "서버의 사외 길 스위치가 꺼져 있다")
+            raise _Deny(403, "relay_off", "팀 서버의 「도메인으로 열기」 스위치가 꺼져 있다")
         who = conntoken.lookup(conn, _bearer(req.headers))
         if who is None:
             raise _Deny(401, "unauthorized", "연결 토큰이 없거나 폐기됐다")
         conntoken.touch(conn, who["id"], req.headers.get(version_gate.HEADER) or "")
         if grant_of(conn, who["user_id"]) != who["id"]:
-            raise _Deny(403, "relay_not_allowed", "포털에서 이 PC 의 사외 길을 허용하지 않았다",
+            raise _Deny(403, "relay_not_allowed", "포털에서 이 PC 의 「도메인으로 열기」를 허용하지 않았다",
                         portal=conf.public_url() + "/token")
         hit = version_gate.check(req.headers, app.version_pair(), settings.get(conn, "team.version_lag"))
         if hit:
@@ -796,11 +814,13 @@ def _deny(handler, code, error, message, **extra):
     handler._send(app.error_response(code, error, message, **extra))
 
 
-def _write_101(handler, ws_key, conn_id, server_nonce, login, prefix):
+def _write_101(handler, ws_key, conn_id, server_nonce, login, prefix, lan=""):
+    """101 응답 — `lan`(서버의 사내 주소)이 있을 때만 `X-Watchdog-Relay-Lan` 줄을 싣는다."""
+    lan_line = f"{relayproto.H_LAN}: {lan}\r\n" if lan else ""
     head = (f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             f"Sec-WebSocket-Accept: {relayproto.ws_accept(ws_key)}\r\n"
             f"X-Watchdog-Relay-Conn: {conn_id}\r\nX-Watchdog-Relay-Nonce: {server_nonce}\r\n"
-            f"X-Watchdog-Relay-Login: {login}\r\nX-Watchdog-Relay-Prefix: {prefix}\r\n"
+            f"X-Watchdog-Relay-Login: {login}\r\nX-Watchdog-Relay-Prefix: {prefix}\r\n{lan_line}"
             f"{app.VERSION_HEADER}: {app.version()}\r\n\r\n")
     handler.wfile.write(head.encode("utf-8"))
 
@@ -828,13 +848,16 @@ def connect(handler, req):
         return _deny(handler, 503, "unavailable", "서버 안에서 뜻밖의 오류가 났다 — 잠시 뒤 다시")
     conn_id, server_nonce = relayproto.nonce_hex(8), relayproto.nonce_hex(16)
     prefix = conf.base_path() + "/c/" + who["login"].lower()
+    lan = conf.lan_url()                         # 꼴은 `app.start_problem` 이 띄우기 전에 쟀다
+    direct = relayproto.clean_base(req.headers.get(relayproto.H_DIRECT))   # 꼴이 틀리면 빈 값 — 연결은 그대로 받는다
     chan = relayproto.Channel(handler.connection, client=False)
     try:
         link = HUB.claim(who["user_id"], who["id"], who["label"], chan, login=who["login"], prefix=prefix,
                          conn_id=conn_id,
-                         key=relayproto.conn_key(who["token_hash"], conn_id, server_nonce, console_nonce))
+                         key=relayproto.conn_key(who["token_hash"], conn_id, server_nonce, console_nonce),
+                         direct=direct)
     except Taken as t:
-        return _deny(handler, 409, "relay_taken", f"다른 PC({t.label})가 사외 길을 열고 있다", label=t.label)
+        return _deny(handler, 409, "relay_taken", f"다른 PC({t.label})가 도메인 주소를 쓰고 있다", label=t.label)
     handler.close_connection = True              # 이 소켓은 이제 웹소켓이다 — 요청 반복 루프로 돌아가지 않는다
     # 101 을 쓰기 전에 닫혔으면(claim 과 훅의 경합, 같은 토큰의 새 연결) close 프레임이 아니라 HTTP 거절로 답한다 — 콘솔은
     # 101 을 받기 전에는 HTTP 응답 머리만 읽는다. `close` 는 101 전 연결에 프레임을 쓰지 않는다.
@@ -843,7 +866,7 @@ def connect(handler, req):
     if link.closed:
         return _refuse_before_101(handler, req)
     try:
-        _write_101(handler, ws_key, conn_id, server_nonce, who["login"], prefix)
+        _write_101(handler, ws_key, conn_id, server_nonce, who["login"], prefix, lan)   # 자리 인자 — 시험이 `*a` 로 감싼다
     except OSError:
         link.close("handshake_failed", graceful=False)
         return None
@@ -879,7 +902,7 @@ ICON_TYPES = {
     "console-icon-team-512.png": "image/png",
 }
 ICON_NAMES = tuple(ICON_TYPES)
-NO_LINK_MESSAGE = "콘솔이 사외 길을 열고 있지 않다 — 그 PC 의 관제소에서 사외 길을 켜고 연결됐는지 확인한다"
+NO_LINK_MESSAGE = "이 콘솔은 지금 팀 서버에 이어져 있지 않다 — 그 PC 의 관제소 설정에서 「도메인으로 열기」가 켜져 이어졌는지 확인한다"
 GUEST_NO_LINK = "보여 주는 사람의 PC 가 이어져 있지 않다 — 잠시 뒤 다시 연다"      # 손님에게는 주인 PC 의 설정을 말하지 않는다
 GUEST_ENDS = ("share_off", "expired", "person_off", "logout")   # 서버가 손님 스트림을 끊은 까닭 — 답은 모두 같은 404
 BODY_STALL_SEC = 30          # 요청 본문을 보내다 콘솔이 창을 안 열어 주는 한도
@@ -1212,7 +1235,9 @@ def _pass(handler, out, login, user_id, method, target, log_seg, extra=(), *, wh
         return handler._send(_no_link(guest))
     # 콘솔이 거절로 셀 요청은 여기서 끝낸다 — 넘기면 세 번 만에 콘솔이 연결을 닫아 손님 하나가 주인의 화면을 모두 끊는다. 실제로 넘길
     # 값(거른 머리, 서명할 길이 글)을 콘솔과 같은 함수로 잰다
-    headers = relayproto.request_headers(list(handler.headers.items()), guest=guest) + [[k, v] for k, v in extra]
+    # 출처 머리는 늘 맨 끝 한 줄 — 서명·`req_clean` 앞에 붙여 콘솔과 같은 값으로 잰다
+    headers = (relayproto.request_headers(list(handler.headers.items()), guest=guest) + [[k, v] for k, v in extra]
+               + [[relayproto.H_ORIGIN, conf.origin_for(handler.headers.get("Host"))]])
     if not relayproto.req_clean(method, target, headers):
         _deny_log(login, method, log_seg, 400, "bad_req")
         return handler._send(_text(400, "요청 경로나 머리의 꼴이 틀리다"))

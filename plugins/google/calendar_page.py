@@ -326,7 +326,7 @@ _CSS = """<style>
 .calwrap{overflow:visible}
 .calhead,.calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
 .calhead{margin-bottom:3px}
-.calhead b{font-size:.7rem;font-weight:600;color:var(--muted);text-align:center}
+.calhead b{font-size:calc(11.2px * var(--uz, 1));font-weight:600;color:var(--muted);text-align:center}
 .calhead b.sat{color:var(--accent)}
 .calhead b.sun{color:var(--danger)}
 .cell{background:var(--surface);border:1px solid var(--border);border-radius:6px;
@@ -341,7 +341,7 @@ _CSS = """<style>
   box-shadow:inset 0 0 0 2px var(--accent)}
 /* 날짜 숫자가 `<a>`(일 뷰 진입로)가 되면서 밑줄이 붙었다 — 이 저장소엔
    전역 anchor 리셋이 없다(모든 anchor 스타일은 클래스별 opt-in). */
-.cell .dnum{display:block;font-size:.68rem;color:var(--muted);text-align:right;
+.cell .dnum{display:block;font-size:calc(10.88px * var(--uz, 1));color:var(--muted);text-align:right;
   line-height:1.4;text-decoration:none}
 .cell.today .dnum{color:var(--accent);font-weight:700}
 .cell.sun .dnum{color:var(--danger)}
@@ -351,7 +351,7 @@ _CSS = """<style>
 /* 달 밖 칸의 흐림은 날짜 숫자 하나가 진다(#760 G3-21) — 주말 색도 누른다
    (0,4,0). 오늘 표시는 달 밖이어도 그대로 둔다. */
 .cell.out:not(.today) .dnum{color:var(--muted)}
-.ev{display:block;font-size:.66rem;line-height:1.45;margin-top:2px;
+.ev{display:block;font-size:calc(10.56px * var(--uz, 1));line-height:1.45;margin-top:2px;
   padding:1px 4px;border-radius:4px;white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis;text-decoration:none;color:var(--text);
   background:var(--surface-2);border-left:3px solid var(--muted);
@@ -387,7 +387,7 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
   box-shadow:0 3px 10px rgba(0,0,0,.3);background:var(--surface)}
 /* 목표 날짜 칩 — 뷰포트에 띄운다(간트와 같은 부품). */
 .dragtip{position:fixed;transform:translateX(-50%);pointer-events:none;
-  background:var(--accent);color:var(--accent-ink);font-size:.68rem;
+  background:var(--accent);color:var(--accent-ink);font-size:calc(10.88px * var(--uz, 1));
   padding:2px 7px;border-radius:4px;white-space:nowrap;z-index:99;
   box-shadow:0 2px 6px rgba(0,0,0,.25)}
 .ev .g{font-style:normal}
@@ -407,13 +407,13 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
   .calgrid.month .ev .t{display:none}   /* 트레이는 `.calgrid` 밖이라 안 접힌다 */
   /* 남은 폭이 38px 뿐이라(47px 칸 − 여백·왼쪽 띠) 자간·여백을 조인다 —
      조이기 전엔 마일스톤 라벨이 통째로 '◆ …' 였다. */
-  .calgrid.month .ev{font-size:.6rem;padding:1px 2px;letter-spacing:-.03em}
+  .calgrid.month .ev{font-size:calc(9.6px * var(--uz, 1));padding:1px 2px;letter-spacing:-.03em}
   .calgrid.month .ev .n{margin-left:2px}
   /* 칩도 블록과 같은 자를 쓴다 — **눈으로 한 줄처럼 보이게 하는 규칙이지
      높이를 지키는 규칙이 아니다**(독립 리뷰 Minor, 실측): 이 규칙만 빼면 칩이
      15.9 → 17.3px 로 커져도 칸은 84px 그대로다(여유 3.9px 안이다). 칸이 실제로
      자라기 시작하는 지점은 1.2rem(117.7px) 쯤이다. */
-  .calgrid.month .evmore{font-size:.6rem;padding:1px 2px;letter-spacing:-.03em}
+  .calgrid.month .evmore{font-size:calc(9.6px * var(--uz, 1));padding:1px 2px;letter-spacing:-.03em}
 }
 /* 칸 안 줄 상한(이슈 #288) — 월 칸은 CELL_SHOW 줄까지만 **보인다**. 넘친
    블록은 트레이(#240 D)와 **같은 부품**으로 미리 그린 채 `.more` 로 숨기고,
@@ -444,7 +444,7 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
    만 잡으므로 여기 얹으면 칸이 도로 자란다. 블록과 같은 높이·여백만 빌린다. */
 .evmore{display:block;width:100%;margin-top:2px;padding:1px 4px;border:0;
   border-radius:4px;background:var(--surface-2);color:var(--muted);
-  font-family:inherit;font-size:.66rem;line-height:1.45;text-align:left;
+  font-family:inherit;font-size:calc(10.56px * var(--uz, 1));line-height:1.45;text-align:left;
   cursor:pointer}
 .evmore:hover{color:var(--text)}
 .calgrid.week .cell{min-height:calc(var(--cz,1)*260px)}
@@ -485,7 +485,7 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
    이 카드가 있는 이유가 화면 높이라 큰 버튼은 접이가 번 것을 도로 먹는다. */
 .caltray .trayfoot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;
   margin-top:5px}
-.caltray [data-tray-more]{font:inherit;font-size:12px;padding:2px 9px;
+.caltray [data-tray-more]{font:inherit;font-size:calc(12px * var(--uz, 1));padding:2px 9px;
   border:1px solid var(--border);border-radius:6px;background:var(--surface-2);
   color:var(--text);cursor:pointer;line-height:1.3}
 .caltray>summary .pill{margin-left:6px}
@@ -503,23 +503,23 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
 .calnav .grp{display:inline-flex;gap:4px;align-items:center}
 /* 범위 제목은 줄지 않는다(`flex:1 0 auto`) — 폰 390 에서 앞·오늘·뒤와 제목이 한 줄을 채우면 칸 크기가 다음 줄로 감긴다.
    줄게 두면(옛 `min-width:0`) 「2026.12.04 (금)」이 「2026.1」로 잘렸다(판 3 사본 실측). */
-.calnav .crange{flex:1 0 auto;font-size:16px;font-weight:600;white-space:nowrap}
+.calnav .crange{flex:1 0 auto;font-size:calc(16px * var(--uz, 1));font-weight:600;white-space:nowrap}
 .calnav .ob{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;min-width:32px;
   padding:0 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);
-  color:var(--text);font-size:14px;font-weight:600;line-height:1;text-decoration:none;cursor:pointer}
+  color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1;text-decoration:none;cursor:pointer}
 .calnav .ob.ib{width:32px;padding:0}
-.calnav .ob .msr{font-size:20px;line-height:1}
+.calnav .ob .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
 .calnav .ob.dead{color:var(--muted);border-color:var(--border)}
 @media (hover:hover){.calnav .ob:hover,.calnav .fc:hover{background:var(--surface-2)}}
 .calnav .ztools{display:inline-flex;gap:4px;align-items:center}
-.calnav .zlab{margin-right:4px;font-size:12px;color:var(--muted);white-space:nowrap}
+.calnav .zlab{margin-right:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
 .calnav .fchips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
 .calnav .fc{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 12px;
   border:1px solid var(--control-border);border-radius:999px;background:var(--surface);color:var(--text);
-  font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}
+  font-size:calc(13px * var(--uz, 1));font-weight:600;text-decoration:none;white-space:nowrap}
 .calnav .fc.on{background:var(--sel-bg);border-color:var(--accent)}
-.calnav .fc .msr{font-size:16px;line-height:1}
-.calnav .ctail{font-size:12px;color:var(--muted)}
+.calnav .fc .msr{font-size:calc(16px * var(--uz, 1));line-height:1}
+.calnav .ctail{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 @media (pointer:coarse){
   .calnav .ob,.calnav .fc{min-height:44px;min-width:44px}
   .calnav .ob.ib{width:44px}
@@ -530,7 +530,7 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
 .evwrap .ev{flex:1 1 0;min-width:0;margin-top:0}
 .evtog{display:flex}
 .evtog .tg{border:0;border-radius:4px;background:var(--surface-2);
-  color:var(--muted);font-size:.6rem;padding:0 3px;cursor:pointer;
+  color:var(--muted);font-size:calc(9.6px * var(--uz, 1));padding:0 3px;cursor:pointer;
   font-family:inherit;line-height:1}
 .evtog .tg:hover{color:var(--ok)}
 /* 폰 월 칸은 47px(실측) — 토글까지 서면 번호가 설 자리가 없다. 완료 전이는
@@ -548,22 +548,25 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
    '미지정 0건' 은 드문 상태가 아니라 목표 상태라 이 문장을 지우지 마라. */
 @media (max-width:560px),(pointer:coarse){.evwrap .evtog{display:none}}
 /* 범례(판단 11) — MSR 아이콘 다섯과 손짓 안내. 폰 「일」 보기(행 목록)에선 끌기 안내 대신 판 안내를 보인다. */
-.calkey{margin:8px 0 0;font-size:12px;color:var(--muted)}
+.calkey{margin:8px 0 0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .calkey span{display:inline-flex;align-items:center;gap:2px;margin-right:12px;white-space:nowrap}
-.calkey .msr{font-size:16px;line-height:1}
+.calkey .msr{font-size:calc(16px * var(--uz, 1));line-height:1}
 .calkey .khint-p{display:none}
-/* 칸 안 블록·트레이 칩의 종류 표지(아이콘) — 블록 글자(.66rem)에 맞춘다 */
+/* 손짓 안내는 긴 글이라 큰 글자·좁은 창에서 한 줄로 두면 쪽이 가로로 밀린다(#20317 확인 3회차, 171%·390 마우스 창 120px) —
+   들어가면 한 줄 그대로, 안 들어갈 때만 접는다 */
+.calkey .khint,.calkey .khint-p{white-space:normal;flex-wrap:wrap;max-width:100%}
+/* 칸 안 블록·트레이 칩의 종류 표지(아이콘) — 블록 글자(10.56px × 크기)에 맞춘다 */
 .ev .g .msr{font-size:1.15em;line-height:1;vertical-align:-.2em}
 .evtog .tg .msr{font-size:1.3em;line-height:1}
 /* 폰 「일」 보기(판단 12) — 그날 항목을 두 줄 행(행 → 판 공용 부품 `.rp-2`)으로 보이고, 날짜 옮기기는 판(폰 시트)에서 날짜를
    고른다(끌기 아님). 행 목록은 늘 그려 두고 폰 판정(`web/sheet.js`·rowpanel 과 같은 질의)일 때만 보인다 — 그때 시간 격자와
    트레이 카드는 숨는다. 데스크톱·좁은 마우스 창은 종전 격자 그대로다. 칸 크기 무리는 행 목록에 뜻이 없어 숨는다. */
 .calrows{display:none}
-.calrows .calrows-h{margin:16px 0 4px;font-size:14px;font-weight:600}
+.calrows .calrows-h{margin:16px 0 4px;font-size:calc(14px * var(--uz, 1));font-weight:600}
 .calrows .calrows-h:first-child{margin-top:0}
 .calrows .meta{margin:8px 0 0}
 .caldate{display:flex;flex-direction:column;gap:8px;margin:0}
-.caldate label{display:flex;align-items:center;gap:8px;font-size:14px;margin:0}
+.caldate label{display:flex;align-items:center;gap:8px;font-size:calc(14px * var(--uz, 1));margin:0}
 .caldate input[type=date]{flex:1;min-width:0;min-height:40px;margin:0}
 @media (max-width:1179px) and (pointer:coarse){
   .calday .calrows{display:block}
@@ -596,7 +599,7 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
 .calshell{display:grid;grid-template-columns:minmax(0,1fr);gap:.6rem}
 .calmini{display:none}
 .minihead,.minigrid{display:grid;grid-template-columns:repeat(7,1fr);
-  text-align:center;font-size:.7rem}
+  text-align:center;font-size:calc(11.2px * var(--uz, 1))}
 .minigrid a{padding:.15rem 0;color:var(--text);text-decoration:none;
   border-radius:.2rem}
 .minigrid a.out{color:var(--muted)}
@@ -1129,7 +1132,7 @@ def _head_card(view, off, start, end, anchor, n, sources):
             + "".join(f'<span>{ui.icon(KINDS[k]["ic"])}{KINDS[k]["word"]}</span>'
                       for k in ("ms", "promised", "roll", "due", "done"))
             + '<span class="khint">블록을 다른 날 칸으로 끌면 <b>그 날짜로</b> 저장 · 탭하면 열기</span>'
-            '<span class="khint-p">행을 누르면 판에서 날짜를 고른다</span></p></div>')
+            '<span class="khint-p">길게 누르면 판에서 날짜를 고른다</span></p></div>')   # 누름은 이슈로(이슈 #20169)
 
 
 # 빈 창 한 줄(#760 G3-12, 쓰는 자리는 `render_view`) — 설정 링크는 동기화가
@@ -1192,7 +1195,8 @@ def _tray_card(rows, total, back="/plan"):
 #     「<마감|약속> 날짜」 날짜 칸 + 「이 날짜로 옮기기」. 저장은 칸 끌기와 **같은 서버 길**(`POST /issues/<번호>/date`,
 #     `field`·`date`·`back` — 폼이라 302 로 이 보기에 돌아온다)이다. 새 쓰기 길을 내지 않는다. 이슈는 관제소 트래커의 것이라
 #     구글로 나가지 않는다.
-#   - 「이슈 열기」(·「프로젝트 열기」·「일정 열기」) 링크.
+#   - 「이슈 열기」(·「프로젝트 열기」·「일정 열기」) 링크. 폰에서 행을 누르면 이 링크로 바로 가고, 시트는 길게 눌러 연다
+#     (이슈 #20169, `rowpanel.GO`). 마감 미지정 행만 누름도 시트다 — 꼬리가 「눌러서 판에서 마감 날짜를 고른다」다.
 #   - 구글 일정(시간 있는 것·종일)은 옮기는 줄이 없다 — 칸 끌기도 종일 일정은 못 끈다(`_ev_fixed`), 시간 있는 일정을 옮기면
 #     구글로 나가는 길(`calsync`)이라 폰 날짜 고르기를 거기 잇지 않는다. 일정 상세(`/calendar/event/<id>`)가 그 자리다.
 DAY_UNDATED_TAIL = "눌러서 판에서 마감 날짜를 고른다"
@@ -1207,8 +1211,10 @@ def _date_form(num, field, date, token, back):
             f'<button type="submit" class="mi">{ui.icon("event")}이 날짜로 옮기기</button></form>')
 
 
-def _open_line(href, word):
-    return f'<a class="mi" href="{ui.addr(ui.esc(href))}">{ui.icon("open_in_new")}{word}</a>' if href else ""
+def _open_line(href, word, *, go=True):
+    """판 줄 「…열기」. go 면 폰 「일」 행 누름의 도착지다(`rowpanel.GO`, 이슈 #20169) — 날짜 옮기기 폼은 길게 눌러 연 시트에서."""
+    mark = rowpanel.GO if go else ""
+    return f'<a class="mi" href="{ui.addr(ui.esc(href))}"{mark}>{ui.icon("open_in_new")}{word}</a>' if href else ""
 
 
 def _day_item_row(it, token, back):
@@ -1235,7 +1241,9 @@ def _day_event_row(e):
 
 
 def _day_tray_row(r, token, back):
-    lines = _date_form(r["id"], "due", "", token, back) + _open_line(cal_source.issue_href(r["id"], back), "이슈 열기")
+    # 마감 미지정 행은 누름도 판이다(이슈 #20169) — 행이 선 까닭이 마감 날짜 고르기라 꼬리가 그렇게 말한다(`DAY_UNDATED_TAIL`)
+    lines = (_date_form(r["id"], "due", "", token, back)
+             + _open_line(cal_source.issue_href(r["id"], back), "이슈 열기", go=False))
     return rowpanel.row(key=f'cal-undated-{r["id"]}', icon=KINDS["due"]["ic"],
                         title_html=ui.esc(f'#{r["id"]} {r["title"]}'), tail_html=ui.esc(DAY_UNDATED_TAIL),
                         acts_html=rowpanel.acts(lines, ""))
@@ -1514,7 +1522,7 @@ _ISSUE_POP = (
     'flex-direction:column;gap:6px;min-width:230px">'
     '<small class="meta" id="ci-when"></small>'
     '<input id="ci-title" placeholder="이슈 제목" autocomplete="off" '
-    'style="font-size:14px;padding:6px">'
+    'style="font-size:calc(14px * var(--uz, 1));padding:6px">'
     '<div style="display:flex;gap:6px;justify-content:flex-end">'
     '<button type="button" id="ci-cancel">취소</button>'
     '<button type="button" id="ci-save">이슈 등록</button></div></div>')
@@ -1524,11 +1532,24 @@ _ISSUE_JS = ui.BasedJS("""
   var cal=document.querySelector('.cal');
   var pop=document.getElementById('ci-pop');
   if(!cal||!pop)return;
-  var pend=null;
+  var pend=null,opener=null,cellEl=null;
   function hm(m){return ('0'+Math.floor(m/60)).slice(-2)+':'+('0'+m%60).slice(-2);}
   function iso(day,m){return day+'T'+hm(m)+':00+09:00';}
   function hide(){pop.style.display='none';pend=null;}
-  function show(x,y,day,s,e){
+  /* 닫은 뒤 포커스(이슈 #20316, docs/dev-standards.md 1절) — 창 안에 있었으면 연 자리로. 창은 빈 칸을 포인터로 눌러 열려
+     연 자리가 대개 body 라, 대신 그 창을 연 날짜 칸으로 간다(show 가 tabindex=-1 을 단다). 둘 다 못 가면 숨은 칸에 남기지
+     않게 푼다 — 소비한 Esc 는 keys.js 가 건너뛰어 입력칸 blur 를 해 주지 않는다 */
+  function close(){
+    hide();
+    if(window._kb0)window._kb0.giveBack(pop,opener,cellEl);
+    var a=document.activeElement;
+    if(a&&pop.contains(a)&&a.blur)a.blur();
+  }
+  function show(x,y,day,s,e,cell){
+    var a=document.activeElement;
+    if(!pop.contains(a))opener=a;
+    cellEl=cell||null;
+    if(cellEl&&!cellEl.hasAttribute('tabindex'))cellEl.setAttribute('tabindex','-1');
     pend={day:day,s:s,e:e};
     document.getElementById('ci-when').textContent=
       day+(s!=null?' '+hm(s)+'~'+hm(e):' 마감으로 등록');
@@ -1568,9 +1589,9 @@ _ISSUE_JS = ui.BasedJS("""
       var o=+cell.dataset.open,c=+cell.dataset.close;
       var f=Math.min(1,Math.max(0,(e.clientY-r.top)/Math.max(1,r.height)));
       var m=Math.max(0,Math.min(1380,Math.round((o+f*(c-o))/30)*30));
-      show(e.clientX,e.clientY,day.dataset.day,m,Math.min(1440,m+60));
+      show(e.clientX,e.clientY,day.dataset.day,m,Math.min(1440,m+60),day);
     }else if(mcell){
-      show(e.clientX,e.clientY,mcell.dataset.cell,null,null);
+      show(e.clientX,e.clientY,mcell.dataset.cell,null,null,mcell);
     }
   });
   function save(){
@@ -1599,7 +1620,7 @@ _ISSUE_JS = ui.BasedJS("""
       .catch(function(){pend._busy=false;alert('저장 실패 — 네트워크');});
   }
   document.getElementById('ci-save').addEventListener('click',save);
-  document.getElementById('ci-cancel').addEventListener('click',hide);
+  document.getElementById('ci-cancel').addEventListener('click',close);
   document.getElementById('ci-title').addEventListener('keydown',
     function(e){
       /* isComposing — 한국어 IME 조합 종료 Enter 가 등록을 쏘면 중복 이슈가
@@ -1608,14 +1629,11 @@ _ISSUE_JS = ui.BasedJS("""
     });
   /* 떠 있을 때만 Esc 를 받아 소비한다(#953, #780 3j 「가장 위에 뜬 것 하나만 닫는다」) — 소비하지 않으면
      셸의 fab.js 가 같은 Esc 로 밑의 빠른 액션·서랍까지 닫는다. 이 처리기가 셸 번들보다 먼저 등록돼 먼저
-     돈다(본문 인라인 → `</body>` 앞 셸). 창 안 포커스는 숨겨진 칸에 남지 않게 푼다 — 소비한 Esc 는
-     keys.js 가 건너뛰어 입력칸 blur 를 해 주지 않는다. */
+     돈다(본문 인라인 → `</body>` 앞 셸). 닫은 뒤 포커스는 close 가 돌려준다. */
   document.addEventListener('keydown',function(e){
     if(e.key!=='Escape'||e.defaultPrevented||pop.style.display==='none')return;
     e.preventDefault();
-    var a=document.activeElement;
-    hide();
-    if(a&&pop.contains(a)&&a.blur)a.blur();
+    close();
   });
 })();
 """,

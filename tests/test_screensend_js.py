@@ -25,7 +25,7 @@ def _pure(expr):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — screensend.js 조각 검사를 건너뛴다")
-    p = subprocess.run([node, "-e", "var window={};" + ui.SCREENSEND_JS + "\nvar P=window.wdScreenSendPure;console.log(JSON.stringify(" + expr + "))"],
+    p = subprocess.run([node, "-e", "var window={};" + ui.FEEL_JS + "\n" + ui.SCREENSEND_JS + "\nvar P=window.wdScreenSendPure;console.log(JSON.stringify(" + expr + "))"],
                        capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout)
@@ -78,6 +78,8 @@ _ERRORS = [
      "#20112 를 만들었지만 세션을 못 띄웠다", ["세션 다시 띄우기", "send"], ["이슈 열기", "issue"], True),
     ("upload", {"dest": "new", "status": 200, "body": {"issue": 20112, "launched": False, "failed": [{"name": "a", "why": "b"}]}},
      "#20112 를 만들었지만 그림을 못 올렸다", ["그림 올리고 띄우기", "send"], ["이슈 열기", "issue"], True),
+    ("upload", {"dest": "new", "status": 200, "bare": True, "body": {"issue": 20112, "launched": False, "failed": [{"name": "a", "why": "b"}]}},
+     "#20112 를 만들었지만 그림을 못 올렸다", ["그림 올리기", "send"], ["이슈 열기", "issue"], True),        # 「안 정함」 새 이슈는 띄우지 않는다
     ("token", {"dest": _DEST, "status": 403, "body": {"error": "토큰 불일치"}}, "화면이 낡았다", ["새로고침", "reload"], None, False),
     ("other", {"dest": _DEST, "status": 409, "body": {"error": "닫힌 이슈다"}}, "보내지 못했다", ["다른 곳 고르기", "other"], _AGAIN, False),
     # 관제소가 쓰지 않은 답(끊긴 200, 중간 서버의 502)은 갔는지 모르는 것이다. 관제소가 쓴 502 는 까닭을 말한다
@@ -168,6 +170,12 @@ def _dests(**kw):
             "here": None, "default": "field:2393", "repo": "console", "new_team": False, "launch": "opus · high", **kw}
 
 
+def _sec(**kw):
+    """열린 조수가 있는 목록 — 조수 줄(`sec`)이 첫 줄이고 기본값이다(이슈 #20111 결정 56)."""
+    row = {"iid": 7, "name": "조수", "repo": "console", "sid": "sid-s", "last": "", "quote": "", "team": False, "sec": True}
+    return _dests(**{"fields": [row, *_dests()["fields"]], "default": "field:7", **kw})
+
+
 def _mate(**kw):
     """팀원 콘솔의 목록 — 관제소 담당자가 따로 있다."""
     return _dests(**{"default": "keeper", "keeper": "bob", **kw})
@@ -189,6 +197,19 @@ def test_labels_name_the_destination():
     assert (n["name"], n["tail"], n["send"]) == ("새 이슈", "console 저장소에 만들고 바로 띄운다", "새 이슈로 띄우기")
     assert (h["name"], h["tail"], h["send"], h["team"]) == ("#7 세션", "제목", "#7 세션에 보내기", True)
     assert gone is None
+    for kw in ({}, {"keeper": "bob"}):                 # 관제소 저장소를 모르면 「안 정함」 — 기본 저장소로 간다고 하지 않는다(#20179 판 2)
+        bare = _pure(f"P.labels({json.dumps(_dests(repo='', **kw))},'new')")
+        assert (bare["tail"], bare["send"]) == ("만들기만 한다 · 안 정함 — 띄우기 전에 저장소를 고른다", "새 이슈로 담기"), kw
+        assert "기본 저장소" not in bare["tail"] and "띄운다" not in bare["tail"].split(" · ")[0]
+
+
+def test_secretary_row_has_its_own_label():
+    """조수 줄은 서버가 준 이름 그대로(번호는 꼬리), 「조수에게 보내기」 — 기술지원 꼴(「이름 #번호」, 저장소 꼬리)이 아니다."""
+    d = json.dumps(_sec())
+    s, f = _pure(f"['field:7','field:2393'].map(function(k){{return P.labels({d},k)}})")
+    assert (s["kind"], s["name"], s["tail"], s["send"]) == ("sec", "조수", "#7 · 아직 보낸 글 없음", "조수에게 보내기")
+    assert (f["kind"], f["name"]) == ("field", "관제소2 #2393")
+    assert _pure(f"P.pickDest({d},null)") == "field:7"
 
 
 def test_keeper_is_a_destination_only_when_the_server_names_one():
@@ -247,7 +268,7 @@ async function fresh(opt = {}) {
     }
     if (p === '/screensend/dests') { s.gets.push(u.pathname + u.search); if (s.slow) await sleep(s.slow); return route.fulfill(s.dests ? J(s.dests) : J({ error: 'x' }, 500)).catch(() => {}); }
     if (p === '/inbox/mark' && s.mark) return route.fulfill(J(s.mark));
-    if (p === '/fresh' && s.change) { const c = s.change; s.change = null; return route.fulfill(J(c)); }      /* 서버 변경 하나(`GET /fresh`) */
+    if (p === '/fresh' && !u.searchParams.has('move') && s.change) { const c = s.change; s.change = null; return route.fulfill(J(c)); }      /* 서버 변경 하나(`GET /fresh`) — 재는 줄(`move=`)은 답을 안 읽는다 */
     if (p === '/fresh' || p === '/inbox/mark' || p.startsWith('/search') || p.endsWith('/talk/flow')) return route.fulfill({ status: 204, body: '' });
     const H1 = u.searchParams.get('wdslot') === '1' && A.slot ? A.slot[p] || A.slot['*'] : H;      /* 한 창 여러 칸의 칸 문서(`test_screensend_desk`) */
     if (q.isNavigationRequest()) {
@@ -293,6 +314,14 @@ S.field = async () => {
   const toast = await x.toast(); await sleep(400);
   return { first, pic, sending, toast, posts: s.posts, gets: s.gets, after: await x.st(), draft: await x.draft(), navs: s.navs, urls: await page.evaluate(() => __urls.size), errs: s.errs, hold: await page.evaluate(() => !!document.querySelector('[data-fresh-hold]')), x };
 };
+/* 열린 조수 — 소제목 없이 첫 줄, 조수 아이콘, 기술지원 소제목 밑에는 기술지원만 */
+S.sec = async () => {
+  const x = await fresh({}), { page, s } = x; s.dests = A.sec;
+  await x.open(); const first = await x.st();
+  await x.hit('.ss-cur'); const opts = await page.$$eval('.ss-opt .ss-nm,.ss-sub', (l) => l.map((e) => e.textContent));
+  const ic = await page.textContent('.ss-opt[data-k="field:7"] .msr'), cur = await page.textContent('.ss-cur .msr');
+  return { first, opts, ic, cur, x };
+};
 S.empty = async () => {
   const x = await fresh({}); await x.open(); await x.type('  \n ');
   await x.hit(x.main); const e = await x.err(); await x.type('이제 적었다');
@@ -305,6 +334,15 @@ for (const phone of [false, true]) S['new' + (phone ? '390' : '')] = async () =>
   await x.hit(x.main); const toast = await x.toast(); await sleep(400); const path = await page.evaluate(() => [location.pathname, history.state]);
   await x.hit('.ss-toast button'); await page.waitForURL('**/issues/20112/talk');
   return { opts, picked, plan, posts: s.posts, toast, path, x };
+};
+S.newbare = async () => {
+  const x = await fresh({}), { page, s } = x; s.dests = { ...A.dests, repo: '', default: null };
+  s.answer.new = J({ ok: true, issue: 20112, title: '첫 줄 제목', uploaded: ['a'], failed: [], launched: false, talk: '' });
+  await x.open(); await x.type('첫 줄 제목'); await x.hit('.ss-cur'); await x.hit('.ss-opt[data-k=new]');
+  const picked = await x.st(), plan = await page.$$eval('.ss-plan dd', (l) => l.map((e) => e.textContent));
+  await x.hit(x.main); const toast = await x.toast(); await sleep(400);
+  await x.hit('.ss-toast button'); await page.waitForURL('**/issues/20112');
+  return { picked, plan, posts: s.posts, toast, x };
 };
 S.relay = async () => {
   const x = await fresh({}), { s, page } = x; s.answer.sessionchat = J({ error: 'x', mid: 'm-7', state: 'failed', sid: 'sid-new' }, 502);
@@ -412,16 +450,18 @@ S.upload = async () => {
   return { e, e2, e3, toast, posts: s.posts.map((p) => p.path), file: s.posts[1].f.file, once: s.posts[1].f.once, x };
 };
 S.timeout = async () => {
-  const x = await fresh({}), { page, s } = x; await page.clock.install();
+  /* 보낼 곳 목록(`/screensend/dests`)은 가짜 시계 밖의 진짜 fetch 다 — 오기 전 주 단추는 「보내기」라, 읽기 전에 목록이 선 것(`.ss-cur` 에 도는
+     아이콘이 없다)을 진짜 시간으로 기다린다. 답을 늦춰(`slow`) 부하 때 늦게 오는 목록을 늘 잰다(이슈 #20293 게이트 빨강) */
+  const x = await fresh({}), { page, s } = x, listed = () => page.waitForSelector('.ss-cur:not(:has(.spin))'); await page.clock.install(); s.slow = 600;
   await page.evaluate(() => { window.__bake = wdBake; window.__n = 0; window.wdBake = () => { __n++; return new Promise((k) => { window.__late = k; }); }; });
   await x.press(); await x.press(); const spin = await page.evaluate(() => [document.querySelector('.topsend .msr').textContent, document.querySelector('.topsend').getAttribute('aria-busy'), wdScreenSend.busy(), __n]);
-  await page.clock.runFor(4900); const before = await x.st(); await page.clock.runFor(600); const at5 = await x.st();
+  await page.clock.runFor(4900); const before = await x.st(); await page.clock.runFor(600); await listed(); const at5 = await x.st();
   const back = await page.evaluate(() => [document.querySelector('.topsend .msr').textContent, document.querySelector('.topsend').hasAttribute('aria-busy')]);
   await page.evaluate(() => __late({ blob: new Blob(['x']), url: URL.createObjectURL(new Blob(['x'])), w: 1, h: 1, masked: 0 })); await page.clock.runFor(100);
     const late = [await x.st(), await page.evaluate(() => __urls.size)];
   /* 다시 찍기 — 쓰던 글과 고른 곳이 남는다 */
   await x.type('못 찍었다'); await x.hit('.ss-cur'); await x.hit('.ss-opt[data-k="field:2431"]');
-  await page.evaluate(() => { window.wdBake = __bake; }); await x.hit('.ss [data-a=again]'); await page.waitForSelector('.ss-shot img'); await page.clock.runFor(400); const again = await x.st();
+  await page.evaluate(() => { window.wdBake = __bake; }); await x.hit('.ss [data-a=again]'); await page.waitForSelector('.ss-shot img'); await page.clock.runFor(400); await listed(); const again = await x.st();
   await page.evaluate(() => { window.wdBake = () => Promise.reject(new Error('x')); }); await x.hit('.ss [data-a=close]'); await x.press(); await page.clock.runFor(400);
     const failed = await x.st(); await x.hit(x.main); await x.toast();
   return { spin, before, at5, back, late, again, failed, posts: s.posts, x };
@@ -458,10 +498,18 @@ S.escape = async () => {
 };
 S.drag = async () => {
   const x = await fresh({ phone: true }), { page } = x, o = {};
+  /* 놓은 뒤 스프링이 끝자리에 닿을 때까지 — 닿으면 `dragging` 을 걷는다(닫힘은 그 앞에 숨긴다). 고정 시간을 재면 부하 때 도는 중을 읽는다 */
+  const settled = () => page.waitForFunction(() => !document.querySelector('.ss-box').classList.contains('dragging'), null, { timeout: 10000 });
   const pull = async (d, ms, n = 8) => { await x.open(); const g = await page.locator('.ss-grip').boundingBox(), X = 195, Y = g.y + 10; await page.mouse.move(X, Y); await page.mouse.down();
-    for (let i = 1; i <= n; i++) { await page.mouse.move(X, Y + d * i / n); await sleep(ms / n); } await page.mouse.up(); await sleep(400);
+    for (let i = 1; i <= n; i++) { await page.mouse.move(X, Y + d * i / n); await sleep(ms / n); } await page.mouse.up(); await settled();
     const r = await page.evaluate(() => [wdScreenSend.isOpen(), document.querySelector('.ss-box').style.transform]); if (r[0]) { await x.hit('.ss [data-a=close]'); await sleep(400); } return r; };
-  o.p40 = await pull(40, 80); o.slow80 = await pull(80, 1600); o.fling80 = await pull(80, 0, 2); o.p300 = await pull(300, 1600); return { ...o, x };
+  o.p40 = await pull(40, 80); o.slow80 = await pull(80, 1600); o.fling80 = await pull(80, 0, 2); o.p300 = await pull(300, 1600);
+  /* 놓은 뒤 — 닫힘은 스프링이 끝까지 내려온 뒤에 숨긴다(이슈 #20186): 놓은 직후는 아직 열린 채 inline 으로 내려가는 중이다 */
+  await x.open(); { const g = await page.locator('.ss-grip').boundingBox(), X = 195, Y = g.y + 10; await page.mouse.move(X, Y); await page.mouse.down();
+    for (let i = 1; i <= 8; i++) { await page.mouse.move(X, Y + 300 * i / 8); await sleep(200); } await page.mouse.up(); }
+  o.mid = await page.evaluate(() => new Promise((k) => requestAnimationFrame(() => k([wdScreenSend.isOpen(), /^translateY\(/.test(document.querySelector('.ss-box').style.transform)]))));
+  await settled(); o.end = await page.evaluate(() => [wdScreenSend.isOpen(), document.querySelector('.ss-box').style.transform]);
+  return { ...o, x };
 };
 S.team = async () => {
   const x = await fresh({}), { page, s } = x; await x.open(); const mine = (await x.st()).note; await x.hit('.ss-cur'); await x.hit('.ss-opt[data-k="field:2431"]'); const team = (await x.st()).note;
@@ -650,7 +698,7 @@ def write_payload(d, monkeypatch, page=None, scenes=_SCENES, slot=None):
         a = ui.shell_asset(u)
         if a:
             files[u] = [base64.b64encode(a[0]).decode(), a[1]]
-    (d / "p.json").write_text(json.dumps({"html": html, "files": files, "dir": ASSETS, "dests": _dests(), "mate": _mate(), "xss": XSS, "slot": slots}), encoding="utf-8")
+    (d / "p.json").write_text(json.dumps({"html": html, "files": files, "dir": ASSETS, "dests": _dests(), "mate": _mate(), "sec": _sec(), "xss": XSS, "slot": slots}), encoding="utf-8")
     js = d / "ss.mjs"
     js.write_text((HEAD_JS + scenes + TAIL_JS).replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
     return js
@@ -702,6 +750,14 @@ def test_send_to_field_posts_once_with_image_and_text(scene):
 
 
 @needs_browser
+def test_secretary_is_the_first_row_with_its_own_icon(scene):
+    r = scene("sec")
+    assert (r["first"]["cur"], r["first"]["main"]) == ("조수", "조수에게 보내기")
+    assert r["opts"] == ["조수", "기술지원", "관제소2 #2393", "설치지원 #2431", "따로 시작", "새 이슈"]
+    assert r["ic"] == "room_service" and r["cur"] == "room_service"
+
+
+@needs_browser
 def test_empty_text_sends_nothing(scene):
     r = scene("empty")
     assert r["posts"] == 0 and r["e"]["err"] == "요청이 비었다" and r["e"]["focus"] == "TEXTAREA" and r["e"]["open"]
@@ -720,6 +776,18 @@ def test_new_issue_posts_launch_and_repo_and_toast_has_number(scene, name, w, h)
     assert p["f"]["text"].startswith(f"첫 줄 제목\n둘째 줄\n\n화면: /issues?view=made (이슈) · {w}×{h}\n")
     assert p["f"]["files"]["head"] == "ffd8ff"
     assert r["toast"] == ["#20112 를 만들고 띄웠다", "첫 줄 제목", "대화 열기"] and r["path"] == ["/issues", None]
+
+
+@needs_browser
+def test_new_issue_without_own_repo_is_made_undecided_and_not_launched(scene):
+    """관제소 저장소를 모르면 새 이슈는 「안 정함」이다 — 사람 앞 띄우기는 발사 자리가 거절하므로(이슈 #20179 판 2) 창은 띄운다고 하지
+    않고 만들기만 한다. `launch`·`repo` 칸을 안 싣는다."""
+    r = scene("newbare")
+    assert r["picked"]["main"] == "새 이슈로 담기"
+    assert r["plan"] == ["첫 줄 제목", "안 정함 — 띄우기 전에 저장소를 고른다", "띄우지 않는다. 이슈에서 저장소를 고른 뒤 띄운다"]
+    (p,) = r["posts"]
+    assert p["path"] == "/issues/new" and (p["f"]["to"], "launch" in p["f"], "repo" in p["f"]) == ("new", False, False)
+    assert r["toast"] == ["#20112 를 만들었다", "저장소를 안 정했다. 이슈에서 저장소를 고른 뒤 띄운다.", "이슈 열기"]
 
 
 @needs_browser
@@ -780,7 +848,7 @@ def test_bake_timeout_opens_window_without_picture(scene):
     r = scene("timeout")
     assert r["spin"] == ["progress_activity", "true", True, 1] and not r["before"]["open"]        # 두 번 눌러도 한 번 찍는다
     assert r["at5"]["open"] and (r["at5"]["cap"], r["at5"]["main"], r["at5"]["pic"]) == ("화면을 찍지 못했다", "그림 없이 보내기", False)
-    assert r["back"] == ["photo_camera", False]
+    assert r["back"] == ["screenshot_monitor", False]
     late, urls = r["late"]
     assert not late["pic"] and urls == 0                              # 늦게 온 그림은 버리고 주소도 푼다
     assert (r["again"]["pic"], r["again"]["cap"], r["again"]["text"], r["again"]["cur"]) == (True, None, "못 찍었다", "설치지원 #2431")
@@ -840,11 +908,23 @@ def test_escape_order_and_focus_stays_inside(scene):
     assert all(r["seen"]) and r["state"] is None                      # 데스크톱은 기록 칸을 안 쌓는다
 
 
+def test_feel_values_and_drag_close_come_from_the_shared_module():
+    """손맛 값(찍기 시한·알림 10초·진동·둘째 누름 막이·닫기 문턱·튕김)은 공용 손맛 모듈 `esqFeel.K` 한 곳이다(이슈 #20186). 끌어 닫기는
+    창 머리를 누를 때 `esqFeel.drag` 를 묶고(손짓 끝에 푼다) 놓는 순간의 속도로 가른다 — 누른 때부터의 평균(`timeStamp` 차)이 아니다.
+    닫힘·제자리는 스프링(`follow(창,'y').to`)이고, 닫힘은 스프링이 끝까지 내려온 뒤에만 숨긴다."""
+    js = ui.SCREENSEND_JS
+    for s in ("K().shot", "K().undo", "K().again", "h * k.close", "v >= k.flingV && off >= k.flingMin", "esqFeel.buzz(",
+              "esqFeel.drag(", "axis: 'y'", "min: 0", "esqFeel.follow(box, 'y')"):
+        assert s in js, s
+    assert "FEEL" not in js and "vibrate" not in js and "e.timeStamp - m.t" not in js
+
+
 @needs_browser
 def test_drag_40_stays_300_closes(scene):
     r = scene("drag")
     assert r["p40"] == [True, ""] and r["slow80"] == [True, ""]
     assert r["fling80"][0] is False and r["p300"][0] is False
+    assert r["mid"] == [True, True] and r["end"] == [False, ""]
 
 
 @needs_browser
@@ -946,7 +1026,7 @@ def test_list_failure_asks_before_sending(scene):
     r = scene("listfail")
     assert (r["bad"]["cur"], r["bad"]["list"], r["bad"]["off"]) == ("기술지원 목록을 못 읽었다", True, True)
     assert (r["good"]["cur"], r["good"]["off"]) == ("관제소2 #2393", False)
-    assert r["neu"]["main"] == "새 이슈로 띄우기" and r["plan"] == ["목록 없이", "이 콘솔의 기본 저장소"]
+    assert r["neu"]["main"] == "새 이슈로 띄우기" and r["plan"] == ["목록 없이", "목록을 못 읽어 모른다 — 관제소가 정한다"]   # 서버가 등록 기본 태그로 정한다
     maybe = "팀 이슈가 되면 이 그림은 팀원 모두가 볼 수 있다"
     assert maybe not in r["bad"]["note"] and maybe in r["neu"]["note"] and maybe in r["head"]      # 목록을 못 읽어 팀 이슈가 될지 모른다
     assert maybe not in r["nopic"]["note"]

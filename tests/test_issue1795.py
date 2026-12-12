@@ -205,11 +205,11 @@ def _taught_examples():
     ask = r"\[결정 필요\] \[판 밖 등록\]"
     skill = _read("claude-plugin", "skills", "session-report", "SKILL.md")
     lines = {
-        "issues._SPAWN_RULE": _ask_examples(issues._SPAWN_RULE),
         "diff-report --next": _ask_examples(_diff_report_refusal()),
         "session-report SKILL.md": _ask_examples(skill),
     }
-    for where, src in (("issues._SPAWN_RULE", issues._SPAWN_RULE), ("diff-report --next", _diff_report_refusal()),
+    # 발사문 `_SPAWN_RULE` 은 전체 명령 꼴을 session-report ⑤ 로 미뤘다(이슈 #20344) — 보기 이름만 따로 잰다.
+    for where, src in (("diff-report --next", _diff_report_refusal()),
                        ("session-report SKILL.md", skill)):
         for ex in re.findall(rf"[\"']({ask}[^\"'\n]*)[\"']", src):      # 한 줄 꼴이 남아 있으면 그것도 잰다
             d = tracker.parse_decision(ex)
@@ -229,6 +229,7 @@ def test_taught_option_names_match_everywhere():
 def test_spawned_session_text_names_the_same_options():
     for name in NAMES:
         assert f"「{name}」" in issues._SPAWN_FORBID, name
+        assert f"「{name}」" in issues._SPAWN_RULE, name
 
 
 # ── ⑥ 등록 폼의 wait:merge 태그 ─────────────────────────────────────────
@@ -310,7 +311,10 @@ def test_spawned_session_text_forbids_launch_default():
     """판 밖 발사로 뜬 세션이 기본값을 「머지 뒤 바로 띄운다」로 두면 답 없이 흘러 판 밖 발사가 사람 없이 이어진다."""
     text = issues._SPAWN_FORBID
     assert "기본값을 「머지 뒤 바로 띄운다」로 두지 마라" in text
-    assert "--dep <이슈> --tags wait:merge" in text and "issue-launch <새 번호>" in text
+    # 보기마다 처리 명령은 session-report ⑤ 가 정본이다(이슈 #20344) — 발사문은 그 자리를 가리킨다.
+    skill = _read("claude-plugin", "skills", "session-report", "SKILL.md")
+    assert "--dep <이슈> --tags wait:merge" in skill and "issue-launch <새 번호>" in skill
+    assert "watchdog:session-report` ⑤" in issues._REGISTER_HANDLING
     assert issues._REGISTER_HANDLING in text and issues._REGISTER_HANDLING in issues._SPAWN_RULE
 
 
@@ -326,7 +330,7 @@ def _launch_row(conn, iid, skip=1, model="opus", effort="high"):
 def _resume_seen(conn, monkeypatch, pan):
     seen = {}
 
-    def fake(conn_, iid, opts, auto_next=False, why="", by=""):
+    def fake(conn_, iid, opts, auto_next=False, why="", by="", kind=""):
         seen[iid] = {k: (opts or {}).get(k) for k in ("skip_perms", "model", "effort")}
         return "launched (가짜)"
     monkeypatch.setattr(issues, "_auto_launch", fake)

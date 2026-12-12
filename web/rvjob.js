@@ -24,7 +24,9 @@
     }catch(x){}
   }
   function jump(st,next){
-    if((st==='done'||st==='stopped_clash')&&next)setTimeout(function(){location.replace(next);},hold);
+    /* 사람이 이미 다른 화면으로 떠나는 중이면 기다린다 — 여기서 옮기면 그 이동이 취소된다(이슈 #20132, `fresh.js`) */
+    function move(){var f=window.wdFresh;if(f&&f.leaving&&f.leaving())setTimeout(move,1000);else location.replace(next);}
+    if((st==='done'||st==='stopped_clash')&&next)setTimeout(move,hold);
   }
   function fail(){errs++;if(errs<=errMax)setTimeout(once,ms*Math.pow(2,errs));}
   function once(){

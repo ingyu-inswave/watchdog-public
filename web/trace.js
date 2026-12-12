@@ -10,7 +10,7 @@
 
    키 가드는 BLOB_JS `e` 의 선례다. 이 스크립트는 본문 인라인이라 전역 KEYS_JS(d·u 는 결정 행
    키)보다 먼저 듣는다 — defaultPrevented·isComposing·입력 칸·수정키·g 무장(body.hk-g, 그동안
-   g d·g r·g i·g u 는 전역 화면 이동)을 보고 물러난 뒤에만 stopImmediatePropagation 으로
+   g d·g i·g u 는 전역 화면 이동, g r 은 전역 보는 저장소 고르개)을 보고 물러난 뒤에만 stopImmediatePropagation 으로
    가져간다. 목록이 떠 있는 동안의 ↓↑·Enter·Esc 는 window 캡처로 먼저 받는다 — 문서 리스너
    (BLOB_JS 의 캐럿 걷기·ANNOT_JS 의 Enter·Esc)보다 앞선다. 받기(fetch)는 이 파일에만 산다
    (BLOB_JS 는 fetch 금지 — test_blob_js_contract). */
@@ -20,7 +20,7 @@
   if(!base||!code||!C)return;
   var OPS={d:'def',r:'ref',i:'impl',u:'super'},NAMES={def:'정의',ref:'사용처',impl:'구현',super:'상위'},
       CODES={KeyD:'d',KeyR:'r',KeyI:'i',KeyU:'u'},EDIT='input,textarea,select,[contenteditable]',
-      GO='wd.trace.go',pop=null,cur=-1,st=null,stTimer=0,seq=0;
+      GO='wd.trace.go',pop=null,cur=-1,st=null,stTimer=0,seq=0,opener=null;
   /* 낱말 글자 — BLOB_JS isW 와 같은 판정(영숫자 · _ · $ · U+00C0 이상)을 코드값으로 잰다. */
   function isW(t,i){var c=t.charCodeAt(i);return c>=192||c===36||c===95||(c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122);}
   /* 줄 글자 — 줄 번호(.ln)·blame 띠(.bl) 글자는 안 센다(BLOB_JS tn 과 같은 셈). */
@@ -64,6 +64,7 @@
      모자라면 넓은 쪽에 높이를 줄여 선다. */
   function show(root,w){
     shut();
+    opener=document.activeElement;     /* 닫은 뒤 포커스(이슈 #20292) — 목록 행을 눌러 포커스가 목록에 갔다 닫히면 이리로 */
     pop=document.createElement('div');pop.className='tracepop';pop.appendChild(root);
     document.body.appendChild(pop);
     var r=rectOf(w),de=document.documentElement,c=code.getBoundingClientRect(),
@@ -128,7 +129,13 @@
     if(!pop||e.isComposing)return;
     if(e.target&&e.target.closest&&e.target.closest(EDIT)){shut();return;}
     var k=e.key;
-    if(k==='Escape'){e.preventDefault();e.stopImmediatePropagation();shut();return;}
+    /* 겹친 층 Esc(이슈 #20292) — 앞 층이 받았으면 비킨다. 닫으면 연 자리(코드 칸)로 포커스를 돌린다 */
+    if(k==='Escape'){
+      if(window._kb0?_kb0.takeEsc(e):!e.defaultPrevented&&(e.preventDefault(),true)){
+        var was=pop;e.stopImmediatePropagation();shut();if(window._kb0)_kb0.giveBack(was,opener,code);
+      }
+      return;
+    }
     if(k!=='ArrowDown'&&k!=='ArrowUp'&&k!=='Enter')return;
     var rs=rows();if(!rs.length)return;
     e.preventDefault();e.stopImmediatePropagation();

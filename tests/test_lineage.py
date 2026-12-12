@@ -322,7 +322,8 @@ def test_launch_card_has_ctx_option_and_no_auto_next():
 
 def test_parse_ctx_falls_back_to_default():
     assert issues.parse_ctx("50") == 50
-    assert issues.parse_ctx("55") == issues.CTX_DEFAULT
+    assert issues.parse_ctx("55") == 55                     # 받는 값은 보기가 아니라 폭이다(이슈 #20252)
+    assert issues.parse_ctx("95") == issues.CTX_DEFAULT
     assert issues.parse_ctx("") == issues.CTX_DEFAULT
     assert issues.parse_ctx(None) == issues.CTX_DEFAULT
 

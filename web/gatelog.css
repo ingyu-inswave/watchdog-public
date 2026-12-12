@@ -3,7 +3,7 @@
    새 색 값은 없다. 파생 값만 :root 안에서 셸 토큰끼리 섞는다(이름은 gl- 로 가둔다). */
 :root{
   --gl-mark-bg:color-mix(in srgb,var(--accent) 10%,var(--surface));
-  --gl-fs-s:13px;
+  --gl-fs-s:calc(13px * var(--uz, 1));
   --gl-row:40px;--gl-tap:32px;
   --gl-dur:300ms;--gl-ease:cubic-bezier(0.2,0,0,1);
   --gl-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;

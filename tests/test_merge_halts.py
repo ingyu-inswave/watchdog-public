@@ -83,6 +83,14 @@ def test_spans_are_per_repo(conn):
     assert (s["n"], s["minutes"]) == (1, 40)
 
 
+def test_red_of_a_repo_that_keeps_going_is_not_a_halt(conn):
+    """짧은 점검으로 머지하는 저장소의 빨강(이슈 #20121)은 게이트 빨강이고 로그도 RED 지만 줄을 세우지 않았다."""
+    a = _row(conn, "failed", "10:00", detail="게이트 종료코드 1 — 짧은 점검" + merge_worker.NO_HALT_TAIL, gate_ok=0)
+    assert merge_halts.today_halts(conn, NOW, _logs({a: RED}))["n"] == 0
+    _red(conn, "11:00")
+    assert merge_halts.today_halts(conn, NOW, _logs({a: RED}))["n"] == 1
+
+
 def test_timeout_counts_as_load_and_pubgate_once_per_row(conn):
     a = _red(conn, "11:00")
     b = _red(conn, "12:00")
@@ -143,7 +151,7 @@ def test_gate_timeout_without_lines_is_load(conn):
     _row(conn, "failed", "10:00", detail="게이트 타임아웃(1200초)", gate_ok=0, timeout=1)
     s = merge_halts.today_halts(conn, NOW, _logs({}))
     assert (s["n"], s["causes"], s["load"]) == (1, [], 1)
-    assert merge_halts.halt_line(s) == "오늘 정지 1번 · 합계 300분 · 부하 1"
+    assert merge_halts.halt_line(s) == "오늘 정지(지난 것) — edge 1번 · 300분(부하 1), 지금은 풀림"
 
 
 def test_gradle_failed_lines_name_the_test():
@@ -154,10 +162,12 @@ def test_gradle_failed_lines_name_the_test():
 
 
 def test_halt_line_text():
-    s = {"n": 11, "minutes": 184, "causes": [("test_base_path.py::t", 5), ("발행 검사", 2), ("x.py::y", 1)],
-         "load": 2}
-    assert merge_halts.halt_line(s) == "오늘 정지 11번 · 합계 184분 · 원인 test_base_path.py::t 5 · 발행 검사 2 · x.py::y 1 · 부하 2"
-    assert merge_halts.halt_line({"n": 0, "minutes": 0, "causes": [], "load": 0}) == ""
+    by = {"watchdog": {"n": 11, "minutes": 184,
+                       "causes": [("test_base_path.py::t", 5), ("발행 검사", 2), ("x.py::y", 1)], "load": 2}}
+    s = {"n": 11, "minutes": 184, "causes": by["watchdog"]["causes"], "load": 2, "by": by}
+    assert merge_halts.halt_line(s, labels={"watchdog": "관제소"}) == (
+        "오늘 정지(지난 것) — 관제소 11번 · 184분(원인 test_base_path.py::t 5 · 발행 검사 2 · x.py::y 1 · 부하 2), 지금은 풀림")
+    assert merge_halts.halt_line({"n": 0, "minutes": 0, "causes": [], "load": 0, "by": {}}) == ""
 
 
 # ── 화면 ────────────────────────────────────────────────────────────────────────
@@ -178,7 +188,8 @@ def test_page_shows_line_under_done_head(conn, tmp_path, monkeypatch):
     _row(conn, "merged", end, gate_ok=1)
     gatelog.write(rid, "[claude-test] pytest 진 테스트 · FAILED tests/test_q.py::test_<b> - E\n" + RED)
     sec = _done_sec(merge_queue.render_page("T"))
-    assert '<p class="mq-halts">오늘 정지 1번 · 합계 20분 · 원인 test_q.py::test_&lt;b&gt; 1</p>' in sec
+    assert ('<p class="mq-halts">오늘 정지(지난 것) — EdgeSquare 1번 · 20분(원인 test_q.py::test_&lt;b&gt; 1), '
+            '지금은 풀림 · 다른 1줄은 0번</p>') in sec
     assert sec.index("mq-sec-h") < sec.index("mq-halts") < sec.index("mq-list")
     assert 'class="mq-halts"' not in merge_queue.render_page("T", show_all=True)
 
@@ -196,3 +207,164 @@ def test_halt_count_failure_does_not_break_page(conn, monkeypatch):
     monkeypatch.setattr(merge_halts, "today_halts", boom)
     html = merge_queue.render_page("T")
     assert 'data-sec="done"' in html and 'class="mq-halts"' not in html
+
+
+# ── 줄마다(이슈 #20179 판 3 작업 4) ─────────────────────────────────────────────
+
+def _two_lanes():
+    import config
+    other = next(k for k in config.MERGE_REPOS if k != config.MERGE_REPO_DEFAULT)
+    return config.MERGE_REPO_DEFAULT, other
+
+
+def test_by_lane_counts_minutes_causes_and_sums_to_total(conn):
+    """두 줄에 섞인 정지 — 줄마다 수·분·원인·부하를 가르고, 줄 합이 지금 셈(합)과 같다. 오늘 머지도 줄마다 센다."""
+    edge, other = _two_lanes()
+    a = _red(conn, "10:00")
+    b = _red(conn, "10:30", repo=other)
+    _row(conn, "merged", "10:20", gate_ok=1)                 # edge 정지 a 를 끝낸다(20분)
+    c = _red(conn, "11:00")
+    _row(conn, "merged", "11:39", gate_ok=1)                 # edge 정지 c 39분
+    _row(conn, "merged", "11:00", gate_ok=1, repo=other)     # other 정지 b 30분
+    _row(conn, "merged", "2026-12-07T23:00:00", gate_ok=1)   # 어제 머지 — 오늘 머지에 안 든다
+    logs = {a: "[claude-test] pytest 진 테스트 · FAILED tests/test_a.py::test_x - E\n" + RED,
+            b: "[claude-test] pytest : 실패 · pytest 타임아웃(900초)\n" + RED,
+            c: "[claude-test] pytest 진 테스트 · FAILED tests/test_a.py::test_x - E\n"
+               "[claude-test] pytest 진 테스트 · FAILED tests/test_c.py::test_z - E\n" + RED}
+    s = merge_halts.today_halts(conn, NOW, _logs(logs))
+    assert (s["n"], s["minutes"], s["load"]) == (3, 20 + 39 + 30, 1)
+    assert s["by"][edge] == {"n": 2, "minutes": 59, "causes": [("test_a.py::test_x", 2), ("test_c.py::test_z", 1)],
+                             "load": 0}
+    assert s["by"][other] == {"n": 1, "minutes": 30, "causes": [], "load": 1}
+    assert sum(v["n"] for v in s["by"].values()) == s["n"]
+    assert sum(v["minutes"] for v in s["by"].values()) == s["minutes"]
+    assert sum(v["load"] for v in s["by"].values()) == s["load"]
+    assert s["merged"] == {edge: 2, other: 1}
+
+
+def test_by_lane_is_empty_without_halts(conn):
+    _row(conn, "merged", "10:00", gate_ok=1)
+    s = merge_halts.today_halts(conn, NOW, _logs({}))
+    assert s["n"] == 0 and s["by"] == {}
+    assert s["merged"] == {_two_lanes()[0]: 1}
+
+
+def test_memo_does_not_reread_finished_logs_and_stays_bounded(conn):
+    """기억한 끝난 행은 게이트 로그를 다시 안 읽는다 — 4초 조각이 줄 표를 다시 그린다. 오늘 실패 밖 id 는 버린다."""
+    a = _red(conn, "10:00")
+    b = _red(conn, "11:00")
+    _row(conn, "merged", "11:30", gate_ok=1)
+    reads = []
+    logs = {a: "[claude-test] pytest 진 테스트 · FAILED tests/test_a.py::test_x - E\n" + RED, b: RED}
+
+    def reader(rid):
+        reads.append(rid)
+        return logs.get(rid)
+    memo = {999999: ("2026-12-07T10:00:00", "옛 행", (True, [], 0))}
+    first = merge_halts.today_halts(conn, NOW, reader, memo=memo)
+    assert sorted(reads) == sorted([a, b])
+    second = merge_halts.today_halts(conn, NOW, reader, memo=memo)
+    assert sorted(reads) == sorted([a, b])                 # 두 번째는 로그를 안 읽는다
+    assert first == second
+    assert set(memo) == {a, b}                              # 오늘 실패 밖 id 는 버렸다
+    # 같은 번호가 다른 행이 되면(끝난 시각이 바뀌면) 기억을 쓰지 않고 다시 읽는다
+    conn.execute("UPDATE merge_request SET updated=? WHERE id=?", ("2026-12-08T12:00:00", a))
+    conn.commit()
+    tracker.merge_progress_set(conn, a, finished_at="2026-12-08T12:00:00")
+    merge_halts.today_halts(conn, NOW, reader, memo=memo)
+    assert reads.count(a) == 2 and reads.count(b) == 1
+
+
+def test_memo_skips_rows_without_log(conn):
+    """로그가 아직 없는 행(None)은 기억하지 않는다 — 나중에 로그가 생기면 판정이 바뀔 수 있다."""
+    a = _row(conn, "failed", "10:00", detail="게이트 종료코드 1")
+    memo = {}
+    assert merge_halts.today_halts(conn, NOW, _logs({}), memo=memo)["n"] == 0
+    assert a not in memo
+    assert merge_halts.today_halts(conn, NOW, _logs({a: RED}), memo=memo)["n"] == 1
+
+
+def _today_red(conn, ago_start=30, ago_end=10, **kw):
+    now = dt.datetime.now().replace(microsecond=0)
+    start = (now - dt.timedelta(minutes=ago_start)).strftime("%Y-%m-%dT%H:%M:%S")
+    if start[:10] != now.strftime("%Y-%m-%d"):
+        pytest.skip("자정 30분 안 — 오늘 행을 못 만든다")
+    rid = _red(conn, start, **kw)
+    _row(conn, "merged", (now - dt.timedelta(minutes=ago_end)).strftime("%Y-%m-%dT%H:%M:%S"), gate_ok=1, **kw)
+    return rid, now
+
+
+def test_queue_facts_carries_lane_today_and_reuses_memo(conn, tmp_path, monkeypatch):
+    """줄 표 4초 조각(`queue_facts`)이 거듭 돌아도 끝난 실패 행의 게이트 로그는 한 번만 읽는다(`_HALT_MEMO`)."""
+    monkeypatch.setattr(gatelog, "DIR", str(tmp_path / "gate"))
+    monkeypatch.setattr(merge_queue, "_HALT_MEMO", {})
+    rid, now = _today_red(conn)
+    gatelog.write(rid, RED)
+    reads = []
+    real = gatelog.read
+    monkeypatch.setattr(gatelog, "read", lambda r: reads.append(r) or real(r))
+    f1 = merge_queue.queue_facts(conn, now)
+    f2 = merge_queue.queue_facts(conn, now)
+    assert reads == [rid]
+    import config
+    edge = config.MERGE_REPO_DEFAULT
+    assert f1["today"][edge] == f2["today"][edge] == {"merged": 1, "halts": 1, "minutes": 20}
+    assert all(f1["today"][k] == {"merged": 0, "halts": 0, "minutes": 0} for k in config.MERGE_REPOS if k != edge)
+    assert f1["halts_today"]["n"] == 1
+
+
+def test_page_line_says_still_halted_for_a_lane_that_is_halted_now(conn, tmp_path, monkeypatch):
+    monkeypatch.setattr(gatelog, "DIR", str(tmp_path / "gate"))
+    monkeypatch.setattr(merge_queue, "_HALT_MEMO", {})
+    import config
+    rid, _now = _today_red(conn)
+    gatelog.write(rid, RED)
+    tracker.setting_set(conn, merge_worker.halt_key(config.MERGE_REPO_DEFAULT), "게이트 red — 큐 9 다시 빨강")
+    sec = _done_sec(merge_queue.render_page("T"))
+    assert ('<p class="mq-halts">오늘 정지(지난 것) — EdgeSquare 1번 · 20분(원인 게이트 빨강 1), 지금도 정지 · '
+            '다른 1줄은 0번</p>') in sec
+
+
+_LBL = {"edge": "EdgeSquare", "claude": "claude-home", "watchdog": "관제소", "edge-vapid": "VAPID"}
+
+
+def _sum(by):
+    return {"n": sum(v["n"] for v in by.values()), "minutes": sum(v["minutes"] for v in by.values()),
+            "causes": [], "load": sum(v["load"] for v in by.values()), "by": by}
+
+
+def test_halt_line_one_lane():
+    by = {"watchdog": {"n": 2, "minutes": 39, "causes": [("test_a.py::t", 1), ("발행 검사", 1)], "load": 0}}
+    assert merge_halts.halt_line(_sum(by), labels=_LBL) == (
+        "오늘 정지(지난 것) — 관제소 2번 · 39분(원인 test_a.py::t 1 · 발행 검사 1), 지금은 풀림 · 다른 3줄은 0번")
+
+
+def test_halt_line_two_lanes_and_still_halted():
+    by = {"watchdog": {"n": 2, "minutes": 39, "causes": [("test_a.py::t", 2)], "load": 0},
+          "edge": {"n": 1, "minutes": 5, "causes": [], "load": 1}}
+    assert merge_halts.halt_line(_sum(by), halted={"edge"}, labels=_LBL) == (
+        "오늘 정지(지난 것) — EdgeSquare 1번 · 5분(부하 1), 지금도 정지 · "
+        "관제소 2번 · 39분(원인 test_a.py::t 2), 지금은 풀림 · 다른 2줄은 0번")
+
+
+def test_halt_line_all_lanes_halted_has_no_rest_and_zero_is_empty():
+    by = {"edge": {"n": 1, "minutes": 5, "causes": [("x.py::y", 1)], "load": 0}}
+    assert merge_halts.halt_line(_sum(by), halted=("edge",), labels={"edge": "EdgeSquare"}) == (
+        "오늘 정지(지난 것) — EdgeSquare 1번 · 5분(원인 x.py::y 1), 지금도 정지")
+    assert merge_halts.halt_line(_sum(by)) == "오늘 정지(지난 것) — edge 1번 · 5분(원인 x.py::y 1), 지금은 풀림"
+    assert merge_halts.halt_line(_sum({})) == ""
+    bare = {"edge": {"n": 1, "minutes": 5, "causes": [], "load": 0}}
+    assert merge_halts.halt_line(_sum(bare)) == "오늘 정지(지난 것) — edge 1번 · 5분, 지금은 풀림"
+    assert merge_halts.halt_line(None) == ""
+
+
+def test_halt_line_only_one_lane():
+    """보는 저장소를 고르면 그 줄 조각만 — 「다른 N줄은 0번」 없이, 그 줄에 정지가 없으면 빈 글(이슈 #20179 판단 62)."""
+    by = {"watchdog": {"n": 2, "minutes": 39, "causes": [("test_a.py::t", 2)], "load": 0},
+          "edge": {"n": 1, "minutes": 5, "causes": [], "load": 1}}
+    assert merge_halts.halt_line(_sum(by), halted={"edge"}, labels=_LBL, only="watchdog") == (
+        "오늘 정지(지난 것) — 관제소 2번 · 39분(원인 test_a.py::t 2), 지금은 풀림")
+    assert merge_halts.halt_line(_sum(by), halted={"edge"}, labels=_LBL, only="edge") == (
+        "오늘 정지(지난 것) — EdgeSquare 1번 · 5분(부하 1), 지금도 정지")
+    assert merge_halts.halt_line(_sum(by), labels=_LBL, only="claude") == ""
+    assert merge_halts.halt_line(_sum(by), only="edge") == "오늘 정지(지난 것) — edge 1번 · 5분(부하 1), 지금은 풀림"

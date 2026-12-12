@@ -188,6 +188,29 @@ def test_batch_folds_open_for_hits_and_go_back_when_the_text_is_cleared():
     assert got["back"] == got["twice"] == ["접 폄 접", "111", "가"]
 
 
+def test_batch_repo_lines_follow_the_names_of_the_jobs_they_moved():
+    """설정 화면 카드로 옮긴 잡(이슈 #20168)은 타일이 없다 — 그 이름을 치면 카드로 잇는 저장소 줄이 남고 0건 줄은 안 선다."""
+    got = _run(r"""
+      var line = function(rk, find){ return h('a', {'class': 'bt-mq', href: '/settings#merge-' + rk, 'data-wd-mq': find}, [rk]); };
+      var a = line('edge', 'EdgeSquare edge 개발 push edge-push'), b = line('wd', '관제소 wd 야간 repo.wd.nightly');
+      var lines = h('div', {'data-wd-mqs': ''}, [a, b]);
+      var grid = h('div', {'data-wd-tiles': ''}, [tile('개시 알림', true), tile('push 회고')]);
+      boot({nodes: [lines, h('div', {}, [fbox({'data-wd-lst': '[data-wd-tiles]', 'data-unit': '배치'})]), grid, fzero('배치가')]});
+      listfind();
+      var look = function(){ return [a.hidden, b.hidden, lines.hidden, W.out.textContent, W.zero.hidden, titles(grid).join()]; };
+      var r = {};
+      W.type('edge-push'); r.moved = look();
+      W.type('push'); r.both = look();
+      W.type('없는 배치'); r.none = look();
+      W.type(''); r.back = look();
+      return r;
+    """)
+    assert got["moved"] == [False, True, False, "배치 1건", True, ""]
+    assert got["both"] == [False, True, False, "배치 2건", True, "push 회고"]
+    assert got["none"] == [True, True, True, "배치 0건", False, ""]
+    assert got["back"] == [False, False, False, "", True, "개시 알림,push 회고"]
+
+
 def test_listfind_mounts_address_text_once_and_uses_basic_for_other_lists():
     got = _run(r"""
       var rows = h('div', {'data-wd-meets': ''}, [row('M98 주간 회의 12월 3일', '/m/98', '98'), row('M7 점심', '/m/7', '7')]);

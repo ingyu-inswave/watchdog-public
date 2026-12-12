@@ -68,15 +68,6 @@ def test_project_detail_subtitle_shows_branch():
     assert "⎇ develop" in html
 
 
-def test_project_row_shows_branch():
-    conn = _conn()
-    pid = tracker.project_create(conn, "pj", "프젝")
-    tracker.project_update(conn, pid, branch="develop")
-    conn.close()
-    html = projects.render_projects_page("tok")
-    assert "⎇ develop" in html
-
-
 def test_issue_detail_shows_linked_project_branch():
     conn = _conn()
     pid = tracker.project_create(conn, "pj", "프젝")

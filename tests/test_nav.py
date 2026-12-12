@@ -3,10 +3,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ui
 
 
-def test_nav_is_five_tabs():
-    """폰 하단 탭바는 5칸이 상한 — 늘리려면 그룹을 다시 짜야 한다."""
-    assert len(ui.NAV) == 5
-    assert [p for p, _, _ in ui.NAV] == ["/", "/issues", "/docs",
+def test_nav_is_at_most_five_tabs():
+    """폰 하단 탭바는 5칸이 상한 — 늘리려면 그룹을 다시 짜야 한다. 「지금」(`/`)은 이슈로 합쳐 빠졌다(#20145 판 2)."""
+    assert len(ui.NAV) <= 5
+    assert [p for p, _, _ in ui.NAV] == ["/issues", "/docs",
                                          "/inbox", "/infra"]
 
 
@@ -35,11 +35,11 @@ def test_subnav_first_item_is_group_root():
 def test_menu_item_after_none_goes_first():
     """`after=None` 은 「맨 앞」이다 — 회의록이 그룹 「기록」의 첫 칸으로 서는 길(판 E)."""
     import plugin_registry
-    it = plugin_registry.MenuItem("/infra", "/zz-first", "맨앞", "mic", None, "9")
+    it = plugin_registry.MenuItem("/infra", "/zz-first", "맨앞", "mic", None, "8")
     subnav, keys, todo = ui._menu_plan([it])
     assert subnav["/infra"][0] == ("/zz-first", "맨앞", "mic")
     assert subnav["/infra"][1:] == ui.SUBNAV["/infra"]
-    assert keys["/zz-first"] == "9" and todo == [it]
+    assert keys["/zz-first"] == "8" and todo == [it]
 
 
 def test_rail_goes_to_docs_when_no_meetings_item(monkeypatch):
@@ -61,7 +61,7 @@ def test_subnav_marks_current():
 
 
 def test_subnav_empty_for_groupless_page(monkeypatch):
-    # google 이 실리면 「지금」 그룹에 오늘이 붙어 서브탭이 선다(이슈 #1214) — 서브탭 없는 꼴은 그 줄을 빼고 잰다
+    # 옛 「지금」 그룹(`/`)엔 google 이 실리면 오늘이 붙어 서브탭이 섰다(이슈 #1214) — 서브탭 없는 꼴은 그 줄을 빼고 잰다
     monkeypatch.delitem(ui.SUBNAV, "/", raising=False)
     assert ui.subnav("/") == ""
 

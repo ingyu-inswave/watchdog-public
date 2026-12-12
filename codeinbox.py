@@ -40,6 +40,7 @@ import re
 import secrets
 import shutil
 import time
+import wdhome
 
 SID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 MSG_RE = re.compile(r"^\d{14}-[0-9a-f]{8}$")
@@ -56,7 +57,7 @@ ITEMS_MAX = 20
 
 
 def root():
-    return os.environ.get("WATCHDOG_CODE_INBOX") or os.path.expanduser("~/.watchdog/code-inbox")
+    return os.environ.get("WATCHDOG_CODE_INBOX") or wdhome.path("code-inbox")
 
 
 def _now():

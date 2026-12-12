@@ -299,6 +299,22 @@ def test_no_new_raw_list_queries():
         # 아니라 참조 무결성 집계라 조각(kind='idea')도 세야 한다 — 뷰로 세면 조각만 가리키는 사람이 지워져 아이디가
         # 허공을 가리킨다. 정확성은 `test_server_auth.py::test_delete_blockers_count_idea_fragments` 가 지킨다.
         ("tools/watchdog/server/people_srv.py", "delete_blockers"),
+        # 이슈 #20134 판 2 — 옛 행 `from_id` 채우기 계획. 목록 화면이 아니라 채우기의 모집단이라 뷰가 가리는 조각 꼴 행도 봐야
+        # 한다(처음 쪽이 조각인지 가려내는 일이 이 질의의 몫이고, 만들 때 규칙 `tracker._resolve_from` 도 표를 직접 본다).
+        # 정확성은 `test_workspan_backfill.py::test_backfill_skips_parent_and_hub` 가 지킨다.
+        ("tools/watchdog/workspan.py", "backfill_plan"),
+        # 이슈 #20259 판 A — 옛 행 「누가 바랐나」(`asker`) 채우기. 목록 화면이 아니라 칸을 붙인 기동이 한 번 도는 채우기의
+        # 모집단이고(`_migrate` 가 부른다), `create` 가 조각에도 값을 적으므로 조각 꼴 행도 채워야 한다. 정확성은
+        # `test_asker.py::test_fill_covers_idea_rows` 가 지킨다.
+        ("tools/watchdog/tracker.py", "fill_asker"),
+        # 이슈 #20289 판 1 — 「내 요청」 「보내기 전」 묶음(`myreq.unsent`)에 이슈 제목을 붙이는 LEFT JOIN. 모집단은 보내기 전
+        # 글 행이지 이슈가 아니라 조각이 새는 길이 아니고(`_todo_select` 와 같은 사정), 뷰로 붙이면 조각 이슈에 둔 글이 제목
+        # 없이 그려진다. 정확성은 `test_chatsched_flow.py::test_unsent_on_idea_issue_keeps_its_title` 가 지킨다.
+        ("tools/watchdog/myreq.py", "unsent"),
+        # 이슈 #20152 판 2 — 한 줄 담기 되돌리기의 막음 검사(「그새 후속이 붙었나」, `parent_id=?` 한 건 있나). 목록이 아니라
+        # 지워도 되는지 재는 자리라 조각 꼴 후속도 붙은 것으로 세야 한다 — 뷰로 세면 조각만 달린 이슈를 지워 조각이 없는
+        # 부모를 가리킨다. 정확성은 `test_mine_add.py::test_undo_refuses_followup` 가 조각 후속을 두고 잰다.
+        ("tools/watchdog/mineadd.py", "_undo"),
     }
     bad = []
     for path in _leak_scan_files():

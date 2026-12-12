@@ -37,7 +37,7 @@ def test_phone_textarea_font_follows_flow_not_fixed_16():
 def test_ios_keeps_16px_only_under_touch_callout_supports():
     i = CSS.find("@supports (-webkit-touch-callout:none){")
     assert i >= 0, "iOS 확대 대책이 없다"
-    assert "#sessionchat.talk .sc-form textarea{font-size:16px}" in CSS[i:i + 300]
+    assert "#sessionchat.talk .sc-form textarea{font-size:calc(16px * var(--uz, 1))}" in CSS[i:i + 300]
 
 
 def test_focus_ring_is_one_layer():

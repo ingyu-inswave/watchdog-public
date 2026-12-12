@@ -38,10 +38,13 @@ STYLES = {"CSS": "shell.css",
           "TEAM_CSS": "team.css",               # 이슈 #1346 — 팀 메뉴(팀 모드 화면에만 싣는 자산)
           "DOCS_CSS": "docs.css",               # 이슈 #1619 — 문서 허브·md 문서 화면(docs_page 가 인라인)
           "TODOS_CSS": "todos.css",             # 이슈 #2145 — 할 일 한 화면(todos.render_page 가 인라인)
+          "TALKSCHED_CSS": "talksched.css",     # 이슈 #20289 — 「보내는 때」 메뉴 줄 꼴(대화 면·「내 요청」이 인라인)
           "TALK_CSS": "talk.css",               # 이슈 #2245 — 대화 면 흐름 줄 꼴·배치(talkview 페이지가 인라인)
           "MYMENU_CSS": "mymenu.css",           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
           "DASHBOARD_CSS": "dashboard.css",     # 이슈 #2386 — 대시보드 화면(dashboard_page 가 인라인)
           "REPOS_CSS": "repos.css",             # 이슈 #20028 — 저장소 화면(repos_page 가 인라인)
+          "RULES_CSS": "rules.css",             # 이슈 #20293 — 규칙 화면(rules_page 가 인라인)
+          "UPDATE_CSS": "update.css",           # 이슈 #20310 — 업데이트 화면(update_page 가 인라인)
           "BATCH_CSS": "batch.css",             # 이슈 #2310 판 2 — 배치 화면(batch.render_page 가 인라인)
           "SETTINGS_CSS": "settings.css",       # 이슈 #2310 판 2 — 설정 화면(settings_page.render_page 가 인라인)
           "REPOPICK_CSS": "repopick.css",       # 이슈 #20028 판 2 — 저장소 고르기 공용 부품(쓰는 화면이 인라인)
@@ -49,12 +52,23 @@ STYLES = {"CSS": "shell.css",
           "FIELD_CSS": "field.css",             # 이슈 #20028 판 2 — 기술지원 시작(fieldstart 가 인라인)
           "MQ_CSS": "mq.css",                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
           "DESK_CSS": "desk.css",               # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서·칸 모드 문서가 싣는 자산)
-          "STATUSBAR_CSS": "statusbar.css"}     # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
+          "DOMAINNOTE_CSS": "domainnote.css",   # 이슈 #20149 — 「이 주소는 예비 길이다」 줄(그 줄이 서는 문서만 싣는 자산)
+          "STATUSBAR_CSS": "statusbar.css",     # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
+          "MYREQ_CSS": "myreq.css",             # 이슈 #20161 — 내 요청 화면(myreq_view.render_page 가 인라인)
+          "INFRA_CSS": "infra.css",             # 이슈 #20163 — 현황 탭 줄·점검 탭(perf_view·현황 화면이 인라인)
+          "PERF_CSS": "perf.css",               # 이슈 #20163 — 현황 성능 탭(perf_view.render_page 가 인라인)
+          "PCS_CSS": "pcs.css",                 # 이슈 #20228 — 현황 PC 탭(pc_view.render_page 가 인라인)
+          "SKYLINE_CSS": "skyline.css",         # 이슈 #20328 판 2 — 이슈 스카이라인(skyline_page.render_page 가 인라인)
+          "PCSET_CSS": "pcset.css",             # 이슈 #20228 — 설정 「PC」 카드(settings_page.render_page 가 인라인)
+          "SECRETARY_CSS": "secretary.css",     # 이슈 #20111 판 3 — 조수 머리 단추 표지·대화 고르기(셸 CSS 자산 뒤에 붙는다)
+          "SECWIN_CSS": "secwin.css",           # 이슈 #20243 판 2 — 조수 창(셸 CSS 자산에 조수 CSS 뒤로 붙는다)
+          "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
 ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
          "SESSIONCHAT_JS",      # 이슈 #769 — 이슈 화면 세션 대화 패널
          "BUSY_JS",             # 이슈 #20026 — 대화 화면 「작업 중」 판정(순수 함수, SESSIONCHAT_JS 앞 인라인)
+         "TALKBG_JS",           # 이슈 #20124 — 대화 화면 백그라운드 작업(목록 차례·세기·글의 순수 함수, BUSY_JS 뒤 인라인)
          "PALETTE_JS",          # 이슈 #780 — Ctrl+K 팔레트(셸 번들, 키 바탕 뒤 — #2345 판단 28)
          "CODEPICK_JS",         # 이슈 #1015 — code-server 워크트리 선택 창(`/o`)
          "SESSIONS_JS",         # 이슈 #1024 — 세션 목록
@@ -63,12 +77,12 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "MARK_JS",             # 이슈 #1120 — 화면 마킹(상단 바 토글·오버레이)
          "BAKE_JS",             # 이슈 #20110 — 지금 보이는 화면을 JPEG 로 굽기(wdBake)
          "SCREENSEND_JS",       # 이슈 #20110 — 화면 보내기 창(wdScreenSend, 굽기와 한 자산)
-         "NOW_JS",              # 이슈 #1214 — 지금 화면 폰 행 누름
+         "POPOUT_JS",           # 이슈 #20297 — 따로 창 열기·다시 붙이기(wdPopout)
          "DELEGATE_JS",         # 이슈 #1228 — 맡길 거리 맡기기·확인 줄·폰 줄 메뉴
          "DECIDE_JS",           # 이슈 #1326 — 결정 바로 답하기(모두 제안대로 유예·되돌리기·beacon)
+         "IDACTS_JS",           # 이슈 #20111 판 4 — 이슈 상세 「이 화면」 칸(지금 할 일 따라가기·고정 되돌리기)
          "NEXT_JS",             # 이슈 #1327 — 다음 할 일 펼침·봤음 되돌리기·폰 밀기·당기기
          "SWIPE_JS",            # 이슈 #1229 — 공통 밀기 엔진(esqSwipe — 손맛 값·문턱·배경 띠)
-         "TOPMORE_JS",          # 이슈 #2310 — 머리 「더 보기」(본문의 [data-more-src] 를 상세 시트로)
          "CODELAND_JS",         # 이슈 #2310 — 코드 첫 화면 폰(팀원·기준 브랜치 행을 누르면 상세 시트)
          "BATCH_JS",            # 이슈 #2310 판 2 — 배치 화면(스위치 10초 되돌리기·폰 상세 시트)
          "SETTINGS_JS",         # 이슈 #2310 판 2 — 설정 화면(바뀐 항목 셈·바닥 저장 줄)
@@ -78,10 +92,15 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "LAUNCH_JS",           # 이슈 #1487 — 머리 줄 띄우기(쉬는 세션 확인 창·토스트·도착 초점·다시 재기)
          "DIAG_JS",             # 이슈 #20018 — 이슈 진단(근거 접이·끝난 방식 기억, 닫기와 취소)
          "RESV_JS",             # 이슈 #20018 — 예약 창(걸기·변경·취소·지금 띄우기)
+         "RECHECK_JS",          # 이슈 #20147 — 다시 챙길 날 창(고르는 줄·첫날 고치기·완료로 닫기와 되돌리기)
          "REQ_CARD_JS",         # 이슈 #1556 — 요건 카드 조작 되돌리기 알림·물음 전문 펼치기
          "MERGE_BAND_JS",       # 이슈 #1328 — 머지 진행 띠 묶음 받기·경과·갱신 끊김
          "REPOS_JS",            # 이슈 #20028 — 저장소 화면 점검·주소 조각(#repo-<키>)으로 판 열기·「명령 복사」
+         "RULES_JS",            # 이슈 #20293 — 규칙 화면 거르기 칸 붙이기·맞는 줄의 접이 열기·폰 「파일 거르기」
+         "UPDATE_JS",           # 이슈 #20310 — 업데이트 화면 확인 중·명령 복사·기록 거르기·줄 시트
+         "MYREQ_JS",            # 이슈 #20161 — 내 요청 화면(보기 전환·판·키·폰 누름 — Task 7·8)
          "REPOPICK_JS",         # 이슈 #20028 판 2 — 이슈의 저장소 고르기(누르면 저장·다시 그리기·되돌리기)
+         "REPOPANEL_JS",        # 이슈 #20179 판 5 작업 3 — 「안 정함」 정리 칸의 고르는 판(데스크톱 행 아래 판·폰 시트·고르면 다음으로·Ctrl z)
          "IDHEAD_JS",           # 이슈 #2309 — 이슈 상세 설정 시트(고르면 저장·되돌리기)·⋯·본문 펼치기
          "FIELD_JS",            # 이슈 #20028 판 2 — 기술지원 시작의 안내 칸과 되말하는 단추
          "INBOX_JS",            # 이슈 #20028 판 2 — 인박스 「띄우기」의 저장소 고르기
@@ -89,7 +108,10 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "FACETAB_JS",          # 이슈 #2245 — 정보 면 대화 탭 상태 30초 받기
          "TALKZOOM_JS",         # 이슈 #2245 판 2 — 대화 면 흐름 글자 크기(머리 단추·Ctrl+휠·두 손가락·기기 기억)
          "TALKMENU_JS",         # 이슈 #20061 — 대화 ⋮ 메뉴·모델·보기 설정 시트·알림 줄
+         "TALKRELAY_JS",        # 이슈 #20300 — 새 세션으로 넘어가기(확인 칸·미리 보기·넘기기 POST·강제 이음매 인계문)
          "TALKMINE_JS",         # 이슈 #20071 — 대화 면 내 글 오가기(순수 판단·오가기 줄·가리킴·넓은 창 단추)
+         "TALKSCHED_JS",        # 이슈 #20289 — 대화 면 「보내는 때」 메뉴·예약·임시저장
+         "TALKFIND_JS",         # 이슈 #20301 — 대화 면 「이 대화에서 찾기」(순수 판단·찾기 판·찾은 곳 오가기·낱말 칠)
          "TALKDRAWER_JS",       # 이슈 #20071 — 대화 면 ＋ 서랍 순서 바꾸기(순수 차례·끌기·고르기·글쇠·옮길 때마다 저장)
          "TALKWAKE_JS",         # 이슈 #20125 — 대화 면을 보는 동안 폰 화면 켜 두기(서랍 칸·기기 기억)
          "TALKMEDIA_JS",        # 이슈 #2245 판 3 — 대화 면 그림 덮개(넘기기·키우기·닫기)·영상 음성 제자리 재생
@@ -118,15 +140,37 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "MYMENU_JS",           # 이슈 #1647 — 내 메뉴 고치기 화면 — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
          "KBDBASE_JS",          # 이슈 #2345 — 늘 실리는 키 바탕(행 모집단·Esc 복귀·거르기 칸 ↓/Enter, 셸 번들 끝)
          "MENUCNT_JS",          # 이슈 #20115 — 메뉴 숫자(묻기·그리기, 드로어 바로 뒤에 서는 자산)
+         "SCOPE_JS",            # 이슈 #20179 판 4 작업 7 — 보는 저장소 고르개·범위 바꾸기(드로어 뒤·칸 문서에 서는 자산)
          "FRESH_JS",  # 이슈 #20004 — 화면 신선도(셸 번들 끝)
          "NOTEOVER_JS", "NOTEBACK_JS",  # 이슈 #20043 — 알림 판·「보던 화면으로」
+         "ENTERED_JS",          # 이슈 #20145 — 이슈 목록에서 들어온 직후의 둘째 누름 막기(머리 자산 둘의 끝)
          "PINSORT_JS",          # 이슈 #20011 — 차례별 보기 고정 구획 정렬 손잡이(끌기 → /issues/pin-order)
+         "MINEMEMO_JS",         # 이슈 #20152 판 1 — 「내가 할 일」 메모 펴기·쓰기(작업 5가 채운다)
+         "MINEDRAG_JS",         # 이슈 #20152 판 1 — 「내가 할 일」 가로 보기·끌어 옮기기(작업 6이 채운다)
+         "MINELINE_JS",         # 이슈 #20152 판 2 — 한 줄 담기 풀기·미리 보기·담기
+         "MINEWEEK_JS",  # 이슈 #20152 판 3 — 매주 하는 일·초안 손
          "SW_JS",               # 이슈 #2406 W1 — 서비스 워커(웹 푸시 받기·알림 탭), 콘솔이 고정 주소 `/sw.js` 로 낸다
          "DESK_JS",             # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서만 싣는 자산)
          "SLOT_JS",             # 이슈 #20088 — 칸 모드 문서 머리(셸에 붙기·폼 wdslot=1·보일 때만 다시 싣기)
          "DESKBOOT_JS",         # 이슈 #20088 — 첫 진입 갈아타기(쿠키 없는 데스크톱 힌트 요청에만)
          "STATUSBAR_JS",        # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
+         "PERF_JS",             # 이슈 #20163 — 현황 성능 탭 그리기(perf_view.render_page 가 인라인)
+         "SKYLINE_JS",          # 이슈 #20328 판 2 — 이슈 스카이라인 그리기·목록 판·전광판(skyline_page.render_page 가 인라인)
+         "PCS_JS",              # 이슈 #20228 — 현황 PC 탭 `o`·메뉴 1~4·한눈 줄 포커스(pc_view.render_page 가 인라인)와 설정 카드 판 `o`·`Esc`(settings_page 가 인라인)
+         "DOMAINNOTE_JS",       # 이슈 #20149 — 「이 주소는 예비 길이다」 줄(그 줄이 서는 문서 머리, 링크 짓기)
          "SHOWSHIM_JS",  # 이슈 #20059 판 2 — /show/ 대리 문서의 대역 스크립트(showproxy 가 인라인)
+         "FEEL_JS",             # 이슈 #20186 — 공용 손맛 모듈(esqFeel — 손맛 상수·Motion 둘레 도우미, 모든 문서 머리에 동기)
+         "MERGESET_JS",  # 이슈 #20168 — 설정 머지 큐 카드(폰 시트·Esc·폰 선언 접기·카드 초점)
+         "SHOWSTORE_JS",        # 이슈 #20166 — /show/ 폴더·파일 HTML 의 메모리 저장소 대역(showroute 가 inject_tag 로 인라인)
+         "SECRETARY_JS",        # 이슈 #20111 판 3 — 조수 누름 규칙·상태 칠하기·대화 고르기(셸 번들)
+         "SECWIN_JS",           # 이슈 #20243 판 2 — 조수 창(셸 번들 조수 뒤·셸 문서)
+         "STAGEBACK_JS",        # 이슈 #20200 판 1 — 단계 뒤로 단추 동작·이름(셸 번들, FRESH_JS 앞)
+         "PANE_JS",             # 이슈 #20200 판 2 — 두 셸(desk·단계)이 같이 쓰는 칸 판정·갈고리(셸 자산 앞에 이어 붙는다)
+         "STAGESLOT_JS",        # 이슈 #20200 판 2 — 단계 칸 문서 머리(껍데기에 붙기·첫 그림 알리기·폼 wdstage=1)
+         "STAGE_JS",            # 이슈 #20200 판 2 — 폰 단계 껍데기(PANE_JS·STAGEBACK_JS 뒤에 이어 붙는다)
+         "STAGEBOOT_JS",        # 이슈 #20200 판 2 — 폰 단계 갈아타기 부트(쿠키 wd_stage=1 인 크롬 문서·사외 길 머리)
+         "STAGESCOPE_JS",       # 이슈 #20283 — 폰 단계 껍데기의 보는 저장소 이름표·「다른」 칩(껍데기 문서만 싣는 자산)
+         "VIEW_JS",             # 이슈 #20317 — 보기 값 저장소 `wdView`(셸 번들 맨 앞·셸 문서 자산)
          )
 
 
@@ -174,6 +218,23 @@ def test_each_constant_is_loaded_from_its_own_file():
             (arg,) = node.value.args
             loads[node.targets[0].id] = arg.value
     assert loads == _loads()
+
+
+# Motion(이슈 #20186 설계 2.4)은 `web/vendor/` 에 원본 그대로 둔다 — 머리에 판·출처 한 줄도 더하지 않아야 원본과 대조된다.
+# `_web_files()` 는 `web/` 맨 위만 보므로 vendor 는 위 1:1 그물에 안 걸린다. 그래서 여기서 따로 잰다.
+MOTION_SHA256 = "e336d2b1d398ebd0255fe3ec26eb2fceac9bae15bd3dd4b9193801e1bd2145a3"   # motion@15.0.2 dist/motion.js
+
+
+def test_motion_vendor_is_the_original():
+    import hashlib
+    with open(os.path.join(WEB, "vendor", "motion.js"), "rb") as f:
+        data = f.read()
+    assert len(data) == 206682
+    assert hashlib.sha256(data).hexdigest() == MOTION_SHA256
+    assert data.startswith(b'!function(t,e){"object"==typeof exports')   # UMD 머리 — 앞에 덧댄 줄이 없다
+    with open(os.path.join(WEB, "vendor", "MOTION-LICENSE.md"), encoding="utf-8") as f:
+        assert "The MIT License" in f.read()
+    assert ui._ASSETS[ui.MOTION_JS_URL.rsplit("/", 1)[1]][0] == data       # 자산은 바이트 그대로 낸다
 
 
 def test_constant_equals_the_raw_file_bytes():

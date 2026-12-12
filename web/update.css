@@ -1,0 +1,190 @@
+/* 업데이트(`/update`, 이슈 #20310) — `update_page.render_page` 가 그 화면에만 인라인으로 싣는다. 꼴은 시안
+   `specs/2026-12-11-20253-pan4-mockups/index.html` 을 옮겼고 색은 셸(`web/shell.css`) 토큰 이름만 쓴다(시안 1.4·9절 — 새 색 값 없음).
+   폰(767px 이하)은 버전 표가 두 줄 목록, 기록 줄이 두 줄 48px 이고, 데스크톱은 다섯 칸 40px 표다. */
+
+.up{font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;--up-tap:44px}
+@media (pointer:fine){.up{--up-tap:32px}}
+.up-wrap{max-width:1160px;margin:0 auto}
+.up b{font-weight:600}
+.up-num{font-variant-numeric:tabular-nums}
+.up-sha,.up-code{font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:calc(12px * var(--uz, 1));font-variant-numeric:tabular-nums}
+.up-mu{color:var(--muted)}
+.up-t{text-align:right}
+.up-k-ok .up-si,.up-pill.up-k-ok{color:var(--ok)}
+.up-k-warn .up-si,.up-pill.up-k-warn{color:var(--warn)}
+.up-k-bad .up-si,.up-pill.up-k-bad{color:var(--danger)}
+.up-k-run .up-si,.up-k-run > .msr{color:var(--accent)}
+
+/* 단추 — 마우스 32, 터치 44 */
+.up-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:var(--up-tap);padding:0 12px;border-radius:8px;
+  border:1px solid var(--control-border);background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap;text-decoration:none;font:inherit}
+.up-btn.up-pri{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+.up-btn:focus-visible,.up-row:focus-visible,.up-gh:focus-visible,.up-more:focus-visible,.up-gloss summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.up form{margin:0}
+
+/* 머리 상태 한 줄(판단 4) — 숫자 타일이 아니다 */
+.up-head{display:flex;align-items:flex-start;gap:16px;min-height:40px}
+.up-st{flex:1;min-width:0;display:flex;gap:8px;align-items:flex-start}
+.up-st[hidden]{display:none}
+.up-si{margin-top:2px;flex:none}
+.up-st h1{margin:0;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5}
+.up-st p{margin:0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.up-acts{display:flex;gap:8px;flex:none}
+.up-phact{display:none}
+.up-ph{display:none}
+.up-checking .up-st:not(.up-chking){display:none}
+.up-checking .up-chking{display:flex}
+.up-checking .up-acts{visibility:hidden}
+.up-spin .msr,.up-chking > .msr{animation:up-spin 1s linear infinite}
+@keyframes up-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.up-spin .msr,.up-chking > .msr{animation:none}}
+.up-cmd{margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.up-cmdl{display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:calc(12px * var(--uz, 1));flex:0 0 100%}
+.up-code{padding:4px 8px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border);overflow-wrap:anywhere;color:var(--text)}
+
+.up-h2{margin:32px 0 8px;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5}
+.up-h2s{font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--muted);margin-left:8px}
+
+/* 알약 — 상태는 색 + 아이콘 + 글(점검표 11항) */
+.up-pill{display:inline-flex;align-items:center;gap:4px;height:calc(24px * var(--uz, 1));padding:0 8px;border-radius:12px;font-size:calc(12px * var(--uz, 1));font-weight:600;white-space:nowrap;line-height:1;vertical-align:middle}
+.up-pill .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1))}
+.up-pill.up-k-ok{background:var(--ok-bg)}
+.up-pill.up-k-warn{background:var(--warn-bg)}
+.up-pill.up-k-bad{background:var(--danger-bg)}
+
+/* 버전 표(판단 14) — 데스크톱 표, 폰 두 줄 목록 */
+.up-vt{width:100%;border-collapse:separate;border-spacing:0;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.up-vt th,.up-vt td{height:40px;padding:0 12px;text-align:left;border-bottom:1px solid var(--border);white-space:nowrap}
+.up-vt th{font-weight:600;color:var(--muted);font-size:calc(12px * var(--uz, 1));height:32px}
+.up-vt tr:last-child td{border-bottom:0}
+/* 끝 칸(상태·설명)만 낱말 단위로 접힌다 — 다 한 줄로 묶으면 768 폭 171% 에서 표가 화면 밖으로 밀렸다(#20317 판 2 확인 2회차).
+   폭이 남는 크기(100% 등)에서는 칸이 글 최대 폭을 받아 오늘과 같은 한 줄이다. 글자 단위로 쪼개지 않게 `anywhere` 를 끈다 */
+.up-vt td.up-w{width:100%;white-space:normal;overflow-wrap:normal}
+.up-vl{display:none}
+.up-vr{min-height:48px;padding:4px 12px;border-bottom:1px solid var(--border);display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center}
+.up-vr:last-child{border-bottom:0}
+.up-vr .up-l1,.up-vr .up-l2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.up-vr .up-l2{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.up-r{text-align:right}
+.up-lab{cursor:help}
+.up-gloss{margin-top:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.up-gloss summary{cursor:pointer;min-height:var(--up-tap);display:flex;align-items:center;width:max-content}
+.up-gloss dl{margin:8px 0 0}
+.up-gloss dt{font-weight:600;color:var(--text)}
+.up-gloss dd{margin:0 0 8px}
+
+/* 업데이트 기록(판단 17~23) */
+.up-ltool{display:flex;align-items:center;gap:8px;min-height:40px;margin-bottom:8px}
+.up-ltool .fbox{flex:1;max-width:480px}
+.up-judge{display:flex;flex-direction:column;gap:4px;padding:8px 12px;margin-bottom:8px;border-radius:8px;background:var(--surface);border:1px solid var(--border)}
+.up-judge[hidden]{display:none}
+.up-log{background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+/* 고정 칸은 글자를 따라 넓어진다 — px 로 두면 171% 에서 「#20317」이 두 줄로 쪼개지고 머지 시각이 커밋 칸을 덮었다(#20317 판 2 확인 2회차) */
+.up-cols{display:grid;grid-template-columns:calc(72px * var(--uz, 1)) minmax(0,1fr) calc(64px * var(--uz, 1)) calc(96px * var(--uz, 1)) calc(88px * var(--uz, 1));column-gap:12px;align-items:center}
+.up-lhead{height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));padding:0 12px;border-bottom:1px solid var(--border);font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.up-g > summary{list-style:none}
+.up-g > summary::-webkit-details-marker{display:none}
+.up-gh{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 12px;border-bottom:1px solid var(--border);background:var(--surface-2);cursor:pointer}
+.up-gt{font-weight:600;white-space:nowrap}
+.up-gs{color:var(--muted);font-size:calc(12px * var(--uz, 1));min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.up-sp{flex:1}
+.up-here{font-size:calc(12px * var(--uz, 1));white-space:nowrap}
+.up-ex,.up-ex1{display:inline-flex;color:var(--muted)}
+.up-ex1,.up-g[open] > summary .up-ex{display:none}
+.up-g[open] > summary .up-ex1{display:inline-flex}
+.up-g[hidden]{display:none}
+.up-row{min-height:40px;padding:0 12px;border:0;border-bottom:1px solid var(--border);background:var(--surface);color:var(--text);text-decoration:none;
+  width:100%;text-align:left;font:inherit;margin:0;cursor:pointer;box-sizing:border-box;touch-action:pan-y;-webkit-touch-callout:none}
+.up-rw[hidden]{display:none}
+.up-rw{position:relative}
+.up-rw > .up-row{display:grid}
+.up-row:hover{background:var(--sel-bg)}
+.up-rw.up-hit > .up-row{background:var(--sel-bg)}
+.up-cn{color:var(--muted)}
+.up-ct{display:flex;gap:8px;align-items:center;min-width:0}
+.up-tt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.up-cp,.up-ca,.up-cs{color:var(--muted);white-space:nowrap}
+.up-row .up-l2{display:none}
+.up-tag{flex:none;display:inline-flex;align-items:center;gap:2px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--warn);white-space:nowrap}
+.up-tag .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1))}
+.up-more{display:flex;align-items:center;justify-content:center;width:100%;min-height:40px;padding:0;border:0;border-bottom:1px solid var(--border);
+  background:var(--surface);color:var(--accent);cursor:pointer;font:inherit}
+.up-gnote{padding:8px 12px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:var(--muted)}
+.up-miss{padding:24px 16px;display:flex;flex-direction:column;align-items:flex-start;gap:12px}
+.up-miss[hidden]{display:none}
+.up-miss p{margin:0}
+.up-empty{padding:16px 12px;margin:0}
+.up-log.up-zero .up-lhead{display:none}
+
+/* 데스크톱의 행선지 없는 줄 — 같은 내용을 창으로(판단 24·45) */
+/* 폭은 width:min() 으로 준다 — body 직계 칼럼 규칙(shell.css 「본문 칼럼」)이 max-width 를 1200px 로 덮는다(lconfirm 과 같은 꼴) */
+.up-dlg{border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);padding:16px;width:min(520px,calc(100vw - 32px));max-width:none;box-shadow:var(--pop-shadow)}
+.up-dlg::backdrop{background:var(--scrim)}
+.up-dlg h3{margin:0 0 8px;font-size:calc(16px * var(--uz, 1));font-weight:600}
+.up-dlg dl{margin:0 0 8px}
+.up-dlg dt{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.up-dlg dd{margin:0 0 8px}
+.up-dlg .up-bar{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
+.sheet .up-x dl{margin:0}
+.sheet .up-x dt{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.sheet .up-x dd{margin:0 0 8px}
+
+/* 지금 업데이트(이슈 #20311, 판단 10·11·12) — 네 단계·다시 켜기 띠·확인 창·실행 로그. 단계 칸은 네 표지를 다 싣고 class 가 하나를 보인다 */
+.up-steps{list-style:none;margin:16px 0 0;padding:0;display:flex;gap:24px;flex-wrap:wrap}
+.up-steps li{display:flex;align-items:center;gap:4px;color:var(--muted)}
+.up-steps .up-sx{display:none;align-items:center}
+.up-steps .up-sk{display:inline-flex;width:calc(20px * var(--uz, 1));justify-content:center;font-size:calc(12px * var(--uz, 1))}
+.up-steps li.done .up-sk,.up-steps li.now .up-sk,.up-steps li.bad .up-sk{display:none}
+.up-steps li.done .up-sd,.up-steps li.now .up-sn,.up-steps li.bad .up-sb{display:inline-flex}
+.up-steps li.done{color:var(--text)}
+.up-steps li.done .msr{color:var(--ok)}
+.up-steps li.now,.up-steps li.bad{color:var(--text);font-weight:600}
+.up-steps li.now .msr{color:var(--accent)}
+.up-steps li.bad .msr{color:var(--danger)}
+.up-band{margin-top:12px;padding:8px 12px;border-radius:8px;background:var(--surface-2);display:flex;gap:8px;align-items:center}
+.up-band[hidden]{display:none}
+.up-band > .msr{color:var(--accent);animation:up-spin 1s linear infinite}
+@media (prefers-reduced-motion:reduce){.up-band > .msr{animation:none}}
+.up-cft{margin:0 0 12px;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5}
+.up-kv{margin:0 0 12px}
+.up-kv dt{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.up-kv dd{margin:0 0 8px}
+.up-cfl{margin:0 0 16px;padding-left:20px}
+.up-cfl li{margin:4px 0}
+.up-cfc{margin:0 0 16px}
+.up-cfc .up-code{display:block;margin-top:4px}
+.up-cff .up-bar,.up-dlg .up-bar{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.up-cfp{max-width:520px;padding:16px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
+.up-cfw{display:flex;gap:4px;align-items:center;margin:0 0 12px;color:var(--danger)}
+.up-logp{max-height:50vh;overflow:auto;margin:0 0 8px;padding:8px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border);
+  font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:calc(12px * var(--uz, 1));line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+.up-logp:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.up-le{color:var(--danger)}
+.sheet .up-sb .up-bar{display:flex;flex-direction:column-reverse;gap:8px;margin-top:12px}
+.sheet .up-sb .up-bar .up-btn{width:100%;min-height:44px}
+.sheet .up-sb .up-kv dt{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.sheet .up-sb .up-kv dd{margin:0 0 8px}
+
+/* 폰 — 머리는 보는 자리, 두 줄 목록 */
+@media (max-width:767px){
+  .up-acts{display:none}
+  .up-phact{display:flex;margin-top:12px;gap:8px}
+  .up-phact .up-chkf,.up-phact .up-btn{flex:1}
+  .up-ph{display:inline}
+  .up-h2{margin-top:24px}
+  .up-vt{display:none}
+  .up-vl{display:block;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+  .up-ltool{min-height:48px}
+  .up-ltool .fbox{max-width:none;min-height:48px}
+  .up-lhead{display:none}
+  .up-gh{min-height:48px}
+  .up-gs{display:none}
+  .up-rw > .up-row{display:block;min-height:48px;padding:4px 16px}
+  .up-row .up-cn,.up-row .up-cp,.up-row .up-ca,.up-row .up-cs{display:none}
+  .up-row .up-ct .up-tag{display:none}
+  .up-row .up-l2{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .up-more{min-height:48px}
+  .up-gnote{padding:8px 16px}
+  .up-cmd .up-code{flex:0 0 100%}
+  .up-steps{flex-direction:column;gap:4px}
+}

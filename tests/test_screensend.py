@@ -85,11 +85,22 @@ def test_default_is_new_when_the_self_repo_has_no_field(conn):
     assert _dests(conn)["default"] == "new"                   # 관제소 저장소 기술지원이 없다
 
 
+def test_new_issue_repo_does_not_ask_the_issue_judgment(conn, monkeypatch):
+    """받은 요청의 저장소는 관제소 저장소뿐이다 — 모르면 「안 정함」(빈 키)이고 이슈 없는 판정(`repos.repo_key_for(conn)`)을 묻지 않는다
+    (이슈 #20179 판 2)."""
+    config.SELF_REPO = ("", "")
+    real = screensend.repos.repo_key_for
+    monkeypatch.setattr(screensend.repos, "repo_key_for", lambda c, issue_id=None: "zz" if issue_id is None else real(c, issue_id))
+    assert _dests(conn)["repo"] == ""
+    config.SELF_REPO = (SELF, "")
+    assert _dests(conn)["repo"] == SELF
+
+
 def test_default_is_none_when_no_self_repo_is_registered(conn):
     """관제소 저장소를 안 둔 콘솔(팀원)의 새 이슈는 그 콘솔의 제품 저장소에 선다 — 한 번 눌러 거기에 이슈와 세션이 생기지 않게 기본값을 비운다."""
     config.SELF_REPO = ("", "")                               # autouse 의 monkeypatch 가 되돌린다
     d = _dests(conn)
-    assert d["default"] is None and d["repo"] == "dflt"       # 콘솔 기본 저장소 키 — 새 이슈를 고르면 쓴다
+    assert d["default"] is None and d["repo"] == ""           # 관제소 저장소를 모르면 새 이슈는 「안 정함」(#20179 판 2)
     mine = _field(conn, "가", repo=SELF)
     _say(conn, mine, LONG)
     d = _dests(conn)
@@ -216,15 +227,67 @@ def test_here_needs_a_live_session_and_is_null_for_a_field_issue(conn):
     assert _dests(conn, agents=live, here=999999)["here"] is None            # 없는 이슈
 
 
-def test_the_secretary_is_here_not_a_field(conn):
-    """상시 비서(#20111)는 기술지원이 아니다 — 그 이슈를 보고 있을 때만 「지금 보는 이슈」로 서고 기본값이 되지 않는다. 세대가 둘이면 산 새 세대다."""
-    iid = tracker.create(conn, secretary.TITLE, tags=secretary_ledger.TAG, size="S")
+def _secretary(conn, *, sid=SID_A, bg="b0000001", repo=""):
+    """열린 조수 이슈(세션 행 하나) → 번호."""
+    key = repo or repos.NO_REPO
+    iid = tracker.create(conn, secretary.title_for(conn, key), tags=repos.with_tag(secretary_ledger.TAG, key), size="S")
+    tracker.add_session(conn, iid, f"i{iid}x1", claude_sid=sid, bg_id=bg)
+    return iid
+
+
+def test_the_secretary_is_a_row_not_here(conn):
+    """조수(#20111 결정 56)는 보낼 곳 목록의 줄이다 — 그 이슈를 보고 있어도 「지금 보는 이슈」로 따로 서지 않는다. 세대가 둘이면 산 새 세대다."""
+    iid = tracker.create(conn, secretary.title_for(conn, repos.NO_REPO), tags=repos.with_tag(secretary_ledger.TAG, repos.NO_REPO), size="S")
     tracker.add_session(conn, iid, f"i{iid}x1", claude_sid=SID_A, bg_id="b0000001")
     tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=SID_B, bg_id="b0000002")
     live = {**sd.live(sid=SID_A, bg="b0000001"), **sd.live(sid=SID_B, bg="b0000002")}
     d = _dests(conn, agents=live, here=iid)
-    assert (d["here"]["iid"], d["here"]["sid"]) == (iid, SID_B) and d["fields"] == [] and d["default"] == "new"
-    assert _dests(conn, agents=live)["here"] is None
+    assert d["here"] is None and [(f["iid"], f["sid"], f["name"]) for f in d["fields"]] == [(iid, SID_B, secretary.NAME)]
+    assert d["default"] == f"field:{iid}"
+
+
+def test_dests_secretary_first_and_default(conn):
+    """열린 조수는 목록 첫 줄이고, 이 기능으로 보낸 곳이 없으면 기본값이다 — 관제소 저장소 기술지원(②)보다 앞선다. 닫힌 조수는 안 선다."""
+    a = _field(conn, "가", repo=SELF, sid=SID_B, bg="b0000002")
+    _say(conn, a, LONG, sid=SID_B, created="2026-12-08T09:00:00")
+    sec = _secretary(conn, sid=SID_A, bg="b0000001")
+    d = _dests(conn)
+    assert [f["iid"] for f in d["fields"]] == [sec, a]        # 보낸 글이 없어도 조수가 앞
+    assert d["fields"][0]["name"] == secretary.NAME and d["fields"][0]["sid"] == SID_A
+    assert [f["sec"] for f in d["fields"]] == [True, False]   # 창이 조수 줄을 따로 그리는 표식
+    assert d["default"] == f"field:{sec}"
+    config.SELF_REPO = ("", "")                               # 관제소 저장소가 없는 콘솔도 조수는 기본값이다
+    assert _dests(conn)["default"] == f"field:{sec}"
+    tracker.update(conn, sec, state="done")
+    config.SELF_REPO = (SELF, "")
+    d = _dests(conn)
+    assert [f["iid"] for f in d["fields"]] == [a] and d["default"] == f"field:{a}"
+
+
+def test_dests_last_sent_wins(conn):
+    """마지막에 이 기능으로 보낸 곳이 있으면 그것이 기본값이다 — 조수는 첫 줄에 남는다. 조수에게 보낸 것도 기억에 든다. 담당자는 늘 이긴다."""
+    a = _field(conn, "가", repo="elsewhere", sid=SID_B, bg="b0000002")
+    sec = _secretary(conn, sid=SID_A, bg="b0000001")
+    _say(conn, a, screensend.HEAD + " " + LONG, sid=SID_B, created="2026-12-07T09:00:00")
+    d = _dests(conn)
+    assert d["default"] == f"field:{a}" and [f["iid"] for f in d["fields"]] == [sec, a]
+    _say(conn, sec, screensend.HEAD + " " + LONG, sid=SID_A, created="2026-12-08T09:00:00")
+    assert _dests(conn)["default"] == f"field:{sec}"
+    _say(conn, a, screensend.HEAD + " " + LONG, sid=SID_B, created="2026-12-08T10:00:00")
+    d = _dests(conn)
+    assert d["default"] == f"field:{a}" and d["fields"][0]["iid"] == sec     # 보낸 때가 새것이어도 조수가 첫 줄
+
+
+def test_two_secretaries_first_row_is_the_console_one(conn):
+    """조수가 저장소마다 서면 받는 곳 첫 줄은 「전체」의 조수 — 관제소(`watchdog`) 조수다(#20243 20243.2 기본값). 볼 것은 세지 않는다."""
+    edge = _secretary(conn, sid=SID_B, bg="b0000002", repo="edge")
+    none = _secretary(conn, sid="5e000000-0000-4000-8000-000000000009", bg="b0000009")
+    _say(conn, edge, LONG, sid=SID_B, created="2026-12-08T09:00:00")
+    assert _dests(conn)["fields"][0]["iid"] == edge            # 관제소 조수가 없으면 최근 사람 글이 있는 조수
+    wd = _secretary(conn, sid=SID_A, bg="b0000001", repo="watchdog")
+    d = _dests(conn)
+    assert d["fields"][0]["iid"] == wd and [f["sec"] for f in d["fields"]] == [True]
+    assert none not in [f["iid"] for f in d["fields"]]
 
 
 def test_agents_failure_still_lists_fields_with_known_sids(conn):

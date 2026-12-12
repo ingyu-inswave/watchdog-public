@@ -227,7 +227,7 @@ def test_publish_tree_plugins_all_enable(tmp_path):
 
 KST = datetime.timezone(datetime.timedelta(hours=9))
 PUBLISHED = [".github/workflows/ci.yml", "README.md", "diff-report/test_dr_ok.py", "plugins/alpha/plugin.py",
-             "plugins/alpha/tests/test_alpha_ok.py", "release.json", "secret-scrub/tests/test_scrub_ok.py",
+             "plugins/alpha/tests/test_alpha_ok.py", "release-notes.json", "release.json", "secret-scrub/tests/test_scrub_ok.py",
              "tests/test_core_ok.py"]
 
 
@@ -413,6 +413,160 @@ def test_publish_compat_comes_from_published_source(tmp_path):
     assert json.loads((tree / "release.json").read_text(encoding="utf-8")) == data
     assert release.number(str(tree)) == 3
 
+# ── 업데이트 기록(`release-notes.json`, 이슈 #20312) ─────────────────────────────────
+
+def _tracker(tmp_path):
+    """임시 tracker — 기록이 읽는 두 표만(`issue`, `merge_request`). 라이브 DB 와 떨어진 파일이다."""
+    import sqlite3
+    path = tmp_path / "tracker.db"
+    db = sqlite3.connect(path)
+    db.executescript("CREATE TABLE issue(id INTEGER PRIMARY KEY, title TEXT);"
+                     "CREATE TABLE merge_request(id INTEGER PRIMARY KEY, issue_id INTEGER, repo TEXT, state TEXT,"
+                     " detail TEXT, pan INTEGER);")
+    db.commit()
+    db.close()
+    return path
+
+
+def _merge(repo, env, db, issue, files, title=None, pan=0, q=None, prefix=SUB):
+    """`--no-ff` 머지 커밋 하나(제목 `[#N] 머지: …`) — `q` 면 tracker 에 머지된 행(머지 sha 짧은 꼴)을, `title` 이면
+    이슈 제목을 적는다. 머지 sha 전체를 돌려준다."""
+    import sqlite3
+    _git(repo, "checkout", "-q", "-b", f"b{issue}", env=env)
+    _commit(repo, env, files, prefix=prefix)
+    _git(repo, "checkout", "-q", "main", env=env)
+    _git(repo, "merge", "-q", "--no-ff", "-m", f"[#{issue}] 머지: b{issue} — 관제소 머지 큐", f"b{issue}", env=env)
+    full = _git(repo, "rev-parse", "HEAD", env=env)
+    c = sqlite3.connect(db)
+    if title is not None:
+        c.execute("INSERT OR REPLACE INTO issue VALUES (?, ?)", (issue, title))
+    if q is not None:
+        short = _git(repo, "rev-parse", "--short", "HEAD", env=env)
+        c.execute("INSERT INTO merge_request VALUES (?, ?, 'watchdog', 'merged', ?, ?)", (q, issue, f"{short} 머지", pan))
+    c.commit()
+    c.close()
+    return full
+
+
+def _notes_of(repo, ref="main"):
+    return json.loads(_git(repo, "show", f"{ref}:release-notes.json"))
+
+
+def test_publish_release_notes_records_merges_and_hides_titles(tmp_path, env):
+    """발행마다 기록 파일 앞에 그 발행 하나가 선다 — 지난 발행 원본부터 이번 원본까지의 첫 부모 머지 커밋(새것이 앞)에
+    tracker 의 판·큐 번호·이슈 제목. 고객사 이름이나 이 머신의 신원 값(여기선 git 메일)이 든 제목은 「(제목 가림)」이고,
+    tracker 행이 없는 머지는 커밋 제목의 이슈 번호만 싣는다. 걸러 쓴 기록은 발행 게이트를 지나고, tracker 는 읽기만 한다."""
+    home = _claude_home(tmp_path, env)
+    db = _tracker(tmp_path)
+    e = {**env, "WATCHDOG_TRACKER_DB": str(db)}
+    remote, clone = _remote_and_clone(tmp_path, env)
+    rc, out = _publish(tmp_path, e, "--push", "--repo-dir", str(clone))
+    assert rc == 0, out
+    first_parent = _git(home, "rev-parse", "main")
+    [r1] = _notes_of(remote)                         # 첫 발행 — 지난 원본이 없어 머지 목록은 빈다
+    assert r1 == {"rel": 1, "source": first_parent, "published": _release_of(remote)["published"], "merges": []}
+    m1 = _merge(home, env, db, 101, {"a.md": "가\n"}, title=f"{CUSTOMER} 현장 요청 반영", pan=1, q=501)
+    m2 = _merge(home, env, db, 102, {"b.md": "나\n"}, title="pub@example.com 계정 알림 손질", q=502)
+    m3 = _merge(home, env, db, 103, {"c.md": "다\n"}, title="업데이트 기록 파일", pan=2, q=503)
+    m4 = _merge(home, env, db, 104, {"d.md": "라\n"})                                 # tracker 행 없음
+    before = (os.stat(db).st_size, os.stat(db).st_mtime_ns)
+    rc, out = _publish(tmp_path, e, "--push", "--repo-dir", str(clone))
+    assert rc == 0, out
+    assert "게이트 비밀 0 · 게이트 리터럴 0 · 게이트 고객사 0 · 초록" in out
+    assert "업데이트 기록 · release-notes.json · 머지 4건 · 제목 3건(가림 2) · 발행 2개 몫" in out
+    notes = _notes_of(remote)
+    assert [r["rel"] for r in notes] == [2, 1] and notes[1]["source"] == first_parent
+    assert notes[0]["source"] == m4 and notes[0]["published"] == _release_of(remote)["published"]
+    got = [{k: v for k, v in m.items() if k != "at"} for m in notes[0]["merges"]]
+    assert got == [
+        {"issue": 104, "pan": None, "sha8": m4[:8], "q": None},
+        {"issue": 103, "pan": 2, "sha8": m3[:8], "q": 503, "title": "업데이트 기록 파일"},
+        {"issue": 102, "pan": 0, "sha8": m2[:8], "q": 502, "title": "(제목 가림)"},
+        {"issue": 101, "pan": 1, "sha8": m1[:8], "q": 501, "title": "(제목 가림)"},
+    ]
+    assert all(datetime.datetime.fromisoformat(m["at"]).tzinfo for m in notes[0]["merges"])
+    text = _git(remote, "show", "main:release-notes.json")
+    assert CUSTOMER not in text and "pub@example.com" not in text
+    assert (os.stat(db).st_size, os.stat(db).st_mtime_ns) == before
+
+
+def test_publish_release_notes_without_customer_list_drop_titles(tmp_path, env):
+    """고객사 목록이 비면 거르기가 고객사를 못 재므로 제목을 싣지 않는다 — 이슈 번호·판·sha 만."""
+    home = _claude_home(tmp_path, env)
+    db = _tracker(tmp_path)
+    e = {**env, "WATCHDOG_TRACKER_DB": str(db)}
+    remote, clone = _remote_and_clone(tmp_path, env)
+    empty = tmp_path / "empty-names.txt"
+    empty.write_text("# 비워 둠\n", encoding="utf-8")
+    rc, out = _publish(tmp_path, e, "--push", "--repo-dir", str(clone), names=str(empty))
+    assert rc == 0, out
+    m1 = _merge(home, env, db, 201, {"a.md": "가\n"}, title="평범한 제목", pan=3, q=601)
+    rc, out = _publish(tmp_path, e, "--push", "--repo-dir", str(clone), names=str(empty))
+    assert rc == 0, out
+    assert "업데이트 기록에 이슈 제목을 싣지 않는다" in out
+    [m] = _notes_of(remote)[0]["merges"]
+    assert {k: v for k, v in m.items() if k != "at"} == {"issue": 201, "pan": 3, "sha8": m1[:8], "q": 601}
+
+
+def test_publish_notes_only_change_is_no_change(tmp_path, env):
+    """발행 대상 밖(`specs/`)만 바꾼 머지는 콘솔 트리가 같고 기록만 달라질 자리다 — 「변경 없음」으로 끝나 빈 발행을
+    만들지 않는다. 그 머지는 다음 발행의 기록에 실린다."""
+    home = _claude_home(tmp_path, env)
+    db = _tracker(tmp_path)
+    e = {**env, "WATCHDOG_TRACKER_DB": str(db)}
+    remote, clone = _remote_and_clone(tmp_path, env)
+    rc, out = _publish(tmp_path, e, "--push", "--repo-dir", str(clone))
+    assert rc == 0, out
+    first = _git(remote, "rev-parse", "main")
+    ms = _merge(home, env, db, 301, {"specs/s.md": "설계\n"}, title="설계서만", q=701)
+    rc, out = _publish(tmp_path, e, "--push", "--repo-dir", str(clone))
+    assert rc == 0 and "변경 없음" in out, out
+    assert _git(remote, "rev-parse", "main") == first and _git(remote, "tag", "-l") == "r1"
+    mn = _merge(home, env, db, 302, {"NEW.md": "새 파일\n"}, title="새 파일", q=702)
+    rc, out = _publish(tmp_path, e, "--push", "--repo-dir", str(clone))
+    assert rc == 0, out
+    assert [m["sha8"] for m in _notes_of(remote)[0]["merges"]] == [mn[:8], ms[:8]]
+
+
+def test_same_as_previous_ignores_notes_file(tmp_path):
+    """「변경 없음」 가르기는 `release.json` 과 `release-notes.json` 만 뺀다 — 대조군: 다른 파일이 다르면 다르다."""
+    publish = _load_publish()
+    for other, want in ((None, True), ("NEW.md", False)):
+        tree, prev = tmp_path / f"t-{want}", tmp_path / f"p-{want}"
+        for root, notes in ((tree, "[]\n"), (prev, '[{"rel": 1}]\n')):
+            _write(root, {"README.md": "같다\n", "release.json": f'{{"number": {len(notes)}}}\n',
+                          "release-notes.json": notes})
+        if other:
+            _write(tree, {other: "새\n"})
+        assert publish.same_as_previous(str(tree), str(prev)) is want
+
+
+def test_release_notes_keep_thirty_releases(tmp_path, env):
+    """기록은 최근 30 발행 몫이다 — 지난 발행본의 기록(30개)을 이어 받아 앞에 이번 발행을 더하고 가장 오래된 하나를
+    떨군다. 지난 기록에 같은 번호가 있으면(되살린 실행) 이번 것으로 바꾼다."""
+    publish = _load_publish()
+    home = _claude_home(tmp_path, env)
+    src = _git(home, "rev-parse", "main")
+    clone = tmp_path / "prev-clone"
+    old = [{"rel": n, "source": src, "published": "2026-12-01", "merges": []} for n in range(30, 0, -1)]
+    _write(clone, {"release.json": json.dumps({"number": 30, "source": src}),
+                   "release-notes.json": json.dumps(old)})
+    _git(tmp_path, "init", "-q", str(clone), env=env)
+    _git(clone, "add", "-A", env=env)
+    _git(clone, "commit", "-q", "-m", "r30", env=env)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    names = _names(tmp_path, CUSTOMER)
+    notes = publish.build_notes(str(home), str(clone), src, 31, "2026-12-11", str(tree), names,
+                                str(tmp_path / "no-tracker.db"))
+    assert len(notes) == publish.NOTES_KEEP == 30
+    assert [r["rel"] for r in notes] == list(range(31, 1, -1))
+    assert notes[0] == {"rel": 31, "source": src, "published": "2026-12-11", "merges": []}
+    again = publish.build_notes(str(home), str(clone), src, 30, "2026-12-11", str(tree), names,
+                                str(tmp_path / "no-tracker.db"))
+    assert [r["rel"] for r in again][:2] == [30, 29] and len(again) == 30
+
+
 # ── 쓰기 없는 --dry-run ───────────────────────────────────────────────────────
 
 def test_publish_dry_run_writes_nothing(tmp_path, env):
@@ -427,8 +581,8 @@ def test_publish_dry_run_writes_nothing(tmp_path, env):
     rc, out = _publish(tmp_path, env, "--dry-run", "--repo-dir", str(clone))
     assert rc == 0, out
     assert f"main = {sha[:12]}" in out
-    # 합성 트리 — 제외 목록·프로젝트 플러그인·캐시를 뺀 파일 수 + 발행 번호 파일(release.json)
-    assert re.search(r"트리 · 관제소 · 파일 8개 · ", out), out
+    # 합성 트리 — 제외 목록·프로젝트 플러그인·캐시를 뺀 파일 수 + 발행 번호 파일(release.json)·업데이트 기록(release-notes.json)
+    assert re.search(r"트리 · 관제소 · 파일 9개 · ", out), out
     assert "발행 번호 · r1" in out
     assert "게이트 비밀 0 · 게이트 리터럴 0 · 게이트 고객사 0 · 초록" in out
     assert re.search(r"pytest core · 초록 · 3 passed", out), out
@@ -529,7 +683,7 @@ def test_publish_first_then_second_passes_guard(tmp_path, env):
     assert _tree_of(remote) == PUBLISHED
     msg = _git(remote, "log", "-1", "--format=%B", "main")
     assert msg.splitlines()[0] == f"관제소 발행 r1 — watchdog {sha1[:12]}"
-    assert f"watchdog {sha1}" in msg and "파일 8개" in msg
+    assert f"watchdog {sha1}" in msg and "파일 9개" in msg
     assert "게이트 비밀 0" in msg and "게이트 고객사 0" in msg and "pytest core · 초록" in msg
 
     sha2 = _commit(home, env, {"NEW.md": "새 파일\n"}, remove=["README.md"])
@@ -868,10 +1022,7 @@ def test_publish_tree_pytest_green(tmp_path, env):
     last = out.strip().splitlines()[-1]
     assert last.endswith("이유: pytest core tests/test_core_bad.py::test_bad"), last
     assert _git(remote, "for-each-ref") == ""
-    # 상태 자리에는 빨강이던 원본 커밋 하나만 남는다(이슈 #20121) — 마지막 발행 SHA 는 쓰지 않는다
-    assert [p.name for p in (tmp_path / "state").iterdir()] == ["publish-last.red"]
-    assert (tmp_path / "state" / "publish-last.red").read_text().strip() == \
-        _git(tmp_path / "claude-home", "rev-parse", "main")
+    assert not (tmp_path / "state").exists() or list((tmp_path / "state").iterdir()) == []
 
 
 # ── 플러그인 대상 ─────────────────────────────────────────────────────────────
@@ -1083,41 +1234,6 @@ def test_pytest_runs_at_low_priority(tmp_path, monkeypatch):
         monkeypatch.setattr(claude_run, "low_prio_prefix", lambda p=prefix: list(p))
         assert publish._pytest("core", str(tmp_path), ["tests/"], {}, str(tmp_path), 0)[0]
         assert calls[-1][:len(prefix) + 3] == [*prefix, sys.executable, "-m", "pytest"]
-
-
-def test_if_changed_skips_known_red_commit_until_main_moves(tmp_path, env, monkeypatch, capsys):
-    """주기 실행(`--push --if-changed`)은 빨강이던 커밋을 다시 재지 않는다(이슈 #20121) — main 이 바뀌면 다시 재고, 깃발 없는
-    `--push` 는 같은 커밋도 다시 잰다. 빨강의 마지막 줄은 이유를 든 판정 줄이다(알림이 꼬리를 싣는다)."""
-    home = _claude_home(tmp_path, env)
-    remote, clone = _remote_and_clone(tmp_path, env)
-    for k in [k for k in os.environ if k.startswith("GIT_")]:
-        monkeypatch.delenv(k)
-    for k in ("HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "TMPDIR", "WATCHDOG_SITE"):
-        monkeypatch.setenv(k, env[k])
-    publish = _load_publish()
-    ran, green = [], [False]
-
-    def fake_pytest(name, cwd, targets, e, work, idx):
-        ran.append(name)
-        return green[0], f"pytest {name} · {'초록' if green[0] else '빨강'} · 가짜"
-
-    monkeypatch.setattr(publish, "_pytest", fake_pytest)
-    base = ["--push", "--source", str(home / SUB), "--repo-dir", str(clone),
-            "--customer-names", _names(tmp_path, CUSTOMER), "--state-file", str(tmp_path / "state" / "publish-last")]
-    tick = base + ["--if-changed"]
-    assert publish.main(tick) == 1 and ran
-    assert capsys.readouterr().out.strip().splitlines()[-1].startswith("[publish] 판정 · 빨강 — ")
-
-    ran.clear()
-    assert publish.main(tick) == 0 and ran == []
-    assert "건너뜀 — 원본이 지난 발행에서 빨강이던" in capsys.readouterr().out
-    assert publish.main(base) == 1 and ran                  # 손으로 치면 다시 잰다
-
-    ran.clear()
-    green[0] = True
-    _commit(home, env, {"FIX.md": "수리\n"})
-    assert publish.main(tick) == 0 and ran
-    assert _git(remote, "tag", "-l") == "r1"
 
 
 def test_pytest_line_carries_summary_not_server_noise(tmp_path, monkeypatch):

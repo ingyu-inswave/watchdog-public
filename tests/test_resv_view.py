@@ -11,7 +11,6 @@ import batch
 import flow
 import issues
 import next_view as nv
-import now_view
 import preflight
 import reserve
 import resv_view
@@ -19,15 +18,15 @@ import resvact
 import sessionlist
 import tracker
 from test_diag_view import snap  # noqa: F401
-from test_diagnose import DONE, NOW, TODAY, _day, _issue, _log, _pans, _quiet, _until, _wd  # noqa: F401
+from test_diagnose import DONE, _at, _day, _issue, _log, _pans, _quiet, _until, _wd  # noqa: F401
 from test_next_view import TOKEN, _hidden, _launch_forms, conn, lc  # noqa: F401
 
 NASTY = '첫 <b>"굵게"</b> & 끝'
 
 
-def _win(conn, iid, do, *, back="", now=NOW, **kw):
+def _win(conn, iid, do, *, back="", now=None, **kw):
     got, _frag = nv._prep(conn, iid, registry=((), ""), diag=False, force_pf=do == "now", **kw)
-    return resv_view.window(conn, got["issue"], got["launch"], do, token="T", back=back, today=TODAY.isoformat(), now=now)
+    return resv_view.window(conn, got["issue"], got["launch"], do, token="T", back=back, today=_day(0), now=now or _at(7, 30))
 
 
 def _reserved(conn, n=6, cond="이레 지켜보기", **kw):
@@ -64,12 +63,12 @@ def test_book_window_offers_three_days_from_today_and_counts_the_crowded_one(con
 def test_today_can_be_picked_only_before_the_hour(conn):
     iid = _issue(conn)
     assert f'min="{_day(0)}"' in _win(conn, iid, "book") and f'data-min="{_day(0)}"' in _win(conn, iid, "book")
-    assert f'min="{_day(1)}"' in _win(conn, iid, "book", now=NOW.replace(hour=8, minute=0))
+    assert f'min="{_day(1)}"' in _win(conn, iid, "book", now=_at(8))
 
 
 def test_todays_held_reservation_can_keep_its_day(conn):
     """08:00 이 지나도 안 떴으면 오늘을 그대로 둘 수 있고, 창은 그때 언제 뜨는지 말한다. 앞날 예약에서는 오늘을 새로 못 고른다."""
-    late = NOW.replace(hour=9)
+    late = _at(9, 30)
     note = "오늘 08:00 은 지났다. 날짜를 그대로 두면 다음 08:00 차례다"
     held, ahead = _reserved(conn, 0), _reserved(conn)
     h = _win(conn, held, "edit", now=late)
@@ -117,6 +116,19 @@ def test_book_window_warns_when_the_day_will_not_launch(conn, monkeypatch):
     assert "그날이 와도 안 뜬다 — 선행 #" in _win(conn, iid, "book")
     monkeypatch.setattr(batch, "catalog_off", lambda conn, key: key == "pan-wake")
     assert "그날이 와도 안 뜬다 — 판 깨우기가 꺼져 있다" in _win(conn, _issue(conn), "book")
+
+
+def test_book_window_on_a_recheck_issue_says_to_clear_the_date_first(conn):
+    """이슈 #20147 규칙 라 — 걸 수는 있고, 창이 안 뜬다고 먼저 말한다."""
+    iid = _issue(conn)
+    at = _day(7)
+    assert tracker.recheck_set(conn, iid, at, _day(0), "") is not None
+    h = html.unescape(_win(conn, iid, "book"))
+    assert f"그날이 와도 안 뜬다 — 다시 챙길 날 {_wd(at)}이 걸려 있다. 먼저 날짜를 지운다" in h
+    assert "data-rs-go" in h                                             # 걸 수는 있다
+    tracker.add_dep(conn, iid, _issue(conn, title="앞"))                 # 다른 까닭이 앞서면 그 말만 한다
+    tracker.recheck_clear(conn, iid)
+    assert "먼저 날짜를 지운다" not in html.unescape(_win(conn, iid, "book"))
 
 
 # ── 지금 띄우기와 사건 예약의 취소 ──────────────────────────────────────────
@@ -187,7 +199,7 @@ def test_address_without_an_action_opens_the_fitting_one(lc, conn, kw, title):  
 @pytest.fixture
 def morning(monkeypatch):
     """오늘 07:30 — 오늘도 고를 수 있는 때."""
-    monkeypatch.setattr(tracker, "_now", lambda: f"{TODAY.isoformat()}T07:30:00")
+    monkeypatch.setattr(tracker, "_now", lambda: f"{_day(0)}T07:30:00")
 
 
 def _post(lc, iid, **f):
@@ -237,8 +249,9 @@ def test_form_without_script_goes_back_where_it_came_from(conn, morning):
 # ── 손잡이 ──────────────────────────────────────────────────────────────────
 
 def _resv_links(h):
+    """예약 창 링크만 — 같은 `data-resv` 로 여는 다시 챙길 날 창(`/recheck`, 이슈 #20147)은 뺀다."""
     return [(html.unescape(a), re.sub(r"<[^>]+>", " ", t).split(maxsplit=1)[1].strip())
-            for a, t in re.findall(r'<a class="[^"]*" data-resv href="([^"]+)"[^>]*>(.*?)</a>', h)]
+            for a, t in re.findall(r'<a class="[^"]*" data-resv href="([^"]+)"[^>]*>(.*?)</a>', h) if "/recheck" not in a]
 
 
 def test_reserved_head_line_stays_folded_and_narrow_with_two_buttons(conn):
@@ -266,14 +279,13 @@ def test_head_taken_by_another_job_still_reaches_the_window(conn):
     assert '<details class="dg-d" data-fresh-ok><summary' in h and len(_resv_links(h[h.index('class="dg-in"'):])) == 2
 
 
-def test_now_screen_row_opens_the_panel_with_both_buttons(conn):
+def test_reserved_diag_foot_has_both_buttons_back_to_issues(conn):
+    """옛 「지금」 예약 행(`now_view._resv_row`)은 #20145 판 2 로 걷었다 — 진단 바닥의 두 단추와 돌아올 곳만 잰다."""
     iid = _reserved(conn, rounds=1)
-    row = flow.one(conn, iid)
-    h = now_view._resv_row(row, False)
-    assert h.startswith("<div") and f'data-rp-src="/issues/{iid}/diag?on=now"' in h and "data-swipe" not in h and h.count('class="mi"') == 1
     foot = nv.render_diag_for(conn, iid, token="T", registry=((), ""))
-    assert _resv_links(foot[foot.index('class="dg-foot"'):]) == [(f"/issues/{iid}/resv?do=edit&back=/", "예약 변경"),
-                                                                 (f"/issues/{iid}/resv?do=now&back=/", "지금 띄우기")]
+    # 기본 갈래(`on=flow`, `next_view.DIAG_ON`)의 돌아올 곳은 이슈 화면이다
+    assert _resv_links(foot[foot.index('class="dg-foot"'):]) == [(f"/issues/{iid}/resv?do=edit&back=/issues", "예약 변경"),
+                                                                 (f"/issues/{iid}/resv?do=now&back=/issues", "지금 띄우기")]
 
 
 def test_row_menus_carry_the_window_only_on_reserved_rows(conn):
@@ -288,17 +300,15 @@ def test_row_menus_carry_the_window_only_on_reserved_rows(conn):
     assert "wdResv" in listed
 
 
-def test_canceled_issue_is_not_called_stalled_on_the_now_screen(conn):
-    import now_list
+def test_canceled_issue_waits_for_a_person(conn):
     iid = _reserved(conn, rounds=1)
     assert resvact.cancel(conn, iid, was=_day(6))[0] == 200
     row = flow.one(conn, iid)
-    assert (row["bucket"], row["status"]) == ("wait", "사람이 띄울 판") and "사람이 띄울 판" in now_list._stall_tail(row)
-    assert "멈춤" not in now_list._stall_tail(row)
+    assert (row["bucket"], row["status"]) == ("wait", "사람이 띄울 판")
 
 
 def test_every_screen_that_opens_the_window_loads_it():
     import inspect
     import flow_view
-    for fn in (now_view.render_page, flow_view.render_page, issues.render_issue_detail):
+    for fn in (flow_view.render_page, issues.render_issue_detail):
         assert "ui.RESV_JS" in inspect.getsource(fn)

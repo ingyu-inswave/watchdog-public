@@ -1,4 +1,4 @@
-"""맡길 거리 그림(이슈 #1228) — 목록·확인 줄·쪽(Task 4), 지금 화면 카드(Task 8), 스크립트 계약(Task 9)."""
+"""맡길 거리 그림(이슈 #1228) — 목록·확인 줄·쪽(Task 4), 옛 「지금」 화면 카드(Task 8), 스크립트 계약(Task 9)."""
 import datetime as dt
 
 import config
@@ -112,47 +112,6 @@ def test_forms_and_fragment_carry_base_path(monkeypatch):        # Review Focus 
     assert 'href="/watchdog/delegate?bundle=' in h and 'action="/watchdog/issues/1222/archive"' in h
 
 
-# ── Task 8: 지금 화면 카드 ────────────────────────────────────────────────────
-
-def test_card_three_lines_and_bundle_link():
-    m = _m(chunks=[CHUNK], singles=[_row(1222, "결정 파서")], tidy=[_row(877, "보안 점검", prio="high"), _row(1210, "하나카드")],
-           other=[_row(92, "납품"), _row(716, "설치형 앱"), _row(724, "야간")],
-           counts={"ready": 4, "tidy": 2, "other": 3, "total": 9})
-    h = dv.render_card(m)
-    assert '맡길 거리 <span class="num">9</span>' in h and "모두 보기" in h
-    assert "배치 게이트 빨강 3건 · #1222 결정 파서" in h and "/delegate?bundle=" in h
-    assert "높음 #877 보안 점검" in h and "최근 #1210 하나카드" in h
-    assert "#92 납품 · #716 설치형 앱" in h and "#724" not in h
-    assert "바로 4 · 정리 2 · 그 밖 3" in h and "18:40 기준" in h and "dlg-fill" not in h
-
-
-def test_card_empty_keeps_card():
-    h = dv.render_card(_m())
-    assert "묶이지 않은 대기 이슈가 없다" in h and "<h2>새로 맡기기</h2>" in h and 'data-key="dlg"' in h
-
-
-def test_delegate_card_is_one_row():
-    """지금 「새로 맡기기」 절(#2349 Task 8) — 두 줄 행 하나 + 목록 줄. 행 안 보이는 단추 0, 판 줄은 숨은 .rp-acts 안."""
-    import re
-    h = dv.render_card(_m(chunks=[CHUNK], counts={"ready": 2, "tidy": 1, "other": 0, "total": 3}))
-    assert h.startswith('<div class="nw-dlg">') and h.count('class="rp-row rp-2"') == 1
-    row = h[h.index('<div class="rp-row'):]
-    vis, acts = row.split('<div class="rp-acts" hidden>')
-    assert "바로 2 · 정리 1 · 그 밖 0" in vis and not re.search(r"<(a|button|form)\b", vis)
-    acts = acts.split("</div>")[0]
-    assert "묶어 맡기기" in acts and "맡길 거리 모두 보기" in acts
-    assert 'class="nw-link" href="/delegate"' in h and h.rindex("맡길 거리 모두 보기") > h.index('<div class="rp-info"')
-    # 덩어리가 없으면 「묶어 맡기기」 줄이 없다
-    h = dv.render_card(_m(singles=[_row(5)], counts={"ready": 1, "tidy": 0, "other": 0, "total": 1}))
-    assert "묶어 맡기기" not in h and "맡길 거리 모두 보기" in h
-
-
-def test_card_links_carry_base_path(monkeypatch):               # Review Focus 4
-    monkeypatch.setattr(config, "BASE_PATH", "/watchdog")
-    h = dv.render_card(_m(chunks=[CHUNK], counts={"ready": 3, "tidy": 0, "other": 0, "total": 3}))
-    assert 'href="/watchdog/delegate"' in h and 'href="/watchdog/delegate?bundle=' in h
-
-
 # ── Task 9: 스크립트 계약·토큰 ────────────────────────────────────────────────
 
 import pathlib  # noqa: E402
@@ -200,8 +159,14 @@ def test_delegate_js_defers_give_and_later_and_draws_recent():
     assert "S.defer(f," in s and "window.esqRecent.add(iid,kind)" in s      # 그림은 web/recent_done.js(test_swipe_js)
 
 
-def test_shell_has_control_border_token_twice():
-    assert ui.CSS.count("--control-border:") == 2 and ".dlg-t" in ui.CSS and ".dlg-prow" in ui.CSS
+def test_control_border_token_lives_only_in_theme_blocks():
+    """선 토큰은 테마 덩이에만 선다 — 밝음 `:root`·어두움 `data-scheme` 과 그 OS 폴백(같은 값) 둘, 터미널 팔레트 아홉의 `var(--muted)`
+    (이슈 #20317). 부품 규칙이 다시 정하지 않는다."""
+    import view
+    css = ui.CSS
+    assert css.count("--control-border:") == 3 + len(view.THEMES) - 1 and ".dlg-t" in css and ".dlg-prow" in css
+    assert css.count("--control-border:#7b8591") == 1 and css.count("--control-border:#6b7785") == 2
+    assert css.count("--control-border:var(--muted)") == len(view.THEMES) - 1
 
 
 # ── 리뷰 반영 4(b): 확인 줄이 열린 동안 목록을 다시 받지 않는다 ────────────────
@@ -255,8 +220,27 @@ def test_swipe_marks_never_on_desktop_rows():
     assert "data-swipe-" not in desk and "data-sw=" not in desk and 'data-swipe="' not in h
 
 
-def test_delegate_subnav_is_the_now_group_and_hints_the_first_give_row():
-    """맡길 거리는 「지금」 묶음 둘째 칩 — 칩 줄 `data-subnav="/"`(이슈 #1229 Task 5). 첫 행 힌트는 첫 왼쪽 밀기(나중에) 줄
-    (이슈 #2308 — 오른쪽 밀기가 없어졌다)."""
-    assert ui.subnav("/delegate").startswith('<div class="chips" data-subnav="/">')
+def test_delegate_subnav_is_the_issues_group_and_hints_the_first_give_row():
+    """맡길 거리는 이슈 묶음 칩 — 칩 줄 `data-subnav="/issues"`(「지금」 묶음이 이슈로 합쳐졌다, #20145 판 2 판단 21). 첫 행
+    힌트는 첫 왼쪽 밀기(나중에) 줄(이슈 #2308 — 오른쪽 밀기가 없어졌다)."""
+    assert ui.subnav("/delegate").startswith('<div class="chips" data-subnav="/issues">')
+    assert ui.SUBNAV["/issues"][-1] == ("/delegate", "맡길 거리", "outbox")       # 코어 묶음 끝(관전 뒤)
     assert "S.hint('.dlg-plist .dlg-prow[data-swipe-l]')" in ui.DELEGATE_JS
+
+
+def test_other_tail_line():
+    """#20152 판 1 — 「그 밖」 끝에 걷은 담당 직접 수 줄(이슈 목록 「내가 할 일」 탭으로). 0 이면 줄이 없다."""
+    tail = '<a href="/issues?t=mine">직접 맡은 일 2건 — 이슈에서</a>'
+    h = dv.render_list(_m(other=[_row(716, size="M")], counts={"ready": 0, "tidy": 0, "other": 1, "total": 1, "direct": 2}),
+                       token="T")
+    other = h[h.index('id="dlg-other"'):]
+    other = other[:other.index("</section>")]
+    assert tail in other
+    assert "직접 맡은 일" not in dv.render_list(_m(other=[_row(716, size="M")]), token="T")
+    # 「그 밖」이 비어도 줄은 선다
+    h = dv.render_list(_m(singles=[_row(1222)], counts={"ready": 1, "tidy": 0, "other": 0, "total": 1, "direct": 3}), token="T")
+    other = h[h.index('id="dlg-other"'):]
+    assert "그 밖 이슈가 없다" in other and '<a href="/issues?t=mine">직접 맡은 일 3건 — 이슈에서</a>' in other[:other.index("</section>")]
+    # 걷은 뒤 맡길 거리가 하나도 없어도 줄은 남는다
+    h = dv.render_list(_m(counts={"ready": 0, "tidy": 0, "other": 0, "total": 0, "direct": 1}), token="T")
+    assert dv.EMPTY_ALL in h and '<a href="/issues?t=mine">직접 맡은 일 1건 — 이슈에서</a>' in h

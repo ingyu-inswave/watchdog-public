@@ -3,7 +3,7 @@
 
 - 거르기 규칙(판단 5·39): 번호 앞자리와 제목 낱말(모두 들어야), 본문은 안 본다 — `tracker.filter_match` 와 `list_issues(q=)`.
 - 차례별 거르기(판단 7·41·33): 묶음 안에서 거르고 빈 묶음은 숨고, 대기 접이는 펴고, 맨 앞에 「본문까지 찾기」 줄.
-- 정지 행(판단 48): 「내 차례」 맨 위 한 행, 거르는 동안 숨는다.
+- 정지 행(판단 48): 「내 차례」 끝 「머지 큐 몫」 층의 첫 행(세지 않는다, 이슈 #20141), 거르는 동안 숨는다.
 - 도구줄(#2280 판단 10·48·88, 판단 9·10·47): 나눔 단추 둘 + ⋯ + 거르기 칸.
 - 주소: `/issues?q=` 는 차례별, 다른 쿼리는 종전 그대로. 상태별의 목록 몸통 조각 `frag=rows`.
 """
@@ -120,8 +120,9 @@ def test_flow_list_counts_the_made_view_only_when_filtering(monkeypatch):
     conn.close()
     calls = []
     real = tracker.made_count
-    # 거르기 글 수만 적는다 — 대기 「모두」 줄의 수(`state="open"`)는 따로 센다(아래 시험)
-    monkeypatch.setattr(tracker, "made_count", lambda c, q="", **kw: (None if kw else calls.append(q)) or real(c, q, **kw))
+    # 거르기 글 수만 적는다 — 대기 「모두」 줄의 수(`state="open"`)는 따로 센다(아래 시험). 두 부름 모두 `ids`(보는 저장소의 이슈
+    # 집합, 「전체」면 None)·`works`(일 색인)를 실을 수 있으므로 `state` 로 가른다(이슈 #20179 판 4 작업 5 `_scope_ids`)
+    monkeypatch.setattr(tracker, "made_count", lambda c, q="", **kw: (None if kw.get("state") else calls.append(q)) or real(c, q, **kw))
     assert "— 2건" in fv.render_list_fragment("TOK", q="가나") and calls == ["가나"]
     assert "— 2건" in fv.render_page("TOK", q="가나")
     calls.clear()
@@ -183,15 +184,15 @@ def test_flow_fragment_and_page_carry_q(monkeypatch):
 HALT = ("EdgeSquare", f"{TODAY}T09:41:07 · 큐 12 #2300 feat-x 게이트 red — 실패 3")
 
 
-def test_halt_row_is_first_in_my_turn_and_links_to_merge():
-    rows = _rows([_issue(1), _issue(2)], sess=[_sess(1, "wait", "decision")])
+def test_halt_row_stands_uncounted_under_the_merge_head_and_links_to_merge():
+    rows = _rows([_issue(1), _issue(2)], sess=[_sess(1, "wait", "ask")])
     h = fv.render_list(rows, token="TOK", halts=[HALT], now=NOW)
     me = h[h.index('id="wf-g-me"'):h.index('id="wf-g-wait"')]
-    first = me[me.index('<div class="wf-row'):me.index('<div class="wf-row', me.index('<div class="wf-row') + 1)]
-    assert 'data-key="halt-EdgeSquare"' in first and first.count("data-nav-main") == 1
-    assert f'href="/merge"' in first and "warning" in first and "wf-danger" in first
-    assert "머지 큐가 멈췄다 · EdgeSquare · 09:41 부터" in first and "머지 큐에서 다시 돌린다" in first
-    assert '<span class="pill warn">2</span>' in me                       # 정지 행도 센다
+    counted, stop = me.split('<div class="wf-layer', 1)
+    assert 'data-key="issue-1"' in counted and "halt-" not in counted and '<span class="pill warn">1</span>' in counted
+    assert "머지 큐 몫" in stop and 'data-key="halt-EdgeSquare"' in stop and stop.count("data-nav-main") == 1
+    assert 'href="/merge"' in stop and "warning" in stop and "wf-danger" in stop
+    assert "머지 큐가 멈췄다 · EdgeSquare · 09:41 부터" in stop and "머지 큐에서 다시 돌린다" in stop
 
 
 def test_halt_row_stands_alone_and_hides_while_filtering():
@@ -218,7 +219,7 @@ def test_issue_page_has_no_merge_strip(monkeypatch):
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [], ""))
     h = fv.render_page("TOK")
     assert "/merge/strip" not in h and "merge-strip" not in h
-    assert "wf-lhead" not in h                                           # 범례는 ⋯ 「칸 읽는 법」으로
+    assert "wf-lhead" not in h                                           # 범례는 ⋯ 「행 읽는 법」으로
     assert "/merge/strip" not in ui.FLOW_JS and "refreshStrip" not in ui.FLOW_JS
 
 
@@ -247,22 +248,23 @@ def test_toolbar_segments_three_with_grouping_tooltips_and_q():
 def test_toolbar_menu_items():
     h = fv.toolbar("turn")
     menu = h[h.index('class="rowmenu wf-tools"'):]
-    assert re.findall(r'<a class="mi" href="([^"]+)">([^<]+)</a>', menu) == [
-        ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/secretary/start", "상시 비서 시작"),
-        ("/merge", "머지 큐 열기")]
-    assert "칸 읽는 법" in menu and "원판 세션 · 고리 머지 · 칸에 대면 단계 이름" in menu
+    # 항목에 속성이 더 붙을 수 있다 — 「조수 시작」은 `data-sec`(조수 창이 가로챈다, 이슈 #20243)
+    assert re.findall(r'<a class="mi" href="([^"]+)"[^>]*>([^<]+)</a>', menu) == [
+        ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/secretary/start", "조수 시작"),
+        ("/delegate", "맡길 거리"), ("/merge", "머지 큐 열기")]     # 맡길 거리는 「지금」 묶음에서 왔다(#20145 판 2 판단 20)
+    assert "맡길 거리" in re.search(r'<summary aria-label="보기 더"[^>]*>', menu).group(0)    # 툴팁 글에도
+    assert "행 읽는 법" in menu and fv.LEGEND in menu and fv.LEGEND_CELLS in menu
     assert "<kbd>n</kbd> 새 이슈" in menu and "<kbd>f</kbd> 거르기 칸" in menu and "<kbd>j</kbd>" in menu
-    # 키와 행 누르는 법(#2280 판단 88) — Enter·`.`, 폰 누름·길게 누름, 데스크톱 누름·두 번 누름
+    # 키와 행 누르는 법(#2280 판단 88 → 이슈 #20145) — Enter·→·`.`·r, 폰 누름·길게 누름, 데스크톱 누름·점 셋
     legend = menu[menu.index('<div class="wf-legend-b">'):menu.index("</details>")]
     assert re.findall(r"<p>(.*?)</p>", legend) == [
-        "원판 세션 · 고리 머지 · 칸에 대면 단계 이름",
-        "<kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 거르기 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · <kbd>Enter</kbd> 이슈 열기 · "
-        "<kbd>.</kbd> 행 메뉴",
-        "폰: 누르면 대화(세션이 없던 이슈는 정보) · 오른쪽으로 밀면 정보 · 길게 누르면 동작 시트",
-        "데스크톱: 누르면 오른쪽 패널 · 두 번 누르면 이슈 열기"]
+        fv.LEGEND, fv.LEGEND_CELLS,
+        "<kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 거르기 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · <kbd>Enter</kbd> 들어가기 · "
+        "<kbd>→</kbd> 동작 판 · <kbd>.</kbd> 판의 고정 · <kbd>r</kbd> 판의 기록 쓰기",
+        fv.LEGEND_TOUCH, fv.LEGEND_DESK]     # 한 번 누름=판(이슈 #20255), 숨은 값·관련 이슈 펼침(이슈 #20284, test_flow_page)
     for v in ("list", "chains", "made"):
         other = fv.toolbar(v)
-        assert "칸 읽는 법" not in other and "길게 누르면" not in other and "<kbd>Enter</kbd>" not in other
+        assert "행 읽는 법" not in other and "길게 누르면" not in other and "<kbd>Enter</kbd>" not in other
 
 
 def test_toolbar_filter_field_contract():
@@ -288,7 +290,9 @@ def test_chains_toolbar_has_no_pressed_segment_and_no_filter():
 def test_old_head_link_and_view_chips_are_gone(monkeypatch):
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [], ""))
     for h in (fv.render_page("TOK"), issues.render_issues_page("TOK")):
-        assert "wf-views" not in h and h.count('href="/field"') == 1 and "btns end" not in h
+        # /field 는 화면 메뉴 한 줄 — 서랍 칸·서브탭 칩(이슈 #20243 판 3 「기술지원」 칸)은 메뉴라 따로 센다
+        assert "wf-views" not in h and h.count('class="mi" href="/field"') == 1 and "btns end" not in h
+        assert h.count('href="/field"') == 1 + h.count('class="ditem sub" href="/field"') + h.count('class="chip" href="/field"')
         assert ui.ISSUEFIND_JS in h
         assert h.index(ui.FILTERBOX_JS) < h.index(ui.ISSUEFIND_JS)          # 공용 거르기 모듈이 이슈 엔진 앞에
 
@@ -398,7 +402,7 @@ def test_toolbar_menu_button_is_an_icon_button_not_the_done_more_link():
     css = open(fv.__file__.rsplit("/", 1)[0] + "/web/shell.css", encoding="utf-8").read()
     btn = css_rule(css, ".wf-bar>.wf-tools>summary")
     assert "min-width:32px" in btn and "min-height:32px" in btn and "border:1px solid var(--control-border)" in btn
-    assert "font-size:20px" in css_rule(css, ".wf-bar>.wf-tools>summary .msr")
+    assert "font-size:calc(20px * var(--uz, 1))" in css_rule(css, ".wf-bar>.wf-tools>summary .msr")
     assert ".wf-bar>.wf-tools>summary{min-width:44px;min-height:44px}" in css    # 폰·터치
 
 
@@ -418,7 +422,7 @@ def test_rows_carry_ids_and_title_for_the_on_screen_filter():
                                                  {"id": 11, "state": "open", "done_at": None}])
     rows = _rows([rep]) + _rows([], sess=[_sess(None, "work", "working", bg="dddddddd")])
     h = fv.render_list(rows, token="TOK")
-    assert 'data-key="issue-11" data-ids="11 10" data-title="대표 &lt;제목&gt;" data-lp>' in h
+    assert 'data-key="issue-11" data-ids="11 10" data-title="대표 &lt;제목&gt;" data-lp data-rp-full>' in h
     assert re.search(r'data-key="bg-dddddddd" data-ids="" data-title="[^"]+" data-lp>', h)
     conn = tracker.connect()
     a = new_issue(conn, "상태별 행", body="본문 낱말 코끼리")
@@ -465,10 +469,10 @@ def test_guide_line_has_one_text_span_marked_for_the_script():
 
 
 def test_legend_item_in_the_menu_is_styled_like_the_other_items():
-    # ⋯ 의 「칸 읽는 법」(접이 summary)도 a.mi 와 같은 안쪽 여백·글꼴, 폰·터치 44px(리뷰 — 왼쪽에 붙어 섰다)
+    # ⋯ 의 「행 읽는 법」(접이 summary)도 a.mi 와 같은 안쪽 여백·글꼴, 폰·터치 44px(리뷰 — 왼쪽에 붙어 섰다)
     from helpers import css_rule
     css = open(fv.__file__.rsplit("/", 1)[0] + "/web/shell.css", encoding="utf-8").read()
     rule = css_rule(css, ".rowmenu .rmenu summary.mi")
-    for decl in ("padding:10px 12px", "font-size:13.5px", "font-weight:600", "display:flex"):
+    for decl in ("padding:10px 12px", "font-size:calc(13.5px * var(--uz, 1))", "font-weight:600", "display:flex"):
         assert decl in rule, decl
     assert ".rowmenu .rmenu summary.mi{min-height:44px}" in css

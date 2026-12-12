@@ -6,7 +6,8 @@
 정본 예시는 같은 디렉터리의 `site.example.toml` 이다. 비밀값(토큰, 웹훅, DB 비밀번호)은 여기
 두지 않는다.
 
-자리: 환경변수 `WATCHDOG_SITE` 가 있으면 그 경로, 없으면 홈 아래 `.watchdog/site.toml`.
+자리: 환경변수 `WATCHDOG_SITE` 가 있으면 그 경로, 없으면 상태 뿌리(`WATCHDOG_HOME`, 기본 `~/.watchdog`) 아래
+`site.toml` — 벌마다 site.toml 이 따로다(이슈 #20204).
 
 - 파일이 없으면 빈 설정이다 — 기동을 막지 않는다(팀 설치의 첫 기동은 중립 기본값으로 뜬다).
 - **깨진 TOML 은 기동 거부다**(`SiteError`). 조용히 빈 설정으로 떨어지면 사용자 관제소가 중립
@@ -26,9 +27,17 @@ class SiteError(ValueError):
     """site.toml 이 깨졌다 — 기동을 거부한다(조용한 폴백 금지). 메시지에 경로와 tomllib 사유."""
 
 
+def _wd_home():
+    """상태 뿌리 — `wdhome.root()` 와 같은 규칙. 이 파일은 관제소 모듈을 싣지 않아 한 줄로 둔다."""
+    v = os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
+    if not os.path.isabs(v):
+        raise SiteError(f"WATCHDOG_HOME 은 절대경로여야 한다 — {v!r}")
+    return v.rstrip("/") or "/"
+
+
 def site_path():
     """부를 때마다 env 를 읽는다(테스트가 바꾼다)."""
-    return os.environ.get("WATCHDOG_SITE") or os.path.expanduser("~/.watchdog/site.toml")
+    return os.environ.get("WATCHDOG_SITE") or os.path.join(_wd_home(), "site.toml")
 
 
 def load(path=None):

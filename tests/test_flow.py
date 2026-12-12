@@ -75,6 +75,15 @@ def _one(*a, **kw):
     return r
 
 
+def test_session_waiting_for_a_merge_is_not_my_turn():
+    """막혀 쉬지만 머지가 되면 관제소가 깨우는 세션(이슈 #20142) — 진행 중이고 무엇을 기다리는지 말한다. 내 일이 따로 있으면 내 차례다."""
+    issue = {"id": 9, "title": "t", "state": "doing", "tags": "wait:merge"}
+    s = _sess(9, "work", "merge", status="#20132 머지 기다림 14분째")
+    r = _one([issue], [s])
+    assert (r["bucket"], r["now"]) == ("run", "run") and r["status"].endswith("#20132 머지 기다림 14분")
+    assert _one([issue], [s], [_req(1, 9, "waiting")])["bucket"] == "me"
+
+
 def _st(cells):
     return [c["state"] for c in cells]
 
@@ -88,7 +97,7 @@ def test_buckets_order_and_membership():
     got = _rows(issues, sess)
     # 최근 끝남은 진행 중 다음, 대기 위다(이슈 #1116, spec 1113 §4.4)
     assert [(r["iid"], r["bucket"]) for r in got] == [(2, "me"), (1, "run"), (4, "done"), (3, "wait"), (5, "wait")]
-    assert [b for b, _n, _m in flow.BUCKETS] == ["me", "run", "resv", "done", "wait"]
+    assert [b for b, _n, _m in flow.BUCKETS] == ["me", "run", "lim", "resv", "done", "wait"]
     assert dict((b, n) for b, n, _m in flow.BUCKETS)["done"] == "최근 끝남"
 
 
@@ -283,6 +292,16 @@ def test_recent_done_keeps_latest_cap_and_counts_the_rest():
     assert [r["iid"] for r in got if r["bucket"] == "wait"] == [20]        # 상한은 최근 끝남에만 건다
 
 
+def test_recent_done_cap_counts_session_opened_rows_apart():
+    # 이슈 #20259 판 C 리뷰 — 세션이 연 끝남(접힌 구획에 선다) 다섯이 늦게 닫혔어도 사람이 닫은 끝남이 잘리지 않는다
+    autos = [dict(_issue(i, "done", done_at=f"2026-10-{i:02d}T10:00:00"), _auto=True) for i in range(11, 18)]
+    mine = [_issue(i, "done", done_at=f"2026-10-0{i}T10:00:00") for i in range(1, 4)]
+    got = [r for r in _rows(autos + mine) if r["bucket"] == "done"]
+    assert [r["iid"] for r in got if not r["auto"]] == [3, 2, 1]
+    assert [r["iid"] for r in got if r["auto"]] == [17, 16, 15, 14, 13]
+    assert {r["closed_more"] for r in got if r["auto"]} == {2} and {r["closed_more"] for r in got if not r["auto"]} == {0}
+
+
 def test_recent_done_status_uses_the_close_time_it_sorts_by():
     got = _rows([_issue(1, "done", done_at=TODAY + "T14:23:00"), _issue(2, "done", done_at="2026-10-12T15:00:00")],
                 merges=[_req(7, 2, "merged", updated=TODAY + "T14:50:00")])
@@ -371,8 +390,12 @@ def test_collect_and_build_from_db(monkeypatch):
         monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
         got, notes, stale = flow.build(conn, now=NOW)
         mine = [r for r in got if r["iid"] in (root, child)]
-        assert len(mine) == 1 and mine[0]["iid"] == child and mine[0]["root_id"] == root
-        assert mine[0]["bucket"] == "me" and mine[0]["action"]["kind"] == "approve"
+        # 닫힌 뿌리는 처음 이슈이고 열린 후속이 일을 막는다 — 사슬 행은 그대로 하나, 뿌리는 그 바로 위 「일 아직」 행(이슈 #20134 판단 45)
+        wait, chain = mine
+        assert chain["iid"] == child and chain["root_id"] == root and chain["member_ids"] == [root, child]
+        assert chain["bucket"] == "me" and chain["action"]["kind"] == "approve"
+        assert wait["iid"] == root and wait["work_wait"] and wait["bucket"] == "me" and wait["member_ids"] == [root]
+        assert got.index(wait) + 1 == got.index(chain)
         assert (notes, stale) == ([], "")
     finally:
         conn.close()
@@ -483,6 +506,73 @@ def test_flow_js_chases_a_pending_list():
     import ui
     js = ui.FLOW_JS
     assert "[data-pending]" in js and "chased >= 6" in js and "5000" in js
+    # 표식이 새로 올 때마다 재조회 여섯 번을 다시 센다(이슈 #20314) — 안 세면 여섯 번째 쓰기부터 재조회가 안 돈다
+    assert "node.querySelector('[data-pending]')) chased = 0" in js
+
+
+def _seed_list_cache(sl, rows):
+    import cache
+    for n in sl.LIST_NAMES:
+        cache.save(n, rows)
+
+
+def test_state_drop_keeps_old_sessions_for_the_flow(monkeypatch):
+    """상태 바꾸기가 비운 뒤(`drop_list_cache(keep=True)`, 이슈 #20314) 기다리지 않는 자리는 빈 행과 「모으는 중」 대신 비우기 전
+    목록과 숨은 재조회 표식(`KEPT`)을 받는다 — 값은 있으니 `list_state` 는 ok 다. 다시 모으기는 그대로 걸린다."""
+    import cache
+    import sessionlist as sl
+    kicked = []
+    monkeypatch.setattr(cache, "_refresh_async", lambda name, fetch, lag=0.0: kicked.append(name))
+    monkeypatch.setattr(sl, "_KEPT", {})
+    old = [["행"], ["알림"], 3]
+    _seed_list_cache(sl, old)
+    sl.drop_list_cache(keep=True)
+    assert cache.load("sl-list-0", ttl=float("inf")) is None             # 캐시는 그대로 비운다(종전 의미)
+    got, note = sl._assembled_base(False, None, wait=False)
+    assert got == old and note == sl.KEPT and kicked == ["sl-list-0"]
+    assert sl.list_state(note) == "ok" and "data-pending hidden" in note and "alert" not in note
+    assert sl._assembled_base(True, None, wait=False) == (old, sl.KEPT)   # 14일 목록(거르기 전체 수)도
+    # 그새 또 비웠다(파일 없음) — 앞서 쥔 값을 그대로 둔다
+    sl.drop_list_cache(keep=True)
+    assert sl._assembled_base(False, None, wait=False) == (old, sl.KEPT)
+
+
+def test_other_drops_and_refills_let_go_of_the_kept_list(monkeypatch):
+    """keep 없는 비우기(결정 답 등)는 쥔 목록을 버린다 — 옛 「결정 대기」를 되살리지 않게(#20004 설계 2.4). 다시 모였으면 쥔 목록은
+    버리고 모은 값을 낸다. `KEEP_S` 가 지나도 버린다. 세션 목록 화면(`wait=True`)은 쥔 목록을 보지 않는다."""
+    import cache
+    import sessionlist as sl
+    monkeypatch.setattr(cache, "_refresh_async", lambda name, fetch, lag=0.0: None)
+    monkeypatch.setattr(sl, "_KEPT", {})
+    old, new = [["옛"], [], 0], [["새"], [], 0]
+    _seed_list_cache(sl, old)
+    sl.drop_list_cache(keep=True)
+    sl.drop_list_cache()
+    assert sl._assembled_base(False, None, wait=False) == (([], [], 0), sl.PENDING)
+    _seed_list_cache(sl, old)
+    sl.drop_list_cache(keep=True)
+    _seed_list_cache(sl, new)                                              # 다시 모았다
+    got, note = sl._assembled_base(False, None, wait=False)
+    assert got == new and note != sl.KEPT and "sl-list-0" not in sl._KEPT
+    cache.invalidate(*sl.LIST_NAMES)
+    assert sl._assembled_base(False, None, wait=False)[1] == sl.PENDING    # 모은 뒤 쥔 값은 남지 않는다
+    _seed_list_cache(sl, old)
+    sl.drop_list_cache(keep=True)
+    t0 = __import__("time").monotonic()
+    monkeypatch.setattr(sl.time, "monotonic", lambda: t0 + sl.KEEP_S + 1)
+    assert sl._assembled_base(False, None, wait=False)[1] == sl.PENDING
+    _seed_list_cache(sl, old)
+    sl.drop_list_cache(keep=True)
+    monkeypatch.setattr(sl, "_list_fetch", lambda more, now=None: lambda: new)
+    assert sl._assembled_base(False, None, wait=True)[0] == new            # 세션 목록 화면은 기다려 새로 모은다
+
+
+def test_kept_list_draws_no_alert_in_the_work_tab(monkeypatch):
+    """쥔 옛 목록을 낸 작업 탭 조각 — 받는 중 알림 없이 숨은 표식만 실린다(이슈 #20314)."""
+    import flow_view as fv
+    import sessionlist as sl
+    h = fv.render_list([], token="t", notes=sl.KEPT, now=dt.datetime(2026, 12, 11, 10, 0))
+    assert "<div data-pending hidden></div>" in h and "세션 상태를 받는 중" not in h
 
 
 # ── 리뷰 반영(#1082) — 회차 앞 진행 중 요청, 뒤가 진행 중인 실패, 답할 구성원, 끝남 정렬 ─────────
@@ -888,8 +978,9 @@ def test_archived_closed_parent_is_not_an_exception_row(cold_sessions):
         got = flow.rows(**{k: v for k, v in flow.collect(conn, now=NOW, done_facts=True).items()
                            if k not in ("notes", "stale")})
         assert not [r for r in got if r["iid"] == a]
-        exc = _by(got, c, exc=True)
-        assert exc["bucket"] == "done" and [f["id"] for f in exc["fups"]] == [d]
+        # 보관 안 한 닫힌 부모는 처음 이슈라 예외 행이 아니라 후속 줄 바로 위 「일 아직」 행이다(이슈 #20134 판단 41·45)
+        assert not [r for r in got if r["iid"] == c and r["exc"]]
+        assert _by(got, c)["work_wait"] and _by(got, c)["bucket"] == "wait"
         assert _by(got, d)["bucket"] == "wait" and _by(got, b)["bucket"] == "wait"
     finally:
         conn.close()
@@ -905,9 +996,10 @@ def test_now_screen_material_has_no_exception_rows(cold_sessions):
         out = flow.rows(**got)
         assert not [r for r in out if r["exc"]] and all(r["fups"] == [] for r in out)
         assert not [r for r in out if r["iid"] == a]
-        # 차례별(build)은 같은 사슬에서 예외 행을 세운다
+        # 차례별(build)은 닫힌 처음 이슈를 「일 아직」 행으로 세운다(이슈 #20134 — 예외 행·「띄울 차례」 층이 아니다)
         rows_, _n, _s = flow.build(conn, now=NOW)
-        assert _by(rows_, a, exc=True)["verdict"] == "launch"
+        assert _by(rows_, a)["work_wait"] and _by(rows_, a)["verdict"] == ""
+        assert not [r for r in rows_ if r["iid"] == a and r["exc"]]
     finally:
         conn.close()
 
@@ -922,5 +1014,77 @@ def test_one_exc_returns_the_closed_parent_only_when_asked(cold_sessions):
         r = flow.one(conn, a, now=NOW, exc=True)
         assert r["iid"] == a and r["exc"] is True and r["rep_n"] == 1 and [f["id"] for f in r["fups"]] == [b]
         assert flow.one(conn, b, now=NOW, exc=True)["iid"] == b           # 열린 이슈는 예외가 아니다
+    finally:
+        conn.close()
+
+
+# ── 행마다 범위(이슈 #20179 판 3) ─────────────────────────────────────────────
+
+def test_rows_carry_the_scope_given_and_none_without_it():
+    """`repo_of` 를 주면 행마다 그 이슈의 범위를, 이슈 없는 세션은 `-` 를 단다. 안 준 부름은 이슈 행이 None — 셈이 던진다."""
+    import repos
+    issues = [_issue(1), _issue(2)]
+    sess = [_sess(None, "wait", "ask", bg="eeeeeeee99998888", wait_min=3)]
+    got = {r["key"]: r["repo"] for r in _rows(issues, sess, repo_of={1: "aa", 2: ""})}
+    assert got == {"issue-1": "aa", "issue-2": "", "bg-eeeeeeee": repos.NO_ISSUE}
+    got = {r["key"]: r["repo"] for r in _rows(issues, sess)}
+    assert got == {"issue-1": None, "issue-2": None, "bg-eeeeeeee": repos.NO_ISSUE}
+
+
+def test_free_rows_take_their_scope_from_the_folder_hook():
+    """이슈 없는 세션 행의 범위는 `free_scope`(작업 폴더 → 범위)가 정한다(이슈 #20179 판 4, 판단 55) — 행에 `cwd` 가 실리고
+    훅이 그 글을 받는다. 훅이 없으면 `-`, 이슈 행은 훅과 상관없다."""
+    import repos
+    issues = [_issue(1)]
+    asked = []
+
+    def hook(cwd):
+        asked.append(cwd)
+        return {"/w/aa/x": "aa", "": repos.NO_ISSUE}.get(cwd, repos.NO_REPO)
+    sess = [dict(_sess(None, "wait", "ask", bg="eeeeeeee99998888", wait_min=3), cwd="/w/aa/x"),
+            dict(_sess(None, "work", "working", bg="ffffffff99998888"), cwd=""),
+            dict(_sess(None, "wait", "ask", bg="99999999aaaabbbb", wait_min=3), cwd="/elsewhere"),
+            _sess(None, "wait", "ask", bg="88888888aaaabbbb", wait_min=3)]               # cwd 칸이 아예 없는 행
+    got = {r["key"]: (r["repo"], r.get("cwd")) for r in _rows(issues, sess, repo_of={1: ""}, free_scope=hook)}
+    assert got == {"issue-1": ("", None), "bg-eeeeeeee": ("aa", "/w/aa/x"), "bg-ffffffff": (repos.NO_ISSUE, ""),
+                   "bg-99999999": (repos.NO_REPO, "/elsewhere"), "bg-88888888": (repos.NO_ISSUE, "")}
+    assert sorted(asked) == ["", "", "/elsewhere", "/w/aa/x"]
+    assert {r["key"]: r["repo"] for r in _rows(issues, sess, repo_of={1: ""})}["bg-eeeeeeee"] == repos.NO_ISSUE
+
+
+def test_collect_judges_every_drawn_issue_once(monkeypatch, tmp_path):
+    """꼬리표·프로젝트 기본·화면 보내기·아무것도 없는 이슈와 이슈 없는 세션(등록 저장소 폴더·빈 폴더)이 각각 키·키·관제소 키·「안 정함」·그 폴더의 키·`-` 를 단다.
+    값은 `repo_key_for` 와 같다."""
+    import config
+    import repos
+    import screensend
+    import sessionlist as sl
+    monkeypatch.setattr(config, "SELF_REPO", ("wd", ""))
+    free = dict(_sess(None, "wait", "ask", bg="eeeeeeee99998888", wait_min=3), cwd=str(tmp_path / "pp" / "sub"))
+    bare = dict(_sess(None, "wait", "ask", bg="ffffffff99998888", wait_min=3), cwd="")
+    monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([dict(free), dict(bare)], [], 0), ""))
+    conn = tracker.connect()
+    try:
+        pid = tracker.project_create(conn, "proj", "프로젝트")
+        repos.add(conn, "pp", github="o/pp", base="main")
+        repos.bind(conn, "pp", "local", str(tmp_path / "pp"))
+        repos.set_default(conn, "proj", "pp")
+        tagged = tracker.create(conn, "꼬리표", size="S", tags="repo:tt")
+        by_project = tracker.create(conn, "프로젝트", size="S")
+        conn.execute("INSERT INTO issue_project(issue_id, project_id) VALUES(?,?)", (by_project, pid))
+        sent = tracker.create(conn, "화면 요청", size="S", src=tracker.SCREEN_SEND_SRC)
+        tracker.project_create(conn, screensend.PROJECT, "관제소")
+        tracker.set_issue_projects(conn, sent, [tracker.project_get(conn, screensend.PROJECT)["id"]])
+        plain = tracker.create(conn, "아무것도", size="S")
+        conn.commit()
+        got = flow.collect(conn, now=NOW, branches=False)
+        got.pop("notes"), got.pop("stale")
+        assert {k: got["repo_of"][k] for k in (tagged, by_project, sent, plain)} == {
+            tagged: "tt", by_project: "pp", sent: "wd", plain: ""}
+        rows_ = flow.rows(**got)
+        assert {r["iid"]: r["repo"] for r in rows_ if r["iid"] is not None} == {
+            tagged: "tt", by_project: "pp", sent: "wd", plain: ""}
+        assert {r["key"]: r["repo"] for r in rows_ if r["iid"] is None} == {"bg-eeeeeeee": "pp", "bg-ffffffff": repos.NO_ISSUE}
+        assert all(got["repo_of"][r["iid"]] == repos.repo_key_for(conn, r["iid"]) for r in rows_ if r["iid"] is not None)
     finally:
         conn.close()

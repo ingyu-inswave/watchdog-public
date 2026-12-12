@@ -23,7 +23,7 @@ key = "ops"
 label = "설치·운영"
 reader = "관제소를 깔고 굴리는 사람이 읽는다"
 word = "운영 문서"
-docs = ["structure.md", "plugins.md", "install-app.md", "deploy.md", "monitoring.md", "ntfy-channel.md",
+docs = ["structure.md", "plugins.md", "install-app.md", "deploy.md", "merge-and-deploy.md", "monitoring.md",
         "mangru.md"]
 
 [[group]]
@@ -31,7 +31,7 @@ key = "canon"
 label = "고칠 때 읽는 정본"
 reader = "관제소 코드를 고치는 사람과 세션이 읽는다"
 word = "정본"
-docs = ["console-screens.md", "components.md", "sessions.md", "coordinator.md", "icons.md", "ux-profile.md"]
+docs = ["dev-standards.md", "console-screens.md", "components.md", "sessions.md", "console-paths.md", "coordinator.md", "icons.md", "ux-profile.md"]
 
 [[group]]
 key = "record"

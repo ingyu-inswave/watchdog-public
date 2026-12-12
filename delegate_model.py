@@ -33,7 +33,7 @@ HINT_NONE = "제안 없음"
 BUNDLE_STEPS = ("고친 이슈는 `bin/issue-close` 로 하나씩 닫는다.",
                 "할 일이 없는 이슈는 이유 한 줄과 함께 닫는다.",
                 "다 끝나면 이 묶음 이슈를 닫는다.")
-BUSY = ("stall", "run", "ask", "resv")  # 흐름 행 `now` 가 이 값이면 지금 화면 카드에 이미 선다(계획 D6)
+BUSY = ("stall", "run", "ask", "resv")  # 흐름 행 `now` 가 이 값이면 옛 「지금」 카드에 서던 행이다(계획 D6)
 
 _PRIO_RANK = {"high": 0, "normal": 1}
 _IDS_RE = re.compile(r"^- #(\d+)\b", re.M)
@@ -129,12 +129,12 @@ def repo_counts(rows):
 
 
 def place_name(st):
-    return st["repo"]["name"] if st["repo"] else st["key"] or repos.NO_DEFAULT
+    return st["repo"]["name"] if st["repo"] else st["key"] or repos.UNDECIDED
 
 
 def bundle_fields(head, rows, repo=""):
     """묶음 이슈 내용 — `{"title", "body", "tags", "prio"}`(결정 45). 본문은 원래 이슈 줄 → 빈 줄 → 할 일 세 줄. 꼬리표는 모두에 붙은
-    것만 남기되 `repo:` 는 `repo`(`bundle_repo`, 빈 글이면 안 고름)가 정한다."""
+    것만 남기되 `repo:` 는 `repo`(`bundle_repo`, 빈 글이면 「안 정함」)가 정한다."""
     lines = []
     for r in rows:
         h, rest = split_head(r.get("title"))
@@ -162,7 +162,7 @@ def parse_bundle_ids(body):
 
 def population(conn, *, busy=frozenset(), archived=False):
     """다른 일에 묶이지 않은 대기 이슈(결정 11·12·13·46, 판정 ③) — 열림 · 보관 아님 · `wait:` 꼬리표 없음 · 묶음
-    이슈 아님 · 상위가 없거나 끝났음 · 안 닫힌 확정 선행 없음 · 지금 화면 카드에 안 섬(`busy`). 행마다 `age` 를 단다.
+    이슈 아님 · 상위가 없거나 끝났음 · 안 닫힌 확정 선행 없음 · 옛 「지금」 카드 갈래에 안 듦(`busy`). 행마다 `age` 를 단다.
 
     `archived=True` 는 보관 절만 뒤집는다 — 보관 중이고 기한이 지나 돌아오면 이 화면에 설 이슈(끝 줄 「보관 중 N건」, D17)."""
     arch, day = tracker.archive_visible()
@@ -187,12 +187,13 @@ def population(conn, *, busy=frozenset(), archived=False):
 
 def place(conn, rows):
     """행마다 어느 저장소 폴더에서 뜨나(`repo_pick.resolve`)를 `place` 로 단다. 저장소 판정은 여기서 한 번 잰다 — 쪽마다 한 번 부른다.
-    `place["to_team"]` 은 이 행이 든 묶음이 팀 이슈가 되나다. `bundle_repo` 가 묶음에 다는 저장소로 정해진다."""
+    `place["to_team"]` 은 이 행이 든 묶음이 팀 이슈가 되나다 — 묶음은 `bundle_repo` 대로 판정 키를 그대로 다니 풀린 키가 팀 꼬리를 받는
+    저장소인지만 본다(「안 정함」이면 묶음도 「안 정함」이라 팀 이슈가 아니다)."""
     judged = repo_state.judge_all(conn)
-    tails, base = repo_pick.team_tails(conn, judged), repos.unpicked_key(conn)[0]
+    tails = repo_pick.team_tails(conn, judged)
     for r in rows:
         st = repo_pick.resolve(conn, r, judged)
-        r["place"] = {**st, "to_team": st["key"] in tails and bool(st["picked"] or st["key"] != base)}
+        r["place"] = {**st, "to_team": st["key"] in tails}
 
 
 def session_state(conn, *, now=None, viewer=None):
@@ -229,17 +230,27 @@ def running_bundles(conn, now_of, sess):
 
 def build(conn, *, now=None, viewer=None):
     """화면 재료 — `queue`·`chunks`·`singles`·`tidy`·`other`·`bundles`·`counts`·`queue_n`·`active_n`·`hint_n`·
-    `archived_n`·`sess`·`note`·`at`."""
+    `archived_n`·`sess`·`note`·`at`.
+
+    「그 밖」에서 담당 직접(`todos_model.is_direct_row` — `owner == "me"` 이고 기술지원·조수 아님) 행은 이슈 목록 몫이라 걷고
+    `counts["direct"]` 로 센다(#20152 판 1). `counts["total"]` 은 걷은 뒤 세 묶음의 합이다(`direct` 는 안 든다)."""
+    import todos_model                  # 함수 안 — 끝 줄 글과 같은 잣대를 한 곳에 둔다
     st = session_state(conn, now=now, viewer=viewer)
     busy = {i for i, k in st["now_of"].items() if k in BUSY}
     parts = {"tidy": [], "queue": [], "ready": [], "other": []}
+    direct_n = 0
     for r in population(conn, busy=busy):
-        parts[classify(r)].append(r)
+        kind = classify(r)
+        if kind == "other" and todos_model.is_direct_row(r):
+            direct_n += 1
+            continue
+        parts[kind].append(r)
     chunks, singles = group_ready(parts["ready"])
     queue = sorted(parts["queue"], key=queue_key)
     ready_n = len(queue) + len(parts["ready"])
     counts = {"ready": ready_n, "tidy": len(parts["tidy"]), "other": len(parts["other"])}
     counts["total"] = sum(counts.values())
+    counts["direct"] = direct_n
     archived_n = len(population(conn, busy=busy, archived=True))
     return {"queue": queue, "chunks": chunks, "singles": singles, "tidy": tidy_order(parts["tidy"]),
             "other": sorted(parts["other"], key=queue_key),
@@ -252,10 +263,9 @@ def build(conn, *, now=None, viewer=None):
 # ── 묶음 쓰기(Task 3) ─────────────────────────────────────────────────────────
 
 def bundle_repo(conn, rows):
-    """묶음 이슈에 달 `repo:` 키 — 원래 이슈들이 풀리는 저장소다(갈리지 않은 묶음만 온다). 모두 안 고른 것이고 그 저장소가 전체 기본이면
-    빈 글(묶음도 안 고름)이다. 묶음 이슈는 프로젝트에 안 묶여 프로젝트 기본을 물려받지 못하므로 그때도 단다."""
-    key = repos.repo_key_for(conn, rows[0]["id"])
-    return key if any(repos.tag_repo(r.get("tags")) for r in rows) or key != repos.unpicked_key(conn)[0] else ""
+    """묶음 이슈에 달 `repo:` 키 — 원래 이슈들이 풀리는 저장소의 판정 키 그대로다(갈리지 않은 묶음만 온다). 「안 정함」(빈 키)이면 빈
+    글(묶음도 「안 정함」)이다. 묶음 이슈는 프로젝트에 안 묶여 프로젝트 기본을 물려받지 못하므로 그때도 단다."""
+    return repos.repo_key_for(conn, rows[0]["id"])
 
 
 def create_bundle_idea(conn, head, rows):

@@ -60,12 +60,12 @@ def test_refusal_keys(conn, origin_bound, case, key):
     elif case == "origin_missing":
         iid = 999999
     elif case == "unbound":
-        sid, agents = "bbbb2222", {**agents, "bbbb2222": {"state": "working"}}
+        sid, agents = "bbbb2222", {**agents, "bbbb2222": {"state": "working", "pid": "1"}}
     elif case == "attach_only":
         other = new_issue(conn, "붙임만")
         tracker.attach_session(conn, other, "cccc3333", {"sid": "", "name": "x"}, origin="attach")
         tracker.attach_session(conn, iid, "cccc3333", {"sid": "", "name": "x"}, origin="attach")
-        sid, agents = "cccc3333", {**agents, "cccc3333": {"state": "working"}}
+        sid, agents = "cccc3333", {**agents, "cccc3333": {"state": "working", "pid": "1"}}
     elif case == "dead":
         agents = {BG: {"state": "idle"}}
     elif case == "no_sid":
@@ -109,7 +109,7 @@ def test_inherit_bound_session_passes(conn):
     iid = new_issue(conn, "승계 발견처")
     tracker.attach_session(conn, iid, "dddd4444", {"sid": "", "name": "x"}, origin="inherit")
     assert disposition.check(conn, "기록만", iid, dict(F), "dddd4444",
-                             agents={"dddd4444": {"state": "blocked"}}) is None
+                             agents={"dddd4444": {"state": "blocked", "pid": "1"}}) is None
 
 
 def test_check_order_off_wins_over_everything(conn, origin_bound):

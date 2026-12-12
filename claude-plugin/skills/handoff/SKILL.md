@@ -72,7 +72,7 @@ state, not a limit. Measure first — the measurement usually shrinks the work o
 
 ## Write mode
 
-**Standing secretary session (관제소 상시 비서, its issue is tagged `상시비서`): stop, this mode is not for you.** It writes no `HANDOFF.md` — update the ledger with `secretary-ledger`, then run `handoff-relay --ledger <its issue number>`. The console refuses the plain relay.
+**Standing secretary session (관제소 조수, its issue is tagged `조수`): stop, this mode is not for you.** It writes no `HANDOFF.md` — update the ledger with `secretary-ledger`, then run `handoff-relay --ledger <its issue number>`. The console refuses the plain relay.
 
 Read `references/write-mode.md` first — it holds the five steps in full, the HANDOFF.md template, the ledger
 rules and the mistakes table. The shape, so you know what you are walking into:

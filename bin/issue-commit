@@ -79,7 +79,7 @@ def main(argv):
     iid, revs, repo, branch = parsed
     token, base = cli_token()
     if not token:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     rc, out, err = git(repo, *commits.log_argv(revs))
     if rc != 0:
         sys.exit(f"git log 실패(rc={rc}): {err or out or '원인 불명'}")

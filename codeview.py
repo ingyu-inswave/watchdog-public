@@ -679,14 +679,13 @@ def _file_page(spec, ref, sha, snap, path, q, title, inner, data=None, action="b
     # 원격 브랜치 비교 범위(이슈 #1374 결정 36·85) — diff 화면은 위 띠(앞·다음은 diff 끼리), 넷 모두 레일 표식.
     rng = _range_of(spec, ref, q) if wtv is None else None
     band = _band_card(spec, ref, sha, rng, path, "diff") if rng and action == "diff" else ""
+    head = blob_head(spec, ref, sha, path, size, nlines, q, current=action if current is None else current,
+                     wtv=wtv, chip=False, is_new=is_new, kind=kind, rng=rng)
     return Resp(200, ui.page(title, _rail(spec, ref, sha, snap, path, q, wtv=wtv, rng=rng)
                              + _tabstrip(spec, ref, path, action=action, subpath=path, **(keep or {}))
-                             + band
-                             + blob_head(spec, ref, sha, path, size, nlines, q,
-                                        current=action if current is None else current,
-                                        wtv=wtv, chip=False, is_new=is_new, kind=kind, rng=rng) + inner,
+                             + band + head + inner,
                              active="/code", subtitle=f'{spec["label"]} · {ref} · {path.rsplit("/", 1)[-1]}',
-                             more=FILE_MORE))
+                             acts=file_acts(head)))
 
 
 # 파일 git 네 화면(기록·blame·문자열 기록·diff)의 본문 꼴(#747 — #717 판 3). 큰 제목과 카드 제목은
@@ -871,7 +870,7 @@ def render_blame(spec, ref, sha, snap, path, q):
     inner = (_screen_card("blame", '<input type="checkbox" class="tgl" id="blametog">'
                                    '<label class="fh chip" for="blametog"><span class="fh-off">커밋 띠 보기</span>'
                                    '<span class="fh-on">커밋 띠 끄기</span></label>'
-                                   f'{nav}<div class="code">{"".join(out)}</div>{nav}',
+                                   f'{nav}<div class="code">{ui.as_written("".join(out))}</div>{nav}',
                           # 마우스 마디는 터치에서 숨긴다(`.fine-only`, #760 G5-15) — 폰엔 hover 가 없다.
                           guide="띠를 누르면 그 커밋의 이 파일 diff 를 그 자리에서 펼친다"
                                 '<span class="fine-only"> · 띠에 마우스를 올리면 sha·커밋 제목</span>',
@@ -1170,7 +1169,7 @@ def render_diff(spec, ref, sha, snap, path, q):
             f' → <a href="{ui.addr(ui.esc(url(key, b_sha, "blob", path)))}"><code>{ui.esc(b_sha[:10])}</code></a>'
             f' · <a href="{ui.base()}/git/{ui.esc(key)}/{ui.esc(commit_of)}">커밋 전체</a>'
             f' · {lines}줄{" · 잘림" if trunc else ""}{ui.esc(note)}')
-    diff = f'<div class="diff{" side" if side else ""}">{body or ui.empty("차이 없음")}</div>'
+    diff = f'<div class="diff{" side" if side else ""}">{ui.as_written(body) if body else ui.empty("차이 없음")}</div>'
     card = f'<div class="card">{msg}<p class="meta">{span}</p>{more_up}{diff}{more_dn}</div>'
     # 페이지 판(#747)은 네 화면 공용 꼴 — 조각 전용인 커밋 메시지·「더」는 페이지에선 늘 비었다(focus 는
     # frag=1 에서만 선다).
@@ -1317,26 +1316,42 @@ def screen_preview(spec, sha, path, text, *, is_new=False, unc=False):
             f'</div><script>{ui.SCREENPREV_JS}</script>')
 
 
+# 어두움 갈래 고르개(이슈 #20317 판단 21) — 뿌리 `data-scheme` 이 어둡고 터미널 테마가 아닐 때만 native 를 건다. 터미널 테마는
+# `talkview._theme_hl_css` 가 제 스타일로 칠하므로 이 갈래가 먹으면 안 된다. `:where` 로 감싸 특이도를 `.hl .x`(0,2,0) 그대로 둔다 —
+# 대화 면·코드 화면 CSS 의 덮개(특이도 1 이상)가 종전처럼 이긴다. 스크립트가 못 돈 창(뿌리 `data-scheme` 없음)은 OS 어두움 질의 안의
+# 폴백 고르개(`_HL_DARK_FB`)가 같은 규칙을 건다 — 셸 토큰 폴백(`web/shell.css`)과 같은 꼴, 두 갈래는 접두만 다르다(`tests/test_view_css.py`)
+_HL_DARK = ":where(:root[data-scheme=dark]:not([data-theme^=term])) "
+_HL_DARK_FB = ":where(:root:not([data-scheme])) "
+
+
 @functools.lru_cache(maxsize=1)
 def hl_css():
-    """pygments 토큰 CSS — 라이트 default·다크 native, `.hl .` 규칙만(전역 `pre {}`
+    """pygments 토큰 CSS — 라이트 default·다크 native(뿌리 `data-scheme`), `.hl .` 규칙만(전역 `pre {}`
     등은 버린다). 코드 뷰어 본문에만 싣는다(모든 화면에 6KB 를 얹지 않는다)."""
     try:
         from pygments.formatters import HtmlFormatter
     except ImportError:
         return ""
-    def rules(style):
+    def rules(style, pre=""):
         css = HtmlFormatter(style=style).get_style_defs(".hl")
-        return "\n".join(l for l in css.splitlines() if l.startswith(".hl ."))
+        return "\n".join(pre + l for l in css.splitlines() if l.startswith(".hl ."))
     # native 의 두 버릇을 덮는다(#760 G4-11) — `.cp`(Comment.Preproc = XML CDATA)가 굵은
     # #ff3a3a 라 WebSquare 화면 xml 의 스크립트 수백 줄이 통째로 오류 빨강이 됐고, `.nc`·`.nn`·
     # `.gu`(클래스·모듈 이름·md 소제목)의 밑줄은 링크로 읽혔다. 라이트(default)엔 둘 다 없다.
     # `.cp` 색은 native 의 보통 이름 글자색(#d0d0d0) — 중립이라 수백 줄이 칠해져도 눈이 안 지친다.
     # **native 규칙 뒤에 둔다** — 특이도가 같아(0,2,0) 문서 순서가 이긴다.
-    dark_fix = ".hl .cp{color:#d0d0d0;font-weight:normal}\n.hl .nc,.hl .nn,.hl .gu{text-decoration:none}"
-    return ("<style>" + rules("default")
-            + "\n@media (prefers-color-scheme: dark){" + rules("native") + "\n" + dark_fix + "}"
-            + "</style>")
+    def dark(pre):
+        return (rules("native", pre) + f"\n{pre}.hl .cp{{color:#d0d0d0;font-weight:normal}}\n"
+                f"{pre}.hl .nc,{pre}.hl .nn,{pre}.hl .gu{{text-decoration:none}}")
+    return ("<style>" + rules("default") + "\n" + dark(_HL_DARK)
+            + "\n@media (prefers-color-scheme:dark){\n" + dark(_HL_DARK_FB) + "}</style>")
+
+
+def _theme_hl():
+    """터미널 테마 칠하기(`talkview._theme_hl_css`, 이슈 #20317 판단 21) — 코드 뷰어도 고른 테마 색으로 칠한다. talkview 가 이
+    모듈을 싣으므로 부를 때 싣는다."""
+    import talkview
+    return talkview._theme_hl_css()
 
 
 def _src_lines(text):
@@ -1474,7 +1489,7 @@ def _code_block(lines, mode, start=1):
         note = f'<p class="meta">문법 강조 없음: {CODE_HL_MAX_LINES}줄 초과 — 평문으로 전체</p>'
     elif mode == "nohl-unknown":
         note = '<p class="meta">문법 강조 없음: 이 확장자의 강조 문법이 없다 — 평문으로 전체</p>'
-    return note + (hl_css() if mode == "hl" else "") + f'<div class="code hl">{"".join(lines)}</div>'
+    return note + (hl_css() + _theme_hl() if mode == "hl" else "") + f'<div class="code hl">{ui.as_written("".join(lines))}</div>'
 
 
 # ── 하위 이동 칩 · 변경 파일(이슈 #695 M — IDE 형 진입점) ─────────────────
@@ -1688,7 +1703,7 @@ def _folder_rows(key, ref, paths, st, num, nodiff, mb, sha, *, keep=None, filt=F
 # 잘리지 않게.
 _CHANGES_STYLE = ('<style>'
                   '.rows .sect.chsect{flex-wrap:wrap;padding-top:8px}'
-                  '.chsect>.p{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:normal;line-height:18px}'
+                  '.chsect>.p{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:normal;line-height:calc(18px * var(--uz, 1))}'
                   '.chlist .row-name{overflow-wrap:anywhere}'
                   '.chlist .stat{white-space:nowrap;min-width:max-content}'
                   '.nd{color:var(--muted);text-decoration:underline dotted;text-underline-offset:2px}'
@@ -1894,22 +1909,22 @@ _RC_STYLE = ('<style>'
              '.seg{display:inline-flex;flex-wrap:wrap;max-width:100%;margin:2px 0 10px;border:1px solid var(--border);'
              'border-radius:6px;overflow:hidden}'
              '.seg>a{padding:6px 10px;text-decoration:none;color:inherit;border-right:1px solid var(--border);'
-             'font-size:13px;min-height:32px;box-sizing:border-box;display:inline-flex;align-items:center;gap:4px}'
+             'font-size:calc(13px * var(--uz, 1));min-height:32px;box-sizing:border-box;display:inline-flex;align-items:center;gap:4px}'
              '.seg>a:last-child{border-right:0}'
              '.seg>a[aria-current=true]{background:var(--accent);color:var(--accent-ink);font-weight:600}'
              '.seg .n{font-variant-numeric:tabular-nums;white-space:nowrap}'
              '.chnote{margin:4px 0 8px}.chnote b{color:var(--text)}'
              '.chwarn{margin:4px 0;color:var(--text)}'
              '.seenline{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 8px}'
-             '.seenline>p{margin:0;flex:1 1 260px;min-width:0;font-size:13px}'
+             '.seenline>p{margin:0;flex:1 1 260px;min-width:0;font-size:calc(13px * var(--uz, 1))}'
              '.seenform{display:inline}'
              '.chacts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}'
              '.chacts form{display:inline}'
              '.chblk{margin-top:14px}'
-             '.rows .sect.chh{flex-wrap:wrap;color:var(--text);font-size:13px}'
+             '.rows .sect.chh{flex-wrap:wrap;color:var(--text);font-size:calc(13px * var(--uz, 1))}'
              '.chh .grow{flex:1}.chh .right{font-weight:400;color:var(--muted);white-space:normal}'
              '.lfbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 12px}'
-             '.lfbar>label{font-size:12px;color:var(--muted);white-space:nowrap}'
+             '.lfbar>label{font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}'
              '.lfbar>input{flex:0 1 240px;min-width:0}'
              '[data-lfilt] [hidden]{display:none!important}'
              '@media (prefers-reduced-motion:reduce){.msr.spin{animation:none}}'
@@ -2613,11 +2628,26 @@ def _crumbs(spec, ref, path, leaf=False):
     return "".join(out)
 
 
-# 파일 화면(파일·하위 화면·지운 파일)이 머리 「더 보기」 단추에 주는 이름(`ui.page(more=…)`, 이슈 #2310).
-FILE_MORE = "파일 동작"
-# 폰은 파일 동작을 본문에서 감추고 판으로 연다 — 스크립트가 없으면 판이 안 열리므로 본문에 되살리고 단추를 걷는다.
+# 파일 화면(파일·하위 화면·지운 파일)의 동작 — 폰 떠 있는 메뉴의 「이 화면」 칸(`ui.page(acts=…)`, 이슈 #20111 판 3)이다. 칸은
+# 파일 머리의 링크·단추(`data-pact="<열쇠>"`)를 대신 누른다. 차례가 곧 자주 쓰는 차례이고, 아이콘 열은 `icon_scan` 이 이 표를
+# 읽는다(튜플 칸의 문자열은 정규식이 못 본다). 이름은 칸에 두 줄까지 서는 짧은 이름이다.
+FILE_ACTS = (("log", "기록", "history"), ("pick", "문자열 기록", "manage_search"), ("diff", "직전 diff", "difference"),
+             ("raw", "원문", "description"), ("dir", "이 폴더 검색", "folder_open"), ("edit", "편집", "edit"),
+             ("rv", "원격 보기", "open_in_new"))
+_PACT_RE = re.compile(r'\sdata-pact="([a-z]+)"')
+
+
+def file_acts(html):
+    """파일 머리가 실제로 그린 동작(`data-pact`)만 `FILE_ACTS` 차례로 — 파일마다 다르다(바이너리는 「문자열 기록」이 없고,
+    code-server 링크·원격 보기 폼은 있을 때만). 칸은 본문에 그 단추가 서 있을 때만 선다."""
+    got = set(_PACT_RE.findall(html))
+    return tuple((k, name, ic, k) for k, name, ic in FILE_ACTS if k in got)
+
+
+# 폰은 파일 동작을 본문에서 감추고 떠 있는 메뉴의 칸이 대신 누른다 — 스크립트가 없으면 칸이 못 누르므로 본문에 되살리고
+# 「이 화면」 절을 걷는다.
 _FILEHEAD_NOSCRIPT = ('<noscript><style>@media (max-width:1179px) and (pointer:coarse){'
-                      'body:not(.nochrome,.slot) .filehead .agrp{display:inline-flex}.top>.topmore{display:none}}</style></noscript>')
+                      'body:not(.nochrome,.slot) .filehead .agrp{display:inline-flex}.fabhere{display:none}}</style></noscript>')
 
 
 def _size_text(size, nlines):
@@ -2634,8 +2664,8 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
     GitHub 의 Preview/Code/Blame). 가운데는 이 파일의 다른 화면(기록 · 문자열 기록 · 직전
     diff — 네 화면의 큰 제목·카드 제목이 이 이름과 같다, #747), 오른쪽은 파일 도구(원문 · 이 폴더 검색 · 편집 — 편집은 링크가 있는 ref 만).
     무리 안에 `·` 는 없다 — 무리 사이 틈이 가른다.
-    폰은 경로와 보기 토글이 한 줄이고, 두 무리(`data-more-i`)는 감춘 채 머리 「더 보기」 판의 줄이 된다(이슈 #2310 판단 3·12) —
-    그래서 무리의 자식은 링크나 폼 하나씩이다. 쪽 제목이 파일 이름인 화면(파일 보기)은 카드에 `titled` 가 붙어 폰에서 경로 끝
+    폰은 경로와 보기 토글이 한 줄이고, 두 무리는 감춘 채 떠 있는 메뉴의 「이 화면」 칸이 된다(이슈 #2310 판단 3·12 → #20111 판 3) —
+    그래서 무리의 자식은 링크나 폼 하나씩이고 저마다 `data-pact` 를 단다(`FILE_ACTS`, `file_acts`). 쪽 제목이 파일 이름인 화면(파일 보기)은 카드에 `titled` 가 붙어 폰에서 경로 끝
     마디를 감춘다.
 
     `current` 는 지금 보는 칸이다. 파일 보기는 `code`(md 렌더는 `render`), 하위 화면은
@@ -2740,16 +2770,16 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
     if not textual:                                  # G4-13 — 이진의 `git log -S` 는 막다른 길
         pages = tuple(p for p in pages if p[3] != "pick")
     mid = "".join(
-        f'<a href="{ui.addr(ui.esc(u))}" title="{ui.esc(tip)}"'
+        f'<a href="{ui.addr(ui.esc(u))}" title="{ui.esc(tip)}" data-pact="{act}"'
         + (' aria-current="page"' if act == current else "")
         + f'>{ic} {ui.esc(label)}</a>'
         for u, label, ic, act, tip in pages)
-    tools = [(url(key, ref, "raw", path), "원문", ui.icon("description"), ""),
+    tools = [(url(key, ref, "raw", path), "원문", ui.icon("description"), ' data-pact="raw"'),
              # 이 파일이 든 디렉터리로 좁힌 검색 — 새 파라미터 없이 좁힘 칸(`g`)을 채운다.
-             (url(key, ref, g=_scope_glob(posixpath.dirname(path))), "이 폴더 검색", ui.icon("folder_open"), "")]
+             (url(key, ref, g=_scope_glob(posixpath.dirname(path))), "이 폴더 검색", ui.icon("folder_open"), ' data-pact="dir"')]
     # Task 6 이 code-server 링크를 얹는다 — 단축키 e 처럼 새 탭에 연다(라벨의 ↗).
     # 이미지·이진은 편집기로 열 것이 아니다(G4-13).
-    tools += [(u, label, ui.icon(ic), ' target="_blank" rel="noopener" title="code-server 에서 열기"')
+    tools += [(u, label, ui.icon(ic), ' data-pact="edit" target="_blank" rel="noopener" title="code-server 에서 열기"')
               for u, label, ic in (extra_actions(spec, ref, sha, path) if textual else ())]
     right = "".join(f'<a href="{ui.addr(ui.esc(u))}"{attrs}>{ic} {ui.esc(label)}</a>' for u, label, ic, attrs in tools)
     if textual:
@@ -2758,6 +2788,8 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
         ab = {"a": _first(q, "a"), "b": _first(q, "b")} if act == "diff" else {}
         rv = _rv_file_tool(spec, ref, sha, path, url(key, ref, act, path, **ab, **(rng.keep() if rng else {})))
         if rv:
+            # 떠 있는 메뉴의 「원격 보기」 칸이 대신 누를 것 — 폼이면 그 단추, 링크면 그 링크
+            rv = rv.replace("<button", '<button data-pact="rv"', 1) if "<form" in rv else rv.replace("<a ", '<a data-pact="rv" ', 1)
             right += rv + _RV_TOOL_STYLE
     # 크기 글은 한 덩이(`.nw`, #760 G4-15) — 한국어 줄바꿈 규칙이 숫자와 「줄」 사이를 끊었다.
     plain = _size_text(size, nlines) or "이 시점엔 없음"
@@ -2765,7 +2797,7 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
     # 보기 토글은 글자 파일만 — 이미지·이진은 칸이 하나(「코드」)뿐인 토글이 되어 그림을 코드라
     # 부른다(G4-13). 무리째 빼도 `.acts` 는 flex 라 나머지 두 무리가 그대로 선다.
     seg_grp = f'<span class="seg" role="group" aria-label="보기">{seg}</span>' if textual else ""
-    # 폰(`web/shell.css` `.filehead`)은 경로와 보기 토글 한 줄이고 나머지 동작은 머리 「더 보기」 판이 이 DOM 을 복제해 누른다
+    # 폰(`web/shell.css` `.filehead`)은 경로와 보기 토글 한 줄이고 나머지 동작은 떠 있는 메뉴의 칸이 이 DOM 을 대신 누른다
     # (`.acts` 가 판의 출처). 브랜치·sha·크기는 판의 꼬리에 서고, `.meta` 줄에서는 작업 트리 상태(`.fwt`)만 폰에 남는다.
     titled = " titled" if current in ("code", "render") else ""
     meta = (f'<span class="fbase">{ui.pill("idle", ref)} <span title="{ui.esc(sha)}">{ui.esc(sha[:10])}</span>'
@@ -2774,11 +2806,9 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
     return (_gone_bar(ref, q, wtv)
             + f'<div class="card filehead{titled}"><div class="crumbs"><bdi dir="ltr">{_crumbs(spec, ref, path)}</bdi></div>'
             f'<p class="meta">{meta}</p>'
-            f'<div class="acts" data-more-src="file">{seg_grp}'
-            f'<b hidden data-more-t>{ui.esc(posixpath.basename(path))}</b>'
-            f'<span hidden data-more-m>{ui.esc(ref)} {ui.esc(sha[:10])} · {plain}</span>'
-            f'<span class="agrp" role="group" aria-label="이 파일의 다른 화면" data-more-i>{mid}</span>'
-            f'<span class="agrp tools" role="group" aria-label="파일 도구" data-more-i>{right}</span></div></div>'
+            f'<div class="acts">{seg_grp}'
+            f'<span class="agrp" role="group" aria-label="이 파일의 다른 화면">{mid}</span>'
+            f'<span class="agrp tools" role="group" aria-label="파일 도구">{right}</span></div></div>'
             + _FILEHEAD_NOSCRIPT)
 
 
@@ -3128,7 +3158,7 @@ def render_trace(spec, ref, sha, snap, path, q):
         jump = f' data-jump="{ui.addr(ui.esc(u))}#L{rows[0].line}"'
     return Resp(200, f'<div class="trace" data-op="{op}"{jump}>'
                      f'<p class="trhead">{" · ".join(head)}</p>'
-                     f'<div class="trrows">{body}</div>{tail}</div>')
+                     f'<div class="trrows">{ui.as_written(body)}</div>{tail}</div>')
 
 
 def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
@@ -3368,7 +3398,7 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
                      f'<p class="meta"><a href="{ui.addr(ui.esc(url(key, ref, "raw", path)))}">raw 로 전체</a></p></div>')
     # 크기와 줄 수는 부제에도 선다(이슈 #2310 판단 12) — 폰은 카드의 `.fbase` 를 감춘다.
     return Resp(200, ui.page(path.rsplit("/", 1)[-1], body, active="/code",
-                             subtitle=f'{spec["label"]} · {ref} · {_size_text(size, nlines)}', more=FILE_MORE))
+                             subtitle=f'{spec["label"]} · {ref} · {_size_text(size, nlines)}', acts=file_acts(body)))
 
 
 def render_raw(spec, ref, sha, snap, path, q=None, wtv=None):
@@ -4190,7 +4220,7 @@ def held_counts_json(q=None):
 
 def _branch_row(key, lead, r, wt_paths, *, base=False, more=False, now=None):
     """로컬·원격 브랜치 줄(`remotebranch.RefRow`) — 목적지는 **변경 파일 목록**(IDE 형 진입점), 기준 줄만 파일 트리이고
-    곁 링크 「변경 보기」가 변경 화면이다(결정 25). 폰에서는 기준 줄을 누르면 판(`data-lsheet`, 이슈 #2310)이라 판의 줄이 될 숨은
+    곁 링크 「변경 보기」가 변경 화면이다(결정 25). 폰에서는 기준 줄을 길게 누르면 판(`data-lsheet`, 이슈 #2310 → #20169 — 누름은 파일 트리)이라 판의 줄이 될 숨은
     링크 「파일 트리」를 둔다. 워크트리가 잡은 브랜치는 `/live` 목록과 같은 셈(「이 판 N개 ·
     미커밋 M개」)을 덧달 빈 칸(`data-lcount` = 워크트리 realpath)을 둔다 — 첫 화면 뒤 `/code/held-counts` 가
     채운다(이슈 #20060 판 4). 거르기 칸은 이름 하나(로컬 줄 — 결정 20), `more` 는 안 칠 때 숨는 줄(결정 46 — 펼침
@@ -4224,7 +4254,7 @@ _LANDING_STYLE = ('<style>'
                   '.lbody .sect{flex-wrap:wrap}.lbody .sect .t{white-space:nowrap}'
                   '.lbody .sect .sub{flex:none;font-weight:400}'
                   '.lbody .sect .right{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:400}'
-                  '.lbody details.fold>summary{padding:8px 12px;cursor:pointer;color:var(--muted);font-size:12.5px;'
+                  '.lbody details.fold>summary{padding:8px 12px;cursor:pointer;color:var(--muted);font-size:calc(12.5px * var(--uz, 1));'
                   'border-top:1px solid var(--border);list-style:none}'
                   '.lbody details.fold>summary::-webkit-details-marker{display:none}'
                   '.lbody .rvform{display:inline;margin:0}'
@@ -4232,7 +4262,10 @@ _LANDING_STYLE = ('<style>'
                   '.lrepo{display:none}[data-lgrid][data-typing] .lrepo{display:inline}'
                   '[data-lgrid] [data-repo].on{outline:2px solid var(--accent);outline-offset:-2px}'
                   '.lbase{flex-wrap:wrap}.lbase>.row-main{flex:1 1 260px;min-width:0}'
-                  '.pkside{flex:none;font-size:12.5px;font-weight:600;color:var(--accent);text-decoration:none;'
+                  # 워크트리 알약은 줄 폭보다 길면 알약 안에서 감긴다(이슈 #20317 판 2 확인 — 좁은 마우스 창 171% 에서 알약 하나가 398px 로 문서를 31px 밀었다).
+                  # 인라인 블록의 폭은 min(글 폭, 줄 폭)이라 줄에 들어가는 알약(100% 전부)은 오늘 꼴 그대로다. 폰 꼴(`_LANDING_PHONE`)은 뒤에서 nowrap·말줄임으로 덮는다
+                  '[data-ref] .row-name>.pill{white-space:normal;overflow-wrap:anywhere}'
+                  '.pkside{flex:none;font-size:calc(12.5px * var(--uz, 1));font-weight:600;color:var(--accent);text-decoration:none;'
                   'padding:4px 6px;border-radius:6px}'
                   '.pkside:hover{background:var(--surface-2)}'
                   '@media (pointer:coarse){.pkside{min-height:44px;display:inline-flex;align-items:center}}'
@@ -4245,7 +4278,7 @@ _LANDING_STYLE = ('<style>'
                   # 폰에만 서는 것(이슈 #2310) — 거르기 칸 옆 「지금 받기」, 판에 옮겨 갈 줄 아이콘
                   '.lfall{display:none}[data-lsheet]>:not(.row-main) .msr{display:none}'
                   '</style>')
-# 폰 꼴(이슈 #2310 판단 11·20) — 브랜치 한 건은 두 줄이고 행 안에 단추가 없다. 팀원·기준 행의 동작은 행을 누르면 여는 판으로 간다
+# 폰 꼴(이슈 #2310 판단 11·20) — 브랜치 한 건은 두 줄이고 행 안에 단추가 없다. 팀원·기준 행의 동작은 길게 누르면 여는 판으로 간다(누름은 도착지, 이슈 #20169)
 # (web/codeland.js). `/o` 와 같이 쓰는 원격 줄 꼴(`codepick._STYLE_REMOTE`)을 덮으므로 그 뒤에 싣고 `[data-land]` 안에만 건다.
 # 행이 2천 개가 넘어 앞 아이콘은 요소 대신 `::before` 로 그린다(글꼴 값은 셸의 접이 표식과 같다).
 _LANDING_PHONE = ('<style>@media (max-width:1179px) and (pointer:coarse){'
@@ -4253,21 +4286,21 @@ _LANDING_PHONE = ('<style>@media (max-width:1179px) and (pointer:coarse){'
                   '[data-land] .lfind{flex:1;min-width:0}'
                   '[data-land] .lfetch{display:none}'
                   '[data-land] .lfall{display:block;flex:none;margin:0}'
-                  '[data-land] .lfall .btn{min-height:44px;font-size:14px;font-weight:600;white-space:nowrap}'
+                  '[data-land] .lfall .btn{min-height:44px;font-size:calc(14px * var(--uz, 1));font-weight:600;white-space:nowrap}'
                   '[data-land] [data-lsheet]>:not(.row-main){display:none}'
                   # 가름줄은 아이콘 자리를 비우고 글 자리부터 긋는다
                   '[data-land] .row[data-ref]{flex-wrap:nowrap;gap:12px;box-sizing:border-box;min-height:64px;'
                   'border-image:linear-gradient(to right,transparent 44px,var(--border) 44px) 1}'
                   '[data-land] .row[data-ref]::before{content:"call_split";flex:none;color:var(--muted);'
-                  "font-family:'Material Symbols Rounded';font-weight:400;font-size:20px;line-height:1;"
+                  "font-family:'Material Symbols Rounded';font-weight:400;font-size:calc(20px * var(--uz, 1));line-height:1;"
                   "font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20}"
                   '[data-land] .row[data-ref]>.row-main{flex:1 1 0;min-width:0}'
-                  '[data-land] [data-ref] .row-name{display:flex;align-items:center;gap:8px;font-size:14px;line-height:22px}'
+                  '[data-land] [data-ref] .row-name{display:flex;align-items:center;gap:8px;font-size:calc(14px * var(--uz, 1));line-height:calc(22px * var(--uz, 1))}'
                   '[data-land] [data-ref] .row-name>*{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-                  '[data-land] [data-ref] .row-name>.pill{flex-shrink:.3;max-width:50%;line-height:18px}'
+                  '[data-land] [data-ref] .row-name>.pill{flex-shrink:.3;max-width:50%;line-height:calc(18px * var(--uz, 1))}'
                   # 이름이 앞, 알약은 줄 오른쪽 끝 — 원격 줄은 알약이 이름보다 먼저 적혀 있다
                   '[data-land] [data-ref] .row-name>[data-fi]{order:-1;margin-right:auto}'
-                  '[data-land] [data-ref] .row-detail{display:block;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+                  '[data-land] [data-ref] .row-detail{display:block;line-height:calc(18px * var(--uz, 1));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
                   # 로컬 줄은 판이 없어 잘린 글을 볼 자리가 없다 — 커밋 제목만 줄고 시각과 「이 판 N개 · 미커밋 M개」는 남는다
                   '[data-land] [data-ref] .row-detail:has(>.lcut){display:flex;white-space:pre}'
                   '[data-land] [data-ref] .row-detail>.lcut{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}'
@@ -4657,7 +4690,7 @@ def _wt_gone(spec, ref, sha, snap, path, q, wtv, why, moved_to=None):
             + blob_head(spec, ref, sha, path, None, 0, q, wtv=wtv, chip=False, is_new=is_new)
             + f'<div class="card">{ui.alert(title, why)}{meta}</div>')
     return Resp(200, ui.page(path.rsplit("/", 1)[-1], body, active="/code",
-                             subtitle=f'{spec["label"]} · {ref}', more=FILE_MORE))
+                             subtitle=f'{spec["label"]} · {ref}', acts=file_acts(body)))
 
 
 def _diff_marks(text):
@@ -4819,7 +4852,7 @@ def render_wtdiff(spec, ref, sha, snap, path, q, wtv):
         body = _mark_target(body, shown, len(fbody), tgt)
         more = (f'<p class="meta"><a href="{ui.addr(ui.esc(url(key, ref, "wtdiff", path)))}">'
                 f'이 파일의 변경 전체</a></p>') if (above or below) else ""
-        card = f'<div class="card"><div class="diff">{body or ui.empty("차이 없음")}</div>{more}</div>'
+        card = f'<div class="card"><div class="diff">{ui.as_written(body) if body else ui.empty("차이 없음")}</div>{more}</div>'
     else:
         body, trunc, shown = dr.render_diff(text, dr.MAX_FILE_LINES, side=False, words=True)
         # 줄 수에서 `@@` 덩어리 머리 행은 뺀다(#760 G5-17) — `shown` 은 그 행까지 세어, 새 파일이면
@@ -4827,7 +4860,7 @@ def render_wtdiff(spec, ref, sha, snap, path, q, wtv):
         lines = shown - body.count('<div class="l h">')
         head = (f'<p class="meta">{ui.esc(wtv.all.base_label)} → 지금 디스크 · {lines}줄'
                 f'{" · 잘림" if trunc else ""}</p>')
-        card = f'<div class="card">{head}<div class="diff">{body or ui.empty("차이 없음")}</div></div>'
+        card = f'<div class="card">{head}<div class="diff">{ui.as_written(body) if body else ui.empty("차이 없음")}</div></div>'
     if frag:
         return Resp(200, f'<div class="diff-frag">{card}</div>')
     return _file_page(spec, ref, sha, snap, path, q, "작업 트리 diff", card, action="wtdiff", wtv=wtv)
@@ -5439,7 +5472,7 @@ def _hits_section(repo_key, ref, snap, query, regex, titled, globs=None, opts=No
                     f'<span class="dim">{len(lines)}{more}줄</span>')
             # 파일별 접이 — 300줄이 한 카드에 쏟아지면 폰에서 10,388px 다. 앞
             # HITS_OPEN_FILES 개만 펼치고 나머지는 머리(경로·줄 수)만 보인다.
-            cards.append(_fold(f"hf-{slug}-{i}", head, body, i < HITS_OPEN_FILES, raw=True))
+            cards.append(_fold(f"hf-{slug}-{i}", head, ui.as_written(body), i < HITS_OPEN_FILES, raw=True))
         # 총계는 **잘렸을 때만** 센다 — 안 잘렸으면 화면이 이미 정확한 수를 쥐고
         # 있어 150ms 디바운스 안에 rg 를 한 번 더 넣을 이유가 없다. 그리고 **잘린
         # 그 검색과 같은 대상**을 세야 한다 — `files` 를 빼면 `ch=` 로 좁힌 검색의

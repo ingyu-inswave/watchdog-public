@@ -96,6 +96,7 @@ ci-check)의 종료 시멘틱까지 바꿔 블라스트 반경이 이 모듈 하
 돈다 — `WATCHDOG_TRACKER_DB=<사본 경로> python3 -c "import issue_triage;
 issue_triage.run_job(<이슈번호>)"` 를 `tools/watchdog/` 에서 실행하면 된다
 (`run=None` 기본값이 진짜 `_run` 이라 실제로 sonnet 을 부른다)."""
+import fcntl
 import json
 import os
 import shlex
@@ -105,7 +106,9 @@ import sys
 import claude_run
 import issue_summary
 import tracker
+import config
 from config import CLAUDE_BIN
+import wdhome
 
 MAX_PER_RUN = 15          # 회당 상한 — 예산과 tick 시간이 정하는 값이다
 MODEL = issue_summary.DEFAULT_MODEL          # sonnet — 요약과 같은 모델을 쓴다
@@ -409,8 +412,11 @@ def _run_all(ids):
         run_job(iid)
 
 
-UNIT = "watchdog-issue-triage"                # systemd --user 유닛 이름, 고정
-LOG_PATH = os.path.expanduser("~/.watchdog/issue-triage.log")
+UNIT = config.unit_name("watchdog-issue-triage")   # systemd --user 유닛 이름 — 이름 있는 벌은 접미(이슈 #20204)
+LOG_PATH = wdhome.path("issue-triage.log")
+# systemd 사용자 인스턴스가 없는 자리(이슈 #20097)의 「이미 도는 중」 판별 — 유닛 상태를 물을 매니저가 없어서
+# 자식이 이 파일에 flock 을 쥐고 돈다. 띄우는 쪽은 잠금이 풀려 있는지만 본다.
+LOCK_PATH = wdhome.path("issue-triage.lock")
 
 
 def _is_active(unit):
@@ -455,6 +461,8 @@ def _spawn(ids):
     영원히 막혀 `batch.py` 자신이 `TimeoutStartSec`(3분)에 걸릴 때까지 그
     tick 의 나머지 잡을 전부 물고 간다."""
     os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+    if not claude_run.systemd_user_ok():
+        return _spawn_detached(ids)
     subprocess.run(["systemctl", "--user", "reset-failed", UNIT],
                    capture_output=True, timeout=30)  # 실패해도 무시 — 최선노력
     if _is_active(UNIT):
@@ -466,6 +474,7 @@ def _spawn(ids):
         f"--property=StandardOutput=append:{LOG_PATH}",
         f"--property=StandardError=append:{LOG_PATH}",
         f"--setenv=WATCHDOG_TRACKER_DB={db_path}",
+        *([f"--setenv=WATCHDOG_HOME={os.environ['WATCHDOG_HOME']}"] if os.environ.get("WATCHDOG_HOME") else []),
         f"--working-directory={workdir}",
         "--",
         sys.executable, os.path.abspath(__file__),
@@ -476,6 +485,38 @@ def _spawn(ids):
         detail = (p.stderr or p.stdout or "").strip()[:150]
         return False, f"유닛 기동 실패(rc={p.returncode}): {detail}"
     return True, f"유닛 {UNIT} 기동"
+
+
+def _try_lock():
+    """`LOCK_PATH` 의 배타 잠금을 기다리지 않고 잡는다 → 열린 파일(쥔 동안 연 채로 둔다) 또는 None(남이 쥐었다)."""
+    os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+    f = open(LOCK_PATH, "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def _spawn_detached(ids):
+    """systemd 사용자 인스턴스가 없는 자리의 `_spawn`(이슈 #20097) — 머지 일꾼과 같은 판별
+    (`claude_run.systemd_user_ok()`)과 같은 길(`merge_queue._spawn_detached`)로 떼어 띄운다.
+
+    그 자리의 부모는 콘솔 스레드가 돌린 `batch.py`(`timerless`)나 콘솔 자신이고, 자식을 거둘 cgroup 이 없어서
+    `start_new_session` 으로 세션만 떼면 부모가 끝나도 산다(모듈 머리말의 cgroup 사정은 systemd 자리의 것이다).
+    「이미 도는 중」은 유닛 상태 대신 자식이 쥐는 `LOCK_PATH` 잠금으로 잰다. 출력은 같은 `LOG_PATH`.
+    환경은 부모 것을 통째로 물려받으니 `WATCHDOG_TRACKER_DB` 도 그대로 간다."""
+    import merge_queue  # 지연 import — merge_queue 가 batch 를 거쳐 이 모듈에 닿는다
+    held = _try_lock()
+    if held is None:
+        return False, f"이미 도는 중이다 — 잠금 {LOCK_PATH}(이번 기동은 건너뛴다)"
+    held.close()        # 살펴보기만 했다 — 자식이 다시 쥔다
+    workdir = os.path.dirname(os.path.abspath(__file__))
+    argv = [sys.executable, os.path.abspath(__file__), "--ids", *[str(int(i)) for i in ids]]
+    if not merge_queue._spawn_detached(workdir, argv, log_path=LOG_PATH, who="issue_triage._spawn"):
+        return False, "떼어 띄우기 실패(systemd 사용자 인스턴스 없음) — 사유는 콘솔 stderr"
+    return True, "떼어 띄움(systemd 사용자 인스턴스 없음)"
 
 
 def run_batch():
@@ -508,7 +549,14 @@ def _main():
     진입점. argv 파싱만 하고 실제 루프는 `_run_all` 에 맡긴다(테스트가
     argv 파싱과 처리 루프를 따로 재도록)."""
     if len(sys.argv) >= 3 and sys.argv[1] == "--ids":
-        _run_all(int(x) for x in sys.argv[2:])
+        held = _try_lock()      # 두 길 모두 쥔다 — systemd 없는 자리의 「이미 도는 중」 판별이 이것이다(#20097)
+        if held is None:
+            print("issue_triage: 이미 도는 회차가 있다 — 끝낸다", file=sys.stderr)
+            return
+        try:
+            _run_all(int(x) for x in sys.argv[2:])
+        finally:
+            held.close()
 
 
 if __name__ == "__main__":

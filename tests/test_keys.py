@@ -25,10 +25,9 @@ from helpers import (inline_assets, js_function_decls, module_sources,  # noqa: 
 
 def test_screens_follow_drawer_order_and_skip_search():
     paths = [p for p, _l, _g in hotkeys.screens()]
-    assert paths[0] == "/"
-    head = len(ui.SUBNAV.get("/", ("/",)))     # google 이 「지금」 그룹에 오늘을 더하면 둘(이슈 #1214)
+    assert paths[0] == "/issues"               # 「지금」(`/`)은 이슈로 합쳐 메뉴에서 빠졌다(#20145 판 2)
     want = [p for p, _l, _ic in ui.SUBNAV["/issues"]]
-    assert paths[head:head + len(want)] == want
+    assert paths[:len(want)] == want
     assert "/search" not in paths
     assert paths[-1] == "/keys"
     assert len(paths) == len(set(paths))
@@ -36,13 +35,45 @@ def test_screens_follow_drawer_order_and_skip_search():
 
 def test_freed_letters_are_not_reassigned():
     """메뉴에서 빠진 칸(프로젝트·최근 처리)의 글자 `a`·`o` 와 채팅 칸이 비서로 옮기며 놓은 `z` 는 다른 칸에 다시
-    주지 않는다(이슈 #2348 판 2 판단 11)."""
-    assert not {"a", "o", "z"} & set(hotkeys.factory().values())
+    주지 않는다(이슈 #2348 판 2 판단 11). 「지금」이 놓은 `h` 도 그렇다(#20145 판 2 판단 22)."""
+    assert not {"a", "o", "z", "h"} & set(hotkeys.factory().values())
+
+
+def test_retired_letter_h_goes_to_issues():
+    """판단 22 — 「지금」 칸이 빠져 `h` 를 가진 칸이 없어도 `g h` 는 이슈로 간다. 키 스크립트가 놓은 글자 표를
+    `data-hk-old`(접두 붙은 주소)로 싣고 `keys.js` 의 `chord` 가 칸이 없을 때 읽는다(동작은 test_keys_retired_js)."""
+    assert ui.HOTKEY_RETIRED == {"h": "/issues"}
+    assert "/" not in ui.HOTKEY_DEFAULTS and "h" not in ui.HOTKEY_DEFAULTS.values()
+    html = ui.page("t", "<p>b</p>")
+    tag = re.search(r'<script src="[^"]*keys[^"]*"[^>]*>', html).group(0)
+    m = re.search(r'data-hk-old="([^"]+)"', tag)
+    assert m and json.loads(m.group(1).replace("&quot;", '"')) == {"h": "/issues"}
+    assert "hkOld()[c]" in ui.KEYS_JS and "data-hk-old" in ui.KEYS_JS
+
+
+def test_secretary_is_g_9_in_the_tools_drawer():
+    """조수(이슈 #20111 판 3, 시안 5절)는 `g 9` — 「도구 모두」의 「세션」 앞 줄이다."""
+    assert hotkeys.factory()["/secretary"] == "9" and ui.hotkeys()["/secretary"] == "9"
+    paths = [p for p, _l, _g in hotkeys.screens()]
+    assert paths.index("/secretary") + 1 == paths.index("/sessions")
+
+
+def test_g9_toggles_the_secretary_window():
+    """`g 9`(이슈 #20243 판단 20) — 간 곳이 `/secretary` 면 chord 는 쪽을 옮기지 않고 조수 공용 스크립트의 걸쇠(`wdSec.claim`)에 넘긴다. 걸쇠는
+    누름 하나(`press`)라 창을 여닫는다(tests/test_secretary_js.py `test_press_toggles_the_window`, 칸 안은 tests/test_desk_sec.py
+    `test_g9_in_a_slot_toggles_the_shell_window`). 표 줄 이름은 드로어 이름 「조수」 그대로다(레일 글·메뉴 골든과 같은 이름)."""
+    chord = ui.KEYS_JS.split("function chord(c,key){", 1)[1].split("\n  }\n", 1)[0]
+    assert "else if(!(window.wdSec&&window.wdSec.claim(a.href)))go(a.href);" in chord
+    claim = ui.SECRETARY_JS.split("function claim(href){", 1)[1].split("\n  }\n", 1)[0]
+    assert "press('key');" in claim
+    assert dict((p, label) for p, label, _g in hotkeys.screens())["/secretary"] == "조수"
 
 
 def test_factory_covers_every_screen_with_a_unique_allowed_char():
     fac = hotkeys.factory()
     for p, label, _g in hotkeys.screens():
+        if not fac[p] and ui.HOTKEY_DEFAULTS.get(p) == "":
+            continue        # 글자 없이 등록한 플러그인 칸(`reg.menu(hotkey="")`, 이슈 #20183) — 공장값 표에서 빠진 화면만 잡는다
         assert fac[p], f"글자 없는 화면: {p} {label}"
         assert hotkeys.HK_RE.match(fac[p]), (p, fac[p])
     letters = [ch for ch in fac.values() if ch]      # 바로가기는 글자 없이 설 수 있다(reg.link 의 hotkey 생략)
@@ -277,6 +308,9 @@ def test_global_js_covers_the_six_that_fell_out():
 def test_drawer_links_carry_data_hk_from_cache():
     html = ui.drawer("/")
     for p, _l, _g in hotkeys.screens():
+        if ui.HOTKEY_DEFAULTS[p] == "":      # 글자 없이 등록한 플러그인 칸(이슈 #20183)은 배지 없이 선다
+            assert f'href="{p}"' in html and f'href="{p}" data-hk' not in html, p
+            continue
         assert f'href="{p}" data-hk="{ui.HOTKEY_DEFAULTS[p]}"' in html, p
     ui.set_hotkeys({"/issues": "z"}, True)
     html = ui.drawer("/")
@@ -354,19 +388,22 @@ def test_keys_js_contract_strings():
 
 
 def test_keys_js_two_pane_rules():
-    """2단 화면(작업 흐름, 이슈 #1082 — 계획서 #1055 §3.4·§5.4 태스크 7). 실제로 먹는지는 tests/live 하네스가 잰다."""
+    """작업 흐름의 목록과 동작 판(이슈 #1082 → #20145). → · . · r 이 판을 열고 들어가고 ← · Esc 가 나오는 것은
+    test_flow_click_js 가 실제 브라우저로 잰다."""
     js = ui.KEYS_JS
-    # ← → : 목록 항목의 → 는 패널(첫 결정 행 먼저), 패널 안 ← 는 고른 행. 숨은 패널이면 손대지 않는다.
-    assert "if(paneOf(it))return across(rs,i,k);" in js
-    assert "side==='list'?other.querySelector('.drow'):other.querySelector('.sel')" in js
-    assert "if(!other||!shown(other))return false;" in js
+    # 펼침 칸 있는 행의 펼침 할 일이 먼저, 없으면 지금처럼 목록↔판(이슈 #20284 고친 사실 1 — 동작은 test_flow_rel_js)
+    assert "if(paneOf(it))return relKey(rs,i,k)||across(rs,i,k);" in js
+    # 판을 여닫는 일은 flow.js 손잡이 하나로 — 키 층이 자리를 직접 열거나 숨기지 않는다
+    assert "P.open(row," in js and "window._wfPanel.close(true)" in js
+    # 작업 흐름 밖(손잡이가 없는 화면)에서는 종전 길로 흐른다
+    assert "return !!P&&panelRow(row)" in js and "if(window._wfPanel&&window._wfPanel.isOpen())" in js
     # j/k ↑↓ 는 제 자리 안에서만
     # (#1179 — 고른 행에서 출발한 ↓ 가 더 갈 데 없으면 그 행에 포커스만 준다)
     assert "if(j<0||j>=rs.length||(pn&&paneOf(rs[j].row)!==pn)){if(!held)focusRow(rs,i);return;}" in js
-    # 겹침 도움말과 Esc — ? 겹침은 키 표 하나에서 그린다(#2345 판단 18). ← → 줄의 when 이 2단 화면(목록 + 열린 상세 칸)을 본다
-    lr = [r for r in keytable.ROWS if r.keys == ("←", "→")]
-    assert len(lr) == 1 and "[data-pane=list]" in lr[0].when and "[data-pane=detail]:not([hidden])" in lr[0].when
-    assert "var back=document.querySelector('[data-pane=list] .sel');" in js
+    # 겹침 도움말(#2345 판단 18) — 판이 닫혀 있어도 → 와 r 이 그 판을 여는 키라 목록 화면이면 선다
+    by = {r.keys: r.when for r in keytable.ROWS if r.when not in ("[data-perf]", "#sky-root")}   # 성능 탭 그래프 줄(#20163)·이슈 스카이라인 사건 옮김(#20328 판 3)은 따로
+    for keys in (("←", "→"), ("r",)):
+        assert "[data-pane=list]" in by[keys].split(", "), keys
 
 
 def test_help_overlay_contract():
@@ -386,21 +423,23 @@ def test_help_overlay_contract():
 
 
 def test_flow_js_contract_strings():
-    """작업 흐름 화면 스크립트(이슈 #1082 태스크 7·8) — 1180px 경계, 조각 주소, 갱신 가드, 포커스 복원, 답하기 가로채기."""
+    """작업 흐름 화면 스크립트(이슈 #1082 태스크 7·8 → #20145) — 폰 판정, 조각 주소, 갱신 가드, 포커스 복원."""
     js = ui.FLOW_JS.based("/watchdog")                # 접두를 품은 판(개인 모드 글자는 `WDB +` 가 없다 — R28)
-    for needle in ("matchMedia('(min-width:1180px)')", "WDB + '/issues/' + encodeURIComponent(id) + '/panel'",
+    for needle in ("matchMedia('(max-width:1179px) and (pointer:coarse)')", "WDB + '/issues/' + encodeURIComponent(id) + '/panel'",
                    "frag(WDB + '/issues/flow' + fq())", "document.visibilityState !== 'visible'",
                    "}, 30000);", "window._focusKeep.key(old)", "window._focusKeep.restore(node, fk)",
-                   "window._focusKeep.save(r)", "a[href$=\"#idec\"]", "details.rowmenu[open]",
+                   "window._focusKeep.save(r)", "details.rowmenu[open]", "<a data-wf-pri href=\"' + WDB + '/issues/'",
                    "[data-pane=list] details[open]", "node.matches('[data-pane=list]')",
-                   "setAttribute('data-two', '')",
-                   "window.addEventListener('keydown'", "}, true);"):
+                   "window._wfPanel = {open:", "'wd:entered'", "window.addEventListener('keydown'"):
         assert needle in js, needle
     assert "http-equiv" not in js and "location.reload" not in js
+    # 판은 부를 때만 — 두 번 누름·폭 문턱·두 단·「고른 이슈가 없다」 안내는 걷었다(이슈 #20145)
+    assert "dblclick" not in js and "min-width:1180px" not in js and "data-two" not in js and "data-nosel" not in js
     # 마우스를 올리기만 해서는 판을 바꾸지 않는다(이슈 #20090 — 150ms 머묾 고르기를 걷었다), 폭마다 행 주소를 돌리지도 않는다
     assert "mouseover" not in js and "data-go-info" not in js and "}, 150);" not in js
     assert "merge-strip" not in js and "/merge/strip" not in js          # 머지 띠는 이슈 화면에서 뺐다(이슈 #2344)
-    assert "wf-" not in js                     # 자리는 data 속성으로만 찾는다(클래스 이름은 flow_view 몫)
+    # 자리는 data 속성으로만 찾는다(클래스 이름은 flow_view 몫) — 서버 조각이 없는 판(이슈 없는 세션·받기 실패)을 짓는 마크업만 이름을 적는다
+    assert "wf-" not in re.sub(r'data-wf-[a-z]+|class="wf-[a-z0-9-]+"', "", js)
 
 
 def test_data_hk_is_unique_to_keys_js():
@@ -539,7 +578,7 @@ def test_rail_badge_rule_lives_in_the_1180_block():
     css = ui.CSS
     block = media_block(css, "@media (min-width:1180px){")
     # #2345 판단 3·30 — 「g i」 두 타를 상자 없는 흐린 12px 글자로 **늘** 그린다(g 를 누르는 동안은 진하게).
-    assert "a.ditem[data-hk]::after{content:'g ' attr(data-hk);margin-left:auto;font-size:12px;" in block
+    assert "a.ditem[data-hk]::after{content:'g ' attr(data-hk);margin-left:auto;font-size:calc(12px * var(--uz, 1));" in block
     assert "body.hk-g a.ditem[data-hk]::after{color:var(--text);font-weight:600}" in block
     # 이슈 #414 — 켜진 행은 바탕이 --accent 라 --muted 회색 글자가 1.04:1 로
     # 묻혔다. 여기서 지키는 것은 갈래의 **자리**뿐이고, 대비를 실제로 재는
@@ -576,8 +615,10 @@ def test_rail_foot_on_and_off(monkeypatch):
             assert "data-wd-help" in foot and "이 화면 단축키" in foot and "<kbd>?</kbd>" in foot, mode
             assert 'href="/keys"' in foot and "keyboard" in foot, mode
             assert html.index('<a class="drfoot') > html.rindex('class="ditem'), mode      # 레일 맨 아래
-            # 레일은 바닥 줄에서 끝난다 — 그 뒤는 메뉴 숫자 스크립트뿐이다(이슈 #20115)
-            assert html.endswith(f'</a></aside><script src="{ui.MENUCNT_JS_URL}"></script>'), mode
+            # 레일은 바닥 묶음(단축키 줄 + 레일 접기, 이슈 #20179 판 4)에서 끝난다 — 그 뒤는 메뉴 숫자·보는 저장소 스크립트뿐이다(이슈 #20115)
+            assert html.endswith(f'레일 펴기</span></button></div></aside><script src="{ui.MENUCNT_JS_URL}"></script>'
+                                 f'<script src="{ui.SCOPE_JS_URL}"></script>'), mode
+            assert html.index('<a class="drfoot') < html.index('<button class="dfold"'), mode   # 레일 접기는 단축키 줄 아래
         monkeypatch.undo()
         ui.set_hotkeys(hotkeys.factory(), False)
         for mode, html in _rail_foot_cases(monkeypatch):
@@ -598,7 +639,8 @@ def test_rail_foot_is_not_a_ditem(monkeypatch):
     css = ui.CSS
     block = media_block(css, "@media (min-width:1180px){")
     assert ".drfoot{display:none}" in css[:css.index("@media (min-width:1180px){")]   # 폰 드로어엔 없다
-    assert "position:sticky;bottom:0" in block[block.index(".drfoot{"):]
+    # 바닥 묶음(`.drfeet` — 단축키 줄과 레일 접기)이 붙는다(이슈 #20179 판 4)
+    assert "position:sticky;bottom:0" in block[block.index(".drfeet{"):]
 
 
 # ---- T5 · /keys 화면·저장 --------------------------------------------------------
@@ -791,7 +833,7 @@ def test_live_routes_get_and_post(monkeypatch):
         assert code == 403
         code, loc, _b = live.post("/keys/save", {"hk_issues": "7"}, token="tok")
         assert code == 302 and loc.startswith("/keys?saved=")           # 판단 42
-        code, html = live.get("/")
+        code, html = live.get("/issues")         # `/` 는 첫 화면으로 302 한다(#20145 판 2)
         assert code == 200 and 'href="/issues" data-hk="7"' in html
 
 
@@ -814,6 +856,7 @@ def test_stale_dev_letter_in_saved_map_blocks_nothing():
     saved["/dev"] = "x"
     assert hotkeys.validate(saved) == []
     saved["ext:ledger"] = "8"            # 저장된 표에 걷힌 바로가기 칸(사이트 대장, #20008 에 걷혔다)이 남은 꼴
+    saved["/gitbench"] = "7"             # 공장값 `x` 는 Git 작업대(#20182)가 쥔다 — 걷힌 `/dev` 의 `x` 를 다른 화면에 주려고 비운다
     saved["/issues"] = "x"
     assert hotkeys.validate(saved) == []
     assert "/dev" not in ui.HOTKEY_DEFAULTS
@@ -826,7 +869,7 @@ def _compose_renders(token="T"):
     import issues
     import talkview
     row = {"id": 1, "size": "M", "title": "t", "project": "", "kind": ""}
-    return (("flow_view", flow_view._panel_log_form(token, 1)),
+    return (("flow_view", flow_view._log_line(token, 1, False, "")),
             ("issues", issues._composer(token, row, "/issues")),
             ("talkview", talkview._form_html(token, 1, "s", "")))
 
@@ -842,7 +885,8 @@ def test_compose_markers_exactly_three():
         if n:
             hits[os.path.basename(path)] = n
     # 넷째는 새 이슈 판의 글 칸(이슈 #2344 판 3 — 계획 「키보드 판단 51 표식」). 판이 닫혀 있으면 숨은 칸이라 `r` 이 안 간다
-    assert hits == {"flow_view.py": 1, "issues.py": 1, "talkview.py": 1, "newissue.py": 1}, hits
+    # 다섯째는 규칙 화면 맡기기 폼의 글 칸(이슈 #20293 판 2, 시안 decisions.md 11절) — 판·시트가 열려야 보이는 칸이다
+    assert hits == {"flow_view.py": 1, "issues.py": 1, "talkview.py": 1, "newissue.py": 1, "rules_page.py": 1}, hits
     try:
         ui.set_hotkeys(hotkeys.factory(), True)
         for mode, html in _compose_renders():
@@ -855,10 +899,12 @@ def test_compose_markers_exactly_three():
         hint = dict(_compose_renders())
         assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 기록 · <kbd>Esc</kbd> 칸에서 나가기" in hint["flow_view"]
         assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 기록 · <kbd>Esc</kbd> 칸에서 나가기" in hint["issues"]
-        assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 · <kbd>Esc</kbd> 칸에서 나가기" in hint["talkview"]
-        # 판단 25 — 작업 흐름 칸 설명 줄은 그대로, 끝의 Ctrl+Enter 만 안내 줄로 옮겼다
+        # 대화 면은 보내는 때·임시저장 키가 그 사이에 선다(이슈 #20289 판단 18)
+        assert ("<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 · <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Enter</kbd> 보내는 때 · "
+                "<kbd>Ctrl</kbd><kbd>S</kbd> 임시저장 · <kbd>Esc</kbd> 칸에서 나가기") in hint["talkview"]
+        # 판단 25 — 작업 흐름 칸 설명 줄에는 Ctrl+Enter 가 없다(안내 줄에 있다)
         assert "<kbd>Ctrl</kbd>+<kbd>Enter</kbd>" not in hint["flow_view"]
-        assert "발사되는 세션의 프롬프트에 처리 지침으로 실린다</span>" in hint["flow_view"]
+        assert "다음에 뜨는 세션이 읽는다</span>" in hint["flow_view"]
         ui.set_hotkeys(hotkeys.factory(), False)
         for mode, html in _compose_renders():
             assert "ch-out" not in html and 'class="ch-in"' in html, mode     # 끔 — 「r 로 여기 쓰기」 없음(판단 28)
@@ -866,7 +912,9 @@ def test_compose_markers_exactly_three():
         hint = dict(_compose_renders())
         assert '<span class="ch-in"><kbd>Esc</kbd> 칸에서 나가기</span>' in hint["flow_view"]
         assert '<span class="ch-in"><kbd>Esc</kbd> 칸에서 나가기</span>' in hint["issues"]
-        assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 · <kbd>Esc</kbd> 칸에서 나가기" in hint["talkview"]
+        # 대화 면은 보내는 때·임시저장 키가 그 사이에 선다(이슈 #20289 판단 18)
+        assert ("<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 · <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Enter</kbd> 보내는 때 · "
+                "<kbd>Ctrl</kbd><kbd>S</kbd> 임시저장 · <kbd>Esc</kbd> 칸에서 나가기") in hint["talkview"]
     finally:
         ui.set_hotkeys(hotkeys.factory(), True)
 
@@ -903,7 +951,7 @@ def test_keys_js_new_keys_contract():
     assert ".code > .l" in cr                                                                  # 판단 34 코드 화면 r 은 흘린다
     arm = _fn_body(js, "arm")
     assert "400" in arm and "1500" in arm                                                      # 손맛 값 — 표 지연·g 대기
-    assert "[data-wd-compose]" in _fn_body(js, "compose")
+    assert "toCompose" in _fn_body(js, "compose") and "[data-wd-compose]" in _fn_body(js, "toCompose")
     # 판단 38 — g 다음 글자에 갈 화면이 없으면 상태 줄
     assert "status(missText(" in _fn_body(js, "chord")
     assert "'hkline'" in js and "'role','status'" in js
@@ -964,7 +1012,7 @@ def test_page_marks_promo_off_only_when_off():
     assert "data-promo" not in html
     ui.set_hotkeys(hotkeys.factory(), True, promo=False)
     html = ui.page("t", "<p>b</p>")
-    assert re.search(r'<script src="[^"]+" data-promo="0"></script>', html)
+    assert re.search(r'<script src="[^"]+" data-promo="0"[^>]*></script>', html)
     ui.set_hotkeys(hotkeys.factory(), False, promo=False)
     assert "data-promo" not in ui.page("t", "<p>b</p>")     # 끔이면 키 스크립트째 없다
 

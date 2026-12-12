@@ -62,7 +62,7 @@ python3 ~/.claude/tools/diff-report/diff_report.py \
 | `--decision-graph URL\|auto` | 그 이슈의 **결정 흐름** 절(사슬·갈래 그림)을 캡처와 통계 사이에 박는다. 그림은 **관제소가 렌더**하고 이 도구는 받아 박기만 한다 — `tracker.db` 는 타워에만 있는데 이 도구는 워크트리·다른 머신에서도 돈다(spec §3.3). `auto` 면 `--issue-url` 에서 base·이슈 번호를 뽑아 `{base}/api/issues/{id}/decision-graph` 를 부른다(헤더는 `X-Watchdog-Token`, 값은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`). **못 받으면 절만 안 그리고 리포트는 그대로 난다**: 관제소가 안 떴거나·그릴 게 없거나(204)·응답이 깨졌거나·`auto` 인데 `--issue-url` 이 없거나 다 같은 결말이고 **에러가 아니다**. 조각은 **이미 escape 된 채로 온다**(spec §3.6, 본문 escape 를 이 도구가 지는 계약의 예외) — 다시 escape 하면 그림이 문자열로 보인다 |
 | `--figure FILE` | 판정 카드 **바로 아래**에 실을 그림 조각(세션이 그린 정적 SVG). `<figure>` 하나 안에 `role="img"`·`aria-label`·`viewBox` 를 단 `<svg>` 와 주장 한 문장 `<figcaption>`. **넣을 때 검사해서 걸리면 고치지 않고 거절한다** — 걸린 것을 한 번에 모두 알린다(일곱 규칙: 형식, 실행·외부 요소, 외부 참조, style, 고정 색, `fig-` 밖 이름, 150KB·글자 14 미만). 그림이 있을 때만 키트 CSS 가 실린다. `--proof` 인데 그림이 없으면 stderr 경고만 낸다. 그리는 규칙·키트·허용 태그와 속성·뼈대는 [FIGURE.md](FIGURE.md) |
 | `--session-id ID\|JSONL` | 세션 절에 실을 세션 — uuid 또는 JSONL 경로. **생략해도 `CLAUDE_CODE_SESSION_ID` 로 자동 감지**된다(발사 세션은 늘 잡힌다). 명시 지정이 안 찾아지면 거절, 자동 감지 실패는 stderr 경고 후 생략 |
-| `--no-session` | 세션 절을 뺀다 — 모델·토큰이 밖에 나가면 곤란한 사외 공유본에 |
+| `--no-session` | 세션 절을 뺀다 — 모델·토큰이 회사 밖에 나가면 곤란한 공유본에 |
 
 ### 렌더 계약
 

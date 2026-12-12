@@ -25,6 +25,11 @@ TICKET_HDRS = {relayproto.H_TICKET: TICKET, relayproto.H_VIEWER: VIEWER}
 GUEST_HDRS = {**TICKET_HDRS, relayproto.H_GUEST: "1"}
 
 
+def _doc(raw):
+    """폴더·파일 등록이 낸 HTML 의 기대 바이트 — 머리 없는 조각이라 저장소 대역(이슈 #20166)이 맨 앞에 붙는다."""
+    return showroute.STORE_TAG + raw
+
+
 @pytest.fixture
 def area(tmp_path, monkeypatch):
     served = tmp_path / "served"
@@ -76,7 +81,7 @@ def test_inside_folder_serves_with_sandbox_and_cors(area):
     k = row["key"]
     with LiveConsole() as lc:
         s, h, body = _inside(lc, "GET", f"/show/{k}/")
-        assert s == 200 and body == b"<p>show-index</p>"
+        assert s == 200 and body == _doc(b"<p>show-index</p>")
         assert h["content-security-policy"] == isolate.csp(f"{lc.base}/show/{k}/")
         assert "allow-same-origin" not in h["content-security-policy"]
         assert h["access-control-allow-origin"] == "*"
@@ -86,7 +91,7 @@ def test_inside_folder_serves_with_sandbox_and_cors(area):
         assert s == 200 and body == b"p{color:red}"
         assert h["content-type"] == "text/css; charset=utf-8"
         s, _h, body = _inside(lc, "GET", f"/show/{k}/sub/")
-        assert s == 200 and body == b"<p>sub-index</p>"
+        assert s == 200 and body == _doc(b"<p>sub-index</p>")
 
 
 def test_folder_escapes_are_404(area, monkeypatch):
@@ -138,7 +143,7 @@ def test_file_kind_serves_only_its_name(area):
     assert rest == "%EB%A6%AC%ED%8F%AC%ED%8A%B8%201.html"
     with LiveConsole() as lc:
         s, h, body = _inside(lc, "GET", f"/show/{row['key']}/{rest}")
-        assert s == 200 and body == b"<p>report</p>"
+        assert s == 200 and body == _doc(b"<p>report</p>")
         assert h["content-type"] == "text/html; charset=utf-8"
         for other in ("", "a.css", "index.html"):
             assert _inside(lc, "GET", f"/show/{row['key']}/{other}")[0] == 404, other
@@ -167,7 +172,7 @@ def _assert_isolated(h, key):
 def test_ticket_relay_every_status_keeps_csp(area, relay_srv):
     k = _register(area["site"], issue=2438)["key"]
     s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", TICKET_HDRS)
-    assert s == 200 and body == b"<p>show-index</p>"
+    assert s == 200 and body == _doc(b"<p>show-index</p>")
     _assert_isolated(h, k)
     s, h, body = _relay(relay_srv, "GET", f"/show/{k}/nope.css", {**TICKET_HDRS, "Sec-Fetch-Dest": "style"})
     assert s == 404 and body
@@ -199,7 +204,7 @@ def test_ticket_relay_rewrite_is_skipped(area, relay_srv):
     (area["site"] / "abs.html").write_text(page, encoding="utf-8")
     k = _register(area["site"])["key"]
     s, _h, body = _relay(relay_srv, "GET", f"/show/{k}/abs.html", TICKET_HDRS)
-    assert s == 200 and body.decode("utf-8") == page
+    assert s == 200 and body == _doc(page.encode("utf-8"))
 
 
 def test_post_without_relay_ticket_is_404(area, relay_srv):
@@ -320,7 +325,7 @@ def test_fail_page_for_guest_is_the_reason_only(why):
 def test_guest_gets_the_folder_and_the_short_fail_page(area, relay_srv):
     k = _register(area["site"], issue=2438)["key"]
     s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", GUEST_HDRS)
-    assert s == 200 and body == b"<p>show-index</p>" and h["cache-control"] == "no-store"
+    assert s == 200 and body == _doc(b"<p>show-index</p>") and h["cache-control"] == "no-store"
     _assert_isolated(h, k)
     os.rename(str(area["site"]), str(area["tmp"] / "gone"))
     s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", GUEST_HDRS)
@@ -487,3 +492,81 @@ def test_ops_log_never_writes_show_key(tmp_path, monkeypatch):
     text = log.read_text(encoding="utf-8")
     assert k not in text
     assert text.count(" /show/<key>/ ") == 2 and " /issues/1 " in text
+
+
+def test_markdown_is_rendered_inside_and_relay(area, relay_srv):
+    """`.md` 는 형식 표에 없어도 HTML 로 렌더해 낸다(이슈 #20180) — 같은 격리 머리, md 속 `<script>` 는 글자, `?raw=1` 은 날 글."""
+    md = "# 분석\n\n| 항목 | 값 |\n|---|---|\n| a | 1 |\n\n<script>alert(1)</script>\n"
+    (area["site"] / "sub" / "analysis.md").write_text(md, encoding="utf-8")
+    k = _register(area["site"])["key"]
+    with LiveConsole() as lc:
+        s, h, body = _inside(lc, "GET", f"/show/{k}/sub/analysis.md")
+        assert s == 200 and h["content-type"] == "text/html; charset=utf-8"
+        text = body.decode("utf-8")
+        assert "<h3>분석</h3>" in text and "<table" in text and "<td" in text
+        assert "<script>" not in text and "&lt;script&gt;alert(1)" in text
+        assert 'href="./analysis.md?raw=1"' in text
+        assert h["content-security-policy"] == isolate.csp(f"{lc.base}/show/{k}/")
+        assert h["x-content-type-options"] == "nosniff"
+        s, h, body = _inside(lc, "GET", f"/show/{k}/sub/analysis.md?raw=1")
+        assert s == 200 and h["content-type"] == "text/plain; charset=utf-8" and body == md.encode("utf-8")
+        assert h["content-security-policy"].startswith("sandbox")
+    s, h, body = _relay(relay_srv, "GET", f"/show/{k}/sub/analysis.md", TICKET_HDRS)
+    assert s == 200 and "<h3>분석</h3>" in body.decode("utf-8")
+    _assert_isolated(h, k)
+
+
+def test_markdown_file_kind(area):
+    (area["site"] / "리포트.md").write_text("## 머리\n", encoding="utf-8")
+    row = _register(area["site"] / "리포트.md")
+    rest = showreg.public_url(row).split(f"/show/{row['key']}/", 1)[1]
+    with LiveConsole() as lc:
+        s, _h, body = _inside(lc, "GET", f"/show/{row['key']}/{rest}")
+    assert s == 200 and "<h4>머리</h4>" in body.decode("utf-8")
+
+
+def test_404_words_tell_missing_from_blocked_format(area, monkeypatch):
+    """없는 파일과 「형식 밖이지만 파일은 있다」를 404 의 글로 가른다(이슈 #20180). 비밀·탈출은 있는지도 말하지 않는다."""
+    site = area["site"]
+    (site / "data.csv").write_text("a,b", encoding="utf-8")
+    (site / "Makefile").write_text("all:", encoding="utf-8")
+    (site / "a.env").write_text("TOKEN=1", encoding="utf-8")
+    monkeypatch.setattr(showroute, "FILE_MAX", 8)
+    (site / "big.md").write_text("x" * 9, encoding="utf-8")
+    k = _register(site)["key"]
+    with LiveConsole() as lc:
+        def words(rest):
+            s, h, body = _inside(lc, "GET", f"/show/{k}/{rest}")
+            assert s == 404 and h["content-security-policy"].startswith("sandbox"), rest
+            return body.decode("utf-8")
+        assert words("data.csv") == "이 형식(.csv)은 보여 주지 않는다 — 파일은 있다"
+        assert words("Makefile") == "이 형식(확장자 없음)은 보여 주지 않는다 — 파일은 있다"
+        assert "파일은 있다" in words("big.md")
+        for rest in ("nope.md", "a.env", "%2e%2e/secret.txt", ".git/config", "sub"):
+            assert words(rest) == "없는 파일이다", rest
+
+
+def test_html_gets_storage_shim_after_head_only_html(area):
+    """폴더·파일 등록이 낸 HTML 만 저장소 대역을 머리 첫 자리(charset 메타 뒤)에 받는다(이슈 #20166) — css·js·md·날 md 는 그대로다."""
+    page = '<!doctype html><html><head><meta charset="utf-8"><title>t</title><script>x()</script></head><body>b</body></html>'
+    (area["site"] / "p.html").write_text(page, encoding="utf-8")
+    (area["site"] / "p.js").write_text("localStorage.a=1", encoding="utf-8")
+    (area["site"] / "n.md").write_text("# n\n", encoding="utf-8")
+    k = _register(area["site"])["key"]
+    with LiveConsole() as lc:
+        s, h, body = _inside(lc, "GET", f"/show/{k}/p.html")
+        assert s == 200 and h["content-type"] == "text/html; charset=utf-8"
+        head = b'<!doctype html><html><head><meta charset="utf-8">'
+        assert body == head + showroute.STORE_TAG + page.encode("utf-8")[len(head):]
+        assert "allow-same-origin" not in h["content-security-policy"]       # 격리는 그대로다
+        s, _h, body = _inside(lc, "GET", f"/show/{k}/p.js")
+        assert s == 200 and body == b"localStorage.a=1"
+        s, _h, body = _inside(lc, "GET", f"/show/{k}/n.md")
+        assert s == 200 and showroute.STORE_TAG not in body
+        s, _h, body = _inside(lc, "GET", f"/show/{k}/n.md?raw=1")
+        assert s == 200 and body == b"# n\n"
+
+
+def test_storage_shim_has_no_closing_script_tag():
+    """대역은 `<script>` 안에 글 그대로 들어간다 — `</script` 가 있으면 태그가 거기서 닫힌다."""
+    assert b"</script" not in showroute.STORE_TAG[:-len(b"</script>")].lower()

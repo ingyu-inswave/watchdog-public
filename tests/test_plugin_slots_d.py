@@ -120,7 +120,7 @@ def test_fragment_slot_isolates_failure(clean_tables):
         plugin_registry.Reg("x").fragment("nope", lambda: "")
 
 
-@pytest.mark.parametrize("env", [{}, {"WATCHDOG_PLUGINS": ""}, {"WATCHDOG_PLUGINS": "ntfy"},
+@pytest.mark.parametrize("env", [{}, {"WATCHDOG_PLUGINS": ""}, {"WATCHDOG_PLUGINS": "webpush"},
                                  {"WATCHDOG_PLUGINS": "edgesquare,nope"}])
 def test_config_and_registry_agree_on_enabled_dirs(env):
     env = dict(env, WATCHDOG_PLUGIN_PATH=os.environ.get("WATCHDOG_PLUGIN_PATH", ""))
@@ -194,7 +194,7 @@ def test_batch_module_aliases_itself_when_run_as_main():
 # 핵심 다섯(판 G 이사 커밋 3 이 google 잡 다섯을 `plugins/google/gjobs.py` 로 옮겼다 · 보류 재고는 이슈 #1325 ·
 # 판 깨우기는 이슈 #1779).
 CORE_JOBS = {"cut-gate-effect", "hold-review", "issue-triage", "issue-steward", "pan-wake", "dispose-digest", "dispose-sample", "retention-measure",
-             "secretary-renew"}
+             "secretary-renew", "stale-sweep"}
 
 
 def _catalog_in_child(tmp_path, plugins, **extra):
@@ -220,7 +220,7 @@ def test_each_test_starts_from_core_batch_tables():
     import console  # noqa: F401 — import 때 load_all 이 진짜 표에 잡을 넣는다
     assert set(batch.CATALOG) == CORE_JOBS
     assert set(batch.RUNNERS) == {"hold_review", "issue_triage", "pan_wake", "dispose_digest", "dispose_sample",
-                                  "retention_measure", "secretary_renew"}
+                                  "retention_measure", "secretary_renew", "stale_sweep"}
     assert set(batch.GATES) == {"steward_has_work", "effect_every_4_weeks"}
     assert set(batch.AFTER_LAUNCH) == {"steward_open_lease"}
     assert batch._PLUGIN_JOBS_LOADED is True

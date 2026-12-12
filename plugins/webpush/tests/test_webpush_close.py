@@ -25,13 +25,13 @@ def test_clear_without_config_or_token_has_nothing_to_do(monkeypatch, tmp_path):
     monkeypatch.setenv("WATCHDOG_WEBPUSH_QUEUE", str(tmp_path / "q.json"))
     assert wpsend.clear("n1") is True
     assert not (tmp_path / "q.json").exists()
-    wpfake.env(monkeypatch, tmp_path, "http://192.0.2.1/push", token="")
+    wpfake.env(monkeypatch, tmp_path, "http://127.0.0.1:9/push", token="")
     assert wpsend.clear("n1") is True
     assert wpsend.queued() == []
 
 
 def test_clear_adds_once_and_caps(monkeypatch, tmp_path):
-    wpfake.env(monkeypatch, tmp_path, "http://192.0.2.1/push")
+    wpfake.env(monkeypatch, tmp_path, "http://127.0.0.1:9/push")
     assert wpsend.clear("n1") and wpsend.clear("n1") and wpsend.clear("n2")
     assert wpsend.queued() == ["n1", "n2"]
     assert wpsend.clear("bad tag") is False and wpsend.clear(None) is False
@@ -42,7 +42,7 @@ def test_clear_adds_once_and_caps(monkeypatch, tmp_path):
 
 
 def test_queue_lock_two_threads(monkeypatch, tmp_path):
-    wpfake.env(monkeypatch, tmp_path, "http://192.0.2.1/push")
+    wpfake.env(monkeypatch, tmp_path, "http://127.0.0.1:9/push")
 
     def add(prefix):
         for i in range(40):
@@ -57,7 +57,7 @@ def test_queue_lock_two_threads(monkeypatch, tmp_path):
 
 
 def test_broken_queue_file_reads_empty(monkeypatch, tmp_path):
-    wpfake.env(monkeypatch, tmp_path, "http://192.0.2.1/push")
+    wpfake.env(monkeypatch, tmp_path, "http://127.0.0.1:9/push")
     (tmp_path / "webpush-close.json").write_text("{not json", encoding="utf-8")
     assert wpsend.queued() == []
     assert wpsend.clear("n5") and wpsend.queued() == ["n5"]
@@ -284,3 +284,22 @@ def test_앱을_열_때와_뒤에_있던_앱이_앞으로_올_때_거둔_알림�
     assert p.returncode == 0, p.stderr
     # 로드 때 n1 을 닫는다 · 가려질 때는 안 닫는다 · 다시 보일 때 n3 을 닫는다
     assert json.loads(p.stdout) == ["n2", "n2,n3", "n2"]
+
+
+def test_flush_keeps_talk_after_a_scheduled_send(monkeypatch, tmp_path):
+    """예약 발송(이슈 #20289, `via='sched'`)은 사람이 답을 본 증거가 아니다 — 답 카드를 닫지 않는다."""
+    iid, _ = _decision()
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = (200, {"eventId": "1", "candidateCount": 1})
+        assert wpsend.send_note(_talk_note(iid))
+        wpsend.flush()
+        conn = tracker.connect()
+        try:
+            conn.execute("INSERT INTO issue_session_chat(issue_id,sid,mid,mode,text,created,state,updated,via)"
+                         " VALUES(?,?,?,?,?,?,?,?,?)", (iid, "s", "m", "socket", "글", _later(1), "sent", _later(1), "sched"))
+            conn.commit()
+        finally:
+            conn.close()
+        wpsend.flush()
+        assert f"wd.talk.{iid}" in _card_state(tmp_path)["talk"]

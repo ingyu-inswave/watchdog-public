@@ -36,7 +36,7 @@
      줄(lane-<키>)을 고르고, 제 열쇠(data-mpkeep="halt-<키>")는 초점을 돌려줄 때만 쓴다. 고른 표시는 줄 행과 정지 행에 함께 선다. */
   if(window._mq)return;window._mq=1;
   var RE=/^(mq\d+|lane-[\w-]+)$/,PHONE='(max-width:1179px) and (pointer:coarse)',SIDE_MIN=900,LABEL='머지 큐 — 고른 것';
-  var CF_ON='.sheet.on .mq .mq-cf.is-on,#mq-panel:not([hidden]) .mq-cf.is-on',OVERLAY='dialog[open],[aria-modal=true]';
+  var CF_ON='.sheet.on .mq .mq-cf.is-on,#mq-panel:not([hidden]) .mq-cf.is-on',OVERLAY='dialog[open],[aria-modal=true],.scp-pop';
   function key(hash){
     var h=String(hash||'');if(h.charAt(0)==='#')h=h.slice(1);
     try{h=decodeURIComponent(h)}catch(e){}
@@ -225,6 +225,9 @@
   function init(){
     root=document.querySelector('.mq');panel=document.getElementById('mq-panel');
     if(!root||!panel)return;
+    /* 옛 `?all=1#mq<번호>` 링크 — 전부 보기가 쪽으로 나뉘어(이슈 #20252) 그 행이 이 쪽에 없으면 그 행이 든 쪽(`at=`)으로 다시 연다 */
+    var hk=/^#mq(\d+)$/.exec(location.hash),sq=location.search;
+    if(hk&&/[?&]all=1(&|$)/.test(sq)&&!/[?&](at|page)=/.test(sq)&&!rowOf('mq'+hk[1])){location.replace(location.pathname+sq+'&at='+hk[1]+location.hash);return;}
     layout();
     fromHash();
     window.esqMq.now=function(){return {cf:cfOpen(),pend:pendN(),editing:editing()};};   /* 점검기가 갱신 미룸을 읽는다 */
@@ -233,9 +236,10 @@
       if(mode()==='sheet'&&!sheetOurs()&&key(location.hash))setHash('');
     });
     window.addEventListener('resize',function(){layout()});
+    var ro=null,col=root.querySelector('.mq-col');
     if(window.ResizeObserver){
-      var ro=new ResizeObserver(function(){layout()});ro.observe(root);
-      var col=root.querySelector('.mq-col');if(col)ro.observe(col);
+      ro=new ResizeObserver(function(){layout()});ro.observe(root);
+      if(col)ro.observe(col);
     }
     var sh=sheetEl();
     if(sh&&window.MutationObserver){
@@ -313,7 +317,9 @@
       var f=document.querySelector(CF_ON);if(!f)return;
       var t=e.target,inside=!!(t&&t.closest&&(t.closest('#mq-panel')||t.closest('.sheet')));
       if(!inside&&overlay(f))return;   /* 위에 뜬 겹창(검색 창 등)의 Esc 다 */
-      e.preventDefault();e.stopPropagation();cfShow(f,false);
+      /* 겹친 층 Esc(이슈 #20292) — 앞 층이 받았으면 비킨다. 닫으면 포커스는 cfShow 가 연 단추로 돌린다 */
+      if(window._kb0?!_kb0.takeEsc(e):(e.defaultPrevented||(e.preventDefault(),false)))return;
+      e.stopPropagation();cfShow(f,false);
     },true);
     /* 빈 몸통·바뀐 상태 상자의 「지금 새로 고침」 — href 가 같은 문서 조각이라 그냥 두면 아무것도 안 고친다 */
     document.addEventListener('click',function(e){
@@ -331,24 +337,71 @@
       pend[k]=1;recount();
       window.esqSwipe.defer(f,{row:row,card:row&&row.closest('.mq-sec'),rows:'.mq-item',
         text:f.dataset.mqundo,sentText:f.dataset.mqundoSent,
-        onUndo:function(){unpend(k)},onFail:function(){unpend(k)},
-        onSent:function(){delete pend[k]}});   /* 행은 숨긴 채 — 다음 30초 갱신이 서버 상태로 그린다 */
+        onUndo:function(){unpend(k);settled()},onFail:function(){unpend(k);settled()},
+        onSent:function(){delete pend[k];settled()}});   /* 행은 숨긴 채 — 다음 30초 갱신이 서버 상태로 그린다 */
       if(mode()==='panel'){
         if(cur===k)cur='';
         select(pick(model()),'auto');
         panel.focus({preventScroll:true});
       }
     },true);
+    /* 목록 칸 갈기(이슈 #20200 판 1) — 문서를 다시 싣지 않고 같은 주소를 받아 `.mq-col` 하나만 간다(셸 web/fresh.js F.regrow).
+       `#mq-panel` 은 산다 — 고른 것·판·시트는 mp:swapped(4초 조각과 같은 길)가 새 칸에 다시 맞추고, 크기 지켜보기는 새 칸에
+       다시 건다. 30초 틱과 셸 신선도의 받기(wdFresh.refresh — 되살아난 뒤 등)가 같은 길이고 미루는 조건도 같다. 받는 중이면
+       겹쳐 받지 않고, 끝나면(성공·미룸·실패 모두) 30초를 다시 센다 — 실패한 폰 망에서 1초마다 두드리지 않는다. 받기가 실패해도
+       다시 싣지 않는다(셸이 옛 칸 위에 경고를 세운다). 셸이 없는 창(옛 자리)만 지금처럼 다시 싣는다.
+       forced(사람이 「새 변경 있음」 줄·「다시 받기」를 누름)는 옛 다시 싣기처럼 미루지 않는다 — 확인 상자·편집·시트도 넘는다. 받는
+       중이면 그 받기를 forced 로 올린다(셸이 한 받기로 묶는다). 하나만 예외다: 내리기를 보내는 중(pendN)이면 칸을 갈아 그 행이
+       되살아나므로, 줄을 세워 둔 채 보내기가 끝나면(보냄·되돌림·실패) 그때 받는다 — 누른 줄이 받지도 않고 사라지지 않게 */
+    var growing=null,growP=null,afterSend=false;
+    /* 셸 받기 p 를 탄다 — 끝나면(성공·미룸·실패·시한) 쥔 것을 놓고 30초를 다시 센다. 새 받기가 이 자리를 갈았으면 놓지 않는다 */
+    function ride(p){
+      var g=p.then(function(ok){
+        if(growing===g){growing=null;growP=null;}
+        t0=Date.now();
+        if(!ok)return false;
+        var nu=root.querySelector('.mq-col');
+        if(ro&&nu!==col){if(col&&ro.unobserve)ro.unobserve(col);if(nu)ro.observe(nu);}
+        col=nu;
+        document.dispatchEvent(new CustomEvent('mp:swapped'));
+        return true;
+      },function(){if(growing===g){growing=null;growP=null;}t0=Date.now();return false;});
+      growing=g;growP=p;
+      return g;
+    }
+    function regrow(w,forced){
+      var F=window.wdFresh;
+      if(growing){
+        /* 누른 받기 — 셸이 받는 중인 받기를 forced 로 올리거나(같은 약속), 오래 멈춘 것을 끊고 새로 받는다(다른 약속 — 그것을 탄다) */
+        if(forced&&F&&F.regrow){var np=F.regrow('.mq-col',true,w==='scope');if(np!==growP)return ride(np);}
+        return growing;
+      }
+      /* 미룸은 'later' 다 — 실패(false)와 가른다: 보는 저장소를 바꾼 뒤의 받기(web/scope.js)가 미룸을 실패로 읽고 범위를 되돌리지 않게(이슈 #20179 판 4) */
+      if(pendN()>0&&(forced||afterSend)){afterSend=true;if(F&&F.bar)F.bar(w);return Promise.resolve('later');}
+      if(!forced){
+        if(busy({cf:cfOpen(),pend:pendN(),editing:editing()}))return Promise.resolve(false);
+        if(document.querySelector('dialog.nover[open]'))return Promise.resolve(false);   /* 알림 판에서 답하는 중(이슈 #20043) */
+        if((window.wdScreenSend&&window.wdScreenSend.hold())||document.querySelector('body [data-fresh-hold]'))return Promise.resolve(false);   /* 화면 보내기 창(이슈 #20110) — 읽으면 그림과 보내던 글이 끊긴다 */
+        if(window.wdFresh&&window.wdFresh.leaving&&window.wdFresh.leaving())return Promise.resolve(false);   /* 떠나는 중(이슈 #20132) — 읽으면 낸 폼·눌린 링크의 이동이 취소된다 */
+        if(sheetOurs())return Promise.resolve(false);   /* 폰 시트를 손가락 밑에서 닫았다 다시 열지 않는다 — 닫으면 다음 초에 갱신한다 */
+      }
+      if(!F||typeof F.regrow!=='function'){
+        try{sessionStorage.setItem('wd.move.auto',location.pathname+location.search);}catch(e){}   /* fresh.js 의 표지 — 사람이 연 화면으로 안 세게 */
+        location.reload();return Promise.resolve(false);
+      }
+      return ride(F.regrow('.mq-col',forced,w==='scope'));   /* 보는 저장소를 바꾼 뒤(web/scope.js)는 받는 중인 옛 범위 받기를 끊는다 */
+    }
+    /* 보내기가 끝났다 — 누른 받기가 기다리고 있었으면 지금 받는다 */
+    function settled(){if(afterSend&&!pendN()){afterSend=false;regrow('send',true);}}
+    window.wdFresh=window.wdFresh||{};
+    window.wdFresh.refresh=regrow;
+    /* 뒤로가기 캐시에서 되살아났다 — 되살아난 그림 뒤 받기는 셸 신선도 몫이라 30초 틱은 지금부터 다시 센다 */
+    window.addEventListener('pageshow',function(e){if(e&&e.persisted)t0=Date.now();});
     if(root.hasAttribute('data-mqreload')){
       var per=(parseFloat(root.getAttribute('data-mqreload'))||30)*1000;
       setInterval(function(){
         if(Date.now()-t0<per||document.visibilityState==='hidden')return;
-        if(busy({cf:cfOpen(),pend:pendN(),editing:editing()}))return;
-        if(document.querySelector('dialog.nover[open]'))return;   /* 알림 판에서 답하는 중(이슈 #20043) */
-        if((window.wdScreenSend&&window.wdScreenSend.hold())||document.querySelector('body [data-fresh-hold]'))return;   /* 화면 보내기 창(이슈 #20110) — 읽으면 그림과 보내던 글이 끊긴다 */
-        if(sheetOurs())return;   /* 폰 시트를 손가락 밑에서 닫았다 다시 열지 않는다 — 닫으면 다음 초에 갱신한다 */
-        try{sessionStorage.setItem('wd.move.auto',location.pathname+location.search);}catch(e){}   /* fresh.js 의 표지 — 사람이 연 화면으로 안 세게 */
-        location.reload();
+        regrow('tick',false);
       },1000);
     }
   }

@@ -749,3 +749,68 @@ def test_sheet_closed_by_the_user_or_replaced_lets_go_of_the_list():
       out.replaced = [root.tkMine.state.keep, env.sh.filter(function(c){ return c[0] === 'close'; }).length];
       return out;""")
     assert r["closed"] == [False, True] and r["reopen"] == [2, True] and r["replaced"] == [False, 0]
+
+
+# ── 주소 조각 도착(이슈 #20161 — 내 요청 화면의 줄이 `#m-<mid>`·`#da-<id>` 로 온다) ─────────────────────────────────────
+
+def test_hash_target():
+    got = _js("['#m-c0123abcd','#da-42','#dec-42','#s-aaaaaaaa','#m-c01','#m-c0123abcd9',''].map(M.hashTarget)")
+    assert got == [{"kind": "m", "mid": "c0123abcd"}, {"kind": "da", "id": "42"}, None, None, None, None, None]
+
+
+def test_hash_target_rejects_odd_forms():
+    got = _js("['#m-C0123ABCD','#da-','#da-1234567890','#da-4x','m-c0123abcd',null].map(M.hashTarget)")
+    assert got == [None, None, None, None, None, None]
+
+
+def test_hash_m_fetches_then_goes():
+    """`#m-<mid>` 로 연 면 — 첫 그림(`tk:frag`) 뒤 내 글 목록을 받고 그 글로 간다(오가기 줄이 서고 흐름 위 16px, 가리킴 테). 둘째 조각은
+    다시 굴리지 않고, 주소 조각은 그대로 둔다."""
+    r = _run("""globalThis.location = {hash: '#m-c0123abcd'};
+      var root = page({keys: ['s:aaaaaaaa', 'm:c0123abcd', 'h:1', 'm:cffffffff']});
+      var before = fetches.length;
+      frag();
+      var url = fetches[0] && fetches[0].url;
+      reply(0, 200, {v: '2:9:t', items: [it('c0123abcd'), it('cffffffff')]}); await flush();
+      frag(); await flush();
+      return {before: before, url: url, line: env.calls.filter(function(c){ return c[0] === 'line'; }),
+              nav: q('.tk-mnav').hidden, pos: pos(), pt: pt(), hash: location.hash};""")
+    assert r["before"] == 0
+    assert r["url"] == "/x/issues/7/talk/mine?v="
+    assert r["line"] == [["line", "m:c0123abcd", 16]]
+    assert r["nav"] is False and r["pos"] == "내 글 2/2"
+    assert '"m:c0123abcd"' in r["pt"] and r["hash"] == "#m-c0123abcd"
+
+
+def test_hash_da_points_the_answer_line_without_fetching():
+    r = _run("""globalThis.location = {hash: '#da-42'};
+      var root = page({keys: ['m:a', 'h:dec_a:42', 'h:2']});
+      frag(); await flush();
+      return {fetches: fetches.length, line: env.calls.filter(function(c){ return c[0] === 'line'; }), pt: pt(),
+              warn: q('.tk-mwarn').hidden};""")
+    assert r["fetches"] == 0
+    assert r["line"] == [["line", "h:dec_a:42", 16]]
+    assert r["pt"] == '#sessionchat .sc-log>[data-k="h:dec_a:42"]{outline:2px solid var(--accent);outline-offset:2px}'
+    assert r["warn"] is True
+
+
+def test_hash_da_missing_line_warns():
+    r = _run("""globalThis.location = {hash: '#da-77'};
+      var root = page({keys: ['m:a', 'h:2']});
+      frag(); await flush();
+      var w = q('.tk-mwarn');
+      return {line: env.calls.filter(function(c){ return c[0] === 'line'; }).length, hidden: w.hidden, text: w.textContent};""")
+    assert r["line"] == 0 and r["hidden"] is False
+    assert "이 답이 있는 앞부분은 흐름에 안 실렸다 — 정보 면의 결정에서 본다" in r["text"]
+
+
+def test_hashchange_lands_again():
+    r = _run("""var hs = []; window.addEventListener = function(t, f){ if (t === 'hashchange') hs.push(f); };
+      globalThis.location = {hash: ''};
+      var root = page({keys: ['m:a', 'h:dec_a:5', 'h:dec_a:9']});
+      frag(); await flush();
+      var none = env.calls.filter(function(c){ return c[0] === 'line'; }).length;
+      location.hash = '#da-9'; hs.forEach(function(f){ f(); });
+      return {none: none, n: hs.length, line: env.calls.filter(function(c){ return c[0] === 'line'; })};""")
+    assert r["none"] == 0 and r["n"] == 1
+    assert r["line"] == [["line", "h:dec_a:9", 16]]

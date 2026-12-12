@@ -1,6 +1,6 @@
 """알림함 화면 — 놓친 알림을 되찾고, 왜 안 왔는지를 보여 주고, 게이트를 고친다.
 
-폰 ntfy 가 1차 전달이고 여기는 **되찾는 자리**다. 그래서 막힌 알림도 숨기지
+폰 푸시가 1차 전달이고 여기는 **되찾는 자리**다. 그래서 막힌 알림도 숨기지
 않는다 — "왜 폰이 안 울렸나"의 답이 화면에 있어야 사람이 설정을 고친다.
 """
 import re
@@ -19,12 +19,13 @@ import ui
 from config import OPS_SVC_BASE, upgrade_console_url
 
 # 게이트 사유 → 사람 말. '' 는 통과라 꼬리 낱말을 안 낸다. 막힌 알림은 꼬리 끝에 회색(`--muted`) 낱말로 사유를 말한다 —
-# 「왜 폰이 안 울렸나」의 답이다(이슈 #2308 판 3 판단 7, 옛 색 알약은 걷었다).
-GATE_LABEL = {"quiet": "조용시간", "mute": "음소거",
+# 「왜 폰이 안 울렸나」의 답이다(이슈 #2308 판 3 판단 7, 옛 색 알약은 걷었다). `mute` 는 설정의 받는 방식 「끔」과 같은 낱말이다 —
+# 사람이 끈 종류가 막힌 까닭이라 설정에서 고른 말 그대로 보여야 어디를 고칠지 찾는다(이슈 #20044, 옛 「음소거」).
+GATE_LABEL = {"quiet": "조용시간", "mute": "끔",
               "minprio": "중요도 미달", "dedup": "중복",
               "superseded": "완주 알림 대체",
               "notice": "낮 묶음", "burst": "몰림 묶음",
-              "backoff": "간격 늘림"}
+              "backoff": "간격 늘림", "seen": "보는 중"}
 # 게이트를 지났는데 못 보낸 알림의 꼬리 낱말(`--danger`) — 보낸 알림(옛 「발송」 알약)에는 아무것도 안 단다.
 SEND_FAIL_WORD = "못 보냄"
 
@@ -44,9 +45,14 @@ KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
               "pan_check": "판 장부 점검",
               "steward": "이슈 정리자",
               "dispose": "위임 처분",
-              "perm_ask": "권한 요청",
+              "acct_switch": "계정 전환", "limit_wake": "한도 깨우기", "acct_switch_fail": "계정 전환 실패",
+              "acct_limit": "계정 한도",
+              "perm_ask": "권한 요청", "perm_auto": "권한 자동 승인",
               "team": "팀",
               "team_link": "팀 연결",
+              "recheck": "챙길 차례",
+              "work_done": "일 끝남",
+              "sched_fail": "예약 발송 실패",
               "merge_fail": "머지 실패", "notice_digest": "통지 묶음",
               "report_done": "완료 리포트", "report_ask": "확인 요청 리포트",
               "quiet_digest": "밤사이", "other": "기타"}
@@ -89,8 +95,8 @@ BRANCHES = {"decision": ("결정", "call_split"), "blocked": ("막힘", "pause_c
 BRANCH_OF = {"decision": "decision", "decision_resume": "decision",
              "blocked": "blocked", "launch_blocked": "blocked",
              "merge_fail": "fail", "watch_fail": "fail", "ci": "fail",
-             "report_done": "report", "report_ask": "report",
-             "cal_soon": "sched", "remind": "sched"}
+             "report_done": "report", "report_ask": "report", "work_done": "report",
+             "cal_soon": "sched", "remind": "sched", "recheck": "sched"}
 
 
 def branch_of(kind):
@@ -101,7 +107,7 @@ def branch_of(kind):
 # 거르기 칩(판단 9·17) — 「모두」 뒤의 넷. 사람이 답하거나 살려야 하는 갈래가 앞이다. 칩에 수를 달지 않는다(누계는 아무것도
 # 정하지 않고, 폰에서 「머지 실패 151」이 「15」로 잘렸다). 나머지 종류는 「갈래 더」 체크 목록에 모두 남는다.
 CHIPS = (("결정", ("decision", "decision_resume")),
-         ("리포트", ("report_done", "report_ask")),
+         ("리포트", ("report_done", "report_ask", "work_done")),
          ("막힘", ("blocked", "launch_blocked")),
          ("머지 실패", ("merge_fail",)))
 CHIP_KINDS = frozenset(k for _name, ks in CHIPS for k in ks)
@@ -129,7 +135,7 @@ def parse_kinds(raw):
     return kinds
 
 
-# 제목 머리 이모지(판단 8) — **화면에서만** 뗀다. 원장 글과 ntfy 로 나가는 글은 그대로다. 머리의 그림 글자 덩이와 뒤 공백을
+# 제목 머리 이모지(판단 8) — **화면에서만** 뗀다. 원장 글과 폰으로 나가는 글은 그대로다. 머리의 그림 글자 덩이와 뒤 공백을
 # 걷는다: 이모지·그림 기호 판(U+1F000–1FAFF), 기타 기호·딩뱃(U+2600–27BF), 기타 기술 기호(⏸⏫, U+2300–23FF), 도형(■▶,
 # U+25A0–25FF), 기타 기호·화살표(⬆⭐, U+2B00–2BFF)와 모양 고르기(U+FE0E·FE0F)·ZWJ(U+200D)·키캡(U+20E3)·태그(U+E0020–E007F).
 # 2026-12 사본 실측 머리 글자: ■ 🧭 🔀 🏁 ⏸ 🔴 ✅ ▶ 🚀 ⛔ 🕒 🗺 🗂 ⏫ — 모두 이 범위다. 「 · # · [ 같은 글 머리는 남는다.
@@ -190,7 +196,7 @@ _CSS = ('<style>'
         '.row.nrow{display:grid;grid-template-columns:auto minmax(0,1fr);'
         'align-items:start;gap:0 12px}'
         '.row.nrow>.nic{grid-area:1/1/3/2;align-self:center;display:inline-flex;color:var(--muted)}'
-        '.row.nrow>.nic .msr{font-size:20px;line-height:1}'
+        '.row.nrow>.nic .msr{font-size:calc(20px * var(--uz, 1));line-height:1}'
         '.row.nrow>a.row-main{grid-area:1/2}'
         '.row.nrow>.row-detail{grid-area:2/2}'
         '.row-detail .nst{color:var(--muted)}'
@@ -199,7 +205,7 @@ _CSS = ('<style>'
         '.nchips .chip{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;'
         'background:var(--surface);color:var(--text);border-color:var(--control-border)}'
         '.nchips .chip.on{background:var(--sel-bg);color:var(--text);border-color:var(--accent)}'
-        '.nchips .chip .msr{font-size:16px;line-height:1}'
+        '.nchips .chip .msr{font-size:calc(16px * var(--uz, 1));line-height:1}'
         '.nmore{display:contents}'
         '[data-wd-nmore][hidden]{display:none}'
         '.nmore>summary{list-style:none;cursor:pointer}'
@@ -209,7 +215,7 @@ _CSS = ('<style>'
         'box-shadow:var(--pop-shadow)}'
         '.nmore-list .nmore-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px 12px;'
         'margin:0 0 12px;padding:0;border:0}'
-        '.nmore-list label{display:flex;align-items:center;gap:8px;min-height:32px;font-size:14px;margin:0}'
+        '.nmore-list label{display:flex;align-items:center;gap:8px;min-height:32px;font-size:calc(14px * var(--uz, 1));margin:0}'
         '.nmore-list input{margin:0;width:auto}'
         '.nmore-list .btns{justify-content:flex-end;gap:8px}'
         '.nmore-list .btn{flex:none;width:auto;padding:0 16px}'
@@ -391,7 +397,7 @@ def status_word(r):
     """꼬리 줄 상태 낱말(판단 7) — 폰이 안 울린 까닭만 말한다. 보낸 알림은 빈 글이다(옛 초록 「발송」 알약은 걷었다).
 
     - 게이트에 막힌 알림(`gate`): 그 사유를 회색(`--muted`) 낱말로 — 「낮 묶음」(통지·낮 묶음 받는 방식, 묶음 시각에 건수로
-      한 번 알린다)·「중복」(같은 사건을 이미 알렸다)과 조용시간·음소거·중요도 미달·몰림 묶음·간격 늘림·완주 알림 대체.
+      한 번 알린다)·「중복」(같은 사건을 이미 알렸다)·「끔」(받는 방식을 끔으로 둔 종류)과 조용시간·중요도 미달·몰림 묶음·간격 늘림·완주 알림 대체.
     - 게이트를 지났는데 못 보낸 알림(`sent=0`): 「못 보냄」(`--danger`). 사유(`send_error`)는 화면 머리 경고 띠
       (`notify.sink_health`)가 말한다."""
     gate = r.get("gate") or ""
@@ -450,7 +456,7 @@ def _fold_badge(r):
 # 이슈별 묶음(이슈 #1327 2라운드, 시안 `specs/2026-10-27-next-action-mockups/decisions.md` 「2라운드로 넘길 말」).
 #
 # 화면마다 가장 잦은 다음 행동이 「알림 누르기」였다 — 알림 하나하나가 아니라 **그 이슈에서 지금 할 일**을 찾으러 온다.
-# 그래서 같은 이슈의 알림을 한 묶음으로 모으고, 묶음 머리에 「지금」 다음 할 일 카드와 **같은 판정**(`next_action.decide`)
+# 그래서 같은 이슈의 알림을 한 묶음으로 모으고, 묶음 머리에 할 일 화면(옛 「지금」) 다음 할 일 카드와 **같은 판정**(`next_action.decide`)
 # 과 같은 행(`next_view.row_html`)을 세운다. 머리 동작은 알림 내용이 아니라 **지금 상태**로 정한다 — 알림이 말하던 일이
 # 이미 끝났으면(사본: 오늘 세션 종료 알림 대부분이 닫힌 이슈) 그 묶음은 흐린 한 줄로 접힌다.
 #
@@ -458,11 +464,11 @@ def _fold_badge(r):
 # 한 이슈에 끌려가면 안 된다. 칸이 빈 알림과 지워진 이슈의 알림은 종전 행 그대로 제자리에 선다. 묶음의 자리는 그 이슈의
 # 가장 새 알림 자리다(목록의 새것 먼저 순서를 지킨다).
 #
-# 묶음 머리 행은 「지금」 카드와 같은 `.nx` 꼴이라 단추·폰 꼴 CSS 를 그대로 받는다. `next.js` 는 싣지 않는다 — 「봤음」·
+# 묶음 머리 행은 옛 「지금」 카드와 같던 `.nx` 꼴이라 단추·폰 꼴 CSS 를 그대로 받는다. `next.js` 는 싣지 않는다 — 「봤음」·
 # 재시도는 보통 폼으로 가서 `back=notif`(`flow.NOTIF_BACK`)로 이 화면에 돌아오고, 그때 묶음이 새 상태로 다시 그려진다.
 
 def next_by_issue(conn):
-    """이슈 → 다음 할 일 — `{"next": {iid: decide 결과}, "sess"}`. 「지금」 카드와 같은 재료(`next_action.collect`)를
+    """이슈 → 다음 할 일 — `{"next": {iid: decide 결과}, "sess"}`. 할 일 화면(옛 「지금」 카드)과 같은 재료(`next_action.collect`)를
     한 번 모은다. 모으다 실패하면 None — 알림함은 묶음 머리 없이도 산다."""
     try:
         facts = na.collect(conn, **next_view.flow_viewer())
@@ -498,7 +504,7 @@ def _count_text(rows):
 
 
 def _group(iid, rows, nx, titles, known, *, token, recv=None):
-    """이슈 하나의 묶음. 할 일이 있으면 머리 행(「지금」 행과 같은 그림·동작) 아래 알림들, 없으면 흐린 한 줄로 접는다.
+    """이슈 하나의 묶음. 할 일이 있으면 머리 행(옛 「지금」 행과 같던 그림·동작) 아래 알림들, 없으면 흐린 한 줄로 접는다.
     받은 요청(`recv` — `flow.received`)은 접지 않고 「받은 요청 · <보낸 사람>」 머리를 세운다(이슈 #20110 판단 49). 세션 상태와 상관없다.
     세션 상태를 모르거나 판정을 못 읽었으면 「없다」고 단정하지 않는다 — 접지 않고 흐린 머리에 그 사정을 적는다.
     거르기 칸은 묶음 뿌리의 번호·이슈 제목을 보고 머리 이름을 칠한다(이슈 #20007 판 4)."""
@@ -510,7 +516,7 @@ def _group(iid, rows, nx, titles, known, *, token, recv=None):
     d = nx["next"].get(iid) if nx else None
     if d is not None:
         # j/k 한 걸음은 묶음 하나다(묶음 뿌리가 `[data-rows] > *`) — 머리 행이 제 걸음(`data-nav-item`)을 또 가지면
-        # 같은 묶음에서 두 번 선다. 칠할 이름 표지도 여기서 단다 — 「지금」 화면의 같은 행은 글자 그대로 둔다.
+        # 같은 묶음에서 두 번 선다. 칠할 이름 표지도 여기서 단다 — 옛 「지금」 화면의 같은 행은 글자 그대로 뒀다.
         head = (next_view.row_html(d, token=token, back=flow.NOTIF_BACK)
                 .replace(" data-nav-item", "", 1).replace('<a class="nx-t"', '<a class="nx-t" data-wd-name', 1))
         return (f'<div class="nx ngrp" data-iid="{iid}" data-kind="{d["kind"]}"{find}>{head}'
@@ -720,10 +726,11 @@ KNOWN_PRIO = {
     "decision": 4, "launch_blocked": 4, "coord": 4, "ci": 4, "merge_fail": 4,
     "next_round": 3, "plan_ready": 3, "dep_unblocked": 3, "remind": 3, "cal_soon": 3,
     "mail_draft": 3, "ddl_drift": 3, "hz_advisory": 3, "steward": 3, "briefing": 3, "pan_check": 3,
-    "dispose": 3,
-    "perm_ask": 4,
+    "dispose": 3, "recheck": 3,
+    "acct_switch_fail": 4, "acct_limit": 4,
+    "perm_ask": 4, "perm_auto": 2,
     "team_link": 4,
-    "report_done": 3, "report_ask": 3,
+    "report_done": 3, "report_ask": 3, "work_done": 3,
     "merge": 3, "session_end": 3, "chain_done": 3,
     "push_resume": 3, "merge_resume": 3, "decision_resume": 3,
 }
@@ -759,8 +766,8 @@ _DLV_CSS = ('<style>'
             '.dlv-t col.c-kind{width:42%}.dlv-t col.c-def{width:24%}'
             '.dlv-t th,.dlv-t td{padding:4px 6px 4px 0;text-align:left;vertical-align:middle;'
             'overflow-wrap:anywhere;word-break:keep-all}'
-            '.dlv-t thead th{font-size:12px;font-weight:600;color:var(--muted)}'
-            '.dlv-t tr.dlv-g th{padding-top:12px;font-size:12px;font-weight:600;color:var(--muted);'
+            '.dlv-t thead th{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}'
+            '.dlv-t tr.dlv-g th{padding-top:12px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);'
             'box-shadow:inset 0 -1px 0 var(--border)}'
             '.dlv-t select{margin-top:0}'
             '</style>')

@@ -45,10 +45,10 @@ def _stored():
 
 
 def test_save_ok_then_page_is_folded(live):
-    code, _loc, body = _save(live, ["/issues", "/"])
-    assert (code, body) == (200, "ok") and ui._MINE == ("/issues", "/") and _stored() == ["/issues", "/"]
+    code, _loc, body = _save(live, ["/issues", "/docs"])
+    assert (code, body) == (200, "ok") and ui._MINE == ("/issues", "/docs") and _stored() == ["/issues", "/docs"]
     code, html = live.get("/settings/menu")
-    assert code == 200 and html.startswith('<!doctype html><html lang="ko" class="mine">')
+    assert code == 200 and html.startswith('<!doctype html><html lang="ko" class="mine" data-theme=')
 
 
 def test_empty_list_is_accepted(live):

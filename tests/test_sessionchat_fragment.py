@@ -268,6 +268,42 @@ def test_fragment_signal_names_subagents_and_stays_when_nothing_is_readable(conn
     assert (sig["kind"], sig["tools"], "subs" in sig) == ("gone", [], False) and sig["row"] == 1790734803000
 
 
+def test_fragment_signal_lists_background_tasks(conn, tmp_path, monkeypatch):
+    """이 프로세스가 선 때를 알면 도는 작업 목록을 싣고, 하위 작업 값(`subs`)도 같은 표에서 낸다(이슈 #20124). 모르면 두 열쇠가 없다."""
+    iid = sd.issue_with_session(conn)
+    _file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=td.T(1)), *td.shell("b1", td.T(3), desc='시험 "<b>'),
+                                  *td.shell("b2", td.T(4)), td.task_note("b2", td.T(5), "failed", "x failed with exit code 2")])
+    td.subagent(tmp_path / "projects" / "-home-x", sd.SID, "a1", [td.tool_use("Bash", "s1", ts=td.T(4))], desc="리뷰")
+    with monkeypatch.context() as m:
+        m.setattr(sessionchat.transcript, "subagents", lambda p: pytest.fail("표가 있는데 따로 읽었다"))
+        _code, html = _frag(conn, iid, registry=[sd.reg(status="shell", started_at=1790734800000)])
+    sig = _sig(html)[1]
+    assert [(x["id"], x["kind"], x["name"]) for x in sig["bg"]] == [("b1", "shell", '시험 "<b>'), ("a1", "agent", "리뷰")]
+    assert sig["ends"] == {"b2": {"status": "failed", "code": 2, "at": 1790734805000}} and sig["subs"]["n"] == 1
+    for reg in (sd.reg(status="shell"), None):
+        _code, html = _frag(conn, iid, registry=reg and [reg])
+        assert not {"bg", "ends"} & set(_sig(html)[1])
+
+
+def test_fragment_signal_survives_a_lone_surrogate(conn, tmp_path, monkeypatch):
+    """작업 이름에 짝 없는 대리 문자가 들어도 조각이 UTF-8 로 나간다 — 보통 글은 그대로 실린다."""
+    iid = sd.issue_with_session(conn)
+    rows = [td.turn_user("일", "p1", ts=td.T(1)), *td.shell("b1", td.T(3), desc="시험 @@ 끝 😀 \\")]
+    _file(tmp_path, monkeypatch, rows)
+    f = tmp_path / "projects" / "-home-x" / f"{sd.SID}.jsonl"
+    f.write_text(f.read_text().replace("@@", "\\ud83d"))                # 기록에는 JSON 이스케이프로 남는다
+    _code, html = _frag(conn, iid, registry=[sd.reg(status="shell", started_at=1790734800000)])
+    sig = _sig(html.encode("utf-8").decode("utf-8"))[1]
+    assert sig["bg"][0]["name"] == "시험 \ud83d 끝 😀 \\" and "끝 😀" in html
+
+
+def test_sig_attrs_lists_no_task_of_a_process_that_is_not_up():
+    bg = {"items": [{"id": "b1"}], "ends": {"b0": {"status": "completed", "code": 0, "at": 1}}, "subs": []}
+    for kind, items in (("shell", bg["items"]), ("waking", []), ("relay", []), ("gone", [])):
+        sig = _sig(f'<div class="sc-frag"{sessionchat.sig_attrs({"kind": kind}, [], [], 1.0, bg)}>')[1]
+        assert (sig["bg"], sig["ends"]) == (items, bg["ends"])
+
+
 def test_sig_attrs_waking_counts_from_its_own_start_and_runs_nothing():
     """깨우는 중·다음 회차 뜨는 중의 시간은 그 일의 시작부터다. 꺼진 프로세스가 남긴 도구와 하위 작업을 실으면 화면이 「하위 작업을
     기다리는 중」으로 읽는다."""

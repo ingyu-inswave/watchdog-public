@@ -833,6 +833,16 @@ def reply_recipients(original, me, *, sender_only=False):
     return ", ".join(to), ", ".join(cc)
 
 
+def _signature_or_exit():
+    """send·reply 의 서명 — 설정을 못 읽으면 보내지 않고 1 로 끝난다(서명 없는 메일이 조용히 나가지 않게)."""
+    try:
+        return load_signature()
+    except Exception as e:  # sitecfg.SiteError — 경로로 실은 모듈이라 이름으로 못 잡는다
+        print(f"서명 설정을 읽지 못했습니다(site.toml [plugins.google] mail_signature): {e}", file=sys.stderr)
+        print("  고치거나 이번 한 번만 --no-signature 로 보내세요.", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_reply(args):
     config = load_config()
 
@@ -850,16 +860,11 @@ def cmd_reply(args):
 
     # 답장 구성 — 기본은 전체 회신(이슈 #20079): 원본의 받는 사람과 참조를 잇는다
     to, cc = reply_recipients(original, config["email"], sender_only=args.sender_only)
-    reply = MIMEText(args.body, "plain", "utf-8")
-    reply["To"] = encode_addr_header(to)
-    if cc:
-        reply["Cc"] = encode_addr_header(cc)
-    reply["From"] = config["email"]
-
+    sig, sig_html = ("", "") if getattr(args, "no_signature", False) else _signature_or_exit()
     subject = decode_mime_header(original["Subject"])
     if not subject.lower().startswith("re:"):
         subject = f"Re: {subject}"
-    reply["Subject"] = subject
+    reply = build_message(config, to, subject, args.body, cc=cc or None, signature=sig, signature_html=sig_html)
 
     if original["Message-ID"]:
         reply["In-Reply-To"] = original["Message-ID"]
@@ -917,7 +922,116 @@ def gmail_inline_ids(html, inline_images):
     return html, out
 
 
-def build_message(config, to, subject, body, cc=None, attachments=None, html=None, inline_images=None):
+def load_signature():
+    """서명 — 사이트 설정 `[plugins.google]` 의 `mail_signature`(평문)와 `mail_signature_html`(HTML 블록) 짝(이슈 #20174).
+
+    없거나 빈 값이면 빈 글이다. HTML 블록은 Gmail 웹에 저장한 서명(로고·표)을 그대로 옮긴 것이고, 평문은 그 서명의
+    평문 대체본이다 — 받는 쪽이 어느 대체본을 보든 서명이 선다. 공개본에 이름·전화를 두지 않으려고 둘 다 사이트
+    설정에만 있다. 깨진 site.toml 은 `sitecfg.SiteError` 로 올라간다 — 조용히 빈 서명으로 떨어지면 서명 없는 메일이
+    나간 줄 아무도 모른다. `sitecfg` 는 관제소 트리 맨 위에 있고 표준 라이브러리만 쓰니 경로로 싣는다(이 파일은
+    맨 `python3` 로도, 대리 파일로도 돈다)."""
+    import importlib.util
+    root = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", ".."))
+    path = os.path.join(root, "sitecfg.py")
+    if not os.path.isfile(path):
+        return "", ""
+    spec = importlib.util.spec_from_file_location("_gmail_sitecfg", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    sect = mod.section("google")
+    out = []
+    for key in ("mail_signature", "mail_signature_html"):
+        v = sect.get(key) or ""
+        if not isinstance(v, str):
+            raise mod.SiteError(f"[plugins.google] {key} 는 글이어야 한다: {v!r}")
+        out.append(v.strip("\n"))
+    return tuple(out)
+
+
+def _sig_lines(text):
+    """견주기용 줄 — 빈 줄과 구분 줄(`--`·`-- `)을 빼고 공백을 접는다."""
+    out = []
+    for line in text.split("\n"):
+        s = " ".join(line.split())
+        if s and s != "--":
+            out.append(s)
+    return out
+
+
+def has_signature(text, signature):
+    """본문 끝에 이미 서명이 있나 — 서명의 줄이 본문 마지막 줄들과 같으면 있다(두 번 붙이지 않는다).
+
+    끝에서만 본다 — 여는 말 「응용솔루션팀 이인규입니다.」 처럼 본문 중간에 서명 글 한 조각이 있어도 서명은 붙는다."""
+    want = _sig_lines(signature)
+    have = _sig_lines(text)
+    return bool(want) and have[-len(want):] == want
+
+
+def add_signature(body, signature):
+    """평문 본문 끝에 빈 줄 하나를 두고 서명을 붙인다. 서명이 비었거나 이미 있으면 그대로."""
+    if not signature or has_signature(body, signature):
+        return body
+    if not body.strip():
+        return signature + "\n"
+    return body.rstrip("\n") + "\n\n" + signature + "\n"
+
+
+def strip_signature(body, signature):
+    """본문 끝의 평문 서명(앞 구분 줄 `--`·빈 줄 포함)을 뗀 본문. 끝에 없으면 그대로."""
+    if not has_signature(body, signature):
+        return body
+    lines = body.rstrip("\n").split("\n")
+    left = len(_sig_lines(signature))
+    while lines and left:
+        if _sig_lines(lines[-1]):
+            left -= 1
+        lines.pop()
+    while lines and (not lines[-1].strip() or lines[-1].strip() == "--"):
+        lines.pop()
+    return "\n".join(lines) + "\n"
+
+
+GMAIL_SIG_MARK = 'class="gmail_signature"'     # Gmail 웹이 서명 블록에 다는 표지 — 있으면 이미 서명이 있다
+
+
+def plain_to_html(body):
+    """평문 본문을 줄 그대로 감싼 HTML — HTML 서명을 실을 대체본용. 줄바꿈·공백을 그대로 둔다(pre-wrap)."""
+    import html as _html
+    return ('<div dir="ltr" style="white-space:pre-wrap">' + _html.escape(body.rstrip("\n")) + "</div>")
+
+
+def add_signature_html(html_body, signature, signature_html=""):
+    """HTML 본문 끝(`</body>` 앞, 없으면 맨 끝)에 서명을 붙인다. HTML 블록이 있으면 그것을, 없으면 평문 서명을
+    줄마다 `<br>` 로 붙인다. Gmail 서명 표지나 같은 평문 서명이 이미 있으면 그대로 둔다."""
+    import html as _html
+    from html2text import html_to_text
+    if not signature and not signature_html:
+        return html_body
+    if GMAIL_SIG_MARK in html_body or 'class="mail-signature"' in html_body:
+        return html_body
+    if signature and has_signature(html_to_text(html_body), signature):
+        return html_body
+    if signature_html:
+        block = f"\n<br><div>{signature_html}</div>\n"
+    else:
+        lines = "<br>\n".join(_html.escape(line) for line in signature.split("\n"))
+        block = f'\n<div class="mail-signature"><br>\n{lines}\n</div>\n'
+    i = html_body.lower().rfind("</body>")
+    if i < 0:
+        return html_body + block
+    return html_body[:i] + block + html_body[i:]
+
+
+def build_message(config, to, subject, body, cc=None, attachments=None, html=None, inline_images=None,
+                  signature="", signature_html=""):
+    if signature_html and not html:
+        # 평문 메일이어도 HTML 서명(로고·표)을 실으려면 HTML 대체본이 있어야 한다 — 본문은 줄 그대로 감싼다
+        # 본문 끝에 이미 평문 서명이 있으면 HTML 쪽은 그것을 떼고 Gmail 서명 블록으로 바꿔 단다
+        html = plain_to_html(strip_signature(body, signature) if signature else body)
+    if signature or signature_html:
+        body = add_signature(body, signature)
+        if html:
+            html = add_signature_html(html, signature, signature_html)
     if attachments or html or inline_images:
         msg = MIMEMultipart("mixed")
         if html:
@@ -994,8 +1108,10 @@ def cmd_send(args):
         for item in args.inline:
             cid, filepath = item.split(":", 1)
             inline_images.append((cid, filepath))
+    sig, sig_html = ("", "") if getattr(args, "no_signature", False) else _signature_or_exit()
     try:
-        msg = build_message(config, args.to, args.subject, body, cc=args.cc, attachments=attachments, html=html, inline_images=inline_images)
+        msg = build_message(config, args.to, args.subject, body, cc=args.cc, attachments=attachments, html=html,
+                            inline_images=inline_images, signature=sig, signature_html=sig_html)
     except ValueError as e:
         print(e); sys.exit(1)
 
@@ -1037,6 +1153,8 @@ def main():
     p_reply.add_argument("uid", help="원본 메일 UID")
     p_reply.add_argument("--body", required=True, help="답장 내용")
     p_reply.add_argument("--draft", action="store_true", help="임시보관함에 저장")
+    p_reply.add_argument("--no-signature", action="store_true",
+                         help="서명을 붙이지 않는다(서명은 site.toml [plugins.google] mail_signature·mail_signature_html)")
     p_reply.add_argument("--sender-only", action="store_true",
                     help="보낸 사람에게만 답한다(기본은 전체 회신 — 원본 받는 사람·참조를 잇는다)")
     p_reply.add_argument("--family", metavar="이름",
@@ -1055,6 +1173,8 @@ def main():
     p_send.add_argument("--inline", nargs="+", help="인라인 이미지 (cid:파일경로 형식)")
     p_send.add_argument("--html", type=str, help="HTML 본문 파일 경로")
     p_send.add_argument("--draft", action="store_true", help="임시보관함에 저장")
+    p_send.add_argument("--no-signature", action="store_true",
+                        help="서명을 붙이지 않는다(서명은 site.toml [plugins.google] mail_signature·mail_signature_html)")
     p_send.add_argument("--family", metavar="이름",
                     help="--draft 의 갈래 이름(기본=제목). 같은 갈래의 옛 초안은 저장 뒤 휴지통으로")
     p_send.add_argument("--keep-old", action="store_true",

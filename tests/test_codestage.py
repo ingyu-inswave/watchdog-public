@@ -1,6 +1,8 @@
 """끝남 뒤 단계 순수 셈(이슈 #2415 작업 1) — `codestage` 를 손으로 만든 머지 행·`RepoFacts` 로 잰다.
 
 DB·git·파일은 열지 않는다 — 재료 모으기는 `codestage_facts` 몫이고 그 시험은 `test_codestage_facts.py` 다."""
+import os
+import re
 from datetime import datetime
 
 import codestage as cs
@@ -120,6 +122,69 @@ def test_deploy_repo_stages():
 
     it = cs.judge(req, _rf("watchdog", pre=frozenset({A1})), NOW)
     assert (it["k"], it["word"], it["det"]) == ("wait", "배포 전", "관제소 21:08 머지 · 이 패스 끝에 배포")
+
+
+def test_rolled_back_deploy_is_its_own_stage():
+    """되돌린 자리에도 미완 표식은 남는다 — 그것만 보면 멀쩡히 뜬 앞 배포를 「멈췄을 수 있다」고 말한다."""
+    req = _req(2192, 2403, "watchdog", "merged", A1)
+    line = "[배포 되돌림] watchdog — rc=5 · 되돌림: /infra — 직전 배포로 돌려놓았다"
+    logs = {2403: [("2026-12-05T20:00:00", "[배포 실패] watchdog — rc=1 · 앞 머지"), ("2026-12-05T21:08:30", line)]}
+    for left in (True, False):
+        rf = _rf("watchdog", pre=frozenset({A1}), deploy={"running": False, "pending": left, "bad": left, "logs": logs})
+        it = cs.judge(req, rf, NOW)
+        assert (it["k"], it["word"], it["det"]) == ("fail", "되돌림", "관제소 상주 콘솔은 앞 배포다")
+        assert (it["done"], it["fix"]) == (1, "back")
+        assert [s[:2] for s in it["steps"]] == [("ok", "머지 게이트"), ("fail", "배포"), ("wait", "배포 확인")]
+        assert line in it["steps"][1][2] and it["steps"][1][3] == "2026-12-05T21:08:30"
+    rs = cs.repo_stage(rf, [req], NOW, lambda r: False)
+    assert (rs["k"], rs["word"], rs["det"]) == ("fail", "되돌림 · 1건 멈춤", "상주 콘솔은 앞 배포다")
+    rf["deploy"]["running"] = True                               # 다음 배포가 도는 중이다
+    assert _kwd(cs.judge(req, rf, NOW)) == ("run", "배포 중")
+    it = cs.judge(req, _rf("watchdog", landed={A1: ""}, deploy=dict(rf["deploy"], running=False)), NOW)
+    assert (it["k"], it["word"], it["det"]) == ("ok", "쓸 수 있음", "관제소 배포")
+
+
+def _after_rollback(*lines, bad=True):
+    """되돌린 자리(미완 표식과 `.bad`)에서 본 머지 하나. `bad` 가 거짓이면 그 뒤의 배포가 파일을 옮긴 자리다."""
+    logs = {2403: [("2026-12-05T21:08:30", ln) for ln in lines]}
+    rf = _rf("watchdog", pre=frozenset({A1}), deploy={"running": False, "pending": True, "bad": bad, "logs": logs})
+    return cs.judge(_req(2192, 2403, "watchdog", "merged", A1), rf, NOW)
+
+
+def test_merge_after_a_rollback_is_waiting_not_failed():
+    """표식은 앞 머지의 배포가 남긴 것이다 — 이 머지는 아직 배포되지 않았다."""
+    it = _after_rollback()
+    assert (it["k"], it["word"], it["det"]) == ("wait", "배포 전", "관제소 21:08 머지 · 이 패스 끝에 배포")
+
+
+def test_deploy_that_stopped_before_copying_says_so_after_a_rollback():
+    it = _after_rollback("[배포 실패] watchdog — rc=1 · 실패: 유닛이 저장소와 다르다")
+    assert (it["word"], it["det"], it["fix"]) == ("배포 실패", "관제소 복사 전에 멈춤 · 상주 콘솔은 앞 코드", "deploy")
+
+
+def test_failed_rollback_is_not_told_as_stopped_before_copying():
+    """되돌리기가 지거나 워커가 끊은 배포도 `.bad` 를 남긴다 — 콘솔이 멈췄을 수 있다."""
+    for said in ("rc=1 · 실패: 직전 배포로 되돌렸는데도 /infra 가 000 — https://x/infra", "rc=1 · 실패: 되돌리지 못했다(/x) — 직전 배포는 /x.prev 에 있다",
+                 "rc=1 · 실패: 직전 배포로 되돌렸지만 재시작이 실패했다", "rc=124 · 시간 초과(600초) — bin/d", "rc=-9 · 출력 없음"):
+        it = _after_rollback(f"[배포 실패] watchdog — {said}")
+        assert (it["k"], it["word"], it["fix"]) == ("fail", "배포 확인 실패", "deploy"), said
+        assert "멈췄을 수 있다" in it["steps"][-1][2] and said in it["steps"][-1][2]
+
+
+def test_failed_rollback_lines_are_the_ones_the_script_prints():
+    with open(os.path.join(os.path.dirname(cs.__file__), "bin", "deploy-console"), encoding="utf-8") as f:
+        text = f.read()
+    body = text[text.index("_rb_back() {"):text.index("_rb_end() {")]
+    said = re.findall(r'echo "(실패: [^"]+)"', body)
+    assert len(said) >= 5 and all(cs._BACK_FAILED.search(s) for s in said), said
+    before = re.findall(r'echo "(실패: [^"]+)"', text[:text.index("_rb_back() {")])
+    assert any("되돌릴 사본" in s for s in before) and not any(cs._BACK_FAILED.search(s) for s in before)
+
+
+def test_later_deploy_that_left_the_new_console_up_ends_the_rollback():
+    """다음 배포가 파일을 옮기면 `.bad` 가 없어진다. 그 콘솔이 떴고 308 확인만 졌으면 상주 콘솔은 앞 배포가 아니다."""
+    it = _after_rollback("[배포 되돌림] watchdog — rc=5 · 되돌림: /infra — 직전 배포로 돌려놓았다", bad=False)
+    assert (it["word"], it["det"]) == ("배포 확인 실패", "관제소 재시작 뒤 확인 못 지남")
 
 
 def test_deploy_fail_line_of_other_repo_is_ignored():

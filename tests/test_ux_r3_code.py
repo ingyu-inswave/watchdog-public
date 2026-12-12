@@ -191,13 +191,15 @@ def test_g4_11_dark_code_colors_not_bold_red_and_not_underlined():
     css = codeview.hl_css()
     if not css:
         pytest.skip("pygments 없음")
-    dark = _block(css, "@media (prefers-color-scheme: dark)")
+    pre = codeview._HL_DARK                                          # 어두움 갈래는 뿌리 `data-scheme`(이슈 #20317)
+    dark = css[css.index(pre):css.index("\n@media (prefers-color-scheme:dark)")]
+    assert all(ln.startswith(pre) for ln in dark.removesuffix("</style>").splitlines()), "어두움 갈래 뒤에 다른 규칙이 섞였다"
     last_cp = re.findall(r"\.hl \.cp\s*\{([^}]*)\}", dark)[-1]         # 문서 순서상 마지막이 이긴다
     assert "#ff3a3a" not in last_cp and "font-weight:normal" in last_cp.replace(" ", ""), last_cp
-    over = dark.rindex(".hl .nc,.hl .nn,.hl .gu{text-decoration:none}")
+    over = dark.rindex(f"{pre}.hl .nc,{pre}.hl .nn,{pre}.hl .gu{{text-decoration:none}}")
     assert over > dark.index(".hl .nn {"), "native 규칙 뒤에 와야 이긴다(특이도 같음)"
     assert over > dark.index(".hl .cp {")
-    light = css.split("@media (prefers-color-scheme: dark)")[0]
+    light = css.split(pre)[0]
     assert "text-decoration:none" not in light                       # 라이트는 원래 밑줄이 없다
 
 
@@ -227,7 +229,7 @@ def test_g4_13_image_and_binary_head_has_no_code_only_actions(repo):
     codeview._BRANCH_MAP_CACHE.clear()
     for p in ("img/x.png", "bin/blob.bin"):
         body = codeview.handle(f"/code/edge/main/blob/{p}", {}).body
-        acts = re.search(r'<div class="acts" data-more-src="file">(.*?)</div>', body).group(1)
+        acts = re.search(r'<div class="acts">(.*?)</div>', body).group(1)
         assert 'data-view="blame"' not in acts and ">blame</a>" not in acts, p
         assert "/pick/" not in acts and "문자열 기록" not in acts, p
         assert "편집↗" not in acts and "code-server 에서 열기" not in acts, p
@@ -236,7 +238,7 @@ def test_g4_13_image_and_binary_head_has_no_code_only_actions(repo):
             assert want in acts, (p, want)
     # 대조 — 코드 파일은 종전 그대로 셋 다 선다.
     body = codeview.handle("/code/edge/main/blob/src/A.java", {}).body
-    acts = re.search(r'<div class="acts" data-more-src="file">(.*?)</div>', body).group(1)
+    acts = re.search(r'<div class="acts">(.*?)</div>', body).group(1)
     assert 'data-view="blame"' in acts and "/pick/" in acts and "편집↗" in acts
 
 
@@ -308,7 +310,7 @@ def test_g5_9_live_chip_font_is_longhand_and_g5_4_coarse_44():
     assert re.search(r"font:[^;{}]*\binherit\b", css) is None
     for sel in (".lvchip{", ".lvbadge{"):
         rule = css[css.index(sel):].split("}", 1)[0]
-        assert "font-size:12px" in rule and "font-family:inherit" in rule, sel
+        assert "font-size:calc(12px * var(--uz, 1))" in rule and "font-family:inherit" in rule, sel
     coarse = _block(css, "@media (pointer:coarse)")
     m = re.search(r"\.lvchip,\.lvbadge\{([^}]*)\}", coarse)
     assert m and "min-height:44px" in m.group(1) and "min-width:44px" in m.group(1)

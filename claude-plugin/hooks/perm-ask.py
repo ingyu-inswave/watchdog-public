@@ -68,7 +68,7 @@ AUTO_DENY_MARK = "denied by a built-in Claude Code safety check"
 AUTO_DENY_HEAD = 200
 _AGENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # 첫 줄은 터미널을 보는 사람 몫이라 한국어다 — 하네스가 이 글을 `Error:` 머리로 터미널에 그대로 찍는다(이슈 #2391).
-# 첫 줄 머리 `[관제소 질문 카드 마감]` 은 「지금」·흐름이 마감으로 닫힌 카드를 알아보는 표지다(`transcript.CARD_DEADLINE_MARKS`).
+# 첫 줄 머리 `[관제소 질문 카드 마감]` 은 관제소(`transcript.late_card`)가 마감으로 닫힌 카드를 알아보는 표지다(`transcript.CARD_DEADLINE_MARKS`).
 CARD_DEADLINE_MSG = ("[관제소 질문 카드 마감] 30분 동안 답이 없어 카드를 관제소 이슈 대화 화면에 남겼다 — 그 카드나 대화 글로 답하면 "
                      "세션이 이어 간다.\n"
                      "The user has not answered this question card yet. Do not wait for it: end this turn now. "

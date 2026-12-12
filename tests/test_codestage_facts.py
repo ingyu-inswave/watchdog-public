@@ -148,6 +148,26 @@ def test_gather_deploy_fail_lines_are_read(conn, monkeypatch, tmp_path):
     assert codestage.judge(r, rf, NOW)["word"] == "배포 실패"
 
 
+def test_gather_rolled_back_merge_until_a_later_deploy_carries_it(conn, monkeypatch, tmp_path):
+    path, (c0, c1, c2, c3) = _repo(tmp_path / "wd")
+    _repos(monkeypatch, wd=_wd_spec(path))
+    _mark(tmp_path, c1)
+    (tmp_path / "deploy" / "DEPLOYED_FROM.pending").write_text("")
+    (tmp_path / "deploy.bad").mkdir()
+    a, b = _issue(conn), _issue(conn)
+    r = _mr(conn, a, "wd", "merged", c2, updated="2026-12-05T21:10:00")
+    _mr(conn, b, "wd", "merged", c3, updated="2026-12-05T21:15:00", branch="b2")
+    tracker.add_log(conn, a, "[배포 되돌림] wd — rc=5 · 되돌림: / — 직전 배포로 돌려놓았다", at="2026-12-05T21:10:30")
+    st = cf.for_issues(conn, [a], NOW)[a]
+    assert (st["k"], st["word"], st["det"]) == ("fail", "되돌림", "관제소 상주 콘솔은 앞 배포다")
+    assert cf.for_issues(conn, [b], NOW)[b]["word"] == "배포 전"
+    (tmp_path / "deploy.bad").rmdir()
+    assert cf.for_issues(conn, [a], NOW)[a]["word"] == "배포 확인 실패"
+    _mark(tmp_path, c3)
+    (tmp_path / "deploy" / "DEPLOYED_FROM.pending").unlink()
+    assert codestage.judge(r, cf.gather(conn, [r], NOW)["wd"], NOW)["word"] == "쓸 수 있음"
+
+
 # ── push 저장소 ──
 
 def test_gather_push_repo_uses_local_origin_ref_without_fetch(conn, monkeypatch, tmp_path):
@@ -325,21 +345,6 @@ def test_repo_rows_registration_order(conn, monkeypatch, tmp_path):
     assert rows[0]["run"][0]["det"].startswith("claude-home ")
 
 
-def test_earlier_r22(conn, monkeypatch, tmp_path):
-    path, (c0, c1, c2, c3) = _repo(tmp_path / "ch")
-    _origin(path, "main", c0)
-    _repos(monkeypatch, claude=_claude_spec(path))
-    a, b, c, d, e = (_issue(conn) for _ in range(5))
-    yday = "2026-12-04T15:00:00"
-    _mr(conn, a, "claude", "merged", c1, rid=10, updated=yday)
-    _mr(conn, b, "claude", "merged", c2, rid=12, updated=yday)
-    _mr(conn, c, "claude", "merged", c3, rid=13, updated=yday)          # 오늘 묶음에 든 이슈
-    _mr(conn, d, "claude", "merged", c3, rid=5, updated="2026-11-27T10:00:00")   # 8일 전
-    _origin(path, "main", c0)
-    _mr(conn, e, "claude", "merged", c0, rid=14, updated=yday)          # 이미 push 됨 — 쓸 수 있음
-    got = cf.earlier(conn, {c}, NOW)
-    assert [iid for iid, _st in got] == [b, a]
-    assert all(st["word"] == "push 대기" for _iid, st in got)
 
 
 def test_memo_reuses_git_on_second_call(conn, monkeypatch, tmp_path):

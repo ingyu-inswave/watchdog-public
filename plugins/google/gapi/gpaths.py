@@ -13,7 +13,8 @@
 """
 import os
 
-STATE_DIR = os.environ.get("WATCHDOG_GOOGLE_DIR") or os.path.expanduser("~/.watchdog/google")
+_WD_HOME = os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
+STATE_DIR = os.environ.get("WATCHDOG_GOOGLE_DIR") or os.path.join(_WD_HOME, "google")
 LEGACY_DIR = os.path.expanduser("~/.claude/tools/gmail")
 
 

@@ -37,6 +37,7 @@ import reserve
 import textindex
 import tracker
 import ui
+import workspan
 
 AROUND = 6                       # 맞은 줄 위아래(UX 결정 40)
 MAX_BYTES = 256 * 1024           # 미리보기로 읽는 파일 상한(계획 결정 11)
@@ -200,6 +201,21 @@ def _tracker_ro():
     return conn
 
 
+def _issue_meta(conn, it):
+    """이슈 미리보기 메타 줄 — 닫힌 처음 이슈는 일 상태를 말한다(이슈 #20134 판단 49: 「이슈 닫힘 … · 일 아직 — 막는 것 #M」·「완료 · 일 끝남 …」).
+    그 밖과 일 층이 터진 경우는 지금 낱말(`reserve.state_word`)이다."""
+    if it["state"] == "done":
+        try:
+            work = workspan.work_of(conn, it["id"])
+            meta = workspan.preview_meta(work, it["id"]) if work else ""
+        except Exception as e:  # noqa: BLE001 — 줄 하나 때문에 미리보기가 죽으면 안 된다
+            workspan.warn(f"searchpreview #{it['id']}", e)
+            meta = ""
+        if meta:
+            return meta
+    return reserve.state_word(it)
+
+
 def _issue(iid, rid=None):
     try:
         conn = _tracker_ro()
@@ -218,7 +234,7 @@ def _issue(iid, rid=None):
                 out.append(_meta(f"리포트 · {rep.get('created') or ''}"))
             out.append(_meta(f"이슈 #{iid} {it['title']}"))
         else:
-            out.append(_meta(reserve.state_word(it)))
+            out.append(_meta(_issue_meta(conn, it)))
         body = " ".join((it.get("body") or "").split())
         if body:
             out.append(f"<p>{_esc(body[:BODY_CHARS])}{'…' if len(body) > BODY_CHARS else ''}</p>")

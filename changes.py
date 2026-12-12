@@ -51,7 +51,11 @@ PERM_STALE_S = 60                # `permask.SEEN_STALE_SEC` 와 같은 값(그�
 
 # 재는 줄(이슈 #20060) — 화면 낱말·이동 방식은 `web/fresh.js` 의 `F.pure.movePage`·`moveHow` 와 같은 글자다.
 MOVE_PAGES = ("now", "issues", "issue", "talk", "merge", "decisions", "code", "other")
-MOVE_HOWS = ("open", "back", "reload", "auto")   # auto — fresh.js 가 스스로 건 다시 받기
+# 앞 넷은 위층 창(`web/fresh.js`)이다 — auto 는 그 스크립트가 스스로 건 다시 받기. `slot` 부터는 한 창 여러 칸 셸(`web/desk.js`, 이슈 #20088)이
+# 보낸다: `slot` 은 안 보이던 산 칸을 부른 것, `slot-…` 은 칸 안에 문서가 새로 선 것(wake 는 쉬던 칸을 깨운 것)이다.
+# `stage-…` 은 폰 단계 껍데기(`web/stage.js`, 이슈 #20200 판 2)다: open 새 단계 칸의 첫 그림, back 아래 단계가 보인 첫 그림 틀, tab 탭 맨 칸
+MOVE_HOWS = ("open", "back", "reload", "auto", "slot", "slot-open", "slot-back", "slot-reload", "slot-auto", "slot-wake",
+             "stage-open", "stage-back", "stage-tab")
 MOVE_MAX_MS = 600000
 MOVE_MAX_LEN = 120
 _MOVE_KEYS = ["page", "how", "bf", "paint", "ttfb"]

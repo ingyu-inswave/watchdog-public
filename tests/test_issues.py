@@ -189,13 +189,6 @@ def test_filter_chips_reflect_selection():
     assert "열린 것" not in html
 
 
-def test_quick_form_inputs_declare_type_text():
-    """ui.py CSS 가 input[type=text] 로 걸려 있어 type 을 빼면 폰에서 글자가
-    16px 미만이 되고 iOS 사파리가 포커스마다 화면을 확대한다."""
-    html = issues.quick_form("TOK", "/")
-    assert '<input type="text" name="title"' in html
-
-
 def test_rows_carry_token_and_back():
     conn = tracker.connect()
     tracker.create(conn, "x", size="M")
@@ -571,7 +564,7 @@ def test_handle_session_launch_missing_issue_404():
 def test_handle_session_launch_success_records_session_and_redirects(monkeypatch, tmp_path):
     conn = tracker.connect()
     cwd = launch_from_registry(monkeypatch, conn, tmp_path)      # 발사 자리는 등록 저장소(이슈 #1155)
-    iid = tracker.create(conn, "제목", body="본문", size="M")
+    iid = tracker.create(conn, "제목", body="본문", size="M", tags="repo:edge")  # 꼬리표 없는 이슈는 「안 정함」(이슈 #20179 판 2)
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
@@ -1020,7 +1013,7 @@ def test_session_kill_reports_db_lock(monkeypatch):
 def _agents(*pairs):
     """{bg id: agents 행} — state 만 다르게 만든다."""
     return {bid: {"id": bid, "sid": f"{bid}-x", "name": "n", "kind": "background",
-                  "cwd": "/x", "state": st, "status": "idle"}
+                  "cwd": "/x", "state": st, "status": "idle", "pid": "1"}
             for bid, st in pairs}
 
 
@@ -1184,6 +1177,42 @@ def test_issue_list_prefers_blocked_over_working():
     html = issues.render_issues_page(
         "tok", agents=_agents(("11111111", "working"), ("22222222", "blocked")))
     assert "세션 입력 대기" in html and "세션 실행중" not in html
+
+
+def test_issue_list_ignores_sessions_that_ended_blocked():
+    """`claude agents` 는 막힌 채 끝난 세션도 `pid` 없이 `blocked` 로 준다(이슈 #20150) — 옛 회차의 그 행이 지금 일하는
+    회차를 가리지 않고, 그 행만 있는 이슈에는 표식이 없고 산 세션으로도 안 세인다."""
+    conn = tracker.connect()
+    a = tracker.create(conn, "새 회차가 일한다", size="M")
+    b = tracker.create(conn, "끝난 회차뿐이다", size="M")
+    tracker.add_session(conn, a, "l1", "u", "11111111")
+    tracker.add_session(conn, a, "l2", "u", "22222222")
+    tracker.add_session(conn, b, "l3", "u", "33333333")
+    ag = _agents(("11111111", "blocked"), ("22222222", "working"), ("33333333", "blocked"))
+    ag["11111111"]["pid"] = ag["33333333"]["pid"] = ""          # `claude_run.parse_agents` 가 빈 pid 를 싣는 꼴
+    assert issues._live_by_issue(conn, ag) == {a: "working"}
+    assert issues.live_sessions_of(conn, a, ag) == [("22222222", "working")]
+    assert issues.live_sessions_of(conn, b, ag) == []
+    conn.close()
+    html = issues.render_issues_page("tok", agents=ag)
+    assert "세션 실행중" in html and "세션 입력 대기" not in html
+
+
+def test_issue_list_closed_issue_has_no_session_mark():
+    """닫힌 이슈의 지난 회차를 사람이 fleet 화면에서 열어 pid 가 섰다(이슈 #20158) — 닫힌 행에 세션 알약이 없고 세지도
+    않는다. 같은 세션이 열린 이슈에도 걸렸으면 그 행은 그대로 선다."""
+    conn = tracker.connect()
+    done = tracker.create(conn, "닫힌 이슈", size="M")
+    opn = tracker.create(conn, "열린 이슈", size="M")
+    tracker.add_session(conn, done, "l1", "u", "11111111")
+    tracker.add_session(conn, opn, "l2", "u", "22222222")
+    conn.execute("UPDATE issue SET state='done' WHERE id=?", (done,))
+    conn.commit()
+    ag = _agents(("11111111", "blocked"), ("22222222", "working"))
+    assert issues._live_by_issue(conn, ag) == {opn: "working"}
+    conn.close()
+    html = issues.render_issues_page("tok", state="done", agents=ag)
+    assert f"#{done} " in html and "세션 입력 대기" not in html and "세션 실행중" not in html
 
 
 def test_issue_list_without_agents_has_no_session_mark():

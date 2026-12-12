@@ -156,9 +156,9 @@ def test_merge_wait_and_remainder_pairs_disappear_from_items(tmp_path, monkeypat
 
 
 def test_field_issue_merges_the_forwarded_log_into_the_bubble(tmp_path, monkeypatch):
-    """짝 5 는 기록을 세션에 넘기는 이슈(기술지원·상시 비서)에서만 돈다 — `build` 가 이슈 태그로 `field` 를 채운다."""
+    """짝 5 는 기록을 세션에 넘기는 이슈(기술지원·조수)에서만 돈다 — `build` 가 이슈 태그로 `field` 를 채운다."""
     conn = tracker.connect()
-    for n, tags, merged in ((1, fieldstart.FIELD_TAG, True), (2, "", False), (3, "상시비서", True)):
+    for n, tags, merged in ((1, fieldstart.FIELD_TAG, True), (2, "", False), (3, "조수", True)):
         iid = tracker.create(conn, "현장", size="S", tags=tags)
         s1, _ = tk.session(conn, iid, 0, n=n)                 # 이슈마다 다른 세션 — 같은 bg 면 「남과 나눔」이다
         lid = tk.log(conn, iid, 20, "현장 메모", src="web")
@@ -358,3 +358,79 @@ def test_field_issue_after_send_draws_one_own_bubble_and_no_log(tmp_path, monkey
     mine = [it["line"].html for it in f["items"] if it["kind"] == "line" and it["line"].kind == "mine"]
     assert len(mine) == 1 and "끝나면 이것도" in mine[0] and "이슈 기록에 남긴 글" not in mine[0]
     assert lid not in _hist_logs(f)
+
+
+def test_temp_secretary_child_is_not_a_followup_line():
+    """조수 이슈의 임시 조수 자식(이슈 #20111 판 3)은 「후속 등록」 줄이 아니다 — 준 글과 결과 줄이 대신한다. 보통 자식은 그대로다."""
+    import secretary
+    import secretary_ledger
+    conn = tracker.connect()
+    sec = tracker.create(conn, secretary.title_for(conn, secretary.REPO), tags=secretary_ledger.TAG, size="S")
+    temp = tracker.create(conn, "[임시 조수] 디스크", tags=secretary_ledger.TEMP_TAG, parent_id=sec, size="S")
+    plain = tracker.create(conn, "보통 후속", parent_id=sec, size="S")
+    tracker.add_log(conn, sec, f"[임시 조수 결과] #{temp} 정리했다")
+    f = talkflow.build(conn, sec)
+    hist = [it["ev"] for it in f["items"] if it["kind"] == "hist"]
+    assert [ev["row"]["id"] for ev in hist if ev["kind"] == "child"] == [plain]
+    (res,) = [ev for ev in hist if ev.get("temp")]
+    assert (res["temp"]["child"], res["temp"]["first"], res["temp"]["ask"]) == (temp, "정리했다", "디스크")
+
+
+def _tag(it):
+    if it["kind"] == "line":
+        return "line:" + it["line"].kind
+    if it["kind"] == "hist":
+        return "hist:" + it["ev"]["kind"] + (":temp" if it["ev"].get("temp") else "")
+    return it["kind"]
+
+
+def test_compact_keeps_people_lines(tmp_path, monkeypatch):
+    """창 모드(이슈 #20243 판단 55) — `compact` 면 사람 글·조수 답·결정 카드·임시 조수 결과(와 앞 쪽 넘김)만 남는다. 조수 원장·조수
+    시작 로그, 이음매, 도구 줄과 묶음, 첫 지시 줄은 빠진다. `compact=False` 는 그대로다."""
+    import secretary
+    import secretary_ledger
+    conn = tracker.connect()
+    sec = tracker.create(conn, secretary.title_for(conn, secretary.REPO), tags=secretary_ledger.TAG, size="S")
+    temp = tracker.create(conn, "[임시 조수] 디스크", tags=secretary_ledger.TEMP_TAG, parent_id=sec, size="S")
+    s1, _ = tk.session(conn, sec, 0, n=1)
+    ledger = tk.log(conn, sec, 5, f"{secretary_ledger.LOG_HEAD} 오늘 할 일 둘")
+    start = tk.log(conn, sec, 6, f"{secretary.LOG_HEAD} 세션 00000001")
+    did = tracker.add_decision(conn, sec, title="무엇을", body="본문", at=tk.loc(40))
+    tracker.answer_decision(conn, did, answer="A", by="test", at=tk.loc(45))     # 답한 결정은 답 줄(dec_a) 하나로 선다
+    tracker.add_decision(conn, sec, title="다음은", body="본문", at=tk.loc(48))   # 열린 결정은 물음 줄(dec_q)
+    typed = tracker.add_decision(conn, sec, title="어디로", body="본문", at=tk.loc(30))
+    tracker.answer_decision(conn, typed, answer="둘 다 보고 정하자", by="user", at=tk.loc(35))   # 사람이 카드에 쓴 글(decmine)
+    res = tk.log(conn, sec, 50, f"{secretary.RESULT_HEAD} #{temp} 정리했다")
+    tk.chat(conn, sec, 60, s1, "c0000000c", "디스크 봐 줘")
+    tk.log(conn, sec, 60, "[대화] 세션 x ← 글 6자, 이미지 0장 (c0000000c, socket)")
+    rows = [td.turn_user("일", "p1", ts=tk.z(1))]
+    for i in (1, 2, 3):
+        rows += [td.tool_use("Bash", f"t{i}", ts=tk.z(10 + i)), td.tool_result(f"t{i}", ts=tk.z(10 + i))]
+    rows += [td.tool_use("Bash", "t9", ts=tk.z(70)), td.answer("보겠다", ts=tk.z(75))]     # t9 는 혼자 선 도구 줄(도는 중)
+    tk.transcript(tmp_path, monkeypatch, s1, rows)
+    full = talkflow.build(conn, sec, frm=tk.loc(0))
+    tags = [_tag(it) for it in full["items"]]
+    assert {"seam", "bundle", "line:tool", "line:mine", "line:say"} <= set(tags) and {ledger, start} <= _hist_logs(full)
+    got = talkflow.build(conn, sec, frm=tk.loc(0), compact=True)
+    older = ["older"] if "older" in tags else []                                  # 앞 쪽 넘김은 창에도 선다
+    assert sorted(_tag(it) for it in got["items"]) == sorted(
+        ["hist:dec_q", "hist:dec_a", "decmine", "hist:log:temp", "line:mine", "line:say"] + older)
+    assert _hist_logs(got) == {res}
+    assert [it["key"] for it in got["items"]] == [it["key"] for it in full["items"] if it in got["items"]]   # 차례는 그대로
+    assert talkflow.build(conn, sec, frm=tk.loc(0), compact=False)["items"] == full["items"]
+
+
+def test_parked_rows_are_apart(tmp_path, monkeypatch):
+    """받아 둔 글(이슈 #20300, `sid=''`·`via='relay'`)은 `parked` 로 따로 싣는다 — 실의 말풍선이 아니고 짝 맞추기 재료가 아니다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "받아 둠", size="S")
+    s1, _ = tk.session(conn, iid, 0, n=1)
+    tk.transcript(tmp_path, monkeypatch, s1, [td.answer("일 말", ts=tk.z(5))])
+    cid = tracker.park_chat(conn, iid, "p4rk0000a", "넘길 글", [], kind="first")
+    seen = []
+    real = talkflow.pair
+    monkeypatch.setattr(talkflow, "pair", lambda ctx: (seen.append([c["mid"] for c in ctx["chats"]]), real(ctx))[1])
+    f = talkflow.build(conn, iid, frm=tk.loc(0))
+    assert [r["id"] for r in f["parked"]] == [cid]
+    assert not any("p4rk0000a" in (it["line"].html if it["kind"] == "line" else "") for it in f["items"])
+    assert seen and "p4rk0000a" not in seen[0]

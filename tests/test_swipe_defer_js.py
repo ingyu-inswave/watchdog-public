@@ -41,17 +41,19 @@ El.prototype.appendChild = function(c){ this.children.push(c); c.parentNode = th
 El.prototype.removeChild = function(c){ this.children = this.children.filter(function(x){ return x !== c; }); c.parentNode = null; };
 El.prototype.remove = function(){ if (this.parentNode) this.parentNode.removeChild(this); };
 El.prototype.addEventListener = function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); };
+El.prototype.removeEventListener = function(t, f){ this.listeners[t] = (this.listeners[t] || []).filter(function(x){ return x !== f; }); };
+El.prototype.insertBefore = function(c, ref){ var i = this.children.indexOf(ref); this.children.splice(i < 0 ? this.children.length : i, 0, c); c.parentNode = this; return c; };
 Object.defineProperty(El.prototype, 'textContent', {get: function(){ return this._text; }, set: function(v){ this._text = String(v); }});
 var W = {timers: [], tid: 0, now: 0, calls: [], fails: 0, sent: [], beacons: []};
 function boot(src){
   var body = new El('BODY'), html = new El('HTML');
   var doc = {body: body, documentElement: html, visibilityState: 'visible', listeners: {},
-    addEventListener: El.prototype.addEventListener,
+    addEventListener: El.prototype.addEventListener, removeEventListener: El.prototype.removeEventListener,
     createElement: function(t){ return new El(t.toUpperCase()); },
     createTextNode: function(t){ var e = new El('#text'); e._text = t; return e; },
     querySelector: function(){ return null; }, querySelectorAll: function(){ return []; }};
   var win = {listeners: {}, addEventListener: El.prototype.addEventListener,
-             matchMedia: function(){ return {matches: false}; }};
+             matchMedia: function(q){ return {matches: !!W.phone && q.indexOf('pointer:coarse') >= 0}; }, __hook: W.hook};
   function st(fn, ms){ W.timers.push({id: ++W.tid, fn: fn, at: W.now + (ms || 0), ms: ms, live: true, rep: false}); return W.tid; }
   function si(fn, ms){ W.timers.push({id: ++W.tid, fn: fn, at: W.now + ms, ms: ms, live: true, rep: true}); return W.tid; }
   function ct(id){ W.timers.forEach(function(t){ if (t.id === id) t.live = false; }); }
@@ -60,13 +62,16 @@ function boot(src){
   function FD(f){ this.form = f; }
   function USP(fd){ this.s = fd && fd.form ? fd.form.data : ''; }
   USP.prototype.toString = function(){ return this.s; };
-  var nav = {sendBeacon: function(url, data){ if ((W.no || []).indexOf(url) >= 0) return false; W.beacons.push([url, String(data)]); return true; }, vibrate: function(){}};
+  var nav = {sendBeacon: function(url, data){ if ((W.no || []).indexOf(url) >= 0) return false; W.beacons.push([url, String(data)]); return true; }, vibrate: function(ms){ (W.vib = W.vib || []).push(ms); }};
   var loc = {href: 'https://h/', pathname: '/'};
   var ss = {getItem: function(){ return '1'; }, setItem: function(){}};
   var DateX = {now: function(){ return W.now; }};
-  new Function('window', 'document', 'navigator', 'location', 'sessionStorage', 'setTimeout', 'clearTimeout',
-               'setInterval', 'clearInterval', 'fetch', 'FormData', 'URLSearchParams', 'Date', src)(
-    win, doc, nav, loc, ss, st, ct, si, ct, fetch, FD, USP, DateX);
+  /* 손맛 모듈(web/feel.js)이 엔진보다 먼저 실린다 — 페이지 머리와 같은 차례. `W.hook(win)` 은 그 사이에 손맛 도우미를 엿본다 */
+  [FEEL, 'if (window.__hook) window.__hook(window);', src].forEach(function(code){
+    new Function('window', 'document', 'navigator', 'location', 'sessionStorage', 'setTimeout', 'clearTimeout',
+                 'setInterval', 'clearInterval', 'fetch', 'FormData', 'URLSearchParams', 'Date', code)(
+      win, doc, nav, loc, ss, st, ct, si, ct, fetch, FD, USP, DateX);
+  });
   W.win = win; W.doc = doc; W.body = body;
   /* 시계를 ms 만큼 돌린다 — 그 안에 닿는 타이머를 차례로 부른다(되풀이 타이머는 다시 건다) */
   W.advance = function(ms){
@@ -94,7 +99,7 @@ function form(action, data){ var f = new El('FORM'); f.action = action; f.data =
 
 
 def _run(scenario):
-    return _node(f"var SRC = {json.dumps(ui.SWIPE_JS)};\n" + _HARNESS
+    return _node(f"var FEEL = {json.dumps(str(ui.FEEL_JS))};\nvar SRC = {json.dumps(ui.SWIPE_JS)};\n" + _HARNESS
                  + "(async function(){\n" + scenario + "\n})().then(function(r){"
                    "console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e); process.exit(3); });")
 
@@ -158,7 +163,7 @@ def test_defer_posts_partial_refusal_says_only_part_was_sent():
 
 
 def test_defer_posts_refused_marker_is_a_refusal():
-    """리뷰 I2(b) — 「모두 제안대로」가 일부·전부를 못 받으면 서버는 지금 화면으로 돌아오되 `nx=refused` 표식을 싣는다. 엔진은
+    """리뷰 I2(b) — 「모두 제안대로」가 일부·전부를 못 받으면 서버는 이슈 화면(`/issues`)으로 돌아오되 `nx=refused` 표식을 싣는다. 엔진은
     그것을 성공으로 세지 않는다(「방금 처리」에 「답함」을 적지 않는다)."""
     r = _run(f"""
       var S = boot(SRC), got = null;
@@ -238,7 +243,7 @@ def test_countdown_toast_rewrites_seconds_every_250ms():
       var t0 = W.toastText(), el = W.toastEl(), role0 = el.getAttribute('role');
       W.advance(250); var t1 = W.toastText(), role1 = el.getAttribute('role'), live1 = el.getAttribute('aria-live');
       W.advance(1000); var t2 = W.toastText();
-      W.advance(8750);
+      W.advance(8750); await flush();                 /* 빠지는 움직임(esqFeel.leave, 이슈 #20186) 끝에 지운다 */
       return {t0: t0, t1: t1, t2: t2, role0: role0, role1: role1, live1: live1, gone: W.toastEl() === null,
               intervals: W.intervals()};""")
     assert r["t0"] == "#7 답했다 — 10초" and r["t1"] == "#7 답했다 — 10초" and r["t2"] == "#7 답했다 — 9초"
@@ -298,3 +303,77 @@ def test_plain_toast_has_no_countdown():
       S.toast('그냥 {s} 글');
       return {t: W.toastText(), intervals: W.intervals()};""")
     assert r == {"t": "그냥 {s} 글", "intervals": 0}
+
+
+def test_clamp_stop():
+    """밀기 거리 묶기(이슈 #20161) — `{stop:n}` 동작은 양쪽 모두 n px 를 넘지 않고, 그 밖 동작은 손가락 그대로다."""
+    r = _run("""var S = boot(SRC);
+      return [S.clamp(-200,{stop:24}), S.clamp(200,{stop:24}), S.clamp(-10,{stop:24}), S.clamp(-200,{label:'봤음'}), S.clamp(0,{stop:24})];""")
+    assert r == [-24, 24, -10, -200, 0]
+
+
+def test_defer_json_hands_answer_to_onsent():
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/rules/fix', 'text=a'), {json:true, keep:true, text:'{s}',
+                onSent:function(h, o){ W.sent.push([h, o && o.issue]); }, onFail:function(){ W.fails++; }});
+      W.advance(10000);
+      var hdr = W.calls[0].o.headers;
+      W.calls[0].res({ok:true, redirected:false, url:'https://h/rules/fix', json:function(){ return Promise.resolve({ok:true, issue:7}); }});
+      await flush(); await flush();
+      return {sent: W.sent, fails: W.fails, accept: hdr && hdr.Accept};""")
+    assert r == {"sent": [["timer", 7]], "fails": 0, "accept": "application/json"}
+
+
+def test_defer_json_refusal_shows_server_error():
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/rules/fix', 'text='), {json:true, keep:true, back:'글은 그대로 두었다',
+                onFail:function(){ W.fails++; }});
+      W.advance(10000);
+      W.calls[0].res({ok:false, status:400, json:function(){ return Promise.resolve({ok:false, error:'글이 비었다'}); }});
+      await flush(); await flush();
+      return {fails: W.fails, toast: W.toastText()};""")
+    assert r["fails"] == 1 and "글이 비었다" in r["toast"]
+
+
+def test_defer_json_non_json_body_fails_cleanly():
+    """서버가 JSON 이 아닌 본문(일반 500 화면·로그인 화면)으로 답해도 엔진 밖으로 던지지 않고 거절로 끝난다."""
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/rules/fix', 'text=a'), {json:true, keep:true, onSent:function(h){ W.sent.push(h); }, onFail:function(){ W.fails++; }});
+      W.advance(10000);
+      W.calls[0].res({ok:false, status:500, json:function(){ return Promise.reject(new SyntaxError('Unexpected token <')); }});
+      await flush(); await flush();
+      return {fails: W.fails, sent: W.sent, toast: W.toastText()};""")
+    assert r == {"fails": 1, "sent": [], "toast": "서버가 받지 않았다 — 행을 되살렸다"}
+
+
+def test_defer_json_ok_with_unparseable_body_fails_cleanly():
+    """200 인데 본문이 JSON 이 아니면(옛 화면·로그인 화면이 따라온 경우) 받았다고 우기지 않는다."""
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/rules/fix', 'text=a'), {json:true, keep:true, onSent:function(h){ W.sent.push(h); }, onFail:function(){ W.fails++; }});
+      W.advance(10000);
+      W.calls[0].res({ok:true, status:200, json:function(){ throw new SyntaxError('x'); }});
+      await flush(); await flush();
+      return {fails: W.fails, sent: W.sent};""")
+    assert r == {"fails": 1, "sent": []}
+
+
+def test_defer_json_beacon_calls_onsent_without_obj():
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/rules/fix', 'text=a'), {json:true, keep:true, onSent:function(h, o){ W.sent.push([h, o === undefined]); }});
+      S.leave(false);
+      return {sent: W.sent};""")
+    assert r["sent"] == [["beacon", True]]
+
+
+def test_defer_without_json_sends_no_accept_header():
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/f', 'z=0'), {keep:true});
+      W.advance(10000);
+      return {h: W.calls[0].o.headers === undefined};""")
+    assert r["h"] is True

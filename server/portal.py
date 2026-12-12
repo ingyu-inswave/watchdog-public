@@ -21,8 +21,9 @@
   `tx()` 에 넣는다. 바뀐 것이 없으면 아무것도 쓰지 않는다. 설정은 키마다 제 폼이 있다(한 번에 한 키).
 - **로그인**은 지금 팀 콘솔의 길(`/login`, `/auth/github/start`, `/auth/github/callback`, `/logout`)을 옮겼다. 사람 목록에
   없는 GitHub 계정은 `/login?err=not-allowed` 다. 첫 사람은 셸에서 `watchdog-server user add <아이디> --admin`.
-- **사외 길(판 F).** 토큰 줄마다 「사외 길 허용」(→ 확인 화면 → 허용)·「거두기」 단추(`relay_cell`)가 서고, 뿌리 화면에
-  내 콘솔의 사외 길 상태 한 줄이 선다. 쓰기는 `server.relay.grant`·`revoke_grant` 가 하고(커밋 뒤 허브 닫기·`relay.log`)
+  사내 출처(`server.lan_url` 의 호스트로 온 요청)는 GitHub 대신 콘솔이 내는 일회용 코드(`/auth/code`)로 들어온다(이슈 #20219 판 2).
+- **도메인으로 열기(판 F).** 토큰 줄마다 「도메인으로 열기 허용」(→ 확인 화면 → 허용)·「거두기」 단추(`relay_cell`)가 서고, 뿌리 화면에
+  내 콘솔의 연결 상태 한 줄이 선다. 쓰기는 `server.relay.grant`·`revoke_grant` 가 하고(커밋 뒤 허브 닫기·`relay.log`)
   허용은 변경 일지에 행을 남기지 않는다(`relay_grant` 는 동기화 대상이 아니다). 쿠키 세션 + 폼 CSRF — Bearer 로는 못 연다.
 - **보여 주는 중(이슈 #20059 판 4).** 콘솔이 `/share?key=&path=&name=` 으로 보내면 확인 화면이 서고, 공유를 켜는 것은 사람이 누른
   폼뿐이다(`/share/add` → `server.relay.start_share`). 세 값은 주소로 온 글이라 믿지 않는다 — 열쇠와 경로의 꼴이 틀리면 400 이고 그
@@ -32,6 +33,7 @@
 카드·알약·`meta` 글 관례를 작게 따른다."""
 import html
 import re
+import secrets
 import sys
 import time
 import urllib.parse
@@ -55,7 +57,7 @@ BASE_DEFAULT = "main"
 SCREENS = (
     ("/repos", "팀 레포", "팀 이슈를 띄울 저장소 — 더하기, 켜고 끄기"),
     ("/projects", "팀 프로젝트", "팀 이슈를 묶는 프로젝트 — 더하기, 이름·상태·브리프 고치기"),
-    ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 관제소 담당자, 사외 길 스위치"),
+    ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 관제소 담당자, 「도메인으로 열기」 스위치"),
     ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 이름 고치기, 끄고 켜기, 지우기, 관리자 정하기"),
     ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
     ("/share", "보여 주는 중", "내가 남에게 허용한 화면 — 받는 사람, 기한, 끄기"),
@@ -68,6 +70,22 @@ LOGIN_ERROR_TEXT = {
                    "(첫 사람은 서버 머신의 셸에서 watchdog-server user add <아이디> --admin).",
     "github": "GitHub 로그인에 실패했다 — 잠시 뒤 다시 시도하라.",
 }
+
+# 사내 출처의 로그인 화면(이슈 #20219 판 2) — `next` 의 `/c/<아이디>` 로 그 사람 콘솔의 직접 주소를 고른다. 고른 콘솔의
+# 주인으로 로그인되므로 단추와 안내 글이 그 아이디를 말한다(`{login}`). 공유받은 화면(`/c/<주인>/show/…`)은 단추를 내지 않는다
+# — 받은 사람이 주인 콘솔로 가 주인 이름으로 들어가는 길을 막는다(최종 리뷰 I3).
+LAN_NEXT_RE = re.compile(r"^/c/([a-z0-9][a-z0-9-]{0,38})(?:/|$)")
+LAN_SHARE_RE = re.compile(r"^/c/[a-z0-9][a-z0-9-]{0,38}/show(?:/|$)")
+LAN_BUTTON = "{login} 의 관제소에서 로그인"
+LAN_HOW = ("사내 주소는 GitHub 대신 관제소가 내는 일회용 코드로 들어온다"
+           " — 이 단추로 들어오면 이 브라우저는 {login} 로 로그인된다."
+           " {login} 의 관제소 직접 주소가 닿는 기기(그 PC 나 VPN)에서 누른다.")
+LAN_SHARED = ("공유받은 화면에는 사내 주소 로그인 단추가 없다 — 도메인 주소로 열거나,"
+              " 내 관제소 주소(/c/<내 아이디>/)로 먼저 로그인한 뒤 다시 연다.")
+LAN_NO_LINK = "이 관제소는 지금 팀 서버에 이어져 있지 않다 — 그 관제소의 직접 주소로 연다."
+LAN_OLD = "이 관제소는 사내 주소 로그인을 모르는 판이다 — 관제소를 올리거나 직접 주소로 연다."
+LAN_UNKNOWN = "어느 관제소인지 모르는 주소다 — 사내 주소 로그인은 내 관제소 주소(/c/<아이디>/)를 열면 단추가 선다."
+LAN_CODE_FAIL = "사내 주소 로그인 확인에 실패했다 — 코드는 60초 안에 한 번만 쓴다. 관제소 화면을 다시 열어 단추를 누른다."
 
 STATE_LABEL = {"active": "진행", "paused": "멈춤", "done": "끝남", "moved": "옮김"}
 
@@ -364,7 +382,7 @@ def repo_add(conn, sess, form_):
     gh = _github(first(form_, "github"))
     if not gh:
         raise Refused(400, "GitHub 칸은 owner/name 꼴이다(예 inswave/EdgeSquare)")
-    if not repos.KEY_RE.match(key):
+    if not repos.KEY_RE.fullmatch(key):
         raise Refused(400, f"키 꼴이 아니다: {key!r} — 영문·숫자·하이픈 2~32자, 영문·숫자로 시작")
     try:
         with db.tx(conn):
@@ -423,7 +441,7 @@ def render_projects(conn, sess, req, error):
 
 def project_add(conn, sess, form_):
     key, name = first(form_, "key"), first(form_, "name")
-    if not tracker.PROJECT_KEY_RE.match(key):
+    if not tracker.PROJECT_KEY_RE.fullmatch(key):
         raise Refused(400, f"키 꼴이 아니다: {key!r} — 영문·숫자·하이픈 2~32자, 영문·숫자로 시작")
     if not name:
         raise Refused(400, "이름이 비었다")
@@ -519,7 +537,7 @@ def setting_save(conn, sess, form_):
             settings.put(conn, key, first(form_, "value"), _journal(conn, sess))
     except ValueError as e:
         raise Refused(400, str(e)) from None
-    relay.on_setting_saved(key)         # 커밋 뒤 — 사외 길 스위치가 꺼졌으면 산 연결을 닫는다
+    relay.on_setting_saved(key)         # 커밋 뒤 — 「도메인으로 열기」 스위치가 꺼졌으면 산 연결을 닫는다
     return None
 
 
@@ -644,7 +662,7 @@ def person_rename(conn, sess, form_):
 
 
 def person_delete_ask(conn, sess, form_):
-    """「지우기」를 눌렀다 — 쓰지 않고 확인 화면만 낸다(사외 길 허용과 같은 꼴). 지울 수 없는 사람이면 까닭과 「끄기」를 낸다."""
+    """「지우기」를 눌렀다 — 쓰지 않고 확인 화면만 낸다(도메인으로 열기 허용과 같은 꼴). 지울 수 없는 사람이면 까닭과 「끄기」를 낸다."""
     uid = _person_id(form_)
     p = people_srv.get(conn, uid)
     if p is None:
@@ -690,21 +708,21 @@ def person_delete(conn, sess, form_):
 # ── 내 연결 토큰 ──────────────────────────────────────────────────────
 
 def relay_prefix_url(sess):
-    """그 사람의 사외 화면 주소 — `<공개 주소>/c/<아이디 소문자>/`."""
+    """그 사람 콘솔의 도메인 주소 — `<공개 주소>/c/<아이디 소문자>/`."""
     return f"{conf.public_url()}/c/{sess.login.lower()}/"
 
 
 def console_path(sess):
-    """사외 길로 여는 내 콘솔의 앱 경로."""
+    """도메인으로 여는 내 콘솔의 앱 경로."""
     return "/c/" + sess.login.lower() + "/"
 
 
 def relay_line(conn, sess):
-    """첫 화면의 내 콘솔 사외 길 한 줄(HTML) — 서버 스위치 꺼짐 · 허용 없음 · 허용만 · 연결 있음."""
+    """첫 화면의 내 콘솔 연결 한 줄(HTML) — 서버 스위치 꺼짐 · 허용 없음 · 허용만 · 연결 있음."""
     if not relay.enabled(conn):
         if not people_srv.can_admin(conn, sess.user_id):
-            return f"내 콘솔: 서버의 사외 길이 꺼져 있음 — 관리자({esc(admin_names(conn))})가 켠다"
-        return f'내 콘솔: 서버의 사외 길이 꺼져 있음 — <a href="{esc(href("/settings"))}">팀 설정</a>에서 켬'
+            return f"내 콘솔: 팀 서버의 「도메인으로 열기」가 꺼져 있음 — 관리자({esc(admin_names(conn))})가 켠다"
+        return f'내 콘솔: 팀 서버의 「도메인으로 열기」가 꺼져 있음 — <a href="{esc(href("/settings"))}">팀 설정</a>에서 켬'
     granted = relay.grant_of(conn, sess.user_id)
     if granted is None:
         return f'내 콘솔: 허용 안 함 — <a href="{esc(href("/token"))}">내 연결 토큰</a>에서 허용'
@@ -718,11 +736,11 @@ def relay_line(conn, sess):
 
 
 def relay_cell(conn, sess, tok):
-    """토큰 줄의 「사외 길 허용」·「거두기」 단추 — 한 사람 한 토큰(`relay_grant`). 허용된 줄이면 거두기, 아니면 허용(확인 화면으로)."""
+    """토큰 줄의 「도메인으로 열기 허용」·「거두기」 단추 — 한 사람 한 토큰(`relay_grant`). 허용된 줄이면 거두기, 아니면 허용(확인 화면으로)."""
     if relay.grant_of(conn, sess.user_id) == tok["id"]:
-        return (pill("ok", "사외 길 허용됨")
+        return (pill("ok", "도메인으로 열기 허용됨")
                 + form("/token/relay/revoke", sess, '<button type="submit">거두기</button>'))
-    return form("/token/relay/ask", sess, hidden("token_id", tok["id"]) + '<button type="submit">사외 길 허용</button>')
+    return form("/token/relay/ask", sess, hidden("token_id", tok["id"]) + '<button type="submit">도메인으로 열기 허용</button>')
 
 
 def render_token(conn, sess, req, error, *, issued=None):
@@ -789,21 +807,21 @@ def _own_live_token(conn, sess, form_):
 
 
 def relay_ask(conn, sess, form_):
-    """「사외 길 허용」을 눌렀다 — 쓰지 않고 확인 화면만 낸다(한 번 더 누르는 폼)."""
+    """「도메인으로 열기 허용」을 눌렀다 — 쓰지 않고 확인 화면만 낸다(한 번 더 누르는 폼)."""
     tok = _own_live_token(conn, sess, form_)
     other = relay.grant_of(conn, sess.user_id)
     swap = ""
     if other is not None and other != tok["id"]:
         swap = '<p class="meta">지금 허용된 다른 토큰은 거두고 이 토큰으로 바꾼다 — 그 PC 의 산 연결은 닫힌다.</p>'
-    body = ('<div class="card"><h1>사외 길 허용</h1>'
-            f'<p><b>{esc(tok["label"])}</b> PC 의 콘솔을 사외에서 <code>{esc(relay_prefix_url(sess))}</code> 로 연다.</p>'
-            '<p class="meta">허용해도 그 PC 의 콘솔이 스스로 사외 길을 켜야 이어진다. 언제든 「거두기」로 닫는다.</p>'
+    body = ('<div class="card"><h1>도메인으로 열기 허용</h1>'
+            f'<p><b>{esc(tok["label"])}</b> PC 의 콘솔을 <code>{esc(relay_prefix_url(sess))}</code> 로 연다. 사내 망 밖에서도 열린다.</p>'
+            '<p class="meta">허용한 뒤 그 PC 의 관제소 설정에서 「도메인으로 열기」를 켜야 이어진다. 언제든 「거두기」로 닫는다.</p>'
             f'{swap}'
             + form("/token/relay/grant", sess, hidden("token_id", tok["id"])
                    + '<button type="submit" class="primary">허용</button>'
                    + f'<a class="btn sm" href="{esc(href("/token"))}">취소</a>')
             + '</div>')
-    return html_response(200, page(conn, "사외 길 허용", body, sess=sess, active="/token"))
+    return html_response(200, page(conn, "도메인으로 열기 허용", body, sess=sess, active="/token"))
 
 
 def relay_grant(conn, sess, form_):
@@ -954,6 +972,8 @@ def share_off(conn, sess, form_):
 # ── 로그인 ────────────────────────────────────────────────────────────
 
 def login_page(req):
+    if conf.is_lan_host(req.headers.get("Host")):
+        return _lan_login_page(req)
     conn = db.connect()
     try:
         err = req.arg("err")
@@ -965,6 +985,53 @@ def login_page(req):
                 + f'<p><a class="btn sm primary" href="{esc(href(start))}">GitHub 로 로그인</a></p>'
                 '</div>')
         return html_response(200, page(conn, "로그인", body))
+    finally:
+        conn.close()
+
+
+def _lan_login_page(req):
+    """사내 출처의 로그인 화면 — GitHub 단추 대신 `next` 주인 콘솔 직접 주소의 `/lan-login` 단추 하나. 단추와 안내 글이 그
+    주인 아이디(로그인될 이름)를 말한다. 단추를 낼 때만 새 `wd_lanstate` 를 심는다. 단추를 못 내면(아이디 모름·공유받은
+    화면·연결 없음·옛 콘솔) 까닭 한 줄이다."""
+    nxt = webauth.safe_next(req.arg("next") or "/")
+    m = LAN_NEXT_RE.match(nxt)
+    shared = bool(LAN_SHARE_RE.match(nxt))
+    login = m.group(1).lower() if m else ""
+    direct = relay.direct_url(login) if m and not shared else None
+    headers = ()
+    if direct:
+        state = secrets.token_urlsafe(32)
+        # 그 콘솔 직접 주소(바깥 절대 주소)라 서버 사이트 접두(`href()`)를 붙이지 않는다
+        console_href = direct + "/lan-login?" + urllib.parse.urlencode({"state": state, "next": nxt})
+        inner = (f'<p class="meta">{esc(LAN_HOW.format(login=login))}</p>'
+                 f'<p><a class="btn sm primary" href="{esc(console_href)}">{esc(LAN_BUTTON.format(login=login))}</a></p>')
+        headers = (("Set-Cookie", webauth.lanstate_cookie_header(state)),)
+    else:
+        why = (LAN_UNKNOWN if not m else LAN_SHARED if shared
+               else LAN_OLD if direct == "" else LAN_NO_LINK)
+        inner = f'<p class="meta">{esc(why)}</p>'
+    conn = db.connect()
+    try:
+        return html_response(200, page(conn, "로그인", '<div class="card"><h1>로그인</h1>' + inner + "</div>"), headers)
+    finally:
+        conn.close()
+
+
+def lan_code(req):
+    """`GET /auth/code?code=&next=` — 콘솔 직접 주소가 돌려보낸 일회용 코드로 로그인한다. 사내 출처로 온 요청만 받는다
+    (도메인 출처는 이 끝점을 모른다 — 404)."""
+    if not conf.is_lan_host(req.headers.get("Host")):
+        return Response(404, "없는 경로다\n".encode("utf-8"))
+    conn = db.connect()
+    try:
+        res = webauth.code_finish(
+            conn, code=req.arg("code"), state_cookie=webauth.cookie_get(req.headers, webauth.LAN_COOKIE),
+            nxt=req.arg("next"), ip=webauth.audit_ip(req.headers, req.client), ua=req.headers.get("User-Agent", ""))
+        if res.status != 302:           # 코드·state 는 안 적는다
+            print("[portal] lan-code-rejected", file=sys.stderr, flush=True)
+            return html_response(res.status, page(conn, "로그인 실패", error_card(LAN_CODE_FAIL)),
+                                 tuple(("Set-Cookie", c) for c in res.cookies))
+        return redirect(res.location, code=302, cookies=res.cookies)
     finally:
         conn.close()
 
@@ -1032,5 +1099,6 @@ def routes():
         Route("GET", "/login", login_page, name="login"),
         Route("GET", "/auth/github/start", github_start, name="github-start"),
         Route("GET", "/auth/github/callback", github_callback, name="github-callback"),
+        Route("GET", "/auth/code", lan_code, name="lan-code"),
         Route("POST", "/logout", logout, name="logout"),
     ]

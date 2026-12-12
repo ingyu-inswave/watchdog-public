@@ -21,11 +21,11 @@ PATH = "/retention"
 
 CSS = """<style>
 .ret-head{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:4px 0 8px}
-.ret-note{color:var(--muted);font-size:12px;margin:4px 0 10px}
+.ret-note{color:var(--muted);font-size:calc(12px * var(--uz, 1));margin:4px 0 10px}
 .ret-wrap{overflow-x:auto}
-table.ret-t{width:100%;border-collapse:collapse;font-size:13px;background:var(--surface);border-radius:8px;
+table.ret-t{width:100%;border-collapse:collapse;font-size:calc(13px * var(--uz, 1));background:var(--surface);border-radius:8px;
   box-shadow:inset 0 0 0 1px var(--border);word-break:keep-all}
-.ret-t th{font-size:12px;font-weight:600;color:var(--muted);text-align:left;padding:6px 8px;
+.ret-t th{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);text-align:left;padding:6px 8px;
   box-shadow:inset 0 -1px 0 var(--border);white-space:nowrap}
 .ret-t td{padding:6px 8px;vertical-align:top;white-space:nowrap}
 .ret-t tr.ret-main td{box-shadow:inset 0 -1px 0 var(--border)}
@@ -35,15 +35,15 @@ table.ret-t{width:100%;border-collapse:collapse;font-size:13px;background:var(--
 .ret-t td.place{white-space:normal;min-width:12em}
 .ret-t td.owner{white-space:normal;min-width:6em}
 .ret-t td.num{text-align:right;font-variant-numeric:tabular-nums}
-.ret-t .sub{display:block;color:var(--muted);font-size:11.5px;white-space:normal;overflow-wrap:anywhere;
+.ret-t .sub{display:block;color:var(--muted);font-size:calc(11.5px * var(--uz, 1));white-space:normal;overflow-wrap:anywhere;
   text-align:left;flex:none;margin:0}
 .ret-t td.place .sub{word-break:break-all}
 .ret-t td.num .sub{text-align:right;white-space:nowrap}
 .ret-t .pill+.pill{margin-left:4px}
 .ret-t .muted{color:var(--muted)}
-.ret-dl{display:flex;flex-wrap:wrap;gap:2px 16px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.ret-dl{display:flex;flex-wrap:wrap;gap:2px 16px;color:var(--muted);font-size:calc(12px * var(--uz, 1));overflow-wrap:anywhere}
 .ret-dl>span{min-width:0}
-.ret-dl code{font-size:11.5px}
+.ret-dl code{font-size:calc(11.5px * var(--uz, 1))}
 .ret-t tr:target td,.ret-t tr:target+tr.ret-detail td{background:var(--surface-2)}
 @media (max-width:700px){
   table.ret-t,.ret-t tbody,.ret-t tr,.ret-t td{display:block;width:auto;white-space:normal}
@@ -54,7 +54,7 @@ table.ret-t{width:100%;border-collapse:collapse;font-size:13px;background:var(--
   .ret-t td,.ret-t tr.ret-main td,.ret-t tr.ret-detail td{box-shadow:none;padding:2px 8px;min-width:0}
   .ret-t tr.ret-main td{display:flex;gap:8px}
   .ret-t td.num,.ret-t td.num .sub{text-align:left}
-  .ret-t tr.ret-main td::before{content:attr(data-k);flex:0 0 6.5em;color:var(--muted);font-size:12px}
+  .ret-t tr.ret-main td::before{content:attr(data-k);flex:0 0 6.5em;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
   .ret-t td>div{min-width:0;flex:1}
 }
 </style>"""

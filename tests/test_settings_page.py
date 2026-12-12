@@ -1,4 +1,5 @@
 """설정 화면(/settings, 이슈 #189 3항) — 표시·저장·주인 판정과의 정합."""
+import json
 import os
 import re
 import sys
@@ -170,20 +171,180 @@ def test_field_labels_are_wired_to_their_controls():
     html = settings_page.render_page("T")
     i = html.index('action="/settings/save"')
     form = html[i:html.index("</form>", i)]
+    live = settings_page.LIVE_GROUP
+    # 저장 폼과 폼 밖 「보기」 카드(이슈 #20317) — 둘 다 같은 배선이다
+    for part, shown in ((form, [s for s in defaults.SPECS if s.group != live]),
+                        (_view_card(html), [s for s in defaults.SPECS if s.group == live])):
+        fors = re.findall(r'<label class="flabel" for="([^"]+)"', part)
+        ids = re.findall(r'\sid="([^"]+)"', part)
+        n_spec = len(shown)
 
-    fors = re.findall(r'<label class="flabel" for="([^"]+)"', form)
-    ids = re.findall(r'\sid="([^"]+)"', form)
-    shown = list(defaults.SPECS)
-    n_spec = len(shown)
+        # 스펙 하나가 칸 하나 — bool 도 첫 칸의 이름이 `for` 로 잇는다(이슈 #2310)
+        assert len(fors) == n_spec > 0, f"라벨 배선 {len(fors)}칸"
+        assert len(ids) == len(set(ids)), "중복 id"
+        for f in fors:
+            assert f'id="{f}"' in part, f"끊긴 for: {f}"
 
-    # 스펙 하나가 칸 하나 — bool 도 첫 칸의 이름이 `for` 로 잇는다(이슈 #2310)
-    assert len(fors) == n_spec > 0, f"라벨 배선 {len(fors)}칸"
-    assert len(ids) == len(set(ids)), "중복 id"
-    for f in fors:
-        assert f'id="{f}"' in form, f"끊긴 for: {f}"
+        # 설명은 aria-describedby 로 따로 잇는다(이름은 라벨 몫)
+        for d in re.findall(r'aria-describedby="([^"]+)"', part):
+            assert f'id="{d}"' in part, f"끊긴 describedby: {d}"
+        n_help = sum(1 for s in shown if s.help)
+        assert part.count("aria-describedby=") == n_help > 0
 
-    # 설명은 aria-describedby 로 따로 잇는다(이름은 라벨 몫)
-    for d in re.findall(r'aria-describedby="([^"]+)"', form):
-        assert f'id="{d}"' in form, f"끊긴 describedby: {d}"
-    n_help = sum(1 for s in shown if s.help)
-    assert form.count("aria-describedby=") == n_help > 0
+
+# ---- 이슈 #20317 작업 5 — 「보기」 카드(판단 14·27·37, 18절) ----------------------
+
+def _view_card(html):
+    i = html.index('id="sec-g-view"')
+    return html[i:html.index('<form class="set-form"', i)]
+
+
+def test_view_card_present_and_no_save_button():
+    """카드 하나에 드롭다운 셋, 저장 단추가 없다 — 고르면 바로 건다(판단 14·27). 저장 폼 밖이라 전체 폼 제출에 안 실린다."""
+    html = settings_page.render_page("T")
+    card = _view_card(html)
+    assert html.index('id="sec-g-view"') < html.index('<form class="set-form"'), "보기 카드는 저장 폼 밖(앞)이다"
+    assert ui.icon("tune") in card and ">보기<" in card.replace(f"{ui.icon('tune')} ", ">")
+    for k in ("view.fz_desk", "view.fz_phone", "view.theme"):
+        assert re.search(rf'<select [^>]*data-view-key="{re.escape(k)}"', card), k
+    assert card.count("<select ") == 3
+    for lb in ("글자 크기 — 데스크톱<", "글자 크기 — 폰<", "테마<"):
+        assert lb in card, lb
+    assert 'type="submit"' not in card and "저장</button>" not in card
+    assert "data-fresh-ignore" in card                    # 고른 칸이 화면을 「쓰는 중」으로 굳히지 않게
+    # 옵션 글은 %·테마 이름이다(단위는 %만, 판단 37)
+    assert '<option value="14" selected>100%</option>' in card and not re.search(r"<option [^>]*>[^<]*px", card)
+    assert '>터미널 어두움</option>' in card
+    # 절 이동 칩 — 내 메뉴 바로 뒤, 화면·동작 앞(화면 차례)
+    jump = html[html.index('class="set-jump"'):]
+    assert jump.index('href="#sec-menu"') < jump.index('href="#sec-g-view"') < jump.index('href="#sec-g-ui"')
+
+
+def test_view_card_says_size_reaches_every_screen():
+    """판 2(글자 크기 전역) — 데스크톱 크기 설명은 판 1 의 「대화 면 글자에만」이 아니라 시안 글이다(본문·행 높이, 틀은 그대로)."""
+    card = _view_card(settings_page.render_page("T"))
+    assert "본문 글자와 목록 행 높이. 메뉴·머리 줄·하단 탭·작성 줄은 그대로다. 폰이 아닌 창이 이 값을 쓴다" in card
+    assert "같은 뜻. 터치 폰(폭 1179px 이하)이 이 값을 쓴다" in card
+    assert "대화 면 글자에만" not in card
+
+
+def test_view_card_selected_values():
+    import people
+    conn = tracker.connect()
+    people.pref_set(conn, "view.fz_phone", None, "18")
+    people.pref_set(conn, "view.theme", None, "term-hc")
+    conn.close()
+    card = _view_card(settings_page.render_page("T"))
+    phone = card[card.index('data-view-key="view.fz_phone"'):]
+    phone = phone[:phone.index("</select>")]
+    assert '<option value="18" selected>129%</option>' in phone
+    assert '<option value="term-hc" selected>' in card
+    desk = card[card.index('data-view-key="view.fz_desk"'):]
+    assert '<option value="14" selected>100%</option>' in desk[:desk.index("</select>")]
+
+
+def test_full_form_save_leaves_view_keys():
+    """다른 카드의 전체 폼 저장은 보기 세 칸을 안 쓴다 — 다른 기기에서 바뀐 값을 덮지 않고(18절 「한 번에 한 키」), 행이 없는
+    키에 공장값 행을 만들어 옛 값 옮기기(판단 25)를 막지도 않는다. 보기 칸 이름이 실려 와도(손으로 만든 전체 폼) 안 쓴다."""
+    _seed(**{"view.theme": "term-dark"})
+    code, _b, loc = settings_page.handle_save(_f(token="T", _form="settings", launch_model="sonnet"))
+    assert (code, loc) == (200, "/settings")
+    conn = tracker.connect()
+    rows = {k for (k,) in conn.execute("SELECT key FROM setting WHERE key LIKE 'view.%'")}
+    conn.close()
+    assert rows == {"view.theme"}, "전체 폼이 보기 키 행을 만들었다"
+    assert _vals("view.theme", "launch.model") == ("term-dark", "sonnet")
+    settings_page.handle_save(_f(token="T", _form="settings", view_theme="term-hc", view_fz_desk="18"))
+    assert _vals("view.theme", "view.fz_desk") == ("term-dark", "")
+    settings_page.handle_save(_f(token="T", _form="settings", _changed="view_theme", view_theme="term-hc"))
+    assert _vals("view.theme") == ("term-dark",)
+
+
+def test_partial_post_view_key():
+    """기기 스크립트(`wdView`)의 길 — 표식 없는 부분 POST 는 보낸 키만 쓰고, 보기 밖 값은 버린다(`defaults.accepts`)."""
+    _seed(**{"view.theme": "default", "view.fz_desk": "14"})
+    code, _b, loc = settings_page.handle_save(_f(token="T", view_theme="term-hc"))
+    assert (code, loc) == (200, "/settings")
+    assert _vals("view.theme", "view.fz_desk") == ("term-hc", "14")
+    settings_page.handle_save(_f(token="T", view_theme="x"))
+    settings_page.handle_save(_f(token="T", view_fz_phone="15"))
+    assert _vals("view.theme", "view.fz_phone") == ("term-hc", "")
+
+
+def test_live_marker_success_is_204():
+    """기기 스크립트의 바로 남기기(표식 `_live=1`)는 남으면 빈 204 다 — 302·200 은 성공으로 읽지 않는다(로그인 만료 302,
+    DB 오류 200 「저장 실패」를 가른다)."""
+    _seed(**{"view.theme": "default"})
+    m = dict([settings_page.LIVE_MARKER])
+    code, body, loc = settings_page.handle_save(_f(token="T", view_theme="term-hc", **m))
+    assert (code, body, loc) == (204, "", "")
+    assert _vals("view.theme") == ("term-hc",)
+
+
+def test_live_marker_refused_value_is_400():
+    """표식이 있으면 받지 못한 값도 성공으로 답하지 않는다 — 기기에 실패로 남아 다시 남긴다."""
+    m = dict([settings_page.LIVE_MARKER])
+    code, _b, loc = settings_page.handle_save(_f(token="T", view_theme="x", **m))
+    assert (code, loc) == (400, "")
+
+
+def test_live_marker_db_error_is_5xx(monkeypatch):
+    import sqlite3
+
+    def boom():
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(tracker, "connect", boom)
+    m = dict([settings_page.LIVE_MARKER])
+    code, _b, loc = settings_page.handle_save(_f(token="T", view_theme="term-hc", **m))
+    assert code >= 500 and loc == ""
+    code, _b, loc = settings_page.handle_save(_f(token="T", view_theme="term-hc"))
+    assert (code, loc) == (200, ""), "표식이 없으면 옛 계약 그대로(200 「저장 실패」)"
+
+
+def test_no_live_marker_keeps_302_contract():
+    """표식이 없는 부분 POST(`repo.pick_advance` 끄개)와 전체 폼은 옛 계약 그대로 — 남으면 `/settings` 로 302."""
+    code, _b, loc = settings_page.handle_save(_f(token="T", repo_pick_advance="0"))
+    assert (code, loc) == (200, "/settings")
+    assert _vals("repo.pick_advance") == ("0",)
+
+
+_CARD_H = r"""
+var dcl = [], calls = [], subs = [], offs = 0, state = {theme: 'term-hc', fz_desk: 18, fz_phone: 14};
+function Sel(k, v){ this.k = k; this.value = v; this.L = {};
+  this.getAttribute = function(a){ return a === 'data-view-key' ? this.k : null; };
+  this.addEventListener = function(t, f){ this.L[t] = f; }; }
+var sels = [new Sel('view.fz_desk', '14'), new Sel('view.fz_phone', '14'), new Sel('view.theme', 'default')];
+var card = {isConnected: true, querySelectorAll: function(){ return sels; }};
+var doc = {getElementById: function(id){ return id === 'sec-g-view' ? card : null; },
+           addEventListener: function(t, f){ if (t === 'DOMContentLoaded') dcl.push(f); }};
+var win = {};
+var fake = {setKey: function(k, v){ calls.push([k, v]); },
+            on: function(f){ subs.push(f); return function(){ offs++; }; },
+            get: function(){ return state; }};
+function vals(){ return sels.map(function(s){ return s.value; }); }
+"""
+
+
+def test_view_card_script_wires_selects_to_wdview():
+    """고르면 `wdView.setKey(키, 값)` 로 바로 건다. 다른 입구·창에서 바뀌면(`wdView.on`) 칸을 맞춘다. 셸 번들은 본문 뒤라 문서가 다
+    실린 뒤에 잇는다. 카드가 문서에서 빠지면 듣개를 뗀다."""
+    from test_sessionchat_js import _node
+    html = settings_page.render_page("T")
+    assert f"<script>{settings_page.VIEW_CARD_JS}</script>" in _view_card(html)
+    js = (f"var SRC = {json.dumps(settings_page.VIEW_CARD_JS)};" + _CARD_H + """
+new Function('window', 'document', SRC)(win, doc);
+var before = vals(), early = subs.length;
+win.wdView = fake; dcl.forEach(function(f){ f(); });
+var loaded = vals();
+sels[2].value = 'term-amber'; sels[2].L.change();
+sels[1].value = '20'; sels[1].L.change();
+subs[0]({theme: 'term-dark', fz_desk: 22, fz_phone: 20});
+var synced = vals();
+card.isConnected = false; subs[0](state);
+console.log(JSON.stringify({before: before, early: early, loaded: loaded, calls: calls, synced: synced, subs: subs.length, offs: offs}));
+""")
+    r = _node(js)
+    assert r["before"] == ["14", "14", "default"] and r["early"] == 0
+    assert r["loaded"] == ["18", "14", "term-hc"]                    # 기기에 남은 값(wdView.get)으로 맞춘다
+    assert r["calls"] == [["view.theme", "term-amber"], ["view.fz_phone", "20"]]
+    assert r["synced"] == ["22", "20", "term-dark"] and r["subs"] == 1 and r["offs"] == 1

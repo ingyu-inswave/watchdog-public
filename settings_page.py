@@ -30,15 +30,29 @@ text 를 비울 수 없다 — 비우기는 화면 폼(전체)으로.
 **화면 폼도 바뀐 칸만 쓴다**(이슈 #2310 판 2). `web/settings.js` 가 제출 직전에 바뀐 칸 이름을 `_changed`
 (`CHANGED`)에 쉼표로 실으면 그 이름의 칸만 쓴다 — 폼에 실린 나머지 값은 화면을 열 때의 것이라, 그대로 쓰면
 다른 탭이나 CLI 가 그새 바꾼 값을 옛 값으로 되돌린다. 스크립트가 없으면 `_changed` 도 없고 전체 폼 뜻 그대로다.
+
+**수 칸은 직접 적는다**(이슈 #20252). 폭(`defaults.bounds`)이 있는 int 칸은 고르기 칸이 아니라 숫자 칸이고, 옛 보기는
+`<datalist>` 제안으로 남는다. 판정은 서버가 한다 — 폼은 `novalidate` 라 브라우저가 폭 밖 제출을 막지 않고, 저장이 거절한 칸은
+`/settings?bad=<칸>&v_<칸>=<적은 글>#set-<칸>` 으로 돌려보내 그 칸 옆에 까닭(`defaults.reject`)을 보이고 적은 글을 칸에 둔다.
+같은 제출의 나머지 칸은 저장된다(거절한 칸만 옛 값).
+
+**「보기」 카드는 저장 폼 밖이다**(이슈 #20317 판단 14·27, 저장 계약 18절). 고르면 기기 스크립트(`wdView.setKey`)가 그 키 하나를
+부분 POST 로 바로 남기고, 저장 단추가 없다. 전체 폼(`_form=settings`)은 이 그룹(`LIVE_GROUP`)을 칸이 실려 와도 쓰지 않는다 —
+쓰면 다른 기기에서 바뀐 보기 값을 이 화면을 열 때의 값으로 덮고, 행이 없는 키에 공장값 행을 만들어 옛 값 옮기기(판단 25)를 막는다.
+스크립트가 없으면 이 카드의 칸은 저장되지 않는다. 기기 스크립트의 부분 POST 는 표식(`LIVE_MARKER`)을 실어 화면 이동(302) 대신
+결과(204·400·503)를 받는다 — 표식 없는 부분 POST 와 전체 폼은 옛 계약 그대로다.
 """
 import re
 import sqlite3
 import time
+import urllib.parse
 
 import auth
+import config
 import defaults
-import desk
 import people
+import plugin_registry
+import subbrake
 import tracker
 import ui
 
@@ -47,12 +61,74 @@ import ui
 FORM_MARKER = ("_form", "settings")
 # 바뀐 칸 이름(쉼표로 나눈 `defaults.form_name`) — 스크립트가 싣는다. 바뀐 것이 없으면 「,」 하나(빈 값은 폼에서 사라진다).
 CHANGED = "_changed"
+# 저장이 거절한 칸(이슈 #20252) — 되돌려 보내는 주소의 쿼리. `BAD` 는 칸 이름(되풀이), `BAD_VAL + 칸 이름` 은 적은 글이다
+# (빈 글이면 쿼리에서 빠진다 — 칸 이름만 있으면 빈 글로 읽는다).
+BAD = "bad"
+BAD_VAL = "v_"
+
+# 고르면 바로 거는 그룹(이슈 #20317) — 저장 폼 밖 카드에 서고, 전체 폼 저장이 쓰지 않는다(모듈 머리말).
+LIVE_GROUP = "view"
+# 기기 스크립트의 바로 남기기 표식(`web/view.js`, 이슈 #20317 리뷰) — 있으면 답이 화면 이동이 아니라 결과다: 남으면 빈 204,
+# 받지 못한 값은 400, DB 오류는 503. 스크립트는 204 만 성공으로 읽는다 — 로그인 만료(도메인 길의 302 → `opaqueredirect`)와
+# DB 오류(옛 200 「저장 실패」 화면)를 성공으로 읽지 않게. 표식이 없으면(전체 폼·`repo.pick_advance` 끄개) 옛 302·200 그대로다.
+LIVE_MARKER = ("_live", "1")
+# 「보기」 카드의 칸 ↔ 보기 값 저장소(`web/view.js` `wdView`). 셸 번들은 본문 뒤에 실리므로 문서가 다 실린 뒤에 잇는다(그새 이미
+# 있으면 바로). 고르면 그 키 하나를 건다. 다른 입구·창에서 바뀌면(`on`) 칸을 맞춘다 — 기기에만 남은 값(남기기 실패)도 칸에 보인다.
+# 카드가 문서에서 빠지면(조각 갈아 끼움) 듣개를 뗀다.
+VIEW_CARD_JS = """(function(){
+  var card=document.getElementById('sec-g-view');
+  if(!card)return;
+  var sels=[].slice.call(card.querySelectorAll('select[data-view-key]')),off=null;
+  function pick(g,k){return k==='view.theme'?g.theme:String(k==='view.fz_desk'?g.fz_desk:g.fz_phone);}
+  function sync(g){
+    if(!card.isConnected){if(off)off();return;}
+    sels.forEach(function(s){var v=pick(g,s.getAttribute('data-view-key'));if(s.value!==v)s.value=v;});
+  }
+  sels.forEach(function(s){
+    s.addEventListener('change',function(){var w=window.wdView;if(w&&w.setKey)w.setKey(s.getAttribute('data-view-key'),s.value);});
+  });
+  function hook(){
+    var w=window.wdView;
+    if(off||!w||!w.on)return !!off;
+    off=w.on(sync);sync(w.get());return true;
+  }
+  if(!hook())document.addEventListener('DOMContentLoaded',hook);
+})();"""
 
 # 도움말 안의 `코드` 조각(#760 SYS-F). 줄바꿈은 안 건넌다 — 한 조각이 한 줄이다.
 _HELP_CODE_RE = re.compile(r"`([^`\n]+)`")
 
 
-def _field(s, val):
+def _unit(s):
+    """숫자 칸 뒤에 붙는 단위 — 마지막 보기 라벨에서 수를 뗀 꼬리(「건」·「개」·「%」). 수로 시작하지 않으면 없다."""
+    v, label = s.options[-1]
+    return label[len(str(v)):].strip() if label.startswith(str(v)) else ""
+
+
+def _number(s, attrs, fid, val, bad):
+    """폭이 있는 int 칸(이슈 #20252) — 숫자 칸 + 옛 보기 제안(`<datalist>`) + 단위. `bad` 는 저장이 거절한 `(적은 글, 까닭)`.
+    거절한 칸은 적은 글을 값에 두고 저장값은 `data-base` 로 넘긴다 — `web/settings.js` 가 그 값을 「전 값」으로 삼아 칸을 바뀐 칸으로
+    센다(안 하면 다시 저장해도 `_changed` 에 안 실린다)."""
+    lo, hi, step = defaults.spec_bounds(s)
+    lid = f"{fid}-list"
+    sug = "".join(f'<option value="{ui.esc(str(v))}" label="{ui.esc(label)}"></option>' for v, label in s.options)
+    unit = _unit(s)
+    if bad:
+        typed, why = bad
+        eid = f"{fid}-err"
+        attrs = attrs.replace(' name=', f' aria-invalid="true" aria-errormessage="{eid}" name=', 1)
+        value = f' value="{ui.esc(typed)}" data-base="{ui.esc(str(val))}"'
+        err = f'<p class="set-err" id="{eid}" role="alert">{ui.icon("report_problem")}<span>{ui.esc(why)}</span></p>'
+    else:
+        value, err = f' value="{ui.esc(str(val))}"', ""
+    return (f'<span class="set-num"><input type="number" {attrs}{value} inputmode="numeric" min="{lo}" max="{hi}" step="{step}"'
+            f' list="{lid}" autocomplete="off">'
+            + (f'<span class="set-unit" aria-hidden="true">{ui.esc(unit)}</span>' if unit else "")
+            + f'</span><datalist id="{lid}">{sug}</datalist>'
+            f'<p class="set-span meta">{lo}~{hi}{ui.esc(unit)}</p>{err}')
+
+
+def _field(s, val, bad=None, live=False):
     """스펙 하나 → 한 줄(이름·값·설명 세 칸, 이슈 #2310 판단 14). 입력 이름은 `defaults.form_name`.
 
     네 종류가 같은 뼈대다. 720px 이상은 나란히, 그 아래는 쌓는다(`web/settings.css`). 이름은 모든 종류에서
@@ -60,7 +136,8 @@ def _field(s, val):
     `tests/test_settings_page.py::test_field_labels_are_wired_to_their_controls`). 설명은 `aria-describedby` 로
     **따로** 잇는다 — 라벨 안에 두면 접근명에 통째로 빨려 들어간다(이슈 #395 I1 실측).
 
-    `.set-was` 는 「바뀜 — 전 값 …」 자리다(`web/settings.js` 가 채운다)."""
+    `.set-was` 는 「바뀜 — 전 값 …」 자리다(`web/settings.js` 가 채운다). `bad` 는 저장이 거절한 `(적은 글, 까닭)` 이다(숫자 칸만).
+    `live` 는 고르면 바로 거는 칸(「보기」 카드)이다 — 컨트롤에 `data-view-key`·`data-fresh-ignore` 를 달고, 저장 줄이 세는 `data-set`·`.set-was` 를 두지 않는다."""
     name = defaults.form_name(s.key)
     fid = f"set-{name}"
     hid = f"{fid}-help"
@@ -71,7 +148,7 @@ def _field(s, val):
     help_ = (f'<div class="meta" id="{hid}">{help_html}</div>'
              if s.help else "")
     desc = f' aria-describedby="{hid}"' if s.help else ""
-    attrs = f'id="{fid}"{desc} name="{name}"'
+    attrs = f'id="{fid}"{desc} name="{name}"' + (f' data-view-key="{ui.esc(s.key)}" data-fresh-ignore' if live else "")
 
     if s.kind == "secret":
         # 비밀값은 값을 되돌려 싣지 않는다 — 끝 4자만 보이고, 빈 제출은 「그대로」다(`handle_save`).
@@ -81,6 +158,8 @@ def _field(s, val):
     elif s.kind == "bool":
         # 상자를 감싼 빈 라벨은 누르는 자리(폰 44px)다 — 이름은 첫 칸의 `label for` 가 준다.
         ctl = (f'<label class="set-cb"><input type="checkbox" {attrs} value="1"' + (" checked" if val else "") + '></label>')
+    elif defaults.spec_bounds(s):
+        ctl = _number(s, attrs, fid, val, bad)
     elif s.kind in ("select", "int"):
         cur = str(val)
         opts = "".join(
@@ -90,8 +169,24 @@ def _field(s, val):
         ctl = f'<select {attrs}>{opts}</select>'
     else:
         ctl = f'<input type="text" {attrs} value="{ui.esc(val)}" autocomplete="off">'
-    return (f'<div class="field set-row" data-set="{name}"><label class="flabel" for="{fid}">{ui.esc(s.label)}</label>'
-            f'<div class="set-v">{ctl}</div><div class="set-h"><p class="set-was" hidden></p>{help_}</div></div>')
+    row = "field set-row" + (" set-bad" if bad and s.kind == "int" else "")
+    mark = "" if live else f' data-set="{name}"'
+    was = "" if live else '<p class="set-was" hidden></p>'
+    return (f'<div class="{row}"{mark}><label class="flabel" for="{fid}">{ui.esc(s.label)}</label>'
+            f'<div class="set-v">{ctl}</div><div class="set-h">{was}{help_}</div></div>')
+
+
+def _view_card(vals):
+    """「보기」 카드(이슈 #20317 판단 14·27·37) — 저장 폼 밖, 저장 단추 없음. 고르면 `VIEW_CARD_JS` 가 그 키를 바로 건다.
+    칸의 `data-fresh-ignore` — 고른 칸이 서버가 그린 값과 달라져도 화면을 「쓰는 중」으로 굳히지 않는다(`stage_card` 와 같다)."""
+    fields = "".join(_field(defaults.spec(k), vals[k], live=True) for k in defaults.keys(LIVE_GROUP))
+    if not fields:
+        return ""
+    title = dict(defaults.GROUPS).get(LIVE_GROUP, "")
+    return (f'<div class="card set-sec" id="sec-g-{LIVE_GROUP}"><div class="card-head">'
+            f'<span class="card-title">{ui.icon("tune")} {ui.esc(title)}</span></div>'
+            '<p class="meta set-lead">고르면 바로 걸린다 — 저장 단추가 없다</p>'
+            f'{fields}</div><script>{VIEW_CARD_JS}</script>')
 
 
 def _jump(cards):
@@ -126,46 +221,76 @@ def _my_menu_card():
             f'<p class="meta"><a href="{ui.base()}/settings/menu">내 메뉴 고치기</a></p></div>')
 
 
-# 이 기기 켬끔(이슈 #20088 판단 31) — 서버 설정이 아니라 쿠키 `desk.COOKIE` 다. 셸의 칸 안이면 셸에 맡긴다(`web/desk.js` 의
-# `wdDesk.power`): 쓰던 글을 묻고 푸는 것은 셸의 일이고, 물렀으면 셸이 켬끔 자리를 되돌려 준다. 셸 밖이면 쿠키만 쓴다.
-_DESK_JS = """(function(){
-  var b=document.getElementById('set-desk'), D=null;
-  function say(on){ b.checked=on; }
-  try{ D=window.top.wdDesk; }catch(e){}
+# 이 기기에서 폰 단계 이동(이슈 #20200 판 2) — 서버 설정이 아니라 쿠키 `wd_stage`(정확히 `1` 이면 켬)다. 처음 그림은 꺼짐이고 스크립트가
+# 쿠키로 고친다(사외 길 서버는 쿠키를 못 본다). 쿠키가 막혔으면 되돌린다. 켜면 이 화면을 껍데기 주소(`stage=1`)로 갈아타고, 껍데기 칸
+# 안이면 껍데기(`wdStageShell.power`)에 맡긴다 — 끄면 껍데기가 지금 칸 주소로 떠난다.
+STAGE_COOKIE = "wd_stage"
+STAGE_COOKIE_TAIL = "path=/; max-age=315360000; SameSite=Strict; Secure"
+_STAGE_JS = """(function(){
+  var b=document.getElementById('set-stage'), S=null;
+  try{ if(window.top!==window)S=window.top.wdStageShell; }catch(e){}
+  b.checked=/(^|; )%s=1(;|$)/.test(document.cookie);
   b.addEventListener('change', function(){
-    if(D&&D.power){ D.power(b.checked, say); return; }
-    var v=b.checked?'1':'0';
+    var on=b.checked, v=on?'1':'0';
     document.cookie='%s='+v+'; %s';
-    if(!new RegExp('(^|; )%s='+v+'(;|$)').test(document.cookie))say(!b.checked);   /* 쿠키를 막은 브라우저 */
+    if(!new RegExp('(^|; )%s='+v+'(;|$)').test(document.cookie)){ b.checked=!on; return; }   /* 쿠키를 막은 브라우저 */
+    if(S&&S.power){ S.power(on); return; }
+    if(on){ var q=location.search; location.replace(location.pathname+(q.length>1?q+'&':'?')+'stage=1'+location.hash); }
   });
-})();""" % (desk.COOKIE, desk.COOKIE_TAIL, desk.COOKIE)
+})();""" % (STAGE_COOKIE, STAGE_COOKIE, STAGE_COOKIE_TAIL, STAGE_COOKIE)
+# 보임은 폰 판정뿐이다 — 설정 화면은 `stage.css` 를 싣지 않는다(끈 화면의 공유 자산 바이트가 그대로여야 한다).
+_STAGE_CSS = ('#sec-stage,.set-jump a[href="#sec-stage"]{display:none}'
+              '@media (max-width:1179px) and (pointer:coarse){#sec-stage{display:block}.set-jump a[href="#sec-stage"]{display:inline-flex}}')
 
 
-def desk_card(on):
-    """「데스크톱」 묶음 — 저장 폼 밖이다(폼에 실을 값이 아니다). `data-fresh-ignore` 가 없으면 누른 것만으로 설정 칸이 「쓰는 중」이 된다."""
-    return ('<div class="card" id="sec-desk"><div class="card-head"><span class="card-title">데스크톱</span></div>'
-            '<div class="field"><label class="cbline"><input type="checkbox" id="set-desk" data-fresh-ignore autocomplete="off"'
-            + (" checked" if on else "")
-            + f'> 이 기기에서 한 창 여러 칸</label></div></div><script>{_DESK_JS}</script>')
+def stage_card():
+    """「폰」 묶음 — 늘 그리고 CSS 폰 판정으로만 보인다(서버는 폰을 모른다 — 폭 768 태블릿은 `Sec-CH-UA-Mobile: ?0`). 저장 폼 밖이고
+    `data-fresh-ignore` 다(없으면 누른 것만으로 설정 칸이 「쓰는 중」이 된다)."""
+    return (f'<style>{_STAGE_CSS}</style>'
+            '<div class="card" id="sec-stage"><div class="card-head"><span class="card-title">폰</span></div>'
+            '<div class="field"><label class="cbline"><input type="checkbox" id="set-stage" data-fresh-ignore autocomplete="off">'
+            f' 이 기기에서 폰 단계 이동</label></div></div><script>{_STAGE_JS}</script>')
 
 
-# 사외 길 칸(이슈 #2294 판 F 작업 8) — 상태마다 한 줄. 이 글이 화면의 정본이고 `tests/test_relay_switch.py` 가 아홉 줄을 골든으로 잰다.
-RELAY_RISK = "켜면 서버가 사외 요청을 평문으로 본다 — 서버를 운영하는 사람이 사외에서 오가는 화면 내용을 볼 수 있다."
+# 이 기기에서 사내 망 링크를 바로 열기(이슈 #20149) — 중계가 쿠키를 떼므로 켬끔은 도메인 origin 의 `localStorage` 에 둔다("1" 이면 켬,
+# 없으면 끔). 설정과 안내 화면(`console._offsite_original`)이 같은 칸을 쓰고, 읽어서 튀는 것은 `console.OFFSITE_JUMP_JS` 다.
+DIRECT_OPEN_KEY = "wd:direct-open"
+_DIRECT_OPEN_JS = """(function(){
+  var b=document.getElementById('direct-open'),K='%s';
+  function read(){try{b.checked=localStorage.getItem(K)==='1'}catch(e){b.checked=false}}
+  b.addEventListener('change',function(){
+    try{if(b.checked)localStorage.setItem(K,'1');else localStorage.removeItem(K)}catch(e){}
+    read();                                                   /* 저장소를 막은 브라우저면 도로 풀린다 */
+  });
+  read();window.addEventListener('pageshow',read);window.addEventListener('storage',read);
+})();""" % DIRECT_OPEN_KEY
+
+
+def direct_open_box(label):
+    """바로 열기 켬끔 한 줄 — 누르는 즉시 적용되고 저장 폼에 실리지 않는다."""
+    return ('<div class="field"><label class="cbline" style="min-height:44px;cursor:pointer">'
+            '<input type="checkbox" id="direct-open" data-fresh-ignore autocomplete="off"'
+            ' style="flex:none;width:20px;height:20px;margin:0;accent-color:var(--accent)">'
+            f'{ui.esc(label)}</label></div><script>{_DIRECT_OPEN_JS}</script>')
+
+
+# 「도메인으로 열기」 칸(이슈 #2294 판 F 작업 8) — 상태마다 한 줄. 이 글이 화면의 정본이고 `tests/test_relay_switch.py` 가 아홉 줄을 골든으로 잰다.
+RELAY_RISK = "팀 서버를 운영하는 사람은 도메인으로 오간 화면 내용을 볼 수 있다."
 RELAY_STATE_WORDS = {
-    "off": "꺼져 있다 — 사외에서는 이 콘솔에 들어올 수 없다.",
+    "off": "꺼져 있다 — 이 관제소를 도메인으로 열 수 없다.",
     "connecting": "서버에 잇는 중이다.",
-    "up": "열려 있다 — 사외 브라우저·폰이 팀 서버를 거쳐 이 콘솔에 들어온다.",
+    "up": "켜져 있다 — 이 관제소를 도메인으로 열 수 있다.",
     "down": "끊겼다 — 곧 다시 잇는다.",
-    "taken": "다른 콘솔이 이 아이디의 사외 길을 쥐고 있다.",
-    "waiting_grant": "포털 허용을 기다린다 — 포털 「내 연결 토큰」에서 이 토큰의 사외 길을 허용해야 열린다.",
+    "taken": "다른 콘솔이 이 아이디의 도메인 주소를 쓰고 있다.",
+    "waiting_grant": "포털 허용을 기다린다 — 포털 「내 연결 토큰」에서 이 토큰에 도메인으로 열기를 허용해야 열린다.",
     "token_refused": "서버가 이 연결 토큰을 받지 않는다 — 포털에서 새 토큰을 받아 토큰 파일을 바꿔라.",
-    "upgrade": "이 콘솔의 판이 서버가 받는 폭 밖이다 — 콘솔을 올리고 다시 띄워라.",
-    "unsupported": "서버가 사외 길을 모른다(옛 판) — 서버를 올려야 한다.",
+    "upgrade": "이 콘솔의 버전이 서버가 받는 폭 밖이다 — 콘솔을 올리고 다시 띄워라.",
+    "unsupported": "서버가 도메인으로 열기를 모른다(옛 버전) — 서버를 올려야 한다.",
 }
 
 
 def relay_state():
-    """사외 길 칸이 그릴 사실 넷 — `(상태 사전, 켜짐, 주인 아이디, 서버 주소)`. 콘솔 설정은 읽기 전용으로 읽고, 상태는 중계 스레드의
+    """「도메인으로 열기」 칸이 그릴 사실 넷 — `(상태 사전, 켜짐, 주인 아이디, 서버 주소)`. 콘솔 설정은 읽기 전용으로 읽고, 상태는 중계 스레드의
     메모리다(스레드가 없으면 꺼짐)."""
     import relay_client
     import teamapi
@@ -176,8 +301,22 @@ def relay_state():
     return st, on, owner, teamapi.url()
 
 
-def relay_card(token, st, *, enabled, owner, team_url, now=None):
-    """「사외 길」 카드 — 상태 글, 서버 주소, 위험 한 줄, 켜기(꺼짐일 때) 또는 끄기 단추. 순수 함수(시계는 `now`)."""
+def move_steps(domain, *, plugin="", own=""):
+    """주소를 도메인 하나로 옮기는 차례(이슈 #20149 설계 3절) — `domain` 은 끝 `/` 없는 도메인 주소,
+    `plugin` 은 조각 자리 `settings.domain` 이 낸 걸음(알림 구독 옮기기), `own` 은 직접 주소다. 직접 주소는 `<code>` 에 둔다 — 도메인으로
+    연 화면에서도 응답 바꾸기가 그 글을 안 바꾼다."""
+    dom_href = domain + "/"
+    return ('<p class="rl-head">이 기기에서 도메인 하나만 쓰기</p><ol class="rl-steps">'
+            f'<li><a href="{ui.esc(dom_href)}" target="_blank" rel="noopener">도메인으로 열어 앱을 깐다</a>'
+            '<p class="meta">최근 목록과 글자 크기는 새로 시작한다.</p></li>'
+            f'{plugin}</ol>'
+            f'<p class="meta">직접 주소 <code>{ui.esc(own)}</code> 는 팀 서버가 꺼졌을 때 쓰는 예비 길이다. 사내 망이나 VPN 에서 열린다. '
+            f'직접 주소로 깐 앱(「{ui.DIRECT_NAME}」)은 그때 쓰게 남겨 둔다.</p>')
+
+
+def relay_card(token, st, *, enabled, owner, team_url, now=None, direct=False, steps=""):
+    """「도메인으로 열기」 카드 — 상태 글, 서버 주소, 위험 한 줄, 옮기는 차례(`steps`, `move_steps`), 켜기(꺼짐일 때) 또는 끄기 단추.
+    `direct` 면 끝에 이 기기의 바로 열기 켬끔을 둔다. 순수 함수(시계는 `now`)."""
     state = st.get("state") or "off"
     word = RELAY_STATE_WORDS.get(state, state)
     lines = [f'<p class="meta" data-relay-state="{ui.esc(state)}">{ui.esc(word)}</p>']
@@ -196,34 +335,87 @@ def relay_card(token, st, *, enabled, owner, team_url, now=None):
     else:
         lines.append('<p class="meta">팀 서버 주소가 없다 — 사이트 설정의 <code>[team] url</code> 을 적어야 쓸 수 있다.</p>')
     if state == "up" and st.get("outside_url"):
-        lines.append(f'<p class="meta">사외 주소: {ui.esc(st["outside_url"])}/</p>')
+        lines.append(f'<p class="meta">도메인 주소: {ui.esc(st["outside_url"])}/</p>')
     if state == "waiting_grant" and team_url:
         portal = team_url.rstrip("/") + "/token"
         lines.append(f'<p class="meta"><a href="{ui.addr(ui.esc(portal))}">포털 「내 연결 토큰」 열기</a></p>')
     if enabled:
         if owner:
             lines.append(f'<p class="meta">주인: {ui.esc(owner)}</p>')
+        lines.append(steps)
+        lines.append(f'<p class="meta">끄면 데스크톱에서 누른 링크는 직접 주소 앱으로 열린다. 직접 주소가 닿는 기기에서 그래도 도메인 앱으로 가면 '
+                     f'그 기기의 링크 처리기가 옛 판이다 — <code>{ui.esc(config.CLI_BIN)}/install-console-app</code> 을 다시 돌린다.</p>')
         lines.append(f'<form method="post" action="{ui.base()}/relay/off">{ui.hidden("token", token)}'
-                     '<div class="btns end"><button type="submit" class="btn sm">사외 길 끄기</button></div></form>')
+                     '<div class="btns end"><button type="submit" class="btn sm">도메인으로 열기 끄기</button></div></form>')
     elif team_url:
         lines.append(f'<p class="meta">{ui.esc(RELAY_RISK)}</p>')
         lines.append(f'<form method="post" action="{ui.base()}/relay/on">{ui.hidden("token", token)}'
-                     '<div class="btns end"><button type="submit" class="btn sm">사외 길 켜기</button></div></form>')
-    return ('<div class="card" id="relay-card"><div class="card-head">'
-            '<span class="card-title">사외 길</span></div>' + "".join(lines) + '</div>')
+                     '<div class="btns end"><button type="submit" class="btn sm">도메인으로 열기 켜기</button></div></form>')
+    return _relay_box("".join(lines), direct)
+
+
+def direct_row():
+    """설정의 바로 열기 켬끔과 한 줄 설명 — 도메인으로 연 설정에만 선다."""
+    return (direct_open_box("이 기기에서는 사내 망 링크를 바로 열기")
+            + '<p class="meta">편집기나 관제소 PC 에 띄운 서버 링크를 안내 화면 없이 원래 주소로 연다. '
+              '사내 망이나 VPN 밖이라 안 열리면 여기서 끈다.</p>')
+
+
+def _relay_box(body, direct):
+    return ('<div class="card" id="relay-card"><div class="card-head"><span class="card-title">도메인으로 열기</span></div>'
+            + body + (direct_row() if direct else "") + '</div>')
 
 
 def _relay_card_live(token):
+    """옮기는 차례는 도메인이 지금 열릴 때만 선다 — 안 열리는 주소로 옮기라고 하지 않는다. 「열린다」는 물러서기 판정
+    (`relayreach.rung_now`, 이슈 #20219 판 3)이 `domain` 일 때다 — 중계가 이어져도 도메인 재기가 실패했으면 서지 않는다."""
+    import relay_client
+    import relayreach
+    direct = config.request_is_relay()                        # 도메인으로 연 화면에만 뜻이 있다
     try:
         st, on, owner, team_url = relay_state()
-        return relay_card(token, st, enabled=on, owner=owner, team_url=team_url)
-    except Exception as e:  # noqa: BLE001 — 사외 길 칸이 설정 화면 전체를 죽이지 않는다
-        return ('<div class="card" id="relay-card"><div class="card-head"><span class="card-title">사외 길</span></div>'
-                f'<p class="meta">상태를 못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
+        domain = relay_client.outside_base(owner=owner) if relayreach.rung_now(on, st.get("state", "")) == "domain" else ""
+        steps = move_steps(domain, own=config.OPS_SVC_BASE.rstrip("/"),
+                           plugin=plugin_registry.render_fragments("settings.domain", domain=domain, direct=not direct)) if domain else ""
+        return relay_card(token, st, enabled=on, owner=owner, team_url=team_url, direct=direct, steps=steps)
+    except Exception as e:  # noqa: BLE001 — 이 칸이 설정 화면 전체를 죽이지 않는다
+        return _relay_box(f'<p class="meta">상태를 못 읽었다: {ui.esc(e.__class__.__name__)}</p>', direct)
 
 
-def render_page(token, desk_on=None):
-    """`desk_on` 은 이 기기의 한 창 여러 칸 켬끔(`desk.settings_row`) — None 이면 그 묶음이 없다(폰·사외 길·힌트 없는 요청)."""
+def _pc_card(token):
+    """「PC」 카드(이슈 #20228 판 2) — 저장 폼 밖이다. 동작마다 제 폼으로 `/settings/pc/*` 를 바로 쏘고 `back` 으로 이 카드에 돌아온다.
+    못 읽으면 이 카드만 한 줄로 바뀐다(`_relay_card_live`·`_merge_section` 과 같은 규칙 — 설정 화면 전체를 죽이지 않는다)."""
+    try:
+        import pc_view                                          # 함수 안 — PC 화면 모듈은 설정 화면을 열 때만 싣는다
+        import pcs
+        return pc_view.settings_card(token, pcs.current_board())
+    except Exception as e:  # noqa: BLE001
+        return ('<div class="card" id="sec-pc"><div class="card-head"><span class="card-title">PC</span></div>'
+                f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
+
+
+def _merge_section(token, vals, saved, raced, gated):
+    """「머지 큐」 절(이슈 #20168) — 저장 폼 밖이다. 카드의 스위치·시각 저장은 배치 처리기로 바로 가고 저장 줄에 안 실린다.
+    못 읽으면 이 절만 한 줄로 바뀐다(`_relay_card_live` 와 같은 규칙 — 설정 화면 전체를 죽이지 않는다)."""
+    try:
+        import merge_settings                                   # 함수 안 — 배치 모듈을 설정 화면을 열 때만 싣는다
+        return merge_settings.section_html(token, auto_on=bool(vals["merge.auto"]),
+                                           auto_href=f'#set-{defaults.form_name("merge.auto")}',
+                                           saved=saved, raced=raced, gated=gated)
+    except Exception as e:  # noqa: BLE001
+        return (f'<section class="mset" id="sec-merge"><h2>머지 큐</h2>'
+                f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></section>')
+
+
+def bad_from_query(q):
+    """`/settings` 쿼리(`parse_qs` 꼴) → `{칸 이름: 적은 글}` — 저장이 거절해 돌려보낸 칸(`handle_save`). 폭이 있는 int 칸만 받는다."""
+    names = {defaults.form_name(s.key) for s in defaults.SPECS if defaults.spec_bounds(s)}
+    return {n: (q.get(BAD_VAL + n) or [""])[0] for n in (q.get(BAD) or []) if n in names}
+
+
+def render_page(token, *, saved=None, raced=None, gated=None, bad=None):
+    """`saved`·`raced`·`gated` 는 머지 큐 카드의 배너다(배치 처리기가 `/settings?saved=<잡>#merge-<키>` 로 돌려보낸다).
+    `bad` 는 저장이 거절한 칸 `{칸 이름: 적은 글}`(`bad_from_query`) — 까닭은 여기서 `defaults.reject` 로 다시 잰다."""
     try:
         conn = tracker.connect()
         try:
@@ -234,32 +426,49 @@ def render_page(token, desk_on=None):
         return ui.page("설정", ui.alert("조회 실패", str(e), ""),
                        active="/settings")
     cards, jump = "", [("sec-menu", "내 메뉴")]
+    view_card = _view_card(vals)
+    if view_card:
+        jump.append((f"sec-g-{LIVE_GROUP}", dict(defaults.GROUPS)[LIVE_GROUP]))
     for gid, title in defaults.GROUPS:
-        fields = "".join(_field(defaults.spec(k), vals[k])
-                         for k in defaults.keys(gid))
+        if gid == LIVE_GROUP:
+            continue               # 폼 밖 카드(`_view_card`)
+        fields = ""
+        for k in defaults.keys(gid):
+            typed = (bad or {}).get(defaults.form_name(k))
+            why = defaults.reject(k, typed) if typed is not None else ""
+            fields += _field(defaults.spec(k), vals[k], (typed, why) if why else None)
         if not fields:
             continue               # 칸이 없는 그룹은 카드째 없다
         jump.append((f"sec-g-{gid}", title.removesuffix(" 기본값")))
         cards += (f'<div class="card set-sec" id="sec-g-{gid}"><div class="card-head">'
                   f'<span class="card-title">{ui.esc(title)}</span></div>'
                   f'{fields}</div>')
-    jump += [("relay-card", "사외 길")] + ([("sec-desk", "데스크톱")] if desk_on is not None else [])
+    jump += [("sec-merge", "머지 큐"), ("relay-card", "도메인으로 열기")]
+    jump += [("sec-pc", "PC")]
+    jump += [("sec-stage", "폰")]           # 이슈 #20200 판 2 — 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
     jump += [("sec-notify", "알림 게이트"), ("sec-keys", "단축키")]
     body = (
-        f'<style>{ui.SETTINGS_CSS}</style><div class="set">{_jump(jump)}'
+        f'<style>{ui.SETTINGS_CSS}{ui.PCS_CSS}{ui.PCSET_CSS}</style><div class="set">{_jump(jump)}'
         # 내 메뉴(이슈 #1647 판단 9 ①) — 고른 것이 없어도 늘 선다. 꼴은 끝의 「단축키」 카드에 머리 아이콘 하나를 더한 것이다(설계 6.8).
         # 폼 밖이다 — 「폼은 하나다」 규칙과 안 부딪힌다.
         + _my_menu_card()
-        + f'<form class="set-form" method="post" action="{ui.base()}/settings/save">'
+        # 보기(이슈 #20317 판단 14) — 폼 밖, 「화면·동작」 위. 고르면 바로 걸린다
+        + view_card
+        # novalidate — 폭 밖 수도 서버까지 가서 그 칸 옆에 까닭이 선다(브라우저 말풍선이 아니라, 이슈 #20252)
+        + f'<form class="set-form" method="post" action="{ui.base()}/settings/save" novalidate>'
         f'{ui.hidden("token", token)}{ui.hidden(*FORM_MARKER)}'
         + cards
         + _save_bar() + '</form>'
-        # 사외 길(이슈 #2294 판 F) — 저장 폼 밖이다(폼 안에 폼을 못 둔다). 켜기·끄기는 제 폼으로 `/relay/on`·`/relay/off`.
+        # 머지 큐(이슈 #20168 판단 1·14) — 폼 밖, 도메인으로 열기 앞. 쓰기는 배치 처리기가 하고 `back` 으로 이 카드로 돌아온다.
+        + _merge_section(token, vals, saved, raced, gated)
+        # 도메인으로 열기(이슈 #2294 판 F) — 저장 폼 밖이다(폼 안에 폼을 못 둔다). 켜기·끄기는 제 폼으로 `/relay/on`·`/relay/off`.
         + _relay_card_live(token)
-        + (desk_card(desk_on) if desk_on is not None else "")
+        # PC(이슈 #20228 판 2) — 저장 폼 밖, 알림 게이트 앞. 폼은 동작마다 따로고(즉시 저장) 성공하면 이 카드로 돌아온다.
+        + _pc_card(token)
+        + stage_card()
         + '<div class="card" id="sec-notify"><div class="card-head">'
         '<span class="card-title">알림 게이트</span></div>'
-        '<p class="meta">조용시간·최소 중요도·음소거는 알림 화면의 폼이 '
+        '<p class="meta">조용시간·최소 중요도·종류별 받는 방식은 알림 화면의 폼이 '
         '정본이다.</p>'
         # 이동은 단추가 아니라 글 링크다(단추 꼴 규칙 3, #1180) — 옛 `.btns` 줄의 `a.btn ghost`
         # 는 #760 G6-10 의 인라인 `a.btn` 겹침을 피하려던 자리였다. 글 링크엔 그 겹침이 없다.
@@ -270,7 +479,9 @@ def render_page(token, desk_on=None):
         '<span class="card-title">단축키</span></div>'
         '<p class="meta">화면 이동 글자와 사용 여부는 단축키 화면이 정본이다.</p>'
         f'<p class="meta"><a href="{ui.base()}/keys">단축키 설정으로</a></p></div>'
-        f'</div><script>{ui.SETTINGS_JS}</script>')
+        # 카드의 스위치 유예·폰 시트는 배치 화면과 같은 스크립트다 — 엔진, 배치, 카드 차례(`web/mergeset.js` 머리말)
+        f'</div><script>{ui.SETTINGS_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
+        f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>')
     return ui.page("설정", body, active="/settings",
                    subtitle="판정은 각 화면, 저장은 여기서도")
 
@@ -285,13 +496,20 @@ def handle_save(form):
 
     둘 다 select 밖·int 밖·text 부적합은 **버리고 옛 값을 유지**한다 — 저장
     실패로 화면을 막지 않는다(발사 폼의 값 폴백과 같은 계약). 비밀값(secret)은
-    빈 제출이면 그대로 둔다."""
+    빈 제출이면 그대로 둔다. 폭이 있는 int 칸을 거절하면 나머지는 저장하고 `/settings` 로 그 칸과 적은 글을 실어
+    돌려보낸다(이슈 #20252 — 화면이 칸 옆에 까닭을 보인다).
+
+    바로 남기기 표식(`LIVE_MARKER`, 부분 POST 만)이 있으면 답은 결과다 — 다 받아 쓰면 빈 204, 하나라도 못 받으면 아무것도 안 쓰고
+    400, DB 오류는 503(`web/view.js` 가 204 만 성공으로 읽는다)."""
     def _f(key):
         return (form.get(key) or [""])[0].strip()
 
     full = _f(FORM_MARKER[0]) == FORM_MARKER[1]
+    live = not full and _f(LIVE_MARKER[0]) == LIVE_MARKER[1]
+    sent = 0                                       # 바로 남기기(`live`)로 실려 온 칸 수 — 다 받았나 견준다
     only = set(_f(CHANGED).split(",")) if full and _f(CHANGED) else None
     viewer = auth.acting_user()
+    refused = []                                   # 거절한 숫자 칸 [(칸 이름, 적은 글)] — 돌려보낼 주소에 싣는다
     try:
         conn = tracker.connect()
         try:
@@ -300,6 +518,9 @@ def handle_save(form):
                 name = defaults.form_name(s.key)
                 if (not full and not form.get(name)) or (only is not None and name not in only):
                     continue
+                if full and s.group == LIVE_GROUP:
+                    continue                       # 보기 칸은 키 하나씩 부분 POST 로만(모듈 머리말)
+                sent += 1
                 raw = _f(name)
                 if s.kind == "bool":
                     if full or raw in ("0", "1"):
@@ -308,7 +529,13 @@ def handle_save(form):
                     if raw and defaults.accepts(s.key, raw):
                         plan.append((s, raw))
                 elif defaults.accepts(s.key, raw):
-                    plan.append((s, raw))
+                    plan.append((s, str(int(raw))) if s.kind == "int" else (s, raw))   # 「007」은 「7」로 쓴다
+                elif defaults.spec_bounds(s) and (form.get(name) is not None or only is not None):
+                    # 실려 온 칸이거나 스크립트가 바뀐 칸으로 적은 칸만 — 스크립트 없는 전체 폼에서 비운 칸(빈 값은 폼에서
+                    # 사라진다)은 종전대로 옛 값을 둔다
+                    refused.append((name, raw))
+            if live and (not sent or len(plan) != sent):
+                return 400, "받지 못한 값", ""     # 하나라도 못 받았으면 아무것도 안 쓴다 — 기기에 실패로 남는다
             for s, v in plan:
                 if s.scope == "person":
                     people.pref_set(conn, s.key, viewer, v)
@@ -317,6 +544,16 @@ def handle_save(form):
         finally:
             conn.close()
     except sqlite3.Error as e:
+        if live:
+            return 503, "저장 실패", ""
         return 200, ui.page("설정", ui.alert("저장 실패", str(e), ""),
                             active="/settings"), ""
+    import desk                                    # 함수 안 — desk 가 싣는 statusbar 가 이 모듈을 싣는다
+    desk.warm_popout()                             # 따로 창 설정 두 키(이슈 #20297) → ui 캐시. 다음 화면부터 단추·크기가 따른다
+    subbrake.export()                              # subagent 맥락 다섯 칸(이슈 #20341) → 훅이 읽는 파일. 다음 subagent 부터 따른다
+    if live:
+        return 204, "", ""
+    if refused:
+        q = [(BAD, n) for n, _raw in refused] + [(BAD_VAL + n, raw) for n, raw in refused if raw]
+        return 200, "", f"/settings?{urllib.parse.urlencode(q)}#set-{refused[0][0]}"
     return 200, "", "/settings"

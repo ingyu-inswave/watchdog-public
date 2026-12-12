@@ -110,7 +110,7 @@ def test_site_example_parses_and_has_no_personal_value():
     with open(path, "rb") as f:
         data = tomllib.load(f)
     # 공통 계약 표의 절이 모두 있다(값이 주석뿐인 절도 머리는 둔다).
-    for sect in ("me", "console", "tls", "claude", "plugins", "notify", "merge", "code",
+    for sect in ("me", "instance", "console", "tls", "claude", "plugins", "notify", "merge", "code",
                  "backup", "work_hours", "paths", "publish"):
         assert sect in data, sect
     assert sitecfg.load(path) == data
@@ -119,6 +119,35 @@ def test_site_example_parses_and_has_no_personal_value():
     assert not any(hits.values()), hits
     for v in _local_identity():
         assert v not in text, "예시 파일에 이 머신의 신원 값이 있다"
+
+
+def test_neutral_dir_defaults_under_watchdog_and_takes_the_site_value(tmp_path):
+    """중립 작업 폴더(이슈 #20179) — site `[repos] neutral_dir`, 없으면 `~/.watchdog/no-repo`. `~` 를 푼다."""
+    code = "import json, config\nprint(json.dumps(config.NEUTRAL_DIR))\n"
+    p = _run(code, HOME=str(tmp_path), WATCHDOG_SITE=str(tmp_path / "absent.toml"))
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == str(tmp_path / ".watchdog" / "no-repo")
+    site = _write(tmp_path / "site.toml", '[repos]\nneutral_dir = "~/elsewhere/plain"\n')
+    p = _run(code, HOME=str(tmp_path), WATCHDOG_SITE=site)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == str(tmp_path / "elsewhere" / "plain")
+    example = open(os.path.join(WD, "site.example.toml"), encoding="utf-8").read()
+    assert '# neutral_dir = "~/.watchdog/no-repo"' in example
+
+
+def test_neutral_dir_falls_back_when_blank_or_relative(tmp_path):
+    """빈 값·공백뿐·상대경로면 기본값으로 두고 stderr 에 한 줄 — 상대경로는 세션 cwd 따라 다른 곳이 된다(이슈 #20179)."""
+    code = "import json, config\nprint(json.dumps(config.NEUTRAL_DIR))\n"
+    want = str(tmp_path / ".watchdog" / "no-repo")
+    for raw in ("   ", "relative/dir", "./here"):
+        site = _write(tmp_path / "site.toml", f'[repos]\nneutral_dir = "{raw}"\n')
+        p = _run(code, HOME=str(tmp_path), WATCHDOG_SITE=site)
+        assert p.returncode == 0, p.stderr
+        assert json.loads(p.stdout) == want, raw
+        assert "neutral_dir" in p.stderr and p.stderr.strip().count("\n") == 0, (raw, p.stderr)
+    site = _write(tmp_path / "site.toml", '[repos]\nneutral_dir = ""\n')
+    p = _run(code, HOME=str(tmp_path), WATCHDOG_SITE=site)
+    assert json.loads(p.stdout) == want and p.stderr.strip() == "", p.stderr
 
 
 # ── config 상수: env → site.toml → 중립 기본값(Task 3) ─────────────────────

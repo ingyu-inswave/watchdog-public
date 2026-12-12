@@ -79,18 +79,29 @@ def _talk(iid, monkeypatch):
     return h
 
 
-def test_talk_band_under_head_opens_decision_card(conn, monkeypatch):
-    """머리 줄 바로 아래 띠 — 머리 줄에 끼우면 폰에서 제목이 한 글자로 줄어 띠로 뺐다. 누르면 바닥 칸 결정 카드를 편다
-    (`#dec`, 이슈 #2403 판단 28)."""
+def test_talk_band_sits_in_the_dock_between_card_and_composer(conn, monkeypatch):
+    """결정 띠는 바닥 칸 안 — 결정 카드 칸 바로 뒤·작성 줄 앞(이슈 #20252). 머리 줄 아래에 두던 것은 엄지·마우스가 안 닿았다. 누르면
+    바닥 칸 결정 카드를 펴고(`#dec`, 이슈 #2403 판단 28), 펴진 동안은 카드 아래에서 접는 띠다(글은 web/deccard.js `band`)."""
     iid, _ids = _seeded_issue(conn)
     conn.commit()
     h = _talk(iid, monkeypatch)
     head_end = h.index("</header>")
     band = h.index('<a class="tk-dec" href="#dec"')
-    assert head_end < band < h.index('class="sc-body"')
-    assert "남은 결정 4건" in h and "결정 카드 펴기" in h and "priority_high" in h[band:band + 300]
-    assert "건 답함" not in h[band:h.index('class="sc-body"')]            # 이번 묶음에 답한 것이 없으면 「m건 중 k건」을 안 단다
+    assert h.index('class="sc-dockwrap"') < h.index('class="sc-decslot"') < band < h.index('<form', band)
+    assert h.index('class="sc-body"') < band
+    assert "남은 결정 4건" in h and '<span class="tk-decl">결정 카드 펴기</span>' in h and "priority_high" in h[band:band + 300]
+    assert "건 답함" not in h[band:band + 400]                           # 이번 묶음에 답한 것이 없으면 「m건 중 k건」을 안 단다
     assert "tk-dec" not in h[h.index('<header class="hd">'):head_end]
+
+
+def test_talk_band_folds_while_open_and_css_keeps_it_visible():
+    """펴진 동안 띠를 누르면 접는다 — 띠가 숨지 않아야 접는 자리가 바닥에 남는다(이슈 #20252)."""
+    import pathlib
+    import ui
+    js = (pathlib.Path(__file__).resolve().parent.parent / "web" / "deccard.js").read_text(encoding="utf-8")
+    assert "if (open && card && !b.getAttribute('data-dec')) { fold(true); return; }" in js
+    assert "'결정 카드 접기'" in js
+    assert "dc-on>.tk-dec" not in ui.TALK_CSS and ".tk-dec[aria-expanded=true]" in ui.TALK_CSS
 
 
 def test_talk_without_open_decisions_has_no_band(conn, monkeypatch):
@@ -101,4 +112,4 @@ def test_talk_without_open_decisions_has_no_band(conn, monkeypatch):
 
 def test_talk_css_styles_the_decision_band():
     import ui
-    assert "#sessionchat.talk>.tk-dec{" in ui.TALK_CSS
+    assert "#sessionchat.talk .tk-dec{" in ui.TALK_CSS

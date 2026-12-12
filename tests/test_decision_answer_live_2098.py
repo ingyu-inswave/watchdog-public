@@ -14,6 +14,7 @@ import pytest
 
 import batch
 import coord
+import decisions
 import issues
 import notify
 import peersock
@@ -251,3 +252,29 @@ def test_tagged_session_path_last_answer_is_not_pushed(conn, launches, posts):
     _answer(conn, dids[0], by="session-decided")
     assert _resume(conn, iid, by="session-decided")[0] == "skipped"
     assert posts == [] and launches == []
+
+
+# ── 짧은 물음(이슈 #20153) ────────────────────────────────────────────────
+
+@pytest.mark.parametrize("who", ["alive", "next-generation", "ended"])
+def test_short_question_answer_reaches_whoever_holds_the_issue(conn, launches, posts, who):
+    """`issue-ask --short` 로 올린 물음의 글 답 — 산 세션에는 소켓으로, 세대가 바뀌었으면(옛 세션은 레지스트리에 없다) 새 세대에,
+    끝났고 표식이 있으면 새 회차로 간다."""
+    iid = tracker.create(conn, "현장 증상", size="M", tags=TAG if who == "ended" else "")
+    old = "deadbeef-1111-4222-8333-444444444444"
+    tracker.add_session(conn, iid, "i1x1", claude_sid=SID if who == "alive" else old, bg_id=(SID if who == "alive" else old)[:8])
+    if who == "next-generation":
+        tracker.attach_session(conn, iid, SID[:8], {"name": "2세대", "sid": SID}, origin="inherit")
+    if who != "ended":
+        _live()
+    text, hints = decisions.compose_short(ask="어느 사이트인가요?")
+    assert hints == []
+    issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, text), text)
+    row = tracker.decisions(conn, iid, state="open")[0]
+    tracker.answer_decision(conn, row["id"], answer="가 은행 지점", answer_opt=None, by="user")
+    st, _line = _resume(conn, iid)
+    if who == "ended":
+        assert (st, launches, posts) == ("launched", [iid], [])
+    else:
+        assert st == "delivered" and launches == [] and [s for s, _t in posts] == [SOCK]
+        assert "어느 사이트인가요? → 가 은행 지점" in posts[0][1]

@@ -138,8 +138,13 @@ def test_missing_clip_is_the_core_not_found_page():
     path = f"/meetings/{MID}/clip/0.wav"
     with LiveConsole() as lc:
         st, body = lc.get(path)
-    assert st == 404 and body == ui.not_found_page(path)
-    assert body == console._not_found(path)
+    # 요청 안에서 그린 화면은 그 경로의 단계 뒤로 단추를 단다(이슈 #20200 판 1) — 견줄 쪽도 같은 경로를 심고 그린다
+    ui.set_request_path(path)
+    try:
+        assert st == 404 and body == ui.not_found_page(path)
+        assert body == console._not_found(path)
+    finally:
+        ui.set_request_path(None)
 
 
 def test_clip_bytes_go_out_as_audio(monkeypatch):
@@ -346,7 +351,7 @@ def off_state(tmp_path_factory):
     env = {k: v for k, v in os.environ.items()
            if k not in ("WATCHDOG_PLUGINS", "WATCHDOG_PLUGIN_PATH")}
     env.update({"HOME": str(home), "WATCHDOG_TRACKER_DB": str(tmp / "t.db"),
-                "WATCHDOG_PLUGINS": "ntfy", "WATCHDOG_PLUGIN_PATH": ""})
+                "WATCHDOG_PLUGINS": "webpush", "WATCHDOG_PLUGIN_PATH": ""})
     p = subprocess.run([sys.executable, "-c", _OFF_PROBE], cwd=_WD, env=env,
                        capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr[-2000:]
@@ -356,10 +361,10 @@ def off_state(tmp_path_factory):
 def test_meetings_routes_absent_when_plugin_off(off_state):
     st = off_state
     # 관제소 레인의 팀 플러그인 셋만 잰다 — 트리에 프로젝트 플러그인이 있으면 켤 목록 밖이라 꺼짐이다(4단계 판 A).
-    assert [r for r in st["plugins"] if r[0] in ("google", "meetings", "ntfy")] == \
-        [["google", "off"], ["meetings", "off"], ["ntfy", "loaded"]]
+    assert [r for r in st["plugins"] if r[0] in ("google", "meetings", "webpush")] == \
+        [["google", "off"], ["meetings", "off"], ["webpush", "loaded"]]
     assert all(state == "off" for name, state in st["plugins"]
-               if name not in ("google", "meetings", "ntfy"))
+               if name not in ("google", "meetings", "webpush"))
     assert (st["get_list"], st["get_memo"], st["post_up"], st["post_act"]) == (404, 404, 404, 404)
     assert (st["menu"], st["key"]) == (False, False)
     # 하단 탭 「기록」은 서브탭 첫 칸 — 회의록 항목이 없으니 그룹 키 `/docs` 다(결정 947.29).

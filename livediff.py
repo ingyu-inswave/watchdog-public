@@ -687,8 +687,9 @@ def index_fingerprint(wt_list, sess):
     수명(2초)보다 기니 **실사용에선 늘 식은 캐시**다 — 간헐이 아니라 상시였다.
     실측(8197 배포본): 연속 호출 `139d56…` 일치 · 3.5초 쉰 뒤 `1edda6…` vs `139d56…`.
 
-    순서를 빼도 잃는 게 없다: 화면의 정렬 키(세션 유무·변경 수·슬러그)가 전부 이미
-    해시 재료 안에 있어, 순서가 바뀌면 재료도 바뀐다.
+    순서를 빼도 잃는 게 없다: 화면의 구획과 정렬 키(세션 상태·조회 실패·미커밋·변경 수·슬러그)가
+    전부 이미 해시 재료 안에 있어, 순서가 바뀌면 재료도 바뀐다. 상태는 화면과 같은 읽기(`session_state`)다 —
+    `state` 칸만 넣으면 `status` 로 갈린 구획이 안 온다.
 
     세션 목록도 정렬한다 — `claude agents --json` 이 같은 세션을 다른 차례로 주면
     내용이 같은데 지문만 흔들린다(같은 계열의 사각)."""
@@ -703,18 +704,24 @@ def index_fingerprint(wt_list, sess):
         h.update(b"\nsess:unknown")
     else:
         for path in sorted(sess):
-            for a in sorted(sess[path], key=lambda a: (str(a.get("id")),
-                                                       str(a.get("state")))):
-                h.update(f"\ns|{path}|{a.get('id')}|{a.get('state')}".encode())
+            for sid, state in sorted((str(a.get("id")), session_state(a)) for a in sess[path]):
+                h.update(f"\ns|{path}|{sid}|{state}".encode())
     return {"fp": h.hexdigest()[:16], "n": len(wt_list), "at": int(time.time())}
 
 
 # ── 라이브 세션 ───────────────────────────────────────────────────────────
 
-def sessions_by_worktree(agents, wt_map):
+def sessions_by_worktree(agents, wt_map, closed=()):
     """{워크트리 절대경로: [세션 행]}. `claude agents --json` 의 `cwd` 를 허용목록
     경로에 맞춘다 — cwd 는 워크트리 루트일 수도, 그 **하위 디렉터리**일 수도 있다.
     어디에도 안 맞는 cwd 는 버린다.
+
+    **`pid` 없는 행도 버린다** — 프로세스가 끝난 세션인데 CLI 가 마지막 `state`(`blocked` 등)를 단 채 `--all` 없이도 준다
+    (2.1.340 실측, 이슈 #2309). 세면 닫힌 이슈의 세션이 「사람을 기다린다」로 선다.
+
+    **`closed` 의 id 도 버린다**(이슈 #20158) — 닫힌 이슈에만 걸린 세션(`tracker.closed_bg_ids`, 부르는 쪽이 잰다 — 이
+    모듈은 DB 를 모른다). 사람이 fleet 화면에서 막힌 지난 회차를 열면 pid 가 다시 서서 위 거르기를 지난다. 그 세션은
+    처음 띄운 cwd(대개 메인 체크아웃)에 붙어 「사람을 기다림」·「일함」으로 서지만, 이슈는 이미 닫혔다.
 
     **가장 긴 일치를 고른다**: `.worktrees/` 가 저장소 루트 아래라 루트도 접두로
     걸린다 — 짧은 쪽을 고르면 모든 워크트리 세션이 메인 체크아웃에 붙는다."""
@@ -723,9 +730,10 @@ def sessions_by_worktree(agents, wt_map):
         return out
     roots = sorted({os.path.realpath(w.path): w.path for w in wt_map.values()}.items(),
                    key=lambda kv: -len(kv[0]))
+    closed = set(closed or ())
     for a in (agents.values() if isinstance(agents, dict) else agents):
         cwd = str((a or {}).get("cwd") or "")
-        if not cwd:
+        if not cwd or not a.get("pid") or str(a.get("id") or "") in closed:
             continue
         try:
             real = os.path.realpath(cwd)
@@ -752,12 +760,26 @@ def _session_href(sid):
 
 
 # 세션 상태 → (알약 종류, 아이콘). `claude agents --json` 의 state 값(working·blocked·done,
-# `issues.SESSION_STATE_PILL` 과 같은 색). **blocked 는 사람 차례**라 done 과 같은 회색·
+# `issues.SESSION_STATE_PILL` 과 같은 색)과, state 가 빈 행이 기대는 status 값(busy·shell·waiting·idle,
+# `sessionchat.STATUS_WORD` 와 같은 뜻 — shell 은 턴 뒤 백그라운드 작업이 도는 것이다). 색이 목록의 구획도
+# 정한다(`_moving`). **blocked 는 사람 차례**라 done 과 같은 회색·
 # 모래시계로 두면 폰에서 이름이 잘릴 때 둘이 똑같아 보인다(#760 G5-11). 모르는 값은 종전 기본값.
 # 아이콘 이름은 폰트 부분집합에 있어야 한다 — `icon_scan` 은 이 표의 칸을 못 본다(셋 다 다른
 # 화면이 `icon("…")` 리터럴로 써서 재생성에 남는다, docs/icons.md).
 _SESSION_BADGE = {"working": ("ok", "play_circle"), "busy": ("ok", "play_circle"),
-                  "blocked": ("warn", "hourglass_top"), "done": ("idle", "check_circle")}
+                  "shell": ("ok", "play_circle"), "blocked": ("warn", "hourglass_top"),
+                  "waiting": ("warn", "hourglass_top"), "done": ("idle", "check_circle")}
+
+
+def session_state(a):
+    """세션 행의 상태 한 낱말 — `state` 가 먼저, 없으면 `status`. 배지·구획·목록 지문이 이 하나를 읽는다."""
+    return str(a.get("state") or a.get("status") or "").strip()
+
+
+def _moving(rows):
+    """워크트리의 세션들 → 0 사람을 기다린다, 1 일한다, None 쉰다. 여럿이면 앞선 쪽이다."""
+    kinds = {_SESSION_BADGE.get(session_state(a), ("idle", ""))[0] for a in rows or ()}
+    return 0 if "warn" in kinds else 1 if "ok" in kinds else None
 
 
 def session_badges(rows):
@@ -767,7 +789,7 @@ def session_badges(rows):
     밀려 상태부터 잘렸다. 이름은 길이 상한이 없어 잘려도 되는 쪽이다(전문은 `title`)."""
     out = []
     for a in rows or ():
-        state = str(a.get("state") or a.get("status") or "").strip()
+        state = session_state(a)
         name = str(a.get("name") or "").strip() or str(a.get("id") or "")[:8]
         txt = f"{state} · {name}" if state else name
         kind, icon = _SESSION_BADGE.get(state, ("idle", "hourglass_top"))
@@ -843,7 +865,8 @@ def check_path(ch, sub):
 # **타이머로 통째로 갈아 끼우지 않는다**: 지문(`data-v`)이 바뀐 뒤에만 본문을
 # 받아 `#livebody` 하나를 바꾼다(`ai_sessions._TAIL_JS` 가 전체 reload 를 버린
 # 이유와 같다 — "스크롤·읽던 자리를 날려서"). 앵커 요소가 없으면 no-op 이고,
-# innerHTML 앞에는 자기 `esc()` 를 둔다.
+# innerHTML 앞에는 자기 `esc()` 를 둔다. 갈아 끼운 자리는 편 접이와 키보드 자리를 옛 조각에서 잇는다
+# (`_keepTab`·`_focusKeep`, web/scroll_keep.js) — 펼침이 먼저다. 접힌 것 안에는 포커스가 안 선다.
 #
 # **`document.hidden` 과 `offsetParent===null` 둘 다 본다**(리뷰 Important 6):
 # 옛 `/dev` 셸(#748 에서 걷음)이 폰 폭에서 패널을 `display:none` 으로 감췄는데 그건
@@ -877,7 +900,10 @@ LIVE_JS = """
     var t=document.createElement('template');t.innerHTML=h;
     var n=t.content.firstElementChild;
     if(!n||n.id!=='livebody')throw new Error('조각 형식이 아니다');
+    var old=box,fk=window._focusKeep&&window._focusKeep.key(old);
     box.replaceWith(n);box=n;
+    if(window._keepTab)window._keepTab(n,old);
+    if(fk)window._focusKeep.restore(n,fk);
   }
   function tick(){
     if(busy)return;
@@ -1213,17 +1239,16 @@ CSS = """
 <style>
 .lvpair{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
 .lvpane{min-width:0}
-.lvpane h4{margin:0 0 6px;font-size:12px;color:var(--muted);font-weight:600}
+.lvpane h4{margin:0 0 6px;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-weight:600}
 .lvshot{background:#fff;background-image:linear-gradient(45deg,#e6e6e6 25%,transparent 25%),
   linear-gradient(-45deg,#e6e6e6 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e6e6e6 75%),
   linear-gradient(-45deg,transparent 75%,#e6e6e6 75%);
   background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0;
   border:1px solid var(--border);border-radius:6px;padding:4px;overflow:auto}
 .lvshot img{display:block;max-width:100%;height:auto;margin:0 auto}
-.lvnum{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap}
-.lvnum .a{color:#137333}
-.lvnum .d{color:#c5221f}
-@media (prefers-color-scheme:dark){.lvnum .a{color:#7ee787}.lvnum .d{color:#ff7b72}}
+.lvnum{font:calc(12px * var(--uz, 1))/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap}
+.lvnum .a{color:var(--add-fg)}
+.lvnum .d{color:var(--del-fg)}
 .lvkind{color:var(--muted)}
 /* 스트림(2차 판) — 한 절이 파일 하나다. 머리는 눌러서 펴고/집중하는 표적이라
    `.row` 를 다시 쓰되(같은 손가락 표적·같은 밀도) 절 안이라 윗선만 지운다. */
@@ -1231,10 +1256,10 @@ CSS = """
   flex-wrap:wrap;padding:6px 0;background:var(--bg)}
 /* 글자는 낱개 속성으로 — shorthand `font:` 에 inherit 를 섞으면 선언이 통째로 무효라
    전역 button 16px 가 먹는다(#760 G5-9, 1회차 E3-10 과 같은 함정). */
-.lvchip{font-size:12px;font-family:inherit;border:1px solid var(--border);background:var(--surface-2);
+.lvchip{font-size:calc(12px * var(--uz, 1));font-family:inherit;border:1px solid var(--border);background:var(--surface-2);
   color:var(--text);border-radius:999px;padding:4px 11px;cursor:pointer}
 .lvchip.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
-.lvbadge{border:0;border-radius:999px;padding:4px 11px;font-size:12px;font-family:inherit;cursor:pointer;
+.lvbadge{border:0;border-radius:999px;padding:4px 11px;font-size:calc(12px * var(--uz, 1));font-family:inherit;cursor:pointer;
   background:var(--accent);color:var(--accent-ink);animation:lvpop .25s}
 /* 터치 표적(#760 G5-4·G5-10) — 붙박이 띠의 ◀ ▶ 단위 칩이 스트림을 오가는 유일한 손잡이인데
    34px 였고, 목록의 세션 배지 링크는 15px 높이로 5px 틈을 두고 쌓였다. 버튼이라 min-height 만
@@ -1247,13 +1272,13 @@ CSS = """
   .sessb>.pill{padding:6px 10px}
 }
 @keyframes lvpop{from{transform:scale(.85);opacity:.4}}
-.lvfollow{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.lvfollow{font-size:calc(11.5px * var(--uz, 1));color:var(--muted);white-space:nowrap}
 .lvfollow.on{color:var(--ok)}
-.lvpos{font-size:11.5px;color:var(--muted);white-space:nowrap}
-.lvnew{font-size:11.5px;color:var(--accent);white-space:nowrap;
+.lvpos{font-size:calc(11.5px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+.lvnew{font-size:calc(11.5px * var(--uz, 1));color:var(--accent);white-space:nowrap;
   max-width:46vw;overflow:hidden;text-overflow:ellipsis}
-.lvhint{font-size:11px;color:var(--muted);margin:0 0 8px}
-.lvhint kbd{font:11px ui-monospace,SFMono-Regular,Menlo,monospace;
+.lvhint{font-size:calc(11px * var(--uz, 1));color:var(--muted);margin:0 0 8px}
+.lvhint kbd{font:calc(11px * var(--uz, 1)) ui-monospace,SFMono-Regular,Menlo,monospace;
   border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;
   padding:1px 5px;background:var(--surface-2)}
 .lvstream{margin:0}
@@ -1266,11 +1291,11 @@ CSS = """
 .lvbody{padding:0}
 .lvbody .diff{padding:2px 0}
 .lvbody .lvpair{padding:8px}
-.lvmore{padding:7px 12px;font-size:12px;color:var(--accent);cursor:pointer;
+.lvmore{padding:7px 12px;font-size:calc(12px * var(--uz, 1));color:var(--accent);cursor:pointer;
   border-top:1px dashed var(--border);background:var(--surface)}
-.lvcut{margin:14px 0 8px;font-size:12px;color:var(--muted);text-align:center;
+.lvcut{margin:14px 0 8px;font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:center;
   border-top:1px dashed var(--border);padding-top:8px}
-.lvjust{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:999px;
+.lvjust{display:inline-block;font-size:calc(10.5px * var(--uz, 1));padding:1px 6px;border-radius:999px;
   background:var(--accent);color:var(--accent-ink);margin-left:6px}
 /* 변경 강조 — 툭 갈리면 눈이 못 따라간다. 무엇이 바뀌었는지 자리로 말한다. */
 @keyframes lvflash{
@@ -1408,8 +1433,8 @@ def probe_all_cached(wts):
     `codeview._branch_map` 의 30초 캐시와 같은 판단이되 수명이 훨씬 짧다: 여기
     값은 화면 본문 그 자체라 낡으면 곧 거짓말이 된다(2초는 폴링 10초의 1/5).
 
-    **언제나 사본을 준다.** 캐시의 목록을 그대로 넘기면 소비자가 그것을 제자리 정렬해
-    (`render_index.probes.sort`) 캐시 안 순서를 바꿔 놓는다 — 그게 목록 지문 어긋남을
+    **언제나 사본을 준다.** 캐시의 목록을 그대로 넘기면 소비자가 그것을 제자리 정렬하는 날
+    캐시 안 순서가 바뀐다 — 그게 목록 지문 어긋남을
     "가끔 그러다 저절로 낫는" 것처럼 보이게 만든 장본인이다(한 번 정렬되고 나면 그 뒤
     호출은 값이 맞는다). 지문을 순서 무관으로 만든 것과 **둘 다** 해야 이 계열이 닫힌다:
     하나만 하면 증상만 가려진다. 얕은 사본이면 충분하다 — 흔들리는 건 목록의 순서지
@@ -1447,23 +1472,40 @@ def _wt_row(p, sess_rows):
             f'<div class="row-detail">{" · ".join(bits)}</div></div></div>')
 
 
-def render_index(q, agents, agents_error):
+def _rest_fold(probes, sess):
+    """쉬는 워크트리 한 줄 — 펼치면 조회 실패, 미커밋 있는 것, 나머지 차례다. 실패한 행은 미커밋 수를 안 적으니
+    (지문에도 없다) 미커밋 셈에서 뺀다."""
+    if not probes:
+        return ""
+    failed = sum(1 for p in probes if p.err)
+    dirty = sum(1 for p in probes if p.n_wt and not p.err)
+    line = " · ".join([f"쉬는 워크트리 {len(probes):,}"]
+                      + ([f"미커밋 있는 것 {dirty:,}"] if dirty else [])
+                      + ([f"조회 실패 {failed:,}"] if failed else []))
+    rows = "".join(_wt_row(p, sess.get(p.wt.path)) for p in
+                   sorted(probes, key=lambda p: (0 if p.err else 1 if p.n_wt else 2, -p.n_all, p.wt.slug.lower())))
+    return f'<details class="card" data-keep-tab="rest"><summary>{line}</summary><div class="rows">{rows}</div></details>'
+
+
+def render_index(q, agents, agents_error, closed=()):
     wts = worktrees()
     probes = probe_all_cached(wts.values())
-    sess = sessions_by_worktree(agents, wts) if agents is not None else {}
+    sess = sessions_by_worktree(agents, wts, closed) if agents is not None else {}
     sess_known = agents is not None
-    probes.sort(key=lambda p: (0 if sess.get(p.wt.path) else 1,
-                               0 if (p.err or p.n_all) else 1,
-                               -p.n_all, p.wt.slug.lower()))
+    # 세션을 못 물어봤으면 무엇이 쉬는지 모른다 — 접지 않고 한 목록으로 다 보인다.
+    rank = {p.wt.path: _moving(sess.get(p.wt.path)) if sess_known else 0 for p in probes}
+    shown = sorted((p for p in probes if rank[p.wt.path] is not None),
+                   key=lambda p: (rank[p.wt.path], 0 if (p.err or p.n_all) else 1, -p.n_all, p.wt.slug.lower()))
     note = ""
     if not sess_known:
         note = ui.alert(
             "라이브 세션을 못 물어봤다",
             agents_error or "claude agents 조회 실패",
             "아래 목록에 세션 배지가 빠져 있다 — '세션 없음'이 아니라 '모른다'다.")
-    rows = "".join(_wt_row(p, sess.get(p.wt.path)) for p in probes)
+    rows = "".join(_wt_row(p, sess.get(p.wt.path)) for p in shown)
+    moving = f" · 움직이는 것 {len(shown):,}" if sess_known else ""
     body = (f'<div class="card"><p class="meta">{_live_pill()} · '
-            f'워크트리 {len(probes):,}개 · 세션이 도는 곳이 위</p></div>'
+            f'워크트리 {len(probes):,}개{moving}</p></div>'
             + note
             # `.rows` 는 **카드 안**에 사는 관용구다 — 음수 가로여백(-12px)이
             # 카드 안쪽여백 12px 을 되받아 행을 카드 끝까지 펴는 값이라,
@@ -1471,7 +1513,8 @@ def render_index(q, agents, agents_error):
             # 폰 390 에서 문서 폭이 392 가 된다(이슈 #395 · main 선병합 실측).
             # 저장소의 다른 `.rows` 열아홉 곳은 전부 카드 안이다.
             + (f'<div class="card"><div class="rows">{rows}</div></div>' if rows
-               else ui.empty("워크트리가 없다")))
+               else ui.empty("지금 움직이는 워크트리가 없다" if probes else "워크트리가 없다"))
+            + _rest_fold([p for p in probes if rank[p.wt.path] is None], sess))
     return _wrap(body, fp=index_fingerprint(probes, sess if sess_known else None)["fp"],
                  v_url=url(fp="1"), frag_url=url(frag="1"), poll=POLL_MS_INDEX)
 
@@ -1566,7 +1609,7 @@ def _diff_body(wt, ch, c, *, full=False):
         return (ui.alert("diff 조회 실패", str(e) or e.__class__.__name__, ""), 0, 0, 0)
     cap = DIFF_MAX_LINES if full else min(STREAM_PER_FILE, DIFF_MAX_LINES)
     body, trunc, shown = gitlog.dr.render_diff(text, cap)
-    html = f'<div class="diff">{body or ui.empty("차이 없음")}</div>'
+    html = f'<div class="diff">{ui.as_written(body) if body else ui.empty("차이 없음")}</div>'
     if not trunc:
         return html, shown, 0, 0
     rest = max(0, _diff_lines(text) - shown)
@@ -1899,7 +1942,7 @@ def _diff_card(wt, ch, c, *, title="차이"):
     body, trunc, shown = gitlog.dr.render_diff(text, DIFF_MAX_LINES)
     tail = f'{shown:,}줄{" · 잘림 — 전체는 raw 로" if trunc else ""}'
     return (f'<div class="card"><p class="meta">{ui.esc(title)} · {tail}</p>'
-            f'<div class="diff">{body or ui.empty("차이 없음")}</div></div>')
+            f'<div class="diff">{ui.as_written(body) if body else ui.empty("차이 없음")}</div></div>')
 
 
 def _over_note(wt, c, view, fp, what):
@@ -2088,11 +2131,12 @@ def _page(msg):
                              active=NAV_HOME))
 
 
-def handle(raw_path, q, agents=None, agents_error=""):
+def handle(raw_path, q, agents=None, agents_error="", closed=()):
     """console 진입점. **어떤 예외도 이 함수 밖으로 안 나간다**(핸들러 스레드를
     죽이지 않는다) — `NotFound` 만 404, 그 밖은 전부 200 페이지로 접는다
     (`codeview.handle` 과 같은 계약). 조각(`frag=1`) 요청이면 조각으로 접는다 —
-    전체 문서를 내면 스왑이 조용히 빈다."""
+    전체 문서를 내면 스왑이 조용히 빈다. `closed` 는 닫힌 이슈에만 걸린 bg id 집합 — 목록과 지문의 세션 칸에서
+    뺀다(`sessions_by_worktree`)."""
     slug, action, sub = parse(raw_path)
     frag = (q.get("frag") or [""])[0] == "1"
     # 절 조각(`sec=1`)은 **조각보다 더 작은 응답**이다 — `#livebody` 껍데기가
@@ -2108,10 +2152,10 @@ def handle(raw_path, q, agents=None, agents_error=""):
             if (q.get("fp") or [""])[0] == "1":
                 wts = worktrees()
                 probes = probe_all_cached(wts.values())
-                sess = sessions_by_worktree(agents, wts) if agents is not None else {}
+                sess = sessions_by_worktree(agents, wts, closed) if agents is not None else {}
                 fp = index_fingerprint(probes, sess if agents is not None else None)
                 return Resp(200, json.dumps(fp), "application/json; charset=utf-8")
-            inner = render_index(q, agents, agents_error)
+            inner = render_index(q, agents, agents_error, closed)
             return Resp(200, inner if frag else _shell("관전", inner))
         if action and action not in ACTIONS:
             raise NotFound("없는 동작: " + action[:40])

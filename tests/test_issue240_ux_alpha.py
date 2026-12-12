@@ -56,7 +56,7 @@ def test_e3_4_rail_distinguishes_group_heads_from_children():
     sub = re.search(r"a\.ditem\.sub\{([^}]*)\}", rail).group(1)
     assert "margin-left:12px" in sub and "font-weight:400" in sub
     # 폰 드로어 원 규칙(13px 가이드 선)은 그대로 — 레일 밖에서 바뀌면 폰이 흔들린다
-    assert "a.ditem.sub{margin-left:13px;padding:8px;font-size:13.5px;" in ui.CSS
+    assert "a.ditem.sub{margin-left:13px;padding:8px;font-size:calc(13.5px * var(--uz, 1));" in ui.CSS
 
 
 def test_e3_4_drawer_html_has_group_heads_and_sub_items():
@@ -91,7 +91,9 @@ def test_e3_5_bar_is_inline_style_only_and_leaves_stored_bytes_intact(conn):
     out = issue_report_view.with_view_bar(conn, iid, rid, stored)
     bar = issue_report_view.view_bar(iid, "이슈", "회차").encode("utf-8")
     assert out.replace(bar, b"", 1) == stored
-    assert "<script" not in bar.decode() and 'class="' not in bar.decode()
+    # 폰 뒤로 단추(이슈 #20200)는 스크립트가 집는 class(stg-back·stg-bl)를 단다 — 그 밖의 class 는 여전히 없다
+    plain = re.sub(r'class="stg-(?:back|bl)"', "", bar.decode())
+    assert "<script" not in plain and 'class="' not in plain
     assert bar.decode().count("<") == bar.decode().count(">")
 
 
@@ -178,7 +180,7 @@ def test_e3_7_screen_tiles_follow_subnav_when_it_changes(monkeypatch):
                         {"/issues": (("/issues", "이슈", "label"),
                                      ("/zzz", "새 화면", "label"))})
     hrefs = re.findall(r'<a class="chip" href="([^"]+)"', console.screen_tiles())
-    assert hrefs[:3] == ["/", "/issues", "/zzz"]
+    assert hrefs[:2] == ["/issues", "/zzz"]          # 「지금」(`/`)은 메뉴에서 빠졌다(#20145 판 2) — 첫 묶음은 이슈
 
 
 # ── E3-9 제목은 글자, 링크는 짧은 토큰 ───────────────────────────────────────
@@ -219,12 +221,12 @@ def test_e3_10_no_font_shorthand_with_inherit_and_inputs_get_16px():
     css = re.sub(r"/\*.*?\*/", "", ui.CSS, flags=re.S)      # 주석의 예시는 제외
     assert re.search(r"font:[^;{}]*\binherit\b", css) is None
     rule = re.search(r"textarea,input\[type=text\][^{]*\{([^}]*)\}", ui.CSS, re.S).group(1)
-    assert "font-size:16px" in rule and "line-height:1.4" in rule
+    assert "font-size:max(16px, calc(16px * var(--uz, 1)))" in rule and "line-height:1.4" in rule
     assert "font-family:inherit" in rule
     for t in ("search", "number", "date", "time"):
         assert f"input[type={t}]" in ui.CSS
     btn = re.search(r"\nbutton\{([^}]*)\}", ui.CSS).group(1)
-    assert "font-size:16px" in btn
+    assert "font-size:calc(16px * var(--uz, 1))" in btn
 
 
 # 선언 자리(`{`·`;`·style 속성 따옴표 뒤)의 `font:` 가 inherit 를 **다른 값과 섞은** 꼴.
@@ -310,7 +312,7 @@ def test_e3_12_coarse_pointer_block_gives_44px_and_keeps_fine_density():
     # 실효는 tests/live/layout.mjs [10] 이 렌더로 재고, 여기서는 선택자가
     # 도로 좁아지지 않는지만 지킨다.
     fine = _block(ui.CSS, "@media (min-width:1180px) and (pointer:fine){")
-    assert "a.ditem,a.ditem.sub{padding:4px 8px;font-size:13.5px}" in fine
+    assert "a.ditem,a.ditem.sub{padding:4px 8px;font-size:calc(13.5px * var(--uz, 1))}" in fine
     assert "min-height:44px" not in fine
     # 마우스 기본값도 그대로(.btn 40px)
     assert re.search(r"\n\.btn\{\s*flex:1;min-height:40px", ui.CSS)

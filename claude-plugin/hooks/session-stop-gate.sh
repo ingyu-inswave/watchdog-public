@@ -5,7 +5,8 @@
 #
 # session-stop.py 가 없으면(되돌리기·리네임 도중) exec 하지 않는다 — `python3 <없는 파일>` 은
 # exit 2 이고 PreToolUse 의 exit 2 는 「도구를 막아라」다(code-inbox-gate.sh 와 같은 교훈).
-f="${WATCHDOG_SESSION_CTL:-$HOME/.watchdog/session-ctl}/${CLAUDE_CODE_SESSION_ID:-none}/stop"
+WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
+f="${WATCHDOG_SESSION_CTL:-$WD_HOME/session-ctl}/${CLAUDE_CODE_SESSION_ID:-none}/stop"
 [ -e "$f" ] || exit 0
 h="$(dirname "$0")/session-stop.py"
 [ -f "$h" ] && exec python3 "$h"

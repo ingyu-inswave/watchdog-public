@@ -53,7 +53,7 @@ import state
 GB = 10 ** 9
 DAY = 86400
 JOB_KEY = "retention-measure"                 # batch.CATALOG 의 측정 잡 키
-UNIT = "watchdog-retention-measure"           # 측정 자식의 systemd --user 유닛 이름(고정)
+UNIT = config.unit_name("watchdog-retention-measure")   # 측정 자식의 systemd --user 유닛 이름(이름 있는 벌은 접미, 이슈 #20204)
 DISPOSALS = ("비우기", "옮기기", "알림만")
 DEFAULT_STALE_DAYS = 3
 # 사이트 설정이 핵심·플러그인 자리에서 덮을 수 있는 칸 — 사람이 상한을 고치는 곳이 사이트라서다. 경로·주인·처분·
@@ -212,7 +212,7 @@ def core_places():
             "note": "meta.json 을 못 읽는 스냅샷은 지우지 않는다"}, source="core"))
     out.append(make_place("worktree-archive", {
         "label": "워크트리 백업", "path": worktree_archive.ARCHIVE_DIR, "owner": "worktree_archive",
-        "max_age_days": worktree_archive.PRUNE_DAYS, "disposal": "비우기", "runner": "unit:merge-worker.service",
+        "max_age_days": worktree_archive.PRUNE_DAYS, "disposal": "비우기", "runner": "unit:" + config.unit_name("merge-worker.service"),
         "consts": [("worktree_archive.PRUNE_DAYS", worktree_archive.PRUNE_DAYS)],
         "note": "meta.json 이 없거나 못 읽는 백업은 지우지 않는다",
         "age_filter": _archive_ages_out, "age_filter_why": "meta.json 없음(실행기가 나이로 안 지운다)"},
@@ -224,7 +224,7 @@ def core_places():
         out.append(make_place(f"merge-leftover-{_slug(rkey)}", {
             "label": f"머지 큐 남은 워크트리({rkey})",
             "path": os.path.join(os.path.expanduser(root), ".claude", "worktrees"),
-            "owner": "merge_worker", "disposal": "비우기", "runner": "unit:merge-worker.service",
+            "owner": "merge_worker", "disposal": "비우기", "runner": "unit:" + config.unit_name("merge-worker.service"),
             "consts": [("merge_worker.LEFTOVER_DAYS", merge_worker.LEFTOVER_DAYS),
                        ("merge_worker.LEFTOVER_LIMIT", merge_worker.LEFTOVER_LIMIT)],
             "note": f"머지된 지 {merge_worker.LEFTOVER_DAYS}일 안의 워크트리만 다시 지운다 — 쓰는 중인 워크트리는 남는다"},
@@ -467,7 +467,7 @@ def unit_job_view(service, status=None, stamp=None):
     times = [x for x in (stamp(service, "ExecMainExitTimestamp"), stamp(timer, "LastTriggerUSec")) if x]
     return {"kind": "unit", "name": service, "enabled": True if t is None else t.get("active_state") == "active",
             "last_at": max(times) if times else None, "last_unknown": not times, "last_ok": ok,
-            "detail": f"result={s.get('result')} · ActiveState={s.get('active_state')}", "href": "/infra"}
+            "detail": f"result={s.get('result')} · ActiveState={s.get('active_state')}", "href": "/infra/check"}
 
 
 def job_views(pl):
@@ -589,6 +589,36 @@ def _mount_of(path):
             break
         p = parent
     return p
+
+
+MOUNTS_PATH = "/proc/mounts"
+# 디스크 행으로 세우지 않는 마운트 — 부팅 파티션(작고 손댈 일이 없다)과 snap 이미지(읽기 전용 squashfs 수십 개).
+_SKIP_MOUNT_PREFIX = ("/boot", "/snap")
+_SKIP_FSTYPE = {"squashfs", "vfat", "iso9660"}
+
+
+def disk_mounts(path=None):
+    """이 머신에 붙은 디스크의 마운트 지점 — `/proc/mounts` 에서 `/dev/` 블록 장치(loop 제외)만, 부팅·snap 은 뺀다.
+
+    측정이 걸친 파일 시스템만 그리면 측정 자리가 없는 디스크(타워의 `/mnt/hparchive`)가 빠졌다(이슈 #2350 독립 확인
+    1회차). 현황 「디스크」 절과 상태 표시줄 타워 판이 같이 읽는다(이슈 #20163). 못 읽으면 빈 목록이다."""
+    out = []
+    try:
+        with open(path or MOUNTS_PATH, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) < 3:
+            continue
+        dev, mnt, fstype = parts[0], parts[1].replace("\\040", " "), parts[2]
+        if not dev.startswith("/dev/") or dev.startswith("/dev/loop") or fstype in _SKIP_FSTYPE:
+            continue
+        if any(mnt == p or mnt.startswith(p + "/") for p in _SKIP_MOUNT_PREFIX):
+            continue
+        out.append(mnt)
+    return out
 
 
 def df_rows(paths):
@@ -960,7 +990,7 @@ def run_batch():
             f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
             "--property=Nice=10", "--property=IOSchedulingClass=idle",
             f"--setenv=WATCHDOG_TRACKER_DB={os.environ.get('WATCHDOG_TRACKER_DB', tracker.DB_PATH)}"]
-    for name in ("WATCHDOG_SITE", "WATCHDOG_PLUGIN_PATH", "WATCHDOG_PLUGINS"):
+    for name in ("WATCHDOG_SITE", "WATCHDOG_PLUGIN_PATH", "WATCHDOG_PLUGINS", "WATCHDOG_HOME"):
         if name in os.environ:
             argv.append(f"--setenv={name}={os.environ[name]}")
     argv += [f"--working-directory={os.path.dirname(os.path.abspath(__file__))}", "--",

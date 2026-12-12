@@ -1,18 +1,23 @@
-"""secretary_ledger — 비서 원장(상시 비서 이슈 본문의 마커 구획) 읽기·형식 검사(이슈 #20111 설계 3.4).
+"""secretary_ledger — 조수 원장(조수 이슈 본문의 마커 구획) 읽기·형식 검사(이슈 #20111 설계 3.4).
 
-한 행이 「아직 끝나지 않은 맡은 일」 하나이고, 세대가 바뀌면 새 세대는 이것부터 읽는다. 쓰는 쪽은 상시 비서 하나다
+한 행이 「아직 끝나지 않은 맡은 일」 하나이고, 세대가 바뀌면 새 세대는 이것부터 읽는다. 쓰는 쪽은 조수 하나다
 (`bin/secretary-ledger` → `POST /issues/<N>/secretary-ledger`). 순수 함수뿐이고 콘솔 모듈을 싣지 않는다.
 조정자의 계획 원장(`ledger`)과 꼴은 같지만 칸 가르기와 마커 판정이 달라 함께 쓰지 않는다."""
 import datetime
 import re
 from typing import NamedTuple
 
-TAG = "상시비서"
-BEGIN = "<!-- 비서원장:시작 -->"
-END = "<!-- 비서원장:끝 -->"
-HEAD = "## 비서 원장"
-LOG_HEAD = "[비서 원장]"
-DAY_HEAD = "[비서 하루]"
+# 화면·알림에 서는 이름의 정본(이슈 #20111 판 3 — 이름을 바꾸면 여기 한 줄). 조사는 글마다 손으로 맞춘다. 콘솔 모듈을 싣지 않는
+# 이 모듈에 두어 `sessionchat`·`talkflow` 처럼 `secretary`·`tempsec` 을 못 싣는(순환) 모듈도 같은 값을 읽는다.
+NAME = "조수"
+TEMP_NAME = "임시 " + NAME
+TAG = "조수"
+TEMP_TAG = "임시조수"               # 임시 조수 이슈(조수 이슈의 자식) — 조수 태그와 낱말이 달라 둘째 조수로 안 읽힌다
+BEGIN = "<!-- 조수원장:시작 -->"
+END = "<!-- 조수원장:끝 -->"
+HEAD = "## 조수 원장"
+LOG_HEAD = "[조수 원장]"
+DAY_HEAD = "[조수 하루]"
 COLUMNS = ("받은 때", "요청", "상태", "걸린 것", "다음")
 STATES = ("진행", "넘김", "답 대기", "배경", "끝")
 DONE = "끝"
@@ -46,8 +51,18 @@ class Row(NamedTuple):
 
 
 def is_secretary(row):
-    """상시 비서 이슈인가 — 쉼표로 쪼갠 태그 전체를 비교한다. 행이 없거나 비면(없는 이슈) 거짓."""
+    """조수 이슈인가 — 쉼표로 쪼갠 태그 전체를 비교한다. 행이 없거나 비면(없는 이슈) 거짓."""
     return bool(row) and TAG in (row["tags"] or "").split(",")
+
+
+def is_temp(row):
+    """임시 조수 이슈(조수 이슈의 자식, `tempsec`)인가 — `is_secretary` 와 같은 꼴로 태그 낱말을 비교한다."""
+    return bool(row) and TEMP_TAG in (row["tags"] or "").split(",")
+
+
+def is_any(row):
+    """조수나 임시 조수 이슈인가."""
+    return is_secretary(row) or is_temp(row)
 
 
 def _cells(line):
@@ -165,7 +180,7 @@ def without_done(text):
 
 
 def day_line(rows, now=None):
-    """하루를 접은 기록 한 줄 — `[비서 하루] MM-DD 끝 n · 넘김 m · 열린 일 k`. 정오 전이면 어제를 접은 것이다(새벽 교체)."""
+    """하루를 접은 기록 한 줄 — `[조수 하루] MM-DD 끝 n · 넘김 m · 열린 일 k`. 정오 전이면 어제를 접은 것이다(새벽 교체)."""
     day = (now or datetime.datetime.now()) - datetime.timedelta(hours=12)
     n = {s: sum(r.state == s for r in rows) for s in (DONE, "넘김")}
     return f"{DAY_HEAD} {day:%m-%d} 끝 {n[DONE]} · 넘김 {n['넘김']} · 열린 일 {open_count(rows)}"

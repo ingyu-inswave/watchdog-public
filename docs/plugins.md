@@ -9,10 +9,10 @@
 
 ```toml
 [plugins]
-enabled = ["google", "ntfy"]
+enabled = ["google", "meetings"]
 ```
 
-- `bin/install` 이 쓰는 초안은 `enabled = []` 이다. 핵심만 켜진다. google, meetings, ntfy 는 저마다 자격증명이나 서버가 있어야
+- `bin/install` 이 쓰는 초안은 `enabled = []` 이다. 핵심만 켜진다. google, meetings 는 저마다 자격증명이나 서버가 있어야
   돌아서 처음에는 아무것도 켜지 않는다.
 - 이름을 더하면 켜지고 빼면 꺼진다. `enabled` 키를 통째로 지우면 찾은 플러그인 전부가 켜지므로, 지우지 말고 빈 목록으로 둔다.
 - 고친 뒤에는 `bin/install` 을 다시 돌린다. 사이트 설정이 바뀐 것을 보고 관제소를 다시 띄우고, 켠 플러그인의 systemd 유닛도
@@ -25,8 +25,9 @@ enabled = ["google", "ntfy"]
 |---|---|
 | `google` | OAuth 클라이언트를 만들고 동의를 받는다. [`plugins/google/README.md`](../plugins/google/README.md) |
 | `meetings` | 음성 인식 도구를 깐다. 폰 녹음을 가져오려면 `[plugins.meetings] phone_ssh` 를 적는다. [`plugins/meetings/MEETINGS.md`](../plugins/meetings/MEETINGS.md) |
-| `ntfy` | `[plugins.ntfy] server` 에 닿을 수 있는 ntfy 서버 주소를 적고, `[notify] sinks` 에 `"ntfy"` 를 더한다 |
+| `gitbench` | `[plugins.gitbench] roots` 에 작업 폴더를 모아 둔 폴더(예: `["~/project/git"]`)를 적는다. 안 적으면 관제소에 등록한 저장소만 보인다. `[plugins] enabled` 키가 없는 사이트에선 켜진다 — 키가 있으면 `"gitbench"` 를 더한다. 읽기·가져오기(fetch)에 더해 push·머지·Pull·선택 업데이트를 미리보기 상자부터 한다(강제 push·체크아웃은 없다, 안전 규칙은 README). [`plugins/gitbench/README.md`](../plugins/gitbench/README.md) |
 | `webpush` | 사람이 `WEB_PUSH` 범위 연계 API 토큰을 토큰 파일(기본 `~/.watchdog/webpush-token`, 권한 600)에 쓴다. `[plugins.webpush]` 에 서버·업무 ID·웹 앱 ID 를 적고, `[notify] sinks` 와 `[plugins] enabled` 에 `"webpush"` 를 더한다. 기기마다 `/webpush` 화면에서 구독한다. [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
+| `dbbench` | JDK 17 이상을 `~/.jdks` 에 두거나 `[plugins.dbbench] java`(env `WATCHDOG_JAVA` 가 이긴다)로 정하고, `<관제소>/plugins/dbbench/bin/dbbench-deps` 를 돌려 드라이버와 다리를 깐다. 연결·비밀번호는 `~/.watchdog/dbbench/` 에만 산다. 연결의 「SSH 터널」 칸을 쓰려면 이 머신에서 `ssh <사람@호스트>` 가 비밀번호 없이(키 인증) 돼야 한다 |
 | `edgesquare` | 아래 「바깥 경로」를 적는다 |
 
 ### 바깥 경로
@@ -72,7 +73,7 @@ journalctl --user -u console | grep '\[plugin\]'
 | `watchdog:recipient-checker` | 에이전트 | 요건의 받는 사람이 되어, 이 판 계획과 이미 있는 결과물(매뉴얼, 데모 대본과 캡처)을 받으면 무엇을 물을지를 기능·문서·납품물로 갈라 낸다. 일한 세션의 판정과 증거는 받지 않고, 도구는 읽기·찾기·쓰기뿐이다(Bash 없음). `req-check prepare <이슈> --out <새 폴더> --plan <계획 파일> …` 가 찍는 글로 띄우고, 결과는 `req-check record` 로 남긴다 |
 | `watchdog:code-reviewer` | 에이전트 | T3 작업을 머지 큐에 올리기 직전에 한 번, 대화 맥락 없이 브랜치 전체를 계획과 코드 규칙에 대어 본다. 고친 뒤의 상태에서 같은 행동이 어떻게 떨어지는지까지 짚는다. T1·T2 는 부르지 않는다(팀 규칙 「작업 규모」) |
 
-세션 안에서 쓰는 명령도 같이 실린다. `handoff-relay`(인계 뒤 새 세션을 띄우는 이어달리기, 상시 비서는 `--ledger <이슈>`), `ctx`(지금 세션의 컨텍스트 사용량),
+세션 안에서 쓰는 명령도 같이 실린다. `handoff-relay`(인계 뒤 새 세션을 띄우는 이어달리기, 조수는 `--ledger <이슈>`), `ctx`(지금 세션의 컨텍스트 사용량),
 `watchdog`(관제소 명령으로 넘기는 심)이다.
 
 ### 훅
@@ -83,7 +84,9 @@ journalctl --user -u console | grep '\[plugin\]'
 | 세션 시작, 작업 자리 바뀜 | 세션이 지금 있는 폴더를 관제소에 적는다. 관제소는 이것으로 코드 코멘트를 받을 세션을 찾는다 |
 | 도구 호출 뒤, 프롬프트 입력, 멈춤 | 관제소 코드 뷰어에서 이 세션에 보낸 코드 코멘트를 집어 맥락에 붙인다. 온 것이 없으면 바로 끝난다. 멈춘 세션은 코멘트가 오면 깨어난다 |
 | Bash 실행 전 | 머지 큐를 거치지 않고 `git worktree remove` 로 워크트리를 지우려 하면 막는다. 큐를 타면 머지 뒤 백업이 남는다 |
-| 세션 시작(새 세션·`/clear`·압축 뒤)과 subagent 시작 | 관제소 팀 규칙 한 겹(`rules/team-rules.md`)을 맥락에 넣는다. 첫 줄이 「관제소 팀 규칙(플러그인 <판>)」이라 실렸는지 대화 기록에서 보인다. 끄려면 환경변수 `WATCHDOG_TEAM_RULES=off` |
+| 세션 시작(새 세션·`/clear`·압축 뒤)과 subagent 시작 | 관제소 팀 규칙 한 겹(`rules/team-rules.md`)을 맥락에 넣는다. subagent 에는 짧은 판(`rules/team-rules-subagent.md`, 이슈 #20340 — 이슈 흐름은 controller 몫이라 뺐다)을 싣는다. 첫 줄이 「관제소 팀 규칙(플러그인 <판>)」(짧은 판은 「…, subagent 짧은 판)」)이라 실렸는지 대화 기록에서 보인다. 끄려면 환경변수 `WATCHDOG_TEAM_RULES=off` |
+| subagent 띄우기 전(Agent 도구) | 모델을 적지 않고 띄운 subagent 에 설정 화면 「subagent 모델」 카드의 역할별 모델(기본 sonnet, 머지 리뷰·독립 확인은 opus)을 채운다. 모델을 적은 호출과 표에 없는 종류(Explore·fork 등)는 그대로 둔다. 권한 모드 auto 에서는 채우지 않고 모델을 적어 다시 부르라고 되돌린다 — 훅 없이도 그 모델로 돌 호출(정의가 같은 모델을 박은 역할, 전역 기본 `CLAUDE_CODE_SUBAGENT_MODEL` 이 같은 general-purpose)은 그대로 보낸다. 채운 기록은 관제소 홈의 `subagent-model-fills.jsonl`. 끄려면 환경변수 `WATCHDOG_SUBAGENT_MODEL=off`. 설계는 `specs/2026-12-12-subagent-models.md` |
+| 멈춤 | 이슈에 붙은 백그라운드 세션이 대화 글로만 물었으면(보기 나열, 「~할까요?」, 「정해 주세요」) 한 번 되돌려 결정 카드로 올리게 한다. 이번 턴에 올린 결정이 있으면 그냥 지나간다. 끄려면 환경변수 `WATCHDOG_ASK_CARD=off` |
 
 훅은 관제소를 찾지 못하면 조용히 끝난다. 관제소가 없는 머신에서 이 플러그인이 세션을 막지 않는다.
 팀 규칙 훅만은 관제소가 없어도 규칙을 낸다 — 규칙 글이 플러그인 안에 있다.

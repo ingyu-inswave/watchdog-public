@@ -81,7 +81,7 @@ def no_launch(monkeypatch):
 def wakes(monkeypatch):
     seen = []
 
-    def _wake(conn, iid, head, *, why, by, live_text="", unknown_head="", live_head=""):
+    def _wake(conn, iid, head, *, why, by, live_text="", unknown_head="", live_head="", acct_note=None):
         seen.append({"iid": iid, "head": head, "why": why, "live": live_text, "by": by,
                      "state": tracker.get(conn, iid)["state"]})
         return "launched", "launched · zzzz9999"
@@ -487,7 +487,7 @@ def test_wake_counts_outcomes(conn, monkeypatch):
     outs = iter([("delivered", "[x]"), ("blocked", "launch-blocked: 자원"), ("backstop", "[이어가기 백스톱]"),
                  ("held", "12-20 까지 보관 중이다")])
     monkeypatch.setattr(batch, "_wake_same_issue",
-                        lambda conn, iid, head, *, why, by, live_text="", unknown_head="", live_head="": next(outs))
+                        lambda conn, iid, head, *, why, by, live_text="", unknown_head="", live_head="", acct_note=None: next(outs))
     a, b, c, d = (_waiting(conn, "2026-12-09") for _ in range(4))
     ok, line = batch.wake_waiting_pans(now="2026-12-09T08:00:00", conn=conn)
     assert ok and line == "판 깨움 3건 · 전달 1 · 막힘 2 · 막혀서 미룸 1 · 사람 보류라 안 깨움 0"
@@ -519,8 +519,9 @@ def test_row_reservation_is_woken_on_its_date(conn, wakes, cond):
     assert [(w["iid"], w["why"], w["by"]) for w in wakes] == [(iid, "판 깨우기", "date"), (missed, "판 깨우기", "date")]
     head = wakes[0]["head"]
     tail = (f" 먼저 이것을 잰다: {COND}. 아직이면 `{{wd_bin}}/issue-followup {iid} \"<제목>\" --wait-until <새 날짜> "
-            "--cond \"<조건>\"` 로 날짜를 다시 잡는다.") if cond else ""
-    assert head == "예약한 날짜(2026-12-09)가 됐다. 남은 일을 이어라." + tail and "판" not in head
+            "--cond \"<조건>\"` 로 날짜를 다시 잡는다. 기다리는 것이 다른 이슈의 닫힘·판 착지나 머지 요청이면 "
+            "`--cond-issue <번호>[:<판>]`·`--cond-merge <요청번호>` 를 함께 단다 — 그게 끝나면 날짜 전에 깬다.") if cond else ""
+    assert head == "예약한 날짜(2026-12-09)가 됐다. 남은 일을 이어라." + tail and "의 기다림 날짜" not in head
     assert wakes[0]["live"].startswith(head + "\n지금 자리에서 이어라")
     assert "[예약 깨움] 12-09 — launched" in _logs(conn, iid) and _row(conn, iid) == ("", "")
     assert _row(conn, later) == ("2026-12-10", "")
@@ -760,7 +761,7 @@ def test_prompt_block_teaches_wait_until():
     text = pan_ledger.prompt_block(_ledger(), 7)
     assert ('- 세션이 기다릴 수 없는 조건이 남았으면 `{wd_bin}/issue-followup 7 "<제목>" --wait-until <날짜> '
             '--cond "<조건>" --pan <판>` 으로 넘긴다 — 그날 관제소가 같은 이슈를 다시 띄운다. 날짜로 말할 수 없는 '
-            '조건이면 다시 잴 날짜(기본 28일 뒤)를 단다.\n') in text
+            '조건이면 다시 잴 날짜(기본 28일 뒤)를 단다. 기다리는 것이 다른 이슈의 닫힘·판 착지나 머지 요청이면 `--cond-issue <번호>[:<판>]`·`--cond-merge <요청번호>` 를 함께 단다 — 그게 끝나면 날짜 전에 깬다.\n') in text
     assert pan_ledger.prompt_block("장부 없는 본문", 7) == ""
 
 
@@ -779,7 +780,7 @@ def test_close_gate_line3_names_wait_until_with_pan(conn):
     iid = tracker.create(conn, "트랙", size="L", body=_ledger())
     why = pan_ledger.close_gate(conn, iid, "/opt/wd/bin")
     assert (f'  3. 아직 남았으면 닫지 마라 — 판 머지를 올렸으면 /opt/wd/bin/issue-followup {iid} "<제목>" '
-            '--wait-merge, 조건이 남았으면 --wait-until <날짜> --cond "<조건>" --pan <판>.') in why.splitlines()
+            '--wait-merge, 조건이 남았으면 --wait-until <날짜> --cond "<조건>" --pan <판>(이슈·머지 요청이 끝나길 기다리면 --cond-issue <번호>[:<판>]·--cond-merge <요청번호> 도).') in why.splitlines()
 
 
 # ── CLI·라우트 ────────────────────────────────────────────────────────
@@ -933,7 +934,7 @@ def test_wake_tag_has_one_definition():
 def test_one_failing_issue_does_not_stop_the_rest_and_is_retried(conn, monkeypatch):
     calls = []
 
-    def _wake(conn, iid, head, *, why, by, live_text="", unknown_head="", live_head=""):
+    def _wake(conn, iid, head, *, why, by, live_text="", unknown_head="", live_head="", acct_note=None):
         calls.append(iid)
         if iid == bad and len(calls) == 1:
             raise RuntimeError("소켓이 터졌다")

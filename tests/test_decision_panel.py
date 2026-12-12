@@ -7,6 +7,7 @@ import pytest
 
 import decision_panel as dp
 import decisions
+import recheck
 import tracker
 import ui
 
@@ -49,7 +50,7 @@ def test_bundle_radios_prechecked_and_tagged():
     assert h.count('dp-sug">제안') == 2
     assert not re.search(r"\sid=", h) and " for=" not in h          # `data-iid=`·`data-did=` 는 id 속성이 아니다
     assert h.startswith('<form class="dp" data-dkey="dec-7" data-iid="7"') and 'action="/decisions"' in h
-    assert '<input type="hidden" name="back" value="now">' in h and '<p class="dp-it" data-fr-head>#7 빌드 확인 화면</p>' in h
+    assert '<input type="hidden" name="back" value="flow">' in h and '<p class="dp-it" data-fr-head>#7 빌드 확인 화면</p>' in h
     assert 'data-kind="bundle"' in h and 'data-sug="0,0"' in h
 
 
@@ -58,7 +59,7 @@ def test_send_line_and_go_label():
     h = _render([r])
     send = re.search(r'<p class="dp-send" data-send>(.*?)</p>', h).group(1)
     assert "<b>이대로 승인</b>" in send and "<b>이번 판에 넣지 않는다</b>" in send
-    go = _go(dp.acts("T", 7, [r]))
+    go = _go(dp.go(7, [r]))
     assert go.group(1) == "제안대로 답하기 (물음 2)" and "disabled" not in go.group(0)
 
 
@@ -71,14 +72,14 @@ def test_status_quo_moves_to_or_box():
     assert "위에서 고른 것 대신 이것만 보낸다" in orbox
     assert 'name="d12_opt" value="3"' not in h
     assert 'data-sug="1"' in h and 'data-sq="3"' in h
-    assert _go(dp.acts("T", 7, [r])).group(1) == "제안대로 답하기"
+    assert _go(dp.go(7, [r])).group(1) == "제안대로 답하기"
 
 
 def test_no_proposal_locks_go():
     r = _row("[결정 필요] 화면 꼴 — 1) 그대로 2) 바꾼다", did=13)
     h = _render([r])
     assert "checked" not in h
-    go = _go(dp.acts("T", 7, [r]))
+    go = _go(dp.go(7, [r]))
     assert "disabled" in go.group(0) and go.group(1) == "물음 1개 중 0개 골랐다"
     assert "고른 보기 없음" in h
 
@@ -87,7 +88,7 @@ def test_free_text_decision():
     r = _row("[결정 필요] 리포트 이름을 무엇으로 할까", did=14)
     h = _render([r])
     assert '<textarea name="d14_text" aria-label="답">' in h and 'data-kind="free"' in h
-    go = _go(dp.acts("T", 7, [r]))
+    go = _go(dp.go(7, [r]))
     assert go.group(1) == "답 보내기" and "disabled" in go.group(0)
 
 
@@ -113,7 +114,7 @@ def test_two_decisions_start_empty():
     assert not re.search(r"<input[^>]* checked", h)
     assert h.count('dp-sug">제안') == 3                              # 표는 그대로 — 묶음 물음 둘과 한 물음 하나
     assert _send_of(h) == "<b>보낼 답 0건</b><br>안 보내는 결정 — 빌드 확인 화면 시안 승인, 화면 꼴"
-    go = _go(dp.acts("T", 7, [a, b]))
+    go = _go(dp.go(7, [a, b]))
     assert go.group(1) == "답하기 (결정 2 중 0)" and "disabled" in go.group(0)
 
 
@@ -125,7 +126,7 @@ def test_one_live_and_one_parked_preselects_only_the_live_default():
     assert 'data-did="23"' in h and h.count('data-parked="1"') == 1
     assert _send_of(h) == "<b>보낼 답 1건</b><br>화면 꼴: <b>그대로</b><br>안 보내는 결정 — 글자 꼴"
     assert "data-dp-all" not in h                                    # 둘 이상이 아니라 일괄이 없다
-    go = _go(dp.acts("T", 7, [a, b]))
+    go = _go(dp.go(7, [a, b]))
     assert go.group(1) == "답하기 (결정 2 중 1)" and "disabled" not in go.group(0)
 
 
@@ -137,7 +138,7 @@ def test_recommendation_is_a_suggestion_but_never_preselected():
     assert 'data-sug="1"' in h and h.count('dp-sug">제안') == 1 and "세션 권장" not in h
     assert "권하는 이유: 이어 오는 알림을 덮는다" in h
     assert not re.search(r"<input[^>]* checked", h) and _send_of(h) == "보낼 답 — 고른 보기 없음"
-    go = _go(dp.acts("T", 7, [r]))
+    go = _go(dp.go(7, [r]))
     assert go.group(1) == "물음 1개 중 0개 골랐다" and "disabled" in go.group(0)
     b = _render([_row(REC_BUNDLE, did=32)])
     assert 'data-sug="0,1"' in b and b.count('dp-sug">제안') == 2 and "세션 권장" not in b
@@ -245,17 +246,9 @@ def test_parked_left_counts_only_beside_live_decisions():
     assert dp.parked_left([live, done]) == 0                         # 답한 결정은 세지 않는다
 
 
-def test_tail_words():
+def test_render_word_counts_parked_beside_live():
+    """판 폼의 세션 낱말(`data-word`)은 판에 함께 실린 밀어 둔 결정도 센다."""
     r = _row(SEED)
-    t = dp.tail([r], live=False, wait_tag=True, age="16분째")
-    assert t == ('<span class="nw-k st-warn">결정</span> · 물음 2 · <span class="num">16분째</span> · 답하면 세션이 이어 뜬다')
-    two = dp.tail([r, _row(SEED, did=12)], live=True, wait_tag=False, age="")
-    assert "결정 2건" in two and "세션이 답을 기다린다" in two
-    snz = dp.tail([_row(SEED, deferred_at=AT)], live=False, wait_tag=False, age="")
-    assert snz.startswith('<span class="nw-k st-mute">밀어 둔 결정</span>')
-    # 지금 화면은 밀어 둔 결정을 판에 싣지 않으니 수를 따로 받는다
-    assert dp.tail([r], live=False, wait_tag=True, age="", parked=1).endswith(" · 밀어 둔 1건도 답해야 이어 뜬다")
-    assert 'data-word="밀어 둔 1건도 답해야 이어 뜬다"' in _render([r], wait_tag=True, parked=1)
     assert 'data-word="밀어 둔 1건도 답해야 이어 뜬다"' in _render([r, _row(SEED, did=12, deferred_at=AT)], wait_tag=True)
 
 
@@ -315,19 +308,19 @@ def test_only_a_parked_decision_left_is_still_a_single_one():
 
 def test_deferred_panel_offers_raise():
     r = _row(SEED, deferred_at="2026-12-01T00:00:00")
-    a = dp.acts("T", 7, [r], deferred=True)
+    a = dp.lines("T", 7, [r], deferred=True)
     assert 'name="on" value="0"' in a and "되올리기" in a and 'name="on" value="1"' not in a
-    assert 'action="/decisions/11/defer"' in a and '<input type="hidden" name="back" value="now">' in a
+    assert 'action="/decisions/11/defer"' in a and '<input type="hidden" name="back" value="flow">' in a
     assert 'href="/decisions?d=11"' in a and 'href="/issues/7"' in a
     assert "밀어 둔 결정 — 답하지 않으면" in _render([r], deferred=True)
-    live = dp.acts("T", 7, [_row(SEED)])
-    assert 'name="on" value="1"' in live and "밀어 두기" in live and 'data-rp-primary' in live
+    live = dp.lines("T", 7, [_row(SEED)])
+    assert 'name="on" value="1"' in live and "밀어 두기" in live
 
 
 def test_handle_defer_honours_back(conn):
     iid = tracker.create(conn, "밀어 둘 이슈", size="S")
     did = tracker.add_decision(conn, iid, title="고를 것", body="b", options=["가", "나"])
-    assert decisions.handle_defer(did, {"on": ["1"], "back": ["now"]}) == (200, "", "/")
+    assert decisions.handle_defer(did, {"on": ["1"], "back": ["now"]}) == (200, "", "/issues")   # 옛 「지금」 돌아올 곳은 이슈다(#20145 판 2)
     code, _msg, loc = decisions.handle_defer(did, {"on": ["0"]})
     assert code == 200 and loc.startswith(f"/decisions?d={did}")
 
@@ -346,5 +339,33 @@ def test_status_quo_proposal_is_prechecked():
     sq_head = decisions.split_label(tracker.STATUS_QUO_LABEL)["head"]
     send = re.search(r'<p class="dp-send" data-send>(.*?)</p>', h).group(1)
     assert send == f"보낼 답 — <b>{sq_head}</b>"
-    go = _go(dp.acts("T", 7, [r]))
+    go = _go(dp.go(7, [r]))
     assert go.group(1) == "현 상태 유지로 답하기" and "disabled" not in go.group(0)
+
+
+# ── 다시 챙길 날이 걸린 이슈의 결정(이슈 #20147 규칙 다) ─────────────────────────────────────
+
+RC_ISSUE = {**ISSUE, "archived_until": "2026-12-16", "wait_since": "2026-12-01", "wait_note": "제품 담당 확인"}
+RC_NOTE = "답해도 세션은 안 뜬다. 다시 챙길 날 12-16(수)이 걸려 있다. 이으려면 날짜를 지우고 띄운다"
+
+
+def test_answer_note_stands_before_the_send_line_on_the_list_panel():
+    assert recheck.ANSWER_NOTE_FMT.format(day="12-16(수)") == RC_NOTE
+    h = dp.render("T", RC_ISSUE, [_row(DFLT)], prior={}, back="flow")
+    assert RC_NOTE in h and h.index(RC_NOTE) < h.index('<p class="dp-send"')
+    assert RC_NOTE not in dp.render("T", RC_ISSUE, [_row(DFLT)], prior={}, back="flow", live=True)  # 산 세션이 받는다
+    assert RC_NOTE not in dp.render("T", {**ISSUE, "archived_until": "2026-12-16"}, [_row(DFLT)], prior={}, back="flow")
+
+
+def test_answer_note_stands_above_the_talk_card_send():
+    h = dp.talk_card("T", RC_ISSUE, _open([_row(DFLT, did=61)]))
+    assert RC_NOTE in h and h.index(RC_NOTE) < h.index('<div class="dc-ans">')
+    assert RC_NOTE not in dp.talk_card("T", RC_ISSUE, _open([_row(DFLT, did=61)]), live=True)
+    assert RC_NOTE not in dp.talk_card("T", ISSUE, _open([_row(DFLT, did=61)]))
+
+
+def test_answer_note_words():
+    assert recheck.answer_note(RC_ISSUE, False) == RC_NOTE
+    assert recheck.answer_note(RC_ISSUE, True) == ""
+    assert recheck.answer_note(ISSUE, False) == ""
+    assert recheck.DECISION_SKIP == "[결정 재개 안 함] 다시 챙길 날이 걸려 있다 — 사람이 띄운다"

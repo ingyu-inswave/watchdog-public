@@ -28,7 +28,7 @@ def fetch(path):
     """GET → (코드, 파싱한 JSON). 연결 실패는 종료 코드 2 로 끝낸다."""
     src = cli_token()
     if not src[0]:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")      # bin/issue 와 같은 글·같은 코드
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")      # bin/issue 와 같은 글·같은 코드
     base = src[1].rstrip("/")
     try:
         with cli_request("chain", path, method="GET", timeout=30, resolved=src) as r:

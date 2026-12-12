@@ -33,8 +33,8 @@ def test_card_on_top_in_zero_slots(personal):
 
 
 def test_card_names_standing_rows(personal):
-    personal(("/issues", "/zz-off", "/"))
-    assert "고른 화면 2칸 — 이슈 · 지금" in settings_page._my_menu_card()
+    personal(("/issues", "/zz-off", "/docs"))
+    assert "고른 화면 2칸 — 이슈 · 문서" in settings_page._my_menu_card()
 
 
 def test_card_link_prefixed(personal, monkeypatch):

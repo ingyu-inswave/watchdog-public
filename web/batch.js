@@ -4,7 +4,10 @@
       보이는 값은 적어 두지 않고 「서버가 받은 값 + 아직 답을 못 받은 누름들」에서 셈한다(`want`). 앞 누름이 나가는 중에 뒤
       누름을 되돌리거나 앞 것이 거절돼도 마지막으로 살아 있는 값이 선다. 잡 하나는 여러 자리(타일, 펼친 칸, 시트 속 복제)에
       서므로 `[data-job]` 마다 함께 그린다. 타일은 화면을 다시 읽기 전까지 자리를 옮기지 않는다.
-   ② 폰 — 타일 머리를 누르면 펼치지 않고 상세 시트가 펼친 칸을 복제해 연다. 시트 속 폼은 저마다 제 값으로 나간다. */
+      설정 화면 머지 큐 카드 행(`.mq-job`)도 같은 스위치를 쓴다 — 이름·새로 고침 확인은 `[data-job][data-title]` 로 찾는다(이슈 #20168).
+   ② 폰 — 타일 머리를 누르면 펼치지 않고 상세 시트가 펼친 칸을 복제해 연다. 시트 속 폼은 저마다 제 값으로 나간다.
+      타일 어디든 길게 눌러도 같은 시트다(엔진 `tap:'hold'`, 이슈 #20169) — 누름은 타일 자신의 몫(머리 → 시트, 스위치 → 켬·끔)이고,
+      길게 눌러 연 뒤 손을 뗄 때의 누름은 시트가 삼켜 스위치가 바뀌지 않는다. */
 (function(){
   var S=window.esqSwipe;if(!S)return;
   var LEFT='wd.batch.left',jobs={};   /* 잡 번호 → {got: 서버가 받은 값, ops: 아직 답을 못 받은 누름(오래된 것 먼저)} */
@@ -22,7 +25,7 @@
     var f=e.target,sw=!e.defaultPrevented&&f.querySelector&&f.querySelector('[data-bt-sw]'),own=sw&&f.closest('[data-job]');
     if(!own)return;
     e.preventDefault();
-    var id=own.getAttribute('data-job'),tile=document.querySelector('.bt[data-job="'+id+'"]'),name=tile?tile.getAttribute('data-title'):'';
+    var id=own.getAttribute('data-job'),tile=document.querySelector('[data-job="'+id+'"][data-title]'),name=tile?tile.getAttribute('data-title'):'';
     /* 보낼 값은 보이는 스위치에서 정한다 — 숨은 칸은 뒤로 가기 때 브라우저가 옛 글로 되살릴 수 있다 */
     var now=sw.getAttribute('aria-checked')==='true',j=jobs[id]||(jobs[id]={got:now,ops:[]}),op={on:!now};
     j.ops.push(op);
@@ -45,11 +48,11 @@
   try{
     var left=JSON.parse(sessionStorage.getItem(LEFT)||'null');
     sessionStorage.removeItem(LEFT);
-    var seen=left&&Date.now()-left.t<10000&&document.querySelector('.bt[data-job="'+left.id+'"]');
+    var seen=left&&Date.now()-left.t<10000&&document.querySelector('[data-job="'+left.id+'"][data-title]');
     if(seen&&seen.classList.contains('off')===left.on)setTimeout(function(){location.reload();},300);
   }catch(x){}
 
-  S.detail('[data-wd-tiles]','.bt',{title:'.bt-name',meta:'.bt-tail',extra:'.bt-x',acts:'',menu:'',key:'data-key',tap:false,open:function(sheet,row){
+  S.detail('[data-wd-tiles]','.bt',{title:'.bt-name',meta:'.bt-tail',extra:'.bt-x',acts:'',menu:'',key:'data-key',tap:'hold',open:function(sheet,row){
     /* 꼬리는 글만 복제된다 — 상태 색과 꺼짐은 조상의 표식이 정하므로 시트 몸에 단다 */
     var body=sheet.querySelector('.sd-body'),m=body.querySelector('.sd-m'),ic=row.querySelector('.bt-ic');
     body.setAttribute('data-job',row.getAttribute('data-job'));

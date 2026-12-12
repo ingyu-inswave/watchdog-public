@@ -1,6 +1,6 @@
 """작업 흐름 상세 패널·조각 갱신·머지 띠(이슈 #1082, spec 1055 §5.4 태스크 7·8).
 
-패널 구조(칩 href, 큰 아홉 칸, 결정 카드의 `back=flow`·포커스 열쇠, 최근 기록 다섯, 작성칸), 목록 조각의 뿌리와 실패
+판 구조(머리, 줄, 바닥의 채운 단추, 결정 판의 `back=flow`, 최근 기록 다섯, 단계 — 줄의 조건과 차례는 test_flow_lines.py), 목록 조각의 뿌리와 실패
 모양, 머지 띠가 `push_pending` 을 직접 부르지 않는 것, 세 GET 라우트를 소켓으로 지나가며 잰다."""
 import datetime as dt
 import inspect
@@ -46,68 +46,34 @@ def _seed_panel_issue():
 
 # ── 패널(태스크 7) ──────────────────────────────────────────────────────────
 
-def test_panel_state_chip_takes_the_word_of_a_round_that_ended(no_sessions, monkeypatch):
-    iid, one = _seed_panel_issue(), flow.one
-    monkeypatch.setattr(flow, "one", lambda *a, **k: dict(one(*a, **k), turn=None, ended_word="띄울 차례"))
-    _code, h = fv.render_panel("TOK", iid, now=NOW)
-    assert '<span class="k">상태</span> 띄울 차례</a>' in h
-
-
 def test_panel_structure(no_sessions):
+    """굴리는 몸과 붙박이 바닥 — 머리(번호 · 꼬리 글 · 닫기, 제목), 결정, 줄, 최근 기록, 단계 차례이고 바닥에는 채운 단추 하나다."""
     iid = _seed_panel_issue()
     code, h = fv.render_panel("TOK", iid, now=NOW)
     assert code == 200
-    assert h.startswith(f'<div class="wf-panel" data-panel="{iid}">') and h.endswith("</div>")
-    # 머리 — 번호, 전체 화면, 제목(이스케이프)
-    assert f'href="/issues/{iid}">' in h and "전체 화면" in h
-    assert "패널 견본 &lt;b&gt;굵게&lt;/b&gt;" in h and "<b>굵게</b>" not in h
-    # 칩 줄은 상세의 설정 블록으로, 둘째 칸 「저장소」만 저장소 시트로(이슈 #20028)
-    chips = re.findall(r'<a class="ichip" href="([^"]+)"', h)
-    assert chips.pop(1) == f"/issues/{iid}#irepo" and chips and set(chips) == {f"/issues/{iid}#iset"}
-    # 큰 아홉 칸 — 세션 다섯 + 머지 넷, 단계 이름이 칸 밑에
-    big = h[h.index('class="wf-big"'):h.index('class="wf-stage')]
-    assert re.findall(r"<b>([^<]+)</b>", big) == list(flow.SESSION_PHASES) + list(flow.MERGE_STAGES)
-    assert "14:00" in big                                   # 등록 칸 밑에 요청 등록 시각
-    # 상태 글과 행 동작(키 층 항목)
-    stage = h[h.index('class="wf-stage'):]
-    assert stage.startswith('class="wf-stage hot" data-nav-item>')
-    assert "data-nav-main" in stage.split("</div>")[0]
-
-
-def test_panel_chip_line_ends_with_icon_only_branch_shortcuts(no_sessions, tmp_path, monkeypatch,
-                                                              code_server_base):
-    """칩 줄 끝에 아이콘만 셋(이슈 #1119, spec 1113 §4.7·§4.5 규칙 1) — 이름은 `aria-label`, 아이콘은 숨김."""
-    import config
-    import links
-    import livediff
-    root = tmp_path / "edge"
-    root.mkdir()
-    monkeypatch.setitem(config.MERGE_REPOS["edge"], "path", str(root))
-    wt = livediff.WT("i9-feat", str(root / ".worktrees" / "i9-feat"), str(root), "develop")
-    monkeypatch.setattr(links, "branch_map_for", lambda repo: {"feat-x": [wt.path]} if repo == "edge" else {})
-    monkeypatch.setattr(links, "worktree_index", lambda: {wt.slug: wt})
-    iid = _seed_panel_issue()
-    _code, h = fv.render_panel("TOK", iid, now=NOW)
-    line = h[h.index('<div class="wf-chipline">'):h.index('class="wf-big"')]
-    nav = re.search(r'<div class="id-chiprow" role="navigation" aria-label="설정 요약">.*?</div>', line).group(0)
-    assert "wf-sc" not in nav                       # 바로가기는 「설정 요약」 길잡이 밖, 제 이름의 묶음이다
-    group = line[line.index('<span class="wf-sc" role="group" aria-label="바로가기">'):]
-    links_ = re.findall(r'<a class="btn sm ghost icon" href="([^"]+)"[^>]*aria-label="([^"]+)"[^>]*>(.*?)</a>', group)
-    assert [(href, name) for href, name, _f in links_] == [
-        ("/code/edge/feat-x/changes?base=develop", "코드"), ("/o/i9-feat", "code-server"),
-        ("/live/i9-feat", "관전")]
-    for (_h, _n, face), ic in zip(links_, ("difference", "edit", "remove_red_eye")):
-        assert face == f'<span class="msr" aria-hidden="true">{ic}</span>'         # 글 없음
-
-
-def test_panel_without_a_branch_has_no_shortcut_group(no_sessions):
+    assert h.startswith(f'<div class="wf-panel" data-panel="{iid}" data-pri="answer"><div class="wf-pb" data-wf-body><div class="wf-dh">')
+    head = h[:h.index('class="wf-dec"')]
+    # 머리는 번호와 닫기, 단계 낱말·까닭은 제목 아래 값 표(이슈 #20284 S4) — 견본은 머지 요청이 걸려 있어 「머지」
+    assert f'<p class="wf-dm"><span class="id">#{iid}</span></p>{fv.PANEL_X}' in head
+    vt = head[head.index('<dl class="wf-vt">'):head.index("</dl>")]
+    assert "<b>머지</b>" in vt and '<span class="nw-k st-warn">' in vt
+    assert '<h2 class="wf-dt">패널 견본 &lt;b&gt;굵게&lt;/b&gt;</h2>' in head and "<b>굵게</b>" not in h
+    marks = ['class="wf-dt"', 'class="wf-dec"', 'class="wf-ls"', ">최근 기록<", ">이 이슈의 단계<", ">이번 회차가 한 일<",
+             'class="wf-big"', "data-wf-foot"]
+    assert [h.index(m) for m in marks] == sorted(h.index(m) for m in marks)
+    # 단계 — 세션 다섯 + 머지 넷, 처음 시각은 올림 글
+    big = h[h.index('class="wf-big"'):h.index("data-wf-foot")]
+    assert re.findall(r"</i>([^<]+)</span>", big) == list(flow.SESSION_PHASES) + list(flow.MERGE_STAGES)
+    assert re.search(r'title="등록 [^"]*14:00"', big)
+    # 행이 가는 곳이 채운 단추면 바닥에 그 링크 하나
     conn = tracker.connect()
     try:
-        iid = new_issue(conn, "브랜치 없는 이슈")
+        plain = new_issue(conn, "결정 없는 이슈")
     finally:
         conn.close()
-    _code, h = fv.render_panel("TOK", iid, now=NOW)
-    assert 'class="wf-sc"' not in h
+    _code, h = fv.render_panel("TOK", plain, now=NOW)
+    foot = h[h.index("data-wf-foot"):]
+    assert foot.count("<a ") == 1 and f'data-wf-pri href="/issues/{plain}#info"' in foot and "data-pri" not in h
 
 
 def _open_decision_ids(iid):
@@ -138,14 +104,14 @@ def test_panel_decision_area_is_the_shared_decision_board(no_sessions):
     assert f'name="d{did}_opt" value="1"' in board and f'name="d{did}_opt" value="2"' in board
     # 판 줄과 주 단추는 보인다 — 숨은 행 → 판 묶음이 아니다
     assert "rp-acts" not in board and " hidden" not in board.split("</form>", 1)[1]
-    lines = board[board.index('<div class="wf-dl">'):board.index('<div class="wf-dgo">')]
+    lines = board[board.index('<div class="wf-dl">'):board.index('<div class="wf-dgo pri">')]
     assert f'action="/decisions/{did}/defer"' in lines and ui.hidden("back", flow.BACK) in lines
     assert f'href="/decisions?d={did}"' in lines and "이슈 열기" not in lines
-    go = re.search(r'<div class="wf-dgo">(<button[^>]*>.*?</button>)</div>$', board).group(1)
+    go = re.search(r'<div class="wf-dgo pri">(<button[^>]*>.*?</button>)</div>$', board).group(1)
     assert go == decision_panel.go(iid, _decision_rows(iid))
     assert f'data-dp-go data-dkey="dec-{iid}"' in go
-    # 결정은 최근 기록 위, 리포트 덩이 아래
-    assert h.index('class="wf-stage') < h.index('class="wf-dec"') < h.index('<form class="wf-plog"')
+    # 결정은 줄 위
+    assert h.index('class="wf-dec"') < h.index('class="wf-ls"') < h.index(">최근 기록<")
 
 
 def _decision_rows(iid):
@@ -181,44 +147,10 @@ def test_panel_without_open_decisions_has_no_board(no_sessions):
     assert "data-dp-root" not in h and "data-dp-go" not in h
 
 
-def test_panel_stage_carries_the_row_menu_with_flow_extras(no_sessions, monkeypatch):
-    """목록 행의 ⋯ 이 보이지 않게 되어(판 4) 같은 행 메뉴를 패널 상태 줄의 행 동작 옆에 단다 — 흐름 전용 인자(회차 bg,
-    브랜치 바로가기)도 목록 행과 같게 넘긴다."""
-    iid = _seed_panel_issue()
-    real_one = flow.one
-    seen = {}
-
-    def one(conn, i, **kw):
-        r = real_one(conn, i, **kw)
-        r.update(next_bg="abcd1234", shortcuts=[("코드", "/code/x", "difference")])
-        return r
-
-    def spy(r, token, back, **kw):
-        seen.update(iid=r["id"], token=token, back=back, **kw)
-        return '<details class="rowmenu">SPY</details>'
-
-    monkeypatch.setattr(flow, "one", one)
-    monkeypatch.setattr(issues, "_row_menu", spy)
-    _code, h = fv.render_panel("TOK", iid, now=NOW)
-    assert seen == {"iid": iid, "token": "TOK", "back": "/issues", "round_bg": "abcd1234",
-                    "shortcuts": [("코드", "/code/x", "difference")], "turn": None}
-    stage = h[h.index('class="wf-stage'):]
-    stage = stage[:stage.index("</div>")]
-    assert stage.endswith('<details class="rowmenu">SPY</details>')
-    assert stage.index("data-nav-main") < stage.index("rowmenu")
-
-
-def test_panel_stage_row_menu_is_the_real_menu(no_sessions):
-    iid = _seed_panel_issue()
-    _code, h = fv.render_panel("TOK", iid, now=NOW)
-    stage = h[h.index('class="wf-stage'):h.index('class="wf-dec"')]
-    assert '<details class="rowmenu">' in stage and f'action="/issues/{iid}/state"' in stage
-
-
 def test_panel_shows_last_five_timeline_events(no_sessions):
     iid = _seed_panel_issue()
     _code, h = fv.render_panel("TOK", iid, now=NOW)
-    tl = h[h.index('<div class="tl"'):h.index('<form class="wf-plog"')]
+    tl = h[h.index('<div class="tl"'):h.index(">이 이슈의 단계<")]
     assert tl.count('class="tli') == fv.PANEL_EVENTS
     assert "기록 0" not in tl and "기록 5" in tl              # 꼬리 다섯(등록·앞 기록은 밖)
     assert "tlmore" not in tl                                  # 접이 없이 다섯
@@ -252,9 +184,25 @@ def test_panel_for_chain_member_draws_the_representative_and_member_decisions(no
     assert f'data-dkey="dec-{root}" data-iid="{root}"' in board and f'data-dp-go data-dkey="dec-{root}"' in board
 
 
+def test_panel_head_value_table(no_sessions):
+    """판 머리 — 제목 바로 아래 값 표(이슈 #20284 S4)이고 `.wf-dm` 문단은 번호뿐이다(꼬리 글이 머리와 값 표에 두 번 서지 않는다)."""
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "값 표 견본")
+        tracker.add_log(conn, iid, "기록")
+    finally:
+        conn.close()
+    code, h = fv.render_panel("TOK", iid, now=NOW)
+    assert code == 200 and "data-fail" not in h
+    dm = re.search(r'<p class="wf-dm"[^>]*>(.*?)</p>', h, re.S)
+    assert dm.group(0) == f'<p class="wf-dm"><span class="id">#{iid}</span></p>'
+    assert f'<h2 class="wf-dt">값 표 견본</h2><dl class="wf-vt">' in h and h.count('class="wf-vt"') == 1
+    assert 'class="wf-swk"' not in h and 'class="wf-wk"' not in h
+
+
 def test_panel_missing_issue_is_404_with_same_root(no_sessions):
     code, h = fv.render_panel("TOK", 987654, now=NOW)
-    assert code == 404 and h.startswith('<div class="wf-panel" data-panel="987654">')
+    assert code == 404 and h.startswith('<div class="wf-panel" data-panel="987654" data-fail>')
     assert 'class="alert"' in h and 'href="/issues/987654#info"' in h
 
 
@@ -273,9 +221,9 @@ def test_big_cells_times_and_words():
            "evidence": {"설계": "2026-10-14T09:10:00", "계획": "2026-10-13T18:05:00"},
            "req": {"state": "running", "created": "2026-10-14T13:00:00", "updated": "2026-10-14T13:20:00"}}
     h = fv.big_cells(row, now=NOW)
-    smalls = re.findall(r"<small>([^<]*)</small>", h)
-    assert smalls[:5] == ["09:10", "10-13 18:05", "하는 중", "아직", "아직"]
-    assert smalls[5:] == ["끝남", "13:00", "13:20", "아직"]
+    tips = re.findall(r'<span class="wf-bc" title="([^"]*)">', h)
+    assert tips == ["설계 · 끝남 · 09:10", "계획 · 끝남 · 10-13 18:05", "구현 · 하는 중", "리뷰 · 아직", "리포트 · 아직",
+                    "대기 · 끝남", "등록 · 끝남 · 13:00", "진행 · 하는 중 · 앞선 실패 1 · 13:20", "완료 · 아직"]
     assert '<b class="wf-n">1</b>' in h                      # 앞선 실패 수는 진행 칸에
 
 
@@ -292,9 +240,8 @@ def test_flow_one_returns_none_for_missing_and_keeps_old_done_row(no_sessions):
         conn.close()
 
 
-def test_panel_of_a_closed_parent_shows_its_followups_block(no_sessions):
-    """닫힌 부모 A + 열린 자식 B — 패널은 A 자신의 예외 행(판단 13)이고, 리포트 덩이 바로 뒤에 「후속」 덩이(판단 36)와
-    「세션 n번 띄움 · 나: …」 한 줄(판단 8)이 선다. 리포트 덩이는 하나뿐이다."""
+def test_panel_of_a_closed_parent_offers_its_followups(no_sessions):
+    """닫힌 부모 A + 열린 자식 B — 판은 A 자신의 예외 행(판단 13)이고, 후속마다 줄 하나, 제목 아래 「세션 n번 띄움 · 나: …」 한 줄(판단 8)이다."""
     conn = tracker.connect()
     try:
         a, b = new_issue(conn, "부모"), new_issue(conn, "후속 <i>기울임</i>")
@@ -310,19 +257,9 @@ def test_panel_of_a_closed_parent_shows_its_followups_block(no_sessions):
         conn.close()
     code, h = fv.render_panel("TOK", a, now=NOW)
     assert code == 200 and h.startswith(f'<div class="wf-panel" data-panel="{a}">')
-    fub = h[h.index('<div class="pk-rb wf-fub">'):]
-    fub = fub[:fub.index("</div>") + 6]
-    assert '<h3 class="pk-sh">후속 <span class="pk-c">1</span></h3>' in fub
-    assert f'href="/issues/{b}"' in fub and '<span class="nw-k st-warn">대기 · 띄운 적 없음</span>' in fub
-    assert "후속 &lt;i&gt;기울임&lt;/i&gt;" in fub and "<i>기울임</i>" not in fub
-    assert '<p class="pk-note">세션 1번 띄움 · 나: 이어서 &lt;b&gt;해&lt;/b&gt;</p>' in fub
-    assert h.count('<h3 class="pk-sh">리포트') == 1 and h.index('<h3 class="pk-sh">리포트') < h.index("wf-fub")
-
-
-def test_panel_of_an_open_row_has_only_the_session_line(no_sessions):
-    iid = _seed_panel_issue()
-    _code, h = fv.render_panel("TOK", iid, now=NOW)
-    assert "wf-fub" not in h and '<p class="pk-note wf-sess">세션 0번 띄움</p>' in h
+    line = re.search(rf'<a data-pl="fu-{b}"[^>]* href="/issues/{b}#launch">(.*?)</a>', h).group(1)
+    assert f"후속 #{b} 띄우러 가기" in line and "<small>후속 &lt;i&gt;기울임&lt;/i&gt;</small>" in line and "<i>기울임</i>" not in h
+    assert '<p class="wf-si">세션 1번 띄움 · 나: 이어서 &lt;b&gt;해&lt;/b&gt;</p>' in h
 
 
 # ── 목록 조각(태스크 8) ─────────────────────────────────────────────────────
@@ -330,16 +267,26 @@ def test_panel_of_an_open_row_has_only_the_session_line(no_sessions):
 def test_list_fragment_root_is_the_list_with_counts(monkeypatch):
     rows = flow.rows([{"id": 1, "title": "t", "state": "open", "tags": "", "done_at": None}], [], [], {},
                      today="2026-10-14", now=NOW)
-    monkeypatch.setattr(flow, "build", lambda conn, now=None: (rows, [("알림 제목", "사유", "")], "<p>낡음</p>"))
+    monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (rows, [("알림 제목", "사유", "")], "<p>낡음</p>"))
+    import changes
+    monkeypatch.setattr(changes, "stamp", lambda: ("bt", 7))
     h = fv.render_list_fragment("TOK")
-    assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록" '
-                        'data-sub="내 차례 0 · 진행 중 0 · 예약 0 · 최근 끝남 0 · 대기 1">')
+    # 뿌리 여는 꼬리표의 속성 차례는 재지 않는다 — web/flow.js `refreshList` 는 뿌리를 `matches('[data-pane=list]')`·`getAttribute('data-sub')`
+    # 로 읽는다. 제목 줄 수(`style="--row-title-lines:N"`, 이슈 #20284) 같은 속성이 더 붙어도 뿌리와 수는 그대로여야 한다
+    root = re.match(r"<div ([^>]*)>", h)
+    assert root, h[:80]
+    attrs = dict(re.findall(r'([a-z-]+)="([^"]*)"', root.group(1)))
+    assert attrs["class"] == "wf-list lite" and attrs["data-pane"] == "list" and attrs["aria-label"] == "작업 목록"
+    assert attrs["data-sub"] == "내 차례 0 · 진행 중 0 · 예약 0 · 최근 끝남 0 · 대기 1"
+    assert attrs["data-unpicked"] == "0" and attrs["data-mis"] == "0"          # 머리 링크를 고치는 두 수(#20179 판 5 작업 2)
+    assert attrs["data-tab"] == "work" and root.group(1).count("data-tabcount='{\"work\":[0,0],\"mine\":[0,0]}'") == 1
+    assert attrs["data-fresh-seq"] == "7" and attrs["data-fresh-boot"] == "bt"   # 제 쓰기 표에 돌려줄 번호(#20326)
     assert "알림 제목" in h and "<p>낡음</p>" in h and 'data-key="issue-1"' in h
     assert "<html" not in h and "<script" not in h
 
 
 def test_list_fragment_failure_is_alert_shaped(monkeypatch):
-    def boom(conn, now=None):
+    def boom(conn, now=None, **kw):
         raise RuntimeError("깨짐")
     monkeypatch.setattr(flow, "build", boom)
     h = fv.render_list_fragment("TOK")
@@ -347,7 +294,7 @@ def test_list_fragment_failure_is_alert_shaped(monkeypatch):
 
 
 def test_flow_page_has_no_meta_refresh_and_carries_flow_js(monkeypatch):
-    monkeypatch.setattr(flow, "build", lambda conn, now=None: ([], [], ""))
+    monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: ([], [], ""))
     h = fv.render_page("TOK")
     assert 'http-equiv="refresh"' not in h
     assert f"<script>{ui.FLOW_JS}</script>" in h
@@ -357,7 +304,7 @@ def test_flow_page_has_no_meta_refresh_and_carries_flow_js(monkeypatch):
 def test_flow_page_carries_the_decision_board_scripts_after_the_engine(monkeypatch):
     """패널 결정 판(이슈 #2344 판 4) — 결정 판 클라이언트(decpanel)와 「방금 처리」 기록(recent_done)을 싣는다. 판은 유예
     엔진(swipe)을 쓰니 그 뒤다. 행 → 판 부품(rowpanel)은 싣지 않는다 — 데스크톱에 `aside#rp-panel` 이 뜨면 안 된다."""
-    monkeypatch.setattr(flow, "build", lambda conn, now=None: ([], [], ""))
+    monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: ([], [], ""))
     h = fv.render_page("TOK")
     at = {k: h.index(f"<script>{getattr(ui, k)}</script>") for k in ("SWIPE_JS", "RECENT_DONE_JS", "DECPANEL_JS")}
     assert at["SWIPE_JS"] < at["RECENT_DONE_JS"] < at["DECPANEL_JS"]
@@ -436,9 +383,9 @@ def test_routes_through_the_socket(monkeypatch, no_sessions):
         s, body = c.get("/issues/flow")
         assert s == 200 and body.startswith('<div class="wf-list lite" data-pane="list"')
         s, body = c.get(f"/issues/{iid}/panel")
-        assert s == 200 and body.startswith(f'<div class="wf-panel" data-panel="{iid}">')
+        assert s == 200 and body.startswith(f'<div class="wf-panel" data-panel="{iid}" ')
         s, body = c.get("/issues/987654/panel")
-        assert s == 404 and body.startswith('<div class="wf-panel" data-panel="987654">')
+        assert s == 404 and body.startswith('<div class="wf-panel" data-panel="987654" data-fail>')
         s, body = c.get("/merge/strip")
         assert s == 200 and body.startswith('<div class="wf-strip" data-slot="merge-strip"')
         s, _body = c.get(f"/issues/{iid}/panel/x")
@@ -453,3 +400,315 @@ def test_panel_without_now_borrows_the_session_list_cache(monkeypatch):
     iid = _seed_panel_issue()
     fv.render_panel("TOK", iid)
     assert seen == [None]
+
+
+# ── 판에서 한 일의 되돌리기(이슈 #20145 작업 4, 판단 41·42) ───────────────────────
+
+def _doing_issue():
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "되돌리기 견본")
+        conn.execute("UPDATE issue SET state='doing' WHERE id=?", (iid,))
+        conn.commit()
+        return iid, flow.one(conn, iid, now=NOW)
+    finally:
+        conn.close()
+
+
+def test_panel_action_forms_carry_what_undo_needs(no_sessions):
+    """완료·상태 폼은 그릴 때의 상태(`data-wf-was`)를 달아 web/flow.js 가 `was`·`end`·`undo_any` 를 실어 보낸다. 고정 폼은 차례를 주고받는
+    JSON 길(`/talk/pin`)을 달고, 스크립트가 없을 때 내는 폼 길(`/pin`)은 그대로다. 폰 시트 줄도 같은 폼이다."""
+    iid, row = _doing_issue()
+    for phone in (False, True):
+        lines = dict(fv.panel_lines(row, token="T", phone=phone))
+        assert re.search(rf'<form data-pl="done" action="/issues/{iid}/state" method="post" data-wf-was="doing">', lines["done"])
+        assert 'name="state" value="done"' in lines["done"] and 'name="end"' not in lines["done"]
+        assert re.search(rf'<form data-pl="state" [^>]*action="/issues/{iid}/state" [^>]*data-wf-was="doing"', lines["state"])
+        assert re.search(rf'<form data-pl="pin" action="/issues/{iid}/pin" method="post" data-wf-json="/issues/{iid}/talk/pin">',
+                         lines["pin"])
+        assert "data-wf-" not in lines["next"]                     # 「다음으로」는 되돌리기가 없다 — 폼 그대로 낸다
+
+
+def _day(n):
+    return (dt.date.today() + dt.timedelta(days=n)).isoformat()
+
+
+def test_archive_and_unarchive_answer_json_with_the_way_back(no_sessions):
+    """`fmt=json` 이면 보관·해제가 `{ok, said, archived, undo, undo_to}` 로 답한다. 보관의 되돌리기는 해제, 해제의 되돌리기는 앞 기한으로 다시
+    보관이다(판단 42). 주소는 접두를 품은 `ui.addr` 이다. `fmt` 가 없으면 종전처럼 `back` 으로 302 다."""
+    import json
+    iid, _row = _doing_issue()
+    code, body, loc = issues.handle_archive(iid, {"until": [_day(7)], "fmt": ["json"]})
+    j = json.loads(body)
+    assert (code, loc) == (200, "") and j["ok"] and j["archived"] is True and j["undo"] == {}
+    assert j["undo_to"] == f"/issues/{iid}/unarchive" and _day(7)[5:] in j["said"]
+    code, body, loc = issues.handle_unarchive(iid, {"fmt": ["json"]})
+    j = json.loads(body)
+    assert (code, loc) == (200, "") and j["ok"] and j["archived"] is False
+    assert j["undo"] == {"until": _day(7)} and j["undo_to"] == f"/issues/{iid}/archive"
+    conn = tracker.connect()
+    try:
+        assert not tracker.get(conn, iid)["archived_until"]
+    finally:
+        conn.close()
+    assert issues.handle_archive(iid, {"until": [_day(7)], "back": ["/issues"]})[::2] == (200, "/issues")
+    assert issues.handle_unarchive(iid, {"back": ["/issues"]})[::2] == (200, "/issues")
+
+
+def test_archive_refusals_answer_json_and_change_nothing(no_sessions):
+    """거절은 `{ok: false, said}` 이고 아무것도 안 바꾼다 — 화면은 그 글을 알림으로 세우고 행과 판을 그대로 둔다. 보관 중이 아닌 것을
+    해제하면 그새 바뀐 것이다(409)."""
+    import json
+    iid, _row = _doing_issue()
+    code, body, _ = issues.handle_archive(iid, {"until": [_day(0)], "fmt": ["json"]})
+    assert code == 400 and json.loads(body)["ok"] is False and "보관하지 못했다" in json.loads(body)["said"]
+    code, body, _ = issues.handle_unarchive(iid, {"fmt": ["json"]})
+    assert code == 409 and json.loads(body)["ok"] is False and "보관 중이 아니다" in json.loads(body)["said"]
+    code, body, _ = issues.handle_archive(987654, {"until": [_day(7)], "fmt": ["json"]})
+    assert code == 404 and json.loads(body)["ok"] is False
+    conn = tracker.connect()
+    try:
+        assert not tracker.get(conn, iid)["archived_until"]
+    finally:
+        conn.close()
+
+
+# ── 「내가 할 일」 행의 판(이슈 #20152 판 1 작업 4) ─────────────────────────────
+
+def _mine_row(iid=6, state="open", **kw):
+    import mine_view
+    from test_flow_view import _me
+    import test_flow
+    issue = _me(iid, state, **kw)
+    (r,) = test_flow._rows([issue])
+    assert fv.tab_of(r) == "mine"
+    r["mb"] = mine_view.item_of(r, NOW.date(), rec=issue)
+    return r
+
+
+def test_mine_panel_move_line():
+    """「내가 할 일」 행 판 — 설정 묶음 맨 앞 「옮기기」 줄(단추 넷, 구획 이름 차례, 지금 칸이 눌림), 바닥 채운 단추는 「완료」. 작업 탭 행
+    판은 지금과 같다."""
+    import mine
+    r = _mine_row(6, tags=mine.TAG_WAIT)
+    lines = fv.panel_lines(r, token="T")
+    keys = [k for k, _h in lines]
+    assert keys == ["info", "launch", "move", "wdays", "pin", "next", "recheck", "archive", "state", "edit", "log"]   # `wdays` — 매주 켜는 줄(판 3)
+    assert fv.LINE_GROUP["move"] == fv.LINE_GROUP["pin"] == 4
+    move = dict(lines)["move"]
+    btns = re.findall(r'<button type="button" data-mine-to="(\w+)" data-iid="6" data-was="([0-9a-f]+)"'
+                      r' aria-pressed="(true|false)"([^>]*)>([^<]+)</button>', move)
+    assert [(b[0], b[4]) for b in btns] == [("now", "지금 할 것"), ("wait", "기다리는 것"), ("todo", "할 일"), ("decide", "정할 것")]
+    assert [b[2] for b in btns] == ["false", "true", "false", "false"] and {b[1] for b in btns} == {r["mb"]["was"]}
+    assert "disabled" not in btns[1][3] and 'title="여기 있다"' in btns[1][3]      # 지금 칸 — 포커스가 서게 꺼지지 않는다
+    assert "swap_horiz" in move and 'data-pl="move"' in move
+    key, pri = fv.panel_primary(r, token="T")
+    assert key == "done" and re.search(r'<form data-pl="done" action="/issues/6/state" method="post" data-wf-was="open" data-wf-pri>', pri)
+    assert 'name="state" value="done"' in pri and ">완료</button>" in pri.replace(ui.icon("check") + " ", "")
+    # 팀 이슈 — 갈래 칸은 꺼지고 까닭을 올림 글로
+    r["mb"] = dict(r["mb"], team=True)
+    r["mb"]["mv"] = mine.move_table(r["mb"], NOW.date())
+    tm = dict(fv.panel_lines(r, token="T"))["move"]
+    assert re.search(r'data-mine-to="todo"[^>]* disabled title="' + mine.TEAM_OFF + '"', tm)
+    # 작업 탭 행은 그대로
+    from test_flow_view import _me
+    import test_flow
+    (w,) = test_flow._rows([_me(5, owner="")])
+    assert [k for k, _h in fv.panel_lines(w, token="T")] == ["launch", "pin", "asker", "next", "recheck", "archive", "state", "edit", "log", "done"]
+    assert fv.panel_primary(w, token="T")[0] == "info"
+
+
+def test_mine_closed_panel_reopen():
+    """「최근 끝남」의 직접 이슈 판 — 바닥 채운 단추가 「다시 열기」(`state=open`, `data-pl="state"` 라 flow.js 가 되돌리기 길로 낸다)."""
+    r = _mine_row(8, "done", done_at="2026-10-13T10:00:00")
+    key, pri = fv.panel_primary(r, token="T")
+    assert key == "reopen"
+    assert re.search(r'<form data-pl="state" action="/issues/8/state" method="post" data-wf-was="done" data-wf-pri>', pri)
+    assert 'name="state" value="open"' in pri and fv.REOPEN in pri
+    assert "move" not in [k for k, _h in fv.panel_lines(r, token="T")]        # 끝난 일은 옮기지 않는다
+
+
+def test_mine_panel_renders_with_db_material(no_sessions):
+    """판 조각(`render_panel`)도 「내가 할 일」 행이면 DB 에서 `mb` 를 싣는다 — 「옮기기」 줄과 「완료」 바닥."""
+    conn = tracker.connect()
+    try:
+        iid = new_issue(conn, "견적 보내기", owner="me")
+    finally:
+        conn.close()
+    code, h = fv.render_panel("T", iid, now=NOW)
+    assert code == 200 and 'data-pl="move"' in h and f'data-mine-to="now" data-iid="{iid}"' in h
+    foot = h[h.index("data-wf-foot"):]
+    assert 'data-pl="done"' in foot and "data-wf-pri" in foot
+
+
+def test_mine_rc_row_has_one_close_path():
+    """챙길 날이 돌아온 직접 이슈 판 — 바닥 「완료」 하나가 닫는 길이고 「완료로」(`rcdone`) 줄은 없다. 「날짜 다시 잡기」는 남는다."""
+    import mine_view
+    import test_flow
+    from test_flow_view import _rc_issue
+    issue = _rc_issue(5)
+    (r,) = test_flow._rows([issue])
+    assert fv.tab_of(r) == "mine" and r["rc_only"]
+    r["mb"] = mine_view.item_of(r, NOW.date(), rec=issue)
+    keys = [k for k, _h in fv.panel_lines(r, token="T")]
+    assert "rcdone" not in keys and "recheck" in keys and fv.panel_primary(r, token="T")[0] == "done"
+    (w,) = test_flow._rows([_rc_issue(5, owner="")])          # 작업 탭의 챙길 차례 행은 그대로
+    assert "rcdone" in [k for k, _h in fv.panel_lines(w, token="T")]
+
+
+# ── 「내가 할 일」 매주 하는 일의 판(이슈 #20152 판 3 작업 6) ─────────────────────
+
+def _jobs():
+    """`batch.draft_jobs` 꼴 — 켜진 작업 둘(목 08:30·화 08:30), 꺼진 작업, 다른 이슈가 쥔 작업."""
+    return [{"key": "repo.rk.weekly", "name": "주간보고 초안", "on": True, "scheds": [({3}, "08:30")], "when": "매주 목 08:30", "jid": 1},
+            {"key": "repo.rk.tue", "name": "화요 초안", "on": True, "scheds": [({1}, "08:30")], "when": "매주 화 08:30", "jid": 2},
+            {"key": "repo.rk.monthly", "name": "월간 정리", "on": False, "scheds": [], "when": "", "jid": 3},
+            {"key": "repo.rk.other", "name": "분기 정리", "on": True, "scheds": [({4}, "09:00")], "when": "매주 금 09:00", "jid": 4}]
+
+
+def _week_row(iid=6, st=None, *, jobs="default", job="", days="목", **kw):
+    """매주 행 — 기한 내일(목), 오늘 2026-10-14(수). `row["week"]` 는 `_attach_week` 가 짓는 꼴."""
+    import mine_view
+    import test_flow
+    from test_flow_view import _me
+    issue = _me(iid, "open", title="주간 보고 올리기", due="2026-10-15", **kw)
+    (r,) = test_flow._rows([issue])
+    assert fv.tab_of(r) == "mine"
+    r["week"] = {"days": days, "job": job, "job_name": "", "draft": (st or {}).get("k", ""), "st": st, "lead": 1, "was": "0123456789abcdef",
+                 "next": "2026-10-22", "jobs": _jobs() if jobs == "default" else jobs, "taken": {"repo.rk.other": 9}, "home": ""}
+    r["mb"] = mine_view_item(r, issue)
+    return r
+
+
+def mine_view_item(r, issue):
+    import mine_view
+    return mine_view.item_of(r, NOW.date(), rec=issue)
+
+
+def test_week_panel_lines():
+    """매주 행 판 — 묶음 4 가 `move` 다음 `wdays`·`wjob`·`wskip`, 묶음 5 는 `wstop`(「완료로」 대신), 바닥은 「이번 차례 끝 · 다음 10/22(목)」."""
+    r = _week_row(6)
+    keys = [k for k, _h in fv.panel_lines(r, token="T")]
+    assert keys == ["info", "launch", "move", "wdays", "wjob", "wskip", "pin", "next", "recheck", "archive", "state", "edit", "log", "wstop"]
+    assert "done" not in keys and "rcdone" not in keys
+    assert {k: fv.LINE_GROUP[k] for k in ("wend", "wdays", "wjob", "wskip", "wstop")} == {"wend": 4, "wdays": 4, "wjob": 4, "wskip": 4, "wstop": 5}
+    lines = dict(fv.panel_lines(r, token="T"))
+    # 요일 줄 — 폼 하나에 요일 단추(월~금, 걸린 것만 눌림), JS 없이도 낸다
+    days = lines["wdays"]
+    assert re.match(r'<form data-pl="wdays" class="mb-mvl mw-days" role="group" aria-label="매주" action="/issues/6/week" method="post" data-mw>', days)
+    assert 'name="do" value="day"' in days and 'name="was" value="0123456789abcdef"' in days and 'name="token" value="T"' in days
+    assert re.findall(r'<button type="submit" name="day" value="(.)" aria-pressed="(true|false)"', days) == [
+        ("월", "false"), ("화", "false"), ("수", "false"), ("목", "true"), ("금", "false")]
+    assert "replay" in days and " 매주</span>" in days
+    skip = lines["wskip"]
+    assert re.match(r'<form data-pl="wskip" action="/issues/6/week" method="post" data-mw>', skip) and 'name="do" value="skip"' in skip
+    assert "이번은 건너뛰기" in skip and 'name="was" value="0123456789abcdef"' in skip
+    stop = lines["wstop"]
+    assert re.match(r'<form data-pl="wstop" action="/issues/6/state" method="post" data-wf-was="open">', stop)
+    assert 'name="state" value="done"' in stop and "반복 그만두기 — 이슈를 닫는다" in stop and "stop_circle" in stop
+    out = fv._lines_html(r, token="T", phone=False)
+    assert '<hr class="wf-gap end"><form data-pl="wstop"' in out                  # 묶음 5 가 끝 간격 뒤
+    key, pri = fv.panel_primary(r, token="T")
+    assert key == "wend"
+    assert re.search(r'<form data-pl="wend" action="/issues/6/week" method="post" data-mw data-wf-pri>', pri)
+    assert 'name="do" value="end"' in pri and 'name="was" value="0123456789abcdef"' in pri and "이번 차례 끝 · 다음 10/22(목)" in pri
+    # 토·일은 걸려 있을 때만 단추가 선다
+    sat = dict(fv.panel_lines(_week_row(6, days="목토"), token="T"))["wdays"]
+    assert re.findall(r'name="day" value="(.)" aria-pressed="(true|false)"', sat)[-1] == ("토", "true") and "일" not in re.findall(r'value="(.)"', sat)
+
+
+def test_week_panel_ready_primary():
+    """초안이 와 있으면 바닥이 「초안 열기」(그 리포트, 채운 단추 표식)이고 「이번 차례 끝」은 묶음 4 의 첫 줄(`move` 앞)로 선다."""
+    r = _week_row(6, {"k": "ready", "rid": 5, "at": "08:41", "why": ""}, job="repo.rk.weekly")
+    key, pri = fv.panel_primary(r, token="T")
+    assert key == "wdraft"
+    assert re.match(r'<a data-pl="wdraft" data-wf-pri href="/issues/6/report/5">', pri) and "초안 열기" in pri and "description" in pri
+    lines = fv.panel_lines(r, token="T")
+    keys = [k for k, _h in lines]
+    assert keys[:3] == ["info", "launch", "wend"] and keys[3] == "move" and keys.index("wend") < keys.index("wdays")
+    wend = dict(lines)["wend"]
+    assert re.match(r'<form data-pl="wend" action="/issues/6/week" method="post" data-mw>', wend) and "이번 차례 끝" in wend
+    assert "다음" not in wend and 'name="do" value="end"' in wend
+    # 초안이 안 왔으면(만드는 중·못 옴) 바닥은 「이번 차례 끝 · 다음 …」이고 줄에는 `wend` 가 없다
+    for k in ("make", "fail", "later"):
+        r = _week_row(6, {"k": k, "rid": None, "at": "08:30", "why": ""}, job="repo.rk.weekly")
+        assert fv.panel_primary(r, token="T")[0] == "wend" and "wend" not in [x for x, _h in fv.panel_lines(r, token="T")], k
+
+
+def test_week_job_picker_options():
+    """「초안」 줄 — 「없음 — 직접 쓴다」, 켜진 작업 「이름 · 매주 목 08:30」, 꺼진 작업 `disabled`, 다른 이슈가 쥔 작업 `disabled`, 고른 작업이 이 일의
+    요일과 안 맞으면 어긋남 줄(폼 안 `small.mw-note`)."""
+    r = _week_row(6, {"k": "later", "rid": None, "at": "08:30", "why": ""}, job="repo.rk.weekly")
+    wjob = dict(fv.panel_lines(r, token="T"))["wjob"]
+    assert re.match(r'<form data-pl="wjob" class="wf-ls2" aria-label="초안" action="/issues/6/week" method="post" data-mw>', wjob)
+    assert 'name="do" value="job"' in wjob and 'name="was" value="0123456789abcdef"' in wjob and '<select name="job" aria-label="초안">' in wjob
+    opts = re.findall(r'<option value="([^"]*)"([^>]*)>([^<]*)</option>', wjob)
+    assert opts == [("", "", "없음 — 직접 쓴다"),
+                    ("repo.rk.weekly", " selected", "주간보고 초안 · 매주 목 08:30"),
+                    ("repo.rk.tue", "", "화요 초안 · 매주 화 08:30"),
+                    ("repo.rk.monthly", " disabled", "월간 정리 · 꺼져 있다 — 배치에서 켠다"),
+                    ("repo.rk.other", " disabled", "분기 정리 · 이미 #9 이 쓴다")]
+    assert "mw-note" not in wjob and wjob.rstrip().endswith("바꾸기</button></form>")      # 맞으면 어긋남 줄이 없다
+    # 안 쥐었으면 「없음」이 골라져 있다
+    none = dict(fv.panel_lines(_week_row(6), token="T"))["wjob"]
+    assert re.search(r'<option value="" selected>없음 — 직접 쓴다</option>', none) and 'value="repo.rk.weekly" selected' not in none
+    # 화요 작업을 쥐면 목요일 일과 어긋난다
+    off = dict(fv.panel_lines(_week_row(6, {"k": "later", "rid": None, "at": "08:30", "why": ""}, job="repo.rk.tue"), token="T"))["wjob"]
+    assert ('<small class="mw-note">고른 작업은 매주 화 08:30 에 돈다 — 이 일의 요일(목)과 다르다</small></form>') in off
+    # 이 이슈 자신이 쥔 작업은 「이미 쓴다」가 아니다
+    mine_ = _week_row(6, {"k": "later", "rid": None, "at": "08:30", "why": ""}, job="repo.rk.other")
+    mine_["week"]["taken"] = {"repo.rk.other": 6}
+    assert '<option value="repo.rk.other" selected>분기 정리 · 매주 금 09:00</option>' in dict(fv.panel_lines(mine_, token="T"))["wjob"]
+
+
+def test_week_lines_absent():
+    """켜진 저장소가 없으면 `wjob` 이 없고, 반복 없는 행은 `wdays`(켜는 줄)만, 팀 행·닫힌 행에는 매주 줄이 없고, 작업 탭 행 판은 지금과 같다."""
+    import mine
+    w4 = ("wend", "wdays", "wjob", "wskip", "wstop")
+
+    def week_keys(r):
+        return [k for k, _h in fv.panel_lines(r, token="T") if k in w4]
+    assert week_keys(_week_row(6, jobs=None)) == ["wdays", "wskip", "wstop"]                      # 켜진 저장소가 없다
+    assert week_keys(_week_row(6, jobs=[])) == ["wdays", "wjob", "wskip", "wstop"]                 # 있는데 고를 작업이 없다 — 「없음」만
+    plain = _mine_row(6)
+    assert week_keys(plain) == ["wdays"] and "done" not in [k for k, _h in fv.panel_lines(plain, token="T")] and fv.panel_primary(plain, token="T")[0] == "done"
+    assert re.findall(r'name="day" value="(.)" aria-pressed="(true|false)"', dict(fv.panel_lines(plain, token="T"))["wdays"]) == [
+        (d, "false") for d in "월화수목금"]
+    assert 'name="was" value="' + __import__("mineweek").was_of(None, "open", None) + '"' in dict(fv.panel_lines(plain, token="T"))["wdays"]
+    team = _week_row(6)
+    team["mb"] = dict(team["mb"], team=True)
+    assert week_keys(team) == [] and fv.panel_primary(team, token="T")[0] == "done"
+    shut = _mine_row(8, "done", done_at="2026-10-13T10:00:00")
+    shut["week"] = _week_row(8)["week"]
+    assert week_keys(shut) == [] and fv.panel_primary(shut, token="T")[0] == "reopen"
+    # 작업 탭 행 판은 지금과 같다
+    from test_flow_view import _me
+    import test_flow
+    (w,) = test_flow._rows([_me(5, owner="")])
+    assert [k for k, _h in fv.panel_lines(w, token="T")] == ["launch", "pin", "asker", "next", "recheck", "archive", "state", "edit", "log", "done"]
+    assert mine.TAB == "mine" and fv.panel_primary(w, token="T")[0] == "info"
+
+
+def test_draft_session_keeps_mine_tab():
+    """가드 시험(처음부터 통과가 정상 — 특성 고정) — 배치가 띄운 초안 세션은 이슈 세션(`issue_session`)을 안 만들어 이슈 행에 안 붙는다. 그 세션이
+    살아 있어도 이 이슈 행은 「내가 할 일」 탭에 그대로 선다(판단 58)."""
+    import test_flow
+    from test_flow_view import _me
+    s = test_flow._sess(None, "work", "work", job="repo.rk.weekly", job_at="2026-10-14T08:30:00")
+    rows = test_flow._rows([_me(6, "open", title="주간 보고 올리기", due="2026-10-15")], [s])
+    by = {r["iid"]: r for r in rows}
+    assert fv.tab_of(by[6]) == "mine" and not (by[6].get("session") or {}).get("live")
+
+
+def test_week_rc_row_closes_only_through_wstop():
+    """챙길 날이 돌아온 매주 행 — 닫는 길은 `wstop` 하나다(`rcdone`·`done` 없음, 선행 점검 F12). 「날짜 다시 잡기」는 남는다."""
+    import mine_view
+    import test_flow
+    from test_flow_view import _rc_issue
+    issue = _rc_issue(5)
+    (r,) = test_flow._rows([issue])
+    assert fv.tab_of(r) == "mine" and r["rc_only"]
+    r["week"] = _week_row(5)["week"]
+    r["mb"] = mine_view.item_of(r, NOW.date(), rec=issue)
+    keys = [k for k, _h in fv.panel_lines(r, token="T")]
+    assert "rcdone" not in keys and "done" not in keys and "recheck" in keys and keys[-1] == "wstop" and fv.panel_primary(r, token="T")[0] == "wend"

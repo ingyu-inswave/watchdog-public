@@ -184,6 +184,52 @@ def test_repair_rows_place_by_who_must_act():
     assert {x["id"] for x in merge_rows.done_items(f, {}, show_all=True)["items"]} == {7, 8}
 
 
+# ── 전부 보기 쪽 나누기(이슈 #20252) ─────────────────────────────────────────────
+
+def test_page_span_clamps():
+    S = merge_rows.page_span
+    assert S(250, 1) == {"n": 1, "pages": 3, "start": 0, "end": 100, "total": 250}
+    assert S(250, 2) == {"n": 2, "pages": 3, "start": 100, "end": 200, "total": 250}
+    assert S(250, 3) == {"n": 3, "pages": 3, "start": 200, "end": 250, "total": 250}           # 끝 쪽은 남은 만큼
+    assert S(250, 9)["n"] == 3 and S(250, 0)["n"] == 1 and S(250, -4)["n"] == 1              # 범위 밖은 끝으로 붙는다
+    assert S(250, "x")["n"] == 1 and S(250, None)["n"] == 1 and S(250, "2")["n"] == 2        # 숫자 아님은 1쪽
+    assert S(0, 5) == {"n": 1, "pages": 1, "start": 0, "end": 0, "total": 0}                 # 없어도 1쪽 하나
+    assert S(100, 2) == {"n": 1, "pages": 1, "start": 0, "end": 100, "total": 100}
+
+
+def _many(n):
+    """머지된 행 n 개 — id 가 클수록 늦게 바뀌었다(최근 것부터 = id 내림)."""
+    base = dt.datetime(2026, 11, 1)
+    return [_mr(i, "merged", branch=f"b{i}", updated=(base + dt.timedelta(minutes=i)).isoformat(timespec="seconds"))
+            for i in range(1, n + 1)]
+
+
+def test_all_page_slices_on_the_server():
+    rows = _many(250) + [_mr(999, "approved", branch="live")]           # 산 요청은 전부 보기 목록 밖
+    first, span = merge_rows.all_page(rows, {}, {}, 1)
+    assert [r["id"] for r in first] == list(range(250, 150, -1)) and span["total"] == 250
+    mid, span = merge_rows.all_page(rows, {}, {}, 2)
+    assert [r["id"] for r in mid] == list(range(150, 50, -1)) and span["n"] == 2
+    last, span = merge_rows.all_page(rows, {}, {}, 3)
+    assert [r["id"] for r in last] == list(range(50, 0, -1)) and span == {"n": 3, "pages": 3, "start": 200, "end": 250,
+                                                                         "total": 250}
+    over, span = merge_rows.all_page(rows, {}, {}, 40)
+    assert [r["id"] for r in over] == [r["id"] for r in last] and span["n"] == 3
+    # `at` — 그 큐 번호가 든 쪽이 쪽 번호를 이긴다. 목록에 없는 번호는 쪽 번호 그대로
+    assert merge_rows.all_page(rows, {}, {}, 1, at=120)[1]["n"] == 2
+    assert merge_rows.all_page(rows, {}, {}, 1, at="30")[1]["n"] == 3
+    assert merge_rows.all_page(rows, {}, {}, 2, at=999)[1]["n"] == 2
+    assert merge_rows.all_page(rows, {}, {}, 2, at="x")[1]["n"] == 2
+
+
+def test_done_items_show_all_draws_one_page_only():
+    f = _facts(rows=_many(250))
+    d = merge_rows.done_items(f, {}, show_all=True, page=2)
+    assert [x["id"] for x in d["items"]] == list(range(150, 50, -1))
+    assert d["page"]["n"] == 2 and d["page"]["total"] == 250
+    assert merge_rows.done_items(f, {})["page"] is None, "기본 화면은 쪽이 없다"
+
+
 def test_fail_item_tail():
     row = _mr(1, "failed", detail="게이트 종료코드 1\n자세히", updated="2026-12-04T13:42:10")
 
@@ -386,27 +432,29 @@ def test_lane_halt_variants():
     assert lane["tail"][0] == "#2351 jsTest 실패로 정지 · 수리 없음 — 눌러서 정지 해제"
     failed = _mr(2101, "failed", issue=2351)
     sigs = set()
-    for x, want in (({"key": "repairing", "mins": 12}, "수리 세션 12분째 · 기다리면 된다"),
+    # 머리가 지금 일하는 세션이 있나다(이슈 #20252). 아무도 안 고치면 「수리 세션을 돌려야 한다」, 띄울 실패 행을 알면 「눌러서 띄우기」
+    for x, want in (({"key": "repairing", "mins": 12}, "일하는 중 — 수리 세션 12분째 · 기다리면 된다"),
                     ({"key": "repair_held", "bg": "d4de07fb"}, "산 세션 d4de07fb 때문에 수리 발사 보류 · 기다리면 된다"),
                     ({"key": "repair_idle", "mins": 5, "ask": "ask"},
-                     "수리 세션이 멈춰 물음의 답을 기다린다(5분째) — 눌러서 보기"),
-                    ({"key": "repair_held", "stuck": "unswept"}, "수리 발사 보류 — 저절로 다시 안 뜬다 — 눌러서 보기"),
+                     "일하는 세션 없음 — 수리 세션이 멈춰 물음의 답을 기다린다(5분째) — 눌러서 보기"),
+                    ({"key": "repair_held", "stuck": "unswept"},
+                     "일하는 세션 없음 — 수리 발사 보류 — 저절로 다시 안 뜬다 · 수리 세션을 돌려야 한다 — 눌러서 띄우기"),
                     ({"key": "failed", "unread": True}, "수리 세션 상태를 못 읽음 — 눌러서 보기"),
                     ({"key": "landed"}, "수리 없음 — 눌러서 정지 해제"),
-                    ({"key": "failed"}, "수리 없음 — 눌러서 정지 해제")):
+                    ({"key": "failed"}, "일하는 세션 없음 — 수리 세션이 뜬 적 없음 · 수리 세션을 돌려야 한다 — 눌러서 띄우기")):
         lane = _lane(_facts(rows=[failed], repairs={2101: x}, **base), "edge")
         assert lane["tail"][0] == f"#2351 jsTest 실패로 정지 · {want}"
         sigs.add(lane["sig"])
     assert len(sigs) == 6, "수리 상태가 바뀌면 줄 몸통을 새로 받는다(못 읽음과 뜬 적 없음만 같다)"
     busy = dict(rows=[failed], repairs={2101: {"key": "repairing", "mins": 12}})
     reds = dict(base, halt_meta={"edge": dict(_META, reds=3)})
-    assert _lane(_facts(**busy, **reds), "edge")["tail"][0].endswith(" · 수리 세션 12분째 · 기다리면 된다")
+    assert _lane(_facts(**busy, **reds), "edge")["tail"][0].endswith(" · 일하는 중 — 수리 세션 12분째 · 기다리면 된다")
     for x in ({"key": "failed"}, {"key": "repair_held"}):
         lane = _lane(_facts(rows=[failed], repairs={2101: x}, **reds), "edge")
-        assert lane["tail"][0].endswith(" · 세 번 이어 실패해 더 고치지 않는다 — 눌러서 보기")
+        assert lane["tail"][0].endswith(" · 일하는 세션 없음 — 세 번 이어 실패해 더 고치지 않는다 — 눌러서 보기")
     busy["rows"] = [failed, _mr(2100, "running", issue=7)]
     lane = _lane(_facts(**busy, uncertain={2100: "2026-12-04T14:30:00"}, **base), "edge")
-    assert lane["tail"][0].endswith(" · 수리 세션 12분째 · 확인 불가부터 푼다")
+    assert lane["tail"][0].endswith(" · 일하는 중 — 수리 세션 12분째 · 확인 불가부터 푼다")
     timeout = dict(base, briefs={2101: {"stage": "pytest", "kind": "시한 초과"}})
     lane = _lane(_facts(**timeout), "edge")
     assert lane["tail"][0].startswith("#2351 시한 초과(부하 의심)로 정지 · ")
@@ -662,3 +710,23 @@ def test_halt_items_one_row_per_halted_repo():
     assert a["tail"] == lanes["edge"]["tail"][0] == "#9 pytest 실패로 정지 · 수리 없음 — 눌러서 정지 해제"
     assert b["lane"] == "claude" and b["title"].count(" · ") == 1 and b["tail"] == lanes["claude"]["tail"][0]
     assert merge_rows.halt_items(_facts()) == []
+
+
+# ── 오늘 머지 · 오늘 정지 칸(이슈 #20179 판 3 작업 5) ─────────────────────────────
+
+def test_lane_today_cells_and_phone_tail():
+    """줄 표 칸 둘(「3」·「2번 · 39분」, 정지 0 이면 「0」)과 폰 꼬리 토막(둘 다 0 이면 없다). 값이 없으면 칸은 「—」.
+    폰 꼬리는 세 줄에서 잘리므로 오늘 토막은 상태 토막 바로 뒤다 — 배치 게이트·내보내기 뒤면 도는 줄에서 안 보였다(판 3 독립 확인)."""
+    today = {"edge": {"merged": 3, "halts": 2, "minutes": 39}, "claude": {"merged": 0, "halts": 0, "minutes": 0}}
+    lanex = {"lane": {"edge": {"gate": {"running_since": "2026-12-04T14:00:00", "runs": []}}}}
+    f = _facts(pending={"edge": (3, "")}, today=today, lanex=lanex)
+    edge, claude = _lane(f, "edge"), _lane(f, "claude")
+    assert edge["cells"]["today_merged"] == "3" and edge["cells"]["today_halts"] == "2번 · 39분"
+    assert edge["tail"][1:] == ["오늘 머지 3 · 정지 2번", f"배치 게이트 {edge['cells']['batch']}", "push 대기 3"]
+    assert claude["cells"]["today_merged"] == "0" and claude["cells"]["today_halts"] == "0"
+    assert not any(t.startswith("오늘 머지") for t in claude["tail"])
+    one = _lane(_facts(today={"edge": {"merged": 1, "halts": 0, "minutes": 0}}), "edge")
+    assert one["tail"][1] == "오늘 머지 1 · 정지 0번"
+    gone = _lane(_facts(), "edge")
+    assert gone["cells"]["today_merged"] == "—" and gone["cells"]["today_halts"] == "—"
+    assert not any(t.startswith("오늘 머지") for t in gone["tail"])

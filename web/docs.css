@@ -3,24 +3,24 @@
    토큰뿐이고 hex 가 없다. 글자 16·14·12, 굵기 400·600, 줄 간격 1.5, 간격은 4 의 배수. 행 높이: 문서 행·매뉴얼 칸 48,
    절 줄 32(터치 48), 찾기 칸 48, 묶음 머리 40(터치 48). 폰 판정은 프로필 5절의 `(max-width:1179px) and (pointer:coarse)`
    하나, 두 단은 허브 폭 960px, 「파일」 칸은 묶음 폭 720px 이 문턱이다(판단 기록 12절). */
-.dh{container-type:inline-size;container-name:dh;max-width:1200px;font-size:14px;line-height:1.5;letter-spacing:0;
+.dh{container-type:inline-size;container-name:dh;max-width:1200px;font-size:calc(14px * var(--uz, 1));line-height:1.5;letter-spacing:0;
   word-break:keep-all;overflow-wrap:anywhere;touch-action:pan-y}
-.dh h2,.dh h3,.dh p{margin:0;font-size:14px;font-weight:400}
+.dh h2,.dh h3,.dh p{margin:0;font-size:calc(14px * var(--uz, 1));font-weight:400}
 .dh mark{background:var(--mark-bg);color:var(--text);font-weight:600;border-radius:2px;padding:0}
-.dh kbd{font-family:inherit;font-size:12px;line-height:18px;font-weight:400;padding:0 4px;border:1px solid var(--border);border-radius:4px;
+.dh kbd{font-family:inherit;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));font-weight:400;padding:0 4px;border:1px solid var(--border);border-radius:4px;
   background:var(--surface-2);color:var(--muted);white-space:nowrap;flex:none}
-.dh .msr{font-size:20px;vertical-align:middle;flex:none}
+.dh .msr{font-size:calc(20px * var(--uz, 1));vertical-align:middle;flex:none}
 .dh [hidden]{display:none!important}
 
 /* ── 찾기 칸과 세는 줄 ── 칸은 공용 `.fbox`(ui.filter_box, 셸 CSS — 이슈 #20007 판 3) */
 .dh-sub{display:flex;align-items:center;gap:12px;min-height:40px;margin:4px 0 8px;padding:0 0 0 4px}
-.dh-meta{flex:1;min-width:0;font-size:12px;color:var(--muted)}
+.dh-meta{flex:1;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .dh-meta b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
-.dh-hint{font-size:12px;color:var(--muted);white-space:nowrap}
-.dh-sub .dh-body{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;
-  color:var(--accent);text-decoration:none;padding:0 4px;line-height:32px}
+.dh-hint{font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+.dh-sub .dh-body{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:calc(13px * var(--uz, 1));
+  color:var(--accent);text-decoration:none;padding:0 4px;line-height:calc(32px * var(--uz, 1))}
 .dh-sub .dh-body:hover{text-decoration:underline}
-.dh-note{display:flex;align-items:center;gap:8px;min-height:32px;margin:0 0 8px;padding:4px 12px;font-size:12px;
+.dh-note{display:flex;align-items:center;gap:8px;min-height:32px;margin:0 0 8px;padding:4px 12px;font-size:calc(12px * var(--uz, 1));
   border-radius:8px;background:var(--danger-bg);color:var(--danger)}
 
 /* ── 묶음 ── */
@@ -33,21 +33,21 @@
 summary.dh-gh{cursor:pointer}
 summary.dh-gh:hover{background:var(--surface-2)}
 .dh-gh h2{font-weight:600;white-space:nowrap}
-.dh-gn{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.dh-who{flex:1;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dh-gn{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dh-who{flex:1;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dh-chev{color:var(--muted);transition:transform var(--t-med) var(--ease-std)}
 details[open]>.dh-gh .dh-chev{transform:rotate(180deg)}
 details:not([open])>.dh-gh .dh-ch{display:none}
-.dh-ch{font-size:12px;color:var(--muted);white-space:nowrap}
-.dh-c-file{flex:0 0 232px;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;
+.dh-ch{font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+.dh-c-file{flex:0 0 232px;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap;display:none}
-.dh-c-n{flex:0 0 32px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
-.dh-c-d{flex:0 0 48px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.dh-c-n{flex:0 0 32px;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.dh-c-d{flex:0 0 48px;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 @container grp (min-width:720px){.dh-c-file{display:block}.dh-fn{display:none}}
 
 /* ── 문서 행 ── */
 .dh-doc{border-top:1px solid var(--border)}
-.dh-line{position:relative;display:flex;align-items:center;gap:8px;height:48px;padding:0 12px 0 0;
+.dh-line{position:relative;display:flex;align-items:center;gap:8px;height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));padding:0 12px 0 0;
   border-left:2px solid transparent}
 .dh-line:hover{background:var(--surface-2)}
 .dh-line.on,.dh-hit.on,.dh-more.on{background:var(--sel-bg);border-left-color:var(--accent)}
@@ -56,7 +56,7 @@ details:not([open])>.dh-gh .dh-ch{display:none}
 .dh-row::after{content:"";position:absolute;inset:0}
 .dh-main{flex:1;min-width:0;display:flex;flex-direction:column}
 .dh-t{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dh-l{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dh-l{font-size:calc(12px * var(--uz, 1));color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dh-grp[data-g=guide] .dh-fn{display:none}
 .dh-doc.byname .dh-fn{display:inline}
 .dh-doc.byname .dh-lead{display:none}
@@ -65,7 +65,7 @@ details:not([open])>.dh-gh .dh-ch{display:none}
 /* 안내서 절 줄 — 넓은 화면은 늘 선다(결정 7) */
 .dh-secs-wrap{display:grid;grid-template-rows:1fr}
 .dh-secs{display:flex;flex-wrap:wrap;gap:0 16px;padding:0 12px 4px 16px;min-height:0;overflow:hidden}
-.dh-secs a{display:inline-block;height:32px;line-height:32px;color:var(--accent);text-decoration:none}
+.dh-secs a{display:inline-block;height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));line-height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));color:var(--accent);text-decoration:none}
 .dh-secs a:hover{text-decoration:underline}
 
 /* 거른 절 줄(문서마다 6줄, 넘으면 「절 N개 더 보기」) */
@@ -73,35 +73,35 @@ details:not([open])>.dh-gh .dh-ch{display:none}
   border-left:2px solid transparent}
 .dh-hit:hover{background:var(--surface-2);text-decoration:underline}
 .dh-hit .dh-hh{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dh-hit .dh-hp{flex:1 1 0;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dh-more{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 12px 0 24px;border:0;
-  border-left:2px solid transparent;background:transparent;color:var(--muted);font-family:inherit;font-size:12px;line-height:1.5;font-weight:400;
+.dh-hit .dh-hp{flex:1 1 0;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dh-more{display:flex;align-items:center;gap:8px;width:100%;height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));padding:0 12px 0 24px;border:0;
+  border-left:2px solid transparent;background:transparent;color:var(--muted);font-family:inherit;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:400;
   text-align:left;cursor:pointer}
 .dh-more:hover{background:var(--surface-2)}
-.dh-more .msr{font-size:16px}
+.dh-more .msr{font-size:calc(16px * var(--uz, 1))}
 
 /* ── 매뉴얼 묶음(제공자 HTML 을 그대로 싣고 칸 띠로 놓는다 — 판단 기록 12절) ── */
 .dh-brand{container-type:inline-size;container-name:brand}
 .dh-brand>.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:0;margin:0 0 12px;
   box-shadow:none;overflow:hidden}
-.dh-brand>.card>.card-head{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;height:40px;margin:0;padding:0 12px;
+.dh-brand>.card>.card-head{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;height:max(min(var(--rowfloor, 24px), 40px), calc(40px * var(--uz, 1)));margin:0;padding:0 12px;
   overflow:hidden}
-.dh-brand>.card>.card-head .card-title{flex:none;font-size:14px;font-weight:600}
-.dh-brand>.card>.card-head .n{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.dh-brand>.card>.card-head .who{flex:1;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;
+.dh-brand>.card>.card-head .card-title{flex:none;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.dh-brand>.card>.card-head .n{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dh-brand>.card>.card-head .who{flex:1;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
-.dh-brand>.card>.card-head .sub{display:block;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap;
+.dh-brand>.card>.card-head .sub{display:block;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;
   margin-left:auto;overflow:hidden;text-overflow:ellipsis}
 .dh-brand>.card>.card-head .card-title,.dh-brand>.card>.card-head .n{flex:none}
-.dh-brand .pill .msr{font-size:16px}
+.dh-brand .pill .msr{font-size:calc(16px * var(--uz, 1))}
 .dh-brand>.card>.rows{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:0}
-.dh-brand>.card>.rows>a.row{display:flex;align-items:center;gap:8px;height:48px;padding:0 12px;
+.dh-brand>.card>.rows>a.row{display:flex;align-items:center;gap:8px;height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));padding:0 12px;
   border-top:1px solid var(--border);border-left:1px solid var(--border);min-width:0;scroll-margin:0}
 .dh-brand>.card>.rows>a.row:hover{background:var(--surface-2)}
 .dh-brand>.card>.rows>a.row:nth-child(4n+1){border-left-color:transparent}
 .dh-brand .row-main{flex:1;min-width:0;display:flex;flex-direction:column}
 .dh-brand .row-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dh-brand .row-detail{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dh-brand .row-detail{font-size:calc(12px * var(--uz, 1));color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @container brand (max-width:719px){
   .dh-brand>.card>.rows{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dh-brand>.card>.rows>a.row:nth-child(4n+1){border-left-color:var(--border)}
@@ -120,23 +120,23 @@ details:not([open])>.dh-gh .dh-ch{display:none}
 .dh-btn:hover{background:var(--surface-2)}
 
 /* ── md 문서 화면: 돌아가는 줄과 절 목록(결정 25·28) ── */
-.dm-meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 16px;margin:0 0 8px;font-size:12px;line-height:1.5}
+.dm-meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 16px;margin:0 0 8px;font-size:calc(12px * var(--uz, 1));line-height:1.5}
 .dm-meta a{display:inline-flex;align-items:center;gap:4px;min-height:32px}
 .dm-meta .dm-from{font-weight:600}
-.dm-meta .msr{font-size:16px;vertical-align:middle}
+.dm-meta .msr{font-size:calc(16px * var(--uz, 1));vertical-align:middle}
 .dm-toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;margin:0 0 12px;
-  container-type:inline-size;container-name:toc;overflow:hidden;font-size:14px;line-height:1.5}
+  container-type:inline-size;container-name:toc;overflow:hidden;font-size:calc(14px * var(--uz, 1));line-height:1.5}
 .dm-toc>summary{display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;list-style:none;cursor:pointer}
 .dm-toc>summary::-webkit-details-marker{display:none}
 .dm-toc>summary b{font-weight:600}
-.dm-toc>summary .dm-n{flex:1;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
-.dm-toc>summary .msr{font-size:20px;color:var(--muted);transition:transform var(--t-med) var(--ease-std)}
+.dm-toc>summary .dm-n{flex:1;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.dm-toc>summary .msr{font-size:calc(20px * var(--uz, 1));color:var(--muted);transition:transform var(--t-med) var(--ease-std)}
 .dm-toc[open]>summary .msr{transform:rotate(180deg)}
 .dm-toc-l{list-style:none;margin:0;padding:0 12px 8px;columns:1;column-gap:24px}
 @container toc (min-width:560px){.dm-toc-l{columns:2}}
 @container toc (min-width:880px){.dm-toc-l{columns:3}}
 .dm-toc-l li{break-inside:avoid;margin:0}
-.dm-toc-l a{display:block;height:32px;line-height:32px;text-decoration:none;overflow:hidden;white-space:nowrap;
+.dm-toc-l a{display:block;height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));line-height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));text-decoration:none;overflow:hidden;white-space:nowrap;
   text-overflow:ellipsis}
 .dm-toc-l a:hover{text-decoration:underline}
 .dm-toc-l a[aria-current]{font-weight:600;color:var(--text)}
@@ -149,7 +149,7 @@ details:not([open])>.dh-gh .dh-ch{display:none}
 @media (max-width:1179px) and (pointer:coarse){
   .dh-hint{display:none}
   .dh-sub{min-height:44px}
-  .dh-sub .dh-body{line-height:44px}
+  .dh-sub .dh-body{line-height:calc(44px * var(--uz, 1))}
   .dh-gh{height:48px}
   .dh-brand>.card>.card-head{height:48px}
   .dh-brand>.card>.card-head .who{display:none}
@@ -158,7 +158,7 @@ details:not([open])>.dh-gh .dh-ch{display:none}
   .dh-line.has-tgl>.dh-c-n{display:none}
   .dh-grp[data-g=guide] .dh-ch.dh-c-n{flex-basis:56px;text-align:center}
   .dh-tgl{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;flex:0 0 56px;
-    height:48px;padding:0;border:0;background:transparent;color:var(--muted);font-family:inherit;font-size:12px;line-height:1.5;font-weight:400;
+    height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));padding:0;border:0;background:transparent;color:var(--muted);font-family:inherit;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:400;
     font-variant-numeric:tabular-nums;cursor:pointer}
   .dh-tgl .msr{transition:transform var(--t-med) var(--ease-std)}
   .dh-doc.open .dh-tgl .msr{transform:rotate(180deg)}
@@ -167,13 +167,13 @@ details:not([open])>.dh-gh .dh-ch{display:none}
   .dh-doc:not(.open) .dh-secs{visibility:hidden;transition:visibility 0s linear var(--t-med)}
   .dh-doc.open .dh-secs{visibility:visible}
   .dh-secs{flex-direction:column;flex-wrap:nowrap;gap:0;padding:0}
-  .dh-secs a{display:block;height:48px;line-height:48px;padding:0 12px 0 24px;border-top:1px solid var(--border);
+  .dh-secs a{display:block;height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));line-height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));padding:0 12px 0 24px;border-top:1px solid var(--border);
     color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dh-hit,.dh-more{height:48px}
   .dh-hit{color:var(--text)}
   .dm-meta a{min-height:44px}
   .dm-toc>summary{height:48px}
-  .dm-toc-l a{height:48px;line-height:48px}
+  .dm-toc-l a{height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));line-height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)))}
 }
 @media (prefers-reduced-motion:reduce){
   .dh-chev,.dh-tgl .msr,.dh-secs-wrap,.dh-secs,.dm-toc>summary .msr{transition:none!important}

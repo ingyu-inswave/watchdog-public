@@ -18,12 +18,19 @@ SHA), 그 SHA 를 커밋 메시지와 `release.json` 에 적는다. 미커밋 �
    버전이 같으면 `claude plugin update` 가 갱신하지 않는다). 플러그인이 지난 발행본(발행 클론 HEAD)과 version
    칸만 빼고 같으면 그 버전을 그대로 싣고, 다르거나 처음이면 `0.<발행 날짜 YYYYMMDD>.<n>` 을 찍는다. 팀원
    설치(`bin/install` → `deploy-console` 울타리)는 이 버전을 그대로 쓴다. 원본은 `0.0.0-dev` 그대로다.
-3. 「변경 없음」 가르기 — 트리가 발행 클론 HEAD 와 `release.json` 만 빼고 같으면 `--push` 는 게이트·pytest 없이
-   「변경 없음」으로 끝난다(rc 0, 번호를 쓰지 않는다). `--if-changed` 는 그 앞에서, 원본이 지난 `--push` 때 빨강이던 커밋
-   그대로면 건너뛴다(rc 0) — 주기 실행이 같은 빨강을 되풀이해 재지 않게(이슈 #20121). 발행에서 빠지는 곳(`specs/`·`.watchdog/` 등)만 바뀐 머지가
+3. 「변경 없음」 가르기 — 트리가 발행 클론 HEAD 와 `release.json`·`release-notes.json` 만 빼고 같으면 `--push` 는 게이트·pytest 없이
+   「변경 없음」으로 끝난다(rc 0, 번호를 쓰지 않는다). 발행에서 빠지는 곳(`specs/`·`.watchdog/` 등)만 바뀐 머지가
    이 길이다. `--dry-run` 은 그렇다고 한 줄 찍고 끝까지 돈다. 다르면 `--push` 는 원격·클론에 태그 `r<n>` 이 이미
    있는지 잰다 — 있으면 원격 보호처럼 아무것도 쓰지 않고 멈춘다(3). 그다음 트리 뿌리에 `release.json`
    (`{"number": n, "compat": <원본 release.COMPAT>, "source": <원본 SHA 40자리>, "published": <한국 날짜>}`)을 쓴다.
+   같은 자리에 업데이트 기록 `release-notes.json` 도 쓴다(이슈 #20312) — 발행마다
+   `{rel, source, published, merges: [{issue, pan, sha8, at, q, title}]}` 하나, 새것이 앞, 최근 30 발행 몫(발행 클론
+   HEAD 의 기록을 이어 받는다). `merges` 는 지난 발행 `source` 부터 이번 원본까지의 첫 부모 머지 커밋이고, 판(`pan`)·
+   큐 번호(`q`)·이슈 제목은 tracker(`WATCHDOG_TRACKER_DB`, 기본 `~/.watchdog/tracker.db` — 읽기 전용)의 머지된
+   `merge_request` 행을 머지 sha 접두로 찾는다. 행이 없으면 커밋 제목 머리 `[#N]` 의 이슈만 싣는다. 제목은
+   `pubgate.text_rules`(비밀·리터럴·신원·고객사 이름)에 걸리면 「(제목 가림)」이고, 고객사 목록이 없거나 비면 제목을
+   빼고 번호·sha 만 싣는다. 걸러 쓴 뒤 4 의 게이트가 이 파일까지 트리 전체를 다시 잰다(제목은 공개 원격에 남아 거둘
+   수 없다). 「변경 없음」 가르기는 이 파일도 뺀다.
 4. 게이트 셋(`pubgate.local_groups` — 비밀 값 대조, 신원, 고객사 이름).
 5. 그 트리의 사본에서 레인 (1) pytest(`pubgate.lane1_runs`), 머지 게이트와 같은 낮은 우선순위로. 테스트와 그 자식이 트리에 남기는 것
    (`__pycache__`, 테스트가 쓴 파일)이 발행본에 실리지 않게 게이트를 지난 원본 트리는 손대지 않는다.
@@ -57,7 +64,7 @@ SHA), 그 SHA 를 커밋 메시지와 `release.json` 에 적는다. 미커밋 �
 6. 브랜치 만들기, push, 머지 큐 등록은 하지 않는다.
 
 덮어쓰기 인자(테스트가 라이브 상태를 건드리지 않게): `--source`(관제소 디렉터리, 기본은 이 파일의 부모),
-`--ref`(기본 `main`), `--repo-dir`, `--customer-names`, `--state-file`(기본 `~/.watchdog/publish-last`, 빨강 커밋은 그 옆 `.red`),
+`--ref`(기본 `main`), `--repo-dir`, `--customer-names`, `--state-file`(기본 `~/.watchdog/publish-last`),
 `--site`(site.toml — 없으면 `WATCHDOG_SITE`, 그다음 기본 자리).
 
 종료코드: 0 초록(「변경 없음」 포함), 1 게이트·pytest 빨강, 2 인자·설정·원본 오류, 3 원격 보호·태그 겹침·클론 상태로
@@ -69,8 +76,10 @@ import datetime
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -81,13 +90,18 @@ WD = os.path.dirname(HERE)          # 관제소 디렉터리
 sys.path.insert(0, WD)
 import fullslots  # noqa: E402
 import pubgate  # noqa: E402
+import wdhome  # noqa: E402
 
 PLUGINS_DEST = "tools/watchdog-plugins"   # 프로젝트 레포에서 플러그인이 서는 자리
 CACHE_NAMES = frozenset({"__pycache__", ".pytest_cache", "node_modules"})
 PYTEST_TIMEOUT_SEC = 1800
-DEFAULT_STATE = "~/.watchdog/publish-last"
+DEFAULT_STATE = wdhome.path("publish-last")
 RELEASE_FILE = "release.json"       # 발행 트리 뿌리의 발행 번호 파일(`release.py` 가 읽는다)
 KST = datetime.timezone(datetime.timedelta(hours=9))     # 발행 날짜는 한국 날짜
+NOTES_FILE = "release-notes.json"   # 발행 트리 뿌리의 업데이트 기록(이슈 #20312) — 공개 설치가 「이번 발행에 든 이슈」를 읽는다
+NOTES_KEEP = 30                     # 기록에 남기는 발행 수(설계서 #20253 판 4 6절 코드 상수)
+TITLE_HIDDEN = "(제목 가림)"         # 거르기 규칙에 걸린 이슈 제목 자리
+SKIP_ON_COMPARE = (RELEASE_FILE, NOTES_FILE)    # 「변경 없음」 가르기에서 빼는 파일 — 발행마다 바뀌는 두 기록
 
 RC_RED, RC_USAGE, RC_STOP, RC_STATE = 1, 2, 3, 4
 
@@ -221,14 +235,16 @@ def previous_number(repo):
 
 
 def same_as_previous(tree, prev):
-    """발행 트리가 지난 발행본과 `release.json` 만 빼고 같은지 — 파일 목록·내용·실행 비트·심볼릭 링크를
-    `git diff --no-index` 로 잰다. 두 자리 모두 이 실행의 임시 디렉터리다(그 안의 `release.json` 을 지운다)."""
+    """발행 트리가 지난 발행본과 `release.json`·`release-notes.json` 만 빼고 같은지 — 파일 목록·내용·실행 비트·심볼릭
+    링크를 `git diff --no-index` 로 잰다. 기록 파일도 빼는 까닭: 콘솔 트리가 같아도 머지가 쌓이면 기록만 달라져 빈
+    발행이 난다(이슈 #20312). 두 자리 모두 이 실행의 임시 디렉터리다(그 안의 두 파일을 지운다)."""
     if not prev:
         return False
     for root in (tree, prev):
-        p = os.path.join(root, RELEASE_FILE)
-        if os.path.lexists(p):
-            os.unlink(p)
+        for name in SKIP_ON_COMPARE:
+            p = os.path.join(root, name)
+            if os.path.lexists(p):
+                os.unlink(p)
     p = subprocess.run(["git", "diff", "--no-index", "--no-ext-diff", "--quiet", "--", prev, tree],
                        capture_output=True, text=True)
     if p.returncode not in (0, 1):
@@ -270,6 +286,120 @@ def write_release(tree, number, sha, today=None):
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.write("\n")
     return data
+
+
+# ── 업데이트 기록(`release-notes.json`, 이슈 #20312 · 설계서 #20253 판 4 4.2) ─────────────────────────────
+
+def _head_json(repo, name):
+    """발행 클론 HEAD 의 `name` 을 JSON 으로 — 클론·커밋·파일이 없거나 깨졌으면 None."""
+    if not _has_head(repo):
+        return None
+    p = git(repo, "show", f"HEAD:{name}", check=False)
+    if p.returncode != 0:
+        return None
+    try:
+        return json.loads(p.stdout)
+    except ValueError:
+        return None
+
+
+def previous_notes(repo):
+    """지난 발행본의 기록 — 발행 dict 목록(새것이 앞). 파일이 없거나(기록 파일 전 발행) 꼴이 다르면 빈 목록."""
+    data = _head_json(repo, NOTES_FILE)
+    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+
+def previous_source(repo):
+    """지난 발행의 원본 SHA(`release.json` 의 `source`, 40자리 16진) — 없거나 꼴이 다르면 None."""
+    data = _head_json(repo, RELEASE_FILE)
+    s = data.get("source") if isinstance(data, dict) else None
+    return s if isinstance(s, str) and re.fullmatch(r"[0-9a-f]{40}", s) else None
+
+
+def merge_commits(top, since, sha):
+    """[(전체 SHA, 커밋 시각 ISO, 제목)] — `since..sha` 의 첫 부모 머지 커밋(새것이 앞). `since` 가 없거나(첫 발행)
+    원본에 없으면 빈 목록과 경고 한 줄 — 기록이 없어도 발행은 막지 않는다."""
+    if not since:
+        return []
+    p = git(top, "log", "--first-parent", "--merges", "--format=%H%x09%cI%x09%s", f"{since}..{sha}", check=False)
+    if p.returncode != 0:
+        say(f"경고 · 지난 발행 원본 {since[:12]} 부터의 머지를 못 읽었다 — 이번 기록은 머지 없이 싣는다")
+        return []
+    return [tuple(ln.split("\t", 2)) for ln in p.stdout.splitlines() if ln.count("\t") >= 2]
+
+
+def tracker_rows(db_path):
+    """({머지 sha 토큰: [(큐 번호, 이슈, 판)]}, {이슈: 제목}) — tracker 를 읽기 전용으로 연다. `merge_request` 의
+    머지된 행만, 토큰은 `detail` 첫 낱말(머지 sha 짧은 꼴 — `deploymark` 가 `rev-parse --short` 로 적는다). 파일이
+    없거나 못 읽으면 빈 둘과 경고 한 줄."""
+    if not db_path or not os.path.isfile(db_path):
+        say(f"경고 · tracker 가 없다({db_path or '자리 없음'}) — 기록은 머지 커밋 제목의 이슈 번호와 sha 만 싣는다")
+        return {}, {}
+    try:
+        db = sqlite3.connect(pathlib.Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT id, issue_id, pan, detail FROM merge_request WHERE state = 'merged'").fetchall()
+            titles = dict(db.execute("SELECT id, title FROM issue").fetchall())
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        say(f"경고 · tracker 를 못 읽었다({type(e).__name__}: {e}) — 기록은 머지 커밋 제목의 이슈 번호와 sha 만 싣는다")
+        return {}, {}
+    by_sha = {}
+    for q, issue, pan, detail in rows:
+        tok = (detail or "").split(maxsplit=1)[0].lower() if (detail or "").strip() else ""
+        if re.fullmatch(r"[0-9a-f]{7,40}", tok):
+            by_sha.setdefault(tok, []).append((q, issue, pan))
+    return by_sha, titles
+
+
+def _row_for(by_sha, sha, subject_issue):
+    """머지 sha 에 맞는 행 — 토큰이 전체 sha 의 접두인 행. 여럿이면 커밋 제목의 이슈와 같은 행, 그다음 큐 번호가 큰 행."""
+    cands = [r for n in range(7, 41) for r in by_sha.get(sha[:n], ())]
+    if not cands:
+        return None
+    same = [r for r in cands if r[1] == subject_issue]
+    return max(same or cands, key=lambda r: r[0])
+
+
+def title_filter(tree, names_file):
+    """제목 → 실을 글. 고객사 목록이 없거나 비면 None(제목을 싣지 않는다). 아니면 함수 — 비밀·리터럴(이 머신 신원
+    포함)·고객사 이름 규칙(`pubgate.text_rules`)에 걸린 제목은 「(제목 가림)」. 거르기가 놓친 것은 뒤의 발행 게이트가
+    트리 전체에서 다시 잰다."""
+    rules, skipped = pubgate.text_rules(names_file, root=tree)
+    if skipped is not None:
+        say(f"경고 · 고객사 이름 목록 {skipped.reason} — 업데이트 기록에 이슈 제목을 싣지 않는다(번호·sha 만)")
+        return None
+    return lambda t: TITLE_HIDDEN if pubgate.text_hits([("title", t)], rules) else t
+
+
+def build_notes(top, repo, sha, number, published, tree, names_file, db_path):
+    """기록 파일에 쓸 발행 목록 — 이번 발행 하나를 지난 발행본의 기록 앞에 더하고 `NOTES_KEEP` 발행으로 자른다.
+    이번 발행의 `merges` 는 지난 발행 원본부터 이번 원본까지의 첫 부모 머지 커밋이고, 판·큐 번호·제목은 tracker 에서
+    머지 sha 로 찾는다. 행이 없는 머지는 커밋 제목 머리 `[#N]` 의 이슈만(판·큐 None)."""
+    by_sha, titles = tracker_rows(db_path)
+    show = title_filter(tree, names_file)
+    merges = []
+    for full, at, subject in merge_commits(top, previous_source(repo), sha):
+        m = re.match(r"\[#(\d+)\]", subject)
+        subj_issue = int(m.group(1)) if m else None
+        row = _row_for(by_sha, full.lower(), subj_issue)
+        issue = row[1] if row else subj_issue
+        item = {"issue": issue, "pan": row[2] if row else None, "sha8": full[:8], "at": at,
+                "q": row[0] if row else None}
+        t = titles.get(issue) if issue is not None else None
+        if show is not None and isinstance(t, str) and t.strip():
+            item["title"] = show(t.strip())
+        merges.append(item)
+    entry = {"rel": number, "source": sha, "published": published, "merges": merges}
+    keep = [r for r in previous_notes(repo) if r.get("rel") != number]
+    return [entry, *keep][:NOTES_KEEP]
+
+
+def write_notes(tree, notes):
+    with open(os.path.join(tree, NOTES_FILE), "w", encoding="utf-8") as f:
+        json.dump(notes, f, ensure_ascii=False, indent=1)
+        f.write("\n")
 
 
 def _same_plugin(new, old):
@@ -545,11 +675,6 @@ def write_state(path, sha):
     os.replace(tmp, path)
 
 
-def red_state_path(a):
-    """지난 `--push` 가 빨강이던 원본 SHA 를 적는 파일 — 상태 파일 옆 `<상태 파일>.red`(이슈 #20121)."""
-    return a.state_file + ".red"
-
-
 def check_tag_free(repo, tag):
     """발행 태그 `tag` 가 클론에도 원격에도 없는지 — 있으면 원격 보호처럼 아무것도 쓰지 않고 Stop(3)."""
     if git(repo, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False).returncode == 0:
@@ -674,8 +799,6 @@ def parse(argv):
     ap.add_argument("--dry-run", action="store_true", help="트리·게이트·pytest 까지만, 아무것도 쓰지 않는다")
     ap.add_argument("--push", action="store_true",
                     help="(관제소 대상) 커밋·태그 r<n> 뒤 git push --atomic origin main refs/tags/r<n> — 실제 실행에 필수")
-    ap.add_argument("--if-changed", action="store_true",
-                    help="(--push) 원본이 지난번 빨강이던 커밋 그대로면 시험 없이 끝낸다 — 주기 실행용")
     ap.add_argument("--plugin", metavar="NAME", help="프로젝트 플러그인 발행 대상")
     ap.add_argument("--to", metavar="WORKTREE", help="(--plugin) 프로젝트 워크트리")
     ap.add_argument("--issue", metavar="N", type=int, help="(--plugin) 커밋 제목의 이슈 번호")
@@ -686,7 +809,7 @@ def parse(argv):
     ap.add_argument("--customer-names", metavar="FILE",
                     help="고객사 이름 목록(기본 site.toml [publish] customer_names_file)")
     ap.add_argument("--state-file", metavar="FILE", help=f"마지막 push SHA 기록(기본 {DEFAULT_STATE})")
-    ap.add_argument("--site", metavar="FILE", help="site.toml(기본 WATCHDOG_SITE, 그다음 ~/.watchdog/site.toml)")
+    ap.add_argument("--site", metavar="FILE", help="site.toml(기본 WATCHDOG_SITE, 그다음 $WATCHDOG_HOME/site.toml(기본 ~/.watchdog/site.toml))")
     a = ap.parse_args(argv)
     if a.plugin:
         if a.plugin not in pubgate.PROJECT_PLUGINS:
@@ -697,8 +820,6 @@ def parse(argv):
             ap.error("--plugin 대상은 push 하지 않는다")
     elif a.to or a.issue is not None:
         ap.error("--to·--issue 는 --plugin 과 같이 쓴다")
-    if a.if_changed and not a.push:
-        ap.error("--if-changed 는 --push 와 같이 쓴다")
     if a.push and a.dry_run:
         ap.error("--dry-run 과 --push 는 같이 못 쓴다")
     if not a.plugin and not a.dry_run and not a.push:
@@ -713,6 +834,7 @@ def parse(argv):
         v = _site_get("publish.repo_dir")
         a.repo_dir = os.path.expanduser(v) if v else None
     a.state_file = os.path.abspath(os.path.expanduser(a.state_file or DEFAULT_STATE))
+    a.tracker_db = os.environ.get("WATCHDOG_TRACKER_DB") or wdhome.path("tracker.db")     # `tracker.DB_PATH` 와 같은 규칙 — 읽기만
     a.source = os.path.abspath(a.source or WD)
     return a
 
@@ -730,26 +852,27 @@ def prepare_release(a, tree, sha, work):
         say(f"플러그인 버전 · watchdog {ver} · {why} (원본 0.0.0-dev 는 그대로)")
     if same_as_previous(tree, prev):
         if a.push:
-            say("변경 없음 — 발행 트리가 발행 클론 HEAD 와 release.json 만 빼고 같다. 게이트·pytest 없이 끝, 번호를 "
+            say("변경 없음 — 발행 트리가 발행 클론 HEAD 와 release.json·release-notes.json 만 빼고 같다. 게이트·pytest 없이 끝, 번호를 "
                 "쓰지 않았다")
             return None
-        say("변경 없음 — 발행 클론 HEAD 와 release.json 만 빼고 같다(--push 면 게이트·pytest 없이 끝난다). "
+        say("변경 없음 — 발행 클론 HEAD 와 release.json·release-notes.json 만 빼고 같다(--push 면 게이트·pytest 없이 끝난다). "
             "그래도 끝까지 잰다")
     elif a.push:
         check_tag_free(repo, tag)
     data = write_release(tree, number, sha)
     say(f"발행 번호 · {tag} · compat {data['compat']} · {data['published']}")
+    top = git(a.source, "rev-parse", "--show-toplevel").stdout.strip()
+    notes = build_notes(top, repo, sha, number, data["published"], tree, a.customer_names, a.tracker_db)
+    write_notes(tree, notes)
+    merges = notes[0]["merges"]
+    hidden = sum(m.get("title") == TITLE_HIDDEN for m in merges)
+    titled = sum("title" in m for m in merges)
+    say(f"업데이트 기록 · {NOTES_FILE} · 머지 {len(merges)}건 · 제목 {titled}건(가림 {hidden}) · 발행 {len(notes)}개 몫")
     return tag
 
 
-def red(a, sha, lines):
-    """빨강 판정 줄을 찍고 RC_RED. `--push` 면 그 원본 SHA 를 적어 `--if-changed` 가 같은 커밋을 다시 재지 않게 한다.
-    원격·클론에서 멈춘 것(Stop)은 적지 않는다 — 커밋이 그대로여도 다음 주기에 될 수 있다."""
-    if a.push:
-        try:
-            write_state(red_state_path(a), sha)
-        except OSError as e:
-            say(f"빨강 커밋을 못 적었다 — 다음 주기가 같은 커밋을 다시 잰다({e.__class__.__name__}: {e})")
+def red(lines):
+    """빨강 판정 줄을 찍고 RC_RED."""
     say(f"판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: {red_reason(lines)}")     # 마지막 줄이어야 한다(이슈 #2379)
     return RC_RED
 
@@ -767,10 +890,6 @@ def run(a):
             say("원격 보호 · " + guard_remote(repo, a.state_file))
     top, prefix, sha = resolve_source(a.source, a.ref)
     say(f"원본 · {top} {a.ref} = {sha[:12]} · 관제소 접두 {prefix or '(뿌리)'}")
-    if a.if_changed and read_state(red_state_path(a)) == sha:
-        say(f"건너뜀 — 원본이 지난 발행에서 빨강이던 {sha[:12]} 그대로다. 바뀌면 다시 재고, 지금 다시 재려면 "
-            "bin/publish --push 를 친다")
-        return 0
     work = tempfile.mkdtemp(prefix="publish-")
     try:
         tree = build_console_tree(top, sha, prefix, os.path.join(work, "wd"))
@@ -791,7 +910,7 @@ def run(a):
         say(" · ".join(results) + f" · {'초록' if gate_ok else '빨강'}")
         if not gate_ok:
             say("pytest · 건너뜀(게이트 빨강)")
-            return red(a, sha, results)
+            return red(results)
         pt = os.path.join(work, "pt")
         os.makedirs(pt)
         run_dir = os.path.join(work, "run")      # pytest 는 사본에서 — 원본 트리는 발행까지 그대로
@@ -804,7 +923,7 @@ def run(a):
             test_ok, lines = run_lane1(run_tree, pt)
         results += lines
         if not test_ok:
-            return red(a, sha, lines)
+            return red(lines)
         if a.dry_run:
             say("판정 · 초록 (--dry-run — 아무것도 쓰지 않았다)")
             return 0

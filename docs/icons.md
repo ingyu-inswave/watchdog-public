@@ -53,6 +53,24 @@
 
 되돌리기는 커밋 전이라면 `git checkout -- assets/msr.woff2 assets/msr-icons.txt web/shell.css` 다.
 
+## 뜻 사전
+
+아이콘 하나에 뜻 하나, 뜻 하나에 아이콘 하나(#20253 판 1 판단 「뜻 사전」). 새 아이콘을 들일 때 여기 한 줄을 더한다 — 아래 앞 넷은 이슈 #20289 판 2 에
+들였고(시안 `specs/2026-12-11-20253-pan2-mockups/decisions.md` 4절), `find_in_page` 줄은 이슈 #20301 이 글 이름 틀을 넓혔고, `forward` 는 #20300 이, `receipt_long` 은 #20311 이, `screenshot_monitor` 는 #20318 이, `fact_check` 는 #20293 판 2 가 들였다.
+
+| 아이콘 | 뜻 | 쓰는 자리 | 가르는 이웃 |
+|---|---|---|---|
+| `schedule_send` | 예약 발송(정한 시각에 보낸다) | 보내는 때 메뉴 프리셋, 예약 말풍선 뜻 줄, ＋ 서랍 「보내는 때」 칸, 보낸 뒤 「09:00 예약 발송」 표지, 시각 고르개의 「이 시각에 보내기」 | `event`(이슈 예약)·`schedule`(차례 기다림 — 끝난 뒤 보내기) |
+| `draft` | 임시저장(보낼 때를 안 정하고 서버에 둔 글) | 보내는 때 메뉴 「임시저장」, 임시저장 말풍선 뜻 줄, 「내 요청」 줄 | `inventory_2`(이슈 보관)·`save`·`edit_note` |
+| `calendar_month` | 날짜·시각 칸을 연다 | 보내는 때 메뉴 「시각 고르기」 | `today`(「오늘로」) |
+| `token` | 계정 한도(사용량) | 메뉴 「계정 여유가 생기면」, 「계정 한도로 미룸」 말풍선, 「내 요청」 줄 | `data_usage`(`progress_activity` 와 닮아 버렸다) |
+| `find_in_page` | `<곳>에서 찾기`(본문에서 찾기 · 이 대화에서 찾기 — 이슈 #20301 이 글 이름 틀을 넓혔다) | 문서 도구 줄, 대화 면 머리 단추·＋ 서랍 「대화에서 찾기」·⋮ 줄 | `search`(통합 검색 창 열기) |
+| `forward` | 새 세션으로 넘어가기(지금 세션을 끄고 같은 이슈에 새 세션을 띄워 일을 넘긴다) | ⋮ 줄, 보내는 때 메뉴 맨 위 줄, 확인 칸 단추 | `skip_next`(다음 단계로)·`restart_alt`(다시 띄우기)·`play_circle`(⋮ 다시 띄우기)·`swap_horiz`(받는 세션 바꾸기)·`sync`(갱신) |
+| `receipt_long` | 실행 로그 보기(「지금 업데이트」 한 번의 명령 출력 — 이슈 #20311, 시안 `specs/2026-12-11-20253-pan4-mockups/decisions.md` 아이콘 표) | 업데이트 화면 실패 머리 단추, 폰 「이 화면」 칸 | `article`(이슈 열기·리포트) |
+| `screenshot_monitor` | 화면 보내기(지금 보는 관제소 화면을 찍어 세션에 보낸다 — 이슈 #20318 이 카메라에서 갈랐다) | 머리 단추, 떠 있는 메뉴 「어디서나」, 화면 보내기 창 갈래, 대화 면 ＋ 서랍 칸·⋮ 메뉴 | `photo_camera`(기기 카메라로 찍어 붙이기 — ＋ 서랍 「카메라」, 결정 카드 카메라 칸)·`ads_click`(화면 마킹) |
+| `fact_check` | 맞는지 대조해 보라고 맡긴다(규칙 점검 맡기기 — 이슈 #20293 판 2, 시안 `specs/2026-12-11-rules-view-20293-mockups/decisions.md` 아이콘 표) | 규칙 화면 도구 줄 「점검 맡기기」, 폰 「이 화면」 칸, 점검 입구 줄 머리 | `manage_search`(코드 화면 「문자열 기록」)·`tools_wrench`(고치라고 맡기기) |
+| `tools_wrench` | 고치라고 맡긴다(규칙 화면 고치기·추가 맡기기 — 이슈 #20293 판 2, 시안 `specs/2026-12-11-rules-view-20293-mockups/decisions.md` 아이콘 표) | 규칙 화면 맡기기 폼 단추, 문제 판 주 동작 칸 | `fact_check`(점검 맡기기) |
+
 ## 대화 면 터미널 글꼴(D2Coding 부분 글꼴, 이슈 #2295)
 
 `assets/d2coding.woff2`·`d2coding-bold.woff2` 는 D2Coding 1.3.3 TTF 에서 KS X 1001 한글 2,350자와 기호 범위만 뽑은 woff2 다. 힌팅은 남긴다(`--no-hinting` 을 쓰지 않는다 — 윈도 작은 글자가 번진다, 이슈 #2295 결정 3). 다시 만들 때는 관제소 디렉터리에서 아래를 굵기마다(`D2Coding`·`D2CodingBold`) 돌리고, 새 파일 md5 앞 10자로 `web/talk.css` `@font-face` 의 `?v=` 를 바꾼다(`tests/test_talk_theme.py` 가 대조한다).

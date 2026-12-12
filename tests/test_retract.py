@@ -160,6 +160,17 @@ def test_latest_slot_watch_fail_resolved_by_later_recovery_of_the_same_head(conn
     assert _res(conn, row) is True
 
 
+# 감시 실패 — 규칙 「고칠 것」(selfcheck.rules_round) — 제목이 ` — ` 를 품지만 몫마다 주소가 하나라 주소로 짝짓는다(이슈 #20293)
+
+def test_rules_watch_fail_resolved_by_later_recovery_on_the_same_address(conn):
+    url = f"{BASE}/rules?repo=edge"
+    row = _note(conn, "watch_fail", "🔴 규칙에 고칠 것이 생겼다 — EdgeSquare 메모리 목차가 읽기 한도를 넘었다", url=url)
+    _note(conn, "watch_ok", "✅ 규칙 고칠 것이 풀렸다 — 관제소", url=f"{BASE}/rules?repo=watchdog")   # 다른 몫
+    assert _res(conn, row) is False
+    _note(conn, "watch_ok", "✅ 규칙 고칠 것이 풀렸다 — EdgeSquare", url=url)
+    assert _res(conn, row) is True
+
+
 # 권한 요청 — dedup perm_ask:<id>
 
 def _perm(conn, state="pending", expires="2026-12-04T10:40:00", answers="", seen=None, card=0):
@@ -288,6 +299,41 @@ def test_merge_notice_not_resolved_by_done_issue(conn):
     row = _note(conn, "merge_fail", f"머지 보류: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid)
     _done(conn, iid)
     assert _res(conn, row) is False
+
+
+# 머지 갈래 알림 주소 — 맨 `/merge`(옛 행)와 `/merge?repo=<낱말>`(이슈 #20179 판 6 새 행)을 같이 읽는다
+
+@pytest.mark.parametrize("url", [f"{BASE}/merge", f"{BASE}/merge?repo=edge", f"{BASE}/merge?pushed=1&repo=none",
+                                 f"{BASE}/merge?repo=edge#x"])
+def test_merge_notice_url_with_or_without_the_repo_query_is_retracted(conn, url):
+    iid = new_issue(conn, "머지 이슈")
+    _mr(conn, iid, "i1-x", "merged", "2026-12-04T09:00:00")
+    row = _note(conn, "merge_fail", f"머지 실패: #{iid} i1-x", url=url, issue_id=iid)
+    assert _res(conn, row) is True
+
+
+@pytest.mark.parametrize("url", [f"{BASE}/merges", f"{BASE}/merge/7", f"{BASE}/merges?repo=edge", f"{BASE}/issues?next=/merge", ""])
+def test_unrelated_urls_are_not_merge_notices(conn, url):
+    iid = new_issue(conn, "머지 이슈")
+    _mr(conn, iid, "i1-x", "merged", "2026-12-04T09:00:00")
+    row = _note(conn, "merge_fail", f"머지 실패: #{iid} i1-x", url=url, issue_id=iid)
+    assert _res(conn, row) is False
+
+
+def test_merge_notice_sent_by_the_worker_is_retracted_end_to_end(conn, monkeypatch):
+    """실제 발송 주소(`merge_worker._notify` → 원장 → `retract.resolved`) 왕복 — 시험이 손으로 맨 주소를 꽂지 않는다."""
+    import merge_worker
+    monkeypatch.setattr(notify, "_dispatch", lambda n: True)
+    iid = new_issue(conn, "머지 이슈")
+    _mr(conn, iid, "i1-x", "failed", "2026-12-04T09:00:00")
+    merge_worker._notify({"id": 1, "issue_id": iid, "branch": "i1-x", "repo": "edge"}, "머지 실패", "빨강")
+    row = dict(conn.execute("SELECT * FROM notification WHERE issue_id=? ORDER BY id DESC", (iid,)).fetchone())
+    assert row["url"].endswith("/merge?repo=edge")
+    row["at"] = "2026-12-04T09:30:00"
+    assert _res(conn, row) is False
+    conn.execute("UPDATE merge_request SET state='merged' WHERE branch='i1-x'")
+    conn.commit()
+    assert _res(conn, row) is True
 
 
 # 판정 없음 — 늘 거짓(모르면 거두지 않는다)
@@ -631,3 +677,58 @@ def test_sweep_skips_unresolved_system_gated_rows(conn, clears):
     _chat(conn, iid, _at(1))
     retract.sweep(conn, now=NOW, agents_state={})
     assert _cleared(conn, row["id"]) == NOW and clears["calls"] == []
+
+
+# ── 챙길 차례(이슈 #20147 규칙 하) — refs 에 실은 이슈가 모두 챙겨졌을 때만 ─────────────────────────────
+
+def _recheck_note(conn, refs):
+    cur = conn.execute("INSERT INTO notification(at,kind,title,url,sent,refs) VALUES(?,?,?,?,?,?)",
+                       (AT, "recheck", "챙길 이슈 2건", f"{BASE}/issues#wf-g-me", 1, json.dumps(refs)))
+    conn.commit()
+    return dict(conn.execute("SELECT * FROM notification WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def _hold(conn, iid, until, note=""):
+    conn.execute("UPDATE issue SET archived_until=?, wait_since='2026-11-20', wait_note=? WHERE id=?", (until, note, iid))
+    conn.commit()
+
+
+def test_recheck_resolves_when_every_issue_is_taken_care_of(conn):
+    assert "recheck" in retract.RETRACT_KINDS
+    a, b = new_issue(conn, "가"), new_issue(conn, "나")
+    _hold(conn, a, "2026-12-04")
+    _hold(conn, b, "2026-12-04")
+    row = _recheck_note(conn, {"recheck": {str(a): "2026-12-04", str(b): "2026-12-04"}})
+    _done(conn, a)
+    assert _res(conn, row) is False                         # 하나 닫힘, 하나 그대로
+    _hold(conn, b, "2026-12-11")
+    assert _res(conn, row) is True                          # 날짜를 다시 잡았다
+    _hold(conn, b, "2026-12-04", note="글만 고침")
+    assert _res(conn, row) is False                         # 글만 고친 것은 챙긴 것이 아니다
+    conn.execute("UPDATE issue SET archived_until=NULL, wait_since='', wait_note='' WHERE id=?", (b,))
+    conn.commit()
+    assert _res(conn, row) is True                          # 날짜를 지웠다
+    conn.execute("DELETE FROM issue WHERE id=?", (a,))
+    conn.commit()
+    assert _res(conn, row) is True                          # 행이 없어도 챙긴 것
+
+
+def test_recheck_without_refs_is_never_resolved(conn):
+    for refs in ({}, {"recheck": {}}, {"recheck": ["1"]}, {"recheck": {"x": "2026-12-04"}}):
+        assert _res(conn, _recheck_note(conn, refs)) is False
+
+
+def test_report_ask_is_not_cleared_by_a_scheduled_send():
+    """예약 발송(이슈 #20289, `via='sched'`)은 관제소가 예약대로 보낸 글이라 사람이 리포트를 봤다는 증거가 아니다."""
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "리포트", size="S")
+        row = {"issue_id": iid, "at": "2026-12-10T09:00:00"}
+        cid = tracker.add_session_chat(conn, iid, "s", "c0000b001", "socket", "09시 예약", [], via="sched")
+        conn.execute("UPDATE issue_session_chat SET created='2026-12-10T09:30:00' WHERE id=?", (cid,))
+        conn.commit()
+        assert retract._report_ask(conn, row) is False
+        tracker.add_session_chat(conn, iid, "s", "c0000b002", "socket", "사람 글", [])
+        assert retract._report_ask(conn, row) is True
+    finally:
+        conn.close()

@@ -201,7 +201,7 @@ def _running(conn, live, n, state="working"):
                                tags=SPAWN, state="doing")
         bg = f"bbbb{i:04d}"
         tracker.add_session(conn, other, "t", bg_id=bg)
-        agents[bg] = {"id": bg, "state": state}
+        agents[bg] = {"id": bg, "state": state, "pid": "1"}
     live["agents"] = agents
 
 
@@ -387,6 +387,15 @@ def test_blocked_session_counts_as_alive(conn, live, sent):
 def test_dead_spawn_sessions_do_not_hold_the_cap(conn, live, sent):
     """죽은 세션이 남긴 doing 이 자리를 영원히 잠그면 안 된다."""
     _running(conn, live, 2, state="done")
+    iid = _new(conn)
+    assert issues.handle_spawn_api(iid, SID)[1].startswith("launched")
+
+
+def test_sessions_that_ended_blocked_do_not_hold_the_cap(conn, live, sent):
+    """막힌 채 끝난 세션은 목록에 `pid` 없이 blocked 로 남는다(이슈 #20150) — 자리를 차지하지 않는다."""
+    _running(conn, live, 2, state="blocked")
+    for a in live["agents"].values():
+        a["pid"] = ""
     iid = _new(conn)
     assert issues.handle_spawn_api(iid, SID)[1].startswith("launched")
 
@@ -913,7 +922,30 @@ def test_spawn_launch_uses_the_registered_repo(
     from helpers import launch_from_registry
     (tmp_path / "spawn-cwd-check").mkdir()
     cwd = launch_from_registry(monkeypatch, conn, tmp_path / "spawn-cwd-check")
-    iid = _new(conn)
+    iid = _new(conn, tags="repo:edge")  # 꼬리표 없는 이슈는 「안 정함」(이슈 #20179 판 2)
     issues.handle_spawn_api(iid, SID)
     _args, kw = _isolate_dispatch_run_claude[-1]
     assert kw["cwd"] == cwd
+
+
+def test_spawn_waits_for_room_when_the_account_is_low(conn, live, sent):
+    import acctroom
+    acctroom.publish([{"name": "a1", "weekly_pct": 95, "resets_at": None, "active": True}])
+    _origin(conn)
+    iid = _new(conn)
+    code, text = issues.handle_spawn_api(iid, SID)
+    assert code == 200 and text == "wait:slot — 계정 여유가 없다(a1 주간 95%, 기준 90%) — 여유가 돌아오면 관제소가 띄운다"
+    assert {SPAWN, SLOT} <= set(_tags(conn, iid))
+
+
+def test_spawn_held_by_the_account_at_the_last_moment_waits_for_a_slot(conn, live, sent, monkeypatch):
+    """문 앞 검사 뒤 발사 바로 앞에서 계정 여유에 막혀도(스냅숏이 그새 바뀌었다) 자리 대기로 둔다 — 줄 꼬리
+    「여유가 돌아오면 관제소가 띄운다」를 `resume_on_slot` 이 지킨다(이슈 #20259 최종 리뷰 I2)."""
+    import launchgate
+    answers = iter([None, "계정 여유가 없다(a1 주간 95%, 기준 90%)"])   # 판 밖 발사 문 · `_auto_launch` 안
+    monkeypatch.setattr(launchgate, "acct_block", lambda *a, **k: next(answers))
+    _origin(conn)
+    iid = _new(conn)
+    code, text = issues.handle_spawn_api(iid, SID)
+    assert code == 200 and text.endswith("(여유가 돌아오면 관제소가 띄운다)")
+    assert {SPAWN, SLOT} <= set(_tags(conn, iid))

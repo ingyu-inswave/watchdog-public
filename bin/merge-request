@@ -58,8 +58,8 @@
 
 **관제소 저장소 등록은 보내기 전에 발행 빠른 검사를 돈다**(이슈 #20102) — 브랜치가 base 대비 바꾼 파일(지운 파일
 제외)을 브랜치 끝의 글로 읽어 개인 리터럴(이 머신의 신원 포함)·고객사 이름을 잰다(`pubgate.quick_groups`). 걸리면
-등록하지 않고 `파일:줄 · 규칙` 을 찍고 종료코드 1 이다 — 일치한 글자는 찍지 않는다(게이트와 같은 까닭). 머지
-게이트의 발행 레인이 같은 글자로 빨강을 내고 큐를 세우니(큐 2325·2329) 등록 앞에서 막는다. 덮는 플래그는 없다.
+등록하지 않고 `파일:줄 · 규칙` 을 찍고 종료코드 1 이다 — 일치한 글자는 찍지 않는다(게이트와 같은 까닭). 짧은
+점검의 발행 레인이 같은 글자로 빨강을 내 요청이 실패하고 수리 세션이 뜨니(큐 2325·2329) 등록 앞에서 막는다. 덮는 플래그는 없다.
 다른 저장소(EdgeSquare 등) 등록과 브랜치·base 를 git 으로 못 잴 때는 검사 없이 예전처럼 보낸다.
 
 `--pan <판>` 은 이 머지가 끝내는 판 장부의 판 번호다(이슈 #1779) — 착지하면 관제소가 그 판 상태 줄에 `끝남 <sha>` 를
@@ -77,7 +77,7 @@ import urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import pubgate  # noqa: E402 — 발행 빠른 검사(이슈 #20102)
-from config import (_GIT_LOCATION_ENV, MERGE_REPO_DEFAULT, MERGE_REPOS,  # noqa: E402
+from config import (_GIT_LOCATION_ENV, MERGE_REPOS,  # noqa: E402
                     cli_request, cli_token, self_repo)
 
 USAGE = ('usage: merge-request <이슈번호> <브랜치> --green "<무엇이 초록인지>"'
@@ -85,6 +85,8 @@ USAGE = ('usage: merge-request <이슈번호> <브랜치> --green "<무엇이 �
          f'  --repo 를 안 주면 브랜치가 있는 등록 저장소로 정한다. 키: {", ".join(MERGE_REPOS)}\n'
          "  --check 예측만 · --wait 충돌이면 상대 머지 뒤 재개 · --anyway 예측과 무관하게 등록\n"
          "  --pan <판> 이 머지가 끝내는 판 장부의 판 번호(1 이상) — 착지하면 그 판에 끝남이 적힌다")
+# git 저장소 밖에서 `--repo` 없이 불렀고 브랜치 소재로도 못 골랐을 때의 거절 글(이슈 #20179).
+NOT_A_REPO = "저장소 폴더가 아니다 — 머지할 저장소의 워크트리에서 부르거나 --repo <키> 를 준다"
 # 충돌 예측 갈래(이슈 #1539) — 플래그 → 서버 `mode` 값. 하나만 받는다.
 MODE_FLAGS = {"--check": "check", "--wait": "wait", "--anyway": "anyway"}
 # 서버 거절 글을 이만큼까지 보인다 — 충돌 예측 409 는 상대·파일 목록과 고를 명령까지 실어 400자로는 잘린다.
@@ -139,9 +141,9 @@ def git_common_dir(cwd=None):
 def detect_repo(cwd=None, repos=None):
     """`(키, 저장소 루트)` — 판별 못 한 두 상황을 **갈라서** 돌려준다.
 
-    * git 저장소가 아니다 → `(MERGE_REPO_DEFAULT, "")`. 잴 게 없으니 기본값이
-      맞다. 여기서 막으면 임의 디렉토리에서 부른 세션이 등록 자체를 못 하고
-      손 머지로 새어 나간다(#170 이 고치려던 방향과 정반대다).
+    * git 저장소가 아니다 → `("", "")`. 사이트 기본 저장소로 눕히지 않는다(이슈
+      #20179) — 「저장소 없음」 세션의 중립 작업 폴더에서 부르면 기본 줄로 가던
+      길이다. 호출부가 브랜치 소재로 고르고(#1709), 그래도 모르면 거절한다.
     * git 저장소인데 등록 목록에 없다 → `("", 루트)`. **이쪽을 기본값으로
       눕히면 안 된다**(독립 리뷰 I3): 이 판이 중복 검사를 (repo, branch) 로
       바꿔 *같은 이름의 브랜치가 저장소마다 따로 사는 것*을 합법으로 만들었다.
@@ -153,7 +155,7 @@ def detect_repo(cwd=None, repos=None):
     경로가 흔해 문자열 그대로면 같은 저장소가 안 맞는다."""
     common = git_common_dir(cwd)
     if not common:
-        return MERGE_REPO_DEFAULT, ""
+        return "", ""
     root = os.path.realpath(os.path.dirname(common.rstrip("/")))
     for key, spec in (repos if repos is not None else MERGE_REPOS).items():
         if os.path.realpath(os.path.expanduser(spec["path"])) == root:
@@ -326,7 +328,7 @@ def main(argv):
     if not repo:
         known = MERGE_REPOS
         cwd_key, root = detect_repo()
-        if not cwd_key:
+        if not cwd_key and root:
             # 여기는 등록된 저장소가 아니다 — 기본값으로 넘기면 워커가 **다른
             # 저장소의 동명 브랜치**를 머지·게이트·워크트리 제거까지 한다.
             sys.exit(f"여기가 어느 등록 저장소인지 모르겠다: {root}\n"
@@ -334,11 +336,14 @@ def main(argv):
                      "  맞는 키를 `--repo <키>` 로 직접 줘라 — 기본값으로 "
                      "눕히면 남의 저장소 동명 브랜치가 머지된다")
         repo = pick_repo(branch, known, cwd_key, root)
+        if not repo:
+            # git 밖이고 브랜치 소재로도 못 골랐다 — 기본값으로 보내지 않는다(이슈 #20179).
+            sys.exit(NOT_A_REPO)
     if local:
         refuse_on_publish_hits(repo, branch)
     token, base = cli_token()
     if not token:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     base = base.rstrip("/")
     query = {"branch": branch, "green": green, "repo": repo}
     if mode:

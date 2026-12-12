@@ -11,49 +11,55 @@
   --band:color-mix(in srgb, var(--muted) 14%, var(--surface));
   --band-edge:var(--muted);
 }
-@media (prefers-color-scheme:dark){
-  :root{
-    --bar-old:color-mix(in srgb, var(--muted) 64%, var(--surface));
-    --band:color-mix(in srgb, var(--muted) 10%, var(--surface));
-  }
+:root[data-scheme=dark]{
+  --bar-old:color-mix(in srgb, var(--muted) 64%, var(--surface));
+  --band:color-mix(in srgb, var(--muted) 10%, var(--surface));
 }
 /* 고른 행 바탕 — 셸 14% 를 이 화면에서만 10% 로(정상 글자 대비 4.36 → 4.63, 결정 5절). 어두움은 셸·시안 값 그대로 */
 .db{--sel-bg:color-mix(in srgb, var(--accent) 10%, var(--surface));
-  font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
-@media (prefers-color-scheme:dark){.db{--sel-bg:color-mix(in srgb, var(--accent) 22%, var(--surface))}}
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+:root[data-scheme=dark] .db{--sel-bg:color-mix(in srgb, var(--accent) 22%, var(--surface))}
+/* 스크립트가 못 돈 창(뿌리 `data-scheme` 없음)의 「기본」 + OS 어두움 — 위 두 어두움 갈래와 같은 값(셸 CSS 폴백과 같은 꼴) */
+@media (prefers-color-scheme:dark){
+  :root:not([data-scheme]){
+    --bar-old:color-mix(in srgb, var(--muted) 64%, var(--surface));
+    --band:color-mix(in srgb, var(--muted) 10%, var(--surface));
+  }
+  :root:not([data-scheme]) .db{--sel-bg:color-mix(in srgb, var(--accent) 22%, var(--surface))}
+}
 .db-wrap{max-width:1040px;margin:0 auto;container:db / inline-size}
 
 /* 머리 줄 — 물음 · 「HH:MM 기준」 · 새로고침(판단 23·35) */
 .db-top{display:flex;align-items:center;gap:8px;padding:0 0 0 16px}
-.db-ask{flex:1;min-width:0;margin:0;font-size:12px;color:var(--muted)}
-.db-when{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.db-ask{flex:1;min-width:0;margin:0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.db-when{font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .db-rf{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;border-radius:8px;
   color:var(--muted);text-decoration:none}
 .db-rf:hover{background:var(--surface-2);color:var(--text)}
 /* 읽는 법 — 막대 그림 세 표시를 한 줄로(판단 44) · 출처 시각(판단 56) */
-.db-legend{display:flex;flex-wrap:wrap;align-items:center;column-gap:12px;row-gap:4px;padding:4px 16px 0;font-size:12px;color:var(--muted)}
+.db-legend{display:flex;flex-wrap:wrap;align-items:center;column-gap:12px;row-gap:4px;padding:4px 16px 0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .db-legend>span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .db-legend svg{display:block;width:16px;height:12px;flex:none}
 .db-legend .lx{white-space:normal}
-.db-src{margin:0;padding:4px 16px 0;font-size:12px;color:var(--muted)}
-.db-mleg{margin:0;padding:0 16px 8px;font-size:12px;color:var(--muted)}
+.db-src{margin:0;padding:4px 16px 0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.db-mleg{margin:0;padding:0 16px 8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 
 /* 절 */
 .db-sec{margin:0 0 8px}
 .db-sh{display:flex;align-items:baseline;gap:8px;padding:16px 16px 8px;min-width:0}
-.db-sh h2{font-size:14px;font-weight:600;line-height:1.5;margin:0;flex:none}
-.db-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.db-hr{margin-left:auto;font-size:12px;color:var(--muted);text-align:right;flex:none}
+.db-sh h2{font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;margin:0;flex:none}
+.db-sub{font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.db-hr{margin-left:auto;font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:right;flex:none}
 .db-hr.w{color:var(--warn);font-weight:600}
 .db-hr.e{color:var(--text);font-weight:600}
 .db-hr.u{color:var(--danger);font-weight:600}
 .db-list{background:var(--surface);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
-.db-rest{margin:0;padding:8px 16px;font-size:12px;color:var(--muted)}
+.db-rest{margin:0;padding:8px 16px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 
-/* 행(폰): 두 줄 + 끝 꺾쇠. 행 전체가 누르는 자리 하나다 */
-.db .db-r{display:grid;grid-template-columns:20px minmax(0,1fr) auto 20px;grid-template-areas:"st nm vl ch" "st mt sp ch";
+/* 행(폰): 두 줄 + 끝 꺾쇠. 행 전체가 누르는 자리 하나다. 아이콘 칸은 아이콘 글자(`--uz` 곱)와 함께 넓어진다 — 20px 고정이면 171% 꺾쇠가 행 밖으로 2px 넘쳤다(#20317 판 2) */
+.db .db-r{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) auto calc(20px * var(--uz, 1));grid-template-areas:"st nm vl ch" "st mt sp ch";
   column-gap:12px;row-gap:0;align-items:center;min-height:40px;padding:8px 12px 8px 16px;background:var(--surface);
-  box-shadow:inset 0 -1px 0 var(--border);font-size:14px;line-height:1.5}
+  box-shadow:inset 0 -1px 0 var(--border);font-size:calc(14px * var(--uz, 1));line-height:1.5}
 @media (pointer:coarse){.db .db-r{min-height:64px}}
 .db .db-r:last-child{box-shadow:none}
 .db .db-r.rp-sel{background:var(--sel-bg);box-shadow:inset 4px 0 0 var(--accent),inset 0 -1px 0 var(--border)}
@@ -67,8 +73,8 @@
 .db-pt{display:none}
 .db-vl{grid-area:vl;font-weight:600;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--text)}
 .db-vl.stale{color:var(--muted);font-weight:400}            /* 지난 값은 흐리게(판단 33) */
-.db-key .db-vl{font-size:16px}                              /* 지금 값 행(판단 36) */
-.db-mt{grid-area:mt;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.db-key .db-vl{font-size:calc(16px * var(--uz, 1))}                              /* 지금 값 행(판단 36) */
+.db-mt{grid-area:mt;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .db-w{font-weight:600}
 .db-us,.db-sw{display:none}
 .db-spc{grid-area:sp;justify-self:end;display:block}
@@ -88,25 +94,28 @@
 .db-thead{display:none}
 @media (min-width:768px){
   @container db (min-width:720px){
-    .db .db-r{grid-template-columns:20px minmax(0,1fr) 80px 88px 112px 168px 20px;grid-template-areas:"st nm vl us sp sw ch";
+    .db .db-r{grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) 80px 88px 112px 168px calc(20px * var(--uz, 1));grid-template-areas:"st nm vl us sp sw ch";
       padding:0 12px 0 16px}
     .db .db-r.db-alert{grid-template-areas:"st nm vl us sp sw ch"}
     .db .db-alert .db-spc{display:block}
     .db .db-r.db-key{min-height:48px}
     .db-mt{display:none}
-    .db-us{display:block;grid-area:us;font-size:12px;color:var(--muted);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-    .db-sw{display:block;grid-area:sw;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .db-us{display:block;grid-area:us;font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .db-sw{display:block;grid-area:sw;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .db-spc .db-sp{width:112px}
-    .db-thead{display:grid;grid-template-columns:20px minmax(0,1fr) 80px 88px 112px 168px 20px;column-gap:12px;
-      padding:0 12px 4px 16px;font-size:12px;color:var(--muted);align-items:end}
+    .db-thead{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) 80px 88px 112px 168px calc(20px * var(--uz, 1));column-gap:12px;
+      padding:0 12px 4px 16px;font-size:calc(12px * var(--uz, 1));color:var(--muted);align-items:end}
     .db-thead .r{text-align:right}
+    /* 고정 폭 칸(80·88px)에서 큰 글자(`data-big`, 129% 이상)면 접는다 — 100% 는 오늘처럼 한 줄(「edge02 51%」는 80px 를 살짝 넘어 틈으로
+       삐진다, 접으면 행이 두 줄이 된다 — 독립 확인 2회차). 칸을 `--uz` 로 넓히면 768 폭 171% 에서 행이 컨테이너를 넘는다 */
+    :root[data-big] .db-vl,:root[data-big] .db-us{white-space:normal}
   }
 }
 @media (min-width:1180px){
   @container db (min-width:900px){
-    .db .db-r,.db-thead{grid-template-columns:20px minmax(0,1fr) 80px 88px 144px 184px 20px}
+    .db .db-r,.db-thead{grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) 80px 88px 144px 184px calc(20px * var(--uz, 1))}
     .db-spc .db-sp{width:144px}
-    .db-cx{display:inline;margin-left:8px;font-size:12px;color:var(--muted);font-weight:400}
+    .db-cx{display:inline;margin-left:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-weight:400}
   }
   .db-list{border:1px solid var(--border);border-radius:8px;overflow:hidden;margin:0 16px}
   .db-thead{padding:0 29px 4px 33px}      /* 목록 틀(바깥 16 + 선 1)만큼 안으로 — 머리 칸이 행 칸 위에 선다 */
@@ -114,7 +123,7 @@
 }
 
 /* 기록 없는 지표(판단 15) — 지표 행과 다른 꼴(점선 틀, 판정 아이콘·꺾쇠 없음, 누르지 않음) */
-.db-gap{margin:8px 16px 0;padding:8px 12px;border:1px dashed var(--control-border);border-radius:8px;font-size:12px;color:var(--muted)}
+.db-gap{margin:8px 16px 0;padding:8px 12px;border:1px dashed var(--control-border);border-radius:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .db-gap b{font-weight:600;color:var(--text)}
 .db-gap ul{margin:4px 0 0;padding:0 0 0 16px}
 .db-gap li{margin:0}
@@ -141,25 +150,25 @@
 .rp-ptitle .db-pt,.sd-t .db-pt{display:inline}
 .rp-ptail .db-tl,.sd-m .db-tl{display:none}
 .sd-m:has(.db-tl){display:none}
-.db-pk{font-size:14px;line-height:1.5}
-.db-phd{display:flex;gap:8px;align-items:flex-start;padding-bottom:8px;font-size:12px;color:var(--muted)}
+.db-pk{font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.db-phd{display:flex;gap:8px;align-items:flex-start;padding-bottom:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .db-phd>span:first-child{flex:none;display:inline-flex}
 .db-pempty{padding:4px 0 8px;color:var(--muted)}
 .db-pv{display:flex;flex-wrap:wrap;column-gap:24px;row-gap:8px;margin:4px 0 8px}
 .db-pv>div{display:flex;flex-direction:column}
-.db-pv .k{font-size:12px;color:var(--muted)}
-.db-pv .v{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
-.db-ct,.db-pk .ct{margin:8px 0 4px;font-size:12px;font-weight:600;color:var(--muted)}
+.db-pv .k{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.db-pv .v{font-size:calc(16px * var(--uz, 1));font-weight:600;font-variant-numeric:tabular-nums}
+.db-ct,.db-pk .ct{margin:8px 0 4px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
 .db-chart{display:block;width:100%;height:auto}
-.db-cap{padding-top:4px;font-size:12px;color:var(--muted)}
+.db-cap{padding-top:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .rp-pinfo dl.db-read,.sd-body .rp-info.sd-x dl.db-read{display:block;margin:8px 0 0}
-.db-read dt{margin-top:8px;font-size:12px;font-weight:600;color:var(--muted);line-height:1.5}
+.db-read dt{margin-top:8px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);line-height:1.5}
 .db-read dd{margin:0}
-.db-read dd.db-rs{font-size:12px;color:var(--muted)}
+.db-read dd.db-rs{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .db-pk .dl{margin:8px 0 0;border-top:1px solid var(--border)}
 .db-pk .li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;padding:8px 0;border-bottom:1px solid var(--border);
-  font-size:12px;color:var(--text);text-decoration:none}
-.db-pk .li b{min-width:0;font-size:14px;font-weight:600}
+  font-size:calc(12px * var(--uz, 1));color:var(--text);text-decoration:none}
+.db-pk .li b{min-width:0;font-size:calc(14px * var(--uz, 1));font-weight:600}
 .db-pk .li .t{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .db-pk .li .d{grid-column:1 / 2;min-width:0;color:var(--muted)}
 .db-pk .li.go{grid-template-columns:minmax(0,1fr) auto 20px;min-height:32px;cursor:pointer}

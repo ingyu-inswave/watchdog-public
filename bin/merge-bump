@@ -74,7 +74,7 @@ def main(argv):
     args = ap.parse_args(argv[1:])
     src = cli_token()
     if not src[0]:
-        print("거절: 토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        print("거절: 토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
         return 1
     text, rc = render(*bump(args.id, src), args.id)
     print(text)

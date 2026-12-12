@@ -206,7 +206,8 @@ def test_page_has_the_nav_slot_and_the_wide_buttons(tmp_path, monkeypatch):
     assert ('<button type="button" class="btn ghost" data-act="mine-last">' + ui.icon("person") + '<span>마지막 내 글</span></button>'
             in row)
     nav = '<div class="tk-mwarn" role="status" hidden></div><div class="tk-mnav" role="group" aria-label="내 글" hidden></div>'
-    assert nav + '<form ' in dock
+    # 찾은 곳 오가기 줄(이슈 #20301 판단 24)이 바로 뒤 — 같은 자리를 한 번에 하나만 빌린다
+    assert nav + '<div class="tk-fnav" role="toolbar" aria-label="찾은 곳 오가기" hidden></div><form ' in dock
     assert page.index(f"<script>{ui.TALKMENU_JS}</script>") < page.index(f"<script>{ui.TALKMINE_JS}</script>")
     empty = tracker.create(conn, "글 없음", size="S")
     _code, page0 = talkview.render_page("t", empty, agents={}, registry=[])

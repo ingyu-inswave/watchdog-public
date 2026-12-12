@@ -87,7 +87,7 @@ def _hide_from_list(monkeypatch, *ids):
 
 
 def test_collect_pins_arg_brings_pinned_issues_without_done_facts(cold_sessions, monkeypatch):
-    """판 2 D1 — `pins=True` 는 `done_facts` 없이도 고정 이슈를 모집단에 더한다(지금 화면·대화 목록 고정 자리)."""
+    """판 2 D1 — `pins=True` 는 `done_facts` 없이도 고정 이슈를 모집단에 더한다(대화 목록 고정 자리·메뉴 숫자 배지)."""
     conn = tracker.connect()
     try:
         a = new_issue(conn, "고정한 닫힌 이슈")
@@ -154,6 +154,23 @@ def test_pin_rows_chain_shows_open_member_and_orders_by_min_pinned_rank(cold_ses
 
 # ── flow_view.render_list ───────────────────────────────────────────────────
 
+def test_pin_order_subset_keeps_hidden_tab():
+    """고정 넷(작업 A·B, 기술지원 C·D, 자리 1~4 를 A·C·B·D 가 나눠 가짐) — 이슈 목록은 보이는 A·B 만 `B,A` 로 보낸다(#20145 판 3).
+    A·B 의 자리(1·3)만 서로 바뀌고 가려진 탭의 C·D 는 pin_rank 그대로다(숨은 고정을 다시 매기지 않는 계약)."""
+    conn = tracker.connect()
+    try:
+        a, c, b, d = (new_issue(conn, t) for t in ("작업 A", "기술지원 C", "작업 B", "기술지원 D"))
+        for i in (a, c, b, d):
+            assert tracker.set_pinned(conn, i, 1)
+        rank = lambda i: tracker.get(conn, i)["pin_rank"]            # noqa: E731
+        assert [rank(i) for i in (a, c, b, d)] == [1, 2, 3, 4]
+        assert tracker.pin_order(conn, [b, a])
+        assert [rank(i) for i in (b, a)] == [1, 3]
+        assert [rank(i) for i in (c, d)] == [2, 4]
+    finally:
+        conn.close()
+
+
 def test_pin_section_stands_first_in_pin_rank_order_and_rows_leave_their_bucket():
     rows = _rows([_issue(1), _pinned(2, 2), _pinned(3, 1), _pinned(4, None),
                   _pinned(5, 3, "done", done_at=TODAY + "T09:00:00")])
@@ -211,7 +228,7 @@ def test_filter_applies_inside_the_pin_section():
 
 def _pin_form(h):
     tail = h[h.index('<div class="rp-acts" hidden>'):]
-    m = re.search(r'<form action="/issues/(\d+)/pin" method="post">(.*?)</form>', tail, re.S)
+    m = re.search(r'<form data-pl="pin" action="/issues/(\d+)/pin" method="post" data-wf-json="/issues/\1/talk/pin">(.*?)</form>', tail, re.S)
     return m
 
 

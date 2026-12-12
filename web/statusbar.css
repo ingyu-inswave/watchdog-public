@@ -5,9 +5,9 @@
    닫힌 popover 에는 display 를 주지 않는다 — 브라우저의 「닫힌 popover 는 display:none」 을 덮는다. */
 footer.sb{grid-column:1 / -1;grid-row:4;display:block;min-width:0;height:var(--desk-bar);
   background:var(--surface-2);border-top:1px solid var(--border);color:var(--muted);
-  font:12px/16px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;letter-spacing:0;white-space:nowrap}
+  font:calc(12px * var(--uz, 1))/calc(16px * var(--uz, 1)) -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;letter-spacing:0;white-space:nowrap}
 footer.sb i{font-style:normal}
-footer.sb .msr{font-size:16px;vertical-align:0;flex:none}
+footer.sb .msr{font-size:calc(16px * var(--uz, 1));vertical-align:0;flex:none}
 footer.sb .sb-line{display:flex;align-items:stretch;height:calc(var(--desk-bar) - 1px);overflow:hidden;user-select:none;-webkit-user-select:none}
 footer.sb .sb-tabs{display:contents}
 footer.sb .sb-g{display:flex;align-items:stretch;flex:none;min-width:0}
@@ -16,7 +16,7 @@ footer.sb .sb-sp{flex:1 1 0;min-width:0}
 
 /* 탭 — 열린 갈래는 위 가는 선, 탭 바탕, 뒤집힌 화살표로 말한다 */
 footer.sb .sb-tab{display:inline-flex;align-items:center;gap:4px;padding:0 8px 0 4px;margin:0;border:0;border-radius:0;
-  background:none;color:var(--text);font-family:inherit;font-size:11px;line-height:16px;font-weight:600;cursor:pointer}
+  background:none;color:var(--text);font-family:inherit;font-size:calc(11px * var(--uz, 1));line-height:calc(16px * var(--uz, 1));font-weight:600;cursor:pointer}
 footer.sb .sb-tab .msr{color:var(--muted)}
 footer.sb .sb-tab:hover{background:var(--sel-bg)}
 footer.sb .sb-g.on{box-shadow:inset 0 2px 0 var(--accent)}
@@ -32,23 +32,32 @@ footer.sb a:hover .sb-lb{text-decoration:underline solid currentColor}
 footer.sb :is(a,button):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 
 /* 이름표·수 */
-footer.sb .sb-lb{font-size:11px;color:var(--muted)}
+footer.sb .sb-lb{font-size:calc(11px * var(--uz, 1));color:var(--muted)}
 footer.sb .sb-n{color:var(--text);font-weight:400;font-variant-numeric:tabular-nums}
-footer.sb .sb-sub{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+footer.sb .sb-sub{font-size:calc(11px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
 footer.sb .sb-num{min-width:20px;text-align:right;color:var(--text);font-weight:400;font-variant-numeric:tabular-nums}
 footer.sb :is(.sb-n,.sb-num).sb-wr{color:var(--warn);font-weight:600}
 footer.sb :is(.sb-n,.sb-num).sb-dg{color:var(--danger);font-weight:600}
 footer.sb .sb-n.sb-zero{color:var(--muted)}
 footer.sb .sb-kbd{display:inline-block;min-width:16px;height:16px;padding:0 4px;border:1px solid var(--control-border);border-radius:4px;
-  background:none;font-family:inherit;font-size:11px;line-height:14px;font-weight:400;color:var(--muted);text-align:center}
+  background:none;font-family:inherit;font-size:calc(11px * var(--uz, 1));line-height:calc(14px * var(--uz, 1));font-weight:400;color:var(--muted);text-align:center}
 
 /* 내 몫(판단 100·101) — 0 이어도 자리를 지킨다 */
-footer.sb .sb-big{font-size:16px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums}
+footer.sb .sb-big{font-size:calc(16px * var(--uz, 1));line-height:calc(16px * var(--uz, 1));font-weight:600;font-variant-numeric:tabular-nums}
 footer.sb .sb-hand:not(.sb-zero){background:var(--accent);color:var(--accent-ink);box-shadow:none}
 footer.sb .sb-hand:not(.sb-zero) .sb-lb{color:var(--accent-ink);font-weight:600;text-decoration-color:currentColor}
 footer.sb .sb-hand+.sb-hand:not(.sb-zero){box-shadow:inset 1px 0 0 var(--accent-ink)}
 footer.sb a.sb-hand:not(.sb-zero):hover{background:var(--accent);color:var(--accent-ink);box-shadow:inset 0 -2px 0 var(--accent-ink)}
-footer.sb .sb-hand.sb-zero .sb-big{font-size:12px;font-weight:400}
+footer.sb .sb-hand.sb-zero .sb-big{font-size:calc(12px * var(--uz, 1));font-weight:400}
+/* 조수 칸이 앞이다(이슈 #20111 결정 57) — 눌린 꼴. 채운 칸(볼 것)이어도 위쪽 강조 줄로 안다 */
+footer.sb .sb-c.sb-front{box-shadow:inset 0 2px 0 var(--accent);color:var(--text)}
+footer.sb .sb-hand.sb-front:not(.sb-zero){box-shadow:inset 0 2px 0 var(--accent-ink)}
+
+/* 보는 저장소 칸(이슈 #20179 판 4, 판단 61·78) — 범위 이름이 칸의 값이라 이름표를 본문 색·크기로 */
+footer.sb [data-c="scope"] .sb-lb{font-size:inherit;color:var(--text)}
+/* 머지 칸 줄 정지(판단 79) — 색·아이콘·글 셋. ■ 는 아이콘이 빠지는 좁은 폭에서만 선다 — 머지 칸은 관제소 묶음이라 t3 부터 빠진다 */
+footer.sb [data-c="merge"].sb-stop>.msr{color:var(--danger)}
+footer.sb:not(.t3) [data-c="merge"].sb-stop>.sb-mk{display:none}
 
 /* 막 켜진 경고(판단 102) */
 footer.sb .sb-c.sb-fresh{background:var(--warn-bg)}
@@ -70,7 +79,7 @@ footer.sb .sb-gm.sb-dg>i{background:var(--danger)}
 footer.sb .sb-gm.sb-w{width:64px;height:8px}
 
 /* 계정 번호 */
-footer.sb .sb-ax{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;padding-right:2px}
+footer.sb .sb-ax{font-size:calc(11px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;padding-right:2px}
 footer.sb .sb-ax.sb-cur,footer.sb .sb-c>.sb-ax{color:var(--text);font-weight:600;text-decoration:underline 2px var(--accent);text-underline-offset:2px}
 
 /* 점 그래프(`statusbar.dots`) — 색마다 path 하나, 점은 둥근 선 끝이라 stroke 가 색이다. 바닥선이 0, 오른쪽 끝이 지금 */
@@ -91,9 +100,9 @@ footer.sb .sb-cores>i.sb-wr{background:var(--warn)}
 /* 시계 — 「갱신」은 값을 마지막으로 받은 시각. 잇달아 못 받으면 ◆ 가 서고 값은 남는다 */
 footer.sb .sb-keyhint{display:inline-flex;align-items:center;padding-left:8px}
 footer.sb .sb-clock{display:flex;align-items:center;gap:8px;padding:0 12px;cursor:default}
-footer.sb .sb-time{font-size:16px;line-height:16px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
-footer.sb .sb-date{font-size:11px;color:var(--text)}
-footer.sb .sb-asof{display:inline-flex;align-items:center;gap:4px;font-size:11px}
+footer.sb .sb-time{font-size:calc(16px * var(--uz, 1));line-height:calc(16px * var(--uz, 1));font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+footer.sb .sb-date{font-size:calc(11px * var(--uz, 1));color:var(--text)}
+footer.sb .sb-asof{display:inline-flex;align-items:center;gap:4px;font-size:calc(11px * var(--uz, 1))}
 footer.sb .sb-asof .sb-n{color:var(--muted)}
 footer.sb .sb-asof .sb-mk{display:none}
 footer.sb .sb-lost .sb-asof .sb-mk{display:inline-block}
@@ -101,6 +110,7 @@ footer.sb .sb-lost .sb-asof .sb-n{color:var(--warn);font-weight:600}
 
 /* 좁아지면 덜어 내는 차례(`statusbar.js` tier·fit) — 빠진 칸은 그 갈래 판에 늘 있다 */
 footer.sb.t1 .sb-line .sb-calm{display:none}
+footer.sb.t1 [data-c="sec"] .sb-sw{display:none}       /* 조수 칸은 낱말이 먼저 빠지고 이름은 끝까지 남는다(이슈 #20111 결정 57) */
 footer.sb.t2 .sb-keyhint{display:none}
 footer.sb.t2 .sb-line .sb-c{padding:0 4px}
 footer.sb.t2 .sb-clock{padding:0 8px}
@@ -114,6 +124,7 @@ footer.sb.t6 :is([data-g="ops"],[data-g="box"]) .sb-c:not(:has(>:is(.sb-wr,.sb-d
 footer.sb.t6 .sb-date{display:none}
 footer.sb.t7 .sb-c:not(.sb-hand):has(>:is(.sb-wr,.sb-dg,.sb-off))>:is(.sb-n,.sb-sub,.sb-ax){display:none}
 footer.sb.t8 [data-g="box"] .sb-c{display:none}
+footer.sb.t8 .sb-line .sb-c{padding:0 2px}          /* 조수 칸(이슈 #20111 결정 57)이 늘린 42px 를 여기서 되찾는다 — 없으면 768 의 경고 여럿에서 「연결」이 잘린다 */
 footer.sb.t8 [data-g="box"]:has(.sb-mk:is(.sb-wr,.sb-dg)) .sb-tab::after{content:'';width:8px;height:8px;background:var(--warn);transform:rotate(45deg) scale(.88)}
 footer.sb.t8 [data-g="box"]:has(.sb-mk.sb-dg) .sb-tab::after{background:var(--danger);border-radius:1px;transform:none}
 footer.sb.t8 [data-g="ops"]{flex:0 1 auto;overflow:hidden}          /* 그래도 모자라면 시계 대신 여기가 잘린다 — `fit` 이 보고 표지를 뗀다 */
@@ -122,14 +133,14 @@ footer.sb.t9 :is([data-g="ops"],[data-g="box"],[data-c="sink"]){display:none}
 /* ── 위로 덮는 판(popover) — 칸 크기는 그대로다 ── */
 footer.sb .sb-pnl{position:fixed;inset:auto 0 var(--desk-bar) 0;margin:0;width:auto;height:auto;max-height:60vh;padding:0;border:0;
   border-top:1px solid var(--border);background:var(--surface);color:var(--text);box-shadow:var(--pop-shadow);
-  overflow:auto;overflow-anchor:none;line-height:20px;outline:none}
+  overflow:auto;overflow-anchor:none;line-height:calc(20px * var(--uz, 1));outline:none}
 footer.sb .sb-pnl::backdrop{background:none}
 footer.sb .sb-cols{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);min-height:120px;padding-right:64px}
 footer.sb .sb-side{position:absolute;top:4px;right:4px;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
 footer.sb .sb-x{display:grid;place-items:center;width:32px;height:32px;padding:0;margin:0;border:0;border-radius:4px;background:none;color:var(--muted);cursor:pointer}
 footer.sb .sb-x:hover{background:var(--sel-bg);color:var(--text)}
 footer.sb .sb-lg{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:0 4px}
-footer.sb .sb-lgi{display:inline-flex;align-items:center;gap:4px;height:16px;line-height:16px}
+footer.sb .sb-lgi{display:inline-flex;align-items:center;gap:4px;height:16px;line-height:calc(16px * var(--uz, 1))}
 
 /* 상자 — 왼쪽 이름, 오른쪽 값. 상자는 늘 고른 폭이고 긴 글이 줄임표로 준다 */
 footer.sb .sb-bx{display:grid;grid-template-columns:fit-content(50%) minmax(0,1fr);grid-auto-rows:minmax(20px,auto);align-content:start;align-items:center;
@@ -139,7 +150,7 @@ footer.sb .sb-bxh{grid-column:1 / -1;display:flex;align-items:center;gap:4px;wid
 footer.sb .sb-bxh .sb-cnt{font-weight:600}
 footer.sb .sb-bx a:hover{background:none;text-decoration-line:underline;text-decoration-style:solid}
 footer.sb .sb-kv{display:contents}
-footer.sb .sb-k{display:flex;align-items:center;gap:4px;min-width:0;overflow:hidden;font-size:11px;color:var(--muted)}
+footer.sb .sb-k{display:flex;align-items:center;gap:4px;min-width:0;overflow:hidden;font-size:calc(11px * var(--uz, 1));color:var(--muted)}
 footer.sb .sb-pc{flex:none}
 footer.sb .sb-v{display:flex;align-items:center;gap:4px;min-width:0;color:var(--text)}
 footer.sb .sb-v>:is(.sb-t,.sb-n,.sb-sub){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}

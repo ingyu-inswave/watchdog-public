@@ -130,9 +130,9 @@ def queue_verdict(items, total_med):
 
 def session_counts(states):
     """세션 상태 맵 {id: state} → 갈래별 셈(결정 판단 62). working·busy 는 일하는 중, 그 밖은 알 수 없음."""
-    c = {"working": 0, "blocked": 0, "failed": 0, "done": 0, "unknown": 0}
+    c = {"working": 0, "blocked": 0, "machine": 0, "failed": 0, "done": 0, "unknown": 0}
     for s in states.values():
-        key = "working" if s in ("working", "busy") else s if s in ("blocked", "failed", "done") else "unknown"
+        key = "working" if s in ("working", "busy") else s if s in ("blocked", "machine", "failed", "done") else "unknown"
         c[key] += 1
     return c
 

@@ -1,9 +1,13 @@
-"""대화 면 흐름 글자 크기(이슈 #2245 판 2 Task 7) — 머리 단추 마크업·CSS 계약·`web/talkzoom.js` 동작(node 가짜 DOM).
+"""대화 면 글자 크기(이슈 #2245 판 2 Task 7, 이슈 #20317 작업 6) — 머리 단추 마크업·CSS 계약·`web/talkzoom.js` 동작(node 가짜 DOM).
 
 가짜 DOM(`_ZOOM`)은 이 파일 안에 둔다 — 공용 `_HARNESS`/`_MINI` 는 자손 고르개·class 달기·줄 기하를 못 본다. 뿌리·머리 줄
 (`.hd` 안 단추 셋 + 좁은 창 단추)·흐름 상자(`.sc-body` > `.sc-log` > 줄)·올리는 중 칸·바닥 칸을 짓고, 듣개는 대상에서 뿌리를
 거쳐 문서까지 거슬러 부른다. 문서에 단 `wheel`·`touch*` 듣개는 브라우저처럼 `{passive:false}` 가 아니면 `preventDefault` 가
-먹지 않는다. 줄 높이는 `--fz` 비례(fz/14 × 100px), 흐름 상자 `clientHeight` 500(사전 점검 P20)."""
+먹지 않는다. 줄 높이는 문서 뿌리 `--fz` 비례(fz/14 × 100px), 흐름 상자 `clientHeight` 500(사전 점검 P20).
+
+값은 관제소 전체 보기 값(`window.wdView`, `web/view.js`)이다 — 하네스는 그 대역(`fView`)을 둔다: 부른 것을 `vcalls` 에 적고, `setFz`
+는 문서 뿌리 `--fz` 를 걸고 `on` 구독자에게 알린다. `boot({view: false})` 면 대역이 없고, `boot({late: true})` 면 스크립트 뒤에 붙는다
+(실제 페이지에서 셸 번들이 대화 면 인라인보다 늦게 도는 차례)."""
 import json
 import re
 
@@ -13,7 +17,7 @@ from test_sessionchat_js import _node
 
 
 _ZOOM = r"""
-var store = {}, timers = [], buzz = [], root, head, body, log, dock, pend, docL = [];
+var store = {}, timers = [], buzz = [], root, head, body, log, dock, pend, outside, docL = [];
 function El(tag, cls){
   var self = this;
   this.tagName = tag; this.cls = {}; this.attrs = {}; this.children = []; this.parentNode = null; this.L = [];
@@ -67,12 +71,15 @@ function mk(tag, cls, parent, attrs){
   for (var k in (attrs || {})) e.setAttribute(k, attrs[k]);
   return e;
 }
-/* 기하 — 줄 높이는 뿌리 `--fz` 에 비례, 흐름 상자 위 끝은 화면 100px */
-function fzNow(){ return parseFloat(root.style.fz || '14px'); }
+/* 기하 — 줄 높이는 문서 뿌리 `--fz` 에 비례, 흐름 상자 위 끝은 화면 100px */
+var docEl = new El('HTML');
+docEl.style.getPropertyValue = function(k){ return docEl.st[k] || ''; };
+function fzNow(){ return parseFloat(docEl.style.fz || '14px'); }
 function lineH(){ return fzNow() / 14 * 100; }
 function boxRect(){ return {top: 100, bottom: 600, height: 500}; }
 function lineTop(i){ return Math.round((100 + i * lineH() - body.scrollTop) * 1000) / 1000; }
 var fDoc = {
+  documentElement: docEl,
   getElementById: function(id){ return id === 'sessionchat' ? root : null; },
   createElement: function(t){ return new El(t.toUpperCase()); },
   addEventListener: function(t, f, o){ docL.push({t: t, f: f, o: o}); }
@@ -88,6 +95,21 @@ function fClear(id){ if (id && timers[id - 1]) timers[id - 1].f = null; }
 var clock = 0, fDate = {now: function(){ return clock; }};
 function tick(){ timers.forEach(function(x){ var f = x.f; x.f = null; if (f) f(); }); }
 var fWin = {localStorage: fStore, navigator: fNav};
+/* `web/view.js` 대역 — 보기 값 하나, 부른 것 기록, 구독 알림, 판 여닫기 */
+var vcalls = [], vsubs = [], vstate = {theme: 'default', fz: 14}, vopen = null;
+var fView = {
+  THEMES: [['default', '기본', '기기 밝기 따름'], ['term-dark', '터미널 어두움', '']],
+  get: function(){ return {theme: vstate.theme, fz: vstate.fz, fz_desk: vstate.fz, fz_phone: 14, phone: false, pending: false}; },
+  setFz: function(px){ vcalls.push('fz:' + px); if (vstate.fz === px) return; vstate.fz = px; docEl.style.setProperty('--fz', px + 'px'); vtell(); },
+  setTheme: function(v){ vcalls.push('th:' + v); vstate.theme = v; vtell(); },
+  on: function(f){ vsubs.push(f); return function(){}; },
+  openPanel: function(a, tail){ vcalls.push(['open', a === null ? null : (a.attrs['data-fz'] || a.attrs['data-th']), tail]); vopen = a; },
+  closePanel: function(){ vcalls.push('close'); vopen = null; },
+  opener: function(){ return vopen; }
+};
+/* 다른 입구·다른 창에서 바뀐 값 — 뿌리를 걸고 알린다(대화 면 손잡이를 거치지 않는다) */
+function vtell(){ vsubs.slice().forEach(function(f){ f(fView.get()); }); }
+function vset(o){ for (var k in o) vstate[k] = o[k]; docEl.style.setProperty('--fz', vstate.fz + 'px'); vtell(); }
 function boot(opts){
   root = mk('DIV', 'sc talk', null, {id: 'sessionchat'});
   head = mk('HEADER', 'hd', root);
@@ -113,11 +135,16 @@ function boot(opts){
   pend = mk('DIV', 'tk-pend', root);
   dock = mk('DIV', 'sc-dockwrap', root);
   mk('TEXTAREA', '', dock);
-  if (opts.store !== undefined && opts.store !== null) store['talk:fz'] = opts.store;
+  outside = mk('DIV', 'sheet', null);
+  if (opts.fz) { docEl.style.setProperty('--fz', opts.fz); vstate.fz = parseFloat(opts.fz); }
+  if (opts.view !== false && !opts.late) fWin.wdView = fView;
   new Function('window', 'document', 'localStorage', 'navigator', 'setTimeout', 'clearTimeout', 'Date', SRC)(
     fWin, fDoc, fStore, fNav, fSet, fClear, fDate);
+  if (opts.late) fWin.wdView = fView;
   talkZoom = fWin.talkZoom;
 }
+/* 문서가 다 실렸다 — 문서에 단 `DOMContentLoaded` 듣개를 부른다 */
+function loaded(){ docL.forEach(function(x){ if (x.t === 'DOMContentLoaded') x.f({}); }); }
 var talkZoom;
 /* 이벤트 — 문서 잡기 단계(capture) 듣개 먼저, 그다음 대상에서 뿌리까지 거슬러, 끝에 문서. 문서의 wheel·touch* 는
    passive:false 가 아니면 막기가 먹지 않는다. `cancelable:false` 인 이벤트를 막으려 하면 브라우저처럼 먹지 않고 경고(`ignored`)만
@@ -166,28 +193,42 @@ def test_page_has_zoom_buttons_and_script():
         assert f'data-fz="{v}"' in html
     assert 'aria-label="글자 작게"' in html and 'aria-label="글자 크게"' in html and ">100%<" in html
     assert '>remove</span>' in html and '>add</span>' in html                  # ui.icon 꼴 — 아이콘 그물이 소스에서 이름을 찾는다
-    assert "talk:fz" in ui.TALKZOOM_JS and "#sessionchat" not in ui.TALKZOOM_JS
+    assert "window.wdView" in ui.TALKZOOM_JS and "#sessionchat" not in ui.TALKZOOM_JS
+    # 관제소 전체 값이다(이슈 #20317 판단 8) — 묶음 이름과 단추 툴팁이 같은 꼬리를 단다
+    assert 'role="group" aria-label="글자 크기 (관제소 전체)"' in html
+    assert 'title="글자 작게 (관제소 전체)"' in html and 'title="글자 크게 (관제소 전체)"' in html
+    assert 'title="기본 크기로(100% = 14px) (관제소 전체)"' in html
+    assert 'aria-label="글자 크기 100% (관제소 전체), 조정 칸 열기"' in html
 
 
 def test_flow_only_font_tokens():
     css = ui.TALK_CSS
     assert "#sessionchat.talk>.sc-body,#sessionchat.talk>.tk-pend{--fs-body:var(--fz,14px)" in css
-    assert "touch-action:pan-x pan-y" in css
+    assert "html:not(.sw-zoom) #sessionchat.talk>.sc-body{touch-action:pan-x pan-y}" in css
     assert ".hd{" in css and "--fz" not in css.split("#sessionchat.talk>.hd{")[1].split("}")[0]
 
 
 # node 시나리오(하네스 `_ZOOM` 은 이 파일에 둔다). 각 시나리오는 마지막에 JSON 을 console.log 한다.
-def test_zoom_steps_store_and_disable_ends():
-    r = _node(_ZOOM + "boot({}); talkZoom.set(16, false); var a=[root.style.fz, txt('reset'), store['talk:fz']];"
+def test_zoom_steps_and_disable_ends():
+    r = _node(_ZOOM + "boot({}); talkZoom.set(16, false); var a=[docEl.style.fz, txt('reset'), root.st['--fz'] === undefined];"
               " talkZoom.step(9, false); a.push(talkZoom.get(), dis('up')); talkZoom.step(-99, false);"
               " a.push(talkZoom.get(), dis('down')); console.log(JSON.stringify(a));")
-    assert r == ["16px", "114%", "16", 24, True, 8, True]
+    assert r == ["16px", "114%", True, 24, True, 8, True]          # `--fz` 는 문서 뿌리에 — 대화 면 뿌리 style 에는 걸지 않는다
 
 
-def test_zoom_bad_store_defaults_to_14():
-    for bad in ("x", "13", "30", None):
-        r = _node(_ZOOM + f"boot({{store: {json.dumps(bad)}}}); console.log(JSON.stringify(talkZoom.get()));")
-        assert r == 14
+def test_zoom_writes_global():
+    """머리 [+] 는 관제소 보기 값을 한 단계 올린다 — `wdView.setFz(16)` 한 번, 옛 기기 기억 키는 읽지도 쓰지도 않는다(판단 7·25)."""
+    r = _node(_ZOOM + "boot({}); click('up'); console.log(JSON.stringify([vcalls, Object.keys(store), txt('reset'), talkZoom.get()]));")
+    assert r == [["fz:16"], [], "114%", 16]
+
+
+def test_first_value_is_the_document_root_value():
+    """첫 값은 머리 인라인이 문서 뿌리에 건 `--fz`(보기 값이 아직 없어도) — 단계 밖·없는 값이면 14. 보기 값이 붙으면 그 값을 따른다."""
+    for fz, want in (("18px", 18), ("13px", 14), ("", 14)):
+        r = _node(_ZOOM + f"boot({{view: false, fz: {json.dumps(fz)}}}); console.log(JSON.stringify([talkZoom.get(), txt('reset')]));")
+        assert r[0] == want, fz
+    r = _node(_ZOOM + "vstate.fz = 20; boot({}); console.log(JSON.stringify([talkZoom.get(), txt('reset'), txt('pop')]));")
+    assert r == [20, "143%", "143%"]
 
 
 def test_ctrl_wheel_on_flow_steps_per_100():
@@ -206,9 +247,9 @@ def test_pinch_on_flow_steps_by_ratio():
 def test_pinch_state_clears_on_cancel_and_single_touch_is_left_alone():
     r = _node(_ZOOM + "boot({}); var p=[]; touch('touchstart', body, [100]); touch('touchcancel', body, []);"
               " p.push(touch('touchmove', body, [200])); p.push(talkZoom.get());"
-              " p.push(touch('touchstart', body, null)); p.push(touch('touchstart', dock, [100]));"
-              " p.push(touch('touchmove', dock, [200])); p.push(talkZoom.get()); console.log(JSON.stringify(p));")
-    assert r == [False, 14, False, False, False, 14]          # touch(...) 은 preventDefault 했나 · 거리 null = 한 손가락
+              " p.push(touch('touchstart', body, null)); p.push(touch('touchmove', body, null)); p.push(talkZoom.get());"
+              " console.log(JSON.stringify(p));")
+    assert r == [False, 14, False, False, 14]          # touch(...) 은 preventDefault 했나 · 거리 null = 한 손가락
 
 
 def test_zoom_keeps_the_reading_line():
@@ -245,18 +286,67 @@ def test_decision_card_goal_and_see_follow_body_step_and_autosize_is_off():
     body = ui.CSS.split("\nbody{", 1)[1].split("}", 1)[0]
     assert "-webkit-text-size-adjust:100%" in body
     assert re.search(r"(?<![-\w])text-size-adjust:100%", body)
-    assert ".dgoal{margin:0 0 4px;font-size:13px;" in ui.CSS
+    assert ".dgoal{margin:0 0 4px;font-size:calc(13px * var(--uz, 1));" in ui.CSS
 
 
 
 def test_head_buttons_step_reset_and_show_then_hide_the_size():
-    """머리 단추 셋과 표시 알약 — [+] 한 단계, 가운데는 14px 로, 알약 글은 「글자 nnpx」이고 1000ms 뒤 빈다."""
+    """머리 단추 셋과 표시 알약 — [+] 한 단계, 가운데는 14px 로, 알약 글은 「글자 nn% · 모든 화면」이고(판단 16·37) 1000ms 뒤 빈다."""
     r = _node(_ZOOM + "boot({}); click('up'); click('up'); var z = root.querySelector('.tk-zind');"
               " var a=[talkZoom.get(), z.textContent, z.getAttribute('role'), timers.map(function(t){ return t.ms; }).pop()];"
               " click('reset'); a.push(talkZoom.get(), txt('pop'), attr('reset', 'aria-label')); tick(); a.push(z.textContent);"
               " click('down'); a.push(talkZoom.get(), attr('pop', 'aria-label')); console.log(JSON.stringify(a));")
-    assert r == [18, "글자 18px", "status", 1000, 14, "100%", "글자 크기 100%, 누르면 기본 크기로", "", 12,
-                 "흐름 글자 크기 86%, 조정 칸 열기"]
+    assert r == [18, "글자 129% · 모든 화면", "status", 1000, 14, "100%", "글자 크기 100%, 누르면 기본 크기로", "", 12,
+                 "글자 크기 86% (관제소 전체), 조정 칸 열기"]
+
+
+def test_pill_percent():
+    """흐름 위 Ctrl+휠 한 단계 → 알약 「글자 114% · 모든 화면」(판단 16·28·37 — 판 2 는 바뀐 범위를 꼬리로 단다)."""
+    r = _node(_ZOOM + "boot({}); wheel(body, -100, true); console.log(JSON.stringify([root.querySelector('.tk-zind').textContent, vcalls]));")
+    assert r == ["글자 114% · 모든 화면", ["fz:16"]]
+
+
+def test_follows_other_entry():
+    """다른 입구(보기 설정 판·설정 화면·다른 창)가 값을 바꾸면 `wdView.on` 으로 손잡이 글이 따라간다 — 알약은 띄우지 않는다(판단 28)."""
+    r = _node(_ZOOM + "boot({}); vset({fz: 18}); console.log(JSON.stringify([txt('reset'), txt('pop'), talkZoom.get(),"
+              " root.querySelector('.tk-zind').textContent, vcalls]));")
+    assert r == ["129%", "129%", 18, "", []]
+
+
+def test_late_view_store_is_read_at_event_time_and_followed_after_load():
+    """싣는 차례(작업 3 발견) — 대화 면 인라인이 셸 번들(`wdView`)보다 먼저 돈다. 누를 때 `wdView` 를 찾아 쓰고, 따라가기는 문서가 다
+    실린 뒤(`DOMContentLoaded`)에 건다."""
+    r = _node(_ZOOM + "boot({late: true}); var a=[vsubs.length]; loaded(); a.push(vsubs.length); vset({fz: 20}); a.push(txt('reset'));"
+              " click('down'); a.push(vcalls, talkZoom.get()); console.log(JSON.stringify(a));")
+    assert r == [0, 1, "143%", ["fz:18"], 18]
+    r = _node(_ZOOM + "boot({late: true}); click('up'); console.log(JSON.stringify([vcalls, vsubs.length]));")
+    assert r == [["fz:16"], 1]                         # 실리기 전에 눌러도 그 자리에서 찾아 쓰고 따라가기를 건다
+
+
+def test_without_view_store_size_stays_on_this_document():
+    """셸 번들이 없는 문서(`wdView` 없음) — 크기는 이 문서 뿌리에만 걸고 남기지 않는다(던지지 않는다)."""
+    r = _node(_ZOOM + "boot({view: false}); click('up'); loaded(); console.log(JSON.stringify([talkZoom.get(), docEl.style.fz, Object.keys(store)]));")
+    assert r == [16, "16px", []]
+
+
+def test_without_view_store_sets_root_scale_tokens():
+    """판 2 — `wdView` 없는 문서도 뿌리에 곱 토큰(`--uz`·`--uzr` = px ÷ 14, `data-big` 은 18px 이상)을 `--fz` 와 함께 건다."""
+    r = _node(_ZOOM + "boot({view: false}); var o = [];"
+              "[8, 14, 18, 24].forEach(function(px){ talkZoom.set(px, false);"
+              " o.push([docEl.st['--fz'], docEl.st['--uz'], docEl.st['--uzr'], 'data-big' in docEl.attrs]); });"
+              "console.log(JSON.stringify(o));")
+    assert r == [["8px", "0.571429", "0.571429", False], ["14px", "1", "1", False],
+                 ["18px", "1.285714", "1.285714", True], ["24px", "1.714286", "1.714286", True]]
+
+
+def test_no_old_storage_keys():
+    """옛 기기 기억 키는 대화 면 소스 어디에도 없다 — 한 번 옮기고 지우는 일은 `web/view.js` 몫이다(판단 25)."""
+    import pathlib
+    wd = pathlib.Path(__file__).resolve().parent.parent
+    for f in ("web/talkzoom.js", "talkview.py", "web/talkmenu.js"):
+        src = (wd / f).read_text(encoding="utf-8")
+        assert "talk:fz" not in src and "talk:theme" not in src, f
+    assert "localStorage" not in ui.TALKZOOM_JS                   # 이 면은 값을 기기에 따로 두지 않는다
 
 
 def test_zoom_at_bottom_stays_at_bottom():
@@ -273,31 +363,53 @@ def test_pop_closes_on_outside_press_but_not_inside():
     assert r == [True, 16, True, "false", "114%"]
 
 
-def test_pinch_buzzes_only_when_the_step_changes_and_ios_gesture_only_on_flow():
-    """끝(24px)에서 더 벌려도 진동하지 않는다. iOS gesture* 는 흐름 위에서만 막는다. 세 손가락은 집기를 끊는다."""
-    r = _node(_ZOOM + "boot({store: '22'}); touch('touchstart', body, [100]); touch('touchmove', body, [120]);"
+def test_pinch_buzzes_only_when_the_step_changes_and_ios_gesture_on_the_talk_face():
+    """끝(24px)에서 더 벌려도 진동하지 않는다. iOS gesture* 는 대화 면 안 어디서든 막고(이슈 #20394) 뿌리 밖은 두며, 브라우저로 확대된
+    채면 막지 않는다. 세 손가락은 집기를 끊는다."""
+    r = _node(_ZOOM + "boot({fz: '22px'}); touch('touchstart', body, [100]); touch('touchmove', body, [120]);"
               " touch('touchmove', body, [140]); var a=[talkZoom.get(), buzz.slice()];"
-              " a.push(fire('gesturestart', body), fire('gesturechange', body), fire('gesturestart', dock));"
+              " a.push(fire('gesturestart', body), fire('gesturechange', head), fire('gesturestart', dock), fire('gesturestart', outside));"
+              " fWin.visualViewport = {scale: 2}; a.push(fire('gesturestart', head)); delete fWin.visualViewport;"
               " fire('touchstart', body, {touches: [{clientX:0,clientY:0},{clientX:100,clientY:0},{clientX:50,clientY:50}]});"
               " a.push(fire('touchmove', body, {touches: [{clientX:0,clientY:0},{clientX:200,clientY:0}]}));"
               " console.log(JSON.stringify(a));")
-    assert r == [24, [10], True, True, False, False]
+    assert r == [24, [10], True, True, True, False, False, False]
 
 
 # ── 고침 1(리뷰 판정): 섞인 손가락 자리·막을 수 없는 터치·휠 나머지 비우기·나쁜 기억 고쳐 쓰기·Esc 가로채기 ─────────────
 
-def test_pinch_with_any_finger_on_flow_is_taken_in_either_order():
-    """한 손가락이라도 흐름 위에 있으면 집기를 받는다 — 흐름 먼저·바닥 칸 다음이든 그 반대든. 흐름 상자의 touch-action 이
-    이미 브라우저 확대를 막으니, 둘째 손가락 자리만 보면 「흐름 먼저, 바닥 칸 다음」이 아무 일도 안 하는 손짓이 된다.
-    머리 줄·바닥 칸에만 닿은 집기는 건드리지 않는다(브라우저 확대 그대로)."""
+def test_pinch_anywhere_on_the_talk_face_is_taken_in_either_order():
+    """대화 면(뿌리) 안 어디서든 두 손가락 집기를 받는다(이슈 #20394) — 흐름·머리 줄·작성 줄, 두 손가락이 서로 다른 자리여도, 어느
+    차례여도 같다. 흐름에서만 받던 때는 머리 줄·작성 줄 위 같은 손짓이 브라우저 확대로 페이지 전체를 키웠다(사본 실측 1.4배).
+    두 손가락이 모두 뿌리 밖이면 건드리지 않는다."""
     r = _node(_ZOOM + "boot({}); var p=[];"
               " p.push(touch('touchstart', [body, dock], [100]), touch('touchmove', [body, dock], [116]), talkZoom.get());"
               " touch('touchend', [body, dock], []);"
               " p.push(touch('touchstart', [dock, body], [100]), touch('touchmove', [dock, body], [116]), talkZoom.get());"
               " touch('touchend', [dock, body], []);"
-              " p.push(touch('touchstart', [head, dock], [100]), touch('touchmove', [head, dock], [200]), talkZoom.get());"
+              " p.push(touch('touchstart', [head, dock], [100]), touch('touchmove', [head, dock], [116]), talkZoom.get());"
+              " touch('touchend', [head, dock], []);"
+              " p.push(touch('touchstart', head, [100]), touch('touchmove', head, [116]), talkZoom.get());"
+              " touch('touchend', head, []);"
+              " p.push(touch('touchstart', [outside, outside], [100]), touch('touchmove', [outside, outside], [200]), talkZoom.get());"
               " console.log(JSON.stringify(p));")
-    assert r == [True, True, 16, True, True, 18, False, False, 18]
+    assert r == [True, True, 16, True, True, 18, True, True, 20, True, True, 22, False, False, 22]
+
+
+def test_pinch_is_left_to_the_browser_while_the_page_is_browser_zoomed():
+    """이미 브라우저로 확대된 채(`visualViewport.scale` > 1)면 집기를 가로채지 않는다 — 오므려 확대를 되돌릴 길이 남아야 한다.
+    CSS 도 그동안(`html.sw-zoom`) 뿌리와 흐름 상자의 touch-action 을 뗀다."""
+    r = _node(_ZOOM + "boot({}); fWin.visualViewport = {scale: 2}; var p=[];"
+              " p.push(touch('touchstart', body, [100]), touch('touchmove', body, [200]), talkZoom.get());"
+              " touch('touchend', body, []); fWin.visualViewport = {scale: 1};"
+              " p.push(touch('touchstart', body, [100]), touch('touchmove', body, [116]), talkZoom.get());"
+              " console.log(JSON.stringify(p));")
+    assert r == [False, False, 14, True, True, 16]
+    css = ui.TALK_CSS
+    assert "html:not(.sw-zoom) #sessionchat.talk{touch-action:pan-x pan-y}" in css
+    # 확대된 동안 흐름 상자에 값이 남으면 화면 대부분에서 오므리기가 아무 일도 안 한다 — 조건 없는 흐름 상자 값이 없어야 한다
+    assert [m.start() for m in re.finditer(r"#sessionchat\.talk>\.sc-body\{touch-action:pan-x", css)] == \
+        [css.index("html:not(.sw-zoom) #sessionchat.talk>.sc-body{") + len("html:not(.sw-zoom) ")]
 
 
 def test_non_cancelable_touch_is_not_blocked_but_still_steps():
@@ -313,12 +425,6 @@ def test_wheel_sum_resets_on_direction_flip_and_after_idle():
     r = _node(_ZOOM + "boot({}); wheel(body, -90, true); wheel(body, 90, true); wheel(body, 20, true); var p=[talkZoom.get()];"
               " clock += 400; wheel(body, 95, true); p.push(talkZoom.get()); console.log(JSON.stringify(p));")
     assert r == [12, 12]
-
-
-def test_bad_store_is_rewritten_to_the_default():
-    """단계 밖 기억(13px)은 묶을 때 14 로 고쳐 쓴다 — 기억도 화면과 같은 값이다."""
-    r = _node(_ZOOM + "boot({store: '13'}); console.log(JSON.stringify([store['talk:fz'], root.style.fz, txt('reset')]));")
-    assert r == ["14", "14px", "100%"]
 
 
 def test_escape_closing_pop_does_not_reach_the_shell_escape():
@@ -380,7 +486,7 @@ def test_column_cap_is_lifted_only_on_the_talk_face():
 
 
 def test_zoom_pill_hides_while_the_pop_panel_is_open():
-    """뜬 칸이 열려 있으면 「글자 nnpx」 알약을 숨긴다 — 칸(z 10)이 알약(z 4)을 반쯤 덮었다(Task 9 폰 캡처)."""
+    """뜬 칸이 열려 있으면 「글자 nn%」 알약을 숨긴다 — 칸(z 10)이 알약(z 4)을 반쯤 덮었다(Task 9 폰 캡처)."""
     assert "#sessionchat.talk.fzpop .tk-zind{display:none}" in ui.TALK_CSS
 
 
@@ -405,7 +511,7 @@ def test_flow_row_heights_and_gaps_follow_the_font_size():
 
 def test_flow_file_pill_and_leftover_fixed_text_follow_the_font_size():
     """이슈 #2327 — 첨부 파일 알약은 셸 `.pill`(11.5px, 터치 높이 44)을 그대로 써서 57% 에서도 100% 크기로 튀었다. 흐름 안 알약·
-    본문 속 코드·「배경 작업 끝 알림」·[다 보기] 글자를 `--zk`(100% 에서 1px) 비율로 — 터치 누름 높이는 24px 아래로 안 내린다."""
+    본문 속 코드·「백그라운드 작업 끝 알림」·[다 보기] 글자를 `--zk`(100% 에서 1px) 비율로 — 터치 누름 높이는 24px 아래로 안 내린다."""
     css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
     flow = "#sessionchat.talk>.sc-body "
     assert flow + ".pill{font-size:calc(var(--zk) * 11.5);padding:calc(var(--zk) * 2) calc(var(--zk) * 8)}" in css
@@ -422,3 +528,21 @@ def test_flow_file_pill_and_leftover_fixed_text_follow_the_font_size():
     assert flow + "details.turn>summary{min-height:max(var(--hit),var(--rowz))}" in css
     assert flow + "code," + flow + ".ln.other .meta{font-size:var(--fs-meta)}" in css
     assert flow + ".more200>.btn{font-size:calc(var(--zk) * 13.5);min-height:calc(var(--zk) * 34)" in css
+
+
+def test_background_task_lines_keep_their_size_and_hit_area():
+    """이슈 #20124 판단 21 — 폰 작업 줄은 도구 줄과 같은 24px(글자 크기를 따른다)이고 누르는 자리만 위 12·아래 8 을 더해 44px 이다.
+    넓은 창 작업 줄은 `--tap`(마우스 32)이고, 줄이 없으면 그 자리가 바닥 칸의 간격을 안 먹는다."""
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    root = "#sessionchat.talk "
+    tail = css.split(root + ".tk-tail:not([hidden]){", 1)[1].split("}")[0]
+    assert "min-height:max(var(--hit,0px),calc(var(--zk,1px) * 24))" in tail
+    phone = css.split(root + ".tk-bgt:not([hidden]){", 1)[1].split("}")[0]
+    assert "min-height" not in phone and "background:var(--surface-2)" in phone
+    assert root + '.tk-bgt::before{content:"";position:absolute;inset:-12px 0 -8px}' in css
+    # 끝줄 둘이 함께 서면 아래 여백은 맨 아래 것만 — 흐름 끝 높이가 줄 수만큼만 는다
+    assert root + ".tk-tail:has(+.tk-bgt:not([hidden])){margin-bottom:0}" in css
+    assert "#sessionchat.talk>.sc-body .sc-log:has(~.tk-tail:not([hidden])){padding-bottom:0}" in css
+    assert "min-height:var(--tap)" in css.split(root + ".tk-bgl:not([hidden]){", 1)[1].split("}")[0]
+    assert root + ".tk-bgslot:not(:has(>.tk-bgl:not([hidden]))){display:none}" in css
+    assert ".sc-sub{" not in ui.CSS                                       # 옛 「배경 서브에이전트 N개」 줄

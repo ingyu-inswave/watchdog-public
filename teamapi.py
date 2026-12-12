@@ -20,6 +20,7 @@ HTTP 계약으로만 만난다."""
 import http.client
 import json as _json
 import os
+import socket
 import stat
 import urllib.error
 import urllib.parse
@@ -27,12 +28,13 @@ import urllib.request
 
 import sitecfg
 import teamver
+import wdhome
 
 API = "/api/v1"
-DEFAULT_TOKEN_FILE = "~/.watchdog/team-token"
+DEFAULT_TOKEN_FILE = wdhome.path("team-token")
 TOKEN_PREFIX = "wdc_"
 TIMEOUT = 15
-LIVE_DB = os.path.expanduser("~/.watchdog/tracker.db")     # 이 자리가 아닌 DB 로 뜬 콘솔은 사본이다(`is_copy`)
+LIVE_DB = wdhome.path("tracker.db")     # 이 자리가 아닌 DB 로 뜬 콘솔은 사본이다(`is_copy`)
 CONNECT_TIMEOUT = 2      # 연결(TCP·TLS 맞잡기) 상한 — 요청의 기다림 상한(`timeout`)과 따로 잰다(spec 3.5 「연결 2초」)
 
 
@@ -55,12 +57,44 @@ class _CapConnect:
             self.sock.settimeout(read if isinstance(read, (int, float)) else None)
 
 
+def dial(address, timeout, source_address=None, fallback=None):
+    """TCP 를 맺는다. 실패하면(이름 풀기 포함 `OSError`) `fallback(호스트, 포트)` 가 낸 `(호스트, 포트)` 로 한 번 더 맺고, 그것도
+    실패하면 **처음 오류**를 던진다 — `fallback` 이 없거나 `None` 을 내면 처음 오류 그대로다. TCP 만 맺고 TLS 는 부르는 쪽 몫이라
+    TLS 단계 실패는 여기서 물러서지 않는다(이슈 #20219 판 2 — 바깥 DNS 가 끊긴 날 사내 IP 로 잇는 한 자리)."""
+    extra = () if source_address is None else (source_address,)
+    try:
+        return socket.create_connection(address, timeout, *extra)
+    except OSError as first:
+        target = fallback(*address) if fallback is not None else None
+        if target is None:
+            raise
+        try:
+            return socket.create_connection(target, timeout, *extra)
+        except OSError:
+            raise first from None
+
+
+def _lan_target(host, port):
+    """팀 서버 도메인으로 TCP 가 안 닿을 때 맺을 사내 `(호스트, 포트)` — `relay_client._lan_dial_target` 을 그대로 쓴다. 이
+    모듈을 싣는 `relay_client` 와 서로 싣지 않게 늦게 싣는다(물러설 때만)."""
+    import relay_client
+    return relay_client._lan_dial_target(host, port)
+
+
 class _HTTPConnection(_CapConnect, http.client.HTTPConnection):
     pass
 
 
 class _HTTPSConnection(_CapConnect, http.client.HTTPSConnection):
-    pass
+    """https 는 도메인으로 TCP 가 안 닿으면 사내 IP 로 맺는다 — TLS 이름 확인(SNI·인증서)은 그대로 도메인(`self.host`)이다.
+    프록시 터널이면 맺는 곳이 프록시라 물러서지 않는다(이슈 #20219 판 2, `/lan-login` 의 코드 받기)."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = self._dial
+
+    def _dial(self, address, timeout, source_address=None):
+        return dial(address, timeout, source_address, None if self._tunnel_host else _lan_target)
 
 
 _CAPPED = {http.client.HTTPConnection: _HTTPConnection, http.client.HTTPSConnection: _HTTPSConnection}
@@ -93,13 +127,19 @@ def url():
     return str(v).strip().rstrip("/") if isinstance(v, str) else ""
 
 
-def is_copy(db):
-    """`db` 로 도는 콘솔이 바깥 팀 서버에 이으면 안 되는 사본인가 — DB 가 운영 자리(`LIVE_DB`)가 아니고 서버가 루프백이 아니다.
+def is_live_db(db):
+    """`db` 가 운영 자리(`LIVE_DB`)의 트래커 DB 인가."""
+    return os.path.realpath(db) == os.path.realpath(LIVE_DB)
+
+
+def is_copy(db, base=None):
+    """`db` 로 도는 콘솔이 바깥 서버에 이으면 안 되는 사본인가 — DB 가 운영 자리(`LIVE_DB`)가 아니고 서버가 루프백이 아니다. `base` 는
+    서버 주소이고 안 주면 팀 서버다.
 
     운영 DB 를 떠 간 사본에는 합류·사외 길 설정이 그대로 있고 토큰 파일도 같아, 이으면 산 콘솔 행세를 한다. 동기화(`teamsync`,
-    이슈 #20029)와 사외 길(`relay_client`, 이슈 #2406)이 이 잣대 하나를 쓴다. 시험 서버(루프백)와 주소 없음은 사본이어도 거짓."""
-    base = url()
-    if not base or os.path.realpath(db) == os.path.realpath(LIVE_DB):
+    이슈 #20029)와 사외 길(`relay_client`, 이슈 #2406), 웹 푸시(`plugins/webpush`, 이슈 #20140)가 이 잣대 하나를 쓴다. 시험 서버(루프백)와 주소 없음은 사본이어도 거짓."""
+    base = url() if base is None else base
+    if not base or is_live_db(db):
         return False
     try:
         return not sitecfg.is_loopback(urllib.parse.urlsplit(base).hostname)
@@ -227,8 +267,8 @@ def check():
         return 1, lines + [f"서버가 이 토큰을 받지 않는다({err or 401} — 폐기됐거나, 주인이 꺼졌거나, 다른 서버의 토큰) — "
                            f"포털 {portal} 에서 새로 받아 {path} 첫 줄을 바꿔라"]
     if code == 426 and isinstance(body, dict):
-        return 1, lines + [f"이 콘솔의 판({body.get('console_version') or version_header()})이 서버가 받는 폭 밖이다"
-                           f"(서버 {body.get('server_version')}, 받는 최저 호환 {body.get('min_version')}) — 콘솔을 새 판으로 올려라"]
+        return 1, lines + [f"이 콘솔의 버전({body.get('console_version') or version_header()})이 서버가 받는 폭 밖이다"
+                           f"(서버 {body.get('server_version')}, 받는 최저 호환 {body.get('min_version')}) — 콘솔을 새 버전으로 올려라"]
     if code == 404:
         return 1, lines + [f"그 주소에 팀 서버 API 가 없다({base}{API}/me 가 404) — [team] url 이 서버 사이트의 뿌리"
                            f"(예 https://<서버 도메인>/watchdog)인지 보라({site})"]
@@ -243,17 +283,17 @@ def check():
 
 
 def _version_line(v):
-    """`me.version` → `(종료 코드, 판 줄)`. 「갱신 필요」만 1 이다."""
+    """`me.version` → `(종료 코드, 버전 줄)`. 「갱신 필요」만 1 이다."""
     s = teamver.parse(v.get("server") or "")
     ck, cn = teamver.mine()
     rc = 0
     if v.get("ok") is False:
         verdict, rc = "갱신 필요", 1
     elif s and ck > s[0]:
-        verdict = "서버가 옛 판"
+        verdict = "서버가 옛 버전"
     elif s and teamver.judge(s, (ck, cn)) == "behind" and ck >= s[0]:
-        verdict = f"맞음(새 판 r{s[1]} 이 있다)"
+        verdict = f"맞음(새 버전 r{s[1]} 이 있다)"
     else:
         verdict = "맞음"
-    srv = f"서버 r{s[1]}(호환 {s[0]})" if s else "서버 판 모름"
-    return rc, f"판: 이 콘솔 r{cn}(호환 {ck}), {srv}, 허용 호환 {v.get('min')} 이상 — {verdict}"
+    srv = f"서버 r{s[1]}(호환 {s[0]})" if s else "서버 버전 모름"
+    return rc, f"버전: 이 콘솔 r{cn}(호환 {ck}), {srv}, 허용 호환 {v.get('min')} 이상 — {verdict}"

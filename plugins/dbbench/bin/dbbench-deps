@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""DB 작업대 드라이버·다리 점검·설치(이슈 #20183) — JDBC jar 를 캐시나 Maven Central 에서 `<자리>/jdbc/lib/` 에 갖추고
+Java 다리(`jdbc/DbBridge.java`·`DbItSetup.java`)를 `<자리>/jdbc/classes/` 에 컴파일한다.
+
+    dbbench-deps            jar 를 갖추고 다리를 컴파일한 뒤 결과 표를 찍는다(없는 jar 는 Maven Central 에서 받는다)
+    dbbench-deps --offline  네트워크 없이 캐시에서만 갖춘다(컴파일은 한다)
+    dbbench-deps --check    아무것도 쓰지 않고 엔진별 준비 줄과 다리 준비 줄만 찍는다(다 되면 0, 아니면 1)
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PLUGIN)
+sys.path.insert(0, os.path.dirname(os.path.dirname(PLUGIN)))     # 관제소 루트
+
+import dbb_bridge  # noqa: E402
+import dbb_drivers  # noqa: E402
+import dbb_sql  # noqa: E402
+import dbb_store  # noqa: E402
+
+
+def _site_java() -> str:
+    try:
+        import sitecfg
+        v = sitecfg.section("dbbench").get("java", "")
+        return v if isinstance(v, str) else ""
+    except Exception:       # 사이트 설정이 없거나 깨졌어도 명령은 돈다
+        return ""
+
+
+def _java_line() -> str:
+    java = dbb_drivers.find_java(site_java=_site_java())
+    return f"JDK: {java}" if java else "JDK: 17 이상을 못 찾았다 — ~/.jdks 에 두거나 WATCHDOG_JAVA 를 지정해라"
+
+
+def javac_for(java: str) -> str:
+    path = os.path.join(os.path.dirname(java), "javac")
+    return path if os.access(path, os.X_OK) else ""
+
+
+def compile_bridge(d: str, run=subprocess.run):
+    """`d/classes.new` 에 컴파일 → `--version` 이 `dbb_bridge.BRIDGE_VERSION` 이면 `VERSION` 도장 → 옛 `classes` 와 바꿔 끼운다.
+
+    성공이면 None, 아니면 사유 글. 실패하면 새 것을 버리고 옛 `classes` 를 그대로 둔다(옛 EdgeSquare 드라이버 설치기의 꼴).
+    """
+    java = dbb_drivers.find_java(site_java=_site_java())
+    if not java:
+        return "JDK 17 이상을 못 찾았다 — ~/.jdks 에 두거나 WATCHDOG_JAVA 를 지정해라"
+    javac = javac_for(java)
+    if not javac:
+        return f"javac 가 없다 — {os.path.dirname(java)} 는 JRE 다"
+    src = os.path.join(PLUGIN, "jdbc")
+    new = os.path.join(d, "classes.new")
+    shutil.rmtree(new, ignore_errors=True)
+    os.makedirs(new, mode=0o700)
+    try:
+        p = run([javac, "--release", "17", "-encoding", "UTF-8", "-d", new,
+                 os.path.join(src, "DbBridge.java"), os.path.join(src, "DbItSetup.java")],
+                capture_output=True, text=True, timeout=300)
+        if p.returncode != 0:
+            shutil.rmtree(new, ignore_errors=True)
+            return f"컴파일 실패(rc={p.returncode}): {(p.stderr or '')[-2000:]}"
+        v = run([java, "-cp", new, "DbBridge", "--version"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        shutil.rmtree(new, ignore_errors=True)
+        return f"컴파일·판 확인을 돌리지 못했다 ({e})"
+    got = (v.stdout or "").strip()
+    if v.returncode != 0 or got != dbb_bridge.BRIDGE_VERSION:
+        shutil.rmtree(new, ignore_errors=True)
+        return (f"컴파일한 다리 판({got!r})이 dbb_bridge.BRIDGE_VERSION({dbb_bridge.BRIDGE_VERSION!r})과 다르다 — "
+                "옛 classes/ 를 그대로 둔다")
+    with open(os.path.join(new, "VERSION"), "w", encoding="utf-8") as f:
+        f.write(dbb_bridge.BRIDGE_VERSION + "\n")
+    final, old = os.path.join(d, "classes"), os.path.join(d, "classes.old")
+    shutil.rmtree(old, ignore_errors=True)
+    if os.path.isdir(final):
+        os.replace(final, old)
+    os.replace(new, final)
+    shutil.rmtree(old, ignore_errors=True)
+    return None
+
+
+def cmd_check() -> int:
+    ok = True
+    for engine, st in dbb_drivers.engine_status().items():
+        label = dbb_sql.LABEL[engine]
+        if st["ready"]:
+            src = f" ({st['source']})" if st["source"] else ""
+            print(f"{label}: 준비됨 {st['version']}{src}")
+        else:
+            ok = False
+            print(f"{label}: {st['hint']}")
+    print(_java_line())
+    problem = dbb_drivers.bridge_problem(site_java=_site_java())
+    print("다리: 준비됨 판 " + dbb_bridge.BRIDGE_VERSION if problem is None else f"다리: {problem}")
+    return 0 if ok and problem is None else 1
+
+
+def cmd_install(offline: bool) -> int:
+    dbb_store.ensure_dir(dbb_store.base_dir())
+    dbb_store.ensure_dir(dbb_drivers.jdbc_dir())
+    res = dbb_drivers.install_jars(dbb_drivers.lib_dir(), dbb_drivers.default_roots(), offline=offline)
+    for jar, result in res:
+        if result.startswith("실패"):
+            print(f"{result}  ({jar.file})")
+        else:
+            print(f"{result}: {jar.file}  sha256={jar.sha256[:16]}…")
+    print(_java_line())
+    failed = [j.file for j, r in res if r.startswith("실패")]
+    missing = [j.file for j, r in res if r == "없음"]
+    if failed:
+        print(f"실패 {len(failed)}건 — 위 사유를 보고 다시 돌려라", file=sys.stderr)
+    if missing:
+        print(f"못 찾은 것 {len(missing)}건 — 네트워크가 되는 자리에서 {os.path.basename(sys.argv[0])} 를 --offline 없이 돌려라", file=sys.stderr)
+    err = compile_bridge(dbb_drivers.jdbc_dir())
+    if err:
+        print(f"다리 컴파일: {err}", file=sys.stderr)
+        return 1
+    if failed or missing:
+        print(f"다리 판 {dbb_bridge.BRIDGE_VERSION} 컴파일함 — 드라이버가 덜 갖춰졌다")
+        return 1
+    problem = dbb_drivers.bridge_problem(site_java=_site_java())
+    if problem:
+        print(f"설치했는데 준비가 안 됐다: {problem}", file=sys.stderr)
+        return 1
+    print(f"완료 — {dbb_drivers.jdbc_dir()} (다리 판 {dbb_bridge.BRIDGE_VERSION})")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="DB 작업대 JDBC 드라이버 점검·설치")
+    ap.add_argument("--offline", action="store_true", help="네트워크 없이 캐시에서만 갖춘다")
+    ap.add_argument("--check", action="store_true", help="쓰지 않고 엔진별 준비 줄만 찍는다")
+    a = ap.parse_args(argv)
+    return cmd_check() if a.check else cmd_install(a.offline)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

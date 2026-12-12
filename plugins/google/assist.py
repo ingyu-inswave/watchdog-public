@@ -22,6 +22,7 @@ import requirement
 import rowpanel
 import tracker
 import ui
+import wdhome
 import email.utils
 
 # HTML→평문은 이 모듈만의 것이 아니다 — 셸 세션이 같은 사슬을 매번 다시 쓰던
@@ -46,7 +47,7 @@ except Exception:              # ImportError 만으로는 부족하다 — 반�
 GAPI_DIR = google_gapi.GAPI_DIR
 # 구글 라이브러리는 google 전용 venv 에만 있다 — 시스템 python3 은 ModuleNotFoundError.
 GCAL_PY = google_gapi.GOOGLE_PY
-MEMO_PATH = os.path.expanduser("~/.watchdog/memo.md")
+MEMO_PATH = wdhome.path("memo.md")
 TIMEOUT = 20   # 캘린더 API 왕복이 /work 의 수집보다 느리다
 
 # 캐시 키 — 일정 생성·삭제가 캘린더 캐시를 함께 비우므로 이름의 정본은 여기 한 곳이다
@@ -443,8 +444,8 @@ def _calendar_rows_with_delete(rows, token, today=None, end_row=""):
         place = f' · {ui.esc(r["place"])}' if r.get("place") else ""
         lines = ""
         href = _cal_day_href(r.get("when"), today)
-        if href:
-            lines += (f'<a class="mi" href="{ui.addr(href)}"{ui.tip("관제소 달력에서 그날을 연다")}>'
+        if href:        # 폰 누름의 도착지(이슈 #20169) — 행을 누르면 그날 달력으로 간다, 지우기는 길게 눌러 연 시트에서
+            lines += (f'<a class="mi" href="{ui.addr(href)}"{rowpanel.GO}{ui.tip("관제소 달력에서 그날을 연다")}>'
                       f'{ui.icon("open_in_new")}달력에서 열기</a>')
         if r.get("id"):
             lines += (f'<form action="{ui.base()}/assist/event/delete" method="post" data-rp-danger'
@@ -609,17 +610,20 @@ def _mail_rows(rows, srcs, token):
         uid = (r.get("uid") or "").strip()
         subject = ui.esc(r["subject"])
         lines = ""
+        source = _mail_source(r)
+        iid = srcs.get(source) if source else None
+        # 폰 누름의 도착지(이슈 #20169) — 주 동작이 「이슈로 만들기」 폼이면 누름은 메일 본문으로 간다. 등록된 메일은 주 동작
+        # 「이슈 #N 열기」 링크가 도착지다
+        go = "" if iid else rowpanel.GO
         # uid 는 IMAP 숫자지만 파서를 전적으로 믿진 않는다 — 숫자가 아니면
         # 링크를 안 그린다(눌러도 404 될 링크는 고장으로 읽힌다).
         if uid.isdigit():
             subject = f'<a href="{ui.base()}/assist/mail/{uid}">{subject}</a>'
-            lines = (f'<a class="mi" href="{ui.base()}/assist/mail/{uid}"{ui.tip("본문을 연다")}>'
+            lines = (f'<a class="mi" href="{ui.base()}/assist/mail/{uid}"{go}{ui.tip("본문을 연다")}>'
                      f'{ui.icon("mail")}메일 열기</a>')
         if r.get("msgid"):
             lines += (f'<a class="mi" href="{ui.addr(ui.esc(gmail_link(r["msgid"])))}" target="_blank" rel="noopener"'
                       f'{ui.tip("Gmail 에서 원문을 연다 — 답장은 거기서")}>{ui.icon("open_in_new")}Gmail 에서 열기</a>')
-        source = _mail_source(r)
-        iid = srcs.get(source) if source else None
         # 시각은 화면 표기로(#760 G1-2) — 아래 폼의 숨은 `when` 은 원문 그대로 둔다(`_mail_ts` docstring 과 같은 계약).
         bits = [ui.esc(r["frm"]), _mail_ts(r["when"])]
         if r.get("unread"):

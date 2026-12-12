@@ -238,8 +238,9 @@
 
   /* ── 제안대로 고르기(이슈 #20056 판단 14~17·32) ── */
   /* 누르면 판이 굴러 손가락 밑이 바뀌고 같은 단추가 「비우기」가 된다 — 첫 누름 뒤 이 안(ms)의 둘째 누름은 빠른 두 번 누름이라 받지 않는다
-     (web/swipe.js T.again 과 같은 값) */
-  var AGAIN=600,allAt=0;
+     (값은 공용 손맛 모듈 `esqFeel.K.again`, web/feel.js 이슈 #20186 — 모듈 없는 대역(node 시험)에서만 같은 값으로 물러선다) */
+  var allAt=0;
+  function againMs(){ var f = window.esqFeel; return f ? f.K.again : 600; }
   /* 지금 채울 수 있는 결정들 [{m, f}] — 보내는 중이거나 방금 받아진 결정은 뺀다 */
   function fillable(L){
     var out=[];
@@ -270,7 +271,7 @@
     });
   }
   window.addEventListener('click',function(e){
-    if(Date.now()-allAt<AGAIN&&e.target&&e.target.closest&&e.target.closest('form.dp,[data-dp-go]')){
+    if(Date.now()-allAt<againMs()&&e.target&&e.target.closest&&e.target.closest('form.dp,[data-dp-go]')){
       e.preventDefault();e.stopImmediatePropagation();   /* 그림 답을 받는 아래 창 잡기 단계에도 닿지 않게 */
     }
   },true);
@@ -350,7 +351,7 @@
     /* row 는 유예 동안 접지 않는다(keep) — 지금 쪽은 행, 이슈 화면 데스크톱은 패널의 결정 자리, 폰은 시트의 원본 행. 저장된 뒤
        2초 「저장됨」을 보이고 접는다 */
     waits[key]=window.esqSwipe.defer(form,{row:row,keep:true,now:true,onGo:function(){sync(key);},posts:list.map(function(q){return {action:q.action,data:new URLSearchParams(q.data),dids:q.dids};}),
-      /* 데스크톱 「지금」 쪽은 판이 다음 행으로 넘어가 누른 자리가 다른 결정이다 — 「한 번 더 누르면」을 말하지 않는다 */
+      /* 데스크톱 판(`.rp-row` 행, 옛 「지금」 쪽)은 판이 다음 행으로 넘어가 누른 자리가 다른 결정이다 — 「한 번 더 누르면」을 말하지 않는다 */
       text:'#'+iid+' '+how+' 답했다 — {s}초 뒤 보냄'+(rp&&!S.phone()?'':' · 한 번 더 누르면 바로'),sentText:'#'+iid+' 답을 이미 보냈다',
       onUndo:function(){land();keepPicks();unpend(true);},
       /* 거절·끊김(리뷰 I2) — 받아진 POST 의 결정은 기억하고 「방금 처리」에 싣고, 판이 서버 상태를 보이게 손댈 것을 다시 받는다.
@@ -379,7 +380,7 @@
           if(row.isConnected)S.fold(row,{nums:nums});   /* 그새 목록이 다시 그려졌으면 옛 행은 없다 */
           if(S.pending())return;   /* 다음 유예가 토스트를 쥐었다 — 그 토스트를 걷지 않는다(걷으면 그 유예가 그 자리에서 나간다) */
           S.toast('#'+iid+' 답을 보냈다 — '+(woke?'세션이 이어 뜬다. ':'')
-                  +'되돌리려면 '+(rp?'':'「지금」 화면 ')+'「방금 처리」에서 「결정 다시 열기」');
+                  +'되돌리려면 이슈 정보의 기록에서 「다시 열기」');
           refetch();
         },SAVED_MS);
       }});
@@ -666,7 +667,7 @@
       mark('saved',new Date());
       setTimeout(function(){
         toast('#'+iid+' 그림과 함께 답을 보냈다 — '+(woke?'세션이 이어 뜬다. ':'')
-              +'되돌리려면 '+(rp?'':'「지금」 화면 ')+'「방금 처리」에서 「결정 다시 열기」'+(lost?' · '+lost+'건은 이미 답해 보내지 않았다':''));
+              +'되돌리려면 이슈 정보의 기록에서 「다시 열기」'+(lost?' · '+lost+'건은 이미 답해 보내지 않았다':''));
         if(rp&&!(S&&S.phone&&S.phone())&&window.esqRowPanel){   /* 판이 쥔 행이 사라지기 전에 다음 행으로(「이미 답했다」가 서지 않게) */
           var n=nextRow(row);
           if(n)window.esqRowPanel.open(n,true);else window.esqRowPanel.note('손댈 것을 다 끝냈다');

@@ -200,3 +200,75 @@ def test_deploy_installs_watchdog_link(tmp_path):
     r = _deploy_block(other_home, tmp_path / "nowhere")
     assert r.returncode == 0 and "watchdog 명령을 깔지 않았다" in r.stderr
     assert not (other_home / ".local" / "bin" / "watchdog").exists()
+
+
+# --- 이름 있는 벌의 명령 파일(이슈 #20204 판 2 작업 3) -----------------------------
+
+def _named_block(home, cli_bin, root, name="pub"):
+    script = "set -euo pipefail\n" + _block() + "\n"
+    env = _env(HOME=str(home), cli_bin=str(cli_bin), WD_INST=name, WD_SFX=f"-{name}", WD_HOME=str(root), SRC=HERE)
+    return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+
+
+def _echo_tree(tmp_path, tag):
+    """받은 `WATCHDOG_HOME` 과 인자를 되울리는 가짜 `bin/watchdog` 하나만 든 트리."""
+    tree = tmp_path / f"tree-{tag}"
+    _exe(tree / "bin" / "watchdog", f'#!/usr/bin/env bash\necho "{tag} home=$WATCHDOG_HOME args=$*"\n')
+    return tree / "bin"
+
+
+def test_deploy_named_instance_writes_command_file(tmp_path):
+    cli_bin = _echo_tree(tmp_path, "a")
+    home = tmp_path / "home"
+    root = tmp_path / "home" / ".watchdog-pub"
+    cmd = home / ".local" / "bin" / "watchdog-pub"
+
+    r = _named_block(home, cli_bin, root)                 # 없음 → 일반 파일로 깐다
+    assert r.returncode == 0, r.stderr
+    assert cmd.is_file() and not cmd.is_symlink() and os.access(cmd, os.X_OK)
+    assert "깔았다" in r.stdout and str(cmd) in r.stdout
+    assert not (home / ".local" / "bin" / "watchdog").exists() and not os.path.lexists(home / ".local" / "bin" / "watchdog")
+    got = subprocess.run([str(cmd), "issue-log", "1"], env=_env(HOME=str(home)), capture_output=True, text=True,
+                         timeout=60)
+    assert (got.returncode, got.stdout) == (0, f"a home={root} args=issue-log 1\n"), got.stderr
+    assert not [f for f in os.listdir(cmd.parent) if ".new." in f], "옆 이름 잔재가 남았다"
+
+    r = _named_block(home, cli_bin, root)                 # 같으면 말없이 지난다
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+    moved = _echo_tree(tmp_path, "b")                     # 트리가 옮겨졌다 → 이 벌 명령 파일이라 바꾼다
+    r = _named_block(home, moved, root)
+    assert r.returncode == 0 and "깔았다" in r.stdout, r.stderr
+    got = subprocess.run([str(cmd)], env=_env(HOME=str(home)), capture_output=True, text=True, timeout=60)
+    assert got.stdout == f"b home={root} args=\n"
+
+    cmd.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")   # 남의 일반 파일 → 덮지 않는다
+    r = _named_block(home, cli_bin, root)
+    assert r.returncode == 0 and "덮지 않았다" in r.stderr, r.stderr
+    assert cmd.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+
+    cmd.unlink()
+    cmd.symlink_to(cli_bin / "watchdog")                  # 심링크 → 덮지 않는다(WATCHDOG_HOME 을 못 싣는다)
+    r = _named_block(home, cli_bin, root)
+    assert r.returncode == 0 and "덮지 않았다" in r.stderr, r.stderr
+    assert cmd.is_symlink()
+    assert not [f for f in os.listdir(cmd.parent) if ".new." in f]
+
+    blocked = tmp_path / "home3"                           # ~/.local 이 파일이라 못 깔아도 배포는 산다
+    blocked.mkdir()
+    (blocked / ".local").write_text("", encoding="utf-8")
+    r = _named_block(blocked, cli_bin, root)
+    assert r.returncode == 0 and "못 깔았다" in r.stderr, r.stderr
+
+
+def test_deploy_named_instance_leaves_other_instance_file(tmp_path):
+    """다른 벌(`watchdog-pub2`)의 명령 파일 글은 이 벌 머리 주석을 품지 않는다 — 이 벌 이름 자리에 있으면 덮지 않는다."""
+    cli_bin = _echo_tree(tmp_path, "a")
+    home = tmp_path / "home"
+    r = _named_block(home, cli_bin, home / ".watchdog-pub2", name="pub2")
+    assert r.returncode == 0, r.stderr
+    other = (home / ".local" / "bin" / "watchdog-pub2").read_text(encoding="utf-8")
+    (home / ".local" / "bin" / "watchdog-pub").write_text(other, encoding="utf-8")
+    r = _named_block(home, cli_bin, home / ".watchdog-pub")
+    assert r.returncode == 0 and "덮지 않았다" in r.stderr, r.stderr
+    assert (home / ".local" / "bin" / "watchdog-pub").read_text(encoding="utf-8") == other

@@ -601,7 +601,8 @@ def test_blob_binary_by_nul_offers_raw(repo):
 def test_blob_over_hl_budget_is_plain_but_whole(repo, monkeypatch):
     monkeypatch.setattr(codeview, "CODE_HL_MAX_LINES", 2)
     r = codeview.handle("/code/edge/main/blob/src/A.java", {})
-    assert r.body.count('class="l" id="L') == 3 and '<span class="k' not in r.body
+    # pygments 키워드 토큰(`k`·`kd`·`kt` …)만 본다 — 상단 메뉴의 단축키 글자(`kbds`, 이슈 #20243)는 강조가 아니다
+    assert r.body.count('class="l" id="L') == 3 and not re.search(r'<span class="k[a-z]?">', r.body)
     assert "문법 강조 없음" in r.body and "2,000" not in r.body     # 예산 문구는 값에서
 
 
@@ -2136,7 +2137,8 @@ def test_blob_js_walks_matches_with_n(repo):
     페이지에 **먼저** 실려(같은 document 리스너에서 앞선다) 걸린 줄이 있을 때만
     먹고 `preventDefault` + `stopImmediatePropagation` 로 전역 분기를 접는다."""
     src = ui.BLOB_JS
-    assert "'n'" in src and "'N'" in src
+    # 글자는 물리 자리(kbdbase ch)로 읽고 N 은 Shift 로 가른다(이슈 #20292 가6 — 한글 자판의 ㅜ 도 n)
+    assert "if(kc!=='n')return;" in src and "step(e.shiftKey?-1:1);" in src
     assert "stopImmediatePropagation" in src
     assert "data-qhit" in src
     assert "if(e.repeat||!marks().length)return;" in src   # 걸린 줄이 없으면(그리고 반복이면) 키를 흘린다
@@ -2159,7 +2161,7 @@ def test_hotkeys_rejects_uppercase_still(repo):
     assert "N" not in hotkeys.factory().values()            # 가드
     b = codeview.handle("/code/edge/main/blob/src/A.java", {}).body
     assert 'data-hk="N"' not in b                           # 등재로 새지 않았다
-    assert "'n'" in b and "'N'" in b                        # 파생은 실린 스크립트 안에 있다
+    assert "if(kc!=='n')return;" in b and "step(e.shiftKey?-1:1);" in b   # 파생(Shift 가 이전)은 실린 스크립트 안에 있다(#20292 — 물리 자리로 읽는다)
 
 
 # ── blame 띠에서 그 자리 diff 펼치기(이슈 #380 Task 11) ──────────────────────
@@ -3012,10 +3014,10 @@ def test_rail_has_a_name_filter_that_asks_the_server(repo):
     assert "replace(/[.+?^${}()[\\]\\\\]/g,'\\\\$&')" in js
     assert "'tf-off'" in js and ".coderail .tf-off{display:none}" in ui.CSS
     # 단축키 t 가 이 칸으로 온다(셸 KEYS_JS) — 키 목록 화면에도 실린다.
-    assert "case 't':e.preventDefault();focusTree();" in ui.KEYS_JS
+    assert "case 't':e.preventDefault();if(!focusTree())pinKey();" in ui.KEYS_JS   # 트리 칸이 없으면 고정(이슈 #20252 판 4)
     # 「파일 안 찾기」도 같은 손(눈 게이트 4차): f 로 칸에 가고, 칸 안 ↓/↑ 가 걸린 줄을 오간다.
     import keys_page
-    assert "case 'f':e.preventDefault();focusFind();" in ui.KEYS_JS
+    assert "case 'f':e.preventDefault();if(!focusFind())talkFind();" in ui.KEYS_JS   # 칸이 없으면 대화 찾기 판(이슈 #20301 판단 15)
     assert "if(f&&e.target===f){" in ui.BLOB_JS and "step(dir)||walk(dir,1,false)||startCursor()" in ui.BLOB_JS
     assert "function startCursor()" in ui.BLOB_JS       # 빈 칸에서 ↓ 는 커서를 세운다(9차)
     assert "f.focus({preventScroll:true})" in ui.BLOB_JS and ".code .l.fcur{" in ui.CSS
@@ -3029,12 +3031,12 @@ def test_rail_has_a_name_filter_that_asks_the_server(repo):
     assert "e.key==='PageDown'||e.key==='PageUp'" in blob_keys and "e.shiftKey" in blob_keys
     assert "sel.addRange(r)" in ui.BLOB_JS
     assert "user-select:none" in ui.CSS.split("\n.code .ln{")[1].split("}")[0]   # 줄 번호는 복사본에 안 든다
-    assert "(e.key==='c'||e.key==='C')&&!editing" in blob_keys and "select(all,i,i)" in blob_keys
+    assert "kc==='c'&&!editing" in blob_keys and "select(all,i,i)" in blob_keys   # 물리 자리(#20292 가6)
     assert "a[href*=\"gotoLineMode\"]" in blob_keys and "window.open(ed.getAttribute('href'),'_blank','noopener')" in blob_keys
     # 8차: 선택 확장·축소 — w/Shift+W(+Alt+Shift+→/←). Ctrl+W 는 브라우저 예약이라 안 쓴다.
     sel_js = ui.BLOB_JS.split("선택 확장·축소(#717")[1]
     assert "function candidates(m,S)" in sel_js and "stack.push(S)" in sel_js and "stack.pop()" in sel_js
-    assert "e.key==='w'&&!e.ctrlKey" in sel_js and "e.key==='W'&&e.shiftKey" in sel_js
+    assert "kc==='w'&&!e.ctrlKey" in sel_js and "kc==='w'&&e.shiftKey" in sel_js   # 물리 자리(#20292 가6) — W 는 Shift 로 가른다
     assert "'ArrowRight'&&e.altKey&&e.shiftKey" in sel_js
     assert any("선택 확장" in d for _k, d in keys_page.FIXED)
     # 10차: 글자 커서 — ←/→(Ctrl 낱말)·Home/End·Shift 선택, .kcaret 로 그린다. 이음표·점 식별자 층.
@@ -3871,10 +3873,8 @@ def test_current_line_blame_hint_18th_round_contract(repo):
 
 
 def _head_groups(body):
-    """파일 머리 링크 줄(`.acts`)과 세 무리 — 보기 토글 · 다른 화면 · 파일 도구. 「더 보기」 판의 제목·꼬리(`hidden`, 이슈 #2310)는
-    링크 줄에 안 보이므로 뺀다."""
-    acts = re.search(r'<div class="acts" data-more-src="file">(.*?)</div>', body).group(1)
-    acts = re.sub(r'<b hidden data-more-t>.*?</b><span hidden data-more-m>.*?</span>', "", acts)
+    """파일 머리 링크 줄(`.acts`)과 세 무리 — 보기 토글 · 다른 화면 · 파일 도구."""
+    acts = re.search(r'<div class="acts">(.*?)</div>', body).group(1)
     seg, mid, tools = acts.split('<span class="agrp')
     return acts, seg, mid, tools
 
@@ -5536,7 +5536,7 @@ def test_code_screen_letters_yield_to_the_g_chord():
     guard = "document.body.classList.contains('hk-g')"
     main = ui.BLOB_JS.split("function walk(dir,count,shift)")[1]
     assert main.index("if(e.key==='Escape'&&!e.repeat){") < main.index(guard) \
-        < main.index("if(e.key==='e'&&!e.repeat){")
+        < main.index("if(kc==='e'&&!e.shiftKey&&!e.repeat){")
     sel = ui.BLOB_JS.split("선택 확장·축소(#717")[1]
     assert sel.index("if(!grow&&!back)return;") < sel.index(guard) < sel.index("if(grow?extend():shrink())")
     a = ui.ANNOT_JS.split("document.addEventListener('keydown',function(e){", 1)[1]

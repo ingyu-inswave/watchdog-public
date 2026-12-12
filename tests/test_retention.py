@@ -250,7 +250,7 @@ def test_unit_job_view_reads_timer_result_and_last_run(monkeypatch):
         ("backup-state.service", "ExecMainExitTimestamp"): 1234,
         ("backup-state.timer", "LastTriggerUSec"): 1000}))
     assert seen == {"backup-state.service": 1, "backup-state.timer": 1}
-    assert (j["enabled"], j["last_ok"], j["last_at"], j["href"]) == (True, True, 1234, "/infra")
+    assert (j["enabled"], j["last_ok"], j["last_at"], j["href"]) == (True, True, 1234, "/infra/check")
     assert j["last_unknown"] is False
     j = retention.unit_job_view("x.service", status=lambda u: None if u.endswith(".timer") else
                                 {"active_state": "failed", "result": "exit-code", "exit_status": 1},

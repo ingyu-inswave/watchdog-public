@@ -10,7 +10,8 @@ halts 저장소→사유 · halt_meta 저장소→dict 또는 None · repairs �
 저장소→보통 · briefs 요청 id→(stage, kind) 사전 · titles 이슈 id→제목 · alive 저장소→True·False·None · owned 저장소
 모음 또는 None · deploying bool · pending 저장소→(수 또는 None, 오류 글) · marks 저장소→deploy_marks 값 · auto bool · uncertain 요청 id→확인 불가 시각(판 2) ·
 lanex 줄 곁 값(판 3 — lane 저장소→merge.lane 답, push_next 저장소→다음 push ISO, hooks 저장소→머지 뒤 훅 목록, hosts
-저장소→장비 이름. 화면 길이 재고 조각은 남긴 값을 다시 쓴다 — `merge_queue._lane_extras_for`).
+저장소→장비 이름. 화면 길이 재고 조각은 남긴 값을 다시 쓴다 — `merge_queue._lane_extras_for`) · halts_today 오늘 정지
+요약(`merge_halts.today_halts`, 셈 실패면 None) · today 저장소→오늘 머지·정지 수·분(이슈 #20179 판 3, 셈 실패면 빈 값).
 (사전 글자 꼴로 적지 않는다 — `tests/test_css_hygiene.py` 가 docstring 의 중괄호를 CSS 규칙으로 읽는다.)
 
 꼬리(`tail`)에는 앞머리 「큐 N · 저장소 · 」가 없다 — 그리는 쪽이 붙인다(판단 5, 한 곳).
@@ -30,7 +31,10 @@ import tracker
 
 WORD = {"wait": "승인 대기", "fail": "실패", "run": "도는 중", "queue": "자동 차례", "ok": "머지됨", "off": "취소",
         "unc": "확인 불가", "fix": "수리 중", "fixw": "머지 기다림",
-        "fixh": "수리 보류"}
+        "fixh": "수리 보류", "stop": "멈춤"}
+# 지금 선 줄의 도는 행 꼬리와 「도는 중 · 차례」 머리 끝(이슈 #20179 판단 84)
+STOP_TAIL = "멈춤 — 줄 정지"
+STOP_HEAD = "줄 정지로 멈춤"
 LANE_WORD = {"halt": "정지", "unc": "확인 불가", "run": "도는 중", "post": "머지 뒤 작업", "queue": "차례 기다림",
              "ok": "쉼"}
 UNC_TAIL = "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 줄이 안 민다"
@@ -260,7 +264,7 @@ def _queue_item(facts, r, pos, sigpos=None):
     b = (facts.get("bands") or {}).get(r["id"]) or {}
     unknown = bool(b.get("start_unknown")) or not b.get("expect_start_hm")
     parts = []
-    halted = bool((facts.get("halts") or {}).get(repo)) and not _is_repair(facts, r)
+    halted = _halt_held(facts, r)
     post = None if halted else _post_why(facts, repo)
     if halted:
         if repair_row(facts, repo) is None:
@@ -352,18 +356,37 @@ def live_items(facts):
         if r["state"] == "waiting":
             return _wait_item(facts, r, pos)
         return _unc_item(facts, r, pos) if _is_unc(facts, r) else _fail_item(facts, r, pos)
+
+    def run(r):
+        return _stop_item(facts, r, pos) if _halt_held(facts, r) else _run_item(facts, r, pos)
     queued = sorted((r for r in rows if r["state"] == "approved"),
                     key=lambda r: (_lane_order(_repo(r)), _repo(r), tracker.merge_lane_key(r)))
-    return {"needs": [need(r) for r in needs],
-            "live": [_run_item(facts, r, pos) for r in running] + [_fail_item(facts, r, pos) for r in fixing]
-            + [_queue_item(facts, r, pos.get(int(r["id"]), 1), pos) for r in queued]}
+    live = ([run(r) for r in running] + [_fail_item(facts, r, pos) for r in fixing]
+            + [_queue_item(facts, r, pos.get(int(r["id"]), 1), pos) for r in queued])
+    for it in live:
+        # 머리 끝 「줄 정지로 멈춤」(판단 84)이 세는 행 — 멈춘 도는 행(`stop`)과 정지 줄의 차례 행. 수리 중 실패 행은 돌고 있어 안 센다
+        it["halted"] = it["kind"] == "stop" or (it["kind"] == "queue" and _halt_held(facts, it["row"]))
+    return {"needs": [need(r) for r in needs], "live": live}
+
+
+def _halt_held(facts, r):
+    """지금 선 줄(정지)에 묶인 도는·차례 행인가 — 그 줄의 수리 행은 정지 중에도 돌므로 아니다(이슈 #20179 판단 84). 도는 행의 `stop` 판정과
+    차례 행 꼬리(`_queue_item` 「정지 — 풀려야 n째」)가 이 한 식을 쓴다."""
+    return bool((facts.get("halts") or {}).get(_repo(r))) and not _is_repair(facts, r)
+
+
+def _stop_item(facts, r, pos=None):
+    """지금 선 줄의 도는 행(판단 84) — 「도는 중」 대신 「멈춤 — 줄 정지」와 빨간 아이콘. 시각 칸은 등록 시각이다(도는 시각을 셀 수 없다)."""
+    return _item(facts, r, "stop", STOP_TAIL, _when(r["created"], facts["now"]), sig=row_sig(facts, r, pos))
 
 
 def live_head(live):
     n = {k: sum(1 for x in live if x["kind"] == k) for k in ("run", "queue")}
     fix = sum(1 for x in live if x["kind"] in LIVE_FAIL_KIND.values())   # 수리 중과 기다리는 수리를 한 수로 — 폰에서 절 제목이 접히지 않게
+    # 지금 선 줄에 묶인 행이 있으면 머리 끝 「줄 정지로 멈춤」(판단 84) — 아래 행이 「도는 중」·「n째」로만 읽히지 않게
     return " · ".join([f"도는 중 {n['run']}"] + ([f"수리 {fix}"] if fix else [])
-                      + [f"차례 {n['queue']}", "보통 시간으로 셈" if fix else "시각은 보통 시간으로 셈"])
+                      + [f"차례 {n['queue']}", "보통 시간으로 셈" if fix else "시각은 보통 시간으로 셈"]
+                      + ([STOP_HEAD] if any(x.get("halted") for x in live) else []))
 
 
 # ── 오늘 끝남 ────────────────────────────────────────────────────────────────
@@ -450,12 +473,60 @@ def _done_head(facts, resolved):
     return out
 
 
-def done_items(facts, progress, *, show_all=False, resolved=None):
-    """오늘 끝남 → `{"items": [item], "more": int, "head": str}`(판단 17). `progress` 는 `{rid: merge_progress 행}`.
+# 전부 보기 한 쪽의 행 수(이슈 #20252) — 2천 건 넘는 종결 행을 한 장에 다 그리던 것을 쪽으로 나눈다. 행 몸통·배포 판정을
+# 이 쪽 행만 짓는다(숨기지 않고 서버에서 자른다).
+ALL_PAGE = 100
+
+
+def _newest(r):
+    return (str(r.get("updated") or ""), r["id"])
+
+
+def all_pick(rows, repairs, resolved):
+    """전부 보기가 그릴 종결 행 전체 — 머지·취소·해소된 실패·재등록됨·이미 들어간 실패, 최근 바뀐 것부터(쪽 나누기 전)."""
+    def rkey(r):
+        return ((repairs or {}).get(int(r["id"])) or {}).get("key")
+    pick = [r for r in rows if r["state"] in ("merged", "canceled")
+            or (r["state"] == "failed" and (int(r["id"]) in resolved or rkey(r) in DONE_FAIL_KEYS + ("landed",)))]
+    pick.sort(key=_newest, reverse=True)
+    return pick
+
+
+def page_span(total, page, size=ALL_PAGE):
+    """쪽 번호 → `{"n", "pages", "start", "end", "total"}`. 쪽은 1부터, 범위 밖·숫자 아님은 가까운 끝으로 붙인다
+    (행이 없어도 1쪽 하나). `start`·`end` 는 자르기 경계(끝 제외)."""
+    pages = max(1, math.ceil(total / size))
+    try:
+        n = int(page)
+    except (TypeError, ValueError):
+        n = 1
+    n = min(max(1, n), pages)
+    start = (n - 1) * size
+    return {"n": n, "pages": pages, "start": start, "end": min(total, start + size), "total": total}
+
+
+def all_page(rows, repairs, resolved, page=1, at=None):
+    """전부 보기 한 쪽 → `(쪽 행, page_span)`. `at`(큐 번호)이 이 목록에 있으면 그 행이 든 쪽이 `page` 를 이긴다 —
+    다른 화면이 거는 `#mq<번호>` 링크가 제 행이 든 쪽에 닿게(`?all=1&at=<번호>`)."""
+    pick = all_pick(rows, repairs, resolved)
+    if at is not None:
+        try:
+            idx = [int(r["id"]) for r in pick].index(int(at))
+        except (TypeError, ValueError):
+            idx = None
+        if idx is not None:
+            page = idx // ALL_PAGE + 1
+    span = page_span(len(pick), page)
+    return pick[span["start"]:span["end"]], span
+
+
+def done_items(facts, progress, *, show_all=False, resolved=None, page=1, at=None):
+    """오늘 끝남 → `{"items": [item], "more": int, "head": str, "page": page_span|None}`(판단 17). `progress` 는
+    `{rid: merge_progress 행}`.
 
     기본: 오늘 머지 + 해소 안 된 실패 가운데 재등록됨(날짜 무관)·이미 들어감(오늘 것), 바뀐 때 내림. 실패는 자르지 않고 남는 자리
     (`CLOSED_SHOWN` − 실패 수)에 오늘 머지를 채운다 — `more` 는 못 실은 오늘 머지 수(「오늘 N건 더」). 해소된 실패는 해소한 머지가 오늘 행이면 그 행 `folded` 에, 아니면 안 보인다. `show_all`: 머지·취소·
-    해소된 실패·재등록됨·이미 들어간 실패 모두 제 행, 자르지 않고 묶지 않는다.
+    해소된 실패·재등록됨·이미 들어간 실패 모두 제 행, 묶지 않고 `page` 쪽(`ALL_PAGE` 행)만 낸다(`all_page`, 이슈 #20252).
     `resolved` — 부르는 쪽이 이미 센 `resolver_map(facts["rows"])`(화면 한 장에 두 번 부르는 `_page_parts`)."""
     now = facts["now"]
     today = now.strftime("%Y-%m-%d")
@@ -466,9 +537,9 @@ def done_items(facts, progress, *, show_all=False, resolved=None):
 
     def rkey(r):
         return (repairs.get(int(r["id"])) or {}).get("key")
+    span = None
     if show_all:
-        pick = [r for r in rows if r["state"] in ("merged", "canceled")
-                or (r["state"] == "failed" and (int(r["id"]) in resolved or rkey(r) in DONE_FAIL_KEYS + ("landed",)))]
+        pick, span = all_page(rows, repairs, resolved, page, at)
         folded = {}
     else:
         pick = [r for r in rows if (r["state"] == "merged" and str(r.get("updated") or "")[:10] == today)
@@ -480,16 +551,14 @@ def done_items(facts, progress, *, show_all=False, resolved=None):
         for fid, mid in sorted(resolved.items()):
             if mid in shown:
                 folded.setdefault(mid, []).append(fid)
-    def newest(r):
-        return (str(r.get("updated") or ""), r["id"])
     more = 0
     if not show_all:
         fails = [r for r in pick if r["state"] == "failed"]
-        merged = sorted((r for r in pick if r["state"] != "failed"), key=newest, reverse=True)
+        merged = sorted((r for r in pick if r["state"] != "failed"), key=_newest, reverse=True)
         room = max(0, merge_queue.CLOSED_SHOWN - len(fails))
         more = max(0, len(merged) - room)
         pick = fails + merged[:room]
-    pick.sort(key=newest, reverse=True)
+        pick.sort(key=_newest, reverse=True)
     items = []
     for r in pick:
         rid = int(r["id"])
@@ -501,7 +570,7 @@ def done_items(facts, progress, *, show_all=False, resolved=None):
             items.append(_item(facts, r, "off", _first_line(r.get("detail")) or "취소", when))
         else:
             items.append(_item(facts, r, "fail", _done_fail_tail(repairs.get(rid), resolved.get(rid)), when))
-    return {"items": items, "more": more, "head": _done_head(facts, resolved)}
+    return {"items": items, "more": more, "head": _done_head(facts, resolved), "page": span}
 
 
 # ── 줄 행 ────────────────────────────────────────────────────────────────────
@@ -527,16 +596,31 @@ def _elapsed_text(b):
     return f"{merge_band.dur((b or {}).get('elapsed_sec'))}째"
 
 
+# 정지 행 꼬리의 수리 토막 머리 — 지금 일하는 세션이 있나(이슈 #20252, `merge_queue.repair_who`)
+HALT_LEAD = {"work": "일하는 중", "wait": "일하는 세션 없음", "ask": "일하는 세션 없음", "none": "일하는 세션 없음",
+             "stuck": "일하는 세션 없음", "unknown": "일하는지 못 읽음"}
+
+
 def _fixing_text(x):
-    """고친 요청이 큐에 없는 정지의 수리 토막 — `x` 는 `halt_fixing` 의 값. 정지 해제는 고치는 손이 없을 때만 권한다(이슈 #20040)."""
+    """고친 요청이 큐에 없는 정지의 수리 토막 — `x` 는 `halt_fixing` 의 값. 정지 해제는 고치는 손이 없을 때만 권한다(이슈 #20040).
+
+    머리가 **지금 일하는 세션이 있나**다(이슈 #20252) — 「산 세션 43fe0… 때문에 수리 발사 보류」만으로는 그 세션이 살아 일하는지
+    사람이 몰랐다. 보류 글이 막은 세션의 지금(`busy`)을 이미 말하면 머리를 겹쳐 달지 않는다. 아무도 안 고치면
+    「수리 세션을 돌려야 한다」이고, 띄울 수 있으면(`merge_queue.can_launch`) 누르면 띄우기가 있는 줄 판이 열린다."""
+    who = merge_queue.repair_who(x)
     text = merge_queue.repair_text(x)
-    if merge_queue.self_heals(x):
-        return f"{text} · 기다리면 된다"
+    if who == "nofix" or (who == "none" and x["key"] == "failed" and not x.get("rid") and not x.get("stuck")):
+        return "수리 없음 — 눌러서 정지 해제"         # 고칠 실패가 없거나 정지를 건 이슈의 실패 행이 없다 — 띄울 것이 없다
+    # 보류 글은 막은 세션을 이미 말한다 · 못 읽음은 머리가 같은 말이다
+    said = (x["key"] == "repair_held" and x.get("stuck") not in ("unswept", "reds")) or who == "unknown"
+    body = text if said else f"{HALT_LEAD[who]} — {text}"
     if x.get("stuck") == "unc":
-        return f"{text} · 확인 불가부터 푼다"
-    if not text or (x["key"] == "failed" and not x.get("unread") and not x.get("stuck")):
-        return "수리 없음 — 눌러서 정지 해제"
-    return f"{text} — 눌러서 보기"
+        return f"{body} · 확인 불가부터 푼다"
+    if who in ("work", "wait"):
+        return f"{body} · 기다리면 된다"
+    if who == "none" and x.get("stuck") != "reds":    # 이어 빨강은 사람 판단이 먼저다 — 단추는 판에 있다
+        return f"{body} · {merge_queue.NEED_LAUNCH} — " + ("눌러서 띄우기" if merge_queue.can_launch(x) else "눌러서 보기")
+    return f"{body} — 눌러서 보기"
 
 
 def _halt_lane(facts, key, rep):
@@ -624,14 +708,30 @@ def _out_part(facts, key):
     return (" · ".join(tail) or None), (" · ".join(cell) or "—")
 
 
+def _today_part(facts, key):
+    """줄의 오늘 값(이슈 #20179 판 3, 시안 판단 30) → (칸 둘, 폰 꼬리 토막 또는 None). 칸은 「오늘 머지」 수와 「오늘 정지」
+    「2번 · 39분」(0 이면 「0」)이고 보통 글자다 — 지금 정지의 빨강은 「지금」 칸 몫. 폰은 칸이 없으니 꼬리의 상태 토막 바로 뒤에
+    「오늘 머지 n · 정지 n번」을 달되 둘 다 0 이면 안 단다. `facts["today"]` 에 그 줄이 없으면(셈 실패) 칸은 「—」, 꼬리 없음."""
+    t = (facts.get("today") or {}).get(key)
+    if t is None:
+        return {"today_merged": "—", "today_halts": "—"}, None
+    merged, halts = int(t.get("merged") or 0), int(t.get("halts") or 0)
+    cells = {"today_merged": str(merged),
+             "today_halts": f"{halts}번 · {int(t.get('minutes') or 0)}분" if halts else "0"}
+    return cells, (f"오늘 머지 {merged} · 정지 {halts}번" if merged or halts else None)
+
+
 def lane_rows(facts):
     """줄 행 자료 — 저장소마다 하나, 레지스트리 차례. 상태 우선은 판단 34(정지 > 확인 불가(판 2) > 도는 중 > 머지 뒤
-    작업 > 차례 기다림 > 쉼), 꼬리는 판단 33 차례로 [상태 토막] + [배치 게이트 토막] + [내보내기 토막]. 배치 게이트 칸·
+    작업 > 차례 기다림 > 쉼), 꼬리는 [상태 토막] + [오늘 토막(`_today_part`, 폰 몫)] + 판단 33 차례로 [배치 게이트 토막] +
+    [내보내기 토막]. 오늘 토막이 상태 바로 뒤인 것은 폰 꼬리가 세 줄에서 잘려 끝에 두면 도는 줄에서 안 보였기 때문이다(이슈
+    #20179 판 3 독립 확인). 칸은 now·gate·batch·out 에 today_merged·today_halts(이슈 #20179 판 3)가 붙는다. 배치 게이트 칸·
     장비 짧은 이름·다음 push 는 화면 길이 잰 `lanex`(판 3)에서 — 없으면 판 1 글(배치 칸 「—」).
     `kick` 은 옛 요약 카드의 「지금 처리」가 가리키던 큐 번호(차례 기다림 줄에서 워커가 없을 때만), 없으면 None."""
     out = []
     lx = facts.get("lanex") or {}
-    for key in config.MERGE_REPOS:
+    only = facts.get("only")          # 보는 저장소의 줄 하나(이슈 #20179 판 4 — `merge_queue.queue_facts`), None 이면 등록 표 전부
+    for key in (k for k in config.MERGE_REPOS if only is None or k == only):
         host = ((lx.get("hosts") or {}).get(key) or {}).get("short") or ""
         bw = batch_word((lx.get("lane") or {}).get(key), facts["now"])
         queued = sorted((r for r in facts["rows"] if r["state"] == "approved" and _repo(r) == key),
@@ -688,10 +788,13 @@ def lane_rows(facts):
             state = f"게이트 {host} {_normal_text(normal)}" if host else f"게이트 {_normal_text(normal)}"
             now_cell = ("ok", "쉼")
         out_tail, out_cell = _out_part(facts, key)
+        today_cells, today_tail = _today_part(facts, key)
         out.append({"key": key, "label": merge_queue._repo_label(key), "kind": kind, "word": LANE_WORD[kind],
                     "q": len(queued),
-                    "tail": [state] + ([f"배치 게이트 {bw}"] if bw else []) + ([out_tail] if out_tail else []),
-                    "cells": {"now": now_cell, "gate": gate, "batch": bw or "—", "out": out_cell}, "kick": kick,
+                    "tail": [state] + ([today_tail] if today_tail else []) + ([f"배치 게이트 {bw}"] if bw else [])
+                            + ([out_tail] if out_tail else []),
+                    "cells": {"now": now_cell, "gate": gate, "batch": bw or "—", "out": out_cell, **today_cells},
+                    "kick": kick,
                     "sig": _lane_sig(facts, key, kind, kick, int(unc[0]["id"]) if unc else None)})
     return out
 

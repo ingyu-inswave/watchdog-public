@@ -1185,7 +1185,8 @@ def test_notify_builds_payload_and_swallows_publish_exception(conn,
     note = captured[0]
     # 보류도 사람이 풀어야 하는 요구라 기본 종류(`merge_fail`)로 폰에 간다(이슈 #1231)
     assert note["kind"] == "merge_fail"
-    assert note["url"] == f"{merge_worker.OPS_SVC_BASE}/merge"
+    # 머지 갈래 알림은 그 행의 저장소를 싣고 열린다(이슈 #20179 판 6 — `scope.list_url`)
+    assert note["url"] == f"{merge_worker.OPS_SVC_BASE}/merge?repo={row['repo']}"
     assert str(row["issue_id"]) in note["title"]
     assert row["branch"] in note["title"]
 
@@ -3866,6 +3867,20 @@ def test_run_deploy_honours_spec_timeout_over_the_default(monkeypatch,
     spec["deploy"]["timeout"] = 777
     merge_worker.run_deploy(spec)
     assert seen["timeout"] == 777
+
+
+def test_run_deploy_runs_the_command_as_a_direct_child(tmp_path):
+    """배포 명령은 워커의 자식으로 돈다 — `bin/deploy-console` 은 배포 락을 쥔 프로세스가 제 조상이면 락을 다시 잡지 않으므로,
+    분리 실행으로 옮기면 워커가 쥔 락을 600초 기다리다 시한에 걸린다(이슈 #20167)."""
+    tools = tmp_path / "tools" / "watchdog" / "bin"
+    tools.mkdir(parents=True)
+    script = tools / "deploy-console"
+    script.write_text('#!/bin/sh\necho "ppid=$PPID"\n')
+    script.chmod(0o755)
+    spec = config.merge_repo("claude")
+    spec["path"] = str(tmp_path)
+    rc, tail = merge_worker.run_deploy(spec)
+    assert rc == 0 and tail == f"ppid={os.getpid()}", tail
 
 
 def test_run_deploy_timeout_becomes_rc_124(monkeypatch, tmp_path):

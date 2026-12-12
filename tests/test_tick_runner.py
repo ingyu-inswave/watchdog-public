@@ -1,8 +1,9 @@
 """핵심 tick 러너(판 C Task 2) — `tick.main()` 이 감시 timer 의 진입점이다.
 
 순서 계약: ① 켠 플러그인의 화면 밖 자리 적재(실패는 한 줄로 삼킨다) ② 플러그인 tick(등록 순)
-③ 핵심 여덟(자체 점검 `selfcheck.run` → `check_agents` → 알림 거두기 `retract.sweep` → 답 없는 권한 요청 다시 알리기
-`check_perm_asks` → 조용시간 digest → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기). 핵심 점검은 환경변수로 가짜를 꽂을 수 없어 같은 프로세스에서 스텁해 순서를 재고, 자식 프로세스는
+③ 핵심 열(자체 점검 `selfcheck.run` → `check_agents` → 알림 거두기 `retract.sweep` → 답 없는 권한 요청 다시 알리기
+`check_perm_asks` → 일 끝남 그물 `workspan.sweep` → 조용시간 digest → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기 →
+새 버전 확인 `updateinfo.tick_check`). 핵심 점검은 환경변수로 가짜를 꽂을 수 없어 같은 프로세스에서 스텁해 순서를 재고, 자식 프로세스는
 종료코드와 stderr 만 잰다. 자식 env 에는 `HOME`·`WATCHDOG_TRACKER_DB` 를 임시 자리로 넣는다 —
 conftest 격리는 자식에게 안 가서, 없으면 라이브 `~/.watchdog` 와 tracker.db 에 닿는다."""
 import os
@@ -18,9 +19,11 @@ import retract
 import selfcheck
 import sessguard
 import tick
+import updateinfo
+import workspan
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORE_SIX = ["selfcheck", "agents", "retract", "perm", "quiet", "leases", "stall", "poke"]
+CORE_SIX = ["selfcheck", "agents", "retract", "perm", "workspan", "quiet", "leases", "stall", "poke", "update"]
 
 
 @pytest.fixture
@@ -31,10 +34,12 @@ def core_six(monkeypatch):
     monkeypatch.setattr(tick, "check_agents", lambda *a, **kw: seen.append("agents"))
     monkeypatch.setattr(retract, "sweep", lambda conn, **kw: seen.append("retract") or [])
     monkeypatch.setattr(tick, "check_perm_asks", lambda conn, **kw: seen.append("perm") or [])
+    monkeypatch.setattr(workspan, "sweep", lambda conn, **kw: seen.append("workspan") or [])
     monkeypatch.setattr(tick, "check_quiet_release", lambda conn, **kw: seen.append("quiet"))
     monkeypatch.setattr(sessguard, "resolve_leases", lambda conn: seen.append("leases") or [])
     monkeypatch.setattr(coord, "check_stalled", lambda conn: seen.append("stall") or [])
     monkeypatch.setattr(tick, "poke_coord_mail", lambda conn: seen.append("poke") or False)
+    monkeypatch.setattr(updateinfo, "tick_check", lambda now=None: seen.append("update") or "skip:branch")
     monkeypatch.setattr(tick, "TICKS", [])
     return seen
 
@@ -150,6 +155,16 @@ def test_tick_main_survives_retract_failure(core_six, monkeypatch, capsys):
     assert len(err) == 1, err
 
 
+def test_tick_main_survives_work_sweep_failure(core_six, monkeypatch, capsys):
+    """일 끝남 그물(이슈 #20134 판 B)이 던져도 조용시간 digest 부터는 돈다 — 실패는 stderr 한 줄이다."""
+    def boom(conn, **kw):
+        raise RuntimeError("그물 고장")
+    monkeypatch.setattr(workspan, "sweep", boom)
+    tick.main(now=1)
+    assert core_six == [s for s in CORE_SIX if s != "workspan"]
+    assert len([ln for ln in capsys.readouterr().err.splitlines() if "그물 고장" in ln]) == 1
+
+
 def test_tick_main_survives_perm_ask_failure(core_six, monkeypatch, capsys):
     """권한 요청 다시 알리기(이슈 #20020)가 던져도 조용시간 digest 부터는 돈다."""
     def boom(conn, **kw):
@@ -158,3 +173,13 @@ def test_tick_main_survives_perm_ask_failure(core_six, monkeypatch, capsys):
     tick.main(now=1)
     assert core_six == [s for s in CORE_SIX if s != "perm"]
     assert len([ln for ln in capsys.readouterr().err.splitlines() if "다시 알리기 고장" in ln]) == 1
+
+
+def test_tick_main_survives_update_check_failure(core_six, monkeypatch, capsys):
+    """새 버전 확인(이슈 #20310)이 던져도 감시기는 끝까지 돈다 — 맨 끝 일이라 앞의 핵심 아홉은 이미 돌았다. 실패는 stderr 한 줄."""
+    def boom(now=None):
+        raise RuntimeError("확인 고장")
+    monkeypatch.setattr(updateinfo, "tick_check", boom)
+    tick.main(now=1)
+    assert core_six == CORE_SIX[:-1]
+    assert len([ln for ln in capsys.readouterr().err.splitlines() if "확인 고장" in ln]) == 1

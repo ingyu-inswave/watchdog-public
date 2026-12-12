@@ -35,10 +35,12 @@ def _wd_config():
         _WD_CONFIG = mod
     return _WD_CONFIG
 
-GALLERY_PATH = os.path.expanduser("~/.watchdog/speaker-gallery.json")
-MATCH_LOG = os.path.expanduser("~/.watchdog/speaker-match-log.jsonl")
+# 관제소 상태 뿌리(이슈 #20204) — spk 는 관제소 모듈 없이 도는 venv 파이썬이라 `wdhome` 규칙을 한 줄로 둔다.
+WD_HOME = os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
+GALLERY_PATH = os.path.join(WD_HOME, "speaker-gallery.json")
+MATCH_LOG = os.path.join(WD_HOME, "speaker-match-log.jsonl")
 AUDIO_DIRS = [os.path.expanduser("~/stt-inbox"),
-              os.path.expanduser("~/.watchdog/spk-audio-inbox")]
+              os.path.join(WD_HOME, "spk-audio-inbox")]
 AUDIO_EXTS = (".m4a", ".wav", ".mp3", ".ogg")
 MATCH_THR = 0.80      # 갤러리 매칭(클러스터 평균 코사인)
 MERGE_THR = 0.80      # 반분 코사인 미만이면 복수 인물 의심
@@ -375,8 +377,8 @@ def run(mid, meetings_dir=None, cache_dir=None):
     import subprocess
     from spk import pilot, diarize as dz
 
-    meetings_dir = meetings_dir or os.path.expanduser("~/.watchdog/meetings")
-    cache_dir = cache_dir or os.path.expanduser("~/.watchdog/spk-cache")
+    meetings_dir = meetings_dir or os.path.join(WD_HOME, "meetings")
+    cache_dir = cache_dir or os.path.join(WD_HOME, "spk-cache")
     d = os.path.join(meetings_dir, mid)
     out_path = os.path.join(d, "speakers.json")
 

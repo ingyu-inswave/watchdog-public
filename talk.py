@@ -50,11 +50,12 @@ import re
 import sqlite3
 import sys
 import time
+import wdhome
 
 PROJECTS_DIR = os.environ.get("WATCHDOG_PROJECTS_DIR",
                               os.path.expanduser("~/.claude/projects"))
 TALK_DIR = os.environ.get("WATCHDOG_TALK_DIR",
-                          os.path.expanduser("~/.watchdog/talk"))
+                          wdhome.path("talk"))
 SCAN_DB = ".scan.db"          # 캐시 디렉터리 안 — 위 머리말의 "한 몸" 근거
 LOCK_NAME = ".lock"
 BUSY_TIMEOUT_SEC = 15
@@ -141,8 +142,9 @@ def fold(text):
     return _FOLD.sub(" ", text or "").strip()
 
 
-def texts(rec):
-    """전사 한 행 → 발화 텍스트 목록(비면 빈 목록).
+def texts(rec, *, keep_lines=False):
+    """전사 한 행 → 발화 텍스트 목록(비면 빈 목록). `keep_lines` 면 공백을 접지 않고 줄바꿈을 살린다(앞뒤 공백만 걷는다) —
+    강제 이어달리기 인계문이 옛 세션 글을 원문 꼴로 싣는다(이슈 #20300, `forcerelay.last_texts`).
 
     `content` 가 문자열인 꼴도 담는다 — 서브에이전트 작업지시서가 그 꼴이고
     (실측), 그건 도구 출력이 아니라 사람이 친 말과 같은 자리다. 리스트면
@@ -170,7 +172,7 @@ def texts(rec):
             continue
         if t.lstrip().startswith(_SKILL_BODY):
             continue
-        line = fold(strip_reminders(t))
+        line = strip_reminders(t).strip() if keep_lines else fold(strip_reminders(t))
         if line:
             out.append(line)
     return out

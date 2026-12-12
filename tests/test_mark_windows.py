@@ -63,7 +63,8 @@ def test_route_view_carries_matching_nonce_and_float_toggle():
     nonce = _csp_dirs(h["content-security-policy"])["script-src"][0][len("'nonce-"):-1]
     assert len(nonce) >= 16
     # 우리 스크립트만 nonce 를 들고, 본문 <script> 는 nonce 없이 남는다(그래서 막힌다)
-    assert body.count(f'nonce="{nonce}"') == 1
+    # (마킹 묶음과 뒤로 단추 스크립트 — 이슈 #20200 — 둘)
+    assert body.count(f'nonce="{nonce}"') == 2 and body.count("wd.stage.names") >= 1
     assert f'<script nonce="{nonce}">' in body and "<script>evil()</script>" in body
     assert 'class="topmark markfloat"' in body and ui.MARK_ICON_PATH[:40] in body
     # 바·토글이 본문 앞 — mark.js 가 집는 첫 .topmark 는 이것이다
@@ -159,10 +160,13 @@ def test_ads_click_is_in_icon_subset():
 def test_keys_js_m_presses_the_toggle_and_help_lists_it():
     js = ui.KEYS_JS
     assert "case 'm':e.preventDefault();toggleMark();break;" in js
-    assert re.search(r"function toggleMark\(\)\{var t=document\.querySelector\('\.topmark'\);if\(t\)t\.click\(\);\}", js)
+    # `m` 이 제 것인 화면(현황 성능 탭, ui.page `markkey=False` → `data-nokey`)의 토글은 누르지 않는다(#20163)
+    assert re.search(r"function toggleMark\(\)\{var t=document\.querySelector\('\.topmark:not\(\[data-nokey\]\)'\);if\(t\)t\.click\(\);\}", js)
     # ? 겹침은 키 표 하나에서 그린다(#2345 판단 18) — m 줄은 마킹 토글이 있는 화면에서만
     import keytable
-    assert [r.when for r in keytable.ROWS if r.keys == ("m",)] == [".topmark"]
+    # 키 층 줄만 — Git 작업대의 `m`(머지, 이슈 #20292)은 그 화면 줄이다(`by`)
+    assert [r.when for r in keytable.ROWS if r.keys == ("m",) and "web/keys.js" in (r.by or ("web/keys.js",))] \
+        == [".topmark:not([data-nokey])"]
     assert any(k == keys_page._k("m") for k, _ in keys_page.FIXED)
 
 

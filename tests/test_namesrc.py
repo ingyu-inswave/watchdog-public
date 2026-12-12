@@ -289,6 +289,7 @@ def test_screens_and_actions(corpus, monkeypatch):
     ix = build_names()
     acts = _items(ix, "a:")
     want = {p for p, _l, _g in hotkeys.screens()} | {"/settings/menu", "/projects"}   # 개인 모드는 고치기 화면 항목과 메뉴 밖 프로젝트가 더 선다. 설계 #1647 6.4 끝·판 3 Task 5, #2348 판 2
+    want.add("/issues#지금")                                # 「지금」으로 찾으면 이슈(#20145 판 2 판단 45)
     assert {k[2:] for k in acts} == want
     p, label, group = hotkeys.screens()[0]
     assert acts[f"a:{p}"].name == label and acts[f"a:{p}"].href == p and acts[f"a:{p}"].kind == "act"

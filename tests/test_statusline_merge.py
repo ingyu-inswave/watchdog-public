@@ -141,7 +141,7 @@ def test_parsers_and_host_label():
 
 def test_main_writes_cache_read_only_and_skips_when_locked(conn, tmp_path, monkeypatch):
     rid, _ = _running(conn, 1791, T0)
-    monkeypatch.setattr(ms, "_probe", lambda row, b: None)
+    monkeypatch.setattr(ms, "_probe", lambda row, b, conn=None: None)
     path = str(tmp_path / ms.CACHE_NAME)
     assert ms.main([path]) == 0
     d = json.load(open(path))
@@ -206,7 +206,7 @@ def test_remote_path_never_writes_db(conn, tmp_path, monkeypatch):
     assert ms.main([path]) == 0
     d = json.load(open(path))
     assert "error" not in d, d.get("error")
-    assert asked == [False], "조립 사본만 읽는다"
+    assert asked and set(asked) == {False}, "조립 사본만 읽는다(fresh=True 탐침 없음)"
     assert d["running"][0]["host"] == "lg" and d["running"][0]["load_pct"] == 12
     assert calls[0] == "ls"
 
@@ -250,3 +250,63 @@ def test_read_cache_and_remote_host_names(tmp_path, monkeypatch):
     assert ms.remote_host_names("edge") == ["lg", "h2"]
     monkeypatch.setattr(ms, "_remote_client", lambda row: ({"client": "bin/laptop-run"}, "laptop-run"))
     assert ms.remote_host_names("claude") == []
+
+
+def _pcrun_setup(monkeypatch, local_ssh="local"):
+    import config
+    import pcs
+    monkeypatch.setitem(config.MERGE_REPOS["claude"], "remote", {"client": "bin/pc-run", "args": []})
+    pcs.write_state(config.PCS_STATE_PATH, [
+        {"name": "tw", "ssh": local_ssh, "sample": {"load": [1.0, 1, 1], "nproc": 4}},
+        {"name": "pc-b", "ssh": "user@pc-a.example", "sample": {"load": [2.0, 1, 1], "nproc": 8}}], 1)
+    return pcs
+
+
+def test_pcrun_gate_reads_the_ledger_and_pcs_state(monkeypatch):
+    pcs = _pcrun_setup(monkeypatch)
+    c = tracker.connect()
+    rid = pcs.run_begin(c, repo="claude", kind="claude-test", caller="merge", label="merge #5 feature", sha="a" * 40,
+                        issue_id=None, now=1)
+    pcs.run_update(c, rid, now=1000, pc="pc-b", state="running")
+    assert ms.probe_pcrun(c, {"id": 5, "repo": "claude"}, now=1000) == {"host": "pc-b", "load1": 2.0, "ncpu": 8}
+    assert ms.probe_pcrun(c, {"id": 6, "repo": "claude"}, now=1000) is None
+    # 부른 쪽이 죽어 beat 가 묵은 행은 도는 것이 아니다
+    assert ms.probe_pcrun(c, {"id": 5, "repo": "claude"}, now=1000 + pcs.RUN_STALE_S + 1) is None
+    assert ms.remote_host_names("claude") == ["pc-b"]
+    c.close()
+
+
+def test_pcrun_probe_local_pc_and_missing_sample(monkeypatch):
+    pcs = _pcrun_setup(monkeypatch)
+    c = tracker.connect()
+    for req, pc in ((7, "tw"), (8, "unknown-pc")):
+        rid = pcs.run_begin(c, repo="claude", kind="claude-test", caller="merge", label="merge #%d x" % req,
+                            sha="a" * 40, issue_id=None, now=1)
+        pcs.run_update(c, rid, now=1, pc=pc, state="running")
+    got = ms.probe_pcrun(c, {"id": 7, "repo": "claude"}, now=1)
+    assert got["host"] == "tw" and got["run"] == ms.GATE_SLICE and got["ncpu"] >= 1      # 로컬 PC 는 로컬 게이트 slice 도 잰다
+    assert ms.probe_pcrun(c, {"id": 8, "repo": "claude"}, now=1) == {"host": "unknown-pc"}      # 보드에 없으면 이름만
+    c.close()
+
+
+def test_pcrun_probe_with_no_cores_gives_the_name_only(monkeypatch):
+    """표본의 코어 수가 0 이면 게이트 몫 % 의 분모가 0 이다 — 이름만 내야 캐시 쓰기가 ZeroDivisionError 로 깨지지 않는다."""
+    import config
+    pcs = _pcrun_setup(monkeypatch)
+    pcs.write_state(config.PCS_STATE_PATH, [
+        {"name": "pc-b", "ssh": "user@pc-a.example", "sample": {"load": [2.0, 1, 1], "nproc": 0}}], 1)
+    c = tracker.connect()
+    rid = pcs.run_begin(c, repo="claude", kind="claude-test", caller="merge", label="merge #9 x", sha="a" * 40,
+                        issue_id=None, now=1)
+    pcs.run_update(c, rid, now=1, pc="pc-b", state="running")
+    assert ms.probe_pcrun(c, {"id": 9, "repo": "claude"}, now=1) == {"host": "pc-b"}
+    c.close()
+
+
+def test_probe_dispatches_pcrun_client(monkeypatch):
+    _pcrun_setup(monkeypatch)
+    seen = []
+    monkeypatch.setattr(ms, "probe_pcrun", lambda conn, row: seen.append(row["id"]) or {"host": "pc-b"})
+    monkeypatch.setattr(ms, "probe_remote", lambda row: pytest.fail("pc-run 은 remote-run 길을 안 탄다"))
+    row = {"id": 5, "repo": "claude"}
+    assert ms._probe(row, {"where": "remote"}, object()) == {"host": "pc-b"} and seen == [5]

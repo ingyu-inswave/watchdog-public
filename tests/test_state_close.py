@@ -112,7 +112,7 @@ def test_close_records_how_it_ended(conn, clock, end, said):
     assert code == 200 and got == {"ok": True, "said": said, "undo": {
         "undo": "1", "state": "doing", "tags": "wait:merge,hold:no-launch", "rank": "7",
         "closed": str(conn.execute("SELECT MAX(id) FROM session_event WHERE issue_id=?", (iid,)).fetchone()[0]), "as": end,
-        "resv": "", "resv_cond": ""}, "state": "done"}
+        "resv": "", "resv_cond": "", "rc_until": "", "rc_since": "", "rc_note": ""}, "state": "done"}
 
 
 def test_close_without_scripts_goes_back(conn):
@@ -449,7 +449,7 @@ def test_undo_lands_in_one_piece(conn, monkeypatch):
 def test_undo_and_close_drop_the_session_list_cache(conn, monkeypatch):
     import sessionlist
     n = []
-    monkeypatch.setattr(sessionlist, "drop_list_cache", lambda: n.append(1))
+    monkeypatch.setattr(sessionlist, "drop_list_cache", lambda **k: n.append(k))
     iid = _issue(conn)
     undo = _js(iid, state="done", end="완료", was="doing")[1]["undo"]
     assert len(n) == 1
@@ -457,6 +457,8 @@ def test_undo_and_close_drop_the_session_list_cache(conn, monkeypatch):
     assert len(n) == 2
     _js(iid, **undo)                                           # 거절
     assert len(n) == 2
+    # 둘 다 비우기 전 세션 목록을 쥐게 한다 — 작업 탭이 다시 받은 목록이 알림·빈 세션 칸으로 밀리지 않게(이슈 #20314)
+    assert n == [{"keep": True}, {"keep": True}]
 
 
 # ── 세션 ──────────────────────────────────────────────────────────────
@@ -488,6 +490,52 @@ def test_a_session_is_refused_before_anything_else(conn, js):
             assert loc == "" and word in body
         assert code == 409
     assert (_all(conn, iid), _all(conn, closed)) == before
+
+
+
+# ── 매주 하는 일(이슈 #20152 판 3) — 닫기 취소는 기한을 그대로 둔다 ──────────────
+
+def _weekly(conn, monkeypatch, due):
+    """반복 `목` 이 걸린 이슈. 기준일은 금요일 2026-12-11 — 다시 열면 기한이 12/17 로 옮겨 갈 날이다."""
+    monkeypatch.setattr(tracker, "today_str", lambda: "2026-12-11")
+    iid = _issue(conn, state="open", tags="", rank=None)
+    conn.execute("UPDATE issue SET due=? WHERE id=?", (due, iid))
+    conn.commit()
+    tracker.repeat_put(conn, iid, days="목")
+    return iid
+
+
+@pytest.mark.parametrize("due", ["2026-12-10", "2026-12-24", None])    # 안 끝낸 지난 차례 · 이미 끝낸 뒤의 차례 · 기한 없음
+@pytest.mark.parametrize("way", ["json", "form"])
+def test_undo_close_keeps_weekly_due(conn, monkeypatch, due, way):
+    """판·진단의 닫기(`end` 로 닫고 답의 `undo` 를 되보낸다)를 되돌려도 기한이 바이트 그대로다 — 다시 열기가 아니다."""
+    iid = _weekly(conn, monkeypatch, due)
+    undo = _js(iid, state="done", end="완료", was="open")[1]["undo"]
+    if way == "json":
+        assert _js(iid, **undo)[0] == 200
+    else:
+        assert _post(iid, back="/issues", **{k: v for k, v in undo.items()})[0] == 200
+    row = tracker.get(conn, iid)
+    assert (row["state"], row["due"]) == ("open", due)
+
+
+@pytest.mark.parametrize("due", ["2026-12-10", "2026-12-24"])
+def test_side_sheet_undo_close_keeps_weekly_due(conn, monkeypatch, due):
+    """설정 시트의 닫기(web/idhead.js — `undo_any=1`·`end=완료` 로 `/state`)를 되돌려도 기한이 그대로다."""
+    iid = _weekly(conn, monkeypatch, due)
+    code, got = _js(iid, state="done", was="open", undo_any="1", end="완료")
+    assert code == 200
+    assert _js(iid, **got["undo"])[0] == 200
+    row = tracker.get(conn, iid)
+    assert (row["state"], row["due"]) == ("open", due)
+
+
+def test_side_sheet_reopen_still_moves_weekly_due(conn, monkeypatch):
+    """진짜 다시 열기(닫힌 이슈를 설정 시트에서 「열림」으로)는 지금처럼 오늘부터 센다(판단 32)."""
+    iid = _weekly(conn, monkeypatch, "2026-12-03")
+    tracker.update(conn, iid, state="done")
+    assert _js(iid, state="open", was="done", undo_any="1")[0] == 200
+    assert tracker.get(conn, iid)["due"] == "2026-12-17"
 
 
 # ── 라우트와 글자 ─────────────────────────────────────────────────────

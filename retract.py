@@ -1,8 +1,8 @@
 """해소된 폰 알림 거두기(이슈 #2354, spec `specs/2026-12-04-ntfy-retract-design.md`).
 
-폰 ntfy 알림은 쌓이기만 했다 — 사람이 콘솔·CLI·세션 대리·기본값 자동 확정 같은 다른 길로 이미 처리한 알림이
+폰 알림은 쌓이기만 했다 — 사람이 콘솔·CLI·세션 대리·기본값 자동 확정 같은 다른 길로 이미 처리한 알림이
 알림판에 남아 지금 봐야 할 것을 가렸다. tick 이 5분마다 `sweep` 을 돌려, 요구 알림 다섯 종류(`RETRACT_KINDS`)
-가운데 해소된 것을 발송처의 거두기 함수(`notify.clearer`, ntfy 는 `PUT …/<표지>/clear`)로 치우고 원장
+가운데 해소된 것을 발송처의 거두기 함수(`notify.clearer`, 웹 푸시는 대기열의 `closeTags`)로 치우고 원장
 `notification.cleared_at` 에 적는다. 표지는 발송 때 `notify._send_row` 가 싣는 `n<원장 행 id>` 다.
 
 **모르면 거두지 않는다.** 잘못 거두면 사람이 할 일이 폰에서 사라진다 — 이 기능의 유일한 위험이다. 그래서
@@ -21,13 +21,14 @@ import re
 import subprocess
 import sys
 import threading
+import urllib.parse
 
 import config
 import notify
 import state
 import tracker
 
-RETRACT_KINDS = ("decision", "watch_fail", "perm_ask", "blocked", "merge_fail", "report_ask")
+RETRACT_KINDS = ("decision", "watch_fail", "perm_ask", "blocked", "merge_fail", "report_ask", "recheck")
 # 시스템이 고른 게이트(조용시간·몰림·간격 늘림·dedup) — 폰에 안 나갔어도(sent=0) 할 일이라 해소를 적는다(판단 15).
 # 사람이 고른 게이트(mute·minprio·notice·suppress 사유)는 넣지 않는다 — 사람이 「보내지 마라」고 한 행이다.
 SYSTEM_GATES = ("quiet", "burst", "backoff", "dedup")
@@ -40,7 +41,7 @@ _MERGE_TITLE = re.compile(r"(.+?): #(\d+) (\S+)\Z")     # merge_worker `_notify`
 # 머지된 **뒤의** 실패(merge_worker `_deploy_after_drain`·`_push_after_drain`) — 머지 요청은 이미 merged 라 머지
 # 판정으로는 바로 「해소」로 읽힌다. 그래서 머지 판정을 안 타고, 발송 때 실은 머지 요청(`refs.merge_request`)의 머지
 # sha 가 origin 에 올라갔나·배포에 담겼나로 잰다(`_after_merge`, 이슈 #2355). 근거가 없으면(옛 행) 판정 없음.
-_AFTER_MERGE_LABELS = ("배포 실패", "push 실패")
+_AFTER_MERGE_LABELS = ("배포 실패", "배포 되돌림", "배포 수리 이슈 실패", "push 실패")
 GIT_TIMEOUT_S = 10
 # 상태 맵을 「새것」으로 믿는 창 — tick 두 주기(`tick.PERIOD_SEC` 300초). 맵의 마지막 성공 조회 시각은 맵 파일
 # mtime 이다(`check_agents` 가 성공 조회마다 같은 맵이어도 다시 쓰고, 실패한 회차는 안 쓴다 — 이슈 #2355).
@@ -105,6 +106,10 @@ def _watch_fail(conn, row):
             return False
         want = " 크기 정상" if title.endswith(" 상한 넘음") else " 정리 잡 정상"
         return _later_ok(conn, row, "url=? AND substr(title, ?)=?", (url, -len(want), want))
+    if "/rules?repo=" in url:
+        # 규칙 「고칠 것」 알림(selfcheck.rules_round) — 몫마다 주소가 하나고 복구 알림이 같은 주소로 나간다. 제목은 ` — ` 를
+        # 품어 아래 상시 슬롯 갈래로 가면 짝(`✅ … 복구`)을 영영 못 찾으니 주소로 짝짓는다(이슈 #20293).
+        return title.startswith("🔴 ") and _later_ok(conn, row, "url=?", (url,))
     if not title.startswith("🔴 "):
         return False                  # 실행기 꺼짐·로그인 만료 같은 다른 모양 — 판정 없음
     rest = title[len("🔴 "):]
@@ -176,10 +181,16 @@ def _session_blocked(conn, row, agents_state):
     return _issue_done(conn, row["issue_id"])
 
 
+def _merge_url(url):
+    """머지 갈래 알림 주소인가 — 질의·조각을 뗀 경로가 `/merge` 로 끝난다. 옛 행(맨 `/merge`)과 저장소를 실은 새 행
+    (`/merge?repo=<낱말>`, 이슈 #20179 판 6 — `scope.list_url`)을 같이 받고 `/merges`·`/merge/x` 는 안 받는다."""
+    return urllib.parse.urlsplit(url or "").path.endswith("/merge")
+
+
 def _merge(conn, row):
     m = _MERGE_TITLE.match(row["title"] or "")
     iid = row["issue_id"]
-    if (not m or iid is None or int(m.group(2)) != iid or not (row["url"] or "").endswith("/merge")
+    if (not m or iid is None or int(m.group(2)) != iid or not _merge_url(row["url"])
             or (row["dedup"] or "").startswith("merge_uncertain:")):
         return False
     if m.group(1) in _AFTER_MERGE_LABELS:
@@ -201,7 +212,7 @@ def _after_merge(conn, row, label):
     잰다. 하나라도 못 구하면(근거 없음·요청 행 없음·이슈가 안 맞음·머지 sha 없음·모르는 저장소) 판정 없음.
 
     - push 실패: `git merge-base --is-ancestor <sha> origin/<base>` 가 0 — 다음 push 가 그 머지를 올렸다.
-    - 배포 실패: 배포하는 저장소이고 배포 표(`deploymark.read`)가 그 sha 를 「배포됨」으로 가른다 — 다음 배포가 끝까지
+    - 배포 실패·배포 되돌림·배포 수리 이슈 실패: 배포하는 저장소이고 배포 표(`deploymark.read`)가 그 sha 를 「배포됨」으로 가른다 — 다음 배포가 끝까지
       지났고 그 머지를 담았다.
     알림은 그 패스의 마지막 행에 붙는다 — 마지막 머지가 올라갔으면 앞 머지도 올라갔다(같은 base 의 일렬)."""
     rid = _refs(row).get("merge_request")
@@ -239,17 +250,35 @@ def _after_merge(conn, row, label):
 
 
 def _report_ask(conn, row):
-    """확인 요청(판단 21) — 알림 뒤 사람이 그 이슈에 대화 글을 보냈거나(`issue_session_chat` 의 `state='sent'`), 그 이슈를
-    열었거나(`issue_seen`, 사람 아무나), 이슈가 끝났으면 해소. 이슈가 없으면 판정 없음."""
+    """확인 요청(판단 21) — 알림 뒤 사람이 그 이슈에 대화 글을 보냈거나(`issue_session_chat` 의 `state='sent'`, 예약대로 관제소가
+    보낸 글 `via='sched'` 는 빼고 — 이슈 #20289), 그 이슈를 열었거나(`issue_seen`, 사람 아무나), 이슈가 끝났으면 해소. 이슈가
+    없으면 판정 없음."""
     iid, at = row["issue_id"], row["at"] or ""
     if iid is None:
         return False
-    if conn.execute("SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state='sent' AND created>? LIMIT 1",
+    if conn.execute("SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state='sent' AND via<>'sched' AND created>? LIMIT 1",
                     (iid, at)).fetchone() is not None:
         return True
     if conn.execute("SELECT 1 FROM issue_seen WHERE issue_id=? AND seen_at>? LIMIT 1", (iid, at)).fetchone() is not None:
         return True
     return _issue_done(conn, iid)
+
+
+def _recheck(conn, row):
+    """챙길 차례(이슈 #20147, 규칙 하) — 발송 때 실은 `refs.recheck`(이슈 → 그때의 다시 챙길 날)의 이슈가 **모두** 챙겨졌으면 해소.
+    챙겼다 = 행이 없거나, 닫혔거나, 다시 챙길 날이 지워졌거나(`wait_since` 빔), 날짜가 실은 값과 다르다(다시 잡았다). 글만 고친
+    것은 챙긴 것이 아니다. 근거가 없거나 꼴이 아니면 판정 없음."""
+    got = _refs(row).get("recheck")
+    if not isinstance(got, dict) or not got:
+        return False
+    for key, at in got.items():
+        iid = _int(str(key))
+        if iid < 0 or not isinstance(at, str):
+            return False
+        r = conn.execute("SELECT state, archived_until, wait_since FROM issue WHERE id=?", (iid,)).fetchone()
+        if r is not None and r["state"] != "done" and r["wait_since"] and (r["archived_until"] or "") == at:
+            return False
+    return True
 
 
 def _int(text):
@@ -288,6 +317,8 @@ def resolved(conn, row, now, agents_state, agents_at=None):
         return _merge(conn, row)
     if kind == "report_ask":
         return _report_ask(conn, row)
+    if kind == "recheck":
+        return _recheck(conn, row)
     return False
 
 
@@ -313,7 +344,7 @@ def sweep(conn, now=None, agents_state=None, agents_at=None, kinds=RETRACT_KINDS
     3. 후보는 시작점 뒤·발송됨·아직 안 거둠·`RETRACT_KINDS`·`WINDOW_DAYS` 안의 행이다. 시스템이 막은 행(sent=0, `SYSTEM_GATES`)도
        보되 거두기는 안 쏜다 — 나간 알림이 없으니 해소면 `cleared_at` 만 적고, 거두기 실패·`MAX_PER_SWEEP` 에 묶이지 않는다.
     4. `resolved` 가 참인 행만 거두기 함수(들)에 `n<id>` 를 넘기고, **켠 거두기 함수가 모두** True 면 `cleared_at = now`. 하나라도 실패한 행은
-       다음 tick 이 다시 본다(이슈 #2406 — 웹 푸시는 대기열에 넣기만 해도 True 라, 하나만 봐서는 ntfy 재시도가 사라진다). 한 번 실패(False·예외)한 거두기 함수는 이번 쓸기에서 더 안 부르고, 거두기를 쏘는 행은
+       다음 tick 이 다시 본다(이슈 #2406 — 웹 푸시는 대기열에 넣기만 해도 True 라, 하나만 봐서는 다른 발송처의 재시도가 사라진다). 한 번 실패(False·예외)한 거두기 함수는 이번 쓸기에서 더 안 부르고, 거두기를 쏘는 행은
        `MAX_PER_SWEEP` 까지다. 한 행의 예외는 그 행만 건너뛴다.
 
     `agents_state` 를 안 주면 `config.AGENTS_STATE_PATH` 를 읽고, 그 파일 mtime 을 마지막 성공 조회 시각(`agents_at`)으로
@@ -406,8 +437,8 @@ def _clear_decisions_now():
 def clear_decisions_soon():
     """결정에 답한 직후 그 결정의 폰 알림을 거둔다(이슈 #2411) — tick 쓸기(5분)를 기다리지 않는다.
 
-    답 요청이 ntfy 를 기다리지 않게 스레드로 돈다. 데몬이 아닌 스레드라, 한 번 돌고 끝나는 프로세스(배치의 기본값
-    자동 확정)도 거두기를 마치고 끝난다 — 길어야 발송처 시한(ntfy 5초) 하나다(한 번 실패한 발송처는 더 안 친다).
+    답 요청이 발송처를 기다리지 않게 스레드로 돈다. 데몬이 아닌 스레드라, 한 번 돌고 끝나는 프로세스(배치의 기본값
+    자동 확정)도 거두기를 마치고 끝난다 — 길어야 발송처 시한(웹 푸시 5초) 하나다(한 번 실패한 발송처는 더 안 친다).
     켠 발송처에 거두기 함수가 없으면(시험, 거두기 없는 발송처) 스레드를 띄우지 않고 None. 무엇을 거둘지는 쓸기와 같은
     판정(`resolved`)이라 답한 결정 말고도 이미 해소된 결정 알림이 함께 거둬질 수 있다 — 어차피 다음 tick 이 거둘 것들이다."""
     if not _clearers():

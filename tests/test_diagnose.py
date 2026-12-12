@@ -23,14 +23,18 @@ import tracker
 import work
 from helpers import _REAL_RUN_CLAUDE
 
-TODAY = dt.date.today()
-NOW = dt.datetime.combine(TODAY, dt.time(7, 30))          # 08:00 앞 — 오늘 예약이 아직 올 수 있는 때
 WD = "월화수목금토일"
 DONE = "끝남 abc1234"
 
 
 def _day(n):
-    return (TODAY + dt.timedelta(days=n)).isoformat()
+    """부르는 때의 오늘에서 센다 — 모듈 상수로 잡으면 수집과 실행 사이에 자정이 지날 때 제품의 오늘과 어긋난다(#20138)."""
+    return (dt.date.today() + dt.timedelta(days=n)).isoformat()
+
+
+def _at(hour, minute=0):
+    """오늘 그 시각. 07:30 은 08:00 앞이라 오늘 예약이 아직 올 수 있는 때다."""
+    return dt.datetime.combine(dt.date.today(), dt.time(hour, minute))
 
 
 def _wd(day):
@@ -42,7 +46,7 @@ def _ts(hours=0):
 
 
 def _hm(at):
-    return diagnose._hm(at, TODAY.isoformat())
+    return diagnose._hm(at, _day(0))
 
 
 def _pans(*states):
@@ -108,13 +112,13 @@ def _ctx(conn, iid, registry=((), ""), **kw):
     return got["issue"], got["launch"]
 
 
-def _of(conn, iid, *, now=NOW, live=None, **kw):
+def _of(conn, iid, *, now=None, live=None, **kw):
     row, ctx = _ctx(conn, iid, **kw)
     if live is not None:                                   # 산 세션 — 등록부 파일 대신 `launch_ctx` 가 싣는 꼴과 그때의 갈래
         ctx["live"] = {"bg8": "b0000001", "n": 1, "idle": False, "status": "busy", "min": 3, "design": False, **live}
         ctx["turn"] = None if row["state"] == "done" else chain_state.kind_of(conn, row, live={iid})
     before = list(conn.iterdump())
-    d = diagnose.of(conn, row, ctx, today=TODAY.isoformat(), now=now)
+    d = diagnose.of(conn, row, ctx, today=_day(0), now=now or _at(7, 30))
     assert list(conn.iterdump()) == before                 # 읽기만 한다
     assert tuple(e.name for e in d.ev) == ("판 장부", "이슈 상태", "산 세션", "열린 결정", "머지", "예약")
     assert sum(e.off for e in d.ev) <= 1 and all(e.value for e in d.ev)
@@ -142,7 +146,7 @@ def test_locked_repo_promises_nothing(conn, monkeypatch):
     """세션을 못 띄우는 저장소(이슈 #20028)면 띄우기가 잠긴다 — 바뀌는 것을 약속하지 않고 까닭을 말한다."""
     i = _issue(conn, state="doing", rounds=2)
     why = "세션 못 띄움 · 폴더 신뢰가 없다"
-    monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: ({"live": None}, []))
+    monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: ({"live": None, "key": "nt", "picked": "nt"}, []))      # 저장소가 정해진 이슈의 재료
     monkeypatch.setattr(diagnose.repo_pick, "blocked", lambda st: why)
     (fix,) = _of(conn, i).fixes
     assert (fix.kind, fix.changes, fix.hint) == ("launch", (), why)
@@ -189,9 +193,19 @@ def _check_launch(conn, iid, fix):
 
 
 def _bucket(conn, iid):
-    """이슈 목록(차례별)에서 이 이슈가 제 행으로 선 구획 — 없으면 None."""
+    """이슈 목록(차례별)에서 이 이슈가 제 행으로 선 구획 — 없으면 None. 「일 아직」 행(이슈 #20134 판단 45)은 바로 아래 줄이 막는 것을
+    담았는지 재고 진단과 같은 글(`diagnose.WAIT_MOVE`)로 돌려준다."""
     rows, _n, _s = flow.build(conn, now=dt.datetime.now())
-    return next((dict((k, n) for k, n, _m in flow.BUCKETS)[r["bucket"]] for r in rows if r["iid"] == iid), None)
+    for n, r in enumerate(rows):
+        if r["iid"] != iid:
+            continue
+        if r.get("work_wait"):
+            left = r["work"]["blocking"]
+            assert n + 1 < len(rows) and set(rows[n + 1]["member_ids"]) & set(left)       # 막는 것 줄 바로 위
+            more = f"#{left[0]}" + (f" 외 {len(left) - 1}건" if len(left) > 1 else "")
+            return diagnose.WAIT_MOVE.format(more=more)
+        return dict((k, n) for k, n, _m in flow.BUCKETS)[r["bucket"]]
+    return None
 
 
 def _check_close(conn, iid, fix, end="완료"):
@@ -218,7 +232,7 @@ def test_dated_reservation_is_folded(conn, tmp_path, monkeypatch):              
     _job(tmp_path, "b0000002", "done")
     d = _of(conn, iid)
     _row, ctx = _ctx(conn, iid)
-    assert (d.first, d.second) == nv.turn_text(ctx, TODAY.isoformat())
+    assert (d.first, d.second) == nv.turn_text(ctx, _day(0))
     assert d.first.endswith("에 다시 돈다 — 2판 중 1판 남음")
     assert not d.open and _off(d) == [] and _labels(d) == ["edit 예약 변경", "now 지금 띄우기"] and d.ok == "예약이 켜져 있고 막는 것이 없다"
     assert _ev(d, "판 장부")[1:3] == ("2판 중 1판 끝남", f"판 2/2 「판2」 — 기다림 {_day(6)[5:]}")
@@ -280,17 +294,17 @@ def test_reservation_that_would_be_blocked_says_so(conn):                       
     bad = {"label": "/srv/none.sh", "ok": False, "detail": "경로 없음"}
     row, ctx = _ctx(conn, iid)
     ctx["pf"] = {"blocked": [], "unreach": [bad], "n_res": 1}
-    d = diagnose.of(conn, row, ctx, now=NOW)
+    d = diagnose.of(conn, row, ctx, now=_at(7, 30))
     assert _ev(d, "예약").note.startswith("떠도 막힌다 — /srv/none.sh: 경로 없음 · ") and d.ok == "" and not d.open
     ctx["pf"]["unreach"] = [dict(bad, local=True)]                                  # 로컬 주소만이면 자동 발사가 지나간다
-    d = diagnose.of(conn, row, ctx, now=NOW)
+    d = diagnose.of(conn, row, ctx, now=_at(7, 30))
     assert "떠도 막힌다" not in _ev(d, "예약").note and d.ok
 
 
 def test_todays_reservation_after_the_hour_waits_for_the_next_run(conn):
     iid = _issue(conn, state="doing", body=_pans(_until(0)))
     assert "지났다" not in _ev(_of(conn, iid), "예약").note
-    assert "오늘 08:00 은 지났다 · 다음 08:00 에 뜬다" in _ev(_of(conn, iid, now=NOW.replace(hour=10)), "예약").note
+    assert "오늘 08:00 은 지났다 · 다음 08:00 에 뜬다" in _ev(_of(conn, iid, now=_at(10, 30)), "예약").note
 
 
 @pytest.mark.parametrize("tag, value, ok", [
@@ -384,11 +398,13 @@ def test_closing_with_only_a_stuck_dependent(conn):
 
 
 def test_closing_inside_a_chain_moves_where_the_list_really_puts_it(conn):
-    """사슬 안에서는 구획이 갈린다 — 열린 자식을 둔 부모는 제 행으로 최근 끝남에, 열린 부모를 둔 자식은 부모 줄에 접힌다."""
+    """사슬 안에서는 구획이 갈린다 — 열린 자식을 둔 부모(처음 이슈)는 일이 안 끝나 자식 줄 바로 위 「일 아직」 행으로(이슈 #20134 판단 45),
+    열린 부모를 둔 자식은 부모 줄에 접힌다."""
     parent = _issue(conn, state="doing", body=_pans(DONE))
-    _issue(conn, title="자식", parent_id=parent)
+    child = _issue(conn, title="자식", parent_id=parent)
     chg = _check_close(conn, parent, _of(conn, parent).fixes[0])
-    assert chg["이슈 목록"] == ("내 차례", "최근 끝남") and _bucket(conn, parent) == "최근 끝남"
+    wait = diagnose.WAIT_MOVE.format(more=f"#{child}")
+    assert chg["이슈 목록"] == ("내 차례", wait) and _bucket(conn, parent) == wait
     top = _issue(conn, title="열린 부모")
     leaf = _issue(conn, title="숨은 자식", state="doing", body=_pans(DONE), parent_id=top)
     chg = _check_close(conn, leaf, _of(conn, leaf).fixes[0])
@@ -528,6 +544,38 @@ def test_archived(conn):
     assert d.first == f"보관 — {_day(8)[5:]} 까지 숨겼다" and not d.open and _off(d) == []
 
 
+def _recheck(conn, iid, at, since=None):
+    """다시 챙길 날을 그대로 박는다 — `recheck_set` 은 오늘 이하를 거절해 당일·지난 날을 못 만든다."""
+    assert tracker.recheck_restore(conn, iid, at, since or _day(-50), "제품 담당 확인", log=False)
+
+
+@pytest.mark.parametrize("delta", [7, 0, -8], ids=["ahead", "today", "past"])
+def test_recheck_says_when_and_that_nothing_launches(conn, delta):
+    """이슈 #20147 4.2 「이슈 진단」 — 미룸·당일·지남. 세션은 저절로 안 뜬다."""
+    iid = _issue(conn)
+    at = _day(delta)
+    _recheck(conn, iid, at)
+    d = _of(conn, iid)
+    first = {7: f"{_wd(at)}에 다시 챙긴다", 0: "챙길 차례 — 오늘이 다시 챙길 날이다",
+             -8: f"챙길 차례 — 다시 챙길 날 {_wd(at)}에서 8일 지났다"}[delta]
+    second = "그날 내 차례에 선다. 세션은 저절로 안 뜬다" if delta > 0 else "닫거나 날짜를 다시 잡는다. 세션은 저절로 안 뜬다"
+    assert (d.first, d.second) == (first, second)
+    if delta > 0:
+        assert _ev(d, "이슈 상태").note == f"{_wd(at)}에 다시 챙긴다"
+
+
+@pytest.mark.parametrize("delta", [7, -8], ids=["ahead", "past"])
+def test_recheck_with_a_running_session_says_it_works(conn, delta):
+    """다시 챙길 날이 걸려도 산 세션이 있으면 둘째 줄이 그 세션을 말한다 — 「세션은 저절로 안 뜬다」만 말하면 도는 세션을 숨긴다."""
+    iid = _issue(conn, state="doing", rounds=1)
+    at = _day(delta)
+    _recheck(conn, iid, at)
+    d = _of(conn, iid, live={})
+    first = f"{_wd(at)}에 다시 챙긴다" if delta > 0 else f"챙길 차례 — 다시 챙길 날 {_wd(at)}에서 8일 지났다"
+    assert (d.first, d.second) == (first, "도는 중 — 1회차 세션(b0000001)이 일한다 · 마지막 움직임 3분 전")
+    assert _of(conn, iid, live={"idle": True}).second.startswith("쉬는 중 — ")
+
+
 def test_open_merge_and_open_dep_and_open_decision(conn):
     merging, dep, ask = _issue(conn, state="doing"), _issue(conn, body=_pans(_until(6))), _issue(conn, state="doing")
     rid = _merge(conn, merging, "waiting")
@@ -552,6 +600,29 @@ def test_running_session(conn):
     assert _of(conn, iid, live={"min": 0}).second == "마지막 움직임 방금" and _of(conn, iid, live={"min": None}).second == ""
     assert _of(conn, iid, live={"idle": True}).first.startswith("쉬는 중 — ")
     assert _of(conn, iid, live={"design": True}).first.startswith("설계 끝 — ")
+
+
+def test_resting_session_stopped_by_the_round_backstop(conn):
+    """쉬는 세션의 이어가기가 회차 백스톱에 걸렸으면 「이상 없음」이 아니다(이슈 #20075) — 머리 줄 까닭 줄과 같은 잣대(마지막 세션 행 뒤의
+    `issues.BACKSTOP_TAG` 로그)로 멈췄다고 말하고 처음부터 편다. 일하는 세션·설계 끝 세션·백스톱 뒤 다시 띄운 회차는 그 로그를 안 본다."""
+    iid = _issue(conn, state="doing", rounds=2)
+    _log(conn, iid, f"{issues.BACKSTOP_TAG} 마지막 머지 착지 뒤 회차 12회 — 발사 안 함(발사는 관제소에서)", age_h=1)
+    at = _hm(tracker.logs(conn, iid)[0]["at"])
+    d = _of(conn, iid, live={"idle": True, "n": 2})
+    assert (d.first, d.second) == ("백스톱으로 멈춤 — 회차가 너무 많아 이어가기를 막았다",
+                                   "2회차 세션(b0000001)이 쉬는 채 남았다. 내가 멈추고 3회차를 띄워야 이어진다")
+    assert d.open and d.ok == "" and _off(d) == ["산 세션"] and d.fixes == ()
+    assert _ev(d, "산 세션").note.endswith(f"쉬는 중 · {at} 이어가기가 회차 백스톱에 막혔다")
+    assert _ev(d, "예약")[1:3] == ("없음", "내가 띄워야 돈다")
+    assert _of(conn, iid, live={"design": True, "n": 2}).first.startswith("백스톱으로 멈춤 — ")
+    d = _of(conn, iid, live={"n": 2})                                    # 이어가기가 막힌 뒤 세션이 다시 일한다 — 지금 할 일은 없다
+    assert d.first.startswith("도는 중 — ") and d.ok == "세션이 살아 있고 나를 기다리는 물음이 없다"
+    _round(conn, iid, "b0000009", 0)                                     # 사람이 백스톱 뒤에 다시 띄웠다 — 백스톱은 지난 일
+    d = _of(conn, iid, live={"idle": True, "n": 3, "bg8": "b0000009"})
+    assert d.first.startswith("쉬는 중 — ") and d.ok == "세션이 살아 있고 나를 기다리는 물음이 없다" and not d.open
+    other = _issue(conn, state="doing", rounds=1)                        # 다른 「못 띄움」 줄은 산 세션이면 당연한 것이다
+    _log(conn, other, "[재발사 차단] 산 세션이 있다", age_h=1)
+    assert _of(conn, other, live={"idle": True}).ok == "세션이 살아 있고 나를 기다리는 물음이 없다"
 
 
 def test_closed_issue(conn, tmp_path):
@@ -616,7 +687,7 @@ def test_hold_without_a_record(conn):
 
 
 def test_releasing_a_hold_whose_day_has_passed_waits_for_the_next_run(conn):
-    for n, now in ((-3, NOW), (0, NOW.replace(hour=10))):
+    for n, now in ((-3, _at(7, 30)), (0, _at(10, 30))):
         iid = _issue(conn, state="doing", body=_pans(_until(n)))
         _hold(conn, iid)
         assert _chg(_of(conn, iid, now=now).fixes[0])["예약"] == ("멈춤", "다음 08:00 에 1회차")
@@ -673,6 +744,14 @@ def test_record_skips_machine_lines_and_keeps_the_tail(conn):
     _log(conn, short, "가" * 400)
     assert _of(conn, short).record[1] == "가" * 400
     assert _of(conn, _issue(conn)).record is None
+
+
+def test_rolled_back_deploy_does_not_hide_the_last_record(conn):
+    iid = _issue(conn)
+    _log(conn, iid, "남은 것: 폰 확인", 9)
+    _log(conn, iid, "[배포 되돌림] watchdog — rc=5 · 되돌림: /infra — 직전 배포로 돌려놓았다", 8)
+    _log(conn, iid, "[수리 이슈] #7 배포한 콘솔이 안 떠서 되돌렸다 — 이 이슈의 머지를 까닭으로 본다(0123456789ab)", 7)
+    assert _of(conn, iid).record[1] == "남은 것: 폰 확인"
 
 
 # ── 단추 글과 못 누르는 띄우기 ──────────────────────────────────────────────
@@ -735,10 +814,10 @@ def _reserved(conn, place, n=6, **kw):
     return iid
 
 
-def _plan(conn, iid, do, now=NOW):
+def _plan(conn, iid, do, now=None):
     row, ctx = _ctx(conn, iid)
     before = list(conn.iterdump())
-    p = diagnose.plan(conn, row, ctx, do, today=TODAY.isoformat(), now=now)
+    p = diagnose.plan(conn, row, ctx, do, today=_day(0), now=now or _at(7, 30))
     assert list(conn.iterdump()) == before
     return p
 

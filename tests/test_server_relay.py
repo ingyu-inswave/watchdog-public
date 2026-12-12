@@ -21,7 +21,9 @@ import relayproto
 import tracker
 
 from relay_fixture import FakeConsole, RelayRun, wait_until
-from server import app, conntoken, people_srv, relay
+from server import app, conf, conntoken, people_srv, relay
+
+ORIGIN = relayproto.origin_of(conf.public_url())   # 시험 사이트 파일이 없어 바인드에서 지은 공개 주소의 origin
 
 
 class FakeChan:
@@ -304,7 +306,7 @@ def _connected(r, user=None, token=None, tid=None):
     r.grant(user, tid if tid is not None else r.tid_a)
     c = r.console(token if token is not None else r.tok_a)
     assert c.status == 101
-    assert wait_until(lambda: relay.HUB.get(user))           # 콘솔은 101 을 서버가 `mark_upgraded` 하기 전에 본다 — 그 틈의 요청은 503
+    assert relay.HUB.get(user)                               # `FakeConsole` 이 허브에 설 때까지 기다린다
     return c
 
 
@@ -429,11 +431,12 @@ def test_server_pings_a_live_console(run, monkeypatch):
 
 
 def test_ping_and_dead_peer(run, monkeypatch):
-    monkeypatch.setattr(relayproto, "DEAD_SEC", 1)
+    monkeypatch.setattr(relayproto, "PING_SEC", 0.2)         # 타이머 바퀴가 이 간격이다
     r = run
     r.grant(r.alice, r.tid_a)
     c = r.console(r.tok_a, silent=True)                      # 읽지도 답하지도 않는 PC
     assert c.status == 101 and relay.HUB.get(r.alice) is not None
+    monkeypatch.setattr(relayproto, "DEAD_SEC", 1)           # 선 것을 본 뒤에 줄인다 — 먼저 줄이면 시험이 1초 밀릴 때 이미 닫혀 있다
     assert wait_until(lambda: relay.HUB.get(r.alice) is None, 5)
 
 
@@ -806,7 +809,7 @@ def test_uppercase_id_redirects_to_lowercase(run):
 def test_no_link_is_503_owner_only(run):
     b = _browse(run, "/c/alice/")
     assert b.status == 503
-    assert "콘솔이 사외 길을 열고 있지 않다" in b.read_all().decode("utf-8")
+    assert "이 콘솔은 지금 팀 서버에 이어져 있지 않다" in b.read_all().decode("utf-8")
     b.close()
     b = _browse(run, "/c/alice/", user="bob")               # 주인이 아니면 연결이 있든 없든 404
     assert b.status == 404
@@ -942,7 +945,7 @@ def test_no_credentials_forwarded(run):                    # A7 골든
     b.read_all()
     b.close()
     assert seen == [[["Accept", "text/html"], ["Accept-Language", "ko"], ["User-Agent", "UA/1"],
-                     ["X-Custom", "v"], ["Sec-Fetch-Site", "none"]]]
+                     ["X-Custom", "v"], ["Sec-Fetch-Site", "none"], [relayproto.H_ORIGIN, ORIGIN]]]
 
 
 def test_response_header_filter(run):                      # A9
@@ -1489,7 +1492,8 @@ def test_ticket_subresource_without_cookie_is_forwarded(run):
     assert (req["user_id"], req["login"], req["prefix"]) == (run.alice, "alice", "/c/alice")
     ticket = relayticket.BOOK.get(t, time.time())
     got = [[k, v] for k, v in req["headers"] if k.lower().startswith("x-watchdog-relay-")]
-    assert got == [[relayproto.H_TICKET, t], [relayproto.H_VIEWER, ticket.viewer]]   # 브라우저가 실은 가짜는 지워졌다
+    assert got == [[relayproto.H_TICKET, t], [relayproto.H_VIEWER, ticket.viewer],    # 브라우저가 실은 가짜는 지워졌다
+                   [relayproto.H_ORIGIN, ORIGIN]]
     assert not {k.lower() for k, _ in req["headers"]} & {"cookie"}
 
 
@@ -1605,7 +1609,7 @@ def test_browser_ticket_headers_are_stripped(run):
     b.read_all()
     b.close()
     (h,) = seen
-    assert not [k for k, _ in h if k.lower().startswith("x-watchdog-relay-")]
+    assert [k for k, _ in h if k.lower().startswith("x-watchdog-relay-")] == [relayproto.H_ORIGIN]   # 가짜 표·viewer 는 없다
 
 
 @pytest.mark.parametrize("path,shown", [
@@ -2069,7 +2073,7 @@ def test_owner_ticket_lifetime_headers_and_cache(run):
                                                                                      relayproto.SANDBOX]
     b.close()
     got = [k for k, _ in seen[0]["headers"] if k.lower().startswith("x-watchdog-relay-")]
-    assert got == [relayproto.H_TICKET, relayproto.H_VIEWER]
+    assert got == [relayproto.H_TICKET, relayproto.H_VIEWER, relayproto.H_ORIGIN]
 
 
 def test_owner_stale_and_foreign_session_tickets(run):
@@ -2182,7 +2186,8 @@ def test_guest_opens_the_shared_preview(run):
     assert verified is True and req["target"] == SHOW + "i.html?x=1"
     assert (req["user_id"], req["login"], req["prefix"]) == (r.alice, "alice", "/c/alice")        # 서명 칸은 주인의 것
     got = [[k, v] for k, v in req["headers"] if k.lower().startswith("x-watchdog-relay-")]
-    assert got == [[relayproto.H_TICKET, t.value], [relayproto.H_VIEWER, t.viewer], [relayproto.H_GUEST, "1"]]
+    assert got == [[relayproto.H_TICKET, t.value], [relayproto.H_VIEWER, t.viewer], [relayproto.H_GUEST, "1"],
+                   [relayproto.H_ORIGIN, ORIGIN]]
     assert "cookie" not in {k.lower() for k, _ in req["headers"]}
     assert _done(_with(None, r, f"/c/alice/~{t.value}{SHOW}a.css", headers=_SUB, site="cross-site")) == (200, b"ok")
     assert r.conn.execute("SELECT last_opened FROM relay_share WHERE id=?", (row["id"],)).fetchone()[0] > 0
@@ -2928,7 +2933,8 @@ def test_link_ticket_reaches_the_console_as_a_view_only_guest(run):
     assert _done(_with(None, r, loc)) == (200, b"ok")                                         # 쿠키 없이 최상위로
     t = _ticket(loc)
     got = [[k, v] for k, v in seen[0]["headers"] if k.lower().startswith("x-watchdog-relay-")]
-    assert got == [[relayproto.H_TICKET, t.value], [relayproto.H_VIEWER, t.viewer], [relayproto.H_GUEST, "1"]]
+    assert got == [[relayproto.H_TICKET, t.value], [relayproto.H_VIEWER, t.viewer], [relayproto.H_GUEST, "1"],
+                   [relayproto.H_ORIGIN, ORIGIN]]
     assert (seen[0]["target"], seen[0]["user_id"], seen[0]["login"]) == (SHOW, r.alice, "alice")
     post = dict(method="POST", headers=_FETCH, site="cross-site", body=b"x")
     assert _done(_with(None, r, loc + "api", **post)) == (403, "보기만 허용된 공유다\n".encode())

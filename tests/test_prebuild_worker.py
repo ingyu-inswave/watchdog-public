@@ -69,8 +69,9 @@ _PATCHED = (
     "config.MERGE_REPO_DEFAULT", "config.REPOS_GEN", "merge_queue.PUSH_REPO", "gitlog.GH_TO_KEY", "gitlog.KEY_TO_GH", "config.SELF_REPO",
     "config.TOKEN_PATH", "config.EXECUTOR_CONF_PATH", "config.SESSION_TOKEN_DIR", "config.SWEEP_KEEP_DIR",
     "config.SWEEP_STATE_PATH", "config.STOP_LOG_PATH", "config.SEARCH_DIR", "config.SELFCHECK_STATE_PATH",
-    "config.SELFCHECK_SNAPSHOT_PATH", "config.RETENTION_DIR", "config.RETENTION_LOG_PATH", "config.RETENTION_STATE_PATH",
-    "config.CODE_CACHE_ROOT", "config.CODE_LATEST_WORKTREE", "config.CODE_PREVIEW_ROOT",
+    "config.SELFCHECK_SNAPSHOT_PATH", "config.PCS_STATE_PATH", "config.RETENTION_DIR", "config.RETENTION_LOG_PATH", "config.RETENTION_STATE_PATH",
+    "config.PCRUN_SLOT_DIR", "config.PCRUN_OFF",
+    "config.CODE_CACHE_ROOT", "config.CODE_LATEST_WORKTREE", "config.CODE_PREVIEW_ROOT", "config.NEUTRAL_DIR",
     "merge_worker.REMOTE_RUN_CONFIG", "merge_worker.REMOTE_RUN_OFF", "merge_worker.REMOTE_RUN_SEM_A",
     "merge_worker.LOCK_PATH", "merge_worker.LOCK_DIR", "gatelog.DIR", "batch.SWEEP_KEEP_DIR", "batch.SWEEP_STATE_PATH",
     "issue_report.REPORTS_DIR", "issue_file.FILES_DIR", "project_file.FILES_DIR", "claude_run.JOBS_DIR",
@@ -171,9 +172,11 @@ def env(monkeypatch):
 
 
 def _keys(iid):
-    """`test_render_target` 의 대상 아홉(사내·크롬) + 사외 접두·패널(크롬 끔) 갈래 둘."""
-    plain = [(p, None, True) for p in ("/", *console.TARGET_FRAGS, "/issues", "/merge", f"/issues/{iid}")]
-    return plain + [("/issues", "/watchdog/c/alice", True), ("/now/cards", "/watchdog/c/alice", False)]
+    """`test_render_target` 의 대상 셋(사내·크롬) + 칸(이슈 #20088) 셋 + 사외 접두·패널(크롬 끔) 갈래 둘. `/` 와 옛 「지금」
+    조각은 대상이 아니다(#20145 판 2 — `/` 는 302, 조각은 빈 조각)."""
+    plain = [(p, None, True, None) for p in ("/issues", "/merge", f"/issues/{iid}")]
+    slots = [(p, None, "slot", None) for p in ("/issues", "/merge", f"/issues/{iid}")]
+    return plain + slots + [("/issues", "/watchdog/c/alice", True, None), ("/merge", "/watchdog/c/alice", False, None)]
 
 
 def _first_diff(a, b):
@@ -184,7 +187,7 @@ def _first_diff(a, b):
 def _warm_routes(iid):
     """라우트를 한 번씩 지나 캐시 파일을 채운다(콘솔의 첫 방문 꼴 — 짓기 프로세스는 캐시를 채우지 않는다)."""
     with LiveConsole() as lc:
-        for path, _p, _c in _keys(iid):
+        for path, _p, _c, _s in _keys(iid):
             assert lc.get(path)[0] == 200, path
 
 
@@ -219,17 +222,29 @@ def test_worker_follows_first_registration_without_restart(env, tmp_path, monkey
     """등록 0 으로 뜬 콘솔에 첫 저장소를 더해도 재시작까지 이슈 상세가 「전체 기본 저장소가 없다」였다(이슈 #20089 발견 6).
     상세는 짓기 프로세스가 그리는데, 그 프로세스의 `config` 는 뜰 때 읽은 빈 기본 저장소 키와 등록 사전을 쥐고 있고
     콘솔의 `config.repos_reload()` 는 콘솔 프로세스에만 닿았다. 같은 프로세스의 판정(`repo_pick.state`)은 이미 맞다
-    (`test_repo_add.py` 의 같은 이름 시험)."""
+    (`test_repo_add.py` 의 같은 이름 시험). 이슈의 저장소 판정은 이제 전체 기본을 안 따르므로(이슈 #20179 판 2) 상세에서 짓기
+    프로세스의 등록 판에 기대는 자리는 저장소 칸이 빈 머지 요청 행의 브랜치 링크다(`links.of_request` — 빈 칸은
+    `MERGE_REPO_DEFAULT`, 등록 사전에 없으면 링크가 없다). 그 행의 링크를 짓기 프로세스도 콘솔처럼 그리는지 잰다."""
     iid = env
+    conn = tracker.connect()
+    try:
+        tracker.update(conn, iid, tags="repo:first")
+        conn.execute("INSERT INTO merge_request(issue_id,repo,branch,base,green,state,detail,created,updated)"
+                     " VALUES(?,'',?,'main','초록','waiting','','2026-12-09T10:00:00','2026-12-09T10:00:00')",
+                     (iid, f"i{iid}-first"))
+        conn.commit()
+    finally:
+        conn.close()
+    link = f"i{iid}-first"
     monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "")
     monkeypatch.setattr(config, "REPOS_GEN", 0)
-    key = (f"/issues/{iid}", None, True)
+    key = (f"/issues/{iid}", None, True, None)
     _warm_routes(iid)
     w = Worker(tmp_path, boot=True)
     try:
         got = w.ask(key, console.target_ctx(key))
         assert got["ok"], (got.get("error"), w.stderr())
-        assert "전체 기본 저장소가 없다" in got["body"]
+        assert "등록되지 않은 저장소" in got["body"]
         # 등록의 쓰기 길(`repos.handle_api` — 더하기·묶기 뒤 `config.repos_reload()`)은 콘솔 프로세스에서 돈다
         folder = tmp_path / "first"
         folder.mkdir()
@@ -237,10 +252,13 @@ def test_worker_follows_first_registration_without_restart(env, tmp_path, monkey
         assert repos.handle_api("bind", {"key": "first", "local_path": str(folder)})[0] == 200
         assert config.MERGE_REPO_DEFAULT == "first"
         ctx = console.target_ctx(key)
-        assert "전체 기본 저장소가 없다" not in console.render_target(key, ctx)[1]          # 콘솔이 직접 그리면 맞다
+        want = console.render_target(key, ctx)[1]
+        assert "등록되지 않은 저장소" not in want and f"first <code>{link}</code>" in want   # 콘솔이 직접 그리면 맞다
         got = w.ask(key, ctx)
         assert got["ok"], (got.get("error"), w.stderr())
-        assert "전체 기본 저장소가 없다" not in got["body"] and "first" in got["body"]
+        # 본문 전체 같음은 재지 않는다 — 상대 시각(「n분 전」)이 두 번 그리는 사이 분을 넘기면 갈린다(부하 아래 흔들림 실측)
+        assert f"first <code>{link}</code>" in got["body"] and "등록되지 않은 저장소" not in got["body"], \
+            _first_diff(want, got["body"])
     finally:
         w.kill()
 
@@ -251,7 +269,7 @@ def test_console_failing_cache_is_a_miss(env, tmp_path):
     _warm_routes(iid)
     w = Worker(tmp_path, boot=True)
     try:
-        key = ("/issues", None, True)
+        key = ("/issues", None, True, None)
         ctx = console.target_ctx(key)
         assert ctx["fails"] == [] and w.ask(key, ctx)["ok"]
         got = w.ask(key, dict(ctx, fails=["sl-list-0"]))
@@ -279,7 +297,8 @@ def test_cold_cache_is_not_filled(env, tmp_path, monkeypatch):
         assert merge["error"].startswith("캐시 없음")
         flow = got["/issues"]
         assert not flow["ok"] and flow["miss"] == "sl-list-0", flow
-        again = w.ask(("/now/cards", None, True), console.target_ctx(("/now/cards", None, True)))   # miss 뒤에도 계속 받는다
+        again = w.ask(("/issues", "/watchdog/c/alice", True, None),
+                      console.target_ctx(("/issues", "/watchdog/c/alice", True, None)))   # miss 뒤에도 계속 받는다
         assert again["ok"] or again.get("miss"), again
         assert w.close() == 0
     finally:
@@ -383,12 +402,19 @@ def test_frames_on_real_entry(tmp_path):
         assert w.read()["ok"] is False
         w.send_raw(json.dumps({"key": ["/issues", None], "ctx": {}}).encode())
         assert w.read()["ok"] is False
-        nt = w.ask(("/code", None, True), {"stamp": ["b", 0]})
+        nt = w.ask(("/code", None, True, None), {"stamp": ["b", 0]})
         assert nt["ok"] is False and nt["error"].startswith("ValueError") and nt["fp"] == fp
         assert w.close() == 0
         assert "Traceback" not in w.stderr()
     finally:
         w.kill()
+
+
+@pytest.mark.parametrize("key", [["/issues", None, True], ["/issues", None, True, None, 1], ["/issues", None, True, 3]])
+def test_handle_wants_four_part_key(key):
+    """열쇠는 `(경로, 사외 접두, 꼴, 범위)` 넷이다(이슈 #20179 판 4) — 셋짜리(옛 콘솔)·다섯짜리, 범위가 글·None 이 아닌 것은 꼴이 틀렸다."""
+    got = prebuild_worker.handle(json.dumps({"key": key, "ctx": {}}).encode(), "fp")
+    assert got["ok"] is False and got["error"].startswith("요청 꼴")
 
 
 def test_eof_right_after_start_exits_zero(tmp_path):

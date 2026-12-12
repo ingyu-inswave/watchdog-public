@@ -187,17 +187,17 @@ def test_a_storage_error_is_a_500(monkeypatch):
         500, {"ok": False, "msg": "저장소 오류: database is locked"})
 
 
-# ── 상시 비서(이슈 #20111) — 원장으로만 넘긴다 ─────────────────────────────
+# ── 조수(이슈 #20111) — 원장으로만 넘긴다 ─────────────────────────────
 
 SEC_NEW = "cccccccc"
 
 
 @pytest.fixture
 def sec(conn, alive, monkeypatch, tmp_path):
-    """원장을 막 갱신한 상시 비서 이슈와 거기 묶인 산 세션 aaaaaaaa. 띄울 폴더는 임시 폴더이고, 사람 알림은 부르면 터진다."""
+    """원장을 막 갱신한 조수 이슈와 거기 묶인 산 세션 aaaaaaaa. 띄울 폴더는 임시 폴더이고, 사람 알림은 부르면 터진다."""
     table = f"{secretary_ledger.EMPTY}\n| 12-08 17:36 | `{{wd_bin}}/x` 가 안 된다 | 진행 | — | 본다 |"
     body = f"{secretary_ledger.BEGIN}\n{secretary_ledger.HEAD}\n\n{table}\n{secretary_ledger.END}\n"
-    iid = tracker.create(conn, secretary.TITLE, body=body, tags=secretary_ledger.TAG, size="S")
+    iid = tracker.create(conn, secretary.title_for(conn, secretary.REPO), body=body, tags=secretary_ledger.TAG, size="S")
     tracker.add_session(conn, iid, "s", SID_A, "aaaaaaaa", notify=1)
     tracker.add_log(conn, iid, f"{secretary_ledger.LOG_HEAD} 갱신 — 열린 일 1개")
     write_session(sessguard.root(), SID_A, pid=11, status="busy")
@@ -205,13 +205,13 @@ def sec(conn, alive, monkeypatch, tmp_path):
     monkeypatch.setattr(issues, "_place", lambda c, i: (str(tmp_path), None))
 
     def told(*a, **kw):
-        raise AssertionError("사람에게 알리지 않는다 — 비서가 스스로 고친다")
+        raise AssertionError("사람에게 알리지 않는다 — 조수가 스스로 고친다")
     monkeypatch.setattr(sessguard, "alert_relay_refused", told)
     return iid
 
 
 def _other_primary(conn, sec):
-    """비서 이슈를 나중에 이어받은 세션 — 주 이슈가 다른 이슈다(주 이슈는 가장 먼저 붙은 것) → 그 이슈 번호."""
+    """조수 이슈를 나중에 이어받은 세션 — 주 이슈가 다른 이슈다(주 이슈는 가장 먼저 붙은 것) → 그 이슈 번호."""
     first = tracker.create(conn, "먼저 묶인 판", size="M")
     tracker.add_session(conn, first, "s", SID_A, "aaaaaaaa")
     conn.execute("UPDATE issue_session SET origin='inherit', attached_at='2026-12-08T09:00:00' WHERE issue_id=?", (sec,))
@@ -221,11 +221,11 @@ def _other_primary(conn, sec):
 
 def test_secretary_is_not_handed_over_without_its_ledger(conn, sec):
     assert issues.handle_relay_api("permit", "aaaaaaaa") == (
-        409, {"ok": False, "msg": f"refused: 상시 비서는 handoff-relay --ledger {sec} 으로 넘긴다"})
+        409, {"ok": False, "msg": f"refused: 조수는 handoff-relay --ledger {sec} 으로 넘긴다"})
 
 
 def test_a_secretary_bound_to_other_issues_too_is_still_refused(conn, sec):
-    """주 이슈가 다른 것이어도(나중에 붙은 비서 이슈) 묶인 이슈 가운데서 찾는다."""
+    """주 이슈가 다른 것이어도(나중에 붙은 조수 이슈) 묶인 이슈 가운데서 찾는다."""
     first = _other_primary(conn, sec)
     assert issues._relay_bound(conn, "aaaaaaaa")[0] == [first, sec]
     code, obj = issues.handle_relay_api("permit", "aaaaaaaa")
@@ -239,7 +239,7 @@ def test_permit_with_a_fresh_ledger_carries_the_prompt_and_the_folder(conn, sec,
     assert code == 200 and obj["ok"] and obj["issues"] == [sec] and obj["team"] is False
     assert obj["cwd"] == str(tmp_path)
     text = obj["prompt"]
-    assert text.startswith(f"관제소 이슈 #{sec} 「{secretary.TITLE}」 — 상시 비서 2세대.\n")
+    assert text.startswith(f"관제소 이슈 #{sec} 「{tracker.get(conn, sec)['title']}」 — 조수 2세대.\n")
     assert "앞 세대(aaaaaaaa)가 이미 했다" in text and f"handoff-relay --ledger {sec}" in text
     assert "`{wd_bin}/x` 가 안 된다" in text and text.count("{wd_") == 1       # 원장 속 글자만 남고 지침·꼬리는 다 채웠다
 
@@ -254,10 +254,10 @@ def test_permit_refuses_a_stale_ledger_without_calling_a_person(conn, sec, monke
 
 def test_ledger_flag_needs_a_bound_secretary_issue(conn, sec):
     plain = tracker.create(conn, "판", size="M")
-    other = tracker.create(conn, "남의 비서", size="S", tags=secretary_ledger.TAG)
+    other = tracker.create(conn, "남의 조수", size="S", tags=secretary_ledger.TAG)
     tracker.add_session(conn, plain, "s", SID_B, "bbbbbbbb")
-    for caller, n, want in (("bbbbbbbb", plain, "상시 비서 이슈가 아니다"), ("aaaaaaaa", other, "묶여 있지 않다"),
-                            ("dddddddd", sec, "묶여 있지 않다"), ("aaaaaaaa", 999999, "상시 비서 이슈가 아니다")):
+    for caller, n, want in (("bbbbbbbb", plain, "조수 이슈가 아니다"), ("aaaaaaaa", other, "묶여 있지 않다"),
+                            ("dddddddd", sec, "묶여 있지 않다"), ("aaaaaaaa", 999999, "조수 이슈가 아니다")):
         code, obj = issues.handle_relay_api("permit", caller, ledger=str(n))
         assert code == 409 and obj["msg"].startswith(f"refused: #{n} ") and want in obj["msg"], (caller, n, obj)
     for bad in ("x", "-1", "0", "٣", "9" * 30):
@@ -302,7 +302,7 @@ def _flags(conn, iid, bg):
 
 def test_the_new_secretary_generation_is_kept_and_watched(conn, sec, monkeypatch):
     """새 세대 행은 승계라 칸이 모두 기본값이다 — 살려 둠이 안 켜지면 배치 정리가 멈추고, 알림이 꺼지면 「세션 막힘」이 안 온다.
-    주 이슈가 다른 것이어도 비서 이슈의 행에 켠다. 옛 세대의 늦춘 정지는 거두지 않는다."""
+    주 이슈가 다른 것이어도 조수 이슈의 행에 켠다. 옛 세대의 늦춘 정지는 거두지 않는다."""
     first = _other_primary(conn, sec)
     conn.execute("UPDATE issue_session SET keep=1 WHERE issue_id=?", (sec,))
     conn.commit()
@@ -348,7 +348,7 @@ def test_a_failed_count_does_not_stop_the_relay(conn, sec, monkeypatch):
 
 
 def test_an_ordinary_relay_has_no_keep_line(conn, monkeypatch):
-    iid = tracker.create(conn, "판", size="M", tags="상시비서실")
+    iid = tracker.create(conn, "판", size="M", tags="조수실")
     tracker.add_session(conn, iid, "s", SID_A, "aaaaaaaa", notify=1)
     tracker.add_session_chat(conn, iid, SID_A, "c0000000a", "socket", "이것도", [])
     assert [ln[:2] for ln in _relay_record(monkeypatch, iid)] == ["원장", "승계", "잠금", "정지"]

@@ -1,0 +1,108 @@
+/* 폰 단계 이동(이슈 #20200 판 2) — 칸 문서(`body.stage`, `wdstage=1`)와 껍데기(`body.stage-shell`, `stage=1`)의 몫. 공유 `shell.css` 에
+   넣지 않는다(끈 화면 바이트가 그대로여야 한다). 색은 제품 토큰만 쓴다(decisions.md 6절 — 새 색 값 없음).
+
+   칸 문서: 머리(`.top`)·서브탭 줄(`.top+.chips`)·대화 면 머리(`#sessionchat.talk>.hd`)·이슈 면 줄(`nav.faces`)은 껍데기가 머리 글 셋
+   (`data-stage-title`·`data-stage-sub`·`data-faces`)으로 대신 그린다. DOM 은 남긴다 — 화면 마킹(`mark.js`)·화면 보내기(`screensend.js`)·
+   최근 화면(`RECENT_JS`)이 그 DOM 을 읽는다. 감추는 것은 폰 판정 안에서만이다. 하단 탭(`body>nav`)은 늘 감춘다 — 껍데기의 하단 줄이
+   든다. DOM 에 두는 까닭은 `sheet.js` 가 거기서 메뉴를 읽기 때문이다(없으면 시트 스크립트째 안 선다). */
+body.stage>nav:not(.faces){display:none}
+@media (max-width:1179px) and (pointer:coarse){
+  body.stage>.top,
+  body.stage>.top+.chips,
+  body.stage nav.faces,
+  body.stage #sessionchat.talk>.hd{display:none}
+  /* 대화 면 머리를 감추면 그 부제의 「컨텍스트 N%」도 같이 사라진다 — 폰 대화 면은 바닥 statusline 값 줄(`.sc-subslot`)을 그
+     부제에 맡겨 감추므로(talk.css 폰 블록), 칸 문서에서는 그 줄을 다시 세운다. 안 세우면 모델·컨텍스트·한도가 화면 어디에도 없다
+     (이슈 #20352). 빈 줄(`:empty`)은 그대로 숨는다 */
+  body.stage #sessionchat.talk>.sc-dockwrap>.tk-subrow>.sc-subslot>.sc-subx:not(:empty){display:block}
+  body.stage{padding-bottom:calc(72px + env(safe-area-inset-bottom));touch-action:pan-y pinch-zoom}
+}
+
+/* ── 껍데기(`body.stage-shell`) — 머리 56 · 면 줄 40 · 칸 자리 · 하단 탭 56(shell.css 의 `nav`) ──
+   단계 1 은 머리 없이 면 줄만, 2 이상은 뒤로 단추(아래 단계 이름)·제목·둘째 줄. 몸 표지 `sg-h`(머리 보임)·`sg-f`(면 줄 보임)가 칸 자리의
+   위 끝을 정한다. 칸은 더미마다 겹쳐 서고 지금 탭 맨 칸만 보인다(`.off` 는 보이지 않을 뿐 살아 있다 — 숨은 탭도 변경을 받는다). */
+body.stage-shell{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:hidden;overscroll-behavior:none;
+  background:var(--bg);--sg-top:0px;--edge-shadow:-8px 0 24px color-mix(in srgb,var(--text) 16%,transparent)}
+body.stage-shell.sg-h{--sg-top:56px}
+body.stage-shell.sg-f{--sg-top:40px}
+body.stage-shell.sg-h.sg-f{--sg-top:96px}
+
+#sg-head{position:fixed;left:0;right:0;top:0;z-index:30;box-sizing:border-box;height:56px;padding:0 16px 0 4px;
+  display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;align-content:center;column-gap:4px;
+  border-bottom:1px solid var(--border);background:var(--bg)}
+body.stage-shell:not(.sg-h) #sg-head{display:none}
+#sg-head .sg-back{grid-row:1 / span 2;align-self:center;display:inline-flex;align-items:center;box-sizing:border-box;min-height:44px;min-width:44px;
+  max-width:40vw;padding:0 8px 0 4px;border-radius:8px;color:var(--accent);font-size:calc(15px * var(--uz, 1));font-weight:400;text-decoration:none}
+#sg-head .sg-back[hidden]{display:none}
+#sg-head .sg-back.crossed{font-weight:600}
+#sg-head .sg-back .msr{flex:none;font-size:calc(24px * var(--uz, 1))}
+#sg-head .sg-bl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sg-head .sg-t{margin:0;min-width:0;font-size:calc(15px * var(--uz, 1));font-weight:600;line-height:calc(20px * var(--uz, 1));color:var(--text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sg-head .sg-s{margin:0;min-width:0;font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:calc(16px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sg-head .sg-s:empty{display:none}
+
+/* 면 줄 — `<nav>` 라 shell.css 의 하단 탭 꼴(`nav{position:fixed;bottom:0…}`·`nav a{flex:1…}`)을 받는다. 여기서 모두 푼다 */
+body.stage-shell nav.sg-faces{position:fixed;left:0;right:0;top:0;bottom:auto;transform:none;width:auto;max-width:none;z-index:30;
+  box-sizing:border-box;height:40px;display:flex;gap:16px;padding:0 16px;align-items:stretch;overflow-x:auto;scrollbar-width:none;
+  border-top:0;border-bottom:1px solid var(--border);background:var(--bg)}
+body.stage-shell.sg-h nav.sg-faces{top:56px}
+body.stage-shell nav.sg-faces[hidden]{display:none}
+body.stage-shell nav.sg-faces a{flex:none;display:flex;align-items:center;justify-content:center;min-width:44px;padding:0 4px;
+  color:var(--muted);font-size:calc(15px * var(--uz, 1));font-weight:400;line-height:1.25;text-decoration:none;white-space:nowrap;border-bottom:2px solid transparent}
+body.stage-shell nav.sg-faces a[aria-current]{color:var(--text);font-weight:600;border-bottom-color:var(--accent)}
+#sg-head .sg-back:focus-visible,body.stage-shell nav.sg-faces a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#sg-head .sg-back[data-quiet]:focus-visible{outline:none}
+
+#sg-slots{position:fixed;left:0;right:0;top:var(--sg-top);bottom:calc(56px + env(safe-area-inset-bottom));margin:0;overflow:hidden}
+.sg-slot{position:absolute;inset:0;background:var(--bg)}
+.sg-slot.off{visibility:hidden}
+.sg-slot.lift{box-shadow:var(--edge-shadow)}
+.sg-slot::after{content:"";position:absolute;inset:0;background:var(--scrim);opacity:var(--dim,0);pointer-events:none}
+.sg-slot>iframe{display:block;width:100%;height:100%;border:0;background:var(--bg)}
+/* 불러오는 중 막대 — 첫 그림(`painted`)이나 문서가 서면 걷힌다 */
+.sg-slot>.sg-bar{position:absolute;left:0;right:0;top:0;height:3px;overflow:hidden;background:var(--surface-2);pointer-events:none;display:none}
+.sg-slot.loading>.sg-bar{display:block}
+.sg-slot>.sg-bar::before{content:"";position:absolute;top:0;bottom:0;left:0;width:40%;background:var(--accent);animation:sg-bar 1.2s linear infinite}
+@keyframes sg-bar{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+@media (prefers-reduced-motion:reduce){.sg-slot>.sg-bar::before{animation:none;width:100%;opacity:.4}}
+
+/* 느림·못 불러옴 상자(판단 47·53) — 칸 위 카드. 칸 자리의 껍데기 원소라 그 위의 끌기도 껍데기가 받는다 */
+.sg-slot>.sg-box{position:absolute;left:16px;right:16px;top:16px;z-index:2;box-sizing:border-box;display:flex;flex-direction:column;
+  align-items:flex-start;gap:8px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
+.sg-box .sg-bh{display:flex;gap:8px;align-items:center;font-size:calc(15px * var(--uz, 1));line-height:1.4}
+.sg-box .sg-bh b{font-weight:600}
+.sg-box .sg-bh .msr{flex:none;color:var(--warn)}
+.sg-box.sg-fail .sg-bh .msr{color:var(--danger)}
+.sg-box p{margin:0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.sg-box .btn{display:inline-flex;align-items:center;gap:4px;min-height:44px}
+
+/* 끌기 표지(가장자리 끌기가 움직인다)·알림 줄 */
+#sg-edge{position:fixed;left:8px;top:0;z-index:35;width:40px;height:40px;border-radius:20px;display:flex;align-items:center;justify-content:center;
+  background:var(--surface);color:var(--accent);box-shadow:var(--pop-shadow);opacity:0;pointer-events:none}
+#sg-edge.crossed{background:var(--accent);color:var(--accent-ink)}
+#sg-note{position:fixed;left:16px;right:16px;bottom:calc(56px + 16px + env(safe-area-inset-bottom));z-index:45;box-sizing:border-box;
+  padding:12px 16px;border-radius:8px;background:var(--text);color:var(--bg);font-size:calc(15px * var(--uz, 1));line-height:1.4;
+  opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;pointer-events:none}
+#sg-note.on{opacity:1;transform:none}
+#sg-note:empty{display:none}
+@media (prefers-reduced-motion:reduce){#sg-note{transition:none}}
+
+/* 보는 저장소 이름표·「다른」 칩(이슈 #20283, `stageshell.scope_chip`·`web/stagescope.js`) — 면 줄·머리 밖에 따로 선다(stage.js 가 면 줄 `a` 를
+   통째 다시 짓는다). 단계 2 이상(`sg-h`)은 머리 줄 오른쪽, 단계 1 은 면 줄 오른쪽 끝. 면 줄도 머리도 없는 화면(결정·머지 큐)은 이름표만의
+   40px 줄이 칸 위에 선다. 칩 꼴은 shell.css 의 `.topscope`·`.topother` 그대로, 키만 32. `sg-sc` 는 이름표가 보일 때 스크립트가 단다 */
+#sg-scope{position:fixed;right:8px;top:1px;height:38px;z-index:31;box-sizing:border-box;display:flex;align-items:center;gap:6px}
+#sg-scope[hidden]{display:none}
+body.stage-shell.sg-h #sg-scope{top:8px;height:40px}
+#sg-scope>button{min-height:32px}
+#sg-scope>button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+body.stage-shell.sg-sc:not(.sg-h):not(.sg-f){--sg-top:40px}
+body.stage-shell.sg-sc:not(.sg-h):not(.sg-f) #sg-scope{left:0;right:0;top:0;height:40px;padding:0 8px;justify-content:flex-end;
+  border-bottom:1px solid var(--border);background:var(--bg)}
+body.stage-shell.sg-sc #sg-head{padding-right:var(--sg-scw,16px)}
+/* 단계 1 의 면 줄은 칩 무리 왼쪽에서 끝난다(이슈 #20334) — 안쪽 여백만 두면 넘친 탭(390 에 탭 11개)이 쉬는 그림에서 칩 밑으로 밀려 들어가 칩이
+   누름을 받았다. 넘친 탭은 면 줄 안에서 옆으로 민다. 칩 무리 자리는 오른쪽 끝까지 같은 바탕·바닥선을 이어 한 줄로 보인다(`--sg-scw` 는 칩 무리
+   왼쪽 끝 − 8 에서 화면 끝까지라, 무리에 왼쪽 여백 8 을 주면 면 줄 끝과 맞닿는다) */
+body.stage-shell.sg-sc:not(.sg-h) nav.sg-faces{right:var(--sg-scw,16px)}
+body.stage-shell.sg-sc.sg-f:not(.sg-h) #sg-scope{right:0;top:0;height:40px;padding:0 8px;border-bottom:1px solid var(--border);background:var(--bg)}

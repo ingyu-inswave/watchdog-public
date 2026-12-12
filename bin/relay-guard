@@ -3,7 +3,7 @@
 
     bin/relay-guard permit <옛 bg> [--ledger <N>] [--json]
                                              # 새 세대를 띄워도 되나(발사 앞). --json 은 답 전체(묶인 이슈·모드). --ledger 는
-                                             # 상시 비서 이슈 #N 을 원장으로 넘긴다(이슈 #20111) — 답에 발사문과 폴더가 더 온다
+                                             # 조수 이슈 #N 을 원장으로 넘긴다(이슈 #20111) — 답에 발사문과 폴더가 더 온다
     bin/relay-guard lease <옛 bg> <새 bg>    # 인계 잠금을 남긴다(발사 뒤 — 옛 relay 의 길)
     bin/relay-guard facts <N>                # 이름 짓기용 이슈 제목·사슬 위치·출발 번호 — GET /api/issues/<N>/relay-facts
                                              # (이슈 #1212). 0 이면 stdout 이 `{"title": …, "pos": [k, n] | null, "root": R | null,
@@ -122,7 +122,7 @@ def main(argv):
         path, data = f"/api/guard/relay?{urllib.parse.urlencode(query)}", b""
     token, base = cli_token()
     if not token:
-        return cannot_ask("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        return cannot_ask("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     base = base.rstrip("/")
     try:
         with cli_request("relay-guard", path, data=data, method=method,

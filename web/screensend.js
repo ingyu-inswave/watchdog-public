@@ -18,8 +18,14 @@
 (function(){
   'use strict';
   var W = window, HEAD = '[화면 보내기]', MAX = 7000, PATH_MAX = 700;
-  /* 손맛 값(판단표 10절) */
-  var FEEL = {shot: 5000, dismiss: 0.25, fling: 120, flingMin: 60, slop: 8, toast: 10000, haptic: 10, again: 600};
+  /* 손맛 값(판단표 10절)은 공용 손맛 모듈 `esqFeel.K`(web/feel.js — 모든 문서 머리에 동기로 실린다) 한 곳이다(이슈 #20186) — 찍기 시한
+     `shot`·알림 머무는 10초 `undo`·진동 `buzz`·둘째 누름 막이 `again`·끌어 닫기 문턱 `close`·튕김 `flingV`/`flingMin`. 부를 때 읽는다 */
+  function K(){ return W.esqFeel.K; }
+  /* 관제소 저장소를 모르면 새 이슈는 「안 정함」이다 — 발사 자리가 사람 앞 띄우기를 거절하므로(이슈 #20179 판 2) 만들기만 한다.
+     목록을 못 읽은 목록(`guess`)은 저장소를 모를 뿐이라 종전대로 띄우기를 청하고 서버가 정한다(등록 기본 태그) — 못 정하면 서버가 띄우기를
+     거절하고 창은 「만들었지만 세션을 못 띄웠다」와 그 까닭을 말한다 */
+  var UNDECIDED = '안 정함 — 띄우기 전에 저장소를 고른다', GUESS = '목록을 못 읽어 모른다 — 관제소가 정한다';
+  function launches(list){ return !!(list && (list.repo || list.guess)); }
 
   /* ── DOM 없는 조각 ── */
   function iidOf(key){ var m = /^(?:field|here):(\d+)$/.exec(key || ''); return m ? +m[1] : 0; }
@@ -47,18 +53,23 @@
   /* 보낼 곳 한 줄의 글 */
   function labels(list, key){
     if (key === 'keeper') return list.keeper ? {kind: 'keeper', iid: 0, name: '관제소 담당자 ' + list.keeper, tail: '팀 이슈로 만들어 넘긴다', send: '담당자에게 보내기', team: true} : null;
-    if (key === 'new') return {kind: 'new', iid: 0, name: '새 이슈', tail: (list.keeper ? '내 콘솔에 ' : list.repo ? list.repo + ' 저장소에 ' : '') + '만들고 바로 띄운다',
-                               send: '새 이슈로 띄우기', team: list.new_team === null ? null : !!list.new_team};
+    if (key === 'new') return {kind: 'new', iid: 0, name: '새 이슈', team: list.new_team === null ? null : !!list.new_team,
+                               tail: launches(list) ? (list.keeper ? '내 콘솔에 ' : list.repo ? list.repo + ' 저장소에 ' : '') + '만들고 바로 띄운다' : '만들기만 한다 · ' + UNDECIDED,
+                               send: launches(list) ? '새 이슈로 띄우기' : '새 이슈로 담기'};
     var r = rowOf(list, key);
     if (!r) return null;
     var o = {iid: r.iid, send: '#' + r.iid + ' 세션에 보내기', team: !!r.team};
     if (key.indexOf('here:') === 0) { o.kind = 'here'; o.name = '#' + r.iid + ' 세션'; o.tail = r.title; return o; }
+    var said = r.last ? r.last + (r.quote ? ' 「' + r.quote + '」' : '') : '아직 보낸 글 없음';
+    /* 조수(이슈 #20111 결정 56) — 이름은 서버가 준 것(`secretary_ledger.NAME`), 조사는 받침 없는 이름에 맞췄다 */
+    if (r.sec) { o.kind = 'sec'; o.name = r.name; o.tail = ['#' + r.iid, said].join(' · '); o.send = r.name + '에게 보내기'; return o; }
     o.kind = 'field'; o.name = r.name + ' #' + r.iid;
-    o.tail = [r.repo, r.last ? r.last + (r.quote ? ' 「' + r.quote + '」' : '') : '아직 보낸 글 없음'].filter(Boolean).join(' · ');
+    o.tail = [r.repo, said].filter(Boolean).join(' · ');
     return o;
   }
   /* 못 보낸 까닭(8절) → 창이 하는 말과 다음에 할 일. `body` 는 JSON 답(JSON 이 아니면 null), `net` 은 답을 못 받음, `pic` 은 그림을 실었나,
-     `kept` 는 이미 서버에 담긴 것({iid, mid} 대화 글 · {iid} 이슈). `main` 이 null 이면 주 단추는 보내기 그대로다 */
+     `kept` 는 이미 서버에 담긴 것({iid, mid} 대화 글 · {iid} 이슈), `bare` 는 새 이슈를 띄우지 않고 만들기만 하는 길(「안 정함」)이다.
+     `main` 이 null 이면 주 단추는 보내기 그대로다 */
   function errorOf(a){
     var b = a.body || {}, k = a.kept || null, neu = a.dest === 'new', keep = a.dest === 'keeper', again = ['다시 보내기', 'send'];
     var what = a.pic === false ? '글은' : '글과 그림은', at = k && (k.mid ? ['대화 열기', 'talk'] : ['이슈 열기', 'issue']);
@@ -74,7 +85,7 @@
     if (neu && b.issue) {
       if ((b.failed || []).length || (a.pic && !k && !(b.uploaded || []).length))
         return out('upload', '#' + b.issue + ' 를 만들었지만 그림을 못 올렸다', '글은 그 이슈에 담겼고 세션은 아직 띄우지 않았다. 다시 눌러도 이슈를 또 만들지 않는다.',
-          ['그림 올리고 띄우기', 'send'], ['이슈 열기', 'issue'], true, bad);
+          [a.bare ? '그림 올리기' : '그림 올리고 띄우기', 'send'], ['이슈 열기', 'issue'], true, bad);
       return out('launch', '#' + b.issue + ' 를 만들었지만 세션을 못 띄웠다', what + ' 그 이슈에 담겼다. 다시 눌러도 이슈를 또 만들지 않는다.',
         ['세션 다시 띄우기', 'send'], ['이슈 열기', 'issue'], true, b.why);
     }
@@ -107,9 +118,10 @@
   if (typeof document === 'undefined' || W.wdScreenSend) return;
   var D = document, H = D.documentElement, WDB = W.WD_BASE || '';
   var SLOT = W.__wdDeskAdopted ? W.frameElement.getAttribute('data-id') : '', KEY = 'wd-ss-draft' + (SLOT ? ':' + SLOT : '');
-  /* 목록을 못 읽었을 때 남는 보낼 곳 — 새 이슈 하나. 관제소 저장소 키를 몰라 저장소를 안 싣고, 그러면 서버가 콘솔의 기본 저장소에 만든다.
+  /* 목록을 못 읽었을 때 남는 보낼 곳 — 새 이슈 하나. 관제소 저장소 키를 몰라 저장소를 안 싣고, 그러면 서버가 등록의 기본 태그로 저장소를
+     정한다. 못 정하면 「안 정함」으로 만들고 띄우기는 거절한다.
      그 저장소의 이슈가 팀 이슈가 되는지도 모른다(`new_team` null) */
-  var BARE = {fields: [], here: null, default: null, repo: '', new_team: null, launch: ''};
+  var BARE = {fields: [], here: null, default: null, repo: '', new_team: null, launch: '', guess: true};
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); }
   function icon(n, cls){ return '<span class="msr' + (cls ? ' ' + cls : '') + '" aria-hidden="true">' + n + '</span>'; }
   function coarse(){ return W.matchMedia('(pointer:coarse)').matches; }
@@ -193,7 +205,8 @@
       + who(name, tail) + (key ? '<kbd>' + key + '</kbd>' : '') + '</button>';
   }
   function who(name, tail){ return '<span class="ss-who"><span class="ss-nm">' + esc(name) + '</span>' + (tail ? '<span class="ss-tl">' + esc(tail) + '</span>' : '') + '</span>'; }
-  function destIcon(kind){ return kind === 'keeper' ? icon('group') : kind === 'new' ? icon('note_add') : kind === 'here' ? icon('forum') : icon('support_agent'); }
+  function destIcon(kind){ return kind === 'keeper' ? icon('group') : kind === 'new' ? icon('note_add') : kind === 'here' ? icon('forum')
+    : kind === 'sec' ? icon('room_service') : icon('support_agent'); }
   function opt(list, key){
     var i = labels(list, key);
     return '<button class="ss-opt" type="button" role="radio" data-a="pick" data-k="' + esc(key) + '" aria-checked="' + (S.dest === key) + '">' + destIcon(i.kind)
@@ -203,11 +216,14 @@
     return '<div class="ss-err"' + (role ? ' role="' + role + '"' : '') + '>' + icon('report_problem') + '<div class="ss-m"><b>' + esc(title) + '</b><span>' + esc(text) + '</span>' + (acts || '') + '</div></div>';
   }
   function optsHtml(list){
-    var h = (list.keeper ? '<div class="ss-sub">관제소 개선</div>' + opt(list, 'keeper') : '')
+    var all = list.fields || [], secs = all.filter(function(f){ return f.sec; }), fields = all.filter(function(f){ return !f.sec; });
+    /* 열린 조수는 소제목 없이 맨 첫 줄이다(결정 56) */
+    var h = secs.map(function(f){ return opt(list, 'field:' + f.iid); }).join('')
+      + (list.keeper ? '<div class="ss-sub">관제소 개선</div>' + opt(list, 'keeper') : '')
       + (list.here ? '<div class="ss-sub">지금 보는 이슈</div>' + opt(list, 'here:' + list.here.iid) : '');
     h += '<div class="ss-sub">' + (list.keeper ? '내 기술지원 세션' : '기술지원') + '</div>';
     if (S.list === 'fail') h += '<div class="ss-none"><span>목록을 못 읽었다</span>' + btn('', 'relist', '다시 읽기') + '</div>';
-    else h += (list.fields || []).map(function(f){ return opt(list, 'field:' + f.iid); }).join('') || '<div class="ss-none">열린 기술지원이 없다</div>';
+    else h += fields.map(function(f){ return opt(list, 'field:' + f.iid); }).join('') || '<div class="ss-none">열린 기술지원이 없다</div>';
     return '<div class="ss-list" role="radiogroup" aria-labelledby="ssDest">' + h + '<div class="ss-sub">따로 시작</div>' + opt(list, 'new') + '</div>';
   }
   function destHtml(list, i, off){
@@ -220,7 +236,8 @@
     h += '<dl class="ss-plan"><dt>제목</dt><dd class="ss-two">' + esc(squash(S.text.trim().split('\n')[0]) || '요청의 첫 줄') + '</dd>';
     if (i.kind === 'keeper') return h + '<dt>보는 사람</dt><dd>팀원 모두(' + (S.shot ? '글과 그림' : '글') + '). 보낸 뒤에는 지울 수 없다</dd>'
       + '<dt>그다음</dt><dd>담당자가 알림을 받고 시작한다. 진행은 이 이슈에서 본다</dd></dl>';
-    return h + '<dt>저장소</dt><dd>' + esc(list.repo || '이 콘솔의 기본 저장소') + '</dd>' + (list.launch ? '<dt>세션</dt><dd>' + esc(list.launch) + '</dd>' : '') + '</dl>';
+    if (!launches(list)) return h + '<dt>저장소</dt><dd>' + esc(UNDECIDED) + '</dd><dt>세션</dt><dd>띄우지 않는다. 이슈에서 저장소를 고른 뒤 띄운다</dd></dl>';
+    return h + '<dt>저장소</dt><dd>' + esc(list.repo || GUESS) + '</dd>' + (list.launch ? '<dt>세션</dt><dd>' + esc(list.launch) + '</dd>' : '') + '</dl>';
   }
   function render(){
     sync();
@@ -229,7 +246,7 @@
     var team = !i || i.team === false ? '' : (i.team ? '' : '팀 이슈가 되면 ') + '이 그림은 팀원 모두가 볼 수 있다';
     var main = S.sending ? ['보내는 중', ''] : e && e.main ? e.main : [i ? (S.pic === 'failed' ? '그림 없이 보내기' : i.send) : '보내기', 'send'];
     S.main = main[1];
-    put('modes', mode('stay', true, icon('photo_camera'), '화면 보내기', '그림 한 장과 요청', D.querySelector('.topsend[data-nokey]') ? '' : 'p', false)
+    put('modes', mode('stay', true, icon('screenshot_monitor'), '화면 보내기', '그림 한 장과 요청', D.querySelector('.topsend[data-nokey]') ? '' : 'p', false)
       + mode('mark', false, icon('ads_click'), '화면 마킹', '자리를 찍어 모은다', 'm', off));
     put('pic', s ? '<div class="ss-shot"><img src="' + esc(s.url) + '" alt="지금 화면을 찍은 그림">'
       + '<button class="ss-zoom" type="button" data-a="view" aria-label="그림 크게 보기" title="크게 보기"></button>'
@@ -274,7 +291,7 @@
   /* ── 열고 닫기 ── */
   function dur(){ return W.matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 300; }
   function show(){
-    build(); clearTimeout(hideT); hush();
+    build(); clearTimeout(hideT); hush(); stopDrag();
     S.open = true; S.view = S.destOpen = false;
     root.hidden = false; ta.value = S.text; place();
     void root.offsetWidth;                               /* 처음 꼴을 한 번 재게 한 뒤 켜야 들어오는 전환이 돈다 */
@@ -288,6 +305,7 @@
     if (!S.open) return;
     var back = S.btn;
     S.open = S.view = S.destOpen = false;
+    stopDrag();
     root.classList.remove('on'); H.classList.remove('ss-open'); view.hidden = true; box.style.transform = '';
     clearTimeout(hideT); hideT = setTimeout(function(){ root.hidden = true; }, dur());
     sync();
@@ -295,7 +313,7 @@
       if (S.err && S.err.lock) reset();                  /* 글이 이미 서버에 담겼다 — 남기면 같은 글을 또 보낸다 */
       else { S.err = null; drop(S.shot); S.shot = null; }
     }
-    if (back && back.isConnected) focus(back);
+    if (back && back.isConnected) focus(back.control || back);   /* 여는 단추가 label(＋)이면 그 토글이 초점 앵커다 */
     if (box.contains(D.activeElement)) D.activeElement.blur();
   }
   function reset(){ drop(S.shot); S = blank(); forget(); }
@@ -343,9 +361,13 @@
     if (on && m) { b._ss = [m, m.textContent]; m.textContent = 'progress_activity'; m.classList.add('spin'); b.setAttribute('aria-busy', 'true'); }
     if (!on && b && b._ss) { b._ss[0].textContent = b._ss[1]; b._ss[0].classList.remove('spin'); b.removeAttribute('aria-busy'); b._ss = null; }
   }
+  /* 보이는 여는 단추(시안 결정 58) — 고른 단추가 그려지지 않았으면(폰 머리의 `.topsend` 는 `data-pc` 로 걷혔다) 떠 있는 메뉴의 여는 단추다.
+     그것도 없으면 고른 단추 그대로다(돌아도 안 보일 뿐 지금과 같다) */
+  function shown(e){ return !!(e && e.isConnected && e.getClientRects().length); }
+  function seen(b){ var f = D.querySelector('label.fabmain'); return shown(b) || !shown(f) ? b : f; }
   function open(b){
     if (shooting || S.open) return;
-    S.btn = b || D.querySelector('.topsend') || (D.activeElement !== D.body ? D.activeElement : null);
+    S.btn = seen(b || D.querySelector('.topsend') || (D.activeElement !== D.body ? D.activeElement : null));
     if (S.sending || (S.err && S.err.lock)) { show(); return; }   /* 닫아 둔 것을 다시 편다 — 새로 찍으면 담긴 글을 또 보낸다 */
     shoot();
   }
@@ -362,10 +384,10 @@
       if (over) { drop(s); return; }                     /* 상한 뒤에 온 그림은 버린다 */
       over = true; clearTimeout(t); shooting = false; spin(b, false);
       S.shot = s; S.pic = s ? 'ok' : 'failed';
-      if (s) try { navigator.vibrate && navigator.vibrate(FEEL.haptic); } catch (e) {}
+      if (s) W.esqFeel.buzz(K().buzz);
       show();
     }
-    t = setTimeout(function(){ end(null); }, FEEL.shot);
+    t = setTimeout(function(){ end(null); }, K().shot);
     job.then(end, function(){ end(null); });
   }
   /* 보낼 곳 목록 — 찍기와 함께 읽는다(판단 24). `spread` 면 온 뒤 펴 둔다 */
@@ -409,30 +431,31 @@
     if (k && k.mid) return post(WDB + '/issues/' + k.iid + '/sessionchat/resend', urlenc({sid: k.sid, mid: k.mid}));
     if (k && k.up) return post(WDB + '/issues/' + k.iid + '/file', pack(form({fmt: 'json', once: '1'}), 'file')).then(function(x){
       if (x.status !== 200 || !x.body || !x.body.ok) { if (x.body && x.status !== 403 && x.status !== 503) x.body = {issue: k.iid, failed: (x.body.failed || []).length ? x.body.failed : [{why: x.body.error || x.body.why}]}; return x; }
-      k.up = false;                                      /* 그림은 올랐다 — 남은 일은 띄우기뿐이다 */
-      return ask();
+      k.up = false;                                      /* 그림은 올랐다 — 남은 일은 띄우기뿐이다(만들기만 하는 길이면 끝났다) */
+      return neu && !launches(list) ? {status: 200, body: {ok: true, issue: k.iid, launched: false}} : ask();
     });
     if (k) return post(WDB + '/issues/' + k.iid + '/session', urlenc({fmt: 'json'}));
     o = bodyText({kind: neu || keep ? 'issue' : 'chat', file: keep && s ? fileName(S.at.when) : '', text: S.text, path: S.at.path, title: S.at.title, pic: S.pic,
                   w: s ? s.w : W.innerWidth, h: s ? s.h : W.innerHeight, masked: s ? s.masked : 0});
     if (keep) return post(WDB + '/issues/new', pack(form({fmt: 'json', to: 'keeper', text: o}), 'files'));
     if (!neu) return post(WDB + '/issues/' + row.iid + '/sessionchat', pack(form({sid: row.sid, text: o}), 'img'));
-    f = form({fmt: 'json', to: 'new', launch: '1', text: o});
+    f = form({fmt: 'json', to: 'new', text: o});
+    if (launches(list)) f.append('launch', '1');
     if (list.repo) f.append('repo', list.repo);
     return post(WDB + '/issues/new', pack(f, 'files'));
   }
   function send(){
     var now = Date.now(), list = listNow();
-    if (S.sending || now - S.tap < FEEL.again || (S.kept && S.dest === 'keeper') || (!S.kept && !(S.dest && list && has(list, S.dest)))) return;
+    if (S.sending || now - S.tap < K().again || (S.kept && S.dest === 'keeper') || (!S.kept && !(S.dest && list && has(list, S.dest)))) return;
     S.tap = now;
     if (!S.kept && !S.text.trim()) { S.err = errorOf({empty: true}); render(); box.scrollTop = 1e5; ta.focus(); return; }
     S.sending = true; S.err = null; S.destOpen = false; render();
     ask().then(function(x){ S.sending = false; got(x); });
   }
   function got(x){
-    var b = x.body || {}, neu = S.dest === 'new', keep = S.dest === 'keeper', sid;
-    if (x.status === 200 && (neu ? b.launched : keep ? b.ok && b.issue : b.ok || b.late)) { done(b, neu, keep); return; }
-    S.err = errorOf({dest: S.dest, status: x.status, body: x.body, net: x.net, pic: !!S.shot, kept: S.kept});
+    var b = x.body || {}, neu = S.dest === 'new', keep = S.dest === 'keeper', bare = neu && !launches(listNow()), sid;
+    if (x.status === 200 && (neu && !bare ? b.launched : keep || bare ? b.ok && b.issue : b.ok || b.late)) { done(b, neu, keep); return; }
+    S.err = errorOf({dest: S.dest, status: x.status, body: x.body, net: x.net, pic: !!S.shot, kept: S.kept, bare: bare});
     if (S.err.code === 'relay') { sid = b.sid || (S.kept && S.kept.sid) || rowOf(S.data, S.dest).sid; S.kept = {iid: iidOf(S.dest), sid: sid, mid: b.mid}; }
     if (S.err.code === 'launch' || S.err.code === 'upload') S.kept = {iid: b.issue, up: S.err.code === 'upload'};
     if (S.err.code === 'refused' || S.err.code === 'nopic') S.kept = {iid: b.issue};
@@ -441,7 +464,8 @@
     else say(icon('report_problem'), ' ss-bad', S.err.title, S.err.lock ? '' : '글은 남아 있다', '열기', show);
   }
   function done(b, neu, keep){
-    var iid = neu || keep ? b.issue : iidOf(S.dest), pic = !!S.shot, url = WDB + '/issues/' + iid + (keep ? '' : '/talk'), go = function(){ leave(url); }, was = S.open;
+    var made = neu && !b.launched, iid = neu || keep ? b.issue : iidOf(S.dest), pic = !!S.shot;
+    var url = WDB + '/issues/' + iid + (keep || made ? '' : '/talk'), go = function(){ leave(url); }, was = S.open;
     var first = squash(S.text.trim().split('\n')[0]), what = pic ? '글과 그림을' : '글을';
     S.err = null; if (was) hide();
     reset();
@@ -450,9 +474,12 @@
     if (keep && b.team === 'queued') say(icon('schedule'), ' ss-wait', '아직 보내지 못했다', b.why || '팀 서버에 닿지 않는다. 내 콘솔에 담아 두었고, 닿으면 저절로 간다.', '이슈 열기', go);
     else if (keep && b.team === 'piclate') say(icon('schedule'), ' ss-wait', '#' + iid + ' 로 글만 보냈다', '그림은 아직 못 올렸다. 팀 서버에 닿으면 저절로 붙는다.', '이슈 열기', go);
     else if (keep) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 로 담당자에게 보냈다', b.keeper + ' 에게 알림이 간다. 진행은 이 이슈에서 본다.', '이슈 열기', go);
+    else if (made) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 를 만들었다', '저장소를 안 정했다. 이슈에서 저장소를 고른 뒤 띄운다.', '이슈 열기', go);
     else if (neu) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 를 만들고 띄웠다', b.title || first, '대화 열기', go);
     else if (b.state === 'waking') say(icon('hourglass_top'), ' ss-wait', '#' + iid + ' 세션을 깨우는 중', '깨면 ' + what + ' 읽는다. 못 깨우면 대화에 표시된다.', '대화 열기', go);
     else if (b.state === 'held') say(icon('hourglass_top'), ' ss-wait', '#' + iid + ' 세션을 깨우는 중', '앞 글 다음에 읽는다. 못 깨우면 대화에 표시된다.', '대화 열기', go);
+    /* 받는 세션이 계정 한도라 보내지 않고 들고 있다(이슈 #20289 판단 27) — 보냈다고 하지 않는다 */
+    else if (b.state === 'sched' && b.reason === 'limit') say(icon('token'), ' ss-wait', '#' + iid + ' 계정 한도로 미뤘다', '계정 여유가 생기면 보낸다', '대화 열기', go);
     else say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 세션에 보냈다', pic ? '그림과 화면 주소를 함께 보냈다' : '화면 주소를 함께 보냈다', '대화 열기', go);
   }
 
@@ -469,7 +496,7 @@
     toast.className = 'ss-toast on' + cls; toast.setAttribute('data-fresh-hold', '');       /* 서 있는 동안 쪽이 스스로 다시 받으면 걷힌다 */
     fade();
   }
-  function fade(){ clearTimeout(toastT); if (toast.className === 'ss-toast on ss-bad' || (SLOT && D.hidden)) return; toastT = setTimeout(hush, FEEL.toast); }
+  function fade(){ clearTimeout(toastT); if (toast.className === 'ss-toast on ss-bad' || (SLOT && D.hidden)) return; toastT = setTimeout(hush, K().undo); }
   if (SLOT) D.addEventListener('visibilitychange', function(){
     if (toast && toast.classList.contains('on')) fade();
     /* 셸이 칸을 앞에 세운 뒤에 — 가려진 칸의 요소는 초점을 못 받는다. 칸 줄의 화살표 키로 온 것이면 초점은 칸 줄에 남는다 */
@@ -483,7 +510,7 @@
     if (!S.open) return;
     if (!t) { if (e.target.classList.contains('ss-scrim')) hide(); return; }
     /* 빠른 답에 주 단추의 일이 바뀌어도 둘째 누름이 그 일을 하지 않게 */
-    if (a !== 'send' && R.foot.contains(t) && Date.now() - S.tap < FEEL.again) return;
+    if (a !== 'send' && R.foot.contains(t) && Date.now() - S.tap < K().again) return;
     var iid = S.kept ? S.kept.iid : iidOf(S.dest);
     if (a === 'close') hide();
     else if (a === 'send') send();
@@ -512,7 +539,8 @@
     if (!S.open || (e.target.closest && e.target.closest('dialog'))) return;
     e.stopPropagation();
     if (e.type !== 'keydown' || e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape') { e.preventDefault(); if (!e.repeat) closeTop(); }
+    /* 겹친 층 Esc(이슈 #20292) — 앞 층이 받았으면 비킨다. 닫으면 hide 가 연 단추로 포커스를 돌린다 */
+    if (e.key === 'Escape') { if ((W._kb0 ? W._kb0.takeEsc(e) : !e.defaultPrevented && (e.preventDefault(), true)) && !e.repeat) closeTop(); }
     else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!e.repeat && !S.view && S.main === 'send') send(); }
     else if (e.key === 'Tab') tab(e, S.view ? view : box);
     else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.target.getAttribute('role') === 'radio') {
@@ -522,28 +550,69 @@
   }
   W.addEventListener('keydown', key, true);
   W.addEventListener('keyup', key, true);
-  /* 아래로 끌어 닫기(폭 600 미만) — 시트 높이 25%, 또는 초당 120px 이상으로 60px 이상 */
+  /* 아래로 끌어 닫기(폭 600 미만, 이슈 #20186) — 창 머리(`.ss-top`, 단추 밖)를 누르면 그때(뿌리 잡기 단계 pointerdown — 머리의 리스너보다
+     먼저라 그 누름부터 받는다) `esqFeel.drag` 를 묶고, 손짓이 끝나면(끌기가 안 일어난 누름 포함) 다음 틱에 푼다(Motion 의 onEnd 는 같은
+     떼기의 뒤쪽 리스너에서 온다). 창은 값 하나(`esqFeel.follow(box, 'y')`, 0 = 제자리)를 따라간다. 놓으면 창 높이의 `K.close`(25%)를
+     넘었거나 튕김(놓는 순간 초당 `K.flingV` 이상이고 `K.flingMin` 이상 — 누른 때부터의 평균이 아니다)이면 창 높이까지, 아니면 0 까지
+     놓은 속도를 이어 스프링으로 간다. 닫힘은 스프링이 끝까지 내려온 뒤에만 숨긴다 — 끊긴 스프링(되돌아가는 창을 다시 잡음·다른 길로
+     닫음)은 숨기지 않는다. 끝나면 inline transform 을 걷어 CSS 에 돌려준다. 브라우저가 가져간 손짓(`onCancel`)은 닫지 않는다 */
+  var dg = null, spr = null;
+  function BF(){ return W.esqFeel.follow(box, 'y'); }
+  function unpin(){ box.classList.remove('dragging'); box.style.transform = ''; }
+  function unbind(){ var g = dg; dg = null; if (!g) return; g.done = true; if (g.un) g.un(); }
+  /* 묶음과 도는 스프링을 걷는다 — 열 때·다른 길로 닫을 때 */
+  function stopDrag(){
+    unbind();
+    if (spr) { spr = null; BF().stop(); }
+    unpin();
+  }
+  function settle(to, v, shut){
+    var my = spr = {shut: shut};
+    box.classList.add('dragging');
+    BF().to(to, {velocity: v}).then(function(ok){
+      if (spr !== my) return;
+      spr = null;
+      if (!ok) return;
+      if (shut) hide();
+      unpin();
+    });
+  }
+  function land(g, off, v, cancelled){
+    if (g.done) return;
+    g.done = true;
+    if (!S.open) { unpin(); return; }                     /* 끄는 사이 다른 길(Esc·뒤로 가기)이 닫았다 — CSS 가 내린다 */
+    var h = box.offsetHeight || 1, k = K();
+    var shut = !cancelled && (off > h * k.close || (v >= k.flingV && off >= k.flingMin));
+    settle(shut ? h : 0, cancelled ? 0 : v, shut);
+  }
   function drag(){
-    var g = null;
-    box.addEventListener('pointerdown', function(e){
-      if (W.innerWidth >= 600 || e.button || !e.target.closest('.ss-top') || e.target.closest('button')) return;
-      g = {id: e.pointerId, y: e.clientY, t: e.timeStamp, dy: 0, on: false};
-    });
-    W.addEventListener('pointermove', function(e){
-      if (!g || e.pointerId !== g.id) return;
-      var d = e.clientY - g.y;
-      if (!g.on) { if (Math.abs(d) < FEEL.slop) return; g.on = true; box.classList.add('dragging'); }
-      g.dy = Math.max(0, d); box.style.transform = 'translateY(' + g.dy + 'px)';
-    });
-    function rest(){ g = null; box.classList.remove('dragging'); box.style.transform = ''; }
-    function cancel(e){ if (g && e.pointerId === g.id) rest(); }          /* 브라우저가 손짓을 가져갔다 — 닫지 않는다 */
-    W.addEventListener('pointerup', function(e){
-      if (!g || e.pointerId !== g.id) return;
-      var m = g, v = m.dy / Math.max(1, e.timeStamp - m.t) * 1000;
-      rest();
-      if (m.on && (m.dy > box.offsetHeight * FEEL.dismiss || (v >= FEEL.fling && m.dy >= FEEL.flingMin))) hide();
-    });
-    W.addEventListener('pointercancel', cancel);
+    root.addEventListener('pointerdown', function(e){
+      var top = e.target.closest && e.target.closest('.ss-top');
+      if (W.innerWidth >= 600 || e.button || e.isPrimary === false || !top || !box.contains(top) || e.target.closest('button') || !W.esqFeel) return;
+      unbind();
+      var F = BF();
+      if (!spr) { F.set(0); box.style.transform = ''; }  /* 도는 스프링이 있으면 그 자리에서 다시 잡는다(drag 가 시작 때 세운다) */
+      var g = dg = {pid: e.pointerId, on: false, done: false};
+      g.un = W.esqFeel.drag(top, {axis: 'y', follow: F, min: 0,
+        onStart: function(){ if (dg !== g) return; spr = null; g.on = true; box.classList.add('dragging'); },
+        onEnd: function(off, v){ if (dg === g) land(g, off, v, false); },
+        onCancel: function(){ if (dg === g) land(g, 0, 0, true); }});
+    }, true);
+    function done(e){
+      var g = dg;
+      if (!g || (e.pointerId != null && e.pointerId !== g.pid)) return;
+      var r = W.requestAnimationFrame, fin = function(){
+        if (g.un) g.un();
+        if (dg === g) dg = null;
+        if (g.on && !g.done) land(g, 0, 0, true);        /* 끝 소식 없이 끝난 끌기 — 제자리로 */
+      };
+      if (r) r(function(){ r(fin); }); else setTimeout(fin, 0);   /* Motion onEnd(다음 프레임 postRender)보다 뒤에 — 0ms 는 엔진에 따라 앞선다 */
+    }
+    /* 브라우저가 가져간 손짓도 같은 걷기다 — 끝 소식이 없었으면 제자리로 물러설 뿐 닫지 않는다(`land(…, true)`). 저장이 없는 취소
+       처리기라는 이름으로 건다(그물 `test_issue149.TestNoScreenSlipsBack`) */
+    function cancel(e){ done(e); }
+    W.addEventListener('pointerup', done, true);
+    W.addEventListener('pointercancel', cancel, true);
   }
 
   /* 입구 — 머리 단추, 빠른 액션, 마킹 띠, 대화 면의 서랍 칸과 ⋮ 줄(`data-ss-open`). 값은 찍는 동안 돌고 닫은 뒤 초점이 돌아갈 단추의 고르개다 —

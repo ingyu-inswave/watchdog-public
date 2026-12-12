@@ -51,6 +51,7 @@ import searchrecent  # noqa: E402 — 통합검색 사람별 기록(이슈 #1409
 import screensend  # noqa: E402 — 화면 보내기 창의 보낼 곳 목록(이슈 #20110, 읽기만)
 import fileview  # noqa: E402 — 저장소 밖 허용 자리 파일 보기 `/f/`(이슈 #1409 T7)
 import livediff  # noqa: E402
+import mineadd  # noqa: E402 — 「내가 할 일」 한 줄 담기 쓰기(이슈 #20152 판 2)
 import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 #2344 판 2)
 import newissue  # noqa: E402 — 이슈 화면 「새 이슈 판」(이슈 #2344 판 3)
 import inbox  # noqa: E402
@@ -61,7 +62,11 @@ import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 
 import indexer  # noqa: E402 — 본문 색인기 스레드(이슈 #1382)
 import changes  # noqa: E402 — 화면 신선도 감시기·`/fresh`(이슈 #20004)
 import boxstat  # noqa: E402 — 타워 수집기 스레드(이슈 #20109)
+import stagelog  # noqa: E402 — 단계 바뀜 기록 일꾼(이슈 #20328)
+import pcs  # noqa: E402 — PC 표본 스레드(이슈 #20228)
+import pc_view  # noqa: E402 — PC 등록 폼·값 길의 주소와 값 꼴(이슈 #20228 판 2)
 import statusbar  # noqa: E402 — 상태 표시줄 조각·`/statusbar`(이슈 #20109)
+import perf_view  # noqa: E402 — 현황 성능 탭 `/infra`·값 `/infra/perf/data`(이슈 #20163)
 import menucount  # noqa: E402 — 메뉴 숫자 셈·`/menu-counts`(이슈 #20115)
 import prebuild  # noqa: E402 — 자주 여는 화면 미리 짓기 저장소·짓기 프로세스 관리(이슈 #20060 판 3)
 import prebuild_worker  # noqa: E402 — 짓기 프로세스 지문(`fingerprint`) — 머리에서 표준 라이브러리만 싣는다
@@ -73,6 +78,7 @@ import issue_summary  # noqa: E402
 import isolate  # noqa: E402 — 격리 머리 한 벌(이슈 #20059)
 import showpage  # noqa: E402 — 「보여 주는 화면」 `/show` 목록(이슈 #20059 판 4)
 import showroute  # noqa: E402 — `/show/<열쇠>/` 등록한 폴더·서버 내기(이슈 #20059 판 2)
+import stageshell  # noqa: E402 — 폰 단계 껍데기 문서·갈아타기 부트 판정(이슈 #20200 판 2)
 import project_file  # noqa: E402
 import requirement  # noqa: E402 — 점검 기록 본문 상한(이슈 #1975)
 import issues  # noqa: E402
@@ -87,17 +93,24 @@ import permask  # noqa: E402 — 권한 요청 폰 답(이슈 #1992)
 import peersock  # noqa: E402 — 세션 id 꼴(`SID_RE`) — 기다림 갈래가 자리를 잡기 전에 거른다(이슈 #2112)
 import plugin_registry  # noqa: E402
 import resv_view  # noqa: E402 — 예약 창(이슈 #20018)
+import recheck_view  # noqa: E402 — 다시 챙길 날 창(이슈 #20147)
 import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
 import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
+import rules_fix  # noqa: E402 — 규칙 화면 맡기기 POST(#20293 판 2)
+import rules_page  # noqa: E402 — 규칙 화면(#20293)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
+import skyline_page  # noqa: E402 — 이슈 스카이라인 `/skyline`·값 `/skyline/data`(#20328 판 2)
 import repo_pick  # noqa: E402 — 이슈의 저장소 고르기(#20028)
+import repo_panel  # noqa: E402 — 「안 정함」 정리 칸의 고르는 판 조각(#20179 판 5)
 import repos_page  # noqa: E402 — 저장소 화면(#20028)
+import update_page  # noqa: E402 — 업데이트 화면(#20310)
+import updaterun  # noqa: E402 — 「지금 업데이트」 실행 기록(#20311)
+import myreq_view  # noqa: E402 — 내 요청 화면(#20161)
 import repos_steps  # noqa: E402 — 저장소 더하기·묶기·끄고 켜기, 프로젝트 기본의 걸음(#20028)
 import sessionref  # noqa: E402
 import talkview  # noqa: E402 — 이슈 대화 면 페이지·흐름 조각·탭 상태(이슈 #2245)
 import talkmedia  # noqa: E402 — 대화 면 미디어 형식 가름·리포트 대표 그림(이슈 #2245 판 3)
 import notify  # noqa: E402
-import now_view  # noqa: E402 — 첫 화면 「지금」(이슈 #1214)
 import next_action  # noqa: E402 — 다음 할 일 판정·열람 기록(이슈 #1327)
 import next_view  # noqa: E402 — 다음 할 일 카드·상세 머리 한 줄(이슈 #1327)
 import delegate_view  # noqa: E402 — 맡길 거리(이슈 #1228)
@@ -112,7 +125,11 @@ import showreg  # noqa: E402 — `watchdog show` 등록 표(이슈 #20059 판 2)
 import fieldstart  # noqa: E402 — 기술지원 시작(이슈 #2022)
 import remoteview  # noqa: E402 — 원격 보기 진행 작업(이슈 #1374)
 import routes  # noqa: E402
-import secretary  # noqa: E402 — 상시 비서 시작(이슈 #20111)
+import secretary  # noqa: E402 — 조수 시작(이슈 #20111)
+import secretary_board  # noqa: E402 — 조수 판(이슈 #20111 판 3)
+import tempsec  # noqa: E402 — 임시 조수(이슈 #20111 판 3) — 넘기기 대기 일(`temp_give`) 처리기도 import 때 선다
+import chatsched  # noqa: E402 — 예약 발송·임시저장(이슈 #20289) — 대기 일 `chat_sched` 처리기가 import 때 선다
+import forcerelay  # noqa: E402 — 새 세션으로 넘어가기(이슈 #20300) — 일 `force_relay` 처리기가 import 때 선다
 import search  # noqa: E402
 import searchpreview  # noqa: E402 — 검색 창 미리보기 몸통(이슈 #1409 T11)
 import searchstream  # noqa: E402
@@ -122,6 +139,7 @@ import sessionctl  # noqa: E402
 import sessionlist  # noqa: E402
 import talklist  # noqa: E402
 import talkmine  # noqa: E402 — 대화 면 내 글 목록 GET(이슈 #20071)
+import talkfind  # noqa: E402 — 대화 면 이 대화에서 찾기 GET(이슈 #20301)
 import talkdrawer  # noqa: E402 — 대화 면 ＋ 서랍 칸 차례 저장(이슈 #20071)
 import talkacts  # noqa: E402 — 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기(이슈 #20061)
 import settings_page  # noqa: E402
@@ -132,17 +150,25 @@ import keys_page  # noqa: E402
 import keyuse  # noqa: E402 — 키 사용 날 기록(이슈 #2346)
 import relay_client  # noqa: E402 — 사외 길 나가는 연결 스레드(이슈 #2294 판 F 작업 7)
 import relayproto  # noqa: E402 — 쪽 이동 화면 캐시 머리 `NAV_CACHE`·`NAV_VARY`(이슈 #20060 판 2)
+import relayreach  # noqa: E402 — 알림·링크 물러서기 판정과 재기 스레드(이슈 #20219 판 3)
 import teamapi  # noqa: E402 — 사외 길을 켤 때 서버가 아는 내 아이디(`GET /me`, 이슈 #2294 판 F 작업 8)
 import tlsserve  # noqa: E402
 import steward  # noqa: E402 — 이슈 관리인(이슈 #914)
+import subbrake  # noqa: E402 — subagent 맥락 브레이크 설정 내보내기(이슈 #20341)
 import tracker  # noqa: E402
+import workspan  # noqa: E402 — 리포트 알림의 「일 아직」 한 줄(이슈 #20134 판 B)
+import scope  # noqa: E402 — 보는 저장소 낱말과 쿠키(이슈 #20179 판 4)
+import scope_picker  # noqa: E402 — 보는 저장소 고르개 판 `/scope/picker`(이슈 #20179 판 4 작업 7)
+import viewing  # noqa: E402 — 대화 면을 보는 중 신호(이슈 #20173)
 import ui  # noqa: E402
 import verdict  # noqa: E402
+import view  # noqa: E402 — 보기 설정 뿌리 값(이슈 #20317)
 # 주기·문턱의 정본은 config 다(이슈 #558) — 첫 화면 점검 타일이 같은 값을 읽어야
 # 두 화면의 낡음 판정이 갈리지 않는다.
 from config import (SNAPSHOT_STALE_SEC as STALE_AFTER_SEC,  # noqa: E402
                     TOKEN_PATH, WATCH_PERIOD_SEC)
 from ops import TRACK_RE  # noqa: E402
+import wdhome  # noqa: E402
 
 
 class RelayUnreachable(Exception):
@@ -161,7 +187,7 @@ HOST = config.CONSOLE_BIND
 PORT = config.CONSOLE_PORT
 # `/o` 가 code-server 주소 없이 불렸을 때의 한 줄(이슈 #1050).
 CODE_SERVER_OFF_MSG = "code-server 주소가 설정돼 있지 않다 — site.toml [code] server_url"
-OPS_LOG = os.environ.get("OPS_SVC_LOG", os.path.expanduser("~/.watchdog/ops.log"))
+OPS_LOG = os.environ.get("OPS_SVC_LOG", wdhome.path("ops.log"))
 
 
 def ttyd_base():
@@ -219,14 +245,11 @@ ABSORBED = {
     # 달력은 일정의 보기로 합쳤다(#2348 판 3, 판단 10·56) — 보기가 등록돼 있으면 `absorbed_dest` 가 `view`·`off`·`src` 를 옮긴다
     "/calendar": "/plan",
     "/roadmap": "/issues",     # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
-    "/today": "/",             # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다
+    "/today": "/issues",       # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다. 「지금」도 이슈로 합쳤다(#20145 판 2)
 }
 
 # 옛 `/calendar?…` 질의 가운데 일정 보기(`/plan?view=…`)가 그대로 받는 이름 — `remember`·`d` 는 버린다
 CALENDAR_CARRY = ("view", "off", "src")
-
-
-HOME_OPEN = "open=1"      # 갈 곳 없는 알림을 눌렀을 때 서비스 워커(`web/sw.js` 의 `home`)가 `/` 에 다는 질의 — 첫 화면으로 보낸다
 
 
 def ref_place(headers, host, base):
@@ -239,20 +262,6 @@ def ref_place(headers, host, base):
     except ValueError:
         return "out"
     return "in" if host and r.netloc == host and (r.path or "/").startswith(base + "/") else "out"
-
-
-def entry_nav(headers, host, base):
-    """바깥에서 연 쪽 이동인가(이슈 #20010·#20025) — 쪽 이동(`Sec-Fetch-Mode: navigate`) 가운데 이 관제소 화면에서 온 것이
-    아닌 것이다. `none`(주소창·북마크) 하나만 세지 않는다: 안드로이드 홈 화면 바로가기는 `cross-site` 로 오고(2026-12-07
-    실기기), 사외 길의 팀 포털 「열기」는 `same-origin` 이지만 `Referer` 가 이 관제소 접두 밖이다. `same-origin` 인데 `Referer` 가
-    없으면 앱 안으로 본다(코드 미리보기처럼 `no-referrer` 인 화면).
-    머리가 없으면(https 가 아닌 원격 주소·옛 브라우저) 거짓이라 종전처럼 지금 화면이 선다(`next_action.human_get` 과 같은 기댐)."""
-    if headers.get("Sec-Fetch-Mode") != "navigate":
-        return False
-    site = headers.get("Sec-Fetch-Site")
-    if site == "same-origin":
-        return ref_place(headers, host, base) == "out"
-    return site in ("none", "cross-site", "same-site")
 
 
 _NAV_SITES = ("none", "same-origin", "same-site", "cross-site")
@@ -315,6 +324,9 @@ def _log(method, path, tok_hdr, code):
         suffix = " nav=" + _REQ.nav + suffix
     if getattr(_REQ, "via", "") == "relay":      # 사외 길(중계)로 온 요청 — 줄 머리는 그대로, 끝에만 붙인다(판 F 3.7)
         suffix = " via=relay" + suffix
+    if path.partition("?")[0] == relay_client.LAN_LOGIN_PATH:
+        # 사내 주소 로그인은 질의(state·next)를 적지 않는다 — 예외 갈래가 `self.path` 를 그대로 넘겨도 가린다(이슈 #20219 판 2)
+        path = relay_client.LAN_LOGIN_PATH
     if path.partition("?")[0] == changes.PATH:
         # 신선도 묻기는 질의를 적지 않는다 — 번호·기동 id 는 쓸모가 없고 재는 값은 꼬리로만 남긴다(이슈 #20060)
         path = changes.PATH
@@ -346,6 +358,27 @@ ui.set_token_source(auth.page_token)
 auth.set_token_source(lambda: _read_token())
 # 판 비교 띠(이슈 #2294 판 D 3.4) — `[team] url` 이 비면 빈 값이라 개인 콘솔 화면은 그대로다.
 ui.set_band_source(teamver.band)
+
+
+def _domain_sync():
+    """`ui` 의 도메인 주소 캐시를 지금 스위치에 맞춘다(이슈 #20149) — 뜰 때, 켜고 끌 때, 중계 스레드가 스스로 끌 때. 못 읽으면 옛 값 그대로다."""
+    try:
+        ui.set_domain(relay_client.domain())
+    except Exception as e:  # noqa: BLE001 — 앱 이름과 한 줄 때문에 콘솔이 안 뜨거나 끄기가 실패하면 안 된다
+        print(f"[relay] 도메인 주소를 못 읽었다({e.__class__.__name__}): {e}", file=sys.stderr, flush=True)
+
+
+def _domain_up():
+    """띠가 도메인 주소를 내나 — 물러서기 판정(`relayreach.rung_now`)이 `domain` 일 때만(이슈 #20219 판 3). 스위치가 켜져 있고
+    중계가 이어졌어도 도메인 재기가 실패했으면 거짓이다."""
+    on, _owner = relay_client._read_switch()
+    cl = relay_client.CLIENT
+    state = cl.status().get("state") if cl is not None else "off"
+    return relayreach.rung_now(on, state) == "domain"
+
+
+relay_client.ON_TURN_OFF = _domain_sync
+ui.set_domain_up_source(_domain_up)
 
 # 쓰기 검사의 몸통은 `auth` 로 옮겼다(폼은 `auth.form_ok`, 헤더는 `auth.header_ok`, 둘 다 fail-closed 상수시간).
 # 이 이름은 비교 함수 별칭으로만 남는다 — 공유 토큰을 직접 대조하는 호출은 콘솔에 0 이다(test_write_auth).
@@ -382,18 +415,48 @@ LOCAL_QUEUE_SEC = 15
 
 
 def _local_queue_loop(*, wait=time.sleep, interval=LOCAL_QUEUE_SEC):
-    """내장 실행기의 대기 일 고리 — 때가 된 `queued` 일(늦춘 멈춤, 열린 결정 4)을 `interval` 마다 처리한다. 한 번의
-    실패는 다음 회차를 막지 않는다."""
+    """내장 실행기의 대기 일 고리 — 때가 된 `queued` 일(늦춘 멈춤, 열린 결정 4)을 `interval` 마다 처리한다. 같은 회차에 임시
+    조수 쓸기(`tempsec.sweep` — 결과 없이 끝난 임시 조수 줄, 닫힌 뒤 살아 있는 세션 끄기)도 돈다. 한 번의 실패는 다음 회차를
+    막지 않고, 일 처리의 실패가 쓸기를 막지 않는다."""
     while True:
         wait(interval)
-        try:
-            conn = tracker.connect()
+        for step in (work.run_queued, tempsec.sweep):
             try:
-                work.run_queued(conn)
-            finally:
-                conn.close()
-        except Exception:                                       # noqa: BLE001 — 고리는 죽지 않는다
-            traceback.print_exc()
+                conn = tracker.connect()
+                try:
+                    step(conn)
+                finally:
+                    conn.close()
+            except Exception:                                   # noqa: BLE001 — 고리는 죽지 않는다
+                traceback.print_exc()
+
+
+def _temp_recover():
+    """콘솔이 뜰 때 한 번 — 넘기는 도중 내려가 「띄우는 중」으로 남은 대화 글을 정리한다(`tempsec.recover`). 요청을 받기 전에
+    돌아 새로 온 맡기기와 겹치지 않는다. 실패해도 콘솔은 뜬다."""
+    try:
+        conn = tracker.connect()
+        try:
+            return tempsec.recover(conn)
+        finally:
+            conn.close()
+    except Exception:                                           # noqa: BLE001
+        traceback.print_exc()
+        return None
+
+
+def _relay_recover():
+    """콘솔이 뜰 때 한 번 — 넘기는 도중 내려가 끝나지 않은 relay 행을 실패로 내리고 받아 둔 글을 산 세션에 넘긴다
+    (`forcerelay.recover`, 이슈 #20300). `_temp_recover` 와 같이 요청을 받기 전에 돈다. 실패해도 콘솔은 뜬다."""
+    try:
+        conn = tracker.connect()
+        try:
+            return forcerelay.recover(conn)
+        finally:
+            conn.close()
+    except Exception:                                           # noqa: BLE001
+        traceback.print_exc()
+        return None
 
 
 def _search_indexer():
@@ -406,9 +469,25 @@ def _fresh_watcher():
     return changes.start_thread(tracker.DB_PATH)
 
 
+def _stage_log():
+    """단계 바뀜 기록 일꾼 데몬 스레드(이슈 #20328). `issue_stage_log` 를 쓰는 곳은 이 스레드 하나다 — 이슈 목록 조각은 읽기만 한다."""
+    return stagelog.start_thread()
+
+
 def _box_stat():
     """타워 수집기 데몬 스레드(이슈 #20109). 상태 표시줄이 읽을 CPU·메모리·온도·네트워크를 5초마다 메모리에 잰다."""
     return boxstat.start_thread()
+
+
+def _pc_sampler():
+    """PC 표본 데몬 스레드(이슈 #20228 판 2). 30초마다 등록 PC 마다 pcagent stat 을 ssh 한 번으로 부른다."""
+    return pcs.start_thread()
+
+
+def _timerless():
+    """systemd 사용자 인스턴스가 없는 자리의 주기 일 스레드(이슈 #20097). 있는 자리에서는 아무것도 안 띄운다(None)."""
+    import timerless
+    return timerless.start_thread()
 
 
 def _gc_tune():
@@ -443,7 +522,17 @@ def _relay_client(srv):
     try:
         return relay_client.start(srv, log=lambda msg: _log("RELAY", msg, False, 0))
     except Exception as e:  # noqa: BLE001
-        print(f"[relay] 중계 스레드를 못 띄웠다({e.__class__.__name__}): {e} — 사외 길 없이 계속한다", file=sys.stderr, flush=True)
+        print(f"[relay] 중계 스레드를 못 띄웠다({e.__class__.__name__}): {e} — 도메인으로 열기 없이 계속한다", file=sys.stderr, flush=True)
+        return None
+
+
+def _relay_reach():
+    """물러서기 재기 스레드 `relay-reach`(이슈 #20219 판 3) — 도메인·사내 주소가 닿나 30초마다 재고 칸 `relay.reach` 에 쓴다.
+    못 띄워도 콘솔은 뜬다(재기 값이 없으면 판정은 도메인 쪽이다)."""
+    try:
+        return relayreach.start_thread()
+    except Exception as e:  # noqa: BLE001
+        print(f"[relayreach] 재기 스레드를 못 띄웠다({e.__class__.__name__}): {e} — 물러서기 없이 계속한다", file=sys.stderr, flush=True)
         return None
 
 
@@ -595,10 +684,9 @@ ASSET_STATIC = {
 }
 
 # 폰 알림 작은·큰 아이콘(이슈 #20072) — 서비스 워커가 고정 이름으로 가리킨다.
-# 작은(badge-*-96, 흰 글리프 알파)·큰(notif-*-192, 색 원) 둘 다 assets/make-badges 가 굽는다.
+# 작은(badge-*-96, 흰 레이더 알파 — 이슈 #20139)·큰(notif-*-192, 색 원) 둘 다 assets/make-badges 가 굽는다.
 NOTIF_ASSETS = (
-    "badge-assignment-96.png", "badge-check_circle_outline-96.png", "badge-forum-96.png",
-    "badge-sync-96.png", "badge-notifications-96.png",
+    "badge-radar-96.png", "badge-radar-todo-96.png",
     *(f"notif-count-{n}-192.png" for n in (*range(1, 10), "9plus")),
     "notif-calm-192.png", "notif-unknown-192.png", "notif-todo-192.png", "notif-reply-192.png",
 )
@@ -705,14 +793,23 @@ def parse_issue_path(path):
     if len(parts) == 4 and parts[2] == "session" and parts[3] == "kill":
         return iid, "session/kill"
     # 대화 면 조각(이슈 #2245 설계 6.1·6.5, 판 3 기록 그림 `img`, 결정 카드 `deccard` — 이슈 #2403 판단 42, 내 글 목록 `mine` — 이슈 #20071,
-    # 「/」 목록 `slash` — 이슈 #20099) — `session/kill` 과 같은 4조각 예외. GET 갈래만 받고 동작 표에 칸이 없어 POST 는 404.
-    if len(parts) == 4 and parts[2] == "talk" and parts[3] in ("flow", "state", "tool", "img", "deccard", "mine", "slash"):
+    # 「/」 목록 `slash` — 이슈 #20099, 백그라운드 작업 상세 `task` — 이슈 #20124, 이 대화에서 찾기 `find` — 이슈 #20301) — `session/kill` 과 같은 4조각 예외. GET 갈래만 받고 동작 표에 칸이 없어 POST 는 404.
+    if len(parts) == 4 and parts[2] == "talk" and parts[3] in ("flow", "state", "tool", "img", "deccard", "mine", "slash", "task",
+                                                               "find"):
         return iid, f"talk/{parts[3]}"
+    # 새 세션으로 넘어가기(이슈 #20300) 확인 칸 재료·이음매 인계문 — 같은 4조각 예외, GET 만(동작 표에 칸이 없어 POST 는 404).
+    # 넘기기 POST(`/issues/<id>/relay-now`, 3조각)는 술어 라우트(`is_relay_now`)가 받는다.
+    if len(parts) == 4 and parts[2] == "relay-now" and parts[3] in ("preview", "brief"):
+        return iid, f"relay-now/{parts[3]}"
     action = parts[2] if len(parts) > 2 else ""
     if len(parts) > 3 or action not in ("", "state", "set", "delete", "log", "session",
                                         "report", "close", "followup",
                                         "handoff", "next", "date", "sched",
                                         "parent", "reinterpret", "pin",
+                                        # 이슈 #20152 — 「내가 할 일」 옮기기·되돌리기(fetch 전용 JSON).
+                                        "move",
+                                        # 이슈 #20152 판 3 — 「내가 할 일」 매주 하는 일(답은 fmt=json 이면 JSON).
+                                        "week",
                                         # 이슈 #2294 판 C — 사람 확인 팀으로 올리기(카드·bin/issue promote).
                                         "promote",
                                         # 이슈 #20080 — 세션이 올리는 올리기 결정(bin/issue-promote-ask).
@@ -782,6 +879,8 @@ def parse_issue_path(path):
                                         # 이슈 #2344 판 2 — 만든 순 가벼운 판 조각
                                         # (GET 만, panel 과 같다).
                                         "peek",
+                                        # 이슈 #20179 판 5 작업 3 — 정리 칸 고르는 판 조각(GET 만, peek 과 같다).
+                                        "repopanel",
                                         # 이슈 #768 — 판 밖 발견 즉시 발사
                                         # (CLI 평문 is_spawn_call, bin/issue-new
                                         # 가 부른다). 동작 표 칸은 없다 — 라우트
@@ -797,7 +896,7 @@ def parse_issue_path(path):
                                         # (is_req_check_call, bin/req-check record).
                                         # ledger 와 같다: 동작 표 칸이 없고 GET 은 404 다.
                                         "req-check",
-                                        # 이슈 #20111 — 비서 원장 CLI 평문 경로
+                                        # 이슈 #20111 — 조수 원장 CLI 평문 경로
                                         # (is_secretary_ledger_call, bin/secretary-ledger).
                                         # ledger 와 같다: 동작 표 칸이 없고 GET 은 404 다.
                                         "secretary-ledger",
@@ -809,17 +908,21 @@ def parse_issue_path(path):
                                         # HANDOFF.md 읽기 화면(GET)은 위 "handoff" 칸을
                                         # 함께 쓴다 — 그 POST 는 CLI 라우트(is_handoff_call).
                                         "chainact",
-                                        # 이슈 #20018 판 3 — 지금 화면 시트가 받는 진단 조각(GET 만.
+                                        # 이슈 #20018 판 3 — 이슈 목록 시트가 받는 진단 조각(GET 만.
                                         # POST 는 동작 표에 칸이 없어 404 다).
                                         "diag",
                                         # 이슈 #20018 판 4 — 예약 창(GET 화면과 조각, POST 는 동작 표).
                                         "resv",
+                                        # 이슈 #20147 — 다시 챙길 날 창(GET 화면과 조각, POST 는 동작 표).
+                                        "recheck",
                                         # 이슈 #2294 판 5 결함 7 — 「팀으로 올리기」 카드 조각(GET 만.
                                         # POST 는 동작 표에 칸이 없어 404 다).
                                         "promotecard",
                                         # 이슈 #2245 — 대화 면 페이지(GET 만. POST 는
                                         # 동작 표에 칸이 없어 404 다). 조각 둘은 위 4조각 예외.
-                                        "talk"):
+                                        "talk",
+                                        # 이슈 #20259 — 누가 바랐나 옮기기(POST 만, 동작 표).
+                                        "asker"):
         return None, ""
     return iid, action
 
@@ -1046,6 +1149,7 @@ def file_media(conn, iid, fid):
     if tracker.get_file(conn, iid, fid) is None:
         return None
     path = issue_file.path_for(iid, fid)
+    issue_file_view.ensure_local(conn, iid, fid)      # 팀원이 올린 첨부는 처음 열 때 팀 서버에서 받는다(이슈 #20129)
     try:
         with open(path, "rb") as f:
             head = f.read(64)
@@ -1062,7 +1166,7 @@ def parse_project_file_path(path):
     key 는 PROJECT_KEY_RE(ASCII)라 unquote 가 필요 없고, fid 는 '²' 함정 방어."""
     parts = path.strip("/").split("/")
     if (len(parts) not in (4, 5) or parts[0] != "projects"
-            or parts[2] != "file" or not tracker.PROJECT_KEY_RE.match(parts[1])
+            or parts[2] != "file" or not tracker.PROJECT_KEY_RE.fullmatch(parts[1])
             or not parts[3].isdecimal()):
         return None, None, ""
     sub = parts[4] if len(parts) == 5 else ""
@@ -1103,40 +1207,27 @@ RELAY_OFF = object()   # relay 대상을 설정하지 않은 자리(`WATCHDOG_RE
 
 
 def _track_summary(tracks, tracks_error):
-    """대시보드 맨 위 한 장 — 폰 첫 화면에서 판·비용이 보이게 한다.
+    """relay 트랙 한 행(`ui.kv_row`) — 현황 점검 탭 「슬롯 · 서버」 판의 맨 아래(이슈 #20163). 누적 비용은 `/relay` 화면의 값이라
+    여기서는 걷었다(시안 3회차 「점검 탭 — 블록마다 무엇을 걷었나」).
 
     relay 조회 실패가 **대시보드 전체를 막지 않는다.** 감시 점검 결과는 현황
     제공자의 로컬 스냅숏에서 오므로 타워 ssh 가 죽어도 여전히 유효하다 — 부분 실패를
-    부분으로 그린다."""
+    부분으로 그린다. 실패·안 씀·미조회·없음 갈래도 행이고 글은 그대로다."""
+    name = "relay 트랙"
     if tracks_error is not None:
-        return ui.alert("relay 상태를 물어보지 못했다", tracks_error,
-                        "트랙이 없는 것과 다르다 — 도는 판이 있을 수 있다.")
+        return ui.kv_row(name, f"relay 상태를 물어보지 못했다 — {tracks_error} · 트랙이 없는 것과 다르다 — 도는 판이 있을 수 있다.",
+                         ui.pill("bad", "조회 실패"), bad=True)
     if tracks is RELAY_OFF:
-        return ('<div class="card"><div class="card-head">'
-                '<span class="card-title">relay 트랙</span>'
-                f'{ui.pill("idle", "안 씀")}</div>'
-                '<p class="meta">relay 를 쓰지 않는 자리다 — 쓰려면 콘솔 환경 '
-                '<code>WATCHDOG_RELAY_SSH</code> 에 relay 가 도는 호스트를 준다.</p></div>')
+        return ui.kv_row(name, "relay 를 쓰지 않는 자리다 — 쓰려면 콘솔 환경 WATCHDOG_RELAY_SSH 에 relay 가 도는 호스트를 준다.",
+                         ui.pill("idle", "안 씀"))
     if tracks is NOT_ASKED:
         # 호출자가 relay 를 아예 안 물어봤다. 이걸 "없다"로 그리면 **인자를 빠뜨린
         # 호출자가 경고가 아니라 거짓말을 받는다**(리뷰 I-5).
-        return ('<div class="card"><div class="card-head">'
-                '<span class="card-title">relay 트랙</span>'
-                f'{ui.pill("idle", "미조회")}</div>'
-                '<p class="meta">이 화면은 relay 를 조회하지 않았다.</p></div>')
+        return ui.kv_row(name, "이 화면은 relay 를 조회하지 않았다.", ui.pill("idle", "미조회"))
     if not tracks:
-        return ('<div class="card"><div class="card-head">'
-                '<span class="card-title">relay 트랙</span>'
-                f'{ui.pill("idle", "없음")}</div>'
-                '<p class="meta">등록된 트랙이 없다.</p></div>')
+        return ui.kv_row(name, "등록된 트랙이 없다.", ui.pill("idle", "없음"))
     running = [t for t in tracks if t.get("running")]
     waiting = [t for t in tracks if t.get("pending")]
-    cost = 0.0
-    for t in tracks:
-        try:
-            cost += float(t.get("cost_usd") or 0)
-        except (TypeError, ValueError):
-            pass
     if waiting:
         badge = ui.pill("warn", f"판단 대기 {len(waiting)}")
     elif running:
@@ -1144,11 +1235,7 @@ def _track_summary(tracks, tracks_error):
     else:
         badge = ui.pill("idle", "멈춤")
     names = ", ".join(str(t.get("name", "")) for t in (waiting or running or tracks))
-    return ('<div class="card"><div class="card-head">'
-            '<span class="card-title">relay 트랙</span>'
-            f'{badge}</div>'
-            f'<p class="meta">{ui.esc(names)}</p>'
-            f'<p class="meta">트랙 {len(tracks)} · 누적 ${cost:.4f}</p></div>')
+    return ui.kv_row(name, f"트랙 {len(tracks)}({names})", badge)
 
 
 def screen_tiles():
@@ -1228,14 +1315,6 @@ INFRA_FOLD_JS = """(function(){
   });
 })();"""
 
-INFRA_CSS = """<style>
-.infra-fold>summary.card-head{margin-bottom:0;min-height:32px}
-.infra-fold>summary .ctail{flex:1 1 auto;text-align:right}
-.infra-fold[open]>summary{margin-bottom:2px}
-.disk-sec .row-name{word-break:break-all}
-.disk-sec .disk-more{display:block;margin-top:6px;font-size:12.5px}
-</style>"""
-
 DISK_WARN_PCT = statusbar.warn_at("disk")       # 이 수를 넘으면 주의 — 정본은 상태 표시줄의 문턱 표(`statusbar.LIMITS`)
 DISK_TOP_N = 5
 
@@ -1245,41 +1324,18 @@ def _home_path(p):
     return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
 
 
-MOUNTS_PATH = "/proc/mounts"
-# 디스크 행으로 세우지 않는 마운트 — 부팅 파티션(작고 손댈 일이 없다)과 snap 이미지(읽기 전용 squashfs 수십 개).
-_SKIP_MOUNT_PREFIX = ("/boot", "/snap")
-_SKIP_FSTYPE = {"squashfs", "vfat", "iso9660"}
-
-
-def disk_mounts(path=None):
-    """이 머신에 붙은 디스크의 마운트 지점 — `/proc/mounts` 에서 `/dev/` 블록 장치(loop 제외)만, 부팅·snap 은 뺀다.
-
-    측정이 걸친 파일 시스템만 그리면 측정 자리가 없는 디스크(타워의 `/mnt/hparchive`)가 빠졌다(이슈 #2350 독립 확인
-    1회차). 못 읽으면 빈 목록이다."""
-    out = []
-    try:
-        with open(path or MOUNTS_PATH, encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return out
-    for ln in lines:
-        parts = ln.split()
-        if len(parts) < 3:
-            continue
-        dev, mnt, fstype = parts[0], parts[1].replace("\\040", " "), parts[2]
-        if not dev.startswith("/dev/") or dev.startswith("/dev/loop") or fstype in _SKIP_FSTYPE:
-            continue
-        if any(mnt == p or mnt.startswith(p + "/") for p in _SKIP_MOUNT_PREFIX):
-            continue
-        out.append(mnt)
-    return out
+# 이 머신에 붙은 디스크 — 정본은 `retention.disk_mounts`(상태 표시줄도 같은 목록을 그린다, 이슈 #20163)
+disk_mounts = retention.disk_mounts
 
 
 def render_disk(rounds=None):
-    """현황 「디스크」 절(이슈 #2350, 사용자 답 2350.2) — 타워 디스크마다 사용률·남은 자리 + 「어디가 찼나」 큰 자리 다섯.
+    """현황 점검 탭 「디스크 — 어디가 찼나」 판(이슈 #2350, 사용자 답 2350.2 → #20163 시안 3회차) — 머리 줄에 디스크마다
+    사용률·남은 자리, 아래 두 칸 표(경로 · 크기)에 큰 자리 다섯.
 
-    사용률은 화면을 열 때 `statvfs` 로 바로 읽는다(`retention.df_rows`). 자리별 크기는 **재지 않고** #2325 「보관 자리
-    크기 재기」 배치 잡의 마지막 측정을 읽는다 — `du` 는 수 분 걸리고 디스크를 읽어 30초 갱신 화면에서 돌릴 수 없다.
+    사용률은 화면을 열 때 `statvfs` 로 바로 읽는다(`retention.df_rows`). 사용률 막대는 성능 탭 디스크 판 몫이라 여기는 한 줄이고,
+    문턱(`DISK_WARN_PCT`)을 넘은 디스크만 주의 표지를 단다. 자리별 크기는 **재지 않고** #2325 「보관 자리 크기 재기」 배치 잡의
+    마지막 측정을 읽는다 — `du` 는 수 분 걸리고 디스크를 읽어 30초 갱신 화면에서 돌릴 수 없다. 「대장」은 다섯 중 넷이 같은
+    값이라 판단을 바꾸지 않아 걷고 「대장 밖」만 표지로 남긴다. 주간 증가는 크기 칸 풍선(`title`)으로 옮겼다(값은 버리지 않는다).
     잴 디스크는 이 머신에 붙은 디스크(`disk_mounts`)와 마지막 측정이 걸친 파일 시스템, 홈과 `/` 다(같은 파일 시스템은
     `df_rows` 가 한 행으로 접는다)."""
     if rounds is None:
@@ -1287,23 +1343,24 @@ def render_disk(rounds=None):
     last, top = retention.top_places(rounds, DISK_TOP_N)
     paths = [r["path"] for r in (last or {}).get("df") or () if isinstance(r, dict) and isinstance(r.get("path"), str)]
     disks = retention.df_rows(disk_mounts() + paths + [os.path.expanduser("~"), "/"])
-    rows = []
+    mounts = []
     for d in disks:
-        hot = d["pct"] > DISK_WARN_PCT
-        rows.append(f'<div class="row"><div class="row-main"><div class="row-name">{ui.esc(d["path"])}</div>'
-                    f'<div class="row-detail">남은 {ui.esc(retention.fmt_bytes(d.get("avail")))} · '
-                    f'전체 {ui.esc(retention.fmt_bytes(d["size"]))}</div></div>'
-                    f'{ui.pill("warn" if hot else "ok", str(d["pct"]) + "% 사용")}</div>')
-    if last is None:
-        rows.append('<div class="row"><div class="row-main"><div class="row-detail">'
-                    '어디가 찼는지는 아직 측정 전 — 「보관 자리 크기 재기」가 매일 03:50 에 잰다</div></div></div>')
+        txt = ui.esc(f'{d["path"]} {d["pct"]}% · {retention.fmt_bytes(d.get("avail"))} 남음')
+        if d["pct"] > DISK_WARN_PCT:
+            mounts.append(f'<span class="dk hot" title="{DISK_WARN_PCT}% 넘음 — 주의">{ui.icon("warning")}{txt}</span>')
+        else:
+            mounts.append(f'<span class="dk">{txt}</span>')
+    rows = []
     for it in top:
         g = it.get("growth")
-        grow = "" if g is None else f' · 주간 {"+" if g >= 0 else ""}{retention.fmt_bytes(g)}'
-        where = "대장" if it["key"] is not None else "대장 밖"
-        rows.append(f'<div class="row"><div class="row-main"><div class="row-name">{ui.esc(_home_path(it["path"]))}</div>'
-                    f'<div class="row-detail">{where}{ui.esc(grow)}</div></div>'
-                    f'<span class="meta">{ui.esc(retention.fmt_bytes(it["bytes"]))}</span></div>')
+        grow = "" if g is None else f' title="주간 {"+" if g >= 0 else ""}{ui.esc(retention.fmt_bytes(g))}"'
+        tag = ' <span class="tag">대장 밖</span>' if it["key"] is None else ""
+        rows.append(f'<tr><td>{ui.esc(_home_path(it["path"]))}{tag}</td>'
+                    f'<td class="n"{grow}>{ui.esc(retention.fmt_bytes(it["bytes"]))}</td></tr>')
+    if last is None:
+        table = '<p class="meta">어디가 찼는지는 아직 측정 전 — 「보관 자리 크기 재기」가 매일 03:50 에 잰다</p>'
+    else:
+        table = f'<table class="kt"><tbody>{"".join(rows)}</tbody></table>' if rows else ""
     when = ""
     if last is not None:
         try:
@@ -1311,16 +1368,21 @@ def render_disk(rounds=None):
         except (TypeError, ValueError, OverflowError, OSError):
             when = ""
     more = (f'<a class="disk-more" href="{ui.addr(retention_page.PATH)}">{ui.esc(when)}보관 현황에서 모두 보기</a>')
-    tail = f"큰 자리 {len(top)}" if top else ""
-    return (f'<div class="card disk-sec"><div class="card-head"><span class="card-title">디스크</span>'
-            f'<span class="ctail">{ui.esc(tail)}</span></div>'
-            f'<div class="rows">{"".join(rows)}</div>{more}</div>')
+    return (f'<section class="card disk-sec" id="infra-disk"><div class="card-head">'
+            f'<span class="card-title">디스크 — 어디가 찼나</span><span class="dks">{" · ".join(mounts)}</span></div>'
+            f'{table}{more}</section>')
 
 
-def _infra_page(parts, subtitle=""):
-    """현황 한 장 — 순서는 점검 → 디스크 → 워크스페이스 → 기계 → 슬롯·팀 콘솔·relay → 모든 화면(이슈 #2350 ④)."""
-    body = INFRA_CSS + "".join(parts) + all_screens_fold() + f"<script>{INFRA_FOLD_JS}</script>"
-    return ui.page(INFRA_TITLE, body, active="/infra", refresh=30, subtitle=subtitle)
+def _infra_page(left, right, *, bad=None, sub="30초 갱신", pc_bad=None):
+    """현황 점검 탭 한 장(이슈 #2350 → #20163) — 탭 줄, 두 열(왼쪽 점검 · 디스크, 오른쪽 워크스페이스 · 기계 · 「슬롯 · 서버」),
+    맨 아래 접힌 「모든 화면」. 두 열은 창 1100px 이상에서 나란히 서고(`web/infra.css` `.ichk`) 그 밑은 왼쪽 다음 오른쪽으로 쌓인다.
+    `bad` 는 실패한 점검 수(모르면 None) — 탭 줄 점검 칸의 수다. 시각은 탭 줄 오른쪽(`sub`)이라 쪽 머리 부제는 비운다.
+    탭 줄의 성능 칸 표지는 성능 탭과 같은 판정(`perf_view.wait_level`)을 읽는다. `pc_bad` 는 PC 칸 표지의 수(`_pc_trouble`, 모르면 None)."""
+    warn = perf_view.wait_level(boxstat.SAMPLER.view()["psi"])
+    body = (f"<style>{ui.INFRA_CSS}</style>" + perf_view.tabs("check", bad=bad, warn=warn, sub=sub, pc_bad=pc_bad)
+            + f'<div class="ichk"><div class="ichk-l">{"".join(left)}</div><div class="ichk-r">{"".join(right)}</div></div>'
+            + all_screens_fold() + f"<script>{INFRA_FOLD_JS}</script>")
+    return ui.page(INFRA_TITLE, body, active="/infra", refresh=30)
 
 
 # 현황 화면의 머리 제목(#760 G6-13) — 서브탭·레일이 켜는 이름(`ui.SUBNAV` 의
@@ -1330,29 +1392,61 @@ def _infra_page(parts, subtitle=""):
 INFRA_TITLE = "현황"
 
 
-def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host=""):
-    """`/infra` 화면(결정 947.24, 순서는 이슈 #2350). 점검 → 디스크 → 워크스페이스(`infra.hub` 조각) → 기계
-    (`infra.body` 조각 — 제공자 쪽 플러그인의 머신·슬롯 카드, `snap`·`host` 를 받는다) → `infra.row` 조각(edgesquare 의
-    최신 develop 슬롯 행·팀 콘솔, `host` 를 받는다) → relay 요약 → 접힌 「모든 화면」.
+def _pc_trouble():
+    """현황 탭 줄 PC 칸의 표지 수(`pc_view.trouble`) — 등록부를 못 읽으면 None 으로 접어 성능·점검 탭을 안 죽인다(이슈 #20228)."""
+    try:
+        return pc_view.trouble(pcs.current_board())
+    except Exception:  # noqa: BLE001 — 표지 하나 때문에 화면을 버리지 않는다
+        return None
 
-    점검 카드는 현황 제공자(`PROVIDERS["infra"]`)가 있을 때만 서고, 모두 정상이면 접힌 한 줄이다. 제공자가 없으면
-    점검과 기계 없이 낸다 — 아무도 쓰지 않을 스냅숏을 기다리라는 경고는 없다."""
+
+def _infra_bad(snap):
+    """실패한 점검 수 — 스냅숏이 없거나 점검이 없으면 None(모름). 점검 탭과 성능 탭의 탭 줄 표지가 같은 수를 읽는다(이슈 #20163)."""
+    if not isinstance(snap, dict) or not snap.get("checks"):
+        return None
+    return sum(1 for c in snap["checks"] if not isinstance(c, dict) or not c.get("ok"))
+
+
+def ok_short(detail):
+    """정상 점검 글을 「정상 n」 행에 이어 붙일 짧은 꼴로 — 「정상」 낱말을 걷고 뒤 설명은 괄호로(시각 값은 남긴다).
+    `"백업 정상 — 최신 스냅샷 11시간 전"` → `"백업(최신 스냅샷 11시간 전)"`, `"TLS 인증서 정상(만료까지 744일)"` →
+    `"TLS 인증서(만료까지 744일)"`, `"디스크 정상"` → `"디스크"`. 「정상」이 없으면 그대로다(`"디스크 여유"`)."""
+    head, sep, rest = str(detail).partition(" 정상")
+    if not sep:
+        return str(detail)
+    rest = rest.strip().lstrip("—-–:·").strip()
+    if not rest:
+        return head
+    return head + (rest if rest.startswith("(") and rest.endswith(")") else f"({rest})")
+
+
+def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host="", pc_bad=None):
+    """현황 점검 탭 `/infra/check`(결정 947.24, 순서는 이슈 #2350, 두 열은 #20163 — 성능 탭이 `/infra` 를 가져갔다). 탭 줄 →
+    왼쪽 열 점검 · 디스크 → 오른쪽 열 워크스페이스(`infra.hub` 조각) · 기계(`infra.body` 조각 — 제공자 쪽 플러그인의 판, `snap`·
+    `host` 를 받는다) · 「슬롯 · 서버」 판(`infra.row` 조각의 `ui.kv_row` 행 — edgesquare 의 최신 develop 슬롯·팀 콘솔, `host` 를
+    받는다 — 과 relay 행) → 접힌 「모든 화면」.
+
+    점검 판은 현황 제공자(`PROVIDERS["infra"]`)가 있을 때만 서고 늘 펼친 판 하나다 — 실패는 행마다, 정상은 「정상 n」 한
+    행으로 모은다(시안 3회차: 정상 여섯 행이 실패 한 행을 묻었다). 모두 정상이면 그 한 행이 판의 전부라 옛 「모두 정상이면
+    접힌 한 줄」과 같은 코드다. 제공자가 없으면 점검과 기계 없이 낸다 — 아무도 쓰지 않을 스냅숏을 기다리라는 경고는 없다."""
     hub = plugin_registry.render_fragments("infra.hub")
-    tail_rows = plugin_registry.render_fragments("infra.row", host=host) + _track_summary(tracks, tracks_error)
+    slots = (f'<section class="card" id="slots"><div class="card-head"><span class="card-title">슬롯 · 서버</span></div>'
+             + plugin_registry.render_fragments("infra.row", host=host) + _track_summary(tracks, tracks_error) + "</section>")
     if plugin_registry.PROVIDERS.get("infra") is None:
-        return _infra_page([render_disk(), hub, tail_rows])
+        return _infra_page([render_disk()], [hub, slots], pc_bad=pc_bad)
     if not snap or not snap.get("checks"):
         # relay 쪽 실패를 함께 낸다 — 둘이 겹칠 때 뒤쪽이 통째로 안 보이면
         # "감시도 relay 도 죽었다"를 "감시만 아직 안 돌았다"로 읽게 된다.
-        return _infra_page([ui.alert("snapshot 없음", "감시 tick 최초 실행 대기"), render_disk(), hub, tail_rows])
-    rows = []
+        return _infra_page([ui.alert("snapshot 없음", "감시 tick 최초 실행 대기"), render_disk()], [hub, slots], pc_bad=pc_bad)
+    rows, fine = [], []
     for c in snap["checks"]:
-        ok = c.get("ok")
-        rows.append(
-            f'<div class="row{"" if ok else " bad"}"><div class="row-main">'
-            f'<div class="row-name">{ui.esc(c.get("name", ""))}</div>'
-            f'<div class="row-detail">{ui.esc(c.get("detail", ""))}</div></div>'
-            f'{ui.pill("ok" if ok else "bad", "정상" if ok else "실패")}</div>')
+        c = c if isinstance(c, dict) else {}
+        if c.get("ok"):
+            fine.append(ok_short(c.get("detail") or c.get("name") or ""))
+        else:
+            rows.append(ui.kv_row(c.get("name", ""), c.get("detail", ""), ui.pill("bad", "실패"), bad=True))
+    if fine:
+        rows.append(ui.kv_row(f"정상 {len(fine)}", " · ".join(fine), ui.pill("ok", "정상", ic="check")))
     # 시각을 못 읽으면 나이도 모른다 — 모름은 낡음으로 친다(옛 오늘 화면
     # 점검 띠가 쓰던 판정이다). `json.load` 는 `Infinity`·`1e400` 을
     # inf 로 읽어 `localtime`·`int` 가 OverflowError 를 내고, 안 접으면 화면 전체가
@@ -1365,8 +1459,8 @@ def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host=""):
         ts, age = "시각 모름", None
     if age is not None and age < 0:
         age = None
-    bad = sum(1 for c in snap["checks"] if not c.get("ok"))
-    head = ui.pill("bad", f"{bad}건 실패") if bad else ui.pill("ok", "모두 정상")
+    bad = _infra_bad(snap)
+    head = ui.pill("bad", f"{bad}건 실패", ic="report_problem") if bad else ui.pill("ok", "모두 정상", ic="check")
     # 신선도. watch.timer 가 죽어도 자동 새로 고침이 낡은 내용을 계속 다시 내주므로
     # 화면은 **살아 있는 전면 초록**으로 읽힌다 — 시각을 찍는 것만으로는 부족하다.
     # 빨간 상자가 아니라 한 줄 칩이다(이슈 #2320) — 주황 칩도 초록 위에서 「그 시점 값」을 말한다.
@@ -1378,16 +1472,11 @@ def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host=""):
                                else "마지막 수집 시각을 알 수 없다")
                               + f" (주기 {WATCH_PERIOD_SEC // 60}분)",
                               "아래 초록은 그 시점의 값이지 지금 상태가 아니다.")
-    # 모두 정상이면 접힌 한 줄(이슈 #2350 ②, #2280 판단 15) — 실패가 하나라도 있으면 지금처럼 펼친 카드다.
-    if bad:
-        checks = (f'<div class="card"><div class="card-head">'
-                  f'<span class="card-title">점검</span>{head}</div>'
-                  f'<div class="rows">{"".join(rows)}</div></div>')
-    else:
-        checks = _fold("checks", "점검", f"{len(rows)}개", f'<div class="rows">{"".join(rows)}</div>', head)
-    return _infra_page([stale, checks, render_disk(), hub,
-                        plugin_registry.render_fragments("infra.body", snap=snap, host=host), tail_rows],
-                       subtitle=f"{ts} · 30초 갱신")
+    checks = (f'<section class="card" id="checks"><div class="card-head">'
+              f'<span class="card-title">점검</span>{head}</div>{"".join(rows)}</section>')
+    return _infra_page([stale, checks, render_disk()],
+                       [hub, plugin_registry.render_fragments("infra.body", snap=snap, host=host), slots],
+                       bad=bad, sub=f"30초 갱신 · {ts} 값", pc_bad=pc_bad)
 
 
 def parse_tmux_ls(raw):
@@ -1396,7 +1485,7 @@ def parse_tmux_ls(raw):
 
     subexec-* 만 거르던 필터는 2026-08-10 폐지 — /sessions 가 ttyd url-arg 로 임의
     세션을 열게 되면서(agmon terminal 대체) 방금 만든 세션이 목록에 안 보이면
-    '실패했나' 싶어진다. subexec 구분은 렌더에서 그룹으로 한다."""
+    '실패했나' 싶어진다. 관제소 발사 세션 구분은 렌더에서 그룹으로 한다."""
     return claude_run.parse_tmux_ls(raw)
 
 
@@ -1538,6 +1627,21 @@ def _agents_or_none():
         return None, (str(e) or e.__class__.__name__)
 
 
+def _closed_bg_ids(agents):
+    """세션 행(`live_agents` 꼴) 가운데 닫힌 이슈에만 걸린 bg id 집합(`tracker.closed_bg_ids`, 이슈 #20158). 화면이 그 세션을
+    기다림·일함으로 세지 않게 쓴다. 못 읽으면 빈 집합 — 표시만 옛 그림으로 돌아가고 화면은 산다."""
+    if not agents:
+        return set()
+    try:
+        conn = tracker.connect()
+        try:
+            return tracker.closed_bg_ids(conn, list(agents))
+        finally:
+            conn.close()
+    except Exception:                                   # noqa: BLE001 — 표시 거르기 하나가 화면을 막지 않는다
+        return set()
+
+
 def _agents_shown():
     """읽는 화면(이슈 상세, 대화 면, 대화 흐름 첫 그리기)용 — `_agents_or_none` 과 같은 (행, 사유)이되 묻느라 화면을 세우지
     않는다(이슈 #20027: 이슈와 대화를 오갈 때마다 8초 지난 캐시가 ssh 왕복 0.3~0.5초를 기다리게 했다). 캐시가
@@ -1577,6 +1681,23 @@ def _agents_warm():
         _agents_refresh_bg(min_gap=_AGENTS_TTL)
 
 
+FETCH_STALE_S = 300      # 판단 48 — 5분은 근거 없음, 경험값
+
+
+def _kick_stale_fetch():
+    """목록을 낼 때 push 저장소마다 마지막 받기가 5분을 넘었으면 뒤에서 받는다. 기다리지 않는다(`fetchstate.kick`).
+
+    옛 「지금」이 걸던 받기를 이슈 목록이 건다(이슈 #20145 판 2 작업 8, 설계 4.5). 라우트 몫이다 — 미리 짓기
+    프로세스(`_draw_target`)는 부르지 않는다(받은 기록이 콘솔 메모리에 있다)."""
+    for k in merge_queue.push_repos():
+        try:
+            age = fetchstate.age_sec(k, fetchstate._path(k))
+            if age is None or age > FETCH_STALE_S:
+                fetchstate.kick(k)
+        except Exception:  # noqa: BLE001 — 받기 하나가 목록을 막지 않는다
+            pass
+
+
 def _agents_fresh_or_none():
     """`_agents_or_none` 과 같지만 캐시를 건너뛰고 지금 묻는다 — 마킹 보내기가 찍은 뒤 세션이 아직 사는지 볼 때(이슈 #1181)."""
     try:
@@ -1588,6 +1709,14 @@ def _agents_fresh_or_none():
 def _registry_or_none():
     """세션 대화 조각이 읽는 등록부 — `(행들 | None, 못 읽은 사유)`. 이슈 상세(`issues._registry_once`)와 같은 접기다."""
     return issues._registry_once()
+
+
+def _relay_registry():
+    """`_registry_or_none` 을 `forcerelay` 의 등록부 함수 꼴로 — 못 읽었으면 `sessguard.RegistryError`."""
+    rows, err = _registry_or_none()
+    if rows is None:
+        raise forcerelay.sessguard.RegistryError(err or "등록부를 못 읽었다")
+    return rows
 
 
 # 세션 대화 기다림 요청(이슈 #2112 Task 9·R23)이 agents 를 다시 묻는 길 — 요청 밖 스레드 하나로. 기다리는 요청 스레드는
@@ -1831,11 +1960,13 @@ def sessionchat_send(iid, fields, files):
     agents, agents_err = _agents_or_none()
     conn = tracker.connect()
     try:
+        # 한도 중 짧게 누름(이슈 #20289 판단 27) — 받는 세션이 계정 한도면 이어 띄우지 않고 「계정 한도로 미룸」 행으로 둔다. 화면이
+        # 그 응답(`state: "sched", reason: "limit"`)과 글 칸 안내를 그리는 판 2 에서 켰다
         return sessionchat.send(conn, iid, fields, files, agents=agents,
                                 agents_err=agents_err,
                                 agents_all=_agents_all_or_none,
                                 resume=dispatch.resume_claude,
-                                guard=_wake_guard, on_woke=invalidate_agents)
+                                guard=_wake_guard, on_woke=invalidate_agents, hold_on_limit=True)
     finally:
         conn.close()
 
@@ -1849,7 +1980,7 @@ def sessionchat_mark_send(iid, payload):
     pin = sessionchat.spki_pin(config.TLS_CERT) if base.startswith("https:") else ""
     conn = tracker.connect()
     try:
-        # 찍은 뒤 다시 묻는 목록은 캐시를 건너뛴다 — 찍는 동안(최대 60초) 멈춘 세션을 8초 낡은 목록이 산 것으로 보이면 안 된다
+        # 찍은 뒤 다시 묻는 목록은 캐시를 건너뛴다 — 찍는 동안(`sessionchat.CAPTURE_TIMEOUT_S` 까지) 멈춘 세션을 8초 낡은 목록이 산 것으로 보이면 안 된다
         return sessionchat.send_mark(conn, iid, payload, base=base, pin=pin, agents=agents,
                                      agents_err=agents_err, agents_all=_agents_all_or_none,
                                      agents_again=_agents_fresh_or_none, guard=_wake_guard)
@@ -1993,7 +2124,10 @@ def handle_sessions_stop(form):
     터미널에서 쓰고 있는 세션을 끌 수 있다.
 
     등록부에서 사라진 것을 보고(`sessguard.stop_confirm`) 세션 목록 캐시를 버린 뒤 누른 화면으로 돌아간다(`back`, 이슈 #20052) —
-    돌아간 화면에 그 행이 남지 않게. `seen=rest` 는 확인 글이 「마친 세션」이라 말했다는 뜻이라, 그새 일을 시작했으면 끄지 않는다."""
+    돌아간 화면에 그 행이 남지 않게. `seen=rest` 는 확인 글이 「마친 세션」이라 말했다는 뜻이라, 그새 일을 시작했으면 끄지 않는다.
+
+    이 벌의 세션(`sessionlist._mine`)만 끈다(이슈 #20204 판 3) — 등록부는 한 계정의 모든 관제소 벌 세션을 보이니, 다른 벌이
+    띄운 세션이나 (이름 있는 벌에서) 손으로 띄운 세션은 폼을 꾸며 보내도 403 이다."""
     import flow
     import sessguard
     import sessionlist
@@ -2015,6 +2149,9 @@ def handle_sessions_stop(form):
         if row["kind"] != BG_KIND:
             return 403, _page(f"대화형 세션은 여기서 못 끈다: {bg_id}",
                               active="/sessions"), ""
+        why = _not_mine(bg_id)
+        if why:
+            return 403, _page(why, active="/sessions"), ""
         if seen == "rest" and not sessionlist.is_resting(bg_id):
             sessionlist.drop_list_cache()
             return 409, _page("끄지 않았다 — 그새 세션이 다시 일을 시작했다. 목록을 새로 열어 지금 상태를 보고 정한다",
@@ -2027,6 +2164,20 @@ def handle_sessions_stop(form):
     if not ok:
         return 200, _page(f"종료됐는지 알 수 없다: {out}", active="/sessions"), ""
     return 200, "", back
+
+
+def _not_mine(bg_id):
+    """이 벌이 끌 수 없는 세션이면 그 까닭 한 줄, 끌 수 있으면 "" — 판정은 `sessionlist._mine` 과 같은 재료다."""
+    import sessionlist
+    import instowner
+    own, foreign = sessionlist._owner()
+    if instowner.mine_filter(own, foreign)(bg_id):
+        return ""
+    if foreign is None:
+        return f"다른 관제소 벌의 발사 이력을 못 읽어 이 벌이 띄운 세션만 끈다: {bg_id}"
+    if bg_id in foreign:
+        return f"다른 관제소 벌이 띄운 세션이라 여기서 못 끈다: {bg_id}"
+    return f"손으로 띄운 세션은 기본 관제소가 다룬다: {bg_id}"
 
 
 def _sweep_session_ctl():
@@ -2061,12 +2212,19 @@ def handle_sessions_cleanup(form):
 
     **대상 판정을 화면 값에 맡기지 않는다** — 폼이 실어 온 id 목록을 그대로
     믿으면, 화면을 그린 뒤 다시 일하기 시작한 세션을 죽일 수 있다. 여기서
-    다시 물어보고 `_finished` 로 거른다(화면이 센 것과 같은 함수)."""
+    다시 물어보고 `_finished` 로 거른다(화면이 센 것과 같은 함수).
+
+    이 벌의 세션(`sessionlist._mine`)만 끈다(이슈 #20204 판 3) — 다른 벌이 띄운 세션과 (이름 있는 벌에서) 손으로 띄운 세션은
+    남긴다. 다른 벌 원장을 못 읽으면 이 벌 원장의 세션만 끈다."""
+    import sessionlist
     try:
         rows = live_agents(force=True)
     except Exception as e:  # noqa: BLE001
         return 200, _page(f"세션 목록을 못 물어봤다: {e}", active="/sessions"), ""
     targets = [a["id"] for a in _finished(rows)]
+    if targets:
+        mine = sessionlist._mine()
+        targets = [t for t in targets if mine(t)]
     stopped, failed = 0, []
     for bg_id in targets:
         try:
@@ -2316,7 +2474,7 @@ def handle_claude_run(provided_token, prompt):
     if not prompt.strip():
         return 400, _page("프롬프트 비어 있음")
     # 사람이 화면에서 띄우지만 권한 프롬프트에 답할 창구가 없는 세션이다 —
-    # 무인 경로와 같이 명시 bypass + 등록 저장소 자리(이슈 #267 · #1155 — 못 풀면 거절).
+    # 무인 경로와 같이 명시 bypass(이슈 #267). 이슈 없는 세션이라 중립 작업 폴더에서 뜬다(이슈 #20179 — 못 풀면 거절).
     # 화면에 적은 프롬프트는 통째로 사람 글이다 — `protect` 로 감싸 적은 글자 그대로 간다(이슈 #1153).
     try:
         cwd, eid = dispatch.launch_place_open()
@@ -2403,6 +2561,15 @@ def is_sessionchat_send(path):
     return iid is not None and action == "sessionchat"
 
 
+_RELAY_NOW_RE = re.compile(r"/issues/(\d{1,9})/relay-now")
+
+
+def is_relay_now(path):
+    """POST /issues/<id>/relay-now — 새 세션으로 넘어가기(이슈 #20300). 작성 줄 글·첨부가 실려 multipart 다. 숫자는 ASCII 만."""
+    m = _RELAY_NOW_RE.fullmatch(path or "")
+    return bool(m) and m.group(1).isascii()
+
+
 _SC_MARK_RE = re.compile(r"/issues/(\d{1,9})/sessionchat/mark")
 
 
@@ -2455,6 +2622,20 @@ def talk_act(iid, op, fields):
         return talkacts.act(conn, iid, op, fields, registry=registry)
     finally:
         conn.close()
+
+
+_TALK_SEEN_RE = re.compile(r"/issues/(\d{1,9})/talk/seen")
+
+
+def talk_seen(path):
+    """POST /issues/<id>/talk/seen(이슈 #20173) → 이슈 번호, 아니면 None. 숫자는 ASCII 만(`talk_op` 과 같다)."""
+    m = _TALK_SEEN_RE.fullmatch(path or "")
+    return int(m.group(1)) if m and m.group(1).isascii() else None
+
+
+def is_talk_seen(path):
+    """POST /issues/<id>/talk/seen — 대화 면이 15초마다 보내는 「보는 중」 신호(`viewing.mark`). 본문은 `token=…` 폼이다."""
+    return talk_seen(path) is not None
 
 
 _ACCEPT_RE = re.compile(r"/issues/(\d{1,9})/decisions/accept-proposals")
@@ -2540,8 +2721,62 @@ def is_ledger_call(path):
     return iid is not None and action == "ledger"
 
 
+_SEC_OP_RE = re.compile(r"/secretary/(\d{1,9})/(give|pass|seen|fold)")
+
+
+_SEC_TALK_RE = re.compile(r"/secretary/(\d{1,9})")     # 조수·임시 조수 대화(GET, 이슈 #20111 판 3)
+
+
+def is_secretary_chat_op(path):
+    """POST /secretary/<번호>/give·pass·seen·fold(이슈 #20111 판 3) → `(이슈 번호, 조작)`, 아니면 None. give·pass 는 조수 이슈,
+    seen 은 조수나 임시 조수, fold 는 임시 조수 이슈 번호다."""
+    m = _SEC_OP_RE.fullmatch(path)
+    return (int(m[1]), m[2]) if m else None
+
+
+def secretary_chat_op(sec, op, form):
+    """`/secretary/<번호>/<op>` 본문 — `give` 는 기다리는 글을 임시 조수에게(`tempsec.give_waiting`), `pass` 는 떴는지 모르는
+    임시 조수의 글을 조수 차례로(`tempsec.pass_back`), `seen` 은 그 대화를 보는 동안 새 줄이 왔다(열람을 적는다 — 「볼 것」이
+    걷힌다, 시안 7절), `fold` 는 임시 조수에 맡긴 부탁을 접는다(`tempsec.fold`). 토큰은 라우트가 쟀다."""
+    mid = ((form.get("mid") or [""])[0] or "").strip()
+    conn = tracker.connect()
+    try:
+        if op == "give":
+            return tempsec.give_waiting(conn, sec, mid)
+        if op == "seen":
+            if not secretary_board.is_chat(tracker.get(conn, sec)):
+                return 404, {"ok": False, "error": f"#{sec} 는 {secretary_board.NAME} 대화가 아니다"}
+            next_action.record_view(conn, sec, auth.acting_user())
+            return 200, {"ok": True}
+        if op == "fold":
+            fcode, text = tempsec.fold(conn, sec)
+            code, obj = fcode, ({"ok": True, "note": text} if fcode == 200 else {"ok": False, "error": text})
+        else:
+            code, obj = tempsec.pass_back(conn, sec, mid)
+    finally:
+        conn.close()
+    invalidate_agents()                 # 끈 세션이 8초 캐시 뒤에 숨지 않게
+    return code, obj
+
+
+def secretary_repo(raw, ctype=""):
+    """조수 시작 본문의 저장소 키(#20243) — JSON `{"repo": "<키>"}`(`ctype` 이 JSON 일 때)이거나 폼 칸 `repo`. 없거나 비면 None
+    (기본 조수). 키 꼴은 `secretary.start` 가 잰다. JSON 이라 밝힌 본문이 깨졌거나 객체가 아니면 `ValueError` — 기본 조수로
+    떨어지지 않게 부르는 쪽이 400 으로 거절한다."""
+    if "json" in (ctype or "").lower():
+        try:
+            obj = json.loads(raw or "{}")
+        except ValueError:
+            raise ValueError("본문이 JSON 이 아니다 — 아무것도 만들지 않았다") from None
+        if not isinstance(obj, dict):
+            raise ValueError("본문이 JSON 객체가 아니다 — 아무것도 만들지 않았다")
+        got = obj.get("repo")
+        return str(got) if got not in (None, "") else None
+    return (urllib.parse.parse_qs(raw or "").get("repo") or [None])[0] or None
+
+
 def is_secretary_ledger_call(path):
-    """POST /issues/<id>/secretary-ledger — 상시 비서가 비서 원장을 쓰는 CLI 평문 경로(`bin/secretary-ledger`,
+    """POST /issues/<id>/secretary-ledger — 조수가 조수 원장을 쓰는 CLI 평문 경로(`bin/secretary-ledger`,
     이슈 #20111). ledger 와 같은 계약(헤더 토큰 + raw 본문)."""
     iid, action = parse_issue_path(path)
     return iid is not None and action == "secretary-ledger"
@@ -2693,7 +2928,7 @@ POST_ROUTES = routes.Registry([
     # 기술지원 시작(이슈 #2022) — `bin/field-start` 가 부른다. 본문은 폼 인코딩 또는 JSON 이라 raw 로 받아 가른다.
     routes.Route("POST", "exact", fieldstart.API_PATH, "_post_api_field_start",
                  auth="header", body="raw", resp="json", name="/api/field/start"),
-    # 상시 비서 시작(이슈 #20111) — `bin/secretary-start` 가 부른다. 받는 칸이 없다.
+    # 조수 시작(이슈 #20111) — `bin/secretary-start` 가 부른다. 받는 칸은 `repo` 하나(폼 본문이나 JSON, #20243).
     routes.Route("POST", "exact", secretary.API_PATH, "_post_api_secretary_start",
                  auth="header", body="raw", resp="json", name="/api/secretary/start"),
     # handoff-relay 인계 허가·잠금(이슈 #841 spec 9.3) — relay 가 bin/relay-guard 로 부른다.
@@ -2717,6 +2952,10 @@ POST_ROUTES = routes.Registry([
     # 보여 줄 폴더·파일·포트 등록(이슈 #20059 판 2) — `bin/show` 가 부른다. 본문은 urlencode 폼, 응답 JSON.
     routes.Route("POST", "prefix", "/api/show/", "_post_api_show",
                  auth="header", body="form", resp="json", name="/api/show/<action>"),
+    # PC 등록부(이슈 #20228 판 2) — `bin/pc` 가 부른다(list·off·on). 본문은 urlencode 폼, 응답 JSON. PC 길은 라우트 여덟 — 이 접두 하나,
+    # 설정 폼 다섯(아래 `FORM_PATHS`), 값 GET(`pc_view.DATA_PATH`), 화면 GET(`pc_view.PATH`, Task 8).
+    routes.Route("POST", "prefix", "/api/pcs/", "_post_api_pcs",
+                 auth="header", body="form", resp="json", name="/api/pcs/<action>"),
     routes.Route("POST", "prefix", "/api/guard/", "_post_api_guard",
                  auth="header", body="none", resp="json",
                  name="/api/guard/relay"),
@@ -2775,6 +3014,11 @@ POST_ROUTES = routes.Registry([
                  auth="field", body="multipart", resp="html",
                  max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
                  name="/issues/<id>/sessionchat"),
+    # 새 세션으로 넘어가기(이슈 #20300) — 보내기와 같은 multipart 계약(토큰은 필드), JSON 응답.
+    routes.Route("POST", "pred", is_relay_now, "_post_relay_now",
+                 auth="field", body="multipart", resp="json",
+                 max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
+                 name="/issues/<id>/relay-now"),
     # 마킹 「이 이슈 세션에 보내기」(이슈 #1181) — mark.js 의 폼(`/inbox/mark` 와 같은 꼴), JSON 응답.
     routes.Route("POST", "pred", is_sessionchat_mark, "_post_sessionchat_mark",
                  auth="field", body="form", resp="json",
@@ -2787,6 +3031,16 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", is_talk_op, "_post_talk_op",
                  auth="field", body="form", resp="json",
                  name="/issues/<id>/talk/<op>"),
+    # 대화 면 「보는 중」 신호(이슈 #20173) — 폼 토큰, 빈 204. DB 를 안 쓴다(`viewing.mark`).
+    routes.Route("POST", "pred", is_talk_seen, "_post_talk_seen",
+                 auth="field", body="form", resp="plain",
+                 name="/issues/<id>/talk/seen"),
+    # 보는 저장소 고르기(이슈 #20179 판 4) — 폼 `repo`(낱말)·`token`, 빈 204 + `Set-Cookie`. DB 를 안 쓰고(읽기만) 감사 줄도 안 남긴다.
+    routes.Route("POST", "exact", "/scope", "_post_repo_scope",
+                 auth="field", body="form", resp="plain", max_bytes=4 * 1024, name="/scope"),
+    # 규칙 화면의 맡기기(이슈 #20293 판 2) — 폼 토큰, JSON 응답. 이슈를 만들고 설정 `rules.fix_launch` 대로 띄운다.
+    routes.Route("POST", "exact", rules_fix.PATH, "_post_rules_fix",
+                 auth="field", body="form", resp="json", max_bytes=64 * 1024, name=rules_fix.PATH),
     # 「제안대로 n건 보내기」(이슈 #1326) — `Accept: application/json` 이면 결정별 성패 JSON, 아니면 303 으로 상세.
     routes.Route("POST", "pred", is_accept_proposals, "_post_accept_proposals",
                  auth="field", body="form", resp="html",
@@ -2798,9 +3052,12 @@ POST_ROUTES = routes.Registry([
     # 기술지원 시작 화면 폼(이슈 #2022) — 띄웠거나 산 세션이 있으면 그 이슈 상세로 302, 그 밖은 알림 화면.
     routes.Route("POST", "exact", fieldstart.START_PATH, "_post_field_start",
                  auth="field", body="form", resp="html", name="/field/start"),
-    # 상시 비서 시작 화면 폼(이슈 #20111) — 응답은 위와 같은 꼴.
+    # 조수 시작 화면 폼(이슈 #20111) — 응답은 위와 같은 꼴.
     routes.Route("POST", "exact", secretary.PAGE_PATH, "_post_secretary_start",
                  auth="field", body="form", resp="html", name="/secretary/start"),
+    # 조수 대화의 들고 있는 글을 임시 조수에게·떴는지 모르는 임시 조수의 글을 조수에게(이슈 #20111 판 3) — 폼 토큰, JSON 응답.
+    routes.Route("POST", "pred", is_secretary_chat_op, "_post_secretary_chat_op",
+                 auth="field", body="form", resp="json", name="/secretary/<id>/<op>"),
     # 통합검색 「연 것」 기록(이슈 #1409 T6 — 계획 결정 8) — 창이 sendBeacon(FormData, multipart)으로, JS 대체 길은
     # urlencoded 로 보낸다. 세 표를 한 거래로 쓰고 `{"ok": true}`. 사람 칸은 `auth.acting_user()`(개인 모드 NULL).
     routes.Route("POST", "exact", "/search/open", "_post_search_open",
@@ -2813,11 +3070,14 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "exact", "/code/fetch", "_post_code_fetch",
                  auth="field", body="form", resp="html", name="/code/fetch"),
     # 저장소 점검(이슈 #20028) — 원격에서 받고 선언을 다시 잰다. `Accept: application/json` 이면 JSON, 아니면 302 로 그 저장소의 판.
-    # 사외 길에서도 받는다(결정 48 — 막는 것은 더하기·묶기·켜기다).
     routes.Route("POST", "exact", repos_page.CHECK_PATH, "_post_repos_check",
                  auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/repos/check"),
+    # 업데이트 확인(이슈 #20310) — (B) 공개 설치는 공개 클론에서 받아 보고(20초 안), (A)·모름은 다시 읽기다. `Accept: application/json` 이면
+    # JSON, 아니면 303 으로 `/update?checked=1`.
+    routes.Route("POST", "exact", update_page.CHECK_PATH, "_post_update_check",
+                 auth="field", body="form", resp="html", max_bytes=4 * 1024, name="/update/check"),
     # 저장소 더하기·묶기·끄고 켜기와 프로젝트 기본의 걸음(이슈 #20028) — `Accept: application/json` 이면 JSON, 아니면 그 걸음의 온전한 쪽이나
-    # 302. 사외 길에서는 끄기와 프로젝트 기본만 받는다(`repos_steps.OUTSIDE_OK`).
+    # 302 다.
     *(routes.Route("POST", "exact", p, "_post_repos_step",
                    auth="field", body="form", resp="html", max_bytes=4 * 1024, name=p) for p in repos_steps.PATHS),
     # 보여 주는 화면의 「끄기」(이슈 #20059 판 4) — 칸 `key`, 303 으로 목록. `/show/` 아래는 `showroute` 가 먼저 받으므로 쓰지 않는다.
@@ -2845,6 +3105,9 @@ POST_ROUTES = routes.Registry([
                  auth="field", body="form", resp="html", max_bytes=16 * 1024, name="/relay/on"),
     routes.Route("POST", "exact", "/relay/off", "_post_relay_off",
                  auth="field", body="form", resp="plain", max_bytes=16 * 1024, name="/relay/off"),
+    # PC 등록 카드의 동작(이슈 #20228 판 2) — 동작마다 따로 폼이라 길도 따로다. 성공은 303 으로 `back` 이 고른 곳, 거절은 까닭 화면.
+    *(routes.Route("POST", "exact", p, "_post_pc_form",
+                   auth="field", body="form", resp="html", max_bytes=8 * 1024, name=p) for p in pc_view.FORM_PATHS),
     # 원격 보기 바꾸기·확인·취소·되살리기(이슈 #1374 — spec 5.2·5.10) — 성공은 303 으로 진행 화면 또는 그 줄의 곳.
     routes.Route("POST", "prefix", "/o/remote-view/", "_post_remote_view",
                  auth="field", body="form", resp="html", name="/o/remote-view/<key>/<action>"),
@@ -2861,7 +3124,7 @@ POST_ROUTES = routes.Registry([
 
 # 플러그인(이슈 #929). 플러그인 라우트도 위 두 표에 같은 행으로 든다 — 정확 > 접두 > 술어와
 # 옛 사슬 폴백은 그대로다. 플러그인은 페이지 함수 `fn(path, params, token=...) -> (code, body,
-# ctype)` 만 낸다(`db_page.handle` 꼴). 토큰 검사·응답·로그는 아래 어댑터가 옛 사슬과 같은
+# ctype)` 만 낸다(`dbb_page.page` 꼴). 토큰 검사·응답·로그는 아래 어댑터가 옛 사슬과 같은
 # 순서로 한다. 플러그인이 이 모듈을 import 하면 안 되는 까닭: 운영 콘솔은 `__main__` 으로 돌아
 # `import console` 이 표가 따로인 두 번째 모듈을 싣는다 — 거기 넣은 라우트는 아무도 안 본다.
 # 등록 실패는 여기서 stderr 에만 적고, 알림함 기록은 main() 의 plugin_registry.report 가 한다.
@@ -3025,6 +3288,8 @@ ISSUE_FORM_ACTIONS = {
     "milestone-launch": "handle_milestone_launch",   # 이슈 #107 5항
     "split": "handle_split",                  # 이슈 #115
     "pin": "handle_pin",                      # 이슈 #70 8항
+    "move": "handle_move",                    # 「내가 할 일」 옮기기·되돌리기(이슈 #20152, 답은 JSON)
+    "week": "handle_week",  # 「내가 할 일」 매주 하는 일(이슈 #20152 판 3, 답은 JSON)
     "promote": "handle_promote",              # 팀으로 올리기(이슈 #2294 판 C 3.6) — 카드와 bin/issue promote
     "promote-ask": "handle_promote_ask",      # 올리기 결정(이슈 #20080) — bin/issue-promote-ask
     "req":"handle_req",                      # 이슈 #1556 — 요건 올리기·달기·떼기·고치기
@@ -3037,6 +3302,8 @@ ISSUE_FORM_ACTIONS = {
     "summary": "handle_summary",              # 요약설명(이슈 #552)
     "seen": "handle_seen",                    # 다음 할 일 「봤음」(이슈 #1327 결정 28)
     "resv": "handle_resv",                    # 예약 걸기·변경·취소(이슈 #20018 판 4)
+    "recheck": "handle_recheck",              # 다시 챙길 날 넣기·지우기·되돌리기(이슈 #20147)
+    "asker": "handle_asker",                  # 누가 바랐나 옮기기(이슈 #20259)
 }
 
 # 폼으로 오면 안 되는 동작 → 400 안내문. 제 갈래(raw·multipart 라우트)가 따로
@@ -3145,7 +3412,11 @@ def parse_op_request(query_qs, form_qs, header_token):
 
 
 def handle_op(provided_token, name, params, confirm):
-    """복구 실행. soft 즉시 / hard는 confirm=1 필수. (code, html)."""
+    """복구 실행. soft 즉시 / hard는 confirm=1 필수. (code, html) — spec 에 `go` 가 있고 성공했으면 (303, 콘솔 안 주소)다
+    (부르는 쪽이 `Location` 으로 보낸다).
+
+    차례: 토큰 403 → 미등록 404·파라미터 400 → hard 인데 확인 없음 400 → 실행 전 검사(`precheck`, 이슈 #20311)에 걸리면 409(까닭과
+    `back` 링크, 돌리지 않는다 — 검사가 던져도 같다) → 실행."""
     if not auth.form_ok(provided_token):
         return 403, _page("토큰 불일치")
     try:
@@ -3156,6 +3427,13 @@ def handle_op(provided_token, name, params, confirm):
         return 400, _page(f"파라미터 오류: {e}")
     if op["tier"] == "hard" and not confirm:
         return 400, _page("hard 동작은 확인 화면을 거쳐야 합니다")
+    why = dispatch.precheck(op)
+    if why:
+        back = op.get("back") or ""
+        link = (f'<p class="meta"><a href="{ui.addr(ui.esc(back))}">{ui.icon("arrow_back")} 돌아가기</a></p>'
+                if back else "")
+        body = (f'<div class="card"><p>지금은 돌리지 않았다: {ui.esc(name)}</p><p>{ui.esc(why)}</p>{link}</div>')
+        return 409, ui.page("돌리지 않음", body, active=back)
     try:
         out, rc = dispatch.run_op(op)
     except Exception as e:
@@ -3166,6 +3444,8 @@ def handle_op(provided_token, name, params, confirm):
             op["after"]()
         except Exception as e:  # noqa: BLE001
             print(f"[op] {name} after 실패: {type(e).__name__}: {e}", file=sys.stderr)
+    if rc == 0 and op.get("go"):
+        return 303, ui.url(op["go"])
     return 200, _page(f"{'실행됨' if rc == 0 else '실패'}: {name}\n{out}")
 
 
@@ -3179,6 +3459,13 @@ def handle_confirm(name, token, params=None):
         # 등록은 돼 있고 파라미터가 빠진 것이다. 404 로 뭉개면 진단이 틀린다 —
         # zombie-kill 이 pid 를 갖게 되며 새로 도달 가능해진 경로다(재리뷰 Minor).
         return 400, _page(f"파라미터 오류: {e}")
+    if name == "update-now":
+        # 「지금 업데이트」(이슈 #20311, 판단 59) — 화면 확인 창과 같은 내용(목표·들어오는 것·하는 일·명령 보기)의 폼. 자바스크립트 없이 연다
+        try:
+            body = update_page.confirm_body(token)
+        except Exception as e:  # noqa: BLE001 — 재료를 못 읽었으면 화면 안에서 말한다(`/update` 의 render_page 와 같은 꼴)
+            return 500, _page(f"확인 창을 그리지 못했다 — {e.__class__.__name__}: {e}"[:300])
+        return 200, ui.page("확인 필요", body, active=update_page.PATH)
     hidden_params = "".join(ui.hidden(k, v) for k, v in (params or {}).items())
     # 대상 파라미터를 버튼에 함께 낸다 — slot-down 처럼 '무엇을' 죽이는지가
     # 이름만으로 안 보이는 op 에서, 확인 화면이 대상을 숨기면 확인이 아니다.
@@ -3187,8 +3474,8 @@ def handle_confirm(name, token, params=None):
     # 취소할 길과 켜질 탭(#760 G6-21) — 종전엔 빨간 버튼 하나뿐이라 멈추려면 브라우저
     # 뒤로 가기를 찾아야 했고, 내비는 아무 탭도 안 켰다. 출발 화면은 동작 spec 의 `back` 이
     # 준다(⑧ — 링크를 거는 화면이 곧 출발지다: home 의 slot-down 은 현황 `/infra`, Claude 계정의
-    # claude-switch 는 `/infra/claude`). back 이 없는 op(감시 알림이 ntfy 로 여는 router-reboot·
-    # zombie-kill)는 기록이 있으면 뒤로 가고, 알림이 새 탭으로 열어 기록이 없으면 링크대로 현황으로 간다.
+    # claude-switch 는 `/infra/claude`). back 이 없는 op 는
+    # 기록이 있으면 뒤로 가고, 링크가 새 탭으로 열려 기록이 없으면 링크대로 현황으로 간다.
     # 여기서 기본값을 만들지 마라 — 그 갈래가 사라진다.
     back = op.get("back")
     go_back = ("" if back else
@@ -3200,13 +3487,13 @@ def handle_confirm(name, token, params=None):
         f'{ui.hidden("token", token)}{hidden_params}'
         '<div class="btns end"><button type="submit" class="btn sm danger">'
         f'{ui.icon("warning")} 정말 실행: {ui.esc(name)}{target}</button></div></form>'
-        f'<p class="meta"><a href="{ui.addr(ui.esc(back or "/infra"))}"'
+        f'<p class="meta"><a href="{ui.addr(ui.esc(back or perf_view.CHECK_PATH))}"'
         f'{go_back}>{ui.icon("arrow_back")} 취소 — 돌아가기</a></p></div>')
     return 200, ui.page("확인 필요", body, active=back or "/infra")
 
 
-# 사내 전용 링크 안내(이슈 #2294 사외 링크 설계 3.3). 사외 길 응답은 code-server·미리보기·터미널 origin 을
-# `/offsite/<호스트:포트>` 로 바꿔 내고(`config.outside_rewrite`), 이 화면이 이유와 원래 주소를 보인다. 호스트:포트는
+# 사내 망 링크 안내(이슈 #2294 사외 링크 설계 3.3). 도메인 응답은 code-server·미리보기·터미널 origin 을
+# `/offsite/<호스트:포트>` 로 바꿔 내고(`config.outside_rewrite`), 이 화면이 원래 주소를 보인다. 호스트:포트는
 # 사내 전용 origin 목록(`config.offsite_origin`)에 든 것만 받는다 — 목록 밖은 404 라 아무 주소나 띄우는 자리가 안 된다.
 _OFFSITE_HOSTPORT = re.compile(r"(?:[0-9A-Za-z.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?")
 
@@ -3215,16 +3502,68 @@ _OFFSITE_HOSTPORT = re.compile(r"(?:[0-9A-Za-z.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5
 # 폼의 `action` 에 잇는다. 폼을 보낸 주소에 조각이 있어야 302 로 간 `/show/…` 가 그것을 물려받는다(매뉴얼 비교의 `#<안내서>`).
 OFFSITE_HASH_JS = """(function(){
   /* 서버가 그린 값을 실을 때 한 번 읽어 둔다 — 조각이 바뀌어도 겹쳐 붙지 않는다. 복사 칸은 브라우저가 되살린 값이 아니라 처음 값 */
-  var t=[['offsite-text','textContent'],['offsite-url','value'],['offsite-open','href'],['offsite-register','action']]
+  var t=[['offsite-text','textContent'],['offsite-url','value'],['offsite-open','href'],['offsite-show','href'],['offsite-register','action']]
     .map(function(x){var e=document.getElementById(x[0]);return e&&{e:e,p:x[1],base:x[1]==='value'?e.defaultValue:e[x[1]]}})
     .filter(Boolean);
   function apply(){t.forEach(function(x){x.e[x.p]=x.base+location.hash})}
   apply();window.addEventListener('hashchange',apply);
 })();"""
 
+# 이 기기에서 바로 열기(이슈 #20149) — 켠 기기(`settings_page.DIRECT_OPEN_KEY`)는 안내 화면이 실리자마자 원래 주소로 간다. `replace` 라 뒤로
+# 가면 누르기 전 화면이고 다시 튀지 않는다. 주소는 이 스크립트 태그의 속성에서 읽는다 — 스크립트 글 속 주소는 응답 바꾸기가 바꾼다. `data-show`
+# (등록된 서버를 관제소 주소로 여는 길)가 있으면 끈 기기는 그리로 간다. 첫 그림 전에 화면을 가리고 문서가 다 읽힌 뒤에 떠난다 — 읽는 중에 떠나면
+# Chrome 이 나머지를 읽지 않아, 원래 주소가 답하지 않는 동안(망 밖) 빈 화면이 남는다(실측). 0.8초 안에 못 떠나면 화면이 보인다.
+# 한 창 여러 칸의 칸 안이면 원래 주소를 새 창으로 연다 — 다른 출처는 칸에 싣지 않고, https 창의 칸은 http 주소를 막는다. 방금 누른 때만이다:
+# 누른 것 없이 되살아난 칸이 스스로 창을 띄우지 않는다.
+OFFSITE_JUMP_JS = """(function(){
+  var s=document.currentScript,h=document.documentElement,on=false;
+  try{on=localStorage.getItem('%s')==='1'}catch(e){}   /* 저장소를 막은 브라우저는 끔 */
+  var to=s.getAttribute(on?'data-direct':'data-show');
+  if(!to)return;
+  function seen(){h.style.visibility=''}
+  if(on&&window.top!==window){
+    try{if(window.top.navigator.userActivation.isActive)window.top.open(to+location.hash,'_blank','noopener')}catch(e){}
+    return;
+  }
+  h.style.visibility='hidden';setTimeout(seen,800);
+  window.addEventListener('pageshow',function(e){if(e.persisted)seen()});
+  document.addEventListener('DOMContentLoaded',function(){location.replace(to+location.hash)});
+})();""" % settings_page.DIRECT_OPEN_KEY
+
+
+def _offsite_esc(addr):
+    """주소의 HTML 글 — `:` 를 글자 참조(`&#58;`)로 적는다. 안내 화면도 응답 바꾸기를 타는데 글자 그대로면 원래 주소가 다시
+    `/offsite/` 로 바뀐다. 브라우저는 참조를 풀어 보이고 복사하고 열므로 사람에게는 원래 주소 그대로다."""
+    return ui.esc(addr).replace(":", "&#58;")
+
+
+def _offsite_original(target):
+    """안내 화면 둘이 함께 쓰는 아래쪽 — 원래 주소로 열기·복사·주소 글, 도메인으로 열었으면 「이 기기에서는 다음부터 바로 열기」."""
+    offsite_abs = _offsite_esc(target)
+    copy_js = ("var i=document.getElementById('offsite-url');i.select();"
+               "(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject())"
+               ".then(function(){},function(){try{document.execCommand('copy')}catch(e){}});return false")
+    # 화면이 원래 origin 에 닿는지 미리 재지 않는다(이슈 #20105) — 도메인은 공용 IP 라 Chrome 의 Local Network Access 가 권한 창
+    # 없이는 사설 주소 요청을 막는다(실측). 그래서 바로 열기는 사람이 켠다.
+    return ('<div class="btns">'
+            f'<a class="btn sm" id="offsite-open" href="{offsite_abs}" target="_blank" rel="noopener noreferrer">원래 주소로 열기</a>'
+            f'<button type="button" class="btn sm" onclick="{ui.esc(copy_js)}">주소 복사</button></div>'
+            + (settings_page.direct_open_box("이 기기에서는 다음부터 바로 열기") if config.request_is_relay() else "")
+            + f'<p><code id="offsite-text">{offsite_abs}</code></p>'
+            f'<p><input id="offsite-url" type="text" readonly data-fresh-ignore value="{offsite_abs}" style="width:100%"></p>')
+
+
+def _offsite_doc(title, body, target=""):
+    """안내 화면 한 장. `target` 이 있고 도메인으로 온 요청이면 바로 열기 스크립트를 스타일시트 앞에 둔다 — 첫 그림 전에 가린다."""
+    doc = ui.page(title, f'<div class="card">{body}</div><script>{OFFSITE_HASH_JS}</script>')
+    if target and config.request_is_relay():
+        css = '<link rel="stylesheet"'
+        doc = doc.replace(css, f'<script data-direct="{_offsite_esc(target)}">{OFFSITE_JUMP_JS}</script>{css}', 1)
+    return doc
+
 
 def offsite_target(path, query=""):
-    """`/offsite/<호스트:포트>/<나머지>` → 원래 사내 주소(목록 밖·꼴이 틀리면 None). 스킴은 목록의 origin 것을 따른다."""
+    """`/offsite/<호스트:포트>/<나머지>` → 원래 주소(목록 밖·꼴이 틀리면 None). 스킴은 목록의 origin 것을 따른다."""
     if not path.startswith(config.OFFSITE_PATH):
         return None
     hostport, sep, rest = path[len(config.OFFSITE_PATH):].partition("/")
@@ -3240,30 +3579,11 @@ def offsite_target(path, query=""):
 
 
 def offsite_page(path, query=""):
-    """(상태, 본문) — 사내 망 전용 링크 안내 화면. 원래 주소의 `:` 는 글자 참조(`&#58;`)로 적는다 — 이 화면도 사외 길
-    응답이라 `_send_bytes` 의 바꾸기를 타는데, 글자 그대로면 원래 주소가 다시 `/offsite/` 로 바뀌어 보인다. 브라우저는
-    참조를 풀어 보이고 복사하므로 사람에게는 원래 주소 그대로다."""
+    """(상태, 본문) — 사내 망 링크 안내 화면. 바로 열기를 켠 기기는 이 화면에 머물지 않는다(`OFFSITE_JUMP_JS`)."""
     target = offsite_target(path, query)
     if target is None:
         return 404, _not_found(path)
-    offsite_abs = ui.esc(target).replace(":", "&#58;")
-    copy_js = ("var i=document.getElementById('offsite-url');i.select();"
-               "(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject())"
-               ".then(function(){},function(){try{document.execCommand('copy')}catch(e){}});return false")
-    # 「원래 주소로 열기」(이슈 #20105) — 사내 망에 있으면서 도메인(사외 길)으로 붙은 기기는 누르면 바로 열린다. href 도
-    # 같은 `&#58;` 로 적어 바꾸기를 비켜 가고, 브라우저는 풀어 원래 주소로 간다. 화면이 원래 origin 에 닿는지 미리 재지
-    # 않는다 — 사외 도메인은 공용 IP 라 Chrome 의 Local Network Access 가 권한 창 없이는 사설 주소 요청을 막는다(실측).
-    body = ('<div class="card">'
-            '<p>이 링크는 사내 망 전용이라 사외 길로는 열어 주지 못한다.</p>'
-            '<p class="meta">이 기기가 사내 망(VPN 포함)에 붙어 있으면 「원래 주소로 열기」로 바로 열린다. '
-            '사외(폰 데이터망 등)에서는 눌러도 열리지 않는다 — 사내 망에 붙은 기기에서 아래 주소를 열어라.</p>'
-            f'<p><code id="offsite-text">{offsite_abs}</code></p>'
-            f'<p><input id="offsite-url" type="text" readonly value="{offsite_abs}" style="width:100%"></p>'
-            '<div class="btns">'
-            f'<a class="btn sm" id="offsite-open" href="{offsite_abs}" target="_blank" rel="noopener noreferrer">원래 주소로 열기</a>'
-            f'<button type="button" class="btn sm" onclick="{ui.esc(copy_js)}">주소 복사</button></div>'
-            f'</div><script>{OFFSITE_HASH_JS}</script>')
-    return 200, ui.page("사내 망 전용 링크", body)
+    return 200, _offsite_doc("사내 망 링크", '<p>사내 망이나 VPN 에서 열립니다.</p>' + _offsite_original(target), target)
 
 
 def _infra_host(headers):
@@ -3297,39 +3617,54 @@ def offsite_port(path, query=""):
 
 
 def _offsite_port_page(path, query, origin, sub, why=""):
-    """「이 머신 포트」 안내 화면 — 「열기」 폼(같은 주소로 POST)과 원래 주소 줄. 원래 주소의 `:` 는 `offsite_page` 처럼 글자
-    참조(`&#58;`)로 적어 사외 길 응답 바꾸기를 비켜 간다. `why`(등록 거절 까닭, 또는 등록된 행을
-    지금 못 여는 까닭)가 있으면 머리에 상자를 두고 단추는 남긴다."""
+    """「이 머신 포트」 안내 화면 — 「열기」 폼(같은 주소로 POST)과 원래 주소 줄. `why`(등록 거절 까닭, 또는 등록된 행을 지금 못 여는
+    까닭)가 있으면 머리에 상자를 두고 단추는 남긴다. 그때는 바로 열기를 켠 기기도 튀지 않는다 — 원래 주소도 안 열린다."""
     target = origin + "/" + sub if sub else origin
-    offsite_abs = ui.esc(target).replace(":", "&#58;")
     port = origin.rsplit(":", 1)[1]
-    copy_js = ("var i=document.getElementById('offsite-url');i.select();"
-               "(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject())"
-               ".then(function(){},function(){try{document.execCommand('copy')}catch(e){}});return false")
     alert = ui.alert("열 수 없다", why, "「열기」를 누르면 지금 이 포트를 쥔 서버로 다시 등록해 본다. "
-                     "꺼졌으면 서버를 먼저 띄운다. 사내 망에서는 원래 주소로 연다.") if why else ""
-    body = ('<div class="card">'
-            f'{alert}'
-            f'<p>이 주소는 이 머신에서 세션이 띄운 서버(포트 {ui.esc(port)})다. 「열기」를 누르면 관제소에 등록하고 관제소 주소로 '
-            '연다 — 사외에서도 열리고, 내 로그인으로만 열린다.</p>'
-            f'<form method="post" action="{ui.addr(ui.esc(path + ("?" + query if query else "")))}" id="offsite-register">'
-            f'{ui.hidden("token", auth.page_token())}'
-            '<div class="btns"><button class="btn sm" type="submit">열기</button></div></form>'
-            '<p class="meta">사내 망(VPN 포함)에 붙은 기기는 「원래 주소로 열기」로 바로 열어도 된다.</p>'
-            f'<p><code id="offsite-text">{offsite_abs}</code></p>'
-            f'<p><input id="offsite-url" type="text" readonly value="{offsite_abs}" style="width:100%"></p>'
-            '<div class="btns">'
-            f'<a class="btn sm" id="offsite-open" href="{offsite_abs}" target="_blank" rel="noopener noreferrer">원래 주소로 열기</a>'
-            f'<button type="button" class="btn sm" onclick="{ui.esc(copy_js)}">주소 복사</button></div>'
-            f'</div><script>{OFFSITE_HASH_JS}</script>')
-    return ui.page("이 머신의 서버", body)
+                     "꺼졌으면 서버를 먼저 띄운다.") if why else ""
+    return _offsite_doc("관제소 PC 의 서버", (
+        f'{alert}'
+        f'<p>세션이 관제소 PC 에 띄운 서버(포트 {ui.esc(port)})입니다. 「열기」를 누르면 관제소 주소로 열립니다. 내 로그인으로만 열립니다.</p>'
+        f'<form method="post" action="{ui.addr(ui.esc(path + ("?" + query if query else "")))}" id="offsite-register">'
+        f'{ui.hidden("token", auth.page_token())}'
+        '<div class="btns"><button class="btn sm" type="submit">열기</button></div></form>'
+        '<p class="meta" style="margin-top:16px">사내 망이나 VPN 에서는 원래 주소로도 열립니다.</p>'
+        + _offsite_original(target)), "" if why else target)
 
 
-def offsite_route(method, path, query, form):
+def offsite_hop_wanted(headers):
+    """등록된 서버로 가는 `/offsite/<스킴>/…` GET 에 302 대신 `_offsite_hop` 을 낼까 — 도메인으로 온 문서 이동만. 글 속 그림이나 스크립트가
+    부른 요청은 302 여야 `/show/` 의 바이트를 받는다. 칸(데스크톱 `wdslot=1`·폰 단계 `wdstage=1`)의 문서는 iframe 이라 따로 친다."""
+    if not config.request_is_relay() or config.request_ticket() or not ui.chrome_on():
+        return False
+    dest = (headers.get("Sec-Fetch-Dest") or "").strip().lower()
+    return (dest == "document" or ui.slot_on() or ui.stage_slot_on()
+            or (not dest and "text/html" in (headers.get("Accept") or "")))
+
+
+def _offsite_hop(target, show):
+    """등록된 서버의 갈림 화면(셸 없는 작은 문서) — 바로 열기를 켠 기기는 원래 주소 `target` 으로, 끈 기기는 관제소 주소 `show` 로 곧바로
+    간다. 글은 그 주소가 오래 안 열릴 때와 칸 안에서 새 창을 연 뒤에 보인다. 스크립트가 없으면 `show` 로 새로 고친다."""
+    show_path, offsite_abs = _offsite_esc(ui.addr(show)), _offsite_esc(target)
+    return (f'<!doctype html><html lang="ko"{view.root_attrs(ui.request_view())}><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">{view.boot_script()}'
+            '<meta name="color-scheme" content="light dark"><title>여는 중</title>'
+            f'<script data-direct="{offsite_abs}" data-show="{show_path}">{OFFSITE_JUMP_JS}</script>'
+            f'<noscript><meta http-equiv="refresh" content="0;url={show_path}"></noscript>'
+            '<body style="max-width:40em;margin:24px auto;padding:0 16px;font:calc(16px * var(--uz, 1))/1.6 sans-serif;word-break:keep-all">'
+            '<p>원래 주소로 엽니다. 사내 망이나 VPN 에서 열립니다.</p>'
+            f'<p><a id="offsite-show" href="{_offsite_esc(ui.addr(show))}" style="display:inline-block;padding:10px 0">관제소 주소로 열기</a></p>'
+            f'<p><a id="offsite-open" href="{offsite_abs}" target="_blank" rel="noopener noreferrer" '
+            'style="display:inline-block;padding:10px 0">원래 주소로 열기</a></p>'
+            f'<script>{OFFSITE_HASH_JS}</script></body></html>')
+
+
+def offsite_route(method, path, query, form, hop=False):
     """`/offsite/…` 한 건 → (상태, 본문, Location 또는 None). 새 꼴(이 머신 포트, 설계 4.3)은 등록됐고 지금 열리는
-    것(`showreg.check_live`)은 `/show/` 로 302, 등록됐지만 못 여는 것(꺼짐·다른 폴더가 물려받음)은 까닭과 「열기」 화면, 안 된 것은 「열기」
+    것(`showreg.check_live`)은 `/show/` 로 302(`hop` 인 GET 은 `_offsite_hop` 화면), 등록됐지만 못 여는 것(꺼짐·다른 폴더가 물려받음)은 까닭과 「열기」 화면, 안 된 것은 「열기」
     화면이다 — GET 은 등록하지 않는다. POST 「열기」는 폼 토큰 뒤 `showreg.register` 하고 302(거절이면 까닭 화면). 지금 꼴은 GET 만
-    (`offsite_page`) — POST 는 404 다. `Location` 은 앱 경로다(접두·사외 주소는 `Handler.send_header` 몫)."""
+    (`offsite_page`) — POST 는 404 다. `Location` 은 앱 경로다(접두·도메인 주소는 `Handler.send_header` 몫)."""
     hit = offsite_port(path, query)
     if hit is None:
         if method != "GET":
@@ -3362,7 +3697,8 @@ def offsite_route(method, path, query, form):
         return 500, _page(f"등록부를 읽지 못했다: {e}"), None
     why = showreg.check_live(row) if row is not None else ""
     if row is not None and not why:
-        return 302, "", f"/show/{row['key']}/{sub}"
+        show = f"/show/{row['key']}/{sub}"
+        return (200, _offsite_hop(origin + "/" + sub, show), None) if hop else (302, "", show)
     return 200, _offsite_port_page(path, query, origin, sub, why=showroute.why_text(row, why) if why else ""), None
 
 
@@ -3403,18 +3739,19 @@ def screen_response(path, query):
 #   dv     — [연결 회차, data_version] 또는 None(`changes.dv_key()`)
 #   agents — {rows: {bg id: 행} | None, error: 사유, at: 캐시 시각, gen: 캐시 세대} 또는 None(캐시가 비었거나 낡았다 —
 #            상세·`/merge` 는 짓지 않는다, `target_ready`)
-#   shell  — {hk: {map, on, promo}, mine: [경로…], home: 경로} — 셸이 읽는 프로세스 캐시(단축키·내 메뉴·첫 화면)
+#   shell  — {hk: {map, on, promo}, mine: [경로…], home: 경로, domain: 도메인 주소, domain_up: 이어져 있나} — 셸이 읽는 프로세스 캐시
+#            (단축키·내 메뉴·첫 화면·도메인 주소)
 
-TARGET_FRAGS = (next_view.PATH, now_view.CARDS_PATH, now_view.PINS_PATH, now_view.DONE_PATH, delegate_view.CARD_PATH)
+# 「지금」 화면 조각 다섯(이슈 #20145 판 2, 5절) — 쪽은 이슈 화면으로 합쳤다. 열린 옛 「지금」 탭이 다시 받으면 빈 조각 한 줄을
+# 낸다(`data-refetch` 없음 — 되풀이해 받지 않는다). 미리 짓기 대상이 아니다
+OLD_NOW_FRAGS = ("/now/pins", "/now/next", "/now/cards", "/now/done", "/delegate/card")
+OLD_NOW_GONE = ('<div class="nw-gone" role="status"><p class="meta">새로 열어 주세요 — 「지금」은 이슈 화면으로 합쳤다</p>'
+                "</div>")
 
 
 def target_kind(path):
-    """미리 짓기 대상이면 갈래 이름(`home`·`frag`·`issues`·`merge`·`detail`), 아니면 None. 상세는 동작 없는 이슈 주소다
-    (`parse_issue_path` 가 가른다 — 라우트 갈래와 같은 잣대)."""
-    if path == "/":
-        return "home"
-    if path in TARGET_FRAGS:
-        return "frag"
+    """미리 짓기 대상이면 갈래 이름(`issues`·`merge`·`detail`), 아니면 None. 상세는 동작 없는 이슈 주소다
+    (`parse_issue_path` 가 가른다 — 라우트 갈래와 같은 잣대). `/` 는 이슈로 302 한다(#20145 판 2)."""
     if path == "/issues":
         return "issues"
     if path == "/merge":
@@ -3438,6 +3775,18 @@ def _stamp_dv():
     return ((changes.BOOT, 0), None) if w is None else w.snap()
 
 
+def _view_read():
+    """보기 설정(이슈 #20317) — 가벼운 연결로 `view.state` 를 읽는다. 무엇이 실패하든 공장값이다(화면은 늘 뜬다)."""
+    try:
+        conn = auth.light_connect()
+        try:
+            return view.state(conn, auth.acting_user())
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — 보기 값 때문에 화면이 서면 안 된다
+        return view.factory()
+
+
 def target_ctx(key, *, agents=None):
     """지금 값으로 `render_target` 의 ctx 를 짓는다. `agents` 는 라우트가 이미 잰 (행, 사유)이다 — 주면 그 값을 싣는다.
     안 주면 세션 캐시를 묻지 않고 들여다본다(`PANEL_AGENTS_AGE` 안이면 행, 비었거나 낡았으면 None)."""
@@ -3453,7 +3802,13 @@ def target_ctx(key, *, agents=None):
              if rows is not None and 0 <= age < PANEL_AGENTS_AGE else None)
     return {"token": auth.page_token(), "stamp": list(stamp), "dv": None if dv is None else list(dv), "agents": a,
             "shell": {"hk": {"map": dict(ui.hotkeys()), "on": ui.hotkeys_on(), "promo": ui.hotkeys_promo()},
-                      "mine": list(ui._MINE), "home": ui._HOME},
+                      "mine": list(ui._MINE), "home": ui._HOME, "domain": ui.domain(), "domain_up": ui.domain_up(),
+                      # 「도구 모두」 사람 차례·숨김(이슈 #20252) — 셸 값이라 지문(`state`)에 들어가 바뀌면 지은 화면이 다시 지어진다
+                      "tools": ui.tools_shell(),
+                      # 보기 설정(이슈 #20317) — 지은 문서 뿌리에 박힌다. 남긴 시각(`at`)이 지문에 들어가 바꾸면 다시 지어진다
+                      "view": _view_read(),
+                      # 따로 열기 단추·창 크기(이슈 #20297) — 셸 값이라 짓기 프로세스가 끼운다
+                      "popout": ui.popout_shell()},
             # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
             "fails": cache.failing(),
             # 등록 판(이슈 #20089 작업 6) — 짓기 프로세스는 뜰 때의 기본 저장소 키·등록 사전을 쥐고 있어 이 값으로 따라온다
@@ -3469,7 +3824,7 @@ def target_ready(key, ctx):
 # `render_target` 이 심고 되돌리는 스레드 지역 칸 — (객체, 칸 이름들)
 _TARGET_LOCALS = ((auth._REQ, ("principal", "resolver", "caller", "token")),
                   (config._RB, ("value", "origin", "ticket")),   # 표(이슈 #20059) — 빠지면 그린 뒤 표가 지워져 접기·CORS 가 안 선다
-                  (ui._REQ, ("chrome", "path", "hk")),
+                  (ui._REQ, ("chrome", "slot", "stage", "path", "hk", "scope", "peek", "query", "view")),   # 보는 저장소(이슈 #20179 판 4)·보기 설정(#20317)
                   (changes._REQ, ("held", "dv")))
 _UNSET = object()
 
@@ -3489,16 +3844,20 @@ def _locals_restore(saved):
 
 
 def render_target(key, ctx, q=None, *, adopt_shell=False):
-    """미리 짓기 대상 하나를 그린다 → (상태, 본문 str). `key = (경로, 사외 접두 | None, 크롬)`.
+    """미리 짓기 대상 하나를 그린다 → (상태, 본문 str). `key = (경로, 사외 접두 | None, 꼴, 범위)`. 꼴은 크롬 켬 `True`,
+    패널 `False`, 한 창 여러 칸의 칸 `"slot"`(이슈 #20088 — 크롬 켬의 한 꼴이다), 폰 단계 칸 `"stage"`(이슈 #20200 판 2 — 역시 크롬 켬의
+    한 꼴)이다. 범위는 기기가 기억한 보는 저장소의 범위 키
+    (전체 None, 이슈 #20179 판 4) — 그리는 동안 `ui.scope()` 다. 잠시 보기(`?repo=`)는 질의라 미리 짓지 않으니 `q` 가 없으면 없음이고,
+    라우트가 질의 붙은 주소로 부르면 그 요청의 잠시 보기를 그대로 둔다.
 
     ctx 를 이 스레드에 심고(쓰기 토큰·「누구」·요청 접두·크롬·지금 경로·단축키·신선도 번호) 그린 뒤 **심기 전 값으로
     되돌린다** — 요청 밖(짓기 프로세스)에서는 모두 빈 값으로, 라우트 안에서는 그 요청의 값으로 돌아간다. 예외도 그대로
     올린다(라우트가 지금처럼 실패 화면으로 접는다 — 짓기 쪽은 실패를 콘솔 직접 그리기로 넘긴다).
 
-    `q` 는 라우트만 준다(질의 붙은 주소 — 미리 짓지 않는다). `adopt_shell` 은 짓기 프로세스 몫이다: 내 메뉴·첫 화면
-    프로세스 캐시를 ctx 값으로 갈아 끼운다(다를 때만). 콘솔은 그 캐시의 주인이라 끼우지 않는다 — 그리는 사이 저장된 새
+    `q` 는 라우트만 준다(질의 붙은 주소 — 미리 짓지 않는다). `adopt_shell` 은 짓기 프로세스 몫이다: 내 메뉴·첫 화면·
+    「도구 모두」 차례 프로세스 캐시를 ctx 값으로 갈아 끼운다(다를 때만). 콘솔은 그 캐시의 주인이라 끼우지 않는다 — 그리는 사이 저장된 새
     값을 옛 ctx 가 되덮으면 안 된다. 세션 목록은 ctx 값만 읽는다 — 묻거나 갱신을 걸지 않는다."""
-    path, prefix, chrome = key
+    path, prefix, form, scope_key = key
     kind = target_kind(path)
     if kind is None:
         raise ValueError(f"미리 짓기 대상이 아니다: {path}")
@@ -3510,17 +3869,32 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
             ui.set_mine(mine)
         if (shell.get("home") or "") != ui._HOME:
             ui.set_home(shell.get("home") or "")
+        tools = shell.get("tools") or {}
+        if tools != ui.tools_shell():              # 「도구 모두」 차례·숨김(이슈 #20252) — 저장 뒤 짓기 프로세스도 따라온다
+            ui.set_tools(tools.get("order") or (), tools.get("hide") or ())
+        ui.set_domain(shell.get("domain") or "")
+        up = bool(shell.get("domain_up"))
+        if up != ui.domain_up():                   # 짓기 프로세스에는 중계 스레드가 없다 — 콘솔이 잰 값으로 답한다
+            ui.set_domain_up_source(lambda: up)
+        pop = shell.get("popout") or {}
+        if pop and pop != ui.popout_shell():       # 따로 열기 단추·창 크기(이슈 #20297) — 저장 뒤 짓기 프로세스도 따라온다
+            ui.set_popout(bool(pop.get("btn", True)), pop.get("size") or "mid")
         config.adopt_repos(ctx.get("repos"))       # 콘솔의 등록 판 — 첫 등록 뒤 재시작 없이 상세가 그 저장소를 안다(이슈 #20089)
     saved = _locals_save()
     try:
         auth.bind_request({})
         auth.bind_page_token(ctx.get("token") or "")
         config.set_request_base(prefix, None)
-        ui.set_chrome(bool(chrome))
+        ui.set_chrome(bool(form))
+        ui.set_slot(form == "slot")
+        ui.set_stage_slot(form == "stage")
         ui.set_request_path(_app_path(path))
+        ui.set_scope(scope_key, ui.peek() if q else None)
         hk = shell.get("hk")
         if hk is not None:
             ui.bind_request_hotkeys(hk.get("map") or {}, hk.get("on", True), hk.get("promo", True))
+        if shell.get("view") is not None:
+            ui.bind_request_view(shell["view"])
         changes._REQ.held = tuple(ctx["stamp"])
         dv = ctx.get("dv")
         changes._REQ.dv = None if dv is None else tuple(dv)
@@ -3538,21 +3912,9 @@ def _qint(q, name):
 def _draw_target(kind, path, ctx, q):
     token = ctx.get("token") or ""
     a = ctx.get("agents")
-    if kind == "home":
-        return 200, now_view.render_page(token, added=_qint(q, "added"), snap=_load_snapshot(),
-                                         nx=(q.get("nx") or [""])[0])
-    if kind == "frag":
-        if path == next_view.PATH:
-            return 200, next_view.render_fragment(token, snap=_load_snapshot())
-        if path == now_view.CARDS_PATH:
-            return 200, now_view.render_cards_fragment(token)
-        if path == now_view.PINS_PATH:
-            return 200, now_view.render_pins_fragment(token)
-        if path == now_view.DONE_PATH:
-            return 200, now_view.render_done_fragment(token)
-        return 200, delegate_view.render_card_fragment(token)
     if kind == "issues":
-        return 200, flow_view.render_page(token, q=(q.get("q") or [""])[0])
+        return 200, flow_view.render_page(token, q=(q.get("q") or [""])[0], added=_qint(q, "added"),
+                                          nx=(q.get("nx") or [""])[0], t=flow_view.tab_param(q))
     if kind == "merge":
         rows = a.get("rows") if a else None
 
@@ -3563,7 +3925,8 @@ def _draw_target(kind, path, ctx, q):
             return list(rows.values())
         return 200, merge_queue.render_page(token, pushed=(q.get("pushed") or [""])[0] == "1",
                                             raced=(q.get("raced") or [""])[0] == "1",
-                                            show_all=(q.get("all") or [""])[0] == "1", agents=agents)
+                                            show_all=(q.get("all") or [""])[0] == "1", agents=agents,
+                                            page=(q.get("page") or ["1"])[0], at=(q.get("at") or [None])[0])
     # detail
     iid = parse_issue_path(path)[0]
     rows, agents_error = (a.get("rows"), a.get("error") or "") if a else (None, "세션 목록 캐시가 비었다")
@@ -3680,7 +4043,7 @@ def _pb_extra():
 
 def _pb_detail_key(iid, like):
     path = f"/issues/{int(iid)}"
-    return (path, like[1], like[2]) if like is not None else (path, None, True)
+    return (path, like[1], like[2], like[3]) if like is not None else (path, None, True, None)
 
 
 def _pb_log(msg):
@@ -3738,7 +4101,9 @@ def _menu_issues():
     if not got.get("ok"):
         raise RuntimeError(got.get("error") or "짓기 프로세스가 못 셌다")
     _pb_kick(got.get("stale") or ())
-    return menucount.Tally(got["n"], got["rows"])
+    return menucount.Tally(got["n"], got["rows"], bad=got.get("bad") or 0, by=got["by"], bad_by=got.get("bad_by") or {},
+                           field_n=got.get("field_n") or 0, field_bad=got.get("field_bad") or 0,
+                           field_by=got.get("field_by") or {})
 
 
 def menu_counter(**kw):
@@ -3752,11 +4117,29 @@ def menu_counter(**kw):
 
 MENU = menu_counter()
 statusbar.BOARD.menu = lambda: MENU.view()       # 상태 표시줄의 「결정」·「내 차례」가 메뉴 숫자와 같은 값을 읽는다(이슈 #20109)
+scope_picker.MENU = lambda: MENU.view()          # 고르개 판의 줄마다 손댈 것·「다른 저장소 n」도 같은 값(이슈 #20179 판 4 작업 7)
+statusbar.BOARD.agents = lambda: (_agents_warm(), peek_agents(PANEL_AGENTS_AGE)[0])[1]       # 뒤 대화 칸 신호(`turns`, 이슈 #20156)가 읽는 산 목록 — 묻지 않고 낡으면 요청 밖에서 데운다
 
 
 def _menu_count():
     """메뉴 숫자 데몬 스레드 `menu-count`(`main` 몫) — 5초마다, 변경 번호가 오르면 바로 센다. 미리 짓기를 켠 뒤에 띄운다."""
     return menucount.start_thread(MENU)
+
+
+RELAY_UP_PATH = "/relay/up"      # `bin/console-app-open` 의 `RELAY_UP_PATH` 와 같은 값 — 처리기는 저장소 모듈을 안 싣는다
+
+
+def relay_up_reply():
+    """`/relay/up` 의 답 `{"up", "rung", "lan"}`(이슈 #20162, #20219 판 3). `up` 은 「도메인으로 열기」가 켜져 있고 중계가 지금
+    이어졌나, `rung` 은 물러서기 판정(`relayreach.rung_now` — 설정 화면의 「옮기는 차례」와 띠가 읽는 것과 같다), `lan` 은 켜져
+    있을 때만 사내 화면 뿌리 `<team.lan_url>/c/<주인>` 이고 모르면 빈 글이다. 읽다 무엇이 틀리면 닫힌 쪽(처리기는 직접 주소로 연다)."""
+    try:
+        st, on, owner, _team = settings_page.relay_state()
+        state = st.get("state")
+        return {"up": bool(on and state == "up"), "rung": relayreach.rung_now(on, state),
+                "lan": relayreach.lan_base(relay_client.lan_url(), owner) if on else ""}
+    except Exception:  # noqa: BLE001 — 토큰 없는 답이 콘솔 오류를 새지 않는다
+        return {"up": False, "rung": "direct", "lan": ""}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3793,9 +4176,10 @@ class Handler(BaseHTTPRequestHandler):
                 if k.lower() == "content-type":
                     ct = v
                     break
-        # 사외 길 요청이면 저장된 글 속 관제소 절대 주소를 사외 주소로(사외 링크 설계 3.1) — 압축 **전**, 길이는 바꾼 뒤로
+        # 도메인으로 온 요청이면 저장된 글 속 관제소 절대 주소를 도메인 주소로(사외 링크 설계 3.1) — 압축 **전**, 길이는 바꾼 뒤로.
+        # 내려받는 파일(`headers` 로 판정)은 원본 그대로다
         if not show:
-            data = config.outside_rewrite(data, ct)
+            data = config.outside_rewrite(data, ct, headers)
         compressible = gzip_type(ct)
         accept = self.headers.get("Accept-Encoding")
         if should_gzip(ct, len(data), accept):
@@ -3946,24 +4330,38 @@ class Handler(BaseHTTPRequestHandler):
         (`ui.addr`). 핸들러·모듈은 접두 없는 앱 경로를 그대로 넘기고, 접두가 비면(개인 모드) 값은 그대로 나간다.
         사외 길 요청이면 관제소 절대 주소도 사외 주소로 바꾼다(`config.outside_rewrite_url`, 사외 링크 설계 3.1)."""
         if keyword.lower() == "location":
-            value = config.outside_rewrite_url(ui.addr(self._slot_location(self._forward_location(value))))
+            value = config.outside_rewrite_url(ui.addr(self._slot_location(self._forward_location(self._relay_location(value)))))
         super().send_header(keyword, value)
 
     def _slot_location(self, value):
         """칸 모드 요청(`wdslot=1`, 이슈 #20088)의 리다이렉트면 콘솔 앱 경로 `Location` 에 `wdslot=1` 을 잇는다(`_redirect` 의
         `chrome=0` 잇기와 같은 꼴, 조각 `#…` 은 뒤에 그대로). POST 302 는 라우트마다 이 머리를 직접 쓰므로 `_redirect` 가
-        아니라 여기 한 자리다 — 빠지면 칸 안 폼 제출의 착지가 크롬 켬으로 서 칸 안에 레일이 한 겹 더 선다."""
-        if (not ui.slot_on() or getattr(self, "_resp_code", None) not in self._REDIRECTS
+        아니라 여기 한 자리다 — 빠지면 칸 안 폼 제출의 착지가 크롬 켬으로 서 칸 안에 레일이 한 겹 더 선다. 폰 단계 칸 문서(`wdstage=1`,
+        이슈 #20200 판 2)도 같은 까닭으로 `wdstage=1` 을 잇는다 — 빠지면 착지에 하단 탭이 한 겹 더 선다.
+        따로 창·알림 판·조수 창의 POST 착지도 크롬 끔을 잇는다(이슈 #20297) — `chrome=0`, 조수 창이면 `secwin=1` 도."""
+        marks = ([f"{ui.SLOT_PARAM}=1"] if ui.slot_on() else []) + ([f"{ui.STAGE_PARAM}=1"] if ui.stage_slot_on() else [])
+        if not ui.chrome_on():
+            marks += ["chrome=0"] + (["secwin=1"] if ui.secwin_on() else [])
+        if (not marks or getattr(self, "_resp_code", None) not in self._REDIRECTS
                 or not isinstance(value, str) or not value.startswith("/") or value.startswith("//")):
             return value
         parts = urllib.parse.urlsplit(value)
-        mark = f"{ui.SLOT_PARAM}=1"
-        if mark in parts.query.split("&"):
+        have = parts.query.split("&") if parts.query else []
+        add = [m for m in marks if m not in have]
+        if not add:
             return value
-        query = f"{parts.query}&{mark}" if parts.query else mark
-        return urllib.parse.urlunsplit(parts._replace(query=query))
+        return urllib.parse.urlunsplit(parts._replace(query="&".join(have + add)))
 
     _REDIRECTS = (301, 302, 303, 307, 308)
+
+    def _relay_location(self, value):
+        """사외 길의 리다이렉트면 콘솔 앱 경로 `Location` 에 탭의 범위 `repo=<낱말>` 을 잇는다(이슈 #20179 판 6 작업 2 고침) — 쿠키가 떨어지는
+        길에서 탭의 기억은 주소라, 폼 POST 뒤 302 나 GET 302(`/decisions?d=` 등)가 그것을 떨구면 착지가 「전체」다. 탭의 범위는 들머리가
+        심은 `ui.scope()`(질의 `repo=`, 없으면 같은 출처 `Referer` 의 것)이고, 「전체」면 잇지 않는다. `repo=` 를 다른 뜻으로 읽는 경로
+        (`scope.OTHER_REPO`)는 `wdscope=` 로 잇고(고침 2), 이미 범위가 있는 주소는 그대로다(`scope.carry_url`). 쿠키가 있는 길은 손대지 않는다."""
+        if not config.request_is_relay() or getattr(self, "_resp_code", None) not in self._REDIRECTS:
+            return value
+        return scope.carry_url(value, scope.word_of(ui.scope()))
 
     def send_response(self, code, message=None):
         """상태 번호를 적어 둔다 — `_forward_location` 이 리다이렉트인지 본다."""
@@ -4001,9 +4399,11 @@ class Handler(BaseHTTPRequestHandler):
         `_slot_location` 이 GET·POST 302 모두에 잇는다(이슈 #20088)."""
         if not ui.chrome_on():
             parts = urllib.parse.urlsplit(loc)
-            if "chrome=0" not in parts.query.split("&"):
-                query = f"{parts.query}&chrome=0" if parts.query else "chrome=0"
-                loc = urllib.parse.urlunsplit(parts._replace(query=query))
+            # 조수 창 모드(이슈 #20243)면 `secwin=1` 도 잇는다 — 창 안 `/secretary` 입구가 대화로 302 할 때 창 꼴을 잃지 않게
+            for kv in ("chrome=0",) + (("secwin=1",) if ui.secwin_on() else ()):
+                if kv not in parts.query.split("&"):
+                    parts = parts._replace(query=f"{parts.query}&{kv}" if parts.query else kv)
+            loc = urllib.parse.urlunsplit(parts)
         self.send_response(302)
         self.send_header("Location", loc)
         self.end_headers()
@@ -4037,7 +4437,7 @@ class Handler(BaseHTTPRequestHandler):
         라우트를 fetch 로도 부르는 쪽이 그 헤더로 JSON 응답을 받는 계약이라, 413
         도 같은 계약을 따른다(브라우저 폼 제출은 그 헤더를 안 싣는다)."""
         # 이 전환은 **이 함수를 거치는 오류에만** 걸린다 — 413 전부와 표 라우트의
-        # 헤더 토큰 403(`_run_post_route`), /db/q 의 403 이다. 옛 사슬(폴백)의 폼
+        # 헤더 토큰 403(`_run_post_route`)이다. 옛 사슬(폴백)의 폼
         # 403 은 `code, body = 403, _page(...)` 로 공통 _send 를 타서 Accept 와
         # 무관하게 HTML 이다 — JSON 을 받으려는 새 라우트는 표에 올리거나 이
         # 함수로 내라.
@@ -4092,7 +4492,7 @@ class Handler(BaseHTTPRequestHandler):
         self._route_fn(route)(u, length)
 
     def _relay_unrewrite_body(self, length):
-        """사외 길 POST 의 본문을 라우트보다 **먼저** 읽어, 보낸 글 속 사외 주소를 사내 주소로 되돌린다(`config.outside_unrewrite_body`
+        """사외 길 POST 의 본문을 라우트보다 **먼저** 읽어, 보낸 글 속 사외 주소를 직접 주소로 되돌린다(`config.outside_unrewrite_body`
         — 사외 링크 설계 3.5 「저장된 글은 그대로」). 사외 화면의 고치기 폼은 응답 바꾸기로 바뀐 글을 싣고 오므로, 되돌리지 않으면
         저장할 때 사외 주소·`/offsite/` 가 DB 에 박힌다. 모든 POST 본문(표 라우트·플러그인 폼·옛 사슬·`/perm`)이 이 뒤에서
         `self.rfile.read(length)` 로 읽으니 여기 한 자리다. 413 판정 **뒤**에 부른다(상한 넘는 본문을 읽지 않게). 바뀐 길이를 돌려주고
@@ -4128,15 +4528,33 @@ class Handler(BaseHTTPRequestHandler):
         config.set_request_base(prefix, tlsserve.relay_origin(self), tlsserve.relay_ticket(self))
         _REQ.via = "relay" if prefix is not None else ""    # `_log` 의 ` via=relay` 꼬리 — 출처 주소가 아니라 이 판정 하나로
 
+    def _bind_scope(self):
+        """이 요청의 보는 저장소를 심는다(이슈 #20179 판 4) — 기기 쿠키의 기억한 값과 주소 `?repo=` 의 잠시 보기. `_bind_relay_base` 다음에
+        부른다. 사외 길은 중계가 쿠키를 떼므로 탭의 주소 `repo=`(`repo=` 가 다른 뜻인 경로는 `wdscope=`, 없으면 같은 출처 `Referer` 의 것)가
+        기억이다(판 6 작업 2, `scope.entry`).
+        요청마다 덮어쓴다 — 같은 스레드의 앞 요청 값이 안 남는다. 짝(지움)은
+        `do_GET`·`do_POST` 의 `finally`(`ui.clear_scope`). 어떤 실패도 요청을 막지 않는다(`scope.entry` 가 전체로 접는다)."""
+        try:
+            parts = urllib.parse.urlsplit(self.path)
+            query, path = parts.query, _app_path(parts.path)
+        except ValueError:          # `http://[abc/x` 꼴 — 깨진 요청 대상은 잠시 보기 없음으로 읽고, 거절은 라우트 몫이다
+            query, path = "", ""
+        ui.set_scope(*scope.entry(self.headers, query, connect=auth.light_connect, path=path))   # 요청마다 — 스키마·이관을 도는 tracker.connect 대신(최종 리뷰 Minor)
+        # 사외 길 GET 문서의 범위를 Referer 로 정했으면 문서가 제 주소에 적는다(판 6 작업 2 고침 2, `ui.relay_doc_attrs`). 쿠키 길은 Referer 를 안 읽는다
+        ui.set_relay_fill(getattr(self, "command", "") == "GET" and config.request_is_relay() and scope.relay_tab(self.headers, query, path)[1])
+        ui.set_request_query(query)     # 잠시 보기 띠의 「바꾸기」·「돌아가기」 주소(작업 8) — `clear_scope` 가 함께 지운다
+
     def _guest_refused(self, method):
-        """손님(이슈 #20059 판 4)의 요청이 표가 든 `/show/<열쇠>/…` 가 아니면 글 없는 404 로 답하고 True.
+        """손님(이슈 #20059 판 4)의 요청이 표가 든 `/show/<열쇠>/…` 가 아니면 글 없는 404 로 답하고 True. 표로 온 `POST` 는 주인의
+        표여도 같다 — 팀 서버가 표로 넘기는 `POST` 는 `/show/` 뿐이고(`server.relay.ticket_check`), 콘솔도 표만으로 쓰기 라우트에
+        닿지 못하게 한 겹 더 막는다. 응답 접기(`_send_bytes`)는 쓰기가 끝난 뒤라 이 몫을 못 한다.
 
         막을 주소를 세지 않고 열 주소 하나를 잰다 — 새 라우트(정확 경로 `/show` 포함)는 저절로 막힌다. `do_GET`·`do_POST` 가
         라우트 표·413 판정·본문 읽기·봉한 번호 넘김보다 먼저 부른다. 표까지 보는 까닭은 예외 화면이다 — `_send_bytes` 의 접기는
         표가 있을 때만 서서, 표 없는 손님을 들이면 쓰기 토큰을 품은 콘솔 화면이 나갈 수 있다. 경로는 풀지 않은 글자 그대로
         잰다(`showroute.split`). 로그에는 주소를 적지 않는다 — 꼴이 틀린 주소에도 열쇠나 표가 들 수 있다."""
         if not tlsserve.relay_guest_malformed(self):     # 꼴이 틀린 손님 머리는 주인도 손님도 아니다 — 어느 주소든 거절한다
-            if not tlsserve.relay_guest(self):
+            if not tlsserve.relay_guest(self) and not (method == "POST" and config.request_ticket()):
                 return False
             if config.request_ticket() and showroute.split(self.path.partition("?")[0]) is not None:
                 return False
@@ -4145,27 +4563,49 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _target_key(self, path):
-        """지금 요청의 미리 짓기 열쇠 `(앱 경로, 사외 접두 | None, 크롬)` — 들머리가 심은 요청 값에서 읽는다(이슈 #20060 판 3)."""
-        return path, (config.base_path() if config.request_is_relay() else None), ui.chrome_on()
+        """지금 요청의 미리 짓기 열쇠 `(앱 경로, 사외 접두 | None, 꼴, 범위)` — 들머리가 심은 요청 값에서 읽는다(이슈 #20060 판 3).
+        범위는 기기가 기억한 보는 저장소(`ui.scope()`, 이슈 #20179 판 4)다 — 잠시 보기(`?repo=`)는 질의라 열쇠에 안 든다."""
+        if ui.chrome_on() and ui.slot_on():
+            form = "slot"
+        elif ui.chrome_on() and ui.stage_slot_on():
+            form = "stage"                 # 폰 단계 칸(이슈 #20200 판 2) — 들머리가 `wdstage` 를 떼어 맨 주소와 같은 판정을 받는다
+        else:
+            form = ui.chrome_on()
+        return path, (config.base_path() if config.request_is_relay() else None), form, ui.scope()
 
     def _target_body(self, u, q, agents=None):
-        """다섯 대상 갈래의 (code, body) — 미리 짓기가 켜졌고 질의 없는 GET 이면 저장소를 먼저 본다(`prebuild.Manager.get`),
+        """다섯 대상 갈래의 (code, body) — 미리 짓기가 켜졌고 질의 없는 GET(사외 길 탭 범위 `repo=` 는 질의로 치지 않는다, #20331)이면 저장소를 먼저 본다(`prebuild.Manager.get`),
         아니면 지금처럼 직접 그린다. 머리·사외 바꿔 쓰기·압축은 부르는 쪽의 `_send` 그대로다(본문만 바뀐다). `agents` 는 상세·
         `/merge` 라우트가 잰 (행, 사유). 사외 접두면 셸 자산 주소(`/assets/<해시>`)를 이 콘솔에 등록해 둔다 — 짓기 프로세스나
         앞선 요청이 그린 본문이 가리키는 주소다. 직접 그리기의 예외는 그대로 올린다(라우트가 실패 화면으로 접는다)."""
         key = self._target_key(u.path)
         mgr = _PREBUILD
-        # 칸 모드(`wdslot=1`, 이슈 #20088)는 미리 짓지 않는다 — 열쇠에 칸 모드가 없어 저장소의 크롬 켬 판을 내 버린다.
-        # 들머리가 `wdslot` 을 질의에서 떼어 내므로(`_drop_query_key`) 맨 주소의 칸 요청은 `u.query` 가 빈다 — 이 줄이 막는다.
-        # 열쇠를 늘리지 않는 대신이다(칸 모드 판 짓기는 판 3). 첫 진입 부트(`deskboot.js`)를 실을 요청도 같다 — 저장소 판엔
-        # 그 스크립트가 없어, 미리 지은 대상(`/`·`/issues`·`/merge`·상세)으로 처음 들어온 데스크톱이 셸로 갈아타지 못한다.
-        if mgr is None or u.query or self.command != "GET" or ui.slot_on() or ui.desk_boot_on():
+        # 칸(`wdslot=1`, 이슈 #20088)은 열쇠의 꼴이 달라 제 판을 낸다 — 들머리가 `wdslot` 을 질의에서 떼어 내므로(`_drop_query_key`)
+        # 맨 주소의 칸 요청도 `u.query` 가 빈다. 첫 진입 부트(`deskboot.js`)를 실을 요청은 저장소 판에 그 한 줄을
+        # 끼운다 — 사외 길은 데스크톱 문서마다 부트가 실려(이슈 #20148) 저장소를 건너뛰면 브라우저 탭까지 느려진다.
+        # 사외 길 탭의 `repo=` 는 그 탭의 기억이고 열쇠의 범위 칸(`ui.scope()`)에 이미 들었다 — 잠시 보기가 아니라(`scope.entry`) 질의 판정에서
+        # 뺀다. 안 빼면 저장소를 고른 탭의 이동이 늘 직접 그리기다(#20331 실측: `/issues` 0.6~1.1초 대 지은 본문 0.01초). 다섯 대상은 모두
+        # 범위를 따라가는 화면이라 탭 범위 이름이 `repo` 다(`scope._tab_key`). 쿠키 길의 `repo=` 는 잠시 보기라 그대로 직접 그린다
+        qu = _drop_query_key(u, "repo") if config.request_is_relay() else u
+        if mgr is None or qu.query or self.command != "GET":
             return render_target(key, target_ctx(key, agents=agents), q)
         ctx, state, gen = _pb_ctx(key, agents)
         mode = (self.headers.get("Sec-Fetch-Mode") or "").strip().lower()
         # 사람 = 토큰 머리 없는 요청(세션·CLI 가 아니다). 쪽 이동 = navigate, 또는 Fetch Metadata 가 없는 요청(`next_action.human_get` 과
         # 같은 판단 — https 가 아닌 주소엔 그 머리가 안 붙는다). 조각 fetch(`cors`·`same-origin`)는 다시 짓기를 깨우지 않는다.
+        boot = ui.desk_boot_on()
+        sboot = ui.stage_boot_on()       # 폰 단계 갈아타기 부트(이슈 #20200 판 2) — 같은 까닭으로 끼운다(데스크톱 부트 뒤 자리)
+        ui.set_desk_boot(False)          # 저장소가 직접 그려도 부트 없는 판이어야 아래 끼우기가 한 번만 선다
+        ui.set_stage_boot(False)
         out = mgr.get(key, ctx, state, gen, human=not self.headers.get("X-Watchdog-Token"), nav=mode in ("", "navigate"))
+        if boot:
+            out = out[0], ui.add_desk_boot(out[1])
+        if sboot:
+            out = out[0], ui.add_stage_boot(out[1])
+        # 사외 길에서 범위를 Referer 로 정한 요청 — 짓기 프로세스는 요청 지역 값 `relay_fill` 을 몰라 지은 본문에 fill 이 없다(최종 리뷰 I-1).
+        # 사외 길 질의 `repo=` 로 범위가 온 요청은 주소에 이미 범위가 있어 fill 이 꺼져 있다(`relay_tab` 의 둘째 값) — 지은 본문 그대로 낸다(#20331)
+        if ui.relay_fill_on():
+            out = out[0], ui.add_relay_fill(out[1])
         if key[1] is not None:
             ui.shell_css_url()
             ui.manifest_url()
@@ -4176,6 +4616,8 @@ class Handler(BaseHTTPRequestHandler):
         _REQ.logged = False
         auth.bind_request(self.headers)
         self._bind_relay_base()
+        self._bind_scope()
+        ui.bind_request_view(_view_read)     # 보기 설정(이슈 #20317) — 문서를 그릴 때 한 번 읽는다
         # 화면 신선도 번호는 요청 들머리에서 잡는다(이슈 #20004 설계 2.3) — 그린 뒤에 재면 그리는 사이의 쓰기를 놓친다.
         changes.begin()
         try:
@@ -4188,48 +4630,81 @@ class Handler(BaseHTTPRequestHandler):
             changes.end()
             ui.set_request_path(None)    # 요청 밖(같은 스레드에서 그리는 시험·도구)에 앞 요청 주소가 새지 않게
             ui.set_slot(False)           # 칸 모드·첫 진입 부트도 같은 까닭으로 지운다(이슈 #20088)
+            ui.set_stage_slot(False)     # 단계 칸 문서도(이슈 #20200 판 2)
             ui.set_desk_boot(False)
+            ui.set_secwin(False)         # 조수 창 모드도(이슈 #20243)
+            ui.set_stage_boot(False)
+            ui.clear_scope()             # 보는 저장소도 같은 까닭으로(이슈 #20179 판 4)
+            ui.clear_request_view()      # 보기 설정도(이슈 #20317)
 
     def _do_get(self):
         _REQ.ua = self.headers.get("User-Agent", "")
         try:
             u = urllib.parse.urlparse(self.path)
-            entry = False
             if u.path == "/":
                 # 사외 길은 중계가 `Host` 를 떼므로 바깥 origin 의 호스트로 견준다
                 host = urllib.parse.urlsplit(tlsserve.relay_origin(self)).netloc or self.headers.get("Host", "")
                 _REQ.nav = nav_mark(self.headers, host, config.base_path())
-                entry = entry_nav(self.headers, host, config.base_path())
             ui.set_request_path(_app_path(u.path))   # 서브탭 aria-current 의 page/true 가르기(이슈 #2308) — 요청마다 덮어쓴다
             q = urllib.parse.parse_qs(u.query)
             # 패널 컨텍스트(spec §3) — 요청마다 리셋한다. `chrome=0` 만 끈다.
             ui.set_chrome((q.get("chrome") or [""])[0] != "0")
+            # 조수 창 모드(이슈 #20243 작업 6) — `chrome=0` 과 함께인 `secwin=1` 만 켠다. 요청마다 덮어쓴다.
+            ui.set_secwin(not ui.chrome_on() and (q.get("secwin") or [""])[0] == "1")
             # 칸 모드(이슈 #20088) — `wdslot=1` 만 켠다. 첫 진입 부트는 아래 셸 판정이 정한다. 둘 다 요청마다 덮어쓴다.
             ui.set_slot((q.get(ui.SLOT_PARAM) or [""])[0] == "1")
+            # 단계 칸 문서(이슈 #20200 판 2) — `wdstage=1` 만 켠다. 껍데기 표지 `stage` 는 아래 셸 판정이 `q` 로 읽는다(떼기 앞이다).
+            ui.set_stage_slot((q.get(ui.STAGE_PARAM) or [""])[0] == "1")
             ui.set_desk_boot(False)
-            # 한 창 여러 칸 셸 문서(이슈 #20088) — 사외 접두 묶기(do_GET) 뒤, 라우트·미리 짓기 앞. 바깥에서 연 `/` 의 첫 화면
-            # 302 는 먼저 보낸다 — 따라온 문서 이동이 그 화면 주소로 셸을 받는다.
+            ui.set_stage_boot(False)
+            if u.path == "/":
+                # 들머리(이슈 #20010 → #20145 판 2 판단 22·23) — 「지금」 쪽은 이슈 화면으로 합쳤다. `/` 는 무엇이든 302 한다:
+                # 고른 첫 화면, 없거나 서지 않으면 `/issues`. 담기 뒤 `?added=`·머지 실패 행의 `?nx=` 는 이슈 화면이 토스트로
+                # 받는다(고정 낱말만 — 되울리지 않는다). 셸 질의 둘(칸 `wdslot`, 셸 아님 `desk`)은 이어 싣는다. 셸 판정보다
+                # 먼저다 — 따라온 문서 이동이 그 화면 주소로 셸을 받는다.
+                dest = ui.home_path()
+                added = _qint(q, "added")
+                nx = (q.get("nx") or [""])[0]
+                if added is not None:
+                    dest = f"/issues?added={added}"
+                elif nx in ("retry", "dismiss", "refused"):
+                    dest = f"/issues?nx={nx}"
+                keep = [(k, v) for k, v in urllib.parse.parse_qsl(u.query)
+                        if k in (ui.SLOT_PARAM, desk.OFF_PARAM, ui.STAGE_PARAM, ui.STAGE_SHELL_PARAM)]
+                if keep:
+                    dest += ("&" if "?" in dest else "?") + urllib.parse.urlencode(keep)
+                self._redirect(dest)
+                return
+            # 한 창 여러 칸 셸 문서(이슈 #20088) — 사외 접두 묶기(do_GET) 뒤, 라우트·미리 짓기 앞.
             app = _app_path(u.path)
             relay = config.request_is_relay()
-            home_hop = (u.path == "/" and (u.query == HOME_OPEN or (not u.query and entry))
-                        and ui.home_path() != "/")
-            if not home_hop:
-                if desk.wants_shell(self.command, app, q, self.headers, relay):
+            if not config.request_ticket():     # 표 주소(격리 문서·손님)에는 셸도 부트도 없다
+                if desk.wants_shell(self.command, app, q, self.headers):
                     target = app + ("?" + u.query if u.query else "")
-                    self._send_bytes(200, desk.render_shell(target, stamp=changes.stamp()).encode(),
+                    self._send_bytes(200, desk.render_shell(target, stamp=changes.stamp(), keep=relay).encode(),
                                      "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
                     _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
                     return
-                ui.set_desk_boot(desk.boot_wanted(self.command, app, q, self.headers, relay))
+                # 폰 단계 껍데기(이슈 #20200 판 2) — 주소 표지 `stage=1` 인 크롬 화면 문서 이동. 판정은 떼기 앞의 `q` 를 읽는다.
+                if stageshell.wants_shell(self.command, app, q, self.headers):
+                    sq = _drop_query_key(_drop_query_key(_drop_query_key(u, ui.STAGE_SHELL_PARAM), stageshell.HIST_PARAM),
+                                         stageshell.MENU_PARAM).query
+                    target = app + ("?" + sq if sq else "")
+                    self._send_bytes(200, stageshell.render_shell(target, stamp=changes.stamp()).encode(),
+                                     "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+                    _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
+                    return
+                ui.set_desk_boot(desk.boot_wanted(self.command, app, q, self.headers))
+                ui.set_stage_boot(stageshell.boot_wanted(self.command, app, q, self.headers, relay))
             # 셸 질의 둘(칸 `wdslot`, 셸 아님 `desk`)은 위 판정만 읽고 라우트에 닿지 않는다 — 「질의가 비었나」·질의 키 집합으로
             # 보기를 가르는 라우트(맨 `/issues` 의 차례별)와 #20060 미리 짓기(`u.query` 빈 주소만)가 그 질의 없는 주소와 같은 화면을
-            # 내고, `/confirm`·`/op` 의 매개변수에도 섞이지 않는다. 남은 마디는 글자 그대로다. 둘 다 바깥에서 연 첫 화면이 아니다
-            # (떼기 전처럼 `/` 첫 화면 302 를 타지 않는다).
+            # 내고, `/confirm`·`/op` 의 매개변수에도 섞이지 않는다. 남은 마디는 글자 그대로다.
             bare = _drop_query_key(_drop_query_key(u, ui.SLOT_PARAM), desk.OFF_PARAM)
+            # 단계 표지 둘(칸 `wdstage`, 껍데기 `stage` — 이슈 #20200 판 2)도 같다
+            bare = _drop_query_key(_drop_query_key(bare, ui.STAGE_PARAM), ui.STAGE_SHELL_PARAM)
             if bare.query != u.query:
                 u = bare
                 q = urllib.parse.parse_qs(u.query)
-                entry = False
             # added: 빠른등록 302 가 싣는 방금 담긴 이슈 id(토스트용). 숫자만
             # 통과시킨다 — 임의 문자열이 토스트로 화면에 오르면 안 된다.
             added_raw = (q.get("added") or [""])[0]
@@ -4249,20 +4724,6 @@ class Handler(BaseHTTPRequestHandler):
                 if out is None:
                     return
                 code, body = out
-            elif u.path == "/" and (u.query == HOME_OPEN or (not u.query and entry)) and ui.home_path() != "/":
-                # 첫 화면(이슈 #20010) — 바깥에서 연 관제소 주소만 고른 화면으로 보낸다(`entry_nav`). 앱 안 「지금」 링크(`/`)는
-                # 이 관제소 화면에서 온 것이라 아래 갈래로 가서 지금 화면이 선다. 질의 붙은 `/`(담기 뒤 `?added=`)도 지금 화면이다.
-                self._redirect(ui.home_path())
-                return
-            elif u.path == "/":
-                # 루트는 코어 지금 화면이다(이슈 #1214) — google 이 켜져 있어도 표에 `/` 행이 없다(옛 오늘 화면은
-                # 걷었고 `/today` 는 `/` 로 302 한다, #2348 판 4).
-                # 예외는 `render_page` 안에서 접는다 — 여기까지 새는 것은 접히지 않은 예외다.
-                # 그리기는 미리 짓기와 한 자리다(`render_target`, 이슈 #20060 판 3) — 302 판정은 위 갈래가 먼저 했다.
-                try:
-                    code, body = self._target_body(u, q)
-                except Exception as e:  # noqa: BLE001
-                    code, body = 200, _page(f"지금 화면 조회 실패: {e}", title="지금", active="/")
             elif u.path == changes.PATH:
                 # 화면 신선도 긴 대기(이슈 #20004 설계 2.3). 토큰을 보지 않는다 — 변경 낱말과 이슈 번호만 나가고 본문은 안 나간다.
                 _REQ.move = changes.move_mark((q.get("move") or [""])[0])   # 재는 줄(이슈 #20060) — 꼬리는 `_log` 가 붙인다
@@ -4273,33 +4734,134 @@ class Handler(BaseHTTPRequestHandler):
                 return
             elif u.path == statusbar.PATH:
                 # 상태 표시줄(이슈 #20109) — 데스크톱 셸이 창마다 5초에 한 번 묻는다. 그래서 감사 줄을 남기지 않는다(받는 쪽이 끊은 때도
-                # 같게 「이미 적었다」로 둔다). 사외 길에는 표시줄이 없다 — 명령과 기계 값이 나가지 않게 글 없는 404 다.
+                # 같게 「이미 적었다」로 둔다). 표로 온 요청은 글 없는 404 다 — 명령과 기계 값이 남에게 보이지 않게(손님은 들머리가 끊었다).
                 _REQ.logged = True
-                if config.request_is_relay():
+                if config.request_ticket():
                     self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
                     return
-                body = json.dumps(statusbar.BOARD.reply((q.get("pane") or [""])[0]), ensure_ascii=False)
+                # 보는 저장소는 기기가 기억한 값으로 그린다(이슈 #20179 판 4) — 잠시 보기는 따르지 않는다(판단 47)
+                body = json.dumps(statusbar.BOARD.reply((q.get("pane") or [""])[0], scope=ui.scope()), ensure_ascii=False)
                 self._send_bytes(200, body.encode(), "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
                 return
+            elif u.path == perf_view.DATA_PATH:
+                # 현황 성능 탭의 값(이슈 #20163) — 보이는 동안 5초마다 묻는다. 그래서 감사 줄을 남기지 않는다(`statusbar.PATH` 와 같다).
+                # 표로 온 요청은 글 없는 404 다 — 명령줄과 기계 값이 남에게 보이지 않게. 물을 때마다 프로세스 훑기를 살려 둔다.
+                _REQ.logged = True
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                boxstat.SAMPLER.procs_wanted()
+                got = perf_view.reply(boxstat.SAMPLER, q, bad=_infra_bad(_load_snapshot()), now=time.time())
+                self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
+            elif u.path == skyline_page.DATA_PATH:
+                # 이슈 스카이라인의 값(이슈 #20328 판 2) — 보이는 동안 30초마다 묻는다. 그래서 감사 줄을 남기지 않는다(`perf_view.DATA_PATH` 와 같다).
+                # 표로 온 요청은 글 없는 404 다 — 이슈 제목이 남에게 보이지 않게. 못 읽음은 `ok: false` 와 지난 값으로 200 이다(R4-21)
+                _REQ.logged = True
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                got = skyline_page.reply(replay=(q.get("replay") or [""])[0] == "1")   # 다시 보기에 들어갈 때 사건 목록 통째(판 3)
+                self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
+            elif u.path == pc_view.DATA_PATH:
+                # PC 탭의 값(이슈 #20228) — 보이는 동안 주기로 묻는다. 그래서 감사 줄을 남기지 않는다(`perf_view.DATA_PATH` 와 같다).
+                # 표로 온 요청은 글 없는 404 다 — PC 주소·표본이 남에게 보이지 않게.
+                _REQ.logged = True
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                got = pc_view.reply(pcs.current_board(), time.time())
+                self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
+            elif u.path == perf_view.OLD_PATH:
+                # 옛 주소(계획 첫 판의 성능 탭) — 성능 탭이 현황의 첫 탭 `/infra` 가 됐다(사용자 답 20163.4). 질의는 잇는다
+                self._redirect(perf_view.PATH + (f"?{u.query}" if u.query else ""))
+                return
+            elif u.path == perf_view.PATH:
+                # 현황 성능 탭(이슈 #20163) — 뼈대 한 장. 값은 위 `DATA_PATH` 를 `web/perf.js` 가 5초마다 받아 그린다
+                code, body = 200, perf_view.render_page(bad=_infra_bad(_load_snapshot()),
+                                                        warn=perf_view.wait_level(boxstat.SAMPLER.view()["psi"]),
+                                                        pc_bad=_pc_trouble())
+            elif u.path == pc_view.PATH:
+                # 현황 PC 탭(이슈 #20228 판 2) — 등록 행 + 표본 판정의 카드. 쪽 전체가 30초마다 다시 그려진다. 등록부를 못 읽으면
+                # 탭 줄은 남기고 본문에 오류 띠를 낸다
+                try:
+                    board, err = pcs.current_board(), ""
+                except Exception as e:  # noqa: BLE001
+                    board, err = None, type(e).__name__
+                code, body = 200, pc_view.render_page(board, bad=_infra_bad(_load_snapshot()),
+                                                      warn=perf_view.wait_level(boxstat.SAMPLER.view()["psi"]),
+                                                      now=time.time(), token=auth.page_token(), error=err)
             elif u.path == menucount.PATH:
                 # 메뉴 숫자(이슈 #20115) — 스레드가 세어 둔 값을 내고 결정만 지금 센다. `/fresh` 처럼 토큰을 보지 않는다(수만 나간다).
                 # 감사 줄을 남기지 않는다 — 창마다 5초에 한 번이라 하루 1만 줄이 넘고 화면 연 날 셈에 섞인다. 받는 쪽이 끊은 때도
                 # 같게 「이미 적었다」로 둔다.
                 _REQ.logged = True
                 MENU.asked()
-                self._send_bytes(200, json.dumps(MENU.reply()).encode(), "application/json; charset=utf-8",
+                # `s` 는 이 기기가 기억한 범위 키(전체면 null, 이슈 #20179 판 4) — 배지가 `by[경로][s]` 를 그린다. 잠시 보기는 따르지 않는다(판단 47)
+                # `nm` 은 답에 나온 범위 키의 이름(작업 7) — 레일·칩의 「<저장소> 문제 n」·「<저장소> 줄 정지」 글이 쓴다
+                got = {**MENU.reply(), "s": ui.scope()}
+                self._send_bytes(200, json.dumps({**got, "nm": scope.names(got)}).encode(), "application/json; charset=utf-8",
                                  (("Cache-Control", "no-store"),))
                 return
+            elif u.path == scope_picker.PATH:
+                # 보는 저장소 고르개 판(이슈 #20179 판 4 작업 7) — 열 때마다 받는다(줄마다 수가 지금 값이어야 한다). 고른 줄은 기억한 범위다
+                # (잠시 보기가 아니다 — 고르는 것은 기억이다). 수만 나가 토큰을 보지 않는다(`/menu-counts` 와 같다)
+                _REQ.logged = True
+                conn = tracker.connect()
+                try:
+                    html = scope_picker.render(conn, ui.scope(), panes=scope_picker.panes_of(u.query))
+                finally:
+                    conn.close()
+                self._send_bytes(200, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+                return
+            elif u.path == rules_page.PATH:
+                # 규칙(이슈 #20293) — 저장소에서 뜬 세션에 실리는 규칙과 문제. 읽기만 한다(그 모듈 머리말)
+                fresh = (q.get("fresh") or [""])[0] == "1"
+                try:
+                    code, body = 200, rules_page.render_page(auth.page_token(), fresh=fresh,
+                                                             q=(q.get("q") or [""])[0])
+                except Exception as e:  # noqa: BLE001
+                    code, body = 200, _page(f"규칙 조회 실패: {e}", title="규칙", active=rules_page.PATH)
+            elif u.path == rules_page.LIST_PATH:
+                code, body = 200, rules_page.render_list_fragment(auth.page_token(),
+                                                                  fresh=(q.get("fresh") or [""])[0] == "1")
             elif u.path == retention_page.PATH:
                 # 보관 현황(이슈 #2325) — 보관 정책 대장과 마지막 측정. 읽기만 한다(그 모듈 머리말).
                 try:
                     code, body = 200, retention_page.render_page(auth.page_token())
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"보관 현황 조회 실패: {e}", title="보관 현황", active=retention_page.PATH)
+            elif u.path == updaterun.RUN_PATH:
+                # 「지금 업데이트」의 진행(이슈 #20311) — 마지막 실행 기록·도는 중·자동 배포 중, `?log=1` 이면 로그 끝 40줄. 화면이 기록이
+                # 끝나지 않은 동안 2초마다 묻는다 — 그래서 감사 줄을 남기지 않는다(`perf_view.DATA_PATH` 와 같다)
+                _REQ.logged = True
+                got = updaterun.reply(with_log=(q.get("log") or [""])[0] == "1")
+                self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
+            elif u.path == update_page.PATH:
+                # 업데이트(이슈 #20310) — 이 관제소의 버전·최신 버전·업데이트 기록. 망에 닿는 곳은 (B)에서 마지막 확인이 10분 넘었을 때의
+                # 확인 하나다(`updateinfo.cached_or_check`). 읽기 실패는 `render_page` 가 화면 안에서 말한다
+                code, body = 200, update_page.render_page(auth.page_token(), q)
             elif u.path == repos_page.PATH:
                 # 저장소(이슈 #20028) — 등록된 저장소에서 무엇이 되고 안 되면 왜인가. 읽기만 하고 git 을 안 부른다. 판정 실패는
                 # `render_page` 가 화면 안에서 말한다
                 code, body = 200, repos_page.render_page(auth.page_token(), q)
+            elif u.path == myreq_view.PATH:
+                # 내 요청(이슈 #20161) — 읽기만 한다. 실패는 화면 안 한 줄
+                try:
+                    code, body = 200, myreq_view.render_page(auth.page_token(), q)
+                except Exception as e:  # noqa: BLE001
+                    code, body = 200, _page(f"내 요청 조회 실패: {e}", title="내 요청", active=myreq_view.PATH)
+            elif u.path == myreq_view.ROWS_PATH:
+                code, body = myreq_view.render_rows(q)
+            elif u.path == myreq_view.ITEM_PATH:
+                code, body = myreq_view.render_item(q)
             elif u.path == showpage.PATH:
                 # 보여 주는 화면(이슈 #20059 판 4) — 정확 경로만이다. `/show/` 아래는 위에서 `showroute` 가 받고, 손님은
                 # `_guest_refused` 가 먼저 끊는다. 목록을 못 읽으면 `render_page` 가 화면 안에서 말한다
@@ -4310,6 +4872,9 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, dashboard_page.render_page(auth.page_token(), q)
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"대시보드 조회 실패: {e}", title="대시보드", active=dashboard_page.PATH)
+            elif u.path == skyline_page.PATH:
+                # 이슈 스카이라인(이슈 #20328 판 2) — 셸과 지난 값. 값은 쪽 스크립트가 `/skyline/data` 에서 곧바로 받는다
+                code, body = 200, skyline_page.render_page(auth.page_token(), q)
             elif u.path == dashboard_page.BODY_PATH:
                 # 대시보드 본문 — 요청 때마다 tracker.db 를 읽기 전용으로 다시 센다. 예외는 아래 500 으로 떨어지고 셸 자리
                 # (`data-fail`)가 「대시보드를 그리지 못했다」로 바뀐다
@@ -4318,17 +4883,32 @@ class Handler(BaseHTTPRequestHandler):
                 # 기술지원 시작(이슈 #2022) — 사이트·날짜 폼 하나. 제출은 POST 표의 `/field/start`.
                 code, body = 200, fieldstart.render_page(auth.page_token())
             elif u.path == secretary.PAGE_PATH:
-                # 상시 비서 시작(이슈 #20111) — 단추 하나. 제출은 POST 표의 같은 주소.
-                code, body = 200, secretary.render_page(auth.page_token())
-            elif u.path in TARGET_FRAGS:
-                # 지금 화면 조각 다섯 — 그리기는 미리 짓기와 한 자리다(`render_target`·`_draw_target`, 이슈 #20060 판 3).
-                # 손댈 것 조각(`next_view.PATH`, 이슈 #1327 B10 → #2349 `now_list`) — 세션 상태가 아직이면 `data-refetch` 를
-                # 단다. 경고 갈래가 감시 스냅숏을 읽는다. 왼쪽 카드 조각(`now_view.CARDS_PATH`, 이슈 #1214) — 차례별 보기의
-                # `/issues/flow` 처럼 코어 조각은 `/fragment/` 밖에 둔다(`/fragment/` 는 전부 플러그인 행이다). 세션 상태가 아직이면
-                # 조각이 `data-refetch` 를 단다. 고정 조각(`now_view.PINS_PATH`, 이슈 #20011 판 2) — 쪽 맨 위, 차례별 보기 고정
-                # 구획과 같은 고정 행. 오늘 끝남 조각(`now_view.DONE_PATH`, 이슈 #2349 Task 7) — 오늘 00:00 뒤 닫힘·머지·리포트를
-                # 이슈마다 한 줄. 맡길 거리 카드 조각(`delegate_view.CARD_PATH`, 이슈 #1228 D14) — 오른쪽 단 맨 위.
-                code, body = self._target_body(u, q)
+                # 조수 시작(이슈 #20111) — 단추 하나. 제출은 POST 표의 같은 주소. `?repo=<키>` 면 그 저장소의 조수(#20243)
+                code, body = 200, secretary.render_page(auth.page_token(), (q.get("repo") or [None])[0] or None)
+            elif u.path in OLD_NOW_FRAGS:
+                # 옛 「지금」 조각 다섯(이슈 #20145 판 2, 5절) — 쪽은 이슈 화면으로 합쳤다. 열린 옛 탭이 30초마다 다시 받아도 오류를
+                # 되풀이하지 않게 200 빈 조각 한 줄이다(`data-refetch` 없음). 한 판 뒤 걷는다.
+                code, body = 200, OLD_NOW_GONE
+            elif u.path == secretary_board.PATH:
+                # 조수 입구(이슈 #20111 판 3, 시안 결정 10·37) — 안 끝난 임시 조수가 있으면 고르기 화면, 아니면 조수 대화나 시작
+                # 화면으로 302 다. `?repo=<키>` 면 그 저장소 조수(#20243). 아무것도 쓰지 않는다. 사외 길에서도 열린다(폰).
+                code, body, loc = self._secretary_home((q.get("repo") or [None])[0] or None)
+                if loc:
+                    self._redirect(loc)
+                    return
+            elif u.path == secretary_board.STATE_PATH:
+                # 조수 판 JSON(이슈 #20111 판 3) — 단추·고르기가 묻는다. 아무것도 쓰지 않는다. 사외 길에서도 열린다(폰 — 표시줄이 없다).
+                body = json.dumps(self._secretary_state(), ensure_ascii=False)
+                self._send_bytes(200, body.encode(), "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
+                _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
+                return
+            elif _SEC_TALK_RE.fullmatch(u.path):
+                # 조수·임시 조수 대화(이슈 #20111 판 3) — 이슈 대화 면과 같은 몸이다. 다른 이슈 번호면 그 이슈의 대화 면으로 302.
+                iid = int(_SEC_TALK_RE.fullmatch(u.path)[1])
+                if not self._is_secretary_chat(iid):
+                    self._redirect(f"/issues/{iid}/talk" + (f"?{u.query}" if u.query else ""))
+                    return
+                code, body = self._talk_page(iid, q)
             elif u.path == todos.NEXT_PATH:
                 # 할 일 화면 조각(이슈 #2145) — 골격의 두 자리 `part=top`(답 기다림·머지 실패·멈춤·계정)·`part=rep`(안 본
                 # 리포트). 그 밖 값은 위 자리.
@@ -4353,8 +4933,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 화면 조각은 전부 플러그인 행이다(판 G — 오늘·비서 조각 아홉은 google). 표가 모르는
                 # 이름은 여기서 404 다.
                 code, body = 404, _not_found(u.path)
-            elif u.path == "/infra":
-                # relay 조회 실패가 대시보드를 막지 않는다 — 감시 점검은 로컬
+            elif u.path == perf_view.CHECK_PATH:
+                # 현황 점검 탭(이슈 #20163 — 성능 탭이 첫 탭 `/infra` 다). relay 조회 실패가 대시보드를 막지 않는다 — 감시 점검은 로컬
                 # snapshot 에서 오므로 타워 ssh 가 죽어도 그 부분은 여전히 참이다.
                 tracks, tracks_error = NOT_ASKED, None
                 if not RELAY_SSH[-1]:
@@ -4366,7 +4946,7 @@ class Handler(BaseHTTPRequestHandler):
                         tracks_error = str(e) or e.__class__.__name__
                 code, body = 200, render_dashboard(
                     _load_snapshot(), tracks, tracks_error,
-                    host=_infra_host(self.headers))
+                    host=_infra_host(self.headers), pc_bad=_pc_trouble())
             elif u.path == "/plan":
                 views = plugin_registry.screen_views("/plan")
                 # 나눔 단추의 `remember=1` 은 적고 주소에서 뺀다(판 3 최종 리뷰 Important 1b — `plan.remember_loc`)
@@ -4573,6 +5153,14 @@ class Handler(BaseHTTPRequestHandler):
                                  (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
                 _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
                 return
+            elif u.path == "/search/code":
+                # 페이지 꼴 본문 탭 끝 「/code 에서 이어보기」(이슈 #20137) — 손잡이(c·w·g·mode)를 그대로 실은 `/code` 주소로
+                # 보낸다. 주소는 옛 조각 꼬리와 같은 함수가 짓는다(경로 칸 → rg glob 규칙이 서버에만 있다).
+                loc = search.continue_location((q.get("q") or [""])[0], q)
+                if loc:
+                    self._redirect(loc)
+                    return
+                code, body = 404, _page("edge 저장소가 없어 /code 로 이어볼 수 없다", title="검색", active="/search")
             elif u.path == "/search" and search.old_tab_location(
                     (q.get("q") or [""])[0], (q.get("tab") or [""])[0]):
                 # 옛 탭 이름은 새 이름으로 보낸다(이슈 #1409 T11, UX 결정 42) — 주소 하나에 뜻 하나. 손잡이(c·w·g·mode)·
@@ -4628,15 +5216,35 @@ class Handler(BaseHTTPRequestHandler):
                     if uniq is not None:
                         self._redirect(uniq.href)
                         return
-                if {k for k, _v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)} <= {"q", "nx"}:
+                qkeys = {k for k, _v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)}
+                # 따로 창(`chrome=0`)도 차례별이다(이슈 #20297) — 두 허용 집합에 `chrome` 이 든다
+                tv = (q.get("t") or [""])[0]
+                if "t" in qkeys and qkeys <= {"q", "nx", "added", "t", "repo", "chrome"} and tv not in flow_view.TAB_NAME:
+                    # 탭(`flow_view.TABS` — `t=work` 작업, `t=mine` 내가 할 일, 이슈 #20152 판 1)이 아닌 `t`. 옛 기술지원 탭(#20145 판 3
+                    # `t=field`)은 걷었다(이슈 #20243 판 3 작업 13) — 그 창 목록 `/field` 로, 그 밖 모르는 `t` 는 `t` 만 뺀 차례별 주소로
+                    # 보낸다. `t=work` 는 302 하지 않고 그린다 — 단계 칸 면 줄(`flow_view.STAGE_TAB_HREF`)이 그 주소로 탭 기억을 작업으로
+                    # 덮는다(맨 `/issues` 로 보내면 기억한 「내가 할 일」로 되돌아간다). 다른 쿼리(`view=list` 등)가 섞이면 종전처럼
+                    # 상태별이 `t` 를 모른 채 그린다.
+                    if tv == "field":
+                        self._redirect(fieldstart.PATH)
+                    else:
+                        rest = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if k != "t"]
+                        self._redirect("/issues" + ("?" + urllib.parse.urlencode(rest) if rest else ""))
+                    return
+                if qkeys <= {"q", "nx", "added", "repo", "t", "chrome"}:
                     # 맨 `/issues` 는 작업 흐름(이슈 #1082, spec 1055 §5.4 태스크 6) — ssh(agents) 없이 세션 목록
                     # 캐시를 빌린다. 거르기 글 `q` 하나만 실린 주소도 차례별이다(이슈 #2344 — 거르기 칸이 주소에 남긴다).
-                    # `nx` 는 패널 결정 판의 거절 표식(`flow.FLOW_REFUSED_LOC`, 판 4)이다 — 엔진이 읽고 화면은 그대로다.
-                    # 그 밖의 쿼리가 하나라도 있으면(필터·`view=list`·빠른 등록 `added`) 아래 상태별 목록이다.
+                    # `nx` 는 패널 결정 판의 거절 표식(`flow.FLOW_REFUSED_LOC`, 판 4)과 옛 「지금」의 머지 실패 행 표식이고, `added` 는
+                    # 담기 뒤 표식이다 — 차례별 쪽이 고정 낱말·숫자만 토스트로 낸다(#20145 판 2, 옛 `/` 가 302 로 싣는다).
+                    # `repo` 는 그 화면만의 잠시 보기(이슈 #20179 판 4)다 — 질의라 미리 지은 본문을 안 거치고 직접 그린다.
+                    # `t` 는 탭(`t=mine` 이면 「내가 할 일」, 이슈 #20152 판 1 — 여기 오는 `t` 는 위에서 탭 이름만 남았다).
+                    # 그 밖의 쿼리가 하나라도 있으면(필터·`view=list`) 아래 상태별 목록이다 — 상태별 담기는 `view=list` 를 싣는다.
                     # 목록 다음에 여는 것은 대개 이슈나 대화다 — 그 화면이 쓸 세션 상태를 요청 밖에서 미리 데운다(`_agents_shown`,
                     # 이슈 #20027). 이 화면은 기다리지 않는다.
                     # 그리기는 미리 짓기와 한 자리다(`render_target`, 이슈 #20060 판 3) — 데우기는 그 앞, 여기 라우트 몫이다.
+                    # 낡은 받기 걸기(이슈 #20145 판 2 작업 8)도 같은 까닭으로 여기서 건다.
                     _agents_warm()
+                    _kick_stale_fetch()
                     try:
                         code, body = self._target_body(u, q)
                     except Exception as e:  # noqa: BLE001
@@ -4676,9 +5284,11 @@ class Handler(BaseHTTPRequestHandler):
                 # 작업 흐름 목록 조각(이슈 #1082 태스크 8) — web/flow.js 가 30초마다, 거르기 칸이 치는 대로(`q`, 이슈 #2344)
                 # 받아 간다. `/issues/` 접두 갈래(숫자 id) 앞에 둔다. 실패는 조각 모양 경고 하나(flow.js 는 목록 뿌리가
                 # 아니면 안 바꾼다). 목록에 머물다 이슈를 열어도 기다리지 않게 여기서도 데운다(이슈 #20027).
+                # 30초마다 오니 낡은 받기도 여기서 건다(이슈 #20145 판 2 작업 8 — 옛 「지금」 몫).
                 _agents_warm()
-                code, body = 200, flow_view.render_list_fragment(auth.page_token(),
-                                                                  q=(q.get("q") or [""])[0])
+                _kick_stale_fetch()
+                code, body = 200, flow_view.render_list_fragment(auth.page_token(), q=(q.get("q") or [""])[0],
+                                                                  t=flow_view.tab_param(q))
             elif (u.path.startswith("/issues/") and "/report/" in u.path
                   and parse_report_asset_path(u.path)[0] is not None):
                 # 리포트에 딸린 시안 묶음(이슈 #1216) — 헤더는 REPORT_ASSET_HEADERS 가 SOT.
@@ -4810,7 +5420,7 @@ class Handler(BaseHTTPRequestHandler):
                 if riid is not None:
                     conn = tracker.connect()
                     try:
-                        data = issue_report.read(conn, riid, rid)
+                        data = issue_report_view.body(conn, riid, rid)
                         if data is None:
                             # 옮긴 리포트의 옛 번호(이슈 #1165 A9) — 대응표가 새 번호로 넘긴다. 대응표가 없는 콘솔은 None.
                             import migrate
@@ -4876,8 +5486,19 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _age = peek_agents(PANEL_AGENTS_AGE)
                     if agents is None:
                         agents, _agents_err = _agents_or_none()
+                    # own=1: 자식 행(`data-panel-iid`)이 연 판 — 접힌 사슬 대표가 아니라 그 이슈 자신(이슈 #20284)
+                    own = urllib.parse.parse_qs(u.query).get("own") == ["1"]
                     code, html = flow_view.render_panel(auth.page_token(), iid,
-                                                        agents=agents)
+                                                        agents=agents, own=own)
+                    self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == repo_panel.ACTION:
+                    # 정리 칸 고르는 판 조각(이슈 #20179 판 5 작업 3) — web/repopanel.js 가 행을 누를 때·다음 이슈로 넘어갈 때 받는다.
+                    # 읽기만 한다(열람으로 세지 않는다). 없는 이슈는 404 에 같은 뿌리의 한 줄. 캐시 없음 — 잠금·사람 설정이 그때그때다.
+                    code, html = repo_panel.render_fragment(auth.page_token(), iid)
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
@@ -4909,10 +5530,11 @@ class Handler(BaseHTTPRequestHandler):
                          bool(self.headers.get("X-Watchdog-Token")), code)
                     return
                 elif iid is not None and action == next_view.DIAG_ACTION:
-                    # 진단 조각(이슈 #20018 판 3) — 지금 화면의 시트와 오른쪽 판이 행을 누를 때 받는다. 읽기만 하고 열람으로 세지
+                    # 진단 조각(이슈 #20018 판 3) — 이슈 목록의 시트와 판이 열릴 때 받는다. 읽기만 하고 열람으로 세지
                     # 않는다. `measure=1` 이면 본문 자원을 지금 잰다(조각이 스스로 이어 받는 둘째 요청).
                     code, html = next_view.render_diag_fragment(auth.page_token(), iid,
-                                                                measure=(q.get("measure") or [""])[0] == "1")
+                                                                measure=(q.get("measure") or [""])[0] == "1",
+                                                                on=(q.get("on") or [""])[0])
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
@@ -4923,6 +5545,15 @@ class Handler(BaseHTTPRequestHandler):
                     # 싣는 조각. 읽기만 한다.
                     code, html = resv_view.render(auth.page_token(), iid, (q.get("do") or [""])[0], (q.get("back") or [""])[0],
                                                   frag=(q.get("frag") or [""])[0] == "1")
+                    self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == recheck_view.ACTION:
+                    # 다시 챙길 날 창(이슈 #20147) — 예약 창과 같은 꼴. 새 탭이면 화면 한 장, `frag=1` 이면 web/resv.js 가 창에 싣는 조각.
+                    code, html = recheck_view.render(auth.page_token(), iid, (q.get("back") or [""])[0],
+                                                     frag=(q.get("frag") or [""])[0] == "1")
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
@@ -4954,15 +5585,8 @@ class Handler(BaseHTTPRequestHandler):
                         code, body = 200, _page(f"HANDOFF.md 를 읽지 못했다: {e}", title="HANDOFF.md",
                                                 active="/issues")
                 elif iid is not None and action == "talk":
-                    # 대화 면 페이지(이슈 #2245 설계 6.1) — 머리 줄·빈 흐름 틀·바닥 칸. 흐름은 페이지 JS 가 `talk/flow` 로 받는다.
-                    # 정보 면 GET 과 같은 자격으로 커밋을 한 번 찾아 메모를 채우고(`render_page`), 응답 뒤 열람을 적는다
-                    # (이슈 #1327 B4 — 대화 면을 연 것도 그 이슈를 본 것이다).
-                    agents, _agents_err = _agents_shown()
-                    reg, _reg_err = _registry_or_none()
-                    code, body = talkview.render_page(auth.page_token(), iid, session=(q.get("session") or [""])[0],
-                                                      agents=agents, registry=reg)
-                    if code == 200:
-                        self._record_view(iid)
+                    # 대화 면 페이지(이슈 #2245 설계 6.1) — 몸은 `_talk_page`(조수 대화 `/secretary/<번호>` 와 같이 쓴다).
+                    code, body = self._talk_page(iid, q)
                 elif iid is not None and action == "talk/flow":
                     # 대화 면 흐름 조각(이슈 #2245 설계 6.1·6.6) — **아무것도 쓰지 않는다**(`commits.discover` 도 안 부른다).
                     # 세션 대화 조각과 같은 세 갈래(`_wait_reply`)이고 자리(`_WAIT_SLOTS`)도 함께 쓴다. `memo` 는 요청 하나가
@@ -4973,7 +5597,8 @@ class Handler(BaseHTTPRequestHandler):
 
                     def talk_stamp(conn, *, agents, registry):
                         return talkview.flow_stamp(conn, iid, sid=args["sid"], frm=args["from"], before=args["before"],
-                                                   session=args["session"], registry=registry, agents=agents, memo=memo)
+                                                   session=args["session"], registry=registry, agents=agents, memo=memo,
+                                                   compact=ui.secwin_on())
 
                     def talk_draw(conn, *, agents, agents_err, registry, reg_err, stamp_in, can_wait):
                         del agents_err
@@ -5004,6 +5629,24 @@ class Handler(BaseHTTPRequestHandler):
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), code)
                     return
+                elif iid is not None and action == "talk/find":
+                    # 이 대화에서 찾기(이슈 #20301, 설계 4.1) — 모든 회차 전사·내 글·이력 줄을 그 자리에서 훑어 JSON 한 번. 기다리지 않고
+                    # **아무것도 쓰지 않는다**. 세션 목록은 `talk/mine` 과 같이 패널 지평 캐시를 먼저 쓴다(회차 sid 풀이 몫)
+                    agents, _age = peek_agents(PANEL_AGENTS_AGE)
+                    if agents is None:
+                        agents, _agents_err = _agents_or_none()
+                    reg, _reg_err = _registry_or_none()
+                    conn = tracker.connect()
+                    try:
+                        code, body = talkfind.render(conn, iid, (q.get("q") or [""])[0], (q.get("scope") or [""])[0],
+                                                     agents=agents, registry=reg)
+                    finally:
+                        conn.close()
+                    self._send_bytes(code, body.encode(), "application/json; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
                 elif iid is not None and action == "talk/slash":
                     # 「/」 목록(이슈 #20099) — 기술지원 빠른 명령 + 받는 세션(`?sid=`)이 부를 수 있는 스킬·명령. 기다리지 않고
                     # **아무것도 쓰지 않는다**. 디스크 훑기는 `slashcmds` 캐시가 30초에 한 번 서명만 잰다
@@ -5015,6 +5658,21 @@ class Handler(BaseHTTPRequestHandler):
                         conn.close()
                     self._send_bytes(code, body.encode(), "application/json; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action in ("relay-now/preview", "relay-now/brief"):
+                    # 새 세션으로 넘어가기(이슈 #20300) — 확인 칸 재료(인계문·칸 표·모델 라벨)와 이음매의 인계문 전문. 읽기만 한다.
+                    conn = tracker.connect()
+                    try:
+                        if action == "relay-now/preview":
+                            code, obj = forcerelay.preview(conn, iid, registry=_relay_registry)
+                        else:
+                            code, obj = forcerelay.brief_of(conn, iid, (q.get("sid8") or [""])[0])
+                    finally:
+                        conn.close()
+                    self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                     (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), code)
                     return
@@ -5063,6 +5721,24 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         conn.close()
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
+                                     (("Cache-Control", "no-store"),))
+                    _log("GET", self.path,
+                         bool(self.headers.get("X-Watchdog-Token")), code)
+                    return
+                elif iid is not None and action == "talk/task":
+                    # 백그라운드 작업 하나의 명령과 출력 끝부분(이슈 #20124 설계 4절) — `?sid=&id=&v=`. 열린 상세가 2초마다 묻고 안
+                    # 바뀌었으면 304 다. 세션 경계와 목록 캐시는 `talk/tool` 과 같고, 기다리지 않고 아무것도 쓰지 않는다.
+                    agents, _age = peek_agents(PANEL_AGENTS_AGE)
+                    if agents is None:
+                        agents, _agents_err = _agents_or_none()
+                    reg, _reg_err = _registry_or_none()
+                    conn = tracker.connect()
+                    try:
+                        code, body = talkview.render_task(conn, iid, sid=(q.get("sid") or [""])[0], tid=(q.get("id") or [""])[0],
+                                                          v=(q.get("v") or [""])[0], agents=agents, registry=reg)
+                    finally:
+                        conn.close()
+                    self._send_bytes(code, body.encode(), "application/json; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), code)
@@ -5139,7 +5815,7 @@ class Handler(BaseHTTPRequestHandler):
                 # `_agents_or_none` 의 (행, 사유) 계약을 그대로 넘긴다.
                 lv_agents, lv_err = _agents_or_none()
                 r = livediff.handle(u.path, q, agents=lv_agents,
-                                    agents_error=lv_err)
+                                    agents_error=lv_err, closed=_closed_bg_ids(lv_agents))
                 if r.ctype is not None:
                     data = r.body if isinstance(r.body, bytes) else r.body.encode()
                     self._send_bytes(
@@ -5514,12 +6190,48 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, json.dumps({**st, "enabled": on, "owner": owner}, ensure_ascii=False))
                 _log("GET", self.path, True, 200)
                 return
+            elif u.path == relay_client.LAN_LOGIN_PATH:
+                # 사내 주소 로그인(이슈 #20219 판 2) — 직접 주소로 연 화면만 팀 서버에서 일회용 코드를 받아 사내 주소
+                # `/auth/code` 로 보낸다. 감사 줄은 질의를 뺀다(state 를 ops.log 에 남기지 않는다) — 그래서 아래 공통
+                # `_send`·`_log(self.path)` 를 지나지 않고 여기서 끝낸다.
+                if config.request_is_relay():
+                    code, msg = 403, relay_client.LAN_RELAYED_TEXT
+                else:
+                    code, msg = relay_client.lan_login_target((q.get("state") or [""])[0],
+                                                              (q.get("next") or [""])[0])
+                # 감사 줄은 쓰기 **앞**이다 — 팀 서버를 기다리는 사이 받는 쪽이 떠나 쓰기가 `ClientGone` 을 던져도 끊김 갈래가
+                # 이미 적힌 요청(`_REQ.logged`)이라 `self.path`(질의 든 주소)로 줄을 더 적지 않는다
+                _log("GET", relay_client.LAN_LOGIN_PATH, False, code)
+                if code == 302:
+                    # 주소에 코드가 든다 — 저장하지 않고, 사내 주소 쪽에 이 주소를 Referer 로 넘기지 않는다
+                    self.send_response(302)
+                    self.send_header("Location", msg)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.end_headers()
+                else:
+                    self._send(code, _page(msg, title="사내 주소 로그인"))
+                return
+            elif u.path == RELAY_UP_PATH:
+                # 링크를 어느 주소로 열까(이슈 #20162, #20219 판 3) — 데스크톱 링크 처리기(`bin/console-app-open`)가 토큰 없이 묻는다.
+                # 토큰이 없는 팀원 기기도 물어야 해서 로그인 없는 경로다. 답 키는 `up`(도메인으로 열기가 켜져 있고 이어졌나)·`rung`
+                # (`domain`·`lan`·`direct` 물러서기 자리)·`lan`(사내 화면 뿌리 또는 빈 글) 셋뿐이고 상태 글·서버 주소·토큰은 싣지
+                # 않는다. 같은 사실은 이미 로그인 없이 열리는 `/settings` 의 「도메인으로 열기」 카드에 있다. 사내 주소를 받는 쪽은
+                # 직접 주소로 이 콘솔에 닿는 기기(사내 망·VPN)와, 사외 길로 온 로그인한 주인 자신뿐이다 — 사외 길은 팀 서버가 주인
+                # 말고는 들이지 않는다. 막는 장치는 그것뿐이고 이 답이 출처를 가리지는 않는다.
+                self._send_json(200, json.dumps(relay_up_reply()))
+                _log("GET", self.path, False, 200)
+                return
             elif u.path == "/settings":
                 # 흩어진 설정 모음(이슈 #189 3항) — 판정은 각 주인 화면,
                 # 저장 폼은 여기에도 있다(settings_page 머리말이 SOT).
                 try:
+                    # saved·raced·gated=<잡> — 머지 큐 카드의 배너(이슈 #20168). `/batch` 갈래와 같은 십진 판정이다.
+                    mq = {k: int(v) if v.isdecimal() else None for k in ("saved", "raced", "gated")
+                          for v in [(q.get(k) or [""])[0]]}
+                    # bad·v_<칸> — 저장이 거절한 숫자 칸과 적은 글(이슈 #20252, `settings_page.handle_save`)
                     code, body = 200, settings_page.render_page(
-                        auth.page_token(), desk_on=desk.settings_row(self.headers, config.request_is_relay()))
+                        auth.page_token(), bad=settings_page.bad_from_query(q), **mq)
                 except Exception as e:
                     code, body = 200, _page(f"설정 조회 실패: {e}",
                                             title="설정", active="/settings")
@@ -5700,9 +6412,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 body = out
             elif u.path.startswith(config.OFFSITE_PATH):
-                # 사내 전용 링크 안내(사외 링크 설계 3.3) — 사외 길 응답이 code-server·미리보기·터미널 주소를 이리로 바꿔 낸다.
-                # 「이 머신 포트」 새 꼴(`/offsite/<스킴>/…`, 이슈 #20059 판 3)은 등록된 것이면 `/show/` 로 302 한다.
-                code, body, loc = offsite_route("GET", u.path, u.query, {})
+                # 사내 망 링크 안내(사외 링크 설계 3.3) — 도메인 응답이 code-server·미리보기·터미널 주소를 이리로 바꿔 낸다.
+                # 「이 머신 포트」 새 꼴(`/offsite/<스킴>/…`, 이슈 #20059 판 3)은 등록된 것이면 `/show/` 로 보낸다.
+                code, body, loc = offsite_route("GET", u.path, u.query, {}, hop=offsite_hop_wanted(self.headers))
                 if loc:
                     self._redirect(loc)
                     return
@@ -5795,7 +6507,17 @@ class Handler(BaseHTTPRequestHandler):
             name = raw[4:]
             if re.fullmatch(r"[0-9A-Za-z_.-]{1,40}", name or ""):
                 return "cli", name, sid
-        return "web", f"POST {urllib.parse.urlparse(self.path).path}", sid
+        try:
+            path = urllib.parse.urlparse(self.path).path
+        except ValueError:          # `http://[abc/x` 꼴 — `do_POST` 의 `try` 밖이라 던지면 빈 응답으로 끊긴다. 풀지 않은 글자의 `?` 앞
+            path = self.path.split("?", 1)[0]
+        return "web", f"POST {path}", sid
+
+    def _req_mid(self):
+        """이 요청을 하게 한 사람 글의 번호(이슈 #20161 판 2) — `X-Watchdog-Src-Mid` 를 다듬어 꼴(`config.SRC_MID_RE`)에
+        맞으면 그 값, 아니면 빈 값. 꼴 밖은 조용히 버린다 — 넘김·띄우기·알림 자체는 그대로 한다(400 금지)."""
+        mid = (self.headers.get(config.SRC_MID_HEADER) or "").strip()
+        return mid if config.SRC_MID_RE.match(mid) else ""
 
     def _post_report_upload(self, u, length):
         """POST /issues/<id>/report — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`)."""
@@ -6124,26 +6846,55 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, body)
 
     def _post_api_secretary_start(self, u, length):
-        """POST /api/secretary/start — 상시 비서 시작(이슈 #20111). 헤더 토큰은 표가 이미 쟀다. 본문은 안 읽고 버린다."""
-        if length:
-            self.rfile.read(length)
-        code, obj = secretary.handle_api()
+        """POST /api/secretary/start — 조수 시작(이슈 #20111). 헤더 토큰은 표가 이미 쟀다. 본문은 비었거나 폼 칸 `repo`
+        이거나 JSON `{"repo"}` 다(#20243, `secretary_repo`) — 칸이 없으면 기본 조수다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        try:
+            repo = secretary_repo(raw, self.headers.get("Content-Type", ""))
+        except ValueError as e:
+            code, obj = 400, {"ok": False, "error": str(e)}
+        else:
+            code, obj = secretary.handle_api(repo)
         if obj.get("launched"):
             invalidate_agents()
         _log("POST", self.path, True, code)
         self._send_json(code, json.dumps(obj, ensure_ascii=False))
 
+    def _post_secretary_chat_op(self, u, length):
+        """POST /secretary/<조수>/give·pass — 토큰은 폼 필드라 여기서 잰다(`_post_sessionchat_op` 와 같은 꼴)."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, obj = 403, {"error": "토큰 불일치"}
+        else:
+            sec, op = is_secretary_chat_op(u.path)
+            code, obj = secretary_chat_op(sec, op, form)
+        self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
+                         "application/json; charset=utf-8",
+                         (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _post_secretary_start(self, u, length):
-        """POST /secretary/start — 상시 비서 시작 화면 폼(이슈 #20111). 토큰은 폼 필드라 여기서 잰다."""
+        """POST /secretary/start — 조수 시작 화면 폼(이슈 #20111). 토큰은 폼 필드라 여기서 잰다."""
         raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
         tok_hdr = bool(self.headers.get("X-Watchdog-Token"))
+        want_json = "application/json" in (self.headers.get("Accept") or "")     # 창의 빈 꼴 시작 단추(#20243)
         if not auth.form_ok((urllib.parse.parse_qs(raw).get("token") or [""])[0]):
             _log("POST", self.path, tok_hdr, 403)
+            if want_json:
+                self._send_bytes(403, json.dumps({"ok": False, "error": "토큰 불일치"}, ensure_ascii=False).encode(),
+                                 "application/json; charset=utf-8",
+                                 (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+                return
             self._send(403, _page("토큰 불일치", active="/issues"))
             return
-        code, body, loc = secretary.handle_form()
+        code, body, loc = secretary.handle_form(secretary_repo(raw), want_json=want_json)
         invalidate_agents()
         _log("POST", self.path, tok_hdr, code)
+        if want_json:
+            self._send_bytes(code, body.encode(), "application/json; charset=utf-8",
+                             (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+            return
         if loc:
             self.send_response(302)
             self.send_header("Location", loc)
@@ -6157,7 +6908,8 @@ class Handler(BaseHTTPRequestHandler):
         넘기던 것을 거절해 알림을 잃지 않게)다. 정수가 아니면 400. `kind` 는 세션 리포트 갈래(이슈 #1236) —
         `done`(완료 리포트 `report_done`)·`ask`(확인 요청 `report_ask`)·빈 값(`other`), 그 밖은 400. `issue` 는 양의
         정수나 빈 값이고 그 밖은 400 이다 — 비면 제목 머리의 `#N`(`notify.issue_from_title`)을 이슈로 읽어 같은
-        이슈의 결정 알림과 몰림으로 묶인다(팀 모드는 예전처럼 `other`·이슈 없음 — `notify.cli_target`). 출처 헤더는 다른 API 처럼 로그에만 쓰고 알림에 싣지 않는다."""
+        이슈의 결정 알림과 몰림으로 묶인다(팀 모드는 예전처럼 `other`·이슈 없음 — `notify.cli_target`). 출처 헤더는 다른 API 처럼 로그에만 쓰고 알림에 싣지 않는다.
+        짝 기록 헤더(`X-Watchdog-Src-Mid`, 이슈 #20161 판 2)만은 원장 `refs` 의 `src_mid` 로 싣는다 — 「내 요청」이 답 알림을 그 글에 잇는다."""
         form = self._read_form(length, '{"error": "본문이 끊겼다"}')
         if form is None:
             return
@@ -6184,8 +6936,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = field("body")
                 if kind == "report_done" and issue_id:
                     body = self._report_done_body(issue_id, body)
+                mid = tracker.src_mid_now()
                 notify.emit(kind, title, body=body, url=field("url"),
-                            prio=min(5, max(1, int(prio_raw))), issue_id=issue_id)
+                            prio=min(5, max(1, int(prio_raw))), issue_id=issue_id,
+                            refs={"src_mid": mid} if mid else None)
                 code, obj = 200, {"ok": True}
             except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
                 traceback.print_exc()
@@ -6196,11 +6950,21 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _report_done_body(issue_id, body):
         """완료 리포트 알림 본문 머리에 세 줄 카드(합격선·판정·할 일, 이슈 #1478)를 붙인다 — 보낸 본문은 그 아래 한
-        줄로 남는다. 카드를 못 만들면 보낸 본문 그대로다(알림이 카드 때문에 실패하면 안 된다)."""
+        줄로 남는다. 카드를 못 만들면 보낸 본문 그대로다(알림이 카드 때문에 실패하면 안 된다).
+        처음 이슈의 리포트이고 그 말고 막는 것이 남은 일이면 맨 앞에 「일 아직 — 막는 것 #M. 일이 끝나면 따로 알린다.」 한 줄을
+        더 붙인다(이슈 #20134 판 B 판단 48 — 구성원 리포트에는 안 붙는다. 일 계산이 터지면 그 줄만 빠진다)."""
         try:
             conn = tracker.connect()
             try:
-                return todos.with_card(conn, issue_id, body)
+                out = todos.with_card(conn, issue_id, body)
+                try:
+                    wk = workspan.work_of(conn, issue_id)
+                    first = wk and wk.get("first", {}).get("id") == issue_id     # 처음 이슈 리포트만(판단 48)
+                    line = workspan.pending_line(wk, issue_id) if first else ""
+                except Exception:  # noqa: BLE001 — 일 층 하나가 리포트 알림을 막으면 안 된다
+                    traceback.print_exc()
+                    line = ""
+                return f"{line}\n{out}" if line else out
             finally:
                 conn.close()
         except Exception:  # noqa: BLE001
@@ -6336,6 +7100,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             code, obj = showreg.handle_api(u.path[len("/api/show/"):], form,
                                            (self.headers.get("X-Watchdog-Session") or "").strip())
+        except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
+            traceback.print_exc()
+            code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
+        _log("POST", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
+    def _post_api_pcs(self, u, length):
+        """POST /api/pcs/<동작> — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 동작은 `pcs.handle_api`."""
+        form = self._read_form(length, '{"error": "본문이 끊겼다"}')
+        if form is None:
+            return
+        try:
+            code, obj = pcs.handle_api(u.path[len("/api/pcs/"):], form,
+                                       (self.headers.get("X-Watchdog-Session") or "").strip(), now=time.time())
         except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
             traceback.print_exc()
             code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
@@ -6677,6 +7455,41 @@ class Handler(BaseHTTPRequestHandler):
             iid, fields, [f for f in ffiles if f["name"] == "img"])
         self._sessionchat_reply(iid, want_json, code, obj)
 
+    def _relay_json(self, path, code, obj):
+        self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                         (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        _log("POST", path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_relay_now(self, u, length):
+        """POST /issues/<id>/relay-now — 새 세션으로 넘어가기(이슈 #20300). `_post_sessionchat` 과 같은 multipart 계약(토큰은
+        필드, 짧은 읽기 400, multipart 아님 400, 토큰 틀림 403)이고 몸통은 `forcerelay.handle_post` 하나, 응답은 늘 JSON 이다."""
+        iid = int(_RELAY_NOW_RE.fullmatch(u.path).group(1))
+        data = self.rfile.read(length) if length else b""
+        if len(data) != length:
+            self._relay_json(u.path, 400, {"error": f"본문이 끊겼다: {len(data)}/{length}B — 넘기지 않았다"})
+            return
+        fields, ffiles = issue_file.parse_multipart(data, self.headers.get("Content-Type", ""))
+        if fields is None:
+            self._relay_json(u.path, 400, {"error": "multipart 폼이 아니다 — 넘기지 않았다"})
+            return
+        if not auth.form_ok((fields.get("token") or [""])[0]):
+            self._relay_json(u.path, 403, {"error": "토큰 불일치"})
+            return
+        code, obj = forcerelay.handle_post(iid, fields, [f for f in ffiles if f["name"] == "img"])
+        self._relay_json(u.path, code, obj)
+
+    def _post_rules_fix(self, u, length):
+        """POST /rules/fix(이슈 #20293 판 2) — 규칙 화면의 맡기기. 토큰은 폼 필드라 여기서 잰다(`_post_sessionchat_mark` 와 같다)."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "error": "토큰 불일치"}
+        else:
+            code, obj = rules_fix.handle_post(form)
+        self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                         (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _post_sessionchat_mark(self, u, length):
         """POST /issues/<id>/sessionchat/mark — 토큰은 폼 필드라 여기서 잰다(`/inbox/mark` 와 같다).
         서버가 제 화면을 찍는 동안(수 초) 이 요청 스레드만 기다린다 — 캡처가 부르는 화면 요청은
@@ -6721,6 +7534,52 @@ class Handler(BaseHTTPRequestHandler):
         self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
                          "application/json; charset=utf-8",
                          (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_talk_seen(self, u, length):
+        """POST /issues/<id>/talk/seen(이슈 #20173) — 그 이슈 대화 면을 지금 보고 있다. 화면이 `sendBeacon` 으로 보내고 응답은
+        안 읽는다. 맞으면 빈 204, 토큰이 틀리면 403 평문. DB 는 안 쓴다 — 메모리와 `viewing.json` 만."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code = 403
+            self._send_bytes(code, "토큰 불일치".encode(), "text/plain; charset=utf-8", (("Cache-Control", "no-store"),))
+        else:
+            code = 204
+            viewing.mark(talk_seen(u.path))
+            self._send_bytes(code, b"", None, (("Cache-Control", "no-store"),))
+            return      # 보는 탭 하나가 15초마다 보낸다(시간당 240줄) — 감사 로그 ops.log 에는 거절만 남긴다
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_repo_scope(self, u, length):
+        """POST /scope(이슈 #20179 판 4) — 이 기기의 보는 저장소를 쿠키로 기억한다. 폼 `repo`(낱말 — `scope.parse`)·`token`.
+        맞으면 빈 204 + `Set-Cookie`(「전체」는 쿠키를 지운다). 토큰이 틀리면 403, 모르는 낱말(등록 표에 없는 키 포함)은 400 이고 쿠키를
+        안 건드린다. 화면이 고를 때마다 보내는 값이라 감사 줄은 거절에만 남긴다(`/talk/seen` 과 같다).
+        사외 길(중계)은 409 다 — 중계가 응답 `Set-Cookie` 를 떼어 기억이 안 남는데 204 로 답하면 누른 쪽은 바꿨다고 믿는다. 409 를 받은
+        화면은 그 범위의 주소(`?repo=`)로 간다 — 사외 길에서는 그것이 탭의 기억이다(판 6 작업 2). 고르개 판은 사외 길 표지를 보고 아예 묻지
+        않는다(`web/scope.js`)."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        extra = (("Cache-Control", "no-store"),)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code = 403
+            self._send_bytes(code, "토큰 불일치".encode(), "text/plain; charset=utf-8", extra)
+        elif config.request_is_relay():
+            code = 409
+            self._send_bytes(code, "사외 길은 기기에 기억하지 않는다 — 탭의 주소(?repo=)가 기억이다".encode(),
+                             "text/plain; charset=utf-8", extra)
+        else:
+            conn = tracker.connect()
+            try:
+                ok, key = scope.parse((form.get("repo") or [""])[0], conn)
+            finally:
+                conn.close()
+            if not ok:
+                code = 400
+                self._send_bytes(code, "모르는 저장소 낱말".encode(), "text/plain; charset=utf-8", extra)
+            else:
+                self._send_bytes(204, b"", None, (("Set-Cookie", scope.cookie_header(key)),) + extra)
+                return
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_search_open(self, u, length):
@@ -6815,6 +7674,32 @@ class Handler(BaseHTTPRequestHandler):
             self._send(code, _page(obj["error"], active=repos_page.PATH))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
+    def _post_update_check(self, u, length):
+        """POST /update/check — 「업데이트 확인」(이슈 #20310). 토큰은 본문 필드라 여기서 잰다. (B)는 받기 상한(20초) 동안 이 요청
+        스레드만 기다린다."""
+        want_json = "application/json" in self.headers.get("Accept", "")
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "error": "토큰 불일치 — 화면을 새로 열고 다시 누른다"}
+        else:
+            try:
+                code, obj = update_page.handle_check(form)
+            except Exception as e:  # noqa: BLE001 — 스크립트가 읽는 길이라 오류도 JSON 이다
+                traceback.print_exc()
+                code, obj = 500, {"ok": False, "error": f"확인하지 못했다: {e.__class__.__name__}"}
+        if want_json:
+            self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                             (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+        elif code == 200:
+            code = 303
+            self.send_response(303)
+            self.send_header("Location", ui.url(f"{update_page.PATH}?checked=1"))
+            self.end_headers()
+        else:
+            self._send(code, _page(obj["error"], active=update_page.PATH))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _post_repos_step(self, u, length):
         """POST /repos/find·preview·add·bind·enable·off·disable·project·default — 몸통은 `repos_steps.handle`(이슈 #20028). 토큰은 본문
         필드라 여기서 잰다. 빈 경로도 적은 것이고 빈 키는 「정하지 않음」이라 폼을 빈 값까지 읽는다."""
@@ -6855,6 +7740,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(303)
             self.send_header("Location", showpage.PATH)
             self.end_headers()
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_pc_form(self, u, length):
+        """POST /settings/pc/<동작> — PC 등록 카드의 추가·고치기·지우기·빼 두기·되돌리기(이슈 #20228 판 2). 토큰은 본문 필드라 여기서 잰다.
+        성공은 303 으로 `back` 이 고른 곳, 거절(400)·없는 PC(404)는 까닭 화면이다. 빈 칸이 값이라(`only_on_net` 비움) 폼을 빈 값까지 읽는다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code = 403
+            self._send(code, _page("토큰 불일치", active="/settings"))
+        else:
+            code, res = pcs.handle_form(u.path[len("/settings/pc/"):], form, by=auth.acting_user() or "화면", now=time.time())
+            if code == 303:
+                self.send_response(303)
+                self.send_header("Location", res)
+                self.end_headers()
+            else:
+                self._send(code, ui.page("PC", ui.alert("저장 못 했다", res, "")
+                                         + f'<p class="meta"><a href="{ui.url("/settings#sec-pc")}">돌아가기</a></p>',
+                                         active="/settings"))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_issue_repo(self, u, length):
@@ -6960,19 +7865,20 @@ class Handler(BaseHTTPRequestHandler):
             tracker.setting_set(conn, relay_client.K_ENABLED, "1" if enabled else "0")
         finally:
             conn.close()
+        _domain_sync()
         cl = relay_client.CLIENT
         if cl is not None:
             cl.wake()
 
     def _post_relay_on(self, u, length):
-        """POST /relay/on — 사외 길 켜기(이슈 #2294 판 F 작업 8). 중계로 온 요청은 403(켜기는 사내 화면에서만). 첫 POST 는 서버가 아는
+        """POST /relay/on — 도메인으로 열기 켜기(이슈 #2294 판 F 작업 8). 중계로 온 요청은 403(켜기는 직접 주소로 연 화면에서만). 첫 POST 는 서버가 아는
         내 아이디로 확인 화면을 내고(설정은 안 바뀐다), `confirm=1` 이면 **다시** `/me` 를 불러 받은 아이디가 폼의 `login` 과 같을 때만
         `relay.enabled=1`·`relay.owner_login` 을 쓴다 — 폼의 `login` 만 믿으면 남의 아이디로 켤 수 있다."""
         raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
         form = urllib.parse.parse_qs(raw)
         if tlsserve.relay_prefix(self) is not None:
             code = 403
-            self._send_error(code, "사외 길 켜기는 사내 화면에서만 된다 — 사외 길로 온 요청으로는 켤 수 없다", "html")
+            self._send_error(code, "직접 주소로 연 화면에서 켠다", "html")
         elif not auth.form_ok((form.get("token") or [""])[0]):
             code = 403
             self._send_error(code, "토큰 불일치", "html")
@@ -6981,12 +7887,12 @@ class Handler(BaseHTTPRequestHandler):
             outside = f"{teamapi.url()}/c/{login.lower()}/"
             if not login:
                 code = 502
-                self._send(code, _page(f"사외 길을 켜지 않았다 — {why}", title="사외 길", active="/settings"))
+                self._send(code, _page(f"켜지 않았다 — {why}", title="도메인으로 열기", active="/settings"))
             elif (form.get("confirm") or [""])[0] != "1":
                 code = 200
-                self._send(code, ui.page("사외 길 켜기", (
-                    '<div class="card"><div class="card-head"><span class="card-title">사외 길 켜기</span></div>'
-                    f'<p class="meta">켜면 {ui.esc(login)} 가 사외에서 {ui.esc(outside)} 로 이 콘솔에 들어온다.</p>'
+                self._send(code, ui.page("도메인으로 열기 켜기", (
+                    '<div class="card"><div class="card-head"><span class="card-title">도메인으로 열기 켜기</span></div>'
+                    f'<p class="meta">켜면 팀 서버에 {ui.esc(login)} 로 로그인한 브라우저가 {ui.esc(outside)} 로 이 관제소를 연다.</p>'
                     f'<p class="meta">{ui.esc(settings_page.RELAY_RISK)}</p>'
                     f'<form method="post" action="{ui.base()}/relay/on">{ui.hidden("token", auth.page_token())}'
                     f'{ui.hidden("login", login)}{ui.hidden("confirm", "1")}'
@@ -6994,8 +7900,8 @@ class Handler(BaseHTTPRequestHandler):
                     f'<p class="meta"><a href="{ui.base()}/settings">취소</a></p></div>'), active="/settings"))
             elif (form.get("login") or [""])[0].strip().lower() != login.lower():
                 code = 409
-                self._send(code, _page("사외 길을 켜지 않았다 — 확인한 아이디와 팀 서버가 말하는 아이디가 다르다. 설정 화면에서 다시 시작하라",
-                                       title="사외 길", active="/settings"))
+                self._send(code, _page("켜지 않았다 — 확인한 아이디와 팀 서버가 말하는 아이디가 다르다. 설정 화면에서 다시 시작하라",
+                                       title="도메인으로 열기", active="/settings"))
             else:
                 self._relay_set(True, login)
                 code = 303
@@ -7146,7 +8052,10 @@ class Handler(BaseHTTPRequestHandler):
         _REQ.logged = False
         auth.bind_request(self.headers)
         self._bind_relay_base()
+        self._bind_scope()
+        ui.bind_request_view(_view_read)     # do_GET 과 같다 — POST 가 그리는 화면도 같은 뿌리 값
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
+        tracker.set_src_mid(self._req_mid())    # 짝 기록(이슈 #20161 판 2) — 지우는 것은 아래 `clear_src`
         try:
             if not self._guest_refused("POST"):
                 self._forward_sealed()
@@ -7159,6 +8068,11 @@ class Handler(BaseHTTPRequestHandler):
             tracker.clear_src()
             ui.set_request_path(None)
             ui.set_slot(False)
+            ui.set_secwin(False)         # GET 의 finally 와 짝(이슈 #20243)
+            ui.set_stage_slot(False)
+            ui.set_domain_note(True)
+            ui.clear_scope()
+            ui.clear_request_view()
             teamsync.wake()     # 요청 하나 = 쓰기 몇 줄 — 보낼 칸 줄이 생겼으면 곧바로 보낸다(이슈 #2294 판 C)
 
     def _forward_sealed(self):
@@ -7205,13 +8119,24 @@ class Handler(BaseHTTPRequestHandler):
     def _do_post(self):
         try:
             u = urllib.parse.urlparse(self.path)
+        except ValueError:
+            # 깨진 요청 대상(`http://[abc/x` 등) — 내부 오류(500)가 아니라 요청 탓이다(결정 20179.16)
+            _log("POST", self.path, False, 400)
+            self._send_plain(400, "요청 주소를 읽지 못했다")
+            return
+        try:
             ui.set_request_path(_app_path(u.path))   # do_GET 과 같다 — POST 가 그리는 화면도 같은 표식
+            ui.set_domain_note(False)                # 이 주소는 도메인에서 GET 으로 못 연다(이슈 #20149)
             ui.set_chrome((urllib.parse.parse_qs(u.query).get("chrome") or [""])[0] != "0")
+            ui.set_secwin(not ui.chrome_on() and (urllib.parse.parse_qs(u.query).get("secwin") or [""])[0] == "1")   # GET 과 같다
             # 칸 모드(이슈 #20088) — 칸 안 폼은 action 에 `wdslot=1` 을 싣는다(`web/slot.js`). 결과 화면과 302 착지가 칸 모드로 선다.
             ui.set_slot((urllib.parse.parse_qs(u.query).get(ui.SLOT_PARAM) or [""])[0] == "1")
+            # 단계 칸 문서(이슈 #20200 판 2) — 칸 안 폼은 action 에 `wdstage=1` 을 싣는다(`web/stageslot.js`)
+            ui.set_stage_slot((urllib.parse.parse_qs(u.query).get(ui.STAGE_PARAM) or [""])[0] == "1")
             ui.set_desk_boot(False)
-            # GET 과 같다 — 라우트(`/op` 의 질의 합치기 등)는 셸 질의 둘(`wdslot`·`desk`)을 못 본다
+            # GET 과 같다 — 라우트(`/op` 의 질의 합치기 등)는 셸 질의(`wdslot`·`desk`·`wdstage`·`stage`)를 못 본다
             u = _drop_query_key(_drop_query_key(u, ui.SLOT_PARAM), desk.OFF_PARAM)
+            u = _drop_query_key(_drop_query_key(u, ui.STAGE_PARAM), ui.STAGE_SHELL_PARAM)
             limit = post_max_bytes(u.path, self.headers.get("Content-Type", ""))
             length, too_big = parse_post_length(self.headers.get("Content-Length"), limit)
             if too_big:
@@ -7268,6 +8193,13 @@ class Handler(BaseHTTPRequestHandler):
                     urllib.parse.parse_qs(u.query), form,
                     self.headers.get("X-Watchdog-Token", ""))
                 code, body = handle_op(provided, name, params, confirm)
+                if code == 303:
+                    # spec 의 `go`(이슈 #20311) — 성공한 동작은 「실행됨」 화면 대신 그 화면으로 보낸다. body 가 콘솔 안 주소다
+                    self.send_response(303)
+                    self.send_header("Location", body)
+                    self.end_headers()
+                    _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), 303)
+                    return
             elif u.path == "/claude-run":
                 provided = (form.get("token") or [""])[0]
                 prompt = (form.get("prompt") or [""])[0]
@@ -7841,6 +8773,10 @@ class Handler(BaseHTTPRequestHandler):
                             # 다음 차례로 당기기(이슈 #2362) — 순서만 바꾼다, 팀 모드는 핸들러가 409
                             code, body, loc = merge_queue.handle_bump(
                                 rid, form)
+                        elif action == "repair":
+                            # 수리 세션 띄우기(이슈 #20252) — 정지 카드의 둘째 걸음, 워커의 수리 발사를 그대로 탄다
+                            code, body, loc = merge_queue.handle_repair(
+                                rid, form)
                         elif action == "uncertain-clear":
                             # 확인 불가 풀기(팀 콘솔 P2) — 죽은 워커의 머지를 재지 못해 선 저장소 큐
                             code, body, loc = merge_queue.handle_uncertain_clear(
@@ -7962,7 +8898,11 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 403, _page("토큰 불일치")
                 else:
                     loc = ""
-                    if u.path == "/issues/reorder":
+                    if u.path == mineadd.PATH:
+                        # 「내가 할 일」 한 줄 담기·되돌리기(이슈 #20152 판 2) — reorder 와 같은 컬렉션 수준 경로라
+                        # parse_issue_path 앞에서 잡는다. fetch 는 JSON, JS 없는 폼은 302
+                        code, body, loc = mineadd.handle_add(form)
+                    elif u.path == "/issues/reorder":
                         # fetch 전용 — 302 없이 평문 'ok'/오류를 그대로 낸다.
                         # parse_issue_path 로 보내면 'reorder' 가 비십진이라
                         # 404 로 떨어지므로 반드시 이 앞에서 잡는다.
@@ -8016,6 +8956,56 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def _talk_page(self, iid, q):
+        """대화 면 페이지(이슈 #2245 설계 6.1)의 (code, body) — 머리 줄·빈 흐름 틀·바닥 칸. 흐름은 페이지 JS 가 `talk/flow` 로
+        받는다. 정보 면 GET 과 같은 자격으로 커밋을 한 번 찾아 메모를 채우고(`render_page`), 응답 뒤 열람을 적는다(이슈 #1327
+        B4 — 대화 면을 연 것도 그 이슈를 본 것이다). `/issues/<id>/talk` 와 조수 대화 `/secretary/<id>`(이슈 #20111 판 3)가 같이 쓴다."""
+        agents, _agents_err = _agents_shown()
+        reg, _reg_err = _registry_or_none()
+        code, body = talkview.render_page(auth.page_token(), iid, session=(q.get("session") or [""])[0],
+                                          agents=agents, registry=reg)
+        if code == 200:
+            self._record_view(iid)
+        return code, body
+
+    def _is_secretary_chat(self, iid):
+        conn = tracker.connect()
+        try:
+            return secretary_board.is_chat(tracker.get(conn, iid))
+        finally:
+            conn.close()
+
+    def _secretary_state(self):
+        """조수 판 한 벌(`secretary_board.board`) — 읽기 전용 연결, 등록부는 한 번, 「볼 것」은 지금 사람 몫이다."""
+        conn = tracker.connect()
+        try:
+            conn.execute("PRAGMA query_only=1")
+            return self._secretary_board(conn)
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _secretary_board(conn):
+        reg, _reg_err = _registry_or_none()
+        return secretary_board.board(conn, next_action.reader(conn, auth.acting_user()), reg, time.time())
+
+    def _secretary_home(self, repo=None):
+        """GET /secretary[?repo=<키>] → (code, body, 302 목적지). 갈 곳은 `secretary_board.dest` 하나가 정한다(결정 10·37) —
+        `repo` 가 있으면 그 저장소 조수의 대화나 그 저장소의 시작 화면이다(이슈 #20243). 없으면 판을 한 번 지어 `dest` 에 넘긴다 —
+        단추(`web/secretary.js`)가 읽는 판의 `sec` 와 같은 조수로 가고(볼 것이 가장 늦게 생긴 조수 포함), 고르기 화면도 그 판으로 그린다."""
+        conn = tracker.connect()
+        b = None
+        try:
+            conn.execute("PRAGMA query_only=1")
+            if not repo:
+                b = self._secretary_board(conn)
+            kind, loc = secretary_board.dest(conn, repo=repo, board=b)
+        finally:
+            conn.close()
+        if kind == "go":
+            return 302, "", loc
+        return 200, secretary_board.render_pick(auth.page_token(), b if b is not None else self._secretary_state()), ""
+
     def _record_view(self, iid):
         """사람이 이슈 상세나 그 이슈의 리포트를 연 GET 이면 열람 시각을 적는다(이슈 #1327 결정 6, B4). 토큰 머리
         (세션·CLI)와 헤드리스 브라우저는 세지 않는다. 적기 실패는 화면을 막지 않는다(stderr 한 줄)."""
@@ -8058,12 +9048,20 @@ def main():
     coord.IN_CONSOLE = True
     config.validate_console()
     if not _read_token():
-        sys.exit("console: 토큰 미설정 — ~/.watchdog/token 필요")
+        sys.exit("console: 토큰 미설정 — $WATCHDOG_HOME/token(기본 ~/.watchdog/token) 필요")
+    # site.toml `[menu] hide` → 모집단에서 걷기(이슈 #20203). 플러그인 메뉴는 import 때 실렸다. 모집단을 읽는 스레드(이름 색인)와
+    # 아래 데우기 둘보다 먼저다 — 늦으면 색인이 숨긴 화면을 한 번 싣는다.
+    mymenu.apply_site_hide()
+    _temp_recover()     # 임시 조수 「띄우는 중」 정리(이슈 #20111 판 3) — 대기 일 고리와 요청보다 먼저
+    _relay_recover()    # 넘기는 중에 내려간 relay 행 정리·받아 둔 글 넘기기(이슈 #20300) — 같은 까닭으로 대기 일 고리보다 먼저
     _local_queue()
     _team_sync()
     _search_indexer()
     _fresh_watcher()
     _box_stat()
+    _stage_log()        # 단계 바뀜 기록(이슈 #20328) — 첫 회차에 표가 비었으면 지난 30일을 한 번 되살린다
+    _pc_sampler()       # 등록 PC 표본(이슈 #20228) — pcs.json 을 쓴다
+    _timerless()        # systemd 없는 자리에서만 타이머 유닛을 대신 돌린다(이슈 #20097)
     _prebuild_start()   # 미리 짓기(이슈 #20060 판 3) — 감시기의 「DB 바뀜」에 매단다. 짓기 프로세스는 관리 스레드가 띄운다
     _menu_count()       # 메뉴 숫자(이슈 #20115) — 이슈 셈을 위 짓기 프로세스에 맡긴다
     # TLS(이슈 #732) — 인증서가 없으면 토큰과 같은 관례로 기동을 거부한다. 조용한
@@ -8073,7 +9071,10 @@ def main():
     cache.sweep_tmp()   # save 도중 죽은 프로세스의 고아 .tmp 청소
     cache.sweep_old()   # 파라미터를 담는 캐시 키가 무한정 쌓이지 않게
     hotkeys.warm()      # 단축키 저장값 → ui 캐시(스펙 D5). 실패해도 공장값으로 뜬다.
+    desk.warm_popout()  # 따로 창 설정 두 키 → ui 캐시(이슈 #20297). 실패해도 공장값(켬·보통)으로 뜬다.
+    subbrake.export()   # subagent 맥락 설정 → subagent-brake.json(이슈 #20341). 실패해도 훅이 공장값으로 돈다.
     mymenu.warm()   # 내 메뉴 저장값 → ui 캐시(#1647 설계 6.3). 플러그인을 실은 뒤라 모집단이 다 있다. 실패해도 지금 메뉴로 뜬다.
+    _domain_sync()      # 도메인 주소 → ui 캐시(이슈 #20149). 직접 주소로 깐 앱의 이름이 여기서 갈린다
     plugin_registry.report(PLUGINS)   # import 때 꺼진 플러그인을 알림함에(이슈 #929)
     # 화면 미리보기(:8100) — 같은 프로세스, **다른 오리진**(이슈 #380). 오리진을
     # 가르는 것이 격리의 원인이라 콘솔 포트에 합치면 안 된다(preview.CSP 주석).
@@ -8085,6 +9086,7 @@ def main():
                           log=lambda method, path, code: _log(method, path, False, code))
     print(f"console on {'https' if ctx is not None else 'http'}://{HOST}:{PORT}")
     _relay_client(srv)
+    _relay_reach()      # 물러서기 재기 — 중계 스레드 뒤(재기는 중계 상태를 읽는다)
     srv.serve_forever()
 
 

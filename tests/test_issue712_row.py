@@ -146,7 +146,7 @@ def test_confirm_button_is_the_same_size_but_a_different_kind(conn):
     css = _css()
     i = css.index(".row.rowform>form.vform button[type=submit]{")
     rule = css[i:css.index("}", i)]
-    assert "font-size:12px" in rule                 # 키는 같다
+    assert "font-size:calc(12px * var(--uz, 1))" in rule                 # 키는 같다
     assert "background:var(--surface-2)" not in rule  # 안 고른 칸과 안 겹친다
     assert "border:1px solid var(--accent)" in rule   # 결로 갈린다
     # 셋은 그대로 세그먼트다 — 확정을 고치며 셋을 건드리지 마라.

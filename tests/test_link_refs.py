@@ -223,6 +223,6 @@ def test_linked_screens_have_no_nested_anchors(path):
 def test_module_sources_include_plugin_modules_but_not_their_tests():
     """플러그인으로 옮긴 모듈도 그물 안이다(이슈 #929). 플러그인의 tests/ 는 밖이다."""
     paths = [p.replace(os.sep, "/") for p in module_sources()]
-    assert any(p.endswith("/plugins/ntfy/publish.py") for p in paths)
+    assert any(p.endswith("/plugins/webpush/wpsend.py") for p in paths)
     assert not any(re.search(r"/plugins/[^/]+/tests/", p) for p in paths)
     assert any(p.endswith("/console.py") for p in paths)

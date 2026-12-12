@@ -1,0 +1,1189 @@
+"""pcs — PC 등록부: 관제소가 무거운 실행과 세션을 나눠 보내는 PC 들의 `pc` 표(이슈 #20228 판 2, 설계서
+`specs/2026-12-10-pc-pool-20228-design.md`).
+
+이 모듈은 **등록부**다 — 폼 글을 검증해 칸 사전으로 바꾸고(`validate`), 표를 읽고 쓰고(`rows`·`get`·`add`·`update`·`delete`),
+PC 를 일정 시간 빼 두거나 다시 켠다(`set_off`·`set_on`·`parse_for`·`is_off`).
+
+그 위에 **ssh 한 번 부르기**(`call`)와 **표본 정리·「일을 받나」 판정**(`normalize`·`local_sample`·`overloaded`·`reasons`·`board`)이 있다.
+표본을 주기로 재는 스레드(`Sampler`·`start_thread`)가 `pcs.json` 을 쓰고, 알림·화면은 그 파일과 `current_board` 를 읽는 다른 몫이다. 표본 못 쟀음은 어디서나 `sample=None` 이다 —
+`overloaded` 로 안 세고 `reasons` 가 안 쟀음 까닭을 낸다.
+
+`now` 는 늘 epoch 초(float)로 받고, 표에 적는 시각 글(`created`·`updated`·`off_at`)은 여기서 로컬 `_now()` 꼴로 만든다.
+ssh 대상은 옵션 모양(`-o…`)을 못 쓰게 첫 글자를 영숫자로 묶는다 — 폼에서 온 글이 ssh 인자로 가기 때문이다.
+"""
+import collections
+import concurrent.futures
+import copy
+import datetime
+import ipaddress
+import json
+import math
+import os
+import re
+import sqlite3
+import subprocess
+import threading
+import time
+import traceback
+
+import boxstat
+import config
+import pcagent
+
+JOBS = ("run", "session")
+ON_MODES = ("always", "sometimes")
+OFF_UNTIL_ON = -1           # off_until 의 「다시 켤 때까지」 표지
+FIELDS = ("name", "ssh", "slots", "jobs", "session_slots", "on_mode", "rank",
+          "only_on_power", "only_on_net", "wd_dir")
+
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
+_SSH_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
+_DIR_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,200}$")
+_INT_RE = re.compile(r"^[0-9]+$")
+_FOR_RE = re.compile(r"^([0-9]{1,4})([mh])$")
+_FOR_MIN, _FOR_MAX = 60, 7 * 24 * 3600      # 빼 두기 길이 — 1분~7일
+RUN_CALLERS = ("merge", "batch", "session")                             # 무거운 실행을 부른 쪽(`pc_run.caller`)
+RUN_STATES = ("queued", "running", "done", "failed", "cancelled")
+RUN_LIVE = ("queued", "running")
+RUN_STALE_S = 120           # 부른 쪽이 이보다 오래 소식이 없으면 그 행은 도는 것으로 세지 않는다(부른 쪽이 죽었다)
+KIND_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")                        # `fullmatch` 로 쓴다
+RUN_ID_RE = re.compile(r"r[0-9]{6}-[0-9]{6}-[0-9a-f]{6}")               # PC 위 실행 id — `fullmatch` 로 쓴다
+_RC_RE = re.compile(r"-?[0-9]{1,3}")
+_SHA_RE = re.compile(r"[0-9a-f]{0,64}")
+_RUN_NOTE_MAX = 300
+_RUN_LABEL_MAX = 200
+
+
+class Refused(ValueError):
+    """폼·인자가 규칙에 안 맞다. 메시지는 사람에게 그대로 보이는 까닭 한 줄이다."""
+
+
+def _stamp(now):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))
+
+
+def _int(form, key, lo, hi, label):
+    v = form.get(key, "")
+    # `[0-9]` 만 받는다 — `str.isdigit` 는 윗첨자·다른 문자판 숫자도 받는다. `$` 는 끝 줄바꿈도 받으니 fullmatch.
+    if not isinstance(v, str) or not _INT_RE.fullmatch(v) or not lo <= int(v) <= hi:
+        raise Refused(f"{label} 는 {lo}~{hi} 의 정수여야 한다")
+    return int(v)
+
+
+def validate(form):
+    """폼 글({칸 이름: 글}) → 정규화한 칸 사전(`FIELDS` 의 키). 어긋나면 `Refused`."""
+    name = form.get("name", "")
+    if not _NAME_RE.fullmatch(name):
+        raise Refused("이름은 영소문자·숫자·`-` 로 24자까지, 첫 글자는 영소문자나 숫자여야 한다")
+    ssh = form.get("ssh", "")
+    if ssh != "local" and not _SSH_RE.fullmatch(ssh):
+        raise Refused("ssh 는 `local` 이거나 `[사용자@]호스트` 꼴이어야 한다")
+    jobs = form.get("jobs", "")
+    if jobs not in JOBS:
+        raise Refused("받는 일은 run 이나 session 이어야 한다")
+    on_mode = form.get("on_mode", "")
+    if on_mode not in ON_MODES:
+        raise Refused("켜 두는 방식은 always 나 sometimes 여야 한다")
+    slots = _int(form, "slots", 0, 64, "실행 자리")
+    session_slots = _int(form, "session_slots", 0, 16, "세션 자리")
+    if jobs == "run":
+        session_slots = 0
+    rank = _int(form, "rank", 1, 999, "차례")
+    net = form.get("only_on_net", "")
+    if net:
+        try:
+            net = str(ipaddress.IPv4Network(net, strict=False))
+        except ValueError:
+            raise Refused("대역은 IPv4 대역(`192.0.2.0/24` 꼴)이어야 한다") from None
+    wd_dir = form.get("wd_dir", "")
+    if wd_dir and not _DIR_RE.fullmatch(wd_dir):
+        raise Refused("관제소 디렉터리는 `/` 로 시작하는 절대 경로여야 한다")
+    return {"name": name, "ssh": ssh, "slots": slots, "jobs": jobs, "session_slots": session_slots,
+            "on_mode": on_mode, "rank": rank, "only_on_power": 1 if form.get("only_on_power") == "1" else 0,
+            "only_on_net": net, "wd_dir": wd_dir}
+
+
+def rows(conn):
+    """모든 PC 행(차례, 이름 순)."""
+    return [dict(r) for r in conn.execute("SELECT * FROM pc ORDER BY rank, name")]
+
+
+def get(conn, name):
+    r = conn.execute("SELECT * FROM pc WHERE name=?", (name,)).fetchone()
+    return dict(r) if r else None
+
+
+def add(conn, fields, now):
+    """`validate` 가 낸 칸 사전을 새 행으로. 있는 이름이면 `Refused`."""
+    ts = _stamp(now)
+    try:
+        conn.execute(
+            "INSERT INTO pc(name, ssh, slots, jobs, session_slots, on_mode, rank, only_on_power, only_on_net,"
+            " wd_dir, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (*(fields[k] for k in FIELDS), ts, ts))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        raise Refused(f"이미 있는 이름이다 — {fields['name']}") from None
+
+
+def update(conn, name, fields, now):
+    """`name` 행의 등록 칸을 고친다(`created`·빼 두기 칸은 그대로, 이름 칸은 `name` 인자가 정한다). 행이 없으면 False."""
+    cols = [k for k in FIELDS if k != "name"]
+    cur = conn.execute(f"UPDATE pc SET {', '.join(k + '=?' for k in cols)}, updated=? WHERE name=?",
+                       (*(fields[k] for k in cols), _stamp(now), name))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def delete(conn, name):
+    cur = conn.execute("DELETE FROM pc WHERE name=?", (name,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def set_off(conn, name, until, by, now):
+    """`name` 을 `until`(epoch, 또는 `OFF_UNTIL_ON`)까지 빼 둔다. `by` 는 누가. 행이 없으면 False."""
+    ts = _stamp(now)
+    cur = conn.execute("UPDATE pc SET off_until=?, off_by=?, off_at=?, updated=? WHERE name=?",
+                       (until, by, ts, ts, name))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def set_on(conn, name, now):
+    """빼 둠을 푼다. 행이 없으면 False."""
+    cur = conn.execute("UPDATE pc SET off_until=0, off_by='', off_at='', updated=? WHERE name=?",
+                       (_stamp(now), name))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def parse_for(text, now):
+    """빼 두는 길이 글 → `off_until` 값. `30m`·`3h`(1분~7일), `today`(다음 로컬 00:00), `until_on`(`OFF_UNTIL_ON`)."""
+    if text == "until_on":
+        return OFF_UNTIL_ON
+    if text == "today":
+        d = datetime.datetime.fromtimestamp(now).date() + datetime.timedelta(days=1)
+        return int(time.mktime(d.timetuple()))
+    m = _FOR_RE.fullmatch(text)
+    if m:
+        secs = int(m.group(1)) * (60 if m.group(2) == "m" else 3600)
+        if _FOR_MIN <= secs <= _FOR_MAX:
+            return int(now) + secs
+    raise Refused("빼 두는 길이는 30m·3h(1분~7일)·today·until_on 중 하나여야 한다")
+
+
+def is_off(row, now):
+    """빼 둔 상태인가 — 끝이 안 정해졌거나(-1) 끝이 아직 안 왔다."""
+    return row["off_until"] == OFF_UNTIL_ON or row["off_until"] > now
+
+
+# ── 콘솔 길 — 설정 폼·`/api/pcs/*` 의 처리(라우트는 `console.py`, 값 꼴은 `pc_view`) ─────────────────
+
+# ── 무거운 실행 원장(`pc_run`, 이슈 #20228 판 3) ─────────────────────────────────
+
+def run_begin(conn, *, repo, kind, caller, label, sha, issue_id, now):
+    """새 실행 한 행(`queued`, 아직 PC 를 안 고름) → 그 행 id. 호출하는 쪽이 `repo`·`kind`·`caller` 꼴을 먼저 거른다."""
+    cur = conn.execute(
+        "INSERT INTO pc_run(repo, kind, issue_id, caller, label, sha, queued, beat) VALUES (?,?,?,?,?,?,?,?)",
+        (repo, kind, issue_id, caller, label, sha, _stamp(now), int(now)))
+    conn.commit()
+    return cur.lastrowid
+
+
+def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, note=None):
+    """준 칸만 고친다 → 행이 있으면 True. `note` 는 앞 글 뒤에 ` · ` 로 잇는다(앞 글이 비면 그대로). `beat` 는 늘 `now` 로 — 부른 쪽이 살아 있다는 표지."""
+    row = conn.execute("SELECT state, started, note FROM pc_run WHERE id=?", (rid,)).fetchone()
+    if row is None:
+        return False
+    sets = {"beat": int(now)}
+    if pc is not None:
+        sets["pc"] = pc
+    if run_id is not None:
+        sets["run_id"] = run_id
+    if rc is not None:
+        sets["rc"] = rc
+    if note:
+        sets["note"] = f"{row['note']} · {note}" if row["note"] else note
+    if state is not None:
+        sets["state"] = state
+        if state == "running" and not row["started"]:
+            sets["started"] = _stamp(now)
+        elif state in ("done", "failed", "cancelled"):
+            sets["ended"] = _stamp(now)
+    conn.execute(f"UPDATE pc_run SET {', '.join(k + '=?' for k in sets)} WHERE id=?", (*sets.values(), rid))
+    conn.commit()
+    return True
+
+
+def live_runs(conn, now):
+    """도는 것으로 세는 행 — `queued`·`running` 이고 `beat` 가 `RUN_STALE_S` 안인 것, id 순."""
+    marks = ",".join("?" * len(RUN_LIVE))
+    return [dict(r) for r in conn.execute(
+        f"SELECT * FROM pc_run WHERE state IN ({marks}) AND beat >= ? ORDER BY id", (*RUN_LIVE, int(now) - RUN_STALE_S))]
+
+
+def runs_from_db(now):
+    """`live_runs` — 부를 때마다 DB 를 열고 닫는다."""
+    import tracker
+    conn = tracker.connect()
+    try:
+        return live_runs(conn, now)
+    finally:
+        conn.close()
+
+
+def repo_key_at(root):
+    """`root` 가 등록 저장소(`config.MERGE_REPOS`)의 체크아웃이면 그 키, 아니면 `""`. 둘 다 `realpath` 로 펴 비교한다."""
+    if not isinstance(root, str) or not root:
+        return ""
+    want = os.path.realpath(root)
+    for key, spec in config.MERGE_REPOS.items():
+        path = (spec or {}).get("path")
+        if path and os.path.realpath(os.path.expanduser(path)) == want:
+            return key
+    return ""
+
+
+FORM_OPS = ("add", "update", "delete", "off", "on")
+FORM_BACKS = {"/settings": "/settings#sec-pc", "/infra/pc": "/infra/pc"}     # `pc_view.BACKS` 와 같다 — 폼의 `back` 칸이 열쇠
+_BACK_DEFAULT = "/settings#sec-pc"
+
+
+def _flat(form):
+    """`parse_qs` 사전(값이 목록)이나 글 사전 → 첫 값만 든 사전. 글이 아닌 값은 그대로 둔다(검증이 거절한다)."""
+    return {k: (v[0] if v else "") if isinstance(v, (list, tuple)) else v for k, v in (form or {}).items()}
+
+
+def _name(flat):
+    name = flat.get("name", "")
+    if not isinstance(name, str) or not name:
+        raise Refused("이름이 비었다")
+    return name
+
+
+def _write(op, flat, conn, by, now):
+    """폼·API 가 같이 쓰는 쓰기 한 갈래 → `(코드, 결과)`. 결과는 거절·없음이면 까닭 글, `off` 면 `(until, 까닭 글)`, 아니면 None."""
+    if op == "add":
+        add(conn, validate(flat), now)
+        return 200, None
+    name = _name(flat)
+    if op == "update":
+        fields = validate(flat)
+        return (200, None) if update(conn, name, fields, now) else (404, f"그런 PC 가 없다 — {name}")
+    row = get(conn, name)
+    if row is None:
+        return 404, f"그런 PC 가 없다 — {name}"
+    if op == "delete":
+        # 도는 원격 실행이 있으면 거절한다(`pc_run` 원장). PC 위 세션(판 5)은 그 원천이 아직 없다 — 생기면 여기서 같이 막는다.
+        if any(r["pc"] == name for r in live_runs(conn, now)):
+            raise Refused("도는 실행이 있다 — 끝난 뒤 지운다")
+        delete(conn, name)
+        return 200, None
+    if op == "on":
+        set_on(conn, name, now)
+        return 200, None
+    if op == "off":
+        text = flat.get("for", "")
+        if not isinstance(text, str):
+            raise Refused("빼 두는 길이가 글이 아니다")
+        until = parse_for(text, now)
+        set_off(conn, name, until, by, now)
+        return 200, (until, _off_text({**row, "off_until": until}, now))
+    raise Refused(f"모르는 동작: {op}")      # 호출하는 쪽이 동작 이름을 먼저 거른다 — 방어
+
+
+def _dispatch(op, form, by, now):
+    """`_write` 를 DB 한 번 열고 닫으며 부른다 → `(코드, 결과)`. 검증 실패(`Refused`·`TypeError`·`ValueError`)는 400 + 까닭 글."""
+    import tracker
+    flat = _flat(form)
+    conn = tracker.connect()
+    retarget = False
+    try:
+        if op == "add":
+            retarget = True
+        elif op == "update":
+            old = get(conn, flat["name"]) if isinstance(flat.get("name"), str) else None
+            retarget = old is not None and old["ssh"] != flat.get("ssh")
+        code, res = _write(op, flat, conn, by, now)
+    except Refused as e:
+        return 400, str(e)
+    except (TypeError, ValueError):
+        return 400, "칸 값이 맞지 않는다"
+    finally:
+        conn.close()
+    if code == 200 and op in ("add", "update", "on"):
+        if retarget:
+            SAMPLER.retarget(flat["name"])  # ssh 대상이 새로 정해졌다 — 쉬던 PC 도 풀어 바로 잰다
+        SAMPLER.kick(flat["name"])
+    return code, res
+
+
+def handle_form(op, form, *, by, now):
+    """`POST /settings/pc/<op>` → `(303, 돌아갈 곳)` · `(400, 까닭)` · `(404, 까닭)`. `form` 은 `parse_qs(keep_blank_values=True)` 사전.
+
+    `back` 칸이 `FORM_BACKS` 의 열쇠면 그 값으로, 아니면 `/settings#sec-pc` 로 돌아간다(열린 리다이렉트 없음)."""
+    if op not in FORM_OPS:
+        return 404, f"모르는 동작: {op}"
+    code, res = _dispatch(op, form, by, now)
+    if code != 200:
+        return code, res
+    flat = _flat(form)
+    back = flat.get("back", "")
+    if not isinstance(back, str):
+        return 303, _BACK_DEFAULT
+    if back == "/infra/pc" and op in ("off", "on"):
+        return 303, f"/infra/pc#pc-{flat['name']}"      # 이름은 `_write` 가 등록 이름으로 확인했다 — 다시 그린 쪽이 그 카드로 포커스를 돌린다
+    return 303, FORM_BACKS.get(back, _BACK_DEFAULT)
+
+
+def _run_issue(conn, flat, session):
+    """실행 원장 행에 달 이슈 번호 — 폼 `issue` → 라벨 `merge #<n> …` 의 머지 행 → 세션 머리의 이슈 → None."""
+    raw = flat.get("issue", "")
+    if isinstance(raw, str) and raw:
+        if not _INT_RE.fullmatch(raw):
+            raise Refused("issue 는 숫자여야 한다")
+        return int(raw)
+    m = re.fullmatch(r"merge #([0-9]+)\b.*", flat.get("label", ""), re.S)
+    if m:
+        r = conn.execute("SELECT issue_id FROM merge_request WHERE id=?", (int(m.group(1)),)).fetchone()
+        if r is not None and r["issue_id"] is not None:
+            return r["issue_id"]
+    import tracker
+    return tracker.issue_of_sid(conn, session) if session else None
+
+
+def _text(flat, key, limit=None):
+    v = flat.get(key, "")
+    if not isinstance(v, str):
+        raise Refused(f"{key} 가 글이 아니다")
+    return v if limit is None else v[:limit]
+
+
+def _api_run_begin(flat, session, now):
+    import tracker
+    repo = _text(flat, "repo") or repo_key_at(_text(flat, "root"))
+    if not repo or repo not in config.MERGE_REPOS:
+        raise Refused("등록 안 된 저장소다")
+    kind, caller, sha = _text(flat, "kind"), _text(flat, "caller"), _text(flat, "sha")
+    if not KIND_RE.fullmatch(kind):
+        raise Refused("kind 꼴이 맞지 않는다")
+    if caller not in RUN_CALLERS:
+        raise Refused(f"caller 는 {'·'.join(RUN_CALLERS)} 중 하나여야 한다")
+    if not _SHA_RE.fullmatch(sha):
+        raise Refused("sha 꼴이 맞지 않는다")
+    label = _text(flat, "label", _RUN_LABEL_MAX)
+    conn = tracker.connect()
+    try:
+        issue = _run_issue(conn, {**flat, "label": label}, session)
+        rid = run_begin(conn, repo=repo, kind=kind, caller=caller, label=label, sha=sha, issue_id=issue, now=now)
+    finally:
+        conn.close()
+    return {"id": rid, "repo": repo}
+
+
+def _api_run_update(flat, now):
+    import tracker
+    rid = _text(flat, "id")
+    if not _INT_RE.fullmatch(rid):
+        raise Refused("id 는 숫자여야 한다")
+    fields = {}
+    if "pc" in flat:
+        pc = _text(flat, "pc")
+        if pc and not _NAME_RE.fullmatch(pc):
+            raise Refused("pc 이름 꼴이 맞지 않는다")
+        fields["pc"] = pc
+    if "run_id" in flat:
+        run_id = _text(flat, "run_id")
+        if run_id and not RUN_ID_RE.fullmatch(run_id):
+            raise Refused("run_id 꼴이 맞지 않는다")
+        fields["run_id"] = run_id
+    if "state" in flat:
+        state = _text(flat, "state")
+        if state not in RUN_STATES:
+            raise Refused(f"state 는 {'·'.join(RUN_STATES)} 중 하나여야 한다")
+        fields["state"] = state
+    if _text(flat, "rc"):
+        rc = _text(flat, "rc")
+        if not _RC_RE.fullmatch(rc):
+            raise Refused("rc 꼴이 맞지 않는다")
+        fields["rc"] = int(rc)
+    if _text(flat, "note"):
+        note = _text(flat, "note")
+        if len(note) > _RUN_NOTE_MAX:
+            raise Refused(f"note 는 {_RUN_NOTE_MAX}자 이하여야 한다")
+        fields["note"] = note
+    conn = tracker.connect()
+    try:
+        ok = run_update(conn, int(rid), now=now, **fields)
+    finally:
+        conn.close()
+    return ok
+
+
+def handle_api(action, form, session, *, now):
+    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도) · `off`(`name`·`for`) · `on`(`name`) ·
+    `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`) · `run-update`(`id`·고칠 칸). 거절 400·없는 이름·행 404·모르는 동작 404.
+
+    빼 둔 이를 남기는 `by` 는 `cli:<세션>` 이다(세션 머리가 비면 `cli`)."""
+    if action == "list":
+        import tracker
+        flat = _flat(form)
+        root = flat.get("root", "")
+        conn = tracker.connect()
+        try:
+            runs = live_runs(conn, now)
+        finally:
+            conn.close()
+        return 200, {"ts": int(now), "pcs": current_board(now), "runs": runs,
+                     "repo": repo_key_at(root) if isinstance(root, str) else ""}
+    if action in ("run-begin", "run-update"):
+        flat = _flat(form)
+        try:
+            if action == "run-begin":
+                return 200, _api_run_begin(flat, session, now)
+            return (200, {"ok": True}) if _api_run_update(flat, now) else (404, {"error": "그런 실행이 없다"})
+        except Refused as e:
+            return 400, {"error": str(e)}
+        except (TypeError, ValueError):
+            return 400, {"error": "칸 값이 맞지 않는다"}
+    if action not in ("off", "on"):
+        return 404, {"error": f"모르는 동작: {action}"}
+    code, res = _dispatch(action, form, f"cli:{session}" if session else "cli", now)
+    if code != 200:
+        return code, {"error": res}
+    if action == "off":
+        until, text = res
+        return 200, {"ok": True, "until": until, "text": text}
+    return 200, {"ok": True}
+
+
+# ── ssh 한 번 부르기 ─────────────────────────────────────────────────────────
+
+# EdgeSquare `tools/remote-run/transport.py` 의 `SSH_OPTS` 와 같은 값이다(다중화를 끈다 — 30초 표본이 마스터 소켓에 얽히지 않게).
+# `statusline_merge.AGENT_SSH_OPTS` 는 ServerAlive 둘이 없어 일부러 import 하지 않는다.
+SSH_OPTS = ["-o", "IdentitiesOnly=yes", "-n", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
+            "-o", "ControlMaster=no", "-o", "ControlPath=none"]
+# 표준 입력을 싣는 호출(`call_raw` 의 input, git push)은 `-n` 을 뺀다 — `-n` 은 표준 입력을 /dev/null 로 돌린다.
+PUSH_SSH_OPTS = [o for o in SSH_OPTS if o != "-n"]
+Reply = collections.namedtuple("Reply", "kind data err")      # kind: ok·nokey·resolve·auth·hostkey·conn·timeout·agent
+
+_RESOLVE = ("Could not resolve hostname", "Name or service not known", "Temporary failure in name resolution")
+_HOSTKEY = ("Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED")
+_ERR_KEEP = 300
+
+
+def ssh_argv(target, words, key, opts=None):
+    """`ssh` 한 번의 argv — `words` 는 PC 쪽 강제 명령(`pcagent`)이 읽는 낱말이라 이어 붙여 한 인자로 보낸다."""
+    return [config.PC_SSH_BIN, "-i", key, *(SSH_OPTS if opts is None else opts), target, " ".join(words)]
+
+
+def _run(argv, timeout):
+    """기본 실행기 → `(rc, 표준출력 바이트, 표준오류 글)`. 시한을 넘기면 rc 124, ssh 를 못 띄우면 rc 255."""
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, b"", ""
+    except OSError as exc:
+        return 255, b"", f"{type(exc).__name__}: {exc}"
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace")
+
+
+def _has(text, needles):
+    return any(n in text for n in needles)
+
+
+def _parse_reply(out):
+    """표준출력의 마지막 비지 않은 줄이 JSON 사전이면 그것, 아니면 None."""
+    lines = [ln for ln in out.decode("utf-8", "replace").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    try:
+        data = json.loads(lines[-1])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _classify(rc, out, err):
+    err = err.strip()[-_ERR_KEEP:]
+    if rc == 255:
+        if _has(err, _HOSTKEY):
+            return Reply("hostkey", None, err)
+        if "Permission denied" in err:
+            return Reply("auth", None, err)
+        if _has(err, _RESOLVE):
+            return Reply("resolve", None, err)
+        return Reply("conn", None, err)
+    if rc == 124:
+        return Reply("timeout", None, err)
+    data = _parse_reply(out)
+    if rc == 0 and data is not None and data.get("ok") is True:
+        return Reply("ok", data, err)
+    tail = out.decode("utf-8", "replace").strip()[-_ERR_KEEP:]
+    return Reply("agent", data, err or tail)
+
+
+def call(target, words, *, runner=None, key=None, timeout=20):
+    """PC 에 ssh 로 `words` 를 한 번 부른다. 키 파일이 없으면 ssh 를 띄우지 않고 `nokey`.
+
+    이름 풀이가 막 실패했을 때만 그 자리에서 한 번 더 부른다(공유기 DNS 가 깜박이는 흔한 경우). 인증·호스트 키 실패는
+    다시 부르지 않는다 — 부를수록 sshd 벌점만 쌓인다."""
+    key = key or config.PC_SSH_KEY
+    if not os.path.isfile(key):
+        return Reply("nokey", None, "")
+    run = runner or _run
+    argv = ssh_argv(target, words, key)
+    reply = _classify(*run(argv, timeout))
+    if reply.kind == "resolve":
+        reply = _classify(*run(argv, timeout))
+    return reply
+
+
+def call_raw(target, words, *, key=None, timeout=60, input=None):
+    """`call` 의 원본 바이트판 -> `(rc, 표준출력 바이트, 표준오류 글)`. 응답을 JSON 으로 읽지 않는다(`sync-put` 이 묶음을
+    표준 입력으로 받는다). `input` 이 있으면 `PUSH_SSH_OPTS`(`-n` 없음)로 표준 입력에 싣는다. 키 파일이 없으면
+    ssh 를 띄우지 않고 `(255, b"", "nokey")`, 시한을 넘기면 rc 124, ssh 를 못 띄우면 rc 255 다."""
+    key = key or config.PC_SSH_KEY
+    if not os.path.isfile(key):
+        return 255, b"", "nokey"
+    argv = ssh_argv(target, words, key, PUSH_SSH_OPTS if input is not None else None)
+    try:
+        p = subprocess.run(argv, input=input, stdin=None if input is not None else subprocess.DEVNULL,
+                           capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, b"", ""
+    except OSError as exc:
+        return 255, b"", f"{type(exc).__name__}: {exc}"
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace")
+
+
+# ── 표본 정리 ─────────────────────────────────────────────────────────────────
+
+LOAD15_PER_CORE_MAX = 1.5       # 15분 부하 ÷ 코어 수 — 이보다 크면 과부하
+PSI_MEM60_MAX = 20.0            # 메모리 기다림 60초 평균 % — 이보다 크면 과부하
+MEM_AVAIL_MIN_PCT = 5.0         # 쓸 수 있는 메모리 % — 이보다 작으면 과부하
+
+
+def _div(a, b, scale=1):
+    if a is None or not b:
+        return None
+    return round(a / b * scale, 2)
+
+
+def _num(v):
+    """수로 읽을 수 있으면 그 수(int 는 int 로, 소수는 float 로), 아니면 None — bool·글·NaN·무한대는 못 읽은 칸이다
+    (PC 가 보낸 값은 믿지 않는다). int 를 float 로 바꾸지 않는다 — 자리 수 제안 같은 정수 몫 계산이 `2.0` 으로 샌다."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return v if isinstance(v, int) or math.isfinite(v) else None
+
+
+def _dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+def _psi(st, res, avg):
+    return _num(_dict(_dict(st.get("psi")).get(res)).get(avg))
+
+
+def normalize(st):
+    """`pcagent.stat` 의 답 → 판정용 평평한 표본. 못 읽은 칸(숫자가 아닌 값 포함)은 None."""
+    raw = st.get("load")
+    load = [_num(x) for x in raw[:3]] if isinstance(raw, (list, tuple)) and len(raw) >= 3 else None
+    if load is not None and None in load:
+        load = None
+    nproc = _num(st.get("nproc"))
+    mem = _dict(st.get("mem"))
+    home = _dict(st.get("home"))
+    mem_total, mem_avail = _num(mem.get("total")), _num(mem.get("avail"))
+    return {
+        "at": st.get("at"), "nproc": nproc, "load": load,
+        "load5_core": _div(load[1], nproc) if load else None, "load15_core": _div(load[2], nproc) if load else None,
+        "mem_total": mem_total, "mem_avail": mem_avail,
+        "mem_avail_pct": _div(mem_avail, mem_total, 100),
+        "psi_cpu10": _psi(st, "cpu", "avg10"), "psi_cpu60": _psi(st, "cpu", "avg60"),
+        "psi_mem10": _psi(st, "memory", "avg10"), "psi_mem60": _psi(st, "memory", "avg60"),
+        "home_free": _num(home.get("free")), "home_size": _num(home.get("size")),
+        "mains": st.get("mains"), "addrs": st.get("addrs"), "accepting": st.get("accepting"),
+        "version": st.get("version"), "python": st.get("python")}
+
+
+def local_sample(view, agent):
+    """이 머신(관제소가 도는 PC)의 표본 — `agent`(`pcagent.stat` 답)를 정리하고 boxstat 이 이미 재는 값으로 덮는다.
+    boxstat 이 아직 한 번도 못 쟀으면(`view["at"]` 가 None) 덮지 않는다. boxstat 이 못 읽은 칸은 agent 값을 둔다."""
+    s = normalize(agent)
+    if view.get("at") is None:
+        return s
+    cores, load, mem = view.get("cores"), view.get("load"), view.get("mem")
+    if cores:
+        s["nproc"] = cores
+    if load:
+        s["load"] = list(load)
+    if s["load"]:
+        s["load5_core"], s["load15_core"] = _div(s["load"][1], s["nproc"]), _div(s["load"][2], s["nproc"])
+    if mem:
+        s["mem_total"], s["mem_avail"] = mem["total"], mem["free"]
+        s["mem_avail_pct"] = _div(mem["free"], mem["total"], 100)
+    for field, src, res in (("psi_cpu10", "psi", "cpu"), ("psi_mem10", "psi", "memory"),
+                            ("psi_cpu60", "psi60", "cpu"), ("psi_mem60", "psi60", "memory")):
+        v = (view.get(src) or {}).get(res)
+        if v is not None:
+            s[field] = v
+    return s
+
+
+def overloaded(sample):
+    """과부하인가 — 셋 중 하나라도 넘으면. 못 읽은(None·숫자 아님) 값과 표본 없음(None)은 세지 않는다."""
+    if sample is None:
+        return False
+    checks = ((sample.get("load15_core"), LOAD15_PER_CORE_MAX, 1), (sample.get("psi_mem60"), PSI_MEM60_MAX, 1),
+              (sample.get("mem_avail_pct"), MEM_AVAIL_MIN_PCT, -1))
+    for v, limit, sign in checks:
+        n = _num(v)
+        if n is not None and (n - limit) * sign > 0:
+            return True
+    return False
+
+
+# ── 일을 받나 ─────────────────────────────────────────────────────────────────
+
+REASONS = ("off", "unseen", "down", "auth", "agent", "power", "net", "closed", "busy")
+TAKEN_OUT = ("off", "power", "net", "closed")      # 사람·조건이 뺀 것 — 과부하(`busy`)는 안 센다
+
+
+def _hm(t, now):
+    d = time.localtime(t)
+    return time.strftime("%H:%M" if d[:3] == time.localtime(now)[:3] else "%m-%d %H:%M", d)
+
+
+def _off_text(row, now):
+    if row["off_until"] == OFF_UNTIL_ON:
+        return "빼 둠 — 다시 켤 때까지"
+    return f"빼 둠 — {_hm(row['off_until'], now)} 까지"
+
+
+def _in_net(addrs, cidr):
+    net = ipaddress.IPv4Network(cidr, strict=False)
+    for a in addrs or ():
+        try:
+            if ipaddress.IPv4Address(a) in net:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def reasons(row, st, now):
+    """이 PC 가 지금 일을 안 받는 까닭들(`REASONS` 차례). 비었으면 받는다. `st` 는 표본 상태 사전
+    `{"kind", "err", "at", "last_ok_at", "sample"}` 또는 None(아직 한 번도 안 쟀다)."""
+    out = []
+
+    def add(code, text):
+        out.append({"code": code, "text": text})
+
+    if is_off(row, now):
+        add("off", _off_text(row, now))
+    kind = None if st is None else st["kind"]
+    sample = None if st is None else st.get("sample")
+    if kind is None or (kind == "ok" and sample is None):
+        add("unseen", "아직 안 쟀다")
+        return out
+    check = f"bin/pc check {row['name']}"
+    if kind in ("resolve", "conn", "timeout"):
+        last = st.get("last_ok_at")
+        add("down", "닿지 않는다 — 마지막 닿음 " + _hm(last, now) if last else "닿지 않는다")
+        return out
+    if kind in ("nokey", "auth", "hostkey"):
+        add("auth", {"nokey": f"관제소 키가 없다 — {check}",
+                     "hostkey": f"이 PC 의 호스트 키를 모른다 — {check}"}.get(kind, f"관제소 키를 안 받는다 — {check}"))
+        return out
+    if kind != "ok" or (sample.get("version") or 0) < pcagent.AGENT_VERSION:
+        add("agent", f"PC 쪽 프로그램이 없거나 낡았다 — {check}")
+        if kind != "ok":
+            return out
+    if row["only_on_power"] and sample.get("mains") is not True:
+        add("power", "전원에 안 꽂혔다")
+    if row["only_on_net"] and not _in_net(sample.get("addrs"), row["only_on_net"]):
+        add("net", "사내망 밖이다")
+    if sample.get("accepting") is False:
+        add("closed", "PC 에서 닫음")
+    if overloaded(sample):
+        add("busy", "과부하")
+    return out
+
+
+def board(rows, states, now, busy=None, runs=None):
+    """등록 행마다 판정을 붙인 목록(차례는 `rows` 그대로) — 화면·알림·발사 고르기가 같이 읽는다.
+    `runs`(`live_runs` 행들)를 주면 `busy` 는 그 PC 의 `state == "running"` 행 수이고 항목에 `"runs"`(그 도는 행들)가 붙는다 —
+    `queued` 는 아직 PC 에 안 올라가 자리를 안 쓴다. 안 주면 `busy` 는 `{이름: 지금 도는 일 수}` 그대로(없으면 0)이고 `"runs"` 는 빈 목록.
+    `at` 은 그 PC 를 마지막으로 부른 벽시계 시각(안 쟀으면 None) — 닿지 않은 PC 도 언제 쟀는지 화면이 말한다(K1)."""
+    out = []
+    for row in rows:
+        st = states.get(row["name"])
+        why = reasons(row, st, now)
+        running = [r for r in runs if r.get("pc") == row["name"] and r.get("state") == "running"] if runs is not None else []
+        taken = len(running) if runs is not None else (busy or {}).get(row["name"], 0)
+        out.append({**row, "takes": not why, "reasons": why, "reach": bool(st) and st["kind"] == "ok",
+                    "kind": st["kind"] if st else None, "err": st["err"] if st else "", "at": st.get("at") if st else None,
+                    "last_ok_at": st.get("last_ok_at") if st else None, "sample": st.get("sample") if st else None,
+                    "busy": taken, "runs": running, "free": 0 if why else max(0, row["slots"] - taken)})
+    return out
+
+
+# ── 30초 표본 스레드와 pcs.json ────────────────────────────────────────────────
+
+TICK_S = 30.0               # 표본 간격
+KEEP = 96                   # PC 마다 들고 있는 고리 길이(48분)
+BACKOFF_S = 600.0           # 인증·호스트 키 실패 뒤 그 PC 를 안 부르는 시간 — sshd 벌점(PerSourcePenalties)을 안 쌓는다
+STATE_FRESH_S = 600         # `pcs.json` 의 `ts` 가 이보다 묵으면 읽는 쪽이 낡은 파일로 본다(알림·CLI 몫)
+_WORKERS = 8
+_HIST_KEYS = ("load5_core", "mem_avail_pct", "psi_cpu10")
+
+
+def rows_from_db():
+    """등록 행들 — 부를 때마다 DB 를 열고 닫는다."""
+    import tracker
+    conn = tracker.connect()
+    try:
+        return rows(conn)
+    finally:
+        conn.close()
+
+
+class Sampler:
+    """PC 마다 `pcagent stat` 을 한 번씩 부른다. `tick` 은 스레드 하나만 부르고, `view`·`kick` 은 아무 스레드나 부른다.
+
+    상태 사전(`_states`)은 회차마다 통째로 갈아 끼우고 안의 사전도 고치지 않는다 — `view` 가 잠금 없이 한 회차의 값을 본다.
+    `now` 는 `clock`(단조 시계)이고 상태에 적는 시각은 `wall`(epoch)이다."""
+
+    def __init__(self, *, rows_fn, runner=None, key=None, box_view=None, local_stat=None,
+                 clock=time.monotonic, wall=time.time, state_path=None, runs_fn=None):
+        self._rows_fn, self._runner, self._key = rows_fn, runner, key
+        self._runs_fn = runs_fn             # `wall -> live_runs 행들` — 없으면 `busy` 는 0
+        self._box_view = box_view or (lambda: boxstat.SAMPLER.view())
+        self._local_stat = local_stat or pcagent.stat
+        self.clock, self._wall, self._state_path = clock, wall, state_path
+        self.wake = threading.Event()
+        self._lock = threading.Lock()       # `_rest` 몫 — `kick` 과 `tick` 이 함께 쓴다
+        self._rest = {}                     # 이름 → 이 단조 시각까지 안 부른다
+        self._states = {}
+
+    def view(self):
+        return copy.deepcopy(self._states)
+
+    def kick(self, name=None):
+        """스레드를 깨워 바로 한 회차 — 쉬는 PC 의 쉬기는 풀지 않는다(`name` 은 부르는 쪽 모양을 맞추려고 받는다)."""
+        self.wake.set()
+
+    def retarget(self, name):
+        """그 PC 의 쉬기를 풀고 깨운다 — ssh 대상을 새로 정했을 때만(인증 실패 쉬기는 옛 대상 몫이다)."""
+        with self._lock:
+            self._rest.pop(name, None)
+        self.wake.set()
+
+    def _local(self):
+        try:
+            return Reply("ok", self._local_stat(), "")
+        except Exception as exc:  # noqa: BLE001 — 이 머신 표본이 터져도 다른 PC 는 잰다
+            return Reply("agent", None, type(exc).__name__)
+
+    def _remote(self, row):
+        try:
+            return call(row["ssh"], ["stat"], runner=self._runner, key=self._key)
+        except Exception as exc:  # noqa: BLE001 — PC 하나의 예외는 그 PC 몫으로 가둔다
+            return Reply("agent", None, type(exc).__name__)
+
+    def _apply(self, old, reply, local):
+        """앞 상태 + 이번 답 → 새 상태 사전. kind 가 ok 가 아니면 표본만 비우고 last_ok_at·hist 는 둔다."""
+        wall = self._wall()
+        sample, kind, err = None, reply.kind, reply.err
+        if kind == "ok":
+            try:
+                sample = local_sample(self._box_view(), reply.data) if local else normalize(reply.data)
+            except Exception as exc:  # noqa: BLE001 — 모양이 어긋난 답
+                kind, err = "agent", type(exc).__name__
+        hist = list(old["hist"]) if old else []
+        last_ok = old["last_ok_at"] if old else None
+        if sample is not None:
+            last_ok = wall
+            hist.append({"at": wall, **{k: sample.get(k) for k in _HIST_KEYS}})
+            hist = hist[-KEEP:]
+        return {"kind": kind, "err": err if kind != "ok" else "", "at": wall, "last_ok_at": last_ok,
+                "sample": sample, "hist": hist}
+
+    def tick(self, now):
+        rows = self._rows_fn()
+        old = self._states
+        names = {r["name"] for r in rows}
+        new = {n: old[n] for n in names if n in old}        # 안 부른 PC 는 앞 상태 그대로, 행에서 빠진 이름은 버린다
+        with self._lock:
+            self._rest = {n: until for n, until in self._rest.items() if n in names}
+            resting = {n for n, until in self._rest.items() if until > now}
+        remote = [r for r in rows if r["ssh"] != "local" and r["name"] not in resting]
+        replies = {}
+        if remote:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(_WORKERS, len(remote))) as pool:
+                futs = {r["name"]: pool.submit(self._remote, r) for r in remote}
+                replies = {n: f.result() for n, f in futs.items()}
+        for r in rows:
+            name = r["name"]
+            if r["ssh"] == "local":
+                new[name] = self._apply(old.get(name), self._local(), True)
+            elif name in replies:
+                new[name] = self._apply(old.get(name), replies[name], False)
+                if replies[name].kind in ("auth", "hostkey"):
+                    with self._lock:
+                        self._rest[name] = now + BACKOFF_S
+        self._states = new
+        wall = self._wall()
+        runs = self._runs_fn(wall) if self._runs_fn else None
+        write_state(self._state_path or config.PCS_STATE_PATH, board(rows, new, wall, runs=runs), wall)
+
+
+def write_state(path, board_rows, ts):
+    """`pcs.json` 을 통째로 바꿔 쓴다(임시 파일 + `os.replace`) — 읽는 쪽이 반쯤 쓴 파일을 못 본다."""
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"ts": int(ts), "pcs": board_rows}, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def read_state(path=None):
+    """`pcs.json` → 사전, 없거나 깨졌거나 사전이 아니면 None(어떤 실패도 던지지 않는다)."""
+    try:
+        with open(path or config.PCS_STATE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+SAMPLER = Sampler(rows_fn=rows_from_db, runs_fn=runs_from_db)     # 스레드를 안 띄운 프로세스(시험·도구)에서는 빈 값에 머문다
+
+
+def current_board(now=None):
+    """지금 등록 행 + 표본 상태로 낸 판정 목록 — 콘솔 화면·API 가 읽는다."""
+    now = time.time() if now is None else now
+    return board(rows_from_db(), SAMPLER.view(), now, runs=runs_from_db(now))
+
+
+def _loop(s):
+    """`TICK_S` 마다 한 회차. 깨우면(`kick`) 바로 한 회차. 한 회차가 터져도 고리는 산다."""
+    while True:
+        s.wake.clear()
+        due = s.clock() + TICK_S
+        try:
+            s.tick(s.clock())
+        except Exception:  # noqa: BLE001 — 수집기는 죽지 않는다. 다음 회차가 다시 잰다
+            traceback.print_exc()
+        s.wake.wait(max(0.0, due - s.clock()))
+
+
+_THREAD = None
+
+
+def start_thread():
+    """콘솔이 뜰 때 부른다(`console._pc_sampler`) — 데몬 스레드 `pc-stat`. 다시 불러도 도는 것 하나다."""
+    global _THREAD
+    if _THREAD is None or not _THREAD.is_alive():
+        _THREAD = threading.Thread(target=_loop, args=(SAMPLER,), name="pc-stat", daemon=True)
+        _THREAD.start()
+    return _THREAD
+
+
+# ── `bin/pc` 의 글 — 목록 줄과 `check` 보고(순수 함수, 이 머신 일은 `bin/pc` 몫) ───────────────────
+
+_JOBS_TEXT = {"run": "무거운 실행만", "session": "세션까지"}
+_DISK_FREE_MIN = 20 << 30       # 홈 디스크 여유 하한 — 이 밑이면 `check` 가 ✘
+_AGENT_DIR = "~/.local/share/watchdog-pc"
+_TOKEN_FILE = "~/.config/watchdog/claude-token"
+
+
+def suggest_slots(nproc, mem_total):
+    """등록할 자리 수 제안 — 코어 넷에 한 자리, 메모리 6 GiB 에 한 자리, 둘 중 작은 쪽(최소 1)."""
+    return max(1, min(nproc // 4, mem_total // (6 << 30)))
+
+
+def list_lines(board, now):
+    """`board` 목록(콘솔 `/api/pcs/list` 의 `pcs`) → `bin/pc` 가 찍을 줄들. 시각은 까닭 글에 이미 들어 있어 `now` 는 쓰지 않는다."""
+    if not board:
+        return ["등록한 PC 가 없다 — 설정 화면 「PC」 카드에서 더한다"]
+    taking = [p for p in board if p["takes"]]
+    out = [f"PC {len(board)}대 — 일을 받는 PC {len(taking)} · 빈 자리 {sum(p['free'] for p in taking)}"]
+    for p in board:
+        jobs = _JOBS_TEXT.get(p["jobs"], p["jobs"])
+        if not p["takes"]:
+            out.append(f"{p['name']}  안 받는다 — {' · '.join(r['text'] for r in p['reasons'])}  {jobs}")
+            continue
+        s = p.get("sample") or {}
+        parts = [f"빈 자리 {p['free']}/{p['slots']}"]
+        if s.get("load15_core") is not None:
+            parts.append(f"부하 {s['load15_core']:.2f}/코어")
+        if s.get("mem_avail_pct") is not None:
+            parts.append(f"메모리 {100 - s['mem_avail_pct']:.0f}%")
+        if p.get("runs"):
+            parts.append(f"도는 실행 {len(p['runs'])}")
+        out.append(f"{p['name']}  받는다  {' · '.join(parts)}  {jobs}")
+    return out
+
+
+def prompt_section(board, kinds, now):
+    """발사문의 「쓸 수 있는 PC」 절(설계 2.6) — `kinds` 가 비거나 `board` 가 None 이면 빈 글. 받는 PC(`takes`)만 줄을 싣고,
+    빈 자리는 세션이 실제로 잡을 수 있는 수다(`pcrun.free_for` 의 session 우선순위 — 머지 몫을 뺀다). 위치 글자는 자리표시자로 둔다."""
+    if not kinds or board is None:
+        return ""
+    import pcrun        # 늦은 import — pcrun 이 pcs 를 import 한다
+    out = ["", "## 쓸 수 있는 PC", "",
+           f"발사 때({time.strftime('%H:%M', time.localtime(now))}) 등록 PC 다. 노는 PC 가 있으면 무거운 실행을 "
+           "`{wd_bin}/pc-run <종류>` 로 그리로 보낸다 — 이 저장소의 종류: " + ", ".join(kinds)
+           + ". 한 PC 를 집으려면 `--pc <이름>`. 오래 돌았으면 보내기 전에 `{wd_bin}/pc` 로 다시 본다."]
+    for kind, spec in kinds.items():          # 캡처를 돌려주는 종류(`results`)는 쓰는 법 한 줄 — 인자는 그 종류의 `usage` 가 든다
+        if (spec or {}).get("results"):       # (칸이 없는 옛 명세는 거짓. `usage` 없는 종류에 다른 종류의 인자를 박지 않는다)
+            args, _, note = ((spec.get("usage") or "").strip()).partition(" — ")      # `<인자> — <덧말>` 꼴
+            out.append(f"- `{kind}` 는 캡처를 돌려준다: `{{wd_bin}}/pc-run {kind} --out <자리>" + (f" -- {args}" if args else "")
+                       + "`" + (f" — {note}" if note else ""))
+    taking = [p for p in board if p.get("takes")]
+    for p in taking:
+        parts = [f"빈 실행 자리 {pcrun.free_for(p, 'session', p.get('runs') or [])}/{p['slots']}"]
+        load = (p.get("sample") or {}).get("load15_core")
+        if load is not None:
+            parts.append(f"부하 {load:.2f}/코어")
+        parts.append(_JOBS_TEXT.get(p.get("jobs"), p.get("jobs")))
+        out.append(f"- {p['name']} — " + " · ".join(parts))
+    if not taking:
+        out.append("지금 일을 받는 PC 가 없다 — 무거운 실행은 이 자리에서 돈다")
+    return "\n".join(out) + "\n"
+
+
+LIVE_PLAYWRIGHT = "1.59.1"        # 타워 e2e 에서 잰 playwright 판 — `bin/pc check` 가 PC 에 깔라고 안내하는 판
+# 그 판의 앞 두 마디(`1.59`)가 `live` 종류의 needs 낱말 `playwright>=1.59`(`.watchdog/repo.toml`)와 같아야 한다 — 그물
+# `tests/test_pc_cli.py` `test_live_playwright_floor_matches_the_live_kind`. `bin/pc check` 는 이 낱말로 PC 쪽 판정과 견준다.
+LIVE_PLAYWRIGHT_NEED = "playwright>=" + ".".join(LIVE_PLAYWRIGHT.split(".")[:2])
+_LIVE_NODE_DIR = "~/.local/share/watchdog-pc/node"
+# Playwright 1.59.1 은 Ubuntu 26.04 를 몰라 브라우저 받기를 거절한다 — 아는 판으로 대면 같은 x64 빌드를 받는다(12-11 lg 실측, 해시 같음).
+LIVE_PLATFORM_OVERRIDE = "PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64"
+
+
+def _live_lines(target, live):
+    """`bin/pc check` 의 라이브 준비 줄 — 알림이라 못 갖춰도 `bad` 에 안 넣는다(`· ` 머리: 그 PC 로 live 가 안 갈 뿐)."""
+    out = []
+    ver = (live.get("node") or {}).get("version")
+    m = re.match(r"v?(\d+)\.", ver) if isinstance(ver, str) else None
+    out.append(f"✔ Node {ver}" if m and int(m.group(1)) >= 22 else "· Node 22 이상이 없다 — live 는 이 PC 로 안 간다")
+    pw = live.get("playwright")
+    install = f"  $ ssh {target} 'npm install --prefix {_LIVE_NODE_DIR} playwright@{LIVE_PLAYWRIGHT}'"
+    if not pw:
+        out.append("· Playwright 가 없다 — live 는 이 PC 로 안 간다")
+        out.append(install)
+    else:
+        floor = LIVE_PLAYWRIGHT_NEED.split(">=", 1)[1]
+        if not pcagent.needs_missing([LIVE_PLAYWRIGHT_NEED], tools=live):   # PC 쪽 입장 판정과 같은 함수로 견준다
+            out.append(f"✔ Playwright {pw['version']} ({pw.get('path')})")
+        elif pw.get("version"):
+            out.append(f"· Playwright {pw['version']} 은 {floor} 보다 낮다 — live 는 이 PC 로 안 간다")
+            out.append(install)
+        else:                              # 판을 못 읽으면 PC 쪽도 거절한다(`needs_missing` — 판 없음은 없음)
+            out.append(f"· Playwright 판을 못 읽었다({pw.get('path')}) — live 는 이 PC 로 안 간다")
+            out.append(install)
+        rev = f" {pw['shell_rev']}" if pw.get("shell_rev") else ""     # browsers.json 을 못 읽으면 판을 모른다
+        if pw.get("shell"):
+            out.append(f"✔ Chromium headless shell{rev}")
+        else:
+            out.append(f"· Chromium headless shell{rev} 가 없다 — live 는 이 PC 로 안 간다")
+            out.append(f"  $ ssh {target} '{_LIVE_NODE_DIR}/node_modules/.bin/playwright install --only-shell chromium'")
+            out.append(f"  → OS 판을 모른다며 거절하면(Ubuntu 26.04) 그 명령 앞에 {LIVE_PLATFORM_OVERRIDE} 를 붙인다")
+    out.append("✔ openssl" if live.get("openssl") else "· openssl 이 없다 — live 는 이 PC 로 안 간다")
+    out.append("✔ Google Chrome — channel chrome 하네스도 돈다" if live.get("chrome")
+               else "· Google Chrome 이 없다 — channel chrome 하네스(8개)는 타워에서")
+    return out
+
+
+def _java_lines(java):
+    """`bin/pc check` 의 java 줄 — 알림이라 `bad` 에 안 넣는다. 종류 선언의 `java>=N` 은 PC 쪽이 종류 env 의 `JAVA_HOME` 으로
+    다시 재니, 이 줄은 PATH 의 java 다."""
+    gate = "java>=N 을 요구하는 종류는 이 PC 로 안 간다"
+    if not java:
+        return [f"· Java 가 없다 — {gate}"]
+    if not java.get("version"):
+        return [f"· Java 판을 못 읽었다({java.get('path')}) — {gate}"]
+    return [f"✔ Java {java['version']} ({java.get('path')})"]
+
+
+def _scp_line(target, wd_dir):
+    return f"  $ scp {wd_dir}/pcagent.py {target}:{_AGENT_DIR[2:]}/pcagent.py"
+
+
+def seed_shas(data):
+    """`seed-has` 답의 커밋 목록(글만) — 칸이 없으면(그 칸 앞의 판) None."""
+    shas = data.get("shas") if isinstance(data, dict) else None
+    return [x for x in shas if isinstance(x, str)] if isinstance(shas, list) else None
+
+
+def seed_verdict(data, present):
+    """`seed-has` 의 ok 답과 그 커밋 가운데 이 머신에 있는 것(`pcsnap.local_commits`, 못 물었으면 None) → 판정.
+
+    `seeded`(이 머신에 있는 커밋이 하나라도 있다 — push 가 차이만 보낸다) · `none`(PC 에 ref 가 없다) · `foreign`(ref 는
+    있는데 모두 이 머신에 없는 커밋이다 — push 가 저장소 전체를 보낸다) · `unknown`(이 머신에서 못 물었다). 실행 ref 의
+    커밋도 센다 — 씨앗 ref 가 아직 없어도 그 push 가 씨앗을 만든다. `pcrun` 과 `bin/pc check` 가 함께 쓴다."""
+    shas = seed_shas(data)
+    if shas is None:
+        return "seeded" if data.get("has") else "none"
+    if not shas:
+        return "none"
+    if present is None:
+        return "unknown"
+    return "seeded" if present & set(shas) else "foreign"
+
+
+SEED_FOREIGN = "씨앗이 이 머신에 없는 커밋이다"
+
+
+def seed_report(row, repo, reply, *, present=None, wd_dir, cli_bin):
+    """`bin/pc check` 의 씨앗 줄 → `(줄들, ✔ 인가)`. 순수 — `reply` 는 `call(…, ["seed-has", repo])` 의 답, `present` 는
+    그 커밋 가운데 이 머신에 있는 것(`pcsnap.local_commits`)이다. 판정은 `pc-run` 과 같은 `seed_verdict` 다.
+
+    씨앗이 없거나 이 머신에 없는 커밋만 가리키면 `pc-run` 이 그 PC 에 push 하지 않는다(`pcrun._Run.seeded`). 이 머신
+    (`local`)은 push 하지 않으니 줄이 없고, 지금 자리가 등록 저장소가 아니면(`repo` 빈 글) 안 본다는 한 줄만 낸다."""
+    if row["ssh"] == "local":
+        return [], True
+    if not repo:
+        return ["  (씨앗 — 지금 자리가 등록 저장소가 아니라 안 봤다. 저장소 안에서 부르면 본다)"], True
+    hint = f"  $ {cli_bin}/pc seed {row['name']}"
+    data = reply.data if isinstance(reply.data, dict) else {}
+    if reply.kind == "ok":
+        verdict = seed_verdict(data, present)
+        if verdict == "seeded":
+            return [f"✔ 씨앗 {repo}" + ("" if data.get("has") else " — 실행 ref 로, 씨앗 ref 는 다음 실행이 만든다")], True
+        if verdict == "none":
+            return [f"✘ 씨앗이 없다({repo}) — 심기 전에는 pc-run 이 이 PC 로 보내지 않는다", hint], False
+        if verdict == "foreign":
+            return [f"✘ {SEED_FOREIGN}({repo}) — 다시 심기 전에는 pc-run 이 이 PC 로 보내지 않는다", hint], False
+        return [f"✘ 씨앗을 이 머신의 저장소와 못 대조했다({repo})"], False
+    if reply.kind == "agent" and data.get("code") == "bad-request":      # 판 4 앞의 사본은 모르는 동사로 거절한다
+        return ["✘ PC 쪽 프로그램이 씨앗 묻기(seed-has)를 모른다 — 다시 복사한다",
+                _scp_line(row["ssh"], wd_dir)], False
+    why = f"{data.get('code') or reply.kind} {data.get('reason') or reply.err or ''}".strip()
+    return [f"✘ 씨앗을 못 물었다 — {why}"], False
+
+
+def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
+    """`bin/pc check` 의 보고 → `(줄들, 모두 ✔ 인가)`. 순수 — ssh·파일은 부른 쪽이 이미 했다.
+
+    `reply` 는 `call(…, ["stat"])` 의 답(`reply.data` 는 `pcagent.stat` 원본), `probe` 는 `probe` 동사의 답 사전이거나
+    못 받았으면 None. 줄 머리는 `✔ `·`✘ `·`  $ `(사람이 칠 명령). 맡길 일이 `session` 이면 세션 몫 점검이 더해진다."""
+    lines, bad = [], []
+    target = row["ssh"]
+
+    def ok(text):
+        lines.append(f"✔ {text}")
+
+    def no(text):
+        lines.append(f"✘ {text}")
+        bad.append(text)
+
+    if target == "local":
+        ok("이 머신이다 — ssh 를 쓰지 않는다")
+    else:
+        if reply.kind == "nokey":
+            no("관제소 키가 없다")
+            lines.append(f"  $ ssh-keygen -t ed25519 -N '' -f {key_path}")
+            return lines, False
+        ok(f"관제소 키 {key_path}")
+        if reply.kind in ("resolve", "conn", "timeout"):
+            no(f"ssh 가 닿지 않는다 — {reply.err or reply.kind}")
+            lines.append(f"  → PC 가 켜졌는지, 이 머신에서 그 이름이 풀리는지 본다 — 켠 뒤 bin/pc check {row['name']}")
+            return lines, False
+        if reply.kind == "hostkey":
+            no("호스트 키를 모른다 — 한 번 받는다")
+            lines.append(f"  $ ssh {target} true")
+            return lines, False
+        if reply.kind in ("auth", "agent"):
+            no("PC 가 관제소 키를 안 받는다 — 아래를 사람이 한 번 한다" if reply.kind == "auth"
+               else "PC 쪽 프로그램이 없거나 답이 틀리다 — 아래를 사람이 한 번 한다")
+            lines += [f"  $ ssh {target} 'mkdir -p {_AGENT_DIR}'", _scp_line(target, wd_dir),
+                      "  PC 의 ~/.ssh/authorized_keys 에 이 한 줄을 넣는다:",
+                      f'  command="python3 {_AGENT_DIR}/pcagent.py",restrict {pub_key}']
+            return lines, False
+        ok("ssh 가 닿는다")
+    s = normalize(reply.data)
+    if (s.get("version") or 0) < pcagent.AGENT_VERSION:
+        no(f"PC 쪽 프로그램 판이 낮다({s.get('version')} < {pcagent.AGENT_VERSION}) — 다시 복사한다")
+        lines.append(_scp_line(target, wd_dir))
+    else:
+        ok(f"PC 쪽 프로그램 판 {s['version']}")
+    if probe is None:
+        no("probe 답을 못 받았다")
+    else:
+        if probe.get("python_ok"):
+            ok(f"Python {probe.get('python')}")
+        else:
+            no(f"Python 3.11 이상이 필요하다 — 지금 {probe.get('python') or '모름'}")
+        if probe.get("git"):
+            ok("git")
+        else:
+            no("git 이 없다")
+        if probe.get("user_manager"):
+            ok("사용자 매니저")
+        else:                                        # 받는 일과 상관없이 — 실행은 모두 사용자 유닛으로 돈다
+            no("이 PC 의 사용자 매니저가 없다 — 로그아웃한 뒤에도 돌게 한다")
+            user = target.split("@", 1)[0] if "@" in target else "$USER"
+            lines.append(f"  $ sudo loginctl enable-linger {user}")
+    free = s.get("home_free")
+    if free is None:
+        no("홈 디스크 여유를 못 읽었다")
+    elif free < _DISK_FREE_MIN:
+        no(f"홈 디스크 여유가 모자라다 — {free / (1 << 30):.0f} GiB (20 GiB 이상 필요)")
+    else:
+        ok(f"홈 디스크 여유 {free / (1 << 30):.0f} GiB")
+    if s.get("nproc") and s.get("mem_total"):
+        want = suggest_slots(s["nproc"], s["mem_total"])
+        ok(f"제안 자리 수 {want}" + (f" (등록은 {row['slots']})" if want != row["slots"] else ""))
+    else:
+        ok("제안 자리 수 — 코어·메모리를 못 읽어 못 낸다")
+    if row.get("only_on_power"):
+        if s.get("mains") is True:
+            ok("지금 전원에 꽂혀 있다")
+        else:
+            no("전원에 안 꽂혔다" + (" — 전원 정보를 못 읽었다" if s.get("mains") is None else ""))
+            lines.append("  → 전원을 꽂는다 — 늘 받게 하려면 설정 › PC 에서 「전원에 꽂혔을 때만」을 끈다")
+    if row.get("only_on_net"):
+        if _in_net(s.get("addrs"), row["only_on_net"]):
+            ok(f"사내망 안이다({row['only_on_net']})")
+        else:
+            no(f"사내망 밖이다({row['only_on_net']}) — 주소 {', '.join(s.get('addrs') or []) or '없음'}")
+            lines.append("  → 사내망에 붙인다 — 늘 받게 하려면 설정 › PC 에서 사내망 대역을 비운다")
+    if row["jobs"] == "session" and probe is not None:
+        if probe.get("claude"):
+            ok(f"claude {probe['claude']}")
+        else:
+            no("claude 실행 파일이 없다")
+        tok = probe.get("token") or {}
+        if not tok.get("exists"):
+            no(f"토큰 파일이 없다 — 사람이 `claude setup-token` 으로 만든 값을 {_TOKEN_FILE} 에 둔다")
+        elif tok.get("mode") != "0600":
+            no(f"토큰 파일 권한이 {tok.get('mode')} 이다")
+            lines.append(f"  $ chmod 600 {_TOKEN_FILE}")
+        else:
+            ok("토큰 파일 0600")
+        if probe.get("api_key_env"):
+            no("ANTHROPIC_API_KEY 가 PC 환경에 있다 — 지운다(토큰 파일과 겹친다)")
+        else:
+            ok("ANTHROPIC_API_KEY 없음")
+        cons = probe.get("console")
+        if cons is None:
+            no("관제소 API 닿기를 못 쟀다")
+        elif cons.get("ok"):
+            ok(f"관제소 API·인증서 {console_url}")
+        else:
+            no(f"관제소 API·인증서에 못 닿는다({console_url}) — {cons.get('err')}")
+    if target != "local" and isinstance(probe, dict) and probe.get("live") is not None:
+        lines += _live_lines(target, probe["live"])
+    if target != "local" and isinstance(probe, dict) and "java" in probe:       # 판 3 이하 프로그램은 칸이 없다
+        lines += _java_lines(probe["java"])
+    return lines, not bad

@@ -209,7 +209,7 @@ def _srow(bg_id="abc12345"):
 
 
 def _agent(state):
-    return {"id": "abc12345", "state": state, "kind": "background", "sid": "s1"}
+    return {"id": "abc12345", "state": state, "kind": "background", "sid": "s1", "pid": "1"}
 
 
 def test_kill_button_hidden_for_finished_session():
@@ -239,6 +239,17 @@ def test_kill_button_kept_for_live_session():
         html = issues._session_row(1, "T", _srow(),
                                    {"abc12345": _agent(state)}, "이슈")
         assert "/session/kill" in html, state
+
+
+def test_session_that_ended_blocked_reads_as_ended():
+    """막힌 채 끝난 세션은 목록에 `pid` 없이 남는다(이슈 #20150) — 목록에 없는 세션과 같이 「종료됨」이고 종료 버튼이 없다.
+    이 기기 등록부가 살아 있다고 하면 안 끝났다."""
+    ended = {"abc12345": {**_agent("blocked"), "pid": ""}}
+    html = issues._session_row(1, "T", _srow(), ended, "이슈")
+    assert "종료됨" in html and "/session/kill" not in html
+    reg = [{"bg": "abc12345", "sid": "s1", "status": "busy"}]
+    html = issues._session_row(1, "T", _srow(), ended, "이슈", reg=reg)
+    assert "종료됨" not in html and "/session/kill" in html
 
 
 def test_kill_button_kept_when_agents_unknown():

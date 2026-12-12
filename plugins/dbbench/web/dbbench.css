@@ -1,0 +1,417 @@
+/* DB 작업대 화면(이슈 #20183 판 1) — 시안 specs/2026-12-09-db-workbench-mockups/index.html 의 <style> 을 출발점으로 옮겼다.
+   색은 셸 토큰만 쓴다(시안 3절). 이 화면 몫은 글자 넷(제목 16·본문 14·데이터 13·메타 12)과 높이 둘(마우스 32·터치 48)이다.
+   모든 규칙은 .dbb(화면 뿌리)·.dbb-dlg(뿌리 안 dialog)·.dbb-sh(셸 시트에 싣는 연결 메뉴) 아래에 가둔다. */
+.dbb{--dbb-fs-title:calc(16px * var(--uz, 1));--dbb-fs-body:calc(14px * var(--uz, 1));--dbb-fs-data:calc(13px * var(--uz, 1));--dbb-fs-meta:calc(12px * var(--uz, 1));
+  --dbb-row:32px;--dbb-ctl:32px;--dbb-list2:48px;--dbb-tree:320px;
+  --dbb-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  display:flex;flex-direction:column;gap:8px;font-size:var(--dbb-fs-body);line-height:1.5;color:var(--text);
+  letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere}
+@media (pointer:coarse){.dbb{--dbb-row:48px;--dbb-ctl:44px;--dbb-list2:64px}}
+/* 터미널 테마(셸 뿌리 `data-theme^=term`, 이슈 #20317 판단 18)면 고정폭은 셸의 `--term-mono` 하나다 */
+:root[data-theme^=term] .dbb{--dbb-mono:var(--term-mono)}
+:root[data-theme^=term] :is(.dbb-sh .dbb-perr .dbb-code,.dbb-sh textarea.dbb-f){font-family:var(--term-mono)}
+/* 데스크톱은 본문 칼럼 상한을 푼다(web/shell.css 의 넓은 판 `--colcap` 꼴) */
+@media (min-width:1180px){body:has(.dbb){--colcap:none}}
+.dbb .msr{font-size:calc(20px * var(--uz, 1))}
+.dbb .msr.sm,.dbb-sh .msr.sm{font-size:calc(16px * var(--uz, 1))}
+.dbb .dbb-meta{font-size:var(--dbb-fs-meta);color:var(--muted)}
+.dbb .dbb-sp{flex:1}
+.dbb .dbb-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.dbb button,.dbb input,.dbb select,.dbb textarea{font-family:inherit;font-size:var(--dbb-fs-body);color:inherit;letter-spacing:0}
+@media (pointer:coarse){.dbb input,.dbb select,.dbb textarea{font-size:max(16px, calc(16px * var(--uz, 1)))}}
+.dbb :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ── 단추(셸 .btn 과 갈라 둔다 — 셸 .btn 은 채운 큰 단추다) ── */
+.dbb .dbb-b,.dbb-sh .dbb-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;
+  min-height:var(--dbb-ctl,32px);min-width:var(--dbb-ctl,32px);padding:0 12px;border-radius:8px;
+  border:1px solid var(--control-border);background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap;
+  font-weight:400;text-decoration:none}
+.dbb .dbb-b:hover{background:var(--surface-2)}
+.dbb .dbb-b.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.dbb .dbb-b.primary:hover{background:color-mix(in srgb,var(--accent) 88%,var(--text))}
+.dbb .dbb-b.strong{border-color:var(--accent);color:var(--accent);font-weight:600}
+.dbb .dbb-b.quiet{border-color:transparent;background:transparent}
+.dbb .dbb-b.quiet:hover{background:var(--surface-2)}
+.dbb .dbb-b.icon{padding:0;width:var(--dbb-ctl)}
+.dbb .dbb-b.danger{color:var(--danger)}
+.dbb .dbb-b[disabled]{color:var(--muted);border-color:var(--border);background:var(--surface-2);cursor:not-allowed}
+.dbb .dbb-b .msr{font-size:calc(16px * var(--uz, 1))}
+.dbb .dbb-b.icon .msr{font-size:calc(20px * var(--uz, 1))}
+.dbb .dbb-f{min-height:var(--dbb-ctl);border:1px solid var(--control-border);border-radius:8px;background:var(--surface);
+  padding:4px 8px;min-width:0}
+.dbb kbd{font-size:var(--dbb-fs-meta);border:1px solid var(--border);border-radius:4px;padding:0 4px;color:var(--muted);
+  background:var(--surface);white-space:nowrap}
+
+/* ── 머리·안내 줄 ── */
+.dbb .dbb-head{display:flex;align-items:center;gap:12px;min-height:32px;flex-wrap:wrap}
+.dbb .dbb-repo{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.dbb .dbb-repo select{font-weight:600}
+.dbb .dbb-relay{display:flex;align-items:flex-start;gap:8px;margin:0;padding:4px 12px;border-radius:8px;
+  background:var(--surface-2);font-size:var(--dbb-fs-meta);color:var(--text)}
+.dbb .dbb-relay .msr{font-size:calc(16px * var(--uz, 1));color:var(--muted);margin-top:2px}
+.dbb .dbb-msg{display:flex;align-items:flex-start;gap:8px;margin:0;padding:4px 4px 4px 12px;border-radius:8px;
+  background:var(--surface-2);font-size:var(--dbb-fs-meta);text-align:left}
+.dbb .dbb-msg[hidden]{display:none}
+.dbb .dbb-msg>.msr{font-size:calc(16px * var(--uz, 1));margin-top:2px;flex:none}
+.dbb .dbb-msg>span{flex:1;min-width:0;white-space:pre-line}
+.dbb .dbb-msg.ok>.msr{color:var(--ok)}
+.dbb .dbb-msg.bad{background:var(--danger-bg)}
+.dbb .dbb-msg.bad>.msr{color:var(--danger)}
+.dbb .dbb-msg.warn{background:var(--warn-bg)}
+.dbb .dbb-msg.warn>.msr{color:var(--warn)}
+.dbb .dbb-msg .dbb-b{min-height:24px;min-width:24px;width:24px}
+/* 반영 대기 띠(판 2, 시안 판단 14~17·11절) — 잡힌 연결마다 한 줄. 데스크톱은 머리 아래, 폰은 하단 탭 바로 위 */
+.dbb .dbb-band{display:flex;flex-direction:column;gap:4px}
+.dbb .dbb-band[hidden]{display:none}
+.dbb .dbb-bandr{display:flex;align-items:center;gap:8px 12px;padding:4px 4px 4px 12px;min-height:40px;min-width:0;border-radius:8px;
+  background:var(--warn-bg);border:1px solid color-mix(in srgb,var(--warn) 40%,transparent);color:var(--text)}
+.dbb .dbb-bandr .dbb-bi{color:var(--warn);flex:none}
+.dbb .dbb-bandr.late{background:var(--danger-bg);border-color:color-mix(in srgb,var(--danger) 50%,transparent)}
+.dbb .dbb-bandr.late .dbb-bi{color:var(--danger)}
+.dbb .dbb-bt{display:flex;min-width:0;white-space:nowrap;flex:0 1 auto}
+.dbb .dbb-bn{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dbb .dbb-who{font-weight:400;flex:none}
+.dbb .dbb-bl{white-space:nowrap}
+.dbb .dbb-bacts{display:flex;gap:8px;flex:none}
+.dbb .dbb-bandw .dbb-bandr{border-radius:8px 8px 0 0}
+.dbb .dbb-chgl{margin:0;padding:8px 12px 8px 40px;list-style:none;font-size:var(--dbb-fs-data);display:flex;flex-direction:column;gap:4px;
+  max-height:40vh;overflow:auto;background:var(--warn-bg);border:1px solid color-mix(in srgb,var(--warn) 40%,transparent);border-top:0;
+  border-radius:0 0 8px 8px}
+.dbb .dbb-chgl code{font-family:var(--dbb-mono);font-size:var(--dbb-fs-meta);overflow-wrap:anywhere}
+.dbb .dbb-bandx{display:flex;align-items:center;gap:8px;margin:0;padding:4px 12px;border-radius:8px;background:var(--surface-2);
+  font-size:var(--dbb-fs-meta)}
+.dbb .dbb-bandx .msr{font-size:calc(16px * var(--uz, 1));color:var(--muted)}
+@media (max-width:1179px){.dbb .dbb-band .wide{display:none}}
+.dbb .dbb-notes:empty{display:none}
+.dbb .dbb-note{display:flex;align-items:flex-start;gap:8px;margin:8px;padding:8px 12px;border-radius:8px;
+  font-size:var(--dbb-fs-meta);background:var(--warn-bg)}
+.dbb .dbb-note .msr{font-size:calc(16px * var(--uz, 1));color:var(--warn);margin-top:2px}
+
+/* ── 작업대 두 칸(데스크톱) ── */
+.dbb .dbb-wb{display:grid;grid-template-columns:var(--dbb-tree) minmax(0,1fr);min-height:420px;
+  height:calc(100vh - 200px);border:1px solid var(--border);border-radius:8px;background:var(--surface);overflow:hidden}
+@media (min-width:768px) and (max-width:1179px) and (pointer:fine){.dbb{--dbb-tree:240px}}
+.dbb .dbb-tree{border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0;min-width:0}
+.dbb .dbb-tbar{display:flex;align-items:center;gap:8px;min-height:var(--dbb-list2);padding:4px 8px;border-bottom:1px solid var(--border);flex:none}
+.dbb .dbb-tbar .fbox{flex:1;min-width:0}
+.dbb .dbb-tlist{flex:1;overflow:auto;padding:4px 0 16px;list-style:none;margin:0;overscroll-behavior:contain}
+.dbb .dbb-loading{padding:12px;color:var(--muted);font-size:var(--dbb-fs-meta)}
+.dbb .dbb-grp{padding:12px 12px 4px;font-size:var(--dbb-fs-meta);font-weight:600;color:var(--muted);display:flex;gap:8px}
+.dbb .dbb-grp .dbb-n{font-variant-numeric:tabular-nums;font-weight:400}
+.dbb .dbb-conn{display:flex;align-items:center;gap:4px;padding:0 4px 0 4px;min-height:var(--dbb-list2);cursor:default;outline-offset:-2px}
+.dbb .dbb-conn:hover{background:var(--surface-2)}
+.dbb .dbb-conn.sel{background:var(--sel-bg)}
+.dbb .dbb-conn[hidden]{display:none}
+.dbb .dbb-two{flex:1;min-width:0;display:flex;flex-direction:column}
+.dbb .dbb-nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dbb .dbb-l2{font-size:var(--dbb-fs-meta);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  display:flex;align-items:center;gap:4px}
+.dbb .dbb-l2>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dbb .dbb-go{color:var(--muted);display:none}
+/* 트리 마디(연결 → 스키마 → 표) — 펼침 화살표는 aria-expanded 를 따라 돈다 */
+.dbb .dbb-chev{font-size:calc(16px * var(--uz, 1));color:var(--muted);flex:none;transition:transform var(--t-med) var(--ease-std)}
+.dbb [aria-expanded="true"]>.dbb-chev{transform:rotate(90deg)}
+.dbb .dbb-tn{display:flex;align-items:center;gap:4px;min-height:var(--dbb-row);padding:0 8px 0 4px;cursor:default;outline-offset:-2px}
+.dbb .dbb-tn:hover{background:var(--surface-2)}
+.dbb .dbb-tn.sel{background:var(--sel-bg)}
+.dbb .dbb-tn .dbb-nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dbb .dbb-sch{padding-left:24px}
+.dbb .dbb-tbl{padding-left:44px}
+.dbb .dbb-tc{font-size:var(--dbb-fs-meta);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.dbb .dbb-tinfo{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:4px 12px 8px 44px;
+  font-size:var(--dbb-fs-meta);color:var(--muted)}
+.dbb .dbb-tinfo.l2{padding-left:24px}
+.dbb .dbb-tinfo.empty{color:var(--text)}
+.dbb .dbb-tinfo p{margin:0}
+.dbb .dbb-bad{color:var(--danger)}
+.dbb .dbb-st,.dbb-sh .dbb-st{display:inline-flex;align-items:center;gap:4px;font-size:var(--dbb-fs-meta,12px);white-space:nowrap;flex:none}
+.dbb .dbb-st .msr,.dbb-sh .dbb-st .msr{font-size:calc(16px * var(--uz, 1))}
+.dbb .dbb-st.ok,.dbb-sh .dbb-st.ok{color:var(--ok)}
+.dbb .dbb-st.warn,.dbb-sh .dbb-st.warn{color:var(--warn)}
+.dbb .dbb-st.bad,.dbb-sh .dbb-st.bad{color:var(--danger)}
+.dbb .dbb-empty{padding:8px 12px 12px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.dbb .dbb-empty p{margin:0}
+.dbb .dbb-err{padding:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+
+/* 오른쪽 작업 자리 */
+.dbb .dbb-pane{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.dbb .dbb-pbar{display:none}
+.dbb .dbb-card{padding:16px 24px;display:flex;flex-direction:column;gap:12px;max-width:720px}
+.dbb .dbb-card h2{font-size:var(--dbb-fs-title);font-weight:600;margin:0}
+.dbb .dbb-card p{margin:0}
+.dbb .dbb-card dl,.dbb-dlg .dbb-res dl,.dbb-sh dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;
+  font-size:var(--dbb-fs-meta,12px)}
+.dbb .dbb-card dt,.dbb-dlg .dbb-res dt,.dbb-sh dt{color:var(--muted)}
+.dbb .dbb-card dd,.dbb-dlg .dbb-res dd,.dbb-sh dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.dbb .dbb-acts{display:flex;flex-wrap:wrap;gap:8px}
+.dbb .dbb-hint{color:var(--muted);font-size:var(--dbb-fs-meta);margin:0}
+
+/* 탭 줄(쿼리 탭 하나 + 표 탭들) */
+.dbb .dbb-tabs{display:flex;align-items:stretch;border-bottom:1px solid var(--border);height:var(--dbb-row);overflow-x:auto;
+  overflow-y:hidden;flex:none}
+.dbb .dbb-tabb{display:flex;align-items:center;gap:4px;padding:0 4px 0 12px;border:0;border-right:1px solid var(--border);
+  background:var(--surface-2);color:var(--muted);cursor:pointer;white-space:nowrap;min-height:calc(var(--dbb-row) - 1px);font-weight:400}
+.dbb .dbb-tabb.q{padding-right:12px}
+.dbb .dbb-tabb .msr{font-size:calc(16px * var(--uz, 1))}
+.dbb .dbb-tabb[aria-selected="true"]{background:var(--surface);color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.dbb .dbb-tl{max-width:240px;overflow:hidden;text-overflow:ellipsis}
+.dbb .dbb-x{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:4px;
+  background:transparent;color:var(--muted);cursor:pointer}
+.dbb .dbb-x:hover{background:var(--border)}
+.dbb .dbb-tab{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
+.dbb .dbb-qtab{overflow:auto}
+.dbb .dbb-thead{flex:none}
+.dbb .dbb-ptool{display:flex;align-items:center;gap:8px;padding:0 12px;min-height:var(--dbb-row);margin:8px 0;flex:none;flex-wrap:nowrap}
+.dbb .dbb-ptool[hidden],.dbb .dbb-pfilt select[hidden]{display:none}
+.dbb .dbb-ptool .dbb-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dbb .dbb-ttl{font-weight:600;white-space:nowrap}
+.dbb .dbb-seg-s{display:inline-flex;flex:none}
+.dbb .dbb-seg-s>span{flex:none}
+
+/* 데이터 칸 — 숫자 열은 오른쪽 정렬·고른 숫자 폭, NULL 은 흐린 글 */
+.dbb .dbb-gwrap{flex:1;overflow:auto;min-height:0;position:relative;overscroll-behavior:contain;border-top:1px solid var(--border)}
+.dbb table.dbb-g{border-collapse:separate;border-spacing:0;font-size:var(--dbb-fs-data);min-width:100%}
+.dbb table.dbb-g th,.dbb table.dbb-g td{height:var(--dbb-row);padding:0 8px;border-bottom:1px solid var(--border);
+  border-right:1px solid var(--border);white-space:nowrap;max-width:320px;overflow:hidden;text-overflow:ellipsis;text-align:left;
+  vertical-align:middle}
+.dbb table.dbb-g thead th{position:sticky;top:0;background:var(--surface-2);z-index:2;font-weight:600}
+.dbb table.dbb-g .dbb-ty{font-weight:400;font-size:var(--dbb-fs-meta);color:var(--muted);margin-left:4px}
+.dbb table.dbb-g .dbb-pk{font-size:var(--dbb-fs-meta);font-weight:600;color:var(--accent);margin-right:4px}
+.dbb table.dbb-g .c-num{text-align:right;font-variant-numeric:tabular-nums}
+.dbb table.dbb-g .c-rn{color:var(--muted);font-size:var(--dbb-fs-meta);text-align:right;width:40px;position:sticky;left:0;
+  background:var(--surface);z-index:1;font-variant-numeric:tabular-nums}
+.dbb table.dbb-g thead .c-rn{z-index:3;background:var(--surface-2)}
+.dbb table.dbb-g td.c-null{color:var(--muted)}
+.dbb table.dbb-g td.c-lob{color:var(--muted);font-family:var(--dbb-mono);font-size:var(--dbb-fs-meta)}
+.dbb table.dbb-g td:focus{outline:2px solid var(--accent);outline-offset:-2px}
+.dbb table.dbb-g tbody tr:hover td{background-color:color-mix(in srgb,var(--surface-2) 60%,transparent)}
+.dbb .dbb-pstat{display:flex;align-items:center;gap:8px;min-height:var(--dbb-list2);padding:4px 12px;border-top:1px solid var(--border);
+  font-size:var(--dbb-fs-meta);color:var(--muted);flex:none;flex-wrap:wrap}
+.dbb .dbb-pstat .dbb-hint{flex:1;min-width:0}
+.dbb .dbb-pstat .msr.sm{vertical-align:-3px;margin-right:2px}
+/* 셀 고치기(판 2, 시안 판단 19~23·43) — 반영 대기 칸은 경고 바탕 + 왼쪽 3px 노랑(색만으로 말하지 않게 낭독 글도 단다),
+   결과 모름 칸은 hourglass + 보낸 값. 고치는 칸은 칸 안 글 칸, 팝은 그 칸 바로 아래(같은 스크롤 상자 안) */
+.dbb table.dbb-g tbody td.dbb-chg,.dbb table.dbb-g tbody tr:hover td.dbb-chg,
+.dbb table.dbb-g tbody td.dbb-unk,.dbb table.dbb-g tbody tr:hover td.dbb-unk{background:var(--warn-bg);box-shadow:inset 3px 0 0 var(--warn)}
+.dbb table.dbb-g td.dbb-unk .msr{font-size:calc(14px * var(--uz, 1));vertical-align:-2px;margin-right:4px;color:var(--warn)}
+.dbb table.dbb-g td.dbb-ed{padding:0;max-width:none;overflow:visible;min-width:180px}
+.dbb .dbb-edin{display:block;width:100%;min-width:180px;height:var(--dbb-row);box-sizing:border-box;margin:0;padding:0 6px;
+  border:2px solid var(--accent);border-radius:0;background:var(--surface);font-size:var(--dbb-fs-data)}
+.dbb textarea.dbb-edin{height:auto;min-height:calc(var(--dbb-row) * 2);padding:4px 6px;resize:vertical;font-family:var(--dbb-mono);white-space:pre}
+.dbb .dbb-edin:focus-visible{outline:0}
+.dbb .dbb-edin[disabled]{color:var(--muted);background:var(--surface-2)}
+.dbb .dbb-pop{position:absolute;z-index:4;width:max-content;min-width:300px;max-width:min(520px,calc(100% - 16px));box-sizing:border-box;
+  display:flex;flex-direction:column;gap:8px;padding:8px 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);box-shadow:var(--pop-shadow);font-size:var(--dbb-fs-meta);white-space:normal}
+.dbb .dbb-pop.err{border-color:color-mix(in srgb,var(--danger) 50%,transparent)}
+.dbb .dbb-pop>.dbb-meta{overflow-wrap:anywhere}
+.dbb .dbb-poprow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dbb .dbb-perr,.dbb-sh .dbb-perr{display:flex;align-items:flex-start;gap:8px;padding:8px;border-radius:6px;background:var(--danger-bg);
+  font-size:calc(12px * var(--uz, 1));color:var(--text);overflow-wrap:anywhere}
+.dbb .dbb-perr>.msr,.dbb-sh .dbb-perr>.msr{font-size:calc(16px * var(--uz, 1));margin-top:2px;color:var(--danger);flex:none}
+.dbb-sh .dbb-perr .dbb-meta{color:var(--muted)}
+.dbb-sh .dbb-perr .dbb-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+/* PK 없는 표 — 격자 위 안내 상자 */
+.dbb .dbb-nopk{display:flex;align-items:flex-start;gap:8px;margin:0 12px 8px;padding:8px 12px;border-radius:8px;background:var(--surface-2);
+  font-size:var(--dbb-fs-meta)}
+.dbb .dbb-nopk>.msr{font-size:calc(16px * var(--uz, 1));margin-top:2px;color:var(--muted);flex:none}
+.dbb .dbb-nopk>div{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+.dbb .dbb-nopk p{margin:0}
+.dbb .dbb-nopk .dbb-b{margin-top:4px}
+.dbb .dbb-numf{width:88px;text-align:right;font-variant-numeric:tabular-nums}
+.dbb .dbb-done{white-space:nowrap}
+.dbb .dbb-blank{padding:24px;display:flex;flex-direction:column;gap:12px;align-items:flex-start;max-width:560px}
+.dbb .dbb-blank p{margin:0}
+.dbb .dbb-blank>p>.msr{font-size:calc(16px * var(--uz, 1));vertical-align:-3px;color:var(--warn)}
+.dbb .dbb-num{font-variant-numeric:tabular-nums}
+.dbb .dbb-code{font-family:var(--dbb-mono);font-size:var(--dbb-fs-meta);overflow-wrap:anywhere}
+
+/* 쿼리 탭 — 편집기는 고정폭, 실행은 강조 테 단추 */
+.dbb .dbb-qstate{padding:0 12px;display:flex;flex-direction:column;gap:8px}
+.dbb .dbb-qstate:empty{display:none}
+.dbb .dbb-qed{display:flex;flex-direction:column;gap:8px;padding:12px;border-bottom:1px solid var(--border);flex:none}
+.dbb .dbb-qed[hidden]{display:none}
+.dbb .dbb-sql{font-family:var(--dbb-mono);font-size:var(--dbb-fs-data);line-height:1.5;min-height:128px;resize:vertical;width:100%;
+  box-sizing:border-box}
+.dbb .dbb-qrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
+.dbb .dbb-qrow .dbb-inl{gap:8px}
+.dbb .dbb-run kbd{margin-left:4px}
+.dbb .dbb-qnote p{display:flex;align-items:flex-start;gap:8px;margin:0;font-size:var(--dbb-fs-meta);color:var(--muted)}
+.dbb .dbb-qnote .msr{font-size:calc(16px * var(--uz, 1));margin-top:2px}
+.dbb .dbb-qnote p.warn{padding:4px 8px;border-radius:8px;background:var(--warn-bg);color:var(--text)}
+.dbb .dbb-qnote p.warn .msr{color:var(--warn)}
+/* 쿼리 쓰기 결과 — 쿼리 뒤 한 줄과 「N행 바뀜 — 아직 반영 전이다」 */
+.dbb .dbb-qnotice{margin:8px 12px 0}
+.dbb .dbb-dml{display:flex;align-items:flex-start;gap:8px;margin:8px 12px;padding:8px 12px;border-radius:8px;background:var(--warn-bg)}
+.dbb .dbb-dml>.msr{color:var(--warn);flex:none}
+.dbb .dbb-dml b{font-weight:600}
+.dbb .dbb-qout{display:flex;flex-direction:column;flex:1;min-height:0}
+.dbb .dbb-qout[hidden]{display:none}
+.dbb .dbb-qout .dbb-gwrap{min-height:160px}
+.dbb .dbb-qerr{padding:12px}
+.dbb .dbb-qres-h{display:flex;align-items:center;gap:8px 12px;padding:8px 12px;font-size:var(--dbb-fs-meta);color:var(--muted);flex-wrap:wrap}
+.dbb .dbb-qres-h b{color:var(--text);font-weight:600}
+.dbb .dbb-warnt{color:var(--warn)}
+.dbb .dbb-warns{padding:0 12px 8px;font-size:var(--dbb-fs-meta)}
+.dbb .dbb-warns .dbb-b{min-height:24px;padding:0 4px;color:var(--warn)}
+.dbb .dbb-warns ul{margin:4px 0 0;padding-left:20px;color:var(--text)}
+
+/* 연결 메뉴(데스크톱 행 ⋮) */
+.dbb .dbb-menu{position:fixed;z-index:30;min-width:240px;background:var(--surface);border:1px solid var(--control-border);
+  border-radius:8px;box-shadow:var(--pop-shadow);padding:8px;display:flex;flex-direction:column;gap:2px}
+.dbb .dbb-menu .dbb-meta{padding:0 8px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dbb .dbb-menu .dbb-b{justify-content:flex-start}
+
+/* ── 연결 상자·확인 창·단축키 창(dialog) ── */
+.dbb .dbb-dlg{border:0;padding:0;border-radius:12px;background:var(--surface);color:var(--text);box-shadow:var(--pop-shadow);
+  width:min(640px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto}
+.dbb .dbb-dlg::backdrop{background:var(--scrim)}
+.dbb .dbb-dlg.sm{width:min(420px,calc(100vw - 32px))}
+.dbb .dbb-dh{display:flex;align-items:center;gap:8px;padding:16px 16px 8px}
+.dbb .dbb-dh h2{font-size:var(--dbb-fs-title);font-weight:600;margin:0;flex:1}
+.dbb .dbb-db{padding:8px 16px 16px;display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+.dbb .dbb-fl{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0;padding:0;border:0}
+.dbb .dbb-fl.w{grid-column:1/-1}
+.dbb .dbb-fl>span,.dbb .dbb-fl>legend{font-size:var(--dbb-fs-meta);color:var(--muted);font-weight:600;padding:0}
+.dbb .dbb-fl small{font-size:var(--dbb-fs-meta);color:var(--muted)}
+.dbb .dbb-fl textarea{font-family:var(--dbb-mono);font-size:var(--dbb-fs-meta);resize:vertical}
+.dbb .dbb-fl input[disabled]{color:var(--muted);background:var(--surface-2)}
+.dbb .dbb-urlv{font-family:var(--dbb-mono);font-size:var(--dbb-fs-meta);background:var(--surface-2);border-radius:8px;
+  padding:4px 8px;overflow-wrap:anywhere;min-height:24px}
+.dbb .dbb-url{font-family:var(--dbb-mono);font-size:var(--dbb-fs-meta)}
+.dbb .dbb-inl{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;min-height:var(--dbb-ctl)}
+.dbb .dbb-inl input{margin:0}
+.dbb .dbb-eng{display:flex;flex-wrap:wrap;gap:8px}
+.dbb .dbb-eng label{display:inline-flex;align-items:center;gap:4px;min-height:var(--dbb-ctl);padding:0 12px;
+  border:1px solid var(--control-border);border-radius:8px;cursor:pointer}
+.dbb .dbb-eng label:has(input:checked){background:var(--sel-bg);border-color:var(--accent);font-weight:600}
+.dbb .dbb-eng input{margin:0}
+.dbb .dbb-eng .dbb-nd{font-size:var(--dbb-fs-meta);color:var(--warn);font-weight:400}
+.dbb .dbb-dfw{position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--border)}
+.dbb .dbb-res{margin:12px 16px 0;display:flex;align-items:flex-start;gap:8px;padding:8px 12px;border-radius:8px;
+  background:var(--ok-bg)}
+.dbb .dbb-res[hidden]{display:none}
+.dbb .dbb-res>.msr{color:var(--ok)}
+.dbb .dbb-res.bad{background:var(--danger-bg)}
+.dbb .dbb-res.bad>.msr{color:var(--danger)}
+.dbb .dbb-res.warn{background:var(--warn-bg)}
+.dbb .dbb-res.warn>.msr{color:var(--warn)}
+.dbb .dbb-res.busy{background:var(--surface-2)}
+.dbb .dbb-res.busy>.msr{color:var(--warn)}
+.dbb .dbb-res code{font-family:var(--dbb-mono);font-size:var(--dbb-fs-meta);overflow-wrap:anywhere}
+.dbb .dbb-res p{margin:0}
+.dbb .dbb-df{display:flex;align-items:center;gap:8px;padding:12px 16px;flex-wrap:wrap}
+.dbb .dbb-keys dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;padding:0 16px 16px;font-size:var(--dbb-fs-meta)}
+.dbb .dbb-keys dd{margin:0}
+.dbb .dbb-ask{padding:0 16px;display:flex;flex-direction:column;gap:8px}
+.dbb .dbb-ask p{margin:0}
+
+/* ── 셸 시트에 싣는 연결 메뉴(폰 길게 누르기) — 시트는 .dbb 밖에 산다 ── */
+.dbb-sh{display:flex;flex-direction:column;gap:4px;font-size:calc(14px * var(--uz, 1));padding:0 16px 16px;text-align:left}
+.dbb-sh h2{font-size:calc(16px * var(--uz, 1));font-weight:600;margin:0;overflow-wrap:anywhere}
+.dbb-sh .dbb-sm{font-size:calc(12px * var(--uz, 1));color:var(--muted);margin:0 0 8px;overflow-wrap:anywhere}
+.dbb-sh dl{margin:0 0 8px}
+.dbb-sh .dbb-sl{display:flex;flex-direction:column;margin:0 -16px}
+.dbb-sh .dbb-sl button{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 16px;border:0;border-top:1px solid var(--border);
+  background:transparent;color:var(--text);text-align:left;cursor:pointer;font-size:calc(14px * var(--uz, 1));font-family:inherit}
+.dbb-sh .dbb-sl button.danger{color:var(--danger)}
+/* 폰 반영 대기 시트 — 변경 목록 + 롤백·커밋(채운 단추는 커밋 하나) */
+.dbb-sh .dbb-chgl{list-style:none;margin:0 0 8px;padding:0;display:flex;flex-direction:column;font-size:calc(13px * var(--uz, 1));max-height:40vh;overflow:auto}
+.dbb-sh .dbb-chgl li{padding:8px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
+.dbb-sh .dbb-num{font-variant-numeric:tabular-nums}
+.dbb-sh .dbb-shacts{display:flex;gap:8px;padding-top:8px}
+.dbb-sh .dbb-shacts .dbb-b{flex:1;min-height:44px;font-size:calc(14px * var(--uz, 1));font-family:inherit}
+.dbb-sh .dbb-b.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.dbb-sh .dbb-b[disabled]{color:var(--muted);border-color:var(--border);background:var(--surface-2);cursor:not-allowed}
+/* 폰 칸 고치기 시트(판단 23) — 새 값 글 상자·NULL 로·실패 덩이·취소/적용 */
+.dbb-sh .dbb-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.dbb-sh textarea.dbb-f{display:block;width:100%;box-sizing:border-box;min-height:72px;padding:8px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:max(16px, calc(16px * var(--uz, 1)));line-height:1.4;resize:vertical}
+.dbb-sh textarea.dbb-f[disabled]{color:var(--muted);background:var(--surface-2)}
+.dbb-sh .dbb-inl{display:flex;align-items:center;gap:8px;min-height:44px;font-size:calc(13px * var(--uz, 1));color:var(--muted)}
+.dbb-sh .dbb-inl input{width:20px;height:20px;margin:0}
+.dbb-sh .dbb-ederr:empty{display:none}
+.dbb-sh .dbb-b.strong{border-color:var(--accent);color:var(--accent);font-weight:600}
+
+/* ── 폰(390) — 층 셋을 쌓는다: 연결 목록 → 연결 화면 → 표 데이터 ── */
+@media (max-width:767px),(max-width:1179px) and (pointer:coarse){
+  .dbb .dbb-desk{display:none}
+  .dbb .dbb-phone{display:inline-flex}
+  .dbb .dbb-wb{display:block;height:auto;min-height:0;border:0;border-radius:0;background:transparent;overflow:visible}
+  .dbb .dbb-tree{border-right:0}
+  .dbb .dbb-tbar{padding:4px 0;border-bottom:0}
+  .dbb .dbb-tlist{overflow:visible;padding:0 0 16px}
+  .dbb .dbb-conn,.dbb .dbb-prow{padding:0 16px;background:var(--surface);border-bottom:1px solid var(--border);gap:12px;
+    touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;cursor:pointer}
+  .dbb .dbb-prow{display:flex;align-items:center;gap:12px;min-height:48px}
+  .dbb .dbb-prow .dbb-nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dbb .dbb-plist{list-style:none;margin:0;padding:0 0 16px}
+  .dbb .dbb-pfilt{display:flex;align-items:center;gap:8px;padding:4px 0}
+  .dbb .dbb-pf{flex:1;min-width:0;display:flex;align-items:center;gap:4px;color:var(--muted)}
+  .dbb .dbb-pf input{flex:1;min-width:0}
+  .dbb .dbb-pfilt select{max-width:45%}
+  .dbb .dbb-tinfo,.dbb .dbb-tinfo.l2{padding:12px 16px}
+  .dbb .dbb-tab{flex:none}
+  .dbb .dbb-thead .dbb-seg{padding:4px 0}
+  .dbb .dbb-gwrap{flex:none;overflow-x:auto;border-top:0}
+  .dbb table.dbb-g th,.dbb table.dbb-g td{max-width:200px}
+  .dbb .dbb-pstat{padding:4px 0}
+  .dbb .dbb-qed{padding:12px 0}
+  .dbb .dbb-qrow .dbb-sp,.dbb .dbb-wide{display:none}
+  .dbb .dbb-qrow .dbb-run{flex:1 1 100%}
+  .dbb .dbb-qres-h,.dbb .dbb-warns,.dbb .dbb-qstate{padding-left:0;padding-right:0}
+  .dbb .dbb-qerr{padding:12px 0}
+  .dbb .dbb-qnotice{margin:8px 0 0}
+  .dbb .dbb-dml{margin:8px 0}
+  .dbb .dbb-nopk{margin:4px 0 8px}
+  .dbb .dbb-blank{padding:24px 0}
+  .dbb .dbb-conn.pressing,.dbb .dbb-prow.pressing{background:var(--sel-bg);transition:background var(--t-med) var(--ease-std)}
+  .dbb .dbb-conn .dbb-menu-b,.dbb .dbb-chev{display:none}
+  .dbb .dbb-go{display:inline-block}
+  .dbb .dbb-grp{padding:16px 16px 4px}
+  .dbb .dbb-pane{overflow:visible}
+  .dbb[data-depth="0"] .dbb-pane{display:none}
+  .dbb:not([data-depth="0"]) .dbb-tree,.dbb:not([data-depth="0"]) .dbb-head{display:none}
+  .dbb .dbb-pbar{display:flex;align-items:center;gap:4px;min-height:56px;padding:4px 4px 4px 0;background:var(--surface);
+    border-bottom:1px solid var(--border)}
+  .dbb .dbb-pbar .dbb-t{flex:1;min-width:0;display:flex;flex-direction:column}
+  .dbb .dbb-pbar .dbb-t b{font-size:var(--dbb-fs-title);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dbb .dbb-pbar .dbb-t span{font-size:var(--dbb-fs-meta);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dbb .dbb-seg{display:flex;padding:4px 0}
+  .dbb .dbb-card{padding:12px 0}
+  .dbb .dbb-dlg{width:100vw;max-width:100vw;max-height:100vh;border-radius:12px 12px 0 0;margin:auto 0 0}
+  .dbb .dbb-db{grid-template-columns:1fr}
+  /* 띠는 하단 탭 바로 위에 선다 — 스크립트가 `body > nav` 높이를 --dbb-nav-h 로, 띠 높이를 --dbb-band-h 로 잰다 */
+  .dbb .dbb-band{position:fixed;left:0;right:0;bottom:var(--dbb-nav-h,0px);z-index:20;gap:0;background:var(--surface)}
+  .dbb .dbb-bandr{border-radius:0;border-left:0;border-right:0;border-bottom:0;padding:8px 16px;min-height:56px;width:100%;
+    text-align:left;cursor:pointer;gap:12px}
+  .dbb .dbb-bandp .dbb-two{flex:1;min-width:0}
+  .dbb .dbb-bandp .dbb-l1{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dbb .dbb-bandp .dbb-l2b{font-size:var(--dbb-fs-meta);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dbb .dbb-bandp>.msr:last-child{color:var(--muted);flex:none}
+  .dbb .dbb-bandp[disabled]{cursor:progress;opacity:.7}
+  .dbb .dbb-bandx{border-radius:0;padding:8px 16px}
+  .dbb{padding-bottom:var(--dbb-band-h,0px)}
+  /* 띠가 서 있는 동안 셸의 떠 있는 ＋(web/shell.css 「떠 있는 메뉴와 조수 단추」)를 띠 위로 올린다 — 띠 마지막 줄을 가리지 않게.
+     값은 스크립트가 body 에도 싣는 --dbb-band-h 다 */
+  body:has(#dbb-band:not([hidden])) .fab,body:has(#dbb-band:not([hidden])) .fabtog{
+    bottom:calc(65px + var(--dbb-band-h,0px) + env(safe-area-inset-bottom))}
+  /* 마킹 알약(web/shell.css `.markpill`, 하단 탭 위 왼쪽)도 같다 — 띠 첫 글자를 가렸다(#20183 판 2 캡처) */
+  body:has(#dbb-band:not([hidden])) .markpill{bottom:calc(72px + var(--dbb-band-h,0px) + env(safe-area-inset-bottom))}
+  .dbb .dbb-ptr{display:flex;justify-content:center;align-items:center;gap:8px;height:0;overflow:hidden;
+    font-size:var(--dbb-fs-meta);color:var(--muted)}
+  .dbb .dbb-ptr.ready{color:var(--text)}
+}
+@media (min-width:768px) and (pointer:fine),(min-width:1180px){.dbb .dbb-phone{display:none}}
+/* 나눔 단추(폰 「표 | 쿼리」) */
+.dbb .dbb-seg>span{flex:1;display:inline-flex;outline:1px solid var(--control-border);outline-offset:-1px;border-radius:8px;overflow:hidden}
+.dbb .dbb-seg button{flex:1;white-space:nowrap;border:0;background:var(--surface);min-height:var(--dbb-ctl);padding:0 12px;cursor:pointer;color:var(--muted)}
+.dbb .dbb-seg button+button{border-left:1px solid var(--control-border)}
+.dbb .dbb-seg button[aria-pressed="true"]{background:var(--sel-bg);color:var(--text);font-weight:600}
+@media (prefers-reduced-motion:reduce){.dbb *,.dbb-sh *{transition:none!important}}
+/* 터치 기기의 입력 칸은 16px — 그보다 작으면 iOS 가 초점 때 화면을 키운다(시안 11절). 위의 작은 글자 규칙(옵션·URL·편집기)보다 늦게 둔다 */
+@media (pointer:coarse){.dbb input,.dbb select,.dbb textarea,.dbb .dbb-fl textarea,.dbb .dbb-url,.dbb .dbb-sql{font-size:max(16px, calc(16px * var(--uz, 1)))}}
+/* 넓은 화면의 마킹 알약(web/shell.css `.markpill`, 오른쪽 아래 16px)이 데이터 칸 맨 아래 줄 끝(「끝까지 읽었다」·「더 보기」)을
+   가렸다(#20183 판 2 캡처) — 알약이 있을 때만 그 줄 오른쪽을 비운다 */
+@media (min-width:1180px){body:has(.markpill) .dbb .dbb-pstat{padding-right:112px}}

@@ -337,7 +337,7 @@ import html  # noqa: E402
 import importlib.util  # noqa: E402
 import re  # noqa: E402
 
-from helpers import claude_home_root, in_work_checkout, skip_without_claude_home  # noqa: E402
+from helpers import claude_home_here, claude_home_root, in_work_checkout, skip_without_claude_home  # noqa: E402
 
 # 발행 트리가 빼는 글(`pubgate.PUBLISH_EXCLUDE` — 라이브 데이터 캡처 문서). 발행본엔 없어 그 자리만 건너뛰고,
 # claude-home 안에서 없으면 읽기가 터져 그물이 비지 않는다(이슈 #1560 — 무조건 읽어 팀 콘솔 반영이 멈췄다).
@@ -379,8 +379,9 @@ def _teaching_texts():
     }
     if in_work_checkout() or os.path.exists(os.path.join(WD, *_GUIDE)):
         out["docs/coordinator-guide.html"] = html.unescape(_read(*_GUIDE))
-    # claude-home 의 판 경계 규칙 — 작업 체크아웃에서 없으면 실패, 밖(공개 레포)에서는 그 자리만 뺀다(needs_claude_home 규칙)
-    if in_work_checkout() or (claude_home_root() / "notes" / "task-boundary.md").is_file():
+    # claude-home 의 판 경계 규칙 — claude-home 이 있는 작업 체크아웃에서 없으면 실패, 밖(공개 레포·등록 PC 의 스냅숏)에서는
+    # 그 자리만 뺀다(needs_claude_home 규칙)
+    if claude_home_here() or (claude_home_root() / "notes" / "task-boundary.md").is_file():
         tb = skip_without_claude_home("notes", "task-boundary.md")
         out["notes/task-boundary.md"] = tb.read_text(encoding="utf-8")
     return out
@@ -392,7 +393,8 @@ def test_every_taught_example_passes_the_lint():
     # 뽑기 규칙이 조용히 0건이 되면 그물이 빈다 — 예시를 싣는 자리는 적어도 이만큼 있어야 한다.
     # `_SPAWN_RULE`·diff-report `--next` 거절문의 판 밖 등록 예시는 `issue-ask --register` 꼴로 옮겼다(이슈 #2373) — 그 예시는
     # `test_decision_card_2373.py` 의 「가르치는 issue-ask 예시가 힌트 없이 조립된다」 그물이 잰다.
-    expect_min = {"issues._decision_ask": 1, "prompts/coordinator.md": 3,
+    # 발사문 `_decision_ask` 의 `issue-log` 한 줄 예시는 session-report ⑤ 로 미뤘다(이슈 #20344) — 0건이어도 된다.
+    expect_min = {"prompts/coordinator.md": 3,
                   "session-report SKILL.md": 4, "docs/coordinator.md": 3, "docs/coordinator-guide.html": 2}
     for k, n in expect_min.items():
         if k not in found:              # 발행본에서 뺀 글뿐이다 — `_teaching_texts` 가 claude-home 안에선 늘 싣는다

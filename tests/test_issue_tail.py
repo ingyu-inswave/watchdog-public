@@ -79,7 +79,7 @@ def test_head_order(conn):  # noqa: F811
             < row.index('<details class="id-more" id="imore">'))
     assert "id-chiprow" not in h
     assert re.findall(r'<a [^>]*href="#iset"[^>]*>', h) == [
-        '<a class="id-tail" href="#iset" data-sheet data-rk-part="tail" aria-label="설정 고치기 — 상태 · 크기 · 우선순위 · 담당">']
+        '<a class="id-tail" href="#iset" data-sheet data-rk-part="tail" data-pact="id-set" aria-label="설정 고치기 — 상태 · 크기 · 우선순위 · 담당">']
 
 
 def test_head_buttons_are_done_edit_pin(conn):  # noqa: F811
@@ -127,7 +127,9 @@ def test_fold_outside_only_when_launch_stands(conn):  # noqa: F811
     h = _detail(_mk(conn, "띄울 차례"))
     head = _head(h)
     line = _block(head, '<div class="nx-line')
-    assert head[head.index(line) + len(line):].startswith('<details class="lfold">')       # 머리 카드 직계, 줄 바로 다음
+    rest = head[head.index(line) + len(line):]
+    rc = _block(rest, '<div class="rc-line')                                               # 다시 챙길 날 줄(#20147)은 머리 줄 바로 뒤 형제
+    assert rest.startswith(rc) and rest[len(rc):].startswith('<details class="lfold">')    # 머리 카드 직계, 그 줄 바로 다음
     assert "lfold" not in _panel(h)
     h = _detail(_mk(conn, "끝난 것", state="done"))
     assert _panel(h).startswith('<div class="id-mpanel"><details class="lfold">') and h.count('class="lfold"') == 1
@@ -189,7 +191,9 @@ const font = fs.readFileSync(A.font);                  // 없으면 아이콘 �
 const b = await chromium.launch();
 const out = {};
 for (const [name, w, h, touch] of [['phone', 390, 844, true], ['small', 360, 780, true], ['mid', 900, 800, false], ['wide', 1280, 800, false]]) {
-  const ctx = await b.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
+  /* 터치 폰은 머리의 완료·편집·고정·⋯ 를 걷고 「이 화면」 칸이 누른다(이슈 #20111 판 4 결정 47) — 머리에 그 단추가 서는 것은 스크립트가 없을
+     때(`noscript`)다. 그 자리를 잰다. 넓은 폭은 스크립트 그대로다 */
+  const ctx = await b.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, javaScriptEnabled: !touch });
   const page = await ctx.newPage();
   let cur = A.open;
   await ctx.route('**/*', r => r.fulfill({ document: { contentType: 'text/html', body: cur }, stylesheet: { contentType: 'text/css', body: A.css },
@@ -221,7 +225,7 @@ for (const [name, w, h, touch] of [['phone', 390, 844, true], ['small', 360, 780
   out[name].team = await read();
   cur = A.open;
   await page.goto('http://t/issues/1#summary');
-  out[name].hash = await page.evaluate(() => document.getElementById('imore').open);
+  if (!touch) out[name].hash = await page.evaluate(() => document.getElementById('imore').open);
   await ctx.close();
 }
 console.log(JSON.stringify(out));
@@ -231,7 +235,8 @@ await b.close();
 
 @needs_browser
 def test_head_layout_in_a_real_browser(conn, tmp_path, monkeypatch):  # noqa: F811
-    """폰은 제목과 ⋯, 면 전환과 단추의 두 줄이고 꼬리 줄은 두 줄이다. 넓은 폭은 한 줄씩이다. 긴 팀 아이디와 「고정 해제」에서도 안 넘친다."""
+    """폰은 제목과 ⋯, 면 전환과 단추의 두 줄이고 꼬리 줄은 두 줄이다. 넓은 폭은 한 줄씩이다. 긴 팀 아이디와 「고정 해제」에서도 안 넘친다.
+    터치 폰의 머리 단추는 스크립트가 없을 때만 선다(판 4 — 스크립트가 있으면 「이 화면」 칸) — 폰 두 폭은 그 되살아난 머리를 잰다."""
     a = _mk(conn, "이슈 상세의 머리를 줄여 폰 첫 화면에 결과 리포트와 기록이 들게 한다")
     b = _mk(conn, "팀 일")
     tracker.set_pinned(conn, b, True)
@@ -251,7 +256,8 @@ def test_head_layout_in_a_real_browser(conn, tmp_path, monkeypatch):  # noqa: F8
             assert r["facesBelow"] is (name in ("phone", "small")) and r["tailLines"] == (1 if name == "wide" else 2), (name, got)
         pop = got[name]["pop"]
         assert pop["pos"] == "absolute" and pop["right"] == 0 and pop["below"] and pop["inside"] and pop["over"] == 0, (name, got)
-        assert got[name]["hash"] is True, (name, got)                       # `#summary` 로 오면 접힌 ⋯ 가 펴진다
+        if name in ("mid", "wide"):                                         # 폰 두 폭은 스크립트 없이 잰다
+            assert got[name]["hash"] is True, (name, got)                   # `#summary` 로 오면 접힌 ⋯ 가 펴진다
     assert not any(got[n][k] if k else got[n]["team"]["small"] for n in ("phone", "small") for k in ("small", ""))      # 44px 아래 누르는 자리
     assert got["phone"]["pop"]["w"] == 342
     assert got["wide"]["pop"]["w"] == 480

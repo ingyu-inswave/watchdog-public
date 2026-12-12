@@ -215,7 +215,7 @@ def test_card_script_guards_sends():
     assert "이 결정은 다른 곳에서 이미 답했다 — 보내지 않았다" in ui.DECSEND_JS and "var GONE = X.GONE;" in js
     assert "function check(did, then){ X.check(src(), did, then); }" in js
     assert js.count("check(did,") >= 2                                  # 유예 끝(post)과 그림 XHR 앞(upload)
-    assert "if (d.done || busy(d) || k.L.off || Date.now() - lastGo < AGAIN) return;" in js
+    assert "if (d.done || busy(d) || k.L.off || Date.now() - lastGo < againMs()) return;" in js
     assert "'Accept': 'application/json'" in js and "/decisions/accept-proposals" in js
     leave = js[js.index("function leave(dying){"):js.index("'beforeunload'")]
     assert "refetch(" not in leave and "settle(" not in leave and "stale = true" in leave
@@ -313,9 +313,11 @@ def test_head_button_words_for_a_lone_bundle_match_the_server():
 
 
 def test_feel_constants_sit_at_the_top_of_the_card_script():
-    """손맛 값은 `deccard.js` 머리의 상수다(이슈 #20056 문항 25) — 값은 설계의 「손맛 값 표」."""
+    """손맛 값은 `deccard.js` 머리의 상수다(이슈 #20056 문항 25) — 값은 설계의 「손맛 값 표」. 둘째 누름 막이만 공용 손맛 모듈
+    `esqFeel.K.again` 을 읽는다(이슈 #20186 — 모듈 없는 대역에서는 같은 600 으로 물러선다)."""
     top = ui.DECCARD_JS[:ui.DECCARD_JS.index("/* ── 순수 함수 ── */")]
-    for s in ("AUTO = true", "DWELL = 200", "TRANS = 300", "SHIFT = 24", "cubic-bezier(0.05,0.7,0.1,1)", "AGAIN = 600", "SLOP = 8", "VIB = 10"):
+    for s in ("AUTO = true", "DWELL = 200", "TRANS = 300", "SHIFT = 24", "cubic-bezier(0.05,0.7,0.1,1)",
+              "function againMs(){ var f = window.esqFeel; return f ? f.K.again : 600; }", "SLOP = 8", "VIB = 10"):
         assert s in top, s
 
 
@@ -394,6 +396,37 @@ def test_card_number_keys_follow_the_info_face_meaning_and_guards():
     assert _key(locked=True, typing=True) == ""
 
 
+def _fkey(**kw):
+    o = {"ch": "a", "mod": False, "typing": False, "dialog": False, "has": True, "open": False}
+    o.update(kw)
+    return _call(f"C.foldKeyOf({json.dumps(o)})")
+
+
+def test_fold_key_a_unfolds_and_folds_with_guards():
+    """펴기·접기 키 `a`(이슈 #20220) — 접혀 있으면 펴고 펴져 있으면 접는다. 글 칸에 쓰는 중·겹창·Ctrl 류·카드 없는 화면·다른 글자는
+    키가 아니다(셸로 흘린다)."""
+    assert _fkey() == "unfold" and _fkey(open=True) == "fold"
+    for c in ("b", "d", "1", "", "Escape"):
+        assert _fkey(ch=c) == "", c
+    assert _fkey(typing=True) == "" and _fkey(open=True, typing=True) == ""
+    assert _fkey(dialog=True) == "" and _fkey(mod=True) == "" and _fkey(has=False) == ""
+    js = ui.DECCARD_JS
+    blk = js[js.index("/* 펴기·접기 키 `a`(이슈 #20220)"):js.index("/* 끌어 놓기(판단 22")]
+    assert "if (!window._keyActs" in blk and "fold(true)" in blk and "openCard('', true)" in blk
+    assert blk.rstrip().endswith("}, true);")
+
+
+def test_fold_key_a_is_free_in_shell_and_listed():
+    """`a` 는 셸 키(keys.js switch)가 안 쓰는 글자이고, 「이 화면 단축키」 표(keytable)의 결정 묶음에 대화 화면 조건으로 실린다."""
+    import re
+    import keytable
+    shell = ui._web("keys.js")
+    assert not re.search(r"case 'a':", shell)
+    rows = [r for r in keytable.ROWS if r.keys == ("a",)]
+    assert len(rows) == 1 and rows[0].grp == "결정" and "#sessionchat" in rows[0].when
+    assert all(not (r.keys == ("a",) and r.grp != "결정") for r in keytable.all_rows())
+
+
 def test_card_script_pan3_taskd_pieces():
     """상한은 조각 값(`limitsOf(card)`)으로 재고 넘으면 보내기를 잠근다, 숫자 키·끌어 놓기는 잡기 단계(작성 줄 놓기·셸 키보다 먼저),
     단축키를 끈 화면(`_keyActs` 없음)에서는 숫자 키를 받지 않는다, 그림 보존은 대화 작성 줄과 같은 IndexedDB 칸에 이 카드 열쇠로."""
@@ -420,3 +453,72 @@ def test_number_key_drops_a_chosen_free_mode_before_sending():
     assert "d.touched = true;" in body
     assert "if (d.mode === 'free') d.mode = '';" in body
     assert body.index("d.touched = true;") < body.index("if (d.mode === 'free') d.mode = '';")
+
+
+# ── 새 결정 저절로 펴기(이슈 #20171) ─────────────────────────────────────────────────────────────
+
+_SEEN = {"seen": True, "typing": False, "dialog": False, "open": False}
+
+
+def _fresh(dids, base, **o):
+    return _call(f"C.freshOf({json.dumps(dids)}, {json.dumps(base)}, {json.dumps(dict(_SEEN, **o))})")
+
+
+def test_fresh_new_decision_opens_first_asked():
+    """기준보다 큰 결정이 들어오면 새것 가운데 먼저 물은 것을 펴고 기준을 가장 큰 것으로 올린다."""
+    assert _fresh(["7", "12", "11"], 9) == {"did": "11", "fresh": True, "base": 12}
+
+
+def test_fresh_known_or_older_decisions_do_not_open():
+    """새로 고침 전부터 있던 결정·앞 회차 줄로 올라온 옛 결정(기준 이하)은 펴지 않는다."""
+    assert _fresh(["7", "9"], 9) == {"did": "", "fresh": False, "base": 9}
+    assert _fresh([], 9) == {"did": "", "fresh": False, "base": 9}
+
+
+@pytest.mark.parametrize("flag", ["typing", "dialog", "open"])
+def test_fresh_busy_screen_is_not_interrupted_but_base_moves(flag):
+    """글을 쓰는 중·겹창·이미 펴진 카드면 가로채지 않는다 — 기준은 올려 뒤늦게 펴지 않는다."""
+    assert _fresh(["12"], 9, **{flag: True}) == {"did": "", "fresh": True, "base": 12}
+
+
+def test_fresh_hidden_window_does_not_open():
+    """창이 안 보이면 펴지 않는다(그때는 알림 몫이다)."""
+    assert _fresh(["12"], 9, seen=False) == {"did": "", "fresh": True, "base": 12}
+
+
+def test_fresh_initial_base_is_max_of_known():
+    """처음 기준 — 카드의 결정과 흐름 줄 가운데 가장 큰 번호."""
+    assert _call('C.freshOf(["3", "15", "8"], 0, {}).base') == 15
+
+
+# ── 다른 기기에서 답한 결정(이슈 #20252) ─────────────────────────────────────────────────────────────
+
+def _drift(card_open, card_all, server):
+    return _call(f"C.driftOf({json.dumps(card_open)}, {json.dumps(card_all)}, {json.dumps(server)})")
+
+
+def test_drift_answered_elsewhere_is_caught():
+    """카드에서 열린 장이 서버 열린 목록(조각 `data-decs`)에 없으면 다른 곳에서 답한 것이다 — 뒤에서 맞춘다."""
+    assert _drift(["8", "9"], ["8", "9"], "9") is True
+    assert _drift(["8"], ["8"], "") is True                    # 마지막 하나를 답했다
+
+
+def test_drift_reopened_elsewhere_is_caught():
+    """카드에서 답한 장이 서버에서 다시 열렸다."""
+    assert _drift(["9"], ["8", "9"], "8,9") is True
+
+
+def test_drift_in_step_or_new_or_old_fragment_is_quiet():
+    """같으면 그대로. 카드에 없는 새 결정은 `freshOf` 몫이고, `data-decs` 없는 옛 조각(null)은 견주지 않는다."""
+    assert _drift(["8", "9"], ["7", "8", "9"], "8,9") is False
+    assert _drift(["8"], ["8"], "8,12") is False
+    assert _drift(["8"], ["8"], None) is False
+
+
+def test_drift_is_checked_on_every_flow_fragment():
+    """흐름 조각을 그릴 때마다(`tk:frag`) 견주고, 어긋나면 펴 있든 접혀 있든 `sync` — 따로 묻는 고리를 두지 않는다."""
+    src = str(ui.DECCARD_JS)
+    body = src[src.index("root.addEventListener('tk:frag'"):]
+    body = body[:body.index("\n  });")]
+    assert "driftOf(arts().filter(isOpen).map(didOf), arts().map(didOf), fr.getAttribute('data-decs'))) sync();" in body
+    assert "setInterval" not in body and "setTimeout" not in body

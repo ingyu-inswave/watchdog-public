@@ -226,9 +226,10 @@ def test_quick_keeps_the_back_param(conn, alive, launches):
 
 
 def test_quick_from_the_now_panel_stays_on_the_now_page(conn, alive, launches):
-    """이슈 #20018 판 3 — 지금 화면의 진단 판에서 띄우면(`back=now`) 그 화면에 남고, 못 띄우면 까닭을 말하는 머리 줄로 간다."""
+    """이슈 #20018 판 3 — 옛 「지금」 진단 판의 띄우기(`back=now`)는 이슈 화면으로 간다(「지금」을 이슈로 합쳤다, #20145 판 2).
+    못 띄우면 까닭을 말하는 머리 줄로 간다."""
     iid = tracker.create(conn, "지금 화면에서", size="M")
-    assert issues.handle_session_launch(iid, _qform(back="now")) == (200, "", "/")
+    assert issues.handle_session_launch(iid, _qform(back="now")) == (200, "", "/issues")
     _add_live(conn, alive, iid, "bbbbbbbb-0000", 4242)
     _c, _b, loc = issues.handle_session_launch(iid, _qform(back="now"))
     assert loc.startswith(f"/issues/{iid}?") and "look=live" in loc and loc.endswith("#launch") and len(launches) == 1
@@ -653,8 +654,6 @@ def head_ok(monkeypatch):
     import merge_queue
     monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
     monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: False)
-    nv._LAST.clear()
-    nv._ASK_COUNT.clear()
 
 
 def _edited(fields, **kw):

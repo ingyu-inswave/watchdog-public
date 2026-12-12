@@ -1,0 +1,909 @@
+"""main 전체 시험(`maincheck`, `bin/main-check`, 이슈 #20121).
+
+그물의 축: ① 탓 찾기는 잰 것만 말한다 — 못 잰 커밋을 통과로도 짐으로도 치지 않는다 ② 같은 커밋을 다시 재지 않고, 잰 그 커밋만
+발행한다 ③ 「못 쟀다」와 「이름 없는 빨강」이 갈린다 ④ 도중에 죽은 실행이 남긴 것을 다음 실행이 치우고 이어 한다.
+
+저장소는 임시 git 이고 게이트와 발행은 그 안의 가짜 스크립트다. 커밋 하나의 `t/<파일>` 이 시험 하나(첫 줄 `레인=이름`, 둘째 줄 그
+커밋에서의 결과)다. 관제소 명령(`issue-new`·`issue-launch`·`issue-log`·`notify`)은 `cli` 픽스처의 가짜가 받는다.
+"""
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+import pytest
+
+import config
+import gatefail
+import maincheck
+import mainfix
+import tracker
+
+GATE = '''import os, sys, time
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("gate " + " ".join(args) + "\\n")
+
+
+def say(s, file=None):
+    print("[claude-test] " + s, file=file, flush=True)
+
+
+def has(name):
+    return os.path.exists(os.path.join("f", name))
+
+
+tests = {}
+for n in sorted(os.listdir("t")) if os.path.isdir("t") else []:
+    head, state = open(os.path.join("t", n), encoding="utf-8").read().split("\\n")[:2]
+    tests[head] = state
+if args[:1] == ["--rerun"]:
+    if has("old"):
+        sys.exit(2)
+    if has("rerunhang"):
+        time.sleep(60)
+    rc = 0
+    for a in args[1:]:
+        st = tests.get(a)
+        if st in ("odd", "slow"):
+            rc = 2
+            say(f"못 잼 · {a!r} · " + ("시한 300초를 넘겼다" if st == "slow" else "파라미터를 못 읽었다"), file=sys.stderr)
+        else:
+            say(f"다시 · {a} · " + ("없음" if st is None else "짐" if st == "red" else "통과"))
+    sys.exit(rc)
+assert args == ["--no-stop"]
+if os.environ.get("FAKE_DURING"):
+    exec(os.environ["FAKE_DURING"])
+ok = not has("pub")
+say("pubgate : " + ("실행됨" if ok else "실패") + " · 고객사 0 in 1.00s")
+bad = [h.partition("=")[2] for h, s in tests.items() if s != "green"]
+if bad:
+    say(f"pytest : 실패 · rc=1 · {len(bad)} failed, 9 passed in 1.00s")
+    for b in bad:
+        say(f"pytest 진 테스트 · FAILED {b} - AssertionErro...")
+    if has("many"):
+        say("pytest 진 테스트 · … 외 3건")
+    if has("sub"):
+        say("pytest 진 테스트 · SUBFAILED(i=1) tests/test_s.py::T::test_s")
+elif has("late"):
+    say("pytest : 실패 · pytest 타임아웃(900초)")
+elif has("killed"):
+    say("pytest : 실패 · rc=-9 · (출력 없음)")
+elif has("oops"):
+    say("pytest : 실패 · 레인 예외: OSError(28, 'No space left on device')")
+elif has("skip"):
+    say("pytest : 건너뜀 · x")
+else:
+    say("pytest : 실행됨 · 9 passed in 1.00s")
+if has("hang"):
+    time.sleep(60)
+if has("die"):
+    os.kill(os.getpid(), 15)
+ok = ok and not bad and not any(map(has, ("late", "killed", "oops")))
+say("판정 : " + ("초록" if ok else "RED"))
+sys.exit(0 if ok else 1)
+'''
+PUBLISH = '''import os, sys
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("publish " + " ".join(sys.argv[1:]) + "\\n")
+for ln in os.environ.get("FAKE_PUBLISH_SAYS", "").splitlines():
+    print(ln)
+sys.exit(int(os.environ.get("FAKE_PUBLISH", "0")))
+'''
+A, B = "pytest=tests/test_a.py::test_a[x - y]", "pytest=tests/test_b.py::test_b"
+NAME_A, NAME_B = A.partition("=")[2], B.partition("=")[2]
+
+
+def _toml(timeout=30, extra='all = {all}\nrerun = {rerun}\n'):
+    gate = [sys.executable, "gate.py"]
+    return ('schema = 1\n[repo]\nbase = "main"\n[gate]\n'
+            f'cmd = {json.dumps(gate)}\nmarks = ["pytest : 실행됨", "pubgate : 실행됨", "판정 : 초록"]\ntimeout = {timeout}\n'
+            + extra.format(all=json.dumps([*gate, "--no-stop"]), rerun=json.dumps([*gate, "--rerun"])))
+
+
+def _sh(repo, *args):
+    p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args], capture_output=True, text=True,
+                       timeout=30)
+    assert p.returncode == 0, p.stderr
+    return p.stdout.strip()
+
+
+class Repo:
+    """임시 저장소 — `commit` 하나가 main 커밋 하나다."""
+
+    def __init__(self, path):
+        self.path = path
+        path.mkdir()
+        _sh(path, "init", "-q", "-b", "main")
+        _sh(path, "config", "user.email", "t@t")
+        _sh(path, "config", "user.name", "t")
+
+    def commit(self, msg="work", /, **files):
+        """`files` 의 값이 None 이면 지운다. 이름의 `__` 는 `/` 다."""
+        for name, text in files.items():
+            p = self.path / name.replace("__", "/")
+            if text is None:
+                p.unlink()
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text, encoding="utf-8")
+        _sh(self.path, "add", "-A", "--", ".", ":(exclude).worktrees")
+        _sh(self.path, "commit", "-q", "--allow-empty", "-m", msg)
+        return self.tip()
+
+    def tip(self):
+        return _sh(self.path, "rev-parse", "main")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return Repo(tmp_path / "repo")
+
+
+# ── 탓 찾기 ───────────────────────────────────────────────────────────
+
+X, Y = ("pytest", "tests/test_x.py::x"), ("plugin-personal", "tests/test_y.py::y")
+
+
+@pytest.fixture
+def line(repo):
+    """커밋 21개 — 첫째가 좋은 커밋, 나머지 스물이 후보다."""
+    return [repo.commit(f"c{i}") for i in range(21)]
+
+
+def _asker(line, first_red, odd=lambda name, i: False, absent=()):
+    """`first_red` 는 `{시험: 처음 지는 자리}`. 부른 자리와 이름을 `calls` 에 남긴다."""
+    calls = []
+
+    def rerun(sha, names):
+        i = line.index(sha)
+        calls.append((i, tuple(names)))
+        got = {n: "짐" if i >= first_red[n] else "없음" if n in absent else "통과" for n in names if not odd(n, i)}
+        return got or None
+    return rerun, calls
+
+
+def _blame(repo, line, rerun, names, good=None, seconds=60):
+    return maincheck.blame(str(repo.path), good or line[0], line[-1], names, rerun, time.monotonic() + seconds)
+
+
+@pytest.mark.parametrize("k", range(1, 21))
+def test_blame_finds_the_first_red_commit_within_bisection(repo, line, k):
+    rerun, calls = _asker(line, {X: k, Y: k})
+    assert _blame(repo, line, rerun, [X, Y]) == {n: {"commit": line[k], "why": "found", "range": None} for n in (X, Y)}
+    assert len(calls) <= 1 + math.ceil(math.log2(20)) and all(names == (X, Y) for _i, names in calls)
+
+
+def test_blame_splits_tests_that_broke_in_different_merges(repo, line):
+    rerun, calls = _asker(line, {X: 3, Y: 17})
+    got = _blame(repo, line, rerun, [X, Y])
+    assert got[X]["commit"] == line[3] and got[Y]["commit"] == line[17]
+    assert calls[:2] == [(0, (X, Y)), (10, (X, Y))] and len(calls) <= 1 + 1 + 4 + 4
+    assert len({i for i, _n in calls}) == len(calls)                 # 같은 커밋을 두 번 묻지 않는다
+
+
+def test_blame_treats_a_missing_test_as_not_failing(repo, line):
+    """그 시험을 더한 머지가 탓이다."""
+    rerun, _calls = _asker(line, {X: 6}, absent=(X,))
+    assert _blame(repo, line, rerun, [X])[X] == {"commit": line[6], "why": "found", "range": None}
+
+
+def test_blame_says_base_when_the_good_commit_fails_too(repo, line):
+    rerun, calls = _asker(line, {X: 0, Y: 5})
+    got = _blame(repo, line, rerun, [X, Y])
+    assert got[X] == {"commit": None, "why": "base", "range": None} and got[Y]["commit"] == line[5]
+    assert all(names == (Y,) for _i, names in calls[1:])
+
+
+def test_blame_stops_at_the_deadline_with_the_range_so_far(repo, line, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(maincheck, "_clock", lambda: now[0])
+    rerun, calls = _asker(line, {X: 8})
+
+    def slow(sha, names):
+        now[0] += 4
+        return rerun(sha, names)
+    got = maincheck.blame(str(repo.path), line[0], line[-1], [X], slow, 10)
+    assert got[X] == {"commit": None, "why": "range", "range": (line[5], line[10])} and len(calls) == 3
+    assert maincheck.blame(str(repo.path), line[0], line[-1], [X], slow, 0)[X] == {
+        "commit": None, "why": "range", "range": (line[0], line[-1])}
+    assert len(calls) == 3
+
+
+def test_blame_never_reads_an_unmeasured_commit_as_pass_or_fail(repo, line):
+    """못 잰 커밋 옆을 재서 좁힌다. 탓이 못 잰 자리와 맞닿으면 하나로 못 박지 않는다."""
+    rerun, _calls = _asker(line, {X: 8}, odd=lambda n, i: i in (9, 10, 11))
+    assert _blame(repo, line, rerun, [X])[X]["commit"] == line[8]
+    rerun, _calls = _asker(line, {X: 10}, odd=lambda n, i: i in (9, 10, 11))
+    assert _blame(repo, line, rerun, [X])[X] == {"commit": None, "why": "range", "range": (line[8], line[12])}
+
+
+def test_blame_does_not_accuse_when_the_good_commit_could_not_be_measured(repo, line):
+    """좋은 커밋을 못 쟀으면 거기서도 졌을 수 있다 — 첫 후보가 져도 그 머지 탓이라고 못 한다. 안쪽에서 통과를 보면 탓을 안다."""
+    rerun, _calls = _asker(line, {X: 1}, odd=lambda n, i: i == 0)
+    assert _blame(repo, line, rerun, [X])[X] == {"commit": None, "why": "range", "range": (line[0], line[1])}
+    rerun, _calls = _asker(line, {X: 4}, odd=lambda n, i: i == 0)
+    assert _blame(repo, line, rerun, [X])[X]["commit"] == line[4]
+
+
+def test_blame_keeps_one_unmeasurable_test_from_spoiling_the_others(repo, line):
+    rerun, _calls = _asker(line, {X: 7, Y: 7}, odd=lambda n, i: n == Y)
+    got = _blame(repo, line, rerun, [X, Y])
+    assert got[X]["commit"] == line[7]
+    assert got[Y] == {"commit": None, "why": "range", "range": (line[0], line[-1])}
+
+
+def test_blame_gives_up_without_an_ancestor(repo, line):
+    """첫 실행, 사라진 커밋, 이력이 바뀌어 조상이 아닌 커밋, 후보가 없는 범위 — 시험을 한 번도 안 부른다."""
+    _sh(repo.path, "checkout", "-q", "--orphan", "other")
+    _sh(repo.path, "commit", "-q", "--allow-empty", "-m", "다른 이력")
+    other = _sh(repo.path, "rev-parse", "HEAD")
+    rerun, calls = _asker(line, {X: 1})
+    for good in (None, "", "f" * 40, other, line[-1]):
+        got = maincheck.blame(str(repo.path), good, line[-1], [X], rerun, time.monotonic() + 60)
+        assert got == {X: {"commit": None, "why": "no-good", "range": None}}
+    assert calls == []
+
+
+def test_blame_walks_first_parents_only(repo):
+    """머지한 브랜치 안의 커밋은 후보가 아니다 — 머지 커밋이 탓이다."""
+    good = repo.commit("base")
+    _sh(repo.path, "checkout", "-q", "-b", "side")
+    _sh(repo.path, "commit", "-q", "--allow-empty", "-m", "가지 커밋")
+    _sh(repo.path, "checkout", "-q", "main")
+    _sh(repo.path, "merge", "-q", "--no-ff", "-m", "[#7] 머지: side", "side")
+    merge = repo.tip()
+    bad = repo.commit("뒤")
+    seen = []
+
+    def rerun(sha, names):
+        seen.append(sha)
+        return {n: "통과" if sha == good else "짐" for n in names}
+    got = maincheck.blame(str(repo.path), good, bad, [X], rerun, time.monotonic() + 60)
+    assert got[X]["commit"] == merge and set(seen) == {good, merge}
+
+
+# ── 한 차례 ───────────────────────────────────────────────────────────
+
+class Cli:
+    """관제소 명령 대역 — 부른 것을 남기고 `issue-new` 는 DB 에 이슈를 만든다."""
+
+    def __init__(self):
+        self.calls, self.rc = [], {}
+        tracker.connect().close()
+
+    def __call__(self, argv):
+        name = os.path.basename(argv[0])
+        assert os.path.dirname(argv[0]) == os.path.expanduser(config.CLI_BIN)
+        self.calls.append((name, *argv[1:]))
+        rc = self.rc.get(name, 0)
+        out = ""
+        if name == "issue-new" and rc == 0:
+            c = tracker.connect()
+            out = f"#{tracker.create(c, argv[1], body=argv[argv.index('--body') + 1], size='S')} http://x/issues/1\n"
+            c.close()
+        if name == "issue-launch" and rc == 0:
+            c = tracker.connect()
+            tracker.add_session(c, int(argv[1]), "t", "", "0bd1447f")
+            c.close()
+        return subprocess.CompletedProcess(argv, rc, stdout=out, stderr="" if rc == 0 else f"{name} 거절")
+
+    def named(self, name):
+        return [c[1:] for c in self.calls if c[0] == name]
+
+
+@pytest.fixture
+def cli(monkeypatch):
+    c = Cli()
+    monkeypatch.setattr(mainfix, "_run", c)
+    return c
+
+
+class World:
+    def __init__(self, repo, state, log):
+        self.repo, self.state, self.log = repo, state, log
+
+    def check(self, **kw):
+        return maincheck.run(str(self.repo.path), str(self.state), **kw)
+
+    def saved(self):
+        return json.loads(self.state.read_text(encoding="utf-8"))
+
+    def ran(self):
+        """지난번에 물은 뒤 돈 명령 — `gate --no-stop` · `gate --rerun …` · `publish …`."""
+        got = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        self.log.write_text("", encoding="utf-8")
+        return got
+
+    def full(self):
+        return [ln for ln in self.ran() if not ln.startswith("gate --rerun")]
+
+
+@pytest.fixture
+def world(repo, cli, tmp_path, monkeypatch):
+    """초록 main 하나. 가짜 발행은 실행 파일이라 파이썬 껍데기를 쓴다."""
+    log = tmp_path / "calls"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    repo.commit("[#1] 처음", **{"gate.py": GATE, ".watchdog/repo.toml": _toml(), "t/a": f"{A}\ngreen\n"})
+    (repo.path / "bin").mkdir()
+    pub = repo.path / "bin" / "publish"
+    pub.write_text(f"#!{sys.executable}\n{PUBLISH}", encoding="utf-8")
+    pub.chmod(0o755)
+    repo.commit("발행 도구")
+    return World(repo, tmp_path / "state" / "main-check.json", log)
+
+
+def _issue(cli):
+    (title, *rest), = cli.named("issue-new")
+    return title, rest[rest.index("--body") + 1]
+
+
+def test_green_is_recorded_and_that_commit_is_published(world, cli, monkeypatch):
+    """도는 동안 main 이 움직여도 발행하는 것은 잰 커밋이다."""
+    sha = world.repo.tip()
+    monkeypatch.setenv("FAKE_DURING", "import subprocess\nsubprocess.run(['git', '-C', %r, 'commit', '-q', '--allow-empty', "
+                                      "'-m', '그사이 머지'], check=True)" % str(world.repo.path))
+    assert world.check() == 0
+    assert world.repo.tip() != sha
+    assert world.ran() == ["gate --no-stop", f"publish --push --ref {sha}"]
+    got = world.saved()
+    assert got["green"] == got["published"] == got["last"]["sha"] == sha
+    assert got["last"]["verdict"] == "green" and cli.calls == []
+    log = world.state.parent / "main-check" / f"{sha[:12]}.log"
+    assert "판정 : 초록" in log.read_text(encoding="utf-8")
+    assert not (world.repo.path / ".worktrees" / maincheck.TEMP).exists()
+
+
+PCRUN = '''import os, subprocess, sys
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("pc-run " + " ".join(sys.argv[1:]) + "\\n")
+if os.environ.get("FAKE_PCRUN_69"):
+    print("PC-RUN 인프라 실패 — PC 자리 없음. 빨강이 아니다. (exit 69)")
+    sys.exit(69)
+rest = sys.argv[sys.argv.index("--") + 1:]
+sys.exit(subprocess.run([sys.executable, *rest]).returncode)
+'''
+
+
+def _pc_world(repo, cli, tmp_path, monkeypatch):
+    log = tmp_path / "calls"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    remote = ('all_kind = "claude-test"\n'
+              '[pcrun.kinds.claude-test]\ncmd = ["bin/claude-test", "--here"]\nmem_mb = 256\n')
+    repo.commit("[#1] 처음", **{"gate.py": GATE, ".watchdog/repo.toml": _toml() + remote, "t/a": f"{A}\ngreen\n"})
+    (repo.path / "bin").mkdir()
+    for name, body in (("publish", PUBLISH), ("pc-run", PCRUN)):
+        p = repo.path / "bin" / name
+        p.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+        p.chmod(0o755)
+    repo.commit("도구")
+    return World(repo, tmp_path / "state" / "main-check.json", log)
+
+
+def test_full_check_goes_through_pc_run_as_batch(repo, cli, tmp_path, monkeypatch):
+    w = _pc_world(repo, cli, tmp_path, monkeypatch)
+    assert w.check() == 0
+    ran = w.ran()
+    assert ran[0].startswith("pc-run claude-test --priority batch --deadline 3000 ") and ran[0].endswith("-- gate.py --no-stop")
+    assert ran[1] == "gate --no-stop"                                  # 가짜 pc-run 이 그 자리에서 돈 것
+
+
+def test_pc_run_infra_falls_back_to_one_local_run(repo, cli, tmp_path, monkeypatch):
+    w = _pc_world(repo, cli, tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_PCRUN_69", "1")
+    assert w.check() == 0
+    assert [ln.split()[0] for ln in w.ran()][:2] == ["pc-run", "gate"]
+
+
+def test_pcrun_argv_follows_the_kind_not_gate_remote():
+    gate = {"all": ["bin/claude-test", "--here", "--no-stop"], "all_kind": "claude-test"}
+    assert maincheck._pcrun_argv(gate, "0123456789abcdef") == [
+        "bin/pc-run", "claude-test", "--priority", "batch", "--deadline", str(maincheck.MAINCHECK_PC_DEADLINE_S),
+        "--label", "main-check 01234567", "--", "--here", "--no-stop"]
+    assert maincheck._pcrun_argv({"all": gate["all"]}, "0123456789abcdef") is None
+    remote_only = {"all": gate["all"], "remote": {"client": "bin/pc-run", "args": ["claude-test"]}}
+    assert maincheck._pcrun_argv(remote_only, "0123456789abcdef") is None
+
+
+def test_same_commit_is_not_measured_again(world, capsys):
+    assert world.check() == 0
+    world.ran()
+    before = world.state.read_text(encoding="utf-8")
+    capsys.readouterr()
+    assert world.check() == 0
+    assert world.ran() == [] and world.state.read_text(encoding="utf-8") == before
+    assert "지난번에 잰" in capsys.readouterr().out
+
+
+def test_stopped_publish_is_retried_alone(world, monkeypatch):
+    """초록인데 push 에서 멈췄으면 다음 차례가 시험 없이 발행만 다시 한다."""
+    sha = world.repo.tip()
+    monkeypatch.setenv("FAKE_PUBLISH", "3")
+    assert world.check() == 3
+    assert world.saved()["green"] == sha and "published" not in world.saved()
+    world.ran()
+    monkeypatch.setenv("FAKE_PUBLISH", "0")
+    assert world.check() == 0
+    assert world.ran() == [f"publish --push --ref {sha}"] and world.saved()["published"] == sha
+    assert world.check() == 0 and world.ran() == []
+
+
+def test_pushed_without_its_state_file_is_published_but_calls_a_person(world, monkeypatch):
+    """발행 도구의 4 — 원격에는 올랐다. 다시 발행하지 않고 0 아닌 값으로 알린다."""
+    monkeypatch.setenv("FAKE_PUBLISH", "4")
+    assert world.check() == 3 and world.saved()["published"] == world.repo.tip()
+    world.ran()
+    assert world.check() == 0 and world.ran() == []
+
+
+def test_no_publish_leaves_it_for_the_next_turn(world):
+    assert world.check(publish=False) == 0 and world.ran() == ["gate --no-stop"]
+    assert world.check() == 0 and world.ran() == [f"publish --push --ref {world.repo.tip()}"]
+
+
+def test_red_blames_the_merge_and_opens_one_issue(world, cli, monkeypatch, capsys):
+    assert world.check() == 0
+    good = world.repo.tip()
+    world.repo.commit("[#31] 머지: 앞")
+    conn = tracker.connect()
+    tracker.create(conn, "이미 있는 이슈", size="S")
+    conn.close()
+    bad = world.repo.commit("[#32] 머지: 깬 것 — 관제소 머지 큐(초록)", t__a=f"{A}\nred\n", t__b=f"{B}\nonce\n")
+    tip = world.repo.commit("[#33] 머지: 뒤")
+    world.ran()
+    capsys.readouterr()
+    assert world.check() == 1
+    assert world.full() == ["gate --no-stop"]                       # 발행은 없다
+    got = world.saved()
+    assert got["last"]["sha"] == tip and got["last"]["verdict"] == "red" and got["green"] == good
+    assert got["last"]["blame"] == {A: {"commit": bad, "why": "found", "range": None}}
+    title, body = _issue(cli)
+    assert title == f"main 전체 시험 빨강 — {NAME_A}"                # 혼자 돌려 통과한 B 는 빠진다
+    assert bad[:12] in body and "#32" in body and NAME_B not in body and "gate.py --rerun" in body
+    assert f"{tip[:12]}.log" in body and mainfix.revert_note() in body
+    n = got["fix"]["tests"]["issue"]
+    assert cli.named("issue-launch") == [(str(n),)] and got["fix"]["tests"]["tests"] == [NAME_A]
+    (who, text), = cli.named("issue-log")
+    assert who == "32" and f"#{n}" in text
+    log = (world.state.parent / "main-check" / f"{tip[:12]}.log").read_text(encoding="utf-8")
+    assert f"흔들림 · {B}" in log and "다시" not in title
+    assert f"#{n}" in capsys.readouterr().out.strip().splitlines()[-1]
+    assert world.check() == 0 and len(cli.named("issue-new")) == 1   # 같은 커밋은 다시 안 잰다
+
+
+def test_red_where_the_good_commit_fails_too(world, cli):
+    """마지막 초록에서도 지는 시험(개인 플러그인, 날짜)은 어느 머지 탓도 아니다."""
+    assert world.check() == 0
+    good = world.repo.tip()
+    world.repo.commit("[#40] 머지", t__a=f"{A}\nred\n")
+    red = world.repo.tip()
+    state = world.saved()
+    state["green"] = red
+    world.state.write_text(json.dumps(state), encoding="utf-8")
+    world.repo.commit("[#41] 머지")
+    assert good != red and world.check() == 1
+    assert world.saved()["last"]["blame"][A]["why"] == "base"
+    _title, body = _issue(cli)
+    assert "머지 탓이 아니다" in body and cli.named("issue-log") == []
+
+
+def test_first_run_red_does_not_blame(world, cli):
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    assert world.saved()["last"]["blame"][A] == {"commit": None, "why": "no-good", "range": None}
+    _title, body = _issue(cli)
+    assert "마지막 초록" in body and cli.named("issue-log") == []
+
+
+def test_last_green_outside_history_is_said_and_does_not_crash(world, cli):
+    assert world.check() == 0
+    _sh(world.repo.path, "commit", "-q", "--amend", "-m", "이력을 바꿨다")
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    assert world.saved()["last"]["blame"][A]["why"] == "no-good" and "조상이 아니다" in _issue(cli)[1]
+
+
+def test_old_commits_without_rerun_narrow_to_a_range(world, cli):
+    """`--rerun` 을 모르는 옛 커밋은 못 잰 커밋이다."""
+    world.repo.commit("옛 게이트", f__old="")
+    assert world.check() == 0
+    good = world.repo.tip()
+    world.repo.commit("[#50] 머지", t__a=f"{A}\nred\n")
+    new = world.repo.commit("[#51] 새 게이트", f__old=None)
+    world.repo.commit("[#52] 머지")
+    assert world.check() == 1
+    assert world.saved()["last"]["blame"][A] == {"commit": None, "why": "range", "range": [good, new]}
+    _title, body = _issue(cli)
+    assert good[:12] in body and new[:12] in body and "#50" in body and "#51" in body and "#52" not in body
+    assert cli.named("issue-log") == []
+
+
+def test_one_unmeasurable_test_does_not_spoil_the_others(world, cli):
+    """`--rerun` 이 하나를 못 재 2 로 끝나도 줄이 나온 것은 쓴다."""
+    assert world.check() == 0
+    good = world.repo.tip()
+    bad = world.repo.commit("[#60] 머지", t__a=f"{A}\nred\n", t__b=f"{B}\nodd\n")
+    assert world.check() == 1
+    got = world.saved()["last"]["blame"]
+    assert got[A]["commit"] == bad and got[B] == {"commit": None, "why": "range", "range": [good, bad]}
+    assert _issue(cli)[0].endswith("외 1건")
+
+
+@pytest.mark.parametrize("files,word", [
+    ({"f__pub": ""}, "pubgate"),                                    # 발행 게이트
+    ({"f__skip": ""}, "pytest : 실행됨"),                           # 레인이 안 돌았다(종료코드는 0)
+    ({"f__sub": "", "t__a": f"{A}\nonce\n"}, "pytest"),             # 하위 시험의 실패는 이름으로 못 읽는다
+])
+def test_red_without_names_is_still_red(world, cli, files, word):
+    """되풀이되는 빨강을 「못 쟀다」로 두면 끝없이 조용하다 — 탓 없이 그사이 머지를 적어 수리 이슈를 만든다."""
+    assert world.check() == 0
+    world.repo.commit("[#70] 머지: 가", **files)
+    world.repo.commit("[#71] 머지: 나")
+    assert world.check() == 1
+    title, body = _issue(cli)
+    assert word in title + body and "#70" in body and "#71" in body and "gate.py --no-stop" in body
+    assert len(cli.named("issue-launch")) == 1 and cli.named("issue-log") == []
+
+
+@pytest.mark.parametrize("files", [
+    {"t__a": f"{A}\nonce\n"},                                       # 다시 돌리면 다 통과
+    {"t__a": f"{A}\nonce\n", "f__many": ""},                        # 잘린 목록 — 읽은 것이 다 통과면 나머지도 흔들림이다
+    {"f__late": ""},                                                # 레인이 시한을 넘겨 진 이름이 없다
+    {"f__die": ""},                                                 # 게이트가 판정 전에 죽었다
+    {"f__killed": ""},                                              # 레인이 신호로 죽었다
+    {"f__oops": ""},                                                # 게이트 자신의 예외(디스크가 찼다)
+    {"t__a": f"{A}\nslow\n"},                                       # 다시 재다 게이트의 레인 시한을 넘겼다
+    {"t__a": f"{A}\nslow\n", "t__b": f"{B}\nonce\n"},
+    {"f__hang": "", ".watchdog/repo.toml": _toml(timeout=1)},       # 게이트 시한
+])
+def test_unsure_keeps_the_record_and_the_third_in_a_row_speaks_up(world, cli, files):
+    assert world.check() == 0
+    before = world.saved()
+    world.repo.commit("머지", **files)
+    world.ran()
+    for want in (0, 0, 2, 2):
+        assert world.check() == want and world.full() == ["gate --no-stop"]
+        got = world.saved()
+        assert {k: got[k] for k in ("last", "green", "published")} == {k: before[k] for k in ("last", "green", "published")}
+    assert cli.calls == []
+    world.repo.commit("고침", **{k: None for k in files if k.startswith(("f__", "t__b"))}, t__a=f"{A}\ngreen\n",
+                      **{".watchdog/repo.toml": _toml()})
+    assert world.check() == 0 and not world.saved()["unsure"]
+
+
+def test_timed_out_gate_with_names_is_judged_by_those(world, cli):
+    """시한을 넘겼어도 그전에 진 이름을 읽었으면 그것으로 정한다."""
+    assert world.check() == 0
+    bad = world.repo.commit("머지", t__a=f"{A}\nred\n", f__hang="", **{".watchdog/repo.toml": _toml(timeout=1)})
+    assert world.check() == 1 and world.saved()["last"]["blame"][A]["commit"] == bad
+
+
+def test_remeasure_that_hits_the_callers_limit_is_unsure(world, cli, monkeypatch):
+    monkeypatch.setattr(maincheck.merge_worker, "BASE_RERUN_TIMEOUT_SEC", 1)
+    world.repo.commit("머지", t__a=f"{A}\nred\n", f__rerunhang="")
+    assert world.check() == 0 and "last" not in world.saved() and cli.calls == []
+    world.repo.commit("머지", f__pub="")                              # 이름 없는 빨강은 다시 잴 것이 없어도 빨강이다
+    assert world.check() == 1 and world.saved()["last"]["tests"] == ["pubgate 레인"]
+
+
+def test_a_late_test_beside_a_confirmed_red_is_still_listed(world, cli):
+    assert world.check() == 0
+    bad = world.repo.commit("머지", t__a=f"{A}\nred\n", t__b=f"{B}\nslow\n")
+    assert world.check() == 1
+    got = world.saved()["last"]["blame"]
+    assert got[A]["commit"] == bad and got[B]["why"] == "range"
+
+
+def test_worktree_failure_is_unsure(world, cli, monkeypatch):
+    real = maincheck.merge_worker._git
+    monkeypatch.setattr(maincheck.merge_worker, "_git", lambda repo, *a, **kw: (
+        (128, "", "디스크가 찼다") if a[:2] == ("worktree", "add") else real(repo, *a, **kw)))
+    assert [world.check() for _ in range(3)] == [0, 0, 2]
+    assert "last" not in world.saved() and cli.calls == []
+
+
+PUB_RED = "[publish] pytest core · 빨강 · {}\n[publish] 판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: pytest core"
+
+
+@pytest.mark.parametrize("says", [
+    "Traceback (most recent call last):\nOSError: [Errno 28] No space left on device",      # 잡지 못한 예외도 종료코드는 1 이다
+    PUB_RED.format("타임아웃(1800초)"),
+    PUB_RED.format("(출력 없음)"),                                    # 요약 없이 죽은 pytest
+    "",
+])
+def test_publish_that_died_is_retried_without_an_issue(world, cli, monkeypatch, says):
+    """코드 탓이 아닌 종료코드 1 — 수리 세션을 부르지 않고, 같은 커밋의 다음 차례가 발행만 다시 한다."""
+    monkeypatch.setenv("FAKE_PUBLISH", "1")
+    monkeypatch.setenv("FAKE_PUBLISH_SAYS", says)
+    assert world.check() == 3 and cli.calls == [] and world.saved()["last"]["publish"] == "stop"
+    world.ran()
+    monkeypatch.setenv("FAKE_PUBLISH", "0")
+    assert world.check() == 0 and world.ran() == [f"publish --push --ref {world.repo.tip()}"]
+
+
+def test_publish_gate_red_is_red(world, cli, monkeypatch):
+    monkeypatch.setenv("FAKE_PUBLISH", "1")
+    monkeypatch.setenv("FAKE_PUBLISH_SAYS", "[publish] 게이트 고객사 2 · 빨강\n[publish] pytest · 건너뜀(게이트 빨강)\n"
+                                            "[publish] 판정 · 빨강 — 아무것도 쓰지 않았다 · 이유: 게이트 고객사 2")
+    assert world.check() == 1 and "게이트" in _issue(cli)[0]
+
+
+def test_the_publish_tool_still_prints_the_lines_read_here():
+    """`_published_tree_red` 가 읽는 글은 발행 도구의 것이다 — 거기서 바뀌면 빨강이 조용히 「멈춤」이 된다."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(maincheck.__file__)), "bin", "publish"), encoding="utf-8") as f:
+        src = f.read()
+    for piece in ('say(f"판정 · 빨강 — ', 'say("pytest · 건너뜀(게이트 빨강)")', '" · 첫 실패 "', 'f"pytest {name} · 빨강 · 타임아웃(',
+                  """f"pytest {name} · {'초록' if ok else '빨강'} · {tail}{first}\""""):
+        assert piece in src, piece
+
+
+def test_publish_red_opens_an_issue_with_the_merges_since_the_last_publish(world, cli, monkeypatch):
+    """발행본에서만 진 시험은 탓을 찾지 않는다. 고칠 때까지 커밋이 그대로면 다시 안 잰다."""
+    assert world.check() == 0
+    last = world.repo.tip()
+    sha = world.repo.commit("[#80] 머지: 발행본만 깸")
+    monkeypatch.setenv("FAKE_PUBLISH", "1")
+    monkeypatch.setenv("FAKE_PUBLISH_SAYS", f"FAILED {NAME_A} - x\n" + PUB_RED.format(
+        f"1 failed, 9 passed in 3.00s · 첫 실패 {NAME_A.split()[0]}"))
+    world.ran()
+    assert world.check() == 1
+    assert world.full() == ["gate --no-stop", f"publish --push --ref {sha}"]
+    got = world.saved()
+    assert got["green"] == sha and got["published"] == last
+    title, body = _issue(cli)
+    assert "발행" in title and "tests/test_a.py::test_a" in title and "#80" in body and "처음" not in body
+    assert world.check() == 0 and world.ran() == []
+    # 다음 main 도 초록인데 발행이 또 진다 — 열린 이슈 그대로다. 발행이 되면 그 이슈에 적고 칸을 비운다
+    world.repo.commit("[#81] 머지")
+    assert world.check() == 1 and len(cli.named("issue-new")) == 1 and cli.named("issue-log") == []
+    monkeypatch.setenv("FAKE_PUBLISH", "0")
+    world.repo.commit("[#82] 머지: 고침")
+    assert world.check() == 0
+    (who, text), = cli.named("issue-log")
+    assert who == str(got["fix"]["tests"]["issue"]) and "발행" in text and "tests" not in world.saved()["fix"]
+
+
+def test_green_tells_the_open_repair_issue_and_clears_the_slot(world, cli):
+    assert world.check() == 0
+    world.repo.commit("[#90] 머지", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    n = world.saved()["fix"]["tests"]["issue"]
+    sha = world.repo.commit("[#91] 고침", t__a=f"{A}\ngreen\n")
+    cli.calls.clear()
+    assert world.check() == 0
+    (who, text), = cli.named("issue-log")
+    assert who == str(n) and "main 전체 시험 초록" in text and sha[:12] in text and "tests" not in world.saved()["fix"]
+
+
+def test_unopened_repair_issue_is_opened_by_the_next_turn(world, cli):
+    """콘솔이 재시작하는 사이면 이슈를 못 만든다. 커밋이 그대로여도 다음 차례가 시험 없이 이슈만 만든다."""
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    cli.rc["issue-new"] = 1
+    assert world.check() == 1 and len(cli.named("notify")) == 1
+    world.ran()
+    cli.rc.clear()
+    assert world.check() == 0
+    assert world.ran() == [] and len(cli.named("issue-new")) == 2 and world.saved()["fix"]["tests"]["issue"]
+    assert world.check() == 0 and len(cli.named("issue-new")) == 2
+
+
+def test_no_fix_leaves_the_issue_for_the_next_turn(world, cli):
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check(fix=False) == 1 and cli.calls == [] and world.saved()["last"]["verdict"] == "red"
+    assert world.check(fix=False) == 0 and cli.calls == []
+    assert world.check() == 0 and len(cli.named("issue-new")) == 1
+
+
+@pytest.mark.parametrize("text", ["{\"last\": {\"sha\"", "", "[1]", "\udcff"])
+def test_leftovers_and_a_broken_record_start_over(world, cli, text):
+    """지난 실행이 도중에 죽어 남긴 워크트리(잠긴 채 디렉터리만 없는 것 포함), 쓰다 만 임시 기록, 깨진 기록."""
+    temp = world.repo.path / ".worktrees" / maincheck.TEMP
+    _sh(world.repo.path, "worktree", "add", "-q", "--detach", str(temp), "main")
+    (world.repo.path / ".git" / "worktrees" / maincheck.TEMP / "locked").write_text("initializing\n")
+    (temp / "junk").write_text("x")
+    world.state.parent.mkdir()
+    world.state.write_bytes(text.encode("utf-8", "surrogateescape"))
+    (world.state.parent / (world.state.name + ".tmp")).write_text("{")
+    assert world.check() == 0
+    assert world.saved()["green"] == world.repo.tip() and not temp.exists()
+    assert maincheck.TEMP not in _sh(world.repo.path, "worktree", "list")
+
+
+def test_killed_midway_leaves_a_whole_record_and_the_next_run_recovers(world, tmp_path):
+    """SIGKILL — 정리할 틈이 없다. 기록은 그대로고 잠금은 저절로 풀린다."""
+    assert world.check() == 0
+    before = world.state.read_text(encoding="utf-8")
+    world.repo.commit("머지", f__hang="")
+    world.ran()
+    p = subprocess.Popen([sys.executable, "-c", f"import sys\nsys.path.insert(0, {os.path.dirname(maincheck.__file__)!r})\n"
+                          "import maincheck\nmaincheck.merge_worker._low_prio_prefix = lambda: []\n"
+                          "sys.exit(maincheck.run(*sys.argv[1:]))", str(world.repo.path), str(world.state)],
+                         stdout=subprocess.DEVNULL)
+    try:
+        end = time.monotonic() + 30
+        while not (world.log.exists() and "gate --no-stop" in world.log.read_text()):
+            assert time.monotonic() < end and p.poll() is None
+            time.sleep(0.05)
+        assert (world.repo.path / ".worktrees" / maincheck.TEMP).exists()
+        assert world.check() == 0                                    # 앞의 것이 도는 동안은 아무것도 안 한다
+        assert world.ran() == ["gate --no-stop"]
+    finally:
+        p.kill()
+        p.wait()
+    assert world.state.read_text(encoding="utf-8") == before
+    sha = world.repo.commit("고침", f__hang=None)
+    assert world.check() == 0 and world.saved()["green"] == sha
+    assert not (world.repo.path / ".worktrees" / maincheck.TEMP).exists()
+
+
+def test_each_turn_finishes_an_unfinished_deploy_repair(world, cli):
+    assert world.check() == 0
+    cli.rc["issue-new"] = 1
+    mainfix.open_fix("deploy", "되돌렸다", "본문", [], world.repo.tip(), state_path=str(world.state))
+    cli.rc.clear()
+    assert world.check(fix=False) == 0 and not cli.named("issue-launch")
+    assert world.check() == 0 and len(cli.named("issue-launch")) == 1 and world.saved()["fix"]["deploy"]["issue"]
+    assert world.check() == 0 and len(cli.named("issue-launch")) == 1
+
+
+class Killed(BaseException):
+    """그 자리에서 프로세스가 죽었다."""
+
+
+def _kill_at(mp, cli, nth, after):
+    """`nth` 번째 바깥 일(기록 쓰기, 관제소 명령, 시험과 발행)의 앞이나 뒤에서 죽는다."""
+    left = [nth]
+
+    def wrap(real):
+        def call(*a, **kw):
+            left[0] -= 1
+            now = left[0] == 0
+            if now and not after:
+                raise Killed
+            got = real(*a, **kw)
+            if now:
+                raise Killed
+            return got
+        return call
+    mp.setattr(mainfix, "update", wrap(mainfix.update))
+    mp.setattr(mainfix, "_run", wrap(cli))
+    mp.setattr(maincheck.merge_worker, "_run_gate_cmd", wrap(maincheck.merge_worker._run_gate_cmd))
+
+
+def _die_then_recover(world, cli, after):
+    """바깥 일 하나하나의 자리에서 죽여 보고 다음 차례 하나로 되살린다. 죽을 자리가 더 없으면 끝난다."""
+    clean = world.state.read_bytes()
+    for nth in range(1, 40):
+        world.state.write_bytes(clean)
+        cli.calls.clear()
+        with pytest.MonkeyPatch.context() as mp:
+            _kill_at(mp, cli, nth, after)
+            try:
+                world.check()
+            except Killed:
+                pass
+            else:
+                assert nth > 5
+                return
+        world.check()
+        yield nth
+    raise AssertionError("끝나지 않았다")
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_killed_anywhere_in_a_red_turn_ends_with_one_launched_issue(world, cli, after):
+    assert world.check() == 0
+    world.repo.commit("[#31] 깬 것", t__a=f"{A}\nred\n")
+    for nth in _die_then_recover(world, cli, after):
+        got = world.saved()
+        issue = got["fix"]["tests"]["issue"]
+        assert len(cli.named("issue-new")) == 1 and cli.named("issue-launch") == [(str(issue),)], nth
+        assert got["last"]["verdict"] == "red" and not got["last"]["todo"] and not got["fix"]["tests"]["todo"], nth
+        assert got["seen"]["tests"][NAME_A][0] == 1 and "31" in [c[0] for c in cli.named("issue-log")], nth
+        c = tracker.connect()
+        tracker.update(c, issue, state="done", title="지난 시도")
+        c.close()
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_killed_anywhere_in_a_green_turn_still_publishes_and_frees_the_repair(world, cli, after):
+    world.repo.commit("[#31] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    n = world.saved()["fix"]["tests"]["issue"]
+    sha = world.repo.commit("[#32] 고침", t__a=f"{A}\ngreen\n")
+    for nth in _die_then_recover(world, cli, after):
+        got = world.saved()
+        assert got["green"] == got["published"] == sha and got["last"]["publish"] == "ok", nth
+        assert "tests" not in got["fix"] and {c[0] for c in cli.named("issue-log")} == {str(n)}, nth
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_killed_anywhere_after_a_publish_repair_frees_it_too(world, cli, monkeypatch, after):
+    """발행본 수리가 열려 있고 이번 발행이 된다 — 발행 뒤 칸을 비우기 전에 죽어도 다음 차례가 비운다."""
+    monkeypatch.setenv("FAKE_PUBLISH", "1")
+    monkeypatch.setenv("FAKE_PUBLISH_SAYS", PUB_RED.format("1 failed in 1.00s"))
+    assert world.check() == 1 and world.saved()["fix"]["tests"]["issue"]
+    monkeypatch.setenv("FAKE_PUBLISH", "0")
+    world.repo.commit("[#32] 고침")
+    for nth in _die_then_recover(world, cli, after):
+        got = world.saved()
+        assert got["published"] == world.repo.tip() and "tests" not in got["fix"], nth
+
+
+def test_second_run_steps_aside(world, capsys):
+    """기록 하나, 워크트리 자리 하나에 한 벌이다. 뒤에 온 것은 0 으로 나간다."""
+    paths = maincheck._lock_paths(str(world.repo.path), str(world.state))
+    assert [os.path.dirname(p) for p in paths] == [str(world.state.parent), str(world.repo.path / ".git")]
+    for path in paths:
+        held = maincheck.merge_worker._try_flock(path)
+        assert held is not None
+        assert world.check() == 0 and world.ran() == [] and not world.state.exists()
+        assert "이미" in capsys.readouterr().out
+        held.close()
+    assert world.check() == 0 and world.ran()
+
+
+def test_undeclared_repo_is_refused_without_touching_the_record(world, capsys):
+    for extra in ("", "all = {all}\n", "rerun = {rerun}\n"):
+        world.repo.commit("선언", **{".watchdog/repo.toml": _toml(extra=extra)})
+        assert world.check() == 2
+        assert "gate." in capsys.readouterr().out and not world.state.exists() and world.ran() == []
+    world.repo.commit("깨진 선언", **{".watchdog/repo.toml": "schema = "})
+    assert world.check() == 2 and not world.state.exists()
+
+
+def test_the_declaration_of_the_measured_commit_is_used(world):
+    """main 이 아닌 가지를 펴 둔 체크아웃이어도 main 의 선언과 커밋이다."""
+    _sh(world.repo.path, "checkout", "-q", "-b", "side")
+    (world.repo.path / ".watchdog" / "repo.toml").write_text(_toml(extra=""), encoding="utf-8")
+    _sh(world.repo.path, "commit", "-qam", "가지의 선언")
+    assert world.check() == 0 and world.saved()["green"] == world.repo.tip()
+
+
+def test_logs_are_kept_to_thirty(world):
+    d = world.state.parent / "main-check"
+    d.mkdir(parents=True)
+    for i in range(35):
+        p = d / f"{i:012x}.log"
+        p.write_text("x")
+        os.utime(p, (i, i))
+    (d / "메모.txt").write_text("사람이 둔 것")
+    assert world.check() == 0
+    logs = sorted(p.name for p in d.glob("*.log"))
+    assert len(logs) == maincheck.KEEP_LOGS == 30 and f"{world.repo.tip()[:12]}.log" in logs and f"{5:012x}.log" not in logs
+    assert (d / "메모.txt").exists()
+
+
+def test_script_runs_as_a_command(world, tmp_path):
+    """진짜 실행 파일 — 인자와 종료코드."""
+    script = os.path.join(os.path.dirname(os.path.abspath(maincheck.__file__)), "bin", "main-check")
+    argv = [script, "--repo-dir", str(world.repo.path), "--state", str(world.state), "--no-publish", "--no-fix"]
+    only = tmp_path / "path"                                         # systemd-run 이 없는 PATH — 진짜 사용자 scope 를 만들지 않는다
+    only.mkdir()
+    (only / "python3").symlink_to(sys.executable)
+    (only / "git").symlink_to(shutil.which("git"))
+    env = dict(os.environ, HOME=str(tmp_path / "home"), PATH=str(only))
+    world.repo.commit("깬 것", t__a=f"{A}\nred\n")
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=env)
+    assert p.returncode == 1, p.stdout + p.stderr
+    assert world.saved()["last"]["verdict"] == "red" and p.stdout.strip().splitlines()[-1].startswith("[main-check] ")
+    assert subprocess.run([script, "--bogus"], capture_output=True, timeout=60, env=env).returncode == 2
+
+
+def test_gate_lines_without_names_are_told_apart():
+    """`gatefail.unnamed` — 이름으로 다시 잴 수 없는 실패가 든 레인만."""
+    def log(*lines):
+        return "".join(f"[claude-test] {ln}\n" for ln in lines)
+    named = "pytest 진 테스트 · FAILED tests/test_a.py::t - x"
+    assert gatefail.unnamed(log("pytest : 실패 · rc=1 · 1 failed in 1.0s", named, "pubgate : 실행됨 · x")) == {}
+    assert gatefail.unnamed(log("pytest : 실패 · rc=1 · 9 failed in 1.0s", named, "pytest 진 테스트 · … 외 8건")) == {}
+    assert gatefail.unnamed(log("pytest : 실패 · pytest 타임아웃(900초)", "pubgate : 건너뜀 · x")) == {}
+    assert gatefail.unnamed(log("pytest : 실패 · rc=3 · INTERNALERROR", "pubgate : 실패 · 비밀 1 in 2.0s")) == {
+        "pytest": "rc=3 · INTERNALERROR", "pubgate": "비밀 1 in 2.0s"}
+    sub = "pytest 진 테스트 · SUBFAILED(i=1) tests/test_s.py::T::test_s"
+    assert list(gatefail.unnamed(log("pytest : 실패 · rc=1 · 2 failed in 1.0s", named, sub))) == ["pytest"]
+    assert gatefail.unnamed(log("pytest : 실패 · rc=-9 · [gw3] node down", "diff-report : 실패 · rc=-15 · (출력 없음)",
+                                "pubgate : 실패 · 레인 예외: OSError: [Errno 28] No space left on device")) == {}

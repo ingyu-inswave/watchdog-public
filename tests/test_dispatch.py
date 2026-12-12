@@ -399,3 +399,71 @@ def test_stop_session_judges_by_output_not_rc(monkeypatch):
                         make("No job matching '0a1b2c3d'."))
     ok, out = dispatch.stop_session("0a1b2c3d")
     assert not ok and "No job" in out
+
+
+# ---- 이름 있는 벌의 발사 settings env(이슈 #20204 판 3 작업 4)
+def _launch_argv(monkeypatch, **kw):
+    """`_launch_now` 가 내보내는 argv — `subprocess.run` 을 가로채 받는다(루트 conftest 가 `run_claude` 의 발사를
+    막는 것과 상관없이 몸통을 바로 부른다)."""
+    seen = {}
+
+    def fake_run(argv, **_kw):
+        seen["argv"] = argv
+        class R: stdout = "backgrounded · abcd1234 · x\n"; stderr = ""; returncode = 0
+        return R()
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    dispatch._launch_now("hello", 3, **kw)
+    return seen["argv"]
+
+
+def _env_slot(argv):
+    import base64
+    import json
+    return json.loads(base64.b64decode(argv[-1]).decode("utf-8"))
+
+
+def test_named_instance_bg_launch_carries_home_and_tree(monkeypatch, tmp_path):
+    """① 이름 있는 벌의 bg 발사는 열 번째 자리(b64env)에 그 벌 뿌리와 트리를 싣는다 — 트리는 `WD_DIR` 이 아니라
+    세션이 부르는 `CLI_ROOT` 를 편 자리다."""
+    import config
+    base = _launch_argv(monkeypatch)
+    root = tmp_path / "pub-home"
+    monkeypatch.setenv("WATCHDOG_HOME", str(root))
+    monkeypatch.setattr(config, "INSTANCE", "pub")
+    monkeypatch.setattr(config, "CLI_ROOT", "~/wd-pub")
+    argv = _launch_argv(monkeypatch)
+    assert len(argv) == len(base) + 1
+    assert argv[:-1] == base
+    assert _env_slot(argv) == {"WATCHDOG_HOME": str(root),
+                               "WATCHDOG_TREE": os.path.realpath(os.path.expanduser("~/wd-pub"))}
+
+
+def test_named_instance_caller_env_wins(monkeypatch, tmp_path):
+    """호출자가 준 `extra_env` 값이 이긴다 — 벌 값은 빈 칸만 채운다."""
+    import config
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "pub-home"))
+    monkeypatch.setattr(config, "INSTANCE", "pub")
+    argv = _launch_argv(monkeypatch, extra_env={"WATCHDOG_HOME": "/x/y", "TOK": "t"})
+    env = _env_slot(argv)
+    assert env["WATCHDOG_HOME"] == "/x/y" and env["TOK"] == "t"
+    assert env["WATCHDOG_TREE"] == os.path.realpath(os.path.expanduser(config.CLI_ROOT))
+
+
+def test_default_instance_launch_has_no_env_slot(monkeypatch):
+    """② 기본 벌(`INSTANCE == ""`)은 열 번째 자리가 없다 — argv 가 지금과 글자 그대로 같다."""
+    import config
+    monkeypatch.setattr(config, "INSTANCE", "")
+    assert dispatch.instance_env() is None
+    argv = _launch_argv(monkeypatch)
+    want, _ = dispatch.claude_run.build_argv("hello", 3)
+    assert argv == want
+
+
+def test_named_instance_once_launch_has_no_env_slot(monkeypatch, tmp_path):
+    """③ once(1턴)는 이름 있는 벌이어도 자리가 없다 — 콘솔 env 를 그대로 물려받는다."""
+    import config
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "pub-home"))
+    monkeypatch.setattr(config, "INSTANCE", "pub")
+    argv = _launch_argv(monkeypatch, once=True)
+    want, _ = dispatch.claude_run.build_argv("hello", 3, once=True)
+    assert argv == want

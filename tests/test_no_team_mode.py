@@ -14,7 +14,7 @@ import subprocess
 import pytest
 
 import pubgate
-from helpers import in_work_checkout
+from helpers import imports_of, in_work_checkout
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -83,13 +83,7 @@ def test_no_team_mode_names():
     assert not hits, "팀 모드 이름이 돌아왔다:\n" + "\n".join(hits)
 
 
-def _imports(tree):
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                yield node.lineno, a.name.split(".")[0]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            yield node.lineno, node.module.split(".")[0]
+_imports = imports_of
 
 
 _SHELL_IMPORT = re.compile(r"^\s*(?:import|from)\s+(" + "|".join(REMOVED_MODULES) + r")\b", re.M)

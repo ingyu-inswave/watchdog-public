@@ -7,7 +7,8 @@
 # 파일>` 은 exit 2 로 끝나는데, exit 2 는 Stop 대기자에겐 "깨워라", UserPromptSubmit 에겐
 # "막아라" 다(리뷰 I1 실측: 되돌리기 도중 모든 Stop 이 "can't open file" 로 세션을 깨우는
 # 무한 루프가 생긴다). 파일이 없으면 그냥 exit 0.
-d="${WATCHDOG_CODE_INBOX:-$HOME/.watchdog/code-inbox}/${CLAUDE_CODE_SESSION_ID:-none}/pending"
+WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
+d="${WATCHDOG_CODE_INBOX:-$WD_HOME/code-inbox}/${CLAUDE_CODE_SESSION_ID:-none}/pending"
 for f in "$d"/*.json; do
   [ -e "$f" ] || break
   h="$(dirname "$0")/code-inbox.py"

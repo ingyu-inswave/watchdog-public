@@ -1,7 +1,7 @@
 """관제소 문서 절 가르기와 절 주소(`docsections`, 이슈 #1619 — #1611 설계 4.2·6.1, 판단 기록 결정 12·19·33·38).
 
 판 1 의 허브·md 화면과 판 2 의 색인기가 같은 함수를 쓴다. 여기 그물은 규칙(펜스 안 `#`, `###` 의 윗 절, 같은 글자 머리의
-번호, 안내서 `<h2>` 가르기), md 화면의 id 가 같은 주소를 내는지, 문서 네 편이 이미 건 닻 28곳이 살아 있는지, 그리고 이 판이
+번호, 안내서 `<h2>` 가르기), md 화면의 id 가 같은 주소를 내는지, 문서 세 편이 이미 건 닻 22곳이 살아 있는지, 그리고 이 판이
 `mdrender` 의 기본 출력을 한 글자도 안 바꿨는지를 잰다.
 """
 import os
@@ -118,11 +118,11 @@ def test_doc_info_is_cached_by_file_signature(tmp_path):
 
 # ── 실제 문서 ────────────────────────────────────────────────────────────
 
-ANCHOR_LINKS = {"install-app.md": 13, "ntfy-channel.md": 6, "mangru.md": 5, "icons.md": 4}
+ANCHOR_LINKS = {"install-app.md": 13, "mangru.md": 5, "icons.md": 4}
 
 
-def test_the_28_existing_anchor_links_resolve():
-    """md 네 편이 「읽는 길」 표에서 이미 건 `[글](#닻)` 28곳이 모두 제 머리 id 에 닿는다(결정 19). 렌더된 문서 화면의
+def test_the_22_existing_anchor_links_resolve():
+    """md 세 편이 「읽는 길」 표에서 이미 건 `[글](#닻)` 22곳이 모두 제 머리 id 에 닿는다(결정 19). 렌더된 문서 화면의
     id 로 잰다 — 링크가 실제로 걸리는지(`<a href="#…">`)도 같이 본다."""
     total = 0
     for name, n in ANCHOR_LINKS.items():
@@ -136,7 +136,7 @@ def test_the_28_existing_anchor_links_resolve():
         hrefs = re.findall(r'<a href="#([^"]+)">', page)
         assert all(a in hrefs for a in links), name
         total += n
-    assert total == 28
+    assert total == 22
 
 
 def test_md_page_ids_match_the_splitter_for_every_doc():

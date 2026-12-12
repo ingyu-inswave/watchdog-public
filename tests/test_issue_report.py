@@ -4,6 +4,7 @@
 경계를 넘지 않는가 / 부분 상태를 남기지 않는가 / 렌더가 남의 문자열을 esc 하는가"다.
 """
 import os
+import re
 import sqlite3
 import sys
 
@@ -586,3 +587,38 @@ def test_cli_sends_full_sha_to_server(tmp_path):
     srv.server_close()
     assert r.returncode == 0, r.stderr
     assert seen and f"commit={sha}" in seen[0]
+
+
+# ── 폰 뒤로 단추(이슈 #20200 판 1 작업 3) ───────────────────────────────
+
+def test_view_bar_has_stage_and_back_button():
+    """리포트 열람 바 — 단계 3·부모는 이슈 정보. 뒤로 단추가 맨 앞이고 지금 링크는 그대로다."""
+    bar = issue_report_view.view_bar(12, "t", "r")
+    assert 'data-stage="3" data-parent="/issues/12"' in bar and 'data-stage-name="#12 리포트"' in bar
+    first = re.search(r"<a\b[^>]*>", bar).group(0)
+    assert 'class="stg-back"' in first and "data-stage-back" in first
+    assert 'href="/issues/12"' in first and 'aria-label="뒤로 — #12 정보"' in first
+    assert "<svg" in bar and "msr" not in bar                   # 아이콘 폰트가 없는 창 — 인라인 SVG
+    assert "→ 관제소 이슈로" in bar                              # 지금 링크는 그대로
+    assert "a.stg-back[data-stage-back]{display:none}" in bar and "pointer:coarse" in bar
+
+
+def test_stage_attrs_and_back_button_under_relay_prefix(monkeypatch):
+    """사외 길 접두 — 단추 href 는 접두를 달고 data-parent 는 접두 없는 앱 주소다."""
+    import config
+    monkeypatch.setattr(config, "base_path", lambda: "/watchdog/c/alice")
+    bar = issue_report_view.view_bar(12, "t", "r")
+    assert 'data-parent="/issues/12"' in bar
+    assert 'class="stg-back" href="/watchdog/c/alice/issues/12"' in bar
+
+
+def test_view_with_nonce_runs_stageback(conn):
+    """nonce 가 있으면 뒤로 단추 스크립트가 같은 nonce 로 돈다(CSP 는 그대로 nonce 하나). 없으면 스크립트가 없다."""
+    iid = tracker.create(conn, "이슈", size="M")
+    rid = issue_report.save(conn, iid, "회차", b"<html><body>R</body></html>")
+    data = issue_report.read(conn, iid, rid)
+    withn = issue_report_view.with_view_bar(conn, iid, rid, data, nonce="n1").decode("utf-8")
+    plain = issue_report_view.with_view_bar(conn, iid, rid, data).decode("utf-8")
+    scripts = [s for s in re.findall(r'<script nonce="n1">(.*?)</script>', withn, re.S) if "wd.stage.names" in s]
+    assert len(scripts) == 1
+    assert "<script" not in plain and "data-stage-back" in plain

@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+import changes
+
 _PATH = os.path.join(os.path.dirname(__file__), "live", "nav_report.py")
 if not os.path.exists(_PATH):  # 발행 트리는 tests/live 를 싣지 않는다(이슈 #2379)
     pytest.skip("tests/live/nav_report.py 없음(발행 트리)", allow_module_level=True)
@@ -23,13 +25,20 @@ LINES = [
 
 
 def test_parse_reads_only_good_move_lines():
-    assert nr.parse(LINES[0]) == {"day": "2026-12-08", "page": "issue", "how": "open", "bf": 0, "paint": 120,
-                                  "ttfb": 40, "way": "local", "headless": False}
+    assert nr.parse(LINES[0]) == {"day": "2026-12-08", "at": "07:00:01", "page": "issue", "how": "open", "bf": 0,
+                                  "paint": 120, "ttfb": 40, "way": "local", "headless": False}
     assert nr.parse(LINES[1])["way"] == "relay" and nr.parse(LINES[2])["paint"] is None
     assert nr.parse(LINES[3])["headless"] is True and nr.parse(LINES[3])["ttfb"] is None
     assert [nr.parse(x) for x in LINES[4:]] == [None, None, None]
     auto = "2026-12-08 07:00:00 GET /fresh hdr_token=N -> 200 move=page:merge,how:auto,bf:0,paint:90,ttfb:30"
     assert nr.parse(auto)["how"] == "auto"       # fresh.js 가 스스로 건 다시 받기는 따로 센다
+
+
+def test_parse_reads_every_word_the_server_keeps():
+    """읽는 도구는 콘솔 모듈을 import 하지 않아 낱말을 따로 든다 — 서버가 남기는 낱말을 하나도 놓치지 않는지 견준다."""
+    for how in changes.MOVE_HOWS:
+        line = f"2026-12-09 12:00:00 GET /fresh hdr_token=N -> 200 move=page:issues,how:{how},bf:0,paint:9,ttfb:3"
+        assert nr.parse(line)["how"] == how
 
 
 def test_summarize_groups_by_page_way_how_and_restore():
@@ -50,3 +59,22 @@ def test_load_filters_days_and_headless(tmp_path):
     assert len(nr.load(str(log), headless=True)) == 4
     assert [r["day"] for r in nr.load(str(log), since="2026-12-09", headless=True)] == ["2026-12-09"]
     assert nr.load(str(log), until="2026-12-07") == []
+
+
+def _back(at, way="", page="issue", day="2026-12-10"):
+    return nr.parse(f"{day} {at} GET /fresh hdr_token=N -> 200{way} move=page:{page},how:stage-back,bf:0,paint:16,ttfb:-")
+
+
+def test_pairs_count_back_lines_within_a_second():
+    """한 손짓 = 한 단계(판단 49·54) — 같은 길의 잇단 stage-back 두 줄이 1초 안이면 짝 하나. 로그 눈금이 1초라 0 이면
+    「500ms 안 두 줄」도 0 이다."""
+    assert nr.pairs([_back("07:00:01"), _back("07:00:01", page="issues")]) == 1      # 같은 초 두 줄
+    assert nr.pairs([_back("07:00:01"), _back("07:00:02")]) == 1                     # 1초 차 — gap_s 안
+    assert nr.pairs([_back("07:00:01"), _back("07:00:03")]) == 0                     # 2초 떨어짐
+    assert nr.pairs([_back("07:00:01"), _back("07:00:01", way=" via=relay")]) == 0   # 다른 길
+    assert nr.pairs([_back("07:00:01"), _back("07:00:01", day="2026-12-11")]) == 0   # 다른 날
+    assert nr.pairs([_back("07:00:01"), _back("07:00:01"), _back("07:00:01")]) == 1  # 짝은 겹쳐 세지 않는다
+    tab = nr.parse("2026-12-10 07:00:01 GET /fresh hdr_token=N -> 200 move=page:issue,how:stage-tab,bf:0,paint:9,ttfb:-")
+    assert nr.pairs([_back("07:00:01"), tab]) == 0                                    # 다른 방식은 안 센다
+    assert nr.pairs([tab, tab], how="stage-tab") == 1
+    assert nr.pairs([_back("07:00:01"), _back("07:00:03")], gap_s=2) == 1

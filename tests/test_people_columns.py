@@ -134,7 +134,7 @@ def _launch_fake(monkeypatch, tmp_path):
 
 def test_personal_launch_leaves_user_null(monkeypatch, tmp_path):
     seen = _launch_fake(monkeypatch, tmp_path)
-    iid = _new_issue()
+    iid = _new_issue(tags="repo:edge")  # 꼬리표 없는 이슈는 「안 정함」(이슈 #20179 판 2)
     issues.handle_session_launch(iid, {"token": ["t"], "pf_force": ["1"]})
     row = _row("SELECT * FROM issue_session WHERE issue_id=?", iid)
     assert row["user_id"] is None and row["executor_id"] == ""

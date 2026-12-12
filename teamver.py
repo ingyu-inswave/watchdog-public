@@ -1,4 +1,5 @@
-"""이 콘솔과 팀 서버의 판 상태 한 자리(이슈 #2294 판 D 3.4) — 판 머리를 싣고, 응답을 보고 상태를 정하고, 띠를 그린다.
+"""이 콘솔과 팀 서버의 버전 상태 한 자리(이슈 #2294 판 D 3.4) — 버전 머리를 싣고, 응답을 보고 상태를 정하고, 띠를 그린다.
+사람에게 보이는 글은 「버전」이라 부른다(이슈 #20310, 판단 37 — 「판」은 이슈의 판 하나만 뜻한다).
 
 망을 부르지 않는다. 상태 넷(`ok`·`behind`·`blocked`·`token`)은 설정 표 `team.link` 한 칸(JSON)에 두고, `teamapi.call` 이
 콘솔 밖 프로세스(tick·머지 워커·CLI)에서도 불리므로 바뀌었는지는 DB 의 지금 값과 견준다. `team.state`(판 C, 보내기·받기가
@@ -19,6 +20,7 @@ import sys
 
 import config
 import release
+import wdhome
 
 KEY = "team.link"
 STATES = ("ok", "behind", "blocked", "token")
@@ -154,11 +156,12 @@ def server_at_least(k):
 
 def _update_cmd():
     try:
-        with open(os.path.expanduser("~/.watchdog/install.json"), encoding="utf-8") as f:
+        with open(wdhome.path("install.json"), encoding="utf-8") as f:
             src = json.load(f)["src"]
     except Exception:  # noqa: BLE001
         src = ""
-    return f"cd {shlex.quote(src)} && git pull && bin/install" if isinstance(src, str) and src else "공개 클론에서 git pull && bin/install"
+    return (f"cd {shlex.quote(src)} && git pull --ff-only && bin/install --update" if isinstance(src, str) and src
+            else "공개 클론에서 git pull --ff-only && bin/install --update")
 
 
 def words(st):
@@ -173,7 +176,7 @@ def words(st):
     if s and mine()[0] < s[0]:
         label = f"서버 API 가 바뀌었다(호환 {s[0]}) — 갱신"
     else:
-        label = f"새 판 r{s[1]} — 갱신" if s else "새 판 — 갱신"
+        label = f"새 버전 r{s[1]} — 갱신" if s else "새 버전 — 갱신"       # 관제소의 「버전」(이슈 #20310, 판단 37) — 「판」은 이슈의 판이다
     return label, "", _update_cmd()
 
 
@@ -198,10 +201,14 @@ def band(active):
             return ""
         label, detail, cmd = (ui.esc(x) for x in words(st))
         code = f"<code>{cmd}</code>" if cmd else ""
+        # 뒤처짐·멈춤은 이 관제소를 올릴 일이라 업데이트 화면(`/update`, 이슈 #20310)으로 잇는다 — 뒤처짐은 칩 글이, 멈춤은 펼친 줄의
+        # 링크가 간다(명령은 펼침에 그대로). 끊김은 버전 일이 아니라 연결 일이라 잇지 않는다
+        go = '/update'
         if kind == "behind":
-            return (f'<details class="stalechip on-bar" role="status"><summary>{ui.icon("history")} {label}</summary>'
+            return (f'<details class="stalechip on-bar" role="status"><summary>{ui.icon("history")} <a href="{ui.addr(go)}">{label}</a></summary>'
                     f'<div class="stalechip-more">{code}</div></details>')
+        more = [detail, code] + ([f'<a href="{ui.addr(go)}">업데이트 화면</a>'] if kind == "blocked" else [])
         return (f'<details class="sinkband" role="alert"><summary>{ui.icon("warning")} {label}</summary>'
-                f'<div class="sinkband-more">{" — ".join(x for x in (detail, code) if x)}</div></details>')
+                f'<div class="sinkband-more">{" — ".join(x for x in more if x)}</div></details>')
     except Exception:  # noqa: BLE001
         return ""

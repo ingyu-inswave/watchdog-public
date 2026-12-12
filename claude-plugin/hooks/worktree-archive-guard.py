@@ -102,7 +102,7 @@ def _parse_repos(raw):
 # 접는다. 한쪽만 `or` 로 두면 파일 안에 관례가 둘 생기고, 다음 사람이 어느 쪽을
 # 베끼느냐로 deny 가드가 켜졌다 꺼졌다 한다.
 ARCHIVE_DIR = os.environ.get(
-    "CLAUDE_WT_ARCHIVE_DIR", os.path.expanduser("~/.watchdog/worktree-archive"))
+    "CLAUDE_WT_ARCHIVE_DIR", os.path.join(wdtree.wd_home(), "worktree-archive"))
 # 큐가 백업하는 저장소들과 각 저장소의 base 브랜치. 목록인 이유는 **큐가 저장소를
 # 하나만 다루지 않기** 때문이다 — 워커는 큐 행의 `repo` 로 저장소를
 # 골라(`config.MERGE_REPOS`) 그 저장소의 워크트리를 `archive_after_merge` 로
@@ -346,7 +346,8 @@ def _howto():
     cli = os.path.join(wdtree.tree() or "<관제소>", "bin", "merge-request")
     return ("이 저장소의 워크트리 백업은 관제소 머지 큐에 붙어 있습니다 — "
             f"`{cli} <이슈> <브랜치> --green \"<검증 증적>\"` 로 등록하면 머지하면서 "
-            "자동으로 뜨고 5일 보존됩니다(~/.watchdog/worktree-archive, RESTORE.md 동봉). "
+            "자동으로 뜨고 5일 보존됩니다($WATCHDOG_HOME/worktree-archive(기본 ~/.watchdog/worktree-archive), "
+            "RESTORE.md 동봉). "
             "손으로 머지하고 손으로 지우면 그 백업이 통째로 빠집니다.")
 
 
@@ -386,7 +387,7 @@ def reason_unknown(cmd):
             "명령 치환·변수·`xargs`·`bash -c` 는 셸이 풀기 전에는 대상을 알 수 없어서, "
             "이 가드는 통과시키는 대신 묻습니다(파괴 지점에서 침묵은 되돌릴 수 없습니다).\n\n"
             "확인하려면 경로를 펼쳐 다시 치거나, 백업 상태를 직접 보세요:\n"
-            f"  ls ~/.watchdog/worktree-archive/\n\n{ESCAPE}")
+            f"  ls ${{WATCHDOG_HOME:-~/.watchdog}}/worktree-archive/\n\n{ESCAPE}")
 
 
 def main():

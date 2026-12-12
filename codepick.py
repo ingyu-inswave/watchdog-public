@@ -216,7 +216,7 @@ def _fetch_form(key, *, running=False, back="/o", cls="pkfetch", back_attr=""):
 
 
 def _spin_pill(kind, text):
-    return ui.pill(kind, text, "progress_activity").replace('class="msr"', 'class="msr spin"', 1)
+    return ui.pill(kind, text, "progress_activity")      # `ui.icon` 이 이 이름을 돌린다(이슈 #20252)
 
 
 class _Remote:
@@ -601,7 +601,7 @@ _STYLE = ('<style>'
           '</style>')
 # 원격 쪽 부품의 꼴 — 원격 묶음이 서는 쪽에만 싣는다.
 _STYLE_REMOTE = ('<style>'
-          '.pkstate{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 12px;font-size:12.5px}'
+          '.pkstate{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 12px;font-size:calc(12.5px * var(--uz, 1))}'
           '.pkstate>.t{font-weight:700;color:var(--muted)}'
           '.pkstate>p{flex-basis:100%;order:1;margin:0}.pkstate>form,.pkempty>form{margin:0}'
           '.pkpane>[data-fs-slot]>.fsres,[data-fs-slot="state_html"]>.fsres{margin:0 12px 6px}'
@@ -612,12 +612,12 @@ _STYLE_REMOTE = ('<style>'
           '.pksplit .fix{flex:none;white-space:nowrap}'
           '.pksplit .ell{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
           '@media (max-width:599px){.pksplit{display:block}.pksplit .fix{white-space:normal}.pksplit .ell{display:block}}'
-          '.pkside{flex:none;font-size:12.5px;font-weight:600;color:var(--accent);text-decoration:none;padding:4px 6px;'
+          '.pkside{flex:none;font-size:calc(12.5px * var(--uz, 1));font-weight:600;color:var(--accent);text-decoration:none;padding:4px 6px;'
           'border-radius:6px}'
           '.pkside:hover{background:var(--surface-2)}'
           '@media (pointer:coarse){.pkside{min-height:44px;display:inline-flex;align-items:center}}'
           '.pkpane .rvform{display:inline;margin:0}'
-          '.pkpane details.fold>summary{padding:8px 12px;cursor:pointer;color:var(--muted);font-size:12.5px;'
+          '.pkpane details.fold>summary{padding:8px 12px;cursor:pointer;color:var(--muted);font-size:calc(12.5px * var(--uz, 1));'
           'border-top:1px solid var(--border);list-style:none}'
           '.pkpane details.fold>summary::-webkit-details-marker{display:none}'
           '.pksum .row-detail a{color:var(--accent)}'

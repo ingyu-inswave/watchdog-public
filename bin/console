@@ -229,7 +229,7 @@ def main(argv):
     token, base = cli_token()                  # 한 실행 한 출처 — 보낼 주소·토큰과 오류 글의 주소
     base = base.rstrip("/")
     if not token and not dry:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     url, headers, body = build_request(base, path, fields, token)
     if dry:
         shown = "&".join(["token=***", urllib.parse.urlencode(list(fields))]

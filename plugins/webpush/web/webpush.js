@@ -60,14 +60,21 @@
     return j;
   }
 
-  /* ── 화면 `/webpush` 카드 ── */
-  var card = document.getElementById('webpush-card');
+  /* ── 화면 `/webpush` 카드와 설정 「도메인으로 열기」의 구독 끄기 걸음(이슈 #20149) — 같은 `data-wp-*` 칸을 쓰고 한 화면에 하나만 선다 ── */
+  var card = document.getElementById('webpush-card') || document.getElementById('webpush-move');
   function el(sel){ return card ? card.querySelector(sel) : null; }
   function msg(t){ var m = el('[data-wp-msg]'); if (m) m.textContent = t || ''; }
   async function paint(){
     var s = el('[data-wp-state]');
     if (!s) return;
-    var word;
+    var word, off = el('[data-wp-off]');
+    if (off) {                                              /* 끄기만 있는 걸음 — 이 주소에 구독이 없으면 누를 것이 없다 */
+      var had = null;
+      try { had = supported() ? await current() : null; } catch (e) { had = null; }
+      off.disabled = !had;
+      s.textContent = had ? '이 기기는 이 주소로 알림을 받고 있다' : '이 기기는 이 주소로 알림을 받지 않는다';
+      return;
+    }
     if (!supported()) word = '지원 안 됨 — 이 브라우저(또는 보안 연결이 아닌 창)는 웹 푸시를 받을 수 없다';
     else if (Notification.permission === 'denied') word = '권한 거절 — 브라우저 사이트 설정에서 알림을 허용해야 한다';
     else {
@@ -111,10 +118,10 @@
   /* 아이콘 시험 — 폰 실물 확인(이슈 #20072 판단 29 첫 일)을 USB 없이 한다. 서비스 워커 등록에서 알림 넷을 직접 띄운다: 할 일 낱장, 안 본 4건
      카드, 본 것만 카드, 못 센 카드. 아이콘 주소는 서비스 워커(`web/sw.js` `look`)가 고르는 것과 같은 고정 이름이다 */
   var ICON_TESTS = [
-    ['할 일 낱장', 'notif-todo-192.png', 'badge-assignment-96.png'],
-    ['카드 — 안 본 할 일 4건', 'notif-count-4-192.png', 'badge-assignment-96.png'],
-    ['카드 — 본 할 일만', 'notif-calm-192.png', 'badge-check_circle_outline-96.png'],
-    ['카드 — 할 일 수 확인 못 함', 'notif-unknown-192.png', 'badge-sync-96.png']];
+    ['할 일 낱장', 'notif-todo-192.png', 'badge-radar-todo-96.png'],
+    ['카드 — 안 본 할 일 4건', 'notif-count-4-192.png', 'badge-radar-todo-96.png'],
+    ['카드 — 본 할 일만', 'notif-calm-192.png', 'badge-radar-96.png'],
+    ['카드 — 할 일 수 확인 못 함', 'notif-unknown-192.png', 'badge-radar-96.png']];
   async function iconTest(){
     if (!supported()) { msg('이 브라우저는 알림을 띄울 수 없다'); return; }
     if (await Notification.requestPermission() !== 'granted') { msg('알림 권한이 허용되지 않았다'); return; }
@@ -186,10 +193,15 @@
 
   /* 사람 없이 실렸나 — 가려진 채 실렸거나, 간격마다 스스로 새로 고치는 화면(`/infra`·`/relay` — `ui.page(refresh=)`)이거나, 스크립트가 스스로 다시 읽은
      화면(표지 `wd.move.auto` — `web/fresh.js`·`web/mq.js`)이다. 표지는 읽기만 한다: `fresh.js` 가 `load` 뒤에 지우고 이 스크립트는 그 앞(본문 끝, 셸
-     바로 뒤)에 돈다. 패널 iframe 처럼 안 지워진 낡은 표지는 주소와 「다시 읽음」 여부로 거른다 */
+     바로 뒤)에 돈다. 패널 iframe 처럼 안 지워진 낡은 표지는 주소와 「다시 읽음」 여부로 거른다.
+     한 창 여러 칸의 칸이면 셸에 먼저 묻는다(`web/desk.js` `wdDesk.auto`) — 표지는 칸끼리 함께 써서 옆 칸이 덮고, 셸이 스스로 새로 읽으면 칸은 새로 연 꼴이다 */
   var AUTO = 'wd.move.auto';
   function unattended(){
     if (document.hidden || document.querySelector('meta[name="wd-refresh"],body[data-slot-refresh]')) return true;
+    try {
+      var d = window.parent !== window && window.parent.wdDesk, a = d && d.auto ? d.auto(window) : null;
+      if (a !== null) return a;
+    } catch (e) { /* 다른 출처의 틀 */ }
     try { if (sessionStorage.getItem(AUTO) !== location.pathname + location.search) return false; } catch (e) { return false; }
     var nav = null;
     try { nav = performance.getEntriesByType('navigation')[0]; } catch (e) { nav = null; }

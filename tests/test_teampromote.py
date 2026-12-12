@@ -20,6 +20,7 @@ import migrate
 import team_fixture
 import teamapi
 import teampromote
+import teamrange
 import teamschema
 import teamsync
 import tracker
@@ -117,6 +118,24 @@ def test_refusal_order_before_confirm():
                      " VALUES('edge', 'edge', 'org/edge', 'develop', 1, 1, ?, ?)", (NOW, NOW))
         conn.commit()
         assert teampromote.refusal(conn, iid, **args) == "" and teampromote.offer(conn, iid)
+    finally:
+        conn.close()
+
+
+def test_secretary_never_reaches_team_server(tmp_path, monkeypatch, srv):
+    """조수 이슈는 그 관제소의 것이다(#20243) — 팀 저장소 태그를 달아도 팀 판정·올리기·바퀴 어디에서도 서버에 안 간다."""
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        api = team_fixture.FakeApi(monkeypatch)
+        iid = tracker.create(conn, "[조수] EdgeSquare", tags="조수,repo:edge", owner="me", size="S")
+        assert api.calls == []
+        assert teamrange.is_team_id(conn, "issue", iid) is False
+        want = "팀 조건(팀 레포 태그·팀 프로젝트)이 없다"
+        assert teampromote.refusal(conn, iid, confirmed=True, src=("web", "", ""), registry_rows=None) == want
+        assert teampromote.ask_refusal(conn, iid) == want
+        assert teamsync.on_idea_promoted(conn, iid) is False
+        assert conn.execute("SELECT COUNT(*) FROM team_pending").fetchone()[0] == 0
+        assert api.calls == []
     finally:
         conn.close()
 
@@ -1122,7 +1141,8 @@ def test_cli_promote_ask_prints_and_refuses(tmp_path, monkeypatch, srv, registry
 
 
 def test_accept_proposals_is_not_confirmation(tmp_path, monkeypatch, srv, registry):
-    """「제안대로 n건 보내기」는 한 건씩 고른 답이 아니다 — 올리지 않고 「사람이 고른 답이 아니라」 로그만."""
+    """「제안대로 n건 보내기」는 한 건씩 고른 답이 아니다 — 올리기 결정은 답으로 소비하지 않고 열린 채 둔다(이슈 #20302,
+    예전에는 답으로 닫고 「사람이 고른 답이 아니라」 로그만 남겨 머지 등록이 막힌 채 다시 물었다)."""
     conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
     try:
         with LiveConsole() as c:
@@ -1130,9 +1150,9 @@ def test_accept_proposals_is_not_confirmation(tmp_path, monkeypatch, srv, regist
             did = _ask_did(conn, iid)
             code, _loc, _p = c.post(f"/issues/{iid}/decisions/accept-proposals", {"d": f"{did}:1"}, token=TOKEN)
             assert code == 303
-        assert tracker.get_decision(conn, did)["state"] == "answered"
+        assert tracker.get_decision(conn, did)["state"] == "open"
         assert teampromote._sealed_id(conn, iid) is None
-        assert any("사람이 화면에서 고른 답이 아니라 올리지 않았다" in r["text"] for r in tracker.logs(conn, iid))
+        assert not any(r["text"].startswith(("[모두 제안대로]", "[팀으로 올리기]")) for r in tracker.logs(conn, iid))
     finally:
         conn.close()
 

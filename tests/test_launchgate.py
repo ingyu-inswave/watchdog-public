@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+import acctroom
 import batch
 import chain_state
 import dispatch
@@ -18,6 +19,7 @@ import issues
 import launchgate
 import merge_worker
 import pan_ledger
+import recheck
 import reserve
 import sessguard
 import tracker
@@ -97,6 +99,10 @@ def _case(conn, key):
         dep, iid = _issue(conn, title="선행"), _issue(conn)
         assert tracker.add_dep(conn, iid, dep) is None
         return iid, f"선행 #{dep} 가 안 끝났다"
+    if key == "recheck":                                # 다시 챙길 날 — 날짜가 지나도 잡혀 있다(이슈 #20147 규칙 가)
+        iid = _issue(conn)
+        assert tracker.recheck_restore(conn, iid, _day(-8), _day(-50), "제품 담당 확인", log=False)
+        return iid, f"다시 챙길 날 {recheck.day(_day(-8))}이 걸려 있다"
     return _issue(conn, state="doing", body=_body(6)), f"{_md(6)} 예약이다"
 
 
@@ -108,6 +114,7 @@ BLOCKS = {                                              # 까닭마다 그 까�
     "dblock": {"queue", "date", "event", "own", "answer"},
     "dep": {"queue", "date"},
     "resv": {"queue", "event"},
+    "recheck": {"queue", "date", "event", "own", "answer"},
 }
 
 
@@ -241,15 +248,89 @@ def _call_sites():
     return out
 
 
+def _park_off_sites():
+    """`_auto_launch(` 를 `acct_park=False` 로 부르는 자리 — {(모듈, 함수)}(이슈 #20259). 나머지 자리는 계정 까닭이면 맡긴다."""
+    root, out = os.path.dirname(os.path.abspath(launchgate.__file__)), set()
+    for path in sorted(glob.glob(f"{root}/*.py") + glob.glob(f"{root}/plugins/*/*.py")):
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        if "_auto_launch(" not in src:
+            continue
+        for fn in [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)]:
+            for c in [n for n in ast.walk(fn) if isinstance(n, ast.Call)]:
+                if "_auto_launch" in (getattr(c.func, "attr", ""), getattr(c.func, "id", "")) and any(
+                        k.arg == "acct_park" and isinstance(k.value, ast.Constant) and k.value.value is False
+                        for k in c.keywords):
+                    out.add((os.path.basename(path)[:-3], fn.name))
+    return out
+
+
+def test_park_off_sites():
+    """맡기지 않는 자리 넷 — 승인 대기열(tick 이 다시 고른다), 판 밖 발사(`wait:slot` 이 맡는다), 조각 발사(조정자가 다시 띄운다),
+    계정 여유 재개(다시 막히면 표식만 되달아 처음 맡긴 사건의 제자리를 지킨다)."""
+    assert _park_off_sites() == {("issues", "launch_ready_now"), ("issues", "_spawn_fire"),
+                                 ("issues", "handle_coord_launch_api"), ("batch", "resume_on_acct")}
+
+
 def test_every_call_site_names_its_path():
-    """발사 자리마다 길을 밝힌다 — 정본은 `tracker.launch_queue` 주석의 열하나다. 자리가 늘면 그 주석과 이 표를 함께 고친다."""
+    """발사 자리마다 길을 밝힌다 — 정본은 `tracker.launch_queue` 주석의 열둘이다. 자리가 늘면 그 주석과 이 표를 함께 고친다."""
     assert _call_sites() == {
         ("issues", "launch_ready_now"): "queue", ("issues", "handle_close_api"): "event",
         ("issues", "_continue_round"): "own", ("issues", "handle_handoff_api"): "event",
         ("issues", "_spawn_fire"): "event", ("issues", "handle_coord_launch_api"): "own",
         ("batch", "resume_on_push"): "event", ("batch", "_launch_waiter"): "event",
         ("batch", "_wake_same_issue"): "by", ("batch", "resume_on_decision"): "answer",
-        ("console", "_launch_for_comment"): "hand"}
+        ("batch", "resume_on_acct"): "by", ("console", "_launch_for_comment"): "hand"}
+
+
+# ── 계정 여유(이슈 #20259) ────────────────────────────────────────────
+
+ACCT = "계정 여유가 없다(a1 주간 {}%, 기준 {}%)"
+
+
+def _room(pct, *, active=True, name="a1"):
+    acctroom.publish([{"name": name, "weekly_pct": pct, "resets_at": None, "active": active}])
+
+
+@pytest.mark.parametrize("by", BYS + ("daily",))
+def test_acct_block_sees_only_the_automatic_paths(conn, by):
+    _room(95)
+    assert launchgate.acct_block(conn, by) == (ACCT.format(95, 90) if by in launchgate.ACCT_BYS else None)
+
+
+def test_acct_block_boundary_off_and_unknown(conn):
+    assert launchgate.acct_block(conn, "own") is None                  # 스냅숏 없음
+    _room(90)
+    assert launchgate.acct_block(conn, "own") == ACCT.format(90, 90)   # 경계값 = 기준이면 막는다
+    _room(89)
+    assert launchgate.acct_block(conn, "own") is None
+    _room(100)
+    tracker.setting_set(conn, "launch.acct_floor", "0")
+    assert launchgate.acct_block(conn, "own") is None                  # 0 은 끔
+
+
+def test_acct_brake_is_not_part_of_block(conn):
+    """`block()` 에 넣지 않는다(설계 4.2) — 고르는 쪽이 거기서 걸리면 `_auto_launch` 의 맡기기가 안 일어난다."""
+    _room(100)
+    iid = _issue(conn)
+    assert [_block(conn, iid, by) for by in BYS] == [None] * len(BYS)
+
+
+def test_acct_held_line_round_trips():
+    why = ACCT.format(95, 90)
+    line = launchgate.held_line(why)
+    assert line == f"launch-held: {why} (여유가 돌아오면 관제소가 띄운다)"
+    assert launchgate.held_why(line) == why
+    assert launchgate.is_acct(why) and not launchgate.is_acct("12-13 예약이다") and not launchgate.is_acct(None)
+
+
+def test_acct_held_line_for_a_caller_that_is_not_queued(conn):
+    """맡기지도 다시 고르지도 않는 자리(조각 발사)는 「관제소가 띄운다」고 하지 않는다 — 부른 쪽이 다시 부른다(최종 리뷰 I2)."""
+    why = ACCT.format(95, 90)
+    line = launchgate.held_line(why, requeued=False)
+    assert line == f"launch-held: {why} (맡기지 않았다 — 여유가 돌아온 뒤 다시 불러라)"
+    assert "관제소가 띄운다" not in line and launchgate.held_why(line) == why
+    assert launchgate.held_line("12-13 예약이다", requeued=False) == launchgate.held_line("12-13 예약이다")
 
 
 # ── 장면 대역 ─────────────────────────────────────────────────────────

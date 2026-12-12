@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""session-tail — 옛 세션 대화의 마지막 사람·세션 글을 찍는다(이슈 #20300 강제 이어달리기 인계문의 「더 읽기」).
+
+    bin/session-tail <sid> [--n 40] [--before K]
+
+줄은 「[역할 HH:MM] 글」 꼴이다. 전사가 없으면 종료코드 1. 하는 일은 `forcerelay.tail_main` 에 있다."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import forcerelay  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(forcerelay.tail_main(sys.argv[1:]))

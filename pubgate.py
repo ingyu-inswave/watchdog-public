@@ -606,6 +606,9 @@ def run_lane1(wd):
 # ── 명령 ─────────────────────────────────────────────────────────────────────
 
 def _site_customer_file():
+    env = os.environ.get("WATCHDOG_CUSTOMER_NAMES", "")
+    if env:                      # 등록 PC 에서 도는 시험은 site.toml 이 없다 — 관제소가 목록 자리를 env 로 알려 준다(이슈 #20228 판 3)
+        return os.path.expanduser(env)
     sys.path.insert(0, HERE)
     try:
         import sitecfg
@@ -645,6 +648,27 @@ def local_groups(root, plugin=None, names_file=None):
     return {"비밀": secret_hits(root, values=True, exclude=ex),
             "리터럴": literal_hits(root, local=True, team=team, exclude=ex),
             "고객사": customer_hits(root, names_file, exclude=ex)}
+
+
+def text_rules(names_file, root=HERE, home=None):
+    """(규칙 목록, 고객사 건너뜀) — 발행 트리 밖에서 온 짧은 글(`bin/publish` 의 업데이트 기록 이슈 제목, 이슈 #20312)을
+    `text_hits` 로 잴 규칙. `local_groups` 의 세 게이트와 같은 규칙이다 — 비밀(패턴 + 이 머신의 값), 리터럴(일반 규칙 +
+    `root` 기준 신원), 고객사 이름. 팀 공용 글자는 받아 주지 않는다(글이 어느 플러그인 안에 있지 않다). 고객사 목록이
+    없거나 비면 둘째 값이 `Skipped`(경고는 `customer_rule` 이 찍는다)이고 규칙에 고객사가 없다 — 부르는 쪽이 그 글을
+    싣지 않기로 가른다. 아니면 둘째 값은 None."""
+    from pathlib import Path
+    scrub = scrub_module()
+    rules = [(_secret_rule(repl), pat) for pat, repl in scrub.PATTERNS]
+    vals = scrub.load_secret_values(Path(home) if home else Path.home())
+    vals = sorted({v for v in vals if len(v) >= scrub._MIN_DEDICATED_LEN}, key=len, reverse=True)
+    if vals:
+        rules.append(("secret:value", re.compile("|".join(re.escape(v) for v in vals))))
+    rules += list(literal_rules(local_values(root)).items())
+    rx = customer_rule(names_file)
+    if isinstance(rx, Skipped):
+        return rules, rx
+    rules.append(("customer", rx))
+    return rules, None
 
 
 def report(groups):

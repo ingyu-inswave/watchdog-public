@@ -1,6 +1,6 @@
-"""첫 화면 「지금」의 행 모델(이슈 #1214, spec 1213 §3.1·§7 판 1).
+"""옛 첫 화면 「지금」의 행 모델(이슈 #1214, spec 1213 §3.1·§7 판 1) — 화면은 이슈 목록으로 합쳐 걷었고(#20145) 가르기·멈춘 시각·다음 판은 남은 화면이 빌린다.
 
-「지금」은 카드 넷 — 답 기다림·멈춤·돌고 있음·예약(이슈 #20018) — 과 결정·머지 한 줄, 문제 있을 때만 서는 경고 줄을 싣는다. **판정은
+옛 「지금」은 카드 넷 — 답 기다림·멈춤·돌고 있음·예약(이슈 #20018) — 과 결정·머지 한 줄, 문제 있을 때만 서는 경고 줄을 실었다. **판정은
 여기서 하지 않는다**: 행마다 어느 카드인지는 작업 흐름 행 계산(`flow._row_for_issue`)의 `now`·`stall` 칸이 정하고, 이
 모듈은 그 칸으로 가르고(`partition`), 멈춘 시각을 재고, 돌고 있는 판의 「끝나면 →」 다음 판을 걷는다(`next_pans`).
 
@@ -185,35 +185,36 @@ def _snapshot_problems(snap, now_ts):
     """감시 스냅숏 경고 — 낡았으면(없거나 시각을 못 읽음 포함) 그 한 줄만 내고 점검·슬롯은 보지 않는다(낡은 값으로
     「실패」를 말하면 거짓이다). 싱싱하면 실패한 점검을 한 줄로, 도달한 머신의 응답 없는 슬롯을 하나씩."""
     if not isinstance(snap, dict):
-        return [("감시 스냅숏 없음", "/infra")]
+        return [("감시 스냅숏 없음", "/infra/check")]
     try:
         age = now_ts - float(snap["ts"])
     except (KeyError, TypeError, ValueError):
         age = None
     if age is None or age < 0 or age > config.SNAPSHOT_STALE_SEC:
         word = f"감시 스냅숏 낡음 — {int(age // 60)}분 전 수집" if age is not None and age >= 0 else "감시 스냅숏 낡음"
-        return [(word, "/infra")]
+        return [(word, "/infra/check")]
     out = []
     bad = [(c.get("name") or "?") if isinstance(c, dict) else "?"
            for c in snap.get("checks") or () if not isinstance(c, dict) or not c.get("ok")]
     if bad:
-        out.append(("점검 실패 — " + " · ".join(str(b) for b in bad), "/infra"))
+        out.append(("점검 실패 — " + " · ".join(str(b) for b in bad), "/infra/check"))
     for h in snap.get("hosts") or ():
         if not isinstance(h, dict) or not h.get("reachable"):
             continue                    # 도달 불가 머신은 점검이 이미 말한다
         for sl_ in h.get("slots") or ():
             if isinstance(sl_, dict) and not sl_.get("alive"):
-                out.append((f"슬롯 {SLOT_WORD} — {h.get('label') or '?'} 슬롯 {sl_.get('slot')}", "/infra"))
+                out.append((f"슬롯 {SLOT_WORD} — {h.get('label') or '?'} 슬롯 {sl_.get('slot')}", "/infra/check"))
     return out
 
 
 def problems(conn, snap, *, now_ts=None):
     """경고 줄 재료 [(글, 갈 곳)] — 머지 정지 → 스냅숏 낡음 → 점검 실패 → 응답 없는 슬롯. `side` 의 `problems` 와 같은 값이고,
-    push peek 없이 이것만 읽는다(「지금」 손댈 것 경고 갈래, 이슈 #2349 Task 6). 스냅숏 줄은 현황 제공자(`infra`)가 있을 때만."""
+    push peek 없이 이것만 읽는다(옛 「지금」 손댈 것 경고 갈래, 이슈 #2349 Task 6). 현황 제공자(`infra`)가 없으면 스냅숏 줄은
+    없다 — 제공자 없는 설치엔 스냅숏이 없는 것이 정상이다."""
     out = [(f"머지 큐 정지 — {name}", "/merge") for name in recent.merge_signal(conn)[1]]
-    if plugin_registry.PROVIDERS.get("infra") is not None:
-        out += _snapshot_problems(snap, time.time() if now_ts is None else now_ts)
-    return out
+    if plugin_registry.PROVIDERS.get("infra") is None:
+        return out
+    return out + _snapshot_problems(snap, time.time() if now_ts is None else now_ts)
 
 
 def side(conn, snap, *, now_ts=None):
@@ -235,7 +236,7 @@ def side(conn, snap, *, now_ts=None):
     problems_ = problems(conn, snap, now_ts=now_ts)
     repos, repo_titles = repo_rows(conn)
     return {"decisions": decisions, "merges": merges, "push": push, "push_err": push_err, "problems": problems_,
-            "mrows": merge_rows(conn), "repos": repos, "repo_titles": repo_titles}
+            "repos": repos, "repo_titles": repo_titles}
 
 
 def repo_rows(conn, now=None):
@@ -253,14 +254,3 @@ def repo_rows(conn, now=None):
     except Exception:       # noqa: BLE001 — 제목은 덧정보다(없으면 번호만)
         titles = {}
     return repos, titles
-
-
-def merge_rows(conn, now=None):
-    """결정·머지 카드의 요청 줄 재료(이슈 #1328 결정 15·22, 오른쪽 단 `mrows`) — 도는 것, 기다리는 것, 실패, 머지됨(30분
-    안) 순으로 셋까지와 「외 N건」(`merge_band.now_rows`). 못 읽으면 그 예외를 값으로 돌려준다 — 그리는 쪽이 「머지 진행을
-    못 읽었다」 줄로 접는다."""
-    import merge_band       # 지연 import — merge_band 가 그리는 모듈(ui)과 merge_progress 를 끌고 온다
-    try:
-        return merge_band.now_rows(conn, now)
-    except Exception as e:  # noqa: BLE001 — 줄 하나가 오른쪽 단을 죽이면 안 된다
-        return e

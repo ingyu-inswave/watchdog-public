@@ -813,6 +813,8 @@ def select(query, tab, drop=frozenset(), scope=None):
 # ── 흘려보내기 ─────────────────────────────────────────────────────────────────
 
 _clock = time.monotonic
+# 발췌가 소스 줄인 갈래 — 도메인으로 연 화면에서도 주소를 쓴 대로 보인다. 행의 링크는 관제소 안 경로라 바꿀 주소가 없다
+CODE_CONTRIB = frozenset({"code", "branch"})
 
 
 def _line(name, gen, asof, error, items, marks=None, note=None, phrase=None):
@@ -832,7 +834,10 @@ def _line(name, gen, asof, error, items, marks=None, note=None, phrase=None):
             r["phrase"] = searchq.has_phrase(r["title"], phrase) or searchq.has_phrase(r["loc"], phrase)
         rows.append(r)
     chunk = {"contrib": name, "gen": gen, "asof": asof, "done": True, "error": error, "note": note, "items": rows}
-    return (json.dumps(chunk, ensure_ascii=False, separators=(",", ":"), default=str) + "\n").encode("utf-8")
+    text = json.dumps(chunk, ensure_ascii=False, separators=(",", ":"), default=str)
+    if name in CODE_CONTRIB:
+        text = config.json_as_written(text)
+    return (text + "\n").encode("utf-8")
 
 
 def _run(c, ctx, out):

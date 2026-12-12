@@ -1,5 +1,4 @@
 import sqlite3
-import sys
 
 import pytest
 
@@ -300,7 +299,8 @@ def test_gate_reason_beats_dedup_in_the_ledger(monkeypatch):
 # 경계의 파수꾼이다.
 
 NOTICE_SET = ("merge", "session_end", "watch_ok", "chain_done",
-              "push_resume", "merge_resume", "decision_resume")
+              "push_resume", "merge_resume", "decision_resume",
+              "acct_switch", "limit_wake")      # 계정 자동 전환·깨우기(이슈 #20275) — 알림 자체로 끝나는 통지
 
 
 def test_the_notice_kinds_are_notices():
@@ -428,16 +428,6 @@ def test_a_kind_nobody_classified_is_counted_by_the_badge_sql():
             == ["내일_생길_종류"]
     finally:
         conn.close()
-
-
-def test_isolation_net_also_stubs_direct_publish():
-    """`_isolate_sinks` 는 `notify._dispatch` 만이 아니라 `publish.publish` 도 막는다 —
-    home 의 subexec(`subexec._ack`)는 `_dispatch` 를 거치지 않고 ntfy 발송처 함수(`notify.sink("ntfy")`)를
-    직접 부른다. 로컬 스텁 없이 그대로 불러도 네트워크로 안 나가고 True 를 돌려야 한다."""
-    import publish
-    assert "publish" in sys.modules
-    assert publish.publish.__name__ == "<lambda>", "실 publish.publish 가 격리망을 빠져나왔다"
-    assert publish.publish({"topic": "never-sent", "title": "t"}) is True
 
 
 # ── 폰 발송 거르기 둘: 통지 보류·몰림 (이슈 #1231) ─────────────────────────
@@ -579,3 +569,13 @@ def test_parse_digest_at_is_strict_hhmm():
     assert notify.parse_digest_at("18:00,9:5,bad") == ("18:00",)
     assert notify.parse_digest_at(" 07:00 ,07:00,23:59,24:00") == ("07:00", "23:59")
     assert notify.parse_digest_at("") == ()
+
+
+def test_acct_switch_failure_is_a_demand():
+    """계정 자동 전환 실패·하루 상한은 **요구**다 — 통지(`acct_switch`)면 기본 설정에서 폰에도 배지에도 안 가, 사람이 자동
+    전환이 도는 줄 알고 세션이 선다(이슈 #20275 최종 리뷰 I4)."""
+    import notifications
+    assert "acct_switch_fail" in notify.KINDS
+    assert notify.is_notice("acct_switch_fail") is False
+    assert notifications.KIND_LABEL["acct_switch_fail"] == "계정 전환 실패"
+    assert notifications.KNOWN_PRIO["acct_switch_fail"] == 4

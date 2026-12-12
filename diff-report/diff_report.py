@@ -35,6 +35,11 @@ from pathlib import Path
 # 첨부 가능한 크기로 닫는다 — 리포트는 "읽는 것"이지 저장소 사본이 아니다.
 MAX_FILE_LINES = 600
 MAX_TOTAL_LINES = 40000
+# 파일 하나의 diff 바이트 상한 — 줄 수(MAX_FILE_LINES)만 세면 한 줄에 자료가 박힌 파일(시안 HTML 의
+# data: 그림, 실측 한 줄 85만 자 — #20156)이 600줄 안이라 통째로 실려 리포트가 8MB 를 넘는다. 넘으면 접는다.
+MAX_FILE_DIFF_BYTES = 256 * 1024
+# diff 칸을 싸는 표지 짝 — 관제소가 도메인으로 낼 때 그 속 주소를 쓴 대로 둔다. 정본은 `config.AS_WRITTEN` 이다(이 모듈은 혼자 돈다)
+AS_WRITTEN = ('<!--as-written-->', '<!--/as-written-->')
 # 이 확장자는 diff 를 접어 둔다(생성물·바이너리성). 목록에는 남아 변경 사실은 보인다.
 FOLD_SUFFIXES = ('.min.js', '.lock', '.png', '.jpg', '.jpeg', '.gif', '.pdf', '.zip', '.jar', '.war')
 FOLD_PATH_HINTS = ('/_wpack_/', '/node_modules/', '/build/')
@@ -880,6 +885,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None          # 302 를 그대로 본다(bin/issue-answer._NoRedirect 와 같다)
 
 
+def _wd_home():
+    return os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
+
+
 def read_watchdog_token():
     """관제소 토큰 — 환경변수 먼저, 없으면 `~/.watchdog/token`.
 
@@ -893,7 +902,7 @@ def read_watchdog_token():
     if tok:
         return tok
     try:
-        with open(os.path.expanduser("~/.watchdog/token"), encoding="utf-8") as f:
+        with open(os.path.join(_wd_home(), "token"), encoding="utf-8") as f:
             return f.read().strip()
     except OSError:
         return ""
@@ -1189,7 +1198,7 @@ def gmail_account():
     """Gmail 웹 주소에 박을 계정(메일 주소). 메일 도구 설정(`~/.watchdog/google/config.json`, 옛 자리
     `~/.claude/tools/gmail/config.json`)의 `email` 칸만 읽는다 — 첫 계정(u/0)이 업무 메일이 아닌 브라우저에서도
     그 메일함이 열리게. 못 읽으면 None(u/0 으로 간다)."""
-    gdir = os.environ.get('WATCHDOG_GOOGLE_DIR') or os.path.expanduser('~/.watchdog/google')
+    gdir = os.environ.get('WATCHDOG_GOOGLE_DIR') or os.path.join(_wd_home(), 'google')
     for p in (os.path.join(gdir, 'config.json'), os.path.expanduser('~/.claude/tools/gmail/config.json')):
         try:
             with open(p, encoding='utf-8') as f:
@@ -2486,7 +2495,7 @@ def build(args):
             lad = ladder_for(repo, rng, P.load_items(pdir).get('stages') if pdir else None)
         if pdir:
             keys = lad['keys'] if (lad and lad['note'] is None) else None
-            ev = P.assess(pdir, os.environ.get('CLAUDE_CODE_SESSION_ID'), keys)
+            ev = P.assess(pdir, os.environ.get('CLAUDE_CODE_SESSION_ID'), keys, P.repo_widths(repo))
     except P.ProofError as ex:
         raise SystemExit('--proof 거절 — 리포트를 만들지 않았다:\n'
                          + '\n'.join(f'  - {e}' for e in ex.errors))
@@ -2831,6 +2840,14 @@ def build(args):
                     fid=f'f-{slug(p)}'))
                 continue
             raw = file_diff(repo, rng, p, renames.get(p))
+            if len(raw.encode('utf-8', 'replace')) > MAX_FILE_DIFF_BYTES:
+                head = make_head(p, a, d, None, missing=True)
+                parts.append(fold(
+                    f'x-{i}-{slug(p)}', head,
+                    f'<div class="note">diff 가 {MAX_FILE_DIFF_BYTES // 1024}KB 를 넘어 커서 diff 를 싣지 않았습니다'
+                    ' — 한 줄에 자료가 박힌 파일일 수 있습니다. 전체는 저장소에서 확인하십시오.</div>',
+                    fid=f'f-{slug(p)}'))
+                continue
             rendered, truncated, used = render_diff(raw, min(MAX_FILE_LINES, budget_left))
             budget_left -= used
             head = make_head(p, a, d, first_hunk_line(raw), missing=truncated,
@@ -2839,7 +2856,7 @@ def build(args):
             if truncated:
                 note = '<div class="note">길어서 잘랐습니다 — 전체는 저장소에서 확인하십시오.</div>'
             parts.append(fold(f'x-{i}-{slug(p)}', head,
-                              f'<div class="code">{rendered}</div>{note}',
+                              f'<div class="code">{AS_WRITTEN[0]}{rendered}{AS_WRITTEN[1]}</div>{note}',
                               fid=f'f-{slug(p)}'))
             if budget_left <= 0:
                 parts.append('<div class="note">리포트 분량 상한에 도달해 이후 파일의 diff 는 생략했습니다.'

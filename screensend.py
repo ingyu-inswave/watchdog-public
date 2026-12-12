@@ -1,15 +1,17 @@
 """screensend — 「화면 보내기」 창이 보낼 곳을 고르려고 읽는 목록(이슈 #20110, 결정 14·15·17~20·22·43·51).
 
 창(`web/screensend.js`)이 열릴 때 `GET /screensend/dests` 로 한 번 받는다. 보낼 곳은 넷이다 — 열린 기술지원 이슈의 세션
-(`field:<번호>`), 지금 보는 이슈의 세션(`here:<번호>`), 새 이슈(`new`), 팀원이면 관제소 담당자(`keeper`). 보내는 길은 새로 안 만든다. 창이 이미 있는 두 길
+(`field:<번호>`), 지금 보는 이슈의 세션(`here:<번호>`), 새 이슈(`new`), 팀원이면 관제소 담당자(`keeper`). 열린 조수(이슈 #20111
+결정 56)는 기술지원과 같은 열쇠(`field:<번호>`)에 `sec` 표식을 단 줄로 목록 첫 줄에 선다 — 보내는 길은 같은 세션 대화이고, 창은 표식으로
+그 줄만 따로 그린다(이름은 `name` 의 `secretary_ledger.NAME`). 보내는 길은 새로 안 만든다. 창이 이미 있는 두 길
 (`POST /issues/<번호>/sessionchat`, `POST /issues/new`)로 보내므로 **이 모듈은 DB 에 행을 쓰지 않는다** — 읽기만 한다.
 
 세션 id 는 이슈 화면의 세션 대화와 같은 함수(`sessionchat.issue_sids`·`live_sid`)로 푼다. 보내기(`_check_sid`)가 같은
 함수로 이 이슈의 세션인지 재므로, 여기서 고른 `sid` 를 보내기가 거절하는 일이 없다. 대화 행·세션 행은 이슈마다 따로 읽지
 않고 한 번에 읽는다.
 
-기본값은 ① 이 기능으로 마지막에 보낸 기술지원 ② 관제소 저장소의 기술지원 가운데 마지막 글이 가장 새것 ③ 새 이슈다. 관제소 저장소를
-등록하지 않은 콘솔(`config.SELF_REPO[0]` 이 빈 값, 팀원의 보통 꼴)에서는 ① 이 없으면 `None` 이다 — 새 이슈가 그 콘솔의 제품 저장소에 서고
+기본값은 ① 이 기능으로 마지막에 보낸 기술지원이나 조수 ② 열린 조수 ③ 관제소 저장소의 기술지원 가운데 마지막 글이 가장 새것 ④ 새 이슈다.
+관제소 저장소를 등록하지 않은 콘솔(`config.SELF_REPO[0]` 이 빈 값, 팀원의 보통 꼴)에서는 ①·② 가 없으면 `None` 이다 — 새 이슈가 그 콘솔의 제품 저장소에 서고
 세션까지 뜨므로 사람이 고른 때만 만든다.
 
 팀 설정에 관제소 담당자가 있으면(`keeper`) 그 사람의 콘솔이 아닌 모든 팀 콘솔에서 기본값은 늘 `keeper` 다 — 관제소를 고칠 수 있는 사람에게
@@ -23,6 +25,7 @@ import config
 import defaults
 import fieldstart
 import repos
+import secretary_ledger
 import sessionchat
 import teamrange
 import teamsync
@@ -95,6 +98,14 @@ def _field_rows(conn):
         ("%" + fieldstart.FIELD_TAG + "%",)) if fieldstart.is_field(r)]
 
 
+def _secretary_row(conn):
+    """받는 곳 첫 줄의 조수 이슈 행(결정 56), 없으면 None — 조수가 저장소마다 서면 「전체」의 조수(관제소 조수, 없으면 최근 사람 글이
+    있는 조수)다. 고르기는 `secretary_board.home_row` 한 곳이다(볼 것은 세지 않는다, 이슈 #20243)."""
+    import secretary  # 함수 안 — secretary 는 issues·ui 를 거쳐 이 모듈을 싣는 모듈들을 싣는다
+    import secretary_board
+    return secretary_board.home_row(conn, secretary.open_all(conn))
+
+
 def _sessions(conn, ids):
     """{이슈 번호: 세션 행들(새것부터, `tracker.sessions_for` 와 같은 차례)} — 한 번에 읽는다."""
     out = {}
@@ -105,9 +116,9 @@ def _sessions(conn, ids):
 
 
 def _chats(conn, ids):
-    """→ ({번호: 마지막 보낸 글 시각}, {번호: 10자 이상인 마지막 글}). 못 간(`failed`) 행과 거둔(`withdrawn`) 행은 안 본다. 질의는 이슈 수와 무관하게 둘이다."""
+    """→ ({번호: 마지막 보낸 글 시각}, {번호: 10자 이상인 마지막 글}). 못 간·거둔 행과 보내기 전 행(이슈 #20289)은 안 본다. 질의는 이슈 수와 무관하게 둘이다."""
     q = _marks(len(ids))
-    live = f"issue_id IN ({q}) AND state NOT IN ('failed','withdrawn')"
+    live = f"issue_id IN ({q}) AND state NOT IN ('failed','withdrawn','kept','sched')"
     last = {i: c for i, c in conn.execute(
         f"SELECT issue_id, created FROM issue_session_chat WHERE id IN"
         f" (SELECT MAX(id) FROM issue_session_chat WHERE {live} GROUP BY issue_id)", ids)}
@@ -123,11 +134,11 @@ def _chats(conn, ids):
 
 def _last_sent(conn, ids):
     """`ids`(지금 보낼 수 있는 기술지원) 가운데 글머리 달린 마지막 행의 이슈 번호, 없으면 None — 기본값 ①(결정 15).
-    실패한 행과 거둔 행은 기억에 안 든다."""
+    못 간·거둔 행과 보내기 전 행(이슈 #20289)은 기억에 안 든다."""
     n = len(HEAD)
     r = conn.execute(
         f"SELECT issue_id FROM issue_session_chat WHERE issue_id IN ({_marks(len(ids))})"
-        f" AND state NOT IN ('failed','withdrawn') AND substr(text,1,{n})=? ORDER BY id DESC LIMIT 1",
+        f" AND state NOT IN ('failed','withdrawn','kept','sched') AND substr(text,1,{n})=? ORDER BY id DESC LIMIT 1",
         [*ids, HEAD]).fetchone()
     return r[0] if r else None
 
@@ -168,7 +179,9 @@ def dests(conn, *, agents, here=None, now=None):
         now = datetime.datetime.now()
     elif not isinstance(now, datetime.datetime):
         now = datetime.datetime.fromtimestamp(now)
-    rows = _field_rows(conn)
+    sec = _secretary_row(conn)
+    sec_id = sec["id"] if sec else None
+    rows = ([sec] if sec else []) + [r for r in _field_rows(conn) if r["id"] != sec_id]     # 조수 줄이 앞
     ids = [r["id"] for r in rows]
     fields, last, quote = [], {}, {}
     if ids:
@@ -181,30 +194,37 @@ def dests(conn, *, agents, here=None, now=None):
             if not sids:                       # 받는 세션 없이는 못 보낸다(결정 19) — `_check_sid` 와 같은 잣대
                 continue
             m = fieldstart._TITLE_RE.fullmatch(r["title"] or "")
-            fields.append({"iid": iid, "name": m.group(1) if m else (r["title"] or ""),
+            name = secretary_ledger.NAME if iid == sec_id else m.group(1) if m else (r["title"] or "")
+            fields.append({"iid": iid, "name": name,
                            "repo": repos.repo_key_for(conn, iid),
                            "sid": sessionchat.live_sid(mine, agents) or sids[0][0],
                            "last": _at(last.get(iid), now) if iid in last else "",
                            "quote": _quote(quote[iid]) if iid in quote else "",
-                           "team": teamrange.is_team_id(conn, "issue", iid), "_at": last.get(iid) or ""})
+                           "team": teamrange.is_team_id(conn, "issue", iid), "sec": iid == sec_id, "_at": last.get(iid) or ""})
         # 마지막으로 보낸 때가 새것부터, 보낸 글이 없는 것은 뒤(같으면 번호가 큰 것)
-        fields.sort(key=lambda f: (f["_at"] != "", f["_at"], f["iid"]), reverse=True)
+        fields.sort(key=lambda f: (f["iid"] == sec_id, f["_at"] != "", f["_at"], f["iid"]), reverse=True)   # 조수는 늘 첫 줄
+    has_sec = bool(fields) and fields[0]["iid"] == sec_id
     own = config.SELF_REPO[0]
-    default = "new" if own else None                             # ③ 관제소 저장소가 없으면 사람이 고른다
+    default = "new" if own else None                             # ④ 관제소 저장소가 없으면 사람이 고른다
     # ① 마지막으로 이 기능으로 보낸 곳 — 지금 보낼 수 있는(`fields` 에 든) 것 가운데서만 고른다
     sent = _last_sent(conn, [f["iid"] for f in fields]) if fields else None
     if sent is not None:
         default = f"field:{sent}"
-    elif own:                                                    # ② 관제소 저장소 기술지원 가운데 마지막 글이 가장 새것
+    elif has_sec:                                                # ② 열린 조수(결정 56) — 관제소 저장소가 없는 콘솔에서도
+        default = f"field:{sec_id}"
+    elif own:                                                    # ③ 관제소 저장소 기술지원 가운데 마지막 글이 가장 새것
         pick = next((f for f in fields if f["repo"] == own), None)
         if pick is not None:
             default = f"field:{pick['iid']}"
     to = keeper(conn)
     if to:                                                       # 담당자가 있으면 늘 담당자(결정 43)
         default = "keeper"
-    repo = own or repos.repo_key_for(conn)
+    repo = own or ""                                             # 관제소 저장소를 모르면 받은 요청은 「안 정함」(이슈 #20179 판 2)
     for f in fields:
         del f["_at"]
-    return {"fields": fields, "here": _here(conn, here, agents), "default": default, "keeper": to, "repo": repo,
+    on = _here(conn, here, agents)
+    if on is not None and any(f["iid"] == on["iid"] for f in fields):
+        on = None                                                # 목록에 이미 선 줄(조수)은 「지금 보는 이슈」로 또 세우지 않는다
+    return {"fields": fields, "here": on, "default": default, "keeper": to, "repo": repo,
             "new_team": teamsync.judge(conn, f"{repos.REPO_TAG_PREFIX}{repo}" if repo else "", [], None),
             "launch": _launch_text(conn)}

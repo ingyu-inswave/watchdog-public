@@ -186,6 +186,15 @@ def test_pending_follows_config_deploy_dir(tmp_path, monkeypatch):
     assert deploymark.pending() is True
 
 
+def test_bad_copy_is_beside_the_deploy_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DEPLOY_DIR", str(tmp_path / "d") + "/")
+    assert deploymark.bad_copy() is False
+    (tmp_path / "d.bad").mkdir()
+    assert deploymark.bad_copy() is True
+    monkeypatch.setattr(config, "DEPLOY_DIR", "")
+    assert deploymark.bad_copy() is False
+
+
 def test_reflog_parsed_in_time_order(repo):
     r, (c1, c2, _c3) = repo
     _sh(r, "update-ref", "-m", "update by push", "refs/remotes/origin/main", c1)

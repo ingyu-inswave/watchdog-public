@@ -101,8 +101,8 @@ def _writers():
     헤더의 세션 칸이 곧 호출자 판정이라 헤더가 빠지면 어느 세션이 불러도 사람으로 읽혀 그 판정이 사라진다.
     `steward` 는 이슈 관리인(이슈 #914) — 관리인 행동이 이슈 로그 줄을 남기고, 헤더의 `cli:steward` 가 관리인
     라우트의 출처 판정 재료다. `field-start` 는 기술지원 이슈를 만들고 띄운다(이슈 #2022). `merge-bump` 는 당긴 쪽·밀린
-    쪽 이슈에 로그 줄을 남기고, 헤더가 그 줄의 「누가」다(이슈 #2362). `secretary-ledger` 는 상시 비서 이슈에
-    `[비서 원장]` 줄을 남기고, `secretary-start` 는 그 이슈를 만들고 띄운다(이슈 #20111)."""
+    쪽 이슈에 로그 줄을 남기고, 헤더가 그 줄의 「누가」다(이슈 #2362). `secretary-ledger` 는 조수 이슈에
+    `[조수 원장]` 줄을 남기고, `secretary-start` 는 그 이슈를 만들고 띄운다(이슈 #20111)."""
     out = []
     for p in sorted(glob.glob(os.path.join(BIN, "issue*"))
                     + [os.path.join(BIN, "merge-request"), os.path.join(BIN, "merge-bump"),
@@ -244,3 +244,44 @@ def test_a_cli_actually_puts_the_headers_on_the_wire(stub_console, monkeypatch):
     assert seen["path"] == "/issues/97/log"
     assert seen["src"] == "cli:issue-log"
     assert seen["session"] == "0188aa9d"
+
+
+# ── 짝 기록 헤더(이슈 #20161 판 2) ──────────────────────────────────────────
+
+def test_helper_with_src_mid(monkeypatch):
+    """꼴에 맞는 짝 값만 셋째 열쇠로 싣는다 — 꼴 밖이면 지금 두 열쇠 그대로다."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "0188aa9d-3acb-445c-b362")
+    assert config.cli_src_headers("issue-log", "c0123abcd") == {
+        "X-Watchdog-Src": "cli:issue-log", "X-Watchdog-Session": "0188aa9d",
+        "X-Watchdog-Src-Mid": "c0123abcd"}
+    assert config.cli_src_headers("issue-log", "dec-7")["X-Watchdog-Src-Mid"] == "dec-7"
+    for bad in ("bad", "c0123abcde", ""):
+        assert config.cli_src_headers("issue-log", bad) == {
+            "X-Watchdog-Src": "cli:issue-log", "X-Watchdog-Session": "0188aa9d"}
+
+
+def test_no_cli_writes_the_mid_header_by_hand():
+    """짝 헤더 글자도 `config` 에만 있다 — 손으로 적은 CLI 는 도우미의 꼴 검사를 건너뛴다."""
+    hand = [n for n, src, _t in _writers() if "X-Watchdog-Src-Mid" in src]
+    assert not hand, f"짝 헤더를 손으로 적은 CLI: {hand}"
+
+
+def test_issue_log_puts_src_mid_on_the_wire(stub_console, monkeypatch):
+    base, seen = stub_console
+    monkeypatch.setenv("WATCHDOG_OPS", base)
+    monkeypatch.setenv("WATCHDOG_TOKEN", "t0ken")
+    import http.server
+    got = {}
+    orig = http.server.BaseHTTPRequestHandler.parse_request
+
+    def spy(self):
+        ok = orig(self)
+        if self.command == "POST":
+            got["mid"] = self.headers.get("X-Watchdog-Src-Mid")
+        return ok
+    monkeypatch.setattr(http.server.BaseHTTPRequestHandler, "parse_request", spy)
+    import runpy
+    monkeypatch.setattr(sys, "argv", ["issue-log", "97", "--src-mid", "c0123abcd", "같은 이슈로 묶음"])
+    runpy.run_path(os.path.join(BIN, "issue-log"), run_name="__main__")
+    assert seen["path"] == "/issues/97/log"
+    assert got["mid"] == "c0123abcd"

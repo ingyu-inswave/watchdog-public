@@ -12,7 +12,7 @@
 `/keys` 의 스위치(전체 폼)와 알림 줄의 「그만 보기」(`hk_promo=0` 부분 POST)가 둘 다 `/keys/save` 하나로 쓴다.
 
 저장은 엄격(validate 가 하나라도 걸리면 한 행도 안 쓴다), 적재는 관대
-(깨진 JSON 은 공장값, 모르는 경로는 버리고, 허용 밖 글자는 미배정 "",
+(깨진 JSON 은 공장값, 모르는 경로는 버리고, 허용 밖 글자·고정 글자(`ui.HOTKEY_FIXED`, 이슈 #20179 판 4)는 미배정 "",
 새 화면은 공장값 — 이미 쓰인 글자면 미배정). 저장은 지금 칸 밖의 저장 글자(꺼진 플러그인 화면)를
 지우지 않고 지금 칸 뒤에 그대로 싣는다 — 다시 켜면 그 글자를 되찾는다(이슈 #2171)."""
 import json
@@ -90,6 +90,9 @@ def validate(mapping, keep_empty=()):
         if not HK_RE.match(ch):
             errors.append((p, f"허용 밖 글자 '{ch}' — 영문 소문자(g 제외)·숫자·, . ; 한 글자"))
             continue
+        if ch in ui.HOTKEY_FIXED:
+            errors.append((p, f"'{ch}' 는 {ui.HOTKEY_FIXED[ch]} 고정 키다 — 다른 글자를 고른다"))
+            continue
         others = [q for q in holders.get(ch, []) if q != p]
         if others:
             errors.append((p, f"'{ch}' 가 {'·'.join(label[q] for q in others)} 와 겹친다"))
@@ -130,7 +133,7 @@ def load(conn, user=None):
     for p, v in stored.items():                 # 저장된 글자가 먼저 자리를 잡는다
         if p not in known:
             continue
-        ch = v if HK_RE.match(v) and v not in used else ""
+        ch = v if HK_RE.match(v) and v not in used and v not in ui.HOTKEY_FIXED else ""     # 고정 글자(`ui.HOTKEY_FIXED`)는 미배정
         got[p] = ch
         if ch:
             used.add(ch)

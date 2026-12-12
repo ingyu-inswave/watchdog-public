@@ -2,7 +2,8 @@
 
 1. 공유 판(web/decpanel.js)에서 그림을 올리는 중 판이 다시 그려지면(rowpanel 재그림) 막대·[그만]·실패 글이 다시 그려진 판의
    같은 블록에 선다 — 떨어진 옛 폼에 남지 않는다.
-2. 판의 Enter 가로채기는 rowpanel 의 `primary` 가 Enter 를 받을 때만 — 화면이 스스로 연 판(quiet)·겹창(modal)이면 쉰다.
+2. 판의 Enter 가로채기는 rowpanel 의 `primary` 가 Enter 를 받을 때만 — 겹창(modal)이면 쉰다. 화면이 스스로 연 판(quiet)은
+   그 판을 열던 「지금」 쪽과 함께 걷었다(#20145 판 2).
 3. 기록의 답 그림 줄(정보 면 기록·결정 화면 기록 보기)은 첨부가 남았는지를 그림마다가 아니라 한 번에 잰다.
 """
 import base64
@@ -176,16 +177,9 @@ try {
   await until(() => /보내지 못했다/.test((document.querySelector('.rp-panel [data-dp-msg]') || {}).textContent || ''));
   out.failed = await panel();
   out.postsAfterFail = log.posts;
-  /* 2 — 화면이 스스로 연 판(quiet): body Enter 는 rowpanel 이 주 동작으로 받지 않는다 → 그림 판도 가로채 보내지 않는다 */
-  await page.evaluate(() => { window.esqRowPanel.open(document.querySelector('.nw-todo .rp-row'), true, true);
-    if (document.activeElement) document.activeElement.blur(); });
-  await page.waitForTimeout(50);
-  out.quietPanel = await panel();
+  /* 2 — 겹창(검색 창 `html.sw-open`)이 떠 있으면 rowpanel 이 Enter 를 주 동작으로 받지 않는다 → 그림 판도 가로채 보내지 않는다 */
+  out.openPanel = await panel();
   const c0 = log.checks;
-  await page.keyboard.press('Enter'); await page.waitForTimeout(300);
-  out.quietChecks = log.checks - c0;
-  /* 겹창(검색 창 `html.sw-open`)이 떠 있으면 쉰다 — 사람이 판을 만져 quiet 를 푼 뒤에도 */
-  await page.dispatchEvent('.rp-panel .rp-ptitle', 'pointerdown');
   await page.evaluate(() => { document.documentElement.classList.add('sw-open'); if (document.activeElement) document.activeElement.blur(); });
   await page.keyboard.press('Enter'); await page.waitForTimeout(300);
   out.modalChecks = log.checks - c0;
@@ -206,16 +200,16 @@ console.log(JSON.stringify(out));
 def test_redrawn_panel_keeps_upload_state_and_enter_follows_rowpanel(tmp_path):
     """1 — 그림을 올리는 중 판이 다시 그려지면(행이 빠졌다 돌아와 rowpanel 이 판을 새로 짓는다) 새 판의 같은 블록에 막대·[그만]이
     서고 고른 보기·그림이 남는다. 올리기가 실패하면 그 글과 「다시 보내기」가 새 판에 선다(떨어진 옛 폼이 아니라).
-    2 — 판의 Enter 가로채기는 rowpanel 이 Enter 를 주 동작으로 받을 때만: 화면이 스스로 연 판의 body Enter·겹창이면 보내지 않고,
+    2 — 판의 Enter 가로채기는 rowpanel 이 Enter 를 주 동작으로 받을 때만: 겹창이면 보내지 않고,
     겹창을 걷은 사람이 연 판이면 판의 주 단추를 누른다(판은 닫히지 않는다)."""
     rows = [_row("[결정 필요] 화면 머리 색 — 1) 그대로 2) 강조색 · 기본값(답 없으면): 2")]
     iid, did = ISSUE["id"], rows[0]["id"]
     row = rowpanel.row(key=f"nw-ask-{iid}", icon="", icon_html="", title_html=f"#{iid} 결정", tail_html="",
-                       acts_html=decision_panel.acts("TOK", iid, rows),
+                       acts_html=rowpanel.acts(decision_panel.lines("TOK", iid, rows), decision_panel.go(iid, rows)),
                        info_html=decision_panel.render("TOK", ISSUE, rows, prior={}),
                        attrs=f' data-kind="ask" data-iid="{iid}"' + rowpanel.FULL + rowpanel.KEEP)
     # 셸 번들(web/fresh.js 포함)은 화면 스크립트 뒤에 실린다
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FRESH_JS))
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FRESH_JS))
     page = f'<!doctype html><meta charset="utf-8"><body><section class="nw-todo">{row}</section>{scripts}</body>'
     (tmp_path / "p.json").write_text(json.dumps({"iid": iid, "did": did, "page": page,
                                                  "png": base64.b64encode(PNG).decode()}), encoding="utf-8")
@@ -240,6 +234,6 @@ def test_redrawn_panel_keeps_upload_state_and_enter_follows_rowpanel(tmp_path):
     assert f["old"] is False and f["prog"] is False and f["go"] == ["다시 보내기", False] and f["picked2"] and f["tiles"] == 1
     assert f["msg"].startswith("warning보내지 못했다 — 관제소가 거절했다. ")   # 아이콘 글자 + 실패 글
     assert got["postsAfterFail"] == 1
-    assert got["quietPanel"]["go"] == ["다시 보내기", False] and got["quietPanel"]["tiles"] == 1
-    assert got["quietChecks"] == 0 and got["modalChecks"] == 0
+    assert got["openPanel"]["go"] == ["다시 보내기", False] and got["openPanel"]["tiles"] == 1
+    assert got["modalChecks"] == 0
     assert got["liveChecks"] == 1 and got["livePosts"] == 2 and got["panelOpen"] is True

@@ -10,6 +10,7 @@ import http.server
 import json
 import pathlib
 import socket
+import sqlite3
 import ssl
 import struct
 import threading
@@ -17,6 +18,7 @@ import time
 
 import pytest
 
+import config
 import console
 import notify
 import relay_client
@@ -126,8 +128,9 @@ class FakeLink:
 class FakeServer:
     """루프백에서 연결 요청을 받아 101(또는 `reject`)로 답하는 서버 한 대. 연결마다 `FakeLink` 를 `links` 에 둔다."""
 
-    def __init__(self, token, *, login="alice", prefix="/c/alice", reject=None):
+    def __init__(self, token, *, login="alice", prefix="/c/alice", reject=None, lan=None):
         self.token, self.login, self.prefix, self.reject = token, login, prefix, reject
+        self.lan = lan                                    # 101 에 실을 사내 주소(`X-Watchdog-Relay-Lan`) — None 이면 옛 서버처럼 줄 없음
         self.links = []
         self.requests = []
         self.attempts = 0
@@ -174,10 +177,12 @@ class FakeServer:
             conn.close()
             return
         conn_id, server_nonce = relayproto.nonce_hex(8), relayproto.nonce_hex(16)
+        lan = f"{relayproto.H_LAN}: {self.lan}\r\n" if self.lan is not None else ""
         conn.sendall((f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                       f"Sec-WebSocket-Accept: {relayproto.ws_accept(hdrs['sec-websocket-key'])}\r\n"
                       f"X-Watchdog-Relay-Conn: {conn_id}\r\nX-Watchdog-Relay-Nonce: {server_nonce}\r\n"
-                      f"X-Watchdog-Relay-Login: {self.login}\r\nX-Watchdog-Relay-Prefix: {self.prefix}\r\n\r\n").encode())
+                      f"X-Watchdog-Relay-Login: {self.login}\r\nX-Watchdog-Relay-Prefix: {self.prefix}\r\n"
+                      f"{lan}\r\n").encode())
         key = relayproto.conn_key(relayproto.token_hash(self.token), conn_id, server_nonce,
                                   hdrs["x-watchdog-relay-nonce"])
         self.links.append(FakeLink(conn, key, conn_id, self.login, self.prefix))
@@ -363,6 +368,7 @@ def test_on_connects_and_serves_console(env, tmp_path, monkeypatch):
         threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         c = env.start(srv)
         assert state_is(c, "up"), c.status()
+        assert wait_until(lambda: relay.HUB.get(run.alice))  # 콘솔의 `up` 은 서버가 연결을 허브에 내기 전일 수 있다 — 그 틈의 요청은 503
         assert c.status()["outside_url"].endswith("/c/alice")
         st, _r, via_relay = run.login(run.alice).get("/c/alice/favicon.ico", headers={"Sec-Fetch-Site": "none"})
         d = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
@@ -616,7 +622,7 @@ def test_three_bad_sigs_close_link(env):
     assert [link.cancel_why(s) for s in (1, 2, 3)] == ["bad_sig"] * 3
     assert state_is(c, "down")
     # 연결 닫힘과 그때 끊은 요청 수가 ops.log 에 남는다(이슈 #20064 — 닫힘이 기록에 없어 사외 길 그림 실패를 못 갈랐다)
-    assert wait_until(lambda: any(line.startswith("사외 길 연결이 닫혔다(bad_requests)") for line in env.logs))
+    assert wait_until(lambda: any(line.startswith("도메인 길 연결이 닫혔다(bad_requests)") for line in env.logs))
 
 
 def test_user_id_change_over_the_wire_cancelled(env):
@@ -891,6 +897,7 @@ def test_stream_rejects_body_when_signed_none():
     `feed`·`end` 가 False 면 읽기 루프가 그 스트림만 `bad_body` 로 끊는다."""
     class Stub:
         prefix = "/c/alice"
+        origin = lan_origin = ""
 
     def stream(sid, body):
         return relay_client._Stream(Stub(), sid, {"method": "POST", "target": "/x", "headers": [], "body": body})
@@ -1040,6 +1047,8 @@ def test_relay_request_logged_with_via(env, tmp_path, monkeypatch):
     link = fs.link()
     link.req(1, "/favicon.ico")
     assert link.result(1)[0] == 200
+    # 줄은 응답을 보낸 뒤 처리 스레드가 적는다 — 기다려야 선다(이슈 #20143)
+    wait_until(lambda: log.exists() and "/favicon.ico" in log.read_text())
     lines = [ln for ln in log.read_text().splitlines() if "/favicon.ico" in ln]
     assert len(lines) == 1
     assert lines[0].endswith("hdr_token=N -> 200 via=relay"), lines[0]
@@ -1049,7 +1058,7 @@ def test_relay_request_logged_with_via(env, tmp_path, monkeypatch):
 
 def test_home_page_over_relay_counts_portal_as_outside(env, monkeypatch):
     """첫 화면(이슈 #20025) — 사외 길에서 포털 「열기」(같은 출처, 접두 밖 Referer)와 폰 바로가기(`cross-site`)는 바깥에서 연 것이고,
-    접두 안 화면의 「지금」 링크는 앱 안이다."""
+    접두 안 화면에서 연 `/` 도 이제 첫 화면으로 간다 — 「지금」을 이슈로 합쳐 `/` 는 늘 302 다(#20145 판 2)."""
     monkeypatch.setattr(console.ui, "home_path", lambda: "/issues")
     srv = env.console_srv(console.Handler)
     fs = env.fake_server()
@@ -1059,7 +1068,7 @@ def test_home_page_over_relay_counts_portal_as_outside(env, monkeypatch):
     nav = [("Sec-Fetch-Mode", "navigate")]
     cases = ((1, [("Sec-Fetch-Site", "same-origin"), ("Referer", fs.url + "/")], 302),
              (3, [("Sec-Fetch-Site", "cross-site")], 302),
-             (5, [("Sec-Fetch-Site", "same-origin"), ("Referer", fs.url + link.prefix + "/issues")], 200))
+             (5, [("Sec-Fetch-Site", "same-origin"), ("Referer", fs.url + link.prefix + "/issues")], 302))
     for sid, hdr, want in cases:
         link.req(sid, "/", headers=nav + hdr)
         st, heads, _b = link.result(sid, 15.0)
@@ -1081,11 +1090,134 @@ def test_direct_request_cannot_claim_relay(env, tmp_path, monkeypatch):
         h.request("GET", path, headers=hdr)
         r = h.getresponse()
         body = r.read()
-        assert r.status == 200 and b"/evil" not in body, path
+        want = 302 if path == "/" else 200                  # `/` 는 첫 화면으로 302 다(#20145 판 2) — 넘겨 보내는 곳에도 접두가 없다
+        assert r.status == want and b"/evil" not in body and "/evil" not in (r.getheader("Location") or ""), path
         h = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=20)
     text = log.read_text()
     assert "GET /favicon.ico" in text and "via=relay" not in text
     srv.shutdown()
+
+
+# ── 사내 주소·요청 출처(이슈 #20219 판 2) ───────────────────
+
+def _put_lan(env, value):
+    conn = tracker.connect(env.db)
+    try:
+        tracker.setting_set(conn, relay_client.K_LAN, value)
+    finally:
+        conn.close()
+
+
+def test_connect_sends_direct_address(env, monkeypatch):
+    """연결 요청에 콘솔의 직접 주소(`OPS_SVC_BASE`, 끝 `/` 뗀 값)를 싣는다."""
+    monkeypatch.setattr(config, "OPS_SVC_BASE", "https://198.51.100.8:8097/")
+    fs, _c, _link = env.up()
+    _first, hdrs = fs.requests[-1]
+    assert hdrs[relayproto.H_DIRECT.lower()] == "https://198.51.100.8:8097"
+
+
+def test_connect_omits_bad_direct_address(env, monkeypatch):
+    """직접 주소가 받을 수 없는 꼴이면 머리 줄을 싣지 않는다."""
+    monkeypatch.setattr(config, "OPS_SVC_BASE", "javascript:x")
+    fs, _c, _link = env.up()
+    _first, hdrs = fs.requests[-1]
+    assert relayproto.H_DIRECT.lower() not in hdrs
+
+
+def test_lan_header_reaches_setting_and_origin(env):
+    """101 의 사내 주소는 `team.lan_url` 에 남고, 요청 출처가 이 연결의 도메인·사내 출처일 때만 그 값을 쓴다."""
+    fs, _c, link = env.up(lan="http://lan.test/watchdog")
+    assert env.get(relay_client.K_LAN) == "http://lan.test/watchdog"
+    for sid, sent, want in ((1, "http://lan.test", "http://lan.test"),
+                            (2, "https://evil.example", fs.url),
+                            (3, None, fs.url)):
+        link.req(sid, "/o", headers=[[relayproto.H_ORIGIN, sent]] if sent else [])
+        status, _h, body = link.result(sid)
+        assert status == 200 and body.endswith(f"origin={want}".encode()), body
+
+
+def test_old_server_clears_lan_and_is_not_trusted_for_it(env):
+    """옛 서버(101 에 사내 주소 머리 없음 — 되돌린 서버 포함) — 「사내 주소가 없다」로 읽어 `team.lan_url` 을 지우고, 그 출처를
+    이 연결에서는 믿지 않는다."""
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    fs, _c, link = env.up()
+    link.req(1, "/o", headers=[[relayproto.H_ORIGIN, "https://192.0.2.143"]])
+    assert link.result(1)[2].endswith(f"origin={fs.url}".encode())
+    assert env.get(relay_client.K_LAN) == ""
+
+
+def test_empty_lan_header_clears_lan(env):
+    """101 의 사내 주소 머리가 빈 값 — 서버가 사내 주소를 비웠다(되돌리기). `team.lan_url` 을 지운다."""
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    env.up(lan="")
+    assert env.get(relay_client.K_LAN) == ""
+
+
+def test_malformed_lan_header_keeps_lan(env):
+    """비지 않았지만 꼴이 틀린 사내 주소 머리 — 칸을 건드리지 않는다."""
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    env.up(lan="javascript:x")
+    assert env.get(relay_client.K_LAN) == "https://192.0.2.143/watchdog"
+
+
+def _lan_row(env):
+    conn = tracker.connect(env.db)
+    try:
+        return conn.execute("SELECT value FROM setting WHERE key=?", (relay_client.K_LAN,)).fetchone()
+    finally:
+        conn.close()
+
+
+def test_remember_lan_writes_only_on_change(env, monkeypatch):
+    """바뀔 때만 쓰고, 꼴이 틀린 값은 아무것도 안 하고, 빈 값·없는 값은 칸을 지운다."""
+    writes, real = [], tracker.setting_set
+    monkeypatch.setattr(tracker, "setting_set", lambda conn, k, v: (writes.append(k), real(conn, k, v)))
+    relay_client._remember_lan("https://192.0.2.143/watchdog")
+    relay_client._remember_lan("https://192.0.2.143/watchdog/")
+    relay_client._remember_lan("javascript:x")
+    assert writes == [relay_client.K_LAN]
+    assert relay_client.lan_url() == "https://192.0.2.143/watchdog"
+    relay_client._remember_lan("")
+    assert _lan_row(env) is None
+    relay_client._remember_lan("https://192.0.2.143/watchdog")
+    relay_client._remember_lan(None)
+    assert _lan_row(env) is None
+    assert writes == [relay_client.K_LAN, relay_client.K_LAN]
+
+
+def test_remember_lan_clear_is_noop_when_already_empty(env, monkeypatch):
+    """칸이 이미 비었으면 지우러 DB 를 쓰기로 열지 않는다."""
+    opened = []
+    monkeypatch.setattr(tracker, "connect", lambda *a, **k: opened.append(a) or 1 / 0)
+    relay_client._remember_lan("")
+    relay_client._remember_lan(None)
+    assert opened == []
+
+
+def test_remember_lan_clear_swallows_db_error(env, monkeypatch):
+    """지우다 DB 오류가 나도 던지지 않는다 — 연결을 막지 않는다."""
+    _put_lan(env, "https://192.0.2.143/watchdog")
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("locked")
+    monkeypatch.setattr(tracker, "connect", boom)
+    relay_client._remember_lan("")
+    assert relay_client.lan_url() == "https://192.0.2.143/watchdog"
+
+
+def test_lan_url_reads_given_conn_and_unopenable_db(env, monkeypatch, tmp_path):
+    """`conn` 을 주면 그 연결로 읽고, DB 를 못 열면 읽기는 빈 값·쓰기는 던지지 않는다."""
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    conn = tracker.connect(env.db)
+    try:
+        assert relay_client.lan_url(conn) == "https://192.0.2.143/watchdog"
+    finally:
+        conn.close()
+    bad = tmp_path / "is-a-dir"
+    bad.mkdir()
+    monkeypatch.setattr(relay_client, "_db_path", lambda: str(bad))   # 디렉터리 — sqlite 가 열지 못한다
+    assert relay_client.lan_url() == ""
+    relay_client._remember_lan("https://192.0.2.143/x")
 
 
 # ── 구조 그물 ─────────────────────────────────────────────────
@@ -1135,3 +1267,130 @@ def test_origin_drops_userinfo():
     assert relay_client._origin(urllib.parse.urlsplit("https://" + userinfo + "h.example:8443/watchdog")) == "https://h.example:8443"
     assert relay_client._origin(urllib.parse.urlsplit("https://h.example/watchdog")) == "https://h.example"
     assert relay_client._origin(urllib.parse.urlsplit("http://[::1]:9/x")) == "http://[::1]:9"
+
+
+# ── 이름 잇기 실패 시 사내 IP 다이얼(이슈 #20219 판 2) ───────────
+
+class _FakeCtx:
+    def __init__(self):
+        self.names = []
+
+    def set_alpn_protocols(self, protos):
+        pass
+
+    def wrap_socket(self, raw, server_hostname):
+        self.names.append(server_hostname)
+        return raw
+
+
+class _FakeRaw:
+    def __init__(self, addr):
+        self.addr = addr
+
+    def setsockopt(self, *a):
+        pass
+
+    def settimeout(self, t):
+        pass
+
+    def close(self):
+        pass
+
+
+def _fake_net(monkeypatch, failing):
+    dials, ctx = [], _FakeCtx()
+
+    def create(addr, timeout=None, *a):
+        dials.append(addr)
+        if addr[0] in failing:
+            raise socket.gaierror(-2, "Name or service not known")
+        return _FakeRaw(addr)
+    monkeypatch.setattr(relay_client.socket, "create_connection", create)
+    monkeypatch.setattr(relay_client.ssl, "create_default_context", lambda: ctx)
+    return dials, ctx
+
+
+def test_name_failure_dials_lan_ip_and_checks_the_domain_name(env, monkeypatch):
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    dials, ctx = _fake_net(monkeypatch, {"team.example.com"})
+    raw = relay_client._default_connect("https", "team.example.com", 443)
+    assert dials == [("team.example.com", 443), ("192.0.2.143", 443)]
+    assert raw.addr == ("192.0.2.143", 443) and ctx.names == ["team.example.com"]
+
+
+def test_no_fallback_without_lan_or_on_plain_http(env, monkeypatch):
+    dials, _ctx = _fake_net(monkeypatch, {"team.example.com", "127.0.0.1"})
+    with pytest.raises(socket.gaierror):
+        relay_client._default_connect("https", "team.example.com", 443)      # 사내 주소를 모른다
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    with pytest.raises(OSError):
+        relay_client._default_connect("http", "127.0.0.1", 8098)              # 루프백 시험 길은 물러서지 않는다
+    assert all(a[0] != "192.0.2.143" for a in dials)
+
+
+def test_tls_failure_does_not_fall_back(env, monkeypatch):
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    dials, ctx = _fake_net(monkeypatch, set())
+
+    def refuse(raw, server_hostname):
+        raise ssl.SSLCertVerificationError("인증서 이름이 다르다")
+    ctx.wrap_socket = refuse
+    with pytest.raises(ssl.SSLError):
+        relay_client._default_connect("https", "team.example.com", 443)
+    assert dials == [("team.example.com", 443)]
+
+
+# ── /lan-login 의 코드 받기도 같은 물러서기(이슈 #20219 판 2 최종 리뷰 I1) ───────────
+
+def test_teamapi_https_falls_back_to_lan_ip_with_the_domain_name(env, monkeypatch):
+    """`teamapi` 의 https 연결(콘솔 `/lan-login` 이 `POST /login-code` 를 부르는 길)도 도메인 TCP 가 안 닿으면 사내 IP 로
+    맺고, TLS 이름은 도메인으로 확인한다 — 중계(`_default_connect`)와 같은 한 자리(`teamapi.dial`)다."""
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    dials, ctx = _fake_net(monkeypatch, {"team.example.com"})
+    conn = teamapi._HTTPSConnection("team.example.com", 443, context=ctx, timeout=5)
+    conn.connect()
+    assert dials == [("team.example.com", 443), ("192.0.2.143", 443)]
+    assert conn.sock.addr == ("192.0.2.143", 443) and ctx.names == ["team.example.com"]
+
+
+def test_teamapi_tls_failure_and_plain_http_do_not_fall_back(env, monkeypatch):
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    dials, ctx = _fake_net(monkeypatch, {"127.0.0.1"})
+
+    def refuse(raw, server_hostname):
+        raise ssl.SSLCertVerificationError("인증서 이름이 다르다")
+    ctx.wrap_socket = refuse
+    with pytest.raises(ssl.SSLError):
+        teamapi._HTTPSConnection("team.example.com", 443, context=ctx, timeout=5).connect()
+    with pytest.raises(OSError):
+        teamapi._HTTPConnection("127.0.0.1", 8098, timeout=5).connect()
+    assert dials == [("team.example.com", 443), ("127.0.0.1", 8098)]
+
+
+def test_teamapi_proxy_tunnel_does_not_fall_back(env, monkeypatch):
+    """프록시 터널이면 맺는 곳이 프록시다 — 사내 IP 로 물러서지 않는다."""
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    dials, ctx = _fake_net(monkeypatch, {"proxy.example.com"})
+    conn = teamapi._HTTPSConnection("proxy.example.com", 3128, context=ctx, timeout=5)
+    conn.set_tunnel("team.example.com", 443)
+    with pytest.raises(socket.gaierror):
+        conn.connect()
+    assert dials == [("proxy.example.com", 3128)]
+
+
+def test_lan_login_code_call_dials_lan_ip_and_keeps_the_first_error(env, monkeypatch):
+    """끝까지 잇는다 — 도메인이 안 풀리면 `lan_login_target` 의 `teamapi.call` 이 사내 IP 로 한 번 더 맺고, 그것도 안 닿으면
+    처음 오류(이름 풀기)를 담은 502 다."""
+    _put_lan(env, "https://192.0.2.143/watchdog")
+    dials = []
+
+    def create(addr, timeout=None, *a):
+        dials.append(addr)
+        if addr[0] == "team.example.com":
+            raise socket.gaierror(-2, "Name or service not known")
+        raise ConnectionRefusedError(111, "Connection refused")
+    monkeypatch.setattr(socket, "create_connection", create)
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.example.com/watchdog")
+    code, text = relay_client.lan_login_target("s" * 43, "/c/alice/")
+    assert dials == [("team.example.com", 443), ("192.0.2.143", 443)]
+    assert code == 502 and "Name or service not known" in text

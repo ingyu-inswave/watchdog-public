@@ -320,3 +320,19 @@ def test_home_local_bin_claude_is_used_when_not_on_path(tmp_path):
     assert r.returncode == 0, r.stderr
     assert _mutating(_calls(state)) == [f"plugin marketplace add {dst}",
                                         "plugin install watchdog@watchdog --scope user"]
+
+
+def test_named_instance_copies_but_skips_register(tmp_path):
+    """이름 있는 벌(이슈 #20204 판 2)은 배포 사본에 플러그인을 놓되 계정의 마켓·설치는 기본 벌 몫이라 건드리지 않는다."""
+    src, dst, home, state, path = _setup(tmp_path)
+    script = "set -euo pipefail\n" + _block() + "\n"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "OPS_SVC_"))}
+    env.update(SRC=str(src), DST=str(dst), HOME=str(home), PATH=path, FAKE_STATE=str(state), FAKE_DST=str(dst),
+               WD_INST="pub")
+    r = subprocess.run(["bash", "-c", script], cwd=str(src), env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert (dst / "claude-plugin" / "skills" / "session-report" / "SKILL.md").is_file()
+    assert (dst / ".claude-plugin" / "marketplace.json").is_file()
+    calls = _calls(state)
+    assert not [c for c in calls if c.startswith(("plugin marketplace", "plugin install", "plugin update"))], calls
+    assert "건너뜀: 세션 쪽 플러그인 등록" in r.stdout and "pub" in r.stdout

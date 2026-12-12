@@ -26,13 +26,13 @@
      CLAUDE_JOB_DIR=/tmp node plugins/google/live/calendar-width.mjs                          */
 import { readFileSync } from 'node:fs';
 
-// playwright 는 EdgeSquare e2e 의 것을 싣는다 — `PLAYWRIGHT_MJS` 로 덮는다(이슈 #1051).
-const { chromium } = await import(process.env.PLAYWRIGHT_MJS
-  || `${process.env.HOME}/git/EdgeSquare/tests/e2e/node_modules/playwright/index.mjs`);
+// playwright 자리와 화면 기다리기는 공용 모듈이 쥔다 — 자리는 `PLAYWRIGHT_MODULE`(패키지 디렉터리)로 덮는다(이슈 #1054·#20042).
+import { chromium, visit } from '../../../tests/live/_playwright.mjs';
 // 기본 호스트는 관제소 주소(`WATCHDOG_OPS`)의 호스트, 없으면 루프백이다(이슈 #1051).
 const OPS_HOST = (() => { try { return new URL(process.env.WATCHDOG_OPS).hostname; }
                           catch { return '127.0.0.1'; } })();
 const BASE = process.env.I169_BASE || `https://${OPS_HOST}:8197`;
+if (/:8097\b/.test(BASE)) throw new Error('라이브 콘솔에는 돌리지 않는다');
 /* 높이 축(이슈 #240 D)의 기준선 — 변경 전 코드가 도는 콘솔에서 잰 폰 390 월 뷰
    문서 높이. 숫자를 여기 박지 않고 증적을 읽는다(측정 상자·데이터 지문이 그
    파일에 함께 있다). */
@@ -74,7 +74,7 @@ for (const w of WIDTHS) {
   const ctx = await browser.newContext({ viewport: { width: w, height: 1000 } });
   const page = await ctx.newPage();
   for (const [label, q] of VIEWS) {
-    await page.goto(BASE + '/plan' + q, { waitUntil: 'networkidle' });
+    await visit(page, BASE + '/plan' + q);
     await page.waitForTimeout(150);
     const m = await page.evaluate(() => {
       const de = document.documentElement;

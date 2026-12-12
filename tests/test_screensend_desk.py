@@ -144,13 +144,12 @@ const unseen = async (code, body, see) => {
 S.unseen503 = () => unseen(503, { error: 'x' }, false);
 S.unseen502 = () => unseen(502, { state: 'failed', mid: 'm1', error: 'x' }, false);
 S.unseenopen = () => unseen(502, { state: 'failed', mid: 'm1', error: 'x' }, true);
-/* 닫기·끄기·셸 새로 읽기 — 글을 잃을 때만 묻는다 */
+/* 닫기·셸 새로 읽기 — 글을 잃을 때만 묻는다 */
 S.lose = async () => {
   const x = await shell(), { page, s } = x, a = await x.front(), b = await x.add('/decisions', 'behind'), c = await x.add('/merge', 'behind'), r = { dialogs: [] };
   page.on('dialog', (d) => { r.dialogs.push(d.type()); d.accept().catch(() => {}); });
   const fa = await x.frame(a); await fa.click('.topsend'); await x.up(fa); await x.go(b); r.empty = [await x.pill(a), await x.shut(a), await x.tab(a)];     /* 창만 열렸고 글이 없다 */
   let fb = await x.frame(b); await fb.click('.topsend'); await x.up(fb); await fb.fill('.ss textarea', '남은 글'); await sleep(150); r.pill = await x.pill(b); await x.esc(fb); await x.go(c);
-  await page.evaluate(() => { window.__say = []; wdDesk.power(false, (v) => __say.push(v)); }); r.off = await page.waitForSelector('#desk-ask[open]', { timeout: 5000 }).then(() => true, () => false); await page.click('#desk-ask .btn.ghost'); await sleep(50); r.say = await page.evaluate(() => __say);
   await page.evaluate(() => { window.__old = 1; }); s.change = { seq: 1, boot: 'C', kinds: [], iids: [] };      /* 관제소가 새로 올라왔다 — 글은 탭에 있으니 기다리지 않는다 */
   r.renewed = await page.waitForFunction(() => !window.__old && window.wdDesk && wdDesk.tabs && wdDesk.tabs().length, null, { timeout: 12000 }).then(() => true, () => false);
   await x.idle(); await x.go(b); fb = await x.frame(b); await fb.click('.topsend'); await x.up(fb); r.text = await fb.evaluate(() => document.querySelector('.ss textarea').value);
@@ -169,9 +168,12 @@ S.every = async () => {
   await f.evaluate(() => document.querySelector('.ss-toast').removeAttribute('data-fresh-hold')); r.after = await over();
   return { ...r, x };
 };
-/* 머지 큐는 제 타이머(여기선 1초)로 다시 읽는다 — 초점이 글 칸 밖이어도 창이 열린 동안은 안 읽는다 */
+/* 머지 큐는 제 타이머(여기선 1초)로 다시 읽는다 — 초점이 글 칸 밖이어도 창이 열린 동안은 안 읽는다.
+   다시 읽기는 이동이 아니라 같은 주소 받기다(목록 칸 갈기, 이슈 #20200 판 1) — 셸이 없는 창만 이동이라 둘 다 센다 */
 S.queue = async () => {
-  const x = await shell({ url: '/merge' }), { s } = x, a = await x.front(), n = () => s.navs.filter((u) => u.startsWith('/merge?wdslot')).length, over = async () => { const k = n(); await sleep(2600); return n() - k; }, r = {};
+  const x = await shell({ url: '/merge' }), a = await x.front(); let got = 0;
+  x.page.on('request', (q) => { const u = new URL(q.url()); if (u.pathname === '/merge' && u.searchParams.has('wdslot')) got++; });
+  const n = () => got, over = async () => { const k = n(); await sleep(2600); return n() - k; }, r = {};
   r.free = await over(); await x.idle(); const f = await x.frame(a); await f.evaluate(() => { wdScreenSend.press(); }); await x.up(f); await f.focus('.ss-cur'); r.open = await over(); r.still = await x.isUp(f);
   return { ...r, x };
 };
@@ -318,7 +320,7 @@ def test_an_unseen_failure_is_not_taken_away(scene, name):
 def test_the_shell_asks_only_when_text_would_be_lost(scene):
     r = scene("lose")
     assert r["empty"] == ["", "", None]                                         # 빈 창은 묻지 않고 닫힌다
-    assert "쓰는 중" in r["pill"] and r["off"] and r["say"] == [True]
+    assert "쓰는 중" in r["pill"]
     assert r["renewed"] and r["dialogs"] == [] and r["text"] == "남은 글"
 
 

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 WRAPPER = Path(__file__).resolve().parents[1] / "bin" / "subexec-claude-run"
-ACCEPT = '--settings {"crossSessionInbound":"accept"}'
+ACCEPT = '--settings {"crossSessionInbound":"accept","permissions":{"deny":["AskUserQuestion"]}}'
 
 
 def _b64(s):
@@ -224,3 +224,64 @@ def test_resume_and_once_do_not_get_the_accept_flag(tmp_path):
     _run_once(home, "t-once-noacc")
     assert _wait_for(home / "stub-ran")
     assert "--settings" not in (home / "stub-ran").read_text()
+
+
+# ---- 이름 있는 벌의 뿌리·트리(이슈 #20204 판 3 작업 4)
+SID = "0f0e0d0c-1111-4222-8333-944455556666"
+
+
+def _run_env(home, mode="bg", resume="-", envb64=None):
+    """가짜 claude 가 제 env 의 두 값과 argv 를 파일에 쓴다(다 쓴 뒤 이름을 바꿔 once 의 setsid 자식도 반쪽 파일을
+    안 보인다). 부르는 쪽 env 에는 `WATCHDOG_HOME`·`WATCHDOG_TREE` 를 둔다."""
+    stub = home / "claude-stub"
+    stub.write_text("#!/bin/sh\n"
+                    "printf '%s\\n' \"$@\" > \"$HOME/stub-args\"\n"
+                    "printf 'HOME_V=%s\\nTREE_V=%s\\nHOME_SET=%s\\nTREE_SET=%s\\n' "
+                    "\"$WATCHDOG_HOME\" \"$WATCHDOG_TREE\" \"${WATCHDOG_HOME+y}\" \"${WATCHDOG_TREE+y}\" "
+                    "> \"$HOME/stub-env.tmp\"\n"
+                    "mv \"$HOME/stub-env.tmp\" \"$HOME/stub-env\"\n")
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    wdh = home / "wd-pub"
+    wdh.mkdir(exist_ok=True)
+    env = dict(os.environ, HOME=str(home), SUBEXEC_CLAUDE=str(stub),
+               WATCHDOG_HOME=str(wdh), WATCHDOG_TREE="/srv/wd-pub")
+    argv = [str(WRAPPER), "t-env", _b64("안녕"), str(home), "-", mode, "-", "-", "-", resume]
+    if envb64 is not None:
+        argv.append(envb64)
+    return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=10)
+
+
+def _stub_env(home):
+    return dict(line.split("=", 1) for line in (home / "stub-env").read_text().splitlines())
+
+
+def test_bg_and_resume_drop_instance_env_before_claude(tmp_path):
+    """④ bg·resume 은 두 값을 지우고 claude 를 부른다 — 데몬이 처음 뜰 때 콘솔 유닛의 `WATCHDOG_HOME` 을 물려받으면
+    그 계정의 모든 세션이 이름 있는 벌로 간다. 세션의 두 값은 발사 settings `env` 가 준다."""
+    for i, resume in enumerate(("-", SID)):
+        home = tmp_path / f"h{i}"
+        home.mkdir()
+        p = _run_env(home, resume=resume)
+        assert p.returncode == 0, p.stderr
+        got = _stub_env(home)
+        assert got["HOME_SET"] == "" and got["TREE_SET"] == "", (resume, got)
+
+
+def test_once_keeps_instance_env(tmp_path):
+    """⑤ once 는 그대로 — 1턴 세션은 데몬을 안 거치고 콘솔 env 가 그 벌 것이다."""
+    p = _run_env(tmp_path, mode="once")
+    assert p.returncode == 0, p.stderr
+    assert _wait_for(tmp_path / "stub-env")
+    got = _stub_env(tmp_path)
+    assert got["HOME_V"] == str(tmp_path / "wd-pub") and got["TREE_V"] == "/srv/wd-pub"
+
+
+def test_b64env_rides_settings_env_field(tmp_path):
+    """⑥ b64env 를 주면 bg 의 `--settings` JSON 에 `env` 칸으로 실린다."""
+    import json
+    want = {"WATCHDOG_HOME": "/srv/h", "WATCHDOG_TREE": "/srv/t"}
+    p = _run_env(tmp_path, envb64=_b64(json.dumps(want)))
+    assert p.returncode == 0, p.stderr
+    args = (tmp_path / "stub-args").read_text().splitlines()
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings == {"crossSessionInbound": "accept", "permissions": {"deny": ["AskUserQuestion"]}, "env": want}

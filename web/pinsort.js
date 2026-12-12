@@ -13,30 +13,40 @@
    - 마우스·터치 둘 다 pointer events 로 받는다. 손잡이는 `.drag-h` 라 밀기·길게 누르기(web/swipe.js, web/sheet.js OWNED)는
      거기서 시작하지 않는다. 키보드 대체는 이 판 밖이다 — 시트의 고정·고정 해제 줄은 산다.
    - 흐름 화면의 행·카드 이름(셸 CSS 의 흐름 절)은 쓰지 않고 data 표식으로만 찾는다 — 그 이름은 흐름 화면 한 곳에만 산다
-     (tests/test_flow_view.py 이름 겹침 그물). */
+     (tests/test_flow_view.py 이름 겹침 그물).
+   - 행 바로 뒤 펼친 자리(`[data-rel-of]`, 행 칸 aria-controls 가 그 id — 이슈 #20284)는 행과 한 덩이로 옮긴다 — 행만 옮기면 자리가
+     이웃 행 뒤에 남아 그 행 칸이 남의 관련 이슈를 연다. */
 (function(){
   if(window._pinsort)return;
   window._pinsort=1;
   var WDB=window.WD_BASE||'';
-  var drag=null,sec=null,box=null,pid=null,before='',home=null,homeNext=null;
+  var drag=null,rel=null,sec=null,box=null,pid=null,before='',home=null,homeNext=null;
   function rows(){return Array.prototype.slice.call(box.querySelectorAll(':scope>[data-pin-iid]'));}
   function order(){return rows().map(function(r){return r.getAttribute('data-pin-iid');}).join(',');}
+  /* 행의 펼친 자리 — 바로 뒤 형제이고 행 칸이 가리키는 것만(없으면 null) */
+  function relOf(r){
+    var c=r.querySelector(':scope>[aria-controls]'),a=r.nextElementSibling;
+    return c&&a&&a.hasAttribute('data-rel-of')&&a.id===c.getAttribute('aria-controls')?a:null;
+  }
+  function tail(r){return relOf(r)||r;}
+  /* 행과 그 자리를 ref 앞으로(ref 가 null 이면 끝으로) */
+  function move(ref){box.insertBefore(drag,ref);if(rel)box.insertBefore(rel,drag.nextSibling);}
   /* 손가락 y 에 맞춰 같은 카드(행의 부모) 안 형제 행 사이로 옮긴다 — 행 가운데보다 위면 그 앞, 아니면 다음 행으로 */
   function place(y){
     var ks=rows().filter(function(r){return r!==drag;});
     for(var i=0;i<ks.length;i++){
       var b=ks[i].getBoundingClientRect();
-      if(y<b.top+b.height/2){if(drag.nextElementSibling!==ks[i])box.insertBefore(drag,ks[i]);return;}
+      if(y<b.top+b.height/2){if((rel||drag).nextElementSibling!==ks[i])move(ks[i]);return;}
     }
     var last=ks[ks.length-1];
-    if(last&&last.nextElementSibling!==drag)box.insertBefore(drag,last.nextSibling);
+    if(last&&tail(last).nextElementSibling!==drag)move(tail(last).nextSibling);
   }
   /* keep: 구획의 `dnd` 를 남긴다 — 저장(send)이 끝날 때 뗀다 */
   function finish(keep){
     var el=drag;
     if(el)el.classList.remove('dragging');
     if(sec&&!keep)sec.classList.remove('dnd');
-    drag=null;pid=null;
+    drag=null;rel=null;pid=null;
     return el;
   }
   document.addEventListener('pointerdown',function(e){
@@ -46,8 +56,8 @@
     if(!h)return;
     var r=h.parentNode;
     if(!r)return;
-    drag=r;sec=h.closest('[data-pinsort]');box=r.parentNode;
-    home=box;homeNext=r.nextElementSibling;before=order();pid=e.pointerId;
+    drag=r;rel=relOf(r);sec=h.closest('[data-pinsort]');box=r.parentNode;
+    home=box;homeNext=(rel||r).nextElementSibling;before=order();pid=e.pointerId;
     r.classList.add('dragging');sec.classList.add('dnd');
     /* 캡처는 손잡이가 아니라 안정 노드(행의 부모 카드)에 건다 — place() 가 행을 옮기면 캡처 대상이 트리에서 잠깐 빠지고, 그 순간
        캡처를 푸는 엔진이 있다(reorder.js 리뷰 I2 와 같은 이유) */
@@ -85,8 +95,11 @@
   }
   function cancel(e){
     if(!drag||e.pointerId!==pid)return;
-    var el=finish();
-    if(el.isConnected&&home&&(el.parentNode!==home||el.nextElementSibling!==homeNext))home.insertBefore(el,homeNext);
+    var a=rel,el=finish();
+    if(el.isConnected&&home&&(el.parentNode!==home||(a||el).nextElementSibling!==homeNext)){
+      home.insertBefore(el,homeNext);
+      if(a&&a.isConnected)home.insertBefore(a,el.nextSibling);
+    }
   }
   document.addEventListener('pointerup',drop);
   document.addEventListener('pointercancel',cancel);

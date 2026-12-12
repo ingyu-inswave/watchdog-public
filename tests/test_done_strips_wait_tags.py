@@ -19,7 +19,7 @@ import batch
 import issues
 import tracker
 
-WAITS = ("wait:decision", "wait:push", "wait:merge", "wait:slot")
+WAITS = ("wait:decision", "wait:push", "wait:merge", "wait:slot", "wait:acct")
 
 
 def _tags(conn, iid):
@@ -39,7 +39,7 @@ def test_the_names_match_the_resume_paths():
     tracker 가 이름의 주인이다(이슈 #768 — batch.resume_on_slot 이 이 상수를 읽는다)."""
     assert set(tracker.WAIT_TAGS_DROPPED_ON_DONE) == {
         tracker.WAIT_DECISION_TAG, batch.WAIT_PUSH_TAG, batch.WAIT_MERGE_TAG,
-        tracker.WAIT_SLOT_TAG, tracker.NO_LAUNCH_TAG}
+        tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.NO_LAUNCH_TAG}
 
 
 def test_done_strip_set_equals_the_inheritance_wait_set():
@@ -141,15 +141,15 @@ def test_reopened_issue_is_not_launched_by_the_next_push(conn, launches,
     죽어서 초록이면 안 된다."""
     monkeypatch.setattr(batch, "PUSH_STATE_PATH",
                         str(tmp_path / "push-state.json"))
-    reopened = tracker.create(conn, "닫았다 다시 연다", tags="wait:push", size="M")
-    waiting = tracker.create(conn, "대기 중", tags="wait:push", size="M")
+    reopened = tracker.create(conn, "닫았다 다시 연다", tags="wait:push,repo:edge", size="M")   # 저장소를 정한 대기(이슈 #20179 판 2)
+    waiting = tracker.create(conn, "대기 중", tags="wait:push,repo:edge", size="M")
     tracker.update(conn, reopened, state="done")
     tracker.update(conn, reopened, state="open")
     batch.resume_on_push(tip="aaa1111")                    # 기준선
     n, _ = batch.resume_on_push(tip="bbb2222")
     assert launches == [waiting]
     assert n == 1
-    assert _tags(conn, reopened) == ""
+    assert _tags(conn, reopened) == "repo:edge"
 
 
 def test_reopened_child_is_not_launched_by_the_parent_merge(conn, launches):

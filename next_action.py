@@ -2,9 +2,8 @@
 넘어가는 일(갈래)과 그 자리 동작을 정한다.
 
 갈래는 다섯이고 순서가 곧 우선순위다: 머지 실패 → 멈춤 → 답 기다림 → 계정 → 안 본 리포트(#2349 결정 2349.2 의 3 — 옛
-차례는 #1327 결정 5 의 답 기다림 → 머지 실패 → 멈춤). 「지금」 화면은 그 앞뒤에 경고·승인 대기를 끼운 판정 차례
-`LANES` 를 쓰고(판단 72), 그 두 갈래 후보는 지금 화면 재료(`now_facts`)만 만든다. 판정은 **한 곳**
-`decide(hits)` 다 — 「지금」의 다음 할 일 카드(`card`), 이슈 상세 머리 한 줄(`for_issue`), 그리고 2라운드의 알림 이슈별
+차례는 #1327 결정 5 의 답 기다림 → 머지 실패 → 멈춤). 옛 「지금」 화면만 쓰던 경고·승인 대기 갈래(`LANES`·`now_facts`)는
+걷었다(이슈 #20235). 판정은 **한 곳** `decide(hits)` 다 — 할 일 화면 카드(`card`), 이슈 상세 머리 한 줄(`for_issue`), 그리고 2라운드의 알림 이슈별
 묶음 머리가 같은 함수를 부른다(결정 26). 한 이슈는 한 행이고, 앞선 갈래에 서며 뒤 갈래 이름은 「그 밖에 …」다(결정 29).
 
 후보(hit)는 이 모듈이 모은다(`collect`).
@@ -26,11 +25,7 @@ import sessionlist as sl
 import tracker
 
 ORDER = ("fail", "stall", "ask", "acct", "rep")
-NAMES = {"ask": "답 기다림", "fail": "머지 실패", "stall": "멈춤", "acct": "계정", "rep": "안 본 리포트",
-         "warn": "경고", "appr": "승인 대기"}
-# 판정 차례(#2349 판단 72) — 경고 · 머지 실패 · 멈춤 · 답 기다림 · 승인 대기 · 계정 · 리포트. 경고·승인 대기 후보는
-# `now_facts` 만 만든다 — `collect` 만 부르는 쪽(할 일·알림 묶음·이슈 머리 줄)의 카드 갈래는 `ORDER` 그대로다(`card`).
-LANES = ("warn",) + ORDER[:3] + ("appr",) + ORDER[3:]
+NAMES = {"ask": "답 기다림", "fail": "머지 실패", "stall": "멈춤", "acct": "계정", "rep": "안 본 리포트"}
 SESSION_KINDS = ("ask", "stall")        # 세션 목록이 있어야 아는 갈래(결정 21) — 모르면 「세는 중」
 PER_KIND = 3                            # 갈래마다 처음 보이는 행 수(결정 9)
 REPORT_HOURS = 24                       # 안 본 리포트 창(결정 6)
@@ -40,7 +35,7 @@ ACCT_WHY = ("relogin", "limit")         # 계정 행의 까닭 — 재로그인 
 # 2라운드(알림 이슈별 묶음)가 알림 종류를 갈래로 접는 표(결정 26 「2라운드로 넘길 말」). 멈춤·계정은 알림이 아니라
 # 상태에서 정하므로 없다. 묶음 머리 동작은 이 표가 아니라 `decide` 가 지금 상태로 정한다.
 NOTIFICATION_KIND = {"decision": "ask", "report_ask": "ask", "blocked": "ask", "merge_fail": "fail",
-                     "report_done": "rep", "session_end": "rep", "chain_done": "rep"}
+                     "report_done": "rep", "session_end": "rep", "chain_done": "rep", "work_done": "rep"}
 
 # 세션 물음 종류 → 갈래 행의 이름(흐름 `_WAIT_TEXT` 와 같은 낱말, 「물음」만 세션 물음으로 — 결정 30 시안)
 _ASK_WORD = {"card": "질문 카드", "perm": sl.PERM_WORD, "ask": "세션 물음", "held": "글 승인 기다림",
@@ -55,17 +50,16 @@ DETAIL_CUT = 120
 def decide(hits):
     """이슈 하나의 후보들 → 앞선 갈래 하나와 그 동작, 그리고 「그 밖에」 이름들. 후보가 없으면 None.
 
-    hits: 같은 이슈의 후보 dict 목록(순서 무관) — 칸은 `kind`(LANES 의 하나)와 갈래별 재료(`collect`·`now_facts` 가 짓는다).
+    hits: 같은 이슈의 후보 dict 목록(순서 무관) — 칸은 `kind`(ORDER 의 하나)와 갈래별 재료(`collect` 가 짓는다).
     반환: `{"kind", "name", "hit", "action": {"kind", "label"}, "also": [이름…], "kinds": [갈래…]}`. `kinds` 는 이 이슈에
-    걸린 갈래 전부(LANES 순) — 행이 어느 갈래에 서든 머지 실패 수는 이것으로 센다(`merge_fail_count`). `also` 는 앞선 후보가 스스로 단
-    덧말(세션 물음과 결정이 함께면 「결정 N건」, B8) 뒤에 나머지 갈래 이름을 LANES 순으로 한 번씩 잇는다. 경고·승인 대기 후보가
-    없으면 LANES 순은 곧 ORDER 순이다.
+    걸린 갈래 전부(ORDER 순) — 행이 어느 갈래에 서든 머지 실패 수는 이것으로 센다(`merge_fail_count`). `also` 는 앞선 후보가 스스로 단
+    덧말(세션 물음과 결정이 함께면 「결정 N건」, B8) 뒤에 나머지 갈래 이름을 ORDER 순으로 한 번씩 잇는다.
     동작 이름은 흐름의 `ACTION_LABEL` 과 같은 말이다(결정 25·26).
 
     `late` 를 단 멈춤 후보(`stall_hit` — 사슬 갈래만으로 선 멈춤, 이슈 #20018)는 안 본 리포트 뒤다 — 결과를 읽고 나서 띄우거나
     닫는다."""
     hs = sorted((h for h in hits or () if h.get("kind") in NAMES),
-                key=lambda h: len(LANES) if h.get("late") else LANES.index(h["kind"]))
+                key=lambda h: len(ORDER) if h.get("late") else ORDER.index(h["kind"]))
     if not hs:
         return None
     top = hs[0]
@@ -74,7 +68,7 @@ def decide(hits):
         name = NAMES[h["kind"]]
         if h["kind"] != top["kind"] and name not in also:
             also.append(name)
-    kinds = [k for k in LANES if any(h["kind"] == k for h in hs)]
+    kinds = [k for k in ORDER if any(h["kind"] == k for h in hs)]
     return {"kind": top["kind"], "name": NAMES[top["kind"]], "hit": top, "action": _action(top), "also": also,
             "kinds": kinds}
 
@@ -98,10 +92,6 @@ def _action(h):
         return {"kind": "resume", "label": launch_word(h.get("row") or {})}
     if k == "acct":
         return {"kind": "account", "label": "계정 화면"}
-    if k == "warn":
-        return {"kind": "open", "label": "그 화면 열기"}
-    if k == "appr":
-        return {"kind": "approve", "label": "머지 승인"}
     return {"kind": "report", "label": "리포트 열기"}
 
 
@@ -271,28 +261,6 @@ def account_hits():
     return sorted(out, key=lambda h: h["name"])
 
 
-def warn_hits(problems):
-    """「지금」 경고 갈래 후보 — `now_model.side` 의 `problems`([(글, 갈 곳)]) 를 들어온 차례 그대로."""
-    return [{"kind": "warn", "iid": None, "text": str(t), "href": str(h or ""), "seq": i}
-            for i, (t, h) in enumerate(problems or ())]
-
-
-def appr_hits(conn, now):
-    """「지금」 승인 대기 갈래 후보 — `waiting` 머지 요청 하나에 하나. 행이 지워진 이슈의 요청은 뺀다
-    (`merge_fail_hits` 와 같은 규칙)."""
-    reqs = tracker.merge_reqs(conn, "waiting")
-    issues = _titles(conn, (r["issue_id"] for r in reqs if r.get("issue_id") is not None))
-    out = []
-    for req in reqs:
-        issue = issues.get(req.get("issue_id"))
-        if issue is None:
-            continue
-        out.append({"kind": "appr", "iid": req["issue_id"], "title": issue.get("title") or "", "rid": req["id"],
-                    "repo_label": merge_queue._repo_label(merge_queue._repo_of(req)), "at": req.get("created") or "",
-                    "wait_min": _minutes(req.get("created"), now)})
-    return out
-
-
 def _titles(conn, ids):
     ids = sorted({int(i) for i in ids})
     if not ids:
@@ -350,30 +318,16 @@ def collect(conn, *, now=None, viewer=None, user=None):
         hits.setdefault(h["iid"], []).append(h)
     for h in report_hits(conn, at, reader(conn, user if user is not None else viewer)):
         hits.setdefault(h["iid"], []).append(h)
-    loose += account_hits()
+    # 계정은 다시 로그인할 것만 — 한도 문턱(`limit`)은 고장도 할 일도 아니다(기다리면 풀린다, 이슈 #20256). 한도는 상태 표시줄 몫이다
+    loose += [a for a in account_hits() if a["why"] != "limit"]
     return {"hits": hits, "loose": loose, "sess": m.get("sess") or "ok", "at": at, "note": m.get("note") or ""}
-
-
-def now_facts(conn, *, now=None, viewer=None, user=None, problems=()):
-    """「지금」 손댈 것의 재료 — `collect` 에 승인 대기(이슈별 `hits`)와 경고(`loose`)를 더하고 `lanes=LANES` 를 단다.
-    `card(now_facts(...))` 만 경고·승인 대기 갈래를 낸다(R1)."""
-    facts = collect(conn, now=now, viewer=viewer, user=user)
-    for h in appr_hits(conn, facts["at"]):
-        facts["hits"].setdefault(h["iid"], []).append(h)
-    facts["loose"] = warn_hits(problems) + facts["loose"]
-    facts["lanes"] = LANES
-    return facts
 
 
 def _sort(k, entries):
     """갈래 안 정렬(B8) — 답 기다림은 오래 기다린 것 먼저, 멈춤은 최근에 멈춘 것 먼저(이슈 #20018 판단 16 — 둘 다 모르는 시각은
     맨 뒤), 머지 실패는 오래된 실패 먼저,
-    계정은 이름 순, 안 본 리포트는 새것 먼저. 경고는 들어온 차례, 승인 대기는 오래된 것 먼저(#2349 판단 72)."""
-    if k == "warn":
-        entries.sort(key=lambda e: e["hit"].get("seq") or 0)
-    elif k == "appr":
-        entries.sort(key=lambda e: e["hit"].get("at") or "")
-    elif k in ("ask", "stall"):
+    계정은 이름 순, 안 본 리포트는 새것 먼저."""
+    if k in ("ask", "stall"):
         sign = -1 if k == "ask" else 1
         entries.sort(key=lambda e: (e["hit"].get("wait_min") is None, sign * (e["hit"].get("wait_min") or 0)))
     elif k == "fail":
@@ -389,9 +343,8 @@ def card(facts):
     한 이슈는 한 행(결정 29)이고 갈래 수도 행으로 센다 — 머지 실패만은 행이 선 갈래와 무관하게 실패가 걸린 이슈 수다
     (`merge_fail_count`, 신호 띠와 같은 수). 세션 갈래는 세션 상태를 모르면 수가 None 이다.
 
-    갈래 열쇠는 `facts["lanes"]`(없으면 `ORDER`) — `now_facts` 만 `LANES` 를 달아 경고·승인 대기 갈래가 선다. `collect`
-    재료에 그 후보가 섞여 들어와도 갈래가 없으니 버린다(R1)."""
-    lanes = tuple(facts.get("lanes") or ORDER)
+    갈래 열쇠는 `ORDER` 다 — 재료에 모르는 갈래 후보가 섞여 들어와도 갈래가 없으니 버린다(R1)."""
+    lanes = ORDER
     rows = {k: [] for k in lanes}
     for iid, hs in facts["hits"].items():
         d = decide([h for h in hs if h.get("kind") in lanes])
@@ -410,11 +363,6 @@ def card(facts):
     counts = {k: (len(rows[k]) if known or k not in SESSION_KINDS else None) for k in lanes}
     counts["fail"] = merge_fail_count(d for k in lanes for d in rows[k])
     return {"rows": rows, "counts": counts, "sess": facts["sess"], "at": facts["at"], "note": facts["note"]}
-
-
-def ask_count_known(card_m):
-    """신호 띠 「결정」 칸이 읽는 답 기다림 행 수 — 세션 상태를 모르면 None(결정 27)."""
-    return card_m["counts"].get("ask")
 
 
 # ── 이슈 하나(상세 머리 한 줄) ────────────────────────────────────────────────
@@ -451,9 +399,12 @@ def for_issue(conn, iid, *, now=None, viewer=None, user=None, seen_override=None
                 hits += [stall_hit(r) for r in part["stall"]]
             elif row.get("now") == "run":
                 run = row
+    # 이 이슈 자신의 산 세션 행 — `run` 은 사슬 대표 행이라 조정 이슈에서는 조각 세션일 수 있다(이슈 #20306). 머리 줄이 누구의
+    # 몇 회차인지 이것으로 가른다
+    own = flow._pick_session([r for r in _srows if r.get("iid") == iid and r.get("live")]) if run is not None else None
     hits += merge_fail_hits(conn, at, iid=iid)
     hits += report_hits(conn, at, who, iid=iid, seen_override=seen_override)
-    return {"next": decide(hits), "sess": sess, "issue": issue, "run": run,
+    return {"next": decide(hits), "sess": sess, "issue": issue, "run": run, "own": own,
             # 흐름 행(없으면 None) — 머리 줄의 「N회차 세션 시각 종료됨」이 회차 끝 시각(`last_at`)을 읽는다(이슈 #1487)
             "row": row,
             "seen": tracker.seen_get(conn, iid, who) if who is not None else None}

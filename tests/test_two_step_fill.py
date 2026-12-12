@@ -64,13 +64,13 @@ def test_fill_still_replaces_notify_marks():
 
 
 def test_fill_machine_values_and_escape():
-    assert prompt_pieces.MACHINE == ("wd_bin", "wd_dir", "wd_ctx")
+    assert prompt_pieces.MACHINE == ("wd_bin", "wd_dir", "wd_ctx", "wd_home")
     got = prompt_pieces.fill_machine("a {wd_bin}/x {{wd_bin}} {wd_ctx}", VALS)
     assert got == "a /B/x {wd_bin} ctx"
 
 
 def test_fill_machine_defaults_to_paths():
-    assert prompt_pieces.fill_machine("{wd_bin}|{wd_dir}|{wd_ctx}") == "|".join(
+    assert prompt_pieces.fill_machine("{wd_bin}|{wd_dir}|{wd_ctx}|{wd_home}") == "|".join(
         prompt_pieces.paths()[k] for k in prompt_pieces.MACHINE)
 
 

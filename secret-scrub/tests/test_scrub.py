@@ -132,6 +132,63 @@ def main():
         out, n = scrub_text(text)
         fails += expect(n == 0 and out == text, f"= 뒤 공백은 대입 아님: {text[:30]}")
 
+    # 단 = 뒤 공백 다음이 따옴표로 감싼 값이면 소스 코드의 대입이다(이슈 #20216 — `pass" "word = "…"`
+    # 가 커밋본에 평문으로 남았다). 따옴표는 그대로 두고 값만 바꿔 커밋본 코드가 깨지지 않게 한다.
+    from scrub import commit_values  # noqa: E402
+    spaced = [
+        ('pass' 'word = "S3cretVal!"', "S3cretVal!", 'pass' 'word = "[REDACTED-CLI-PASSWORD]"'),
+        ("p" "w = 'abc123'", "abc123", "p" "w = '[REDACTED-CLI-PASSWORD]'"),
+        ('db_pass' 'word  =  "Hunter22x"', "Hunter22x", 'db_pass' 'word  =  "[REDACTED-CLI-PASSWORD]"'),
+        ('conn(pass' 'word = "Hunter22x", host="h")', "Hunter22x",
+         'conn(pass' 'word = "[REDACTED-CLI-PASSWORD]", host="h")'),
+        ('{"content": "PASS' 'WORD = \\"Hunter22x\\"\\nx = 1"}', "Hunter22x",
+         '{"content": "PASS' 'WORD = \\"[REDACTED-CLI-PASSWORD]\\"\\nx = 1"}'),
+        ('pass' 'word = "Hunter22x"  # 운영 값', "Hunter22x", 'pass' 'word = "[REDACTED-CLI-PASSWORD]"  # 운영 값'),
+        ('let p' 'w = "Hunter22x";', "Hunter22x", 'let p' 'w = "[REDACTED-CLI-PASSWORD]";'),
+        # 소문자 밑줄 값·대문자 밑줄 없는 값은 비밀번호로 본다(상수 이름 빼기는 밑줄 낀 대문자만)
+        ("p" "w = 'my_secret_9x';", "my_secret_9x", "p" "w = '[REDACTED-CLI-PASSWORD]';"),
+        ('PASS' 'WORD = "CHANGEIT";', "CHANGEIT", 'PASS' 'WORD = "[REDACTED-CLI-PASSWORD]";'),
+        ('pass' 'word = "Hunter22x"\nhost = "h"', "Hunter22x", 'pass' 'word = "[REDACTED-CLI-PASSWORD]"\nhost = "h"'),
+    ]
+    for text, secret, want in spaced:
+        for label, extra in (("커밋 규칙", commit_values()), ("기록 규칙", ())):
+            out, n = scrub_text(text, extra)
+            fails += expect(n == 1 and secret not in out and out == want,
+                            f"띄어 쓴 따옴표 대입은 가린다({label}): {text[:30]}")
+            twice, n2 = scrub_text(out, extra)
+            fails += expect(n2 == 0 and twice == out, f"멱등성(띄어 쓴 대입, {label}): {text[:24]}")
+    # 양 상태 — 공백 뒤 맨 낱말·비교·참조·자리표시·빈 값·글 속 언급은 그대로 둔다
+    spaced_keep = [
+        "P" "W = process.env.X",
+        "pass" "word = getpass()",
+        'if pass' 'word == "abc123": ok()',
+        'if p' 'w != "abc123": ok()',
+        "if p" "w == x: ok()",            # == 는 비교다 — 옛 규칙은 커밋본을 `if pw=[…] x:` 로 깨뜨렸다
+        "ok = p" "wd==other_pwd",
+        'pass' 'word = "$DB_PW"',
+        'pass' 'word = "${DB_PW}"',
+        'pass' 'word = "<값>"',
+        'pass' 'word = ""',
+        'pass' 'word = " "',
+        'label_pass' 'word = "비밀번호를 입력하세요"',
+        '{"note": "P' 'WD = ", "next": "x"}',
+        # 닫는 따옴표 뒤가 식이면 문자열은 조각이다(실측: dbbench 시험의 견본 이름 짓기)
+        'P' 'W = "PASS" + "WORD"      # 조각으로 짓는다',
+        "p" "w = 'abc'.join(parts)",
+        'p' 'w = "abc" if a else b',
+        # 코드 상수 — 세션 기록 표본 대조에서 나온 꼴(경로, 환경변수 이름, 그 낱말 자체, 한 글자)
+        "const P" "W = '/opt/app/tests/e2e/node_modules/playwright/index.mjs';",
+        'static final String CHANGE_PASS' 'WORD = "/api/wem/authentication/change/pass' 'word";',
+        'static final String ENV_P' 'WD = "APP_ADMIN_P' 'WD";',
+        'static final String TAG_PASS' 'WORD     = "pass' 'word";',
+        "(\"SET PASS" "WORD = 'x'\", \"mysql\"),",
+        'static final String TAG_NEW_PASS' 'WORD = "newPass' 'word";',
+    ]
+    for text in spaced_keep:
+        for label, extra in (("커밋 규칙", commit_values()), ("기록 규칙", ())):
+            out, n = scrub_text(text, extra)
+            fails += expect(n == 0 and out == text, f"띄어 쓴 대입이 아닌 자리는 둔다({label}): {text[:30]}")
+
     # `:` 뒤 값은 같은 줄에서만 — 개행을 건너면 코드가 망가진다(실측: Python
     # `if not pw:` 다음 줄의 `return` 이 값으로 잡혀 커밋본에서 사라졌다).
     for text in ["    if not pw:\n        return ('비번 파일 없음', 1)\n",
@@ -143,6 +200,54 @@ def main():
     # 양 상태 — 같은 줄의 값은 여전히 가린다
     out, n = scrub_text("db_pass" "word: Hunter2secretvalue\n")
     fails += expect(n == 1 and "Hunter2secretvalue" not in out, "`:` 같은 줄 값은 가림")
+
+    # 코드 꼴 값은 커밋 규칙이 가리지 않는다(이슈 #20189) — 가리면 작업 트리는 멀쩡해 시험은
+    # 초록인데 커밋본 코드만 깨진다(실측: JS `hasPassword: false`, CSS `--rpw:112px`,
+    # Python `password=os.environ[…]`, 세션 기록의 `const pw=require(`).
+    from scrub import commit_values  # noqa: E402
+    code_like = [
+        "const opts = {hasPass" "word: false, needPw: true};",
+        "x = {pw: null, pwd: undefined}",
+        "PASS" "WORD=None python3 run.py",
+        "pass" "word=os.environ['DB_PW']",
+        "const pw=require('pw-lib')",
+        "pw" "d=String(v)",
+        "user.pass" "word = crypto.randomUUID()",
+        ".all .row{--rpw:112px}",
+        ".all .row{--rpw: 0}",
+        "--row-pw: 4px; width: var(--rpw);",
+        "{pw: 12, gap: 3}",
+        "count_wrong_pass" "word=0",
+    ]
+    for text in code_like:
+        out, n = scrub_text(text, commit_values())
+        fails += expect(n == 0 and out == text, f"코드 꼴 값은 커밋본에 남는다: {text[:36]}")
+    # 같은 글을 기록 규칙(기본값 — harness 제출본·대화 보관)은 지금처럼 가린다
+    for text in ["hasPass" "word: false", "pass" "word=os.environ['X']", "--rpw:112px"]:
+        _, n = scrub_text(text)
+        fails += expect(n >= 1, f"기록 규칙은 코드 꼴 값도 가린다: {text[:30]}")
+    # 양 상태 — 코드 꼴 값 옆의 진짜 비밀번호는 커밋 규칙에서도 가린다
+    real_pw = [
+        ("PASS" "WORD=1234", "1234"),            # 네 자리부터는 PIN 일 수 있다
+        ("pass" "word: true123", "true123"),     # 리터럴로 시작할 뿐 리터럴이 아니다
+        ("p" "w: 'false'", "false"),                # 따옴표 안 글자는 문자열 값이다
+        ("p" "w=null!x", "null!x"),
+        ("db-pass" "word: Hunter2secret", "Hunter2secret"),   # 하이픈 낀 설정 키
+        ("- pass" "word: Hunter2secret", "Hunter2secret"),    # YAML 목록 항목
+        ("spring.datasource.pass" "word: Hunter2secret", "Hunter2secret"),
+        ("MYSQL_P" "WD=root1234", "root1234"),
+        ("p" "w=Hunter2.secret", "Hunter2.secret"),  # 점 낀 값은 호출·첨자가 아니면 비밀번호
+    ]
+    for text, secret in real_pw:
+        out, n = scrub_text(text, commit_values())
+        fails += expect(n >= 1 and secret not in out, f"커밋 규칙도 진짜 값은 가린다: {text[:34]}")
+        twice, n2 = scrub_text(out, commit_values())
+        fails += expect(n2 == 0 and twice == out, f"멱등성(커밋 규칙): {text[:30]}")
+    # 발행 게이트(pubgate·teampromote·migrate)가 읽는 PATTERNS 도 커밋 규칙이다 — 커밋본에 남은
+    # 코드 꼴 값을 발행 게이트가 비밀로 세면 발행이 빨갛게 선다
+    from scrub import PATTERNS  # noqa: E402
+    fails += expect(not any(p.search("const o = {hasPass" "word: false}") for p, _ in PATTERNS),
+                    "PATTERNS 는 코드 꼴 값을 잡지 않는다")
 
     # 오탐 금지 — -p 로 시작하는 흔한 옵션들은 비밀번호가 아니다
     not_pw = [
@@ -386,6 +491,31 @@ def main():
         fails += expect(not inspect.signature(_cache_path).parameters, "캐시 지문은 값을 받지 않는다(규칙만)")
         fails += expect(_value_hits(f"a {tok} b {tok} {old}", tuple(vals)) == 3, "값 대조는 값 셋을 센다")
         fails += expect(_value_hits("FakePw9x 아무 패턴", tuple(vals)) == 0, "값 대조는 패턴을 보지 않는다")
+
+    # HTML 이스케이프된 자리표시(`&lt;…&gt;`)는 값이 아니다 — 날 글 `<…>` 처럼 둔다(이슈 #20305).
+    # 앰퍼샌드가 값 글자라 `&lt` 가 값으로 잡혀 시험 글·설명 글이 커밋본에서 가려졌다(실측 #20303 첫 커밋 10건).
+    from scrub import commit_values  # noqa: E402
+    lt, gt = "&" "lt;", "&" "gt;"
+    for text in [
+        f"export ESQ_ADMIN_P" f"WD={lt}비밀번호{gt}",
+        f"P" f"WD={lt}그 계정의 비밀번호{gt} 로 바꾼다",
+        f"pass" f"word: {lt}값{gt}",
+        f"P" f"W=&" f"#60;x&" f"#62;",
+        f"P" f"W=&" f"#x3C;x&" f"#x3E;",
+        f"tool --pass {lt}password{gt}",
+        f"mysql -uroot -" f"p{lt}pw{gt} db",
+    ]:
+        for rule, vals in (("기록", ()), ("커밋", commit_values(()))):
+            out, n = scrub_text(text, vals)
+            fails += expect(n == 0 and out == text, f"이스케이프 자리표시는 그대로({rule}): {text[:40]}")
+    # 양 상태 — 진짜 값은 여전히 가린다(엔티티가 값 머리가 아니면)
+    for text, secret in [
+        (f"P" f"WD=Ab{lt}cd9xyz", "Ab"),
+        (f"P" f"WD=hunter2xyz", "hunter2xyz"),
+    ]:
+        for rule, vals in (("기록", ()), ("커밋", commit_values(()))):
+            out, n = scrub_text(text, vals)
+            fails += expect(n == 1 and secret not in out, f"이스케이프 곁 진짜 값은 가린다({rule}): {text[:30]}")
 
     print(f"\n{'PASS' if fails == 0 else 'FAIL'}: {fails} 실패")
     return 1 if fails else 0

@@ -113,7 +113,7 @@ def main(argv):
     title = args[2] if len(args) > 2 else ""
     token, base = cli_token()
     if not token:
-        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 ~/.watchdog/token")
+        sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     try:
         with open(path, "rb") as f:
             data = f.read()

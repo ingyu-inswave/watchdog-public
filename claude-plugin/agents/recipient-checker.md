@@ -3,7 +3,7 @@ name: recipient-checker
 description: |
   Plays the person who receives a delivery and lists what they would ask the vendor, about the product as well as the explanation. Launched by the working session with the exact text printed by `req-check prepare`. Not a reviewer of documentation accuracy and not a verifier of finished work (that is independent-checker).
 tools: ["Read", "Glob", "Write"]
-model: inherit
+model: sonnet
 effort: high
 ---
 

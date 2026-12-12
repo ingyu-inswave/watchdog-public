@@ -3,12 +3,17 @@
    의 검색 창 넘김)은 공용 모듈 `window.wdFilter`(web/filterbox.js — 이 스크립트 **앞**에 실린다)가 한다. 여기는 「무엇을 거르나」만
    넘긴다(`wdFilter.mount(input, eng)`). 규칙은 번호 앞자리·제목 낱말 모두(대소문자 무시, `wdFilter.match`)이고 본문은 안 본다.
    - apply(곧바로): 화면의 행을 거른다(`localFilter`) — 서버 조각은 2~4초 걸려 그것만 기다리면 「치는 대로」가 아니다.
-     행의 `data-ids`(번호, 차례별은 사슬 구성원까지)·`data-title` 을 보고, 안 맞는 행·빈 묶음을 숨기고 묶음 개수를 고치고 정지
+     행의 `data-ids`(번호, 차례별은 사슬 구성원까지)·`data-first`(그 행이 든 일의 처음 이슈 번호 — 칸 글과 **같을** 때만 그 일의 행이 모두
+     걸린다, 이슈 #20134 판단 46)·`data-title` 을 보고, 안 맞는 행·빈 묶음을 숨기고 묶음 개수를 고치고 정지
      행·길잡이 줄(`data-guides`)을 켜고 끈다. 그렇게 거른 목록은 뿌리에 `data-lq` 를 단다. 차례별 길잡이의 「끝난 이슈까지 만든
      순에서 보기 — n건」(판단 7·41)은 n 을 서버만 센다 — 글이 바뀌면 n 자리(`data-mn`, 그 수의 글 `data-mq`)를 숨겼다가 서버
      맞춤이 새 n 으로 채운다. 차례별 대기는 앞 `issues.WAIT_FOLD_AFTER` 건 뒤를 숨긴 채(`data-wover`) 싣고 「대기 n건 모두」 줄
      (`data-wmore`, 판단 40)로 넘긴다 — 거를 때만 그 뒤 행에서 맞는 것을 켜고 줄은 숨긴다. 만든 순은 행이 빈 만든 날 머리
      (`data-mv-day`)와 표(`data-mv-tbl`)도 숨긴다. 0건이면 길잡이의 「본문까지 찾기」 줄은 숨는다(0건 줄 단추가 같은 일).
+   - 번호 주소 꼴 가운데 `#N` 이 목록 행의 `data-first` 와 같으면(`firstJump`, 판단 46 — 앞 `#` 있어도) 화면이 그 일을 거르고 한 줄을 낸다. 서버 조각·주소 싣기·
+     Enter 는 그대로 번호 바로 가기다.
+   - 칸 아래 일 상태 한 줄(판단 46·56): 칸 글이 이슈 둘 이상인 일의 처음 이슈 번호면 뿌리의 `[data-wline]` 자리에 「#N · 일 아직 — 막는 것 … ·
+     이 일 S건 가운데 목록에 k건」을 낸다 — 앞부분과 S 는 뿌리 `data-works`(서버가 싣는다), k 는 보이는 행에서 센다(`wdFilter.workLine`).
    - 수(판단 45): 차례별은 화면에 서는 행 수. 만든 순·상태별(더 받는 목록)은 서버 몸통 뿌리의 `data-wd-total`(그 `q` 로 센 전체
      수)을 그 뿌리의 `data-q` 가 지금 글과 같을 때만 쓰고, 아니면 화면 수 + 「+」(조회 상한에 닿은 몸통은 수 표지가 없다).
      0건 줄(`ui.filter_zero`)은 몸통 안에 있어 몸통과 함께 갈린다. 상태별에서 칩이 걸렸거나 완료만 걸렸거나 요건 거르기인
@@ -18,12 +23,15 @@
      `[data-pane=made]`)을, 상태별은 목록 몸통 조각(`…&frag=rows`, 뿌리 `[data-pane=ilist]`)을 받아 갈아 낀다(화면에 없던 행도
      온다). 서버가 거른 목록은 뿌리에 `data-q` 가 선다. 칸은 갈지 않으니 포커스가 남는다. 몸통 밖 빠른 등록 폼의 돌아올 자리
      (`input[name=back]`)도 지금 글로 고친다.
-   - 차례별에서 화면 거르기가 고른 행을 숨기면 flow.js 의 `window._wfFollow` 가 고름·상세 칸을 걸린 첫 행으로 옮긴다
-     (0건이면 상세 칸에 안내 한 줄, 이슈 #2368) — 서버 조각을 기다리는 동안 상세 칸이 목록에 없는 이슈에 남지 않는다.
+   - 목록 밖 층(이슈 #20145 판 3 16절 → #20243 판 3) — 글로 거른 서버 조각은 앞에 「번호가 같은 이슈」(`data-same`)와 끝에 「조수·기술지원에서 n」
+     (`data-xtab`) 층을 싣는다. 치는 순간 거르기·수는 목록(작업) 행만 본다: 그 층은 뿌리 `data-q` 가 지금 글일 때만 서고(서버가 맞춘
+     행이라 다시 안 거르고 수에도 안 든다), 글이 바뀌면 새 조각이 올 때까지 숨는다. Enter 는 `data-same` 행이 있으면 그 행으로 간다.
+   - 차례별에서 화면 거르기가 동작 판을 연 행을 숨기면 flow.js 의 `window._wfFollow` 가 판을 닫는다
+     (이슈 #20145) — 서버 조각을 기다리는 동안 판이 목록에 없는 이슈에 남지 않는다.
    - 번호 주소 꼴(`#12`·`1.2`·`r 3` …, 칸의 `data-jump`)은 거르지도, 주소에 싣지도(`eng.url` → false), 몸통을 받지도 않는다 —
      `/issues?q=%2312` 는 서버가 그 대상으로 302 하므로 실으면 새로 고침·뒤로 가기가 상세에 떨어진다. Enter 만 그 글을 서버의
      번호 바로 가기에 맡긴다.
-   - top(Enter): 그 밖의 글은 화면에서 그 글로 거른 행(`data-lq`/`data-q` 가 그 글)의 맨 위 보이는 행이 여는 곳(산 세션이 있는 행은 대화, 그 밖은 상세 — 행 누름과 같다)으로 곧바로 간다. 화면에
+   - top(Enter): 그 밖의 글은 화면에서 그 글로 거른 행(`data-lq`/`data-q` 가 그 글)의 맨 위 보이는 행이 여는 곳(행 누름과 같다)으로 곧바로 간다. 화면에
      맞는 행이 없으면 서버 결과를 받아(화면 밖 행이 있을 수 있다 — 모듈의 `flush()`) 고르고, 그래도 없으면 null(모듈이 관제소
      검색 창을 그 글로 연다). 서버 결과가 그 글로 걸러진 목록이 아니면(건너뜀·실패) 옛 목록에서 고르지 않고 그 글을 실은 쪽으로 간다.
    - 길잡이 「본문까지 찾기」 줄(`[data-guides] a[data-sw-q]`)은 그 자리에서 검색 창(`window._sw`)을 연다. 창이 없으면 링크대로 간다.
@@ -36,34 +44,83 @@
   if (window._wfind) return;
   window._wfind = 1;
   var F = window.wdFilter;
+  var FIRST_FRAG = '처음 이슈 #';      /* 구성원 행 꼬리 「처음 이슈」 값의 머리(`flow_view.tail_values`) — 칠하기가 이 값만 고른다 */
   var inp = document.querySelector('[data-wd-filter]');
   if (!inp || !F) return;
   var view = inp.getAttribute('data-view');
   var JUMP = null;
   try { JUMP = new RegExp(inp.getAttribute('data-jump') || '(?!)', 'i'); } catch (_) { JUMP = /(?!)/; }
-  var seq = 0, FOCUS_KEY = 'wd.wfind', api = null, ready = false;
+  var seq = 0, FOCUS_KEY = 'wd.wfind', api = null, ready = false, aside = 0;
 
   function val(){ return inp.value.trim(); }
   function here(q){ return F.withQ(location.pathname + location.search, q); }
   function root(){ return document.querySelector('[data-pane=list],[data-pane=ilist],[data-pane=made]'); }
   function each(list, f){ Array.prototype.forEach.call(list || [], f); }
+  /* 번호 주소 꼴 가운데 `#N` 이 지금 목록의 어느 행 `data-first`(그 행이 든 일의 처음 이슈 번호)와 **같으면**(이슈 #20134 판단 46) 화면은 그 일을
+     거르고 한 줄을 낸다 — 그 밖의 번호 주소 꼴은 그대로 바로 가기다. 서버 맞춤·주소 싣기·Enter 는 그대로 번호 바로 가기(아래 `server`·`url`·`top`) */
+  function firstJump(q){
+    var m = JUMP.test(q) ? /^#(\d+)$/.exec(q) : null, r = m ? root() : null, hit = false;
+    if (r) each(r.querySelectorAll('[data-title]'), function(x){ if (x.getAttribute('data-first') === m[1]) hit = true; });
+    return hit;
+  }
+  /* 펼친 자리(이슈 #20284) — 행 바로 뒤 형제 `[data-rel-of]` 는 그 행과 함께 숨고, 다시 설 때는 그 행 칸(aria-controls 가 그 자리)의
+     aria-expanded 대로 선다. 자식 행은 `data-title`·`data-ids` 가 없어 제 번호로 걸리지 않는다 — 부모와 함께만 선다 */
+  function relFollow(x){
+    var a = x.nextElementSibling;
+    if (!a || !a.hasAttribute('data-rel-of')) return;
+    var c = a.id ? x.querySelector('[aria-controls="' + a.id + '"]') : null;
+    if (!c) return;                                   /* 이 행의 자리가 아니다 — 남의 자리를 숨기거나 세우지 않는다 */
+    a.hidden = x.hidden || c.getAttribute('aria-expanded') !== 'true';
+  }
   function guideLink(r){ var g = r && r.querySelector('[data-guides]'); return g ? g.querySelector('a[data-sw-q]') : null; }
-  /* 화면 거르기(머리말) — 서버 조각이 오면 그것이 정본으로 갈린다. 걸린 행 수를 돌려준다 */
+  /* 화면 거르기(머리말) — 서버 조각이 오면 그것이 정본으로 갈린다. 걸린(목록) 행 수를 돌려주고, 수 밖에 선 두 층의 행
+     수는 `aside` 에 둔다 */
   function localFilter(q){
     var r = root();
+    aside = 0;
     if (!r) return 0;
-    var hit = 0;
+    var hit = 0, shownRows = [], fresh = !!q && (r.getAttribute('data-q') || '') === q;
     each(r.querySelectorAll('[data-title]'), function(x){
-      var ok = !q || F.match(q, (x.getAttribute('data-ids') || '').split(' ').filter(Boolean), x.getAttribute('data-title'));
+      /* 목록 밖 서버 층(「번호가 같은 이슈」 `data-same`·「조수·기술지원에서 n」 `data-xtab`, 판단 28·16절) — 그 글로 서버가 거른
+         조각일 때만 서 있고(서버가 이미 맞춘 행이라 다시 안 거른다), 글이 바뀌면 새 조각이 올 때까지 숨긴다. 단 「번호가 같은 이슈」
+         행은 고친 글에도 맞으면 선 채 둔다 — 서버도 그 행을 어딘가(구획이나 끝 층)에 싣는다(이슈 #20145 판 3 리뷰). 「조수·
+         기술지원에서 n」은 머리의 n 이 옛 글의 수라 숨긴다. 어느 쪽이든 센 수에 들지 않는다 — 치는 순간 세는 건 보이는 목록 행뿐이다 */
+      var lay = x.closest ? x.closest('[data-same],[data-xtab]') : null;
+      if (lay) {
+        var on = fresh || (!!q && !!lay.hasAttribute && lay.hasAttribute('data-same')
+          && F.match(q, (x.getAttribute('data-ids') || '').split(' ').filter(Boolean), x.getAttribute('data-title')));
+        lay.hidden = !on; x.hidden = !on;
+        relFollow(x);
+        if (on) { aside++; shownRows.push(x); }   /* 일 한 줄의 「목록에 k건」은 보이는 층 행도 센다(서버 `work_filter` 와 같은 셈) */
+        return;
+      }
+      var ok = !q || F.match(q, (x.getAttribute('data-ids') || '').split(' ').filter(Boolean), x.getAttribute('data-title'),
+                             x.getAttribute('data-first'));
       /* 대기 「모두」 줄 뒤 행(`data-wover`)은 거를 때 맞는 것만 선다 — 안 거르면 숨은 채다 */
       x.hidden = !ok || (!q && x.getAttribute('data-wover') !== null);
+      relFollow(x);
       if (!ok) return;
       hit++;
+      if (!x.hidden) shownRows.push(x);
       /* 차례별 접이(내 차례 「오래 끊긴 회차」) 안의 맞는 행은 접이를 편다 */
       var d = q && view === 'turn' && x.closest ? x.closest('details') : null;
       if (d && r.contains(d)) d.open = true;
     });
     each(r.querySelectorAll('[data-key^="halt-"]'), function(x){ x.hidden = !!q; });    /* 정지 행은 이슈가 아니다 */
+    /* 접힌 구획 「세션이 연 이슈」(`details[data-auto]`, 이슈 #20259 판 C 판단 7) — 거르는 동안은 펴서 맞는 행을 보이고(기억은 안
+       바꾼다), 글을 지우면 그 기기 기억(flow.js `_wfAutoOpen`)으로 돌린다. 갈래 덧글(`data-abrk`)은 거르기 전 수라 거르는 동안 숨고,
+       층 머리 수(`data-aln`)는 보이는 센 행 수다 */
+    if (view === 'turn') each(r.querySelectorAll('details[data-auto]'), function(d){
+      if (q) d.open = true; else if (window._wfAutoOpen) window._wfAutoOpen(r);
+      each(d.querySelectorAll('[data-abrk],[data-amore]'), function(b){ b.hidden = !!q; });   /* 「더 보기」는 아래 층 머리 판정 전에 숨긴다 */
+      each(d.querySelectorAll('[data-aln]'), function(c){
+        var h = c.closest('[aria-level]'), x = h ? h.nextElementSibling : null, k = 0;
+        for (; x && !x.hasAttribute('aria-level'); x = x.nextElementSibling)
+          if (x.hasAttribute('data-title') && !x.hidden && !x.hasAttribute('data-other') && !x.hasAttribute('data-wwait')) k++;
+        if (!c.hasAttribute('data-n0')) c.setAttribute('data-n0', c.textContent);
+        c.textContent = q ? String(k) : c.getAttribute('data-n0');
+      });
+    });
     /* 차례별 접이 — 안에 보이는 행이 없으면 손잡이째 숨긴다 */
     if (view === 'turn') each(r.querySelectorAll('details'), function(d){
       var rs = d.querySelectorAll('[data-title]'), on = false;
@@ -72,10 +129,18 @@
     });
     /* 묶음(차례별 뿌리 바로 아래 section) — 보이는 행이 없으면 숨기고, 개수 알약은 보이는 행 수(비우면 처음 값) */
     each(r.children, function(sec){
-      if (sec.tagName !== 'SECTION') return;
-      var n = 0;
-      each(sec.querySelectorAll('[data-title], [data-key^="halt-"]'), function(x){ if (!x.hidden) n++; });
-      sec.hidden = !!q && !n;
+      if (sec.tagName !== 'SECTION' || sec.hasAttribute('data-same') || sec.hasAttribute('data-xtab')) return;
+      var n = 0, seen = 0;                                   /* 결정·머지 큐 칸이 세는 행(data-other)은 보여도 안 센다 — flow_view.bucket_counts 와 같은 셈 */
+      /* 「일 아직」 행(data-wwait, 이슈 #20134 판단 45)도 안 센다 — 그 일은 막는 것 행이 센다 */
+      each(sec.querySelectorAll('[data-title]'), function(x){ if (x.hidden) return; seen++;
+        if (!x.hasAttribute('data-other') && !x.hasAttribute('data-wwait')) n++; });
+      sec.hidden = !!q && !seen;
+      /* 층 머리 — 그 아래(다음 머리 전까지) 보이는 행이 없으면 숨긴다 */
+      each(sec.querySelectorAll('[aria-level="3"]'), function(h){
+        var x = h.nextElementSibling, on = false;
+        for (; x && !x.hasAttribute('aria-level'); x = x.nextElementSibling) if (!x.hidden) on = true;
+        h.hidden = !!q && !on;
+      });
       var pill = sec.querySelector('h2 .pill');
       if (!pill) return;
       if (!pill.hasAttribute('data-n0')) pill.setAttribute('data-n0', pill.textContent);
@@ -99,7 +164,7 @@
     if (mn) mn.hidden = mn.getAttribute('data-mq') !== q;
     each(r.querySelectorAll('[data-wmore]'), function(x){ x.hidden = !!q; });
     if (a) {
-      a.hidden = !!q && !hit;                              /* 0건이면 0건 줄 단추가 같은 일이다 */
+      a.hidden = !!q && !hit && !aside;                    /* 0건이면 0건 줄 단추가 같은 일이다(층 행만 서면 0건 줄이 없다) */
       if (q) {
         a.setAttribute('data-sw-q', q);
         a.setAttribute('href', (a.getAttribute('data-search') || '') + F.enc(q));
@@ -113,12 +178,14 @@
       each(g.children, function(c){ if (!c.hidden) any = true; });
       g.hidden = !q || !any;
     }
+    F.workLine(r, q, shownRows);                           /* 칸 아래 일 상태 한 줄(이슈 #20134 판단 46·56) */
     if (q) r.setAttribute('data-lq', q); else r.removeAttribute('data-lq');
     return hit;
   }
-  /* 칸 안 수(판단 45) — 차례별은 화면 수, 더 받는 목록은 그 글로 센 서버 수(아니면 화면 수 + 「+」) */
+  /* 칸 안 수(판단 45) — 차례별은 화면 수, 더 받는 목록은 그 글로 센 서버 수(아니면 화면 수 + 「+」). 차례별에서 수 밖 두 층에
+     보이는 행이 있으면 `beside` 를 달아 모듈이 0건 줄을 켜지 않게 한다 — 수는 목록 행 그대로다(이슈 #20145 판 3 리뷰) */
   function count(q, hit){
-    if (view === 'turn') return {n: hit};
+    if (view === 'turn') return aside ? {n: hit, beside: aside} : {n: hit};
     var r = root(), t = r ? r.getAttribute('data-wd-total') : null;
     if (t !== null && (r.getAttribute('data-q') || '') === q) return {n: parseInt(t, 10) || 0};
     return {n: hit, more: true};
@@ -158,20 +225,25 @@
   }
   /* 맨 위 행의 이슈 상세 — 번호를 그대로 친 이슈가 목록에 있으면 그 행(판단 39), 아니면 보이는 행이 먼저, 없으면 접힌
      자리(접힌 「오래 끊긴 회차」 등)의 첫 행. 행은 차례별 `[data-nav-item]`·상태별 `.row` 이고 열쇠(`data-key`)가 있는 것만 — 상태별의
-     번호 후보 카드(`#jump`)는 행이 아니다. 누르면 대화인 행(`data-tap="talk"`, 이슈 #20027)은 본문 링크가 `/talk` 라 글로 찾으면 숨은
-     행 동작(`#launch`·다른 이슈의 `#idec`)이 잡힌다 — 그 링크 주소를 그대로 쓴다. 폭과 상관없이 행 누름과 같은 대화다(이슈 #20090.
-     그 전에는 넓은 화면이면 상세로 돌렸다) */
+     번호 후보 카드(`#jump`)는 행이 아니다. 차례별 행은 본문 링크(`data-nav-main`)의 주소를 그대로 쓴다 — 대화(`/talk`)나
+     다른 이슈의 결정 카드(`/talk#dec`)일 수 있어 상세 꼴로만 찾으면 숨은 행 동작(`#launch`·다른 이슈의 `#idec`)이 잡힌다(이슈 #20027 →
+     #20145). 이슈로 안 가는 본문 링크(세션 목록·머지 큐)는 고르지 않는다 */
   function topIssue(q){
     var r = root(), rows = r ? r.querySelectorAll('[data-nav-item][data-key], .row[data-key]') : [], hid = null;
     var m = /^#?(\d+)$/.exec(q), exact = m && r ? r.querySelector('[data-key="issue-' + m[1] + '"]') : null;
+    /* 서버 조각의 「번호가 같은 이슈」 층(`data-same`)은 사슬 표시 이슈처럼 번호가 달라도 그 번호의 이슈다 — 정확 일치보다 먼저 */
+    var same = m && r ? r.querySelector('[data-same] [data-key]') : null;
+    if (same && !same.hidden) exact = same;
     if (exact && !exact.hidden) rows = [exact];
     for (var i = 0; i < rows.length; i++) {
       if (rows[i].hidden) continue;                        /* 화면 거르기가 숨긴(안 맞는) 행 */
+      /* 펼친 자리의 자식 행(이슈 #20284) — 부모의 관련 이슈지 걸린 행이 아니다. 숨은 자리 안에 있으면 남의 부모 아래 이슈로 간다 */
+      if (rows[i].closest && rows[i].closest('[data-rel-of]')) continue;
       /* 만든 순 행은 행 자체가 상세 링크다(`a.mv-row`) */
       var links = rows[i].matches('a[href]') ? [rows[i]] : rows[i].querySelectorAll('a[href]'), to = '';
       for (var j = 0; j < links.length && !to; j++) {
-        if (links[j].getAttribute('data-tap') === 'talk') to = links[j].getAttribute('href');
-        else if (/\/issues\/\d+(?:[?#]|$)/.test(links[j].getAttribute('href'))) to = links[j].getAttribute('href');
+        var h = links[j].getAttribute('href'), main = links[j].getAttribute('data-nav-main') !== null;
+        if (/\/issues\/\d+(?:[?#]|$)/.test(h) || (main && /\/issues\/\d+\/talk(?:[?#]|$)/.test(h))) to = h;
       }
       if (!to) continue;
       if (rows[i].offsetParent !== null) return to;
@@ -199,9 +271,9 @@
 
   api = F.mount(inp, {
     apply: function(q){
-      if (JUMP.test(q)) return {n: null};                /* 번호 주소 꼴은 목록을 그대로 둔다 */
+      if (JUMP.test(q) && !firstJump(q)) return {n: null};   /* 번호 주소 꼴은 목록을 그대로 둔다(처음 이슈 번호 `#N` 만 화면이 거른다) */
       var hit = localFilter(q);
-      /* 고른 행을 숨겼으면 상세 칸이 따라온다(flow.js, 이슈 #2368) — 주소 q 로 그린 쪽을 처음 붙일 때는 안 부른다 */
+      /* 동작 판을 연 행을 숨겼으면 판을 닫는다(flow.js, 이슈 #20145) — 주소 q 로 그린 쪽을 처음 붙일 때는 안 부른다 */
       if (ready && window._wfFollow) window._wfFollow();
       return count(q, hit);
     },
@@ -209,11 +281,18 @@
     top: top,
     url: function(q){ return !JUMP.test(q); },
     /* 칠할 이름 — 보이는(걸린) 행 안 `data-wd-name`(차례별 제목 칸·만든 순 첫 줄·상태별 이름 링크와 └ 줄). 걸린 낱말을
-       모듈이 `wd-filter`(--mark-bg)로 칠한다. 서버 조각이 갈려도 모듈이 apply 뒤 다시 부른다 */
-    names: function(){
-      var r = root(), out = [];
+       모듈이 `wd-filter`(--mark-bg)로 칠한다. 서버 조각이 갈려도 모듈이 apply 뒤 다시 부른다.
+       칸의 번호 낱말이 그 행이 든 일의 처음 이슈 번호(`data-first`, 글자 그대로 같을 때만)면 구성원 행의 꼬리 값 「처음 이슈 #N」
+       (`.wf-v[data-v="first"]`, 이슈 #20284)도 칠한다 — 제목·번호에 그 글자가 없는 행이 왜 걸렸는지 줄마다 보이게(이슈 #20134 판단 46·58). 처음 이슈 행 제 번호는 제목 칸이 칠한다 */
+    names: function(q){
+      var r = root(), out = [], ws = F.words(q);
       if (r) each(r.querySelectorAll('[data-title]'), function(x){
-        if (!x.hidden) each(x.querySelectorAll('[data-wd-name]'), function(e){ out.push(e); });
+        if (x.hidden) return;
+        each(x.querySelectorAll('[data-wd-name]'), function(e){ out.push(e); });
+        var f = x.getAttribute('data-first');
+        if (f && ws.indexOf(f) >= 0) each(x.querySelectorAll('.wf-v[data-v="first"]'), function(e){
+          if (String(e.textContent || '').indexOf(FIRST_FRAG + f) === 0) out.push(e);
+        });
       });
       return out;
     },
@@ -222,8 +301,9 @@
     zero: function(){ var r = root(); return !r || r.hasAttribute('data-wd-nozero') ? null : r.querySelector('[data-wd-fzero]'); }
   });
   ready = true;
-  /* 덧붙인 행에도 지금 글로 화면 거르기를 건다(madelist.js 「다음 100건」) */
-  window._wfindApply = function(){ if (val() && !JUMP.test(val())) localFilter(val()); };
+  /* 덧붙인 행·갈아 낀 뿌리에도 지금 글로 화면 거르기를 건다(madelist.js 「다음 100건」, flow.js 조각 갱신). 글이 비어도 돈다 —
+     앞 글의 서버 층(`data-same`·`data-xtab`)을 숨겨야 한다 */
+  window._wfindApply = function(){ if (!JUMP.test(val()) || firstJump(val())) localFilter(val()); };
 
   /* 길잡이 「본문까지 찾기」 줄 — 그 자리에서 검색 창(0건 줄 단추는 모듈이 한다) */
   document.addEventListener('click', function(e){

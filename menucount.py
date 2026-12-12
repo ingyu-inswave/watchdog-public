@@ -4,10 +4,16 @@
 `menu-count` 가 `TICK_S` 마다 세어 메모리에 들고, `GET /menu-counts`(`PATH`)가 그 값을 낸다. 숫자는 들어간 화면 머리의 수와
 같은 함수로 센다.
 
-- 셈 셋 — `issue_count`(이슈 화면 「내 차례」), `decision_count`(「답할 결정」 + 질문 카드), `merge_count`(머지 큐 「손댈 것」,
+- 셈 셋 — `issue_count`(이슈 목록의 수 — 조수·기술지원 행은 빼고, 「내 차례」와 고정한 작업 이슈의 물음·막힘, 결정·머지 큐 칸이 세는 것은 빼고), `decision_count`(「답할 결정」 + 질문 카드 + 열린 권한 요청), `merge_count`(머지 큐 「손댈 것」,
   정지 행까지). 실패는 삼키지 않고 던진다. 거짓 0 이 「?」보다 나쁘다.
-- 앞의 둘은 수와 함께 앞 `ROWS` 행을 낸다(`Tally`) — 상태 표시줄(`statusbar`, 이슈 #20109)이 `Counter.view` 로 읽는다. 수와 행은
-  같은 셈에서 나온 짝이고, `/menu-counts` 에는 행이 나가지 않는다.
+- 앞의 둘은 수와 함께 앞 행을 낸다(`Tally` — 범위마다 앞 `ROWS` 행의 합집합, 이슈 #20179 판 4) — 상태 표시줄(`statusbar`, 이슈 #20109)이
+  `Counter.view` 로 읽고 보는 범위로 거른다. 수와 행은 같은 셈에서 나온 짝이고, `/menu-counts` 에는 수와 이슈 칸의 문제 수(`b`), 범위별 수(`by`),
+  범위별 문제 수(`bby`), 선 머지 줄(`halt`)만 나간다(기억한 범위 `s` 는 라우트가 얹는다).
+  서브탭 「기술지원」(`FIELD`, 이슈 #20243 판단 5)의 수는 이슈 셈이 함께 내고(`Tally.field_*`) `/menu-counts` 에만 칸으로 선다.
+- 셈 셋 모두 센 것마다 범위를 안다(`Tally.by`, 이슈 #20179 판 3) — 범위 키는 저장소 키·「저장소 없음」 `none`·「안 정함」 `""`·이슈 없음
+  `-`(`repos.NO_ISSUE`)이고 범위별 수의 합은 늘 `n` 이다. 이슈·결정은 그 이슈의 `repos.repo_key_for`(`repos.scope_of`), 머지 큐는 요청이 선
+  줄(`merge_queue._repo_of`, 정지는 그 줄 키)이다 — 머지는 이슈의 저장소가 아니라 줄로 간다(설계 5.3). 이슈 없는 세션·권한 요청은 세션이 도는
+  작업 폴더의 저장소다(`repos.dir_scope`, 판 4 판단 55) — `-` 는 폴더를 못 읽은(빈 `cwd`) 것만이다. 범위를 못 단 것은 던진다.
 - `Counter` — 칸마다 앞 값과 「실패가 이어진 첫 시각」. 이슈 셈은 무거워(CPU 0.2~0.9초) 계기(`issue_mark` + 머지 큐 칸의 마지막
   수)가 달라졌을 때와 `FULL_S` 마다만 센다. 최근 `FULL_S` 안에 물은 창이 없으면 계기도 보지 않는다.
 - 세션 목록 — 다시 모으기가 콘솔 CPU 약 2초라 계기는 목록을 읽지 않고 세션 등록부를 읽는다. 계기가 T 에 달라졌으면 있는 목록으로 한
@@ -24,26 +30,31 @@
   것, 한 바퀴 안에서 실패 하나가 풀리고 다른 하나가 나 머지 큐 수가 그대로인 것이 여기다.
 
 이 모듈은 `console` 을 import 하지 않는다 — 연결 열기와 짓기 프로세스에 묻기는 콘솔이 함수로 넣는다."""
+import collections
 import datetime as dt
 import sys
 import threading
 import time
 import traceback
+import types
 import typing
 
 import changes
 import decisions
+import fieldwin
 import flow
 import flow_view
 import merge_queue
 import merge_rows
+import permask
+import repos
 import sessguard
 import sessionlist
 import tracker
 
 PATH = "/menu-counts"
 ISSUES, DECISIONS, MERGE = "/issues", "/decisions", "/merge"
-HALT = "halt-"                 # 정지 행의 `key` 앞말(화면 행의 data-key 와 같다)
+FIELD = "/field"               # 서브탭 「기술지원」(이슈 #20243 판단 5) — 이슈 셈이 함께 내고 `reply` 만 칸으로 세운다
 TICK_S = 5.0
 FULL_S = 60.0                  # 이슈 셈의 가장 긴 간격이자 「묻는 창이 있다」로 치는 시간
 LIST_GAP_S = 10.0              # 이 스레드가 세션 목록을 다시 모으는 가장 짧은 간격(목록의 신선 기한과 같다)
@@ -56,15 +67,54 @@ ROWS = 5                       # 수와 함께 내는 앞 행 — 상태 표시�
 
 class Tally(typing.NamedTuple):
     """셈 하나 — 수와 그 수를 이루는 앞 `ROWS` 행(dict, 화면 차례). 행의 글은 이스케이프 전이고 `href` 는 접두 없는 콘솔 경로다.
-    짓기 프로세스의 답으로도 건너오므로 JSON 을 거쳐도 같은 값만 담는다."""
+    짓기 프로세스의 답으로도 건너오므로 JSON 을 거쳐도 같은 값만 담는다. 아래 둘은 결정 셈만 채운다.
+    `perms` 는 `n` 가운데 권한 요청 수이고 그 행은 `rows` 에 없다 — 상태 표시줄은 권한 요청을 제 칸에 따로 세운다.
+    `iids` 는 센 것 모두(권한 요청까지)의 이슈 번호(오름차순, 겹침 없이)이고 데스크톱 탭의 「답할 것」이 상태 표시줄의 답으로 받는다(이슈 #20088).
+    `by` 는 범위 키 → 수(0 인 범위는 없다, 이슈 #20179 판 3) — 셈 셋은 늘 채우고 합이 `n` 이다. 수만 내는 셈(시험)을 `Counter` 가 감싸면 빈 읽기 전용 사전(`types.MappingProxyType`)이다 — JSON 으로 내보내는 곳은 `dict(…)` 로 푼다.
+    키가 글이라 JSON 을 건너도 같다.
+    `bad` 는 이슈 셈만 채운다 — `n` 가운데 문제 행 수(메뉴의 빨간 표지, 이슈 #20145 r2 8.2). `by` 뒤에 둔다 — 결정 셈이 `by` 를 다섯째 자리로 넘긴다.
+    아래 셋은 이슈 #20179 판 4 작업 3 — 범위를 고른 메뉴 배지·상태 표시줄의 재료다. 행마다 `repo`(범위 키)가 달리고 행은 범위마다 앞 `ROWS` 개의
+    합집합(화면 차례, `_top`)이다 — 「전체」의 앞 `ROWS` 개는 늘 그 안에 있다. `bad_by` 는 범위 → 문제 수(이슈 셈만, 0 인 범위는 없다), `halted` 는
+    지금 선 머지 줄 키(머지 셈만, 등록 차례), `pby` 는 권한 요청의 범위별 수(결정 셈만, `perms` 의 짝 — 표시줄 결정 칸이 범위 몫에서 뺀다).
+    `field_n`·`field_bad`·`field_by` 도 이슈 셈만 채운다 — 서브탭 「기술지원」(`FIELD`)의 수·문제 수·범위별 수다(이슈 #20243 판단 5). 같은
+    흐름 행 묶음으로 `/field` 목록 위 구획(답 기다림·끊김)에 서는 창을 하나씩 센다(`fieldwin.hot`). `n` 에는 안 든다 — 작업 수와 겹쳐 세지 않는다."""
     n: int
     rows: typing.Sequence = ()
+    perms: int = 0
+    iids: typing.Sequence = ()
+    by: typing.Mapping = types.MappingProxyType({})   # 읽기 전용 빈 기본값 — 기본값 하나를 모든 Tally 가 함께 쓰므로 고쳐 쓰지 못하게
+    bad: int = 0
+    bad_by: typing.Mapping = types.MappingProxyType({})
+    halted: typing.Sequence = ()
+    pby: typing.Mapping = types.MappingProxyType({})
+    field_n: int = 0
+    field_bad: int = 0
+    field_by: typing.Mapping = types.MappingProxyType({})
+
+
+def _by(scopes):
+    """범위 키들 → `{범위: 수}`(센 차례대로). 범위를 못 단 것(None)이 있으면 던진다 — 거짓 범위보다 못 셈이 낫다."""
+    scopes = list(scopes)
+    if any(k is None for k in scopes):
+        raise RuntimeError("범위를 못 단 것이 있다 — 셈 재료에 범위(repo_of)가 없다")
+    return dict(collections.Counter(scopes))
+
+
+def _top(rows):
+    """범위마다 앞 `ROWS` 행의 합집합 — 받은 차례(화면 차례) 그대로. 행은 `repo` 를 든다."""
+    seen, out = collections.Counter(), []
+    for r in rows:
+        if seen[r.get("repo")] < ROWS:
+            seen[r.get("repo")] += 1
+            out.append(r)
+    return out
 
 
 def decision_count(conn):
-    """`/decisions` 의 「답할 결정」(밀어 둔 것 빼고) + 그 위 질문 카드. 행은 `{key, iid, title(이슈 제목), ask(물음), since(물은 때,
-    질문 카드는 None), href}` 이고 결정마다 하나다(화면은 이슈마다 한 줄이지만 수는 결정 수다)."""
-    cards, groups = decisions.waiting_cards(conn), {}
+    """`/decisions` 의 「답할 결정」(밀어 둔 것 빼고) + 그 위 질문 카드와 권한 요청(이슈 #20151). 행은 앞의 둘이고 `{key, iid, title(이슈 제목), ask(물음), since(물은 때,
+    질문 카드는 None), href, repo(범위 키)}` 이고 결정마다 하나다(화면은 이슈마다 한 줄이지만 수는 결정 수다). 범위는 결정이 달린 이슈 — 권한 요청은
+    그 세션의 이슈(`tracker.issue_of_sid`), 없으면 이슈 없음이다(설계 5.3)."""
+    cards, perms, groups = decisions.waiting_cards(conn), permask.open_rows(conn), {}
     for r in tracker.decisions(conn, state="open"):
         if not r["deferred_at"]:
             groups.setdefault(r["issue_id"], []).append(r)
@@ -72,9 +122,16 @@ def decision_count(conn):
             for c in cards]
     rows += [{"key": str(r["id"]), "iid": iid, "ask": r["title"], "since": r["created"], "href": f"/issues/{iid}/talk#dec-{r['id']}"}
              for iid, items in decisions._by_recent(groups) for r in items]
-    top = rows[:ROWS]
+    owners = [r["iid"] for r in rows] + [tracker.issue_of_sid(conn, p["session_id"] or "") for p in perms]
+    scope = repos.scopes_of(conn, [i for i in owners if i])
+    folder = repos.dir_scope_fn(conn) if not all(owners[len(rows):]) else None     # 이슈 없는 권한 요청이 있을 때만 경로 표를 읽는다
+    # 이슈 없는 권한 요청은 요청이 든 작업 폴더의 저장소에 선다(이슈 #20179 판 4, 판단 55) — 질문 카드·결정은 늘 이슈가 있다
+    mine = [scope[i] if i else repos.NO_ISSUE for i in owners[:len(rows)]]
+    asks = [scope[i] if i else folder(p["cwd"] or "") for i, p in zip(owners[len(rows):], perms)]
+    top = _top([{**r, "repo": k} for r, k in zip(rows, mine)])
     titles = tracker.issue_titles(conn, [r["iid"] for r in top])
-    return Tally(len(rows), [{**r, "title": titles.get(r["iid"]) or f"이슈 #{r['iid']}"} for r in top])
+    return Tally(len(rows) + len(perms), [{**r, "title": titles.get(r["iid"]) or f"이슈 #{r['iid']}"} for r in top], len(perms),
+                 sorted({i for i in owners if i}), _by(mine + asks), pby=_by(asks))
 
 
 def merge_count(conn):
@@ -82,33 +139,59 @@ def merge_count(conn):
 
     「브랜치가 이미 base 에 들었나」를 여기서 잰다(`branch_in_base`, 실패마다 60초에 한 번). `/merge` 본문은 짓기 프로세스가
     그려 화면이 잰 값이 이 프로세스에 없다 — 기억만 읽으면(`branch_in_base_peek`) 이미 들어간 실패를 영영 센다. 확인 불가도 같은
-    까닭으로 재고 남긴다(`_uncertain_for`) — 4초 조각이 그 값을 읽어 화면 머리 수가 메뉴와 같다."""
+    까닭으로 재고 남긴다(`_uncertain_for`) — 4초 조각이 그 값을 읽어 화면 머리 수가 메뉴와 같다.
+
+    범위는 머지 줄이다(설계 5.3·판단 44) — 정지는 그 줄 키, 요청 행은 그 행의 줄(`merge_queue._repo_of`, 빈 칸은 기본 줄). 이슈의
+    저장소가 아니다 — 관제소 이슈도 claude 줄에 머지하면 claude 다."""
     rows = tracker.merge_reqs(conn)
     repairs = merge_queue.repair_map(conn, rows, dt.datetime.now().replace(microsecond=0),
                                      in_base=merge_queue.branch_in_base)
     uncertain = merge_queue._uncertain_for(conn, rows, peek=False)
-    return len(merge_queue.halt_rows(conn)) + len(merge_rows.needs_rows(rows, repairs, uncertain))
+    halted = tuple(key for key, _name, _why in merge_queue.halt_lanes(conn))
+    lanes = [*halted, *(merge_queue._repo_of(r) for r in merge_rows.needs_rows(rows, repairs, uncertain))]
+    return Tally(len(lanes), by=_by(lanes), halted=halted)
 
 
-def _fold(r):
-    """내 차례 행이 서는 자리 — 0 목록, 1 「n일 넘은 띄울 차례」 접이, 2 「오래 끊긴 회차」 접이(`flow_view.render_list`)."""
-    return 0 if not r.get("old_relaunch") else 1 if r.get("round_said") else 2
+def _word(r):
+    """상태 표시줄 「내 차례」 줄의 글(이슈 #20145 r2 9절) — 「단계 낱말 · 까닭」. 셈은 단계를 안 모으므로 목록이 마지막으로 낸 단계를
+    빌리고(`flow_view.LAST_STAGE`), 없으면 까닭만 쓴다."""
+    return " · ".join(x for x in (flow_view.LAST_STAGE.get(r["iid"]) or "", flow_view.tail_text(r)) if x)
 
 
 def issue_count(conn):
-    """`/issues` 의 「내 차례」(고정 행 빼고 정지 행까지). 세션 목록을 아직 못 모았거나 잇달아 못 모았으면 던진다 — 세션 행이 0 이라
-    물음·멈춤이 빠진 수가 된다. 행은 `{key(화면 행의 data-key), iid(이슈 없는 세션과 정지 행은 None), title, word(상태 글), href}` 다."""
+    """`/issues` 목록의 수(조수·기술지원 행은 빼고 — `flow_view.tab_counts` 의 `work` — 「내 차례」 행 + 고정한 작업 이슈 가운데 묻거나 막힌 행, 다른 두 칸이 세는 행
+    `other` 는 빼고 — 같은 일을 두 칸에 세지 않는다, 이슈 #20141 · #20145 r2 8.2)와 그 가운데 문제 수(`bad`). 기술지원 창은 `n` 에 안 들고
+    같은 행 묶음에서 서브탭 「기술지원」 몫(`field_n`·`field_bad`·`field_by`, 이슈 #20243 판단 5 — `/field` 목록 위 구획의 창 수, `fieldwin.hot`)으로
+    함께 센다(기술지원 이슈 행 한 번 더 읽기). 단계 재료는
+    모으지 않는다 — 작업 폴더 git 조회로 실데이터 한 번이 1.2~2초라(이슈 #20145 판 3 작업 1 실측) 배포 실패는 목록과 탭 머리에만 서고 메뉴 수에는
+    안 든다(받아들인 맞바꿈, 시험 `test_issue_count_leaves_deploy_failure_to_the_list`). 세션 목록을 아직 못 모았거나 잇달아 못 모았으면 던진다 — 세션 행이 0 이라
+    물음·멈춤이 빠진 수가 된다. 행은 「내 차례」 화면 차례 뒤에 센 고정 행(고정 차례)을 이은 차례이고
+    `{key(화면 행의 data-key), iid(이슈 없는 세션은 None), title, word(「단계 낱말 · 까닭」, `_word`), href, repo}` 다 — 범위마다 앞 `ROWS` 개의
+    합집합이다(`_top`, 이슈 #20179 판 4). 범위별 문제 수는 `bad_by` 다.
+    범위(`by`)는 센 목록 행(`flow_view.counted_rows`)의 `repo`(`flow.rows` 가 단다 — 이슈 없는 세션은 `-`)다(이슈 #20179 판 3) — 수·문제 수와
+    같은 행 묶음이라 범위별 합이 `n` 이다."""
     got = flow.collect(conn, branches=False, pins=True)
     got.pop("notes", None)
     state = sessionlist.list_state(got.pop("stale", ""))
     if state != "ok":
         raise RuntimeError(f"세션 목록이 아직 없다({state})")
-    rows, halts = flow.rows(**got), merge_queue.halt_rows(conn)
-    mine = sorted((r for r in rows if r["bucket"] == "me" and not r.get("pin")), key=_fold)
-    top = [{"key": HALT + name, "iid": None, "title": name, "word": "멈춤", "href": MERGE} for name, _why in halts]
-    top += [{"key": r["key"], "iid": r["iid"], "title": r["title"], "word": r["status"], "href": flow_view.row_href(r)}
-            for r in mine[:ROWS]]
-    return Tally(flow_view.bucket_counts(rows, len(halts))["me"], top[:ROWS])
+    every = flow.rows(**got)
+    rows = [r for r in every if flow_view.tab_of(r) == "work"]
+    counted = flow_view.counted_rows(rows)      # 작업 행만 남겼으니 `tab_counts(rows)["work"]` 가 센 행 그대로
+    # 기술지원은 창 하나에 하나로 센다 — `/field` 목록 위 구획(답 기다림·끊김)에 서는 창 그대로다(`fieldwin.hot`, 리뷰 Minor 1). 이어받은
+    # 세대가 둘 다 물어도 창 하나다. 흐름 행은 목록(`fieldstart.render_page`)과 같은 꼴로 건넨다
+    frows = {int(r["iid"]): r for r in every if r.get("iid") is not None and flow_view.tab_of(r) == "field"}
+    fields = [w for w in fieldwin.read_windows(conn, frows, today=dt.date.today()) if fieldwin.hot(w)]
+    pins = sorted((r for r in counted if r.get("pin")), key=tracker.pin_key)
+    mine = flow_view.me_order(rows) + pins      # 화면의 차례 — 접힌 줄에 든 것도 그 자리에(이슈 #20147)
+    by = _by(r.get("repo") for r in counted)          # 범위를 못 단 행이면 여기서 던진다 — `_top` 이 `repo` 를 읽기 전에
+    top = [{"key": r["key"], "iid": r["iid"], "title": r["title"], "word": _word(r), "href": flow_view.row_href(r), "repo": r.get("repo")}
+           for r in _top(mine)]
+    c = flow_view.tab_counts(rows)["work"]
+    return Tally(c["n"], top, by=by, bad=c["bad"],
+                 bad_by=_by(r.get("repo") for r in counted if r.get("lead") == "bad"),
+                 field_n=len(fields), field_bad=sum(w["word"] == fieldwin.CUT[0] for w in fields),
+                 field_by=_by(w["scope"] for w in fields))
 
 
 def _session_marks():
@@ -128,13 +211,13 @@ def _session_marks():
 
 
 def issue_mark(conn):
-    """이슈 셈의 계기 — (변경 번호, 정지 목록, 산 세션 상태, 답을 기다리는 질문 카드). 같으면 다시 세지 않는다. 세션 목록 캐시를 읽지
+    """이슈 셈의 계기 — (변경 번호, 산 세션 상태, 답을 기다리는 질문 카드). 같으면 다시 세지 않는다. 세션 목록 캐시를 읽지
     않는다(읽으면 낡은 목록의 갱신이 걸린다). 질문 카드는 훅이 기다리는 동안 등록부가 `busy` 라 따로 본다."""
     try:
         cards = frozenset(c["rid"] for c in decisions.waiting_cards(conn))
     except Exception:  # noqa: BLE001 — 결정 칸이 제 실패로 말한다
         cards = None
-    return changes.stamp(), tuple(merge_queue.halt_rows(conn)), _session_marks(), cards
+    return changes.stamp(), _session_marks(), cards
 
 
 class SessionList:
@@ -308,10 +391,27 @@ class Counter:
         return woke
 
     def reply(self):
-        """`GET /menu-counts` 의 답 dict — `at`(서버 epoch 초)과 `n`(경로 → 수, 못 셈은 None, `view` 와 같은 칸). `at` 은 세기 전에
-        잡는다 — 먼저 센 답이 늦게 나가도 옛 답으로 읽힌다."""
+        """`GET /menu-counts` 의 답 dict — `at`(서버 epoch 초), `n`(경로 → 수, 못 셈은 None, `view` 와 같은 칸), `b`(경로 → 문제 수,
+        이슈 칸만 채우고 0 이거나 못 셌으면 빠진다 — 이슈 #20145 r2 8.2), `by`(경로 → {범위 키: 수}, `n` 과 같은 칸·같은 셈의 짝이라 못 셈이면
+        둘 다 None — 이슈 #20179 판 3). 「전체」는 따로 없다 — `n` 이 전체다. `at` 은 세기 전에 잡는다 — 먼저 센 답이 늦게 나가도 옛 답으로 읽힌다.
+        판 4 작업 3 이 둘을 더했다 — `bby`(경로 → {범위 키: 문제 수}, `b` 처럼 이슈 칸만이고 0 은 뺀다), `halt`(지금 선 머지 줄 키, 등록 차례 —
+        머지 칸을 아직 못 셌거나 못 셈이면 None). 기억한 범위 `s` 는 요청의 몫이라 라우트가 얹는다.
+        서브탭 「기술지원」 칸(`FIELD`)은 `view` 에 없고 여기서만 선다 — 이슈 칸 셈의 `field_*` 라 이슈 칸이 빠지면 빠지고 못 셈이면 None 이다(이슈 #20243 판단 5)."""
         at = self._clock()
-        return {"at": at, "n": {path: None if got is None else got.n for path, got in self.view().items()}}
+        got = self.view()
+        merge = got.get(MERGE)
+        out = {"at": at, "n": {path: None if t is None else t.n for path, t in got.items()},
+               "b": {path: t.bad for path, t in got.items() if t is not None and t.bad},
+               "by": {path: None if t is None else dict(t.by) for path, t in got.items()},
+               "bby": {path: dict(t.bad_by) for path, t in got.items() if t is not None and t.bad_by},
+               "halt": None if merge is None else list(merge.halted)}
+        if ISSUES in got:                                  # 서브탭 「기술지원」 — 이슈 칸 셈의 짝이라 그 칸을 따라 빠지고 못 셈이 된다
+            t = got[ISSUES]
+            out["n"][FIELD] = None if t is None else t.field_n
+            out["by"][FIELD] = None if t is None else dict(t.field_by)
+            if t is not None and t.field_bad:
+                out["b"][FIELD] = t.field_bad
+        return out
 
     def view(self):
         """경로 → 마지막으로 센 `Tally`, 못 셈은 None. 한 번도 못 센 칸은 첫 실패부터 `STALE_S` 가 될 때까지 빠진다. 결정만 지금 센다 —

@@ -11,13 +11,13 @@
   var ASK_MS=5000, NEWS_MS=1000, LIMIT_MS=10000, OLD_MS=60000, MISS=2;
 
   /* ── 순수 판정 ── */
-  /* 답 글 → {at, line, pane} 또는 null(실패). 로그인 화면 같은 HTML 도 여기서 실패가 된다 */
+  /* 답 글 → {at, line, pane, asks, turns} 또는 null(실패). 로그인 화면 같은 HTML 도 여기서 실패가 된다 */
   function parse(text){
     var j=null;
     try{ j=JSON.parse(text); }catch(e){ return null; }
     if(!j||typeof j.at!=='number'||!j.line||typeof j.line!=='object')return null;
     var p=j.pane;
-    return {at:j.at, line:j.line, pane:p&&TABS.indexOf(p.key)>=0&&typeof p.html==='string'?p:null};
+    return {at:j.at, line:j.line, pane:p&&TABS.indexOf(p.key)>=0&&typeof p.html==='string'?p:null, asks:j.asks, turns:j.turns};
   }
   /* 물음 차례 st {n 낸 번호, seen 받아들인 번호, miss 잇달아 못 받은 수} — 답을 화면에 쓸까. 늦게 온 답과 늦은 실패는 새 답을 못 이긴다 */
   function settle(st, n, ok){
@@ -56,7 +56,25 @@
     var day=two(d.getMonth()+1)+'-'+two(d.getDate())+' ('+'일월화수목금토'.charAt(d.getDay())+')', t=two(d.getHours())+':'+two(d.getMinutes());
     return {time:t, date:day, full:d.getFullYear()+'-'+day+' '+t};
   }
-  bar.pure={parse:parse, settle:settle, due:due, changed:changed, pick:pick, beside:beside, tier:tier, stamp:stamp, TABS:TABS};
+  /* 조수 칸의 눌린 꼴(이슈 #20243 판단 54) — 조수 창이 열린 동안 눌린 꼴이다. 보이는 글·접근 이름은 그대로다. 서버 조각(`statusbar._c_sec`)의
+     여는 태그만 고친다 — 받은 줄로 칸을 갈 때마다 이것을 거쳐 눌린 꼴이 남는다 */
+  function mark(html, on){
+    var m=/^\s*<a\b[^>]*>/.exec(String(html||''));
+    if(!m)return html;
+    var tag=m[0].replace(/\saria-pressed="[^"]*"/, '').replace(/\ssb-front\b/g, '');
+    if(on)tag=tag.replace(/\sclass="([^"]*)"/, function(x, c){ return ' class="'+c+' sb-front"'; });
+    tag=tag.replace(/>$/, ' aria-pressed="'+(on?'true':'false')+'">');
+    return tag+String(html).slice(m[0].length);
+  }
+  /* 보는 저장소 칸의 잠시 보기(이슈 #20179 판 4 작업 8, 판단 81) — 앞 칸 문서가 잠시 보기 중이면(`<html data-peek>`) 이름 뒤에 「· 이 화면만 X」를
+     잇고 읽는 이름·풍선도 같이 고친다. 숫자는 기억한 값 그대로다(판단 47) — 서버 조각은 기억한 값으로 지은 그대로 두고 글만 덧붙인다. name 이 비면 그대로 */
+  function peekMark(html, name){
+    if(!name)return html;
+    var v=String(name).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'), add='이 화면만 '+v;
+    return String(html||'').replace(/(<span class="sb-lb">[^<]*<\/span>)/, function(x){ return x+'<span class="sb-sub">·</span><b class="sb-n sb-pk">'+add+'</b>'; })
+      .replace(/\s(aria-label|title|data-tip)="(보는 저장소 [^"·—]*?)( · | — )/g, function(x, k, a, c){ return ' '+k+'="'+a+' · '+add+c; });
+  }
+  bar.pure={parse:parse, settle:settle, due:due, changed:changed, pick:pick, beside:beside, tier:tier, stamp:stamp, mark:mark, peekMark:peekMark, TABS:TABS};
 
   if(typeof document==='undefined'||!document.documentElement)return;
 
@@ -76,7 +94,8 @@
   bar.hook=function(w){
     if(!root)return;
     flag(w.document);
-    w.addEventListener('pointerdown', function(){ close(false); }, true);
+    bar.repeek();
+    w.addEventListener('pointerdown', function(){ close(false); secShut(); }, true);      /* 조수 고르기 판도 칸 안 누름에 닫힌다 */
     w.addEventListener('keydown', function(e){
       if(e.key!=='Escape'||!open||e.isComposing)return;
       e.preventDefault();e.stopImmediatePropagation();
@@ -93,6 +112,7 @@
         try{ home=a&&a.tagName==='IFRAME'?a.contentDocument.activeElement:a; }catch(e){}
       }
       open=k;
+      secShut();                                       /* 조수 고르기 판과 함께 열리지 않는다 */
       try{ localStorage.setItem(LAST, k); }catch(e){}
       if(got[k]&&Date.now()-got[k]>OLD_MS){ put(panes[k], blank[k]); delete held['pane.'+k]; delete got[k]; }      /* 묵은 값을 지금처럼 보이지 않게 */
       ask();
@@ -187,7 +207,9 @@
   function take(r){
     var ks=pressing?[]:changed(held, r.line, keys), p=r.pane;
     at=r.at;
-    ks.forEach(function(k){ cell(k, r.line[k]);held[k]=r.line[k]; });
+    if(Array.isArray(r.asks))D.asks(r.asks);           /* 결정을 못 읽은 답(null)은 탭의 「답할 것」을 안 건드린다 */
+    if(r.turns&&typeof r.turns==='object'&&!Array.isArray(r.turns))D.turns(r.turns);   /* 뒤 대화의 신호(#20156 판 2) — 못 지은 답(null)은 앞 값을 둔다 */
+    ks.forEach(function(k){ cell(k, k==='sec'?mark(r.line[k], secTo):k==='scope'?peekMark(r.line[k], peekHeld):r.line[k]);held[k]=r.line[k]; });
     if(p){
       got[p.key]=Date.now();
       if(held['pane.'+p.key]!==p.html&&!reading(panes[p.key])){ put(panes[p.key], p.html); held['pane.'+p.key]=p.html; }
@@ -248,6 +270,30 @@
   /* 변경을 들었다 — 도는 물음은 그 변경을 못 봤을 수 있어 끝난 뒤 다시 묻는다 */
   bar.refresh=function(){ news=true; if(root)plan(); };
 
+  /* ── 보는 저장소 칸의 잠시 보기 — 앞 칸 문서의 `<html data-peek>`. 칸 문서가 실릴 때(`hook`)·앞 칸이 바뀔 때(desk.js 그리기)·칸 문서가 잠시 보기를
+     걷을 때(web/scope.js) 다시 칠한다. 못 읽는 문서는 잠시 보기 없음이다 ── */
+  var peekHeld='';
+  function peekNow(){
+    var f=D.front&&$('desk-f-'+D.front());
+    try{ return f&&f.contentDocument&&f.contentDocument.documentElement.getAttribute('data-peek')||''; }catch(e){ return ''; }
+  }
+  bar.repeek=function(){
+    var p=peekNow();
+    if(p===peekHeld)return;
+    peekHeld=p;
+    if(root&&held.scope){ cell('scope', peekMark(held.scope, p)); fit(); }
+  };
+
+  /* ── 조수 칸 — 셸(desk.js `secDraw`)이 조수 창이 열렸는지를 넘긴다. seed 는 첫 답 전의 뼈대 칸 ── */
+  var secTo=false, seed='';
+  bar.sec=function(on){
+    on=!!on;
+    if(on===secTo)return;
+    secTo=on;
+    if(root&&(held.sec||seed))cell('sec', mark(held.sec||seed, secTo));
+  };
+  function secShut(){ var S=window.wdSec; if(S&&S.close)S.close(); }
+
   /* ── 뜨기 — desk.js 의 boot 가 먼저 돈다(앞서 실린다). 셸이 안 서는 창(갈아타는 중)이면 아무것도 안 한다 ── */
   var blank={};
   function boot(){
@@ -268,6 +314,7 @@
     Array.prototype.forEach.call(line.querySelectorAll('[data-cells]'), function(g){ keys=keys.concat(g.getAttribute('data-cells').split(' ')); });
     Array.prototype.forEach.call(line.querySelectorAll('[data-c]'), function(e){ cells[e.getAttribute('data-c')]=e; });
     root=r;
+    if(cells.sec){ seed=cells.sec.outerHTML; if(secTo)cell('sec', mark(seed, secTo)); }
     root.addEventListener('keydown', onKey);
     root.addEventListener('pointerdown', function(e){ pressing=e.button===0; });      /* 오른쪽 누름은 메뉴가 떼는 사건을 먹는다 */
     /* 스크롤 막대를 끌다 놓으면 떼는 사건이 안 올 수 있다 — 단추 없이 움직인 것으로도 안다 */
@@ -275,7 +322,12 @@
       window.addEventListener(n, function(e){ if(!e.buttons||n==='pointercancel')pressing=false; }, true);
     });
     /* 링크는 셸의 누름(desk.js `press`)이 칸으로 연다. 뒤에 여는 누름(가운데·Ctrl)은 판을 둔다 */
-    root.addEventListener('click', function(e){ if(e.target.closest('a[href]')&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)close(false); });
+    root.addEventListener('click', function(e){
+      var s=e.target.closest('[data-c="sec"]'), S=window.wdSec;
+      /* 조수 칸 — 누름은 단추와 같다(결정 10). 판(펼침)이 열려 있으면 닫고 고르기 판을 연다(둘이 함께 서지 않는다) */
+      if(s&&S&&S.press&&!e.defaultPrevented&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){ e.preventDefault(); close(false); S.press('bar', s); return; }
+      if(e.target.closest('a[href]')&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)close(false);
+    });
     /* 칸 문서 안의 iframe(코드 화면 HTML 미리보기)을 누른 것은 칸 문서도 못 본다 — 포커스가 거기까지 들어간 것으로 안다 */
     window.addEventListener('blur', function(){
       setTimeout(function(){

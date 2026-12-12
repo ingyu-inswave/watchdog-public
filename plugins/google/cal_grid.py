@@ -144,7 +144,7 @@ CSS = """<style>
 .timewrap{position:relative;display:grid;grid-template-columns:2.6rem 1fr;gap:0}
 .tgutter{position:relative}
 .tgutter i{position:absolute;left:0;right:.25rem;text-align:right;
-  font-size:.68rem;color:var(--muted);transform:translateY(-.5em)}
+  font-size:calc(10.88px * var(--uz, 1));color:var(--muted);transform:translateY(-.5em)}
 .timegrid{position:relative;display:grid;overflow:auto;
   border-left:1px solid var(--border)}
 .tday{position:relative;border-right:1px solid var(--border);min-height:32rem}
@@ -154,7 +154,7 @@ CSS = """<style>
 .tline{position:absolute;left:0;right:0;border-top:1px solid var(--border);
   opacity:.55;pointer-events:none}
 .blk{position:absolute;overflow:hidden;border-radius:.35rem;padding:.1rem .3rem;
-  font-size:.72rem;line-height:1.15;border:1px solid var(--border);
+  font-size:calc(11.52px * var(--uz, 1));line-height:1.15;border:1px solid var(--border);
   background:var(--surface);color:var(--text);text-decoration:none}
 /* touch-action:none 은 **끄는 블록에만, 그것도 정적으로** 건다(이슈
    148번 Task 13 라이브 게이트 실측 — 폰 레인 이동·리사이즈 4건이 이 자리
@@ -189,7 +189,7 @@ CSS = """<style>
    고치면 도로 어긋난다. */
 .tdhead,.alllane{margin-left:2.6rem}
 .tdhead{display:grid;padding:.15rem 0 .2rem}
-.tdhead b{font-size:.7rem;font-weight:600;color:var(--muted);text-align:center}
+.tdhead b{font-size:calc(11.2px * var(--uz, 1));font-weight:600;color:var(--muted);text-align:center}
 .tdhead b span{font-weight:700;color:var(--text);margin-left:.15rem}
 .tdhead b.sat span{color:var(--accent)}
 .tdhead b.sun span{color:var(--danger)}
@@ -243,10 +243,10 @@ CSS = """<style>
    뷰포트로 재던 동안은 제목이 그대로 나왔다(이슈 169번 독립 리뷰 I4 실측). */
 @container calday (max-width:70.99px){
   .alllane .ev .t{display:none}
-  .alllane .ev{font-size:.6rem;padding:1px 2px;letter-spacing:-.03em}
+  .alllane .ev{font-size:calc(9.6px * var(--uz, 1));padding:1px 2px;letter-spacing:-.03em}
   .alllane .ev .n{margin-left:2px}
   /* 칩도 블록과 같은 자를 쓴다 — 월 칸의 같은 규칙과 짝이다. */
-  .alllane .evmore{font-size:.6rem;padding:1px 2px;letter-spacing:-.03em}
+  .alllane .evmore{font-size:calc(9.6px * var(--uz, 1));padding:1px 2px;letter-spacing:-.03em}
 }
 /* 종일 줄 칸 상한 — **월 칸과 같은 부품·같은 상수**(`calendar_page.CELL_SHOW`)
    다(사용자 요청 2026-09-02: "월을 기준으로 주,일 쪽도 동일한 UI로. 월 혼자만

@@ -65,7 +65,7 @@ def test_sys_d_decision_graph_has_a_dark_token_block():
     흰 카드로 남았다. `--dg-*` 를 다크 값으로 다시 세우는 블록이 있어야 한다."""
     css = decision_graph.CSS
     light = _tokens(_block(css, ":root"))
-    dark = _tokens(_block(_block(css, "@media (prefers-color-scheme:dark)"), ":root"))
+    dark = _tokens(_block(css, ":root[data-scheme=dark]"))
     # 상자·잉크·흐린 글자·선·옅은 바탕 — 다섯은 반드시 다크 값이 따로 선다.
     for k in ("--dg-bg", "--dg-ink", "--dg-dim", "--dg-line", "--dg-soft"):
         assert k in dark and dark[k].lower() != light[k].lower(), k
@@ -83,7 +83,7 @@ def test_dg_auto_is_readable_text_in_both_themes():
     흐림은 글자 굵기(400)와 점선 동그라미가 맡고, 색은 AA 를 지킨다."""
     css = decision_graph.CSS
     light = _tokens(_block(css, ":root"))
-    dark = _tokens(_block(_block(css, "@media (prefers-color-scheme:dark)"), ":root"))
+    dark = _tokens(_block(css, ":root[data-scheme=dark]"))
     for toks in (light, dark):
         for bg in (toks["--dg-bg"], toks["--dg-soft"]):
             assert _contrast(toks["--dg-auto"], bg) >= 4.5, (toks["--dg-auto"], bg)
@@ -112,7 +112,7 @@ def test_dg_answered_dot_differs_from_auto_dots_in_both_themes():
     잰다. 점이 안 보이게 되는 것(칠도 고리도 없음)도 여기서 막는다."""
     css = decision_graph.CSS
     light = _tokens(_block(css, ":root"))
-    dark = {**light, **_tokens(_block(_block(css, "@media (prefers-color-scheme:dark)"), ":root"))}
+    dark = {**light, **_tokens(_block(css, ":root[data-scheme=dark]"))}
     for toks in (light, dark):
         ans = _dot_look(css, ".dg-dot.dg-answered", toks)
         assert ans[1] or ans[0] not in ("", "transparent"), ans
@@ -122,9 +122,18 @@ def test_dg_answered_dot_differs_from_auto_dots_in_both_themes():
 
 def test_sys_d_strip_row_rule_is_not_a_hard_light_line_in_dark():
     """스트립 행 구분선이 `#eef0f3` 으로 박혀 있어 다크에서 밝은 줄이 된다."""
-    dark = _block(decision_graph.CSS, "@media (prefers-color-scheme:dark)")
-    m = re.search(r"\.dg-row\{([^}]*)\}", dark)
+    m = re.search(r":root\[data-scheme=dark\] \.dg-row\{([^}]*)\}", decision_graph.CSS)
     assert m and "border-top-color" in m.group(1)
+
+
+def test_sys_d_report_fallback_matches_the_root_scheme_block():
+    """결과 리포트(`diff-report` 가 이 조각을 API 로 받아 싣는다, 판단 22)는 뿌리 `data-scheme` 이 없다 — OS 어두움 폴백
+    `:root:not([data-scheme])` 가 뿌리 갈래와 같은 선언을 건다(이슈 #20317)."""
+    css = decision_graph.CSS
+    fb = _block(css, "@media (prefers-color-scheme:dark)")
+    assert _tokens(_block(fb, ":root:not([data-scheme])")) == _tokens(_block(css, ":root[data-scheme=dark]"))
+    assert (re.search(r":root:not\(\[data-scheme\]\) \.dg-row\{([^}]*)\}", fb).group(1)
+            == re.search(r":root\[data-scheme=dark\] \.dg-row\{([^}]*)\}", css).group(1))
 
 
 # ── G2-16 좁은 폭에서 그림을 줄이지 않고 가로로 민다 ──────────────────────────
@@ -157,7 +166,7 @@ def test_g1_21_not_found_page_says_what_and_where_to_go():
     html = console._not_found("/nonexistent-path")
     assert "없는 주소다" in html and "/nonexistent-path" in html
     assert "not found" not in html
-    assert re.search(r'<a href="/">.*?지금으로</a>', html)          # 갈 곳은 글 링크(#1180 규칙 3)
+    assert re.search(r'<a href="/issues">.*?이슈로</a>', html)      # 갈 곳은 글 링크(#1180 규칙 3) — 「지금」은 이슈로 합쳤다(#20145 판 2)
     assert re.search(r'<a href="/search">.*?검색</a>', html)
 
 
@@ -244,7 +253,9 @@ def test_g2_15_view_bar_goes_one_line_on_phones_and_hides_duplicate_back():
     # 구분점은 줄지 않는다 — 줄면 「·」 한 글자가 말줄임표로 바뀐다.
     assert re.search(r'<span style="[^"]*flex:none[^"]*">·</span>', bar)
     # 옛 계약(E3-5) — 클래스·스크립트 없이, 꺾쇠 짝이 맞는다.
-    assert 'class="' not in bar and "<script" not in bar
+    # 폰 뒤로 단추(이슈 #20200)는 스크립트가 집는 class(stg-back·stg-bl)만 단다
+    plain = re.sub(r'class="stg-(?:back|bl)"', "", bar)
+    assert 'class="' not in plain and "<script" not in bar
     assert bar.count("<") == bar.count(">")
 
 
@@ -394,7 +405,10 @@ def test_g6_23_docs_back_bar_links_are_44px_targets(origin, n):
     bar = docs_page._bar(origin).decode("utf-8")
     font = re.search(r"font:(\d+)px/([\d.]+)", bar)
     line = float(font.group(1)) * float(font.group(2))
-    links = re.findall(r'<a [^>]*style="([^"]*)"', bar)
+    tags = re.findall(r'<a [^>]*style="[^"]*"', bar)
+    back = [t for t in tags if "data-stage-back" in t]       # 폰 뒤로 단추(이슈 #20200) — 칸 높이를 min-height 로 세운다
+    assert len(back) == 1 and "min-height:44px" in back[0]
+    links = [re.search(r'style="([^"]*)"', t).group(1) for t in tags if "data-stage-back" not in t]
     assert len(links) == n
     for st in links:
         pad = re.search(r"padding:(\d+)px", st)

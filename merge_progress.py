@@ -1,4 +1,4 @@
-"""머지 진행 모델(이슈 #1328) — 이슈 머지 띠·「지금」 요청 줄·게이트 로그 보기가 읽는 자료. 그림은 그리지 않는다.
+"""머지 진행 모델(이슈 #1328) — 이슈 머지 띠·게이트 로그 보기가 읽는 자료. 그림은 그리지 않는다.
 
 재료는 머지 워커가 남기는 두 표다(`merge_progress` — 요청마다 네 시각, `merge_stage` — 단계 사건, 스키마 주석은
 `tracker.py`). 화면 결정은 `specs/2026-10-27-merge-progress-mockups/decisions.md` 가 정본이다 — 여기 상수의 근거도
@@ -40,7 +40,7 @@ GATE_BUDGET_SEC = merge_worker.GATE_TIMEOUT_SEC
 SEED_NORMAL_SEC = {"claude": 346.2, "watchdog": 148.8, "edge": 565.5}
 NORMAL_WINDOW = 20
 NORMAL_MIN = 5
-BAND_CAP = 3                        # 한 이슈에 띠 셋까지(결정 34), 「지금」 줄도 셋까지(결정 22)
+BAND_CAP = 3                        # 한 이슈에 띠 셋까지(결정 34)
 _NORMAL_SCAN = 200                  # 보통 시간을 찾을 최근 머지 행 수 — 게이트 건너뜀 행이 많다
 _PLAN_SCAN = 50
 FAIL_KIND_RED, FAIL_KIND_TIMEOUT, FAIL_KIND_HOLD = "빨강", "시한 초과", "보류"
@@ -369,10 +369,10 @@ def _band(ctx, row, p, evs, nexts=None):
             late = b["elapsed_sec"] - sec
             b["late_sec"] = int(round(late)) if late > 0 else None
         if gate_start is not None and gate_end is None:
-            budget = merge_worker.repo_gate_budget(merge_worker._repo_key(row))   # 저장소 선언 시한(이슈 #1456)
+            budget, holds = merge_worker.running_limit(row)                       # 저장소 선언 시한(이슈 #1456)
             dl = gate_start + dt.timedelta(seconds=budget)
             b.update(deadline_at=_iso(dl), deadline_hm=_hm(dl), deadline_epoch=_epoch(dl),
-                     gate_budget_min=budget // 60)
+                     gate_budget_min=budget // 60, **({"deadline_holds": True} if holds else {}))
     if state in ("waiting", "approved"):
         _queue_estimate(ctx, row, b)
     if state == "failed":
@@ -513,36 +513,6 @@ def fail_briefs(conn, rows):
                       if not e.get("lane") and e.get("result") == "fail" and e["name"] != gs.GENERIC_GATE), None)
         out[r["id"]] = {"stage": _fail_stage(stage, p), "kind": _fail_kind(r, p)}
     return out
-
-
-_NOW_ORDER = {"running": 0, "approved": 1, "waiting": 1, "failed": 2, "merged": 3}
-
-
-def now_bands(conn, now=None, cap=BAND_CAP):
-    """「지금」 결정·머지 카드의 요청 줄(결정 15·22) → `{"rows": [띠…], "more": N}`.
-
-    이슈·저장소마다 가장 최근 요청을 보고 도는 것, 기다리는 것, 실패, 머지됨(30분 안) 순으로 셋까지, 넘치는 수는
-    `more`(「외 N건」). 실패는 그 이슈가 닫히지 않았을 때만 선다 — 닫힌 이슈의 옛 실패가 첫 화면에 영영 남지 않게."""
-    ctx = _Ctx(conn, now)
-    # 최신 고르기와 머지됨 30분 거르기는 SQL 이 한다(이슈 #2142) — 화면이 4초마다 부르는데 이력 전체를 읽어 머지됨마다
-    # 시각을 풀었다. 아래 거르기는 그대로 둔다(같은 판정, 후보만 줄었다).
-    rows = tracker.merge_reqs_now(conn, _iso(ctx.now - dt.timedelta(seconds=MERGED_VISIBLE_SEC)))
-    keep = []
-    for r in rows:
-        if r["state"] == "failed":
-            iss = tracker.get(conn, r["issue_id"])
-            if iss is None or iss.get("state") == "done":
-                continue
-        if r["state"] == "merged":
-            end = _dt(r["updated"])
-            if end is None or (ctx.now - end).total_seconds() > MERGED_VISIBLE_SEC:
-                continue
-        keep.append(r)
-    keep.sort(key=lambda r: (_NOW_ORDER[r["state"]], r["id"]))
-    prog, stg = ctx.facts([r["id"] for r in keep])
-    bands = [b for b in (_band(ctx, r, prog.get(r["id"]), stg.get(r["id"]) or []) for r in keep)
-             if _visible(b, ctx.now)]
-    return {"rows": bands[:cap], "more": max(0, len(bands) - cap)}
 
 
 def gate_view(conn, rid, now=None):

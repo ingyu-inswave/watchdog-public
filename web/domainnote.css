@@ -1,0 +1,13 @@
+/* 「이 주소는 예비 길이다」 줄(이슈 #20149, `ui.domain_note`) — 줄이 서는 문서에만 싣는다. 데스크톱은 얇은 한 줄, 폰은 글과 링크 두 줄.
+   셸에서는 칸 줄 밑 줄(`.dbar`, desk.css)과 같은 꼴이라 글과 링크의 배치만 여기서 준다. */
+.domnote:not(.dbar){display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:0 12px;border-radius:9px;
+  background:var(--surface-2);color:var(--muted);font-size:calc(13px * var(--uz, 1));line-height:1.5}
+.domnote:not(.dbar)>.msr{flex:none;font-size:calc(16px * var(--uz, 1))}
+.domnote>.tx{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:0 12px}
+.domnote a{color:var(--accent);font-weight:600}
+@media (pointer:coarse){
+  .domnote:not(.dbar){padding-top:4px;padding-bottom:4px}
+  .domnote a{padding:4px 0}
+}
+/* 머리 줄을 걷는 화면 — 집중 보기와 창을 꽉 채우는 대화 면 */
+html.zen .domnote:not(.dbar),body:has(#sessionchat.talk)>.domnote{display:none}

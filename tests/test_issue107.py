@@ -380,7 +380,7 @@ def test_resume_first_run_only_baselines(conn, push_state, monkeypatch):
 
 def test_resume_launches_tagged_open_issues_on_tip_change(conn, push_state,
                                                           monkeypatch):
-    tagged = tracker.create(conn, "대기", tags="ci,wait:push", size="M")
+    tagged = tracker.create(conn, "대기", tags="ci,wait:push,repo:edge", size="M")   # 저장소를 정한 대기(이슈 #20179 판 2)
     plain = tracker.create(conn, "무관", size="M")
     done = tracker.create(conn, "끝난 대기", tags="wait:push", size="M")
     tracker.update(conn, done, state="done")
@@ -395,7 +395,7 @@ def test_resume_launches_tagged_open_issues_on_tip_change(conn, push_state,
     assert n == 1 and [x[0] for x in launched] == [tagged]
     assert f"#{tagged}" in summary
     row = tracker.get(conn, tagged)
-    assert row["tags"] == "ci"                             # 1회성 표식 제거
+    assert row["tags"] == "ci,repo:edge"                   # 1회성 표식 제거
     assert any("[push 재개]" in e["text"] for e in tracker.logs(conn, tagged))
     assert tracker.get(conn, plain)["tags"] == ""
     # 같은 tip 재호출 — 아무것도 안 뜬다
@@ -409,7 +409,7 @@ def test_resume_failed_launch_keeps_tag_and_tells_truth(conn, push_state,
     """양 상태 매트릭스(독립 리뷰 Important) — 발사가 안 된 갈래에서 태그가
     살아남고 로그가 사실만 말하는가. 반대 갈래(성공 → 태그 제거)는
     test_resume_launches_tagged_open_issues_on_tip_change 가 잰다."""
-    iid = tracker.create(conn, "대기", tags="wait:push", size="M")
+    iid = tracker.create(conn, "대기", tags="wait:push,repo:edge", size="M")
     monkeypatch.setattr(issues, "_auto_launch",
                         lambda c, i, last, **kw:
                         "launch-blocked: 프리플라이트 실패 — x")
@@ -417,7 +417,7 @@ def test_resume_failed_launch_keeps_tag_and_tells_truth(conn, push_state,
     batch.resume_on_push(tip="aaa1111")
     n, summary = batch.resume_on_push(tip="bbb2222")
     assert n == 0
-    assert tracker.get(conn, iid)["tags"] == "wait:push"   # 태그 유지
+    assert tracker.get(conn, iid)["tags"] == "wait:push,repo:edge"   # 태그 유지
     logs = [e["text"] for e in tracker.logs(conn, iid)]
     assert any(t.startswith("[push 재개 실패]") for t in logs)
     assert not any(t.startswith("[push 재개]") and "자동 발사" in t
@@ -426,11 +426,11 @@ def test_resume_failed_launch_keeps_tag_and_tells_truth(conn, push_state,
     monkeypatch.setattr(issues, "_auto_launch",
                         lambda c, i, last, **kw: "launched · ab12cd34 (push 재개)")
     n2, _ = batch.resume_on_push(tip="ccc3333")
-    assert n2 == 1 and tracker.get(conn, iid)["tags"] == ""
+    assert n2 == 1 and tracker.get(conn, iid)["tags"] == "repo:edge"
 
 
 def test_resume_caps_launches(conn, push_state, monkeypatch):
-    ids = [tracker.create(conn, f"대기{i}", tags="wait:push", size="M") for i in range(5)]
+    ids = [tracker.create(conn, f"대기{i}", tags="wait:push,repo:edge", size="M") for i in range(5)]
     launched = []
     monkeypatch.setattr(issues, "_auto_launch",
                         lambda c, iid, last, **kw: launched.append(iid)
@@ -441,7 +441,7 @@ def test_resume_caps_launches(conn, push_state, monkeypatch):
     assert n == batch.PUSH_RESUME_MAX
     assert launched == ids[:batch.PUSH_RESUME_MAX]
     for over in ids[batch.PUSH_RESUME_MAX:]:
-        assert tracker.get(conn, over)["tags"] == "wait:push"   # 태그 유지
+        assert tracker.get(conn, over)["tags"] == "wait:push,repo:edge"   # 태그 유지
     assert "상한" in summary
 
 

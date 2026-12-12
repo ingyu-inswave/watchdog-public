@@ -1,6 +1,6 @@
-"""흐름 행의 「지금」 갈래(이슈 #1214, 판 1 Task 1) — `now`(답 기다림·멈춤·돌고 있음)와 `stall`(멈춤 모양) 칸.
+"""흐름 행의 `now` 갈래(옛 「지금」 갈래, 이슈 #1214 판 1 Task 1) — `now`(답 기다림·멈춤·돌고 있음)와 `stall`(멈춤 모양) 칸.
 
-판정은 흐름 행 계산 하나에서 하고, 첫 화면 「지금」은 이 칸으로 카드를 가르기만 한다."""
+판정은 흐름 행 계산 하나에서 하고, 읽는 쪽(이슈 상세 머리 줄 `next_action`, 옛 「지금」 카드도)은 이 칸으로 가르기만 한다."""
 import pytest
 
 import flow
@@ -80,7 +80,8 @@ def test_free_rows_get_now():
 
 
 def test_back_loc_now():
-    assert flow.back_loc({"back": ["now"]}) == "/" and flow.back_loc("now") == "/"
+    # 「지금」 쪽을 걷은 뒤(#20145 판 2) 옛 `back=now` 는 이슈 목록으로 돌아온다 — `/` 는 들머리 302 를 한 번 더 탄다
+    assert flow.back_loc({"back": ["now"]}) == "/issues" and flow.back_loc("now") == "/issues"
 
 
 def test_list_state():

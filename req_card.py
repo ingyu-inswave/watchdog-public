@@ -13,6 +13,7 @@ import re
 
 import requirement
 import ui
+import workspan
 
 # 문턱(판단 10·11, 구현자 몫 「문턱 상수」) — 회차 펼쳐 둘 개수, 완료 접기 문턱, 결정으로 올라가는 기능 물음 수.
 # `FEATURE_TO_DECISION` 은 옛 리포트 묶음에서 온 물음에만 쓴다 — 옛 절차는 정말 앞 다섯을 올렸고, 새 흐름의 갈림길은
@@ -106,6 +107,8 @@ def _btn(label, tip=""):
 
 def _pill(k):
     import issues                               # issues 가 이 모듈을 import 한다 — 순환을 부를 때로 미룬다
+    if k.get("word") == workspan.PILL_CLOSED_PENDING:        # 닫혔는데 일이 안 끝난 처음 이슈는 초록 「완료」가 아니다(이슈 #20134 판단 44·50)
+        return ui.pill("idle", k["word"])
     return issues._pill_for({"state": k["status"]}, k.get("word"))  # 같은 열 계보 카드와 같은 알약(판단 25), 예약은 「예약 12-13」
 
 

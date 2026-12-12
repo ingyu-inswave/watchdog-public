@@ -12,6 +12,7 @@
 글 검사는 지우지 않는다. 걸린 줄을 목록에 보이고 사람이 이슈째 남기거나 그대로 옮길지 정한다(4.3)."""
 import collections
 import hashlib
+import html
 import json
 import os
 import re
@@ -78,8 +79,10 @@ def text_rules(identity=None, personal=None):
 
 
 def _text_hits(where, text, rules):
-    """한 글의 걸린 자리 — `<자리>: <규칙> 「<맞은 글>」`. 비밀값 규칙은 맞은 글을 싣지 않는다."""
+    """한 글의 걸린 자리 — `<자리>: <규칙> 「<맞은 글>」`. 비밀값 규칙은 맞은 글을 싣지 않는다. HTML 이스케이프를 풀고
+    훑는다 — 리포트를 인용한 글의 비밀번호 자리표시(`&lt;…&gt;`)는 `&lt` 가 값으로 잡혀 자리표시 제외를 못 탔다(이슈 #20303)."""
     out = []
+    text = html.unescape(text or "")
     for name, rx in rules:
         for m in rx.finditer(text or ""):
             line = (text or "").count("\n", 0, m.start()) + 1

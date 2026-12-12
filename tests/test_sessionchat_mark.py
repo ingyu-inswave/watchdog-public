@@ -16,6 +16,7 @@ import pytest
 import config
 import console
 import inbox
+import relayproto
 import sessionchat
 import sessionchat_data as sd
 import tracker
@@ -118,7 +119,7 @@ def test_capture_args_carry_viewport_selector_fallback_and_pin(tmp_path):
     (dict(rc=1, write=False, err="x\ncapture shot: net::ERR_CERT_AUTHORITY_INVALID\n"),
      ("fail", "capture shot: net::ERR_CERT_AUTHORITY_INVALID")),
     (dict(rc=0, write=False), ("fail", "종료 코드 0")),
-    (dict(exc=subprocess.TimeoutExpired("capture", 60)), ("fail", "60초 안에 못 찍었다")),
+    (dict(exc=subprocess.TimeoutExpired("capture", 20)), ("fail", "20초 안에 못 찍었다")),
     (dict(exc=FileNotFoundError("node")), ("fail", "node")),
 ])
 def test_capture_outcomes(tmp_path, fake, want):
@@ -219,7 +220,7 @@ def test_send_mark_refusals_capture_and_send_nothing(conn, payload, agents, base
 
 
 def test_send_mark_rechecks_the_session_after_capture_and_never_resumes(conn):
-    """찍기는 60초까지 걸린다(이슈 #1181 리뷰) — 찍은 뒤 다시 물어 세션이 멈췄으면 409 로 끝내고 아무것도 안 보낸다.
+    """찍는 데 시간이 걸린다(이슈 #1181 리뷰) — 찍은 뒤 다시 물어 세션이 멈췄으면 409 로 끝내고 아무것도 안 보낸다.
     다시 묻기를 못 하면 502. 그 사이를 빠져나가 send 가 resume 갈래로 가도 이어 띄우지 않는다(_no_resume)."""
     iid = sd.issue_with_session(conn)
     seen, capture = _cap()
@@ -242,6 +243,11 @@ def test_send_mark_rechecks_the_session_after_capture_and_never_resumes(conn):
     code, obj = sessionchat.send_mark(conn, iid, _mark(), agents_again=lambda: (sd.live(), ""),
                                       lookup=lambda s: {"pid": 4242, "sock": "/tmp/s.sock"}, **base)
     assert code == 200 and obj["shot"] == "spot" and len(posted) == 1
+
+
+def test_capture_limit_leaves_room_for_the_relay_answer():
+    """찍기와 그 뒤의 일(세션 다시 묻기, 소켓에 쓰기)이 중계의 답 시작 한도 안이다 — 넘으면 글이 세션에 갔는데도 화면은 504 를 받는다."""
+    assert sessionchat.CAPTURE_TIMEOUT_S + 10 <= relayproto.RESP_HEAD_TIMEOUT
 
 
 def test_run_group_kills_the_whole_process_group_on_timeout(tmp_path):
@@ -343,13 +349,12 @@ try {
   const page = await (await b.newContext({ viewport: { width: 1600, height: 1000 } })).newPage();
   await page.goto(base + '/issues');
   out.keys = await page.$$eval('[data-pane=list] .wf-row[data-key]', (rs) => rs.map((r) => r.getAttribute('data-key')));
-  await page.waitForSelector('[data-pane=detail] [data-panel]', { timeout: 15000 });
-  out.firstPanel = await page.$eval('[data-pane=detail] [data-panel]', (e) => e.getAttribute('data-panel'));
-  // 올려 놓기로는 고르지 않는다(이슈 #20090) — 행을 눌러 그 패널을 연다
-  await page.locator(`[data-pane=list] .wf-row[data-key="issue-${target}"]`).click();
-  await page.waitForSelector(`[data-pane=detail] [data-panel="${target}"] .tk-go`, { timeout: 15000 });
+  // 판은 부를 때만 선다(이슈 #20145) — 데스크톱은 행 한 번 누름이 그 판을 연다(이슈 #20255)
+  const row = `[data-pane=list] .wf-row[data-key="issue-${target}"]`;
+  await page.click(row + ' [data-nav-main]');
+  await page.waitForSelector(`[data-pane=detail] [data-panel="${target}"] .tk-go`, { state: 'attached', timeout: 15000 });
   await page.keyboard.press('m');
-  const t = page.locator(`[data-pane=detail] [data-panel="${target}"] .wf-dt a`);
+  const t = page.locator(`[data-pane=detail] [data-panel="${target}"] .wf-dt`);
   const bb = await t.boundingBox();
   await page.mouse.click(bb.x + 5, bb.y + bb.height / 2);
   await page.fill('.markbox textarea', '패널 안 제목');
@@ -379,8 +384,8 @@ console.log(JSON.stringify(out));
 def test_flow_panel_mark_of_a_non_first_row_shoots_that_issue_or_falls_back(env, sock, monkeypatch, tmp_path):
     """흐름 화면(이슈 #1181 리뷰 I1) — 첫 행이 아닌 이슈의 패널 안 제목을 찍어 「이 이슈 세션에 보내기」. 새로 연 화면은
     `#sel=issue-<번호>` 로 그 이슈의 패널을 열고, 선택자는 그 패널 아래로 묶여 있어 찍힌 PNG 는 그 이슈의 제목이다
-    (spot). 해시가 없는 주소(첫 행 패널이 열린다)로 같은 선택자를 보내면 다른 이슈의 패널을 집지 않고 뷰포트로
-    물러선다(fallback) — 다른 이슈 패널의 spot 은 없다."""
+    (spot). 해시가 없는 주소(판이 닫힌 채 열린다)로 같은 선택자를 보내면 뷰포트로 물러선다
+    (fallback)."""
     from PIL import Image
     import issue_file
     conn = tracker.connect()
@@ -401,11 +406,11 @@ def test_flow_panel_mark_of_a_non_first_row_shoots_that_issue_or_falls_back(env,
         r = subprocess.run(["node", str(js), c.base, str(target)], capture_output=True, text=True, timeout=180)
         assert r.returncode == 0, r.stderr
         out = json.loads(r.stdout.strip().splitlines()[-1])
-        # 같은 선택자를 해시 없는 주소로 — 첫 행의 패널이 열린 화면
+        # 같은 선택자를 해시 없는 주소로 — 판이 닫힌 화면
         miss = _post_form(c.base, f"/issues/{target}/sessionchat/mark", {"token": "tok", "payload": json.dumps(
             {**out["payload"], "path": "/issues"}, ensure_ascii=False)})
     keys = out["keys"]
-    assert keys.index(f"issue-{target}") > 0 and out["firstPanel"] != str(target), keys
+    assert keys.index(f"issue-{target}") > 0, keys
     assert out["payload"]["path"] == f"/issues#sel=issue-{target}"
     assert out["payload"]["selector"].startswith(f'[data-pane=detail] [data-panel="{target}"] ')
     assert out["resp"].get("ok") and out["resp"].get("shot") == "spot", out["resp"]
@@ -435,14 +440,17 @@ try {
   const label = () => page.$$eval('.markbox .btns button', (bs) => bs.filter((x) => getComputedStyle(x).display !== 'none' && x.getBoundingClientRect().width > 0).map((x) => x.textContent));
   async function run(row) {
     await page.goto(base + '/issues');
+    const R = (n) => `[data-pane=list] .wf-row[data-key="issue-${n}"]`;
+    await page.click(R(first) + ' [data-nav-main]');
     await page.waitForSelector(`[data-pane=detail] [data-panel="${first}"]`, { timeout: 15000 });
     await page.keyboard.press('m');
     // 마우스를 먼저 올려 두지 않고 곧바로 그 행을 누른다(재현 그대로)
-    const bb = await page.locator(`[data-pane=list] .wf-row[data-key="issue-${row}"]`).boundingBox();
+    const bb = await page.locator(R(row)).boundingBox();
     await page.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
     await page.waitForSelector('.markbox');
     const atOpen = await label();
     // 상자가 열린 뒤 패널을 그 행으로 바꾼다 — 마킹 중 누름은 막히고 올려 놓기로는 고르지 않으므로(이슈 #20090) 키보드 포커스로
+    await page.keyboard.press('Shift');
     await page.focus(`[data-pane=list] .wf-row[data-key="issue-${row}"] a[data-nav-main]`);
     await page.waitForSelector(`[data-pane=detail] [data-panel="${row}"]`, { timeout: 15000 });
     await page.waitForTimeout(300);

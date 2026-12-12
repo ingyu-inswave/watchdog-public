@@ -22,7 +22,7 @@ const b = await chromium.launch(), wait = (ms) => new Promise((r) => setTimeout(
 /* 서버 대역 — 받은 답을 기억해 조각에 답함으로 싣고, 열린 것이 없으면 빈 조각이다. say: 다음 POST 를 어떻게 받나 */
 async function open(hash = '#dec-' + A) {
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 } });
-  const log = { posts: [], done: new Set(), say: 'ok', hold: null };
+  const log = { posts: [], done: new Set(), say: 'ok', hold: null, r302: {} };
   const card = () => [A, B, C].every((d) => log.done.has(d)) ? ''
     : P.card.replace(/data-did="(\d+)"([^>]*?)data-state="open"/g, (m, d, x) => log.done.has(d) ? `data-did="${d}"${x}data-state="answered"` : m);
   await ctx.route('**/*', async (route) => {
@@ -34,7 +34,7 @@ async function open(hash = '#dec-' + A) {
       if (log.say === 'cut') return route.abort();
       if (u.pathname.endsWith('/answer')) {
         if (log.say === 'bad') return route.fulfill({ status: 409, contentType: 'text/plain; charset=utf-8', body: '서버가 막았다' });
-        log.done.add(u.pathname.split('/').slice(-2)[0]);
+        const k = log.posts[log.posts.length - 1][0]; log.done.add(k.split('/')[0]); log.r302[k] = (log.r302[k] || 0) + 1;
         return route.fulfill({ status: 302, headers: { location: '/decisions' } });
       }
       const ds = f.getAll('d').map((x) => x.split(':')[0]), no = log.say === 'half' ? ds.slice(1) : [];
@@ -48,7 +48,31 @@ async function open(hash = '#dec-' + A) {
   });
   const page = await ctx.newPage(); await page.clock.install();
   page.on('pageerror', (e) => { (out.errors = out.errors || []).push(String(e)); });
-  await page.addInitScript(() => { window.__b = []; navigator.sendBeacon = (u) => { window.__b.push(u); return true; }; });
+  await page.addInitScript(() => { window.__b = []; navigator.sendBeacon = (u) => { window.__b.push(u); return true; };
+    /* __pend: 페이지가 건 요청 중 아직 안 끝난 수 — tests/test_deccard_answer_all_20056.py 와 같은 기다림이다(이슈 #20160 → #20304).
+       화면이 그 답을 다 읽고 뒤 처리(열림 확인 GET 뒤 저장 POST 걸기 포함)를 마친 다음 매크로태스크에서 내린다. 가짜 시계가 못 잡는
+       MessageChannel 로 미룬다 — 그 사이 새 요청은 이미 수를 올렸다. 화면이 끊으면(signal) 바로 내린다.
+       `redirect: 'follow'` 를 적은 keepalive POST(하나짜리 답)는 route 가 걸린 컨텍스트에서 대역이 302 로 답하면 답이 영영 안 올 수
+       있다 — 그것은 __ka 에 주소별로 따로 세고, 대역이 302 로 답한 몫(log.r302)만큼은 요청 기록에 닿은 것으로 끝낸다. 409·끊김은
+       이 대역에서 답이 온다(실측 100ms 안) — 화면이 「못 보냈다」를 그릴 때까지 센다. JSON 답 keepalive POST 는 끝까지 센다 */
+    const key = (u) => new URL(u, location.href).pathname.split('/').slice(-2).join('/');
+    window.__pend = 0; window.__ka = {}; window.__kr = {}; const done = () => { window.__pend--; };
+    const later = () => new Promise((ok) => { const ch = new MessageChannel(); ch.port1.onmessage = () => ok(); ch.port2.postMessage(0); });
+    const f = window.fetch; window.fetch = (u, o) => {
+      const ka = !!(o && o.method === 'POST' && o.keepalive && o.redirect === 'follow'), k = key(u);
+      if (ka) window.__ka[k] = (window.__ka[k] || 0) + 1; else window.__pend++;
+      let once = false; const end = () => { if (!once) { once = true; if (ka) window.__ka[k]--; else done(); } };
+      if (o && o.signal) o.signal.addEventListener('abort', end, { once: true });
+      const p = f(u, o);
+      p.then(async (r) => {                       /* 화면의 then 보다 먼저 선다 — 본문 읽기를 가로채 그 끝을 안다 */
+        let used = null; if (ka && r.redirected) window.__kr[k] = (window.__kr[k] || 0) + 1;   /* 302 답이 왔으면 302 몫에서도 뺀다 */
+        for (const m of ['text', 'json', 'arrayBuffer', 'blob']) { const g = r[m].bind(r); r[m] = () => (used = g()); }
+        await r.clone().arrayBuffer().catch(() => {}); await later();
+        if (used) { await used.catch(() => {}); await later(); }
+      }).catch(() => later()).then(end, end);
+      return p; };
+    const xs = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (b) { window.__pend++; this.addEventListener('loadend', () => later().then(done), { once: true }); return xs.call(this, b); }; });
   await page.goto(`${O}/issues/${P.iid}/talk${hash}`);
   await page.waitForSelector('#deccard:not([hidden])');
   await page.clock.pauseAt(new Date(Date.now() + 60000));
@@ -61,8 +85,13 @@ async function open(hash = '#dec-' + A) {
              end: (document.querySelector('.dc-doneline .t') || {}).textContent || '', beacons: window.__b.length };
   });
   const hit = (s, n = 0) => page.evaluate(([s, n]) => { const x = document.querySelectorAll(s)[n]; if (x) x.click(); return !!x; }, [s, n]);
-  const run = async (ms) => { await page.clock.runFor(ms); await wait(120); };
-  return { ctx, page, log, st, hit, run };
+  /* 요청이 다 돌아올 때까지(벽시계 15초 상한) 기다린 뒤 화면이 그 답을 그릴 틈. 대역이 일부러 붙든 요청(hold·slow)은 세지 않는다 —
+     그 장면은 붙든 채로 시계를 돌린다 */
+  const busy = async () => { if (log.hold || log.slow) return false; const [n, ka, kr] = await page.evaluate(() => [window.__pend, window.__ka, window.__kr]);
+    return n > 0 || Object.entries(ka).some(([u, c]) => c > (log.r302[u] || 0) - (kr[u] || 0)); };
+  const settle = async () => { for (let i = 0; i < 300 && await busy(); i++) await wait(50); await wait(90); };
+  const run = async (ms) => { await page.clock.runFor(ms); await settle(); };
+  return { ctx, page, log, st, hit, run, settle };
 }
 const S = {
   async one() {                                                    /* 셋을 차례로 — 바로 다음 장, 마지막은 바로 닫힘, 줄마다 따로 되돌리기 */
@@ -80,7 +109,7 @@ const S = {
     const t = await open(); const r = {}; t.log.done.add(B); t.log.done.add(C);
     await t.page.reload(); await t.page.waitForSelector('#deccard:not([hidden])');
     await t.hit('[data-dc-go]'); r.closed = await t.st(); await t.run(500); await t.hit('[data-dc-now]'); await wait(100); r.fast = t.log.posts.length;
-    await t.run(200); await t.hit('[data-dc-now]'); await t.hit('[data-dc-now]'); await wait(200); r.saved = await t.st();
+    await t.run(200); await t.hit('[data-dc-now]'); await t.hit('[data-dc-now]'); await t.settle(); r.saved = await t.st();
     await t.page.evaluate(() => window.dispatchEvent(new Event('pagehide'))); await t.run(20000);
     r.posts = t.log.posts.length; r.end = await t.st(); return [t, r];
   },
@@ -113,7 +142,7 @@ const S = {
     const pic = { name: 'a.png', mimeType: 'image/png', buffer: Buffer.alloc(2048, 1) };
     await t.page.setInputFiles('[data-dc-pick]', pic); await t.hit('[data-dc-go]'); await wait(200); r.up = await t.st();
     await t.run(700); await t.hit('[data-dc-abort]'); r.stop = await t.st(); r.tiles = await t.page.locator('.dc-pic').count();
-    t.log.say = 'cut'; go(); t.log.hold = null; await wait(150); await t.hit('[data-dc-go]'); await wait(300); r.cut = await t.st(); await t.run(700);
+    t.log.say = 'cut'; go(); t.log.hold = null; await wait(150); await t.hit('[data-dc-go]'); await t.settle(); r.cut = await t.st(); await t.run(700);
     await t.hit('[data-dc-reopen]'); r.again = await t.page.locator('.dc-pic').count(); r.posts = t.log.posts.map((x) => x[1]); return [t, r];
   },
   async keep() {                                                   /* 앞 답이 받아져 카드를 다시 받아도 읽던 장·굴린 자리·쓰던 글이 그대로 */

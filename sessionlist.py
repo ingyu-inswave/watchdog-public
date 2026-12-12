@@ -9,11 +9,13 @@ import datetime as dt
 import json
 import os
 import sys
+import time
 import urllib.parse
 from typing import NamedTuple
 
 import cache
 import claude_run
+import machinewait
 import pan_ledger
 import sessguard
 import tracker
@@ -25,7 +27,8 @@ QUIET_MIN = 15                    # working 빈틈 6,735개의 p99 19.1분(spec 
 # limit(계정 한도로 멈춤)도 나를 기다림이다 — 한도가 풀리거나 사람이 계정을 손볼 때까지 세션이 못 가고, 실행기가 같은
 # 세션을 다른 계정으로 다시 띄우지 않는다(held·ask 와 같은 묶음, 기다린 분은 `block_min`).
 BLOCK_WAIT = ("card", "perm", "ask", "held", "limit")
-LIMIT_LINE = "계정 한도로 멈춤"
+LIMIT_LINE = "계정 한도"           # 세션 목록 상태 줄 머리 — 「계정 한도 · <때>」(이슈 #20290, 시안 3절 빈칸 18)
+LOGIN_LINE = "로그인 끊김"         # 같은 갈래의 로그인 끊김 머리(설계서 4.3)
 JOB_BROKEN = "?"
 WAIT_TAGS = tracker.WAIT_TAGS_DROPPED_ON_DONE
 OPEN_STATES = ("open", "doing")   # 보류(hold)는 사람이 일부러 세운 것 — 「띄우기 기다림」이 아니다
@@ -208,7 +211,13 @@ class Signals(NamedTuple):
     turn: str = ""           # 예약·지난 예약·닫을 차례 낱말(`next_turn`, 이슈 #20018), 아니면 ""
     sub_min: object = None   # 하위 작업을 기다리는 세션의 마지막 신호 뒤 분(`_sub_min`), 안 쟀거나 모르면 None
     rest: bool = False       # 이슈 없는 산 세션이 일을 마치고 쉰다(잡 `done`, 등록부 `idle`, 이슈 #20052)
+    machine: object = None   # 막혀 쉬는 산 세션의 이슈가 기다리는 기계 일(`machinewait.Wait`, 이슈 #20142), 사람 몫이면 None
     stop: bool = False       # 화면에서 끌 수 있다 — 이슈 없는 산 백그라운드 세션(대화형은 사람이 터미널에서 쓰는 것이라 아니다)
+    closed: bool = False     # 회차의 이슈가 닫혔다(`done`, 이슈 #20158) — 사람이 지난 회차를 열어 살아 있어도 기다림·일함이 아니다
+    limit_why: str = ""      # 마지막 assistant 줄이 한도 갈래면 까닭 — "limit"(계정 한도)·"login"(로그인 끊김), 아니면 ""(이슈 #20290)
+    limit_at: str = ""       # 그 줄의 시각(기록의 UTC 글 그대로), 아니면 "" — 끝난 세션도 싣는다
+    limit_window: str = ""   # 한도 글의 창 — "session"(5시간)·"weekly"(주간), 모르면 ""(대화 지금 줄과 같은 판정이 되게, 이슈 #20290)
+    limit_human: bool = False  # 사람 터미널 세션(등록부 `kind == "interactive"`)이다 — 관제소가 깨우지 않는다(매트릭스 13번)
 
 
 class Verdict(NamedTuple):
@@ -218,7 +227,13 @@ class Verdict(NamedTuple):
 
 def verdict(s):
     """spec 5.3·7절. 위에서부터 먼저 맞는 것이 이긴다. 권한 요청은 열린 결정보다 앞이다 — 결정은 세션이 일하면서도 열려 있지만
-    권한 요청은 일을 세운다(이슈 #20020). 결정 수는 흐름 행의 `decisions` 로 남는다."""
+    권한 요청은 일을 세운다(이슈 #20020). 결정 수는 흐름 행의 `decisions` 로 남는다.
+
+    닫힌 이슈의 회차는 무엇보다 먼저 끝남이다(이슈 #20158) — 막힌 채 남은 지난 회차를 사람이 fleet 화면에서 열면 데몬이 되살려
+    pid 가 서고, 그것을 기다림·일함으로 세면 닫힌 이슈가 사람을 부른다. 권한 요청·결정보다 앞이어도 잃는 것이 없다 — 닫기
+    관문이 답 없는 결정을 막고, 되살린 세션의 권한 요청은 그 세션을 연 사람이 앞에서 본다."""
+    if s.closed:
+        return Verdict("ended", "closed")
     if s.live and s.block == "perm":
         return Verdict("wait", "perm")
     if s.open_decisions:
@@ -226,6 +241,9 @@ def verdict(s):
     if s.live is None:
         return Verdict("unknown", "registry")
     if s.live:
+        if s.machine and (s.block == "ask" or s.block not in BLOCK_WAIT and s.tempo == "blocked"):
+            # 세션은 막혔다고 적고 쉬지만 머지·push 가 되면 관제소가 깨운다(이슈 #20142). 카드·권한·붙들림·한도는 사람이 먼저다
+            return Verdict("work", s.machine.kind)
         if s.block in BLOCK_WAIT:
             return Verdict("wait", s.block)
         if s.tempo == "blocked":
@@ -266,10 +284,12 @@ def _mins(now, then):
     return int((now - then).total_seconds() // 60) if then else None
 
 
-def _limit_resets(sid):
-    """산 세션의 마지막 줄이 계정 한도 글이면 그 재설정 글. `block == "limit"` 일 때만 부른다(꼬리를 한 번 더 읽는다)."""
+def _limit_info(sid):
+    """마지막 assistant 줄이 계정 한도 글이거나 로그인 끊김이면 `(재설정 글, 까닭, 줄 시각, 창)`, 아니면 `("", "", "", "")`. 꼬리를 한 번만
+    읽는다. 산 세션은 `block == "limit"` 일 때, 끝난 세션(`live is False`)은 늘 부른다(이슈 #20290) — 끝난 세션은 `block` 이 비어 있다."""
     path = transcript.path_for(sid) if sid else None
-    return ((transcript.limit_hit(transcript.tail_rows(path)) or {}).get("resets", "")) if path else ""
+    hit = transcript.limit_case(transcript.tail_rows(path)) if path else None
+    return (hit.get("resets", ""), hit["why"], hit["at"], hit.get("window") or "") if hit else ("", "", "", "")
 
 
 def _block_of(sid, *, status, tempo, now, waiting_for="", status_at=0):
@@ -318,7 +338,38 @@ def next_turn(conn, issue, machine, today):
     return ok, k["word"] if k["kind"] in ("resv", "past", "close") else ""
 
 
-def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
+def _owner(conn=None):
+    """이 벌의 소속 재료 `(own, foreign)`(이슈 #20204 판 3) — `own` 은 이 벌 원장(`tracker.owned_bg_ids`), `foreign` 은
+    다른 벌 원장의 합집합이고 못 읽으면 None(fail-closed: 이 벌 원장 밖 세션은 남의 것으로 친다). `conn` 이 없으면 제
+    연결을 열고, 이 벌 DB 를 못 열면 `own` 을 빈 집합으로 둔다 — 벌 목록 없는 기본 벌은 그래도 모든 세션이 제 것이라
+    지금과 같고, 이름 있는 벌은 아무것도 끄지 않는다."""
+    import instowner
+    try:
+        foreign = instowner.foreign_owned()
+    except (instowner.OwnerError, ValueError):     # ValueError — `WATCHDOG_HOME` 이 절대경로가 아니다(`wdhome.check`)
+        foreign = None
+    if conn is not None:
+        return tracker.owned_bg_ids(conn), foreign
+    try:
+        c = tracker.connect()
+        try:
+            return tracker.owned_bg_ids(c), foreign
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001 — 원장을 못 읽은 것도 「모름」이다, 화면·단추를 죽이지 않는다
+        return set(), foreign
+
+
+def _mine(conn=None):
+    """이 벌의 세션인가를 묻는 한 인자 판정(`instowner.mine_filter`) — 세션 목록의 끄기 단추와 `/sessions/stop`·
+    `/sessions/cleanup` 이 같은 판정을 쓴다. 목록은 조립 한 번에 한 번 짓는다(캐시 값에 판정이 묻어 간다)."""
+    import instowner
+    return instowner.mine_filter(*_owner(conn))
+
+
+def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
+    """회차 하나의 판정 재료(`Signals`). `mine` 은 이 벌의 세션인가를 묻는 판정(`_mine`) — 거짓이면 이슈 없는 산 세션도
+    끄기 단추(`stop`)가 없다(다른 관제소 벌이 띄운 세션, 이슈 #20204 판 3). None 이면 묻지 않는다(지금과 같다)."""
     reg = None
     if registry is not None:
         reg = next((r for r in registry if (rnd.bg and r["bg"] == rnd.bg)
@@ -350,14 +401,28 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
     if live is False and latest and issue and issue.get("state") != "done" and not issue_live:
         relaunch, turn = next_turn(conn, issue, machine, now.date().isoformat())
         relaunch = relaunch and issue.get("state") in OPEN_STATES
+    waits = machinewait.of(conn, issue) if live and machine and (block == "ask" or tempo == "blocked") else None
     free = bool(live) and rnd.iid is None
+    # 「마치고 쉰다」는 누구 세션이든 참이다 — 다른 벌 세션을 「일하는 중」으로 바꿔 읽지 않게 단추(`stop`)에서만 가른다
+    ours = mine is None or mine(rnd.bg)
     rest = (free and jst == "done" and reg["status"] == "idle" and not (job.get("inFlight") or {}).get("tasks")
             and not (job.get("inFlight") or {}).get("queued"))
+    limit = _limit_info(rnd.sid) if (block == "limit" or live is False) else ("", "", "", "")
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
                    ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,
-                   _limit_resets(rnd.sid) if block == "limit" else "", turn,
+                   limit[0], turn,
                    _sub_min(rnd.sid, quiet, now) if live and sub else None,
-                   rest, free and reg.get("kind") == "bg")
+                   rest, waits, free and ours and reg.get("kind") == "bg",
+                   closed=_closed(conn, rnd, issue), limit_why=limit[1], limit_at=limit[2], limit_window=limit[3],
+                   limit_human=bool(reg) and reg.get("kind") == "interactive")
+
+
+def _closed(conn, rnd, issue):
+    """이 회차를 「이슈 닫힘」으로 세나(이슈 #20158) — 주 이슈만 보지 않고 연결된 이슈 **모두**가 닫혔을 때다. 정리·관전·훅이
+    쓰는 `tracker.closed_bg_ids` 와 같은 자다. 주 이슈가 닫혀도 같은 세션이 붙은 열린 이슈의 일(권한 요청 등)을 하고
+    있으면 끝남으로 숨기지 않는다(독립 리뷰 Important). DB 는 주 이슈가 닫힌 회차에만 친다."""
+    return bool(issue) and issue.get("state") == "done" and bool(rnd.bg) \
+        and rnd.bg in tracker.closed_bg_ids(conn, [rnd.bg])
 
 
 # ── 목록 화면(spec 4.1~4.3, 6.2) ────────────────────────────────────────────
@@ -366,6 +431,7 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest):
 # 이슈 상세 까닭 줄과 같은 말로 적게 둔다(이슈 #1487).
 _WAIT_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림",
               "wait:decision": "결정 기다림", "wait:slot": "자리 기다림",
+              "wait:acct": "계정 여유 기다림",
               tracker.NO_LAUNCH_TAG: "사람이 띄울 판"}
 ENDED_DAYS, MORE_DAYS = 3, 14
 LIST_TTL_S = 10
@@ -385,13 +451,29 @@ ASSEMBLE_SLACK_S = 30            # 세션 목록 한 번 모으기(평시 4~5초
 OLD_RELAUNCH_MIN = 1440          # 이보다 오래 끊긴 「다음 회차 띄우기 기다림」은 나를 기다림 맨 아래에 접는다
 # 「나를 기다림」의 띄우기 기다림은 끊긴 회차뿐이다(이슈 #1117) — 정상 종료·세움은 끝난 세션으로 갔다
 OLD_FOLD = "오래 끊긴 회차 {n} ▸"
-# mangru(agmon) 행이 아직 없는 세션 — agmon 이 다음 동기화에서 읽기 전이다(0원도, 못 읽음도 아니다).
+# 세션 제공자 행이 아직 없는 세션 — 집계기가 다음 동기화에서 읽기 전이다(0원도, 못 읽음도 아니다).
 COST_PENDING = "집계 전"
-COST_PENDING_TITLE = "비용 집계(agmon)가 아직 이 세션을 읽지 않았다"
+COST_PENDING_TITLE = "비용 집계가 아직 이 세션을 읽지 않았다"
+# 비용 산정 기준(이슈 #20209) — 사람이 「이 숫자가 뭔가」를 화면에서 알게. 관제소 본체는 어느 집계기를 쓰는지 모른다
+# (사람 답 20209.4) — 누가 어떤 단가로 셌는지는 제공자가 행마다 `cost_basis` 한 문장으로 준다(이슈 #20211)
+COST_BASIS = "추정치. 세션 기록의 토큰 수에 API 공개 단가를 곱한 값이라 구독 청구액이 아니다."
+
+
+def cost_basis(mrow):
+    """비용 기준 문구 — 본체 한 문장 뒤에 제공자가 그 행에 단 기준(`cost_basis`)을 잇는다."""
+    extra = (mrow or {}).get("cost_basis") or ""
+    return f"{COST_BASIS} {extra}".strip()
 
 
 def money(x):
     return COST_PENDING if x is None else f"${x:.1f}"
+
+
+def cost_known():
+    """세션 비용을 읽을 제공자(개인판의 mangru)가 있나. 공개판처럼 없으면 비용 칸은 비우고 「비용 못 읽음」도 내지 않는다
+    — 「집계 전」은 곧 읽힐 것이라는 뜻인데 제공자가 없으면 영영 안 읽힌다(이슈 #20187, 노트북 공개판 실측)."""
+    import sessionref
+    return sessionref.get() is not sessionref.NULL
 
 
 def dur_text(m):
@@ -419,13 +501,52 @@ def perm_status(m):
     return f"{PERM_WORD} · 답 기다림 {dur_text(m)}"
 
 
+def limit_line(case):
+    """한도 판정(`limitcase.Case` 를 dict 로 실은 것) → 「계정 한도 · 00:00 깨움」 한 줄. 사람 몫 꼬리는 이미 머리가 붙은 꼴
+    (「계정 한도 · 00:00 풀림」)이라 그대로, 관제소 몫 꼬리(「곧 깨움」)는 머리를 붙인다. 로그인 끊김 머리는 「로그인 끊김」이다."""
+    tail = case.get("tail") or ""
+    if tail.startswith((LIMIT_LINE + " · ", LOGIN_LINE + " · ")):
+        return tail
+    head = LOGIN_LINE if case.get("why") == "login" else LIMIT_LINE
+    return f"{head} · {tail}" if tail else head
+
+
+def _limit_case(conn, c, row, now):
+    """한도 행의 판정(`limitcase.of_row`)을 dict 로 — 목록 캐시가 JSON 을 거쳐도 그대로다. 판정 칸에 동작 판 재료를 더한다:
+    `at`(한도·끊김 줄 epoch 초) · `acct`(활성 계정 「edge04 · 이번 주 100%」, 스냅숏이 없으면 "") · `mode`(`launch.limit_wake`) ·
+    `tries`(오늘 이 세션을 깨운 수). 닫힌 이슈의 회차는 판정하지 않는다(None)."""
+    import acctroom
+    import config
+    import defaults
+    import limitcase
+    import limitwake
+    if c.v.kind == "closed":
+        return None
+    row["limit_human"] = bool(c.sig.limit_human)
+    t = now.timestamp()
+    case = limitcase.of_row(conn, row, now=t, issue=c.issue)       # 표지(잡 표지·자동 발사 문)는 `of_row` 가 센다 — 대화·카드와 한 판정
+    if case is None:
+        return None
+    room = acctroom.rows(now=t) or {}
+    act = next((r for r in room.get("rows") or () if r.get("active")), None)
+    pct = (act or {}).get("weekly_pct")
+    acct = f"{act['name']} · 이번 주 {pct}%" if act and pct is not None else (act or {}).get("name") or ""
+    tries = limitcase._tries(limitwake.load_state(config.LIMIT_WAKE_PATH, t), c.rnd.sid or "", t)[0]
+    return dict(case._asdict(), at=limitwake._hit_epoch({"at": c.sig.limit_at or ""}), acct=acct,
+                mode=defaults.get(conn, "launch.limit_wake"), tries=tries)
+
+
 def status_line(v, s, row):
     """행 둘째 줄 상태(spec 4.3 표). 손으로 쓴 말 없이 판정·신호·단계 요약에서만 만든다."""
     k = v.kind
     left = (f" · 남은 {row['remaining']}" if row.get("remaining") is not None else "")
-    if k == "limit" or (s.limit_resets and (v.group == "ended" or k == "relaunch")):
-        # 한도로 멈춘 세션 — 산 세션(limit)도, 한도 글에서 끝난 세션(끝남·끊김)도 같은 한 줄
-        return LIMIT_LINE + (f" · 재설정 {s.limit_resets}" if s.limit_resets else "")
+    if k == "closed":
+        # 닫힌 이슈의 회차는 마지막 단계·한도 글보다 「닫혔다」가 먼저다. 되살아난 세션이면 그것도 적는다(이슈 #20158)
+        return "끝남 · 이슈 닫힘" + (" · 세션은 열려 있음" if s.live else "")
+    if k == "limit" or ((s.limit_why or s.limit_resets) and (v.group == "ended" or k == "relaunch")):
+        # 한도로 멈춘 세션 — 산 세션(limit)도, 한도 글에서 끝난 세션(끝남·끊김)도 같은 한 줄. 때는 판정(`limitcase`)의 꼬리다 —
+        # 흐른 분·재설정 원문은 싣지 않는다(시안 3절 빈칸 18). 판정이 없으면 머리만
+        return row.get("limit_line") or (LOGIN_LINE if s.limit_why == "login" else LIMIT_LINE)
     if v.group == "wait":
         if k == "decision":
             ph = row.get("open_decision_phase") or ""
@@ -448,6 +569,8 @@ def status_line(v, s, row):
             return f"조용함 {dur_text(s.sub_min if s.sub_wait else s.quiet_min)}째"
         if k == "job":
             return "잡 상태 못 읽음"
+        if k in machinewait.WORD:
+            return machinewait.text(s.machine) + (f" {dur_text(s.block_min)}째" if s.block_min is not None else "")
         tail = " · 곧 끝남" if row.get("soon") else left
         return (s.detail or "일하는 중") + tail
     if v.group == "unknown":
@@ -513,6 +636,116 @@ def _cost_usd(mrow):
     if not mrow:
         return None
     return (mrow.get("estimated_cost_usd") or 0) + (mrow.get("sub_cost_usd") or 0)
+
+
+TOKEN_KINDS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
+
+
+def _tokens(mrow):
+    """본 세션과 하위 에이전트의 토큰 합(입력·출력·캐시 쓰기·캐시 읽기). 행이 없으면 None."""
+    if not mrow:
+        return None
+    return sum((mrow.get(k) or 0) + (mrow.get("sub_" + k) or 0) for k in TOKEN_KINDS)
+
+
+def tok_text(n):
+    """토큰 수 → `950`·`12K`·`2.2M`(이슈 #20209 사람 답의 꼴)."""
+    if n is None:
+        return COST_PENDING
+    n = int(n)
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}K" if n >= 1e3 else str(n)
+
+
+def _unpriced(mrow):
+    """단가를 못 찾은 모델이 든 행. 제공자가 표시(`cost_unpriced_models`, 이슈 #20211)를 주면 그것을 믿는다 — 한 회차에
+    단가 있는 모델과 없는 모델이 섞이면 비용이 0 이 아니어도 모자란다. 표시가 없으면 토큰은 썼는데 비용이 0 인 행으로
+    가린다(이슈 #20209: 단가표 캐시가 수집 도중 만료돼 새 모델이 0달러로 저장됐다). 0달러를 값으로 믿으면 합계가 소리 없이 준다."""
+    if not mrow:
+        return False
+    if mrow.get("cost_unpriced_models"):
+        return True
+    return (mrow.get("output_tokens") or 0) > 0 and not (mrow.get("estimated_cost_usd") or 0)
+
+
+class CostTotal(NamedTuple):
+    """이슈 전 회차 비용·토큰 합(이슈 #20209) — 읽은 회차만의 합이고, 못 읽은 회차는 `pending` 으로 센다.
+    `usd`·`tokens` 가 None 이면 한 회차도 못 읽었다."""
+    usd: object
+    rounds: int
+    pending: int
+    unpriced: int
+    tokens: object = None
+
+
+def as_cost_total(v):
+    """행의 `cost_total` 을 CostTotal 로 — 목록 캐시(`cache`)가 행을 JSON 으로 두어 디스크를 거친 값은 list 다."""
+    if v is None or isinstance(v, CostTotal):
+        return v
+    return CostTotal(*v)
+
+
+def issue_cost_total(mine, rnd, mangru):
+    """그 이슈의 회차들(`rounds_of`) 합. 지금 회차의 세션 id 는 레지스트리에서 채운 `rnd.sid` 를 쓴다."""
+    usd = tokens = None
+    pending = unpriced = 0
+    for r in mine:
+        sid = rnd.sid if r.bg == rnd.bg else r.sid
+        mrow = mangru.get(sid) if sid else None
+        if not mrow:
+            pending += 1
+            continue
+        usd = (usd or 0) + _cost_usd(mrow)
+        tokens = (tokens or 0) + _tokens(mrow)
+        unpriced += _unpriced(mrow)
+    return CostTotal(usd, len(mine), pending, unpriced, tokens)
+
+
+# 비용 칸에 무엇을 보이나 — 사람 설정 `sessions.cost_view`(이슈 #20209 사람 답: 「사용량으로 표시할지 사용금액으로
+# 표시할지는 사용자가 설정할 수 있으면 좋겠다」). 펼친 요약은 늘 둘 다 적는다
+COST_VIEWS = (("usd", "사용 금액(달러)"), ("tokens", "토큰 사용량"))
+
+
+def cost_view(conn):
+    """보는 사람의 비용 칸 보기. 못 읽으면 금액이다 — 설정 하나 때문에 목록이 서면 안 된다."""
+    import auth
+    import defaults
+    try:
+        return defaults.get(conn, "sessions.cost_view", auth.acting_user())
+    except Exception:  # noqa: BLE001
+        return "usd"
+
+
+def _amount(view, usd, tokens):
+    return tok_text(tokens) if view == "tokens" else money(usd)
+
+
+def cost_cell(c, view="usd"):
+    """목록 줄 비용 칸 — 회차가 둘 이상이면 이슈 전 회차 합(`합 $80.7`·`합 2.2M`), 하나면 그 회차 값이다."""
+    t = c.total
+    if t is not None and t.rounds > 1:
+        return COST_PENDING if t.usd is None else f"합 {_amount(view, t.usd, t.tokens)}"
+    return _amount(view, _cost_usd(c.mrow), _tokens(c.mrow))
+
+
+def round_text(mrow, view="usd"):
+    return _amount(view, _cost_usd(mrow), _tokens(mrow))
+
+
+def cost_tip(total, round_val):
+    """합계 칸의 풀이 한 줄 — 몇 회차 합인지, 이번 회차 값, 빠진 회차. 회차가 하나면 없다."""
+    total = as_cost_total(total)
+    if total is None or total.rounds <= 1:
+        return ""
+    out = f"{total.rounds}회차 합 · 이번 회차 {round_val}"
+    if total.pending:
+        out += f" · 집계 전 회차 {total.pending}개는 빠졌다"
+    if total.unpriced:
+        out += f" · 단가를 못 찾은 모델이 든 회차 {total.unpriced}개"
+    return out
+
+
+def mine_sids(mine, rnd):
+    return [s for s in ((rnd.sid if r.bg == rnd.bg else r.sid) for r in mine) if s]
 
 
 def _wait_min(v, sig, row):
@@ -585,19 +818,24 @@ class _Ctx(NamedTuple):
     v: Verdict
     mrow: object
     end: object
+    total: object = None
 
 
-def _context(conn, rnd, issue, mine, *, registry, live_bgs, mangru, now):
+def _context(conn, rnd, issue, mine, *, registry, live_bgs, mangru, now, owner=None):
+    """`mine` 은 그 이슈의 회차 목록이고 `owner` 는 이 벌 세션 판정(`_mine`)이다 — 이름이 겹쳐 따로 둔다."""
     sig = collect(conn, rnd, registry=registry, now=now, issue=issue,
                   issue_live=any(r.bg in live_bgs for r in mine),
-                  latest=bool(mine) and rnd.bg == mine[-1].bg)
+                  latest=bool(mine) and rnd.bg == mine[-1].bg, mine=owner)
     v = verdict(sig)
     mrow = mangru.get(rnd.sid) if rnd.sid else None
     end = None
     if v.group in ("ended", "unknown") or v == ("wait", "relaunch"):
-        # 마치고 쉬는 산 세션은 잡 타임라인 마지막 줄의 때다(`flow._end_at` 과 같은 근거)
-        end = (v.kind == "rest" and (sig.last_at or sig.job_at)) or ended_at(rnd, mrow)
-    return _Ctx(rnd, issue, mine, sig, v, mrow, end)
+        # 마치고 쉬는 산 세션은 잡 타임라인 마지막 줄의 때다(`flow._end_at` 과 같은 근거). 닫힌 이슈의 되살아난 회차도
+        # 같다(이슈 #20158) — 옛 끝 시각으로 재면 사람이 방금 연 세션이 3일 칼에 바로 숨는다
+        end = ((v.kind == "rest" or (v.kind == "closed" and sig.live)) and (sig.last_at or sig.job_at)) \
+            or ended_at(rnd, mrow)
+    total = issue_cost_total(mine, rnd, mangru) if rnd.iid is not None and mine else None
+    return _Ctx(rnd, issue, mine, sig, v, mrow, end, total)
 
 
 def wait_bar(bar):
@@ -633,24 +871,33 @@ def _dot(c):
     return "unk"
 
 
+STILL = ("quiet", *machinewait.WORD)      # 일하는 중 묶음에 서지만 움직이지 않는 종류
+
+
 def mark(kinds, stale=False):
-    """「지금」·대화 목록의 상태 점(이슈 #20026 판단 16) — `kinds` 는 그 줄에 걸린 일하는 중 세션들의 판정 종류다. 하나라도 일하면
-    초록 찬 점, 모두 조용하면 본문색 빈 고리, 낡은 값(`stale_note` 가 서는 때)이거나 일하는지 못 물어본 줄은 흐린 빈 고리. 목록 값은
+    """대화 목록(옛 「지금」도)의 상태 점(이슈 #20026 판단 16) — `kinds` 는 그 줄에 걸린 일하는 중 세션들의 판정 종류다. 하나라도 일하면
+    초록 찬 점, 모두 머지·push 를 기다리면 흐린 찬 점(쉬는 세션과 같다), 모두 조용하거나 기다리면 본문색 빈 고리, 낡은 값(`stale_note` 가 서는 때)이거나 일하는지 못 물어본 줄은 흐린 빈 고리. 목록 값은
     늦게 와서 「나아가는 것을 봤다」(점과 테)와 움직임은 쓰지 않는다."""
-    cls = "open" if stale or not kinds else "ink open" if all(k == "quiet" for k in kinds) else "ok"
-    return f'<i class="mk {cls}" aria-hidden="true"></i>'
+    cls = ("open" if stale or not kinds else "" if all(k in machinewait.WORD for k in kinds)
+           else "ink open" if all(k in STILL for k in kinds) else "ok")
+    return f'<i class="{f"mk {cls}".strip()}" aria-hidden="true"></i>'
 
 
-def _row(conn, c, now):
-    """판정 재료 → 목록 행 dict. 이슈 있는 행은 단계(`sessionsteps.steps_for`)로 막대·남은 수를 얻는다."""
+def _row(conn, c, now, cwd=""):
+    """판정 재료 → 목록 행 dict. 이슈 있는 행은 단계(`sessionsteps.steps_for`)로 막대·남은 수를 얻는다.
+    `cwd` 는 이슈 없는 행만 싣는다(등록부 행의 작업 폴더, 못 읽으면 빈 글) — 이슈 없는 줄의 범위가 그 폴더의 저장소다(이슈 #20179 판 4)."""
     import sessionsteps            # 순환 import 를 피한다 — sessionsteps 가 이 모듈을 쓴다
     rnd, sig, v = c.rnd, c.sig, c.v
+    known = cost_known()
+    view = cost_view(conn) if known else "usd"
     job = job_state(rnd.bg) if rnd.iid is None else None
     title = ((c.issue or {}).get("title") or "") if rnd.iid is not None else \
         str((job if isinstance(job, dict) else {}).get("name") or rnd.bg)
     row = {"key": rnd.bg[:8], "bg": rnd.bg, "sid": rnd.sid, "iid": rnd.iid, "title": title,
            "n": rnd.n, "gen": rnd.gen, "group": v.group, "kind": v.kind, "status": "",
-           "cost": money(_cost_usd(c.mrow)), "run": "", "bar": [], "start": rnd.start,
+           "cost": cost_cell(c, view) if known else "",
+           "cost_round": round_text(c.mrow, view) if known else "",
+           "cost_total": c.total if known else None, "run": "", "bar": [], "start": rnd.start,
            "ended_at": _iso(c.end) if v.group == "ended" else "", "live": bool(sig.live),
            "wait_min": None, "steps": None, "g": _dot(c),
            # 끝난 모양(이슈 #1117) — 작업 흐름이 구획을 가르는 근거. flow_only 는 3일 창 밖이지만 흐름이 쓰는 행
@@ -658,7 +905,12 @@ def _row(conn, c, now):
            "last_at": _iso(sig.last_at), "detail": sig.detail, "flow_only": False,
            # 권한 요청(이슈 #20020) — `perm` 은 열린 요청(`with_perms` 가 캐시 밖에서 입힌다), `at` 은 이 행을 만든 시각, `after` 는
            # 권한 요청이 풀린 뒤의 이 행(등록부만 보고 perm 이라 한 행에만)
-           "perm": None, "at": _iso(now), "after": None, "stop": sig.stop}
+           "perm": None, "at": _iso(now), "after": None, "stop": sig.stop,
+           # 한도 갈래의 까닭·시각(이슈 #20290) — 「계정 한도」 구획·세션 줄·알림 카드가 같은 판정을 읽는 근거
+           "limit_why": sig.limit_why, "limit_at": sig.limit_at, "limit_resets": sig.limit_resets,
+           "limit_window": sig.limit_window, "limit": None}
+    if rnd.iid is None:
+        row["cwd"] = cwd
     info = {"stop_min": _mins(now, c.end) if c.end else 0}
     asked = [d for d in (kst(t) for _d, t in sig.open_decisions) if d]
     if asked:
@@ -678,11 +930,15 @@ def _row(conn, c, now):
         row["run"] = run_text(_mins(to, st), v.kind != "rest") if st and sig.live else ""
     if info.get("open_card_min") is None:
         info["open_card_min"] = sig.block_min
+    if sig.limit_why and (v.kind == "limit" or v.group == "ended" or v.kind == "relaunch"):
+        # 한도·로그인 끊김으로 선 회차(산 것도 끝난 것도) — 판정 하나를 이슈 목록 구획·메뉴 수·이 상태 줄이 함께 읽는다(이슈 #20290)
+        row["limit"] = _limit_case(conn, c, row, now)
+        info["limit_line"] = limit_line(row["limit"]) if row["limit"] else ""
     row["status"] = status_line(v, sig, info)
     row["wait_min"] = _wait_min(v, sig, info)
     if v == ("wait", "perm"):
         s2 = sig._replace(block="busy", tempo="active" if sig.tempo == "blocked" else sig.tempo)
-        row["after"] = _row(conn, c._replace(sig=s2, v=verdict(s2)), now)
+        row["after"] = _row(conn, c._replace(sig=s2, v=verdict(s2)), now, cwd)
     return row
 
 
@@ -731,6 +987,11 @@ def _ordered(rows):
     return sorted(rows, key=lambda r: (order[r["group"]], _sort_key(r)))
 
 
+def _cwd_of(rnd, live_bgs):
+    """이슈 없는 회차의 등록부 작업 폴더 — 이슈 있는 회차나 등록부에 없는 세션은 빈 글(`_row` 가 이슈 없는 행에만 싣는다)."""
+    return ((live_bgs.get(rnd.bg) or {}).get("cwd") or "") if rnd.iid is None else ""
+
+
 def list_rows_with_hidden(conn, *, now=None, more=False):
     """세션 목록 행(spec 4.2). → (행, 맨 위 알림 `(제목, 사유, 까닭)`, 「더 보기」가 늘리는 행 수).
 
@@ -759,30 +1020,34 @@ def list_rows_with_hidden(conn, *, now=None, more=False):
         if bg in live_bgs:
             rnd = Round(None, 0, 0, bg, live_bgs[bg]["sid"], "", "", "")
             cand.append((rnd, None, [rnd]))
-    mangru = sessionref_by_id([rnd.sid for rnd, _i, _m in cand if rnd.sid])
+    # 이슈 행은 전 회차 합을 내므로 그 이슈의 모든 회차 세션을 한 번에 묻는다(이슈 #20209)
+    mangru = sessionref_by_id(list(dict.fromkeys(s for rnd, _i, mine in cand for s in mine_sids(mine, rnd))))
     cutoff = now - dt.timedelta(days=MORE_DAYS if more else ENDED_DAYS)
+    # 이 벌 세션 판정은 이슈 없는 회차(끄기 단추가 설 수 있는 행)가 있을 때만 짓는다 — 다른 벌 DB 를 괜히 열지 않게
+    owner = _mine(conn) if any(rnd.iid is None for rnd, _i, _m in cand) else None
     out, hid = [], []
     for rnd, issue, mine in cand:
-        c = _context(conn, rnd, issue, mine, registry=registry, live_bgs=live_bgs, mangru=mangru, now=now)
+        c = _context(conn, rnd, issue, mine, registry=registry, live_bgs=live_bgs, mangru=mangru, now=now,
+                     owner=owner)
         # 마치고 쉬는 산 세션은 며칠이 지나도 남긴다 — 프로세스가 자리를 쥐고 있고, 끌 자리가 이 행이다(이슈 #20052)
         if c.v.group in ("ended", "unknown") and c.v.kind != "rest" and c.end is not None and c.end < cutoff:
             if c.v in NEXT_ROUND:
                 # 열린 이슈의 최신 회차는 3일 칼을 받지 않는다(이슈 #1117, spec 1113 §4.1 f1) — 14일 후보 창 안이면
                 # 작업 흐름이 「최근 끝남」·대기에 싣는다. 세션 목록 화면은 지금처럼 그리지 않는다(`render_list`)
-                row = _row(conn, c, now)
+                row = _row(conn, c, now, _cwd_of(rnd, live_bgs))
                 row["flow_only"] = True
                 out.append(row)
                 continue
             hid.append({"group": c.v.group, "iid": rnd.iid, "n": rnd.n})
             continue
-        out.append(_row(conn, c, now))
+        out.append(_row(conn, c, now, _cwd_of(rnd, live_bgs)))
     out = latest_ended_per_issue(out)
     # 「더 보기 N」은 `more=1` 에서 늘어나는 행 수다(이슈 #1040 리뷰) — 그 화면도 같은 묶기를 거치므로 셈도 묶기에
     # 맡긴다. 손으로 세면 숨긴 상태 모름 회차가 같은 이슈의 끝난 행을 밀어내는 경우(행이 바뀌기만 한다)를 놓친다.
     # 흐름 전용 행(flow_only)은 그 화면에 안 서므로 「더 보기」 몫이다
     hidden = len(latest_ended_per_issue(out + hid)) - sum(1 for r in out if not r["flow_only"])
     out = _ordered(out)
-    if out and all(r["cost"] == COST_PENDING for r in out):
+    if out and cost_known() and all(r["cost"] == COST_PENDING for r in out):
         notes.append(("비용 못 읽음", "mangru 세션 색인에 행이 없거나 못 읽었다",
                       f"「{COST_PENDING}」은 0원이 아니다"))
     return out, notes, hidden
@@ -818,7 +1083,7 @@ def context_for(conn, key, *, now=None):
             mine = rounds_of(conn, rnd.iid)
             sid = rnd.sid or (live_bgs.get(rnd.bg) or {}).get("sid", "")
             rnd = rnd._replace(sid=sid)
-            mangru = sessionref_by_id([sid] if sid else [])
+            mangru = sessionref_by_id(mine_sids(mine, rnd))
             return _context(conn, rnd, issue, mine, registry=registry, live_bgs=live_bgs,
                             mangru=mangru, now=now), notes
     live = next((r for b, r in live_bgs.items() if b.startswith(key)), None)
@@ -827,7 +1092,7 @@ def context_for(conn, key, *, now=None):
     rnd = Round(None, 0, 0, live["bg"], live["sid"], "", "", "")
     mangru = sessionref_by_id([rnd.sid] if rnd.sid else [])
     return _context(conn, rnd, None, [rnd], registry=registry, live_bgs=live_bgs,
-                    mangru=mangru, now=now), notes
+                    mangru=mangru, now=now, owner=_mine(conn)), notes
 
 
 def is_resting(bg):
@@ -865,7 +1130,7 @@ def _row_html(r, open_html=None):
     bar = "".join(f'<b class="sl-pg" style="flex:{max(1, len(cells))}">'
                   + "".join(f'<i class="{"" if c == "t" else ui.esc(c)}"></i>' for c in cells) + "</b>"
                   for _name, cells in r["bar"])
-    if r["group"] == "work" and not any("c" in cells for _name, cells in r["bar"]):
+    if r["group"] == "work" and r.get("kind") not in machinewait.WORD and not any("c" in cells for _name, cells in r["bar"]):
         # 지금 칸이 없는 일하는 중 행(머지 뒤 남은 세션·이슈 없는 세션)도 막대가 움직이게 빗금 꼬리 하나(이슈 #1040)
         bar += '<b class="sl-pg sl-tail"><i class="c"></i></b>'
     g = r.get("g") or {"wait": "wait", "work": "work", "ended": "done"}.get(r["group"], "unk")
@@ -874,9 +1139,10 @@ def _row_html(r, open_html=None):
     status = ui.esc(r["status"])
     if r["group"] == "wait":
         status = f'<span class="sl-hot">{status}</span>'
-    cost_title = f' title="{ui.esc(COST_PENDING_TITLE)}"' if r["cost"] == COST_PENDING else ""
+    tip = COST_PENDING_TITLE if r["cost"] == COST_PENDING else cost_tip(r.get("cost_total"), r.get("cost_round"))
+    cost_title = f' title="{ui.esc(tip)}"' if tip else ""
     op = open_html is not None
-    still = " data-quiet" if (r["group"], r.get("kind")) == ("work", "quiet") else ""     # 조용함은 안 움직인다(이슈 #20026)
+    still = " data-quiet" if r["group"] == "work" and r.get("kind") in STILL else ""     # 조용함은 안 움직인다(이슈 #20026)
     return (f'<div class="sl-item{" open" if op else ""}" data-key="{ui.esc(r["key"])}"'
             f' data-grp="{ui.esc(r["group"])}"{still} data-ids="{"" if r["iid"] is None else int(r["iid"])}"'
             f' data-title="{ui.esc(_find_text(r))}">'
@@ -1021,7 +1287,9 @@ def _assembled_base(more, now, *, wait=True):
 
     `wait=False`(작업 흐름, 이슈 #1082): 캐시가 아예 없으면(첫 기동, 7일 청소 뒤) 조립(4~5초)을 기다리지 않고
     백그라운드로 걸어 둔 채 빈 행과 「모으는 중」 알림(`PENDING`)을 준다 — 맨 `/issues` 의 첫 방문이 세션 목록
-    조립을 통째로 기다리지 않게. 세션 목록 화면은 기다린다(그 화면은 세션 행이 본문 전부다)."""
+    조립을 통째로 기다리지 않게. 세션 목록 화면은 기다린다(그 화면은 세션 행이 본문 전부다).
+    상태 바꾸기가 캐시를 비운 직후(`drop_list_cache(keep=True)`, 이슈 #20314)면 빈 행 대신 비우기 전 목록과 숨은 재조회
+    표식(`KEPT`)을 준다 — 이미 그린 목록이 알림과 빈 세션 칸으로 밀렸다가 돌아오지 않게."""
     fetch = _list_fetch(more, now)
     if now is not None:
         return fetch(), ""
@@ -1032,7 +1300,11 @@ def _assembled_base(more, now, *, wait=True):
             fails = cache.fail_info(name)
             if fails and fails[0] >= PENDING_FAIL_N:
                 return ([], [], 0), pending_failed(*fails)
+            kept = _kept(name)
+            if kept is not None:
+                return kept, KEPT
             return ([], [], 0), PENDING
+        _KEPT.pop(name, None)           # 다시 모았다 — 쥔 옛 목록은 더 낼 일이 없다
         got, age, err, _refreshing = hit
         return got, stale_note(age, err, on_bar=not more)
     got, age, err, _refreshing = cache.cached(name, fetch, ttl=LIST_TTL_S, lag=LIST_LAG_S)
@@ -1082,13 +1354,46 @@ def list_live_n():
     return _LIVE_N[1]
 
 
-def drop_list_cache():
+LIST_NAMES = ("sl-list-0", "sl-list-1")
+KEEP_S = 60                      # 비우기 전 목록을 쥐어 두는 끝 — 다시 모으기가 이보다 길면 「모으는 중」으로 돌아간다
+_KEPT = {}                       # 캐시 이름 → (비우기 전 값, 쥔 때 monotonic 초) — `drop_list_cache(keep=True)` 가 채운다
+
+
+def _kept(name):
+    """쥔 옛 목록(`KEEP_S` 안) — 없거나 지났으면 None."""
+    got = _KEPT.get(name)
+    if got is None or time.monotonic() - got[1] > KEEP_S:
+        _KEPT.pop(name, None)
+        return None
+    return got[0]
+
+
+def drop_list_cache(keep=False):
     """세션 목록 캐시(`_assembled` 의 `sl-list-0`·`sl-list-1`)를 지운다 — 답·밀어 두기·되돌리기·상태 바꾸기 같은
     쓰기가 성공한 뒤 부른다. 안 지우면 10초 캐시 동안 「결정 대기」 행이 옛 값으로 남는다(이슈 #20004 설계 2.4).
     쓰기는 이미 저장됐다 — 지우기를 못 해도 요청은 그대로 가고 캐시는 TTL 이 거둔다(`decisions._clear_soon` 과
-    같은 판단). 부르는 쪽은 함수 안에서 `import sessionlist` 한다(순환 회피)."""
+    같은 판단). 부르는 쪽은 함수 안에서 `import sessionlist` 한다(순환 회피).
+
+    keep: 지우기 전 목록을 `KEEP_S` 동안 쥐어 둔다(이슈 #20314). 기다리지 않는 자리(`_assembled_base(wait=False)` — 작업
+    흐름)가 다시 모일 때까지 빈 행과 「모으는 중」 알림 대신 그 목록을 숨은 재조회 표식(`KEPT`)과 함께 낸다 — 알림(64px)과
+    빈 세션 칸(「내 차례」 행이 「진행 중」으로 옮겨 구획 머리가 빠진다)이 이미 그린 목록을 밀었다가 5초 재조회 뒤 되돌렸다.
+    상태 바꾸기·닫기 취소만 쓴다 — 바뀐 것은 트래커 상태라 행은 DB 에서 새로 읽고, 세션 칸만 다시 모일 때까지 옛 값이다.
+    keep 없는 비우기(결정 답 등)는 쥔 목록도 버린다 — 옛 「결정 대기」를 되살리지 않게. 세션 목록 화면(`wait=True`)은
+    쥔 목록을 보지 않고 그대로 기다린다."""
+    held = {}
+    if keep:
+        for n in LIST_NAMES:
+            try:
+                hit = cache.load(n, ttl=float("inf"))
+            except Exception:  # noqa: BLE001 — 못 읽으면 쥐지 않는다(종전처럼 「모으는 중」)
+                hit = None
+            if hit is not None:
+                held[n] = (hit[0], time.monotonic())
+    else:
+        _KEPT.clear()
+    _KEPT.update(held)              # 그새 또 비웠으면(파일 없음) 앞서 쥔 값을 그대로 둔다
     try:
-        cache.invalidate("sl-list-0", "sl-list-1")
+        cache.invalidate(*LIST_NAMES)
     except Exception as e:  # noqa: BLE001
         print(f"[sessionlist] 세션 목록 캐시 못 지움: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
@@ -1097,6 +1402,9 @@ def drop_list_cache():
 # 30초를 기다리지 않고 몇 초 뒤 목록을 다시 받는다.
 PENDING = ('<div data-pending>' + ui.alert("세션 상태를 모으는 중이다", "처음 여는 목록이라 세션 목록이 아직 없다",
                                            "세션 칸과 묶음은 몇 초 뒤 다시 받을 때 채워진다") + '</div>')
+# 상태 바꾸기가 비운 뒤 쥔 옛 목록을 낼 때의 표지(이슈 #20314) — 알림 없이 `web/flow.js` 의 5초 재조회 표식만 숨겨 둔다.
+# 값은 있으니 `list_state` 는 「ok」다
+KEPT = '<div data-pending hidden></div>'
 # 백그라운드 조립이 이만큼 잇달아 실패하면 「모으는 중」 대신 실패를 말한다. `data-pending` 이 없어 flow.js 의 5초 재조회도
 # 멈추고, 30초 갱신이 다시 조립을 건다.
 PENDING_FAIL_N = 2
@@ -1112,7 +1420,7 @@ def pending_failed(n, err):
 
 def list_state(note):
     """`_assembled` 가 준 알림 → 세션 상태를 아는가. `pending`(첫 수집 중)·`failed`(잇달아 실패)·`ok`(낡음 알림 포함 —
-    값은 있다). 지금 화면(이슈 #1214)은 앞 둘이면 세션 행이 0이라 멈춤·돌고 있음을 그리지 않는다."""
+    값은 있다). 옛 「지금」 재료(`now_model.build`, 이슈 #1214)는 앞 둘이면 세션 행이 0이라 멈춤·돌고 있음을 내지 않는다."""
     if note == PENDING:
         return "pending"
     if note and PENDING_FAIL_TITLE in note:
@@ -1227,7 +1535,7 @@ def _fragment_for(conn, c, notes, *, token, now, open_step=None):
         row["steps"], c.rnd, token=token, rounds=c.mine, watch=watch,
         # 정상 종료·세움 회차도 다음 회차 후보다(이슈 #1117) — 「나를 기다림」에서 빠졌을 뿐 띄우기 폼은 그대로
         relaunch=c.v in NEXT_ROUND, quiet=c.v == ("work", "quiet"),
-        open_step=open_step, cost_text=row["cost"])
+        open_step=open_step, cost_text=row["cost"], cost_total=as_cost_total(row.get("cost_total")))
 
 
 def render_steps_fragment(q, *, token, now=None):
@@ -1283,6 +1591,7 @@ def next_round_ok(conn, iid, issue, rounds, *, registry, now):
     """이 이슈의 마지막 회차가 다음 회차 후보(`NEXT_ROUND`)인가 — `handle_launch` 와 대화 ⋮ 의 「다시 띄우기」가 같은 자로 잰다
     (이슈 #20061). 등록부(`registry`)는 부르는 쪽이 읽어 준다 — 못 읽는 경우의 갈래는 부르는 쪽 몫이다."""
     live = {r["bg"] for r in registry}
+    # 이 벌 판정(`mine`)은 넘기지 않는다 — 이슈 회차라 끄기 단추(`stop`)가 서지 않고 다음 회차 판정은 그것을 안 본다
     sig = collect(conn, rounds[-1], registry=registry, now=now, issue=issue,
                   issue_live=any(r.bg in live for r in rounds), latest=True)
     return verdict(sig) in NEXT_ROUND

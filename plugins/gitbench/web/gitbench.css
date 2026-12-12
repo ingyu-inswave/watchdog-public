@@ -1,0 +1,386 @@
+/* Git 작업대 화면 꼴(이슈 #20182 판 1·2) — 시안 `specs/2026-12-09-gitbench-20182-mockups/work/app.css` 를 옮겼다.
+   색은 셸 `web/shell.css` `:root` 토큰만 쓴다(새 색 값 없음, 섞은 것 둘). 본문 14px(판단 27), 행 높이 데스크톱 32·폰 48(판단 28).
+   기기 판정은 스크립트가 한다(`ux-profile.md` 5절 질의 하나) — 뿌리에 `gb-desk`·`gb-phone` 을 단다. 좁은 데스크톱(마우스, 1180 미만)만
+   폭 질의로 가른다(판단 3). */
+.gb-app{--gb-row:32px;--gb-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"D2Coding",monospace;
+  --hover-bg:color-mix(in srgb, var(--text) 5%, transparent);
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere;color:var(--text)}
+.gb-app.gb-phone{--gb-row:48px}
+/* 터미널 테마(셸 뿌리 `data-theme^=term`, 이슈 #20317 판단 18)면 고정폭은 셸의 `--term-mono` 하나다 */
+:root[data-theme^=term] .gb-app{--gb-mono:var(--term-mono)}
+.gb-app *{box-sizing:border-box}
+.gb-app button,.gb-app input,.gb-app select{font:inherit;color:inherit;letter-spacing:0}
+.gb-app .msr{font-size:calc(20px * var(--uz, 1));line-height:1;vertical-align:middle;flex:none}
+.gb-app .msr.gb-s16{font-size:calc(16px * var(--uz, 1))}
+.gb-app .gb-num{font-variant-numeric:tabular-nums}
+.gb-app .gb-mono{font-family:var(--gb-mono);font-size:calc(13px * var(--uz, 1))}
+.gb-app b{font-weight:600}
+.gb-app .gb-muted{color:var(--muted)}
+.gb-app .gb-small{font-size:calc(12px * var(--uz, 1))}
+.gb-app .gb-ok{color:var(--ok)} .gb-app .gb-warn{color:var(--warn)} .gb-app .gb-danger{color:var(--danger)}
+.gb-app .gb-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.gb-app .gb-ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.gb-app .gb-grow{flex:1}
+
+/* 단추 */
+.gb-app .gb-btn{display:inline-flex;align-items:center;gap:4px;height:32px;padding:0 12px;border-radius:6px;position:relative;
+  border:1px solid var(--control-border);background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap;font-size:calc(14px * var(--uz, 1))}
+.gb-app .gb-btn:hover{background:var(--surface-2)}
+.gb-app .gb-btn[disabled]{color:var(--muted);border-color:var(--border);background:var(--surface-2);cursor:not-allowed}
+/* 채운 단추 — 미리보기 상자의 실행 하나에만(판단 5·점검표 8). 막혔으면 꺼진 회색 */
+.gb-app .gb-btn.gb-pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.gb-app .gb-btn.gb-pri:hover{background:color-mix(in srgb, var(--accent) 88%, var(--text))}
+.gb-app .gb-btn.gb-pri[disabled]{background:var(--surface-2);color:var(--muted);border-color:var(--border);font-weight:400}
+/* 지우기 실행 — 위험색(--danger). 이 미리보기 상자의 채운 단추는 이것 하나뿐이다. 막혔으면 꺼진 회색 */
+.gb-app .gb-btn.gb-dangerb{background:var(--danger);border-color:var(--danger);color:var(--danger-ink);font-weight:600}
+.gb-app .gb-btn.gb-dangerb:hover{background:color-mix(in srgb, var(--danger) 88%, var(--text))}
+.gb-app .gb-btn.gb-dangerb[disabled]{background:var(--surface-2);color:var(--muted);border-color:var(--border);font-weight:400}
+.gb-app .gb-ibtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:6px;border:0;padding:0;
+  background:transparent;color:var(--muted);cursor:pointer;flex:none}
+.gb-app .gb-ibtn:hover{background:var(--hover-bg);color:var(--text)}
+.gb-app .gb-ibtn[disabled]{color:var(--border);cursor:not-allowed}
+.gb-app :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.gb-app .gb-inp{height:32px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface);padding:0 8px;min-width:0;width:100%}
+.gb-app .gb-inp::placeholder{color:var(--muted)}
+.gb-app .gb-filt{position:relative;display:flex;align-items:center;min-width:0}
+.gb-app .gb-filt .msr{position:absolute;left:8px;color:var(--muted);pointer-events:none}
+.gb-app .gb-filt .gb-inp{padding-left:32px}
+
+/* Git 막대 — 저장소 · 상태 · 가져오기(판단 5·29) */
+/* 1280 에서 한 줄(판단 5): 왼쪽 묶음(.gb-bl)은 줄고 접히며, 오른쪽 쓰기 단추(.gb-br)는 줄지 않는다. 둘이 한 줄에 못 서는 좁은 폭에서만 감긴다 */
+.gb-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:8px}
+.gb-app .gb-bl{display:flex;align-items:center;gap:8px;flex:1 1 360px;min-width:360px;container:gbleft/inline-size}
+.gb-app .gb-br{display:flex;align-items:center;gap:8px;flex:none;margin-left:auto}
+/* 글자 크기가 100% 를 넘을 때만(이슈 #20317 판 2 확인) 쓰기 단추 묶음이 막대 폭을 넘지 않고 단추끼리 감긴다. 상한은 100% 에서
+   100000px(사실상 없음)라 오늘 꼴(한 줄, 좁은 창의 오늘 넘침까지) 그대로고, 100% 를 넘으면 곧 음수가 되어 막대 폭(100%)이 상한이다.
+   안 그러면 좁은 마우스 창 171% 에서 묶음이 한 줄로 717px 까지 늘어 문서를 민다 */
+.gb-app .gb-br{flex-wrap:wrap;max-width:max(100%, 100000px - (calc(100000px * var(--uz, 1)) - 100000px) * 1000)}
+.gb-app .gb-br .gb-btn{padding:0 8px}
+/* 「선택 업데이트 N」의 고른 수 — 두 자리(99+)까지 */
+.gb-app .gb-btn .gb-cnt{font-weight:600;padding:0 4px;border-radius:4px;background:var(--sel-bg);color:var(--text);line-height:calc(20px * var(--uz, 1))}
+.gb-app .gb-btn[disabled] .gb-cnt{background:transparent}
+.gb-repo{height:32px;flex:0 4 auto;width:auto;min-width:88px;max-width:200px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface);padding:0 8px;font-weight:600}
+.gb-app .gb-bl .gb-kindtag{flex:none;white-space:nowrap}
+.gb-app .gb-bl .gb-pill{flex:none}
+.gb-app .gb-bl .gb-pill.gb-cur{flex:0 1 auto}
+.gb-app .gb-bl .gb-pill.gb-cur{min-width:96px}
+.gb-app .gb-bl .gb-pill .gb-ab{flex:none}
+/* 상태 글은 줄어 줄임표로(전체는 title) — 쓰기 단추 밑으로 밀려 들어가지 않게. 「가져온 지 N분」만 늘 다 보인다(판단 29) */
+.gb-app .gb-bl .gb-stline{flex:0 1 auto;min-width:0;overflow:hidden}
+.gb-app .gb-bl .gb-stline.gb-ago{flex:none}
+.gb-app .gb-bl .gb-ibtn{flex:none}
+@container gbleft (max-width:640px){
+  .gb-app .gb-bl .gb-kindtag{display:none}
+  .gb-app .gb-bl .gb-dw{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+}
+.gb-app .gb-kindtag{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.gb-app .gb-pill{display:inline-flex;align-items:center;gap:4px;height:32px;padding:0 8px;border-radius:6px;white-space:nowrap;
+  border:1px solid var(--border);background:var(--surface);font-weight:600}
+.gb-app .gb-pill.gb-dirty{height:calc(24px * var(--uz, 1));border-radius:12px;font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--warn);background:var(--warn-bg);border-color:transparent}
+.gb-app .gb-ab{display:inline-flex;align-items:center;font-variant-numeric:tabular-nums;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+.gb-app .gb-ab .msr{font-size:calc(16px * var(--uz, 1))}
+.gb-app .gb-ab b{font-weight:600}
+.gb-app .gb-ab.gb-in b{color:var(--text)}
+.gb-app .gb-ab.gb-div,.gb-app .gb-ab.gb-div b{color:var(--warn)}
+.gb-app .gb-stline{font-size:calc(12px * var(--uz, 1));display:inline-flex;align-items:center;gap:4px;color:var(--muted);white-space:nowrap}
+.gb-app .gb-stline.gb-ok{color:var(--ok)} .gb-app .gb-stline.gb-bad{color:var(--danger)}
+/* 사외 길 안내 한 줄(판단 18) — 막대 바로 아래, 폰은 저장소 줄 바로 아래 */
+.gb-app .gb-notice{display:flex;align-items:center;gap:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted);padding:0 0 8px}
+.gb-phone .gb-notice{align-items:flex-start;padding:8px 4px 0}
+
+/* 세 칸(판단 2) — 트리 256 · 커밋 1fr · 상세 352. 높이는 스크립트가 창 바닥까지 잰다(--gb-h) */
+.gb-panes{height:var(--gb-h,560px);display:grid;grid-template-columns:256px minmax(0,1fr) 352px;
+  background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.gb-panes.gb-diffmode{grid-template-columns:256px minmax(0,1fr)}
+.gb-app .gb-pane{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--border)}
+.gb-app .gb-pane:last-child{border-right:0}
+.gb-app .gb-pbar{display:flex;align-items:center;gap:4px;height:40px;padding:0 4px 0 8px;border-bottom:1px solid var(--border);flex:none;min-width:0}
+.gb-app .gb-pbar h2{font-size:calc(14px * var(--uz, 1));font-weight:600;margin:0 4px 0 0}
+.gb-app .gb-pscroll{flex:1;overflow:auto;min-height:0;overscroll-behavior:contain}
+
+/* ref 트리(판단 19) */
+.gb-app .gb-tree{list-style:none;margin:0;padding:4px 0}
+.gb-app .gb-tr{display:flex;align-items:center;gap:4px;height:var(--gb-row);padding:0 8px 0 calc(8px + var(--d,0) * 16px);cursor:default;
+  white-space:nowrap;user-select:none}
+.gb-app .gb-tr:hover{background:var(--hover-bg)}
+/* 바탕은 고른 행(여러 개 고르기, 판단 9), 왼쪽 띠는 커밋 칸이 보이는 기준 행 */
+.gb-app .gb-tr.gb-sel{background:var(--sel-bg)}
+.gb-app .gb-tr.gb-pri{box-shadow:inset 2px 0 0 var(--accent)}
+.gb-app .gb-tr.gb-grp{color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:600}
+.gb-app .gb-tr .gb-n{font-weight:400;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.gb-app .gb-tr .gb-chev{color:var(--muted);width:calc(16px * var(--uz, 1));font-size:calc(16px * var(--uz, 1))}
+.gb-app .gb-tr .gb-nm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.gb-app .gb-tr .gb-star{color:var(--warn);font-size:calc(16px * var(--uz, 1));flex:none}
+.gb-app .gb-tr .gb-curtag{font-size:calc(12px * var(--uz, 1));color:var(--muted);margin-left:4px;font-weight:400}
+.gb-app .gb-tr .gb-badges{display:inline-flex;align-items:center;gap:4px;flex:none}
+.gb-app .gb-tr .gb-date{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.gb-app .gb-tr.gb-dim .gb-nm{color:var(--muted)}
+.gb-app .gb-tag{font-size:calc(12px * var(--uz, 1));color:var(--muted);border:1px solid var(--border);border-radius:4px;padding:0 4px;line-height:calc(18px * var(--uz, 1));white-space:nowrap}
+.gb-app .gb-tag.gb-warn{color:var(--warn);border-color:color-mix(in srgb, var(--warn) 40%, transparent)}
+
+/* 커밋 표(판단 21) */
+.gb-app .gb-seg{display:inline-flex;flex:none}
+.gb-app .gb-seg button{height:32px;border:1px solid var(--control-border);background:var(--surface);padding:0 8px;cursor:pointer;font-size:calc(12px * var(--uz, 1));white-space:nowrap}
+.gb-app .gb-seg button:first-child{border-radius:6px 0 0 6px}
+.gb-app .gb-seg button:last-child{border-radius:0 6px 6px 0}
+.gb-app .gb-seg button+button{margin-left:-1px}
+.gb-app .gb-seg button[aria-pressed="true"]{background:var(--sel-bg);font-weight:600}
+.gb-app .gb-lfilt{display:grid;grid-template-columns:minmax(0,1fr) 112px;gap:8px;padding:8px;border-bottom:1px solid var(--border);flex:none}
+.gb-app table.gb-log{width:100%;border-collapse:collapse;table-layout:fixed}
+.gb-app table.gb-log th{position:sticky;top:0;background:var(--surface);z-index:1;height:32px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);
+  text-align:left;padding:0 8px;border-bottom:1px solid var(--border)}
+.gb-app table.gb-log td{height:var(--gb-row);padding:0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gb-app table.gb-log tr.gb-r:hover td{background:var(--hover-bg)}
+.gb-app table.gb-log tr.gb-r.gb-sel td{background:var(--sel-bg)}
+.gb-app table.gb-log .gb-c-au{width:96px} .gb-app table.gb-log .gb-c-dt{width:96px;text-align:right}
+.gb-app table.gb-log td.gb-c-dt{font-variant-numeric:tabular-nums;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.gb-app table.gb-log td.gb-c-au{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.gb-app .gb-subjc{display:flex;align-items:center;gap:4px;min-width:0;overflow:hidden}
+.gb-app .gb-subjc .gb-ell{flex:0 1 auto;min-width:50%}
+.gb-app .gb-refp{display:inline-flex;align-items:center;flex:none;height:calc(20px * var(--uz, 1));background:var(--surface);padding:0 4px;border-radius:4px;font-size:calc(12px * var(--uz, 1));
+  border:1px solid var(--border);line-height:calc(18px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.gb-app .gb-refp.gb-head{border-color:var(--accent);color:var(--accent)}
+.gb-app .gb-refp.gb-local{color:var(--ok);border-color:color-mix(in srgb, var(--ok) 45%, transparent)}
+.gb-app .gb-refp.gb-tagp{color:var(--warn);border-color:color-mix(in srgb, var(--warn) 45%, transparent)}
+.gb-app .gb-mergemark{font-size:calc(12px * var(--uz, 1));color:var(--muted);flex:none}
+.gb-app .gb-linkbtn{border:0;background:transparent;color:var(--accent);cursor:pointer;padding:0 8px;height:32px;font-size:calc(12px * var(--uz, 1));font-weight:600}
+.gb-app .gb-lfoot{min-height:32px;display:flex;align-items:center;padding:0 8px;font-size:calc(12px * var(--uz, 1));color:var(--muted);border-top:1px solid var(--border);flex:none}
+
+/* 상세 */
+.gb-app .gb-det{padding:12px}
+.gb-app .gb-det h3{font-size:calc(16px * var(--uz, 1));font-weight:600;margin:0 0 8px;line-height:1.5}
+.gb-app .gb-det .gb-body{white-space:pre-wrap;margin:0 0 12px;font:inherit;line-height:1.5}
+.gb-app .gb-meta{font-size:calc(12px * var(--uz, 1));color:var(--muted);display:grid;gap:4px;margin-bottom:12px}
+.gb-app .gb-meta .gb-mono{font-size:calc(12px * var(--uz, 1));color:var(--text)}
+.gb-app .gb-fhead{display:flex;align-items:center;height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));padding:0 12px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);border-top:1px solid var(--border)}
+.gb-app .gb-files{list-style:none;margin:0;padding:0 0 8px}
+.gb-app .gb-fr{display:flex;align-items:center;gap:8px;height:var(--gb-row);padding:0 12px;cursor:default;white-space:nowrap}
+.gb-app .gb-fr:hover{background:var(--hover-bg)} .gb-app .gb-fr.gb-sel{background:var(--sel-bg)}
+.gb-app .gb-fst{width:calc(20px * var(--uz, 1));height:calc(20px * var(--uz, 1));border-radius:4px;background:var(--surface);display:inline-flex;align-items:center;justify-content:center;
+  font-size:calc(12px * var(--uz, 1));font-weight:600;flex:none;border:1px solid var(--border)}
+.gb-app .gb-fst.gb-A{color:var(--ok);background:var(--ok-bg);border-color:transparent}
+.gb-app .gb-fst.gb-D{color:var(--danger);background:var(--danger-bg);border-color:transparent}
+.gb-app .gb-fst.gb-M{color:var(--accent);border-color:color-mix(in srgb, var(--accent) 45%, transparent)}
+.gb-app .gb-fst.gb-R,.gb-app .gb-fst.gb-C{color:var(--warn);background:var(--warn-bg);border-color:transparent}
+.gb-app .gb-fr .gb-fp{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+.gb-app .gb-fr .gb-fp>span{direction:ltr;unicode-bidi:isolate}
+.gb-app .gb-fr .gb-pm{font-size:calc(12px * var(--uz, 1));font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.gb-app .gb-pm .gb-p{color:var(--ok)} .gb-app .gb-pm .gb-m{color:var(--danger)}
+.gb-app .gb-fr.gb-sel .gb-pm .gb-p,.gb-app .gb-fr.gb-sel .gb-pm .gb-m{color:var(--text)}
+.gb-app .gb-arw{color:var(--muted);margin:0 2px}
+
+/* 빈·불러오는 중·오류(판단 31) — 상자 없이 아이콘 + 글 한 줄(판단 16) */
+.gb-app .gb-empty{padding:24px 16px;color:var(--muted);display:grid;gap:12px;justify-items:start}
+.gb-app .gb-empty .gb-lead{color:var(--text);font-weight:600}
+.gb-app .gb-busy{display:flex;align-items:center;gap:8px;padding:16px;color:var(--muted)}
+.gb-app .gb-line{display:flex;gap:8px;align-items:flex-start;line-height:1.5;padding:8px 12px}
+.gb-app .gb-line .msr{color:var(--muted)}
+.gb-app .gb-line.gb-ld,.gb-app .gb-line.gb-ld .msr{color:var(--danger)}
+
+/* 넓은 차이 보기(판단 4) */
+.gb-app .gb-dhead{display:flex;align-items:center;gap:8px;height:40px;padding:0 4px 0 8px;border-bottom:1px solid var(--border);flex:none;min-width:0}
+.gb-app .gb-crumb{display:flex;align-items:center;gap:4px;min-width:0;flex:1;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.gb-app .gb-crumb b{color:var(--text);font-weight:600;font-size:calc(14px * var(--uz, 1))}
+.gb-app .gb-crumb .msr{font-size:calc(16px * var(--uz, 1))}
+.gb-app table.gb-diff{border-collapse:collapse;width:100%;font-family:var(--gb-mono);font-size:calc(13px * var(--uz, 1));line-height:calc(20px * var(--uz, 1))}
+.gb-app table.gb-diff td{padding:0 8px;white-space:pre;vertical-align:top}
+.gb-app table.gb-diff td.gb-ln{width:48px;min-width:48px;text-align:right;color:var(--muted);user-select:none;font-variant-numeric:tabular-nums;padding:0 8px 0 4px}
+.gb-app table.gb-diff td.gb-code{width:100%}
+.gb-app table.gb-diff tr.gb-a td{background:var(--add-bg);color:var(--add-fg)}
+.gb-app table.gb-diff tr.gb-d td{background:var(--del-bg);color:var(--del-fg)}
+.gb-app table.gb-diff tr.gb-a td.gb-ln,.gb-app table.gb-diff tr.gb-d td.gb-ln{color:inherit}
+.gb-app table.gb-diff tr.gb-h td,.gb-app table.gb-diff tr.gb-m td{background:var(--hunk);color:var(--muted)}
+
+/* 상자(데스크톱) · 아래 시트(폰) — 초점을 가두고 닫으면 연 자리로 */
+.gb-scrim{position:fixed;inset:0;background:var(--scrim);z-index:60;display:flex;align-items:center;justify-content:center}
+.gb-dlg{width:min(640px,calc(100vw - 48px));max-height:calc(100vh - 96px);background:var(--surface);border-radius:12px;box-shadow:var(--pop-shadow);
+  display:flex;flex-direction:column;overflow:hidden}
+.gb-dlg.gb-wide{width:min(800px,calc(100vw - 48px))}
+.gb-app .gb-dh{display:flex;align-items:center;gap:8px;padding:12px 8px 8px 16px;flex:none}
+.gb-app .gb-dh h2{font-size:calc(16px * var(--uz, 1));font-weight:600;margin:0;flex:1;min-width:0}
+.gb-app .gb-dh h2:focus{outline:none}
+.gb-app .gb-db{overflow:auto;padding:0 16px 12px;min-height:0;flex:1}
+.gb-app .gb-df{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--border);flex:none}
+.gb-app .gb-df .gb-why{flex:1;min-width:0;display:flex;gap:8px;align-items:flex-start;color:var(--danger);font-weight:600;line-height:1.5}
+.gb-app .gb-df .gb-bts{display:flex;gap:8px;flex:none}
+/* 미리보기 본문(요약 §3 「화면」) — kv · 목록 · 접힌 것 · 아래 글. 경고는 아이콘 + 글 한 줄(판단 16) */
+.gb-app .gb-lines{display:grid;gap:4px;margin:0 0 12px}
+.gb-app .gb-db .gb-line{padding:0}
+.gb-app .gb-line.gb-lw .msr{color:var(--warn)}
+.gb-app .gb-line.gb-lo .msr{color:var(--ok)}
+.gb-app .gb-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:16px;row-gap:4px;margin:0 0 12px}
+.gb-app .gb-kv dt{color:var(--muted)}
+.gb-app .gb-kv dd{margin:0;min-width:0;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.gb-app .gb-kv dd .msr{font-size:calc(16px * var(--uz, 1))}
+.gb-app .gb-sect{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);margin:12px 0 4px}
+.gb-app .gb-sect.gb-danger{color:var(--danger)}
+.gb-app .gb-clist{list-style:none;margin:0 0 8px;padding:0;border:1px solid var(--border);border-radius:6px}
+.gb-app .gb-clist li{display:flex;gap:8px;align-items:center;min-height:32px;padding:0 8px;border-top:1px solid var(--border);min-width:0}
+.gb-app .gb-clist li:first-child{border-top:0}
+.gb-app .gb-clist .gb-mono{color:var(--muted)}
+.gb-app .gb-clist .gb-subj{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gb-app .gb-clist .gb-au{color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:nowrap}
+.gb-app details.gb-fold{margin:0 0 8px}
+.gb-app details.gb-fold summary{cursor:pointer;color:var(--muted);font-size:calc(12px * var(--uz, 1));min-height:32px;display:flex;align-items:center;gap:4px;list-style:none}
+.gb-app details.gb-fold summary::-webkit-details-marker{display:none}
+.gb-app details.gb-fold[open] summary .msr.gb-tw{transform:rotate(180deg)}
+.gb-app .gb-foot-note{color:var(--muted);font-size:calc(12px * var(--uz, 1));margin:8px 0 0}
+.gb-app .gb-db p.gb-lead-p{margin:0 0 8px}
+.gb-app .gb-db p.gb-small{margin:0 0 8px}
+/* 선택 업데이트 결과(판단 22) — 맨 위 상태 수, 데스크톱 표 넷 열, 폰 두 줄 행. 상태 = 색 + 아이콘 + 글 */
+.gb-app .gb-sumline{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 12px}
+.gb-app .gb-rst{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.gb-app .gb-rst.gb-upd{color:var(--ok);font-weight:600}
+.gb-app .gb-rst.gb-same{color:var(--muted)}
+.gb-app .gb-rst.gb-ahead{color:var(--text)}
+.gb-app .gb-rst.gb-div,.gb-app .gb-rst.gb-skip{color:var(--warn)}
+.gb-app table.gb-rtab{width:100%;border-collapse:collapse;table-layout:fixed;margin:0 0 8px}
+.gb-app table.gb-rtab th{font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:left;font-weight:600;height:32px;padding:0 8px;border-bottom:1px solid var(--border)}
+.gb-app table.gb-rtab td{height:32px;padding:4px 8px;border-bottom:1px solid var(--border);vertical-align:top;line-height:1.5}
+.gb-app table.gb-rtab td:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gb-app table.gb-rtab .gb-c-b{width:144px} .gb-app table.gb-rtab .gb-c-s{width:120px} .gb-app table.gb-rtab .gb-c-sha{width:184px}
+.gb-app .gb-shas{display:inline-flex;align-items:center;white-space:nowrap}
+/* 결과 열 120px — 「올림 1234개」처럼 길면 줄임표(전체는 title) */
+.gb-app .gb-rtab td .gb-rst{max-width:100%;min-width:0}
+.gb-app .gb-rcards{list-style:none;margin:0 0 8px;padding:0}
+.gb-app .gb-rcards li{padding:8px 0;border-bottom:1px solid var(--border);display:grid;gap:2px;min-width:0}
+.gb-app .gb-rcards .gb-top{display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0}
+.gb-app pre.gb-out{font-family:var(--gb-mono);font-size:calc(12px * var(--uz, 1));background:var(--surface-2);border-radius:6px;padding:8px;margin:8px 0 0;white-space:pre-wrap;line-height:1.5}
+.gb-app .gb-keys{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:0}
+.gb-app .gb-keys dt{font-family:var(--gb-mono);font-size:calc(13px * var(--uz, 1))} .gb-app .gb-keys dd{margin:0}
+.gb-app .gb-keys h4{grid-column:1/-1;margin:12px 0 0;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-weight:600}
+.gb-sheetwrap{position:fixed;inset:0;z-index:72;background:var(--scrim);display:flex;align-items:flex-end}
+.gb-sheet{width:100%;max-height:92%;background:var(--surface);border-radius:16px 16px 0 0;display:flex;flex-direction:column;
+  padding-bottom:env(safe-area-inset-bottom)}
+.gb-sheet .gb-grab{width:32px;height:4px;border-radius:2px;background:var(--border);margin:8px auto 0;flex:none}
+.gb-sheet .gb-dh{padding:8px 4px 8px 16px}
+.gb-sheet .gb-dh .gb-ibtn{width:44px;height:44px}
+.gb-sheet .gb-df{flex-direction:column;align-items:stretch;padding:8px 16px 16px}
+.gb-sheet .gb-df .gb-why:empty{display:none}
+.gb-sheet .gb-df .gb-btn{height:44px;flex:1;justify-content:center}
+.gb-phone .gb-clist li{min-height:44px}
+.gb-phone .gb-kv{column-gap:12px}
+.gb-app .gb-sgrp{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);margin:12px 16px 4px}
+.gb-app .gb-sacts{list-style:none;margin:0;padding:0 0 8px}
+.gb-app .gb-sacts button{display:flex;align-items:center;gap:16px;width:100%;min-height:48px;border:0;background:transparent;padding:4px 16px;text-align:left;cursor:pointer}
+.gb-app .gb-sacts button[aria-current="true"]{background:var(--sel-bg)}
+.gb-app .gb-sacts .gb-sub{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.gb-app .gb-sacts button[disabled]{color:var(--muted);cursor:not-allowed}
+.gb-app .gb-sacts .gb-why{font-size:calc(12px * var(--uz, 1));color:var(--muted);padding:0 16px 8px 52px;margin-top:-8px}
+.gb-app .gb-sacts .gb-chk{display:inline-flex;align-items:center;justify-content:center;width:24px;flex:none}
+
+/* 데스크톱 보기 메뉴(판단 11) — 트리 머리 tune 아래. 칸이 overflow:hidden 이라 창 기준 자리(스크립트가 잰다) */
+.gb-app .gb-menu{position:fixed;z-index:50;min-width:280px;background:var(--surface);border:1px solid var(--border);border-radius:8px;
+  box-shadow:var(--pop-shadow);padding:4px 0}
+.gb-app .gb-menu button{display:flex;align-items:center;gap:8px;width:100%;height:32px;border:0;background:transparent;padding:0 12px;
+  text-align:left;cursor:pointer;white-space:nowrap}
+.gb-app .gb-menu button:hover,.gb-app .gb-menu button:focus-visible{background:var(--hover-bg)}
+.gb-app .gb-menu hr{border:0;border-top:1px solid var(--border);margin:4px 0}
+.gb-app .gb-menu .gb-chk{display:inline-flex;align-items:center;justify-content:center;width:24px;flex:none}
+/* 행 메뉴 — 단축키는 오른쪽 끝, 꺼진 항목은 초점은 가되(aria-disabled) 흐리고 아래에 까닭 한 줄 */
+.gb-app .gb-menu .gb-kbd{margin-left:auto;padding-left:16px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.gb-app .gb-menu button[aria-disabled="true"]{color:var(--muted);cursor:not-allowed}
+.gb-app .gb-menu button[aria-disabled="true"]:hover{background:transparent}
+.gb-app .gb-menu .gb-why{font-size:calc(12px * var(--uz, 1));color:var(--muted);padding:0 12px 4px 44px;line-height:1.5}
+.gb-app .gb-ibtn[aria-pressed="true"]{color:var(--warn)}
+
+/* 좁은 데스크톱(마우스, 1180 미만) — 트리 240 왼쪽, 커밋 표 위 · 상세 아래(판단 3). 본문 폭 상한(820)을 푼다 */
+@media (min-width:768px) and (max-width:1179px){
+  body:has(#gb-root.gb-desk){max-width:none}
+}
+/* 넓은 데스크톱(1180 이상) — 셸의 본문 칼럼 상한 `--colcap`(1200·1280)을 푼다. 1920·2560 모니터에서 세 칸이 1280 에 갇히지 않게
+   (DB 화면 `plugins/dbbench/web/dbbench.css` 와 같은 꼴, 이슈 #20213 결정 20213.1). 폰 꼴(넓은 터치 기기)은 상한을 그대로 둔다 */
+@media (min-width:1180px){
+  body:has(#gb-root.gb-desk){--colcap:none}
+}
+@media (max-width:1179px){
+  .gb-app.gb-desk .gb-panes{grid-template-columns:240px minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
+  .gb-app.gb-desk .gb-pane.gb-tree-pane{grid-row:1/3}
+  .gb-app.gb-desk .gb-pane.gb-log-pane{border-right:0;border-bottom:1px solid var(--border)}
+  .gb-app.gb-desk .gb-panes.gb-diffmode{grid-template-rows:minmax(0,1fr)}
+  .gb-app.gb-desk .gb-panes.gb-diffmode .gb-pane{grid-row:auto}
+}
+
+/* ── 폰 — 쌓기 넷: 브랜치 > 커밋 > 커밋 상세 > 차이(판단 12) ── */
+/* 넘김·밀기 중의 translateX 가 문서 가로 넘침이 되면 모바일 브라우저가 화면을 줄여(폭 390 → 553 실측) 기기 판정까지 뒤집힌다.
+   clip 은 스크롤 상자를 만들지 않아 머리의 sticky 가 산다 */
+#gb-root.gb-phone{overflow-x:clip}
+.gb-phone .gb-mpage{touch-action:pan-y;min-height:60vh}
+.gb-phone .gb-mhead{position:sticky;top:0;z-index:5;height:48px;display:flex;align-items:center;gap:4px;padding:0 4px;margin:0;
+  background:var(--surface);border-bottom:1px solid var(--border)}
+.gb-phone .gb-mhead h2{font-size:calc(16px * var(--uz, 1));font-weight:600;margin:0 0 0 4px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gb-phone .gb-mhead .gb-ibtn,.gb-phone .gb-mrepo .gb-ibtn{width:44px;height:44px}
+.gb-phone .gb-mrepo{display:flex;align-items:center;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:0 4px 0 0}
+.gb-phone .gb-mrepo>button.gb-card{display:flex;align-items:center;gap:8px;flex:1;min-width:0;min-height:64px;padding:8px 12px;border:0;background:transparent;text-align:left;cursor:pointer}
+.gb-phone .gb-mrepo .gb-t{font-weight:600;font-size:calc(16px * var(--uz, 1));display:flex;align-items:center;gap:8px;min-width:0}
+.gb-phone .gb-mrepo .gb-s{font-size:calc(12px * var(--uz, 1));color:var(--muted);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+/* 폰 첫 쪽 쓰기 단추 세 칸 44px(판단 13) — 가져오기 · Pull · Push, 쪽과 함께 스크롤된다 */
+.gb-phone .gb-macts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:12px 0}
+.gb-phone .gb-macts .gb-btn{padding:0 8px}
+.gb-phone .gb-macts .gb-btn,.gb-phone .gb-mnav .gb-btn,.gb-phone .gb-empty .gb-btn{height:44px;justify-content:center}
+.gb-phone .gb-mfilt{padding:0 0 8px;display:flex;align-items:center;gap:8px}
+.gb-phone .gb-mfilt .gb-filt{flex:1}
+.gb-phone .gb-mfilt .gb-inp{height:44px}
+.gb-phone .gb-mfilt>.gb-btn{height:44px;flex:none;justify-content:center}
+.gb-phone .gb-tree{padding:0;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.gb-phone .gb-tr{gap:8px;padding:0 16px 0 calc(16px + var(--d,0) * 16px);border-bottom:1px solid var(--border);-webkit-touch-callout:none}
+.gb-phone .gb-tr:last-child{border-bottom:0}
+.gb-phone .gb-tr.gb-grp{background:var(--bg)}
+/* 폰 고르기 모드(판단 10) — 체크 칸, 머리 「고르는 중 · N개」, 하단 탭 자리를 잠시 빌리는 고르기 줄(셸 하단 탭 z 40 위, 상자 층 60 아래) */
+.gb-phone .gb-tr .gb-ck{width:20px;height:20px;border:2px solid var(--control-border);border-radius:4px;flex:none;display:inline-flex;align-items:center;justify-content:center}
+.gb-phone .gb-tr .gb-ck.gb-on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.gb-phone .gb-tr .gb-ck.gb-none{border-color:transparent}
+.gb-phone .gb-mhead.gb-selhead{background:var(--sel-bg)}
+.gb-selbar{position:fixed;left:0;right:0;bottom:0;z-index:45;min-height:56px;display:flex;align-items:center;gap:8px;padding:6px 8px;
+  padding-bottom:calc(6px + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--border)}
+.gb-selbar .gb-btn{height:44px}
+.gb-selbar .gb-grow{flex:1}
+/* 로컬 묶음 머리의 「업데이트할 것 고르기」(판단 10 둘째 입구) — 묶음 행 오른쪽 글 단추, 44px 높이 */
+.gb-phone .gb-tr .gb-grpact{margin-left:auto;height:44px;padding:0 4px;border:0;background:transparent;color:var(--accent);
+  font-size:calc(14px * var(--uz, 1));font-weight:600;cursor:pointer;white-space:nowrap}
+.gb-phone .gb-mseg{display:flex;padding:8px 0}
+.gb-phone .gb-mseg .gb-seg{flex:1} .gb-phone .gb-mseg .gb-seg button{flex:1;font-size:calc(14px * var(--uz, 1));height:44px}
+.gb-phone .gb-mlist{list-style:none;margin:0;padding:0;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.gb-phone .gb-mrow{display:flex;flex-direction:column;justify-content:center;min-height:var(--gb-row);padding:4px 16px;border-bottom:1px solid var(--border);
+  cursor:pointer;min-width:0}
+.gb-phone .gb-mrow:last-child{border-bottom:0}
+.gb-phone .gb-mrow .gb-l1{display:flex;align-items:center;gap:4px;min-width:0}
+.gb-phone .gb-mrow .gb-l2{font-size:calc(12px * var(--uz, 1));color:var(--muted);display:flex;gap:8px;white-space:nowrap;overflow:hidden}
+.gb-phone .gb-mdet{padding:16px 0}
+.gb-phone .gb-mdet h3{font-size:calc(16px * var(--uz, 1));font-weight:600;margin:0 0 8px}
+.gb-phone .gb-files{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:0}
+.gb-phone .gb-fr{padding:0 16px;border-bottom:1px solid var(--border)}
+.gb-phone .gb-fhead{border-top:0;padding:0}
+/* 폰 차이 — 한 줄을 접어 가로 스크롤 없음, 줄 번호 두 칸 36px(판단 14) */
+.gb-phone table.gb-diff{font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));table-layout:fixed}
+.gb-phone table.gb-diff td{white-space:pre-wrap;word-break:break-all}
+.gb-phone table.gb-diff td.gb-ln{width:36px;min-width:36px;padding:0 4px}
+.gb-phone .gb-dwrap{background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.gb-phone .gb-mnav{display:flex;gap:8px;padding:12px 0}
+.gb-phone .gb-mnav .gb-btn{flex:1}
+.gb-phone .gb-lfoot{border-top:0}
+@media (prefers-reduced-motion:reduce){
+  .gb-phone .gb-mpage{transition:none!important}
+}
+/* 폰 쪽 넘김 — 들어오는 쪽 300ms, M3 emphasized decelerate(시안 4절). 다시 그려도 음수 지연으로 이어 간다 */
+@keyframes gb-in{from{transform:translateX(100%)}to{transform:none}}
+.gb-phone .gb-mpage.gb-enter{animation:gb-in 300ms var(--ease-in) both}
+.gb-phone .gb-curline{display:inline-flex;align-items:center;gap:4px;color:var(--text)}
+@media (prefers-reduced-motion:reduce){
+  .gb-phone .gb-mpage.gb-enter{animation:none}
+}
+
+/* 10초 알림(시안 .toast) — 뿌리 밖 고정 자리(role=status). 폰은 하단 탭 위에 띄운다. 색은 셸 토큰만. 상자·시트(가림막 60·시트 72) 아래에 둬 시트 항목을 가리지 않는다 */
+.gb-toastbox{position:fixed;left:0;right:0;bottom:24px;z-index:55;display:flex;justify-content:center;pointer-events:none;padding:0 12px}
+.gb-toast{pointer-events:auto;display:flex;align-items:center;gap:12px;min-height:48px;padding:0 4px 0 16px;border-radius:8px;
+  background:var(--text);color:var(--surface);box-shadow:var(--pop-shadow);font-size:calc(14px * var(--uz, 1));line-height:1.5;max-width:100%}
+.gb-toast .gb-ttext{min-width:0;overflow-wrap:anywhere}
+.gb-toast button{flex:none;height:40px;padding:0 12px;border:0;border-radius:6px;background:transparent;cursor:pointer;
+  color:color-mix(in srgb, var(--accent) 60%, var(--surface));font:inherit;font-weight:600}
+.gb-toast button:hover{background:color-mix(in srgb, var(--surface) 12%, transparent)}
+.gb-toast button:focus-visible{outline:2px solid var(--surface);outline-offset:-2px}
+@media (pointer:coarse) and (max-width:1179px){
+  .gb-toastbox{bottom:72px}
+  .gb-toast{min-height:56px}
+  .gb-toast button{height:44px}
+}

@@ -123,3 +123,37 @@ def test_markers_carry_their_parts():
     assert helpers.needs_claude_home("a", "b").mark.args == ("a", "b")
     assert helpers.needs_personal("m").mark.name == "needs_personal"
     assert helpers.needs_personal("m").mark.args == ("m",)
+
+
+# ── claude-home 이 이 머신에 있나(이슈 #20228 판 4) ─────────────────────────────
+
+@pytest.mark.parametrize("make,want", [
+    (lambda ch: (ch.mkdir(), (ch / ".git").mkdir()), True),                  # 타워 — claude-home 이 git 체크아웃
+    (lambda ch: (ch.mkdir(), (ch / ".git").write_text("gitdir: x\n")), True),  # 그 워크트리(.git 이 파일)
+    (lambda ch: ch.mkdir(), False),                                           # PC 하나 — ~/.claude 가 git 이 아니다
+    (lambda ch: None, False),                                                 # PC 하나 — 그 자리가 없다
+])
+def test_claude_home_here_needs_the_claude_home_repo(tmp_path, monkeypatch, make, want):
+    ch = tmp_path / "ch"
+    make(ch)
+    monkeypatch.setattr(helpers, "in_work_checkout", lambda: True)
+    monkeypatch.setattr(helpers, "claude_home_root", lambda: ch)
+    assert helpers.claude_home_here() is want
+    monkeypatch.setattr(helpers, "in_work_checkout", lambda: False)
+    assert helpers.claude_home_here() is False                                # 작업 체크아웃 밖은 늘 거짓
+
+
+@pytest.mark.parametrize("repo_here,outcome,word", [(True, pytest.fail.Exception, "작업 체크아웃인데"),
+                                                     (False, pytest.skip.Exception, "이 머신에 claude-home 이 없다")])
+def test_claude_home_place_fails_only_where_claude_home_lives(tmp_path, monkeypatch, repo_here, outcome, word):
+    """작업 체크아웃이어도 claude-home 이 없는 머신(등록 PC)에서는 건너뛴다 — 있는 머신에서는 여전히 실패다."""
+    ch = tmp_path / "ch"
+    ch.mkdir()
+    if repo_here:
+        (ch / ".git").mkdir()
+    monkeypatch.setattr(helpers, "in_work_checkout", lambda: True)
+    monkeypatch.setattr(helpers, "claude_home_root", lambda: ch)
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as ei:
+        helpers.skip_without_claude_home("notes", "없는.md")
+    assert ei.type is outcome and word in str(ei.value)
+

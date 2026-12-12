@@ -750,19 +750,43 @@ def test_todo_row_gone_skips(conn, monkeypatch):
     assert [(ln["state"], ln["error"]) for ln in _outbox(conn)] == [("done", "gone")]
 
 
+def test_renumber_log_rewrites_stage_log_ref(conn):
+    """단계 바뀜 기록의 까닭 사건 ref(`issue_log:<번호>`)가 로그와 함께 서버 번호로 바뀐다(이슈 #20328) — 단계 바뀜 줄도 되돌이 줄도.
+    새 번호 ref 줄이 이미 있으면 옛 번호의 되돌이 줄만 지우고 단계 바뀜 줄은 남긴다."""
+    lid = tracker.add_log(conn, TEAM, "[머지 실패] 큐 1")
+    ins = ("INSERT INTO issue_stage_log(issue_id, at, from_stage, to_stage, kind, ref, acc, by, noted) "
+           "VALUES(?, ?, ?, ?, ?, ?, 'rec', 'sweep', ?)")
+    _x(conn, ins, TEAM, _at(), "구현", "머지", "red", f"issue_log:{lid}", _at())      # 단계 바뀜의 까닭
+    _x(conn, ins, TEAM + 1, _at(), "머지", "머지", "red", f"issue_log:{lid}", _at())     # 다른 이슈의 되돌이 줄(같은 번호 ref)
+    _renumber(conn, teampush.renumber_log, TEAM, lid, _log_data(501, "[머지 실패] 큐 1"))
+    refs = sorted(tuple(r) for r in conn.execute("SELECT issue_id, ref FROM issue_stage_log"))
+    assert refs == [(TEAM, "issue_log:501"), (TEAM + 1, "issue_log:501")]
+    # 충돌 — 받기가 먼저 서버 번호 줄을 넣었다: 옛 번호의 되돌이 줄은 지우고, 단계 바뀜 줄은 남긴다
+    lid2, lid3 = (tracker.add_log(conn, TEAM + 2, "[머지 실패] 큐 2") for _ in range(2))
+    _x(conn, ins, TEAM + 2, _at(), "머지", "머지", "red", f"issue_log:{lid2}", _at())      # 되돌이 줄
+    _x(conn, ins, TEAM + 2, _at(), "구현", "머지", "mr", f"issue_log:{lid3}", _at())       # 단계 바뀜 줄
+    _x(conn, ins, TEAM + 2, _at(), "머지", "머지", "red", "issue_log:502", _at())
+    _x(conn, ins, TEAM + 2, _at(), "머지", "머지", "mr", "issue_log:503", _at())
+    teampush._renumber_stage_ref(conn, lid2, 502)
+    teampush._renumber_stage_ref(conn, lid3, 503)
+    got = sorted(tuple(r) for r in conn.execute("SELECT kind, ref FROM issue_stage_log WHERE issue_id=?", (TEAM + 2,)))
+    assert got == [("mr", f"issue_log:{lid3}"), ("mr", "issue_log:503"), ("red", "issue_log:502")]
+
+
 # ── 참조 칸 목록(spec 10절) ───────────────────────────────────────────
 
 # 결정·로그·리포트·첨부 번호를 가리키지 않는 칸 — 새 칸이 생기면 이 목록이나 `RENUMBER_REFS` 에 넣어야 초록이다.
 NOT_REFS = {
     # 이슈 번호
-    "human_todo.issue_id", "issue.parent_id", "issue_commit.issue_id", "issue_decision.issue_id", "issue_dep.issue_id",
+    "human_todo.issue_id", "issue.parent_id", "issue.from_id", "issue_commit.issue_id", "issue_decision.issue_id", "issue_dep.issue_id",
     "issue_dep.dep_id", "issue_file.issue_id", "issue_log.issue_id", "issue_merge.new_issue_id",
-    "issue_merge_src.issue_id", "issue_milestone.issue_id", "issue_project.issue_id", "issue_report.issue_id",
-    "issue_seen.issue_id", "issue_session.issue_id", "issue_session_chat.issue_id", "issue_summary.issue_id",
+    "issue_merge_src.issue_id", "issue_milestone.issue_id", "issue_project.issue_id", "issue_repeat.issue_id",
+    "issue_report.issue_id",
+    "issue_seen.issue_id", "issue_session.issue_id", "issue_session_chat.issue_id", "issue_session_chat.child_id", "issue_summary.issue_id",
     "launch_sched.issue_id", "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
     "notification.issue_id", "session_ctl.issue_id", "session_event.issue_id", "session_lease.issue_id",
-    "session_status.issue_id", "session_token.issue_id", "work.issue_id", "sync_outbox.issue_id",
-    "team_fetch.issue_id", "team_pending.issue_id", "team_pending.new_id",
+    "session_status.issue_id", "session_token.issue_id", "work.issue_id", "sync_outbox.issue_id", "issue_stage_log.issue_id",
+    "team_fetch.issue_id", "team_pending.issue_id", "team_pending.new_id", "pc_run.issue_id",
     # 그 밖의 개체
     "batch_run.job_id", "batch_run.schedule_id", "batch_schedule.job_id", "bg_launch.bg_id", "coord_slot.bg_id",
     "executor.user_id", "executor_account.executor_id", "executor_repo.executor_id", "issue.project_id",
@@ -780,7 +804,8 @@ NOT_REFS = {
     # 플러그인 표(켠 플러그인에 따라 있다 없다 한다)
     "cal_event.cal_id", "cal_event.issue_id", "issue_chat.issue_id", "issue_chat_sub.issue_id",
     # 글 칸 — 번호가 아니다
-    "sync_outbox.op_id", "team_pending.op_id",
+    "code_query_recent.ref",          # git 참조(브랜치) 글
+    "sync_outbox.op_id", "team_pending.op_id", "pc_run.run_id",
     # 바꿔 달기가 표 밖 규칙으로 다루는 칸 — 보낼 칸 줄은 entity 마다 손으로, 대응표는 바꿔 달기가 적는 자리다
     "sync_outbox.row_id", "migrate_map.old_id", "migrate_map.new_id",
 }
@@ -792,7 +817,7 @@ def test_reference_columns_inventory(conn):
     for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"):
         for col in conn.execute(f"PRAGMA table_info('{table}')"):
             name = col[1]
-            if name.endswith("_id") or name == "fids" or name.startswith("carried_"):
+            if name.endswith("_id") or name in ("fids", "ref") or name.startswith("carried_"):
                 found.add(f"{table}.{name}")
     # 플러그인 표는 켠 플러그인에 따라 있다 없다 하므로 「없어진 칸」은 RENUMBER_REFS 만 잰다
     assert not found - set(teampush.RENUMBER_REFS) - NOT_REFS, \
@@ -800,7 +825,7 @@ def test_reference_columns_inventory(conn):
     assert set(teampush.RENUMBER_REFS) <= found
     assert teampush.RENUMBER_REFS == {"issue_decision.log_id", "issue_decision.carried_from",
                                       "issue_decision.carried_to", "human_todo.report_id",
-                                      "issue_session_chat.fids"}
+                                      "issue_session_chat.fids", "issue_stage_log.ref"}
 
 
 # ── 커밋·다시 보내기·버리기 ───────────────────────────────────────────

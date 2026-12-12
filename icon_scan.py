@@ -34,15 +34,21 @@ RE_MARKUP = re.compile(r'class="[^"]*\bmsr\b[^"]*"[^>]*>\s*([a-z_][a-z_0-9]*)')
 #    "이 원소가 아이콘"임을 형태로 알 수 없다. EdgeSquare 의 icons-dynamic.txt
 #    와 같은 역할의 수동 목록이되, 여기선 모듈에서 직접 읽어 드리프트를 없앤다.
 def _constant_icons():
+    import codeview
     import dash_model
+    import flow_view
     import console  # noqa: F401 — import 가 켠 플러그인의 메뉴를 SUBNAV 에 넣는다(아래 셋째 열)
     import issues
     import merge_rows_view
+    import myreq_view
     import notifications
     import repos_page
+    import rules_page
     import searchui
+    import skyline_page
     import talkview
     import ui
+    import update_page
     # `SHEET_JS`(이슈 #522)는 아이콘을 `ic('이름')` 헬퍼로 조립한다 — `RE_CALL`
     # 은 `icon(` 만 보고 `RE_MARKUP` 은 렌더된 마크업만 보므로 셋 다 못 본다.
     # 실측: `clear` 가 이 목록 밖이라 `scan_sources()` 에 안 잡혔고, 그 상태로
@@ -72,8 +78,25 @@ def _constant_icons():
             | {dash_model.LOADING_ICON}
             # 머지 큐 행·줄 상태 아이콘(이슈 #2413) — `merge_rows_view.ICON` 딕트 룩업으로 그린다.
             | set(merge_rows_view.ICON.values())
+            # 이슈 스카이라인 「이 화면」 칸(이슈 #20328 판 2) — `page(acts=…)` 튜플의 셋째 열이라 정규식이 못 본다.
+            | {skyline_page.ACT_WALL[2], skyline_page.ACT_RECOUNT[2]}
             # 저장소 화면의 상태와 되는 일(이슈 #20028) — `repos_page.STATE`·`FACT` 딕트의 (아이콘, 색) 첫 열.
-            | {ic for ic, _c in (*repos_page.STATE.values(), *repos_page.FACT.values())})
+            | {ic for ic, _c in (*repos_page.STATE.values(), *repos_page.FACT.values())}
+            # 화면 문 `ui.page(acts=…)` 의 표(이슈 #20111 판 3) — `(열쇠, 이름, 아이콘…)` 튜플의 아이콘 열이라 정규식이 못 본다.
+            # 회의록 플러그인의 `LIST_ACTS`(mic)는 코어가 플러그인을 못 실으므로(`test_layer_boundary`) 그 화면의 `ui.icon("mic")`
+            # 리터럴이 대신 잡는다.
+            | {ic for _k, _n, ic in codeview.FILE_ACTS}
+            # 이슈 목록 「이 화면」 칸(이슈 #20111 판 4) — 보기 셋 아이콘 딕트와 「더 보기」 튜플
+            | set(flow_view.VIEW_ICONS.values()) | {flow_view.MORE_ACT[2]} | {flow_view.ONELINE_ACT[2]}
+            # 이슈 상세 「이 화면」 칸 일곱(이슈 #20111 판 4 결정 47) — `(열쇠, 이름, 아이콘)` 튜플의 아이콘 열
+            | {ic for _k, _n, ic in issues.DETAIL_ACTS}
+            # 내 요청 화면의 상태 아이콘(이슈 #20161) — `myreq_view.STATE_ICON` 딕트 룩업으로 그린다.
+            | set(myreq_view.STATE_ICON.values())
+            # 규칙 화면(이슈 #20293) — 「이 화면」 칸 표 `ACTS` 의 아이콘 열과 상태 아이콘 딕트(`ICON` 룩업으로 그린다)
+            | {ic for _k, _n, ic, _t in rules_page.ACTS} | set(rules_page.ICON.values()) | {rules_page.OK_ICON}
+            # 업데이트 화면의 상태 다섯 갈래와 「이 화면」 칸(이슈 #20310) — `update_page.STATE`·`ACT_*` 튜플의 아이콘 열.
+            | {ic for ic, _c in update_page.STATE.values()}
+            | {a[2] for a in (update_page.ACT_CHECK, update_page.ACT_COPY, update_page.ACT_FIND)})
 
 
 # 개인 묶음 자리(`config.PERSONAL_SRC`, 이슈 #2294 판 A) — 빈 값이면 개인 묶음이 없는 체크아웃이라 건너뛴다.

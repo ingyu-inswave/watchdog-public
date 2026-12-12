@@ -4,7 +4,7 @@ import json
 import os
 
 import pytest
-from helpers import write_session
+from helpers import fake_sessions, write_session
 from transcript_data import lines, tool_use
 
 import claude_run
@@ -141,12 +141,83 @@ def test_list_hides_old_ended_and_counts_more(conn):
 
 
 def test_list_all_costs_missing_banner(conn, monkeypatch):
+    fake_sessions(monkeypatch)          # 제공자는 있는데 이 세션 행이 아직 없다 — 개인판의 「집계 전」
     iid = tracker.create(conn, "비용 없음", size="M")
     _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
     _live(monkeypatch)
     rows, notes = sl.list_rows(conn, now=NOW)
     assert rows[0]["cost"] == "집계 전"
     assert any("비용 못 읽음" in n for n in notes)
+
+
+def test_issue_row_cost_is_all_rounds_total(conn, monkeypatch):
+    """이슈 줄 비용은 전 회차 합이다(이슈 #20209) — 13회차 이슈가 지금 회차 1.8달러로만 보였다. 못 읽은 회차와
+    단가를 못 찾아 0달러인 회차는 합에서 감추지 않고 풀이에 센다."""
+    old1, old2 = "bbbbbbbb-1111-4222-8333-444444444444", "cccccccc-1111-4222-8333-444444444444"
+    gone = "dddddddd-1111-4222-8333-444444444444"
+    fake_sessions(monkeypatch, rows=[
+        {"session_id": old1, "estimated_cost_usd": 50.0, "sub_cost_usd": 20.0, "output_tokens": 9},
+        {"session_id": old2, "estimated_cost_usd": 0, "output_tokens": 9},          # 단가 못 찾음
+        {"session_id": SID, "estimated_cost_usd": 1.5, "sub_cost_usd": 0.3, "output_tokens": 9}])
+    iid = tracker.create(conn, "여러 회차", size="M")
+    _sess(conn, iid, old1[:8], "2026-10-12T09:00:00", sid=old1)
+    _sess(conn, iid, old2[:8], "2026-10-12T10:00:00", sid=old2)
+    _sess(conn, iid, gone[:8], "2026-10-12T11:00:00", sid=gone)                  # 집계 전
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _live(monkeypatch)
+    (r,), _ = sl.list_rows(conn, now=NOW)
+    assert r["cost"] == "합 $71.8" and r["cost_round"] == "$1.8"
+    t = r["cost_total"]
+    assert (round(t.usd, 4), t.rounds, t.pending, t.unpriced) == (71.8, 4, 1, 1)
+    html = sl.render_list([r], more_hidden=0)
+    assert ('<span class="sl-cost" title="4회차 합 · 이번 회차 $1.8 · 집계 전 회차 1개는 빠졌다'
+            ' · 단가를 못 찾은 모델이 든 회차 1개">합 $71.8</span>') in html
+    # 목록 캐시는 행을 JSON 으로 디스크에 둔다 — 합계가 list 로 돌아와도 같은 풀이를 그린다(배포 뒤 /sessions 500)
+    cached = json.loads(json.dumps(r, default=str))
+    assert isinstance(cached["cost_total"], list)
+    assert sl.render_list([cached], more_hidden=0) == html
+    assert sl.as_cost_total(cached["cost_total"]) == t and sl.as_cost_total(None) is None
+
+
+def test_cost_view_tokens_setting_shows_token_usage(conn, monkeypatch):
+    """사람 설정으로 비용 칸을 토큰 사용량으로 바꾼다(이슈 #20209 사람 답) — 합은 본 세션과 하위 에이전트의 토큰 넷이다."""
+    old1 = "bbbbbbbb-1111-4222-8333-444444444444"
+    fake_sessions(monkeypatch, rows=[
+        {"session_id": old1, "estimated_cost_usd": 5.0, "cache_read_tokens": 2_000_000, "output_tokens": 100_000,
+         "sub_input_tokens": 100_000},
+        {"session_id": SID, "estimated_cost_usd": 1.0, "cache_read_tokens": 1500}])
+    iid = tracker.create(conn, "토큰으로", size="M")
+    _sess(conn, iid, old1[:8], "2026-10-12T09:00:00", sid=old1)
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _live(monkeypatch)
+    tracker.setting_set(conn, "sessions.cost_view", "tokens")
+    (r,), _ = sl.list_rows(conn, now=NOW)
+    assert (r["cost"], r["cost_round"]) == ("합 2.2M", "2K")
+    tracker.setting_set(conn, "sessions.cost_view", "usd")
+    (r,), _ = sl.list_rows(conn, now=NOW)
+    assert (r["cost"], r["cost_round"]) == ("합 $6.0", "$1.0")
+    assert sl.tok_text(950) == "950" and sl.tok_text(None) == "집계 전"
+
+
+def test_single_round_cost_stays_round_value(conn, monkeypatch):
+    fake_sessions(monkeypatch, rows=[{"session_id": SID, "estimated_cost_usd": 2.5, "output_tokens": 9}])
+    iid = tracker.create(conn, "한 회차", size="M")
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _live(monkeypatch)
+    (r,), _ = sl.list_rows(conn, now=NOW)
+    assert r["cost"] == "$2.5"
+    assert '<span class="sl-cost">$2.5</span>' in sl.render_list([r], more_hidden=0)
+
+
+def test_list_without_session_provider_has_no_cost_banner(conn, monkeypatch):
+    """공개판처럼 세션 제공자가 없으면 비용은 영영 안 읽힌다 — 칸은 비우고 「비용 못 읽음」 경고도 내지 않는다(이슈 #20187)."""
+    iid = tracker.create(conn, "제공자 없음", size="M")
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _live(monkeypatch)
+    rows, notes = sl.list_rows(conn, now=NOW)
+    assert rows[0]["cost"] == ""
+    assert not any("비용 못 읽음" in n for n in notes)
+    assert "집계 전" not in sl._row_html(rows[0])
 
 
 def test_issueless_live_session_is_a_row(conn, monkeypatch):
@@ -227,7 +298,7 @@ def test_db_failure_is_one_alert(monkeypatch):
 def test_menu_and_hotkey():
     # 서브탭 칸이 없고 「도구 모두」에 「세션」으로만 선다(이슈 #2417 판단 3·28) — 그룹은 그대로라 하단 탭 「작업」이 켜진다
     assert "/sessions" not in [p for p, *_ in ui.SUBNAV["/issues"]]
-    assert ui.DRAWER_EXTRA["/issues"][0] == ("/sessions", "세션", "hourglass_top")
+    assert ui.DRAWER_EXTRA["/issues"][1] == ("/sessions", "세션", "hourglass_top")      # 조수(#20111 판 3) 다음
     assert ("/sessions", "세션", "hourglass_top") in ui.drawer_items("/issues", "작업")
     assert "/sessions" in ui.NO_FIRST_TIER
     assert ui.GROUP["/sessions"] == "/issues"
@@ -422,7 +493,7 @@ def test_relaunch_row_bar_gets_accent_cell_from_cached_steps(conn, monkeypatch):
 def test_missing_cost_reads_pending_with_reason():
     assert sl.money(None) == "집계 전" and sl.money(0) == "$0.0"
     html = sl.render_list([_r("aaaaaaaa", "work", "working", cost=sl.money(None))], more_hidden=0)
-    assert '<span class="sl-cost" title="비용 집계(agmon)가 아직 이 세션을 읽지 않았다">집계 전</span>' in html
+    assert '<span class="sl-cost" title="비용 집계가 아직 이 세션을 읽지 않았다">집계 전</span>' in html
     assert "—" not in html
     paid = sl.render_list([_r("bbbbbbbb", "work", "working", cost="$2.5")], more_hidden=0)
     assert '<span class="sl-cost">$2.5</span>' in paid
@@ -446,6 +517,36 @@ def test_batch_session_is_not_a_round_but_live_one_is_an_issueless_row(conn, mon
     assert r["iid"] is None and r["title"] == "edge-push 배치" and r["n"] == 0
     rnd, issue = sl.round_of_bg(conn, BG, SID)
     assert rnd.iid is None and issue is None
+
+
+def test_ended_session_never_becomes_an_issueless_row(conn, monkeypatch):
+    """끝난 세션은 이슈 없는 행이 되지 않는다 — 이슈 없는 후보는 등록부의 산 세션뿐이다(이슈 #20179 판 5 작업 7, 규칙 변경 아님).
+    14일 안에 `issue_session` 에 적힌 bg 가 주 이슈에 회차를 못 가졌어도(배치 잡이 커밋한 이슈 — 발사보다 먼저 있던 이슈) 등록부에서
+    사라졌으면 행이 없다. 살아 있는 같은 세션은 이슈 없는 행이다."""
+    iid = tracker.create(conn, "배치가 커밋한 이슈", size="M")
+    conn.execute("UPDATE issue SET created='2026-09-01T09:00:00' WHERE id=?", (iid,))
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID, origin="commit")
+    conn.execute("INSERT INTO batch_job(key, name, created, updated) VALUES ('edge-push', 'edge-push', '', '')")
+    conn.execute("INSERT INTO batch_run(job_id, at, detail) VALUES (last_insert_rowid(), '2026-10-12T14:00:00', ?)",
+                 (f"세션 {BG} 발사",))
+    conn.commit()
+    assert sl.round_of_bg(conn, BG, SID)[0].iid is None            # 주 이슈에 회차가 없는 bg 다 — 후보로 올라올 수 있는 쪽
+    assert sl.list_rows(conn, now=NOW)[0] == []                    # 등록부에 없다 = 끝났다 → 행 없음
+    _live(monkeypatch)
+    (r,), _ = sl.list_rows(conn, now=NOW)
+    assert r["iid"] is None and r["n"] == 0                        # 산 세션이면 이슈 없는 행
+
+
+def test_issueless_row_carries_the_registry_cwd(conn, monkeypatch, tmp_path):
+    """이슈 없는 행은 등록부의 작업 폴더를 `cwd` 로 싣는다(이슈 #20179 판 4 — 범위가 그 폴더의 저장소다). 못 읽으면 빈 글이다.
+    권한 요청이 풀린 뒤의 행(`after`)도 같다. 이슈 행에는 안 싣는다."""
+    write_session(os.environ["WATCHDOG_CLAUDE_SESSIONS"], SID, pid=4242, status="busy", proc_start="100", cwd=str(tmp_path / "x"))
+    write_session(os.environ["WATCHDOG_CLAUDE_SESSIONS"], "bbbbbbbb-1111-4222-8333-444444444444", pid=4243, status="busy",
+                  proc_start="101")
+    monkeypatch.setattr(sessguard, "proc_start", {4242: "100", 4243: "101"}.get)
+    rows, _n, _h = sl.list_rows_with_hidden(conn, now=NOW)
+    assert {r["bg"]: r["cwd"] for r in rows} == {BG: str(tmp_path / "x"), "bbbbbbbb": ""}
+    assert all(r["iid"] is None and r["cwd"] == r["after"]["cwd"] for r in rows if r["after"])
 
 
 def test_work_row_without_current_cell_gets_moving_tail():

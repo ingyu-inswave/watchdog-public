@@ -163,6 +163,18 @@ def test_pages_never_carry_the_token(conn, sent):
     assert permask.view_page(conn, "Z" * 32, now=T0)[0] == 404
 
 
+def test_only_the_fresh_answer_carries_the_answered_mark(conn, sent):
+    """알림 판(`web/noteover.js`)은 `data-answered` 표지를 보고 판을 저절로 걷는다(이슈 #20325) — 방금 받은 답의 성공 화면에만 서고,
+    여는 화면·이미 답한 요청(409)·다시 연 닫힌 화면에는 없다(그때는 판이 남아 화면이 까닭을 말한다)."""
+    _rid, key, _ = _make(conn)
+    assert "data-answered" not in permask.view_page(conn, key, now=T0)[1]
+    code, page = permask.answer_page(conn, key, "deny", "", "UA", now=T0)
+    assert code == 200 and '<main data-perm data-answered="deny">' in page
+    code, page = permask.answer_page(conn, key, "allow", "", "UA", now=T0)
+    assert code == 409 and "data-answered" not in page and "이미 답한 요청이다" in page
+    assert "data-answered" not in permask.view_page(conn, key, now=T0)[1]
+
+
 def test_form_action_follows_the_base_path(conn, sent, monkeypatch):
     _rid, key, _ = _make(conn)
     monkeypatch.setattr(config, "BASE_PATH", "/watchdog")

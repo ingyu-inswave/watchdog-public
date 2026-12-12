@@ -6,13 +6,14 @@
 
 주고받는 꼴 — 표준입출력의 틀(frame): 4바이트 big-endian 길이 + UTF-8 JSON 한 덩이.
 - 뜨면 먼저 `{"fp": 지문}` 한 틀을 낸다. 콘솔은 `fingerprint()` 와 견주고 다르면 짓기를 끈다(코드 판 어긋남, 계획 사실 5).
-- 그 뒤 요청 `{"key": [경로, 접두|null, 크롬], "ctx": {...}}` 하나에 답 하나:
+- 그 뒤 요청 `{"key": [경로, 접두|null, 꼴, 범위|null], "ctx": {...}}` 하나에 답 하나(범위는 보는 저장소, 이슈 #20179 판 4):
   `{"ok": true, "code": 상태, "body": 본문, "fp": 지문, "stale": [갱신을 못 건 캐시 이름…],
   "fresh": {읽은 캐시 이름: 신선 기한까지 남은 초}}` 또는
   `{"ok": false, "error": 사유, "fp": 지문}`(캐시가 아예 없으면 `"miss": 캐시 이름` 도 싣는다).
   꼴이 틀린 요청(JSON 아님·칸 없음)도 `ok: false` 로 답하고 계속 받는다.
 - 화면이 아닌 부탁 하나 — `{"op": "menu-issues", "repos": 등록 판}` 은 메뉴의 이슈 수를 세어(`menucount.issue_count`,
-  이슈 #20115) `{"ok": true, "n": 수, "rows": [앞 행…], "fp": 지문, "stale": [...]}` 로 답한다. 실패는 화면과 같은 `ok: false` 다.
+  이슈 #20115) `{"ok": true, "n": 수, "rows": [앞 행…], "bad": 문제 수, "by": {범위: 수}, "field_n", "field_bad", "field_by"(서브탭
+  「기술지원」 몫, 이슈 #20243), "fp": 지문, "stale": [...]}` 로 답한다. 실패는 화면과 같은 `ok: false` 다.
 - 표준입력이 틀 경계에서 끝나면(EOF) 0 으로 나간다. 길이가 상한을 넘으면 틀 경계를 잃은 것이라 답 하나를 내고 1 로 나간다.
 
 표준출력에는 틀만 실린다 — 들머리에서 fd 1 을 따로 떼어 두고 fd 1 자리에는 stderr 를 꽂는다(import 의 print·자식 git 의
@@ -58,10 +59,12 @@ class FrameError(Exception):
 
 
 def fingerprint():
-    """코드 판 지문 — 셸 JS·CSS 자산 주소(내용 해시)와 팀 판 짝. 콘솔과 짓기 프로세스가 같은 값을 내야 짓는다."""
+    """코드 판 지문 — 셸과 칸(`slot.js`·`desk.css`, 단계 칸 `stageslot.js`·`stage.css`)의 자산 주소(내용 해시), 팀 판 짝. 콘솔과 짓기
+    프로세스가 같은 값을 내야 짓는다."""
     import teamver
     import ui
-    return f"{ui.SHELL_JS_URL}|{ui.SHELL_CSS_URL}|{teamver.mine_text()}"
+    return (f"{ui.SHELL_JS_URL}|{ui.SHELL_CSS_URL}|{ui.SLOT_JS_URL}|{ui.DESK_CSS_URL}|{ui.STAGESLOT_JS_URL}|{ui.STAGE_CSS_URL}"
+            f"|{teamver.mine_text()}")
 
 
 # ── 틀 ────────────────────────────────────────────────────────────────────────────────────────
@@ -177,16 +180,19 @@ def isolate():
 # ── 짓기 ──────────────────────────────────────────────────────────────────────────────────────
 
 def warm():
-    """콘솔 기동(`console.main`)이 그리기 전에 채우는 프로세스 캐시 둘 — 단축키·내 메뉴(manifest 는 플러그인을 실은 뒤의
-    모집단으로 다시 짓는다). 둘 다 DB 를 읽기만 한다. 요청마다의 값은 ctx 가 덮는다(`render_target(adopt_shell=True)`)."""
+    """콘솔 기동(`console.main`)이 그리기 전에 채우는 프로세스 캐시 셋 — 단축키·내 메뉴·따로 창 설정(manifest 는 플러그인을 실은 뒤의
+    모집단으로 다시 짓는다). 모두 DB 를 읽기만 한다. 요청마다의 값은 ctx 가 덮는다(`render_target(adopt_shell=True)`)."""
+    import desk
     import hotkeys
     import mymenu
+    mymenu.apply_site_hide()      # 사이트가 숨긴 화면(이슈 #20203) — 콘솔 기동과 같은 차례로 데우기 앞에
     hotkeys.warm()
     mymenu.warm()
+    desk.warm_popout()            # 따로 창 설정 두 키(이슈 #20297)
 
 
 def _menu_issues(req, fp):
-    """메뉴의 이슈 수와 앞 행(머리말 「화면이 아닌 부탁」) — 낡은 세션 목록도 있는 값으로 센다(화면도 그렇다). 등록 판은 화면처럼 콘솔을 따른다."""
+    """메뉴의 이슈 수와 앞 행, 범위별 수(`by`, 이슈 #20179 판 3)·문제 수(`bad_by`, 판 4)(머리말 「화면이 아닌 부탁」) — 낡은 세션 목록도 있는 값으로 센다(화면도 그렇다). 등록 판은 화면처럼 콘솔을 따른다."""
     import auth
     import config
     import menucount
@@ -204,7 +210,9 @@ def _menu_issues(req, fp):
         return {"ok": False, "error": f"캐시 없음: {e.name}", "miss": e.name, "fp": fp}
     except Exception as e:  # noqa: BLE001 — 못 셈은 콘솔이 그 칸에 적는다
         return {"ok": False, "error": f"{type(e).__name__}: {e}"[:500], "fp": fp}
-    return {"ok": True, "n": got.n, "rows": got.rows, "fp": fp, "stale": sorted(_STALE)}
+    return {"ok": True, "n": got.n, "rows": got.rows, "bad": got.bad, "by": dict(got.by), "bad_by": dict(got.bad_by),
+            "field_n": got.field_n, "field_bad": got.field_bad, "field_by": dict(got.field_by), "fp": fp,
+            "stale": sorted(_STALE)}
 
 
 def handle(data, fp):
@@ -214,9 +222,11 @@ def handle(data, fp):
         if isinstance(req, dict) and req.get("op") == "menu-issues":
             return _menu_issues(req, fp)
         key, ctx = req["key"], req["ctx"]
-        if not (isinstance(key, list) and len(key) == 3 and isinstance(ctx, dict)):
-            raise ValueError("요청 꼴이 아니다 — {key: [경로, 접두, 크롬], ctx: {...}}")
-        key = (key[0], key[1], key[2])
+        # 범위(넷째 칸, 이슈 #20179 판 4)는 범위 키 글이나 전체 None 이다 — 셋짜리는 범위를 모르는 옛 콘솔의 요청이다
+        if not (isinstance(key, list) and len(key) == 4 and (key[3] is None or isinstance(key[3], str))
+                and isinstance(ctx, dict)):
+            raise ValueError("요청 꼴이 아니다 — {key: [경로, 접두, 꼴, 범위], ctx: {...}}")
+        key = (key[0], key[1], key[2], key[3])
     except (ValueError, KeyError, TypeError) as e:
         return {"ok": False, "error": f"요청 꼴: {type(e).__name__}: {e}", "fp": fp}
     import console

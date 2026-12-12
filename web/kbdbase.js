@@ -197,6 +197,30 @@
       if(window._sw.isOpen())window._sw.toggleInc();else window._sw.open();
     },true);
   }
+  /* 겹친 층 Esc(이슈 #20292, docs/dev-standards.md 1절) — 열린 층이 부른다. 앞 층이 이미 받았으면(defaultPrevented) 비키고,
+     받으면 막아 다음 층(과 키 바탕·키 층의 Esc)을 비키게 한다. 한 번에 층 하나만 닫힌다. 쓰는 꼴:
+       if (isOpen() && window._kb0 && _kb0.takeEsc(e)) { close(); _kb0.giveBack(panel, opener, fallback); } */
+  function takeEsc(e){
+    if(!e||e.key!=='Escape'||e.defaultPrevented||e.isComposing||e.keyCode===229)return false;
+    e.preventDefault();return true;
+  }
+  /* 그려졌나 — vis(offsetParent)는 position:fixed 요소(FAB·떠 있는 단추)를 안 보인다고 친다. 상자가 있으면 그려진 것이다 */
+  /* visibility:hidden(닫힌 FAB 메뉴의 단추 등)은 상자가 있어도 포커스를 못 받는다 — 그려지지 않은 것으로 친다 */
+  function drawn(el){
+    if(!(el.getClientRects?el.getClientRects().length>0:vis(el)))return false;
+    try{return getComputedStyle(el).visibility!=='hidden';}catch(x){return true;}
+  }
+  /* 닫은 뒤 포커스(이슈 #20292) — 포커스가 닫은 층 안이나 body 에 떨어졌으면 연 자리로, 연 자리가 문서에서 빠졌거나 안 그려졌으면
+     fallback 으로. 포커스가 이미 다른 데 있으면(층이 스스로 옮겼다) 손대지 않는다. 옮겼으면 true. */
+  function giveBack(layer,opener,fallback){
+    var a=document.activeElement;
+    if(a&&a!==document.body&&a!==document.documentElement&&!(layer&&layer.contains&&layer.contains(a)))return false;
+    /* 연 자리도 대신 갈 자리도 그려진 것만 — 숨은 요소에 focus() 하면 조용히 실패해 body 에 남는다. 실제로 옮겨졌는지 보고 답한다 */
+    var ok=function(x){return x&&x!==document.body&&x.isConnected&&x.focus&&drawn(x);};
+    var t=ok(opener)?opener:(ok(fallback)?fallback:null);
+    if(!t)return false;
+    t.focus({preventScroll:true});return document.activeElement===t;
+  }
   window._kb0={ROWSEL:ROWSEL,SELF:SELF,EDIT:EDIT,shown:shown,vis:vis,linkOf:linkOf,rowEntry:rowEntry,rows:rows,
-    rowHolding:rowHolding,focusRow:focusRow,isEdit:isEdit,back:back,firstRow:firstRow,ch:ch};
+    rowHolding:rowHolding,focusRow:focusRow,isEdit:isEdit,back:back,firstRow:firstRow,ch:ch,takeEsc:takeEsc,giveBack:giveBack};
 })();

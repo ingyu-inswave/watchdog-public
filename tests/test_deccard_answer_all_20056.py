@@ -58,7 +58,28 @@ async function open(hash = '#dec') {
   await page.addInitScript(() => { window.__b = []; window.__n = 0; window.__no = []; const nb = navigator.sendBeacon.bind(navigator);
     navigator.sendBeacon = (u, body) => { if (window.__real) return window.__real.push(nb(u, body)) && window.__real[window.__real.length - 1]; if (window.__no.includes(++window.__n)) return false; window.__b.push([new URL(u, location.href).pathname, String(body)]); return true; };
     window._keyActs = { used() {} };
-    window.__f = []; const f = window.fetch; window.fetch = (u, o) => { if (o && o.method === 'POST') window.__f.push([new URL(u, location.href).pathname, !!o.keepalive]); return f(u, o); };
+    /* __pend: 페이지가 건 요청 중 아직 안 끝난 수. 기다림을 벽시계가 아니라 이 수로 판정한다(이슈 #20160). 화면이 그 답을 다 읽고
+       뒤 처리(다음 요청 걸기 포함 — 열림 확인 GET 뒤 저장 POST)를 마친 다음 매크로태스크에서 내린다. 가짜 시계가 못 잡는
+       MessageChannel 로 미룬다 — 그 사이 새 요청은 이미 수를 올렸다. 화면이 끊으면(signal) 바로 내린다.
+       리다이렉트 답을 기다리는 keepalive POST(하나짜리 답 — `redirect: 'follow'` 를 적어 건다)는 route 가 걸린 컨텍스트에서 답이 영영
+       안 온다(Playwright, route 없으면 4ms — 실측) — 그것은 __ka 에 주소만 적고 시험 쪽 요청 기록(log.posts)에 닿을 때까지만 기다린다.
+       JSON 으로 답하는 keepalive POST(보낼 답·제안 받기)는 끝까지 센다 */
+    window.__pend = 0; window.__ka = []; const done = () => { window.__pend--; };
+    const later = () => new Promise((ok) => { const ch = new MessageChannel(); ch.port1.onmessage = () => ok(); ch.port2.postMessage(0); });
+    window.__f = []; const f = window.fetch; window.fetch = (u, o) => { if (o && o.method === 'POST') window.__f.push([new URL(u, location.href).pathname, !!o.keepalive]);
+      if (o && o.method === 'POST' && o.keepalive && o.redirect === 'follow') { window.__ka.push(new URL(u, location.href).pathname); return f(u, o); }
+      window.__pend++; let once = false; const end = () => { if (!once) { once = true; done(); } };
+      if (o && o.signal) o.signal.addEventListener('abort', end, { once: true });
+      const p = f(u, o);
+      p.then(async (r) => {                       /* 화면의 then 보다 먼저 선다 — 본문 읽기를 가로채 그 끝을 안다 */
+        let used = null;
+        for (const m of ['text', 'json', 'arrayBuffer', 'blob']) { const g = r[m].bind(r); r[m] = () => (used = g()); }
+        await r.clone().arrayBuffer().catch(() => {}); await later();
+        if (used) { await used.catch(() => {}); await later(); }
+      }).catch(() => later()).then(end, end);
+      return p; };
+    const xs = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (b) { window.__pend++; this.addEventListener('loadend', () => later().then(done), { once: true }); return xs.call(this, b); };
     window.__hide = (on) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => on ? 'hidden' : 'visible' }); document.dispatchEvent(new Event('visibilitychange')); }; });
   const load = async (h) => { await page.goto('about:blank'); await page.goto(A + '/talk' + h); if (h) await page.waitForSelector('#deccard:not([hidden])'); await wait(80); };
   await load(hash);
@@ -78,10 +99,15 @@ async function open(hash = '#dec') {
   });
   const hit = (s, n = 0) => page.evaluate(([s, n]) => { const x = [...document.querySelectorAll(s)].filter((e) => !e.closest('[hidden]'))[n]; if (x) x.click(); return !!x; }, [s, n]);
   const opt = (i, f, v) => hit(`input[name="d${D[i]}_${f}"][value="${v}"]`);
-  const run = async (ms) => { await page.clock.runFor(ms); await wait(90); };
+  /* 요청이 다 돌아올 때까지(벽시계 15초 상한) 기다린 뒤 화면이 그 답을 그릴 틈 — 부하에서 답이 늦으면 「저장됨」 2초 시한이
+     시계를 돌린 뒤에야 걸려 줄이 남았다(이슈 #20160) */
+  const busy = async () => { const [n, ka] = await page.evaluate(() => [window.__pend, window.__ka]);
+    return n > 0 || ka.some((u) => log.posts.filter((x) => x[0] === u).length < ka.filter((v) => v === u).length); };
+  const settle = async () => { for (let i = 0; i < 300 && await busy(); i++) await wait(50); await wait(90); };
+  const run = async (ms) => { await page.clock.runFor(ms); await settle(); };
   const pick = async (i, f, v) => { await opt(i, f, v); await run(700); };
   const tap = async (s) => { await hit(s); await run(700); };
-  return { ctx, page, log, st, hit, opt, run, pick, tap, load };
+  return { ctx, page, log, st, hit, opt, run, pick, tap, load, settle };
 }
 const ALL = '[data-dc-all]', STEP = '[data-dc-step]', SEND = '[data-dc-sendall]', SUM = '[data-dc-sum]';
 const S = {
@@ -127,7 +153,7 @@ const S = {
   },
   async fail(r) {                                  /* 일부 실패 — 된 것은 저장됨, 안 된 것만 까닭과 함께 보낼 답에 다시 선다 */
     const t = await open(); await t.tap(ALL); t.log.bad = { [D[1]]: '저장소가 바쁘다', [D[2]]: '저장소가 바쁘다' };
-    await t.hit(SEND); await t.run(700); await t.hit('[data-dc-now]'); await wait(200); r.half = await t.st();
+    await t.hit(SEND); await t.run(700); await t.hit('[data-dc-now]'); await t.settle(); r.half = await t.st();
     await t.run(2100); await t.hit('[data-dc-reopen]'); r.reopen = await t.st();
     await t.hit(`[data-dc-to="${D[1]}"]`); r.page = await t.st(); await t.tap(STEP);
     t.log.bad = { [D[2]]: '저장소가 바쁘다' }; await t.hit(SEND); await t.run(10100); await t.run(2100); r.two = await t.st();
@@ -136,7 +162,7 @@ const S = {
   async gone(r) {                                  /* 고르는 사이 다른 곳에서 답했다 — 실패가 아니라 노란 줄, 덮지 않는다 */
     const t = await open(); await t.tap(ALL);
     await fetch(`${P.base}/decisions/${D[1]}/answer`, { method: 'POST', body: new URLSearchParams({ token: 'tok', opt: '2' }), redirect: 'manual' });
-    await t.hit(SEND); await t.run(700); await t.hit('[data-dc-now]'); await wait(200); r.st = await t.st(); await t.run(2100); r.end = await t.st();
+    await t.hit(SEND); await t.run(700); await t.hit('[data-dc-now]'); await t.settle(); r.st = await t.st(); await t.run(2100); r.end = await t.st();
     await t.hit('[data-dc-close]'); r.closed = (await t.st()).outs; return t;
   },
   async elsewhere(r) {                             /* 보낼 답을 보는 중 하나만 남는다 — 그 장의 하나짜리로 옮기고, 바뀐 자리의 빠른 누름은 막는다 */
@@ -228,6 +254,23 @@ const S = {
     await t.page.evaluate(() => { window.__no = [1]; window.__hide(true); }); await wait(250); r.st = await t.st(); r.posts = t.log.posts.map((x) => x[0]); return t;
   },
   async leaveone(r) { const t = await open(); await t.page.fill('[data-dc-text]', '내 글'); await t.hit('[data-dc-go]'); await t.page.evaluate(() => window.__hide(true)); r.st = await t.st(); return t; },
+  async drift(r) {                                 /* 다른 곳에서 답함(이슈 #20252) — 흐름 조각의 `data-decs` 가 바뀌면 접힌 띠·펴진 카드가 맞춘다 · 펴진 띠는 접는다 */
+    const t = await open('');
+    await t.page.evaluate(() => { const s = document.createElement('span'); s.className = 'tk-decl'; document.querySelector('a.tk-dec').appendChild(s); });
+    const frag = (ids) => t.page.evaluate((ids) => { const root = document.getElementById('sessionchat'); let f = root.querySelector('.sc-frag');
+      if (!f) { f = document.createElement('div'); f.className = 'sc-frag'; root.appendChild(f); }
+      f.setAttribute('data-decs', ids.join(',')); root.dispatchEvent(new CustomEvent('tk:frag')); }, ids);
+    const ans = (i) => fetch(`${P.base}/decisions/${D[i]}/answer`, { method: 'POST', body: new URLSearchParams({ token: 'tok', opt: '1' }), redirect: 'manual' });
+    const cur = () => t.page.evaluate(() => { const a = [...document.querySelectorAll('#deccard article.dc-d')].find((x) => !x.hidden); return a ? [+a.dataset.did, a.getAttribute('data-state')] : null; });
+    await frag(D); await wait(300); r.start = await t.st(); r.gets0 = t.log.gets;
+    await ans(0); await frag([D[1], D[2]]); await wait(500); r.folded = await t.st(); r.gets1 = t.log.gets;
+    await t.page.evaluate(() => document.querySelector('a.tk-dec').click()); await wait(400); await t.run(700); r.open = await t.st();
+    r.label = await t.page.evaluate(() => document.querySelector('.tk-decl').textContent); r.cur0 = await cur();
+    await ans(1); await frag([D[2]]); await wait(500); r.cur = await cur(); r.after = await t.st();
+    await t.run(700);                              /* 하나만 남아 「다음」이 보내기로 바뀌면 둘째 누름 막기(600ms)가 선다 — 그 뒤에 누른다 */
+    await t.page.evaluate(() => document.querySelector('a.tk-dec').click()); await wait(200); r.closed = await t.st();
+    r.label2 = await t.page.evaluate(() => document.querySelector('.tk-decl').textContent); return t;
+  },
   async misc(r) {                                  /* 글 긁기는 고른 것이 아니다 · 알림 단추로 온 보기는 고른 채 머문다 · 질문 카드가 와도 고른 답이 있으면 카드를 둔다 */
     const t = await open(); const box = await t.page.locator(`.dc-opt:has(input[name="d${D[0]}_opt"][value="1"]) b`).boundingBox();
     await t.page.mouse.move(box.x + 4, box.y + 6); await t.page.mouse.down(); await t.page.mouse.move(box.x + 60, box.y + 6); await t.page.mouse.up(); await t.run(700); r.drag = await t.st();
@@ -390,6 +433,20 @@ def test_answered_elsewhere_is_a_yellow_line_and_is_not_overwritten(seed):
     i = seed.iid
     assert f"결정 {i}.2 「밤 알림」 다른 곳에서 이미 답했다 — 보내지 않았다" in r["st"]["outs"] and not any("못 보냈다" in x for x in r["st"]["outs"])
     assert len(r["end"]["outs"]) == 1 and r["closed"] == [] and seed.got() == [1, 2, 1]
+
+
+def test_answered_elsewhere_updates_the_folded_strip_and_the_open_card(seed):
+    """이슈 #20252 — 다른 기기에서 답하면 흐름 조각의 열린 결정 id(`data-decs`)가 바뀌고, 카드가 그것과 어긋나면 다시 받아 맞춘다. 같으면
+    받지 않는다. 접힌 띠는 남은 수로, 펴진 카드의 보던 장은 답한 장으로 바뀐다. 펴진 동안 띠는 「결정 카드 접기」이고 누르면 접는다."""
+    r = seed.run("drift", [R1, R2, R3])
+    a, b, _c = seed.ids
+    assert "남은 결정 3건" in r["start"]["band"] and not r["start"]["on"]
+    assert r["gets1"] == r["gets0"] + 1                                  # 어긋날 때만 다시 받는다
+    assert not r["folded"]["on"] and "남은 결정 2건 · 3건 중 1건 답함" in r["folded"]["band"]
+    assert r["open"]["on"] and r["label"] == "결정 카드 접기" and r["cur0"] == [b, "open"]
+    assert r["cur"] == [b, "answered"] and "남은 결정 1건" in r["after"]["band"]
+    assert not r["closed"]["on"] and r["label2"] == "결정 카드 펴기"
+    assert seed.got()[:2] == [1, 1]
 
 
 def test_review_turns_into_the_single_page_when_only_one_remains(seed):

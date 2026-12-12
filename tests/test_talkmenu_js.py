@@ -7,7 +7,7 @@ import pytest
 import ui
 from test_sessionchat_js import _node
 
-_HEAD = "var window = {};\n" + ui.TALKMENU_JS + "\nvar M = window.WDTalkMenu;\n"
+_HEAD = "var window = {};\n" + ui.FEEL_JS + "\n" + ui.TALKMENU_JS + "\nvar M = window.WDTalkMenu;\n"   # 페이지처럼 손맛 모듈이 먼저
 CUR = {"name": "Opus 5.5 high", "model": "opus", "effort": "high"}
 SON = {"model": "sonnet", "effort": "high"}
 
@@ -29,7 +29,8 @@ def _sheet(**st):
     ({"kind": "limit"}, "wait"), ({"kind": "waking"}, "rest"), ({"kind": "relay"}, "rest"),
     ({"kind": "loading"}, "rest"), ({"kind": "unknown"}, "rest"), ({"kind": "busy", "lost": True}, "rest"),
     ({"kind": "perm_term"}, "wait"), ({"kind": "ask"}, "wait"), ({"kind": "held"}, "wait"),
-    ({"kind": ""}, "off"), ({"kind": "zzz"}, "rest"), ({}, "off")])
+    ({"kind": ""}, "off"), ({"kind": "zzz"}, "rest"), ({}, "off"),
+    ({"kind": "frelay"}, "rest"), ({"kind": "frelay_fail"}, "off")])
 def test_state_class(v, want):
     assert _js("M.cls(" + json.dumps(v) + ")") == want
 
@@ -44,6 +45,20 @@ def test_plan_follows_the_state_table():
     assert (wait["relaunch"], wait["kill"], wait["model"]) == (None, True, {"rest": False})
     assert (rest["relaunch"], rest["kill"], rest["model"]) == (None, False, {"rest": True})
     assert busy["sid"] is True and busy["pin"] == {"on": False, "label": "이슈 고정"}
+
+
+def test_plan_relay_row():
+    """⋮ 「새 세션으로 넘어가기」(이슈 #20300 판단 2·13) — 산 세션이 있을 때(busy·idle·wait)만, 조정 이슈·넘기는 중이면 없다. 쉬는
+    세션이 없을 때(off)는 그 자리에 「다시 띄우기」가 선다 — 둘이 함께 서지 않는다."""
+    r = _js("""['busy','idle','wait','off','rest'].map(function(c){
+      return M.plan({c: c, pinned: false, coord: false, relaunch: 'next', rounds: 6}); })""")
+    busy, idle, wait, off, rest = r
+    for p in (busy, idle, wait):
+        assert p["relay"] == {"round": 6, "dim": "6회차를 끄고 7회차로"} and p["relaunch"] is None
+    assert off["relay"] is None and off["relaunch"] == {"label": "다시 띄우기", "round": 7}
+    assert rest["relay"] is None
+    r2 = _js("""[M.plan({c: 'idle', coord: true, rounds: 2}), M.plan({c: 'busy', fr: true, rounds: 2})]""")
+    assert r2[0]["relay"] is None and r2[1]["relay"] is None
 
 
 def test_plan_edges():
@@ -137,7 +152,7 @@ def test_moved_line():
 
 
 @pytest.mark.parametrize("args,want", [((["Bash"], 0, False), "Bash"), ((["Bash", "Read", "Edit"], 0, False), "Bash 외 2개"),
-                                       (([], 2, False), "배경 작업 2개"), (([], 0, True), "배경 작업"), (([], 0, False), "")])
+                                       (([], 2, False), "백그라운드 작업 2개"), (([], 0, True), "백그라운드 작업"), (([], 0, False), "")])
 def test_cut_what(args, want):
     assert _js("M.cutWhat(" + ",".join(json.dumps(a) for a in args) + ")") == want
 
@@ -206,13 +221,41 @@ def test_model_sheet_markup_keeps_the_safe_button_last():
 
 
 def test_view_sheet_markup():
-    h = _js("""M.viewHtml({view: 'l', pct: 120, theme: 'term-dark', themes: [['default', '기본'], ['term-dark', '터미널 어두움']],
-               win: '/issues/7/talk?chrome=0'})""")
-    assert "보기 설정" in h and "이 기기에만 남는다." in h
+    h = _js("""M.viewHtml({view: 'l', pct: 120, theme: 'term-dark', win: '/issues/7/talk?chrome=0'})""")
+    assert "보기 설정" in h
     assert 'data-tm="v" data-v="l" aria-checked="true"' in h and ">120%<" in h
-    assert '<option value="term-dark" selected>' in h and 'href="/issues/7/talk?chrome=0"' in h and "새 창으로 열기" in h
+    assert 'href="/issues/7/talk?chrome=0"' in h and "새 창으로 열기" in h
     assert "흐름을 두 손가락으로 집어도 바뀐다" in h
-    assert "새 창으로 열기" not in _js("M.viewHtml({view: 'b', pct: 100, theme: 'default', themes: [], win: ''})")
+    assert "새 창으로 열기" not in _js("M.viewHtml({view: 'b', pct: 100, theme: 'default', win: ''})")
+
+
+def _with_view(expr):
+    """진짜 `web/view.js`(`test_view_js` 하네스 위)로 `wdView` 를 지은 뒤 같은 창에서 ⋮ 메뉴 스크립트를 돈다 — 테마 견본 줄은
+    보기 설정 판과 같은 그리기(`wdView.themeRows`)다."""
+    import re
+    import view
+    from test_view_js import SERVER, _H
+    boot = re.fullmatch(r"<script>(.*)</script>", view.boot_script(), re.S).group(1)
+    js = (f"var BOOT = {json.dumps(boot)}; var SRC = {json.dumps(ui.VIEW_JS)};" + _H + f"run({json.dumps(SERVER)});\n"
+          + "var window = {wdView: wdView};\n" + ui.FEEL_JS + "\n" + ui.TALKMENU_JS + "\nvar M = window.WDTalkMenu;\n"
+          + f"console.log(JSON.stringify({expr}));")
+    return _node(js)
+
+
+def test_viewhtml_lead_and_grid():
+    """판단 13 — 머리글은 「글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.」, 테마는 드롭다운이 아니라
+    폰 보기 설정 판과 같은 두 줄 격자 견본 라디오 열 개(`.vph .vthl`). 줄마다 이 시트의 `data-tm="th"` 를 단다."""
+    import re
+    h = _with_view("M.viewHtml({view: 'b', pct: 100, theme: 'term-dark', win: ''})")
+    assert '<p class="tm-lead">글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.</p>' in h
+    assert "tk-msh-th\"" not in h and "<select" not in h and "대화 테마" not in h
+    grid = h[h.index('<div class="tm-fld vph">'):]
+    assert '<div class="tm-lg" id="tk-msh-thl">테마</div><div class="vthl" role="radiogroup" aria-labelledby="tk-msh-thl">' in grid
+    radios = re.findall(r'<button type="button" class="vthi" role="radio"[^>]*>', grid)
+    assert len(radios) == 10 and all('data-tm="th" data-v="' in r and "data-vtheme" not in r for r in radios)
+    on = [r for r in radios if 'aria-checked="true"' in r]
+    assert len(on) == 1 and 'data-v="term-dark"' in on[0] and 'tabindex="0"' in on[0]
+    assert 'class="vsw" data-sw="light"' in grid and 'class="vsw" data-sw="term-cool"' in grid
 
 
 def test_model_sheet_markup_details():
@@ -226,10 +269,10 @@ def test_model_sheet_markup_details():
     assert '<div class="tm-moved" role="alert">' in h and "그새 세션이 일을 시작했다. 아직 바꾸지 않았다." in h
     assert 'data-tm="set" disabled>모델이나 effort 를 고른다<' in h
     assert '<div class="tm-cut ok">' in h and '<p class="tm-d">' in h
-    v = _js("""M.viewHtml({view: 'a', pct: 100, theme: 'default', themes: [['default', '기본']], win: '/base/issues/12/talk?chrome=0'})""")
+    v = _js("""M.viewHtml({view: 'a', pct: 100, theme: 'default', win: '/base/issues/12/talk?chrome=0'})""")
     assert 'target="wd-talk-12"' in v and 'data-tm="win"' in v and 'data-tm="z" data-v="-1" aria-label="글자 작게"' in v
     assert 'data-tm="z" data-v="0" aria-label="기본 크기로"' in v and 'data-tm="z" data-v="1" aria-label="글자 크게"' in v
-    assert '<select class="tm-sel" id="tk-msh-th" data-tm="th">' in v and "전부 펼침" in v
+    assert "전부 펼침" in v
 
 
 def test_sheet_css_lives_outside_the_root_and_keeps_the_feel_values():
@@ -240,7 +283,7 @@ def test_sheet_css_lives_outside_the_root_and_keeps_the_feel_values():
     assert ".tm-sh{--fs-meta:12px;--fs-code:13px;--fs-body:14px;--w-strong:600;--tap:32px;" in css
     assert "@media (pointer:coarse){.tm-sh{--tap:44px}}" in css
     assert ".tm-cut.bad{color:var(--danger)}" in css and ".tm-cut.ok{color:var(--ok)}" in css and "var(--bad)" not in css
-    assert ".tm-d{margin:4px 0 0;padding-left:24px;font-size:13px;line-height:1.5;color:var(--muted);word-break:keep-all;" in css
+    assert ".tm-d{margin:4px 0 0;padding-left:24px;font-size:calc(13px * var(--uz, 1));line-height:1.5;color:var(--muted);word-break:keep-all;" in css
     assert ":is(#sessionchat,.sheet) .tm-go .btn.risk{background:var(--surface);border:1px solid var(--danger);color:var(--danger)}" in css
     assert "@media (max-width:1179px) and (pointer:coarse),(max-width:767px){:is(#sessionchat,.sheet) .tm-go .btn{min-height:48px}}" in css
     assert ".tm-seg>button[aria-checked=true]{background:var(--sel-bg);" in css
@@ -261,6 +304,38 @@ def test_menu_opener_is_drawer_tile():
     assert "[data-d=menu]" in ui.TALKMENU_JS and "[data-d=menu]" in ui.SESSIONCHAT_JS
     facts = {"pinned": False, "coord": False, "pm": "", "pe": "", "dm": "", "de": "", "rounds": 2}
     h = talkview._menu_html(7, None, token="t", facts=facts)
-    assert re.findall(r'data-act="([a-z-]+)"', h) == ["pin", "model", "relaunch", "tl-open", "find", "sheet", "viewset", "kill"]
+    assert re.findall(r'data-act="([a-z-]+)"', h) == ["pin", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset",
+                                                       "kill"]          # 새 세션으로 넘어가기(이슈 #20300)는 다시 띄우기 바로 뒤
     assert re.findall(r'<span class="l">([^<]+)</span>', h) == \
-        ["이슈 고정", "모델 바꾸기", "다시 띄우기", "이슈 정보", "대화 목록", "이 대화에서 찾기", "받는 세션 바꾸기", "보기 설정", "화면 보내기", "세션 끄기"]
+        ["이슈 고정", "모델 바꾸기", "다시 띄우기", "새 세션으로 넘어가기", "이슈 정보", "대화 목록", "이 대화에서 찾기", "받는 세션 바꾸기", "보기 설정", "화면 보내기", "세션 끄기"]
+
+
+def test_feel_values_come_from_the_shared_module():
+    """손맛 값(알림 줄 4초·둘째 누름 막기 600ms·진동 10ms)은 공용 손맛 모듈 `esqFeel.K` 한 곳이다(이슈 #20186) — 머리에 따로 안 둔다."""
+    assert _js("[typeof M.FEEL, window.esqFeel.K.note, window.esqFeel.K.again, window.esqFeel.K.buzz]") == ["undefined", 4000, 600, 10]
+    js = ui.TALKMENU_JS
+    for s in ("K().again", "K().note", "window.esqFeel.buzz("):
+        assert s in js, s
+    assert "FEEL" not in js and "vibrate" not in js
+
+
+def test_secretary_menu_stop_row_follows_the_turn():
+    """이슈 #20111 결정 30 — 조수·임시 조수 대화의 ⋮ 메뉴에는 「세션 끄기」 위에 멈춤(`data-act="stop"`)이 있다(폰 보내기가 멈춤으로
+    바뀌지 않는 대신). 일하는 중일 때만 서고 쉬거나 멈추는 중이면 숨는다. 누르면 지금 줄 [멈춤]과 같은 조작이다."""
+    from test_talk_js import _menu_run
+    r = _menu_run("""var w = bootMenu({}, {pre: function(o){
+        var b = at(new El('BUTTON'), 'tk-mi tk-mgp'); b.setAttribute('data-act', 'stop'); b.hidden = true; o.menu.sel['[data-act=stop]'] = b; o.stopRow = b;
+      }}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'busy')); await flush(); o.root.tkMenu.sync();
+      out.busy = [o.stopRow.hidden, o.kill.hidden];
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s2', 'idle')); await flush(); o.root.tkMenu.sync();
+      out.idle = [o.stopRow.hidden, o.kill.hidden];
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s3', 'unknown')); await flush(); o.root.tkMenu.sync();
+      out.unknown = o.stopRow.hidden;
+      w.emit(o.root, 'click', {target: {closest: function(){ return o.stopRow; }}}); await flush();
+      out.post = w.posts().map(function(c){ return c.url; });
+      return out;""")
+    assert r["busy"] == [False, False]
+    assert r["idle"] == [True, False]
+    assert r["unknown"] is True
+    assert r["post"] == ["/issues/7/sessionchat/stop"]

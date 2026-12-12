@@ -5,7 +5,7 @@
 가른다. 프로젝트 모듈을 import 하지 않는다 — 콘솔에 닿는 일(ctx 짓기, 직접 그리기, 캐시 갱신 걸기)은 모두 부르는 쪽이
 함수로 넣는다(`Manager` 의 손잡이). 그래서 시험이 가짜 짓기 프로세스·가짜 시계로 잰다.
 
-- 판정(`decide`) — 열쇠 `(앱 경로, 사외 접두 | None, 크롬)` 의 지어 둔 것(`Entry`)과 지금 값을 견준다.
+- 판정(`decide`) — 열쇠 `(앱 경로, 사외 접두 | None, 꼴, 범위)`(꼴은 크롬 켬·패널·칸, 범위는 보는 저장소)의 지어 둔 것(`Entry`)과 지금 값을 견준다.
   - `build`: 없다, 또는 DB 번호(`state`)가 다르거나 모른다 — 옛 것을 내지 않는다. 답하기·상태 바꾸기 뒤 첫 GET 이 여기로 온다.
     세션 목록을 지을 때는 들고 있었는데 지금 비었으면(띄우기·끄기 직후 `invalidate_agents`) 이것도 `build` 다 — 지금 라우트는
     그때 기다려 새로 묻는다.
@@ -455,7 +455,7 @@ class Manager:
     - `warm(key, done)` → 콘솔이 요청 밖에서 그 화면을 한 번 그려 캐시 갱신을 걸게 한다(수집 함수를 모를 때). 끝나면 `done()`.
     - `kind(key)` → 갈래 이름(`detail` 이면 상세).
     - `extra()` → 손댈 이슈 번호들(열린 결정·도는 세션) — 상세 열쇠로 지어 둔다.
-    - `detail_key(iid, like)` → 그 이슈 상세 열쇠(`like` 는 최근 상세 열쇠 — 접두·크롬을 빌린다, 없으면 None).
+    - `detail_key(iid, like)` → 그 이슈 상세 열쇠(`like` 는 최근 상세 열쇠 — 접두·꼴을 빌린다, 없으면 None).
     """
 
     def __init__(self, proc, *, snapshot, direct, ready, kick=None, busy=None, warm=None, kind=None, extra=None,

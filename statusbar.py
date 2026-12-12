@@ -1,18 +1,26 @@
 """상태 표시줄(이슈 #20109) — 데스크톱 셸 바닥 줄의 칸과 펼친 판을 HTML 조각으로 짓는다. `GET /statusbar` 의 몸이다.
 
-답은 `{"at": epoch 초, "line": {칸 이름: html}, "pane": {"key", "html"} | null}` 다. 셸은 5초마다 묻고 달라진 조각만 갈아 끼운다.
+답은 `{"at": epoch 초, "line": {칸 이름: html}, "asks": [이슈 번호] | null, "turns": {이슈 번호: {"sid", "state", "n"}} | null,
+"pane": {"key", "html"} | null}` 다. 셸은 5초마다 묻고 달라진 조각만 갈아 끼운다.
 칸 하나는 `<a class="sb-c …">` 통째이고, 말할 것이 없는 칸(플러그인 없음, 알림 정상)은 빈 글이다. 판은 `<div class="sb-cols">` 안쪽
 상자들이고 물은 판 하나만 짓는다. 꼴과 클래스 이름의 정본은 `specs/2026-12-08-statusbar-20108-r4-mockups/bars/` 다.
 
 - 문턱은 `LIMITS` 표 하나다. 줄과 판, 현황 화면의 디스크 절(`console.DISK_WARN_PCT`)이 같이 읽는다.
 - 값은 갈래마다 모은다(`mine`·`ops`·`box`). 값 하나가 예외를 내면 그 칸과 그 상자만 ○ 「못 읽음」이다.
-- 「결정」과 「내 차례」는 메뉴 숫자(`menucount.Counter.view`)의 값 그대로다 — 콘솔이 `BOARD.menu` 에 꽂는다.
-- 읽기만 한다. DB 는 읽기 전용으로 열고, 세션 목록 갱신이나 이슈·머지 셈을 걸지 않는다. 거는 것은 둘뿐이다 — 타워 판이 물을 때의
-  프로세스 훑기(`procs_wanted`)와 계정 자리(`ACCT_SLOT`)의 플러그인이 스스로 하는 일.
+- 「결정」과 「내 차례」는 메뉴 숫자(`menucount.Counter.view`)의 값이다. 메뉴의 결정 칸이 함께 세는 권한 요청은 「권한」 칸이 세므로
+  「결정」에서 뺀다(이슈 #20151) — 콘솔이 `BOARD.menu` 에 꽂는다.
+- 보는 저장소(이슈 #20179 판 4 작업 3) — 값은 하나를 짓고, 그린 줄·판은 (접두, 범위)마다 든다. 결정·내 차례 칸은 셈의 `by`·행의 `repo`,
+  권한 칸은 행의 `scope`, 머지 칸은 줄 키로 거른다(`_narrow`). 맨 앞 칸(`scope`)이 보는 저장소와 그 밖의 수·문제·줄 정지를 말한다(판단 61·78).
+  범위는 요청 쿠키의 기억한 값(`ui.scope()`)이다 — 라우트가 넘기고, 잠시 보기는 따르지 않는다(판단 47).
+- 읽기만 한다. DB 는 읽기 전용으로 열고, 이슈·머지 셈을 걸지 않는다. 요청 밖에 거는 것은 셋이다 — 타워 판이 물을 때의
+  프로세스 훑기(`procs_wanted`), 계정 자리(`ACCT_SLOT`)의 플러그인이 스스로 하는 일, 그리고 뒤 대화 칸 신호(`turns`)가 짓기마다
+  부르는 산 목록 손잡이(`BOARD.agents`) — 콘솔이 꽂은 그 손잡이가 `_agents_warm()` 으로 목록이 `AGENTS_WARM_AGE`(20초)보다 낡았으면
+  `claude agents` 갱신을 요청 밖에서 건다. 상태 표시줄이 열려 있는 동안 대략 20초마다 한 번이다(기다리지 않는다).
 - 이 모듈은 `console` 을 import 하지 않는다(콘솔은 `__main__` 이라 두 벌이 실린다)."""
 import datetime as dt
 import math
 import operator
+import os
 import re
 import sqlite3
 import sys
@@ -25,6 +33,7 @@ import changes
 import codestage
 import config
 import dash_collect
+import deploymark
 import issues
 import menucount
 import merge_lane
@@ -34,12 +43,18 @@ import merge_worker
 import notify
 import permask
 import plugin_registry
+import secretary_board
+import secretary_ledger
+import sessguard
+import sessionchat
 import sessionlist
 import settings_page
 import teamapi
 import teamver
 import tracker
+import transcript
 import ui
+import updateinfo
 
 PATH = "/statusbar"
 ACCT_SLOT = "statusbar.accounts"
@@ -64,6 +79,8 @@ LIMITS = {
     "acct": ((_ge, 80), (_ge, 95)),             # 5시간·7일 창을 쓴 %
     "batch": ((_le, 3 * 3600), None),           # 마지막 실패 뒤 초
     "sess": ((_gt, sessionlist.BAR_OLD_S), None),       # 세션 목록의 나이 초 — 화면의 낡음 칩이 같은 값으로 물러난다
+    # 기다림(PSI `some avg10` %) — 현황 성능 탭의 기다림 줄·탭 표지 문턱이다. 알림에는 잇지 않는다(이슈 #20163 r1 결정 7)
+    "psi": ((_ge, 10), None),
 }
 SEVERITY = {"urgent": "stop"}                   # 현황 점검 등급 → 정도. 나머지(high·모르는 값)는 주의
 LINK = {"behind": ("warn", "뒤처짐"), "blocked": ("stop", "멈춤"), "token": ("stop", "끊김")}     # `teamver` 상태 → (정도, 낱말)
@@ -129,48 +146,63 @@ def _epoch(stamp):
 
 
 def mine(conn, now, menu=None):
-    """내 몫 — 결정·내 차례·권한 요청·알림 발송. 판도 이 값으로 그린다. `menu` 는 `menucount.Counter.view` 다(없으면 앞의 둘은 「세는 중」)."""
+    """내 몫 — 결정·내 차례·권한 요청·알림 발송·조수. 판도 이 값으로 그린다. `menu` 는 `menucount.Counter.view` 다(없으면 앞의 둘은 「세는 중」)."""
     try:
         got = {} if menu is None else menu()
     except Exception as e:  # noqa: BLE001
         got = dict.fromkeys((menucount.DECISIONS, menucount.ISSUES), Fail(str(e) or type(e).__name__))
     return _each({"dec": lambda: _tally(got, menucount.DECISIONS), "turn": lambda: _tally(got, menucount.ISSUES),
-                  "perm": lambda: _perm(conn, now), "sink": lambda: notify.sink_state(conn, now=_iso(now))})
+                  "perm": lambda: _perm(conn, now), "sink": lambda: notify.sink_state(conn, now=_iso(now)),
+                  "sec": lambda: _sec(conn, now)})
+
+
+def _sec(conn, now):
+    """조수 칸의 값(이슈 #20111 판 3) — `/secretary/state` 와 같은 함수(`secretary_board.board`)다. 등록부를 못 읽으면 낱말이
+    「상태 모름」이고 칸은 그대로 선다."""
+    import next_action      # 함수 안 — 화면 묶음을 실으니 표시줄을 처음 지을 때만
+    try:
+        reg = sessguard.registry_rows()
+    except sessguard.RegistryError:
+        reg = None
+    return secretary_board.board(conn, next_action.reader(conn), reg, now.timestamp())
 
 
 def _tally(got, path):
     """그 칸의 `Tally` — 메뉴가 비워 두는 칸(아직 못 셈)은 「세는 중」, 「?」인 칸(못 셈)은 「못 읽음」이다."""
     if path not in got:
         return Fail("아직 한 번도 못 셌다", "세는 중")
-    return got[path] if got[path] is not None else Fail(f"{menucount.STALE_S:g}초 넘게 못 셌다. 까닭은 콘솔 로그에 있다")
+    v = got[path]
+    if v is not None:
+        return v if isinstance(v, Fail) else v._replace(n=v.n - v.perms, perms=0)       # 권한 요청은 옆 칸이 센다
+    return Fail(f"{menucount.STALE_S:g}초 넘게 못 셌다. 까닭은 콘솔 로그에 있다")
 
 
 def _perm(conn, now):
-    rows = permask.open_rows(conn, now=now)
+    """열린 권한 요청 `{"n", "rows", "by"}` — 행은 범위마다 앞 `ROWS` 개의 합집합(오래된 것부터)이고 `scope` 를 단다. `by` 는 범위 → 수."""
+    rows = permask.waiting(conn, now=now)
     out = []
-    for r in rows[:ROWS]:
-        since = _epoch(r["created_at"])
-        out.append({"id": int(r["id"]), "line": permask.one_line(r), "iid": tracker.issue_of_sid(conn, r["session_id"] or ""),
-                    "href": permask.perm_path(conn, r["id"]) or permask.session_path(conn, r)[0],
+    for r in menucount._top([{**r, "repo": r["scope"]} for r in rows]):
+        since = _epoch(r["created"])
+        out.append({"id": r["id"], "line": r["line"], "iid": r["iid"], "href": r["path"], "scope": r["scope"],
                     "age": "" if since is None else sessionlist.run_text((now.timestamp() - since) // 60, True)})
-    return {"n": len(rows), "rows": out}
+    return {"n": len(rows), "rows": out, "by": menucount._by(r["scope"] for r in rows)}
 
 
 def ops(conn, now):
     """관제소 — 머지 큐·세션·배치·계정·현황·연결. 서지 않는 값(플러그인·팀 없음)은 None 이다."""
     return _each({"merge": lambda: _merge(conn, now), "sess": lambda: _sess(now), "batch": lambda: _batch(conn, now),
-                  "acct": _acct, "infra": lambda: _infra(now), "conn": lambda: _conn(conn, now)})
+                  "acct": _acct, "infra": lambda: _infra(now), "conn": lambda: _conn(conn, now), "ver": lambda: _ver(conn)})
 
 
 def _merge(conn, now):
-    """저장소마다 `{"repo", "halt": {"why", "at", "text"} | None, "run": (n, m, 단계) | None, "wait": 수}` — 등록 순."""
+    """저장소마다 `{"key", "repo", "halt": {"why", "at", "text"} | None, "run": (n, m, 단계) | None, "wait": 수}` — 등록 순. `key` 는 줄 키(범위 키)다."""
     halts, live = merge_queue._halts(conn), tracker.merge_reqs_live(conn)
     running = [r for r in live if r["state"] == "running"]
     steps = _steps(conn, now, running)
     out = []
     for key in dict.fromkeys([*config.MERGE_REPOS, *(merge_worker._repo_key(r) for r in live)]):
         mine_ = [r for r in live if merge_worker._repo_key(r) == key]
-        out.append({"repo": merge_queue._repo_label(key), "halt": _halt(halts[key]) if halts.get(key) else None,
+        out.append({"key": key, "repo": merge_queue._repo_label(key), "halt": _halt(halts[key]) if halts.get(key) else None,
                     "run": next((steps[r["id"]] for r in mine_ if r["id"] in steps), None),
                     "wait": sum(1 for r in mine_ if r["state"] != "running")})
     return out
@@ -263,8 +295,8 @@ def _only_this_disk(text):
 
 
 def _conn(conn, now):
-    """연결 — 팀 서버와 사외 길의 `_link` 목록, 둘 다 안 쓰면 None. 한쪽을 못 읽어도 다른 쪽은 선다."""
-    return [p for p in (_team(conn, now), _readable("사외", "/settings", ("offsite",), _offsite)) if p] or None
+    """연결 — 팀 서버와 도메인으로 열기의 `_link` 목록, 둘 다 안 쓰면 None. 한쪽을 못 읽어도 다른 쪽은 선다."""
+    return [p for p in (_team(conn, now), _readable("도메인", "/settings", ("offsite",), _offsite)) if p] or None
 
 
 def _link(name, href, level="", word="", *, text, tip="", ok=False, on=None, hold=(), also=(), why="", cmd="", fail=""):
@@ -305,8 +337,57 @@ def _version(conn):
         return None
     level, word = LINK[link["state"]]
     label, why, cmd = teamver.words(link)
-    return _link("팀", "/team", level, word, text=label, tip=" — ".join(x for x in (label, why, cmd) if x), why=why, cmd=cmd,
+    # 뒤처짐·멈춤은 이 관제소를 올릴 일이라 업데이트 화면으로 잇는다 — 화면 머리 띠(`teamver.band`)와 같다. 끊김은 연결 일이라 팀 화면이다
+    return _link("팀", "/team" if link["state"] == "token" else UPDATE_PATH, level, word, text=label, tip=" — ".join(x for x in (label, why, cmd) if x), why=why, cmd=cmd,
                  on={f"team:{link['state']}": _epoch(link.get("since"))})
+
+
+UPDATE_PATH = "/update"         # 업데이트 화면(이슈 #20310) — 「버전」 칸과 팀 뒤처짐·멈춤이 잇는다
+_VER_MEMO = (None, None)        # (열쇠, (A) 배포 전 값) — `Board` 의 잠금 안에서만 쓴다
+_VER_FAIL = [None, 0.0]        # (열쇠, 못 잰 monotonic 시각) — 실패 뒤 60초 쉼
+
+
+def _ver(conn):
+    """「버전」 칸의 값(이슈 #20310, 설계서 #20253 판 4 판단 26) — 망에 닿지 않는다. 갈래는 `updateinfo.branch` 이고
+    `{"kind": "author", "base", "short", "at", "dirty", "pending": `updateinfo.author_pending` 값 | None}` ·
+    `{"kind": "public", "number", "published", "latest", "at", "error"}`(최신은 확인이 남긴 `check.json`) · `{"kind": "unknown"}`.
+
+    (A)의 배포 전 수는 `/merge` 알약과 같은 함수로 센다. 머지 요청을 다 읽는 셈이라 열쇠(배포 자리, 표 sha, 머지됨 요청의 가장 큰
+    id·가장 늦은 시각)가 그대로면 앞 값을 쓴다 — 새 머지·새 배포가 오면 열쇠가 바뀐다. 못 세면 None 이고 칸은 sha 만 말한다."""
+    global _VER_MEMO
+    b = updateinfo.branch()
+    dst = b["deploy_dir"]
+    if b["kind"] == updateinfo.AUTHOR:
+        mark = deploymark.read(dst)
+        if mark is None:
+            return {"kind": updateinfo.UNKNOWN}
+        try:
+            top = tuple(conn.execute("SELECT MAX(id), MAX(updated) FROM merge_request WHERE state='merged'").fetchone())
+            key = (dst, mark["sha"], top)
+            if _VER_MEMO[0] == key:
+                pending = _VER_MEMO[1]
+            elif _VER_FAIL[0] == key and time.monotonic() - _VER_FAIL[1] < 60:
+                pending = None  # 방금 못 쟀다 — 4초마다 짓는 표시줄이 실패하는 git 을 매번 두드리지 않게 60초 쉰다
+            else:
+                pending = updateinfo.author_pending(conn, mark)
+                # 실패는 기억하지 않는다(`deploymark.deployed_split` 과 같은 규칙) — 한때의 git 실패가 다음 머지까지 굳으면 안 된다
+                if pending is not None and not pending.get("err"):
+                    _VER_MEMO = key, pending
+                else:
+                    _VER_FAIL[:] = [key, time.monotonic()]
+        except Exception:  # noqa: BLE001 — 수를 못 세도 버전은 말한다
+            pending = None
+        base = (config.merge_repo(updateinfo.repo_key()) or {}).get("base") or "main"
+        return {"kind": updateinfo.AUTHOR, "base": base, "short": mark["sha"][:8], "at": mark["at"], "dirty": mark["dirty"],
+                "pending": pending}
+    if b["kind"] == updateinfo.PUBLIC:
+        rel = updateinfo.read_release(dst)
+        if rel is None:
+            return {"kind": updateinfo.UNKNOWN}
+        chk = updateinfo.read_check()
+        return {"kind": updateinfo.PUBLIC, "number": rel["number"], "published": rel["published"], "latest": chk["latest"],
+                "at": chk["at"], "error": chk["error"]}
+    return {"kind": updateinfo.UNKNOWN}
 
 
 def _sync(conn, now):
@@ -357,12 +438,12 @@ def _offsite():
     full = settings_page.RELAY_STATE_WORDS.get(state, state)
     text, tip = full.partition(" — ")[0], " ".join(x for x in (full, st.get("reason")) if x)
     if state == "up":
-        return _link("사외", "/settings", text="연결됨", tip=tip, ok=True)
+        return _link("도메인", "/settings", text="연결됨", tip=tip, ok=True)
     # 켜진 때는 처음 본 때다 — 중계 스레드의 `since` 는 마지막 상태 바뀜이라 다시 이을 때마다 새로 찍힌다. 잇는 중은 이어진 것이 아니라
     # 끊김의 기억을 지우지 않는다.
     if state in ("off", "connecting"):
-        return _link("사외", "/settings", "", "잇는 중" if state == "connecting" else "꺼짐", text=text, tip=tip, hold=("offsite",))
-    return _link("사외", "/settings", "stop", "끊김", text=text, tip=tip, on={"offsite": None})
+        return _link("도메인", "/settings", "", "잇는 중" if state == "connecting" else "꺼짐", text=text, tip=tip, hold=("offsite",))
+    return _link("도메인", "/settings", "stop", "끊김", text=text, tip=tip, on={"offsite": None})
 
 
 _RANK = {"stop": 0, "warn": 1, "": 2}
@@ -390,7 +471,7 @@ def box(sampler, now):
     return _each({"cpu": lambda: _cpu(v), "mem": lambda: _mem(read("mem")),
                   "load": lambda: {"all": read("load"), "cores": cores, "level": judge("load", round(v["load"][0], 1) / cores if cores else None)},
                   "temp": lambda: v["temp"] and _temp(v["temp"]),
-                  "disk": lambda: {**read("disk"), "level": judge("disk", v["disk"]["pct"])},
+                  "disk": lambda: _disks(read("disk")),
                   "net": lambda: v["net"], "procs": lambda: v["procs"]})
 
 
@@ -417,7 +498,16 @@ def _temp(t):
 
 def _mem(m):
     pct = round(m["used"] * 100 / m["total"])
-    return {**m, "pct": pct, "level": judge("mem", pct)}
+    swap = m.get("swap_total") or 0
+    return {**m, "pct": pct, "level": judge("mem", pct), "swap_total": swap, "swap_used": m.get("swap_used") or 0,
+            "swap_pct": round(m.get("swap_used", 0) * 100 / swap) if swap else None}
+
+
+def _disks(rows):
+    """디스크마다 `{path, pct, used, size, avail, level}`(마운트 지점 순)과 줄 칸이 말할 가장 찬 디스크(`top`) — 칸의 정도는 그 디스크의 것이다."""
+    rows = [{**r, "level": judge("disk", r["pct"])} for r in rows]
+    top = max(rows, key=lambda r: (r["pct"], r["path"] == "/"))
+    return {"rows": rows, "top": top, "level": top["level"]}
 
 
 # ── 부품 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -493,29 +583,36 @@ def _cpu_tone(v):
 
 # 칸 이름 → (갈 곳, 아이콘, 이름표). 순서가 줄의 순서다.
 CELLS = {
+    # 보는 저장소(이슈 #20179 판 4, 판단 61·78) — 이름표는 그 범위의 이름이 갈음한다(`_c_scope`). 누르면 고르개 판(`data-scope-open`, `web/scope.js`)이고
+    # 갈 곳 `/repos` 는 스크립트가 없을 때의 길이다
+    "scope": ("/repos", ui.icon("source"), "보는 저장소"),
     "dec": ("/decisions", ui.icon("call_split"), "결정"),
     "turn": ("/issues", ui.icon("flag"), "내 차례"),
-    "perm": ("/todos", ui.icon("lock_open"), "권한"),
+    "perm": ("/decisions", ui.icon("lock_open"), "권한"),
     "sink": ("/notifications", ui.icon("notifications"), "알림"),
+    "sec": (secretary_board.PATH, ui.icon("room_service"), secretary_ledger.NAME),    # 「내 몫」 끝 칸(이슈 #20111 판 3, 시안 결정 57)
     "merge": ("/merge", ui.icon("account_tree"), "머지"),
     "sess": ("/sessions", ui.icon("hourglass_top"), "세션"),
     "batch": ("/batch", ui.icon("play_circle"), "배치"),
     "acct": ("/infra/claude", ui.icon("person"), "계정"),
-    "infra": ("/infra", ui.icon("monitoring"), "현황"),
+    # 현황 칸은 점검 상태를 보이니 점검 탭으로, 타워 다섯 칸은 성능 탭(`/infra`)의 그 판으로 간다(이슈 #20163, 사용자 답 20163.4)
+    "infra": ("/infra/check", ui.icon("monitoring"), "현황"),
     "conn": ("/team", ui.icon("sync"), "연결"),
-    "cpu": ("/infra", "", "CPU"),
-    "load": ("/infra", "", "부하"),
-    "temp": ("/infra", "", "온도"),
-    "mem": ("/infra", "", "메모리"),
-    "disk": ("/infra", "", "디스크"),
+    "ver": (UPDATE_PATH, ui.icon("tag"), "버전"),        # 이 관제소의 버전(이슈 #20310, 판단 26) — 늘 선다
+    "cpu": ("/infra#cpu", "", "CPU"),
+    "load": ("/infra#cpu", "", "부하"),
+    "temp": ("/infra#cpu", "", "온도"),
+    "mem": ("/infra#mem", "", "메모리"),
+    "disk": ("/infra#disk", "", "디스크"),
 }
 
 
-def _cell(key, tip, body, *, level="", cls="", calm=False, fresh=False, href=""):
-    path, icon, label = CELLS[key]
+def _cell(key, tip, body, *, level="", cls="", calm=False, fresh=False, href="", attrs="", icon=None, label=None):
+    path, icon0, label0 = CELLS[key]
+    icon, label = icon0 if icon is None else icon, ui.esc(label0 if label is None else label)
     names = ["sb-c", *cls.split()]
     names += [c for c, on in (("sb-stop", level == "stop"), ("sb-calm", calm), ("sb-fresh", fresh)) if on]
-    return (f'<a class="{" ".join(names)}" href="{ui.esc(ui.addr(href or path))}"{ui.tip(tip)} aria-label="{ui.esc(tip)}">'
+    return (f'<a class="{" ".join(names)}"{attrs} href="{ui.esc(ui.addr(href or path))}"{ui.tip(tip)} aria-label="{ui.esc(tip)}">'
             f'{icon}<span class="sb-lb">{label}</span>{body}</a>')
 
 
@@ -570,22 +667,47 @@ def _c_dec(v, now, fresh):
 
 
 def _c_turn(v, now, fresh):
-    what = " · ".join(_named(r) + (f" {r['word']}" if r["key"].startswith(menucount.HALT) else "") for r in v.rows)
+    what = " · ".join(_named(r) for r in v.rows)
     what += f" 외 {_rest(v)}건" if _rest(v) else ""
     return _hand("turn", v.n, f"내 차례 {v.n}건 — {what if v.n else '내 차례인 이슈가 없다'}. 누르면 이슈 화면의 내 차례")
 
 
 def _c_perm(v, now, fresh):
     if not v["n"]:
-        tip = "권한 요청 0건 — 기다리는 세션이 없다. 누르면 할 일"
+        tip = "권한 요청 0건 — 기다리는 세션이 없다. 누르면 결정 화면"
     else:
-        tip = (f"권한 요청 {v['n']}건 — " + " · ".join(f"{_cut(r['line'])} {r['age']}".strip() for r in v["rows"]) + ". 누르면 할 일")
+        tip = (f"권한 요청 {v['n']}건 — " + " · ".join(f"{_cut(r['line'])} {r['age']}".strip() for r in v["rows"]) + ". 누르면 결정 화면")
     return _hand("perm", v["n"], tip)
 
 
 def _c_sink(v, now, fresh):
     label, why = ui.sink_words(v)
     return _cell("sink", f"{label} — {why}. 누르면 알림 설정", _val("못 보냄", "stop"), level="stop", fresh=fresh("sink", {v["why"]: None}))
+
+
+def _c_sec(v, now, fresh):
+    """조수 칸(시안 결정 7·8·57) — 쉬면 이름만, 조수가 작업 중이면 대화 머리와 같은 초록 점과 「작업 중」, 볼 것이 있으면 채운 칸과
+    수(둘이면 볼 것이 이긴다). 안 끝난 임시 조수가 있으면 위로 펴지는 화살표가 붙는다. 폭이 모자라면 낱말(`sb-sw`)이 먼저 빠진다.
+    링크는 `/secretary` 이고 `data-sec` 를 단다 — 누름은 결정 10 의 규칙 하나가 받는다. 조수 창을 여닫는 칸이라 `role="button"` 이다
+    (눌린 꼴 `aria-pressed` 는 단추 역할에만 있다 — 이슈 #20243 판 2 전체 리뷰 Minor 9, Space 는 web/secretary.js 가 누름으로 받는다)."""
+    name, see, temps = secretary_ledger.NAME, int(v["see"]), v["temps"]
+    say = f"볼 것 {see}" if see else secretary_board.BUSY if v["busy"] else ""
+    tip = f"{name} — {say}" if say else name
+    tip += f" · {secretary_board.PICK_TITLE}" if temps else ""
+    arrow = ui.icon("expand_less") if temps else ""
+    if see:
+        return _cell("sec", tip, f'<b class="sb-big">{see}</b>{arrow}', cls="sb-hand sb-keep", attrs=' data-sec role="button"')
+    body = (f'<i class="mk ok" aria-hidden="true"></i><span class="sb-sub sb-sw">{secretary_board.BUSY}</span>' if v["busy"] else "")
+    return _cell("sec", tip, body + arrow, attrs=' data-sec role="button"')
+
+
+def _c_scope(v, now, fresh):
+    """보는 저장소 칸(판단 61·78) — 범위 이름, 저장소를 고른 동안은 「· 다른 n」(못 셈이면 「?」)과 다른 범위의 문제·줄 정지(빨간 글)."""
+    tail = "" if v["other"] is None else _sub("·") + _n(f"다른 {v['other']}")
+    tail += "".join(_sub("·") + _n(t, "stop") for t in v["red"])
+    say = " · ".join([v["name"], *([] if v["other"] is None else [f"다른 저장소 {v['other']}"]), *v["red"]])
+    return _cell("scope", f"보는 저장소 {say} — 결정·내 차례·권한·머지 칸이 따라간다. 누르면 보는 저장소를 고른다", tail, label=v["name"],
+                 attrs=" data-scope-open")
 
 
 def _lane_text(x):
@@ -600,11 +722,18 @@ def _lane_text(x):
 
 
 def _c_merge(v, now, fresh):
-    tip = "머지 큐 — " + " · ".join(_lane_text(x) for x in v) + ". 누르면 머지 큐"
-    halted, run, wait = [x["halt"] for x in v if x["halt"]], [x["run"] for x in v if x["run"]], sum(x["wait"] for x in v)
-    new = fresh("merge", {x["repo"]: _epoch(x["halt"]["at"]) for x in v if x["halt"]})
+    """머지 칸 — 선 줄이 있으면 빨강·`report_problem`·글 셋(판단 79): 「전체」면 「· <줄> 줄 정지」(둘 이상은 「· n줄 정지」), 저장소를 고른
+    동안은 「정지」(첫 칸이 범위를 말한다). `v` 는 보는 범위의 줄(`Lanes`)이다."""
+    tip = "머지 큐 — " + (" · ".join(_lane_text(x) for x in v) or "보는 저장소의 줄이 없다") + ". 누르면 머지 큐"
+    halted, run, wait = [x for x in v if x["halt"]], [x["run"] for x in v if x["run"]], sum(x["wait"] for x in v)
+    # 범위 밖에 선 줄은 그 기억만 남긴다 — 시각을 못 읽은 정지가 범위가 다른 기기의 물음마다 「막 켜짐」으로 되살아나지 않게
+    new = fresh("merge", {x["repo"]: _epoch(x["halt"]["at"]) for x in v if x["halt"]}, getattr(v, "held", ()))
     if halted:
-        return _cell("merge", tip, _val("멈춤", "stop"), level="stop", fresh=new)
+        word = "정지" if getattr(v, "scope", None) is not None else (
+            f"{halted[0]['repo']} 줄 정지" if len(halted) == 1 else f"{len(halted)}줄 정지")
+        # ■ 는 아이콘이 빠지는 좁은 폭(관제소 묶음이라 `t3` 부터)에서만 선다(statusbar.css) — 그때도 멈춤 표지가 남게
+        body = ("" if word == "정지" else _sub("·")) + _mk("stop") + _n(word, "stop")
+        return _cell("merge", tip, body, level="stop", fresh=new, icon=ui.icon("report_problem"))
     if run:
         return _cell("merge", tip, _mk("sb-run") + _n(f"{run[0][0]}/{run[0][1]}" if len(run) == 1 else f"{len(run)}곳"))
     if wait:
@@ -699,7 +828,7 @@ def _c_infra(v, now, fresh):
 
 def _c_conn(v, now, fresh):
     top = _worst(v)
-    tip = " ".join(f"{'팀 서버' if p['name'] == '팀' else '사외 길'} — {p['tip']}." for p in v)
+    tip = " ".join(f"{'팀 서버' if p['name'] == '팀' else '도메인으로 열기'} — {p['tip']}." for p in v)
     new = fresh("conn", {w: t for p in v for w, t in p["on"].items()}, [w for p in v for w in p["hold"]])
     if top["level"]:
         body = _val(top["word"], top["level"])
@@ -709,15 +838,63 @@ def _c_conn(v, now, fresh):
                  href=top["href"])
 
 
+def _ver_when(at):
+    """표·확인의 ISO 시각 → `12-11 13:26`(로컬, 판단 29). 못 읽으면 빈 글."""
+    try:
+        d = dt.datetime.fromisoformat(at)
+    except (TypeError, ValueError):
+        return ""
+    return (d.astimezone() if d.tzinfo is not None else d).strftime("%m-%d %H:%M")
+
+
+def _c_ver(v, now, fresh):
+    """「버전 main 17d8e5b8 · 배포 전 7」·「버전 r80 · 새 버전 r82」·「버전 모름」(판단 26). 누르면 업데이트 화면이다."""
+    go = ". 누르면 업데이트"
+    if v["kind"] == updateinfo.AUTHOR:
+        name = f"{v['base']} {v['short']}"
+        when = _ver_when(v["at"])
+        tip = f"이 관제소 버전 {name}" + (f" — {when} 배포" if when else "") + (" · 커밋 안 된 변경 포함" if v["dirty"] else "")
+        p = v["pending"]
+        n = 0 if p is None or p["err"] else p["merges"]
+        new = fresh("ver", {"pre": None} if n else {})
+        if p is None or p["err"]:
+            return _cell("ver", tip + ". 배포 전 머지 수는 못 쟀다" + go, _n(name))
+        if not n:
+            return _cell("ver", tip + f". 최신 — {v['base']} 의 마지막 머지까지 들어와 있다" + go, _n(name))
+        many = f"{n}건 넘음" if p["over"] else f"{n}건"
+        return _cell("ver", tip + f". 배포 전 {many} — 머지됐고 이 관제소에는 아직 없다" + go,
+                     _n(f"{name} ·") + _val(f"배포 전 {n}{'+' if p['over'] else ''}", "warn"), fresh=new)
+    if v["kind"] == updateinfo.PUBLIC:
+        cur, latest = v["number"], v["latest"]
+        tip = f"이 관제소 버전 r{cur}" + (f"(발행 {v['published']})" if v["published"] else "")
+        checked = _ver_when(v["at"])
+        miss = f". 최신 버전 확인 못 함 — {v['error']}" if v["error"] else ""
+        seen = f"(확인 {checked})" if checked else ""
+        if latest is not None and latest > cur:
+            new = fresh("ver", {f"r{latest}": None})
+            return _cell("ver", tip + f". 새 버전 r{latest} 있음 — 이 관제소는 r{cur}{seen}{miss}" + go,
+                         _n(f"r{cur} ·") + _val(f"새 버전 r{latest}", "warn"), fresh=new)
+        fresh("ver", {})
+        say = f". 최신 — r{cur}{seen}" if latest is not None else ". 최신 버전을 아직 확인하지 않았다"
+        return _cell("ver", tip + say + miss + go, _n(f"r{cur}"))
+    fresh("ver", {})
+    return _cell("ver", "이 관제소의 버전을 모른다 — 배포 자리에 배포 표(DEPLOYED_FROM)도 발행 파일(release.json)도 없다" + go,
+                 _mk("sb-off") + _n("모름"))
+
+
 def _c_cpu(v, now, fresh):
-    tip = (f"{box_name()} CPU {v['pct']}%({warn_at('cpu')}% 이상 주의) — {v['cores']}코어. 점 그래프는 바닥선이 0%, 칸 꼭대기가 100%. 누르면 현황")
+    tip = (f"{box_name()} CPU {v['pct']}%({warn_at('cpu')}% 이상 주의) — {v['cores']}코어. 점 그래프는 바닥선이 0%, 칸 꼭대기가 100%. 누르면 성능")
     return _cell("cpu", tip, dots("sb-cpu sb-mini", v["hist"], rows=4, width=96, tone=_cpu_tone) + _val(f"{v['pct']}%", v["level"]))
+
+
+LOAD_WHAT = "부하는 리눅스 load average — 실행 중이거나 CPU·디스크 차례를 기다리는 작업 수의 1·5·15분 평균이다"
 
 
 def _c_load(v, now, fresh):
     l1, l5, l15 = v["all"]
-    tip = f"{box_name()} 부하 — 1분 {l1:.1f} · 5분 {l5:.1f} · 15분 {l15:.1f}"
-    tip += f"(코어 수 {v['cores']} 를 넘으면 주의). 누르면 현황" if v["cores"] else ". 누르면 현황"
+    tip = f"{box_name()} 부하 1분 {l1:.1f} · 5분 {l5:.1f} · 15분 {l15:.1f}. {LOAD_WHAT}"
+    tip += (f". 1분 값이 코어 수 {v['cores']} 를 넘으면(코어마다 1 넘게 밀리면) 주의, 막대는 1분 값 ÷ 코어 수. 누르면 성능"
+            if v["cores"] else ". 누르면 성능")
     meter = _meter(l1 * 100 / v["cores"], v["level"]) if v["cores"] else ""
     return _cell("load", tip, meter + _val(f"{l1:.1f}", v["level"]))
 
@@ -726,23 +903,27 @@ def _c_temp(v, now, fresh):
     tip = f"CPU 온도 {v['now']}°C"
     if v["high"]:
         tip += " — " + ", ".join(f"{v['high'] + rule[1]}°C 이상 {w}" for rule, w in zip(LIMITS["temp"], ("주의", "위험")))
-    return _cell("temp", tip + ". 누르면 현황", _meter(v["now"], v["level"]) + _val(f"{v['now']}°", v["level"]), level=v["level"], calm=not v["level"])
+    return _cell("temp", tip + ". 누르면 성능", _meter(v["now"], v["level"]) + _val(f"{v['now']}°", v["level"]), level=v["level"], calm=not v["level"])
 
 
 def _c_mem(v, now, fresh):
+    swap = f" swap {_size(v['swap_used'])} / {_size(v['swap_total'])}({v['swap_pct']}%)." if v["swap_total"] else " swap 없음."
     tip = (f"메모리 {_size(v['used'])} / {_size(v['total'])} 사용({v['pct']}%, {warn_at('mem')}% 이상 주의), 쓸 수 있는 것 {_size(v['free'])}."
-           " 누르면 현황")
+           f"{swap} 누르면 성능")
     return _cell("mem", tip, _meter(v["pct"], v["level"]) + _val(f"{v['pct']}%", v["level"]), calm=not v["level"])
 
 
 def _c_disk(v, now, fresh):
-    tip = (f"디스크 {v['path']} {v['pct']}% 사용({warn_at('disk')}% 를 넘으면 주의, {LIMITS['disk'][1][1]}% 이상 위험) — {_size(v['size'])} 가운데"
-           f" {_size(v['avail'])} 남음. 누르면 현황")
-    return _cell("disk", tip, _meter(v["pct"], v["level"]) + _val(f"{v['pct']}%", v["level"]), level=v["level"])
+    """가장 찬 디스크 하나를 그리고, 풍선은 모든 디스크를 적는다(이슈 #20163)."""
+    top = v["top"]
+    each = " · ".join(f"{r['path']} {r['pct']}%, {_size(r['size'])} 가운데 {_size(r['avail'])} 남음" for r in v["rows"])
+    tip = (f"디스크 {len(v['rows'])}개 — {each}. 칸은 가장 찬 {top['path']} 의 값이다({warn_at('disk')}% 를 넘으면 주의,"
+           f" {LIMITS['disk'][1][1]}% 이상 위험). 누르면 성능")
+    return _cell("disk", tip, _meter(top["pct"], v["level"]) + _val(f"{top['pct']}%", v["level"]), level=v["level"])
 
 
-_DRAW = {"dec": _c_dec, "turn": _c_turn, "perm": _c_perm, "sink": _c_sink, "merge": _c_merge, "sess": _c_sess, "batch": _c_batch,
-         "acct": _c_acct, "infra": _c_infra, "conn": _c_conn, "cpu": _c_cpu, "load": _c_load, "temp": _c_temp, "mem": _c_mem, "disk": _c_disk}
+_DRAW = {"scope": _c_scope, "dec": _c_dec, "turn": _c_turn, "perm": _c_perm, "sink": _c_sink, "sec": _c_sec, "merge": _c_merge, "sess": _c_sess, "batch": _c_batch,
+         "acct": _c_acct, "infra": _c_infra, "conn": _c_conn, "ver": _c_ver, "cpu": _c_cpu, "load": _c_load, "temp": _c_temp, "mem": _c_mem, "disk": _c_disk}
 
 
 # ── 판의 상자 ─────────────────────────────────────────────────────────────────────────────────────
@@ -796,8 +977,6 @@ def _b_dec(vals, now):
 
 def _b_turn(vals, now):
     def line(r):
-        if r["key"].startswith(menucount.HALT):     # 머지 정지 행 — 저장소 이름과 ■ 멈춤
-            return _item("me.turn", r, _val(r["word"], "stop"))
         return _item("me.turn", r) + _kv("", _sub(_cut(r["word"])))
     return _listed(vals["turn"], "me.turn", "내 차례", "/issues", "내 차례인 이슈가 없다", "이슈 열기", line)
 
@@ -806,13 +985,13 @@ def _b_perm(vals, now):
     v = vals["perm"]
 
     def draw(v):
-        go = _a("sb-go", "me.perm.go", "/todos", "할 일 열기")
+        go = _a("sb-go", "me.perm.go", "/decisions", "결정 열기")
         if not v["n"]:
             return f'<span class="sb-empty">기다리는 권한 요청이 없다</span>{go}'
         out = "".join(_kv("" if r["iid"] is None else f"#{int(r['iid'])}",
                           _a("sb-t", f"me.perm.{r['id']}", r["href"], ui.esc(_cut(r["line"]))) + _sub(r["age"])) for r in v["rows"])
         return out + (_kv("", _sub(f"외 {v['n'] - len(v['rows'])}건")) if v["n"] > len(v["rows"]) else "") + go
-    return _section("me.perm", "권한 요청", "/todos", _rows(v, draw), count="" if isinstance(v, Fail) else _cnt(v["n"]))
+    return _section("me.perm", "권한 요청", "/decisions", _rows(v, draw), count="" if isinstance(v, Fail) else _cnt(v["n"]))
 
 
 def _b_sink(vals, now):
@@ -894,7 +1073,7 @@ def _b_infra(vals, now):
             return "".join(_kv("", x, " sb-wide sb-note") for x in (p["why"] and _sub(p["why"]), code) if x)
         return "".join(_kv(_a("sb-t", "ops.conn." + p["href"].strip("/"), p["href"], p["name"]), say(p)) + how(p)
                        + "".join(_kv("", say(x)) + how(x) for x in p["also"]) for p in v)
-    title, href = ("현황 · 연결" if conn is not None else "현황", "/infra") if infra is not None else ("연결", "/team")
+    title, href = ("현황 · 연결" if conn is not None else "현황", "/infra/check") if infra is not None else ("연결", "/team")
     return _section("ops.infra", title, href, ("" if infra is None else _rows(infra, checks)) + ("" if conn is None else _rows(conn, links, "연결")))
 
 
@@ -910,8 +1089,11 @@ def _b_cpu(vals, now):
 
     def loads(v):
         l1, l5, l15 = v["all"]
-        return _kv("부하", _val(f"{l1:.1f}", v["level"]) + (_sub(f"/ {v['cores']}") if v["cores"] else "") + _n(f"{l5:.1f}") + _n(f"{l15:.1f}")
-                   + _sub("1·5·15분", "sb-sub sb-opt"))
+        row = _kv("부하", _val(f"{l1:.1f}", v["level"]) + (_sub(f"/ {v['cores']}") if v["cores"] else "") + _n(f"{l5:.1f}") + _n(f"{l15:.1f}")
+                  + _sub("1·5·15분", "sb-sub sb-opt"))
+        # 기준을 풍선에만 두면 판을 연 사람이 못 본다(이슈 #20163 「부하는 계산 기준이 궁금함」)
+        rule = f"실행·대기 작업 수 평균, 1분 값이 코어 수 {v['cores']} 를 넘으면 주의" if v["cores"] else "실행·대기 작업 수 평균"
+        return row + _kv("", _sub(rule), " sb-wide sb-note")
 
     def heat(v):
         if v is None:
@@ -922,21 +1104,27 @@ def _b_cpu(vals, now):
         tones = [_cpu_tone(p) if p is not None else "" for p in v["core_pct"]]
         bars = "".join(f'<i class="{_TONE.get(t, "sb-k")}" style="--v:{round(p or 0)}%"></i>' for p, t in zip(v["core_pct"], tones))
         hot = sum(1 for t in tones if t)
-        return _kv("코어", f'<i class="sb-cores">{bars}</i>' + _sub(f"{warn_at('cpu')}% 이상", "sb-sub sb-opt") + (_mk("warn") if hot else "")
-                   + _n(hot, "warn" if hot else "", "sb-num") + _sub(f"/ {v['cores']}"))
+        # 「0 / 24」는 쓰는 코어 수로 읽힌다 — 무엇을 센 수인지를 숫자 앞에 늘 둔다(좁은 폭에서도 숨기지 않는다, 이슈 #20163)
+        return _kv("코어", f'<i class="sb-cores">{bars}</i>' + _sub(f"{warn_at('cpu')}% 넘은 코어") + (_mk("warn") if hot else "")
+                   + _n(hot, "warn" if hot else "", "sb-num") + _sub("개"))
     body = (_rows(cpu, use, "사용") + _kv("지난 8분", dots("sb-cpu sb-tall", cpu["hist"] if ok else [], rows=6, tone=_cpu_tone, **TALL))
             + _rows(load, loads, "부하") + _rows(temp, heat, "온도") + (cores(cpu) if ok else ""))
-    return _section("box.cpu", f"CPU · {cpu['cores']}코어" if ok else "CPU", "/infra", body, cls=" sb-wide2")
+    return _section("box.cpu", f"CPU · {cpu['cores']}코어" if ok else "CPU", "/infra#cpu", body, cls=" sb-wide2")
 
 
 def _b_mem(vals, now):
     def mem(v):
+        swap = (_kv("swap", _meter(v["swap_pct"], "", "sb-w") + _n(_size(v["swap_used"])) + _sub(f"/ {_size(v['swap_total'])}"))
+                if v["swap_total"] else _off("없음", "swap"))
         return (_kv("메모리", _meter(v["pct"], v["level"], "sb-w") + _val(_size(v["used"]), v["level"]) + _sub(f"/ {_size(v['total'])}"))
-                + _kv("남음", _meter(v["free"] * 100 / v["total"], "", "sb-w") + _n(_size(v["free"]))))
+                + _kv("남음", _meter(v["free"] * 100 / v["total"], "", "sb-w") + _n(_size(v["free"]))) + swap)
 
     def disk(v):
-        return _kv(ui.esc(f"디스크 {v['path']}"), _meter(v["pct"], v["level"], "sb-w") + _val(f"{v['pct']}%", v["level"]) + _sub(f"{_size(v['avail'])} 남음"))
-    return _section("box.mem", "메모리 · 디스크", "/infra", _rows(vals["mem"], mem, "메모리") + _rows(vals["disk"], disk, "디스크"))
+        # 이름 칸은 마운트 지점의 끝 이름만 — 긴 경로가 이름 칸을 넓혀 위 막대들까지 밀었다. 전체 경로는 풍선에 둔다
+        name = lambda p: f'<span title="{ui.esc(p)}">디스크 {ui.esc(p.rstrip("/").rpartition("/")[2] or "/")}</span>'     # noqa: E731
+        return "".join(_kv(name(r["path"]), _meter(r["pct"], r["level"], "sb-w") + _val(f"{r['pct']}%", r["level"])
+                           + _sub(f"{_size(r['avail'])} 남음")) for r in v["rows"])
+    return _section("box.mem", "메모리 · swap · 디스크", "/infra#mem", _rows(vals["mem"], mem, "메모리") + _rows(vals["disk"], disk, "디스크"))
 
 
 NET_FLOOR = 64 * 1024       # 그래프 눈금은 8분 최댓값이 정하되 이보다 낮추지 않는다 — 쉬는 망의 몇 KB 가 꽉 찬 그래프로 보인다
@@ -964,7 +1152,7 @@ def _b_net(vals, now):
         return out
     v = vals["net"]
     blank = _kv("8분", dots("sb-net sb-dn sb-tall", [], rows=4, **TALL)) if isinstance(v, Fail) else ""
-    return _section("box.net", "네트워크 · 8분", "/infra", _rows(v, draw) + blank)
+    return _section("box.net", "네트워크 · 8분", "/infra#net", _rows(v, draw) + blank)
 
 
 def _sum_tail(hists):
@@ -979,15 +1167,89 @@ def _b_procs(vals, now):
             return _off("재는 중")
         return "".join(_kv(ui.esc(_cut(p["name"], 24)) + (f'<span class="sb-pc">×{int(p["n"])}</span>' if p["n"] > 1 else ""),
                            _n(f"{p['cpu']:.0f}%", cls="sb-num") + _sub(_size(p["rss"]))) for p in v["by_cpu"]) or _off("프로세스 없음")
-    return _section("box.procs", "프로세스 · CPU 순", "/sessions", _rows(vals["procs"], draw))
+    return _section("box.procs", "프로세스 · CPU 순", "/infra#procs", _rows(vals["procs"], draw))
 
 
 # 판 → (상자 이름, 그리는 함수). 순서가 판의 왼쪽부터다.
 BOXES = {
     "me": (("결정 대기", _b_dec), ("내 차례", _b_turn), ("권한 요청", _b_perm), ("알림 발송", _b_sink)),
     "ops": (("머지 큐", _b_merge), ("세션 · 배치", _b_sess), ("계정", _b_acct), ("현황 · 연결", _b_infra)),
-    "box": (("CPU", _b_cpu), ("메모리 · 디스크", _b_mem), ("네트워크", _b_net), ("프로세스", _b_procs)),
+    "box": (("CPU", _b_cpu), ("메모리 · swap · 디스크", _b_mem), ("네트워크", _b_net), ("프로세스", _b_procs)),
 }
+
+
+# ── 보는 저장소(이슈 #20179 판 4 작업 3) ─────────────────────────────────────────────────────────
+
+class Lanes(list):
+    """머지 칸 값 — 보는 범위의 줄들(`_merge` 행). `scope` 가 None 이면 「전체」다 — 칸 글이 다르다(판단 79). `held` 는 범위 밖에 선
+    줄의 이름이다 — 칸이 그리지 않아도 「막 켜짐」 기억(`Fresh` 의 `hold`)은 남긴다."""
+
+    def __init__(self, rows, scope, held=()):
+        super().__init__(rows)
+        self.scope = scope
+        self.held = tuple(held)
+
+
+def scope_name(key):
+    """범위 키 → 사람이 읽는 이름 — 「전체」(None)·「저장소 없음」·「안 정함」·「폴더 모름」(`-`, 이슈 없는 줄의 폴더를 못 읽었다), 등록 키는
+    머지 큐가 쓰는 이름 — 규칙은 `scope.name` 하나다(차례별 이름 칸도 그것을 쓴다)."""
+    import scope
+    return scope.name(key)
+
+
+def _in_order(keys):
+    """범위 키들을 등록 차례(`config.MERGE_REPOS`)로 — 등록 밖 키는 받은 차례로 뒤에."""
+    reg = list(config.MERGE_REPOS)
+    return sorted(keys, key=lambda k: reg.index(k) if k in reg else len(reg))
+
+
+def _scope_val(vals, scope):
+    """첫 칸의 값 — `{"name", "other": n | "?" | None, "red": [글]}`. `other` 는 이슈·결정 두 칸의 범위 밖 몫(판단 64 — 셈의 `by` 합이 그
+    칸의 전체 수다), 못 셈이면 「?」, 아직 안 셌거나 「전체」면 None. `red` 는 다른 범위의 문제(이슈 칸 `bad_by`)와 선 줄(머지 값) 글이다."""
+    out = {"name": scope_name(scope), "other": None, "red": []}
+    if scope is None:
+        return out
+    hands = [vals["dec"], vals["turn"]]
+    if any(isinstance(t, Fail) and t.word == Fail._field_defaults["word"] for t in hands):
+        out["other"] = "?"
+    elif not any(isinstance(t, Fail) for t in hands):
+        out["other"] = sum(sum(t.by.values()) - t.by.get(scope, 0) for t in hands)
+    turn, lanes = vals["turn"], vals["merge"]
+    if not isinstance(turn, Fail):
+        out["red"] += [f"{scope_name(k)} 문제 {turn.bad_by[k]}" for k in _in_order([k for k in turn.bad_by if k != scope])]
+    if not isinstance(lanes, Fail):
+        out["red"] += [f"{x['repo']} 줄 정지" for x in lanes or () if x["halt"] and x["key"] != scope]
+    return out
+
+
+def _narrow(vals, scope):
+    """그 범위로 거른 값 — 결정·내 차례·권한·머지 넷만 바꾸고 나머지는 같은 값이다. 「전체」도 행을 앞 `ROWS` 개로 자른다(셈의 행은 범위마다 앞
+    `ROWS` 개의 합집합이다). 못 얻은 값(`Fail`)은 그대로다. 첫 칸(`scope`) 값을 더한다."""
+    def mine(r):
+        return scope is None or r.get("repo") == scope
+
+    def tally(t, minus=0):
+        if isinstance(t, Fail):
+            return t
+        n = t.n if scope is None else t.by.get(scope, 0) - minus
+        return t._replace(n=max(0, n), rows=[r for r in t.rows if mine(r)][:ROWS])
+    out = dict(vals)
+    dec = vals["dec"]
+    out["dec"] = tally(dec, 0 if isinstance(dec, Fail) else dec.pby.get(scope, 0))
+    out["turn"] = tally(vals["turn"])
+    perm = vals["perm"]
+    if not isinstance(perm, Fail):
+        out["perm"] = {**perm, "n": perm["n"] if scope is None else perm["by"].get(scope, 0),
+                       "rows": [r for r in perm["rows"] if scope is None or r["scope"] == scope][:ROWS]}
+    lanes = vals["merge"]
+    if not isinstance(lanes, Fail):
+        out["merge"] = Lanes([x for x in lanes or () if scope is None or x["key"] == scope], scope,
+                             [x["repo"] for x in lanes or () if x["halt"] and scope is not None and x["key"] != scope])
+    try:
+        out["scope"] = _scope_val(vals, scope)
+    except Exception as e:  # noqa: BLE001 — 첫 칸만 접는다
+        out["scope"] = Fail(f"{type(e).__name__}: {e}")
+    return out
 
 
 # ── 들고 있기 ─────────────────────────────────────────────────────────────────────────────────────
@@ -999,19 +1261,159 @@ def _open():
     return conn
 
 
+# ── 대화 신호 turns(이슈 #20156 판 2) ─────────────────────────────────────────────────────────────
+
+_RUN = frozenset(("busy", "shell", "waking", "relay"))
+_HALT = frozenset(("card", "perm", "perm_term", "wait", "ask", "held", "limit"))
+_END = frozenset(("gone", "new"))
+
+
+def turn_state(kind):
+    """대화 면 머리 상태의 종류(`transcript.now_line` 의 `kind`, 인계 중이면 `relay`) → 일하는 중 `run` · 내 답을 기다림 `halt` ·
+    쉬는 중 `wait` · 끝남 `end`. 모르는 종류는 `wait` 다 — 있는 세션을 없다고(`end`) 하지 않는다."""
+    return "run" if kind in _RUN else "halt" if kind in _HALT else "end" if kind in _END else "wait"
+
+
+def talk_lines(rows, last_was_tool):
+    """기록 행 → (대화 면에 더해질 줄 수, 마지막이 도구 묶음이었나). 줄 하나는 사람 글 하나, 답 글 하나, 글이 끊지 않은 도구 묶음 하나다
+    (`transcript.items` 와 같은 행 고르기 — 도구 묶음은 assistant 의 tool_use 와 user 의 tool_result 를 건너 이어지고 글이 나오면 끝난다).
+    관제소 표지 글의 중복(전달 행과 첨부 행)과 이력·이음매 줄은 안 센다 — 「새 줄 n개」는 어림이다. `last_was_tool` 은 앞 조각에서
+    도구 묶음이 열려 있었나다."""
+    added = 0
+    for r in rows:
+        if not transcript._wanted(r):
+            continue
+        kind = r.get("type")
+        if kind == "user":
+            if r.get("toolUseResult") is not None or transcript._blocks(r, "tool_result"):
+                continue
+            if "\n".join(transcript._texts(r)).strip() and not r.get("isMeta"):
+                added, last_was_tool = added + 1, False
+        elif kind == "assistant":
+            if transcript._blocks(r, "tool_use"):
+                added, last_was_tool = added + (not last_was_tool), True
+            if "\n".join(x for x in transcript._texts(r) if x.strip()).strip():
+                added, last_was_tool = added + 1, False
+    return added, last_was_tool
+
+
+def _count_of(memo, sid, path):
+    """그 세션 기록의 대화 줄 수 — `memo[sid] = [자리, 읽은 곳, 수, 도구 묶음이 열렸나]`. 늘어난 뒤쪽만 읽고(마지막 온전한 줄바꿈까지),
+    자리가 바뀌었거나 파일이 줄었으면 처음부터 센다. 못 읽으면 0 이다. 읽기만 한다."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        memo.pop(sid, None)
+        return 0
+    ent = memo.get(sid)
+    if ent is None or ent[0] != path or size < ent[1]:
+        ent = memo[sid] = [path, 0, 0, False]
+    if size > ent[1]:
+        try:
+            with open(path, "rb") as f:
+                f.seek(ent[1])
+                data = f.read(size - ent[1])
+        except OSError:
+            return ent[2]
+        cut = data.rfind(b"\n") + 1                 # 쓰는 중인 마지막 줄은 다음에 읽는다
+        if cut:
+            added, ent[3] = talk_lines(transcript._rows(data[:cut].split(b"\n")), ent[3])
+            ent[1] += cut
+            ent[2] += added
+    return ent[2]
+
+
+def _issue_ids(conn, reg):
+    """등록부에 산 행이 있는 세션이 붙은 이슈 번호 — 오름차순."""
+    sids = [r["sid"] for r in reg if r.get("sid")]
+    bgs = [r["bg"] for r in reg if r.get("bg")]
+    where = " OR ".join(w for w, a in (("claude_sid IN (%s)", sids), ("bg_id IN (%s)", bgs)) if a)
+    args = [*sids, *bgs]
+    if not args:
+        return []
+    marks = [",".join("?" * len(a)) for a in (sids, bgs) if a]
+    return [r[0] for r in conn.execute(f"SELECT DISTINCT issue_id FROM issue_session WHERE {where % tuple(marks)} ORDER BY issue_id", args)]
+
+
+def _head_of(conn, iid, sid, agents, reg, at):
+    """그 이슈 받는 세션의 머리 상태 → (sid, 종류, 기록 자리) 또는 None. 인계 중이면 종류가 `relay` 다(`talkview.tab_state` 와 같은 판정).
+    종류는 대화 면이 쓰는 `session_view(full=True)` 에서 그대로 온다 — 등록부 상태·권한 요청은 기록이 안 바뀌어도 바뀐다."""
+    if tracker.leases_open(conn, iid):
+        import talkview      # 함수 안 — 인계 잠금이 열린 이슈에서만, 콘솔 밖 시험이 이 묶음을 안 싣는다
+        ths, recv, lock = talkview._recv(conn, iid, {}, "", agents, reg, at)
+        relay, lock = talkview._relay_for(talkview.relay_of(conn, iid, ths, registry=reg), ths, recv, lock)
+        if relay is not None and lock not in talkview.LOCK_NOW and recv:
+            return recv, "relay", transcript.path_for(recv)
+    v = sessionchat.session_view(conn, iid, sid, agents=agents, registry=reg, path_for=transcript.path_for, full=True, now=at)
+    return None if v is None else (sid, v["nl"]["kind"], v["path"])
+
+
+def _turns(conn, now, memo, agents=None):
+    """산 세션이 붙은 이슈 → `{이슈 번호: {"sid": 앞 8자, "state": run|wait|halt|end, "n": 줄 수}}`(이슈 #20156 판 2). 받는 세션은 이슈의
+    세션 가운데 등록부에 산 가장 새 것이다. 상태는 매번 새로 재고(`_head_of`), 줄 수는 기록이 늘어난 만큼만 센다(`_count_of`).
+    `memo` 는 Board 가 드는 dict — `count`(sid → 읽은 곳과 수)·`last`(이슈 → (앞 짓기의 값, 전체 sid))·`failed`(이 짓기에서 못 지은 이슈 → 까닭).
+    `agents` 는 살아 있는 목록({bg id: 행}, 모르면 None).
+
+    **이슈 하나의 실패는 그 이슈만 접는다** — 못 지은 이슈는 앞 짓기의 값을 그대로 싣고(없으면 뺀다: 빼면 셸이 「산 세션 없음」으로 읽는다),
+    까닭은 `memo["failed"]` 에 둔다(Board 가 `turns.<이슈>` 로 한 번만 적는다). 산 행 목록·이슈 찾기의 실패는 던진다(Board 가 통째 Fail).
+    산 이슈가 아니게 된 것은 `last`·`count` 에서 비운다 — 단 이 조회에서 깨진 등록부 파일이 있으면 빠진 이슈는 「모른다」라 앞 값을
+    싣고 기억도 둔다(빼면 셸이 「세션이 끝났다」로 읽는다). 아무것도 쓰지 않는다."""
+    count, last = memo.setdefault("count", {}), memo.setdefault("last", {})
+    failed = memo["failed"] = {}
+    broken = []
+    reg = sessguard.registry_rows(broken=broken)
+    out, at, kept, seen = {}, now.timestamp(), set(), set()
+    for iid in _issue_ids(conn, reg):
+        seen.add(iid)
+        try:
+            mine = next(((s, r) for s, r in sessionchat.issue_sids(tracker.sessions_for(conn, iid), agents, reg)
+                         if sessionchat._reg_of(reg, s, r.get("bg_id") or "")), None)
+            head = None if mine is None else _head_of(conn, iid, mine[0], agents, reg, at)
+            if head is None:
+                seen.discard(iid)
+                continue
+            sid, kind, path = head
+            val = {"sid": sid[:8], "state": turn_state(kind), "n": _count_of(count, sid, path) if path else 0}
+        except Exception as e:  # noqa: BLE001 — 이슈 하나가 나머지 이슈의 신호를 가리지 않는다
+            failed[iid] = f"{type(e).__name__}: {e}"
+            if iid in last:
+                out[iid] = last[iid][0]
+                kept.add(last[iid][1])
+            continue
+        kept.add(sid)
+        out[iid] = val
+        last[iid] = val, sid
+    for iid in [k for k in last if k not in seen]:
+        if broken:
+            # 쓰는 중·사라진 등록부 파일이 있으면 빠진 행은 「끝났다」가 아니라 「모른다」다 — 앞 값을 싣고 기억도 둔다
+            # (`sessionchat._after_claim` 과 같은 갈래, 이슈 #1159). 빼면 셸이 `end` 로 읽어 쉬는 세션이 「끝났다」로 남는다.
+            out[iid] = last[iid][0]
+            kept.add(last[iid][1])
+        else:
+            del last[iid]
+    for sid in [k for k in count if k not in kept]:
+        del count[sid]
+    return out
+
+
 class Board:
     """`GET /statusbar` 의 답을 짓고 `KEEP_S` 동안 든다. 창이 여럿이어도 짓는 것은 하나다(`_lock`). 변경 번호(`seq`)가 올랐으면
-    바로 다시 짓는다. 판은 물었을 때만, 든 줄과 같은 값으로 그린다."""
+    바로 다시 짓는다. 판은 물었을 때만, 든 줄과 같은 값으로 그린다. 값은 하나이고 그린 글은 (접두(`config.base_path`), 보는 범위)마다
+    따로다 — 링크가 접두를 품어, 직접 연 창과 도메인으로 연 창이 서로의 글을 받으면 남의 주소로 간다. 범위는 기기마다 달라(이슈 #20179 판 4)
+    한 값을 범위마다 걸러(`_narrow`) 그린다."""
 
-    def __init__(self, sampler, connect=_open, *, menu=None, clock=time.time, seq=changes.stamp):
+    def __init__(self, sampler, connect=_open, *, menu=None, agents=None, clock=time.time, seq=changes.stamp):
         self._sampler, self._connect, self._clock, self._seq = sampler, connect, clock, seq
         self.menu = menu            # 메뉴 숫자 손잡이(`mine`) — 콘솔이 꽂는다
+        self.agents = agents        # 살아 있는 세션 목록 손잡이({bg id: 행} 또는 None, 묻지 않는다) — 콘솔이 꽂는다(이 모듈은 콘솔을 import 하지 않는다)
+        self._turn_memo = {}        # `_turns` 의 기억 — 기록 읽은 곳과 줄 수, 이슈별 앞 값, 이 짓기의 실패
         self._lock = threading.Lock()
         self._fresh = Fresh(clock)
-        self._kept = None           # (변경 번호, at, now, 값, 줄, {판: html})
+        self._kept = None           # (변경 번호, at, now, 값, {(접두, 범위): (줄, {판: html}, 거른 값)})
         self._told = {}             # 칸 → 마지막으로 적은 실패 까닭
 
-    def reply(self, pane=None):
+    def reply(self, pane=None, scope=None):
+        """`scope` 는 보는 저장소의 범위 키(None = 전체) — 라우트가 요청의 기억한 값(`ui.scope()`)을 넘긴다."""
         if pane == "box":
             self._sampler.procs_wanted()
         seq = self._seq()
@@ -1020,10 +1422,19 @@ class Board:
             # `<` 다 — 번호는 요청 들머리에 잡혀(`changes.begin`), 줄을 서는 동안 뒤 요청이 새 번호로 지은 답이 있을 수 있다
             if kept is None or kept[0] < seq or not 0 <= self._clock() - kept[1] < KEEP_S:
                 kept = self._kept = self._build(seq)
-            _seq, at, now, vals, line, panes = kept
+            _seq, at, now, vals, drawn = kept
+            where = config.base_path(), scope
+            if where not in drawn:
+                narrow = _narrow(vals, scope)
+                drawn[where] = {k: self._cell(k, narrow[k], now) for k in CELLS}, {}, narrow
+            line, panes, narrow = drawn[where]
             if pane in BOXES and pane not in panes:
-                panes[pane] = self._pane(pane, vals, now)
-            return {"at": at, "line": line, "pane": {"key": pane, "html": panes[pane]} if pane in BOXES else None}
+                panes[pane] = self._pane(pane, narrow, now)
+            asks = None if isinstance(vals["dec"], Fail) else list(vals["dec"].iids)        # 답할 결정이 있는 이슈 — 탭의 「답할 것」(이슈 #20088)
+            # 뒤에 있는 대화 칸의 「새 변경」(이슈 #20156 판 2) — 산 세션이 있는 이슈만 싣고 못 지었으면 null(셸은 앞 값을 둔다)
+            turns = None if isinstance(vals["turns"], Fail) else {str(k): v for k, v in vals["turns"].items()}
+            return {"at": at, "line": line, "asks": asks, "turns": turns,
+                    "pane": {"key": pane, "html": panes[pane]} if pane in BOXES else None}
 
     def _build(self, seq):
         at = self._clock()
@@ -1033,17 +1444,34 @@ class Board:
         except Exception as e:  # noqa: BLE001
             conn = _Dead(e)
         try:
-            vals = {**mine(conn, now, self.menu), **ops(conn, now)}
+            vals = {**mine(conn, now, self.menu), **ops(conn, now),
+                    **_each({"turns": lambda: _turns(conn, now, self._turn_memo, self._agents_now())})}
         finally:
             if not isinstance(conn, _Dead):
                 conn.close()
         vals.update(box(self._sampler, now))
+        if isinstance(vals["turns"], Fail):
+            self._tell("turns", vals["turns"])
+        else:
+            self._told.pop("turns", None)
+            bad = self._turn_memo.get("failed") or {}
+            for iid, why in bad.items():                     # 이슈 하나의 실패 — 그 이슈 몫으로 한 번만 적고, 다시 서면 지운다
+                self._tell(f"turns.{iid}", Fail(why))
+            for key in [k for k in self._told if k.startswith("turns.") and k[6:] not in map(str, bad)]:
+                del self._told[key]
         for p in () if isinstance(vals["conn"], Fail) else vals["conn"] or ():
             if p["fail"]:
                 self._tell(f"conn.{p['name']}", Fail(p["fail"]))
             else:
                 self._told.pop(f"conn.{p['name']}", None)
-        return seq, at, now, vals, {k: self._cell(k, vals[k], now) for k in CELLS}, {}
+        return seq, at, now, vals, {}
+
+    def _agents_now(self):
+        """살아 있는 목록 — 손잡이가 없거나 던지면 None(모름). 목록을 못 얻어도 줄은 선다 — 등록부가 산 것의 정본이다."""
+        try:
+            return None if self.agents is None else self.agents()
+        except Exception:  # noqa: BLE001
+            return None
 
     def _cell(self, key, v, now):
         if v is None:

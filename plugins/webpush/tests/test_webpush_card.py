@@ -427,3 +427,49 @@ def test_count_reads_the_ledger(conn):
     _note(conn, "perm_ask", dedup="perm_ask:1")
     m = wpcard.count(NOW, seen_at=ago(60), dismissed=set())
     assert [i["key"] for i in m["unseen"]] == ["perm_ask:1"]
+
+
+# ── 챙길 차례(이슈 #20147 규칙 타) ─────────────────────────────────────────────────
+
+def _hold(conn, iid, until, since):
+    conn.execute("UPDATE issue SET archived_until=?, wait_since=? WHERE id=?", (until, since, iid))
+    conn.commit()
+
+
+def test_recheck_lane_counts_issues_from_0830_and_sits_last(conn):
+    """목록에는 자정부터, 카드는 08:30 부터. 지난 것은 늘. 한 이슈에 결정과 챙길 차례가 함께면 둘로 센다. 갈래는 맨 끝, 같은 갈래
+    안은 목록 차례(이른 날 먼저). 받는 방식이 끔이면 없다."""
+    assert wpcard.LANES[-1] == ("recheck", "챙길 차례") and "recheck" not in wpcard._ROW_KINDS
+    today = NOW_DT.date()
+    day = lambda n: (today + datetime.timedelta(days=n)).isoformat()   # noqa: E731
+    a, b = _issue(conn, "고객사 나 — 새 버전 전달"), _issue(conn, "고객사 사 — 시험 서버 주소 받기")
+    _hold(conn, a, day(0), day(-14))
+    _hold(conn, b, day(-2), day(-20))
+    plain = _issue(conn, "그냥 보관")
+    conn.execute("UPDATE issue SET archived_until=? WHERE id=?", (day(-1), plain))
+    conn.commit()
+    _decision(conn, a, at=f"{day(0)}T08:00:00")
+    pref, seen = notify.load_pref(conn), f"{day(-30)}T00:00:00"
+
+    def collect(hm, **kw):
+        return wpcard.collect(conn, f"{day(0)}T{hm}:00", seen_at=seen, dismissed=kw.get("dismissed", set()), pref=pref)
+
+    early = collect("08:20")
+    assert [i["key"] for i in early["unseen"] if i["cat"] == "recheck"] == [f"recheck:{b}"]
+    m = collect("08:40")
+    assert [i["key"] for i in m["unseen"]] == [f"decision:{a}", f"recheck:{b}", f"recheck:{a}"]
+    labels = {i["key"]: i["label"] for i in m["unseen"]}
+    assert labels[f"recheck:{a}"] == f"#{a} 챙길 차례 · 고객사 나 — 새 버전 전달"
+    assert wpcard.render(m)["title"] == "할 일 3건 · 결정 1 · 챙길 차례 2"
+
+    # 그 이슈를 실은 챙길 차례 알림을 밀어 치우면 본 것이 된다
+    nid = conn.execute("INSERT INTO notification(at,kind,title,sent,refs) VALUES(?,?,?,?,?)",
+                       (f"{day(0)}T08:30:05", "recheck", "챙길 이슈 2건", 1,
+                        f'{{"recheck": {{"{a}": "{day(0)}"}}}}')).lastrowid
+    conn.commit()
+    m = collect("08:40", dismissed={f"n{nid}"})
+    assert [i["key"] for i in m["seen"]] == [f"recheck:{a}"]
+
+    tracker.setting_set(conn, "notify.deliver", "recheck=off")
+    pref = notify.load_pref(conn)
+    assert [i for i in collect("08:40")["unseen"] if i["cat"] == "recheck"] == []

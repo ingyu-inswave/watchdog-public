@@ -190,6 +190,14 @@ const sheet = (page) => page.evaluate(() => { const s = document.querySelector('
     ics: [...s.querySelectorAll('.sd-lines .msr')].filter((e) => e.getClientRects().length).map((e) => e.textContent) }; });
 const left = async (page, seen) => { for (let n = 0; n < 100 && !seen.length; n++) await page.waitForTimeout(30); return seen.slice(); };
 const R = (k) => `[data-lsheet="${k}"] .row-name`;
+/* 길게 누르기(이슈 #20169 — 누름은 도착지, 판은 길게) — CDP 진짜 터치로 700ms 누른 뒤 뗀다. 뗀 뒤 시트의 click 삼킴 시한(450ms)을 넘겨
+   다음 누름이 먹히지 않게 기다린다 */
+async function hold(page, sel){
+  const el = page.locator(sel).first(); await el.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  const r = await el.boundingBox(), x = r.x + r.width / 2, y = r.y + r.height / 2, cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await page.waitForTimeout(700);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await page.waitForTimeout(500);
+}
 function look(){
   const de = document.documentElement, vis = (e) => e.getClientRects().length > 0;
   const rows = [...document.querySelectorAll('[data-land] [data-ref]')].filter(vis);
@@ -218,14 +226,17 @@ try {
   for (const k of ['edge:develop', 'edge:origin/for-meritz', 'edge:origin/feature/same', 'claude:origin/feature/same']) {
     const r = { go: [] };
     for (let i = 0; i < 2; i++) { const { ctx, page, seen } = await open('idle', PHONE);
-      await page.locator(R(k)).scrollIntoViewIfNeeded(); await page.tap(R(k)); await opened(page); r.s = await sheet(page); r.stay = seen.length;
+      await hold(page, R(k)); await opened(page); r.s = await sheet(page); r.stay = seen.length;
       await page.locator('.sheet .sd-line').nth(i).tap(); r.go.push(await left(page, seen)); await ctx.close(); }
+    /* 누름은 판 없이 그 행의 도착지(기준 줄 = 파일 트리, 팀원 줄 = 변경 화면)로 간다 */
+    { const { ctx, page, seen } = await open('idle', PHONE);
+      await page.locator(R(k)).scrollIntoViewIfNeeded(); await page.tap(R(k)); r.tap = await left(page, seen); r.tapSheet = await sheet(page).catch(() => null); await ctx.close(); }   /* 떠나는 중이면 쪽이 갈린다 — 시트도 없다 */
     out.sheets[k] = r;
   }
-  /* 앞 아이콘 자리를 눌러도 같은 판, 로컬 행은 바로 변경 화면 */
-  { const { ctx, page } = await open('idle', PHONE), row = page.locator('[data-lsheet="edge:origin/for-meritz"]');
+  /* 앞 아이콘 자리(링크 밖)를 눌러도 같은 도착지(엔진 `go`), 로컬 행은 바로 변경 화면 */
+  { const { ctx, page, seen } = await open('idle', PHONE), row = page.locator('[data-lsheet="edge:origin/for-meritz"]');
     await row.evaluate((e) => e.scrollIntoView({ block: 'center' })); const r = await row.boundingBox();
-    await page.touchscreen.tap(r.x + 16, r.y + r.height / 2); await opened(page); out.icon = (await sheet(page)).t; await ctx.close(); }
+    await page.touchscreen.tap(r.x + 16, r.y + r.height / 2); out.icon = await left(page, seen); await ctx.close(); }
   { const { ctx, page, seen } = await open('idle', PHONE); await page.tap('[data-ref="old-x"]'); out.local = await left(page, seen); await ctx.close(); }
   /* 새 탭으로 여는 누름은 안 막는다, 마우스 창과 스크립트 없는 폰은 링크 그대로 */
   { const { ctx, page } = await open('idle', PHONE); const [p2] = await Promise.all([ctx.waitForEvent('page'), page.click(R('edge:origin/for-meritz'), { modifiers: ['Control'] })]);
@@ -234,17 +245,17 @@ try {
     const { ctx, page, seen } = await open('idle', o); await page.click(R('edge:origin/for-meritz')); out[k] = await left(page, seen); await ctx.close(); }
   /* 거르는 중 — 칠한 글자가 든 행도 판이 열리고 받기 폼은 친 값으로 돌아온다 */
   { const { ctx, page, seen } = await open('idle', PHONE); await page.fill('[data-wd-filter]', 'meritz'); await page.waitForSelector('[data-lgrid][data-typing]');
-    out.typed = await page.evaluate(look); await page.tap(R('edge:origin/for-meritz')); await opened(page); out.typedSheet = await sheet(page); await page.tap('.sheet .sclose');
+    out.typed = await page.evaluate(look); await hold(page, R('edge:origin/for-meritz')); await opened(page); out.typedSheet = await sheet(page); await page.tap('.sheet .sclose');
     await page.waitForFunction(() => !document.querySelector('.sheet.on')); await page.tap('.lfall button'); out.post = await left(page, seen); await ctx.close(); }
   /* 받기 조각이 행을 갈아 끼운 뒤 — 판이 열려 있던 채로도 새 행에서 누르고, 다시 눌러도 열린다 */
   { let go = false; const { ctx, page, seen } = await open('busy', PHONE, (k) => go || k !== 'edge' ? { state: 'ok', fetch_no: k === 'edge' ? 9 : 0, ...(k === 'edge' ? { group_html: P.frag } : {}) } : { state: 'run', fetch_no: 0 });
     const off = () => page.evaluate(() => document.querySelector('.lfall button').disabled);
     await page.waitForTimeout(150); out.busy = [await off()];
-    await page.tap(R('edge:origin/for-meritz')); await opened(page); await page.evaluate(() => { window._old = document.querySelector('[data-lsheet="edge:origin/for-meritz"]'); });
+    await hold(page, R('edge:origin/for-meritz')); await opened(page); await page.evaluate(() => { window._old = document.querySelector('[data-lsheet="edge:origin/for-meritz"]'); });
     go = true; await page.waitForFunction(() => !window._old.isConnected); out.busy.push(await off());
     await page.locator('.sheet .sd-line').nth(0).tap(); out.swapGo = await left(page, seen); await ctx.close(); }
   { const { ctx, page } = await open('busy', PHONE, (k) => ({ state: 'ok', fetch_no: 9, ...(k === 'edge' ? { group_html: P.frag } : {}) }));
-    await page.waitForFunction(() => !document.querySelector('.lfall button').disabled); await page.tap(R('edge:origin/for-meritz')); await opened(page);
+    await page.waitForFunction(() => !document.querySelector('.lfall button').disabled); await hold(page, R('edge:origin/for-meritz')); await opened(page);
     out.swapOpen = (await sheet(page)).t; await ctx.close(); }
   /* 조각 없이 끝난 받기와 상태를 끝내 못 읽은 경우에도 켜진다. 한 저장소가 남았으면 꺼진 채다 */
   { const { ctx, page } = await open('busy', PHONE, () => ({ state: 'ok', fetch_no: 0 }));
@@ -316,16 +327,18 @@ def _check_sheets(s):
     assert base["s"]["t"].startswith("develop") and base["s"]["rows"] == ["파일 트리", "변경 보기"] and base["stay"] == 0
     assert base["s"]["ics"] == ["account_tree", "difference"]
     assert base["go"] == [["GET /code/edge/develop/tree"], ["GET /code/edge/develop/changes"]]
+    assert base["tap"] == ["GET /code/edge/develop/tree"] and base["tapSheet"] is None       # 누름은 도착지(이슈 #20169)
     assert mer["s"]["t"] == "for-meritz" and mer["s"]["m"].startswith("아직 안 봄 · ") and mer["s"]["ics"] == ["difference", "sync"]
     for key, name in (("edge", "for-meritz"), ("edge", SAME), ("claude", SAME)):
         x = s[f"{key}:origin/{name}"]
         assert x["s"]["rows"] == ["변경 보기", "원격 보기 바꿔 열기"] and x["stay"] == 0
         assert x["go"][0] == [f"GET /code/{key}/origin/{name}/changes"]
+        assert x["tap"] == [f"GET /code/{key}/origin/{name}/changes"] and x["tapSheet"] is None
         assert len(x["go"][1]) == 1 and x["go"][1][0].startswith(f"POST /o/remote-view/{key}/switch ")
 
 
 def _check_links(out):
-    assert out["icon"] == "for-meritz" and out["local"] == ["GET /code/edge/old-x/changes"]
+    assert out["icon"] == ["GET /code/edge/origin/for-meritz/changes"] and out["local"] == ["GET /code/edge/old-x/changes"]
     assert out["tab"] == [True, None]
     assert out["mouseRow"] == out["nojs"] == ["GET /code/edge/origin/for-meritz/changes"]
 

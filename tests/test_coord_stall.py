@@ -948,6 +948,16 @@ def test_role_prompt_asks_right_away_for_a_draft_that_holds_a_waiting_fragment()
     assert (w.iid, w.off, w.err) == (883, False, "")
 
 
+def test_role_prompt_names_the_acct_refusal_and_how_to_wake():
+    """조각 발사의 계정 여유 거절(이슈 #20259) — 맡기지 않아 깨울 사건이 없으니 지시문이 다시 부를 길을 말해야 한다."""
+    import launchgate
+    line = _rolling_line(f"  - 「{launchgate.ACCT_HEAD}」 → ")
+    assert "「대기」 그대로" in line and "다음 사건이 오면 다시 부른다" in line
+    assert "issue-wait-decision <N>" in line and "[결정 필요] 조각 #M 계정 여유 기다림" in line
+    refusal = launchgate.held_line(f"{launchgate.ACCT_HEAD}(a1 주간 95%, 기준 90%)", requeued=False)
+    assert refusal.startswith(f"{launchgate.HELD_HEAD} {launchgate.ACCT_HEAD}")
+
+
 def test_role_prompt_leaves_a_draft_hold_until_the_draft_is_approved_or_dropped():
     """「아직 이슈가 아니다」 거절 줄은 발견 줄이 일부러 건 붙듦과 맞아야 한다(이슈 #883 재리뷰 — 판 3(#1963)부터 「승인
     전」은 자가 승인 전이거나 승인을 묻는 중이다). 종전 줄은 이 거절이 오면 늘

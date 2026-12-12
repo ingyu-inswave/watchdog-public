@@ -1019,12 +1019,14 @@ def test_saving_an_already_consumed_slot_to_a_new_time_does_not_refire(
 
 
 def test_launch_passes_bypass_and_trusted_cwd(monkeypatch, tmp_path):
-    """배치 세션은 무인이다 — 권한 명시 bypass + 등록 저장소 자리 cwd(이슈 #267 · #1155).
-    안 넘기면 auto 모드 분류기가 `git status` 까지 막고 세션이 조용히 선다."""
+    """배치 세션은 무인이다 — 권한 명시 bypass(이슈 #267). 안 넘기면 auto 모드 분류기가 `git status` 까지 막고 세션이
+    조용히 선다. 저장소를 밝히지 않은 세션 잡은 등록 저장소가 있어도 중립 작업 폴더에서 뜬다(이슈 #20179)."""
+    import config
     from helpers import launch_from_registry
     conn = tracker.connect()
-    cwd = launch_from_registry(monkeypatch, conn, tmp_path)
+    launch_from_registry(monkeypatch, conn, tmp_path)
     conn.close()
+    cwd = config.NEUTRAL_DIR
     sent = {}
 
     def fake_run_claude(payload, seq=None, display=None, **kw):
@@ -1040,6 +1042,80 @@ def test_launch_passes_bypass_and_trusted_cwd(monkeypatch, tmp_path):
     assert sent.get("cwd") == cwd
 
 
+# ── 세션 잡이 뜨는 저장소(이슈 #20179 판 1 작업 3) ─────────────────────────────
+#
+# 카탈로그 session 항목은 `repo` 칸으로 제 저장소를 밝힌다. 칸이 없거나 비면 「저장소 없음」(중립 작업 폴더)이다 — 사이트
+# 기본 저장소로 떨어지지 않는다. 값이 함수면 부를 때 푼다(관제소 저장소 키는 등록 표를 읽어야 안다).
+
+def test_session_repo_reads_the_catalog_field():
+    import repos
+    assert batch.session_repo({"action": "session", "repo": "edge"}) == "edge"
+    assert batch.session_repo({"action": "session", "repo": lambda: "claude"}) == "claude"
+    assert batch.session_repo({"action": "session", "repo": lambda: ""}) == repos.NO_REPO
+    assert batch.session_repo({"action": "session", "repo": ""}) == repos.NO_REPO
+    assert batch.session_repo({"action": "session"}) == repos.NO_REPO      # 바깥 플러그인이 밝히지 않은 잡
+
+
+def test_core_session_jobs_launch_in_the_console_repo(monkeypatch):
+    """관제소 일(정리자·효과 측정)은 관제소 저장소에서 뜬다 — 등록 표에서 못 찾으면 「저장소 없음」이다."""
+    import config
+    import repos
+    core = sorted(k for k, i in batch.CATALOG.items() if i.get("action") == "session")
+    assert core == ["cut-gate-effect", "issue-steward"]
+    for key in core:
+        assert batch.session_repo(batch.CATALOG[key]) == config.SELF_REPO[0] == "claude", key
+    monkeypatch.setattr(config, "SELF_REPO", ("", ""))
+    for key in core:
+        assert batch.session_repo(batch.CATALOG[key]) == repos.NO_REPO, key
+
+
+def test_every_in_tree_session_job_names_its_repo(tmp_path):
+    """플러그인을 켠 카탈로그에서 센다 — 핵심과 관제소 트리 안 플러그인의 session 항목은 모두 `repo` 칸을 둔다. 바깥 플러그인
+    (개인 플러그인 경로)은 밝히지 않아도 된다(「저장소 없음」으로 뜬다). 배치 timer 와 같은 길(`_ensure_plugin_jobs`)을
+    새 프로세스에서 탄다 — 루트 conftest 가 표를 테스트마다 핵심 기준으로 돌린다."""
+    import json
+    import os
+    import sys
+    wd = os.path.dirname(os.path.abspath(batch.__file__))
+    env = dict(os.environ, WATCHDOG_TRACKER_DB=str(tmp_path / "t.db"))
+    env.pop("WATCHDOG_PLUGINS", None)
+    code = ("import batch,json,os,plugin_registry as p;batch._ensure_plugin_jobs()\n"
+            "def own(i):\n"
+            "    n=i.get('plugin')\n"
+            "    return not n or os.path.isfile(os.path.join(p.PLUGINS_DIR,n,'plugin.py'))\n"
+            "s={k:i for k,i in batch.CATALOG.items() if i.get('action')=='session' and own(i)}\n"
+            "print(json.dumps({'all':sorted(s),'bare':sorted(k for k,i in s.items() if 'repo' not in i),\n"
+            "  'from_plugins':sorted(k for k,i in s.items() if i.get('plugin')),\n"
+            "  'failed':sorted(f'{n}/{k}' for n,k in p.HEADLESS_FAILED)}))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=60, cwd=wd, env=env)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    # 그물이 죽지 않았다 — `_ensure_plugin_jobs` 는 적재 실패를 삼키므로 실패 목록과 stderr 를 따로 보고, 플러그인이 낸 session
+    # 항목이 실제로 실렸는지 센다(핵심 항목만으로 초록이 나면 이 시험은 아무것도 안 지킨다).
+    assert got["failed"] == [] and "적재 실패" not in out.stderr and "등록 실패" not in out.stderr, (got, out.stderr)
+    assert {"cut-gate-effect", "issue-steward"} <= set(got["all"]), got
+    assert got["from_plugins"], f"플러그인이 낸 session 항목이 하나도 안 실렸다: {got}"
+    assert got["bare"] == [], f"저장소를 밝히지 않은 session 항목: {got['bare']}"
+
+
+def test_launch_starts_a_declared_job_in_its_repo(monkeypatch, tmp_path):
+    """`repo` 를 밝힌 잡은 그 저장소에 묶인 폴더에서 뜬다(밝히지 않은 잡은 위 시험처럼 중립 작업 폴더)."""
+    from helpers import FAKE_MERGE_REPO_DEFAULT, launch_from_registry
+    conn = tracker.connect()
+    path = launch_from_registry(monkeypatch, conn, tmp_path)
+    conn.close()
+    sent = {}
+    monkeypatch.setattr(batch.dispatch, "run_claude",
+                        lambda payload, seq=None, display=None, **kw:
+                        (sent.update(kw), ("l", 0, "backgrounded · abc12345 · x"))[1])
+    fake_job(monkeypatch, "fake-edge", {"name": "가짜 edge", "action": "session", "repo": FAKE_MERGE_REPO_DEFAULT,
+                                        "seed": [("*", "09:00")], "payload": "가짜."})
+    ok, _detail, _consume = batch._launch(_job(catalog_key="fake-edge", id=7, key="fake-edge"),
+                                          _sched(dow="*", at="18:00"))
+    assert ok and sent.get("cwd") == path
+
+
 # ── 발사 거절 때 세션 잡을 tick 마다 쏘지 않기(이슈 #1155 Task 10 리뷰 반영) ──────────
 #
 # 등록 저장소를 못 풀면(`repos.NoLaunchRepo`) 카탈로그 session 잡은 그 tick 에 띄우지 않고 슬롯도 건드리지
@@ -1050,10 +1126,10 @@ REFUSE_DAY = "2026-08-20"        # 목요일
 
 
 def _refusal_world(monkeypatch, tmp_path):
-    """진짜 발사 자리 판정 + 묶인 경로가 사라진 기본 저장소 + session 잡 하나·command 잡 하나(둘 다 08:30)."""
-    import os
+    """진짜 발사 자리 판정 + 못 만드는 중립 작업 폴더(저장소를 밝히지 않은 세션 잡이 뜨는 자리, 이슈 #20179 — 자리에 파일이
+    있다) + session 잡 하나·command 잡 하나(둘 다 08:30). `blocker` 를 지우면 고친 것이다."""
+    import config
     import helpers
-    import repos
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
     fake_job(monkeypatch, "fake-sess")
     fake_job(monkeypatch, "fake-cmd", {"name": "가짜 명령", "action": "command", "run": "fake-run",
@@ -1074,8 +1150,10 @@ def _refusal_world(monkeypatch, tmp_path):
     cmd = tracker.batch_job_create(conn, "fake-cmd", "fake-cmd", "가짜 명령")
     tracker.batch_sched_add(conn, cmd, "*", "08:30")
     conn.close()
-    os.rmdir(checkout)                                   # 체크아웃을 옮겼다 — 묶인 경로가 없다
-    return {"sess": sess, "cmd": cmd, "fired": fired, "ran": ran, "checkout": checkout}
+    blocker = tmp_path / "blocker"
+    blocker.write_text("", encoding="utf-8")             # 중립 폴더 자리의 부모가 파일이다 — 못 만든다
+    monkeypatch.setattr(config, "NEUTRAL_DIR", str(blocker / "no-repo"))
+    return {"sess": sess, "cmd": cmd, "fired": fired, "ran": ran, "blocker": blocker}
 
 
 def _last_run(jid):
@@ -1111,7 +1189,7 @@ def test_refused_session_job_waits_without_firing_or_spamming(monkeypatch, tmp_p
     assert len(rows) == 2, rows                         # tick 마다 한 번 적고
     assert rows[0]["dedup"] == rows[1]["dedup"] and REFUSE_DAY in rows[0]["dedup"], rows
     assert rows[0]["gate"] != "dedup" and rows[1]["gate"] == "dedup", rows   # 폰엔 하루 한 번
-    assert "묶인 경로가 없다" in rows[0]["body"]
+    assert "중립 작업 폴더를 못 만들었다" in rows[0]["body"]
     assert _ledger("배치 실패") == [], "거절이 「배치 실패」로 샌다"
 
 
@@ -1119,7 +1197,7 @@ def test_refused_session_job_fires_once_binding_is_fixed(monkeypatch, tmp_path):
     w = _refusal_world(monkeypatch, tmp_path)
     batch.run_due(f"{REFUSE_DAY}T08:35:00")
     assert w["fired"] == []
-    w["checkout"].mkdir()                               # 같은 날 고쳤다
+    w["blocker"].unlink()                               # 같은 날 고쳤다
     launched, failed = batch.run_due(f"{REFUSE_DAY}T08:45:00")
     assert w["fired"] and (launched, failed) == (1, 0)
     assert _last_run(w["sess"]) == [f"{REFUSE_DAY} 08:30"]
@@ -1132,6 +1210,115 @@ def test_non_session_job_still_fires_while_sessions_are_refused(monkeypatch, tmp
     assert w["ran"] == [1] and (launched, failed) == (1, 0)
     assert _last_run(w["cmd"]) == [f"{REFUSE_DAY} 08:30"]
     assert w["fired"] == []
+
+
+def test_untrusted_neutral_folder_holds_only_the_repo_less_jobs(monkeypatch, tmp_path):
+    """거절은 저장소별로 잰다(이슈 #20179) — 중립 작업 폴더의 신뢰가 없으면 「저장소 없음」 잡만 붙들고, `edge` 와 관제소
+    저장소를 밝힌 잡은 제 폴더에서 뜬다. 붙든 까닭 글에 어느 저장소인지가 든다."""
+    import config
+    import helpers
+    import repos
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
+    fired = []
+    monkeypatch.setattr(batch.dispatch, "run_claude",
+                        lambda payload, seq=None, display=None, **kw:
+                        (fired.append((seq, kw.get("cwd"))), ("l", 0, "backgrounded · abc12345 · x"))[1])
+    fake_job(monkeypatch, "fake-none")
+    fake_job(monkeypatch, "fake-edge", {"name": "가짜 edge", "action": "session", "repo": "edge",
+                                        "seed": [("*", "08:30")], "payload": "가짜 edge."})
+    fake_job(monkeypatch, "fake-self", {"name": "가짜 관제소", "action": "session",
+                                        "repo": lambda: config.SELF_REPO[0],
+                                        "seed": [("*", "08:30")], "payload": "가짜 관제소."})
+    edge_dir, self_dir = tmp_path / "edge", tmp_path / "self"
+    edge_dir.mkdir()
+    self_dir.mkdir()
+    conn = tracker.connect()
+    mark_catalog_registered(conn)
+    helpers.launch_from_registry(monkeypatch, conn, edge_dir, key="edge")
+    helpers.launch_from_registry(monkeypatch, conn, self_dir, key="wdself")
+    # 관제소 저장소 = wdself. tick 안의 등록 다시 읽기(`config.repos_reload`)가 꽂힌 값을 버리고 다시 재므로 재는 함수를 덮는다.
+    monkeypatch.setattr(config, "_measure_self_repo", lambda: ("wdself", ""))
+    monkeypatch.setattr(config, "SELF_REPO", ("wdself", ""))
+    ids = {}
+    for key in ("fake-none", "fake-edge", "fake-self"):
+        ids[key] = tracker.batch_job_create(conn, key, key, key)
+        tracker.batch_sched_add(conn, ids[key], "*", "08:30")
+    conn.close()
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json=None: path != config.NEUTRAL_DIR)
+    launched, failed = batch.run_due(f"{REFUSE_DAY}T08:35:00")
+    assert (launched, failed) == (2, 0)
+    assert sorted(fired) == sorted([(ids["fake-edge"], str(edge_dir)), (ids["fake-self"], str(self_dir))])
+    assert _last_run(ids["fake-none"]) == [None], "붙든 잡의 슬롯을 건드렸다"
+    rows = _ledger("배치 세션 발사 거절")
+    assert len(rows) == 1 and repos.NO_REPO_NAME in rows[0]["body"], rows
+    assert "세션 잡 1개" in rows[0]["body"], rows
+
+
+def test_a_second_refused_repo_on_the_same_day_still_notifies(monkeypatch, tmp_path):
+    """거절 알림의 하루 한 번은 저장소 묶음마다다 — 아침에 「저장소 없음」이 거절돼 울린 뒤 같은 날 `edge` 까지 거절되면 그
+    알림이 앞 알림의 dedup 에 묻히지 않는다. 같은 묶음이 다시 거절되면 그때는 묻힌다."""
+    import config
+    import helpers
+    import repos
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setattr(batch.dispatch, "run_claude",
+                        lambda payload, seq=None, display=None, **kw: ("l", 0, "backgrounded · abc12345 · x"))
+    fake_job(monkeypatch, "fake-none")
+    fake_job(monkeypatch, "fake-edge", {"name": "가짜 edge", "action": "session", "repo": "edge",
+                                        "seed": [("*", "08:40")], "payload": "가짜 edge."})
+    edge_dir = tmp_path / "edge"
+    edge_dir.mkdir()
+    conn = tracker.connect()
+    mark_catalog_registered(conn)
+    helpers.launch_from_registry(monkeypatch, conn, edge_dir, key="edge")
+    for key, at in (("fake-none", "08:30"), ("fake-edge", "08:40")):
+        tracker.batch_sched_add(conn, tracker.batch_job_create(conn, key, key, key), "*", at)
+    conn.close()
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json=None: path != config.NEUTRAL_DIR)
+    batch.run_due(f"{REFUSE_DAY}T08:35:00")              # 저장소 없음만 거절
+    edge_dir.rmdir()                                     # edge 체크아웃을 옮겼다
+    batch.run_due(f"{REFUSE_DAY}T08:45:00")              # 저장소 없음 + edge 거절
+    batch.run_due(f"{REFUSE_DAY}T08:55:00")              # 같은 묶음 다시
+    rows = _ledger("배치 세션 발사 거절")
+    assert len(rows) == 3, rows
+    assert "edge" not in rows[0]["body"] and "edge" in rows[1]["body"], rows
+    assert [r["gate"] == "dedup" for r in rows] == [False, False, True], rows
+    assert rows[0]["dedup"] != rows[1]["dedup"] == rows[2]["dedup"], rows
+
+
+def test_refusal_notice_lists_every_refused_repo_before_the_reasons(monkeypatch, tmp_path):
+    """알림 본문은 400자에서 잘린다 — 거절된 저장소 이름은 모두 앞에 모으고 사유는 뒤에 싣는다(이슈 #20179).
+    사유가 길어도 뒤쪽 저장소 이름이 잘려 나가지 않는다."""
+    import config
+    import helpers
+    import repos
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setattr(batch.dispatch, "run_claude",
+                        lambda payload, seq=None, display=None, **kw: ("l", 0, "backgrounded · abc12345 · x"))
+    fake_job(monkeypatch, "fake-none")
+    fake_job(monkeypatch, "fake-edge", {"name": "가짜 edge", "action": "session", "repo": "edge",
+                                        "seed": [("*", "08:30")], "payload": "가짜 edge."})
+    edge_dir = tmp_path / "edge"
+    edge_dir.mkdir()
+    conn = tracker.connect()
+    mark_catalog_registered(conn)
+    helpers.launch_from_registry(monkeypatch, conn, edge_dir, key="edge")
+    for key in ("fake-none", "fake-edge"):
+        tracker.batch_sched_add(conn, tracker.batch_job_create(conn, key, key, key), "*", "08:30")
+    conn.close()
+    edge_dir.rmdir()
+    monkeypatch.setattr(repos, "trusted", lambda path, claude_json=None: False)
+
+    def refuse(*, repo=None, kind="launch"):
+        raise repos.NoLaunchRepo("긴 사유 " * 60)
+    monkeypatch.setattr(batch.dispatch, "launch_place_open", refuse)
+    batch.run_due(f"{REFUSE_DAY}T08:35:00")
+    body = _ledger("배치 세션 발사 거절")[0]["body"]
+    assert len(body) <= 400
+    names = [repos.NO_REPO_NAME, "edge"]
+    cut = body.index("긴 사유")
+    assert all(n in body[:cut] for n in names), body
+    assert all(body.count(n) == 1 for n in names), body      # 이름은 앞에 한 번만 — 사유 쪽에 되풀이하지 않는다
 
 
 # ── 실행 이력의 참조 링크(이슈 #715 작업 5) ──────────────────────────────

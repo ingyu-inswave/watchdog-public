@@ -29,7 +29,29 @@ def test_build_context_carries_the_end_pointer():
     assert "--end <완료|절단|인계>" in ctx
 
 
+def test_all_closed_issues_get_the_closed_context():
+    """붙은 이슈가 모두 닫혔으면(이슈 #20158) 닫힌 이슈의 지난 회차라는 주입문이다 — 평소 꼬리(issue-close 가리킴)가 없고,
+    하지 말 일과 새 이슈 권함이 선다. `bin/issue-attach` 의 줄 꼴(`★ #N [상태] 제목 (출처)`) 그대로 먹인다."""
+    ctx = sic.build_context("★ #703 [done] 종료 유형 (launch)\n  #704 [done] 딸린 일 (attach)\n")
+    assert ctx.startswith(sic.CLOSED_HEAD) and ctx.endswith(sic.CLOSED_TAIL)
+    assert "#703" in ctx and "#704" in ctx and sic.TAIL not in ctx
+    for word in ("이미 닫힌", "처음 띄워진 자리", "메인 체크아웃", "커밋하지 않고", "issue-close", "issue-new"):
+        assert word in ctx, word
+
+
+def test_mixed_or_unknown_state_keeps_the_usual_context():
+    """열린 이슈가 하나라도 섞였거나 상태 칸을 못 읽은 줄이 있으면 평소 주입문이다."""
+    for out in ("★ #1 [done] a (launch)\n  #2 [open] b (attach)\n",
+                "★ #1 [doing] a (launch)\n",
+                "★ #1 [done] a (launch)\n  #2 b (attach)\n"):
+        ctx = sic.build_context(out)
+        assert ctx.startswith(sic.HEAD) and ctx.endswith(sic.TAIL), out
+    assert sic.build_context("aaaaaaaa — 붙은 이슈가 없다\n") == ""
+
+
 if __name__ == "__main__":
     test_tail_points_close_to_end_flag()
     test_build_context_carries_the_end_pointer()
+    test_all_closed_issues_get_the_closed_context()
+    test_mixed_or_unknown_state_keeps_the_usual_context()
     print("ok")

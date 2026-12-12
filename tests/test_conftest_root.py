@@ -169,3 +169,38 @@ def test_root_conftest_pins_site_to_missing_file(tmp_path):
     # 다른 값으로 돌리고 싶으면 이름이 다른 변수로 명시한다.
     assert _conftest_site(tmp_path, WATCHDOG_SITE="/elsewhere",
                           WATCHDOG_TEST_SITE=str(real)) == str(real)
+
+
+# ── 셸의 콘솔 주소·토큰 자리 지우기(이슈 #20296) ──────────────────────────
+# `config` 는 import 때 이 env 로 콘솔 주소(`OPS_SVC_BASE`)와 토큰 파일 자리를 정한다. 사본 콘솔을 가리키려 그 값을 준
+# 셸에서 시험을 돌리면 셸의 값이 시험 속 콘솔이 되어, 평문 기본 주소를 전제한 시험이 거짓으로 졌다(12-11 실측 39건).
+_SHELL_CONSOLE_ENV = ("WATCHDOG_OPS", "OPS_SVC_HOST", "OPS_SVC_PORT", "WATCHDOG_TLS_CERT", "WATCHDOG_TOKEN_FILE")
+
+
+def _conftest_console(tmp_path, **extra):
+    """자식에서 루트 conftest 를 실은 뒤의 ({이름: env 값}, `config.OPS_SVC_BASE`, `config.TOKEN_PATH`)."""
+    import json
+    import subprocess
+    import sys
+    code = ("import json, os, sys, conftest, config\n"
+            "print(json.dumps([{k: os.environ.get(k) for k in sys.argv[1:]}, config.OPS_SVC_BASE,"
+            " config.TOKEN_PATH]))\n")
+    p = subprocess.run([sys.executable, "-c", code, *_SHELL_CONSOLE_ENV], cwd=WD,
+                       env=_clean_env(tmp_path, **extra), capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_shell_console_env_does_not_reach_the_suite(tmp_path):
+    """셸이 콘솔 주소(`WATCHDOG_OPS`)·바인드(`OPS_SVC_HOST`·`OPS_SVC_PORT`)·인증서(`WATCHDOG_TLS_CERT`)·토큰 파일
+    (`WATCHDOG_TOKEN_FILE`)을 줘도 conftest 를 실은 뒤에는 값이 없고, 콘솔 주소는 사이트 설정 없는 기본값이다. 값마다
+    주소나 토큰 자리를 바꾸는 꼴로 준다 — 인증서와 토큰 파일은 있어야 먹는다. 값이 필요한 시험은 제 몸에서 monkeypatch 로 준다."""
+    cert, tok = tmp_path / "shell.crt", tmp_path / "shell-token"
+    cert.write_text("x", encoding="utf-8")
+    tok.write_text("shell-token\n", encoding="utf-8")
+    got, base, token_path = _conftest_console(
+        tmp_path, WATCHDOG_OPS="https://127.0.0.1:9", OPS_SVC_HOST="192.0.2.10", OPS_SVC_PORT="8191",
+        WATCHDOG_TLS_CERT=str(cert), WATCHDOG_TOKEN_FILE=str(tok))
+    assert got == {k: None for k in _SHELL_CONSOLE_ENV}
+    assert base == "http://127.0.0.1:8097"
+    assert token_path != str(tok)

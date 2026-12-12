@@ -107,7 +107,7 @@ def test_every_subnav_item_is_a_triple_with_an_icon():
 # ── 닫기 문턱 ────────────────────────────────────────────────────────────
 
 NEED = re.compile(
-    r"var room = window\.innerHeight - sd\.y0;\s*"
+    r"var room = window\.innerHeight - y0;\s*"
     r"var need = Math\.max\((\d+), Math\.min\((\d+), room \* ([0-9.]+)\)\);")
 
 
@@ -140,11 +140,88 @@ def test_close_threshold_is_measured_from_the_room_below_the_finger():
 
 
 def test_close_threshold_is_not_a_share_of_the_sheet_height():
-    """되돌림 방지 — 높이를 보는 식으로 돌아가면 위 사고가 그대로 재발한다."""
-    i = ui.SHEET_JS.index("if (sd.kind === 'close')")
-    block = ui.SHEET_JS[i:i + 600]
-    assert "offsetHeight" not in block
-    assert "window.innerHeight" in block
+    """되돌림 방지 — 메뉴 시트가 높이를 보는 식으로 돌아가면 위 사고가 그대로 재발한다. 높이(`K.close`)를 보는 것은 상세 시트
+    갈래(`if (det)`) 하나뿐이고, 메뉴 시트 갈래는 손가락 아래 남은 거리만 본다(이슈 #20186 — 문턱 식은 `farEnough` 한 곳)."""
+    body = _fn_body(ui.SHEET_JS, "farEnough")
+    det, menu = body.split("var room", 1)
+    assert "if (det)" in det and "esqFeel.K.close" in det
+    assert "offsetHeight" not in menu
+    assert "window.innerHeight" in menu
+
+
+def test_detail_close_reads_k_and_the_release_velocity():
+    """상세 시트 닫힘은 시트 높이 `K.close`(25%) 또는 튕김(`K.flingV` 이상이고 `K.flingMin` 이상) — 값은 손맛 상수 한 곳에서
+    읽는다. 튕김 속도는 놓는 순간 속도다: 머리 끌기는 `esqFeel.drag` 의 `onEnd(off, v)` 의 v, 본문 끌기는 시트 따라가기 값의 속도
+    (`velocity()`) — 누른 때부터의 평균(`Date.now() - sd.t0`)이 아니다(이슈 #20186)."""
+    js = ui.SHEET_JS
+    shuts = _fn_body(js, "shuts")
+    assert "farEnough(dy, y0)" in shuts
+    assert "v >= K.flingV && dy >= K.flingMin" in shuts
+    assert "onEnd: function(off, v){" in js and "headLand(g, off, v" in js
+    end = _fn_body(js, "sdEnd")
+    assert "SF().velocity()" in end and "shuts(" in end
+    assert "sd.t0" not in js and "feel()" not in js and "esqSwipe" not in js
+
+
+def test_sheet_drag_bound_on_head_only():
+    """시트의 Motion 끌기(`esqFeel.drag`)는 스크롤하지 않는 머리 셋(손잡이·머리·그룹 바)에만 묶는다 — 본문에 묶으면 시트 본문을
+    굴려도 굴러가지 않고 끌린다(Motion 이 `touch-action` 을 바꾼다, 설계 2.1). 누를 때(문서 잡기 단계 pointerdown) 묶고 손짓 끝에 푼다."""
+    js = ui.SHEET_JS
+    assert js.count("esqFeel.drag(") == 1
+    assert "var HEAD = '.shandle,.shead,.sgbar';" in js
+    call = js.index("headBind(e, head);")
+    bind = js[js.rindex("document.addEventListener('pointerdown'", 0, call):call]
+    assert "closest(HEAD)" in bind and "isOpen()" in bind
+    assert js[call:call + 40].split("\n")[1].strip() == "}, true);"     # 잡기 단계 — 머리 요소의 리스너보다 먼저
+    assert "esqFeel.drag(head, { axis: 'y', follow: F, min: 0," in _fn_body(js, "headBind")
+    # 손짓이 끝나면(끌기가 안 일어난 누름 포함) 푼다 — 떼기·빼앗김 두 자리
+    assert "headDone(id, true)" in _fn_body(js, "endAll") and "headDone(id)" in _fn_body(js, "cancel")
+
+
+def test_still_head_drag_decides_at_release():
+    """움직임 줄이기면 머리 끌기는 떼는 순간(`endAll` — pointerup) 같은 판정으로 끝자리에 간다. Motion 의 `onEnd` 는 다음 프레임에
+    와서 놓은 첫 프레임에 시트가 아직 끈 자리였다(#20186 Task 9 M5.sheet — 전 상태는 첫 프레임에 숨었다). 행 밀기(swipe.js)의
+    같은 처리와 같은 꼴이고, 뒤따르는 onEnd 는 이미 가른 손짓(`g.done`)이라 아무것도 안 한다. 빼앗긴 손짓(`cancel`)은 판정하지 않는다."""
+    js = ui.SHEET_JS
+    assert "headDone(id, true)" in _fn_body(js, "endAll")
+    assert "headDone(id)" in _fn_body(js, "cancel") and "headDone(id, true)" not in _fn_body(js, "cancel")
+    done = _fn_body(js, "headDone")
+    assert "up && g.on && !g.done && esqFeel.still()" in done
+    assert "headLand(g, SF().get(), SF().velocity(), false)" in done
+    assert done.index("headLand(g, SF().get()") < done.index("afterEnd(")      # 두 프레임 뒤가 아니라 그 자리에서
+    # 끝 소식 없는 끌기의 물러섬은 Motion onEnd(다음 프레임 postRender)보다 뒤 — 0ms 타이머는 엔진에 따라 앞선다(#20186 머지 리뷰)
+    assert "r(function(){ r(fn); })" in _fn_body(js, "afterEnd")
+    ss = ui.SCREENSEND_JS
+    assert "r(function(){ r(fin); })" in ss and "}, 0);\n    }\n    W.addEventListener('pointerup', done" not in ss
+
+
+def test_sheet_hides_after_spring_only():
+    """스프링으로 닫는 시트는 스프링이 끝난 뒤에만 숨는다(지연 없이 — #20185 의 visibility 지연은 CSS 전환으로 닫는 길 몫). 끊긴
+    스프링(`ok` 거짓 — 다시 잡기)·다른 손짓이 이어받은 스프링(`spr !== my`)·그 사이 다시 열린 시트(`isOpen()`)는 숨기지 않는다."""
+    js = ui.SHEET_JS
+    body = _fn_body(js, "settle")
+    then = body[body.index(".then(function(ok){"):]
+    order = [then.index("if (spr !== my) return;"), then.index("if (!ok) return;"),
+             then.index("if (isOpen()) return;"), then.index("unpin(true)")]
+    assert order == sorted(order), order
+    assert body.count("unpin(true)") == 1
+    # 손짓의 숨김은 그 한 곳뿐이다 — 끌어 닫기가 바로 숨기면 시트가 내려가지 않고 그 자리에서 사라진다. 다른 하나는 뒤로 가기
+    # 캐시(bfcache)에서 돌아온 쪽의 초기화(`pageshow`)다
+    restore = js[js.index("window.addEventListener('pageshow'"):]
+    restore = restore[:restore.index("\n  });")]
+    assert js.count("unpin(true)") == 2 and restore.count("unpin(true)") == 1
+    hide = _fn_body(js, "unpin")
+    assert "sheet.style.transition = 'none'" in hide and "void sheet.offsetHeight" in hide
+    # 닫히는 도중 다시 열면(show) 그 스프링을 세운다 — 끝 콜백이 숨기지 않게
+    show = _fn_body(js, "show")
+    assert "spr = null" in show and "SF().stop()" in show
+
+
+def test_no_bare_430_or_025():
+    """손맛 값은 `esqFeel.K` 한 곳이다 — 시트 엔진에 길게 누르기 430·닫힘 25%·높이 전환 220 맨숫자가 남지 않는다(이슈 #20186)."""
+    code = re.sub(r"/\*.*?\*/", "", ui.SHEET_JS, flags=re.S)
+    for n in ("430", "0.25", "220"):
+        assert not re.search(r"(?<![\w.])" + re.escape(n) + r"(?![\w])", code), n
 
 
 # ── CSS 와 JS 가 같은 문턱을 본다 ────────────────────────────────────────
@@ -247,12 +324,58 @@ def test_pull_to_refresh_follows_the_screens_go_address():
 
 
 def test_pull_can_press_a_screen_button_instead_of_reloading():
-    """당기면 화면이 단 단추를 누른다(`[data-ptr-press]`, 저장소 화면의 「모두 점검」 — 이슈 #20028). 그 화면만 당기는 터치를 먹는다:
-    안 먹으면 브라우저가 스크롤로 가져가 pointercancel 이 오고, 모든 화면에서 먹으면 스크롤이 이 처리기를 기다린다."""
+    """당기면 화면이 단 단추를 누른다(`[data-ptr-press]`, 저장소 화면의 「모두 점검」 — 이슈 #20028)."""
     fire = ui.SHEET_JS[ui.SHEET_JS.index("function ptrFire"):]
     assert fire.index("[data-ptr-press]") < fire.index("[data-ptr-go]") and "press.click(); return;" in fire
-    eat = ui.SHEET_JS[ui.SHEET_JS.index("if (document.querySelector('[data-ptr-press]')) {"):][:260]
-    assert "if (pd && e.cancelable) e.preventDefault()" in eat and "passive: false" in eat
+
+
+def _block(js, start, n=900):
+    return js[js.index(start):][:n]
+
+
+def test_touch_pull_survives_the_browser_taking_the_gesture():
+    """맨 위에서 아래로 끄는 손가락은 브라우저가 스크롤로 가져가 pointercancel 이 온다 — 그 뒤 touchmove 로 이어 받아야 폰에서 당겨진다
+    (이슈 #20038, CDP 터치 실측: 셸 당기기 화면 열 곳 모두 안 당겨졌다). 라이브 그물은 `tests/live/pull-touch.mjs`.
+    ① 당기기 대기에 터치 표지를 단다 ② cancel 은 터치 당기기를 걷지 않는다(이벤트 없는 전체 초기화만 걷는다)
+    ③ 이어받기 처리기는 passive 다 — 막는 처리기를 document 에 걸면 어느 화면이든 스크롤이 이 처리기를 기다린다(그래서 #20028 은
+       저장소 화면에만 `preventDefault` 를 걸었다. 그 갈래는 걷었다) ④ 손을 떼면 80px 문턱으로 판정한다 ⑤ 둘째 손가락이면 놓는다.
+    문턱 식은 `ptrOver`(`esqFeel.K.pull` 을 「넘으면」, 이슈 #20186 Task 2) 한 곳이다."""
+    js = ui.SHEET_JS
+    assert "pend = { kind: 'ptr', x0: e.clientX, y0: e.clientY, pid: e.pointerId, touch: e.pointerType === 'touch' }" in js
+    cancel = _block(js, "  function cancel(e){", 1200)
+    assert "var keep = id !== null && ptrTouch();" in cancel
+    assert "if (mine(pd, id) && !keep)" in cancel and "if (mine(pend, id) && !keep)" in cancel
+    for ev in ("touchmove", "touchend", "touchcancel"):
+        i = js.index(f"document.addEventListener('{ev}'")
+        assert "{ passive: true });" in js[i:i + 700], ev
+    assert "passive: false });\n  }" not in js and "e.preventDefault(); }, { passive: false }" not in js
+    end = _block(js, "document.addEventListener('touchend'", 600)
+    assert "if (pd && pd.touch) { if (ptrOver(pd.d)) ptrFire(); else ptrReset(); pd = null; }" in end
+    assert "e.changedTouches" in end
+    move = _block(js, "document.addEventListener('touchmove'", 400)
+    assert "if (e.touches.length !== 1) { ptrDrop(); return; }" in move
+
+
+def test_touch_pull_does_not_start_on_layers_or_over_typed_text():
+    """터치 당기기가 브라우저에 빼앗기지 않게 되자, 끊김이 막아 주던 자리를 따로 막는다(이슈 #20038) — 다시 읽기는 되돌릴 수 없다.
+    떠 있는 층(position:fixed — 검색 창·옆 판)·위로 굴려 둔 안쪽 칸·넘침을 막은 안쪽 칸에서 시작한 손짓, 친 글이 남은 칸이
+    있는 화면은 당기지 않는다. 손짓 중에 쪽이 굴러 내려가면(되민 손가락) 스크롤이다. 라이브 그물은 `tests/live/pull-touch.mjs` [2]
+    (두 막이를 빼면 「친 글」·「검색 창 안」 두 줄이 빨개진다 — 2026-12-09 변이 실측)."""
+    js = ui.SHEET_JS
+    assert "(window.scrollY || document.documentElement.scrollTop || 0) <= 0 && ptrSpot(e.target)) {" in js
+    spot = _block(js, "  function ptrSpot(t){", 600)
+    assert "cs.position === 'fixed') return false" in spot
+    assert "el.scrollTop > 0 || (cs.overscrollBehaviorY && cs.overscrollBehaviorY !== 'auto')" in spot
+    assert "|| typed();" in _block(js, "  function blocked(){", 300)
+    typed = _block(js, "  function typed(){", 400)
+    assert "window.wdFresh.pure" in typed and "[data-fresh-ignore]" in typed and "P.dirty(" in typed
+    track = _block(js, "  function ptrTrack(x, y){", 400)
+    assert "pdy <= 0 || (window.scrollY || document.documentElement.scrollTop || 0) > 0" in track
+
+
+def test_fresh_exposes_the_dirty_rule_the_pull_reads():
+    """당기기는 친 글의 잣대를 web/fresh.js 에서 빌린다 — 이름이 바뀌면 막이가 조용히 꺼진다(`typed()` 가 false 로 떨어진다)."""
+    assert "F.pure={words:words,wants:wants,dirty:dirty," in ui.FRESH_JS
 
 
 # ── 패널(chrome=False)에서는 통째로 빠진다 ───────────────────────────────
@@ -318,6 +441,15 @@ def test_the_chips_row_right_after_the_top_is_always_the_subnav():
                 hrefs = re.findall(r'href="([^"]+)"', chips)
                 assert hrefs in groups.values(), (path, hrefs)
     assert checked >= 20, f"훑은 화면이 {checked}개뿐이다 — 그물이 비었다"
+    # 실측 당시 `/decisions?chrome=0` 이 패널에서 `.top` 인접 칩 띠를 냈는데, 이슈 #20200 판 1 이 그 칩 줄을
+    # 신선도 뿌리(`data-fresh-root`)로 감싸 지금 라우트에는 그런 패널이 없을 수 있다(#20251). 그래도 그물이 I1 을
+    # 다시 잡는지는 본문이 칩 띠로 시작하는 패널을 직접 그려 본다 — 그 패널 body 가 `nochrome` 이어야 걷히지 않는다.
+    if panel_with_chips == 0:
+        html = ui.page("x", '<div class="chips"><a class="chip" href="/x">x</a></div>', active="/decisions",
+                       chrome=False)
+        if TOP_END in html and re.match(r'<div class="chips"', _after_top(html)):
+            assert 'class="nochrome"' in html
+            panel_with_chips += 1
     assert panel_with_chips >= 1, (
         "패널 렌더에서 `.top` 인접 칩 띠를 한 건도 못 봤다 — 이 그물이 I1 을 "
         "다시 잡을 수 있는지 확인해라(실측 당시 `/decisions?chrome=0` 이 그랬다)")

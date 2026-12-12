@@ -355,9 +355,10 @@ def make_server(host=None, port=None, router=None, base=None):
 
 def start_problem():
     """서버를 띄우면 안 되는 사유 — 괜찮으면 빈 값. 접두 꼴(`conf.base_path` 가 SiteError)과 가짜 GitHub 로그인이 사본
-    서버 꼴이 아닌 설정에서 켜진 경우(`webauth.fake_problem`)."""
+    서버 꼴이 아닌 설정에서 켜진 경우(`webauth.fake_problem`). 사내 주소 꼴(`conf.lan_url` 이 SiteError)도 접두처럼 그대로 낸다."""
     from server import webauth
     conf.base_path()
+    conf.lan_url()
     why = webauth.fake_problem()
     return f"WATCHDOG_GITHUB_FAKE 는 시험용 사본 서버에서만 켠다 — {why}" if why else ""
 

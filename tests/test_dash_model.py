@@ -413,3 +413,11 @@ def test_session_rows_go_to_issues_not_talk_list(empty_data):
     assert _row(out, "round")["sheet"]["go"] == ("대화 목록 열기", "/issues")
     agents = {"states": {"dd44": "working"}, "issues": {}}
     assert "/sessions" in _row(_build(empty_data, agents=agents), "snow")["sheet"]["list_html"]
+
+
+def test_repeat_failure_rows_link_to_the_screen_that_holds_the_job(empty_data):
+    """「되풀이 실패」 목록의 줄은 잡마다 갈 곳으로 잇는다 — 머지 큐 카드 몫은 그 카드, 그 밖과 옛 지난 값(href 없음)은 배치 화면."""
+    rows = [{"id": 1, "name": "저장소 작업", "n": 3, "last_at": "2026-12-05T12:00:00", "href": "/settings#merge-rk"},
+            {"id": 2, "name": "남의 잡", "n": 1, "last_at": "2026-12-05T11:00:00"}]
+    html = _row(_build(dict(empty_data, batch_failed_24h=rows)), "brep")["sheet"]["list_html"]
+    assert 'href="/settings#merge-rk"' in html and 'href="/batch"' in html

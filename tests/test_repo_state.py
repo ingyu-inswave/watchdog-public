@@ -177,7 +177,7 @@ def test_계약_열쇠가_상태와_무관하게_같다(w):
     w.repo("cc", bind=False)
     want = {"key", "name", "github", "base", "path", "team", "enabled", "trusted", "redirect", "state", "word", "more",
             "tail", "can_launch", "caps", "fixes", "auto", "probed_at", "open_issues", "folder", "manifest_ok", "absent", "sha",
-            "default", "unpicked", "projects"}
+            "projects"}
     for j in repo_state.judge_all(w.conn, claude_json=str(w.cj)):
         assert set(j) == want
         assert list(j["caps"]) == ["session", "merge", "push", "deploy", "code"]
@@ -690,9 +690,10 @@ def test_꺼짐(w, monkeypatch):
     assert a["caps"]["merge"] == {"s": "none", "cell": "꺼짐", "text": "꺼져 있다", "href": ""}
     assert a["caps"]["push"]["text"].endswith("그대로 돈다")          # 배치 잡은 저장소를 꺼도 돈다(8.4절)
     assert b["caps"]["push"]["cell"] == "꺼짐" and b["caps"]["deploy"]["cell"] == "없음"
-    # 전체 기본 저장소를 끄면 배치 세션이 뜰 자리가 없어 함께 선다
+    # 사이트 기본 저장소를 꺼도 배치 push 는 그대로 돈다 — 안 고른 이슈가 따라 서던 「전체 기본」이 없다(이슈 #20179 판 2)
+    monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "aa")
     monkeypatch.setattr(repos, "repo_key_for", lambda conn, issue_id=None: "aa")
-    assert w.judge("aa")["caps"]["push"]["cell"] == "꺼짐"
+    assert w.judge("aa")["caps"]["push"]["text"].endswith("그대로 돈다")
 
 
 def test_여러_까닭이면_무거운_것과_외_n(w, monkeypatch):
@@ -745,7 +746,10 @@ def test_push_표(w, monkeypatch, push, job, want):
     assert (p["s"], p["cell"], p["text"], j["state"]) == want
     if want[3] == "fix":
         assert (j["word"], j["tail"]) == ("push 안 됨", "머지까지만 된다")
-        assert (j["fixes"][0]["go"] == ("배치 화면 열기", "/batch")) == (want[1] == "안 돎")
+        # 꺼짐·켜진 시각 없음은 머지 큐 카드에서 켜고, 잡 행이 없으면 새 잡 폼이 있는 배치 화면이다(#20168 C11)
+        go = (("배치 화면 열기", "/batch") if want[2] == "배치 작업이 없다"
+              else ("머지 큐 설정 열기", "/settings#merge-aa"))
+        assert (j["fixes"][0]["go"] == go) == (want[1] == "안 돎")
 
 
 def test_배치_시각은_배치_화면의_글과_같은_값이다(w, monkeypatch):
@@ -844,6 +848,23 @@ def test_사람_없이_도는_일_목록(w, monkeypatch):
         {"when": "머지 뒤 · 꺼짐", "what": "요약", "cmd": "세션을 띄운다: 첫 줄"},
         {"when": "push 뒤 · 꺼짐", "what": "ci", "cmd": "관제소 플러그인 작업 proj.ci-check"},
     ]
+
+
+def test_짧은_점검으로_머지하는_저장소는_건너뛴다고_말하지_않는다(w):
+    """`[gate.quick]`(이슈 #20121)은 브랜치가 기준 브랜치를 담아도 짧은 점검이 돈다. 사람 없이 도는 명령 넷이 다 목록에 든다."""
+    w.repo("aa", manifest(
+        "가나", 'all = ["bin/t", "--no-stop"]', 'rerun = ["bin/t", "--rerun"]', "[gate.quick]", 'cmd = ["bin/t", "--short"]',
+        'marks = ["ok"]', "timeout = 60", 'full_paths = ["core.py", "deploy/**"]', 'full_grep = "CREATE +TABLE"'))
+    auto = w.judge("aa")["auto"]
+    assert auto[:4] == [
+        {"when": "머지마다", "what": "짧은 점검", "cmd": "bin/t --short"},
+        {"when": "먼저 전체 시험을 받는 것 · core.py, deploy/** 를 바꾼 요청과 DB 스키마를 고친 요청", "what": "전체 시험",
+         "cmd": "bin/t --all"},
+        {"when": "시험이 지면 기준 브랜치에서", "what": "진 시험만 다시 돌기", "cmd": "bin/t --rerun"},
+        {"when": "전체 시험이 기준 브랜치에서도 지는 짧은 점검에 걸려 멈췄으면", "what": "끝까지 도는 전체 시험",
+         "cmd": "bin/t --no-stop"}]
+    assert auto[4]["what"] == "고치는 Claude 세션" and "시험이 실패하거나" in auto[4]["when"]
+    assert not any("건너뛴다" in a["when"] for a in auto)
 
 
 def test_원_저장소를_따라_받는_명령도_사람_없이_돈다(w):
@@ -988,8 +1009,9 @@ def test_열린_이슈_수가_목록과_같다(w):
     assert (w.judge("edge-x")["open_issues"], w.judge("edge")["open_issues"]) == (207, 1)
 
 
-def test_안_고른_이슈는_전체_기본으로만_온다(w, monkeypatch):
-    """`repos.unpicked_open` 은 `repo_key_for` 가 전체 기본까지 내려가는 열린 이슈 수다 — 한 건씩 물은 것과 같다."""
+def test_안_고른_이슈는_안_정함이다(w, monkeypatch):
+    """`repos.unpicked_open` 은 `repo_key_for` 가 「안 정함」(빈 키)을 내는 열린 이슈 수다 — 한 건씩 물은 것과 같다. 전체 기본(aa)으로
+    오지 않는다(이슈 #20179 판 2)."""
     monkeypatch.setattr(config, "MERGE_REPO_DEFAULT", "aa")
     w.repo("aa")
     w.repo("bb")
@@ -1003,11 +1025,12 @@ def test_안_고른_이슈는_전체_기본으로만_온다(w, monkeypatch):
     w.conn.execute("UPDATE issue SET state='done' WHERE id=?", (ids[4],))
     w.conn.commit()
     live = [i for i in ids if i != ids[4]]
-    want = [i for i in live if repos.repo_key_for(w.conn, i) == "aa"]
-    assert want == [ids[1], ids[3], ids[5]]
+    want = [i for i in live if repos.repo_key_for(w.conn, i) == ""]
+    assert want == [ids[1], ids[3], ids[5]] and repos.unpicked_open(w.conn) == 3
     aa, bb = w.judge("aa"), w.judge("bb")
-    assert (aa["default"], aa["unpicked"], aa["projects"]) == (True, 3, [])
-    assert (bb["default"], bb["unpicked"], bb["projects"]) == (False, 0, ["정한 프로젝트"])
+    assert (aa["projects"], bb["projects"]) == ([], ["정한 프로젝트"]) and "default" not in aa and "unpicked" not in bb
+    facts = repo_state.collect(w.conn)
+    assert "default" not in facts and facts["unpicked"] == 3                      # 「전체 기본」 키가 없다 — 수는 「안 정함」 절이 읽는다
 
 
 def test_판정은_git_을_안_부르고_쓰지_않는다(w, monkeypatch):

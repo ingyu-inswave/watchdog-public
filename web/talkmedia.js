@@ -430,7 +430,8 @@
     if (e.type === 'keydown') {
       var k = e.key;
       if (k === 'Tab') return;
-      if (k === 'Escape') { e.preventDefault(); hide(false); }
+      /* 겹친 층 Esc(이슈 #20292) — 앞 층이 받았으면 비킨다. 닫으면 hide 가 연 칸으로 포커스를 돌린다 */
+      if (k === 'Escape') { if (win._kb0 ? win._kb0.takeEsc(e) : !e.defaultPrevented && (e.preventDefault(), true)) hide(false); }
       else if (k === 'ArrowLeft') { e.preventDefault(); step(-1); }
       else if (k === 'ArrowRight') { e.preventDefault(); step(1); }
       else if (B && (k === 'ArrowUp' || k === 'ArrowDown' || k === 'PageUp' || k === 'PageDown' || k === 'Home' || k === 'End')) {

@@ -37,12 +37,21 @@ def _restore_mine(monkeypatch):
 
 
 def test_load_is_lenient(conn):
-    assert mymenu.load(conn) == []                                   # 행 없음
+    assert mymenu.load(conn) == list(mymenu.DEFAULT_MENU)            # 행 없음 — 기본 메뉴(이슈 #20203, 사이트 설정 없음)
     for raw in ("{", '{"a": 1}', '"/"', "3"):                        # 깨진 JSON·배열 아님
         tracker.setting_set(conn, mymenu.KEY, raw)
         assert mymenu.load(conn) == []
-    tracker.setting_set(conn, mymenu.KEY, json.dumps(["/", 3, "/", OFF, None, "/issues"]))
-    assert mymenu.load(conn) == ["/", OFF, "/issues"]               # 문자열 아닌 칸 버림·겹침은 앞 것·모르는 경로 남김
+    tracker.setting_set(conn, mymenu.KEY, json.dumps(["/docs", 3, "/docs", OFF, None, "/issues"]))
+    assert mymenu.load(conn) == ["/docs", OFF, "/issues"]           # 문자열 아닌 칸 버림·겹침은 앞 것·모르는 경로 남김
+
+
+def test_load_drops_retired_root(conn):
+    """옛 「지금」(`/`)은 이슈 화면으로 합쳐 메뉴에서 빠졌다(#20145 판 2) — 저장값에 남아 있어도 읽을 때 버린다
+    (모르는 경로처럼 남기면 「플러그인 꺼짐」 행으로 선다). 첫 화면 저장값 `/` 도 빈 값이다."""
+    tracker.setting_set(conn, mymenu.KEY, json.dumps(["/", "/merge"]))
+    assert mymenu.load(conn) == ["/merge"]
+    tracker.setting_set(conn, mymenu.HOME_KEY, "/")
+    assert mymenu.load_home(conn) == ""
 
 
 @pytest.mark.parametrize("bad", [["/search"], ["ext:code"], ["https://x.example/a"], ["//evil"], ["/issues", "/issues"],

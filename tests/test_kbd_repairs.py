@@ -793,7 +793,7 @@ def test_1077_escape_leaves_open_menu_to_rowmenu():
 
 def test_1077_focus_keep_contract():
     sk = _js("scroll_keep.js")
-    assert "window._focusKeep={key:key,restore:restore,keyOf:keyOf,save:save};" in sk   # save — #1082 패널 폼
+    assert "window._focusKeep={key:key,restore:restore,keyOf:keyOf,save:save,saveFor:saveFor};" in sk   # save — #1082 패널 폼, saveFor — #20252 판 4 대화 면 ←
     assert "el.closest(ITEM)" in sk and "var FK='esq:fk'" in sk
     # 열쇠는 목록 항목만 — 로드맵 막대의 data-key(같은 값 여럿)를 항목으로 치지 않는다(리뷰 Minor)
     assert "ITEM='.row[data-key], .sl-item[data-key]" in sk

@@ -81,12 +81,13 @@ def test_인박스는_어느_폴더에서_뜨는지_말하고_거기서_바꾼�
     assert text(line_of(f)) == "관제소 폴더에서 뜬다 · ~/bb바꾸기접기"
     assert not re.search(r"<details[^>]* open", f) and "disabled" not in go_button(f) and len(judged_n) == 1
     assert re.findall(r'name="repo" value="([^"]*)"( checked)?( disabled)?', f) == [
-        ("aa", "", ""), ("bb", " checked", ""), ("off", "", " disabled"), ("nt", "", " disabled"), ("aa-fork", "", "")]
+        ("aa", "", ""), ("bb", " checked", ""), ("off", "", " disabled"), ("nt", "", " disabled"), ("aa-fork", "", ""),
+        ("none", "", "")]                                                  # 「저장소 없음」 줄(이슈 #20179 판 5)
 
 
 def test_안_고른_조각은_안_고름이_앞에_서고_목록에_고른_것이_없다(w):  # noqa: F811
-    f = launch_form(idea(w))
-    assert text(line_of(f)).startswith("안 고름 · Alpha 폴더에서 뜬다 · ~/aa")
+    f = launch_form(idea(w))                                       # 꼬리표 없으면 「안 정함」 — 전체 기본(aa)이 아니다(#20179 판 2)
+    assert text(line_of(f)).startswith("안 정함 · 세션을 띄우기 전에 저장소를 고른다") and "세션 못 띄움 · 저장소를 안 정했다" in text(line_of(f))
     assert " checked" not in "".join(re.findall(r'<input type="radio"[^>]*>', f))
 
 
@@ -98,7 +99,7 @@ def test_못_띄우는_저장소면_띄우기만_잠기고_바꾸기는_열려_�
     # 스크립트가 없으면 잠긴 단추를 풀 길이 없다 — 고른 저장소로 보내는 단추가 따로 선다
     assert re.search(r'<noscript><button type="submit"[^>]*>고른 저장소에서 띄우기</button></noscript>', f)
     # 스크립트가 갈아 끼울 줄 — 띄울 수 있는 저장소마다 하나
-    assert re.findall(r'<template data-ib-line="([^"]*)">', f) == ["aa", "bb", "aa-fork"]
+    assert re.findall(r'<template data-ib-line="([^"]*)">', f) == ["aa", "bb", "aa-fork", "none"]
     h = inbox.render_detail("T", iid)
     assert f'action="/inbox/{iid}/promote"' in h and f'action="/inbox/{iid}/delete"' in h
     assert ui.REPOPICK_CSS in h and ui.INBOX_JS in h
@@ -116,15 +117,16 @@ def test_고른_저장소는_띄우기와_함께_간다(w, ran):  # noqa: F811
     code, _h, loc = inbox.handle_launch(iid, {"token": ["T"], "repo": ["bb"], "pf_force": ["1"]})
     assert loc == f"/issues/{iid}", code
     assert [c for c, _p in ran] == ["bb"] and tags(w, iid) == "관제소,repo:bb"
-    assert picked_logs(w, iid) == ["[저장소] 안 고름(Alpha) → 관제소 — 인박스에서 골랐다"]
+    assert picked_logs(w, iid) == ["[저장소] 안 정함 → 관제소 — 인박스에서 골랐다"]
     assert "[저장소]" not in ran[0][1]                                    # 덧붙인 생각이 아니다
 
 
 def test_안_고르고_띄우면_값이_그대로다(w, ran):  # noqa: F811
+    """안 정한 조각은 전체 기본에서 뜨지 않고 거절한다(#20179 판 2) — 값은 어느 쪽도 그대로다."""
     a, b = idea(w), idea(w, "repo:bb")
-    for iid in (a, b):
-        assert inbox.handle_launch(iid, {"token": ["T"], "pf_force": ["1"]})[2] == f"/issues/{iid}"
-    assert [c for c, _p in ran] == ["aa", "bb"] and (tags(w, a) or "", tags(w, b)) == ("", "repo:bb")
+    assert inbox.handle_launch(a, {"token": ["T"], "pf_force": ["1"]})[2] == ""
+    assert inbox.handle_launch(b, {"token": ["T"], "pf_force": ["1"]})[2] == f"/issues/{b}"
+    assert [c for c, _p in ran] == ["bb"] and (tags(w, a) or "", tags(w, b)) == ("", "repo:bb")
 
 
 def test_확인_화면을_거쳐도_고른_저장소에서_뜬다(w, ran):  # noqa: F811
@@ -147,6 +149,17 @@ def test_못_띄우는_저장소는_조각을_쓰기_전에_거절한다(w, ran,
     got, html, loc = inbox.handle_launch(iid, {"token": ["T"], "pf_force": ["1"], **({"repo": [key]} if key else {})})
     assert (got, loc) == (code, "") and say in text(html) and f'href="/inbox/{iid}"' in html
     assert tracker.get(w, iid)["kind"] == "idea" and tags(w, iid) == had and ran == [] and picked_logs(w, iid) == []
+
+
+def test_머지_요청이_줄에_선_조각은_저장소를_바꾸지_않고_안_띄운다(w, ran):  # noqa: F811
+    """다시 고르기의 서버 규칙(이슈 #20179 판 2 작업 3)이 인박스 띄우기에도 걸린다."""
+    iid = idea(w, "repo:aa")
+    w.execute("INSERT INTO merge_request(issue_id, repo, branch, state, created, updated) VALUES(?,'aa','wt','waiting','t','t')",
+              (iid,))
+    w.commit()
+    got, html, loc = inbox.handle_launch(iid, {"token": ["T"], "pf_force": ["1"], "repo": ["bb"]})
+    assert (got, loc) == (409, "") and "머지 요청이 줄에 서 있다 — 머지되거나 빠진 뒤 바꾼다. 아무것도 만들지 않았다" in text(html)
+    assert tracker.get(w, iid)["kind"] == "idea" and tags(w, iid) == "repo:aa" and ran == [] and picked_logs(w, iid) == []
 
 
 def test_못_띄우는_조각도_이슈로만_올리기는_된다(w):  # noqa: F811
@@ -206,7 +219,7 @@ def test_맡기기_판이_폴더를_말하고_바꾸기는_없다(w, lc, judged_
     for where in "dp":
         info = row_of(h, a, where).split('class="rp-info"')[1]
         assert "관제소 폴더에서 뜬다 · ~/bb" in text(info) and "안 고름" not in info and "바꾸기" not in info
-        assert "안 고름 · Alpha 폴더에서 뜬다 · ~/aa" in text(row_of(h, b, where))
+        assert "안 정함 · 세션을 띄우기 전에 저장소를 고른다세션 못 띄움 · 저장소를 안 정했다" in text(row_of(h, b, where))      # 「안 정함」(#20179 판 2)
         assert f'action="/delegate/give/{a}"' in row_of(h, a, where)
 
 
@@ -270,12 +283,13 @@ def in_bb_project(conn, ids):
         assert tracker.set_issue_projects(conn, i, [tracker.project_get(conn, "pj")["id"]])
 
 
-def test_안_고른_것과_같은_저장소_태그는_갈린_것이_아니다(w, lc, ran, judged_n):  # noqa: F811
+def test_안_고른_것과_같은_저장소_태그는_갈린_것이다(w, lc, ran, judged_n):  # noqa: F811
+    """안 고른 이슈는 「안 정함」이라 전체 기본(aa)과 한 저장소가 아니다(#20179 판 2)."""
     ids = chunk(w, "", "repo:aa", "")
     f = confirm(lc)
-    assert len(judged_n) == 1 and not locked(f) and shown(f) == ["Alpha 폴더에서 뜬다 · ~/aa"]
-    assert give(lc, ids)[0] == 302
-    assert [c for c, _p in ran] == ["aa"] and repos.tag_repo(tags(w, newest(w))) == "aa"
+    assert len(judged_n) == 1 and locked(f) and shown(f) == [
+        "저장소가 갈린다저장소를 안 정했다 2건 · Alpha 1건. 한 세션은 한 폴더에서 돈다. 한 저장소 것만 남기면 맡길 수 있다."]
+    assert give(lc, ids)[0] == 409 and ran == []
 
 
 def test_일부만_태그를_달아도_묶음은_그_저장소에서_뜬다(w, lc, ran):  # noqa: F811
@@ -288,12 +302,13 @@ def test_일부만_태그를_달아도_묶음은_그_저장소에서_뜬다(w, l
 
 def test_모두_안_골랐으면_묶음도_안_고른_채다(w, lc, ran):  # noqa: F811
     ids = chunk(w, "", "", "")
-    assert shown(confirm(lc)) == ["안 고름 · Alpha 폴더에서 뜬다 · ~/aa"] and give(lc, ids)[0] == 302
-    assert [c for c, _p in ran] == ["aa"] and tags(w, newest(w)) == "묶음"
+    n = count(w)
+    assert shown(confirm(lc)) == ["안 정함 · 세션을 띄우기 전에 저장소를 고른다세션 못 띄움 · 저장소를 안 정했다"] and give(lc, ids)[0] == 409   # 「안 정함」(#20179 판 2)
+    assert ran == [] and count(w) == n
 
 
 def test_모두_프로젝트_기본이어도_그_저장소에서_뜬다(w, lc, ran):  # noqa: F811
-    """묶음 이슈는 그 프로젝트에 안 묶인다 — 태그가 없으면 전체 기본에서 뜬다."""
+    """묶음 이슈는 그 프로젝트에 안 묶인다 — 태그가 없으면 원래 이슈들의 프로젝트 기본을 꼬리표로 단다."""
     ids = chunk(w, "", "", "")
     in_bb_project(w, ids)
     assert shown(confirm(lc)) == ["안 고름 · 관제소 폴더에서 뜬다 · ~/bb"] and give(lc, ids)[0] == 302
@@ -301,14 +316,14 @@ def test_모두_프로젝트_기본이어도_그_저장소에서_뜬다(w, lc, r
 
 
 def test_묶음이_팀_이슈가_되면_맡기기_전에_말한다(w, team, lc, ran):  # noqa: F811
-    """묶음 본문에 원래 이슈의 번호와 제목이 실려 팀 서버로 간다 — 안 고른 개인 이슈가 섞였어도 그렇다. 묶음에 저장소가 안 달리면 개인이다."""
+    """묶음 본문에 원래 이슈의 번호와 제목이 실려 팀 서버로 간다. 묶음에 저장소가 안 달리면 개인이다."""
     say = "팀 이슈로 만든다. 고른 이슈의 번호와 제목이 팀 서버로 간다."
-    ids = chunk(w, "", "repo:aa", "")
+    ids = chunk(w, "repo:aa", "repo:aa", "repo:aa")                        # 안 고른 것은 「안 정함」이라 갈린다(#20179 판 2)
     assert say not in confirm(lc)
     w.execute("UPDATE repo SET team=1 WHERE key='aa'")
     w.commit()
     f = confirm(lc)
-    assert shown(f) == ["Alpha 폴더에서 뜬다 · ~/aa" + say] and f.count(say) == 1      # 안 고른 둘만 남기면 묶음도 안 고른 것이라 안 말한다
+    assert shown(f) == ["Alpha 폴더에서 뜬다 · ~/aa" + say] and f.count(say) == 1
     assert give(lc, ids)[0] == 302 and team == [newest(w)]
 
 
@@ -318,11 +333,11 @@ def test_프로젝트_기본이_팀_저장소인_묶음도_말한다(w, team, lc
 
 
 def test_저장소가_갈리면_잠그고_세어_보이고_서버도_거절한다(w, lc, ran):  # noqa: F811
-    ids, say = chunk(w, "repo:bb", "", "repo:aa"), "Alpha 2건 · 관제소 1건. 한 세션은 한 폴더에서 돈다. 한 저장소 것만 남기면 맡길 수 있다."
+    ids, say = chunk(w, "repo:bb", "repo:aa", "repo:aa"), "Alpha 2건 · 관제소 1건. 한 세션은 한 폴더에서 돈다. 한 저장소 것만 남기면 맡길 수 있다."
     f, n = confirm(lc), count(w)
     assert locked(f) and shown(f) == ["저장소가 갈린다" + say]
     assert re.findall(r'data-repo="([^"]*)" data-name="([^"]*)"( data-picked)?', f) == [
-        ("bb", "관제소", " data-picked"), ("aa", "Alpha", ""), ("aa", "Alpha", " data-picked")]
+        ("bb", "관제소", " data-picked"), ("aa", "Alpha", " data-picked"), ("aa", "Alpha", " data-picked")]
     code, loc, body = give(lc, ids)
     assert code == 409 and not loc and "저장소가 갈린다" in body and say in body and count(w) == n and ran == []
     assert give(lc, ids[1:])[0] == 302 and [c for c, _p in ran] == ["aa"]          # 한 저장소 것만 남기면 뜬다

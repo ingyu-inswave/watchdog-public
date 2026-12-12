@@ -66,8 +66,31 @@ const row = (k) => `.sheet>#iset details[data-keep="iset-${k}"]`;
 const val = (p, k) => p.evaluate(k => document.querySelector(`[data-rk-part="${k}-v"]`).innerText.replace(/\s+/g, ' ').trim(), k);
 const toast = (p) => p.evaluate(() => { const t = document.querySelector('.nx-toast'); return t ? [t.querySelector('span').textContent, !!t.querySelector('button')] : null; });
 const said = (p, t) => p.waitForFunction(t => { const e = document.querySelector('.nx-toast span'); return e && e.textContent.startsWith(t); }, t);
+/* 폰은 머리의 ⋯ 를 걷었다(`data-pc`) — 떠 있는 메뉴 「이 화면」의 「더 보기」가 대신 누른다(이슈 #20111 판 4 결정 47) */
+const moreCell = async (p) => { await p.tap('label.fabmain'); await p.waitForTimeout(350); await p.tap('.fabact[data-fk=more]'); };
 const tail = (p) => p.evaluate(() => document.querySelector('.id-tail .a').innerText.replace(/\s+/g, ' ').trim());
 const idle = (p, k) => p.waitForFunction(k => !document.querySelector(`#iset form[data-rk-part="${k}"]`).hasAttribute('aria-busy'), k);
+/* 상태가 서는 두 자리 — 꼬리 줄 첫 글, 설정 칸의 값과 고르기 — 와 머리 「완료」가 서 있나 */
+const states = (p) => p.evaluate(() => ({ tail: document.querySelector('.id-tail .a').innerText.split('·')[0].trim(),
+  v: document.querySelector('[data-rk-part="state-v"]').innerText.trim(), sel: document.querySelector('#iset form[data-rk-part="state"] select[name=state]').value,
+  btn: !!document.querySelector('.id-done form:not([hidden])'), bar: !!document.querySelector('.fr-bar') }));
+const turns = (p, word) => p.waitForFunction(w => document.querySelector('[data-rk-part="state-v"]').innerText.trim() === w, word, { timeout: 4000 }).catch(() => {});
+async function closeAndUndo(desk) {
+  const p = await open('', desk), out = { start: await states(p) };
+  if (desk) await p.click('.id-done button');
+  else { await p.tap('label.fabmain'); await p.waitForTimeout(350); await p.tap('.fabact[data-fk=done]'); }      /* 폰은 머리 단추가 걷혀 「이 화면」 칸이 누른다 */
+  await p.waitForSelector('#launch [data-dg-undo]'); await turns(p, '완료');
+  out.closed = await states(p);
+  out.lineUndo = await p.evaluate(() => document.querySelector('#launch [data-dg-undo]').getClientRects().length > 0);      /* 폰도 알림 줄 10초 뒤에 진단 줄 「취소」가 남는다 */
+  await snap(p, (desk ? 'done-desk' : 'done-phone') + '-closed');
+  if (!desk) { await p.tap('.id-tail'); await p.waitForTimeout(350); out.sheet = await p.evaluate(() => document.querySelector('.sheet #iset [data-rk-part="state-v"]').innerText.trim()); await p.keyboard.press('Escape'); await home(p); }
+  if (desk) await p.click('#launch [data-dg-undo]'); else await p.tap('.nx-toast button');
+  await p.waitForFunction(() => document.querySelector('.id-done form:not([hidden])')); await turns(p, '열림');      /* 폰은 단추가 그려지지 않는다 — 숨김 표지만 본다 */
+  out.undone = await states(p);
+  await snap(p, (desk ? 'done-desk' : 'done-phone') + '-undone');
+  out.posts = posts.map(x => [x[0], x[1].state, x[1].undo || '']);
+  return out;
+}
 const S = {
   /* 꼬리 줄 → 시트 → 닫는 길 넷. 노드는 늘 제자리로 */
   async sheet() {
@@ -100,7 +123,10 @@ const S = {
     await idle(p, 'prio');
     out.saved = { toast: await toast(p), v: await val(p, 'prio'), tail: await tail(p), at: await at(p), open: await p.evaluate(s => document.querySelector(s).open, row('prio')), n: posts.length,
       edit: await p.evaluate(() => [document.querySelector('.pane.edit [name=prio]').value, wdFresh.pure.dirty(document.querySelector('.pane.edit [name=prio]')), document.querySelector('.pane.edit [name=title]').value, wdFresh.pure.dirty(document.querySelector('.pane.edit [name=title]'))]), btn: await p.evaluate(s => document.querySelector(s).getClientRects().length, row('prio') + ' .btns') };
-    /* 알림이 시트 위에서 보이고 눌리나 */
+    /* 알림이 시트 위에서 보이고 눌리나 — 들어오는 움직임(EF.enter, 이슈 #20186)이 끝난 뒤에 잰다. 도는 동안은 크기가 줄어 있어
+       느린 기계(게이트의 낮은 우선순위)에서 44 를 못 넘는다(이슈 #20251) */
+    await p.waitForFunction(() => { const t = document.querySelector('.nx-toast'), c = t && getComputedStyle(t);   /* Motion 은 scale·y 를 WAAPI 밖에서 돌리기도 한다 — 끝 꼴로 본다 */
+      return t && !t.getAnimations({ subtree: true }).some(a => a.playState === 'running') && ['none', 'matrix(1, 0, 0, 1, 0, 0)'].includes(c.transform) && c.opacity === '1'; });
     out.hit = await p.evaluate(() => { const t = document.querySelector('.nx-toast button'), r = t.getBoundingClientRect(), e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
       return { top: e === t, h: r.height, w: r.width, z: [getComputedStyle(t.parentNode).zIndex, getComputedStyle(document.querySelector('.sheet')).zIndex], inert: !!t.closest('[inert]') }; });
     await snap(p, 'toast');
@@ -145,6 +171,9 @@ const S = {
     out.posts = posts;
     return out;
   },
+  /* 머리 「완료」(이슈 #20144) — 닫으면 꼬리 줄과 설정 칸의 상태가 쪽을 다시 읽지 않아도 「완료」로, 취소하면 앞 상태로 돌아온다 */
+  async doneDesk() { return closeAndUndo(true); },
+  async donePhone() { return closeAndUndo(false); },
   /* 판 밖 등록 물음이 남은 이슈의 완료 — 조용히 실패하지 않고 지금의 경고 화면 */
   async ask() {
     const p = await open(), out = {};
@@ -199,7 +228,7 @@ const S = {
   /* 폰의 ⋯ — 시트에 담기고 요약설명이 보인다. 주소로 와도 같다 */
   async more() {
     let p = await open(), out = {};
-    await p.tap('#imore>summary');
+    await moreCell(p);
     out.up = await at(p);
     out.sum = await p.evaluate(() => document.querySelector('.sheet #summary>summary').getClientRects().length);
     out.pos = await p.evaluate(() => getComputedStyle(document.querySelector('.sheet>.id-mpanel')).position);
@@ -261,7 +290,7 @@ const S = {
   /* ⋯ 시트 안 접이의 「바꾸기」 — 시트를 비키고 저장소 시트가 선다. 설정 시트의 저장소 줄은 그 자리에서 고른다 */
   async repo() {
     const p = await open(), out = {};
-    await p.tap('#imore>summary'); await p.tap('.sheet .lfold>summary'); await p.waitForTimeout(400);
+    await moreCell(p); await p.tap('.sheet .lfold>summary'); await p.waitForTimeout(400);
     out.fold = await p.evaluate(() => document.querySelector('.sheet .lfold form.lform').getClientRects().length);
     await snap(p, 'fold');
     await p.tap('.sheet a[href="#irepo"]:visible'); await home(p);
@@ -279,7 +308,7 @@ const S = {
   async launch() {
     const p = await open(), out = {};
     await p.route('**/session', r => r.fulfill({ status: 204, body: '' }));      /* 화면은 남는다 — 누른 뒤의 꼴을 본다 */
-    await p.tap('#imore>summary'); await p.tap('.sheet .lfold>summary'); await p.waitForTimeout(400);
+    await moreCell(p); await p.tap('.sheet .lfold>summary'); await p.waitForTimeout(400);
     await p.evaluate(() => { document.querySelector('.sheet .lfold form[data-launch] .acts button[type=submit]').click(); });
     await home(p);
     out.busy = await p.evaluate(() => [document.getElementById('launch').dataset.busy, document.querySelector('.id-mpanel').parentNode.id]);
@@ -313,7 +342,7 @@ const S = {
     await p.setViewportSize({ width: 1200, height: 900 }); await home(p);
     out.wide = [await at(p), await p.evaluate(() => document.querySelector('#iset [name=tags]').value)];
     await p.setViewportSize({ width: 390, height: 844 });
-    await p.tap('#imore>summary'); await p.evaluate(() => { esqSheet.close(); esqSheet.open('<p>남의 시트</p>', {}); });      /* 내려가는 사이 다른 시트 */
+    await moreCell(p); await p.evaluate(() => { esqSheet.close(); esqSheet.open('<p>남의 시트</p>', {}); });      /* 내려가는 사이 다른 시트 */
     await p.waitForTimeout(500);
     out.over = [await p.evaluate(() => document.querySelector('.id-mpanel').parentNode.id), await p.evaluate(() => document.querySelector('.sheet').innerText.trim())];
     return out;
@@ -390,6 +419,22 @@ def test_state_goes_to_the_state_route_and_comes_back_exactly(live, conn, tmp_pa
     assert got["posts"][2][1] == {"token": "tok", "back": "/issues", "state": "done", "was": "open", "undo_any": "1", "end": "완료", "fmt": "json"}
     row = tracker.get(conn, iid)
     assert (row["state"], row["end_kind"]) == ("open", "")
+
+
+@pytest.mark.parametrize("scene,was,word", [("doneDesk", "open", "열림"), ("donePhone", "doing", "진행")])
+def test_head_done_redraws_tail_and_state_row_and_undo_brings_them_back(live, conn, tmp_path, scene, was, word):
+    """이슈 #20144 — 머리 「완료」로 닫으면 꼬리 줄과 설정 칸의 상태가 쪽을 다시 읽지 않아도 「완료」가 되고, 취소하면 닫기 전 상태로 돌아온다."""
+    iid = _issue(conn, state=was)
+    got = _run(live, scene, iid, tmp_path)
+    look = lambda s: (s["tail"].endswith(s["v"]), s["v"], s["sel"], s["btn"])  # noqa: E731
+    assert look(got["start"]) == (True, word, was, True)
+    assert look(got["closed"]) == (True, "완료", "done", False)
+    assert look(got["undone"]) == (True, word, was, True)
+    assert got["lineUndo"]                                              # 폰도 진단 줄에 「취소」가 남는다
+    if scene == "donePhone":
+        assert got["sheet"] == "완료"                                   # 꼬리 줄을 눌러 연 설정 시트도 같은 값
+    assert got["posts"] == [["/state", "done", ""], ["/state", was, "1"]]
+    assert tracker.get(conn, iid)["state"] == was
 
 
 def test_closing_with_an_open_register_question_shows_the_warning_page(live, conn, tmp_path):

@@ -514,6 +514,113 @@ def test_build_unreadable_registry_sets_live_unknown(conn, monkeypatch):
     assert chain_state.build(conn, a)["live_unknown"] is True
 
 
+# ------------------------------------------------------------ build(work=True) — 일 층(이슈 #20134 판 B)
+
+def _came_from(conn, iid, origin):
+    """손으로 넣는 `from_id` — 만들 때 규칙(`tracker._resolve_from`)을 거치지 않는다. 처음 쪽보다 늦게 생긴 꼴로 둔다."""
+    conn.execute("UPDATE issue SET from_id=?, created=? WHERE id=?", (origin, _ts(1), iid))
+    conn.execute("UPDATE issue SET created=? WHERE id=?", (_ts(10), origin))
+    conn.commit()
+
+
+BUILD_KEYS = {"root", "members", "open", "done", "live_unknown"}
+
+
+def test_build_without_work_has_no_work_key(conn):
+    a = _issue(conn)
+    b = _issue(conn, session=True)
+    _came_from(conn, b, a)
+    assert set(chain_state.build(conn, a, live=set())) == BUILD_KEYS
+    assert set(chain_state.build(conn, a, live=set(), work=False)) == BUILD_KEYS
+
+
+def test_build_work_adds_blockers_from_from_id(conn):
+    a = _issue(conn, state="done")
+    b = _issue(conn, session=True)
+    _came_from(conn, b, a)
+    out = chain_state.build(conn, a, live=set(), work=True)
+    assert set(out) == BUILD_KEYS | {"work"}
+    assert [m["id"] for m in out["members"]] == [a] and out["open"] == [] and out["done"] is True   # 부모 칸 사슬은 그대로
+    w = out["work"]
+    assert w["first"]["id"] == a and w["blocking"] == [b] and w["left"] == []
+    assert [o["id"] for o in w["open"]] == [b]
+    o = w["open"][0]
+    assert set(o) == {"id", "title", "state", "role", "kind", "word", "why", "miss", "restart", "handoff", "next", "at", "refs"}
+    k = _kind(conn, b, live=set())                                       # 같은 `kind_of` 판정이다
+    assert o["kind"] == k["kind"] == "idle" and (o["word"], o["why"]) == (k["word"], k["why"])
+    assert o["restart"] == chain_state.LAUNCH_AGAIN.format(n=b)          # 세션이 있었다 → 다음 회차
+
+
+def test_build_work_open_skips_parent_chain_and_keeps_left(conn):
+    """부모 칸 사슬 안의 열린 것은 기존 `open` 에만 있고, 사슬 밖의 열린 막는 것 다음에 열린 남겨 둔 것이 선다."""
+    a = _issue(conn)
+    c = _child(conn, a)
+    b = _issue(conn, session=True)
+    d = _issue(conn)                                                     # 안 띄운 이어 생긴 것 → 남겨 둔 것
+    _came_from(conn, b, a)
+    _came_from(conn, d, a)
+    out = chain_state.build(conn, a, live=set(), work=True)
+    assert sorted(o["id"] for o in out["open"]) == [a, c]
+    assert out["work"]["blocking"] == [a, c, b] and out["work"]["left"] == [d]
+    assert [o["id"] for o in out["work"]["open"]] == [b, d]
+
+
+def test_build_work_error_keeps_chain_keys(conn, monkeypatch):
+    a = _issue(conn)
+    b = _child(conn, a)
+    plain = chain_state.build(conn, a, live=set())
+
+    def boom(*x, **k):
+        raise RuntimeError("일 계산\n터짐")
+    monkeypatch.setattr(chain_state.workspan, "work_of", boom)
+    out = chain_state.build(conn, a, live=set(), work=True)
+    assert out["work"] == {"error": "RuntimeError: 일 계산 터짐"}
+    assert {k: out[k] for k in BUILD_KEYS} == plain and [m["id"] for m in out["members"]] == [a, b]
+
+
+@pytest.mark.parametrize("where", ["row", "next"])
+def test_build_work_row_error_keeps_chain_keys(conn, monkeypatch, where):
+    """사슬 밖 일 층 행(`_open_row`)이나 그 `next` 채우기가 터져도 `work` 만 실패 표지이고 기존 키는 work 없는 호출과 같다."""
+    import now_model
+    a = _issue(conn)
+    c = _child(conn, a)
+    b = _issue(conn, session=True)
+    _came_from(conn, b, a)
+    plain = chain_state.build(conn, a, live=set())
+    if where == "row":
+        real = chain_state._open_row
+
+        def boom(conn_, r, *x, **k):
+            if r["id"] == b:
+                raise ValueError("행 터짐")
+            return real(conn_, r, *x, **k)
+        monkeypatch.setattr(chain_state, "_open_row", boom)
+    else:
+        real = now_model.next_pans
+
+        def boom(conn_, iid, **k):
+            if iid == b:
+                raise ValueError("행 터짐")
+            return real(conn_, iid, **k)
+        monkeypatch.setattr(now_model, "next_pans", boom)
+    out = chain_state.build(conn, a, live=set(), work=True)
+    assert out["work"] == {"error": "ValueError: 행 터짐"}
+    assert {k: out[k] for k in BUILD_KEYS} == plain and sorted(o["id"] for o in out["open"]) == [a, c]
+
+
+def test_build_work_reads_registry_once(conn, monkeypatch):
+    a = _issue(conn, state="done")
+    b = _issue(conn, session=True)
+    _came_from(conn, b, a)
+    seen = []
+    real = chain_state.live_ids
+    monkeypatch.setattr(chain_state, "live_ids", lambda c, ids: seen.append(list(ids)) or real(c, ids))
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *x, **k: [])
+    out = chain_state.build(conn, a, work=True)
+    assert len(seen) == 1 and a in seen[0] and b in seen[0]
+    assert out["live_unknown"] is False and out["work"]["open"][0]["id"] == b
+
+
 def test_build_judges_mid_member_too(conn):                         # 열린 부모가 끊겼는데 자식이 열려 있어도 숨기지 않는다
     a = _issue(conn, session=True, session_age_h=3)
     _log(conn, a, B1_BLOCKED, 1)

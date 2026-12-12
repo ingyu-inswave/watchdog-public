@@ -110,6 +110,52 @@ def test_verdict_table(kw, want):
     assert tuple(sl.verdict(_sig(**kw))) == want
 
 
+# 닫힌 이슈의 회차는 무엇보다 먼저 끝남이다(이슈 #20158) — 권한 요청·결정·막힘·일함 어느 신호가 서도
+@pytest.mark.parametrize("kw", [
+    dict(), dict(block="perm"), dict(open_decisions=((1, "x"),)), dict(tempo="blocked"), dict(block="ask"),
+    dict(live=None), dict(live=False, block="", relaunch=True), dict(quiet_min=40),
+])
+def test_closed_issue_round_is_ended_first(kw):
+    assert tuple(sl.verdict(_sig(closed=True, **kw))) == ("ended", "closed")
+
+
+def test_closed_status_line_says_the_issue_is_closed():
+    v = sl.Verdict("ended", "closed")
+    assert sl.status_line(v, _sig(closed=True), {"last_phase": "리뷰"}) == "끝남 · 이슈 닫힘 · 세션은 열려 있음"
+    assert sl.status_line(v, _sig(closed=True, live=False, limit_resets="5pm"), {}) == "끝남 · 이슈 닫힘"
+
+
+def test_collect_fills_closed_from_the_issue_state(conn, tmp_path, monkeypatch):
+    """사람이 닫힌 이슈의 지난 회차를 열어 되살렸다 — 산 세션이 일하는 중이어도 끝남이다."""
+    iid = tracker.create(conn, "닫힘", size="M")
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _registry(tmp_path, monkeypatch)
+    _transcript([tool_use("Bash", "t", ts="2026-10-12T05:58:00.000Z")])
+    _job(BG, {"state": "working", "tempo": "active"}, timeline_at="2026-10-12T05:58:00.000Z")
+    s = _collect(conn, iid)
+    assert not s.closed and sl.verdict(s) == ("work", "working")
+    conn.execute("UPDATE issue SET state='done' WHERE id=?", (iid,)); conn.commit()
+    s = _collect(conn, iid)
+    assert s.closed and s.live and sl.verdict(s) == ("ended", "closed")
+
+
+def test_collect_keeps_a_session_that_also_serves_an_open_issue(conn, tmp_path, monkeypatch):
+    """주 이슈는 닫혔지만 같은 세션이 열린 이슈에도 붙어 그 일을 한다(독립 리뷰 Important) — 끝남으로 숨기지 않는다.
+    정리·관전·훅이 쓰는 「연결된 이슈가 모두 닫혔나」(`tracker.closed_bg_ids`)와 같은 자로 잰다."""
+    iid = tracker.create(conn, "닫힌 주 이슈", size="M")
+    other = tracker.create(conn, "붙인 열린 이슈", size="M")
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _sess(conn, other, BG, "2026-10-12T14:05:00", origin="attach", sid=SID)
+    conn.execute("UPDATE issue SET state='done' WHERE id=?", (iid,)); conn.commit()
+    _registry(tmp_path, monkeypatch)
+    _transcript([tool_use("Bash", "t", ts="2026-10-12T05:58:00.000Z")])
+    _job(BG, {"state": "working", "tempo": "active"}, timeline_at="2026-10-12T05:58:00.000Z")
+    s = _collect(conn, iid)
+    assert not s.closed and sl.verdict(s) == ("work", "working")
+    conn.execute("UPDATE issue SET state='done' WHERE id=?", (other,)); conn.commit()
+    assert _collect(conn, iid).closed                         # 둘 다 닫히면 그때 끝남
+
+
 # ── 신호 모으기 ──
 def _registry(tmp_path, monkeypatch, sid=SID, status="busy"):
     root = os.environ["WATCHDOG_CLAUDE_SESSIONS"]
@@ -266,7 +312,7 @@ def test_relaunch_wait_only_latest_open_and_no_wait_tag(conn):
     conn.execute("UPDATE issue SET tags='wait:merge' WHERE id=?", (iid,)); conn.commit()
     assert sl.verdict(_collect(conn, iid, registry=[])) == ("ended", "machine")
     conn.execute("UPDATE issue SET tags='', state='done' WHERE id=?", (iid,)); conn.commit()
-    assert sl.verdict(_collect(conn, iid, registry=[])) == ("ended", "done")
+    assert sl.verdict(_collect(conn, iid, registry=[])) == ("ended", "closed")      # 닫힌 이슈(이슈 #20158)
 
 
 # ── 끝난 시각(spec 4.2) — 목록 속도(spec 6.4): mangru 시각이 있으면 대화 기록을 열지 않는다 ──

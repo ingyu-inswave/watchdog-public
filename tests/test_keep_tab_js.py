@@ -7,6 +7,8 @@ import subprocess
 
 import commits
 import issues
+import livediff
+import projects
 import tracker
 import ui
 from test_decpanel_js import PW, needs_browser
@@ -121,3 +123,75 @@ def test_body_shows_three_lines_on_phones_only(tmp_path, monkeypatch):
         assert opened["lines"] > 10 and "접기" in opened["label"] and "펼치기" not in opened["label"] and opened["edit"], got
         assert shut["h"] >= 44 and shut["over"] == opened["over"] == 0, got
     assert got["desk"]["shut"]["lines"] > 10 and got["desk"]["shut"]["label"] == "" and got["desk"]["shut"]["edit"], got
+
+
+_SWAP_JS = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const A = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const b = await chromium.launch();
+const page = await (await b.newContext()).newPage();
+let n = 0, fold = true;
+const list = () => `<div id="livebody" data-lvfp="${n}" data-lvv="/v" data-lvfrag="/frag" data-lvpoll="30"><p id="n">${n}</p><a id="top" href="/live/a">a</a>`
+  + (fold ? `<details id="rest" data-keep-tab="rest"><summary>쉬는 것</summary><a id="in" href="/live/b">b</a></details>` : '') + `</div>`;
+await page.route('**/*', r => { const p = new URL(r.request().url()).pathname;
+  r.fulfill(p === '/v' ? { status: 200, contentType: 'application/json', body: JSON.stringify({ fp: String(n) }) }
+    : { status: 200, contentType: 'text/html', body: p === '/frag' ? list() : '<!doctype html><meta charset=utf-8>' + list() + `<script>${A.keep}</script><script>${A.live}</script>` }); });
+const swap = async () => { n++; await page.waitForFunction(v => document.getElementById('n').textContent === String(v), n); };
+const st = () => page.evaluate(() => { const d = document.getElementById('rest'), a = document.activeElement;
+  return [d ? d.open : null, a.id || (a.tagName === 'SUMMARY' ? a.parentNode.id + '>summary' : a.tagName)]; });
+const out = {};
+await page.goto('http://t/live');
+await swap(); out.untouched = await st();
+await page.focus('#rest>summary'); await page.keyboard.press('Enter');
+await swap(); out.opened = await st();
+await swap(); out.again = await st();
+await page.focus('#in'); await swap(); out.inside = await st();
+await page.focus('#top'); await swap(); out.row = await st();
+fold = false; await swap(); fold = true; await swap(); out.gone_and_back = await st();
+await page.reload(); out.reloaded = await st();
+await page.click('#rest>summary'); await swap(); out.closed = await st();
+await page.reload(); out.closed_reloaded = await st();
+await page.evaluate(() => { document.getElementById('rest').open = true; }); await swap(); out.found = await st();
+console.log(JSON.stringify(out));
+await b.close();
+"""
+
+
+@needs_browser
+def test_a_swapped_list_keeps_the_fold_and_the_focus(tmp_path):
+    """관전 목록은 조각을 통째로 갈아 끼운다 — 편 접이는 편 채로, 접은 것과 안 만진 것은 접힌 채로 서고 키보드 자리도 남는다."""
+    got = _run(_SWAP_JS, {"keep": str(ui.SCROLL_KEEP_JS), "live": livediff.LIVE_JS}, tmp_path)
+    assert got["untouched"] == [False, "BODY"]
+    assert got["opened"] == got["again"] == [True, "rest>summary"]
+    assert got["inside"] == [True, "in"] and got["row"] == [True, "top"]
+    assert got["gone_and_back"][0] is True and got["reloaded"][0] is True
+    assert got["closed"] == [False, "rest>summary"] and got["closed_reloaded"][0] is False
+    assert got["found"][0] is True            # 「화면 안」 찾기가 편 접이는 누른 적이 없다 — 갈아 끼우기 전 모습을 잇는다
+
+
+_NEW_JS = r"""
+import { readFileSync } from 'node:fs';
+import { chromium } from '__PW__';
+const { shut, open } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const b = await chromium.launch(), page = await b.newPage(), out = {};
+const at = async () => { await page.waitForTimeout(80); return page.evaluate(() => document.activeElement.name || document.activeElement.id || document.activeElement.tagName); };
+const load = (h) => page.setContent('<button id="next">다음</button>' + h);
+await load(shut); out.shut = await at();
+await page.click('.pj-new>summary'); out.click = await at();
+await load(shut); await page.focus('.pj-new>summary'); await page.keyboard.press('Enter'); out.key = await at();
+await load(shut);
+await page.evaluate(() => { document.querySelector('.pj-new').open = true; document.getElementById('next').focus(); });
+out.find = await at();
+await load(open); out.again = await at();
+console.log(JSON.stringify(out));
+await b.close();
+"""
+
+
+@needs_browser
+def test_new_project_form_takes_the_focus_only_from_its_own_button(tmp_path):
+    """「새 프로젝트」를 사람이 펴거나 거절돼 펴진 채 오면 첫 칸에 포커스가 선다. 화면 안 찾기처럼 제 단추에 포커스를 둔
+    스크립트가 편 것이면 뺏지 않는다."""
+    got = _run(_NEW_JS, {"shut": projects._new_form("t"), "open": projects._new_form("t", {"key": "a", "name": "b"})}, tmp_path)
+    assert got == {"shut": "BODY", "click": "key", "key": "key", "find": "next", "again": "key"}

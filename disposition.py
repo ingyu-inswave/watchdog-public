@@ -23,6 +23,8 @@ import urllib.parse
 import config
 import defaults
 import notify
+import recheck
+import repo_state
 import repos
 import requirement
 import tracker
@@ -78,8 +80,7 @@ def is_held(row):
 
 def by_hand():
     """지금 요청이 사람 손인가 — 출처가 `web` 이고 세션 호출(`bin/console post` 등)이 아니다(설계 6.3)."""
-    import auth
-    return tracker.src_kind_now() == "web" and not auth.session_caller()
+    return tracker.by_hand_now()
 
 
 def session_hand():
@@ -148,6 +149,8 @@ def _check_origin(conn, origin, day):
         return None, f"발견처 이슈 #{origin} 이 없다"
     if row.get("state") == "done":
         return row, f"발견처 #{origin} 은 닫혔다"
+    if recheck.on(row):                     # 다시 챙길 날은 날짜가 지나도 잡혀 있다(이슈 #20147 규칙 가)
+        return row, recheck.refusal(row, f"발견처 #{origin}")
     if (row.get("archived_until") or "") > day:
         return row, f"발견처 #{origin} 은 {row['archived_until']} 까지 보관 중이다"
     import coord
@@ -399,9 +402,11 @@ def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
             row = tracker.get(conn, origin)
             new = tracker.create(conn, title, body=f["body"], size=f["size"],
                                  tags=tracker.norm_tags(f"{tracker.NO_LAUNCH_TAG},{HOLD_TAG},{repo_tag}"), owner="",
-                                 req_id=requirement.req_of(row), inherit_req=False,
-                                 # 판 밖 등록은 부모를 잇지 않아 팀 승계(`teamsync.inherit`)를 못 탄다 — 담당은 원 이슈의 것(이슈 #20113)
-                                 assignee=(row.get("assignee") or None) if tracker.teamsync_for_issue(conn, origin) else None)
+                                 req_id=requirement.req_of(row), inherit_req=False, from_id=origin,
+                                 # 판 밖 등록은 부모를 잇지 않아 팀 승계(`teamsync.inherit`)를 못 탄다 — 담당은 원 이슈의 것(이슈 #20113),
+                                 # 원 이슈가 개인이거나 담당이 비었으면 이 콘솔의 사람(이슈 #20177)
+                                 assignee=((row.get("assignee") if tracker.teamsync_for_issue(conn, origin) else None)
+                                           or tracker.console_login(conn)))
             if not new:
                 raise RuntimeError("새 이슈를 만들지 못했다")
             done.append(f"#{new} 생성(hold:no-launch·위임대기)")
@@ -412,7 +417,7 @@ def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
                 done.append(f"선행 #{origin}")
             _did, seq = decisions.record_self_decision(
                 conn, origin, title=f"{SELF_TITLE} {title}",
-                chose=f"등록만 — #{new} 를 띄우지 않고 위임 처분 요약에 싣는다", over=over, why=why)
+                chose=f"등록만 — {repo_state.josa(f'#{new}', '을', '를')} 띄우지 않고 위임 처분 요약에 싣는다", over=over, why=why)
             done.append(f"결정 {origin}.{seq}")
             tracker.add_log(conn, origin, f"{tracker.REGISTER_DONE_TAG} {origin}.{seq} → #{new} (위임 처분)")
             done.append(f"처리 줄 {origin}.{seq}")
@@ -476,7 +481,7 @@ def handle_api(iid, form, caller_sid, *, agents=None):
 
 # ── 이슈 조정자 자가 승인(판 3 Task 7, 설계 6.5) ─────────────────────────
 
-APPROVE_KIND = "자가 승인"            # 효과 줄·거절 줄의 처분 글자(`KINDS` 밖 — 이슈 조정자만 쓴다)
+APPROVE_KIND = tracker.COORD_HOLD_SRC[1]            # 효과 줄·거절 줄의 처분 글자(`KINDS` 밖 — 이슈 조정자만 쓴다)
 PLAN_TITLE = "계획 승인"              # 지시문이 가르치는 계획 승인 결정의 제목(`prompts/coordinator.md`)
 APPROVE_SIZES = ("S", "M")            # 자가 승인 크기 — L 은 묻는다(이슈 정리자의 승인 범위와 같다)
 APPROVE_OVER = ("고쳐서(무엇을)", "버린다")   # 자체 결정의 고르지 않은 보기
@@ -542,6 +547,8 @@ def _check_approve(conn, coord_iid, f, sid, day):
         return ("발견처", f"#{coord_iid} 는 조정 이슈가 아니다")
     if row.get("state") == "done":
         return ("발견처", f"조정 이슈 #{coord_iid} 은 닫혔다")
+    if recheck.on(row):
+        return ("발견처", recheck.refusal(row, f"조정 이슈 #{coord_iid}"))
     if (row.get("archived_until") or "") > day:
         return ("발견처", f"조정 이슈 #{coord_iid} 은 {row['archived_until']} 까지 보관 중이다")
     if not plan_approved(conn, coord_iid):
@@ -633,7 +640,7 @@ def approve(conn, coord_iid, fields, sid, *, now=None, bin_=""):
             done.append(f"선행 #{d}")
         _did, seq = decisions.record_self_decision(
             conn, coord_iid, title=f"새 조각 {draft} 승인",
-            chose=f"이대로 — #{new} 를 만들고 보류 풀림 뒤 띄운다", over=APPROVE_OVER, why=f["why"])
+            chose=f"이대로 — {repo_state.josa(f'#{new}', '을', '를')} 만들고 보류 풀림 뒤 띄운다", over=APPROVE_OVER, why=f["why"])
         done.append(f"결정 {coord_iid}.{seq}")
         tracker.add_log(conn, coord_iid, f"{HEAD} {APPROVE_KIND} {draft} → #{new} 「{title}」")
         return 200, (f"{APPROVE_KIND} {draft} → #{new} 「{title}」 — 띄우지 않는다(hold:no-launch·위임대기) · "

@@ -66,6 +66,27 @@ def test_ctx_fields_lifts_goal_and_see():
     assert decisions.bg_lines(rest) == ["배경 한 줄이다."]
 
 
+def test_ctx_fields_splits_several_links_on_one_see_line():
+    """한 「볼 것」 줄에 라벨·주소가 여럿이면 주소마다 링크 하나(이슈 #20252) — #20223 결정 20223.8 배경 그대로의 꼴. 지금까지는 앞
+    주소들이 라벨 글이 되어 끝 주소(결정서) 하나로 가는 링크 하나로 뭉쳤다."""
+    plan = "https://console.example/show/bf063cb9d2e009163881c44d2feef049/2026-12-10-periodic-jobs-20223-pan1-plan.md"
+    mock = "https://console.example/show/f73e8e0c45a1904325447d910092bde2/"
+    dec = mock + "decisions.md"
+    raw = f"목적: 배치 화면이 자리로 묶인다 — 배경이다. — 볼 것: 계획서 {plan} 시안 3회차 {mock} 결정서 {dec}"
+    _goal, see, rest = decisions.ctx_fields(raw)
+    assert see == [("계획서", plan), ("시안 3회차", mock), ("결정서", dec)]
+    assert decisions.bg_lines(rest) == ["배경이다."]
+    h = decisions.ctx_html({"see": see})
+    assert h.count("<li>") == 3 and f'href="{plan}"' in h and "<span>계획서</span>" in h and plan not in h.split("<span>")[2]
+    # 라벨 없는 주소는 주소 글이 라벨, 줄 가운데 쉼표는 주소가 아니다, 관제소 경로도 가른다
+    assert decisions.ctx_fields(f"볼 것: {plan} {mock}")[1] == [(plan, plan), (mock, mock)]
+    assert decisions.ctx_fields(f"볼 것: 계획서 {plan}, 판단표 /issues/1/report/2")[1] == \
+        [("계획서", plan), ("판단표", "/issues/1/report/2")]
+    assert decisions.ctx_fields(f"볼 것: 계획서 {plan}. 시안 {mock}")[1] == [("계획서", plan), ("시안", mock)]   # 마침표도 주소가 아니다
+    # 「/batch」 처럼 `/` 하나뿐인 라벨 낱말은 줄 가운데서 주소로 떼지 않는다 — 한 링크 그대로
+    assert decisions.ctx_fields(f"볼 것: /batch 화면 {mock}")[1] == [("/batch 화면", mock)]
+
+
 def test_ctx_fields_leaves_old_background_untouched():
     pre = "판 2 는 게이트를 돈다. 시안이 있다 — 볼 것이 없다"
     assert decisions.ctx_fields(pre) == ("", [], pre)

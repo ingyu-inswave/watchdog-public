@@ -9,7 +9,15 @@
       more=bar.querySelector('.set-more'),note=bar.querySelector('.set-note'),undo=bar.querySelector('.set-undo');
   var rows=[].map.call(form.querySelectorAll('[data-set]'),function(r){
     return {name:r.getAttribute('data-set'),el:r.querySelector('select')||r.querySelector('input'),
-            label:r.querySelector('label').textContent,was:r.querySelector('.set-was')};
+            label:r.querySelector('label').textContent,was:r.querySelector('.set-was'),
+            unit:(r.querySelector('.set-unit')||{}).textContent||''};      /* 수 칸의 단위(이슈 #20252) — 「전 값 30건」 */
+  });
+  /* 저장이 거절한 수 칸(이슈 #20252) — 서버가 적은 글을 값에, 저장값을 `data-base` 에 그렸다. 전 값을 저장값으로 돌려놓아 이 칸이
+     바뀐 칸으로 서게 한다(그래야 고쳐 다시 저장할 때 `_changed` 에 실린다). value 를 다시 넣어 defaultValue 바꿈이 칸 글을 덮지 않게 한다 */
+  rows.forEach(function(r){
+    var el=r.el;
+    if(!el||!el.hasAttribute('data-base'))return;
+    var t=el.value;el.defaultValue=el.getAttribute('data-base');el.value=t;
   });
   var open=false,sent=null;
 
@@ -38,7 +46,11 @@
     return (ko?'':' ')+(to?(f&&f!==8?'으로':'로'):'에서');
   }
   function changed(){
-    return rows.map(function(r){return {row:r,d:diff(r.el)};}).filter(function(x){return x.d;});
+    return rows.map(function(r){
+      var d=diff(r.el);
+      if(d&&r.unit&&!d.secret){if(d.a!=='빈 값')d.a+=r.unit;if(d.b!=='빈 값')d.b+=r.unit;}
+      return {row:r,d:d};
+    }).filter(function(x){return x.d;});
   }
 
   function go(el){

@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import console  # noqa: E402
 import ui  # noqa: E402
+import view  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
 
 
@@ -179,7 +180,8 @@ def test_page_no_longer_inlines_the_shell():
     """셸이 인라인으로 돌아오면 화면마다 184KB 를 다시 지고 간다."""
     html = ui.page("t", "<p>x</p>")
     assert "<style>" not in html
-    assert "<script>" not in html          # 셸 스크립트는 전부 외부다
+    # 셸 스크립트는 전부 외부다 — 그리기 전에 서야 하는 보기 설정 머리 인라인(이슈 #20317) 한 줄만 예외다
+    assert "<script>" not in html.replace(view.boot_script(), "")
     assert ui.SHELL_CSS_URL in html and ui.SHELL_JS_URL in html
     # 본문은 셸이 빠진 만큼 작아야 한다(184KB → 6KB 대).
     assert len(html.encode()) < 20_000
@@ -189,7 +191,7 @@ def test_every_asset_reference_actually_resolves():
     """참조는 있는데 자산이 없으면 화면이 **스타일 없이** 뜬다 — 200 만 보는
     그물은 그걸 못 본다. 셸이 가리키는 이름을 전수로 열어 본다."""
     with LiveConsole() as c:
-        for path in ("/", "/settings", "/issues", "/keys"):
+        for path in ("/settings", "/issues", "/keys"):     # `/` 는 첫 화면으로 302 한다(#20145 판 2)
             _s, _h, body = _raw(c, path)
             urls = _refs(body.decode("utf-8", "replace"))
             assert urls, path
@@ -204,9 +206,9 @@ def test_asset_name_carries_the_content_hash_not_a_hand_bumped_constant():
     캐시에 갇힌다. 이름이 본문에서 나오는지 직접 확인한다."""
     import hashlib
     name = ui.SHELL_CSS_URL[len("/assets/"):]
-    assert name.split(".")[1] == hashlib.sha256(ui.CSS.encode()).hexdigest()[:12]
+    assert name.split(".")[1] == hashlib.sha256(ui.SHELL_CSS.encode()).hexdigest()[:12]
     got = ui.shell_asset(name)
-    assert got is not None and got[0] == ui.CSS.encode()
+    assert got is not None and got[0] == ui.SHELL_CSS.encode()
 
 
 def test_shell_bundle_holds_every_script_the_page_used_to_inline():
@@ -219,8 +221,10 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
     # · 화면 마킹 MARK_JS #1120 으로 14 · 검색 창 SEARCH_JS·SEARCHWIN_JS #1409 로 16 · 늘 실리는 키 바탕 KBDBASE_JS #2345 로 17
     # · 끔에서도 사는 Ctrl+K PALETTE_JS 가 키 자산에서 옮겨 와 18 — #2345 판단 28
     # · 로드맵 끌기 TRACKDRAG_JS 가 로드맵과 함께 걷혀 17 — #2348 판 3 · 신선도 FRESH_JS #20004 로 18
-    # · 화면 안 찾기 INFIND_JS #20007 판 2 로 19 · 알림 판 NOTEOVER_JS 와 「보던 화면으로」 NOTEBACK_JS #20043 으로 21)
-    assert len(ui.SHELL_JS_PARTS) == 21
+    # · 화면 안 찾기 INFIND_JS #20007 판 2 로 19 · 알림 판 NOTEOVER_JS 와 「보던 화면으로」 NOTEBACK_JS #20043 으로 21
+    # · 조수 누름 규칙 SECRETARY_JS #20111 판 3 으로 22 · 단계 뒤로 단추 STAGEBACK_JS #20200 판 1 로 23
+    # · 조수 창 SECWIN_JS #20243 판 2 로 24 · 보기 값 저장소 VIEW_JS #20317 작업 3 으로 25)
+    assert len(ui.SHELL_JS_PARTS) == 25
 
 
 def test_assets_are_immutable_and_revalidate_to_304():

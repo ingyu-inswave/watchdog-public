@@ -13,6 +13,7 @@ import next_view as nv
 import todos
 import tracker
 import ui
+from helpers import inline_assets
 from test_decpanel_js import PW, needs_browser
 from test_diag_view import snap  # noqa: F401
 from test_diagnose import _issue, _pans  # noqa: F401
@@ -141,7 +142,7 @@ def test_state_undo_never_overwrites_a_newer_state(conn):  # noqa: F811
 
 def test_mine_row_close_form_and_swipe(conn):  # noqa: F811
     dispose = _mk(conn, "위임 대기", tags=tracker.DISPOSE_HOLD_TAG)
-    me = _mk(conn, "내가 할 이슈", owner="me")
+    me = _mk(conn, "내가 할 이슈", owner="claude", tags=tracker.NO_LAUNCH_TAG)   # 「내가 함」(직접)은 걷힌다(#20152) — 사람이 띄울 판
     field = _mk(conn, "[기술지원] 2026-12-07 한빛", owner="me", tags="기술지원")
     page = todos.render_page("tok")
     row = _row(page, f"mine-{me}")
@@ -269,8 +270,8 @@ await b.close();
 
 @needs_browser
 def test_mine_close_defers_undoes_and_shows_refusal_in_a_real_browser(conn, tmp_path):  # noqa: F811
-    me = _mk(conn, "내가 할 이슈", owner="me")
-    page = todos.render_page("T")
+    me = _mk(conn, "내가 할 이슈", owner="claude", tags=tracker.NO_LAUNCH_TAG)   # 직접 「내가 함」은 걷힌다(#20152)
+    page = inline_assets(todos.render_page("T"))     # 셸 자산(손맛 모듈 feel.js 등)을 본문으로 — route 가 /assets 를 빈 글로 준다(#20201)
     refused = ui.page("경고", ui.alert("판 밖 등록 물음 1건이 답 없이 남았다", "이대로 완료하면 묻힌다"))
     (tmp_path / "p.json").write_text(json.dumps({"page": page, "key": f"mine-{me}", "refused": refused}), encoding="utf-8")
     js = tmp_path / "s.mjs"
