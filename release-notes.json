@@ -1,5 +1,20 @@
 [
  {
+  "rel": 86,
+  "source": "ebb310407de0c6bbc5337e82e80e00dc960a2bac",
+  "published": "2026-12-13",
+  "merges": [
+   {
+    "issue": 20400,
+    "pan": 0,
+    "sha8": "ebb31040",
+    "at": "2026-12-13T13:32:58+09:00",
+    "q": 2798,
+    "title": "관제소 /show 에 html 파일을 등록하면 옆 그림이 404 — 캡처 모음 페이지가 깨진 그림으로 보인다"
+   }
+  ]
+ },
+ {
   "rel": 85,
   "source": "bee9a462ecfd6e3658f76e2d6d86fd36fef11711",
   "published": "2026-12-13",

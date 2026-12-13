@@ -145,8 +145,43 @@ def test_file_kind_serves_only_its_name(area):
         s, h, body = _inside(lc, "GET", f"/show/{row['key']}/{rest}")
         assert s == 200 and body == _doc(b"<p>report</p>")
         assert h["content-type"] == "text/html; charset=utf-8"
-        for other in ("", "a.css", "index.html"):
+        for other in ("", "sub/", "sub", "nope.png"):
             assert _inside(lc, "GET", f"/show/{row['key']}/{other}")[0] == 404, other
+
+
+def test_file_kind_serves_its_siblings(area):
+    """html 파일 등록의 옆 그림·css·하위 폴더 파일은 상대 경로로 열린다(이슈 #20400) — 캡처 모음 index.html 이 깨진 그림으로
+    보였다. 이미 등록된 파일 행도 서빙 쪽에서 열리므로 다시 등록하지 않아도 된다. 막이는 폴더 등록과 같다."""
+    site = area["site"]
+    (site / "1-feed.png").write_bytes(b"\x89PNG-fake")
+    (site / "sub" / "2.png").write_bytes(b"\x89PNG-two")
+    (site / "a.env").write_text("TOKEN=1", encoding="utf-8")
+    (site / ".git").mkdir()
+    (site / ".git" / "config").write_text("[core]", encoding="utf-8")
+    (site / "page.html").write_text('<img src="1-feed.png">', encoding="utf-8")
+    k = _register(site / "page.html")["key"]
+    with LiveConsole() as lc:
+        s, h, body = _inside(lc, "GET", f"/show/{k}/1-feed.png")
+        assert s == 200 and body == b"\x89PNG-fake" and h["content-type"] == "image/png"
+        assert _inside(lc, "GET", f"/show/{k}/sub/2.png")[:3:2] == (200, b"\x89PNG-two")
+        assert _inside(lc, "GET", f"/show/{k}/a.css")[0] == 200
+        assert _inside(lc, "GET", f"/show/{k}/index.html")[0] == 200
+        for blocked in ("a.env", ".git/config", "..%2Fsite%2Fa.css", "%2E%2E/site/a.css"):
+            s, _h, body = _inside(lc, "GET", f"/show/{k}/{blocked}")
+            assert s == 404 and b"TOKEN" not in body and b"[core]" not in body, blocked
+
+
+def test_file_at_a_checkout_root_does_not_open_the_checkout(area, monkeypatch):
+    """체크아웃 뿌리 바로 아래 파일은 등록되지만 옆 파일은 안 열린다 — 폴더 등록이 뿌리를 거절하는 것과 같다(이슈 #20400)."""
+    repo = area["tmp"] / "repo"
+    repo.mkdir()
+    (repo / "README.html").write_text("<p>r</p>", encoding="utf-8")
+    (repo / "logo.png").write_bytes(b"png")
+    monkeypatch.setattr(showreg, "checkout_roots", lambda: [str(repo)])
+    k = _register(repo / "README.html")["key"]
+    with LiveConsole() as lc:
+        assert _inside(lc, "GET", f"/show/{k}/README.html")[0] == 200
+        assert _inside(lc, "GET", f"/show/{k}/logo.png")[0] == 404
 
 
 def test_mp4_range(area):

@@ -360,6 +360,21 @@ def _send_listing(handler, row, root, dpath, dparts, front_url):
     return 200
 
 
+def _file_sibling(root, name):
+    """파일 등록의 옆 파일 — html·md 가 상대 경로로 부르는 그림·css 를 그 파일이 든 폴더에서 찾는다(이슈 #20400). 폴더로
+    등록할 수 없는 폴더(체크아웃·잡 뿌리, 홈)면 None — 저장소 뿌리의 파일 하나가 저장소 전체를 열지 않는다. 막이는 폴더 등록과
+    같은 `resolve_under` 이고, 목록과 폴더 302 는 내지 않는다(빈 이름·끝 `/` 는 없는 파일)."""
+    parts = name.split("/")
+    if any(p.lower() == ".git" for p in parts):
+        return None
+    try:
+        folder = showreg.check_folder(os.path.dirname(root))
+    except (showreg.Refused, OSError):
+        return None
+    code, path = fileview.resolve_under(folder, parts)
+    return path if code == 200 else None
+
+
 def _serve_local(handler, method, row, rest, front_url, query=""):
     """폴더·파일 등록 — 콘솔이 직접 읽어 낸다. 탈출(`..`·링크·`.git`·비밀 이름)은 「없는 파일」 404 다(비밀은 있는지도 말하지
     않는다). 그 검사를 지난 실제 파일이 형식 밖이거나 상한을 넘으면 404 의 글로 까닭을 가른다(이슈 #20180)."""
@@ -376,7 +391,7 @@ def _serve_local(handler, method, row, rest, front_url, query=""):
         return 404
     name = urllib.parse.unquote(rest)
     if row.get("kind") == "file":
-        path = root if name == os.path.basename(root) else None
+        path = root if name == os.path.basename(root) else _file_sibling(root, name)
     else:
         parts = name.split("/")
         dotgit = any(p.lower() == ".git" for p in parts)
