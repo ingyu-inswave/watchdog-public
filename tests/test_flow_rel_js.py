@@ -31,6 +31,7 @@ async function open(o = {}){
   const ctx = await b.newContext(o.phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
                                          : { viewport: { width: 1280, height: 700 } });
   const st = { list: 'base', slow: 0, gets: [], posts: [] };
+  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });   /* 대기 접이는 펴 둔다(이슈 #20361) */
   await ctx.route('**/*', async (route) => {
     const q = route.request(), u = new URL(q.url());
     if (u.origin !== ORIGIN) return route.abort();
@@ -71,7 +72,8 @@ const swapped = (page, act) => page.evaluate(async (act) => {
 }, act);
 /* 꼬리 — 글, 값 열쇠 차례 */
 const tail = (page, k) => page.evaluate((k) => { const s = document.querySelector(`[data-pane=list] [data-key="${k}"] .wf-st`);
-  return { text: s.textContent, keys: [...s.querySelectorAll('.wf-v')].map((v) => v.getAttribute('data-v')) }; }, k);
+  return { text: s.textContent, keys: [...s.querySelectorAll('.wf-v')].map((v) => v.getAttribute('data-v')),
+           m1: [...s.querySelectorAll('.wf-v.m1')].map((v) => v.getAttribute('data-v')) }; }, k);
 try {
   /* ── 데스크톱: 칸 토글·둘째 층·자식 행 판 ── */
   { const { ctx, page, st, errs } = await open();
@@ -207,9 +209,9 @@ try {
     /* j·k — 펼친 #5 의 보이는 자식 셋을 지나고 숨은 둘째 층(#20·#21)·접힌 #30 의 자식은 건너뛴다 */
     await focusOn('issue-7');
     out.walkJ = [await at()];
-    for (let i = 0; i < 6; i++) { await press('j'); out.walkJ.push(await at()); }
+    for (let i = 0; i < 7; i++) { await press('j'); out.walkJ.push(await at()); }   /* 접이 손잡이(`fold-sf-new`)도 한 걸음 — 일곱 번 */
     out.walkK = [];
-    for (let i = 0; i < 6; i++) { await press('k'); out.walkK.push(await at()); }
+    for (let i = 0; i < 7; i++) { await press('k'); out.walkK.push(await at()); }
     /* 자식 행에 초점을 둔 채 부모를 접으면 초점이 부모 행으로 온다(숨은 자리에 초점이 남지 않는다) */
     await focusOn('kid-5-7');
     out.foldIn = { ret: await page.evaluate(() => window._wfRel.toggle(document.querySelector('[data-pane=list] [data-key="issue-5"]'), false)),
@@ -294,7 +296,8 @@ def _scene():
     head = base[:base.index(">") + 1]
     shift = head + '<div style="height:120px" data-probe-fill></div>' + base[len(head):]
     other = shift.replace('data-key="', 'data-key="o')              # 같은 높이, 겹치는 열쇠 없음
-    page = re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: base,
+    # 대기 행은 접이 안(기본 접힘)이라 기기 기억으로 펴 둔다 — 목록 바꿔치기가 첫 그림 스크립트도 지우니 목록 뒤에 다시 싣는다(이슈 #20361 작업 5)
+    page = re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: base + fv.FOLD_OPEN_JS + fv.WSEG_JS,
                   inline_assets(fv.render_page("T", now=NOW)), count=1, flags=re.S)
     assert base in page, "목록 자리를 못 찾았다"
 
@@ -384,11 +387,11 @@ def test_unmark_new_tail(got):
     assert got["posts"] == ["/issues/7/seen", "/issues/8/seen"]
     for t in (got["t7"]["row"], got["t7"]["kid"]):
         assert t["keys"] == ["why", "note"]
-        assert fv.UNSEEN_WORD not in t["text"] and " ·  · " not in t["text"] and t["text"].count(" · ") == 1
-        assert not t["text"].endswith(" · ") and not t["text"].startswith(" · ")
+        assert fv.UNSEEN_WORD not in t["text"] and " · " not in t["text"]            # 가운뎃점은 CSS 라 글에 없다(이슈 #20361 판단 8)
+        assert b7["row"]["m1"] == ["unseen"] and t["m1"] == ["note"]                # 까닭(「일하는 중」)은 폰에서 빠지니 안 본 리포트가 첫 값 — 지우면 덧말이 이어받는다
     for t8 in (got["t8"]["row"], got["t8"]["kid"]):
-        assert t8["keys"] == b8["row"]["keys"][:-1] and fv.UNSEEN_WORD not in t8["text"]
-        assert not t8["text"].endswith(" · ") and " ·  · " not in t8["text"]
+        assert t8["keys"] == b8["row"]["keys"][:-1] and fv.UNSEEN_WORD not in t8["text"] and " · " not in t8["text"]
+        assert b8["row"]["m1"] == ["unseen"] and t8["m1"] == []                    # 끝 값이던 첫 보이는 값을 지우면 이어받을 값이 없다(남은 값은 다 xm)
     assert got["errs4"] == []
 
 
@@ -449,8 +452,8 @@ def test_right_without_cell_unchanged(got):
 
 @needs_browser
 def test_jk_walks_visible_kids(got):
-    assert got["walkJ"] == ["issue-7", "issue-5", "kid-5-12", "kid-5-7", "kid-5-11", "issue-8", "issue-30"]
-    assert got["walkK"] == ["issue-8", "kid-5-11", "kid-5-7", "kid-5-12", "issue-5", "issue-7"]
+    assert got["walkJ"] == ["issue-7", "fold-sf-new", "issue-5", "kid-5-12", "kid-5-7", "kid-5-11", "issue-8", "issue-30"]
+    assert got["walkK"] == ["issue-8", "kid-5-11", "kid-5-7", "kid-5-12", "issue-5", "fold-sf-new", "issue-7"]
 
 
 @needs_browser
@@ -488,7 +491,7 @@ try {
   const errs = []; page.on('pageerror', (e) => errs.push(e.message)); page.on('dialog', (d) => { errs.push('dialog ' + d.message()); d.dismiss(); });
   await page.goto(ORIGIN + '/issues'); await page.waitForTimeout(150);
   /* 고정 구획 차례 — 행 열쇠와 자리(rel-of) */
-  const seq = () => page.evaluate(() => [...document.querySelectorAll('[data-pinsort] .wf-bl > *')]
+  const seq = () => page.evaluate(() => [...document.querySelectorAll('[data-pinsort] > *')]
     .map((x) => x.getAttribute('data-key') || (x.hasAttribute('data-rel-of') ? 'rel-' + x.getAttribute('data-rel-of') : null)).filter(Boolean));
   const state = () => page.evaluate(() => Object.fromEntries([5, 30].map((n) => { const a = document.querySelector(`[data-rel-of="${n}"]`);
     return [n, { shown: !a.hidden, after: a.previousElementSibling.getAttribute('data-key'),

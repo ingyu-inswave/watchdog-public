@@ -1088,3 +1088,127 @@ def test_collect_judges_every_drawn_issue_once(monkeypatch, tmp_path):
         assert all(got["repo_of"][r["iid"]] == repos.repo_key_for(conn, r["iid"]) for r in rows_ if r["iid"] is not None)
     finally:
         conn.close()
+
+
+# ── 막힘 표지·막는 것 형편·모델(이슈 #20361 판 2) ─────────────────────────────
+
+def _brief(first, blocking):
+    """`workspan.index` 값 꼴 일 요약 — 처음 이슈가 닫혔고 일이 안 끝났다(「일 아직」)."""
+    return {"first": first, "first_state": "done", "first_closed": "2026-10-14T14:00:00", "end": "", "blocking": list(blocking),
+            "left": [], "size": 3, "start": ""}
+
+
+def test_work_wait_row_gets_block_mark():
+    r = _by(_rows([_closed(1), _issue(2)], works={1: _brief(1, [2])}), 1)
+    assert r["work_wait"] and r["blocked"] and r["lead"] == "block" and r["why"] == "" and r["note"] == []
+    assert r["handoff_block"] is False
+    # 문제 행(머지 실패)은 그대로 문제 — 막힘이어도 앞자리는 빨간 경고다
+    r = _by(_rows([_closed(1), _issue(2)], merges=[_req(1, 1, "failed")], works={1: _brief(1, [2])}), 1)
+    assert r["blocked"] and r["lead"] == "bad" and r["why"].startswith("머지 실패")
+    # 막는 것이 아닌 닫힌 행은 막힘이 아니다
+    r = _by(_rows([_closed(1)], ffacts={1: _fact(1, "done", end_kind="완료")}), 1)
+    assert not r["blocked"] and r["lead"] == "done" and r["cause"] is None
+
+
+@pytest.mark.parametrize("word,block,cause", [
+    ("다른 이슈로 넘김", True, {"id": None, "word": "받은 이슈 모름", "rank": 3, "n": 1}),
+    ("#123 으로 넘김", False, None)])
+def test_handoff_missing_is_block(word, block, cause):
+    r = _one([_closed(1)], ffacts={1: _fact(1, "done", end_kind="인계")}, followups={}, stages={1: {"code": {"word": word}}})
+    assert r["fu_missing"] is True and r["handoff_block"] is block and r["blocked"] is block and r["cause"] == cause
+    assert (r["lead"] == "block") is block
+
+
+def test_cause_rank_picks_most_urgent():
+    issues = [_closed(1), _issue(2), _issue(3)]
+    sess = [_sess(2, "work", "working", bg="aaaaaaaa11112222")]
+    merges = [_req(12, 3, "failed")]
+    r = _by(_rows(issues, sess, merges, works={1: _brief(1, [2, 3, 4])}, block_sess={4: (2, "")}), 1)
+    assert r["cause"] == {"id": 3, "word": "머지 실패", "rank": 0, "n": 3}
+    # 목록에 없는 번호 하나 — 세션이 있으면 멈춤(3), 없으면 안 띄움(6). 막는 번호가 자기뿐이면 None
+    one = lambda **kw: _by(_rows([_closed(1)], works={1: _brief(1, [4])}, **kw), 1)["cause"]
+    assert one(block_sess={4: (2, "")}) == {"id": 4, "word": "멈춤", "rank": 3, "n": 1}
+    assert one() == {"id": 4, "word": "안 띄움", "rank": 6, "n": 1}
+    assert _by(_rows([_closed(1)], works={1: _brief(1, [1])}), 1)["cause"] is None
+    # 같은 차례면 작은 번호, 나머지는 n
+    assert _by(_rows([_closed(1)], works={1: _brief(1, [9, 4])}), 1)["cause"] == {"id": 4, "word": "안 띄움", "rank": 6, "n": 2}
+
+
+def test_cause_word_by_holder_lead():
+    row = lambda lead, why="", sess_n=0: {"lead": lead, "why": why, "sess_n": sess_n}
+    got = {k: flow._one_cause(5, {5: row(*a)}, {}) for k, a in {
+        "me": ("me", "답하기 · 결정 1건"), "me0": ("me",), "block": ("block", "x"), "wait": ("wait", "예약 · 내일"), "wait0": ("wait",),
+        "lim": ("lim", "계정 한도 · 곧"), "lim0": ("lim",), "work": ("work", "일하는 중"), "quiet": ("quiet",),
+        "done": ("done", "", 2), "none": ("", "")}.items()}
+    assert [(k, v["word"], v["rank"]) for k, v in got.items()] == [
+        ("me", "답하기", 1), ("me0", "내 차례", 1), ("block", "막힘", 2), ("wait", "예약", 4), ("wait0", "기다림", 4),
+        ("lim", "계정 한도", 4), ("lim0", "계정 한도", 4), ("work", "진행 중", 5), ("quiet", "조용함", 5), ("done", "멈춤", 3),
+        ("none", "안 띄움", 6)]
+
+
+def test_handoff_block_not_cut_by_done_cap():
+    issues = [_closed(1, done_at=_ago_iso(days=3))] + [_closed(i, done_at=_ago_iso(hours=i)) for i in range(2, 9)]
+    ffacts = {i: _fact(i, "done", end_kind="완료") for i in range(2, 9)} | {1: _fact(1, "done", end_kind="인계")}
+    got = _rows(issues, ffacts=ffacts, followups={}, stages={1: {"code": {"word": "다른 이슈로 넘김"}}})
+    ids = [r["iid"] for r in got]
+    assert 1 in ids and len(ids) == flow.DONE_CAP + 1      # 인계 막힘 행은 상한 밖이라 남고, 나머지 끝 행은 DONE_CAP 개다
+
+
+def test_models_of_and_row_model():
+    from helpers import new_issue
+    conn = tracker.connect()
+    try:
+        a, b, c = (new_issue(conn, t) for t in "abc")
+        ins = "INSERT INTO issue_session(issue_id, tmux, created, model, effort) VALUES (?,?,?,?,?)"
+        conn.execute(ins, (a, "t1", "2026-10-14T09:00:00", "opus", "high"))
+        conn.execute(ins, (a, "t2", "2026-10-14T10:00:00", "", ""))              # 붙인 회차 — 모름
+        conn.execute(ins, (c, "t3", "2026-10-14T09:00:00", "sonnet", "-"))
+        conn.execute("UPDATE issue SET launch_model='sonnet', launch_effort='-' WHERE id=?", (b,))
+        conn.commit()
+        got = flow.models_of(conn, [a, b, c, None])
+        assert got[a]["last"][2:] == ("", "") and got[a]["last"][0] == "2026-10-14T10:00:00" and got[b]["last"] is None
+        assert got[b]["preset"] == ("sonnet", "-") and flow.models_of(conn, []) == {}
+        issues = [_issue(a), _issue(b), _issue(c)]
+        r = {x["iid"]: x for x in _rows(issues, models=got, model_dflt=("opus", "-"))}
+        assert r[a]["model"] is None and r[a]["model_dflt"] is False                    # 마지막 회차가 빈 값이면 앞 회차로 채우지 않는다
+        assert r[b]["model"] == {"m": "sonnet", "e": "", "src": "preset"}
+        assert r[c]["model"] == {"m": "sonnet", "e": "", "src": "last"}
+        # 기본값 비교는 effort `-` 와 빈 값을 같게 본다
+        for dflt in (("sonnet", "-"), ("sonnet", "")):
+            assert _by(_rows(issues, models=got, model_dflt=dflt), c)["model_dflt"] is True
+        assert _by(_rows(issues, models=got, model_dflt=("opus", "-")), c)["model_dflt"] is False
+        # 이어달리기 승계 회차(inherit)의 빈 값은 앞 회차 값을 잇는다 — 승계가 이어지면 계속, 붙인 회차(attach)는 여전히 모름
+        d, e = new_issue(conn, "d"), new_issue(conn, "e")
+        ins_o = "INSERT INTO issue_session(issue_id, tmux, created, model, effort, origin) VALUES (?,?,?,?,?,?)"
+        conn.execute(ins_o, (d, "d1", "2026-10-14T09:00:00", "opus", "high", "launch"))
+        conn.execute(ins_o, (d, "d2", "2026-10-14T10:00:00", "", "", "inherit"))
+        conn.execute(ins_o, (d, "d3", "2026-10-14T11:00:00", "", "", "inherit"))
+        conn.execute(ins_o, (e, "e1", "2026-10-14T09:00:00", "opus", "high", "launch"))
+        conn.execute(ins_o, (e, "e2", "2026-10-14T10:00:00", "", "", "attach"))
+        conn.commit()
+        got2 = flow.models_of(conn, [d, e])
+        assert got2[d]["last"][0] == "2026-10-14T11:00:00" and got2[d]["last"][2:] == ("opus", "high")
+        assert got2[e]["last"][2:] == ("", "")
+        r2 = {x["iid"]: x for x in _rows([_issue(d), _issue(e)], models=got2, model_dflt=("opus", "high"))}
+        assert r2[d]["model"] == {"m": "opus", "e": "high", "src": "last"} and r2[d]["model_dflt"] is True
+        assert r2[e]["model"] is None
+        # 이슈 없는 세션 행·재료 없는 호출
+        assert _one([_issue(a)])["model"] is None
+        free = _rows([], [_sess(None, "work", "working")], models=got)
+        assert free[0]["model"] is None and free[0]["model_dflt"] is False
+    finally:
+        conn.close()
+
+
+def test_collect_carries_model_material(cold_sessions):
+    conn = tracker.connect()
+    try:
+        a, b = _db_chain(conn)
+        got = flow.collect(conn, now=NOW, done_facts=True)
+        assert set(got["models"]) >= {a, b} and got["model_dflt"] == ("opus", "-")
+        assert set(got["block_sess"]) <= {b} | {x for w in got["works"].values() for x in w["blocking"]}
+        assert flow.collect(conn, now=NOW)["models"] == {}
+        out = flow.rows(**{k: v for k, v in got.items() if k not in ("notes", "stale")})
+        assert "model" in _by(out, b) and _by(out, a)["blocked"] and _by(out, a)["cause"]["id"] == b
+    finally:
+        conn.close()

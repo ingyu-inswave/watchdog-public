@@ -61,9 +61,14 @@ _ATTR_RE = re.compile(r"""(?<![\w-])([a-z][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')
 NOT_ADDRESS_ATTRS = {"value", "placeholder", "title", "alt", "aria-label", "content", "data-tip", "data-back", "data-key",
                      "data-sid", "data-name", "data-dir", "data-path", "data-lvpath", "data-lvsig", "data-lvfp", "data-keep",
                      "data-panel", "data-recent", "data-after", "data-token", "data-hk", "data-slot", "data-pane", "data-field",
-                     "data-subnav", "data-parent", "data-relay-skip"}   # data-subnav: 서브탭 줄의 묶음 이름(`"/"` = 「지금」 묶음, 이슈 #1229) — 주소가 아니다
+                     "data-subnav", "data-parent", "data-relay-skip", "data-lcount"}   # data-subnav: 서브탭 줄의 묶음 이름(`"/"` = 「지금」 묶음, 이슈 #1229) — 주소가 아니다
 # data-parent: 단계 지도의 부모 앱 경로 값(이슈 #20200 — 판단 33, 접두 없음). 스크립트가 `WD_BASE` 를 붙여 쓴다(`data-back` 과 같다)
 # data-relay-skip: 사외 길 SKIP 앱 경로 접두 목록(이슈 #20179 판 6, 접두 없음) — `web/scope.js` `relayKey` 가 접두를 뗀 경로와 견준다
+# data-lcount: `/code` 첫 화면 워크트리 셈 칸의 열쇠(워크트리 realpath) — 파일 경로라 주소가 아니다(이슈 #2340)
+# 스크립트가 부를 때 `WD_BASE` 를 앞에 붙이는 앱 경로 칸(`web/fetchpoll.js`·`web/codefind.js` 의 `fetch(B+path…)`, 이슈 #2340).
+# 서버가 접두를 붙여 그리면 `/watchdog/watchdog/…` 로 부르게 되니, 이 칸은 거꾸로 접두가 **없어야** 한다.
+APP_PATH_ATTRS = {"data-fetchpoll", "data-seencounts", "data-heldcounts", "data-lfiles-q"}
+NOT_ADDRESS_ATTRS |= APP_PATH_ATTRS
 # 갱신 meta 의 `url=` 도 주소다.
 _REFRESH_RE = re.compile(r"""http-equiv=["']?refresh["']?[^>]*content=["']\s*\d+\s*;\s*url=([^"']*)""", re.I)
 # 쪽 안 스크립트(<script> 본문)에서 콘솔 경로 리터럴로 시작하는 호출·대입(서버가 풀어 넣은 접두 리터럴 `"/watchdog" +` 자체는 아니다)
@@ -250,9 +255,7 @@ def prefixed_rich(wt, monkeypatch, code_server_base):
 
 
 def _rich_paths(iid, ideas, sha):
-    # `/code` 첫 화면은 뺀다 — 개인 콘솔에만 서던 칸(`data-fetchpoll`·`data-seencounts`·`data-lfiles-q`)이 접두를 안 품는다.
-    # 팀 모드(접두를 쓰던 유일한 꼴)에서는 그리지 않던 칸이라 이 훑기가 재지 않았다(이슈 #2294 판 B 에서 드러남).
-    code = ["/code/edge", "/code/edge/main", "/code/edge/main/tree", "/code/edge/main/tree/src",
+    code = ["/code", "/code/edge", "/code/edge/main", "/code/edge/main/tree", "/code/edge/main/tree/src",
             "/code/edge/main/blob/src/a.py", "/code/edge/main/blob/doc/r.md", "/code/edge/main/blob/data/t.csv",
             "/code/edge/main/blob/img/logo.png", "/code/edge/main/blame/doc/r.md?from=2", "/code/edge/main/annot/doc/r.md",
             "/code/edge/main/log/src/a.py", "/code/edge/main/changes", "/code/edge/main/hits?q=return",
@@ -271,7 +274,7 @@ def _rich_paths(iid, ideas, sha):
 def test_pages_prefixed_with_repo_worktree_inbox_and_session(prefixed_rich):
     """저장소·워크트리·인박스 항목·세션이 있어야 뜨는 화면(코드·livediff·인박스 상세·세션)도 같은 훑기 — 이전엔 여기가 새도 안 보였다."""
     lc, iid, cookie, ideas, sha = prefixed_rich
-    bad, rendered, seen = [], 0, set()
+    bad, rendered, seen, app = [], 0, set(), {}
     for path in _rich_paths(iid, ideas, sha):
         status, headers, body = lc.request("GET", path, cookie)
         if 300 <= status < 400 and _bad_addr(headers.get("location", "")):
@@ -279,10 +282,17 @@ def test_pages_prefixed_with_repo_worktree_inbox_and_session(prefixed_rich):
         if headers.get("content-type", "").startswith("text/html") and status == 200:
             rendered += 1
             bad += [(path, k, v) for k, v in stray_addresses(body)]
+            for m in _ATTR_RE.finditer(body):                                       # 앱 경로 칸은 접두가 없어야 한다
+                if m.group(1).lower() in APP_PATH_ATTRS:
+                    v = _html.unescape(m.group(2) if m.group(2) is not None else m.group(3))
+                    app.setdefault(m.group(1).lower(), []).append(v)
+                    if not v.startswith("/") or v.startswith(BASE + "/"):
+                        bad.append((path, m.group(1), v + "  ← 스크립트가 WD_BASE 를 붙이는 앱 경로 칸"))
         elif headers.get("content-type", "").startswith("application/json") and status == 200:
             bad += [(path, k, v) for k, v in stray_addresses(body.replace('\\"', '"').replace("\\/", "/"))]
         seen.add(path)
     assert rendered >= 25, rendered                                                  # 실제로 그려진 쪽이 충분하다
+    assert set(app) == APP_PATH_ATTRS, sorted(app)                                   # `/code` 첫 화면이 그 칸을 다 그렸다
     assert bad == [], f"접두 없는 주소 {len(bad)}건:\n" + "\n".join(map(repr, bad[:40]))
 
 
@@ -396,6 +406,9 @@ ADDR_EXPR_OK = {
     ("href", "_merge_settings_href(key)"),
     ("href", "_merge_settings_href(PUSH_REPO)"),
     ("href", "esc(console_href)"),                                       # 사내 로그인 단추 — 내 콘솔 직접 주소(서버 경로가 아닌 바깥 절대 주소, 이슈 #20219)
+    ("href", "rel(name)"),                                                # /show 폴더 목록 — 그 폴더 안 상대 주소(격리 문서라 콘솔 접두를 붙이면 깨진다, 이슈 #20398)
+    ("src", "rel(name)"),
+    ("href", "rel(d)"),
 }
 _DATA_ADDR_NAME = re.compile(r"url|href|frag|link", re.I)             # data-* 칸의 값 식 이름이 주소처럼 읽히면 접두를 요구한다
 

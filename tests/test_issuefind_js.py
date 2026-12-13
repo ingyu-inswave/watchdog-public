@@ -88,7 +88,9 @@ function boot(o){
       mn: {hidden: false, getAttribute: function(k){ return k === 'data-mq' ? q : null; }}, wmore: {hidden: false},
       querySelectorAll: function(s){ return s === '[data-key^="halt-"]' ? halts : s === 'details' ? []
         : s === 'details[data-auto]' ? (this.autos || [])          /* 접힌 구획 「세션이 연 이슈」(이슈 #20259 판 C) — 시험이 단다 */
-        : s === '[data-wmore]' ? [this.wmore] : rows; },
+        : s === '[data-wmore]' ? [this.wmore]
+        : s === '[data-sfbox],[role=tabpanel],[data-sf],[data-wsegs]' ? (this.folds || [])      /* 대기 칸 접이 상자·나눔 두 칸·두 단추 줄(이슈 #20361 작업 8) — 시험이 단다 */
+        : s === '[data-sfq]' ? (this.folds || []).filter(function(x){ return x.hasAttribute('data-sfq'); }) : rows; },
       querySelector: function(s){
         if (s === '[data-wd-fzero]') return this.fzero;
         if (s === '[data-wline]') return wl;
@@ -697,3 +699,68 @@ def test_typing_opens_the_session_opened_fold_without_saving_and_clearing_restor
                             "hid": [False, False, True, False], "store": [], "restored": 0}
     assert got["clear"] == {"open": False, "pill": "4", "aln": "4", "brk": False, "more": False, "restored": 1,
                             "hid": [False, False, False, True]}
+
+
+# ── 거를 때 접이·나눔 칸 펴기와 진행 알약(이슈 #20361 작업 8) ──────────────────────────────────────────────────────────
+_FOLD_EL = r"""
+function fel(at, hidden){
+  var a = Object.assign({}, at);
+  return {hidden: !!hidden, at: a, hasAttribute: function(k){ return k in a; }, getAttribute: function(k){ return k in a ? a[k] : null; },
+          setAttribute: function(k, v){ a[k] = String(v); }, removeAttribute: function(k){ delete a[k]; }};
+}
+function section(rows, pill){
+  return {tagName: 'SECTION', hidden: false, hasAttribute: function(){ return false; },
+          querySelectorAll: function(s){ return s === '[data-title]' ? rows : []; },
+          querySelector: function(s){ return s === 'h2 .pill' ? pill : null; }};
+}
+function pillEl(t){ return {textContent: t, at: {}, hasAttribute: function(k){ return k in this.at; },
+  getAttribute: function(k){ return this.at[k]; }, setAttribute: function(k, v){ this.at[k] = v; }}; }
+"""
+
+
+def _run_f(scenario):
+    return _run(_FOLD_EL + scenario)
+
+
+def test_typing_opens_closed_fold_boxes_and_split_panes_and_clearing_restores_through_wffolds():
+    """접힌 `data-sfbox` 안 맞는 행 → 거르는 동안 상자가 보이고 접이 단추·나눔 단추 줄은 숨는다. 예약 칸(`role=tabpanel`)도 같다. 글을 지우면 처음 `hidden`
+    으로 돌리고, 서버가 편 채 그린 `data-sfq` 를 떼고 `_wfFolds` 를 부른다(기억은 그쪽 몫 — 이 파일은 localStorage 를 안 건드린다)."""
+    got = _run_f(r"""
+      var rows = [row(7, true, '막힘 abc'), row(8, true, '예약 abc'), row(9, true, '무관')];
+      var box = fel({'data-sfbox': ''}, true), btn = fel({'data-sf': 'block', 'data-sfq': ''}), bar = fel({'data-wsegs': ''}),
+          wait = fel({role: 'tabpanel', id: 'wf-p-wait'}, false), resv = fel({role: 'tabpanel', id: 'wf-g-resv'}, true);
+      var w = boot({view: 'turn', rows: rows}), r = {}, folds = [];
+      w.root.folds = [box, btn, bar, wait, resv];
+      w.win._wfFolds = function(root){ folds.push([root === w.root, btn.hasAttribute('data-sfq')]); };
+      w.type('abc');
+      r.typed = {box: box.hidden, btn: btn.hidden, bar: bar.hidden, wait: wait.hidden, resv: resv.hidden, folds: folds.length, sf0: box.at['data-sf0'], resv0: resv.at['data-sf0'], wait0: wait.at['data-sf0']};
+      w.type('abcd');                                      // 계속 치는 동안은 처음 값을 덮어쓰지 않는다
+      r.typedAgain = [box.at['data-sf0'], resv.at['data-sf0'], folds.length];
+      w.type('');
+      r.clear = {box: box.hidden, btn: btn.hidden, bar: bar.hidden, wait: wait.hidden, resv: resv.hidden, sfq: btn.hasAttribute('data-sfq'),
+                 sf0: box.hasAttribute('data-sf0'), folds: folds};
+      return r;
+    """)
+    assert got["typed"] == {"box": False, "btn": True, "bar": True, "wait": False, "resv": False, "folds": 0, "sf0": "1", "resv0": "1", "wait0": "0"}
+    assert got["typedAgain"] == ["1", "1", 0]
+    assert got["clear"] == {"box": True, "btn": False, "bar": False, "wait": False, "resv": True, "sfq": False, "sf0": False, "folds": [[True, False]]}
+
+
+def test_section_pill_skips_pinned_rows_and_handoff_blocked_wait_rows():
+    """진행 구획 알약은 고정 행(`data-pin-iid`)을 안 센다 — 행은 보이지만 수는 고정 밖 진행 중만. 인계 막힘 행(`data-wwait`)도 대기 알약에 안 든다."""
+    got = _run_f(r"""
+      var rows = [row(1, true, '고정 abc', false, {'data-pin-iid': '1'}), row(2, true, '진행 abc'), row(3, true, '막힘 abc', false, {'data-wwait': ''}),
+                  row(4, true, '대기 abc')];
+      var run = pillEl('2'), wait = pillEl('2');
+      var w = boot({view: 'turn', rows: rows}), r = {};
+      w.root.children = [{tagName: 'SECTION', hidden: false, hasAttribute: function(){ return false; },
+                          querySelectorAll: function(s){ return s === '[data-title]' ? rows.slice(0, 2) : []; }, querySelector: function(s){ return s === 'h2 .pill' ? run : null; }},
+                         {tagName: 'SECTION', hidden: false, hasAttribute: function(){ return false; },
+                          querySelectorAll: function(s){ return s === '[data-title]' ? rows.slice(2) : []; }, querySelector: function(s){ return s === 'h2 .pill' ? wait : null; }}];
+      w.type('abc');
+      r.typed = [run.textContent, wait.textContent];
+      w.type('');
+      r.clear = [run.textContent, wait.textContent];
+      return r;
+    """)
+    assert got["typed"] == ["1", "1"] and got["clear"] == ["2", "2"]

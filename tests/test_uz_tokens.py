@@ -373,14 +373,12 @@ ROW_RULES = [
     (".wf-go", "min-height", 48, None), (".mb-row>.wf-go", "min-height", 40, None),
     (".wf-g", "min-height", 40, None), (".wf-layer", "min-height", 24, None),
     # 관련 이슈 펼친 자리(이슈 #20284 R1) — 자식 행·접힌 둘째 층 줄. 데스크톱은 한 줄 32
-    (".wf-row.kid>.wf-go", "min-height", 48, None), (".wf-rel-fold,.wf-rel-done", "min-height", 44, None),
+    (".wf-row.kid>.wf-go", "min-height", 48, None), (".wf-rel-fold,.wf-rel-done,.wf-sf", "min-height", 44, None),
     (".wf-row.kid>.wf-go", "height", 32, "@container wflist (min-width:900px)"),
     (".wf-rel-fold,.wf-rel-done", "min-height", 32, "@container wflist (min-width:900px)"),
     (".wf-bar:not(:empty)", "min-height", 32, None),
-    (".wf-go", "min-height", 48, "@container wflist (max-width:899px)"),
-    (".wf-row.has-fu .wf-go", "min-height", 64, "@container wflist (max-width:899px)"),
-    (".wf-go", "min-height", 64, "@media (max-width:1179px) and (pointer:coarse)"),
-    (".wf-row.has-fu .wf-go", "min-height", 72, "@media (max-width:1179px) and (pointer:coarse)"),
+    (".wf-row:not(.mb-row)>.wf-go", "min-height", 48, "@container wflist (max-width:899px)"),    # 둘째 줄 꼴(이슈 #20361) — 폰도 48(제목 21 + 꼬리 18 + 여백 8)
+    (".wf-sf", "min-height", 32, "@media (pointer:fine)"),                                      # 대기 칸 접이 줄 — 마우스 32, 터치는 아래 `.wf-rel-fold` 와 같은 44
     (".wf-ends>.wf-more", "min-height", 44, "@media (max-width:1179px) and (pointer:coarse)"),
     (".mb-row>.wf-go", "min-height", 64, "@media (max-width:1179px) and (pointer:coarse)"),
     # 차례별 목록 맨 아래 접힌 구획 「세션이 연 이슈」의 머리(이슈 #20259 판 C) — 터치 48
@@ -455,8 +453,10 @@ def test_big_text_rows_go_two_lines():
     assert "calc(112px * var(--uz, 1))" in big.get("html[data-big] .wf-row:not(.mb-row)>.wf-go:has(>.wf-rp)", "")
     narrow = "".join(_at(css, "@container wflist (max-width:899px)"))
     nb = dict((s, b) for s, b, _ in rules(narrow) if s.startswith("html[data-big]"))
-    assert "grid-template-columns:auto minmax(min(4em,40%),1fr)" in nb.get("html[data-big] .wf-row:not(.mb-row)>.wf-go", "")
-    assert nb.get("html[data-big] .wf-go:has(>.wf-rp)>.wf-sg") == "width:calc(74px + calc(62px * var(--uz, 1)))"   # 100% 에서 136px
+    # 둘째 줄 꼴(이슈 #20361) — 표지·단계 칸은 글자 폭(auto), 두 줄 높이는 글자를 따라 자란다(꼬리는 두 줄까지)
+    assert "grid-template-columns:auto auto minmax(0,1fr)" in nb.get("html[data-big] .wf-row:not(.mb-row)>.wf-go", "")
+    assert "grid-template-rows:auto auto" in nb.get("html[data-big] .wf-row:not(.mb-row)>.wf-go", "")
+    assert "height:auto" in nb.get("html[data-big] .wf-row:not(.mb-row)>.wf-go>.wf-st", "")
     phone = "".join(_at(css, "@media (max-width:1179px) and (pointer:coarse)"))
     clamp = [b for s, b, _ in rules(phone) if s == "html[data-big] :is(.wf-t,.mv-t1)"]
     assert clamp and "-webkit-line-clamp:2" in clamp[0] and "white-space:normal" in clamp[0]

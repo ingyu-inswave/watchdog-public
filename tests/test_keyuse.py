@@ -234,7 +234,7 @@ def _node(body):
         with open(os.path.join(ROOT, "web", name), encoding="utf-8") as f:
             src += f.read() + "\n"
     js = _HARNESS.replace("__SRC__", json.dumps(src)) + body
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)   # 키 자산 원문이 커서 -e 인자 한도(128KB)를 넘는다
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 

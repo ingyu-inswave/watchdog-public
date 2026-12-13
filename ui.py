@@ -109,6 +109,7 @@ _WEB_BASE_EDITS = {
         ("frag('/issues/flow' + fq())", "frag(WDB + '/issues/flow' + fq())"),
         ("var IK = 'wd.itab',", "var IK = 'wd.itab' + WDB,"),
         ("  var AUTO_K = 'wd.autoOpen';", "  var AUTO_K = 'wd.autoOpen' + WDB;"),   # 접힌 구획 펼침 기억(이슈 #20259 판 C)
+        ("  var SF_K = 'wd.sfold', WSEG_K = 'wd.wseg';", "  var SF_K = 'wd.sfold' + WDB, WSEG_K = 'wd.wseg' + WDB;"),   # 대기 칸 접이·나눔 기억(이슈 #20361)
     ),
     "sessionchat.js": (
         ("return '/issues/' + iid + '/sessionchat';", "return @B@ + '/issues/' + iid + '/sessionchat';"),
@@ -2961,9 +2962,9 @@ PHONE_TOP = {
     "/delegate": ((".dlg-head a.btn", 1, "새로고침 — 남는다. 아래로 당기면 같은 일이다"),
                   (".dlg-foot a", 1, "보관 목록 — 남는다. 목록 끝의 길이다(시안 표 밖)")),
     "/issues": _ISSUES_TOP + ((".wf-hint button", 1, "처음 한 번 안내의 「알았다」 — 남는다. 보는 것이다"),
-                              (".wf-tabs a", 3, "작업·내가 할 일 탭 — 판단 24·#20152 판 1, 폰 탭 높이 44px(기술지원은 /field)."
+                              (".wf-tabs a", 4, "작업·내가 할 일 탭 — 판단 24·#20152 판 1, 폰 탭 높이 44px(기술지원은 /field)."
                                                " 머리 줄 끝 칸과 함께 한 줄에 서게 폰은 「이슈」 글자를 눈에서 숨긴다."
-                                               " 셋째는 스카이라인(/skyline, #20328 판 2)")),
+                                               " 셋째는 끝남(#20361 판단 31), 넷째는 스카이라인(/skyline, #20328 판 2)")),
     "/issues?view=made": _ISSUES_TOP + ((".mv-f select", 1, "상태 — 목록 거르기. 남는다"),
                                         (".mv-f a.chip", 1, "리포트 있음 — 목록 거르기. 남는다")),
     "/issues?view=list": _ISSUES_TOP + ((".iss-list > .chips > a.chip", 7, "상태 칩 — 목록 거르기. 남는다(시안 표 밖)"),),

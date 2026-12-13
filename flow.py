@@ -21,6 +21,7 @@ import re
 
 import chain_state
 import config
+import defaults
 import donefacts
 import issuestage
 import links
@@ -918,10 +919,9 @@ def talk_href(iid, sid8=""):
     return f"/issues/{int(iid)}/talk" + (f"#s-{sid8}" if sid8 else "")
 
 
-def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pending, now):
-    """행마다 끝난 행 사실 칸을 채우고 최근 끝남 행에 판정·접이 표식을 단다(정렬·자르기 앞). 담긴 행 지도는 예외 행·이슈
-    없는 행을 빼고 짓는다 — 사슬 행이 먼저라 같은 id 의 멈춤 행(옛 「지금」 몫)보다 사슬 행이 이긴다. 세션 수와 대화 주소는 끝난 행
-    재료가 없는 행도 `sessions` 로 채운다 — 같은 행이 화면마다 다른 곳을 열지 않게(이슈 #20145)."""
+def _holders(out):
+    """이슈 id → 그 이슈를 담은 행(예외 행·이슈 없는 행은 뺀다) — 사슬 행이 먼저라 같은 id 의 멈춤 행보다 사슬 행이 이긴다.
+    후속 낱말(`_attach_done`)과 막는 것 형편(`_attach_cause`)이 같이 쓴다."""
     holder = {}
     for r in out:
         if not r["free"] and not r.get("exc"):
@@ -929,6 +929,14 @@ def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pendi
                 holder.setdefault(m, r)
             if r["turn"]:
                 holder[r["iid"]] = r       # 뒤 구성원이 제 차례로 선 행(`_member_stalls`) — 그 이슈 말은 이 행이 안다
+    return holder
+
+
+def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pending, now):
+    """행마다 끝난 행 사실 칸을 채우고 최근 끝남 행에 판정·접이 표식을 단다(정렬·자르기 앞). 담긴 행 지도는 예외 행·이슈
+    없는 행을 빼고 짓는다 — 사슬 행이 먼저라 같은 id 의 멈춤 행(옛 「지금」 몫)보다 사슬 행이 이긴다. 세션 수와 대화 주소는 끝난 행
+    재료가 없는 행도 `sessions` 로 채운다 — 같은 행이 화면마다 다른 곳을 열지 않게(이슈 #20145)."""
+    holder = _holders(out)
     for r in out:
         iid = r["iid"]
         if iid is None:
@@ -965,7 +973,7 @@ def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pendi
 def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blockers=None, branches=None,
          viewer=None, sess_users=None, member_issues=None, pending=None, exceptions=None, followups=None, ffacts=None,
          team=None, sess_pending=False, cards=frozenset(), sessions=None, stages=None, repo_of=None, works=None,
-         free_scope=None, kids=None, login=""):
+         free_scope=None, kids=None, login="", models=None, model_dflt=("", ""), block_sess=None):
     """재료 → 작업 흐름 행 목록(묶음 순, 묶음 안 정렬까지). 순수 함수.
 
     issues: `collapse_chains` 를 거친 사슬 대표 행(정렬 그대로). `_members`(사슬 구성원 [{id, state, done_at}])가
@@ -1018,7 +1026,11 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     없으면 [])를 싣는다 — 펼친 자리·시트와 판의 「관련 이슈」 묶음(`flow_view.rel_items`)의 재료다.
 
     login: 이 콘솔 사람의 팀 아이디(`setting` `team.login`, `collect` 가 싣는다). 행마다 `direct`(이슈 #20152 판 1 — 담당 「직접」이고 팀
-    담당이 비었거나 나다, `mine.is_direct`)를 단다. 이슈 없는 세션 행은 늘 거짓이다. 그 행이 서는 탭은 `tab_key` 다."""
+    담당이 비었거나 나다, `mine.is_direct`)를 단다. 이슈 없는 세션 행은 늘 거짓이다. 그 행이 서는 탭은 `tab_key` 다.
+
+    models·model_dflt·block_sess(이슈 #20361 — `collect` 가 싣는다): `models_of` 값 · 설정 `launch.model`·`launch.effort` 값쌍 ·
+    막는 번호 → `donefacts.sessions` 값(목록에 행이 없는 막는 것의 세션 수). 행마다 `handoff_block`·`blocked`·`cause`(`_attach_cause`)와
+    `model`·`model_dflt`(`_attach_model`)를 단다. 막힌 행(`blocked`)의 앞자리 표지 `lead` 는 문제(`bad`)가 아니면 `"block"` 이다."""
     reports, blockers, branches = reports or {}, blockers or {}, branches or {}
     sess_users = sess_users or {}
     works = works or {}
@@ -1094,11 +1106,19 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     _attach_done(out, ffacts=ffacts or {}, sessions=sessions or {}, followups=followups or {}, team=team or set(), blockers=blockers,
                  sess_pending=sess_pending, now=now)
     _attach_lead(out, stages)
-    for r in waits:
-        # 앞자리는 기다림 시계(일이 끝나기를 기다린다), 꼬리는 조각(`workspan.list_frag` — 「이슈 닫힘 MM-DD HH:MM」까지)이 다 말한다.
-        # 닫힌 행의 「닫힘 n 전」을 겹쳐 쓰지 않는다. 문제(배포 실패 등)는 그대로 둔다 — 그 글이 더 급하다
-        if r.get("lead") != "bad":
-            r.update(lead="wait", why="", note=[])
+    for r in out:
+        # 인계로 닫혔는데 받은 이슈를 못 찾았다(이슈 #20361) — 「#N 으로 넘김」은 찾은 것이다. `own_code` 는 `_attach_lead` 가 세운다
+        r["handoff_block"] = bool(r.get("fu_missing")) and not re.fullmatch(
+            r"#\d+ 으로 넘김", ((r.get("own_code") or {}).get("word") or ""))
+        r["blocked"] = bool(r["work_wait"] or r["handoff_block"])
+        if r["blocked"] and r.get("lead") != "bad":
+            # 앞자리는 막힘(일이 끝나기를 기다리거나 받은 이슈를 모른다). 「일 아직」 행의 꼬리는 조각(`workspan.list_frag` — 「이슈
+            # 닫힘 MM-DD HH:MM」까지)이 다 말하니 닫힌 행의 「닫힘 n 전」을 겹쳐 쓰지 않는다. 문제(배포 실패 등)는 그대로 둔다 — 그 글이 더 급하다
+            r["lead"] = "block"
+            if r["work_wait"]:
+                r.update(why="", note=[])
+    _attach_cause(out, block_sess or {})
+    _attach_model(out, models or {}, model_dflt)
     order = {i["id"]: n for n, i in enumerate(issues)}
     rank = {b: n for n, (b, _l, _m) in enumerate(BUCKETS)}
     # 「일 아직」 행은 그 묶음 차례 열쇠로 재지 않는다 — 닫힌 행이라 예약 열쇠(`turn`)·내 차례 열쇠가 없고, 자리는 `_place_waits` 가
@@ -1108,8 +1128,9 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     # 상한은 끝 판정 닫힌 행에만 건다 — 회차 끝·띄울 차례·후속 확인은 7일 안 전부라 닫힌 사슬이 많아도 밀려나지 않는다
     # (이슈 #1117 → #2417 판단 14)
     # 고정한 닫힌 이슈는 세지도 자르지도 않는다(이슈 #20011) — 고정 구획에 서는 행이라 늦게 닫힌 순 상한 밖이어도 남는다
+    # 인계로 막힌 행(`handoff_block`)도 같다(이슈 #20361) — 잘리면 막힘 탭에도 안 선다
     done = [r for r in out if r["bucket"] == "done" and r.get("layer") == "closed" and r.get("verdict") == "end"
-            and not r.get("pin")]
+            and not r.get("pin") and not r.get("handoff_block")]
     # 상한은 갈래마다 센다(이슈 #20145 r2 판단 36 → #20152 판 1) — 작업 이슈가 하루 수십 건 닫혀도 닫힌 기술지원 창·직접 이슈가
     # 밀려나지 않게. 갈래는 `tab_key`(`flow_view.tab_of` 가 부르는 같은 한 곳)다
     # 세션이 연 행(`auto`)과 사람 쪽 행도 따로 센다(이슈 #20259 판 C 리뷰) — 접기는 뒤(`flow_view` 접힌 구획)라, 한 셈이면 세션이 연
@@ -1200,6 +1221,72 @@ def _attach_lead(out, stages):
                                            and (r.get("session") or {}).get("iid") == r["iid"]))
         issuestage.finish(r)
         _bad_to_me(r, mine)                 # 구획을 정할 때 안 보던 배포 실패(`finish`) — 단계 재료가 있는 목록에만 선다
+
+
+def _one_cause(iid, holder, block_sess):
+    """막는 번호 하나의 형편 `{"id", "word", "rank"}`(이슈 #20361 6절 — 시안 `oneCause`). 차례가 작을수록 사람 손이 급하다.
+    그 번호를 담은 행의 표지(`lead`)와 까닭 첫 마디를 읽고, 목록에 행이 없으면 세션 수(`block_sess`)로 가른다."""
+    h = holder.get(iid)
+    if h is None:
+        return {"id": iid, "word": "멈춤", "rank": 3} if (block_sess.get(iid) or (0, ""))[0] else {
+            "id": iid, "word": "안 띄움", "rank": 6}
+    k = h.get("lead") or ""
+    head = ((h.get("why") or "").split(" · ")[0]).strip()
+    if k == "bad":
+        return {"id": iid, "word": head or "문제", "rank": 0}
+    if k == "me":
+        return {"id": iid, "word": head or "내 차례", "rank": 1}
+    if k == "block":
+        return {"id": iid, "word": "막힘", "rank": 2}
+    if k in ("wait", "lim"):
+        return {"id": iid, "word": head or issuestage.MARKS[k][1], "rank": 4}
+    if k in ("work", "quiet"):
+        return {"id": iid, "word": issuestage.MARKS[k][1], "rank": 5}
+    return {"id": iid, "word": "멈춤", "rank": 3} if h.get("sess_n") else {"id": iid, "word": "안 띄움", "rank": 6}
+
+
+def _attach_cause(out, block_sess):
+    """막힌 행(`blocked`)마다 첫 꼬리 값 재료 `cause` = `{"id": int|None, "word": str, "rank": int, "n": int}` 를 싣는다(이슈 #20361 6절).
+    「일 아직」 행은 막는 번호(자기 뺀 `work["blocking"]`)마다 형편을 내 가장 급한 하나(같으면 작은 번호)와 전체 수 `n` 이다. 인계로 막힌
+    행은 `{"id": None, "word": "받은 이슈 모름", "rank": 3, "n": 1}`. 막힌 행이 아니거나 막는 번호가 자기뿐이면 None. 모든 행의
+    `lead`·`blocked` 가 선 뒤 한 번 부른다 — 막는 번호의 행이 막힘 행일 수 있다."""
+    holder = _holders(out)
+    for r in out:
+        r["cause"] = None
+        if not r["blocked"]:
+            continue
+        if r["work_wait"]:
+            nums = sorted(set((r.get("work") or {}).get("blocking") or ()) - {r["iid"]})
+            if not nums:
+                continue
+            got = sorted((_one_cause(n, holder, block_sess) for n in nums), key=lambda c: (c["rank"], c["id"]))
+            r["cause"] = dict(got[0], n=len(got))
+        else:
+            r["cause"] = {"id": None, "word": "받은 이슈 모름", "rank": 3, "n": 1}
+
+
+def _attach_model(out, models, model_dflt):
+    """행마다 `model` = `{"m", "e", "src"}`(없으면 None)와 `model_dflt`(설정 `launch.model`·`launch.effort` 와 같은가)를 싣는다(이슈 #20361
+    판단 14). 행 구성원의 마지막 회차(created, id 가 가장 큰 것)의 값(`src="last"`)이고, 회차가 하나도 없으면 그 행 이슈에 맞춘 값(`src="preset"`).
+    마지막 회차의 model 이 빈 값(붙인 회차)이면 모름이라 None — 앞 회차 값으로 채우지 않는다(승계 회차는 `models_of` 가 이미 앞 세대 값을
+    이었다). effort `-`(지정 안 함)는 빈 값이다."""
+    dm, de = model_dflt[0] or "", ("" if model_dflt[1] == "-" else model_dflt[1] or "")
+    for r in out:
+        r["model"], r["model_dflt"] = None, False
+        iid = r["iid"]
+        if iid is None:
+            continue
+        last = max((models[m]["last"] for m in r["member_ids"] if m in models and models[m]["last"]), default=None)
+        if last is not None:
+            m, e, src = last[2], last[3], "last"
+        else:
+            m, e = (models.get(iid) or {}).get("preset", ("", ""))
+            src = "preset"
+        e = "" if e == "-" else e
+        if not m:
+            continue
+        r["model"] = {"m": m, "e": e, "src": src}
+        r["model_dflt"] = (m, e) == (dm, de)
 
 
 def _bad_to_me(r, mine=True):
@@ -1417,6 +1504,37 @@ def kids_of(conn, ids):
     return out
 
 
+def models_of(conn, ids):
+    """이슈 id → 마지막 회차 model·effort 와 이슈에 맞춘 값(이슈 #20361 판단 14) — `{"last": (created, id, model, effort) 또는 None,
+    "preset": (launch_model, launch_effort)}`. 회차 차례는 `donefacts.sessions` 와 같은 created, id 다. 이어달리기 승계 회차(origin
+    `inherit`)의 빈 값은 같은 이슈 바로 앞 회차 값을 잇는다 — 이어달리기가 모델·effort 를 명시 플래그로 물려 띄우는데(플러그인
+    `lib/relay.py`) 승계 기록(`issues.relay_inherit`)은 값을 안 싣는다. 그 밖의 붙인 회차(attach·commit·repair)의 빈 model 은 빈 채로
+    둔다(`rows` 가 「모름」으로 읽는다). 행이 몇이든 질의 둘이다."""
+    ids = sorted({int(i) for i in ids if i is not None})
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    out = {i: {"last": None, "preset": ("", "")} for i in ids}
+    for iid, created, sid, model, effort, origin in conn.execute(
+            f"SELECT issue_id, created, id, model, effort, origin FROM issue_session WHERE issue_id IN ({marks}) ORDER BY created, id",
+            ids):
+        prev = out[iid]["last"]
+        if origin == "inherit" and not model and prev:              # 승계 회차는 앞 세대 모델·effort 로 돈다
+            model, effort = prev[2], prev[3]
+        out[iid]["last"] = (created or "", sid, model or "", effort or "")
+    for iid, m, e in conn.execute(f"SELECT id, launch_model, launch_effort FROM issue_task WHERE id IN ({marks})", ids):
+        out[iid]["preset"] = (m or "", e or "")
+    return out
+
+
+def _model_material(conn, ids, works):
+    """`rows` 의 `models`·`block_sess`·`model_dflt`(이슈 #20361) — `collect(done_facts=True)` 와 `one` 이 같이 쓴다. `block_sess` 는 일 요약이
+    든 막는 번호 전부의 세션 수(`donefacts.sessions`)다."""
+    return {"models": models_of(conn, ids),
+            "block_sess": donefacts.sessions(conn, {b for w in (works or {}).values() for b in (w.get("blocking") or ())}),
+            "model_dflt": (defaults.get(conn, "launch.model"), defaults.get(conn, "launch.effort"))}
+
+
 def _done_material(conn, issues, *, today, exceptions=True, also=()):
     """끝난 행 재료(이슈 #2417) — `{"exceptions", "followups", "ffacts", "team"}`. `collect(done_facts=True)` 와 `one` 이
     같이 쓴다. issues: `_members` 가 달린 사슬 대표 행.
@@ -1584,7 +1702,7 @@ def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, bra
     # 하위 이슈(이슈 #20284 2회차) — 펼친 자리와 시트 「관련 이슈」 묶음의 재료라 그리는 차례별 보기(done_facts)만 읽는다, 질의 한 번
     kids = kids_of(conn, row_ids) if done_facts else {}
     return {"issues": issues, "sess_rows": srows, "merges": merges, "repo_of": repo_of, "free_scope": repos.dir_scope_fn(conn),
-            "kids": kids,
+            "kids": kids, **_model_material(conn, (set(ids) | set(row_ids)) if done_facts else (), works),
             "dcounts": tracker.open_decision_counts(conn), "pending": tracker.open_decision_counts(conn, pending_only=True),
             "today": today, "now": now,
             "reports": tracker.latest_report_ids(conn, ids), "blockers": tracker.open_blockers_map(conn, bids),
@@ -1731,8 +1849,9 @@ def one(conn, iid, *, now=None, viewer=None, exc=False, probe=None, own=False):
                                                             "done_at": issue.get("done_at")}])],
                              today=today, exceptions=False)
         mat["exceptions"] = [issue]
+        wk = _panel_works(conn, iid, exc)
         got = rows([], srows, merges, dcounts, blockers=tracker.open_blockers_map(conn, ids + _fu_ids(mat)),
-                   stages=_stage_facts(conn, [], [issue], merges, probe, now), works=_panel_works(conn, iid, exc),
+                   stages=_stage_facts(conn, [], [issue], merges, probe, now), works=wk, **_model_material(conn, [iid], wk),
                    kids=kids_of(conn, [iid]), repo_of=repos.scopes_of(conn, [iid]), **common, **mat)
         row = next((r for r in got if r["iid"] == iid and r.get("exc")), None)
     if exc and issue.get("state") != "done" and rep["id"] != iid:
@@ -1745,9 +1864,10 @@ def one(conn, iid, *, now=None, viewer=None, exc=False, probe=None, own=False):
     if row is None:
         attach_turns(conn, [rep], live, today, taken)
         mat = _done_material(conn, [rep], today=today, exceptions=False)
+        wk = _panel_works(conn, rep["id"], exc)
         got = rows([rep], srows, merges, dcounts, blockers=tracker.open_blockers_map(conn, ids + _fu_ids(mat)),
                    branches=_branches(conn, [rep], merges, probe), stages=_stage_facts(conn, [rep], [], merges, probe, now),
-                   works=_panel_works(conn, rep["id"], exc), kids=kids_of(conn, [rep["id"]]),
+                   works=wk, **_model_material(conn, ids + [rep["id"]], wk), kids=kids_of(conn, [rep["id"]]),
                    repo_of=repos.scopes_of(conn, [rep["id"]]), **common, **mat)
         row = next((r for r in got if r["iid"] == rep["id"]), None)
     return attach_shortcuts([row], probe)[0] if row is not None else None

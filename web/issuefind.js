@@ -73,6 +73,24 @@
     a.hidden = x.hidden || c.getAttribute('aria-expanded') !== 'true';
   }
   function guideLink(r){ var g = r && r.querySelector('[data-guides]'); return g ? g.querySelector('a[data-sw-q]') : null; }
+  /* 대기 칸 접이 상자(`[data-sfbox]`)·대기|예약 나눔 두 칸(`[role=tabpanel]`)은 거르는 동안 다 펴서 맞는 행이 어디에 있든 보이게 하고(기억은 안
+     바꾼다 — 처음 `hidden` 은 `data-sf0` 에 둔다), 접이 단추(`[data-sf]`)와 나눔 단추 줄(`[data-wsegs]`)은 숨긴다. 글을 지우면 처음 값으로 돌리고
+     서버가 편 채 그린 표지(`data-sfq`)를 떼어 `_wfFolds` 가 그 기기 기억을 다시 입힌다(표지가 남으면 기억을 건너뛴다) — 이슈 #20361 설계 7.3 */
+  function foldsWhileFiltering(r, q){
+    each(r.querySelectorAll('[data-sfbox],[role=tabpanel],[data-sf],[data-wsegs]'), function(x){
+      var open = x.hasAttribute('data-sfbox') || x.getAttribute('role') === 'tabpanel';
+      if (q) {
+        if (!x.hasAttribute('data-sf0')) x.setAttribute('data-sf0', x.hidden ? '1' : '0');
+        x.hidden = !open;
+      } else if (x.hasAttribute('data-sf0')) {
+        x.hidden = x.getAttribute('data-sf0') === '1';
+        x.removeAttribute('data-sf0');
+      }
+    });
+    if (q) return;
+    each(r.querySelectorAll('[data-sfq]'), function(b){ b.removeAttribute('data-sfq'); });
+    if (window._wfFolds) window._wfFolds(r);
+  }
   /* 화면 거르기(머리말) — 서버 조각이 오면 그것이 정본으로 갈린다. 걸린(목록) 행 수를 돌려주고, 수 밖에 선 두 층의 행
      수는 `aside` 에 둔다 */
   function localFilter(q){
@@ -107,6 +125,7 @@
       if (d && r.contains(d)) d.open = true;
     });
     each(r.querySelectorAll('[data-key^="halt-"]'), function(x){ x.hidden = !!q; });    /* 정지 행은 이슈가 아니다 */
+    foldsWhileFiltering(r, q);
     /* 접힌 구획 「세션이 연 이슈」(`details[data-auto]`, 이슈 #20259 판 C 판단 7) — 거르는 동안은 펴서 맞는 행을 보이고(기억은 안
        바꾼다), 글을 지우면 그 기기 기억(flow.js `_wfAutoOpen`)으로 돌린다. 갈래 덧글(`data-abrk`)은 거르기 전 수라 거르는 동안 숨고,
        층 머리 수(`data-aln`)는 보이는 센 행 수다 */
@@ -131,9 +150,9 @@
     each(r.children, function(sec){
       if (sec.tagName !== 'SECTION' || sec.hasAttribute('data-same') || sec.hasAttribute('data-xtab')) return;
       var n = 0, seen = 0;                                   /* 결정·머지 큐 칸이 세는 행(data-other)은 보여도 안 센다 — flow_view.bucket_counts 와 같은 셈 */
-      /* 「일 아직」 행(data-wwait, 이슈 #20134 판단 45)도 안 센다 — 그 일은 막는 것 행이 센다 */
+      /* 「일 아직」 행(data-wwait, 이슈 #20134 판단 45)도 안 센다 — 그 일은 막는 것 행이 센다. 고정 행(data-pin-iid)도 안 센다 — 진행 알약은 고정 밖 진행 중만(이슈 #20361) */
       each(sec.querySelectorAll('[data-title]'), function(x){ if (x.hidden) return; seen++;
-        if (!x.hasAttribute('data-other') && !x.hasAttribute('data-wwait')) n++; });
+        if (!x.hasAttribute('data-other') && !x.hasAttribute('data-wwait') && !x.hasAttribute('data-pin-iid')) n++; });
       sec.hidden = !!q && !seen;
       /* 층 머리 — 그 아래(다음 머리 전까지) 보이는 행이 없으면 숨긴다 */
       each(sec.querySelectorAll('[aria-level="3"]'), function(h){

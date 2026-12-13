@@ -195,8 +195,8 @@ def test_value_table_rows_and_links():
     w = _brief(20181, state="done", closed="2026-10-14T09:00:00", blocking=[20182, 20190, 20183], left=[20300, 20301])
     from test_flow_view import _stage
     (r,) = _rows([_closed(20181)])
-    # 흐름이 「일 아직」 행에 다는 값(test_workspan_list 경우 2) — 기다림 표지, 까닭·덧말 없음, 단계 dict 는 그대로
-    r = dict(r, work=w, work_wait=True, lead="wait", why="", note=[], closed_text="닫힘 6시간 전",
+    # 흐름이 「일 아직」 행에 다는 값(test_workspan_list 경우 2) — 막힘 표지, 까닭·덧말 없음, 단계 dict 는 그대로
+    r = dict(r, work=w, work_wait=True, lead="block", why="", note=[], closed_text="닫힘 6시간 전",
              stage=_stage(closed=True, reqs=[{"id": 1, "state": "merged"}]))
     h = fv.value_table(r)
     keys = _vt_keys(h)
@@ -212,7 +212,7 @@ def test_value_table_rows_and_links():
     assert _vt_row(h, "closed") == ("닫힌 때", "닫힘 6시간 전")
     name, dd = _vt_row(h, "stage")
     assert name == "단계" and f"<b>{fv.WAIT_STAGE}</b>" in dd
-    assert _vt_row(h, "now")[0] == "지금" and fv.WAIT_MARK in _vt_row(h, "now")[1]
+    assert _vt_row(h, "now")[0] == "지금" and "막힘" in _vt_row(h, "now")[1]
     # 열린 처음 이슈가 자기도 막으면 「이 이슈」가 맨 앞이다
     own = dict(r, work=_brief(20181, blocking=[20181, 20190]), work_wait=False, closed=False, closed_text="")
     assert _plain(_vt_row(fv.value_table(own), "block")[1]).startswith("일 아직 — 이 이슈 · #20190")
@@ -297,6 +297,7 @@ async function until(f){ for (let i = 0; i < 80 && !(await f()); i++) await wait
 async function open(opts){
   const ctx = await b.newContext(opts);
   const log = { posts: [], gets: [] };
+  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });   /* 대기 접이는 펴 둔다(이슈 #20361 작업 5) */
   await ctx.addInitScript(() => { const f = window.fetch.bind(window);
     window.fetch = (u, o) => (o && o.method === 'POST')
       ? f(u, o).then(() => ({ ok: true, status: 200, redirected: true, url: location.origin + '/issues' })) : f(u, o); });

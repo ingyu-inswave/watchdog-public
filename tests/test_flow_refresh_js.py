@@ -24,6 +24,8 @@ function boot(o){
   var doc = {readyState: 'complete', visibilityState: 'visible', activeElement: null, listeners: {},
     addEventListener: function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); },
     querySelector: function(s){
+      if (o.dom && s.charAt(0) === '#') return o.dom.ids[s.slice(1)] || null;
+      if (o.dom && s === '[data-wsegs] [data-wseg=resv]') return o.dom.seg.resv;
       if (s === '[data-pane=list]') return W.list;
       if (s === '[data-pane=detail]') return pane;
       if (s === '[data-wd-filter]') return 'filter' in o ? {value: o.filter} : null;
@@ -31,8 +33,8 @@ function boot(o){
       if (o.openFold && s.indexOf('[data-pane=list] details[open]') === 0) return {};   /* 목록 안 접이가 열려 있다 */
       return null;
     },
-    querySelectorAll: function(s){ return s === 'a[data-wtab]' ? W.tabEls : []; },   /* 제목 줄 탭(o.tabs 가 있을 때만) */
-    getElementById: function(id){ return pane.radios.filter(function(r){ return r.id === id; })[0] || null; },
+    querySelectorAll: function(s){ if (o.dom) return o.dom.root.querySelectorAll(s); return s === 'a[data-wtab]' ? W.tabEls : []; },   /* 제목 줄 탭(o.dom 은 접이·나눔 가짜 뿌리 — 문서가 곧 뿌리)(o.tabs 가 있을 때만) */
+    getElementById: function(id){ if (o.dom && o.dom.ids[id]) return o.dom.ids[id]; return pane.radios.filter(function(r){ return r.id === id; })[0] || null; },
     createElement: function(t){
       if (t !== 'template') return El(t);              /* 경고 상자 같은 보통 요소 */
       return {set innerHTML(h){ this.content = {firstElementChild: makeList(h)}; }};
@@ -803,3 +805,183 @@ def test_refresh_redraws_the_head_unpicked_link():
     assert got["back"] == ["안 정함 5", False]
     assert got["half"] == got["none"] == ["안 정함 5", False]
     assert got["pre"] == ["전체 안 정함 20 · 어긋남 2", False] and got["noLink"] is True
+
+
+# ── 대기 칸 접이·나눔의 기기 기억(이슈 #20361 작업 5) ───────────────────────────
+# 가짜 뿌리 — 접이 단추 셋(`[data-sf]`, 상자는 `aria-controls` 의 `#id`)과 나눔 단추 둘(`[data-wsegs] [data-wseg]`). `flow.js` 가 쓰는 선택자만 답한다.
+_FOLD_DOM = r"""
+function foldDom(o){
+  o = o || {};
+  var all = [];
+  function el(attrs, extra){
+    var e = {attrs: attrs, hidden: !!(extra && extra.hidden), cls: {}, isEl: true,
+      getAttribute: function(a){ return a in e.attrs ? e.attrs[a] : null; },
+      setAttribute: function(a, v){ e.attrs[a] = String(v); },
+      removeAttribute: function(a){ delete e.attrs[a]; },
+      hasAttribute: function(a){ return a in e.attrs; },
+      classList: {toggle: function(c, on){ if (on) e.cls[c] = 1; else delete e.cls[c]; }, contains: function(c){ return !!e.cls[c]; }},
+      closest: function(s){
+        if (s === '[data-sf]') return e.kind === 'sf' ? e : null;
+        if (s === '[data-wsegs] [data-wseg]') return e.kind === 'seg' ? e : null;
+        if (s === '[data-wsegs]') return e.kind === 'seg' ? tabs : e === tabs ? tabs : null;
+        return null;
+      }};
+    all.push(e);
+    return e;
+  }
+  var sf = {}, boxes = {};
+  ['block', 'stall', 'new'].forEach(function(k){
+    var q = o.q;
+    sf[k] = el({'data-sf': k, 'aria-expanded': q ? 'true' : 'false', 'aria-controls': 'wf-sf-' + k}); sf[k].kind = 'sf';
+    if (q) sf[k].attrs['data-sfq'] = '';
+    boxes[k] = el({id: 'wf-sf-' + k}, {hidden: !q});
+  });
+  var tabs = el({'data-wsegs': ''}), wait = el({id: 'wf-p-wait'}), resv = el({id: 'wf-g-resv'}, {hidden: true});
+  var seg = {wait: el({'data-wseg': 'wait', 'aria-controls': 'wf-p-wait', 'aria-selected': 'true'}), resv: el({'data-wseg': 'resv', 'aria-controls': 'wf-g-resv', 'aria-selected': 'false', tabindex: '-1'})};
+  seg.wait.cls.on = 1; seg.wait.kind = seg.resv.kind = 'seg';
+  tabs.querySelectorAll = function(s){ return s === '[data-wseg]' ? [seg.wait, seg.resv] : []; };
+  var ids = {}; all.forEach(function(e){ if (e.attrs.id) ids[e.attrs.id] = e; });
+  var root = {querySelectorAll: function(s){
+      if (s === '[data-sf]') return [sf.block, sf.stall, sf.new];
+      if (s === '[data-wsegs]') return o.noSeg ? [] : [tabs];
+      return [];
+    },
+    querySelector: function(s){ return s.charAt(0) === '#' ? ids[s.slice(1)] || null : null; }};
+  return {root: root, sf: sf, boxes: boxes, seg: seg, wait: wait, resv: resv, ids: ids,
+    state: function(){ return {open: ['block', 'stall', 'new'].filter(function(k){ return sf[k].attrs['aria-expanded'] === 'true' && !boxes[k].hidden; }),
+      shut: ['block', 'stall', 'new'].filter(function(k){ return sf[k].attrs['aria-expanded'] === 'false' && boxes[k].hidden; }),
+      seg: seg.resv.cls.on ? 'resv' : 'wait', resvHidden: resv.hidden, waitHidden: wait.hidden,
+      tab: [seg.wait.attrs.tabindex === undefined, seg.resv.attrs.tabindex === undefined], sel: [seg.wait.attrs['aria-selected'], seg.resv.attrs['aria-selected']]}; }};
+}
+function memory(init){
+  var m = Object.assign({}, init || {});
+  return {m: m, getItem: function(k){ return k in m ? m[k] : null; }, setItem: function(k, v){ m[k] = String(v); }, removeItem: function(k){ delete m[k]; }};
+}
+/* 문서의 `#id` 찾기를 이 가짜 뿌리로 이어 준다 — 누름 받기는 문서에서 상자·칸을 찾는다 */
+function bind(w, d){ var orig = w.doc.querySelector; w.doc.querySelector = function(s){ return s.charAt(0) === '#' ? d.ids[s.slice(1)] || null : orig.call(w.doc, s); }; }
+function press(w, el){ var ev = {type: 'click', target: el, defaultPrevented: false}; (w.doc.listeners.click || []).forEach(function(f){ f(ev); }); }
+"""
+
+
+def _run_folds(scenario, src=None):
+    return _node(f"var SRC = {json.dumps(src if src is not None else ui.FLOW_JS)};\n" + _HARNESS + _FOLD_DOM
+                 + "(async function(){\n" + scenario + "\n})().then(function(r){"
+                   "console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e);"
+                   " process.exit(3); });")
+
+
+def test_folds_memory_is_applied_after_a_list_swap():
+    """기억 「block new」인 채 30초 갈이가 뿌리를 바꾸면 `_wfFolds` 가 새 뿌리에 두 상자를 열고 멈춤은 닫아 둔다. 경로 접두가 서면 열쇠에 접두가 붙는다."""
+    got = _run_folds(r"""
+      var w = boot(), r = {}, d = foldDom(), seen = [];
+      w.win.localStorage = memory({'wd.sfold': 'block new', 'wd.sfold/watchdog': 'stall'});
+      var orig = w.win._wfFolds;
+      w.win._wfFolds = function(root){ seen.push(root === w.list); orig(d.root); };
+      w.runTimers(); w.intervals[0](); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-9'); await flush();
+      r.seen = seen; r.state = d.state();
+      return r;
+    """)
+    assert got["seen"] == [True]
+    assert got["state"]["open"] == ["block", "new"] and got["state"]["shut"] == ["stall"] and got["state"]["seg"] == "wait"
+    based = _run_folds(r"""
+      var w = boot(), d = foldDom();
+      w.win.localStorage = memory({'wd.sfold': 'block new', 'wd.sfold/watchdog': 'stall'});
+      w.win._wfFolds(d.root);
+      return d.state();
+    """, src=str(ui.FLOW_JS.based("/watchdog")))
+    assert based["open"] == ["stall"] and based["shut"] == ["block", "new"]
+
+
+def test_fold_press_toggles_and_remembers():
+    """접이 누름 → 상자와 `aria-expanded` 가 뒤집히고 기억에 열쇠가 들고 빠진다. 서버가 편 채 그린 접이(`data-sfq`)는 뒤집되 기억을 안 고치고 갈이도 안 닫는다."""
+    got = _run_folds(r"""
+      var w = boot(), r = {}, d = foldDom();
+      w.win.localStorage = memory(); bind(w, d);
+      var L = w.win.localStorage;
+      press(w, d.sf.block); press(w, d.sf.new);
+      r.opened = [d.state().open, L.getItem('wd.sfold')];
+      press(w, d.sf.block);
+      r.closedBlock = [d.state().open, L.getItem('wd.sfold')];
+      press(w, d.sf.new);
+      r.empty = [d.state().open, L.getItem('wd.sfold')];
+      var f = foldDom({q: true}); bind(w, f);
+      press(w, f.sf.stall);
+      r.filterShut = [f.state().shut, L.getItem('wd.sfold')];
+      L.setItem('wd.sfold', 'block'); w.win._wfFolds(f.root);
+      r.filterKept = f.state().shut;                       /* 기억이 block 이어도 거르는 중 접이는 안 닫는다·안 연다(막힘은 이미 편 채) */
+      return r;
+    """)
+    assert got["opened"] == [["block", "new"], "block new"]
+    assert got["closedBlock"] == [["new"], "new"]
+    assert got["empty"] == [[], None]
+    assert got["filterShut"] == [["stall"], None]
+    assert got["filterKept"] == ["stall"]
+
+
+def test_wseg_press_remembers_resv_and_survives_a_swap():
+    """나눔 「예약」 누름 → `wd.wseg == "resv"` 와 칸·알약·tabindex 가 바뀌고, 갈이 뒤 새 뿌리도 예약 칸이 보인다. 「대기」를 다시 누르면 기억이 빠진다."""
+    got = _run_folds(r"""
+      var w = boot(), r = {}, d = foldDom();
+      w.win.localStorage = memory(); bind(w, d);
+      press(w, d.seg.resv);
+      r.resv = [d.state(), w.win.localStorage.getItem('wd.wseg')];
+      var n = foldDom();                                   /* 갈이로 온 새 뿌리 — 서버는 대기 칸을 골라 보냈다 */
+      w.win._wfFolds(n.root);
+      r.swapped = n.state();
+      press(w, d.seg.wait);
+      r.back = [d.state().seg, d.state().resvHidden, w.win.localStorage.getItem('wd.wseg')];
+      var m = foldDom({noSeg: true}); w.win._wfFolds(m.root);           /* 예약이 없는 뿌리 — 아무 일 없다 */
+      r.noSeg = m.state().seg;
+      return r;
+    """)
+    st = {"open": [], "shut": ["block", "stall", "new"], "seg": "resv", "resvHidden": False, "waitHidden": True, "tab": [False, True], "sel": ["false", "true"]}
+    assert got["resv"] == [st, "resv"] and got["swapped"] == st
+    assert got["back"] == ["wait", True, None] and got["noSeg"] == "wait"
+
+
+def test_arrow_keys_pick_the_other_wseg_cell_and_move_focus_and_stop_at_the_ends():
+    """나눔 단추에 포커스가 있으면 ← → 가 옆 칸을 누른 것처럼 고르고(`aria-selected`·`tabindex` 로빙) 포커스도 옮긴다. 끝에서는 멈춘 채 키를 먹는다.
+    포커스가 나눔 밖이면 손대지 않는다(본문 ← → 는 키 층의 보기 바꾸기). 고른 칸은 기억(`wd.wseg`)에도 든다 — 누른 것과 같다."""
+    got = _run_folds(r"""
+      var w = boot(), r = {}, d = foldDom();
+      w.win.localStorage = memory(); bind(w, d);
+      ['wait', 'resv'].forEach(function(k){
+        d.seg[k].click = function(){ press(w, d.seg[k]); };
+        d.seg[k].focus = function(){ w.doc.activeElement = d.seg[k]; };
+      });
+      w.doc.activeElement = d.seg.wait;
+      r.right = [w.key('ArrowRight'), d.state().seg, w.doc.activeElement === d.seg.resv, d.state().tab, w.win.localStorage.getItem('wd.wseg')];
+      r.end = [w.key('ArrowRight'), d.state().seg, w.doc.activeElement === d.seg.resv];
+      r.left = [w.key('ArrowLeft'), d.state().seg, w.doc.activeElement === d.seg.wait, d.state().tab, w.win.localStorage.getItem('wd.wseg')];
+      r.start = [w.key('ArrowLeft'), d.state().seg];
+      w.doc.activeElement = w.doc.body;
+      r.body = w.key('ArrowRight');
+      return r;
+    """)
+    assert got["right"] == [True, "resv", True, [False, True], "resv"]
+    assert got["end"] == [True, "resv", True]
+    assert got["left"] == [True, "wait", True, [True, False], None]
+    assert got["start"] == [True, "wait"] and got["body"] is False
+
+
+def test_hash_wf_g_resv_selects_the_resv_cell_without_remembering_it():
+    """`/issues#wf-g-resv` 로 열면 예약 칸을 고르고 그 구획으로 스크롤한다 — 기억(`wd.wseg`)은 안 바꾼다. 30초 갈이가 뿌리를 바꿔도 예약 칸이 서고,
+    사람이 「대기」를 누르면 그 뒤 갈이는 대기 칸이다. 해시가 다르면 아무 일 없다."""
+    got = _run_folds(r"""
+      var r = {}, d = foldDom(), scrolled = 0;
+      d.resv.scrollIntoView = function(){ scrolled++; };
+      var w = boot({dom: d, hash: '#wf-g-resv'});
+      r.opened = [d.state().seg, d.state().resvHidden, d.state().waitHidden, scrolled];
+      w.win.localStorage = memory(); bind(w, d);
+      var n = foldDom(); w.win._wfFolds(n.root);
+      r.swapped = n.state().seg;
+      press(w, d.seg.wait);
+      var m = foldDom(); w.win._wfFolds(m.root);
+      r.afterWait = [d.state().seg, m.state().seg, w.win.localStorage.getItem('wd.wseg')];
+      var d2 = foldDom(); boot({dom: d2, hash: '#sel=issue-7'});
+      r.other = d2.state().seg;
+      return r;
+    """)
+    assert got["opened"] == ["resv", False, True, 1] and got["swapped"] == "resv"
+    assert got["afterWait"] == ["wait", "wait", None] and got["other"] == "wait"

@@ -137,11 +137,13 @@ def resolve(place, rel):
     return resolve_under(root, parts)
 
 
-def resolve_under(root, parts):
+def resolve_under(root, parts, *, folder=False):
     """`resolve` 의 세 겹을 임의 뿌리에 — (상태, 실제 경로 또는 None). `/f/` 는 자리 표에서, `/show/` 는 등록 표에서
-    뿌리를 찾아 부른다(이슈 #20059 판 2). 뿌리 자체가 링크인 것은 풀고, 그 아래 조각만 잰다."""
+    뿌리를 찾아 부른다(이슈 #20059 판 2). 뿌리 자체가 링크인 것은 풀고, 그 아래 조각만 잰다.
+
+    `folder` 면 끝이 보통 파일이 아니라 폴더여야 하고, 빈 `parts` 는 뿌리 자체다 — `/show/` 폴더 목록(이슈 #20398)."""
     if not parts:
-        return 404, None
+        return (200, os.path.realpath(root)) if folder and os.path.isdir(root) else (404, None)
     if any(p in ("", ".", "..") or "\0" in p for p in parts):
         return 403, None
     root_real = os.path.realpath(root)
@@ -160,7 +162,8 @@ def resolve_under(root, parts):
     real = os.path.realpath(cur)
     if os.path.commonpath([real, root_real]) != root_real:
         return 403, None
-    if not stat.S_ISREG(os.lstat(real).st_mode):
+    want = stat.S_ISDIR if folder else stat.S_ISREG
+    if not want(os.lstat(real).st_mode):
         return 404, None
     return 200, real
 

@@ -72,6 +72,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function open(path, desk = true) {
   const ctx = await b.newContext(desk ? { viewport: { width: 1280, height: 800 } }
     : { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  /* 「안 정함」 세 이슈는 대기 「시작 전」 접이(기본 접힘) 안에 서니 기기 기억으로 펴 둔다(이슈 #20361 작업 5, test_flow_click_js 와 같은 꼴) */
+  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });
   const p = await ctx.newPage();
   p.on('pageerror', e => errs.push(String(e)));
   p.on('request', r => { if (r.method() === 'POST') posts.push([new URL(r.url()).pathname, Object.fromEntries(new URLSearchParams(r.postData() || ''))]); });

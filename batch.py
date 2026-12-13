@@ -3229,10 +3229,33 @@ def _push_held_text(tip, why):
 
 
 def _latest_merge(conn, iid):
-    """그 이슈의 가장 최근 머지 행(`state='merged'`, detail 첫 토큰이 sha) — 없으면 None."""
+    """그 이슈의 가장 최근 머지 행(`state='merged'`, detail 첫 토큰이 sha) — 없으면 받은 머지 완료 줄(`_remote_merge`),
+    그것도 없으면 None."""
     rows = [r for r in tracker.merge_reqs_for(conn, iid)
             if r["state"] == "merged" and (r["detail"] or "").strip()]
-    return rows[-1] if rows else None
+    return rows[-1] if rows else _remote_merge(conn, iid)
+
+
+def _remote_merge(conn, iid):
+    """남의 PC 에서 머지된 이슈의 머지 — 받기로 들어온 머지 워커의 머지 완료 줄(`tracker.merged_log`) 가운데 가장 최근
+    것을 머지 행 꼴(`state`·`detail`·`repo`·`base`)로 돌려준다, 없으면 None(이슈 #2398).
+
+    팀 이슈가 남의 PC 에서 머지되면 내 콘솔에는 그 이슈의 머지 큐 행이 없고 로그 줄만 받는다. 행만 보면 확인 대상이
+    비어 「대상 없음 → 깨운다」로 흘러, 그 머지 커밋이 안 실린 남의 push 에도 대기자가 깼다. 출처가 머지 워커인 줄만
+    본다(`teamapply.MERGE_WORKER_SRC` — 사람이 손으로 친 같은 꼴의 줄은 머지가 아니다). sha 를 못 읽은 줄(`?`)은
+    건너뛴다. 줄에는 저장소가 없어 머지된 이슈의 저장소(`repos.repo_key_for`)를 쓰고, 그게 「안 정함」이면 빈 칸으로
+    둔다 — 머지 행의 빈 저장소 칸과 같은 뜻이다(`merge_queue._repo_of`). `remote` 표지는 `_push_carries_one` 이 「이
+    체크아웃에 없는 커밋」을 판정 불가가 아니라 안 실린 것으로 읽게 한다."""
+    import teamapply  # 지연 import — 받기 모듈을 batch 맨 위에 싣지 않는다(teamapply 도 batch 를 함수 안에서만 싣는다)
+    for (text,) in conn.execute(
+            "SELECT text FROM issue_log WHERE issue_id=? AND src_kind=? AND text LIKE '[머지 완료%' ORDER BY id DESC",
+            (iid, teamapply.MERGE_WORKER_SRC)):
+        got = tracker.merged_log(text)
+        if got is None or got[1] == "?":
+            continue
+        base = text.split(" → ", 1)[1].split()[0]
+        return {"state": "merged", "detail": got[1], "repo": repos.repo_key_for(conn, iid), "base": base, "remote": True}
+    return None
 
 
 def _push_targets(conn, iid):
@@ -3241,7 +3264,8 @@ def _push_targets(conn, iid):
     ① 자기 머지가 있으면 그 가장 최근 하나다. ② 없으면 확정 선행(issue_dep, proposed=0)마다 가장 최근 머지다 —
     사람이 「이 판을 기다린다」고 손으로 건 줄이라 계보보다 앞선다. ③ 그것도 없으면 부모 사슬에서 머지한 가장
     가까운 조상의 가장 최근 머지다 — 후속 인계(`issue-followup --wait-push`)는 부모만 달고, 확인 대상 머지는 부모
-    이름으로 올라간다(#2246 이 #2244 머지 없는 push 두 번에 깬 원인). 머지 재개(`merge_waiters`)가 대기자를 고르는
+    이름으로 올라간다(#2246 이 #2244 머지 없는 push 두 번에 깬 원인). 셋 모두 「머지」는 내 머지 큐 행이고, 행이 없으면
+    받기로 들어온 남의 PC 의 머지 완료 줄이다(`_remote_merge`, 이슈 #2398). 머지 재개(`merge_waiters`)가 대기자를 고르는
     두 줄(자식·확정 선행)과 같은 줄이다. 셋 다 없으면 빈 목록 — 확인 대상이 없는 대기(CI 결과만 보는 류)다."""
     own = _latest_merge(conn, iid)
     if own:
@@ -3266,14 +3290,15 @@ def _push_carries_merge(conn, iid, tip):
     `_push_targets`(자기 머지 → 확정 선행의 머지 → 머지한 가장 가까운 조상의
     머지)이고, 대상이 여럿(선행 여럿)이면 모두 실려야 깨운다. 머지 기록은 큐 행
     (`state='merged'`, detail 첫 토큰이 sha — `[머지 완료] … (sha)` 줄과 같은
-    값)이고, 조상 판정은 그 행의 저장소에서 한다: EdgeSquare 는 새 tip,
+    값)이고 남의 PC 에서 머지돼 행이 없으면 받은 그 줄이다(`_remote_merge`, 이슈 #2398), 조상 판정은 그 행의 저장소에서 한다: EdgeSquare 는 새 tip,
     다른 저장소는 그 저장소의 `origin/<base>`(EdgeSquare tip 은 거기 없는
     객체다).
 
     · 확인 대상 없음 → 참(CI 결과만 보는 류 — 종전대로 깨운다).
     · 조상 아님(rc 1) → 거짓. 로그는 머지 sha 하나당 한 번만 남긴다.
     · 그 밖(저장소·sha 를 못 찾음, git 실패) → 그 대상은 실린 것으로 친다.
-      판정 못 하는 이슈를 영영 재우는 것보다 빈 회차 하나가 싸다."""
+      판정 못 하는 이슈를 영영 재우는 것보다 빈 회차 하나가 싸다. 단 받은 머지 줄(남의 PC 머지)의 sha 가 이
+      체크아웃에 없으면 아직 push 되지 않은 것이라 거짓이다(`_commit_missing`, 이슈 #2398)."""
     return all(_push_carries_one(conn, iid, src, row, tip)
                for src, row in _push_targets(conn, iid))
 
@@ -3296,7 +3321,7 @@ def _push_carries_one(conn, iid, src, row, tip):
                            capture_output=True, text=True, timeout=10)
     except Exception:                                       # noqa: BLE001
         return True
-    if p.returncode != 1:
+    if p.returncode != 1 and not (row.get("remote") and _commit_missing(spec["path"], sha)):
         return True
     already = conn.execute(
         "SELECT 1 FROM issue_log WHERE issue_id=? AND text LIKE ? LIMIT 1",
@@ -3308,6 +3333,19 @@ def _push_carries_one(conn, iid, src, row, tip):
                         f"{spec['label']} {ref}"
                         " 에 없다 — 그 커밋이 든 push 까지 깨우지 않는다(태그 유지)")
     return False
+
+
+def _commit_missing(path, sha):
+    """그 체크아웃에 그 커밋 객체가 없다고 git 이 답했나(이슈 #2398). 남의 PC 에서 머지된 커밋은 push 돼 이 체크아웃이
+    받기 전까지 객체가 없다 — `origin/<base>` 의 조상은 모두 이 체크아웃에 있으니 없는 객체는 실린 것이 아니다. 내 머지
+    행은 이 체크아웃이 만든 커밋이라 없으면 이력 재작성 같은 이상이고, 그쪽은 종전대로 판정 불가(깨운다)로 둔다.
+    git 을 못 부르면 거짓 — 모르면 종전 갈래(깨운다)로 간다."""
+    try:
+        p = subprocess.run(["git", "-C", path, "cat-file", "-e", f"{sha}^{{commit}}"],
+                           capture_output=True, text=True, timeout=10)
+    except Exception:                                       # noqa: BLE001
+        return False
+    return p.returncode != 0 and "Not a valid object name" in p.stderr     # 저장소 자체를 못 연 실패는 「모름」이다
 
 
 def _push_fail_streak(conn, iid):

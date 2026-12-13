@@ -130,6 +130,20 @@ def test_row_has_expand_cell_outside_link():
     assert "wf-xp" not in hb and "data-rel" not in hb and "wf-rel" not in hb
 
 
+def test_pinned_row_puts_expand_cell_left_and_handle_right():
+    """고정 행 옆 칸 차례(이슈 #20361 판단 5) — [펼침 칸][본문 링크][손잡이]. 고정 밖 행은 [본문 링크][펼침 칸] 그대로."""
+    (r,) = _rows([_issue(5)], kids={5: [_kid(7)]})
+    h = fv.row_html(r, token="T", pin=True)
+    assert h.index('class="wf-xp"') < h.index("wf-go") < h.index("</a>") < h.index("wf-pin-h") and "wf-xs" not in h
+    assert re.match(r'<div class="[^"]*\bpin\b', h) and 'data-pin-iid="5"' in h
+    assert h.index("wf-pin-h") < h.index('<div class="rp-acts"')
+    off = fv.row_html(r, token="T")
+    assert off.index("</a>") < off.index('class="wf-xp"') and "wf-pin-h" not in off and not re.match(r'<div class="[^"]*\bpin\b', off)
+    (bare,) = _rows([_issue(6)])
+    hb = fv.row_html(bare, token="T", pin=True)
+    assert hb.index('class="wf-xs" aria-hidden="true"') < hb.index("wf-go") < hb.index("wf-pin-h") and "wf-xp" not in hb
+
+
 def test_rel_html_folds_left_and_counts_done_kids():
     row = {"iid": 20181, "free": False, "title": "처음", "work": _brief(20181, blocking=(20182,), left=(20300, 20301)),
            "kids": [_kid(20195, "done"), _kid(20196, "done")]}

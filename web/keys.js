@@ -1060,10 +1060,17 @@
       /* 순서 키(#780 D9) — 포커스가 순서 컨테이너 행 안이면 Alt+↑/↓ 한 칸, Alt+Shift+↑/↓ 구획 끝 */
       if(e.altKey&&!mod&&(e.key==='ArrowUp'||e.key==='ArrowDown')){
         if(editing)return;
-        var rw=el&&el.closest&&el.closest('[data-reorder] .row[data-rid]');
+        var rw=el&&el.closest&&el.closest('[data-reorder] .row[data-rid]'),
+            dir=e.key==='ArrowUp'?(e.shiftKey?'top':'up'):(e.shiftKey?'bottom':'down');
         if(rw&&window._reorder){
           e.preventDefault();
-          window._reorder.move(rw,e.key==='ArrowUp'?(e.shiftKey?'top':'up'):(e.shiftKey?'bottom':'down'));
+          window._reorder.move(rw,dir);
+        }
+        /* 이슈 목록 고정 행(#20361) — 고정 묶음 안에서만 옮긴다(web/pinsort.js) */
+        var pr=!rw&&el&&el.closest&&el.closest('[data-pinsort] [data-pin-iid]');
+        if(pr&&window._pinsort&&window._pinsort.move){
+          e.preventDefault();
+          window._pinsort.move(pr,dir);
         }
         return;
       }

@@ -11,18 +11,19 @@
      서버 차례를 다시 그린다(화면과 DB 가 어긋난 채 성공처럼 보이지 않게).
    - `pointercancel` 은 저장이 아니다(reorder.js 의 이슈 #149 계약) — 브라우저·OS 가 손짓을 가져간 것이라 원래 자리로 되돌린다.
    - 마우스·터치 둘 다 pointer events 로 받는다. 손잡이는 `.drag-h` 라 밀기·길게 누르기(web/swipe.js, web/sheet.js OWNED)는
-     거기서 시작하지 않는다. 키보드 대체는 이 판 밖이다 — 시트의 고정·고정 해제 줄은 산다.
+     거기서 시작하지 않는다. 키보드 대체는 Alt+↑↓(Shift 를 더하면 묶음 끝) — keys.js 가 `window._pinsort.move(행, 'up'|'down'|'top'|'bottom')` 을 부르고,
+     행이 든 묶음 안에서만 옮기며(끝에서는 아무 일 없다) 끌기와 같은 저장·`dnd` 를 쓴다(이슈 #20361).
    - 흐름 화면의 행·카드 이름(셸 CSS 의 흐름 절)은 쓰지 않고 data 표식으로만 찾는다 — 그 이름은 흐름 화면 한 곳에만 산다
      (tests/test_flow_view.py 이름 겹침 그물).
    - 행 바로 뒤 펼친 자리(`[data-rel-of]`, 행 칸 aria-controls 가 그 id — 이슈 #20284)는 행과 한 덩이로 옮긴다 — 행만 옮기면 자리가
      이웃 행 뒤에 남아 그 행 칸이 남의 관련 이슈를 연다. */
 (function(){
   if(window._pinsort)return;
-  window._pinsort=1;
+  window._pinsort={};
   var WDB=window.WD_BASE||'';
   var drag=null,rel=null,sec=null,box=null,pid=null,before='',home=null,homeNext=null;
-  function rows(){return Array.prototype.slice.call(box.querySelectorAll(':scope>[data-pin-iid]'));}
-  function order(){return rows().map(function(r){return r.getAttribute('data-pin-iid');}).join(',');}
+  function rows(b){return Array.prototype.slice.call((b||box).querySelectorAll(':scope>[data-pin-iid]'));}
+  function order(b){return rows(b).map(function(r){return r.getAttribute('data-pin-iid');}).join(',');}
   /* 행의 펼친 자리 — 바로 뒤 형제이고 행 칸이 가리키는 것만(없으면 null) */
   function relOf(r){
     var c=r.querySelector(':scope>[aria-controls]'),a=r.nextElementSibling;
@@ -69,7 +70,13 @@
     if(!drag.isConnected){finish();return;}
     place(e.clientY);
   });
+  /* 저장은 한 번에 하나씩 — 키를 누르고 있으면(Alt+↓ 반복) 요청이 겹치는데, 서버가 뒤바뀐 차례로 받으면 저장된 차례가 화면과 달라지고 다음
+     30초 갱신이 옛 차례를 보인다. 요청이 나가 있는 동안 온 저장은 최신 것 하나만 `queued` 에 두었다가 응답이 오면 보낸다(앞 차례들은 건너뛴다).
+     실패는 한 번만 알리고 새로고침한다 — 줄 선 것은 버린다(새로고침이 서버 차례를 다시 그린다) */
+  var busy=false,queued=null;
   function send(ids,tok,s){
+    if(busy){queued=[ids,tok,s];return Promise.resolve();}
+    busy=true;
     return fetch(WDB+'/issues/pin-order',{method:'POST',credentials:'same-origin',
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
       body:'token='+encodeURIComponent(tok)+'&ids='+encodeURIComponent(ids)
@@ -79,8 +86,18 @@
         if(!r.ok||t!=='ok')throw new Error(t.slice(0,120)||r.status);
       });
     }).then(function(){
+      busy=false;
+      var q=queued;queued=null;
+      if(q){
+        if(q[2]!==s)s.classList.remove('dnd');
+        return send(q[0],q[1],q[2]);
+      }
       s.classList.remove('dnd');
-    }).catch(function(err){
+      if(window._wfRefreshSoft)window._wfRefreshSoft();   /* 저장 전에 떠난 받기가 옛 차례로 덮지 못하게(flow.js) */
+    },function(err){
+      busy=false;
+      if(queued)queued[2].classList.remove('dnd');
+      queued=null;
       s.classList.remove('dnd');
       alert('고정 차례를 저장하지 못했다 — 서버 차례로 되돌린다: '+err.message);
       location.reload();
@@ -101,6 +118,23 @@
       if(a&&a.isConnected)home.insertBefore(a,el.nextSibling);
     }
   }
+  /* 키보드 — 행을 묶음 안에서 up·down 한 칸, top·bottom 끝으로. 펼친 자리(relOf)는 행과 한 덩이다. 차례가 바뀌었을 때만 저장한다 */
+  function move2(r,dir){
+    var s=r&&r.closest&&r.closest('[data-pinsort]'),b=r&&r.parentNode;
+    if(!s||!b||drag)return;                                   /* 끄는 중에는 손대지 않는다 */
+    var ks=rows(b),i=ks.indexOf(r),n=ks.length,j={up:i-1,down:i+1,top:0,bottom:n-1}[dir];
+    if(i<0||j===undefined||j<0||j>=n||j===i)return;
+    var a=relOf(r),was=order(b);
+    b.insertBefore(r,j<i?ks[j]:tail(ks[j]).nextSibling);
+    if(a)b.insertBefore(a,r.nextSibling);
+    var m=r.querySelector('[data-nav-main]');
+    if(m&&m.focus)m.focus();
+    var now=order(b);
+    if(now===was)return;
+    s.classList.add('dnd');
+    send(now,s.getAttribute('data-token')||'',s);
+  }
+  window._pinsort.move=move2;
   document.addEventListener('pointerup',drop);
   document.addEventListener('pointercancel',cancel);
   /* 잡은 노드(행의 부모 카드)에서 캡처를 잃었는데 up/cancel 이 안 오는 경로 — 저장 없이 되돌린다(reorder.js 의 lostpointercapture

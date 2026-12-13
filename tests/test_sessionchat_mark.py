@@ -346,7 +346,9 @@ const [base, target] = [process.argv[2], process.argv[3]];
 const out = {};
 const b = await chromium.launch();
 try {
-  const page = await (await b.newContext({ viewport: { width: 1600, height: 1000 } })).newPage();
+  const ctx = await b.newContext({ viewport: { width: 1600, height: 1000 } });
+  await ctx.addInitScript(() => { try { localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });   // 대기 접이는 펴 둔다(이슈 #20361)
+  const page = await ctx.newPage();
   await page.goto(base + '/issues');
   out.keys = await page.$$eval('[data-pane=list] .wf-row[data-key]', (rs) => rs.map((r) => r.getAttribute('data-key')));
   // 판은 부를 때만 선다(이슈 #20145) — 데스크톱은 행 한 번 누름이 그 판을 연다(이슈 #20255)
@@ -366,7 +368,9 @@ try {
   out.payload = JSON.parse(new URLSearchParams(req.postData()).get('payload'));
   out.resp = await resp.json();
   // 독립 확인 — 같은 주소를 새로 열어 그 선택자가 무엇을 집는지
-  const p2 = await (await b.newContext({ viewport: { width: 1600, height: 1000 } })).newPage();
+  const ctx2 = await b.newContext({ viewport: { width: 1600, height: 1000 } });
+  await ctx2.addInitScript(() => { try { localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });
+  const p2 = await ctx2.newPage();
   await p2.goto(base + out.payload.path);
   const loc = p2.locator(out.payload.selector).first();
   try {
@@ -432,7 +436,10 @@ const [base, first, target, dead] = process.argv.slice(2);
 const out = {};
 const b = await chromium.launch();
 try {
-  const page = await (await b.newContext({ viewport: { width: 1524, height: 1000 } })).newPage();
+  const ctx = await b.newContext({ viewport: { width: 1524, height: 1000 } });
+  /* 대기 행은 접이(기본 접힘) 안에 서니 기기 기억으로 펴 둔다(이슈 #20361 작업 5) */
+  await ctx.addInitScript(() => { try { localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });
+  const page = await ctx.newPage();
   const sent = [];
   // 실제로 보내지 않는다 — 요청 주소만 적고 가짜 성공을 돌려준다
   await page.route('**/sessionchat/mark', (r) => { sent.push(new URL(r.request().url()).pathname);

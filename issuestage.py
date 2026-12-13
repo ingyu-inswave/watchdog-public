@@ -29,8 +29,10 @@ _OPEN = ("waiting", "approved", "running", "failed")    # 머지 단계에 선 �
 
 # 표지(12절 아이콘 표) — (아이콘, 읽는 이름, 까닭 글 색 `.st-*` 꼬리)
 MARKS = {"bad": ("warning", "문제", "bad"), "me": ("person", "내 차례", "warn"),
-         "work": ("progress_activity", "일하는 중", "ok"), "quiet": ("progress_activity", "조용함", "mute"),
-         "wait": ("schedule", "기다림", "mute"), "done": ("check", "끝남", "mute"),
+         "work": ("progress_activity", "진행 중", "ok"), "quiet": ("progress_activity", "조용함", "mute"),
+         "wait": ("schedule", "기다림", "mute"),
+         # 막힘(이슈 #20361) — 닫혔는데 일이 안 끝났거나(「일 아직」) 인계로 닫혔는데 받은 이슈를 못 찾은 행. 색은 글 색(`text`)이라 채움 없다
+         "block": ("block", "막힘", "text"), "done": ("check", "끝남", "mute"),
          # 관제소가 깨울 한도 세션(이슈 #20290 시안 판단 25) — 흐린 `token`. 사람 몫 한도 행은 빨간 `warning`(bad)이다
          "lim": ("token", "계정 한도", "mute")}
 NOT_CLOSED = "안 닫힘"

@@ -92,7 +92,7 @@ def test_finished_free_session_reads_as_ended_not_running(conn):
     [f] = _flow(conn)
     assert (f["bucket"], f["status"]) == ("done", "끝남 · 1시간 전 · 초안을 보냈다")
     assert now_model.partition([f], now=NOW, last_sess={}, updated={})["free"] == []                # `free`(옛 「지금」 돌고 있음 수)에 안 든다
-    html = flow_view.render_list([f], token="t", now=NOW)
+    html = flow_view.render_list([f], token="t", now=NOW, tab="done")              # 끝난 행은 「끝남」 탭에 선다(이슈 #20361 list_tab)
     assert "단계 모름" not in html and "wf-s-g" not in html and "메일 초안" in html and "리포트 없음" not in html
 
 
@@ -191,8 +191,8 @@ def test_finished_free_rows_get_their_own_head_below_issue_layers(conn):
     [f] = _flow(conn)
     iid = tracker.create(conn, "닫은 일", size="S")
     tracker.update(conn, iid, state="done")
-    html = flow_view.render_list(_flow(conn), token="t", now=NOW)
-    assert "· 마치고 쉬는 중" in html and "· 마치고 쉬는 중" not in flow_view.render_list([f], token="t", now=NOW)
+    html = flow_view.render_list(_flow(conn), token="t", now=NOW, tab="done")      # 끝난 행은 「끝남」 탭에 선다(이슈 #20361 list_tab)
+    assert "· 마치고 쉬는 중" in html and "· 마치고 쉬는 중" not in flow_view.render_list([f], token="t", now=NOW, tab="done")
 
 
 def test_second_press_goes_back_instead_of_a_dead_end(monkeypatch):

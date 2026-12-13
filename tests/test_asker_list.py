@@ -82,14 +82,15 @@ def test_unfiltered_list_folds_session_opened_rows_at_the_bottom_and_counts_them
     assert '<span class="wf-from">#50 에서</span>' in row1.split("</a>")[0]
     assert "wf-aw" not in auto                                           # 접힌 구획 안에는 「세션이 연」 낱말이 없다
     # 고정과 내 차례는 갈래를 안 본다 — 세션이 연 행이 그 자리에 서고 꼬리 끝에 「세션이 연」(판단 8, 설계 4.5)
-    assert _keys(_sec(h, "me")) == ["issue-4"] and _keys(_sec(h, "pin")) == ["issue-5"]
+    assert _keys(_sec(h, "me")) == ["issue-4"] and _keys(_sec(h, "run")) == ["issue-5"]     # 고정은 진행 구획 안 묶음(이슈 #20361)
     assert f'<span class="wf-aw">{fv.AUTO_WORD}</span>' in _sec(h, "me")
     # 위에 선 행의 「세션이 연」은 꼬리 맨 앞이고 꼬리 툴팁 머리에도 있다 — 끝에 두면 말줄임에 잘렸다(판 C 독립 확인 3·4번)
     tail = re.search(r'<span class="wf-st[^"]*" data-lp-m title="([^"]*)">(.*?)</span>(?=<span class="wf-cost|</a>)', _sec(h, "me"), re.S)
     body = re.sub(r'^<span class="wf-mk2">.*?</span></span>', "", tail.group(2))   # 좁은 꼴 표지 둘째 자리 뒤(이슈 #20284)
-    assert body.startswith(f'<span class="wf-aw">{fv.AUTO_WORD}</span>') and tail.group(1).startswith(fv.AUTO_WORD)
+    # 맨 앞 값 칸이 「세션이 연」이다 — 꼬리 값 칸(`.wf-v`, 값 열쇠 auto)으로 감싼다(이슈 #20361 fa11a901)
+    assert re.match(rf'<span class="wf-v[^"]*" data-v="auto"><span class="wf-aw">{fv.AUTO_WORD}</span>', body) and tail.group(1).startswith(fv.AUTO_WORD)
     assert re.search(r'title="#50 에서', auto)                         # 접힌 구획 안 「#N 에서」도 툴팁 머리에
-    assert _keys(_sec(h, "wait")) == ["issue-2"] and not _sec(h, "run")
+    assert _keys(_sec(h, "wait")) == ["issue-2"] and "wf-pins" in _sec(h, "run") and _keys(_sec(h, "run")) == ["issue-5"]
     assert fv.subtitle(rows).endswith(f"· {fv.AUTO_NAME} 2")
 
 
@@ -107,7 +108,7 @@ def test_filtering_folds_nothing_and_marks_session_opened_rows_in_their_own_sect
     h = fv.render_list(rows, token="T", now=NOW, q="이슈")
     assert "data-auto" not in h and 'id="wf-g-auto"' not in h
     run, wait = _sec(h, "run"), _sec(h, "wait")
-    assert _keys(run) == ["issue-3"] and _keys(wait) == ["issue-1", "issue-2"]
+    assert _keys(run) == ["issue-5", "issue-3"] and _keys(wait) == ["issue-1", "issue-2"]
     assert f'<span class="wf-aw">{fv.AUTO_WORD}</span>' in run
     assert "wf-from" not in h
     n = fv.bucket_counts(rows, filtering=True)

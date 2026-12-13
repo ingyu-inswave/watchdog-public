@@ -134,7 +134,7 @@ def test_issues_faces_carry_the_work_and_mine_tabs():
         _s, work = c.get("/issues?wdstage=1")
         _s, mine = c.get("/issues?t=mine&wdstage=1")
     rest = [[n, p, 0] for n, p, _on in ui.subnav_items("/issues") if p != "/issues"]
-    tabs = [["작업", "/issues?t=work"], ["내가 할 일", "/issues?t=mine"]]
+    tabs = [["작업", "/issues?t=work"], ["내가 할 일", "/issues?t=mine"], ["끝남", "/issues?t=done"]]   # 끝남 = 셋째 탭(#20361)
     sky = [["스카이라인", "/skyline", 0]]   # 셋째 탭(#20328 판 2 — 이슈 화면 제목 줄 탭이 스카이라인의 하나뿐인 입구)
     assert json.loads(_attr(work, "data-faces")) == [t + [int(n == 0)] for n, t in enumerate(tabs)] + sky + rest
     assert json.loads(_attr(mine, "data-faces")) == [t + [int(n == 1)] for n, t in enumerate(tabs)] + sky + rest

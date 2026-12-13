@@ -452,13 +452,13 @@ def acquire_lock(repo):
     두고 다투거나(줄이 다시 하나가 된다) 아무와도 안 다툰다. 키 꼴 밖이면 ValueError(`lock_path`).
 
     **옛 단일 락(`LOCK_PATH`)은 바깥과의 계약이라 지우지 마라.** 저장소 락(`LOCK_EX | LOCK_NB`)보다 먼저 옛 락을
-    `LOCK_SH | LOCK_NB` 로 잡고 **돌려준 락이 닫힐 때까지 쥔다**. 이 파일을 EX 로 잡는 바깥 쪽이 하나 있다 —
-    `watchdog-personal/team-143/edge-follow/edge-follow`(개인 큐가 도는 동안 로컬 develop 을 안 움직이려 `flock -n`).
-    EdgeSquare `bin/nightly-full` 의 `take_merge_lock` 은 무거운 레인 동안 워커와 같은 꼴(이 파일 SH +
+    `LOCK_SH | LOCK_NB` 로 잡고 **돌려준 락이 닫힐 때까지 쥔다**. 이 파일을 EX 로 잡던 바깥 쪽
+    `watchdog-personal/team-143/edge-follow/edge-follow` 는 143 옛 팀 콘솔과 함께 걷었다(#2294 판 E 정리, 2026-12-13).
+    계약은 옛 코드 워커와 아래 nightly-full 때문에 그대로 둔다. EdgeSquare `bin/nightly-full` 의 `take_merge_lock` 은 무거운 레인 동안 워커와 같은 꼴(이 파일 SH +
     `merge-worker.edge.lock` EX)로 잡는다(#1540). 그래서:
     - 저장소가 다른 새 워커끼리는 SH 를 함께 쥔다(서로 안 막는다).
     - 새 워커가 하나라도 돌면 바깥 쪽(과 옛 코드 워커)의 EX 는 못 잡고 비켜선다 — 한 체크아웃에 쓰는 쪽이 둘이 되지 않는다.
-    - 바깥 쪽(edge-follow)이 EX 를 쥐면 새 워커는 저장소를 가리지 않고 None 이다. nightly-full 은 워커와 같은
+    - 바깥 쪽이 EX 를 쥐면 새 워커는 저장소를 가리지 않고 None 이다. nightly-full 은 워커와 같은
       꼴(옛 락 SH + edge 락 EX)이라 edge 줄만 서고 claude 줄은 안 선다(#1540).
     저장소 락을 못 잡으면 SH 도 곧 놓는다 — 남기면 그 프로세스가 사는 동안 바깥 EX 가 막힌다.
 

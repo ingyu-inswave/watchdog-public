@@ -49,10 +49,10 @@ TEAM = ("edgesquare", "meetings", "google", "webpush", "gitbench", "dbbench")
 # 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502),
 # 대화 기록 압축 보관(이슈 #20100).
 PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep", "transcripts")
-# 개인 층에서 플러그인이 아닌 디렉터리 — 관리자 명령(`bin/`), 팀 콘솔 머신의 사이트 설정(`team-143/`, 이슈 #1165),
-# 143 팀 서버의 사이트 정본과 갱신·백업 명령(`server-143/`, 이슈 #2294 판 E). `team-143` 은 정리 5 에서 뺀다.
-# 등록부는 plugin.py 없는 디렉터리를 싣지 않는다. 이 셋만 비켜 간다 — 그 밖의 디렉터리는 플러그인 꼴을 갖춰야 한다.
-PERSONAL_NON_PLUGIN = frozenset({"bin", "team-143", "server-143"})
+# 개인 층에서 플러그인이 아닌 디렉터리 — 관리자 명령(`bin/`), 143 팀 서버의 사이트 정본과 갱신·백업 명령, 컨테이너 틀
+# (`server-143/`, 이슈 #2294 판 E). 옛 팀 콘솔 틀 `team-143/` 은 판 E 정리(2026-12-13)에서 걷었다.
+# 등록부는 plugin.py 없는 디렉터리를 싣지 않는다. 이 둘만 비켜 간다 — 그 밖의 디렉터리는 플러그인 꼴을 갖춰야 한다.
+PERSONAL_NON_PLUGIN = frozenset({"bin", "server-143"})
 NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 
 # 최상위 모듈 — 모두 핵심이다. 근거는 spec 3절 표.

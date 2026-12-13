@@ -118,11 +118,11 @@ def test_phone_extra_is_eleven_screens_off_the_menu():
 
 
 def test_issue_tabs_are_in_the_table():
-    """차례별 보기 머리의 작업·내가 할 일 탭 둘과 스카이라인 링크 탭(이슈 #20145 판 3 → #20243 판 3 → #20152 판 1 → #20328 판 2) — 폰 머리에
+    """차례별 보기 머리의 작업·내가 할 일·끝남 탭 셋과 스카이라인 링크 탭(이슈 #20145 판 3 → #20243 판 3 → #20152 판 1 → #20328 판 2 → #20361) — 폰 머리에
     서는 누르는 것이라 까닭과 함께 표에 있다. 기술지원 탭은 걷었다(`/field`). 만든 순·상태별에는 탭이 없다(판단 26)."""
     rows = {sel: (n, why) for sel, n, why in ui.PHONE_TOP["/issues"]}
     n, why = rows[".wf-tabs a"]
-    assert n == 3 and "스카이라인" in why and why.startswith("작업·내가 할 일 탭 — ") and "44px" in why and "기술지원 탭" not in why
+    assert n == 4 and "끝남" in why and "스카이라인" in why and why.startswith("작업·내가 할 일 탭 — ") and "44px" in why and "기술지원 탭" not in why
     assert ".wf-tabs a" not in {sel for sel, _n, _w in ui.PHONE_TOP["/issues?view=made"]}
 
 

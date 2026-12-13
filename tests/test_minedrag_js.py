@@ -34,6 +34,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function open(width, extra, opt){
   opt = opt || {};
   const ctx = await b.newContext({ viewport: { width, height: opt.height || 800 }, ...(extra || {}) });
+  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });   /* 대기 접이는 펴 둔다(이슈 #20361 작업 5) */
   const posts = [], gets = [];
   await ctx.route('**/*', async (route) => {
     const req = route.request(), u = new URL(req.url());
@@ -143,7 +144,7 @@ def _page(lst, *, mine_tab=True):
     scripts = "".join(f"<script>{s}</script>" for s in js)
     bar = fv.toolbar("turn", lead=mine_view.view_toggle() if mine_tab else "") + (mine_view.drag_hint() if mine_tab else "")
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{ui.CSS}</style>'
-            f'{bar}<div class="wf-cols">{lst}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
+            f'{bar}<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.WSEG_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
 
 
 def _data(rows=None, **more):

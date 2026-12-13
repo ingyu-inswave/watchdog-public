@@ -134,7 +134,7 @@ def test_five_cases_carry_the_task9_fragment(conn, cold, five):
     # 행 꼬리는 「처음 이슈 #N」 값이다(이슈 #20284 S1 — 까닭·덧말 뒤 차례)
     html = fv.row_html(_row(rows, c["b1"]))
     st = html[html.index('class="wf-st"'):html.index("</a>")]
-    assert f'<span class="wf-v" data-v="first">처음 이슈 #{c["a1"]}</span>' in st and "wf-wk" not in st
+    assert f'<span class="wf-v xm" data-v="first">처음 이슈 #{c["a1"]}</span>' in st and "wf-wk" not in st
 
 
 def test_closed_first_stands_right_above_its_blocker_not_in_recent_done(conn, cold, capped, five):
@@ -145,7 +145,7 @@ def test_closed_first_stands_right_above_its_blocker_not_in_recent_done(conn, co
     assert rows.index(a2) + 1 == rows.index(b2)
     assert a2["verdict"] == "" and a2["layer"] == ""
     assert not [r for r in rows if r["iid"] == c["a2"] and r["bucket"] == "done"]
-    assert a2["lead"] == "wait" and a2["why"] == "" and a2["note"] == []
+    assert a2["lead"] == "block" and a2["why"] == "" and a2["note"] == []
     idx = workspan.index(conn)
     assert _frag(a2) == workspan.list_frag(idx[c["a2"]], c["a2"])
     assert _frag(a2).startswith(f"일 아직 · 막는 것 #{c['b2']} · 이슈 닫힘 ")
@@ -162,12 +162,12 @@ def test_waiting_row_is_not_counted_in_bucket_or_menu(conn, cold, five):
 
 
 def test_waiting_row_html_stage_mark_title_and_filter_hook(conn, cold, five):
-    """단계 열 「닫힘」(흐리지 않음), 앞자리 시계 「일 기다림」, 꼬리 `title` 에 막는 것 번호(판단 57), 거르기 재셈 표식 `data-wwait`."""
+    """단계 열 「닫힘」(흐리지 않음), 앞자리 막힘 표지 「막힘」, 꼬리 `title` 에 막는 것 번호(판단 57), 거르기 재셈 표식 `data-wwait`."""
     c, rows = five, _build(conn)
     a2 = _row(rows, c["a2"])
     html = fv.row_html(a2)
-    assert a2.get("stage") and f'<b class="wf-sw">{fv.WAIT_STAGE}</b>' in html and fv.WAIT_STAGE == "닫힘"
-    assert 'aria-label="일 기다림" title="일 기다림">schedule</span>' in html
+    assert a2.get("stage") and '<b class="wf-sw blk">막힘</b>' in html and fv.WAIT_STAGE == "닫힘"
+    assert 'aria-label="막힘" title="막힘">block</span>' in html
     assert " data-wwait" in html and "wf-row wwait" in html and "wf-row done" not in html
     assert f"\n막는 것: #{c['b2']}" in fv.st_title(a2) and f"막는 것: #{c['b2']}" in html
     # 처음 이슈가 열린 행(경우 1) title 에도 막는 것 번호 전부, 남겨 둔 것은 띄우기 전 문장과 함께
@@ -283,8 +283,10 @@ def test_waiting_row_above_a_reserved_blocker_does_not_break_the_list(conn, cold
     assert rb["bucket"] == "resv" and ra["work_wait"] and ra["bucket"] == "resv" and ra["turn"] is None
     assert rows.index(ra) + 1 == rows.index(rb)
     html = fv.render_list(rows)
-    sec = html[html.index('id="wf-g-resv"'):]
-    assert sec.index(f'data-key="issue-{a}"') < sec.index(f'data-key="issue-{b}"')
+    # 막힌 행(a)은 대기 칸의 막힘 층에, 막는 것(b)은 예약 칸에 선다(이슈 #20361 7.2) — 한 쪽이 다른 쪽을 끌고 가지 않는다
+    wait, resv = html[html.index('id="wf-p-wait"'):html.index('id="wf-g-resv"')], html[html.index('id="wf-g-resv"'):]
+    assert f'data-key="issue-{a}"' in wait and f'data-key="issue-{b}"' not in wait
+    assert f'data-key="issue-{b}"' in resv and f'data-key="issue-{a}"' not in resv
 
 
 def test_handed_off_first_issue_with_only_left_followups_is_not_missing(conn, cold, five):
@@ -314,7 +316,7 @@ def test_panel_row_of_a_closed_first_issue_with_pending_work_is_not_done(conn, c
     for iid in (c["a2"], p):
         row = flow.one(conn, iid, exc=True)
         assert row["iid"] == iid and row["work_wait"] and row["bucket"] != "done" and row["verdict"] == ""
-        assert row["lead"] == "wait"
+        assert row["lead"] == "block"
         assert _frag(row) == workspan.list_frag(workspan.work_of(conn, iid), iid)
         assert _frag(row).startswith("일 아직 · 막는 것 #")
     # 판 머리도 같은 낱말 — 단계 「닫힘」과 조각, 「끝남」 아님
@@ -322,7 +324,7 @@ def test_panel_row_of_a_closed_first_issue_with_pending_work_is_not_done(conn, c
     code, html = flow_view.render_panel("TOK", c["a2"])
     assert code == 200 and "data-fail" not in html
     head = _vt(html)
-    assert f"<b>{fv.WAIT_STAGE}</b>" in head and f"<b>{fv.WAIT_WORD}</b> — <a href=" in head and "끝남" not in head
+    assert f"<b>{fv.BLOCK_WORD}</b>" in head and f"<b>{fv.WAIT_WORD}</b> — <a href=" in head and "끝남" not in head
     # 열린 이슈·일이 끝난 처음 이슈의 판은 지금 그대로다
     assert not flow.one(conn, kid, exc=True)["work_wait"]
     assert flow.one(conn, c["a3"], exc=True)["bucket"] == "done"

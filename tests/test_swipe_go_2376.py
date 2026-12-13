@@ -21,7 +21,7 @@ def test_issue_list_go_rows_are_me_run_done():
                  sess=[_sess(1, "work", "working"), _sess(3, "wait", "decision", bg="33333333"),
                        _sess(None, "work", "working", bg="bbbbbbbb")],
                  ffacts={1: {**_fact(1, "doing", sess_n=1), "sid8": "abcd1234"}, 4: _fact(4, "done")})
-    h = fv.render_list(rows, token="T")
+    h = fv.render_list(rows, token="T") + fv.render_list(rows, tab="done", token="T")   # 끝난 행은 셋째 탭 「끝남」(이슈 #20361)
     blocks = {b: blk for blk in _row_blocks(h) for b in re.findall(r'data-key="([^"]+)"', blk)[:1]}
     assert {r["key"]: r["bucket"] for r in rows if not r["free"]} == {"issue-1": "run", "issue-2": "wait",
                                                                        "issue-3": "me", "issue-4": "done"}
@@ -42,7 +42,8 @@ def test_unfinished_rows_with_a_session_open_talk_on_tap_and_the_rest_open_info(
                  sess=[_sess(3, "wait", "decision", bg="33333333")],
                  ffacts={1: {**_fact(1, sess_n=2), "sid8": "abcd1234"}, 2: _fact(2),
                          4: {**_fact(4, "done", sess_n=1), "sid8": "44444444"}})
-    blocks = {b: blk for blk in _row_blocks(fv.render_list(rows, token="T"))
+    h = fv.render_list(rows, token="T") + fv.render_list(rows, tab="done", token="T")   # 끝난 행은 셋째 탭 「끝남」(이슈 #20361)
+    blocks = {b: blk for blk in _row_blocks(h)
               for b in re.findall(r'data-key="([^"]+)"', blk)[:1]}
     assert {r["key"]: r["bucket"] for r in rows} == {"issue-1": "wait", "issue-2": "wait", "issue-3": "me",
                                                          "issue-4": "done"}

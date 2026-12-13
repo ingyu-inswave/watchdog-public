@@ -123,7 +123,7 @@ def test_sheet_top_line_for_a_closed_first_issue_is_the_value_table(conn, cold, 
     _lp, sheet = fv._sheet(row, token="T", now=datetime.datetime.now())
     info = _info(sheet)
     assert info.startswith('<div class="rp-info" hidden><dl class="wf-vt">')
-    assert f"<b>{fv.WAIT_STAGE}</b>" in _vt_dd(info, "stage") and PENDING in _vt_dd(info, "stage")
+    assert f"<b>{fv.BLOCK_WORD}</b>" in _vt_dd(info, "stage") and PENDING in _vt_dd(info, "stage")
     block = _vt_dd(info, "block")
     assert block.startswith(f"<b>{fv.WAIT_WORD}</b> — ") and _link(c["pend_b"]) in block
     assert _vt_dd(info, "first") is None                                                               # 처음 이슈 자신 — 「처음 이슈」 줄 없음

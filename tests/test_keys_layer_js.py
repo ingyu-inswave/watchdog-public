@@ -399,6 +399,34 @@ console.log(JSON.stringify(out));
     assert "답을 되돌렸다" in r["line2"] and r["sent"] == []           # 둘째 Esc — 유예를 되돌렸다
 
 
+def test_alt_arrows_on_a_pinned_issue_row_move_it_inside_the_pin_box():
+    """이슈 #20361 작업 8 — 고정 행 안에 포커스를 두고 Alt+↑/↓ 는 `window._pinsort.move(행, up|down)`, Alt+Shift+↑/↓ 는 `top|bottom`. 순서 컨테이너
+    행(`[data-reorder] .row[data-rid]`)이면 예전 그대로 `_reorder.move` 만 부른다. 고정 행도 순서 행도 아니면 아무 일 없고 키도 안 먹는다."""
+    got = _run_keys("""
+var calls = [], PIN = {tag: 'pin'}, RW = {tag: 'rw'};
+W._pinsort = {move: function(r, d){ calls.push(['pin', r.tag, d]); }};
+W._reorder = {move: function(r, d){ calls.push(['reorder', r.tag, d]); }};
+function alt(k, shift){
+  var e = {type: 'keydown', key: k, code: k, altKey: true, shiftKey: !!shift, target: document.activeElement, defaultPrevented: false, repeat: false,
+           preventDefault: function(){ this.defaultPrevented = true; }, stopPropagation: noop};
+  L.forEach(function(h){ if (h[0] === 'keydown') h[1](e); });
+  return e.defaultPrevented;
+}
+function focusIn(sel, hit){ ROW.closest = function(s){ return s === sel ? hit : null; }; }
+var out = {};
+focusIn('[data-pinsort] [data-pin-iid]', PIN);
+out.down = alt('ArrowDown'); out.up = alt('ArrowUp'); out.top = alt('ArrowUp', true); out.bottom = alt('ArrowDown', true);
+focusIn('[data-reorder] .row[data-rid]', RW);
+out.reorder = alt('ArrowDown', true);
+focusIn('x', null);
+out.none = alt('ArrowDown');
+out.calls = calls;
+console.log(JSON.stringify(out));
+""")
+    assert got["calls"] == [["pin", "pin", "down"], ["pin", "pin", "up"], ["pin", "pin", "top"], ["pin", "pin", "bottom"], ["reorder", "rw", "bottom"]]
+    assert [got[k] for k in ("down", "up", "top", "bottom", "reorder", "none")] == [True, True, True, True, True, False]
+
+
 def test_key_name_drops_count_badges():
     """레일 칸 이름은 보이는 글에서 아이콘·글쇠·개수(메뉴 숫자 `.mcnt`, `.badge`)를 뺀 것 — 「결정 12」가 아니라 「결정」."""
     got = _run_keys("""

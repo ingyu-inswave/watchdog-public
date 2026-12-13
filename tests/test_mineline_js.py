@@ -30,6 +30,7 @@ const PHONE = { hasTouch: true, isMobile: true };
 async function open(width, extra, opt){
   opt = opt || {};
   const ctx = await b.newContext({ viewport: { width, height: opt.height || 900 }, ...(extra || {}) });
+  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });   /* 대기 접이는 펴 둔다(이슈 #20361 작업 5) */
   await ctx.clock.setFixedTime(new Date(opt.time || '2026-12-09T10:00:00'));
   const posts = [], gets = [];
   const state = { add: opt.add || 'ok' };
@@ -119,7 +120,7 @@ def _page(lst, *, line=True, fab=False):
     form = mine_view.oneline_form("T", NAMES) if line else ""
     dial = ui.TOGGLES + ui.fab_html(acts=fv.view_acts("turn", "", tab="mine" if line else "work")) if fab else ""
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{ui.CSS}</style>'
-            f'{form}<div class="wf-cols">{lst}{fv.DETAIL_SLOT}</div>{_SHELL}{dial}{_NI_STUB}{scripts}')
+            f'{form}<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.WSEG_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{dial}{_NI_STUB}{scripts}')
 
 
 def _data(**more):

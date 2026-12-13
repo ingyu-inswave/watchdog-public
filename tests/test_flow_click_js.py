@@ -170,9 +170,9 @@ def test_desktop_click_opens_the_panel_and_double_click_enters(tmp_path):
         assert got["one"][name] == {"path": "/issues", "panel": str(n), "open": True, "empty": False, "sel": [f"issue-{n}"],
                                     "at": f"issue-{n}", "panels": [f"/issues/{n}/panel"]}, (name, got["one"][name])
     # 행 본문 높이 — 데스크톱 꼴 두 줄 48 하나(이슈 #20284 판단 5) · 목록 폭 900px 밑 두 줄 48(이슈 #20145 판단 10 — 1180px 밑 창은 몸통이
-    # 820px 라 목록이 늘 900 밑이다) · 폰 두 줄 64. 두 줄 꼴(grid)에 틈이 줄 사이로 새면 59·67 이 된다(사본 콘솔 live 실측, 이슈 #2344 판 4).
+    # 820px 라 목록이 늘 900 밑이다) · 폰 두 줄 48(A3, 이슈 #20361 — 옛 64). 두 줄 꼴(grid)에 틈이 줄 사이로 새면 59·67 이 된다(사본 콘솔 live 실측, 이슈 #2344 판 4).
     # 꼬리 앞 둘째 표지(.wf-mk2)가 꼬리 줄을 부풀리면 48 밖 값(49.4 등)이 선다(이슈 #20284)
-    assert got["h1280"] == [48] and got["h1000"] == [48] and got["h800"] == [48] and got["h390"] == [64], got
+    assert got["h1280"] == [48] and got["h1000"] == [48] and got["h800"] == [48] and got["h390"] == [48], got
     # 숨은 시트 재료의 단추와 링크가 행 위에 서면 안 된다
     assert got["ctl1280"] == [] and got["ctl1000"] == [] and got["ctl800"] == [] and got["ctl390"] == [], got
 
@@ -471,7 +471,7 @@ def test_render_page_carries_the_hidden_talk_hint(monkeypatch):
     assert page.index('<div class="wf-bar">') < page.index("data-talk-hint") < page.index('<div class="wf-cols">')
     # 30초 조각(목록 뿌리) 밖이라 갱신이 다시 그리지 않는다
     assert "data-talk-hint" not in fv.render_list([], token="T")
-    assert f"'{fv.HINT_KEY}'" in ui.FLOW_JS and fv.HINT_KEY == "wd:row-values-hint" and f"'{fv.HINT_KEY_DESK}'" in ui.FLOW_JS
+    assert f"'{fv.HINT_KEY}'" in ui.FLOW_JS and fv.HINT_KEY == "wd:row-values-hint2" and f"'{fv.HINT_KEY_DESK}'" in ui.FLOW_JS
 
 
 _HINT_JS = r"""
@@ -510,7 +510,7 @@ try {
       .filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.className));
     await page.click('[data-hint-x]');
     out.afterX = await shown(page);
-    out.stored = await page.evaluate(() => localStorage.getItem('wd:row-values-hint'));
+    out.stored = await page.evaluate(() => localStorage.getItem('wd:row-values-hint2'));
     out.oldKey = await page.evaluate(() => localStorage.getItem('wd:tap-talk-hint2'));
     await page.reload(); await page.waitForTimeout(50);
     out.again = await shown(page);
@@ -522,7 +522,7 @@ try {
       .filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.className));
     await page.click('[data-hint-x]');
     out.deskX = await shown(page);
-    out.deskStored = await page.evaluate(() => [localStorage.getItem('wd:row-values-hint-desk'), localStorage.getItem('wd:row-values-hint')]);
+    out.deskStored = await page.evaluate(() => [localStorage.getItem('wd:row-values-hint-desk'), localStorage.getItem('wd:row-values-hint2')]);
     await page.reload(); await page.waitForTimeout(50);
     out.deskAgain = await shown(page);
     out.deskText = await page.evaluate(() => document.querySelector('[data-talk-hint] .wf-hd').textContent);
@@ -546,7 +546,7 @@ console.log(JSON.stringify(out));
 
 @needs_browser
 def test_hint_shows_once_on_phone_and_desktop_and_remembers_dismiss(tmp_path):
-    """폰과 데스크톱에 한 번 보이고, 「알았다」가 그 폭의 열쇠(폰 `wd:row-values-hint`, 데스크톱 `wd:row-values-hint-desk` — 앞 안내의
+    """폰과 데스크톱에 한 번 보이고, 「알았다」가 그 폭의 열쇠(폰 `wd:row-values-hint2`, 데스크톱 `wd:row-values-hint-desk` — 앞 안내의
     `wd:tap-talk-hint2` 와 다르다)에 '1' 을 적어 다시 열어도 안 뜬다. 옛 안내(#20145·#20255 열쇠)를 닫은 사람에게 글이 바뀌어(이슈 #20284)
     폰·데스크톱 다 한 번 더 뜬다. 누르는 법은 폭에 맞는 하나만 보인다. 저장소가 던지면 알림은 보이고 닫으면 그 쪽에서만 숨는다 — 오류 없이."""
     rows = _rows([_issue(7, title="일곱")])
@@ -591,13 +591,15 @@ async function open(o){
   if (o.broken) await ctx.addInitScript(() => { const no = () => { throw new Error('storage blocked'); };
     Storage.prototype.getItem = no; Storage.prototype.setItem = no; Storage.prototype.removeItem = no; });
   else await ctx.addInitScript(PAINT);
+  /* 대기 행은 접이(`wf-sf`, 기본 접힘) 안에 서니 기기 기억으로 펴 둔다 — 행을 눌러 보는 시험이다(이슈 #20361 작업 5) */
+  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });
   await ctx.route('**/*', async (route) => {
     const u = new URL(route.request().url());
     if (u.origin !== ORIGIN) return route.abort();
-    const m = /^\/issues\/(\d+)\/panel$/.exec(u.pathname), mineT = u.searchParams.get('t') === 'mine';
+    const m = /^\/issues\/(\d+)\/panel$/.exec(u.pathname), mineT = u.searchParams.get('t') === 'mine', doneT = u.searchParams.get('t') === 'done';
     if (u.pathname === '/issues') { gets.push(u.search); if (mineT && o.slow) await new Promise((r) => setTimeout(r, o.slow)); }
     const body = m ? (P.panels[m[1]] || `<div class="wf-panel" data-panel="${m[1]}"><p>패널 ${m[1]}</p></div>`)
-      : u.pathname === '/issues' ? (mineT ? P.mine : (o.work || P.work)) : '<p>쪽</p>';
+      : u.pathname === '/issues' ? (mineT ? P.mine : doneT && P.done ? P.done : (o.work || P.work)) : '<p>쪽</p>';
     return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body }).catch(() => {});
   });
   const page = await ctx.newPage();
@@ -693,10 +695,10 @@ def _tab_rows():
 
 def _tab_page(rows, tab, *, q="", head="", mines=None, base=""):
     """쪽과 같은 차례 — 머리 줄 탭, 탭 맞춤 스크립트, 목록과 판 자리, 스크립트들. 아래는 스크롤할 자리다."""
-    nav = fv.tabs_html(fv.tab_counts(rows), tab, mines=fv.mine_ids(rows) if mines is None else mines)
+    nav = fv.tabs_html(fv.tab_counts(rows), tab, mines=fv.mine_ids(rows) if mines is None else mines, dones=fv.done_ids(rows))
     scripts = (f"<script>{ui.FLOW_JS.based(base)}</script>" + "".join(f"<script>{s}</script>" for s in (ui.KBDBASE_JS, ui.KEYS_JS)))
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">{head}<style>{ui.CSS}</style>'
-            f'{nav}{fv.tab_fit()}<div class="wf-cols">{fv.render_list(rows, token="T", now=NOW, tab=tab, q=q)}{fv.DETAIL_SLOT}</div>'
+            f'{nav}{fv.tab_fit()}<div class="wf-cols">{fv.render_list(rows, token="T", now=NOW, tab=tab, q=q)}{fv.FOLD_OPEN_JS}{fv.WSEG_JS}{fv.DETAIL_SLOT}</div>'
             f'<div style="height:3000px"></div>{scripts}')
 
 
@@ -793,6 +795,67 @@ def test_tab_fit_knows_the_mine_tab(tmp_path):
     assert (got["urlMine"]["at"], got["urlMine"]["tab"], got["urlMine"]["mem"]) == ("/issues?t=mine", "mine", "mine")
 
 
+_TAB_DONE_JS = _TAB_HEAD + r"""
+try {
+  /* 기억이 「끝남」이고 맨 /issues 를 새로 열면 ?t=done 으로 바뀐다(작업 목록을 그리지 않는다) */
+  { const { ctx, page, gets, errs } = await open({ mem: 'done' });
+    await page.waitForURL((u) => u.searchParams.get('t') === 'done', { timeout: 8000 }); await page.waitForTimeout(150);
+    out.remembered = { at: where(page), ...(await look(page)), gets, errs }; await ctx.close(); }
+  /* #sel=issue-N 이 「끝남」 행이면(data-doneids) 그 탭 주소로 — 기억보다 앞선다 */
+  { const { ctx, page } = await open({ at: '/issues#sel=issue-9', mem: 'mine' });
+    await page.waitForURL((u) => u.searchParams.get('t') === 'done', { timeout: 8000 }); await page.waitForTimeout(300);
+    out.sel = { at: where(page), ...(await look(page)) }; await ctx.close(); }
+  /* 맨 /issues#wf-g-done 은 기억과 상관없이 ?t=done 이고 해시는 지운다 — 기억이 work 여도, 없어도, mine 이어도 */
+  for (const [name, mem] of [['hashWork', 'work'], ['hashNone', null], ['hashMine', 'mine']]) {
+    const { ctx, page } = await open(mem ? { mem, at: '/issues#wf-g-done' } : { at: '/issues#wf-g-done' });
+    await page.waitForURL((u) => u.searchParams.get('t') === 'done', { timeout: 8000 }); await page.waitForTimeout(300);
+    out[name] = { at: where(page), ...(await look(page)) }; await ctx.close(); }
+  /* 작업 탭 구획 해시(알림 링크 #wf-g-me 따위)는 기억(done·mine)을 따르지 않고 작업 탭에 선다, 기억은 그대로 */
+  for (const [name, mem] of [['secDone', 'done'], ['secMine', 'mine']]) {
+    const { ctx, page } = await open({ mem, at: '/issues#wf-g-me' }); await page.waitForTimeout(400);
+    out[name] = { at: where(page), ...(await look(page)) }; await ctx.close(); }
+  /* 주소 t=done 이 기억(mine)을 이기고 덮는다. 그 쪽의 조각 주소(fq)는 t=done 을 싣는다 */
+  { const { ctx, page } = await open({ mem: 'mine', at: '/issues?t=done' }); const flows = [];
+    page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname === '/issues/flow') flows.push(u.search); });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window._wfRefresh && window._wfRefresh()); await page.waitForTimeout(500);
+    out.urlDone = { at: where(page), ...(await look(page)), flows }; await ctx.close(); }
+  /* 걷은 기억(field)은 지우고 끝남 기억은 남긴다 */
+  { const { ctx, page } = await open({ mem: 'done', at: '/issues?t=done' }); await page.waitForTimeout(300);
+    out.keepMem = (await look(page)).mem; await ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_tab_fit_knows_the_done_tab(tmp_path):
+    """탭 맞춤(이슈 #20361 4절·7.1) — 기억 `done` 이고 맨 `/issues` 를 새로 열면 `?t=done`, `#sel=issue-9` 이고 탭 줄 `data-doneids="9"` 면 기억이
+    무엇이든 `?t=done#sel=issue-9`, 맨 `/issues#wf-g-done` 은 기억과 상관없이 `?t=done`(해시 없음), 주소 `t=done` 이면 기억이 `done` 으로 덮이고
+    조각 주소(`fq`)가 `t=done` 을 싣는다."""
+    import test_flow_view as tfv
+    rows = _rows([_issue(7, title="일곱"), _issue(9, "done", title="아홉", done_at="2026-10-14T10:00:00"), tfv._me(5, title="직접 다섯")])
+    assert fv.done_ids(rows) == [9] and fv.mine_ids(rows) == [5] and fv.list_tab(next(r for r in rows if r["iid"] == 9)) == "done"
+    data = {"work": _tab_page(rows, "work"), "mine": _tab_page(rows, "mine"), "done": _tab_page(rows, "done"), "panels": {}}
+    (tmp_path / "p.json").write_text(json.dumps(data), encoding="utf-8")
+    js = tmp_path / "tab.mjs"
+    js.write_text(_TAB_DONE_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=240)
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    r = got["remembered"]
+    assert (r["at"], r["tab"], r["mem"], r["painted"], r["errs"]) == ("/issues?t=done", "done", "done", 0, []), r
+    assert r["gets"] == ["", "?t=done"], r
+    assert (got["sel"]["at"], got["sel"]["tab"], got["sel"]["mem"]) == ("/issues?t=done#sel=issue-9", "done", "done"), got["sel"]
+    for k in ("hashWork", "hashNone", "hashMine"):
+        assert (got[k]["at"], got[k]["tab"], got[k]["mem"]) == ("/issues?t=done", "done", "done"), (k, got[k])
+    for k, mem in (("secDone", "done"), ("secMine", "mine")):
+        assert (got[k]["at"], got[k]["tab"], got[k]["mem"]) == ("/issues#wf-g-me", "work", mem), (k, got[k])
+    u = got["urlDone"]
+    assert (u["at"], u["tab"], u["mem"]) == ("/issues?t=done", "done", "done") and u["flows"] and all("t=done" in f for f in u["flows"]), u
+    assert got["keepMem"] == "done"
+
+
 # ── 걷은 기술지원 탭의 기억(이슈 #20243 판 3 작업 13 — #20145 판 3 작업 5 의 `wd.itab`, #20152 판 1 탭 둘) ─────────
 
 _OLDTAB_JS = r"""
@@ -864,7 +927,7 @@ def test_old_tab_memory_dropped(tmp_path):
     got = json.loads(p.stdout.strip().splitlines()[-1])
     f = got["field"]
     assert (f["at"], f["mem"], f["hop"], f["shown"], f["gets"], f["errs"]) == ("/issues", None, None, "visible", [""], []), f
-    assert sorted(f["keys"]) == ["issue-7", "issue-8"], f
+    assert sorted(k for k in f["keys"] if k.startswith("issue-")) == ["issue-7", "issue-8"], f
     assert (got["based"]["based"], got["based"]["at"], got["based"]["errs"]) == (None, "/issues", []), got["based"]
     jk = got["jk"]
     assert "issue-2319" in jk["seen"] and jk["seen"][-1] == "issue-2319", jk
@@ -948,10 +1011,10 @@ def test_narrow_recheck_row_keeps_days_and_followup_row_height(tmp_path):
     got = _browse(tmp_path, _NARROW_JS, {"page": _page(lst, ui.FLOW_JS)})
     for w in ("phone", "w768"):
         assert got[w]["issue-9"]["tail"] is True, (w, got[w])
-    # 폰은 기다리는 것이 둘째 줄로 가 두 줄 75, 768 창은 한 줄에 다 들어 48
-    assert (got["phone"]["issue-9"]["lines"], got["phone"]["issue-9"]["h"]) == (2, 75), got
+    # A3 둘째 줄 꼴(이슈 #20361 판단 5) — 꼬리는 한 줄(높이 18)에 가두고 넘친 값은 길게 누름 값 표에 둔다, 폰도 768 창도 행은 48
+    assert (got["phone"]["issue-9"]["lines"], got["phone"]["issue-9"]["h"]) == (1, 48), got
     assert (got["w768"]["issue-9"]["lines"], got["w768"]["issue-9"]["h"]) == (1, 48), got
-    assert 72 <= got["phone"]["issue-1"]["h"] <= 75, got
+    assert got["phone"]["issue-1"]["h"] == 48, got
     # 꼬리가 폭을 넘어도 후속 줄 행은 세 줄 그대로 — 꼬리는 한 줄 말줄임이다(2.3절 「3줄」, 넘친 값은 길게 누름 값 표)
     assert (got["phoneLong"]["lines"], got["phoneLong"]["h"]) == (1, got["phone"]["issue-1"]["h"]), got
     assert got["w768Long"]["lines"] == 1, got

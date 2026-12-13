@@ -301,7 +301,7 @@ def test_reserved_row_draws_the_date_in_accent_and_does_not_slide():
 def test_list_draws_the_reserved_section_with_its_count():
     got = _rows([_t(1, RESV, "hold"), _t(2, CLOSE, "hold")])
     h = fv.render_list(got, token="T", now=NOW)
-    assert 'id="wf-g-resv" aria-label="예약"' in h and '<i class="wf-dot resv"' in h
+    assert '<div id="wf-g-resv" role="tabpanel"' in h and 'data-wseg="resv"' in h and "예약 <b>1</b>" in h     # 예약은 대기 구획 안 칸(이슈 #20361 7.2)
     assert fv.subtitle(got) == "내 차례 1 · 진행 중 0 · 예약 1 · 최근 끝남 0 · 대기 0"
     close = h.split('id="wf-g-me"')[1].split("</section>")[0]
     assert '<span class="nw-k st-warn">닫을 차례</span>' in close and "3판 모두 끝남" not in close     # r2 7절 「닫을 차례」

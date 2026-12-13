@@ -7,6 +7,7 @@ import chain_state
 import fieldstart
 import flow
 import issues
+import issuestage
 import issuestage as st
 import pan_ledger
 import secretary_ledger
@@ -354,3 +355,10 @@ def test_rows_attach_stage_from_facts_and_own_session():
 
 def test_rows_without_facts_have_no_stage_key():
     assert "stage" not in _one([_issue(1)])
+
+
+def test_marks_block_and_work_names():
+    """막힘 표지(이슈 #20361)는 닫혔는데 일이 안 끝난 행·인계로 막힌 행의 앞자리, 「진행 중」은 돌아가는 표지의 읽는 이름이다.
+    까닭 글 「일하는 중」(`WORKING`)은 판정 글이라 그대로다."""
+    assert issuestage.MARKS["block"] == ("block", "막힘", "text")
+    assert issuestage.MARKS["work"][1] == "진행 중" and issuestage.WORKING == "일하는 중"

@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import ssl
+import stat
 import urllib.parse
 
 import codeview
@@ -80,7 +81,7 @@ _MD_STYLE = (
 _WHY = {
     "down": "미리보기 서버(포트 {port})가 꺼져 있다",
     "moved": "포트 {port} 를 다른 폴더의 프로그램이 쥐고 있다",
-    "gone": "보여 줄 폴더(파일)가 사라졌다",
+    "gone": "등록한 폴더(파일)가 그 자리에서 지워졌다 — 워크트리·잡 폴더를 정리하면 이렇게 된다(관제소 고장이 아니다)",
     "far": "포트 {port} 의 등록 주소가 이 머신을 가리키지 않는다",
     "console": "포트 {port} 를 관제소(사본 포함)·팀 포털이 쥐고 있다 — 열지 않는다",
     "unsure": "포트 {port} 를 새로 쥔 서버가 관제소인지 확인하지 못했다 — 열지 않는다",
@@ -168,11 +169,13 @@ def fail_page(row, why, guest=False):
         link = (f'<p><a href="{html.escape(ui.addr(_issue_link(issue)))}">#{int(issue)} 이슈 보기</a></p>' if issue else "")
         title = html.escape(row.get("title") or "")
         head = f"<h1>{title}</h1>" if title else ""
+        if why == "gone" and row.get("target"):
+            link = f'<p>등록한 자리: <code>{html.escape(row["target"])}</code></p>' + link
     return ('<!doctype html><html lang="ko"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>미리보기를 열 수 없다</title>'
             '<style>body{font:15px/1.6 system-ui,sans-serif;margin:2rem 1rem;color:#222;background:#fff}'
-            'h1{font-size:1.1rem}a{color:#0b57d0}'
+            'h1{font-size:1.1rem}a{color:#0b57d0}code{overflow-wrap:anywhere;word-break:break-all}'
             '@media (prefers-color-scheme:dark){body{color:#ddd;background:#16181c}a{color:#8ab4f8}}</style>'
             f'</head><body>{head}<p>{html.escape(msg + tail)}</p>{link}</body></html>')
 
@@ -233,6 +236,130 @@ def _md_page(name, data, query):
     return page.encode("utf-8"), TYPES["html"]
 
 
+IMAGE_EXTS = ("png", "jpg", "jpeg", "gif", "webp", "avif", "svg")
+
+_LIST_STYLE = (
+    "body{margin:0 auto;max-width:1100px;padding:12px 14px 48px;font:15px/1.55 system-ui,-apple-system,'Noto Sans KR',sans-serif;"
+    "color:#1f2328;background:#fff;word-break:keep-all;overflow-wrap:anywhere}"
+    "header{border-bottom:1px solid #d0d7de;padding-bottom:8px;margin-bottom:12px}h1{font-size:17px;margin:0 0 2px}"
+    "header p{margin:0;font-size:13px;color:#59636e}a{color:#0969da}h2{font-size:14px;margin:18px 0 8px;color:#59636e}"
+    ".strip{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:8px;-webkit-overflow-scrolling:touch;"
+    "overscroll-behavior-x:contain;padding-bottom:6px}"
+    ".strip figure{flex:0 0 100%;scroll-snap-align:center;margin:0;scroll-margin-top:8px}"
+    ".strip img{display:block;width:100%;max-height:78vh;object-fit:contain;background:#f6f8fa;border-radius:6px}"
+    ".strip figcaption{font-size:13px;color:#59636e;padding:4px 2px;display:flex;gap:8px;justify-content:space-between}"
+    ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}"
+    ".grid a{display:block;text-decoration:none;color:inherit;font-size:12px}"
+    ".grid img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border:1px solid #d0d7de;border-radius:6px;"
+    "background:#f6f8fa}.grid span{display:block;padding-top:3px}"
+    "ul{list-style:none;padding:0;margin:0}li{padding:7px 2px;border-bottom:1px solid #eaeef2;display:flex;gap:10px;"
+    "justify-content:space-between}li small{color:#59636e;white-space:nowrap}.off{color:#59636e}"
+    "@media (prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}header,li{border-color:#30363d}"
+    "header p,h2,li small,.off,.strip figcaption{color:#9198a1}a{color:#4493f8}"
+    ".strip img,.grid img{background:#161b22;border-color:#30363d}}"
+)
+
+
+def _natural(name):
+    """`2-x.png` 가 `10-x.png` 앞에 오게 — 숫자 마디는 수로 견준다."""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t.lower()) for t in re.split(r"(\d+)", name) if t]
+
+
+def _human_size(n):
+    for unit in ("B", "KB", "MB"):
+        if n < 1024 or unit == "MB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+
+
+def listing_entries(root, dpath):
+    """폴더 하나의 보일 항목 → (폴더 이름들, [(파일 이름, 크기)]). 숨은 이름(`.` 로 시작 — `.git` 포함)·링크·비밀 이름은 뺀다
+    (`fileview.is_secret`, 뿌리 바로 아래는 `top` 막이까지) — `resolve_under` 가 열지 않을 것은 목록에도 없다."""
+    top = os.path.realpath(dpath) == os.path.realpath(root)
+    paths, names = fileview._secret_paths(), fileview.secret_names()
+    dirs, files = [], []
+    try:
+        with os.scandir(dpath) as it:
+            entries = list(it)
+    except OSError:
+        entries = []
+    for e in entries:
+        if e.name.startswith("."):
+            continue
+        try:
+            st = os.lstat(e.path)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or fileview.is_secret(e.path, st, paths=paths, names=names, top=top):
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            dirs.append(e.name)
+        elif stat.S_ISREG(st.st_mode):
+            files.append((e.name, st.st_size))
+    dirs.sort(key=_natural)
+    files.sort(key=lambda f: _natural(f[0]))
+    return dirs, files
+
+
+EAGER_THUMBS = 12      # 첫 화면에 서는 썸네일 수 — 지연 로딩이면 폰에서 첫 화면이 빈 칸으로 서 있다가 늦게 찬다(실측)
+
+
+def _load(i, eager):
+    return "eager" if i <= eager else "lazy"
+
+
+def listing_page(row, root, dpath, dparts):
+    """index.html 없는 폴더의 목록 화면(이슈 #20398) — 그림은 넘겨 보는 띠(한 장씩, 누르면 원본)와 썸네일 모음(누르면 띠의 그 장),
+    그 밖의 파일은 이름 링크, 하위 폴더는 같은 규칙의 목록으로. 링크는 모두 상대 주소라 사내·사외(표) 어느 앞부분에서도 산다.
+    스크립트 없이 CSS 스크롤 맞춤만 쓴다 — 격리 문서라도 같다."""
+    dirs, files = listing_entries(root, dpath)
+    rel = lambda n: html.escape(urllib.parse.quote(n), quote=True)   # noqa: E731 — 그 폴더 안 상대 주소(접두 없음)
+    imgs = [(n, s) for n, s in files if os.path.splitext(n)[1][1:].lower() in IMAGE_EXTS]
+    others = [f for f in files if f not in imgs]
+    title = html.escape(showreg.show_name(row))
+    where = html.escape("/".join(dparts) + "/") if dparts else ""
+    counts = " · ".join(t for t in (f"그림 {len(imgs)}장" if imgs else "", f"파일 {len(others)}개" if others else "",
+                                    f"폴더 {len(dirs)}개" if dirs else "") if t) or "빈 폴더"
+    out = ['<!doctype html><html lang="ko"><head><meta charset="utf-8">',
+           '<meta name="viewport" content="width=device-width,initial-scale=1">',
+           f"<title>{title}</title><style>{_LIST_STYLE}</style></head><body>",
+           f"<header><h1>{title}{(' · ' + where) if where else ''}</h1><p>{counts}"
+           + (' · <a href="../">위 폴더</a>' if dparts else "") + "</p></header>"]
+    if imgs:
+        n = len(imgs)
+        out.append('<h2>넘겨 보기 — 옆으로 밀면 다음 장, 그림을 누르면 원본</h2><div class="strip">')
+        for i, (name, _s) in enumerate(imgs, 1):
+            out.append(f'<figure id="g{i}"><a href="{rel(name)}"><img src="{rel(name)}" alt="{html.escape(name)}" '
+                       f'loading="{_load(i, 1)}" decoding="async"></a><figcaption><span>{html.escape(name)}</span>'
+                       f"<span>{i}/{n}</span></figcaption></figure>")
+        out.append('</div><h2>모두 보기 — 누르면 위 띠의 그 장</h2><div class="grid">')
+        for i, (name, _s) in enumerate(imgs, 1):
+            out.append(f'<a href="#g{i}"><img src="{rel(name)}" alt="" loading="{_load(i, EAGER_THUMBS)}" decoding="async">'
+                       f"<span>{html.escape(name)}</span></a>")
+        out.append("</div>")
+    if dirs or others:
+        out.append("<h2>파일</h2><ul>" if not dirs else "<h2>폴더와 파일</h2><ul>")
+        for d in dirs:
+            out.append(f'<li><a href="{rel(d)}/">{html.escape(d)}/</a><small>폴더</small></li>')
+        for name, size in others:
+            ext = os.path.splitext(name)[1][1:].lower()
+            shown = ext in TYPES or ext in MD_EXTS
+            # 형식 밖도 이름 링크다 — 누르면 「이 형식은 보여 주지 않는다 — 파일은 있다」 404 가 까닭을 말한다
+            label = f'<a href="{rel(name)}"{"" if shown else " class=off"}>{html.escape(name)}</a>'
+            out.append(f"<li>{label}<small>{_human_size(size)}{'' if shown else ' · 보여 주지 않는 형식'}</small></li>")
+        out.append("</ul>")
+    if not files and not dirs:
+        out.append("<p>보일 파일이 없다.</p>")
+    out.append("</body></html>")
+    return "".join(out)
+
+
+def _send_listing(handler, row, root, dpath, dparts, front_url):
+    page = listing_page(row, root, dpath, dparts).encode("utf-8")
+    handler._send_bytes(200, page, TYPES["html"], base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
+    return 200
+
+
 def _serve_local(handler, method, row, rest, front_url, query=""):
     """폴더·파일 등록 — 콘솔이 직접 읽어 낸다. 탈출(`..`·링크·`.git`·비밀 이름)은 「없는 파일」 404 다(비밀은 있는지도 말하지
     않는다). 그 검사를 지난 실제 파일이 형식 밖이거나 상한을 넘으면 404 의 글로 까닭을 가른다(이슈 #20180)."""
@@ -241,7 +368,7 @@ def _serve_local(handler, method, row, rest, front_url, query=""):
         return 405
     root = showreg.locate(row)
     if root is None:
-        send_error(handler, front_url, 502, "보여 줄 대상이 없다")
+        send_error(handler, front_url, 502, "등록한 폴더(파일)가 그 자리에서 지워졌다 — 정리된 것이다, 관제소 고장이 아니다")
         return 502
     if os.path.realpath(root) != root:
         # 등록 뒤 위 폴더가 링크로 바뀌었다 — `locate` 는 마지막 조각만 잰다
@@ -252,12 +379,24 @@ def _serve_local(handler, method, row, rest, front_url, query=""):
         path = root if name == os.path.basename(root) else None
     else:
         parts = name.split("/")
+        dotgit = any(p.lower() == ".git" for p in parts)
         if parts[-1] == "":
             parts[-1] = "index.html"
-        code, path = ((404, None) if any(p.lower() == ".git" for p in parts)
-                      else fileview.resolve_under(root, parts))
+        code, path = (404, None) if dotgit else fileview.resolve_under(root, parts)
         if code != 200:
             path = None
+        if path is None and not dotgit:
+            # index.html 없는 폴더 뿌리는 목록으로, 끝 `/` 없이 온 폴더는 `/` 를 붙여 돌린다(이슈 #20398) — 막이는 같은 `resolve_under`
+            index = name == "" or name.endswith("/")
+            dparts = parts[:-1] if index else parts
+            dcode, dpath = fileview.resolve_under(root, dparts, folder=True)
+            if dcode == 200 and index:
+                return _send_listing(handler, row, root, dpath, dparts, front_url)
+            if dcode == 200:
+                loc = urllib.parse.quote(dparts[-1]) + "/" + (f"?{query}" if query else "")
+                handler._send_bytes(302, b"", "text/plain; charset=utf-8",
+                                    (("Location", loc),) + base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
+                return 302
     try:
         size = os.stat(path).st_size if path else None
     except OSError:

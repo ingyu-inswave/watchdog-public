@@ -30,6 +30,7 @@ const PHONE = { hasTouch: true, isMobile: true };
 async function open(width, extra, opt){
   opt = opt || {};
   const ctx = await b.newContext({ viewport: { width, height: 900 }, ...(extra || {}) });
+  await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });   /* 대기 접이는 펴 둔다(이슈 #20361 작업 5) */
   const posts = [], gets = [];
   await ctx.route('**/*', async (route) => {
     const req = route.request(), u = new URL(req.url());
@@ -111,7 +112,7 @@ def _page(lst, *, mine_js=True):
     js = [ui.FEEL_JS, ui.FLOW_JS, ui.SWIPE_JS] + ([ui.MINEMEMO_JS] if mine_js else []) + [ui.KBDBASE_JS, ui.KEYS_JS, ui.SHEET_JS]
     scripts = "".join(f"<script>{s}</script>" for s in js)
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{ui.CSS}</style>'
-            f'<div class="wf-cols">{lst}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
+            f'<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.WSEG_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
 
 
 def _data(**more):

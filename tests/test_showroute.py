@@ -188,13 +188,13 @@ def test_ticket_relay_every_status_keeps_csp(area, relay_srv):
     s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", TICKET_HDRS)
     assert s == 502
     text = body.decode("utf-8")
-    assert "보여 줄 폴더(파일)가 사라졌다" in text and "#2438" in text
+    assert "그 자리에서 지워졌다" in text and "#2438" in text
     assert f'href="{ORIGIN}{RELAY_PREFIX}/issues/2438"' in text
     assert "data-token" not in text
     _assert_isolated(h, k)
     assert h["cache-control"] == "no-store"
     s, h, body = _relay(relay_srv, "GET", f"/show/{k}/a.css", {**TICKET_HDRS, "Sec-Fetch-Dest": "style"})
-    assert s == 502 and body.decode("utf-8") == "보여 줄 대상이 없다"
+    assert s == 502 and body.decode("utf-8").startswith("등록한 폴더(파일)가 그 자리에서 지워졌다")
     _assert_isolated(h, k)
 
 
@@ -306,7 +306,8 @@ def test_fail_page_words():
     assert "관제소인지 확인하지 못했다" in showroute.fail_page(row, "unsure")
     folder = dict(row, kind="folder", target="/x/y", issue=None)
     page = showroute.fail_page(folder, "gone")
-    assert "보여 줄 폴더(파일)가 사라졌다 · 12-07 23:13 에 등록" in page and "/issues/" not in page
+    assert "관제소 고장이 아니다) · 12-07 23:13 에 등록" in page and "/issues/" not in page
+    assert "등록한 자리: <code>/x/y</code>" in page and "/x/y" not in showroute.fail_page(folder, "gone", guest=True)
 
 
 @pytest.mark.parametrize("why", sorted(showroute._WHY))
@@ -330,7 +331,7 @@ def test_guest_gets_the_folder_and_the_short_fail_page(area, relay_srv):
     os.rename(str(area["site"]), str(area["tmp"] / "gone"))
     s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", GUEST_HDRS)
     text = body.decode("utf-8")
-    assert s == 502 and "보여 줄 폴더(파일)가 사라졌다" in text
+    assert s == 502 and "그 자리에서 지워졌다" in text
     assert "2438" not in text and "/issues" not in text and "에 등록" not in text
     _assert_isolated(h, k)
     # 같은 순간 주인은 지금 그대로다
@@ -542,7 +543,7 @@ def test_404_words_tell_missing_from_blocked_format(area, monkeypatch):
         assert words("data.csv") == "이 형식(.csv)은 보여 주지 않는다 — 파일은 있다"
         assert words("Makefile") == "이 형식(확장자 없음)은 보여 주지 않는다 — 파일은 있다"
         assert "파일은 있다" in words("big.md")
-        for rest in ("nope.md", "a.env", "%2e%2e/secret.txt", ".git/config", "sub"):
+        for rest in ("nope.md", "a.env", "%2e%2e/secret.txt", ".git/config", ".git/", "nope/"):
             assert words(rest) == "없는 파일이다", rest
 
 
@@ -570,3 +571,77 @@ def test_html_gets_storage_shim_after_head_only_html(area):
 def test_storage_shim_has_no_closing_script_tag():
     """대역은 `<script>` 안에 글 그대로 들어간다 — `</script` 가 있으면 태그가 거기서 닫힌다."""
     assert b"</script" not in showroute.STORE_TAG[:-len(b"</script>")].lower()
+
+
+def _listing_site(area):
+    """index.html 없는 폴더 — 그림 셋(숫자 순서가 이름 순서와 다르다)·다른 파일·하위 폴더·막힌 이름들(이슈 #20398)."""
+    shots = area["served"] / "shots"
+    (shots / "deep").mkdir(parents=True)
+    for n in ("10-last.png", "2-mid.png", "1-first.png"):
+        (shots / n).write_bytes(b"\x89PNG")
+    (shots / "notes.md").write_text("# n", encoding="utf-8")
+    (shots / "data.csv").write_text("a", encoding="utf-8")
+    (shots / "deep" / "x.jpg").write_bytes(b"jpg")
+    (shots / ".git").mkdir()
+    (shots / ".hidden.png").write_bytes(b"h")
+    (shots / "a.env").write_text("TOKEN=1", encoding="utf-8")
+    (shots / "credentials.json").write_text("{}", encoding="utf-8")
+    os.symlink(str(area["site"] / "a.css"), str(shots / "link.css"))
+    return shots
+
+
+def test_folder_without_index_lists_images_and_files(area):
+    shots = _listing_site(area)
+    k = _register(shots, issue=2481)["key"]
+    with LiveConsole() as lc:
+        s, h, body = _inside(lc, "GET", f"/show/{k}/")
+        assert s == 200 and h["content-type"] == "text/html; charset=utf-8"
+        assert h["content-security-policy"] == isolate.csp(f"{lc.base}/show/{k}/")
+        assert h["cache-control"] == "no-store"
+        page = body.decode("utf-8")
+        assert "그림 3장 · 파일 2개 · 폴더 1개" in page
+        # 숫자 순서 — 넘겨 보기 띠와 모음 둘 다
+        assert page.index('id="g1"><a href="1-first.png"') < page.index('id="g2"><a href="2-mid.png"') \
+            < page.index('id="g3"><a href="10-last.png"')
+        assert '<a href="#g3"><img src="10-last.png"' in page and "3/3" in page
+        assert '<a href="deep/">deep/</a>' in page and '<a href="notes.md">notes.md</a>' in page
+        assert '<a href="data.csv" class=off>data.csv</a>' in page and "보여 주지 않는 형식" in page
+        for hidden in (".git", ".hidden.png", "a.env", "credentials.json", "link.css"):
+            assert hidden not in page, hidden
+        assert "위 폴더" not in page and "<script" not in page
+        # 그림 원본은 그대로 열린다
+        assert _inside(lc, "GET", f"/show/{k}/1-first.png")[0] == 200
+        # 하위 폴더도 같은 규칙 — 위 폴더 링크가 붙는다
+        s, _h, body = _inside(lc, "GET", f"/show/{k}/deep/")
+        page = body.decode("utf-8")
+        assert s == 200 and "그림 1장" in page and '<a href="../">위 폴더</a>' in page and 'src="x.jpg"' in page
+        # 끝 `/` 없이 온 폴더는 붙여 돌린다(상대 주소)
+        s, h, _b = _inside(lc, "GET", f"/show/{k}/deep")
+        assert s == 302 and h["location"] == "deep/"
+        # 막이는 그대로 — `.git`·링크·탈출 폴더는 목록도 302 도 없다
+        for rest in (".git/", ".git", "%2e%2e/", "..%2F", "nope/", "deep/../"):
+            s, _h, body = _inside(lc, "GET", f"/show/{k}/{rest}")
+            assert s in (404,), (rest, s)
+            assert b"TOKEN" not in body
+
+
+def test_folder_listing_hides_unreadable_top_entries_and_symlinked_dirs(area):
+    shots = _listing_site(area)
+    (shots / "private.png").write_bytes(b"p")
+    os.chmod(str(shots / "private.png"), 0o600)
+    os.symlink(str(area["site"]), str(shots / "linked"))
+    k = _register(shots)["key"]
+    with LiveConsole() as lc:
+        page = _inside(lc, "GET", f"/show/{k}/")[2].decode("utf-8")
+        assert "private.png" not in page and "linked" not in page
+        assert _inside(lc, "GET", f"/show/{k}/linked/")[0] == 404
+
+
+def test_folder_listing_through_relay_keeps_relative_links(area, relay_srv):
+    shots = _listing_site(area)
+    k = _register(shots)["key"]
+    s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", TICKET_HDRS)
+    assert s == 200 and 'src="1-first.png"' in body.decode("utf-8")
+    _assert_isolated(h, k)
+    s, h, body = _relay(relay_srv, "GET", f"/show/{k}/", GUEST_HDRS)
+    assert s == 200 and "1-first.png" in body.decode("utf-8")

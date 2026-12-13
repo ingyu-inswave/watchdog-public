@@ -87,7 +87,7 @@ def _constant_icons():
             # 리터럴이 대신 잡는다.
             | {ic for _k, _n, ic in codeview.FILE_ACTS}
             # 이슈 목록 「이 화면」 칸(이슈 #20111 판 4) — 보기 셋 아이콘 딕트와 「더 보기」 튜플
-            | set(flow_view.VIEW_ICONS.values()) | {flow_view.MORE_ACT[2]} | {flow_view.ONELINE_ACT[2]}
+            | set(flow_view.VIEW_ICONS.values()) | {flow_view.MORE_ACT[2]} | {flow_view.ONELINE_ACT[2]} | {flow_view.BLOCK_ICON}
             # 이슈 상세 「이 화면」 칸 일곱(이슈 #20111 판 4 결정 47) — `(열쇠, 이름, 아이콘)` 튜플의 아이콘 열
             | {ic for _k, _n, ic in issues.DETAIL_ACTS}
             # 내 요청 화면의 상태 아이콘(이슈 #20161) — `myreq_view.STATE_ICON` 딕트 룩업으로 그린다.

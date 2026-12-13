@@ -106,7 +106,7 @@ def test_issue_count_is_the_screen_head(conn, monkeypatch):
     field = new_issue(conn, "현장 창", tags="기술지원")
     _sessions(monkeypatch, (a, "ask"), (pinned, "ask"), (field, "ask"))
     assert mc.issue_count(conn).n == 2                                # 기술지원 창의 물음은 이슈 수가 아니다
-    assert _tabs_head() == {"work": [2, 0], "mine": [0, 0], "field": [1, 0]}
+    assert _tabs_head() == {"work": [2, 0], "mine": [0, 0], "done": [0, 0], "field": [1, 0]}
     _sessions(monkeypatch, (a, "ask"), (pinned, "ask"), (field, "ask"), (None, "ask"))
     assert mc.issue_count(conn).n == 3
 

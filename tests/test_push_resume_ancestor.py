@@ -256,3 +256,130 @@ def test_parent_without_merge_wakes_as_before(conn, repo, launched):
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
     assert n == 1 and launched == [child]
+
+
+# ── 이슈 #2398 — 남의 PC 에서 머지된 이슈는 받기로 들어온 머지 완료 줄의 sha 로 판정한다 ──
+# 팀 이슈가 남의 PC 에서 머지되면 내 콘솔에는 그 이슈의 머지 큐 행이 없다. 행만 보던 판정은 확인 대상을 못 찾아
+# 「대상 없음 → 깨운다」로 흘러, 그 머지 커밋이 안 실린 남의 push 에도 대기자를 깨웠다.
+
+def _merged_elsewhere(conn, iid, sha, *, src_kind="batch", head="[머지 완료]", base="develop", lid=None):
+    """남의 PC 의 머지 워커가 낸 머지 완료 줄이 받기(`teamapply.apply_log_row`)로 들어온 모양 — 머지 큐 행은 없다."""
+    import teamapply
+    lid = lid or 90000 + iid * 10 + len(tracker.logs(conn, iid))
+    assert teamapply.apply_log_row(conn, {
+        "id": lid, "issue_id": iid, "at": tracker._now(), "src_kind": src_kind, "src_detail": "merge-worker",
+        "text": f"{head} i{iid}-x → {base} --no-ff ({sha}) — push 는 배치 규칙대로"})
+    conn.commit()
+
+
+def test_remote_merged_parent_not_in_tip_keeps_waiting(conn, repo, launched):
+    """재현 — 머지 큐 행 없는 팀 이슈 X(남의 PC 머지), 대기자 Y, X 머지 커밋이 없는 push → Y 안 깸."""
+    x = tracker.create(conn, "남의 PC 에서 머지한 판", size="M")
+    _merged_elsewhere(conn, x, repo["c3"][:7])
+    y = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M", parent_id=x)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 0 and launched == []
+    assert tracker.get(conn, y)["tags"] == "wait:push,repo:edge"
+    waits = [e["text"] for e in tracker.logs(conn, y) if e["text"].startswith("[push 재개 대기]")]
+    assert len(waits) == 1 and repo["c3"][:7] in waits[0] and f"#{x}" in waits[0]
+
+
+def test_remote_merged_parent_in_tip_wakes(conn, repo, launched):
+    x = tracker.create(conn, "남의 PC 에서 머지한 판", size="M")
+    _merged_elsewhere(conn, x, repo["c2"][:7], head="[머지 완료(늦은 확인)]")
+    y = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M", parent_id=x)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 1 and launched == [y]
+
+
+def test_remote_merged_dep_and_own_decide(conn, repo, launched):
+    """확정 선행이 남의 PC 에서 머지됐을 때, 대기자 자신이 남의 PC(같은 로그인의 다른 PC)에서 머지됐을 때도 같다."""
+    x = tracker.create(conn, "선행", size="M")
+    _merged_elsewhere(conn, x, repo["c3"][:7])
+    by_dep = tracker.create(conn, "선행 확인", tags="wait:push,repo:edge", size="M")
+    assert tracker.add_dep(conn, by_dep, x) is None
+    own = tracker.create(conn, "자기 판", tags="wait:push,repo:edge", size="M")
+    _merged_elsewhere(conn, own, repo["c3"][:7])
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 0 and launched == []
+
+
+def test_latest_remote_merge_line_decides(conn, repo, launched):
+    """옛 회차 머지 줄(c1, 이미 push)이 아니라 가장 최근 줄(c3)로 판정한다."""
+    x = tracker.create(conn, "남의 PC 판", size="M")
+    _merged_elsewhere(conn, x, repo["c1"][:7])
+    _merged_elsewhere(conn, x, repo["c3"][:7])
+    y = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M", parent_id=x)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 0 and tracker.get(conn, y)["tags"] == "wait:push,repo:edge"
+
+
+@pytest.mark.parametrize("src_kind, sha", [("web", "c3"), ("batch", "?")], ids=["hand-typed", "no-sha"])
+def test_unusable_merge_line_is_not_a_target(conn, repo, launched, src_kind, sha):
+    """사람이 손으로 친 같은 꼴의 줄(출처가 머지 워커가 아니다)과 sha 를 못 읽은 줄은 확인 대상이 아니다 — 종전대로 깬다."""
+    x = tracker.create(conn, "판", size="M")
+    _merged_elsewhere(conn, x, repo[sha][:7] if sha in repo else sha, src_kind=src_kind)
+    y = tracker.create(conn, "CI 만 본다", tags="wait:push,repo:edge", size="M", parent_id=x)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 1 and launched == [y]
+
+
+def test_merge_row_beats_remote_line(conn, repo, launched):
+    """내 머지 큐 행이 있으면 그것이 정본이다 — 같은 이슈의 받은 줄로 덮지 않는다."""
+    x = tracker.create(conn, "판", size="M")
+    _merged_elsewhere(conn, x, repo["c3"][:7])
+    _merged(conn, x, repo["c2"])
+    y = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M", parent_id=x)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 1 and launched == [y]
+
+
+def test_remote_merge_judged_in_merged_issue_repo(conn, repo, tmp_path, monkeypatch, launched):
+    """머지 줄에는 저장소가 없다 — 머지된 이슈의 저장소(`repo:` 태그)의 origin/<base> 로 잰다."""
+    r = tmp_path / "home"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "main")
+    _git(r, "config", "user.email", "t@t")
+    _git(r, "config", "user.name", "t")
+    pushed = _commit(str(r), "h1")
+    _git(r, "update-ref", "refs/remotes/origin/main", pushed)
+    unpushed = _commit(str(r), "h2")
+    monkeypatch.setitem(config.MERGE_REPOS, "claude", dict(config.MERGE_REPOS["claude"], path=str(r)))
+    xa = tracker.create(conn, "푸시된 판", tags="repo:claude", size="M")
+    xb = tracker.create(conn, "안 푸시된 판", tags="repo:claude", size="M")
+    _merged_elsewhere(conn, xa, pushed[:7], base="main")
+    _merged_elsewhere(conn, xb, unpushed[:7], base="main")
+    a = tracker.create(conn, "확인 a", tags="wait:push,repo:edge", size="M", parent_id=xa)
+    b = tracker.create(conn, "확인 b", tags="wait:push,repo:edge", size="M", parent_id=xb)
+    batch.resume_on_push(tip=repo["c1"])
+    batch.resume_on_push(tip=repo["c2"])
+    assert launched == [a]
+    assert tracker.get(conn, b)["tags"] == "wait:push,repo:edge"
+
+
+def test_remote_merge_not_yet_fetched_keeps_waiting(conn, repo, launched):
+    """실제 모양 — 남의 PC 의 머지 커밋은 push 돼 받기 전까지 이 체크아웃에 객체가 없다. 판정 불가로 깨우지 않는다."""
+    x = tracker.create(conn, "남의 PC 에서 머지한 판", size="M")
+    _merged_elsewhere(conn, x, "0123abc")
+    y = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M", parent_id=x)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 0 and tracker.get(conn, y)["tags"] == "wait:push,repo:edge"
+    assert any("0123abc" in e["text"] for e in tracker.logs(conn, y) if e["text"].startswith("[push 재개 대기]"))
+
+
+def test_remote_merge_unreadable_checkout_wakes_as_before(conn, repo, tmp_path, monkeypatch, launched):
+    """체크아웃 자체를 못 열면 「없는 커밋」이 아니라 모름이다 — 종전대로 깨운다."""
+    monkeypatch.setitem(config.MERGE_REPOS, "edge", dict(config.MERGE_REPOS["edge"], path=str(tmp_path / "gone")))
+    x = tracker.create(conn, "판", size="M")
+    _merged_elsewhere(conn, x, "0123abc")
+    y = tracker.create(conn, "라이브 확인", tags="wait:push,repo:edge", size="M", parent_id=x)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])
+    assert n == 1 and launched == [y]
