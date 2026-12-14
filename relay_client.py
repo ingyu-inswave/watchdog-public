@@ -923,7 +923,10 @@ class RelayClient:
             notify.emit("other", "도메인으로 열기를 껐다 — 토큰 주인이 바뀌었다",
                         body=f"설정한 주인은 {owner} 인데 연결 토큰은 {login} 의 것이다. 도메인으로 열기를 끄고 연결을 닫았다. "
                              "데스크톱에서 누른 링크는 직접 주소 앱으로 열린다. 직접 주소가 닿는 기기에서 그래도 도메인 앱으로 가면 "
-                             "그 기기에서 install-console-app 을 다시 돌린다.")
+                             "그 기기에서 install-console-app 을 다시 돌린다.",
+                        # 스스로 껐다 — 설정의 도메인으로 열기 카드로 보낸다(이슈 #20415 판 3)
+                        url=f"{config.OPS_SVC_BASE}/settings#relay-card", lane="alert",
+                        about="도메인으로 열기", gist="토큰 주인이 바뀌어 스스로 껐다")
         except Exception:  # noqa: BLE001 — 알림이 연결을 죽이지 않는다
             pass
         self._fails, self._not_before = 0, 0.0

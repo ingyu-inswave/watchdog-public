@@ -1,4 +1,4 @@
-"""폰 알림 작은·큰 아이콘 PNG(이슈 #20072) — 고정 이름 자산 16장의 등재·존재·크기·글리프 그물."""
+"""폰 알림 작은·큰 아이콘 PNG(이슈 #20072) — 고정 이름 자산 20장의 등재·존재·크기·글리프 그물."""
 import os
 import struct
 
@@ -9,8 +9,8 @@ ASSETS = os.path.join(ROOT, "assets")
 
 
 def test_notif_assets_listed_and_present():
-    assert len(console.NOTIF_ASSETS) == 16
-    assert len(set(console.NOTIF_ASSETS)) == 16
+    assert len(console.NOTIF_ASSETS) == 20
+    assert len(set(console.NOTIF_ASSETS)) == 20
     for name in console.NOTIF_ASSETS:
         assert console.ASSET_STATIC[name] == ("image/png", "public, max-age=86400"), name
         with open(os.path.join(ASSETS, name), "rb") as f:
@@ -30,5 +30,5 @@ def test_notif_png_sizes():
 def test_notif_glyphs_in_subset():
     with open(os.path.join(ASSETS, "msr-icons.txt"), encoding="utf-8") as f:
         have = {ln.strip() for ln in f if ln.strip() and not ln.startswith("#")}
-    for g in ("assignment", "forum", "sync", "check"):
+    for g in ("assignment", "forum", "sync", "check", "warning", "check_circle", "history"):
         assert g in have, g

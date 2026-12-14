@@ -394,14 +394,14 @@ def _pc_card(token):
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
 
 
-def _merge_section(token, vals, saved, raced, gated):
+def _merge_section(token, vals, saved, raced, gated, job=None):
     """「머지 큐」 절(이슈 #20168) — 저장 폼 밖이다. 카드의 스위치·시각 저장은 배치 처리기로 바로 가고 저장 줄에 안 실린다.
     못 읽으면 이 절만 한 줄로 바뀐다(`_relay_card_live` 와 같은 규칙 — 설정 화면 전체를 죽이지 않는다)."""
     try:
         import merge_settings                                   # 함수 안 — 배치 모듈을 설정 화면을 열 때만 싣는다
         return merge_settings.section_html(token, auto_on=bool(vals["merge.auto"]),
                                            auto_href=f'#set-{defaults.form_name("merge.auto")}',
-                                           saved=saved, raced=raced, gated=gated)
+                                           saved=saved, raced=raced, gated=gated, job=job)
     except Exception as e:  # noqa: BLE001
         return (f'<section class="mset" id="sec-merge"><h2>머지 큐</h2>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></section>')
@@ -413,9 +413,10 @@ def bad_from_query(q):
     return {n: (q.get(BAD_VAL + n) or [""])[0] for n in (q.get(BAD) or []) if n in names}
 
 
-def render_page(token, *, saved=None, raced=None, gated=None, bad=None):
+def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None):
     """`saved`·`raced`·`gated` 는 머지 큐 카드의 배너다(배치 처리기가 `/settings?saved=<잡>#merge-<키>` 로 돌려보낸다).
-    `bad` 는 저장이 거절한 칸 `{칸 이름: 적은 글}`(`bad_from_query`) — 까닭은 여기서 `defaults.reject` 로 다시 잰다."""
+    `bad` 는 저장이 거절한 칸 `{칸 이름: 적은 글}`(`bad_from_query`) — 까닭은 여기서 `defaults.reject` 로 다시 잰다.
+    `job` 은 착지할 카드 행이다(배치 화면 머지 큐 줄이 `/settings?job=<잡>#merge-<키>` 로 온다, 이슈 #20223 판 1)."""
     try:
         conn = tracker.connect()
         try:
@@ -460,7 +461,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None):
         + cards
         + _save_bar() + '</form>'
         # 머지 큐(이슈 #20168 판단 1·14) — 폼 밖, 도메인으로 열기 앞. 쓰기는 배치 처리기가 하고 `back` 으로 이 카드로 돌아온다.
-        + _merge_section(token, vals, saved, raced, gated)
+        + _merge_section(token, vals, saved, raced, gated, job)
         # 도메인으로 열기(이슈 #2294 판 F) — 저장 폼 밖이다(폼 안에 폼을 못 둔다). 켜기·끄기는 제 폼으로 `/relay/on`·`/relay/off`.
         + _relay_card_live(token)
         # PC(이슈 #20228 판 2) — 저장 폼 밖, 알림 게이트 앞. 폼은 동작마다 따로고(즉시 저장) 성공하면 이 카드로 돌아온다.

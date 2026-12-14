@@ -56,6 +56,7 @@ import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 
 import newissue  # noqa: E402 — 이슈 화면 「새 이슈 판」(이슈 #2344 판 3)
 import inbox  # noqa: E402
 import teammarks  # noqa: E402 — 팀 포털 화면 마크 불러오기(이슈 #2182)
+import teamjobs  # noqa: E402 — 팀 작업 손잡이·지난 실행 라우트(이슈 #20223 판 3)
 import teamsync  # noqa: E402 — 팀 사본 동기화 스레드·「지금 맞추기」(이슈 #2294 판 C)
 import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
 import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
@@ -316,8 +317,15 @@ def _log(method, path, tok_hdr, code):
     #731) — `HeadlessChrome` 이 있으면 줄 끝(` -> {code}` 뒤)에 ` ua=headless`
     만 붙인다. `/` 요청에는 ` nav=…`(`nav_mark`)도 붙는다. 줄 머리 모양은 그대로다 — 열람률 측정 스크립트(views.py·
     follow.py)가 머리부터 re.match 한다. `/fresh?move=` 요청에는 ` move=…`(`changes.move_mark`, 재는 줄 — 이슈 #20060)가
-    붙고, `/fresh` 줄은 질의를 적지 않는다. 꼬리 차례는 ` via=relay` → ` nav=`/` move=` → ` ua=headless` 다."""
+    붙고, `/fresh` 줄은 질의를 적지 않는다. 화면이 타이머를 켜고 끄거나 돌린 요청에는 ` timer=<유닛>:<동작>:rc=<n>`(이슈 #20223
+    판 2 — 감사)이, 팀 작업 손잡이가 서버에 받아들여진 요청에는 ` tjob=<작업 id>:<on|off|run|schedule>:ok`(판 3)가 붙는다 —
+    `timer=` 는 systemctl 종료 코드를 든 계약이라 팀 작업은 이름을 달리한다. 꼬리 차례는 ` via=relay` → ` nav=`/` move=`/` timer=`/
+    ` tjob=` → ` ua=headless` 다."""
     suffix = " ua=headless" if "HeadlessChrome" in getattr(_REQ, "ua", "") else ""
+    if getattr(_REQ, "tjob", ""):                # 팀 작업 손잡이 결과(`teamjobs.handle`, 이슈 #20223 판 3)
+        suffix = " tjob=" + _REQ.tjob + suffix
+    if getattr(_REQ, "timer", ""):               # 타이머 동작 결과(`batch.handle_timer`, 이슈 #20223 판 2)
+        suffix = " timer=" + _REQ.timer + suffix
     if getattr(_REQ, "move", ""):                # 화면이 실은 이동 시간(`changes.move_mark`, 이슈 #20060)
         suffix = " move=" + _REQ.move + suffix
     if getattr(_REQ, "nav", ""):                 # `/` 를 어느 길로 열었나(`nav_mark`, 이슈 #20025)
@@ -689,6 +697,7 @@ NOTIF_ASSETS = (
     "badge-radar-96.png", "badge-radar-todo-96.png",
     *(f"notif-count-{n}-192.png" for n in (*range(1, 10), "9plus")),
     "notif-calm-192.png", "notif-unknown-192.png", "notif-todo-192.png", "notif-reply-192.png",
+    *(f"notif-lane-{k}-192.png" for k in ("ask", "alert", "result", "log")),   # 갈래 넷(이슈 #20415 판 3)
 )
 ASSET_STATIC.update({n: ("image/png", "public, max-age=86400") for n in NOTIF_ASSETS})
 
@@ -5025,6 +5034,15 @@ class Handler(BaseHTTPRequestHandler):
                         code, body = 200, _page(f"프로젝트 조회 실패: {e}",
                                                 title="프로젝트",
                                                 active="/projects")
+            elif u.path.startswith("/batch/team/") and u.path.endswith("/runs"):
+                # 팀 작업 지난 실행(이슈 #20223 판 3, 결정서 P5·P14) — 화면이 펼칠 때 5줄, 「이력 더」에 `limit` 을 키워 묻는다. JSON.
+                jid, action = teamjobs.parse_path(u.path)
+                code, obj = (404, {"ok": False, "runs": [], "msg": "없는 경로다"}) if (jid is None or action != "runs") \
+                    else teamjobs.handle_runs(jid, q)
+                self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                return
             elif u.path == "/batch":
                 try:
                     saved_raw = (q.get("saved") or [""])[0]
@@ -5046,7 +5064,9 @@ class Handler(BaseHTTPRequestHandler):
                                                         saved=saved,
                                                         raced=raced,
                                                         gated=gated,
-                                                        q=(q.get("q") or [""])[0])
+                                                        q=(q.get("q") or [""])[0],
+                                                        # timer=<유닛>:<동작>:<rc> — 타이머 동작 뒤 배너(이슈 #20223 판 2)
+                                                        timer=batch.parse_timer_mark((q.get("timer") or [""])[0]))
                 except Exception as e:
                     code, body = 200, _page(f"배치 조회 실패: {e}",
                                             title="배치", active="/batch")
@@ -6227,7 +6247,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 저장 폼은 여기에도 있다(settings_page 머리말이 SOT).
                 try:
                     # saved·raced·gated=<잡> — 머지 큐 카드의 배너(이슈 #20168). `/batch` 갈래와 같은 십진 판정이다.
-                    mq = {k: int(v) if v.isdecimal() else None for k in ("saved", "raced", "gated")
+                    # job=<잡> — 그 카드 행에 착지(이슈 #20223 판 1, 배치 화면 머지 큐 줄이 잇는다)
+                    mq = {k: int(v) if v.isdecimal() else None for k in ("saved", "raced", "gated", "job")
                           for v in [(q.get(k) or [""])[0]]}
                     # bad·v_<칸> — 저장이 거절한 숫자 칸과 적은 글(이슈 #20252, `settings_page.handle_save`)
                     code, body = 200, settings_page.render_page(
@@ -6262,9 +6283,11 @@ class Handler(BaseHTTPRequestHandler):
                 nfrag = (q.get("frag") or [""])[0] == "list"
                 try:
                     # 고른 종류는 여럿이다(`?kind=` 반복·쉼표, 이슈 #2308 판 3) — 모르는 값은 `parse_kinds` 가 버린다.
+                    # 갈래는 하나다(`?lane=`, 이슈 #20415 판 2) — 종류와 AND, 모르는 값은 `parse_lane` 이 「모두」로 접는다.
                     code, body = 200, (notifications.render_list_fragment if nfrag else notifications.render_page)(
                         auth.page_token(),
                         kind=notifications.parse_kinds(q.get("kind") or []),
+                        lane=notifications.parse_lane((q.get("lane") or [""])[0]),
                         n=notifications.parse_n((q.get("n") or [""])[0]),
                         q=(q.get("q") or [""])[0])
                 except Exception as e:
@@ -6561,7 +6584,8 @@ class Handler(BaseHTTPRequestHandler):
             (q.get("no_report") or [""])[0],
             (q.get("drop_decisions") or [""])[0],
             (q.get("end") or [""])[0],
-            (q.get("stop") or [""])[0])
+            (q.get("stop") or [""])[0],
+            (q.get("to") or [""])[0])
         _log("POST", self.path, True, code)
         self._send_plain(code, text)
 
@@ -6906,7 +6930,7 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/notify — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 폼 칸은 `title`(필수)·
         `body`·`url`·`prio`(정수, 기본 3 — 1~5 밖은 가까운 끝으로 붙인다; 옛 `bin/notify` 가 정수를 그대로
         넘기던 것을 거절해 알림을 잃지 않게)다. 정수가 아니면 400. `kind` 는 세션 리포트 갈래(이슈 #1236) —
-        `done`(완료 리포트 `report_done`)·`ask`(확인 요청 `report_ask`)·빈 값(`other`), 그 밖은 400. `issue` 는 양의
+        `done`(완료 리포트 `report_done`)·`ask`(확인 요청 `report_ask`)·빈 값(`other`)·`alert`(종류 `other` + 갈래 `alert`, 이상 — 결정 20415.6), 그 밖은 400. `issue` 는 양의
         정수나 빈 값이고 그 밖은 400 이다 — 비면 제목 머리의 `#N`(`notify.issue_from_title`)을 이슈로 읽어 같은
         이슈의 결정 알림과 몰림으로 묶인다(팀 모드는 예전처럼 `other`·이슈 없음 — `notify.cli_target`). 출처 헤더는 다른 API 처럼 로그에만 쓰고 알림에 싣지 않는다.
         짝 기록 헤더(`X-Watchdog-Src-Mid`, 이슈 #20161 판 2)만은 원장 `refs` 의 `src_mid` 로 싣는다 — 「내 요청」이 답 알림을 그 글에 잇는다."""
@@ -6920,26 +6944,27 @@ class Handler(BaseHTTPRequestHandler):
         title = field("title").strip()
         prio_raw = field("prio", "3").strip()
         digits = prio_raw[1:] if prio_raw[:1] in ("-", "+") else prio_raw
-        kind = notify.CLI_KINDS.get(field("kind").strip())
+        kind_key = field("kind").strip()
+        kind = notify.CLI_KINDS.get(kind_key) or (notify.CLI_KINDS[""] if kind_key in notify.CLI_LANES else None)
         issue_raw = field("issue").strip()
         if not title:
             code, obj = 400, {"error": "제목이 없다"}
         elif not (digits.isascii() and digits.isdigit()):
             code, obj = 400, {"error": "prio 는 정수다"}
         elif kind is None:
-            code, obj = 400, {"error": "kind 는 done·ask 가운데 하나다"}
+            code, obj = 400, {"error": "kind 는 done·ask·alert 가운데 하나다"}
         elif issue_raw and not (issue_raw.isascii() and issue_raw.isdigit() and int(issue_raw) > 0):
             code, obj = 400, {"error": "issue 는 양의 정수다"}
         else:
             try:
-                kind, issue_id = notify.cli_target(field("kind").strip(), int(issue_raw or 0), title)
+                kind, issue_id = notify.cli_target(kind_key, int(issue_raw or 0), title)
                 body = field("body")
                 if kind == "report_done" and issue_id:
                     body = self._report_done_body(issue_id, body)
                 mid = tracker.src_mid_now()
                 notify.emit(kind, title, body=body, url=field("url"),
                             prio=min(5, max(1, int(prio_raw))), issue_id=issue_id,
-                            refs={"src_mid": mid} if mid else None)
+                            refs={"src_mid": mid} if mid else None, lane=notify.cli_lane(kind_key))
                 code, obj = 200, {"ok": True}
             except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
                 traceback.print_exc()
@@ -8050,6 +8075,8 @@ class Handler(BaseHTTPRequestHandler):
         덧쓰기만 하면 되고, 지우는 책임은 지지 않는다."""
         _REQ.ua = self.headers.get("User-Agent", "")
         _REQ.logged = False
+        _REQ.timer = ""
+        _REQ.tjob = ""
         auth.bind_request(self.headers)
         self._bind_relay_base()
         self._bind_scope()
@@ -8063,6 +8090,8 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             config.set_request_base(None)
             _REQ.via = ""
+            _REQ.timer = ""
+            _REQ.tjob = ""
             _REQ.forwarded = ""
             auth.clear()
             tracker.clear_src()
@@ -8654,6 +8683,48 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 403, _page("토큰 불일치")
                 else:
                     code, body, loc = batch.handle_new(form)
+                    if loc:
+                        self.send_response(302)
+                        self.send_header("Location", loc)
+                        self.end_headers()
+                        _log("POST", self.path,
+                             bool(self.headers.get("X-Watchdog-Token")), 302)
+                        return
+            elif u.path.startswith("/batch/team/"):
+                # 팀 작업 켜고 끄기·지금 실행·일정(이슈 #20223 판 3, 결정서 P14) — 서버가 일정과 장부를 들고 실행기가 돌린다. 끄기·지금 실행은
+                # 확인 1단. 숫자 잡 경로(`parse_batch_path`) 앞에서 잡는다. 감사 줄 꼬리에 ` tjob=<작업 id>:<동작>:ok` 를 남긴다(`_log`).
+                provided = (form.get("token") or [""])[0]
+                if not auth.form_ok(provided):
+                    code, body = 403, _page("토큰 불일치")
+                else:
+                    jid, action = teamjobs.parse_path(u.path)
+                    loc = ""
+                    if jid is None:
+                        code, body = 404, _page("없는 경로", active="/batch")
+                    else:
+                        code, body, loc, mark = teamjobs.handle(jid, action, form)
+                        _REQ.tjob = mark
+                    if loc:
+                        self.send_response(302)
+                        self.send_header("Location", loc)
+                        self.end_headers()
+                        _log("POST", self.path,
+                             bool(self.headers.get("X-Watchdog-Token")), 302)
+                        return
+            elif u.path.startswith("/batch/timer/"):
+                # 타이머 켜고 끄기·지금 실행(이슈 #20223 판 2, 화면 결정서 T19) — 확인 1단을 거친다. 숫자 잡 경로
+                # (`parse_batch_path`) 앞에서 잡는다. 실제로 systemctl 을 부른 요청은 감사 줄 꼬리에 결과를 남긴다.
+                provided = (form.get("token") or [""])[0]
+                if not auth.form_ok(provided):
+                    code, body = 403, _page("토큰 불일치")
+                else:
+                    parts = u.path.strip("/").split("/")
+                    loc = ""
+                    if len(parts) != 4:
+                        code, body = 404, _page("없는 경로", active="/batch")
+                    else:
+                        code, body, loc, mark = batch.handle_timer(parts[2], parts[3], form)
+                        _REQ.timer = mark
                     if loc:
                         self.send_response(302)
                         self.send_header("Location", loc)

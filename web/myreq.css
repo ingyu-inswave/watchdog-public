@@ -142,6 +142,9 @@ section[data-rq-view=sent]{position:relative}
   .rq{--rq-ctl:44px;--rq-bh:48px}
   .rq-row{height:max(64px, calc(64px * var(--uz, 1)));padding:0 16px;row-gap:8px}
   .rq-band,section[data-rq-view=sent]{border-radius:0;border-left:0;border-right:0;margin-left:-10px;margin-right:-10px}
+  /* 띠가 펼쳐 나가는 10px 를 감싸개 셋이 같이 펼쳐 품는다 — 안 그러면 감싸개(380)보다 띠(390)가 길어 감싸개가 10px 넘친다(이슈 #20410).
+     안쪽 여백을 같은 10px 로 두어 띠 밖 글(찾기 줄·보내기 전 묶음·0건 줄) 자리는 오늘 그대로다 */
+  .rq,.rq-cols,.rq-list{margin-left:-10px;margin-right:-10px;padding-left:10px;padding-right:10px}
   .rq-more{padding-left:52px}
   .rq-more.l5{display:none}
   .rq-more.l3{display:flex}

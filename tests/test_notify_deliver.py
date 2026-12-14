@@ -25,14 +25,16 @@ BASE = {"quiet_from": "22:00", "quiet_to": "07:30", "min_prio": 1, "mute_kinds":
         "phone_notice": "hold", "digest_at": ("12:00", "18:00"), "deliver": {}}
 
 
-# ── deliver_of: 명시 > 음소거 > 통지 보류 > 중요도대로 ──────────────────────
+# ── deliver_of: 명시 > 음소거 > 계정 종류 > 갈래 ─────────────────────────────
 
-def test_deliver_of_defaults_follow_the_old_classification():
-    assert notify.deliver_of("merge", BASE) == "digest"            # 통지 + 보류
-    assert notify.deliver_of("decision", BASE) == ""               # 요구는 중요도대로
-    assert notify.deliver_of("merge", dict(BASE, phone_notice="send")) == ""
+def test_deliver_of_defaults_follow_the_lane():
+    assert notify.deliver_of("merge", BASE) == "inbox"             # 기록 갈래 — 공장값 알림함만(`phone_notice` 는 안 읽는다)
+    assert notify.deliver_of("decision", BASE) == "sound"          # 답 필요 갈래
+    assert notify.deliver_of("merge", dict(BASE, phone_notice="send")) == "inbox"
     assert notify.deliver_of("batch", dict(BASE, mute_kinds=("batch",))) == "off"
-    assert notify.deliver_of("merge", dict(BASE, mute_kinds=("merge",))) == "off"   # 음소거가 보류를 이긴다
+    assert notify.deliver_of("merge", dict(BASE, mute_kinds=("merge",))) == "off"   # 음소거가 갈래를 이긴다
+    assert notify.deliver_of("acct_switch", BASE) == "digest"      # 계정 종류만 옛 `phone_notice` 판정
+    assert notify.deliver_of("acct_switch", dict(BASE, phone_notice="send")) == ""
 
 
 def test_deliver_of_explicit_setting_wins():
@@ -43,8 +45,9 @@ def test_deliver_of_explicit_setting_wins():
 
 
 def test_deliver_of_tolerates_a_partial_pref():
-    assert notify.deliver_of("merge", {}) == "digest"              # load_pref 기본과 같다
-    assert notify.deliver_of("decision", {"deliver": None}) == ""
+    assert notify.deliver_of("merge", {}) == "inbox"               # load_pref 기본과 같다
+    assert notify.deliver_of("decision", {"deliver": None}) == "sound"
+    assert notify.deliver_of("acct_switch", {}) == "digest"
 
 
 def test_parse_deliver_drops_unknown_kinds_modes_and_digest_self():
@@ -57,13 +60,6 @@ def test_load_pref_exposes_deliver(conn):
     assert notify.load_pref(conn)["deliver"] == {}
     tracker.setting_set(conn, "notify.deliver", "spawn=digest,merge=off,bad=banner")
     assert notify.load_pref(conn)["deliver"] == {"spawn": "digest", "merge": "off"}
-
-
-def test_digest_kinds_default_is_the_notice_kinds():
-    assert notify.digest_kinds(BASE) == set(notify.NOTICE_KINDS)
-    assert notify.digest_kinds(dict(BASE, phone_notice="send")) == set()
-    p = dict(BASE, deliver={"spawn": "digest", "merge": "banner"})
-    assert notify.digest_kinds(p) == (set(notify.NOTICE_KINDS) - {"merge"}) | {"spawn"}
 
 
 # ── emit_detail 개인 갈래 ───────────────────────────────────────────────────
@@ -108,15 +104,15 @@ def test_explicit_banner_beats_old_mute(conn, sent):
 
 
 @pytest.mark.parametrize("kind,prio,at,pref,expect_gate,expect_prio", [
-    ("merge", 3, "10:00", {}, "notice", None),
+    ("merge", 3, "10:00", {}, "lane", None),                       # 기록 갈래 공장값은 알림함만(#20415 판 2)
     ("merge", 3, "10:00", {"notify.phone_notice": "send"}, "", 3),
     ("batch", 3, "10:00", {"notify.mute_kinds": "batch"}, "mute", None),
     ("decision", 4, "23:00", {}, "quiet", None),
     ("decision", 5, "23:00", {}, "", 5),
-    ("chain_done", 3, "23:00", {}, "quiet", None),                 # 조용시간이 보류보다 앞이다
+    ("chain_done", 3, "23:00", {}, "lane", None),                  # 알림함만이 조용시간보다 앞이다(밤사이 묶음이 안 끌어온다)
     ("decision", 2, "10:00", {"notify.min_prio": "3"}, "minprio", None),
 ])
-def test_no_deliver_setting_is_the_old_behavior(conn, sent, kind, prio, at, pref, expect_gate, expect_prio):
+def test_no_deliver_setting_follows_the_lane_default(conn, sent, kind, prio, at, pref, expect_gate, expect_prio):
     for k, v in pref.items():
         tracker.setting_set(conn, k, v)
     ok, gate = notify.emit_detail(kind, "t", prio=prio, now=f"2026-10-21T{at}:00", conn=conn)
@@ -129,7 +125,8 @@ def test_no_deliver_setting_is_the_old_behavior(conn, sent, kind, prio, at, pref
 def test_report_kinds_are_known_demands():
     for k in ("report_done", "report_ask"):
         assert k in notify.KINDS and not notify.is_notice(k)
-        assert notify.deliver_of(k, BASE) == ""
+    assert notify.deliver_of("report_ask", BASE) == "sound"        # 답 필요
+    assert notify.deliver_of("report_done", BASE) == "quiet"       # 결과
     assert notify.CLI_KINDS == {"": "other", "done": "report_done", "ask": "report_ask"}
 
 

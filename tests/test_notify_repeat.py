@@ -6,7 +6,7 @@ import issues
 import notifications
 import notify
 import tracker
-from helpers import capture_notes
+from helpers import capture_notes, notices_to_phone
 
 
 @pytest.fixture
@@ -74,7 +74,9 @@ def test_page_shows_one_row_with_count_badge(conn, sent, monkeypatch):
     html = notifications.render_page("t")
     assert html.count(">프리플라이트 차단: #782 야간 봇") == 1 and "⛔" not in html   # 제목 머리 이모지는 화면에서 뗀다(이슈 #2308 판 3)
     assert "×4" in html
-    assert "미확인 요구 1건" in html
+    assert 'data-wd-readall data-n="1"' in html                 # 「모두 읽음」 수도 접은 줄 단위
+    assert "답 필요·이상 0건" in html                              # 막힘 기록은 기록 갈래라 머리 수에 안 든다
+    assert "결과·기록 1건 안 읽음" in html                        # 그래도 안 읽은 것이 있어 「모두 읽음」이 서니 머리 카드가 그 수를 말한다
 
 
 def test_handle_read_marks_the_folded_group(conn, sent, monkeypatch):
@@ -90,6 +92,7 @@ def test_handle_read_marks_the_folded_group(conn, sent, monkeypatch):
 
 
 def test_backoff_spaces_same_title_1h_then_4h_then_rest_of_day(conn, sent):
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래 — 공장값 알림함만이면 간격을 못 잰다(#20415 판 2)
     t = "⛔ 프리플라이트 차단: #782 야간 봇"
     got = [_put(conn, at, t, kind="launch_blocked", prio=4)[1] for at in (
         "2026-10-14T09:00:00",   # 첫 번째 — 바로
@@ -108,12 +111,14 @@ def test_backoff_spaces_same_title_1h_then_4h_then_rest_of_day(conn, sent):
 
 def test_backoff_only_counts_rows_that_reached_the_phone(conn, sent):
     """조용시간에 막힌 행까지 세면 아무것도 안 닿았는데 간격이 늘어 그날 끝내 안 온다."""
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래 — 공장값 알림함만이면 간격을 못 잰다(#20415 판 2)
     t = "⛔ 발사 차단: #9 판"
     assert _put(conn, "2026-10-14T23:00:00", t, kind="launch_blocked", prio=4)[1] == "quiet"
     assert _put(conn, "2026-10-14T21:00:00", t, kind="launch_blocked", prio=4)[1] == ""
 
 
 def test_backoff_spares_other_kinds_and_urgent(conn, sent):
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래 — 공장값 알림함만이면 간격을 못 잰다(#20415 판 2)
     for at in ("2026-10-14T09:00:00", "2026-10-14T09:20:00"):
         assert _put(conn, at, "🔴 edgesquare_dev", kind="watch_fail", prio=4)[1] == ""
     for at in ("2026-10-14T10:00:00", "2026-10-14T10:20:00"):
@@ -122,6 +127,7 @@ def test_backoff_spares_other_kinds_and_urgent(conn, sent):
 
 def test_backoff_lets_burst_win_first(conn, sent):
     """같은 이슈 10분 안은 종전대로 몰림이다 — 간격은 그 뒤에 잰다."""
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래 — 공장값 알림함만이면 간격을 못 잰다(#20415 판 2)
     t = "⛔ 발사 차단: #7 판"
     kw = {"kind": "launch_blocked", "issue_id": 7, "prio": 4}
     assert _put(conn, "2026-10-14T09:00:00", t, **kw)[1] == ""
@@ -187,6 +193,7 @@ def test_decision_without_issue_is_not_backed_off(conn, sent):
 def test_push_resume_turns_off_after_consecutive_failures(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(batch, "PUSH_STATE_PATH", str(tmp_path / "push-state.json"))
     notes = capture_notes(monkeypatch)
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래 — 공장값 알림함만이면 끔 알림 내용을 못 잰다(#20415 판 2)
     calls = []
 
     def blocked(c, i, last, **kw):
@@ -206,8 +213,12 @@ def test_push_resume_turns_off_after_consecutive_failures(conn, tmp_path, monkey
     assert "예약 끔" in summary
     logs = [e["text"] for e in tracker.logs(conn, iid)]
     assert any(t.startswith("[push 재개 끔]") for t in logs)
-    off = [n for n in notes if n["title"].startswith("⛔ push 재개 예약을 껐다")]
+    # 폰 알림은 꼴 손질을 받아 제목이 「이상 · #N 이슈 제목」, 요지가 호출부 gist 다 — 원장 행은 제목 그대로
+    off = [n for n in notes if "push 재개가 연속" in n["body"] and "예약을 껐다" in n["body"]]
     assert len(off) == 1                                            # 앞 차단 알림에 몰려 먹히지 않고 폰에 갔다
+    assert off[0]["title"].startswith("이상 · ")                    # 종류 기본은 기록이라 호출부 `lane="alert"` 가 올렸다
+    row = conn.execute("SELECT kind, refs FROM notification WHERE title LIKE '%push 재개 예약을 껐다%'").fetchone()
+    assert row["kind"] == "launch_blocked" and notify.row_lane(row, conn) == "alert"
     # 끈 뒤 push 는 더 시도하지 않는다
     batch.resume_on_push(tip="tM")
     assert len(calls) == batch.PUSH_FAIL_OFF

@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 import config
 import tracker
-from helpers import capture_notes
+from helpers import capture_notes, notices_to_phone
 
 
 def _conn(tmp_path):
@@ -276,10 +276,11 @@ def test_close_announces_next_pan(tmp_path, monkeypatch):
     chain = tracker.chain_of(c, iid)
     _attach_report(c, iid)
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 다음 판 안내(`next_round`)는 기록 갈래다(#20415 판 2)
     code, out = issues.handle_close_api(iid, "판 1 끝", end="완료")
     assert code == 200
     assert f'next: #{chain[1]["id"]}' in out
-    assert len(sent) == 1 and "다음 판" in sent[0]["title"]
+    assert len(sent) == 1 and "다음 판" in sent[0]["title"] + sent[0]["body"]
     # 발사분이 없어도 다음 판은 이어 뜬다(이슈 #1481)
     assert "launched" in out
 
@@ -343,7 +344,7 @@ def test_milestone_api_records_size_sessions(tmp_path, monkeypatch):
     row = tracker.get(c, iid)
     assert row["size"] == "L" and row["sessions"] == 3
     assert issues.has_milestone(row["body"])
-    assert len(sent) == 1 and "판 짜기 완료" in sent[0]["title"]     # 분할 권유는 거뒀다(이슈 #1779)
+    assert len(sent) == 1 and "계획이 섰다" in sent[0]["title"] + sent[0]["body"]     # 분할 권유는 거뒀다(이슈 #1779) — 꼴 손질 뒤 요지는 본문 몫(원장 행 제목은 호출부 그대로)
     assert "분할" not in sent[0]["title"] + sent[0]["body"]
 
 
@@ -356,7 +357,7 @@ def test_milestone_api_single_pan_notice(tmp_path, monkeypatch):
     assert code == 200
     row = tracker.get(c, iid)
     assert row["size"] == "S" and row["sessions"] == 1
-    assert len(sent) == 1 and "판 짜기 완료" in sent[0]["title"]
+    assert len(sent) == 1 and "판 짜기" in sent[0]["title"] + sent[0]["body"]
 
 
 def test_milestone_api_malformed_head_still_saves(tmp_path, monkeypatch):
@@ -450,6 +451,7 @@ def test_close_does_not_launch_wait_push_pan(tmp_path, monkeypatch):
     tracker.add_session(c, iid, "i1x1", bg_id="abcd1234", auto_next=1)
     _attach_report(c, iid)
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 다음 판 안내(`next_round`)는 기록 갈래다(#20415 판 2)
     calls = []
     monkeypatch.setattr(issues.dispatch, "run_claude",
                         lambda *a, **kw: calls.append(a) or ("l", 0, "x"))
@@ -470,6 +472,7 @@ def test_close_note_says_session_already_attached(tmp_path, monkeypatch):
     tracker.add_session(c, chain[1]["id"], "i2x1", bg_id="deadbeef")
     _attach_report(c, iid)
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 다음 판 안내(`next_round`)는 기록 갈래다(#20415 판 2)
     issues.handle_close_api(iid, "끝", end="완료")
     assert len(sent) == 1
     assert "세션이 이미 붙어 있다" in sent[0]["body"]

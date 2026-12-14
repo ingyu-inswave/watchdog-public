@@ -22,7 +22,7 @@ import issues
 import notify
 import pan_ledger
 import preflight
-from helpers import capture_notes
+from helpers import capture_notes, notices_to_phone
 import tracker
 
 
@@ -253,7 +253,8 @@ def test_handle_log_decision_publishes_note(conn, monkeypatch):
     # 만든 결정 행을 직접 가리킨다(옛 계약은 /issues/{iid} 였다).
     did = tracker.decisions(conn, iid)[0]["id"]
     assert f"/decisions?d={did}" in json.dumps(sent[0])
-    assert "결정 필요" in sent[0]["title"]
+    assert sent[0]["title"].startswith("답 필요 · ") and "A or B?" in sent[0]["body"]   # 꼴 손질(판 3) 뒤엔 제목은 `답 필요 · #N …`, 요지(결정 제목)는 본문 몫
+    assert "→ 결정 카드" in sent[0]["body"]
 
 
 def test_handle_log_plain_text_no_note(conn, monkeypatch):
@@ -652,6 +653,7 @@ def test_auto_launch_preflight_block_alerts_once_a_day(conn, monkeypatch):
     monkeypatch.setattr(dispatch, "run_claude",
                         lambda *a, **kw: pytest.fail("차단돼야 한다"))
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래다(#20415 판 2 — 공장값 알림함만)
     monkeypatch.setattr(notify, "_now", lambda: _today_at(NOON))     # 밤에 돌아도 조용시간에 안 걸리게
     assert issues._auto_launch(conn, kid, {}).startswith("launch-blocked")
     assert issues._auto_launch(conn, kid, {}).startswith("launch-blocked")
@@ -690,6 +692,7 @@ def test_launch_block_daily_dedup_counts_only_delivered(conn, monkeypatch, block
     block(monkeypatch)
     monkeypatch.setattr(dispatch, "run_claude", lambda *a, **kw: pytest.fail("차단돼야 한다"))
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래다(#20415 판 2 — 공장값 알림함만)
     for hhmm in ("01:00", "07:35", "10:00"):
         monkeypatch.setattr(notify, "_now", lambda hhmm=hhmm: _today_at(hhmm))
         assert issues._auto_launch(conn, kid, {}).startswith("launch-blocked")

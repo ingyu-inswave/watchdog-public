@@ -87,7 +87,7 @@ def seen(monkeypatch, tmp_path):
         return True, "초록"
     monkeypatch.setattr(merge_worker, "run_gate", gate)
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg, kind="merge_fail", dedup="": got["notes"].append(title))
+                        lambda row, title, msg, kind="merge_fail", dedup="", **_kw: got["notes"].append(title))
     monkeypatch.setattr(merge_worker, "launch_repair",
                         lambda row, verdict, detail: got["repairs"].append((row["id"], verdict, detail)))
     return got

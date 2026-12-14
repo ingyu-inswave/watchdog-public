@@ -41,36 +41,9 @@
   var EDIT = 'input,textarea,select,[contenteditable]';
   function list(){ return document.querySelector('[data-pane=list]'); }
   function pane(){ return document.querySelector('[data-pane=detail]'); }
-  /* ── 접힌 구획 「세션이 연 이슈」(이슈 #20259 판 C 판단 3·6) ── 펼침은 기기마다 localStorage 의 'wd.autoOpen' 에 접두를 붙인 열쇠(기본 접힘, 못 읽으면
-     접힘). 사람이 머리(summary)를 누르거나 Enter·Space 로 연 것만 적는다 — 거르기가 편 것(issuefind.js)은 적지 않는다(`toggle` 이벤트는
-     둘을 못 가른다). 30초 조각 갈이·거르기를 지운 뒤에는 `window._wfAutoOpen(뿌리)` 가 기억을 다시 입힌다. 첫 그림은 render_page 의 작은
-     인라인 스크립트(`flow_view.AUTO_OPEN_JS`)가 같은 열쇠로 연다. 대기 층 「n건 더 보기」(`data-amore`)는 숨은 행을 그 자리에서 펴고 기억하지 않는다 */
-  var AUTO_K = 'wd.autoOpen';
-  function autoSaved(){ try { return window.localStorage.getItem(AUTO_K) === '1'; } catch (x) { return false; } }
-  window._wfAutoOpen = function(root){
-    var d = (root || document).querySelector('details[data-auto]');
-    if (d) d.open = autoSaved();
-  };
-  document.addEventListener('click', function(e){
-    var t = e.target && e.target.closest ? e.target : null;
-    var s = t && t.closest('details[data-auto] > summary'), m = t && t.closest('[data-amore]');
-    if (s && !e.defaultPrevented) {
-      var want = !s.parentNode.open;                         /* click 은 접이가 바뀌기 전에 온다 */
-      try { if (want) window.localStorage.setItem(AUTO_K, '1'); else window.localStorage.removeItem(AUTO_K); } catch (x) { /* 막힌 저장소 — 이번 쪽만 */ }
-    }
-    if (m) {
-      var x = m.previousElementSibling, first = null;
-      for (; x && x.hasAttribute('data-wover'); x = x.previousElementSibling) { x.removeAttribute('data-wover'); x.hidden = false; first = x; }
-      if (first && m === document.activeElement) {           /* 키보드로 누른 사람은 편 첫 행으로 — 단추가 사라져 포커스가 body 로 떨어지지 않게 */
-        var a = first.querySelector('[data-nav-main]');
-        (a || first).focus();
-      }
-      m.remove();
-    }
-  });
   /* ── 대기 칸 접이·대기|예약 나눔(이슈 #20361 설계 7.3 S3) ── 접이 단추 `button[data-sf=block|stall|new]` 는 `aria-expanded` 와 `aria-controls` 상자(`hidden`)로
      열고 닫는다. 연 열쇠는 기기마다(경로 접두는 서버가 풀어 넣는다) localStorage 'wd.sfold' 에 공백으로 이은 글로, 나눔 칸은 'wd.wseg' 에 예약 칸일 때만 'resv' 로 적는다.
-     거르는 동안 서버가 편 채 그린 접이(`data-sfq`)는 기억을 읽지도 적지도 않는다(거르기가 편 것은 적지 않는 `_wfAutoOpen` 과 같은 까닭). 30초 조각 갈이·거르기 뒤에는
+     거르는 동안 서버가 편 채 그린 접이(`data-sfq`)는 기억을 읽지도 적지도 않는다(거르기가 편 것까지 적으면 글을 지운 뒤에도 펴진 채 남는다). 30초 조각 갈이·거르기 뒤에는
      `window._wfFolds(뿌리)` 가 기억을 새 뿌리에 다시 입힌다. 첫 그림은 목록 뒤 작은 인라인 스크립트(`flow_view.FOLD_OPEN_JS`·`WSEG_JS`)가 같은 열쇠로 입힌다 */
   var SF_K = 'wd.sfold', WSEG_K = 'wd.wseg';
   function memGet(k){ try { return window.localStorage.getItem(k) || ''; } catch (x) { return ''; } }
@@ -751,8 +724,7 @@
        web/minedrag.js — 이슈 #20152) 목록을 갈지 않는다 — 갈면 끌던 행이 사라진다 */
     /* 판의 이름 있는 접이(`data-wf-fold`)는 펴 둔 채 갈아도 다시 펴지니(`fill`) 세지 않는다 — 세면 펴 둔 동안 목록이 멈춘다 */
     /* 정리 칸 고르는 판(`[data-rp]`, web/repopanel.js — 이슈 #20179 판 5)이 목록 안에 서 있는 동안도 갈지 않는다 — 갈면 판이 사라진다 */
-    /* 접힌 구획 「세션이 연 이슈」(`details[data-auto]`)도 펴 둔 채 간다 — 갈이 뒤 기억(`_wfAutoOpen`)이 다시 편다 */
-    return !!document.querySelector('[data-pane=list] details[open]:not([data-auto]), [data-pane=detail] details[open]:not([data-wf-fold]),'
+    return !!document.querySelector('[data-pane=list] details[open], [data-pane=detail] details[open]:not([data-wf-fold]),'
       + ' details.rowmenu[open], dialog[open], [data-pinsort].dnd, [data-mine-board].dnd, [data-pane=list] [data-rp]');
   }
   /* 패널 작성칸에 아직 안 낸 글이 있다 — 포커스가 밖으로 나갔어도 30초 갱신이 패널을 갈아 그 글을 지우면 안 된다.
@@ -1035,7 +1007,6 @@
       if (!old.querySelector('[data-pending]') && node.querySelector('[data-pending]')) chased = 0;
       old.replaceWith(node);
       relRestore(rk);                                      /* 펼친 자리를 거르기보다 먼저 편다 — 거르기가 숨긴 부모의 자리는 거르기가 숨긴다 */
-      window._wfAutoOpen(node);                              /* 접힌 구획의 그 기기 펼침 — 거르는 중이면 아래 화면 거르기가 다시 편다 */
       window._wfFolds(node);                                 /* 대기 칸 접이·나눔의 그 기기 기억 — 서버가 편 채 그린 접이(거르는 중)는 안 건드린다 */
       /* 받는 사이 글이 더 바뀌었을 수 있다(거르기 모듈은 그때 apply 를 건너뛴다) — 새 뿌리에 지금 글로 화면 거르기를 다시 건다.
          안 걸면 앞 글의 「번호가 같은 이슈」·「다른 탭에서 n」·「조수·기술지원에서 n」 층이 다음 조각까지 남는다 */

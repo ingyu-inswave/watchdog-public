@@ -29,10 +29,14 @@ FILE_COLS = ("id", "issue_id", "name", "bytes", "created", "note", "evidence", "
 TODO_COLS = ("id", "issue_id", "report_id", "label", "text", "created", "done_at", "done_login")
 COMMIT_COLS = ("id", "issue_id", "sha", "subject", "at", "branch", "source", "gh_repo", "recorded")
 LOG_KEYS = ("id", "issue_id", "at", "text", "by", "src_kind", "src_detail")
+# 팀 주기 작업(이슈 #20223 판 3, `server/tjobs.py`) — 일지 `tjob` 행의 `data` 와 그 안의 일정 하나.
+TJOB_COLS = ("id", "repo", "key", "name", "unit", "timeout_s", "note", "enabled", "last_result", "last_at", "prev_result",
+             "missed_slot", "schedules", "created_at", "updated_at")
+TJOB_SCHED_COLS = ("id", "dow", "at", "every_min", "enabled")
 CHANGE_KEYS = ("seq", "tx", "at", "by", "via", "entity", "op", "id", "issue_id", "fields", "data")
 
 ENTITIES = ("issue", "log", "decision", "report", "file", "todo", "commit", "issue_projects", "issue_deps",
-            "project", "repo", "setting", "person")
+            "project", "repo", "setting", "person", "tjob")
 
 
 # ── 행의 꼴 ───────────────────────────────────────────────────────────
@@ -116,6 +120,20 @@ def person_row(conn, login):
     r = conn.execute("SELECT github_login AS login, name, disabled FROM user"
                      " WHERE kind='person' AND github_login=? COLLATE NOCASE", (login,)).fetchone()
     return dict(r) if r is not None else None
+
+
+def tjob_row(conn, job_id):
+    """팀 작업 하나 — 작업·일정·끝난 결과(`prev_result` 는 바로 앞 끝난 결과, `missed_slot` 은 마지막 놓침 기록의 끊김 첫 차례 —
+    콘솔 놓침 알림 키). 도는 중 상태(`running_since`·`run_now_at`)와 일정의 `last_slot` 은 일지에 바뀜이 실리지 않으므로 싣지 않는다."""
+    r = conn.execute("SELECT * FROM tjob WHERE id=?", (job_id,)).fetchone()
+    if r is None:
+        return None
+    scheds = conn.execute(f"SELECT {', '.join(TJOB_SCHED_COLS)} FROM tjob_sched WHERE job_id=? ORDER BY id", (job_id,))
+    return {"id": r["id"], "repo": r["repo_key"], "key": r["job_key"], "name": r["name"], "unit": r["unit"],
+            "timeout_s": r["timeout_s"], "note": r["note"], "enabled": r["enabled"], "last_result": r["last_result"],
+            "last_at": r["last_at"], "prev_result": r["prev_result"], "missed_slot": r["missed_slot"],
+            "schedules": [dict(s) for s in scheds],
+            "created_at": r["created_at"], "updated_at": r["updated_at"]}
 
 
 def setting_row(conn, key):

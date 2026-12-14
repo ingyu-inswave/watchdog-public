@@ -31,10 +31,10 @@ def conn():
     c.close()
 
 
-def _note(conn, kind, title="t", *, at=None, sent=1, gate="", dedup="", issue_id=None, prio=3, cleared_at=None):
+def _note(conn, kind, title="t", *, at=None, sent=1, gate="", dedup="", issue_id=None, prio=3, cleared_at=None, url=""):
     cur = conn.execute(
-        "INSERT INTO notification(at,kind,title,prio,issue_id,dedup,sent,gate,cleared_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        (at or ago(5), kind, title, prio, issue_id, dedup, sent, gate, cleared_at))
+        "INSERT INTO notification(at,kind,title,prio,issue_id,dedup,sent,gate,cleared_at,url) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (at or ago(5), kind, title, prio, issue_id, dedup, sent, gate, cleared_at, url))
     conn.commit()
     return cur.lastrowid
 
@@ -53,17 +53,17 @@ def _decision(conn, iid, *, at=None, deferred=False):
 
 
 def _collect(conn, *, seen_at=None, dismissed=(), pref=None):
-    return wpcard.collect(conn, NOW, seen_at=ago(60) if seen_at is None else seen_at, dismissed=set(dismissed),
+    return wpcard.collect(conn, NOW, seen_at=ago(60) if seen_at is None else seen_at, dismissed=dismissed if isinstance(dismissed, dict) else set(dismissed),
                           pref=pref if pref is not None else notify.load_pref(conn))
 
 
-def _item(cat, n=1, label="", at=None):
+def _item(cat, n=1, label="", at=None, url=None):
     return {"cat": cat, "key": f"{cat}:{label}", "issue": None, "label": label or cat, "at": at or ago(5),
-            "tag": "", "n": n}
+            "tag": "", "n": n, "url": url if url is not None else f"/x/{cat}"}
 
 
-def _model(unseen=(), seen=(), check=(), info=()):
-    return {"unseen": list(unseen), "seen": list(seen), "check": list(check), "info": list(info), "counted_at": NOW}
+def _model(unseen=(), seen=()):
+    return {"unseen": list(unseen), "seen": list(seen), "counted_at": NOW}
 
 
 # ── render ─────────────────────────────────────────────────────────────────────
@@ -76,14 +76,14 @@ SEEN_4 = _model(seen=[_item("decision", n=3, label="#1 결정 3 · 가"), _item(
 def test_render_titles():
     r = wpcard.render(UNSEEN_4)
     assert r["title"] == "할 일 4건 · 결정 3 · 권한 요청 1"
-    assert (r["state"], r["n"], r["url_path"]) == ("new", 4, "/")
+    assert (r["state"], r["n"], r["url_path"]) == ("new", 4, "/decisions")
     assert r["body"].startswith("#1 결정 2 · 가 / #2 결정 · 나 / 권한 요청 #7 — ")   # 갈래 차례: 결정 · 권한 요청
     r = wpcard.render(SEEN_4)
-    assert (r["title"], r["state"], r["url_path"]) == ("본 할 일 4건 남음", "calm", "/")
+    assert (r["title"], r["state"], r["url_path"]) == ("본 할 일 4건 남음", "calm", "/notifications")
     r = wpcard.render(_model())
     assert (r["title"], r["state"], r["url_path"]) == ("할 일 없음", "calm", "/notifications")
     r = wpcard.render(None, last_at=ago(30))
-    assert (r["title"], r["state"], r["url_path"]) == ("할 일 수 확인 못 함", "unknown", "/")
+    assert (r["title"], r["state"], r["url_path"]) == ("할 일 수 확인 못 함", "unknown", "/notifications")
     assert r["body"] == f"관제소를 열어 보기 — 마지막으로 센 때 {ago(30)[11:16]}"
 
 
@@ -93,21 +93,56 @@ def test_render_never_says_new():
         assert "새" not in r["title"] and "새" not in r["body"]
 
 
-def test_render_body_order_and_fold():
-    """판단 10 차례 — 안 본 할 일 세 줄 + 그 밖 → 확인할 것 → 소식 → 본 할 일 수 → 확인 시각. 접힌 줄이 있으면 fold."""
+def test_render_body_order():
+    """판단 10 차례 — 안 본 할 일 세 줄 + 그 밖 → 본 할 일 수 → 확인 시각. 확인할 것·소식은 카드에 안 접는다."""
     unseen = [_item("blocked", label=f"#{i} 막힘") for i in range(1, 6)]
-    m = _model(unseen=unseen, seen=SEEN_4["seen"], check=[("배치", "배치 실패 x"), ("CI", "빌드 깨짐")],
-               info=[f"소식{i}" for i in range(7)])
-    r = wpcard.render(m)
-    assert r["body"] == ("#1 막힘 / #2 막힘 / #3 막힘 / 그 밖 2건 — 확인할 것 2건: 배치 실패 x / CI · 빌드 깨짐"
-                         " — 소식 7건: 소식0 / 소식1 / 소식2 / 소식3 / 소식4 / 그 밖 2건 — 본 할 일 4건 남음"
+    r = wpcard.render(_model(unseen=unseen, seen=SEEN_4["seen"]))
+    assert r["body"] == ("#1 막힘 / #2 막힘 / #3 막힘 / 그 밖 2건 — 본 할 일 4건 남음"
                          f" — 확인 {NOW[11:16]}")
-    assert r["fold"] is True
-    assert [k for k, _ in r["parts"]] == ["todo", "check", "info", "seen", "time"]
+    assert [k for k, _ in r["parts"]] == ["todo", "seen", "time"]
     assert " — ".join(t for _, t in r["parts"]) == r["body"]
     r = wpcard.render(_model(seen=SEEN_4["seen"]))         # 안 본 것이 없으면 본 할 일을 줄로
     assert r["body"] == f"#1 결정 3 · 가 / Claude 로그인 edge01 — 확인 {NOW[11:16]}"
-    assert r["fold"] is False
+
+
+def test_card_has_no_fold_parts():
+    for m in (UNSEEN_4, SEEN_4, _model(), None, _model(unseen=[_item("blocked")], seen=SEEN_4["seen"])):
+        r = wpcard.render(m)
+        assert {k for k, _ in r["parts"]} <= {"todo", "seen", "time", "open"}
+        assert "fold" not in r
+
+
+def test_card_tap_single_unseen_goes_to_it():
+    m = _model(unseen=[_item("merge_fail", label="머지 실패 #5", url="/merge?repo=w")])
+    c = wpcard.render(m)
+    assert c["url_path"] == "/merge?repo=w" and c["actions"] == [("알림함", "/notifications")]
+
+
+def test_card_tap_single_item_with_many_decisions_is_still_one():
+    c = wpcard.render(_model(unseen=[_item("decision", n=3, url="/decisions?d=9")]))
+    assert c["url_path"] == "/decisions?d=9" and c["actions"] == [("알림함", "/notifications")]
+
+
+def test_card_tap_many_unseen_goes_to_decisions():
+    c = wpcard.render(UNSEEN_4)
+    assert c["url_path"] == "/decisions"
+    # 갈래 차례 첫 Item — 결정이 권한 요청보다 앞이다(입력 차례는 권한 요청이 먼저)
+    assert c["actions"] == [("첫 할 일", "/x/decision"), ("알림함", "/notifications")]
+    assert UNSEEN_4["unseen"][0]["cat"] == "perm_ask"
+
+
+def test_card_tap_many_unseen_without_decision_goes_to_notifications():
+    """안 본 Item 이 둘 넘어도 결정이 없으면 결정 목록이 아니라 알림함으로 간다 — 단추는 그대로다."""
+    m = _model(unseen=[_item("perm_ask", label="권한 요청 #7"), _item("blocked", label="#2 막힘")])
+    c = wpcard.render(m)
+    assert c["url_path"] == "/notifications"
+    assert c["actions"] == [("첫 할 일", "/x/blocked"), ("알림함", "/notifications")]      # 갈래 차례 첫 Item
+
+
+def test_card_tap_calm_and_unknown_go_to_notifications():
+    for m in (_model(), _model(seen=SEEN_4["seen"]), None):
+        c = wpcard.render(m)
+        assert c["url_path"] == "/notifications" and c["actions"] == []
 
 
 def test_render_seen_lines_cap_with_rest():
@@ -147,6 +182,19 @@ def test_collect_skips_user_muted_kind(conn):
     tracker.setting_set(conn, "notify.deliver", "perm_ask=off")
     assert [i["cat"] for i in _collect(conn)["unseen"]] == ["blocked"]
     tracker.setting_set(conn, "notify.deliver", "blocked=digest,perm_ask=off")
+    assert _collect(conn)["unseen"] == []
+
+
+def test_collect_skips_inbox_only_lane_and_reads_refs_lane(conn):
+    """갈래 방식 알림함만(`inbox`)은 사람이 끈 것과 같다(#20415 판 2) — 카드가 안 센다. 호출부가 덮은 갈래(`refs.lane`)를 읽는다."""
+    assert "inbox" in wpcard._USER_OFF
+    _note(conn, "perm_ask", dedup="perm_ask:3")
+    nid = _note(conn, "blocked", issue_id=None, dedup="blocked:abc")
+    conn.execute("UPDATE notification SET refs=? WHERE id=?", ('{"lane":"alert"}', nid))
+    conn.commit()
+    tracker.setting_set(conn, "notify.lane.ask", "inbox")
+    assert [i["cat"] for i in _collect(conn)["unseen"]] == ["blocked"]       # 머지 보류는 이상 갈래라 남는다
+    tracker.setting_set(conn, "notify.lane.alert", "inbox")
     assert _collect(conn)["unseen"] == []
 
 
@@ -191,6 +239,44 @@ def test_collect_dismiss_covers_only_what_came_before_it(conn):
     assert [(i["key"], i["tag"], i["n"]) for i in m["unseen"]] == [(f"report_ask:#{iid}", f"n{q2}", 1)] and m["seen"] == []
     m = _collect(conn, dismissed={f"n{q1}", f"n{q2}"})
     assert m["unseen"] == [] and [i["n"] for i in m["seen"]] == [1]
+
+
+def test_dec_dismiss_does_not_cover_later_decision(conn):
+    """결정 장(`wd.dec.<이슈>`)을 치운 때 뒤에 온 결정은 안 본 것이다 — 치운 때가 그 알림 행보다 늦어야 센다."""
+    iid = _issue(conn, "가")
+    _decision(conn, iid, at=ago(30))
+    _note(conn, "decision", "결정", issue_id=iid, at=ago(30))
+    _decision(conn, iid, at=ago(20))
+    _note(conn, "decision", "결정 둘", issue_id=iid, at=ago(20))
+    tag = f"wd.dec.{iid}"
+    m = _collect(conn, dismissed={tag: ago(25)})
+    assert [(i["key"], i["n"]) for i in m["unseen"]] == [(f"decision:{iid}", 1)]
+    assert [(i["key"], i["n"]) for i in m["seen"]] == [(f"decision:{iid}", 1)]
+    m = _collect(conn, dismissed={tag: ago(15)})
+    assert m["unseen"] == [] and [(i["key"], i["n"]) for i in m["seen"]] == [(f"decision:{iid}", 2)]
+
+
+def test_dec_dismiss_does_not_cover_a_decision_that_never_reached_the_phone(conn):
+    """나가지 못한 결정 행(burst 로 막힘, sent=0)은 장이 보여 준 적이 없다 — 장을 치워도 그 결정은 안 본 채다."""
+    iid = _issue(conn, "가")
+    _decision(conn, iid, at=ago(30))
+    _note(conn, "decision", "결정", issue_id=iid, at=ago(30), sent=1)
+    _decision(conn, iid, at=ago(29))
+    _note(conn, "decision", "결정 둘", issue_id=iid, at=ago(29), sent=0, gate="burst")
+    m = _collect(conn, dismissed={f"wd.dec.{iid}": ago(25)})
+    assert [(i["key"], i["n"]) for i in m["unseen"]] == [(f"decision:{iid}", 1)]
+    assert [(i["key"], i["n"]) for i in m["seen"]] == [(f"decision:{iid}", 1)]
+
+
+def test_decision_group_carries_latest_open_decision_id(conn):
+    """그룹이 가장 늦게 만들어진 열린 결정 id(`did`)를 싣는다 — 카드 탭 주소가 쓴다."""
+    iid = _issue(conn, "가")
+    _decision(conn, iid, at=ago(30))
+    _decision(conn, iid, at=ago(20))
+    _decision(conn, iid, at=ago(10), deferred=True)
+    g = wpcard._decision_groups(conn, ago(600), notify.load_pref(conn))[f"decision:{iid}"]
+    last = conn.execute("SELECT id FROM issue_decision WHERE issue_id=? AND seq=2", (iid,)).fetchone()[0]
+    assert g["did"] == last
 
 
 def test_collect_dedup_row_does_not_make_a_seen_one_unseen(conn):
@@ -278,6 +364,31 @@ def test_collect_rows_before_start_point_not_counted(conn):
     assert [i["key"] for i in _collect(conn)["unseen"]] == [f"decision:{iid}"]
 
 
+def test_decision_item_url(conn):
+    """열린 결정이 여럿이면 가장 늦게 만든 결정으로 — 밀어 둔 결정은 세지 않는다."""
+    iid = _issue(conn, "가")
+    _decision(conn, iid, at=ago(20))
+    _decision(conn, iid, at=ago(10))
+    want = conn.execute("SELECT MAX(id) FROM issue_decision WHERE issue_id=?", (iid,)).fetchone()[0]
+    _decision(conn, iid, at=ago(8), deferred=True)
+    m = _collect(conn)
+    assert [(i["key"], i["url"]) for i in m["unseen"]] == [(f"decision:{iid}", f"/decisions?d={want}")]
+
+
+def test_ledger_item_url_is_latest_row_url_or_filled(conn):
+    """원장 할 일 그룹의 주소 — 가장 늦은 행의 `url` 칸, 비었으면 `notify.note_url` 이 채운 것(이슈 화면 → 종류별 기본 → 알림함 그 행)."""
+    iid = _issue(conn, "가")
+    _note(conn, "blocked", issue_id=iid, dedup="blocked:s1", at=ago(20), url="/old")
+    _note(conn, "blocked", issue_id=iid, dedup="blocked:s2", at=ago(10), url="/issues/%d/talk" % iid)
+    nid = _note(conn, "perm_ask", dedup="perm_ask:7", at=ago(10))
+    base = notify.config.OPS_SVC_BASE.rstrip("/")
+    _note(conn, "watch_fail", "ci_x", dedup="ci_x", at=ago(9))
+    got = {i["cat"]: i["url"] for i in _collect(conn)["unseen"]}
+    assert got["blocked"] == f"/issues/{iid}/talk"
+    assert got["perm_ask"] == f"{base}/notifications#n{nid}"
+    assert got["watch_fail"] == f"{base}/infra/check"
+
+
 def test_collect_targets(conn):
     """판단 13 열쇠 — 막힘·확인 요청은 이슈, 머지 실패는 이슈+브랜치, 감시 실패는 계정·점검 이름."""
     iid = _issue(conn, "아주 긴 이슈 제목이 스물네 글자를 넘어서 잘린다")
@@ -324,72 +435,6 @@ def test_collect_decisions_from_open_decisions(conn):
     tracker.setting_set(conn, "notify.deliver", "decision=digest")
     m = _collect(conn)
     assert m["unseen"] == [] and m["seen"] == []
-
-
-def test_collect_check_and_info(conn):
-    """확인할 것·소식 — 본 때 뒤에 나간 행, 최신이 위. 확인할 것은 종류 이름을 앞에(제목이 그 이름으로 시작하면 생략)."""
-    tracker.setting_set(conn, "notify.phone_notice", "send")    # 통지(머지됨)를 폰에 보내는 사람 — 기본(hold)이면 낮 묶음이라 안 실린다
-    _note(conn, "batch", "🔔 배치 늦음", prio=4, at=ago(20))
-    _note(conn, "ci", "CI 깨짐", at=ago(15))
-    _note(conn, "merge", "✅ 머지됨 #3", at=ago(10))
-    _note(conn, "other", "회의록 정리 끝", at=ago(5))
-    _note(conn, "merge", "본 때 앞", at=ago(90))
-    _note(conn, "ci", "막힌 행", sent=0, gate="quiet", at=ago(5))
-    tracker.setting_set(conn, "notify.deliver", "batch=banner")
-    _note(conn, "spawn", "판 밖 발사됨", at=ago(3))
-    m = _collect(conn)
-    assert m["check"] == [("판 밖 발사", "판 밖 발사됨"), ("CI", "CI 깨짐")]    # 배너로 고른 배치는 크게(loud) — 안 접힌다
-    assert m["info"] == ["회의록 정리 끝", "머지됨 #3"]
-    assert m["counted_at"] == NOW
-    assert "CI 깨짐" in wpcard.render(m)["body"] and "CI · CI 깨짐" not in wpcard.render(m)["body"]
-
-
-def _chat(conn, iid, *, created, updated=None, state="sent"):
-    conn.execute("INSERT INTO issue_session_chat(issue_id,sid,mid,mode,text,created,state,updated) VALUES(?,?,?,?,?,?,?,?)",
-                 (iid, "s", "m", "session", "글", created, state, updated or created))
-    conn.commit()
-
-
-def test_collect_folded_skips_replies(conn):
-    """내 글에 온 답은 제 대화 장으로 나갔다 — 카드의 소식으로 한 번 더 세지 않는다. 발송 때와 같은 판정이라, 보낸 글이 15분보다
-    앞이거나 알림 뒤이거나 알림 뒤에야 전달된 것이면 소식이다."""
-    ids = {k: _issue(conn, k) for k in ("답", "늦은 답", "알림 뒤 글", "알림 뒤 전달")}
-    _chat(conn, ids["답"], created=ago(20))
-    _chat(conn, ids["늦은 답"], created=ago(10 + notify.REPLY_MIN + 1))
-    _chat(conn, ids["알림 뒤 글"], created=ago(5))
-    _chat(conn, ids["알림 뒤 전달"], created=ago(12), updated=ago(5))
-    for title, iid in ids.items():
-        _note(conn, "other", title, at=ago(10), issue_id=iid)
-    _note(conn, "ci", "CI 깨짐", at=ago(10), issue_id=ids["답"])          # `other` 만 답이다
-    m = _collect(conn)
-    assert sorted(m["info"]) == sorted(["늦은 답", "알림 뒤 글", "알림 뒤 전달"])
-    assert m["check"] == [("CI", "CI 깨짐")]
-
-
-def test_count_is_unknown_when_replies_cannot_be_read(conn, monkeypatch):
-    """답 판정이 실패하면 소식 수를 지어내지 않는다 — 카드는 못 셈이다(판단 20)."""
-    iid = _issue(conn, "가")
-    _note(conn, "other", "답", issue_id=iid)
-    assert wpcard.count(NOW, seen_at=ago(60), dismissed=set())["info"] == ["답"]
-
-    def locked(*a):
-        raise sqlite3.OperationalError("database is locked")
-    monkeypatch.setattr(notify, "is_reply", locked)
-    assert wpcard.count(NOW, seen_at=ago(60), dismissed=set()) is None
-
-
-def test_collect_folded_skips_user_off_kind(conn):
-    """끔·낮 묶음으로 둔 종류는 카드의 확인할 것·소식에도 안 실린다 — 바꾸기 전에 나간 행이어도(전역 제약, 판단 15)."""
-    _note(conn, "ci", "CI 깨짐", at=ago(15))
-    _note(conn, "other", "회의록 정리 끝", at=ago(5))
-    tracker.setting_set(conn, "notify.deliver", "ci=digest,other=off")
-    m = _collect(conn)
-    assert m["check"] == [] and m["info"] == []
-
-
-def test_fold_line():
-    assert wpcard.fold_line("check", "ci", "🔴 CI 깨짐") == ("CI", "CI 깨짐")
-    assert wpcard.fold_line("info", "other", "📝 회의록 정리 끝") == "회의록 정리 끝"
 
 
 def test_target_is_public(conn):
@@ -460,6 +505,8 @@ def test_recheck_lane_counts_issues_from_0830_and_sits_last(conn):
     assert [i["key"] for i in m["unseen"]] == [f"decision:{a}", f"recheck:{b}", f"recheck:{a}"]
     labels = {i["key"]: i["label"] for i in m["unseen"]}
     assert labels[f"recheck:{a}"] == f"#{a} 챙길 차례 · 고객사 나 — 새 버전 전달"
+    assert {i["key"]: i["url"] for i in m["unseen"] if i["cat"] == "recheck"} == {f"recheck:{a}": f"/issues/{a}",
+                                                                                   f"recheck:{b}": f"/issues/{b}"}
     assert wpcard.render(m)["title"] == "할 일 3건 · 결정 1 · 챙길 차례 2"
 
     # 그 이슈를 실은 챙길 차례 알림을 밀어 치우면 본 것이 된다

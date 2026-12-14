@@ -4,6 +4,7 @@
 `follows` 하는 카탈로그 잡이다. 처리기 셋(켜고 끄기·시각 저장·지금 실행)은 같은 콘솔의 `/settings#merge-<키>` 꼴 `back` 만
 받아 카드로 돌아가고, 그 밖의 값은 종전 `/batch` 갈래다.
 """
+import os
 import re
 import urllib.parse
 
@@ -33,6 +34,9 @@ key = "hook"
 action = "command"
 run = ["true"]
 """
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _repo(conn, key="rk", *, on=True, text=MANI, ok=True, path="/없는/자리"):
@@ -292,7 +296,7 @@ def test_card_tail_words():                                                # C6�
     assert off.startswith('<li class="mq-job off"')
     assert _text(_tail(off, on=False)) == "꺼짐 · 매주 월·화·수·목·금 08:00 · 지난 성공 12-03 08:03"
     failing = _tail(_li(_item(runs=[_rd(ok=0, detail="종료 1")])))
-    assert _text(failing).startswith("지난 실패 12-03 08:03 · ") and 'class="t-bad"' in failing
+    assert _text(failing).startswith("지금도 실패 · 마지막 실패 12-03 08:03 · ") and 'class="t-bad"' in failing   # r3 판단 78
     assert "지난 성공" not in _text(failing)
     assert _text(_tail(_li(_item(rel="follow")))).startswith("push 뒤 · 매주 월·화·수·목·금 08:00 · ")
     hook = _jd(key="repo.rk.hook", catalog_key="", repo_key="rk", trigger="merge")
@@ -300,13 +304,24 @@ def test_card_tail_words():                                                # C6�
     fresh = _jd(created="2026-12-03T09:00:00")                              # 지난 예정 뒤에 만들었다 — 놓침이 아니다
     assert _text(_tail(_li(_item(fresh, runs=[])))) == "매주 월·화·수·목·금 08:00 · 실행 기록 없음 · 다음 12-04 08:00"
     missed = _tail(_li(_item(runs=[])))
-    assert _text(missed).startswith("12-03 08:00 몫 기록 없음 · ") and 'class="t-bad"' in missed
+    assert _text(missed).startswith("예정 실행 놓침 · 12-03 08:00 몫 기록 없음 · ") and 'class="t-bad"' in missed
 
 
 def test_failing_and_missed_rows_carry_the_red_icon():
     li = _li(_item(runs=[_rd(ok=0, detail="종료 1")]))
     summ = li[li.index("<summary"):li.index("</summary>")]
     assert "report_problem" in summ and "지금도 실패" in summ and "check_circle" not in summ
+
+
+def test_on_row_icon_is_the_grey_schedule_like_the_tile():               # r3 판단 67
+    li = _li(_item())
+    jic = li[li.index('<span class="jic">'):li.index('class="mq-jn"')]
+    assert '<span class="w-on"><span class="msr" aria-hidden="true">schedule</span></span>' in jic
+    assert '<span class="w-off"><span class="msr" aria-hidden="true">pause_circle</span></span>' in jic
+    assert "check_circle" not in jic
+    css = open(os.path.join(ROOT, "web", "settings.css")).read()
+    assert ".jic .w-on{color:var(--muted)}" in css
+    assert ".bt-ic .w-on,.bt-st .w-on{color:var(--muted)}" in open(os.path.join(ROOT, "web", "batch.css")).read()
 
 
 def _many(n):
@@ -389,6 +404,69 @@ def test_repo_job_delete_says_it_comes_back_from_the_declaration():
     repo = _jd(key="repo.rk.cmd", catalog_key="", repo_key="rk")
     assert batch.REPO_DELETE_NOTE in _ed(_li(_item(repo)))
     assert batch.REPO_DELETE_NOTE not in _ed(_li(_item()))
+
+
+# ── 착지 행(이슈 #20223 판 1 Task 6 — r3 판단 61·62·75·76, 구현자 몫 12·26) ────────────────────
+
+def _vals(x):
+    return _text(x[x.index('<dl class="mq-vals">'):x.index("</dl>")]) if '<dl class="mq-vals">' in x else ""
+
+
+def _order(x, marks):
+    at = [x.index(m) for m in marks]
+    assert at == sorted(at), [m for _, m in sorted(zip(at, marks))]
+
+
+def test_landed_row_is_open_and_marked_and_others_are_not():
+    li = _li(_item(), landed=True)
+    assert '<details name="mq" open data-landed><summary' in li
+    plain = _li(_item())
+    assert '<details name="mq"><summary' in plain and "data-landed" not in plain and "ed-fold" not in plain
+
+
+def test_landed_value_line_follows_the_state():                                # 판단 62·75
+    fail = _ed(_li(_item(runs=[_rd(ok=0, detail="종료 1")]), landed=True))       # 지난 실행 줄 안의 실패여도 맨 위에 싣는다
+    assert _vals(fail) == "마지막 실패 12-03 08:03 종료 1"
+    missed = _ed(_li(_item(runs=[]), landed=True))
+    assert _vals(missed) == f"놓친 예정 12-03 08:00 — {batch.MISS_GRACE_MIN}분 넘게 기록이 없다"
+    bad = _rd(at="2026-12-02T08:03:00", ok=0, detail="어제 실패", rid=1)
+    good = _rd(at="2026-12-03T08:03:00", rid=2)
+    st = batch.job_state(_jd(), [_sd()], [good, bad], dict(bad, n=1), NOW, after=[good])
+    assert st["kind"] == "recovered"
+    rec = _ed(_li((_jd(), [_sd()], [good, bad], st, ""), landed=True))
+    assert _vals(rec) == "회복 마지막 실패 12-02 08:03 · 그 뒤 성공 12-03 08:03"
+    assert '<dl class="mq-vals">' not in _ed(_li((_jd(), [_sd()], [good, bad], st, "")))  # 착지가 아니면 지금 규칙(다섯 줄 안이라 없다)
+    assert '<dl class="mq-vals">' not in _ed(_li(_item(), landed=True))           # 탈이 없어졌다 — 값 줄 없이 펼친다
+
+
+def test_landed_value_line_keeps_the_session_options_and_the_far_failure():
+    ses = _ed(_li(_item(_jd(catalog_key="issue-steward"), runs=[_rd(ok=0, detail="종료 1")]), landed=True))
+    assert _vals(ses) == "마지막 실패 12-03 08:03 종료 1 세션 옵션 지정 안 함 — 계정·CLI 기본"
+    fail = _rd(at="2026-12-01T08:03:00", ok=0, detail="먼 실패 글", rid=1)
+    later = [_rd(at=f"2026-12-0{3 - h // 4}T0{8 - h % 4}:03:00", rid=20 - h) for h in range(7)]
+    st = batch.job_state(_jd(), [_sd()], later, dict(fail, n=1), NOW, after=later)
+    vals = _vals(_ed(_li((_jd(), [_sd()], later, st, ""), landed=True)))
+    assert vals.startswith("회복 마지막 실패 12-01 08:03 · 그 뒤 성공 12-03 08:03 ") and vals.endswith("마지막 실패 12-01 08:03 먼 실패 글")
+
+
+def test_landed_row_cells_come_in_the_fix_order():                             # 판단 76
+    x = _ed(_li(_item(runs=[_rd(ok=0, detail="종료 1")]), landed=True))
+    _order(x, ['<dl class="mq-vals">', 'class="ed-sw"', 'class="ed-run"', '<section class="mq-hist">',
+               '<details class="ed-fold">', 'class="ed-times"', 'class="ed-del"'])
+    fold = x[x.index('<details class="ed-fold">'):]
+    assert fold.startswith('<details class="ed-fold"><summary>') and "시각 편집" in fold[:fold.index("</summary>")]
+    assert '</form></details><form action="/batch/7/delete"' in fold                                # 시각 폼이 접이 안에 그대로
+    assert x.count('name="token"') == x.count("<form") == x.count('name="back"') == 4               # 폼 이름·처리기는 그대로
+    assert ' id="' not in x
+    plain = _ed(_li(_item(runs=[_rd(ok=0, detail="종료 1")])))                                     # 착지가 아닌 행은 제품 차례
+    _order(plain, ['class="ed-sw"', 'class="ed-times"', 'class="ed-run"', '<section class="mq-hist">', 'class="ed-del"'])
+
+
+def test_landed_hook_row_has_no_time_fold():
+    hook = _jd(key="repo.rk.hook", catalog_key="", repo_key="rk", trigger="merge")
+    x = _ed(_li(_item(hook, scheds=[]), landed=True))
+    assert "ed-fold" not in x and "/schedules" not in x
+    _order(x, ['class="ed-sw"', 'class="ed-run"', '<section class="mq-hist">', 'class="ed-del"'])
 
 
 def test_delete_returns_to_the_card_only_with_a_safe_back(conn):
@@ -477,26 +555,37 @@ def _page_setup(conn):
 
 
 def _repo_line(html, rk="rk"):
-    i = html.index(f'<a class="bt-mq" href="/settings#merge-{rk}" ')
+    i = html.index(f'data-mq-repo="{rk}"')
+    i = html.rindex("<a ", 0, i)
     return html[i:html.index("</a>", i) + 4]
+
+
+def _panel(html, rk="rk"):
+    i = html.index(f'id="bt-place-{rk}"')
+    i = html.rindex("<details", 0, i)
+    nxt = html.find('<details class="bt-sec', i + 1)
+    return html[i:nxt if nxt > 0 else html.index('<div class="fbox-zero"')]
 
 
 def test_card_jobs_leave_the_batch_tiles_and_one_line_per_repo_links_to_the_card(conn, fake_push):
     _repo(conn)
     owned = _job(conn, "repo.rk.cmd", repo="rk")
     push = _job(conn, "fake-push", cat="fake-push")
-    orphan = _job(conn, "야간", repo="rk")                              # 키가 선언 꼴이 아니다 — 배치 화면에 남는다
+    orphan = _job(conn, "야간", repo="rk")                              # 키가 선언 꼴이 아니다 — 배치 화면에 남는다(옛 행)
     _page_setup(conn)
     html = batch.render_page("T", now=NOW)
     for jid in (owned, push):
         assert f'data-job="{jid}"' not in html
     assert f'data-job="{orphan}"' in html
     line = _repo_line(html)
-    assert _text(line) == "rk 머지 큐 작업 2개 — 머지 큐 설정에서 본다"
-    assert html.index(line) < html.index('<div class="fbox-bar">')
+    assert line.startswith('<a class="bt-mq" href="/settings#merge-rk" ')
+    assert _text(line).startswith("머지 큐 작업 2개 — 머지 큐 설정에서 본다 켜짐 2 · ")
+    # 줄은 그 저장소 판의 첫 갈래 머리 바로 아래다(이슈 #20223 판 1, 시안 r3 2회차 판단 3·10 고침)
+    panel = _panel(html)
+    assert panel[panel.index("</h3>") + 5:].startswith(line)
     # 거르기 칸이 접는 묶음(`data-wd-fhide`) 밖이고, 옮긴 잡의 이름·키로 걸러진다(web/listfind.js)
     assert "<div data-wd-fhide>" not in html[:html.index(line)]
-    find = re.search(r'<a class="bt-mq" href="/settings#merge-rk" data-wd-mq="([^"]*)">', html).group(1)
+    find = re.search(r'<a class="bt-mq" [^>]*data-wd-mq="([^"]*)">', html).group(1)
     assert find.split() == ["rk", "rk", "repo.rk.cmd", "repo.rk.cmd", "fake-push", "fake-push"]
     assert "저장소 작업은 설정 화면의 머지 큐 카드가 든다." in html
 
@@ -511,8 +600,8 @@ def test_failing_card_job_is_still_counted_and_named_on_its_repo_line(conn):
     health = re.search(r'<p class="bt-health [^"]*">(.*?)</p>', html, re.S).group(1)
     assert _text(health).startswith("지금도 실패 1")
     line = _repo_line(html)
-    assert "지금도 실패 1" in _text(line) and '<span class="bad">' in line
-    assert f'data-job="{jid}"' not in html and "최근 7일 실패·놓침" not in html      # 타일 절은 보이는 것만 센다
+    assert "지금도 실패 · repo.rk.cmd" in _text(line) and line.startswith(f'<a class="bt-mq bad" href="/settings?job={jid}#merge-rk" ')
+    assert f'data-job="{jid}"' not in html                                       # 카드 잡은 타일에 없다 — 머지 큐 줄이 센다
 
 
 def test_non_repo_jobs_stay_and_no_repo_line_without_card_jobs(conn):     # 브리핑 같은 카탈로그 잡
@@ -520,14 +609,16 @@ def test_non_repo_jobs_stay_and_no_repo_line_without_card_jobs(conn):     # 브�
     cat = _job(conn, "남의 잡", cat="issue-triage")
     _page_setup(conn)
     html = batch.render_page("T", now=NOW)
-    assert f'data-job="{cat}"' in html and 'class="bt-mq"' not in html
+    assert f'data-job="{cat}"' in html and 'class="bt-mq' not in html
 
 
 def test_repo_line_uses_the_display_name(conn):
     _repo(conn, text=MANI.replace('base = "main"', 'base = "main"\nlabel = "이름 붙인 저장소"'))
     _job(conn, "repo.rk.cmd", repo="rk")
     _page_setup(conn)
-    assert _text(_repo_line(batch.render_page("T", now=NOW))).startswith("이름 붙인 저장소 머지 큐 작업 1개")
+    html = batch.render_page("T", now=NOW)
+    assert "<h2>이름 붙인 저장소</h2>" in _panel(html) and 'aria-label="이름 붙인 저장소"' in html
+    assert re.search(r'data-wd-mq="이름 붙인 저장소 rk ', _repo_line(html))
 
 
 # ── 세션 옵션 「지정 안 함」으로 되돌리기(이슈 #20168 위임 처분 20168.5) ──────────────────────

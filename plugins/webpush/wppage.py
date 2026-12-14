@@ -73,7 +73,8 @@ def page(path, params, token=""):
         '<div class="card-head"><span class="card-title">이 기기에 웹 푸시 받기</span></div>'
         '<p class="meta" data-wp-state aria-live="polite">상태를 읽는 중</p>'
         + cfg +
-        '<div class="btns">'
+        # 단추 넷은 좁으면 감겨 내려간다 — `.btn.sm` 은 줄지 않아(flex:none) 폭 390·글자 171% 에서 한 줄이 427px 로 넘쳤다(이슈 #20410)
+        '<div class="btns" style="flex-wrap:wrap">'
         '<button type="button" class="btn sm" data-wp-act="sub">구독</button>'
         '<button type="button" class="btn sm ghost" data-wp-act="unsub">해지</button>'
         '<button type="button" class="btn sm ghost" data-wp-act="test">시험 알림</button>'
@@ -126,14 +127,14 @@ def subscribe(path, form, token=""):
 
 
 def test(path, form, token=""):
-    """`POST /webpush/test` — 발송처로 시험 알림 한 건. 주소는 관제소 첫 화면이고, 실제 알림과 같은 바꾸기(`notify.outside_links`)를
+    """`POST /webpush/test` — 발송처로 시험 알림 한 건. 주소는 관제소 알림함(`/notifications`)이고, 실제 알림과 같은 바꾸기(`notify.outside_links`)를
     거친다. `{ok, code, eventId, candidateCount}`."""
     import config
     import notify
     import wpsend
     r = wpsend.send(notify.outside_links({
-        "title": "관제소 시험 알림", "body": "웹 푸시가 이 기기에 닿았다 — 누르면 관제소 첫 화면이 열린다.",
-        "url": config.OPS_SVC_BASE.rstrip("/") + "/", "prio": 3, "tags": []}))
+        "title": "관제소 시험 알림", "body": "웹 푸시가 이 기기에 닿았다 — 누르면 관제소 알림함이 열린다.",
+        "url": config.OPS_SVC_BASE.rstrip("/") + "/notifications", "prio": 3, "tags": []}))
     out = {"ok": r["ok"], "code": r["code"], "eventId": r["eventId"], "candidateCount": r["candidateCount"]}
     if not r["ok"]:
         out["status"] = r["status"]

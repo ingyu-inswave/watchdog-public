@@ -201,7 +201,8 @@ def _run(conn, now, emit):
     pushed, gate = emit("decision", f"🧹 묵은 이슈 {len(rows)}건(세션이 연 이슈 {len(auto)}) — 닫을지 묻는다",
                         body="\n\n".join(blocks)[:300], url=f"{config.OPS_SVC_BASE}/decisions", prio=3,
                         tags=["broom"], dedup=f"stale_sweep:{did}",     # 카드(결정)마다 한 통 — 같은 날 갈음한 새 카드도 간다
-                        refs={"decisions": [did]})   # 덮은 결정 — 거두기 판정 근거(이슈 #2355)
+                        refs={"decisions": [did]},   # 덮은 결정 — 거두기 판정 근거(이슈 #2355)
+                        about="묵은 이슈", gist=f"{len(rows)}건(세션이 연 이슈 {len(auto)}) — 닫을지 묻는다")
     if pushed:
         tracker.mark_decision_notified(conn, did)
     tail = "알림 보냄" if pushed else f"알림 못 보냄({gate or '실패'})"

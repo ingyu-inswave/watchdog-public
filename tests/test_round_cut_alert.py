@@ -9,6 +9,7 @@ import claude_run
 import notify
 import sessguard
 import tracker
+from helpers import notices_to_phone
 
 
 @pytest.fixture()
@@ -65,6 +66,7 @@ def test_one_cut_round_is_told_once(conn, tmp_path):
     kind, title, kw = e.calls[0]
     assert kind == "launch_blocked" and f"#{iid}" in title and "메모리 일" in title and "사라" in title
     assert kw["issue_id"] == iid and kw["url"].endswith(f"/issues/{iid}") and "c0000001" in kw["body"]
+    assert kw["lane"] == "alert" and kw["about"] == "" and kw["gist"]       # 한 건은 이슈 알림 — 이름은 손질이 짓는다(#20415 판 3)
     assert batch.alert_cut_rounds(emit_fn=e) == 0 and len(e.calls) == 1
 
 
@@ -76,6 +78,7 @@ def test_rounds_cut_together_make_one_alert(conn, tmp_path):
     _kind, title, kw = e.calls[0]
     assert "7개" in title and all(f"#{i}" in kw["body"] for i in iids)
     assert kw["issue_id"] is None and kw["url"].endswith("/issues")
+    assert kw["lane"] == "alert" and kw["about"] and "7개" in kw["gist"]     # 여럿이면 이슈 이름이 없어 about 을 준다
     assert batch.alert_cut_rounds(emit_fn=e) == 0 and len(e.calls) == 1
 
 
@@ -142,6 +145,7 @@ def test_failed_send_is_retried_but_a_muted_one_is_not(conn, tmp_path):
 def test_real_ledger_gets_one_row(conn, tmp_path, monkeypatch):
     """진짜 `notify.emit_detail` 로 두 tick — 원장에 한 행(중복 행도 안 쌓인다)."""
     monkeypatch.setattr(notify, "_dispatch", lambda note: True)
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래다(#20415 판 2 — 공장값 알림함만)
     iid = _cut(conn, tmp_path, "c0000001")
     batch.alert_cut_rounds()
     batch.alert_cut_rounds()

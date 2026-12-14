@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """notify — 세션이 사람에게 알린다. 발송처가 무엇인지는 이 도구가 모른다(이슈 #949).
 
-    bin/notify "<제목>" [--body <본문>] [--url <링크>] [--prio <1~5>] [--kind done|ask] [--issue <N>]
+    bin/notify "<제목>" [--body <본문>] [--url <링크>] [--prio <1~5>] [--kind done|ask|alert] [--issue <N>]
                [--src-mid <대화 번호>]
     bin/notify --test
 
@@ -13,6 +13,7 @@
 없으면 옛 그대로 「기타」(`other`)다. 갈래 없이 보낸 한 줄은 폰에서 소식(맨 위 카드 본문, 소리 없음)이다
 (사람이 그 이슈 세션에 글을 보낸 뒤 15분 안의 한 줄은 내 글에 온 답으로 울린다).
 사람에게 고르거나 해 보라고 청하는 줄만 `--kind ask` — 할 일로 울린다. 사람이 종류마다 받는 방식(배너·소리·낮 묶음·끔)을 따로 고른다.
+`--kind alert` 는 사람이 손써야 하는 이상(막힘·실패·멈춤)이다 — 종류는 「기타」 그대로고 폰에서 이상 갈래(소리)로 울린다.
 `--issue` 는 이 알림이 걸린 이슈 번호다. 없으면 제목 머리의 `#N` 을 읽는다(`notify.issue_from_title`) — 같은
 이슈의 결정 알림이 방금 닿았으면 몰림으로 묶여 따로 울리지 않는다. 0 이하는 없는 것으로 친다.
 
@@ -54,7 +55,7 @@ def main(argv):
     p.add_argument("--url", default="")
     p.add_argument("--prio", type=int, default=3)
     p.add_argument("--kind", default="",
-                   help="done|ask — 갈래 없으면 폰에서 소식(소리 없음; 사람이 그 이슈 세션에 글을 보낸 뒤 15분 안이면 내 글에 온 답으로 울린다). 사람에게 고르거나 해 보라고 청하는 줄만 ask(할 일로 울린다)")
+                   help="done|ask|alert — 갈래 없으면 폰에서 소식(소리 없음; 사람이 그 이슈 세션에 글을 보낸 뒤 15분 안이면 내 글에 온 답으로 울린다). 사람에게 고르거나 해 보라고 청하는 줄만 ask(할 일로 울린다). 손써야 할 이상은 alert(이상으로 울린다)")
     p.add_argument("--issue", type=int, default=None)
     p.add_argument("--src-mid", default="", dest="src_mid",
                    help="사람 글 머리의 대화 번호 — 내 요청 화면이 그 글과 이 일을 잇는다")
@@ -65,9 +66,9 @@ def main(argv):
         return 0
     if a.test:
         return _test()
-    if a.kind not in ("", "done", "ask"):
+    if a.kind not in ("", "done", "ask", "alert"):      # `notify.CLI_KINDS`·`CLI_LANES` 키와 같다(가볍게 뜨려고 import 안 한다)
         # 갈래를 틀렸다고 알림을 잃지 않는다 — 이슈 번호를 틀렸을 때처럼 갈래 없이(`other`) 보낸다.
-        print(f"[notify] 모르는 --kind {a.kind!r} — 갈래 없이 보낸다(done·ask)", file=sys.stderr)
+        print(f"[notify] 모르는 --kind {a.kind!r} — 갈래 없이 보낸다(done·ask·alert)", file=sys.stderr)
         a.kind = ""
     if a.title is None:
         p.print_usage(sys.stderr)
@@ -126,7 +127,7 @@ def _emit_local(a):
     import notify
     kind, issue_id = notify.cli_target(a.kind, a.issue if a.issue and a.issue > 0 else None, a.title)
     notify.emit(kind, a.title, body=a.body, url=a.url, prio=a.prio, issue_id=issue_id,
-                refs={"src_mid": a.src_mid} if a.src_mid else None)
+                refs={"src_mid": a.src_mid} if a.src_mid else None, lane=notify.cli_lane(a.kind))
 
 
 def _src_mid(raw):

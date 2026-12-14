@@ -1,4 +1,4 @@
-"""이슈 출처 가르기 판 C(이슈 #20259 설계 4.4) — 차례별 목록의 접힌 구획 「세션이 연 이슈」와 그 재료."""
+"""이슈 출처 가르기 판 C(이슈 #20259 설계 4.4) — 차례별 목록의 세션이 연 행과 그 재료. 접힌 구획은 걷었다(이슈 #20413)."""
 import tracker
 from helpers import new_issue
 
@@ -32,7 +32,7 @@ def test_lone_issue_follows_its_own_value_and_blank_is_me(conn):
     assert _collapsed(conn, a)["_auto"] is False
 
 
-# ── 차례별 목록의 접힌 구획(설계 4.4·4.5, 판 C decisions.md) ─────────────────────────────────────────────────
+# ── 차례별 목록의 세션이 연 행(설계 4.5 → 이슈 #20413 — 제 구획에 서고 표기로 가린다) ─────────────────────────────────────────────────
 
 import re  # noqa: E402
 
@@ -63,88 +63,79 @@ def _keys(html):
     return re.findall(r'data-key="(issue-\d+)"', html)
 
 
-def test_unfiltered_list_folds_session_opened_rows_at_the_bottom_and_counts_them_apart():
+def test_session_opened_rows_stand_in_their_own_section_with_the_mark():
+    """접힌 구획은 걷었다(이슈 #20413) — 세션이 연 행은 제 구획에 서고 제목 앞 반짝 표지(`wf-au`)·흐린 제목(`au`)으로 가린다(결정 20413.3)."""
     rows = _mixed()
     by = {r["iid"]: r for r in rows}
     assert by[4]["bucket"] == "me" and by[3]["bucket"] == "run" and by[1]["bucket"] == "wait"
     h = fv.render_list(rows, token="T", now=NOW)
-    auto = _sec(h, "auto")
-    assert h.rindex('id="wf-g-auto"') > max(h.index(f'id="wf-g-{b}"') for b in ("pin", "me", "wait"))   # 맨 아래
-    assert _keys(auto) == ["issue-3", "issue-1"]                       # 원래 구획 차례(진행 중 → 대기)
-    assert "<details class=\"wf-bl\" data-auto>" in auto and "<details class=\"wf-bl\" data-auto open" not in auto   # 기본 접힘
+    assert 'id="wf-g-auto"' not in h and "data-auto" not in h and "wf-from" not in h
+    assert _keys(_sec(h, "run")) == ["issue-5", "issue-3"] and _keys(_sec(h, "wait")) == ["issue-1", "issue-2"]
+    assert _keys(_sec(h, "me")) == ["issue-4"] and "wf-pins" in _sec(h, "run")
     n = fv.bucket_counts(rows)
-    assert n["auto"] == 2 and n["run"] == 0 and n["wait"] == 1 and n["me"] == 1 and n["pin"] == 1
-    assert f'<h2>{fv.AUTO_NAME} <span class="pill idle">2</span></h2>' in auto
-    assert "진행 중 1 · 대기 1" in auto                                  # 데스크톱 갈래 덧글
-    # 층 머리(원래 구획 이름)와 꼬리 끝 「#N 에서」 — 행마다 구획 낱말을 달지 않는다(판단 4·5)
-    assert re.findall(r'<div class="wf-al"[^>]*>.*?<b>([^<]+)</b>', auto) == ["진행 중", "대기"]
-    row1 = auto.split('data-key="issue-1"')[1]
-    assert '<span class="wf-from">#50 에서</span>' in row1.split("</a>")[0]
-    assert "wf-aw" not in auto                                           # 접힌 구획 안에는 「세션이 연」 낱말이 없다
-    # 고정과 내 차례는 갈래를 안 본다 — 세션이 연 행이 그 자리에 서고 꼬리 끝에 「세션이 연」(판단 8, 설계 4.5)
-    assert _keys(_sec(h, "me")) == ["issue-4"] and _keys(_sec(h, "run")) == ["issue-5"]     # 고정은 진행 구획 안 묶음(이슈 #20361)
-    assert f'<span class="wf-aw">{fv.AUTO_WORD}</span>' in _sec(h, "me")
-    # 위에 선 행의 「세션이 연」은 꼬리 맨 앞이고 꼬리 툴팁 머리에도 있다 — 끝에 두면 말줄임에 잘렸다(판 C 독립 확인 3·4번)
-    tail = re.search(r'<span class="wf-st[^"]*" data-lp-m title="([^"]*)">(.*?)</span>(?=<span class="wf-cost|</a>)', _sec(h, "me"), re.S)
-    body = re.sub(r'^<span class="wf-mk2">.*?</span></span>', "", tail.group(2))   # 좁은 꼴 표지 둘째 자리 뒤(이슈 #20284)
-    # 맨 앞 값 칸이 「세션이 연」이다 — 꼬리 값 칸(`.wf-v`, 값 열쇠 auto)으로 감싼다(이슈 #20361 fa11a901)
-    assert re.match(rf'<span class="wf-v[^"]*" data-v="auto"><span class="wf-aw">{fv.AUTO_WORD}</span>', body) and tail.group(1).startswith(fv.AUTO_WORD)
-    assert re.search(r'title="#50 에서', auto)                         # 접힌 구획 안 「#N 에서」도 툴팁 머리에
-    assert _keys(_sec(h, "wait")) == ["issue-2"] and "wf-pins" in _sec(h, "run") and _keys(_sec(h, "run")) == ["issue-5"]
-    assert fv.subtitle(rows).endswith(f"· {fv.AUTO_NAME} 2")
+    assert "auto" not in n and n["run"] == 1 and n["wait"] == 2 and n["me"] == 1 and n["pin"] == 1
+    assert fv.AUTO_NAME not in fv.subtitle(rows)
+    # 거를 때와 안 거를 때 셈이 같다 — 치는 순간 셈과 서버 셈이 갈리지 않는다
+    assert fv.bucket_counts(rows, filtering=True) == n
+    for key in ("issue-1", "issue-3", "issue-4", "issue-5"):
+        row = h.split(f'data-key="{key}"')[0].rsplit("<div ", 1)[1]
+        assert " au" in row.split('"')[1], key                          # 행 div 의 class
+    assert " au" not in h.split('data-key="issue-2"')[0].rsplit("<div ", 1)[1].split('"')[1]
+    # 제목 칸 맨 앞이 반짝 표지이고(폰·데스크톱 같은 마크업 — `xm` 따위로 숨기지 않는다) 툴팁·읽기 이름은 「세션이 연 이슈 · #N 에서」
+    wait = _sec(h, "wait")
+    r1 = wait.split('data-key="issue-1"')[1].split("</a>")[0]
+    t = re.search(r'<span class="wf-t" data-lp-t data-wd-name>(.*?)<span class="id">#1</span>', r1, re.S)
+    assert t, r1[:300]
+    m = re.fullmatch(r'<span class="wf-au" title="([^"]*)" role="img" aria-label="([^"]*)"><span class="msr[^"]*"[^>]*>(\w+)</span></span>', t.group(1))
+    assert m, t.group(1)
+    assert m.group(3) == fv.AUTO_ICON == "auto_awesome"
+    assert m.group(1) == m.group(2) and m.group(1).startswith(f"{fv.AUTO_NAME} · #50 에서")
+    assert "세션이 연" not in re.sub(r'title="[^"]*"|aria-label="[^"]*"', "", r1)   # 글로 풀지 않는다(결정 20413.1)
+    assert "wf-au" not in wait.split('data-key="issue-2"')[1].split("</a>")[0]
 
 
-def test_my_turn_rows_never_fold():
-    """결정을 묻는 세션이 연 이슈는 내 차례에 선다(설계 4.5) — 구획이 `me` 인 행은 어느 셈에서도 접힌 구획에 안 든다."""
-    rows = _mixed()
-    me = [r for r in rows if r["bucket"] == "me"]
-    assert me and all(r["auto"] for r in me)
-    assert not any(fv.folds_auto(r) for r in me) and all(fv.count_slot(r) == "me" for r in me)
-    assert not set(map(id, me)) & set(map(id, fv._auto_rows(rows)))
+def test_dim_title_rule_in_shell_css():
+    """세션이 연 행은 제목이 흐리다(결정 20413.3) — 규칙은 `au` 행의 `.wf-t` 에 건다."""
+    import pathlib
+    css = (pathlib.Path(fv.__file__).parent / "web" / "shell.css").read_text(encoding="utf-8")
+    assert re.search(r'\.wf-row\.au \.wf-t\s*\{[^}]*color:\s*var\(--muted\)', css)
+    assert ".wf-au" in css and ".wf-auto" not in css
 
 
-def test_filtering_folds_nothing_and_marks_session_opened_rows_in_their_own_section():
+def test_no_fold_while_filtering_either():
     rows = _mixed()
     h = fv.render_list(rows, token="T", now=NOW, q="이슈")
     assert "data-auto" not in h and 'id="wf-g-auto"' not in h
-    run, wait = _sec(h, "run"), _sec(h, "wait")
-    assert _keys(run) == ["issue-5", "issue-3"] and _keys(wait) == ["issue-1", "issue-2"]
-    assert f'<span class="wf-aw">{fv.AUTO_WORD}</span>' in run
-    assert "wf-from" not in h
-    n = fv.bucket_counts(rows, filtering=True)
-    assert n["auto"] == 0 and n["run"] == 1 and n["wait"] == 2
-    # 거를 때 보이는 센 행의 합 == 거르지 않을 때 구획 수의 합(접힌 구획 포함) — 치는 순간 셈과 서버 셈이 갈리지 않는다
-    assert sum(n.values()) == sum(fv.bucket_counts(rows).values())
+    assert _keys(_sec(h, "run")) == ["issue-5", "issue-3"] and _keys(_sec(h, "wait")) == ["issue-1", "issue-2"]
+    assert f'{fv.AUTO_ICON}</span></span>' in _sec(h, "run") and 'class="wf-au"' in _sec(h, "run")
 
 
-def test_only_session_opened_rows_left_shows_the_empty_note_and_the_fold():
+def test_only_session_opened_rows_left_show_as_usual():
     rows = test_flow._rows([_iss(1, auto=True, frm=50)])
     h = fv.render_list(rows, token="T", now=NOW)
-    assert fv.AUTO_EMPTY.format(n=1) in h and 'id="wf-g-auto"' in h and fv.EMPTY not in h
-    assert 'id="wf-g-auto"' not in fv.render_list(test_flow._rows([_iss(2)]), token="T", now=NOW)   # 0건이면 안 그린다
+    assert _keys(_sec(h, "wait")) == ["issue-1"] and fv.EMPTY not in h
 
 
-def test_wait_layer_hides_rows_after_the_cap_behind_a_more_button():
+def test_session_opened_wait_rows_share_the_wait_cap():
+    """세션이 연 대기 행도 대기 칸 접이와 「대기 n건 모두」 줄을 함께 쓴다 — 따로 20건씩 세우던 것이 목록을 두 배로 늘렸다(이슈 #20413)."""
     import issues
     cap = issues.WAIT_FOLD_AFTER
-    rows = test_flow._rows([_iss(i, auto=True) for i in range(1, cap + 4)])
-    auto = _sec(fv.render_list(rows, token="T", now=NOW), "auto")
-    assert auto.count(" hidden data-wover") == 3
-    assert '<button type="button" class="wf-amore" data-amore data-wmore>대기 3건 더 보기</button>' in auto
-    assert 'data-wmore href' not in auto                                 # 만든 순 「대기 모두」 줄은 내 대기 몫이다
+    rows = test_flow._rows([_iss(i, auto=i % 2 == 0) for i in range(1, cap + 4)])
+    h = fv.render_list(rows, token="T", now=NOW)
+    assert "wf-amore" not in h and 'id="wf-g-auto"' not in h
+    assert fv.bucket_counts(rows)["wait"] == cap + 3
 
 
-def test_panel_line_moves_the_row_the_other_way():
+def test_panel_line_toggles_the_mark():
     rows = {r["iid"]: r for r in _mixed()}
     lines = dict(fv.panel_lines(rows[1], token="T"))
     keys = [k for k, _h in fv.panel_lines(rows[1], token="T")]
     assert keys[keys.index("pin") + 1] == "asker"                       # 「고정」 바로 뒤(판단 9)
     a = lines["asker"]
     assert 'action="/issues/1/asker"' in a and 'name="to" value="me"' in a and 'name="chain" value="1"' in a
-    assert fv.TO_ME in a and "대기 구획에 선다" in a and 'name="back" value="flow"' in a and "shortcut" in a
+    assert fv.TO_ME in a and "목록 제목 앞 표지를 뗀다" in a and 'name="back" value="flow"' in a and "shortcut" in a
     b = dict(fv.panel_lines(rows[2], token="T"))["asker"]
-    assert 'name="to" value="auto"' in b and fv.TO_AUTO in b and "아래 접힌 구획" in b
-    assert "내 차례에 그대로 선다" in dict(fv.panel_lines(rows[4], token="T"))["asker"]
+    assert 'name="to" value="auto"' in b and fv.TO_AUTO in b and "목록 제목 앞에 표지를 붙인다" in b
 
 
 def test_asker_chain_moves_every_member_and_undo_restores_only_the_moved(conn, monkeypatch):

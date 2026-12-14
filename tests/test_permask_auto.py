@@ -7,7 +7,7 @@ import defaults
 import notify
 import permask
 import tracker
-from helpers import capture_notes
+from helpers import capture_notes, notices_to_phone
 
 FIELDS = {"session_id": "abcdef12-3456", "session_name": "probe", "tool_name": "Bash", "tool_input": {"command": "rm -rf build"}, "watch": 1}
 
@@ -23,6 +23,7 @@ def conn():
 def sent(monkeypatch):
     monkeypatch.setattr(notify, "_now", lambda: "2026-12-09T10:00:00")
     monkeypatch.setattr(permask, "_later", lambda fn, *a: fn(*a))
+    notices_to_phone()      # 자동 승인 알림(`perm_auto`)은 기록 갈래 — 그 note 내용을 잰다(#20415 판 2)
     return capture_notes(monkeypatch)
 
 
@@ -45,7 +46,7 @@ def test_auto_approves_and_only_tells(conn, sent):
     assert permask.api_state(conn, got["id"]) == (200, {"state": "allow", "reason": "", "answers": {}})
     row = permask.get(conn, got["id"])
     assert row["answered_ua"] == permask.AUTO_UA and row["answered_at"]
-    assert [(n["kind"], n["title"], n["body"], n["prio"]) for n in sent] == [("perm_auto", "권한 자동 승인: rm -rf build", "probe", 2)]
+    assert [(n["kind"], n["title"], n["body"], n["prio"]) for n in sent] == [("perm_auto", "기록 · 권한 자동 승인: rm -rf build", "probe\n→ 관제소", 2)]
     assert "/perm/" not in sent[0]["url"]
     code, page = permask.view_page(conn, got["key"])
     assert code == 200 and "자동으로 승인함" in page
@@ -76,7 +77,7 @@ def test_two_commands_stay_two_lines_and_a_slow_sink_does_not_hold_the_answer(co
     assert sent == []                                          # 응답이 먼저다
     for fn, a in queued:
         fn(*a)
-    assert [n["title"] for n in sent] == ["권한 자동 승인: rm -rf alpha", "권한 자동 승인: git push --force beta"]
+    assert [n["title"] for n in sent] == ["기록 · 권한 자동 승인: rm -rf alpha", "기록 · 권한 자동 승인: git push --force beta"]
 
 
 def test_a_plan_mode_session_still_asks(conn, sent):

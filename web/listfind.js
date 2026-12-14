@@ -1,10 +1,14 @@
 /* 목록 화면의 거르기 엔진(이슈 #20007 판 4) — 배치·회의록·알림이 공용 모듈(web/filterbox.js `window.wdFilter`) 뒤에 인라인으로
    싣는다. 목록 뿌리를 적은 칸(`[data-wd-filter][data-wd-lst]`)마다 그 뿌리의 data 속성에 맞는 엔진을 한 번 붙인다.
-   - `[data-wd-tiles]`(배치) — 기본 엔진에 ① 거르는 동안 맞는 타일이 든 접이(`details.bt-more`)를 펴고, 맞는 타일이 없는 접이와
-     절(`[data-bt-sec]`)을 숨긴다. 글을 지우면 접이는 거르기 전대로 돌아간다(이슈 #2310) ② 보이는 첫 타일만 `tabindex=0`(숨은
-     타일이 쥐고 있으면 Tab 이 격자에 못 들어간다) ③ Enter 는 맨 위 타일을 펼치고 타일에 포커스를 준다(타일에서 Enter 를 누른
-     것과 같다, keys.js `enter`). 머리를 눌러서 펼치므로 폰에서는 그 누름을 받는 화면 스크립트(`ui.BATCH_JS`)가 시트를 연다.
-     ④ 목록 밖 저장소 줄(`[data-wd-mq]`, 설정 화면 머지 큐 카드로 옮긴 잡의 이름·키)도 같은 글로 거르고 맞은 수에 넣는다.
+   - `[data-wd-tiles]`(배치) — 기본 엔진에 ① 자리 판(`[data-bt-sec]`)·갈래(`.bt-tier`)·켜짐 접이(`details[data-bt-ons]`)·접이
+     (`details.bt-more`)를 넘어 거른다 — 맞는 것이 든 것은 펴고 없는 것은 숨긴다. 거르는 동안 뿌리와 탭 줄(`[data-bt-tabs]`)에
+     `.filtering`(데스크톱 CSS 가 모든 판과 판 머리를 보인다), 탭마다 맞은 수 「(n)」(`[data-th]`), 0건이면 탭 줄을 숨긴다. 글을
+     지우면 거르기 전 열림으로 돌아가고 판 배치는 화면 스크립트(`window.wdBatchPlaces`)에 돌려준다 — 고르던 탭(`.sel`)은 거르기가
+     건드리지 않는다(이슈 #2310, #20223 판 1 시안 r3 판단 50·82) ② 보이는 첫 타일만 `tabindex=0`(숨은 타일이 쥐고 있으면 Tab 이
+     격자에 못 들어간다) ③ Enter 는 맨 위 타일을 펼치고 타일에 포커스를 준다(타일에서 Enter 를 누른 것과 같다, keys.js `enter`).
+     머리를 눌러서 펼치므로 폰에서는 그 누름을 받는 화면 스크립트(`ui.BATCH_JS`)가 시트를 연다. ④ 판 안 `[data-wd-mq]` 줄(머지 큐
+     줄 — 설정 화면 카드로 옮긴 잡의 이름·키, 공용 조각 줄)도 같은 글로 거르고 줄 하나를 1건으로 센다. 타일이 0인 판도 그 줄이
+     맞으면 남는다. 판 머리 수는 그대로다(r2 판단 32). 판 끝 조각(push 집계)은 `data-wd-fhide` 라 거르는 동안 숨는다(판단 81).
    - `[data-wd-nlist]`(알림) — 나눠 싣는 목록(`paged`). 지금 주소의 `q` 만 바꿔 조각(`frag=list`)을 받아 뿌리 안쪽을 간다.
      친 글과 목록이 안 맞은 동안 「더 보기」(`[data-wd-nmore]`)를 숨기고(옛 글의 다음 쪽이다), 글이 있으면 「모두 읽음」
      (`[data-wd-readall]`)에 대상 수(`data-n`)를 박는다 — 그 동작은 거른 것만이 아니라 전부를 읽음으로 바꾼다.
@@ -16,46 +20,85 @@
   var FAIL = '거른 목록을 받지 못했다 — 글을 고치면 다시 받는다';
 
   function tiles(inp, root){
-    var eng = F.basic(inp), apply = eng.apply, was = null;         /* was: 거르기 전 접이들의 열림(거르는 동안만) */
+    var eng = F.basic(inp), apply = eng.apply, was = null, early = false;   /* was: 거르기 전 접이·판들의 열림(거르는 동안만) */
+    var FOLDS = 'details.bt-more, details[data-bt-ons], [data-bt-sec]';
     function each(box, sel, f){ Array.prototype.forEach.call(box.querySelectorAll(sel), f); }
-    /* box 안 첫 맞는 타일. open 이면 접힌 묶음 속 타일은 뺀다 */
+    function some(box, sel, f){ return Array.prototype.some.call(box.querySelectorAll(sel), f); }
+    function strip(){ return document.querySelector('[data-bt-tabs]'); }
+    /* 그려지는 타일인가 — 숨은 것과 닫힌 접이·판 안은 아니다(타일 안 접이는 조상이 아니라 상관없다) */
+    function drawn(t){
+      if (t.hidden) return false;
+      for (var e = t.parentElement; e && e !== root; e = e.parentElement) if (e.hidden || (e.tagName === 'DETAILS' && !e.open)) return false;
+      return true;
+    }
+    /* box 안 첫 맞는 타일. open 이면 닫힌 접이·판 속 타일은 뺀다 */
     function hit(box, open){
       var ts = box.querySelectorAll('[data-title]');
-      for (var i = 0; i < ts.length; i++) {
-        var d = open ? ts[i].closest('details.bt-more') : null;
-        if (!ts[i].hidden && (!d || d.open)) return ts[i];
-      }
+      for (var i = 0; i < ts.length; i++) if (open ? drawn(ts[i]) : !ts[i].hidden) return ts[i];
       return null;
     }
+    /* 맞은 것 — 타일과 보이는 `[data-wd-mq]` 줄(머지 큐 줄·공용 조각 줄)이 다 친다. 타일 0인 판도 줄이 맞으면 남는다(「노트북」 꼴) */
+    function hits(box){
+      var n = 0;
+      each(box, '[data-title], [data-wd-mq]', function(x){ if (!x.hidden) n++; });
+      return n;
+    }
     function first(){ return hit(root, true) || hit(root); }
-    function folds(q){
-      if (q && !was) { was = []; each(root, 'details.bt-more', function(d){ was.push([d, d.open]); }); }
-      each(root, 'details.bt-more', function(d){
-        var h = !q || !!hit(d);
+    function places(){ var out = []; each(root, '[data-bt-sec]', function(s){ out.push(s); }); return out; }
+    /* 접이·갈래·판 — 맞는 것이 든 것은 펴고 없는 것은 숨긴다. 판마다 맞은 수를 그 탭의 `[data-th]` 에(r3 몫 1, 판단 50) */
+    function folds(q, n){
+      var tb = strip(), P = window.wdBatchPlaces;
+      if (q && !was) {
+        was = [];
+        each(root, FOLDS, function(d){ was.push([d, d.open]); });
+        early = !P;                                                   /* 화면 스크립트보다 먼저 적었다 — 주소 `?q=` 로 연 화면 */
+      }
+      each(root, 'details.bt-more, details[data-bt-ons]', function(d){
+        var h = !q || !!hits(d);
         d.hidden = !h;
         if (q && h) d.open = true;
       });
-      each(root, '[data-bt-sec]', function(s){ s.hidden = !!q && !hit(s); });
-      if (!q && was) { was.forEach(function(w){ w[0].open = w[1]; }); was = null; }
+      each(root, '.bt-tier', function(s){ s.hidden = !!q && !hits(s); });
+      places().forEach(function(s){
+        var k = hits(s), key = s.getAttribute('data-place-key');
+        s.hidden = !!q && !k;
+        if (q && k) s.open = true;
+        if (tb && key) each(tb, '[data-tab]', function(a){
+          if (a.getAttribute('data-tab') !== key) return;
+          var c = a.querySelector('[data-th]');
+          if (c) c.textContent = q ? '(' + k + ')' : '';
+        });
+      });
+      /* 거르는 동안은 모든 판이 머리와 함께 한 목록이다(화면 CSS batch.css) — 0건이면 탭 줄도 숨는다 */
+      root.classList.toggle('filtering', !!q);
+      if (tb) { tb.classList.toggle('filtering', !!q); tb.hidden = !!q && !n; }
+      if (!q && was) {
+        was.forEach(function(w){ w[0].open = w[1]; });
+        was = null;
+        /* 판 배치는 화면 스크립트(batch.js `wdBatchPlaces`) 몫으로 돌린다 — 데스크톱은 고르던 판(`.sel`, 거르기는 안 건드린다)을 다시 고르고
+           (주소는 안 쓴다), 주소 글로 열린 폰은 처음 열림을 다시 한다(그때 적은 열림은 서버 그림이라) */
+        if (P && !P.phone()) {
+          var sel = places().filter(function(s){ return s.classList.contains('sel'); })[0];
+          if (sel) P.select(sel.getAttribute('data-place-key'), false, false);
+        } else if (P && early) P.start();
+        early = false;
+      }
     }
-    /* 저장소 줄(`[data-wd-mq]`, 이슈 #20168) — 설정 화면 카드로 옮긴 잡의 이름·키를 든 줄. 그 글에 맞으면 남고 맞은 수에 든다
-       (0건 줄이 「없다」고 하지 않게). 다 빠지면 줄 묶음(`[data-wd-mqs]`)도 숨는다 */
-    function mq(q){
-      var n = 0;
-      each(document, '[data-wd-mq]', function(x){
+    eng.apply = function(q){
+      var res = apply(q), n = 0, f, P;
+      each(root, '[data-wd-mq]', function(x){
         var ok = !q || F.match(q, [], x.getAttribute('data-wd-mq'));
         x.hidden = !ok;
         if (ok && q) n++;
       });
-      each(document, '[data-wd-mqs]', function(b){ b.hidden = !!q && !Array.prototype.some.call(b.querySelectorAll('[data-wd-mq]'), function(x){ return !x.hidden; }); });
-      return n;
-    }
-    eng.apply = function(q){
-      var res = apply(q), f, n = mq(q);
       if (n && res && typeof res.n === 'number') res.n += n;
-      folds(q);
-      f = first();
-      each(root, '[data-title]', function(t){ t.setAttribute('tabindex', t === f ? '0' : '-1'); });
+      folds(q, res && typeof res.n === 'number' ? res.n : n);
+      P = window.wdBatchPlaces;
+      if (P) P.fixTab();
+      else {
+        f = first();
+        each(root, '[data-title]', function(t){ t.setAttribute('tabindex', t === f ? '0' : '-1'); });
+      }
       return res;
     };
     /* 접이를 먼저 편다 — 편 타일은 격자 한 줄을 다 써 자리가 바뀌고, 포커스가 바뀐 자리로 화면을 옮긴다 */

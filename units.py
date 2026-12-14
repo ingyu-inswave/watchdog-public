@@ -36,6 +36,7 @@ import subprocess
 import tempfile
 
 import config
+import timers
 
 MARK = re.compile(r"@([A-Z][A-Z0-9_]*)@")
 SOLE_MARK = re.compile(r"^@([A-Z][A-Z0-9_]*)@\n", re.M)
@@ -320,11 +321,44 @@ def _systemctl(args):
     return p.returncode, p.stdout
 
 
-def check(rendered, unit_dir=UNIT_DIR, systemctl=None):
+def _off_set(off):
+    """화면에서 끈 유닛 이름(`.timer` 뗀 꼴)에서 엔진 넷을 한 번 더 뺀다 — `timers.read_off` 가 이미 뺐지만
+    두 겹이다(엔진이 꺼진 채 배포가 초록이면 관제소가 멈춘다, 이슈 #20223 판 2)."""
+    return frozenset(off or ()) - timers.ENGINE
+
+
+def _is_off(name, off):
+    """렌더된 timer 유닛 이름이 끈 기록에 드나. 기록은 맨 이름이고 이름 있는 벌의 파일은 `<맨 이름>-<벌>.timer` 라(이슈 #20204)
+    벌 접미를 뗀 꼴로 견준다."""
+    if not name.endswith(".timer"):
+        return False
+    base = name[:-len(".timer")]
+    suf = config.instances.suffix(config.INSTANCE)
+    if suf and base.endswith(suf):
+        base = base[:-len(suf)]
+    return base in off
+
+
+def off_unit_files(rendered, off):
+    """렌더 대상 중 끈 기록에 드는 timer 유닛 파일 이름(`.timer` 붙은 채, 벌 접미 포함, 엔진 제외) — `bin/install` 8단계가
+    스스로 고침 시작에서 건너뛸 이름이다."""
+    off = _off_set(off)
+    return sorted(n for n in rendered if _is_off(n, off))
+
+
+def off_timers(rendered, off):
+    """렌더 대상 중 화면에서 꺼 둔 timer 유닛 이름(`.timer` 뗀 꼴, 엔진 제외) — 계획 찍기용."""
+    off = _off_set(off)
+    return sorted(n[:-len(".timer")] for n in rendered if _is_off(n, off))
+
+
+def check(rendered, unit_dir=UNIT_DIR, systemctl=None, off=frozenset()):
     """실패 줄 목록(빈 목록이면 통과) — 설치본이 없다 / 렌더 결과와 다르다 / 심링크다 / timer 가 enabled
-    가 아니다. 읽기만 한다(`systemctl is-enabled`). 심링크는 내용이 같아도 실패다 — 가리키는 저장소 파일이
+    가 아니다. 읽기만 한다(`systemctl is-enabled`). `off`(화면에서 끈 유닛, 엔진 제외)에 든 timer 는
+    enable 여부를 묻지 않는다 — 파일 대조는 그대로 한다. 심링크는 내용이 같아도 실패다 — 가리키는 저장소 파일이
     옮겨지거나 바뀌는 순간 설치본이 끊기거나 몰래 바뀐다(판 D 전의 calsync 둘이 그랬다)."""
     systemctl = systemctl or _systemctl
+    off = _off_set(off)
     fails = []
     for name, (owner, text) in sorted(rendered.items()):
         path = os.path.join(unit_dir, name)
@@ -335,7 +369,7 @@ def check(rendered, unit_dir=UNIT_DIR, systemctl=None):
             continue
         elif _read(path) != text:
             fails.append(f"{path} 가 렌더 결과와 다르다({owner})")
-        if name.endswith(".timer"):
+        if name.endswith(".timer") and not _is_off(name, off):
             rc, out = systemctl(["is-enabled", name])
             state = (out or "").strip()
             if state != "enabled":
@@ -379,7 +413,7 @@ def _wants_outside(name, unit_dir):
     return False
 
 
-def install(rendered, unit_dir=UNIT_DIR, systemctl=None, retire=()):
+def install(rendered, unit_dir=UNIT_DIR, systemctl=None, retire=(), off=frozenset()):
     """`plan_install` 의 파일을 쓰고 `daemon-reload` 한 번, timer 를 켜고 띄운다. 한 일을 줄 목록으로 돌려준다.
     `.wants/` 링크가 unit_dir 밖(옛 저장소 자리)을 가리키는 timer 는 `reenable` 로 링크를 새 설치본으로
     다시 잇고, enabled 가 아닌 timer 는 `enable` 한다. 그다음 active 가 아닌 timer 는 `start` 한다 —
@@ -389,8 +423,11 @@ def install(rendered, unit_dir=UNIT_DIR, systemctl=None, retire=()):
     곧바로 한 번 돈다(watchdog·merge-worker — 둘 다 큐·상태를 훑는 주기 작업이라 한 번 더 돌아도 무해하다).
     `Persistent=true` 인 `OnCalendar=` timer 는 기록이 없는 새 설치에선 바로 돌지 않고 다음 시각을 기다린다.
     `retire`(`stale` 의 결과)는 쓰기 전에 `disable --now` 하고 지운다 — 플러그인을 끈 뒤 다시 돌린 설치가
-    그 플러그인의 timer 를 남겨 두지 않게(이슈 #20187)."""
+    그 플러그인의 timer 를 남겨 두지 않게(이슈 #20187).
+    `off`(화면에서 끈 유닛, 엔진 제외)에 든 timer 는 파일만 쓰고 enable·reenable·start 하지 않는다 —
+    화면에서 끈 것이 다음 설치에 되살아나지 않게(이슈 #20223 판 2)."""
     systemctl = systemctl or _systemctl
+    off = _off_set(off)
     done = []
     os.makedirs(unit_dir, exist_ok=True)
     for owner, name in retire:                   # `stale` 몫 — 멈추고 끄고 지운다, 아래 daemon-reload 가 잊게 한다
@@ -417,7 +454,7 @@ def install(rendered, unit_dir=UNIT_DIR, systemctl=None, retire=()):
         raise UnitError(f"systemctl --user daemon-reload 실패(rc={rc}) — 파일은 썼다: {done}")
     done.append("daemon-reload")
     for name in sorted(rendered):
-        if not name.endswith(".timer"):
+        if not name.endswith(".timer") or _is_off(name, off):
             continue
         if _wants_outside(name, unit_dir):
             verb = "reenable"
@@ -431,7 +468,7 @@ def install(rendered, unit_dir=UNIT_DIR, systemctl=None, retire=()):
             raise UnitError(f"systemctl --user {verb} {name} 실패(rc={rc}) — 한 일: {done}")
         done.append(f"{verb} {name}")
     for name in sorted(rendered):
-        if not name.endswith(".timer"):
+        if not name.endswith(".timer") or _is_off(name, off):
             continue
         _rc, out = systemctl(["is-active", name])
         if (out or "").strip() == "active":

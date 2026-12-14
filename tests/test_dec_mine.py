@@ -127,8 +127,11 @@ def test_same_minute_bundle_keeps_the_answer_line_key(tmp_path, monkeypatch):
     """같은 분에 답한 결정 둘 — 첫 결정이 말풍선으로 빠져도 남은 결정 줄의 열쇠는 묶음 첫 결정이다(`#da-<첫 id>` 도착)."""
     conn = tracker.connect()
     iid, _sid = _issue_with_round(conn, tmp_path, monkeypatch)
-    a = _dec(conn, iid, 120, answer="이건 손으로 쓴 글이다", title="첫째")
-    _dec(conn, iid, 121, answer="1) 가 고른다", opt=1, title="둘째")
+    # 답 줄은 분(`[:16]`)으로 묶인다. `T0` 는 분 머리가 아니라 120·121 이 분 경계를 걸치면(60번에 1번) 묶음이 갈린다 —
+    # 둘을 같은 분의 머리 두 초에 둔다(이슈 #20422, 공개 발행 빨강)
+    s = 120 - (tk.T0 + 120) % 60
+    a = _dec(conn, iid, s, answer="이건 손으로 쓴 글이다", title="첫째")
+    _dec(conn, iid, s + 1, answer="1) 가 고른다", opt=1, title="둘째")
     f = talkflow.build(conn, iid, frm=tk.loc(0))
     html = "".join(talkview.render_items(iid, f, token="t"))
     assert f'data-k="h:dec_a:{a["id"]}"' in html and f'data-k="m:dec-{a["id"]}"' in html

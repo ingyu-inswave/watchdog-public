@@ -133,30 +133,32 @@ def test_without_text_the_mark_is_blank_and_the_list_is_as_before():
     assert html.startswith("<i hidden ") and 'data-subj="알림이" hidden>' in html
 
 
-# ── 칩·갈래 더 ──────────────────────────────────────────────────────────────
+# ── 칩·종류 더 ──────────────────────────────────────────────────────────────
 
 def test_text_and_chips_are_both_required_and_every_link_keeps_the_text():
     _put(("decision", "가 & 결정"), ("merge", "가 & 머지"), ("decision", "나 결정"))
     html = notifications.render_page("tok", kind="decision", q=" 가 & ")
     assert _names(html) == ["가 &amp; 결정"] and _mark(html) == ("1", "가 &amp;")
     hrefs = re.findall(r'<a [^>]*href="(/notifications(?:\?[^"]*)?)" data-keepq>', html)
-    # 해제, 칩 다섯, 모두 보기
+    # 해제, 칩 다섯(모두 + 갈래 넷), 모두 보기
     assert len(hrefs) == 7 and all(h.endswith(f"q={Q}") for h in hrefs)
-    assert f'href="/notifications?kind=decision&amp;kind=decision_resume&amp;q={Q}" data-keepq' in html
+    assert f'href="/notifications?lane=ask&amp;kind=decision&amp;q={Q}" data-keepq' in html     # 갈래 칩은 종류·글을 지닌다
     form = html[html.index('<form class="nmore-list"'):]
     assert '<input type="hidden" name="q" value="가 &amp;" data-keepq>' in form[:form.index("</form>")]
+    lane = notifications.render_page("tok", lane="ask", q=" 가 & ")
+    assert _names(lane) == ["가 &amp; 결정"]                                       # 갈래·글 AND
+    form = lane[lane.index('<form class="nmore-list"'):]
+    assert '<input type="hidden" name="lane" value="ask">' in form[:form.index("</form>")]
 
 
 def test_more_kinds_chip_says_how_many_boxes_are_checked_and_has_no_icon():
     def head(*kinds):
         return re.search(r'<summary class="chip( on)?">(.*?)</summary>', notifications.render_page("tok", kind=kinds)).groups()
     check = ui.icon("check")
-    assert head() == (None, "갈래 더")
-    assert head("decision", "decision_resume") == (None, "갈래 더")        # 칩 하나로 접히는 고름
-    assert head("merge") == (" on", check + "갈래 더 · 1")
-    assert head("merge", "batch", "ci") == (" on", check + "갈래 더 · 3")
-    assert head("merge", "decision") == (" on", check + "갈래 더 · 1")     # 체크 목록 안에서 고른 것만 센다
-    assert head("decision", "merge_fail") == (" on", check + "갈래 더")    # 목록에 체크된 칸이 없다
+    assert head() == (None, "종류 더")
+    assert head("merge") == (" on", check + "종류 더 · 1")
+    assert head("merge", "batch", "ci") == (" on", check + "종류 더 · 3")
+    assert head("decision", "decision_resume") == (" on", check + "종류 더 · 2")     # 목록이 모든 종류라 칩으로 접지 않는다
 
 
 # ── 쪽 꼴 ──────────────────────────────────────────────────────────────────
@@ -169,7 +171,7 @@ def test_page_order_box_and_folded_sections():
     finally:
         c.close()
     html = notifications.render_page("tok", kind="decision", q="결정")
-    marks = ["미확인 요구 1건", '<div class="fbox-bar"><div class="fbox"', "결정 알림만 보는 중", '<div class="chips nchips">',
+    marks = ["답 필요·이상 1건", '<div class="fbox-bar"><div class="fbox"', "결정 알림만 보는 중", '<div class="chips nchips">',
              '<div data-wd-nlist><i hidden data-wd-total="1" data-q="결정"></i><div data-rows', 'data-subj="알림이" hidden>',
              '<div data-wd-fhide><div class="alert">', "<summary>알림 설정</summary>",
              f"</details></div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>"]
@@ -187,18 +189,17 @@ def test_zero_line_stands_in_the_list_and_chips_stay():
     root = html[html.index("<div data-wd-nlist>"):html.index("<div data-wd-fhide>")]
     assert '<p data-wd-fzt>「없는 글」에 맞는 알림이 없다</p>' in root and "검색 창에서 「없는 글」 찾기" in root
     assert "data-rows" not in root and notifications.EMPTY_ALL not in root and _mark(root) == ("0", "없는 글")
-    assert '<div class="chips nchips">' in html and "미확인 요구 1건" in html        # 머리 수는 거르기와 상관없다(판단 40)
+    assert '<div class="chips nchips">' in html and "답 필요·이상 1건" in html        # 머리 수는 거르기와 상관없다(판단 40)
 
 
 def test_read_all_button_names_everything_it_will_change_while_filtering():
     a = _issue("이슈")
     _put(("decision", "결정 하나", a), ("decision", "결정 하나", a), ("batch", "배치"), ("merge", "머지"), ("merge", "머지 둘"))
-    assert notify.is_notice("merge") and not notify.is_notice("batch")
     plain = notifications.render_page("tok")
-    assert "미확인 요구 2건" in plain                                       # 같은 날 같은 제목은 한 줄
+    assert "답 필요·이상 1건" in plain                                      # 같은 날 같은 제목은 한 줄, 배치·머지는 기록
     assert '<span data-wd-readall data-n="4">모두 읽음</span></button>' in plain
     html = notifications.render_page("tok", q="없는 글")
-    assert '<span data-wd-readall data-n="4">4건 모두 읽음</span></button>' in html    # 요구 둘 + 통지 둘
+    assert '<span data-wd-readall data-n="4">4건 모두 읽음</span></button>' in html    # 네 갈래 전부(결정 한 줄 + 기록 셋)
     assert '>1,234건 모두 읽음</span>' in notifications._read_all_form("tok", 1234, "가")
 
 

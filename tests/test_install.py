@@ -392,6 +392,27 @@ def test_install_with_systemd_starts_console_and_asks(tmp_path, stub):
     assert r.returncode != 0
 
 
+def test_install_update_does_not_restart_a_timer_turned_off_on_screen(tmp_path, stub):
+    """8단계 스스로 고침 시작이 끈 기록(`~/.watchdog/timers-off.json`)을 지킨다 — 「지금 업데이트」가 화면에서 끈 타이머를 되살리지 않는다."""
+    w = World(tmp_path, stub, systemctl=FAKE_SYSTEMCTL_LIVE)
+    env = w.env(WATCHDOG_OPS=stub)
+    args = ("--name", "시험", "--webhook-file", str(w.hook_file))
+    w.run_ok(*args, stdin="\ny\n", env=env)
+    active = w.state / "units"
+    for t in ("issue-remind.timer", "backup-state.timer", "watchdog.timer"):
+        assert (active / f"{t}.active").exists(), t
+        (active / f"{t}.active").unlink()                       # 셋 다 멈춘 것으로
+    off = w.home / ".watchdog" / "timers-off.json"
+    off.write_text(json.dumps({"off": ["issue-remind", "watchdog"]}), encoding="utf-8")   # 엔진은 기록에 있어도 무시된다
+    n = len(w.log("systemctl.log"))
+    r = w.run(*args, stdin="\ny\n", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    started = [c for c in w.log("systemctl.log")[n:] if c.startswith("--user start ")]
+    assert "--user start issue-remind.timer" not in started
+    assert "--user start backup-state.timer" in started and "--user start watchdog.timer" in started
+    assert "issue-remind.timer — 화면에서 꺼 둔 타이머라 시작하지 않았다" in r.stdout
+
+
 def test_install_no_claude_plugin_copies_without_registering(tmp_path, stub):
     w = World(tmp_path, stub, claude=False)
     r = w.run(*BASIC, "--webhook-file", str(w.hook_file))

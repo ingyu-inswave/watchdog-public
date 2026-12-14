@@ -273,6 +273,15 @@ def test_disabled_repo_card_says_off_and_links_to_repos(conn):
     assert 'href="/repos#repo-rk"' in card and "머지 게이트" in card                   # 꺼져도 저장된 선언은 읽는다
 
 
+def test_enabled_repo_card_says_on_in_grey_toggle(conn):                  # r3 판단 79 — 초록 체크는 지난 실행 「성공」 한 뜻
+    _repo(conn)
+    head = _card(_section(), "rk").split("</h3>")[1][:200]
+    assert '<span class="rstate st-on"><span class="msr" aria-hidden="true">toggle_on</span>켜짐</span>' in head
+    assert "check_circle" not in head
+    css = (Path(__file__).resolve().parent.parent / "web" / "settings.css").read_text()
+    assert ".mset .st-on{color:var(--muted)}" in css and ".mset .st-ok" not in css
+
+
 def test_empty_times_line_for_a_direct_push_repo(conn):                   # 판단 23
     _repo(conn, "fk", text=FORK)
     card = _card(_section(), "fk")
@@ -363,6 +372,62 @@ def test_settings_route_passes_the_banner_query(conn):
         st2, html2 = con.get("/settings?saved=abc")
     assert st == 200 and "저장했다" in _card(html, "rk")
     assert st2 == 200 and "저장했다" not in _card(html2, "rk")
+
+
+# ── 착지(이슈 #20223 판 1 Task 6 — 배치 화면 머지 큐 줄이 `/settings?job=<잡>#merge-<키>` 로 온다) ──────
+
+def _landed(html):
+    return re.findall(r'<li class="mq-job[^"]*" data-job="(\d+)"[^>]*><details name="mq" open data-landed>', html)
+
+
+def test_job_query_lands_on_that_card_row_only(conn):
+    _repo(conn)
+    _repo(conn, "r2")
+    a = _job(conn, "repo.rk.pre", repo="rk")
+    b = _job(conn, "repo.r2.pre", repo="r2")
+    html = _section(job=b)
+    assert _landed(html) == [str(b)] and _landed(_card(html, "rk")) == [] and _landed(_card(html, "r2")) == [str(b)]
+    assert html.count("data-landed") == 1 and html.count("<details name=\"mq\" open") == 1
+    assert _landed(_section(job=a)) == [str(a)]
+
+
+def test_job_outside_the_cards_is_quietly_ignored(conn):
+    _repo(conn)
+    _job(conn, "repo.rk.pre", repo="rk")
+    stray = _job(conn, "브리핑", cat="")                                   # 카드 밖 잡
+    for job in (stray, 99999, None):
+        html = _section(job=job)
+        assert "data-landed" not in html and 'id="merge-rk"' in html
+
+
+def test_job_query_lives_with_the_banners(conn):
+    import settings_page
+    _repo(conn)
+    jid = _job(conn, "repo.rk.pre", repo="rk")
+    words = {"saved": "저장했다", "raced": "이미 처리됐다", "gated": "조건이 아니라 안 띄웠다"}
+    for name, word in words.items():
+        card = _card(settings_page.render_page("T", job=jid, **{name: jid}), "rk")
+        assert _landed(card) == [str(jid)]
+        assert word in card and not any(w in card for k, w in words.items() if k != name), name
+
+
+def test_settings_route_passes_the_job_query(conn):
+    from helpers import LiveConsole
+    _repo(conn)
+    jid = _job(conn, "repo.rk.pre", repo="rk")
+    with LiveConsole() as con:
+        st, html = con.get(f"/settings?job={jid}")
+        st2, html2 = con.get("/settings?job=abc")
+        st3, html3 = con.get(f"/settings?saved={jid}&job={jid}")
+    assert st == 200 and _landed(_card(html, "rk")) == [str(jid)]
+    assert st2 == 200 and _landed(html2) == [] and 'id="merge-rk"' in html2
+    assert st3 == 200 and _landed(_card(html3, "rk")) == [str(jid)] and "저장했다" in _card(html3, "rk")
+
+
+def test_landed_row_has_its_accent_edge_and_time_fold_css():
+    css = (WD / "web" / "settings.css").read_text(encoding="utf-8")
+    assert ".mset .mq-job>details[data-landed]>summary{box-shadow:inset 4px 0 0 var(--accent)}" in css
+    assert ".mq-ed .ed-fold>summary{" in css
 
 
 def test_css_has_no_raw_colors_in_the_merge_section():

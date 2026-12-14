@@ -27,6 +27,16 @@ El.prototype.insertBefore = function(n, ref){
   n.parentElement = this; this.children.splice(this.children.indexOf(ref), 0, n); this.kids.splice(this.kids.indexOf(ref), 0, n); return n; };
 El.prototype.removeChild = function(n){
   this.children.splice(this.children.indexOf(n), 1); this.kids.splice(this.kids.indexOf(n), 1); n.parentElement = null; return n; };
+/* 쉼표로 묶은 선택자 — 하나라도 맞으면(문서 차례는 `all()` 이 지킨다) */
+var matches1 = El.prototype.matches;
+El.prototype.matches = function(sel){ var me = this; return sel.split(',').some(function(s){ return matches1.call(me, s); }); };
+/* classList — 글자 `class` 위에. 선택자 `.x` 는 클래스 하나짜리 원소만 맞으니(하네스 `simple`) 시험은 클래스 이름으로 찾지 않는 원소에만 여럿을 단다 */
+Object.defineProperty(El.prototype, 'classList', {get: function(){
+  var me = this, cs = function(){ return (me.getAttribute('class') || '').split(/\s+/).filter(Boolean); };
+  var put = function(c, on){ var l = cs().filter(function(x){ return x !== c; }); if (on) l.push(c); me.setAttribute('class', l.join(' ')); return on; };
+  return {contains: function(c){ return cs().indexOf(c) >= 0; }, add: function(c){ put(c, true); }, remove: function(c){ put(c, false); },
+          toggle: function(c, on){ return put(c, on === undefined ? cs().indexOf(c) < 0 : !!on); }};
+}});
 El.prototype.click = function(){ if (this.tagName === 'SUMMARY') this.parentElement.open = !this.parentElement.open; };
 /* web/listfind.js 를 싣는다 — 문서는 boot 이 만든 것. 요청은 W.reqs 에 쌓이고 답은 시험이 고른다 */
 function listfind(loc){
@@ -188,27 +198,134 @@ def test_batch_folds_open_for_hits_and_go_back_when_the_text_is_cleared():
     assert got["back"] == got["twice"] == ["접 폄 접", "111", "가"]
 
 
-def test_batch_repo_lines_follow_the_names_of_the_jobs_they_moved():
-    """설정 화면 카드로 옮긴 잡(이슈 #20168)은 타일이 없다 — 그 이름을 치면 카드로 잇는 저장소 줄이 남고 0건 줄은 안 선다."""
-    got = _run(r"""
-      var line = function(rk, find){ return h('a', {'class': 'bt-mq', href: '/settings#merge-' + rk, 'data-wd-mq': find}, [rk]); };
-      var a = line('edge', 'EdgeSquare edge 개발 push edge-push'), b = line('wd', '관제소 wd 야간 repo.wd.nightly');
-      var lines = h('div', {'data-wd-mqs': ''}, [a, b]);
-      var grid = h('div', {'data-wd-tiles': ''}, [tile('개시 알림', true), tile('push 회고')]);
-      boot({nodes: [lines, h('div', {}, [fbox({'data-wd-lst': '[data-wd-tiles]', 'data-unit': '배치'})]), grid, fzero('배치가')]});
-      listfind();
-      var look = function(){ return [a.hidden, b.hidden, lines.hidden, W.out.textContent, W.zero.hidden, titles(grid).join()]; };
-      var r = {};
-      W.type('edge-push'); r.moved = look();
-      W.type('push'); r.both = look();
-      W.type('없는 배치'); r.none = look();
-      W.type(''); r.back = look();
+_PLACES = r"""
+  /* 자리 판 세계(이슈 #20223 판 1, 시안 r3) — 판 다섯: 관제소(머지 큐 줄 + 탈 타일 + 켜짐 접이) · EdgeSquare(공용 두 갈래 — 머지 큐 줄,
+     팀 서버 공용 조각 줄, 판 끝 조각) · 노트북(타일 0, 머지 큐 줄만) · 저장소 밖 · 옛 행(닫힘, 「매뉴얼」 다섯 — 둘은 오랜 꺼짐 접이 안) */
+  var more = function(ts){ return h('details', {'class': 'bt-more'}, [h('summary', {}, ['더'])].concat(ts)); };
+  var ons = function(ts){ return h('details', {'data-bt-ons': ''}, [h('summary', {}, ['켜짐'])].concat(ts)); };
+  var tier = function(kids){ return h('section', {'class': 'bt-tier'}, [h('h3', {}, ['갈래'])].concat(kids)); };
+  var line = function(find){ return h('a', {'class': 'bt-mq', href: '/settings', 'data-wd-mq': find}, ['머지 큐 작업']); };
+  var team = function(find){ return h('p', {'class': 'bt-team', 'data-wd-mq': find}, [find]); };
+  var pnl = function(k, kids, at){
+    var d = h('details', Object.assign({'data-bt-sec': '', 'data-place-key': k}, at || {}), [h('summary', {}, [h('h2', {}, [k]), h('span', {'class': 'bt-n'}, ['수 ' + k])])].concat(kids));
+    d.open = k !== 'old';                                          // 서버 그림 — 옛 행만 닫힌다
+    return d;
+  };
+  var tabs = h('div', {'class': 'bt-tabs', 'data-bt-tabs': ''}, ['claude', 'edge', 'note', 'personal', 'old'].map(function(k){
+    return h('a', {'class': 'tab', 'data-tab': k, 'aria-selected': String(k === 'claude')}, [k, h('span', {'class': 'th', 'data-th': ''})]); }));
+  var end = h('div', {'class': 'bt-end', 'data-wd-fhide': ''}, [h('div', {id: 'push-metrics'}, ['push 집계 매뉴얼'])]);
+  var P = {
+    claude: pnl('claude', [tier([line('claude-home claude 코드 받기 repo.claude.pull'), tile('core_bad', true), ons([tile('core'), more([tile('core 더')])])])], {'class': 'sel'}),
+    edge: pnl('edge', [tier([line('EdgeSquare edge 개발 push edge-push'), ons([tile('edge 매일')])]),
+                       tier([team('EdgeSquare 야간 풀테스트와 매뉴얼 낡음 스캔은 팀 서버 143 이 돌린다')]), end]),
+    note: pnl('note', [tier([line('노트북 note 백업 repo.note.backup')])]),
+    personal: pnl('personal', [tier([ons([tile('out push')])])]),
+    old: pnl('old', [tier([tile('매뉴얼 낡음 하나'), tile('매뉴얼 낡음 둘'), tile('매뉴얼 낡음 셋'), tile('옛 다른'),
+                           more([tile('매뉴얼 낡음 넷'), tile('매뉴얼 낡음 다섯')])])])
+  };
+  var root = h('div', {'data-wd-tiles': ''}, [P.claude, P.edge, P.note, P.personal, P.old]);
+  var KS = ['claude', 'edge', 'note', 'personal', 'old'];
+  var start = function(at){
+    boot({nodes: [fbox(Object.assign({'data-wd-lst': '[data-wd-tiles]', 'data-unit': '배치'}, at || {})), tabs, root, fzero('배치가')]});
+    listfind();
+  };
+  var th = function(){ return tabs.querySelectorAll('[data-th]').map(function(x){ return x.textContent; }).join(' '); };
+  var look = function(){ return {
+    out: W.out.textContent, seen: KS.filter(function(k){ return !P[k].hidden; }).join(), open: KS.filter(function(k){ return P[k].open; }).join(),
+    th: th(), strip: !tabs.hidden, filt: [root.classList.contains('filtering'), tabs.classList.contains('filtering')],
+    tiles: titles(root).join(), lines: root.querySelectorAll('[data-wd-mq]').filter(function(x){ return !x.hidden; }).map(function(x){ return x.getAttribute('data-wd-mq').split(' ')[0]; }).join(),
+    tiers: root.querySelectorAll('.bt-tier').map(function(t){ return t.hidden ? 0 : 1; }).join(''), zero: !W.zero.hidden, end: !end.hidden,
+    first: root.querySelectorAll('[tabindex="0"]').map(function(t){ return t.getAttribute('data-title'); }).join(),
+    sel: KS.filter(function(k){ return P[k].classList.contains('sel'); }).join() + '/' +
+         tabs.querySelectorAll('[aria-selected="true"]').map(function(a){ return a.getAttribute('data-tab'); }).join() }; };
+"""
+
+
+def test_batch_notebook_place_with_only_a_merge_queue_line_stays_while_its_line_matches():
+    """「노트북」 꼴(시안 r3 판단 50) — 타일이 0인 판도 그 머지 큐 줄이 맞으면 남는다. 줄 하나는 1건이고 탭마다 맞은 수가 선다."""
+    got = _run(_PLACES + r"""
+      start();
+      var r = {idle: look()};
+      W.type('repo.note.backup'); r.note = look();
+      W.type('edge-push'); r.edge = look();
+      W.type('push'); r.push = look();
       return r;
     """)
-    assert got["moved"] == [False, True, False, "배치 1건", True, ""]
-    assert got["both"] == [False, True, False, "배치 2건", True, "push 회고"]
-    assert got["none"] == [True, True, True, "배치 0건", False, ""]
-    assert got["back"] == [False, False, False, "", True, "개시 알림,push 회고"]
+    idle = got["idle"]
+    assert (idle["out"], idle["seen"], idle["th"].strip(), idle["strip"], idle["filt"]) == ("", "claude,edge,note,personal,old", "", True, [False, False])
+    assert got["note"] == {**got["note"], "out": "배치 1건", "seen": "note", "th": "(0) (0) (1) (0) (0)", "strip": True,
+                           "filt": [True, True], "tiles": "", "lines": "노트북", "zero": False, "end": False}
+    assert got["note"]["tiers"] == "000100"
+    assert (got["edge"]["out"], got["edge"]["seen"], got["edge"]["th"], got["edge"]["tiers"]) == ("배치 1건", "edge", "(0) (1) (0) (0) (0)", "010000")
+    assert (got["push"]["out"], got["push"]["seen"], got["push"]["th"]) == ("배치 2건", "edge,personal", "(0) (1) (0) (1) (0)")
+    assert (got["push"]["tiles"], got["push"]["lines"], got["push"]["first"]) == ("out push", "EdgeSquare", "out push")
+
+
+def test_batch_manual_finds_the_shared_line_and_stale_rows_and_gives_the_closed_place_back():
+    """「매뉴얼」 꼴 — EdgeSquare 공용 조각 줄 + 옛 행 다섯(6건). 닫힌 옛 행 판과 그 안 접이가 펴지고, 지우면 다시 닫힌다.
+    판 머리 수(`.bt-n`)는 거르기를 따라 바뀌지 않고(r2 판단 32), 판 끝 조각(push 집계)은 거르는 동안 숨는다(판단 81)."""
+    got = _run(_PLACES + r"""
+      start();
+      var oldMore = P.old.querySelector('details.bt-more'), heads = function(){ return root.querySelectorAll('.bt-n').map(function(x){ return x.textContent; }).join(); };
+      var r = {heads: heads()};
+      W.type('매뉴얼'); r.hit = look(); r.fold = [oldMore.open, oldMore.hidden]; r.headsHit = heads();
+      W.type(''); r.back = look(); r.foldBack = [!!oldMore.open, oldMore.hidden];
+      return r;
+    """)
+    h = got["hit"]
+    assert (h["out"], h["seen"], h["open"], h["th"]) == ("배치 6건", "edge,old", "claude,edge,note,personal,old", "(0) (1) (0) (0) (5)")
+    assert h["lines"] == "EdgeSquare" and h["tiles"] == "매뉴얼 낡음 하나,매뉴얼 낡음 둘,매뉴얼 낡음 셋,매뉴얼 낡음 넷,매뉴얼 낡음 다섯"
+    assert (h["tiers"], h["end"], h["first"]) == ("001001", False, "매뉴얼 낡음 하나")
+    assert got["fold"] == [True, False] and got["headsHit"] == got["heads"]
+    b = got["back"]
+    assert (b["out"], b["seen"], b["open"], b["th"].strip(), b["strip"], b["filt"]) == ("", "claude,edge,note,personal,old", "claude,edge,note,personal", "", True, [False, False])
+    assert (b["tiers"], b["end"], b["first"], b["sel"]) == ("111111", True, "core_bad", "claude/claude")
+    assert got["foldBack"] == [False, False]
+
+
+def test_batch_zero_hits_hide_the_tab_strip_and_clearing_keeps_the_chosen_tab():
+    """0건이면 탭 줄도 숨는다. 거르기는 고른 판(`.sel`)·탭을 건드리지 않아 지우면 고르던 탭이다(판단 50)."""
+    got = _run(_PLACES + r"""
+      start();
+      P.claude.classList.remove('sel'); P.edge.classList.add('sel');                 // 사람이 EdgeSquare 탭을 골랐다
+      tabs.children[0].setAttribute('aria-selected', 'false'); tabs.children[1].setAttribute('aria-selected', 'true');
+      var r = {};
+      W.type('없는 배치'); r.none = look();
+      W.type('core'); r.core = look();
+      W.key('Escape'); r.back = look();
+      return r;
+    """)
+    n = got["none"]
+    assert (n["out"], n["seen"], n["th"], n["strip"], n["zero"]) == ("배치 0건", "", "(0) (0) (0) (0) (0)", False, True)
+    assert (got["core"]["seen"], got["core"]["th"], got["core"]["strip"], got["core"]["sel"]) == ("claude", "(3) (0) (0) (0) (0)", True, "edge/edge")
+    assert (got["back"]["seen"], got["back"]["strip"], got["back"]["sel"], got["back"]["th"].strip()) == ("claude,edge,note,personal,old", True, "edge/edge", "")
+
+
+def test_batch_clearing_hands_the_layout_back_to_the_screen_script():
+    """지우면 화면 스크립트(web/batch.js `wdBatchPlaces`)에 판 배치를 돌려준다 — 데스크톱은 고르던 판을 다시 고르고(`select`, 주소는
+    안 쓴다), 폰은 거르기 전 열림을 되돌린다. 주소 `?q=` 로 열려 화면 스크립트보다 먼저 거르기 전 열림을 적었으면 폰은 처음 열림
+    (`start`)을 다시 한다 — 그때 적은 것은 서버 그림이지 사람이 본 열림이 아니다."""
+    got = _run(_PLACES + r"""
+      var calls = [], phone = false;
+      var hand = function(){ W.win.wdBatchPlaces = {phone: function(){ return phone; }, fixTab: function(){ calls.push('fixTab'); },
+        start: function(){ calls.push('start'); }, select: function(k, f, hu){ calls.push(['select', k, f, hu]); }}; };
+      var r = {};
+      start(); hand();
+      W.type('core'); r.during = calls.splice(0); W.type(''); r.desk = calls.splice(0);
+      phone = true; W.type('core'); P.claude.open = false; calls.splice(0); W.type(''); r.phone = [calls.splice(0), P.claude.open];
+      start({value: 'core'}); hand(); phone = true;                  // 주소 글로 연 폰 — 화면 스크립트보다 거르기가 먼저 돌았다
+      W.type('core'); calls.splice(0); W.type(''); r.early = calls.splice(0);
+      W.type('core'); calls.splice(0); W.type(''); r.later = calls.splice(0);         // 그 뒤 사람이 다시 거르면 그때 적은 열림이다
+      phone = false; start({value: 'core'}); hand();
+      W.type('core'); calls.splice(0); W.type(''); r.earlyDesk = calls.splice(0);
+      return r;
+    """)
+    assert got["during"] == ["fixTab"]                              # 거르는 동안 첫 타일은 화면 스크립트 규칙(checkVisibility)으로
+    assert got["desk"] == [["select", "claude", False, False], "fixTab"]
+    assert got["phone"] == [["fixTab"], True]
+    assert got["early"] == ["start", "fixTab"]
+    assert got["later"] == ["fixTab"]
+    assert got["earlyDesk"] == [["select", "claude", False, False], "fixTab"]
 
 
 def test_listfind_mounts_address_text_once_and_uses_basic_for_other_lists():

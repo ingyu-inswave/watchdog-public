@@ -125,7 +125,7 @@
 .mset .rc-meta a{display:inline-flex;align-items:center;min-height:32px}
 .mset .rstate{display:inline-flex;align-items:center;gap:4px;font-size:calc(12px * var(--uz, 1));font-weight:600;white-space:nowrap}
 .mset .rstate .msr{font-size:calc(16px * var(--uz, 1))}
-.mset .st-ok{color:var(--ok)}
+.mset .st-on{color:var(--muted)}
 .mset .st-off{color:var(--muted)}
 .mset .blk{border-top:1px solid var(--border);padding:8px 16px}
 .mset .bh{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px}
@@ -192,9 +192,12 @@
 .mset .mq-job>details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 @media (hover:hover){.mset .mq-job>details:not([open])>summary:hover{background:var(--surface-2)}}
 .mset .mq-job>details[open]>summary{background:var(--sel-bg)}
+/* 착지한 행(이슈 #20223 r3 판단 61) — 배치 화면 머지 큐 줄에서 `?job=` 으로 왔다. 폰은 시트가 착지라 시트를 열면 web/mergeset.js 가
+   `data-landed` 를 뗀다(사람이 먼저 움직여 시트를 안 열었으면 접힌 행에 테만 남는다) */
+.mset .mq-job>details[data-landed]>summary{box-shadow:inset 4px 0 0 var(--accent)}
 .jic{flex:none;display:inline-flex;line-height:0}
 .jic .msr{font-size:calc(20px * var(--uz, 1))}
-.jic .w-on{color:var(--ok)}
+.jic .w-on{color:var(--muted)}
 .jic .w-off{color:var(--muted)}
 .jic>.msr{color:var(--danger)}
 .mset .jtx{flex:1;min-width:0;display:block}
@@ -268,6 +271,16 @@
 .mq-vals .bt-d{display:block;color:var(--muted);white-space:pre-wrap}
 .mq-ed .btn .msr{font-size:calc(20px * var(--uz, 1))}
 .mq-ed .ed-run{margin:0 0 8px}
+/* 착지 행의 「시각 편집」 접이(r3 판단 76) — 고치는 칸은 닫힌 채 지난 실행 아래에 */
+.mq-ed .ed-fold{margin:8px 0}
+.mq-ed .ed-fold>summary{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 8px;border-radius:8px;color:var(--text);font-weight:600;list-style:none;cursor:pointer}
+.mq-ed .ed-fold>summary::-webkit-details-marker{display:none}
+.mq-ed .ed-fold>summary .msr{font-size:calc(20px * var(--uz, 1))}
+.mq-ed .ed-fold>summary .ef-x{color:var(--muted);transition:transform var(--t-med) var(--ease-std)}
+.mq-ed .ed-fold[open]>summary .ef-x{transform:rotate(180deg)}
+.mq-ed .ed-fold[open]>summary{margin-bottom:8px}
+.mq-ed .ed-fold>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (hover:hover){.mq-ed .ed-fold>summary:hover{background:var(--surface-2)}}
 .mq-hist h4{margin:8px 0 4px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
 .mq-hist .bt-none{margin:0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .mq-hist .bt-runs{list-style:none;margin:0;padding:0;border-bottom:1px solid var(--border)}
@@ -283,7 +296,7 @@
 .mq-hist .bt-d:not([open])>summary>i,.mq-hist .bt-d[open]>summary>span{display:none}
 @media (pointer:coarse){
   .mq-ed .tr select,.mq-ed .tr input[type=time]{min-height:44px;font-size:max(16px, calc(16px * var(--uz, 1)))}
-  .mq-ed .t-del,.mq-ed .t-add>summary,.mq-ed .tdow label,.mq-ed .btn{min-height:44px;min-width:44px}
+  .mq-ed .t-del,.mq-ed .t-add>summary,.mq-ed .ed-fold>summary,.mq-ed .tdow label,.mq-ed .btn{min-height:44px;min-width:44px}
   .mq-ed .sw{min-height:56px;width:100%}
 }
 @media (max-width:719.98px){.mq-ed{padding:8px 16px 12px}}
@@ -291,7 +304,7 @@
 .sheet .sd-body .mq-ed{padding:8px 0 16px}
 .sheet .sd-m .jic{margin-right:4px;vertical-align:top}
 .sheet .mq-ed .ed-acts .btn{flex:1}
-@media (prefers-reduced-motion:reduce){.mq-ed .knob,.mq-ed .knob::after,.mset .j-exp,.mset .b-exp{transition:none}}
+@media (prefers-reduced-motion:reduce){.mq-ed .knob,.mq-ed .knob::after,.mq-ed .ef-x,.mset .j-exp,.mset .b-exp{transition:none}}
 /* 알림은 시트 밑에 깔린다(50 대 70) — 열린 시트 바로 위에 세워 시트 속 단추를 안 가린다(배치 화면 `web/batch.css` 와 같은 값) */
 @media (max-width:1179px) and (pointer:coarse){
   .sheet .sd-head .sd-t{font-size:calc(16px * var(--uz, 1))}
@@ -300,4 +313,11 @@
   .toast.nx-toast{word-break:keep-all}
   .toast.nx-toast button{min-height:44px;padding:0 8px}
   .sheet.sdet.on:not(.full)~.nx-toast{bottom:calc(58dvh + 8px)}
+  /* 시트 속 긴 값 줄은 세 줄(18px × 3)로 접고 밑의 「더 보기」 단추로 편다(web/mergeset.js `clampVals`, 이슈 #20223 Task 8) */
+  .sheet .mq-vals .vl-clamp{max-height:54px;overflow:hidden;-webkit-mask-image:linear-gradient(to bottom,black 50%,transparent);
+    mask-image:linear-gradient(to bottom,black 50%,transparent)}
+  .sheet .mq-vals .vl-clamp.vl-open{max-height:none;-webkit-mask-image:none;mask-image:none}
+  .sheet .mq-vals .vl-more{display:inline-flex;align-items:center;min-height:44px;margin:0 0 0 -8px;padding:0 8px;border:0;border-radius:8px;
+    background:none;color:var(--accent);font:inherit;font-size:calc(14px * var(--uz, 1));cursor:pointer}
+  .sheet .mq-vals .vl-more:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 }

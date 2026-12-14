@@ -134,7 +134,7 @@ def test_lease_record_failure_is_reported_but_the_launch_stands(
 def _repair_env(monkeypatch, tmp_path, notes):
     monkeypatch.setattr(merge_worker, "_spec", lambda row: {"path": str(tmp_path)})
     monkeypatch.setattr(merge_worker, "_worktree_for", lambda path, branch: str(tmp_path))
-    monkeypatch.setattr(merge_worker, "_notify", lambda row, title, body: notes.append(body))
+    monkeypatch.setattr(merge_worker, "_notify", lambda row, title, body, **_kw: notes.append(body))
     monkeypatch.setattr(merge_worker, "repair_prompt", lambda row, verdict, detail: "고쳐라")
 
 

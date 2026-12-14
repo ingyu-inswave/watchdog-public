@@ -122,7 +122,7 @@ def test_expire_route(live):
     s, _h, text = lc.request("POST", f"/api/perm/{obj['id']}/expire", _tok())
     assert (s, json.loads(text)) == (200, {"state": "expired", "reason": ""})
     assert _answer(lc, obj["key"], "allow")[0] == 409
-    assert [n["title"] for n in sent][-1].startswith("권한 요청 마감 지남")
+    assert [n["title"] for n in sent][-1].startswith("답 필요 · 권한 요청 마감 지남")
     s, _h, _t = lc.request("POST", "/api/perm/999999/expire", _tok())
     assert s == 404
 

@@ -133,7 +133,11 @@ def observe(code, headers, body, *, now=None):
             import notify
             notify.emit_detail("team_link", _TITLE[new["state"]], body=_detail(new),
                                url=f"{config.OPS_SVC_BASE}/team", prio=4,
-                               dedup=f"team_link:{new['state']}:{new['server']}:{since}")
+                               dedup=f"team_link:{new['state']}:{new['server']}:{since}",
+                               # 팀 서버가 거절해 팀 이슈가 멎는다 — 종류 기본은 기록이라 이상 갈래로 올린다(이슈 #20415 판 3)
+                               lane="alert", about="팀 서버 연결",
+                               gist="팀 이슈 맞추기가 멈췄다 — 콘솔 갱신" if new["state"] == "blocked"
+                               else "연결이 끊겼다 — 연결 토큰을 새로 받는다")
         return new["state"]
     except Exception as e:  # noqa: BLE001
         print(f"[teamver] 판 상태를 못 고쳤다: {e}", file=sys.stderr)

@@ -125,6 +125,8 @@ class Caller:
     token_label: str
     token_created: str
     version: str
+    kind: str = "person"          # `person` 이거나 `machine`(기계 토큰, 이슈 #20223 판 3)
+    repo: str = ""                # 기계 토큰이 묶인 저장소 키(사람은 빈 값) — 실행기 끝점이 잰다(`tjobs._own_repo`)
 
 
 @dataclasses.dataclass
@@ -174,7 +176,7 @@ def authenticate(conn, req):
     token = token.strip()
     if not raw or scheme.lower() != "bearer" or not token:
         raise ApiError(401, "no_token", "연결 토큰이 없다 — Authorization: Bearer <토큰>", headers=WWW_AUTH)
-    row = conntoken.lookup(conn, token)
+    row = conntoken.lookup(conn, token, machine=True)
     if row is None:
         raise ApiError(401, "bad_token", "모르는 토큰이거나 폐기됐거나 주인이 꺼졌다", headers=WWW_AUTH)
     version = (req.headers.get("X-Watchdog-Version") or "").strip()
@@ -182,7 +184,15 @@ def authenticate(conn, req):
     extra = conn.execute("SELECT t.created, u.name FROM conn_token t JOIN user u ON u.id=t.user_id WHERE t.id=?",
                          (row["id"],)).fetchone()
     return Caller(row["user_id"], row["login"], extra["name"] if extra else "", row["id"], row["label"],
-                  extra["created"] if extra else "", version)
+                  extra["created"] if extra else "", version, row["kind"], row.get("repo", ""))
+
+
+def check_kind(who, allowed):
+    """기계 토큰은 실행기 끝점(`allowed="machine"`)만, 사람 토큰은 그 밖의 끝점만 쓴다 — 아니면 403."""
+    if who.kind == conntoken.MACHINE and allowed != conntoken.MACHINE:
+        raise ApiError(403, "machine_not_allowed", "기계 토큰은 팀 주기 작업의 실행기 끝점만 쓴다")
+    if who.kind != conntoken.MACHINE and allowed == conntoken.MACHINE:
+        raise ApiError(403, "machine_only", "이 끝점은 작업 실행기의 기계 토큰만 쓴다")
 
 
 def check_epoch(conn, req):
@@ -420,9 +430,16 @@ def _issue_or_404(conn, iid):
 
 # ── 읽기 끝점 ─────────────────────────────────────────────────────────
 
+def my_role(conn, user_id):
+    """`me.role` — 팀 작업 손잡이를 보여도 되는가(`admin`·`member`). 관리자가 없는 서버는 모두 `admin` 이다
+    (`people_srv.can_admin`, 이슈 #20223 판 3)."""
+    from server import people_srv
+    return "admin" if people_srv.can_admin(conn, user_id) else "member"
+
+
 def get_me(ctx):
     conn, who = ctx.conn, ctx.who
-    return ok(200, {"login": who.login, "name": who.name,
+    return ok(200, {"login": who.login, "name": who.name, "role": my_role(conn, who.user_id),
                     "token": {"id": who.token_id, "label": who.token_label, "created": who.token_created},
                     "head": journal.head(conn), "epoch": db.epoch(conn), "ranges": db.ranges(conn),
                     "version": version_info(conn, who.version)}, conn)
@@ -839,8 +856,8 @@ def post_login_code(ctx):
 # ── 라우트 ────────────────────────────────────────────────────────────
 
 def _table():
-    """경로 → 끝점(번호가 든 경로). 리포트·첨부 끝점은 `server/blobs.py` 가 든다."""
-    from server import blobs
+    """경로 → 끝점(번호가 든 경로). 리포트·첨부 끝점은 `server/blobs.py`, 팀 작업 끝점은 `server/tjobs.py` 가 든다."""
+    from server import blobs, tjobs
     rows = [
         ("GET", r"/issues/(\d+)", get_issue),
         ("POST", r"/issues/(\d+)", update_issue),
@@ -852,17 +869,19 @@ def _table():
         ("POST", r"/issues/(\d+)/projects", set_projects),
         ("POST", r"/issues/(\d+)/deps", set_deps),
         ("POST", r"/todos/(\d+)", set_todo),
-    ] + blobs.ROUTES
+    ] + blobs.ROUTES + tjobs.ROUTES
     return [(m, re.compile(API + p), fn) for m, p, fn in rows]
 
 
-def endpoint(fn, *, gate=True):
-    """끝점 → 라우트 핸들러: 연결을 열고, 인증하고, 판 문을 지나(`gate`), 세대를 잰 뒤 부른다. 차례가 곧 우선이다 —
-    401 이 426 보다, 426 이 410 보다 먼저고, 거절돼도 인증이 토큰의 `last_version` 을 이미 적었다."""
+def endpoint(fn, *, gate=True, who="person"):
+    """끝점 → 라우트 핸들러: 연결을 열고, 인증하고, 주체 종류를 재고(`who` — 사람 끝점에 기계 토큰, 기계 끝점에 사람 토큰은
+    403), 판 문을 지나(`gate`), 세대를 잰 뒤 부른다. 차례가 곧 우선이다 — 401 이 403 보다, 403 이 426 보다, 426 이 410 보다
+    먼저고, 거절돼도 인증이 토큰의 `last_version` 을 이미 적었다."""
     def handler(req):
         conn = db.connect()
         try:
             ctx = Ctx(conn, req, authenticate(conn, req))
+            check_kind(ctx.who, who)
             if gate:
                 hit = version_gate.check(req.headers, app.version_pair(), version_lag(conn))
                 if hit is not None:
@@ -897,7 +916,7 @@ def _dispatcher(method):
 def routes():
     """서버 라우트 표에 더할 행 — `app.default_routes` 가 싣는다. 번호가 든 경로는 접두 행 하나가 받고 안에서 고른다.
     접두 POST 행의 본문 상한은 가장 큰 첨부 몫이고, 끝점마다 제 상한(JSON 1 MiB 등)으로 다시 잰다."""
-    from server import blobs
+    from server import blobs, tjobs
     Route = app.Route
     return [
         Route("GET", f"{API}/me", endpoint(get_me, gate=False), name="me"),
@@ -914,4 +933,13 @@ def routes():
               max_bytes=blobs.max_body(), name="issue-write"),
         Route("POST", f"{API}/todos/", endpoint(_dispatcher("POST")), prefix=True, name="todo-write"),
         Route("POST", f"{API}/login-code", endpoint(post_login_code), name="login-code"),
+        # 팀 주기 작업(이슈 #20223 판 3) — 실행기 셋은 기계 토큰만, 판 문 밖(실행기는 콘솔이 아니다)
+        Route("POST", f"{API}/teamjobs/register", endpoint(tjobs.register, gate=False, who="machine"),
+              name="teamjobs-register"),
+        Route("POST", f"{API}/teamjobs/turn", endpoint(tjobs.turn, gate=False, who="machine"), name="teamjobs-turn"),
+        Route("POST", f"{API}/teamjobs/result", endpoint(tjobs.result, gate=False, who="machine"),
+              name="teamjobs-result"),
+        Route("GET", f"{API}/teamjobs", endpoint(tjobs.get_jobs), name="teamjobs"),
+        Route("GET", f"{API}/teamjobs/", endpoint(_dispatcher("GET")), prefix=True, name="teamjobs-get"),
+        Route("POST", f"{API}/teamjobs/", endpoint(_dispatcher("POST")), prefix=True, name="teamjobs-write"),
     ]

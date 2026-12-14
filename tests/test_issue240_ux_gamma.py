@@ -109,7 +109,7 @@ def test_read_all_button_is_in_header_and_44px():
     # 마우스 화면에서 혼자 큰 버튼이 됐다(#1077). 렌더 높이는 tests/live/layout.mjs [16] 이 폰 44·데스크탑 32 로 잰다.
     assert 'class="btn ghost wide"' in html[form:form + 400]
     assert "min-height:44px" not in html[form:form + 400]
-    assert "미확인 요구 3건" in html
+    assert 'data-wd-readall data-n="3"' in html          # 배치 성공은 기록 갈래 — 「모두 읽음」 수에만 든다
     # 302 계약은 종전 그대로(handle_read all=1 → /notifications).
     assert notifications.handle_read({"all": ["1"]}) == (200, "", "/notifications")
 
@@ -162,12 +162,12 @@ def test_route_passes_n_param():
 
 
 def test_chips_are_five_plus_more_and_wrap_on_phone():
-    """칩 21~33개를 한 줄 가로 스크롤로 두던 E3-18 은 이슈 #2308 판 3(판단 9·17)이 걷었다 — 칩은 「모두」+넷+「갈래 더」
-    여섯이고 폰에서도 감싼다(두 줄, 잘림 0). 0건 종류를 숨기던 규칙도 없다 — 나머지 종류는 「갈래 더」 목록에 모두 남는다."""
+    """칩 21~33개를 한 줄 가로 스크롤로 두던 E3-18 은 이슈 #2308 판 3(판단 9·17)이 걷었다 — 칩은 「모두」+갈래 넷+「종류 더」
+    여섯이고 폰에서도 감싼다(두 줄, 잘림 0). 0건 종류를 숨기던 규칙도 없다 — 모든 종류는 「종류 더」 목록에 남는다."""
     _seed_notifs(2, kind="batch")
     html = notifications.render_page("tok", kind="merge")
     chips = html[html.index('class="chips nchips"'):html.index('</div>', html.index('class="chips nchips"'))]
-    assert 'value="batch"' in chips and 'value="nightly"' in chips    # 「갈래 더」 목록 — 0건 종류도 남는다
+    assert 'value="batch"' in chips and 'value="nightly"' in chips    # 「종류 더」 목록 — 0건 종류도 남는다
     assert 'value="merge" checked' in chips                          # 지금 보는 종류는 체크돼 있다
     assert "nowrap;overflow-x:auto" not in notifications._CSS
     assert ".nchips{position:relative;flex-wrap:wrap}" in notifications._CSS

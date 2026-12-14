@@ -64,6 +64,10 @@ CAL_WORK_ID = defaults.Spec(
 
 
 def register(reg):
+    # 타이머 화면 허용 목록(판 2 #20223) — /batch 가 이 두 유닛만 한글 이름으로 보이고 켜고 끈다. 등록은 코드에서만 생긴다.
+    reg.timer("calsync", "달력 동기화")
+    reg.timer("weekly-report", "주간 현황 메일",
+              note="배치 잡 「주간보고」와는 다른 일이다 — 그 잡은 그대로 돈다.")
     # ── 채팅(이사 커밋 1) ──
     reg.schema(chat.SCHEMA, on_issue_delete=lambda conn, iid: chat.purge_issue(conn, iid))
     # 방 화면은 비서 아래다(#2348 판 2). 옛 `/chat` 은 코어 흡수 표가 302 로 받는다 — 여기 다시 등록하면

@@ -36,7 +36,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(merge_worker, "_worktree_for",
                         lambda path, branch, listing=None: str(tmp_path))
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, body, kind="merge": seen["notes"].append(body))
+                        lambda row, title, body, kind="merge", **_kw: seen["notes"].append(body))
 
     def prompt(row, verdict, detail):
         seen["verdicts"].append(verdict)

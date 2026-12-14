@@ -236,3 +236,149 @@ def test_broken_hash_does_not_stop_the_card_landing(world, tmp_path):
       out.focus = await act(page);
     """)
     assert got == {"focus": "merge-rk"}
+
+
+# ── `?job=<잡>` 착지(이슈 #20223 판 1 Task 6 — r3 판단 61·76, 구현자 몫 13) ─────────────────────────────
+
+@needs_browser
+def test_desktop_job_query_centers_the_landed_row_focuses_its_switch_and_drops_the_query(world, tmp_path):
+    got = _drive(world, tmp_path, r"""
+      const a = ID.a, x = ID.b, { page } = await open(DESK, `/settings?job=${x}#merge-rk`);
+      await wait(300); await page.clock.runFor(100);
+      out.rows = await page.evaluate(() => [...document.querySelectorAll('.mq-job>details[open]')].map((d) =>
+        [+d.closest('.mq-job').getAttribute('data-job'), d.hasAttribute('data-landed')]));
+      out.focus = await page.evaluate((r) => { const a = document.activeElement;
+        return a.getAttribute('data-bt-sw') !== null && a.closest('.mq-job') === document.querySelector(r); }, R(x));
+      out.mid = await page.evaluate((r) => { const b = document.querySelector(r + '>details').getBoundingClientRect();
+        return Math.round(Math.abs((b.top + b.bottom) / 2 - innerHeight / 2)); }, R(x));
+      out.edge = await page.evaluate((r) => getComputedStyle(document.querySelector(r + '>details>summary')).boxShadow, R(x));
+      out.fold = await page.evaluate((r) => { const f = document.querySelector(r + ' .ed-fold'); return f ? f.open : null; }, R(x));
+      out.url = await page.evaluate(() => [location.search, location.hash]);
+      await page.reload(); await page.clock.runFor(300); await wait(200);
+      out.reload = await page.evaluate(() => document.querySelectorAll('.mq-job>details[open]').length);
+      const k = await open(DESK, `/settings?saved=${a}&job=${x}#merge-rk`);
+      await wait(200);
+      out.keep = await k.page.evaluate(() => [location.search, location.hash]);
+      out.a = a; out.x = x;
+    """)
+    assert got["rows"] == [[got["x"], True]]
+    assert got["focus"] is True, got
+    assert got["mid"] <= 8 and "inset" in got["edge"] and got["fold"] is False
+    assert got["url"] == ["", "#merge-rk"] and got["reload"] == 0
+    assert got["keep"] == [f"?saved={got['a']}", "#merge-rk"]
+
+
+@needs_browser
+def test_phone_job_query_opens_that_rows_sheet(world, tmp_path):
+    got = _drive(world, tmp_path, r"""
+      const x = ID.b, { page } = await open(PHONE, `/settings?job=${x}#merge-rk`), S = '.sheet.sdet.on';
+      await page.clock.runFor(500); await wait(400);
+      out.sheet = await page.evaluate(([s, r]) => { const t = document.querySelector(s + ' .sd-t');
+        return [t && t.textContent, document.querySelector(r + '>details').open, document.querySelectorAll(s + ' .mq-ed').length]; }, [S, R(x)]);
+      out.first = await page.evaluate((s) => ['.ed-sw', '.ed-run', '.mq-hist h4'].map((q) => {
+        const e = document.querySelector(s + ' ' + q); return !!e && e.getBoundingClientRect().bottom <= innerHeight; }), S);
+      out.url = await page.evaluate(() => location.search);
+      out.edge = await page.evaluate(() => document.querySelectorAll('[data-landed]').length);   // 시트가 착지라 행의 테를 뗀다
+    """)
+    assert got["sheet"] == ["둘째 작업", False, 1]
+    assert got["first"] == [True, True, True]
+    assert got["url"] == "" and got["edge"] == 0
+
+
+@needs_browser
+def test_job_outside_the_card_just_focuses_the_card(world, tmp_path):
+    got = _drive(world, tmp_path, r"""
+      const { page } = await open(DESK, '/settings?job=99999#merge-rk');
+      out.focus = await act(page);
+      out.open = await page.evaluate(() => document.querySelectorAll('.mq-job>details[open]').length);
+    """)
+    assert got == {"focus": "merge-rk", "open": 0}
+
+
+# load 를 붙잡는 꾸러미 — DOMContentLoaded 에 붙인 그림 하나가 풀어 줄 때까지 load 를 늦춘다(느린 폰 흉내)
+_HOLD = r"""
+async function held(opts, path){
+  const ctx = await b.newContext(opts), page = await ctx.newPage();
+  let release; const gate = new Promise((r) => { release = r; });
+  await page.route('**/hold-load.png', async (r) => { await gate; await r.fulfill({ status: 204, body: '' }); });
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    const i = new Image(); i.src = '/hold-load.png'; document.body.appendChild(i); }));
+  page.on('pageerror', (e) => { out.error = String(e); });
+  await page.clock.install();
+  await page.goto(BASE + path, { waitUntil: 'domcontentloaded' });
+  const loaded = page.evaluate(() => document.readyState);
+  return { ctx, page, release, loaded };
+}
+"""
+
+
+@needs_browser
+def test_phone_landed_row_closes_before_load_and_the_sheet_waits_for_load(world, tmp_path):
+    got = _drive(world, tmp_path, _HOLD + r"""
+      const x = ID.b, h = await held(PHONE, `/settings?job=${x}#merge-rk`), S = '.sheet.sdet.on';
+      out.before = await h.page.evaluate(([s, r]) => [document.readyState, document.querySelector(r + '>details').open,
+        !!document.querySelector(s)], [S, R(x)]);
+      h.release(); await h.page.waitForLoadState('load'); await h.page.clock.runFor(500); await wait(400);
+      out.after = await h.page.evaluate((s) => { const t = document.querySelector(s + ' .sd-t'); return t && t.textContent; }, S);
+    """)
+    assert got["before"] == ["interactive", False, False]
+    assert got["after"] == "둘째 작업"
+
+
+@needs_browser
+def test_landing_stands_down_when_the_person_moved_before_load(world, tmp_path):
+    got = _drive(world, tmp_path, _HOLD + r"""
+      const x = ID.b, d = await held(DESK, `/settings?job=${x}#merge-rk`);
+      await d.page.keyboard.press('Shift');
+      d.release(); await d.page.waitForLoadState('load'); await d.page.clock.runFor(300); await wait(200);
+      out.desk = [await d.page.evaluate(() => document.readyState), await act(d.page) === 'sw', await d.page.evaluate(() => location.search)];
+      const p = await held(PHONE, `/settings?job=${x}#merge-rk`), S = '.sheet.sdet.on';
+      await p.page.tap('#sec-merge .mset-head h2');                    // 누를 것 없는 머리 — pointerdown 만 난다
+      p.release(); await p.page.waitForLoadState('load'); await p.page.clock.runFor(500); await wait(400);
+      out.phone = await p.page.evaluate(([s, r]) => [!!document.querySelector(s), document.querySelector(r + '>details').open,
+        location.search], [S, R(x)]);
+    """)
+    assert got["desk"] == ["complete", False, ""]
+    assert got["phone"] == [False, False, ""]
+
+
+def _long_failure(jid):
+    """착지 값 줄 「마지막 실패」가 세 줄을 넘게 — 글 안에 이슈 번호 링크(`ui.link_refs`)를 하나 둔다."""
+    c = tracker.connect()
+    try:
+        at, iid = tracker._now(), tracker.create(c, "게이트 빨강 고치기", size="S")
+        c.execute("INSERT INTO batch_run(job_id,schedule_id,at,slot,ok,detail) VALUES(?,NULL,?,'',0,?)",
+                  (jid, at, f"종료 1 — 게이트 빨강, 이슈 #{iid} 에서 본다\n" + "\n".join(f"실패한 줄 {i} — 긴 출력" for i in range(12))))
+        c.commit()
+    finally:
+        c.close()
+    return iid
+
+
+@needs_browser
+def test_phone_sheet_folds_a_long_value_line_with_its_own_button_and_links_still_go(world, tmp_path):
+    """시트 속 긴 값 줄(이슈 #20223 Task 8) — 세 줄로 접고 「더 보기」 단추가 따로 연다. 값 글 안의 링크는 접힘과 상관없이 막히지 않는다."""
+    iid = _long_failure(world["b"])
+    got = _drive(world, tmp_path, r"""
+      const x = ID.b, { page } = await open(PHONE, `/settings?job=${x}#merge-rk`), S = '.sheet.sdet.on';
+      await page.clock.runFor(500); await wait(400);
+      const st = () => page.evaluate((s) => { const w = document.querySelector(s + ' .mq-vals .vl-body'), b = document.querySelector(s + ' .mq-vals .vl-more');
+        return w && b && { clamp: w.classList.contains('vl-clamp'), h: w.clientHeight, full: w.scrollHeight <= w.clientHeight + 1, exp: b.getAttribute('aria-expanded'),
+          label: b.textContent, name: b.getAttribute('aria-label'), ctl: b.getAttribute('aria-controls') === w.id, nested: !!w.closest('button,[role=button]') || !!b.querySelector('a') }; }, S);
+      out.folded = await st();
+      await page.evaluate(() => { window.__clk = [];
+        window.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a[href]')) { window.__clk.push(e.defaultPrevented); e.preventDefault(); } }); });
+      await page.evaluate((s) => document.querySelector(s + ' .mq-vals .vl-body a[href]').click(), S);
+      await page.tap(S + ' .mq-vals .vl-more'); await page.clock.runFor(50);
+      out.opened = await st();
+      await page.evaluate((s) => document.querySelector(s + ' .mq-vals .vl-body a[href]').click(), S);
+      out.link = await page.evaluate((s) => [document.querySelector(s + ' .mq-vals .vl-body a[href]').getAttribute('href'), window.__clk], S);
+      await page.focus(S + ' .mq-vals .vl-more'); await page.keyboard.press('Enter'); await page.clock.runFor(50);
+      out.keyed = await st();
+    """)
+    assert got["folded"] == {"clamp": True, "h": 54, "full": False, "exp": "false", "label": "더 보기", "name": "마지막 실패 더 보기",
+                             "ctl": True, "nested": False}
+    assert got["opened"]["exp"] == "true" and got["opened"]["label"] == "접기" and got["opened"]["full"]
+    assert got["opened"]["name"] == "마지막 실패 접기"                   # 단추 이름이 어느 값인지 말한다(화면 낭독기)
+    assert got["link"] == [f"/issues/{iid}", [False, False]]          # 접힘·편 상태 모두 링크 누름을 막지 않는다
+    assert got["keyed"]["exp"] == "false" and got["keyed"]["h"] == 54

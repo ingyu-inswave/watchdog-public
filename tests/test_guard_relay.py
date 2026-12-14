@@ -111,6 +111,7 @@ def test_permit_refusal_alerts_a_person_once(conn, alive, monkeypatch):
     [(kind, title, kw)] = alerts
     assert kind == "launch_blocked" and f"#{iid}" in title and kw["issue_id"] == iid
     assert kw["url"].endswith(f"/issues/{iid}") and "aaaaaaaa(일하는 중)" in kw["body"]
+    assert kw["lane"] == "alert" and kw["about"] == "" and kw["gist"]        # 이상 갈래(이슈 #20415 판 3)
 
 
 def test_permit_refusal_says_it_did_not_alert_when_the_alert_fails(conn, alive, monkeypatch):

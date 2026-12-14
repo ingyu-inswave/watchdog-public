@@ -22,7 +22,7 @@ import config
 import issues
 import merge_worker
 import notify
-from helpers import capture_notes
+from helpers import capture_notes, notices_to_phone
 import tracker
 
 
@@ -355,6 +355,7 @@ def test_close_does_not_launch_wait_merge_pan(conn, monkeypatch):
         (iid, "결과 리포트", 1, "2026-08-15T00:00:00"))
     conn.commit()
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 다음 판 안내(`next_round`)는 기록 갈래다(#20415 판 2)
     monkeypatch.setattr(issues, "_auto_launch",
                         lambda *a, **kw: pytest.fail("머지 대기 판이 발사됐다"))
     code, out = issues.handle_close_api(iid, "판 1 끝", end="완료")

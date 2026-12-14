@@ -33,6 +33,7 @@ import config
 import people
 import sitecfg
 import tracker
+import wdhome
 
 from server import conf, db, journal, relay
 
@@ -168,6 +169,7 @@ def session_alive(id_hash):
 
 def _light_connect():
     """읽기·세션 갱신용 가벼운 연결 — 스키마를 다시 돌리는 `db.connect()` 가 아니다. 없는 파일은 만들지 않는다."""
+    wdhome.refuse_live_in_test(tracker.DB_PATH, "트래커 DB")   # 이슈 #20411
     uri = "file:" + urllib.parse.quote(tracker.DB_PATH) + "?mode=rw"
     c = sqlite3.connect(uri, uri=True, timeout=tracker.BUSY_TIMEOUT_SEC)
     c.row_factory = sqlite3.Row

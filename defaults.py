@@ -149,6 +149,8 @@ DISPOSE_ISSUE_CAP_RANGE = range(1, 31)
 # 위임 처분 표본 대조의 주 1회 표본 수 — 0 이면 묻지 않는다(`disposition.run_sample`).
 DISPOSE_SAMPLE_K_CHOICES = (0, 2, 3, 5)
 DISPOSE_SAMPLE_K_RANGE = range(0, 21)
+# 다음 처리 카드 건수 — 0 이면 카드가 없다. 위 끝 5 는 `flow.NEXT_MAX` 와 같다(그 밖은 어차피 잘린다).
+NEXT_N_RANGE = range(0, 6)
 # 규칙 화면(이슈 #20293)의 재기 기준 셋 — 규칙 파일 글자 상한, 상한 가까움 %, 메모리 목차 목표 %. 독자는 `rules.limits`.
 RULES_LIMIT_CHOICES = (8000, 10000, 12000, 15000)
 RULES_LIMIT_RANGE = range(1000, 100001)
@@ -215,6 +217,23 @@ SPECS = (
     Spec("issues.row_title_lines", "ui", "이슈 목록 제목 줄 수",
          "폰과 좁은 창에서 이슈 제목을 몇 줄까지 보일지. 두 줄이면 한 화면에 드는 행이 8개에서 6개로 준다",
          "select", (("1", "한 줄"), ("2", "두 줄")), "1", None, "person"),
+    # 대기 칸 차례(이슈 #20421 §3.1·§4) — 독자는 `flow.wait_prefs`(→ `flow.wait_key` 정렬·`flow_view._wait_body` 접이 순서·기준 줄·`nextcard`)
+    Spec("issues.order_stall", "ui", "대기 칸 — 멈춘 것과 새로 시작할 것",
+         "대기 칸에서 띄운 적 있는 이슈(멈춤)와 한 번도 안 띄운 이슈(시작 전) 가운데 어느 쪽을 먼저 보일지",
+         "select", (("stall", "멈춘 것 먼저"), ("fresh", "새로 시작할 것 먼저")), "stall", None, "person"),
+    Spec("issues.order_urgent", "ui", "대기 칸 — 급함·마감 먼저",
+         "우선순위 높음, 그다음 마감이 이른 이슈를 같은 접이 안에서 앞에 세운다",
+         "bool", (), "1", _is_one, "person"),
+    Spec("issues.order_human", "ui", "대기 칸 — 사람 몫 먼저",
+         "이슈 정리자가 사람 몫으로 넘긴 이슈(사람이 판정해야 움직인다)를 같은 접이 안에서 앞에 세운다",
+         "bool", (), "1", _is_one, "person"),
+    Spec("issues.order_age", "ui", "대기 칸 — 나이",
+         "위 열쇠가 같은 이슈끼리 등록이 오래된 것을 먼저 보일지 최근 것을 먼저 보일지",
+         "select", (("old", "오래된 것 먼저"), ("new", "최근 것 먼저")), "old", None, "person"),
+    # 독자는 `flow.wait_prefs` → `nextcard.render`. 상한 5 는 코드 상수 `flow.NEXT_MAX`
+    Spec("issues.next_n", "ui", "다음 처리 카드",
+         "이슈 목록 작업 탭 맨 위에 다음에 할 이슈를 몇 건까지 내밀지. 끄면 카드가 없다",
+         "int", ((0, "끔"), (1, "1건"), (3, "3건"), (5, "5건")), 3, NEXT_N_RANGE, "person"),
     # 따로 창(이슈 #20297) — 독자는 `desk.warm_popout`(→ `ui.set_popout` 캐시 → `ui.page` 머리 단추·`desk.render_shell`)
     Spec("desk.popout_btn", "ui", "따로 열기 단추",
          "데스크톱 화면 머리에 이 화면만 따로 창으로 여는 단추를 둔다. 폰에는 없다",

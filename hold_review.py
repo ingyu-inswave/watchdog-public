@@ -119,7 +119,8 @@ def ask(now=None, emit_fn=None):
                 body="\n".join(lines)[:300], url=f"{OPS_SVC_BASE}/decisions", prio=3,
                 tags=["compass"],
                 dedup=f"hold_review:{_now_dt(now).date().isoformat()}",
-                refs={"decisions": [did for _, did in asked]})   # 덮은 결정 — 거두기 판정 근거(이슈 #2355)
+                refs={"decisions": [did for _, did in asked]},   # 덮은 결정 — 거두기 판정 근거(이슈 #2355)
+                about="보류 재고", gist=f"{len(asked)}건 — 닫을지 다시 열지 묻는다")
             if pushed:
                 for _, did in asked:
                     tracker.mark_decision_notified(conn, did)

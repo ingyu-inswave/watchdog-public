@@ -1187,8 +1187,8 @@ def test_notify_builds_payload_and_swallows_publish_exception(conn,
     assert note["kind"] == "merge_fail"
     # 머지 갈래 알림은 그 행의 저장소를 싣고 열린다(이슈 #20179 판 6 — `scope.list_url`)
     assert note["url"] == f"{merge_worker.OPS_SVC_BASE}/merge?repo={row['repo']}"
-    assert str(row["issue_id"]) in note["title"]
-    assert row["branch"] in note["title"]
+    assert str(row["issue_id"]) in note["title"] + note["body"]
+    assert row["branch"] in note["title"] + note["body"]    # 꼴 손질(판 3) — 옛 제목 글은 본문 요지로
 
 
 def test_notify_default_kind_is_merge_fail(conn, monkeypatch):
@@ -2255,7 +2255,7 @@ def test_drain_survives_unexpected_process_exception_and_continues(
     monkeypatch.setattr(merge_worker, "process", _boom_then_ok)
     notes = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg: notes.append((title, msg)))
+                        lambda row, title, msg, **_kw: notes.append((title, msg)))
     result = merge_worker.drain(repo="edge")
     assert seen == [r1, r2], "예외 난 행 뒤의 항목도 처리돼야 한다"
     assert tracker.merge_req(conn, r1)["state"] == "failed", \
@@ -2630,7 +2630,7 @@ def test_hold_notifies_once_then_stays_silent_until_reason_changes(
     monkeypatch.setattr(merge_worker, "LOCK_PATH", str(tmp_path / "w.lock"))
     notes = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg: notes.append(msg))
+                        lambda row, title, msg, **_kw: notes.append(msg))
     # feature 가 c.txt 도 건드리게 해 둔다 — 나중에 "사유가 바뀌는" 상태를
     # 만들 재료다(머지 대상 경로가 둘이어야 겹침 목록이 달라진다).
     _sh(repo, "checkout", "feature")
@@ -2847,7 +2847,7 @@ def test_process_terminal_failure_notifies_once(conn, repo, monkeypatch):
     한 번 나고 끝이라 억제할 반복이 없다."""
     sent = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg: sent.append(title))
+                        lambda row, title, msg, **_kw: sent.append(title))
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "no-such-branch", "초록")
     tracker.merge_req_mark(conn, rid, "approved", "")
@@ -3068,7 +3068,7 @@ def test_unknown_repo_key_is_terminal_not_held(conn, repo, monkeypatch):
     tracker.merge_req_mark(conn, rid, "approved", "")
     notes = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row_, title, msg: notes.append(msg))
+                        lambda row_, title, msg, **_kw: notes.append(msg))
     ok, summary, verdict = merge_worker.process(rid)
     assert (ok, verdict) == (False, "failed")
     assert tracker.merge_req(conn, rid)["state"] == "failed", \
@@ -3396,7 +3396,7 @@ def test_launch_repair_without_worktree_does_not_launch(conn, monkeypatch):
     monkeypatch.setattr(merge_worker.dispatch, "run_claude",
                         lambda *a, **kw: launched.append(1) or ("lbl", 0, "x"))
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg: notes.append(msg))
+                        lambda row, title, msg, **_kw: notes.append(msg))
     merge_worker.launch_repair(row, "conflict", "충돌 상세")
     assert launched == []
     assert notes and "워크트리 없음" in notes[-1]
@@ -3778,7 +3778,7 @@ def test_deploy_failure_does_not_halt_queue(conn, monkeypatch, tmp_path):
                         lambda spec: (1, "실패: 유닛이 저장소와 다르다"))
     sent = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, t, m, kind="merge":
+                        lambda row, t, m, kind="merge", **_kw:
                         sent.append((kind, t, m)))
     out = merge_worker.drain(repo="claude")
     assert out["merged"] == 1
@@ -3910,7 +3910,7 @@ def test_deploy_timeout_reaches_the_person_as_blocked(conn, monkeypatch,
                         lambda spec: (124, "시간 초과(300초) — bin/deploy-console"))
     sent = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, t, m, kind="merge": sent.append(kind))
+                        lambda row, t, m, kind="merge", **_kw: sent.append(kind))
     out = merge_worker.drain(repo="claude")
     assert out["deploy"]["claude"]["rc"] == 124
     assert sent == ["blocked"]
@@ -4019,7 +4019,7 @@ def test_push_failure_does_not_halt_queue(conn, monkeypatch, tmp_path):
         lambda spec: (1, " ! [rejected]        main -> main (fetch first)"))
     sent = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, t, m, kind="merge":
+                        lambda row, t, m, kind="merge", **_kw:
                         sent.append((kind, t, m)))
     out = merge_worker.drain(repo="claude")
     assert out["merged"] == 1 and out.get("failed", 0) == 0
@@ -4331,7 +4331,7 @@ def test_deploy_failure_alert_names_every_merged_issue(conn, monkeypatch, tmp_pa
     monkeypatch.setattr(merge_worker, "run_push", lambda spec: (0, "ok"))
     sent = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, t, m, kind="merge": sent.append((t, m)))
+                        lambda row, t, m, kind="merge", **_kw: sent.append((t, m)))
     merge_worker.drain(repo="claude")
     deploy = [m for t, m in sent if t.startswith("배포 실패")]
     assert len(deploy) == 1, sent
@@ -4348,7 +4348,7 @@ def test_push_failure_alert_names_every_merged_issue(conn, monkeypatch, tmp_path
                         lambda spec: (1, "! [rejected] main -> main (fetch first)"))
     sent = []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, t, m, kind="merge": sent.append((t, m)))
+                        lambda row, t, m, kind="merge", **_kw: sent.append((t, m)))
     merge_worker.drain(repo="claude")
     push = [m for t, m in sent if t.startswith("push 실패")]
     assert len(push) == 1, sent

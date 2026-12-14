@@ -17,6 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 import config
+import wdhome
 import people
 import tracker
 
@@ -72,6 +73,7 @@ def _resolve(headers, conn):
 def _light_connect():
     """읽기·세션 갱신용 가벼운 연결 — 스키마·이관·씨앗을 다시 돌리는 `tracker.connect()` 가 아니다.
     파일이 없으면 만들지 않고(`mode=rw`) 실패한다."""
+    wdhome.refuse_live_in_test(tracker.DB_PATH, "트래커 DB")   # 이슈 #20411
     uri = "file:" + urllib.parse.quote(tracker.DB_PATH) + "?mode=rw"
     c = sqlite3.connect(uri, uri=True, timeout=tracker.BUSY_TIMEOUT_SEC)
     c.row_factory = sqlite3.Row

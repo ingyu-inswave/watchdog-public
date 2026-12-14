@@ -27,8 +27,8 @@ def test_first_fix_rings_once_then_quiet_then_recovers(monkeypatch):
     selfcheck.rules_round(st, NOW + 300, _got(repos=(("aa", "에이", 3, None),)))      # 더 생겨도 조용
     selfcheck.rules_round(st, NOW + 600, _got())
     titles = [n["title"] for n in notes]
-    assert titles == ["🔴 규칙에 고칠 것이 생겼다 — 에이 규칙 파일이 글자 상한을 넘었다 외 1",
-                      "✅ 규칙 고칠 것이 풀렸다 — 에이"]
+    assert titles == ["이상 · 규칙에 고칠 것이 생겼다 — 에이 규칙 파일이 글자 상한을 넘었다 외 1",
+                      "기록 · 규칙 고칠 것이 풀렸다 — 에이"]
     assert "/rules?repo=aa" in notes[0]["url"]
 
 
@@ -53,7 +53,7 @@ def test_common_part_rings_with_none_scope_link(monkeypatch):
     notes = capture_notes(monkeypatch)
     notices_to_phone()
     selfcheck.rules_round({}, NOW, _got(common_fix=1))
-    assert notes[0]["title"].startswith("🔴 규칙에 고칠 것이 생겼다 — 공통") and "/rules?repo=none" in notes[0]["url"]
+    assert notes[0]["title"].startswith("이상 · 규칙에 고칠 것이 생겼다 — 공통") and "/rules?repo=none" in notes[0]["url"]
 
 
 def test_run_survives_rules_failure_and_keeps_checks_free_of_rules(monkeypatch):

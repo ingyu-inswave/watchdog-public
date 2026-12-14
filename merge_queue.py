@@ -560,9 +560,18 @@ def _blocked_by_prediction(conn, row, branch, pred, mode, repo="", pan=0):
         tracker.add_log(conn, iid, f"{merge_predict.conflict_log(pred, branch)} · --wait 거절: 자기 정지 아래"[:500])
         return 409, merge_predict.own_halt_wait_text(pred, iid, branch, repo, pan) + halt
     if mode == "wait" and target is not None:
+        # 앞 `--wait` 가 건 선행 가운데 기다린 요청이 끝난 것을 먼저 치운다(이슈 #20271) — 깨움 없이 끝난 대기(요청 실패·취소,
+        # 착지했는데 못 깨웠다)의 선행이 남아 이 대기를 「미완 선행」으로 막는다. 사람이 건 선행은 표지가 없어 그대로다.
+        issues.release_wait_deps(conn, iid, finished_only=True)
         why = _other_open_deps(conn, iid, target["issue_id"])
+        made = False
         if why is None:
+            made = issues._dep_created(conn, iid, target["issue_id"]) is None
             why = tracker.add_dep(conn, iid, target["issue_id"], allow_done=True)
+            if why is None and made:
+                # 대기가 풀리면 지울 선행이라는 표지 — 사람이 먼저 건 선행(이미 있던 행)에는 달지 않는다
+                issues.note_wait_dep(conn, iid, target["issue_id"], target["rid"])
+            made = made and why is None
         if why is None and row["state"] == "done":
             # 조건부로 연다 — 그새 사람이 상태를 바꿨으면 덮지 않는다(그때는 그 상태 그대로 둔다)
             if tracker.update(conn, iid, state="open", end_kind="", expect={"state": "done"}):
@@ -583,6 +592,9 @@ def _blocked_by_prediction(conn, row, branch, pred, mode, repo="", pan=0):
         if why is None:
             tracker.add_log(conn, iid, merge_predict.wait_log(pred, branch, target, pan))
             return 200, merge_predict.wait_text(pred, target, pan) + halt
+        if made:
+            # 선행을 건 뒤 대기를 못 걸었다(표식 실패, 예측 중 상대 착지) — 기다리지 않을 선행을 남기지 않는다(이슈 #20271)
+            issues.release_wait_deps(conn, iid, dep=target["issue_id"], why="--wait 를 못 걸었다")
         tracker.add_log(conn, iid, f"{merge_predict.conflict_log(pred, branch)} · --wait 못 함: {why}"[:500])
         return 409, f"--wait 를 걸지 못했다: {why}\n" + merge_predict.conflict_text(pred, iid, branch, repo, pan) + halt
     tracker.add_log(conn, iid, merge_predict.conflict_log(pred, branch))
@@ -3683,6 +3695,7 @@ def _handle_push_direct(token, repo, form, pending):
                  else f"⚠ {label} push 실패 — 대기 {count}"),
                 body=detail[:200], url=scope.list_url(f"{OPS_SVC_BASE}/merge", repo),
                 **({} if ok else {"prio": 4}),     # 실패는 배너(prio 4), 성공 통지는 기본 우선순위
+                about=label, gist=(f"push 완료 — 대기 {count}" if ok else f"push 실패 — 대기 {count}"),
                 tags=["arrow_double_up"] if ok else ["warning"])
     return 200, _push_direct_result_page(repo, ok, detail, pending), ""
 

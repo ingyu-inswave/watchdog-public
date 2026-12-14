@@ -22,6 +22,7 @@ import remind
 import sessguard
 import tracker
 from config import OPS_SVC_BASE
+from helpers import notices_to_phone
 
 COND = "현장에서 한 주 돈 뒤"
 
@@ -643,6 +644,7 @@ def test_run_dedups_on_the_real_ledger(conn, monkeypatch):
     iid = _issue(conn, tags="wait:merge")
     _age(conn, iid, 3)
     monkeypatch.setattr(notify, "_dispatch", lambda note: True)
+    notices_to_phone()      # `pan_check` 는 기록 갈래다(#20415 판 2 — 공장값 알림함만)
     # 원장 시각은 conftest 가 고정한 낮(`notify._now`)이라 조용시간에 안 걸린다.
     assert pan_check.run(conn, live=set(), doc_texts={}) is True
     assert pan_check.run(conn, live=set(), doc_texts={}) is False

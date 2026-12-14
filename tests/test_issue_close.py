@@ -13,7 +13,7 @@ import pytest
 import console
 import issues
 import tracker
-from helpers import capture_notes
+from helpers import capture_notes, notices_to_phone
 
 _BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "bin", "issue-close")
@@ -167,10 +167,10 @@ def test_close_notifies_chain_done(conn, monkeypatch):
     sent = capture_notes(monkeypatch)
     code, _out = issues.handle_close_api(iid, "끝", end="완료")
     assert code == 200
-    # 완주는 통지라 폰엔 안 가고 원장에 보류(`notice`)로 한 건 남는다 — 낮 묶음이 센다(이슈 #1231)
+    # 완주는 기록 갈래라 폰엔 안 가고 원장에 알림함만(`lane`)으로 한 건 남는다(이슈 #1231·#20415 판 2)
     assert sent == []
     rows = conn.execute("SELECT kind, title, gate FROM notification WHERE issue_id=?", (iid,)).fetchall()
-    assert [(r["kind"], r["gate"]) for r in rows] == [("chain_done", "notice")]
+    assert [(r["kind"], r["gate"]) for r in rows] == [("chain_done", "lane")]
     assert "완주" in rows[0]["title"]
 
 
@@ -182,9 +182,10 @@ def test_close_no_notify_when_chain_open(conn, monkeypatch):
     tracker.add_session(conn, a, "i1x1", bg_id="abcd1234", notify=1)
     _attach_report(conn, a)
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 다음 판 안내·완주는 기록 갈래다(#20415 판 2)
     issues.handle_close_api(a, "끝", end="완료")
-    assert all("완주" not in p["title"] for p in sent)
-    assert len(sent) == 1 and "다음 판" in sent[0]["title"]
+    assert all("완주" not in p["title"] + p["body"] for p in sent)
+    assert len(sent) == 1 and "다음 판" in sent[0]["title"] + sent[0]["body"]
 
 
 def test_close_no_notify_when_not_opted(conn, monkeypatch):
@@ -574,3 +575,105 @@ def test_cli_main_keep_session_does_not_lie_when_keep_fails(monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "세션은 그대로 둔다(--keep-session)" not in out
     assert "못 켰다" in out
+
+
+# ── 받은 이슈 기록 `--to`(이슈 #20414) ─────────────────────────────────────────
+
+import donefacts  # noqa: E402
+
+
+def _recv_logs(conn, iid):
+    return [e["text"] for e in tracker.logs(conn, iid) if e["text"].startswith("[인계]")]
+
+
+def test_close_to_records_existing_issue_as_followup(conn):
+    iid, got = tracker.create(conn, "넘기는 이슈", size="S"), tracker.create(conn, "받는 이슈", size="M")
+    _attach_report(conn, iid)
+    code, text = issues.handle_close_api(iid, "배지 줄 빠짐은 받는 이슈 몫", end="인계", to=str(got))
+    assert code == 200 and "warn: 받은 이슈를 모른다" not in text
+    assert _recv_logs(conn, iid) == [f"[인계] 배지 줄 빠짐은 받는 이슈 몫 (받은 이슈 #{got})"]
+    assert donefacts.followups(conn, [iid]) == {iid: [(got, donefacts.VIA_LOG)]}
+
+
+def test_close_to_on_already_closed_handoff_fills_in_later(conn):
+    iid, got = tracker.create(conn, "넘기는 이슈", size="S"), tracker.create(conn, "받는 이슈", size="M")
+    _attach_report(conn, iid)
+    code, text = issues.handle_close_api(iid, "넘김", end="인계")
+    assert code == 200 and "warn: 받은 이슈를 모른다" in text and "--to <번호>" in text
+    code, _ = issues.handle_close_api(iid, "", to=f"#{got}")
+    assert code == 200 and donefacts.followups(conn, [iid]) == {iid: [(got, donefacts.VIA_LOG)]}
+
+
+@pytest.mark.parametrize("end,to,why", [
+    ("완료", "{got}", "--end 인계 와만"),
+    ("인계", "{iid}", "자기 자신"),
+    ("인계", "99999999", "없다"),
+    ("인계", "abc", "번호다"),
+])
+def test_close_to_refuses_and_keeps_issue_open(conn, end, to, why):
+    iid, got = tracker.create(conn, "넘기는 이슈", size="S"), tracker.create(conn, "받는 이슈", size="M")
+    _attach_report(conn, iid)
+    code, text = issues.handle_close_api(iid, "넘김", end=end, to=to.format(iid=iid, got=got))
+    assert code == 409 and why in text
+    assert tracker.get(conn, iid)["state"] != "done"
+
+
+def test_close_handoff_with_child_or_named_log_does_not_warn(conn):
+    iid = tracker.create(conn, "넘기는 이슈", size="S")
+    got = tracker.create(conn, "받는 이슈", size="M")
+    _attach_report(conn, iid)
+    code, text = issues.handle_close_api(iid, f"나머지는 #{got} 에 넘김", end="인계")
+    assert code == 200 and "warn: 받은 이슈를 모른다" not in text
+
+
+def test_close_complete_never_warns_about_recipient(conn):
+    iid = tracker.create(conn, "할 일", size="S")
+    _attach_report(conn, iid)
+    assert "받은 이슈" not in issues.handle_close_api(iid, "다 했다", end="완료")[1]
+
+
+def test_cli_pop_to_strips_flag_and_hash():
+    cli = _load_cli()
+    assert cli.pop_to(["7", "요약", "--to", "#20200", "--end", "인계"]) == ("20200", ["7", "요약", "--end", "인계"])
+    assert cli.pop_to(["7", "--end", "인계"]) == ("", ["7", "--end", "인계"])
+    for bad in (["7", "--to"], ["7", "--to", "x"], ["7", "--to=3"]):
+        with pytest.raises(SystemExit):
+            cli.pop_to(bad)
+
+
+def test_live_close_route_carries_to(live, conn):
+    iid, got = tracker.create(conn, "넘기는 이슈", size="S"), tracker.create(conn, "받는 이슈", size="M")
+    _attach_report(conn, iid)
+    code, _ = _post_close(live, iid, {"note": "넘김", "end": "인계", "to": str(got)})
+    assert code == 200 and _recv_logs(conn, iid) == [f"[인계] 넘김 (받은 이슈 #{got})"]
+
+
+# ── 사람 몫으로 넘긴 인계 `--to 사람`(이슈 #20416) ─────────────────────────────
+
+def test_close_to_human_marks_receiver_and_does_not_warn(conn):
+    iid = tracker.create(conn, "알림 발송", size="S")
+    _attach_report(conn, iid)
+    code, text = issues.handle_close_api(iid, "디스코드 게시는 사용자 몫", end="인계", to="사람")
+    assert code == 200 and "warn: 받은 이슈를 모른다" not in text
+    assert _recv_logs(conn, iid) == [f"[인계] 디스코드 게시는 사용자 몫 {donefacts.HUMAN_MARK}"]
+    assert donefacts.receivers(conn, [iid]) == {iid: donefacts.RECV_HUMAN}
+
+
+def test_close_to_human_fills_in_later_and_refuses_non_handoff(conn):
+    iid = tracker.create(conn, "넘기는 이슈", size="S")
+    _attach_report(conn, iid)
+    code, text = issues.handle_close_api(iid, "넘김", end="인계")
+    assert code == 200 and "--to 사람" in text                    # 경고가 사람 몫 길도 알려 준다
+    assert issues.handle_close_api(iid, "", to="사람")[0] == 200
+    assert donefacts.unknown_handoffs(conn, "2099-01-01") == []
+    other = tracker.create(conn, "다 한 이슈", size="S")
+    _attach_report(conn, other)
+    code, text = issues.handle_close_api(other, "다 했다", end="완료", to="사람")
+    assert code == 409 and "--end 인계 와만" in text
+
+
+def test_cli_pop_to_accepts_human():
+    cli = _load_cli()
+    assert cli.pop_to(["7", "--to", "사람", "--end", "인계"]) == ("사람", ["7", "--end", "인계"])
+    with pytest.raises(SystemExit):
+        cli.pop_to(["7", "--to", "사용자"])

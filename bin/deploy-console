@@ -515,7 +515,9 @@ static_assets=(assets/msr.woff2 assets/msr-icons.txt assets/LICENSE
                assets/notif-count-4-192.png assets/notif-count-5-192.png assets/notif-count-6-192.png
                assets/notif-count-7-192.png assets/notif-count-8-192.png assets/notif-count-9-192.png
                assets/notif-count-9plus-192.png assets/notif-calm-192.png assets/notif-unknown-192.png
-               assets/notif-todo-192.png assets/notif-reply-192.png)
+               assets/notif-todo-192.png assets/notif-reply-192.png
+               assets/notif-lane-ask-192.png assets/notif-lane-alert-192.png
+               assets/notif-lane-result-192.png assets/notif-lane-log-192.png)
 # <<< static-assets
 
 mkdir -p "$DST"
@@ -1236,8 +1238,8 @@ for a in $names; do
         || { echo "실패: 고정 자산이 $code — $base/assets/$a" >&2; exit 1; }
     n=$((n + 1))
 done
-[ "$n" -ge 25 ] \
-    || { echo "실패: 고정 자산을 25건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
+[ "$n" -ge 29 ] \
+    || { echo "실패: 고정 자산을 29건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
 
 # ④ 셸 자산(이슈 #356): CSS·JS 가 인라인에서 `/assets/<내용해시>` 로 빠졌다.
 #    이게 404 면 **글자만 있는 백지**가 뜨는데 ①②의 본문 마커 grep 은 그대로

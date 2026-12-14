@@ -337,11 +337,14 @@ def _later(conn, ids, now):
                          (tries, teamsync.plus(now, teamsync.backoff_after(tries)), i))
 
 
-def _notify(title, body, iid):
+def _notify(title, body, iid, lane=None, about="", gist=""):
+    """팀 알림 한 건. 종류 `team` 의 갈래는 이상(받기 멈춤 — `_hold`)이고, 내 답이 짐 같은 결과 알림은 `lane="result"` 로 덮는다.
+    `about`·`gist` 는 폰 알림 꼴의 두 칸(이슈 #20415 판 3)을 그대로 넘긴다 — 부르는 자리가 준다."""
     try:
         import config
         import notify
-        notify.emit_detail("team", title, body=body or "", url=f"{config.OPS_SVC_BASE}/issues/{iid}", issue_id=iid)
+        notify.emit_detail("team", title, body=body or "", url=f"{config.OPS_SVC_BASE}/issues/{iid}", issue_id=iid,
+                           lane=lane, about=about, gist=gist)
     except Exception as exc:  # noqa: BLE001 — 알림 실패가 보내기를 멈추지 않는다
         _warn("알림 실패", repr(exc))
 
@@ -352,7 +355,8 @@ def _hold(conn, line, ids, error, body=None):
     with conn:
         conn.execute(f"UPDATE sync_outbox SET state='held', error=? WHERE id IN ({_marks(ids)})", (error, *ids))
     iid, entity = line["issue_id"], line["entity"]
-    _notify(f"팀 보내기가 막혔다: #{iid} {entity}", f"{error} — /team 에서 다시 보내기나 서버 것으로 맞추기", iid)
+    _notify(f"팀 보내기가 막혔다: #{iid} {entity}", f"{error} — /team 에서 다시 보내기나 서버 것으로 맞추기", iid,
+            about="", gist="팀 보내기가 막혔다 — 다시 보내거나 서버 것으로 맞춘다")
     key = _PROTECTS.get(entity)
     if key is None:
         return
@@ -528,7 +532,7 @@ def _on_closed(conn, line, ids, server_row, now_s):
         return True
     iid = line["issue_id"]
     _notify("내 답이 늦어 서버가 먼저 온 답을 택했다", f"#{iid}.{server_row.get('seq')} {server_row.get('title') or ''}",
-            iid)
+            iid, lane="result", about="", gist="내 답이 늦어 서버가 먼저 온 답을 택했다")
     tracker.add_log(conn, iid, f"답 경합: {teamsync.login(conn)} 의 답 {mine['answer']} 은 늦어 버려졌다",
                     src=("sync", ""))
     return True

@@ -737,3 +737,75 @@ def test_cli_named_render_and_foreign_install(tmp_path):
     assert p.returncode == 2, (p.stdout, p.stderr)
     assert "unitprobe-pub.service" in p.stderr and "실패:" in p.stderr
     assert (unit_dir / "unitprobe-pub.service").read_text(encoding="utf-8") == theirs
+
+
+# ── 화면에서 끈 타이머(이슈 #20223 판 2 Task 2) ────────────────────────────
+
+def _off_tree(tmp_path, names=("calsync", "watchdog")):
+    """둘 다 파일은 렌더와 같고, 가짜 systemctl 에서 둘 다 disabled 인 timer 한 쌍."""
+    unit_dir = tmp_path / "user"
+    unit_dir.mkdir()
+    rendered = {f"{n}.timer": ("core", f"[Timer]\nOnCalendar=daily\n# {n}\n") for n in names}
+    for n, (_o, t) in rendered.items():
+        (unit_dir / n).write_text(t, encoding="utf-8")
+    return unit_dir, rendered
+
+
+def test_check_skips_enable_question_for_off_timer(tmp_path):
+    unit_dir, rendered = _off_tree(tmp_path)
+    fake = FakeSystemctl(enabled={"watchdog.timer"})                 # calsync 만 disabled
+    assert len(units.check(rendered, unit_dir=str(unit_dir), systemctl=fake)) == 1          # off 없음 — 배포가 멈춘다
+    fake.calls.clear()
+    assert units.check(rendered, unit_dir=str(unit_dir), systemctl=fake, off={"calsync"}) == []
+    assert ["is-enabled", "calsync.timer"] not in fake.calls          # 묻지도 않는다
+
+
+def test_check_never_forgives_engine_timer_even_if_off(tmp_path):
+    unit_dir, rendered = _off_tree(tmp_path)
+    fake = FakeSystemctl(enabled={"calsync.timer"})                  # watchdog(엔진)이 disabled
+    fails = units.check(rendered, unit_dir=str(unit_dir), systemctl=fake, off={"watchdog"})
+    assert len(fails) == 1 and "watchdog.timer" in fails[0]
+
+
+def test_check_off_timer_still_fails_on_file_drift(tmp_path):
+    unit_dir, rendered = _off_tree(tmp_path)
+    (unit_dir / "calsync.timer").write_text("[Timer]\nOnCalendar=weekly\n", encoding="utf-8")
+    fake = FakeSystemctl(enabled={"watchdog.timer"})
+    fails = units.check(rendered, unit_dir=str(unit_dir), systemctl=fake, off={"calsync"})
+    assert len(fails) == 1 and "calsync.timer" in fails[0] and "다르다" in fails[0]
+
+
+def test_install_writes_off_timer_file_but_never_enables_or_starts_it(tmp_path):
+    unit_dir = tmp_path / "user"
+    rendered = {"calsync.timer": ("core", "[Timer]\nOnCalendar=daily\n"),
+                "other.timer": ("core", "[Timer]\nOnCalendar=daily\n"),
+                "watchdog.timer": ("core", "[Timer]\nOnBootSec=2min\n")}
+    fake = FakeSystemctl()
+    done = units.install(rendered, unit_dir=str(unit_dir), systemctl=fake, off={"calsync", "watchdog"})
+    assert (unit_dir / "calsync.timer").read_text(encoding="utf-8") == rendered["calsync.timer"][1]   # 파일은 쓴다
+    touched = [c for c in fake.calls if c[0] in ("enable", "reenable", "start") and c[1] == "calsync.timer"]
+    assert touched == [] and not any("calsync" in d and d.split()[0] in ("enable", "start", "reenable") for d in done)
+    assert ["enable", "other.timer"] in fake.calls and ["start", "other.timer"] in fake.calls
+    assert ["enable", "watchdog.timer"] in fake.calls and ["start", "watchdog.timer"] in fake.calls   # 엔진은 off 여도 켠다
+
+
+def test_off_timers_lists_rendered_off_only_without_engine():
+    rendered = {"calsync.timer": ("core", ""), "calsync.service": ("core", ""), "watchdog.timer": ("core", ""),
+                "mangru-pull.timer": ("core", "")}
+    assert units.off_timers(rendered, {"calsync", "watchdog", "gone"}) == ["calsync"]
+
+
+def test_named_instance_matches_off_record_by_bare_name(tmp_path, monkeypatch):
+    # 끈 기록의 이름은 맨 이름이고 이름 있는 벌의 timer 파일은 `<맨 이름>-<벌>.timer` 다(이슈 #20204)
+    monkeypatch.setattr(config, "INSTANCE", "pub")
+    unit_dir = tmp_path / "user"
+    rendered = {"calsync-pub.timer": ("core", "[Timer]\nOnCalendar=daily\n"),
+                "other-pub.timer": ("core", "[Timer]\nOnCalendar=daily\n"),
+                "watchdog-pub.timer": ("core", "[Timer]\nOnBootSec=2min\n")}
+    fake = FakeSystemctl()
+    units.install(rendered, unit_dir=str(unit_dir), systemctl=fake, off={"calsync", "watchdog"})
+    assert not any(c[0] in ("enable", "reenable", "start") and c[1] == "calsync-pub.timer" for c in fake.calls)
+    assert ["enable", "other-pub.timer"] in fake.calls and ["start", "watchdog-pub.timer"] in fake.calls   # 엔진은 off 여도 켠다
+    assert units.off_unit_files(rendered, {"calsync", "watchdog"}) == ["calsync-pub.timer"]
+    monkeypatch.setattr(config, "INSTANCE", "")
+    assert units.off_unit_files({"calsync.timer": ("core", ""), "x-pub.timer": ("core", "")}, {"calsync", "x"}) == ["calsync.timer"]

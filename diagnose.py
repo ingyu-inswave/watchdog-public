@@ -817,8 +817,13 @@ def _fix_close(c, pre):
 def _unblocks(c):
     """닫으면 풀리는 이슈 — 닫은 뒤에 세는 `tracker.unblocked_by_done` 과 같은 답을 닫기 전에 낸다."""
     iid = c.row["id"]
-    waiting = [r["id"] for r in tracker.dependents_of(c.conn, iid) if r["state"] != "done"]
-    stuck = {i for i in waiting if any(d["state"] != "done" and d["id"] != iid for d in tracker.deps_of(c.conn, i))}
+    # 확정 선행(proposed=0)만 센다 — `unblocked_by_done` 이 그렇게 바뀌었다(#736 2항, 이슈 #1763).
+    waiting = [r[0] for r in c.conn.execute(
+        "SELECT i.id FROM issue_dep d JOIN issue_task i ON i.id = d.issue_id"
+        " WHERE d.dep_id=? AND d.proposed=0 AND i.state != 'done' ORDER BY i.id", (iid,))]
+    stuck = {i for i in waiting if c.conn.execute(
+        "SELECT 1 FROM issue_dep d JOIN issue_task b ON b.id = d.dep_id"
+        " WHERE d.issue_id=? AND d.proposed=0 AND d.dep_id<>? AND b.state != 'done' LIMIT 1", (i, iid)).fetchone()}
     free = [i for i in waiting if i not in stuck]
     if free:
         return " · ".join(f"#{i}" for i in free) + " 의 선행이 풀린다"

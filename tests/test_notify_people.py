@@ -12,6 +12,7 @@ import batch
 import notify
 import people
 import tracker
+from helpers import notices_to_phone
 
 NOON = "2026-10-19T12:00:00"
 
@@ -23,6 +24,7 @@ def _rows(conn):
 def test_personal_mode_dedup_is_unchanged(monkeypatch):
     """개인 모드는 그대로 — 막힌(게이트) 두 번째 시도도 dedup 행으로 남는다."""
     monkeypatch.setattr(notify, "_dispatch", lambda note: True)
+    notices_to_phone()      # `batch`(3)는 기록 갈래 — 공장값 알림함만이면 안 나간다(#20415 판 2)
     c = tracker.connect()
     try:
         assert notify.emit_detail("batch", "x", conn=c, now=NOON, dedup="k") == (True, "")
@@ -35,6 +37,7 @@ def test_personal_mode_dedup_is_unchanged(monkeypatch):
 def test_personal_mode_emit_is_unchanged(monkeypatch):
     seen = []
     monkeypatch.setattr(notify, "_dispatch", lambda note: (seen.append(note), True)[1])
+    notices_to_phone()
     c = tracker.connect()
     try:
         ok, gate = notify.emit_detail("batch", "시험", conn=c, now=NOON)

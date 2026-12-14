@@ -1279,3 +1279,24 @@ def test_keys_page_answers_the_recipient_questions():
 def test_freed_calendar_letter_is_not_reassigned():
     """달력 칸을 걷으며 놓은 글자 `c`(#2348 판 3)는 다른 칸에 다시 주지 않는다."""
     assert "c" not in hotkeys.factory().values()
+
+
+def test_batch_place_tab_strip_row():
+    """배치 자리 탭 줄 키(이슈 #20223 판 1, r3 판단 48·몫 5) — ← → 는 옮기며 고르고 Home·End 는 끝. 탭 줄은 데스크톱에서만 서므로
+    `?` 에도 데스크톱(`html.bt-js:not(.bt-phone)`)에서만 선다. 폰은 절 머리 줄(r2 몫 8)이 `html.bt-phone` 에서만 선다 — 기기 표지는
+    web/batch.js 가 단다(키 표 `when` 은 선택자만 본다)."""
+    tab = [r for r in keytable.ROWS if r.when == "html.bt-js:not(.bt-phone) [data-bt-tabs]"]
+    assert len(tab) == 1
+    r = tab[0]
+    assert r.keys == ("←", "→", "Home", "End") and r.grp == "목록과 상세 칸"
+    assert r.d == "(자리 탭 줄) 자리 바꾸기" and r.where == "배치"
+    assert r.since == "2026-12-11" and not r.chg
+    sec = [r for r in keytable.ROWS if r.when == "html.bt-phone [data-bt-sec]"]
+    assert len(sec) == 1
+    s = sec[0]
+    assert s.keys == ("Tab", "Enter") and s.grp == "목록과 상세 칸" and s.where == "배치"
+    assert s.d == "(자리 절 머리) 절 머리로 · 절 펴기·접기" and s.since == "2026-12-11" and not s.chg
+    assert not [x for x in keytable.ROWS if x.when == "[data-bt-tabs]"]
+    j = keytable.as_json()
+    assert "html.bt-js:not(.bt-phone) [data-bt-tabs]" in j and "html.bt-phone [data-bt-sec]" in j
+    assert "bt-phone" in ui.BATCH_JS

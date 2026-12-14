@@ -110,7 +110,7 @@ def test_init_twice_is_idempotent(tmp_path):
     # 씨앗 「나」(아이디 없는 사람)는 꺼졌고 클로드 행은 그대로다
     assert [u for u in users if u[1] == "person"] == [(1, "person", "", 1)]
     assert "(새로 정했다)" in p1.stdout and "(새로 정했다)" not in p2.stdout
-    # 서버 표 넷이 섰다
+    # 서버 표(schema.TABLES)가 모두 섰다
     have = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert set(schema.TABLES) <= have
     c.close()

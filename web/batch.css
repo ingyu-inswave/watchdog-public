@@ -15,13 +15,71 @@
 .bt-health>.msr,.bt-note>.msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:calc(21px * var(--uz, 1));color:var(--muted)}
 .bt-health.ok>.msr,.bt-note.ok>.msr{color:var(--ok)}
 .bt-health.bad>.msr,.bt-health.bad b{color:var(--danger)}
+.bt-hp a{font-weight:600}
 
-/* 절 — 머리(이름·수·오른쪽 글), 격자, 접힌 나머지 */
+/* 자리 판(이슈 #20223 판 1, 시안 r3) — `details[data-bt-sec]` 하나가 데스크톱 탭 판이자 폰 자리 절이다. 머리(접이 머리이자 h2)는
+   스크립트가 없으면 판마다 서고(판이 모두 쌓인다), 탭 고르기·폰 한 자리 펴기는 화면 스크립트(web/batch.js ③) 몫이다.
+   `html.bt-js` 는 본문 맨 앞 인라인 한 줄이 판을 그리기 전에 단다(판단 73) — 스크립트가 없으면 탭 줄 없이 2회차 꼴이다 */
+.bt-tabs{display:none}
+/* 자리 탭 줄(판단 44·45) — 현황 탭 줄 `.itabs`(web/infra.css) 꼴 그대로: 40px, 고른 탭은 글자색 + 아래 2px 강조, 탈 난 탭은 위험 표지 + 수.
+   `.th` 는 거르는 동안 맞은 수 칸이다(web/listfind.js). 데스크톱에서만 — 폰은 자리 절 머리가 세로 탭 노릇을 한다(판단 47) */
+@media not all and (max-width:1179px) and (pointer:coarse){
+  html.bt-js .bt-tabs{display:flex;align-items:center;gap:4px;margin:0 0 16px;border-bottom:1px solid var(--border);font-size:calc(14px * var(--uz, 1));line-height:1.5;
+    overflow-x:auto;scrollbar-width:none}
+  html.bt-js [data-wd-tiles]:not(.filtering)>.bt-sec:not(.sel){display:none}
+  html.bt-js [data-wd-tiles]:not(.filtering)>.bt-sec>.bt-sh{display:none}
+  html.bt-js [data-wd-tiles]:not(.filtering)>.bt-sec{margin-top:0}
+  /* 거르는 동안 데스크톱 판 머리는 제목일 뿐 — 접히지 않는다(판단 82, 누름은 web/batch.js 가 막는다) */
+  html.bt-js .bt-sec>.bt-sh{cursor:default}
+  html.bt-js .bt-sec>.bt-sh>.sh-ic{display:none}
+  /* 0건이면 탭 줄도 숨는다(판단 50) — 위 display:flex 가 거르기가 붙인 hidden 을 덮지 않게 */
+  html.bt-js .bt-tabs[hidden]{display:none}
+}
+.bt-tabs::-webkit-scrollbar{display:none}
+.bt-tabs a.tab{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:40px;padding:0 16px;color:var(--muted);text-decoration:none;
+  white-space:nowrap;font-variant-numeric:tabular-nums}
+.bt-tabs a.tab[aria-selected=true]{color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+@media (hover:hover){.bt-tabs a.tab:hover{color:var(--text)}}
+.bt-tabs a.tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.bt-tabs .tc{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--danger)}
+.bt-tabs .mk{position:static;display:inline-block;width:8px;height:8px;flex:none;border-radius:1px;background:var(--danger);transition:none}
+.bt-tabs .mk::before,.bt-tabs .mk::after{display:none}
+.bt-tabs .th{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.bt-tabs .th:empty{display:none}
+/* 거르는 동안은 모든 판이 함께 보이니 고른 탭 강조를 끈다(시안 r3 — 탭 누름은 그 판으로 굴리기만 한다) */
+.bt-tabs.filtering a.tab[aria-selected=true]{box-shadow:none;font-weight:400}
 .bt-sec{margin:16px 0}
-.bt-sh{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 8px;margin:0 0 8px;line-height:1.5;font-variant-numeric:tabular-nums}
+.bt-sec>summary{list-style:none;cursor:pointer}
+.bt-sec>summary::-webkit-details-marker,.bt-ons>summary::-webkit-details-marker{display:none}
+.bt-sh{display:flex;align-items:center;flex-wrap:wrap;gap:0 8px;min-height:32px;margin:0 0 8px;padding:0 4px;border-radius:4px;line-height:1.5;
+  font-variant-numeric:tabular-nums}
 .bt-sh h2{margin:0;font-size:calc(14px * var(--uz, 1));font-weight:600}
-.bt-n,.bt-r{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
-.bt-r{margin-left:auto}
+.bt-sh>.sh-ic{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted);transform:rotate(180deg);transition:transform var(--t-med) var(--ease-std)}
+.bt-sec:not([open])>.bt-sh>.sh-ic{transform:none}
+.bt-sh:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.c-bad,.t-bad{display:inline-flex;align-items:center;gap:2px;color:var(--danger);font-weight:600}
+.c-bad>.msr,.t-bad>.msr{font-size:calc(16px * var(--uz, 1))}
+.t-bad{vertical-align:bottom}
+/* 판 맨 위 한 줄(저장소 밖·옛 행의 뜻, 판단 57·85) */
+.bt-lead{margin:0 0 8px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums}
+/* 갈래(설계서 2.2.1, 판단 52~56) — 글 한 줄 머리(상자 없음). 글은 batch.py 의 TIER_MINE·TIER_TEAM·TIER_SERVER */
+.bt-tier{margin:0 0 24px}
+.bt-tier:last-child{margin-bottom:16px}
+.bt-th{display:flex;align-items:center;flex-wrap:wrap;gap:0 8px;min-height:32px;margin:0 0 8px;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;
+  font-variant-numeric:tabular-nums}
+.bt-th .who{font-weight:400;color:var(--muted)}
+.bt-th .bt-n{margin-left:auto;font-weight:400}
+/* 켜짐 접이(r2 판단 36) — 데스크톱은 머리를 숨기고 늘 펼친다. 폰은 접이 한 줄(아래 폰 규칙) */
+.bt-ons>summary{display:none}
+.tilegrid+.bt-ons>.tilegrid:first-of-type,.bt-ons+.tilegrid,.tilegrid+.tilegrid{margin-top:8px}
+/* 공용 갈래의 조각 줄(판단 83) — 글은 조각, 상자·아이콘은 핵심. 링크를 품어 행 전체 링크가 아니다 */
+.bt-team{display:flex;align-items:flex-start;gap:12px;min-height:48px;margin:0;padding:12px;border-radius:8px;box-shadow:inset 0 0 0 1px var(--border);
+  background:var(--surface);font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.bt-team>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.bt-team[hidden]{display:none}
+.tilegrid+.bt-team{margin-top:8px}
+.bt-end{margin-top:16px}
+.bt-n{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .bt-sec .tilegrid{gap:8px;margin:0;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));grid-auto-flow:row dense}
 @media (min-width:900px){.bt-sec .tilegrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 /* 펼친 타일은 격자 한 줄을 다 쓰고, 그 앞에 남은 빈 칸은 뒤 타일이 채운다(위 `dense`). 화면 순서는 바뀌어도 키 순서는 문서 순서
@@ -50,12 +108,15 @@
 .bt-name,.bt-tail{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.5}
 .bt-name{font-size:calc(14px * var(--uz, 1));font-weight:600}
 .bt-tail{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+/* 꼬리는 두 줄까지 접혀 선다(이슈 #20223 Task 8) — 실제 셸 1280 은 서랍이 서 꼬리 칸이 265px 라 한 줄 말줄임이 「다음 …」을 잘랐다.
+   두 줄을 넘는 글만 끝이 잘린다. 펼친 타일은 종전대로 다 보인다 */
+.bt-tail{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal}
 .bt>details[open]>summary .bt-name{font-size:calc(16px * var(--uz, 1))}
-.bt>details[open]>summary .bt-tail{white-space:normal}
+.bt>details[open]>summary .bt-tail{display:block;-webkit-line-clamp:none;white-space:normal}
 .bt-warn{color:var(--warn)}
 .st-fail .bt-ic,.st-fail .bt-st,.st-miss .bt-ic,.st-miss .bt-st{color:var(--danger)}
 .st-recovered .bt-ic,.st-recovered .bt-st{color:var(--warn)}
-.bt-ic .w-on,.bt-st .w-on{color:var(--ok)}
+.bt-ic .w-on,.bt-st .w-on{color:var(--muted)}
 .bt-ic .w-off,.bt-st .w-off{color:var(--muted)}
 
 /* 펼친 칸 — 왼쪽 값, 오른쪽 스위치와 단추, 그 아래 지난 실행. 좁으면 한 줄로 쌓는다 */
@@ -128,10 +189,11 @@
 /* 폰(터치)은 격자가 아니라 이어진 행이다 — 화면 끝까지 가는 흰 바탕에 행 사이 선, 누르는 자리 44px 이상 */
 @media (max-width:1179px) and (pointer:coarse){
   .bt-health{margin:0 -10px 12px;padding:12px 16px;border-width:1px 0;border-radius:0}
-  .bt-sec{margin:16px -10px}
-  .bt-sh{padding:0 16px}
+  /* 행이 펼쳐 나가는 10px 를 감싸개가 같이 펼쳐 품는다 — 안 그러면 감싸개(380)보다 행(390)이 길어 감싸개가 10px 넘친다(이슈 #20410).
+     감싸개 안쪽 여백을 같은 10px 로 두어 행·절 머리 자리는 오늘 그대로다 */
+  [data-wd-tiles]{margin:0 -10px;padding:0 10px}
   .bt-sec .tilegrid,.bt-more[open]>.tilegrid{display:block;margin:0;background:var(--surface);border-top:1px solid var(--border)}
-  .bt-sec>.tilegrid:last-child,.bt-more{border-bottom:1px solid var(--border)}
+  .bt-more{border-bottom:1px solid var(--border)}
   .bt{border:0;border-radius:0;background:none}
   .bt:not([hidden])~.bt::before{content:"";display:block;margin-left:48px;border-top:1px solid var(--border)}
   .bt>details>summary,.bt>details[open]>summary{min-height:64px;padding:8px 16px;border-radius:0}
@@ -158,13 +220,125 @@
   .sheet.sdet.on:not(.full)~.nx-toast{bottom:calc(58dvh + 8px)}
 }
 
-/* 저장소 줄(이슈 #20168) — 저장소 작업은 설정 화면 머지 큐 카드가 들어 타일에서 빠지고, 저장소마다 이 한 줄이 그 카드로 잇는다 */
-.bt-mqs{display:flex;flex-direction:column;gap:4px;margin:0 0 12px}
-.bt-mq{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 12px;border:1px solid var(--border);border-radius:8px;
-  background:var(--surface);color:inherit;text-decoration:none;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
-.bt-mqs[hidden],.bt-mq[hidden]{display:none}   /* 거르기가 붙인 hidden 을 위 display:flex 가 덮지 않게 */
-.bt-mq:hover{border-color:var(--accent)}
-.bt-mq b{font-weight:600}
-.bt-mq>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted)}
-.bt-mq>span:not(.msr){flex:1;min-width:0}
-.bt-mq .bad{color:var(--danger);font-weight:600}
+/* 머지 큐 줄(이슈 #20168 → #20223, r2 판단 3·10·11·12) — 그 자리 첫 갈래 머리 바로 아래, 타일과 같은 두 줄 행. 탈 난 둘째 줄은
+   말줄임 없이 잡마다 한 줄로 접힌다 */
+.bt-mq{display:flex;align-items:center;gap:12px;min-height:48px;margin:0 0 8px;padding:4px 12px;border:0;box-shadow:inset 0 0 0 1px var(--border);border-radius:8px;
+  background:var(--surface);color:inherit;text-decoration:none;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.bt-mq[hidden]{display:none}   /* 거르기가 붙인 hidden 을 위 display:flex 가 덮지 않게 */
+.bt-mq:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (hover:hover){.bt-mq:hover{box-shadow:inset 0 0 0 1px var(--accent)}}
+.mq-ic,.mq-go{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.mq-tx{flex:1;min-width:0;display:block}
+.mq-1,.mq-2{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mq-2.bad{white-space:normal;overflow:visible}
+.mq-b{display:block}
+.mq-1{font-size:calc(14px * var(--uz, 1))}
+.mq-2{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* 폰 — 자리 절 머리 48px, 갈래 머리 40px, 가장자리 16px. 갈래가 하나뿐인 자리는 갈래 머리 수를 숨긴다(판 머리 수와 같다, 판단 54) */
+@media (max-width:1179px) and (pointer:coarse){
+  .bt-sh{min-height:48px;margin:0;padding:0 16px;border-radius:0;border-bottom:1px solid var(--border);background:var(--bg)}
+  .bt-sh:focus-visible{outline-offset:-2px}
+  .bt-sec[open]>.bt-sh{border-bottom:0}
+  .sec-b{background:var(--surface);border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin-bottom:16px}
+  .bt-sec{margin:0 -10px}
+  .bt-sec .tilegrid,.bt-more[open]>.tilegrid{border-top:0;background:none}
+  .bt-tier{margin:0}
+  .bt-tier+.bt-tier{border-top:1px solid var(--border)}
+  .bt-th{min-height:40px;margin:0;padding:0 16px}
+  .bt-tier:only-of-type .bt-th .bt-n{display:none}
+  .bt-lead{margin:0;padding:8px 16px 0}
+  .bt-lead .ld-n{display:none}
+  .bt-mq{min-height:64px;margin:0;padding:8px 16px;box-shadow:none;border-radius:0;background:none}
+  .bt-mq+.tilegrid .bt:first-child::before{content:"";display:block;margin-left:48px;border-top:1px solid var(--border)}
+  .bt-ons>summary{display:flex;align-items:center;gap:12px;min-height:48px;padding:4px 16px;color:var(--muted);font-size:calc(14px * var(--uz, 1));list-style:none;cursor:pointer;
+    font-variant-numeric:tabular-nums}
+  .bt-ons>summary>.msr{flex:none;font-size:calc(20px * var(--uz, 1));transition:transform var(--t-med) var(--ease-std)}
+  .bt-ons[open]>summary>.msr{transform:rotate(180deg)}
+  .bt-ons{border-top:1px solid var(--border)}
+  .bt-ons[open]>summary{border-bottom:1px solid var(--border)}
+  .bt-ons .bt-more>summary{display:none}
+  .bt-ons .bt-more{border-top:0;border-bottom:0}
+  .bt-ons+.tilegrid,.tilegrid+.tilegrid,.tilegrid+.bt-ons>.tilegrid:first-of-type{margin:0;border-top:1px solid var(--border)}
+  .bt-team{margin:0;padding:12px 16px;border-radius:0;box-shadow:none;background:none}
+  .tilegrid+.bt-team{margin-top:0;border-top:1px solid var(--border)}
+  .bt-end{margin:0;padding:8px 16px}
+  /* 처음 열림(사용자 결정 20223.5)은 스크립트가 탈 없는 절과 탈 난 절의 켜짐 접이를 닫는다 — 끝나기(`bt-ready`) 전 첫 그림에서
+     먼저 가려 펼친 판이 번쩍이지 않게 한다. 스크립트가 없으면(`bt-js` 없음) 가리지 않는다 */
+  html.bt-js:not(.bt-ready) [data-wd-tiles]>.bt-sec[data-trouble="0"]>.sec-b,
+  html.bt-js:not(.bt-ready) [data-wd-tiles]>.bt-sec[data-trouble="1"] .bt-ons>:not(summary){display:none}
+  html.bt-js:not(.bt-ready) [data-wd-tiles]>.bt-sec[data-trouble="0"]>.bt-sh>.sh-ic{transform:none}
+  /* 시트 머리 맨 위 「자리 · 갈래」(r3 몫 10) — 제목 줄 위 작은 한 줄 */
+  .sheet .sd-head:has(>.sd-place){flex-wrap:wrap;row-gap:0}
+  .sheet .sd-head>.sd-place{flex:1 0 100%;margin:0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+}
+@media (prefers-reduced-motion:reduce){.bt-sh>.sh-ic,.bt-ons>summary>.msr{transition:none}}
+/* systemd 타이머 행(이슈 #20223 판 2, 화면 결정서 T3~T17) — 갈래 끝 「systemd 타이머 n」 묶음·못 읽음·읽기 실패 줄·보기만 줄 */
+.bt-tmr{margin-top:16px}
+.bt-tmh{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;margin:0 0 8px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);word-break:keep-all;overflow-wrap:anywhere}
+.bt-tmh b{font-size:calc(14px * var(--uz, 1));font-weight:600;color:var(--text)}
+.bt-tmw{display:flex;align-items:flex-start;gap:8px;margin:0 0 8px;padding:8px 12px;border:1px solid var(--warn);border-radius:8px;background:var(--warn-bg);color:var(--text);font-size:calc(12px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.bt-tmw>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--warn)}
+.bt-tmw.idle{border-color:var(--border);background:var(--surface)}
+.bt-tmw.idle>.msr{color:var(--muted)}
+.bt-tmw b{font-weight:600}
+.bt-tmw code,.bt-t code{word-break:keep-all;overflow-wrap:break-word}
+.bt-raw{display:block;margin-top:4px}
+.bt-ro{display:flex;align-items:flex-start;gap:8px;margin:12px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.bt-ro>.msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.bt-jn{margin:4px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.bt-run .bt-why{display:block;margin-top:4px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.bt-vals .bt-d{display:block}
+.bt-tog{margin:0}
+.bt.st-run .bt-ic .msr{color:var(--text)}
+.bt-pri[disabled]{opacity:.5;cursor:not-allowed}
+.bt-t.st-on .bt-ic,.bt-t.st-off .bt-ic,.bt-t.st-off .bt-st,.bt-t.st-unknown .bt-ic{color:var(--muted)}
+.bt-un code{white-space:nowrap}
+@media (max-width:1179px) and (pointer:coarse){
+  .bt-tmr{margin-top:0}
+  .bt-tmh{margin:0;padding:8px 16px 0}
+  .bt-tmh b{display:none}
+  .bt-tmw{margin:8px 16px}
+  .bt-tmr .bt-more>summary{display:none}
+}
+/* 팀 서버 갈래(이슈 #20223 판 3, 결정서 P1·P4~P10) — 팀원 머리 표지, 대기·도는 중 타일, 지난 실행 출력 꼬리·더 받기·못 받음, 못 닿을 때
+   손잡이 까닭, 스케줄 편집 「요일·시각 / 분마다」. 색은 의미 토큰, 간격은 4의 배수 */
+.bt-th .bt-adm{display:inline-flex;align-items:center;gap:4px;font-size:calc(12px * var(--uz, 1));font-weight:400;color:var(--muted)}
+.bt-th .bt-adm>.msr{font-size:calc(16px * var(--uz, 1))}
+.bt-ons+.bt-team,.bt-tmh+.bt-team,.bt-tmw+.bt-team{margin-top:8px}
+.bt-tm.st-wait .bt-ic,.bt-tm.st-wait .bt-st,.bt-tm.st-run .bt-ic{color:var(--text)}
+.bt-tm.st-wait .bt-st,.bt-tm.st-run .bt-st{font-weight:600}
+.bt-tm.st-on .bt-ic,.bt-tm.st-off .bt-ic{color:var(--muted)}
+.bt-runs .idle>.msr{color:var(--text)}
+.bt-out{flex:1 1 100%;min-width:0;margin:4px 0 0 24px}
+.bt-out>summary{display:inline-flex;align-items:center;gap:4px;min-height:24px;list-style:none;cursor:pointer;color:var(--accent)}
+.bt-out>summary::-webkit-details-marker{display:none}
+.bt-out>summary .msr{font-size:calc(16px * var(--uz, 1));color:inherit}
+.bt-out>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.bt-out pre{margin:4px 0 0;padding:8px 12px;max-height:calc(216px * var(--uz, 1));overflow:auto;border-radius:8px;background:var(--surface-2);color:var(--text);
+  font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:calc(12px * var(--uz, 1));line-height:1.5;white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere}
+.bt-hm{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:8px 0 0}
+.bt-hm .bt-b .msr,.bt-herr .bt-b .msr{font-size:calc(20px * var(--uz, 1))}
+.bt-hload{display:flex;align-items:center;gap:8px}
+.bt-hload>.msr{font-size:calc(20px * var(--uz, 1))}
+.bt-herr{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--text)}
+.bt-herr>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--warn)}
+.bt-herr>span{flex:1 1 240px;min-width:0}
+.bt-acts>.bt-why{display:flex;align-items:flex-start;gap:8px;margin:8px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.bt-acts>.bt-why>.msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.bt-sw[disabled]{cursor:not-allowed;opacity:.5}
+.bt-kind{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 8px}
+.bt-kind label{display:inline-flex;align-items:center;gap:8px;min-height:32px}
+.bt-iv{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.bt-iv label{display:inline-flex;align-items:center;gap:8px}
+.bt-iv select{width:auto}
+.bt-iv [data-iv-hint]{flex-basis:100%;font-variant-numeric:tabular-nums}
+@media (max-width:1179px) and (pointer:coarse){
+  .bt-th .bt-adm{order:3;flex-basis:100%;padding-bottom:8px}
+  .bt-tier[data-run=server] .bt-tmh{padding:8px 16px}
+  .bt-tier[data-run=server] .bt-tmw{margin:8px 16px}
+  .bt-ons+.bt-team,.bt-tmh+.bt-team,.bt-tmw+.bt-team{margin-top:0;border-top:1px solid var(--border)}
+  .bt-out{margin-left:0}
+  .bt-out>summary{min-height:44px}
+  .bt-kind label{min-height:44px}
+}

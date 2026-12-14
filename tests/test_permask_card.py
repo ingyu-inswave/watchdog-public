@@ -206,7 +206,9 @@ def test_issue_card_notification_opens_the_talk_face_at_the_round(conn, phone):
     assert obj["notified"] is True and obj["wait"] is True
     url = config.console_url(config.OPS_SVC_BASE, f"/issues/{iid}/talk#s-{sd.BG}")
     n = phone[-1]
-    assert (n["title"], n["url"]) == ("질문 카드: s", url)
+    # 꼴 손질(판 3) — 이슈 번호·제목이 머리, 질문 카드 글은 요지
+    assert (n["title"], n["url"]) == ("답 필요 · #1 대화 이슈", url)
+    assert n["body"] == "질문 카드: s — AskUserQuestion\n→ 대화"
     assert n["actions"] == [{"action": "view", "label": "열기", "url": url}]
     assert obj["key"] not in json.dumps(n, ensure_ascii=False)
     led = conn.execute("SELECT issue_id, dedup, url FROM notification WHERE kind='perm_ask'").fetchone()
@@ -216,7 +218,7 @@ def test_issue_card_notification_opens_the_talk_face_at_the_round(conn, phone):
 def test_unattached_card_notification_keeps_the_perm_page(conn, phone):
     code, obj = permask.api_create(conn, json.dumps(CARD).encode())
     n = phone[-1]
-    assert n["url"] == permask.page_url(obj["key"]) and n["title"] == "권한 요청: s"
+    assert n["url"] == permask.page_url(obj["key"]) and n["title"] == "답 필요 · 권한 요청: s"
 
 
 def test_issue_card_expiry_says_answer_in_the_issue(conn, phone):
@@ -224,9 +226,9 @@ def test_issue_card_expiry_says_answer_in_the_issue(conn, phone):
     rid = permask.api_create(conn, json.dumps(CARD).encode())[1]["id"]
     assert permask.expire(conn, rid) == ("expired", "")
     n = phone[-1]
-    assert "질문 카드 30분" in n["title"] and "터미널로 넘김" not in n["title"]
-    assert n["title"] == "질문 카드 30분 — 세션이 답을 기다리며 턴을 끝냈다"
-    assert n["body"] == "이슈 화면에서 답을 보내면 이어 간다"
+    assert "질문 카드 30분" in n["body"] and "터미널로 넘김" not in n["title"] + n["body"]
+    assert n["title"] == "답 필요 · #1 대화 이슈"            # 꼴 손질(판 3) — 옛 제목 글은 요지로 갔다
+    assert n["body"] == "질문 카드 30분 — 세션이 답을 기다리며 턴을 끝냈다\n→ 대화"
     assert n["url"] == config.console_url(config.OPS_SVC_BASE, f"/issues/{iid}/talk#s-{sd.BG}")
     led = conn.execute("SELECT dedup FROM notification ORDER BY id DESC").fetchone()
     assert led["dedup"] == f"perm_ask_expired:{rid}"
@@ -236,7 +238,7 @@ def test_permission_expiry_still_hands_to_the_terminal(conn, phone):
     rid = permask.api_create(conn, json.dumps({"session_id": sd.SID, "session_name": "s", "tool_name": "Bash",
                                                 "tool_input": {"command": "ls"}}).encode())[1]["id"]
     permask.expire(conn, rid)
-    assert phone[-1]["title"] == "권한 요청 마감 지남: s"
+    assert phone[-1]["title"] == "답 필요 · 권한 요청 마감 지남: s"
 
 
 def test_permission_expiry_opens_the_issue_talk_face(conn, phone):

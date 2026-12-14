@@ -1449,8 +1449,8 @@ def test_run_label_session_job_says_launched_not_success():
     assert batch.run_label(sess, 1, "세션 abcd1234 발사") == "발사함"
     assert batch.run_label(sess, 1, "[수동] 세션 abcd1234 발사\n모델 opus") == "발사함"
     assert batch.run_label(sess, 1, "발사(id 못 읽음)") == "발사함"
-    assert batch.run_label(sess, 1, "[수동] 게이트 — 발사 안 함: 진행 중인 push 세션") == "안 띄움"
-    assert batch.run_label(sess, 1, "건너뜀 — 18:00 스케줄에 흡수") == "안 띄움"
+    assert batch.run_label(sess, 1, "[수동] 게이트 — 발사 안 함: 진행 중인 push 세션") == "건너뜀"
+    assert batch.run_label(sess, 1, "건너뜀 — 18:00 스케줄에 흡수") == "건너뜀"
     assert batch.run_label(sess, 0, "발사 실패 rc=1: x") == "실패"
     assert batch.run_label(cmd, 1, "queued #3") == "성공"
     assert batch.run_label(cmd, 0, "queued #3") == "실패"
@@ -1479,8 +1479,16 @@ def test_session_job_card_says_launched_with_where_the_result_is():
     hist = _runs_html(html)
     assert ["발사함" in h for h in hist] == [True, True, False, False]
     assert f'title="{batch.SESSION_RESULT_NOTE}"' in hist[0]      # 결과가 어디 있는지 툴팁
-    assert ">안 띄움<" in hist[2] and ">실패<" in hist[3]
+    assert ">건너뜀<" in hist[2] and ">실패<" in hist[3]
+    assert f'title="{batch.SKIP_NOTE}"' in hist[2]                # 건너뜀도 뜻을 툴팁으로(r3 판단 68)
     assert "성공" not in "".join(hist)
+
+
+def test_run_marks_one_icon_one_meaning():
+    """지난 실행 줄 아이콘(r3 판단 66) — 초록은 확인된 「성공」에만, 발사함·시작함은 회색 재생, 건너뜀은 회색 체크."""
+    assert batch._RUN_MARK == {"실패": ("bad", "report_problem"), "건너뜀": ("idle", "check"),
+                               "시작함": ("idle", "play_circle"), batch.LAUNCHED_LABEL: ("idle", "play_circle")}
+    assert batch.SKIP_NOTE.startswith("「건너뜀」은 예정대로 돌았지만 띄울 일이 없었다는 기록이다")
 
 
 def test_command_job_card_keeps_success():
@@ -1501,8 +1509,8 @@ def test_batch_page_carries_session_result_note(tmp_path, monkeypatch):
     conn.close()
 
     html = batch.render_page("t", now=THU)
-    assert f'<p class="meta">{batch.SESSION_RESULT_NOTE}</p>' in html
-    assert "발사함" in html
+    assert f'<p class="meta">{batch.SESSION_RESULT_NOTE}</p><p class="meta">{batch.SKIP_NOTE}</p>' in html
+    assert "발사함" in html and "안 띄움" not in html
 
 # ── next_run_at — 다음 회차 시각(이슈 #2415 Task 3) ─────────────────────────
 

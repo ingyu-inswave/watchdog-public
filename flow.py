@@ -98,6 +98,24 @@ NO_MERGE_CLOSED = "요청 없이 닫힌 이슈"
 # 한 이름으로 졌다 — 터미널 붙기는 「터미널」, 물음에 답하러 붙는 것은 「답하기」(결정 답하기와 아이콘으로 갈린다),
 # 끊긴 회차를 새로 띄우는 것은 「다시 띄우기」다(이슈 #1117 — 정상 종료·세움 회차는 내 차례에 서지 않는다). 대기 행의
 # 띄우기(첫 발사, 세운 회차, 7일 지난 회차 끝)는 「띄우기」로 남는다.
+# 대기 칸 차례 설정 공장값(이슈 #20421) — `defaults.SPECS` 의 `issues.order_*`·`issues.next_n` 공장값과 같다. 제안 카드 상한 5 는 안전 막이라 코드 상수다.
+WAIT_DEFAULT = {"stall": "stall", "urgent": True, "human": True, "age": "old", "next_n": 3}
+NEXT_MAX = 5
+
+
+def wait_prefs(conn, user=None):
+    """보는 사람의 대기 칸 차례 설정(이슈 #20421 §4) — `WAIT_DEFAULT` 와 같은 열쇠. 못 읽으면 공장값이다(설정 하나 때문에 목록이 서면 안 된다,
+    `flow_view.title_lines` 와 같은 관용). `next_n` 은 `NEXT_MAX` 로 자른다."""
+    try:
+        return {"stall": defaults.get(conn, "issues.order_stall", user),
+                "urgent": defaults.get(conn, "issues.order_urgent", user),
+                "human": defaults.get(conn, "issues.order_human", user),
+                "age": defaults.get(conn, "issues.order_age", user),
+                "next_n": min(int(defaults.get(conn, "issues.next_n", user)), NEXT_MAX)}
+    except Exception:  # noqa: BLE001
+        return dict(WAIT_DEFAULT)
+
+
 ACTION_LABEL = {"answer": "답하기", "reply": "답하기", "terminal": "터미널", "launch": "띄우기",
                 "relaunch": "다시 띄우기", "open": "열기", "approve": "승인", "retry": "재시도", "log": "로그",
                 "report": "리포트", "perm": sl.PERM_LABEL}
@@ -689,7 +707,7 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
             "evidence": dict(((srow or {}).get("steps") or {}).get("evidence") or {}),
             # 동작 판의 줄(`flow_view.panel_lines`)이 읽는 표시 이슈 자신의 값 — 상태 전이는 표시 행 자신이 대상이다
             "issue": {k: issue.get(k) for k in ("id", "state", "archived_until", "wait_since", "wait_note", "pinned", "_pinned",
-                                                "prio", "size", "due")},
+                                                "prio", "size", "due", "created", "tags", "owner_hint")},
             # 오래 끊긴 회차 접이에는 다시 띄우기만 든다 — 답, 승인, 재시도가 걸린 행은 접지 않는다
             # 사슬 판정이 끊김이라고 한 것도 접지 않는다 — 접혀서 잊힌 것이 이 갈래를 만든 까닭이다(이슈 #20018)
             "old_relaunch": act == "relaunch" and not turned and (srow.get("wait_min") or 0) > sl.OLD_RELAUNCH_MIN,
@@ -746,7 +764,7 @@ def _turn_cell(turn, issue, srow):
 
 # 끝난 행 사실 칸(이슈 #2417)의 기본값 — 모든 행이 같은 열쇠를 갖는다. 값은 `rows` 가 재료(`ffacts`·`followups`)로 채운다
 def _done_defaults():
-    return {"verdict": "", "old": False, "fups": [], "fu_open": 0, "fu_missing": False, "rep_n": None, "promoted_from": None,
+    return {"verdict": "", "old": False, "fups": [], "fu_open": 0, "fu_missing": False, "handed_to": "", "rep_n": None, "promoted_from": None,
             "rep_last": None, "rep_title": "", "files_n": 0, "sess_n": 0, "mine": "", "talk_href": "",
             "team": False, "exc": False, "ask_iid": None}
 
@@ -798,9 +816,9 @@ def _mins(at, now):
     return None if d is None or now is None else max(0, int((now - d).total_seconds() // 60))
 
 
-def _sort_key(r, order, now):
+def _sort_key(r, order, now, wait=None):
     """묶음 안 순서. 내 차례: 답할 것이 오래 기다린 순, 그 뒤 다시 띄울 것·닫을 것이 최근 멈춘 순(세션 목록과 같다).
-    예약: 이른 날짜 순, 같은 날은 번호 순, 사건을 기다리는 예약은 그 뒤. 진행 중·대기: `/issues` 정렬(순위). 최근 끝남: 늦게
+    예약: 이른 날짜 순, 같은 날은 번호 순, 사건을 기다리는 예약은 그 뒤. 진행 중: `/issues` 정렬(순위). 대기: `wait_key`(이슈 #20421). 최근 끝남: 늦게
     닫힌 순. 이슈 없는 행은 묶음 끝."""
     pos = order.get(r["iid"], len(order)) if r["iid"] is not None else len(order) + 1
     if r["bucket"] == "me":
@@ -819,7 +837,24 @@ def _sort_key(r, order, now):
         # 일이 끝난 처음 이슈 행은 일 끝 시각(닫힌 시각보다 늦으면, `rows` 가 단 `work_end`)이 열쇠다(이슈 #20134 판단 55)
         at = r.get("end_at") if r.get("layer") == "round" else (r.get("work_end") or r.get("done_at"))
         return (_VERDICT_RANK.get(r.get("verdict"), len(VERDICTS)), bool(r.get("old")), sl._neg(at or ""), pos)
+    if r["bucket"] == "wait":
+        return wait_key(r, wait, pos)
     return (0, 0, pos)
+
+
+def wait_key(r, prefs=None, pos=0):
+    """대기 칸 차례 열쇠(이슈 #20421 §3.1) — 멈춤(띄운 적 있음) › 급함·마감 › 사람 몫 › 나이 › `/issues` 순위. 끈 열쇠는 빠진다.
+    만든 날이 없는 행은 나이 열쇠에서 끝이다. `rows` 정렬과 `nextcard.picks` 가 같이 쓴다 — 두 벌을 두지 않는다."""
+    p = prefs or WAIT_DEFAULT
+    stall = int(r.get("sess_n") or 0) > 0
+    key = ((not stall) if p["stall"] == "stall" else stall,)
+    if p["urgent"]:
+        key += tuple(r.get("urg") or (2, True, ""))
+    if p["human"]:
+        key += (r.get("dg") != "tidy",)
+    created = r.get("created") or ""
+    key += (created == "", created if p["age"] == "old" else sl._neg(created))
+    return key + (pos,)
 
 
 # ── 끝난 행 판정(이슈 #2417) ────────────────────────────────────────────────
@@ -971,23 +1006,28 @@ def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pendi
         r["verdict"] = verdict_of(r["fups"], round_end=r.get("layer") == "round", team=team_row)
         if r.get("layer") == "closed":
             # 인계가 가리킨 것이 남겨 둔 것뿐이면 찾은 것이다 — 후속에서 뺐다고 「못 찾음」이라 하지 않는다(이슈 #20134 경우 5)
+            # 받은 이슈가 없어도 사람 몫·머지 큐로 넘긴 인계는 받은 곳이 있다(이슈 #20416) — `handed_to` 에 그 갈래를 싣고 못 찾음이 아니다.
+            # 행 열쇠 `recv` 는 받은 요청의 보낸 사람이라 쓰지 않는다 — 끝남 기본값이 그것을 빈 값으로 덮어 받은 요청이 사라졌다(이슈 #20417)
+            handed = (f or {}).get("recv") or "" if not team_row and not r["fups"] else ""
+            r["handed_to"] = handed
             r["fu_missing"] = (not team_row and not r["fups"] and (f or {}).get("end_kind") == "인계"
-                               and not left_fu)
+                               and not left_fu and not handed)
             r["old"] = r["verdict"] in ("launch", "check") and _older(r.get("done_at"), now)
 
 
 def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blockers=None, branches=None,
          viewer=None, sess_users=None, member_issues=None, pending=None, exceptions=None, followups=None, ffacts=None,
          team=None, sess_pending=False, cards=frozenset(), sessions=None, stages=None, repo_of=None, works=None,
-         free_scope=None, kids=None, login="", models=None, model_dflt=("", ""), block_sess=None, promoted=None):
+         free_scope=None, kids=None, login="", models=None, model_dflt=("", ""), block_sess=None, promoted=None, wait_order=None, parents_open=frozenset()):
     """재료 → 작업 흐름 행 목록(묶음 순, 묶음 안 정렬까지). 순수 함수.
 
     issues: `collapse_chains` 를 거친 사슬 대표 행(정렬 그대로). `_members`(사슬 구성원 [{id, state, done_at}])가
       있으면 세션과 요청을 구성원 id 로 붙인다 — 없으면 행 자신만.
     sess_rows: `sessionlist.list_rows_with_hidden` 행. merges: `tracker.merge_reqs` **전체**(해소 판정이 전체 행을 본다).
     cards: 결정 칸이 세는 질문 카드의 이슈 id(`_card_issues`).
-    dcounts: 이슈 id → 열린 결정 수. today: `YYYY-MM-DD`(쓰지 않는다 — 최근 끝남은 날짜로 자르지 않는다, 이슈 #1116.
-      재료 dict 를 그대로 받으려고 남긴다). now: 지역 시각 datetime(「N분 전」).
+    dcounts: 이슈 id → 열린 결정 수. today: `YYYY-MM-DD`(대기 행 나이 `_attach_wait` 만 쓴다 — 최근 끝남은 날짜로 자르지 않는다, 이슈 #1116).
+      wait_order: 대기 칸 차례 설정(`wait_prefs` 꼴, 이슈 #20421) — None 이면 `WAIT_DEFAULT`. parents_open: 안 끝난 상위 이슈 id 집합(`collect`) —
+      행의 `parent_open`(맡길 거리 규칙 `delegate_model.delegable` 의 재료). now: 지역 시각 datetime(「N분 전」).
     reports: 이슈 id → 최신 리포트 id. blockers: 이슈 id → 미완 선행 id 목록.
     branches: 요청 없는 사슬 대표 id → `links.BranchOf`(이슈 #1119 — `collect` 의 `_branches`). 없으면 그 행은 바로가기가 없다.
 
@@ -1080,8 +1120,8 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
         r["pin"] = bool(i.get("_pinned") or i.get("pinned"))
         r["pin_rank"] = i.get("_pin_rank", i.get("pin_rank"))
         # 세션이 연 이슈(이슈 #20259 설계 4.4) — 사슬은 `tracker.collapse_chains` 가 모은 `_auto`(구성원 모두 auto), 사슬 밖 행은 제 값.
-        # 그리는 층(`flow_view._sections`)이 거르지 않을 때 진행 중·예약·최근 끝남·대기의 이 행을 맨 아래 접힌 구획에 모은다.
-        # `auto_from` 은 만든 세션이 일하던 이슈(`from_id`), 없으면 부모(`parent_id`) — 그 구획 꼬리의 「#N 에서」(판 C 판단 5).
+        # 그리는 층(`flow_view.row_html`)이 이 행 꼬리 맨 앞에 「세션이 연」을 달고 제목을 흐린다(이슈 #20413 — 접힌 구획은 걷었다).
+        # `auto_from` 은 만든 세션이 일하던 이슈(`from_id`), 없으면 부모(`parent_id`) — 꼬리 툴팁·판 머리의 「#N 에서」(판 C 판단 5).
         # 사슬 행 밖(예외·이슈 없음·멈춤)엔 키가 없다
         r["auto"] = bool(i.get("_auto", tracker.is_auto(i)))
         r["auto_from"] = (i.get("from_id") or i.get("parent_id")) if r["auto"] else None
@@ -1125,12 +1165,13 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
                 r.update(why="", note=[])
     _attach_cause(out, block_sess or {})
     _attach_model(out, models or {}, model_dflt)
+    _attach_wait(out, today, parents_open)
     order = {i["id"]: n for n, i in enumerate(issues)}
     rank = {b: n for n, (b, _l, _m) in enumerate(BUCKETS)}
     # 「일 아직」 행은 그 묶음 차례 열쇠로 재지 않는다 — 닫힌 행이라 예약 열쇠(`turn`)·내 차례 열쇠가 없고, 자리는 `_place_waits` 가
     # 막는 것 줄로 정한다(정렬 뒤 다시 끼운다)
     out = [r for r in out if not r["work_wait"]]
-    out.sort(key=lambda r: (rank[r["bucket"]],) + _sort_key(r, order, now))
+    out.sort(key=lambda r: (rank[r["bucket"]],) + _sort_key(r, order, now, wait_order))
     # 상한은 끝 판정 닫힌 행에만 건다 — 회차 끝·띄울 차례·후속 확인은 7일 안 전부라 닫힌 사슬이 많아도 밀려나지 않는다
     # (이슈 #1117 → #2417 판단 14)
     # 고정한 닫힌 이슈는 세지도 자르지도 않는다(이슈 #20011) — 고정 구획에 서는 행이라 늦게 닫힌 순 상한 밖이어도 남는다
@@ -1139,8 +1180,8 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
             and not r.get("pin") and not r.get("handoff_block")]
     # 상한은 갈래마다 센다(이슈 #20145 r2 판단 36 → #20152 판 1) — 작업 이슈가 하루 수십 건 닫혀도 닫힌 기술지원 창·직접 이슈가
     # 밀려나지 않게. 갈래는 `tab_key`(`flow_view.tab_of` 가 부르는 같은 한 곳)다
-    # 세션이 연 행(`auto`)과 사람 쪽 행도 따로 센다(이슈 #20259 판 C 리뷰) — 접기는 뒤(`flow_view` 접힌 구획)라, 한 셈이면 세션이 연
-    # 끝남이 상한을 다 먹어 위 목록 최근 끝남이 비고 사람이 닫은 이슈가 잘린다
+    # 세션이 연 행(`auto`)과 사람 쪽 행도 따로 센다(이슈 #20259 판 C 리뷰, 구획을 걷은 #20413 뒤에도 둔다) — 한 셈이면 세션이 연
+    # 끝남이 몰릴 때 상한을 다 먹어 사람이 닫은 이슈가 최근 끝남·끝남 탭에서 잘린다
     cut = set()
     for key in [(k, a) for k in TAB_KEYS for a in (False, True)]:
         part = [r for r in done if (tab_key(r), bool(r.get("auto"))) == key]
@@ -1211,6 +1252,8 @@ def _attach_lead(out, stages):
                      sec=False, sec_key=None, asks=k == "me")
             continue
         x["deferred"] = bool(r.get("deferred"))
+        # 미완 선행·기다림 꼬리표는 다음 처리 카드(`nextcard._cands`)도 읽는다 — 앞자리 재료와 함께 버리지 않고 행에 남긴다(이슈 #20421)
+        r["blockers"], r["tag_word"] = list(x.get("blockers") or ()), x.get("tag_word") or ""
         r["lead"], r["why"], r["note"] = issuestage.lead(x)
         r["asks"] = issuestage.asks(x)
         r.update(closed=x["closed"], closed_text=x["closed_text"], field=x["field"], sec=bool(x.get("sec")),
@@ -1269,6 +1312,32 @@ def _attach_cause(out, block_sess):
             r["cause"] = dict(got[0], n=len(got))
         else:
             r["cause"] = {"id": None, "word": "받은 이슈 모름", "rank": 3, "n": 1}
+
+
+def issue_facts(r):
+    """행 → `delegate_model` 함수에 넘기는 이슈 꼴(`r["issue"]` + 행 주인)."""
+    return {**r["issue"], "owner": r.get("owner") or ""}
+
+
+def _attach_wait(out, today, parents_open=frozenset()):
+    """대기 칸 차례 재료(이슈 #20421) — 만든 날·나이·맡길 거리 갈래·급함 열쇠. 갈래와 급함은 `/delegate` 와 같은 판정이다
+    (`delegate_model.classify`·`queue_key`). `delegate_model` 이 이 모듈을 싣으므로 늦게 싣는다."""
+    import delegate_model
+    try:
+        day = dt.date.fromisoformat(str(today or "")[:10])
+    except ValueError:
+        day = None
+    for r in out:
+        iss = r.get("issue")
+        if r["iid"] is None or not iss:
+            r.update(created="", age=None, dg="", urg=(2, True, ""), parent_open=False)
+            continue
+        facts = issue_facts(r)
+        r["created"] = iss.get("created") or ""
+        r["age"] = delegate_model.age_days(r["created"], day) if day and r["created"] else None
+        r["dg"] = delegate_model.classify(facts)
+        r["parent_open"] = (iss.get("parent_id") or 0) in parents_open        # 맡기기 막이(`delegate_model.delegable`) — 카드가 같이 쓴다
+        r["urg"] = delegate_model.queue_key(facts)[:3]
 
 
 def _attach_model(out, models, model_dflt):
@@ -1716,14 +1785,24 @@ def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, bra
     return {"issues": issues, "sess_rows": srows, "merges": merges, "repo_of": repo_of, "free_scope": repos.dir_scope_fn(conn),
             "kids": kids, **_model_material(conn, (set(ids) | set(row_ids)) if done_facts else (), works),
             "dcounts": tracker.open_decision_counts(conn), "pending": tracker.open_decision_counts(conn, pending_only=True),
-            "today": today, "now": now,
+            "today": today, "now": now, "wait_order": wait_prefs(conn, viewer),
             "reports": tracker.latest_report_ids(conn, ids), "blockers": tracker.open_blockers_map(conn, bids),
+            "parents_open": _parents_open(conn, issues),
             "branches": (_branches(conn, issues, merges, probe if probe is not None else links.Probe())
                          if branches else {}),
             "viewer": viewer, "sess_users": last_session_users(conn) if viewer is not None else {},
             "member_issues": member_issues, "sess_pending": sl.list_state(stale) == "pending", "cards": _card_issues(conn, live),
             "notes": notes, "stale": stale, "login": tracker.setting_get(conn, "team.login", ""),
             **material, **({"works": works} if done_facts else {})}
+
+
+def _parents_open(conn, issues):
+    """행 이슈의 상위 가운데 안 끝난 것의 id 집합 — 대기 행의 `parent_open` 재료. 질의 한 번."""
+    pids = sorted({i["parent_id"] for i in issues if i.get("parent_id")})
+    if not pids:
+        return frozenset()
+    marks = ",".join("?" * len(pids))
+    return frozenset(x[0] for x in conn.execute(f"SELECT id FROM issue_task WHERE id IN ({marks}) AND state<>'done'", pids))
 
 
 def _stage_facts(conn, issues, extra, merges, probe, now):

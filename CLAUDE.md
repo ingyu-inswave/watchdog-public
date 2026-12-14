@@ -68,6 +68,10 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 팀 모드(실행기·팀 머지 큐·계정 풀)는 걷었고 되살리지 않는다(그물 `tests/test_no_team_mode.py`). 자기 PC 에 일을 나누는 것(`pcs`·`pcagent`·`bin/pc-run` 등, 이슈 #20228)은
 팀 모드가 아니다(그물 `tests/test_pcs_boundary.py`). 가르는 기준 셋과 설치·계약 → [`docs/console-paths.md`](docs/console-paths.md) 「팀 서버」.
 
+팀 서버가 일정을 들고 143 의 작업 실행기가 팀 주기 작업을 돌리는 길(이슈 #20223)은 걷은 팀 실행기와 세 원칙으로 갈린다. ① 실행기는 Claude 세션을 띄우지 않고
+계정을 쓰지 않는다. ② 자기 머신의 저장소가 선언한 유닛만 돌리고, 화면이나 서버에서 온 글은 명령이 되지 않는다. ③ 한 저장소(EdgeSquare)만 맡는다.
+하나라도 깨면 걷은 팀 실행기를 되살리는 것이다(그물 `tests/test_no_team_mode.py`·`tests/test_server_boundary.py`). 서버는 여전히 아무것도 실행하지 않는다.
+
 ## 테스트
 
 pytest 단위 테스트. 순수 함수(점검·전이·파서·payload 빌드·확인 게이팅)만 검사하고,
@@ -81,6 +85,7 @@ python3 bin/claude-test --only precheck          # 머지 큐에 올리기 전 �
 **머지 큐는 요청마다 짧은 점검만 돌고, 전체 시험은 3시간마다 main 에 한 번 돈다**(이슈 #20121, `bin/main-check`). 머지 워커와 배포 파일,
 DB 스키마를 고친 요청만 전체 시험을 먼저 받는다(`.watchdog/repo.toml` `[gate.quick]`). 그래서 바꾼 곳의 시험은 올리기 전에 직접 돌린다.
 점검에 드는 시험은 `bin/claude-test` 의 `PRECHECK`, 빨강과 끄는 법은 [`docs/deploy.md`](docs/deploy.md) 「머지와 전체 시험」에 있다.
+루트 conftest 를 빼고 돌리면(`-c /dev/null`, 다른 디렉터리에서 `PYTHONPATH` 로 싣기) 운영 트래커 DB·토큰 파일에 닿는 순간 `wdhome.LiveStateInTest` 로 진다(이슈 #20411).
 게이트 밖 전체 시험은 루트 conftest 가 기계 전체 동시 2벌·워커 6으로 묶고 자리가 없으면 rc=4 로 거절한다(`fullslots.py`).
 
 루트 conftest 의 바깥(개인) 플러그인 경로 기본값은 빈 값이다. 핵심

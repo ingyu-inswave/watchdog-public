@@ -763,7 +763,7 @@ def _deploy_after_drain(conn, merged, out):
             _notify(rows[-1], "배포 되돌림",
                     _with_tail(f"{repo} 머지 {len(rows)}건({_merged_issue_refs(rows)})은 됐지만 새 콘솔이 안 떠 직전 배포로 "
                                f"되돌렸다 — 콘솔은 앞 배포로 떠 있고 수리 이슈를 연다 · ", tail),
-                    kind="blocked")
+                    kind="blocked", about="", gist=f"{repo} 새 콘솔이 안 떠 직전 배포로 되돌렸다")
             continue
         # 실패 지점이 둘이고 남은 상태가 다르다 — 문구가 그 둘을 갈라야
         # 사람이 무엇을 할지 안다. 드리프트 게이트는 `cp` **앞**에서 죽어
@@ -777,7 +777,7 @@ def _deploy_after_drain(conn, merged, out):
                 _with_tail(f"{repo} 머지 {len(rows)}건({_merged_issue_refs(rows)})"
                            f"은 됐지만 상주 사본 반영이 rc={rc} 로 실패했다 — "
                            f"큐는 안 세웠다. 직접: bin/deploy-console · ", tail),
-                kind="blocked")
+                kind="blocked", about="", gist=f"{repo} 머지는 됐지만 배포 반영이 실패했다")
     return done
 
 
@@ -808,7 +808,8 @@ def _fix_after_deploy(conn, deployed, out):
             out["deploy_fix_error"] = why = f"{e.__class__.__name__}: {e}"[:200]
             if rc == DEPLOY_ROLLED_BACK:
                 _notify(rows[-1], "배포 수리 이슈 실패",
-                        f"{repo} 배포를 되돌렸는데 수리 이슈를 열다가 졌다 — 수리 세션이 안 떴을 수 있다 · {why}", kind="blocked")
+                        f"{repo} 배포를 되돌렸는데 수리 이슈를 열다가 졌다 — 수리 세션이 안 떴을 수 있다 · {why}", kind="blocked",
+                        about="", gist=f"{repo} 배포를 되돌렸지만 수리 이슈를 못 열었다")
             continue
         if got:
             out["deploy"][repo]["fix"] = got
@@ -870,7 +871,7 @@ def _push_after_drain(conn, merged, out):
                            f"은 됐지만 origin 으로의 push 가 rc={rc} 로 실패했다 — "
                            f"큐는 안 세웠고 pull·merge·force 는 치지 않았다. "
                            f"직접: /merge 의 push · ", tail),
-                kind="blocked")
+                kind="blocked", about="", gist=f"{repo} 머지는 됐지만 origin 으로 push 가 실패했다")
 
 
 def _hooks_after_drain(conn, merged, out):
@@ -1227,7 +1228,8 @@ def _fail_crashed_row(conn, row, summary):
     _mark(conn, row["id"], "failed", f"예상 못 한 오류 — {summary}")
     _log(conn, row["issue_id"],
          f'[머지 실패] {row["branch"]} — 워커 예상 못 한 오류: {summary[:120]}')
-    _notify(row, "머지 처리 오류", f"{summary} — 큐는 다음 항목으로 계속한다")
+    _notify(row, "머지 처리 오류", f"{summary} — 큐는 다음 항목으로 계속한다",
+            about="", gist="머지 처리 중 예상 못 한 오류 — 이 건은 실패로 내렸다")
 
 
 def _halt_reason(conn, repo):
@@ -3286,7 +3288,8 @@ def settle_uncertain(conn, repo=None):
         # 남는다). 요구 종류(`blocked`)다 — 사람이 체크아웃을 보고 풀어야 끝난다.
         _notify({"issue_id": p.get("issue"), "branch": p.get("branch"), "repo": repo}, "머지 확인 불가",
                 f"{reason} — {repo} 저장소 큐가 섰다. 메인 체크아웃을 본 뒤 풀기: {release}",
-                kind="blocked", dedup=f"merge_uncertain:{wrow['id']}")
+                kind="blocked", dedup=f"merge_uncertain:{wrow['id']}",
+                about="", gist=f"{repo} 머지 확인 불가 — 저장소 큐가 섰다")
     return out
 
 
@@ -3398,7 +3401,7 @@ def _late_failed(conn, row, branch, allowed=("running",)):
     if not tracker.merge_req_mark_if(conn, rid, allowed, "failed", LATE_FAILED_WHY):
         return False
     _log(conn, row["issue_id"], f"[머지 실패] {branch} — {LATE_FAILED_WHY}")
-    _notify(row, "머지 실패(확인 불가 뒤 잼)", LATE_FAILED_WHY)
+    _notify(row, "머지 실패(확인 불가 뒤 잼)", LATE_FAILED_WHY, about="", gist="확인 불가였던 머지가 결국 실패했다")
     _coord_after(rid, "failed", LATE_FAILED_WHY)
     return True
 
@@ -3542,7 +3545,7 @@ def _process(rid, prev_detail=_UNSET):
             _mark(conn, rid, "failed", reason)
             _log(conn, row["issue_id"],
                  f'[머지 실패] {row["branch"]} — {reason[:150]}')
-            _notify(row, "머지 실패", reason)
+            _notify(row, "머지 실패", reason, about="", gist="머지가 실패했다 — 사유를 보고 다시 등록")
             return False, reason, "failed"
         if reason:
             _mark(conn, rid, "approved", reason)
@@ -3556,7 +3559,7 @@ def _process(rid, prev_detail=_UNSET):
             # 목적은 반복을 죽이는 것이지 입을 막는 것이 아니다.
             last = row["detail"] if prev_detail is _UNSET else prev_detail
             if reason != (last or ""):
-                _notify(row, "머지 보류", reason)
+                _notify(row, "머지 보류", reason, about="", gist="머지가 보류됐다 — 사유를 보고 풀어라")
             return False, reason, "held"
         repo_path = spec["path"]
         # **포크는 게이트 전에 원 저장소를 따라 받는다**(이슈 #2420) — base 가 움직이면 아래 `base_is_merged` 와 게이트가
@@ -3669,7 +3672,8 @@ def _process(rid, prev_detail=_UNSET):
                     _log(conn, row["issue_id"],
                          f'[머지 실패] {row["branch"]} — 경합({why}) — '
                          f'재등록하라: {summary[:120]}')
-                    _notify(row, "머지 경합", _contention_notice(row, summary))
+                    _notify(row, "머지 경합", _contention_notice(row, summary),
+                            about="", gist="머지가 다른 git 작업과 겹쳤다 — 재시도하거나 재등록")
                     return False, summary, verdict
                 # 400 은 폴백 red 몫이다(이슈 #823, controller 결정) — 원격 사유(200자 상한)를
                 # 실은 표지가 150 에서 잘려 닫는 괄호를 잃었다.
@@ -3874,7 +3878,8 @@ def _process(rid, prev_detail=_UNSET):
                      f'[머지 실패] {row["branch"]} — 경합(다른 git '
                      f'프로세스와 겹침, 충돌 아님) — 재등록하라: '
                      f'{detail[:120]}{fail_tail}')
-                _notify(row, "머지 경합", _contention_notice(row, detail))
+                _notify(row, "머지 경합", _contention_notice(row, detail),
+                        about="", gist="머지가 다른 git 작업과 겹쳤다 — 재시도하거나 재등록")
                 return False, detail, "contention"
             _mark(conn, rid, "failed", detail)
             _log(conn, row["issue_id"],
@@ -3952,7 +3957,7 @@ def _hold_next(conn, rid, row, prev_detail, summary):
     detail = f"보류({k}/{HOLD_LIMIT}): {reason}"
     _mark(conn, rid, "approved", detail)
     if reason != prev_reason:
-        _notify(row, "머지 보류", detail)
+        _notify(row, "머지 보류", detail, about="", gist=f"머지가 보류됐다({k}/{HOLD_LIMIT}) — 사유를 보고 풀어라")
     return (False, detail, "held"), k, reason
 
 
@@ -3967,7 +3972,8 @@ def _fail_holds(conn, rid, row, reason, why=_HOLDS_WHY, prefix=_HOLDS_PREFIX):
     _mark(conn, rid, "failed", summary)
     _log(conn, row["issue_id"],
          f'[머지 실패] {row["branch"]} — 경합({why}) — 재등록하라: {summary[:120]}')
-    _notify(row, "머지 경합", _contention_notice(row, summary))
+    _notify(row, "머지 경합", _contention_notice(row, summary),
+            about="", gist="머지가 연속 보류 끝에 경합으로 졌다 — 재등록")
     return False, summary, "contention"
 
 
@@ -4003,7 +4009,8 @@ def _many_reds(conn, rid, row, reds):
          f'[머지 수리 미발사] {row["branch"]} (큐 {rid}) — 같은 이슈 {reds}회 연속 빨강, '
          "수리 세션을 더 띄우지 않는다 — 사람 판단 필요")
     _notify(row, "수리 연속 빨강",
-            f'#{row["issue_id"]} 수리 {reds}회 연속 빨강 — 사람 판단 필요', kind="merge_fail")
+            f'#{row["issue_id"]} 수리 {reds}회 연속 빨강 — 사람 판단 필요', kind="merge_fail",
+            about="", gist=f"수리가 {reds}회 연속 빨강 — 사람 판단 필요")
 
 
 def _red_one(conn, rid, row, summary):
@@ -4035,7 +4042,7 @@ def _wait_held(conn, rid, row, summary, prev_detail):
     detail = f"{summary} · 보류 {k}/{HOLD_LIMIT} 유지" if k else summary
     _mark(conn, rid, "approved", detail)
     if detail != (last or ""):
-        _notify(row, "머지 대기", detail)
+        _notify(row, "머지 대기", detail, about="", gist="같은 트리를 남이 돌리는 중이라 머지가 대기한다")
     return False, detail, "held"
 
 
@@ -4046,7 +4053,7 @@ def _hold_plain(conn, rid, row, reason, prev_detail):
     _mark(conn, rid, "approved", reason)
     last = row["detail"] if prev_detail is _UNSET else prev_detail
     if reason != (last or ""):
-        _notify(row, "머지 보류", reason)
+        _notify(row, "머지 보류", reason, about="", gist="머지가 보류됐다 — 사유를 보고 풀어라")
     return False, reason, "held"
 
 
@@ -4363,7 +4370,7 @@ def _tree_record(conn, row, facts):
         pass
 
 
-def _notify(row, title, message, kind="merge_fail", dedup="", sent_only=False):
+def _notify(row, title, message, kind="merge_fail", dedup="", sent_only=False, about="", gist=""):
     """실패·보류를 폰으로 알린다.
 
     **기본은 요구(`merge_fail`)이고, 끝났다는 통보만 호출부가 `merge` 를 명시한다**
@@ -4371,7 +4378,7 @@ def _notify(row, title, message, kind="merge_fail", dedup="", sent_only=False):
     간다 — 기본이 통지면 실패·보류·경합처럼 사람이 손봐야 풀리는 알림이 원장에만
     남는다(이슈 #705 가 그 서랍을 처음 짚었다). 그래서 빠뜨려도 사람을 부르는 쪽이
     기본이다. 요구 둘(`merge_fail`·보류·경합의 `blocked`)은 **배너(prio 4)** 로 나간다 — 소리만 나면 실패가
-    묻힌다. `merge` 통지는 기본 우선순위다.
+    묻힌다. `merge` 통지는 기본 우선순위다. 보류·경합 `blocked` 는 이상 갈래다(`lane="alert"` — 종류 기본은 세션 막힘이라 답 필요).
 
     `notify._dispatch` 가 발송처마다 예외를 삼키고 False 를 돌려주지만,
     여기 문자열 가공이나 원장 쪽이 새 예외를 낼 수 있으니 한 번 더 감싼다 —
@@ -4379,12 +4386,17 @@ def _notify(row, title, message, kind="merge_fail", dedup="", sent_only=False):
 
     원장 행에는 머지 요청 행 id 를 판정 근거(`refs`, 이슈 #2355)로 싣는다 — 해소된 알림 거두기(`retract`)가 머지 뒤
     push·배포 실패를 그 요청의 머지 sha 로 잰다. `sent_only` 는 dedup 을 폰에 닿은 행만으로 센다(`notify.emit` 의
-    `dedup_sent_only`) — 몰림에 걸린 첫 시도가 그 열쇠를 태우지 않게."""
+    `dedup_sent_only`) — 몰림에 걸린 첫 시도가 그 열쇠를 태우지 않게.
+
+    `about`·`gist` 는 폰 알림 꼴의 두 칸(이슈 #20415 판 3)을 `notify.emit` 에 그대로 넘긴다 — 이슈 알림이라 `about=""` 이면
+    손질이 이슈에서 `#N <이슈 제목>` 을 짓고, `gist` 는 사람 말 한 줄이다. 부르는 자리가 준다(`tests/test_notify_shape_callers.py`)."""
     try:
         notify.emit(kind, f'{title}: #{row["issue_id"]} {row["branch"]}',
                     body=message[:NOTIFY_BODY_MAX], url=_merge_list_url(row),
                     issue_id=row["issue_id"], dedup=dedup, refs=_req_refs(row), dedup_sent_only=sent_only,
+                    about=about, gist=gist,
                     **({"prio": 4} if kind in ("merge_fail", "blocked") else {}),
+                    **({"lane": "alert"} if kind == "blocked" else {}),
                     tags=["twisted_rightwards_arrows"])
     except Exception:  # noqa: BLE001 — 알림 실패로 큐를 세우면 안 된다
         pass
@@ -4591,7 +4603,8 @@ def launch_repair(row, verdict, detail):
     wt = _worktree_for(spec["path"], row["branch"]) if spec else None
     if not wt:
         _notify(row, title,
-                f'{detail[:120]} / 워크트리 없음 — 수리 세션 미발사, 직접 봐야 한다')
+                f'{detail[:120]} / 워크트리 없음 — 수리 세션 미발사, 직접 봐야 한다',
+                about="", gist=f"{title} — 워크트리가 없어 수리 세션을 못 띄웠다")
         return
     # 한 이슈에 산 세션은 하나다(이슈 #841) — 발사 **앞**에서 묻는다. 연결을 여는 데서
     # 터지든 판정 중에 터지든 못 물었으면 띄우지 않는다(fail-closed). 이 함수는 어떤
@@ -4611,10 +4624,12 @@ def launch_repair(row, verdict, detail):
     except Exception as e:  # noqa: BLE001 — 가드를 못 물었으면 띄우지 않는다
         _notify(row, title,
                 f'{detail[:100]} / 수리 세션 미발사 — 가드 확인 실패'
-                f'({e.__class__.__name__})')
+                f'({e.__class__.__name__})',
+                about="", gist=f"{title} — 가드를 못 물어 수리 세션을 안 띄웠다")
         return
     if not cleared:
-        _notify(row, title, f'{detail[:100]} / 수리 세션 미발사 — {reason[:120]}')
+        _notify(row, title, f'{detail[:100]} / 수리 세션 미발사 — {reason[:120]}',
+                about="", gist=f"{title} — 산 세션이 있어 수리 세션을 안 띄웠다")
         return
     try:
         # 무인 발사 — 권한은 명시 bypass. 안 주면 auto 모드 분류기가
@@ -4627,7 +4642,8 @@ def launch_repair(row, verdict, detail):
     except Exception as e:  # noqa: BLE001 — 발사 실패도 process 로 새면 안 된다
         _notify(row, title,
                 f'{detail[:120]} / 수리 세션 발사 실패'
-                f'({e.__class__.__name__}) — 직접 봐야 한다')
+                f'({e.__class__.__name__}) — 직접 봐야 한다',
+                about="", gist=f"{title} — 수리 세션 발사에 실패했다")
         return
     if rc != 0:
         # CLI 가 낸 거절 사유를 싣는다(이슈 #755). 워크트리가 신뢰 폴더 밑이
@@ -4638,7 +4654,8 @@ def launch_repair(row, verdict, detail):
         why = " ".join((out or "").split())[:90]
         _notify(row, title,
                 f'{detail[:70]} / 수리 세션 발사 실패(rc={rc}'
-                f'{": " + why if why else ""}) — 직접 봐야 한다')
+                f'{": " + why if why else ""}) — 직접 봐야 한다',
+                about="", gist=f"{title} — 수리 세션 발사가 거절됐다")
         return
     # 발사(rc==0)는 이미 사실이다 — 여기서부터는 그 사실을 기록하는
     # 뒷정리일 뿐인데, `tracker.connect()` 가 던지면(예: DB 잠김) 이 블록
@@ -4666,9 +4683,11 @@ def launch_repair(row, verdict, detail):
     except Exception as e:  # noqa: BLE001 — 뒷정리 실패도 process 로 새면 안 된다
         _notify(row, title,
                 f'{detail[:120]} / 수리 세션은 떴는데 뒷정리 기록에 실패'
-                f'({e.__class__.__name__}) — 직접 확인해라')
+                f'({e.__class__.__name__}) — 직접 확인해라',
+                about="", gist=f"{title} — 수리 세션은 떴지만 기록에 실패했다")
         return
-    _notify(row, title, f'{detail[:120]} / 수리 세션 {bg or ""} 발사')
+    _notify(row, title, f'{detail[:120]} / 수리 세션 {bg or ""} 발사',
+            about="", gist=f"{title} — 수리 세션을 띄웠다")
 
 
 def archive_after_merge(conn, row, sha, *, retry=False):
@@ -5146,7 +5165,7 @@ def notify_unrepaired_halts(conn, now=None, emit=None):
             continue
         dedup, title, body = got
         emit({"id": meta["row"], "issue_id": meta["issue"], "branch": meta["branch"], "repo": repo}, title, body, dedup=dedup,
-             sent_only=True)
+             sent_only=True, about="", gist=f"{merge_queue._repo_label(repo)} 머지 큐가 섰는데 고치는 수리가 없다")
         sent.append(dedup)
     return {"sent": sent}
 

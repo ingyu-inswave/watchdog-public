@@ -8,6 +8,7 @@ import time
 
 import config
 import helpers
+import notify
 import team_fixture
 import teamapi
 import teamver
@@ -124,8 +125,10 @@ def test_notify_once_per_entry(monkeypatch):
     teamver.observe(401, {}, {"error": "no_token"}, now="2026-12-05T10:04:00")
     assert _notes() == 3
     c = tracker.connect()
-    rows = c.execute("SELECT title, url, prio FROM notification WHERE kind='team_link' ORDER BY id").fetchall()
+    rows = c.execute("SELECT title, url, prio, kind, refs FROM notification WHERE kind='team_link' ORDER BY id").fetchall()
     c.close()
+    # 팀 서버가 거절한 알림은 이상 갈래다 — 종류 기본(기록)을 호출부 `lane="alert"` 가 올린다(이슈 #20415 판 3)
+    assert [notify.row_lane(r) for r in rows] == ["alert"] * 3
     assert rows[0][0] == "팀 이슈 맞추기가 멈췄다 — 콘솔을 갱신하라" and rows[0][1].endswith("/team") and rows[0][2] == 4
     assert rows[2][0] == "팀 연결이 끊겼다 — 연결 토큰을 새로 받아라"
 

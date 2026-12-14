@@ -29,6 +29,7 @@ _REAL_UNIT_STATUS = selfcheck.unit_status
 def _no_rules_measure(monkeypatch):
     """`run` 이 규칙 재기(이슈 #20293)를 실제로 돌려 알림을 더하지 않게 한다 — 규칙 알림은 `test_selfcheck_rules.py` 가 잰다."""
     monkeypatch.setattr(selfcheck, "_rules_data", lambda: None)
+    monkeypatch.setattr(selfcheck, "_handoff_ids", lambda today: None)
 
 
 # ── check_backup_state: 백업이 죽은 밤이 사람에게 닿는가(이슈 #534, home 에서 옮김) ──────────
@@ -380,21 +381,21 @@ def test_selfcheck_publishes_on_transition(monkeypatch):
     selfcheck.run(300)                                  # 같은 실패 반복 — 무발행
     assert len(sent) == 1
     n = sent[0]
-    assert (n["kind"], n["title"], n["prio"], n["tags"]) == ("watch_fail", "🔴 backup_state", 4, ["warning"])
-    assert n["body"] == "백업 스냅샷이 한 장도 없다"
+    assert (n["kind"], n["title"], n["prio"], n["tags"]) == ("watch_fail", "이상 · backup_state", 4, ["warning"])
+    assert n["body"] == "백업 스냅샷이 한 장도 없다\n→ 점검"      # 꼴 손질(판 3) — 갈 곳 줄
     assert n["url"] == f"{config.OPS_SVC_BASE}/infra/check" and n["actions"] == []
     cur[:] = [_res("backup_state", True, detail="백업 정상")]
     selfcheck.run(400)
     assert len(sent) == 2
     assert (sent[1]["kind"], sent[1]["title"], sent[1]["prio"], sent[1]["tags"], sent[1]["actions"]) == (
-        "watch_ok", "✅ 복구: backup_state", 3, ["white_check_mark"], [])
+        "watch_ok", "기록 · 복구: backup_state", 3, ["white_check_mark"], [])
 
 
 def test_selfcheck_first_fail_is_published_and_urgent_maps_to_prio_5(monkeypatch):
     sent = capture_notes(monkeypatch)
     monkeypatch.setattr(selfcheck, "gather", lambda now: [_res("tls_cert", False, severity="urgent")])
     selfcheck.run(1)
-    assert [(n["title"], n["prio"], n["tags"]) for n in sent] == [("🔴 tls_cert", 5, ["rotating_light"])]
+    assert [(n["title"], n["prio"], n["tags"]) for n in sent] == [("이상 · tls_cert", 5, ["rotating_light"])]
 
 
 def test_selfcheck_keeps_its_own_state_and_snapshot_files(monkeypatch, tmp_path):

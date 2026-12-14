@@ -381,8 +381,6 @@ ROW_RULES = [
     (".wf-sf", "min-height", 32, "@media (pointer:fine)"),                                      # 대기 칸 접이 줄 — 마우스 32, 터치는 아래 `.wf-rel-fold` 와 같은 44
     (".wf-ends>.wf-more", "min-height", 44, "@media (max-width:1179px) and (pointer:coarse)"),
     (".mb-row>.wf-go", "min-height", 64, "@media (max-width:1179px) and (pointer:coarse)"),
-    # 차례별 목록 맨 아래 접힌 구획 「세션이 연 이슈」의 머리(이슈 #20259 판 C) — 터치 48
-    (".wf-auto>.wf-bl>summary", "min-height", 48, "@media (max-width:1179px) and (pointer:coarse)"),
     (".mv-row", "min-height", 40, None), (".mv-more", "min-height", 40, None), (".mv-state", "min-height", 40, None),
     (".mv-day", "height", 32, None),
     (".mv-row", "min-height", 48, "@media (max-width:1179px)"),

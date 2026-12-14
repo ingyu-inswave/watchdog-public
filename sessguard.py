@@ -285,7 +285,9 @@ def _age_s(since, now):
 def _alert_lease(lease, why):
     notify.emit("launch_blocked", f"⛔ 인계 잠금이 안 풀린다: #{lease['issue_id']}",
                 body=why, url=f"{OPS_SVC_BASE}/issues/{lease['issue_id']}", prio=4,
-                issue_id=lease["issue_id"], tags=["no_entry"])
+                issue_id=lease["issue_id"], tags=["no_entry"],
+                # 종류 기본은 기록이라 이상 갈래로 올린다 — 이슈 알림이라 손질이 `#N <이슈 제목>` 을 짓는다(이슈 #20415 판 3)
+                lane="alert", about="", gist="인계 잠금이 안 풀린다 — 새 세션이 못 뜬다")
 
 
 def alert_relay_refused(iid, caller, why):
@@ -297,7 +299,8 @@ def alert_relay_refused(iid, caller, why):
             "launch_blocked", f"⛔ 인계가 거부됐다: #{iid}",
             body=(f"{caller} 의 handoff-relay 를 거절했다 — {why}. 그 세션은 턴을 끝내고 기다린다"
                   "(막은 세션을 정리한 뒤 그 세션에 다시 하라고 말하라)"),
-            url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"]))
+            url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"],
+            lane="alert", about="", gist="인계 요청을 거절했다 — 막은 세션을 정리해야 한다"))
     except Exception:  # noqa: BLE001 — 알림 실패가 거절 답을 죽이면 안 된다
         return False
 

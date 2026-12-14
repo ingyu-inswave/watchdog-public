@@ -848,6 +848,7 @@ def test_alert_failures_emits_once_with_dedup_and_survives_notify_error():
     kind, title, kw = calls[0]
     assert kind == "other" and "calsync" in title
     assert kw["dedup"].startswith("calsync-fail:pull: HttpError 404")
+    assert kw["lane"] == "alert" and kw["about"] and kw["gist"]        # 주소 없는 기타 종류는 기록이라 이상 갈래로 올린다(#20415 판 3)
     # 알림이 죽어도 예외가 밖으로 안 나간다 — exit 1 은 호출자가 그대로 낸다
     def boom(*a, **k):
         raise RuntimeError("ntfy down")

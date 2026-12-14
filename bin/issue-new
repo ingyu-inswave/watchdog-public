@@ -528,6 +528,21 @@ def _apply_launch(iid, model, effort, src=None):
     return True
 
 
+def dep_launch_hint(deps, tags, owner):
+    """선행만 걸고 `wait:merge` 를 안 단 등록에 붙일 안내 한 줄, 아니면 ""(이슈 #1763).
+
+    선행이 풀려도 표식 없는 이슈에는 해제 알림만 간다 — 설계 판이 다음 판을 `--dep` 로만 미리 만들어 두면 앞 판이
+    머지돼도 다음 판이 안 뜬다(#1756 실측). `wait:merge` 를 달면 선행이 머지될 때(`batch.resume_on_merge`), 머지 없이
+    닫힐 때(`issues._wake_unblocked`) 관제소가 띄운다. 사람 몫(`--owner me`)은 띄울 일이 아니라 안내하지 않는다.
+    stdout 1행 계약을 안 깨게 부르는 쪽이 stderr 로 낸다."""
+    if not deps or owner == "me":
+        return ""
+    if "wait:merge" in (tags or "").replace(" ", "").split(","):
+        return ""
+    return ("안내: 선행이 풀려도 해제 알림만 간다 — 선행이 머지되거나 머지 없이 닫힐 때 관제소가 이 이슈를 띄우게 하려면 "
+            "--tags 에 wait:merge 를 더해 등록한다(이미 만든 이슈는 태그 칸에 wait:merge 를 더한다)")
+
+
 def now_error(size, owner, deps, parent=None):
     """`--now` 의 등록 전 거절 사유(이슈 #768 spec §5) — 없으면 ''.
 
@@ -823,6 +838,9 @@ def main(argv):
         return
     # 띄우는 길은 stderr 로만 알린다 — stdout 1행(`#<번호> <URL>`)을 그대로 읽는 호출자가 있다(이슈 #1284).
     print(f"띄우려면: {_launch_cmd(iid)}", file=sys.stderr)
+    hint = dep_launch_hint(deps, tags, owner)
+    if hint:
+        print(hint, file=sys.stderr)
     if not attach and parent is None:
         _hint_unbound(iid, src)
 

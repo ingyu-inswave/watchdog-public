@@ -1,8 +1,8 @@
 """알림함 판 3(이슈 #2308, 시안 `specs/2026-12-03-console-all-screens-mockups/A/decisions.md` 판단 7·8·9·17, 결정 2308.1 답 3).
 
 - 제목 머리 이모지는 **화면에서만** 뗀다 — 원장 글과 폰으로 나가는 글은 그대로다.
-- 행 머리 아이콘은 갈래 여섯(결정·막힘·실패·리포트·일정·그 밖) 가운데 하나다.
-- 칩은 「모두」 + 결정·리포트·막힘·머지 실패 + 「갈래 더」(나머지 종류 체크 목록)이고 칩에 수가 없다. 처음 열면 「모두」다.
+- 행 머리 아이콘은 관심사 갈래 넷(답 필요·이상·결과·기록, 이슈 #20415 판 2) 가운데 하나다 — 갈래는 `notify.LANE_SQL` 이 낸다.
+- 칩은 「모두」 + 갈래 넷 + 「종류 더」(모든 종류 체크 목록)이고 칩에 수가 없다. 처음 열면 「모두」다. 갈래 칩과 종류 고름은 AND.
 - 「발송」 알약은 없다. 보내지 못한 것만 꼬리 「못 보냄」(`--danger`), 게이트에 막힌 것은 회색 사유 낱말.
 """
 import re
@@ -14,10 +14,10 @@ import tracker
 from helpers import LiveConsole, capture_notes
 
 
-def _store(kind, title, *, sent=0, gate="", err="", at="2026-12-03T10:00:00"):
+def _store(kind, title, *, sent=0, gate="", err="", at="2026-12-03T10:00:00", refs=""):
     c = tracker.connect()
     try:
-        nid = notify._store(c, at, kind, title, "", "", 3, None, "", gate)
+        nid = notify._store(c, at, kind, title, "", "", 3, None, "", gate, refs)
         c.execute("UPDATE notification SET sent=?, send_error=? WHERE id=?", (sent, err, nid))
         c.commit()
         return nid
@@ -33,7 +33,7 @@ def _row_html(html, title):
 
 # ── 이모지 ────────────────────────────────────────────────────────────────
 
-def test_emoji_is_stripped_on_screen_but_stored_and_sent_text_is_unchanged(monkeypatch):
+def test_emoji_is_stripped_on_screen_and_in_sent_note_but_stored_text_is_unchanged(monkeypatch):
     sent = capture_notes(monkeypatch)
     c = tracker.connect()
     try:
@@ -42,7 +42,9 @@ def test_emoji_is_stripped_on_screen_but_stored_and_sent_text_is_unchanged(monke
     finally:
         c.close()
     assert stored == "🧭 결정 필요: #12 길 고르기"                  # 원장 글 그대로
-    assert sent and sent[0]["title"] == "🧭 결정 필요: #12 길 고르기"   # 폰(ntfy)으로 나간 글 그대로
+    # 발송 note 는 꼴 손질(판 3)을 거친다 — 그림 글자 없는 `답 필요 · #12` 머리와 요지(본문 첫 줄), 갈 곳 줄
+    assert sent and sent[0]["title"] == "답 필요 · #12" and sent[0]["body"].startswith("결정 필요: 길 고르기")
+    assert "🧭" not in sent[0]["title"]
     html = notifications.render_page("tok")
     assert "🧭" not in html
     assert '<div class="row-name" data-wd-name>결정 필요: #12 길 고르기</div>' in html
@@ -60,40 +62,35 @@ def test_strip_emoji_covers_the_measured_heads_and_keeps_text_heads():
 
 # ── 갈래 아이콘 ─────────────────────────────────────────────────────────────
 
-def test_every_kind_maps_to_one_of_six_branches_with_the_decided_icons():
-    icons = {k: v[1] for k, v in notifications.BRANCHES.items()}
-    assert icons == {"decision": "call_split", "blocked": "pause_circle", "fail": "warning",
-                     "report": "description", "sched": "event", "other": "notifications"}
+def test_every_kind_has_a_lane_icon():
     for k in notify.KINDS:
-        assert notifications.branch_of(k) in notifications.BRANCHES
-    assert {k for k in notify.KINDS if notifications.branch_of(k) == "decision"} == {"decision", "decision_resume"}
-    assert {k for k in notify.KINDS if notifications.branch_of(k) == "report"} == {"report_done", "report_ask", "work_done"}
-    assert {k for k in notify.KINDS if notifications.branch_of(k) == "blocked"} == {"blocked", "launch_blocked"}
-    assert notifications.branch_of("merge_fail") == "fail"
-    assert notifications.branch_of("ci") == "fail"                # CI 빨강
-    assert notifications.branch_of("watch_fail") == "fail"        # 감시 실패·실행기 꺼짐
-    assert {k for k in notify.KINDS if notifications.branch_of(k) == "fail"} == {"merge_fail", "watch_fail", "ci"}
-    assert notifications.branch_of("cal_soon") == "sched"
-    assert notifications.branch_of("session_end") == "other"
-    assert notifications.branch_of("처음 보는 종류") == "other"
-
-
-def test_branch_chips_and_icon_branches_agree():
-    """결정·리포트·막힘 칩이 거르는 종류 = 그 갈래 아이콘이 서는 종류 — 「결정」 아이콘인데 「결정」 칩에서 안 보이는 행이 없다."""
-    chips = dict(notifications.CHIPS)
-    for name, br in (("결정", "decision"), ("리포트", "report"), ("막힘", "blocked")):
-        assert set(chips[name]) == {k for k in notify.KINDS if notifications.branch_of(k) == br}
+        assert notify.lane_of(k) in notifications.LANE_ICON
+    assert set(notifications.LANE_ICON) == set(notify.LANES)
+    assert {ic for _n, ic in notifications.LANE_ICON.values()} == {"contact_support", "warning", "check_circle", "history"}
+    assert {k: n for k, (n, _ic) in notifications.LANE_ICON.items()} == notify.LANE_HEAD     # 칩·행이 같은 말
 
 
 def test_row_head_icon_and_tail_kind_word():
     _store("merge_fail", "머지 게이트 red", sent=1)
     _store("perm_ask", "권한 요청: m98", sent=1, at="2026-12-03T10:01:00")
+    _store("session_end", "세션 끝", sent=0, gate="lane", at="2026-12-03T10:02:00")
     html = notifications.render_page("tok")
     fail = _row_html(html, "머지 게이트 red")
-    assert '<span class="nic" title="갈래: 실패"><span class="msr" aria-hidden="true">warning</span></span>' in fail
+    assert 'data-lane="alert"' in fail and "data-branch" not in fail
+    assert '<span class="nic" title="갈래: 이상"><span class="msr" aria-hidden="true">warning</span></span>' in fail
     assert '<div class="row-detail">' in fail and "· 머지 실패" in fail          # 꼬리 줄이 같은 말을 글로
-    other = _row_html(html, "권한 요청: m98")
-    assert '>notifications</span>' in other and "· 권한 요청" in other
+    ask = _row_html(html, "권한 요청: m98")
+    assert 'data-lane="ask"' in ask and '>contact_support</span>' in ask and "· 권한 요청" in ask
+    log = _row_html(html, "세션 끝")
+    assert 'data-lane="log"' in log and '>history</span>' in log
+    assert '<span class="nst">알림함만</span>' in log                          # 갈래 「알림함만」 막힘의 꼬리 낱말
+
+
+def test_row_without_lane_column_falls_back_to_lane_of():
+    row = {"id": 1, "kind": "report_done", "prio": 3, "url": "", "title": "리포트", "body": "", "at": "2026-12-03T10:00:00",
+           "sent": 1, "gate": "", "is_read": 1}
+    html = notifications._row(row)
+    assert 'data-lane="result"' in html and '>check_circle</span>' in html
 
 
 # ── 칩 ────────────────────────────────────────────────────────────────────
@@ -103,67 +100,108 @@ def _chip_row(html):
     return html[a:html.index("</details></div>", a)]
 
 
+def _labels(chips):
+    return re.findall(r'<a class="chip[^"]*"[^>]*>(?:<span class="msr"[^>]*>check</span>)?([^<]+)</a>', chips)
+
+
 def test_first_open_is_all_and_chips_have_no_counts():
     for i in range(3):
         _store("decision", f"결정 {i}", sent=1, at=f"2026-12-03T10:0{i}:00")
     html = notifications.render_page("tok")
     chips = _chip_row(html)
-    labels = re.findall(r'<a class="chip[^"]*"[^>]*>(?:<span class="msr"[^>]*>check</span>)?([^<]+)</a>', chips)
-    assert labels == ["모두", "결정", "리포트", "막힘", "머지 실패"]
+    labels = _labels(chips)
+    assert labels == ["모두", "답 필요", "이상", "결과", "기록"]
     assert '<a class="chip on" aria-current="true" href="/notifications" data-keepq><span class="msr" aria-hidden="true">check</span>모두</a>' in chips
     assert not re.search(r"\d", "".join(labels))                       # 칩에 수가 없다(판단 17)
-    assert '<summary class="chip">갈래 더</summary>' in chips           # 아이콘은 거르기 칸의 것이다(이슈 #20007 판단 37)
+    assert '<summary class="chip">종류 더</summary>' in chips           # 아이콘은 거르기 칸의 것이다(이슈 #20007 판단 37)
 
 
-def test_more_list_holds_every_remaining_kind_and_all_kinds_stay_reachable():
-    html = notifications.render_page("tok")
-    chips = _chip_row(html)
+def test_more_list_holds_every_kind():
+    chips = _chip_row(notifications.render_page("tok"))
     boxes = re.findall(r'<input type="checkbox" name="kind" value="([^"]+)"', chips)
-    assert boxes == notifications.more_kinds()
-    assert set(boxes) | notifications.CHIP_KINDS == set(notify.KINDS)
-    assert not set(boxes) & notifications.CHIP_KINDS
+    assert boxes == notifications.more_kinds() == list(notify.KINDS)
+    assert 'aria-label="더 볼 종류"' in chips and "고른 종류 보기" in chips
 
 
-def test_chip_filters_two_kinds_and_lights_only_that_chip():
-    _store("decision", "결정 하나", sent=1)
-    _store("decision_resume", "결정 재개", sent=1, at="2026-12-03T10:01:00")
-    _store("merge", "머지 끝", sent=0, gate="notice", at="2026-12-03T10:02:00")
-    html = notifications.render_page("tok", kind=("decision", "decision_resume"))
-    assert "결정 하나" in html and "결정 재개" in html and "머지 끝" not in html
+def test_lane_chip_filters_rows_by_sql_lane():
+    _store("session_end", "세션 끝", sent=1)
+    _store("decision", "결정 하나", sent=1, at="2026-12-03T10:01:00")
+    _store("report_done", "리포트 하나", sent=1, at="2026-12-03T10:02:00")
+    _store("merge_fail", "머지 실패 하나", sent=1, at="2026-12-03T10:03:00")
+    _store("blocked", "머지 보류", sent=1, at="2026-12-03T10:04:00", refs='{"lane": "alert"}')
+    html = notifications.render_page("tok", lane="alert")
+    lanes = re.findall(r'<div class="row nrow[^"]*" id="n\d+" data-lane="([a-z]+)"', html)
+    assert lanes == ["alert", "alert"]                                  # 덮은 blocked 와 merge_fail 둘
+    assert "머지 보류" in html and "머지 실패 하나" in html and "결정 하나" not in html and "세션 끝" not in html
     chips = _chip_row(html)
     assert chips.count('class="chip on"') == 1
-    assert 'href="/notifications?kind=decision&amp;kind=decision_resume" data-keepq><span class="msr" aria-hidden="true">check</span>결정</a>' in chips
-    assert "결정 알림만 보는 중" in html
+    assert 'href="/notifications?lane=alert" data-keepq><span class="msr" aria-hidden="true">check</span>이상</a>' in chips
+    assert '<input type="hidden" name="lane" value="alert">' in chips     # 종류 더 폼이 갈래를 지닌다(AND)
+    assert "이상 알림만 보는 중" in html
 
 
-def test_old_single_chip_kind_bookmark_folds_into_its_chip():
-    """옛 즐겨찾기 `?kind=decision`(판 3 전 칩 하나 = 종류 하나)은 그 종류가 든 칩 묶음으로 접힌다 — 「결정」 칩이 켜지고
-    짝 종류(decision_resume)도 보인다. 접지 않으면 「갈래 더」가 아무 칸도 체크 안 된 채 켜진다(리뷰 Minor 5)."""
-    _store("decision_resume", "결정 재개 하나", sent=1)
-    for kind, chip in (("decision", "결정"), ("report_ask", "리포트"), ("launch_blocked", "막힘"), ("merge_fail", "머지 실패")):
-        html = notifications.render_page("tok", kind=kind)
-        chips = _chip_row(html)
-        on = re.findall(r'<a class="chip on"[^>]*><span class="msr" aria-hidden="true">check</span>([^<]+)</a>', chips)
-        assert on == [chip], kind
-        assert '<summary class="chip on">' not in chips, kind
-        assert f"{chip} 알림만 보는 중" in html, kind
-    assert "결정 재개 하나" in notifications.render_page("tok", kind="decision")
-
-
-def test_old_single_non_chip_kind_bookmark_checks_its_box_and_names_it():
-    html = notifications.render_page("tok", kind="merge")
+def test_lane_and_kind_are_and():
+    _store("blocked", "세션 막힘", sent=1)
+    _store("blocked", "머지 보류", sent=1, at="2026-12-03T10:01:00", refs='{"lane": "alert"}')
+    _store("merge_fail", "머지 실패 하나", sent=1, at="2026-12-03T10:02:00")
+    html = notifications.render_page("tok", lane="alert", kind=("blocked",))
+    assert "머지 보류" in html and "세션 막힘" not in html and "머지 실패 하나" not in html
     chips = _chip_row(html)
-    assert '<summary class="chip on">' in chips                       # 칩 밖 종류는 「갈래 더」가 켜진다
-    assert 'value="merge" checked' in chips                           # 그 칸이 체크돼 있다
-    assert "머지 알림만 보는 중" in html                                # 필터 줄이 종류 이름을 말한다
+    assert '<summary class="chip on">' in chips and 'value="blocked" checked' in chips
+    assert 'href="/notifications?lane=ask&amp;kind=blocked"' in chips    # 갈래 칩은 고른 종류를 지닌다
+    assert "이상 · 막힘 알림만 보는 중" in html
+
+
+def test_head_counts_ask_and_alert_only():
+    _store("decision", "결정 하나", sent=1)
+    _store("merge_fail", "머지 실패 하나", sent=1, at="2026-12-03T10:01:00")
+    _store("session_end", "세션 끝", sent=1, at="2026-12-03T10:02:00")
+    html = notifications.render_page("tok")
+    assert '<span class="card-title">답 필요·이상 2건</span>' in html
+    assert 'data-wd-readall data-n="3"' in html
+    assert "미확인 요구" not in html
+    assert "결과·기록" not in html.split('data-wd-readall')[0].split('card-title')[-1]      # 답 필요·이상이 있으면 알약은 안 선다
+
+
+def test_filter_name_joins_lane_and_kinds():
+    """거르기 이름은 갈래 이름 다음에 고른 종류 이름들이다 — 갈래만·종류만·둘 다·아무것도 아님."""
+    assert notifications._filter_name((), "alert") == "이상"
+    assert notifications._filter_name(("blocked",), "") == notifications._label("blocked")
+    assert notifications._filter_name(("blocked",), "alert") == f"이상 · {notifications._label('blocked')}"
+    assert notifications._filter_name((), "") == ""
+
+
+def test_load_failure_keeps_the_lane_in_the_line_chips_and_retry_link(monkeypatch):
+    """적재 실패 화면도 고른 갈래를 남긴다 — 거르기 줄 「이상 알림만 보는 중」, 켜진 칩, 다시 읽기 주소의 `lane=`."""
+    def boom(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(notify, "recent", boom)
+    html = notifications.render_page("tok", lane="alert")
+    assert "이상 알림만 보는 중" in html
+    assert 'href="/notifications?lane=alert" data-keepq>다시 읽기</a>' in html
+    assert notifications.LOAD_FAIL in html
+
+
+def test_old_single_kind_bookmark_stays_a_kind_pick():
+    """옛 즐겨찾기 `?kind=decision` 은 칩으로 접지 않는다 — 칩이 이제 종류 묶음이 아니라 갈래라 종류 고름 그대로다."""
+    _store("decision_resume", "결정 재개 하나", sent=1)
+    html = notifications.render_page("tok", kind="decision")
+    chips = _chip_row(html)
+    assert '<summary class="chip on">' in chips and 'value="decision" checked' in chips
+    assert 'value="decision_resume" checked' not in chips
+    assert "결정 알림만 보는 중" in html and "결정 재개 하나" not in html
 
 
 def test_parse_kinds_takes_repeats_and_commas_and_drops_unknown():
     assert notifications.parse_kinds(["merge", "decision,bogus", ""]) == ("decision", "merge")
     assert notifications.parse_kinds("cal_soon") == ("cal_soon",)
-    assert notifications.parse_kinds("decision") == ("decision", "decision_resume")     # 칩 종류 하나는 칩 묶음으로
-    assert notifications.parse_kinds(["merge_fail"]) == ("merge_fail",)
+    assert notifications.parse_kinds("decision") == ("decision",)                       # 접지 않는다
     assert notifications.parse_kinds([]) == ()
+
+
+def test_parse_lane_drops_unknown():
+    assert notifications.parse_lane("alert") == "alert" and notifications.parse_lane("x") == ""
+    assert notifications.parse_lane("") == ""
 
 
 def test_route_passes_repeated_kind_params():
@@ -173,6 +211,17 @@ def test_route_passes_repeated_kind_params():
     with LiveConsole() as c:
         code, html = c.get("/notifications?kind=decision&kind=report_done")
     assert code == 200 and "결정 길" in html and "리포트 길" in html and "머지 길" not in html
+
+
+def test_route_passes_lane_param():
+    _store("blocked", "세션 막힘", sent=1)
+    _store("blocked", "머지 보류", sent=1, at="2026-12-03T10:01:00", refs='{"lane": "alert"}')
+    _store("merge_fail", "머지 실패 하나", sent=1, at="2026-12-03T10:02:00")
+    with LiveConsole() as c:
+        code, html = c.get("/notifications?lane=alert&kind=blocked")
+        _c2, frag = c.get("/notifications?frag=list&lane=alert")
+    assert code == 200 and "머지 보류" in html and "세션 막힘" not in html and "머지 실패 하나" not in html
+    assert "머지 실패 하나" in frag and "세션 막힘" not in frag
 
 
 # ── 상태 꼬리 낱말 ──────────────────────────────────────────────────────────
@@ -200,7 +249,7 @@ def test_no_sent_pill_and_send_fail_word_only_on_failed_rows():
 def test_empty_lines_say_what_is_shown():
     assert notifications.EMPTY_ALL in notifications.render_page("tok")
     _store("decision", "결정 하나", sent=1)
-    html = notifications.render_page("tok", kind=("merge_fail",))
+    html = notifications.render_page("tok", lane="alert")
     assert notifications.EMPTY_FILTER in html and notifications.EMPTY_ALL not in html
 
 

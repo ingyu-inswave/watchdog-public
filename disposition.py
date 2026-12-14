@@ -869,7 +869,8 @@ def _run_digest(conn, now=None, *, emit=None):
         line += " · 실을 것 없음"
     else:
         sent, gate = emit(DIGEST_KIND, d["title"], body=d["body"], url=d["url"], prio=3,
-                          dedup=f"dispose-{today}", dedup_sent_only=True)
+                          dedup=f"dispose-{today}", dedup_sent_only=True,
+                          about="위임 처분 요약", gist=f"처분 {sum(d['counts'].values())}건 · 거절 {sum(d['rejected'].values())}건")
         sent = bool(sent)
         if sent:
             for iid in d["held_unreported"]:
@@ -1096,7 +1097,8 @@ def _run_sample(conn, now=None, *, rng=None, agents=_UNSET, emit=None):
     pushed, gate = emit("decision", f"🧭 {SAMPLE_TITLE} {len(got)}건 — 맞았는지 묻는다",
                         body="\n".join(lines)[:300], url=f"{config.OPS_SVC_BASE}/decisions", prio=3,
                         tags=["compass"], dedup=f"dispose_sample:{_day(now)}",
-                        refs={"decisions": [did for _w, did in got]})   # 덮은 결정 — 거두기 판정 근거(이슈 #2355)
+                        refs={"decisions": [did for _w, did in got]},   # 덮은 결정 — 거두기 판정 근거(이슈 #2355)
+                        about=SAMPLE_TITLE, gist=f"위임 처분 {len(got)}건이 맞았는지 묻는다")
     if pushed:
         for _w, did in got:
             tracker.mark_decision_notified(conn, did)

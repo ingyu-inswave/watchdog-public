@@ -487,6 +487,7 @@ def test_the_default_alert_reaches_the_notification_ledger(conn, reg):
     [row] = notify.recent(conn, kind="launch_blocked")
     assert row["issue_id"] == iid and f"#{iid}" in row["title"]
     assert row["url"].endswith(f"/issues/{iid}") and "aaaaaaaa" in row["body"]
+    assert notify.row_lane(row) == "alert"            # 인계 잠금이 안 풀리는 것은 이상 갈래(이슈 #20415 판 3)
 
 
 # ── check_start 의 잠금 정리 ─────────────────────────────────────────────

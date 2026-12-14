@@ -160,6 +160,15 @@ def parse_bundle_ids(body):
 
 # ── 모집단·세션 경계·화면 재료(Task 2) ─────────────────────────────────────────
 
+def delegable(issue, *, blockers=(), parent_open=False):
+    """이 이슈가 맡길 거리 모집단에 들 수 있나 — `population` 과 카드(`nextcard`)의 「맡기기」가 같이 쓴다(이슈 #20421). 열림 · 요청 아님 ·
+    `wait:` 꼬리표 없음 · 묶음 이슈 아님 · 상위가 없거나 끝났음(`parent_open` 거짓) · 안 닫힌 선행 없음(`blockers` 빔).
+    보관·`busy`(옛 「지금」 갈래)는 목록·세션 상태를 아는 쪽의 몫이라 여기 없다."""
+    tags = tags_of(issue)
+    return (issue.get("state") == "open" and not issue.get("is_req") and BUNDLE_TAG not in tags
+            and not any(t.startswith("wait:") for t in tags) and not parent_open and not blockers)
+
+
 def population(conn, *, busy=frozenset(), archived=False):
     """다른 일에 묶이지 않은 대기 이슈(결정 11·12·13·46, 판정 ③) — 열림 · 보관 아님 · `wait:` 꼬리표 없음 · 묶음
     이슈 아님 · 상위가 없거나 끝났음 · 안 닫힌 확정 선행 없음 · 옛 「지금」 카드 갈래에 안 듦(`busy`). 행마다 `age` 를 단다.
@@ -169,16 +178,15 @@ def population(conn, *, busy=frozenset(), archived=False):
     if archived:
         arch = " AND archived_until IS NOT NULL AND archived_until>?"
     rows = [dict(r) for r in conn.execute("SELECT * FROM issue_task WHERE state='open' AND is_req=0" + arch, (day,))]
-    rows = [r for r in rows if r["id"] not in busy and BUNDLE_TAG not in tags_of(r)
-            and not any(t.startswith("wait:") for t in tags_of(r))]
+    rows = [r for r in rows if r["id"] not in busy and delegable(r)]
     pids = sorted({r["parent_id"] for r in rows if r.get("parent_id")})
     pstate = {}
     if pids:
         marks = ",".join("?" * len(pids))
         pstate = {x[0]: x[1] for x in conn.execute(f"SELECT id, state FROM issue_task WHERE id IN ({marks})", pids)}
-    rows = [r for r in rows if not r.get("parent_id") or pstate.get(r["parent_id"], "done") == "done"]
     blockers = tracker.open_blockers_map(conn, [r["id"] for r in rows])
-    rows = [r for r in rows if not blockers.get(r["id"])]
+    rows = [r for r in rows if delegable(r, blockers=blockers.get(r["id"]),
+                                         parent_open=bool(r.get("parent_id")) and pstate.get(r["parent_id"], "done") != "done")]
     today = dt.date.fromisoformat(tracker.today_str())     # 보관 절과 같은 시계
     for r in rows:
         r["age"] = age_days(r.get("created"), today)

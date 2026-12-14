@@ -5,7 +5,7 @@
 
 - 판단 9: 안 본 = 끝나지 않은 할 일 가운데 마지막으로 관제소를 본 때(`seen_at`) 뒤에 왔고 그 알림을 누르거나 밀어 치우지 않은 것.
   대상마다 본 때(`_seen_of`)를 잰다 — 치운 장까지만 「봤다」이고, 그 뒤에 온 같은 대상의 할 일은 안 본 것이다.
-- 판단 10: 본문 차례는 안 본 할 일 → 확인할 것 → 소식 → 본 할 일 → 확인 시각, 갈래 차례는 머지 실패 · 막힘 · 결정 · 권한 요청 · 확인 요청 · 감시 실패 · Claude 로그인.
+- 판단 10: 본문 차례는 안 본 할 일 → 본 할 일 → 확인 시각(확인할 것·소식은 카드에 접지 않는다 — 낱장이나 알림함이 맡는다), 갈래 차례는 머지 실패 · 막힘 · 결정 · 권한 요청 · 확인 요청 · 감시 실패 · Claude 로그인.
 - 판단 13: 같은 대상은 하나로 센다 — 결정은 이슈, 권한 요청은 요청 번호, 막힘·확인 요청은 이슈, 머지 실패는 이슈+브랜치, 감시 실패는 계정·점검 이름.
 - 판단 15: 사람이 고른 것(받는 방식 끔·낮 묶음, 음소거, 최소 중요도)에 막힌 할 일은 빼고, 시스템이 고른 것(조용시간·몰림·간격 늘림·dedup)에 막힌 행은 센다.
   원장 할 일 행은 쓸기 시작점(`notify.clear_from_id`) 뒤만 센다 — `cleared_at` 은 그 뒤 행에만 적힌다. 시작점이 비면 원장 행은 안 센다.
@@ -17,15 +17,14 @@ import re
 import sqlite3
 import sys
 import time
-import unicodedata
 
 import notify
+import notifshape
 import recheck
 import retract
 import tracker
 
 CARD_TODO_LINES = 3             # 안 본 할 일 줄 수 — 넘으면 「그 밖 N건」
-CARD_FOLD_LINES = 5             # 확인할 것·소식 줄 수
 CARD_COUNT_SEC = 2              # 셈 시간 상한(초) — 넘으면 못 셈
 ISSUE_TITLE_MAX = 24            # 할 일 줄에 싣는 이슈 제목 글자 수
 BUSY_MS = 2000                  # 카드 셈 연결의 잠김 대기(밀리초)
@@ -41,7 +40,7 @@ _LANE_ORDER = [c for c, _ in LANES]
 # 결정과 챙길 차례는 원장 행이 아니라 이슈에서 센다(열린 결정, 다시 챙길 날이 돌아온 이슈)
 _ROW_KINDS = tuple(k for k in notify.TODO_KINDS if k not in ("decision", "recheck"))
 RECHECK_AT = "08:30:00"         # 챙길 차례가 카드에 서는 때 — 목록에는 자정부터, 카드와 소리는 08:30 부터(규칙 타)
-_USER_OFF = ("off", "digest")
+_USER_OFF = ("off", "digest", "inbox")     # 사람이 폰에서 뺀 받는 방식 — 알림함만(`inbox`, #20415 판 2)도
 _LOGIN_HEADS = ("claude-deadline:", "claude-relogin:")
 _PERM_DEDUP = re.compile(r"perm_ask(?:_again|_expired)?:(\d+)\Z")
 _ASCII_NAME = re.compile(r"[a-z0-9_.-]+\Z")
@@ -50,16 +49,9 @@ WATCH_PREFIX = "감시 실패: "
 
 
 def strip_glyphs(title, kind):
-    """판단 8 — 제목 맨 앞의 기호(`S*`)·서식(`Cf`)·결합(`Mn`)·공백(`Zs`) 글자를 뗀다. 그 뒤 감시 실패이고 남은 제목이 점검
+    """판단 8 — 제목 맨 앞의 기호(`S*`)·서식(`Cf`)·결합(`Mn`)·공백(`Zs`) 글자를 뗀다. 앞 글자 떼기는 코어 `notifshape.strip_lead` 가 맡는다(손질된 알림이 같은 규칙을 쓴다). 그 뒤 감시 실패이고 남은 제목이 점검
     이름 꼴(`^[a-z0-9_.-]+$`)이면 「감시 실패: 」를 붙인다. 고정 글자 목록은 두지 않는다."""
-    s = str(title or "")
-    i = 0
-    while i < len(s):
-        cat = unicodedata.category(s[i])
-        if not (cat.startswith("S") or cat in ("Cf", "Mn", "Zs")):
-            break
-        i += 1
-    s = s[i:]
+    s = notifshape.strip_lead(title)
     if kind == "watch_fail" and _ASCII_NAME.match(s):
         s = WATCH_PREFIX + s
     return s
@@ -149,23 +141,24 @@ def _todo_rows(conn, since, pref, sending=None):
     kinds = ",".join("?" * len(_ROW_KINDS))
     gates = ",".join("?" * len(retract.SYSTEM_GATES))
     rows = conn.execute(
-        "SELECT id, at, kind, title, prio, issue_id, dedup, gate FROM notification"
+        "SELECT id, at, kind, title, prio, issue_id, dedup, gate, url, refs FROM notification"
         f" WHERE kind IN ({kinds}) AND cleared_at IS NULL AND at>=? AND id>? AND (sent=1 OR gate IN ({gates}) OR id=?)"
         " ORDER BY id", (*_ROW_KINDS, since, int(start), *retract.SYSTEM_GATES, int(sending or 0))).fetchall()
     min_prio = pref.get("min_prio", notify.DEFAULTS["min_prio"])
     return [r for r in rows
-            if notify.deliver_of(r["kind"], pref) not in _USER_OFF and r["prio"] >= min_prio]
+            if notify.deliver_of(r["kind"], pref, lane=notify.row_lane(r)) not in _USER_OFF and r["prio"] >= min_prio]
 
 
 def _group(rows):
-    """같은 대상의 행을 하나로 — 열쇠 → {cat, key, issue, at, tag, title, marks[(표지, 시각)]}. 가장 늦은 행이 시각·표지·제목을 정한다.
+    """같은 대상의 행을 하나로 — 열쇠 → {cat, key, issue, at, tag, title, url, marks[(표지, 시각)]}. 가장 늦은 행이 시각·표지·제목·주소를 정한다.
+    주소는 그 행의 `url` 칸, 비었으면 `notify.note_url` 이 채운다(이슈 화면·종류별 기본 화면·알림함 그 행).
     같은 `dedup` 의 앞 행이 있는데 중복이나 조용시간으로 막힌 행은 같은 일을 또 알린 것이라 시각을 안 옮긴다 — 옮기면 이미 본 할 일이
     알림 없이 안 본 것이 된다. 조용시간 판정이 중복 판정보다 먼저라 밤의 중복은 `quiet` 으로 적힌다."""
     out, told = {}, set()
     for r in rows:
         cat, key, iid = target(r)
-        g = out.setdefault(key, {"cat": cat, "key": key, "issue": None, "at": "", "tag": "", "title": "", "marks": [],
-                                  "n": 1})
+        g = out.setdefault(key, {"cat": cat, "key": key, "issue": None, "at": "", "tag": "", "title": "", "url": "",
+                                  "marks": [], "n": 1})
         g["marks"].append((f"n{r['id']}", r["at"]))
         if g["issue"] is None and iid is not None:
             g["issue"] = iid
@@ -173,6 +166,7 @@ def _group(rows):
         told.add((key, r["dedup"]))
         if r["at"] >= g["at"] and not again:
             g["at"], g["tag"], g["title"] = r["at"], f"n{r['id']}", r["title"] or ""
+            g["url"] = r["url"] or notify.note_url(r["kind"], "", r["id"], g["issue"])[0]
     return out
 
 
@@ -183,18 +177,22 @@ def _decision_groups(conn, since, pref):
     if notify.deliver_of("decision", pref) in _USER_OFF:
         return {}
     out = {}
-    for r in conn.execute("SELECT issue_id, created FROM issue_decision WHERE state='open' AND deferred_at IS NULL"):
+    for r in conn.execute("SELECT id, issue_id, created FROM issue_decision WHERE state='open' AND deferred_at IS NULL"):
         key = f"decision:{r['issue_id']}"
         g = out.setdefault(key, {"cat": "decision", "key": key, "issue": r["issue_id"], "at": "", "ats": [],
-                                 "tag": "", "title": "", "marks": [], "n": 0})
+                                 "tag": "", "title": "", "marks": [], "n": 0, "did": 0, "url": ""})
+        g["did"] = max(g["did"], r["id"])
         g["ats"].append(_local(r["created"]) or r["created"])
         g["at"], g["n"] = max(g["ats"]), len(g["ats"])
+        g["url"] = f"/decisions?d={g['did']}"
     if out:
         ids = [g["issue"] for g in out.values()]
-        for r in conn.execute(f"SELECT id, at, issue_id FROM notification WHERE kind='decision' AND at>=?"
+        for r in conn.execute(f"SELECT id, at, issue_id, sent FROM notification WHERE kind='decision' AND at>=?"
                               f" AND issue_id IN ({','.join('?' * len(ids))}) ORDER BY id", (since, *ids)):
             g = out[f"decision:{r['issue_id']}"]
             g["marks"].append((f"n{r['id']}", r["at"]))
+            if r["sent"]:      # 나가지 못한 행(막힘)은 장이 보여 준 적 없다 — 장을 치워도 본 것이 아니다
+                g["marks"].append((f"{notify.DEC_TAG_PREFIX}{r['issue_id']}", r["at"]))    # 이슈마다 한 장 — 그 장을 치운 때까지만 본 것
             g["tag"] = f"n{r['id']}"
     return out
 
@@ -218,7 +216,7 @@ def _recheck_groups(conn, now_l, pref):
             continue
         key = f"recheck:{r['id']}"
         out[key] = {"cat": "recheck", "key": key, "issue": r["id"], "at": at, "ats": [at], "tag": "", "title": "",
-                    "marks": [], "n": 1, "ord": recheck.order_key(rc, r["id"])}
+                    "url": f"/issues/{r['id']}", "marks": [], "n": 1, "ord": recheck.order_key(rc, r["id"])}
     if out:
         since = min(g["at"] for g in out.values())[:10]       # 그 첫날 자정부터 — 08:30 보다 앞서 찍힌 행도 표지로 본다
         for r in conn.execute("SELECT id, at, refs FROM notification WHERE kind='recheck' AND at>=? ORDER BY id", (since,)):
@@ -235,8 +233,13 @@ def _recheck_groups(conn, now_l, pref):
 
 
 def _seen_of(g, seen, dismissed):
-    """그 대상을 본 때 — 관제소를 본 때와, 누르거나 밀어 치운 가장 늦은 장이 온 때 가운데 늦은 것."""
-    return max([seen] + [at for mark, at in g["marks"] if mark in dismissed])
+    """그 대상을 본 때 — 관제소를 본 때와, 누르거나 밀어 치운 가장 늦은 장이 온 때 가운데 늦은 것. 결정 장 표지(`wd.dec.<이슈>`)는
+    한 장이 여러 알림 행을 받으니, 그 장을 치운 때(`dismissed` 의 값)가 행이 온 때 이상일 때만 센다 — 치운 뒤에 온 결정은 안 본 것이다."""
+    def covered(mark, at):
+        if mark.startswith(notify.DEC_TAG_PREFIX):
+            return isinstance(dismissed, dict) and dismissed.get(mark, "") >= at
+        return mark in dismissed
+    return max([seen] + [at for mark, at in g["marks"] if covered(mark, at)])
 
 
 def _split_seen(g, seen_at):
@@ -248,46 +251,13 @@ def _split_seen(g, seen_at):
     return tuple(dict(g, at=max(ats), n=len(ats)) if ats else None for ats in (new, old))
 
 
-def fold_line(cls, kind, title):
-    """확인할 것·소식 한 줄 — 확인할 것은 `(종류 이름, 제목)`, 소식은 제목. 제목은 그림 글자를 뗀다(판단 8). 카드에 접히는 행을
-    발송 순간에 싣는 `wpsend` 도 쓴다(그 행은 아직 원장에 sent=1 이 아니다)."""
-    title = strip_glyphs(title, kind)
-    if cls != "check":
-        return title
-    import notifications        # 지연 import — 화면 모듈을 끌고 온다(종류 이름 `KIND_LABEL` 만 쓴다)
-    return notifications.KIND_LABEL.get(kind, kind), title
-
-
-def _folded(conn, since, seen, pref):
-    """확인할 것·소식 — 본 때 뒤에 나간 할 일 밖 행 가운데 갈래가 `check`·`info` 인 것(웹 푸시가 낱장 대신 카드에 접은 행), 최신이
-    위. 원장에 갈래가 없어 행마다 `phone_class` 로 다시 잰다. 내 글에 온 답(`notify.is_reply` — 발송 때와 같은 판정)은 제 대화 장으로
-    나갔으니 여기 안 든다. 그 판정을 못 읽으면 예외 그대로 — 카드가 못 셈이 된다(판단 20). 사람이 끔·낮 묶음으로 둔 종류는 그 전에
-    나간 행이어도 뺀다(판단 15)."""
-    marks = ",".join("?" * len(notify.TODO_KINDS))
-    explicit = pref.get("deliver") or {}
-    check, info = [], []
-    for r in conn.execute(
-            "SELECT kind, title, prio, issue_id, at FROM notification"
-            f" WHERE sent=1 AND at>? AND at>=? AND kind NOT IN ({marks}) ORDER BY at DESC, id DESC",
-            (seen, since, *notify.TODO_KINDS)):
-        if notify.deliver_of(r["kind"], pref) in _USER_OFF:
-            continue
-        reply = r["kind"] == "other" and notify.is_reply(conn, r["issue_id"], r["at"])
-        cls = notify.phone_class(r["kind"], r["prio"], explicit=explicit.get(r["kind"], ""), reply=reply)
-        if cls == "check":
-            check.append(fold_line(cls, r["kind"], r["title"]))
-        elif cls == "info":
-            info.append(fold_line(cls, r["kind"], r["title"]))
-    return check, info
-
-
 def collect(conn, now, *, seen_at, dismissed, pref, sending=None):
-    """카드 모형 — `{"unseen": [Item], "seen": [Item], "check": [(종류 이름, 제목)], "info": [제목], "counted_at": now}`.
+    """카드 모형 — `{"unseen": [Item], "seen": [Item], "counted_at": now}`.
 
-    Item 은 `{"cat", "key", "issue", "label", "at", "tag", "n"}` 이다. `n` 은 그 Item 이 세는 할 일 수 — 결정은 그 이슈의 열린
+    Item 은 `{"cat", "key", "issue", "label", "at", "tag", "n", "url"}` 이다. `url` 은 눌러 갈 자리 — 결정은 `/decisions?d=<가장 늦은
+    결정>`, 챙길 차례는 `/issues/<이슈>`, 원장 할 일은 가장 늦은 행의 주소(절대 주소이거나 `/` 로 시작하는 경로). `n` 은 그 Item 이 세는 할 일 수 — 결정은 그 이슈의 열린
     결정 가운데 그쪽(안 본·본)에 드는 수, 나머지는 1. 대상마다 본 때(`_seen_of` — `seen_at` 과 누르거나 밀어 치운 장이 온 때 가운데
-    늦은 것)를 재고 그 뒤에 온 것이 안 본 Item 이다(`_split_seen`). 목록은 갈래 차례, 같은 갈래는 늦은 것이 위.
-    확인할 것·소식은 다 싣는다 — 「N건」의 N 이 전체 수여야 해서 줄 수(`CARD_FOLD_LINES`)는 `render` 가 자른다."""
+    늦은 것)를 재고 그 뒤에 온 것이 안 본 Item 이다(`_split_seen`). 목록은 갈래 차례, 같은 갈래는 늦은 것이 위."""
     now_l = _local(now) or notify._now()
     seen = _local(seen_at)
     since = (datetime.datetime.fromisoformat(now_l)
@@ -303,12 +273,11 @@ def collect(conn, now, *, seen_at, dismissed, pref, sending=None):
                 lst.append({"cat": g["cat"], "key": g["key"], "issue": g["issue"],
                             "label": _label(g["cat"], part["n"], g["issue"], titles.get(g["issue"], ""),
                                             _what(g["cat"], g["key"], g["title"])),
-                            "at": part["at"], "tag": g["tag"], "n": part["n"], **({"ord": g["ord"]} if "ord" in g else {})})
+                            "at": part["at"], "tag": g["tag"], "n": part["n"], "url": g["url"], **({"ord": g["ord"]} if "ord" in g else {})})
     for lst in (unseen, rest):
         lst.sort(key=lambda i: i["at"], reverse=True)
         lst.sort(key=lambda i: (_lane_key(i), i.get("ord", ())))     # 챙길 차례만 목록 차례(`ord`), 나머지는 늦은 것이 위
-    check, info = _folded(conn, since, seen, pref)
-    return {"unseen": unseen, "seen": rest, "check": check, "info": info, "counted_at": now}
+    return {"unseen": unseen, "seen": rest, "counted_at": now}
 
 
 def _lines(texts, limit):
@@ -318,30 +287,31 @@ def _lines(texts, limit):
     return " / ".join(shown)
 
 
-def render(model, *, quiet_until="", last_at=""):
-    """모형 → 카드 글 `{"title", "body", "state", "n", "url_path", "fold", "parts"}`. 순수 함수다.
+INBOX = "/notifications"         # 알림함 — 할 일이 없거나 못 셌을 때 카드를 누르면 가는 자리
+DECISIONS = "/decisions"         # 결정 대기함 — 안 본 할 일이 둘 이상일 때 카드를 누르면 가는 자리
 
-    `parts` 는 본문 조각 `[(갈래, 글)…]`(갈래 `todo`·`check`·`info`·`seen`·`time`, 못 셈은 `open`·`time`)이고 `body` 는 그것을
-    ` — ` 로 이은 것이다(서버가 줄바꿈을 공백으로 바꾼다). 예산을 넘으면 `wpsend.build` 가 뒤 조각부터 뗀다(판단 19).
-    `model` 이 None(못 셈)이면 `last_at`(마지막으로 센 때)을 본문에 싣는다. `n` 은 안 본 할 일 수다(없으면 0)."""
+
+def render(model, *, quiet_until="", last_at=""):
+    """모형 → 카드 글 `{"title", "body", "state", "n", "url_path", "actions", "parts"}`. 순수 함수다.
+
+    `parts` 는 본문 조각 `[(갈래, 글)…]`(갈래 `todo`·`seen`·`time`, 못 셈은 `open`·`time`)이고 `body` 는 그것을 ` — ` 로 이은 것이다
+    (서버가 줄바꿈을 공백으로 바꾼다). 예산을 넘으면 `wpsend.build` 가 뒤 조각부터 뗀다(판단 19).
+    `model` 이 None(못 셈)이면 `last_at`(마지막으로 센 때)을 본문에 싣는다. `n` 은 안 본 할 일 수다(없으면 0).
+
+    탭(`url_path`)과 단추(`actions` = `[(이름, 주소)…]`) — 안 본 Item 하나면 그 Item 의 주소(단추는 알림함), 둘 이상이면 결정 대기함
+    (단추는 첫 할 일 = 갈래 차례 첫 Item 의 주소·알림함), 본 것만·할 일 없음·못 셈이면 알림함(단추 없음). 홈 화면으로는 안 보낸다."""
     if model is None:
         parts = [("open", "관제소를 열어 보기")]
         if _hm(last_at):
             parts.append(("time", f"마지막으로 센 때 {_hm(last_at)}"))
-        return _card("할 일 수 확인 못 함", parts, "unknown", 0, "/", False)
+        return _card("할 일 수 확인 못 함", parts, "unknown", 0, INBOX, [])
     unseen = sorted(model.get("unseen") or [], key=_lane_key)      # 갈래 차례(판단 10) — 같은 갈래 안 차례는 모형 그대로
     seen = sorted(model.get("seen") or [], key=_lane_key)
-    check, info = model.get("check") or [], model.get("info") or []
     n_new = sum(i.get("n", 1) for i in unseen)
     n_seen = sum(i.get("n", 1) for i in seen)
     parts = []
     if unseen:
         parts.append(("todo", _lines([i["label"] for i in unseen], CARD_TODO_LINES)))
-    if check:
-        texts = [t if t.startswith(lab) else f"{lab} · {t}" for lab, t in check]
-        parts.append(("check", f"확인할 것 {len(check)}건: {_lines(texts, CARD_FOLD_LINES)}"))
-    if info:
-        parts.append(("info", f"소식 {len(info)}건: {_lines(list(info), CARD_FOLD_LINES)}"))
     if seen:
         parts.append(("seen", f"본 할 일 {n_seen}건 남음" if unseen
                       else _lines([i["label"] for i in seen], CARD_TODO_LINES)))
@@ -349,22 +319,26 @@ def render(model, *, quiet_until="", last_at=""):
     if quiet_until:
         tail += f" · 조용시간 — {quiet_until} 에 다시 센다"
     parts.append(("time", tail))
-    fold = bool(check or info)
     if unseen:
         lanes = {}
         for i in unseen:
             name = LANE_NAME.get(i.get("cat"), i.get("cat"))
             lanes[name] = lanes.get(name, 0) + i.get("n", 1)
         title = " · ".join([f"할 일 {n_new}건"] + [f"{k} {v}" for k, v in lanes.items()])
-        return _card(title, parts, "new", n_new, "/", fold)
+        first = unseen[0].get("url") or INBOX
+        if len(unseen) == 1:
+            return _card(title, parts, "new", n_new, first, [("알림함", INBOX)])
+        # 결정이 하나라도 있으면 결정 목록, 없으면 알림함 — 결정이 없는데 결정 목록을 열면 아무것도 없다
+        top = DECISIONS if any(i.get("cat") == "decision" for i in unseen) else INBOX
+        return _card(title, parts, "new", n_new, top, [("첫 할 일", first), ("알림함", INBOX)])
     if seen:
-        return _card(f"본 할 일 {n_seen}건 남음", parts, "calm", 0, "/", fold)
-    return _card("할 일 없음", parts, "calm", 0, "/notifications", fold)
+        return _card(f"본 할 일 {n_seen}건 남음", parts, "calm", 0, INBOX, [])
+    return _card("할 일 없음", parts, "calm", 0, INBOX, [])
 
 
-def _card(title, parts, state, n, url_path, fold):
+def _card(title, parts, state, n, url_path, actions):
     return {"title": title, "body": " — ".join(t for _, t in parts), "state": state, "n": n,
-            "url_path": url_path, "fold": fold, "parts": parts}
+            "url_path": url_path, "actions": actions, "parts": parts}
 
 
 def count(now, *, seen_at, dismissed, sending=None):

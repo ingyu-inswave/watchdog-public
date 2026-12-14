@@ -521,13 +521,22 @@ def _why_notes(row, *, keep_closed=False):
 
 
 def _values(row):
-    """꼬리 값 [(열쇠, html, 글)…] — 차례는 까닭 › 일 아직 › 막는 것 › 안 본 리포트 › 덧말 › 처음 이슈 › 남겨 둠 › 일 끝남 › 닫힌 때(이슈 #20284
-    S1·S3·S5). 까닭이 없으면 일 아직·막는 것이 맨 앞이다. 일 조각은 `workspan.row_parts`, 닫힌 때는 다 끝난 행(`fully_done`)에만 선다."""
+    """꼬리 값 [(열쇠, html, 글)…] — 차례는 (대기 행) 사람 몫 · N일째 › 까닭 › 일 아직 › 막는 것 › 안 본 리포트 › 덧말 › 처음 이슈 › 남겨 둠 › 일 끝남 › 닫힌 때(이슈 #20284
+    S1·S3·S5, #20421). 까닭이 없으면 일 아직·막는 것이 맨 앞이다. 일 조각은 `workspan.row_parts`, 닫힌 때는 다 끝난 행(`fully_done`)에만 선다."""
     w = row.get("work")
     parts = workspan.row_parts(w, row["iid"]) if w and row.get("iid") is not None else None
     vals = _why_notes(row)
     why, rest = [v for v in vals if v[0] == "why"], [v for v in vals if v[0] != "why"]
-    out = _cause_value(row) + list(why)
+    out = []
+    if row.get("bucket") == "wait" and not row.get("blocked") and row.get("iid") is not None:
+        # 「사람 몫 · N일째」는 대기 칸 차례 자체라 꼬리 맨 앞에 선다 — 까닭(「제목은 …」 표지 등)·덧말·사슬 조각 뒤면 폰 한 줄 꼬리에서
+        # 넘침에 가려진다(이슈 #20421 독립 확인 1회차, #2007·#2008)
+        if row.get("dg") == "tidy":
+            out.append(("human", HUMAN_WORD, HUMAN_WORD))
+        if row.get("age") is not None:
+            t = age_word(row["age"])
+            out.append(("age", ui.esc(t), t))
+    out += _cause_value(row) + list(why)
     if parts and parts["wait"]:
         out.append(("wait", WAIT_WORD, WAIT_WORD))
         if parts["block"]:
@@ -580,7 +589,7 @@ def _cause_value(row):
 
 
 def tail_values(row):
-    """꼬리 값 차례 목록 [(`data-v` 열쇠, 값 html)…](이슈 #20284) — 열쇠는 why·wait·block·unseen·note(덧말마다)·first·left·end·closed."""
+    """꼬리 값 차례 목록 [(`data-v` 열쇠, 값 html)…](이슈 #20284) — 열쇠는 why·wait·block·unseen·note(덧말마다)·first·left·end·human·age(대기 행만, 이슈 #20421)·closed."""
     return [(k, h) for k, h, _t in _values(row)]
 
 
@@ -631,20 +640,18 @@ def _phone(row, k, text):
     return None, False
 
 
-def _cells(row, first="", last=""):
+def _cells(row):
     """꼬리 값 칸 목록 `[{"k", "vf", "vm", "xm", "xf"}]` — 데스크톱 글 `vf`, 폰 글 `vm`(None 이면 같은 글), 폰에서 뺄까 `xm`, 데스크톱에서 뺄까
-    `xf`. 차례는 세션이 연 조각(`first`) › 정리 칸 글(`repo_note`) › 값(`_values`) › 세션이 연 조각(`last`)이고, 모델 값(`xf`)은 폰 첫 보이는
+    `xf`. 차례는 정리 칸 글(`repo_note`) › 값(`_values`)이고, 모델 값(`xf`)은 폰 첫 보이는
     값 바로 뒤다(판단 17)."""
     cells = []
-    if first:
-        cells.append({"k": "auto", "vf": first, "vm": None, "xm": True, "xf": False})
-    if row.get("repo_note"):
-        cells.append({"k": "repo", "vf": row["repo_note"], "vm": None, "xm": False, "xf": False})
     for k, h, t in _values(row):
         vm, xm = _phone(row, k, t)
         cells.append({"k": k, "vf": h, "vm": vm, "xm": xm, "xf": False})
-    if last:
-        cells.append({"k": "auto", "vf": last, "vm": None, "xm": True, "xf": False})
+    if row.get("repo_note"):
+        # 대기 행의 「사람 몫 · N일째」(차례 자체) 뒤에 선다 — 앞이면 폰 한 줄 꼬리에서 그 둘이 가려진다(이슈 #20421). 그 밖은 맨 앞
+        at = next((i for i, c in enumerate(cells) if c["k"] not in ("human", "age")), len(cells))
+        cells.insert(at, {"k": "repo", "vf": row["repo_note"], "vm": None, "xm": False, "xf": False})
     md = row.get("model")
     if md and not row.get("model_dflt"):
         at = next((i + 1 for i, c in enumerate(cells) if not c["xm"]), 0)
@@ -669,15 +676,15 @@ def model_cell(row):
     return f'<span class="wf-md{" d" if row.get("model_dflt") else ""}" title="{ui.esc(tip)}">{ui.esc(w)}</span>'
 
 
-def row_tail(row, *, first="", last=""):
+def row_tail(row):
     """행 꼬리 html — 값마다 `<span class="wf-v{ xm}{ xf}{ m1}" data-v="<열쇠>">` 를 붙여 늘어놓는다. 값 사이 가운뎃점은 글이 아니라 CSS
     `::before` 다(이슈 #20361 판단 8 — 줄을 바꿔도 점이 줄 끝에 안 남는다). 폰 글이 다른 값은 안에 `span.vf`(데스크톱)·`span.vm`(폰) 둘,
     `xm` 은 폰에서 빼는 값, `xf` 는 데스크톱에서 빼는 폰 모델 값, `m1` 은 폰 첫 보이는 값. 맨 앞은 좁은 꼴의 표지 둘째 자리(`.wf-mk2`, 좁은
     꼴은 `.wf-ic` 를 숨기고 데스크톱은 이것을 숨긴다) — 값이 없어도 표지는 서고, 빈 표지면 없다. 정리 칸 글(`repo_note` — 「제목은 X」·「제안 X ·
-    까닭」, 이슈 #20179 판 5, 값 열쇠 `repo`)과 세션이 연 조각(`first`·`last`, `_auto_tail`, 값 열쇠 `auto` — 폰에서 뺀다, 이슈 #20259)도 값 span
+    까닭」, 이슈 #20179 판 5, 값 열쇠 `repo`)도 값 span
     에 싼다. 값 표에 없는 글이라 `tail_values` 에는 안 든다."""
     mk = lead_mark(row)
-    cells = _cells(row, first, last)
+    cells = _cells(row)
     m1 = next((i for i, c in enumerate(cells) if not c["xm"]), -1)
     vals = []
     for i, c in enumerate(cells):
@@ -827,6 +834,8 @@ def value_table(row, *, names=False):
 # ── 최근 끝남 행의 사실 칸(이슈 #2417 판단 12·19~23·34) ─────────────────────
 
 FU_MISSING = "후속 못 찾음 · 인계로 닫힘"
+# 받은 이슈 없이 받은 곳이 있는 인계의 후속 줄(이슈 #20416, `donefacts.receivers`) — 막힘이 아니라 끝남 행에 선다
+RECV_WORDS = {"human": "사람 몫으로 넘김", "merge": "머지 큐로 넘김"}
 DASH = "—"
 
 
@@ -877,6 +886,8 @@ def fu_line(row):
     if not fups:
         if row.get("fu_missing") and not row.get("handoff_block"):     # 인계로 막힌 행은 꼬리가 「받은 이슈 모름 · 인계로 닫힘」을 이미 말한다
             return f'<span class="wf-fl miss">{ui.esc(FU_MISSING)}</span>'
+        if row.get("handed_to") in RECV_WORDS:       # 받은 이슈 없이 사람 몫·머지 큐로 넘긴 인계(이슈 #20416)
+            return f'<span class="wf-fl recv">{ui.esc(RECV_WORDS[row["handed_to"]])}</span>'
         return '<span class="wf-fl none"></span>'
     n, k, f = len(fups), int(row.get("fu_open") or 0), fups[0]
     head = f"후속 {n}" + (f" · 열림 {k}" if n >= 2 and k > 0 else "")
@@ -899,7 +910,7 @@ def bucket_counts(rows, *, filtering=False):
     접이 행도 센다 — 화면 거르기(`issuefind.js`)가 보이는 행을 세는 셈과 같아야 치는 순간과 서버 조각이 갈리지 않는다."""
     import flow
     n = {b: 0 for b, _l, _m in flow.BUCKETS}
-    n["pin"] = n["auto"] = 0
+    n["pin"] = 0
     for r in rows:
         slot = count_slot(r, filtering=filtering)
         if slot is not None:
@@ -916,31 +927,17 @@ def count_slot(r, *, filtering=False):
     if r.get("other") or r.get("work_wait") or r.get("handoff_block"):
         # 「일 아직」 행(이슈 #20134 판단 45)은 그 일을 막는 것 행이 이미 센다. 인계로 막힌 행(이슈 #20361)도 대기 칸의 막힘 층에 서고 안 센다
         return None
-    if not filtering and folds_auto(r):
-        # 접힌 구획 「세션이 연 이슈」(이슈 #20259 설계 4.4)는 따로 센다 — 7일 넘은 끝난 행도 그 구획 안에 그대로 서니 센다. 거르는
-        # 동안은 접지 않아 제 구획에 센다
-        return "auto"
     if r["bucket"] == "done" and r.get("old") and not filtering:
         return None
     return r["bucket"]
 
 
-# 접힌 구획 「세션이 연 이슈」(이슈 #20259 설계 4.4 · 판단 specs/2026-12-12-issue-auto-fold-mockups/decisions.md) — 거르지 않을 때 진행 중·예약·최근 끝남·대기의 세션이 연 행
-# (`flow.rows` 의 `auto`)을 목록 맨 아래 접힌 구획 하나에 모은다. 고정과 내 차례는 갈래를 안 본다 — 세션이 연 이슈가 결정을 물으면
-# 그 행은 내 차례에 선다(설계 4.5). 펼침은 기기마다 `localStorage[AUTO_KEY + WD_BASE]`(기본 접힘, web/flow.js)
+# 세션이 연 이슈(이슈 #20259 → #20413) — 사람 말 없이 세션·배치가 스스로 연 이슈(`flow.rows` 의 `auto`). 따로 접힌 구획에 모으던 것을
+# 걷고(#20413 — 펴 두면 그 구획의 대기 행이 대기 칸 접이 없이 서서 목록 높이가 두 배가 됐다) 제 구획에 서며 제목 앞 작은 아이콘
+# (`AUTO_ICON`, 글로 풀지 않는다 — 결정 20413.1)으로 가린다. 행 div 에는 `au` 가 붙는다
 AUTO_NAME = "세션이 연 이슈"
-AUTO_MEAN = "사람 말 없이 세션·배치가 스스로 연 이슈 — 사람이 띄우거나 옮기면 위 구획으로 간다"
-AUTO_WORD = "세션이 연"                  # 접힌 구획 밖(고정·내 차례·거를 때 제 구획)에 선 세션이 연 행의 꼬리 끝 낱말(판단 8)
-# 「계정 한도」(이슈 #20290)는 접지 않는다 — 한도 알림 카드가 `/issues#wf-g-lim` 으로 오므로 세션이 연 이슈의 한도 행도 그 구획에 선다
-AUTO_BUCKETS = ("run", "resv", "done", "wait")
-AUTO_KEY = "wd.autoOpen"
-AUTO_EMPTY = "내 목록 0건 · 세션이 연 이슈 {n:,}건은 아래에 접혀 있다"
-TO_ME, TO_AUTO = "내 목록으로", "세션이 연 이슈로"     # 판·시트·상세 ⋯ 의 옮기기 줄(판단 9)
-
-
-# 첫 그림의 펼침(판단 3) — 목록 바로 뒤 인라인이라 접힌 채 한 번 그려졌다 펴지는 깜박임이 없다. 갈이·누름·거르기는 web/flow.js 몫
-AUTO_OPEN_JS = ("<script>try{if(localStorage.getItem('" + AUTO_KEY + "'+(window.WD_BASE||''))==='1'){"
-                "var d=document.querySelector('[data-pane=list] details[data-auto]');if(d)d.open=true}}catch(x){}</script>")
+AUTO_ICON = "auto_awesome"              # 제목 앞 표지(폰·데스크톱 둘 다) — 뜻은 docs/icons.md 뜻 사전
+TO_ME, TO_AUTO = "내 목록으로", "세션이 연 이슈로"     # 판·시트·상세 ⋯ 의 옮기기 줄(#20259 판단 9) — 표기를 떼고 붙인다
 
 
 # 대기 칸의 접이(이슈 #20361 설계 7.3·S3)와 대기|예약 나눔의 기억 — 기기마다 `localStorage[열쇠 + WD_BASE]`. `SF_KEY` 값은 연 접이 열쇠를
@@ -958,18 +955,6 @@ WSEG_JS = ("<script>try{if(localStorage.getItem('" + WSEG_KEY + "'+(window.WD_BA
            "var on=b.getAttribute('data-wseg')==='resv';b.classList.toggle('on',on);b.setAttribute('aria-selected',on?'true':'false');"
            "if(on)b.removeAttribute('tabindex');else b.setAttribute('tabindex','-1');"
            "var x=document.getElementById(b.getAttribute('aria-controls'));if(x)x.hidden=!on})}}catch(x){}</script>")
-
-
-def folds_auto(r):
-    """거르지 않을 때 접힌 구획에 드는 행인가 — 세션이 연 행이고 고정이 아니고 진행 중·예약·최근 끝남·대기 구획이다. 막힌 행의
-    자리는 `_auto_rows` 가 따로 정한다."""
-    return bool(r.get("auto")) and not r.get("pin") and r["bucket"] in AUTO_BUCKETS
-
-
-def _auto_rows(rows):
-    """접힌 구획에 드는 행 — 받은 차례 그대로. 막힌 행(`blocked`, 이슈 #20361 설계 7.2)은 막는 것 줄을 따르지 않고 제 `auto` 로 가른다 —
-    대기 칸의 막힘 층에 서던 행이 접힌 구획의 대기 층으로 간다(고정이면 안 간다). 그 밖은 `folds_auto`."""
-    return [r for r in rows if (bool(r.get("auto")) and not r.get("pin") if r.get("blocked") else folds_auto(r))]
 
 
 def auto_from(row):
@@ -1215,7 +1200,7 @@ def row_href(row):
     return _talk(row) if perm or taps_talk(row) else f'/issues/{row["iid"]}'
 
 
-def row_html(row, *, token="", over=False, now=None, pin=False, hide=False, names=False, by_iid=None, fold=False):
+def row_html(row, *, token="", over=False, now=None, pin=False, hide=False, names=False, by_iid=None):
     """행 하나 — `.wf-row[data-nav-item][data-key]`(#2280 꼴, 이슈 #2344 판 4). 행 본문은 링크 하나(`a.wf-go`, 가는
     곳은 `row_href`)가 앞자리 표지(`.wf-ic`, 이슈 #20145 r2 판단 13) · 단계 열(`.wf-sg`, 칸 넷과 낱말) · 제목(`.wf-t`, 번호 흐림) ·
     꼬리(`.wf-st`, 까닭은 표지 색) · 비용(`.wf-cost`)을 감싼다. 문제 행은 `.bad`(바탕과 왼쪽 선). 폰은 두 줄 64px, 목록 폭 900px 밑은
@@ -1234,8 +1219,8 @@ def row_html(row, *, token="", over=False, now=None, pin=False, hide=False, name
     by_iid: 이슈 id → 목록 행(`render_list` 가 넘긴다, 이슈 #20284 2회차) — 관련 이슈(`rel_items`)가 있으면 본문 링크 **다음** 형제로 펼침 칸
     (`_rel_cell`), 행 div 에 `data-rel`, 행 div **뒤** 형제로 숨긴 펼친 자리(`rel_html`)가 서고 시트 값 표 뒤에 「관련 이슈」 묶음이 든다.
     관련 이슈가 없는 행은 칸이 없다(데스크톱 왼쪽 32px 자리는 CSS 가 비워 맞춘다).
-    세션이 연 행(`row["auto"]`, 이슈 #20259 판단 5·8) — fold(접힌 구획 안)면 꼬리 끝에 「#N 에서」(`auto_from`, 없으면 아무것도),
-    그 밖(고정·내 차례·거를 때 제 구획)이면 꼬리 맨 앞에 「세션이 연」(표지 둘째 자리 `.wf-mk2` 뒤). 구획이 안 보이면 왜 위에 섰는지 모른다."""
+    세션이 연 행(`row["auto"]`, 이슈 #20259 판단 5·8 → #20413) — 제목 칸 맨 앞에 작은 아이콘(`auto_icon`, 폰·데스크톱 둘 다), 꼬리 툴팁
+    머리에 「세션이 연 이슈 · #N 에서」(`auto_from`), 행 div 에 `au`."""
 
     title, href = row["title"], row_href(row)
     rel = rel_items(row, by_iid or {})
@@ -1250,7 +1235,7 @@ def row_html(row, *, token="", over=False, now=None, pin=False, hide=False, name
         head = f'<span class="free">이슈 없음</span> {ui.esc(title)}'   # 띄움은 글자로 — 시트 머리(복제)엔 행 CSS 여백이 없다
         full = title
     else:
-        head = f'<span class="id">#{row["iid"]}</span> {ui.esc(title)}'
+        head = f'{auto_icon(row)}<span class="id">#{row["iid"]}</span> {ui.esc(title)}'
         full = f'#{row["iid"]} {title}'
     # 끝난 행(최근 끝남이고 산 세션이 없다)은 초록 고리를 회색으로 내린다(이슈 #1139 마크 6) — 끝난 일의 초록이
     # 내 차례의 호박·진행 중의 파랑보다 먼저 눈에 걸렸다. 산 세션이 붙은 회차 끝 행은 아직 움직일 수 있어 그대로 둔다
@@ -1259,7 +1244,7 @@ def row_html(row, *, token="", over=False, now=None, pin=False, hide=False, name
     # 최근 끝남 판정 행(`d`)은 제목 뒤에 리포트 칸·후속 줄이 서고(이슈 #2417 판단 19), 후속 줄이 서는 행(`has-fu`)은 폰에서
     # 셋째 줄만큼 높다. 꼬리는 `tail` 그대로다(#2415 꼬리를 다시 그리지 않는다)
     cls = ("wf-row" + (" done" if done else "") + (" d" if _recent_done(row) else "") + (" has-fu" if _has_fu(row) else "")
-           + (" bad" if row.get("lead") == "bad" and not row.get("pending") else ""))
+           + (" bad" if row.get("lead") == "bad" and not row.get("pending") else "") + (" au" if row.get("auto") and not row["free"] else ""))
     # 다시 챙길 날이 돌아온 행(이슈 #20147 판단 25) — 제목이 진하다
     cls += " rc" if row.get("rc") else ""
     cls += " wwait" if row.get("work_wait") else ""        # 「일 아직」 행 — 앞자리 시계를 흐리지 않는다(판단 45)
@@ -1281,11 +1266,8 @@ def row_html(row, *, token="", over=False, now=None, pin=False, hide=False, name
                f' data-iid="{iid}">{ui.icon("drag_indicator")}</span>')
     # 정리 칸의 행(이슈 #20179 판 5 작업 2) — 이슈 번호와 어느 칸의 행인지가 붙는다(고르는 판이 이 속성으로 행을 잡는다). 꼬리 앞에 제안·어긋남 글
     pick = (f' data-repo-iid="{int(row["iid"])}" data-repo-pick="{ui.esc(row["repo_pick"])}"' if row.get("repo_pick") else "")
-    # 위 구획에 선 세션이 연 행의 「세션이 연」은 꼬리 맨 앞이다 — 꼬리 칸이 좁아 끝에 두면 말줄임에 먼저 잘려 왜 섰는지 안
-    # 보였다(판 C 독립 확인 3·4번). 접힌 구획 안 「#N 에서」는 덧말이라 끝에 둔다. 둘 다 꼬리 툴팁 맨 앞에도 싣는다
-    at = _auto_tail(row, fold)
-    st = row_tail(row, last=at) if fold else row_tail(row, first=at)
-    tip = " · ".join(x for x in (_auto_plain(row, fold), st_title(row)) if x)
+    st = row_tail(row)
+    tip = " · ".join(x for x in (_auto_plain(row), st_title(row)) if x)
     # 옆 칸 차례(이슈 #20361 판단 5) — 고정 행은 [펼침 칸 또는 빈 자리][본문 링크][손잡이], 그 밖은 [본문 링크][펼침 칸]. 손잡이가 링크 뒤로 가도
     # 링크 **밖** 형제라 끌기 끝의 손 떼기가 이슈 열기가 되지 않는다(`.drag-h` 라 시트·밀기 엔진도 거기서 시작하지 않는다)
     side = _rel_cell(row, rel)
@@ -1301,14 +1283,13 @@ def row_html(row, *, token="", over=False, now=None, pin=False, hide=False, name
             f'{hdl or side}{sheet}</div>{rel_html(row, rel)}')
 
 
-def _auto_tail(row, fold):
-    """행 꼬리 끝 세션이 연 조각(`row_html` 의 fold 설명) — 세션이 연 행이 아니면 빈 글."""
+def auto_icon(row):
+    """제목 칸 맨 앞 세션이 연 표지(이슈 #20413) — 아이콘 하나, 뜻은 툴팁과 읽기 이름(「세션이 연 이슈 · #N 에서」). 세션이 연 행이 아니면
+    빈 글. 꼬리에 글로 달던 「세션이 연」은 폰에서 빠지고 데스크톱에서는 꼬리 칸을 먹어 걷었다(결정 20413.1 — 글로 풀지 말고 아이콘으로)."""
     if row["free"] or not row.get("auto"):
         return ""
-    if not fold:
-        return f'<span class="wf-aw">{AUTO_WORD}</span>'
-    n = auto_from(row)
-    return f'<span class="wf-from">#{n} 에서</span>' if n is not None else ""
+    tip = ui.esc(_auto_plain(row))
+    return f'<span class="wf-au" title="{tip}" role="img" aria-label="{tip}">{ui.icon(AUTO_ICON)}</span>'
 
 
 def _auto_si(row):
@@ -1318,9 +1299,9 @@ def _auto_si(row):
     return f'<p class="wf-si">{am}</p>' if am else ""
 
 
-def _auto_plain(row, fold):
-    """`_auto_tail` 의 글만 — 꼬리 툴팁 머리에 싣는다."""
-    return re.sub(r"<[^>]+>", "", _auto_tail(row, fold))
+def _auto_plain(row):
+    """꼬리 툴팁 머리 — 「세션이 연 이슈 · #N 에서」(`auto_mark` 의 글). 세션이 연 행이 아니면 빈 글."""
+    return "" if row["free"] else re.sub(r"<[^>]+>", "", auto_mark(row))
 
 
 GO_BUCKETS = ("me", "run", "done")       # 밀어 가기 행의 구획(이슈 #2417 판단 11)
@@ -1534,7 +1515,7 @@ def _la(key, href, icon_html, label, *, nav="", right="", attrs=""):
 
 def _lf_name(label, right):
     """폼 줄 이름 — 덧글이 있으면 `<span class="g">` 로 싼다. 명령 팔레트(web/palette.js)가 시트 줄의 `.g` 만 이름으로 읽어
-    덧글(「아래 접힌 구획」 등)이 이름에 붙지 않는다(`_la` 와 같은 꼴, 이슈 #20259 판 C)."""
+    덧글(「「세션이 연」 표기를 뗀다」 등)이 이름에 붙지 않는다(`_la` 와 같은 꼴, 이슈 #20259 판 C)."""
     return f'<span class="g">{ui.esc(label)}</span>' if right else ui.esc(label)
 
 
@@ -1817,6 +1798,26 @@ def _rc_lines(row, iid, iss, st, token, nav):
     yield "recheck", recheck_view.menu_items(iss, back="/issues", cls="").replace("<a ", f'<a data-pl="recheck"{nav} ', 1)
 
 
+def launch_target(row):
+    """행의 띄우기 길(이슈 #20421) — 띄울 세션 id 가 있으면 POST `("/sessions/launch", fields)`, 없으면 상세 발사 칸 링크 `(경로, ())`.
+    `_session_lines` 의 띄우기 줄과 `nextcard` 단추가 같이 쓴다 — 두 벌을 두지 않는다."""
+    a = row.get("action") or {}
+    bg = (a.get("bg") or "")[:8] if a.get("kind") == "relaunch" else row.get("next_bg") or ""
+    iid = int(row["iid"])
+    return ("/sessions/launch", (("iid", str(iid)), ("s", bg))) if bg else (f"/issues/{iid}#launch", ())
+
+
+def can_launch(row):
+    """행이 띄우기 단추를 들 수 있나 — 안 끝난 이슈에 산 세션이 없고 세션 목록을 모으는 중이 아니다. `_session_lines` 의 띄우기 줄과
+    「다음 처리」 카드(`nextcard`)가 같이 쓴다(이슈 #20421) — 두 벌을 두지 않는다."""
+    return _iss_state(row) != "done" and not _live_sess(row) and not row.get("pending")
+
+
+def launch_word(row):
+    """띄우기 단추 이름 — 세션을 띄운 적 있거나 돈 회차가 있으면 「다시 띄우기」, 아니면 「띄우기」(`can_launch` 와 같이 쓴다)."""
+    return "다시 띄우기" if had_session(row) or row.get("rerun") else "띄우기"
+
+
 def _session_lines(row, token, nav, now):
     """세션·머지·코드 묶음 — 예약 창 둘, 띄우기, 머지, 브랜치 바로가기. 진단의 단추로 이미 서는 예약·띄우기 줄은 CSS 가 감춘다."""
     import flow
@@ -1825,12 +1826,11 @@ def _session_lines(row, token, nav, now):
     if resv:
         import next_view
         yield "resv", next_view.resv_links(iid, turn["kind"], back="/issues", cls="wf-l").replace("<a ", f'<a data-pl="resv"{nav} ')
-    elif _iss_state(row) != "done" and not _live_sess(row) and not row.get("pending"):
-        bg = (a.get("bg") or "")[:8] if a.get("kind") == "relaunch" else row.get("next_bg") or ""
-        word = "다시 띄우기" if had_session(row) or row.get("rerun") else "띄우기"
-        yield "launch", (_lf("launch", "/sessions/launch", token, ui.icon("play_circle"), word, nav=nav, back=flow.BACK,
-                             fields=(("iid", str(iid)), ("s", bg))) if bg
-                         else _la("launch", f"/issues/{iid}#launch", ui.icon("play_circle"), word, nav=nav))
+    elif can_launch(row):
+        word = launch_word(row)
+        path, fields = launch_target(row)
+        yield "launch", (_lf("launch", path, token, ui.icon("play_circle"), word, nav=nav, back=flow.BACK, fields=fields) if fields
+                         else _la("launch", path, ui.icon("play_circle"), word, nav=nav))
     code, req, fail = row.get("code"), row.get("req") or {}, row.get("fail_rid")
     if code and row["bucket"] == "done":                     # 끝남 뒤 단계(이슈 #2415) — 다음 걸음이 어느 머지 줄인지는 단계가 안다
         import codestage_view
@@ -1891,22 +1891,15 @@ def _pin_form(row, token, nav=""):
 
 
 def _asker_where(row):
-    """옮긴 뒤 설 자리(판단 9) — 옮기기 줄 오른쪽 덧글. 고정·내 차례는 갈래를 안 보니 그대로다."""
-    import flow
-    if row.get("pin"):
-        return f"{PIN_NAME}에 그대로 선다"
-    if row["bucket"] not in AUTO_BUCKETS:
-        return f"{dict((b, n) for b, n, _m in flow.BUCKETS)[row['bucket']]}에 그대로 선다"
-    if row.get("auto"):
-        return f"{dict((b, n) for b, n, _m in flow.BUCKETS)[row['bucket']]} 구획에 선다"
-    return "아래 접힌 구획"
+    """옮긴 뒤 행의 모습(이슈 #20259 판단 9 → #20413) — 옮기기 줄 오른쪽 덧글. 행은 제 구획에 그대로 서고 「세션이 연」 표기만 떼거나 붙는다."""
+    return "목록 제목 앞 표지를 뗀다" if row.get("auto") else "목록 제목 앞에 표지를 붙인다"
 
 
 def _asker_form(row, token, nav=""):
     """「내 목록으로」·「세션이 연 이슈로」 줄(이슈 #20259 판 C 판단 9·10) — `POST /issues/<번호>/asker` 에 `to=me|auto` 와 `chain=1`.
     사슬은 구성원이 모두 세션이 연 것일 때만 접히니(`tracker.collapse_chains` 의 `_auto`) 옮기기도 사슬 전체다(`issues.handle_asker`).
     판·시트에서는 web/flow.js 가 JSON 으로 내고 10초 되돌리기 알림을 세운다(고정 줄과 같은 길). 이슈 없는 행과 작업 탭 밖
-    행(「내가 할 일」은 접힌 구획이 없어 옮겨도 화면이 그대로다), 팀 번호 이슈(`row["team"]`, 상세 `issues._asker_slot` 과 같은 잣대 —
+    행(「내가 할 일」은 표기를 안 그려 옮겨도 화면이 그대로다), 팀 번호 이슈(`row["team"]`, 상세 `issues._asker_slot` 과 같은 잣대 —
     판 C 리뷰 Minor 1)는 줄이 없다."""
     import flow
     if row["free"] or not row.get("issue") or row.get("team") or tab_of(row) != "work":
@@ -2310,7 +2303,25 @@ def _blocked_body(blocked, *, q, kw):
     return "".join(row_html(r, **kw) for r in hot) + _sfold("block", f"막힘 {len(calm)}건 더", calm, q=q, kw=kw)
 
 
-def _wait_body(mine, *, q, wait_n, kw):
+ORDER_HREF = "/settings#set-issues_order_stall"
+HUMAN_WORD = "사람 몫"                # 꼬리 「사람 몫」(이슈 정리자가 사람 몫으로 넘긴 이슈, 이슈 #20421)
+
+
+def order_line(order):
+    """대기 칸 머리 기준 한 줄(이슈 #20421 §3.1) — 켠 열쇠만 차례대로. 「바꾸기」는 설정 화면의 첫 항목으로 간다."""
+    parts = ["멈춘 것" if order["stall"] == "stall" else "새로 시작할 것"]
+    parts += (["급함"] if order["urgent"] else []) + ([HUMAN_WORD] if order["human"] else [])
+    parts.append("오래된 것" if order["age"] == "old" else "최근 것")
+    return (f'<p class="wf-order">차례: {" → ".join(parts)} · '
+            f'<a href="{ui.esc(ui.addr(ORDER_HREF))}">바꾸기</a></p>')
+
+
+def age_word(n):
+    """꼬리 나이 낱말 — 오늘 만든 이슈는 「오늘 등록」, 그 밖은 「N일째」."""
+    return "오늘 등록" if n == 0 else f"{n}일째"
+
+
+def _wait_body(mine, *, q, wait_n, kw, order=None):
     """대기 행 본문(막힘 층 밖) — 멈춤(띄운 적 있는 행)·시작 전(그 밖) 접이 둘, 20건 뒤는 숨기고 「대기 n건 모두」 줄로 넘긴다(판단 40). 거를 때는
     맞는 행을 다 싣고 접이를 편다."""
     import issues
@@ -2320,9 +2331,15 @@ def _wait_body(mine, *, q, wait_n, kw):
     cut = len(mine) > n and not q
     # 대기 「모두」 줄(판단 40) — 제자리에서 펴지 않고 만든 순 「대기」로 넘긴다(날짜 머리·거르기·날짜로 가기가 있는 곳).
     # 뒤 행은 숨긴 채(`data-wover`) 싣는다 — 치는 순간 화면 거르기(`issuefind.js`)가 서버 조각을 기다리지 않고 맞는 행을
-    # 켠다. 거르는 동안은 맞는 행이 다 서니 줄은 숨는다(서버도 거를 때는 줄 없이 다 싣는다, 판단 7). 차례는 멈춤 → 시작 전이다
-    body = (_sfold("stall", f"멈춤 {len(stall)}", stall, q=q, over_from=n if cut else None, kw=kw)
-            + _sfold("new", f"시작 전 {len(fresh)}", fresh, q=q, over_from=max(n - len(stall), 0) if cut else None, kw=kw))
+    # 켠다. 거르는 동안은 맞는 행이 다 서니 줄은 숨는다(서버도 거를 때는 줄 없이 다 싣는다, 판단 7). 접이 차례는 설정을 따른다
+    # (공장값 멈춤 → 시작 전, 「새로 시작할 것 먼저」면 거꾸로) — 20건 자르기는 접이 차례대로 이어 센다
+    folds = [("stall", f"멈춤 {len(stall)}", stall), ("new", f"시작 전 {len(fresh)}", fresh)]
+    if order is not None and order["stall"] == "fresh":
+        folds.reverse()
+    body, seen = "", 0
+    for key, label, part in folds:
+        body += _sfold(key, label, part, q=q, over_from=max(n - seen, 0) if cut else None, kw=kw)
+        seen += len(part)
     if not cut:
         return body
     cnt_w = f"대기 {wait_n:,}건 모두" if wait_n is not None else "대기 모두"
@@ -2352,11 +2369,12 @@ def _done_body(mine, *, q, kw):
     return body + "".join(row_html(r, **kw) for r in rest)
 
 
-def _wait_section(wait_rows, resv_rows, blocked, counts, *, q, wait_n, kw):
+def _wait_section(wait_rows, resv_rows, blocked, counts, *, q, wait_n, kw, order=None):
     """대기 구획(설계 7.2·7.3) — 예약이 있으면 머리 자리에 대기|예약 나눔(칸 둘), 없으면 오늘 머리. 대기 칸 `#wf-p-wait` 은 막힘 층 → 대기 행,
     예약 칸 `#wf-g-resv` 은 예약 행이다. 대기 0·막힘 0에 예약만이면 예약 칸이 골라진다. 머리 수는 `bucket_counts`(막힌 행은 안 센다)."""
-    wait_body = (_block_head(len(blocked)) + _blocked_body(blocked, q=q, kw=kw) if blocked else "")
-    wait_body += _wait_body(wait_rows, q=q, wait_n=wait_n, kw=kw)
+    wait_body = order_line(order) if order is not None and wait_rows and not q else ""      # 기준 한 줄(이슈 #20421) — 칸 맨 위
+    wait_body += (_block_head(len(blocked)) + _blocked_body(blocked, q=q, kw=kw) if blocked else "")
+    wait_body += _wait_body(wait_rows, q=q, wait_n=wait_n, kw=kw, order=order)
     bad = bad_count(wait_rows) + bad_count(blocked) + bad_count(resv_rows)
     if not resv_rows:
         return _bucket_section("wait", counts["wait"], f'<div id="wf-p-wait">{wait_body}</div>', bad=bad)
@@ -2375,35 +2393,32 @@ def _wait_section(wait_rows, resv_rows, blocked, counts, *, q, wait_n, kw):
             f'{seg}{bad_head(bad)}</h2>{body}</div></section>')
 
 
-def _sections(rows, *, token="", now=None, q="", stops="", halts=(), ends=None, wait_n=None, names=False, by_iid=None, tab="work"):
+def _sections(rows, *, token="", now=None, q="", stops="", halts=(), ends=None, wait_n=None, names=False, by_iid=None, tab="work", order=None):
     """차례별 구획들 — `render_list` 가 목록 탭 본문으로 쓴다. 인자 뜻은 `render_list` 와 같다(stops: 정지 행 html, 작업 탭만,
-    by_iid: 관련 이슈 자식 행의 목록 행 지도 — `row_html`). tab: `"work"` 는 작업 탭 짜임, `"done"` 은 끝남 탭(최근 끝남 구획 하나 + 접힌 구획).
+    by_iid: 관련 이슈 자식 행의 목록 행 지도 — `row_html`). tab: `"work"` 는 작업 탭 짜임, `"done"` 은 끝남 탭(최근 끝남 구획 하나).
     html 조각 목록을 돌려준다(빈 구획은 안 그린다).
 
     작업 탭 차례(이슈 #20361 설계 7.2): 진행 중(안에 고정 묶음 `#wf-g-pin` 이 맨 앞 — 고정이 있으면 고정 밖 진행 중 0이어도 선다) → 내 차례 →
-    계정 한도 → 대기(예약이 있으면 대기|예약 나눔 — 예약 칸이 그 안, 대기 칸은 막힘 층이 앞) → 「최근 끝남 · 안 본 리포트」(`#wf-g-unseen`) →
-    맨 아래 접힌 「세션이 연 이슈」. 막힌 행(`blocked`)은 고정이 아니면 어느 구획에서 왔든 대기 칸의 막힘 층에 선다.
+    계정 한도 → 대기(예약이 있으면 대기|예약 나눔 — 예약 칸이 그 안, 대기 칸은 막힘 층이 앞) → 「최근 끝남 · 안 본 리포트」(`#wf-g-unseen`).
+    막힌 행(`blocked`)은 고정이 아니면 어느 구획에서 왔든 대기 칸의 막힘 층에 선다.
 
-    접힌 구획(이슈 #20259 설계 4.4·판 C decisions.md)은 거르지 않을 때만 선다 — 진행 중·예약·최근 끝남·대기의 세션이 연 행(`_auto_rows`)을
-    제 구획에서 빼 모은다. 고정·내 차례는 갈래를 안 본다(결정을 단 세션이 연 이슈는 내 차례에 선다, 설계 4.5). 이미 접이에 드는 행은 —
-    7일 넘은 끝난 행(`old`)은 접힌 구획의 최근 끝남 층에 그대로 서고 거기서 센다(판단 6). 대기 「모두」 줄은 남은 내 대기 행으로만 가르고,
-    접힌 구획의 대기 층은 20건 뒤를 숨긴 채(`data-wover`) 「대기 n건 더 보기」로 그 자리에서 편다(기억 안 함). 막힌 행은 막는 것 줄이 아니라
-    제 `auto` 로 가른다. 결정·머지 큐 몫(`other`)은 내 차례 행이라 안 닿는다. 거르는 동안은 아무것도 안 접고 세션이 연 행이
-    제 구획에 서며 꼬리 맨 앞에 「세션이 연」이 붙는다 — 셈은 `bucket_counts(filtering=True)` 와 같다."""
+    세션이 연 행(`auto`)은 따로 모으지 않고 제 구획에 선다 — 맨 아래 접힌 구획(이슈 #20259 판 C)은 걷었다(이슈 #20413). 펴 두면 그 구획의
+    대기 층이 대기 칸의 막힘·멈춤·시작 전 접이를 안 거쳐 목록 높이가 두 배가 됐다. 가리는 일은 행이 한다(`row_html` — 꼬리 「세션이 연」·흐린 제목)."""
     import tracker
     out = []
     counts = bucket_counts(rows, filtering=bool(q))
     kw = {"token": token, "now": now, "names": names, "by_iid": by_iid}
+    if tab == "work" and not q and order is not None:   # 「다음 처리」 카드(이슈 #20421 §3.2) — 고정·막힘을 떼기 전 행으로, 작업 탭 맨 앞
+        import nextcard
+        card = nextcard.render(rows, order, token=token)
+        if card:
+            out.append(card)
     # 고정 묶음(이슈 #20011 → #20361) — 거른 뒤의 고정 행을 진행 구획 안 맨 앞에 `pin_rank` 차례로 세우고 원래 구획에서는 뺀다. 행의
     # bucket 은 그대로라 꼬리 낱말·행 동작이 산다(`flow.rows` 는 메뉴 수·대화 목록 고정 절도 쓰는 재료라 거기서 옮기지 않는다)
     # 차례 자는 상태별 목록과 같은 `tracker.pin_key`(행의 `pin_rank`, NULL 인 옛 고정은 앞) — 안정 정렬이라 같으면 흐름 차례
     pins = sorted((r for r in rows if r.get("pin")), key=tracker.pin_key)
     if pins:
         rows = [r for r in rows if not r.get("pin")]
-    autos = [] if q else _auto_rows(rows)
-    if autos:
-        gone = {id(r) for r in autos}
-        rows = [r for r in rows if id(r) not in gone]
     if tab == "done":
         mine = [r for r in rows if r["bucket"] == "done"]
         more = _done_ends(mine, ends, q)         # 행이 0이어도 끝 줄이 있으면 구획이 선다(1회차 판단 44)
@@ -2434,7 +2449,7 @@ def _sections(rows, *, token="", now=None, q="", stops="", halts=(), ends=None, 
         wait_rows = [r for r in rows if r["bucket"] == "wait"]
         resv_rows = [r for r in rows if r["bucket"] == "resv"]
         if wait_rows or resv_rows or blocked:
-            out.append(_wait_section(wait_rows, resv_rows, blocked, counts, q=q, wait_n=wait_n, kw=kw))
+            out.append(_wait_section(wait_rows, resv_rows, blocked, counts, q=q, wait_n=wait_n, kw=kw, order=order))
         seen = [r for r in rows if r["bucket"] == "done"]
         more = _done_ends(seen, ends, q, unseen_only=True)
         if seen or more:
@@ -2442,49 +2457,11 @@ def _sections(rows, *, token="", now=None, q="", stops="", halts=(), ends=None, 
                        f'<div class="wf-bl"><h2 class="wf-g" title="{ui.esc(UNSEEN_MEAN)}"><i class="wf-dot done" aria-hidden="true"></i>'
                        f'{UNSEEN_NAME} {_pill("done", str(len(seen)))}{bad_head(bad_count(seen))}</h2>'
                        f'{"".join(row_html(r, **kw) for r in seen)}</div>{more}</section>')
-    if autos:
-        if not out:                         # 내 목록이 비었다 — 접힌 구획만 있으면 빈 화면 대신 그 까닭과 「새 이슈」(판단 13)
-            import newissue                 # 늦은 import — newissue 가 issues 를 싣는다
-            out.append(f'<div class="wf-empty wf-aempty">{ui.empty(AUTO_EMPTY.format(n=counts["auto"]))}{newissue.button()}</div>')
-        out.append(_auto_section(autos, counts["auto"], token=token, now=now, names=names, by_iid=by_iid))
     return out
 
 
-def _auto_section(rows, n, *, token="", now=None, names=False, by_iid=None):
-    """맨 아래 접힌 구획 「세션이 연 이슈 n」(판단 1~6) — `details[data-auto]`(기본 접힘, `summary` 가 `h2` 를 품는다 — 스크립트 없이
-    열리고 j/k·Enter·Space 가 닿는다). 머리는 빈 동그라미 점 · 이름 · 회색 알약 n · (데스크톱만) 갈래 덧글 · 펼침 화살표. 안은 원래 구획
-    차례로 층 머리(점·이름·수, `role=heading` 3층 — 화면 거르기가 빈 층을 숨긴다)와 그 행(꼬리 끝 「#N 에서」). 펼침 기억은
-    web/flow.js(`AUTO_KEY`)가 그 기기에 둔다. n: `bucket_counts` 의 `auto`. by_iid: 관련 이슈 펼침 칸(`row_html`, 이슈 #20284)."""
-    import flow
-    import issues
-    kw = {"token": token, "now": now, "names": names, "fold": True, "by_iid": by_iid}
-    body, brk = "", []
-    for b, name, _mean in flow.BUCKETS:
-        # 막힌 행은 제 구획이 아니라 대기 층에 선다(이슈 #20361 설계 7.2) — 맨 앞에 형편 차례로, 20건 자르기는 막히지 않은 행에만
-        part = [r for r in rows if (r["bucket"] == b and not r.get("blocked")) or (b == "wait" and r.get("blocked"))]
-        if not part:
-            continue
-        k = sum(1 for r in part if not r.get("blocked"))
-        if b == "wait":
-            part = _blocked_sorted([r for r in part if r.get("blocked")]) + [r for r in part if not r.get("blocked")]
-        brk.append(f"{name} {k:,}")
-        body += (f'<div class="wf-al" role="heading" aria-level="3"><i class="wf-dot {b}" aria-hidden="true"></i>'
-                 f'<b>{ui.esc(name)}</b> <span class="wf-aln" data-aln>{k:,}</span></div>')
-        cap = issues.WAIT_FOLD_AFTER + (len(part) - k) if b == "wait" else len(part)
-        body += "".join(row_html(r, over=i >= cap, **kw) for i, r in enumerate(part))
-        if len(part) > cap:
-            body += (f'<button type="button" class="wf-amore" data-amore data-wmore>'
-                     f'{ui.esc(name)} {len(part) - cap:,}건 더 보기</button>')
-    return (f'<section class="wf-b wf-auto" id="wf-g-auto" aria-label="{AUTO_NAME}">'
-            f'<details class="wf-bl" data-auto>'
-            f'<summary class="wf-g" data-nav-item data-key="fold-auto" tabindex="0" title="{ui.esc(AUTO_MEAN)}">'
-            f'<i class="wf-dot auto" aria-hidden="true"></i><h2>{AUTO_NAME} {_pill("auto", f"{n:,}")}</h2>'
-            f'<span class="wf-abrk" data-abrk>{ui.esc(" · ".join(brk))}</span>{ui.icon("expand_more")}</summary>'
-            f'{body}</details></section>')
-
-
 def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, made_n=None, wait_n=None, ends=None,
-                names=False, scope=None, unpicked=None, works=None, tab="work", title_lines=None, repo_view=None, fresh=None):
+                names=False, scope=None, unpicked=None, works=None, tab="work", title_lines=None, repo_view=None, fresh=None, order=None):
     """작업 흐름 목록 — 묶음 다섯(빈 묶음은 안 그림, 설명은 묶음 머리의 툴팁). 묶음마다 카드(`.wf-bl`) 하나에
     머리(`h2.wf-g`, 첫 줄 — 이슈 #20145 판단 11)와 행이 든다. 내 차례의 오래된 다시 띄우기(`sessionlist.OLD_RELAUNCH_MIN` 넘김)는 띄울 차례와 끊긴 회차로 나눠 접고, 대기의
     `issues.WAIT_FOLD_AFTER` 뒤는 숨기고 「대기 n건 모두 — 만든 순 「대기」」 줄로 넘긴다(판단 40). 최근 끝남은 판정 층
@@ -2505,6 +2482,8 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
     None 이면 끝 줄은 늦게 닫힌 것이 잘렸을 때의 옛 「최근 처리에서 더 보기」뿐이다.
     works: `_build` 가 지은 일 색인 — 칸 글이 처음 이슈 번호인데 목록에 그 일의 행이 없을 때의 줄 재료. None 이면 그때 한 번 읽는다(`_work_index`).
     title_lines: 좁은 꼴 제목 줄 수(`title_lines`) — 뿌리 `style="--row-title-lines:N"`. None 이면 싣지 않고 CSS 공장값(1)이다.
+    order: 대기 칸 차례 설정(`flow.wait_prefs` 꼴, `_wait_prefs`, 이슈 #20421) — 접이 순서와 칸 머리 기준 한 줄, 작업 탭 맨 위 「다음 처리」
+    카드(`nextcard.render`, 거르는 동안은 없다). None 이면 기준 줄도 카드도 없이 옛 그림이다.
 
     빈 목록(거르지 않는데 구획이 하나도 없다)은 `EMPTY` 와 `EMPTY_HOW`(1회차 판단 30), 「새 이슈」 단추 하나다(4.2 빈 화면).
     맡길 거리는 도구줄 ⋯ 에 있다.
@@ -2569,7 +2548,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
         board = mine_view.render_board(rows, token=token, today=(now or dt.datetime.now()).date(), now=now, q=q)
         out = [board] if board else []
     else:
-        out = _sections(rows, token=token, now=now, q=q, stops=stops, halts=halts, ends=ends, wait_n=wait_n, names=names, by_iid=by_iid, tab=tab)
+        out = _sections(rows, token=token, now=now, q=q, stops=stops, halts=halts, ends=ends, wait_n=wait_n, names=names, by_iid=by_iid, tab=tab, order=order)
     # 거를 때 서는 층(판단 28·이슈 #20243 판단 3) — 친 번호와 똑같은 이슈는 어느 행이든 맨 앞, 다른 탭에서 맞은 행은 그 탭 층,
     # 맞은 조수·기술지원 행은 끝 층. 한 행은 `list_tab` 으로 한 층에만 든다
     if same is not None:
@@ -2672,8 +2651,8 @@ def _done_ends(mine, ends, q, *, unseen_only=False):
 
 def subtitle(rows, tab="work", today=None):
     """쪽 머리 줄 — 구획 알약과 같은 셈(`bucket_counts`, 판단 29). 보이는 탭(`tab`)의 행만 센다(이슈 #20145 판 3 → #20243 판단 1 — 조수·기술지원 행은
-    안 센다) — 탭 수는 제목 줄 탭(`data-tabcount`)이 말한다. 「내가 할 일」 탭은 그 탭의 구획 여섯(`mine.SECTIONS`)의 행 수다(이슈 #20152 판 1). 작업 탭은 접힌 구획 수를 끝에 단다(있을 때만,
-    이슈 #20259 판단 14). 「끝남」 탭은 작업 탭과 같은 줄이다(`tab = "work"` 로 읽는다)."""
+    안 센다) — 탭 수는 제목 줄 탭(`data-tabcount`)이 말한다. 「내가 할 일」 탭은 그 탭의 구획 여섯(`mine.SECTIONS`)의 행 수다(이슈 #20152 판 1). 세션이 연 행은 제 구획에
+    센다(이슈 #20413 — 접힌 구획 수를 끝에 달던 것은 걷었다). 「끝남」 탭은 작업 탭과 같은 줄이다(`tab = "work"` 로 읽는다)."""
     if tab == mine.TAB:
         import mine_view
         n = {k: 0 for k, _name in mine.SECTIONS}
@@ -2684,9 +2663,8 @@ def subtitle(rows, tab="work", today=None):
         tab = "work"
     n = bucket_counts([r for r in rows if tab_of(r) == tab])
     pin = f'고정 {n["pin"]} · ' if n["pin"] else ""         # 고정 구획(이슈 #20011)이 있을 때만 앞에
-    auto = f' · {AUTO_NAME} {n["auto"]}' if n["auto"] else ""    # 접힌 구획(이슈 #20259 판단 14) — 있을 때만 끝에
     lim = f' · 계정 한도 {n["lim"]}' if n.get("lim") else ""     # 계정 한도 구획(이슈 #20290) — 있을 때만
-    return pin + f'내 차례 {n["me"]} · 진행 중 {n["run"]}{lim} · 예약 {n["resv"]} · 최근 끝남 {n["done"]} · 대기 {n["wait"]}' + auto
+    return pin + f'내 차례 {n["me"]} · 진행 중 {n["run"]}{lim} · 예약 {n["resv"]} · 최근 끝남 {n["done"]} · 대기 {n["wait"]}'
 
 
 def pin_rows(conn, *, now=None, viewer=None, stages=False):
@@ -2727,6 +2705,21 @@ def _title_lines():
         return 1
     try:
         return title_lines(conn)
+    finally:
+        conn.close()
+
+
+def _wait_prefs():
+    """대기 칸 차례 설정을 제 연결로 — 쪽과 조각이 `render_list(order=)` 에 싣는다(`_title_lines` 와 같은 관용: 못 읽으면 공장값)."""
+    import auth
+    import flow
+    import tracker
+    try:
+        conn = tracker.connect()
+    except Exception:  # noqa: BLE001
+        return dict(flow.WAIT_DEFAULT)
+    try:
+        return flow.wait_prefs(conn, auth.acting_user())
     finally:
         conn.close()
 
@@ -3035,7 +3028,7 @@ def render_list_fragment(token, *, now=None, q="", t="work"):
                        notes="".join(ui.alert(*x) for x in notes) + stale, sub=subtitle(rows, t, (now or dt.datetime.now()).date()),
                        q=q, halts=halts, now=now, made_n=_made_n(q, works), wait_n=None if q else _wait_n(), ends=ends,
                        names=sc is None, scope=sc, unpicked=_unpicked_n(), works=works, tab=t, repo_view=view,
-                       fresh=stamp, title_lines=_title_lines())
+                       fresh=stamp, title_lines=_title_lines(), order=_wait_prefs())
 
 
 # ── 「안 정함 n」 요약 줄 끝(이슈 #20179 판 4 — r2 판단 65·85) ─────────────────────
@@ -3453,8 +3446,8 @@ def render_page(token, *, now=None, q="", added=None, nx="", t="work"):
                           notes="".join(ui.alert(*x) for x in notes) + stale, sub=sub,
                           q=q, halts=halts, now=now, made_n=_made_n(q, works), wait_n=None if q else _wait_n(), ends=ends,
                           names=sc is None, scope=sc, unpicked=unpicked, works=works, tab=t, repo_view=view,
-                          title_lines=_title_lines())
-            + AUTO_OPEN_JS + FOLD_OPEN_JS + WSEG_JS + DETAIL_SLOT + "</div>"
+                          title_lines=_title_lines(), order=_wait_prefs())
+            + FOLD_OPEN_JS + WSEG_JS + DETAIL_SLOT + "</div>"
             + f"<script>{ui.FLOW_JS}</script><script>{ui.RESV_JS}</script><script>{ui.RECHECK_JS}</script><script>{ui.PINSORT_JS}</script><script>{ui.DECIDE_JS}</script>"
             # 진행 중 행 밀어 가기(이슈 #2376) — 공통 밀기 엔진. 폰 판정에서만 민다
             + f"<script>{ui.SWIPE_JS}</script>"

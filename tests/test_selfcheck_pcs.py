@@ -16,6 +16,7 @@ HOT = {"load15_core": 3.0, "psi_mem60": 0.0, "mem_avail_pct": 50.0}
 def _no_rules_measure(monkeypatch):
     """`run` 이 규칙 재기(이슈 #20293)를 실제로 돌려 알림을 더하지 않게 한다 — 규칙 알림은 `test_selfcheck_rules.py` 가 잰다."""
     monkeypatch.setattr(selfcheck, "_rules_data", lambda: None)
+    monkeypatch.setattr(selfcheck, "_handoff_ids", lambda today: None)
 
 
 def _pc(name, *, on_mode="always", reach=True, codes=(), sample=None):
@@ -46,12 +47,12 @@ def test_down_pc_rings_after_two_rounds_then_recovers(monkeypatch):
     assert sent == []                                              # 첫 관찰은 울리지 않는다
     _write([_pc("pc-a", reach=False, codes=("down",))], NOW + 300)
     _run(monkeypatch, NOW + 300)
-    assert [(n["title"], n["prio"]) for n in sent] == [("🔴 PC pc-a 닿지 않음", 4)]
-    assert sent[0]["url"] == f"{config.OPS_SVC_BASE}/infra/pc" and sent[0]["body"] == "down 글"
+    assert [(n["title"], n["prio"]) for n in sent] == [("이상 · PC pc-a 닿지 않음", 4)]
+    assert sent[0]["url"] == f"{config.OPS_SVC_BASE}/infra/pc" and sent[0]["body"] == "down 글\n→ 인프라"
     for t in (600, 900):
         _write([_pc("pc-a")], NOW + t)
         _run(monkeypatch, NOW + t)
-    assert sent[-1]["title"] == "✅ PC pc-a 다시 닿음" and len(sent) == 2
+    assert sent[-1]["title"] == "기록 · PC pc-a 다시 닿음" and len(sent) == 2
 
 
 def test_single_blip_between_oks_never_rings(monkeypatch):
@@ -70,8 +71,8 @@ def test_busy_rings_info_after_two_rounds_with_numbers(monkeypatch):
     for t in (0, 300):
         _write([_pc("pc-a", sample=hot, codes=("busy",))], NOW + t)
         _run(monkeypatch, NOW + t)
-    assert [(n["title"], n["prio"]) for n in sent] == [("🔴 PC pc-a 과부하", 3)]
-    assert sent[0]["body"] == "pc-a 15분 부하 2.10/코어 · 메모리 기다림 3% · 쓸 수 있는 메모리 41%"
+    assert [(n["title"], n["prio"]) for n in sent] == [("이상 · PC pc-a 과부하", 3)]
+    assert sent[0]["body"] == "pc-a 15분 부하 2.10/코어 · 메모리 기다림 3% · 쓸 수 있는 메모리 41%\n→ 인프라"
 
 
 def test_sometimes_pc_never_rings_up(monkeypatch):
@@ -100,11 +101,11 @@ def test_recovery_rings_even_when_the_pc_comes_back_closed(monkeypatch):
     for t in (0, 300):
         _write([_pc("pc-a", reach=False, codes=("down",))], NOW + t)
         _run(monkeypatch, NOW + t)
-    assert [n["title"] for n in sent] == ["🔴 PC pc-a 닿지 않음"]
+    assert [n["title"] for n in sent] == ["이상 · PC pc-a 닿지 않음"]
     for t in (600, 900):                                                       # 닿지만 PC 에서 닫아 둔 채
         _write([_pc("pc-a", codes=("closed",))], NOW + t)
         _run(monkeypatch, NOW + t)
-    assert [n["title"] for n in sent] == ["🔴 PC pc-a 닿지 않음", "✅ PC pc-a 다시 닿음"]
+    assert [n["title"] for n in sent] == ["이상 · PC pc-a 닿지 않음", "기록 · PC pc-a 다시 닿음"]
 
 
 def test_unreachable_or_unmeasured_pc_has_no_busy_and_unseen_has_no_up():
@@ -128,7 +129,7 @@ def test_setup_alert_title_is_words(monkeypatch):
     for t in (0, 300):
         _write([_pc("pc-a", reach=False, codes=("agent",))], NOW + t)
         _run(monkeypatch, NOW + t)
-    assert [n["title"] for n in sent] == ["🔴 PC pc-a 손볼 것"]
+    assert [n["title"] for n in sent] == ["이상 · PC pc-a 손볼 것"]
     assert all(":" not in n["title"] for n in sent)
 
 

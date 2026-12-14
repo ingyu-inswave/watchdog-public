@@ -368,3 +368,19 @@ def test_http_carries_kind_and_issue_only_when_given(monkeypatch, tmp_path):
     second = urllib.parse.parse_qs(seen[1].data.decode("utf-8"))
     assert first["kind"] == ["ask"] and first["issue"] == ["9"]
     assert "kind" not in second and "issue" not in second     # 콘솔이 제목 머리로 읽는다
+
+
+def test_local_fallback_kind_alert_is_other_with_alert_lane(tmp_path):
+    """`--kind alert` — 종류는 기타 그대로, 원장 `refs.lane` 만 `alert`(결정 20415.6). 모르는 값은 갈래 없이 보낸다."""
+    r, db = _run(tmp_path, "#9 멈췄다", "--kind", "alert")
+    assert r.returncode == 0, r.stderr
+    r, _ = _run(tmp_path, "#9 모름", "--kind", "장난")
+    assert r.returncode == 0
+    conn = sqlite3.connect(db)
+    try:
+        rows = conn.execute("SELECT kind, refs FROM notification ORDER BY id").fetchall()
+    finally:
+        conn.close()
+    import json
+    lanes = [(k, (json.loads(r) if r and r.startswith("{") else {}).get("lane")) for k, r in rows]
+    assert lanes == [("other", "alert"), ("other", None)]

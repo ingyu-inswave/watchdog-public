@@ -1195,3 +1195,13 @@ def test_tab_count_matches_head_with_ready_draft(monkeypatch, tmp_path):
     assert '<span class="pill warn mb-today">오늘 1</span>' in sec
     assert [int(n) for n in re.findall(r'data-mine-iid="(\d+)"', sec)][:2] == [iid, other]
     assert '<span class="mw-t warn">초안 확인할 차례</span>' in sec[:sec.index(f'data-mine-iid="{other}"')]
+
+
+def test_page_and_fragment_pass_the_wait_prefs(monkeypatch):
+    """쪽과 30초 조각이 보는 사람의 차례 설정을 싣는다 — 바꾸면 다음 조각부터 기준 줄이 바뀐다."""
+    monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [], ""))
+    assert "차례: 멈춘 것 → 급함 → 사람 몫 → 오래된 것" in fv.render_page("TOK")
+    conn = tracker.connect()
+    tracker.setting_set(conn, "issues.order_age", "new")
+    conn.close()
+    assert "→ 최근 것 · " in fv.render_list_fragment("TOK")

@@ -159,6 +159,12 @@ def test_every_icon_name_in_sources_exists_in_font():
         "이름을 폰트 안의 것으로 바꾸거나 bin/regen-msr-subset 으로 폰트를 다시 만들어라.")
 
 
+def test_batch_state_icons_are_held():
+    """배치 화면·설정 카드의 상태 아이콘(이슈 #20223 r3 판단 66·67·79) — `toggle_on` 은 판 1 에서 폰트를 다시 만들어 넣었다."""
+    assert {"toggle_on", "schedule", "pause_circle", "check_circle", "play_circle", "check",
+            "report_problem"} <= icon_scan.manifest_names()
+
+
 def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
     """정적 스캔이 못 보는 자리(상수 테이블·f-string 조립)를 렌더 출력으로 훑는다.
 

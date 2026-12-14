@@ -38,6 +38,13 @@ PERSON = {"login", "name", "disabled"}
 REPO = {"key", "label", "github", "base", "project", "enabled"}
 PROJECT = {"key", "name", "state", "brief"}
 SETTING = {"key", "value"}
+# 팀 주기 작업(이슈 #20223 판 3) — 계획서 Task 3 에서 손으로 옮겼다.
+TJOB = {"id", "repo", "key", "name", "unit", "timeout_s", "note", "enabled", "last_result", "last_at", "prev_result",
+        "missed_slot", "schedules", "created_at", "updated_at"}
+TJOB_SCHED = {"id", "dow", "at", "every_min", "enabled"}
+TJOB_ITEM = TJOB | {"running_since", "run_now_at", "overdue_slot"}
+TJOB_RUN = {"id", "job_id", "slot", "kind", "started_at", "ended_at", "result", "exit_code", "tail"}
+TURN_RUN = {"run_id", "job_key", "unit", "timeout_s"}
 SEVEN = {"issue", "issue_report", "issue_decision", "issue_file", "human_todo", "issue_log", "issue_commit"}
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -65,8 +72,9 @@ def test_health(run):
 
 def test_me_with_ranges_and_version(run):
     code, _, out = run.api.get("/me", headers={"X-Watchdog-Version": f"{release.compat()}.412"})
-    _ok(code, out, 200, {"login", "name", "token", "head", "epoch", "ranges", "version"})
+    _ok(code, out, 200, {"login", "name", "role", "token", "head", "epoch", "ranges", "version"})
     assert out["login"] == "alice" and out["name"] == "Alice"
+    assert out["role"] == "admin"            # 관리자가 없는 서버는 모두 admin(손잡이를 보여도 된다)
     assert set(out["token"]) == {"id", "label", "created"} and out["token"]["label"] == "alice-pc"
     assert set(out["ranges"]) == SEVEN
     assert all(isinstance(v, list) and len(v) == 2 for v in out["ranges"].values())
@@ -97,6 +105,43 @@ def test_upgrade_required_body(run):
     assert body["min_version"] == release.compat() - 2 and isinstance(body["min_version"], int)
     assert body["console_version"] == "0.17"
     assert json.loads(api.upgrade_required(run.conn, "").response().body)["console_version"] == ""
+
+
+def test_teamjobs_shapes(run):
+    """팀 주기 작업 끝점 여덟의 응답 칸과 일지 `tjob` 행의 `data` 칸."""
+    from server import conntoken
+    machine = conntoken.machine_issue(run.conn, "143-runner", "edge")[1]
+    a = run.api
+    job = {"key": "update", "name": "갱신", "unit": "nightly-bot-update.service", "timeout_s": 300,
+           "schedules": [{"every_min": 10}]}
+    code, _, out = a.post("/teamjobs/register", {"repo": "edge", "jobs": [job]}, token=machine)
+    _ok(code, out, 200, {"repo", "created", "updated", "disabled", "enabled"})
+    code, _, out = a.get("/teamjobs")
+    _ok(code, out, 200, {"jobs"})
+    item = out["jobs"][0]
+    assert set(item) == TJOB_ITEM and all(set(x) == TJOB_SCHED for x in item["schedules"])
+    jid = item["id"]
+    code, _, out = a.post("/teamjobs/turn", {"repo": "edge"}, token=machine)
+    _ok(code, out, 200, {"runs"})
+    assert len(out["runs"]) == 1 and set(out["runs"][0]) == TURN_RUN
+    code, _, out = a.post("/teamjobs/result", {"run_id": out["runs"][0]["run_id"], "result": "ok", "exit_code": 0,
+                                                "tail": ""}, token=machine)
+    _ok(code, out, 200, {"run"})
+    assert set(out["run"]) == TJOB_RUN
+    for path, body in (("enabled", {"enabled": 1}), ("schedule", {"schedules": [{"at": "03:00"}]}), ("run-now", {})):
+        code, _, out = a.post(f"/teamjobs/{jid}/{path}", body)
+        _ok(code, out, 200, {"job"})
+        assert set(out["job"]) == TJOB_ITEM
+    code, _, out = a.get(f"/teamjobs/{jid}/runs?limit=5")
+    _ok(code, out, 200, {"runs"})
+    assert out["runs"] and all(set(r) == TJOB_RUN for r in out["runs"])
+    _, _, out = a.changes()
+    rows = [c for c in out["changes"] if c["entity"] == "tjob"]
+    assert rows and all(set(c) == CHANGE and set(c["data"]) == TJOB and c["op"] == "upsert" for c in rows)
+    code, _, out = a.post(f"/teamjobs/{jid}/enabled", {"enabled": 1}, token=machine)
+    assert code == 403 and set(out) == {"error", "message"}
+    code, _, out = a.post("/teamjobs/turn", {"repo": "old"}, token=machine)       # 토큰은 저장소 하나에 묶인다
+    assert code == 403 and set(out) == {"error", "message"} and out["error"] == "repo_mismatch"
 
 
 def test_lists(run):

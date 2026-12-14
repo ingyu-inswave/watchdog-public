@@ -119,13 +119,14 @@ def _kind_sites():
 
 
 def test_every_call_site_states_its_round_kind():
-    """설계 3절 표 — 이어 회차 셋, 재개 회차 넷, 계정 대기 재개는 맡긴 성격, 나머지 넷은 성격 없음(기본값).
+    """설계 3절 표 — 이어 회차 셋, 재개 회차 다섯(선행 해제 발사 `issues._wake_unblocked`, 이슈 #1763), 계정 대기 재개는 맡긴 성격, 나머지 넷은 성격 없음(기본값).
     자리가 늘면 설계서 표와 이 표를 함께 고친다(`tests/test_launchgate.py::test_every_call_site_names_its_path` 와 같은 자리)."""
     assert _kind_sites() == {
         ("issues", "_continue_round"): "kind or ROUND_NEXT", ("issues", "handle_handoff_api"): "landed_kind",
         ("issues", "handle_close_api"): "ROUND_NEXT",
         ("batch", "resume_on_push"): "issues.ROUND_RESUME", ("batch", "_launch_waiter"): "issues.ROUND_RESUME",
         ("batch", "resume_on_decision"): "issues.ROUND_RESUME", ("batch", "_wake_same_issue"): "kind",
+        ("issues", "_wake_unblocked"): "ROUND_RESUME",
         ("batch", "resume_on_acct"): "d.get('kind') or issues.ROUND_NONE",
         ("issues", "launch_ready_now"): None, ("issues", "_spawn_fire"): None,
         ("issues", "handle_coord_launch_api"): None, ("console", "_launch_for_comment"): None}

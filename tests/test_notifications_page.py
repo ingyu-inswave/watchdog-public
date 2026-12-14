@@ -60,20 +60,19 @@ def test_page_is_empty_without_rows():
 
 
 def test_page_subtitle_counts_unread():
-    """수는 "미확인 요구"라야 한다(이슈 #534).
-
-    이 수는 이제 통지를 안 센다 — 옛 문구 "미확인 N건"이 한 자리라도 남으면
-    화면이 596건을 304건이라고 말한다. 그 수를 말하는 자리는 **머리 카드 하나**다
-    (#760 G1-12) — 부제·카드 제목·알약이 같은 수를 세 번 세웠고, 부제는 이제 켜진
-    종류를 말한다."""
+    """수는 「답 필요·이상」 두 갈래의 안 읽은 것이다(이슈 #20415 판 2 — 옛 「미확인 요구」, 이슈 #534 를 갈래가 대신한다).
+    그 수를 말하는 자리는 **머리 카드 하나**다(#760 G1-12) — 부제·카드 제목·알약이 같은 수를 세 번 세웠고, 부제는 이제
+    켜진 거르기를 말한다. 결과·기록 갈래(곧 시작·배치 성공)는 안 센다."""
     conn = tracker.connect()
     try:
         _seed(conn)
+        notify.emit("decision", "결정 필요", now="2026-08-21T12:02:00", conn=conn)
+        notify.emit("merge_fail", "머지 빨강", now="2026-08-21T12:03:00", conn=conn)
     finally:
         conn.close()
     html = notifications.render_page("tok")
-    assert html.count("미확인 요구 2건") == 1      # 머리 카드만
-    assert "미확인 2건" not in html
+    assert html.count("답 필요·이상 2건") == 1      # 머리 카드만
+    assert "미확인" not in html
 
 
 def test_handle_read_marks_and_redirects():
@@ -234,23 +233,17 @@ def test_pref_digest_at_all_bad_keeps_stored_value():
         conn.close()
 
 
-def test_pref_phone_notice_takes_only_two_values():
+def test_handle_pref_ignores_phone_notice():
+    """통지 폰 발송 칸은 화면에 없다 — 옛 탭이 `phone_notice` 를 실어 보내도 저장하지 않는다(갈래가 그 몫을 맡는다)."""
     notifications.handle_pref({"phone_notice": ["send"]})
-    notifications.handle_pref({"phone_notice": ["장난"]})
     conn = tracker.connect()
     try:
-        assert tracker.setting_get(conn, "notify.phone_notice", None) == "send"
-    finally:
-        conn.close()
-    notifications.handle_pref({"phone_notice": ["hold"]})
-    conn = tracker.connect()
-    try:
-        assert notify.load_pref(conn)["phone_notice"] == "hold"
+        assert tracker.setting_get(conn, "notify.phone_notice", None) is None
     finally:
         conn.close()
 
 
-def test_held_and_burst_rows_say_why(monkeypatch):
+def test_inbox_only_and_burst_rows_say_why(monkeypatch):
     from helpers import capture_notes
     capture_notes(monkeypatch)              # 첫 결정이 닿아야(sent=1) 둘째가 몰림이 된다
     conn = tracker.connect()
@@ -262,7 +255,8 @@ def test_held_and_burst_rows_say_why(monkeypatch):
         conn.close()
     html = notifications.render_page("tok")
     # 꼬리 줄의 회색 낱말(이슈 #2308 판 3 판단 7 — 옛 색 알약은 걷었다)
-    assert '<span class="nst">낮 묶음</span>' in html and '<span class="nst">몰림 묶음</span>' in html
+    # 기록 갈래 공장값은 알림함만(#20415 판 2 — 옛 「낮 묶음」 보류를 갈음)
+    assert '<span class="nst">알림함만</span>' in html and '<span class="nst">몰림 묶음</span>' in html
     assert 'class="pill' not in html.split("<main", 1)[-1].split("알림 설정")[0]
 
 
@@ -517,7 +511,7 @@ def test_page_all_lists_demands_and_notices_in_one_list():
     assert '<a class="chip on" aria-current="true" href="/notifications" data-keepq>' in html   # 「모두」 켜짐
 
 
-def test_page_badge_counts_demands_only():
+def test_page_badge_counts_ask_and_alert_only():
     conn = tracker.connect()
     try:
         _seed_both(conn)
@@ -526,8 +520,8 @@ def test_page_badge_counts_demands_only():
     finally:
         conn.close()
     html = notifications.render_page("tok")
-    assert "미확인 요구 1건" in html
-    assert "미확인 요구 4건" not in html
+    assert "답 필요·이상 1건" in html                     # 결정 하나 — 머지·복구(기록)는 안 센다
+    assert 'data-wd-readall data-n="4"' in html          # 「모두 읽음」은 네 갈래 전부를 읽는다
 
 
 def test_page_kind_filter_opens_a_notice_kind_in_full():
@@ -849,31 +843,128 @@ def test_deliver_table_has_a_row_per_kind_but_digest_self():
     names = {n[3:] for n in p.selects if n.startswith("dl_")}
     assert names == set(notify.KINDS) - set(notify.DIGEST_SELF)
     assert "other" in names and "report_done" in names and "report_ask" in names
-    for opts in p.selects.values():
-        assert [v for v, _ in opts] == ["", "banner", "sound", "digest", "off"]
+    for n, opts in p.selects.items():
+        if n.startswith("dl_"):
+            assert [v for v, _ in opts] == ["", "banner", "sound", "quiet", "digest", "off"]
     assert 'name="mute"' not in notifications.render_page("tok")     # 음소거 상자는 표가 대신한다
 
 
-def test_deliver_table_groups_and_default_words():
+def test_deliver_choices_say_follow_lane_for_empty_value():
+    assert notifications.DELIVER_CHOICES[0] == ("", "갈래대로")
+    assert notifications.MODE_WORD == {"sound": "소리", "quiet": "조용히", "digest": "낮 묶음",
+                                       "inbox": "알림함만", "banner": "배너", "off": "끔"}
+
+
+def test_deliver_table_groups_by_lane_and_default_words():
     html = notifications.render_page("tok")
-    assert "할 일(요구)" in html and '<th colspan="3" scope="colgroup">통지</th>' in html
-    # 요구 머리가 통지 머리보다 앞이고, 통지 종류(머지)는 통지 머리 뒤에 선다
-    assert html.index("할 일(요구)") < html.index("결정</td>") < html.index("scope=\"colgroup\">통지") \
-        < html.index("<td>머지</td>")
-    assert '<td>결정</td><td class="meta">배너</td>' in html
-    assert '<td>다음 판</td><td class="meta">소리</td>' in html
-    assert '<td>막힘</td><td class="meta">중요도대로</td>' in html
-    assert '<td>머지</td><td class="meta">낮 묶음</td>' in html
-    assert '<td>완료 리포트</td><td class="meta">소리</td>' in html
+    heads = _re.findall(r'<tr class="dlv-g"><th[^>]*>([^<]+)</th>', html)
+    assert heads == ["답 필요", "이상", "결과", "기록", "계정 한도(갈래 밖)"]
+    assert "할 일(요구)" not in html
+    # 종류는 자기 갈래 머리 아래에 선다
+    assert html.index("scope=\"colgroup\">답 필요") < html.index("<td>결정</td>") < html.index("scope=\"colgroup\">이상") \
+        < html.index("<td>머지 실패</td>") < html.index("scope=\"colgroup\">결과") < html.index("<td>완료 리포트</td>") \
+        < html.index("scope=\"colgroup\">기록") < html.index("<td>머지</td>") < html.index("scope=\"colgroup\">계정 한도")
+    assert '<td>결정</td><td class="meta">소리</td>' in html           # 답 필요 공장값
+    assert '<td>완료 리포트</td><td class="meta">조용히</td>' in html     # 결과 공장값
+    assert '<td>머지</td><td class="meta">알림함만</td>' in html         # 기록 공장값
+    assert '<td>계정 한도</td><td class="meta">배너</td>' in html        # 계정 종류는 옛 중요도 말 그대로
+    assert '<td>막힘 <span class="meta">(호출부가 갈래를 바꿈)</span></td>' in html
+    assert '<td>배치 <span class="meta">(호출부가 갈래를 바꿈)</span></td>' in html
+    assert '<td>결정 <span' not in html
 
 
-def test_deliver_default_word_follows_phone_notice():
+def test_deliver_table_default_column_is_named_after_the_first_choice():
+    """둘째 칸 머리는 첫 선택지(「갈래대로」)와 같은 말이다 — 그 칸이 「갈래대로 두면 오는 방식」이어서다."""
+    html = notifications.render_page("tok")
+    assert '<th scope="col">종류</th><th scope="col">갈래대로</th><th scope="col">받는 방식</th>' in html
+    assert notifications.DELIVER_CHOICES[0] == ("", "갈래대로")
+
+
+def test_deliver_default_word_follows_lane_pick_and_acct_follows_phone_notice():
     conn = tracker.connect()
     try:
+        tracker.setting_set(conn, "notify.lane.log", "digest")
         tracker.setting_set(conn, "notify.phone_notice", "send")
     finally:
         conn.close()
-    assert '<td>머지</td><td class="meta">소리</td>' in notifications.render_page("tok")
+    html = notifications.render_page("tok")
+    assert '<td>머지</td><td class="meta">낮 묶음</td>' in html          # 갈래 방식을 따른다
+    assert '<td>계정 전환</td><td class="meta">중요도대로</td>' in html   # 계정 종류만 옛 `phone_notice`
+
+
+def test_deliver_table_marks_override_that_differs_from_lane():
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "notify.deliver", "report_done=digest,decision=sound")
+    finally:
+        conn.close()
+    html = notifications.render_page("tok")
+    assert '<td>완료 리포트 <span class="meta nst">갈래와 다름</span></td>' in html          # 흐린 글(종류 이름과 갈린다)
+    assert html.count('nst">갈래와 다름') == 1                              # decision=sound 는 갈래(소리)와 같다
+
+
+def test_lane_hint_follows_digest_at():
+    """갈래 칸 도움말의 낮 묶음 시각은 설정 `digest_at` 을 따른다 — 고정 「12:00·18:00」 이 아니다."""
+    assert "낮 묶음은 12:00·18:00에 한 장" in notifications.render_page("tok")      # 공장값
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "notify.digest_at", "09:00,17:30")
+    finally:
+        conn.close()
+    html = notifications.render_page("tok")
+    assert "낮 묶음은 09:00·17:30에 한 장," in html and "12:00·18:00에 한 장" not in html
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "notify.digest_at", "")                             # 묶음을 끈 사람
+    finally:
+        conn.close()
+    assert "낮 묶음은 묶음 시각을 비워 꺼 둔 동안 안 돌고, 알림함만은" in notifications.render_page("tok")
+
+
+def test_pref_form_has_four_lane_selects_with_factory_selected():
+    html = notifications._pref_form("t", notify.load_pref(tracker.connect()))
+    for l, v in notify.LANE_DEFAULT.items():
+        sel = _re.search(rf'<select name="lane_{l}">(.*?)</select>', html, _re.S).group(1)      # 그 갈래의 select 하나만 잘라
+        opts = _re.findall(r'<option value="(\w+)"( selected)?>', sel)
+        assert [o for o, _s in opts] == list(notify.LANE_CHOICES[l])                           # 고를 수 있는 방식 그대로, 순서까지
+        assert [o for o, on in opts if on] == [v]                                                # 공장값 하나만 고른 채
+    assert "갈래별 받는 방식" in html and "알림함만은 폰에 안 간다" in html
+    assert html.index("갈래별 받는 방식") < html.index("종류별 받는 방식")
+
+
+def test_pref_form_lane_select_follows_saved_value():
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "notify.lane.result", "digest")
+    finally:
+        conn.close()
+    sub = _form_of(notifications.render_page("tok")).submit()
+    assert sub["lane_result"] == "digest" and sub["lane_ask"] == "sound" and sub["lane_log"] == "inbox"
+
+
+def test_handle_pref_saves_lanes_and_drops_bad_values():
+    notifications.handle_pref({"lane_log": ["digest"], "lane_ask": ["digest"], "lane_alert": ["quiet"]})
+    conn = tracker.connect()
+    try:
+        p = notify.load_pref(conn)
+        assert p["lanes"]["log"] == "digest" and p["lanes"]["alert"] == "quiet"
+        assert p["lanes"]["ask"] == "sound"           # 답 필요에는 낮 묶음이 없다 — 버린다
+    finally:
+        conn.close()
+
+
+def test_handle_pref_without_lane_fields_keeps_saved_lanes():
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "notify.lane.result", "inbox")
+    finally:
+        conn.close()
+    notifications.handle_pref({"quiet_from": ["22:00"]})
+    conn = tracker.connect()
+    try:
+        assert notify.load_pref(conn)["lanes"]["result"] == "inbox"
+    finally:
+        conn.close()
 
 
 def test_deliver_table_preselects_explicit_and_old_mutes():

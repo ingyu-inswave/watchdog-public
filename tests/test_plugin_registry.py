@@ -295,6 +295,7 @@ def test_load_all_only_writes_stderr_and_report_uses_notify_emit(tmp_path, monke
     assert (kind, title) == ("other", "플러그인 꺼짐: boom")
     assert "일부러" in kw["body"] and kw["prio"] == 4
     assert kw["dedup"] == "plugin-fail:boom:2026-10-07"
+    assert kw["lane"] == "alert" and kw["about"] == "boom" and kw["gist"]        # 스스로 꺼진 것은 이상 갈래(이슈 #20415 판 3)
 
 
 def test_sink_registration_goes_through_host_after_checks(tmp_path):
@@ -571,3 +572,38 @@ def test_view_after_unknown_key_fails_the_plugin(tmp_path, monkeypatch):
     _plugin(tmp_path / "plugins", "c3", _VIEW_BODY + "    reg.view('/plan', 'day', '일', r, after='week')\n")
     res, _sent = _load(FakeHost(), tmp_path)
     assert res["c3"].state == "failed" and plugin_registry.screen_views("/plan") == []
+
+
+# ── 타이머 자리(이슈 #20223 판 2) ─────────────────────────────────────────
+
+def test_timer_registration_goes_through_host_after_checks(tmp_path, monkeypatch):
+    # 진짜 플러그인(google·meetings·edgesquare)이 이미 실은 표와 섞이지 않게 빈 표로 시작한다.
+    monkeypatch.setattr(plugin_registry, "TIMERS", [])
+    _plugin(tmp_path / "plugins", "p1",
+            "def register(reg):\n    reg.timer('p1-job', '일감', owner='p1')\n")
+    fake = FakeHost()
+    host = fake.host()
+    res = plugin_registry.load_all(host, plugins_dir=str(tmp_path / "plugins"),
+                                   env={"WATCHDOG_PLUGINS": "p1"}, configured=None)
+    assert [r.state for r in res] == ["loaded"]
+    assert host.timers == [("p1", "p1-job", "일감", "user", "p1")]
+
+
+def test_timer_clash_with_core_or_other_plugin_fails_only_that_plugin(tmp_path):
+    _plugin(tmp_path / "plugins", "p1", "def register(reg):\n    reg.timer('shared', 'a')\n")
+    _plugin(tmp_path / "plugins", "p2", "def register(reg):\n    reg.timer('shared', 'b')\n")
+    _plugin(tmp_path / "plugins", "p3", "def register(reg):\n    reg.timer('batch', 'c')\n")
+    fake = FakeHost()
+    res, _ = _load(fake, tmp_path, env={"WATCHDOG_PLUGINS": "p1,p2,p3"})
+    assert res["p1"].state == "loaded" and res["p2"].state != "loaded" and res["p3"].state != "loaded"
+
+
+def test_timers_load_headless_adds_to_module_table(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_registry, "_HEADLESS", {})
+    monkeypatch.setattr(plugin_registry, "_APPLIED", set())
+    monkeypatch.setattr(plugin_registry, "TIMERS", [])   # 진짜 플러그인이 이미 실은 표와 섞이지 않게
+    _plugin(tmp_path / "ext", "p1", "def register(reg):\n    reg.timer('p1-job', '일감')\n")
+    env = {"WATCHDOG_PLUGINS": "p1", "WATCHDOG_PLUGIN_PATH": str(tmp_path / "ext")}
+    done = plugin_registry.load_headless(("timers",), env=env, plugins_dir=str(tmp_path / "none"))
+    assert done == [("p1", "timers")]
+    assert plugin_registry.TIMERS == [("p1", "p1-job", "일감", "user", None)]

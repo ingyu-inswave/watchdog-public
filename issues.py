@@ -28,6 +28,7 @@ import coord      # 조정자 호출(이슈 #841) — coord 는 issues 를 함�
 import decision_graph
 import defaults
 import dispatch
+import donefacts  # 인계 받은 이슈 표지·후속 찾기(이슈 #20414) — donefacts 는 issues 를 안 부른다
 import disposition  # 위임대기 판의 띄움 막기(이슈 #1963) — disposition 은 issues 를 함수 안에서만 부른다
 import inbox      # 화면 마킹 머리말(이슈 #1120) — inbox 는 issues 를 함수 안에서만 부른다(순환 없음)
 import issue_docs  # 「이 판의 문서」 칸(이슈 #1331)
@@ -295,12 +296,12 @@ def _asker_slot(token, row, back, team_side, chain=None):
 
 def _asker_line(token, row, back, chain=None):
     """상세 ⋯ 판 끝 옮기기 줄(이슈 #20259 판 C 판단 12) — 「내 목록으로」 또는 「세션이 연 이슈로」, 사슬째(`chain=1`, `handle_asker`).
-    오른쪽 덧글은 차례별 목록에서 설 자리다. 방향은 목록 행과 같은 잣대 — 사슬 구성원(`chain`, 계보 카드 행)이 모두 세션이 연 것일
+    오른쪽 덧글은 차례별 목록 행이 어떻게 바뀌나다(이슈 #20413 — 행은 제 구획에 그대로 서고 「세션이 연」 표기만 떼고 붙는다). 방향은 목록 행과 같은 잣대 — 사슬 구성원(`chain`, 계보 카드 행)이 모두 세션이 연 것일
     때만 「내 목록으로」다(`tracker.collapse_chains` 의 `_auto`). 섞인 사슬은 목록에서 위에 서니 이 이슈 하나가 세션이 연 것이어도
     「세션이 연 이슈로」다(판 C 리뷰 Minor 2). 출처 조각(`_auto_frag`)은 이 이슈 하나의 사실이라 따로 본다."""
     import flow_view
     auto = all(tracker.is_auto(m) for m in chain) if chain else tracker.is_auto(row)
-    where = "차례별 목록 위 구획에 선다" if auto else "차례별 목록 아래 접힌 구획"
+    where = "목록 제목 앞 표지를 뗀다" if auto else "목록 제목 앞에 표지를 붙인다"
     path = f"/issues/{int(row['id'])}/asker"
     return (f'<form class="id-mnext id-asker" action="{ui.addr(path)}" method="post">'
             + ui.hidden("token", token) + ui.hidden("back", back or "") + ui.hidden("to", "me" if auto else "auto")
@@ -1941,7 +1942,8 @@ def backstop_skip(conn, iid: int, n: int) -> str:
                           "빼고 센다). "
                           "세션은 사람을 기다린다 — 이슈 화면에서 이어 띄운다."),
                     url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"],
-                    dedup=f"backstop:{iid}:{last_landing_at(conn, iid) or '-'}:{n}", burst=False, backoff=False)
+                    dedup=f"backstop:{iid}:{last_landing_at(conn, iid) or '-'}:{n}", burst=False, backoff=False,
+                    lane="alert", about="", gist=f"마지막 머지 뒤 회차 {n}회 — 자동 발사를 멈췄다")
     except Exception:  # noqa: BLE001 — 알림 실패가 백스톱 응답을 막으면 안 된다
         pass
     return f"launch-skipped: 회차가 {n}회 — 폭주 백스톱(발사는 관제소에서)"
@@ -6694,18 +6696,125 @@ def handle_next(iid, form):
     return 200, "", back
 
 
+UNBLOCK_LAUNCH_HEAD = "[선행 해제 발사]"
+
+
 def _emit_unblocked(unblocked, by_iid):
     """선행 전부 해제 알림 — 닫힘의 부가 기능이라 실패는 삼킨다(chain_done
-    관용). 재료는 호출자가 conn 살아 있을 때 모아 넘긴다."""
+    관용). 재료는 호출자가 conn 살아 있을 때 모아 넘긴다.
+
+    알림 전에 머지 없이 닫힌 선행 뒤의 `wait:merge` 대기자를 띄운다(`_wake_unblocked`, 이슈 #1763) — 띄운 이슈는
+    알림 본문이 그 사실을 말한다. 그 실패도 닫기를 막지 않고 journal 에 한 줄만 남긴다."""
+    try:
+        woke = _wake_unblocked(by_iid, {uid for uid, _ in unblocked})
+    except Exception as e:  # noqa: BLE001
+        print(f"[issues] 선행 해제 발사 실패(#{by_iid} 닫힘): {_exc_line(e)}", file=sys.stderr, flush=True)
+        woke = set()
     for uid, utitle in unblocked:
         try:
             notify.emit("dep_unblocked", f"선행 해제: #{uid} {utitle}",
-                        body=f"#{by_iid} 완료로 선행이 전부 풀렸다",
+                        body=f"#{by_iid} 완료로 선행이 전부 풀렸다"
+                        + (" — 세션을 띄웠다" if uid in woke else ""),
                         url=f"{OPS_SVC_BASE}/issues/{uid}", issue_id=uid,
                         tags=["hourglass_flowing_sand"],
                         dedup=f"unblocked:{uid}:{by_iid}")
         except Exception:  # noqa: BLE001
             pass
+
+
+def _unlanded_reqs(conn, iid):
+    """그 이슈의 머지 요청 가운데 아직 착지하지 않은 것(`MERGE_OPEN_STATES`, 해소 안 된 failed)의 행 목록(이슈 #1763).
+    해소 판정은 같은 브랜치의 행 전부로 만든다 — `unlanded_merge_warning` 과 같은 잣대다."""
+    import merge_queue  # 함수 안 — merge_queue → batch → issues 순환
+    mine = tracker.merge_reqs_for(conn, iid)
+    if not mine:
+        return []
+    branches = sorted({r["branch"] for r in mine})
+    peers = [dict(r) for r in conn.execute(
+        f"SELECT * FROM merge_request WHERE branch IN ({','.join('?' * len(branches))})", branches)]
+    sup = merge_queue.superseded_fn(peers)
+    return [r for r in mine if r["state"] in tracker.MERGE_OPEN_STATES
+            or (r["state"] == "failed" and not sup(r))]
+
+
+def _wake_unblocked(by_iid, uids):
+    """머지 없이 닫힌 선행 `by_iid` 가 마지막 선행이던 `wait:merge` 대기자를 띄운다(이슈 #1763). 띄운 이슈 번호 set.
+
+    `wait:merge` 대기자는 선행의 머지 착지(`batch.resume_on_merge`)가 깨운다. 그런데 조사·점검처럼 코드 없이 닫히는
+    선행은 머지가 없어 깨울 사건이 오지 않는다 — 대기자가 사람 손을 기다리며 굳는다. 그래서 **머지 요청이 한 건도
+    없고 「완료」로 닫힌** 선행의 닫힘만 깨울 사건으로 본다.
+
+    - 머지 요청이 있으면(열렸든 착지했든 실패했든) 아무것도 안 한다: 열린 요청은 착지가 깨우고, 착지한 요청은 이미
+      깨웠고(그때 미완 선행이 남아 보류였으면 그 선행의 닫힘이나 머지가 다시 고른다), 실패·취소한 요청은 코드가 들어오지
+      않은 판이다.
+    - 「인계」·「절단」으로 닫힌 선행은 일이 후속으로 넘어갔거나 덜 끝난 판이다 — 선행은 후속으로 옮겨지지 않으니 띄우면
+      후속의 코드 없이 뜬다. 띄우지 않고 그 까닭을 남긴다(사람이 띄울 차례). 옛 닫기 경로의 빈 값은 완료로 본다.
+    - 대기자의 다른 확정 선행이 닫혔지만 머지가 아직 착지하지 않았으면(`_unlanded_reqs` — 머지 큐에 올리고 바로 닫는
+      것이 보통 흐름이다) 띄우지 않는다. 태그를 두니 그 머지가 착지할 때 머지 재개가 띄운다. 여기서 띄우면 태그가 떨어져
+      그 착지가 이 대기자를 건너뛰고, 세션은 그 코드가 없는 기준에서 일한다(머지 전 리뷰 Important 1).
+    - 한 닫힘이 띄우는 수는 머지 재개와 같은 상한(`batch.PUSH_RESUME_MAX`)까지다. 넘친 것은 태그를 두고 로그를 남긴다.
+
+    고르는 것은 `batch.merge_waiters` 가 머지 재개와 같은 잣대(발사 문 `by="event"`·보관·남은 확정 선행·`--wait`
+    대기·요건·남의 담당)로 한다. 그 가운데 이번 닫힘으로 선행이 전부 풀린 이슈(`uids`)만 본다 — 자식(parent_id)
+    대기자는 `issue-followup --wait-merge` 가 머지 요청 뒤에만 걸리므로 이 갈래에 닿지 않는다. 막힌 대기자는 그
+    사유를 로그 한 줄로 남기고 태그를 둔다. 표식 없는 이슈는 지금처럼 알림만 받는다."""
+    import batch     # 지연 import — batch 가 issues 를 함수 안에서 부른다(순환 없음)
+    if not uids:
+        return set()
+    woke = set()
+    conn = tracker.connect()
+    try:
+        if tracker.merge_reqs_for(conn, by_iid):
+            return woke
+        head = f"[선행 해제 발사 안 함] #{by_iid} 완료(머지 없음)"
+        waiting, held = batch.merge_waiters(conn, by_iid)
+        end = (tracker.get(conn, by_iid) or {"end_kind": ""})["end_kind"] or "완료"
+        if end != "완료":
+            for r in waiting + held:
+                if r["id"] in uids:
+                    tracker.add_log(conn, r["id"], f"[선행 해제 발사 안 함] #{by_iid} 이 「{end}」로 닫혔다 — 일이 넘어갔거나"
+                                                   " 덜 끝난 판이라 띄우지 않는다(태그 유지, 사람이 띄울 차례)")
+            conn.commit()
+            return woke
+        for r in held:
+            if r["id"] in uids:
+                tracker.add_log(conn, r["id"], f"{head} — {r['hold_why']} — 띄우지 않는다(태그 유지)")
+        fired = 0
+        for r in waiting:
+            uid = r["id"]
+            if uid not in uids:
+                continue
+            others = [x[0] for x in conn.execute(
+                "SELECT dep_id FROM issue_dep WHERE issue_id=? AND proposed=0 AND dep_id<>? ORDER BY dep_id",
+                (uid, by_iid))]
+            pending = [(d, q) for d in others for q in _unlanded_reqs(conn, d)]
+            if pending:
+                d, q = pending[0]
+                tracker.add_log(conn, uid, f"{head} — #{d} 의 머지(큐 {q['id']} {q['state']})가 아직 착지하지 않았다"
+                                           " — 그 착지가 띄운다(태그 유지)")
+                continue
+            if fired >= batch.PUSH_RESUME_MAX:
+                tracker.add_log(conn, uid, f"{head} — 한 닫힘이 띄우는 상한 {batch.PUSH_RESUME_MAX}건을 넘었다"
+                                           " — 띄우지 않는다(태그 유지, 발사는 관제소에서)")
+                continue
+            fired += 1
+            opts = batch._merge_resume_opts(conn, uid, by_iid)
+            line = _auto_launch(conn, uid, opts, auto_next=bool(opts.get("auto_next")),
+                                why="선행 해제 발사", by="event", kind=ROUND_RESUME)
+            if line.startswith("launched"):
+                woke.add(uid)
+                tracker.claim_issue_tag(conn, uid, batch.WAIT_MERGE_TAG)
+                tracker.add_log(conn, uid, f"{UNBLOCK_LAUNCH_HEAD} #{by_iid} 완료 — {line}")
+            elif (held_why := launchgate.held_why(line)) is not None:
+                tracker.add_log(conn, uid, f"[선행 해제 발사 보류] #{by_iid} 완료 — {held_why}"
+                                           " — 태그 유지")
+            else:
+                tracker.add_log(conn, uid, f"[선행 해제 발사 실패] #{by_iid} 완료 — {line[:150]}"
+                                           " (태그 유지, 발사는 관제소에서)")
+        conn.commit()
+    finally:
+        conn.close()
+    return woke
 
 
 def _record_coord_event(conn, iid, kind, text_of):
@@ -6865,7 +6974,25 @@ def _temp_unread(conn, iid):
     return sum(secretary._texts(conn, iid, bg)[0] for bg in bgs)
 
 
-def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""):
+def _recv_refusal(conn, iid, row, to, end):
+    """`issue-close --to <N>`(이슈 #20414) 거절문 — 통과면 빈 글. 인계로 닫는(또는 이미 인계로 닫힌) 이슈만, 받는 번호는
+    자기 아닌 있는 이슈(`issue_task`)여야 한다. `--to 사람`(이슈 #20416)은 번호 없이 사람 몫으로 넘긴 인계다."""
+    if not to.isdecimal() and to != donefacts.HUMAN_WORD:
+        return (f"--to 는 받은 이슈 번호다(사람 몫으로 넘겼으면 「{donefacts.HUMAN_WORD}」): {to!r} — "
+                f"#{iid} 에 아무것도 바꾸지 않았다")
+    kind = row["end_kind"] if row["state"] == "done" else end
+    if kind != "인계":
+        return f"--to(받은 이슈)는 --end 인계 와만 쓴다 — #{iid} 에 아무것도 바꾸지 않았다"
+    if to == donefacts.HUMAN_WORD:
+        return ""
+    if int(to) == int(iid):
+        return f"--to 가 자기 자신이다(#{iid}) — 일을 받은 다른 이슈 번호를 준다"
+    if conn.execute("SELECT 1 FROM issue_task WHERE id=?", (int(to),)).fetchone() is None:
+        return f"받은 이슈 #{to} 가 없다 — #{iid} 에 아무것도 바꾸지 않았다"
+    return ""
+
+
+def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop="", to=""):
     """POST /issues/<id>/close — 발사된 세션이 "다 했다"고 말하는 자리(이슈 #25 3항).
     (code, 평문). 화면이 아니라 CLI(`bin/issue-close`)가 부르는 계약이라 평문이다.
 
@@ -6957,7 +7084,14 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
 
     **임시 조수 이슈(판 3)는 안 읽은 사람 말이 있으면 닫지 않는다**(`_temp_unread` — 조수 게이트 옆과 `done` 쓰기 직전 두 번
     잰다). 닫히는 순간 덧붙인 말이 묻히지 않게 한다. 통과하면 조수 이슈(부모)에 `[임시 조수 결과] #<자식> <닫기 글 첫 줄>` 을
-    남기고 알림 「임시 조수가 끝냈다」 하나를 낸다(여는 주소 `/secretary/<자식>`). 사슬 완주·다음 판 알림은 그 알림이 대신한다."""
+    남기고 알림 「임시 조수가 끝냈다」 하나를 낸다(여는 주소 `/secretary/<자식>`). 사슬 완주·다음 판 알림은 그 알림이 대신한다.
+
+    **받은 이슈(이슈 #20414):** `to=<N>` 은 인계로 닫을 때 이미 있는 이슈 #N 이 일을 받았다는 기록이다. `--end 인계` 와만 받고,
+    있는 다른 이슈여야 한다(아니면 409). 닫기 줄 끝에 `donefacts.recv_mark`(「(받은 이슈 #N)」)를 붙여 목록이 그 번호를
+    후속으로 잇는다 — 없으면 「막힘 · 받은 이슈 모름」이다. 인계로 닫는데 자식도 `[인계]` 줄의 번호도 없으면 막지 않고
+    응답에 `warn: 받은 이슈를 모른다 …` 한 줄을 싣는다. 사람에게 넘긴 인계는 `to="사람"` 이고 닫기 줄 끝에 「(사람 몫으로 넘김)」이
+    붙는다(이슈 #20416) — 목록은 막힘이 아니라 끝남 행 「사람 몫으로 넘김」으로 세운다. 닫기 앞에 올린 머지 요청이 살아 있으면
+    (`donefacts.receivers`) 경고하지 않는다."""
     bin_ = cli_bin_for(auth.current())
     try:
         conn = tracker.connect()
@@ -6965,6 +7099,11 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
             row = tracker.get(conn, iid)
             if row is None:
                 return 404, f"없는 이슈다: #{iid}"
+            to = (to or "").strip().lstrip("#")
+            if to:
+                refused = _recv_refusal(conn, iid, row, to, end)
+                if refused:
+                    return 409, refused
             if row["state"] != "done" and secretary_ledger.is_secretary(row):
                 return 409, (f"조수 이슈 #{iid} 는 닫지 않고 늘 열어 둔다 — 세대는 `handoff-relay --ledger {iid}` 로 "
                              "넘긴다. 사람은 이슈 화면에서 닫는다.")
@@ -7166,7 +7305,17 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                 # 로그는 "이 호출이 뭘 보냈나" 가 아니라 "이 이슈가 실제로
                 # 어떻게 닫혔나" 를 말해야 하기 때문이다.
                 tracker.add_log(conn, iid,
-                                f"[{row['end_kind'] or end or '완료'}] {note}")
+                                f"[{row['end_kind'] or end or '완료'}] {note}"
+                                + (f" {donefacts.recv_mark(to)}" if to else ""))
+            elif to:
+                tracker.add_log(conn, iid, f"[{row['end_kind'] or end}] {donefacts.recv_mark(to)}")
+            recv_warn = ""
+            if (row["state"] != "done" and end == "인계" and not to
+                    and not donefacts.followups(conn, [int(iid)]).get(int(iid))
+                    and not donefacts.receivers(conn, [int(iid)]).get(int(iid))):
+                recv_warn = (f"\nwarn: 받은 이슈를 모른다 — #{iid} 는 목록에 「막힘 · 받은 이슈 모름」으로 선다. 이미 있는 이슈로 "
+                             f"넘겼으면 받은 이슈를 기록하라: {bin_}/issue-close {iid} --end 인계 --to <번호> · 사람 몫(게시·발송·확인)으로 "
+                             f"넘겼으면: {bin_}/issue-close {iid} --end 인계 --to {donefacts.HUMAN_WORD}")
             if no_report and not has_report:
                 # 리포트가 실제로 없을 때만 남긴다 — 있는데 사유까지 적으면
                 # "생략했다"는 로그가 거짓말이 된다.
@@ -7396,7 +7545,8 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
         try:
             notify.emit("report_done", f"{secretary_ledger.TEMP_NAME}가 끝냈다", body=temp_note[1],
                         url=f"{OPS_SVC_BASE}/secretary/{temp_note[0]}", issue_id=temp_note[0],
-                        tags=["white_check_mark"])
+                        tags=["white_check_mark"],
+                        about="", gist=f"{secretary_ledger.TEMP_NAME}가 일을 끝냈다")
         except Exception:  # noqa: BLE001 — 알림은 닫힘의 부가 기능일 뿐
             pass
     if ends_work:
@@ -7442,6 +7592,7 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
     out += next_line
     out += stop_line
     out += merge_warn
+    out += recv_warn
     if bgs:
         out += "\nbg: " + " ".join(bgs)
     return 200, out
@@ -8038,7 +8189,9 @@ def handle_milestone_api(iid, text):
             body = "발사 가능하다 — 이슈를 열어 계획을 확인하고 발사해라"
         notify.emit("plan_ready", head, body=body,
                     url=f"{OPS_SVC_BASE}/issues/{iid}", issue_id=iid,
-                    tags=["world_map"])
+                    tags=["world_map"],
+                    about="", gist=(f"판 {sessions}개 계획이 섰다 — 확인하고 발사해라" if sessions and sessions >= 2
+                                    else "판 짜기가 끝났다 — 확인하고 발사해라"))
     except Exception:  # noqa: BLE001
         pass
     return 200, f"milestone #{iid} — {OPS_SVC_BASE}/issues/{iid}"
@@ -9454,6 +9607,58 @@ def awaited_open_request(conn, iid: int) -> dict | None:
         return None
     req = tracker.merge_req(conn, int(last["detail"]))
     return req if req is not None and req["state"] in tracker.MERGE_OPEN_STATES else None
+
+
+# `merge-request --wait` 가 **새로 만든** 확정 선행의 표지(이슈 #20271) — detail 은 JSON `{dep, rid, created}`(선행 이슈, 기다린
+# 머지 요청, 그 선행 행의 created). 사람이 먼저 건 선행에 `--wait` 를 걸면 INSERT OR IGNORE 라 행이 그대로고 표지도 남기지
+# 않는다. 표지가 없으면 대기가 풀린 뒤에도 선행이 남아, 여러 판짜리 상대를 기다린 이슈의 다음 `--wait` 를 `_other_open_deps` 가
+# 「미완 선행」으로 거절했다(12-11 #20134 실측, 세션은 선행 해제 폼이 403 이라 `--anyway` 밖에 길이 없다).
+CONFLICT_DEP_EV = "conflict_wait_dep"
+WAIT_DEP_RELEASE_HEAD = "[머지 대기 선행 해제]"
+
+
+def _dep_created(conn, iid: int, dep_id: int):
+    r = conn.execute("SELECT created FROM issue_dep WHERE issue_id=? AND dep_id=? AND proposed=0",
+                     (iid, dep_id)).fetchone()
+    return r[0] if r is not None else None
+
+
+def note_wait_dep(conn, iid: int, dep_id: int, rid: int) -> None:
+    """`--wait` 가 방금 만든 선행에 표지를 단다 — 부르는 쪽이 「걸기 전에 없었다」를 확인한 뒤에만 부른다."""
+    created = _dep_created(conn, iid, dep_id)
+    if created is not None:
+        tracker.add_event(conn, CONFLICT_DEP_EV, issue_id=iid,
+                          detail=json.dumps({"dep": int(dep_id), "rid": int(rid), "created": created}))
+
+
+def release_wait_deps(conn, iid: int, *, dep: int | None = None, finished_only: bool = False, why: str = "") -> list[int]:
+    """표지가 가리키는 `--wait` 선행을 지운다 — 지운 선행 번호 목록(이슈 #20271).
+
+    선행마다 가장 최근 표지만 본다. 행이 없거나 created 가 표지와 다르면(사람이 지웠다 다시 걸었다) 사람 것이라 두고,
+    `dep` 를 주면 그 선행만, `finished_only` 면 기다린 요청이 끝난(착지·실패·취소, 행 없음 포함) 것만 지운다 — 열린 요청을
+    기다리는 선행은 살아 있는 대기다. 지울 때마다 그 이슈 로그에 한 줄을 남긴다."""
+    marks = {}
+    for r in conn.execute("SELECT detail FROM session_event WHERE issue_id=? AND kind=? ORDER BY id",
+                          (iid, CONFLICT_DEP_EV)):
+        try:
+            m = json.loads(r[0])
+            marks[int(m["dep"])] = m
+        except (ValueError, KeyError, TypeError):
+            continue
+    out = []
+    for d, m in sorted(marks.items()):
+        if dep is not None and d != int(dep):
+            continue
+        if _dep_created(conn, iid, d) != m.get("created"):
+            continue
+        req = tracker.merge_req(conn, int(m.get("rid") or 0))
+        if finished_only and req is not None and req["state"] in tracker.MERGE_OPEN_STATES:
+            continue
+        tracker.remove_dep(conn, iid, d)
+        reason = why or "기다린 큐 {} {}".format(m.get("rid"), req["state"] if req is not None else "없음")
+        tracker.add_log(conn, iid, f"{WAIT_DEP_RELEASE_HEAD} #{d} — merge-request --wait 가 건 선행을 지웠다({reason})")
+        out.append(d)
+    return out
 
 
 def _landed_merge_wait_note(conn, iid, bin_):

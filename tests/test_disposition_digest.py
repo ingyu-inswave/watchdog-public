@@ -15,6 +15,7 @@ import disposition
 import notifications
 import notify
 import tracker
+from helpers import capture_notes
 
 F = {"title": "로그 줄 오타", "body": "재현: 로그 한 줄", "why": "판 밖", "size": "S"}
 
@@ -277,6 +278,18 @@ def test_held_unreported_alone_is_reported(conn, origin_bound):
     emit = Emit()
     assert disposition.run_digest(conn, _t(minutes=2), emit=emit)[0]
     assert emit.calls and len(_reports(conn, new)) == 1
+
+
+def test_dispose_digest_still_reports_under_factory(conn, origin_bound, monkeypatch):
+    """공장값 받는 방식에서도 요약이 나가 `[위임 보고]` 가 적힌다(#20415 판 2) — `dispose` 는 결과 갈래(조용히)라
+    `emit_detail` 이 알림함만(`lane`)으로 막지 않는다. 기록 갈래였다면 보류 이슈가 영영 안 풀린다."""
+    monkeypatch.setattr(notify, "_now", tracker._now)       # 조용시간에 돌아도 낮 12:00 으로 잰다
+    sent = capture_notes(monkeypatch)
+    new = _register(conn, origin_bound, "가 오타")
+    ok, line = disposition._run_digest(conn, _t(), emit=None)
+    assert ok and line.endswith("· 보냄"), line
+    assert sent and sent[-1]["kind"] == "dispose" and sent[-1]["lane"] == "result"
+    assert _reports(conn, new) == [(new, f"[위임 보고] {_t()[:10]} 위임 처분 요약에 실었다")]
 
 
 def test_url_filters_the_hold_tag(conn):

@@ -11,10 +11,12 @@ POST)와 절대 주소가 아닌 단추는 싣지 않는다 — 토큰을 푸시
 반환은 bool 이다(`notify._dispatch` 계약). 200 만 참이고 그 밖(4xx·5xx·연결 실패·설정·토큰 없음)은 거짓 — 발송처는 원장 실패
 사유 칸에 글을 못 넣으므로(`notify.ERR_KEY` 는 `_dispatch` 만 쓴다) `HTTP <상태> <코드>` 는 stderr(journal) 한 줄로 남긴다.
 
-note 에 폰 알림 갈래 `cls`(`notify.phone_class`, 이슈 #20072)가 있으면 갈래대로 보낸다(`send_note`). 할 일은 제목 머리
-「할 일 · 」·표지 `n<id>`·높은 긴급도이고 같은 대상의 앞 장을 `closeTags` 로 바꿔 낀다(판단 13), 내 글에 온 답은 표지
-`wd.talk.<이슈>`, 크게(`loud`)는 제 낱장 `i<id>`, 확인할 것·소식은 낱장 대신 맨 위 카드를 다시 쓴다. 제목 머리 그림 글자는
-뗀다(판단 8). `cls` 가 없는 note(시험 알림)는 옛 꼴에 표지만 할 일이 아닌 `i<id>` 다.
+울림은 note 의 받는 방식 `mode`(이슈 #20415 판 2, 갈래가 정한다)가 먼저 정한다(`send_note`) — `quiet` 는 조용히, `sound`·`banner` 는
+높은 긴급도로 울린다. 그 위에 판 1 의 폰 알림 갈래 `cls`(`notify.phone_class`, 이슈 #20072)가 표지와 제목 머리를 정한다 — 할 일은
+제목 머리「할 일 · 」·표지 `n<id>`이고 같은 대상의 앞 장을 `closeTags` 로 바꿔 낀다(판단 13), 내 글에 온 답은 표지
+`wd.talk.<이슈>`, 크게(`loud`)는 제 낱장 `i<id>`. 모든 알림은 제 낱장이고 맨 위 카드에 접히지 않는다. `mode` 가 없는 옛 note 만
+`cls` 로 울림을 가른다(확인할 것·소식은 `wds=0` 을 단 조용한 낱장). 제목 머리 그림 글자는 뗀다(판단 8). `cls` 도 없는 note(시험
+알림)는 옛 꼴에 표지만 할 일이 아닌 `i<id>` 다.
 
 맨 위 카드(표지 `wd.status`, `push_card`)는 구독한 기기에 늘 선다(판단 11) — 글은 `wpcard` 가 짓고, 쓸기 끝의 `flush`(tick)가
 글이 바뀌었거나 낮에 `CARD_REFRESH_MIN` 분이 지났을 때 다시 쓴다. 조용시간에는 글이 바뀔 때만 쓰고, 그 앞 마지막 tick 은
@@ -153,8 +155,8 @@ def build(note, close_tags=()):
         notification["actions"] = acts
     close = [t for t in close_tags if isinstance(t, str) and TAG_RE.fullmatch(t)][:MAX_CLOSE]
     limit = PAYLOAD_MAX - PAYLOAD_MARGIN
-    # 카드 본문 조각(`wpcard.render` 의 `parts`) — 넘으면 뒤 조각부터 통째로 뗀다(판단 19: 확인 시각 → 본 할 일 → 소식 → 확인할
-    # 것). 안 본 할 일 조각은 남긴다(이미 「그 밖 N건」으로 줄였다).
+    # 카드 본문 조각(`wpcard.render` 의 `parts`) — 넘으면 뒤 조각부터 통째로 뗀다(판단 19: 확인 시각 → 본 할 일).
+    # 안 본 할 일 조각은 남긴다(이미 「그 밖 N건」으로 줄였다).
     parts = list(note.get("parts") or ())
     raw = _clean(note.get("body")).strip()
     while (len(parts) > 1 and parts[-1][0] != "todo"
@@ -224,15 +226,54 @@ def clear(seq, path=None):
     """거두기 함수(`retract.sweep` 이 부른다) — 표지 `seq` 를 대기열에 더하고 True. 같은 표지는 한 번만, 100개를 넘으면 오래된
     것부터 버린다. True 가 「거둠 접수」다 — 쓸기 끝의 `flush` 나 다음 발송이 실어 간다. 설정·토큰이 없거나 사본 DB 면 이 발송처로 나간 알림도 없으니
     거둘 것이 없어 대기열을 안 만지고 True 다 — `sweep` 은 켠 거두기 함수가 모두 참이어야 `cleared_at` 을 적어, 여기서 False 를
-    주면 이미 거둔 행을 tick 마다 다시 쏜다."""
+    주면 이미 거둔 행을 tick 마다 다시 쏜다.
+    결정 행 `n<id>` 는 이슈마다 한 장(`wd.dec.<이슈>`)에 실렸으니, 그 이슈에 열린 결정이 하나도 안 남았으면 장도 함께 거둔다
+    (그 `n<id>` 는 옛 낱장이라 그대로 더한다). 원장을 못 읽으면 `n<id>` 만 더한다 — 쓸기를 막지 않는다."""
     if not isinstance(seq, str) or not TAG_RE.fullmatch(seq):
         return False
     if not _configured():
         return True
+    tags = [seq]
+    sheet = _decision_sheet_tag(seq)
+    if sheet:
+        tags.insert(0, sheet)
     with _queue(path) as q:
-        if seq not in q["items"]:
-            q["items"] = (q["items"] + [seq])[-QUEUE_MAX:]
+        items = q["items"]
+        for t in tags:
+            if t not in items:
+                items = items + [t]
+        q["items"] = items[-QUEUE_MAX:]
     return True
+
+
+def dec_open(conn, issue_id):
+    """그 이슈에 열린 결정(밀어 두지 않은 것)이 하나라도 있나 — 결정 카드·`wd.dec.<이슈>` 장이 서 있을 까닭이다."""
+    return conn.execute("SELECT 1 FROM issue_decision WHERE issue_id=? AND state='open' AND deferred_at IS NULL LIMIT 1",
+                        (int(issue_id),)).fetchone() is not None
+
+
+def _decision_sheet_tag(seq):
+    """원장 결정 행 `n<id>` 의 이슈에 열린 결정이 없으면 그 이슈의 장 표지 `wd.dec.<이슈>`, 아니면 빈 글. 못 읽으면 빈 글."""
+    m = _SEQ_RE.fullmatch(seq)
+    if not m:
+        return ""
+    try:
+        conn = tracker.connect()
+        try:
+            row = conn.execute("SELECT kind, issue_id FROM notification WHERE id=?", (int(m.group(1)),)).fetchone()
+            if row is None or row["kind"] != "decision" or row["issue_id"] is None or dec_open(conn, row["issue_id"]):
+                return ""
+            return f"{_notify_dec_prefix()}{row['issue_id']}"
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[webpush] 결정 장을 거둘지 못 읽었다: {type(e).__name__}: {e}", file=sys.stderr)
+        return ""
+
+
+def _notify_dec_prefix():
+    import notify
+    return notify.DEC_TAG_PREFIX
 
 
 def _close_tags():
@@ -283,12 +324,9 @@ CARD_REFRESH_MIN = 60           # 바뀐 것이 없어도 낮에 이 분마다 �
 TICK_MIN = 5                    # 쓸기(tick) 주기 — `systemd/watchdog.timer.in` 의 `OnUnitActiveSec`
 TODO_HEAD = "할 일 · "
 TALK_TAG = re.compile(r"wd\.talk\.(\d{1,18})")
-_CARD_TEXT_KEYS = ("seen_at", "last_text", "last_sent", "last_state", "last_counted", "last_quiet",
-                   "last_ring", "ring_due", "bundle_from")
-# 묶는 할 일(이슈 #20176) — 결정과 권한 요청은 낱장 없이 맨 위 카드만 바꾸고 카드가 소리를 낸다. 결정은 `RING_GAP_MIN` 분에 한 번만
-# 울리고 그 사이에 온 것은 간격이 끝난 뒤 tick 이 한 번 울린다(`ring_due`). 권한 요청은 세션이 서서 기다리니 간격 없이 바로 울린다.
-BUNDLE_KINDS = ("decision", "perm_ask")
-RING_NOW_KINDS = ("perm_ask",)
+_CARD_TEXT_KEYS = ("seen_at", "last_text", "last_sent", "last_state", "last_counted", "last_quiet", "last_ring")
+# 맨 위 카드는 울리지 않는다(이슈 #20415) — 모든 알림은 제 낱장이다. 결정 장(`wd.dec.<이슈>`)은 이슈마다 한 장이라 장마다 울리면
+# 시끄럽다: 마지막으로 울린 때(`last_ring`)에서 `RING_GAP_MIN` 분이 지났을 때만 울리고, 그 안에 온 장은 조용히 갈아 끼운다.
 RING_GAP_MIN = 15
 
 
@@ -310,6 +348,8 @@ def _card(path=None):
             st = {k: doc[k] if isinstance(doc.get(k), str) else "" for k in _CARD_TEXT_KEYS}
             talk = doc.get("talk") if isinstance(doc.get("talk"), dict) else {}
             st["talk"] = {t: a for t, a in talk.items() if TALK_TAG.fullmatch(str(t)) and isinstance(a, str)}
+            sheets = doc.get("dec_sheets") if isinstance(doc.get("dec_sheets"), dict) else {}
+            st["dec_sheets"] = {str(i): a for i, a in sheets.items() if re.fullmatch(r"\d{1,18}", str(i)) and isinstance(a, str)}
             before = json.dumps(st, sort_keys=True)
             yield st
             if json.dumps(st, sort_keys=True) != before:
@@ -323,7 +363,7 @@ def _card(path=None):
 
 def _card_read():
     with _card() as st:
-        return dict(st, talk=dict(st["talk"]))
+        return dict(st, talk=dict(st["talk"]), dec_sheets=dict(st["dec_sheets"]))
 
 
 def _quiet(now):
@@ -361,36 +401,25 @@ def _since(stamp, now):
         return float("inf")
 
 
-def push_card(*, force=False, now=None, fold=None, ring=None, sending=None, extra_close=()):
+def push_card(*, force=False, now=None, extra_close=()):
     """맨 위 카드(`wd.status`)를 세어 지어 보낸다 — 나갔으면(받을 기기가 있으면) True. 설정·토큰이 없으면 세지도 않고 False.
 
     보낼 때: `force`, 글이 마지막 카드와 다름, 거둘 표지가 대기열에 있음, 다음 tick 이 조용시간(이 카드가 「조용시간 — HH:MM 에
     다시 센다」를 단다), 조용시간 안인데 셌고 마지막 카드에 그 꼬리가 없음(타이머가 밀려 앞 창을 건너뛴 밤 — 못 셈 카드는 꼬리를
     안 달아 이 조건에서 빠진다, 안 그러면 밤새 tick 마다 다시 나간다), 조용시간 밖이고 마지막
     카드가 `CARD_REFRESH_MIN` 분보다 오래됨. 조용시간 안 카드도 같은 꼬리를 단다. 주소는 사외 링크 모드면 사외 주소다.
-    `fold` 는 지금 낱장 대신 카드로 접히는 note(갈래 `check`·`info`)다 — 그 행은 발송이 끝나야 원장에 sent=1 이 되므로 여기서 싣는다.
-
-    `ring` 은 묶는 할 일이 부른 카드다(이슈 #20176) — `"now"` 는 바로 울리고 `"gap"` 은 마지막으로 울린 때(`last_ring`)에서
-    `RING_GAP_MIN` 분이 지났을 때만 울린다. 못 울린 것은 `ring_due` 로 남아 간격 뒤 `flush` 가 한 번 울린다. 안 본 할 일이 없거나
-    (본 뒤) 조용시간이거나 못 셌으면 울리지 않고 `ring_due` 도 지운다. 울리는 카드는 주소 쿼리 `wds=1`(서비스 워커가 소리를 켠다)과
-    높은 긴급도로 나간다. `sending` 은 지금 카드로 나가는 할 일 행 번호(아직 sent=0 이라 미리 센다), `extra_close` 는 더 거둘 표지다."""
+    카드는 울리지 않는다 — 긴급도 normal, 주소에 `wds` 를 안 단다. `extra_close` 는 더 거둘 표지다."""
     c = wpapi.conf()
     if not _configured(c):
         return False
     now = _now_dt(now)
     stamp = now.isoformat(timespec="seconds")
     st = _card_read()
-    model = wpcard.count(stamp, seen_at=st["seen_at"], dismissed=dismissed(now), sending=sending)
-    if model is not None and fold and fold.get("cls") in ("check", "info"):
-        model[fold["cls"]].insert(0, wpcard.fold_line(fold["cls"], fold.get("kind", ""), fold.get("title")))
+    model = wpcard.count(stamp, seen_at=st["seen_at"], dismissed=dismissed(now))
     in_q, soon, until = _quiet(now)
     tail = in_q or soon
     card = wpcard.render(model, quiet_until=until if tail else "", last_at=st["last_counted"])
     text = _card_text(card)
-    sound, due = False, ""
-    if ring and model is not None and card["state"] == "new" and not in_q:
-        sound = ring == "now" or _since(st["last_ring"], now) >= RING_GAP_MIN
-        due = "" if sound else "1"
     if model is not None:
         with _card() as s:
             s["last_counted"] = stamp
@@ -402,21 +431,19 @@ def push_card(*, force=False, now=None, fold=None, ring=None, sending=None, extr
             or (not in_q and stale)):
         return False
     base = _wd_base()
-    note = {"title": card["title"], "body": card["body"], "parts": card["parts"], "prio": 3,
-            "urgency": "high" if sound else "normal",
-            "url": f"{base}{card['url_path']}?wdc={card['state']}&wdn={card['n']}" + ("&wds=1" if sound else ""),
+
+    def abs_(u):
+        return f"{base}{u}" if u.startswith("/") else u
+    note = {"title": card["title"], "body": card["body"], "parts": card["parts"], "prio": 3, "urgency": "normal",
+            "url": with_query(abs_(card["url_path"]), wdc=card["state"], wdn=str(card["n"])),
             "seq": STATUS_TAG, "tags": []}
-    if card["fold"] and card["url_path"] != "/notifications":
-        note["actions"] = [{"action": "view", "label": "알림 화면 열기", "url": f"{base}/notifications"}]
+    if card["actions"]:
+        note["actions"] = [{"action": "view", "label": name, "url": abs_(u)} for name, u in card["actions"]]
     import notify
     r = send(notify.outside_links(note), c, extra_close=extra_close)     # 낱장이 `_dispatch` 에서 받는 사외 주소 바꾸기와 같게
     if r["ok"]:
         with _card() as s:
             s.update(last_text=text, last_sent=stamp, last_state=card["state"], last_quiet="1" if tail and model is not None else "")   # 못 셈 카드는 꼬리를 안 단다
-            if ring:
-                s["ring_due"] = due
-                if sound:
-                    s["last_ring"] = stamp
     return bool(r["ok"]) and r["candidateCount"] != 0
 
 
@@ -454,18 +481,43 @@ def _close_talk(now):
                 s["talk"].pop(tag, None)
 
 
+def _close_dec_sheets(now):
+    """보낸 결정 장(`wd.dec.<이슈>`, 카드 상태 `dec_sheets`) 가운데 그 이슈에 열린 결정(`dec_open`)이 없는 것을 거둘 표지로 넣고 기록에서
+    뺀다. 결정 행의 거두기(`clear`)를 기다리지 않는다 — 시스템이 막은(sent=0) 행이나 밀어 둔 결정으로 끝나면 `clear` 가 안 불린다.
+    `retract.WINDOW_DAYS` 보다 오래된 기록은 잊는다. 원장을 못 읽으면 기록을 그대로 두고 다음 쓸기가 다시 본다."""
+    import retract
+    sheets = _card_read()["dec_sheets"]
+    if not sheets:
+        return
+    old = (now - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
+    done = [i for i, at in sheets.items() if at < old]
+    try:
+        conn = tracker.connect()
+        try:
+            for iid, at in sheets.items():
+                if iid not in done and not dec_open(conn, iid):
+                    clear(f"{_notify_dec_prefix()}{iid}")       # 거둘 표지를 넣은 뒤에야 기록을 지운다 — 넣다 실패하면 다음 쓸기가 다시 본다
+                    done.append(iid)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 다음 쓸기가 다시 본다
+        print(f"[webpush] 결정 장 거두기 판정 실패: {type(e).__name__}: {e}", file=sys.stderr)
+    if done:
+        with _card() as s:
+            for iid in done:
+                if s["dec_sheets"].get(iid) == sheets[iid]:      # 판정과 지우기 사이에 새 결정 장이 나갔으면(적힌 시각이 달라졌다) 그 기록은 남긴다
+                    s["dec_sheets"].pop(iid, None)
+
+
 def flush():
-    """쓸기 끝(`retract.sweep`, tick)에 한 번 — 답 카드를 닫을 것은 대기열에 넣고(판단 22) 맨 위 카드를 쓴다(`push_card`). 카드가
+    """쓸기 끝(`retract.sweep`, tick)에 한 번 — 답 카드·결정 장을 닫을 것은 대기열에 넣고(판단 22) 맨 위 카드를 쓴다(`push_card`). 카드가
     대기열의 거둘 표지를 20개까지 싣고, 남은 것은 다음 쓸기가 싣는다. 실패하면 대기열이 남는다."""
     if not _configured():
         return
     now = _now_dt()
     _close_talk(now)
-    st = _card_read()
-    if st["ring_due"] and _since(st["last_ring"], now) >= RING_GAP_MIN:
-        push_card(force=True, now=now, ring="gap")      # 간격 안에 와서 못 울린 묶음 — 아직 안 봤으면 한 번 울린다
-    else:
-        push_card(now=now)
+    _close_dec_sheets(now)
+    push_card(now=now)
 
 
 clear.flush = flush
@@ -481,7 +533,6 @@ def mark_seen(*, talk="", now=None):
     with _card() as s:
         had_new = s["last_state"] == "new"
         s["seen_at"] = now.isoformat(timespec="seconds")
-        s["ring_due"] = ""          # 관제소를 봤다 — 간격 뒤에 울릴 것이 없다
         closed = bool(tag) and s["talk"].pop(tag, None) is not None
     if closed:
         clear(tag)
@@ -491,26 +542,37 @@ def mark_seen(*, talk="", now=None):
 
 RESOLVED_MAX = 100
 _SEQ_RE = re.compile(r"n(\d{1,18})")
+_DEC_RE = re.compile(r"wd\.dec\.(\d{1,18})")
 
 
 def resolved_tags(tags):
-    """떠 있는 알림 표지 가운데 원장에서 이미 거둔(`notification.cleared_at` 이 찬) 것 — 앱을 열 때 화면이 닫는다. 원장만 읽는다.
-    `n<id>` 표지만 본다 — 맨 위 카드(`wd.status`)는 늘 서고, `i<id>`·`wd.talk.<이슈>` 는 원장 거둠 대상이 아니다."""
-    ids = []
+    """떠 있는 알림 표지 가운데 원장에서 이미 거둔 것 — 앱을 열 때 화면이 닫는다. 원장만 읽는다. `n<id>` 는 `notification.cleared_at` 이
+    찬 것, `wd.dec.<이슈>` 는 그 이슈에 열린 결정이 없는 것이다. 맨 위 카드(`wd.status`)는 늘 서고, `i<id>`·`wd.talk.<이슈>` 는
+    원장 거둠 대상이 아니다."""
+    ids, decs = [], []
     for t in tags[:RESOLVED_MAX]:
-        m = _SEQ_RE.fullmatch(t) if isinstance(t, str) else None
+        if not isinstance(t, str):
+            continue
+        m = _SEQ_RE.fullmatch(t)
         if m:
             ids.append(int(m.group(1)))
-    if not ids:
+            continue
+        m = _DEC_RE.fullmatch(t)
+        if m:
+            decs.append(int(m.group(1)))
+    if not ids and not decs:
         return []
     conn = tracker.connect()
     try:
-        marks = ",".join("?" * len(ids))
-        got = {r[0] for r in conn.execute(
-            f"SELECT id FROM notification WHERE cleared_at IS NOT NULL AND id IN ({marks})", ids)}
+        got = set()
+        if ids:
+            marks = ",".join("?" * len(ids))
+            got = {r[0] for r in conn.execute(
+                f"SELECT id FROM notification WHERE cleared_at IS NOT NULL AND id IN ({marks})", ids)}
+        shut = {i for i in decs if not dec_open(conn, i)}
     finally:
         conn.close()
-    return [f"n{i}" for i in ids if i in got]
+    return [f"n{i}" for i in ids if i in got] + [f"{_notify_dec_prefix()}{i}" for i in decs if i in shut]
 
 
 def _same_target(seq):
@@ -564,56 +626,30 @@ def send(note, c=None, extra_close=()):
 
 
 def _sheet(note, cls):
-    """갈래 낱장 note — 제목 그림 글자를 떼고(할 일은 머리 「할 일 · 」), 표지는 `slot`, 긴급도는 할 일·답 high·크게 normal. 답은
+    """갈래 낱장 note — 제목 그림 글자를 떼고(할 일은 머리 「할 일 · 」, 손질된 note `shaped` 는 제목 그대로), 표지는 `slot`, 긴급도는 할 일·답 high·크게 normal. 답은
     핵심이 채운 기본 주소(`url_auto`, `…/issues/<이슈>`)면 그 이슈의 대화 화면을 연다(판단 23) — 뒤에 잇기만 하므로 접두와 이미
     바뀐 사외 주소에서도 맞다. 부른 쪽이 준 주소는 안 건드린다."""
-    title = strip_glyphs(note.get("title"), note.get("kind", ""))
+    shaped = bool(note.get("shaped"))      # 꼴이 손질된 제목은 갈래 머리가 이미 있다(`notifshape`) — 그림 글자도 「할 일 · 」도 안 건드린다
+    title = str(note.get("title") or "") if shaped else strip_glyphs(note.get("title"), note.get("kind", ""))
     url = note.get("url")
     if cls == "reply" and note.get("url_auto") and url:
         url += "/talk"
-    return dict(note, title=(TODO_HEAD + title) if cls == "todo" else title, url=url,
+    return dict(note, title=(TODO_HEAD + title) if cls == "todo" and not shaped else title, url=url,
                 seq=note.get("slot") or note.get("seq"), urgency="high" if cls in ("todo", "reply") else "normal")
 
 
-def _old_sheets(now):
-    """묶기 전에 나가 아직 떠 있을 수 있는 결정·권한 요청 낱장 — 나갔고 안 거둔 창 안 행의 표지, 늦은 것이 앞. 못 읽으면 빈 목록."""
-    import retract
-    since = (now - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
-    try:
-        conn = tracker.connect()
-        try:
-            marks = ",".join("?" * len(BUNDLE_KINDS))
-            rows = conn.execute(f"SELECT id FROM notification WHERE kind IN ({marks}) AND sent=1 AND cleared_at IS NULL"
-                                " AND at>=? ORDER BY id DESC LIMIT ?", (*BUNDLE_KINDS, since, MAX_CLOSE)).fetchall()
-        finally:
-            conn.close()
-    except Exception as e:  # noqa: BLE001 — 거두기는 덤이다
-        print(f"[webpush] 묶기 전 낱장을 못 찾았다: {type(e).__name__}: {e}", file=sys.stderr)
-        return []
-    return [f"n{r['id']}" for r in rows]
-
-
-def _bundle(note):
-    """묶는 할 일(결정·권한 요청, 이슈 #20176) — 낱장 없이 맨 위 카드를 다시 쓰고 종류대로 울린다. 묶기로 처음 나가는 카드는 묶기
-    전에 나간 낱장을 함께 거둔다(한 번만 — 성공하면 `bundle_from` 을 적는다). 카드가 나갔으면 True(그 행이 원장 sent=1 이 된다)."""
-    now = _now_dt()
-    m = _SEQ_RE.fullmatch(str(note.get("seq") or ""))
-    first = not _card_read()["bundle_from"]
-    ok = push_card(force=True, now=now, ring="now" if note.get("kind") in RING_NOW_KINDS else "gap",
-                   sending=int(m.group(1)) if m else None, extra_close=_old_sheets(now) if first else ())
-    if ok and first:
-        with _card() as s:
-            s["bundle_from"] = now.isoformat(timespec="seconds")
-    return ok
+def with_query(url, **q):
+    """주소 쿼리 끝에 `q` 를 `&` 로 잇는다 — 조각(`#…`) 앞이다. 빈 주소·빈 `q` 는 그대로."""
+    if not url or not q:
+        return url
+    u = urllib.parse.urlsplit(url)
+    query = (u.query + "&" if u.query else "") + urllib.parse.urlencode(q)
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, query, u.fragment))
 
 
 def _wds(url):
-    """주소 쿼리에 `wds=1`(울리는 카드 표시)을 끼운다 — 조각(`#…`) 앞이다. 빈 주소는 그대로."""
-    if not url:
-        return url
-    u = urllib.parse.urlsplit(url)
-    q = (u.query + "&" if u.query else "") + "wds=1"
-    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, q, u.fragment))
+    """주소 쿼리에 `wds=1`(울리는 카드 표시)을 끼운다 — 한도 알림 카드가 쓴다. 빈 주소는 그대로."""
+    return with_query(url, wds="1")
 
 
 def _acct_sheet(note, cls):
@@ -628,26 +664,64 @@ def _acct_sheet(note, cls):
     return bool(r["ok"]) and r["candidateCount"] != 0
 
 
+def _decision_sheet(note):
+    """결정 장(표지 `wd.dec.<이슈>`, 이슈 #20415) — 이슈마다 한 장을 고쳐 쓴다. 마지막으로 울린 때(`last_ring`)에서 `RING_GAP_MIN` 분이
+    지났을 때만 울린다(주소 그대로, 긴급도 high). 아니면 주소에 `wds=0`, 긴급도 normal 로 조용히 갈아 끼운다. 답 필요 갈래가
+    조용히(note `mode` 가 `quiet`)면 간격과 상관없이 늘 조용하고 울린 때도 안 바꾼다. 울린 때와 보낸 장
+    (`dec_sheets`, `_close_dec_sheets` 가 거둔다)은 받은 기기가 있을 때만 적는다."""
+    now = _now_dt()
+    sheet = _sheet(note, "todo")
+    ring = note.get("mode") != "quiet" and _since(_card_read()["last_ring"], now) >= RING_GAP_MIN
+    if not ring:
+        sheet.update(url=with_query(sheet.get("url") or "", wds="0"), urgency="normal")
+    r = send(sheet)
+    ok = bool(r["ok"]) and r["candidateCount"] != 0
+    if ok:
+        m = _DEC_RE.fullmatch(str(note.get("slot") or ""))
+        with _card() as s:
+            if ring:
+                s["last_ring"] = now.isoformat(timespec="seconds")
+            if m:      # 보낸 장을 적어 둔다 — `flush` 가 열린 결정이 다 닫히면 스스로 거둔다
+                s["dec_sheets"][str(int(m.group(1)))] = now.isoformat(timespec="seconds")
+    return ok
+
+
 def send_note(note):
     """알림 발송처 `webpush` — `notify._dispatch` 가 부른다. 서버가 받았고 받을 기기가 있으면 True(그 행이 원장 sent=1 이 된다).
 
     서버는 산 구독이 없어도 200 과 `candidateCount` 0 을 준다. 그것을 「보냈다」로 치면 푸시 길이 죽었을 때 아무도 못 본 결정에
     알림 시각이 찍혀 기본값으로 확정된다 — 그래서 0대는 False 다.
 
-    갈래(`cls`)가 확인할 것·소식이면 낱장 없이 맨 위 카드를 다시 쓴다 — 카드가 나갔으면 True 이고 카드가 그 행을 접힌 줄로
-    싣는다. 할 일·답·크게는 갈래 낱장(`_sheet`), 갈래가 없으면 옛 꼴에 표지만 `i<id>` 다. 표지 `wd.acct`(한도 알림 카드)는 갈래와
-    상관없이 제 낱장이다(`_acct_sheet`)."""
+    모든 알림은 제 낱장이고 맨 위 카드(`wd.status`)에 접히지 않는다(이슈 #20415). 표지 `wd.acct`(한도 알림 카드)는 `_acct_sheet`,
+    결정은 이슈마다 한 장 `wd.dec.<이슈>`(`_decision_sheet`)다. 그 밖은 울림을 note 의 받는 방식 `mode`(갈래가 정한다)가 정한다 —
+    `quiet` 는 주소에 `wds=0`·긴급도 normal 로 조용히(표지와 할 일 머리는 갈래 그대로), `sound`·`banner` 는 갈래와 상관없이 긴급도
+    high 로 울린다. `mode` 가 없는 옛 note·시험 알림만 판 1 의 갈래 분기다 — 할 일·답·크게는 바로 울리는 낱장 `n<id>`, 확인할 것·소식은
+    `wds=0` 을 단 조용한 낱장 `i<id>`, 갈래도 없으면 옛 꼴에 표지만 `i<id>`."""
+    import notify
     cls = note.get("cls")
-    if note.get("slot") == ACCT_TAG:
+    mode = note.get("mode")
+    slot = note.get("slot") or ""
+    if slot == ACCT_TAG:
         return _acct_sheet(note, cls)
-    if cls in ("check", "info"):
-        return push_card(force=True, fold=note)
-    if cls == "todo" and note.get("kind") in BUNDLE_KINDS:
-        return _bundle(note)
+    if slot.startswith(notify.DEC_TAG_PREFIX):
+        return _decision_sheet(note)
     extra = ()
-    if cls in ("todo", "reply", "loud"):
+    if mode in ("quiet", "sound", "banner"):
+        if cls == "todo":
+            extra = _same_target(note.get("seq"))
+        if not cls and re.fullmatch(r"n\d+", str(note.get("seq") or "")):      # 갈래 없는 note 의 `n<id>` 는 `i<id>` 로 — 아래 시험 알림 갈래와 같다(실경로는 없다)
+            note = dict(note, seq="i" + note["seq"][1:])
+        if mode == "quiet":
+            note = _sheet(note, cls or "")
+            note.update(url=with_query(note.get("url") or "", wds="0"), urgency="normal")
+        else:
+            note = dict(_sheet(note, cls or ""), urgency="high")
+    elif cls in ("todo", "reply", "loud"):
         extra = _same_target(note.get("seq")) if cls == "todo" else ()
         note = _sheet(note, cls)
+    elif cls in ("check", "info"):
+        note = _sheet(note, cls)
+        note["url"] = with_query(note.get("url") or "", wds="0")
     elif re.fullmatch(r"n\d+", str(note.get("seq") or "")):
         # 갈래 없는 시험 알림 — `n<id>` 로 보내면 서비스 워커가 안 본 할 일로 보고 점 붙은 아이콘을 쓴다(이슈 #20139)
         note = dict(note, seq="i" + note["seq"][1:])
@@ -711,12 +785,13 @@ def record_event(params, path=None, now=None):
 
 
 def dismissed(now=None, path=None):
-    """관측 기록에서 할 일 알림(`n<id>`)을 누르거나 밀어 치운 표지 집합 — `retract.WINDOW_DAYS` 안(판단 9). 못 읽으면 빈 집합."""
+    """관측 기록에서 알림(`n<id>`·`wd.dec.<이슈>`)을 누르거나 밀어 치운 표지 → 그 가장 늦은 `at` — `retract.WINDOW_DAYS` 안(판단 9).
+    못 읽으면 빈 dict. `in` 판정만 쓰는 호출부는 집합일 때와 같다."""
     import retract
     now = _now_dt(now)
     since = (now - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
     path = path or _state_path("EVENTS", EVENTS_PATH)
-    out = set()
+    out = {}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
@@ -727,7 +802,10 @@ def dismissed(now=None, path=None):
             e = json.loads(line)
         except ValueError:
             continue
-        if (isinstance(e, dict) and e.get("type") in DISMISS_TYPES and isinstance(e.get("tag"), str)
-                and _SEQ_RE.fullmatch(e["tag"]) and str(e.get("at") or "") >= since):
-            out.add(e["tag"])
+        if not (isinstance(e, dict) and e.get("type") in DISMISS_TYPES and isinstance(e.get("tag"), str)
+                and (_SEQ_RE.fullmatch(e["tag"]) or _DEC_RE.fullmatch(e["tag"]))):
+            continue
+        at = str(e.get("phoneAt") or e.get("at") or "")      # 폰이 겪은 때가 있으면 그것 — 받은 때는 기록이 밀리면 늦다
+        if at >= since and at > out.get(e["tag"], ""):
+            out[e["tag"]] = at
     return out

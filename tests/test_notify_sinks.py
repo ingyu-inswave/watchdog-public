@@ -2,6 +2,7 @@ import pytest
 
 import notify
 from helpers import _REAL_DISPATCH    # autouse 가 덮기 전의 진짜 함수
+from helpers import notices_to_phone
 
 
 @pytest.fixture(autouse=True)
@@ -124,18 +125,22 @@ def test_emit_hands_six_key_note_to_dispatch(monkeypatch):
     got = {}
     monkeypatch.setattr(notify, "_dispatch", lambda n: got.update(n) or True)
     assert notify.emit("other", "제목", body="b", url="u", prio=4, tags=["x"]) is True
-    assert set(got) == {"kind", "title", "body", "url", "prio", "tags", "seq", "cls", "slot"}   # 갈래·표지(이슈 #20072)
+    assert set(got) == {"kind", "title", "body", "url", "prio", "tags", "seq", "cls", "slot",   # 갈래·표지(이슈 #20072)
+                        "lane", "mode", "shaped"}                                                    # 관심사 갈래·받는 방식(#20415 판 2)
 
 
 def test_emit_without_url_opens_the_issue_it_belongs_to(monkeypatch):
-    """주소 없이 보낸 알림도 이슈가 걸렸으면 누를 때 그 이슈가 열린다(이슈 #2406). 준 주소와 이슈 없는 알림은 그대로다."""
+    """주소 없이 보낸 알림도 이슈가 걸렸으면 누를 때 그 이슈가 열린다(이슈 #2406). 준 주소는 그대로다."""
     got = []
     monkeypatch.setattr(notify, "_dispatch", lambda note: got.append(note["url"]) or True)
     monkeypatch.setattr(notify.config, "OPS_SVC_BASE", "https://tower:8097/")
+    notices_to_phone()      # 주소 없는 `other` 는 기록 갈래 — 공장값 알림함만이면 안 나간다(#20415 판 2)
     notify.emit("other", "이슈만", issue_id=12)
     notify.emit("other", "주소도", issue_id=13, url="https://tower:8097/merge")
     notify.emit("other", "둘 다 없음")
-    assert got == ["https://tower:8097/issues/12", "https://tower:8097/merge", ""]
+    assert got[:2] == ["https://tower:8097/issues/12", "https://tower:8097/merge"]
+    # 둘 다 없으면 첫 화면이 아니라 알림함 그 행이다(이슈 #20415)
+    assert got[2].startswith("https://tower:8097/notifications")
 
 
 # ── 표지(이슈 #2354) — 발송 note 에 원장 행 번호를 싣는다(ntfy `sequence_id` 가 된다) ─────────────
@@ -144,6 +149,7 @@ def test_send_row_marks_note_with_its_ledger_row(monkeypatch):
     import tracker
     got = []
     monkeypatch.setattr(notify, "_dispatch", lambda n: got.append(dict(n)) or True)
+    notices_to_phone()      # 주소 없는 `other` 는 기록 갈래다
     assert notify.emit("other", "표지") is True
     c = tracker.connect()
     try:

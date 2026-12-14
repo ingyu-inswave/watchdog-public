@@ -62,8 +62,9 @@ def test_first_notification_carries_key_url_not_token(conn, sent):
     assert len(sent) == 1
     n = sent[0]
     url = config.console_url(config.OPS_SVC_BASE, f"/perm/{key}")
-    assert (n["kind"], n["title"], n["url"], n["prio"]) == ("perm_ask", "권한 요청: probe1992", url, 4)
-    assert n["body"] == " ".join(CMD.split())[:120]
+    assert (n["kind"], n["title"], n["url"], n["prio"]) == ("perm_ask", "답 필요 · 권한 요청: probe1992", url, 4)
+    # 꼴 손질(판 3) — 본문은 요지 60자 + 갈 곳 줄(요지 칸을 주는 것은 Task 2)
+    assert n["body"] == " ".join(CMD.split())[:60] + "…\n→ 권한 요청"
     assert n["actions"] == [{"action": "view", "label": "열기", "url": url}]
     assert TOKEN not in json.dumps(n, ensure_ascii=False)
     row = conn.execute("SELECT kind, dedup, url FROM notification").fetchone()
@@ -73,7 +74,7 @@ def test_first_notification_carries_key_url_not_token(conn, sent):
 
 def test_non_bash_body_is_the_tool_name(conn, sent):
     _make(conn, fields=dict(FIELDS, tool_name="Write", tool_input={"file_path": "/x", "content": "y"}))
-    assert sent[0]["body"] == "Write"
+    assert sent[0]["body"] == "Write\n→ 권한 요청"
     assert conn.execute("SELECT command FROM perm_ask").fetchone()[0] == ""
 
 
@@ -108,7 +109,7 @@ def test_expire_never_overwrites_an_answer(conn, sent):
     rid, key, _ = _make(conn)
     assert permask.answer(conn, key, "deny", "  위험한 명령  ", now=T0)[0]
     assert permask.expire(conn, rid, now=T0) == ("deny", "위험한 명령")
-    assert [n["title"] for n in sent] == ["권한 요청: probe1992"]          # 만료 알림 없음
+    assert [n["title"] for n in sent] == ["답 필요 · 권한 요청: probe1992"]          # 만료 알림 없음
 
 
 def test_expire_notifies_once_when_it_expires(conn, sent):
@@ -117,9 +118,10 @@ def test_expire_notifies_once_when_it_expires(conn, sent):
     assert permask.expire(conn, rid, now=T0) == ("expired", "")
     assert permask.answer(conn, key, "allow", now=T0) == (False, "expired")
     titles = [n["title"] for n in sent]
-    assert titles == ["권한 요청: probe1992", "권한 요청 마감 지남: probe1992"]
+    assert titles == ["답 필요 · 권한 요청: probe1992", "답 필요 · 권한 요청 마감 지남: probe1992"]
     # 이제 터미널에서만 답한다 — 옛 훅은 자기 상한(12시간)에 부르므로 글에 마감 길이가 없다. 이슈가 없으면 세션 목록을 연다.
-    assert sent[1]["body"] == "이제 터미널에서만 답한다 — claude attach abcdef12" and sent[1]["prio"] == 4
+    # 8자리 세션 id 는 꼴 손질이 지운다(판 3) — 사람은 링크(세션 목록)로 간다
+    assert sent[1]["body"] == "이제 터미널에서만 답한다\n→ 관제소" and sent[1]["prio"] == 4
     assert sent[1]["url"] == config.console_url(config.OPS_SVC_BASE, "/sessions?s=abcdef12")
     assert conn.execute("SELECT dedup FROM notification ORDER BY id DESC").fetchone()[0] == f"perm_ask_expired:{rid}"
     assert permask.expire(conn, 99999, now=T0) is None

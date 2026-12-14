@@ -33,10 +33,13 @@ PERSON_KEYS = (
     "notify.mute_kinds", "notify.min_prio",                  # 알림 거르기
     "notify.phone_notice", "notify.digest_at",               # 통지 폰 보류·낮 묶음 시각(#1231)
     "notify.deliver",                                         # 종류별 받는 방식(#1236)
+    "notify.lane.ask", "notify.lane.alert", "notify.lane.result", "notify.lane.log",  # 관심사 갈래 받는 방식(#20415)
     "menu.mine",                                              # 내 메뉴 — 고른 화면 경로 배열 JSON(#1647)
     "menu.tools",                                             # 「도구 모두」 차례·숨김 JSON(#20252)
     "sessions.cost_view",                                     # 세션 비용 칸 금액·토큰(#20209)
     "issues.row_title_lines",                                 # 이슈 목록 제목 줄 수(#20284)
+    "issues.order_stall", "issues.order_urgent", "issues.order_human", "issues.order_age",   # 대기 칸 차례(#20421)
+    "issues.next_n",                                          # 다음 처리 카드 건수(#20421)
     "repo.pick_advance",                                      # 정리 칸 고르는 판의 「고르면 다음 이슈로」(#20179 판 5)
     "view.theme", "view.fz_desk", "view.fz_phone",           # 보기 — 테마·글자 크기 데스크톱·폰(#20317)
     "mine.proj_order",                                        # 한 줄 담기 프로젝트 단추 차례(#20152 판 2)

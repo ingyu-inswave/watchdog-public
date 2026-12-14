@@ -53,7 +53,7 @@ def watched(monkeypatch):
     monkeypatch.setattr(merge_worker, "launch_repair",
                         lambda *a, **kw: seen["repair"].append(a[1]))
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg: seen["notes"].append(title))
+                        lambda row, title, msg, **_kw: seen["notes"].append(title))
     monkeypatch.setattr(merge_worker, "_worktree_for", lambda *a: None)
 
     def no_sleep(_sec):

@@ -251,9 +251,12 @@ def _publish(event, res, url=None):
     else:
         kind, title = "watch_fail", f"🔴 {say['fail']}" if say else f"🔴 {res['name']}"
         prio, tags = _PRIO[res["severity"]], [_TAG[res["severity"]]]
+    # 꼴 하나 — home 인프라 알림(`watch.py`, 칸 없이 자동 손질)과 같은 점검의 같은 알림이 폰에서 같은 제목·본문으로 나온다
+    # (`tests/test_selfcheck_shape.py`). 그래서 `about`·`gist` 는 빈 값(=손질이 제목·본문에서 짓는다)으로 둔다.
     sent, gate = notify.emit_detail(kind, title, body=res["detail"],
                                     url=url or f"{config.OPS_SVC_BASE}/infra/check",     # 기본은 점검 탭(이슈 #20163)
-                                    prio=prio, tags=tags, actions=[])
+                                    prio=prio, tags=tags, actions=[],
+                                    about="", gist="")
     if not sent and not gate:
         # 상태 파일은 이미 새 상태로 넘어가므로, 여기서 조용히 지나가면 다음 회차에도 "같은 상태 반복"으로
         # 무발행이 되어 장애가 통째로 묻힌다 — 놓친 사실만은 남긴다.
@@ -418,6 +421,48 @@ def rules_round(st, now, got):
     return [r["name"] for r in results]
 
 
+# ── 받은 곳 모르는 인계(이슈 #20416) ───────────────────────────────────────
+
+HANDOFF_CHECK = "handoff_unknown"
+
+
+def handoff_result(ids):
+    """받은 곳 모르는 인계 id 목록 → 점검 결과. 끝난 이슈가 목록에 「막힘 · 받은 이슈 모름」으로 서는 갈래를 사람이 짚기 전에 알린다 —
+    #20404·#20414·#20416 이 그 갈래(팀으로 올림, 이미 있는 이슈, 사람 몫)를 사람이 하나씩 짚은 뒤에야 고쳤다."""
+    n = len(ids)
+    head = f"#{ids[0]}" + (f" 외 {n - 1}" if n > 1 else "") if ids else ""
+    res = _result(HANDOFF_CHECK, n == 0, "info",
+                  f"받은 곳 모르는 인계 {n}건" + (f" — {head}(받은 이슈면 issue-close <번호> --end 인계 --to <N>, 사람 몫이면 --to 사람,"
+                                                 " 둘 다 아니면 donefacts 가 못 읽는 새 갈래다)" if n else ""))
+    res["say"] = {"fail": f"끝난 이슈가 막힘으로 선다 — 받은 곳 모르는 인계 {head}", "ok": "받은 곳 모르는 인계가 없어졌다"}
+    res["first"] = ids[0] if ids else None
+    return res
+
+
+def _handoff_ids(today):
+    """`donefacts.unknown_handoffs` — 트래커를 잠깐 열어 잰다(규칙 점검의 `_rules_data` 와 같은 자리, 시험이 갈음한다)."""
+    import donefacts
+    import tracker
+    conn = tracker.connect()
+    try:
+        return donefacts.unknown_handoffs(conn, today)
+    finally:
+        conn.close()
+
+
+def handoff_round(st, now, ids):
+    """받은 곳 모르는 인계 id 목록(`_handoff_ids`)을 전이 때만 알린다(연속 두 번 세기 없음 — DB 재기는 흔들리지 않는다). None 이면 관찰
+    없음이라 칸이 그대로다. 점검 줄(`checks`)에는 싣지 않는다 — 규칙 점검과 같이 기반 시설 고장이 아니다."""
+    if ids is None:
+        return None
+    res = handoff_result(ids)
+    ev = state.transition(st, res["name"], res["ok"], now)
+    if ev:
+        url = f"{config.OPS_SVC_BASE}/issues/{res['first']}" if res["first"] else f"{config.OPS_SVC_BASE}/issues"
+        _publish(ev, res, url=url)
+    return res
+
+
 def run(now=None):
     """점검 한 회차 — 전이 때만 알리고, 결과를 `config.SELFCHECK_SNAPSHOT_PATH` 에 `{ts, checks}` 로 남긴다."""
     now = int(time.time()) if now is None else now
@@ -436,6 +481,10 @@ def run(now=None):
         rules_round(st, now, _rules_data())     # 규칙 화면의 고칠 것(이슈 #20293 판 2) — 전이·알림만
     except Exception as e:  # noqa: BLE001 — 규칙 재기가 깨져도 핵심 점검의 상태 저장은 간다
         print(f"[watch] 규칙 점검 실패: {e}", file=sys.stderr)
+    try:
+        handoff_round(st, now, _handoff_ids(time.strftime("%Y-%m-%d", time.localtime(now))))   # 끝난 이슈 막힘 그물(이슈 #20416) — 전이·알림만
+    except Exception as e:  # noqa: BLE001 — 인계 재기가 깨져도 핵심 점검의 상태 저장은 간다
+        print(f"[watch] 인계 점검 실패: {e}", file=sys.stderr)
     state.save(config.SELFCHECK_STATE_PATH, st)
     path = config.SELFCHECK_SNAPSHOT_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)

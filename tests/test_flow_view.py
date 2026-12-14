@@ -156,7 +156,8 @@ def test_new_class_names_do_not_collide():
     `wf-tnw`(이슈 #20152 판 1)는 `flow.js` 가 함께 쓴다. 스카이라인(`skyline.js`, 이슈 #20328 판 2)은 셸 하단 탭을 고를 때 이 탭 줄을 빼려고 `wf-tabs` 를 선택자에만 쓴다.
     조수 창(`secwin.css`, 이슈 #20243)은 창이 본문을 미는 동안 오른쪽 고정 상세 판 `wf-detail` 을 창 왼쪽으로 옮긴다(선택자만, 규칙은 이 절).
     `mine_view.py`(이슈 #20152 판 1)는 이 화면의 「내가 할 일」 탭 본문을 그리며 구획·행 꼴 이름(표의 열둘)만 빌린다 — 새 이름은 `mb-` 다.
-    처음 한 번 안내(폰 손짓 `web/minememo.js` 작업 5, 데스크톱 끌기 `mine_view.py` 작업 6)는 이 화면의 안내 줄 꼴(`wf-hint`)을 그대로 빌린다."""
+    처음 한 번 안내(폰 손짓 `web/minememo.js` 작업 5, 데스크톱 끌기 `mine_view.py` 작업 6)는 이 화면의 안내 줄 꼴(`wf-hint`)을 그대로 빌린다.
+    `nextcard.py`(이슈 #20421)는 이 화면 작업 탭 맨 위 「다음 처리」 카드를 그리는 `flow_view` 의 갈래 모듈이라 `flow_view.py` 와 같이 친다."""
     mine = set(re.findall(r"\.(wf-[a-z0-9-]+)", CSS))
     assert {"wf-ring", "wf-cx"} <= mine
     shared = {"plan.py": {"wf-bar", "wf-seg", "wf-tools"}, "ui.py": {"wf-seg", "wf-bar", "wf-tools", "wf-hint", "wf-tabs"},
@@ -170,7 +171,7 @@ def test_new_class_names_do_not_collide():
                                "wf-more", "wf-hint"}}
     others = []
     for f in sorted(WD.glob("*.py")) + sorted((WD / "web").glob("*.js")) + sorted((WD / "web").glob("*.css")):
-        if f.name in ("flow_view.py", "shell.css"):
+        if f.name in ("flow_view.py", "shell.css", "nextcard.py"):
             continue
         text = f.read_text(encoding="utf-8")
         others += [(f.name, n) for n in mine - shared.get(f.name, set()) if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text)]
@@ -1237,10 +1238,10 @@ def test_page_and_fragment_draw_only_the_scope(monkeypatch, no_scope):
     assert '<span class="subseg">내 차례 1 ·</span>' in page
     ui.set_scope("edge", None)
     page = _page_with(monkeypatch, rows)
-    assert 'id="wf-g-pin"' in page and _keys(_list_of(page))[0] == "issue-3"
+    assert 'id="wf-g-pin"' in page and [k for k in _keys(_list_of(page)) if k.startswith("issue-")][0] == "issue-3"   # 앞의 「다음 처리」 접이 줄(fold-sf-next)은 뺀다
     assert '<span class="subseg">고정 1 ·</span>' in page
     frag = fv.render_list_fragment("T", now=NOW)                               # 30초 조각도 같은 거르기
-    assert sorted(_keys(frag)) == ["bg-cccccccc", "issue-1", "issue-3"] and 'data-sub="고정 1 · 내 차례 2 · ' in frag
+    assert sorted(k for k in _keys(frag) if k != "fold-sf-next") == ["bg-cccccccc", "issue-1", "issue-3"] and 'data-sub="고정 1 · 내 차례 2 · ' in frag
 
 
 def test_halt_rows_follow_the_scope(monkeypatch, no_scope):
@@ -1461,11 +1462,10 @@ def test_row_tail_no_dot_text():
     cl = _vcls(h)
     assert len(cl) == len(fv.tail_values(row)) == 6
     assert [c for c, _k in cl if " m1" in c] == ["wf-v m1"] and " m1" in cl[0][0]    # 첫 보이는 값(까닭)에만
-    # 세션이 연 조각은 폰에서 빠지니 첫 보이는 값이 아니고, 정리 칸 글(repo)은 보이는 값이다
-    h2 = fv.row_tail(dict(row, repo_note='<span class="wf-rn">제목은 X</span>'), first='<span class="wf-aw">세션이 연</span>')
-    assert _vcls(h2)[:3] == [("wf-v xm", "auto"), ("wf-v m1", "repo"), ("wf-v", "why")]
-    h3 = fv.row_tail(row, last='<span class="wf-from">#9 에서</span>')
-    assert h3.endswith('<span class="wf-v xm" data-v="auto"><span class="wf-from">#9 에서</span></span>')
+    # 정리 칸 글(repo)은 보이는 값이라 맨 앞에 서면 첫 보이는 값이다(꼬리 「세션이 연」 조각은 제목 앞 아이콘으로 옮겨 걷었다 — 이슈 #20413)
+    h2 = fv.row_tail(dict(row, repo_note='<span class="wf-rn">제목은 X</span>'))
+    assert _vcls(h2)[:2] == [("wf-v m1", "repo"), ("wf-v", "why")]
+    assert 'data-v="auto"' not in fv.row_tail(dict(row, auto=True, from_id=9))
     assert fv.st_title(row).count(" · ") >= 5                                      # 올림 글은 그대로 「 · 」
 
 
@@ -2103,24 +2103,18 @@ def test_row_html_wwait_follows_blocked():
     assert " data-wwait" not in fv.row_html(_tpl(1, "wait"))
 
 
-def test_auto_blocked_row_follows_its_own_auto_into_the_wait_layer():
-    """세션이 연 막힌 행은 막는 것 줄을 따르지 않고 제 `auto` 로 접힌 구획의 대기 층에 든다(설계 7.2) — 막히지 않은 대기 행 앞에 서고 수에 안 든다.
-    세션이 연 것이 아니면(`auto` 없음) 대기 칸 막힘 층에 남는다."""
+def test_auto_blocked_row_stays_in_the_wait_block_layer():
+    """세션이 연 막힌 행도 다른 막힌 행처럼 대기 칸 막힘 층에 선다(이슈 #20413 — 접힌 구획을 걷고 제 구획에 합쳤다). 막힌 행은 대기 수에 안 든다."""
     cause = {"id": 9, "word": "일 아직", "rank": 2, "n": 1}
     rows = [_tpl(1, "me", blocked=True, work_wait=True, lead="block", cause=cause, auto=True),
             _tpl(2, "wait", auto=True), _tpl(3, "wait"),
             _tpl(4, "done", blocked=True, handoff_block=True, lead="block", cause=cause)]
     h = fv.render_list(rows, token="T", now=NOW)
-    auto = h[h.index('id="wf-g-auto"'):]
-    main = h[:h.index('id="wf-g-auto"')]
-    assert auto.index('data-key="issue-1"') < auto.index('data-key="issue-2"')
-    assert 'data-key="issue-1"' not in main and 'data-key="issue-2"' not in main
-    assert 'data-key="issue-4"' in main and 'data-key="issue-4"' not in auto and "막힘 1" in main
-    assert '<span class="wf-aln" data-aln>1</span>' in auto          # 막힌 행은 대기 수에 안 든다
-    assert fv.bucket_counts(rows)["auto"] == 1 and fv.bucket_counts(rows)["wait"] == 1
-    # 거르는 동안은 접지 않아 제 자리(대기 칸 막힘 층)에 선다
+    assert 'id="wf-g-auto"' not in h and "막힘 2" in h
+    assert h.index('data-key="issue-1"') < h.index('data-key="issue-4"') < h.index('data-key="issue-2"') < h.index('data-key="issue-3"')
+    assert fv.bucket_counts(rows)["wait"] == 2 and "auto" not in fv.bucket_counts(rows)
     q = fv.render_list(rows, token="T", now=NOW, q="이슈")
-    assert 'id="wf-g-auto"' not in q and q.index('data-key="issue-1"') < q.index('data-key="issue-3"')
+    assert q.index('data-key="issue-1"') < q.index('data-key="issue-3"')
 
 
 def test_blocked_over_cap_rows_do_not_count_against_the_twenty():
@@ -2213,7 +2207,7 @@ def test_fold_scripts_on_page(monkeypatch):
     assert "getItem('wd.sfold'+(window.WD_BASE||''))" in fv.FOLD_OPEN_JS and "getItem('wd.wseg'+(window.WD_BASE||''))" in fv.WSEG_JS
     assert fv.FOLD_OPEN_JS.startswith("<script>") and fv.WSEG_JS.endswith("</script>")
     src = pathlib.Path(fv.__file__).read_text(encoding="utf-8")
-    assert "+ AUTO_OPEN_JS + FOLD_OPEN_JS + WSEG_JS + DETAIL_SLOT" in src
+    assert "+ FOLD_OPEN_JS + WSEG_JS + DETAIL_SLOT" in src and "AUTO_OPEN_JS" not in src
 
 
 def test_promoted_team_row_shows_reports_and_old_number():
@@ -2229,3 +2223,78 @@ def test_promoted_team_row_shows_reports_and_old_number():
     assert fv.promoted_line(r) in fv._head_info(r) and "첨부 파일 5개" in fv._head_info(r)
     assert 'data-ids="2484 20287"' in fv.filter_attrs(r)
     assert "20287" in fv.render_list([r], token="T", now=NOW, q="20287")
+
+
+def test_fu_line_says_receiver_for_human_and_merge_handoff():
+    # 받은 이슈 없이 받은 곳이 있는 인계(이슈 #20416) — 후속 줄이 그 갈래를 말한다
+    r = _tpl(1, "done", verdict="end", done_at="2026-10-14T10:00:00")
+    assert "사람 몫으로 넘김" in fv.fu_line(dict(r, handed_to="human"))
+    assert "머지 큐로 넘김" in fv.fu_line(dict(r, handed_to="merge"))
+    assert "넘김" not in fv.fu_line(r)
+
+
+def test_wait_order_line_and_fold_order():
+    """기준 한 줄(이슈 #20421 §3.1)은 대기 칸 맨 위, 「바꾸기」는 설정 그 항목. 값을 안 받으면(order=None) 줄이 없다."""
+    rows = [_tpl(20, "wait", sess_n=1), _tpl(30, "wait")]
+    assert "wf-order" not in fv.render_list(rows, token="T", now=NOW)
+    h = fv.render_list(rows, token="T", now=NOW, order=flow.WAIT_DEFAULT)
+    assert '<p class="wf-order">차례: 멈춘 것 → 급함 → 사람 몫 → 오래된 것 · <a href="/settings#set-issues_order_stall">바꾸기</a></p>' in h
+    assert h.index('id="wf-p-wait"') < h.index("wf-order") < h.index('data-sf="stall"') < h.index('data-sf="new"')
+    f = fv.render_list(rows, token="T", now=NOW, order=dict(flow.WAIT_DEFAULT, stall="fresh", urgent=False, human=False, age="new"))
+    assert "차례: 새로 시작할 것 → 최근 것 · " in f and f.index('data-sf="new"') < f.index('data-sf="stall"')
+    assert "wf-order" not in fv.render_list(rows, token="T", now=NOW, order=flow.WAIT_DEFAULT, q="이슈")
+
+
+def test_fresh_first_cut_runs_new_then_stall():
+    import issues
+    n = issues.WAIT_FOLD_AFTER
+    rows = [_tpl(100 + i, "wait") for i in range(n - 2)] + [_tpl(200 + i, "wait", sess_n=1) for i in range(6)]
+    h = fv.render_list(rows, token="T", now=NOW, wait_n=99, order=dict(flow.WAIT_DEFAULT, stall="fresh"))
+    assert _fold_box(h, "new").count("data-wover") == 0 and _fold_box(h, "stall").count("data-wover") == 4
+
+
+def test_wait_tail_has_age_and_human_word():
+    tidy = fv.tail_values(_tpl(1, "wait", age=21, dg="tidy"))
+    assert ("human", "사람 몫") in tidy and ("age", "21일째") in tidy
+    assert ("age", "오늘 등록") in fv.tail_values(_tpl(2, "wait", age=0, dg="other"))
+    keys = [k for k, _h in fv.tail_values(_tpl(3, "wait", age=None, dg="other"))]
+    assert "age" not in keys and "human" not in keys
+    assert "age" not in [k for k, _h in fv.tail_values(_tpl(4, "me", age=5, dg="tidy"))]          # 대기 행만
+    assert "age" not in [k for k, _h in fv.tail_values(_tpl(5, "wait", age=5, blocked=True))]     # 막힌 행은 「닫힘 MM-DD」가 말한다
+
+
+def test_next_card_sits_first_on_the_work_tab_only():
+    rows = [_tpl(1, "run"), _tpl(20, "wait"), _tpl(21, "wait")]
+    h = fv.render_list(rows, token="T", now=NOW, order=flow.WAIT_DEFAULT)
+    assert _ids(h)[0] == "wf-g-next" and h.index('id="wf-g-next"') < h.index('id="wf-g-run"')
+    assert 'id="wf-g-next"' not in fv.render_list(rows, token="T", now=NOW)                          # 값을 안 받으면 없다
+    assert 'id="wf-g-next"' not in fv.render_list(rows, token="T", now=NOW, order=flow.WAIT_DEFAULT, q="이슈")
+    assert 'id="wf-g-next"' not in fv.render_list(rows, token="T", now=NOW, order=flow.WAIT_DEFAULT, tab="done")
+
+
+def test_next_card_css_phone_folds_desktop_opens():
+    """데스크톱은 상자 hidden 을 CSS 가 덮어 편 채, 폰(sheet.js 와 같은 질의)은 머리 대신 접힌 한 줄이 서고 hidden 이 먹는다."""
+    css = (WD / "web" / "shell.css").read_text(encoding="utf-8")
+    assert "display:none" in css_rule(css, ".wf-sf.wf-nx-sf")
+    assert "display:block" in css_rule(css, "#wf-sf-next[hidden]")
+    own = css[css.index("/* 다음 처리 카드"):]          # 카드 규칙 덩이 뒤의 첫 폰 블록이 카드의 것이다
+    phone = media_block(own, "@media (max-width:1179px) and (pointer:coarse){")
+    for rule in (".wf-nx-h{display:none}", ".wf-sf.wf-nx-sf{display:flex}", "#wf-sf-next[hidden]{display:none}"):
+        assert rule in phone
+
+
+def test_wait_human_and_age_stand_before_notes_and_chain_parts():
+    """폰 390px 꼬리는 한 줄로 잘린다 — 「사람 몫 · N일째」가 덧말(「제목은 …」)·처음 이슈·남겨 둠 뒤에 서면 넘침에 가려졌다(이슈 #20421
+    독립 확인 1회차 3번, #2008). 대기 칸 차례 자체라 꼬리 맨 앞에 선다."""
+    row = {"iid": 2008, "lead": "wait", "bucket": "wait", "why": "제목은 EdgeSquare", "note": ["조용함 3분"], "dg": "tidy",
+           "age": 21, "work": _work(2004, left=[2008])}
+    assert _tv(row)[:3] == ["human", "age", "why"]
+
+
+def test_wait_human_and_age_stand_before_repo_note():
+    """정리 칸 글(「제목은 X」, `repo_note`)은 `_cells` 가 값 앞에 끼운다 — 대기 행은 「사람 몫 · N일째」 뒤에 서야 폰 한 줄 꼬리에서
+    가려지지 않는다(이슈 #20421 독립 확인 1회차, #2008)."""
+    row = {"iid": 2008, "lead": "wait", "bucket": "wait", "dg": "tidy", "age": 21, "repo_note": "제목은 EdgeSquare"}
+    assert [c["k"] for c in fv._cells(row)][:3] == ["human", "age", "repo"]
+    other = {"iid": 1, "lead": "run", "bucket": "run", "repo_note": "제목은 EdgeSquare", "why": "일하는 중"}
+    assert [c["k"] for c in fv._cells(other)][0] == "repo"          # 대기 밖은 그대로 맨 앞

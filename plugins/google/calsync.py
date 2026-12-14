@@ -501,7 +501,9 @@ def alert_failures(bad, emit=None):
         return bool(emit("other", "calsync 실패",
                          body=" · ".join(bad)[:400],
                          dedup="calsync-fail:" + first, prio=4,
-                         tags=["warning"]))
+                         tags=["warning"],
+                         # 주소 없는 기타 종류는 기록 갈래라 폰에 안 간다 — 이 알림의 목적이 폰이라 이상 갈래로 올린다(이슈 #20415 판 3)
+                         lane="alert", about="달력 동기화", gist="달력 동기화가 실패했다"))
     except Exception as e:                       # noqa: BLE001 — 알림은 부가
         print("calsync: 알림 실패 — %s: %s" % (e.__class__.__name__, e),
               file=sys.stderr)

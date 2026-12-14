@@ -84,6 +84,10 @@ class _Jump:
 
 
 def register(reg):
+    # 타이머 화면 허용 목록(판 2 #20223) — /batch 가 이 두 유닛만 한글 이름으로 보이고 켜고 끈다.
+    reg.timer("stt-ingest", "녹취 받기",
+              note="stt-ingest.path 는 그대로라 받은 파일이 오면 여전히 바로 받는다 — 멈추는 것은 1분마다 하는 회수뿐이다.")
+    reg.timer("stt-audio-ingest", "녹음 받기")
     reg.get("/meetings", _list)
     reg.prefix("/meetings/", _meeting_get)
     reg.prefix("/memos/", _memo_get)

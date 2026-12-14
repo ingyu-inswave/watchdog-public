@@ -577,6 +577,11 @@ def _name_of(row):
     return row.get("session_name") or (row.get("session_id") or "")[:8] or "세션"
 
 
+def _about_of(row):
+    """꼴 하나의 `about` — 세션 이름. 이름이 없으면 「세션」(8자리 id 는 사람 말이 아니라 폰 제목에 싣지 않는다)."""
+    return row.get("session_name") or "세션"
+
+
 def _line(row):
     """알림 본문 한 줄 — 명령 앞 `BODY_HEAD` 자, Bash 가 아니면 도구 이름."""
     cmd = row["command"]
@@ -619,6 +624,8 @@ def _notify_ask(conn, rid, key):
             url, title = issue_talk_url(conn, iid, row), f"질문 카드: {_name_of(row)}"
         sent, gate = notify.emit_detail(
             "perm_ask", title, body=_line(row), url=url, prio=4, burst=False, issue_id=iid,
+            about="" if iid is not None else f"권한 요청: {_about_of(row)}",   # 이슈 카드면 `#N <이슈 제목>` 을 손질이 짓는다
+            gist=_line(row) if iid is None else f"질문 카드: {_about_of(row)} — {_line(row)}",
             dedup=f"perm_ask:{rid}", actions=[{"action": "view", "label": "열기", "url": url}], conn=conn)
     except Exception:  # noqa: BLE001 — 알림을 못 냈으면 폰에는 안 간 것이다
         return False, "error"
@@ -656,6 +663,7 @@ def notify_again(conn, row, *, first=False, now=None):
     return notify.emit_detail(
         "perm_ask", f"권한 요청 — {_waited(row, at)}째 답 없음: {_name_of(row)}", body=_line(row), url=url, prio=AGAIN_PRIO,
         burst=False, dedup=f"perm_ask{'' if first else '_again'}:{row['id']}", dedup_sent_only=True,
+        about=f"권한 요청 — {_waited(row, at)}째 답 없음: {_about_of(row)}", gist=_line(row),
         actions=[{"action": "view", "label": "열기", "url": url}], now=at.isoformat(timespec="seconds"), conn=conn)
 
 
@@ -665,6 +673,7 @@ def _notify_expired(conn, row):
     notify.emit_detail("perm_ask", f"권한 요청 마감 지남: {_name_of(row)}",
                        body="이제 터미널에서만 답한다" + (f" — claude attach {id8}" if id8 else ""),
                        url=config.console_url(config.OPS_SVC_BASE, session_path(conn, row)[0]), prio=4, burst=False,
+                       about=f"권한 요청 마감 지남: {_about_of(row)}", gist="이제 터미널에서만 답한다",
                        dedup=f"perm_ask_expired:{row['id']}", conn=conn)
 
 
@@ -673,7 +682,8 @@ def _notify_card_expired(conn, row, iid):
     화면에서 답을 보내면 된다(설계 5.6-2)."""
     notify.emit_detail("perm_ask", "질문 카드 30분 — 세션이 답을 기다리며 턴을 끝냈다",
                        body="이슈 화면에서 답을 보내면 이어 간다", url=issue_talk_url(conn, iid, row),
-                       prio=4, burst=False, issue_id=iid, dedup=f"perm_ask_expired:{row['id']}", conn=conn)
+                       prio=4, burst=False, issue_id=iid, dedup=f"perm_ask_expired:{row['id']}", conn=conn,
+                       about="", gist="질문 카드 30분 — 세션이 답을 기다리며 턴을 끝냈다")
 
 
 # ── 콘솔 API(헤더 토큰은 콘솔이 쟀다) ─────────────────────────────────────────

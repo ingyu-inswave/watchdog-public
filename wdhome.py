@@ -14,6 +14,7 @@
 **표준 라이브러리만 쓰고 관제소 모듈을 import 하지 않는다**(`config.py` 가 경로로 싣는다 — `sitecfg` 와 같은 꼴).
 """
 import os
+import sys
 
 ENV = "WATCHDOG_HOME"
 # 펼치지 않은 기본 뿌리 — 안내 글과 운영 가드가 쓴다.
@@ -58,3 +59,46 @@ def shown(*parts):
 def is_default():
     """지금 뿌리가 기본 뿌리인가(실경로로 견준다)."""
     return os.path.realpath(root()) == os.path.realpath(default_root())
+
+
+# ------------------------------------------------- 시험 속 운영 자리 막이(이슈 #20411)
+#
+# 시험 격리는 루트 `conftest.py` 가 `WATCHDOG_TRACKER_DB`·토큰 자리를 tmp 로 돌려서 한다. 그 파일을 빼고 돌리면
+# (`-c /dev/null`, 다른 저장소 디렉터리에서 `PYTHONPATH` 로 싣기) 기본값인 운영 자리에 그대로 쓴다 — 12-08 운영 DB
+# 에 사용자·토큰이, 12-12 「배치 게이트 빨강」 이슈 20건이 그렇게 생겼다. 메모리 규칙으로는 안 막혀서 쓰는 자리에서 막는다.
+# 운영 자리는 계정의 실제 홈(`pwd` 의 홈 디렉터리)의 `~/.watchdog`·`~/.watchdog-server` 다. `$HOME` 과 `WATCHDOG_HOME` 은
+# 넣지 않는다 — 시험이 가짜 홈·tmp 뿌리로 돌리는 자리라 넣으면 멀쩡한 시험이 걸린다(서버 경계 시험이 HOME=tmp 로 서버를 띄운다).
+# 막이 자체를 재는 시험만 `WATCHDOG_TEST_LIVE_HOME` 으로 가짜 「실제 홈」을 더한다.
+LIVE_HOME_TEST_ENV = "WATCHDOG_TEST_LIVE_HOME"
+
+
+class LiveStateInTest(RuntimeError):
+    """시험(pytest) 안에서 운영 상태 파일에 닿으려 했다."""
+
+
+def in_pytest():
+    """지금 pytest 안인가 — 시험 몸(`PYTEST_CURRENT_TEST`, 자식 프로세스에도 물려간다)이나 pytest 가 실린 프로세스."""
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or "_pytest" in sys.modules
+
+
+def _live_files(name):
+    homes = set()
+    try:
+        import pwd
+        homes.add(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError):
+        homes.add(os.path.expanduser("~"))   # 계정 표가 없는 자리(컨테이너 등)는 HOME 이 실제 홈이다
+    if os.environ.get(LIVE_HOME_TEST_ENV):
+        homes.add(os.environ[LIVE_HOME_TEST_ENV])
+    return {os.path.realpath(os.path.join(h, d, name)) for h in homes for d in (".watchdog", ".watchdog-server")}
+
+
+def refuse_live_in_test(p, what):
+    """pytest 안에서 `p` 가 운영 상태 파일이면 `LiveStateInTest` 를 던진다 — 열거나 읽기 전에 부른다."""
+    if not p or not in_pytest():
+        return
+    real = os.path.realpath(p)
+    if real in _live_files(os.path.basename(real)):
+        raise LiveStateInTest(
+            f"시험 안에서 운영 {what}({p})에 닿으려 했다 — 루트 conftest.py 와 함께 돌려라"
+            f"(관제소 디렉터리에서 python3 -m pytest <시험 경로>). 이슈 #20411")

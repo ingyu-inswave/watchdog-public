@@ -191,7 +191,7 @@ def test_new_decision_while_viewing_waits_then_rings_once_after_leaving(conn, se
     assert sent == [] and _ledger(conn) == [("seen", 0)]
     _left(monkeypatch)
     _Timer.made[-1].ring()
-    assert len(sent) == 1 and sent[0].startswith(f"🧭 결정 필요: #{iid}")
+    assert len(sent) == 1 and sent[0].startswith(f"답 필요 · #{iid}")      # 꼴 손질(판 3) — 그림 글자 없는 갈래 머리
     assert _ledger(conn) == [("seen", 0), ("", 1)]
     assert tracker.get_decision(conn, did)["notified_at"]
     assert viewing.pending() == []

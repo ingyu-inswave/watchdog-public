@@ -22,7 +22,7 @@ import issue_report  # noqa: E402
 import draft_prune  # noqa: E402
 import mail_drafts  # noqa: E402
 import weekly_report  # noqa: E402
-from helpers import LiveConsole, capture_notes  # noqa: E402
+from helpers import LiveConsole, capture_notes, notices_to_phone  # noqa: E402
 
 GOOGLE_JOBS = ["weekly-report", "day-open", "day-close", "mail-draft-stale", "mail-draft-prune"]
 _DAY = (datetime.date.today() - datetime.timedelta(days=2)).isoformat()
@@ -79,6 +79,7 @@ def test_weekly_report_failure_goes_through_notify(monkeypatch):
     """gmail 이 실패하면 알림 단일 경로(`notify._dispatch`)로 한 번 알리고 rc 1 로 끝난다 — phone-say 를
     직접 부르던 옛 갈래(판 E 가 남긴 마지막 하나)는 없다."""
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 주소 없는 `other` 는 기록 갈래다(#20415 판 2 — 공장값 알림함만)
     calls = []
 
     def fake_run(argv, **kw):
@@ -92,9 +93,18 @@ def test_weekly_report_failure_goes_through_notify(monkeypatch):
     assert len(calls) == 1 and calls[0][:3] == ["python3", "gmail.py", "send"]
     assert not any("phone-say" in " ".join(a) for a in calls)
     assert len(sent) == 1
-    assert "주간 현황 초안 실패" in json.dumps(sent[0], ensure_ascii=False, default=str)
-    assert "gmail 인증 실패" in json.dumps(sent[0], ensure_ascii=False, default=str)
+    # 폰 알림은 꼴 손질을 받아 제목·요지만 싣고(이상 갈래 — #20415 판 3), 실패 까닭 전문은 원장 행 본문에 남는다
+    assert sent[0]["lane"] == "alert" and "주간 현황 초안" in sent[0]["title"] and "초안을 못 만들었다" in sent[0]["body"]
     assert not hasattr(weekly_report, "PHONE_SAY")
+    import notify
+    import tracker
+    c = tracker.connect()
+    try:
+        row = c.execute("SELECT kind, url, refs, body FROM notification WHERE title='주간 현황 초안 실패'").fetchone()
+    finally:
+        c.close()
+    assert "gmail 인증 실패" in row["body"]
+    assert notify.row_lane(row) == "alert"        # 주소 없는 기타 종류는 기록 갈래 — 호출부가 이상으로 올린다(#20415 판 3)
 
 
 # ── 비서 POST 넷의 토큰 ──────────────────────────────────────────────────────

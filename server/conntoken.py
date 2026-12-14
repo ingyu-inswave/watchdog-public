@@ -8,10 +8,19 @@ utf-8 바이트 sha256 16진). 판 F 가 서명 열쇠를 이 값에서 끌어�
   따로 가지며 살아 있는 것은 열 개까지다.
 - 목록은 이름표·만든 때·마지막 사용(1분에 한 번 갱신)·마지막 판(`last_version`)을 보이고 **해시는 싣지 않는다**.
 - 폐기는 `revoked_at` 을 박고 곧바로 401 이다. 커밋 뒤 `relay.on_token_revoked(token_id)` 를 부른다.
-- 조회는 토큰 해시와 사람 켜짐을 한 질의로 잰다 — 사람이 꺼지면 그 사람의 토큰은 모두 곧바로 닫힌다."""
+- 조회는 토큰 해시와 사람 켜짐을 한 질의로 잰다 — 사람이 꺼지면 그 사람의 토큰은 모두 곧바로 닫힌다.
+
+**기계 토큰**(이슈 #20223 판 3) — 사람이 아닌 무인 주체(143 작업 실행기)의 토큰이다. 주체는 `user` 행 `kind='machine'`
+(아이디 빈 값, `name` 이 기계 이름 — 예 `143-runner`)이고 같은 `conn_token` 표에 든다. 사람 목록·마지막 사람·관리자 수는
+`kind='person'` 만 세므로 기계는 저절로 빠진다. 발급은 관리자만(포털 `/token` 의 「기계 토큰」 절, 셸 `watchdog-server machine
+token <이름> --repo <저장소 키>`). 기계 토큰은 팀 주기 작업의 실행기 끝점만 쓴다 — `lookup` 은 `machine=True` 로 부른 곳
+(`server/api.py` 의 인증)에서만 기계를 돌려주고, 그 밖(사외 길 `relay`)은 지금처럼 사람만 받는다. **기계 토큰은 저장소 하나에
+묶인다**(원칙 ③ 「한 저장소만」을 코드로) — 발급 때 저장소 키를 받아 `conn_token.repo_key` 에 두고, 실행기 끝점은 요청의 저장소나
+실행의 작업 저장소가 다르면 403 `repo_mismatch` 다(`server/tjobs.py`). 저장소 칸이 빈 기계 토큰은 어느 저장소도 못 쓴다."""
 import datetime as _dt
 import hashlib
 import hmac
+import re
 import secrets
 
 import tracker
@@ -19,6 +28,9 @@ import tracker
 from server import db, relay
 
 PREFIX = "wdc_"
+MACHINE = "machine"
+MACHINE_LOGIN = "machine:"          # 기계 주체의 아이디 자리 — 일지 `by_login`·`op_seen` 이 이 글을 쓴다
+MACHINE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 MAX_PER_PERSON = 10
 LABEL_MAX = 40
 TOUCH_SECONDS = 60
@@ -63,20 +75,25 @@ def issue(conn, user_id, label):
     return tid, token
 
 
-def lookup(conn, token):
-    """토큰 → `{"id", "user_id", "login", "label", "token_hash"}` 또는 None. 빈 값·접두 밖·모르는 토큰·폐기된 것·
-    주인이 꺼진(또는 아이디 없는) 것은 None(fail-closed)."""
+def lookup(conn, token, *, machine=False):
+    """토큰 → `{"id", "user_id", "login", "label", "token_hash", "kind", "repo"}` 또는 None. 빈 값·접두 밖·모르는 토큰·폐기된 것·
+    주인이 꺼진(또는 아이디 없는) 것은 None(fail-closed). `machine` 이면 켜진 기계 주체의 토큰도 받는다 — 그때 `login` 은
+    `machine:<이름>`, `kind` 는 `machine`, `repo` 는 그 토큰이 묶인 저장소 키다(사람 토큰은 빈 값)."""
     if not isinstance(token, str) or not token.startswith(PREFIX) or token == PREFIX:
         return None
     digest = token_hash(token)
     row = conn.execute(
-        "SELECT t.id, t.user_id, u.github_login AS login, t.label, t.token_hash FROM conn_token t"
+        "SELECT t.id, t.user_id, u.kind, u.github_login, u.name, t.label, t.token_hash, t.repo_key FROM conn_token t"
         " JOIN user u ON u.id = t.user_id"
-        " WHERE t.token_hash=? AND t.revoked_at='' AND u.disabled=0 AND u.kind='person' AND u.github_login<>''",
-        (digest,)).fetchone()
+        " WHERE t.token_hash=? AND t.revoked_at='' AND u.disabled=0"
+        " AND ((u.kind='person' AND u.github_login<>'') OR (? AND u.kind='machine' AND u.name<>''))",
+        (digest, 1 if machine else 0)).fetchone()
     if row is None or not hmac.compare_digest(row["token_hash"], digest):
         return None
-    return dict(row)
+    is_machine = row["kind"] == MACHINE
+    return {"id": row["id"], "user_id": row["user_id"], "kind": row["kind"],
+            "login": MACHINE_LOGIN + row["name"] if is_machine else row["github_login"],
+            "label": row["label"], "token_hash": row["token_hash"], "repo": row["repo_key"] if is_machine else ""}
 
 
 def touch(conn, token_id, version=""):
@@ -116,3 +133,60 @@ def revoke(conn, user_id, token_id):
         relay.on_token_revoked(token_id)
         return True
     return False
+
+
+# ── 기계 토큰(이슈 #20223 판 3) ──────────────────────────────────────
+
+def _machine_name(name):
+    name = str(name or "").strip()
+    if not MACHINE_NAME_RE.fullmatch(name):
+        raise ValueError("기계 이름은 소문자·숫자·._- 로 1~40자다(예: 143-runner)")
+    return name
+
+
+def machine_repo(repo):
+    """기계 토큰이 묶일 저장소 키 — `tracker.PROJECT_KEY_RE` 꼴이 아니면 ValueError. 서버에 그 저장소가 있는지는 보지 않는다
+    (등록 끝점이 404 로 잰다)."""
+    repo = str(repo or "").strip()
+    if not tracker.PROJECT_KEY_RE.fullmatch(repo):
+        raise ValueError("저장소 키는 영문·숫자·- 로 2~32자다(예: edge) — 기계 토큰은 저장소 하나에 묶인다")
+    return repo
+
+
+def machine_issue(conn, name, repo):
+    """기계 `name` 의 저장소 `repo` 전용 토큰을 새로 낸다 → `(토큰 id, 평문 토큰)`. 그 이름의 기계 주체가 없으면 만든다. 평문은
+    이 한 번뿐이고, 살아 있는 토큰이 이미 `MAX_PER_PERSON` 개면 `TooMany`. 관리자인지는 부르는 쪽(포털·셸)이 잰다."""
+    name = _machine_name(name)
+    repo = machine_repo(repo)
+    token = PREFIX + secrets.token_urlsafe(32)
+    now = tracker._now()
+    with db.tx(conn):
+        row = conn.execute("SELECT id, disabled FROM user WHERE kind=? AND name=?", (MACHINE, name)).fetchone()
+        if row is None:
+            uid = conn.execute("INSERT INTO user(kind, github_login, name, role, disabled, created)"
+                               " VALUES (?, '', ?, 'member', 0, ?)", (MACHINE, name, now)).lastrowid
+        else:
+            uid = row["id"]
+            if row["disabled"]:
+                raise ValueError(f"꺼진 기계다: {name}")
+        live = conn.execute("SELECT COUNT(*) FROM conn_token WHERE user_id=? AND revoked_at=''", (uid,)).fetchone()[0]
+        if live >= MAX_PER_PERSON:
+            raise TooMany(f"이 기계의 살아 있는 토큰이 이미 {MAX_PER_PERSON}개다 — 안 쓰는 것을 먼저 거둬라")
+        tid = conn.execute("INSERT INTO conn_token(user_id, label, token_hash, created, repo_key) VALUES (?, ?, ?, ?, ?)",
+                           (uid, name, token_hash(token), now, repo)).lastrowid
+    return tid, token
+
+
+def machine_tokens(conn):
+    """살아 있는 기계 토큰 목록(기계 이름·토큰 id 순) — **해시와 평문은 싣지 않는다**."""
+    return [dict(r) for r in conn.execute(
+        "SELECT t.id, u.name AS machine, t.repo_key AS repo, t.created, t.last_used, t.last_version FROM conn_token t"
+        " JOIN user u ON u.id=t.user_id WHERE u.kind=? AND t.revoked_at='' ORDER BY u.name, t.id", (MACHINE,))]
+
+
+def machine_revoke(conn, token_id):
+    """기계 토큰 `token_id` 를 폐기한다 — 처음 폐기했으면 True, 사람 토큰·없는 것·이미 폐기된 것은 False."""
+    with db.tx(conn):
+        cur = conn.execute("UPDATE conn_token SET revoked_at=? WHERE id=? AND revoked_at=''"
+                           " AND user_id IN (SELECT id FROM user WHERE kind=?)", (tracker._now(), token_id, MACHINE))
+    return cur.rowcount > 0

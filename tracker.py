@@ -1608,6 +1608,7 @@ def _migrate(conn):
     # 합류한 콘솔의 옛 `team_pending` 에 `confirmed` 칸(이슈 #20080) — 합류(`teamschema.ensure_tables`)는 다시 돌지 않아
     # 여기서 더한다. 안 더하면 동기화 바퀴의 `teampromote.auto_pending` 이 `no such column` 으로 매번 죽어 받기까지 건너뛴다.
     teamschema.ensure_confirmed(conn)
+    teamschema.ensure_tjob(conn)        # 팀 작업 사본 표(이슈 #20223 판 3) — 같은 까닭
 
 
 # 정렬: 완료는 뒤로 → 손으로 정한 순번(rank, 없으면 뒤로) → 높은 우선순위 →
@@ -1738,6 +1739,7 @@ def connect(path=None, factory=None):
     `factory` 는 `sqlite3.connect` 의 연결 클래스다(없으면 기본). 팀 서버가 커밋을 미루는 하위 클래스로 연다
     (이슈 #2294 판 B 3.3)."""
     p = path or DB_PATH
+    wdhome.refuse_live_in_test(p, "트래커 DB")   # 루트 conftest 없이 돈 시험이 운영 DB 에 쓰지 않게(이슈 #20411)
     d = os.path.dirname(p)
     if d:
         os.makedirs(d, exist_ok=True)
@@ -3738,7 +3740,7 @@ def launch_queue(conn, limit=2):
     고르는 것이 어긋날 자리가 생긴다. **사람이 읽는 칩과 기계가 보는 조건이
     같은 것**이 이 설계의 요점이다."""
     # 보관분은 이 큐에 안 든다(이슈 #712). **여기가 유일한 자리는 아니다** —
-    # 저장소에서 `issues._auto_launch` 를 부르는 자리는 열둘이다(호출문 기준).
+    # 저장소에서 `issues._auto_launch` 를 부르는 자리는 열셋이다(호출문 기준).
     # 자리마다 자동 발사 문(`launchgate.block`, 이슈 #20018)에 댈 길 `by` 가 다르다. 문이 길마다 무엇을
     # 보는지는 `launchgate._SEES` 가 정본이고, 여기는 **어느 자리가 어느 길인지**를
     # 센다. 개수와 자리별 게이트는 이 목록 한 곳에 적고 다른 주석은 여기를 가리킨다
@@ -3781,6 +3783,8 @@ def launch_queue(conn, limit=2):
     #      읽어 그대로 다시 부른다. 막힌 동안은 `acct_block` 하나만 묻고 돌아간다.
     #   ⑬ `by="daily"` 꺼진 조수의 새 세대 `secretary.renew`(이슈 #20111, 배치 잡 `secretary-renew`) — `_auto_launch` 가 아니라
     #      사람이 누르는 시작과 같은 길(`secretary.start`)로 띄운다. 조수 이슈가 없으면 만들지 않는다.
+    #   ⑭ `by="event"` 선행 해제 발사 `issues._wake_unblocked`(이슈 #1763) — 머지 요청이 한 건도 없는 선행이 닫혀 마지막
+    #      선행이 풀린 `wait:merge` 대기자를 닫기 꼬리(`_emit_unblocked`)가 띄운다. 고르는 것은 ③ 과 같은 `merge_waiters` 다.
     #   세션 목록 「띄우기 ▸」(`sessionlist.handle_launch`)와 이슈 상세의 한 번 누름은 이 함수가 아니라 손 발사 길
     #   `issues._quick_launch` 를 탄다(이슈 #1487) — 문을 지나지 않는다.
     arch, arch_day = archive_visible()
@@ -6537,14 +6541,18 @@ def unblocked_by_done(conn, iid):
 
     두 조인 모두 `issue_task` 를 본다(코드리뷰 공급 스윕) — 바깥은 조각이
     "방금 풀렸다"는 알림 대상이 되지 않게, 안쪽(잔여 미완 선행 존재 검사)은
-    조각이 open_blockers_map 과 같은 이유로 유령 차단을 만들지 않게."""
+    조각이 open_blockers_map 과 같은 이유로 유령 차단을 만들지 않게.
+
+    두 자리 모두 확정 선행(`proposed=0`)만 센다(#736 2항, 이슈 #1763) — `open_blockers_map` 과 같은 잣대다.
+    제안만 된 선행이 닫혔다고 「풀렸다」고 알리면 막은 적 없는 이슈에 알림이 가고(그 닫힘에 `wait:merge` 대기자
+    발사까지 붙는다), 열린 제안 선행을 미완으로 세면 칩은 이미 🟢 인데 해제 알림이 안 간다."""
     return [r for r in conn.execute(
         "SELECT i.id, i.title FROM issue_dep d "
         "JOIN issue_task i ON i.id = d.issue_id "
-        "WHERE d.dep_id=? AND i.state != 'done'", (iid,))
+        "WHERE d.dep_id=? AND d.proposed=0 AND i.state != 'done'", (iid,))
         if not conn.execute(
             "SELECT 1 FROM issue_dep d2 JOIN issue_task b ON b.id = d2.dep_id "
-            "WHERE d2.issue_id=? AND b.state != 'done' LIMIT 1",
+            "WHERE d2.issue_id=? AND d2.proposed=0 AND b.state != 'done' LIMIT 1",
             (r["id"],)).fetchone()]
 
 

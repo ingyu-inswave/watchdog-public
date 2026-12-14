@@ -87,7 +87,6 @@ function boot(o){
       /* 차례별 길잡이 「끝난 이슈까지 만든 순에서 보기 — n건」의 수 자리(서버가 센 글 data-mq)와 대기 「모두」 줄 */
       mn: {hidden: false, getAttribute: function(k){ return k === 'data-mq' ? q : null; }}, wmore: {hidden: false},
       querySelectorAll: function(s){ return s === '[data-key^="halt-"]' ? halts : s === 'details' ? []
-        : s === 'details[data-auto]' ? (this.autos || [])          /* 접힌 구획 「세션이 연 이슈」(이슈 #20259 판 C) — 시험이 단다 */
         : s === '[data-wmore]' ? [this.wmore]
         : s === '[data-sfbox],[role=tabpanel],[data-sf],[data-wsegs]' ? (this.folds || [])      /* 대기 칸 접이 상자·나눔 두 칸·두 단추 줄(이슈 #20361 작업 8) — 시험이 단다 */
         : s === '[data-sfq]' ? (this.folds || []).filter(function(x){ return x.hasAttribute('data-sfq'); }) : rows; },
@@ -661,44 +660,6 @@ def test_hash_first_number_filters_and_shows_the_line_but_other_hash_numbers_sta
     assert got["first_enter"] == "/issues?q=%2320059"
     assert got["member"] == [[False, False, False, False], True] and got["member_enter"] == "/issues?q=%2320134"
     assert got["none"] == [[False, False, False, False], True]
-
-
-def test_typing_opens_the_session_opened_fold_without_saving_and_clearing_restores_it():
-    """이슈 #20259 판 C 판단 7 — 치는 동안 접힌 구획 「세션이 연 이슈」를 펴고 맞는 행만 세며(다른 구획과 같은 셈 — `data-wwait` 은 빼고),
-    갈래 덧글·「더 보기」는 숨고 층 머리 수는 보이는 수다. 기억(localStorage)은 건드리지 않고, 글을 지우면 flow.js 의 기억(`_wfAutoOpen`)으로
-    돌린다 — 처음 수로 돌아간다."""
-    got = _run(r"""
-      var rows = [row(3, true, '세션 진행 abc'), row(1, true, '세션 대기 abc', false, {'data-wwait': ''}), row(6, true, '세션 대기 xyz'),
-                  row(7, false, '세션 대기 abc 숨은', true)];
-      var head = {hasAttribute: function(k){ return k === 'aria-level'; }};
-      head.nextElementSibling = rows[0]; rows[0].nextElementSibling = rows[1]; rows[1].nextElementSibling = rows[2];
-      rows[2].nextElementSibling = rows[3]; rows[3].nextElementSibling = null;
-      function spot(t){ return {textContent: t, at: {}, hidden: false, hasAttribute: function(k){ return k in this.at; },
-        getAttribute: function(k){ return this.at[k]; }, setAttribute: function(k, v){ this.at[k] = v; },
-        closest: function(s){ return s === '[aria-level]' ? head : null; }}; }
-      var aln = spot('4'), brk = spot('진행 중 1 · 대기 3'), more = spot('대기 1건 더 보기'), pill = spot('4');
-      var d = {open: false, querySelectorAll: function(s){
-        return s === '[data-abrk],[data-amore]' ? [brk, more] : s === '[data-aln]' ? [aln] : s === '[data-title]' ? rows : []; }};
-      var w = boot({view: 'turn', rows: rows}), r = {}, restored = 0;
-      w.win._wfAutoOpen = function(root){ restored++; d.open = false; };
-      w.root.autos = [d];
-      var sec = {tagName: 'SECTION', hidden: false, hasAttribute: function(){ return false; },
-                 querySelectorAll: function(s){ return s === '[data-title]' ? rows : []; },
-                 querySelector: function(s){ return s === 'h2 .pill' ? pill : null; }};
-      w.root.children = [sec];
-      w.type('abc');
-      r.typed = {open: d.open, pill: pill.textContent, aln: aln.textContent, brk: brk.hidden, more: more.hidden,
-                 hid: rows.map(function(x){ return x.hidden; }), store: Object.keys(w.store), restored: restored};
-      w.type('');
-      r.clear = {open: d.open, pill: pill.textContent, aln: aln.textContent, brk: brk.hidden, more: more.hidden, restored: restored,
-                 hid: rows.map(function(x){ return x.hidden; })};
-      return r;
-    """)
-    # #3·#7(숨은 대기 뒤 행도 거를 때는 선다)이 세이고 「일 아직」 #1 은 보여도 안 센다 — 서버 bucket_counts(filtering=True) 와 같은 셈
-    assert got["typed"] == {"open": True, "pill": "2", "aln": "2", "brk": True, "more": True,
-                            "hid": [False, False, True, False], "store": [], "restored": 0}
-    assert got["clear"] == {"open": False, "pill": "4", "aln": "4", "brk": False, "more": False, "restored": 1,
-                            "hid": [False, False, False, True]}
 
 
 # ── 거를 때 접이·나눔 칸 펴기와 진행 알약(이슈 #20361 작업 8) ──────────────────────────────────────────────────────────

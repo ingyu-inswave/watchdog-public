@@ -9,7 +9,7 @@
 | 팀 프로젝트 `/projects` | 목록, 더하기(키·이름), 이름·상태·브리프 고치기(지우기 없음 — 끝나면 상태 `done`) | `project` `upsert` |
 | 팀 설정 `/settings` | `server/settings.py` 의 키(3.9) | `setting` `upsert` |
 | 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 이름 고치기, 끄고 켜기, 관리자 정하고 내리기, 잘못 넣은 사람 지우기(확인 화면 한 번 — 이슈 #20104). 마지막 사람·마지막 관리자·나 자신 보호 | `person` `upsert` · `delete` |
-| 내 연결 토큰 `/token` | 발급(평문은 그 응답에 한 번), 목록(해시 없음), 거두기 | 없음 |
+| 내 연결 토큰 `/token` | 발급(평문은 그 응답에 한 번), 목록(해시 없음), 거두기. 관리자에게는 「기계 토큰」 절이 더 선다(이슈 #20223) | 없음 |
 | 보여 주는 중 `/share` | 내 콘솔의 미리보기 하나를 팀원·팀·링크에 허용(확인 화면), 허용한 것의 목록, 끄기 | 없음 |
 
 - **문지기.** 모든 화면은 쿠키 세션(`server/webauth.py`)을 거친다 — 없으면 GET 은 `/login?next=` 로 302, POST 는 403.
@@ -743,7 +743,37 @@ def relay_cell(conn, sess, tok):
     return form("/token/relay/ask", sess, hidden("token_id", tok["id"]) + '<button type="submit">도메인으로 열기 허용</button>')
 
 
-def render_token(conn, sess, req, error, *, issued=None):
+def machine_part(conn, sess, issued=None):
+    """「기계 토큰」 절 — 관리자에게만 선다(이슈 #20223 판 3). 143 작업 실행기처럼 사람이 아닌 주체가 팀 주기 작업 끝점만
+    부를 때 쓴다. 평문은 발급 응답에 한 번만 보이고, 파일을 그 머신에 두는 것은 사람 손이다."""
+    if not people_srv.can_admin(conn, sess.user_id):
+        return ""
+    rows = []
+    for t in conntoken.machine_tokens(conn):
+        used = t["last_used"] or "아직 안 씀"
+        revoke = form("/token/machine/revoke", sess, hidden("id", t["id"]) + '<button type="submit">폐기</button>')
+        repo = f'저장소 {esc(t["repo"])}' if t["repo"] else "저장소 없음 — 못 쓴다, 거두고 새로 받는다"
+        rows.append(f'<div class="row"><b>{esc(t["machine"])}</b>'
+                    f'<p class="meta">{repo} · 만든 때 {esc(t["created"])} · 마지막 사용 {esc(used)}</p>{revoke}</div>')
+    listing = "".join(rows) or '<p class="meta">살아 있는 기계 토큰이 없다.</p>'
+    fresh = ""
+    if issued is not None:
+        name, repo, token = issued
+        fresh = (f'<div class="row"><b>새 기계 토큰({esc(name)}, 저장소 {esc(repo)}) — 지금 한 번만 보인다</b>'
+                 '<p class="meta">이 화면을 닫으면 다시 볼 수 없다. 그 머신의 실행기 토큰 파일 첫 줄에 두고 권한을 600 으로.</p>'
+                 f'<p class="secret">{esc(token)}</p></div>')
+    new = form("/token/machine/new", sess,
+               field("기계 이름", '<input type="text" name="name" placeholder="143-runner" maxlength="40" required>')
+               + field("저장소 키(이 토큰은 이 저장소의 작업만)",
+                       '<input type="text" name="repo" placeholder="edge" maxlength="32" required>')
+               + '<button type="submit" class="primary">발급</button>')
+    return ('<div class="card"><h2>기계 토큰 — 관리자만</h2>'
+            '<p class="meta">작업 실행기가 팀 주기 작업의 차례를 묻고 결과를 보낼 때만 쓴다(다른 끝점은 거절한다). '
+            '토큰 하나는 저장소 하나에 묶인다 — 다른 저장소의 작업은 거절한다.</p>'
+            f'{fresh}{listing}{new}</div>')
+
+
+def render_token(conn, sess, req, error, *, issued=None, machine_issued=None):
     rows = []
     for t in conntoken.list_for(conn, sess.user_id):
         used = t["last_used"] or "아직 안 씀"
@@ -774,7 +804,7 @@ def render_token(conn, sess, req, error, *, issued=None):
             f'<p class="meta">PC 마다 하나씩, 살아 있는 것은 {conntoken.MAX_PER_PERSON}개까지다. '
             '폐기하면 그 PC 의 콘솔은 곧바로 서버에 못 닿는다.</p>'
             f'{error_card(error)}{listing}</div>'
-            f'<div class="card"><h2>발급</h2>{new}</div>'), "내 연결 토큰"
+            f'<div class="card"><h2>발급</h2>{new}</div>{machine_part(conn, sess, machine_issued)}'), "내 연결 토큰"
 
 
 def token_new(conn, sess, form_):
@@ -791,6 +821,30 @@ def token_revoke(conn, sess, form_):
     raw = first(form_, "id")
     if not raw.isdecimal() or not conntoken.revoke(conn, sess.user_id, int(raw)):
         raise Refused(404, "거둘 수 있는 내 토큰이 아니다(이미 폐기했거나 남의 것)")
+    return None
+
+
+def _machine_admin(conn, sess):
+    if not people_srv.can_admin(conn, sess.user_id):
+        raise Refused(403, "기계 토큰은 관리자만 발급하고 거둔다")
+
+
+def machine_token_new(conn, sess, form_):
+    _machine_admin(conn, sess)
+    name, repo = first(form_, "name").strip(), first(form_, "repo").strip()
+    try:
+        _tid, token = conntoken.machine_issue(conn, name, repo)
+    except ValueError as e:
+        raise Refused(400, str(e)) from None
+    body, title = render_token(conn, sess, None, "", machine_issued=(name, repo, token))
+    return html_response(200, page(conn, title, body, sess=sess, active="/token"))
+
+
+def machine_token_revoke(conn, sess, form_):
+    _machine_admin(conn, sess)
+    raw = first(form_, "id")
+    if not raw.isdecimal() or not conntoken.machine_revoke(conn, int(raw)):
+        raise Refused(404, "거둘 수 있는 기계 토큰이 아니다(이미 폐기했거나 사람의 것)")
     return None
 
 
@@ -1094,7 +1148,9 @@ def routes():
                                           ("/delete/ask", person_delete_ask), ("/delete", person_delete))),
         *pair("/token", render_token, (("/new", token_new), ("/revoke", token_revoke),
                                          ("/relay/ask", relay_ask), ("/relay/grant", relay_grant),
-                                         ("/relay/revoke", relay_revoke))),
+                                         ("/relay/revoke", relay_revoke),
+                                         ("/machine/new", machine_token_new),
+                                         ("/machine/revoke", machine_token_revoke))),
         *pair("/share", render_share, (("/add", share_add), ("/off", share_off))),
         Route("GET", "/login", login_page, name="login"),
         Route("GET", "/auth/github/start", github_start, name="github-start"),

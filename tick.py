@@ -138,6 +138,7 @@ def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None, machi
                 body=f"{t['bg_id']} 입력 대기",
                 url=f"{config.OPS_SVC_BASE}/issues/{t['issue_id']}",
                 issue_id=t["issue_id"], tags=["pause_button"],
+                about="", gist="세션이 사람 입력을 기다린다",       # 이슈 제목은 꼴 손질이 짓는다
                 dedup=f"blocked:{t['bg_id']}")
             if not sent and not why:
                 print(f"[watch] blocked 알림 발행 실패: {t['bg_id']}",
@@ -210,9 +211,10 @@ def check_quiet_release(conn, now=None, emit_fn=None):
     전이로만 낸다 — 매 tick 내면 아침 내내 같은 알림이 반복된다. 억제분이
     0이면 무발송(remind.py 와 같은 규율: 무해당은 조용하다).
 
-    한 행은 한 묶음이다. 낮 묶음(`check_notice_digest`)이 돌 때(받는 방식이 낮 묶음인 종류 `notify.digest_kinds`
-    가 있고 칸 `digest_at` 이 있을 때)는 그 종류의 밤 행(`gate='quiet'`)을 그쪽이 세므로 여기선 나머지만 센다.
-    낮 묶음이 안 돌면 전부 여기서 센다 — 빼면 그 행은 어느 묶음에도 안 든다.
+    한 행은 한 묶음이다. 낮 묶음(`check_notice_digest`)이 돌 때(받는 방식이 낮 묶음인 갈래·종류가 있고 칸 `digest_at`
+    이 있을 때, `notify.digest_on`)는 받는 방식이 낮 묶음인 행(`notify.digest_where`)의 밤 행(`gate='quiet'`)을 그쪽이
+    세므로 여기선 나머지만 센다. 낮 묶음이 안 돌면 전부 여기서 센다 — 빼면 그 행은 어느 묶음에도 안 든다.
+    알림함만으로 받는 행은 `gate='lane'` 이라 애초에 안 센다. 요약은 센 행들의 갈래 가운데 가장 앞을 따른다(`lane=`).
 
     아직 열린 권한 요청의 행도 안 센다 — 그 요청은 같은 회차에 제 알림이 따로 나간다(`check_perm_asks`). 남는 것이 없으면
     묶음도 없다."""
@@ -231,27 +233,38 @@ def check_quiet_release(conn, now=None, emit_fn=None):
         return
     since = (datetime.datetime.fromisoformat(at)
              - datetime.timedelta(days=1)).isoformat(timespec="seconds")
-    held = sorted(notify.digest_kinds(pref)) if pref["digest_at"] else []
+    skip, sargs = "", []
+    if pref["digest_at"] and notify.digest_on(pref):
+        where, sargs = notify.digest_where(pref)
+        skip = f" AND NOT ({where})"
     own = [f"perm_ask:{r['id']}" for r in _perm_asks_to_phone(conn, pref, at)]
-    n = conn.execute(
-        "SELECT COUNT(*) c FROM notification WHERE gate='quiet' AND at>=?"
-        f" AND kind NOT IN ({','.join('?' * len(held))}) AND dedup NOT IN ({','.join('?' * len(own))})",
-        (since, *held, *own)).fetchone()["c"]
+    got = conn.execute(
+        f"SELECT {notify.LANE_SQL} AS lane, COUNT(*) c FROM notification WHERE gate='quiet' AND at>=?{skip}"
+        f" AND dedup NOT IN ({','.join('?' * len(own))}) GROUP BY lane",
+        (since, *sargs, *own)).fetchall()
+    n = sum(r["c"] for r in got)
     if not n:
         return
     emit(kind="quiet_digest", title=f"밤사이 {n}건", body="조용시간에 막힌 알림이 있다",
-         url=f"{config.OPS_SVC_BASE}/notifications", tags=["mailbox"])
+         url=f"{config.OPS_SVC_BASE}/notifications", tags=["mailbox"], lane=_front_lane(r["lane"] for r in got),
+         about="밤사이 쌓인 알림", gist=f"조용시간에 막힌 알림 {n}건")
+
+
+def _front_lane(lanes):
+    """묶은 행들의 갈래 가운데 `notify.LANES` 차례로 가장 앞 — 요약 알림이 따르는 갈래(설계서와 다르게 간 것 9)."""
+    have = set(lanes)
+    return next((ln for ln in notify.LANES if ln in have), "log")     # 「log」는 방어용이다 — 부르는 두 곳 모두 행이 있을 때만 불러 갈래가 늘 하나 이상이다(공장값 기록=알림함만이라 폰엔 안 간다)
 
 
 PERM_LAST_SEC = 300     # 마감이 이만큼도 안 남은 권한 요청은 다시 알리지 않는다(tick 한 주기) — 마감 알림과 나란히 울린다
 
 
 def _perm_asks_to_phone(conn, pref, at):
-    """지금 폰에 따로 알릴 수 있는 열린 권한 요청 행들. 조용시간·음소거·최소 중요도에 막히거나 낮 묶음으로 받게 했으면 빈 목록이다.
+    """지금 폰에 따로 알릴 수 있는 열린 권한 요청 행들. 조용시간·음소거·최소 중요도에 막히거나 낮 묶음·알림함만으로 받게 했으면 빈 목록이다.
     마감이 `PERM_LAST_SEC` 안인 요청도 뺀다 — 곧 마감 알림이 간다. 못 읽어도 빈 목록이다 — 밤사이 묶음은 그대로 나간다."""
     import permask
     mode = notify.deliver_of("perm_ask", pref)
-    if mode in ("off", "digest") or notify.gate_of("perm_ask", permask.AGAIN_PRIO, at[11:16], dict(pref, mute_kinds=())):
+    if mode in ("off", "digest", "inbox") or notify.gate_of("perm_ask", permask.AGAIN_PRIO, at[11:16], dict(pref, mute_kinds=())):
         return []
     here = datetime.datetime.fromisoformat(at[:19])
     last = (here + datetime.timedelta(seconds=PERM_LAST_SEC)).isoformat(timespec="seconds")
@@ -301,27 +314,28 @@ def check_perm_asks(conn, now=None):
 
 
 def check_notice_digest(conn, now=None, emit_fn=None):
-    """폰에 안 보내고 쌓아 둔 알림(이슈 #1231 — 받는 방식이 낮 묶음인 종류, 이슈 #1236)을 낮 정해진 시각에 무음
-    1건으로 묶어 낸다. 기본으로 묶이는 것은 통지 종류고(`notify.deliver_of`), 사람이 요구 종류도 낮
-    묶음으로 돌릴 수 있다 — 묶음에 요구가 하나라도 섞이면 제목이 「통지」가 아니라 「알림」이다.
+    """폰에 안 보내고 쌓아 둔 알림(이슈 #1231 — 받는 방식이 낮 묶음인 행, 이슈 #1236·#20415)을 낮 정해진 시각에 무음
+    1건으로 묶어 낸다. 받는 방식은 갈래(`notify.lane.<갈래>`)와 종류 덮어쓰기가 정하고(`notify.deliver_of`),
+    기록 갈래를 낮 묶음으로 고르면 기록이, 결과 갈래를 고르면 결과가 여기 모인다 — 묶음에 통지 아닌 종류가 하나라도
+    섞이면 제목이 「통지」가 아니라 「알림」이다.
 
     칸은 설정 `notify.digest_at`(`load_pref`)이고, 오늘의 칸 가운데 지금 이하인 가장 늦은 칸을 본다.
     `notify.digest_last` 가 그 칸 이상이면 이미 처리한 것이라 돌아간다 — tick 이 5분마다라 같은 칸에 여러 번
     들어오고, 감시기가 늦게 떠도 지난 칸은 한 번만 따라잡는다(칸이 둘 지났어도 한 건). 건수는 마지막 묶음
     시각(`notify.digest_since`, 없으면 하루 전) 이후 쌓인 행이다: 폰 보류(`gate='notice'`)와, 조용시간에
-    선 낮 묶음 종류(`gate='quiet'` 이고 `notify.digest_kinds` — 조용시간 검사가 보류보다 앞이라 사유가 `quiet` 로
-    남는다). 0건이면 안 내고 `digest_since` 만 옮긴다(remind.py 와 같은 규율). 묶음 끔(`digest_at` 빈 값)이나
-    낮 묶음으로 받는 종류가 하나도 없으면(예: `phone_notice=send` 이고 따로 고른 종류도 없음) 묶음을 안 내고
-    `digest_since` 만 지금으로 옮긴다 — 그동안의 밤 행은 밤사이 묶음(`check_quiet_release`)이 세므로, 낮 묶음을
+    선 낮 묶음 행(`gate='quiet'` 이고 `notify.digest_where` — 조용시간 검사가 보류보다 앞이라 사유가 `quiet` 로
+    남는다). 알림함만(`gate='lane'`)은 묶음 재료가 아니다. 0건이면 안 내고 `digest_since` 만 옮긴다(remind.py 와 같은
+    규율). 묶음 끔(`digest_at` 빈 값)이나 낮 묶음으로 받는 갈래·종류가 하나도 없으면(`notify.digest_on` 거짓) 묶음을
+    안 내고 `digest_since` 만 지금으로 옮긴다 — 그동안의 밤 행은 밤사이 묶음(`check_quiet_release`)이 세므로, 낮 묶음을
     되살린 첫 칸이 그 행을 다시 쓸어 담으면 안 된다.
+    요약 알림은 묶은 행들의 갈래 가운데 가장 앞(`notify.LANES` 차례)을 따른다(`lane=`) — 할 일만 남은 묶음은 `result` 다(공장값 조용히 — 판 1 이 낮 묶음 요약을 소리 없이 보낸 것을 지킨다).
     남은 할 일(이슈 #1478, `human_todo`)이 있으면 묶음 본문 첫 줄에 「리포트 할 일 N건」을 붙이고, 쌓인 알림이 0건이어도
     할 일이 있으면 그날 첫 칸에만 그 줄로 묶음 한 건(링크 `/todos`)을 낸다. 묶음이 쉬는 동안은 이 줄도 쉰다.
     이 갈래는 tick 마다 설정 한 칸을 쓴다."""
     emit = emit_fn or notify.emit
     at = now or datetime.datetime.now().isoformat(timespec="seconds")
     pref = notify.load_pref(conn)
-    held = sorted(notify.digest_kinds(pref))
-    if not pref["digest_at"] or not held:
+    if not pref["digest_at"] or not notify.digest_on(pref):
         tracker.setting_set(conn, "notify.digest_since", at)
         return
     due = [s for s in pref["digest_at"] if s <= at[11:16]]
@@ -336,10 +350,14 @@ def check_notice_digest(conn, now=None, emit_fn=None):
     tracker.setting_set(conn, "notify.digest_last", slot)
     since = tracker.setting_get(conn, "notify.digest_since", "") or (
         datetime.datetime.fromisoformat(at) - datetime.timedelta(days=1)).isoformat(timespec="seconds")
-    rows = conn.execute(
-        "SELECT kind, COUNT(*) c FROM notification WHERE at>=? AND "
-        "(gate='notice' OR (gate='quiet' AND kind IN (" + ",".join("?" * len(held)) + "))) "
-        "GROUP BY kind ORDER BY c DESC, kind", (since, *held)).fetchall()
+    where, wargs = notify.digest_where(pref)
+    got = conn.execute(
+        f"SELECT kind, {notify.LANE_SQL} AS lane, COUNT(*) c FROM notification WHERE at>=? AND "
+        f"(gate='notice' OR (gate='quiet' AND {where})) GROUP BY kind, lane", (since, *wargs)).fetchall()
+    per = {}
+    for r in got:
+        per[r["kind"]] = per.get(r["kind"], 0) + r["c"]
+    rows = [{"kind": k, "c": c} for k, c in sorted(per.items(), key=lambda kc: (-kc[1], kc[0]))]
     n = sum(r["c"] for r in rows)
     todo_n, todo = _todo_digest_line(conn, at)
     if n:
@@ -351,12 +369,15 @@ def check_notice_digest(conn, now=None, emit_fn=None):
         body = " · ".join(f"{KIND_LABEL.get(r['kind'], r['kind'])} {r['c']}" for r in rows[:4])
         emit(kind="notice_digest", title=f"{head} {n}건",
              body=f"{todo}\n{body}" if todo else body,
-             url=f"{config.OPS_SVC_BASE}/notifications", prio=2, tags=["mailbox"])
+             url=f"{config.OPS_SVC_BASE}/notifications", prio=2, tags=["mailbox"],
+             lane=_front_lane(r["lane"] for r in got),
+             about="낮 묶음 알림", gist=f"쌓인 {head} {n}건 — {body}")
     elif todo and first_of_day:
         # 쌓인 알림은 없어도 남은 할 일이 있으면 그날 첫 칸에 묶음 한 건으로 떠올린다 — 가는 곳은 할 일 화면이다.
         # 칸마다 내면 같은 수가 하루 두세 번 울린다. 쌓인 알림이 있는 묶음에는 칸마다 그 줄이 붙는다.
         emit(kind="notice_digest", title=f"리포트 할 일 {todo_n}건", body=todo,
-             url=f"{config.OPS_SVC_BASE}/todos", prio=2, tags=["mailbox"])
+             url=f"{config.OPS_SVC_BASE}/todos", prio=2, tags=["mailbox"], lane="result",
+             about="리포트 할 일", gist=f"남은 할 일 {todo_n}건")
     tracker.setting_set(conn, "notify.digest_since", at)
 
 

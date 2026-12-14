@@ -33,6 +33,18 @@ RO_UPDATE_COLS = {
     "issue_dep": ("proposed",),
 }
 
+# 팀 작업(이슈 #20223 판 3) — 서버 `tjob` 행 사본. 일지가 싣는 칸은 받기가, 지금 상태 셋(`running_since`·`run_now_at`·
+# `overdue_slot`)은 배치 tick 의 목록 읽기(`teamjobs.refresh`)가 채운다. `schedules` 는 JSON 글이다.
+TJOB_SQL = """
+CREATE TABLE IF NOT EXISTS team_tjob (
+  id INTEGER PRIMARY KEY, repo_key TEXT NOT NULL DEFAULT '', job_key TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT '', timeout_s INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+  last_result TEXT, last_at TEXT, prev_result TEXT, schedules TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+  running_since TEXT, run_now_at TEXT, overdue_slot TEXT);
+"""
+
 TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS sync_outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL,
@@ -55,17 +67,27 @@ CREATE TABLE IF NOT EXISTS team_fetch (
 CREATE TABLE IF NOT EXISTS team_conflict (
   kind TEXT NOT NULL, key TEXT NOT NULL, rule TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
   at TEXT NOT NULL, PRIMARY KEY (kind, key));
-"""
+""" + TJOB_SQL
 
 NOT_APPLYING = "NOT EXISTS (SELECT 1 FROM sync_applying)"
 _NOW = "strftime('%Y-%m-%dT%H:%M:%S','now','localtime')"   # tracker._now() 꼴
 
 
 def ensure_tables(conn):
-    """판 C 의 표 여섯 — 있으면 그대로(`IF NOT EXISTS`). `executescript` 라 열린 트랜잭션은 먼저 커밋된다.
-    옛 `team_pending` 에는 `confirmed` 칸을 더한다(`ensure_confirmed`)."""
+    """판 C 의 표 일곱(여섯 + 팀 작업 `team_tjob`) — 있으면 그대로(`IF NOT EXISTS`). `executescript` 라 열린 트랜잭션은 먼저
+    커밋된다. 옛 `team_pending` 에는 `confirmed` 칸을 더한다(`ensure_confirmed`)."""
     conn.executescript(TABLES_SQL)
     ensure_confirmed(conn)
+
+
+def ensure_tjob(conn):
+    """이미 합류한 콘솔에 `team_tjob` 을 더한다(이슈 #20223 판 3) — 합류(`ensure_tables`)는 다시 돌지 않아 `tracker._migrate` 가
+    접속마다 부른다. 합류 안 한 DB(`team_pending` 없음)나 표가 이미 있으면 읽기만 하고 끝난다(정착한 접속은 쓰지 않는다)."""
+    have = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('team_pending','team_tjob')")}
+    if "team_pending" not in have or "team_tjob" in have:
+        return
+    conn.executescript(TJOB_SQL)
 
 
 def ensure_confirmed(conn):

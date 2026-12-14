@@ -2,7 +2,7 @@
 """issue-close — 작업을 마친 세션이 관제소 이슈를 닫는다(이슈 #25 3항).
 
     bin/issue-close <이슈번호> ["한 줄 요약"] --end <완료|절단|인계>
-        [--keep-session] [--no-report "<사유>"]
+        [--to <받은 이슈 번호|사람>] [--keep-session] [--no-report "<사유>"]
 
 이슈를 상태 done 으로 바꾸고(요약을 주면 결정 로그에 `[<종료 유형>] …` 한 줄로
 남긴다), **부르는 자기 세션만** 잠시 뒤 정리한다. 발사 프롬프트가 세션에게 이
@@ -13,6 +13,14 @@
 `완료`(합격선 안을 다 닫았다) · `절단`(합격선 안이지만 여기서 그만두기로 했다,
 미완이 아니다) · `인계`(후속으로 넘겼다) 셋뿐이다. 목록과 마감 브리핑이 이
 값으로 갈리므로 유예 기간 없이 바로 막는다 — 거절문 자체가 이행 안내다.
+
+**`--to <번호>` 는 인계로 닫을 때 이미 있는 이슈가 일을 받았다는 기록이다**(이슈 #20414) —
+`--end 인계` 와만 쓴다. 닫기 줄 끝에 「(받은 이슈 #N)」이 붙고 이슈 목록이 그 번호를 후속으로
+잇는다. 새 후속(`issue-followup`)으로 넘겼으면 필요 없다. 안 주면 목록이 「막힘 · 받은 이슈
+모름」으로 세우고, 닫기 응답에 `warn:` 한 줄이 뜬다. 이미 닫은 이슈에 나중에 기록할 때도
+같은 명령(`issue-close <번호> --end 인계 --to <N>`)이다.
+**`--to 사람` 은 받은 이슈 없이 사람 몫(게시·발송·확인)으로 넘긴 인계다**(이슈 #20416) — 닫기 줄
+끝에 「(사람 몫으로 넘김)」이 붙고 목록은 막힘이 아니라 끝남 행 「사람 몫으로 넘김」으로 세운다.
 
 **결과 리포트가 없으면 서버가 닫기를 거절한다**(409, 이슈 #37 누락 사후) —
 먼저 `bin/issue-report` 로 리포트를 붙여라. 리포트가 어울리지 않는 작은
@@ -75,12 +83,13 @@ from config import SWEEP_KEEP_DIR, cli_option_shaped, cli_request, cli_token, cl
 
 USAGE = ('usage: issue-close <이슈번호> ["한 줄 요약"] '
          '[--keep-session] [--no-report "<사유>"] [--drop-decisions "<사유>"] '
-         '[--end <완료|절단|인계>]')
+         '[--end <완료|절단|인계>] [--to <받은 이슈 번호|사람>]')
 # 종료 유형(이슈 #703) — tracker.END_KINDS 와 같은 값이지만 이 CLI 는 서버를
 # HTTP 로만 치는 얇은 클라이언트라 tracker 를 안 끌어온다. `bin/issue` 의
 # `--size`(choices=["S","M","L"])와 같은 관례 — 서버 상수를 그대로 옮기되
 # import 는 안 한다.
 END_KINDS = ("완료", "절단", "인계")
+HUMAN_WORD = "사람"        # `--to 사람` — 사람 몫으로 넘긴 인계(이슈 #20416, 정본 `donefacts.HUMAN_WORD`)
 # 마지막 보고가 사용자에게 닿을 시간 — 값의 정본은 콘솔(`dispatch.STOP_DELAY_SEC`)이고 이 값은 출력 문구용이다.
 # 짧으면 세션이 말하다 끊기고, 길면 다 끝난 프로세스가 그만큼 메모리를 물고 있는다(done 에이전트 실측 RSS ~390MB).
 STOP_DELAY_SEC = 120
@@ -198,6 +207,26 @@ def parse_args(argv):
     return keep, no_report, drop_decisions, end, rest
 
 
+def pop_to(argv):
+    """argv 에서 `--to <번호|사람>` 을 떼어 (값, 나머지)를 낸다(이슈 #20414·#20416). `#` 머리는 받아 준다. 값이 번호나 「사람」이 아니면 여기서 멈춘다 —
+    `parse_args` 의 다섯 값 계약은 건드리지 않는다."""
+    to, rest, i = "", [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a.startswith("--to="):
+            sys.exit("--to 는 등호가 아니라 띄어쓰기다: --to <받은 이슈 번호>")
+        if a == "--to":
+            i += 1
+            got = argv[i].strip().lstrip("#") if i < len(argv) else ""
+            if not got.isdecimal() and got != HUMAN_WORD:
+                sys.exit(f"--to 에는 받은 이슈 번호나 「{HUMAN_WORD}」가 필요하다(받은 값: {argv[i] if i < len(argv) else '(없음)'})")
+            to = got
+        else:
+            rest.append(a)
+        i += 1
+    return to, rest
+
+
 def _post(path, src=None):
     """헤더 토큰 POST 한 번 → 응답 본문 글. 실패는 `urllib.error.HTTPError`·`URLError`·`OSError` 그대로.
     `src` 는 `main` 이 찾은 `cli_token()` 의 (토큰, 주소)다 — 닫기와 살려 둠이 한 출처로 간다."""
@@ -229,7 +258,8 @@ def main(argv):
         # 요약 자리에 온 `--help` 로 이슈를 닫지 않는다(이슈 #1734) — 용법을 찍고 0 으로 끝난다.
         print(__doc__.strip())
         return
-    keep, no_report, drop_decisions, end, args = parse_args(argv[1:])
+    to, argv_rest = pop_to(argv[1:])
+    keep, no_report, drop_decisions, end, args = parse_args(argv_rest)
     if not args or not args[0].isdecimal():
         sys.exit(USAGE)
     iid, note = args[0], (args[1] if len(args) > 1 else "")
@@ -247,7 +277,7 @@ def main(argv):
     # 기록돼 있을 때만 일을 넣는다(#494 B6 — 대리·시험 닫기로 자기를 죽이지 않는다).
     params = {k: v for k, v in (("note", note), ("no_report", no_report),
                                 ("drop_decisions", drop_decisions),
-                                ("end", end),
+                                ("end", end), ("to", to),
                                 ("stop", "" if keep else me)) if v}
     if params:
         path += "?" + urllib.parse.urlencode(params)

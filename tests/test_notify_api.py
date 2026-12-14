@@ -104,3 +104,60 @@ def test_api_notify_reads_issue_from_title_when_absent(live):
     assert _post(live, {"title": "머리에 번호 없음 #9"})[0] == 200
     assert _post(live, {"title": "#5 명시가 이긴다", "issue": "6"})[0] == 200
     assert _kind_issue() == [("report_done", 1226), ("other", None), ("other", 6)]
+
+
+# ── 세션 길 꼴 손질·경보 종류(이슈 #20415 판 3, 결정 20415.6) ─────────────────────
+
+def _make_issue(title):
+    conn = tracker.connect()
+    try:
+        return tracker.create(conn, title, size="S")
+    finally:
+        conn.close()
+
+
+def test_api_notify_ask_is_shaped_from_issue(live, monkeypatch):
+    """제목 머리 `#N` 과 이슈 제목에서 about 을, 나머지에서 요지를 짓는다 — 호출부가 about·gist 를 안 줘도."""
+    from helpers import capture_notes
+    sent = capture_notes(monkeypatch)
+    iid = _make_issue("검색 꼴 손질")
+    form = {"title": f"#{iid} 시안이 나왔다 — 보고 골라 주세요", "issue": str(iid), "kind": "ask"}
+    assert _post(live, form) == (200, {"ok": True})
+    assert len(sent) == 1
+    assert sent[0]["title"] == f"답 필요 · #{iid} 검색 꼴 손질"
+    assert sent[0]["body"].splitlines()[0] == "시안이 나왔다 — 보고 골라 주세요"
+
+
+def test_api_notify_alert_is_other_with_alert_lane(live, monkeypatch):
+    import json as _json
+    import notify
+    from helpers import capture_notes
+    sent = capture_notes(monkeypatch)
+    assert _post(live, {"title": "#7 세션이 멈췄다", "kind": "alert"}) == (200, {"ok": True})
+    conn = tracker.connect()
+    try:
+        row = conn.execute("SELECT kind, refs FROM notification").fetchone()
+    finally:
+        conn.close()
+    assert row["kind"] == "other"
+    assert _json.loads(row["refs"])["lane"] == "alert"
+    assert len(sent) == 1 and sent[0]["lane"] == "alert"
+    assert sent[0]["mode"] == notify.LANE_DEFAULT["alert"] == "sound"      # 이상 갈래 공장값(소리)
+    assert sent[0]["title"].startswith("이상 · ")
+
+
+@pytest.mark.parametrize("kind", ["", "done", "ask"])
+def test_api_notify_other_kinds_carry_no_lane_override(live, kind):
+    import json as _json
+    assert _post(live, {"title": "t", "kind": kind})[0] == 200
+    conn = tracker.connect()
+    try:
+        refs = conn.execute("SELECT refs FROM notification").fetchone()["refs"]
+    finally:
+        conn.close()
+    assert "lane" not in (_json.loads(refs) if refs else {})
+
+
+def test_api_notify_bad_kind_message_names_alert(live):
+    status, obj = _post(live, {"title": "t", "kind": "장난"})
+    assert status == 400 and "alert" in obj["error"]

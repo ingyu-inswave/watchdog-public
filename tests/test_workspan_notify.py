@@ -120,11 +120,13 @@ def test_work_done_body_words(conn):
     assert workspan.done_body(w) == f"처음 일 — {s[5:10]} {s[11:16]} 시작, 이슈 3건이 모두 닫혔다(마지막 #{b})"
 
 
-def test_work_done_rings_phone():
-    """요구 종류다 — 통지면 기본 설정(`phone_notice=hold`)에서 폰에 안 가고 배지에도 안 남는다(승인 20134.7 답 3)."""
+def test_work_done_reaches_phone():
+    """요구 종류다 — 통지면 폰에 안 가고 배지에도 안 남는다(승인 20134.7 답 3). 결과 갈래라 공장값은 조용히 폰에
+    간다(#20415 판 2 — 옛 「중요도대로」 빈 값을 갈음, 알림함만이 아니다)."""
     assert "work_done" in notify.KINDS
     assert notify.is_notice("work_done") is False
-    assert notify.deliver_of("work_done", {"phone_notice": "hold"}) == ""
+    assert notify.lane_of("work_done") == "result"
+    assert notify.deliver_of("work_done", {"phone_notice": "hold"}) == "quiet"
     assert notify.phone_class("work_done", 3, explicit="", reply=False) == "check"
 
 

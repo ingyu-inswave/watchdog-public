@@ -228,7 +228,7 @@ def _bundle_lost(iid, rid, exc):
     try:
         import notify
         notify.emit_detail("team", msg, body=f"#{iid} 리포트 {rid}", url=f"{config.OPS_SVC_BASE}/issues/{iid}",
-                           issue_id=iid)
+                           issue_id=iid, about="", gist=f"리포트 {rid} 의 묶음을 못 썼다 — 본문만 남았다")
     except Exception as e:  # noqa: BLE001 — 알림 실패가 저장을 멈추지 않는다
         print(f"[issue_report] 알림 실패: {e!r}", file=sys.stderr)
 

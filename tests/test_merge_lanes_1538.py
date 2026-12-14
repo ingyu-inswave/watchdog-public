@@ -441,7 +441,7 @@ def test_deploy_after_drain_gives_up_when_the_deploy_lock_stays_busy(monkeypatch
                         lambda key, fresh=False: {"path": "/x", "base": "main", "deploy": {"cmd": ["bin/d"]}})
     logs, notes = [], []
     monkeypatch.setattr(merge_worker, "_log", lambda conn, iid, line: logs.append(line))
-    monkeypatch.setattr(merge_worker, "_notify", lambda row, title, msg, kind="", dedup="": notes.append(kind))
+    monkeypatch.setattr(merge_worker, "_notify", lambda row, title, msg, kind="", dedup="", **_kw: notes.append(kind))
     f = _hold_deploy()
     try:
         out = {}

@@ -28,6 +28,10 @@
 더한다. spec 의 계약은 `retention.make_place` 다. 측정은 콘솔 밖(배치가 띄우는 `retention.py measure`)에서도 돌므로
 `load_headless` 의 `"retention"` 종류다.
 
+타이머 자리(`reg.timer`, 이슈 #20223 판 2): 플러그인이 화면(`/batch`)에 보일 systemd 타이머를 허용 목록(`timers.allowlist`)에
+더한다. 핵심 여섯은 `timers.CORE_TIMERS` 가 든다. 보기 갈래는 user·system 뿐이고(engine 은 핵심만), 화면 글이 명령이 되지
+않도록 등록은 코드에서만 생긴다. 타이머 상태 캐시는 콘솔 밖(batch tick)에서도 채우므로 `load_headless` 의 `"timers"` 종류다.
+
 화면 보기(`reg.view`, 이슈 #2348 판 3): 코어 화면 하나(지금은 `/plan`)의 나눔 단추에 보기 칸을 더한다. 코어 보기
 이름(`RESERVED_VIEWS`)은 못 쓰고, key 가 겹치면 그 플러그인을 끈다. 계약은 `plan.render_page` 머리말.
 
@@ -130,6 +134,10 @@ FRAGMENT_SLOTS = ("infra.row",     # `ui.kv_row` 행(들)을 낸다 — 현황 �
                   # 않으면 이슈 상세의 빈 카드 묶음으로 간다. 값이 글이 아니라 `fragment_results` 로 읽는다.
                   "issue.chat_card",
                   "batch.footer",      # 이슈 #1051: 배치 화면 맨 아래 줄 — fn() -> html
+                  # 이슈 #20223 판 1: 배치 화면 자리 판 안 조각 — fn() -> {"place": 저장소 키, "at": "server" | "end", "html": html} | None.
+                  # `server` 는 그 판 「공용 · 팀 서버가 돌린다」 갈래 안 한 줄(상자·아이콘·거르기 글은 핵심이 단다), `end` 는 그 판 끝.
+                  # 그 키가 이 관제소에 등록되지 않았거나 판이 안 서면 바닥(`batch.footer` 자리)에 선다. 값이 글이 아니라 `fragment_results` 로 읽는다
+                  "batch.place",
                   # 이슈 #1214: 옛 「지금」 화면 토큰 칩 — fn(place) -> html, place 는 "head"·"card". 그리는 화면은 없다(#20145 판 2).
                   # 남기는 까닭: 개인 계정 플러그인이 아직 이 자리에 등록하고, 이름이 빠지면 `fragment` 가 ValueError 로 그 플러그인
                   # 싣기를 깬다. 개인 쪽 등록을 먼저 걷은 뒤에 이 이름을 지운다(#20192).
@@ -182,13 +190,17 @@ def screen_views(screen):
     """화면 `screen` 의 보기 목록(나눔 단추 순서) — 없는 화면이면 빈 목록. 부를 때 모듈 전역을 읽는다."""
     return list(SCREEN_VIEWS.get(screen, ()))
 # 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
-HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "resolvers")
+HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "timers", "resolvers")
 # 검색 파일 출처(판 E) {갈래: (플러그인, list_fn, read_fn, 접두)} — 콘솔 프로세스에서만 찬다.
 SEARCH_SOURCES = {}
 # 백업 대상(판 E) [(플러그인, "tree", 이름, path_fn)] — 콘솔은 load_all, bin/backup-state 는 load_headless.
 BACKUPS = []
 # 보관 대장 자리(이슈 #2325) [(플러그인, 키, spec)] — 콘솔은 load_all, `retention.py measure` 는 load_headless.
 RETENTIONS = []
+# 타이머 자리(이슈 #20223 판 2) [(플러그인, 유닛, 이름, 갈래, owner)] — 콘솔은 load_all, 캐시를 채우는 batch tick 은 load_headless.
+TIMERS = []
+# 타이머 끄기 확인 글 한 줄(화면 결정서 T14) {유닛: 글} — `reg.timer(note=…)` 가 채운다. 실린 타이머(`TIMERS`)의 것만 화면에 선다.
+TIMER_NOTES = {}
 # 콘솔 문맥(판 G, 이름 → 함수) — `load_all` 이 Host 의 `context` 로 채운다. 지금 콘솔이 넘기는 키는 없다
 # (`console.PLUGINS`; 옛 넷 `peek_agents`·`agents_or_none`·`load_snapshot`·`request_host` 는 오늘 화면과 함께 걷었다).
 CONSOLE_CTX = {}
@@ -276,6 +288,8 @@ class Reg:
         self.search_sources = []  # [(갈래, list_fn, read_fn, 접두)] — ⑦ 검색 출처(판 E)
         self.backups = []       # [("tree", 이름, path_fn)] — ⑥ 백업 대상(판 E)
         self.retentions = []    # [(키, spec)] — 보관 대장 자리(이슈 #2325)
+        self.timers = []        # [(유닛, 이름, 갈래, owner)] — 타이머 자리(이슈 #20223 판 2)
+        self.timer_notes = {}   # {유닛: 끄기 확인 글 한 줄} — 타이머 자리(이슈 #20223 판 2 Task 4)
         self.views = []         # [(화면, key, label, render, after)] — 화면 보기(이슈 #2348 판 3)
         self.schemas = []       # [(sql, on_issue_delete)] — ④ 표(판 G)
         self.settings = []      # [(spec, group)] — ⑥ 설정 항목(판 G)
@@ -335,6 +349,22 @@ class Reg:
         if any(k == key for k, _s in self.retentions):
             raise ValueError(f"보관 대장 키가 겹친다: {key}")
         self.retentions.append((key, dict(spec)))
+
+    def timer(self, unit, name, *, kind="user", owner=None, note=""):
+        """타이머 자리(이슈 #20223 판 2). `unit` 은 `.timer`·`.service` 를 뗀 유닛 이름, `name` 은 화면 한글 이름, `kind` 는
+        user(켜고 끄기·지금 돌리기)·system(보기만), `owner` 는 화면이 이 타이머를 놓을 자리(저장소 키 — 비면 「저장소 밖」,
+        배치 잡의 `owner` 와 같다)다. `note` 는 화면 끄기 확인 글에 더할 한 줄(그 타이머를 끄면 무엇이 멈추나)이다. 꼴은
+        `timers.check_entry` 가 정본이라 여기서 미리 재고 잘못된 자리는 등록 때 그 플러그인을 끈다. 핵심 타이머·다른
+        플러그인과의 겹침은 싣는 쪽(`_timers_check`)이 잰다."""
+        import timers
+        timers.check_entry(unit, name, kind, owner)
+        if not isinstance(note, str):
+            raise ValueError(f"타이머 note 는 글이다: {unit}")
+        if any(u == unit for u, _n, _k, _o in self.timers):
+            raise ValueError(f"타이머 유닛이 겹친다: {unit}")
+        self.timers.append((unit, name, kind, owner))
+        if note.strip():
+            self.timer_notes[unit] = note.strip()
 
     def prefix(self, path_prefix, fn):
         """GET 접두 행. `path_prefix` 로 시작하는 경로를 전부 `fn` 이 받는다(`fn` 계약은 `get` 과 같다)."""
@@ -663,6 +693,20 @@ def _retention_check(entries, taken=None):
             raise ValueError(f"보관 대장 키를 이미 누가 쓴다: {key}")
 
 
+def _timers_check(entries, taken=None):
+    """타이머 유닛이 핵심 타이머(`timers.CORE_TIMERS`)나 이미 실린 플러그인 타이머와 겹치면 거절한다."""
+    if not entries:
+        return
+    import timers
+    core = {u for u, _n, _k in timers.CORE_TIMERS}
+    names = [u for _p, u, _n, _k, _o in (TIMERS if taken is None else taken)]
+    for unit, _name, _kind, _owner in entries:
+        if unit in core:
+            raise ValueError(f"타이머 유닛이 핵심 타이머와 겹친다: {unit}")
+        if unit in names:
+            raise ValueError(f"타이머 유닛을 이미 누가 쓴다: {unit}")
+
+
 def _views_check(plugin, entries, taken):
     """보기 key 가 이미 실린 다른 플러그인 key 와 겹치거나 `after` 가 모르는 key 면 거절한다. `after` 는 이미 실린
     보기나 이 플러그인이 앞서 등록한 보기만 가리킨다."""
@@ -744,6 +788,8 @@ class Host:
     search_sources : 갈래 → (플러그인, list_fn, read_fn, 접두) 딕셔너리 — 기본은 모듈의 `SEARCH_SOURCES`(판 E).
     backups : [(플러그인, "tree", 이름, path_fn)] — 기본은 모듈의 `BACKUPS`(판 E).
     retentions : [(플러그인, 키, spec)] — 기본은 모듈의 `RETENTIONS`(보관 대장, 이슈 #2325).
+    timers : [(플러그인, 유닛, 이름, 갈래, owner)] — 기본은 모듈의 `TIMERS`(타이머 자리, 이슈 #20223 판 2).
+    timer_notes : 유닛 → 끄기 확인 글 딕셔너리 — 기본은 모듈의 `TIMER_NOTES`(같은 자리, `reg.timer(note=…)`).
     views : 화면 → [View] 딕셔너리 — 기본은 모듈의 `SCREEN_VIEWS`(화면 보기, 이슈 #2348 판 3).
     check_schema(entries) · add_schema(entries) : 표 묶음(④, `[(플러그인, sql, on_issue_delete)]`)을
         검사 / 넣는다(판 G — `tracker.check_plugin_schema`·`add_plugin_schema`).
@@ -776,6 +822,8 @@ class Host:
     search_sources: dict = dataclasses.field(default_factory=lambda: SEARCH_SOURCES)
     backups: list = dataclasses.field(default_factory=lambda: BACKUPS)
     retentions: list = dataclasses.field(default_factory=lambda: RETENTIONS)
+    timers: list = dataclasses.field(default_factory=lambda: TIMERS)
+    timer_notes: dict = dataclasses.field(default_factory=lambda: TIMER_NOTES)
     views: dict = dataclasses.field(default_factory=lambda: SCREEN_VIEWS)
     check_schema: object = _schema_check
     add_schema: object = _schema_add
@@ -929,6 +977,10 @@ def load_headless(kinds, env=None, plugins_dir=None):
                 elif kind == "retention":
                     _retention_check(reg.retentions)
                     RETENTIONS.extend((name, *r) for r in reg.retentions)
+                elif kind == "timers":
+                    _timers_check(reg.timers)
+                    TIMERS.extend((name, *t) for t in reg.timers)
+                    TIMER_NOTES.update(reg.timer_notes)
                 elif kind == "schema":
                     schemas = [(name, sql, hook) for sql, hook in reg.schemas]
                     _schema_check(schemas)
@@ -1028,6 +1080,7 @@ def _load_one(host, name, d):
         _search_check(reg.search_sources, host.search_sources)
         _backups_check(reg.backups, host.backups)
         _retention_check(reg.retentions, host.retentions)
+        _timers_check(reg.timers, host.timers)
         _views_check(name, reg.views, host.views)
         _scope_check(reg)
         schemas = [(name, sql, hook) for sql, hook in reg.schemas]
@@ -1062,6 +1115,8 @@ def _load_one(host, name, d):
         host.search_sources[kind] = (name, list_fn, read_fn, prefix)
     host.backups.extend((name, *b) for b in reg.backups)
     host.retentions.extend((name, *r) for r in reg.retentions)
+    host.timers.extend((name, *t) for t in reg.timers)
+    host.timer_notes.update(reg.timer_notes)
     _views_add(name, reg.views, host.views)
     host.add_schema(schemas)
     host.add_settings(reg.settings)
@@ -1136,5 +1191,8 @@ def report(results, emit=None, today=None):
 
 def _emit(r, msg, dedup):
     import notify
+    # 갈 화면이 없어 주소는 안 준다(플러그인 목록 화면이 없다) — 종류 기본은 기록이라 이상 갈래(`lane`)로 올린다(이슈 #20415 판 3)
     notify.emit("other", f"플러그인 꺼짐: {r.name or r.path}", body=r.reason[:400],
-                prio=4, dedup=dedup, tags=["warning"])
+                prio=4, dedup=dedup, tags=["warning"],
+                lane="alert", about=(r.name or os.path.basename(str(r.path or "")) or "플러그인")[:40],
+                gist="플러그인이 실패해 꺼졌다 — 콘솔은 떴다")

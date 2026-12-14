@@ -61,6 +61,8 @@ def run(days=OLDER_THAN_DAYS):
         notify.emit("mail_draft",
                     f"임시보관함에서 {days}일 넘은 초안 {moved}건을 휴지통으로 옮겼다",
                     body="휴지통에서 30일 동안 되살릴 수 있다.",
-                    url=TRASH_URL, prio=3)
+                    url=TRASH_URL, prio=3,
+                    about="임시보관함 초안 정리",
+                    gist=f"{days}일 넘은 초안 {moved}건을 휴지통으로 옮겼다")
     return True, (f"초안 {res.get('total', 0)}통 — {days}일 넘은 {moved}건 휴지통으로"
                   f"(남은 {res.get('left', 0)}통){tail}")

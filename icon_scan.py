@@ -70,8 +70,8 @@ def _constant_icons():
             | {ic for _v, _n, ic in talkview.VIEWS}
             # 통합검색 창의 아이콘 표(이슈 #1409, UX 10절) — 딕트 값이라 같은 성격이다.
             | set(searchui.ICONS.values())
-            # 알림 갈래 아이콘(이슈 #2308 판 3) — `BRANCHES` 딕트의 (이름, 아이콘) 둘째 열.
-            | {ic for _n, ic in notifications.BRANCHES.values()}
+            # 알림 갈래 아이콘(이슈 #20415 판 2) — `LANE_ICON` 딕트의 (이름, 아이콘) 둘째 열.
+            | {ic for _n, ic in notifications.LANE_ICON.values()}
             # 대시보드 판정 아이콘(이슈 #2386 판 2) — `dash_model.VERDICT` 딕트 룩업으로 내보내
             # 소스 스캔이 못 본다. 로딩 아이콘도 같다.
             | {ic for ic, _w in dash_model.VERDICT.values()}
@@ -88,6 +88,8 @@ def _constant_icons():
             | {ic for _k, _n, ic in codeview.FILE_ACTS}
             # 이슈 목록 「이 화면」 칸(이슈 #20111 판 4) — 보기 셋 아이콘 딕트와 「더 보기」 튜플
             | set(flow_view.VIEW_ICONS.values()) | {flow_view.MORE_ACT[2]} | {flow_view.ONELINE_ACT[2]} | {flow_view.BLOCK_ICON}
+            # 세션이 연 행의 제목 앞 표지(이슈 #20413) — `flow_view.AUTO_ICON` 상수를 `ui.icon(AUTO_ICON)` 로 그린다.
+            | {flow_view.AUTO_ICON}
             # 이슈 상세 「이 화면」 칸 일곱(이슈 #20111 판 4 결정 47) — `(열쇠, 이름, 아이콘)` 튜플의 아이콘 열
             | {ic for _k, _n, ic in issues.DETAIL_ACTS}
             # 내 요청 화면의 상태 아이콘(이슈 #20161) — `myreq_view.STATE_ICON` 딕트 룩업으로 그린다.

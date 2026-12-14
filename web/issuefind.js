@@ -126,20 +126,6 @@
     });
     each(r.querySelectorAll('[data-key^="halt-"]'), function(x){ x.hidden = !!q; });    /* 정지 행은 이슈가 아니다 */
     foldsWhileFiltering(r, q);
-    /* 접힌 구획 「세션이 연 이슈」(`details[data-auto]`, 이슈 #20259 판 C 판단 7) — 거르는 동안은 펴서 맞는 행을 보이고(기억은 안
-       바꾼다), 글을 지우면 그 기기 기억(flow.js `_wfAutoOpen`)으로 돌린다. 갈래 덧글(`data-abrk`)은 거르기 전 수라 거르는 동안 숨고,
-       층 머리 수(`data-aln`)는 보이는 센 행 수다 */
-    if (view === 'turn') each(r.querySelectorAll('details[data-auto]'), function(d){
-      if (q) d.open = true; else if (window._wfAutoOpen) window._wfAutoOpen(r);
-      each(d.querySelectorAll('[data-abrk],[data-amore]'), function(b){ b.hidden = !!q; });   /* 「더 보기」는 아래 층 머리 판정 전에 숨긴다 */
-      each(d.querySelectorAll('[data-aln]'), function(c){
-        var h = c.closest('[aria-level]'), x = h ? h.nextElementSibling : null, k = 0;
-        for (; x && !x.hasAttribute('aria-level'); x = x.nextElementSibling)
-          if (x.hasAttribute('data-title') && !x.hidden && !x.hasAttribute('data-other') && !x.hasAttribute('data-wwait')) k++;
-        if (!c.hasAttribute('data-n0')) c.setAttribute('data-n0', c.textContent);
-        c.textContent = q ? String(k) : c.getAttribute('data-n0');
-      });
-    });
     /* 차례별 접이 — 안에 보이는 행이 없으면 손잡이째 숨긴다 */
     if (view === 'turn') each(r.querySelectorAll('details'), function(d){
       var rs = d.querySelectorAll('[data-title]'), on = false;

@@ -55,7 +55,8 @@ def check_calendar(fetch_fn, now=None, emit_fn=None):
         emit(kind="cal_soon", title=f"🕒 곧 시작: {ev['title']}",
              body=ev["when"], url=f"{config.OPS_SVC_BASE}/assist",
              tags=["alarm_clock"],
-             dedup=f"cal:{ev['id']}:{ev['start_iso']}")
+             dedup=f"cal:{ev['id']}:{ev['start_iso']}",
+             about=ev["title"], gist=f"곧 시작 — {ev['when']}" if ev["when"] else "곧 시작")
 
 
 def calendar_tick(now):

@@ -55,7 +55,8 @@ def _wait(conn, monkeypatch, me, rival, rid, branch):
 
 @pytest.fixture
 def scene(conn, monkeypatch, launches):
-    """#2294 꼴 — 앞서 `old` 를 기다렸다 깬 이슈가 지금은 `rival` 의 요청을 기다린다. 두 이슈 모두 확정 선행으로 남아 있다."""
+    """#2294 꼴 — 앞서 `old` 를 기다렸다 깬 이슈가 지금은 `rival` 의 요청을 기다린다. `old` 선행은 깰 때 지워지고(이슈
+    #20271) `rival` 만 확정 선행으로 남는다 — 고치기 전에는 둘 다 남아 `old` 의 아무 착지에나 깼다."""
     old, rival, me = (tracker.create(conn, t, size="M") for t in ("앞서 기다린 이슈", "지금 기다리는 이슈", "대기자"))
     first = _req(conn, old, "old-a")
     _wait(conn, monkeypatch, me, old, first, "old-a")
@@ -101,9 +102,13 @@ def test_other_landing_keeps_the_wait_then_the_awaited_one_wakes(conn, scene, la
     assert tuple(r) == (0, ""), "깨울 일이 없었던 것이라 요약·알림이 없다"
     assert notes == []
     mine = [t for t in _texts(conn, me) if t.startswith("[머지 대기 유지]")]
-    assert len(mine) == 1
-    assert f"#{scene[who]} other-b 머지 완료({SHA[:7]})" in mine[0]
-    assert f"큐 {scene['rid']}(#{scene['rival']} rival-a)" in mine[0]
+    if who == "old":
+        # 이슈 #20271 — 앞 대기가 건 `old` 선행은 깰 때 지워져 `old` 착지의 후보가 아니다(유지 줄도 없다)
+        assert mine == [] and scene["old"] not in [d["id"] for d in tracker.deps_of(conn, me)]
+    else:
+        assert len(mine) == 1
+        assert f"#{scene[who]} other-b 머지 완료({SHA[:7]})" in mine[0]
+        assert f"큐 {scene['rid']}(#{scene['rival']} rival-a)" in mine[0]
 
     r = _land(conn, scene["rival"], scene["rid"], "rival-a")
     assert launches == [me] and r[0] == 1 and not _waiting(conn, me)

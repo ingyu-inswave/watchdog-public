@@ -95,7 +95,7 @@ CORE_MODULES = frozenset({
     "dash_viz",                          # 대시보드 그림 — 행 막대·판 그림·한도 막대 인라인 SVG(#2386 판 2)
     "dashboard_page",                    # 「대시보드」 화면 /dashboard — 셸 뼈대와 다시 세는 본문(#2386 판 2)
     # 핵심 — 알림함과 알림 단일 경로
-    "notify", "notifications", "todos",
+    "notify", "notifshape", "notifications", "todos",
     "todos_model",                       # 할 일 한 화면의 재료 — 일곱 갈래 이름·기다린 시간·내 차례 이슈(#2145)
     "permask",                           # 권한 요청 폰 답 — 요청 표·1회용 키·알림·답하는 화면(#1992)
     # 핵심 — 이슈 트래커(결정·리포트·프로젝트 포함)
@@ -112,6 +112,7 @@ CORE_MODULES = frozenset({
     "teamver",                           # 콘솔과 팀 서버의 판 상태·띠(#2294 판 D)
     "teamschema",                        # 팀 사본 동기화의 표·보낼 칸 트리거·`sync_applying` 표지(#2294 판 C 3.3)
     "teamapply",                         # 받은 변경을 로컬 사본에 넣기·레포·프로젝트 부딪힘(#2294 판 C 3.7)
+    "teamjobs",                          # 팀 작업 사본·읽기·손잡이 — 서버가 일정과 장부를 들고 실행기가 돌린다(#20223 판 3)
     "teamsync",                          # 팀 사본 동기화의 바탕 — 설정 키·서버 부르기·끊김·거절 표시(#2294 판 C)
     "workspan",                          # 이어 생긴 이슈와 일(work) — from_id 채우기·일 계산(#20134 판 2)
     "teampush",                          # 보내기·접기·얼리기·바꿔 달기(#2294 판 C 3.4·3.5)
@@ -235,6 +236,7 @@ CORE_MODULES = frozenset({
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
+    "nextcard",                          # 작업 탭 「다음 처리」 카드 후보·그림(#20421)
     "donefacts",                         # 끝난 행 사실 — 후속 찾기·리포트·세션 수(#2417)
     "made_view",                         # 이슈 화면 「만든 순」 보기(#2344 판 2)
     "newissue",                          # 이슈 화면 「새 이슈 판」 — 폼·한 번 길(#2344 판 3)
@@ -278,6 +280,7 @@ CORE_MODULES = frozenset({
     "tick",                              # 주기 작업 자리(⑤)와 핵심 tick 러너
     "selfcheck",                         # 핵심 자체 점검 — 백업 신선도와 TLS 만료(#1051)
     "retention",                         # 보관 정책 대장 — 자리 측정·기록·전이 알림(#2325)
+    "timers",                            # 이 기계의 systemd 타이머 — 허용 목록·상태 판정·캐시·끈 기록(#20223 판 2)
     "retract",                           # 해소된 폰 알림 거두기 — tick 이 돈다(#2354)
     "retention_page",                    # 「보관 현황」 화면 /retention(#2325)
     "state",                             # 상태 파일 load/save/전이

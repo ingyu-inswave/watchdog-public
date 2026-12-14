@@ -22,6 +22,8 @@
 지웠다(이슈 #1051, 결정 1049.10).
 """
 
+import re
+
 import batch
 import tracker
 from helpers import LiveConsole
@@ -144,18 +146,21 @@ def test_the_batch_screen_has_no_retired_option(monkeypatch):
 
 
 def test_batch_footer_slot_empty_without_plugins(monkeypatch):
-    """배치 화면 맨 아래 줄은 조각 자리 `batch.footer` 다(이슈 #1051). 조각이 없으면 그 문단이 없고,
-    핵심 설명 문단(`batch.timer`)은 남는다."""
+    """배치 화면 맨 아래 줄은 조각 자리 `batch.footer` 다(이슈 #1051). 자리 판 안 조각은 `batch.place` 다(이슈 #20223). 조각이 없으면
+    그 문단이 없고, 핵심 설명 문단(`batch.timer`)은 남는다."""
     import console
     import plugin_registry
-    assert "batch.footer" in plugin_registry.FRAGMENT_SLOTS
+    assert {"batch.footer", "batch.place"} <= set(plugin_registry.FRAGMENT_SLOTS)
     monkeypatch.setitem(plugin_registry.FRAGMENTS, "batch.footer", [])
+    monkeypatch.setitem(plugin_registry.FRAGMENTS, "batch.place", [])
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     with LiveConsole() as c:
         code, html = c.get("/batch")
     assert code == 200
     assert "<code>batch.timer</code>" in html
-    assert "팀 서버" not in html and "nightly/" not in html
+    # 화면 글만 본다 — 인라인 스크립트·스타일은 팀 서버 갈래(이슈 #20223 판 3)의 글을 늘 싣는다
+    shown = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", html, flags=re.S)
+    assert "팀 서버" not in shown and "nightly/" not in shown
     assert not hasattr(batch, "NIGHTLY_BOT_BASE")
 
 

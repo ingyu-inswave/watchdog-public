@@ -137,10 +137,10 @@ def test_notificationclose_records_a_close_event():
 
 
 def test_sw_comment_and_header_do_not_claim_old_status_close():
-    """상태 카드는 늘 선다 — 화면 스크립트의 거두기 정규식에 `wd.status` 가 없다."""
+    """상태 카드는 늘 선다 — 화면 스크립트의 거두기 정규식에 `wd.status` 가 없다(원장 행 `n<id>` 와 결정 장 `wd.dec.<이슈>` 만 묻는다)."""
     js = _read(WEBPUSH)
     line = next(ln for ln in js.splitlines() if "shown = (await r.getNotifications())" in ln)
-    assert r"n\d+" in line and "wd" not in line
+    assert r"n\d+" in line and r"wd\.dec\.\d+" in line and "wd.status" not in line and "wd.talk" not in line
     assert "답할 결정이 없을 때 닫는다" not in js
 
 
@@ -294,3 +294,99 @@ def test_acct_card_sounds_and_renotifies_only_with_wds():
     assert got == [["s", False, True, "wd.acct"], ["q", True, False, "wd.acct"]]
     src = _read(SW)
     assert "var ACCT = 'wd.acct'" in src and "opts.tag === ACCT" in src
+
+
+def test_look_dec_tag():
+    """이슈 #20415 — 결정 장(`wd.dec.<이슈>`)은 소리 나는 할 일 그림이다."""
+    got = _sw("OUT = look('wd.dec.77', '/wd/decisions?d=5');")
+    assert got == {"silent": False, "badge": A + "badge-radar-todo-96.png", "icon": A + "notif-todo-192.png"}
+
+
+def test_look_quiet_query():
+    """이슈 #20415 — 주소 쿼리 `wds=0` 은 그 장의 그림은 두고 소리만 끈다. 쿼리가 없으면 지금대로."""
+    got = _sw("OUT = [look('i9', '/wd/batch?wds=0'), look('wd.dec.77', '/wd/decisions?d=5&wds=0'), look('i9', '/wd/batch'),"
+              "look('n3', '/wd/notifications?wds=0')];")
+    ico = A + "i.png"
+    assert got == [
+        {"silent": True, "badge": A + "badge-radar-96.png", "icon": ico},
+        {"silent": True, "badge": A + "badge-radar-todo-96.png", "icon": A + "notif-todo-192.png"},
+        {"silent": False, "badge": A + "badge-radar-96.png", "icon": ico},
+        {"silent": True, "badge": A + "badge-radar-todo-96.png", "icon": A + "notif-todo-192.png"},
+    ]
+
+
+def test_look_status_ignores_wds0():
+    """맨 위 카드는 `wds=1` 만 읽는다 — `wds=0` 은 소리 판정을 바꾸지 않는다(원래 조용, 울릴 때만 `wds=1`)."""
+    got = _sw("OUT = [look('wd.status', '/wd/?wdc=new&wdn=1&wds=0'), look('wd.status', '/wd/?wdc=new&wdn=1&wds=1'),"
+              "look('wd.acct', '/wd/issues?wds=0'), look('wd.acct', '/wd/issues?wds=1')];")
+    assert [g["silent"] for g in got] == [True, False, True, False]
+
+
+def test_renotify_dec():
+    """이슈 #20415 — 결정 장은 같은 표지로 바꿔 껴도 소리가 나게 renotify, 조용한 장(`wds=0`)은 renotify 없이 조용히."""
+    got = _sw("await push({title: 'd', tag: 'wd.dec.77', eventId: '1', url: '/wd/decisions?d=5'});"
+              "await push({title: 'q', tag: 'wd.dec.77', eventId: '2', url: '/wd/decisions?d=5&wds=0'});"
+              "OUT = log.map(function(l){ return [l.title, !!l.o.silent, !!l.o.renotify, l.o.tag]; });")
+    assert got == [["d", False, True, "wd.dec.77"], ["q", True, False, "wd.dec.77"]]
+
+
+_LANES = [("ask", "답 필요"), ("alert", "이상"), ("result", "결과"), ("log", "기록")]
+
+
+def test_look_lane_icon_by_title_head():
+    """이슈 #20415 판 3 — 제목 머리 말 + ` · ` 이면 `n<id>`·`i<id>`·`wd.dec.<이슈>` 의 큰 아이콘이 갈래 그림. 작은 아이콘·소리는 그대로."""
+    for lane, head in _LANES:
+        icon = A + f"notif-lane-{lane}-192.png"
+        got = _sw("OUT = [look('n1', '', %s), look('i2', '', %s), look('wd.dec.3', '/wd/decisions?d=5', %s)];"
+                  % tuple([json.dumps(head + " · 제목")] * 3))
+        assert got == [
+            {"silent": False, "badge": A + "badge-radar-todo-96.png", "icon": icon},
+            {"silent": False, "badge": A + "badge-radar-96.png", "icon": icon},
+            {"silent": False, "badge": A + "badge-radar-todo-96.png", "icon": icon},
+        ], lane
+
+
+def test_look_lane_icon_leaves_talk_status_acct_and_unshaped_titles_alone():
+    """답(`wd.talk`)·맨 위 카드·한도 카드는 제목과 상관없이 지금 그대로, 머리 말 없는(옛·머리 말만 붙은) 제목은 갈래 그림이 아니다."""
+    head = json.dumps("답 필요 · 제목")
+    got = _sw("OUT = [look('wd.talk.7', '', %s), look('wd.status', '/wd/?wdc=calm&wdn=1', %s),"
+              "look('wd.acct', '/wd/issues?wds=1', %s), look('n1', '', '이슈 제목'), look('n1', '', '답 필요 제목'),"
+              "look('n1', '', '제목 · 답 필요 · x'), look('i2', '', '이상'), look('n1', '')];" % (head, head, head))
+    ico, todo = A + "i.png", A + "notif-todo-192.png"
+    assert [g["icon"] for g in got] == [A + "notif-reply-192.png", A + "notif-calm-192.png", ico, todo, todo, todo, ico, todo]
+
+
+def test_sw_lane_head_table_equals_notify_lane_head():
+    """sw.js 의 머리 말 → 갈래 표 키가 `notify.LANE_HEAD` 값과 같고, 그림 이름이 콘솔 자산에 있다."""
+    import re
+    import console
+    import notify
+    src = _read(SW)
+    table = dict(re.findall(r"'([^']+)': 'notif-lane-(\w+)-192\.png'", src[src.index("var LANE_ICON"):src.index("function laneIcon")]))
+    assert {h: lane for h, lane in table.items()} == {v: k for k, v in notify.LANE_HEAD.items()}
+    for lane in notify.LANE_HEAD:
+        assert f"notif-lane-{lane}-192.png" in console.ASSET_STATIC
+
+
+def test_push_unflattens_only_last_arrow_when_title_has_lane_head():
+    """갈래 제목이면 본문의 마지막 ` → ` 하나만 줄바꿈으로(요지 안의 화살표는 그대로), 머리 말 없는 옛 알림·화살표 없는 본문은 그대로."""
+    got = _sw("await push({title: '답 필요 · 배포', body: 'A → B 고침 → 이슈 20415', tag: 'n1', eventId: '1'});"
+              "await push({title: '기록 · 끝', body: '요지만', tag: 'i2', eventId: '2'});"
+              "await push({title: '옛 제목', body: '요지 → 갈 곳', tag: 'n3', eventId: '3'});"
+              "await push({title: '결과 · 이미 줄바꿈', body: '요지\\n→ 곳', tag: 'n4', eventId: '4'});"
+              "await push({title: '이상 · x', tag: 'n5', eventId: '5'});"
+              "OUT = log.map(function(l){ return [l.o.body, l.o.icon]; });")
+    assert got == [
+        ["A → B 고침\n→ 이슈 20415", A + "notif-lane-ask-192.png"],
+        ["요지만", A + "notif-lane-log-192.png"],
+        ["요지 → 갈 곳", A + "notif-todo-192.png"],
+        ["요지\n→ 곳", A + "notif-lane-result-192.png"],
+        ["", A + "notif-lane-alert-192.png"],
+    ]
+
+
+def test_icon_test_button_also_shows_four_lanes():
+    """아이콘 시험이 갈래 넷(제목 머리 말 + 본문 `요지\\n→ 갈 곳`)을 더 띄운다."""
+    js = _read(WEBPUSH)
+    for lane, head in _LANES:
+        assert f"notif-lane-{lane}-192.png" in js and head + " · " in js, lane

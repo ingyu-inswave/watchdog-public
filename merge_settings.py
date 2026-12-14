@@ -237,12 +237,14 @@ def _manifest(repo, er):
     return repos.validate_manifest(er.get("manifest_text") or "", base=repo["base"])
 
 
-def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None, gated=None):
-    """저장소 카드 하나 — `<article class="card rc" id="merge-<키>" tabindex="-1">`(`/settings#merge-<키>` 로 오면 초점이 선다)."""
+def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None, gated=None, job=None):
+    """저장소 카드 하나 — `<article class="card rc" id="merge-<키>" tabindex="-1">`(`/settings#merge-<키>` 로 오면 초점이 선다).
+    `job` 이 이 카드의 잡이면 그 행이 착지 행이다(이슈 #20223 판 1 — `batch.merge_job_html(landed=True)`). 아니면 조용히 무시한다."""
     key = repo["key"]
     ek = ui.esc(key)
     on = bool(repo["enabled"])
-    state = (f'<span class="rstate st-ok">{ui.icon("check_circle")}켜짐</span>' if on
+    # 등록이 켜져 있다는 표시 — 스위치 모양 회색이다. 이 카드의 초록 체크는 지난 실행 「성공」 한 뜻이다(이슈 #20223 r3 판단 79)
+    state = (f'<span class="rstate st-on">{ui.icon("toggle_on")}켜짐</span>' if on
              else f'<span class="rstate st-off">{ui.icon("pause_circle")}꺼짐</span>')
     path = repo.get("manifest_path") or repos.DEFAULT_MANIFEST
     href = _decl_href(repo, er)
@@ -264,7 +266,8 @@ def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None
     back = back if batch.MERGE_BACK_RE.fullmatch(back) else ""
     if items:
         hint = batch.merge_push_hint(items)
-        rows = "".join(batch.merge_job_html(token, it, now, refs, back=back, hint=hint if it[4] == "push" else "")
+        rows = "".join(batch.merge_job_html(token, it, now, refs, back=back, hint=hint if it[4] == "push" else "",
+                                            landed=job is not None and it[0]["id"] == job)
                        for it in items)
         when = (batch.merge_banners(items, now, saved=saved, raced=raced, gated=gated)
                 + f'<ul class="jobs" data-mq-jobs>{rows}</ul>')
@@ -279,7 +282,7 @@ def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None
             f'<section class="blk blk-when"><div class="bh"><h4>시점</h4></div>{when}</section></article>')
 
 
-def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None, gated=None):
+def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None, gated=None, job=None):
     """설정 화면 「머지 큐」 절 전체 — 머리 글, 자동 실행 한 줄, 등록 순 저장소 카드. 읽기만 한다."""
     now = now or tracker._now()
     conn = tracker.connect()
@@ -291,7 +294,7 @@ def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None,
     names = repos.display_names([(r, repos.declared_label(er)) for r, er in pairs])
     if pairs:
         body = "".join(card_html(token, r, er, names[r["key"]], cards.get(r["key"], []), now, refs,
-                                 saved=saved, raced=raced, gated=gated) for r, er in pairs)
+                                 saved=saved, raced=raced, gated=gated, job=job) for r, er in pairs)
     else:
         body = f'<p class="meta">등록된 저장소가 없다 — <a href="{ui.base()}/repos">저장소 화면</a>에서 더한다</p>'
     return ('<section class="mset" id="sec-merge"><div class="mset-head"><h2>머지 큐</h2></div>'

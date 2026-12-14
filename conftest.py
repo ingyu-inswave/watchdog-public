@@ -998,7 +998,7 @@ def _isolate_branch_changes(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_batch_tables(monkeypatch):
+def _isolate_batch_tables(monkeypatch, tmp_path):
     """배치 표 넷과 지연 등록 상태를 테스트마다 핵심 기준으로 돌린다(판 D, Task 1+2 리뷰).
 
     표는 모듈 전역이고 플러그인 잡은 두 길로 들어온다 — 콘솔 import 때의 `load_all` 과
@@ -1046,6 +1046,12 @@ def _isolate_batch_tables(monkeypatch):
     monkeypatch.setattr(plugin_registry, "BACKUPS", list(plugin_registry.BACKUPS))
     # 보관 대장 자리(이슈 #2325)도 백업 대상과 같은 꼴로 덮는다.
     monkeypatch.setattr(plugin_registry, "RETENTIONS", list(plugin_registry.RETENTIONS))
+    # 타이머 자리(이슈 #20223 판 2)도 같은 꼴로 덮는다.
+    monkeypatch.setattr(plugin_registry, "TIMERS", list(plugin_registry.TIMERS))
+    # 타이머 캐시·끈 기록(이슈 #20426) — 덮지 않으면 `/batch` 시험이 이 기계의 운영 캐시(실제 타이머 실패)로 그려진다.
+    import timers
+    monkeypatch.setattr(timers, "CACHE_PATH", str(tmp_path / "timers-cache.json"))
+    monkeypatch.setattr(timers, "OFF_PATH", str(tmp_path / "timers-off.json"))
     # 판 G: 표 자리(④)·설정 자리(⑥). 설정 셋은 `defaults.add_specs` 가 갈아 끼우는 값이라
     # setattr 로 원래 값을 붙잡아 테스트 뒤 되돌린다. 채팅 프롬프트 조각의 지연 적재는
     # `batch._PLUGIN_JOBS_LOADED` 와 같은 이유로 「이미 했다」로 둔다.

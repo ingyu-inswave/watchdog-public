@@ -651,7 +651,7 @@ def test_launch_queue_comment_lists_the_spawn_site():
     assert refs == [], f"함수 값으로 넘기는 자리가 생겼다 — 「호출문 기준」 세기가 안 맞는다: {refs}"
     for mod, func in calls:
         assert f"{mod}.{func}" in src, f"launch_queue 주석에 호출 자리 {mod}.{func} 가 없다"
-    words = {9: "아홉", 10: "열", 11: "열하나", 12: "열둘"}
+    words = {9: "아홉", 10: "열", 11: "열하나", 12: "열둘", 13: "열셋", 14: "열넷"}
     assert len(calls) in words, "주석의 수 표기(위 words)를 늘려라"
     assert f"자리는 {words[len(calls)]}이다" in src, f"호출문이 {len(calls)}곳인데 주석의 수가 다르다"
 

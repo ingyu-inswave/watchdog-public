@@ -221,7 +221,7 @@ def test_g1_9_active_chip_is_always_visible_without_scrolling():
     """G1-9 는 켜진 칩이 가로 스크롤 칩 줄 밖이라 필터를 못 읽던 결함이었다. 이슈 #2308 판 3 은 칩을 여섯으로 줄이고
     줄을 감싸므로(판단 17) 켜진 칩은 늘 보인다 — 칩 줄을 옮기던 스크립트는 걷었다."""
     _emit("decision", "결정 필요")
-    html = notifications.render_page("tok", kind=("decision", "decision_resume"))
+    html = notifications.render_page("tok", lane="ask")
     tail = html[html.index('class="chips nchips"'):]
     assert "scrollLeft" not in tail[:tail.index("</form>")]
     assert '<a class="chip on" aria-current="true"' in tail
@@ -230,7 +230,7 @@ def test_g1_9_active_chip_is_always_visible_without_scrolling():
 def test_g1_12_unread_count_is_said_once_on_the_default_page():
     _emit("decision", "결정 필요", n=2)
     html = notifications.render_page("tok")
-    assert html.count("미확인 요구 2건") == 1
+    assert html.count("답 필요·이상 2건") == 1
     assert '<span class="pill warn">2</span>' not in html
     assert '<p class="sub">' not in html
 

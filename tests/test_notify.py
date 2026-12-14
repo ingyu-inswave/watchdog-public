@@ -2,9 +2,11 @@ import sqlite3
 
 import pytest
 
+import config
 import notify
 from helpers import _REAL_DISPATCH
 from helpers import capture_notes
+from helpers import notices_to_phone
 import tracker
 
 
@@ -54,6 +56,7 @@ def test_gate_falls_back_on_broken_pref():
 
 def test_emit_stores_and_sends(monkeypatch):
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # `batch`(중요도 3)는 기록 갈래 — 공장값 알림함만이면 안 나간다(#20415 판 2)
     conn = tracker.connect()
     try:
         assert notify.emit("batch", "배치 실패", body="x", url="/batch",
@@ -62,9 +65,12 @@ def test_emit_stores_and_sends(monkeypatch):
         assert row["kind"] == "batch" and row["gate"] == "" and row["sent"] == 1
         assert row["read_at"] is None
         assert len(sent) == 1
-        assert sent[0] == {"kind": "batch", "title": "배치 실패", "body": "x",
+        # 꼴 손질(판 3) — 발송 note 의 제목·본문은 표준 꼴이고, 원장 행은 호출부가 준 그대로다
+        assert row["title"] == "배치 실패" and row["body"] == "x"
+        assert sent[0] == {"kind": "batch", "title": "기록 · 배치 실패", "body": "x\n→ 배치", "shaped": True,
                            "url": "/batch", "prio": 3, "tags": [], "seq": f"n{row['id']}",
-                           "cls": "info", "slot": f"i{row['id']}"}       # 갈래·표지(이슈 #20072)
+                           "cls": "info", "slot": f"i{row['id']}",       # 갈래·표지(이슈 #20072)
+                           "lane": "log", "mode": "quiet"}               # 관심사 갈래·받는 방식(#20415 판 2)
     finally:
         conn.close()
 
@@ -100,6 +106,7 @@ def test_emit_dedup_suppresses_second(monkeypatch):
 
 def test_emit_empty_dedup_key_is_not_checked(monkeypatch):
     capture_notes(monkeypatch)
+    notices_to_phone()
     conn = tracker.connect()
     try:
         notify.emit("batch", "a", conn=conn)
@@ -114,6 +121,7 @@ def test_emit_empty_dedup_key_is_not_checked(monkeypatch):
 def test_emit_sends_even_when_ledger_write_fails(monkeypatch):
     """원장 때문에 알림이 끊기면 이 판은 개악이다 — 적재 실패해도 발송한다."""
     sent = capture_notes(monkeypatch)
+    notices_to_phone()
     monkeypatch.setattr(notify, "_store",
                         lambda *a, **kw: (_ for _ in ()).throw(
                             sqlite3.OperationalError("disk I/O error")))
@@ -133,6 +141,7 @@ def test_emit_never_raises(monkeypatch):
 
 def test_unknown_kind_is_demoted_not_dropped(monkeypatch):
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 주소·이슈 없는 `other` 는 기록 갈래다
     conn = tracker.connect()
     try:
         assert notify.emit("오타난종류", "제목", conn=conn) is True
@@ -241,6 +250,7 @@ def test_emit_detail_separates_gated_from_failed(monkeypatch):
         assert (sent, gate) == (False, "mute")
 
         tracker.setting_set(conn, "notify.mute_kinds", "")
+        notices_to_phone()
         capture_notes(monkeypatch, ok=False)
         sent, gate = notify.emit_detail("batch", "불통",
                                         now="2026-08-21T12:01:00", conn=conn)
@@ -251,6 +261,7 @@ def test_emit_detail_separates_gated_from_failed(monkeypatch):
 
 def test_emit_detail_reports_ok(monkeypatch):
     capture_notes(monkeypatch)
+    notices_to_phone()
     assert notify.emit_detail("batch", "정상") == (True, "")
 
 
@@ -363,21 +374,22 @@ def test_two_classes_partition_the_unread():
         conn.close()
 
 
-def test_notice_rows_are_still_stored_but_held_from_phone(monkeypatch):
+def test_notice_rows_are_still_stored_but_kept_off_phone(monkeypatch):
     """**폰에 안 보낼 뿐 지우지 않는다.** 통지도 원장에 그대로 쌓이고(미확인으로)
-    사유 `notice` 가 남는다 — 지우면 낮 묶음이 셀 것도, 이 결정을 되돌릴 증거도
-    함께 사라진다."""
+    사유가 남는다 — 기록 갈래는 공장값 알림함만이라 `lane`, 계정 종류는 갈래 밖이라 옛 `notice`(#20415 판 2).
+    지우면 낮 묶음이 셀 것도, 이 결정을 되돌릴 증거도 함께 사라진다."""
     sent = capture_notes(monkeypatch)
     conn = tracker.connect()
     try:
         for i, kind in enumerate(notify.NOTICE_KINDS):
+            want = "notice" if kind in notify.ACCT_KINDS else "lane"
             assert notify.emit_detail(kind, f"{kind} 소식",
                                       now=f"2026-09-13T12:{i:02d}:00",
-                                      conn=conn) == (False, "notice")
+                                      conn=conn) == (False, want)
         rows = [dict(r) for r in conn.execute(
             "SELECT kind,gate,sent,read_at FROM notification ORDER BY id")]
         assert [r["kind"] for r in rows] == list(notify.NOTICE_KINDS)
-        assert all(r["gate"] == "notice" and r["sent"] == 0
+        assert all(r["gate"] == ("notice" if r["kind"] in notify.ACCT_KINDS else "lane") and r["sent"] == 0
                    and r["read_at"] is None for r in rows)
         assert sent == []
     finally:
@@ -448,10 +460,11 @@ def conn():
     c.close()
 
 
-def test_notice_kind_is_held_from_phone(conn, sent):
+def test_log_kind_is_inbox_only_by_default(conn, sent):
+    """기록 갈래 공장값은 알림함만이다(#20415 판 2 — 옛 「통지는 낮 묶음 보류」 `notice` 를 갈음)."""
     ok, gate = notify.emit_detail("chain_done", "완주", now="2026-10-21T10:00:00", conn=conn)
-    assert (ok, gate) == (False, "notice") and sent == []
-    assert conn.execute("SELECT gate FROM notification").fetchone()[0] == "notice"
+    assert (ok, gate) == (False, "lane") and sent == []
+    assert conn.execute("SELECT gate FROM notification").fetchone()[0] == "lane"
 
 
 def test_notice_send_pref_restores_phone(conn, sent):
@@ -491,6 +504,7 @@ def test_burst_other_keys_on_url(conn, sent):
 def test_burst_needs_a_key(conn, sent):
     """이슈도 없고 other 도 아니면(또는 other 인데 주소가 없으면) 몰림 키가 없다 —
     빈 값끼리 묶으면 무관한 알림 둘이 서로를 삼킨다."""
+    notices_to_phone()      # `batch`(3)·주소 없는 `other` 는 기록 갈래다
     notify.emit_detail("batch", "배치1", now="2026-10-21T10:00:00", conn=conn)
     assert notify.emit_detail("batch", "배치2", now="2026-10-21T10:01:00", conn=conn) == (True, "")
     notify.emit_detail("other", "주소 없음1", now="2026-10-21T10:00:00", conn=conn)
@@ -498,6 +512,7 @@ def test_burst_needs_a_key(conn, sent):
 
 
 def test_burst_skips_watch_fail_and_urgent(conn, sent):
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래다
     notify.emit_detail("decision", "결정", issue_id=7, prio=4, now="2026-10-21T10:00:00", conn=conn)
     assert notify.emit_detail("launch_blocked", "급함", issue_id=7, prio=5, now="2026-10-21T10:01:00", conn=conn) == (True, "")
     notify.emit_detail("watch_fail", "wg", prio=4, url="https://x/infra", now="2026-10-21T10:00:00", conn=conn)
@@ -523,12 +538,14 @@ def test_burst_does_not_count_sent_notices(conn, sent):
 def test_burst_does_not_swallow_a_higher_prio(conn, sent):
     """먼저 닿은 알림보다 중요도가 높은 것은 몰림에 안 묶는다(최종 리뷰 I2) — 발사 알림(3) 뒤 3분의 막힘(4)이
     삼켜지면 소리만 난 알림 하나로 사람이 답할 일을 놓친다."""
+    notices_to_phone()      # `spawn` 은 기록 갈래다
     assert notify.emit_detail("spawn", "발사", issue_id=7, prio=3, now="2026-10-21T10:00:00", conn=conn) == (True, "")
     assert notify.emit_detail("blocked", "막힘", issue_id=7, prio=4, now="2026-10-21T10:03:00", conn=conn) == (True, "")
     assert len(sent) == 2
 
 
 def test_burst_still_folds_equal_or_lower_prio(conn, sent):
+    notices_to_phone()      # `launch_blocked`·`next_round` 는 기록 갈래다
     notify.emit_detail("decision", "결정1", issue_id=7, prio=4, now="2026-10-21T10:00:00", conn=conn)
     assert notify.emit_detail("decision", "결정2", issue_id=7, prio=4, now="2026-10-21T10:01:00", conn=conn) == (True, "burst")
     notify.emit_detail("launch_blocked", "차단", issue_id=8, prio=4, now="2026-10-21T10:00:00", conn=conn)
@@ -579,3 +596,41 @@ def test_acct_switch_failure_is_a_demand():
     assert notify.is_notice("acct_switch_fail") is False
     assert notifications.KIND_LABEL["acct_switch_fail"] == "계정 전환 실패"
     assert notifications.KNOWN_PRIO["acct_switch_fail"] == 4
+
+
+# ── 모든 note 에 주소(이슈 #20415 판 1) ───────────────────────────────────
+
+BASE = config.OPS_SVC_BASE.rstrip("/")
+
+
+def test_note_url_keeps_given():
+    assert notify.note_url("other", "https://x/y", 7, 3) == ("https://x/y", False)
+
+
+def test_note_url_issue_first():
+    assert notify.note_url("watch_fail", "", 7, 12) == (f"{BASE}/issues/12", True)
+
+
+def test_note_url_default_place():
+    assert notify.note_url("watch_fail", "", 7, None) == (f"{BASE}/infra/check", False)
+    assert notify.note_url("batch", "", 7, None) == (f"{BASE}/batch", False)
+
+
+def test_note_url_falls_back_to_ledger_row():
+    assert notify.note_url("other", "", 41, None) == (f"{BASE}/notifications#n41", False)
+
+
+def test_note_url_no_row_no_issue():
+    assert notify.note_url("notice_digest", "", None, None) == (f"{BASE}/notifications", False)
+
+
+@pytest.mark.parametrize("kind", ["other", "batch", "watch_fail", "report_ask"])
+def test_emitted_note_always_has_url(monkeypatch, kind):
+    """주소·이슈 없이 낸 알림도 note 에 주소가 실린다 — 누르면 첫 화면이 열리지 않는다."""
+    sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 주소 없는 `other`·`batch`(3)는 기록 갈래다
+    notify.emit_detail(kind, "주소 없는 알림", prio=3, dedup="url-" + kind)
+    assert sent, "발송처에 안 닿았다"
+    url = sent[0]["url"]
+    assert url.startswith(BASE) and url and not url.endswith(BASE + "/")
+    assert "url_auto" not in sent[0]

@@ -108,7 +108,6 @@ _WEB_BASE_EDITS = {
         ("<a data-wf-pri href=\"/issues/' + esc(id)", "<a data-wf-pri href=\"' + WDB + '/issues/' + esc(id)"),
         ("frag('/issues/flow' + fq())", "frag(WDB + '/issues/flow' + fq())"),
         ("var IK = 'wd.itab',", "var IK = 'wd.itab' + WDB,"),
-        ("  var AUTO_K = 'wd.autoOpen';", "  var AUTO_K = 'wd.autoOpen' + WDB;"),   # 접힌 구획 펼침 기억(이슈 #20259 판 C)
         ("  var SF_K = 'wd.sfold', WSEG_K = 'wd.wseg';", "  var SF_K = 'wd.sfold' + WDB, WSEG_K = 'wd.wseg' + WDB;"),   # 대기 칸 접이·나눔 기억(이슈 #20361)
     ),
     "sessionchat.js": (
@@ -2997,7 +2996,7 @@ PHONE_TOP = {
     "/inbox": ((".card > form > textarea", 1, "글 칸 — 남는다"),),
     "/notifications": ((".fbox-bar input", 1, "이슈 번호·제목 거르기 — 남는다"),
                        (".nchips > a.chip", 5, "갈래 칩 — 목록 거르기. 남는다(시안 표 밖)"),
-                       (".nchips summary", 1, "갈래 더 — 목록 거르기. 남는다(시안 표 밖)")),
+                       (".nchips summary", 1, "종류 더 — 목록 거르기. 남는다(시안 표 밖)")),
     "/infra": (("div.itabs > a.tab", 3, "성능·PC·점검 탭 — 남는다. 지금 보기를 말한다(이슈 #20163·#20228)"),),
     "/todos": ((".td-at a", 1, "새로 읽기 — 남는다. 아래로 당기면 같은 일이다"),),
     "/requests": ((".rq-seg button", 2, "보낸 순서·결과 기준 — 남는다. 지금 차례를 말한다(이슈 #20161 내 요청)"),
@@ -3544,6 +3543,8 @@ MYREQ_JS = _web("myreq.js")
 # 싣는다. 주소는 화면이 그린 폼에서 읽어 넷 다 `_web` 이고, `BATCH_JS` 는 유예와 시트를 내는 `SWIPE_JS` 뒤에 선다.
 BATCH_CSS = _web("batch.css")
 BATCH_JS = _web("batch.js")
+# 배치 화면 팀 서버 갈래(이슈 #20223 판 3) — 지난 실행 받기·팀 스위치 확인·스케줄 편집 고르기. 주소는 화면이 그린 칸에서 읽어 `_web`.
+BATCHTEAM_JS = _web("batchteam.js")
 SETTINGS_CSS = _web("settings.css")
 SETTINGS_JS = _web("settings.js")
 # 설정 화면 머지 큐 카드(이슈 #20168) — 폰 시트·Esc 닫기·폰 선언 접기·`#merge-<키>` 초점. `SWIPE_JS`·`BATCH_JS` 뒤에 선다. 주소를 안 읽어 `_web`.

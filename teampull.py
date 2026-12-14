@@ -117,7 +117,8 @@ def _notify_apply_fail(conn, after, exc):
         import notify
         notify.emit_detail("team", "팀 받기가 멈췄다 — 서버 변경을 넣지 못한다",
                            body=f"커서 {after} 다음 페이지를 넣다 실패했다: {type(exc).__name__}: {exc}"[:500],
-                           url=f"{config.OPS_SVC_BASE}/team", dedup=f"team_pull_apply:{after}")
+                           url=f"{config.OPS_SVC_BASE}/team", dedup=f"team_pull_apply:{after}",
+                           about="팀 받기", gist="서버 변경을 넣지 못해 받기가 멈췄다")
     except Exception as e:  # noqa: BLE001 — 알림 실패가 받기를 멈추지 않는다
         _warn("알림 실패", repr(e))
 
@@ -165,9 +166,24 @@ def _orphans(conn, seen):
     return out
 
 
+def _drop_unseen_tjobs(conn, seen):
+    """다시 받기에서 오지 않은 팀 작업 사본(`team_tjob`)을 걷는다 — 서버 작업 id 는 팀 번호대가 아니라 `_orphans` 가 세지 않고,
+    남기면 새 세대 서버에 없는 작업이 `/batch` 에 선다. 사본일 뿐이라(일정과 장부는 서버가 든다) 남겨 둘 까닭이 없다.
+    표가 없으면(옛 합류) 아무것도 안 한다."""
+    keep = {rid for table, rid in seen if table == "team_tjob"}
+    try:
+        ids = [r[0] for r in conn.execute("SELECT id FROM team_tjob")]
+    except sqlite3.OperationalError:
+        return
+    gone = [(i,) for i in ids if i not in keep]
+    if gone:
+        conn.executemany("DELETE FROM team_tjob WHERE id=?", gone)
+        conn.commit()
+
+
 def resync(conn, *, now=None):
     """커서 0 부터 모두 덮어 받는다(보내기는 `team.resync='1'` 동안 쉰다) → 서버에 없는 팀 기록(`team.orphans` 에도
-    적는다). 도중에 끊기면 None — 표시가 남아 다음 바퀴가 다시 한다. 따라잡은 사본이면 새 것을 알리고, 아직 첫
+    적는다). 받지 못한 팀 작업 사본은 걷는다(`_drop_unseen_tjobs`). 도중에 끊기면 None — 표시가 남아 다음 바퀴가 다시 한다. 따라잡은 사본이면 새 것을 알리고, 아직 첫
     따라잡기 중이면 그때처럼 조용히 넣는다(`team.caught_up` 은 건드리지 않는다)."""
     teamsync.set_setting(conn, "team.cursor", "0")
     seen = set()
@@ -175,6 +191,7 @@ def resync(conn, *, now=None):
     if not done:
         return None
     orphans = _orphans(conn, seen)
+    _drop_unseen_tjobs(conn, seen)
     teamsync.set_setting(conn, "team.orphans", json.dumps(orphans, ensure_ascii=False))
     teamsync.set_setting(conn, "team.last_pull", teamsync.now_str(now))
     teamsync._clear(conn, "team.resync")
@@ -228,7 +245,8 @@ def _bundle_warn(iid, fid, why):
         import notify
         notify.emit_detail("team", f"리포트 {fid} 의 시안 묶음을 받지 못했다 — 본문만 있다",
                            body=f"#{iid} 리포트 {fid}: {why}"[:500], url=f"{config.OPS_SVC_BASE}/issues/{iid}",
-                           issue_id=iid, dedup=f"team_bundle:{int(fid)}")
+                           issue_id=iid, dedup=f"team_bundle:{int(fid)}",
+                           about="", gist=f"리포트 {fid} 의 시안 묶음을 받지 못했다 — 본문만 있다")
     except Exception as e:  # noqa: BLE001 — 알림 실패가 받기를 멈추지 않는다
         _warn("알림 실패", repr(e))
 

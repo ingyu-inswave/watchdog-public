@@ -20,12 +20,14 @@ from config import OPS_SVC_BASE, upgrade_console_url
 
 # 게이트 사유 → 사람 말. '' 는 통과라 꼬리 낱말을 안 낸다. 막힌 알림은 꼬리 끝에 회색(`--muted`) 낱말로 사유를 말한다 —
 # 「왜 폰이 안 울렸나」의 답이다(이슈 #2308 판 3 판단 7, 옛 색 알약은 걷었다). `mute` 는 설정의 받는 방식 「끔」과 같은 낱말이다 —
-# 사람이 끈 종류가 막힌 까닭이라 설정에서 고른 말 그대로 보여야 어디를 고칠지 찾는다(이슈 #20044, 옛 「음소거」).
+# 사람이 끈 종류가 막힌 까닭이라 설정에서 고른 말 그대로 보여야 어디를 고칠지 찾는다(이슈 #20044, 옛 「음소거」). `lane` 은 갈래
+# 받는 방식 「알림함만」으로 막힌 것이다(이슈 #20415 판 2) — 「끔」과 갈라야 갈래 설정을 고칠지 종류 덮어쓰기를 고칠지 안다.
 GATE_LABEL = {"quiet": "조용시간", "mute": "끔",
               "minprio": "중요도 미달", "dedup": "중복",
               "superseded": "완주 알림 대체",
               "notice": "낮 묶음", "burst": "몰림 묶음",
-              "backoff": "간격 늘림", "seen": "보는 중"}
+              "backoff": "간격 늘림", "seen": "보는 중",
+              "lane": "알림함만"}
 # 게이트를 지났는데 못 보낸 알림의 꼬리 낱말(`--danger`) — 보낸 알림(옛 「발송」 알약)에는 아무것도 안 단다.
 SEND_FAIL_WORD = "못 보냄"
 
@@ -83,56 +85,32 @@ def _label(kind):
     return KIND_LABEL.get(kind, kind)
 
 
-# 갈래(이슈 #2308 판 3 판단 8·9) — 종류 33개를 사람이 눈으로 가르는 여섯 갈래로 접는다. 행 머리 아이콘(`--muted`, 단추 꼴
-# 없음)이 갈래이고, 꼬리 줄의 종류 이름이 같은 말을 글로 한다(상태 = 색 + 아이콘 + 글). 아이콘은 #2280 판단 74 의 갈래 아이콘과
-# 같다. 결정·리포트·막힘은 거르기 칩과 **같은 종류 묶음**이다 — 아이콘이 결정인데 「결정」 칩에서 안 보이는 행이 없게.
-# 실패는 칩(「머지 실패」 = merge_fail)보다 넓다: 감시 실패·실행기 꺼짐(watch_fail)과 CI 빨강(ci)도 사람이 살려야 하는 고장이다.
-# 배치(batch)는 실패와 발사 소식이 섞여 「그 밖」에 둔다. 표에 없는 종류는 「그 밖」이다 — 새 종류가 아무 갈래에도 안 잡혀도
-# 화면에서 사라지지 않는다(`notify.NOTICE_KINDS` 의 화이트리스트와 같은 방향).
-BRANCHES = {"decision": ("결정", "call_split"), "blocked": ("막힘", "pause_circle"),
-            "fail": ("실패", "warning"), "report": ("리포트", "description"),
-            "sched": ("일정", "event"), "other": ("그 밖", "notifications")}
-BRANCH_OF = {"decision": "decision", "decision_resume": "decision",
-             "blocked": "blocked", "launch_blocked": "blocked",
-             "merge_fail": "fail", "watch_fail": "fail", "ci": "fail",
-             "report_done": "report", "report_ask": "report", "work_done": "report",
-             "cal_soon": "sched", "remind": "sched", "recheck": "sched"}
+# 갈래(이슈 #20415 판 2, 설계서 §5.2) — 알림함도 폰과 같은 관심사 갈래 넷(`notify.LANES`)으로 가른다. 행 머리 아이콘
+# (`--muted`, 단추 꼴 없음)이 갈래이고, 꼬리 줄의 종류 이름이 같은 말을 글로 한다(상태 = 색 + 아이콘 + 글). 행의 갈래는
+# `notify.recent` 가 `LANE_SQL` 로 낸 `lane` 열이다 — 호출부가 덮은 갈래(`refs` 의 `lane`, 머지 보류 `blocked` 등)까지 같은 답이라
+# 「이상」 칩에서 보이는 행과 「이상」 아이콘이 선 행이 늘 같다. 이름은 `notify.LANE_HEAD` 와 같은 말이다(시험이 지킨다).
+LANE_ICON = {"ask": ("답 필요", "contact_support"), "alert": ("이상", "warning"),
+             "result": ("결과", "check_circle"), "log": ("기록", "history")}
 
 
-def branch_of(kind):
-    """종류 → 갈래 열쇠(`BRANCHES`). 표에 없으면 「그 밖」."""
-    return BRANCH_OF.get(kind, "other")
-
-
-# 거르기 칩(판단 9·17) — 「모두」 뒤의 넷. 사람이 답하거나 살려야 하는 갈래가 앞이다. 칩에 수를 달지 않는다(누계는 아무것도
-# 정하지 않고, 폰에서 「머지 실패 151」이 「15」로 잘렸다). 나머지 종류는 「갈래 더」 체크 목록에 모두 남는다.
-CHIPS = (("결정", ("decision", "decision_resume")),
-         ("리포트", ("report_done", "report_ask", "work_done")),
-         ("막힘", ("blocked", "launch_blocked")),
-         ("머지 실패", ("merge_fail",)))
-CHIP_KINDS = frozenset(k for _name, ks in CHIPS for k in ks)
+def parse_lane(raw):
+    """`?lane=` 값 → 아는 갈래(`notify.LANES`)면 그것, 아니면 빈 글(「모두」)."""
+    raw = (raw or "").strip()
+    return raw if raw in notify.LANES else ""
 
 
 def more_kinds():
-    """「갈래 더」 체크 목록의 종류 — 칩 넷이 안 덮는 나머지 전부(`notify.KINDS` 순서)."""
-    return [k for k in notify.KINDS if k not in CHIP_KINDS]
+    """「종류 더」 체크 목록의 종류 — 모든 종류(`notify.KINDS` 순서). 칩이 이제 종류 묶음이 아니라 갈래라 빼는 종류가 없다."""
+    return list(notify.KINDS)
 
 
 def parse_kinds(raw):
-    """`?kind=` 값들(반복·쉼표) → 아는 종류만, 순서는 `notify.KINDS`.
-
-    옛 즐겨찾기(판 3 전 칩 하나 = 종류 하나)의 `?kind=decision` 처럼 **칩 종류 하나만** 오면 그 종류가 든 칩 묶음으로 접는다
-    (decision → 결정 칩 = decision·decision_resume). 접지 않으면 「갈래 더」가 켜지는데 그 목록엔 칩 종류 칸이 없어 아무것도
-    체크돼 있지 않고, 같은 갈래의 짝(decision_resume)이 빠진다. 칩 밖 종류 하나(`?kind=merge`)는 그대로다 — 「갈래 더」 목록에서
-    그 칸이 체크돼 있고 필터 줄이 종류 이름을 말한다."""
+    """`?kind=` 값들(반복·쉼표) → 아는 종류만, 순서는 `notify.KINDS`. 옛 즐겨찾기 `?kind=decision` 도 종류 고름 그대로다 —
+    판 3 의 칩 묶음 접기는 칩이 갈래가 되며 걷었다(접을 칩 묶음이 없다)."""
     if isinstance(raw, str):
         raw = [raw]
     got = {k for v in (raw or ()) for k in str(v).split(",") if k}
-    kinds = tuple(k for k in notify.KINDS if k in got)
-    if len(kinds) == 1 and kinds[0] in CHIP_KINDS:
-        chip = next(ks for _name, ks in CHIPS if kinds[0] in ks)
-        kinds = tuple(k for k in notify.KINDS if k in chip)
-    return kinds
+    return tuple(k for k in notify.KINDS if k in got)
 
 
 # 제목 머리 이모지(판단 8) — **화면에서만** 뗀다. 원장 글과 폰으로 나가는 글은 그대로다. 머리의 그림 글자 덩이와 뒤 공백을
@@ -186,8 +164,8 @@ def parse_n(raw):
 # the_phone_query` 가 "폰 규칙이 전역으로 새지 않았나"를 계속 잴 수 있다
 # (리뷰 1차 Important 2 가 정확히 그 누수였다).
 #
-# 칩 줄은 폭과 무관하게 **감싼다**(판단 17) — 칩이 여섯이라 폰 390 에서 두 줄이고 잘리는 칩이 없다. 옛 폰 가로 스크롤 한
-# 줄(이슈 #240 E3-18, 칩 21~33개)은 칩이 줄어 걷었다. 「갈래 더」의 체크 목록은 칩 줄 아래에 뜨는 판이다(칩 줄을 기준으로
+# 칩 줄은 폭과 무관하게 **감싼다**(판단 17) — 칩이 여섯(모두·갈래 넷·종류 더)이라 폰 390 에서 두 줄이고 잘리는 칩이 없다. 옛 폰 가로 스크롤 한
+# 줄(이슈 #240 E3-18, 칩 21~33개)은 칩이 줄어 걷었다. 「종류 더」의 체크 목록은 칩 줄 아래에 뜨는 판이다(칩 줄을 기준으로
 # 펼쳐 목록을 밀지 않는다).
 #
 # 폰 블록(터치 가로 ≤1023px 포함, #760 G1-10)에는 `a.row-main` 아래 넘침 끊기와 체크 목록 줄 44px 만 남는다 — 끊을 대상인
@@ -231,74 +209,69 @@ _CSS = ('<style>'
         '</style>')
 
 
-def _href(kinds, q="", n=0):
-    """알림함 주소 — 줄 상한 `n`, 고른 종류(`kind=a&kind=b`, 비면 「모두」), 거르기 글 `q`. 글의 꼴은 거르기 모듈 `enc` 와 같다
-    (`~` 까지 %XX — `ui.filter_zero`). 화면의 링크는 `data-keepq` 를 함께 달아 치는 동안 모듈이 글을 고친다(이슈 #20007 판 4)."""
-    ps = ([f"n={n}"] if n else []) + [f"kind={k}" for k in kinds]
+def _href(kinds, q="", n=0, lane=""):
+    """알림함 주소 — 줄 상한 `n`, 갈래 `lane`(`lane=` 은 `kind=` 앞), 고른 종류(`kind=a&kind=b`), 거르기 글 `q`. 둘 다 비면
+    「모두」. 글의 꼴은 거르기 모듈 `enc` 와 같다(`~` 까지 %XX — `ui.filter_zero`). 화면의 링크는 `data-keepq` 를 함께 달아
+    치는 동안 모듈이 글을 고친다(이슈 #20007 판 4)."""
+    ps = ([f"n={n}"] if n else []) + ([f"lane={lane}"] if lane else []) + [f"kind={k}" for k in kinds]
     if q:
         ps.append("q=" + urllib.parse.quote(q, safe="").replace("~", "%7E"))
     return "/notifications" + ("?" + "&".join(ps) if ps else "")
 
 
-def _chips(kinds, q=""):
-    """「모두」 + 칩 넷 + 「갈래 더」(판단 9·17). 처음 열면 「모두」다(결정 2308.1 답 3 — 모든 갈래가 섞여 보인다).
-    켜진 칩은 `check` 아이콘 + `--sel-bg`. 칩에 수를 달지 않는다. 고른 종류 묶음이 칩 하나와 같을 때 그 칩이 켜지고,
-    그 밖의 고름(체크 목록에서 고른 것, 칩 밖 종류 하나의 옛 즐겨찾기 `?kind=merge`)은 「갈래 더」가 켜진다 — 칩 종류 하나의 옛
-    즐겨찾기는 `parse_kinds` 가 이미 그 칩 묶음으로 접었다. 칩은 거르기 글 `q` 와 AND 라 주소가 그 글을 지닌다."""
-    sel = set(kinds)
-    out = [_chip("모두", (), not sel, q)]
-    on_chip = False
-    for name, ks in CHIPS:
-        on = bool(sel) and sel == set(ks)
-        on_chip = on_chip or on
-        out.append(_chip(name, ks, on, q))
-    out.append(_more_box(kinds, bool(sel) and not on_chip, q))
+def _chips(kinds, q="", lane=""):
+    """「모두」 + 갈래 넷(`notify.LANES` 차례) + 「종류 더」(이슈 #20415 판 2). 처음 열면 「모두」다(결정 2308.1 답 3 — 모든
+    갈래가 섞여 보인다). 켜진 칩은 `check` 아이콘 + `--sel-bg`. 칩에 수를 달지 않는다(판단 9·17). 갈래 칩과 종류 고름은 AND 라
+    갈래 칩 주소는 고른 종류를, 「종류 더」 폼은 고른 갈래를 지니고, 둘이 함께 켜질 수 있다. 「모두」는 둘 다 푼다. 칩은 거르기
+    글 `q` 와도 AND 라 주소가 그 글을 지닌다."""
+    out = [_chip("모두", _href((), q), not kinds and not lane)]
+    for ln in notify.LANES:
+        out.append(_chip(LANE_ICON[ln][0], _href(kinds, q, lane=ln), lane == ln))
+    out.append(_more_box(kinds, q, lane))
     return f'<div class="chips nchips">{"".join(out)}</div>'
 
 
-def _chip(label, kinds, on, q=""):
-    return ui.filter_chip(label, _href(kinds, q), on, keepq=True)
+def _chip(label, href, on):
+    return ui.filter_chip(label, href, on, keepq=True)
 
 
-def _more_box(kinds, on, q=""):
-    """「갈래 더」 단추 — 누르면 칩 넷이 안 덮는 종류 전부의 체크 목록이 뜬다(GET 폼, `?kind=` 반복). 고른 종류 가운데 목록
-    쪽 것은 미리 체크돼 있고, 접힌 채로도 그 수를 「갈래 더 · 3」으로 말한다. 아이콘은 없다 — `filter_list` 는 거르기 칸의
-    것이다(이슈 #20007 판단 37). 폼은 고른 칩 종류를 싣지 않는다 — 체크 목록은 「이 종류들만 보기」다. 거르기 글은 숨은 칸이 싣는다."""
+def _more_box(kinds, q="", lane=""):
+    """「종류 더」 단추 — 누르면 모든 종류의 체크 목록이 뜬다(GET 폼, `?kind=` 반복). 고른 종류는 미리 체크돼 있고, 접힌
+    채로도 그 수를 「종류 더 · 3」으로 말한다. 아이콘은 없다 — `filter_list` 는 거르기 칸의 것이다(이슈 #20007 판단 37). 고른
+    갈래와 거르기 글은 숨은 칸이 싣는다(갈래와 AND)."""
     sel = set(kinds)
-    picked = sum(1 for k in more_kinds() if k in sel)
     boxes = "".join(
         f'<label><input type="checkbox" name="kind" value="{ui.esc(k)}"{" checked" if k in sel else ""}>'
         f'{ui.esc(_label(k))}</label>' for k in more_kinds())
-    head = f'{ui.icon("check") if on else ""}갈래 더' + (f" · {picked}" if picked else "")
-    return (f'<details class="nmore"><summary class="chip{" on" if on else ""}">{head}</summary>'
-            f'<form class="nmore-list" method="get" action="{ui.base()}/notifications">'
+    head = f'{ui.icon("check") if kinds else ""}종류 더' + (f" · {len(kinds)}" if kinds else "")
+    keep = f'<input type="hidden" name="lane" value="{lane}">' if lane else ""
+    return (f'<details class="nmore"><summary class="chip{" on" if kinds else ""}">{head}</summary>'
+            f'<form class="nmore-list" method="get" action="{ui.base()}/notifications">{keep}'
             f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>'
-            f'<fieldset class="nmore-g" aria-label="더 볼 갈래">{boxes}</fieldset>'
+            f'<fieldset class="nmore-g" aria-label="더 볼 종류">{boxes}</fieldset>'
             f'<div class="btns"><a class="btn ghost" href="{ui.esc(ui.addr(_href((), q)))}" data-keepq>모두 보기</a>'
-            '<button type="submit" class="btn ghost">고른 갈래 보기</button></div></form></details>')
+            '<button type="submit" class="btn ghost">고른 종류 보기</button></div></form></details>')
 
 
-def _filter_name(kinds):
-    """고른 종류를 사람 말로 — 칩 묶음과 같으면 칩 이름, 아니면 종류 이름들."""
-    for name, ks in CHIPS:
-        if set(kinds) == set(ks):
-            return name
-    return "·".join(_label(k) for k in kinds)
+def _filter_name(kinds, lane=""):
+    """켜진 거르기를 사람 말로 — 갈래 이름과 고른 종류 이름들(「이상 · 막힘」)."""
+    kn = "·".join(_label(k) for k in kinds)
+    return " · ".join(x for x in (LANE_ICON[lane][0] if lane else "", kn) if x)
 
 
-def _filter_line(kinds, q=""):
+def _filter_line(kinds, q="", lane=""):
     """켜진 거르기와 해제 링크 한 줄(#760 G1-9·G1-12). 필터가 걸렸다는 말은 이 줄 하나가 한다(머리 부제는 이슈 #2308 에서
     걷었다) — 칩 줄 바로 앞이라 필터를 말하는 자리와 바꾸는 자리가 붙는다. 「모두」에선 안 그린다."""
-    if not kinds:
+    if not kinds and not lane:
         return ""
-    return (f'<p class="meta">{ui.esc(_filter_name(kinds))} 알림만 보는 중 · '
+    return (f'<p class="meta">{ui.esc(_filter_name(kinds, lane))} 알림만 보는 중 · '
             f'<a href="{ui.esc(ui.addr(_href((), q)))}" data-keepq>해제</a></p>')
 
 
-def _more_link(kinds, n, q=""):
+def _more_link(kinds, n, q="", lane=""):
     """거르는 동안은 거른 결과의 다음 쪽이다(이슈 #20007 판단 40). 친 글과 목록이 안 맞은 동안은 `web/listfind.js` 가 숨긴다."""
     return ('<div class="btns" data-wd-nmore><a class="btn ghost wide" '
-            f'href="{ui.esc(ui.addr(_href(kinds, q, n + PAGE)))}" data-keepq>더 보기(다음 {PAGE})</a></div>')
+            f'href="{ui.esc(ui.addr(_href(kinds, q, n + PAGE, lane)))}" data-keepq>더 보기(다음 {PAGE})</a></div>')
 
 
 # 본문 미리보기 길이. **후보를 뽑는 자리와 화면에 내는 자리가 같은 글이라야
@@ -396,7 +369,7 @@ def _issue_link(iid, known):
 def status_word(r):
     """꼬리 줄 상태 낱말(판단 7) — 폰이 안 울린 까닭만 말한다. 보낸 알림은 빈 글이다(옛 초록 「발송」 알약은 걷었다).
 
-    - 게이트에 막힌 알림(`gate`): 그 사유를 회색(`--muted`) 낱말로 — 「낮 묶음」(통지·낮 묶음 받는 방식, 묶음 시각에 건수로
+    - 게이트에 막힌 알림(`gate`): 그 사유를 회색(`--muted`) 낱말로 — 「알림함만」(받는 방식 알림함만)·「낮 묶음」(받는 방식 낮 묶음, 묶음 시각에 건수로
       한 번 알린다)·「중복」(같은 사건을 이미 알렸다)·「끔」(받는 방식을 끔으로 둔 종류)과 조용시간·중요도 미달·몰림 묶음·간격 늘림·완주 알림 대체.
     - 게이트를 지났는데 못 보낸 알림(`sent=0`): 「못 보냄」(`--danger`). 사유(`send_error`)는 화면 머리 경고 띠
       (`notify.sink_health`)가 말한다."""
@@ -409,7 +382,8 @@ def status_word(r):
 
 
 def _row(r, known=frozenset(), *, grouped=False):
-    """갈래 아이콘 왼쪽(두 줄에 걸쳐), 제목 위, 상세 줄 아래(이슈 #2308 판 3 — 판단 7·8).
+    """갈래 아이콘 왼쪽(두 줄에 걸쳐), 제목 위, 상세 줄 아래(이슈 #2308 판 3 — 판단 7·8). 갈래는 `recent` 가 실은 `lane` 열이고
+    (이슈 #20415 판 2), 그 열이 없는 행만 `notify.lane_of` 로 낸다.
 
     상세 줄이 `a.row-main` **밖**에 산다. 본문의 `#N` 과
     이슈 링크가 앵커인데 행 링크 안에 넣으면 겹친 앵커가 되어 브라우저가 바깥
@@ -426,14 +400,14 @@ def _row(r, known=frozenset(), *, grouped=False):
     안(`grouped`)에서는 `#N` 을 뺀다 — 묶음 머리가 이미 그 이슈다.
 
     거르기 칸이 보는 재료(`data-title`·`data-wd-name`, 이슈 #20007 판 4)는 묶음 밖 행에만 단다 — 묶음은 통째로 한 줄이다."""
-    br = branch_of(r["kind"])
-    name, icon = BRANCHES[br]
+    ln = r.get("lane") or notify.lane_of(r["kind"], prio=int(r.get("prio") or 3), url=r.get("url") or "")
+    name, icon = LANE_ICON.get(ln, LANE_ICON["alert"])
     title = ui.esc(strip_emoji(r["title"]))
     find, mark = ("", "") if grouped else (f' data-title="{title}"', " data-wd-name")
     unread = "" if r.get("is_read") else " unread"
     body = ui.link_refs(_body_html(r), known)   # 링크 먼저 — URL 안 `#` 을 이슈 번호로 안 읽는다(#1638)
     st = status_word(r)
-    return (f'<div class="row nrow{unread}" data-branch="{br}"{find}>'
+    return (f'<div class="row nrow{unread}" id="n{r["id"]}" data-lane="{ln}"{find}>'
             f'<span class="nic" title="갈래: {name}">{ui.icon(icon)}</span>'
             f'<a class="row-main" href="{ui.base()}/notifications/read?id={r["id"]}">'
             f'<div class="row-name"{mark}>{title}{_fold_badge(r)}</div></a>'
@@ -558,15 +532,15 @@ EMPTY_FILTER = "고른 갈래에 알림이 없다 — 「모두」를 누르면 
 LOAD_FAIL = "알림을 읽지 못했다"
 
 
-def _load_fail(kinds, err, q=""):
+def _load_fail(kinds, err, q="", lane=""):
     """적재 실패 한 줄(이슈 #2308 판 3, 구현자 몫 「알림 적재 실패」) — 칩 줄은 살리고(어디를 보던 중인지 남는다) 목록
     자리에 사유 한 줄과 다시 읽을 길을 둔다. 설정 폼은 설정도 못 읽었으니 안 그린다. 거르기 칸도 안 그린다(거를 목록이
     없다) — 글은 주소와 링크가 지닌다."""
     why = str(err) or err.__class__.__name__
     return ui.page("알림", "".join([
-        _CSS, _filter_line(kinds, q), _chips(kinds, q),
+        _CSS, _filter_line(kinds, q, lane), _chips(kinds, q, lane),
         f'<p class="meta nfail" role="alert">{ui.icon("warning")} {LOAD_FAIL} — {ui.esc(why)} · '
-        f'<a href="{ui.esc(ui.addr(_href(kinds, q)))}" data-keepq>다시 읽기</a></p>']), active="/notifications")
+        f'<a href="{ui.esc(ui.addr(_href(kinds, q, lane=lane)))}" data-keepq>다시 읽기</a></p>']), active="/notifications")
 
 
 def _find(conn, rows, q):
@@ -585,17 +559,18 @@ def _find(conn, rows, q):
     return rows, len(grouped(rows, meta))
 
 
-def _list_inner(conn, token, kinds, n, q, me):
+def _list_inner(conn, token, kinds, n, q, me, lane=""):
     """목록 뿌리(`[data-wd-nlist]`)의 안쪽 — 거르기 칸이 통째로 갈아 끼우는 조각이다. 맨 앞 표지는 이 목록을 거른 글(`data-q`)과
     그 글로 센 묶음 수(글이 없으면 빈 글, `talklist._total` 과 같은 꼴)다. DB 예외는 그대로 올린다."""
     total = ""
     if q:
         # 실린 줄 밖까지 걸려야 해 상한 없이 읽는다(원장은 30일 보존). 2026-12 실측 접은 5,935행 0.04초.
-        rows, total = _find(conn, notify.recent(conn, kind=kinds, limit=-1, notice=None, user=me, fold=True), q)
+        rows, total = _find(conn, notify.recent(conn, kind=kinds, lanes=(lane,) if lane else (), limit=-1, user=me,
+                                                fold=True), q)
     else:
         # n+1 로 읽어 "더 있나" 를 안다 — COUNT 를 한 번 더 도는 것보다 싸다.
         # 같은 날 같은 제목은 한 줄로 접는다(이슈 #1321) — 목록과 미확인 수가 같은 줄 단위다.
-        rows = notify.recent(conn, kind=kinds, limit=n + 1, notice=None, user=me, fold=True)
+        rows = notify.recent(conn, kind=kinds, lanes=(lane,) if lane else (), limit=n + 1, user=me, fold=True)
     more = len(rows) > n
     rows = rows[:n]
     out = [f'<i hidden data-wd-total="{total}" data-q="{ui.esc(q)}"></i>']
@@ -612,48 +587,49 @@ def _list_inner(conn, token, kinds, n, q, me):
                    + _list_html(rows, set(meta), nx, titles, token=token, recv=flow.received(conn) if titles else None)
                    + '</div>')
         if more:
-            out.append(_more_link(kinds, n, q))
+            out.append(_more_link(kinds, n, q, lane))
     elif not q:
         # 빈 상태 한 줄 — 무엇을 보던 중이고 무엇을 하면 되는지(구현자 몫).
-        out.append(ui.empty(EMPTY_FILTER if kinds else EMPTY_ALL))
+        out.append(ui.empty(EMPTY_FILTER if kinds or lane else EMPTY_ALL))
     out.append(ui.filter_zero("알림이", "" if rows else q))
     return "".join(out)
 
 
-def render_list_fragment(token, *, kind="", n=PAGE, q=""):
+def render_list_fragment(token, *, kind="", lane="", n=PAGE, q=""):
     """`/notifications?frag=list` — 거르기 칸이 치고 쉴 때 받는 목록 조각(web/listfind.js). 실패는 예외 그대로 올린다 — 라우트가
     500 을 내고 화면은 앞 목록을 지킨다."""
     conn = tracker.connect()
     try:
-        return _list_inner(conn, token, parse_kinds(kind), n, (q or "").strip(), auth.acting_user())
+        return _list_inner(conn, token, parse_kinds(kind), n, (q or "").strip(), auth.acting_user(), parse_lane(lane))
     finally:
         conn.close()
 
 
-def render_page(token, *, kind="", n=PAGE, q=""):
-    """`kind` 는 고른 종류(글자 하나·목록·튜플, `parse_kinds` 로 거른다). 비면 「모두」 — 처음 열면 모든 갈래가 섞여
-    보인다(결정 2308.1 답 3). 옛 기본 목록(요구만 + 아래 접힌 통지 묶음, 이슈 #534)은 이 답으로 걷었다 — 「모두」가 통지까지
-    한 목록에 싣는다. 배지와 머리 카드 수(「미확인 요구 N건」)는 종전대로 요구만 센다. `q` 는 거르기 칸의 글이다(이슈 #20007
-    판 4) — 칩과 AND 이고 머리 카드 수에는 안 건다(판단 40)."""
+def render_page(token, *, kind="", lane="", n=PAGE, q=""):
+    """`kind` 는 고른 종류(글자 하나·목록·튜플, `parse_kinds` 로 거른다), `lane` 은 고른 갈래(`parse_lane`) — 둘은 AND 다.
+    둘 다 비면 「모두」 — 처음 열면 모든 갈래가 섞여 보인다(결정 2308.1 답 3). 머리 카드 수(「답 필요·이상 N건」)는 그 두
+    갈래의 안 읽은 것만, 「모두 읽음」 수는 네 갈래 합이다(이슈 #20415 판 2). `q` 는 거르기 칸의 글이다(이슈 #20007 판 4) —
+    칩과 AND 이고 머리 카드 수에는 안 건다(판단 40)."""
     kinds = parse_kinds(kind)
+    lane = parse_lane(lane)
     q = (q or "").strip()
     me = auth.acting_user()          # 개인 콘솔은 None — 개인 사람 하나
     try:
         conn = tracker.connect()
         try:
-            listing = _list_inner(conn, token, kinds, n, q, me)
+            listing = _list_inner(conn, token, kinds, n, q, me, lane)
             pref = notify.load_pref(conn, me)
-            unread = notify.unread_count(conn, user=me, fold=True)
-            notices = notify.unread_count(conn, notice=True, user=me, fold=True) if unread else 0
+            total = notify.unread_count(conn, lanes=notify.LANES, user=me, fold=True)
+            heed = notify.unread_count(conn, lanes=("ask", "alert"), user=me, fold=True) if total else 0
         finally:
             conn.close()
     except sqlite3.Error as e:
-        return _load_fail(kinds, e, q)
+        return _load_fail(kinds, e, q, lane)
     # 「모두 읽음」은 **머리**에 있다(이슈 #240 E3-17) — 200건 아래 y=20,533
     # 에 있던 버튼은 있어도 없는 것이었다. 미확인이 없으면 버튼도 없다.
-    body = [_CSS, _head(token, unread, notices, q),
+    body = [_CSS, _head(token, heed, total, q),
             '<div class="fbox-bar">', ui.filter_box("이슈 번호·제목", "알림 묶음", q=q, lst="[data-wd-nlist]"), '</div>',
-            _filter_line(kinds, q), _chips(kinds, q),
+            _filter_line(kinds, q, lane), _chips(kinds, q, lane),
             f'<div data-wd-nlist>{listing}</div>',
             # 목록 밖 절(경고 줄·설정)은 거르는 동안 접는다
             f'<div data-wd-fhide>{_warn_if_restrictive(pref)}{_pref_form(token, pref)}</div>',
@@ -682,26 +658,28 @@ def _warn_if_restrictive(pref):
                     "아래 설정에서 되돌릴 수 있다")
 
 
-def _head(token, unread, notices=0, q=""):
-    """머리 카드 — 「미확인 요구 N건」 옆에 「모두 읽음」(44px). 302 계약은 종전
-    `/notifications/read` + `all=1` 그대로다(`handle_read`).
+def _head(token, heed, total, q=""):
+    """머리 카드 — 「답 필요·이상 N건」 옆에 「모두 읽음」(44px). 302 계약은 종전 `/notifications/read` + `all=1` 그대로다
+    (`handle_read`).
 
-    "미확인"이 아니라 "미확인 요구"인 이유: 이제 이 수는 통지를 안 센다
-    (이슈 #534). 옛 문구를 그대로 두면 화면이 596건을 304건이라 말하게 된다.
-    「모두 읽음」이 미는 범위는 종전대로 **전부**다 — 읽음 처리는 사람이
-    누르는 조작이라 갈래와 무관하다.
+    수는 사람이 주목할 두 갈래(답 필요·이상)의 안 읽은 줄만 센다(이슈 #20415 판 2, 설계서 §5.2 — 폰과 같은 말). 옛 「미확인
+    요구」(통지 아닌 종류, 이슈 #534)를 갈래가 대신한다. 「모두 읽음」이 미는 범위는 종전대로 **전부**(네 갈래 합 `total`)다 —
+    읽음 처리는 사람이 누르는 조작이라 갈래와 무관하다. 그래서 카드는 안 읽은 것이 하나라도 있으면 선다(두 갈래가 0건이어도
+    결과·기록을 한 번에 읽을 단추가 있어야 한다).
 
     제목 옆 알약은 뺐다(#760 G1-12) — 제목과 같은 수를 한 번 더 말할 뿐이었다."""
-    if not unread:
+    if not total:
         return ""
+    # 답 필요·이상이 0건인데 안 읽은 것이 있으면(결과·기록뿐) 「0건」만으로는 「모두 읽음」 단추가 왜 서 있는지 안 보인다 — 알약이 그 수를 말한다.
+    only_rest = ui.pill("idle", f"결과·기록 {total}건 안 읽음") if not heed else ""
     return ('<div class="card"><div class="card-head">'
-            f'<span class="card-title">미확인 요구 {unread}건</span></div>'
-            + _read_all_form(token, unread + notices, q) + '</div>')
+            f'<span class="card-title">답 필요·이상 {heed}건</span>{only_rest}</div>'
+            + _read_all_form(token, total, q) + '</div>')
 
 
 def _read_all_form(token, n, q=""):
     """거르는 동안은 대상 수를 단추 글에 박는다(「543건 모두 읽음」, 이슈 #20007 판단 41) — 동작은 거른 것만이 아니라 전부다.
-    `n` 은 이 동작이 읽음으로 바꾸는 미확인 요구와 통지의 합이고, 단위는 머리 카드·목록과 같은 접은 줄이다. 치고 지우는 동안의
+    `n` 은 이 동작이 읽음으로 바꾸는 네 갈래 안 읽은 것의 합이고, 단위는 머리 카드·목록과 같은 접은 줄이다. 치고 지우는 동안의
     글은 `web/listfind.js` 가 `data-n` 으로 바꾼다."""
     return (f'<form method="post" action="{ui.base()}/notifications/read" '
             'style="margin:0">'
@@ -713,10 +691,13 @@ def _read_all_form(token, n, q=""):
             "</form>")
 
 
-# 종류별 받는 방식(이슈 #1236) — 값 → 사람 말. 빈 값은 「기본」(설정 안 함)이다. 저장은 `notify.DELIVER_MODES`
-# 만 받는다(`handle_pref`).
-DELIVER_CHOICES = (("", "기본"), ("banner", "배너"), ("sound", "소리"), ("digest", "낮 묶음"), ("off", "끔"))
-_MODE_WORD = dict(DELIVER_CHOICES[1:])
+# 받는 방식 말 — 갈래 칸·종류별 표의 「기본」 칸·알림함이 같은 말을 쓴다(이슈 #20415 판 2). 저장 값은 영어다.
+MODE_WORD = {"sound": "소리", "quiet": "조용히", "digest": "낮 묶음", "inbox": "알림함만", "banner": "배너", "off": "끔"}
+
+# 종류별 받는 방식(이슈 #1236) — 값 → 사람 말. 빈 값은 「갈래대로」(덮어쓰기 없음)다. 저장은 `notify.DELIVER_MODES`
+# 만 받는다(`handle_pref`) — `inbox` 는 갈래 방식이라 종류 덮어쓰기에는 없다.
+DELIVER_CHOICES = (("", "갈래대로"), ("banner", "배너"), ("sound", "소리"), ("quiet", "조용히"), ("digest", "낮 묶음"),
+                   ("off", "끔"))
 
 # 호출부가 늘 같은 중요도로 내는 종류(2026-10-21 emit 호출부 전수 — `notify.emit("<종류>", …, prio=)`). 표의
 # 「기본」 칸이 「중요도대로」 대신 실제로 어떻게 울리는지를 말하게 한다. 호출부마다 중요도가 갈리는 종류
@@ -737,25 +718,36 @@ KNOWN_PRIO = {
 
 
 def _default_word(kind, pref):
-    """「기본」을 고르면 이 종류가 어떻게 오나. 옛 음소거는 빼고 잰다 — 이 폼을 저장하면 음소거가 「끔」으로
-    옮겨 가므로(`handle_pref`), 그 뒤의 「기본」에는 음소거가 없다."""
+    """「갈래대로」를 고르면 이 종류가 어떻게 오나. 옛 음소거·덮어쓰기는 빼고 잰다 — 이 폼을 저장하면 음소거가 「끔」으로
+    옮겨 가므로(`handle_pref`), 그 뒤의 「갈래대로」에는 음소거가 없다. 계정 종류(`notify.ACCT_KINDS`)는 갈래 밖이라
+    `deliver_of` 가 빈 값을 주면 호출부 중요도(`KNOWN_PRIO`)로 말한다."""
     mode = notify.deliver_of(kind, dict(pref, deliver={}, mute_kinds=()))
     if mode:
-        return _MODE_WORD[mode]
+        return MODE_WORD[mode]
     prio = KNOWN_PRIO.get(kind)
     if prio is None:
         return "중요도대로"
     return "배너" if prio >= 4 else "소리" if prio == 3 else "무음"
 
 
+# 뜻이 둘이라 호출부가 갈래를 바꿀 수 있는 종류(`notify.lane_of` 와 `INTEREST` 주석) — 표의 갈래는 기본 갈래다
+_LANE_BY_CALLER = ("blocked", "team", "batch", "other")
+
+
 def _deliver_row(kind, pref):
     """종류 한 줄 — 종류 · 기본 · 받는 방식. 미리 고른 값은 명시한 설정이고, 없으면 옛 음소거를 「끔」으로
-    보인다 — 그래야 처음 저장할 때 옛 음소거가 「기본」으로 풀리지 않는다."""
+    보인다 — 그래야 처음 저장할 때 옛 음소거가 「갈래대로」로 풀리지 않는다. 덮어쓰기가 갈래 방식과 다르면 이름 칸에
+    「갈래와 다름」을 단다(계정 종류는 갈래 방식이 없어 안 단다)."""
     cur = pref["deliver"].get(kind) or ("off" if kind in pref["mute_kinds"] else "")
     opts = "".join(f'<option value="{v}"{" selected" if v == cur else ""}>{ui.esc(t)}</option>'
                    for v, t in DELIVER_CHOICES)
     label = _label(kind)
-    return (f'<tr><td>{ui.esc(label)}</td><td class="meta">{ui.esc(_default_word(kind, pref))}</td>'
+    name = ui.esc(label)
+    if kind in _LANE_BY_CALLER:
+        name += ' <span class="meta">(호출부가 갈래를 바꿈)</span>'
+    if cur and kind not in notify.ACCT_KINDS and cur != notify.deliver_of(kind, dict(pref, deliver={}, mute_kinds=())):
+        name += ' <span class="meta nst">갈래와 다름</span>'
+    return (f'<tr><td>{name}</td><td class="meta">{ui.esc(_default_word(kind, pref))}</td>'
             f'<td><select name="dl_{ui.esc(kind)}" aria-label="{ui.esc(label)} 받는 방식">{opts}</select></td></tr>')
 
 
@@ -774,24 +766,45 @@ _DLV_CSS = ('<style>'
 
 
 def _deliver_table(pref):
-    """종류별 받는 방식 표(개인 모드만) — 할 일(요구)과 통지를 작은 머리로 가른다(`notify.is_notice`). 묶음 알림
-    자신(`notify.DIGEST_SELF`)은 줄이 없다. `other`(세션이 보내는 그 밖 알림)도 이제 고를 수 있다."""
+    """종류별 받는 방식 표(개인 모드만) — 종류를 관심사 갈래(`notify.lane_of`) 넷과 끝의 「계정 한도(갈래 밖)」 묶음으로 가른다.
+    묶음 알림 자신(`notify.DIGEST_SELF`)은 줄이 없다. `other`(세션이 보내는 그 밖 알림)도 고를 수 있다."""
     kinds = [k for k in notify.KINDS if k not in notify.DIGEST_SELF]
+    groups = [(notify.LANE_HEAD[ln], [k for k in kinds if k not in notify.ACCT_KINDS and notify.lane_of(k) == ln])
+              for ln in notify.LANES]
+    groups.append(("계정 한도(갈래 밖)", [k for k in kinds if k in notify.ACCT_KINDS]))
     body = []
-    for head, notice in (("할 일(요구)", False), ("통지", True)):
-        rows = [_deliver_row(k, pref) for k in kinds if notify.is_notice(k) is notice]
-        body.append(f'<tr class="dlv-g"><th colspan="3" scope="colgroup">{head}</th></tr>' + "".join(rows))
+    for head, ks in groups:
+        if ks:
+            body.append(f'<tr class="dlv-g"><th colspan="3" scope="colgroup">{head}</th></tr>'
+                        + "".join(_deliver_row(k, pref) for k in ks))
     return (_DLV_CSS + '<fieldset class="dlv"><legend>종류별 받는 방식</legend>'
-            '<p class="meta">배너는 화면 위에 뜨고 소리는 울리기만 한다. 낮 묶음은 폰에 안 보내고 묶음 시각에'
-            ' 건수로 한 번 알린다. 끔은 알림함에만 남는다.</p>'
+            '<p class="meta">갈래 방식을 이 종류만 바꾸고 싶을 때 고른다. 배너는 화면 위에 뜨고 소리는 울리기만 한다.'
+            ' 조용히는 알림판에만 서고, 낮 묶음은 폰에 안 보내고 묶음 시각에 건수로 한 번 알린다.'
+            ' 끔은 알림함에만 남는다.</p>'
             + ui.hidden("deliver_form", "1")
             + '<table class="dlv-t"><colgroup><col class="c-kind"><col class="c-def"><col></colgroup>'
-            '<thead><tr><th scope="col">종류</th><th scope="col">기본</th><th scope="col">받는 방식</th></tr></thead>'
+            '<thead><tr><th scope="col">종류</th><th scope="col">갈래대로</th><th scope="col">받는 방식</th></tr></thead>'
             f'<tbody>{"".join(body)}</tbody></table></fieldset>')
 
 
+def _lane_fieldset(pref):
+    """갈래별 받는 방식(이슈 #20415 판 2) — 갈래마다 select 한 줄(`label` 꼴이라 폰에서 세로로 쌓인다). 선택지는 갈래가
+    받을 수 있는 방식(`notify.LANE_CHOICES`)뿐이고, 고른 값은 저장값 아니면 공장값(`notify.LANE_DEFAULT`)이다. 낮 묶음 시각은
+    설정 `digest_at` 을 그대로 말하고(시각 뒤 「에」는 붙여 쓴다), 묶음을 껐으면(빈 값) 묶음이 안 돈다고 말한다."""
+    at = f'{"·".join(pref["digest_at"])}에 한 장' if pref.get("digest_at") else "묶음 시각을 비워 꺼 둔 동안 안 돌고"
+    rows = []
+    for ln in notify.LANES:
+        cur = (pref.get("lanes") or {}).get(ln) or notify.LANE_DEFAULT[ln]
+        opts = "".join(f'<option value="{v}"{" selected" if v == cur else ""}>{ui.esc(MODE_WORD[v])}</option>'
+                       for v in notify.LANE_CHOICES[ln])
+        rows.append(f'<label>{ui.esc(notify.LANE_HEAD[ln])} <select name="lane_{ln}">{opts}</select></label>')
+    return ('<fieldset class="dlv"><legend>갈래별 받는 방식</legend>' + "".join(rows)
+            + f'<p class="meta">소리는 울리고, 조용히는 알림판에만 서고, 낮 묶음은 {ui.esc(at)},'
+            ' 알림함만은 폰에 안 간다.</p></fieldset>')
+
+
 def _pref_form(token, pref):
-    # 개인 모드는 종류별 받는 방식 표(이슈 #1236)가 음소거와 통지 폰 발송 칸을 대신한다 — 끄기는 「끔」, 통지 보류는
+    # 개인 모드는 종류별 받는 방식 표(이슈 #1236)가 음소거와 통지 폰 발송 칸을 대신한다 — 끄기는 「끔」, 폰 보류는
     # 「낮 묶음」이 그 뜻을 맡는다. 칸이 없으면 저장도 안 바뀐다(「안 실린 칸은 안 바꾼다」).
     kind_fields = (
         '<label>낮 묶음 시각 <input type="text" name="digest_at"'
@@ -802,6 +815,7 @@ def _pref_form(token, pref):
         "<details><summary>알림 설정</summary>"
         f'<form method="post" action="{ui.base()}/notifications/pref">'
         f'{ui.hidden("token", token)}'
+        f'{_lane_fieldset(pref)}'
         '<label>조용시간 <input type="time" name="quiet_from"'
         f' value="{ui.esc(pref["quiet_from"])}"> ~ '
         '<input type="time" name="quiet_to"'
@@ -850,12 +864,15 @@ def handle_pref(form):
         raw = _f("min_prio")
         if raw.isdecimal() and 1 <= int(raw) <= 5:
             people.pref_set(conn, "notify.min_prio", me, raw)
-        # 통지 보류·낮 묶음(이슈 #1231)은 **폼에 칸이 있을 때만** 쓴다 — 조용시간만 보내는 옛 탭·
+        # 낮 묶음(이슈 #1231)은 **폼에 칸이 있을 때만** 쓴다 — 조용시간만 보내는 옛 탭·
         # `bin/console post` 가 저장값을 기본으로 되돌리면 안 된다. 묶음 시각은 `load_pref` 와 같은
         # 파서로 걸러 정규화해 두고, 빈 값은 「묶음 끔」으로 그대로 저장한다(없음=기본 두 칸과 다르다).
         # 쳤는데 한 칸도 못 살리면(`bad`) 안 쓴다 — 오타가 묶음을 끄면 위 조용시간과 같은 갈래의 소실이다.
-        if "phone_notice" in form and _f("phone_notice") in ("hold", "send"):
-            people.pref_set(conn, "notify.phone_notice", me, _f("phone_notice"))
+        # 갈래별 받는 방식(이슈 #20415 판 2) — 칸이 실렸고 그 갈래가 받을 수 있는 방식일 때만 쓴다(나쁜 값은 버린다).
+        # 통지 폰 발송(`phone_notice`) 칸은 갈래 칸이 대신해 걷었다 — 옛 탭이 실어 보내도 저장하지 않는다.
+        for ln in notify.LANES:
+            if f"lane_{ln}" in form and _f(f"lane_{ln}") in notify.LANE_CHOICES[ln]:
+                people.pref_set(conn, notify.LANE_KEYS[ln], me, _f(f"lane_{ln}"))
         if "digest_at" in form:
             slots = notify.parse_digest_at(_f("digest_at"))
             if slots or not _f("digest_at"):

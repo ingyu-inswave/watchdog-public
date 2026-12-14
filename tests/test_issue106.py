@@ -24,7 +24,7 @@ import projects
 import sessguard
 import tracker
 import ui
-from helpers import capture_notes, write_session
+from helpers import capture_notes, notices_to_phone, write_session
 
 
 @pytest.fixture
@@ -366,6 +366,7 @@ def test_auto_launch_blocked_by_live_session(conn, monkeypatch):
     monkeypatch.setattr(dispatch, "run_claude",
                         lambda *a, **kw: pytest.fail("발사하면 안 된다"))
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 기록 갈래 종류의 발송을 잰다(#20415 판 2 — 공장값 알림함만)
     iid = tracker.create(conn, "이슈", body="본문", size="M")
     _bound_session(conn, iid, monkeypatch, status="busy")
     line = issues._auto_launch(conn, iid, {})
@@ -407,6 +408,7 @@ def test_registry_failure_is_fail_closed(conn, monkeypatch, tmp_path):
     monkeypatch.setattr(dispatch, "run_claude",
                         lambda *a, **kw: pytest.fail("발사하면 안 된다"))
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 기록 갈래 종류의 발송을 잰다(#20415 판 2 — 공장값 알림함만)
     monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", os.path.join(__file__, "registry"))  # 폴더 아님 = 못 읽음(없음은 빈 목록, #20089)
     iid = tracker.create(conn, "이슈", body="본문", size="M")
     line = issues._auto_launch(conn, iid, {})

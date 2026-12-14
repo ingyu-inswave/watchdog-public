@@ -976,6 +976,7 @@ def cli_token():
     tok = os.environ.get("WATCHDOG_TOKEN", "").strip()
     if tok:
         return tok, _ops_base()
+    wdhome.refuse_live_in_test(TOKEN_PATH, "토큰 파일")   # 시험이 운영 토큰으로 라이브 콘솔에 붙지 않게(이슈 #20411)
     return _read_line(TOKEN_PATH), _ops_base()
 
 

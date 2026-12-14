@@ -443,7 +443,8 @@ def _alert_undelivered(rows, why):
     notify.emit("coord", f"🧭 이슈 조정자에게 사건을 못 보냈다({len(rows)}건)",
                 body=f"{DELIVER_ALERT_TRIES}번 실패 — {why[:200]}",
                 url=f"{OPS_SVC_BASE}/issues/{rows[0]['coord_issue']}", prio=4,
-                issue_id=rows[0]["coord_issue"], tags=["compass"])
+                issue_id=rows[0]["coord_issue"], tags=["compass"],
+                about="", gist=f"조각 사건 {len(rows)}건이 이슈 조정자에게 안 갔다 — {DELIVER_ALERT_TRIES}번 실패")
 
 
 def _failed(conn, ids, alert, why):

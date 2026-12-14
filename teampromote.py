@@ -586,7 +586,8 @@ def _broken(conn, iid, exc):
         conn.execute("UPDATE team_pending SET state=?, error=? WHERE issue_id=?",
                      ("held" if held else "wait", str(exc), iid))
     if held:
-        teampush._notify(f"팀으로 올리기가 막혔다: #{iid}", f"{exc} — 서버가 받지 않아 다시 보내지 않는다", iid)
+        teampush._notify(f"팀으로 올리기가 막혔다: #{iid}", f"{exc} — 서버가 받지 않아 다시 보내지 않는다", iid,
+                       about="", gist="팀으로 올리기가 막혔다 — 서버가 받지 않아 다시 보내지 않는다")
     else:
         _warn(f"#{iid} 올리기를 다음에 다시 한다", str(exc))
     return held

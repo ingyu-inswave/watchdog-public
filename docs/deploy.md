@@ -411,6 +411,12 @@ import 하지 않습니다(`tests/test_server_boundary.py`). API 계약과 DB �
 2.3·2.4 입니다. 옛 팀 모드(`[console] mode = "team"`, 실행기, 팀 머지 큐, 계정 풀)는 이 판에서 걷었습니다. 사이트에 그 값이
 남아 있으면 콘솔이 「팀 모드는 없어졌다」로 뜨기를 거절합니다.
 
+팀 주기 작업(이슈 #20223 판 3)은 서버가 일정과 장부만 듭니다. DB 에 표 셋(`tjob`·`tjob_sched`·`tjob_run`)이 `CREATE TABLE IF NOT EXISTS` 로, 있던 `conn_token` 에 `repo_key` 칸이 `ALTER TABLE ADD COLUMN`(`server/schema.py` `ADDED_COLS`)으로 더해지고
+끝점 여덟(`/api/v1/teamjobs` 아래)이 생깁니다 — 서버를 새 판으로 띄우면 저절로 깔립니다. `release.COMPAT` 은 올리지 않으므로(위 규칙 — 새 칸·새 경로는 올리지 않는다)
+옛 콘솔은 그대로 돌고, 새 콘솔은 옛 서버의 `GET /teamjobs` 404 로 서버가 아직 모르는 것을 가립니다. 143 의 작업 실행기가 쓰는 기계 토큰은 관리자가 포털 `/token`
+의 「기계 토큰」 절(`/token/machine/new`·`/token/machine/revoke`)이나 서버 머신의 셸 `watchdog-server machine token <이름> --repo <저장소 키>` 로 발급합니다(토큰 하나는 저장소 하나에 묶이고, 다른 저장소의 작업 끝점은 403 `repo_mismatch` 입니다). 토큰 파일을 143 에
+두는 일은 사람이 하고(서버가 하지 않습니다), 기계 토큰은 실행기 끝점 셋만 씁니다 — 이슈·릴레이 길에서는 거절됩니다. 실행기 코드와 설치는 EdgeSquare 저장소 몫입니다(판 4).
+
 143 에 서버를 깔고 옛 팀 콘솔에서 넘어가는 일은 판 E 몫입니다. 옛 팀 콘솔은 그때까지 마지막 발행 sha 그대로 돕니다. 아래는
 서버 하나를 세우는 차례입니다.
 
@@ -1135,6 +1141,14 @@ enable 합니다. `/op`, `/confirm` 경로와 포트가 그대로라 기존 알�
 배포 게이트가 enable 안 된 timer 를 실패로 잡습니다. 유닛을 아예 거두는 것이라면 저장소에서 그 템플릿을 지우거나 그
 플러그인을 끄고, 설치본은 `systemctl --user disable --now` 뒤 손으로 지웁니다(`bin/units` 는 설치본을 지우지 않습니다).
 유닛 내용을 되돌리는 것이라면 저장소를 되돌린 뒤 1~4단계를 다시 밟습니다.
+
+화면에서 끈 타이머(`/batch` 의 타이머 행, 이슈 #20223 판 2)는 `~/.watchdog/timers-off.json` 에 기록됩니다. `bin/units check`
+는 그 기록에 든 timer 의 enable 여부를 묻지 않고(파일 대조는 그대로라 파일이 다르면 실패합니다), `bin/units install --yes`
+는 그 timer 파일은 쓰되 `enable`·`reenable`·`start` 하지 않으며 계획에 「화면에서 끈 타이머 n개 — 켜지 않는다」 한 줄을 찍습니다.
+`bin/install`(「지금 업데이트」의 `--update` 포함) 8단계의 스스로 고침 시작도 같은 기록을 읽어(`bin/units off`) 그 timer 를 시작하지 않고
+「화면에서 꺼 둔 타이머라 시작하지 않았다」 한 줄만 남깁니다. 이름 있는 벌의 timer 는 `<맨 이름>-<벌>.timer` 라 접미를 뗀 맨 이름으로 기록과 견줍니다.
+엔진 넷(watchdog·merge-worker·batch·talk-index)은 기록에 있어도 무시합니다(`timers.read_off` 와 `units` 두 겹) — 엔진이
+꺼진 채 배포가 초록이면 관제소가 멈추기 때문입니다. 기록이 없거나 깨졌으면 빈 기록으로 읽어 점검·설치는 이전과 같이 돕니다.
 
 ### 유닛 드리프트 게이트(2026-08-19)
 

@@ -43,6 +43,8 @@ SCOPES = {
     "subagent.brake_cut": "team", "subagent.brake_step": "team", "subagent.brake_scope": "team",   # subagent 맥락(이슈 #20341)
     "subagent.read_rule": "team", "subagent.ux_round": "team",
     "sessions.cost_view": "person", "issues.row_title_lines": "person",
+    "issues.order_stall": "person", "issues.order_urgent": "person", "issues.order_human": "person",
+    "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
     "repo.pick_advance": "person",
     "view.fz_desk": "person", "view.fz_phone": "person", "view.theme": "person",
@@ -70,6 +72,7 @@ def test_scope_person_is_exactly_the_person_keys_that_have_a_spec():
     assert set(people.PERSON_KEYS) - person_specs == {
         "hk.map", "hk.enabled", "notify.quiet_from", "notify.quiet_to", "notify.quiet_last",
         "notify.mute_kinds", "notify.min_prio", "notify.phone_notice", "notify.digest_at", "notify.deliver",
+        "notify.lane.ask", "notify.lane.alert", "notify.lane.result", "notify.lane.log",  # 관심사 갈래(#20415)
         "menu.mine", "menu.tools"}  # 설계 #1647 8절 「일부러 고치는 시험」 · 「도구 모두」 차례(#20252)
 
 

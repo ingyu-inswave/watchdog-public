@@ -508,13 +508,14 @@
     var n=document.querySelector(cur.d.row+'['+k+'="'+(window.CSS&&CSS.escape?CSS.escape(v):v)+'"]');
     return n&&n.closest(cur.d.root)?n:null;
   }
-  /* 시트 안 좌우 넘김 — 같은 묶음의 **보이는** 이전·다음 행(접힌 `hidden`·「더 보기」 안·접혀 나간 행은 건너뛴다). 끝이면 그대로 */
+  /* 시트 안 좌우 넘김 — 같은 묶음의 **보이는** 이전·다음 행(접힌 `hidden`·「더 보기」 안·접혀 나간 행은 건너뛴다). 끝이면 그대로.
+     닫힌 <details> 안 행은 Chromium 에서 높이를 쥔 채 남기도 한다 — 그려지는지는 checkVisibility 로 한 번 더 본다(배치 자리 절, 이슈 #20223) */
   function side(step){
     if(document.querySelector('.sheet [data-dirty]'))return;   /* 판에서 고른 것을 바꿨다 — 넘기면 잃는다(이슈 #2349 판단 85) */
     var S=sheetApi();if(!cur||!S)return;
     var row=cur.row.isConnected?cur.row:refind();if(!row)return;
     var g=(cur.d.c.group&&row.closest(cur.d.c.group))||row.parentNode;
-    var list=[].filter.call(g.querySelectorAll(cur.d.row),function(r){return shown(r)&&r.closest(cur.d.root);});
+    var list=[].filter.call(g.querySelectorAll(cur.d.row),function(r){return shown(r)&&(!r.checkVisibility||r.checkVisibility())&&r.closest(cur.d.root);});
     var i=list.indexOf(row),n=i<0?null:list[i+step];
     if(!n)return;
     S.swap(build(n,cur.d.c,cur.first),{full:!!(cur.d.c.full&&n.matches(cur.d.c.full))});

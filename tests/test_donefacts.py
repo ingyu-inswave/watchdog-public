@@ -21,8 +21,17 @@ TODAY = "2026-12-06"
     ("[인계] 잔여를 후속 #1619 로 넘김", [1619]),
     ("[인계] #2397 을 이 이슈 판 2 로 옮겨 이어서", []),           # 거꾸로 넘긴 글
     ("[인계] #2344 큐 2127 등록", []),                             # 그냥 번호
+    # 이미 있는 이슈로 넘긴 꼴(이슈 #20414 — 운영 DB 의 실제 줄)
+    ("[인계] 두 주소 차이는 쿠키 탓 — 배지·구획 수 줄 빠짐은 #20200 에 넘김(20351.1)", [20200]),
+    ("[인계] 규칙 판 #1606 으로 합쳐 넘김(2026-11-10 사용자 결정, 후속 일괄 처리)", [1606]),
+    ("[인계] #20014 로 합쳤다 — 끊김 조용히 닫기와 함께", [20014]),
+    ("[인계] 중복 등록 — 같은 일을 #2014 가 맡았다", [2014]),
+    ("[인계] #20102 가 맡음 — 시간 초과 시험은 늘 다시 돈다", [20102]),
+    ("[인계] 머지 큐 등록(398c7f2a), 나머지 주석 165줄은 #20230 으로", [20230]),
+    ("[인계] 넘김 (받은 이슈 #20200)", [20200]),                   # issue-close --to 가 쓰는 표지
+    ("[인계] #2397 으로 가는 길은 판 2 에서 본다", []),            # 글 끝이 아닌 「으로」
 ])
-def test_log_targets_follow_the_four_patterns_only(text, ids):
+def test_log_targets_follow_the_patterns_only(text, ids):
     assert donefacts.log_targets(text) == ids
 
 
@@ -182,3 +191,58 @@ def test_made_list_hides_promoted_personal_issue(conn):
     _seal(conn, old, new)
     assert [r["id"] for r in tracker.made_rows(conn, q="sso")["rows"]] == [new]
     assert tracker.made_count(conn, "sso") == 1 and tracker.made_count(conn, "sso", state="done") == 0
+
+
+# ── 받은 곳 — 사람 몫·머지 큐로 넘긴 인계(이슈 #20416) ─────────────────────────
+
+def _handoff(conn, text, done_at=AT):
+    iid = new_issue(conn, "넘긴 이슈")
+    tracker.add_log(conn, iid, text)
+    conn.execute("UPDATE issue SET state='done', end_kind='인계', done_at=? WHERE id=?", (done_at, iid))
+    conn.commit()
+    return iid
+
+
+def _mr(conn, iid, state, created):
+    conn.execute("INSERT INTO merge_request(issue_id, branch, state, created, updated) VALUES (?,?,?,?,?)",
+                 (iid, f"b{iid}", state, created, created))
+    conn.commit()
+
+
+@pytest.mark.parametrize("text", [
+    "[인계] develop 대조 최종본을 리포트 묶음에 실었다 — 팀 디스코드 게시는 사용자 몫(결정 1750.1)",   # 운영 #1750
+    "[인계] 담당자 이관(09-29 사용자). 고객 몫=.corsfix JAR",                                          # 운영 #720
+    "[인계] 공지 발송 " + donefacts.HUMAN_MARK,                                                       # issue-close --to 사람
+])
+def test_receivers_reads_human_handoff(conn, text):
+    iid = _handoff(conn, text)
+    assert donefacts.receivers(conn, [iid]) == {iid: donefacts.RECV_HUMAN}
+    assert donefacts.unknown_handoffs(conn, TODAY) == []
+
+
+def test_receivers_merge_queue_counts_only_live_request_before_close(conn):
+    landed = _handoff(conn, "[인계] 큐 1711 재등록. 배포·라이브 확인은 잔여 회차로")              # 운영 #1975
+    _mr(conn, landed, "failed", "2026-12-06T08:00:00")
+    _mr(conn, landed, "merged", "2026-12-06T08:50:00")
+    dead = _handoff(conn, "[인계] 큐 등록")
+    _mr(conn, dead, "failed", "2026-12-06T08:00:00")
+    late = _handoff(conn, "[인계] 나머지는 다음에")
+    _mr(conn, late, "merged", "2026-12-06T10:00:00")               # 닫은 뒤 올린 요청은 이 인계를 받지 않았다
+    assert donefacts.receivers(conn, [landed, dead, late]) == {landed: donefacts.RECV_MERGE}
+    assert donefacts.unknown_handoffs(conn, TODAY) == [dead, late]
+
+
+def test_unknown_handoffs_skips_followup_archived_and_other_ends(conn):
+    named = _handoff(conn, "[인계] 나머지는 #1 에 넘김")
+    got = new_issue(conn, "받는 이슈")
+    conn.execute("UPDATE issue_log SET text=? WHERE issue_id=?", (f"[인계] 나머지는 #{got} 에 넘김", named))
+    kept = _handoff(conn, "[인계] 그냥 닫음")
+    conn.execute("UPDATE issue SET archived_until='2099-01-01' WHERE id=?", (kept,))
+    lost = _handoff(conn, "[인계] 어디로 갔는지 안 적음")
+    conn.commit()
+    assert donefacts.unknown_handoffs(conn, TODAY) == [lost]
+
+
+def test_recv_mark_human_and_number():
+    assert donefacts.recv_mark("사람") == donefacts.HUMAN_MARK and donefacts.HUMAN_PAT.search(donefacts.HUMAN_MARK)
+    assert donefacts.recv_mark("20200") == "(받은 이슈 #20200)"

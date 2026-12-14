@@ -298,7 +298,7 @@ def test_end_to_end_with_the_real_console(tmp_path, job, monkeypatch):
         deadline = time.monotonic() + 20
         while not sent and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert sent and sent[0]["kind"] == "perm_ask" and sent[0]["title"] == "권한 요청: probe1992"
+        assert sent and sent[0]["kind"] == "perm_ask" and sent[0]["title"] == "답 필요 · 권한 요청: probe1992"
         path = urllib.parse.urlsplit(sent[0]["url"]).path
         page = urllib.request.urlopen(lc.base + path, timeout=10).read().decode()
         assert TOKEN not in page and "$$(id)" in page

@@ -336,8 +336,14 @@ def _health(html):
 
 
 def _sections(html):
+    """자리 판(이슈 #20223 판 1) — `{판 이름: 판 HTML}`. 시험 DB 의 자기 저장소는 등록 표에 없어 핵심 잡 판 이름이 「관제소」다."""
     root = html[html.index("<div data-wd-tiles>"):html.index('<div class="fbox-zero"')]
-    return {_text(re.search(r"<h2>(.*?)</h2>", s).group(1)): s for s in root.split('<section class="bt-sec" data-bt-sec>')[1:]}
+    return {_text(re.search(r"<h2>(.*?)</h2>", s).group(1)): s for s in root.split('<details class="bt-sec')[1:]}
+
+
+def _ons(sec):
+    """판 안 켜짐 접이(`data-bt-ons`)부터 그 뒤 — 켜짐 타일 다음에는 꺼짐 타일만 온다."""
+    return sec[sec.index('<details class="bt-ons" data-bt-ons open>'):]
 
 
 def _ids(sec):
@@ -357,12 +363,13 @@ def test_sections_stand_in_order_and_each_job_stands_once(conn):
     off = _add(conn, "꺼진 잡", on=False, updated="2026-12-01T14:40:00")
     html = _page()
     secs = _sections(html)
-    assert list(secs) == ["최근 7일 실패·놓침", "켜짐 — 다음 실행 순", "꺼짐"]
-    assert _ids(secs["최근 7일 실패·놓침"]) == [bad, miss, rec_new, rec_old]
-    assert _ids(secs["켜짐 — 다음 실행 순"]) == [ok2, ok1, hook, gone]
-    assert _ids(secs["꺼짐"]) == [off]
-    assert "4 — 지금도 실패 1 · 놓침 1 · 회복 2" in _text(secs["최근 7일 실패·놓침"])
-    assert "켜짐 7 가운데 3 은 위 묶음에" in _text(secs["켜짐 — 다음 실행 순"])
+    # 자리 판(이슈 #20223 판 1) — 핵심 잡은 관제소 판, 선언에 없는 저장소 행·카탈로그 밖 행은 옛 행 판. 판 안 차례는 그대로다
+    assert list(secs) == ["관제소", "옛 행"]
+    assert _ids(secs["관제소"]) == [bad, miss, rec_new, rec_old, ok2, ok1, off]
+    assert _ids(_ons(secs["관제소"])) == [ok2, ok1, off]
+    assert _ids(secs["옛 행"]) == [hook, gone]                                  # 옛 행은 바뀐 때 최근 먼저(같으면 읽은 차례 — 이름 순)
+    head = secs["관제소"]
+    assert _text(head[head.index('<summary class="bt-sh">'):head.index("</summary>")]) == "관제소 실패 1 · 놓침 1 · 켜짐 5 · 꺼짐 2"
     tabs = re.findall(r'<article [^>]*tabindex="(-?\d)"', html)
     assert len(tabs) == 9 and tabs[0] == "0" and set(tabs[1:]) == {"-1"}
     assert html.count('<details name="bt" data-nav-space>') == 9
@@ -436,7 +443,7 @@ def test_a_run_that_claimed_its_slot_and_died_turns_the_health_line_red(conn, mo
     assert len(tracker.batch_runs(conn, job_id=jid)) == 1
     assert _state(_page(now="2026-12-03T14:29:00"), jid) == "on"
     html = _page(now="2026-12-03T14:31:00")
-    assert _state(html, jid) == "miss" and _health(html).startswith("예정 실행 놓침 1 — ")
+    assert _state(html, jid) == "miss" and _health(html).startswith("예정 실행 놓침 1 ( 관제소 1 ) — ")
 
 
 # ── 저장소가 막힌 잡의 화면 ────────────────────────────────────────────────
@@ -484,12 +491,13 @@ def test_page_of_a_turned_off_repo_promises_nothing(conn):
     ok = _add(conn, "다 보통", runs=[GOOD])
     html = _page(saved=jid)
     for j in (jid, hook):
-        assert _tail(html, j) == "켜짐 · 저장소가 꺼져 있어 돌지 않는다 · 시작함 12-02 08:03"
+        assert _tail(html, j) == "저장소가 꺼져 있어 돌지 않는다 · 시작함 12-02 08:03"
     assert _tail(html, jid, False) == "꺼짐 · 시작함 12-02 08:03"
     t = _text(_side(_tile(html, jid), True))
     assert "다음 저장소가 꺼져 있어 돌지 않는다" in t and "12-04" not in t and "놓친 예정" not in t
     assert _health(html).startswith("켜진 잡은 모두 예정대로 돌았다")
-    assert _ids(_sections(html)["켜짐 — 다음 실행 순"]) == [ok, jid, hook]        # 다음이 없는 잡은 끝에 이름 순
+    secs = _sections(html)                                                    # 선언에 없는 저장소 행은 옛 행 판(이슈 #20223)
+    assert _ids(secs["관제소"]) == [ok] and _ids(secs["옛 행"]) == [jid, hook]      # 다음이 없는 잡은 끝에 이름 순
     assert "저장소가 꺼져 있어 돌지 않는다" in _note(html) and "다음 실행" not in _note(html) and "tick" not in _note(html)
 
 
@@ -520,16 +528,14 @@ def test_page_measures_each_repo_once(conn, monkeypatch):
     monkeypatch.setattr(batch, "_repo_fact", lambda c, k: seen.append(k) or real(c, k))
     html = _page()
     assert sorted(seen) == ["r2", "rk"]
-    assert _tail(html, ids[0]) == "켜짐 · 지난 성공 12-03 08:03 · 다음 12-04 08:00"
+    assert _tail(html, ids[0]) == "지난 성공 12-03 08:03 · 다음 12-04 08:00"
 
 
 def test_no_problem_section_when_nothing_failed_or_missed(conn):
     _add(conn, "잡", runs=[GOOD])
     html = _page()
-    assert list(_sections(html)) == ["켜짐 — 다음 실행 순", "꺼짐"]
-    assert "위 묶음에" not in html
-    assert _health(html) == ("켜진 잡은 모두 예정대로 돌았다 — 지금도 실패 0 · 예정 실행 놓침 0 · 7일 안 실패했다 회복 0 · 켜짐 1 · 꺼짐 0 "
-                             "(21:23 기준. 예정 시각 뒤 15분 넘게 기록이 없으면 놓침)")
+    assert list(_sections(html)) == ["관제소"]
+    assert _health(html) == "켜진 잡은 모두 예정대로 돌았다 — 지금도 실패 0 · 놓침 0 · 7일 안 회복 0 (21:23 기준)"   # r2 판단 35
     assert 'class="bt-health ok"' in html
     sub = re.search(r'<p class="sub">(.*?)</p>', html).group(1)
     assert re.sub(r"<[^>]+>", "", sub) == "켜짐 1 · 지금도 실패 0 · 놓침 0 · 10분마다 확인"
@@ -537,10 +543,11 @@ def test_no_problem_section_when_nothing_failed_or_missed(conn):
 
 def test_health_line_says_the_bad_numbers_once(conn):
     _add(conn, "놓친 잡", runs=[("2026-12-02T08:03:00", 1, "끝")])
-    assert _health(_page()).startswith("예정 실행 놓침 1 — 지금도 실패 0 · 7일 안 실패했다 회복 0 · 켜짐 1 · 꺼짐 0 (")
+    assert _health(_page()) == ("예정 실행 놓침 1 ( 관제소 1 ) — 지금도 실패 0 · 7일 안 회복 0 "
+                                "(21:23 기준. 예정 시각 뒤 15분 넘게 기록이 없으면 놓침)")
     _add(conn, "실패 잡", runs=[("2026-12-03T08:03:00", 0, "종료 1")])
     html = _page()
-    assert _health(html).startswith("지금도 실패 1 · 예정 실행 놓침 1 — 7일 안 실패했다 회복 0 · 켜짐 2 · 꺼짐 0 (")
+    assert _health(html).startswith("지금도 실패 1 · 예정 실행 놓침 1 ( 관제소 2 ) — 7일 안 회복 0 (")
     assert 'class="bt-health bad"' in html
 
 
@@ -572,16 +579,41 @@ def test_tails_by_kind(conn):
     assert _tail(h, bad) == "지금도 실패 · 7일 실패 2 · 마지막 실패 12-03 08:03"
     assert _tail(h, old) == "지금도 실패 · 마지막 실패 11-20 08:03"
     assert _tail(h, miss) == "예정 실행 놓침 · 12-03 08:00 몫 기록 없음 · 지난 성공 12-02 08:03 · 다음 12-04 08:00"
-    assert _tail(h, on) == "켜짐 · 지난 성공 12-03 08:03 · 다음 12-04 08:00"
-    assert _tail(h, ses) == "켜짐 · 지난 발사 12-03 08:03 · 다음 12-04 08:00"
-    assert _tail(h, gate) == "켜짐 · 안 띄움 12-03 08:03 · 다음 12-04 08:00"
-    assert _tail(h, new) == "켜짐 · 실행 기록 없음 · 다음 12-04 08:00"
-    assert _tail(h, hook) == "켜짐 · 지난 성공 12-03 08:03 · 다음 머지 뒤"
-    assert _tail(h, push) == "켜짐 · 지난 성공 12-03 08:03 · 다음 push 뒤"
-    assert _tail(h, run) == "켜짐 · 시작함 12-03 08:03 · 다음 12-04 08:00"
-    assert _tail(h, gone) == "켜짐 · 지난 성공 12-03 08:03 · 자동 발사 안 함"
+    assert _tail(h, on) == "지난 성공 12-03 08:03 · 다음 12-04 08:00"      # 켜짐 낱말은 뺐다(r3 판단 92)
+    assert _tail(h, on, False) == "꺼짐 · 지난 성공 12-03 08:03"
+    assert _tail(h, ses) == "지난 발사 12-03 08:03 · 다음 12-04 08:00"
+    assert _tail(h, gate) == "건너뜀 12-03 08:03 · 최근 1번 · 다음 12-04 08:00"      # 한 줄이면 「모두」를 뺀다
+    assert _tail(h, new) == "실행 기록 없음 · 다음 12-04 08:00"
+    assert _tail(h, hook) == "지난 성공 12-03 08:03 · 다음 머지 뒤"
+    assert _tail(h, push) == "지난 성공 12-03 08:03 · 다음 push 뒤"
+    assert _tail(h, run) == "시작함 12-03 08:03 · 다음 12-04 08:00"
+    assert _tail(h, gone) == "지난 성공 12-03 08:03 · 자동 발사 안 함"
     assert _tail(h, off, False) == "꺼짐 · 11-27 14:40 에 바뀜 · 실행 기록 없음"
     assert _tail(h, offr, False) == "꺼짐 · 11-27 14:40 에 바뀜 · 마지막 실행 11-20 08:03 성공"
+
+
+SKIP = "게이트 — 발사 안 함: 초록"
+
+
+def test_skip_tail_carries_the_last_real_run_from_the_loaded_rows(conn, monkeypatch):
+    """「건너뜀」만 보이는 꼬리(r3 판단 77·92) — 읽은 줄 안의 마지막 실제 실행을 잇는다. 같은 날이면 시각, 다른 날이면 날짜만.
+    없으면 「최근 n번 모두」(시안 짧은 꼴). 질의를 더하지 않는다 — 실행 행은 잡마다 `RUNS_SHOWN` 줄 한 번만 읽는다."""
+    same = _add(conn, "같은 날", cat=SES, runs=[("2026-12-03T05:03:00", 1, "세션 abcd1234 발사"), ("2026-12-03T08:03:00", 1, SKIP)])
+    other = _add(conn, "다른 날", cat=SES, runs=[("2026-11-13T08:50:00", 1, "세션 abcd1234 발사"),
+                                               ("2026-12-02T08:03:00", 1, SKIP), ("2026-12-03T08:03:00", 1, SKIP)])
+    cmd = _add(conn, "흡수", runs=[GOOD, ("2026-12-03T09:03:00", 1, "건너뜀 — 08:00 스케줄에 흡수")])
+    allskip = _add(conn, "모두", cat=SES, runs=[("2026-11-20T08:03:00", 1, "세션 abcd1234 발사")]
+                   + [(f"{d}T08:03:00", 1, SKIP) for d in ("2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03")])
+    seen = []
+    real = tracker.batch_runs
+    monkeypatch.setattr(tracker, "batch_runs", lambda *a, **k: seen.append(k.get("limit")) or real(*a, **k))
+    h = _page()
+    assert _tail(h, same) == "건너뜀 12-03 08:03 · 지난 발사 05:03 · 다음 12-04 08:00"
+    assert _tail(h, other) == "건너뜀 12-03 08:03 · 지난 발사 11-13 · 다음 12-04 08:00"
+    assert _tail(h, cmd) == "건너뜀 12-03 09:03 · 지난 성공 08:03 · 다음 12-04 08:00"
+    assert _tail(h, allskip) == "건너뜀 12-03 08:03 · 최근 5번 모두 · 다음 12-04 08:00"   # 여섯째 줄의 발사는 안 읽었다
+    assert _tail(h, allskip, False) == "꺼짐 · 건너뜀 12-03 08:03 · 최근 5번 모두"
+    assert seen and set(seen) == {batch.RUNS_SHOWN}
 
 
 def test_off_job_never_shows_a_next_date(conn):
@@ -609,10 +641,11 @@ def test_on_off_words_are_drawn_twice_so_the_tile_can_fix_itself(conn):
 
 def test_more_than_nine_on_jobs_fold(conn):
     ids = [_add(conn, f"잡{i:02d}", at=f"09:{i:02d}", runs=[(f"2026-12-03T09:{i:02d}:30", 1, "끝")]) for i in range(11)]
-    sec = _sections(_page())["켜짐 — 다음 실행 순"]
+    sec = _ons(_sections(_page())["관제소"])
     head, fold = sec.split('<details class="bt-more">')
     assert _ids(head) == ids[:9] and _ids(fold) == ids[9:] and batch.ON_SHOWN == 9
     assert _text(fold[:fold.index("</summary>")]) == "켜짐 2개 더"
+    assert _text(head[:head.index("</summary>")]) == "켜짐 11개"                 # 폰 켜짐 접이 머리(r2 몫 2)
 
 
 def test_nine_on_jobs_do_not_fold(conn):
@@ -625,12 +658,12 @@ def test_off_jobs_changed_within_seven_days_stay_open(conn):
     new = _add(conn, "방금 끔", on=False, updated="2026-11-27T14:40:00")
     edge = _add(conn, "딱 이레", on=False, updated="2026-11-26T21:23:00")
     olds = [_add(conn, n, on=False, updated="2026-11-26T21:22:59") for n in ("가", "나", "다", "라")]
-    sec = _sections(_page())["꺼짐"]
+    sec = _sections(_page())["관제소"]
     head, fold = sec.split('<details class="bt-more">')
     assert _ids(head) == [new, edge] and _ids(fold) == olds
     assert _text(fold[:fold.index("</summary>")]) == "꺼진 지 7일 넘은 4 — 가 · 나 · 다 외"
     assert '<span class="bt-names">' in fold                      # 폰은 이름을 안 보인다(CSS)
-    assert "최근 7일에 바뀐 2 는 펼쳐 둔다" in _text(head)
+    assert "bt-ons" not in head                                   # 켜진 잡이 없으면 켜짐 접이도 없다
 
 
 def test_expanded_part_holds_values_switch_run_edit_and_history(conn):
@@ -684,11 +717,15 @@ def test_history_words_and_icons(conn):
     jid = _add(conn, "잡", cat=SES, runs=[("2026-12-03T05:03:00", 0, "발사 실패"), ("2026-12-03T06:03:00", 1, "게이트 — 발사 안 함: 초록"),
                                           ("2026-12-03T08:03:00", 1, "세션 abcd1234 발사")])
     li = re.findall(r'<li class="([a-z]+)">(.*?)</li>', _tile(_page(), jid), re.S)
-    assert [c for c, _ in li] == ["ok", "idle", "bad"]
-    assert [re.search(r'aria-hidden="true">(\w+)<', b).group(1) for _, b in li] == ["check_circle", "pause_circle", "report_problem"]
-    for word, (_, b) in zip(("발사함", "안 띄움", "실패"), li):
+    assert [c for c, _ in li] == ["idle", "idle", "bad"]                 # 발사함은 성공이 아니다 — 회색(r3 판단 66)
+    assert [re.search(r'aria-hidden="true">(\w+)<', b).group(1) for _, b in li] == ["play_circle", "check", "report_problem"]
+    for word, (_, b) in zip(("발사함", "건너뜀", "실패"), li):
         assert word in _text(b)
     assert batch.SESSION_RESULT_NOTE in li[0][1] and batch.SESSION_RESULT_NOTE not in li[1][1]
+    assert batch.SKIP_NOTE in li[1][1] and batch.SKIP_NOTE not in li[0][1] + li[2][1]
+    cmd = _add(conn, "명령", runs=[GOOD])
+    ok = re.findall(r'<li class="([a-z]+)">(.*?)</li>', _tile(_page(), cmd), re.S)
+    assert [c for c, _ in ok] == ["ok"] and ">check_circle<" in ok[0][1]          # 초록 체크는 「성공」에만
 
 
 def test_long_run_text_folds_and_keeps_its_end(conn):

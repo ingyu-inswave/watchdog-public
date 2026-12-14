@@ -25,21 +25,44 @@ var ICON = (function(){
 })();
 
 /* 알림 하나의 소리·작은 아이콘(badge)·큰 아이콘(icon)을 표지(tag)와 카드 주소 쿼리로 고른다(이슈 #20072) — 순수 함수.
-   표지: `n<id>` 할 일(소리), `wd.talk.<이슈>` 내 글에 온 답(소리), `i<id>` 소리를 명시한 낱장, `wd.status` 맨 위 카드(소리 없음 — 상태는
-   주소 쿼리 `wdc=new|calm|unknown`, 안 본 할 일 수는 `wdn`. 결정·권한 요청을 묶은 카드가 울릴 차례면 `wds=1` 이 붙어 소리를 낸다, 이슈
-   #20176). 그 밖은 소리와 앱 아이콘이다.
+   표지: `n<id>` 권한 요청 등 할 일(소리), `wd.dec.<이슈>` 그 이슈의 결정 장(소리, 이슈 #20415), `wd.talk.<이슈>` 내 글에 온 답(소리),
+   `i<id>` 확인할 것·소식 낱장, `wd.status` 맨 위 카드(할 일 요약 — 소리 없음. 상태는 주소 쿼리 `wdc=new|calm|unknown`, 안 본 할 일 수는
+   `wdn`), `wd.acct` 한도 카드. 그 밖은 소리와 앱 아이콘이다.
+   갈래는 제목 머리 말이다(이슈 #20415 판 3) — 제목이 `답 필요 · `·`이상 · `·`결과 · `·`기록 · ` 로 시작하면 `n<id>`·`i<id>`·`wd.dec.<이슈>` 의 큰 아이콘이
+   그 갈래 그림(`LANE_ICON`)이 된다. 머리 말 없는 옛 알림은 그대로다. `wd.talk`·`wd.status`·`wd.acct` 는 제목과 상관없이 위 규칙 그대로.
+   소리 약속은 주소 쿼리 `wds` 가 싣는다 — `wds=0` 은 「조용히 바꿔 낀다」(결정 장이 15분 안에 다시 올 때·낱장 `i<id>`)로 `wd.status`·`wd.acct`
+   를 뺀 모든 표지에서 그림은 그대로 두고 소리만 끈다. `wd.acct` 는 `wds=1` 일 때만 울린다(이슈 #20290). 맨 위 카드는 울리지 않는다.
    작은 아이콘은 늘 관제소 레이더다 — 상태 표시줄에는 앱 이름이 없어 그림 혼자 어디서 온 알림인지 말해야 하고, 안 주면 브라우저 그림이
-   선다(이슈 #20139). 안 본 할 일(`n<id>`, `wdc=new`)에만 점이 붙은 레이더(`-todo`)를 쓴다. 그림을 바꾸면 파일 이름도 바꾼다(하루 캐시).
+   선다(이슈 #20139). 안 본 할 일(`n<id>`·`wd.dec.<이슈>`, 카드는 `wdc=new`)에만 점이 붙은 레이더(`-todo`)를 쓴다. 그림을 바꾸면 파일 이름도 바꾼다(하루 캐시).
    자산은 고정 이름이라 위 「해시 자산 주소를 박지 않는다」에 안 걸린다 — 이름만 적고 접두는 `B` 로 붙인다. */
 function asset(name){ return B + '/assets/' + name; }
-function look(tag, url){
+/* 제목 머리 말 → 갈래 큰 아이콘 — `notify.LANE_HEAD` 값과 같다(파이썬 시험이 이 표를 읽어 대조한다) */
+var LANE_ICON = {'답 필요': 'notif-lane-ask-192.png', '이상': 'notif-lane-alert-192.png',
+                 '결과': 'notif-lane-result-192.png', '기록': 'notif-lane-log-192.png'};
+function laneIcon(title){
+  title = String(title || '');
+  for (var head in LANE_ICON) if (title.indexOf(head + ' · ') === 0) return asset(LANE_ICON[head]);
+  return '';
+}
+/* 갈래 알림 본문의 둘째 줄 되살리기 — 보내는 쪽이 제어 글자를 펴서 `요지\n→ 갈 곳` 이 `요지 → 갈 곳` 으로 온다.
+   제목에 머리 말이 있을 때만, 마지막 ` → ` 하나만 줄바꿈으로 되돌린다(요지 안의 화살표는 그대로). 머리 말 없는 알림은 건드리지 않는다 */
+function unflat(title, body){
+  body = String(body || '');
+  if (!laneIcon(title)) return body;
+  var i = body.lastIndexOf(' \u2192 ');
+  return i < 0 ? body : body.slice(0, i) + '\n\u2192 ' + body.slice(i + 3);
+}
+function look(tag, url, title){
   tag = String(tag || '');
-  if (/^n\d+$/.test(tag)) return {silent: false, badge: asset('badge-radar-todo-96.png'), icon: asset('notif-todo-192.png')};
-  if (/^wd\.talk\.\d+$/.test(tag)) return {silent: false, badge: asset('badge-radar-96.png'), icon: asset('notif-reply-192.png')};
-  if (/^i\d+$/.test(tag)) return {silent: false, badge: asset('badge-radar-96.png'), icon: ICON};
+  var lane = laneIcon(title);
+  var q = null;
+  try { q = new URL(String(url || ''), self.location.origin).searchParams; } catch (e) { q = null; }
+  var quiet = !!q && q.get('wds') === '0' && tag !== STATUS && tag !== ACCT;      /* 조용히 바꿔 낀 장 — 그림은 그대로, 소리만 끈다 */
+  if (/^n\d+$/.test(tag)) return {silent: quiet, badge: asset('badge-radar-todo-96.png'), icon: lane || asset('notif-todo-192.png')};
+  if (/^wd\.dec\.\d+$/.test(tag)) return {silent: quiet, badge: asset('badge-radar-todo-96.png'), icon: lane || asset('notif-todo-192.png')};
+  if (/^wd\.talk\.\d+$/.test(tag)) return {silent: quiet, badge: asset('badge-radar-96.png'), icon: asset('notif-reply-192.png')};
+  if (/^i\d+$/.test(tag)) return {silent: quiet, badge: asset('badge-radar-96.png'), icon: lane || ICON};
   if (tag === STATUS) {
-    var q = null;
-    try { q = new URL(String(url || ''), self.location.origin).searchParams; } catch (e) { q = null; }
     var st = q ? q.get('wdc') : '', n = q ? parseInt(q.get('wdn') || '', 10) : NaN;
     if (st === 'new') return {silent: !(q && q.get('wds') === '1'), badge: asset('badge-radar-todo-96.png'),
       icon: n >= 1 ? asset('notif-count-' + (n > 9 ? '9plus' : n) + '-192.png') : ICON};
@@ -49,11 +72,9 @@ function look(tag, url){
   }
   if (tag === ACCT) {
     /* 한도 알림 카드(이슈 #20290) — 소리 차례(`acct_limit` + 소리 표지)·자동 전환 실패만 주소 쿼리 `wds=1`, 표지 없는 고쳐 쓰기는 조용히(`plugins/webpush/wpsend.py`) */
-    var aq = null;
-    try { aq = new URL(String(url || ''), self.location.origin).searchParams; } catch (e) { aq = null; }
-    return {silent: !(aq && aq.get('wds') === '1'), badge: asset('badge-radar-96.png'), icon: ICON};
+    return {silent: !(q && q.get('wds') === '1'), badge: asset('badge-radar-96.png'), icon: ICON};
   }
-  return {silent: false, badge: asset('badge-radar-96.png'), icon: ICON};
+  return {silent: quiet, badge: asset('badge-radar-96.png'), icon: ICON};
 }
 
 /* 갈 곳 없는 알림이 여는 주소 — 고른 첫 화면(이슈 #20025). 워커가 연 이동은 앱 안 링크와 머리가 같아 서버가 못 가르므로 표지를 단다 */
@@ -133,13 +154,14 @@ async function onPush(event){
     actions: actions.map(function(a){ return {action: String(a.action), title: String(a.title || a.action)}; })
   };
   if (data.tag) opts.tag = String(data.tag);
-  var lk = look(opts.tag, opts.data.url);
+  var title = typeof data.title === 'string' && data.title ? data.title : '관제소';
+  opts.body = unflat(title, opts.body);      /* 갈래 알림이면 `요지 → 곳` 을 두 줄로 */
+  var lk = look(opts.tag, opts.data.url, title);
   if (lk.icon) opts.icon = lk.icon;
   if (lk.badge) opts.badge = lk.badge;
   if (lk.silent) opts.silent = true;
-  /* 같은 표지로 바꿔 낀 할 일·답·울리는 맨 위 카드·한도 카드도 소리가 나야 한다 — tag 가 있을 때만 쓸 수 있다 */
-  else if (opts.tag && (/^n\d+$/.test(opts.tag) || /^wd\.talk\.\d+$/.test(opts.tag) || opts.tag === STATUS || opts.tag === ACCT)) opts.renotify = true;
-  var title = typeof data.title === 'string' && data.title ? data.title : '관제소';
+  /* 같은 표지로 바꿔 낀 할 일·결정 장·답·한도 카드도 소리가 나야 한다 (조용한 장은 위 `silent` 가 막는다) — tag 가 있을 때만 쓸 수 있다 */
+  else if (opts.tag && (/^n\d+$/.test(opts.tag) || /^wd\.dec\.\d+$/.test(opts.tag) || /^wd\.talk\.\d+$/.test(opts.tag) || opts.tag === STATUS || opts.tag === ACCT)) opts.renotify = true;
   if (opts.tag === STATUS) {
     try {
       var cards = await self.registration.getNotifications({tag: STATUS});

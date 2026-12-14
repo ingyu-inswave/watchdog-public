@@ -85,7 +85,7 @@ def world(conn, monkeypatch, tmp_path):                        # noqa: F811
     monkeypatch.setattr(merge_worker, "process", process)
     monkeypatch.setattr(merge_worker, "run_deploy", deploy)
     monkeypatch.setattr(merge_worker, "run_push", lambda spec: w.steps.append("push") or (0, "ok"))
-    monkeypatch.setattr(merge_worker, "_notify", lambda row, t, m, kind="merge_fail": w.notes.append((kind, t, m, row["issue_id"])))
+    monkeypatch.setattr(merge_worker, "_notify", lambda row, t, m, kind="merge_fail", **_kw: w.notes.append((kind, t, m, row["issue_id"])))
     monkeypatch.setattr(mainfix, "_run", run)
     return w
 

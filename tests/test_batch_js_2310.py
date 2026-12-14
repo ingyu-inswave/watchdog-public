@@ -15,6 +15,7 @@ import tracker
 import ui
 from helpers import LiveConsole, mark_catalog_registered, no_sessions
 from test_batch_page_2310 import F, GOOD, NOW, _add
+from test_batch_places import cat  # noqa: F401 — 자리 판 시험의 가짜 카탈로그(픽스처)
 
 PW = os.environ.get("PLAYWRIGHT_MODULE") or os.path.expanduser("~/git/EdgeSquare/tests/e2e/node_modules/playwright")
 needs_browser = pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
@@ -119,7 +120,8 @@ def test_switch_waits_ten_seconds_and_can_be_undone(world, tmp_path):
     """)
     text = "켠 잡 01 끔 — {}초 뒤에 보낸다. 화면을 떠나면 바로 보낸다"
     assert got["off"] == [True, text.format(10), 0, True]
-    assert got["words"][0] == "꺼짐" and "꺼져 있어 돌지 않는다" in got["words"]
+    # 켜진 타일 꼬리의 상태 자리는 꺼질 때만 「꺼짐 · 」이 선다(이슈 #20223 r3 판단 92)
+    assert got["words"][0].strip(" ·") == "꺼짐" and "꺼져 있어 돌지 않는다" in got["words"]
     assert got["stay"] is True
     assert got["undo"] == [True, None] and got["undone"] == [0, True]
     assert got["nine"] == [text.format(1), 0]
@@ -156,7 +158,7 @@ def test_leaving_sends_at_once_and_a_reload_shows_the_server_value(world, tmp_pa
     got = _drive(world, tmp_path, r"""
       const c = ID['켬2'], d = ID['끔1'];
       { const { ctx, page } = await open(DESK);
-        await page.click('.bt-more summary >> nth=0'); await page.click('section:last-of-type .bt-more>summary'); await unfold(page, d);
+        await page.click('.bt-more summary >> nth=0'); await page.click('.bt-more>summary >> nth=1');   /* 꺼짐 접이 */ await unfold(page, d);
         await page.click(SW(d)); await page.clock.runFor(100);
         out.before = [await say(page, d) === ON, await srv(d)];
         await page.evaluate(() => { const l = document.createElement('a'); l.href = '/keys'; l.id = 'go'; l.textContent = '가기'; document.querySelector('.bt-health').append(l); });
@@ -223,6 +225,11 @@ def test_phone_row_opens_the_sheet_and_everything_works_inside(world, tmp_path):
       const a = ID['켬1'], r = ID['회복'], { page, posts } = await open(PHONE);
       const tapRow = async (id) => { await page.tap(`${T(id)} summary >> nth=0`); await page.clock.runFor(500); await wait(400); };
       const S = '.sheet.sdet.on';
+      /* 폰 처음 열림은 탈 난 절만 편다(이슈 #20223 판 1, 결정 20223.5) — 회복뿐인 관제소 절은 머리만 서고, 머리를 누르면 펴진다 */
+      const sec = '[data-wd-tiles]>details[data-bt-sec]';
+      out.first = await page.evaluate((s) => document.querySelector(s).open, sec);
+      await page.tap(`${sec}>summary`); await page.clock.runFor(500);
+      out.unfolded = await page.evaluate((s) => document.querySelector(s).open, sec);
       const small = (sel) => page.evaluate((s) => [...document.querySelectorAll(s)].filter((e) => e.checkVisibility() && e.getBoundingClientRect().height < 44)
         .map((e) => e.outerHTML.slice(0, 80)), sel);
       await tapRow(a);
@@ -250,6 +257,7 @@ def test_phone_row_opens_the_sheet_and_everything_works_inside(world, tmp_path):
       await page.tap(`${S} .bt-run button`); await page.waitForURL('**/run**');
       out.run = new URL(page.url()).pathname;
     """)
+    assert (got["first"], got["unfolded"]) == (False, True)
     assert got["opened"] == ["켠 잡 01", False, 1]
     assert got["small"] == [] and got["smallEdit"] == [] and got["over"] <= 0
     assert got["off"][0] is True and got["off"][1].startswith("켠 잡 01 끔 — ") and got["off"][4] == 0
@@ -291,12 +299,12 @@ def test_filter_reaches_folded_jobs_and_gives_the_folds_back(world, tmp_path):
       out.phone = [await p.page.innerText('.sheet.sdet.on .sd-t'), await p.page.locator('.bt>details[open]').count()];
     """)
     first9 = [f"켠 잡 {i:02d}" for i in range(1, 10)]
-    secs = ["최근 7일 실패·놓침", "켜짐 — 다음 실행 순", "꺼짐"]
+    secs = ["관제소"]                                   # 자리 판(이슈 #20223 판 1) — 핵심 잡은 모두 관제소 판 한 갈래다
     assert got["before"]["folds"] == [False, True] and got["before"]["seen"] == ["회복한 push"] + first9 + ["끈 잡 push", "끈 잡 나"]
     assert got["push"] == {"seen": ["회복한 push", "켠 잡 12 push", "끈 잡 push"], "folds": [True, True], "tab": ["회복한 push"], "health": True,
                            "secs": secs, "heads": 2}
-    assert got["one"]["seen"] == got["one"]["tab"] == ["켠 잡 12 push"] and (got["one"]["secs"], got["one"]["heads"]) == ([secs[1]], 1)
-    assert got["nofold"]["seen"] == ["켠 잡 03"] and (got["nofold"]["secs"], got["nofold"]["heads"]) == ([secs[1]], 0)
+    assert got["one"]["seen"] == got["one"]["tab"] == ["켠 잡 12 push"] and (got["one"]["secs"], got["one"]["heads"]) == (secs, 1)
+    assert got["nofold"]["seen"] == ["켠 잡 03"] and (got["nofold"]["secs"], got["nofold"]["heads"]) == (secs, 0)
     assert got["none"]["seen"] == got["none"]["secs"] == got["none"]["tab"] == [] and got["none"]["health"] is True
     assert got["enter"] == ["켠 잡 12 push", True]
     assert got["after"] == got["before"]
@@ -324,6 +332,181 @@ def test_keys_walk_tiles_and_fold_them(world, tmp_path):
     assert "스케줄대로 돌기" in got["tab"][1] and "지금 실행" in got["tab"][2]
     assert got["esc"] == ["켠 잡 03", False]
     assert got["skip"] == [["켠 잡 09", False], ["켠 잡 08", False]] and got["head"] is True
+
+
+# ── 자리 판: 데스크톱 탭 · 폰 절(이슈 #20223 판 1 Task 4, 시안 r3 판단 46~49·73·74·80) ───────────────
+
+@pytest.fixture
+def places(tmp_path, monkeypatch, cat):
+    """자리 넷 — claude-home(자기 저장소, 탈 1) · EdgeSquare(팀, 탈 1) · 저장소 밖 · 옛 행. 데이터는 `test_batch_places` 의 world 와 같다."""
+    import console
+    import test_batch_places as P
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setattr(tracker, "_now", lambda: P.NOW)
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    no_sessions(monkeypatch)
+    c = tracker.connect()
+    try:
+        P._repo(c, "edge", team=True)
+        P._repo(c, "claude")
+        ids = {
+            "core": P._add(c, "core", cat="t-core", runs=[P.GOOD]),
+            "core_bad": P._add(c, "core_bad", cat="t-core", runs=[P.BAD]),
+            "edge_pl": P._add(c, "edge_pl", cat="t-edge", runs=[P.GOOD]),
+            "edge_card": P._add(c, "repo.edge.cmd", repo="edge", runs=[P.BAD]),
+            "claude_card": P._add(c, "repo.claude.cmd", repo="claude", runs=[P.GOOD], at="02:00"),
+            "out": P._add(c, "out", cat="t-out", runs=[P.GOOD]),
+            "gone": P._add(c, "gone", cat="t-gone-zz", on=False),
+        }
+        mark_catalog_registered(c)
+        c.commit()
+    finally:
+        c.close()
+    return ids
+
+
+_LOOK = r"""
+const look = (page) => page.evaluate(() => { const ps = [...document.querySelectorAll('[data-wd-tiles]>details[data-bt-sec]')], k = (d) => d.dataset.placeKey;
+  return { tab: [...document.querySelectorAll('[data-bt-tabs] a.tab[aria-selected="true"]')].map((a) => a.dataset.tab),
+    ti: [...document.querySelectorAll('[data-bt-tabs] a.tab[tabindex="0"]')].map((a) => a.dataset.tab),
+    seen: ps.filter((d) => d.checkVisibility()).map(k), open: ps.filter((d) => d.open).map(k),
+    heads: [...document.querySelectorAll('.bt-sh')].filter((e) => e.checkVisibility()).length,
+    strip: document.querySelector('[data-bt-tabs]').checkVisibility(), ready: document.documentElement.classList.contains('bt-ready'), ph: document.documentElement.classList.contains('bt-phone'),
+    first: [...document.querySelectorAll('[data-wd-tiles] [data-title][tabindex="0"]')].map((e) => e.dataset.title),
+    hash: location.hash, y: scrollY, n: history.length,
+    focus: document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.tab || null : null }; });
+"""
+
+
+@needs_browser
+def test_desktop_tab_starts_at_address_then_saved_then_server_and_writes_only_for_people(places, tmp_path):
+    got = _drive(places, tmp_path, _LOOK + r"""
+      const at = async (path) => { const { ctx, page } = await open(DESK, path); const r = await look(page); await ctx.close(); return r; };
+      out.plain = await at('/batch');
+      out.hash = await at('/batch#place-personal');
+      out.saved = await at('/batch?saved=' + ID.edge_pl);
+      out.both = await at('/batch?saved=' + ID.edge_pl + '#place-personal');
+      out.card = await at('/batch?saved=' + ID.edge_card);                     // 카드로 옮긴 잡은 타일이 없다 — 서버 .sel 로
+      out.nojs = await (async () => { const ctx = await b.newContext({ ...DESK, javaScriptEnabled: false }), page = await ctx.newPage();
+        await page.goto(BASE + '/batch'); const r = await page.evaluate(() => [document.querySelector('[data-bt-tabs]').checkVisibility(),
+          [...document.querySelectorAll('[data-wd-tiles]>details[data-bt-sec]')].filter((d) => d.checkVisibility()).length]); await ctx.close(); return r; })();
+    """)
+    assert got["plain"]["tab"] == got["plain"]["ti"] == got["plain"]["seen"] == ["claude"]
+    assert got["plain"]["open"] == ["claude", "edge", "personal", "old"]          # 고른 판은 연다 — 옛 행도(판단 73)
+    assert (got["plain"]["heads"], got["plain"]["strip"], got["plain"]["hash"], got["plain"]["y"], got["plain"]["ph"]) == (0, True, "", 0, False)
+    assert got["plain"]["first"] == ["core_bad"]                                     # Tab 이 고른 판의 첫 타일로 든다
+    assert (got["hash"]["tab"], got["hash"]["seen"], got["hash"]["y"]) == (["personal"], ["personal"], 0)
+    assert got["hash"]["first"] == ["out"]
+    assert (got["saved"]["tab"], got["saved"]["hash"]) == (["edge"], "")             # 처음 고르기는 주소를 안 쓴다
+    assert got["both"]["tab"] == ["personal"] and got["card"]["tab"] == ["claude"]
+    assert got["nojs"] == [False, 4]                                                  # 스크립트가 없으면 탭 줄 없이 판이 모두 쌓인다
+
+
+@needs_browser
+def test_desktop_tab_click_keys_health_link_and_hashchange(places, tmp_path):
+    got = _drive(places, tmp_path, _LOOK + r"""
+      const { page } = await open(DESK), n0 = (await look(page)).n;
+      const key = async (k) => { await page.keyboard.press(k); await page.clock.runFor(30); const r = await look(page); return [r.tab[0], r.focus]; };
+      await page.click('[data-bt-tabs] a.tab[data-tab="edge"]'); await page.clock.runFor(30);
+      out.click = await look(page);
+      out.keys = [await key('ArrowRight'), await key('ArrowRight'), await key('ArrowRight'), await key('ArrowLeft'), await key('Home'), await key('End')];
+      out.keyHash = (await look(page)).hash;
+      await page.click('.bt-hp a[href="#place-edge"]'); await page.clock.runFor(30);
+      out.health = await look(page);
+      await page.evaluate(() => { location.hash = '#place-personal'; }); await page.clock.runFor(30);
+      out.hashchange = await look(page);
+      await page.click('[data-bt-tabs] a.tab[data-tab="claude"]'); await page.clock.runFor(30);
+      await page.focus('.bt[data-title="core"]'); await page.keyboard.press('j'); await page.clock.runFor(30);
+      out.walk = await page.evaluate(() => document.activeElement.dataset.title);  // 고른 탭 안에서 멈춘다(판단 51)
+      out.n0 = n0;
+    """)
+    c = got["click"]
+    assert (c["tab"], c["ti"], c["seen"], c["hash"], c["n"], c["y"]) == (["edge"], ["edge"], ["edge"], "#place-edge", got["n0"], 0)
+    assert c["first"] == ["edge_pl"]
+    assert got["keys"] == [["personal", "personal"], ["old", "old"], ["claude", "claude"], ["old", "old"], ["claude", "claude"], ["old", "old"]]
+    assert got["keyHash"] == "#place-old"
+    h = got["health"]
+    assert (h["tab"], h["hash"], h["n"]) == (["edge"], "#place-edge", got["n0"])     # 건강 줄 링크도 뒤로를 쌓지 않는다
+    assert (got["hashchange"]["tab"], got["hashchange"]["seen"]) == (["personal"], ["personal"])
+    assert got["walk"] == "core"
+
+
+@needs_browser
+def test_phone_opens_troubled_places_then_one_at_a_time(places, tmp_path):
+    got = _drive(places, tmp_path, _LOOK + r"""
+      const ons = (page) => page.evaluate(() => [...document.querySelectorAll('[data-wd-tiles]>details[data-bt-sec]')].map((d) =>
+        [d.dataset.placeKey, [...d.querySelectorAll('details[data-bt-ons]')].map((o) => o.open)]));
+      const head = (k) => `[data-wd-tiles]>details#bt-place-${k}>summary`;
+      const p = await open(PHONE), page = p.page, n0 = (await look(page)).n;
+      out.first = await look(page); out.ons = await ons(page);
+      await page.evaluate(() => { document.body.style.paddingBottom = '2000px'; });   // 잡이 적어 쪽이 짧다 — 머리가 위로 갈 자리를 둔다
+      await page.tap(head('personal')); await page.clock.runFor(500); await wait(300);
+      out.one = await look(page); out.onsOne = await ons(page);
+      out.top = await page.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().top), head('personal'));
+      await page.tap(head('personal')); await page.clock.runFor(100);
+      out.shut = (await look(page)).open;
+      await page.evaluate(() => scrollTo(0, 0)); await page.tap('.bt-hp a[href="#place-edge"]'); await page.clock.runFor(500);
+      out.health = await look(page);
+      await page.tap(head('claude')); await page.clock.runFor(500); await wait(300);
+      await page.tap('.bt[data-title="core_bad"] summary >> nth=0'); await page.clock.runFor(500); await wait(300);
+      out.sheet = await page.evaluate(() => [document.querySelector('.sheet.sdet.on .sd-place').textContent, document.querySelector('.sheet.sdet.on .sd-t').textContent]);
+      out.n0 = n0;
+      for (const [name, path] of [['hash', '/batch#place-personal'], ['saved', '/batch?saved=' + ID.out]]) {
+        const q = await open(PHONE, path); await q.page.clock.runFor(500); out[name] = await look(q.page); await q.ctx.close(); }
+    """)
+    f = got["first"]
+    assert (f["strip"], f["ready"], f["ph"], f["seen"], f["open"]) == (False, True, True, ["claude", "edge", "personal", "old"], ["claude", "edge"])
+    assert dict(got["ons"])["claude"] == [False] and dict(got["ons"])["personal"] == [True]   # 탈 난 절 안 켜짐 접이는 닫힌다
+    assert (got["one"]["open"], got["one"]["hash"], got["one"]["n"]) == (["personal"], "", got["n0"])
+    assert abs(got["top"]) <= 1 and got["shut"] == []                                # 편 머리를 위로(판단 49)
+    assert (got["health"]["open"], got["health"]["hash"], got["health"]["n"]) == (["edge"], "", got["n0"])
+    assert got["sheet"] == ["claude-home · 개인 · 이 관제소가 돌린다", "core_bad"]   # 누가 돌리나까지(#20223 판 3 P15)
+    assert got["hash"]["open"] == ["personal"] and got["saved"]["open"] == ["personal"]
+
+
+@needs_browser
+def test_filter_crosses_places_and_gives_the_tab_and_folds_back(places, tmp_path):
+    """거르기는 모든 자리 판을 거른다(시안 r3 판단 50·82, 몫 1) — 맞은 판만 머리와 함께 보이고, 탭마다 맞은 수, 0건이면 탭 줄이
+    숨는다. 타일 없이 머지 큐 줄만 맞은 판도 남는다. 지우면 고르던 탭과 거르기 전 열림으로. 폰은 닫힌 옛 행 판이 맞으면 펴지고
+    지우면 다시 닫힌다 — 주소 `?q=` 로 연 폰도 지우면 처음 열림(탈 난 절만)이다."""
+    got = _drive(places, tmp_path, _LOOK + r"""
+      const box = '[data-wd-filter]';
+      const fl = async (page, q) => { await page.fill(box, q); await page.clock.runFor(30); const r = await look(page);
+        return { ...r, th: await page.evaluate(() => [...document.querySelectorAll('[data-bt-tabs] [data-th]')].map((e) => e.textContent).join(' ')),
+          n: await page.evaluate(() => document.querySelector('[data-wd-fcount]').textContent),
+          lines: await page.evaluate(() => [...document.querySelectorAll('[data-wd-tiles] [data-wd-mq]')].filter((e) => e.checkVisibility()).map((e) => e.dataset.mqRepo)),
+          tiles: await page.evaluate(() => [...document.querySelectorAll('[data-wd-tiles] .bt')].filter((e) => e.checkVisibility()).map((e) => e.dataset.title)) }; };
+      const d = await open(DESK), page = d.page;
+      await page.click('[data-bt-tabs] a.tab[data-tab="edge"]'); await page.clock.runFor(30);
+      out.card = await fl(page, 'repo.edge.cmd');
+      out.core = await fl(page, 'core');
+      out.cmd = await fl(page, 'cmd');
+      out.gone = await fl(page, 'gone');
+      out.none = await fl(page, '없는 것');
+      out.back = await fl(page, '');
+      await d.ctx.close();
+      const p = await open(PHONE);
+      out.phone = [(await look(p.page)).open, (await fl(p.page, 'gone')), (await fl(p.page, ''))];
+      await p.ctx.close();
+      const a = await open(PHONE, '/batch?q=gone'); await a.page.clock.runFor(300);
+      out.addr = [await look(a.page), await fl(a.page, '')];
+    """)
+    c = got["card"]
+    assert (c["seen"], c["tiles"], c["lines"], c["n"], c["heads"], c["strip"]) == (["edge"], [], ["edge"], "배치 1건", 1, True)
+    assert c["th"] == "(0) (1) (0) (0)" and c["tab"] == ["edge"]
+    assert (got["core"]["seen"], got["core"]["tiles"], got["core"]["th"], got["core"]["heads"]) == (["claude"], ["core_bad", "core"], "(2) (0) (0) (0)", 1)
+    assert (got["cmd"]["seen"], got["cmd"]["lines"], got["cmd"]["th"], got["cmd"]["heads"]) == (["claude", "edge"], ["claude", "edge"], "(1) (1) (0) (0)", 2)
+    assert (got["gone"]["seen"], got["gone"]["tiles"], got["gone"]["th"]) == (["old"], ["gone"], "(0) (0) (0) (1)")
+    assert (got["none"]["seen"], got["none"]["strip"], got["none"]["th"]) == ([], False, "(0) (0) (0) (0)")
+    b = got["back"]
+    assert (b["tab"], b["seen"], b["heads"], b["strip"], b["th"].strip(), b["first"]) == (["edge"], ["edge"], 0, True, "", ["edge_pl"])
+    assert b["open"] == ["claude", "edge", "personal", "old"]
+    first, hit, clear = got["phone"]
+    assert first == ["claude", "edge"] and (hit["seen"], hit["tiles"]) == (["old"], ["gone"]) and "old" in hit["open"]
+    assert (clear["open"], clear["seen"], clear["th"].strip()) == (["claude", "edge"], ["claude", "edge", "personal", "old"], "")
+    at, cleared = got["addr"]
+    assert (at["seen"], "old" in at["open"]) == (["old"], True)
+    assert cleared["open"] == ["claude", "edge"]                                    # 처음 열림 — 서버 그림(모두 펴짐)이 아니다
 
 
 # ── 싣기 ──────────────────────────────────────────────────────────────────

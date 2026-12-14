@@ -19,6 +19,7 @@
 ③ 발사마다 이력이 남는다.
 """
 import datetime as _dt
+import html as _html
 import sys as _sys
 if __name__ == "__main__":
     # 배치 timer 는 이 파일을 __main__ 으로 돈다. 플러그인 등록부가 `import batch` 로 잡을
@@ -169,6 +170,32 @@ _STEWARD_PAYLOAD = """
 def _self_repo():
     """관제소 트리가 든 저장소 키(`config.SELF_REPO[0]`) — 못 찾으면 빈 글이고 `session_repo` 가 「저장소 없음」으로 읽는다."""
     return config.SELF_REPO[0]
+
+
+PLACE_PERSONAL = "~personal"   # 저장소 키 꼴(`[a-z0-9-]`)과 겹치지 않는 표지. 화면 이름은 「저장소 밖」(판단 57), 주소 키 `personal`
+PLACE_STALE = "~stale"
+
+
+def job_place(job, card_ids=frozenset(), unjudged=frozenset()):
+    """잡 행 → 자리 표지(설계서 2.2). 저장소 키 · `PLACE_PERSONAL` · `PLACE_STALE` 중 하나. **그릴 때 계산한다** — DB 칸이 없다.
+
+    선언 행(`repo_key`)은 그 저장소 카드가 가진 행(`card_ids`)이면 그 저장소, 아니면 선언에서 빠진 옛 행이다. 다만 카드 판정이
+    깨진 저장소(`unjudged`, `_merge_card_jobs` 의 둘째 값)의 행은 가리지 못하니 그 저장소에 남긴다 — 여전히 도는 행을 「켜도 돌지
+    않는다」는 옛 행 판에 세우고 탈 수에서 빼면 안 된다.
+    카탈로그 행은 항목 `owner` → 플러그인 항목(`plugin` 칸)이면 저장소 밖 → 핵심이면 관제소(`_self_repo()`)다. 지금 `CATALOG` 에
+    없는 키는 옛 행이다. `repo` 칸(세션 cwd)은 보지 않는다 — 핵심·google 세션 잡이 관제소 저장소를 cwd 로 쓴다."""
+    if job.get("repo_key"):
+        return job["repo_key"] if job["id"] in card_ids or job["repo_key"] in unjudged else PLACE_STALE
+    ck = job.get("catalog_key") or ""
+    if not ck:
+        return _self_repo()
+    item = CATALOG.get(ck)
+    if item is None:
+        return PLACE_STALE
+    owner = item.get("owner")
+    if isinstance(owner, str) and owner:
+        return owner
+    return PLACE_PERSONAL if item.get("plugin") else _self_repo()
 
 
 CATALOG = {
@@ -408,7 +435,8 @@ def stop_limit_stopped(bg, name):
     out = " ".join(str(out).split())[:120]
     if not ok:
         _notify_push_limit("batch", f"한도로 선 {name} 세션 {bg} 을 못 껐다",
-                           f"새 회차를 접었다 — `claude stop {bg}` 출력: {out}")
+                           f"새 회차를 접었다 — `claude stop {bg}` 출력: {out}", lane="alert",
+                           about=name, gist="한도로 선 세션을 못 껐다 — 새 회차를 접었다")
         return False, f"한도로 선 {name} 세션 {bg} 을 못 껐다({out}) — 새 회차를 접는다"
     note = f"한도로 선 {name} 세션 {bg} 을 껐다(이슈 #20307)"
     _notify_push_limit("push_resume", f"한도로 선 {name} 세션 {bg} 을 껐다",
@@ -416,11 +444,12 @@ def stop_limit_stopped(bg, name):
     return True, note, note
 
 
-def _notify_push_limit(kind, title, body):
+def _notify_push_limit(kind, title, body, **kw):
     """한도로 선 push 세션을 끈 일의 알림 — 알림이 실패해도 게이트 판정은 그대로다. 끄고 띄움은 통지(`push_resume` —
-    멈췄던 push 가 다시 돈다), 못 끔은 요구(`batch` — 사람이 그 세션을 봐야 push 가 풀린다)다."""
+    멈췄던 push 가 다시 돈다, 기록 갈래), 못 끔은 요구(`batch` — 사람이 그 세션을 봐야 push 가 풀린다)다. `batch` 는 중요도
+    3 이면 기록이라 못 끔 쪽은 호출부가 `lane="alert"`(이상)로 덮는다(이슈 #20415 판 2)."""
     try:
-        notify.emit(kind, title, body=body)
+        notify.emit(kind, title, body=body, **kw)
     except Exception:                                       # noqa: BLE001
         pass
 
@@ -533,14 +562,14 @@ _PLUGIN_JOBS_LOADED = False
 
 def _ensure_plugin_jobs():
     """콘솔 밖(배치 timer)에서 플러그인 잡과 프롬프트 조각(⑨ — 발사 직전 `prompt_pieces.fill` 이
-    읽는다)을 한 번 싣는다. 실패는 삼킨다 — 핵심 잡은 돌고 알림 줄은 핵심 기본값이 된다."""
+    읽는다), 타이머 자리(`reg.timer` — tick 이 캐시를 채울 허용 목록, 이슈 #20223 판 2)를 한 번 싣는다. 실패는 삼킨다 — 핵심 잡은 돌고 알림 줄은 핵심 기본값이 된다."""
     global _PLUGIN_JOBS_LOADED
     if _PLUGIN_JOBS_LOADED:
         return
     _PLUGIN_JOBS_LOADED = True
     try:
         import plugin_registry
-        plugin_registry.load_headless(("batch", "pieces"))
+        plugin_registry.load_headless(("batch", "pieces", "timers"))
     except Exception as e:                                  # noqa: BLE001
         print(f"[batch] 플러그인 잡 적재 실패: {e}", file=_sys.stderr, flush=True)
 
@@ -1080,12 +1109,18 @@ def _card_manifest(repo, er):
 
 
 def merge_card_jobs(conn):
-    """저장소 키 → 카드 차례의 `MergeJob` 목록. 등록 순이고 꺼진 저장소도 든다. **읽기만 한다.**
+    """저장소 키 → 카드 차례의 `MergeJob` 목록(`_merge_card_jobs` 의 첫째 값)."""
+    return _merge_card_jobs(conn)[0]
+
+
+def _merge_card_jobs(conn):
+    """`({저장소 키: 카드 차례의 MergeJob 목록}, 판정이 깨진 저장소 키 집합)`. 등록 순이고 꺼진 저장소도 든다. **읽기만 한다.**
 
     차례는 선언 `[[jobs]]` 행(선언 차례) → push 잡 → 따라가는 잡(`CATALOG` 차례) → `[[on.push]]` 행 → `[[on.merge]]` 행이다.
     선언을 검증할 수 있으면 선언 작업 키와 맞는 행만 싣는다 — 선언에서 빠진 행은 카드에 없다. 못 읽으면 키가
     `repo.<키>.` 로 시작하는 행 전부다. 카탈로그 잡 행은 같은 `catalog_key` 의 id 가 가장 작은 것(`job_states` 와 같다)이고,
-    앞 저장소가 이미 가진 잡은 뒤 저장소가 갖지 않는다. 한 저장소가 깨져도 나머지는 선다(그 저장소는 빈 목록)."""
+    앞 저장소가 이미 가진 잡은 뒤 저장소가 갖지 않는다. 한 저장소가 깨져도 나머지는 선다(그 저장소는 빈 목록이고 둘째 값에 든다 —
+    배치 화면이 그 저장소 행을 옛 행으로 가르지 않게, `job_place`)."""
     _ensure_plugin_jobs()
     rows = tracker.batch_jobs(conn)
     by_key = {r["key"]: r for r in rows}
@@ -1093,7 +1128,7 @@ def merge_card_jobs(conn):
     for r in sorted(rows, key=lambda r: r["id"]):
         if r.get("catalog_key"):
             by_cat.setdefault(r["catalog_key"], r)
-    taken, out = set(), {}
+    taken, out, failed = set(), {}, set()
     for repo, er in repos.pairs(conn):
         rk = repo["key"]
         got = []
@@ -1128,8 +1163,9 @@ def merge_card_jobs(conn):
             print(f"[batch] 머지 큐 카드 잡 판정 실패({rk}): {e.__class__.__name__}: {e}", file=sys.stderr, flush=True)
             taken.difference_update(x.job["id"] for x in got)
             got = []
+            failed.add(rk)
         out[rk] = got
-    return out
+    return out, failed
 
 
 def job_homes(conn):
@@ -1646,7 +1682,7 @@ def run_merge_hooks(conn, repo, rows):
             ok, detail = False, f"{e.__class__.__name__}: {e}"[:300]
         detail = str(detail)
         tracker.batch_mark_run(conn, job["id"], None, "", True if ok is None else ok, detail)
-        label = "안 띄움" if ok is None else run_label(job, ok, detail)
+        label = SKIP_LABEL if ok is None else run_label(job, ok, detail)
         out.append(f"{job['key']}: {label} — {detail}"[:300])
         if ok is False:
             failed.append((job["name"], detail))
@@ -1675,7 +1711,8 @@ def _report_merge_hook_failures(conn, repo, rows, failed):
     notify.emit("batch", "머지 훅 실패",
                 body=(f"{repo} {merges} 뒤 작업 {len(failed)}건이 실패했다 — "
                       f"큐는 안 세웠다. {what}")[:400],
-                url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
+                url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"],
+                about=repo, gist=f"머지 뒤 작업 {len(failed)}건이 실패했다 — 큐는 안 세웠다")
 
 
 # ------------------------------------------------------------------ 락 밖 머지 훅(`detach = true`, 이슈 #2380)
@@ -2068,7 +2105,8 @@ def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None, issues=()):
         # 실패 이유는 출력 끝에 선다 — 머리부터 자르면 진행 줄만 남는다(이슈 #2379, 공개 발행이 주기 작업이 된 #20121)
         head = f'{job["name"]}: '
         notify.emit("batch", "배치 실패", body=(head + repo_jobs.brief(detail, max(400 - len(head), 0)))[:400],
-                    url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
+                    url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"],
+                    about=job["name"], gist="배치가 실패했다")
     if ran_merge:
         # 실행 락을 놓은 뒤 그사이 묶인 대기를 바로 띄운다 — tick(최대 10분)을 기다리지 않는다. 예외를 내지 않는다.
         fire_merge_hooks(job["repo_key"])
@@ -2292,7 +2330,8 @@ def run_due(now=None):
         conn.close()
     if failed:
         notify.emit("batch", "배치 실패", body=" · ".join(failed)[:400],
-                    url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"])
+                    url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"],
+                    about="배치", gist=f"배치 {len(failed)}건이 실패했다")
     if held:
         notify.emit("batch", "배치 세션 발사 거절",
                     # 400자에서 잘리니 거절된 저장소 이름은 모두 앞에 모으고 사유(길 수 있다)는 뒤에 싣는다.
@@ -2300,7 +2339,8 @@ def run_due(now=None):
                          f"다음 tick 에 돈다). 사유: {' / '.join(r for _n, r in refusals)}"[:400],
                     url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"],
                     # 하루 한 번은 거절된 저장소 묶음마다다 — 같은 날 다른 저장소가 거절되면 앞 알림에 묻히지 않는다.
-                    dedup=f'batch_launch_refused:{_parse_now(now).strftime("%Y-%m-%d")}:{"+".join(refused)}')
+                    dedup=f'batch_launch_refused:{_parse_now(now).strftime("%Y-%m-%d")}:{"+".join(refused)}',
+                    about=refused_names, gist=f"세션 잡 {len(held)}개를 띄우지 않고 기다린다")
     return launched, len(failed)
 
 
@@ -2502,9 +2542,15 @@ def push_new_decision(iid, did, title, body, *, recheck=False):
     conn = tracker.connect()
     try:
         actions = new_decision_actions(conn, did, durl)     # 보기 단추(이슈 #2406 W5)
+        try:
+            gist = str(tracker.get_decision(conn, did)["title"] or "").strip()     # 꼴 하나의 한 줄 요지 = 결정 제목
+        except Exception:                                   # noqa: BLE001 — 요지는 알림의 부가 칸이다
+            gist = ""
     finally:
         conn.close()
-    kw = dict(body=body, url=durl, prio=4, issue_id=iid, tags=["compass"], actions=actions)
+    # about="" — 이슈 알림이라 손질이 `#N <이슈 제목>` 을 이슈에서 짓는다. 요지가 비면 결정 알림이라는 말만 준다.
+    kw = dict(body=body, url=durl, prio=4, issue_id=iid, tags=["compass"], actions=actions,
+              about="", gist=gist or "결정이 필요하다")
     if viewing.seen(iid):
         if not recheck:
             notify.emit_detail("decision", title, suppress="seen", **kw)
@@ -2579,6 +2625,7 @@ def wake_quiet_decisions(now=None, emit_fn=None):
                 body=row["body"][:300],
                 url=durl, prio=4,
                 issue_id=row["issue_id"], tags=["compass"],
+                about="", gist=str(row["title"] or "결정이 필요하다"),     # 이슈 제목은 손질이 짓는다
                 dedup=f'decision_wake:{row["id"]}:{day}:{rnd}',
                 actions=_decision_actions(row, durl))
             if pushed:
@@ -2649,7 +2696,11 @@ def alert_cut_rounds(now=None, emit_fn=None):
             more = f" 외 {len(cut) - CUT_ALERT_SHOWN}개" if len(cut) > CUT_ALERT_SHOWN else ""
             body = "\n".join(["저절로 다시 뜨지 않는다 — 이슈마다 이어 띄운다.", *names]) + more
         pushed, gate = emit("launch_blocked", title, body=body, url=url, prio=4, issue_id=iid, tags=["no_entry"],
-                            dedup="round_cut:" + ",".join(b["bg"] for _r, b in cut), burst=False, backoff=False)
+                            dedup="round_cut:" + ",".join(b["bg"] for _r, b in cut), burst=False, backoff=False,
+                            # 종류 기본은 기록이라 이상 갈래로 올린다 — 한 건이면 이슈 알림(손질이 이름을 짓는다)
+                            lane="alert", about="" if iid else "작업 중 사라진 세션",
+                            gist="세션이 작업 중 사라졌다 — 이어 띄워야 한다" if iid
+                            else f"세션 {len(cut)}개가 작업 중 사라졌다 — 이슈마다 이어 띄운다")
         if not (pushed or gate):
             return 0
         for r, b in cut:
@@ -2700,6 +2751,7 @@ def warn_decision_defaults(now=None, emit_fn=None):
                 body=f'기본값 {row["default_opt"]}) 으로 확정된다 — 다르면 지금 답해라',
                 url=durl, prio=4,
                 issue_id=row["issue_id"], tags=["compass"],
+                about="", gist=f"{left}분 뒤 기본값으로 확정된다",
                 dedup=f'decision_warn:{key}', backoff=False,   # 기한 직전 마지막 알림이다 — 간격에 안 접는다(#1334)
                 actions=_decision_actions(row, durl))
             if pushed:
@@ -3381,7 +3433,8 @@ def _push_resume_off(conn, iid, line):
                 tags=["no_entry"], dedup=f"push_resume_off:{iid}:{tracker._now()}",
                 # 몰림을 타지 않는다 — 바로 앞에 `_auto_launch` 가 같은 이슈의 차단 알림을 냈고, 그것만 받은 사람은
                 # 예약이 꺼진 줄 모른다(리뷰 Important 2).
-                burst=False)
+                burst=False, lane="alert", about="",
+                gist=f"push 재개가 연속 {PUSH_FAIL_OFF}회 실패해 예약을 껐다")
     return True
 
 
@@ -3939,7 +3992,7 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
             if how == "delivered":
                 delivered += 1
                 lines.append(f"#{iid} delivered — {why_text}")
-                tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
+                _release_merge_wait(conn, iid, issue_id)
                 tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — {why_text}")
                 continue
             if how:
@@ -3982,6 +4035,15 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     return MergeResume(launched, " · ".join(lines), self_outcome, delivered)
 
 
+def _release_merge_wait(conn, iid: int, merged_id: int) -> None:
+    """깨운 머지 대기자의 대기를 푼다 — `wait:merge` 를 떼고, `merge-request --wait` 가 그 착지 이슈에 건 선행을 지운다(이슈
+    #20271). 선행이 남으면 상대가 여러 판짜리라 아직 열려 있을 때 다음 `--wait` 가 「미완 선행」으로 거절된다. 사람이 건
+    선행은 표지가 없어 남는다(`issues.release_wait_deps`)."""
+    import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
+    tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
+    issues.release_wait_deps(conn, iid, dep=merged_id, why=f"#{merged_id} 머지로 대기가 풀렸다")
+
+
 def _launch_waiter(conn, iid: int, merged_id: int, sha: str, where: str, caller: str = "") -> tuple[bool, str]:
     """머지 대기자 하나를 새 세션으로 띄우고 로그·태그를 정리한다 — (떴나, 발사 한 줄). 고른 뒤 발사 문에 막혔으면
     (`launchgate.held_why` 가 그 줄을 안다, 이슈 #20018) 실패가 아니라 보류 줄을 남기고 태그를 둔다."""
@@ -3996,7 +4058,7 @@ def _launch_waiter(conn, iid: int, merged_id: int, sha: str, where: str, caller:
     if ok:
         # 스냅숏(row["tags"]) 덮어쓰기 대신 조건부 제거 — `_auto_launch` 성공 갈래의 `_mark_doing` 이 이미 뗀
         # wait:decision 을 스냅숏 쓰기가 되살리는 사고를 막는다(접면 리뷰 C1③).
-        tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
+        _release_merge_wait(conn, iid, merged_id)
         tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — 세션 자동 발사")
     elif (held_why := launchgate.held_why(line)) is not None:
         # 계정 여유면 `_auto_launch` 가 이미 맡겼다(`wait:acct`) — 여유가 돌아오면 다시 띄우니 「깨우지 않는다」고 쓰지 않는다
@@ -4069,7 +4131,7 @@ def retry_missed_wakes(conn) -> dict:
         where = f"#{src} {branch}".strip()
         how, why, caller = _wake_waiter_live(conn, iid, _waiter_live_text(iid, src, sha[:10]))
         if how == "delivered":
-            tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG)
+            _release_merge_wait(conn, iid, src)
             tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — 다시 시도해 {why}")
             out["delivered"] += 1
         elif how == "held":
@@ -5164,6 +5226,14 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
         return "skipped", _log(recheck.DECISION_SKIP)
     _au = row["archived_until"] or ""
     if _au > tracker.today_str():
+        # 보관은 새 세션 발사만 막는다 — 산 세션이 있으면 사람 답은 그 세션에 넣는다(이슈 #20412, 실측 #1763: 보관 중에 뜬
+        # 세션이 결정을 올리고 쉬는데 답이 안 갔다). 다시 챙길 날 갈래와 같은 꼴로, 넣었으면 표식을 뗀다.
+        if push and not left:
+            st, line = _push_answer_to_live(conn, iid, _log, dids=dids,
+                                            tail="보관 중이라 새 세션은 띄우지 않는다")
+            if st in ("delivered", "held"):
+                tracker.claim_issue_tag(conn, iid, tag)
+                return st, line
         # 문안이 "관제소에서 발사해라"면 거짓이다(재리뷰 실측) — 표식을 남긴
         # 채 기한이 차면 `triage_chip` 이 🟢 로 서고(그 함수는 `wait:push`·
         # `wait:merge` 만 보고 `wait:decision` 은 안 본다), `owner='claude'`
@@ -5677,6 +5747,10 @@ def is_session_job(job):
 LAUNCHED_LABEL = "발사함"
 SESSION_RESULT_NOTE = ("세션 잡의 「발사함」은 세션을 띄웠다는 기록뿐이다 — 세션이 제 일을 했는지는 그 세션의 마지막 "
                        "리포트에, push 잡이면 origin 에 있다.")
+# 초록이지만 아무것도 안 돌린 행의 낱말과 그 뜻(이슈 #20223 r3 판단 65·68) — 지난 실행 줄의 툴팁과 바닥 글이 같은 글이다.
+SKIP_LABEL = "건너뜀"
+SKIP_NOTE = ("「건너뜀」은 예정대로 돌았지만 띄울 일이 없었다는 기록이다 — 게이트가 접었거나, 같은 때 다른 스케줄이 대신 "
+             "돌았거나, 다음 확인으로 미뤘다.")
 
 
 # 초록이지만 아무것도 안 띄운 행의 첫 줄 — 게이트가 접었거나(`_launch`) 다른 스케줄에 흡수됐다(`_fire`). 수동 접두가 앞에 붙을 수 있다.
@@ -5684,11 +5758,11 @@ _IDLE_RE = re.compile(r"(?:\[수동[^\]]*\] )?(?:게이트 — 발사 안 함|�
 
 
 def run_label(job, ok, detail=""):
-    """배치 실행 한 행의 판정 글 — 「실패」·「발사함」·「안 띄움」·「성공」(이슈 #2006).
+    """배치 실행 한 행의 판정 글 — 「실패」·「발사함」·「건너뜀」·「성공」(이슈 #2006, 낱말은 #20223 r3 판단 65).
 
     발사 행은 상세 첫 줄로 안다(`tracker.launch_bg_id` 의 「세션 <id> 발사」·「발사(id 못 읽음)」) — 저장소 `session`
     작업은 카탈로그 밖이라 `is_session_job` 이 모른다. 세션 잡의 초록 행 가운데 게이트가 접었거나 다른 스케줄에 흡수된
-    행은 아무것도 안 띄웠으니 「안 띄움」이다. 세션을 안 띄우는 잡은 종전대로 「성공」이다."""
+    행은 아무것도 안 띄웠으니 「건너뜀」이다. 세션을 안 띄우는 잡은 종전대로 「성공」이다."""
     if not ok:
         return "실패"
     first = (detail or "").split("\n", 1)[0]
@@ -5697,7 +5771,7 @@ def run_label(job, ok, detail=""):
     if not is_session_job(job):
         return "성공"
     if _GATE_PREFIX in first or first.startswith("건너뜀"):
-        return "안 띄움"
+        return SKIP_LABEL
     return LAUNCHED_LABEL
 
 
@@ -5885,7 +5959,7 @@ def _run_word(job, r):
         if REPO_SPAWNED in first:
             return "시작함"
         if REPO_DELAYED in first or _IDLE_RE.match(first):
-            return "안 띄움"
+            return SKIP_LABEL
     return run_label(job, r["ok"], r["detail"])
 
 
@@ -6024,11 +6098,43 @@ _KIND = {"fail": ("report_problem", "지금도 실패"), "miss": ("report_proble
 _LAST_WORD = {"성공": "지난 성공", LAUNCHED_LABEL: "지난 발사", "실패": "지난 실패"}
 
 
+def _real_after_skip(job, runs):
+    """지난 실행이 「건너뜀」일 때 꼬리에 잇는 글(이슈 #20223 r3 판단 77·92) — 읽은 줄 안의 마지막 실제 실행을 같은 날이면 시각,
+    다른 날이면 날짜만으로(「지난 발사 09:00」·「지난 발사 11-13」). 없으면 「최근 n번 모두」(한 줄이면 「최근 1번」) — 앞 토막이 이미
+    「건너뜀 …」이라 낱말을 되풀이하지 않는다(시안 r3 짧은 꼴, 1280·768 에서 긴 꼴은 「다음 …」을 잘랐다 — Task 8 하네스 실측).
+
+    질의를 더하지 않는다 — `runs` 는 `_load` 가 잡마다 읽은 `RUNS_SHOWN` 줄이다. 「쉬는 것」과 「며칠째 안 도는 것」을 꼬리에서 가른다."""
+    shown = runs[:RUNS_SHOWN]
+    real = next((r for r in shown if _run_word(job, r) != SKIP_LABEL), None)
+    if real is None:                                # 한 줄뿐이면 「모두」를 뺀다
+        return f"최근 {len(shown)}번{' 모두' if len(shown) > 1 else ''}"
+    word = _run_word(job, real)
+    day, _, hm = _mdhm(real["at"]).partition(" ")
+    same = day == _mdhm(shown[0]["at"]).partition(" ")[0]
+    return f'{_LAST_WORD.get(word, word)} {hm if same else day}'
+
+
+def _last_html(job, runs):
+    """꼬리의 지난 실행 한 토막 — 「지난 성공 12-03 08:03」 꼴, 건너뜀이면 그 앞의 실제 실행을 잇는다. 기록이 없으면 그렇게 말한다."""
+    if not runs:
+        return "실행 기록 없음"
+    word = _run_word(job, runs[0])
+    last = f'{_LAST_WORD.get(word, word)} {_mdhm(runs[0]["at"])}'
+    return f"{last} · {_real_after_skip(job, runs)}" if word == SKIP_LABEL else last
+
+
 def _tail_html(job, scheds, runs, now, st):
-    """타일 꼬리 한 줄(판단 5) — 첫 낱말은 상태, 뒤는 그 상태를 믿게 하는 시각들이다."""
+    """타일 꼬리(판단 5, 두 줄까지 접힌다 — 실행 단계 결정 (a)) — 탈이 있으면 첫 낱말이 상태, 뒤는 그 상태를 믿게 하는 시각들이다.
+
+    켜진 타일은 낱말 없이 지난 실행부터다(이슈 #20223 r3 판단 92) — 켜짐은 회색 `schedule` 아이콘과 「다음 …」이 말한다. 스위치를
+    눌러 끄면 다시 읽기 전에 「꺼짐 · 」이 앞에 선다(`_two`)."""
     kind, word = st["kind"], _KIND.get(st["kind"], ("", ""))[1]
+    last = _last_html(job, runs)
+    # 까닭(`why`)은 상태 바로 뒤에 — 꼬리는 두 줄에서 말줄임이라 끝에 두면 잘려 안 보인다
+    if kind == "on":
+        head = f'<span class="bt-st">{_two("", "꺼짐 · ")}</span>' + (_two(f'{ui.esc(st["why"])} · ') if st["why"] else "")
+        return _tail_end(job, scheds, now, st, head + last)
     bits = [f'<span class="bt-st">{word or _two("켜짐", "꺼짐")}</span>']
-    last = f'{_LAST_WORD.get(_run_word(job, runs[0]), _run_word(job, runs[0]))} {_mdhm(runs[0]["at"])}' if runs else "실행 기록 없음"
     if kind in ("fail", "recovered"):
         if st["n"]:
             bits.append(f'7일 실패 {st["n"]}')
@@ -6040,14 +6146,27 @@ def _tail_html(job, scheds, runs, now, st):
     if kind == "off":
         run = f'마지막 실행 {_mdhm(runs[0]["at"])} {_run_word(job, runs[0])}' if runs else last
         return " · ".join(bits + [f'{_mdhm(job.get("updated"))} 에 바뀜', run])
-    if st["why"]:                                   # 까닭을 상태 바로 뒤에 — 꼬리는 한 줄 말줄임이라 끝에 두면 안 보인다
+    if st["why"]:                                   # 놓침
         bits[0] += _two(f' · {ui.esc(st["why"])}')
-    if kind == "miss":
-        bits.append(f'{_mdhm(st["slot"])} 몫 기록 없음')
+    return _tail_end(job, scheds, now, st, " · ".join(bits + [f'{_mdhm(st["slot"])} 몫 기록 없음', last]))
+
+
+def _tail_end(job, scheds, now, st, text):
+    """켜짐·놓침 꼬리의 끝 — 「다음 …」(꺼지면 숨는다) 또는 「자동 발사 안 함」. 저장소 탓에 안 도는 잡(`why`)은 다음을 안 싣는다."""
     if st["why"]:
-        return " · ".join(bits + [last])
+        return text
     nxt = _next_word(job, scheds, now)
-    return " · ".join(bits + [last]) + (_two(f" · 다음 {nxt}") if nxt else ' · <span class="bt-warn">자동 발사 안 함</span>')
+    return text + (_two(f" · 다음 {nxt}") if nxt else ' · <span class="bt-warn">자동 발사 안 함</span>')
+
+
+def _miss_row(st):
+    """값 줄 「놓친 예정」 한 칸 — 배치 타일과 설정 카드 착지 행이 같은 글을 쓴다(r3 판단 75)."""
+    return ("놓친 예정", f'{_mdhm(st["slot"])} — {MISS_GRACE_MIN}분 넘게 기록이 없다')
+
+
+def _fail_row(bad, refs):
+    """값 줄 「마지막 실패」 한 칸 — 시각과 그 실패의 글 전부."""
+    return ("마지막 실패", f'{_mdhm(bad["at"])}<span class="bt-d">{_detail_html(bad.get("detail"), refs)}</span>')
 
 
 def _values_html(job, scheds, now, st, refs):
@@ -6059,13 +6178,17 @@ def _values_html(job, scheds, now, st, refs):
     rows = [("스케줄", ui.esc(" · ".join(x for x in (sched, opts) if x))),
             ("다음", _two(nxt, "꺼져 있어 돌지 않는다") if nxt else NOT_AUTO)]
     if st["slot"]:
-        rows.append(("놓친 예정", f'{_mdhm(st["slot"])} — {MISS_GRACE_MIN}분 넘게 기록이 없다'))
+        rows.append(_miss_row(st))
     if st["bad"]:
-        rows.append(("마지막 실패", f'{_mdhm(st["bad"]["at"])}<span class="bt-d">{_detail_html(st["bad"]["detail"], refs)}</span>'))
+        rows.append(_fail_row(st["bad"], refs))
     return '<dl class="bt-vals">' + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in rows) + "</dl>"
 
 
-_RUN_MARK = {"실패": ("bad", "report_problem"), "안 띄움": ("idle", "pause_circle"), "시작함": ("idle", "play_circle")}
+# 지난 실행 줄 아이콘 — 한 화면 한 아이콘 한 뜻(이슈 #20223 r3 판단 66). 초록 체크(`check_circle`)는 확인된 「성공」에만 남는다 —
+# 발사함은 성공이 아니고(#2006), `pause_circle` 은 타일의 「꺼짐」 한 뜻이다.
+_RUN_MARK = {"실패": ("bad", "report_problem"), SKIP_LABEL: ("idle", "check"), "시작함": ("idle", "play_circle"),
+             LAUNCHED_LABEL: ("idle", "play_circle")}
+_RUN_NOTE = {LAUNCHED_LABEL: SESSION_RESULT_NOTE, SKIP_LABEL: SKIP_NOTE}
 
 
 def _run_text(detail, refs):
@@ -6080,8 +6203,8 @@ def _run_text(detail, refs):
 def _run_li(job, r, refs):
     word = _run_word(job, r)
     cls, ic = _RUN_MARK.get(word, ("ok", "check_circle"))
-    # 발사 행이면 결과가 어디 있는지 툴팁으로 단다(이슈 #2006)
-    tip = ui.tip(SESSION_RESULT_NOTE) if word == LAUNCHED_LABEL else ""
+    # 발사 행이면 결과가 어디 있는지(이슈 #2006), 건너뜀이면 그 뜻을(r3 판단 68) 툴팁으로 단다
+    tip = ui.tip(_RUN_NOTE[word]) if word in _RUN_NOTE else ""
     return (f'<li class="{cls}">{ui.icon(ic)}<time>{_mdhm(r["at"])}</time><b{tip}>{word}</b>'
             f'{_run_text(r["detail"], refs)}</li>')
 
@@ -6147,10 +6270,11 @@ def merge_card_loaded(conn, now):
 def _mq_tail(job, scheds, runs, now, st, rel):
     """카드 행 둘째 줄 — (실패·놓침이면) 빨간 머리 → 관계 → 시각 → 지난 실행 → 다음(꺼지면 숨는다). 꺼짐은 맨 앞 「꺼짐 · 」."""
     bits = []
+    # 탈 머리는 타일과 같은 낱말이다 — 같은 잡은 두 화면에서 같은 말(r3 판단 78)
     if st["kind"] == "fail":
-        bits.append(f'<b class="t-bad">지난 실패 {_mdhm(st["bad"]["at"])}</b>')
+        bits.append(f'<b class="t-bad">{_KIND["fail"][1]} · 마지막 실패 {_mdhm(st["bad"]["at"])}</b>')
     elif st["kind"] == "miss":
-        bits.append(f'<b class="t-bad">{_mdhm(st["slot"])} 몫 기록 없음</b>')
+        bits.append(f'<b class="t-bad">{_KIND["miss"][1]} · {_mdhm(st["slot"])} 몫 기록 없음</b>')
     hook = "push 뒤" if rel == "follow" else _hook_word(job)
     if hook:
         bits.append(hook)
@@ -6213,15 +6337,25 @@ def _mq_opts(job):
             + '</div><p class="o-note">둘 다 「지정 안 함」이면 플래그 없이 뜬다(계정·CLI 기본).</p></fieldset>')
 
 
-def _mq_vals(job, runs, st, refs):
+def _mq_vals(job, runs, st, refs, landed=False):
     """펼친 칸 맨 위 값 줄 — 배치 화면 `_values_html` 에서 카드 행 둘째 줄이 안 싣는 것만: 세션 잡의 발사 옵션과, 지난 실행
-    `RUNS_SHOWN` 줄 밖으로 밀린 마지막 실패의 글 전부. 둘 다 없으면 빈 글."""
+    `RUNS_SHOWN` 줄 밖으로 밀린 마지막 실패의 글 전부. 둘 다 없으면 빈 글.
+
+    착지 행(`landed`, 이슈 #20223 r3 판단 62·75)은 맨 앞에 지금 상태 한 칸을 싣는다 — 지금도 실패면 「마지막 실패」(다섯 줄 안이어도),
+    놓침이면 「놓친 예정」, 회복이면 「회복 — 마지막 실패 · 그 뒤 성공」. 탈이 없어졌으면 그 칸이 없다. 나머지 칸은 착지가 아닌 행과 같다."""
     rows = []
+    kind = st["kind"] if landed else ""
+    bad, good = st.get("bad"), st.get("good")
+    if kind == "fail" and bad:
+        rows.append(_fail_row(bad, refs))
+    elif kind == "miss" and st.get("slot"):
+        rows.append(_miss_row(st))
+    elif kind == "recovered" and bad and good:
+        rows.append(("회복", f'마지막 실패 {_mdhm(bad["at"])} · 그 뒤 성공 {_mdhm(good["at"])}'))
     if is_session_job(job):
         rows.append(("세션 옵션", ui.esc(opts_summary(job.get("model") or "", job.get("effort") or "") or "지정 안 함 — 계정·CLI 기본")))
-    bad = st.get("bad")
-    if bad and bad.get("id") not in {r.get("id") for r in runs[:RUNS_SHOWN]}:
-        rows.append(("마지막 실패", f'{_mdhm(bad["at"])}<span class="bt-d">{_detail_html(bad.get("detail"), refs)}</span>'))
+    if kind != "fail" and bad and bad.get("id") not in {r.get("id") for r in runs[:RUNS_SHOWN]}:
+        rows.append(_fail_row(bad, refs))
     if not rows:
         return ""
     return '<dl class="mq-vals">' + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in rows) + "</dl>"
@@ -6231,18 +6365,26 @@ DELETE_TIP = "잡과 스케줄을 지운다 — 실행 이력은 남는다"
 REPO_DELETE_NOTE = "선언에 있는 작업이면 다음 배치 확인 때 꺼진 채 선언 시각으로 다시 선다"
 
 
-def merge_job_html(token, item, now, refs, *, back, hint=""):
+TIME_FOLD = "시각 편집"     # 착지 행에서 시각(세션 잡은 세션 옵션도) 폼을 접어 두는 접이 머리(r3 판단 76)
+
+
+def merge_job_html(token, item, now, refs, *, back, hint="", landed=False):
     """설정 화면 머지 큐 카드의 작업 행 하나(이슈 #20168 판단 12). 접힌 행은 상태 아이콘·이름·둘째 줄뿐이고 통째로 누르는
     자리 하나다 — 스위치·시각(세션 잡은 세션 옵션도)·지금 실행·지난 실행·잡 삭제는 펼친 칸(`.mq-ed`)에 있다. 배치 화면 타일이
     하던 일은 여기서 다 된다(리뷰 — 카드로 옮기며 잃는 동작이 없게). 데스크톱은 제자리에 펼치고 폰은 셸 상세 시트가
     칸을 복제한다(`web/mergeset.js`) — 그래서 칸은 `id` 를 두지 않고 폼마다 `token`·`back` 을 싣고 `data-job`·`.off` 를 제 몸에
-    든다. 스위치는 배치 화면 타일과 같은 `data-bt-sw` 라 `web/batch.js` 의 유예·되돌리기가 그대로 돈다. 쓰기는 종전 처리기다."""
+    든다. 스위치는 배치 화면 타일과 같은 `data-bt-sw` 라 `web/batch.js` 의 유예·되돌리기가 그대로 돈다. 쓰기는 종전 처리기다.
+
+    `landed` 는 배치 화면 머지 큐 줄에서 `/settings?job=<이 잡>` 으로 온 착지 행이다(이슈 #20223 r3 판단 61·62·75·76) — 펼친 채
+    `data-landed` 를 달고, 값 줄을 상태대로 싣고, 칸 차례를 값 줄 → 스위치 → 지금 실행 → 지난 실행 → 「시각 편집」 접이(닫힘) →
+    잡 삭제로 바꾼다. 폼과 처리기는 그대로다. 착지가 아닌 행은 지금 차례 그대로다."""
     job, scheds, runs, st, rel = item
     jid, off = job["id"], "" if job["enabled"] else " off"
     name = ui.esc(job["name"])
     kind = _KIND.get(st["kind"]) if st["kind"] in ("fail", "miss") else None
+    # 켜짐은 타일과 같은 회색 `schedule` 이다(이슈 #20223 r3 판단 67) — 초록 체크는 지난 실행 「성공」 한 뜻
     ic = (ui.icon(kind[0]) + f'<span class="vh">{kind[1]}</span>' if kind
-          else _two(ui.icon("check_circle"), ui.icon("pause_circle")) + f'<span class="vh">{_two("켜짐", "꺼짐")}</span>')
+          else _two(ui.icon("schedule"), ui.icon("pause_circle")) + f'<span class="vh">{_two("켜짐", "꺼짐")}</span>')
 
     def form(action, inner, cls=""):
         return (f'<form action="{ui.base()}/batch/{jid}/{action}" method="post"{cls}>' + ui.hidden("token", token)
@@ -6270,14 +6412,21 @@ def merge_job_html(token, item, now, refs, *, back, hint=""):
                    + f'>{ui.icon("delete")}잡 삭제</button>', ' class="ed-del"')
     hist = ('<ul class="bt-runs">' + "".join(_run_li(job, r, refs) for r in runs[:RUNS_SHOWN]) + "</ul>" if runs
             else '<p class="bt-none">아직 실행 기록이 없다</p>')
+    hist = f'<section class="mq-hist"><h4>지난 실행</h4>{hist}</section>'
+    vals = _mq_vals(job, runs, st, refs, landed)
+    if landed:
+        fold = (f'<details class="ed-fold"><summary>{ui.icon("edit")}<span>{TIME_FOLD}</span>'
+                f'<span class="msr ef-x" aria-hidden="true">expand_more</span></summary>{times}</details>' if times else "")
+        cells = vals + switch + run_btn + hist + fold + del_btn
+    else:
+        cells = vals + switch + times + run_btn + hist + del_btn
     return (
         f'<li class="mq-job{off}" data-job="{jid}" data-title="{name}" data-key="job-{jid}">'
-        f'<details name="mq"><summary class="jrow"><span class="jic">{ic}</span>'
+        f'<details name="mq"{" open data-landed" if landed else ""}><summary class="jrow"><span class="jic">{ic}</span>'
         f'<span class="jtx"><span class="mq-jn" title="{name}">{name}</span>'
         f'<span class="mq-jt">{_mq_tail(job, scheds, runs, now, st, rel)}</span></span>'
         f'<span class="j-exp">{ui.icon("expand_more")}</span><span class="j-go">{ui.icon("chevron_right")}</span></summary>'
-        f'<div class="mq-ed{off}" data-job="{jid}">{_mq_vals(job, runs, st, refs)}{switch}{times}{run_btn}'
-        f'<section class="mq-hist"><h4>지난 실행</h4>{hist}</section>{del_btn}</div></details></li>')
+        f'<div class="mq-ed{off}" data-job="{jid}">{cells}</div></details></li>')
 
 
 def merge_push_hint(items):
@@ -6328,65 +6477,79 @@ def _new_job_card(token):
         + f'>{ui.icon("add")} 잡 만들기</button></div></form></details>')
 
 
-def _health_html(now, n, on, off):
-    """화면 첫 줄(판단 4) — 안 돈 잡이 있는지부터 말한다. `n` 은 상태마다 센 수다. 굵은 글이 이미 말한 수는 뒤에서 되풀이하지 않는다."""
+# ── 자리 판(이슈 #20223 판 1 — 설계서 2.2·2.2.1·2.5, 시안 r3 판단 44~58·73·74·83~87) ─────────────────────
+# 판(데스크톱 탭·폰 절)은 잡마다 그릴 때 계산한 자리(`job_place`)로 묶고, 판 안은 갈래로 가른다. 갈래는 자리가 팀 저장소
+# (`repo.team = 1`, 그릴 때 한 번 읽는다)인지로 정한다(설계서 2.2.1, 결정 20223.8). 핵심에는 저장소·플러그인 이름 글자를 두지
+# 않는다 — 판 이름은 등록 표(`repos.display_names`)에서, 공용 조각의 자리는 조각이 스스로 밝힌다(`batch.place`).
+PLACE_SELF_NAME = "관제소"            # 자기 저장소가 등록 표에 없을 때의 판 이름
+PLACE_SELF_ADDR = "self"             # 자기 저장소 키가 빈 설치의 관제소 판 주소 키
+PLACE_OUT_NAME = "저장소 밖"          # 판단 57 — 갈래 「개인」과 낱말이 겹치지 않게
+PLACE_OUT_LEAD = "어느 저장소에도 속하지 않은 플러그인 잡"
+PLACE_STALE_NAME = "옛 행"
+PLACE_STALE_LEAD = "코드에서 키가 사라진 잡 — 켜도 돌지 않는다"
+PLACE_ADDR = {PLACE_PERSONAL: "personal", PLACE_STALE: "old"}   # 주소 `#place-<키>` 의 키(사용자 결정 20223.5)
+# 갈래 머리 — (data-tier, data-run, 낱말, 누가 돌리나). data-tier 는 개인(mine)·공용(team), data-run 은 이 관제소(here)·팀 서버(server)
+TIER_MINE = ("mine", "here", "개인", "이 관제소가 돌린다")
+TIER_TEAM = ("team", "here", "공용", "이 관제소가 돌린다")
+TIER_SERVER = ("team", "server", "공용", "팀 서버가 돌린다")
+PLACE_FRAG_AT = ("server", "end")    # 조각 `batch.place` 가 설 자리 — 팀 서버 갈래 안 한 줄 · 판 끝
+# 판을 그리기 전에 `html.bt-js` 를 다는 인라인 한 줄(판단 73) — 탭 고르기·폰 절 펴기는 web/batch.js ③ 이 맡는다
+BT_JS_LINE = "<script>document.documentElement.classList.add('bt-js')</script>"
+_ONE_P = re.compile(r"\s*<p\b[^>]*>(.*)</p>\s*", re.S)
+
+
+def _ic(name, cls):
+    """`ui.icon` 에 꼴 클래스 하나를 더한 것 — 판 머리·머지 큐 줄·공용 줄의 아이콘 자리."""
+    return f'<span class="msr {cls}" aria-hidden="true">{ui.esc(name)}</span>'
+
+
+def _tally(items):
+    """상태·스위치로 센 수 — 실패·놓침·회복은 상태(`job_state` 의 kind), 켜짐·꺼짐은 스위치(r2 판단 32). 타일과 카드 잡이 같은 규칙."""
+    n = {k: sum(x[3]["kind"] == k for x in items) for k in ("fail", "miss", "recovered")}
+    n["on"] = sum(1 for x in items if x[0]["enabled"])
+    n["off"] = len(items) - n["on"]
+    return n
+
+
+def _head_counts(n):
+    """판·갈래 머리 수(r2 판단 14·32·33) — 「실패 n · (놓침 n) · 켜짐 n · 꺼짐 n」. 놓침은 1 이상일 때만, 탈은 빨강과 아이콘."""
+    bad = f'<span class="c-bad">{ui.icon("report_problem")}실패 {n["fail"]}</span>' if n["fail"] else "실패 0"
+    miss = [f'<span class="c-bad">{ui.icon("report_problem")}놓침 {n["miss"]}</span>'] if n["miss"] else []
+    return " · ".join([bad] + miss + [f'켜짐 {n["on"]}', f'꺼짐 {n["off"]}'])
+
+
+def _health_html(now, n, where=()):
+    """화면 첫 줄(판단 4, r2 판단 13·35) — 안 돈 잡이 있는지부터 말한다. `n` 은 화면 전체를 센 수(`_tally`), `where` 는 탈 난 자리
+    `[(주소 키, 이름, 실패+놓침 수)]`(고정 차례)라 굵은 글 뒤에 그 자리로 가는 링크가 선다. 굵은 글이 말한 수는 뒤에서 되풀이하지 않고,
+    켜짐·꺼짐은 부제와 판 머리가 말한다."""
     bad = [(k, w) for k, w in (("fail", "지금도 실패"), ("miss", "예정 실행 놓침")) if n[k]]
     if bad:
-        cls, ic, head = "bad", "report_problem", " · ".join(f"{w} {n[k]}" for k, w in bad)
-    elif on:
-        cls, ic, head = "ok", "check_circle", "켜진 잡은 모두 예정대로 돌았다"
+        ic, cls = "report_problem", "bad"
+        head = "<b>" + " · ".join(f"{w} {n[k]}" for k, w in bad) + "</b>"
+        if where:
+            head += (' <span class="bt-hp">(' + " · ".join(f'<a href="#place-{ui.esc(a)}">{ui.esc(nm)} {k}</a>' for a, nm, k in where)
+                     + ")</span>")
+    elif n["on"]:
+        cls, ic, head = "ok", "check_circle", "<b>켜진 잡은 모두 예정대로 돌았다</b>"
     else:
-        cls, ic, head = "idle", "pause_circle", "켜진 잡이 없다"
-    rest = [f"{w} 0" for k, w in (("fail", "지금도 실패"), ("miss", "예정 실행 놓침")) if not n[k]]
-    rest += [f'7일 안 실패했다 회복 {n["recovered"]}', f"켜짐 {on}", f"꺼짐 {off}"]
-    return (f'<p class="bt-health {cls}">{ui.icon(ic)}<span><b>{head}</b> — {" · ".join(rest)} '
-            f'<small>({_parse_now(now).strftime("%H:%M")} 기준. 예정 시각 뒤 {MISS_GRACE_MIN}분 넘게 기록이 없으면 놓침)</small></span></p>')
-
-
-def _eun(n):
-    """숫자 뒤 「은·는」 — 2·4·5·9 로 끝나면 받침이 없다."""
-    return f'{n} {"는" if n % 10 in (2, 4, 5, 9) else "은"}'
+        cls, ic, head = "idle", "pause_circle", "<b>켜진 잡이 없다</b>"
+    rest = [f"{w} 0" for k, w in (("fail", "지금도 실패"), ("miss", "놓침")) if not n[k]] + [f'7일 안 회복 {n["recovered"]}']
+    note = f'{_parse_now(now).strftime("%H:%M")} 기준' + (f". 예정 시각 뒤 {MISS_GRACE_MIN}분 넘게 기록이 없으면 놓침" if n["miss"] else "")
+    return f'<p class="bt-health {cls}">{ui.icon(ic)}<span>{head} — {" · ".join(rest)} <small>({note})</small></span></p>'
 
 
 def _grid(tiles):
     return f'<div class="tilegrid">{"".join(tiles)}</div>' if tiles else ""
 
 
-def _section(name, count, right, tiles, more="", folded=()):
-    """절 하나 — 머리(이름·수·오른쪽 글), 타일 격자, 접힌 나머지(`more` 가 접이 머리 글)."""
-    fold = f'<details class="bt-more"><summary>{ui.icon("expand_more")}<span>{more}</span></summary>{_grid(folded)}</details>' if folded else ""
-    return (f'<section class="bt-sec" data-bt-sec><div class="bt-sh"><h2>{name}</h2><span class="bt-n">{count}</span>'
-            + (f'<span class="bt-r">{right}</span>' if right else "") + f"</div>{_grid(tiles)}{fold}</section>")
+def _fold(label, tiles):
+    """절 안 접이 — 「켜짐 n개 더」·「꺼진 지 7일 넘은 n」."""
+    return f'<details class="bt-more"><summary>{ui.icon("expand_more")}<span>{label}</span></summary>{_grid(tiles)}</details>'
 
 
-def _counts(loaded):
-    """`(상태마다 센 수, 켜진 잡 수)` — 실패·놓침·회복을 센다. 건강 줄·부제는 화면 전체를, 절은 보이는 타일만 넘긴다."""
-    n = {k: sum(x[3]["kind"] == k for x in loaded) for k in ("fail", "miss", "recovered")}
-    return n, sum(1 for x in loaded if x[0]["enabled"])
-
-
-def _repo_lines_html(cards, names):
-    """저장소마다 한 줄 — 「<저장소> 머지 큐 작업 N개 — 머지 큐 설정에서 본다」가 설정 화면 그 카드로 잇는다(이슈 #20168). 카드 몫
-    잡은 배치 타일에서 빠지니 지금도 실패·놓침은 이 줄이 센다. `cards` 는 `{저장소 키: [_load 줄]}`, 카드 몫이 없는 저장소는 줄이 없다."""
-    out = []
-    for rk, items in cards.items():
-        if not items:
-            continue
-        n, _on = _counts(items)
-        bad = "".join(f' · <span class="bad">{w} {n[k]}</span>' for k, w in (("fail", "지금도 실패"), ("miss", "놓침")) if n[k])
-        # 거르기 칸이 옮겨 간 잡 이름·키로도 이 줄을 찾는다(`data-wd-mq`, web/listfind.js) — 「edge-push」를 치면 그 잡이 간 카드로 잇는 줄이 남는다
-        find = " ".join([names.get(rk) or rk, rk] + [w for x in items for w in (x[0]["name"], x[0]["key"])])
-        out.append(f'<a class="bt-mq" href="{ui.base()}/settings#merge-{ui.esc(rk)}" data-wd-mq="{ui.esc(find)}">{ui.icon("schedule")}'
-                   f'<span><b>{ui.esc(names.get(rk) or rk)}</b> 머지 큐 작업 {len(items)}개 — 머지 큐 설정에서 본다{bad}</span>'
-                   f'{ui.icon("chevron_right")}</a>')
-    return f'<div class="bt-mqs" data-wd-mqs>{"".join(out)}</div>' if out else ""
-
-
-def _sections_html(token, loaded, now, refs):
-    """상태로 묶은 세 절(판단 4) — 최근 7일 실패·놓침, 켜짐(다음 실행 순), 꺼짐. 한 잡은 한 절에만 선다."""
-    n, on = _counts(loaded)
-
-    def when(x):                                    # 실패·놓침 묶음 안의 차례 — 최근 것 먼저
+def _tile_order(items, now):
+    """갈래 안 차례(판단 4, r2 판단 39) — `(실패·놓침·회복 최근 먼저, 켜짐 다음 실행 순, 7일 안 꺼짐, 오랜 꺼짐)`. 꺼짐은 `updated` 최근 먼저."""
+    def when(x):
         st = x[3]
         return st["slot"].isoformat() if st["kind"] == "miss" else str(st["bad"]["at"])
 
@@ -6394,26 +6557,816 @@ def _sections_html(token, loaded, now, refs):
         job, scheds, st = x[0], x[1], x[3]
         text = next_run(job, scheds, now) if _ticks(job) and not st["why"] else "-"
         return (text == "-", "" if text == "-" else text, job["name"])
-    trouble = [x for k in ("fail", "miss", "recovered") for x in sorted((x for x in loaded if x[3]["kind"] == k), key=when, reverse=True)]
-    ons = sorted((x for x in loaded if x[3]["kind"] == "on"), key=due)
-    offs = [x for x in loaded if x[3]["kind"] == "off"]
+
+    def upd(x):
+        return str(x[0].get("updated") or "")[:19]
+    trouble = [x for k in ("fail", "miss", "recovered") for x in sorted((x for x in items if x[3]["kind"] == k), key=when, reverse=True)]
+    ons = sorted((x for x in items if x[3]["kind"] == "on"), key=due)
+    offs = sorted((x for x in items if x[3]["kind"] == "off"), key=upd, reverse=True)
     since = _days_ago(now, FAIL_DAYS)
-    fresh = sorted((x for x in offs if str(x[0].get("updated") or "")[:19] >= since), key=lambda x: str(x[0]["updated"]), reverse=True)
-    stale = [x for x in offs if str(x[0].get("updated") or "")[:19] < since]
-    order = trouble + ons + fresh + stale
-    tiles = [_job_card(token, job, scheds, runs, now, refs=refs, first=(i == 0), state=st)
-             for i, (job, scheds, runs, st) in enumerate(order)]
-    a, b, c = len(trouble), len(trouble) + len(ons), len(trouble) + len(ons) + len(fresh)
-    out = ""
-    if trouble:
-        out += _section("최근 7일 실패·놓침", f'{a} — 지금도 실패 {n["fail"]} · 놓침 {n["miss"]} · 회복 {n["recovered"]}', "", tiles[:a])
-    up = on - len(ons)
-    out += _section("켜짐 — 다음 실행 순", len(ons), f"켜짐 {on} 가운데 {_eun(up)} 위 묶음에" if up else "",
-                    tiles[a:b][:ON_SHOWN], f"켜짐 {len(ons) - ON_SHOWN}개 더", tiles[a:b][ON_SHOWN:])
-    names = " · ".join(ui.esc(x[0]["name"]) for x in stale[:3]) + (" 외" if len(stale) > 3 else "")
-    out += _section("꺼짐", len(offs), f"최근 {FAIL_DAYS}일에 바뀐 {_eun(len(fresh))} 펼쳐 둔다" if fresh and stale else "", tiles[b:c],
-                    f'꺼진 지 {FAIL_DAYS}일 넘은 {len(stale)}<span class="bt-names"> — {names}</span>', tiles[c:])
-    return out, n, on
+    return trouble, ons, [x for x in offs if upd(x) >= since], [x for x in offs if upd(x) < since]
+
+
+def _tile_maker(token, now, refs, tm_at=None):
+    """잡 행(또는 타이머 칸 사전) → 타일 HTML. 처음 부른 타일 하나만 `tabindex=0` — 판들을 문서 차례로 그리므로 화면의 첫 타일이다.
+    `tm_at` 은 타이머 캐시를 읽은 때(펼친 칸 「읽은 때」)다."""
+    drawn = []
+
+    def tile(x):
+        if isinstance(x, dict):
+            drawn.append(x["unit"])
+            return _tm_card(token, x, tm_at, first=len(drawn) == 1)
+        job, scheds, runs, st = x[:4]
+        drawn.append(job["id"])
+        return _job_card(token, job, scheds, runs, now, refs=refs, first=len(drawn) == 1, state=st)
+
+    def claim(key):                                 # 다른 타일(팀 작업, 판 3)도 같은 「화면의 첫 타일」 셈에 든다
+        drawn.append(key)
+        return len(drawn) == 1
+    tile.claim = claim
+    return tile
+
+
+def _mq_line(rk, name, items, now):
+    """그 자리 머지 큐 줄 하나(이슈 #20168 → r2 판단 3·10·11·12·40, r3 판단 60·63·78) — 카드 잡은 타일에서 빠지고 이 줄이 설정 화면
+    그 카드로 잇는다. 첫 줄 「머지 큐 작업 N개 — 머지 큐 설정에서 본다」, 둘째 줄은 탈이 있으면 탈 난 잡마다 한 줄(실패 먼저·최근 먼저,
+    말줄임 없이 접힌다), 없으면 「켜짐 n(· 꺼짐 n) · 지난 실행 · 다음」. 탈이 있으면 첫 탈 난 잡 번호를 싣고 가 그 행에 착지한다
+    (`/settings?job=<번호>#merge-<키>`). `items` 는 `[(잡, 스케줄, 최근 실행, 상태, rel)]`(카드 차례)다."""
+    def when(x):
+        st = x[3]
+        return st["slot"].isoformat() if st["kind"] == "miss" else str(st["bad"]["at"])
+    n = _tally(items)
+    bad = [x for k in ("fail", "miss") for x in sorted((x for x in items if x[3]["kind"] == k), key=when, reverse=True)]
+    if bad:
+        lines = []
+        for job, _s, _r, st, *_rel in bad:
+            if st["kind"] == "fail":
+                head = "지금도 실패"
+                tail = (f' · 7일 실패 {st["n"]}' if st["n"] else "") + f' · 마지막 실패 {_mdhm(st["bad"]["at"])}'
+            else:
+                head, tail = "예정 실행 놓침", f' · {_mdhm(st["slot"])} 몫 기록 없음'
+            lines.append(f'<span class="mq-b"><span class="t-bad">{ui.icon("report_problem")}{head}</span> · '
+                         f'{ui.esc(job["name"])}{tail}</span>')
+        second = f'<span class="mq-2 bad">{"".join(lines)}</span>'
+        first = bad[0][0]["id"]
+        href = f"/settings?job={first}#merge-{ui.esc(rk)}"
+    else:
+        runs = [x[2][0]["at"] for x in items if x[2]]
+        nexts = [t for t in (next_run(x[0], x[1], now) for x in items if x[0]["enabled"] and _ticks(x[0]) and not x[3]["why"])
+                 if t != "-"]
+        hooks = [h for h in (("push 뒤" if (x[4:] or ("",))[0] == "follow" else _hook_word(x[0])) for x in items if x[0]["enabled"]) if h]
+        nxt = f"다음 {_mdhm(min(nexts))}" if nexts else (f"다음 {hooks[0]}" if hooks else "")
+        bits = ([f'켜짐 {n["on"]}'] + ([f'꺼짐 {n["off"]}'] if n["off"] else [])
+                + [f"지난 실행 {_mdhm(max(runs))}" if runs else "실행 기록 없음"] + ([nxt] if nxt else []))
+        second = f'<span class="mq-2">{" · ".join(bits)}</span>'
+        first, href = "", f"/settings#merge-{ui.esc(rk)}"
+    # 거르기 칸이 옮겨 간 잡 이름·키로도 이 줄을 찾는다(`data-wd-mq`, web/listfind.js) — 옮긴 잡 키를 치면 그 잡이 간 카드로 잇는 줄이 남는다
+    find = " ".join([name, rk] + [w for x in items for w in (x[0]["name"], x[0]["key"])])
+    return (f'<a class="bt-mq{" bad" if bad else ""}" href="{ui.base()}{href}" data-mq-repo="{ui.esc(rk)}" data-mq-job="{first}" '
+            f'data-wd-mq="{ui.esc(find)}">{_ic("account_tree", "mq-ic")}<span class="mq-tx">'
+            f'<span class="mq-1">머지 큐 작업 {len(items)}개 — 머지 큐 설정에서 본다</span>{second}</span>{_ic("chevron_right", "mq-go")}</a>')
+
+
+def _tier_html(tier, items, tile, now, *, mq="", n=None, extra="", tms=(), tm_unread=0, tm_meta=None):
+    """자리 안 갈래 하나(판단 52~56, 설계서 2.2.1) — 글 한 줄 머리 「낱말 · 누가 돌리나」 + 그 갈래 수(`n` 이 있을 때). 안 차례는
+    머지 큐 줄(갈래 머리 바로 아래) → (아직 못 읽은 타이머 한 줄) → 실패·놓침·회복(실패한 타이머가 실패 시각 차례로 섞인다) → 켜짐(폰
+    접이 `data-bt-ons`, 안에 「켜짐 n개 더」) → 7일 안 꺼짐 → 오랜 꺼짐 접이 → 「systemd 타이머 n」 묶음(이슈 #20223 판 2, T3~T5) →
+    `extra`(공용 조각 줄). `tms` 는 이 갈래의 타이머 칸들(`timer_cells`)이다."""
+    data, run, word, who = tier
+    body = mq + (_tm_unread_line(tm_unread) if tm_unread else "")
+    tm_bad = [c for c in tms if c["state"] == "fail"]
+    if items or tm_bad:
+        trouble, ons, fresh, stale = _tile_order(items, now) if items else ([], [], [], [])
+
+        def when(x):
+            return (_tm_iso(x.get("exit_at")) if isinstance(x, dict) else str(x[3]["bad"]["at"]))
+        fails = sorted([x for x in trouble if x[3]["kind"] == "fail"] + tm_bad, key=when, reverse=True)
+        body += _grid([tile(x) for x in fails + [x for x in trouble if x[3]["kind"] != "fail"]])
+        if ons:
+            inner = _grid([tile(x) for x in ons[:ON_SHOWN]])
+            if ons[ON_SHOWN:]:
+                inner += _fold(f"켜짐 {len(ons) - ON_SHOWN}개 더", [tile(x) for x in ons[ON_SHOWN:]])
+            body += (f'<details class="bt-ons" data-bt-ons open><summary>{ui.icon("expand_more")}<span>켜짐 {len(ons)}개</span></summary>'
+                     f"{inner}</details>")
+        body += _grid([tile(x) for x in fresh])
+        if stale:
+            names = " · ".join(ui.esc(x[0]["name"]) for x in stale[:3]) + (" 외" if len(stale) > 3 else "")
+            body += _fold(f'꺼진 지 {FAIL_DAYS}일 넘은 {len(stale)}<span class="bt-names"> — {names}</span>', [tile(x) for x in stale])
+    if tms:
+        body += _tm_bundle([c for c in tms if c["state"] != "fail"], tile, tm_meta or {})
+    hc = f'<span class="bt-n">{_head_counts(n)}</span>' if n is not None else ""
+    return (f'<section class="bt-tier" data-tier="{data}" data-run="{run}"><h3 class="bt-th"><span>{word}</span>'
+            f'<span class="who">· {who}</span>{hc}</h3>{body}{extra}</section>')
+
+
+def _frag_text(h):
+    """조각 HTML 의 글만 — 거르기 글(`data-wd-mq`)로 쓴다(판단 83)."""
+    return " ".join(_html.unescape(re.sub(r"<[^>]+>", " ", h or "")).split())
+
+
+def _team_box(h):
+    """공용 갈래의 팀 서버 줄(판단 83) — 글은 조각 그대로, 상자·`group` 아이콘·거르기 글은 핵심이 단다. 조각이 문단 하나(`<p>`)면 그
+    문단을 벗겨 상자 문단에 싣는다(문단 안 문단은 HTML 이 아니다)."""
+    m = _ONE_P.fullmatch(h)
+    find = ui.esc(_frag_text(h))
+    if m and "<p" not in m.group(1):
+        return f'<p class="bt-team" data-wd-mq="{find}">{_ic("group", "tm-ic")}<span>{m.group(1)}</span></p>'
+    return f'<div class="bt-team" data-wd-mq="{find}">{_ic("group", "tm-ic")}<div>{h}</div></div>'
+
+
+def _place_frags():
+    """조각 자리 `batch.place` 의 값 — `[{"place", "at", "html"}]`(등록 순). 조각은 `fn() -> {"place": 저장소 키, "at": "server" | "end",
+    "html": 글}` 이다. 자리를 못 읽은 값(글 하나, `place`·`at` 이 틀린 사전)은 `place` 를 비워 바닥으로 보내고, 빈 값은 버린다."""
+    import plugin_registry  # 함수 안에서 싣는다 — `_ensure_plugin_jobs` 와 같다
+    out = []
+    for v in plugin_registry.fragment_results("batch.place"):
+        h = v.get("html") if isinstance(v, dict) else v
+        if not (isinstance(h, str) and h):
+            continue
+        ok = isinstance(v, dict) and isinstance(v.get("place"), str) and v["place"] and v.get("at") in PLACE_FRAG_AT
+        out.append({"place": v["place"] if ok else "", "at": v["at"] if ok else "", "html": h})
+    return out
+
+
+# ── 팀 서버 갈래(이슈 #20223 판 3 — 화면 결정서 `specs/2026-12-10-periodic-jobs-20223-pan3-mockups/decisions.md` P1~P17) ─────
+# 팀 서버가 일정과 장부를 들고 작업 실행기가 돌리는 팀 작업을 「공용 · 팀 서버가 돌린다」 갈래에 배치 잡 타일 꼴 그대로 세운다(P1).
+# 화면은 로컬 사본(`teamjobs.rows`)·역할 캐시·받은 때만 읽고 서버를 부르지 않는다 — 지난 실행은 펼칠 때 화면 스크립트가 받는다
+# (`web/batchteam.js`, P5). 판은 행의 저장소 키로 고른다(핵심에 저장소 이름 글자를 두지 않는다). 팀에 합류하지 않은 콘솔은 종전
+# 그대로다(조각 줄만). 손잡이는 관리자에게만 서고(P8), 팀 서버에 닿지 않으면 비활성이다(P10).
+TJ_ICON = {"fail": "report_problem", "missed": "report_problem", "running": "progress_activity", "queued": "schedule_send"}
+TJ_CLS = {"missed": "miss", "running": "run", "queued": "wait"}      # 타일 `st-<꼴>` — 배치 타일과 같은 낱말로
+TJ_RUNNER = "작업 실행기"
+TJ_DOWN = ("down", "refused", "upgrade")                              # `teamsync.status` 의 「닿지 않음」 갈래(사본은 아니다)
+TJ_EVERY = (1, 5, 10, 15, 20, 30, 60)                                 # 「분마다」 간격 고르기(P4)
+TJ_LAST = {"ok": "지난 성공", "fail": "지난 실패", "timeout": "지난 시한 넘김", "missed": "지난 놓침"}
+TJ_ADMIN_ONLY = "켜고 끄기·지금 실행·스케줄 편집은 팀 서버 관리자만 한다"
+
+
+def team_jobs_view(conn):
+    """`/batch` 그리기가 쓰는 팀 작업 자료 — 합류 안 한 콘솔이면 None(갈래는 종전 그대로). 읽기만 한다(망을 부르지 않는다).
+    `{"rows": {저장소 키: [행]}, "admin": bool, "api": "ok"|"old"|"", "down": bool, "pulled": 받은 때}`."""
+    import teamjobs
+    import teamrange
+    import teamsync
+    if not teamrange.joined(conn):
+        return None
+    st = teamsync.status(conn)
+    return {"rows": teamjobs.rows(conn), "admin": teamjobs.i_am_admin(conn), "api": teamjobs.jobs_api(conn),
+            "down": st.get("state") in TJ_DOWN, "pulled": st.get("last_pull") or ""}
+
+
+def _tj_tally(rows):
+    """팀 작업 수 — 판 머리·탭 표지·건강 줄·부제에 더한다. 실패·놓침은 상태, 켜짐·꺼짐은 스위치(배치 `_tally` 와 같은 규칙)."""
+    n = {"fail": 0, "miss": 0, "recovered": 0, "on": 0, "off": 0}
+    for r in rows:
+        n["fail"] += r["state"] == "fail"
+        n["miss"] += r["state"] == "missed"
+        n["on" if r.get("enabled") else "off"] += 1
+    return n
+
+
+def _tj_every(s):
+    v = s.get("every_min")
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 1440 else 0
+
+
+def _tj_next(scheds, now):
+    """켜진 일정들의 다음 차례(datetime) — 없으면 None. 서버 규칙 그대로다(`server/tjobs_sched.py`): 요일 `*`·0~6(월=0), 시각 `HH:MM`,
+    간격은 그날 0시부터 `every_min` 분마다(그날 끝을 넘으면 다음 날 0시)."""
+    t0 = _parse_now(now).replace(second=0, microsecond=0)
+    cur = t0.hour * 60 + t0.minute
+    best = None
+    for s in scheds:
+        if not s.get("enabled", 1):
+            continue
+        days, every, at = _dows(s.get("dow")), _tj_every(s), (s.get("at") or "").strip()
+        if not every and not _AT_RE.match(at):
+            continue
+        for step in range(8):
+            d = t0.date() + _dt.timedelta(days=step)
+            if d.weekday() not in days:
+                continue
+            m = ((cur // every + 1) * every if step == 0 else 0) if every else _at_minutes(at)
+            if m >= 1440 or (step == 0 and m <= cur):
+                continue
+            t = _dt.datetime.combine(d, _dt.time()) + _dt.timedelta(minutes=m)
+            best = t if best is None or t < best else best
+            break
+    return best
+
+
+def _tj_sched_text(scheds):
+    """일정 한 줄 — 시각 일정은 배치와 같은 접기(`_sched_summary`), 간격 일정은 「N분마다」."""
+    ats = [s for s in scheds if not _tj_every(s)]
+    bits = [_sched_summary(ats)] if ats else []
+    for s in scheds:
+        if _tj_every(s):
+            dow = (s.get("dow") or "*").strip()
+            bits.append(("" if dow == "*" else dow_label(dow) + " ") + f"{_tj_every(s)}분마다")
+    return " / ".join(bits) or "스케줄 없음"
+
+
+def _hm(raw):
+    return ui.esc(str(raw or "")[11:16])
+
+
+def _tj_last(r):
+    word = TJ_LAST.get(r.get("last_result") or "")
+    return f'{word} {_mdhm(r["last_at"])}' if word and r.get("last_at") else "실행 기록 없음"
+
+
+def _tj_tail(r, now):
+    """타일 꼬리(P1·P2·P12) — 첫 낱말이 상태, 뒤는 그 상태를 믿게 하는 시각들. 종료 코드는 꼬리가 아니라 지난 실행 줄에 싣는다."""
+    st, nxt = r["state"], _tj_next(r["schedules"], now)
+    nx = _two(f' · 다음 {_mdhm(nxt)}') if nxt else ""
+    if st in ("on", "off"):
+        return f'<span class="bt-st">{_two("", "꺼짐 · ")}</span>{_tj_last(r)}{nx}'
+    if st == "fail":
+        word = "지금도 실패" + (" · 시한 넘김" if r.get("last_result") == "timeout" else "")
+        return f'<span class="bt-st">{word}</span>{_two("", " · 꺼짐")} · 마지막 실패 {_mdhm(r.get("last_at"))}'
+    if st == "missed":
+        if r.get("overdue_slot"):
+            why, slot = f"{TJ_RUNNER}가 차례에 연락하지 않았다", r["overdue_slot"]
+        else:
+            why, slot = "실행기가 서버에 닿지 못했다", r.get("last_at")
+        last = "" if r.get("last_result") == "missed" else f" · {_tj_last(r)}"
+        return f'<span class="bt-st">예정 실행 놓침 · {why}</span> · {_mdhm(slot)} 몫 기록 없음{last}{nx}'
+    if st == "running":
+        return f'<span class="bt-st">도는 중</span> · {_hm(r.get("running_since"))} 시작 · {TJ_RUNNER}'
+    return (f'<span class="bt-st">지금 실행 대기</span> · {_hm(r.get("run_now_at"))} 에 걸었다 · '
+            f'1분 안에 {TJ_RUNNER}가 띄운다')
+
+
+def _tj_took(sec):
+    sec = int(sec or 0)
+    return f"{sec // 3600}시간 {sec % 3600 // 60}분" if sec >= 3600 else (f"{sec // 60}분" if sec >= 60 else f"{sec}초")
+
+
+def _tj_last_li(r):
+    """지난 실행 칸의 첫 줄 — 받기 전에는 사본의 끝난 결과 한 줄을 그린다(P10 「위 한 줄은 받은 마지막 결과」)."""
+    res = r.get("last_result")
+    if res not in TJ_LAST or not r.get("last_at"):
+        return ""
+    cls, ic, word = {"ok": ("ok", "check_circle", "성공"), "missed": ("bad", "report_problem", "놓침"),
+                     "timeout": ("bad", "report_problem", "시한 넘김")}.get(res, ("bad", "report_problem", "실패"))
+    return f'<li class="{cls}">{ui.icon(ic)}<time>{_mdhm(r["last_at"])}</time><b>{word}</b></li>'
+
+
+def _tj_hist(r):
+    """지난 실행(P5·P6) — 펼칠 때 화면 스크립트가 `runs` 주소에서 5줄을 받아 갈아 끼운다. 그 전에는 사본의 마지막 결과 한 줄."""
+    jid = r["id"]
+    li = _tj_last_li(r)
+    first = f'<ul class="bt-runs">{li}</ul>' if li else '<p class="bt-none">아직 실행 기록이 없다</p>'
+    return (f'<section class="bt-hist" data-tj-hist="{jid}" data-tj-runs="{ui.addr(f"/batch/team/{jid}/runs")}"><h3>지난 실행</h3>'
+            f'{first}</section>')
+
+
+def _tj_times(scheds):
+    """「요일·시각」 칸 — 배치 스케줄 편집 줄(`_sched_rows`) 그대로다. 줄 번호(`sid`)는 서버 일정 id 이고, 저장은 목록 통째 갈이다."""
+    return _sched_rows("", None, [s for s in scheds if not _tj_every(s)])
+
+
+def _tj_every_row(scheds):
+    cur = next((_tj_every(s) for s in scheds if _tj_every(s)), 10)
+    opts = "".join(f'<option value="{v}"{" selected" if v == cur else ""}>{v}분</option>'
+                   for v in sorted(set(TJ_EVERY) | {cur}))
+    return (f'<div class="row"><div class="row-main bt-iv"><label>간격 <select name="every" data-iv-n>{opts}</select></label>'
+            f'<span class="meta" data-iv-hint>{ui.esc(_tj_marks(cur))}</span></div></div>')
+
+
+def _tj_marks(n):
+    """간격 안내 — 0시부터 n분마다 서는 한 시간 안의 분들(서버 규칙). 여덟을 넘으면 앞 셋 … 끝(한 시간 n번)."""
+    if n >= 60:
+        return "매시 :00 에 돈다" if n == 60 else f"0시부터 {n}분마다 돈다"
+    m = [f":{x:02d}" for x in range(0, 60, n)]
+    text = " · ".join(m) if len(m) <= 8 else f'{" · ".join(m[:3])} … {m[-1]}(한 시간 {len(m)}번)'
+    return f"{text} 에 돈다"
+
+
+def _tj_edit(token, r):
+    """스케줄 편집(P4) — 맨 위에서 「요일·시각 / 분마다」 하나를 고른다. 무엇을 돌리는지는 저장소 선언이 든다."""
+    jid, every = r["id"], any(_tj_every(s) for s in r["schedules"])
+    kind = ('<div class="bt-kind" role="radiogroup" aria-label="반복">'
+            f'<label><input type="radio" name="kind" value="time" data-kind-pick{"" if every else " checked"}> 요일·시각</label>'
+            f'<label><input type="radio" name="kind" value="every" data-kind-pick{" checked" if every else ""}> 분마다</label></div>')
+    tip = "저장하면 팀 서버의 다음 차례부터 새 스케줄로 돈다"
+    return (f'<details class="bt-edit"><summary class="bt-b">{ui.icon("edit")}스케줄 편집</summary><div class="bt-form">'
+            f'<form action="{ui.base()}/batch/team/{jid}/schedule" method="post">' + ui.hidden("token", token)
+            + f'{kind}<div data-kind="time"{" hidden" if every else ""}>{_tj_times(r["schedules"])}</div>'
+              f'<div data-kind="every"{"" if every else " hidden"}>{_tj_every_row(r["schedules"])}</div>'
+              + ui.hidden("every_keep", json.dumps([{k: x.get(k) for k in ("dow", "every_min", "enabled")}
+                                                    for x in r["schedules"] if _tj_every(x)], separators=(",", ":")))
+              + f'<div class="btns"><button type="submit" class="btn wide"{ui.tip(tip)}>{ui.icon("edit")} 저장</button></div></form>'
+              f'<p class="meta">무엇을 돌리는지는 저장소의 작업 선언이 든다 — 이 작업은 <code>{ui.esc(r.get("job_key") or "")}</code>. '
+              '여기서 바꾸는 것은 <b>언제 도는가</b>이고, 팀 모두의 작업에 닿는다.</p></div></details>')
+
+
+def _tj_acts(token, r, tj):
+    """손잡이(P1·P8·P10) — 관리자만. 스위치는 배치 스위치와 같은 `data-bt-sw` 라 10초 유예·되돌리기가 그대로 돌고, 유예 뒤
+    나갈 때 화면 스크립트가 `confirm=1` 을 싣는다(스크립트 없이 누르면 끄기는 확인 1단을 거친다). 팀원은 안내 한 줄."""
+    jid, on = r["id"], bool(r.get("enabled"))
+    if not tj["admin"]:
+        return f'<p class="bt-ro">{ui.icon("info")}<span>{TJ_ADMIN_ONLY}</span></p>'
+    dis = f' disabled aria-describedby="tj-why-{jid}"' if tj["down"] else ""
+    sw = (f'<form action="{ui.base()}/batch/team/{jid}/toggle" method="post" data-tj-sw>' + ui.hidden("token", token)
+          + ui.hidden("on", "0" if on else "1")
+          + f'<button type="submit" role="switch" aria-checked="{"true" if on else "false"}" class="bt-sw" data-bt-sw{dis}>'
+            '<span class="bt-knob" aria-hidden="true"></span>스케줄대로 돌기</button></form>')
+    play = f'{ui.icon("play_arrow")}지금 실행'
+    if tj["down"]:
+        run = f'<div class="bt-run"><button type="button" class="bt-b bt-pri"{dis}>{play}</button></div>'
+        why = (f'<p class="bt-why" id="tj-why-{jid}">{ui.icon("cloud_off")}<span>팀 서버에 닿지 않아 지금은 못 바꾼다 — '
+               '닿으면 다시 선다</span></p>')
+        return f'<div class="bt-acts">{sw}<div class="bt-btns">{run}</div>{why}</div>'
+    if r["state"] in ("running", "queued"):
+        w = "도는 중이다 — 끝난 뒤 돌릴 수 있다" if r["state"] == "running" else "걸어 두었다 — 실행기 차례를 기다린다"
+        run = f'<div class="bt-run"><button type="button" class="bt-b bt-pri" disabled>{play}</button><span class="bt-why">{w}</span></div>'
+    else:
+        run = (f'<form action="{ui.base()}/batch/team/{jid}/run" method="post" class="bt-run">' + ui.hidden("token", token)
+               + f'<button type="submit" class="bt-b bt-pri"{ui.tip(f"{TJ_RUNNER}의 다음 차례(1분 안)에 한 번 돌린다 — 확인을 한 번 더 묻는다")}>'
+                 f'{play}</button></form>')
+    return f'<div class="bt-acts">{sw}<div class="bt-btns">{run}{_tj_edit(token, r)}</div></div>'
+
+
+def _tj_card(token, r, now, tj, first=False):
+    """팀 작업 타일 하나 — 배치 잡 타일(`_job_card`)과 같은 뼈대(접힌 머리 한 줄, 펼친 칸 `.bt-x` 는 폰 시트가 복제한다). 잡 번호
+    자리(`data-job`)는 `tj-<작업 id>` 라 배치 잡 번호·타이머(`t-<유닛>`)와 겹치지 않는다."""
+    jid, st, on = r["id"], r["state"], bool(r.get("enabled"))
+    key, off = f"tj-{r['id']}", "" if on else " off"
+    name, unit = ui.esc(r.get("name") or r.get("job_key") or ""), ui.esc(r.get("unit") or "")
+    ic = ui.icon(TJ_ICON[st]) if st in TJ_ICON else _two(ui.icon("schedule"), ui.icon("pause_circle"))
+    nxt = _tj_next(r["schedules"], now)
+    limit = f' · 시한 {_tj_took(r["timeout_s"])}' if r.get("timeout_s") else ""
+    vals = [("스케줄", ui.esc(_tj_sched_text(r["schedules"]))),
+            ("다음", _two(_mdhm(nxt) if nxt else "정해진 때 없음", "꺼져 있어 돌지 않는다")),
+            ("유닛", f'<span class="bt-un"><code>{unit}</code></span><span class="bt-d">{TJ_RUNNER}가 띄운다{limit}</span>'),
+            ("받은 때", f'{_mdhm(tj["pulled"]) or "아직 못 받음"}<span class="bt-d">팀 서버에서 받는다</span>')]
+    dl = '<dl class="bt-vals">' + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in vals) + "</dl>"
+    return (f'<article class="card bt bt-tm st-{TJ_CLS.get(st, st)}{off}" tabindex="{0 if first else -1}" data-key="job-{key}" '
+            f'data-job="{key}" data-title="{name} {ui.esc(r.get("job_key") or "")} {unit}">'
+            f'<details name="bt" data-nav-space><summary data-nav-main><span class="bt-ic">{ic}</span>'
+            f'<span class="bt-txt"><span class="bt-name" data-wd-name title="{name}">{name}</span>'
+            f'<span class="bt-tail">{_tj_tail(r, now)}</span></span></summary>'
+            f'<div class="bt-x{off}" data-job="{key}">{dl}{_tj_acts(token, r, tj)}{_tj_hist(r)}</div></details></article>')
+
+
+def _tj_when(r):
+    """탈 차례의 시각 글 — 슬롯 이름(`YYYY-MM-DD HH:MM`)과 일지 시각(`…THH:MM:SS`)을 같은 꼴로 견준다."""
+    return str(r.get("overdue_slot") or r.get("last_at") or "").replace("T", " ")[:16]
+
+
+def _tj_tier_html(token, rows, tj, now, frags, tile_first):
+    """「공용 · 팀 서버가 돌린다」 갈래(P1·P7~P13) — 머리(팀원이면 `person`·「관리자만 켜고 끈다」, 작업이 있으면 수) → 받은 때 한 줄
+    (P9) 또는 못 닿음 경고(P10) → 연락 없는 차례 경고(P13) → 도는 중·대기 → 실패·놓침 최근 먼저 → 켜짐 접이(다음 차례 순) → 꺼짐
+    → 조각 줄(P7, 갈래 끝). 작업이 없으면 옛 서버(P11 `update`)·실행기 기다림(P11 `hourglass_top`) 한 줄."""
+    data, run, word, who = TIER_SERVER
+    adm = "" if tj["admin"] else f'<span class="bt-adm">{ui.icon("person")}관리자만 켜고 끈다</span>'
+    hc = f'<span class="bt-n">{_head_counts(_tj_tally(rows))}</span>' if rows else ""
+    pulled = _mdhm(tj["pulled"]) or "아직 못 받음"
+    body = ""
+    if not rows and tj["api"] == "old":
+        body += (f'<p class="bt-tmw idle">{ui.icon("update")}<span><b>팀 서버가 아직 팀 주기 작업을 모르는 판이다</b> — 서버를 올리면 '
+                 f'{TJ_RUNNER}의 작업이 여기에 선다'
+                 + (f' — <a href="{ui.addr("/docs/console/deploy.md")}">서버 올리는 법</a>' if tj["admin"]
+                    else " — 올리는 일은 팀 서버 관리자 몫이다") + "</span></p>")
+    elif not rows:
+        body += (f'<p class="bt-tmw idle">{ui.icon("hourglass_top")}<span><b>{TJ_RUNNER}를 기다린다</b> — 실행기가 설치되면 이 저장소가 '
+                 '선언한 팀 작업이 여기에 선다</span></p>')
+    else:
+        if tj["down"]:
+            body += (f'<p class="bt-tmw">{ui.icon("cloud_off")}<span><b>팀 서버에 닿지 않는다</b> — {pulled} 에 받은 값이다. 서버가 '
+                     '멈췄다면 팀 작업도 서지 않고, 닿으면 그동안 놓친 차례가 「놓침」으로 선다</span></p>')
+        else:
+            body += f'<p class="bt-tmh"><span>{TJ_RUNNER}가 돌린다 · 팀 서버에서 {pulled} 에 받음</span></p>'
+        late = [r for r in rows if r.get("overdue_slot") and r.get("enabled")]
+        if late:
+            names = " · ".join(ui.esc(r.get("name") or "") for r in late[:3]) + (" 외" if len(late) > 3 else "")
+            body += (f'<p class="bt-tmw">{ui.icon("warning")}<span><b>{TJ_RUNNER}가 차례에 연락하지 않았다</b> — {names}. 차례가 지나 '
+                     f'{MISS_GRACE_MIN}분 안에 연락이 없으면 「놓침」으로 보인다</span></p>')
+        busy = [r for r in rows if r["state"] in ("running", "queued")]
+        bad = sorted((r for r in rows if r["state"] in ("fail", "missed")), key=_tj_when, reverse=True)
+        ons = sorted((r for r in rows if r["state"] == "on"),
+                     key=lambda r: (_tj_next(r["schedules"], now) or _dt.datetime.max, r.get("name") or ""))
+        offs = [r for r in rows if r["state"] == "off"]
+
+        def tile(r):
+            return _tj_card(token, r, now, tj, first=tile_first())
+        body += _grid([tile(r) for r in busy + bad])
+        if ons:
+            body += (f'<details class="bt-ons" data-bt-ons open><summary>{ui.icon("expand_more")}<span>켜짐 {len(ons)}개</span></summary>'
+                     f'{_grid([tile(r) for r in ons])}</details>')
+        body += _grid([tile(r) for r in offs])
+    body += "".join(_team_box(h) for h in frags)
+    return (f'<section class="bt-tier" data-tier="{data}" data-run="{run}"><h3 class="bt-th"><span>{word}</span>'
+            f'<span class="who">· {who}</span>{adm}{hc}</h3>{body}</section>')
+
+
+# ── 타이머 행(이슈 #20223 판 2 — 화면 결정서 `specs/2026-12-14-periodic-jobs-20223-pan2-mockups/decisions.md` T1~T18) ─────
+# 이 기계의 systemd 타이머를 자리 판 안에 한글 이름으로 세운다. 화면은 캐시(`timers.read_cache`, batch tick 이 채운다)만 읽고
+# systemctl 을 부르지 않는다. 자리는 유닛 원본 저장소다(T1) — 핵심은 관제소 판, owner 를 밝힌 플러그인 타이머는 그 저장소 판,
+# 밝히지 않은 플러그인 타이머는 「저장소 밖」. 그 판에 이미 선 갈래에 넣는다(T2). 실패는 갈래 맨 위 탈 격자로 올라가 배치 잡과
+# 섞이고(T3), 나머지는 갈래 끝 「systemd 타이머 n」 묶음이다. 켜고 끄기·지금 실행은 확인 1단(`_confirm_page`, T14)을 거친다 —
+# 확인 1단은 안전 막이라 코드 상수다(CLAUDE.md 「갈리는 동작은 설정으로」의 예외).
+TM_ICON = {"fail": "report_problem", "running": "progress_activity", "on": "schedule", "off": "pause_circle",
+           "unknown": "warning"}                     # T9
+TM_RO = {"engine": "보기만 — 관제소 엔진이라 끄면 관제소가 멈춘다",
+         "system": "보기만 — 시스템 타이머라 이 관제소 권한 밖이다"}
+TM_RESULT_WORD = {"exit-code": "종료 코드", "signal": "신호로 멈춤", "timeout": "시간 넘김", "core-dump": "코어 덤프",
+                  "watchdog": "감시 시간 넘김", "start-limit-hit": "시작 횟수 한도", "resources": "자원 부족"}
+TM_READ_NOTE = "배치 확인이 10분마다 읽는다"
+_TM_MARK_RE = re.compile(r"([a-z][a-z0-9-]*):(on|off|run):(-?\d{1,4})")
+
+
+def _tm_md(epoch):
+    """epoch 초 → `MM-DD HH:MM`(배치 타일 꼬리와 같은 꼴). 없으면 빈 글."""
+    if not isinstance(epoch, (int, float)) or isinstance(epoch, bool) or epoch <= 0:
+        return ""
+    return time.strftime("%m-%d %H:%M", time.localtime(epoch))
+
+
+def _tm_iso(epoch):
+    """탈 격자 차례를 배치 잡의 실패 시각(ISO 지역 시각 글)과 견주려고 같은 꼴로 바꾼다."""
+    if not isinstance(epoch, (int, float)) or isinstance(epoch, bool) or epoch <= 0:
+        return ""
+    return _dt.datetime.fromtimestamp(epoch).isoformat(timespec="seconds")
+
+
+def _tm_on(c):
+    """켜진 타이머인가 — 실패·도는 중도 타이머는 켜져 있다(`timers.judge` 는 꺼짐을 먼저 가른다)."""
+    return c["state"] in ("on", "running", "fail")
+
+
+def _tm_fail_word(c):
+    """실패 까닭 한 마디 — 「종료 코드 1」·「신호로 멈춤 · 종료 코드 9」. `Result` 가 success 인데 종료 값만 0 이 아니어도 실패다."""
+    r, code = c.get("result") or "", str(c.get("status") or "")
+    word = TM_RESULT_WORD.get(r, r) if r and r != "success" else "종료 코드"
+    if word == "종료 코드":
+        return f"종료 코드 {code or '?'}"
+    return word + (f" · 종료 코드 {code}" if code not in ("", "0") else "")
+
+
+def _tm_tally(cells):
+    """타이머 칸들의 수 — 판 머리·탭 표지·건강 줄·부제의 수에 더한다(T16). 못 읽은 칸(unknown)은 켜짐·꺼짐 어디에도 안 든다."""
+    n = {"fail": 0, "miss": 0, "recovered": 0, "on": 0, "off": 0}
+    for c in cells:
+        n["fail"] += c["state"] == "fail"
+        n["on"] += _tm_on(c)
+        n["off"] += c["state"] == "off"
+    return n
+
+
+def _add_n(a, b):
+    return {k: a[k] + b.get(k, 0) for k in a}
+
+
+def timer_cells():
+    """화면에 세울 타이머 — `(칸 목록, 캐시 머리, 아직 못 읽은 허용 목록 줄 목록)`. 허용 목록(지금 실린 플러그인까지)에 있는 것만
+    세우고(꺼진 플러그인의 옛 칸은 안 선다), 이름·갈래·자리·끄기 글은 허용 목록에서, 상태는 캐시에서 온다. 이 기계에 없는
+    유닛(`missing`)은 세우지 않는다. 캐시에 칸이 없는 줄은 「아직 못 읽음」(T17)이다. 화면 경로라 systemctl 을 부르지 않는다."""
+    import timers  # 함수 안에서 싣는다 — `_ensure_plugin_jobs` 와 같다(timers 가 plugin_registry 를 싣는다)
+    try:
+        allow = timers.allowlist()
+    except ValueError as e:                                  # 겹친 등록 — 싣는 쪽이 먼저 거르니 여기 오면 화면만 비운다
+        print(f"[batch] 타이머 허용 목록 오류: {e}", file=sys.stderr, flush=True)
+        return [], {"at": None}, []
+    cache = timers.read_cache()
+    cells, unread = [], []
+    for unit, ent in allow.items():
+        c = cache["units"].get(unit)
+        if not isinstance(c, dict) or not c.get("state"):
+            unread.append(dict(ent))
+            continue
+        if c["state"] == "missing":
+            continue
+        cells.append(dict(c, unit=unit, name=ent["name"], kind=ent["kind"], owner=ent["owner"], plugin=ent["plugin"],
+                          note=ent["note"]))
+    return cells, {"at": cache.get("at"), "fail": cache.get("fail", "")}, unread
+
+
+def _tm_place(ent, self_key, reg):
+    """타이머가 설 자리 키(T1) — 핵심은 관제소, owner 가 등록 저장소면 그 판, 그 밖은 저장소 밖(배치 잡 `job_place` 와 같은 규칙)."""
+    if ent.get("plugin") is None:
+        return self_key
+    owner = ent.get("owner")
+    return owner if owner and (owner == self_key or owner in reg) else PLACE_PERSONAL
+
+
+def _tm_tail(c):
+    """접힌 타일 꼬리 한 줄(T7·T10)."""
+    st = c["state"]
+    if st == "fail":
+        bits = ['<span class="bt-st">지금도 실패</span>', ui.esc(_tm_fail_word(c))]
+        if c.get("exit_at"):
+            bits.append(f'마지막 실패 {_tm_md(c["exit_at"])}')
+        return " · ".join(bits)
+    if st == "running":
+        bits = ['<span class="bt-st">도는 중</span>']
+        if c.get("start_at"):
+            bits.append(f'{_tm_md(c["start_at"])} 시작')
+        if c.get("prev_fail_at"):
+            bits.append(f'지난번 실패 {_tm_md(c["prev_fail_at"])}')
+        return " · ".join(bits)
+    if st == "unknown":
+        return '<span class="bt-st">상태를 못 읽었다</span>' + (f' · {ui.esc(c.get("schedule") or "")}' if c.get("schedule") else "")
+    head = '<span class="bt-st">꺼짐</span> · ' if st == "off" else ""
+    last = c.get("last")
+    if last == "fail":
+        prev = f'마지막 실패 {_tm_md(c.get("exit_at"))}' if c.get("exit_at") else "마지막 실행 실패"
+    elif last == "ok" and c.get("exit_at"):
+        prev = f'지난 성공 {_tm_md(c["exit_at"])}'
+    else:
+        prev = "실행 기록 없음"
+    sched = ui.esc(c.get("schedule") or "")
+    end = f'다음 {_tm_md(c["next"])}' if (st == "on" and c.get("next") and not c.get("mono")) else sched
+    return head + " · ".join(b for b in (prev, end) if b) + (" · 보기만" if c["kind"] != "user" else "")
+
+
+def _tm_card(token, c, at, first=False):
+    """타이머 타일 하나(T9~T13) — 배치 잡 타일(`_job_card`)과 같은 뼈대다(접힌 머리 한 줄, 펼친 칸 `.bt-x` 는 폰 시트가 복제한다).
+    잡 번호 자리(`data-job`)는 `t-<유닛>` 이라 배치 잡 번호(숫자)와 겹치지 않는다. 거르기 칸은 유닛 이름으로도 찾는다(T16)."""
+    unit, st = c["unit"], c["state"]
+    u, name = ui.esc(unit), ui.esc(c["name"])
+    jid, on = f"t-{u}", _tm_on(c)
+    off = "" if on else " off"
+    sched = ui.esc(c.get("schedule") or "")
+    vals = [("일정", (sched or "유닛 파일에 일정이 없다")
+             + ('<span class="bt-d">꺼진 동안 놓친 몫은 켜질 때 한 번 돈다(Persistent)</span>' if c.get("persistent") else "")
+             + '<span class="bt-d">유닛 파일이 든다 — 이 화면에서는 고치지 않는다</span>'),
+            ("다음", (_tm_md(c["next"]) if c.get("next") and not c.get("mono") else f"{sched} — 지난 실행 뒤로 센다")
+             if on else "꺼져 있어 돌지 않는다")]
+    boot = c.get("boot") or ""
+    if boot and (boot == "enabled") != on:
+        vals.append(("부팅 뒤", "켜진다" if boot == "enabled" else "꺼진 채다"))
+    vals.append(("유닛", f'<span class="bt-un"><code>{u}.timer</code> · <code>{u}.service</code>'
+                 + (" · 시스템" if c["kind"] == "system" else "") + "</span>"))
+    vals.append(("읽은 때", f'{_tm_md(at) or "아직 못 읽음"}<span class="bt-d">{TM_READ_NOTE}</span>'))
+    dl = '<dl class="bt-vals">' + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in vals) + "</dl>"
+    if c["kind"] == "user":
+        tog = (f'<form action="{ui.base()}/batch/timer/{u}/toggle" method="post" class="bt-tog">' + ui.hidden("token", token)
+               + ui.hidden("on", "0" if on else "1")
+               + f'<button type="submit" class="bt-b">{"타이머 끄기" if on else "타이머 켜기"}</button></form>')
+        if st == "running":
+            run = (f'<div class="bt-run"><button type="button" class="bt-b bt-pri" disabled>{ui.icon("play_arrow")}지금 실행</button>'
+                   '<span class="bt-why">도는 중이다 — 끝난 뒤 돌릴 수 있다</span></div>')
+        else:
+            run = (f'<form action="{ui.base()}/batch/timer/{u}/run" method="post" class="bt-run">' + ui.hidden("token", token)
+                   + '<button type="submit" class="bt-b bt-pri"' + ui.tip("지금 한 번 돌린다 — 확인을 한 번 더 묻는다")
+                   + f'>{ui.icon("play_arrow")}지금 실행</button></form>')
+        acts = f'<div class="bt-acts">{tog}<div class="bt-btns">{run}</div></div>'
+    else:
+        acts = f'<p class="bt-ro">{ui.icon("info")}<span>{TM_RO.get(c["kind"], "보기만")}</span></p>'
+    last = c.get("last")
+    jn = f"journalctl {'' if c['kind'] == 'system' else '--user '}-u {u}.service"
+    if st == "running":
+        li = (f'<ul class="bt-runs"><li class="idle">{ui.icon("progress_activity")}<time>{_tm_md(c.get("start_at"))}</time>'
+              '<b>도는 중</b><span class="bt-d">시작</span></li></ul>')
+    elif last == "fail":
+        raw = f'ActiveState={c.get("svc", "")} · Result={c.get("result", "")} · ExecMainStatus={c.get("status", "")}'
+        li = (f'<ul class="bt-runs"><li class="bad">{ui.icon("report_problem")}<time>{_tm_md(c.get("exit_at"))}</time><b>실패</b>'
+              f'<span class="bt-d">{ui.esc(_tm_fail_word(c))}<span class="bt-raw"><code>{ui.esc(raw)}</code></span></span></li></ul>')
+    elif last == "ok":
+        li = (f'<ul class="bt-runs"><li class="ok">{ui.icon("check_circle")}<time>{_tm_md(c.get("exit_at"))}</time><b>성공</b>'
+              '<span class="bt-d">종료 코드 0</span></li></ul>')
+    else:
+        li = '<p class="bt-none">아직 실행 기록이 없다</p>'
+    jn_line = (f'<p class="bt-jn">까닭과 그 앞 실행은 journal 에 있다 — <code>{jn} -n 50</code></p>' if last == "fail" else
+               f'<p class="bt-jn">systemd 는 마지막 한 번만 든다 — 그 앞은 <code>{jn}</code></p>')
+    cls = {"running": "run"}.get(st, st)
+    return (f'<article class="card bt bt-t st-{cls}{off}" tabindex="{0 if first else -1}" data-key="job-{jid}" data-job="{jid}" '
+            f'data-title="{name} {u}" data-unit="{u}">'
+            f'<details name="bt" data-nav-space><summary data-nav-main><span class="bt-ic">{ui.icon(TM_ICON.get(st, "schedule"))}</span>'
+            f'<span class="bt-txt"><span class="bt-name" data-wd-name title="{name}">{name}</span>'
+            f'<span class="bt-tail">{_tm_tail(c)}</span></span></summary>'
+            f'<div class="bt-x{off}" data-job="{jid}">{dl}{acts}<section class="bt-hist"><h3>지난 실행</h3>{li}{jn_line}</section>'
+            f'</div></details></article>')
+
+
+def _tm_unread_line(n):
+    """캐시가 아직 없는 타이머 — 갈래 머리 아래 한 줄(T17)."""
+    return (f'<p class="bt-tmw idle">{ui.icon("hourglass_top")}<span><b>systemd 타이머 {n}</b> — 아직 상태를 못 읽었다. '
+            '배치 확인이 10분 안에 읽는다</span></p>')
+
+
+def _tm_warn(meta):
+    """읽기 실패 경고 한 줄(T17) — 마지막으로 읽은 값은 그대로 서고, 그 때를 말한다."""
+    if not meta.get("fail"):
+        return ""
+    return (f'<p class="bt-tmw">{ui.icon("warning")}<span>{_tm_md(meta.get("at")) or "앞서"} 에 읽은 값이다 — 그 뒤 읽기 실패: '
+            f'<code>{ui.esc(meta["fail"])}</code></span></p>')
+
+
+def _tm_bundle(cells, tile, meta):
+    """갈래 끝 「systemd 타이머 n」 묶음(T3~T5) — 탈 없는 타이머만(실패는 갈래 맨 위 탈 격자로 간다). 안 차례는 도는 중 → 켜짐(다음
+    실행 순, 단조 타이머는 뒤) → 꺼짐 → 못 읽음 → 「보기만 n」 접이(엔진·시스템). 폰은 판 1 켜짐 접이(`data-bt-ons`)를 그대로 쓴다 —
+    탈 난 절을 처음 열면 닫혀 있고, 안 「보기만」 접이는 머리 없이 펼친다(접이 두 단 상한, web/batch.css)."""
+    if not cells:
+        return _tm_warn(meta)
+    usr = [c for c in cells if c["kind"] == "user"]
+    ro = [c for c in cells if c["kind"] != "user"]
+
+    def nxt(c):
+        return (bool(c.get("mono")) or not c.get("next"), c.get("next") or 0, c["name"])
+    order = ([c for c in usr if c["state"] == "running"] + sorted((c for c in usr if c["state"] == "on"), key=nxt)
+             + [c for c in usr if c["state"] == "off"] + [c for c in usr if c["state"] == "unknown"])
+    body = _grid([tile(c) for c in order])
+    if ro:
+        names = " · ".join(ui.esc(c["name"]) for c in ro[:3]) + (" 외" if len(ro) > 3 else "")
+        body += _fold(f'보기만 {len(ro)}<span class="bt-names"> — {names}</span>', [tile(c) for c in ro])
+    n = len(cells)
+    at = _tm_md(meta.get("at"))
+    lab = (f'<p class="bt-tmh"><b>systemd 타이머 {n}</b><span> · 일정은 유닛 파일이 든다'
+           + (f" · {at} 에 읽음" if at else "") + "</span></p>")
+    return (f'<details class="bt-ons bt-tmr" data-bt-ons open><summary>{ui.icon("expand_more")}<span>systemd 타이머 {n}개</span>'
+            f'</summary>{lab}{_tm_warn(meta)}{body}</details>')
+
+
+def parse_timer_mark(raw):
+    """302 뒤 배너 표지 `<유닛>:<동작>:<rc>` → (유닛, 동작, rc) 또는 None. 글은 화면에 그대로 싣지 않는다 — 배너는 이 세 값과
+    캐시로 서버가 짓는다(손으로 친 주소가 아무 글이나 배너에 올리지 못하게)."""
+    m = _TM_MARK_RE.fullmatch(raw or "")
+    return (m.group(1), m.group(2), int(m.group(3))) if m else None
+
+
+def _tm_banner(mark, cells):
+    """타이머 동작 뒤 배너(T15) — 건강 줄 아래 `_note` 꼴. 허용 목록에 없는 유닛이면 비운다."""
+    unit, verb, rc = mark
+    c = next((x for x in cells if x["unit"] == unit), None)
+    if c is None:
+        import timers
+        ent = timers.allowlist().get(unit)
+        if ent is None:
+            return ""
+        c = dict(ent, schedule="", persistent=False)
+    nm = c["name"]
+    if rc != 0:
+        word = {"on": "못 켰다", "off": "못 껐다", "run": "못 돌렸다"}[verb]
+        return _note(word, f"{nm} — systemctl 이 실패했다(rc={rc}). 까닭은 관제소 로그와 "
+                           f"journalctl --user -u {unit}.timer 에 있다", "warning")
+    if verb == "off":
+        return _note("껐다", f"{nm} — {unit}.timer 를 껐다. 다음 예정이 돌지 않고, 배포하거나 부팅해도 꺼진 채다", "pause_circle")
+    if verb == "on":
+        sched = c.get("schedule") or ""
+        return _note("켰다", f"{nm} — {unit}.timer 를 켰다." + (f" {sched} 일정대로 돈다." if sched else "")
+                     + (" 꺼진 동안 놓친 몫이 있으면 곧 한 번 돈다(Persistent)." if c.get("persistent") else ""), "schedule")
+    return _note("돌리기 시작했다", f"{nm} — {unit}.service 를 띄웠다. 끝나면 배치 확인(10분마다)이 결과를 이 타일에 싣는다",
+                 "progress_activity")
+
+
+def _tm_confirm_text(c, verb):
+    """확인 1단 글(T14) — (제목, 글, 단추). 타이머마다 끄면 무엇이 멈추는지(`note`)를 더한다."""
+    nm, u = c["name"], c["unit"]
+    if verb == "off":
+        return ("정말 끌까", f"「{nm}」 타이머({u}.timer)를 끈다. 다음 예정이 돌지 않고, 배포하거나 부팅해도 꺼진 채다. "
+                "지금 도는 실행은 멈추지 않는다." + (f" {c['note']}" if c.get("note") else ""), "타이머 끄기")
+    if verb == "on":
+        sched = c.get("schedule") or ""
+        return ("정말 켤까", f"「{nm}」 타이머({u}.timer)를 켠다." + (f" {sched} 일정대로 다시 돈다." if sched else "")
+                + (" 꺼진 동안 놓친 몫이 있으면 켜자마자 한 번 돈다(Persistent)." if c.get("persistent") else ""), "타이머 켜기")
+    nx = f"다음 예정({_tm_md(c['next'])})은 그대로다." if c.get("next") and not c.get("mono") else "다음 예정은 그대로다."
+    return ("정말 지금 돌릴까", f"「{nm}」 작업을 한 번 돌린다({u}.service). {nx}", "지금 실행")
+
+
+def handle_timer(unit, action, form):
+    """`/batch/timer/<유닛>/toggle`(폼 `on=0|1`)·`/batch/timer/<유닛>/run` — 확인 1단을 거친다(T14·T19). 토큰은 부르는 쪽(콘솔)이
+    잰다. → (코드, 본문, 302 주소, 감사 꼬리 `<유닛>:<동작>:rc=<n>` — 실제로 systemctl 을 부른 요청만). 허용 목록 밖 유닛은 404,
+    보기만 타이머(엔진·시스템)는 400 이다 — 화면이 손잡이를 안 그려도 손으로 친 요청은 온다."""
+    import timers
+    ent = timers.allowlist().get(unit) if isinstance(unit, str) and timers.UNIT_RE.fullmatch(unit or "") else None
+    if ent is None or action not in ("toggle", "run"):
+        return 404, ui.page("배치", ui.empty("없는 타이머다"), active="/batch"), "", ""
+    if not timers.toggleable(unit):
+        return 400, ui.page("배치", ui.empty("보기만 타이머다 — 이 화면에서 켜고 끄거나 돌리지 않는다"), active="/batch"), "", ""
+    if action == "run":
+        verb = "run"
+    else:
+        verb = {"0": "off", "1": "on"}.get((form.get("on") or [""])[0])
+        if verb is None:
+            return 400, ui.page("배치", ui.empty("켤지 끌지(on=0|1)가 없다"), active="/batch"), "", ""
+    token = (form.get("token") or [""])[0]
+    if (form.get("confirm") or [""])[0] != "1":
+        c = next((x for x in timer_cells()[0] if x["unit"] == unit), None) or dict(ent)
+        title, msg, label = _tm_confirm_text(c, verb)
+        return 200, _confirm_page(title, msg, f"/batch/timer/{unit}/{action}", token, label,
+                                  extra=ui.hidden("on", "1" if verb == "on" else "0") if action == "toggle" else ""), "", ""
+    ok, detail, rc = timers.act(unit, verb)
+    if not ok:
+        print(f"[batch] 타이머 {unit} {verb} 실패(rc={rc}): {detail}", file=sys.stderr, flush=True)
+    return 200, "", f"/batch?timer={unit}:{verb}:{rc}", f"{unit}:{verb}:rc={rc}"
+
+
+def timer_tick(prev=None, *, emit=None):
+    """배치 tick 의 타이머 몫 — 캐시를 새로 채우고(`timers.refresh`), 이번에 실패로 바뀐 사용자·시스템 타이머마다 알림 한 번
+    (화면 결정서 구현자 몫 6, `timers.newly_failed`). 같은 실패에 되풀이하지 않는다. → 보낸 수."""
+    import timers
+    _ensure_plugin_jobs()
+    prev = timers.read_cache() if prev is None else prev
+    new = timers.refresh()
+    emit = emit or notify.emit
+    sent = 0
+    for unit, c in timers.newly_failed(prev, new):
+        when = _tm_md(c.get("exit_at"))
+        emit("batch", f'{c.get("name") or unit} 타이머 실패',
+             body=(f'{unit}.service — {_tm_fail_word(c)}' + (f" · 마지막 실패 {when}" if when else "")
+                   + " · 지금 돌리거나 끄려면 배치 화면")[:400],
+             url=f"{OPS_SVC_BASE}/batch", prio=4, tags=["warning"],
+             about=c.get("name") or unit, gist="타이머가 실패했다")
+        sent += 1
+    return sent
+
+
+def _place_html(addr, name, counts, body, *, bad=0, sel=False, stale=False):
+    """자리 판 하나(판단 44·73·74) — 데스크톱은 탭 판, 폰은 자리 절. 같은 마크업이고 서버는 옛 행만 닫고 처음 고를 판에 `.sel` 을 단다.
+    판 id 는 `bt-place-<키>` 로 주소 `#place-<키>` 와 다르다(브라우저가 해시 요소로 굴리지 않게)."""
+    cls = "bt-sec" + (" old" if stale else "") + (" sel" if sel else "")
+    return (f'<details class="{cls}" data-bt-sec id="bt-place-{ui.esc(addr)}" data-place-key="{ui.esc(addr)}" data-place="{ui.esc(name)}" '
+            f'data-trouble="{1 if bad else 0}" data-bad="{bad}" role="tabpanel" aria-labelledby="tab-{ui.esc(addr)}"{"" if stale else " open"}>'
+            f'<summary class="bt-sh">{_ic("expand_more", "sh-ic")}<h2>{ui.esc(name)}</h2><span class="bt-n">{counts}</span></summary>'
+            f'<div class="sec-b">{body}</div></details>')
+
+
+def _tabs_html(rows, sel):
+    """데스크톱 자리 탭 줄(판단 44·45, r3 몫 3) — 이름 + 탈이 있으면 빨간 네모 표지와 수(옛 행에는 없다). 탭은 `#place-<키>` 링크다.
+    보이고 고르는 일은 화면 스크립트 몫이다(`html.bt-js`, 판단 73) — 스크립트가 없으면 탭 줄이 숨고 판이 모두 쌓인다."""
+    out = []
+    for addr, name, bad in rows:
+        a, on = ui.esc(addr), addr == sel
+        mark = f'<i class="mk dg" aria-hidden="true"></i><span class="tc">{bad}</span>' if bad else ""
+        say = name + (f" — 지금도 실패·놓침 {bad}" if bad else "")
+        out.append(f'<a class="tab" role="tab" id="tab-{a}" href="#place-{a}" aria-controls="bt-place-{a}" '
+                   f'aria-selected="{"true" if on else "false"}" tabindex="{0 if on else -1}" aria-label="{ui.esc(say)}" data-tab="{a}">'
+                   f'{ui.esc(name)}{mark}<span class="th" data-th></span></a>')
+    return f'<div class="bt-tabs" role="tablist" aria-label="자리" data-bt-tabs>{"".join(out)}</div>'
+
+
+def _places_html(token, tiles, cards, now, refs, pairs, frags, unjudged=frozenset(), tm=None, tj=None):
+    """자리 판 모두 — `(탭 줄, 판들, 바닥으로 갈 조각 글, 탈 난 자리 [(주소 키, 이름, 수)], 옛 행 잡 번호 집합)`.
+
+    자리 차례는 자기 저장소(관제소) → 나머지 등록 저장소(등록 차례) → 저장소 밖 → 옛 행(r2 판단 7)이고 탭 차례와 같다. 탭 이름과
+    차례는 등록 표에서만 온다(판단 84) — 등록 안 된 저장소를 밝힌 잡은 저장소 밖에, 그런 조각은 바닥에 선다. 잡도 공용 조각도 없는
+    자리는 판을 세우지 않는다(판단 9·84). `tiles` 는 카드 잡을 뺀 `_load` 줄, `cards` 는 `{저장소 키: [(…, rel)]}`, `pairs` 는
+    `repos.pairs`(팀 저장소 표지 `team` 칸을 여기서 한 번 읽는다), `frags` 는 `_place_frags`, `unjudged` 는 카드 판정이 깨진 저장소
+    키(`job_place`). `tm` 은 `timer_cells()` 값(이슈 #20223 판 2) — 타이머는 유닛 원본 저장소 판의 그 갈래에 서고(T1·T2), 판 머리·탭
+    표지·탈 난 자리 수에 든다(T16). 읽은 타이머만 있는 자리도 판을 세운다. `tj` 는 `team_jobs_view()` 값(이슈 #20223 판 3) — 팀 작업은
+    행의 저장소 키가 가리키는 등록 저장소 판의 「공용 · 팀 서버가 돌린다」 갈래에 서고 판 머리·탭 표지·탈 난 자리 수에 든다. None(합류
+    안 함)이면 그 갈래는 종전 그대로 조각 줄만이다."""
+    self_key = _self_repo()
+    reg = [r["key"] for r, _er in pairs]
+    team = {r["key"] for r, _er in pairs if r.get("team")}
+    names = repos.display_names([(row, repos.declared_label(er)) for row, er in pairs])
+    card_ids = {x[0]["id"] for v in cards.values() for x in v}
+    by = {}
+    for x in tiles:
+        k = job_place(x[0], card_ids, unjudged)
+        if k not in (PLACE_PERSONAL, PLACE_STALE) and k != self_key and k not in reg:
+            k = PLACE_PERSONAL
+        by.setdefault(k, []).append(x)
+    order = [self_key] + [k for k in reg if k != self_key] + [PLACE_PERSONAL, PLACE_STALE]
+    tm_cells, tm_meta, tm_unread = tm or ([], {"at": None}, [])
+    tby, uby = {}, {}
+    for c in tm_cells:
+        tby.setdefault(_tm_place(c, self_key, reg), []).append(c)
+    for e in tm_unread:
+        k = _tm_place(e, self_key, reg)
+        uby[k] = uby.get(k, 0) + 1
+    tile, drawn, used = _tile_maker(token, now, refs, tm_meta.get("at")), [], set()
+    for k in order:
+        items, card = by.get(k, []), cards.get(k, []) if k in reg else []
+        tms, unread = (tby.get(k, []), uby.get(k, 0)) if k != PLACE_STALE else ([], 0)
+        mine = [i for i, f in enumerate(frags) if k in reg and f["place"] == k]
+        server = [i for i in mine if frags[i]["at"] == "server"]
+        tjr = (tj["rows"].get(k) or []) if tj is not None and k in reg else []
+        if not (items or card or server or tms or tjr):     # 못 읽은 타이머만으로는 판을 세우지 않는다 — 첫 tick 이 채운다
+            continue
+        addr = PLACE_ADDR.get(k) or k or PLACE_SELF_ADDR
+        n = _add_n(_tally(items + card), _tm_tally(tms))
+        n = _add_n(n, _tj_tally(tjr))
+        if k == PLACE_STALE:
+            counts = " · ".join(([f'켜짐 {n["on"]}'] if n["on"] else []) + [f'꺼짐 {n["off"]}'])
+            # 옛 행은 돌지 않는 행이라 바뀐 때(`updated`) 최근 먼저 한 줄로만 선다(r2 판단 39, r3 판단 85) — 탈·다음 실행 차례가 없다
+            olds = sorted(items, key=lambda x: str(x[0].get("updated") or "")[:19], reverse=True)
+            body = (f'<p class="bt-lead">{PLACE_STALE_LEAD}<span class="ld-n"> · {counts}</span></p>'
+                    + _grid([tile(x) for x in olds]))
+            drawn.append((addr, PLACE_STALE_NAME, counts, body, 0, True))
+            continue
+        name = PLACE_OUT_NAME if k == PLACE_PERSONAL else names.get(k) or (PLACE_SELF_NAME if k == self_key else k)
+        body = f'<p class="bt-lead">{PLACE_OUT_LEAD}</p>' if k == PLACE_PERSONAL else ""
+        if items or card or tms:
+            body += _tier_html(TIER_TEAM if k in team else TIER_MINE, items, tile, now,
+                               mq=_mq_line(k, name, card, now) if card else "", n=n,
+                               tms=tms, tm_unread=unread, tm_meta=tm_meta)
+        if tj is not None and (tjr or (server and tj["api"])):
+            body += _tj_tier_html(token, tjr, tj, now, [frags[i]["html"] for i in server], lambda: tile.claim("tj"))
+        elif server:
+            body += _tier_html(TIER_SERVER, [], tile, now, extra="".join(_team_box(frags[i]["html"]) for i in server))
+        body += "".join(f'<div class="bt-end" data-wd-fhide>{frags[i]["html"]}</div>' for i in mine if frags[i]["at"] == "end")
+        used.update(mine)
+        drawn.append((addr, name, _head_counts(n), body, n["fail"] + n["miss"], False))
+    sel = next((d[0] for d in drawn if d[4]), drawn[0][0] if drawn else "")
+    panels = "".join(_place_html(a, nm, c, b, bad=bad, sel=a == sel, stale=st) for a, nm, c, b, bad, st in drawn)
+    rest = "".join(f["html"] for i, f in enumerate(frags) if i not in used)
+    where = [(a, nm, bad) for a, nm, _c, _b, bad, st in drawn if bad and not st]
+    stale = {x[0]["id"] for x in by.get(PLACE_STALE, [])}
+    return _tabs_html([(a, nm, bad) for a, nm, _c, _b, bad, _st in drawn], sel), panels, rest, where, stale
 
 
 def _load(conn, jobs, now):
@@ -6443,9 +7396,15 @@ def _days_ago(now, days):
     return (_parse_now(now) - _dt.timedelta(days=days)).isoformat(timespec="seconds")
 
 
-def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
+def render_page(token, now=None, saved=None, raced=None, gated=None, q="", timer=None):
     now = now or tracker._now()
     _ensure_plugin_jobs()
+    # 타이머(이슈 #20223 판 2) — 캐시만 읽는다(systemctl 은 batch tick 이 부른다). 못 읽으면 타이머 없이 그린다
+    try:
+        tm = timer_cells()
+    except Exception as e:                                  # noqa: BLE001 — 타이머 몫이 배치 화면을 막지 않는다
+        print(f"[batch] 타이머 캐시 읽기 실패: {e}", file=sys.stderr, flush=True)
+        tm = ([], {"at": None}, [])
     try:
         conn = tracker.connect()
         try:
@@ -6463,15 +7422,25 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
             # 카드마다 하면 잡 수만큼 쿼리가 늘어난다.
             loaded = _load(conn, tracker.batch_jobs(conn), now)
             refs = _loaded_refs(conn, loaded)
-            # 저장소 작업은 설정 화면 머지 큐 카드가 든다(이슈 #20168) — 타일에서 빼고 저장소마다 한 줄로 잇는다.
-            # 건강 줄·부제는 빠진 잡까지 센다 — 빨강이 화면에서 사라지면 안 된다.
-            owned = merge_card_jobs(conn)
+            # 저장소 작업은 설정 화면 머지 큐 카드가 든다(이슈 #20168) — 타일에서 빼고 그 자리 판에 머지 큐 줄 하나로 잇는다.
+            # 건강 줄·부제·판 머리는 빠진 잡까지 센다 — 빨강이 화면에서 사라지면 안 된다.
+            owned, unjudged = _merge_card_jobs(conn)
             by_id = {x[0]["id"]: x for x in loaded}
-            cards = {rk: [by_id[m.job["id"]] for m in v if m.job["id"] in by_id] for rk, v in owned.items()}
+            cards = {rk: [by_id[m.job["id"]] + (m.rel,) for m in v if m.job["id"] in by_id] for rk, v in owned.items()}
             hide = {x[0]["id"] for v in cards.values() for x in v}
-            names = repos.display_names([(row, repos.declared_label(er)) for row, er in repos.pairs(conn)]) if hide else {}
-            sections, _n, _on = _sections_html(token, [x for x in loaded if x[0]["id"] not in hide], now, refs)
-            n, on = _counts(loaded)
+            pairs = repos.pairs(conn)
+            tj = team_jobs_view(conn)
+            tabs, panels, rest, where, stale = _places_html(token, [x for x in loaded if x[0]["id"] not in hide], cards, now, refs,
+                                                            pairs, _place_frags(), unjudged, tm, tj)
+            # 건강 줄·부제의 탈 수는 옛 행을 빼고 센다 — 옛 행 판에는 탈 표지가 없어(판단 85) 자리 합 = 부제(판단 87)가 서야 한다
+            # 타이머도 센다(T16) — 판 머리 수의 합이 건강 줄·부제와 같아야 한다
+            tn = _tm_tally(tm[0])
+            # 팀 작업도 센다(판 3) — 판에 선 것만(등록 저장소 키의 행)
+            reg = {r["key"] for r, _er in pairs}
+            tn = _add_n(tn, _tj_tally([r for k, v in (tj or {}).get("rows", {}).items() if k in reg for r in v]))
+            n = _add_n(_tally([x for x in loaded if x[0]["id"] not in stale]), tn)
+            # 부제의 켜짐은 옛 행까지 센다 — 옛 행 판 머리 수(켜짐 n)도 화면에 선 켜진 잡이다
+            on = _tally(loaded)["on"] + tn["on"]
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
@@ -6479,13 +7448,17 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
     # 배너는 타일 안이 아니라 건강 줄 바로 아래에 잡 이름과 함께 선다 — 폰은 타일이 펼쳐지지 않아 안에 두면 안 보인다.
     banner = "".join(_saved_banner(job, scheds, now, _block_text(st)) * (saved == job["id"]) + _raced_banner(job) * (raced == job["id"])
                      + _gated_banner(job) * (gated == job["id"]) for job, scheds, _runs, st in loaded)
+    if timer:
+        banner += _tm_banner(timer, tm[0])
     # 타일 하나하나가 키 층의 항목이다(#1078 — j/k·↑↓ 는 줄, ← → 는 좌우). 새 잡 만들기 폼은 묶음 밖이다.
     # 거르기 칸(이슈 #20007 판 4)은 타일을 이름으로 거른다(web/listfind.js). 묶음 밖 절은 거르는 동안 접는다(`data-wd-fhide`).
-    # 저장소 줄은 접지 않고 제 잡 이름으로 걸러진다(`data-wd-mq`) — 카드로 옮긴 잡을 치면 그리로 잇는 줄이 보여야 한다.
-    cards_html = (f"<style>{ui.BATCH_CSS}</style>" + _health_html(now, n, on, len(loaded) - on) + banner
-                  + (_repo_lines_html(cards, names) if hide else "")
+    # 머지 큐 줄은 접지 않고 제 잡 이름으로 걸러진다(`data-wd-mq`) — 카드로 옮긴 잡을 치면 그리로 잇는 줄이 보여야 한다.
+    # 자리 판(이슈 #20223 판 1) — 탭 줄 다음 판들. 머지 큐 줄은 그 자리 첫 갈래 머리 바로 아래다.
+    # 맨 앞 인라인 한 줄(판단 73) — 탭 줄과 「고른 판만 보임」 CSS 는 `html.bt-js` 아래에서만 선다. 판을 그리기 전에 달아야 스크립트가
+    # 있는 화면이 판을 다 쌓았다가 하나로 줄며 번쩍이지 않고, 스크립트가 없으면 탭 줄 없이 판이 모두 쌓인 꼴로 남는다.
+    cards_html = (BT_JS_LINE + f"<style>{ui.BATCH_CSS}</style>" + _health_html(now, n, where) + banner
                   + '<div class="fbox-bar">' + ui.filter_box("배치 이름", "배치", q=q, lst="[data-wd-tiles]") + '</div>'
-                  f'<div data-wd-tiles>{sections}</div>' + ui.filter_zero("배치가"))
+                  + tabs + f'<div data-wd-tiles>{panels}</div>' + ui.filter_zero("배치가"))
 
     import plugin_registry  # 함수 안에서 싣는다 — `_ensure_plugin_jobs` 와 같다
     body = cards_html + '<div data-wd-fhide>' + _new_job_card(token) + (
@@ -6493,11 +7466,11 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q=""):
         '읽어 실행한다. <b>무엇을 띄우는지는 코드</b>(<code>batch.py</code> 의 '
         '<code>CATALOG</code>)가 들고, <b>언제 몇 번 도는지는 이 화면</b>이 든다. '
         '저장소 작업은 설정 화면의 머지 큐 카드가 든다.</p>'
-        + f'<p class="meta">{ui.esc(SESSION_RESULT_NOTE)}</p>'
-        # 맨 아래 줄은 조각 자리(이슈 #1051) — edgesquare 가 143 야간 봇 리포트 줄을 꽂는다.
-        + plugin_registry.render_fragments("batch.footer")
+        + f'<p class="meta">{ui.esc(SESSION_RESULT_NOTE)}</p><p class="meta">{ui.esc(SKIP_NOTE)}</p>'
+        # 맨 아래 줄은 조각 자리(이슈 #1051). 자리를 밝힌 조각(`batch.place`)은 제 판에 서고, 그 판이 없으면 여기 선다(판단 84).
+        + plugin_registry.render_fragments("batch.footer") + rest
         + f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>'
-          f'<script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>')
+          f'<script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script><script>{ui.BATCHTEAM_JS}</script>')
     return ui.page("배치", body, active="/batch",
                    subtitle=f'켜짐 {on} · 지금도 실패 {n["fail"]} · 놓침 {n["miss"]} · 10분마다 확인')
 
@@ -6553,6 +7526,64 @@ def parse_sched_form(form, sid):
     if not days:
         return None, None, "요일을 하나 이상 골라라"
     return ",".join(str(d) for d in days), at, ""
+
+
+def team_scheds_from_form(form):
+    """팀 작업 스케줄 편집 폼(`_tj_edit`, 이슈 #20223 판 3 P4) → `(서버에 보낼 일정 목록, 오류 한 줄)`. 오류면 `(None, 사유)`.
+
+    `kind=every` 면 간격(`every`), 아니면 배치 편집 줄 꼴(`sid`·`preset_<id>`·`at_<id>`·`dow_<id>`·`del_<id>`·`new_*`)을
+    `parse_sched_form` 으로 읽는다. 서버는 목록을 통째 갈므로 줄 번호는 보내지 않는다. 꼴 검사의 정본은 서버다.
+
+    `every_keep` 은 편집 폼이 실어 온 지금의 간격 일정 목록(JSON)이다 — 「분마다」 저장은 첫 간격 일정의 요일·켜짐을 지키고 분만 바꾸며
+    나머지 간격 일정은 그대로 둔다. 시각과 간격을 **함께** 가진 작업(`sid` 줄과 `every_keep` 이 둘 다 있다)은 어느 쪽을 골라 저장해도
+    다른 쪽이 남는다. 한쪽만 있던 작업에서 다른 쪽을 고르면 바꾸기다(편집 폼이 「하나를 고른다」). 순서는 시각 일정 다음 간격 일정."""
+    kept = _tj_keep(form)
+    if (form.get("kind") or [""])[0] == "every":
+        raw = (form.get("every") or [""])[0]
+        if not raw.isdecimal() or not 0 < int(raw) <= 1440:
+            return None, f"간격이 형식 밖이다: {raw!r} (1~1440 분)"
+        every = [{**kept[0], "every_min": int(raw)}] + kept[1:] if kept else [{"dow": "*", "every_min": int(raw)}]
+        if not (kept and form.get("sid")):
+            return every, ""
+        times, err = _tj_times_from_form(form)
+        return (None, err) if err else (times + every, "")
+    times, err = _tj_times_from_form(form)
+    if err:
+        return None, err
+    out = times + (kept if form.get("sid") else [])
+    if not out:
+        return None, "스케줄이 하나도 안 남는다 — 멈추려면 「스케줄대로 돌기」를 끈다"
+    return out, ""
+
+
+def _tj_keep(form):
+    """편집 폼의 `every_keep`(지금의 간격 일정 JSON) → `[{dow, every_min, enabled}…]`. 꼴이 틀리면 빈 목록(서버가 꼴을 다시 잰다)."""
+    try:
+        got = json.loads((form.get("every_keep") or ["[]"])[0])
+    except ValueError:
+        return []
+    if not isinstance(got, list):
+        return []
+    return [{"dow": s.get("dow") or "*", "every_min": s.get("every_min"), "enabled": 0 if s.get("enabled") == 0 else 1}
+            for s in got if isinstance(s, dict) and _tj_every(s)]
+
+
+def _tj_times_from_form(form):
+    """편집 폼의 「요일·시각」 줄들 → `([{dow, at}…], 오류)`."""
+    out = []
+    for raw in form.get("sid") or []:
+        if (form.get(f"del_{raw}") or [""])[0] == "1":
+            continue
+        dow, at, err = parse_sched_form(form, raw)
+        if err:
+            return None, err
+        out.append({"dow": dow, "at": at})
+    if (form.get("new_at") or [""])[0].strip():
+        dow, at, err = parse_sched_form(form, "new")
+        if err:
+            return None, err
+        out.append({"dow": dow, "at": at})
+    return out, ""
 
 
 def _carry_today(conn, job, sched, dow, at, now):
@@ -7001,4 +8032,21 @@ if __name__ == "__main__":
                   flush=True)
     except Exception as _e:                                 # noqa: BLE001
         print(f"[batch] session-sweep 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 이 기계의 systemd 타이머 상태 캐시(이슈 #20223 판 2) — 배치 화면은 이 캐시만 읽는다. 실패로 바뀐 타이머는 알림 한 번.
+        # 잡과 독립이라 위 편승들처럼 실패를 stderr 로만 남긴다.
+        _tm_sent = timer_tick()
+        if _tm_sent:
+            print(f"[batch] timers: 실패 알림 {_tm_sent}건", file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] timers 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 팀 작업(이슈 #20223 판 3) — 팀 서버에서 지금 상태·내 역할을 읽어 사본에 싣고, 연락 없는 차례가 새로 나타난 작업은 알림 한 번.
+        # 합류 안 했거나 서버에 못 닿으면 아무것도 안 하고, 어떤 실패도 tick 을 막지 않는다.
+        import teamjobs
+        _tj_sent = teamjobs.tick()
+        if _tj_sent:
+            print(f"[batch] team-jobs: 놓침 알림 {_tj_sent}건", file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] team-jobs 실패: {_e}", file=sys.stderr, flush=True)
     sys.exit(1 if _failed else 0)

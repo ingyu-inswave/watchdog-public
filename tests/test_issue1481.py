@@ -19,7 +19,7 @@ import issues  # noqa: E402
 import now_view  # noqa: E402
 import now_model  # noqa: E402
 import tracker  # noqa: E402
-from helpers import capture_notes  # noqa: E402
+from helpers import capture_notes, notices_to_phone  # noqa: E402
 
 TAG = tracker.NO_LAUNCH_TAG
 
@@ -97,6 +97,7 @@ def test_no_launch_followup_is_tagged_and_not_launched_by_parent_close(monkeypat
 
     _attach_report(conn, a)
     sent = capture_notes(monkeypatch)
+    notices_to_phone()      # 다음 판 안내(`next_round`)는 기록 갈래다(#20415 판 2)
     code, out = issues.handle_close_api(a, "부모 끝", end="인계")
     assert code == 200
     assert f"next: #{kid}" in out

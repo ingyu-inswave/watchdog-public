@@ -1460,6 +1460,33 @@ def test_archived_resume_keeps_the_marker_so_it_can_run_later(conn, launches):
     assert TAG in _tags(conn, iid)
 
 
+def test_i20412_archived_issue_pushes_the_answer_to_its_live_session(conn, launches, sent, posts):
+    """보관 중이어도 산 세션이 있으면 사람 답을 그 세션에 넣는다(이슈 #20412, 실측 #1763) — 「사람 답은
+    표식과 상관없이 산 세션에 넣는다」(#2098) 계약. 넣었으면 표식을 떼고 새 세션은 띄우지 않는다."""
+    iid, dids = _ready(conn)
+    _archive(conn, iid)
+    _commit_row(conn, iid)
+    sock = _live()
+    _answer(conn, dids[0])
+    status, line = _resume(conn, iid)
+    assert status == "delivered" and launches == []
+    assert [s for s, _t in posts] == [sock]
+    assert line.startswith(f"[결정 재개] 답을 산 세션 {SID[:8]}(쉬는 중)에 전달했다")
+    assert "보관 중이라 새 세션은 띄우지 않는다" in line
+    assert TAG not in _tags(conn, iid)
+
+
+def test_i20412_archived_issue_without_live_session_keeps_the_old_line(conn, launches, posts):
+    """양 상태 — 산 세션이 없으면 종전 「보관 중」 줄 그대로, 표식도 그대로다."""
+    iid, dids = _ready(conn)
+    until = _archive(conn, iid)
+    _answer(conn, dids[0])
+    status, line = _resume(conn, iid)
+    assert status == "skipped" and launches == [] and posts == []
+    assert line.startswith(f"[결정 재개 안 함] {until} 까지 보관 중이다 — 표식은 그대로 둔다")
+    assert TAG in _tags(conn, iid)
+
+
 def test_unarchived_issue_still_resumes(conn, launches):
     """음성 대조군 — 게이트를 넓게 잡아 정상 발사를 죽이지 않았는지."""
     iid, dids = _ready(conn)

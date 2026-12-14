@@ -368,7 +368,8 @@ def _notify_fail(iid, row, why):
     head = " ".join((row.get("text") or "").split())[:40]
     try:
         notify.emit(NOTIFY_KIND, FAIL_TITLE.format(iid=int(iid)), body=f"{why} · 「{head}」", issue_id=int(iid),
-                    url=f"{config.OPS_SVC_BASE}/issues/{int(iid)}/talk#m-{row.get('mid') or ''}")
+                    url=f"{config.OPS_SVC_BASE}/issues/{int(iid)}/talk#m-{row.get('mid') or ''}",
+                    about="", gist=f"예약한 글을 못 보냈다 — {why}")
     except Exception as e:  # noqa: BLE001
         print(f"[chat_sched] #{iid} 실패 알림을 못 냈다 — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 

@@ -71,7 +71,10 @@ def _recheck(conn, today=None):
         tracker.setting_set(conn, recheck.SENT_KEY, today)
         return False
     sent, gate = notify.emit_detail("recheck", n["title"], body=n["body"], url=OPS_SVC_BASE + n["path"],
-                                    issue_id=n["issue_id"], dedup=f"recheck:{today}", refs=n["refs"], conn=conn)
+                                    issue_id=n["issue_id"], dedup=f"recheck:{today}", refs=n["refs"], conn=conn,
+                                    # 한 건이면 이슈에서 `#N <제목>` 을 손질이 짓고, 여럿이면 묶음 제목이 대상이다
+                                    about="" if n["issue_id"] else "다시 챙길 날",
+                                    gist=f"{'챙길 차례' if n['issue_id'] else n['title']} — {n['body']}")
     if gate in RECHECK_RETRY_GATES:
         return False
     if sent or gate:
@@ -102,7 +105,7 @@ def main():
             # 내면 issue-remind.service 가 매일 08:30 실패로 남는다.
             sent, gate = notify.emit_detail("remind", "오늘·내일 마감", body=text,
                                             url=f"{OPS_SVC_BASE}/issues",
-                                            conn=conn)
+                                            conn=conn, about="마감 요약", gist=text)
             failed = not sent and not gate
         # 다시 챙길 날 절(이슈 #20147) — 마감이 0건이어도 돈다. 부수 절이라 실패는 journal 에만 남는다.
         try:

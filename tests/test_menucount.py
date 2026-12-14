@@ -452,7 +452,8 @@ def test_top_rows_link_where_the_list_links(conn, monkeypatch):
                    f"issue-{never}": f"/issues/{never}", f"issue-{top}": f"/issues/{kid}/talk#dec",
                    "bg-eeeeeeee": "/sessions?s=eeeeeeee"}
     page = flow_view.render_page("T")
-    shown = dict(re.findall(r'data-nav-item data-key="([^"]+)".*?<a class="wf-go" href="([^"]+)"', page, re.S))
+    # 다음 data-nav-item 을 넘지 않는다 — 링크 없는 항목(「다음 처리」 접이 줄 fold-sf-next, 이슈 #20421)이 뒤 행의 링크를 가로채지 않게
+    shown = dict(re.findall(r'data-nav-item data-key="([^"]+)"(?:(?!data-nav-item).)*?<a class="wf-go" href="([^"]+)"', page, re.S))
     assert {k: shown[k] for k in got} == got
 
 

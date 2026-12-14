@@ -736,12 +736,14 @@ def capture_notes(monkeypatch, ok=True):
 
 
 def notices_to_phone():
-    """통지도 폰에 보내기로 둔다(`notify.phone_notice=send`) — 기본은 통지 보류라(이슈 #1231) 통지 종류 note 의
-    **내용**(제목·태그·단추)을 재는 테스트는 이것 없이는 note 를 못 받는다. 보류 자체를 재는 테스트는 부르지 마라."""
+    """기록 갈래도 폰에 보내기로 둔다(`notify.lane.log=quiet`, 계정 종류 몫으로 옛 `notify.phone_notice=send` 도) — 기록 갈래
+    공장값은 알림함만이라(이슈 #20415 판 2) 기록 종류 note 의 **내용**(제목·태그·단추)을 재는 테스트는 이것 없이는 note 를
+    못 받는다. 알림함만·보류 자체를 재는 테스트는 부르지 마라."""
     import tracker
     c = tracker.connect()
     try:
         tracker.setting_set(c, "notify.phone_notice", "send")
+        tracker.setting_set(c, "notify.lane.log", "quiet")
     finally:
         c.close()
 

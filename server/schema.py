@@ -1,9 +1,17 @@
-"""서버만 쓰는 표(이슈 #2294 판 B 2.4) — 변경 일지·연결 토큰·같은 쓰기 기록·사외 길 허용·미리보기 공유·사내 로그인 코드.
+"""서버만 쓰는 표(이슈 #2294 판 B 2.4) — 변경 일지·연결 토큰·같은 쓰기 기록·사외 길 허용·미리보기 공유·사내 로그인 코드·
+팀 주기 작업 셋.
 
-서버 DB 는 콘솔과 같은 `tracker` 스키마이고(`tracker.connect()` 가 만든다), 그 위에 이 여섯을 더한다.
+서버 DB 는 콘솔과 같은 `tracker` 스키마이고(`tracker.connect()` 가 만든다), 그 위에 이 아홉을 더한다.
 `login_code` 는 사내 주소 일회용 로그인 코드다(이슈 #20219 판 2) — 코드와 state 는 sha256 만, 시각은 에포크 초.
+팀 주기 작업(이슈 #20223 판 3, `server/tjobs.py`) — `tjob` 작업(저장소 키·작업 키마다 하나), `tjob_sched` 일정(`last_slot` 은
+마지막으로 선점한 슬롯), `tjob_run` 실행 이력. `tjob.last_result` 는 끝난 결과(ok·fail·missed·timeout)만 들고 도는 중은
+`running_since`, 그 앞 끝난 결과는 `prev_result` 다. `note` 는 저장소 선언이 단 한 줄(지금 돌리기 확인 글에 실린다). 콘솔의 빈 `batch_*` 표와는 따로다(그 표는 API 에 열지 않는다).
+`tjob.disabled_by` 는 꺼짐의 주체 — `register`(저장소 선언에서 빠짐, 다시 선언되면 켜진다)·`admin`(관리자가 끔, 등록이 켜지
+않는다)·빈 값(켜짐). `tjob.missed_slot` 은 마지막 놓침 기록의 끊김 첫 차례(콘솔 놓침 알림 키). `conn_token.repo_key` 는 기계
+토큰이 묶인 저장소 하나다(사람 토큰은 빈 값).
 `relay_grant` 는 이 판에서 빈 채로 만들고 판 F 가 쓴다(나중에 표를 더하는 이전을 피한다).
 스키마는 칸 더하기만 한다 — 표나 칸을 지우지 않는다."""
+import sqlite3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS team_change (
@@ -16,7 +24,7 @@ CREATE INDEX IF NOT EXISTS idx_tc_entity ON team_change(entity, entity_id);
 CREATE TABLE IF NOT EXISTS conn_token (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '',
   token_hash TEXT NOT NULL UNIQUE, created TEXT NOT NULL, last_used TEXT NOT NULL DEFAULT '',
-  last_version TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '');
+  last_version TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '', repo_key TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS op_seen (
   user_id INTEGER NOT NULL, op_id TEXT NOT NULL, route TEXT NOT NULL, body_sha TEXT NOT NULL,
   code INTEGER NOT NULL, response TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (user_id, op_id));
@@ -31,11 +39,47 @@ CREATE INDEX IF NOT EXISTS idx_rs_owner ON relay_share(owner_id, show_key);
 CREATE TABLE IF NOT EXISTS login_code (
   code_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, token_id INTEGER NOT NULL, state_hash TEXT NOT NULL,
   created INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS tjob (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, repo_key TEXT NOT NULL, job_key TEXT NOT NULL, name TEXT NOT NULL,
+  unit TEXT NOT NULL, timeout_s INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+  last_result TEXT NOT NULL DEFAULT '', last_at TEXT NOT NULL DEFAULT '', prev_result TEXT NOT NULL DEFAULT '',
+  running_since TEXT NOT NULL DEFAULT '', run_now_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, disabled_by TEXT NOT NULL DEFAULT '',
+  missed_slot TEXT NOT NULL DEFAULT '', UNIQUE(repo_key, job_key));
+CREATE TABLE IF NOT EXISTS tjob_sched (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, dow TEXT NOT NULL DEFAULT '*',
+  at TEXT NOT NULL DEFAULT '', every_min INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, last_slot TEXT);
+CREATE INDEX IF NOT EXISTS idx_tjs_job ON tjob_sched(job_id);
+CREATE TABLE IF NOT EXISTS tjob_run (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, slot TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
+  started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', result TEXT NOT NULL, exit_code INTEGER,
+  tail TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_tjr_job ON tjob_run(job_id, id);
 """
 
-TABLES = ("team_change", "conn_token", "op_seen", "relay_grant", "relay_share", "login_code")
+# 있던 표에 나중에 더한 칸 — 새 DB 는 위 `CREATE` 가 들고, 옛 DB 는 `ensure` 가 `ALTER TABLE ADD COLUMN` 으로 더한다
+# (`tracker._MIGRATE_COLS` 와 같은 꼴, 칸 더하기만).
+ADDED_COLS = {
+    "conn_token": (("repo_key", "TEXT NOT NULL DEFAULT ''"),),
+    "tjob": (("disabled_by", "TEXT NOT NULL DEFAULT ''"), ("missed_slot", "TEXT NOT NULL DEFAULT ''")),
+}
+
+TABLES = ("team_change", "conn_token", "op_seen", "relay_grant", "relay_share", "login_code",
+          "tjob", "tjob_sched", "tjob_run")
 
 
 def ensure(conn):
-    """여섯 표를 만든다(있으면 그대로). `executescript` 는 열린 트랜잭션을 먼저 커밋하므로 `tx()` 밖에서 부른다."""
+    """아홉 표를 만들고(있으면 그대로) 옛 표에 빠진 칸(`ADDED_COLS`)을 더한다. `executescript` 는 열린 트랜잭션을 먼저
+    커밋하므로 `tx()` 밖에서 부른다. 두 접속이 같은 칸을 동시에 더하면 늦은 쪽의 `duplicate column` 은 넘긴다."""
     conn.executescript(SCHEMA)
+    for table, cols in ADDED_COLS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, ddl in cols:
+            if col in have:
+                continue
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
+        conn.commit()

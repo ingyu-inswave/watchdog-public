@@ -8,7 +8,7 @@ import pytest
 
 import notify
 import tracker
-from helpers import capture_notes
+from helpers import capture_notes, notices_to_phone
 
 
 @pytest.fixture
@@ -76,18 +76,28 @@ def test_cli_kinds_unchanged():
 # ── emit_detail 이 note 에 싣는다 ───────────────────────────────────────────
 
 def test_classify_other_without_issue_is_info(conn, sent):
+    notices_to_phone()      # 기록 갈래 종류의 note 내용을 잰다(#20415 판 2 — 공장값 알림함만)
     assert notify.emit_detail("other", "회의록 정리 완료", issue_id=None, now=_at(), conn=conn) == (True, "")
     assert sent[0]["cls"] == "info"
     assert sent[0]["slot"] == f"i{_last_id(conn)}"
 
 
 def test_todo_slot_is_seq(conn, sent):
-    assert notify.emit_detail("decision", "결정", issue_id=3, prio=4, now=_at(), conn=conn) == (True, "")
+    assert notify.emit_detail("blocked", "막힘", issue_id=3, prio=4, now=_at(), conn=conn) == (True, "")
     assert sent[0]["cls"] == "todo"
     assert sent[0]["slot"] == sent[0]["seq"] == f"n{_last_id(conn)}"
 
 
+def test_decision_slot_is_per_issue_but_seq_stays(conn, sent):
+    """결정은 표지만 이슈마다(`wd.dec.<이슈>`)이고 `seq`(거두기 대상)는 그대로 행마다다."""
+    assert notify.emit_detail("decision", "결정", issue_id=3, prio=4, now=_at(), conn=conn) == (True, "")
+    assert sent[0]["cls"] == "todo"
+    assert sent[0]["slot"] == "wd.dec.3"
+    assert sent[0]["seq"] == f"n{_last_id(conn)}"
+
+
 def test_reply_within_15_min(conn, sent):
+    notices_to_phone()      # 기록 갈래 종류의 note 내용을 잰다(#20415 판 2 — 공장값 알림함만)
     _chat(conn, 7, _at(10))
     assert notify.emit_detail("other", "답", issue_id=7, now=_at(), conn=conn) == (True, "")
     assert sent[-1]["cls"] == "reply" and sent[-1]["slot"] == "wd.talk.7"
@@ -103,9 +113,38 @@ def test_reply_within_15_min(conn, sent):
 
 def test_reply_ignores_later_chat(conn, sent):
     """알림 뒤에 보낸 글은 그 알림이 답한 글이 아니다."""
+    notices_to_phone()      # 기록 갈래 종류의 note 내용을 잰다(#20415 판 2 — 공장값 알림함만)
     _chat(conn, 11, _at(-3))
     assert notify.emit_detail("other", "답", issue_id=11, now=_at(), conn=conn) == (True, "")
     assert sent[-1]["cls"] == "info"
+
+
+def _sql_lane(conn, issue_id, at):
+    """원장에 `other` 행(주소 없음)을 적고 `LANE_SQL` 이 내는 갈래를 읽는다 — 답이면 `ask`, 아니면 주소 없는 `other` 라 `log`."""
+    nid = notify._store(conn, at, "other", "답", "", "", 3, issue_id, "", "")
+    return conn.execute(f"SELECT {notify.LANE_SQL} AS ln FROM notification WHERE id=?", (nid,)).fetchone()["ln"]
+
+
+@pytest.mark.parametrize("gap_sec, expected", [(14 * 60 + 59, True), (15 * 60, True), (15 * 60 + 1, False)])
+def test_reply_window_edge_is_15_minutes_inclusive_in_python_and_sql(conn, gap_sec, expected):
+    """회신 창 경계 — 14:59·15:00 은 답이고 15:01 은 아니다. 파이썬 판정(`is_reply`)과 SQL 갈래(`LANE_SQL`)가 같은 답이다."""
+    at = _at()
+    created = (datetime.datetime.fromisoformat(at) - datetime.timedelta(seconds=gap_sec)).isoformat(timespec="seconds")
+    _chat(conn, 21, created)
+    assert notify.is_reply(conn, 21, at) is expected
+    assert _sql_lane(conn, 21, at) == ("ask" if expected else "log")
+
+
+def test_reply_ignores_chat_delivered_after_the_alert(conn):
+    """글은 알림 앞에 만들었어도 알림 뒤에야 전달(`updated`)됐으면 그 알림이 답한 글이 아니다 — 파이썬·SQL 모두."""
+    at = _at()
+    created = (datetime.datetime.fromisoformat(at) - datetime.timedelta(minutes=5)).isoformat(timespec="seconds")
+    after = (datetime.datetime.fromisoformat(at) + datetime.timedelta(minutes=1)).isoformat(timespec="seconds")
+    _chat(conn, 22, created)
+    conn.execute("UPDATE issue_session_chat SET updated=? WHERE issue_id=22", (after,))
+    conn.commit()
+    assert notify.is_reply(conn, 22, at) is False
+    assert _sql_lane(conn, 22, at) == "log"
 
 
 def test_reply_to_me_tolerates_errors():
@@ -117,6 +156,7 @@ def test_reply_to_me_tolerates_errors():
 
 
 def test_loud_when_explicit(conn, sent):
+    notices_to_phone()      # 기록 갈래 종류의 note 내용을 잰다(#20415 판 2 — 공장값 알림함만)
     assert notify.emit_detail("spawn", "발사", issue_id=21, now=_at(), conn=conn) == (True, "")
     assert sent[-1]["cls"] == "check"
     tracker.setting_set(conn, "notify.deliver", "spawn=sound")
@@ -125,6 +165,7 @@ def test_loud_when_explicit(conn, sent):
 
 
 def test_emit_batch_prio_split(conn, sent):
+    notices_to_phone()      # 기록 갈래 종류의 note 내용을 잰다(#20415 판 2 — 공장값 알림함만)
     assert notify.emit_detail("batch", "배치", prio=4, now=_at(), conn=conn) == (True, "")
     assert notify.emit_detail("batch", "배치 둘", prio=3, now=_at(), conn=conn) == (True, "")
     assert [n["cls"] for n in sent] == ["check", "info"]
@@ -144,3 +185,10 @@ def test_send_test_carries_no_cls(conn, sent):
     """시험 알림은 옛 꼴 그대로다(갈래 없는 note 는 받는 쪽이 옛 동작)."""
     notify.send_test(now=_at(), conn=conn)
     assert "cls" not in sent[0] and "slot" not in sent[0]
+
+
+def test_slot_decision_per_issue():
+    """결정 알림은 이슈마다 표지 하나(`wd.dec.<이슈>`) — 같은 이슈의 새 결정이 옛 카드를 고쳐 쓴다(이슈 #20415)."""
+    assert notify._slot("todo", 5, 20415, "decision") == "wd.dec.20415"
+    assert notify._slot("todo", 5, None, "decision") == "n5"
+    assert notify._slot("todo", 5, 9, "perm_ask") == "n5"

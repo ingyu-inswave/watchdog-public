@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=7d0a9fa4e7) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=8b05951ba3) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -4356,38 +4356,6 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-dot.done{background:var(--ok)}
 .wf-dot.wait{background:var(--muted)}
 .wf-dot.pin{background:var(--text)}   /* 고정 구획(이슈 #20011) — 구획 넷의 색과 겹치지 않게 글자색 */
-/* 접힌 구획 「세션이 연 이슈」(이슈 #20259 판 C 판단 1~6, flow_view._auto_section) — 맨 아래 카드 하나. 머리(summary)가 접기 손잡이이고
-   빈 동그라미 점(대기의 회색 채운 점과 가른다) · 이름 · 회색 알약 · 데스크톱만 갈래 덧글 · 펼침 화살표. 데스크톱 40px, 폰 48px.
-   안은 원래 구획 층 머리(32px) 아래 행, 대기 층 20건 뒤는 「더 보기」 단추가 그 자리에서 편다 */
-.wf-dot.auto{background:transparent;box-shadow:inset 0 0 0 2px var(--muted)}
-.wf-auto>.wf-bl>summary{list-style:none;cursor:pointer;-webkit-user-select:none;user-select:none}
-.wf-auto>.wf-bl>summary::-webkit-details-marker{display:none}
-.wf-auto>.wf-bl:not([open])>summary{border-bottom:0;border-radius:7px}
-.wf-auto>.wf-bl>summary:hover{background:var(--surface-2)}
-.wf-auto>.wf-bl>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.wf-auto>.wf-bl>summary>h2{display:flex;align-items:center;gap:8px;margin:0;font-family:inherit;font-size:inherit;font-weight:inherit;font-style:inherit;line-height:inherit;white-space:nowrap}
-.wf-abrk{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:400}
-.wf-abrk[hidden],.wf-al[hidden],.wf-amore[hidden]{display:none}
-.wf-auto>.wf-bl>summary>.msr{margin-left:auto;color:var(--muted);transition:transform var(--t-med) var(--ease-std)}
-.wf-auto>.wf-bl[open]>summary>.msr{transform:rotate(180deg)}
-.wf-al{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:calc(32px * var(--uz, 1));padding:0 12px;border-top:1px solid var(--border);
-  background:var(--surface-2);font-size:calc(12px * var(--uz, 1));line-height:calc(16px * var(--uz, 1));color:var(--muted)}
-.wf-auto>.wf-bl>summary+.wf-al{border-top:0}
-.wf-al b{font-weight:600;color:var(--text)}
-.wf-aln,.wf-from{font-variant-numeric:tabular-nums}
-.wf-amore{display:flex;align-items:center;box-sizing:border-box;width:100%;min-height:calc(40px * var(--uz, 1));padding:0 12px 0 44px;border:0;border-top:1px solid var(--border);
-  background:none;font-family:inherit;font-style:inherit;line-height:inherit;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--accent);cursor:pointer;text-align:left}
-.wf-amore:hover{background:var(--surface-2)}
-.wf-amore:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.wf-amore:last-child{border-bottom-left-radius:7px;border-bottom-right-radius:7px}
-@media (max-width:1179px) and (pointer:coarse){
-  .wf-auto>.wf-bl>summary{min-height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)))}
-  .wf-auto>.wf-bl:not([open])>summary{border-radius:0}
-  .wf-abrk{display:none}
-  .wf-al{padding:0 16px}
-  .wf-amore{min-height:max(44px, calc(48px * var(--uz, 1)));padding-left:52px}
-}
-@media (prefers-reduced-motion:reduce){.wf-auto>.wf-bl>summary>.msr{transition:none}}
 /* 진행 중 개수 알약 — 셸 알약(ok·warn·bad·idle)에 강조색이 없어 토큰을 섞는다(어두운 화면은 두 토큰이 따라 바뀐다) */
 .pill.acc{background:color-mix(in srgb,var(--accent) 12%,var(--surface));color:var(--accent)}
 /* 목록 틀(#2280 판단 32) — 데스크톱·마우스 창은 구획마다 테두리 하나·모서리 8, 폰(1179↓·coarse)은 틀 없이 위아래 선만(아래 블록) */
@@ -4507,6 +4475,11 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 /* 제목과 꼬리는 제 줄을 따로 쓴다(이슈 #20284) — 한 줄 꼴의 「꼬리가 먼저 112px 까지 준다」(판단 10)는 걷혔다 */
 .wf-t{grid-column:2/-2;grid-row:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:400}
 .wf-t .id{color:var(--muted);font-variant-numeric:tabular-nums}   /* 제목과의 띄움은 글자 사이 빈칸(flow_view.row_html) */
+/* 세션이 연 이슈 표지(이슈 #20413, flow_view.auto_icon) — 제목 칸 맨 앞 작은 아이콘. 번호와 같은 흐린 색이라 내가 바란 일 제목이 먼저 눈에 든다.
+   글자 줄 안에 서므로 줄 높이를 안 키운다(높이 0 블록) */
+.wf-au{display:inline-block;margin-right:4px;color:var(--muted);vertical-align:-2px;line-height:0}
+.wf-au>.msr{font-size:calc(15px * var(--uz, 1));line-height:1}
+.wf-row.au .wf-t{color:var(--muted)}   /* 세션이 연 행은 제목도 흐리게 — 내가 바란 일 제목이 먼저 눈에 든다(결정 20413.3) */
 .wf-t .free{display:inline-block;margin-right:2px;padding:0 6px;border:1px dashed var(--muted);border-radius:999px;color:var(--muted);font-size:calc(10.5px * var(--uz, 1));font-weight:500;line-height:calc(14px * var(--uz, 1));vertical-align:1px}
 /* 데스크톱 꼬리 — 2줄 단계 열 다음 한 줄, 넘치면 말줄임(전부는 판 값 표, 이슈 #20284 14절 2). 둘째 표지(.wf-mk2, 좁은 꼴의 꼬리 앞 표지)는
    왼쪽 열이 표지라 그리지도 읽히지도 않는다 */
@@ -4783,6 +4756,35 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
 @media (pointer:fine){.wf-sf{min-height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)))}}
 @media (prefers-reduced-motion:reduce){.wf-sf .msr{transition:none}}
 @media (max-width:1179px) and (pointer:coarse){.wf-sf{padding:0 16px}}
+/* 대기 칸 기준 한 줄(이슈 #20421 §3.1) — 칸 맨 위 흐린 12px, 「바꾸기」는 설정 화면 그 항목 */
+.wf-order{display:flex;align-items:center;gap:4px;box-sizing:border-box;min-height:calc(32px * var(--uz, 1));margin:0;padding:0 12px;border-bottom:1px solid var(--border);color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+@media (max-width:1179px) and (pointer:coarse){.wf-order{min-height:calc(44px * var(--uz, 1))}.wf-order a{display:inline-flex;align-items:center;min-height:calc(44px * var(--uz, 1))}}
+/* 다음 처리 카드(이슈 #20421 §3.2, `nextcard.render`) — 데스크톱은 편 채(상자 hidden 을 CSS 가 덮는다)이고 머리 `.wf-nx-h` 가 선다. 폰(sheet.js 와
+   같은 질의)은 머리 대신 접힌 한 줄(`.wf-nx-sf`)을 누르면 편다. 접이 기억은 대기 칸과 같은 `wd.sfold`(키 next). 행은 제목·까닭 두 줄 왼쪽(한 링크 `.wf-nx-t` — 왼쪽 칸 전체가 누르는 자리, 마우스 32px·터치 44px), 단추 하나 오른쪽.
+   「답할 결정」 안내는 데스크톱이 머리 덧말(`.wf-gx`), 폰이 상자 안 한 줄(`.wf-nx-ask`)로 든다 */
+.wf-sf.wf-nx-sf{display:none}
+#wf-sf-next[hidden]{display:block}
+.wf-nx-r{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center;padding:6px 12px;border-top:1px solid var(--border)}
+.wf-nx-r:first-child{border-top:0}
+.wf-nx-t{grid-column:1;grid-row:1 / span 2;display:flex;flex-direction:column;justify-content:center;min-width:0;min-height:calc(32px * var(--uz, 1));color:var(--text)}
+.wf-nx-ti,.wf-nx-why{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-nx-ti{font-weight:600}
+.wf-nx-why{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+@media (pointer:coarse){.wf-nx-t{min-height:calc(44px * var(--uz, 1))}}
+.wf-nx-r>form,.wf-nx-r>.btn{grid-column:2;grid-row:1 / span 2;margin:0}
+.wf-nx-ask{display:none}
+.wf-nx-all{display:flex;align-items:center;min-height:calc(32px * var(--uz, 1));padding:0 12px;border-top:1px solid var(--border);font-size:calc(12px * var(--uz, 1))}
+@media (max-width:1179px) and (pointer:coarse){
+.wf-nx-h{display:none}
+.wf-sf.wf-nx-sf{display:flex}
+#wf-sf-next[hidden]{display:none}
+.wf-sf.wf-nx-sf{border-top:0;background:transparent;color:var(--text)}
+.wf-sf.wf-nx-sf>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-nx-r{padding:6px 16px}
+.wf-nx-r:first-child{border-top:1px solid var(--border)}
+.wf-nx-ask{display:flex;align-items:center;min-height:calc(32px * var(--uz, 1));margin:0;padding:0 16px;border-top:1px solid var(--border);color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.wf-nx-all{min-height:calc(44px * var(--uz, 1));padding:0 16px}
+}
 /* 진행 구획의 고정 묶음(`.wf-pins#wf-g-pin`, 이슈 #20361 판단 27) — 띠 없이 묶음 밑에 선 하나(고정 밖 진행 중 행이 이어질 때만 그어진다). 고정이 다 풀려 비면 숨는다.
    머리 칩 `.wf-pinc` 는 「고정 k」 — 알약 옆 12px 굵게 흐린 글과 16px 핀 */
 .wf-pins{border-bottom:1px solid var(--control-border)}

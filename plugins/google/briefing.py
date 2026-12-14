@@ -2518,7 +2518,9 @@ def _cmd_publish(args):
             sent, gate = notify.emit_detail(
                 "briefing", title, body=body, url=url, prio=3,
                 dedup="briefing-%s-%s" % (day, slot), conn=conn,
-                dedup_sent_only=True)
+                dedup_sent_only=True,
+                about="개시 브리핑" if slot == "open" else "마감 브리핑",
+                gist=title.split(" — ", 1)[-1])
         finally:
             conn.close()
         # 게이트에 걸린 것은 실패가 아니다 — 사유를 그대로 낸다.

@@ -867,8 +867,10 @@ def _publish(event, title, body, anchor):
         kind, prio, tags = "watch_ok", 3, ["white_check_mark"]
     else:
         kind, prio, tags = "watch_fail", 4, ["warning"]
+    # 꼴 하나 — 제목 「🔴 보관: <자리> <무엇>」에서 앞 표지와 「보관:」을 뺀 말이 요지다(대상은 보관 한 곳이라 about 은 「보관」)
     sent, gate = notify.emit_detail(kind, title, body=body, url=f"{config.OPS_SVC_BASE}/retention#{anchor}",
-                                    prio=prio, tags=tags, actions=[])
+                                    prio=prio, tags=tags, actions=[],
+                                    about="보관", gist=re.sub(r"^\S+\s+보관:\s*", "", title))
     if not sent and not gate:
         print(f"[retention] 알림 발송 실패 — {event} {title}: {body}", file=sys.stderr)
     elif gate:

@@ -51,8 +51,11 @@ def main():
         if p.returncode != 0:
             raise RuntimeError((p.stderr or p.stdout or "").strip()[-200:])
     except Exception as e:  # noqa: BLE001 — 어떤 실패든 알림으로
+        # 사람이 알아야 하는 실패다 — 주소 없는 기타 종류는 기록 갈래라 폰에 안 가서 이상 갈래로 올린다(이슈 #20415 판 3).
+        # 갈 화면은 없다(초안은 메일 임시보관함에 생긴다).
         notify.emit("other", "주간 현황 초안 실패", body=str(e)[:300], prio=4,
-                    tags=["warning"])
+                    tags=["warning"], lane="alert", about="주간 현황 초안",
+                    gist="메일 초안을 못 만들었다")
         sys.exit(1)
     finally:
         if path:

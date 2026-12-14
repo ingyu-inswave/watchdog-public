@@ -17,6 +17,7 @@ import re
 import sys
 
 import config
+import notifshape
 import people
 import sinks
 import tracker
@@ -135,9 +136,10 @@ BACKOFF_MIN = (60, 240)
 DEFAULTS = {"quiet_from": "22:00", "quiet_to": "07:30", "min_prio": 1,
             "phone_notice": "hold", "digest_at": ("12:00", "18:00")}
 
-# 종류별 받는 방식(이슈 #1236, 개인 모드만) — 설정 `notify.deliver` 의 값 네 가지. 빈 값(설정 없음)은 「중요도대로」다.
+# 종류별 받는 방식(이슈 #1236, 개인 모드만) — 설정 `notify.deliver` 의 값 다섯 가지. 빈 값(설정 없음)은 「중요도대로」다.
 # 폰 알림은 중요도로 울림을 가른다(4~5 배너, 3 소리, 2 무음) — 그래서 배너·소리는 보내는 note 의 중요도만 바꾼다.
-DELIVER_MODES = ("banner", "sound", "digest", "off")
+# `quiet`(조용히)는 낱장을 울림 없이 알림판에만 싣는다(이슈 #20415 판 2). 알림함만(`inbox`)은 덮어쓰기 값이 아니라 갈래 방식이다.
+DELIVER_MODES = ("banner", "sound", "quiet", "digest", "off")
 DELIVER_PRIO = {"banner": 4, "sound": 3}
 
 
@@ -197,37 +199,157 @@ def parse_deliver(raw):
     return out
 
 
-def deliver_of(kind, pref):
-    """이 종류가 폰에 어떻게 가나 — `banner`·`sound`·`digest`·`off`, 또는 빈 값(중요도대로 = 옛 동작).
+def deliver_of(kind, pref, lane=None):
+    """이 종류가 폰에 어떻게 가나 — `banner`·`sound`·`quiet`·`digest`·`inbox`·`off`, 또는 빈 값(중요도대로 = 옛 동작).
 
-    **명시한 설정이 이긴다**(`pref["deliver"]`). 없으면 옛 분류를 그대로 읽는다 — 음소거(`mute_kinds`)는 `off`,
-    통지 종류는 `phone_notice=hold` 일 때 `digest`. 그래서 `notify.deliver` 를 한 번도 안 쓴 사람은 바이트 하나
-    안 바뀐다. 옛 두 설정을 지우지 않고 기본으로 읽는 이유도 같다 — 설정 화면을 처음 저장하기 전까지 옛 음소거가
-    살아 있어야 한다. 순수 함수다(개인 모드 `emit_detail`·낮 묶음·설정 화면이 같은 답을 본다)."""
+    차례(이슈 #20415 판 2): ① 사람이 종류에 명시한 덮어쓰기(`pref["deliver"]`)가 이긴다 ② 음소거(`mute_kinds`)는 `off`
+    ③ 계정 한도 종류(`ACCT_KINDS`)는 갈래 밖이라 옛 판정 그대로 — `acct_switch`·`limit_wake` 는 `phone_notice` 가 `send` 가
+    아니면 `digest`, 나머지는 빈 값(중요도대로) ④ 그 밖은 갈래(`lane`, 안 주면 종류로 `lane_of`)의 받는 방식 — 사람이 저장한
+    값 아니면 공장값 ⑤ 묶음 알림 자신(`DIGEST_SELF`)은 알림함만·낮 묶음이 되지 않는다(소리면 소리, 그 밖은 조용히 — 숨기면
+    묶은 행이 어디에도 안 닿는다). 순수 함수다(개인 모드 `emit_detail`·낮 묶음·설정 화면이 같은 답을 본다)."""
     mode = (pref.get("deliver") or {}).get(kind, "")
     if mode in DELIVER_MODES:
         return mode
     if kind in pref.get("mute_kinds", ()):
         return "off"
-    if is_notice(kind) and pref.get("phone_notice", DEFAULTS["phone_notice"]) == "hold":
-        return "digest"
-    return ""
+    if kind in ACCT_KINDS:
+        if kind in ("acct_switch", "limit_wake") and pref.get("phone_notice", DEFAULTS["phone_notice"]) != "send":
+            return "digest"
+        return ""
+    m = _lane_mode(pref, lane if lane in LANES else lane_of(kind))
+    if kind in DIGEST_SELF:
+        return "sound" if m == "sound" else "quiet"
+    return m
 
 
-def digest_kinds(pref):
-    """받는 방식이 낮 묶음인 종류 집합. 낮 묶음(`tick.check_notice_digest`)은 이것이 비면 안 돌고, 밤사이 묶음
-    (`tick.check_quiet_release`)은 낮 묶음이 도는 동안 이 종류를 안 센다 — 한 행은 한 묶음에만 든다."""
-    return {k for k in KINDS if deliver_of(k, pref) == "digest"}
+def _lane_mode(pref, lane):
+    return (pref.get("lanes") or {}).get(lane) or LANE_DEFAULT[lane]
+
+
+def digest_on(pref):
+    """낮 묶음이 돌 재료가 있나 — 어느 갈래 방식이 `digest` 이거나, 종류 덮어쓰기에 `digest` 가 있거나, 계정 종류가
+    `digest` 로 읽히면 참. 낮 묶음(`tick.check_notice_digest`)은 이것이 거짓이면 안 돈다."""
+    if any(_lane_mode(pref, ln) == "digest" for ln in LANES):
+        return True
+    if any(m == "digest" for m in (pref.get("deliver") or {}).values()):
+        return True
+    return any(deliver_of(k, pref) == "digest" for k in ACCT_KINDS)
+
+
+def digest_where(pref):
+    """「이 행의 받는 방식이 낮 묶음」인 SQL 조건과 인자 `(식, 인자 목록)` — `deliver_of(kind, pref, lane=row_lane(row))
+    == "digest"` 와 같은 행을 고른다. 갈래와 무관한 종류(덮어쓰기·음소거·계정 종류)는 종류마다 `deliver_of` 로 가려 `kind IN`
+    으로, 나머지는 `kind NOT IN (그 종류들·묶음 알림 자신) AND (LANE_SQL) IN (방식이 낮 묶음인 갈래)` 로 OR 한다. 빈 목록은 거짓(`0`)이다."""
+    fixed = set((pref.get("deliver") or {})) | set(pref.get("mute_kinds", ())) | set(ACCT_KINDS)
+    ours = sorted(k for k in fixed if deliver_of(k, pref) == "digest")
+    lanes = [ln for ln in LANES if _lane_mode(pref, ln) == "digest"]
+    parts, args = [], []
+    if ours:
+        parts.append(f"notification.kind IN ({','.join('?' * len(ours))})")
+        args += ours
+    if lanes:
+        skip = sorted(fixed | set(DIGEST_SELF))
+        parts.append(f"(notification.kind NOT IN ({','.join('?' * len(skip))}) AND ({LANE_SQL}) IN ({','.join('?' * len(lanes))}))")
+        args += skip + lanes
+    return ("(" + " OR ".join(parts) + ")" if parts else "0"), args
 
 
 # 세션 CLI(`bin/notify --kind`)·`POST /api/notify` 의 `kind` 칸 → 알림 종류. 빈 값은 옛 그대로 `other` 다.
 CLI_KINDS = {"": "other", "done": "report_done", "ask": "report_ask"}
+# 같은 칸의 경보 갈래(결정 20415.6) — 종류는 `other` 그대로 두고 갈래만 `alert`(이상)로 덮는다. 종류를 새로 만들면 받는 방식·
+# 알림함 머리 표를 또 늘려야 해서다. `CLI_KINDS` 와 키가 겹치지 않는다.
+CLI_LANES = {"alert": "alert"}
+
+# ── 관심사 갈래(이슈 #20415 판 2, 설계서 §5.1) ──────────────────────────────────────────────────────────
+# 알림을 사람의 관심사 넷으로 가른다 — 폰 받는 방식(`deliver_of`)·알림함 머리·맨 위 카드가 이 표를 읽는다. 코드 상수다: 풀면
+# 분류 안 된 새 종류가 조용히 사라진다. **표에 없는 종류는 `alert`(이상)** — `lane_of`·`LANE_SQL` 둘 다(`nightly`·`docs_stale` 도).
+REPLY_MIN = 15      # 사람이 그 이슈 세션에 글을 보낸 뒤 이 분 안에 온 `other` 알림은 「내 글에 온 답」이다(판단 6)
+LANES = ("ask", "alert", "result", "log")     # 앞일수록 먼저(요약·정렬 차례)
+LANE_HEAD = {"ask": "답 필요", "alert": "이상", "result": "결과", "log": "기록"}
+INTEREST = {
+    # 답 필요 — `blocked` 는 세션 막힘이 기본이고 머지 보류·경합은 호출부가 `lane="alert"` 로 덮는다
+    "decision": "ask", "perm_ask": "ask", "report_ask": "ask", "blocked": "ask", "recheck": "ask",
+    # 이상 신호 — `team` 은 팀 받기 멈춤이 기본이고 넘어온 이슈·내 답이 짐은 호출부가 `lane="result"` 로 덮는다
+    "merge_fail": "alert", "watch_fail": "alert", "ci": "alert", "sched_fail": "alert", "team": "alert",
+    "hz_advisory": "alert", "license": "alert", "ddl_drift": "alert", "coord": "alert",
+    # 맡긴 일 결과 — `dispose` 는 설계서 §5.1 의 기록이 아니다(알림함만이면 `emit_detail` 이 못 나가 보류 이슈가 안 풀린다)
+    "report_done": "result", "plan_ready": "result", "work_done": "result", "cal_soon": "result", "briefing": "result",
+    "mail_draft": "result", "remind": "result", "dispose": "result",
+    # 기록만 — `batch`·`other` 는 뜻이 둘이라 `lane_of` 가 가르고 표에는 기록으로 둔다
+    "session_end": "log", "chain_done": "log", "merge": "log", "decision_resume": "log", "merge_resume": "log",
+    "push_resume": "log", "perm_auto": "log", "launch_blocked": "log", "spawn": "log", "dep_unblocked": "log",
+    "next_round": "log", "watch_ok": "log", "pan_check": "log", "steward": "log", "team_link": "log",
+    "batch": "log", "other": "log",
+    # 계정 한도 카드는 받는 방식에 갈래를 안 쓴다(`deliver_of` ③) — 알림함 표시용 갈래만 준다
+    "acct_switch": "log", "limit_wake": "log", "acct_switch_fail": "alert", "acct_limit": "alert",
+}
+# 갈래별 받는 방식(설정 `notify.lane.<갈래>`) — 키는 글자 키 시험이 리터럴을 요구해 풀어 적는다
+LANE_KEYS = {"ask": "notify.lane.ask", "alert": "notify.lane.alert", "result": "notify.lane.result", "log": "notify.lane.log"}
+LANE_CHOICES = {"ask": ("sound", "quiet", "inbox"), "alert": ("sound", "quiet", "inbox"),
+                "result": ("sound", "quiet", "digest", "inbox"), "log": ("quiet", "digest", "inbox")}
+LANE_DEFAULT = {"ask": "sound", "alert": "sound", "result": "quiet", "log": "inbox"}
+
+
+def lane_of(kind, *, prio=3, reply=False, url=""):
+    """종류(와 뜻이 둘인 종류의 단서) → 갈래. 순수 함수. `batch` 는 중요도 4 이상(실패)이 이상, 그 밖이 기록. `other` 는 내 글에
+    온 답(`reply`)이 답 필요, 주소를 직접 준 것이 결과, 그 밖이 기록. 표에 없는 종류는 `alert`."""
+    if kind == "batch":
+        return "alert" if prio >= 4 else "log"
+    if kind == "other":
+        return "ask" if reply else ("result" if url else "log")
+    return INTEREST.get(kind, "alert")
+
+
+def _lane_sql():
+    """원장 `notification` 행 하나의 갈래를 내는 SQL 식 — `lane_of`·`row_lane` 과 같은 답이어야 한다(시험이 지킨다).
+    차례: 호출부가 `refs` 에 박은 갈래 → `batch` → `other`(답 → 주소) → `INTEREST` → 이상. 열은 전부 `notification.` 로 한정한다.
+    `json_valid` 가드는 깨진 `refs` 가 식 전체를 던지게 하지 않으려는 것이다(`work.py` 선례)."""
+    n = "notification"
+    refs = f"CASE WHEN json_valid({n}.refs) THEN json_extract({n}.refs,'$.lane') END"
+    lanes = ",".join(f"'{ln}'" for ln in LANES)
+    reply = (f"EXISTS (SELECT 1 FROM issue_session_chat c WHERE c.issue_id={n}.issue_id AND c.state='sent' "
+             f"AND c.created<={n}.at AND c.updated<={n}.at "
+             f"AND c.created>=strftime('%Y-%m-%dT%H:%M:%S', {n}.at, '-{REPLY_MIN} minutes'))")
+    whens = [f"WHEN {refs} IN ({lanes}) THEN {refs}",
+             f"WHEN {n}.kind='batch' THEN CASE WHEN {n}.prio>=4 THEN 'alert' ELSE 'log' END",
+             f"WHEN {n}.kind='other' THEN CASE WHEN {reply} THEN 'ask' WHEN COALESCE({n}.url,'')<>'' THEN 'result' ELSE 'log' END"]
+    for ln in LANES:
+        kinds = [k for k, v in INTEREST.items() if v == ln and k not in ("batch", "other")]
+        whens.append(f"WHEN {n}.kind IN ({','.join(repr(k) for k in kinds)}) THEN '{ln}'")
+    return "CASE " + " ".join(whens) + " ELSE 'alert' END"
+
+
+LANE_SQL = _lane_sql()
+
+
+def _row_get(row, key, default=None):
+    if key not in row.keys():       # sqlite3.Row 도 dict 도 `keys()` 가 있다
+        return default
+    v = row[key]
+    return default if v is None else v
+
+
+def row_lane(row, conn=None):
+    """원장 행(dict·Row: `kind`·`prio`·`url`·`refs`·`issue_id`·`at`) → 갈래. `refs` 에 호출부가 박은 `lane` 이 유효하면 그것,
+    아니면 `lane_of`(`other` 의 「내 글에 온 답」은 `conn` 이 있을 때만 읽는다). 없는 열은 기본값으로 읽는다."""
+    kind = _row_get(row, "kind", "")
+    refs = _row_get(row, "refs", "")
+    if refs:
+        try:
+            v = json.loads(refs)
+        except (TypeError, ValueError):
+            v = None
+        if isinstance(v, dict) and v.get("lane") in LANES:
+            return v["lane"]
+    reply = (kind == "other" and conn is not None
+             and _reply_to_me(conn, _row_get(row, "issue_id", None), _row_get(row, "at", "")))
+    return lane_of(kind, prio=int(_row_get(row, "prio", 3)), reply=bool(reply), url=_row_get(row, "url", "") or "")
+
 
 # 폰 알림 갈래(이슈 #20072) — note 의 `cls` 다섯 가지. 받는 쪽(웹 푸시 플러그인)이 낱장·맨 위 카드를 가르는 근거다.
 # 게이트·받는 방식·중요도 판정은 이 갈래를 안 본다 — note 에 키가 더 실릴 뿐이다(웹 푸시·디스코드는 모르는 키를 무시한다).
 # 해소를 시스템이 아는 할 일 — 폰에서 낱장·소리, 맨 위 카드가 센다(이슈 #20072 판단 2)
 TODO_KINDS = ("merge_fail", "blocked", "decision", "perm_ask", "report_ask", "watch_fail", "recheck")
-REPLY_MIN = 15      # 사람이 그 이슈 세션에 글을 보낸 뒤 이 분 안에 온 `other` 알림은 「내 글에 온 답」이다(판단 6)
 
 
 def phone_class(kind, prio, *, explicit, reply):
@@ -283,15 +405,37 @@ ACCT_TAG = "wd.acct"
 # 그 카드의 소리 표지 — note `tags` 에 실린다. `acct_limit` 은 이 표지가 있을 때만 폰을 울리고(`plugins/webpush/wpsend.py` 가
 # 주소에 `wds=1` 을 단다), 표지 없는 `acct_limit` 은 울린 판의 조용한 고쳐 쓰기다(낮 묶음이 아니라 폰 카드를 조용히 갈아 끼운다).
 ACCT_SOUND_TAG = "wd.sound"
+# 결정 알림 카드(이슈 #20415) — 이슈마다 표지 하나(`wd.dec.<이슈>`)라 같은 이슈의 새 결정이 옛 카드를 고쳐 쓴다.
+DEC_TAG_PREFIX = "wd.dec."
+# 이슈도 주소도 없는 알림이 누르면 열 자리 — 종류별 기본 화면(경로, 접두 없이). 여기 없는 종류는 알림함 그 행이다.
+DEFAULT_PLACE = {"watch_fail": "/infra/check", "batch": "/batch"}
+
+
+def note_url(kind, url, nid, issue_id):
+    """웹 푸시 note 의 주소 → `(채운 주소, url_auto)`. 차례: 부른 쪽이 준 `url` 그대로 → 이슈 화면(`url_auto` True) →
+    종류별 기본 화면(`DEFAULT_PLACE`) → 알림함 그 행(`#n<행 id>`, 적재 실패로 행이 없으면 알림함 첫 화면).
+    원장 행의 주소 칸은 호출부가 준 값 그대로 두고 note 만 채운다(이슈 #2406·#20415)."""
+    if url:
+        return url, False
+    base = config.OPS_SVC_BASE.rstrip("/")
+    if issue_id:
+        return f"{base}/issues/{issue_id}", True
+    if kind in DEFAULT_PLACE:
+        return f"{base}{DEFAULT_PLACE[kind]}", False
+    if nid is not None:
+        return f"{base}/notifications#n{nid}", False
+    return f"{base}/notifications", False
 
 
 def _slot(cls, nid, issue_id, kind=""):
-    """note 표지 — 계정 한도 종류(`ACCT_KINDS`)는 `wd.acct`, 할 일은 `n<id>`(= `seq`), 내 글에 온 답은 `wd.talk.<이슈>`, 나머지는
+    """note 표지 — 계정 한도 종류(`ACCT_KINDS`)는 `wd.acct`, 이슈 있는 결정은 `wd.dec.<이슈>`, 할 일은 `n<id>`(= `seq`), 내 글에 온 답은 `wd.talk.<이슈>`, 나머지는
     `i<id>`. 행 번호가 없으면 None."""
     if nid is None:
         return None
     if kind in ACCT_KINDS:
         return ACCT_TAG
+    if kind == "decision" and issue_id:
+        return f"{DEC_TAG_PREFIX}{issue_id}"
     if cls == "todo":
         return f"n{nid}"
     if cls == "reply":
@@ -314,7 +458,12 @@ def issue_from_title(title):
 
 def cli_target(kind_key, issue, title):
     """세션 CLI 알림(`bin/notify`·`/api/notify`)의 (종류, 이슈) — 갈래 키는 `CLI_KINDS` 로 이미 거른 값이다."""
-    return CLI_KINDS[kind_key], (issue if issue else issue_from_title(title))
+    return CLI_KINDS.get(kind_key, "other"), (issue if issue else issue_from_title(title))
+
+
+def cli_lane(kind_key):
+    """세션 CLI 갈래 키의 덮을 관심사 갈래 — `CLI_LANES` 에 없으면 None(종류로 `lane_of` 가 정한다)."""
+    return CLI_LANES.get(kind_key)
 
 
 def in_quiet(minutes, start, end):
@@ -342,14 +491,23 @@ def load_pref(conn, user=None):
         min_prio = int(_get("notify.min_prio") or DEFAULTS["min_prio"])
     except ValueError:
         min_prio = DEFAULTS["min_prio"]
+    phone_notice = _get("notify.phone_notice")
+    lanes = {}
+    for ln in LANES:
+        v = _get(LANE_KEYS[ln], None)
+        if v not in LANE_CHOICES[ln]:
+            # 옮김 — 기록 갈래를 저장한 적 없고 옛 `phone_notice=send`(통지도 폰으로)였던 사람은 기록이 조용히다(알림함만이 아니다)
+            v = "quiet" if ln == "log" and v is None and phone_notice == "send" else LANE_DEFAULT[ln]
+        lanes[ln] = v
     return {
         "quiet_from": _get("notify.quiet_from") or DEFAULTS["quiet_from"],
         "quiet_to": _get("notify.quiet_to") or DEFAULTS["quiet_to"],
         "min_prio": min_prio,
         "mute_kinds": tuple(k.strip() for k in raw.split(",") if k.strip()),
-        "phone_notice": "send" if _get("notify.phone_notice") == "send" else "hold",
+        "phone_notice": "send" if phone_notice == "send" else "hold",
         "digest_at": DEFAULTS["digest_at"] if digest_raw is None else parse_digest_at(digest_raw),
         "deliver": parse_deliver(_get("notify.deliver")),
+        "lanes": lanes,
     }
 
 
@@ -789,6 +947,52 @@ def _dispatch(note):
     return ok
 
 
+def _first_ref(title):
+    """제목 안 첫 `#N` → N, 없으면 None(꼴 손질의 이슈 번호 — `issue_from_title` 과 달리 머리가 아니어도 읽는다)."""
+    m = re.search(r"#(\d+)", str(title or ""))
+    return int(m.group(1)) if m else None
+
+
+def _issue_title(conn, issue_id):
+    """이슈 제목(꼴 손질용) — 못 읽으면 빈 글."""
+    if not issue_id:
+        return ""
+    try:
+        row = conn.execute("SELECT title FROM issue WHERE id=?", (issue_id,)).fetchone()
+        return (row[0] if row else "") or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def shape_note(note, *, conn=None, issue_title=None):
+    """발송 직전 꼴 손질(이슈 #20415 판 3) — 제목 `<갈래 머리 말> · <무엇이·어디서>`, 본문 `<요지>\n→ <갈 곳>`(`notifshape.shape`).
+
+    갈래를 모르는 note·계정 종류(`ACCT_KINDS`)·이미 손질된 note(`shaped`)는 그대로 돌려준다. 이슈 번호는 `note["issue_id"]`,
+    없으면 제목 첫 `#N` 이다. 이슈 제목은 `issue_title` 로 받고, 없으면 `conn` 으로 `issue` 표에서 읽는다(못 읽으면 `#N` 만).
+    **터지지 않는다** — 안에서 무엇이 던져도 note 를 그대로 돌려주고 stderr 한 줄만 남긴다(알림이 꼴 때문에 빠지면 안 된다)."""
+    try:
+        lane = note.get("lane")
+        if lane not in LANES or note.get("kind") in ACCT_KINDS or note.get("shaped"):
+            return note
+        title = str(note.get("title") or "")
+        iid = note.get("issue_id") or _first_ref(title)
+        if issue_title is None:
+            issue_title = ""
+            if iid and conn is not None:
+                try:
+                    row = conn.execute("SELECT title FROM issue WHERE id=?", (iid,)).fetchone()
+                    issue_title = (row[0] if row else "") or ""
+                except Exception:  # noqa: BLE001 — 이슈 제목을 못 읽으면 `#N` 만
+                    issue_title = ""
+        t, b = notifshape.shape(lane, note.get("kind", ""), title, note.get("body", ""), note.get("url", ""),
+                                about=note.get("about") or "", gist=note.get("gist") or "",
+                                issue_id=iid, issue_title=issue_title, heads=LANE_HEAD)
+        return dict(note, title=t, body=b, shaped=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] 꼴 손질 실패(그대로 보낸다): {type(e).__name__}", file=sys.stderr)
+        return note
+
+
 def emit(kind, title, **kw):
     """알림 1건. 반환값은 **알렸나**(막혔거나 실패면 False).
 
@@ -804,7 +1008,7 @@ def emit(kind, title, **kw):
 def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 dedup="", tags=None, actions=None, suppress="",
                 now=None, conn=None, dedup_sent_only=False, burst=True,
-                backoff=True, refs=None):
+                backoff=True, refs=None, lane=None, about="", gist=""):
     """(발송했나, 게이트 사유) — 사유가 빈 문자열이면 게이트는 통과한 것이다.
 
     발송은 `_dispatch` 가 켠 발송처 모두에 note 를 넘겨 한다. 발송처 고유 payload 가 필요한 호출자는 `sink(이름)` 으로
@@ -823,14 +1027,22 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     음소거로 게이트만 된 이전 시도는 '이미 도착'으로 안 친다. 기본은 False 라
     다른 호출부는 바이트 하나 안 바뀐다(브리핑만 켠다, G1 I-2).
 
-    **종류별 받는 방식**(이슈 #1236, 개인 모드만)은 `deliver_of` 가 정한다 — `off` 는 사유 `mute`, `digest` 는 아래
-    `notice`, `banner`·`sound` 는 보내는 note 의 중요도만 4·3 으로 바꾼다. 원장 행의 중요도는 호출부가 준 값
-    그대로고, 조용시간 관통·최소 중요도·몰림 비교도 그 값으로 잰다 — 받는 방식은 「어떻게 울리나」지 「얼마나
-    급한가」가 아니다.
+    **관심사 갈래**(이슈 #20415 판 2): 알림마다 갈래 하나(`ask`·`alert`·`result`·`log`)를 정한다 — 호출부가 `lane=` 으로
+    덮으면 그것(모르는 값은 stderr 한 줄 남기고 무시, `suppress` 와 같은 꼴), 아니면 `lane_of`(종류, `batch` 의 중요도,
+    `other` 의 「내 글에 온 답」·호출부가 준 주소). 덮은 갈래는 원장 `refs` 에 `{"lane": …}` 로 남는다 — 종류만으로는 덮기를
+    되살릴 수 없어서다(`row_lane`·`LANE_SQL` 이 읽는다). note 에는 `lane`·`mode`(받는 방식, 계정 종류는 빈 값)가 늘 실린다.
 
-    **폰 발송 거르기 둘**(이슈 #1231, 개인 모드만): 순서는 suppress·gate_of → dedup → `notice` → `burst` 다.
-    - `notice`: 받는 방식이 낮 묶음(`digest`)인 종류는 보내지 않는다 — `(False, "notice")`. 기본으로는 통지
-      종류(`NOTICE_KINDS`)가 설정 `notify.phone_notice` 가 `send` 가 아닐 때 그렇다. 낮 묶음(`notice_digest`)이
+    **종류별 받는 방식**(이슈 #1236·#20415)은 `deliver_of(kind, pref, lane=갈래)` 가 정한다 — `off` 는 사유 `mute`, 알림함만
+    (`inbox`)은 사유 `lane`, `digest` 는 아래 `notice`, `quiet`·`sound` 는 그대로 보낸다(웹 푸시가 note `mode` 로 울림을
+    가른다). 종류에 **명시한** 덮어쓰기(`notify.deliver`)의 `banner`·`sound` 만 보내는 note 의 중요도를 4·3 으로 바꾼다 —
+    갈래에서 온 소리는 중요도를 안 바꾼다. 원장 행의 중요도는 호출부가 준 값 그대로고, 조용시간 관통·최소 중요도·몰림
+    비교도 그 값으로 잰다 — 받는 방식은 「어떻게 울리나」지 「얼마나 급한가」가 아니다.
+
+    `lane` 막힘은 `gate_of`(조용시간 등) **앞**이다 — 밤에 난 기록 행이 `quiet` 를 받으면 아침 밤사이 묶음
+    (`tick.check_quiet_release`)이 그 행을 세어 폰으로 끌어온다. 사람이 「알림함만」으로 고른 행은 어느 묶음에도 안 든다.
+
+    **폰 발송 거르기 둘**(이슈 #1231, 개인 모드만): 순서는 suppress·mute·lane·gate_of → dedup → `notice` → `burst` 다.
+    - `notice`: 받는 방식이 낮 묶음(`digest`)인 종류는 보내지 않는다 — `(False, "notice")`. 낮 묶음(`notice_digest`)이
       이 사유의 행을 센다.
     - `burst`: 같은 이슈의 같거나 높은 중요도 알림이 `BURST_MIN` 분 안에 이미 닿았으면 보내지 않는다(`_burst`) — 반환은
       **`(True, "burst")`** 다. 방금 닿은 알림으로 사람은 그 이슈를 이미 보러 오므로 「알렸다」로 친다. False 면
@@ -842,6 +1054,11 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
       (`_backoff`). 반환은 `burst` 와 같은 이유로 **`(True, "backoff")`** 다. 순서는 `burst` 뒤다. 결정은 그 이슈에 안 본
       결정이 남았을 때만 건다(이슈 #1334). `backoff=False` 는 간격을 건너뛴다 — 확정 예고처럼 그 알림이 기한 직전의
       마지막 기회인 호출부만 쓴다.
+
+    **꼴 하나**(이슈 #20415 판 3): 폰·데스크톱에 가는 note 는 `shape_note` 가 발송 직전 한 번 손질한다 — 제목 `<갈래 머리 말> · <about>`,
+    본문 `<gist>` 다음 줄 `→ <갈 곳 이름>`. `about`(무엇이·어디서, 40자)·`gist`(한 줄 요지, 60자)는 호출부가 주는 선택 칸이고,
+    안 주면 제목·본문에서 뽑는다. **원장 행의 제목·본문은 호출부가 준 그대로**고 손질은 발송 note 에만 닿는다(`shaped` 표시).
+    계정 종류(`ACCT_KINDS`)는 손질하지 않는다.
 
     `refs` 는 해소 판정 근거 dict(이슈 #2355) — 원장 `refs` 칸에 JSON 글로 적힌다(게이트에 막힌 행도). 해소된 알림
     거두기(`retract.resolved`)가 읽는다. 발송 note 에는 안 실린다.
@@ -855,9 +1072,20 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     if suppress and suppress not in SUPPRESS_REASONS:
         print(f"[notify] 모르는 억제 사유 {suppress!r} — 무시", file=sys.stderr)
         suppress = ""
+    if lane and lane not in LANES:
+        print(f"[notify] 모르는 갈래 {lane!r} — 무시", file=sys.stderr)
+        lane = None
+    lane = lane or None
+    if lane:
+        if refs is None or isinstance(refs, dict):
+            refs = dict(refs or {}, lane=lane)
+        else:  # `emit()` 은 안 터진다 — dict 가 아닌 근거엔 갈래를 못 얹으니 원장엔 종류의 갈래로 남는다
+            print(f"[notify] 판정 근거가 dict 가 아니라 갈래를 못 적었다(알림은 나간다): {type(refs).__name__}", file=sys.stderr)
     refs = _refs_text(refs)
     gate, nid, mode = "", None, ""
     explicit, reply = "", False
+    issue_title = ""
+    ln = lane      # 원장을 읽으면 아래에서 답 판정까지 얹어 정하고, 못 읽었을 때만 끝에서 대체 계산한다(두 번 계산 안 함)
     try:
         own = conn is None
         c = conn or tracker.connect()
@@ -865,10 +1093,14 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
             # 게이트 사유가 dedup 을 이긴다 — 음소거한 종류의 두 번째 발생이
             # 화면에 "중복"으로 뜨면 사람이 엉뚱한 설정을 고친다.
             pref = load_pref(c)
-            mode = deliver_of(kind, pref)
+            # 갈래가 「내 글에 온 답」을 쓰니 게이트 앞에서 읽는다. `url` 은 호출부가 준 값이다(`note_url` 로 채우기 전).
+            explicit = (pref.get("deliver") or {}).get(kind, "")
+            reply = kind == "other" and _reply_to_me(c, issue_id, at)
+            ln = lane or lane_of(kind, prio=prio, reply=reply, url=url)
+            mode = deliver_of(kind, pref, lane=ln)
             # 음소거는 `deliver_of` 가 이미 읽었다(`off`) — gate_of 에는 빈 목록을 넘겨 명시한 받는 방식이 옛
-            # `mute_kinds` 를 이기게 한다. 설정이 없으면 `off` ⇔ 음소거라 사유·순서가 옛것 그대로다.
-            gate = suppress or ("mute" if mode == "off" else
+            # `mute_kinds` 를 이기게 한다. 알림함만(`inbox`)은 조용시간보다 먼저 막는다(머리말 — 밤사이 묶음이 끌어오지 않게).
+            gate = suppress or ("mute" if mode == "off" else "lane" if mode == "inbox" else
                                 gate_of(kind, prio, at[11:16], dict(pref, mute_kinds=())))
             if not gate and _seen(c, dedup, at, sent_only=dedup_sent_only):
                 gate = "dedup"
@@ -878,30 +1110,32 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 gate = "burst"
             if not gate and backoff and _backoff(c, kind, title, prio, at, issue_id):
                 gate = "backoff"
-            if not gate:  # 갈래 재료(이슈 #20072) — 막힌 행은 note 를 안 지으니 안 읽는다
-                explicit = (pref.get("deliver") or {}).get(kind, "")
-                reply = kind == "other" and _reply_to_me(c, issue_id, at)
             nid = _store(c, at, kind, title, body, url, prio, issue_id, dedup,
                          gate, refs=refs)
+            if not gate:            # 꼴 손질이 쓸 이슈 제목 — 못 읽으면 빈 값(`#N` 만)
+                issue_title = _issue_title(c, issue_id or _first_ref(title))
         finally:
             if own:
                 c.close()
     except Exception as e:  # noqa: BLE001 — 원장 실패가 알림을 끊으면 안 된다
         print(f"[notify] 원장 적재 실패(발송은 계속): {e}", file=sys.stderr)
+    ln = ln or lane_of(kind, prio=prio, url=url)       # 원장을 못 읽어도 note 에 실을 갈래(답 판정 없이)
     if gate in QUIET_OK:
         return True, gate
     if gate:
         return False, gate
-    url_auto = not url and bool(issue_id)
-    if url_auto:  # 주소 없이 낸 알림을 누르면 첫 화면이 열렸다(이슈 #2406) — 원장 행의 주소는 호출부가 준 값 그대로다
-        url = f"{config.OPS_SVC_BASE.rstrip('/')}/issues/{issue_id}"
+    # 주소 없이 낸 알림을 누르면 첫 화면이 열렸다(이슈 #2406) — 원장 행의 주소는 호출부가 준 값 그대로다
+    url, url_auto = note_url(kind, url, nid, issue_id)
     note = {"kind": kind, "title": title, "body": body, "url": url,
-            "prio": _deliver_prio(mode, prio), "tags": list(tags or []),
-            "cls": phone_class(kind, prio, explicit=explicit, reply=reply)}
+            "prio": _deliver_prio(explicit, prio), "tags": list(tags or []),
+            "cls": phone_class(kind, prio, explicit=explicit, reply=reply), "lane": ln, "mode": mode}
     if url_auto:  # 웹 푸시만 읽는다 — 답 장은 대화 화면을 연다(이슈 #20072 판단 23). 주소만 보고는 부른 쪽이 준 것과 못 가른다
         note["url_auto"] = True
     if actions is not None:
         note["actions"] = list(actions)
+    note = shape_note(dict(note, issue_id=issue_id, about=about, gist=gist), issue_title=issue_title)
+    for k in ("issue_id", "about", "gist"):       # 손질에만 쓴 칸 — 발송처에 새지 않는다(note 키 계약 그대로)
+        note.pop(k, None)
     return _send_row(conn, nid, note, issue_id=issue_id), ""
 
 
@@ -1095,8 +1329,9 @@ _UNREAD = ("NOT EXISTS (SELECT 1 FROM notification_read r"
 _FOLD_KEY = "substr(at,1,10), kind, title"
 
 
-def recent(conn, *, kind="", limit=200, notice=None, user=None, fold=False):
-    """`kind` 는 종류 하나(글자)나 여럿(목록)이다 — 비면 종류를 안 가린다.
+def recent(conn, *, kind="", lanes=(), limit=200, notice=None, user=None, fold=False):
+    """`kind` 는 종류 하나(글자)나 여럿(목록)이다 — 비면 종류를 안 가린다. `lanes` 는 관심사 갈래(`LANES`) 여럿이고 비면 안
+    가린다 — 종류와 AND 다(알림함 갈래 칩, 이슈 #20415 판 2). 각 행에 `lane`(`LANE_SQL` 이 낸 갈래)이 붙는다.
     notice=None 은 갈래를 안 가린다 — 종류를 이미 콕 집은 자리(종류 칩)용.
     False 면 요구만, True 면 통지만. 각 행에 `is_read`(그 사람이 읽었나, 0/1)가 붙는다.
 
@@ -1116,21 +1351,38 @@ def recent(conn, *, kind="", limit=200, notice=None, user=None, fold=False):
     if notice is not None:
         where.append(_class_where(notice))
         args.extend(NOTICE_KINDS)
+    if lanes:
+        lcond, largs = _lane_where(lanes)
+        where.append(lcond)
+        args.extend(largs)
     cond = (" WHERE " + " AND ".join(where)) if where else ""
     if fold:
         # 묶음마다 최신 id·수·읽음을 먼저 세고 그 id 의 행을 붙인다. 집계 하나에 맨 칼럼을 섞는 SQLite 의 MAX()
-        # 특례는 집계가 둘 이상이면 성립하지 않는다(대표 행이 아무 행이 된다).
-        sql = (f"SELECT notification.*, g.fold_n, g.is_read FROM (SELECT MAX(id) AS top, COUNT(*) AS fold_n,"
-               f" MIN({read}) AS is_read FROM notification{cond} GROUP BY {_FOLD_KEY}) g"
+        # 특례는 집계가 둘 이상이면 성립하지 않는다(대표 행이 아무 행이 된다). 갈래는 붙인 대표 행에서 낸다 — 갈래로
+        # 거른 묶음의 대표 행도 거른 안에 있어 같은 답이다.
+        sql = (f"SELECT notification.*, g.fold_n, g.is_read, {LANE_SQL} AS lane FROM (SELECT MAX(id) AS top,"
+               f" COUNT(*) AS fold_n, MIN({read}) AS is_read FROM notification{cond} GROUP BY {_FOLD_KEY}) g"
                " JOIN notification ON notification.id=g.top ORDER BY g.top DESC LIMIT ?")
     else:
-        sql = f"SELECT notification.*, 1 AS fold_n, {read} AS is_read FROM notification{cond} ORDER BY id DESC LIMIT ?"
+        sql = (f"SELECT notification.*, 1 AS fold_n, {read} AS is_read, {LANE_SQL} AS lane"
+               f" FROM notification{cond} ORDER BY id DESC LIMIT ?")
     args.append(int(limit))
     return [dict(r) for r in conn.execute(sql, args)]
 
 
-def unread_count(conn, *, notice=False, user=None, fold=False):
-    """**미확인 요구** 건수. notice=True 면 통지 쪽을 센다. 읽음은 `notification_read` 만 본다(사람마다).
+def _lane_where(lanes):
+    """갈래 거르기 — `(조건 글, 인자)`. 모르는 갈래는 버리고, 다 버려지면 아무 행도 안 맞는 조건이다."""
+    lanes = (lanes,) if isinstance(lanes, str) else tuple(lanes)
+    got = [ln for ln in LANES if ln in lanes]
+    if not got:
+        return "0", []
+    return f"({LANE_SQL}) IN ({','.join('?' * len(got))})", got
+
+
+def unread_count(conn, *, notice=False, lanes=None, user=None, fold=False):
+    """**미확인** 건수 — 기본은 요구 종류만(`lanes` 도 `notice` 도 없을 때), notice=True 면 통지 쪽을 센다. 읽음은 `notification_read` 만 본다(사람마다).
+    `lanes`(관심사 갈래 여럿, 이슈 #20415 판 2)가 주어지면 `notice` 대신 그 갈래의 안 읽은 것을 센다 — 알림함 머리 카드는
+    답 필요·이상, 「모두 읽음」 수는 네 갈래 합이다.
 
     기본이 요구인 이유는 NOTICE_KINDS 머리말에 있다 — 배지는 사람이 할 일만
     센다. 통지도 세는 길을 남겨 둔 것은 알림함의 통지 묶음이 자기 건수를
@@ -1139,10 +1391,14 @@ def unread_count(conn, *, notice=False, user=None, fold=False):
     `fold=True`(이슈 #1321)는 `recent(fold=True)` 가 세우는 줄 단위로 센다 — 미확인 행이 하나라도 있는 접힌
     줄의 수다. 목록이 접어 보이는 자리의 배지는 이것을 써야 「미확인 N건」과 목록의 줄 수가 어긋나지 않는다."""
     reader = _reader(conn, user)
-    base = "FROM notification WHERE " + _UNREAD + " AND " + _class_where(notice)
+    if lanes is not None:
+        cls, cargs = _lane_where(lanes)
+    else:
+        cls, cargs = _class_where(notice), NOTICE_KINDS
+    base = "FROM notification WHERE " + _UNREAD + " AND " + cls
     sql = (f"SELECT COUNT(*) n FROM (SELECT 1 {base} GROUP BY {_FOLD_KEY})" if fold
            else f"SELECT COUNT(*) n {base}")
-    r = conn.execute(sql, (-1 if reader is None else reader, *NOTICE_KINDS)).fetchone()
+    r = conn.execute(sql, (-1 if reader is None else reader, *cargs)).fetchone()
     return r["n"] if r else 0
 
 

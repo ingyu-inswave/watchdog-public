@@ -365,6 +365,23 @@ def test_session_hook_launches_in_repo_path(conn, monkeypatch, tmp_path):
     assert out["hooks"]["rk"][0].startswith("repo.rk.review: 발사함")
 
 
+def test_session_hook_folded_by_its_gate_says_skipped(conn, monkeypatch, tmp_path):
+    """게이트가 접은 세션 훅(`_launch` 가 ok=None)은 초록 행이고 그 줄의 낱말은 「건너뜀」이다(이슈 #20223 r3 판단 65)."""
+    _register(conn, tmp_path, _manifest("""\
+        [[on.merge]]
+        key = "review"
+        action = "session"
+        prompt = "머지된 것을 훑어라"
+        """))
+    batch.sync_repo_jobs(conn, "2026-10-16T01:00:00")
+    _enable(conn, "repo.rk.review")
+    monkeypatch.setattr(batch, "_launch", lambda *a, **k: (None, "게이트 — 발사 안 함: 볼 것 없음", True))
+    lines = batch.run_merge_hooks(conn, "rk", [{"issue_id": tracker.create(conn, "이슈", size="M")}])
+    assert lines == ["repo.rk.review: 건너뜀 — 게이트 — 발사 안 함: 볼 것 없음"] and "안 띄움" not in lines[0]
+    (run,) = _runs(conn, "repo.rk.review")
+    assert run["ok"] == 1
+
+
 # ------------------------------------------------------------------ ⑥ 락 밖 분리 실행(`detach = true`, 이슈 #2380)
 
 DETACH = 'detach = true'

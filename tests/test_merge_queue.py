@@ -216,11 +216,11 @@ def test_handle_request_api_registers_and_notifies(conn, monkeypatch):
     code, text = merge_queue.handle_request_api(iid, "esq-fix", "esq-test 초록")
     assert code == 200 and "/merge" in text
     assert any("[머지 대기]" in e["text"] for e in tracker.logs(conn, iid))
-    # 「머지 대기」 는 통지(`merge`)라 폰엔 안 가고 원장에 보류(`notice`)로 한 건 남는다(이슈 #1231)
+    # 「머지 대기」 는 기록 갈래(`merge`)라 폰엔 안 가고 원장에 알림함만(`lane`)으로 한 건 남는다(이슈 #1231·#20415 판 2)
     assert sent == []
     assert [tuple(r) for r in conn.execute(
         "SELECT kind, gate FROM notification WHERE issue_id=? AND title LIKE '%머지 대기%'", (iid,))] \
-        == [("merge", "notice")]
+        == [("merge", "lane")]
     assert merge_queue.handle_request_api(iid, "esq-fix", "중복")[0] == 400
     assert merge_queue.handle_request_api(iid, "x", "")[0] == 400
     assert merge_queue.handle_request_api(999999, "x", "y")[0] == 404

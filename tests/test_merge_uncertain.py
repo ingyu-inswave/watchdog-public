@@ -137,11 +137,11 @@ def test_orphan_measured_merged_resumes_waiters(conn, repo, resumed, notes, no_p
     assert w["result"]["verdict"] == "ok" and w["result"]["sha"] == merge_sha
     assert w["result"]["settled"] == "measured"
     assert any(t.startswith("[머지 완료(늦은 확인)] feature → develop") for t in _logs(conn, iid))
-    # 끝났다는 통보라 통지(`merge`)다 — 폰엔 안 가고 원장에 보류(`notice`)로 남는다(이슈 #1231)
-    assert not any("머지 완료(늦은 확인)" in n["title"] for n in notes)
+    # 끝났다는 통보라 기록 갈래(`merge`)다 — 폰엔 안 가고 원장에 알림함만(`lane`)으로 남는다(이슈 #1231·#20415 판 2)
+    assert not any("머지 완료(늦은 확인)" in n["title"] + n["body"] for n in notes)
     held = [dict(r) for r in conn.execute(
         "SELECT kind, gate FROM notification WHERE title LIKE '머지 완료(늦은 확인)%'")]
-    assert held == [{"kind": "merge", "gate": "notice"}]
+    assert held == [{"kind": "merge", "gate": "lane"}]
     assert "skipped" not in out
     assert _any_uncertain_note(conn) == 0, "머지됨으로 잰 일은 「확인 불가」 알림을 안 낸다"
 
@@ -217,7 +217,8 @@ def test_orphan_measured_unmerged_failed_no_repair(conn, repo, monkeypatch, note
     assert w["state"] == "failed" and w["result"]["settled"] == "measured"
     assert any(t.startswith("[머지 실패] feature") for t in _logs(conn, iid))
     # 실패는 요구(`merge_fail`)라 통지 보류에 안 걸리고 폰에 간다(이슈 #1231)
-    assert [n["kind"] for n in notes if "머지 실패(확인 불가 뒤 잼)" in n["title"]] == ["merge_fail"]
+    # 나가는 알림은 꼴 손질을 거쳐 제목·본문이 gist 로 바뀐다(이슈 #20415 판 3) — 원장 행이 아니라 note 를 보므로 gist 로 짚는다
+    assert [n["kind"] for n in notes if "확인 불가였던 머지가 결국 실패했다" in n["title"] + n["body"]] == ["merge_fail"]
     assert _any_uncertain_note(conn) == 0, "실패로 잰 일은 「확인 불가」 알림을 안 낸다"
 
 

@@ -1019,7 +1019,13 @@ else
     else
         say "  $console_unit 가 이미 떠 있고 바뀐 것이 없다 — 재기동하지 않았다"
     fi
+    # 화면에서 끈 타이머(끈 기록 — 엔진은 기록에 없다)는 되살리지 않는다. 읽지 못하면 빈 글이라 다 시작한다(스스로 고침이 우선)
+    off_out="$("$UNITS" off 2>/dev/null || true)"
     for t in "${timers[@]}"; do
+        if grep -qxF -- "$t" <<< "$off_out"; then
+            say "  $t — 화면에서 꺼 둔 타이머라 시작하지 않았다"
+            continue
+        fi
         systemctl --user is-active --quiet "$t" || { systemctl --user start "$t"; say "  $t 를 시작했다"; }
     done
     base="$("$WD" url)"

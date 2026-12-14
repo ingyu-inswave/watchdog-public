@@ -124,7 +124,7 @@ def test_old_hook_request_lives_thirty_minutes(conn, sent, monkeypatch):
     assert _tick(conn, NOON + _min(30)) == [] and len(sent) == 1               # 다시 알림이 마감 알림과 겹치지 않는다
     assert permask.api_state(conn, obj["id"])[1]["state"] == "expired"
     permask.expire(conn, obj["id"])
-    assert [n["title"] for n in sent] == ["권한 요청: probe", "권한 요청 마감 지남: probe"]
+    assert [n["title"] for n in sent] == ["답 필요 · 권한 요청: probe", "답 필요 · 권한 요청 마감 지남: probe"]
 
 
 def test_old_hook_quiet_request_lives_until_after_the_quiet_hours(conn, sent, monkeypatch):
@@ -180,8 +180,8 @@ def test_again_after_thirty_minutes_and_only_once(conn, sent, monkeypatch):
     assert len(_tick(conn, NOON + _min(30))) == 1
     n = sent[-1]
     url = config.console_url(config.OPS_SVC_BASE, f"/perm/{obj['key']}")
-    assert (n["kind"], n["title"], n["url"], n["prio"]) == ("perm_ask", "권한 요청 — 30분째 답 없음: probe", url, 4)
-    assert n["body"] == FIELDS["tool_input"]["command"]
+    assert (n["kind"], n["title"], n["url"], n["prio"]) == ("perm_ask", "답 필요 · 권한 요청 — 30분째 답 없음: probe", url, 4)
+    assert n["body"] == FIELDS["tool_input"]["command"] + "\n→ 권한 요청"      # 꼴 손질(판 3) — 갈 곳 줄
     assert n["actions"] == [{"action": "view", "label": "열기", "url": url}]
     for m in (35, 60, 61, 300):
         assert _tick(conn, NOON + _min(m)) == []
@@ -198,7 +198,7 @@ def test_request_that_never_reached_the_phone_goes_out_when_quiet_ends(conn, sen
         when += _min(5)
     assert sent == [] and _ledger(conn, obj["id"]) == []
     assert len(_tick(conn, MORNING)) == 1
-    assert [n["title"] for n in sent] == ["권한 요청 — 4시간 9분째 답 없음: probe"]
+    assert [n["title"] for n in sent] == ["답 필요 · 권한 요청 — 4시간 9분째 답 없음: probe"]
     for m in range(5, 30, 5):
         assert _tick(conn, MORNING + _min(m)) == []
     assert _ledger(conn, obj["id"]) == []                                      # 아침 것은 첫 알림이다 — 다시 알림은 아직이다
@@ -234,7 +234,8 @@ def test_failed_resends_do_not_pile_up_rows(conn, monkeypatch):
 
 
 @pytest.mark.parametrize("key,value", [("notify.mute_kinds", "perm_ask"), ("notify.deliver", "perm_ask=off"),
-                                       ("notify.deliver", "perm_ask=digest"), ("notify.min_prio", "5")])
+                                       ("notify.deliver", "perm_ask=digest"), ("notify.min_prio", "5"),
+                                       ("notify.lane.ask", "inbox")])
 def test_blocked_kind_writes_no_rows(conn, sent, monkeypatch, key, value):
     """사람이 이 종류를 막아 두었으면 시도하지 않는다 — 회차마다 막힌 행이 쌓이지 않는다."""
     _at(monkeypatch, NOON)

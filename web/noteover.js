@@ -23,6 +23,12 @@
     return u.href;
   }
   var stack = [], skip = 0;      /* 열린 판들 {d, f, src, at, base, own, done}, 우리가 일으킨 popstate 수 */
+  /* 판이 열린 동안 밑 화면 위쪽에 줄이 끼면(「새 변경 있음」 web/fresh.js) 브라우저 스크롤 고정이 보던 자리를 지킨다. 그런데 판을 걷으며 열기 전
+     기록 칸으로 돌아가면 브라우저가 그 칸에 적어 둔 옛 스크롤 값을 되살려 보던 자리가 줄 높이만큼 밀린다(이슈 #20327). 그래서 판을 여는 동안
+     열기 전 칸의 스크롤 되살리기를 끄고, 판이 다 걷히면 원래 값으로 돌린다 — 되살리기 방식은 기록 칸마다 따로 적힌다 */
+  var sr0 = null;
+  function keepScroll(){ if (sr0 === null) { sr0 = history.scrollRestoration; history.scrollRestoration = 'manual'; } }
+  function giveScroll(){ if (!stack.length && sr0 !== null) { history.scrollRestoration = sr0; sr0 = null; } }
   var DONE_MS = 1500;      /* 판 안 「답했다」를 보이는 시간 */
   /* 밑 화면 토스트가 서 있는 시간은 공용 손맛 모듈 `esqFeel.K.note`(web/feel.js) 한 곳이다 — 모듈 없는 대역(node 시험)에서만 같은 값으로 물러선다 */
   function noteMs(){ var f = window.esqFeel; return f ? f.K.note : 4000; }
@@ -36,7 +42,8 @@
     stack.splice(i, 1);
     var back = o.own && at() === o.own;
     o.d.remove();
-    if (back) { skip++; return window.navigation.traverseTo(o.base).finished.catch(function(){ skip = 0; }); }
+    if (back) { skip++; return window.navigation.traverseTo(o.base).finished.catch(function(){ skip = 0; }).then(giveScroll); }
+    giveScroll();
   }
   /* 그 iframe 창을 든 판을 닫는다 — 판 안 화면의 「뒤로」가 부른다. 판 안이 아니면 false */
   function shut(win){
@@ -105,7 +112,7 @@
     document.body.appendChild(d);
     d.showModal();
     stack.push(o);
-    if (o.base) { history.pushState(history.state, ''); o.own = at(); }
+    if (o.base) { keepScroll(); history.pushState(history.state, ''); o.own = at(); }
     return true;
   }
   /* 그 iframe 창을 든 판이 있나 — 판 안 화면이 Esc 를 판에 넘길지 정할 때 읽는다(web/stageback.js `inOver`, 이슈 #20252 판 4) */

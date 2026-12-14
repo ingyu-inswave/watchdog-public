@@ -233,7 +233,8 @@ def test_reason_key_is_not_seen_by_sinks(monkeypatch, conn):
     seen = []
     _sinks(monkeypatch, {"a": lambda n: False, "b": lambda n: seen.append(set(n)) or False})
     notify.emit("batch", "키", prio=5, conn=conn)
-    assert seen == [{"kind", "title", "body", "url", "prio", "tags", "seq", "cls", "slot"}]   # 갈래·표지(이슈 #20072)
+    assert seen == [{"kind", "title", "body", "url", "prio", "tags", "seq", "cls", "slot",   # 갈래·표지(이슈 #20072)
+                     "lane", "mode", "shaped"}]                                          # 관심사 갈래·받는 방식(#20415 판 2)·꼴 손질 표시(판 3)
 
 
 # ── 화면 조각 ─────────────────────────────────────────────────────────────────

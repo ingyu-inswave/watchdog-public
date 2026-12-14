@@ -206,6 +206,7 @@ def check(now=None):
         return True, (f"초안 {len(rows)}통 — 이름 부를 회신 없음"
                       f"(재고 {shelf}·보고용 {others}){tail}")
     notify.emit("mail_draft", title, body=body, url=DRAFTS_URL, prio=3,
+                about="임시보관함 초안", gist=title,
                 # 날짜를 키에 넣어 하루 1건 — 같은 초안이 며칠 묵어도 매일
                 # 한 번만 부른다(끝낼 때까지 조용해지지도 않는다).
                 dedup=f"mail-draft-{now.astimezone().date().isoformat()}")

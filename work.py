@@ -19,6 +19,8 @@ import sys
 import threading
 import time
 
+import wdhome
+
 LOCAL_EXECUTOR = "local"
 
 # 일 종류는 닫힌 목록이다(하위 설계 2 의 3.1). 목록 밖은 `refused`.
@@ -167,6 +169,7 @@ class _Ledger:
     def _open(self):
         import tracker
         path = tracker.DB_PATH
+        wdhome.refuse_live_in_test(path, "트래커 DB")   # 이슈 #20411
         conn = sqlite3.connect(path, timeout=DB_WAIT_SEC)
         conn.row_factory = sqlite3.Row
         return conn, path

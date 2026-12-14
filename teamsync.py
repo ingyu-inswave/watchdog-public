@@ -1183,6 +1183,9 @@ def _purge(conn, first, last, iids):
                      " (SELECT id FROM issue_merge WHERE new_issue_id BETWEEN ? AND ?)", span)
         conn.execute("DELETE FROM issue_merge WHERE new_issue_id BETWEEN ? AND ?", span)
         conn.executemany("DELETE FROM issue WHERE id=?", [(i,) for i in team_ids])
+        # 팀 작업 사본(이슈 #20223 판 3) — 이슈 번호대가 아니라 서버 작업 id 라 통째로 걷는다. 남기면 떠난 콘솔의 배치 화면에 팀 작업이 선다.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_tjob'").fetchone():
+            conn.execute("DELETE FROM team_tjob")
         conn.execute(f"DELETE FROM setting WHERE key IN ({', '.join('?' for _ in LEAVE_RESET_KEYS)})",
                      LEAVE_RESET_KEYS)
     for iid in iids:

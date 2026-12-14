@@ -159,7 +159,7 @@ def test_process_contention_verdict_notifies_without_repair(conn, repo,
     monkeypatch.setattr(merge_worker, "launch_repair",
                         lambda *a, **kw: launched.append(a))
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg: notes.append((title, msg)))
+                        lambda row, title, msg, **_kw: notes.append((title, msg)))
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "feature", "초록")
     tracker.merge_req_mark(conn, rid, "approved", "")
@@ -200,7 +200,7 @@ def test_final_merge_contention_is_classified_too(conn, repo, monkeypatch):
     monkeypatch.setattr(merge_worker, "launch_repair",
                         lambda *a, **kw: launched.append(a))
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg: notes.append((title, msg)))
+                        lambda row, title, msg, **_kw: notes.append((title, msg)))
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "feature", "초록")
     tracker.merge_req_mark(conn, rid, "approved", "")
@@ -290,6 +290,6 @@ def test_repair_title_knows_contention(conn, monkeypatch):
     titles = []
     monkeypatch.setattr(merge_worker, "_worktree_for", lambda *a: None)
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg: titles.append(title))
+                        lambda row, title, msg, **_kw: titles.append(title))
     merge_worker.launch_repair(row, "contention", "x")
     assert titles == ["머지 경합"]

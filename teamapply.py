@@ -42,7 +42,7 @@ _LIVE = ("pending", "sending")   # 아직 서버에 안 간 보낼 칸 줄
 class Ctx:
     """넣기 한 묶음의 문맥. `after` 는 커밋 뒤에 할 일 —
     `("resume", iid, by)`·`("notify", title, body, iid)`·`("notify_decision", title, body, iid, did)`·
-    `("merged", iid, branch, sha)`·`("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다."""
+    `("merged", iid, branch, sha)`·`("notify_job", 제목, 본문, 주소, 중복 키)`·`("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다."""
     ranges: dict
     me: str
     after: list
@@ -259,6 +259,20 @@ def apply_setting(conn, row):
     conn.execute("INSERT INTO setting(key, value, updated) VALUES(?, ?, ?)"
                  " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
                  (f"team.srv.{row['key']}", str(row.get("value") if row.get("value") is not None else ""), now))
+
+
+def apply_tjob(conn, change, data, ctx):
+    """팀 작업 일지 행(이슈 #20223 판 3) — 사본 `team_tjob` 에 넣고(지금 상태 셋은 그대로), 끝난 결과가 나쁜 쪽으로 바뀐 행이면
+    알림을 쌓는다(`teamjobs.result_notice` — `fields` 에 `last_result` 가 든 행만이라 켜기·일정 행이 되풀이 알리지 않는다).
+    앞 상태는 서버가 `prev_result`(끝난 결과만)로 싣고 오므로 도는 중·못 읽음 같은 중간 상태가 앞 상태를 덮지 않는다.
+    다시 받기(`ctx.seen`)면 받은 작업 id 를 `("team_tjob", id)` 로 더한다."""
+    import teamjobs  # 함수 안 — 맨 위는 가볍게 둔다
+    teamjobs.upsert_journal(conn, data)
+    if ctx.seen is not None:                      # 세대가 바뀌어 다시 받는 중 — 오지 않은 작업은 `teampull.resync` 가 걷는다
+        ctx.seen.add(("team_tjob", int(data["id"])))
+    got = teamjobs.result_notice(data, change.get("fields"))
+    if got is not None:
+        ctx.after.append(("notify_job",) + got)
 
 
 # ── 레포·프로젝트 부딪힘(판 E 3.6) ────────────────────────────────────
@@ -495,6 +509,8 @@ def apply(conn, change, ctx):
             apply_person(conn, data)
     elif entity == "setting":
         apply_setting(conn, data)
+    elif entity == "tjob":
+        apply_tjob(conn, change, data, ctx)
 
 
 # ── 커밋 뒤 ───────────────────────────────────────────────────────────
@@ -524,8 +540,17 @@ def run_after(conn, ctx):
                 batch.resume_on_merge(iid, sha, branch=branch, conn=conn, wake_self=False)
             elif kind == "notify":
                 _, title, body, iid = item
+                # 이슈 알림이라 about="" — 손질이 `#N <이슈 제목>` 을 짓는다. gist 는 제목에서 `#N 이 ` 머리를 뺀 말(이슈 #20415 판 3)
+                lead = f"#{iid} 이 "
                 notify.emit_detail("team", title, body=body or "", url=f"{config.OPS_SVC_BASE}/issues/{iid}",
-                                   issue_id=iid)
+                                   issue_id=iid, lane="result", about="",
+                                   gist=title[len(lead):] if title.startswith(lead) else title)
+            elif kind == "notify_job":
+                _, title, body, url, dedup = item
+                import teamjobs
+                about, gist = teamjobs.notice_shape(title)
+                notify.emit("team", title, body=body or "", url=url, prio=4, tags=["warning"], dedup=dedup,
+                            about=about, gist=gist)
             elif kind == "notify_decision":
                 import batch
                 _, title, body, iid, did = item

@@ -709,6 +709,8 @@ def test_owner_change_turns_off(env):
         assert wait_until(lambda: relay.HUB.get(run.bob) is None, 5)
         assert state_is(c, "off")
         assert len(env.notes) == 1 and env.notes[0][0] == "other" and "토큰 주인" in env.notes[0][1]
+        kw = env.notes[0][2]
+        assert kw.get("lane") == "alert" and kw.get("url", "").endswith("/settings#relay-card") and kw.get("gist")
         time.sleep(0.3)
         assert len(env.notes) == 1                      # 꺼진 뒤에는 다시 걸지 않는다
     finally:

@@ -64,8 +64,8 @@ def test_issue_lookup_and_hash(conn, two):
     tid, token = conntoken.issue(conn, a, "타워")
     assert token.startswith("wdc_") and len(token) > 40
     row = conntoken.lookup(conn, token)
-    assert row == {"id": tid, "user_id": a, "login": "alice", "label": "타워",
-                   "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest()}
+    assert row == {"id": tid, "user_id": a, "login": "alice", "label": "타워", "kind": "person",
+                   "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(), "repo": ""}
     assert conntoken.token_hash(token) == row["token_hash"]
     for bad in ("", "wdc_", "wdc_nope", "wde_" + token[4:], token + "x", None):
         assert conntoken.lookup(conn, bad) is None

@@ -10,13 +10,14 @@ import issues
 import next_view as nv
 import notify
 import tracker
+from helpers import notices_to_phone
 
 from test_next_view import (_head, _live, _ok_sessions, alive, conn)  # noqa: F401 — 픽스처 재사용
 
 
 def _backstop_rows(c, iid):
     return [dict(r) for r in c.execute(
-        "SELECT kind, title, url, prio, gate, dedup FROM notification WHERE issue_id=? AND kind='launch_blocked'"
+        "SELECT kind, title, url, prio, gate, dedup, refs FROM notification WHERE issue_id=? AND kind='launch_blocked'"
         " ORDER BY id", (iid,))]
 
 
@@ -27,6 +28,7 @@ def _rounds(c, iid, n):
 
 
 def test_backstop_sends_a_todo_notification_once_per_round_count(conn):
+    notices_to_phone()      # `launch_blocked` 는 기록 갈래 — 공장값 알림함만이면 dedup 앞에서 막힌다(#20415 판 2)
     iid = tracker.create(conn, "S 이슈", size="S")
     _rounds(conn, iid, issues.MAX_AUTO_CHAIN)
     line = issues.backstop_skip(conn, iid, issues.MAX_AUTO_CHAIN)
@@ -35,6 +37,7 @@ def test_backstop_sends_a_todo_notification_once_per_round_count(conn):
     assert len(rows) == 1, rows
     r = rows[0]
     assert r["kind"] == "launch_blocked" and "launch_blocked" not in notify.NOTICE_KINDS     # 「내가 할 일」 쪽
+    assert notify.row_lane(r) == "alert"           # 스스로 멈춘 것은 이상 갈래(종류 기본은 기록 — 호출부가 올린다, #20415 판 3)
     assert f"#{iid}" in r["title"] and "백스톱" in r["title"]
     assert r["url"].endswith(f"/issues/{iid}") and r["prio"] >= 4
     # 같은 회차 수로 또 걸리면(머지 깨우기 재시도 등) 되풀이하지 않는다

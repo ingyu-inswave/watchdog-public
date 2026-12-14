@@ -174,6 +174,25 @@ def test_sync_creates_disabled_and_seeds_schedule(conn, tmp_path):
     assert len(tracker.batch_jobs_of_repo(conn, "rk")) == 2
 
 
+def test_fork_repo_does_not_read_inherited_jobs(conn, tmp_path):
+    """fork 는 fork 선언(`fork.toml`)만 읽는다 — 같은 클론의 원 저장소 선언 작업은 물려받지 않는다(설계서 2.6)."""
+    clone = _register(conn, tmp_path, _manifest(NIGHTLY), key="up")    # 원 저장소 선언(repo.toml, NIGHTLY)
+    fork_toml = ".watchdog/fork.toml"
+    (clone / fork_toml).write_text(MINIMAL, encoding="utf-8")
+    _git(clone, "add", fork_toml)
+    _git(clone, "commit", "-q", "-m", "fork manifest")
+    _git(clone, "push", "-q", "origin", "develop")
+    repos.add(conn, "fk", github="o/fk", base="develop", manifest_path=fork_toml)
+    repos.bind(conn, "fk", "local", str(clone))
+    config.repos_reload()
+    batch.sync_repo_jobs(conn, "2026-10-16T03:00:00")
+    assert repos.manifest(conn, "fk") is not None  # fork.toml 을 읽어 검증했다 — 읽기 실패로 빈 목록이 되는 길을 막는다
+    assert tracker.batch_jobs_of_repo(conn, "fk") == []
+    # 양 상태: 기본 선언 자리를 읽는 `up` 에는 선다 — 위 빈 결과가 그물이 비어서가 아님을 보인다.
+    assert _job(conn, "repo.up.nightly") is not None
+    assert _job(conn, "repo.fk.nightly") is None
+
+
 def test_sync_renames_a_row_to_its_declaration(conn, tmp_path):
     """이름은 선언 소유다(이슈 #20121). 사람이 정한 켜짐과 시각은 그대로다."""
     clone = _register(conn, tmp_path, _manifest(NIGHTLY))

@@ -52,7 +52,7 @@ def _halt_by(conn, iid, branch="b-red"):
 def _side_effects(monkeypatch):
     notes, launched = [], []
     monkeypatch.setattr(merge_worker, "_notify",
-                        lambda row, title, msg, kind="merge_fail", dedup="": notes.append((title, msg, kind)))
+                        lambda row, title, msg, kind="merge_fail", dedup="", **_kw: notes.append((title, msg, kind)))
     monkeypatch.setattr(merge_worker, "launch_repair",
                         lambda row, verdict, detail, worktree="": launched.append((row["id"], verdict)))
     return notes, launched

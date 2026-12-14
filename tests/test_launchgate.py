@@ -273,14 +273,15 @@ def test_park_off_sites():
 
 
 def test_every_call_site_names_its_path():
-    """발사 자리마다 길을 밝힌다 — 정본은 `tracker.launch_queue` 주석의 열둘이다. 자리가 늘면 그 주석과 이 표를 함께 고친다."""
+    """발사 자리마다 길을 밝힌다 — 정본은 `tracker.launch_queue` 주석의 열셋이다. 자리가 늘면 그 주석과 이 표를 함께 고친다."""
     assert _call_sites() == {
         ("issues", "launch_ready_now"): "queue", ("issues", "handle_close_api"): "event",
         ("issues", "_continue_round"): "own", ("issues", "handle_handoff_api"): "event",
         ("issues", "_spawn_fire"): "event", ("issues", "handle_coord_launch_api"): "own",
         ("batch", "resume_on_push"): "event", ("batch", "_launch_waiter"): "event",
         ("batch", "_wake_same_issue"): "by", ("batch", "resume_on_decision"): "answer",
-        ("batch", "resume_on_acct"): "by", ("console", "_launch_for_comment"): "hand"}
+        ("batch", "resume_on_acct"): "by", ("console", "_launch_for_comment"): "hand",
+        ("issues", "_wake_unblocked"): "event"}
 
 
 # ── 계정 여유(이슈 #20259) ────────────────────────────────────────────

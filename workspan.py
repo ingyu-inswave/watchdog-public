@@ -684,7 +684,9 @@ def _send_end(conn, work, *, now=None, emit=None):
     send = emit or notify.emit
     return bool(send("work_done", title, body=done_body(work),
                      url=f"{config.OPS_SVC_BASE}/issues/{first}#lineage", issue_id=first,
-                     dedup=key, tags=["checkered_flag"], now=now))
+                     dedup=key, tags=["checkered_flag"], now=now,
+                     about="", gist=("다시 열렸던 일이 또 끝났다" if work["reopen"] else "일이 끝났다")
+                     + f" — 이슈 {sum(1 for m in work['members'] if m['blocking'])}건이 모두 닫혔다"))
 
 
 def notify_end(conn, iid, *, now=None, emit=None):
