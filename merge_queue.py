@@ -2473,7 +2473,7 @@ def push_pending_cached(repo=PUSH_REPO):
 
 
 def push_pending_peek(repo=PUSH_REPO):
-    """열 때 받기(`fetchstate`) 용(옛 「지금」 화면, 이슈 #1214) — `push_pending_cached` 와 같은 캐시 키를 **기다리지 않고** 읽는다.
+    """열 때 받기(`fetchstate.kick`, 이슈 #1214·#1374)와 머지 큐 조각(`queue_facts`) 용 — `push_pending_cached` 와 같은 캐시 키를 **기다리지 않고** 읽는다.
 
     캐시가 아예 없으면(첫 기동·만료 뒤 지움) `cache.cached_nowait` 가 백그라운드 수집을 걸고 `(None, "")` —
     「push 확인 중」. 첫 화면이 `git fetch`(최대 60초)를 물면 안 된다. 절대 동기 `git fetch` 를 부르지 않는다."""

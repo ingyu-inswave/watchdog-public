@@ -2,8 +2,8 @@
 
 받기는 머지 큐와 **같은 명령**(`git fetch -q origin`, `--prune` 없음 — 결정 64)이고 같은 저장소별 캐시
 (`merge-push-pending-<키>`, 60초 SWR)를 함께 쓴다. 받기 한 번은 늘 `merge_queue.push_pending` 의 fetch
-한 줄을 지나 여기 `fetch` 로 온다 — 그래서 `push_pending_cached`(/merge 화면)·`push_pending_peek`(옛 「지금」·
-열 때 받기)·`handle_push`(push 단추, 캐시 없음)·`fetch_now`(「지금 받기」)가 모두 **한 수열**로 센다.
+한 줄을 지나 여기 `fetch` 로 온다 — 그래서 `push_pending_cached`(/merge 화면)·`push_pending_peek`(열 때 받기 `kick` —
+이슈 목록·`/code`·`/o`·원격 변경 화면 — 와 머지 큐 조각)·`handle_push`(push 단추, 캐시 없음)·`fetch_now`(「지금 받기」)가 모두 **한 수열**로 센다.
 
 기록은 메모리에만 둔다(저장소마다 번호·성공 시각·시도 시각·실패 한 줄·마지막 받기 하나의 결과). 이력은
 남기지 않는다 — 콘솔이 다시 켜지면 번호가 0 부터라 옛 `fetched=` 문장은 서지 않는다(결정 17).

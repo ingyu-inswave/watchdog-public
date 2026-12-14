@@ -13,14 +13,9 @@
 - 세션 목록을 아직 못 모았거나 잇달아 실패했으면(`sessionlist.list_state`) 세션 행이 0이라 진행 이슈 전부가 「산 세션
   없음」으로 보인다 — 그때는 카드를 비우고 알림만 낸다(거짓 멈춤 방지)."""
 import datetime as dt
-import time
 
 import batch
-import config
 import flow
-import merge_queue
-import plugin_registry
-import recent
 import sessionlist as sl
 import tracker
 import ui
@@ -28,7 +23,6 @@ import ui
 STALL_RED_DAYS = 7          # 이만큼 멈췄으면 빨간 굵은 글(계획 D5)
 CHAIN_CAP = 20              # 「끝나면 →」 사슬을 이만큼 걷고 멈춘다(계획 D6)
 WAIT_MERGE = batch.WAIT_MERGE_TAG
-SLOT_WORD = "응답 없음"     # 슬롯 경고 낱말 — 현황 슬롯 알약 「멈춤(JVM 생존)」과 겹치지 않게(용어집)
 
 _NEXT_SQL = ("SELECT id, title, tags, parent_id, state, launch_model, launch_effort, "
              "EXISTS(SELECT 1 FROM issue_session s WHERE s.issue_id=issue_task.id) AS has_sess FROM issue_task WHERE state<>'done' AND is_req=0 AND id<>? AND "
@@ -177,80 +171,3 @@ def build(conn, *, now=None, viewer=None):
         r["next"] = next_pans(conn, r["iid"]) if r.get("iid") is not None else []
     m.update(sess=sess, note=note, old=bool(stale), at=at)
     return m
-
-
-# ── 오른쪽 단: 결정·머지 한 줄과 경고(계획 D8·D9) ─────────────────────────────
-
-def _snapshot_problems(snap, now_ts):
-    """감시 스냅숏 경고 — 낡았으면(없거나 시각을 못 읽음 포함) 그 한 줄만 내고 점검·슬롯은 보지 않는다(낡은 값으로
-    「실패」를 말하면 거짓이다). 싱싱하면 실패한 점검을 한 줄로, 도달한 머신의 응답 없는 슬롯을 하나씩."""
-    if not isinstance(snap, dict):
-        return [("감시 스냅숏 없음", "/infra/check")]
-    try:
-        age = now_ts - float(snap["ts"])
-    except (KeyError, TypeError, ValueError):
-        age = None
-    if age is None or age < 0 or age > config.SNAPSHOT_STALE_SEC:
-        word = f"감시 스냅숏 낡음 — {int(age // 60)}분 전 수집" if age is not None and age >= 0 else "감시 스냅숏 낡음"
-        return [(word, "/infra/check")]
-    out = []
-    bad = [(c.get("name") or "?") if isinstance(c, dict) else "?"
-           for c in snap.get("checks") or () if not isinstance(c, dict) or not c.get("ok")]
-    if bad:
-        out.append(("점검 실패 — " + " · ".join(str(b) for b in bad), "/infra/check"))
-    for h in snap.get("hosts") or ():
-        if not isinstance(h, dict) or not h.get("reachable"):
-            continue                    # 도달 불가 머신은 점검이 이미 말한다
-        for sl_ in h.get("slots") or ():
-            if isinstance(sl_, dict) and not sl_.get("alive"):
-                out.append((f"슬롯 {SLOT_WORD} — {h.get('label') or '?'} 슬롯 {sl_.get('slot')}", "/infra/check"))
-    return out
-
-
-def problems(conn, snap, *, now_ts=None):
-    """경고 줄 재료 [(글, 갈 곳)] — 머지 정지 → 스냅숏 낡음 → 점검 실패 → 응답 없는 슬롯. `side` 의 `problems` 와 같은 값이고,
-    push peek 없이 이것만 읽는다(옛 「지금」 손댈 것 경고 갈래, 이슈 #2349 Task 6). 현황 제공자(`infra`)가 없으면 스냅숏 줄은
-    없다 — 제공자 없는 설치엔 스냅숏이 없는 것이 정상이다."""
-    out = [(f"머지 큐 정지 — {name}", "/merge") for name in recent.merge_signal(conn)[1]]
-    if plugin_registry.PROVIDERS.get("infra") is None:
-        return out
-    return out + _snapshot_problems(snap, time.time() if now_ts is None else now_ts)
-
-
-def side(conn, snap, *, now_ts=None):
-    """오른쪽 단 재료 — `decisions`(밀어 두지 않은 열린 결정 합)·`merges`(대기+승인+도는 요청)·`push`(등록 저장소 대기 커밋 합, 하나라도
-    모르면 None)·`push_err`(첫 오류)·`problems`([(글, 갈 곳)], 머지 정지 → 스냅숏 낡음 → 점검 실패 → 응답 없는 슬롯).
-    「머지·내보내기」 저장소 행(#2415)은 `repos`·`repo_titles`(`repo_rows`)를 읽는다. 옛 머지·push 한 행 제목 재료(승인 대기
-    수·머지 실패 이슈 수·마지막 머지 시각, #2349 판단 75)는 그 행이 저장소 행으로 바뀌어 걷었다(#2415 리뷰 반영).
-    스냅숏 줄은 현황 제공자(`infra`)가 있을 때만 — 제공자 없는 설치엔 스냅숏이 없는 것이 정상이다."""
-    decisions = tracker.pending_decision_total(conn)   # 밀어 둔 결정은 뺀다(이슈 #1936)
-    merges = sum(len(tracker.merge_reqs(conn, st)) for st in ("waiting", "approved", "running"))
-    push, push_err = 0, ""
-    # 지금 쪽은 `push` 를 그리지 않지만 이 엿보기가 백그라운드 `git fetch` 를 건다 — `codestage_facts` 가 읽는 로컬
-    # `origin/<base>` 를 새로 두는 것이 이 부름이라 걷지 않는다(#2415 판단 15).
-    for k in merge_queue.push_repos():
-        n, err = merge_queue.push_pending_peek(k)
-        if err and not push_err:
-            push_err = err
-        push = None if (push is None or n is None) else push + n
-    problems_ = problems(conn, snap, now_ts=now_ts)
-    repos, repo_titles = repo_rows(conn)
-    return {"decisions": decisions, "merges": merges, "push": push, "push_err": push_err, "problems": problems_,
-            "repos": repos, "repo_titles": repo_titles}
-
-
-def repo_rows(conn, now=None):
-    """「머지·내보내기」 저장소 행 재료(이슈 #2415 Task 6, R15) — (`codestage_facts.repo_rows` 의 `RepoStage` 목록, 끝 단계 전
-    머지가 걸린 이슈의 `{id: 제목}`). 못 읽으면 (그 예외, {}) — 그리는 쪽이 「머지·내보내기를 못 읽었다」 줄로 접는다. git 은
-    `codestage_facts` 가 `deploymark` 기억으로만 친다(fetch 없음)."""
-    import codestage_facts  # 지연 import — 쪽을 그릴 때만 싣는다
-    try:
-        repos = codestage_facts.repo_rows(conn, now or dt.datetime.now())
-    except Exception as e:  # noqa: BLE001 — 저장소 행이 지금 쪽을 죽이면 안 된다
-        return e, {}
-    ids = {int(x["iid"]) for rs in repos for x in rs.get("notyet") or ()}
-    try:
-        titles = {i: m["title"] for i, m in tracker.issue_meta_map(conn, ids).items()} if ids else {}
-    except Exception:       # noqa: BLE001 — 제목은 덧정보다(없으면 번호만)
-        titles = {}
-    return repos, titles

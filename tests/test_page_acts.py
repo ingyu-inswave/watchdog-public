@@ -331,3 +331,12 @@ def test_phone_hides_body_handles_and_lifts_the_hidden_menu():
     menu = _decls(phone, "body:not(.nochrome,.slot) .wf-tools[open]:has(>summary[data-pc])>.rmenu")
     assert menu["position"] == "fixed" and menu["top"] == "auto" and "121px" in menu["bottom"]
     assert _decls(phone, ".fabact[aria-current]")["background"] == "var(--sel-bg)"
+
+
+def test_phone_fab_cell_names_wrap_at_spaces():
+    """폰 ＋ 메뉴 칸 이름은 띄어쓰기 자리에서 꺾는다 — 「인박스에 던지 / 기」(#20206).
+    keep-all 이 낱말 안 꺾임을 막고, 칸(75px)보다 긴 낱말만 anywhere 가 글자 사이에서 꺾는다."""
+    phone = "".join(_blocks(ui.CSS, PHONE_TOUCH))
+    d = _decls(phone, ".fabact .fabn")
+    assert d["word-break"] == "keep-all"
+    assert d["overflow-wrap"] == "anywhere"

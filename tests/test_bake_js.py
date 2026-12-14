@@ -128,6 +128,22 @@ _ROWS = '<div class="rows">' + "".join(
     f'<div class="row-sub">진행 · <span class="msr">check</span> 하루 <span class="tag">repo</span> <span class="tag">화면</span></div></div></div>' for n in range(1, 9)) + "</div>"
 _ROWS += '<div data-band="lime"></div>'
 
+# 코드 알약이 든 글줄(이슈 #20205) — 리눅스 크로미움은 배율이 1 보다 큰 화면에서 descent 를 내림한 시스템 글꼴의 ascent 1 화소를 descent 로
+# 빌려 주고, 그림 안(배율 1)과 웹 글꼴은 안 빌린다. 알약은 빌리고 본문은 안 빌리는 `monospace` 크기 짝을 그 자리 canvas 로 골라 세운다(판정은
+# `web/bake.js` 의 `lent` 와 같은 식이되 경계에서 먼 크기만 고른다. 시스템 글꼴이라
+# 기계마다 크기가 다르다 — 짝이 없으면 `data-pair="none"` 을 달고 시험은 건너뛴다). 줄 높이가 같으면 알약 상자가 본문 줄 상자 아래로 넘쳐, 화면에서는
+# 줄마다 1 화소 더 늘어난다. 끝 줄의 띠가 그 쌓임을 잰다
+_PILLS = '<p id="pl">' + "<br>".join(f"줄 {n} <code>pill_{n}()</code> 끝" for n in range(1, 13)) + ' <span data-band="aqua">끝줄</span></p>'
+_PILLS_CSS = ('#pl{font-family:monospace;line-height:20px;margin:8px} #pl code{font-family:monospace;padding:1px 5px;background:#eee}'
+              '[data-band=aqua]{background:#0ff;color:#0ff}')
+_PILLS_SETUP = ("var pen=document.createElement('canvas').getContext('2d'),z=devicePixelRatio,pair;"
+                "function at(px){pen.font=px+'px monospace';return pen.measureText('x')}"
+                "function lent(px){var m=at(px*z),b=at(px*z*64);"
+                "return (m.fontBoundingBoxDescent-b.fontBoundingBoxDescent/64)-(m.fontBoundingBoxAscent-b.fontBoundingBoxAscent/64)}"
+                "for(var c=10;c<=14&&!pair;c+=0.5)if(lent(c)>1.2)for(var q=c+3;q<=c+6&&!pair;q+=0.5)if(lent(q)<0.8)pair=[c,q];"
+                "if(pair){pl.style.fontSize=pair[1]+'px';document.querySelectorAll('#pl code').forEach(function(e){e.style.fontSize=pair[0]+'px'})}"
+                "else pl.setAttribute('data-pair','none')")
+
 # 닫힌 접이 속의 떠 있는 판 — 자리를 물으면 브라우저가 그 속을 새로 짠다(요소 1만 개 목록에서 굽기의 3분의 1이었다)
 _LOCKED = '<details id="dt"><summary>⋯</summary><div class="pop">속 글</div></details><p>밖</p>'
 
@@ -135,7 +151,7 @@ _SETUP = {
     "hands": "v.scrollTop=90;h.scrollLeft=200;i1.value='가나다라';i1.focus();i1.setSelectionRange(1,3)",
     "gone": "window.gone=function(){document.getElementById('list').remove();document.body.style.background='#f00'}",
     "locked": "var f=Element.prototype.getBoundingClientRect;Element.prototype.getBoundingClientRect=function(){if(this.closest('.pop'))window.asked=(window.asked||0)+1;return f.call(this)}",
-    "foldpast": "scrollTo(0,500)", "focus": "fi.focus()",
+    "foldpast": "scrollTo(0,500)", "focus": "fi.focus()", "pills2.625": _PILLS_SETUP, "pills2": _PILLS_SETUP,
     "inner": "v.scrollTop=210;h.scrollLeft=200;w.scrollLeft=300;w.scrollTop=10;g.scrollTop=100", "has": "scrollTo(0,2070)",
     "choice": "tg.checked=true;c1.checked=true;c2.checked=false;r1.checked=true;s1.selectedIndex=1;g1.value=9;k1.value='#0000ff'",
     "odd": ("odd.textContent='가\\u0000\\u0001\\u000b\\ud800나\\udc00다\\ud83d\\ude00\\uffff';odd.title='속\\u0002성\\ud801';"
@@ -220,6 +236,7 @@ SCENES = {
     "fold": _scene(_FOLD % 200, _BANDS, hash="#L1"), "foldpast": _scene(_FOLD % 700, _BANDS, hash="#L1"),
     "focus": _scene(_FOCUS, _BANDS + ".hvc{display:none;align-items:center;gap:2px;flex:none} #hv:hover .hvc{display:inline-flex}", hover="#hv"),
     "tall1280": _scene(_TALL, _TALL_CSS), "tall390": _scene(_TALL, _TALL_CSS, **_PHONE),
+    "pills2.625": _scene(_PILLS, _PILLS_CSS, scale=2.625, w=500, h=800), "pills2": _scene(_PILLS, _PILLS_CSS, **_PHONE),
     "rows2": _scene(_ROWS, _BANDS, **_PHONE), "rows2.625": _scene(_ROWS, _BANDS, scale=2.625, w=500, h=800), "rows1.25": _scene(_ROWS, _BANDS, scale=1.25, w=500, h=800),
     "hands": _scene(_BASE + _INNER, _BANDS), "gone": _scene('<div id="list"><p>있던 줄</p><div data-band="lime"></div></div><div style="height:400px"></div>', _BANDS),
     "folded": _scene('<iframe srcdoc="<p>비밀-frame</p>" style="display:none"></iframe><div style="height:2000px"></div><div><iframe srcdoc="<p>비밀-off</p>"></iframe></div>'),
@@ -365,6 +382,17 @@ def test_rows_do_not_drift_at_other_screen_scales(shots, name, dpr):
     assert s["dpr"] == dpr and s["bands"]["lime"]["real"][1] > 350
     real, img = s["bands"]["lime"]["real"], s["bands"]["lime"]["img"]
     assert abs(real[1] - img[1]) <= 1 and abs(real[3] - img[3]) <= 1, (real, img)
+
+
+@pytest.mark.parametrize("name", ["pills2.625", "pills2"])
+def test_lines_with_code_pills_do_not_drift(shots, name):
+    """알약 든 줄 열둘 아래 끝 줄이 제자리여야 한다 — 고치기 전 배율 2.625 는 줄마다 기기 화소 하나씩 위로 쌓였다(3.3px).
+    폰 흉내(배율 2)는 레이아웃이 글꼴을 1 배로 짜서 빌림이 없다 — canvas 는 빌림이라 하니, 고침이 여기 걸리면 줄마다 내려간다(5px)."""
+    s = _ok(shots, name)
+    if 'data-pair="none"' in s["svg"]:
+        pytest.skip("이 기계의 monospace 는 알약만 빌리는 크기 짝이 없다")
+    real, img = s["bands"]["aqua"]["real"], s["bands"]["aqua"]["img"]
+    assert real[1] > 200 and abs(real[1] - img[1]) <= 1 and abs(real[3] - img[3]) <= 1, (real, img)
 
 
 def test_closed_folds_are_not_laid_out(shots):

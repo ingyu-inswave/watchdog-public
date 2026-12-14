@@ -805,7 +805,7 @@ def _c_acct(v, now, fresh):
 
 
 def _infra_old(v, now):
-    """지금을 말하지 못하는 점검이면 그 낱말 — 낡은 값으로 정상·실패를 말하지 않는다(`now_model._snapshot_problems` 와 같은 규칙)."""
+    """지금을 말하지 못하는 점검이면 그 낱말 — 낡은 값으로 정상·실패를 말하지 않는다(옛 「지금」 경고 줄과 같은 규칙 — 그 줄은 이슈 #20229 로 걷었다)."""
     if not v["rows"]:
         return "모름"
     if v["age"] is None:

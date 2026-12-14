@@ -64,6 +64,13 @@ def html(escaped):
 
 def path_href(path, line=None):
     """경로 후보 → 관제소 읽기 화면 주소(접두 `ui.base()` 붙임) 또는 None. `line` 은 파일일 때만 `#L<n>` 으로 싣는다."""
+    url = path_url(path, line)
+    return None if url is None else ui.base() + url
+
+
+def path_url(path, line=None):
+    """`path_href` 와 같되 접두를 붙이지 않은 콘솔 안 경로 — 접두를 붙이는 쪽이 따로 있는 자리용(문서 화면 상대 링크,
+    `mdrender.md_html(links=…)`, 이슈 #20234)."""
     try:
         got = _resolve(path, line)
     except Exception:  # noqa: BLE001 — 링크 판정 실패로 화면이 죽으면 안 된다(git·OSError·그 밖)
@@ -73,7 +80,7 @@ def path_href(path, line=None):
     url, is_file = got
     if line and is_file:
         url += f"#L{int(line)}"
-    return ui.base() + url
+    return url
 
 
 # ── 판정 ──────────────────────────────────────────────────────────────────

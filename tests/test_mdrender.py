@@ -186,3 +186,36 @@ def test_md_html_blank_separated_numbered_items_stay_one_list():
     # 종류가 다르면 빈 줄이 있든 없든 따로다.
     out = mdrender.md_html("- a\n\n1. b")
     assert "</ul><ol>" in out
+
+
+# ── 문서 화면 상대 링크(이슈 #20234) ──────────────────────────────────────────
+
+def _docs(text, links):
+    return mdrender.md_html(text, anchors=lambda raw: "", links=links)
+
+
+def test_link_text_may_hold_inline_code_on_docs_screen():
+    """`[`이름`](경로)` — 문서가 파일 이름을 코드 글씨로 쓴 링크가 글자로 새던 결함(이슈 #20234)."""
+    out = _docs("[`console-screens.md`](console-screens.md) 「x」", lambda t: "/docs/console/" + t)
+    assert '<a href="/docs/console/console-screens.md"><code>console-screens.md</code></a> 「x」' in out
+    assert _docs("[`x`](#abc)", None).count('<a href="#abc"><code>x</code></a>') == 1
+
+
+def test_relative_link_hook_gets_unescaped_target_and_output_is_escaped():
+    got = []
+    out = _docs('[a](b.md#c&d) [e](f"g.md)', lambda t: got.append(t) or f'/x?{t}')
+    assert got == ["b.md#c&d", 'f"g.md']
+    assert 'href="/x?b.md#c&amp;d"' in out and 'href="/x?f&quot;g.md"' in out
+
+
+def test_relative_link_left_as_text_when_hook_declines_or_inside_code():
+    out = _docs("[a](nope.md) `[b](yes.md)` [c](javascript:x) [d](/abs.md)", lambda t: "/ok" if t == "yes.md" else None)
+    assert "<a " not in out
+    assert "[a](nope.md)" in out and "<code>[b](yes.md)</code>" in out
+
+
+def test_relative_links_off_outside_docs_screen():
+    """이슈 본문·리포트·메일(anchors 없음)은 `links` 를 줘도 산출이 그대로다."""
+    text = "[`a`](a.md) [b](b.md)"
+    assert mdrender.md_html(text, links=lambda t: "/x") == mdrender.md_html(text)
+    assert "<a " not in mdrender.md_html(text)

@@ -424,3 +424,15 @@ def test_post_code_fetch_rejects_bad_token_and_foreign_back(monkeypatch):
         assert (code, loc) == (303, "/o")                                     # 모르는 저장소 — 받기 0회
 
 
+# ── 엿보기는 기다리지 않는다(옛 `tests/test_now_side.py` 에서 옮김 — 이슈 #20229) ─────────────────────────────
+
+def test_push_peek_never_fetches(monkeypatch):
+    monkeypatch.setattr(merge_queue, "push_pending", lambda repo: pytest.fail("동기 fetch"))
+    monkeypatch.setattr(cache, "_refresh_async", lambda name, fetch: None)
+    assert merge_queue.push_pending_peek("claude") == (None, "")
+
+
+def test_push_peek_reads_cached_value(monkeypatch):
+    monkeypatch.setattr(merge_queue, "push_pending", lambda repo: pytest.fail("동기 fetch"))
+    cache.save("merge-push-pending-claude", [4, ""])
+    assert merge_queue.push_pending_peek("claude") == (4, "")

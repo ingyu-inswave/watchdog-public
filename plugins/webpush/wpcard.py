@@ -177,7 +177,7 @@ def _group(rows):
 
 
 def _decision_groups(conn, since, pref):
-    """열린 결정(밀어 두지 않은 것 — `tracker.pending_decision_total` 과 같은 모집단)을 이슈마다 하나로. `ats` 는 열린 결정마다
+    """열린 결정(밀어 두지 않은 것 — `issue_decision` 의 `state='open' AND deferred_at IS NULL`)을 이슈마다 하나로. `ats` 는 열린 결정마다
     만들어진 때(안 본·본을 결정마다 가른다), `n` 은 그 수다. 표지는 그 이슈의 결정 알림 행에서 — 밀어 치움 판정에 쓴다. 결정 종류가
     끔·낮 묶음이면 없다."""
     if notify.deliver_of("decision", pref) in _USER_OFF:

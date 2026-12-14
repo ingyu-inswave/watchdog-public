@@ -4950,19 +4950,12 @@ def open_decision_counts(conn, *, pending_only=False):
     expired·dropped·carried 는 배지에 안 잡힌다 — 답할 게 없는 결정까지
     세면 배지가 사람을 빈 화면으로 보낸다.
 
-    `pending_only`(이슈 #1936): 밀어 둔 결정을 뺀다 — 첫 화면 「나를 기다리는 것」 카드가 같은 화면 타일
-    (`pending_decision_total`)과 같은 수를 내게. 이슈 목록 알약·작업 흐름은 기본값(밀어 둔 것도 센다)을 쓴다."""
+    `pending_only`(이슈 #1936): 밀어 둔 결정을 뺀다 — 작업 흐름 「답하기」 행이 열린 결정이 모두 밀어 둔 것인지 가린다
+    (`flow.rows` 의 `pending`). 이슈 목록 알약·작업 흐름 셈은 기본값(밀어 둔 것도 센다)을 쓴다."""
     extra = " AND deferred_at IS NULL" if pending_only else ""
     return {r["issue_id"]: r["n"] for r in conn.execute(
         "SELECT issue_id, COUNT(*) n FROM issue_decision"
         f" WHERE state='open'{extra} GROUP BY issue_id")}
-
-
-def pending_decision_total(conn):
-    """밀어 두지 않은 열린 결정의 합 — 첫 화면 타일이 「결정 답 기다림」으로 내는 수(이슈 #1936).
-    밀어 둔 결정은 `/decisions` 맨 아래 「밀어 둔 결정」 구역에만 산다 — 여기서 세면 타일이 그 구역 하나를 「기다림」이라 부른다."""
-    return conn.execute(
-        "SELECT COUNT(*) FROM issue_decision WHERE state='open' AND deferred_at IS NULL").fetchone()[0]
 
 
 def defer_decision(conn, did, on, at=None):
@@ -5255,13 +5248,6 @@ def merge_counts(conn, since):
                           " FROM merge_request WHERE state='merged' GROUP BY k", (config.MERGE_REPO_DEFAULT, since)):
         out[r["k"]] = (int(r["n"]), int(r["m"] or 0))
     return out
-
-
-def merge_last_merged_at(conn):
-    """가장 늦은 머지됨 요청의 `updated`(빈 값은 ""), 머지됨이 없으면 "" — 옛 「지금」 화면 머지·push 행 꼬리였다(#2349 판단 75), 이제 `now_model.side` 만 부른다. 요청을
-    다 읽지 않고 한 번에 잰다."""
-    v = conn.execute("SELECT MAX(COALESCE(updated, '')) FROM merge_request WHERE state='merged'").fetchone()[0]
-    return v or ""
 
 
 # ------------------------------------------------- 머지 진행(이슈 #1328 D1·D2)

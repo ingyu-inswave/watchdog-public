@@ -4,7 +4,7 @@ import json
 import os
 
 import pytest
-from helpers import fake_sessions, write_session
+from helpers import fake_sessions, no_sessions, write_session
 from transcript_data import lines, tool_use
 
 import claude_run
@@ -211,6 +211,7 @@ def test_single_round_cost_stays_round_value(conn, monkeypatch):
 
 def test_list_without_session_provider_has_no_cost_banner(conn, monkeypatch):
     """공개판처럼 세션 제공자가 없으면 비용은 영영 안 읽힌다 — 칸은 비우고 「비용 못 읽음」 경고도 내지 않는다(이슈 #20187)."""
+    no_sessions(monkeypatch)            # 개인 플러그인을 켜고 돌려도 mangru 제공자가 남지 않게 뗀다(이슈 #20214)
     iid = tracker.create(conn, "제공자 없음", size="M")
     _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
     _live(monkeypatch)

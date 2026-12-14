@@ -344,10 +344,35 @@ def _modified(status, name):
     return str(row.get("modified") or "") if isinstance(row, dict) else ""
 
 
+def _rel_href(target):
+    """문서 속 상대 링크 `[글](경로)` 의 행선지(이슈 #20234) — 접두 없는 콘솔 안 경로(접두는 `mdrender` 가 붙인다) 또는
+    None(글자로 남긴다).
+
+    같은 묶음 문서(`console_docs` 에 정확히 있는 이름)면 문서 화면 `/docs/console/<이름>`(닻 그대로)이다. 그 밖
+    (`../GLOSSARY.md`·`../plugins/…`)은 문서 폴더 기준으로 푼 저장소 경로를 `textlinks.path_url` 에 맡긴다 — 저장소
+    base 판에 실제로 있을 때만 코드 화면 주소가 나오고, 저장소 밖으로 나가거나 없는 경로는 None 이다(죽은 링크를 안 만든다).
+    코드 화면에는 머리글 id 가 없어 닻은 버린다."""
+    import posixpath
+    import textlinks              # 지연 import — textlinks 가 codeview·livediff 를 늦게 싣는 순환 고리 안에 있다
+    path, _, frag = str(target or "").partition("#")
+    if not path or "\\" in path or "\0" in path:
+        return None
+    norm = posixpath.normpath(path)
+    if "/" not in norm and any(d["name"] == norm for d in console_docs()):
+        return "/docs/console/" + urllib.parse.quote(norm) + (f"#{frag}" if frag else "")
+    r = src_repo_docs()
+    if not r:
+        return None
+    full = posixpath.normpath(f"{r[1]}/{norm}")
+    if full.startswith("..") or full.startswith("/"):
+        return None
+    return textlinks.path_url(full)
+
+
 def _render_md(doc, text, origin=None):
     """관제소 md 한 편을 콘솔 셸에 싣는다. 렌더러는 `mdrender.md_html` — escape-first
-    라 콘솔 오리진에 그대로 실어도 된다. 그 렌더러가 못 하는 것(상대 링크·raw HTML 은
-    글자로 남는다)은 원문을 갖는 코드 화면으로 잇는다. 첫 `# ` 줄은 페이지 제목과
+    라 콘솔 오리진에 그대로 실어도 된다. 상대 링크는 `_rel_href` 가 행선지를 정하고(이슈 #20234 — 못 정하면 글자),
+    그 렌더러가 못 하는 것(raw HTML 은 글자로 남는다)은 원문을 갖는 코드 화면으로 잇는다. 첫 `# ` 줄은 페이지 제목과
     겹치므로 본문에서 뺀다 — 그 줄이 목록 제목으로 쓰였을 때만이다. 제목은 앞 8KB 에서
     찾으므로, 첫 머리가 그 뒤에 있으면 제목은 파일명이 되고 그 머리는 본문에 남는다.
 
@@ -362,7 +387,8 @@ def _render_md(doc, text, origin=None):
         m = mdrender.HEADING_RE.match(lines[i].strip())
         slugger(docsections.plain_heading(m.group(2) if m else title))
         del lines[i]
-    body_md = mdrender.md_html("\n".join(lines), anchors=lambda raw: slugger(docsections.plain_heading(raw)))
+    body_md = mdrender.md_html("\n".join(lines), anchors=lambda raw: slugger(docsections.plain_heading(raw)),
+                               links=_rel_href)
     src = src_href(doc["name"])
     back = ui.icon("arrow_back")
     if origin and origin[0] != "/docs":

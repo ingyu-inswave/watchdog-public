@@ -2,6 +2,7 @@
 
 `ai_sessions`(mangru 플러그인)에 있던 것을 2단계 판 B 가 올렸다. 핵심 모듈 아홉과
 플러그인 셋이 이 한 벌을 쓴다."""
+import html
 import re
 
 import textlinks
@@ -21,6 +22,10 @@ _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 # 문서 화면만 켜는 같은 문서 안 닻 링크(`[글](#닻)`, 이슈 #1619) — `anchors` 를 줄 때만 건다. 이스케이프를 지난
 # 글자 위에서 맞추므로 닻 안의 `"`·`<` 는 이미 실체참조다. 새 탭이 아니다(같은 문서 안 이동).
 _MD_ANCHOR_RE = re.compile(r"\[([^\]]+)\]\((#[^)\s]+)\)")
+# 문서 화면만 켜는 상대 링크(`[글](console-screens.md)`·`[글](../GLOSSARY.md#절)`, 이슈 #20234) — `links` 고리가 행선지를
+# 정한다. 글 칸은 인라인 코드를 품을 수 있다(`[`이름`](경로)` — 문서가 파일 이름을 코드 글씨로 쓴다). 맨 앞이 `#`·`/` 이거나
+# 주소 꼴(`이름:`)인 행선지는 이 규칙이 아니다.
+_MD_REL_RE = re.compile(r"\[([^\]]+)\]\(((?![#/])(?![A-Za-z][A-Za-z0-9+.-]*:)[^)\s]+)\)")
 # 머리글 줄(줄 앞뒤 공백을 걷은 뒤 본다). 공개 이름 — 절 가르기(`docsections.md_headings`)가 같은 판정을 쓴다.
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
 # 줄 전체가 주석 **하나**인 줄(#760 G2-4) — `<!-- a --> 글 <!-- b -->` 처럼 사이에
@@ -41,16 +46,30 @@ def _md_inline(escaped, email=False, local=False):
     escaped = _MD_LINK_RE.sub(
         r'<a href="\2" target="_blank" rel="noopener">\1</a>', escaped)
     if local:
-        # 인라인 코드 안의 `[글](#닻)` 은 예시 글자라 링크로 걸지 않는다(#1619 리뷰 Minor 2).
-        escaped = "".join(part if part.startswith("<code>") else
-                          _MD_ANCHOR_RE.sub(r'<a href="\2">\1</a>', part)
-                          for part in _CODE_SPAN_SPLIT_RE.split(escaped))
+        # 인라인 코드 안의 `[글](#닻)` 은 예시 글자라 링크로 걸지 않는다(#1619 리뷰 Minor 2). 글 칸 안의 코드는 받는다
+        # (`[`이름`](#닻)`, 이슈 #20234) — 그래서 코드 조각으로 쪼개지 않고 맞은 자리가 코드 안인지를 본다.
+        spans = [m.span() for m in _CODE_SPAN_RE.finditer(escaped)]
+
+        def in_code(m):
+            return any(a < m.start() < b or a < m.end() - 1 < b for a, b in spans)
+
+        def anchor(m):
+            return m.group(0) if in_code(m) else m.expand(r'<a href="\2">\1</a>')
+
+        rel = local if callable(local) else None
+
+        def relative(m):
+            href = None if in_code(m) else rel(html.unescape(m.group(2)))
+            return f'<a href="{ui.esc(ui.addr(href))}">{m.group(1)}</a>' if href else m.group(0)
+        escaped = _MD_ANCHOR_RE.sub(anchor, escaped)
+        if rel is not None:
+            escaped = _MD_REL_RE.sub(relative, escaped)
     # 맨 URL·실재 경로를 새 창 링크로(이슈 #1638) — `[글](주소)`·`[글](#닻)` 앵커 안은 건드리지 않는다. 메일엔 걸지 않는다:
     # 경로 링크는 콘솔 안 상대 주소라 메일에선 갈 곳이 없고, 메일 본문은 종전과 글자 하나까지 같아야 한다.
     return escaped if email else textlinks.html(escaped)
 
 
-_CODE_SPAN_SPLIT_RE = re.compile(r"(<code>.*?</code>)")
+_CODE_SPAN_RE = re.compile(r"<code>.*?</code>")
 
 # 표 렌더(이슈 #371). **콘솔은 클래스, 메일은 인라인 스타일**로 갈라 낸다 —
 # 콘솔은 다크가 1급이라 색을 박으면 밤에 깨지고(`var(--border)` 가 정본,
@@ -146,7 +165,7 @@ def _md_table(lines, i, email, local=False):
     return (inner if email else f'<div class="mdt">{inner}</div>'), j
 
 
-def md_html(text, email=False, anchors=None, fence=None):
+def md_html(text, email=False, anchors=None, fence=None, links=None):
     """markdown 부분집합 — 펜스·헤딩·목록·인용·수평선·표·인라인. 줄 전체가
     HTML 주석인 줄은 안 그린다(펜스 안은 그대로 글자다).
 
@@ -165,8 +184,13 @@ def md_html(text, email=False, anchors=None, fence=None):
     ```` ``` ```` 뒤 첫 낱말(없으면 `""`), `code` 는 **escape 하지 않은** 원문 줄을 `\\n` 으로 이은 글이다. 돌려준 HTML 이
     `<pre><code>…</code></pre>` 자리에 그대로 들어가고, None 이면 그 꼴 그대로다. 닫히지 않은 울타리도 같다. 안 주면
     산출이 글자 하나까지 그대로다.
+
+    `links(target) -> href | None` 는 상대 링크 고리다(이슈 #20234 — 문서 화면만 `anchors` 와 함께 준다). `[글](경로)` 의
+    경로(이스케이프를 푼 원문, `#닻` 포함)를 받아 주소를 내면 그 링크가 되고(`/` 로 시작하는 콘솔 안 경로면 접두는 여기서
+    `ui.addr` 가 붙인다), None 이면 글자 그대로다. `anchors` 없이 주면
+    쓰지 않는다.
     """
-    local = anchors is not None
+    local = (links or True) if anchors is not None else False
     lines = str(text or "").split("\n")
     out, stack, para = [], [], []
     in_code, code_buf = False, []

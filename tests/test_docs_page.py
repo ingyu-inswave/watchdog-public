@@ -326,3 +326,37 @@ def test_docs_html_bar_under_relay_prefix(hub, monkeypatch):
     out = docs_page.adapt_html(b"<html><body>x</body></html>", docs_page.HTML_TYPE).decode("utf-8")
     assert 'data-parent="/docs"' in out and 'class="stg-back" href="/watchdog/c/alice/docs"' in out
     assert out.index('window.WD_BASE="/watchdog/c/alice"') < out.index("wd.stage.names")
+
+
+def test_console_md_relative_links_resolve(console_docs, monkeypatch):
+    """문서 속 상대 링크(이슈 #20234) — 같은 묶음 문서는 문서 화면, 그 밖 저장소 파일은 코드 화면, 못 찾으면 글자."""
+    import config
+    import textlinks
+    monkeypatch.setattr(config, "SELF_REPO", ("watchdog", ""))
+    seen = []
+    monkeypatch.setattr(textlinks, "path_url",
+                        lambda p, line=None: seen.append(p) or ("/code/watchdog/main/blob/" + p if p == "GLOSSARY.md" else None))
+    (console_docs / "a.md").write_text(
+        "[`b.md`](b.md#절) 「절」, [안내](guide.html), [용어](../GLOSSARY.md), [없음](../nope.md), "
+        "[밖](../../etc/passwd), [숨김](.hidden.md)\n", encoding="utf-8")
+    _kind, html = docs_page.fetch("console/a.md")
+    assert '<a href="/docs/console/b.md#절"><code>b.md</code></a> 「절」' in html
+    assert '<a href="/docs/console/guide.html">안내</a>' in html
+    assert '<a href="/code/watchdog/main/blob/GLOSSARY.md">용어</a>' in html
+    assert "[없음](../nope.md)" in html and "[밖](../../etc/passwd)" in html and "[숨김](.hidden.md)" in html
+    # 저장소 경로로 풀어 묻는다(`docs/../nope.md` → `nope.md`). 저장소 밖(`../../`)은 묻지도 않는다 — 글 조각 링크
+    # (`textlinks.html`)는 `path_href` 로 따로 묻는다.
+    assert {"GLOSSARY.md", "nope.md", "docs/.hidden.md"} <= set(seen) and "etc/passwd" not in seen
+
+
+def test_console_md_relative_links_get_base_prefix_once(console_docs, monkeypatch):
+    """접두(`config.BASE_PATH`)는 `mdrender` 가 한 번만 붙인다 — 문서 화면·코드 화면 두 갈래 다."""
+    import config
+    import textlinks
+    monkeypatch.setattr(config, "BASE_PATH", "/wd")
+    monkeypatch.setattr(config, "SELF_REPO", ("watchdog", ""))
+    monkeypatch.setattr(textlinks, "path_url", lambda p, line=None: "/code/watchdog/main/blob/" + p if p == "GLOSSARY.md" else None)
+    (console_docs / "a.md").write_text("[`b.md`](b.md) [용어](../GLOSSARY.md)\n", encoding="utf-8")
+    _kind, html = docs_page.fetch("console/a.md")
+    assert '<a href="/wd/docs/console/b.md"><code>b.md</code></a>' in html
+    assert '<a href="/wd/code/watchdog/main/blob/GLOSSARY.md">용어</a>' in html

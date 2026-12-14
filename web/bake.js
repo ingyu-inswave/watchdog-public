@@ -36,6 +36,28 @@
   function media(q){ return (window.matchMedia.real || window.matchMedia)(q); }
   function is(n, sel){ try { return n.matches(sel); } catch (e) { return false; } }       /* 모르는 의사 클래스는 던진다 */
   function outOfFlow(cs){ return cs.position === 'absolute' || cs.position === 'fixed'; }
+  /* 글꼴이 화면에서 ascent 를 몇 화소 descent 로 빌려 줬나(0·1, 이슈 #20205). 리눅스·안드로이드 크로미움은 배율이 1 보다 큰 화면(글자 자리를
+     화소보다 잘게 잡는다)에서 descent 를 내림한 글꼴의 ascent 1 화소를 descent 로 옮긴다. 그림 안은 배율 1 이라 안 옮긴다 — 글꼴이 다른 인라인
+     (코드 알약)이 화면에서는 1 화소 낮게 서서 줄 상자를 더 늘리고, 그림에서는 덜 늘려 줄마다 위로 쌓였다(배율 2.625 대화 면 3px).
+     canvas 는 화면과 같은 글꼴 값을 준다 — 화면 크기로 잰 값을 64 배로 재어 줄인 값(반올림·빌림이 1/64 화소로 준다)과 견준다. 반올림만이면 ascent·descent
+     가 각각 반 화소 안에서 어긋나 둘의 차가 1 을 못 넘고, 빌리면 ascent 는 반 화소 넘게 작고 descent 는 반 화소 넘게 커서 1 을 넘는다(ascent 하나만 보면
+     19.5 바로 밑 같은 반올림 경계를 빌림으로 읽는다). 빌리지 않는 플랫폼(윈도·맥), 배율 1, 웹 글꼴은 0 이다. 글꼴을 못 실은 canvas 도 차가 음수라 0 이다 */
+  var lend = {}, pen;
+  function lent(cs, z){
+    var k = z + '|' + cs.fontStyle + '|' + cs.fontWeight + '|' + cs.fontSize + '|' + cs.fontFamily, s = num(cs.fontSize), m, big, one;
+    function at(px){ pen.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + px + 'px ' + cs.fontFamily; m = pen.measureText('x'); return [m.fontBoundingBoxAscent, m.fontBoundingBoxDescent]; }
+    if (k in lend) return lend[k];
+    pen = pen || document.createElement('canvas').getContext('2d');
+    one = at(s); big = at(s * z * 64); m = at(s * z);
+    /* b: 빌린 화소. h: 배율 크기의 글 높이(ascent+descent). one: 1 배 크기 글 높이를 배율만큼 키운 값 — 레이아웃이 어느 쪽인지 가린다(`zoomed`) */
+    return (lend[k] = { b: (m[1] - big[1] / 64) - (m[0] - big[0] / 64) > 1 ? 1 : 0, h: m[0] + m[1], one: (one[0] + one[1]) * z });
+  }
+  /* 이 화면의 레이아웃이 글꼴을 배율 크기로 짜나 — 진짜 배율 화면은 그렇고, 배율 흉내(Playwright deviceScaleFactor)는 1 배로 짜서 빌림 판정이 안
+     맞는다(고치면 오히려 줄마다 내려간다). 요소의 실제 글 높이가 배율 크기 값과 맞고 1 배 값과는 다를 때만 그렇다고 본다 — 둘이 같으면 가리지 못해 안 고친다 */
+  function zoomed(n, cs, f, z){
+    var q = n.getClientRects()[0], h = q && (q.height - num(cs.paddingTop) - num(cs.paddingBottom) - num(cs.borderTopWidth) - num(cs.borderBottomWidth)) * z;
+    return !!q && Math.abs(h - f.h) < 0.1 && Math.abs(h - f.one) >= 0.1;
+  }
 
   /* 부모 안에서 흐름에 서는 첫(끝) 블록 — 글이나 인라인이 먼저 나오면 없다 */
   function edgeKid(n, last, from){
@@ -73,7 +95,7 @@
   window.wdBake = function(opt){
     opt = opt || {};
     return new Promise(function(done, fail){
-      var H = document.documentElement, B = document.body, vw = innerWidth, vh = innerHeight, cw = H.clientWidth || vw;
+      var H = document.documentElement, B = document.body, vw = innerWidth, vh = innerHeight, cw = H.clientWidth || vw, z = devicePixelRatio || 1;
       var skip = opt.skip == null ? '.markui,div.ss,.ss-view,.ss-toast,.hkpromo' : opt.skip;      /* 맨 `.ss` 는 코드 색칠의 `span.ss` 까지 뺀다. `.hkpromo` 는 찍기 단추를 누른 탓에 뜬 익히기 알림 */
       var doc = document.implementation.createHTMLDocument('');          /* 죽은 문서 — 복제한 그림·영상이 다시 받지 않는다 */
       var masked = 0, inAddr = false, asked = [], seen = new Set();
@@ -260,7 +282,7 @@
       function walk(n, up){
         if (n.nodeType === 3) return doc.createTextNode(clean(n.data));
         if (n.nodeType !== 1) return null;
-        var html = n.namespaceURI === X, tag = html ? n.tagName : '', c, k, d, cs, r, root, in_, of, s;
+        var html = n.namespaceURI === X, tag = html ? n.tagName : '', c, k, d, cs, r, root, in_, of, s, va;
         if (DROP.test(tag)) return hide(doc.createElement(tag === 'HEAD' ? 'head' : 'script'));      /* 차례를 세는 선택자(:nth-child)가 안 밀리게 자리는 남긴다 */
         if (!html) {
           c = shell(n);
@@ -288,6 +310,11 @@
         }
         for (k = 0; k < lost.length; k++) if (is(n, lost[k][0])) put(c, lost[k][1].map(function(q){ return q + ':' + cs.getPropertyValue(q); }).join(';'));
         if (cs.animationName !== 'none') put(c, 'opacity:' + cs.opacity + ';transform:' + cs.transform);    /* 움직임을 끄면 끝 모습이 아니라 처음 모습이 된다 */
+        /* 부모와 빌림이 다른 인라인은 그 차이만큼 내려 화면의 줄 상자를 만든다(`lent`). 글자는 1 화소 낮게 서지만 줄은 안 쌓인다 */
+        if (z !== 1 && !root && cs.display === 'inline' && up.cs && (d = lent(cs, z).b - lent(up.cs, z).b) && zoomed(n, cs, lent(cs, z), z)) {
+          va = cs.verticalAlign === 'baseline' ? 0 : /^-?[\d.]+px$/.test(cs.verticalAlign) ? num(cs.verticalAlign) : null;
+          if (va !== null) put(c, 'vertical-align:' + (va - d / z) + 'px!important');
+        }
         if (is(n, ':modal') || is(n, ':popover-open')) {                  /* 맨 위 층은 그림 안에 없다 — 선 자리에 못 박고 뒤 막은 그림자로 */
           d = getComputedStyle(n, '::backdrop').backgroundColor;
           put(c, 'display:' + cs.display + '!important;position:fixed!important;inset:auto!important;left:' + r.left + 'px!important;top:' + r.top
@@ -332,7 +359,7 @@
             + (num(cs.paddingRight) + Math.max(0, s)) + 'px!important;padding-bottom:' + (num(cs.paddingBottom) + Math.max(0, d)) + 'px!important;overflow:hidden!important');
         }
         of = !root && (n.scrollTop || n.scrollLeft) ? new Map() : null;
-        up = { display: cs.display === 'contents' ? up.display : cs.display, clip: in_, whole: up.whole || /^inline/.test(cs.display) || /baseline/.test(cs.alignItems)
+        up = { cs: cs, display: cs.display === 'contents' ? up.display : cs.display, clip: in_, whole: up.whole || /^inline/.test(cs.display) || /baseline/.test(cs.alignItems)
           || (cs.display === 'table-cell' && cs.verticalAlign === 'baseline') };
         for (k = n.firstChild; k; k = k.nextSibling) {
           if (tag === 'DETAILS' && !n.open && k.nodeType === 1 && k.tagName !== 'SUMMARY' && !(k.checkVisibility && k.checkVisibility())) d = hide(husk(k, shell(k)));
@@ -353,8 +380,7 @@
 
       var frame = doc.createElement('div'), sheet = doc.createElement('style');
       /* 그림 안의 레이아웃은 화소 하나가 1px 인 화면의 것이다. 폰은 글줄 높이를 더 잘게 반올림해서 그대로 두면 줄마다 조금씩 어긋나 쌓인다 —
-         화면의 배율로 키워 놓고(`zoom` 은 화면 배율과 같은 길을 탄다) 그만큼 줄여 그린다. 그림의 크기(vw·vh 가 재는 것)는 그대로다 */
-      var z = devicePixelRatio || 1;
+         화면의 배율로 키워 놓고(`zoom` 은 화면 배율과 같은 길을 탄다 — 글꼴의 화소 빌림만 빼고, `lent`) 그만큼 줄여 그린다(`z`). 그림의 크기(vw·vh 가 재는 것)는 그대로다 */
       frame.setAttribute('style', 'position:relative;overflow:hidden;contain:paint;width:' + cw + 'px;height:' + vh + 'px' + (z === 1 ? '' : ';zoom:' + z));
       frame.appendChild(sheet); frame.appendChild(top);
 

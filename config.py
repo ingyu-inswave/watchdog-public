@@ -941,7 +941,7 @@ def outside_rewrite_url(value):
 # 갖는다(판 D #998) — 환경변수 이름(`WATCHDOG_DOCS_REPO`·`WATCHDOG_DOCS_ROOT`)은 그대로다.
 
 # 감시 주기와 "낡음" 문턱 — **한 출처**(이슈 #558). console(/infra 배너)과
-# 첫 화면 점검 칸(옛 today 타일, 지금은 `now_model`)이 같은 `snapshot.json` 을 보는데 문턱을 따로 적어
+# 상태 막대 현황 칸(`statusbar._infra_old`)이 같은 `snapshot.json` 을 보는데 문턱을 따로 적어
 # 두면 601~720초 창에서 한 화면은 "낡음", 다른 화면은 초록이 된다(리뷰 I1 실측).
 # 같은 함정을 edgesquare 최신 슬롯 판정(`latest_slot.render_latest_slot`)이 이미 적어 뒀다: 신선도 규칙이
 # 두 벌이 되면 죽은 루프가 낡은 값을 계속 보고하는 걸 잡는 장치가 무너진다.

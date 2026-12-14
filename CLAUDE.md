@@ -60,7 +60,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 
 ## 일일 브리핑
 
-평일 «개시»·«마감»은 google 플러그인 몫이다(`plugins/google/briefing.py`·`gjobs.py`, 시각은 `/batch` 정본) → [`docs/console-paths.md`](docs/console-paths.md) 「일일 브리핑」.
+평일 «개시»·«마감»은 google 플러그인 몫이다(`plugins/google/briefing.py`·`gjobs.py`). 켜진 채 심기지만 켜짐과 시각은 배치 화면 `/batch` 가 정본이라, 거기서 끈 관제소에서는 돌지 않는다 → [`docs/console-paths.md`](docs/console-paths.md) 「일일 브리핑」.
 
 ## 팀 서버(서버 모듈)
 

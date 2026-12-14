@@ -234,4 +234,4 @@ def test_carry_keeps_parked_flag(conn):
     assert issues._carry_decisions(conn, parent, child, tracker.unanswered_decisions(conn, parent)) == 1
     copy = tracker.unanswered_decisions(conn, child)[0]
     assert copy["deferred_at"] == tracker.get_decision(conn, did)["deferred_at"]
-    assert tracker.pending_decision_total(conn) == 0
+    assert conn.execute("SELECT COUNT(*) FROM issue_decision WHERE state='open' AND deferred_at IS NULL").fetchone()[0] == 0

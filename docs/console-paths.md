@@ -56,7 +56,7 @@
 
 ## 일일 브리핑
 
-평일 «개시»·«마감»(시각은 배치 화면 `/batch`가 정본). google 플러그인 몫이라(판 G, 이슈 #1022)
+평일 «개시»·«마감». 켜진 채 심기지만 켜짐과 시각은 배치 화면 `/batch` 가 정본이라, 거기서 끈 관제소에서는 돌지 않는다(이슈 #20226). google 플러그인 몫이라(판 G, 이슈 #1022)
 집계와 렌더, 발행은 `plugins/google/briefing.py` 가 하고, 배치 등록은 `plugins/google/gjobs.py` 의
 `day-open`/`day-close`, 콘솔 라우트는 `/briefing/<날짜>/<슬롯>` 이다. 세션이
 따를 note 작성 지침은 `briefing.py guide --slot <슬롯> --day <날짜>` 가 정본이다. 노하우 →
