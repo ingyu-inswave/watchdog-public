@@ -222,10 +222,56 @@ def test_retap():
 
 def test_overlay_state_keys():
     """제 이력 칸을 쌓는 겹침(판단 52)의 열쇠 여섯 — `noteover.js` 는 칸 안에서 안 쌓는다. 껍데기 칸(`wdStage`)은 겹침이 아니다."""
-    keys = ["{esqSheet:1}", "{fab:1}", "{sw:1}", "{tm:1}", "{rsv:1}", "{ss:0}"]
+    keys = ["{esqSheet:1}", "{fab:1}", "{sw:1}", "{tm:1}", "{rsv:1}", "{ss:0}", "{sheet:1}", "{pick:1}"]
     got = _many([f"P.overlayState({k})" for k in keys] + ["P.overlayState({wdStage:2})", "P.overlayState(null)",
                                                            "P.overlayState(undefined)", "P.overlayState({})"])
-    assert got == [True] * 6 + [False] * 4
+    assert got == [True] * 8 + [False] * 4
+
+
+def test_open_layer_ignores_closed_sheet_entry():
+    """「겹침이 열려 있다」는 지금 열린 겹침만이다(판 3 정한 것 1) — 맨 칸 `history.state` 가 겹침 표지여도 그 겹침의 DOM 이
+    닫혀 있으면(`'act'` 로 닫힌 시트가 남긴 칸·`{fab:2}`) 아니다. 껍데기 칸(`wdStage`)과 빈 상태는 늘 아니다."""
+    got = _many(["P.layerOpen({esqSheet:1}, function(){ return false; })",
+                 "P.layerOpen({esqSheet:1}, function(s){ return s===P.OPEN_SEL.esqSheet; })",
+                 "P.layerOpen({esqSheet:1, n:2}, function(s){ return s===P.OPEN_SEL.esqSheet; })",
+                 "P.layerOpen({fab:2}, function(){ return false; })",
+                 "P.layerOpen({fab:1}, function(s){ return s===P.OPEN_SEL.esqSheet; })",
+                 "P.layerOpen({ss:2}, function(s){ return s===P.OPEN_SEL.ss; })",
+                 "P.layerOpen(null, function(){ return true; })",
+                 "P.layerOpen({wdStage:2}, function(){ return true; })",
+                 "P.layerOpen({sheet:1}, function(s){ return s===P.OPEN_SEL.sheet; })",
+                 "P.layerOpen({sheet:1}, function(){ return false; })",
+                 "P.layerOpen({pick:1}, function(s){ return s===P.OPEN_SEL.pick; })"])
+    assert got == [False, True, True, False, False, True, False, False, True, False, True]
+
+
+def test_open_sel_covers_every_overlay():
+    """열림 선택자 표의 열쇠는 제 이력 칸을 쌓는 겹침 열쇠(`OVERLAY_KEYS`)와 같고, 값은 모두 빈 글이 아니다."""
+    import re
+    src = str(ui.STAGE_JS)
+    keys = json.loads(re.search(r"var OVERLAY_KEYS=(\[[^\]]*\])", src).group(1).replace("'", '"'))
+    got = _run("out({keys:Object.keys(P.OPEN_SEL).sort(), vals:Object.keys(P.OPEN_SEL).map(function(k){ return P.OPEN_SEL[k]; })});")
+    assert got["keys"] == sorted(keys)
+    assert all(isinstance(v, str) and v.strip() for v in got["vals"])
+
+
+def test_overlay_keys_cover_every_pushed_layer():
+    """칸 문서가 제 기록 칸으로 쌓는 겹침 열쇠(`pushState({열쇠:…})`·secwin.js 의 `push: {열쇠: …}`)는 모두 `OVERLAY_KEYS` 에 있다 —
+    #20243 판 2 의 조수 창 시트(`{sheet:1}`·`{pick:1}`)가 표에 없어 껍데기가 그 시트를 겹침으로 못 보던 것의 그물."""
+    import re
+    src = str(ui.STAGE_JS)
+    keys = set(json.loads(re.search(r"var OVERLAY_KEYS=(\[[^\]]*\])", src).group(1).replace("'", '"')))
+    from pathlib import Path
+    web = Path(__file__).resolve().parent.parent / "web"
+    pushed = {}
+    for f in sorted(web.glob("*.js")):
+        if f.name == "stage.js":
+            continue
+        for m in re.finditer(r"(?:pushState\(\s*|push:\s*)\{\s*([A-Za-z_]\w*)\s*:", f.read_text(encoding="utf-8")):
+            pushed.setdefault(m.group(1), f.name)
+    assert pushed, "기록 칸을 쌓는 겹침을 하나도 못 찾았다 — 정규식이 낡았다"
+    missing = {k: v for k, v in pushed.items() if k not in keys}
+    assert not missing, f"OVERLAY_KEYS·OPEN_SEL 에 없는 겹침 열쇠: {missing}"
 
 
 def test_slot_traverse_counts_as_one_back():
@@ -568,16 +614,18 @@ def test_menu_fetch_url_carries_the_marker():
 
 
 def test_retab_says_when_the_landing_tab_has_no_stack():
-    """메뉴 고침이 지금 탭을 걷고 옮길 쓰던 글이 없으면 집 탭으로 간다 — 집 탭 더미가 한 번도 지어지지 않았으면 `fresh` 로 알린다(리뷰
-    Important 3: 그대로 `arrive` 하면 보이는 칸까지 걷고 빈 화면). DOM 쪽 `arrive` 는 그때 `fadeTo` 로 첫 칸을 짓는다."""
+    """메뉴 고침이 지금 탭을 걷고 옮길 쓰던 글이 없으면 집 탭으로 간다 — 집 탭 더미가 한 번도 지어지지 않았으면 그 탭 더미가 없다(리뷰
+    Important 3: 그대로 걷기만 하면 보이는 칸까지 걷고 빈 화면). DOM 쪽 `arrive` 가 맨 칸 없음으로 보고 `fadeTo` 로 첫 칸을 짓는다 — 따로
+    `fresh` 값을 두지 않는다(판 2 남은 Minor: arrive 가 안 쓰는 죽은 값이었다)."""
     got = _run(_DEEP + r"""
 var s={cur:'/merge', stacks:{'/merge':[E('g','/merge'), E('h','/merge/3')]}};
 var r=P.retab(s, ['/issues','/decisions'], '/issues', dirtyOf({}));
 var k=P.retab({cur:'/merge', stacks:{'/merge':[E('g','/merge')], '/issues':[E('a','/issues')]}}, ['/issues'], '/issues', dirtyOf({}));
 var m=P.retab(s, ['/issues'], '/issues', dirtyOf({h:1}));
-out([r.cur, r.fresh, ids(r.drop), k.fresh, m.cur, m.fresh]);
+var has=function(x){ return !!(x.stacks[x.cur]&&x.stacks[x.cur].length); };
+out([r.cur, has(r), ids(r.drop), has(k), m.cur, has(m), Object.keys(r).sort()]);
 """)
-    assert got == ["/issues", True, ["g", "h"], False, "menu", False]
+    assert got == ["/issues", False, ["g", "h"], True, "menu", True, ["cur", "drop", "stacks"]]
     js = str(ui.STAGE_JS)
     i = js.index("function arrive(")
     assert "if(!top)return fadeTo(cur, null, r.drop, from);" in js[i:js.index("\n  }\n", i)]
@@ -656,6 +704,67 @@ out(sent);
         want = ["page:issue,how:stage-back,bf:0,paint:42,ttfb:-", "page:issues,how:stage-tab,bf:0,paint:7,ttfb:-",
                 "page:talk,how:stage-open,bf:0,paint:311,ttfb:88"]
         assert got == [base + "/fresh?move=" + quote(m, safe="") for m in want]
+
+
+def test_tell_move_adds_live():
+    """살아 있는 칸 수가 재는 줄 꼬리 `,live:N`(0..99)으로 붙는다 — 없으면(판 2 꼴) 꼬리가 없다. 칸 창의 `wdFresh.pure.moveMark` 가 짓는다."""
+    got = _run(_pane_with_fresh() + r"""
+S.tellMove(pw, '/issues/5', 'stage-open', 310.6, 88.2, 5);
+S.tellMove(pw, '/issues', 'stage-back', 42, null, 0);
+S.tellMove(pw, '/issues', 'stage-tab', 7, null, 150);
+S.tellMove(pw, '/issues', 'stage-tab', 7, null);
+out(sent);
+""")
+    want = ["page:issue,how:stage-open,bf:0,paint:311,ttfb:88,live:5", "page:issues,how:stage-back,bf:0,paint:42,ttfb:-,live:0",
+            "page:issues,how:stage-tab,bf:0,paint:7,ttfb:-", "page:issues,how:stage-tab,bf:0,paint:7,ttfb:-"]
+    assert got == ["/fresh?move=" + quote(m, safe="") for m in want]
+
+
+def test_lost_line_is_pure_and_bounded():
+    """앱 버려짐 줄(`stage-lost`)은 껍데기가 칸 창 없이 짓는다 — page:other, 그림·첫바이트 `-`, live 는 버려지기 전 마지막 값(0..99, 못 읽으면 꼬리 없음)."""
+    got = _many(["P.lostLine('6')", "P.lostLine(0)", "P.lostLine(99)", "P.lostLine('100')", "P.lostLine('x')", "P.lostLine(null)", "P.lostLine('-3')"])
+    base = "page:other,how:stage-lost,bf:0,paint:-,ttfb:-"
+    assert got == [base + ",live:6", base + ",live:0", base + ",live:99", base, base, base, base]
+    assert _many(["S.LIVE_KEY"]) == ["wd.stage.live"]
+
+
+def _fn_src(js, head):
+    """`head`(`function name(`)로 시작하는 함수 글을 중괄호 짝으로 잘라 낸다 — DOM 부분은 통째로는 못 싣는다(껍데기 문서가 없다)."""
+    i = js.index(head)
+    j = js.index("{", i)
+    depth = 0
+    for k in range(j, len(js)):
+        depth += (js[k] == "{") - (js[k] == "}")
+        if depth == 0:
+            return js[i:k + 1]
+    raise AssertionError(head)
+
+
+def test_shell_writes_live_and_reports_lost():
+    """DOM 갈래 이음 — 버려지기 전 마지막 값은 살아 있는 칸 수여야 한다(판 3 정한 것 9). 적는 자리는 `cap`(센 뒤·쉬게 한 뒤)·`drop`(걷은 뒤)·
+    껍데기가 뒤로 갈 때(`noteLive`) 셋이고, `start()` 가 제일 먼저 wasDiscarded 를 읽어 stage-lost 를 한 번 보낸다. 쓰는 자리는 함수 글을 잘라
+    가짜 더미 위에서 돌려 값으로 잰다."""
+    js = str(ui.STAGE_JS)
+    assert "document.wasDiscarded" in js and "S.tellLost(" in js
+    assert js.index("document.wasDiscarded") < js.index("if(!cookieOn()||!phoneNow())")
+    assert js.index("document.addEventListener('visibilitychange', noteLive)") < js.index("document.addEventListener('visibilitychange', leaveStale)")
+    assert "var n, id, hit, k, shadow, map, live;" in js and "live=liveN();" in js        # cap 의 세기는 liveN 하나
+    src = "\n".join(_fn_src(js, h) for h in ("function liveN(", "function keepLive(", "function noteLive(", "function drop("))
+    got = _node("""
+var stacks={a:[{frame:1},{frame:1},{frame:1}], b:[{frame:1},{frame:null}], c:null}, own=Object.prototype.hasOwnProperty;
+function each(fn){ var k,i; for(k in stacks)if(own.call(stacks,k)&&stacks[k])for(i=0;i<stacks[k].length;i++)fn(stacks[k][i],k,i); }
+var store={}, S={LIVE_KEY:'wd.stage.live'}, document={visibilityState:'visible'}, sessionStorage={setItem:function(k,v){ store[k]=v; }};
+function unDrag(){} function bury(){} function unwatch(){}
+""" + src + """
+var seen=[];
+noteLive(); seen.push(store[S.LIVE_KEY]);                       // 보이는 동안은 안 적는다
+drop(stacks.a[0]); seen.push(store[S.LIVE_KEY]);                // 걷으면 4 -> 3
+drop(stacks.a[1]); drop(stacks.a[1]); seen.push(store[S.LIVE_KEY]);   // 같은 칸을 또 걷어도 그대로 2
+stacks.a[2].frame=null; seen.push(store[S.LIVE_KEY]);           // 다른 길(쉬게 함 등)로 준 것은 아직 안 적혔다
+document.visibilityState='hidden'; noteLive(); seen.push(store[S.LIVE_KEY]);   // 뒤로 갈 때 맞춘다 -> 1
+console.log(JSON.stringify(seen));
+""")
+    assert got == [None, "3", "2", "2", "1"]
 
 
 def test_paint_since_crosses_window_clocks():
@@ -783,6 +892,208 @@ tr.settle(1, 1, 1, null).then(function(){
 });
 """)
     assert got == {"top": 0, "backs": 1, "gos": 1, "busy": False}, got
+
+
+def test_how_marks():
+    """칸 다시 세우기 알림(판 3 정한 것 3) — 껍데기가 칸마다 든 표지(`e.how`)를 `wdStage.how(win)`(= `S.how`)으로 칸 문서에 답한다.
+    DOM 없는 꾸러미에서는 정의만 있고 모르는 창은 null. 표지는 새 칸·칸 안 이동 'open', 쉬던 칸 깨우기(`ensure` 의 rest) 'wake',
+    못 불러옴·느림의 다시 불러오기 'reload', 뒤로로 드러난 칸과 껍데기 go 가 되감은 칸의 다시 싣기 'back'. 읽는 쪽은
+    `talkview.INFO_GO_JS`(test_desk_issues_20090)·`flow_view._TAB_FIT_JS`(test_flow_view), 실측은 장면 `wakeinfo`·`itab`."""
+    got = _many(["typeof S.how", "typeof window.wdStage.how", "window.wdStage.how===S.how", "S.how({})", "S.how(null)"])
+    assert got == ["function", "function", True, None, None]
+    js = str(ui.STAGE_JS)
+    for part in ("how:'open'", "if(e.rest)e.how=P.wakeHow(e.rest);", "e.how='reload';", "e.how=how||'open';", "pass(e, want, 'back')",
+                 "if(target.el)target.how='back';", "howOf=function(w){ var e=byWin(w); return e&&e.how||null; };"):
+        assert part in js, part
+
+
+def test_sec_copy():
+    """껍데기 조수 단추 표지 베끼기(판 3 정한 것 4) — 순수 `P.secCopy(src)` 가 맨 칸 `.secbtn` 에서 읽은 {dot, cnt, sx} 를 같은 값으로
+    낸다(점·펼침은 참거짓, 수는 글 — 감춘 수는 ''). 맨 칸 단추가 없으면(안 실림) 모두 끈다. DOM 갈래 `secSync` 는 칸이 드러날 때
+    (`turnAll` 뒤)·변경 받기(`feed`) 뒤·조수 단추 누름 뒤 300ms 에 부른다 — 실측은 장면 `secbtn`."""
+    got = _many(["P.secCopy({dot:true, cnt:'3', sx:false})", "P.secCopy({dot:false, cnt:'', sx:true})",
+                 "P.secCopy({dot:1, cnt:12, sx:0})", "P.secCopy({dot:false, cnt:'99+', sx:false})",
+                 "P.secCopy(null)", "P.secCopy({})"])
+    assert got == [{"dot": True, "cnt": "3", "sx": False}, {"dot": False, "cnt": "", "sx": True},
+                   {"dot": True, "cnt": "12", "sx": False}, {"dot": False, "cnt": "99+", "sx": False},
+                   {"dot": False, "cnt": "", "sx": False}, {"dot": False, "cnt": "", "sx": False}], got
+    js = str(ui.STAGE_JS)
+    for part in ("function secSync(", "P.secCopy(", "setTimeout(secSync, 300)"):
+        assert part in js, part
+    i = js.index("function turnAll(")
+    assert "secSync();" in js[i:js.index("\n  }\n", i)]
+    i = js.index("function hear(")
+    assert "secSync();" in js[i:js.index("\n  }\n", i)]                        # 변경 받기(feed) 뒤 한 번
+
+
+def test_chain_panes_never_shown_wake_as_open():
+    """깊은 진입 사슬이 지어 둔 아래 단계(한 번도 안 실린 칸)는 세울 때 'open' 이다 — 사람이 본 적 없는 화면이라 정보 면 넘기기·탭 맞춤이
+    새로 연 것으로 친다(판 2 와 같다). 실렸다가 상한으로 쉰 칸만 'wake'. 「안 실림」 표지(rest.fresh)는 사슬 칸이 달고(`entries`),
+    다시 읽기 되살림에도 이어진다(`save`·`restore`). 실측은 장면 `deep`."""
+    got = _many(["P.wakeHow({anchor:null, fresh:true})", "P.wakeHow({anchor:null})", "P.wakeHow({anchor:{y:3}, fresh:false})",
+                 "P.wakeHow(null)"])
+    assert got == ["open", "wake", "wake", "wake"]
+    js = str(ui.STAGE_JS)
+    for part in ("e.rest={anchor:null, fresh:true};", "if(e.rest&&e.rest.fresh)o.fresh=1;", "e.rest={anchor:x.anchor||null, fresh:!!x.fresh};",
+                 "e.rest={anchor:a};"):
+        assert part in js, part
+
+
+def test_kbd_judgment():
+    """자판 판정(판 3 정한 것 6) — 껍데기 높이가 가장 큰 높이보다 120px(`T.kbd`) **넘게** 줄면 자판이 떴다(`P.kbdOpen`). 가장 큰 높이는
+    폭(`innerWidth`)이 같은 동안만 키우고, 폭이 바뀌면(화면 돌리기) 그 높이로 새로 잡는다(`P.kbdMax`) — 가로→세로로 높이가 바뀌어도
+    자판으로 잘못 읽지 않는다(Review Focus 4). 판정은 `wdStage.kbd()`(= `S.kbd`)로 칸 문서에 답하고, DOM 없는 꾸러미에서는 거짓이다.
+    DOM 갈래는 껍데기 `resize` 에서 `body.sg-kbd` 를 달고 뗀다 — 실측은 장면 `kbd`."""
+    got = _many(["P.kbdOpen(500, 800)", "P.kbdOpen(700, 800)", "P.kbdOpen(680, 800)", "P.kbdOpen(679, 800)", "S.T.kbd"])
+    assert got == [True, False, False, True, 120], got
+    # 가장 큰 높이 — 같은 폭이면 키우기만, 폭이 바뀌면 새로
+    got = _run(r"""
+var s=null, seq=[];
+function step(w, h){ s=P.kbdMax(s, w, h); seq.push([s.max, P.kbdOpen(h, s.max)]); }
+step(390, 760);      /* 처음 */
+step(390, 420);      /* 자판 */
+step(390, 760);      /* 자판 닫힘 */
+step(844, 340);      /* 가로로 돌림 — 폭이 바뀌어 새로 잡는다(자판 아님) */
+step(844, 200);      /* 가로에서 자판 */
+step(390, 760);      /* 세로로 돌림 — 새로 */
+step(390, 780);      /* 주소 줄이 접혀 커짐 — 키운다 */
+out(seq);
+""")
+    assert got == [[760, False], [760, True], [760, False], [340, False], [340, True], [760, False], [780, False]], got
+    got = _many(["typeof S.kbd", "typeof window.wdStage.kbd", "window.wdStage.kbd===S.kbd", "S.kbd()"])
+    assert got == ["function", "function", True, False]
+    js = str(ui.STAGE_JS)
+    i = js.index("function kbdSync(")
+    part = js[i:js.index("\n  }\n", i)]
+    for bit in ("P.kbdMax(", "P.kbdOpen(", "'sg-kbd'"):
+        assert bit in part, bit
+    assert "window.addEventListener('resize', kbdSync)" in js
+
+
+def test_stale_leave_waits_for_clean():
+    """기동 바뀜 다시 싣기(판 3 정한 것 8) — `hear()` 가 기동 바뀜을 들으면 `stale` 만 달고, 껍데기 `visibilitychange` 가 `hidden` 일 때
+    `P.mayLeave` 가 참이면 지금 탭 맨 칸의 껍데기 주소(`P.shellHref`)로 다시 싣는다. 쓰던 글·싣는 중·보내는 중 칸이 하나라도 있으면 떠나지
+    않고 다음 `hidden` 에 다시 본다(Review Focus 5). 칸 안을 누른 직후(`touched` — 껍데기나 칸 창의 `navigator.userActivation.isActive`)의
+    hidden 도 떠나지 않는다 — 파일·카메라 고르기 창이 앱을 가린 것일 수 있다(최종 리뷰 1, 홈·OS 뒤로 손짓은 활성을 주지 않는다). 실측은 장면 `boot`."""
+    base = {"stale": 1, "hidden": 1}
+    rows = [base, dict(base, writing=1), dict(base, loading=1), dict(base, sending=1), dict(base, stale=0),
+            dict(base, hidden=0), {"stale": 0, "hidden": 0}, dict(base, writing=0, loading=0, sending=0), {},
+            dict(base, touched=1), dict(base, touched=0)]
+    got = _many([f"P.mayLeave({json.dumps(r)})" for r in rows])
+    assert got == [True, False, False, False, False, False, False, True, False, False, True], got
+    # 껍데기 주소 — 판 2 의 위층 주소 짓기(topAddr)와 같다
+    got = _many(["P.shellHref('/issues/12?x=1#d4', '/w/a')", "P.shellHref('/issues/12', '')",
+                 "P.shellHref('/issues/12?stage=1', '')", "P.topAddr('/issues/12?x=1', '#d4', '/w/a')"])
+    assert got == ["/w/a/issues/12?x=1&stage=1#d4", "/issues/12?stage=1", "/issues/12?stage=1", got[0]], got
+    js = str(ui.STAGE_JS)
+    i = js.index("function hear(")
+    assert "stale=true" in js[i:js.index("\n  }\n", i)]
+    i = js.index("function leaveStale(")
+    part = js[i:js.index("\n  }\n", i)]
+    for bit in ("P.mayLeave(", "P.shellHref(", "keepsDraft(", "e.loading", "touched:", "active()", "userActivation"):
+        assert bit in part, bit
+    assert "document.addEventListener('visibilitychange', leaveStale)" in js
+
+
+def test_meter_expires():
+    """첫 그림을 기다리는 재는 줄에 시한(판 2 남은 Minor) — 칸 문서가 끝내 첫 그림을 안 알리면 `e.meter` 가 남아, 뒤에 같은 칸에 선 다른
+    문서의 첫 그림이 옛 누름 시각으로 엉뚱한 `stage-back` 줄을 냈다. 누름(`t0`)부터 `T.lost`(20초)를 넘은 meter 는 버린다(`P.meterLive`)."""
+    got = _many(["S.T.lost", "P.meterLive({how:'stage-back', t0:1000}, 1000+S.T.lost)",
+                 "P.meterLive({how:'stage-back', t0:1000}, 1001+S.T.lost)", "P.meterLive({how:'stage-open', t0:1000}, 999)",
+                 "P.meterLive(null, 0)", "P.meterLive({how:'stage-tab'}, 0)"])
+    assert got == [20000, True, False, True, False, False], got
+    js = str(ui.STAGE_JS)
+    i = js.index("function opened(")
+    part = js[i:js.index("\n  }\n", i)]
+    assert "P.meterLive(m, Date.now())" in part, part
+
+
+def _fn(name):
+    """stage.js 의 DOM 갈래 함수 하나의 글(머리 `function name(` 부터 두 칸 들여 쓴 닫는 괄호까지)."""
+    js = str(ui.STAGE_JS)
+    i = js.index(f"function {name}(")
+    return js[i:js.index("\n  }\n", i) + 4]
+
+
+def test_feed_clears_news_on_check():
+    """다른 탭에서 걷혀 맨 칸이 된 옛 아래 칸은 「바뀜」(`news`)을 단 채 맨 칸이 된다. 그 칸이 맨 칸으로 변경을 받으면(`F.check('tab')`)
+    「바뀜」도 받은 것이라 `news` 를 걷는다(판 2 남은 Minor — 남으면 드러날 때 한 번 더 받는다). 덮인 칸은 그대로 「바뀜」만 단다."""
+    got = _run(r"""
+function win(e){ return e._w; }
+""" + _fn("feed") + r"""
+function pane(news){
+  var w={__wdStageLanded:1, document:{body:{getAttribute:function(){ return 'issue'; }}}, calls:0};
+  w.wdFresh={pure:{words:function(){ return ['issue']; }, wants:function(){ return true; }}, check:function(){ w.calls++; }};
+  return {_w:w, seq:0, news:news, loading:false, fail:false, dropped:false};
+}
+var a=pane(true), b=pane(false);
+feed(a, {seq:5}, 'top');
+feed(b, {seq:5}, 'under');
+out([a.news, a._w.calls, a.seq, b.news, b._w.calls, b.seq]);
+""")
+    assert got == [False, 1, 5, True, 0, 5], got
+
+
+def test_trail_keeps_want_until_reached():
+    """위층 go 맞추기의 바란 번호(`want`)는 위층이 거기 닿을 때까지 둔다(판 2 남은 Minor) — 늦은 첫 go 와 다시 낸 go 가 둘 다 와서 넘친 만큼
+    앞으로 바로잡는 go 가 다시 버려지면, 받을 몫이 먹은 다음 popstate 뒤에 한 번 더 바로잡는다. 닿으면 비운다(뒤의 popstate 를 앞으로
+    되돌리지 않는다)."""
+    got = _run(r"""
+var w={top:3, backs:0, gos:[]}, n=0;
+var tr=P.trail({top:function(){ return w.top; }, later:function(f, ms){ setTimeout(f, ms); },
+                go:function(k){ n++; w.gos.push(k);
+                  if(n===1)setTimeout(function(){ w.top+=k; if(!tr.pop())w.backs++; }, 120);      /* 첫 go(-1) — 늦게 온다 */
+                  else if(n===2)setTimeout(function(){ w.top+=k; if(!tr.pop())w.backs++; }, 5);  /* 다시 낸 go(-1) — 바로 */
+                  else if(n===3){}                                                                 /* 앞으로 바로잡는 go(+1) — 버려진다 */
+                  else setTimeout(function(){ w.top+=k; if(!tr.pop())w.backs++; }, 5); }}, 50, 400);
+tr.settle(1, 2, 3, null).then(function(){
+  setTimeout(function(){ w.top-=1; if(!tr.pop())w.backs++; }, 250);   /* 받을 몫 기한 안의 popstate(버려진 바로잡기의 몫이 먹는다) */
+  setTimeout(function(){ w.top-=1; if(!tr.pop())w.backs++; }, 700);   /* 닿은 뒤 기한 밖 사용자 뒤로 — 그대로 사용자 뒤로 */
+  setTimeout(function(){ out({top:w.top, gos:w.gos, backs:w.backs, busy:tr.busy()}); }, 900);
+});
+""")
+    assert got == {"top": 1, "gos": [-1, -1, 1, 2], "backs": 1, "busy": False}, got
+
+
+def test_repass_leaves_the_rest_to_the_new_document():
+    """되감은 칸 다시 싣기(`landed` 의 `pass(e, want, 'back')`) 뒤 떠나는 문서의 load 가 막대·시계·스크롤 자리를 덮지 않는다(판 2 남은
+    Minor) — 다른 문서로 가면 `landed` 가 참을 돌려주고 떠나는 문서에 표지 `__wdStageLeaving` 을 단다. `loadedFrame` 은 그때 그친다
+    (막대·시계는 pass 가 새로 잡았고 place·meter·after 는 새 문서 몫). 조각만 다르면(같은 문서 이동) 지금 그대로 마무리한다."""
+    land, loaded = _fn("landed"), _fn("loadedFrame")
+    assert "if(w.__wdStageLeaving)return true;" in land
+    i = land.index("pass(e, want, 'back');")
+    tail = land[i:land.index("}", i)]
+    assert "w.__wdStageLeaving=1;" in tail and "return true;" in tail, tail
+    assert loaded.index("if(landed(e, w))return;") < loaded.index("putPlace(e);") < loaded.index("later(e);"), loaded
+
+
+def test_repass_fragment_only_finishes_landing():
+    """되감은 칸 다시 싣기가 조각만 다른 주소면(`P.canon(want)===P.canon(href)`) 같은 문서 이동이라 DOMContentLoaded 가 다시 오지 않는다
+    (최종 리뷰 3). `pass` 가 단 `e.loading` 을 그 자리에서 풀고 이 문서로 마무리한다 — 남으면 `leaveStale` 이 싣는 중으로 읽어 떠나지 않고,
+    `watch` 의 못 불러옴 시계(`T.lost`)가 멀쩡한 칸을 「못 불러옴」으로 바꾼다. 다른 문서로 가면 그대로 떠나는 문서 표지(참)."""
+    got = _run(r"""
+var calls=[], cur='home';
+function win(e){ return e._w; }
+function hook(){} function paneIndex(){ return 0; } function statusOf(){ return 200; }
+function slotNorm(u){ return P.canon(u)+P.hashOf(u); }
+function fail(e, k){ calls.push('fail:'+k); } function settled(){ calls.push('settled'); } function readHead(){} function tally(){}
+function catchUp(){ calls.push('catchUp'); } function secSync(){} function topOf(){ return null; } function shown(){} function save(){ calls.push('save'); }
+function menuCheck(){} function cap(){}
+function pass(e, url, how){ e.how=how; e.url=P.canon(url); e.hash=P.hashOf(url); e.loading=true; e._w.location.href='https://h'+P.slotHref(url, ''); }
+""" + _fn("landed") + r"""
+function pane(href, want){
+  var w={location:{href:href}, navigation:{activation:{navigationType:'traverse'}}, __wdStageAdopted:1};
+  return {_w:w, want:want, marks:[], loading:true, fail:false, dropped:false, el:null, past:[]};
+}
+var a=pane('https://h/issues/12?wdstage=1#d1', '/issues/12#d4'), ra=landed(a, a._w), ca=calls.slice();
+calls=[];
+var b=pane('https://h/issues/12?wdstage=1#d1', '/issues/13'), rb=landed(b, b._w);
+out({ra:!!ra, loading:a.loading, url:a.url, hash:a.hash, how:a.how, leaving:!!a._w.__wdStageLeaving, calls:ca,
+     rb:rb, bLoading:b.loading, bLeaving:!!b._w.__wdStageLeaving, bCalls:calls});
+""")
+    assert got == {"ra": False, "loading": False, "url": "/issues/12", "hash": "#d4", "how": "back", "leaving": False,
+                   "calls": ["settled", "catchUp", "save"],
+                   "rb": True, "bLoading": True, "bLeaving": True, "bCalls": []}, got
 
 
 def test_relay_rest_rewrites_only_panes_without_a_frame():

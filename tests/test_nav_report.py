@@ -78,3 +78,30 @@ def test_pairs_count_back_lines_within_a_second():
     assert nr.pairs([_back("07:00:01"), tab]) == 0                                    # 다른 방식은 안 센다
     assert nr.pairs([tab, tab], how="stage-tab") == 1
     assert nr.pairs([_back("07:00:01"), _back("07:00:03")], gap_s=2) == 1
+
+
+def _mv(tail, at="07:00:01", day="2026-12-11"):
+    return nr.parse(f"{day} {at} GET /fresh hdr_token=N -> 200 move={tail}")
+
+
+def test_live_summary():
+    """상한 재기(이슈 #20200 판 3 작업 6) — `stage-lost` 수와 그 줄들의 최소 live, `stage-*` 줄의 live 분포. 규칙: lost 0 이면 8 그대로,
+    있으면 그 줄들의 live 최솟값 - 2(하한 4)."""
+    recs = [_mv("page:issue,how:stage-open,bf:0,paint:9,ttfb:3,live:3"), _mv("page:issues,how:stage-back,bf:0,paint:9,ttfb:-,live:8"),
+            _mv("page:other,how:stage-lost,bf:0,paint:-,ttfb:-,live:6"), _mv("page:issue,how:stage-tab,bf:0,paint:9,ttfb:-")]
+    assert all(recs)
+    assert [r.get("live") for r in recs] == [3, 8, 6, None]
+    assert nr.live_summary(recs) == "stage-lost 1, 최소 live 6"
+    assert nr.live_summary(recs[:2]) == "stage-lost 0, 최소 live -"
+    assert nr.live_dist(recs) == {3: 1, 8: 1}                        # stage-lost 줄과 live 없는 줄은 분포에 넣지 않는다
+    assert nr.live_dist([]) == {}
+
+
+def test_mark_regex_matches_stage_live_and_lost():
+    """`_MARK` 가 서버 `move_mark` 가 남기는 꼴(live 꼬리·stage-lost)을 놓치지 않는다."""
+    for line in ("page:issue,how:stage-open,bf:0,paint:9,ttfb:3,live:5", "page:other,how:stage-lost,bf:0,paint:-,ttfb:-",
+                 "page:other,how:stage-lost,bf:0,paint:-,ttfb:-,live:99"):
+        assert changes.move_mark(line) == line
+        assert _mv(line) is not None, line
+    assert _mv("page:issue,how:open,bf:0,paint:9,ttfb:3,live:5") is None       # 서버가 안 남기는 꼴
+    assert _mv("page:issue,how:stage-open,bf:0,paint:9,ttfb:3,live:100") is None

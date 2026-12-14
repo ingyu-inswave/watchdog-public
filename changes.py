@@ -53,9 +53,12 @@ PERM_STALE_S = 60                # `permask.SEEN_STALE_SEC` 와 같은 값(그�
 MOVE_PAGES = ("now", "issues", "issue", "talk", "merge", "decisions", "code", "other")
 # 앞 넷은 위층 창(`web/fresh.js`)이다 — auto 는 그 스크립트가 스스로 건 다시 받기. `slot` 부터는 한 창 여러 칸 셸(`web/desk.js`, 이슈 #20088)이
 # 보낸다: `slot` 은 안 보이던 산 칸을 부른 것, `slot-…` 은 칸 안에 문서가 새로 선 것(wake 는 쉬던 칸을 깨운 것)이다.
-# `stage-…` 은 폰 단계 껍데기(`web/stage.js`, 이슈 #20200 판 2)다: open 새 단계 칸의 첫 그림, back 아래 단계가 보인 첫 그림 틀, tab 탭 맨 칸
+# `stage-…` 은 폰 단계 껍데기(`web/stage.js`, 이슈 #20200 판 2)다: open 새 단계 칸의 첫 그림, back 아래 단계가 보인 첫 그림 틀, tab 탭 맨 칸,
+# lost 폰이 메모리 때문에 앱을 버렸다 되살린 알림(판 3 — page:other, paint·ttfb `-`). `stage-*` 줄은 꼬리 `live`(살아 있는 칸 수 0..99)를 달 수 있다.
+# back·tab 의 잼: 드러난 칸이 산 칸(첫 그림을 이미 그렸다)이면 보인 뒤 첫 그림 틀(rAF, 한 틀쯤)까지, 쉬던 칸(상한으로 iframe 을 지웠다)·아직
+# 안 실린 칸이면 그 칸 문서를 다시 실어 첫 그림까지(수백 ms)다 — 한 묶음에 둘이 섞이니 중앙값·p90 은 `live` 와 함께 읽는다
 MOVE_HOWS = ("open", "back", "reload", "auto", "slot", "slot-open", "slot-back", "slot-reload", "slot-auto", "slot-wake",
-             "stage-open", "stage-back", "stage-tab")
+             "stage-open", "stage-back", "stage-tab", "stage-lost")
 MOVE_MAX_MS = 600000
 MOVE_MAX_LEN = 120
 _MOVE_KEYS = ["page", "how", "bf", "paint", "ttfb"]
@@ -331,10 +334,19 @@ def move_mark(raw):
     if len(raw) > MOVE_MAX_LEN:
         return "bad"
     cells = [c.partition(":") for c in raw.split(",")]
-    if [k for k, _, _ in cells] != _MOVE_KEYS:
+    keys = [k for k, _, _ in cells]
+    if keys not in (_MOVE_KEYS, _MOVE_KEYS + ["live"]):
         return "bad"
-    page, how, bf, paint, ttfb = (v for _, _, v in cells)
+    page, how, bf, paint, ttfb, *rest = (v for _, _, v in cells)
     if page not in MOVE_PAGES or how not in MOVE_HOWS or bf not in ("0", "1"):
+        return "bad"
+    live = ""
+    if rest:                                             # 꼬리 live 는 `stage-*` 줄에서만(판 3 — 살아 있는 칸 수)
+        v = rest[0]
+        if not how.startswith("stage-") or not (v.isascii() and v.isdigit() and len(v) <= 2):
+            return "bad"
+        live = f",live:{int(v)}"
+    if how == "stage-lost" and (page, paint, ttfb) != ("other", "-", "-"):   # 앱 버려짐 줄은 칸이 없어 그림·첫바이트가 없다
         return "bad"
     ms = []
     for v in (paint, ttfb):
@@ -344,7 +356,7 @@ def move_mark(raw):
             ms.append(str(int(v)))
         else:
             return "bad"
-    return f"page:{page},how:{how},bf:{bf},paint:{ms[0]},ttfb:{ms[1]}"
+    return f"page:{page},how:{how},bf:{bf},paint:{ms[0]},ttfb:{ms[1]}{live}"
 
 
 def reply(q, w=None, slots=None, *, budget=WAIT_S):

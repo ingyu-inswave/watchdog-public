@@ -354,6 +354,31 @@ def test_move_mark_keeps_stage_hows():
         assert changes.move_mark(bad) == "bad", bad
 
 
+def test_move_stage_live_tail():
+    """폰 단계 껍데기 재는 줄의 꼬리 `live`(이슈 #20200 판 3 작업 6) — `stage-*` 줄에서만, 0..99, 없어도 받는다. `stage-lost` 는 앱 버려짐."""
+    for how in ("stage-open", "stage-back", "stage-tab"):
+        assert changes.move_mark(f"page:issue,how:{how},bf:0,paint:42,ttfb:-,live:5") == f"page:issue,how:{how},bf:0,paint:42,ttfb:-,live:5"
+        assert changes.move_mark(f"page:issue,how:{how},bf:0,paint:42,ttfb:-") == f"page:issue,how:{how},bf:0,paint:42,ttfb:-"   # 판 2 껍데기
+    assert changes.move_mark("page:issue,how:stage-open,bf:0,paint:42,ttfb:3,live:0") == "page:issue,how:stage-open,bf:0,paint:42,ttfb:3,live:0"
+    assert changes.move_mark("page:issue,how:stage-open,bf:0,paint:42,ttfb:3,live:99") == "page:issue,how:stage-open,bf:0,paint:42,ttfb:3,live:99"
+    assert changes.move_mark("page:issue,how:stage-open,bf:0,paint:42,ttfb:3,live:08") == "page:issue,how:stage-open,bf:0,paint:42,ttfb:3,live:8"
+    for bad in ("page:issue,how:stage-open,bf:0,paint:42,ttfb:-,live:100", "page:issue,how:stage-open,bf:0,paint:42,ttfb:-,live:x",
+                "page:issue,how:stage-open,bf:0,paint:42,ttfb:-,live:-1", "page:issue,how:stage-open,bf:0,paint:42,ttfb:-,live:",
+                "page:issue,how:stage-open,bf:0,paint:42,ttfb:-,live:１",
+                "page:issue,how:stage-open,bf:0,paint:42,ttfb:-,live:1,x:2", "page:issue,how:stage-open,bf:0,paint:42,ttfb:-,x:1",
+                "page:issue,how:open,bf:0,paint:42,ttfb:-,live:5", "page:issue,how:slot-open,bf:0,paint:42,ttfb:-,live:5"):
+        assert changes.move_mark(bad) == "bad", bad
+    lost = "page:other,how:stage-lost,bf:0,paint:-,ttfb:-"
+    assert changes.move_mark(lost) == lost
+    assert changes.move_mark(lost + ",live:6") == lost + ",live:6"
+    assert changes.move_mark(lost + ",live:100") == "bad"
+    for bad in ("page:issue,how:stage-lost,bf:0,paint:-,ttfb:-", "page:now,how:stage-lost,bf:0,paint:-,ttfb:-,live:3",
+                "page:other,how:stage-lost,bf:0,paint:12,ttfb:-", "page:other,how:stage-lost,bf:0,paint:-,ttfb:5",
+                "page:other,how:stage-lost,bf:0,paint:0,ttfb:0,live:3"):      # 앱 버려짐 줄의 꼴은 고정이다
+        assert changes.move_mark(bad) == "bad", bad
+    assert changes.move_mark("page:other,how:stage-open,bf:0,paint:12,ttfb:5") == "page:other,how:stage-open,bf:0,paint:12,ttfb:5"   # 다른 how 는 그대로
+
+
 def test_fresh_line_drops_query_and_carries_move_tail(tmp_path, monkeypatch):
     import console
     from helpers import LiveConsole, log_lines

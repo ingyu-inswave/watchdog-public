@@ -224,9 +224,9 @@
     })();
   };
   /* 재는 줄 하나 — 낱말은 칸 창의 `wdFresh.pure` 로 짓는다(path 는 앱 주소). 관제소 화면이 아닌 문서(안내서 html)·없는 창이면 조용히 넘긴다 */
-  WP.tell=function(w, path, how, paint, ttfb){
+  WP.tell=function(w, path, how, paint, ttfb, live){
     try{
-      var P=w.wdFresh.pure, m=P.moveMark(P.movePage(path, ''), how, false, paint, ttfb);
+      var P=w.wdFresh.pure, m=P.moveMark(P.movePage(path, ''), how, false, paint, ttfb, live);
       fetch((window.WD_BASE||'')+'/fresh?move='+encodeURIComponent(m), {cache:'no-store', credentials:'same-origin', keepalive:true}).catch(function(){});
     }catch(e){}
   };

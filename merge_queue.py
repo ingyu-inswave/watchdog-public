@@ -882,7 +882,7 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
     ic = ""
     state = r["state"]
     rkey = (repair or {}).get("key", "")
-    if state == "failed" and superseded:
+    if state == "failed" and superseded and rkey != "landed":      # 얹혀 든 실패는 「이미 들어감」으로 말한다(이슈 #20405)
         kind, label = "idle", "실패(해소됨)"
     elif state == "failed" and rkey in _REPAIR_PILL:
         kind, label, ic = _REPAIR_PILL[rkey]
@@ -918,7 +918,7 @@ def _req_detail(token, r, halted="", superseded=False, known=frozenset(),
         # 누르면 워커를 즉시 깨우는데(`_transition` → `spawn_worker`),
         # 브랜치가 이미 base 에 담겨 있으면 빈 --no-ff 머지 커밋이 생긴다.
         # 내리기는 waiting 행의 '취소' 와 같은 등급이라 확인을 안 붙인다.
-        if superseded:
+        if superseded and rkey != "landed":
             # 재시도를 안 그린다 — 같은 브랜치의 뒤 요청이 이미 머지됐으니
             # 재시도의 결과는 빈 머지 커밋뿐이다. 남는 동작은 내리기 하나.
             btns = ('<p class="meta">같은 브랜치의 뒤 요청이 이미 머지됐다 — '
@@ -1377,15 +1377,17 @@ def repair_state(r, rows, sess_rows=(), live_rows=None, held_ids=frozenset(), no
         return None
     if now is None:
         now = _dt.datetime.now()
-    sup = superseded or superseded_fn(rows)
-    if sup(r):
+    sup = superseded or superseded_fn(rows, in_base=in_base or branch_in_base_peek)
+    landed = getattr(sup, "landed", {})        # 해소 판정이 잰 「브랜치 끝이 base 에 들었나」(이슈 #20405)
+    rid, iid = int(r["id"]), int(r["issue_id"])
+    # 다른 요청에 얹혀 든 실패는 해소지만 화면 갈래는 종전대로 아래 `reregistered`·`landed`(「이미 들어감」 — 해소한 머지 행이 없다)
+    if sup(r) and not landed.get(rid):
         return {"key": "superseded"}
     later = later_req_map(rows) if later is None else later
-    rid, iid = int(r["id"]), int(r["issue_id"])
     nxt = later.get((_repo_of(r), r["branch"], r["base"]), 0)
     if nxt > rid:
         return {"key": "reregistered", "later": nxt}
-    if in_base is not None and in_base(r) is True:
+    if landed.get(rid) or (in_base is not None and rid not in landed and in_base(r) is True):
         return {"key": "landed"}
     last_fn = last_fn or (lambda bg, sid: None)
 
@@ -1491,7 +1493,7 @@ def repair_inputs(conn, rows, superseded=None):
     물을 행은 해소되지도 재등록되지도 않은 실패뿐이다(실측 2026-12-07: 실패 200건 가운데 2건) — 그런 행이 없으면
     DB 도 레지스트리도 안 읽는다. 레지스트리는 세션 행이 있을 때만 한 번 읽고, 못 읽으면(`RegistryError`)
     None 이다. 보류는 `merge_worker._held`(큐 번호로 `[머지 수리 보류]` 줄을 잇고 뒤의 `[머지 수리 재개]` 를 본다)."""
-    sup = superseded or superseded_fn(rows)
+    sup = superseded or superseded_fn(rows, in_base=branch_in_base_peek)
     later = later_req_map(rows)
     cand = [r for r in rows if r["state"] == "failed" and not sup(r)
             and later.get((_repo_of(r), r["branch"], r["base"]), 0) <= int(r["id"])]
@@ -1622,8 +1624,10 @@ def repair_map(conn, rows, now=None, superseded=None, in_base=None):
 
     `in_base` 는 「브랜치 끝이 base 에 들었나」다. 기본은 화면이 잰 값만 읽는 `branch_in_base_peek` 이고(조각 길은 git 을
     치지 않는다), 화면(`_page_parts`)만 `branch_in_base` 를 준다 — 해소되지도 재등록되지도 않은 실패마다
-    `IN_BASE_TTL_S` 에 한 번(실측 2026-12-07: 2건, 한 건 12~18ms)."""
-    sup = superseded or superseded_fn(rows)
+    `IN_BASE_TTL_S` 에 한 번(실측 2026-12-07: 2건, 한 건 12~18ms). 해소 판정을 받지 않았으면 같은 `in_base` 로 짓는다 —
+    조각 길이 해소 판정에서 git 을 치지 않게(이슈 #20405)."""
+    in_base = in_base or branch_in_base_peek
+    sup = superseded or superseded_fn(rows, in_base=in_base)
     try:
         sess, live, held, waits = repair_inputs(conn, rows, sup)
     except Exception:                                   # noqa: BLE001 — 재료 하나가 화면을 죽이면 안 된다(실패로 접힌다)
@@ -1635,7 +1639,7 @@ def repair_map(conn, rows, now=None, superseded=None, in_base=None):
     for r in rows:
         if r["state"] == "failed":
             rep = repair_state(r, rows, sess, live, held, now, superseded=sup, later=later,
-                               in_base=in_base or branch_in_base_peek, waits=waits, last_fn=_session_last)
+                               in_base=in_base, waits=waits, last_fn=_session_last)
             out[int(r["id"])] = _settle(conn, r, rep, sess, live, sweeps, now)
     _settle_waits(conn, rows, out)
     return out
@@ -2689,7 +2693,7 @@ def _split_rows(rows, superseded):
     return act, closed
 
 
-def superseded_fn(rows):
+def superseded_fn(rows, in_base=None):
     """해소 판정(이슈 #189 7항) — 같은 (저장소·브랜치·base) 의 더 늦은 요청이
     merged 면 그보다 앞의 failed 는 해소된 과거다. id 로 선후를 가른다
     (등록 순 단조 증가 — created 문자열 비교보다 흔들릴 자리가 없다).
@@ -2703,9 +2707,15 @@ def superseded_fn(rows):
     실패는 같은 이름의 브랜치가 **다른 저장소**에서 더 늦게 머지됐으면 그 머지가 이 일을 끝낸 것이다(큐 1426→1427,
     1444→1446). (저장소·브랜치·base) 로만 묶으면 이 둘이 안 만나 재시도가 살아 있었고, 누르면 같은 「브랜치가 없다」로
     다시 떨어져 머지 실패 알림만 한 번 더 나갔다. 사유를 조건으로 거는 까닭: 같은 이름 브랜치가 두 저장소에 사는 일이
-    있어(큐 729) 「브랜치가 있었는데 다른 이유로 실패한」 행까지 남의 머지로 지우면 안 된다."""
+    있어(큐 729) 「브랜치가 있었는데 다른 이유로 실패한」 행까지 남의 머지로 지우면 안 된다.
+
+    **브랜치 끝이 이미 base 에 든 실패도 해소다**(이슈 #20405): 다른 이름의 브랜치에 얹혀 착지한 실패(큐 2675 — `pan4` 끝이
+    `p4-3` 머지로 main 에 들었다)는 위 두 규칙으로 안 만나 화면·API 가 「머지 실패」로 남겼다. 위 둘로 안 접힌 실패만
+    `in_base`(기본 `branch_in_base` — git 을 치지만 실패마다 60초 기억이고, 대개 0~몇 건이다)로 잰다. 못 재면(None)
+    접지 않는다 — 모르는 것을 해소로 숨기면 사람이 다시 올려야 할 일이 사라진다."""
     merged_last = {}
     merged_by_branch = {}      # 브랜치 → {저장소: 마지막 merged id} — 저장소 오판별 해소용(이슈 #1760)
+    landed = {}                # 큐 번호 → 브랜치 끝이 base 에 들었나(이슈 #20405)
     for r in rows:
         if r["state"] == "merged":
             key = (_repo_of(r), r["branch"], r["base"])
@@ -2718,10 +2728,15 @@ def superseded_fn(rows):
             return False
         if merged_last.get((_repo_of(r), r["branch"], r["base"]), 0) > r["id"]:
             return True
-        if not (r.get("detail") or "").startswith(merge_worker.BRANCH_ABSENT_HEAD):
-            return False
-        return any(rid > r["id"] for repo, rid in merged_by_branch.get(r["branch"], {}).items()
-                   if repo != _repo_of(r))
+        if ((r.get("detail") or "").startswith(merge_worker.BRANCH_ABSENT_HEAD)
+                and any(rid > r["id"] for repo, rid in merged_by_branch.get(r["branch"], {}).items()
+                        if repo != _repo_of(r))):
+            return True
+        rid = int(r["id"])
+        if rid not in landed:                  # 한 판정 안에서는 실패마다 한 번만 잰다(화면이 행마다 여러 번 묻는다)
+            landed[rid] = (in_base or branch_in_base)(r) is True
+        return landed[rid]
+    _superseded.landed = landed                # 얹혀 든 실패의 갈래를 `repair_state` 가 「이미 들어감」으로 말하게
     return _superseded
 
 

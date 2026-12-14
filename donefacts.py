@@ -4,6 +4,7 @@
 원문이다 — 꼴을 넓히면 판단 15 오탐 사례(거꾸로 넘김 「#2397 을 이 이슈 판 2 로 옮겨」, 맨 번호 「#2344 큐 2127」)를
 시험으로 다시 잰다. 이슈 읽기는 `issue_task` 뷰라 조각(idea)이 빠진다. 쿼리는 모두 IN 목록 하나씩이다 — 행마다 묻지 않는다.
 """
+import json
 import re
 
 import screensend
@@ -15,6 +16,7 @@ PAT = (re.compile(r"후속\s*#(\d+)"),
        re.compile(r"#(\d+)\s*(?:이|가)\s*덮었다"))       # scan/facts.py 원문 그대로 — 고치지 마라
 HANDOFF_HEAD = "[인계]"
 VIA_PARENT, VIA_LOG = "부모 연결", "[인계] 로그"
+VIA_PROMOTE = "팀으로 올림"                       # 팀으로 올려 봉한 개인 이슈 → 새 팀 번호(이슈 #20404)
 _LIVE = ("open", "doing")
 
 
@@ -44,9 +46,30 @@ def _handoff_logs(conn, ids):
     return out
 
 
+def promoted(conn):
+    """팀으로 올려 봉한 개인 이슈 → 새 팀 번호 `{옛 번호: 새 번호}`(이슈 #20404). 대응표 `migrate_map(kind='seal')` 가운데 옛 번호와
+    새 번호가 다르고 이 콘솔 경로 `/issues/<새 번호>` 로 간 행(`teampromote.promote` → `migrate.seal_one`)이고, 새 번호가 `issue_task`
+    에 있는 것만 — 팀 콘솔로 옮긴 안내 행(#1165, 같은 번호·팀 콘솔 주소)은 빠진다. 대응표가 없는 DB 면 빈 dict. 쿼리 하나."""
+    try:
+        got = conn.execute("SELECT m.old_id, m.new_id, m.data FROM migrate_map m JOIN issue_task t ON t.id = m.new_id"
+                           " WHERE m.kind='seal' AND m.old_id <> m.new_id").fetchall()
+    except Exception:                                   # noqa: BLE001 — 대응표가 아직 없다(올리기를 한 번도 안 했다)
+        return {}
+    out = {}
+    for old, new, data in got:
+        try:
+            url = (json.loads(data or "{}") or {}).get("url")
+        except (ValueError, AttributeError):
+            continue
+        if url == f"/issues/{int(new)}":
+            out[int(old)] = int(new)
+    return out
+
+
 def followups(conn, ids):
-    """iid → [(후속 id, via)] id 오름차순. 자식(parent_id) ∪ 그 이슈 `[인계]` 로그 번호. 자기 자신·`issue_task` 에 없는
-    번호(지워짐·조각)는 뺀다. 자식이면 via 는 `VIA_PARENT`(로그와 겹쳐도). 걷지 않는다 — 한 단만."""
+    """iid → [(후속 id, via)] id 오름차순. 자식(parent_id) ∪ 그 이슈 `[인계]` 로그 번호 ∪ 팀으로 올린 새 번호(`promoted`, via
+    `VIA_PROMOTE`). 자기 자신·`issue_task` 에 없는 번호(지워짐·조각)는 뺀다. 자식이면 via 는 `VIA_PARENT`(로그와 겹쳐도). 걷지
+    않는다 — 한 단만."""
     ids = sorted(set(ids))
     if not ids:
         return {}
@@ -58,12 +81,15 @@ def followups(conn, ids):
     named = sorted({n for s in logs.values() for n in s})
     alive = {r[0] for r in conn.execute(f"SELECT id FROM issue_task WHERE id IN ({_marks(named)})", named)} \
         if named else set()
+    up = promoted(conn)
     out = {}
     for iid in ids:
         mine = {c: VIA_PARENT for c in kids.get(iid, ())}
         for n in logs.get(iid, ()):
             if n in alive:
                 mine.setdefault(n, VIA_LOG)
+        if iid in up:
+            mine.setdefault(up[iid], VIA_PROMOTE)
         if mine:
             out[iid] = sorted(mine.items())
     return out

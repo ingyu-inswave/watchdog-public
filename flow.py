@@ -746,7 +746,7 @@ def _turn_cell(turn, issue, srow):
 
 # 끝난 행 사실 칸(이슈 #2417)의 기본값 — 모든 행이 같은 열쇠를 갖는다. 값은 `rows` 가 재료(`ffacts`·`followups`)로 채운다
 def _done_defaults():
-    return {"verdict": "", "old": False, "fups": [], "fu_open": 0, "fu_missing": False, "rep_n": None,
+    return {"verdict": "", "old": False, "fups": [], "fu_open": 0, "fu_missing": False, "rep_n": None, "promoted_from": None,
             "rep_last": None, "rep_title": "", "files_n": 0, "sess_n": 0, "mine": "", "talk_href": "",
             "team": False, "exc": False, "ask_iid": None}
 
@@ -932,11 +932,12 @@ def _holders(out):
     return holder
 
 
-def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pending, now):
+def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pending, now, promoted=None):
     """행마다 끝난 행 사실 칸을 채우고 최근 끝남 행에 판정·접이 표식을 단다(정렬·자르기 앞). 담긴 행 지도는 예외 행·이슈
     없는 행을 빼고 짓는다 — 사슬 행이 먼저라 같은 id 의 멈춤 행(옛 「지금」 몫)보다 사슬 행이 이긴다. 세션 수와 대화 주소는 끝난 행
     재료가 없는 행도 `sessions` 로 채운다 — 같은 행이 화면마다 다른 곳을 열지 않게(이슈 #20145)."""
     holder = _holders(out)
+    promoted = promoted or {}
     for r in out:
         iid = r["iid"]
         if iid is None:
@@ -944,10 +945,15 @@ def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pendi
         f = ffacts.get(iid)
         team_row = iid in team
         r["team"] = team_row
+        # 팀으로 올린 팀 행(이슈 #20404) — 올리기가 리포트·첨부를 이 번호로 옮겨 이 콘솔에 사본이 있다. 판단 34(리포트는 팀 서버가
+        # 든다)의 「—」 대신 개인 이슈 때처럼 리포트 수를 세고, 마지막 보낸 글(서버로 안 가는 로컬 표)은 옛 번호 것을 잇는다
+        old = promoted.get(iid) if team_row else None
+        r["promoted_from"] = old
         r["sess_n"], sid8 = (f["sess_n"], f["sid8"]) if f is not None else sessions.get(iid, (0, ""))
         if f is not None:
-            r.update(mine=f["mine"], files_n=f["files_n"], rep_last=f["rep_last"], rep_title=f["rep_title"])
-        r["rep_n"] = None if team_row else (f["rep_n"] if f is not None else 0)
+            r.update(mine=f["mine"] or (ffacts.get(old) or {}).get("mine") or "", files_n=f["files_n"],
+                     rep_last=f["rep_last"], rep_title=f["rep_title"])
+        r["rep_n"] = None if team_row and old is None else (f["rep_n"] if f is not None else 0)
         r["talk_href"] = talk_href(iid, sid8)
         left_fu = False
         if not team_row:
@@ -973,7 +979,7 @@ def _attach_done(out, *, ffacts, sessions, followups, team, blockers, sess_pendi
 def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blockers=None, branches=None,
          viewer=None, sess_users=None, member_issues=None, pending=None, exceptions=None, followups=None, ffacts=None,
          team=None, sess_pending=False, cards=frozenset(), sessions=None, stages=None, repo_of=None, works=None,
-         free_scope=None, kids=None, login="", models=None, model_dflt=("", ""), block_sess=None):
+         free_scope=None, kids=None, login="", models=None, model_dflt=("", ""), block_sess=None, promoted=None):
     """재료 → 작업 흐름 행 목록(묶음 순, 묶음 안 정렬까지). 순수 함수.
 
     issues: `collapse_chains` 를 거친 사슬 대표 행(정렬 그대로). `_members`(사슬 구성원 [{id, state, done_at}])가
@@ -1104,7 +1110,7 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
         anchors = [x for x in out if _blocks_row(x, r)]
         r.update(bucket=min((x["bucket"] for x in anchors), key=_WAIT_RANK.get, default="wait"), layer="", hot=False)
     _attach_done(out, ffacts=ffacts or {}, sessions=sessions or {}, followups=followups or {}, team=team or set(), blockers=blockers,
-                 sess_pending=sess_pending, now=now)
+                 sess_pending=sess_pending, now=now, promoted=promoted or {})
     _attach_lead(out, stages)
     for r in out:
         # 인계로 닫혔는데 받은 이슈를 못 찾았다(이슈 #20361) — 「#N 으로 넘김」은 찾은 것이다. `own_code` 는 `_attach_lead` 가 세운다
@@ -1536,7 +1542,8 @@ def _model_material(conn, ids, works):
 
 
 def _done_material(conn, issues, *, today, exceptions=True, also=()):
-    """끝난 행 재료(이슈 #2417) — `{"exceptions", "followups", "ffacts", "team"}`. `collect(done_facts=True)` 와 `one` 이
+    """끝난 행 재료(이슈 #2417) — `{"exceptions", "followups", "ffacts", "team", "promoted"}`(`promoted` 는 팀으로 올린 팀 행의
+    새 번호 → 옛 개인 번호, 이슈 #20404). `collect(done_facts=True)` 와 `one` 이
     같이 쓴다. issues: `_members` 가 달린 사슬 대표 행.
 
     예외 행(판단 13)은 사슬마다 `exception_ids` 로 고르고 `issue_task` 행을 한 번에 읽는다(조각·보관은 빠진다). 후속은 닫힌
@@ -1571,8 +1578,10 @@ def _done_material(conn, issues, *, today, exceptions=True, also=()):
         fu[i["id"]] = sorted(mine.items())
     fu = {k: v for k, v in fu.items() if v}
     fids = {f for v in fu.values() for f, _v in v}
-    ffacts = donefacts.facts(conn, set(shown) | {e["id"] for e in exc} | fids | set(also))
-    return {"exceptions": exc, "followups": fu, "ffacts": ffacts, "team": team}
+    # 팀으로 올린 팀 행(이슈 #20404) — 옛 개인 번호의 사실(마지막 보낸 글)도 읽어 팀 행이 개인 이슈 때 보이던 것을 잇는다
+    up = {new: old for old, new in donefacts.promoted(conn).items() if new in team}
+    ffacts = donefacts.facts(conn, set(shown) | {e["id"] for e in exc} | fids | set(also) | set(up.values()))
+    return {"exceptions": exc, "followups": fu, "ffacts": ffacts, "team": team, "promoted": up}
 
 
 def _fu_ids(material):
@@ -1675,7 +1684,10 @@ def collect(conn, *, now=None, probe=None, viewer=None, include_doing=False, bra
     for r in _issue_rows(conn, want - have):
         if not ((r.get("archived_until") or "") > today):
             extra.append(r)
-    issues = tracker.collapse_chains(conn, base + extra, keep=frozenset(waiting))
+    # 팀으로 올려 봉한 개인 이슈(이슈 #20404)는 행으로 세우지 않는다 — 같은 일이 새 팀 번호 행으로 선다. 봉할 때 「인계」로 닫혀
+    # 받은 이슈를 못 찾은 막힘 행이 되고, 목록에 같은 일이 두 줄 섰다. 옛 번호 상세(`one`)는 그대로 열린다
+    sealed = set(donefacts.promoted(conn))
+    issues = tracker.collapse_chains(conn, [r for r in base + extra if r["id"] not in sealed], keep=frozenset(waiting))
     idx = tracker.chain_index(conn)
     members = {}
     for iid, (root, state, done_at) in idx.items():

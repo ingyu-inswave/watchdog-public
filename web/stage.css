@@ -4,18 +4,29 @@
    칸 문서: 머리(`.top`)·서브탭 줄(`.top+.chips`)·대화 면 머리(`#sessionchat.talk>.hd`)·이슈 면 줄(`nav.faces`)은 껍데기가 머리 글 셋
    (`data-stage-title`·`data-stage-sub`·`data-faces`)으로 대신 그린다. DOM 은 남긴다 — 화면 마킹(`mark.js`)·화면 보내기(`screensend.js`)·
    최근 화면(`RECENT_JS`)이 그 DOM 을 읽는다. 감추는 것은 폰 판정 안에서만이다. 하단 탭(`body>nav`)은 늘 감춘다 — 껍데기의 하단 줄이
-   든다. DOM 에 두는 까닭은 `sheet.js` 가 거기서 메뉴를 읽기 때문이다(없으면 시트 스크립트째 안 선다). */
+   든다. DOM 에 두는 까닭은 `sheet.js` 가 거기서 메뉴를 읽기 때문이다(없으면 시트 스크립트째 안 선다).
+   조수 단추(`.secbtn`)도 폰 판정에서 감춘다 — 껍데기 하단 줄 옆의 단추가 대신 서고(판 3 정한 것 4), 칸 안 단추는 `secretary.js` 가 점·수를
+   칠하는 자리와 껍데기가 누름을 맡기는 자리로 DOM 에 남는다.
+   칸 바닥(판 3 정한 것 5) — 하단 탭 높이는 껍데기 몫이라 칸의 ＋(48)는 iframe 바닥에서 4px 에 서고 펼친 판은 그 위 8px 에서 연다
+   (shell.css 의 폰 값 65·121 은 하단 줄 53px 위 자리다). 본문 바닥 여백은 ＋ 가 선 칸이 ＋ 높이 + 8px, 없는 칸이 8px. */
 body.stage>nav:not(.faces){display:none}
 @media (max-width:1179px) and (pointer:coarse){
   body.stage>.top,
   body.stage>.top+.chips,
   body.stage nav.faces,
-  body.stage #sessionchat.talk>.hd{display:none}
+  body.stage #sessionchat.talk>.hd,
+  body.stage .secbtn{display:none}
   /* 대화 면 머리를 감추면 그 부제의 「컨텍스트 N%」도 같이 사라진다 — 폰 대화 면은 바닥 statusline 값 줄(`.sc-subslot`)을 그
      부제에 맡겨 감추므로(talk.css 폰 블록), 칸 문서에서는 그 줄을 다시 세운다. 안 세우면 모델·컨텍스트·한도가 화면 어디에도 없다
      (이슈 #20352). 빈 줄(`:empty`)은 그대로 숨는다 */
   body.stage #sessionchat.talk>.sc-dockwrap>.tk-subrow>.sc-subslot>.sc-subx:not(:empty){display:block}
-  body.stage{padding-bottom:calc(72px + env(safe-area-inset-bottom));touch-action:pan-y pinch-zoom}
+  body.stage{padding-bottom:8px;touch-action:pan-y pinch-zoom}
+  body.stage:has(.fab){padding-bottom:56px}
+  body.stage .fab,body.stage .fabtog{bottom:4px}
+  body.stage .fabacts{bottom:60px}
+  /* 글 칸에 초점(자판) — 껍데기 viewport 의 `interactive-widget=resizes-content` 로 칸 iframe 이 줄어 바닥 4px 의 ＋ 가 자판 바로 위에
+     뜬다(끈 폰은 자판 뒤에 가려진다). 초점이 있는 동안 감춘다. 자판을 안 올리는 초점(체크박스·라디오·단추·파일·select)은 뺀다 */
+  body.stage:has(:is(textarea,[contenteditable]:not([contenteditable=false]),input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=reset],[type=file],[type=range],[type=color],[type=image])):focus) :is(.fab,.fabtog,.fabacts){display:none}
 }
 
 /* ── 껍데기(`body.stage-shell`) — 머리 56 · 면 줄 40 · 칸 자리 · 하단 탭 56(shell.css 의 `nav`) ──
@@ -56,6 +67,10 @@ body.stage-shell nav.sg-faces a[aria-current]{color:var(--text);font-weight:600;
 #sg-head .sg-back[data-quiet]:focus-visible{outline:none}
 
 #sg-slots{position:fixed;left:0;right:0;top:var(--sg-top);bottom:calc(56px + env(safe-area-inset-bottom));margin:0;overflow:hidden}
+/* 자판이 떴다(`body.sg-kbd`, 판 3 정한 것 6 — `stage.js` `kbdSync`) — 하단 줄(하단 탭과 조수 단추)을 접고 칸 자리를 바닥까지, 알림 줄은 바닥 16px */
+body.stage-shell.sg-kbd>nav:not(.sg-faces),body.stage-shell.sg-kbd>a.secbtn{display:none}
+body.stage-shell.sg-kbd #sg-slots{bottom:0}
+body.stage-shell.sg-kbd #sg-note{bottom:calc(16px + env(safe-area-inset-bottom))}   /* 알림 줄도 하단 줄 없는 자리로 */
 .sg-slot{position:absolute;inset:0;background:var(--bg)}
 .sg-slot.off{visibility:hidden}
 .sg-slot.lift{box-shadow:var(--edge-shadow)}
@@ -84,7 +99,7 @@ body.stage-shell nav.sg-faces a[aria-current]{color:var(--text);font-weight:600;
 #sg-edge.crossed{background:var(--accent);color:var(--accent-ink)}
 #sg-note{position:fixed;left:16px;right:16px;bottom:calc(56px + 16px + env(safe-area-inset-bottom));z-index:45;box-sizing:border-box;
   padding:12px 16px;border-radius:8px;background:var(--text);color:var(--bg);font-size:calc(15px * var(--uz, 1));line-height:1.4;
-  opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;pointer-events:none}
+  opacity:0;transform:translateY(8px);transition:opacity var(--sg-note-fade,.2s),transform var(--sg-note-fade,.2s);pointer-events:none}
 #sg-note.on{opacity:1;transform:none}
 #sg-note:empty{display:none}
 @media (prefers-reduced-motion:reduce){#sg-note{transition:none}}

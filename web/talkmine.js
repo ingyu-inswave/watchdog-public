@@ -218,13 +218,16 @@
       var el = lineOf(it);
       if (el) { arrive(el, it); return; }
       if (it.n == null && !it.from) { point(null); warn(T.noRound); o.paint(); return; }
-      S.loading = {id: it.id, sid8: it.sid8, n: it.n, from: it.n == null ? it.from : '', stage: 0, steps: 0, after: S.frags};
+      S.loading = {id: it.id, sid8: it.sid8, n: it.n, from: it.n == null ? it.from : '', stage: 0, steps: 0, based: false, after: S.frags};
       point(null);
       o.paint();
       advance(true);
     }
     /* 흐름에서 못 찾은 글(12절 10) — 그 회차부터 받고(`from`), 이음매는 있는데 줄이 없으면 잘린 앞부분을 세 걸음까지 넓힌다. 다음
-       걸음은 새 조각이 온 뒤에만 딛는다(상태만 바뀐 `tk:state` 로는 안 딛는다). 줄이 생기면 어느 사건에서든 도착 */
+       걸음은 새 조각이 온 뒤에만 딛는다(상태만 바뀐 `tk:state` 로는 안 딛는다). 줄이 생기면 어느 사건에서든 도착.
+       이음매가 있어도 그 회차를 처음부터 받았다는 뜻은 아니다(이슈 #20263) — 창이 뒤 회차부터면 그 뒤에도 기록이 쓰인 앞 회차(겹쳐 돈
+       세션)는 이음매와 창 시작 뒤 줄만 실린다(`talkflow.window` 의 `_written_after`). 그때는 잘린 앞부분 단추도 없으니, 넓힐 단추가
+       없으면 그 회차부터 한 번 받고(`based`) 다시 본다 */
     function advance(now){
       var L = S.loading;
       if (!L) return;
@@ -240,10 +243,11 @@
       }
       var seam = byKey('s:' + L.sid8);
       if (!seam) {
-        if (L.stage < 1 && api.from) { L.stage = 1; L.after = S.frags; api.from('s:' + L.sid8); return; }
+        if (L.stage < 1 && api.from) { L.stage = 1; L.based = true; L.after = S.frags; api.from('s:' + L.sid8); return; }
         miss(null); return;
       }
       if (L.steps < WIDEN && api.earlier && api.earlier(L.sid8)) { L.steps++; L.stage = 2; L.after = S.frags; return; }
+      if (L.steps < WIDEN && !L.based && api.from) { L.based = true; L.steps = 0; L.after = S.frags; api.from('s:' + L.sid8); return; }
       miss(seam);
     }
     function miss(seam){

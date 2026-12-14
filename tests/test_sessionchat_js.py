@@ -2274,6 +2274,48 @@ def test_model_sheet_counts_the_same_tasks_as_the_line():
     assert r["unknown"] == [["백그라운드 작업 2개", None], ["백그라운드 작업", None]]
 
 
+def test_fit_asks_stage_kbd():
+    """자판 판정은 폰 단계 껍데기에 묻는다(이슈 #20200 판 3 정한 것 6) — 칸 iframe 안에서는 `innerHeight` 와 `visualViewport.height` 가
+    같아 자판을 못 잰다. 위층 창이 껍데기(`parent.wdStage.kbd` 가 함수)면 `fit()` 은 그 답으로 `kbd` 를 달고 뗀다. 껍데기가 아니면
+    (위층 창이 저 자신 — 끈 폰, `wdStage` 에 `kbd` 가 없는 창 — 데스크톱 칸, 위층 창이 없음) 지금처럼 `innerHeight − vv.height > 120`."""
+    r = _run(_CONN + r"""
+    function kb(parent, ih, vh){
+      var cls = {talk: 1}, vl = {}, out = {};
+      var p = cbBoot({pre: function(p, win){
+        p.a.root.classList = {contains: function(c){ return !!cls[c]; }, add: function(c){ cls[c] = 1; }, remove: function(c){ delete cls[c]; }};
+        win.innerHeight = ih;
+        win.visualViewport = {height: vh, offsetTop: 0, scale: 1, addEventListener: function(t, f){ vl[t] = f; }};
+        if (parent === 'self') win.parent = win;
+        else if (parent === 'selfStage') { win.parent = win; win.wdStage = {go: function(){}}; }
+        else if (parent) win.parent = parent;
+      }});
+      out.first = !!cls.kbd;
+      p.flip = function(){ vl.resize(); return !!cls.kbd; };
+      out.p = p;
+      return out;
+    }
+    var o = {}, st = {open: true}, shell = {wdStage: {kbd: function(){ return st.open; }}};
+    /* 껍데기 칸 — 둘이 같아도(iframe 안) 껍데기가 자판이라 답하면 단다, 아니라 하면 뗀다 */
+    var a = kb(shell, 400, 400);
+    o.shellOpen = a.first;
+    st.open = false; o.shellShut = a.p.flip();
+    st.open = true; o.shellAgain = a.p.flip();
+    /* 껍데기 답이 높이 차와 거꾸로여도 껍데기를 따른다 */
+    st.open = false; o.shellWins = kb(shell, 800, 400).first;
+    /* 껍데기가 아닌 창 — 지금처럼 높이 차 */
+    o.self = [kb('self', 800, 400).first, kb('self', 800, 700).first];
+    o.selfStage = [kb('selfStage', 800, 400).first, kb('selfStage', 800, 700).first];
+    o.none = [kb(null, 800, 400).first, kb(null, 800, 700).first];
+    o.noKbd = [kb({wdStage: {how: function(){ return 'open'; }}}, 800, 400).first, kb({wdStage: {}}, 800, 700).first];
+    var thrower = {}; Object.defineProperty(thrower, 'wdStage', {get: function(){ throw new Error('cross-origin'); }});
+    o.cross = [kb(thrower, 800, 400).first, kb(thrower, 800, 700).first];
+    return o;
+    """)
+    assert r == {"shellOpen": True, "shellShut": False, "shellAgain": True, "shellWins": False,
+                 "self": [True, False], "selfStage": [True, False], "none": [True, False], "noKbd": [True, False],
+                 "cross": [True, False]}, r
+
+
 # ── 새 세션으로 넘어가기(이슈 #20300) — 소스 대조 ─────────────────────────────────────────────────────────────
 
 def _fn_src(name):

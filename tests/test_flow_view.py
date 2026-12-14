@@ -1026,7 +1026,7 @@ def test_tab_fit_script_runs_before_the_list_is_drawn(monkeypatch):
     (menucnt.js 와 같은 꼴). 걷은 기술지원 탭의 옛 기억(`field`)은 따르지 않는다."""
     rows = _tab_rows() + _flow_rows([_me(9)])
     tf = fv.tab_fit()
-    assert tf.startswith("<script>") and tf.endswith("</script>") and len(tf) < 1900     # 한 줄 — 작게(셋째 탭 `done` 으로 1700 → 1900, 이슈 #20361)
+    assert tf.startswith("<script>") and tf.endswith("</script>") and len(tf) < 2000     # 한 줄 — 작게(셋째 탭 `done` 으로 1700 → 1900, 이슈 #20361 · 폰 껍데기 줄을 더해 1900 → 2000, #20200 판 3)
     assert f"'{fv.TAB_KEY}'+(window.WD_BASE||'')" in tf and fv.TAB_KEY == "wd.itab"
     assert "'field'" not in tf and "fieldids" not in tf
     # 칸 되돌리기(셸의 location.replace)는 새로 연 쪽이 아니다 — 셸에 묻는다(판 3 리뷰, 실측은 tests/live/one-list.mjs 덧붙임 2b)
@@ -1043,6 +1043,16 @@ def test_tab_fit_script_runs_before_the_list_is_drawn(monkeypatch):
     monkeypatch.setattr(fv, "_build", boom)
     page = fv.render_page("T")
     assert page.index('data-wtab="mine"') < page.index(tf) < page.index("차례별 보기를 만들 수 없다")
+
+
+def test_tab_fit_reads_stage_how():
+    """폰 단계 껍데기의 칸(이슈 #20200 판 3 정한 것 3) — 쉬던 칸 깨우기·다시 불러오기·뒤로로 다시 선 칸은 브라우저에는 새로 연 꼴이라,
+    껍데기에 물어(`wdStage.how`) 'open'(새 칸·칸 안 이동)이 아니면 새로 연 쪽으로 치지 않는다 — 깨운 `/issues` 칸이 기억한 탭으로 튀지 않는다.
+    데스크톱 셸 줄(`wdDesk.how`)은 그대로 남는다. 실측은 tests/live/stage.mjs 장면 `itab`."""
+    tf = fv.tab_fit()
+    assert "var G=parent!==window&&parent.wdStage;if(G&&G.how&&G.how(window)!=='open')fresh=false" in tf
+    assert "var D=parent!==window&&parent.wdDesk;if(D&&D.how&&D.how(window)==='back')fresh=false" in tf
+    assert "window.wdStage.how=S.how" in str(ui.STAGE_JS)
 
 
 def test_filter_tail_layer():
@@ -2204,3 +2214,18 @@ def test_fold_scripts_on_page(monkeypatch):
     assert fv.FOLD_OPEN_JS.startswith("<script>") and fv.WSEG_JS.endswith("</script>")
     src = pathlib.Path(fv.__file__).read_text(encoding="utf-8")
     assert "+ AUTO_OPEN_JS + FOLD_OPEN_JS + WSEG_JS + DETAIL_SLOT" in src
+
+
+def test_promoted_team_row_shows_reports_and_old_number():
+    """팀으로 올린 팀 행(이슈 #20404) — 리포트 칸이 「—」가 아니라 수이고, 판 줄·덧줄에 옛 개인 번호가 서고, 옛 번호로 걸러도 걸린다.
+    올리지 않은 팀 행은 그대로 「—」다(판단 34)."""
+    r = _tpl(2484, "done", team=True, promoted_from=20287, rep_n=1, rep_last=7, rep_title="4회차", files_n=5,
+             verdict="end", layer="closed", done_at="2026-10-14T10:00:00")
+    assert "wf-rep team" not in fv.rep_cell(r) and "1" in fv.rep_cell(r)
+    assert "wf-rep team" in fv.rep_cell(dict(r, promoted_from=None))
+    keys = dict(fv.panel_lines(r, token="T"))
+    assert "/issues/20287" in keys["promoted"] and "#20287" in keys["promoted"]
+    assert "rep" in keys and "promoted" not in dict(fv.panel_lines(dict(r, promoted_from=None), token="T"))
+    assert fv.promoted_line(r) in fv._head_info(r) and "첨부 파일 5개" in fv._head_info(r)
+    assert 'data-ids="2484 20287"' in fv.filter_attrs(r)
+    assert "20287" in fv.render_list([r], token="T", now=NOW, q="20287")

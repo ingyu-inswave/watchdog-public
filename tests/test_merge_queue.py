@@ -1332,6 +1332,32 @@ def test_repair_state_who_acts_now():
     assert merge_queue.repair_text({"key": "failed", "unread": True}) == "수리 세션 상태를 못 읽음"
 
 
+def test_superseded_folds_failure_whose_branch_already_landed():
+    """이슈 #20405 — 다른 이름의 브랜치에 얹혀 base 에 든 실패(큐 2675: `pan4` 끝이 `p4-3` 머지로 main 에 들었다)는 해소다.
+    같은 (저장소·브랜치·base) 뒤 머지가 없어 옛 두 규칙으로는 「머지 실패」로 남았다. 못 재면(None) 접지 않는다."""
+    asked = []
+
+    def ask(v):
+        def f(r):
+            asked.append(r["id"])
+            return v
+        return f
+    rows = [_mr(5, "merged", branch="p4-3"), _mr(4, "failed", branch="pan4"), _mr(2, "merged", branch="a"),
+            _mr(1, "failed", branch="a")]
+    for verdict, want in ((True, True), (False, False), (None, False)):
+        asked.clear()
+        sup = merge_queue.superseded_fn(rows, in_base=ask(verdict))
+        assert [sup(r) for r in rows] == [False, want, False, True]
+        assert merge_queue.is_closed(rows[1], sup) is want
+        assert merge_queue._api_row(rows[1], sup)["superseded"] is want
+        sup(rows[1])
+        assert asked == [4], "git 판정은 옛 규칙으로 안 접힌 실패만, 한 판정 안에서 한 번이다"
+    # 화면 갈래는 종전대로 「이미 들어감」 — 해소한 머지 행이 없어 「실패(해소됨)」 행으로 접을 자리가 없다
+    sup = merge_queue.superseded_fn(rows, in_base=ask(True))
+    assert merge_queue.repair_state(rows[1], rows, now=NOW_1217, superseded=sup, live_rows=[])["key"] == "landed"
+    assert merge_queue.repair_state(rows[3], rows, now=NOW_1217, superseded=sup, live_rows=[])["key"] == "superseded"
+
+
 def test_repair_state_landed_only_when_git_says_so():
     st = merge_queue.repair_state
     rows = [_mr(1, "failed")]

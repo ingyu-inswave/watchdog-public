@@ -8,7 +8,7 @@
         잃으면 끊고, 포커스를 받으면 한 번 묻고 다시 잇는다(데스크톱 창마다 연결을 쥐지 않게).
      4. 화면이 보는 변경 — <body data-fresh="issues decisions issue:12"> 낱말(셸이 data-fresh-seq·data-fresh-boot 와 함께 싣는다).
      5. 재는 줄 — 위층 창이 화면이 선 뒤·되살아날 때 GET /fresh?move= 한 줄(이슈 #20060).
-     6. 스스로 새로 고치는 화면(`ui.page(refresh=)`, <meta name=wd-refresh> 의 초)의 타이머 — 화면 보내기 창이 서 있으면 건너뛰고, 다른 이동이 시작되면 거둔다(이슈 #20110).
+     6. 스스로 새로 고치는 화면(`ui.page(refresh=)`, <meta name=wd-refresh> 의 초)의 타이머 — 화면 보내기 창이 서 있으면 건너뛰고, 다른 이동이 시작되면 거둔다(이슈 #20110). 폰 단계 껍데기의 숨은 칸은 드러날 때까지 기다린다(이슈 #20200).
    다시 받기는 화면이 건 window.wdFresh.refresh(why, forced) 를 부르고, 없으면 뿌리([data-fresh-root])가 있으면 그 뿌리만
    갈아 끼우고(F.regrow, 이슈 #20200), 그것도 없으면 location.reload() 다. 바쁜 화면(친 글·포커스·
    열린 시트·보내는 중·다른 화면으로 떠나는 중·숫자 키 답 유예·2초 안 손가락/스크롤)은 미루고 머리 아래에 「새 변경 있음」 줄을 세운다. 한가해지면
@@ -178,8 +178,14 @@
     var n=Math.round(v);
     return n>=0&&n<=600000?String(n):'-';
   }
-  function moveMark(page,how,bf,paint,ttfb){
-    return 'page:'+page+',how:'+how+',bf:'+(bf?1:0)+',paint:'+moveMs(paint)+',ttfb:'+moveMs(ttfb);
+  /* 꼬리 live(이슈 #20200 판 3 — 폰 단계 껍데기가 살아 있는 칸 수를 싣는다) — 0..99 정수가 아니면 꼬리를 안 단다 */
+  function moveLive(v){
+    if(typeof v!=='number'||!isFinite(v))return '';
+    var n=Math.round(v);
+    return n>=0&&n<=99?',live:'+n:'';
+  }
+  function moveMark(page,how,bf,paint,ttfb,live){
+    return 'page:'+page+',how:'+how+',bf:'+(bf?1:0)+',paint:'+moveMs(paint)+',ttfb:'+moveMs(ttfb)+moveLive(live);
   }
   /* 뒤로가기 캐시를 놓친 뒤로가기(이슈 #20060 판 2) — 그때 Chrome 은 HTTP 캐시 저장본을 서버에 묻지 않고 쓴다(no-cache 여도).
      본문이 캐시에서 왔으면 옛 화면일 수 있다. transferSize 가 없는 옛 브라우저는 모른다(false) */
@@ -511,8 +517,14 @@
     var onTick=function(){
       tickT=0;
       if(sending()||document.querySelector('[data-fresh-hold]')){armTick(every*1000);return;}
+      if(inFrame&&document.visibilityState==='hidden')return;   /* 숨은 칸 — 드러날 때 주기를 다시 건다(아래) */
       reloadSelf();   /* 이 새로 고침도 beforeunload 를 부른다 — 답이 오기 전에 또 부르지 않는다 */
     };
+    /* 폰 단계 껍데기의 칸(이슈 #20200 판 3 정한 것 7, 부모 창의 wdStage 에 껍데기만 다는 how 가 있는 iframe — wdStage 자체는 stageback.js 가 일반 셸에도 만든다) — 숨은 칸(껍데기 `S.cloak` 이 visibilityState 를 덮는다)은 스스로 다시 싣지 않고
+       기다렸다가, 드러날 때 주기를 처음부터 다시 건다(드러나자마자 다시 싣지 않는다 — 돌아올 때 다시 싣지 않기가 그 이슈의 목적). 위층 창은 그대로다 */
+    var inFrame=false;   /* 폰 껍데기 칸만 — 데스크톱 한 창 여러 칸(desk.js)의 칸 iframe 은 지금 그대로(「끄면 지금과 같다」) */
+    try{inFrame=window.parent!==window&&!!window.parent.wdStage&&typeof window.parent.wdStage.how==='function';}catch(e){inFrame=false;}
+    if(inFrame)document.addEventListener('visibilitychange',function(){if(document.visibilityState!=='hidden'&&!F.leaving())armTick(every*1000);});   /* 떠나는 중이면 위 넉넉한 기다림 그대로 */
     armTick(every*1000);
     window.addEventListener('beforeunload',function(){armTick(Math.max(LEAVE_MS,every*1000));});
     tickBack=function(){armTick(every*1000);};   /* 되살아난 문서 — 아래 pageshow 듣개가 부른다 */

@@ -188,12 +188,17 @@
     t.scrollIntoView({block:'center'});
   });
   /* Shift 두 번(#1409 결정 2·23) — 창이 닫혀 있으면 검색 창을 열고, 열려 있으면 「사본까지」를 켜고 끈다. 판정(350ms·사이에
-     다른 글쇠·한글 조합)은 search.js 의 shiftShift 한 곳이다. 입력 칸 안에서도 산다(IntelliJ 와 같다). */
+     다른 글쇠·한글 조합)은 search.js 의 shiftShift 한 곳이다. 입력 칸 안에서도 산다(IntelliJ 와 같다).
+     window 잡기 단계에서 듣는다(이슈 #20257) — 화면이 window 잡기 단계에서 다른 글쇠를 stopPropagation 하면(Git 화면 행 메뉴의
+     F10·Tab) document 에서는 그 글쇠가 안 보여 Shift+F10 → Shift+Tab 이 「Shift 두 번」이 됐다. 같은 자리의 듣개는 stopPropagation
+     뒤에도 돈다. 그래서 같은 자리에서 글쇠를 다 갖는 화면 보내기 창(screensend.js key)의 stopPropagation 도 이 듣개를 못 막는다 —
+     창이 열린 동안은 여기서 비킨다(이슈 #20409). 누름과 뗌을 함께 비켜야 판정 상태가 반쪽으로 남지 않는다. */
   if(window._srch){
     var dbl=window._srch.shiftShift(350);
-    document.addEventListener('keydown',function(e){dbl.down(e);},true);
-    document.addEventListener('keyup',function(e){
-      if(!dbl.up(e,Date.now())||!window._sw)return;
+    var owned=function(){var n=window.wdScreenSend;return !!(n&&n.isOpen&&n.isOpen());};
+    window.addEventListener('keydown',function(e){if(!owned())dbl.down(e);},true);
+    window.addEventListener('keyup',function(e){
+      if(owned()||!dbl.up(e,Date.now())||!window._sw)return;
       if(window._sw.isOpen())window._sw.toggleInc();else window._sw.open();
     },true);
   }

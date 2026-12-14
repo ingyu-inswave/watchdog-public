@@ -206,6 +206,84 @@ def test_shell_served_on_stage_marker():
         assert mark not in html, mark
 
 
+def test_shell_has_secbtn_beside_nav():
+    """조수 단추는 껍데기 하단 줄 옆에 선다(판 3 정한 것 4) — `ui.sec_html()` 그대로 하나, 하단 탭(`ui.nav`) 뒤. 끈 폰과 같은 자리라
+    shell.css 의 폰 꼴(`.secbtn` 오른쪽 아래 56x48)을 그대로 받는다. 누름과 표지는 껍데기 스크립트가 맨 칸 문서의 단추에 맡긴다."""
+    for target in ("/issues/12", "/issues"):
+        out = stageshell_mod().render_shell(target, stamp=("b", "3"))
+        body = out[out.index("<body"):]
+        btns = re.findall(r'<a class="secbtn"[^>]*>', body)
+        assert len(btns) == 1 and " data-sec" in btns[0], btns
+        assert ui.sec_html() in body
+        nav_end = body.index("</nav>", body.index("<nav>"))                     # 하단 탭(면 줄 `nav.sg-faces` 아님)
+        assert body.index('class="secbtn"') > nav_end
+
+
+def test_shell_viewport_resizes_content():
+    """자판이 껍데기 높이를 줄이게 한다(판 3 정한 것 6) — 껍데기 viewport 에 `interactive-widget=resizes-content`. 그래서 칸 iframe 도 줄어
+    칸 문서의 `visualViewport` 가 맞는 높이를 갖는다. 자판 판정과 하단 줄 접기는 `stage.js`(`test_kbd_judgment`)·`stage.css`(아래)."""
+    out = stageshell_mod().render_shell("/issues/12", stamp=("b", "3"))
+    metas = re.findall(r'<meta name="viewport" content="([^"]*)">', out)
+    assert len(metas) == 1, metas
+    parts = [x.strip() for x in metas[0].split(",")]
+    assert "interactive-widget=resizes-content" in parts and "width=device-width" in parts and "viewport-fit=cover" in parts, parts
+
+
+def test_pane_iframe_allows_wake_lock():
+    """칸 iframe 은 화면 켜 두기를 허용한다(판 3 작업 4) — 같은 출처여도 iframe 은 `allow` 없이 `screen-wake-lock` 이 막힌다. 칸을 세우는
+    자리(`ensure`)가 `f.allow='screen-wake-lock'`. 실측은 장면 `wake`."""
+    js = str(ui.STAGE_JS)
+    i = js.index("function ensure(")
+    part = js[i:js.index("f.src=", i)]
+    assert "f.allow='screen-wake-lock';" in part, part
+
+
+def test_stage_css_folds_bottom_row_on_kbd():
+    """자판이 뜨면(`body.sg-kbd`) 껍데기 하단 줄(하단 탭과 조수 단추)을 감추고 칸 자리 바닥을 0 으로, 알림 줄은 바닥 16px 로(판 3 정한 것 6)."""
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "stage.css"), encoding="utf-8").read()
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    rules = re.findall(r"([^{}]*)\{([^{}]*)\}", css)
+    hide = [sel for sel, body in rules if "sg-kbd" in sel and re.search(r"display\s*:\s*none", body)]
+    sels = ",".join(hide)
+    assert re.search(r"body\.stage-shell\.sg-kbd\s*>\s*nav:not\(\.sg-faces\)", sels), hide
+    assert re.search(r"body\.stage-shell\.sg-kbd\s*>\s*a\.secbtn", sels), hide
+    assert any("sg-kbd" in sel and "#sg-slots" in sel and re.search(r"bottom\s*:\s*0(px)?\s*(;|$)", body.strip())
+               for sel, body in rules), rules
+    # 알림 줄도 하단 줄 없는 자리(바닥 16px + safe-area)로 — 하단 줄 위 자리(56 + 16)에 떠 있지 않게
+    assert any("sg-kbd" in sel and "#sg-note" in sel and re.search(r"bottom\s*:\s*calc\(\s*16px\s*\+\s*env\(safe-area-inset-bottom\)\s*\)", body)
+               for sel, body in rules), rules
+
+
+def test_stage_css_hides_pane_secbtn():
+    """칸 문서의 조수 단추는 DOM 에 두고(`secretary.js` 가 점·수를 칠한다) 폰 판정에서 감춘다. 칸 바닥 여백은 ＋ 자리만큼 —
+    하단 탭이 없는 칸에서 72px 를 버리지 않는다(판 3 정한 것 5)."""
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "stage.css"), encoding="utf-8").read()
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    i = css.index("@media (max-width:1179px) and (pointer:coarse){")
+    depth, j = 0, css.index("{", i)
+    for j in range(j, len(css)):
+        depth += {"{": 1, "}": -1}.get(css[j], 0)
+        if depth == 0:
+            break
+    phone = css[i:j + 1]
+    assert re.search(r"body\.stage \.secbtn\s*\{\s*display\s*:\s*none\s*\}", phone), phone
+    # 칸 안 ＋ 는 iframe 바닥에서 4px, 펼친 판은 그 위(＋ 48 + 8)에서 연다 — 하단 탭 높이는 껍데기 몫이라 칸은 모른다(판 3 정한 것 5)
+    assert re.search(r"body\.stage \.fab\s*,\s*body\.stage \.fabtog\s*\{\s*bottom\s*:\s*4px\s*;?\s*\}", phone), phone
+    assert re.search(r"body\.stage \.fabacts\s*\{\s*bottom\s*:\s*60px\s*;?\s*\}", phone), phone
+    pads = re.findall(r"(body\.stage[^{,]*)\{[^}]*padding-bottom\s*:([^;}]*)", css)
+    assert pads and all("72px" not in v for _s, v in pads), pads
+    assert any(":has(.fab)" in s for s, _v in pads) and any(":has(.fab)" not in s for s, _v in pads), pads
+    # 자판이 뜨면(viewport `interactive-widget=resizes-content`) 칸 iframe 이 줄어 바닥 4px 의 ＋ 가 자판 바로 위에 뜬다 — 글 칸에 초점이
+    # 있는 동안 ＋ 셋을 감춘다(최종 리뷰 2). 자판을 안 올리는 체크박스·라디오·단추·파일 초점은 뺀다
+    hide = [sel for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", phone) if re.search(r"display\s*:\s*none", body)
+            and ":focus" in sel and ":has(" in sel]
+    assert len(hide) == 1, hide
+    sel = re.sub(r"\s+", "", hide[0])
+    for bit in ("body.stage:has(", "textarea", "[contenteditable", "input:not(", "[type=checkbox]", "[type=radio]", "[type=button]",
+                "[type=submit]", "[type=file]", ":focus)", ".fab", ".fabtog", ".fabacts"):
+        assert bit in sel, (bit, sel)
+
+
 def test_shell_back_link_points_at_the_lower_stage():
     out = stageshell_mod().render_shell("/issues/12/report/3", stamp=("b", "3"))
     back = re.search(r'<a class="sg-back"[^>]*>', out).group(0)

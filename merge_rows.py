@@ -395,7 +395,8 @@ def resolver_map(rows):
     """{해소된 실패 rid: 해소한 머지 rid} — `superseded_fn` 이 참인 실패마다 같은 (저장소·브랜치·base) 에서 그 실패보다
     큰 id 가운데 가장 작은 머지, 없으면(「브랜치가 없다」 갈래, 이슈 #1760) 다른 저장소 같은 브랜치의 그런 머지.
     머지 행을 (저장소·브랜치·base) 와 브랜치→저장소로 먼저 묶어 id 를 정렬해 두고 이분 탐색으로 찾는다(이슈 #20060 — 실패마다 머지 행 전부를 훑던 제곱 셈)."""
-    sup = merge_queue.superseded_fn(rows)
+    # 해소한 머지 행이 있는 두 갈래만 본다 — 다른 요청에 얹혀 든 실패(이슈 #20405)는 해소한 행이 없어 「이미 들어감」 갈래다
+    sup = merge_queue.superseded_fn(rows, in_base=lambda r: None)
     by_key, by_branch = {}, {}
     for m in rows:
         if m["state"] != "merged":

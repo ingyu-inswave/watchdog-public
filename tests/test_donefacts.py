@@ -155,3 +155,30 @@ def test_team_ids_follow_teamrange_not_a_number(conn):
                  (teamrange.RANGES_KEY, json.dumps({"issue": [2421, 20000]}), AT))
     conn.commit()
     assert donefacts.team_ids(conn, [2421, 20000, 20001, 2420]) == {2421, 20000}
+
+
+def _seal(conn, old, new, url=None):
+    import migrate
+    migrate.seal_one(conn, old, new, url or f"/issues/{new}")
+
+
+def test_promoted_maps_only_local_promotions_to_existing_issues(conn):
+    """팀으로 올린 개인 이슈 → 새 번호(이슈 #20404). 팀 콘솔로 옮긴 안내 행·새 번호가 없는 행은 빠진다."""
+    assert donefacts.promoted(conn) == {}                              # 대응표가 없다
+    old, new, moved, gone = (new_issue(conn, t) for t in ("올린 일", "팀 사본", "옮긴 일", "새 번호 없는 일"))
+    _seal(conn, old, new)
+    _seal(conn, moved, moved, "https://team.example/issues/%d" % moved)
+    _seal(conn, gone, 99_999)
+    assert donefacts.promoted(conn) == {old: new}
+    # 후속으로도 잇는다 — 「인계」로 닫혔어도 받은 이슈를 안다
+    assert donefacts.followups(conn, [old]) == {old: [(new, donefacts.VIA_PROMOTE)]}
+
+
+
+def test_made_list_hides_promoted_personal_issue(conn):
+    """만든 순(`tracker.made_rows`·`made_count`)도 팀으로 올린 옛 개인 이슈를 빼고 새 번호 한 행만 보인다(이슈 #20404)."""
+    old, new = new_issue(conn, "sso 연계"), new_issue(conn, "sso 연계")
+    assert tracker.made_count(conn, "sso") == 2
+    _seal(conn, old, new)
+    assert [r["id"] for r in tracker.made_rows(conn, q="sso")["rows"]] == [new]
+    assert tracker.made_count(conn, "sso") == 1 and tracker.made_count(conn, "sso", state="done") == 0

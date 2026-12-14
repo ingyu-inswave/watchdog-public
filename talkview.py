@@ -1365,14 +1365,21 @@ INFO_MARK = "#info"
 #  - 다시 읽기·뒤로·앞으로(navigation type 이 navigate 가 아니다)
 #  - 같은 이슈의 정보·대화 면이나 그 아래 화면(파일·리포트·처리 경고 `/issues/<id>/…`)에서 왔다(referrer) — 정보 면 폼을 보낸 뒤
 #    302 로 돌아온 길, 대화 면에서 정보 탭을 고른 길, 「이 이슈로 돌아가기」
+#  - 폰 단계 껍데기의 칸 문서인데 껍데기가 「새로 열지 않았다」고 답한다(`parent.wdStage.how(window)` 가 'open' 이 아님, 이슈 #20200 판 3) —
+#    쉬던 칸 깨우기·다시 불러오기·뒤로로 다시 선 칸은 브라우저에는 새로 연 꼴(navigate)이지만 사람이 고른 정보 면을 다시 세운 것이다
+# 칸 문서는 주소에 칸 표지 `wdstage=1` 이 붙어 있어 질의로 치지 않는다. 칸 iframe 의 referrer 는 껍데기 주소(`stage=1`)다 — 껍데기로 바로
+# 들어온 이슈는 그 주소가 이 면 자신이라, `stage=1` 이 붙은 referrer 는 같은 면으로 치지 않는다(그 아래 화면·대화 면 주소면 여전히 같은
+# 이슈다 — 면 줄 대화→정보, 껍데기 위 「이 이슈로 돌아가기」). 판 2 가 이 두 고침을 되돌렸던 까닭(다시 세운 정보 칸이 대화로 튐)은 위
+# 껍데기 판정이 막는다.
 # 넘기기 직전 이 면의 들어온 곳(같은 출처 앞 화면의 앱 주소 — 기록이 한 칸이면 '' — 와 조각)을 sessionStorage `wd.stage.swap` 에 넘긴다
 # (`web/stageback.js` `swap` 과 같은 꼴 — 이 스크립트는 셸 번들보다 먼저 돌아 그 함수를 못 부른다). 대화 면의 뒤로 단추가 이 면의 앞 화면
 # 이름을 단다(이슈 #20200 판 2).
 INFO_GO_JS = ("""<script>(function(){var L=location,n=document.querySelector('nav.faces[data-live="1"][data-iid]');"""
-              """if(!n||L.hash||/[?&](?!back=)[^=&]+=/.test(L.search))return;"""
+              """if(!n||L.hash||/[?&](?!back=|wdstage=)[^=&]+=/.test(L.search))return;"""
               """try{var v=performance.getEntriesByType('navigation')[0];if(v&&v.type!=='navigate')return;}catch(e){}"""
+              """try{var W=window.parent;if(W&&W!==window&&W.wdStage&&W.wdStage.how&&W.wdStage.how(window)!=='open')return;}catch(e){}"""
               """try{var r=document.referrer&&new URL(document.referrer),p=L.pathname.replace(/\\/$/,'');"""
-              """if(r&&r.origin===L.origin&&(r.pathname===p||r.pathname.indexOf(p+'/')===0))return;}catch(e){}"""
+              """if(r&&r.origin===L.origin&&((r.pathname===p&&!/[?&]stage=1(&|$)/.test(r.search))||r.pathname.indexOf(p+'/')===0))return;}catch(e){}"""
               """try{var B=window.WD_BASE||'',cut=function(x){if(B&&x.indexOf(B)===0&&(x.length===B.length||'/?'.indexOf(x.charAt(B.length))>=0))"""
               """x=x.slice(B.length);return !x||x.charAt(0)==='?'?'/'+x:x;};"""
               """sessionStorage.setItem('wd.stage.swap',JSON.stringify({to:cut(L.pathname.replace(/\\/$/,''))+'/talk',"""

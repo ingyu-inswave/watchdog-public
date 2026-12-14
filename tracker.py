@@ -3489,6 +3489,13 @@ def _resv_sql(resv):
     return f"(state<>'done' AND id IN ({','.join(str(int(i)) for i in sorted(resv))}))"
 
 
+def _promoted_sql(conn):
+    """팀으로 올려 봉한 개인 이슈를 빼는 절(이슈 #20404) — 같은 일이 새 팀 번호 행으로 서니 만든 순에도 한 행만 선다. 없으면 빈 글."""
+    import donefacts  # 함수 안 — donefacts 는 머리에서 tracker 를 싣지 않지만 순환을 만들지 않게
+    old = sorted(donefacts.promoted(conn))
+    return (" AND issue_task.id NOT IN (" + ",".join(str(int(i)) for i in old) + ")") if old else ""
+
+
 def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None, order="desc",
               offset=0, limit=MADE_PAGE, today=None, resv=(), works=None, ids=None):
     """만든 순 일괄 조회 — `issue_task`(조각 뺀 이슈)를 번호 차례(기본 내림, `order="asc"` 오름)로 `limit` 건.
@@ -3523,7 +3530,7 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     dcol = "substr(pl.pat,1,10)" if done else "substr(created,1,10)"
     base, bargs = " WHERE 1=1", []
     isql, iargs = ids_sql(ids)
-    base = base + isql.replace(" id IN", " issue_task.id IN")     # 처리된 순은 `pl` 과 묶여 `id` 만으로는 모호하다
+    base = base + isql.replace(" id IN", " issue_task.id IN") + _promoted_sql(conn)   # 처리된 순은 `pl` 과 묶여 `id` 만으로는 모호하다
     bargs += iargs
     if q:
         fsql, fargs = _filter_sql(q, conn, works)
@@ -3588,7 +3595,7 @@ def made_count(conn, q="", *, state=None, today=None, resv=(), works=None, ids=N
     (`made_rows(state="done", q=q)["total"]` 와 같다) — 상태별 「완료」 줄의 n 이 누르면 서는 쪽의 수와 같게. `ids` 는 `made_rows` 와 같다."""
     fsql, fargs = _filter_sql(q, conn, works)
     isql, iargs = ids_sql(ids)
-    sql, args = "SELECT COUNT(*) FROM issue_task WHERE 1=1" + isql + fsql, [*iargs, *fargs]
+    sql, args = "SELECT COUNT(*) FROM issue_task WHERE 1=1" + isql + fsql + _promoted_sql(conn), [*iargs, *fargs]
     if state == "open":
         clause, day = archive_visible(today)
         sql += f" AND state='open' AND NOT {_resv_sql(resv)}" + clause

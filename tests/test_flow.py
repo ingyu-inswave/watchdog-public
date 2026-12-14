@@ -939,6 +939,24 @@ def test_team_closed_row_has_no_facts_and_ends():
     assert rnd["verdict"] == "launch" and rnd["team"] is True
 
 
+def test_promoted_team_row_shows_local_facts_and_old_number():
+    """팀으로 올린 팀 행(이슈 #20404) — 리포트 수를 세고(「—」 아님), 마지막 보낸 글은 옛 개인 번호 것을 잇고, 옛 번호를 단다."""
+    facts = {1: _fact(1, "done", rep_n=2), 9: _fact(9, "done", mine="샘플까지 작성해 줘")}
+    r = _one([_closed(1)], ffacts=facts, team={1}, promoted={1: 9})
+    assert r["team"] is True and r["promoted_from"] == 9 and r["rep_n"] == 2 and r["mine"] == "샘플까지 작성해 줘"
+    assert r["fups"] == [] and r["verdict"] == "end" and not r["blocked"]
+    # 올리지 않은 팀 행은 그대로(판단 34)
+    r = _one([_closed(1)], ffacts=facts, team={1})
+    assert r["promoted_from"] is None and r["rep_n"] is None and r["mine"] == ""
+
+
+def test_sealed_personal_row_follows_its_team_number():
+    """팀으로 올려 「인계」로 닫힌 개인 이슈는 새 팀 번호를 후속으로 이어 막힘이 아니다(이슈 #20404)."""
+    r = _with_fups([_closed(1)], [(5, "팀으로 올림")], {1: _fact(1, "done", end_kind="인계"), 5: _fact(5, "done")})[0]
+    assert r["fu_missing"] is False and not r["handoff_block"] and not r["blocked"] and r["lead"] != "block"
+    assert [(f["id"], f["word"]) for f in r["fups"]] == [(5, "닫힘")]
+
+
 def test_pending_sessions_keep_doing_issues_in_run():
     issues = [_issue(1, "doing"), _issue(2), _issue(3, "doing"), _closed(4)]
     got = _rows(issues, [], dcounts={3: 1}, sess_pending=True, followups={4: [(1, "부모 연결")]},
@@ -1096,6 +1114,16 @@ def _brief(first, blocking):
     """`workspan.index` 값 꼴 일 요약 — 처음 이슈가 닫혔고 일이 안 끝났다(「일 아직」)."""
     return {"first": first, "first_state": "done", "first_closed": "2026-10-14T14:00:00", "end": "", "blocking": list(blocking),
             "left": [], "size": 3, "start": ""}
+
+
+def test_failure_already_in_base_is_not_a_merge_failure_row(monkeypatch):
+    """이슈 #20405 — 끝난 이슈의 옛 실패가 다른 요청에 얹혀 이미 base 에 들었으면 행은 「머지 실패」가 아니다(#20222 묶음 행
+    빨간 ⚠ 의 현장). 브랜치 끝이 아직 안 들었으면 종전대로 문제 행이다."""
+    import merge_queue
+    for landed, bad in ((True, False), (False, True)):
+        monkeypatch.setattr(merge_queue, "branch_in_base", lambda r, v=landed: v)
+        r = _by(_rows([_closed(1)], merges=[_req(1, 1, "failed", branch="pan4"), _req(2, 1, "merged", branch="p4-3")]), 1)
+        assert (r["lead"] == "bad") is bad and r["why"].startswith("머지 실패") is bad, landed
 
 
 def test_work_wait_row_gets_block_mark():

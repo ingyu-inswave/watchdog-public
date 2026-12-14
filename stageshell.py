@@ -111,7 +111,9 @@ def render_shell(target, *, stamp=None):
     """껍데기 문서 — 머리(manifest·아이콘·테마색·내비 접기 부트·`shell.css`·`stage.css`·손맛 `feel.js`(동기 — `stage.js` 가 실릴 때 `esqFeel.K`
     를 한 번 읽는다)·Motion(defer)·`stage.js`)와 몸(머리 줄·면 줄·빈 칸 자리·하단 탭·가장자리 표지·알림 줄). 화면 몸통은 없다 — 첫 칸은
     껍데기 스크립트가 `target`(접두 뗀 앱 주소, 질의 포함, `stage` 뗌)을 칸 문서 표지로 연다. 깊은 진입 사슬(`data-stage-chain`)은 서버가
-    `stages.chain` 으로 싣는다(질의·조각 없는 앱 경로 — 맨 끝 칸의 주소는 `target` 이다). `stamp` 는 (기동 id, 변경 번호)."""
+    `stages.chain` 으로 싣는다(질의·조각 없는 앱 경로 — 맨 끝 칸의 주소는 `target` 이다). `stamp` 는 (기동 id, 변경 번호).
+    조수 단추(`ui.sec_html()`)는 하단 탭 옆, 끈 폰과 같은 자리다(판 3 정한 것 4) — 누름과 점·수는 껍데기 스크립트가 맨 칸 문서의 단추에
+    맡기고 베낀다(`stage.js` `onSecClick`·`secSync`)."""
     f_boot, f_seq = stamp if stamp is not None else changes.stamp()
     light, dark = ui.THEME_COLORS
     mine = ui.folded()
@@ -138,7 +140,9 @@ def render_shell(target, *, stamp=None):
                  # 폼 토큰(이슈 #20317 작업 3) — 껍데기엔 폼·마킹 단추가 없어 보기 값을 남길 토큰을 몸에 단다(`web/view.js` 가 읽는다)
                  + ui._token_attr())
     return (f'<!doctype html>{html_tag}<meta charset="utf-8">'
-            f'<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">{view.boot_script()}'
+            # 자판이 껍데기 높이를 줄이게 한다(판 3 정한 것 6) — 칸 iframe 도 줄어 칸 문서의 visualViewport 가 맞는 높이를 갖는다
+            '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">'
+            f'{view.boot_script()}'
             f'{ui.base_head()}<title>{ui.esc(ui.brand())}</title>'
             f'<link rel="manifest" href="{ui.addr(ui.manifest_url())}"{cred}>'
             f'<link rel="icon" href="{ui.addr(ui.icons()[0])}">'
@@ -153,7 +157,7 @@ def render_shell(target, *, stamp=None):
             f'{scope_chip()}<script src="{ui.addr(ui.STAGESCOPE_JS_URL)}"></script>'
             '<nav class="sg-faces" hidden aria-label="면"></nav>'
             '<main id="sg-slots"></main>'
-            f'{ui.nav(chain[0])}'
+            f'{ui.nav(chain[0])}{ui.sec_html()}'
             f'<div id="sg-edge" aria-hidden="true">{ui.icon("chevron_left")}</div>'
             '<div id="sg-note" role="status" aria-live="polite"></div>'
             # 보기 값 저장소(이슈 #20317 작업 3) — 몸 끝이라 토큰 자리가 선 뒤다

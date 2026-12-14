@@ -260,7 +260,7 @@ def test_off_keeps_ctrl_k_and_shift_shift():
             "fire('keydown', {key: 'Shift', code: 'ShiftLeft', shiftKey: true}); fire('keyup', {key: 'Shift', code: 'ShiftLeft'});"
             "var k = fire('keydown', {key: 'k', code: 'KeyK', ctrlKey: true});"
             "console.log(JSON.stringify({calls: calls, prevented: k.defaultPrevented}));")
-    got = _run_off(parts, body)
+    got = _run_prop(parts, body)                     # Shift 두 번은 window 잡기 단계에서 듣는다(#20257)
     assert got == {"calls": ["open", "act"], "prevented": True}
     # 끔 화면에 실제로 실리는 것이 이 조각들이다 — 키 자산은 없다
     from helpers import inline_assets
@@ -679,3 +679,61 @@ console.log(JSON.stringify(out));
 """)
     assert r["first"] == [[None], True] and r["none"] == 0
     assert r["filter"][1] is True and r["filter"][0] == 0
+
+
+# 이슈 #20257 — 화면이 window 잡기 단계에서 다른 글쇠를 삼켜도(stopPropagation) Shift 두 번 판정은 그 글쇠를 본다.
+# 대역은 브라우저 전파 순서(window 잡기 → document 잡기 → document 거품 → window 거품)와 stopPropagation 을 흉내 낸다 —
+# 같은 자리(currentTarget)의 다른 듣개는 stopPropagation 뒤에도 돈다(stopImmediatePropagation 만 막는다).
+_PROPDOC = """
+var noop = function(){};
+var body = {closest: function(){ return null; }, matches: function(){ return false; }, tagName: 'BODY'};
+function T(){ var l = []; return {l: l, addEventListener: function(t, f, c){ l.push([t, f, !!c]); }}; }
+var Wt = T(), Dt = T();
+var document = {documentElement: {classList: {add: noop}}, body: body, activeElement: body,
+  addEventListener: Dt.addEventListener, querySelector: function(){ return null; }, querySelectorAll: function(){ return []; }};
+var W = {addEventListener: Wt.addEventListener};
+function fire(t, o){
+  var stop = false, e = {type: t, target: document.activeElement, defaultPrevented: false, repeat: false,
+    preventDefault: function(){ this.defaultPrevented = true; }, stopPropagation: function(){ stop = true; }};
+  for (var k in o) e[k] = o[k];
+  [[Wt, true], [Dt, true], [Dt, false], [Wt, false]].some(function(p){
+    p[0].l.forEach(function(h){ if (h[0] === t && h[2] === p[1]) h[1](e); });
+    return stop;
+  });
+  return e;
+}
+"""
+
+
+def _run_prop(parts, body):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — Shift 두 번 전파 검사를 건너뛴다")
+    js = _PROPDOC + "".join("(new Function('window', 'document', %s))(W, document);\n" % json.dumps(p) for p in parts) + body
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_shift_shift_sees_keys_swallowed_at_window_capture():
+    """#20257 — Git 화면 행 메뉴는 window 잡기 단계에서 F10·Tab 을 stopPropagation 한다(gitbench.js onKey). 판정이 그 뒤
+    자리(document)에서 들으면 다른 글쇠를 못 봐 Shift+F10 → Shift+Tab 이 「Shift 두 번」이 되어 검색 창이 열렸다.
+    Shift 를 홀로 두 번 누르면 지금처럼 연다."""
+    want = (ui.SEARCH_JS, ui.KBDBASE_JS)
+    parts = [p for p in ui.SHELL_JS_PARTS if p in want]
+    body = """
+var calls = []; W._sw = {isOpen: function(){ return false; }, open: function(){ calls.push('open'); }, toggleInc: noop};
+W.addEventListener('keydown', function(e){                     // 셸 번들 뒤에 실리는 화면 듣개(gitbench.js onKey 꼴)
+  if ((e.key === 'F10' && e.shiftKey) || e.key === 'Tab'){ e.preventDefault(); e.stopPropagation(); }
+}, true);
+function combo(k){ fire('keydown', {key: 'Shift', code: 'ShiftLeft', shiftKey: true});
+  fire('keydown', {key: k, code: k, shiftKey: true}); fire('keyup', {key: k, code: k, shiftKey: true});
+  fire('keyup', {key: 'Shift', code: 'ShiftLeft'}); }
+function alone(){ fire('keydown', {key: 'Shift', code: 'ShiftLeft', shiftKey: true}); fire('keyup', {key: 'Shift', code: 'ShiftLeft'}); }
+combo('F10'); combo('Tab'); var afterCombo = calls.slice();
+combo('Tab'); alone(); var comboThenAlone = calls.slice();
+alone(); alone(); var twoAlone = calls.slice();
+console.log(JSON.stringify({afterCombo: afterCombo, comboThenAlone: comboThenAlone, twoAlone: twoAlone}));
+"""
+    got = _run_prop(parts, body)
+    assert got == {"afterCombo": [], "comboThenAlone": [], "twoAlone": ["open"]}

@@ -59,7 +59,8 @@ const ctx = await b.newContext();
 await ctx.route('**/*', (route) => {
   const u = new URL(route.request().url());
   if (u.origin !== ORIGIN) return route.abort();
-  const body = u.pathname === '/issues/5' ? (live === '1' ? P.live : P.dead)
+  const body = /[?&]stage=1/.test(u.search) ? '<p>껍데기</p><a id="slot" href="/issues/5?wdstage=1">칸</a>'
+    : u.pathname === '/issues/5' ? (live === '1' ? P.live : P.dead)
     : u.pathname === '/issues/5/talk' ? '<p id="talk">대화</p><a id="info" href="/issues/5">정보</a>'
     : u.pathname === '/issues/6/talk' ? '<a id="other" href="/issues/5">다른 이슈에서</a>'
     : u.pathname === '/issues/5/file/3' ? '<a id="sub" href="/issues/5">이 이슈로 돌아가기</a>'
@@ -84,6 +85,12 @@ try {
   /* 같은 이슈 아래 화면(파일·리포트·처리 경고)에서 「이 이슈로 돌아가기」 — 정보에 머문다. 번호 앞자리만 같은 이슈는 다른 이슈다 */
   await page.goto(ORIGIN + '/issues/5/file/3'); await page.click('#sub'); await settle(); out.fromSub = at();
   await page.goto(ORIGIN + '/issues/50'); await page.click('#near'); await settle(); out.fromNear = at();
+  /* 폰 단계 껍데기(이슈 #20200) — 칸 문서 주소의 표지 `wdstage=1` 은 질의가 아니다. 칸 referrer 는 껍데기 주소(`stage=1`)라
+     껍데기로 바로 들어온 이슈(referrer 가 이 면 자신)는 넘기고, 껍데기 위 대화 면에서 정보 면을 고른 길은 정보에 머문다.
+     여기는 위층 문서라 껍데기 표지(`wdStage.how`)는 없다 — 그 갈래는 test_info_go_skips_unless_open */
+  await page.goto(ORIGIN + '/issues/5?stage=1'); await page.click('#slot'); await settle(); out.stageDeep = at();
+  await page.goto(ORIGIN + '/issues?stage=1'); await page.click('#slot'); await settle(); out.stageList = at();
+  await page.goto(ORIGIN + '/issues/5/talk?stage=1'); await page.click('#slot'); await settle(); out.stageFace = at();
   /* 산 세션이 없으면 넘기지 않는다. 그 뒤 세션이 살아도 다시 읽기는 넘기지 않는다(navigation type reload) */
   live = '0'; await page.goto(ORIGIN + '/issues/5'); await settle(); out.dead = at();
   live = '1'; await page.reload(); await settle(); out.reload = at();
@@ -109,7 +116,53 @@ def test_info_face_hands_over_to_talk_only_on_a_plain_entry(tmp_path, monkeypatc
     assert got == {"bare": "/issues/5/talk", "back": "/issues/5/talk", "mark": "/issues/5#info",
                    "section": "/issues/5#idec", "look": "/issues/5?look=3", "rq": "/issues/5?rq=1&back=x",
                    "enter": "/issues/5/talk", "enterBack": "/issues", "fromTalk": "/issues/5",
-                   "fromOther": "/issues/5/talk", "fromSub": "/issues/5", "fromNear": "/issues/5/talk", "dead": "/issues/5", "reload": "/issues/5"}, got
+                   "fromOther": "/issues/5/talk", "fromSub": "/issues/5", "fromNear": "/issues/5/talk", "dead": "/issues/5", "reload": "/issues/5",
+                   "stageDeep": "/issues/5/talk", "stageList": "/issues/5/talk", "stageFace": "/issues/5?wdstage=1"}, got
+
+
+def _info_go_in(how, search="", ref="", nav="navigate", parent=True):
+    """정보 면 넘김(`talkview.INFO_GO_JS`)을 가짜 창 위에서 돌린다 → replace 한 주소들. parent 면 칸 문서다 — 부모 창의
+    `wdStage.how(window)` 가 how 를 답한다(None 이면 부모에 wdStage 가 없다 — 데스크톱 셸이나 다른 틀)."""
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    src = talkview.INFO_GO_JS[len("<script>"):-len("</script>")]
+    par = ("{wdStage: {how: function(w){ asked.push(w === window); return " + json.dumps(how) + "; }}}" if how is not None
+           else "{}") if parent else "null"
+    js = ("var asked = [], went = [], st = {};\n"
+          "var window = {WD_BASE: ''};\n"
+          f"window.parent = {par} || window;\n"
+          "var sessionStorage = {getItem: function(k){ return k in st ? st[k] : null; }, setItem: function(k, x){ st[k] = x; }};\n"
+          f"var location = {{hash: '', search: {json.dumps(search)}, origin: 'https://h', pathname: '/issues/12',"
+          " replace: function(u){ went.push(u); }};\n"
+          "var history = {length: 2};\n"
+          f"var performance = {{getEntriesByType: function(){{ return [{{type: {json.dumps(nav)}}}]; }}}};\n"
+          f"var document = {{referrer: {json.dumps(ref)}, querySelector: function(){{ return {{}}; }}}};\n"
+          + src + "\nconsole.log(JSON.stringify([went, asked]));")
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_info_go_skips_unless_open():
+    """폰 단계 껍데기의 칸(이슈 #20200 판 3 정한 것 3) — 칸 문서는 껍데기에 「어떻게 섰나」를 묻고(`parent.wdStage.how(window)`)
+    'open'(새 칸·칸 안 이동)일 때만 대화로 넘긴다. 쉬던 칸 깨우기('wake')·다시 불러오기('reload')·뒤로로 다시 선 칸('back')은
+    브라우저에는 새로 연 꼴(navigate)이지만 사람이 고른 정보 면을 다시 세운 것이다. 칸 표지 질의 `wdstage=1` 은 질의로 치지 않고,
+    referrer 가 껍데기 주소(`stage=1`)면 같은 면으로 치지 않는다(374f4ef7 이 되돌린 두 고침)."""
+    assert "wdStage" in talkview.INFO_GO_JS and "how(window)" in talkview.INFO_GO_JS
+    shell = "https://h/issues?stage=1"
+    assert _info_go_in("open", "?wdstage=1", shell) == [["/issues/12/talk"], [True]]
+    assert _info_go_in("open", "?wdstage=1", "https://h/issues/12?stage=1") == [["/issues/12/talk"], [True]]   # 껍데기로 바로 든 이슈
+    for how in ("wake", "reload", "back"):
+        assert _info_go_in(how, "?wdstage=1", shell) == [[], [True]], how
+    assert _info_go_in("open", "?wdstage=1&look=3", shell)[0] == []          # 표지 말고 다른 질의는 그대로 질의
+    assert _info_go_in("open", "?wdstage=1", "https://h/issues/12/talk?wdstage=1")[0] == []   # 같은 이슈 대화 면에서 정보 탭
+    # 끈 쪽 — 위층 창(부모 없음)·부모에 wdStage 가 없는 틀은 지금처럼: 맨 들어가기는 넘기고, 다시 읽기·질의는 안 넘긴다
+    assert _info_go_in(None, parent=False) == [["/issues/12/talk"], []]
+    assert _info_go_in(None, ref="https://h/issues") == [["/issues/12/talk"], []]
+    assert _info_go_in(None, parent=False, nav="reload")[0] == []
+    assert _info_go_in(None, "?look=3", parent=False)[0] == []
 
 
 # ── 이슈 없는 세션 판의 동작 줄 ───────────────────────────────────────────────

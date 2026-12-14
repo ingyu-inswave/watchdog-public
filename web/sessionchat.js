@@ -964,12 +964,20 @@ function bind(root){
   /* 자판(판단 39) — 보이는 칸(`visualViewport`)의 높이·위치에 뿌리를 맞춘다. 자판 몫이 120 을 넘으면 `kbd`(CSS 가 지금 줄
      설명을 숨긴다). 맨 아래를 보고 있었으면 맞춘 뒤에도 맨 아래. 손가락으로 키운 동안(`scale` > 1)은 두지 않는다 */
   var vv = talk ? win.visualViewport : null;
+  /* 폰 단계 껍데기의 칸(이슈 #20200 판 3)은 iframe 안이라 `innerHeight` 와 `vv.height` 가 같다 — 자판은 껍데기가 잰다
+     (`parent.wdStage.kbd()`). 위층 창이 저 자신이거나 `kbd` 가 없으면(끈 폰·데스크톱 칸) null — 지금처럼 높이 차로 잰다 */
+  function stageKbd(){
+    try {
+      var PW = win.parent, G = PW && PW !== win ? PW.wdStage : null;
+      return G && typeof G.kbd === 'function' ? !!G.kbd() : null;
+    } catch (x) { return null; }
+  }
   function fit(){
     if (!vv || gone() || (vv.scale && vv.scale > 1.01)) return;
-    var v = view(), end = !!(v && v.gap <= SC_BOTTOM_PX);
+    var v = view(), end = !!(v && v.gap <= SC_BOTTOM_PX), sk = stageKbd();
     root.style.height = vv.height + 'px';
     root.style.transform = vv.offsetTop ? 'translateY(' + vv.offsetTop + 'px)' : '';
-    if ((win.innerHeight || 0) - vv.height > 120) root.classList.add('kbd'); else root.classList.remove('kbd');
+    if (sk !== null ? sk : (win.innerHeight || 0) - vv.height > 120) root.classList.add('kbd'); else root.classList.remove('kbd');
     if (end) toEnd();
   }
   if (vv && vv.addEventListener) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit(); }

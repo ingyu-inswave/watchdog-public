@@ -346,6 +346,10 @@ def test_stage_talk_keeps_the_statusline_line_where_the_head_hides():
     assert hide_line in talk_css                      # 폰 대화 면은 여전히 값 줄을 감춘다 — 그래서 칸 문서가 다시 세워야 한다
     block = media_block(ui.STAGE_CSS, "@media (max-width:1179px) and (pointer:coarse){")
     block = re.sub(r"/\*.*?\*/", "", block, flags=re.S)
-    assert "body.stage #sessionchat.talk>.hd{display:none}" in block
+    # 머리 감춤은 같은 블록의 감춤 묶음(`a,b,…{display:none}`) 안 한 선택자여도 된다 — 낱 규칙 꼴만 찾으면 묶음으로 합친 머지 풀이가
+    # 동작 그대로 빨강이 된다(이슈 #20409)
+    hidden = {sel.strip() for sels, decl in re.findall(r"([^{}]+)\{([^{}]*)\}", block)
+              if decl.strip() == "display:none" for sel in sels.split(",")}
+    assert "body.stage #sessionchat.talk>.hd" in hidden
     assert ("body.stage #sessionchat.talk>.sc-dockwrap>.tk-subrow>.sc-subslot>.sc-subx:not(:empty){display:block}"
             in block)

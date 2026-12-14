@@ -835,6 +835,18 @@ def _recent_done(row):
     return row.get("bucket") == "done" and bool(row.get("verdict"))
 
 
+def _team_dark(row):
+    """팀 번호대 행이라 리포트·첨부를 「—」로 덮는가(판단 34 — 리포트는 팀 서버가 든다). 팀으로 올린 행(`promoted_from`, 이슈 #20404)은
+    올리기가 리포트·첨부를 이 번호로 옮겨 이 콘솔에 사본이 있으니 개인 이슈 때처럼 보인다."""
+    return bool(row.get("team")) and not row.get("promoted_from")
+
+
+def promoted_line(row):
+    """팀으로 올린 행의 옛 개인 번호 한 줄 「개인 이슈 #N 에서 팀으로 올림」(이슈 #20404) — 아니면 빈 글."""
+    old = row.get("promoted_from")
+    return f"개인 이슈 #{int(old)} 에서 팀으로 올림" if old else ""
+
+
 def _has_fu(row):
     return _recent_done(row) and not row.get("team") and bool(row.get("fups") or row.get("fu_missing"))
 
@@ -844,7 +856,7 @@ def rep_cell(row):
     데스크톱 「—」·폰 숨김(판단 34 — 리포트는 팀 서버가 든다). 최근 끝남 판정 행이 아니면 빈 글."""
     if not _recent_done(row):
         return ""
-    if row.get("team"):
+    if _team_dark(row):
         return f'<span class="wf-rep team">{DASH}</span>'
     n = int(row.get("rep_n") or 0)
     if not n:
@@ -1145,6 +1157,8 @@ def tabs_html(counts, tab, *, mines=None, dones=None):
 #     맨 `/issues#wf-g-done`(쿼리 `t` 없음 — 옛 최근 끝남 구획 이음)은 기억과 상관없이 `?t=done` 이고 해시는 지운다(이슈 #20361).
 #     한 창 여러 칸의 칸 되돌리기(Alt+←)는 셸이 `location.replace` 로 옮겨 브라우저에는 새로 연 꼴이다 — 셸에 물어(`wdDesk.how`) 뒤로
 #     가기로 친다. 안 그러면 작업 탭 → 다른 탭 누름 → Alt+← 가 기억에 붙들려 그 탭에 그대로 선다(#20145 판 3 리뷰 실측).
+#     폰 단계 껍데기의 칸(이슈 #20200 판 3)도 같다 — 껍데기에 물어(`wdStage.how`) 'open'(새 칸·칸 안 이동)이 아니면(쉬던 칸 깨우기·다시
+#     불러오기·뒤로로 다시 선 칸) 새로 연 쪽으로 치지 않는다. 안 그러면 깨운 `/issues` 칸이 기억한 탭으로 튄다.
 #  3. 그 밖은 주소대로 서고, 주소에 `t` 가 있거나 해시·뒤로 가기·새로 고침으로 선 쪽이면 기억을 지금 탭으로 덮는다. 기억이 없거나 `work`
 #     인 맨 `/issues` 는 아무것도 안 한다. 걷은 탭의 옛 기억(`field`, #20243 판 3)은 따르지 않고 `web/flow.js` 가 지운다.
 # 탭 링크를 누르면(가운데 단추 포함) 떠나기 전에 그 탭을 적는다 — 작업 탭 주소는 맨 `/issues` 라 안 적으면 기억이 되돌려 보낸다.
@@ -1160,6 +1174,7 @@ _TAB_FIT_JS = (r"""(function(){var K='@KEY@'+(window.WD_BASE||''),H='@KEY@.hop',
                r"""m=/^#sel=issue-(\d+)$/.exec(location.hash),hd,n=document.querySelector('[data-mineids]'),"""
                r"""e=performance.getEntriesByType?performance.getEntriesByType('navigation')[0]:null,fresh=!e||e.type==='navigate';"""
                r"""if(fresh)try{var D=parent!==window&&parent.wdDesk;if(D&&D.how&&D.how(window)==='back')fresh=false}catch(x){}"""
+               r"""if(fresh)try{var G=parent!==window&&parent.wdStage;if(G&&G.how&&G.how(window)!=='open')fresh=false}catch(x){}"""
                r"""hd=t===null&&location.hash==='#wf-g-done';"""
                r"""function has(a,i){return(' '+(n.getAttribute(a)||'')+' ').indexOf(' '+i+' ')>=0}"""
                r"""if(m&&n)want=has('data-mineids',m[1])?'mine':has('data-doneids',m[1])?'done':'work';"""
@@ -1634,12 +1649,15 @@ def panel_lines(row, *, token="", phone=False, now=None):
         add("stop", form.replace("<form ", '<form data-pl="stop" ', 1).replace('<button type="submit"', f'<button type="submit"{nav}', 1))
         return out
     iid, iss, st = int(row["iid"]), row.get("issue") or {}, _iss_state(row)
-    n_rep = 0 if row.get("team") else int(row.get("rep_n") or 0)
+    n_rep = 0 if _team_dark(row) else int(row.get("rep_n") or 0)
     if n_rep:
         add("rep", _la("rep", f'/issues/{iid}/report/{int(row["rep_last"])}', ui.icon("description"), row.get("rep_title") or "리포트",
                        nav=nav, right=f"리포트 {n_rep:,}개 중 최신" if n_rep > 1 else "리포트"))
     elif a.get("kind") == "report":                          # 사슬의 다른 구성원이 낸 리포트 — 주소는 그 이슈 아래다
         add("rep", _la("rep", f'/issues/{a["report_iid"]}/report/{a["report"]}', ui.icon("description"), "최신 결과 리포트", nav=nav))
+    if row.get("promoted_from"):                              # 팀으로 올리기 전 개인 이슈(이슈 #20404) — 목록에는 행이 없다
+        old = int(row["promoted_from"])
+        add("promoted", _la("promoted", f"/issues/{old}", ui.icon("history"), f"올리기 전 개인 이슈 #{old}", nav=nav))
     for key, html in _seen_lines(row, token, nav, has_rep=any(k == "rep" for k, _h in out)):
         add(key, html)
     for f in () if row.get("team") else row.get("fups") or ():
@@ -1998,12 +2016,17 @@ def _sheet(row, *, token="", now=None, names=False, rel=()):
             rowpanel.acts(lines, pri) + rowpanel.info(info + _diag_slot(row)))
 
 
+def _find_ids(row):
+    """거르기가 보는 행 번호 — 사슬 구성원과 팀으로 올리기 전 개인 번호(이슈 #20404 — 옛 번호로 찾아도 팀 행이 걸린다)."""
+    return [*(row.get("member_ids") or ()), *([row["promoted_from"]] if row.get("promoted_from") else [])]
+
+
 def filter_attrs(row):
     """거르기 칸이 화면에서 곧바로 거를 재료(이슈 #2344) — `data-ids`(행 번호와 사슬 구성원 번호, 띄어 씀 — 서버의
     `render_list(q=)` 가 보는 번호와 같다)와 `data-title`(제목). 이슈 없는 행은 번호가 없다. 서버 조각이 올 때까지
     `issuefind.js` 가 같은 규칙(`tracker.filter_match`)으로 이 두 값만 본다 — 본문은 안 싣는다. 걸린 낱말을 칠할 자리는 행의
     `data-wd-name`(차례별은 `.wf-t`, 만든 순은 `.mv-t1`, 상태별은 이름 링크와 └ 줄 링크 — 이슈 #20007 판 3, web/filterbox.js 칠하기)."""
-    ids = [] if row["free"] else [row["iid"], *(m for m in (row.get("member_ids") or ()) if m != row["iid"])]
+    ids = [] if row["free"] else [row["iid"], *(m for m in _find_ids(row) if m != row["iid"])]
     return f' data-ids="{" ".join(str(i) for i in ids)}"{workspan.first_attr(row.get("work"))} data-title="{ui.esc(filter_title(row))}"'
 
 
@@ -2199,7 +2222,7 @@ def _same_number(rows, q):
     n = int(m.group(1))
     issue = [r for r in rows if not r["free"]]
     return (next((r for r in issue if r["iid"] == n), None)
-            or next((r for r in issue if n in (r.get("member_ids") or ())), None))
+            or next((r for r in issue if n in _find_ids(r)), None))
 
 
 def _tabs_attr(tab, counts):
@@ -2517,7 +2540,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
     same, xtab = None, []
     if q:
         rows = [r for r in rows
-                if tracker.filter_match(q, filter_title(r), () if r["free"] else [r["iid"], *(r.get("member_ids") or ())],
+                if tracker.filter_match(q, filter_title(r), () if r["free"] else [r["iid"], *_find_ids(r)],
                                         workspan.brief_first(r["work"]) if r.get("work") else None)]
         same = _same_number(rows, q)
         rows = [r for r in rows if r is not same]
@@ -3638,11 +3661,11 @@ def _head_info(row):
     후속과 첨부 파일 수. 이슈 없는 세션은 없다."""
     if row["free"]:
         return ""
-    out = [_sess_line(row)]
+    out = [promoted_line(row), _sess_line(row)]
     if row.get("pans"):
         import now_view
         out.append("끝나면 → " + now_view.chain_short(row["pans"]))
-    if _recent_done(row) and not row.get("team"):
+    if _recent_done(row) and not _team_dark(row):
         out += [FU_MISSING if row.get("fu_missing") and not row.get("fups") else "",
                 f'첨부 파일 {int(row["files_n"]):,}개 · 이슈 정보 면에서' if row.get("files_n") else ""]
     return "".join(f'<p class="wf-si">{ui.esc(x)}</p>' for x in out if x)

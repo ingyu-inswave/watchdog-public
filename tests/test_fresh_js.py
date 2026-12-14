@@ -789,6 +789,116 @@ def test_regrow_clears_its_slot_even_when_the_failure_path_throws():
     assert o == {"r1": False, "same": False, "hrefs": 2, "stale": 1}
 
 
+# 스스로 새로 고치는 화면(`<meta name=wd-refresh>`)의 타이머를 가짜 시계로 돌리는 창 — 칸 안이면 window.parent 가 다르다
+def _tick_run(parent, body):
+    """parent — 'top'(위층 창), 'stage'(폰 껍데기 칸: 부모 wdStage 에 껍데기만 다는 how), 'shell'(일반 셸 부모: stageback.js 가 만든
+    wdStage 는 있되 how 없음 — 데스크톱 한 창 여러 칸의 셸이 그렇다), 'desk'(부모에 wdStage 없음)"""
+    return _node(r"""
+var H = {win: {}, doc: {}}, now = 0, timers = [], tid = 0, reloads = 0;
+function on(m){ return function(k, f){ (m[k] = m[k] || []).push(f); }; }
+function fire(m, k, e){ (m[k] || []).forEach(function(f){ f(e || {}); }); }
+var setTimeout = function(f, ms){ var t = {id: ++tid, at: now + (ms || 0), f: f}; timers.push(t); return t.id; };
+var clearTimeout = function(id){ timers = timers.filter(function(t){ return t.id !== id; }); };
+var setInterval = function(){ return 0; }, clearInterval = function(){};
+function advance(ms){
+  var end = now + ms;
+  for (;;) {
+    var due = timers.filter(function(t){ return t.at <= end; }).sort(function(a, b){ return a.at - b.at || a.id - b.id; })[0];
+    if (!due) break;
+    timers = timers.filter(function(t){ return t !== due; });
+    now = due.at; due.f();
+  }
+  now = end;
+}
+var meta = {getAttribute: function(k){ return k === 'content' ? '30' : null; }};
+var vis = 'visible';
+var document = {addEventListener: on(H.doc), querySelector: function(s){ return s === 'meta[name="wd-refresh"]' ? meta : null; },
+                querySelectorAll: function(){ return []; }, documentElement: {}, readyState: 'complete',
+                hasFocus: function(){ return false; }, body: {getAttribute: function(){ return null; }}};
+Object.defineProperty(document, 'visibilityState', {get: function(){ return vis; }});
+Object.defineProperty(document, 'hidden', {get: function(){ return vis === 'hidden'; }});
+var store = {getItem: function(){ return null; }, setItem: function(){}, removeItem: function(){}};
+var localStorage = store, sessionStorage = store;
+globalThis.fetch = function(){ return new Promise(function(){}); };
+var window = {addEventListener: on(H.win), location: {pathname: '/infra', search: '', hash: '',
+              reload: function(){ reloads++; }}, fetch: globalThis.fetch};
+window.top = window;
+window.parent = """ + {"top": "window", "stage": "{wdStage: {how: function(){ return 'open'; }}}", "shell": "{wdStage: {}}",
+                         "desk": "{}"}[parent] + r""";
+function show(v){ vis = v; fire(H.doc, 'visibilitychange'); }
+""" + str(ui.FRESH_JS) + "\nvar o = {};\n" + body + "\nconsole.log(JSON.stringify(o));")
+
+
+def test_tick_waits_in_hidden_frame():
+    """숨은 칸은 스스로 다시 싣지 않는다(이슈 #20200 판 3 정한 것 7) — 칸 안(`window.parent!==window`)이고 가려졌으면(껍데기 `S.cloak`
+    이 덮는 `visibilityState`) 간격이 와도 `reloadSelf` 를 부르지 않고 기다린다. 드러나면 바로 다시 싣지 않고 주기를 처음부터 다시 걸어
+    간격(`every`) 뒤에 부른다. 실측은 장면 `hidden`."""
+    o = _tick_run('stage', """
+        o.start = reloads;
+        vis = 'hidden';
+        advance(30000); o.atTick = reloads;
+        advance(60000); o.stillHidden = reloads;
+        show('visible'); o.onReveal = reloads;
+        advance(29000); o.before = reloads;
+        advance(1000); o.after = reloads;
+    """)
+    assert o == {"start": 0, "atTick": 0, "stillHidden": 0, "onReveal": 0, "before": 0, "after": 1}, o
+    # 간격 전에 잠깐 가려졌다 드러나도 주기를 처음부터 다시 건다 — 드러난 직후 남은 몇 초에 다시 싣지 않는다
+    o = _tick_run('stage', """
+        advance(20000); show('hidden'); advance(5000); show('visible');
+        advance(29000); o.before = reloads;
+        advance(1000); o.after = reloads;
+    """)
+    assert o == {"before": 0, "after": 1}, o
+
+
+def test_tick_top_window_unchanged():
+    """위층 창(`parent===window`)은 지금 그대로 — 가려져 있어도 간격마다 다시 싣고, 드러남이 주기를 다시 걸지 않는다."""
+    o = _tick_run('top', """
+        vis = 'hidden';
+        advance(30000); o.hidden = reloads;
+    """)
+    assert o == {"hidden": 1}, o
+    # 드러남이 주기를 다시 걸지 않는다 — 20초에 가렸다 드러내도 30초에 그대로 부른다
+    o = _tick_run('top', """
+        advance(20000); show('hidden'); advance(5000); show('visible');
+        advance(5000); o.at30 = reloads;
+    """)
+    assert o == {"at30": 1}, o
+
+
+def test_tick_desktop_pane_unchanged():
+    """데스크톱 한 창 여러 칸(desk.js)의 칸 iframe — 부모에 `wdStage` 가 없으면 칸 안이어도 지금 그대로다(「끄면 지금과 같다」): 가려져
+    있어도 간격마다 다시 싣고, 드러남이 주기를 다시 걸지 않는다. 부모를 못 읽으면(다른 출처) 같은 갈래다."""
+    o = _tick_run('desk', """
+        vis = 'hidden';
+        advance(30000); o.hidden = reloads;
+    """)
+    assert o == {"hidden": 1}, o
+    o = _tick_run('desk', """
+        advance(20000); show('hidden'); advance(5000); show('visible');
+        advance(5000); o.at30 = reloads;
+    """)
+    assert o == {"at30": 1}, o
+    js = str(ui.FRESH_JS)
+    assert "try{inFrame=window.parent!==window&&!!window.parent.wdStage&&typeof window.parent.wdStage.how==='function';}catch(e){inFrame=false;}" in js
+
+
+def test_tick_plain_shell_parent_unchanged():
+    """칸 판정은 껍데기만 다는 표지(`wdStage.how`)로 가른다 — `wdStage` 자체는 `stageback.js` 가 일반 셸 번들에도 만들어, 데스크톱 한 창
+    여러 칸의 셸(부모)에도 있다. 그런 부모의 칸은 지금 그대로다: 가려져 있어도 간격마다 다시 싣고, 드러남이 주기를 다시 걸지 않는다."""
+    o = _tick_run('shell', """
+        vis = 'hidden';
+        advance(30000); o.hidden = reloads;
+    """)
+    assert o == {"hidden": 1}, o
+    o = _tick_run('shell', """
+        advance(20000); show('hidden'); advance(5000); show('visible');
+        advance(5000); o.at30 = reloads;
+    """)
+    assert o == {"at30": 1}, o
+
+
 # ── 내 쓰기(이슈 #20299) — 표(F.mine)가 사는 동안 밀려온 변경은 미루고, 다시 그린 쪽(F.adopt)의 번호로 가른다 ─────────────
 def test_own_write_covers_only_changes_inside_the_redrawn_page():
     assert _call("P.ownCovers(0, 11, 11)") is True             # 미룬 변경이 다시 그린 쪽 번호 안

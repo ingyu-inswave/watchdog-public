@@ -441,6 +441,35 @@ def test_cut_front_widens_three_steps_then_warns():
     assert r["pos"] == "내 글 2/2" and r["pt"] == "" and r["seam"] == ["line", "s:aaaaaaaa", 16]
 
 
+def test_seam_without_its_front_loads_that_round_once():
+    """이음매는 있는데 줄도 잘린 앞부분 단추도 없다(이슈 #20263) — 창이 뒤 회차부터라 겹쳐 돈 앞 회차가 창 시작 뒤 줄만 실린 꼴이다.
+    경고 대신 그 회차부터(`from('s:<sid8>')`) 한 번 받고, 줄이 생기면 도착한다. 받아도 없으면 그때 경고하고 다시 받지 않는다."""
+    r = _run("""var root = page({keys: ['s:aaaaaaaa', 's:bbbbbbbb', 'm:b']});
+      click(q('[data-act=mine-last]'));
+      reply(0, 200, {v: '2:9:t', items: [it('a'), it('b', {n: 2, sid8: 'bbbbbbbb'})]}); await flush();
+      click(q('.tk-mnav').querySelector('[data-mn=up]'));
+      var froms = function(){ return env.calls.filter(function(c){ return c[0] === 'from'; }); };
+      var out = {first: [froms(), pos(), q('.tk-mwarn').hidden]};
+      rows(['s:aaaaaaaa', 'm:a', 's:bbbbbbbb', 'm:b']); frag();
+      out.after = [pos(), pt(), env.calls.filter(function(c){ return c[0] === 'line'; }).pop(), q('.tk-mwarn').hidden];
+      return out;""")
+    assert r["first"] == [[["from", "s:aaaaaaaa"]], "1회차 받는 중", True]
+    assert r["after"][0] == "내 글 2/2" and '"m:a"' in r["after"][1] and r["after"][2] == ["line", "m:a", 16] and r["after"][3] is True
+
+
+def test_seam_without_its_front_warns_after_one_load():
+    r = _run("""var root = page({keys: ['s:aaaaaaaa', 'm:b']});
+      click(q('[data-act=mine-last]'));
+      reply(0, 200, {v: '2:9:t', items: [it('a'), it('b')]}); await flush();
+      click(q('.tk-mnav').querySelector('[data-mn=up]'));
+      frag(); frag();
+      return {from: env.calls.filter(function(c){ return c[0] === 'from'; }), earlier: env.calls.filter(function(c){ return c[0] === 'earlier'; }).length,
+              warn: [q('.tk-mwarn').hidden, q('.tk-mwarn').textContent], pos: pos()};""")
+    assert r["from"] == [["from", "s:aaaaaaaa"]] and r["earlier"] == 2
+    assert r["warn"][0] is False and r["warn"][1].endswith("이 글이 있는 앞부분이 길어 흐름에 다 못 실었다 — 목록에서 글을 읽는다")
+    assert r["pos"] == "내 글 2/2"
+
+
 def test_folded_batch_unfolds_before_landing_and_unknown_round_warns():
     r = _run("""var root = page({keys: ['m:b', 'f:cccccccc']});
       env.log.children[1].setAttribute('data-k', 'm:c');

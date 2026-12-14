@@ -321,3 +321,27 @@ def test_swipe_skips_owned_targets_on_both_row_gestures():
         head = js[s:js.index("\n  },", s)]
         assert "if(owned(e.target))return;" in head
     assert ".drag-h" in _read("sheet.js")
+
+
+def test_collect_hides_personal_issue_promoted_to_team(cold_sessions):
+    """팀으로 올려 봉한 개인 이슈(이슈 #20404)는 고정했어도 행으로 서지 않는다 — 같은 일이 새 번호 행 하나로 선다. 새 행은 옛 번호를 단다."""
+    import json
+    import migrate
+    import teamrange
+    conn = tracker.connect()
+    try:
+        old, new = new_issue(conn, "올린 일"), new_issue(conn, "팀 사본")
+        tracker.set_pinned(conn, old, 1)
+        migrate.seal_one(conn, old, new, f"/issues/{new}")
+        conn.execute("UPDATE issue SET state='done', done_at=?, end_kind='완료' WHERE id=?", (f"{TODAY}T09:00:00", new))
+        conn.execute("INSERT INTO setting(key, value, updated) VALUES (?,?,?)",
+                     (teamrange.RANGES_KEY, json.dumps({"issue": [new, new]}), f"{TODAY}T09:00:00"))
+        conn.commit()
+        got = flow.collect(conn, now=NOW, done_facts=True, branches=False)
+        ids = [i["id"] for i in got["issues"]]
+        assert old not in ids and new in ids
+        rows = flow.rows(**{k: v for k, v in got.items() if k not in ("notes", "stale")})
+        assert old not in [r["iid"] for r in rows]
+        assert next(r for r in rows if r["iid"] == new)["promoted_from"] == old
+    finally:
+        conn.close()
