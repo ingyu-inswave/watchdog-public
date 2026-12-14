@@ -3,6 +3,8 @@ HTML 만 잰다. 이력 한 줄·이음매·묶음·앞 회차 줄·접힌 보�
 import re
 import time
 
+import pytest
+
 import sessionchat
 import talkflow
 import talkview
@@ -765,7 +767,9 @@ def test_page_title_is_the_number_only_and_the_header_keeps_the_title(monkeypatc
     assert code == 200 and f"<title>{ui.brand()} · #{iid} 대화</title>" in page
     assert page.count("<title>") == 1
     head = page[page.index('<header class="hd">'):page.index("</header>")]
-    assert '<span class="tk-title" title="아주 긴 이슈 제목이 머리 줄에만 선다">아주 긴 이슈 제목이 머리 줄에만 선다</span>' in head
+    # 누르면 본문 팝업(이슈 #20420 ④) — 버튼 구실의 표지가 붙는다
+    assert ('<span class="tk-title" title="아주 긴 이슈 제목이 머리 줄에만 선다" role="button" tabindex="0" aria-haspopup="dialog" '
+            'data-bp-open>아주 긴 이슈 제목이 머리 줄에만 선다</span>') in head
 
 
 def test_page_puts_the_receiving_session_chip_in_the_form_before_the_text_box(monkeypatch):
@@ -823,8 +827,8 @@ def _messenger_page(monkeypatch, title="[기술지원] 2026-12-05 관제소2 —
 
 
 def test_phone_header_has_back_full_title_subtitle(monkeypatch):
-    """머리줄 — [‹](이슈 목록) · 제목 덩이(정보 면으로, 제목 전문 + 부제). 폰 ⋮ 는 ＋ 서랍 「메뉴」 칸으로 갔다(#20071 결정 18).
-    옛 손잡이는 그대로 함께 선다(넓은 창이 쓴다 — CSS 가 폭으로 가른다)."""
+    """머리줄 — [‹](이슈 목록) · 제목 덩이(제목 전문 + 부제, 누르면 본문 팝업 — 링크는 JS 없을 때의 정보 면) · ⋮(#20420 ③ — ＋ 서랍
+    「메뉴」 칸(#20071 결정 18)과 같은 메뉴). 옛 손잡이는 그대로 함께 선다(넓은 창이 쓴다 — CSS 가 폭으로 가른다)."""
     title = "[기술지원] 2026-12-05 관제소2 — 폰 머리줄이 제목을 다 보여야 한다"
     iid, page = _messenger_page(monkeypatch, title)
     head = page[page.index('<header class="hd">'):page.index("</header>")]
@@ -833,7 +837,8 @@ def test_phone_header_has_back_full_title_subtitle(monkeypatch):
     assert tt and tt.group(1) == f"/issues/{iid}#info"           # 정보를 고른 링크 표지(#20090)
     assert f'<span class="tk-tt1">{ui.esc(title)}</span>' in tt.group(2)
     assert '<span class="tk-subt">' in tt.group(2) and f"#{iid}" in tt.group(2)
-    assert head.count(ui.icon("more_vert")) == 1             # 넓은 창 ⋮(`.tk-dmore`) 하나
+    assert 'data-bp-open' in tt.group(0) and 'aria-haspopup="dialog"' in tt.group(0)
+    assert head.count(ui.icon("more_vert")) == 2             # 넓은 창 ⋮(`.tk-dmore`)와 폰 머리 ⋮(`.tk-hmore`, #20420 ③)
     for old in ('class="tk-id"', 'class="tk-title"', '<nav class="faces"', "tk-tl", "tk-views", "tk-view1", "tk-fz1"):
         assert old in head                             # 넓은 창 손잡이는 그대로다
 
@@ -855,8 +860,8 @@ def test_phone_back_goes_to_the_list_holding_the_issue(monkeypatch):
 
 
 def test_phone_bar_has_no_more(monkeypatch):
-    """#20071 결정 18·16절 1 — 폰 머리 줄 ⋮(`.tk-more`)는 없고 넓은 창 ⋮(`.tk-dmore`)는 그대로 하나. 같은 메뉴를 여는 폰 손잡이는
-    ＋ 서랍 「메뉴」 칸이다."""
+    """#20071 결정 18·16절 1 — 옛 폰 머리 줄 ⋮(`.tk-more`)는 없다(머리 ⋮ 는 #20420 ③ 의 `.tk-hmore` 로 돌아왔다 —
+    `test_phone_head_more_opens_the_same_menu`). 조정 이슈 메뉴에는 모델 줄이 없다."""
     _iid, page = _messenger_page(monkeypatch)
     assert page.count('class="tk-more"') == 0 and page.count("tk-more") == 0
     assert page.count('class="btn ghost tk-dmore"') == 1
@@ -936,6 +941,81 @@ def test_desktop_head_has_its_own_more_button(monkeypatch):
     b = re.search(r'<button type="button" class="btn ghost tk-dmore"[^>]*>', head).group(0)
     assert 'aria-haspopup="menu"' in b and 'aria-controls="tk-menu"' in b and 'aria-label="더 보기"' in b
     assert head.index("tk-fz1") < head.index("tk-dmore") < head.index('class="tk-back"')
+
+
+def test_phone_head_more_opens_the_same_menu(monkeypatch):
+    """#20420 ③(결정 20420.1) — 폰 머리 줄 오른쪽 끝 ⋮(`.tk-hmore`)는 넓은 창 ⋮ 와 같은 메뉴 `#tk-menu` 를 연다. 제목 덩이 뒤, 머리 줄
+    끝이다. ＋ 서랍 「메뉴」 칸도 그대로 남는다. 넓은 창은 CSS 가 숨기고, 폰은 다시 붙이기 뒤 끝 차례로 세운다."""
+    _iid, page = _messenger_page(monkeypatch)
+    head = page[page.index('<header class="hd">'):page.index("</header>")]
+    b = re.search(r'<button type="button" class="tk-hmore"[^>]*>', head).group(0)
+    assert 'aria-haspopup="menu"' in b and 'aria-controls="tk-menu"' in b and 'aria-expanded="false"' in b
+    assert 'aria-label="더 보기"' in b
+    assert head.index('class="tk-tt"') < head.index('class="tk-hmore"') and head.endswith(f'{ui.icon("more_vert")}</button>')
+    assert 'data-d="menu"' in _sc_form(page)                         # 서랍 「메뉴」 칸은 남는다(결정 20420.1 물음 4)
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    assert "#sessionchat.talk .tk-hmore," in css                      # 모든 폭에서 숨김이 기본
+    assert re.search(r"#sessionchat\.talk>\.hd>\.tk-hmore\{order:10;display:inline-flex", css)   # 폰만 선다
+    assert "#sessionchat.talk>.tk-menu[data-at=top]{top:var(--hdh,56px)" in css   # 머리 ⋮ 로 열면 머리 줄 아래
+
+
+def test_body_popup_shows_the_issue_body(monkeypatch):
+    """#20420 ④ — 머리 제목(폰 `.tk-tt`·넓은 창 `.tk-title`)이 `data-bp-open` 이고, 뿌리 자식 `dialog.tk-bodypop` 에 「이 대화를 시작한
+    이유」 · `#번호 제목` · 본문(정보 면과 같은 `md_html`) · 「정보 면 전체 보기」(정보 면 링크) · 닫기가 선다. 머리 줄 밖이다."""
+    import mdrender
+    conn = tracker.connect()
+    iid = tracker.create(conn, "팝업 <제목>", size="S", body="## 까닭\n\n- **굵게** 한 줄")
+    conn.commit()
+    _code, page = _page(iid, monkeypatch)
+    head = page[page.index('<header class="hd">'):page.index("</header>")]
+    assert head.count("data-bp-open") == 2 and "tk-bodypop" not in head
+    pop = page[page.index('<dialog class="tk-bodypop"'):]
+    pop = pop[:pop.index("</dialog>")]
+    assert 'aria-labelledby="tk-bp-t"' in pop and '<h2 class="tk-bpt" id="tk-bp-t">이 대화를 시작한 이유</h2>' in pop
+    assert f'<p class="tk-bpi"><span class="tk-bpn">#{iid}</span> 팝업 &lt;제목&gt;</p>' in pop
+    assert f'<div class="tk-bpb">{mdrender.md_html("## 까닭" + chr(10) + chr(10) + "- **굵게** 한 줄")}</div>' in pop
+    assert "<li><b>굵게</b> 한 줄</li>" in pop
+    assert re.search(rf'<a class="tk-bpl" href="/issues/{iid}#info" data-face-go>.*정보 면 전체 보기</a>', pop)
+    assert 'data-bp-close' in pop and 'aria-label="닫기"' in pop
+    assert page.index('<div class="tk-menu"') < page.index('<dialog class="tk-bodypop"')
+    assert f"<script>{ui.TALKBODY_JS}</script>" in page
+    assert page.index(f"<script>{ui.TALKMENU_JS}</script>") < page.index(f"<script>{ui.TALKBODY_JS}</script>")
+
+
+def test_body_popup_empty_body_is_a_muted_line(monkeypatch):
+    """#20420 ④ — 본문이 비면(공백뿐도) 흐린 한 줄 「본문이 없다」."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "빈 본문", size="S", body="  \n ")
+    conn.commit()
+    _code, page = _page(iid, monkeypatch)
+    pop = page[page.index('<dialog class="tk-bodypop"'):]
+    assert '<div class="tk-bpb"><p class="muted tk-bpe">본문이 없다</p></div>' in pop[:pop.index("</dialog>")]
+
+
+def test_body_popup_link_keeps_the_base_path(monkeypatch):
+    """#20420 ④ — 「정보 면 전체 보기」 는 이웃 링크처럼 경로 접두(`ui.base()`)를 단다."""
+    monkeypatch.setattr(ui, "base", lambda: "/wd")
+    html = talkview._bodypop_html(7, "제목", "")
+    assert '<a class="tk-bpl" href="/wd/issues/7#info" data-face-go>' in html
+
+
+def test_talk_page_declares_stage_head_marks(monkeypatch):
+    """#20420 ③④ — 폰 단계 칸 문서(`wdstage=1`)의 대화 면 `<body>` 는 `data-stage-more`·`data-stage-body` 를 단다(껍데기 머리 ⋮·제목
+    누름). 표지는 `ui.STAGE_MARKS` 안의 이름만이고, 넷째 자리를 안 준 화면(정보 면 등)에는 없다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "단계 표지", size="S")
+    conn.commit()
+    ui.set_stage_slot(True)
+    try:
+        _code, page = _page(iid, monkeypatch)
+    finally:
+        ui.set_stage_slot(False)
+    tag = re.search(r'<body class="stage"[^>]*>', page).group(0)
+    assert ' data-stage-more="1" data-stage-body="1"' in tag
+    other = ui._stage_head_attrs("t", "", "/issues", None, ("t", "s", ()))
+    assert "data-stage-more" not in other and "data-stage-body" not in other
+    with pytest.raises(ValueError):
+        ui._stage_head_attrs("t", "", "/issues", None, ("t", "s", (), ("nope",)))
 
 
 def test_dock_has_the_status_line_slot_and_the_sheet_box(monkeypatch):
@@ -1098,7 +1178,7 @@ def test_phone_css_hides_old_controls_and_keeps_cards_and_two_button_line():
     # 넓은 창은 새 조각을 모두 숨긴다
     base = css[:css.index(_PHONE_HEAD)]
     tail = base[base.rindex("#sessionchat.talk .tk-back"):]
-    assert tail.startswith("#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk>.tk-menu,")
+    assert tail.startswith("#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-hmore,#sessionchat.talk>.tk-menu,")
     assert ".tk-more" not in css                         # 폰 머리 줄 ⋮ 자리 규칙은 걷혔다(#20071 16절 3)
     assert "{display:none}" in tail
 

@@ -109,6 +109,20 @@ b.addEventListener('click',function(e){
     }
     if(el)el.click();
   },true);
+  /* 「저장소」 칸(`ui.fab_html` 의 `.fabscope`, 이슈 #20420 ①) — 누르면 scope.js 가 고르개를 연다. 그 처리기는 문서 캡처에서 `stopPropagation` 하니
+     위 ② 의 칸 처리기(box)까지 안 온다. 그래서 창 캡처(문서보다 먼저)에서 판을 먼저 닫는다 — 고르개의 이력 칸을 쌓기 전에 우리 칸을 `{fab:2}` 로
+     바꿔 둬야 서로 안 덮는다. 칸의 본 일은 막지 않는다 */
+  window.addEventListener('click',function(e){
+    var b=e.target&&e.target.closest?e.target.closest('.fabact[data-scope-open]'):null;
+    if(!b||!box.contains(b))return;
+    try{localStorage.setItem(HINT,'1');}catch(x){}
+    hint(false);
+    if(t.checked&&phone()){
+      root.classList.add('fabquick');
+      shut('act');
+      requestAnimationFrame(function(){requestAnimationFrame(function(){root.classList.remove('fabquick');});});
+    }
+  },true);
   /* 펴져 있을 때 굴리면 닫는다 — 여는 순간의 남은 관성은 넘긴다(24px) */
   window.addEventListener('scroll',function(){
     if(t.checked&&!sl&&phone()&&Math.abs((window.scrollY||0)-y0)>24)shut('back');

@@ -580,6 +580,13 @@ def test_pinch_class_follows_viewport_resize_and_media_change():
     assert [r["x"][k] for k in "abcd"] == ["vz-pinch", "vz-bz", "vz-pinch", ""]
 
 
+def test_pinch_free_root_drops_pinch_class_and_mark_pinch_rereads():
+    """뿌리에 `vz-free` 가 있으면 `vz-pinch` 를 안 단다(#20420 ②) — 껍데기가 앱 문서 아닌 맨 칸(리포트)일 때 달고, `markPinch` 로 다시 매긴다."""
+    r = _pinch("X.a = Object.keys(cls).join(); cls['vz-free'] = 1; wdView.markPinch(); X.b = Object.keys(cls).join();"
+               "delete cls['vz-free']; wdView.markPinch(); X.c = Object.keys(cls).join();")
+    assert [r["x"][k] for k in "abc"] == ["vz-pinch", "vz-free", "vz-pinch"]
+
+
 def test_pinch_top_viewport_listener_removed_on_pagehide():
     r = _pinch("X.on = top.L.length; wl.pagehide.forEach(function(f){ f(); }); X.off = top.L.length;",
                pre="var top = vv(1); fWin.top = {visualViewport: top};")

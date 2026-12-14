@@ -272,9 +272,9 @@ def test_issue_list_views_get_view_cells_and_more(monkeypatch):
     hrefs = {"turn": "/issues?" + q, "made": "/issues?view=made&amp;" + q, "list": "/issues?view=list&amp;" + q}
     for view, html in _issue_pages(monkeypatch).items():
         here = _sec(_fab(html), "fabhere")
-        # 다섯째 칸 「보는 저장소」(이슈 #20179 판 4 판단 58)가 윗줄에 서고 앞 넷은 아랫줄이다(`ui.seat` — 첫째가 엄지 쪽 오른쪽 끝)
-        assert here and _names(here[2]) == ["보는 저장소", "더 보기", "상태별", "만든 순", "차례별"], view
-        assert f'data-fab-pact="scope" data-fk="scope">{ui.icon("source")}' in here[2]
+        # 「보는 저장소」 칸(이슈 #20179 판 4 판단 58)은 「어디서나」 맨 앞 칸으로 옮겼다(이슈 #20420 ①) — 「이 화면」은 보기 셋과 더 보기 넷 한 줄이다
+        assert here and _names(here[2]) == ["차례별", "만든 순", "상태별", "더 보기"], view
+        assert 'data-fk="scope"' not in here[2]
         assert html.count('data-pact="scope"') == 1                      # 폰 머리 이름표 하나를 대신 누른다
         cells = re.findall(r'<(a|button) (?:type="button" )?class="fabact"([^>]*)>', here[2])
         on = [re.search(r'data-fk="([^"]+)"', a).group(1) for _t, a in cells if 'aria-current="page"' in a]
@@ -340,3 +340,28 @@ def test_phone_fab_cell_names_wrap_at_spaces():
     d = _decls(phone, ".fabact .fabn")
     assert d["word-break"] == "keep-all"
     assert d["overflow-wrap"] == "anywhere"
+
+
+# ── 「어디서나」 맨 앞 「저장소」 칸(이슈 #20420 ①) ─────────────────────────────────────────────────────────────────────
+
+def test_fab_scope_cell_leads_the_anywhere_section_and_replaces_scope_act():
+    h = ui.fab_html(acts=(ui.SCOPE_ACT, ("pin", "고정", "push_pin", "pin")))
+    any_sec = re.search(r'<div class="fabsec fabany".*?<div class="fabcells">(.*?)</div></div>', h, re.S).group(1)
+    first = re.match(r'<button type="button" class="fabact fabscope" data-scope-open aria-haspopup="dialog" aria-label="보는 저장소: [^"]+">'
+                     r'.*?<span class="fabn">저장소 <span data-scope-name>[^<]+</span><span data-scope-otxt> </span></span></button>', any_sec, re.S)
+    assert first, any_sec[:200]
+    # 「이 화면」 칸에는 겹치는 `SCOPE_ACT`(열쇠 scope)가 서지 않고 나머지 칸은 그대로 선다
+    here = re.search(r'<div class="fabsec fabhere".*', h, re.S).group(0)
+    assert 'data-fk="scope"' not in here and 'data-fk="pin"' in here
+    # 칸 하나뿐이던 「이 화면」은 비어 절째 안 선다
+    assert 'fabhere' not in ui.fab_html(acts=(ui.SCOPE_ACT,))
+
+
+def test_fab_scope_cell_shows_only_on_the_phone_panel():
+    """＋ 판 「저장소」 칸(#20420 ①)은 기본 감춤이고 폰 판 블록에서만 선다 — 레일 폭과 좁은 마우스 창의 알약 꼴에는 안 선다(리뷰 I1)."""
+    css = ui.SHELL_CSS
+    phone = css.index("@media (max-width:1179px) and (pointer:coarse){\n  body:not(.nochrome){padding-bottom:calc(128px")
+    hide = css.index(".fabscope{display:none}")
+    assert hide < phone and css.index(".fabact{") < hide            # 기본 감춤은 `.fabact` 뒤, 폰 블록 앞
+    assert ".fabscope{display:flex}" in css[phone:css.index("}\n", css.index(".fabscope{display:flex}"))+2]
+    assert css.index(".fabscope{display:flex}") > phone

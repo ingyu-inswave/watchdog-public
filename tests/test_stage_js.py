@@ -64,6 +64,37 @@ def test_stage_loads_without_dom():
     assert t["inEase"] == "cubic-bezier(0.05,0.7,0.1,1)" and t["outEase"] == "cubic-bezier(0.2,0,0,1)"
 
 
+def test_pinch_free_when_front_is_not_app_document():
+    """맨 칸 문서가 앱 문서(`wdView` 있음)가 아니면 껍데기가 `vz-pinch` 를 떼도록 참(#20420 ②) — 리포트·`/show`·아직 안 실린 칸."""
+    got = _many(["P.pinchFree({wdView:{}})", "P.pinchFree({})", "P.pinchFree(null)",
+                 "P.pinchFree({get wdView(){ throw new Error('다른 출처'); }})"])
+    assert got == [False, True, True, True]
+
+
+def test_head_of_reads_the_marks():
+    """칸 문서 `<body>` → 머리 사실(#20420 ③④) — 제목·부제·면 줄과 표지 둘(`data-stage-more`·`data-stage-body` 가 "1" 일 때만 참)."""
+    pre = r"""
+function B(a){ return {getAttribute:function(k){ return k in a ? a[k] : null; }}; }
+"""
+    got = _many(["P.headOf(B({'data-stage-title':'제목','data-stage-sub':'#3','data-faces':'[[\"정보\",\"/issues/3\",0]]',"
+                 "'data-stage-more':'1','data-stage-body':'1'}))",
+                 "P.headOf(B({'data-stage-title':'t','data-faces':'깨짐','data-stage-more':'0'}))",
+                 "P.headOf(null)"], pre=pre)
+    assert got[0] == {"t": "제목", "s": "#3", "faces": [["정보", "/issues/3", 0]], "more": True, "body": True}
+    assert got[1] == {"t": "t", "s": "", "faces": [], "more": False, "body": False}
+    assert got[2] is None
+
+
+def test_call_slot_reaches_the_front_window_api():
+    """머리 ⋮·제목 누름은 맨 칸 창의 API 를 부른다(#20420 ③④) — 칸이 없거나·API 가 없거나·읽다 던지면(다른 출처) false."""
+    got = _many(["(function(){ var n=0, w={wdTalkMore:{toggle:function(){ n++; }}}; return [P.callSlot(w,'wdTalkMore','toggle'), n]; })()",
+                 "P.callSlot(null,'wdTalkBody','open')",
+                 "P.callSlot({},'wdTalkBody','open')",
+                 "P.callSlot({wdTalkBody:{open:1}},'wdTalkBody','open')",
+                 "P.callSlot({get wdTalkBody(){ throw new Error('다른 출처'); }},'wdTalkBody','open')"])
+    assert got == [[True, 1], False, False, False, False]
+
+
 def test_feel_constants_come_from_esqfeel_when_present():
     """손맛 값은 `esqFeel.K` 가 있으면 그것을 읽는다 — 상수 두 벌이 갈라지지 않게."""
     pre = "window.esqFeel={K:{slop:12, swipe:0.4, flingV:200, flingMin:80, dur:250, spring:{stiffness:1}, eat:300}};"

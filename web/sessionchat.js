@@ -2363,6 +2363,9 @@ function bind(root){
      않게(10절). ↑↓ 로 옮긴다. 줄은 `.tk-mi` 가운데 `hidden` 이 아닌 것이고, 넓은 창은 CSS 가 숨기는 옮겨 가기 묶음(`.tk-mg2`)을
      뺀다(초점이 안 가는 줄에서 ↑↓ 가 멈추지 않게). 폰이 숨기는 줄은 「화면 보내기」(`.tk-mgd`, 이슈 #20110)다 */
   bar.dmore = talk ? q1(root, '.tk-dmore') : null;
+  /* 폰 머리 줄 ⋮(`.tk-hmore`, 이슈 #20420 ③) — 서랍 칸과 같은 메뉴를 머리 줄 아래 오른쪽에서 연다(`data-at="top"`). 폰 단계 껍데기의
+     머리 ⋮ 는 칸 창 `wdTalkMore`(web/talkbody.js)를 거쳐 이 단추를 누른다 */
+  bar.hmore = talk ? q1(root, '.tk-hmore') : null;
   bar.opener = null;
   function items(){
     var wide = !(phone && phone.matches);
@@ -2389,6 +2392,8 @@ function bind(root){
     if (b) b.setAttribute('aria-expanded', on ? 'true' : 'false');
     bar.opener = on ? b : null;
     if (on) {
+      if (b && b === bar.hmore) bar.menu.setAttribute('data-at', 'top');
+      else if (bar.menu.removeAttribute) bar.menu.removeAttribute('data-at');
       if (b && b === bar.more) menuPlace();
       barSync();
       var f = key ? items()[0] : bar.menu;
@@ -2409,10 +2414,11 @@ function bind(root){
       if (open) menuSet(true, false, !(e && e.detail > 0), b);
     });
   }
-  function inOpener(t){ return [bar.more, bar.dmore].some(function(b){ return b && b.contains && b.contains(t); }); }
+  function inOpener(t){ return [bar.more, bar.dmore, bar.hmore].some(function(b){ return b && b.contains && b.contains(t); }); }
   if (bar.menu) {
     opener(bar.more);
     opener(bar.dmore);
+    opener(bar.hmore);
     /* 항목을 고르면 닫는다 — 항목의 일은 뿌리 위임(`data-act` — `web/talkmenu.js` 도 뿌리에서 받는다)·링크가 한다. 쉬는 줄
        (`aria-disabled`)은 닫지 않는다 */
     bar.menu.addEventListener('click', function(e){

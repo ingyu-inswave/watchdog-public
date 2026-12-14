@@ -1226,7 +1226,9 @@ def _scope_line_none(path):
     이슈 #20183 판 3). 나머지는 기본으로 줄이 선다 — 새 화면도 그렇다."""
     return (_follow_family(path) or path == "/keys" or path == "/show" or path.startswith("/show/")
             or path.startswith("/ai/s/") or _scope.follow_screen(path)
-            or path == "/skyline")   # 스카이라인은 어두운 머리 작은 줄이 「모든 저장소」를 말한다(#20328 판 2)
+            or path == "/skyline"   # 스카이라인은 어두운 머리 작은 줄이 「모든 저장소」를 말한다(#20328 판 2)
+            # 대화 면 둘(이슈 대화·조수 대화) — 줄이 높이 100% 대화 뿌리 위에 끼면 입력창이 하단 탭줄 아래로 밀린다(#20420 ⑤)
+            or bool(_TALK_PATH_RE.fullmatch(path)))
 
 
 def peek_here():
@@ -2971,7 +2973,10 @@ PHONE_TOP = {
     "/issues/<n>": (("nav.faces > a", 2, "정보·대화 면 탭 — 지금 면을 말하므로 남는다. 「이 화면」에도 있다(대화)"),
                     ("a.id-tail", 1, "설정 줄 — 값을 보이므로 남는다. 「이 화면」에도 있다(이슈 설정)")),
     "/issues/<n>/talk": (("a.tk-back", 1, "뒤로 — 남는다. 기기의 뒤로 손짓이 같은 일을 한다"),
-                         ("a.tk-tt", 1, "제목 덩이 — 남는다. ＋ 서랍 「이슈 정보」와 오른쪽 밀기로도 간다")),
+                         ("a.tk-tt", 1, "제목 덩이 — 남는다. 누르면 본문 팝업(이슈 #20420 ④)이고 정보 면은 팝업 링크·＋ 서랍 「이슈 정보」·"
+                                        "오른쪽 밀기로 간다"),
+                         ("button.tk-hmore", 1, "더 보기 ⋮ — 남는다. 결정 20420.1 로 머리 줄 오른쪽 끝에 돌아왔다(이슈 #20420 ③). "
+                                                "＋ 서랍 「메뉴」 칸도 같은 메뉴다")),
     "/issues/<n>/report/<n>": (("[data-issue-bar] > a", 1, "관제소 이슈로 — 남는다. 셸 밖 문서의 길잡이다. 기기의 뒤로와 같다"),),
     "/plan": ((".wf-seg > a.chip", 4, "월·주·일·간트 — 남는다. 지금 보기를 말한다"),
               (".calnav .ctool a", 3, "앞 날·오늘·다음 날 — 남는다"),
@@ -3088,7 +3093,13 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
     좁은 마우스 창은 지금 알약 꼴 그대로다 — 절 껍데기는 `display:contents` 로 풀리고 「이 화면」·절 머리·검색 칸은 감춘다(CSS 가
     가른다). `search` 면 「어디서나」의 다섯째 칸 「검색」 — 내 메뉴를 안 고른 콘솔은 하단 줄에 검색이 없다(시안 8절)."""
     # 「새 이슈」는 새 이슈 판(이슈 #2344 판 3) — 이슈 화면이면 `web/newissue.js` 가 이동을 막고 그 자리에 판을 연다(`data-wd-new`)
-    anys = (f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")}<span class="fabn">새 이슈</span></a>'
+    # 「보는 저장소」 칸(이슈 #20420 ①) — 폰 단계 화면 위 머리의 저장소 칩(`#sg-scope`)을 걷고 이 칸이 맡는다. `data-scope-open` 이라 누르면 scope.js 가
+    # 고르개를 열고(web/fab.js 가 그 전에 판을 닫는다), 글의 `[data-scope-name]`·`[data-scope-otxt]` 는 고르개·메뉴 숫자 스크립트가 같이 칠한다.
+    # 데스크톱 레일(1180~)은 `.dscope` 가 있어 CSS 가 감춘다. 세 화면 `acts` 의 `SCOPE_ACT` 칸은 이 칸과 겹쳐 아래에서 거른다
+    sname = esc(_scope.name(scope()))
+    anys = (f'<button type="button" class="fabact fabscope" data-scope-open aria-haspopup="dialog" aria-label="보는 저장소: {sname}">'
+            f'{icon("source")}<span class="fabn">저장소 <span data-scope-name>{sname}</span><span data-scope-otxt> </span></span></button>'
+            f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")}<span class="fabn">새 이슈</span></a>'
             f'<a class="fabact" href="{base()}/inbox">{icon("inbox")}<span class="fabn">인박스에 던지기</span></a>'
             # 「화면 보내기」(이슈 #20110 판단 4) — 다이얼을 닫고 찍는다. 값은 찍는 동안 도는 단추(닫힌 다이얼 안은 안 보인다)
             f'<button type="button" class="fabact" data-ss-open=".topsend">{icon("screenshot_monitor")}<span class="fabn">화면 보내기</span>'
@@ -3097,7 +3108,7 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
             f'<a class="fabact fabtop" href="#">{icon("vertical_align_top")}<span class="fabn">맨위로</span></a>'
             + (f'<a class="fabact fabsrch" href="{base()}/search" data-swopen>{icon("search")}<span class="fabn">검색</span></a>'
                if search else ""))
-    rows = seat(acts)
+    rows = seat([a for a in acts if a[0] != SCOPE_ACT[0]])
     here = _fab_sec("fabhere", "이 화면", "".join(_fab_cell(a, on, pressed) if a else '<span class="fabgap" aria-hidden="true"></span>'
                                                  for row in rows for a in row)) if rows else ""
     return ('<label class="fabscrim" for="fabtog" aria-label="빠른 액션 닫기">'
@@ -3210,6 +3221,8 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     head(이슈 #20200 판 2): 단계 칸 문서(`wdstage=1`)의 머리 글 셋 `(제목, 부제 글자, 면 줄)` — 면 줄은 `(이름, 앱 주소, 켬)` 의 차례다.
     칸 문서는 `.top` 을 감추고 껍데기가 이 셋으로 머리를 그린다(`<body>` 의 `data-stage-title`·`data-stage-sub`·`data-faces`). 안 주거나
     자리가 None 이면 그 자리는 제목·부제 글자와, 단계 1 화면이면 서브탭 칩(`subnav_items`)이다. 칸 문서가 아니면 안 준 것과 같다(바이트 그대로).
+    넷째 자리(있으면, 이슈 #20420 ③④)는 껍데기 머리 표지 이름의 차례다 — `STAGE_MARKS` 안의 이름마다 `data-stage-<이름>="1"` 이 붙는다
+    (`more` 는 머리 오른쪽 ⋮ 단추, `body` 는 제목 누름 → 본문 팝업. 칸 창이 `wdTalkMore`·`wdTalkBody` 를 낸다 — 지금은 대화 면만).
 
     head_end(이슈 #20179 판 4 판단 65): 부제 바로 뒤, 같은 머리 줄 끝에 서는 html — 차례별 「안 정함 n」(`flow_view.unpicked_link`).
     데스크톱 몫이라 `data-pc` 를 달아 폰 머리에서는 걷는다. 안 쓰는 화면은 글자 하나까지 종전과 같다.
@@ -3470,12 +3483,19 @@ def scope_chip():
 SCOPE_ACT = ("scope", "보는 저장소", "source", "scope")
 
 
+# 단계 칸 문서 머리 표지(이슈 #20420 ③④) — 껍데기(`web/stage.js` `headOf`)가 읽는 `data-stage-<이름>` 의 이름들
+STAGE_MARKS = ("more", "body")
+
+
 def _stage_head_attrs(title, subtitle, active, stg, head):
     """단계 칸 문서 `<body>` 의 머리 글 셋(이슈 #20200 판 2) — 판 1 속성 뒤에 붙는 ` data-stage-title=… data-stage-sub=… data-faces=…`
     와 메뉴 판 `data-menu-ver`.
     부제는 글자만(마디 꾸밈을 벗긴 `textContent`) 다시 이스케이프한다. 면 줄은 `head` 가 주거나, 단계 1 화면의 서브탭 칩이다 — 단계 2
     이상의 서브탭은 뿌리의 형제라 면이 아니다."""
-    h_title, h_sub, faces = head if head is not None else (None, None, None)
+    h_title, h_sub, faces = head[:3] if head is not None else (None, None, None)
+    marks = tuple(head[3]) if head is not None and len(head) > 3 else ()
+    if not set(marks) <= set(STAGE_MARKS):
+        raise ValueError(f"머리 표지는 {STAGE_MARKS} 가운데다 — {marks!r}")
     if h_title is None:
         h_title = title
     if h_sub is None:
@@ -3485,7 +3505,8 @@ def _stage_head_attrs(title, subtitle, active, stg, head):
     rows = [[str(n), str(p), 1 if on else 0] for n, p, on in faces]
     # 메뉴 판(판단 41) — 껍데기 `data-menu-ver` 와 다르면 껍데기가 하단 탭만 갈아 끼운다(작업 7)
     return (f' data-stage-title="{esc(h_title)}" data-stage-sub="{esc(h_sub)}"'
-            f' data-faces="{esc(json.dumps(rows, ensure_ascii=False, separators=(",", ":")))}" data-menu-ver="{menu_ver()}"')
+            f' data-faces="{esc(json.dumps(rows, ensure_ascii=False, separators=(",", ":")))}" data-menu-ver="{menu_ver()}"'
+            + "".join(f' data-stage-{m}="1"' for m in marks))
 
 
 def _token_attr():
@@ -3601,6 +3622,10 @@ TALKZOOM_JS = _web("talkzoom.js")
 # 대화 ⋮ 메뉴·모델 시트·보기 설정 시트·알림 줄(이슈 #20061) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkMenu`, 5절 상태표·시트 글·알림
 # 글), 뒤는 화면에 붙이기. `talkview` 페이지가 `SESSIONCHAT_JS` 뒤에 인라인으로 싣는다. 주소는 서버가 data 로 박아 `_web` 이다.
 TALKMENU_JS = _web("talkmenu.js")
+# 대화 면 본문 팝업과 머리 ⋮(이슈 #20420 ③④) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkBody.mode` — 셸 시트·`<dialog>` 가르기),
+# 뒤는 제목 누름 → 「이 대화를 시작한 이유」 팝업과 칸 창 API(`window.wdTalkBody`·`window.wdTalkMore` — 폰 단계 껍데기 머리가 부른다).
+# `talkview` 페이지가 `TALKMENU_JS` 뒤에 인라인으로 싣는다. 주소를 짓지 않아 `_web` 이다.
+TALKBODY_JS = _web("talkbody.js")
 # 새 세션으로 넘어가기(이슈 #20300) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkRelay` — 확인 칸 HTML·그새 바뀜 줄·응답 갈래·
 # 줄 덧글·글 칸 안내), 뒤는 확인 칸 여닫기·미리 보기·넘기기 POST·쓴 글 돌려놓기·강제 이음매 인계문. `talkview` 페이지가 `TALKMENU_JS`
 # 뒤, `TALKSCHED_JS` 앞에 인라인으로 싣는다. 주소는 뿌리 `data-flow` 에서 지어 `_web` 이다.

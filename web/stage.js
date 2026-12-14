@@ -476,7 +476,24 @@
   /* 앱 주소(조각 포함) → 껍데기 주소 — 판 2 의 위층 주소 짓기(topAddr) 그대로 */
   function shellHref(app, base){ return topAddr(app, '', base); }
 
-  S.pure={lostLine:lostLine, trail:trail, need:need, ladder:ladder, route:route, entryTab:entryTab, keepOf:keepOf, deep:deep, pickRest:pickRest, lock:lock,
+  /* 맨 칸 문서가 앱 문서가 아니면(리포트·`/show` 등 — view.js 를 안 싣는다, `win.wdView` 없음) 껍데기 뿌리의 `vz-pinch` 를 떼어야 한다(#20420 ②).
+     껍데기 뿌리의 `touch-action:pan-x pan-y` 가 iframe 안까지 집기를 막는데, 그런 문서는 앱 안 집기(글자 크기)도 없다. w 는 맨 칸 창(없으면 null) */
+  function pinchFree(w){ try{ return !(w&&w.wdView); }catch(x){ return true; } }
+  /* 칸 문서 `<body>` → 머리 사실(이슈 #20200 판 2, #20420 ③④) — 제목·부제·면 줄과 머리 표지 둘: `more`(`data-stage-more` — 머리 오른쪽
+     ⋮ 단추를 세운다)·`body`(`data-stage-body` — 제목 누름이 본문 팝업). b 는 `getAttribute` 를 가진 것(없으면 null) */
+  function headOf(b){
+    var f=[];
+    if(!b)return null;
+    try{ f=JSON.parse(b.getAttribute('data-faces')||'[]')||[]; }catch(x){ f=[]; }
+    return {t:b.getAttribute('data-stage-title')||'', s:b.getAttribute('data-stage-sub')||'', faces:f,
+            more:b.getAttribute('data-stage-more')==='1', body:b.getAttribute('data-stage-body')==='1'};
+  }
+  /* 칸 창의 API 부르기(#20420 ③④ — `wdTalkMore.toggle`·`wdTalkBody.open`) — 칸이 없거나(다른 출처·아직 안 실림) API 가 없으면 false */
+  function callSlot(w, api, fn){
+    try{ var o=w&&w[api]; if(!o||typeof o[fn]!=='function')return false; o[fn](); return true; }catch(x){ return false; }
+  }
+
+  S.pure={pinchFree:pinchFree, headOf:headOf, callSlot:callSlot, lostLine:lostLine, trail:trail, need:need, ladder:ladder, route:route, entryTab:entryTab, keepOf:keepOf, deep:deep, pickRest:pickRest, lock:lock,
           release:release, retap:retap, overlayState:overlayState, OPEN_SEL:OPEN_SEL, layerOpen:layerOpen, traverseIsBack:traverseIsBack, coveredBack:coveredBack, staleDrag:staleDrag, pushNow:pushNow,
           loadState:loadState, revive:revive, histMode:histMode, wakeHow:wakeHow, topAddr:topAddr, slotHref:slotHref,
           isFreshAsk:isFreshAsk, slotBack:slotBack, canon:canon, hashOf:hashOf, relayRest:relayRest, mapInfo:mapInfo,
@@ -544,7 +561,7 @@
      칸 창의 navigate(traverse)로 오고, 껍데기가 낸 것이 아니면 OS 뒤로 한 번으로 친다(이 계획이 정한 것 12 — 집 첫 단계는 `paneBack`). */
   var WP=window.wdPane, P=S.pure;
   var HIST_KEY='wd.stage.hist', SAVE_KEY='wd.stage.v1', GO_WAIT=700, GO_LATE=3000;
-  var body=null, slotsEl=null, headEl=null, backEl=null, blEl=null, titleEl=null, subEl=null, facesEl=null, navEl=null, noteEl=null, secEl=null;
+  var body=null, slotsEl=null, headEl=null, backEl=null, blEl=null, titleEl=null, subEl=null, facesEl=null, navEl=null, noteEl=null, secEl=null, moreEl=null;
   var info=P.mapInfo(null), TABS=[], NAMES={}, HOME='', FOLDED=false, mode=T.hist;
   var cur='', stacks={}, hist=0, guard=false, going=0, lost=[], seq=0, built=0, nextNo=1, inflight=0, queue=null, started=false, noteT=0;
   var keyed=false;                 /* 마지막 손이 자판이다 — 아니면 새 단계의 뒤로 단추 초점에 테두리를 안 그린다(손가락 누름 뒤 테두리는 잡음) */
@@ -1065,6 +1082,7 @@
     if(e.el)e.el.classList.remove('loading');
     settled(e);
     putPlace(e);
+    if(e===topOf(cur))pinchSync();
     /* 첫 그림을 기다리는 재는 줄인데 칸 머리 스크립트(stageslot.js)의 첫 그림이 아직이면 그 문서가 재어 둔 값으로(없으면 paint:-) */
     if(e.meter&&e.paint==null)WP.paintOf(w, function(f){ if(e.meter&&e.paint==null&&win(e)===w)opened(e, w, f); });
     later(e);
@@ -1082,11 +1100,10 @@
     else save();
   }
   function readHead(e, w){
-    var d=w.document, b=d&&d.body, f=[];
+    var d=w.document, b=d&&d.body;
     if(!b){ e.head=null; return; }
-    try{ f=JSON.parse(b.getAttribute('data-faces')||'[]')||[]; }catch(x){ f=[]; }
     e.name=b.getAttribute('data-stage-name')||d.title||e.name;
-    e.head={t:b.getAttribute('data-stage-title')||'', s:b.getAttribute('data-stage-sub')||'', faces:f};
+    e.head=headOf(b);
     if(e.frame)e.frame.title=e.name;
   }
 
@@ -1106,6 +1123,11 @@
       titleEl.textContent=h.t||(top&&top.name)||'';
       subEl.textContent=h.s||'';
     }
+    /* 머리 ⋮·제목 누름(#20420 ③④) — 맨 칸이 표지를 달았을 때만. ⋮ 가 서면 제목 줄이 그 폭(`sg-m`)만큼 비킨다 */
+    if(moreEl)moreEl.hidden=!(d>1&&h.more);
+    body.classList.toggle('sg-m', !!(d>1&&h.more));
+    if(d>1&&h.body){ titleEl.setAttribute('role', 'button'); titleEl.setAttribute('tabindex', '0'); titleEl.setAttribute('aria-haspopup', 'dialog'); }
+    else{ titleEl.removeAttribute('role'); titleEl.removeAttribute('tabindex'); titleEl.removeAttribute('aria-haspopup'); }
     while(facesEl.firstChild)facesEl.removeChild(facesEl.firstChild);
     for(i=0;i<faces.length;i++){
       a=document.createElement('a');
@@ -1116,6 +1138,14 @@
     }
     facesEl.hidden=!faces.length;
     body.classList.toggle('sg-f', !!faces.length);
+    pinchSync();
+  }
+  /* 맨 칸이 바뀌거나 칸 문서가 실릴 때 껍데기 뿌리 `vz-free` 를 맞추고 `wdView` 가 `vz-pinch` 를 다시 매기게 한다(#20420 ②) */
+  function pinchSync(){
+    var r=document.documentElement, free=pinchFree(win(topOf(cur))), v=window.wdView;
+    if(!r)return;
+    if(r.classList.contains('vz-free')!==free)r.classList.toggle('vz-free', free);
+    if(v&&typeof v.markPinch==='function')v.markPinch();
   }
   /* 하단 탭 불빛 — 지금 탭 칸, 「검색」은 맨 칸이 검색 화면일 때, 「메뉴」는 그 밖의 메뉴 화면일 때 */
   function drawTabs(){
@@ -1789,6 +1819,19 @@
       if(inflight||st().length<2)return;
       run(function(){ return back('btn').then(sync); }, timed('stage-back', clockOf(window, ev.timeStamp)));
     });
+    /* 머리 ⋮ → 맨 칸 메뉴, 제목 → 맨 칸 본문 팝업(#20420 ③④) — 칸 창 API 를 부른다(메뉴·팝업은 칸 문서 안에 선다) */
+    if(moreEl)moreEl.addEventListener('click', function(ev){
+      ev.preventDefault();
+      if(!inflight)callSlot(win(topOf(cur)), 'wdTalkMore', 'toggle');
+    });
+    function titleGo(ev){
+      var t=topOf(cur);
+      if(inflight||!(t&&t.head&&t.head.body))return;
+      ev.preventDefault();
+      callSlot(win(t), 'wdTalkBody', 'open');
+    }
+    titleEl.addEventListener('click', titleGo);
+    titleEl.addEventListener('keydown', function(ev){ if(ev.key==='Enter'||ev.key===' ')titleGo(ev); });
     facesEl.addEventListener('click', function(ev){
       var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;
       if(!a)return;
@@ -1845,6 +1888,7 @@
     blEl=backEl.querySelector('.sg-bl');
     titleEl=headEl.querySelector('.sg-t');
     subEl=headEl.querySelector('.sg-s');
+    moreEl=headEl.querySelector('.sg-more');
     facesEl=body.querySelector('nav.sg-faces');
     navEl=body.querySelector('body>nav:not(.sg-faces)');
     secEl=body.querySelector('body>a.secbtn[data-sec]');

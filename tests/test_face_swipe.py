@@ -334,7 +334,8 @@ def test_talk_flow_leaves_horizontal_pans_to_the_engine_on_phone():
 
 def test_phone_top_talk_title_reason_no_longer_promises_pan_4():
     rows = dict((s, why) for s, _n, why in ui.PHONE_TOP["/issues/<n>/talk"])
-    assert rows["a.tk-tt"] == "제목 덩이 — 남는다. ＋ 서랍 「이슈 정보」와 오른쪽 밀기로도 간다"
+    assert rows["a.tk-tt"] == ("제목 덩이 — 남는다. 누르면 본문 팝업(이슈 #20420 ④)이고 정보 면은 팝업 링크·＋ 서랍 「이슈 정보」·"
+                               "오른쪽 밀기로 간다")
     src = open(ui.__file__, encoding="utf-8").read()
     assert "판 4 가" not in src
 
@@ -348,7 +349,8 @@ needs_js = pytest.mark.skipif(not os.path.isfile(FACE_JS), reason="tests/live/fa
 @needs_browser
 @needs_js
 def test_phone_faces_go_back_once_to_the_screen_before_the_issue(live, tmp_path):  # noqa: F811
-    """정보→대화(왼쪽 밀기)→정보(오른쪽 밀기)→대화(면 탭)→정보(＋ 서랍 「이슈 정보」)→대화(「이 화면」 「대화」 칸)→정보(제목 덩이)
+    """정보→대화(왼쪽 밀기)→정보(오른쪽 밀기)→대화(면 탭)→정보(＋ 서랍 「이슈 정보」)→대화(「이 화면」 「대화」 칸)→정보(제목 덩이의
+    본문 팝업 「정보 면 전체 보기」, 이슈 #20420 ④)
     를 오가도 뒤로 갈 기록이 늘지 않고 `{fab:2}` 칸도 없으며, 기기의 뒤로 한 번이면 들어오기 전 화면이다. 정보 면 오른쪽 밀기는
     제자리. 데스크톱(마우스 1280)의 면 탭은 링크 기본이라 기록이 하나 는다."""
     iid = FIX["talk"]

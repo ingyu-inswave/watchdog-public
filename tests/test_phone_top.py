@@ -293,8 +293,8 @@ def test_issue_list_more_cell_opens_the_hidden_menu_in_view(live, tmp_path):
     on = {"/issues": "turn", "/issues?view=made": "made", "/issues?view=list": "list"}
     for r in runs:
         assert not r["errs"], r
-        # 다섯째 칸 「보는 저장소」(이슈 #20179 판 4 판단 58)가 윗줄, 앞 넷은 아랫줄 — DOM 차례는 `ui.seat` 대로
-        assert [c[1] for c in r["cells"]] == ["보는 저장소", "더 보기", "상태별", "만든 순", "차례별"], r
+        # 「보는 저장소」 칸은 「이 화면」에서 빠지고 「어디서나」 맨 앞 칸이 맡는다(#20420 ①) — 넷이 한 줄, DOM 차례는 `ui.seat` 대로
+        assert [c[1] for c in r["cells"]] == ["차례별", "만든 순", "상태별", "더 보기"], r
         assert [c[0] for c in r["cells"] if c[2] == "page"] == [on[r["addr"]]], r
         assert r["summary"] == 0, r                                    # ⋯ 는 위에서 걷었다
         assert r["open"] and not r["fab"] and r["inView"] and r["hit"], r

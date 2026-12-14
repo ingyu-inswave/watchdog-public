@@ -182,7 +182,8 @@ def test_phone_title_chip_and_screen_acts():
     assert re.search(r'<h1>이슈</h1><button type="button" class="topscope" data-scope-open data-pact="scope" aria-haspopup="dialog"'
                      rf' aria-label="보는 저장소: {repos.UNDECIDED_NAME}">', top)
     assert '<button type="button" class="topother" data-scope-open aria-haspopup="dialog" hidden></button>' in top
-    assert html.count('data-pact="scope"') == 1 and 'data-fab-pact="scope"' in html
+    # 「이 화면」 칸 대신 「어디서나」 맨 앞 「저장소」 칸이 연다(이슈 #20420 ①) — `SCOPE_ACT` 는 `fab_html` 이 걸러 낸다
+    assert html.count('data-pact="scope"') == 1 and 'data-fab-pact="scope"' not in html and html.count('class="fabact fabscope" data-scope-open') == 1
     assert "topscope" not in ui.page("이슈", "<p>x</p>", chrome=False)
     ui.set_slot(True)
     try:
@@ -198,7 +199,7 @@ def test_three_screens_carry_the_scope_act(monkeypatch):
     monkeypatch.setattr(decisions, "question_cards", lambda conn: [])
     monkeypatch.setattr(decisions, "waiting_perms", lambda conn: [])
     for html in (decisions.render_page("tok", {}), merge_queue.render_page("tok")):
-        assert 'data-fab-pact="scope" data-fk="scope"' in html and html.count('data-pact="scope"') == 1
+        assert 'class="fabact fabscope" data-scope-open' in html and 'data-fab-pact="scope"' not in html and html.count('data-pact="scope"') == 1
 
 
 def test_statusbar_first_cell_opens_the_picker():

@@ -601,3 +601,15 @@ def test_plugin_scope_follow_clash_disables_only_that_plugin(tmp_path):
     res = _skip_plugin(tmp_path / "late", "def register(reg):\n    reg.scope_follow('/fakebench', 'b')\n")
     assert res["fakebench"].state != "loaded"
     assert scope.plugin_follow() == (("/fakebench", "남의 작업대"),)
+
+
+# ---------------------------------------------------------------- 대화 화면에는 저장소 줄이 없다(이슈 #20420 ⑤)
+
+def test_talk_screens_have_no_scope_line():
+    """조수 창 「크게 보기」가 가는 조수 대화(`/secretary/<번호>`)에 「저장소를 가리지 않는다」 줄이 서면 높이 100% 대화 뿌리가 그만큼 밀려
+    입력창이 하단 탭줄 아래로 숨는다(폰 390 실측 64px). 대화 면 둘은 줄이 없고, 고르는 입구 `/secretary`·`/secretary/start` 는 그대로다."""
+    for path, line in (("/secretary/20195", False), ("/issues/20420/talk", False),
+                       ("/secretary", True), ("/secretary/start", True), ("/secretary/20195x", True)):
+        ui.set_request_path(path)
+        assert bool(ui.scope_line()) is line, path
+    ui.set_request_path(None)

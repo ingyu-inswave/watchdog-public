@@ -1126,7 +1126,7 @@ body:has(#sessionchat.talk){--colcap:none}
    줄은 숨는다(그 글은 부제와 ⋮ 메뉴 아래 줄이 진다). 숨지 않는 것 — 질문 카드·권한 요청, 끄기 확인 칸, 「멈추는 중」 두 단추 줄,
    [다시 받기]가 있는 끊김 줄. 넓은 창은 새 조각을 모두 숨겨 옛 꼴 그대로다. 보내기 길게 누르기 메뉴와 「/」 목록은 모든 폭이다.
    뜬 칸(글자 크기 칸·테마 메뉴)은 머리 줄 높이 `--hdh`(JS 가 잰다 — 제목이 두 줄이면 자란다) 아래에 선다 */
-#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk>.tk-menu,#sessionchat.talk .tk-tail,
+#sessionchat.talk .tk-back,#sessionchat.talk .tk-tt,#sessionchat.talk .tk-hmore,#sessionchat.talk>.tk-menu,#sessionchat.talk .tk-tail,
 #sessionchat.talk .sc-form .tk-plus,#sessionchat.talk .sc-form .tk-drawer{display:none}
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){
   #sessionchat.talk>.hd{height:auto;min-height:56px;padding:4px 4px 4px 0;gap:2px}
@@ -1135,6 +1135,12 @@ body:has(#sessionchat.talk){--colcap:none}
   #sessionchat.talk>.hd>.tk-dmore{display:none}
   /* 다시 붙이기(이슈 #20297) — 좁은 따로 창(560px)도 이 꼴이라 ‹ 와 제목 사이가 아니라 머리 줄 오른쪽 끝에 세운다(문서 차례로는 ‹ 앞이다) */
   #sessionchat.talk>.hd>.tk-dock{order:9;margin-right:4px}
+  /* 머리 ⋮(이슈 #20420 ③) — 다시 붙이기 뒤, 머리 줄 오른쪽 끝. ‹ 와 같은 44px 동그라미이고 연 동안은 고른 바탕이다 */
+  #sessionchat.talk>.hd>.tk-hmore{order:10;display:inline-flex;flex:none;align-items:center;justify-content:center;
+    width:var(--tap);height:var(--tap);min-width:var(--tap);margin:0;padding:0;border:0;border-radius:999px;background:none;
+    color:var(--text);cursor:pointer}
+  #sessionchat.talk>.hd>.tk-hmore .msr{font-size:calc(24px * var(--uz, 1));vertical-align:0}
+  #sessionchat.talk>.hd>.tk-hmore[aria-expanded=true]{background:var(--sel-bg)}
   #sessionchat.talk>.hd>.tk-back{display:inline-flex;flex:none;align-items:center;justify-content:center;
     width:var(--tap);height:var(--tap);min-width:var(--tap);margin:0;padding:0;border:0;border-radius:999px;background:none;
     color:var(--text);text-decoration:none;cursor:pointer}
@@ -1179,6 +1185,10 @@ body:has(#sessionchat.talk){--colcap:none}
     box-sizing:border-box;min-width:240px;max-width:calc(100% - 16px);padding:4px;background:var(--surface);
     border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow)}
   #sessionchat.talk>.tk-menu[hidden]{display:none}
+  /* 머리 ⋮ 로 열면(이슈 #20420 ③, `sessionchat.js` `menuSet` 이 `data-at="top"`) 머리 줄 아래 오른쪽에서 아래로 연다. 폰 단계 칸은
+     머리 줄이 없어 `stage.css` 가 위 8px 로 고친다 */
+  #sessionchat.talk>.tk-menu[data-at=top]{top:var(--hdh,56px);bottom:auto;left:auto;right:8px;
+    max-height:calc(100% - var(--hdh,56px) - 88px)}
   #sessionchat.talk>.tk-menu>.tk-mgd{display:none}     /* 화면 보내기 — 폰은 ＋ 서랍 칸이 입구다(이슈 #20110) */
   #sessionchat.talk>.tk-menu kbd{display:none}         /* 폰은 키 글자를 그리지 않는다 — 「이슈 고정」 t(이슈 #20252 판 4) */
   #sessionchat.talk .tk-mi{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:var(--tap);margin:0;
@@ -1608,3 +1618,33 @@ body:has(#sessionchat.talk){--colcap:none}
   border-color:var(--border);color:var(--muted);cursor:default;opacity:1}
 #sessionchat.talk .sc-form .btns>.btn.tk-off .msr{opacity:.6}
 #sessionchat.talk .sc-form .btns>.btn.pri.tk-off::before{display:none}
+
+/* ── 본문 팝업(이슈 #20420 ④, 결정 20420.1) ── 머리 제목(폰 `.tk-tt`·넓은 창 `.tk-title`·단계 껍데기 `h1.sg-t`)을 누르면 「이 대화를
+   시작한 이유」 · `#번호 제목` · 이슈 본문 · 「정보 면 전체 보기」. 데스크톱은 `<dialog>` 가운데 모달(위 48px, 머리·바닥은 서고 본문만
+   굴린다, 막은 --scrim — 단축키 도움말 `dialog.keyhelp` 꼴), 폰은 안(`.tk-bpin`)을 셸 시트에 옮겨 연다 — 그래서 안 규칙은 뿌리에
+   묶지 않는다(시트는 뿌리 밖이다). `--tap` 은 뿌리 안에서만 정해져 시트에서는 44px 로 떨어진다 */
+#sessionchat.talk>.hd>.tk-title[data-bp-open]{cursor:pointer;border-radius:4px}
+#sessionchat.talk>.hd>.tk-title[data-bp-open]:hover{text-decoration:underline}
+#sessionchat.talk>.hd>.tk-title[data-bp-open]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+dialog.tk-bodypop{box-sizing:border-box;width:min(720px,calc(100vw - 32px));max-width:none;max-height:calc(100vh - 96px);
+  margin:48px auto auto;padding:0;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);
+  box-shadow:var(--pop-shadow);overflow:hidden}
+dialog.tk-bodypop[open]{display:flex;flex-direction:column}
+dialog.tk-bodypop::backdrop{background:var(--scrim)}
+dialog.tk-bodypop>.tk-bpin{flex:1 1 auto;min-height:0}
+.tk-bpin{display:flex;flex-direction:column;line-height:1.5;overflow-wrap:anywhere}
+.tk-bpin .tk-bph{display:flex;align-items:center;gap:8px;padding:4px 4px 0 16px}
+.tk-bpin .tk-bpt{flex:1 1 auto;min-width:0;margin:0;font-size:calc(13px * var(--uz, 1));font-weight:400;color:var(--muted)}
+.tk-bpin .tk-bpx{flex:none;display:inline-flex;align-items:center;justify-content:center;width:var(--tap,44px);height:var(--tap,44px);
+  min-width:var(--tap,44px);margin:0;padding:0;border:0;border-radius:999px;background:none;color:var(--text);cursor:pointer}
+.tk-bpin .tk-bpx .msr{font-size:calc(22px * var(--uz, 1));vertical-align:0}
+.tk-bpin .tk-bpi{margin:0;padding:0 16px 8px;border-bottom:1px solid var(--border);font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.4}
+.tk-bpin .tk-bpn{color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums}
+.tk-bpin .tk-bpb{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 16px}
+.tk-bpin .tk-bpb>.md{font-size:calc(14px * var(--uz, 1));line-height:1.5}
+.tk-bpin .tk-bpb>.md>:first-child{margin-top:0}
+.tk-bpin .tk-bpe{margin:8px 0;color:var(--muted)}
+.tk-bpin .tk-bpl{display:flex;align-items:center;gap:8px;min-height:var(--tap,44px);padding:0 16px;border-top:1px solid var(--border);
+  color:var(--accent);text-decoration:none}
+.tk-bpin .tk-bpl .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+.tk-bpin .tk-bpl:focus-visible,.tk-bpin .tk-bpx:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}

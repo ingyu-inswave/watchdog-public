@@ -43,6 +43,7 @@ import talkdrawer      # ＋ 서랍 칸 차례(사람 설정 `talk.drawer`, 이�
 import talkmine        # 조각 뿌리 내 글 수·판 표시(`data-mine`·`data-mine-v`, 이슈 #20071)
 import talkmedia
 import textlinks
+from mdrender import md_html   # 본문 팝업 — 정보 면 본문과 같은 렌더(이슈 #20420 ④)
 import timeline
 import tracker
 import transcript
@@ -1664,6 +1665,8 @@ def _theme_hl_css():
 # 부제·메뉴 글의 갱신은 `web/sessionchat.js` `barSync` 몫이고, 여기서는 처음 글만 쓴다.
 BACK_LABEL = "뒤로"
 MORE_LABEL = "더 보기"
+# 본문 팝업(이슈 #20420 ④, 결정 20420.1) — 머리 제목을 누르면 이 이슈 본문을 보인다. 정보 면 탭은 그대로 둔다
+BODYPOP_HEAD, BODYPOP_INFO, BODYPOP_EMPTY, BODYPOP_CLOSE = "이 대화를 시작한 이유", "정보 면 전체 보기", "본문이 없다", "닫기"
 PLUS_LABEL = "첨부와 도구"     # ＋ 서랍 — ⋮(`MORE_LABEL`)와 이름이 같으면 화면 낭독기가 둘을 못 가른다
 MENU_INFO = "이슈 정보"
 MENU_FZ = "글자 크기"
@@ -1700,10 +1703,10 @@ def _round_label(th):
 
 
 def _bar_html(iid, title, *, tags=""):
-    """폰 머리줄 — [‹ 뒤로](이슈 목록, JS 가 같은 출처에서 왔으면 뒤로 가기) · 제목 덩이(누르면 정보 면, 폰은 `location.replace` —
-    `data-face-go`, `web/swipe.js` 「이슈 면 넘기기」 — 둘째 줄은
-    「상태 · #번호 · 컨텍스트 N%」 부제). 메뉴 `.tk-menu` 를 여는 폰 손잡이는 ＋ 서랍 「메뉴」 칸이다(이슈 #20071 결정 18 — 엄지가
-    닿는 자리). 넓은 창은 CSS 가 숨긴다.
+    """폰 머리줄 — [‹ 뒤로](이슈 목록, JS 가 같은 출처에서 왔으면 뒤로 가기) · 제목 덩이(누르면 본문 팝업 `data-bp-open` — 이슈 #20420
+    ④, `web/talkbody.js` 가 링크 기본을 막는다. JS 가 없으면 링크대로 정보 면이고 `data-face-go` 는 그때의 폰 `location.replace` 다 —
+    `web/swipe.js` 「이슈 면 넘기기」 — 둘째 줄은 「상태 · #번호 · 컨텍스트 N%」 부제) · ⋮(`_hmore_html`, 이슈 #20420 ③ — ＋ 서랍
+    「메뉴」 칸(이슈 #20071 결정 18)과 같은 메뉴 `.tk-menu` 를 연다. 서랍 칸도 남는다). 넓은 창은 CSS 가 숨긴다.
     ‹ 링크의 갈 곳은 목록을 안 거친 진입(알림·최근 칩·검색)의 몫이라 그 이슈가 서는 목록이다(이슈 #20145 r2 8.3 → #20243 판 3) — tags 에
     「기술지원」이 있으면 기술지원 창 목록(`fieldstart.PATH`), 없으면 이슈 목록. 목록에서 들어왔으면 JS 의 뒤로 가기가 떠난 목록·거르기 글
     그대로 돌린다."""
@@ -1715,11 +1718,39 @@ def _bar_html(iid, title, *, tags=""):
         f'<a class="tk-back" href="{ui.esc(ui.addr(back_to))}" data-stage-back title="{BACK_LABEL}" aria-label="{BACK_LABEL}">'
         f'{ui.icon("chevron_left")}</a>')
     return (back +
-            f'<a class="tk-tt" href="{ui.base()}/issues/{iid}{INFO_MARK}" title="{MENU_INFO}" data-face-go>'
+            f'<a class="tk-tt" href="{ui.base()}/issues/{iid}{INFO_MARK}" title="{BODYPOP_HEAD}" data-face-go data-bp-open '
+            'aria-haspopup="dialog">'
             f'<span class="tk-tt1">{ui.esc(title)}</span>'
             # 점과 부제는 처음 값(불러오는 중 — 흐린 빈 고리)이고 그 뒤는 페이지 JS 의 판정이 쓴다(이슈 #20026)
             f'<span class="tk-subt"><i class="tk-dot mk open" aria-hidden="true"></i>'
-            f'<span class="tk-subw"><span class="s1"><b>불러오는 중</b> · #{iid}</span></span></span></a>')
+            f'<span class="tk-subw"><span class="s1"><b>불러오는 중</b> · #{iid}</span></span></span></a>'
+            + _hmore_html())
+
+
+def _hmore_html():
+    """폰 머리 줄 오른쪽 끝 ⋮(이슈 #20420 ③, 결정 20420.1) — ＋ 서랍 「메뉴」 칸과 같은 메뉴 `#tk-menu` 를 연다(`web/sessionchat.js`
+    `opener`). 열면 메뉴가 머리 줄 아래 오른쪽에 선다(`data-at="top"`). 넓은 창은 CSS 가 숨긴다(그 자리는 `.tk-dmore`). 폰 단계
+    껍데기는 칸 문서 머리 줄을 감추고 제 머리 `#sg-more` 가 칸 창 `wdTalkMore.toggle()` 로 이 단추를 대신 누른다."""
+    return (f'<button type="button" class="tk-hmore" title="{MORE_LABEL}" aria-label="{MORE_LABEL}" '
+            f'aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
+
+
+def _bodypop_html(iid, title, body):
+    """본문 팝업(이슈 #20420 ④, 결정 20420.1) — 머리 제목(폰 `.tk-tt`·넓은 창 `.tk-title`, 단계 껍데기는 `h1.sg-t`)을 누르면 선다.
+    「이 대화를 시작한 이유」 머리 · `#번호 제목` · 이슈 본문(정보 면 본문과 같은 `md_html`) · 「정보 면 전체 보기」 링크 · 닫기.
+    본문이 비면 흐린 한 줄. 데스크톱은 이 `<dialog>` 를 가운데 모달로(`showModal`), 폰은 안 마크업(`.tk-bpin`)을 셸 시트
+    (`esqSheet` — 끌어 닫기·스크림·Esc·뒤로 가기)에 옮겨 연다. 여닫기는 `web/talkbody.js`. 뿌리 자식이고 머리 줄 밖이다."""
+    iid = int(iid)
+    text = str(body or "").strip()
+    inner = md_html(text) if text else f'<p class="muted tk-bpe">{BODYPOP_EMPTY}</p>'
+    return (f'<dialog class="tk-bodypop" aria-labelledby="tk-bp-t">'
+            f'<div class="tk-bpin"><div class="tk-bph"><h2 class="tk-bpt" id="tk-bp-t">{BODYPOP_HEAD}</h2>'
+            f'<button type="button" class="btn ghost tk-bpx" data-bp-close title="{BODYPOP_CLOSE}" aria-label="{BODYPOP_CLOSE}">'
+            f'{ui.icon("close")}</button></div>'
+            f'<p class="tk-bpi"><span class="tk-bpn">#{iid}</span> {ui.esc(title)}</p>'
+            f'<div class="tk-bpb">{inner}</div>'
+            f'<a class="tk-bpl" href="{ui.base()}/issues/{iid}{INFO_MARK}" data-face-go>{ui.icon("info")}{BODYPOP_INFO}</a>'
+            '</div></dialog>')
 
 
 def _menu_html(iid, th, *, token, facts, role=""):
@@ -2197,11 +2228,13 @@ def render_page(token, iid, *, session="", agents, registry):
     role, sec = sec_role(issue)
     closed = closed_temp(issue)
     tparts = _temp_html(sec, closed) if role == "temp" else None
-    # 폰 머리줄(#2395 — ‹ · 제목 덩이, ⋮ 는 #20071 에 ＋ 서랍 칸으로 갔다)은 같은 머리 줄 끝에 서고 CSS 가 폭에 따라 옛 손잡이와 갈라 보인다. ⋮ 메뉴는 머리 줄 밖
-    head = (f'<header class="hd"><span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}">'
-            f'{ui.esc(title)}</span>{_sec_head_html(role)}{faces}{_find_html()}{_tl_html(iid)}{_win_html(iid, session)}{_dock_html()}{_views_html()}'
+    # 폰 머리줄(#2395 — ‹ · 제목 덩이 · ⋮, ⋮ 는 #20071 에 ＋ 서랍 칸으로 갔다가 #20420 ③ 에 머리 줄에도 돌아왔다)은 같은 머리 줄 끝에 서고 CSS 가 폭에 따라 옛 손잡이와 갈라 보인다. ⋮ 메뉴는 머리 줄 밖
+    # 넓은 창 제목을 누르면 본문 팝업(이슈 #20420 ④) — 폰 제목 덩이(`.tk-tt`)와 같은 `data-bp-open`. 팝업은 메뉴 뒤 뿌리 자식
+    head = (f'<header class="hd"><span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}" '
+            f'role="button" tabindex="0" aria-haspopup="dialog" data-bp-open>{ui.esc(title)}</span>{_sec_head_html(role)}{faces}{_find_html()}{_tl_html(iid)}{_win_html(iid, session)}{_dock_html()}{_views_html()}'
             f'{_theme_html(_win_item(iid, session))}{_zoom_html()}{_dmore_html()}'
-            f'{_bar_html(iid, title, tags=issue.get("tags") or "")}</header>{_menu_html(iid, first, token=token, facts=facts, role=role)}')
+            f'{_bar_html(iid, title, tags=issue.get("tags") or "")}</header>{_menu_html(iid, first, token=token, facts=facts, role=role)}'
+            f'{_bodypop_html(iid, title, issue.get("body"))}')
     quick = _quick_of(issue)
     # 대화 목록 펼침 판. 뿌리(`#sessionchat.talk`)가 자리 기준이다
     tl_panel = _tl_panel()
@@ -2267,6 +2300,8 @@ def render_page(token, iid, *, session="", agents, registry):
             f'<script>{ui.BUSY_JS}</script><script>{ui.TALKBG_JS}</script><script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>'
             # ⋮ 메뉴(이슈 #20061) — 묶을 때 `root.scApi`(SESSIONCHAT_JS)·`talkZoom`(TALKZOOM_JS)을 읽으니 둘 뒤다
             f'<script>{ui.TALKMENU_JS}</script>'
+            # 본문 팝업·머리 ⋮ 칸 창 API(이슈 #20420 ③④) — ⋮ 는 sessionchat.js 가 묶은 머리 단추를 누르니 그 뒤다
+            f'<script>{ui.TALKBODY_JS}</script>'
             # 새 세션으로 넘어가기(이슈 #20300) — `root.scApi`·⋮ 메뉴 판단(`WDTalkMenu`)·알림 줄을 쓰니 ⋮ 메뉴 뒤다
             f'<script>{ui.TALKRELAY_JS}</script>'
             # 다시 챙길 날 창(이슈 #20147) — ⋮ 메뉴 줄이 연다. 여닫기는 RESV_JS, 폼은 RECHECK_JS
@@ -2285,4 +2320,6 @@ def render_page(token, iid, *, session="", agents, registry):
             # 대화 면 스크립트는 엔진을 읽지 않는다(다시 챙길 날 창은 보낼 때 알림 막대로 `esqSwipe.toast` 를 쓴다)
             f'<script>{ui.SWIPE_JS}</script></div>')
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)
-    return 200, ui.page(f"#{iid} 대화", body, active="/issues", head=(title, f"#{iid}", faces_items(iid, "talk")))
+    # 폰 단계 껍데기 머리 표지(이슈 #20420 ③④) — 껍데기가 머리 오른쪽 ⋮(`#sg-more`)를 세우고 제목 누름을 본문 팝업으로 넘긴다
+    return 200, ui.page(f"#{iid} 대화", body, active="/issues",
+                        head=(title, f"#{iid}", faces_items(iid, "talk"), ("more", "body")))

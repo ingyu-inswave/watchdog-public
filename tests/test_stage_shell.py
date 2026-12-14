@@ -200,6 +200,13 @@ def test_shell_served_on_stage_marker():
     for mark in ('<header id="sg-head"', 'class="sg-back"', 'class="sg-bl"', 'class="sg-t"', 'class="sg-s"',
                  '<nav class="sg-faces" hidden', '<main id="sg-slots"', 'id="sg-edge"', 'id="sg-note" role="status"', "<nav>"):
         assert mark in body, mark
+    # 머리 ⋮(이슈 #20420 ③) — 숨은 채 머리 끝에 서고, 맨 칸이 `data-stage-more` 를 달면 `drawHead` 가 켠다
+    hd = body[body.index('<header id="sg-head"'):body.index("</header>")]
+    assert re.search(r'<button type="button" class="sg-more" hidden [^>]*aria-haspopup="menu"', hd)
+    assert hd.endswith(f'{ui.icon("more_vert")}</button>') and hd.index('class="sg-s"') < hd.index('class="sg-more"')
+    css = ui.STAGE_CSS
+    assert "#sg-head .sg-more[hidden]{display:none}" in css and "body.stage-shell.sg-m #sg-head{padding-right:52px}" in css
+    assert "body.stage #sessionchat.talk>.tk-menu[data-at=top]{top:8px" in css
     # 화면 몸통·화면 머리·셸 번들은 없다 — 화면은 칸 iframe 이 `wdstage=1` 로 싣는다
     for mark in ('class="top"', "tl-row", ui.SHEET_JS_URL, ui.STAGESLOT_JS_URL, ui.STAGEBOOT_URL, ui.DESK_JS_URL,
                  'class="fabmain"', '<aside class="drawer">'):

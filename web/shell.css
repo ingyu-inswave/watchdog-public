@@ -902,6 +902,7 @@ html.marking body{cursor:crosshair}
 .topother[hidden]{display:none}
 .topother.hot{border-color:var(--danger)}
 .topother.hot>.msr{color:var(--danger)}
+.fabscope.hot>.msr{color:var(--danger)}   /* ＋ 판 「저장소」 칸 — 다른 저장소에 문제·줄 정지(#20420 ①, web/menucnt.js) */
 .top:has(>.topscope) h1{flex:0 1 auto}
 /* 고르개 판(`web/scope.js` — 데스크톱 겹판 `.scp-pop`, 폰은 셸 상세 시트 안) */
 .scp-pop{position:fixed;z-index:80;width:360px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;padding:4px 0;
@@ -1164,6 +1165,9 @@ nav .mcnt.bad.w3,.sgi>.mcnt.bad.w3{right:max(0px,calc(50% - 43px))}
   font-size:calc(13.5px * var(--uz, 1));font-weight:650;
 }
 button.fabact{cursor:pointer}
+/* FAB 「저장소」 칸(이슈 #20420 ①, `ui.fab_html`)은 폰 판(아래 `(max-width:1179px) and (pointer:coarse)` 블록)에서만 선다 — 레일 폭은 레일
+   고르개 `.dscope`, 좁은 마우스 창은 머리 이름표 `.topscope` 가 이미 보이고 알약 꼴은 고르개를 열어도 판이 닫히지 않는다(리뷰 I1) */
+.fabscope{display:none}
 .fabact kbd{margin-left:4px;color:var(--muted)}
 /* 떠 있는 메뉴의 절(이슈 #20111 판 3) — 데스크톱 레일과 좁은 마우스 창은 알약 꼴 그대로다. 절 껍데기는 풀어 알약이 지금처럼
    한 줄로 서고, 「이 화면」 절·절 머리·「검색」 칸·조수 단추는 폰 판정(아래 「떠 있는 메뉴」 블록)에서만 선다. */
@@ -3016,6 +3020,7 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
     border:0;border-radius:12px;background:none;box-shadow:none;color:var(--text);font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:1.3;
     text-align:center;-webkit-tap-highlight-color:transparent}
   .fabact>.msr{font-size:calc(22px * var(--uz, 1));color:var(--muted)}
+  .fabscope{display:flex}
   /* 칸 이름은 띄어쓰기 자리에서 꺾는다(keep-all) — 칸(75px)보다 긴 낱말만 anywhere 로 글자 사이에서 꺾인다(「인박스에 던지 / 기」, #20206) */
   .fabact .fabn{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-width:100%;padding:0 2px;overflow:hidden;
     word-break:keep-all;overflow-wrap:anywhere}

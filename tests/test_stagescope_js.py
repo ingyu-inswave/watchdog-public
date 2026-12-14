@@ -76,3 +76,31 @@ def test_resting_panes_take_the_new_scope_on_the_relay_path_only():
     assert got["wired"] == "function" and got["cookie"] == []
     assert got["relay"] == [["/code?ref=main&wdscope=none", "/issues?view=made&repo=none", "/gitbench?repo=w&wdscope=none",
                              "/code/files?repo=a&wdscope=none"]]
+
+
+def test_chip_is_not_drawn_even_when_the_front_pane_has_one():
+    """위 머리의 저장소 칩은 더 안 세운다(이슈 #20420 ①, 「보는 저장소」는 ＋ 판 칸이 맡는다) — 맨 칸에 이름표가 있어도 `#sg-scope` 는 감춘 채이고
+    몸에 `sg-sc`·`--sg-scw` 를 달지 않는다. 칸 사이 따라가기(`scopeShell`)는 그대로 걸린다."""
+    got = _node(f"var SRC = {json.dumps(ui.STAGESCOPE_JS)};\n" + _START + r"""
+    var set = [], toggled = [], box = Sx({'.sg-scope': Sx({'[data-scope-name]': Sx()}), '.sg-other': Sx()}), wired = 0;
+    box.hidden = true;
+    var body = Sx();
+    body.classList = {contains: function(){ return false; }, toggle: function(c, on){ toggled.push([c, on]); }};
+    body.style = {removeProperty: function(){}, setProperty: function(k){ set.push(k); }};
+    var name = Sx(); name.textContent = '관제소';
+    var ts = Sx({'[data-scope-name]': name}); ts.attrs['aria-label'] = '보는 저장소: 관제소';
+    var fdoc = {querySelector: function(q){ return q === '.topscope' ? ts : null; }};
+    var frame = {contentDocument: fdoc, contentWindow: {}};
+    var slot = {querySelector: function(){ return frame; }};
+    var html = Sx();
+    var document = {readyState: 'complete', body: body, documentElement: html, addEventListener: function(){},
+      getElementById: function(id){ return id === 'sg-scope' ? box : null; },
+      querySelectorAll: function(q){ return q.indexOf('.sg-slot:not(.off)') >= 0 ? [slot] : q.indexOf('iframe') >= 0 ? [frame] : []; },
+      querySelector: function(){ return null; }};
+    var window = {addEventListener: function(){}, requestAnimationFrame: function(f){ f(); }, WD_BASE: '',
+      wdPane: {scopeShell: function(){ wired++; }, hookScope: function(){}}};
+    new Function('window', 'document', 'setTimeout', SRC)(window, document, function(){});
+    console.log(JSON.stringify({hidden: box.hidden, toggled: toggled, set: set, wired: wired}));
+    """)
+    assert got["hidden"] is True and got["set"] == [] and got["wired"] == 1
+    assert all(on is False for _c, on in got["toggled"])

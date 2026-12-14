@@ -286,8 +286,13 @@
       c.setAttribute('aria-label',(said||'다른 저장소')+' — 눌러서 저장소별로 본다');
       c.hidden=!(count||hot);
     }
+    /* ＋ 판 「저장소」 칸(#20420 ①)은 껍데기 칩이 걷힌 폰 단계 화면에서 「다른」 칩의 빨간 표지(문제·줄 정지)도 맡는다 — 칸에 `hot` 을 칠한다 */
+    var red=!!(v&&v.red.length);
     Array.prototype.forEach.call(document.querySelectorAll('[data-scope-otxt]'),function(el){
-      if(fresh(el,key))el.textContent=count?(v.n===null?' · 다른 ?':' · 다른 '+v.n):' ';
+      if(!fresh(el,key))return;
+      el.textContent=count?(v.n===null?' · 다른 ?':' · 다른 '+v.n):' ';
+      var cell=el.closest?el.closest('.fabscope'):null;
+      if(cell)cell.classList.toggle('hot',red);
     });
   }
   /* 접힌 레일 툴팁에 잇는 글(tip.js) — 「 · 답할 결정 3건」. data-tip 으로 달면 keyName 이 이름으로 읽는다 */

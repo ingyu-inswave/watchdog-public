@@ -502,8 +502,10 @@
      뿌리 표지 둘 — `vz-bz`(브라우저로 이미 확대된 채), `vz-pinch`(터치 기기이고 확대 안 됨 — 앱이 두 손가락을 받는다). 확대는 맨 위 창의
      `visualViewport` 로 읽는다: 껍데기 문서를 2배로 확대해도 칸 iframe 의 `visualViewport.scale` 은 1 이다(사본 실측). 막기는 CSS
      (`web/shell.css` `html.vz-pinch{touch-action:…}`)가 하고, 듣개는 수동(`passive:true`)이라 스크롤이 JS 를 기다리지 않는다. 확대된 채면
-     표지가 떨어져 손짓이 브라우저로 돌아간다 — 되돌릴 길이 남아야 한다. 그림 덮개(`.tm-ov`)는 제 두 손가락(1~4배)을 쓰므로 뺀다 */
-  var PINCH = 1.15, BUZZ = 10, OWN = '.tm-ov', VZ = 'vz-pinch';
+     표지가 떨어져 손짓이 브라우저로 돌아간다 — 되돌릴 길이 남아야 한다. 뿌리에 `vz-free` 가 있으면 `vz-pinch` 를 달지 않는다(#20420 ② — 단계 껍데기가
+     맨 칸이 앱 문서가 아닌 때(리포트·`/show`: view.js 를 안 싣는다)에 달아 그 칸 안 집기를 브라우저에 돌려준다, `web/stage.js` `pinchFree`).
+     `api.markPinch` 로 껍데기가 표지를 다시 매기게 한다. 그림 덮개(`.tm-ov`)는 제 두 손가락(1~4배)을 쓰므로 뺀다 */
+  var PINCH = 1.15, BUZZ = 10, OWN = '.tm-ov', VZ = 'vz-pinch', FREE = 'vz-free';
   function topVV(){ var v = null; try { v = window.top.visualViewport; } catch (e) { v = null; } return v || window.visualViewport || null; }
   function bz(){ var v = topVV(); return !!(v && v.scale > 1.01); }
   api.zoomed = bz;
@@ -514,9 +516,10 @@
         var c = R.classList, z = bz();
         if (!c) return;
         if (z) c.add('vz-bz'); else c.remove('vz-bz');
-        if (!z && mqCoarse && mqCoarse.matches) c.add(VZ); else c.remove(VZ);
+        if (!z && mqCoarse && mqCoarse.matches && !c.contains(FREE)) c.add(VZ); else c.remove(VZ);
       } catch (e) { /* 뿌리 표지를 못 단다(가짜 문서) */ }
     };
+    api.markPinch = mark;
     var pinching = function(){ try { return !!R.classList && R.classList.contains(VZ); } catch (e) { return false; } };
     var inOwn = function(t){ return !!(t && t.closest && t.closest(OWN)); };
     var span = function(ts){ return Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY); };

@@ -780,5 +780,5 @@
   window.addEventListener('pageshow',function(e){if(!e.persisted||!gone)return;var r=gone;gone=null;settle(r);});
 
   window.esqSwipe={T:T,PHONE:PHONE,phone:phone,still:still,dur:dur,buzz:buzz,EASE:EASE,EASE_IN:EASE_IN,bind:bind,clamp:clamp,
-                   toast:toast,fold:fold,defer:defer,now:now,leave:function(){leave();},pending:function(){return !!pend;},detail:detail,openRow:openRow,hint:hint};
+                   toast:toast,fold:fold,defer:defer,now:now,leave:function(){leave();},faceGo:function(h){faceGo(h);},pending:function(){return !!pend;},detail:detail,openRow:openRow,hint:hint};
 })();
