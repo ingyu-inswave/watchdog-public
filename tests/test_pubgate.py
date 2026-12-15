@@ -3,6 +3,7 @@
 이 파일도 발행 트리라 게이트 셋 어디에도 걸리지 않아야 한다 — 비밀 견본, 사설 IP, 신원 값, 고객사 이름은
 모두 조각을 이어 짓는다(`"ATA" "TT…"`, `".".join(...)`). 고객사 이름 견본은 지어낸 이름이다.
 """
+import ast
 import os
 import re
 import subprocess
@@ -245,17 +246,131 @@ def test_publish_tree_excludes(tmp_path):
 
 # 시험 파일 자리나 관제소 디렉터리를 가리키는 이름 — 이 이름에서 이은 경로만 「저장소 안 자리」로 센다(`tmp_path / "live"` 는 아니다).
 _ANCHORS = re.compile(r"\b(__file__|WD|HERE|ROOT|TESTS)\b")
-# 발행 트리에서 빠진 자리를 이 모듈이 따져 본다는 표지 — 기존 일곱 곳이 쓰는 꼴(`pytest.skip`·`skipif`·`in_work_checkout`·
-# `os.path.exists`). 모듈 단위의 거친 표지다 — 어느 자리를 막는지까지는 재지 않는다.
-_GUARDS = re.compile(r"\bskip(if)?\b|\bin_work_checkout\b|\bpath\.(exists|isfile|isdir)\(")
+# 발행 트리에서 빠진 자리를 막는 표지 — 있는지 재는 부름(`os.path.exists·isfile·isdir`, `Path.exists·is_file·is_dir`,
+# `in_work_checkout()`)과 건너뛰기(`pytest.skip`·`skipif`). 모듈 전체 글이 아니라 그 자리를 읽는 함수에서 찾는다 — 모듈
+# 어딘가의 `skip` 낱말을 표지로 읽던 그물이 함수 하나의 무방비 읽기를 놓쳤다(이슈 #20360, #20359 의 `test_pc_cli`).
+_EXIST_CALLS = ("exists", "isfile", "isdir", "is_file", "is_dir", "in_work_checkout")
+_SKIP = re.compile(r"\bskip(if)?\b")
+_FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
-def _excluded_refs(path):
+def _call_name(n):
+    return ast.unparse(n.func).split(".")[-1] if isinstance(n, ast.Call) else ""
+
+
+class _Guards:
+    """한 시험 모듈에서 줄 하나가 발행 제외 자리 없이도 안 터지게 막혔는지 잰다. 막힘은 넷 가운데 하나다.
+
+    ① 모듈 수준 표지 — `pytestmark = …skipif…`, 모듈 수준 `pytest.skip(…, allow_module_level=True)`.
+    ② 그 줄을 품은 함수의 표지 — 건너뛰기 마커(`@pytest.mark.skipif(…)`, `needs_js = pytest.mark.skipif(…)` 를 꽂은 것),
+       있는지 재는 부름(함수 안 어디든 — 경로를 지은 뒤 재는 꼴이 보통이다), 그 줄보다 앞선 `skip`(뒤에 오는 `skip` 은
+       읽기가 먼저 터진다 — 그 줄을 품은 `try` 의 `except` 안이면 센다), 그 표지를 든 같은 모듈 헬퍼 부름.
+    ③ 함수에 표지가 없어도 같은 모듈에서 그 함수를 부르는 자리가 모두 막혔다(`gate_marks_declared` 가 재고 부르는 헬퍼).
+    ④ 모듈 수준 상수(`_PATH = join(…)`)면 그 이름을 쓰는 자리가 모두 막혔다."""
+
+    def __init__(self, tree):
+        self.tree = tree
+        self.top = tree.body
+        self.funcs = {n.name: n for n in self.top if isinstance(n, _FUNCS)}
+        self.all_funcs = [n for n in ast.walk(tree) if isinstance(n, _FUNCS)]
+        self.markers = {t.id for st in self.top if isinstance(st, ast.Assign) and _SKIP.search(ast.unparse(st.value))
+                        for t in st.targets if isinstance(t, ast.Name)}
+        self.module_guard = any(self._module_guard(st) for st in self.top)
+
+    @staticmethod
+    def _module_guard(st):
+        if isinstance(st, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in st.targets):
+            return bool(_SKIP.search(ast.unparse(st.value)))
+        if isinstance(st, (*_FUNCS, ast.ClassDef)):
+            return False
+        return any(_call_name(n) == "skip" and any(k.arg == "allow_module_level" for k in n.keywords)
+                   for n in ast.walk(st) if isinstance(n, ast.Call))
+
+    @staticmethod
+    def _span(f):
+        return min([f.lineno] + [d.lineno for d in f.decorator_list]), f.end_lineno
+
+    def _enclosing(self, line):
+        hit = [f for f in self.all_funcs if self._span(f)[0] <= line <= self._span(f)[1]]
+        return min(hit, key=lambda f: f.end_lineno - f.lineno) if hit else None
+
+    def _skip_marked(self, f):
+        return any(_SKIP.search(ast.unparse(d)) or (isinstance(d, ast.Name) and d.id in self.markers)
+                   for d in f.decorator_list)
+
+    def _own_kind(self, f):
+        calls = [_call_name(n) for n in ast.walk(f) if isinstance(n, ast.Call)]
+        if any(c in _EXIST_CALLS for c in calls):
+            return "exist"
+        return "skip" if self._skip_marked(f) or "skip" in calls else None
+
+    @staticmethod
+    def _in_handler(f, call, line):
+        for t in ast.walk(f):
+            if isinstance(t, ast.Try) and t.body[0].lineno <= line <= t.body[-1].end_lineno:
+                if any(h.lineno <= call.lineno <= h.end_lineno for h in t.handlers):
+                    return True
+        return False
+
+    def _local(self, f, line):
+        if self._skip_marked(f):
+            return True
+        for n in ast.walk(f):
+            if not isinstance(n, ast.Call):
+                continue
+            name = _call_name(n)
+            if name in _EXIST_CALLS:
+                return True
+            if name == "skip" and (n.lineno <= line or self._in_handler(f, n, line)):
+                return True
+            if isinstance(n.func, ast.Name) and n.func.id in self.funcs and self.funcs[n.func.id] is not f:
+                kind = self._own_kind(self.funcs[n.func.id])
+                if kind == "exist" or (kind == "skip" and n.lineno <= line):
+                    return True
+        return False
+
+    def guarded(self, line, depth=0):
+        if self.module_guard:
+            return True
+        if depth > 6:
+            return False
+        f = self._enclosing(line)
+        if f is None:
+            return self._module_level(line, depth)
+        if self._local(f, line):
+            return True
+        if self.funcs.get(f.name) is not f:
+            return False
+        sites = [n.lineno for n in ast.walk(self.tree)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == f.name]
+        return bool(sites) and all(self.guarded(ln, depth + 1) for ln in sites)
+
+    def _module_level(self, line, depth):
+        st = next((s for s in self.top if s.lineno <= line <= s.end_lineno), None)
+        if not isinstance(st, ast.Assign):
+            return False
+        names = {t.id for t in st.targets if isinstance(t, ast.Name)}
+        if not names:
+            return False
+        uses = [n for n in ast.walk(self.tree)
+                if isinstance(n, ast.Name) and n.id in names and isinstance(n.ctx, ast.Load)]
+        for u in uses:
+            if self._enclosing(u.lineno) is not None:
+                if not self.guarded(u.lineno, depth + 1):
+                    return False
+                continue
+            use_st = next(s for s in self.top if s.lineno <= u.lineno <= s.end_lineno)
+            if not any(_call_name(n) in _EXIST_CALLS for n in ast.walk(use_st) if isinstance(n, ast.Call)):
+                return False
+        return True
+
+
+def _excluded_refs(path, tree=None):
     """시험 모듈이 관제소 디렉터리·시험 자리에서 이어 짓는 경로 가운데 `PUBLISH_EXCLUDE` 에 드는 것 → [(줄, 경로)]."""
-    import ast
     ex = [e.rstrip("/") for e in pubgate.PUBLISH_EXCLUDE]
-    with open(path, encoding="utf-8") as f:
-        tree = ast.parse(f.read())
+    if tree is None:
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
     out = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] in ("join", "Path"):
@@ -274,21 +389,28 @@ def _excluded_refs(path):
     return out
 
 
+def _unguarded_refs(path):
+    """`_excluded_refs` 가운데 그 줄을 품은 함수(또는 모듈 수준 표지·부르는 자리)가 막지 않은 것 → [(줄, 경로)]."""
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    refs = _excluded_refs(path, tree)
+    if not refs:
+        return []
+    g = _Guards(tree)
+    return [(ln, r) for ln, r in refs if not g.guarded(ln)]
+
+
 def test_tests_reading_unpublished_paths_skip_without_them():
     """발행 트리에서 빠지는 자리(`PUBLISH_EXCLUDE` — `tests/live/`·`specs/`·`.watchdog/` 등)를 읽는 시험 모듈은 그 자리가
-    없을 때 건너뛰는 표지를 둔다. 머지 게이트는 작업 체크아웃에서 돌아 그 파일이 늘 있고, 수집(`--collect-only`)은 실행
-    때 여는 파일을 못 본다 — 빠뜨리면 공개 레포 발행의 pytest 만 빨개져 머지마다 발행이 실패한다(이슈 #2379:
+    없을 때 건너뛰는 표지를 그 자리를 읽는 함수에 둔다(`_Guards`). 머지 게이트는 작업 체크아웃에서 돌아 그 파일이 늘
+    있고, 수집(`--collect-only`)은 실행 때 여는 파일을 못 본다 — 빠뜨리면 공개 레포 발행의 pytest 만 빨개져 머지마다 발행이 실패한다(이슈 #2379:
     `test_gestures_fixture` 가 `tests/live/gestures_fixture.py` 를 열다 FileNotFoundError, 12-04 19:01·20:19)."""
     bad = []
     for p, rel in pubgate.files(WD, pubgate.console_exclude()):
         name = os.path.basename(rel)
         if not (name.endswith(".py") and (name.startswith("test_") or name in ("conftest.py", "helpers.py"))):
             continue
-        refs = _excluded_refs(p)
-        if refs:
-            with open(p, encoding="utf-8") as f:
-                if not _GUARDS.search(f.read()):
-                    bad += [f"{rel}:{ln} → {r}" for ln, r in refs]
+        bad += [f"{rel}:{ln} → {r}" for ln, r in _unguarded_refs(p)]
     assert not bad, "발행 트리에 없는 자리를 건너뛰기 표지 없이 읽는다: " + "; ".join(bad)
 
 
@@ -305,6 +427,68 @@ def test_excluded_refs_sees_join_path_and_div(tmp_path):
         "    return tmp_path / 'live', os.path.join(os.path.dirname(__file__), 'data', 'x')\n",
         encoding="utf-8")
     assert [ln for ln, _r in _excluded_refs(f)] == [2, 3, 4]
+
+
+def _unguarded_lines(tmp_path, src):
+    f = tmp_path / "test_x.py"
+    f.write_text(src, encoding="utf-8")
+    return [ln for ln, _r in _unguarded_refs(f)]
+
+
+_DECL = "os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.watchdog', 'repo.toml')"
+
+
+def test_skip_in_another_function_is_not_a_guard(tmp_path):
+    """다른 함수의 skip 은 표지가 아니다 — 모듈 어딘가의 `skip` 낱말로 「막았다」고 읽으면 #20359 의 `test_pc_cli` 처럼
+    함수 하나가 발행 트리에서 FileNotFoundError 로 진다(이슈 #20360). 같은 함수라도 읽은 뒤에 오는 skip 은 표지가 아니다."""
+    assert _unguarded_lines(tmp_path, (
+        "import os, pytest\n"
+        "def test_a():\n"
+        f"    return open({_DECL}).read()\n"
+        "def test_b():\n"
+        "    pytest.skip('딴 까닭')\n")) == [3]
+    # 고치기 전 `test_pc_cli.test_live_playwright_floor_matches_the_live_kind` 의 꼴 — 연 뒤에 skip
+    assert _unguarded_lines(tmp_path, (
+        "import os, pytest\n"
+        "def test_a():\n"
+        f"    live = open({_DECL}).read()\n"
+        "    if not live:\n"
+        "        pytest.skip('선언에 live 종류가 없다')\n")) == [3]
+
+
+def test_guards_that_cover_the_reading_function_still_pass(tmp_path):
+    """지금 통과하는 꼴은 계속 통과한다 — 같은 함수에서 재기, 앞선 skip, `except` 안 skip, 재는 헬퍼(부르기·불리기),
+    모듈 수준 `pytestmark`·`skip(allow_module_level=True)`, 상수를 쓰는 함수의 skipif 마커."""
+    cases = [
+        # 같은 함수에서 지은 뒤 잰다(지금의 test_pc_cli)
+        f"def test_a():\n    p = {_DECL}\n    if not os.path.isfile(p):\n        pytest.skip('x')\n    open(p)\n",
+        # 앞선 skip
+        "def test_a():\n    if not in_work_checkout():\n        pytest.skip('x')\n"
+        f"    open({_DECL})\n",
+        # 읽기를 품은 try 의 except 안 skip
+        f"def test_a():\n    try:\n        open({_DECL})\n    except FileNotFoundError:\n        pytest.skip('x')\n",
+        # 읽는 함수가 같은 모듈의 재는 헬퍼를 부른다
+        "def _need(p):\n    if not os.path.exists(p):\n        pytest.skip('x')\n"
+        f"def test_a():\n    p = {_DECL}\n    _need(p)\n    open(p)\n",
+        # 읽는 헬퍼를 재는 함수만 부른다(`gate_marks_declared`·`_declared_claude_marks` 꼴)
+        f"def _read():\n    return open({_DECL}).read()\n"
+        f"def marks():\n    return _read() if os.path.isfile({_DECL}) else ''\n",
+        # 모듈 수준 pytestmark
+        f"P = {_DECL}\npytestmark = pytest.mark.skipif(not os.path.isfile(P), reason='x')\n"
+        "def test_a():\n    open(P)\n",
+        # 모듈 수준 skip(allow_module_level=True)
+        f"P = {_DECL}\nif not os.path.exists(P):\n    pytest.skip('x', allow_module_level=True)\n"
+        "def test_a():\n    open(P)\n",
+        # 상수를 skipif 마커를 꽂은 시험과 그 시험만 부르는 헬퍼가 쓴다(`test_remote_branch_view_contract` 꼴)
+        f"P = {_DECL}\nneeds = pytest.mark.skipif(not os.path.isfile(P), reason='x')\n"
+        "def _read():\n    return open(P).read()\n@needs\ndef test_a():\n    assert _read()\n",
+    ]
+    for src in cases:
+        assert _unguarded_lines(tmp_path, "import os, pytest\n" + src) == [], src
+    # 상수를 쓰는 함수 하나라도 무방비면 그 상수 자리를 짚는다
+    assert _unguarded_lines(tmp_path, (
+        f"import os, pytest\nP = {_DECL}\nneeds = pytest.mark.skipif(not os.path.isfile(P), reason='x')\n"
+        "@needs\ndef test_a():\n    open(P)\ndef test_b():\n    open(P)\n")) == [2]
 
 
 def test_published_docs_do_not_link_unpublished_files():

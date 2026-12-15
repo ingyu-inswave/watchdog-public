@@ -1421,7 +1421,9 @@
           s.timer = null; s.H.end(); me.lpFired = true; EF.buzz(); me.sheet(+row.getAttribute('data-i'));
         }, K.hold);
       }
-      s.up = function(ev){ if (ev.pointerId === s.id) finish(s); };
+      /* 가로로 정해진 손짓은 뗀 순간(문서 capture) 뒤따르는 click 을 삼킨다 — 마우스는 끈 뒤에도 click 을 내는데 끌기 엔진의 onEnd 는
+         그 click 보다 늦게 올 수 있다(사본 콘솔 실측 24ms 뒤 — 그사이 줄 「열기」가 창을 닫았다, 이슈 #20355) */
+      s.up = function(ev){ if (ev.pointerId !== s.id) return; if (s.lock === 'x') me.lpFired = true; finish(s); };
       document.addEventListener('pointerup', s.up, true);
       document.addEventListener('pointercancel', cancel, true);
     }, true);

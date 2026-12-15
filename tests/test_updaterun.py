@@ -521,6 +521,54 @@ def test_run_steps_public_pulls_then_installs_and_judges_new_number(_iso, tmp_pa
     assert rec["state"] == "done" and rec["to"] == "r7" and rec["to_full"] == 7
 
 
+def _tag_release(src, n):
+    _release(src, n)
+    _sh(src, "add", "release.json")
+    _sh(src, "commit", "-q", "-m", f"관제소 발행 r{n} — watchdog {'c' * 8}")
+    _sh(src, "tag", f"r{n}")
+
+
+def test_run_steps_public_success_raises_check_latest_to_received(_iso, tmp_path):
+    """#20428 — 확인 기록이 r6 인데 받는 사이 r7 이 나왔다: 끝나면 check.json 최신은 받은 번호 이상, 확인 창 목표는 planned 로 남는다."""
+    src = _git_repo(tmp_path / "clone")
+    _tag_release(src, 5)
+    _release(_iso, 5)
+    _install_json(tmp_path, src, 5)
+    old = "2026-12-15T08:00:00+09:00"
+    updateinfo._write_check({"latest": 6, "notes": None, "at": old, "error": "", "ok_at": old})
+    rec = updaterun.new_run("public", "r5", "r6", 1, frm_full=5, to_full=6)
+
+    def fake(argv, cwd, timeout, on_line):
+        if argv[:2] == ["git", "-C"]:
+            _tag_release(src, 6)
+            _tag_release(src, 7)                           # 확인 뒤 새 발행 — 받는 것은 r7
+            return 0
+        _release(_iso, 7)
+        return 0
+    rec = updaterun.run_steps(rec["id"], "public", executor=fake, lock=_Lock, stamp=lambda: None, dst=str(_iso))
+    chk = updateinfo.read_check()
+    assert rec["state"] == "done" and rec["to_full"] == 7 and rec["planned"] == "r6"
+    assert chk["latest"] >= rec["to_full"] and chk["at"] != old and chk["error"] == ""
+    assert rec["issues"] is None                           # 받은 범위 기록을 못 읽었다 — 확인 창의 1건을 그대로 두지 않는다
+
+
+def test_run_steps_public_same_target_keeps_issues_and_no_planned(_iso, tmp_path):
+    src = _git_repo(tmp_path / "clone")
+    _release(_iso, 5)
+    _install_json(tmp_path, src, 5)
+    rec = updaterun.new_run("public", "r5", "r6", 3, frm_full=5, to_full=6)
+
+    def fake(argv, cwd, timeout, on_line):
+        if argv[:2] == ["git", "-C"]:
+            _release(src, 6)
+            return 0
+        _release(_iso, 6)
+        return 0
+    rec = updaterun.run_steps(rec["id"], "public", executor=fake, lock=_Lock, stamp=lambda: None, dst=str(_iso))
+    assert rec["state"] == "done" and "planned" not in rec and rec["issues"] == 3
+    assert updateinfo.read_check()["latest"] == 6          # 태그가 없어도 받은 번호까지는 올린다
+
+
 def test_run_steps_public_pull_failure_is_step1_same(_iso, tmp_path):
     src = _git_repo(tmp_path / "clone")
     _release(_iso, 5)

@@ -208,6 +208,48 @@ def test_refresh_not_joined_does_nothing(monkeypatch):
         c.close()
 
 
+# ── 도는 중 다시 읽기(이슈 #20427) ─────────────────────────────────────
+
+def test_refresh_live_rereads_only_while_running(conn, monkeypatch):
+    """끝난 팀 작업이 다음 배치 tick(최대 10분)까지 「도는 중」으로 남지 않게 — 사본에 도는 중·대기 작업이 있을 때만,
+    `LIVE_EVERY` 초에 한 번 목록만 다시 읽는다(`/me` 는 안 부른다). 도는 작업이 없으면 망을 부르지 않는다."""
+    _not_first(conn)
+    api = team_fixture.FakeApi(monkeypatch)
+    api.on("GET", "/teamjobs", 200, {"jobs": [job(7)]})
+    teamjobs.store(conn, job(7))
+    conn.commit()
+    assert teamjobs.refresh_live(conn, now="2026-12-15T07:40:30") == 0 and api.calls == []   # 도는 작업 없음
+    teamjobs.store(conn, job(7, running_since="2026-12-15T07:40:01"))
+    conn.commit()
+    assert teamjobs.one(conn, 7)["state"] == "running"
+    teamjobs.refresh_live(conn, now="2026-12-15T07:41:30")
+    assert [c[1] for c in api.calls] == ["/teamjobs"]
+    assert teamjobs.one(conn, 7)["state"] == "on"                         # 끝난 결과가 1~2분 안에 선다
+
+
+def test_refresh_live_spaced_by_live_every(conn, monkeypatch):
+    _not_first(conn)
+    api = team_fixture.FakeApi(monkeypatch)
+    api.on("GET", "/teamjobs", 200, {"jobs": [job(7, run_now_at="2026-12-15T07:40:00")]})
+    teamjobs.store(conn, job(7, run_now_at="2026-12-15T07:40:00"))
+    conn.commit()
+    for t in ("07:40:10", "07:40:40", "07:41:09", "07:41:10", "07:41:50"):
+        teamjobs.refresh_live(conn, now=f"2026-12-15T{t}")
+    assert len(api.calls) == 2                                           # 07:40:10 · 07:41:10 — 60초에 한 번
+
+
+def test_refresh_live_ignores_disabled_and_unjoined(conn, monkeypatch):
+    api = team_fixture.FakeApi(monkeypatch)
+    teamjobs.store(conn, job(7, enabled=0, running_since="2026-12-15T07:40:01"))
+    conn.commit()
+    assert teamjobs.refresh_live(conn, now="2026-12-15T07:41:00") == 0 and api.calls == []
+    c = tracker.connect()                                                 # 합류 안 한 콘솔 — 사본 표가 없다
+    try:
+        assert teamjobs.refresh_live(c) == 0 and api.calls == []
+    finally:
+        c.close()
+
+
 # ── 손잡이·이력 ───────────────────────────────────────────────────────
 
 def test_set_enabled_stores_job_and_marks_admin(conn, monkeypatch):

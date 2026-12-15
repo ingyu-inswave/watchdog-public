@@ -15,7 +15,7 @@
 머리 차례: 진행 중(이 화면의 실행 기록이 돈다 → 「업데이트 중 — n/4 <단계>」·단계 목록·3단계 띠, 또는 머지 뒤 자동 배포) > 실패 >
 막힘 > 서버보다 뒤 > 확인 못 함 > 들어올 것 있음 > 최신. **실패**는 마지막 실행 기록이 실패이고 그 뒤 다른 배포가 버전을 바꾸지
 않은 동안 선다(`_fail_shown` — (A) 배포 표 시각이 기록의 끝보다 뒤거나, 「그대로다」였는데 지금 버전이 기록의 출발 버전과 다르면 걷는다).
-**성공 꼬리** 「방금 업데이트했다 · 이슈 n건 들어옴」은 마지막 기록이 끝남이고 지금 버전이 그 목표이며 머리가 최신일 동안이다(판단 33).
+**성공 꼬리** 「방금 업데이트했다 · 이슈 n건 들어옴」(확인 창 뒤 새 발행을 받았으면 「받은 버전은 확인 창의 r<a> 보다 새 r<b>」가 끼인다, 이슈 #20428)은 마지막 기록이 끝남이고 지금 버전이 그 목표이며 머리가 최신일 동안이다(판단 33).
 진행 글귀는 서버 한 곳(`RUN_*`)에 두고 화면이 `data-up-runk` JSON 으로 받아 같은 글로 고쳐 쓴다(`web/update.js`).
 
 손잡이: 기록 뿌리 `data-up-log`, 묶음 `details[data-up-g]`, 줄 `.up-row`(`data-i` 이슈 번호 · `data-shas` 머지 sha 앞 8자들),
@@ -420,8 +420,10 @@ def head_state(v):
     else:
         s = _base_head(v)
     if v.get("just") and s["k"] == "ok":
-        n = (v["run"] or {}).get("issues")
-        s["p"] = ["방금 업데이트했다" + (f" · 이슈 {n}건 들어옴" if isinstance(n, int) else "")] + s["p"][1:]
+        rec = v["run"] or {}
+        n, plan = rec.get("issues"), rec.get("planned")
+        moved = f" · 받은 버전은 확인 창의 {plan} 보다 새 {rec.get('to')}" if plan and plan != rec.get("to") else ""   # 이슈 #20428
+        s["p"] = ["방금 업데이트했다" + moved + (f" · 이슈 {n}건 들어옴" if isinstance(n, int) else "")] + s["p"][1:]
     if v.get("cmd") and v.get("why"):
         why = (f"이 설치는 {v['pin']} 에 고정돼 있다 — 고정을 풀려면 아래 명령을 터미널에서 친다" if v.get("pin")
                else f"{v['why']} — 아래 명령을 터미널에서 친다")

@@ -12,7 +12,8 @@
 끊는다 — `~/.claude` 가 체크아웃이라 그대로 두면 모든 잡 폴더가 한 번에 열린다.
 
 열쇠는 임의 값 128비트(16진 32자)다. 같은 대상이면 있던 열쇠를 돌려주고, 30일 동안 안 연 행은 지운다.
-모듈 값(`JOBS_ROOT` 등)은 부를 때 읽는다 — 시험이 갈아 끼운다.
+모듈 값(`JOBS_ROOT` 등)은 부를 때 읽는다 — 시험이 갈아 끼운다. 잡 자리 둘은 계정 문맥(`claudedirs.account`)이 있으면
+그 설정 자리 아래 `jobs`·`jobs-archive` 이고(이슈 #20357, `claude_run.jobs_dir` 와 같은 순서), 없을 때 모듈 값이다.
 """
 import collections
 import datetime
@@ -30,6 +31,7 @@ import threading
 import time
 import urllib.parse
 
+import claudedirs
 import codeopen
 import config
 import fileview
@@ -40,6 +42,12 @@ import wdhome
 
 JOBS_ROOT = os.path.expanduser("~/.claude/jobs")
 JOBS_ARCHIVE_ROOT = os.path.expanduser("~/.claude/jobs-archive")
+
+
+def _job_roots():
+    """(잡 자리, 끝난 잡 자리) 실제 경로 — 계정 문맥 `claudedirs.sub` 가 먼저, 없으면 모듈 값."""
+    return (os.path.realpath(claudedirs.sub("jobs") or JOBS_ROOT),
+            os.path.realpath(claudedirs.sub("jobs-archive") or JOBS_ARCHIVE_ROOT))
 # `diff-report/proof.py` 의 PROOF_ROOT 와 같은 값이다(같은 환경변수가 앞선다).
 PROOF_ROOT = os.environ.get("SESSION_PROOF_ROOT") or os.path.join(os.path.expanduser("~"), ".cache", "session-proof")
 SERVED_ROOT = wdhome.path("diff-report", "served")
@@ -58,7 +66,7 @@ _probed = {}                # 열쇠 → 관제소가 아니라고 다시 잰 �
 _cache_lock = threading.Lock()
 
 _FMT = "%Y-%m-%dT%H:%M:%S"
-_PLACES = "등록된 저장소·워크트리, 잡 작업 폴더(~/.claude/jobs/<잡>/ 아래), 증거 자리, 리포트 서빙 자리 아래만 받는다"
+_PLACES = "등록된 저장소·워크트리, 잡 작업 폴더(claude 설정 자리의 jobs/<잡>/ 아래), 증거 자리, 리포트 서빙 자리 아래만 받는다"
 
 
 class Refused(Exception):
@@ -88,7 +96,7 @@ def _walk(path):
     if not isinstance(path, str) or not path or "\0" in path or not os.path.isabs(path):
         raise Refused(f"절대 경로가 아니다: {path!r}")
     checkouts = set(checkout_roots())
-    jobs = {os.path.realpath(JOBS_ROOT), os.path.realpath(JOBS_ARCHIVE_ROOT)}
+    jobs = set(_job_roots())
     proof = os.path.realpath(PROOF_ROOT)
     served = os.path.realpath(SERVED_ROOT)
     cur, area, trail = "/", None, []
@@ -635,9 +643,9 @@ def locate(row):
     want = stat.S_ISDIR if row.get("kind") == "folder" else stat.S_ISREG
     target = row.get("target") or ""
     cands = [target]
-    jobs = os.path.realpath(JOBS_ROOT)
+    jobs, archive = _job_roots()
     if target.startswith(jobs + os.sep):
-        cands.append(os.path.join(os.path.realpath(JOBS_ARCHIVE_ROOT), os.path.relpath(target, jobs)))
+        cands.append(os.path.join(archive, os.path.relpath(target, jobs)))
     for p in cands:
         try:
             if want(os.lstat(p).st_mode):

@@ -705,18 +705,17 @@ def _declared_claude_marks(gate):
 # 관제소가 제 레포가 되는 날 뿌리 선언이 될 파일이다. claude-home 에서는 뿌리가 아니라 아무도 읽지 않으니, 쓴 날부터
 # 큐가 받을 꼴인지와 그 [gate] 마크가 claude-test 초록 출력에 다 있는지를 여기서 잰다(옛 claude-home 선언에 대던
 # 마크 대조를 이 선언으로 옮겼다 — spec 3.4 표). 발행본에는 `.watchdog/` 가 빠지므로(`pubgate.PUBLISH_EXCLUDE`)
-# 작업 체크아웃 밖에서만 건너뛴다.
+# 선언이 없으면 건너뛴다.
 
 # 아직 레인이 없는 선언 마크 — 레인을 새로 선언에 올릴 때만 잠시 채운다(레인이 생기면 아래 시험이 빨갛게 비우라고 한다).
 PENDING_LANE_MARKS = set()
 
 
 def _work_repo_decl(gate):
-    from helpers import in_work_checkout
+    # 「작업 체크아웃인데 선언이 없으면 빨강」 갈래는 두지 않는다 — `helpers.is_work_checkout` 이 바로 이 선언이 있는지로
+    # 가르니 그 갈래는 닿지 않는다(이슈 #20360, `test_pc_cli` 의 같은 고침 #20359).
     p = os.path.join(gate.WD, ".watchdog", "repo.toml")
     if not os.path.isfile(p):
-        if in_work_checkout():
-            pytest.fail(f"작업 레포 선언이 없다: {p}", pytrace=False)
         pytest.skip("작업 레포 선언이 없는 사본(발행본)")
     with open(p, encoding="utf-8") as f:
         return f.read()
@@ -2138,3 +2137,91 @@ def test_timeline_plugin_leaves_a_finished_run_alone(gate, tmp_path):
     (tmp_path / "tests" / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
     ok, summary, _f, _fl = gate._pytest_lane(str(tmp_path), "tests/", env=dict(os.environ), timeout=60)
     assert ok and summary.startswith("1 passed in ") and "돌던 시험" not in summary
+
+
+# ── 레인 요약 줄 고르기(이슈 #20353) ───────────────────────────────
+# 요약은 stdout·stderr 를 이은 글의 끝줄이었다. 시험이 stderr 에 서버 로그를 찍으면(atexit·스레드) 그 줄이 끝줄이 되어
+# 게이트 로그에 pytest 결과도 rc=3 의 원인도 안 남았다(머지 큐 2728: `rc=3 · … POST /c/alice/upload -> raw`).
+
+_NOISE = "2026-12-12T00:03:24 POST /c/alice/upload -> raw\n"
+_INTERNAL_OUT = (
+    "INTERNALERROR> Traceback (most recent call last):\n"
+    'INTERNALERROR>   File "/x/_pytest/main.py", line 318, in wrap_session\n'
+    "INTERNALERROR>     session.exitstatus = doit(config, session) or 0\n"
+    "INTERNALERROR> sqlite3.OperationalError: database or disk is full\n"
+    "\nno tests ran in 0.00s\n")
+
+
+def _cp2(rc, out="", err=""):
+    return subprocess.CompletedProcess(["x"], rc, stdout=out, stderr=err)
+
+
+def test_lane_summary_picks_the_pytest_result_line_over_stderr_noise(gate):
+    out = "FAILED tests/t.py::a - boom\n6 failed, 1 passed in 0.12s\n"
+    assert gate.lane_summary(out, _NOISE) == "6 failed, 1 passed in 0.12s"
+
+
+def test_lane_summary_keeps_the_long_duration_form(gate):
+    out = "..........\n120 passed, 3 skipped, 2 warnings in 75.21s (0:01:15)\n"
+    assert gate.lane_summary(out, _NOISE) == "120 passed, 3 skipped, 2 warnings in 75.21s (0:01:15)"
+
+
+def test_lane_summary_names_the_internal_error_cause_not_its_traceback_head(gate):
+    """INTERNALERROR 의 첫 줄은 `Traceback …` 이라 원인이 없다 — 마지막 INTERNALERROR 줄이 예외 글이다."""
+    got = gate.lane_summary(_INTERNAL_OUT, _NOISE)
+    assert got == "no tests ran in 0.00s · INTERNALERROR> sqlite3.OperationalError: database or disk is full"
+
+
+def test_lane_summary_names_the_usage_error_of_rc4(gate):
+    got = gate.lane_summary("\nno tests ran in 0.00s\n",
+                            "ERROR: file or directory not found: tests/nope.py\n\n" + _NOISE)
+    assert got == "no tests ran in 0.00s · ERROR: file or directory not found: tests/nope.py"
+
+
+def test_lane_summary_names_the_conftest_import_error(gate):
+    err = ("ImportError while loading conftest '/x/tests/conftest.py'.\n"
+           "tests/conftest.py:1: in <module>\n    import nope\n"
+           "E   ModuleNotFoundError: No module named 'nope'\n" + _NOISE)
+    assert gate.lane_summary("", err) == "E ModuleNotFoundError: No module named 'nope'"
+
+
+def test_lane_summary_falls_back_to_stdout_tail_then_any_tail(gate):
+    assert gate.lane_summary("1 failed, 2 passed\n", _NOISE) == "1 failed, 2 passed"
+    assert gate.lane_summary("", _NOISE) == _NOISE.strip()
+    assert gate.lane_summary("", "") == "(출력 없음)"
+
+
+def test_lane_summary_ignores_e_lines_of_failure_detail_on_stdout(gate):
+    """rc=1 의 실패 본문(`E   assert 0`)은 stdout 에 찍힌다 — 원인 줄로 집지 않는다."""
+    out = "E   assert 0\nFAILED tests/t.py::a - assert 0\n1 failed in 0.1s\n"
+    assert gate.lane_summary(out, "") == "1 failed in 0.1s"
+
+
+def test_lane_summary_strips_ansi(gate):
+    assert gate.lane_summary("\x1b[31m1 failed\x1b[0m in 0.1s\n", "") == "1 failed in 0.1s"
+
+
+def test_pytest_lane_rc3_summary_carries_the_cause_not_the_noise(gate, monkeypatch):
+    monkeypatch.setattr(gate.subprocess, "run", lambda *a, **k: _cp2(3, _INTERNAL_OUT, _NOISE))
+    ok, summary, _failed, flaky = gate._pytest_lane(gate.WD, "tests/")
+    assert ok is False and flaky == []
+    assert summary == "rc=3 · no tests ran in 0.00s · INTERNALERROR> sqlite3.OperationalError: database or disk is full"
+
+
+def test_pytest_lane_green_summary_is_the_result_line_despite_noise(gate, monkeypatch):
+    monkeypatch.setattr(gate.subprocess, "run", lambda *a, **k: _cp2(0, "12 passed in 1.0s\n", _NOISE))
+    assert gate._pytest_lane(gate.WD, "tests/")[:2] == (True, "12 passed in 1.0s")
+
+
+def test_rerun_last_line_is_the_result_line_despite_noise(gate, monkeypatch):
+    calls = []
+
+    def spy(argv, *a, **k):
+        calls.append(argv)
+        if len(calls) == 1:
+            return _cp2(1, "FAILED tests/t.py::a - boom\n1 failed, 9 passed in 1.0s\n", _NOISE)
+        return _cp2(1, "FAILED tests/t.py::a - boom\n1 failed in 0.5s\n", _NOISE)
+    monkeypatch.setattr(gate.subprocess, "run", spy)
+    ok, summary, _failed, _flaky = gate._pytest_lane(gate.WD, "tests/")
+    assert ok is False
+    assert summary == "rc=1 · 1 failed, 9 passed in 1.0s · 재실행도 빨강(1 failed in 0.5s)"

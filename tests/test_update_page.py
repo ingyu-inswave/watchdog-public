@@ -480,6 +480,16 @@ def test_done_record_tail(author):
     assert "방금 업데이트했다" not in _h1(update_page.render_page(TOKEN)).group(2)
 
 
+def test_public_done_tail_names_received_when_confirm_target_moved(public):
+    """#20428 — 확인 창은 r81 이었는데 받는 사이 r82 가 나와 r82 를 깔았다: 꼬리가 실제로 받은 버전을 적는다."""
+    public["st"] = _public_st(cur=82, latest=82)
+    rec = _rec(kind="public", state="done", step=4, frm="r80", frm_full=80, to_full=82, issues=None)
+    updaterun.update(rec["id"], to="r82", planned="r81")
+    h = _h1(update_page.render_page(TOKEN))
+    assert h.group(1).startswith("최신")
+    assert "방금 업데이트했다 · 받은 버전은 확인 창의 r81 보다 새 r82" in h.group(2)
+
+
 def test_auto_deploy_hides_go(author, monkeypatch):
     monkeypatch.setattr(update_page, "_deploying", lambda: True)
     html = update_page.render_page(TOKEN)

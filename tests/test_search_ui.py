@@ -688,6 +688,19 @@ def test_search_small_wobble_tap_still_opens_row():
     assert got == {"wobble": False, "vertCancel": False, "horiz": True, "horizCancel": True}
 
 
+def test_search_horizontal_swipe_swallows_click_before_on_end():
+    """이슈 #20355 — 폰 문맥의 마우스는 끈 뒤에도 click 을 내고, 끌기 엔진의 onEnd 는 그 click 보다 늦게 올 수 있다(사본 콘솔 실측
+    24ms 뒤 — 그사이 줄 「열기」가 검색 창을 닫았다). 가로로 정해진 손짓은 뗀 순간(문서 capture pointerup) `lpFired` 가 서고,
+    흔들린 누름은 그대로 행을 연다."""
+    got = _run_gest(r"""
+    me.gestures();
+    var out = {};
+    down(200, 100); var d = DRAGS[0]; move(190, 101); d.onStart(); d.onMove(-30); up(); out.horiz = me.lpFired; d.onEnd(-30, 0); tick(0);
+    down(200, 100); d = DRAGS[1]; move(204, 101); d.onStart(); d.onMove(4); up(); out.wobble = me.lpFired; d.onEnd(4, 0); tick(0);
+    console.log(JSON.stringify(out));""")
+    assert got == {"horiz": True, "wobble": False}
+
+
 def test_search_swipe_list_follows_only_after_horizontal_lock():
     """task-6 리뷰 Minor 2 — `drag` 는 3px 에서 시작하지만 목록은 첫 `K.slop`(8px) 방향 판정이 가로(`'x'`)로 정해진 뒤에만
     따라간다(옛 `lock === 'x'` 뒤 translate 와 같다). 세로·아직 안 정해진 손짓은 목록을 옆으로 밀지 않는다 — `drag` 의 `gate`."""

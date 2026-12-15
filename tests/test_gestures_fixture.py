@@ -44,3 +44,21 @@ def test_seed_now_lanes():
     assert abs((kinds["close"] - kinds["merge"]).total_seconds()) <= 60
     assert len(tracker.merge_reqs(c, "waiting")) == 1
     assert len(tracker.merge_reqs(c, "failed")) == 1
+
+
+def test_seed_other_row_can_launch(tmp_path, monkeypatch):
+    """이슈 #20355 — 「그 밖」 줄은 띄울 수 있는 저장소에 묶여야 시트에 「그래도 맡기기」가 선다(못 띄우면 「발사 준비 화면」, #20028).
+    씨앗이 그 줄만 `repo:gest` 로 묶고, 사본 전용 `.claude.json`(`CLAUDE_CONFIG_DIR`)이 그 빈 폴더를 신뢰하면 `_stopped` 가 거짓이다."""
+    import json
+
+    import delegate_model
+    import delegate_view
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / ".claude.json").write_text(json.dumps({"projects": {os.path.realpath(repo): {"hasTrustDialogAccepted": True}}}))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    c = tracker.connect()
+    out = _fixture().seed(c, tracker, repo_dir=repo)
+    rows = [dict(tracker.get(c, i)) for i in out["other"] + out["plain"][:1]]
+    delegate_model.place(c, rows)
+    assert [delegate_view._stopped(r) for r in rows] == [False, True]   # 묶은 「그 밖」 줄만 뜬다 — 다른 행은 그대로

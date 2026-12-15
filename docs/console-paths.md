@@ -80,7 +80,7 @@
 그 세 끝점에 들인다. 켜고 끄기·일정 고치기·지금 돌리기는 관리자 사람 토큰만 낸다(403 `admin_only`·`machine_not_allowed`·`machine_only`). 기계 토큰은 관리자가
 포털 `/token` 에서 발급하고(`watchdog-server machine token <이름> --repo <저장소 키>` 도 같다 — 토큰 하나는 저장소 하나에 묶인다) 143 에 두는 일은 사람이 한다. 실행기를 걷은 팀 실행기와 가르는 세 원칙은 CLAUDE.md 「팀 서버」다.
 놓침은 서버가 판정한다 — 차례를 물을 때 유예(15분)를 넘긴 슬롯은 돌리지 않고 「놓침」 이력 한 행으로 남기고, 실행기가 아예 안 온 차례는 목록이 `overdue_slot` 으로 낸다.
-결과 없이 시한(`timeout_s`)에 5분을 더해 지난 실행은 서버가 `timeout` 으로 닫는다. 콘솔은 `teamjobs.py` 가 일지를 받아 보관하고(`GET /teamjobs` 로 tick 마다 새로 받는다)
+결과 없이 시한(`timeout_s`)에 5분을 더해 지난 실행은 서버가 `timeout` 으로 닫는다. 콘솔은 `teamjobs.py` 가 일지를 받아 보관하고(`GET /teamjobs` 로 tick 마다 새로 받고, 도는 중·대기 작업이 있는 동안은 `team-sync` 스레드가 1분에 한 번 더 받는다 — 이슈 #20427)
 `/batch` 의 EdgeSquare 자리 「공용 · 팀 서버가 돌린다」 갈래에 보인다. 알림은 서버가 아니라 각 콘솔이 일지의 결과 바뀜(성공 → 실패)과 놓침으로 자기 PC 에서 낸다.
 계약은 `specs/2026-12-03-team-shape-pan-b-server-module.md` 2.3·2.4(이슈 #20223 판 3 개정)와 `specs/2026-12-10-periodic-jobs-20223-design.md` 2.4.
 

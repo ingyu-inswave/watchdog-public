@@ -104,6 +104,26 @@ def test_success_clears_down_and_pushes_now(conn, monkeypatch):
     assert teamsync.setting(conn, "team.down_until") == "" and teamsync.setting(conn, "team.down_tries") == ""
 
 
+def test_cycle_rereads_running_team_job(conn, monkeypatch):
+    """팀 작업이 사본에 「도는 중」이면 받기 바퀴가 1분에 한 번 목록을 다시 읽어 끝남을 싣는다(이슈 #20427) — 도는 작업이 없으면
+    목록을 부르지 않는다."""
+    import teamjobs
+    tj = {"id": 9, "repo": "rk", "key": "update", "name": "자기 갱신", "unit": "u.service", "timeout_s": 600, "note": "",
+          "enabled": 1, "last_result": "ok", "last_at": "2026-12-05T10:01:00", "prev_result": None, "schedules": [],
+          "created_at": "", "updated_at": "", "running_since": None, "run_now_at": None, "overdue_slot": None}
+    api = team_fixture.FakeApi(monkeypatch)
+    api.on("GET", "/changes", 200, EMPTY)
+    api.on("GET", "/teamjobs", 200, {"jobs": [tj]})
+    teamjobs.store(conn, tj | {"running_since": "2026-12-05T10:00:01", "last_at": "2026-12-05T09:51:00"})
+    conn.commit()
+    assert teamsync.run_cycle(conn, now=_t(90)) == "ok"
+    assert ("GET", "/teamjobs") in _paths(api)
+    assert teamjobs.one(conn, 9)["state"] == "on" and teamjobs.one(conn, 9)["last_at"] == "2026-12-05T10:01:00"
+    n = len(api.calls)
+    assert teamsync.run_cycle(conn, now=_t(200)) == "ok"
+    assert ("GET", "/teamjobs") not in _paths(api)[n:]                              # 도는 작업이 없으면 안 부른다
+
+
 def test_resync_flag_checked_before_push(conn, monkeypatch):
     api = team_fixture.FakeApi(monkeypatch)
     _edit(conn)

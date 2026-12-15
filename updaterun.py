@@ -522,6 +522,18 @@ def _finish_failed(run_id, kind, dst, frm_full, why, log=None):
     return update(run_id, state=FAILED, ended=_now_iso(), why=why, still=still)
 
 
+def _after_public(rec):
+    """(B) 성공 뒤 — `check.json` 을 받은 번호 이상으로 고쳐 쓰고(이슈 #20428), 목표가 확인 창과 달라졌으면 들어온 이슈 수를 받은 범위로
+    다시 센다 → 기록에 더할 칸. 끝남 판정은 이미 났으니 여기서 무엇이 깨져도 끝남을 실패로 바꾸지 않는다."""
+    try:
+        chk = updateinfo.note_installed(rec.get("to_full"))
+    except Exception:  # noqa: BLE001 — 다음 저절로 확인이 고친다
+        return {}
+    if not rec.get("planned"):
+        return {}
+    return {"issues": _release_issues(rec.get("from_full"), rec.get("to_full"), chk.get("notes"))}
+
+
 def run_steps(run_id, kind, *, executor=execute, lock=take_lock, stamp=touch_stamp, dst=None):
     """실행기의 네 단계 — 1 받기 → 2 설치 →(표식 줄을 보면) 3 다시 켜기 → 4 확인. 끝난 기록을 돌려준다.
 
@@ -563,7 +575,10 @@ def run_steps(run_id, kind, *, executor=execute, lock=take_lock, stamp=touch_sta
                 return _finish_failed(run_id, kind, dst, frm_full, "", log)
             rel = updateinfo.read_release(src)
             if rel is not None:
-                update(run_id, to=f"r{rel['number']}", to_full=rel["number"])
+                got = {"to": f"r{rel['number']}", "to_full": rel["number"]}
+                if rec.get("to_full") not in (None, rel["number"]):
+                    got["planned"] = rec.get("to")      # 확인 창이 보인 목표 — 그 사이 새 발행이 나와 받은 것과 다르다(이슈 #20428)
+                rec = update(run_id, **got)
             cmd, cwd = [os.path.join(src, "bin", "install"), "--update"], src
         else:
             return _finish_failed(run_id, kind, dst, frm_full, "이 관제소의 버전을 모른다")
@@ -582,7 +597,10 @@ def run_steps(run_id, kind, *, executor=execute, lock=take_lock, stamp=touch_sta
         state, why = judge(rec, dst)
         if state == DONE:
             stamp()
-            rec = update(run_id, state=DONE, ended=_now_iso(), why="", still="")
+            done = {"state": DONE, "ended": _now_iso(), "why": "", "still": ""}
+            if kind == updateinfo.PUBLIC:
+                done.update(_after_public(rec))
+            rec = update(run_id, **done)
         else:
             rec = _finish_failed(run_id, kind, dst, frm_full, why, log)
         return rec

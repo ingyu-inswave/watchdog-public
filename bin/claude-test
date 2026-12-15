@@ -298,6 +298,31 @@ _PASSED = re.compile(r"(\d+) passed")
 # `\x1b[31mFAILED` 가 돼 이름이 통째로 안 잡힌다 — 그 실패가 조용해서(빈
 # 목록은 "진 게 없다" 와 구별이 안 된다) 여기서 한 번 더 벗긴다.
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# pytest 의 마지막 결과 줄(이슈 #20353) — `-q` 면 `6 failed, 1 passed in 0.12s`, 아니면 `=` 로 둘러싸인다. 시간
+# (`in <초>s`)까지 있어야 결과 줄로 본다 — 시험이 찍은 `3 passed` 같은 글을 집지 않는다.
+_RESULT_LINE = re.compile(
+    r"^=*\s*((?:no tests ran|\d+ [a-z]+(?: [a-z]+)?(?:, \d+ [a-z]+(?: [a-z]+)?)*) in \d+(?:\.\d+)?s\b.*?)\s*=*$")
+
+
+def lane_summary(stdout, stderr):
+    """pytest 출력 → 게이트 로그에 실을 요약 한 줄(이슈 #20353). 끝줄을 그대로 쓰면 시험이 stderr 에 찍은 서버 로그
+    (atexit·스레드)가 끝줄이 되어 결과도 원인도 안 남는다. 그래서 고르는 차례가 있다.
+
+    ① 결과 줄(`_RESULT_LINE`, 마지막 것)과 원인 줄을 ` · ` 로 잇는다. 원인 줄은 마지막 `INTERNALERROR>` 줄(rc=3 —
+    첫 줄은 `Traceback …` 이라 원인이 없고 예외 글은 끝에 있다), 없으면 stderr 의 첫 `ERROR: ` 줄(rc=4 사용 오류),
+    없으면 stderr 의 마지막 `E   ` 줄(conftest 를 못 실은 예외)이다. stdout 의 `E   ` 줄은 rc=1 실패 본문이라 보지 않는다.
+    ② 둘 다 없으면 stdout 끝줄, ③ 그것도 없으면 이은 글의 끝줄."""
+    def lines(t):
+        return [_ANSI.sub("", l).strip() for l in (t or "").splitlines() if _ANSI.sub("", l).strip()]
+    out, err = lines(stdout), lines(stderr)
+    both = out + err
+    result = next((m.group(1) for m in map(_RESULT_LINE.match, reversed(both)) if m), "")
+    cause = (next((l for l in reversed(both) if l.startswith("INTERNALERROR>")), "")
+             or next((l for l in err if l.startswith("ERROR: ")), "")
+             or next((l for l in reversed(err) if re.match(r"E\s{2,}\S", l)), ""))
+    cause = " ".join(cause.split())
+    picked = " · ".join(x for x in (result, cause) if x)
+    return picked or (out[-1] if out else (both[-1] if both else "(출력 없음)"))
 
 
 def failed_lines(text):
@@ -419,7 +444,7 @@ def _gate_env(env):
 
 
 def _rerun(cwd, nodeids, env):
-    """진 nodeid 만 한 번 더 → (초록?, 끝 줄). xdist(`-n`)는 붙이지 않는다 — 몇 개뿐이라 병렬의 덕이 없고, 처음
+    """진 nodeid 만 한 번 더 → (초록?, 요약 줄 — `lane_summary`). xdist(`-n`)는 붙이지 않는다 — 몇 개뿐이라 병렬의 덕이 없고, 처음
     판과 다른 실행 모양(워커 분배)이 오히려 재현을 흐린다. **통과 수가 nodeid 수와 같아야 초록이다** — nodeid 가
     파라미터 묶음을 덜 가리키거나 수집이 어긋나 덜 돈 판을 초록으로 읽지 않는다."""
     try:
@@ -430,8 +455,7 @@ def _rerun(cwd, nodeids, env):
     except subprocess.TimeoutExpired:
         return False, f"재실행 타임아웃({RERUN_TIMEOUT_SEC}초)"
     text = (p.stdout or "") + (p.stderr or "")
-    tail = [l for l in text.strip().splitlines() if l.strip()]
-    last = _ANSI.sub("", tail[-1]).strip() if tail else "(출력 없음)"
+    last = lane_summary(p.stdout, p.stderr)
     m = _PASSED.findall(_ANSI.sub("", text))
     passed = int(m[-1]) if m else 0
     return p.returncode == 0 and passed == len(nodeids), last
@@ -530,8 +554,7 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None):
         except subprocess.TimeoutExpired:
             return False, f"pytest 타임아웃({timeout}초){timeline_note(timeline)}", [], []
     text = (p.stdout or "") + (p.stderr or "")
-    tail = [l for l in text.strip().splitlines() if l.strip()]
-    summary = tail[-1] if tail else "(출력 없음)"
+    summary = lane_summary(p.stdout, p.stderr)
     failed = failed_lines(text)
     if p.returncode != 0:
         why = first_reasons(text, failed) if p.returncode == 1 else {}

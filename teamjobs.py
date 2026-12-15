@@ -9,6 +9,7 @@
 | 그리기(Task 6) | `rows(conn)`·`state(row)`·`my_role(conn)`·`jobs_api(conn)`·`STATE_*` |
 | 받기 | `result_notice`·`schedules_json` (`teamapply.apply_tjob` 이 부른다) |
 | 배치 tick | `tick()` → `refresh(conn)` |
+| `team-sync` 스레드 | `refresh_live(conn)` — 도는 중·대기 작업이 있을 때만 1분에 한 번 목록 다시 읽기(이슈 #20427) |
 | 콘솔 라우트 | `handle(job_id, action, form)`(POST `/batch/team/<id>/toggle|run|schedule`)·`handle_runs(job_id, q)`(GET `.../runs`) |
 
 알림 둘 — ① 끝난 결과가 나쁜 무리(실패·시한 넘김·놓침)로 들어갔을 때 — 앞 끝난 결과가 나쁜 무리가 아닐 때만(나쁜 → 나쁜 은 알리지
@@ -17,6 +18,7 @@
 놓침으로 적은 일지 행의 ①은 둘 다 끊김의 첫 차례로 키를 짓는다(`tjob_missed:<id>:<차례>`, 서버가 일지에 `missed_slot` 으로 싣는다).
 실패·시한 넘김은 끝난 때로 키를 지어 다른 실패는 따로 알린다. 알림 주소는 `/batch#place-<저장소 키>`."""
 import json
+import sqlite3
 import sys
 import uuid
 
@@ -34,6 +36,8 @@ SYNC_COLS = ("repo_key", "job_key", "name", "unit", "timeout_s", "note", "enable
 LIVE_COLS = ("running_since", "run_now_at", "overdue_slot")      # 목록 읽기가 채우는 지금 상태
 ACTIONS = ("toggle", "run", "schedule")
 OPS_TIMEOUT = 8                                                  # tick 이 서버를 기다리는 상한(초)
+LIVE_EVERY = 60          # 도는 중·대기 작업이 사본에 있는 동안 목록을 다시 읽는 간격(초, 이슈 #20427) — 서버를 부르는 빈도의 상한이라 코드 상수
+LIVE_AT_KEY = "team.jobs_live_at"                                # 그 다시 읽기를 마지막으로 한 때
 
 
 # ── 순수 판정 ─────────────────────────────────────────────────────────
@@ -230,19 +234,21 @@ def _say(code, body, reason):
     return f"팀 서버가 받지 않았다(코드 {code})"
 
 
-def refresh(conn, *, emit=None):
+def refresh(conn, *, emit=None, role=True):
     """배치 tick 의 팀 작업 몫 — 합류했고 말할 수 있을 때만 `GET /me`(역할)와 `GET /teamjobs`(지금 상태)를 읽어 사본에 싣고, 연락 없는
     차례가 새로 나타난 켜진 작업마다 알림 한 번. 이 콘솔의 첫 목록 읽기(`API_KEY` 가 아직 `ok` 가 아님 — 새로 합류했거나 옛 서버가
     올라왔다)는 조용히 싣기만 한다 — 사본의 앞 값이 비어 이미 있던 차례가 모두 새것으로 보이기 때문이다(첫 따라잡기와 같다).
-    합류 안 했으면 아무것도 안 한다. 못 닿으면 사본을 그대로 둔다. → 보낸 알림 수."""
+    합류 안 했으면 아무것도 안 한다. 못 닿으면 사본을 그대로 둔다. `role` 이 거짓이면 `GET /me` 를 건너뛴다(`refresh_live`).
+    → 보낸 알림 수."""
     import teamrange
     import teamsync
     if not teamrange.joined(conn) or not teamsync.can_talk(conn):
         return 0
-    code, body, _why = _get(conn, "/me")
-    import people
-    if code == 200 and isinstance(body, dict) and body.get("role") in people.ROLES:
-        _set(conn, ROLE_KEY, body["role"])
+    if role:
+        code, body, _why = _get(conn, "/me")
+        import people
+        if code == 200 and isinstance(body, dict) and body.get("role") in people.ROLES:
+            _set(conn, ROLE_KEY, body["role"])
     code, body, _why = _get(conn, "/teamjobs")
     if code == 404:
         _set(conn, API_KEY, "old")
@@ -263,6 +269,30 @@ def refresh(conn, *, emit=None):
         raise
     _set(conn, API_KEY, "ok")
     return _send(notices, emit)
+
+
+def _has_live(conn):
+    """사본에 도는 중이거나 지금 실행을 걸어 둔 켜진 작업이 있나 — 사본 표가 없으면(합류 안 한 콘솔) 거짓."""
+    try:
+        return conn.execute("SELECT 1 FROM team_tjob WHERE enabled=1 AND (running_since IS NOT NULL OR run_now_at IS NOT NULL)"
+                            " LIMIT 1").fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
+
+
+def refresh_live(conn, *, now=None, emit=None):
+    """`team-sync` 스레드 한 바퀴의 팀 작업 몫(이슈 #20427) — 사본에 도는 중·대기 작업이 있을 때만 `LIVE_EVERY` 초에 한 번 목록을
+    다시 읽는다(`/me` 는 배치 tick 몫). 서버는 끝난 결과가 앞과 같으면 일지 행을 남기지 않아(`server/tjobs.py` `_finish`) 끝남이
+    받기로 오지 않고, 배치 tick(10분, :x0)은 실행기가 :x0 에 띄운 작업을 「도는 중」으로 읽어 10분 동안 둔다 — 그 틈을 1분으로
+    줄인다. 화면은 여전히 사본만 읽는다. → 보낸 알림 수."""
+    import teamsync
+    if not _has_live(conn):
+        return 0
+    last = teamsync.setting(conn, LIVE_AT_KEY)
+    if last and teamsync.plus(last, LIVE_EVERY) > teamsync.now_str(now):
+        return 0
+    teamsync.set_setting(conn, LIVE_AT_KEY, teamsync.now_str(now))
+    return refresh(conn, emit=emit, role=False)
 
 
 def _send(notices, emit=None):

@@ -15,6 +15,7 @@
 **망에 닿는 곳은 `check_now` 하나다**(3.2) — 공개 클론(`install.json` `src`)에서 `git fetch --tags --quiet origin` 을 20초 안에.
 (A)·모름 갈래에서는 망에 닿지 않는다. 화면과 상태 표시줄은 `check.json` 만 읽는다. 저절로 확인은 핵심 tick 일 `update_check`
 (`tick_check`)이 설정 `update.auto_check`·`update.check_every` 를 따라 한다 — 끄면 망에 전혀 닿지 않는다.
+「지금 업데이트」가 (B)에서 끝나면 실행기가 `note_installed` 로 `check.json` 을 받은 번호 이상으로 고쳐 쓴다(망 없이 로컬 태그, 이슈 #20428).
 
 `tracker`·`defaults`·`merge_queue`·`links`·`teamapi` 는 함수 안에서 싣는다(tick 프로세스가 화면 모듈을 끌어오지 않게).
 """
@@ -356,6 +357,26 @@ def check_now(now=None):
         except OSError:
             return read_check()
         return _check_public(now)
+
+
+def note_installed(n, now=None):
+    """「지금 업데이트」가 (B)에서 r<n> 을 깔고 끝난 뒤 — `check.json` 의 최신을 받은 번호 이상으로 고쳐 쓴다(이슈 #20428).
+
+    실행기의 `git pull --ff-only` 가 방금 origin 을 받았으니(발행 태그도 따라온다) 망에 다시 닿지 않고 로컬 태그로 다시 잰다 —
+    최신 = max(마지막으로 안 최신, 받은 번호, 로컬 가장 큰 태그). 안 고치면 끝난 화면의 「최신 발행」이 다음 저절로 확인까지
+    이 관제소보다 낮게 남는다. 고쳐 쓴 값(`read_check` 꼴)을 낸다. `n` 이 None 이면 아무것도 쓰지 않는다."""
+    prev = read_check()
+    if n is None:
+        return prev
+    src = install_src()
+    local = _latest_tag(src) if src and os.path.isdir(src) else None
+    latest = max(x for x in (prev["latest"], int(n), local) if x is not None)
+    notes = notes_at_tag(src, latest) if local is not None else None
+    if notes is None and latest == prev["latest"]:
+        notes = prev["notes"]
+    at = _now_iso(now)
+    _write_check({"latest": latest, "notes": notes, "at": at, "error": "", "ok_at": at})
+    return read_check()
 
 
 def cached_or_check(max_age=SCREEN_REASK_S, now=None):

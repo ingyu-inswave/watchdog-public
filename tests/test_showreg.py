@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+import claudedirs
 import config
 import showreg
 import tracker
@@ -103,6 +104,24 @@ def test_jobs_root_inside_a_checkout_is_still_cut(area, monkeypatch):
         with pytest.raises(showreg.Refused, match="뿌리"):
             showreg.check_folder(str(p))
     assert showreg.check_folder(str(jobs / "beef0001" / "tmp")) == os.path.realpath(jobs / "beef0001" / "tmp")
+
+
+def test_job_roots_follow_claude_config_dir(area, tmp_path):
+    """계정 문맥(`claudedirs.account`)이 있으면 잡 자리는 그 설정 자리 아래 jobs·jobs-archive 다(이슈 #20357).
+    문맥 안에서는 그쪽 잡 하위 폴더를 받고 뿌리는 거절하며, 끝난 잡도 그쪽 archive 에서 찾는다."""
+    cfg = tmp_path / "acct"
+    (cfg / "jobs" / "feed0001" / "tmp").mkdir(parents=True)
+    (cfg / "jobs-archive" / "feed0002" / "tmp").mkdir(parents=True)
+    sub = cfg / "jobs" / "feed0001" / "tmp"
+    with claudedirs.account(str(cfg)):
+        assert showreg.check_folder(str(sub)) == os.path.realpath(sub)
+        for p in (cfg / "jobs", cfg / "jobs" / "feed0001", cfg / "jobs-archive"):
+            with pytest.raises(showreg.Refused, match="뿌리"):
+                showreg.check_folder(str(p))
+        moved = {"kind": "folder", "target": str(cfg / "jobs" / "feed0002" / "tmp")}
+        assert showreg.locate(moved) == str(cfg / "jobs-archive" / "feed0002" / "tmp")
+    with pytest.raises(showreg.Refused):                       # 문맥 밖이면 기본 잡 자리만 잡 자리다
+        showreg.check_folder(str(sub))
 
 
 def test_file_kind_accepts_html_only(area):

@@ -650,6 +650,9 @@ def run_cycle(conn, *, now=None):
         teampull.pull_once(conn, now=now)
     if can_talk(conn, now) and setting(conn, "team.resync") != "1":
         teampull.fetch_due(conn, now=now)
+    if can_talk(conn, now) and setting(conn, "team.resync") != "1":
+        import teamjobs
+        teamjobs.refresh_live(conn, now=now)            # 도는 중·대기 팀 작업의 끝남을 1분 안에(이슈 #20427)
     return "ok"
 
 
