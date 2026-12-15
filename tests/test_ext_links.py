@@ -1,7 +1,7 @@
 """드로어 바로가기(이슈 #1051, 결정 1049.11) — site.toml `[[links]]` 와 플러그인 `reg.link`.
 
-바로가기는 두 곳에서 온다. 사이트 설정의 `[[links]]`(사용자 code-server 링크)가 먼저 서고, 켠
-플러그인이 `reg.link` 로 낸 것이 등록 순서대로 뒤에 선다(edgesquare 의 팀 포털 PORTAL — 이슈 #20008
+바로가기는 세 곳에서 온다. 사람이 설정 화면에서 더한 「내 링크」가 맨 앞이고(이슈 #20434, `tests/test_my_links.py` 가 잰다),
+사이트 설정의 `[[links]]`(사용자 code-server 링크)가 다음, 켠 플러그인이 `reg.link` 로 낸 것이 등록 순서대로 뒤에 선다(edgesquare 의 팀 포털 PORTAL — 이슈 #20008
 전에는 빌드 실행 서비스와 사이트 대장 둘이었다). 아무것도 없으면 드로어에 「바로가기」 머리도 없다.
 
 `config.SITE_LINKS` 와 `ui.EXT_LINKS` 는 import 때 정해지므로 site 쪽 테스트는 자식 프로세스에서 잰다.
@@ -74,24 +74,162 @@ def test_site_links_then_plugin_links_keep_order(tmp_path):
     assert html.index('href="/o"') < html.index(">에이 서비스<") < html.index(">비 대장<")
 
 
-def test_site_links_refuse_bad_url(tmp_path):
-    bad = '[[links]]\nid = "x"\nlabel = "엑스"\nurl = "javascript:alert(1)"\n'
-    p = _run("import config", tmp_path, bad)
+_BAD_CODE = ("import json, console, ui\n"
+             "print(json.dumps({'links': [r[0] for r in ui.EXT_LINKS], 'bad': [list(r) for r in ui.SITE_LINK_BAD],"
+             " 'drawer': ui.drawer('/')}))\n")
+_OK = '[[links]]\nid = "ok"\nlabel = "멀쩡"\nurl = "https://192.0.2.1/"\n'
+
+
+@pytest.mark.parametrize("row, word", [
+    ('id = "x"\nlabel = "엑스"\nurl = "javascript:alert(1)"', "http://"),
+    ('id = "x"\nlabel = "엑스"\nurl = "127.0.0.1:9999"', "http://"),
+    ('id = "x"\nlabel = "엑스"\nurl = "/a\\u0001b"', "쓸 수 없는 글자"),
+    ('id = "x"\nlabel = "엑스"\nurl = "http://[bad/"', "주소"),
+    ('id = "Bad Id"\nlabel = "x"\nurl = "/x"', "id"),
+    ('id = "x"\nlabel = ""\nurl = "/x"', "라벨"),
+    ('id = "x"\nlabel = "x"\nurl = "/x"\nhotkey = "kk"', "hotkey"),
+    ('id = "x"\nlabel = "x"\nurl = "/x"\nhotkey = "i"', "단축키"),      # i = /issues — ui 가 잰다
+    ('id = "ok"\nlabel = "겹침"\nurl = "/x"', "id 가 이미 있다"),          # ui 가 잰다
+])
+def test_bad_site_link_drops_only_that_line(tmp_path, row, word):
+    """틀린 줄만 빠지고 콘솔은 뜬다(이슈 #20434 판 1) — 멀쩡한 줄은 드로어에 남는다."""
+    p = _run(_BAD_CODE, tmp_path, _OK + "[[links]]\n" + row + "\n", WATCHDOG_PLUGINS="")
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got["links"] == ["ok"] and ">멀쩡<" in got["drawer"]
+    [(no, _name, _url, why)] = got["bad"]
+    assert no == 2 and word in why
+
+
+def test_bad_row_between_two_good_rows_keeps_both_in_order(tmp_path):
+    rows = (_OK + '[[links]]\nid = "x"\nlabel = "엑스"\nurl = "javascript:alert(1)"\n'
+            '[[links]]\nid = "ok2"\nlabel = "둘째"\nurl = "https://192.0.2.2/"\n')
+    p = _run(_BAD_CODE, tmp_path, rows, WATCHDOG_PLUGINS="")
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got["links"] == ["ok", "ok2"] and got["drawer"].index(">멀쩡<") < got["drawer"].index(">둘째<")
+    assert [b[0] for b in got["bad"]] == [2]
+
+
+def test_site_rows_with_the_same_hotkey_drop_the_second(tmp_path):
+    rows = (_OK.replace('url = "https://192.0.2.1/"\n', 'url = "https://192.0.2.1/"\nhotkey = "j"\n')
+            + '[[links]]\nid = "dup"\nlabel = "겹침 단축키"\nurl = "https://192.0.2.2/"\nhotkey = "j"\n')
+    p = _run(_BAD_CODE, tmp_path, rows, WATCHDOG_PLUGINS="")
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got["links"] == ["ok"]
+    [(no, _name, _url, why)] = got["bad"]
+    assert no == 2 and "단축키" in why
+
+
+def test_bad_site_link_reports_name_and_written_url(tmp_path):
+    row = '[[links]]\nid = "x"\nlabel = "엑스"\nurl = "javascript:alert(1)"\n'
+    p = _run(_BAD_CODE, tmp_path, row, WATCHDOG_PLUGINS="")
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got["bad"][0][:3] == [1, "엑스", "javascript:alert(1)"]
+
+
+def test_links_that_is_not_a_table_list_is_dropped_whole(tmp_path):      # links = "/x"
+    p = _run(_BAD_CODE, tmp_path, 'links = "/x"\n', WATCHDOG_PLUGINS="")
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got["links"] == []
+    [(no, _name, _url, why)] = got["bad"]
+    assert no == 0 and "[[links]]" in why
+
+
+def test_broken_toml_still_refuses_start(tmp_path):                      # '[[links]\n' → returncode != 0
+    p = _run("import config", tmp_path, "[[links]\n")
     assert p.returncode != 0
     assert str(tmp_path / "site.toml") in p.stderr
-    for row in ('[[links]]\nid = "Bad Id"\nlabel = "x"\nurl = "/x"\n',
-                '[[links]]\nid = "x"\nlabel = ""\nurl = "/x"\n',
-                '[[links]]\nid = "x"\nlabel = "x"\nurl = "/x"\nhotkey = "kk"\n',
-                'links = "/x"\n'):
-        p = _run("import config", tmp_path, row)
-        assert p.returncode != 0, row
 
 
-def test_site_link_taking_a_screen_letter_refuses_start(tmp_path):
-    clash = '[[links]]\nid = "x"\nlabel = "엑스"\nurl = "/x"\nhotkey = "i"\n'   # i = /issues
-    p = _run("import ui", tmp_path, clash)
-    assert p.returncode != 0
-    assert "단축키" in p.stderr
+def test_cli_import_survives_bad_link(tmp_path):                         # config 는 모든 CLI 가 싣는다 — 말 없이 든다
+    row = '[[links]]\nid = "x"\nlabel = "엑스"\nurl = "/a\\u0001b"\n'
+    p = _run("import config; print(len(config.SITE_LINKS), len(config.SITE_LINK_BAD))", tmp_path, row)
+    assert p.returncode == 0 and p.stderr == ""
+    assert p.stdout.strip() == "0 1"
+
+
+def test_bad_team_admin_link_is_dropped_with_no_zero(tmp_path):
+    """팀 서버 관리 줄이 걸려도 뜬다 — 번호 0. 바깥 글자 하나로 모든 화면이 500 이 되지 않게(주소 검사는 공유)."""
+    p = _run(_BAD_CODE, tmp_path, '[team]\nurl = "https://192.0.2.2/a\\u0001b/"\n', WATCHDOG_PLUGINS="")
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert "team-admin" not in got["links"]
+    [(no, name, _url, why)] = got["bad"]
+    assert no == 0 and name == "팀 서버 관리" and "쓸 수 없는 글자" in why
+
+
+def test_link_problem_is_shared_with_plugin_rows(ext_state):
+    """`reg.link` 줄도 같은 주소 검사를 받는다 — 제어 문자는 `ui.addr` 를 터뜨린다."""
+    with pytest.raises(ValueError, match="쓸 수 없는 글자"):
+        ui.check_ext_links([_link("t2", url="/a\x01b", hotkey="")])
+    with pytest.raises(ValueError, match="주소"):
+        ui.check_ext_links([_link("t2", url="http://[bad/", hotkey="")])
+
+
+def test_report_site_links_emits_once_with_a_line_per_row(monkeypatch):
+    import console
+    import notify
+    calls = []
+    monkeypatch.setattr(ui, "SITE_LINK_BAD", [(2, "엑스", "javascript:x", "URL 이 틀렸다"), (3, "", "", "id 가 이미 있다")])
+    monkeypatch.setattr(notify, "emit", lambda kind, title, **kw: calls.append((kind, title, kw)))
+    console._report_site_links()
+    [(kind, title, kw)] = calls
+    assert kind == "other" and "2줄" in title
+    assert kw["body"].splitlines() == ["2번째 줄 엑스 — URL 이 틀렸다", "3번째 줄  — id 가 이미 있다"]
+    assert kw["url"] == "/settings#sec-skipped" and kw["lane"] == "alert" and kw["prio"] == 4
+    assert kw["dedup"].startswith("site-links:")
+
+
+@pytest.mark.parametrize("url", [
+    "javascript:alert(1)?token=abc",
+    "/a\x01b?token=abc",
+    "http://[bad/?token=abc",
+])
+def test_refusal_reason_and_notification_carry_no_address(monkeypatch, url):
+    """까닭은 알림으로 Discord·폰에 나간다 — 주소의 `?token=` 이 따라가면 안 된다(이슈 #20434)."""
+    import config
+    import console
+    import notify
+    why = config.link_problem("x", "엑스", url, "")
+    assert why and "abc" not in why and "token" not in why
+    calls = []
+    monkeypatch.setattr(ui, "SITE_LINK_BAD", [(2, "엑스", url, why)])
+    monkeypatch.setattr(notify, "emit", lambda kind, title, **kw: calls.append(kw))
+    console._report_site_links()
+    assert "abc" not in calls[0]["body"] and "엑스" in calls[0]["body"]
+
+
+def test_report_site_links_number_zero_is_not_a_line_of_the_file(monkeypatch):
+    """번호 0 은 파일 속 줄이 아니다(팀 서버 관리 줄·`links` 가 표 목록이 아님) — 「0번째 줄」을 적지 않는다."""
+    import console
+    import notify
+    calls = []
+    monkeypatch.setattr(ui, "SITE_LINK_BAD", [(0, "팀 서버 관리", "", "주소 꼴이 아니다"), (0, "", "", "links 는 표 목록이어야 한다")])
+    monkeypatch.setattr(notify, "emit", lambda kind, title, **kw: calls.append((title, kw)))
+    console._report_site_links()
+    [(title, kw)] = calls
+    assert "2줄" in title and "0번째" not in kw["body"]
+    assert kw["body"].splitlines() == ["팀 서버 관리 — 주소 꼴이 아니다", "links 는 표 목록이어야 한다"]
+
+
+def test_report_site_links_is_silent_when_clean_and_survives_emit_error(monkeypatch, capsys):
+    import console
+    import notify
+    calls = []
+    monkeypatch.setattr(notify, "emit", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(ui, "SITE_LINK_BAD", [])
+    console._report_site_links()
+    assert calls == []
+    monkeypatch.setattr(ui, "SITE_LINK_BAD", [(1, "a", "/a", "틀렸다")])
+
+    def boom(*a, **k):
+        raise RuntimeError("알림 죽음")
+    monkeypatch.setattr(notify, "emit", boom)
+    console._report_site_links()                   # 던지지 않는다
+    assert "알림 죽음" in capsys.readouterr().err
 
 
 @pytest.fixture

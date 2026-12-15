@@ -27,7 +27,7 @@ GATE_LABEL = {"quiet": "조용시간", "mute": "끔",
               "superseded": "완주 알림 대체",
               "notice": "낮 묶음", "burst": "몰림 묶음",
               "backoff": "간격 늘림", "seen": "보는 중",
-              "lane": "알림함만"}
+              "lane": "알림함만", "tool": "알림함만(바깥 도구)"}
 # 게이트를 지났는데 못 보낸 알림의 꼬리 낱말(`--danger`) — 보낸 알림(옛 「발송」 알약)에는 아무것도 안 단다.
 SEND_FAIL_WORD = "못 보냄"
 
@@ -42,7 +42,7 @@ KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
               "mail_draft": "초안 체류", "license": "라이선스",
               "ddl_drift": "DDL 사본",
               "hz_advisory": "Hazelcast 권고",
-              "spawn": "판 밖 발사",
+              "spawn": "바로 띄움",
               "coord": "이슈 조정자",
               "pan_check": "판 장부 점검",
               "steward": "이슈 정리자",

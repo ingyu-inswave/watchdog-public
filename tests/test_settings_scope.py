@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import defaults
 import hotkeys
+import mylinks
 import mymenu
 import people
 import settings_page
@@ -42,19 +43,24 @@ SCOPES = {
     "update.auto_check": "team", "update.check_every": "team",
     "subagent.brake_cut": "team", "subagent.brake_step": "team", "subagent.brake_scope": "team",   # subagent 맥락(이슈 #20341)
     "subagent.read_rule": "team", "subagent.ux_round": "team",
+    "usage.team_share": "team",                                 # 사용량 팀에 보내기(이슈 #20436 판 4)
+    "usage.period": "person",                                   # 사용량 화면 첫 기간(이슈 #20436)
     "sessions.cost_view": "person", "issues.row_title_lines": "person",
     "issues.order_stall": "person", "issues.order_urgent": "person", "issues.order_human": "person",
     "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
+    "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
     "repo.pick_advance": "person",
     "view.fz_desk": "person", "view.fz_phone": "person", "view.theme": "person",
     "mine.proj_order": "person",
     "mine.week_lead": "person",
+    "tool.notify": "person",                                    # 바깥 도구 알림(이슈 #20434 판 2)
     "stagemap.base_days": "team", "stagemap.base_pct": "team",      # 이슈 스카이라인(이슈 #20328 판 2)
     "stagemap.wall_night": "team", "stagemap.wall_shift": "team",
     "stagemap.window_h": "team", "stagemap.replay_s": "team", "stagemap.skip_lead": "team",     # 다시 보기·전광판 순환(판 3)
     "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
-    "stagemap.wall_replay_s": "team",
+    "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
+    "mark.portal": "team",
 }
 
 
@@ -73,7 +79,7 @@ def test_scope_person_is_exactly_the_person_keys_that_have_a_spec():
         "hk.map", "hk.enabled", "notify.quiet_from", "notify.quiet_to", "notify.quiet_last",
         "notify.mute_kinds", "notify.min_prio", "notify.phone_notice", "notify.digest_at", "notify.deliver",
         "notify.lane.ask", "notify.lane.alert", "notify.lane.result", "notify.lane.log",  # 관심사 갈래(#20415)
-        "menu.mine", "menu.tools"}  # 설계 #1647 8절 「일부러 고치는 시험」 · 「도구 모두」 차례(#20252)
+        "menu.mine", "menu.tools", "links.mine"}  # 내 링크 목록(#20434) · 설계 #1647 8절 「일부러 고치는 시험」 · 「도구 모두」 차례(#20252)
 
 
 def test_plugin_settings_default_to_team_scope():
@@ -105,7 +111,7 @@ def test_every_literal_pref_key_in_the_source_is_a_person_key():
                     and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)):
                 used.add(node.args[1].value)
     assert used <= set(people.PERSON_KEYS), used - set(people.PERSON_KEYS)
-    assert {hotkeys.KEY_MAP, hotkeys.KEY_ON, mymenu.KEY, mymenu.TOOLS_KEY} <= set(people.PERSON_KEYS)  # 상수로 넘기는 셋 — 설계 #1647 8절 「일부러 고치는 시험」
+    assert {hotkeys.KEY_MAP, hotkeys.KEY_ON, mymenu.KEY, mymenu.TOOLS_KEY, mylinks.KEY} <= set(people.PERSON_KEYS)  # 상수로 넘기는 셋 — 설계 #1647 8절 「일부러 고치는 시험」
     for key in people.PERSON_KEYS:
         assert f'"{key}"' in text, key
 
@@ -158,9 +164,9 @@ def test_full_form_writes_every_key_like_before():
     c = tracker.connect()
     try:
         have = {r[0] for r in c.execute("SELECT key FROM setting")}
-        live = {s.key for s in defaults.SPECS if s.group == settings_page.LIVE_GROUP}
+        live = {s.key for s in defaults.SPECS if s.group in settings_page.LIVE_GROUPS}
         assert {s.key for s in defaults.SPECS} - live <= have
-        # 「보기」 칸은 전체 폼이 쓰지 않는다 — 행을 만들면 옛 값 옮기기(이슈 #20317 판단 25)가 막힌다
+        # 바로 거는 칸(「데스크톱 창」·「보기」)은 전체 폼이 쓰지 않는다 — 행을 만들면 옛 값 옮기기(이슈 #20317 판단 25)가 막힌다
         assert live and not live & have
     finally:
         c.close()

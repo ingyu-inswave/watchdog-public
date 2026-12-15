@@ -104,7 +104,7 @@ def test_coord_launch_gate_refuses_a_recheck_fragment(conn):
     _cid, (f1,) = _plan(conn, [("조각1", "—", "opus·high", "대기")])
     at = _put(conn, f1)
     assert coord.launch_gate(conn, f1) == (
-        False, f"조각 #{f1} 은 다시 챙길 날 {recheck.day(at)}이 걸려 있다 — 사람이 띄운다", "", "")
+        False, f"조정 하위 이슈 #{f1} 은 다시 챙길 날 {recheck.day(at)}이 걸려 있다 — 사람이 띄운다", "", "")
     tracker.recheck_clear(conn, f1)
     assert coord.launch_gate(conn, f1)[0]
 

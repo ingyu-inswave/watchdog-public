@@ -174,7 +174,7 @@ def _done_stage(code, counted):
 
 # ── 앞자리 표지와 까닭(5~7절) ──────────────────────────────────────────────
 
-_ASK = ("decision", "card", "perm", "ask", "held")      # 답하면 넘어가는 세션의 물음(6절 차례 1)
+_ASK = ("decision", "card", "perm", "ask", "held", "acct")   # 답하면 넘어가는 세션의 물음(6절 차례 1) — acct 는 계정 확인 창(#20450)
 _PROBLEM_WAIT = ("limit", "blocked")                    # 세션이 멎었고 사람이 손대야 풀린다(5절)
 _TOOL_LINE = re.compile(r"^(?:Running|Ran|Reading|Read|Editing|Edit|Writing|Write|Searching|Search|Bash|Grep|Glob)\b")
 _SUB = re.compile(r"^하위 작업(?: (\d[^·]*?))?(?: · .*)?$")

@@ -18,8 +18,8 @@ from helpers import LiveConsole
 
 def test_fragments_have_no_next_pan(conn):
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    f1 = tracker.create(conn, "조각1", size="S", parent_id=cid)
-    tracker.create(conn, "조각2", size="S", parent_id=cid)
+    f1 = tracker.create(conn, "하위 이슈1", size="S", parent_id=cid)
+    tracker.create(conn, "하위 이슈2", size="S", parent_id=cid)
     assert issues._next_open_pan(conn, f1) is None
     assert issues._next_open_pan(conn, cid) is None
 
@@ -73,10 +73,10 @@ def test_a_nested_coord_issue_cuts_itself_and_below_not_above(conn):
     약하면 후보 거르기가 가려 주지 못하고 s 를 집는다. 트리 안 후보만 있는 모양은 둘이 겹쳐 서로를 가린다."""
     top = tracker.create(conn, "조정 이슈의 부모", size="M")
     c = tracker.create(conn, "중간 조정 이슈", size="L", tags="조정", parent_id=top)
-    f1 = tracker.create(conn, "조각1", size="S", parent_id=c)
-    g = tracker.create(conn, "조각1의 후속", size="S", parent_id=f1)
+    f1 = tracker.create(conn, "하위 이슈1", size="S", parent_id=c)
+    g = tracker.create(conn, "하위 이슈1의 후속", size="S", parent_id=f1)
     gg = tracker.create(conn, "후속의 후속", size="S", parent_id=g)
-    f3 = tracker.create(conn, "조각3", size="S", parent_id=c)
+    f3 = tracker.create(conn, "하위 이슈3", size="S", parent_id=c)
     s = tracker.create(conn, "일반 형제", size="S", parent_id=top)
     for iid in (c, f1, g, gg, f3):
         assert issues._next_open_pan(conn, iid) is None, iid
@@ -88,7 +88,7 @@ def _nested(conn):
     top = tracker.create(conn, "일반 뿌리", size="M")
     c = tracker.create(conn, "중간 조정 이슈", size="L", tags="조정", parent_id=top)
     s2 = tracker.create(conn, "일반 형제", size="S", parent_id=top)
-    f = tracker.create(conn, "조각", size="S", parent_id=c)
+    f = tracker.create(conn, "하위 이슈", size="S", parent_id=c)
     return top, c, s2, f
 
 
@@ -114,8 +114,8 @@ def test_closing_an_ordinary_issue_launches_no_fragment_of_a_nested_coord_issue(
 def test_closing_a_fragment_launches_no_sibling(conn, _isolate_dispatch_run_claude):
     """닫기의 「다음 판 이어발사」가 형제 조각을 안 띄운다 — 발사분 auto_next=1 인데도 `next:` 줄도 없다."""
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    f1 = tracker.create(conn, "조각1", size="S", parent_id=cid)
-    f2 = tracker.create(conn, "조각2", size="S", parent_id=cid)
+    f1 = tracker.create(conn, "하위 이슈1", size="S", parent_id=cid)
+    f2 = tracker.create(conn, "하위 이슈2", size="S", parent_id=cid)
     tracker.add_session(conn, f1, "i1x1", bg_id="abcd1234", auto_next=1)
     code, out = issues.handle_close_api(f1, "끝", no_report="테스트", end="완료")
     assert code == 200, out
@@ -143,8 +143,8 @@ def _refusal(cid, fid):
     읽는 말이 조용히 달라지지 않게 글자를 이 파일이 쥔다. `cid` 는 조정 이슈, `fid` 는 조각이다. 명령은 이 파일의 다른
     세션 안내처럼 `config.CLI_BIN` 전체 경로다 — 세션의 PATH 에 bin 이 없다."""
     bin_ = config.CLI_BIN
-    return ("조각은 이어가지 않는다 — 조각은 닫아라. 남은 일은 "
-            f'`{bin_}/issue-log {cid} "[조각 #{fid} 발견] <요지>"` 로 남기면 이슈 조정자가 새 조각으로 띄운다'
+    return ("조정 하위 이슈는 이어가지 않는다 — 하위 이슈는 닫아라. 남은 일은 "
+            f'`{bin_}/issue-log {cid} "[조각 #{fid} 발견] <요지>"` 로 남기면 이슈 조정자가 새 하위 이슈로 띄운다'
             f'(먼저 남기고 `{bin_}/issue-close {fid} "<요약>" --end 절단` — 합격선을 다 닫았으면 `완료`). '
             f"결정을 기다릴 거면 `{bin_}/issue-wait-decision {fid}` 를 달고 멈춰라.")
 
@@ -154,7 +154,7 @@ def test_fragment_tail_routes_findings_to_the_coord_issue():
     assert 'issue-log 900 "[조각 #902 발견]' in tail
     assert "이슈 조정자에게 따로 보고하지 마라" in tail
     # 일반 판 밖 발사 규칙·금지 줄은 빠지고 조각 줄이 실린다(PF-B1) — 금지 문구가 `--now` 를 이름으로 박는다.
-    assert issues._SPAWN_RULE not in tail and "이 세션은 판 밖 발사로 떴다" not in tail
+    assert issues._SPAWN_RULE not in tail and "이 세션은 `issue-new --now` 로 떴다" not in tail
     assert "issue-new" not in tail
     assert issues._FRAG_SPAWN in tail
     assert tail.index("조정 이슈 #900") < tail.index("issue-log 900")
@@ -167,15 +167,15 @@ def test_fragment_tail_routes_findings_to_the_coord_issue():
 # 조각 갈래가 세션에 주는 지시 전부 — 한 줄씩. 글이 바뀌거나 빠지면 세션이 받는 지시가 조용히 달라진다. 같은 말은
 # 한 번만 한다 — 발견 줄·닫기·결정 표식 안내는 서버 거절과 같은 말(`_refusal`)이 이 자리에서 맡는다(이슈 #883).
 _FRAG_PIECES = (
-    "## 이 판을 끝내는 법 (조정 이슈 #900 의 조각)\n- 이슈 조정자가 원장으로 조각을 굴린다",
+    "## 이 판을 끝내는 법 (조정 이슈 #900 의 하위 이슈)\n- 이슈 조정자가 원장으로 하위 이슈를 굴린다",
     # 합격선은 발사문 위 이슈 본문에 실려 꼬리는 그 구획을 가리키기만 한다(이슈 #1674)
-    " — 이 조각 합격선(이슈 조정자가 박음)은 위 이슈 본문의 「## 합격선」 구획",
-    ".\n- 판 밖 발견(이 조각 합격선 밖의 결함·정리거리)과 머지 뒤 남은 일은 후속 이슈로 만들지 마라. "
+    " — 이 하위 이슈 합격선(이슈 조정자가 박음)은 위 이슈 본문의 「## 합격선」 구획",
+    ".\n- 판 밖 발견(이 하위 이슈 합격선 밖의 결함·정리거리)과 머지 뒤 남은 일은 후속 이슈로 만들지 마라. "
     + _refusal(900, 902) + "\n",
     "- 머지할 브랜치가 있으면 merge-request 를 먼저 등록한 뒤 issue-close 로 닫아라(`--end <완료|절단|인계>` 필수). ",
     "이슈 조정자에게 따로 보고하지 마라 — 닫힘·머지·결정 필요는 관제소가 전한다.\n",
     # 후속 안내가 조각에 안 맞는 까닭 — 조각의 issue-followup 은 갈래를 가리지 않고 거절된다.
-    "- `issue-followup`(`--wait-merge`·`--wait-push` 포함)은 조각에 안 맞는다 — 관제소가 어느 갈래든 위 문구로 409 거절한다.\n",
+    "- `issue-followup`(`--wait-merge`·`--wait-push` 포함)은 조정 하위 이슈에 안 맞는다 — 관제소가 어느 갈래든 위 문구로 409 거절한다.\n",
 )
 
 
@@ -187,7 +187,7 @@ def test_fragment_tail_pins_every_instruction():
     # 합격선이 없으면 합격선 되비침 줄(둘째 조각)만 빠지고 나머지는 그대로다
     bare = prompt_pieces.fill_machine(issues.followup_block(902, 70, False, fragment_of=900))   # 세션이 받는 꼴
     echo = _FRAG_PIECES[1]
-    assert "이 조각 합격선(이슈 조정자가 박음)" not in bare
+    assert "이 하위 이슈 합격선(이슈 조정자가 박음)" not in bare
     assert "".join(p for p in _FRAG_PIECES if p != echo) in bare
 
 
@@ -224,7 +224,7 @@ def test_the_prompt_body_of_a_non_fragment_keeps_the_continuation_reason(conn):
     cid, fid = _frag(conn, scoped=False)
     plain = tracker.create(conn, "일반", size="M")
     for iid in (plain, tracker.create(conn, "일반의 후속", size="M", parent_id=plain),
-                tracker.create(conn, "조각의 후속", size="S", parent_id=fid), cid):
+                tracker.create(conn, "하위 이슈의 후속", size="S", parent_id=fid), cid):
         flat = " ".join(issues.session_prompt(tracker.get(conn, iid)).split())
         assert _SCOPE_WHY_PLAIN in flat and _SCOPE_WHY_FRAGMENT not in flat, iid
         assert "「고객 실행 조건」" in flat and "--avoid" in flat, iid     # 두 칸 지시(이슈 #1477)
@@ -242,7 +242,7 @@ def test_the_prompt_body_of_a_fragment_with_a_scope_has_no_scope_instruction(con
 def test_fragment_branch_comes_before_next_pan_and_scope(kw):
     """조각 갈래가 다음 판·합격선 갈래보다 앞이다 — 어느 쪽이 같이 와도 조각 줄이 이긴다."""
     tail = issues.followup_block(902, 70, False, fragment_of=900, **kw)
-    assert "(조정 이슈 #900 의 조각)" in tail
+    assert "(조정 이슈 #900 의 하위 이슈)" in tail
     assert "다음 판 #" not in tail and "같은 이슈에 다음 회차를 이어붙인다" not in tail
     assert 'issue-log 9 "[잔여]' not in tail
 
@@ -277,7 +277,7 @@ def _launch_prompt(conn, calls, iid, how):
 @pytest.mark.parametrize("how", ["auto", "manual"])
 def test_launch_prompt_of_a_fragment_carries_the_branch(conn, _isolate_dispatch_run_claude, how):
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    fid = tracker.create(conn, "조각", size="S", parent_id=cid)
+    fid = tracker.create(conn, "하위 이슈", size="S", parent_id=cid)
     prompt = _launch_prompt(conn, _isolate_dispatch_run_claude, fid, how)
     assert f"[조각 #{fid} 발견]" in prompt and "다음 판 #" not in prompt
     assert issues._FRAG_SPAWN in prompt and issues._SPAWN_RULE not in prompt
@@ -299,7 +299,7 @@ def test_a_fragment_launches_past_the_chain_backstop(conn, _isolate_dispatch_run
     """PF-F8b — 백스톱은 트리 전체를 센다. 조각이 12개를 넘으면 조각 발사·결정 재개가 전부
     launch-skipped 가 되니, 조각은 백스톱을 건너뛴다(조각 수는 원장 상한이 묶는다)."""
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    frags = [tracker.create(conn, f"조각 {k}", size="S", parent_id=cid)
+    frags = [tracker.create(conn, f"하위 이슈 {k}", size="S", parent_id=cid)
              for k in range(issues.MAX_AUTO_CHAIN + 1)]
     assert len(tracker.chain_of(conn, frags[-1])) > issues.MAX_AUTO_CHAIN   # 전제: 백스톱이 걸릴 자리
     for fid in (frags[0], frags[-1]):
@@ -323,10 +323,10 @@ def test_a_fragment_follow_up_is_still_subject_to_the_chain_backstop(conn, _isol
     """백스톱 면제가 직접 조각뿐인 것은 일부러다 — 합격선 없는 후손은 `issue-followup` 으로 자식을 스스로
     늘릴 수 있어 트리 백스톱이 그 유일한 그물이다. 조각의 후속은 같은 트리여도 종전대로 접힌다."""
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    f1 = tracker.create(conn, "조각1", size="S", parent_id=cid)
-    g = tracker.create(conn, "조각1의 후속", size="S", parent_id=f1)
+    f1 = tracker.create(conn, "하위 이슈1", size="S", parent_id=cid)
+    g = tracker.create(conn, "하위 이슈1의 후속", size="S", parent_id=f1)
     for k in range(issues.MAX_AUTO_CHAIN):
-        tracker.create(conn, f"조각 {k + 2}", size="S", parent_id=cid)
+        tracker.create(conn, f"하위 이슈 {k + 2}", size="S", parent_id=cid)
     assert len(tracker.chain_of(conn, g)) > issues.MAX_AUTO_CHAIN
     line = issues._auto_launch(conn, g, {}, auto_next=False)
     assert line.startswith("launch-skipped"), line
@@ -341,7 +341,7 @@ _SCOPE = "- 안: 원장 헬퍼\n- 밖: 발사 가드"
 def _frag(conn, scoped=True):
     """조정 이슈와 그 밑 조각 하나 — (조정 이슈 번호, 조각 번호). 합격선 구획은 조정자가 `issue-scope` 로 박는 꼴이다."""
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    fid = tracker.create(conn, "조각", body=issues.apply_scope("", _SCOPE) if scoped else "",
+    fid = tracker.create(conn, "하위 이슈", body=issues.apply_scope("", _SCOPE) if scoped else "",
                          size="S", parent_id=cid)
     return cid, fid
 
@@ -456,7 +456,7 @@ def test_a_fragments_own_child_is_not_a_fragment(conn, scoped, first, made):
     """조각 판정은 직접 부모(`coord.parent_coord`)뿐이다 — 조각의 자식(조정 이슈의 손자)은 조각이 아니라서 종전대로
     잇거나 새 번호를 딴다. 거절이 조각 트리 전체로 번지면 후속을 못 만드는 조각의 손자가 막힌다."""
     _cid, fid = _frag(conn)
-    gid = tracker.create(conn, "조각의 후속", body=issues.apply_scope("", _SCOPE) if scoped else "",
+    gid = tracker.create(conn, "하위 이슈의 후속", body=issues.apply_scope("", _SCOPE) if scoped else "",
                          size="S", parent_id=fid)
     before = _issue_count(conn)
     code, text = issues.handle_handoff_api(gid, "잔여", "상세")

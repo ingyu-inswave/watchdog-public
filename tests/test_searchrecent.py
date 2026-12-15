@@ -156,6 +156,21 @@ def test_recent_is_latest_first_and_one_row_per_key():
     assert searchrecent.recent_queries(None, now=NOW) == ["aa", "bb"]
 
 
+def test_seed_reads_each_repo_spec_once(monkeypatch):
+    """`config.merge_repo` 는 spec 을 통째로 베낀다(deepcopy) — 행마다 부르면 옛 최근 파일 500행에 CPU 40ms 라, 질의마다
+    한 번 도는 `query_marks` 가 빠른 줄의 마감 30ms 를 다 먹었다(이슈 #20443). 모르는 저장소도 한 번만 묻는다."""
+    c = tracker.connect()
+    c.executemany("INSERT INTO code_recent(repo, path, at) VALUES(?, ?, ?)",
+                  [(r, f"src/F{i}.java", time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW - i)))
+                   for i in range(20) for r in ("edge", "nope")])
+    c.commit()
+    c.close()
+    real, asked = searchrecent.config.merge_repo, []
+    monkeypatch.setattr(searchrecent.config, "merge_repo", lambda k, **kw: asked.append(k) or real(k, **kw))
+    mru, _picked = searchrecent.query_marks(None, "ab", now=NOW)
+    assert len(mru) == 20 and sorted(asked) == ["edge", "nope"]
+
+
 def test_seed_from_code_recent():
     """사람 없는 기록은 옛 `code_recent`·`code_query_recent` 를 씨앗으로 합쳐 읽는다."""
     c = tracker.connect()

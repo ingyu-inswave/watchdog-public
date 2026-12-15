@@ -94,7 +94,7 @@ def test_script_uses_form_type_and_base():
 
 def test_menu_row_and_hotkey():
     paths = [p for p, _l, _i in ui.SUBNAV["/issues"]]
-    assert ("/dbbench", "DB 작업대", "database") in ui.SUBNAV["/issues"]
+    assert ("/dbbench", "DB", "database") in ui.SUBNAV["/issues"]
     assert paths.index("/dbbench") > paths.index("/live")
     assert ui.HOTKEY_DEFAULTS["/dbbench"] == "e"       # EdgeSquare `/db` 를 걷어 빈 `e` 를 잇는다(이슈 #20190)
 
@@ -631,7 +631,7 @@ def test_screen_follows_and_has_no_scope_line(scoped):
     finally:
         ui.set_request_path(None)
     text = scope_picker.follows_text()
-    assert "머지 큐 · DB 작업대 · 메뉴 숫자" in text
+    assert "머지 큐 · DB · 메뉴 숫자" in text
 
 
 def _repo_probe(first, stored, events):

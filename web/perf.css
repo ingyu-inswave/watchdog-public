@@ -156,6 +156,8 @@
 .pf .pt th[aria-sort] button{color:var(--text)}
 .pf .pt td{height:32px;padding:0 8px;border-bottom:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:calc(20px * var(--uz, 1))}
 .pf .pt tr.prow{cursor:pointer}
+.pf .pt a.iss{color:inherit;text-decoration:none}
+.pf .pt a.iss:hover{text-decoration:underline}
 .pf .pt tr.prow:hover td{background:var(--surface-2)}
 .pf .pt tr.prow[aria-expanded=true] td{background:var(--sel-bg)}
 .pf .pt tr.prow:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}

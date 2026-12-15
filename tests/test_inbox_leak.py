@@ -315,6 +315,10 @@ def test_no_new_raw_list_queries():
         # 지워도 되는지 재는 자리라 조각 꼴 후속도 붙은 것으로 세야 한다 — 뷰로 세면 조각만 달린 이슈를 지워 조각이 없는
         # 부모를 가리킨다. 정확성은 `test_mine_add.py::test_undo_refuses_followup` 가 조각 후속을 두고 잰다.
         ("tools/watchdog/mineadd.py", "_undo"),
+        # 이슈 #20434 판 2 — 바깥 도구 문의 같은 열쇠 찾기(`source=?` 한 건). 목록이 아니라 유니크 색인(`source<>''`, 부류
+        # 무관)에 부딪히지 않으려는 단건 조회라 조각으로 바뀐 도구 이슈도 봐야 한다. 정확성은
+        # `test_tooldoor.py::test_same_key_after_issue_became_idea` 가 지킨다.
+        ("tools/watchdog/tracker.py", "row_by_source_any_kind"),
     }
     bad = []
     for path in _leak_scan_files():

@@ -156,7 +156,7 @@ def _check_origin(conn, origin, day):
     import coord
     parent = coord.parent_coord(conn, origin, row)
     if parent:
-        return row, f"발견처 #{origin} 은 조정 이슈 #{parent} 의 조각이다 — 발견은 이슈 조정자에게 넘긴다"
+        return row, f"발견처 #{origin} 은 조정 이슈 #{parent} 의 하위 이슈다 — 발견은 이슈 조정자에게 넘긴다"
     return row, None
 
 
@@ -509,7 +509,7 @@ def _approve_inputs(conn, fields):
     if not _DRAFT_RE.fullmatch(f["draft"]):
         return f"안번호는 원장의 「안k」 꼴이다(받은 값 {f['draft']!r})"
     if not f["title"]:
-        return "조각 제목이 비었다"
+        return "하위 이슈 제목이 비었다"
     if not f["why"]:
         return "근거가 비었다 — --why 로 합격선 안인 까닭을 줘라"
     if f["size"] not in tracker.SIZES:
@@ -561,7 +561,7 @@ def _check_approve(conn, coord_iid, f, sid, day):
     if why:
         return ("상한", why)
     why = _check_risk(row, coord_iid, "\n".join((f["title"], f["body"], f["why"])), where="조정 이슈",
-                      writing="조각 글")
+                      writing="하위 이슈 글")
     if why:
         return ("위험", why)
     if f["size"] not in APPROVE_SIZES:
@@ -599,7 +599,7 @@ def _same_work(conn, coord_iid, row, draft, title):
     n = hit[0]
     if n in in_ledger:
         return f"「{title}」 는 이미 원장의 #{n} 이다 — 다시 승인하지 말고 원장에서 겹치는 {draft} 를 지워라"
-    return f"같은 제목의 열린 조각 #{n} 이 원장에 아직 없다 — 다시 승인하지 말고 원장의 {draft} 를 #{n} 로 써라"
+    return f"같은 제목의 열린 하위 이슈 #{n} 이 원장에 아직 없다 — 다시 승인하지 말고 원장의 {draft} 를 #{n} 로 써라"
 
 
 def approve(conn, coord_iid, fields, sid, *, now=None, bin_=""):
@@ -631,7 +631,7 @@ def approve(conn, coord_iid, fields, sid, *, now=None, bin_=""):
         new = tracker.create(conn, title, body=f["body"], size=f["size"], parent_id=coord_iid,
                              tags=tracker.norm_tags(tags))
         if not new:
-            raise RuntimeError("조각 이슈를 만들지 못했다")
+            raise RuntimeError("조정 하위 이슈를 만들지 못했다")
         done.append(f"#{new} 생성(hold:no-launch·위임대기)")
         for d in deps:
             reason = tracker.add_dep(conn, new, d)
@@ -639,7 +639,7 @@ def approve(conn, coord_iid, fields, sid, *, now=None, bin_=""):
                 raise RuntimeError(f"#{new} 에 선행 #{d} 를 달지 못했다: {reason}")
             done.append(f"선행 #{d}")
         _did, seq = decisions.record_self_decision(
-            conn, coord_iid, title=f"새 조각 {draft} 승인",
+            conn, coord_iid, title=f"새 하위 이슈 {draft} 승인",
             chose=f"이대로 — {repo_state.josa(f'#{new}', '을', '를')} 만들고 보류 풀림 뒤 띄운다", over=APPROVE_OVER, why=f["why"])
         done.append(f"결정 {coord_iid}.{seq}")
         tracker.add_log(conn, coord_iid, f"{HEAD} {APPROVE_KIND} {draft} → #{new} 「{title}」")

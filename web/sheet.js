@@ -38,17 +38,14 @@
   }
 
   /* ── 목록 읽기 ──────────────────────────────────────────────────────── */
-  /* EXT: 드로어 「바로가기」 절의 바깥 링크(`target=_blank` — 사이트 `[[links]]`·플러그인 링크·code-server `/o`). 화면 목록이
-     아니라 시트의 「바로가기」 절에만 선다(이슈 #2308 — 폰은 햄버거를 걷어 드로어로 가는 길이 없다). */
-  var GROUPS = [], LOOSE = [], INDEX = {}, FIRST = {}, EXT = [];
-  function extRec(el){
-    if (el.target !== '_blank') return false;
-    EXT.push({ href: el.getAttribute('href') || '', label: labelOf(el) });
-    return true;
-  }
+  /* 드로어 「바로가기」 절의 바깥 링크(`target=_blank` — 내 링크·사이트 `[[links]]`·플러그인 링크·code-server `/o`)는 화면 목록이
+     아니라 시트의 「바로가기」 절에만 선다(이슈 #2308 — 폰은 햄버거를 걷어 드로어로 가는 길이 없다). 여기 담아 두지 않고 시트를 열
+     때마다 `extHtml` 이 드로어에서 읽는다 — 설정 화면의 「내 링크」 카드가 화면을 새로 열지 않고 그 절만 갈아 끼운다(이슈 #20434). */
+  var GROUPS = [], LOOSE = [], INDEX = {}, FIRST = {};
+  function isExt(el){ return el.target === '_blank'; }
   function readMenu(){
     var byPath = {};
-    GROUPS = []; LOOSE = []; INDEX = {}; EXT = [];
+    GROUPS = []; LOOSE = []; INDEX = {};
     if (TEAM) { readTeamMenu(); return; }
     Array.prototype.forEach.call(navEl.querySelectorAll('a[href]'), function(a){
       var href = a.getAttribute('href') || '';
@@ -60,12 +57,12 @@
     Array.prototype.forEach.call(drawer.children, function(el){
       if (el.classList && el.classList.contains('dsect')) {
         /* `data-g` 없는 절(바로가기)은 그룹이 아니다 — 그 아래 항목은 콘솔 밖 외부 URL 이라
-           그룹 칸으로 실으면 안 된다(시트 「바로가기」 절 `EXT` 가 새 탭 링크로 따로 싣는다). */
+           그룹 칸으로 실으면 안 된다(시트 「바로가기」 절 `extHtml` 이 새 탭 링크로 따로 싣는다). */
         cur = byPath[el.getAttribute('data-g') || ''] || null;
         return;
       }
       if (el.tagName !== 'A' || !el.classList.contains('ditem')) return;
-      if (extRec(el)) return;
+      if (isExt(el)) return;
       var href = el.getAttribute('href') || '';
       if (href.charAt(0) !== '/') return;
       var rec = { path: href, label: labelOf(el), icon: iconOf(el) };
@@ -78,7 +75,7 @@
 
   /* 팀 메뉴 읽기 — 첫 단계는 하단 탭의 링크 넷이고, 묶음은 드로어의 묶음 머리(`.dsect[data-g]`, 글자만)와 그
      아래 줄이다. 빠른 이동의 고정 칸은 `data-quick` 줄(맡길 거리·검색)이고 첫 단계 넷은 거른다(결정 28·47).
-     바깥 바로가기(`target=_blank`)는 묶음 칸이 아니라 시트 「바로가기」 절(`EXT`)에 새 탭 링크로 선다 — 개인 시트와 같다.
+     바깥 바로가기(`target=_blank`)는 묶음 칸이 아니라 시트 「바로가기」 절(`extHtml`)에 새 탭 링크로 선다 — 개인 시트와 같다.
      mine: 고른 줄은 드로어 직계 `a.ditem` 가운데 `.sub` 가 아닌 것이고 문서 순서가 고른 순서다(`PICKS`, 하단 탭 앞 넷 포함).
      끝 줄 「내 메뉴 고치기」(`data-edit`)는 바닥 단추 몫이라 `EDIT` 에만 담는다 — 바로가기 절이 없는 설치에서는 끝 줄 앞
      절이 마지막 묶음이라, 거르지 않으면 그 묶음(시스템 묶음) 칸으로 섞인다. */
@@ -97,7 +94,7 @@
         return;
       }
       if (el.tagName !== 'A' || !el.classList.contains('ditem')) return;
-      if (extRec(el)) return;
+      if (isExt(el)) return;
       var href = el.getAttribute('href') || '';
       if (href.charAt(0) !== '/') return;
       var rec = { path: href, label: labelOf(el), icon: iconOf(el) };
@@ -199,11 +196,13 @@
      로그인의 아이디 · 역할 줄과 로그아웃 폼(`ui._team_me`, 드로어 `.dme`)은 드로어 DOM 을 그대로 옮겨 싣는다 — 폼 주소와
      CSRF 칸을 여기서 다시 짓지 않는다(드로어가 원천이다). `head` 가 참이면 절 머리에 아이콘을 단다(개인 전 화면 시트 꼴). */
   function extHtml(head){
-    if (!EXT.length) return '';
+    var ext = Array.prototype.filter.call(drawer.children, function(el){
+      return el.tagName === 'A' && el.classList.contains('ditem') && isExt(el); });
+    if (!ext.length) return '';
     return '<div class="ssect">' + (head ? ic('arrow_right_alt') : '') + '바로가기</div>' +
-      '<div class="slist">' + EXT.map(function(c){
-        return '<a class="sli" href="' + esc(c.href) + '" target="_blank" rel="noopener">' +
-          esc(c.label) + '</a>'; }).join('') + '</div>';
+      '<div class="slist">' + ext.map(function(el){
+        return '<a class="sli" href="' + esc(el.getAttribute('href') || '') + '" target="_blank" rel="noopener">' +
+          esc(labelOf(el)) + '</a>'; }).join('') + '</div>';
   }
   /* 맨 아래 「보는 저장소」 줄(이슈 #20179 판 4 작업 7, r2 판단 5) — 이름은 드로어 고르개(`.dscope`)에서 읽고 「· 다른 n」은 메뉴 숫자
      스크립트(web/menucnt.js)가 채운다. 누르면 고르개 판(web/scope.js 가 `data-scope-open` 을 받아 이 시트 자리에 연다) */

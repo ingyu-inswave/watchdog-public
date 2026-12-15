@@ -79,6 +79,101 @@ def _ctype(h):
     return (h.get("content-type") or "").split(";")[0]
 
 
+HIJACK = ("def page(path, q, token=''):\n    return 200, '<p>hijack</p>', None\n"
+          "def register(reg):\n    reg.{call}\n")
+
+
+@pytest.mark.parametrize("call, taken", [("get('/issues', page)", "/issues"), ("post('/settings', page)", "/settings"),
+                                         ("get('/infra', page)", "/infra"), ("get('/field', page)", "/field")])
+def test_plugin_cannot_hijack_a_core_screen_address(tmp_path, monkeypatch, call, taken):
+    """라우트 표는 손으로 가르는 핵심 화면보다 먼저 맞는다 — 핵심 메뉴 주소를 등록한 플러그인은 그것만 꺼지고
+    표에는 아무 행도 안 남는다. 다른 플러그인은 그대로 실린다."""
+    monkeypatch.setattr(console, "GET_ROUTES", routes.Registry(console.GET_ROUTES.routes()))
+    monkeypatch.setattr(console, "POST_ROUTES", routes.Registry(console.POST_ROUTES.routes()))
+    before = (len(console.GET_ROUTES.routes()), len(console.POST_ROUTES.routes()))
+    for name, src in (("grab929", HIJACK.format(call=call)), ("fine929", FAKE)):
+        d = tmp_path / "plugins" / name
+        d.mkdir(parents=True)
+        (d / "plugin.py").write_text(src, encoding="utf-8")
+    path = list(sys.path)
+    try:
+        res = plugin_registry.load_all(plugin_registry.Host(
+            route=console._plugin_route,
+            tables={"GET": console.GET_ROUTES, "POST": console.POST_ROUTES},
+            check_menu=lambda items: None, add_menu=lambda items: None),
+            plugins_dir=str(tmp_path / "plugins"), env={}, configured=None)
+    finally:
+        sys.path[:] = path
+    got = {r.name: r for r in res}
+    assert got["grab929"].state == "failed" and f"핵심 화면 주소를 가로챈다: {taken}" in got["grab929"].reason
+    assert got["fine929"].state == "loaded"
+    assert console.GET_ROUTES.resolve("GET", taken) is None and console.POST_ROUTES.resolve("POST", taken) is None
+    assert (len(console.GET_ROUTES.routes()), len(console.POST_ROUTES.routes())) == (before[0] + 3, before[1] + 1)
+    for name in ("grab929", "fine929"):
+        sys.modules.pop(f"wdplugin_{name}", None)
+
+
+@pytest.mark.parametrize("call, taken", [("prefix('/issues/', page)", "/issues/"), ("get('/issues/5', page)", "/issues/"),
+                                         ("post('/inbox/x', page)", "/inbox/"), ("prefix('/batch/', page)", "/batch/"),
+                                         ("prefix('/decisions/', page)", "/decisions/"),
+                                         ("post('/decisions/x', page)", "/decisions/"),
+                                         ("get('/api/whatever', page)", "/api/"), ("get('/sw.js', page)", "/sw.js"),
+                                         ("get('/favicon.ico', page)", "/favicon.ico"), ("post('/op', page)", "/op"),
+                                         ("get('/mark/batch', page)", "/mark/"),
+                                         ("get('/search', page)", "/search"), ("prefix('/search/', page)", "/search/"),
+                                         ("prefix('/i', page)", None)])
+def test_plugin_cannot_hijack_a_core_subtree(tmp_path, monkeypatch, call, taken):
+    """핵심이 손으로 가르는 하위 주소 묶음(`CORE_SUBTREES`)은 접두로 덮어도, 그 아래 정확 주소로도 못 건다.
+    (`/i` 같은 접두는 `/` 로 안 끝나 등록 자체가 거절 — 이유는 다르다.)"""
+    monkeypatch.setattr(console, "GET_ROUTES", routes.Registry(console.GET_ROUTES.routes()))
+    monkeypatch.setattr(console, "POST_ROUTES", routes.Registry(console.POST_ROUTES.routes()))
+    d = tmp_path / "plugins" / "grab929"
+    d.mkdir(parents=True)
+    (d / "plugin.py").write_text(HIJACK.format(call=call), encoding="utf-8")
+    path = list(sys.path)
+    try:
+        res = plugin_registry.load_all(plugin_registry.Host(
+            route=console._plugin_route,
+            tables={"GET": console.GET_ROUTES, "POST": console.POST_ROUTES},
+            check_menu=lambda items: None, add_menu=lambda items: None),
+            plugins_dir=str(tmp_path / "plugins"), env={}, configured=None)
+    finally:
+        sys.path[:] = path
+        sys.modules.pop("wdplugin_grab929", None)
+    assert res[0].state == "failed"
+    if taken:
+        assert f"핵심 화면 주소를 가로챈다: {taken}" in res[0].reason
+
+
+def test_plugin_paths_under_group_keys_still_load(tmp_path, monkeypatch):
+    """`/infra` 같은 그룹 키 아래 플러그인 주소(개인 `/infra/claude`)와 `/fragment/<이름>` 은 약속 안이다."""
+    monkeypatch.setattr(console, "GET_ROUTES", routes.Registry(console.GET_ROUTES.routes()))
+    monkeypatch.setattr(console, "POST_ROUTES", routes.Registry(console.POST_ROUTES.routes()))
+    d = tmp_path / "plugins" / "ok929"
+    d.mkdir(parents=True)
+    (d / "plugin.py").write_text(
+        "def page(path, q, token=''):\n    return 200, '<p>x</p>', None\n"
+        "def register(reg):\n    reg.get('/infra/mine929', page)\n    reg.get('/fragment/mine929', page)\n"
+        "    reg.prefix('/infra/mine929/', page)\n", encoding="utf-8")
+    path = list(sys.path)
+    try:
+        res = plugin_registry.load_all(plugin_registry.Host(
+            route=console._plugin_route,
+            tables={"GET": console.GET_ROUTES, "POST": console.POST_ROUTES},
+            check_menu=lambda items: None, add_menu=lambda items: None),
+            plugins_dir=str(tmp_path / "plugins"), env={}, configured=None)
+    finally:
+        sys.path[:] = path
+        sys.modules.pop("wdplugin_ok929", None)
+    assert [(r.name, r.state) for r in res] == [("ok929", "loaded")]
+
+
+def test_core_screens_are_taken_before_plugins_load():
+    """실린 플러그인이 메뉴에 올린 화면(`/meetings` 등)은 핵심 주소에 안 든다."""
+    assert {"/", "/issues", "/infra", "/settings", "/field", "/sessions", "/show"} <= console.CORE_SCREENS
+    assert not {"/meetings", "/gitbench", "/assist", "/briefing"} & console.CORE_SCREENS
+
+
 def test_plugin_get_page_goes_through_the_common_html_tail(fake):
     s, h, body = fake.request("GET", "/x929", {}, b"")
     assert (s, _ctype(h)) == (200, "text/html") and "x929 tok" in body

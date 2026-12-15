@@ -64,7 +64,7 @@ def test_hub_tiles_follow_subnav_order_and_keep_ttyd():
     tiles = console.all_screens_fold()           # 현황 맨 아래 접힌 「모든 화면」(이슈 #2350)
     assert len(ui.GROUP) > 20                    # 모집단이 비면 이 단언은 공허하다
     for path in ui.GROUP:
-        if path == "/projects":                  # 메뉴 칸 없는 화면(이슈 #2348 판 2, test_menu_absorb)
+        if path in ("/projects", "/usage"):      # 메뉴 칸 없는 화면(이슈 #2348 판 2, test_menu_absorb · #20436)
             continue
         assert f'href="{path}"' in tiles, path
     # 외부(ttyd) 진입 타일은 home 플러그인 조각이다(이슈 #1051) — home tests 가 잰다.
@@ -823,6 +823,7 @@ ABSORBED_EXPECTED = {
     # 달력 → 일정 보기(#2348 판 3). 보기가 등록돼 있으면 `absorbed_dest` 가 `view`·`off`·`src` 를 옮긴다
     "/calendar": "/plan",
     "/roadmap": "/issues",   # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
+    "/ai/usage": "/usage",   # 옛 사용량 화면 → 토큰 사용량(#20436 판 3)
     "/today": "/issues",     # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다. 「지금」도 이슈로(#20145 판 2)
 }
 
@@ -837,7 +838,8 @@ def test_absorbed_targets_are_live_screens():
     """보내는 곳이 살아 있어야 한다 — 접힌 화면으로 보내면 302 사슬이 된다."""
     for dst in set(console.ABSORBED.values()):
         assert dst not in console.ABSORBED, f"{dst} 는 그 자신이 접힌 화면이다"
-        assert dst.partition("?")[0] in ui.HOTKEY_DEFAULTS, f"{dst} 가 등재된 화면이 아니다"
+        # 메뉴 칸이 없는 화면(`/usage`, #20436)은 단축키 표에 없고 켜짐 묶음(`ui.GROUP`)에만 선다
+        assert dst.partition("?")[0] in {*ui.HOTKEY_DEFAULTS, *ui.GROUP}, f"{dst} 가 등재된 화면이 아니다"
 
 
 def test_absorbed_screens_left_no_subnav_entry():
@@ -852,7 +854,7 @@ def test_ai_session_detail_survives():
     상세는 mangru 플러그인의 접두 행이 받는다(판 B). 흡수 표는 정확 일치라 그 행을 안 가리고,
     표 행이 사슬보다 먼저 맞으므로 순서도 방패다(배선은 mangru 의 플러그인 테스트가 잰다)."""
     assert "/ai/s/" not in console.ABSORBED
-    assert not any(p.startswith("/ai/") for p in console.ABSORBED)
+    assert not any(p.startswith("/ai/s") for p in console.ABSORBED)         # 옛 사용량 `/ai/usage` 는 흡수했다(#20436)
 
 
 def test_live_get_absorbed_paths_redirect(monkeypatch):
@@ -963,6 +965,7 @@ def _quiet_main(monkeypatch):
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     monkeypatch.setattr(console.cache, "sweep_tmp", lambda: None)
     monkeypatch.setattr(console.cache, "sweep_old", lambda: None)
+    monkeypatch.setattr(console.mylinks, "warm", lambda: None)
     monkeypatch.setattr(console.hotkeys, "warm", lambda: None)
 
 

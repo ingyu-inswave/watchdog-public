@@ -119,7 +119,8 @@ def _kind_sites():
 
 
 def test_every_call_site_states_its_round_kind():
-    """설계 3절 표 — 이어 회차 셋, 재개 회차 다섯(선행 해제 발사 `issues._wake_unblocked`, 이슈 #1763), 계정 대기 재개는 맡긴 성격, 나머지 넷은 성격 없음(기본값).
+    """설계 3절 표 — 이어 회차 셋, 재개 회차 다섯(선행 해제 발사 `issues._wake_unblocked`, 이슈 #1763), 계정 대기 재개는 맡긴 성격, 바로 띄우기(`_spawn_fire`)는 누가
+    바랐나로 고른 성격(이슈 #20432), 나머지 셋은 성격 없음(기본값).
     자리가 늘면 설계서 표와 이 표를 함께 고친다(`tests/test_launchgate.py::test_every_call_site_names_its_path` 와 같은 자리)."""
     assert _kind_sites() == {
         ("issues", "_continue_round"): "kind or ROUND_NEXT", ("issues", "handle_handoff_api"): "landed_kind",
@@ -128,7 +129,7 @@ def test_every_call_site_states_its_round_kind():
         ("batch", "resume_on_decision"): "issues.ROUND_RESUME", ("batch", "_wake_same_issue"): "kind",
         ("issues", "_wake_unblocked"): "ROUND_RESUME",
         ("batch", "resume_on_acct"): "d.get('kind') or issues.ROUND_NONE",
-        ("issues", "launch_ready_now"): None, ("issues", "_spawn_fire"): None,
+        ("issues", "launch_ready_now"): None, ("issues", "_spawn_fire"): "kind",
         ("issues", "handle_coord_launch_api"): None, ("console", "_launch_for_comment"): None}
 
 
@@ -186,7 +187,10 @@ def test_round_constants():
     assert (issues.ROUND_NONE, issues.ROUND_NEXT, issues.ROUND_RESUME) == ("", "next", "resume")
     assert issues.ROUND_KEYS == {
         "next": {"model": "launch.next_model", "effort": "launch.next_effort"},
-        "resume": {"model": "launch.resume_model", "effort": "launch.resume_effort"}}
+        "resume": {"model": "launch.resume_model", "effort": "launch.resume_effort"},
+        "spawn": {"model": "launch.spawn_model", "effort": "launch.spawn_effort"}}
+    # 사람이 바란 즉시 발사는 제 설정 칸이 없다 — 세션 발사 기본값으로 떨어진다(이슈 #20432)
+    assert (issues.ROUND_SPAWN, issues.ROUND_ASKED) == ("spawn", "asked") and "asked" not in issues.ROUND_KEYS
 
 
 # ── 3·4. 진짜 `_auto_launch` — 계정 대기·로그·발사 인자 ──────────────────────

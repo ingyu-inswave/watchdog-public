@@ -20,6 +20,8 @@
   if(!tog)return;
   var snd=tog.classList.contains('markfloat')?null:document.querySelector('.topsend'),sndTip=snd?snd.getAttribute('data-tip')||'':'',toSend=null;
   var on=false,locked=false,hl=null,bar=null,box=null,pill=null,watch=null,mate=false;
+  /* 팀원 콘솔이 담당자에게 보내는 갈래(이슈 #20442) — `to` 가 `keeper` 면 띠·상자·알약을 web/mark_keeper.js 에 넘긴다. 그 밖은 이 파일 그대로다 */
+  var keeper=null;
 
   function mk(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
   function ours(el){return !!(el&&el.closest&&el.closest('.markui,.topmark,.topsend,div.ss,.ss-view,.ss-toast'));}   /* 맨 `.ss` 는 코드 색칠의 `span.ss` 까지 잡는다 */
@@ -265,11 +267,11 @@
   }
 
   /* 화면 보내기가 찍는 동안(길면 5초)은 켜지 않는다(#20110) — 다 찍으면 창이 마킹을 덮어, 그새 적던 메모를 잃는다 */
-  tog.addEventListener('click',function(e){e.preventDefault();if(!on&&window.wdScreenSend&&wdScreenSend.shooting())return;setMode(!on);});
+  tog.addEventListener('click',function(e){e.preventDefault();if(!on&&window.wdScreenSend&&wdScreenSend.shooting())return;if(keeper){keeper.toggle();return;}setMode(!on);});
   /* 화면 보내기 창이 쓰는 문(#20110) — where 는 마크에 싣는 것과 같은 주소(열린 패널이면 `#sel=`, 이슈 정보 면이면 `#info`)·제목, iid 는 산 세션이 붙은 이슈 */
   window.wdMark={
-    on:function(){return on;},
-    set:function(v){if(!!v!==on)setMode(!!v);},
+    on:function(){return keeper?keeper.on():on;},
+    set:function(v){if(keeper){keeper.set(!!v);return;}if(!!v!==on)setMode(!!v);},
     where:function(){
       var pn=document.querySelector('[data-pane=detail] [data-panel]');
       return {path:markPath(pn&&!pn.closest('[hidden]')?panelOf(pn):null),title:screenTitle(),iid:liveIssue()};
@@ -312,13 +314,23 @@
     if(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName||'')))return;
     var k=e.key||'',c=(k.length===1&&k.charCodeAt(0)>=32&&k.charCodeAt(0)<127)?k.toLowerCase():(e.code==='KeyM'?'m':'');
     if(c!=='m')return;
-    e.preventDefault();setMode(!on);
+    e.preventDefault();if(keeper)keeper.toggle();else setMode(!on);
   });
 
+  /* 패널(nochrome)도 묻는다 — 담당자에게 가는 갈래인지 알아야 한다. 지금 갈래의 패널은 종전대로 알약을 안 띄운다(showPill) */
   function load(){
-    if(document.body.classList.contains('nochrome'))return;
     fetch(WDB+'/inbox/mark',{credentials:'same-origin',headers:{'Accept':'application/json'}})
-      .then(function(r){return r.ok?r.json():null;}).then(function(j){mate=!!(j&&j.keeper);showPill(j);}).catch(function(){});
+      .then(function(r){return r.ok?r.json():null;}).then(function(j){
+        if(j&&j.to==='keeper'&&window.wdMarkKeeper){
+          if(on)setMode(false);
+          keeper=wdMarkKeeper.start({tog:tog,token:tog.dataset.token||'',face:face,ours:ours,cssPath:cssPath,panelOf:panelOf,markPath:markPath,
+            screenTitle:screenTitle,liveIssue:liveIssue,float:tog.classList.contains('markfloat'),
+            nochrome:document.body.classList.contains('nochrome'),send:!!(snd&&window.wdScreenSend),batch:j.batch});
+          return;
+        }
+        if(document.body.classList.contains('nochrome'))return;
+        mate=!!(j&&j.keeper);showPill(j);
+      }).catch(function(){});
   }
   if(document.readyState==='complete')load();else window.addEventListener('load',load);
 })();

@@ -20,6 +20,7 @@ import tracker
 from helpers import module_sources
 
 SPAWN = "판밖발사"
+ASKED = "요청발사"
 SLOT = "wait:slot"
 
 
@@ -73,7 +74,7 @@ def test_done_transition_drops_wait_slot_but_keeps_spawn(conn):
 # ── 프롬프트 꼬리 ─────────────────────────────────────────────────────
 
 RULE = "--size S --body-file <본문.md> --now"
-FORBID = "이 세션은 판 밖 발사로 떴다"
+FORBID = "이 세션은 `issue-new --now` 로 떴다"
 
 
 @pytest.mark.parametrize("kw", [dict(next_pan=9), dict(scope="- 안: x"), dict()],
@@ -207,7 +208,7 @@ def _running(conn, live, n, state="working"):
 
 def test_spawn_is_a_known_demand_kind():
     assert "spawn" in notify.KINDS and "spawn" not in notify.NOTICE_KINDS
-    assert notifications.KIND_LABEL["spawn"] == "판 밖 발사"
+    assert notifications.KIND_LABEL["spawn"] == "바로 띄움"
 
 
 def test_launch_uses_the_fixed_spawn_options_not_the_parent_ones(
@@ -233,6 +234,7 @@ def test_launch_uses_the_fixed_spawn_options_not_the_parent_ones(
 def test_settings_change_the_launch(conn, live, sent, _isolate_dispatch_run_claude):
     tracker.setting_set(conn, "launch.spawn_model", "sonnet")
     tracker.setting_set(conn, "launch.spawn_ctx_max", "60")
+    _origin(conn)                                   # 세션이 일하던 이슈가 있어야 세션이 찾은 것이다
     iid = _new(conn)
     issues.handle_spawn_api(iid, SID)
     args, kw = _isolate_dispatch_run_claude[-1]
@@ -270,12 +272,13 @@ def test_origin_prefers_the_launch_row_then_the_latest_attached(conn):
 
 
 def test_human_terminal_without_session_ids_may_spawn(conn, live, sent):
-    """사람이 터미널에서 친 경우 — 등록·호출 세션이 둘 다 비었다. 발견처는 없다."""
+    """사람이 터미널에서 친 경우 — 등록·호출 세션이 둘 다 비었다. 발견처는 없고, 사람이 바란 일이라 값은
+    세션 발사 기본값(모델 opus·effort 지정 안 함·컨텍스트 70%)이다(이슈 #20432)."""
     iid = _new(conn, sid="")
     code, text = issues.handle_spawn_api(iid, "")
     assert code == 200 and text.startswith("launched"), text
-    assert not any("발견처" in l for l in _logs(conn, iid))
-    assert [s for s in sent if s[0] == "spawn"][0][2]["body"] == "opus·medium·40%"
+    assert not any("발견처" in l or "부탁받은 곳" in l for l in _logs(conn, iid))
+    assert [s for s in sent if s[0] == "spawn"][0][2]["body"] == "opus·-·70%"
 
 
 @pytest.mark.parametrize("kw, expect", [
@@ -327,7 +330,7 @@ def test_spawned_session_registers_but_never_launches(
     iid = _new(conn)
     code, text = issues.handle_spawn_api(iid, SID)
     assert (code, text) == (
-        200, "not-launched: 판 밖 발사로 뜬 세션은 다시 발사하지 않는다 — 등록만 됐다")
+        200, "not-launched: `--now` 로 뜬 세션은 다시 `--now` 로 띄우지 않는다 — 등록만 됐다")
     row = tracker.get(conn, iid)
     assert SPAWN not in _tags(conn, iid) and row["state"] == "open"
     assert _isolate_dispatch_run_claude == []
@@ -343,7 +346,7 @@ def test_recursion_guard_looks_at_attached_rows_too(conn, live, sent):
     spawned = tracker.create(conn, "붙인 판 밖 발사", size="S", tags=SPAWN)
     tracker.attach_session(conn, spawned, SID, {}, origin="attach")
     iid = _new(conn)
-    assert issues.handle_spawn_api(iid, SID)[1].startswith("not-launched: 판 밖 발사로")
+    assert issues.handle_spawn_api(iid, SID)[1].startswith("not-launched: `--now` 로 뜬")
 
 
 def test_recursion_ban_wins_even_when_the_cap_is_also_full(
@@ -358,7 +361,7 @@ def test_recursion_ban_wins_even_when_the_cap_is_also_full(
     iid = _new(conn)
     code, text = issues.handle_spawn_api(iid, SID)
     assert (code, text) == (
-        200, "not-launched: 판 밖 발사로 뜬 세션은 다시 발사하지 않는다 — 등록만 됐다")
+        200, "not-launched: `--now` 로 뜬 세션은 다시 `--now` 로 띄우지 않는다 — 등록만 됐다")
     assert SLOT not in _tags(conn, iid)
     assert batch.resume_on_slot() == (0, "")
     assert _isolate_dispatch_run_claude == []
@@ -371,7 +374,7 @@ def test_cap_reached_marks_wait_slot_and_does_not_launch(
     iid = _new(conn)
     code, text = issues.handle_spawn_api(iid, SID)
     assert (code, text) == (
-        200, "wait:slot — 판 밖 발사 동시 상한 2 — 자리가 나면 관제소가 띄운다")
+        200, "wait:slot — 바로 띄우기 동시 상한 2 — 자리가 나면 관제소가 띄운다")
     assert {SPAWN, SLOT} <= set(_tags(conn, iid))
     assert _isolate_dispatch_run_claude == [] and sent == []    # 대기는 안 알린다
     assert any(l.startswith(f"[판 밖 발사] #{iid}") and "wait:slot" in l
@@ -855,7 +858,7 @@ def test_spawn_inherited_child_is_covered_by_the_recursion_ban(
     tracker.attach_session(conn, kid, bg, {}, origin="attach")
     new_iid = _new(conn, sid=bg)
     assert issues.handle_spawn_api(new_iid, bg)[1].startswith(
-        "not-launched: 판 밖 발사로")
+        "not-launched: `--now` 로 뜬")
 
 
 # F7 — 막힌 발사는 launch_blocked 로만 한 번 알린다 ------------------------
@@ -949,3 +952,150 @@ def test_spawn_held_by_the_account_at_the_last_moment_waits_for_a_slot(conn, liv
     code, text = issues.handle_spawn_api(iid, SID)
     assert code == 200 and text.endswith("(여유가 돌아오면 관제소가 띄운다)")
     assert {SPAWN, SLOT} <= set(_tags(conn, iid))
+
+
+# ── 사람이 바란 즉시 발사(이슈 #20432) ──────────────────────────────────
+
+MID = "c0f9869f1"
+
+
+def _general(conn):
+    """세션 발사 기본값을 「세션이 찾아 띄울 때」 공장값(opus·medium·40)과 세 칸 모두 다르게 둔다."""
+    for key, val in (("model", "sonnet"), ("effort", "high"), ("ctx_max", "30")):
+        tracker.setting_set(conn, f"launch.{key}", val)
+
+
+def _ask(conn, title="부탁한 일", **kw):
+    """조수가 사람 글을 받아 등록한 이슈 — 세션이 다른 이슈에 붙어 있어도 사람 글 번호가 이긴다."""
+    return _new(conn, title=title, src_mid=MID, **kw)
+
+
+def _fired(calls):
+    args, kw = calls[-1]
+    return kw["model"], kw["effort"], args[0]
+
+
+def test_asked_issue_launches_with_the_general_defaults(conn, live, sent, _isolate_dispatch_run_claude):
+    _general(conn)
+    pid = _origin(conn)
+    iid = _ask(conn)
+    code, text = issues.handle_spawn_api(iid, SID)
+    assert code == 200 and text == "launched · deadbeef (요청 즉시 발사)", text
+    model, effort, prompt = _fired(_isolate_dispatch_run_claude)
+    assert (model, effort) == ("sonnet", "high") and "사용량이 30% 를" in prompt
+    assert FORBID in prompt and RULE not in prompt                 # 되풀이 막이는 그대로다
+    s = tracker.sessions_for(conn, iid)[0]
+    assert (s["model"], s["effort"], s["ctx_max"], s["notify"]) == ("sonnet", "high", 30, 1)
+    assert ASKED in _tags(conn, iid) and SPAWN not in _tags(conn, iid)
+    logs = _logs(conn, iid)
+    assert any(l.startswith("[요청으로 띄움] launched") and l.endswith(f"· 대화 {MID} · 부탁받은 곳 #{pid}") for l in logs), logs
+    assert not any("판 밖" in l for l in logs + _logs(conn, pid))
+    _kind, title, kw = [x for x in sent if x[0] == "spawn"][0]
+    assert title == f"🚀 요청으로 띄움 #{iid} 부탁한 일"
+    assert kw["body"] == f"부탁받은 곳 #{pid} · sonnet·high·30%"
+
+
+@pytest.mark.parametrize("asked, want", [
+    (True, "[발사 옵션] sonnet·high — 요청으로 띄움 · 모델 「세션 발사 기본값」, effort 「세션 발사 기본값」 · 컨텍스트 30%"),
+    (False, "[발사 옵션] opus·medium — 세션이 찾아 띄움 · 모델 「세션이 찾아 띄울 때」 설정, effort 「세션이 찾아 띄울 때」 설정 · 컨텍스트 40%"),
+], ids=["asked", "found"])
+def test_launch_option_line_names_the_values_and_where_they_came_from(conn, live, sent, asked, want):
+    _general(conn)
+    _origin(conn)
+    iid = _ask(conn) if asked else _new(conn)
+    issues.handle_spawn_api(iid, SID)
+    assert [l for l in _logs(conn, iid) if l.startswith("[발사 옵션]")] == [want]
+
+
+def test_preset_values_beat_the_asked_defaults(conn, live, sent, _isolate_dispatch_run_claude):
+    """판에 정한 값은 누가 바랐든 이긴다(이슈 #1400)."""
+    _general(conn)
+    _origin(conn)
+    iid = _ask(conn)
+    tracker.update(conn, iid, launch_model="opus", launch_effort="low")
+    issues.handle_spawn_api(iid, SID)
+    assert _fired(_isolate_dispatch_run_claude)[:2] == ("opus", "low")
+
+
+@pytest.mark.parametrize("gate", ["slot", "acct"])
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "found"])
+def test_values_are_the_same_after_waiting(conn, live, sent, monkeypatch, _isolate_dispatch_run_claude, gate, asked):
+    """자리나 계정 여유를 기다렸다 떠도 처음 정한 값이다 — 기다리는 동안 목록 갈래(`asker`)를 옮겨도 표식이 답한다."""
+    import launchgate
+    _general(conn)
+    _origin(conn)
+    if gate == "slot":
+        _running(conn, live, 2)
+    else:
+        monkeypatch.setattr(launchgate, "acct_block", lambda *a, **k: "계정 여유가 없다")
+    iid = _ask(conn) if asked else _new(conn)
+    assert issues.handle_spawn_api(iid, SID)[1].startswith("wait:slot")
+    tag = ASKED if asked else SPAWN
+    assert {tag, SLOT} <= set(_tags(conn, iid)) and _isolate_dispatch_run_claude == []
+    head = "[요청 발사] wait:slot" if asked else "[판 밖 발사] wait:slot"     # 안 떴으니 「띄움」이라 적지 않는다
+    assert any(l.startswith(head) for l in _logs(conn, iid))
+    conn.execute("UPDATE issue SET asker=? WHERE id=?", ("auto" if asked else "me", iid))
+    conn.commit()
+    live["agents"] = {}
+    monkeypatch.setattr(launchgate, "acct_block", lambda *a, **k: None)
+    n, summary = batch.resume_on_slot()
+    assert n == 1 and ("요청 발사 재개" if asked else "판 밖 발사 재개") in summary, summary
+    want = ("sonnet", "high", 30) if asked else ("opus", "medium", 40)
+    s = tracker.sessions_for(conn, iid)[0]
+    assert (s["model"], s["effort"], s["ctx_max"]) == want
+    assert tag in _tags(conn, iid) and SLOT not in _tags(conn, iid)
+
+
+def test_asked_sessions_fill_the_same_cap(conn, live, sent):
+    """동시 상한은 누가 바랐나를 안 가른다 — 기계에 동시에 도는 세션 수를 막는 것이다."""
+    _running(conn, live, 2)
+    for r in issues._spawn_rows(conn):
+        tracker.update(conn, r["id"], tags=ASKED)
+    assert issues._spawn_live_count(conn, live["agents"]) == 2
+    _origin(conn)
+    assert issues.handle_spawn_api(_new(conn), SID)[1].startswith("wait:slot")
+
+
+def test_asked_session_cannot_use_now_again(conn, live, sent, _isolate_dispatch_run_claude):
+    mine = tracker.create(conn, "부탁으로 떴다", size="S", tags=ASKED)
+    tracker.add_session(conn, mine, "t", bg_id=SID)
+    iid = _new(conn)
+    assert issues.handle_spawn_api(iid, SID)[1].startswith("not-launched: `--now` 로 뜬")
+    assert not {ASKED, SPAWN} & set(_tags(conn, iid)) and _isolate_dispatch_run_claude == []
+
+
+def test_asked_launch_failure_has_its_own_head(conn, live, sent, monkeypatch):
+    import next_view
+    import pan_check
+    monkeypatch.setattr(issues.dispatch, "run_claude", lambda *a, **k: ("x", 1, "boom"))
+    iid = _ask(conn)
+    issues.handle_spawn_api(iid, SID)
+    assert any(l.startswith("[요청 발사 실패] launch-failed") for l in _logs(conn, iid))
+    assert [t for k, t, _kw in sent if k == "spawn"] == [f"⛔ 요청 발사 실패 #{iid} 부탁한 일"]
+    assert issues.ASKED_FAIL_HEAD in next_view.AUTO_MISS_HEADS and issues.ASKED_FAIL_HEAD in pan_check.LAUNCH_MISS_HEADS
+
+
+def test_handoff_child_follows_the_mark_of_its_parent(conn, monkeypatch):
+    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **kw: pytest.fail("wait:merge 인데 발사됐다"))
+    iid = tracker.create(conn, "부탁 부모", tags=ASKED, size="S")
+    _code, text = issues.handle_handoff_api(iid, "코드 후속", "본문", wait_merge="1")
+    tags = _tags(conn, _followup_id(text))
+    assert ASKED in tags and SPAWN not in tags and "wait:merge" in tags
+
+
+def test_chain_merge_and_form_child_drop_the_asked_mark(conn):
+    assert issues._strip_wait(f"a,{ASKED},{SLOT},b") == "a,b"
+    a = tracker.create(conn, "대기 중인 부탁", size="S", tags=f"관제소,{ASKED},{SLOT}")
+    _c, _b, loc = issues.handle_followup(a, {"title": ["잔여"], "token": ["t"]})
+    assert _tags(conn, int(loc.rsplit("/", 1)[1])) == ["관제소"]
+    b = tracker.create(conn, "보통 이슈", size="S", tags="관제소")
+    new_id, err = tracker.merge_register(conn, [a, b], "병합", "본문")
+    assert err is None and _tags(conn, new_id) == ["관제소"]
+
+
+def test_steward_leaves_asked_issues_alone(conn):
+    import steward
+    plain = tracker.create(conn, "보통", size="S")
+    asked = tracker.create(conn, "부탁", size="S", tags=ASKED)
+    ids = {r["id"] for r in steward._candidate_rows(conn)}
+    assert asked not in ids and plain in ids

@@ -129,7 +129,8 @@ _MERGE_NOW = {"waiting": "등록", "approved": "등록", "running": "진행", "f
 _ACTIVE = ("waiting", "approved", "running")
 _GROUP_RANK = {"wait": 0, "work": 1, "unknown": 2, "ended": 3}
 _WAIT_TEXT = {"decision": "결정 답 기다림", "card": "질문 카드", "perm": sl.PERM_WORD, "ask": "물음",
-              "held": "글 승인 기다림", "limit": "계정 한도", "blocked": "막힘", "relaunch": "끊김"}
+              "held": "글 승인 기다림", "limit": "계정 한도", "blocked": "막힘", "relaunch": "끊김",
+              "acct": sl.ACCT_LINE}
 _TAG_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림", "wait:decision": "결정 기다림",
              "wait:slot": "자리 기다림", "wait:acct": "계정 여유 기다림"}
 _STILL = re.compile(r"((?:\d+일 )?(?:\d+시간 )?\d+(?:분|시간|일))째")
@@ -1470,7 +1471,7 @@ def bucket_if(conn, row, turn, *, now):
 
 
 def received(conn):
-    """받은 요청 — `{이슈 번호: 보낸 사람}`(이슈 #20110 판단 48·49). 남이 화면 보내기로 나에게 맡긴, 세션이 한 번도 안 붙은 이슈
+    """받은 요청 — `{이슈 번호: 보낸 사람}`(이슈 #20110 판단 48·49, 보낸 사람은 `tracker.sender_of` — 포털 요청은 찍은 사람). 남이 화면 보내기·화면 마킹 보내기로 나에게 맡기거나 내 콘솔이 팀 포털 마크로 지은, 세션이 한 번도 안 붙은 이슈
     (`tracker.received_clause`) 가운데 열려 있고 내가 아직 정하지 않은 것이다. 보류·보관·예약·선행을 걸었거나 결정·띄우기 실패가 있으면 그
     갈래(`chain_state.kind_of`)가 말한다. 보낸 사람이 본문에 붙여 온 장부는 예약이 아니다(`batch.wake_waiting_pans` 와 같은 잣대 — 이 콘솔에서
     건 사건이 있어야 예약이다). 질의는 하나이고 갈래는 걸린 이슈만 잰다."""
@@ -1480,7 +1481,7 @@ def received(conn):
         pasted = kind in ("resv", "past", "close") and conn.execute(
             "SELECT 1 FROM session_event WHERE issue_id=? AND kind=? LIMIT 1", (r["id"], pan_ledger.RESV_ON_EV)).fetchone() is None
         if kind == "idle" or pasted:
-            out[r["id"]] = r["created_login"]
+            out[r["id"]] = tracker.sender_of(r)
     return out
 
 
@@ -1536,10 +1537,13 @@ def _branches(conn, issues, merges, probe):
 
 
 def attach_shortcuts(out, probe):
-    """행마다 브랜치 바로가기 묶음(`shortcuts`, [(라벨, href, 아이콘)])을 단다 — ⋯ 메뉴와 상세 패널이 그린다.
-    `probe` 는 `collect` 와 같은 한 벌이다(브랜치 맵·허용목록을 화면당 한 번)."""
+    """행마다 브랜치 바로가기 묶음(`shortcuts`, [(라벨, href, 아이콘)])과 낮춤 표지(`low`, 이슈 #20268 — 판·시트의 「낮추기」·「되돌리기」)를
+    단다 — ⋯ 메뉴와 상세 패널이 그린다. `probe` 는 `collect` 와 같은 한 벌이다(브랜치 맵·허용목록을 화면당 한 번). 낮춤 상태 파일도 화면당 한 번 읽는다."""
+    import issuelow
+    low = issuelow.lowered()
     for r in out:
         r["shortcuts"] = links.shortcuts(r.get("branch"), probe)
+        r["low"] = not r.get("free") and r.get("iid") in low
     return out
 
 

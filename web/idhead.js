@@ -254,4 +254,16 @@
     fit();
     if(window.ResizeObserver)new ResizeObserver(fit).observe(clip.firstElementChild||clip);else window.addEventListener('resize',fit);
   }
+  /* ── 안 하고 닫기(이슈 #20442) ── 받은 요청의 머리 줄 접이(`details.rq-close`, `next_view.close_slot`). 열려 있는 동안은 화면이 스스로 다시 읽지 않는다 —
+     읽으면 쓰던 까닭이 사라진다(`data-fresh-hold`, web/fresh.js). 열면 까닭 칸으로, 「취소」는 접이를 닫고 단추로 돌아간다. */
+  document.addEventListener('toggle',function(e){
+    var d=e.target;if(!d||!d.matches||!d.matches('details.rq-close'))return;
+    if(d.open){d.setAttribute('data-fresh-hold','');var i=d.querySelector('input[name=why]');if(i)i.focus();}
+    else d.removeAttribute('data-fresh-hold');
+  },true);
+  document.addEventListener('click',function(e){
+    var b=e.target.closest&&e.target.closest('[data-rq-cancel]'),d=b&&b.closest('details.rq-close');
+    if(!d)return;
+    e.preventDefault();d.open=false;var s=d.querySelector('summary');if(s)s.focus();
+  });
 })();

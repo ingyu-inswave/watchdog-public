@@ -138,7 +138,7 @@ _MINE_HOW = {"위임 처분 요약 대기": "위임 처분이 등록만 해 둔 
              "사람이 띄울 판": "내가 띄울 때까지 안 뜬다 — 상세의 발사 줄에서 경고를 보고 띄운다",
              "내가 함": "담당이 나다 — 상세에서 이어 한다",
              # 안내 행(이슈 #20306 결정 2) — 판정 단추도 완료도 없다. 판정 칸은 조각을 거절한다(`issues.handle_row_verdict`)
-             tracker.COORD_HOLD_WORD: "이슈 조정자가 스스로 승인한 조각 — 위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다. "
+             tracker.COORD_HOLD_WORD: "이슈 조정자가 스스로 승인한 하위 이슈 — 위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다. "
                                       "할 것은 없다"}
 _FAILED = "failed"     # `band_html` counts 값 — 그 골격 묶음을 못 읽었다(「못 읽음」)
 _SPIN = '<span class="msr spin" aria-hidden="true">progress_activity</span>'

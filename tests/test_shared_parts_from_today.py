@@ -150,8 +150,9 @@ def test_promoted_bar_chart_keeps_its_behaviour():
 
 
 def test_the_shared_bar_chart_default_is_unchanged():
-    """`ui.bar_chart` 는 `/ai/usage` 도 쓴다(호출 둘). 기본값을 건드리면 그
-    화면의 축이 조용히 바뀐다 — 일별 처리는 인자로 달리 요청할 뿐이다."""
+    """`ui.bar_chart` 는 플러그인도 부르는 공용 부품이다. 기본값(`mid="peak"`)은 옛 `/ai/usage`(개인 플러그인 화면 —
+    이슈 #20436 에서 `/usage` 로 흡수돼 걷힌다)가 쓰던 꼴이고, 건드리면 기본값으로 부르는 화면의 축이 조용히 바뀐다 —
+    일별 처리는 인자로 달리 요청할 뿐이다."""
     b = [{"label": "월", "n": 1}, {"label": "화", "n": 3}]
     fmt = (lambda v: f"{int(v)}건")
     assert ui.bar_chart(b, "n", fmt) == ui.bar_chart(b, "n", fmt, mid="peak")

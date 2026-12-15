@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""plugin — 내 플러그인을 점검한다(이슈 #20434 판 3).
+
+    plugin check <플러그인 폴더> [--run]
+    plugin new <이름> [--dir <부모>] [--yes]
+    plugin enable <플러그인 폴더> [--yes]
+
+기본은 코드를 돌리지 않고 읽기만 한다. `--run` 은 따로 띄운 프로세스에서 플러그인 코드를 실제로 돌려
+실리는지 본다 — 임시 상태 자리에서 돌아 운영 상태에는 닿지 않지만, 코드는 내 관제소와 같은 권한으로 돈다.
+
+`new` 는 약속 안에서만 쓰는 본보기를 만들고, 사이트 설정에 더할 줄을 보인다. 승인하면(`--yes` 이거나 터미널에서 y) 실제로 실어 본 뒤
+적고 콘솔을 다시 띄운다. `enable` 은 이미 만들어 고친 폴더를 같은 승인·실어 보기를 거쳐 사이트 설정에 더한다
+(`new` 는 있는 폴더를 덮지 않는다). 승인이 없으면 넣을 줄만 보인다.
+
+종료 코드: 0 막힘 없음 · 1 막힘 있음 · 2 쓰는 법 오류."""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import plugin_check  # noqa: E402
+import plugin_kit  # noqa: E402
+
+
+def cmd_check(args):
+    rep = plugin_check.static(args.path)
+    found = plugin_check.run(args.path) if args.run else None
+    print(plugin_check.render(rep, found, ran=args.run))
+    return 1 if found is not None or any(f.level == "막힘" for f in rep.findings) else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="plugin", description="내 플러그인을 점검한다")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check", help="플러그인 폴더를 읽어 점검한다")
+    c.add_argument("path", help="plugin.py 가 든 폴더")
+    c.add_argument("--run", action="store_true", help="따로 띄운 프로세스에서 실제로 실어 본다(코드가 돈다)")
+    c.set_defaults(fn=cmd_check)
+    plugin_kit.add_new(sub)
+    plugin_kit.add_enable(sub)
+    args = ap.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

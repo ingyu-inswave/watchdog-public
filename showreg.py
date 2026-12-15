@@ -27,6 +27,7 @@ import socket
 import sqlite3
 import ssl
 import stat
+import sys
 import threading
 import time
 import urllib.parse
@@ -467,8 +468,12 @@ def _cutoff(now):
 
 
 def purge(conn, now):
-    """`last_opened`(없으면 `created`)가 `PURGE_DAYS` 보다 오래된 행을 지운다 → 지운 수."""
-    cur = conn.execute("DELETE FROM show WHERE COALESCE(NULLIF(last_opened,''), created) < ?", (_cutoff(now),))
+    """`last_opened`(없으면 `created`)가 `PURGE_DAYS` 보다 오래된 행을 지운다 → 지운 수. 내 링크가 쓰는 행은 안 열었어도
+    남긴다 — 메뉴에 선 링크가 404 가 되지 않게(이슈 #20434)."""
+    import mylinks              # 늦은 import — mylinks 가 이 모듈을 쓴다(고리)
+    keep = sorted(mylinks.show_keys(conn))
+    cur = conn.execute("DELETE FROM show WHERE COALESCE(NULLIF(last_opened,''), created) < ?"
+                       f" AND key NOT IN ({','.join('?' * len(keep))})", (_cutoff(now), *keep))
     conn.commit()
     return cur.rowcount
 
@@ -490,7 +495,8 @@ def register(conn, target, *, issue, title, session, now):
     고친다).
 
     포트는 **같은 대상이고 지금 잰 작업 폴더도 같아야** 있던 행이다(R-T11-1). 폴더가 다르면 다른 프로그램이다 — 옛 행을 끄고
-    (`off`, 옛 주소는 없는 주소 — 「물려받으면 닫힌다」) 새 열쇠로 넣고, 돌려주는 행에 `replaced`(옛 열쇠)를 붙인다."""
+    (`off`, 옛 주소는 없는 주소 — 「물려받으면 닫힌다」) 새 열쇠로 넣고, 돌려주는 행에 `replaced`(옛 열쇠)를 붙인다. 옛 열쇠를 쓰던
+    내 링크는 새 열쇠로 옮긴다(이슈 #20434)."""
     purge(conn, now)
     target = (target or "").strip()
     pid, sub = 0, ""
@@ -532,6 +538,11 @@ def register(conn, target, *, issue, title, session, now):
     if existing:
         forget(row["key"])
     if replaced:
+        import mylinks          # 늦은 import(고리)
+        try:
+            mylinks.swap_key(conn, replaced, row["key"])
+        except sqlite3.Error as e:      # 옛 등록은 이미 바뀌고 커밋됐다 — 내 링크의 열쇠 갈이가 막혀도 등록은 성공이다
+            print(f"[show] 내 링크의 등록 열쇠를 못 갈았다({e.__class__.__name__}): {e}", file=sys.stderr, flush=True)
         row["replaced"] = replaced
     return row, existing
 

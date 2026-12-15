@@ -41,6 +41,9 @@ def items(conn):
     else:
         screens = [{"path": p, "name": label, "group": group, "key": keys.get(p, "")}
                    for p, label, group in hotkeys.screens()]
+    have = {s["path"] for s in screens}
+    screens += [{"path": p, "name": label, "group": group, "key": ""}
+                for p, label, group in hotkeys.search_only() if p not in have]    # 메뉴 밖 화면(이슈 #20436)
     clause, day = tracker.archive_visible()
     rows = conn.execute(
         "SELECT id, title, state FROM issue_task WHERE state IN (?,?,?)"

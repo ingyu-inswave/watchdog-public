@@ -712,6 +712,7 @@ def _run_main(monkeypatch):
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     monkeypatch.setattr(console.cache, "sweep_tmp", lambda: None)
     monkeypatch.setattr(console.cache, "sweep_old", lambda: None)
+    monkeypatch.setattr(console.mylinks, "warm", lambda: None)
     monkeypatch.setattr(console.hotkeys, "warm", lambda: None)
     monkeypatch.setattr(console, "HOST", "192.0.2.1")
     monkeypatch.setattr(console.tlsserve, "load_context_or_exit", lambda cert, key, who: object())
@@ -737,6 +738,13 @@ def test_console_main_applies_gc_tune_after_indexer_start(monkeypatch, _no_conso
     _run_main(monkeypatch)
     assert "gc-tune" in _no_console_threads
     assert _no_console_threads.index("gc-tune") > _no_console_threads.index("search-indexer")
+
+
+def test_console_main_caps_malloc_arenas_before_any_thread(monkeypatch, _no_console_threads):
+    """C 메모리 구역 묶기(이슈 #2168)는 첫 스레드보다 먼저다 — 이미 생긴 구역은 줄지 않는다."""
+    monkeypatch.setattr(console.malloctune, "apply", lambda: _no_console_threads.append("malloc-tune"))
+    _run_main(monkeypatch)
+    assert _no_console_threads[0] == "malloc-tune"
 
 
 def test_console_gc_tune_collects_then_freezes(monkeypatch):

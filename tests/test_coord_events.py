@@ -29,7 +29,7 @@ SID_C = "cccccccc-1111-4222-8333-944455556666"
 @pytest.fixture
 def frag(conn):                     # conn — conftest 의 임시 DB 연결
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    fid = tracker.create(conn, "조각", size="S", parent_id=cid)
+    fid = tracker.create(conn, "하위 이슈", size="S", parent_id=cid)
     return cid, fid
 
 
@@ -41,7 +41,7 @@ def test_record_event_only_for_fragments(conn, frag):
     assert coord.record_event(conn, plain, "close", "x") is None
     eid = coord.record_event(conn, fid, "close", "완료 — 요약")
     assert eid and tracker.coord_events_pending(conn)[0]["coord_issue"] == cid
-    assert tracker.logs(conn, cid)[0]["text"].startswith(f"[조정 사건] 조각 #{fid} 닫힘")
+    assert tracker.logs(conn, cid)[0]["text"].startswith(f"[조정 사건] 하위 이슈 #{fid} 닫힘")
 
 
 def test_close_of_a_fragment_records_and_pokes(conn, frag, _no_coord_poke):
@@ -198,7 +198,7 @@ def test_a_finding_line_on_the_coord_issue_becomes_an_event(conn, frag, _no_coor
     assert _findings(conn) == [("finding", fid, cid, "캐시 무효화 누락")]
     assert _no_coord_poke == [1]
     assert line in _log_texts(conn, cid)
-    assert any(t.startswith(f"[조정 사건] 조각 #{fid} 발견 — 캐시 무효화 누락")
+    assert any(t.startswith(f"[조정 사건] 하위 이슈 #{fid} 발견 — 캐시 무효화 누락")
                for t in _log_texts(conn, cid))
 
 
@@ -211,10 +211,10 @@ def test_a_finding_for_a_number_that_is_not_this_coords_fragment_is_only_a_log(
     cid, fid = frag
     other = tracker.create(conn, "다른 큰 일", size="L", tags="조정")
     n = {"plain": lambda: tracker.create(conn, "일반", size="S"),
-         "other-coords-fragment": lambda: tracker.create(conn, "남의 조각", size="S", parent_id=other),
+         "other-coords-fragment": lambda: tracker.create(conn, "남의 하위 이슈", size="S", parent_id=other),
          "missing": lambda: 987654,
          "the-coord-itself": lambda: cid,
-         "a-fragments-child": lambda: tracker.create(conn, "조각의 후속", size="S", parent_id=fid)}[target]()
+         "a-fragments-child": lambda: tracker.create(conn, "하위 이슈의 후속", size="S", parent_id=fid)}[target]()
     line = f"[조각 #{n} 발견] 남의 일"
     assert issues.handle_log(cid, {"text": [line]})[0] == 200
     assert tracker.coord_events_pending(conn) == [] and _no_coord_poke == []
@@ -241,7 +241,7 @@ def test_two_finding_lines_in_one_call_are_two_events(conn, frag, _no_coord_poke
     """한 번에 여러 줄을 보내면 머리가 있는 줄마다 사건 하나다(찌르기도 사건마다). 머리 없는 줄은 사건이
     아니다 — 로그에는 글 전체가 한 건으로 남는다."""
     cid, fid = frag
-    fid2 = tracker.create(conn, "조각 둘", size="S", parent_id=cid)
+    fid2 = tracker.create(conn, "하위 이슈 둘", size="S", parent_id=cid)
     text = f"[조각 #{fid} 발견] 하나\n머리 없는 줄\n[조각 #{fid2} 발견] 둘"
     assert issues.handle_log(cid, {"text": [text]})[0] == 200
     assert _findings(conn) == [("finding", fid, cid, "하나"), ("finding", fid2, cid, "둘")]
@@ -265,7 +265,7 @@ def test_the_finding_line_form_reads_the_gist(conn, frag, _no_coord_poke, raw, g
 @pytest.mark.parametrize("raw", [
     "[조각 #{f} 발견됨] 머리가 다르다",
     "[조각 #{f}발견] 띄어쓰기가 없다",
-    "조각 #{f} 발견: 괄호가 없다",
+    "하위 이슈 #{f} 발견: 괄호가 없다",
     "[조각 #0{f} 발견] 앞자리 0",
     "[조각 #{f} 발견 ] 닫는 괄호 앞 공백",
     "앞 줄\n  [조각 #{f} 발견] 들여쓴 줄",
@@ -301,7 +301,7 @@ def test_the_fragment_tail_writes_the_line_form_the_finding_regex_reads():
     꼬리의 명령에서 인용 안의 줄을 꺼내 정규식에 먹인다."""
     tail = issues.followup_block(902, 70, False, fragment_of=900)
     m = re.search(r'issue-log 900 "([^"]+)"', tail)
-    assert m, "조각 꼬리에 조정 이슈로 남기는 issue-log 명령이 없다"
+    assert m, "하위 이슈 꼬리에 조정 이슈로 남기는 issue-log 명령이 없다"
     got = coord.FINDING_RE.match(m.group(1).replace("<요지>", "캐시 무효화 누락"))
     assert got and (got.group(1), got.group(2)) == ("902", "캐시 무효화 누락")
 
@@ -358,7 +358,7 @@ def test_a_finding_reaches_the_coordinator_as_a_finding(conn, frag, slot):
     sent = []
     assert coord.deliver_all(conn=conn, **_fakes(sent, tmp)) == "posted"
     assert len(sent) == 1 and sent[0].startswith("[관제소 조정 사건 · 사용자 말 아님")
-    assert f"조각 #{fid} 발견: 캐시 무효화 누락" in sent[0]
+    assert f"하위 이슈 #{fid} 발견: 캐시 무효화 누락" in sent[0]
     assert tracker.coord_events_pending(conn) == []
 
 
@@ -391,7 +391,7 @@ def test_stopped_coordinator_is_woken_with_the_events(conn, frag, slot):
     coord.record_event(conn, fid, "close", "완료 — a")
     sent = []
     assert coord.deliver_all(conn=conn, **_fakes(sent, tmp)) == "woke"
-    assert "조각 #" in sent[0] and tracker.coord_events_pending(conn) == []
+    assert "하위 이슈 #" in sent[0] and tracker.coord_events_pending(conn) == []
 
 
 @pytest.mark.parametrize("listed", [True, False], ids=["stopped", "gone"])
@@ -440,7 +440,7 @@ def test_a_vanished_coordinator_is_replaced_with_the_events_in_its_prompt(conn, 
     assert coord.deliver_all(conn=conn, **fakes) == "launched"
     (prompt, seq, kw), = runs
     assert seq == "coord2" and (kw["model"], kw["effort"]) == ("opus", "high")
-    assert f"조각 #{fid} 닫힘: 완료 — a" in prompt and "조각 사건" in prompt
+    assert f"하위 이슈 #{fid} 닫힘: 완료 — a" in prompt and "하위 이슈 사건" in prompt
     assert tracker.coord_events_pending(conn) == []
     assert (tracker.coord_slot(conn)["bg_id"], tracker.coord_slot(conn)["gen"]) == ("dddddddd", 2)
 

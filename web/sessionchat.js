@@ -562,16 +562,17 @@ function bind(root){
     var bottom = Math.min(isDoc ? win.innerHeight : sc.getBoundingClientRect().bottom, d.top);
     return {sc: sc, gap: b.bottom - bottom, seen: b.top < bottom};
   }
-  function toEnd(){ var v = view(); if (talk) stick = true; if (v && v.gap > 0) v.sc.scrollTop += v.gap; }
+  function toEnd(){ var v = view(); if (talk) stick = true; held = false; if (v && v.gap > 0) v.sc.scrollTop += v.gap; }
   /* 맨 아래 붙들기(대화 면, 이슈 #2293) — 맨 아래로 굴린 뒤 흐름이 늦게 커져도(썸네일·글꼴·카드) 사람이 흐름을 손으로
      만지기 전까지는 맨 아래에 붙어 있다. 붙듦(`stick`)은 맨 아래로 굴릴 때(`toEnd`) 서고, 흐름 상자 안의 손(휠·터치·누르기·
-     자판)에 풀리며, 그 뒤 굴림이 맨 아래 문턱 안에 닿으면 다시 선다. 브라우저 스크롤 앵커링이 낸 굴림은 풀지 않는다(손이 아니다).
+     자판)에 풀리며, 그 뒤 굴림이 맨 아래 문턱 안에 닿으면 다시 선다. 손으로 굴리기 시작한 자리도 아직 문턱 안이라 다시 서니, 손 뒤로(`held`)
+     문턱을 벗어나면 또 푼다 — 폰에서 한 번 쓸어 조금 위를 읽는데 바닥 칸 높이가 바뀌면 맨 아래로 튀었다(이슈 #20435). 브라우저 스크롤 앵커링이 낸 굴림은 풀지 않는다(손이 아니다).
      흐름 상자(보이는 칸)와 그 안 조각(내용 높이)의 크기가 바뀌면 붙어 있을 때만 맨 아래로 다시 굴린다 */
-  var stick = false, ro = null, roOn = null;
-  function hand(){ stick = false; }
+  var stick = false, held = false, ro = null, roOn = null;
+  function hand(){ stick = false; held = true; }
   function onBodyScroll(){
     var v = view();
-    if (v && v.gap <= SC_BOTTOM_PX) stick = true;
+    if (v && v.gap <= SC_BOTTOM_PX) stick = true; else if (v && held) stick = false;
     endLook(v);
   }
   /* 흐름 끝이 보이나 — 바뀐 때만 점의 자리를 다시 정한다. 굴림·크기 바뀜·조각을 그린 뒤에만 잰다(초마다 재면 그때마다 배치를 시킨다) */
@@ -593,7 +594,7 @@ function bind(root){
     if (f) ro.observe(f);
   }
   if (talk && body.addEventListener) {
-    ['wheel', 'touchstart', 'pointerdown', 'keydown'].forEach(function(t){ body.addEventListener(t, hand, {passive: true}); });
+    ['wheel', 'touchstart', 'touchmove', 'pointerdown', 'keydown'].forEach(function(t){ body.addEventListener(t, hand, {passive: true}); });
     body.addEventListener('scroll', onBodyScroll, {passive: true});
   }
   function quiet(){ newLines = 0; if (newc) newc.hidden = true; delete root.dataset.scrolled; }

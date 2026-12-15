@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""acct-switch-seed — 옛 계정 전환 로그에서 계정 전환 기록(`acct-switch.jsonl`)의 앞쪽을 채운다(이슈 #20436 판 3).
+
+    bin/acct-switch-seed <전환 로그> [--dry-run]
+
+`acctroom.publish` 는 기록을 켠 날부터만 적으므로, 그 전의 전환은 옛 전환 로그에서 한 번 옮겨 와야 사용량 화면이
+창 앞쪽의 계정을 안다. 로그 경로는 인자로만 받는다(이름이나 위치를 코드에 박지 않는다).
+
+- 읽는 줄 꼴: `YYYY-MM-DD HH:MM:SS <계정> ok (자동 )?전환됨: 이 머신 …` 한 가지뿐이다. 나머지 줄은 건너뛴다. 시각은 한국 시간으로 본다.
+- 기록의 첫 줄보다 **앞선** 것만 앞에 채운다. 기록이 비었으면 전부 채운다. 기록의 기존 줄은 한 글자도 안 바꾼다.
+- 임시 파일에 쓰고 `os.replace` 로 바꾼다. 두 번 돌려도 같다(두 번째엔 채울 줄이 없다).
+- `--dry-run` 은 채울 줄 수만 찍고 파일을 안 바꾼다.
+"""
+import datetime
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import config  # noqa: E402
+
+_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+) ok (?:자동 )?전환됨: 이 머신")
+
+
+def parse_log(path):
+    """전환 로그에서 `[(시각 naive, 계정), …]` 을 읽는다. 꼴이 다른 줄·못 읽는 시각은 건너뛴다."""
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = _LINE.match(line)
+            if not m:
+                continue
+            try:
+                out.append((datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"), m.group(2)))
+            except ValueError:
+                continue
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def seed(log_path, record_path, *, dry_run=False):
+    """채운 줄 수를 돌려준다."""
+    import acctroom
+    entries = parse_log(log_path)
+    first = acctroom.switches()[:1]
+    if first:
+        entries = [e for e in entries if e[0] < first[0][0]]
+    if not entries:
+        return 0
+    if dry_run:
+        return len(entries)
+    head = "".join(json.dumps({"at": at.isoformat(timespec="seconds"), "name": name}, ensure_ascii=False) + "\n"
+                   for at, name in entries)
+    try:
+        with open(record_path, encoding="utf-8") as f:
+            old = f.read()
+    except OSError:
+        old = ""
+    if old and not old.endswith("\n"):
+        old += "\n"
+    os.makedirs(os.path.dirname(record_path) or ".", exist_ok=True)
+    tmp = f"{record_path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(head + old)
+        os.replace(tmp, record_path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return len(entries)
+
+
+def main(argv):
+    args = [a for a in argv if a != "--dry-run"]
+    if config.cli_wants_help(argv) or len(args) != 1 or any(a.startswith("-") for a in args):
+        print(__doc__)
+        return 0 if config.cli_wants_help(argv) else 2
+    try:
+        n = seed(args[0], config.ACCT_SWITCH_PATH, dry_run="--dry-run" in argv)
+    except OSError as e:
+        print(f"acct-switch-seed: {e}", file=sys.stderr)
+        return 1
+    print(f"{'채울 줄' if '--dry-run' in argv else '채운 줄'} {n}개 → {config.ACCT_SWITCH_PATH}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

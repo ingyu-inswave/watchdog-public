@@ -163,3 +163,10 @@ def test_get_table_route_code_body_and_none_contract(monkeypatch):
     assert own[1]["content-type"].startswith("text/plain")
     assert miss[0] == 404                # 표 밖은 옛 사슬(폴백)이 받는다
     assert seen == [("pair", "/__t737/pair", ["1"]), ("self", "/__t737/self/x")]
+
+
+def test_tool_auth_is_accepted():
+    """`tool` — `Authorization: Bearer` 도구 토큰(이슈 #20434 판 2). 표는 재지 않고 핸들러가 잰다."""
+    assert "tool" in routes.AUTHS
+    r = Route("POST", "prefix", "/api/tool/", "h", auth="tool", body="json", resp="json")
+    assert r.auth == "tool"

@@ -78,7 +78,11 @@ tick(function(){
     tick(function(){
       log.fell=nat.slice();
       ret=undefined; steps.length=0; nat.length=0; w.document={}; H.back(); H.go(-1);
-      tick(function(){ log.swapped=[steps.slice(), nat.slice()]; out(log); });
+      tick(function(){
+        log.swapped=[steps.slice(), nat.slice()];
+        Object.defineProperty(w, 'document', {get:function(){ throw new Error('SecurityError'); }}); H.back();
+        tick(function(){ log.sandbox=[steps.slice(), nat.slice()]; out(log); });
+      });
     });
   });
 });
@@ -88,6 +92,7 @@ tick(function(){
     assert got["go"] == [1, 2] and got["nat1"] == ["go1"]
     assert got["fell"] == ["go1", "back", "go-3"]
     assert got["swapped"] == [[], []]
+    assert got["sandbox"] == [[], []]           # 못 읽는 문서로 갔으면 던지지 않고 아무것도 안 한다(이슈 #20439)
 
 
 def test_hook_push_reports_same_document_push_and_moves():
@@ -156,7 +161,8 @@ function pwin(fcp){
 
 
 def test_paint_of_waits_for_first_paint_then_gives_up():
-    """0.5초마다 10번 첫 그림을 본다 — 있으면 cb(그 시각, 첫 바이트), 끝내 없으면 cb(null, 첫 바이트). 문서가 바뀌면 부르지 않는다."""
+    """0.5초마다 10번 첫 그림을 본다 — 있으면 cb(그 시각, 첫 바이트), 끝내 없으면 cb(null, 첫 바이트). 문서가 바뀌면 부르지 않는다.
+    셸이 못 읽는 문서(sandbox)로 가서 `w.document` 읽기가 던져도 오류 없이 그만둔다(이슈 #20439 — 라이브 desk 14 화면 오류)."""
     got = _run(r"""
 var seen=[], fcp=[], w=pwin(fcp);
 WP.paintOf(w, function(f, t){ seen.push(['a', f, t]); });
@@ -165,12 +171,16 @@ fcp.push({startTime:123}); runAll();
 var w2=pwin([]); WP.paintOf(w2, function(f, t){ seen.push(['b', f, t]); });
 var polls=runAll();
 var w3=pwin([]); WP.paintOf(w3, function(){ seen.push(['c']); }); w3.document={}; runAll();
+var w4=pwin([]), err=null; WP.paintOf(w4, function(){ seen.push(['e']); });
+Object.defineProperty(w4, 'document', {get:function(){ throw new Error('SecurityError'); }});
+try{ runAll(); }catch(x){ err=x.message; }
+seen.push(['err', err]);
 WP.paintOf(pwin([{startTime:9}]), function(f, t){ seen.push(['d', f, t, timers.length]); });
 out([gap, seen, polls]);
 """, pre=_FAKE_TIMER)
     gap, seen, polls = got
     assert gap == 500
-    assert seen == [["a", 123, 42], ["b", None, 42], ["d", 9, 42, 0]]
+    assert seen == [["a", 123, 42], ["b", None, 42], ["err", None], ["d", 9, 42, 0]]
     assert polls == 10
 
 

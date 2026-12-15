@@ -170,3 +170,161 @@ def test_active_none_when_stale_or_no_active_row():
     with open(config.ACCT_ROOM_PATH, "w", encoding="utf-8") as f:
         f.write("{")
     assert acctroom.active() is None
+
+
+# ---- 계정 전환 기록(이슈 #20436 판 3) ----
+
+def _kst(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=9)
+
+
+def _sw_lines():
+    with open(config.ACCT_SWITCH_PATH, encoding="utf-8") as f:
+        return [json.loads(x) for x in f.read().splitlines()]
+
+
+def test_switch_path_is_isolated(tmp_path):
+    assert config.ACCT_SWITCH_PATH.startswith(str(tmp_path))
+    assert config.ACCT_SWITCH_PATH != config.ACCT_ROOM_PATH
+
+
+def test_switches_empty_without_file():
+    assert acctroom.switches() == []
+
+
+def test_first_publish_writes_one_line():
+    acctroom.publish([_acct("edge01", 10, active=True)], now=1_800_000_000)
+    assert _sw_lines() == [{"at": _kst(1_800_000_000).isoformat(timespec="seconds"), "name": "edge01"}]
+    assert acctroom.switches() == [(_kst(1_800_000_000), "edge01")]
+
+
+def test_same_account_does_not_append():
+    acctroom.publish([_acct("edge01", 10, active=True)], now=1_800_000_000)
+    acctroom.publish([_acct("edge01", 20, active=True)], now=1_800_000_300)
+    assert len(_sw_lines()) == 1
+
+
+def test_other_account_appends_one_line():
+    acctroom.publish([_acct("edge01", 10, active=True), _acct("edge02", 5)], now=1_800_000_000)
+    acctroom.publish([_acct("edge01", 10), _acct("edge02", 5, active=True)], now=1_800_000_300)
+    assert [n for _, n in acctroom.switches()] == ["edge01", "edge02"]
+    assert acctroom.switches()[1][0] == _kst(1_800_000_300)
+
+
+def test_no_active_row_writes_nothing():
+    acctroom.publish([_acct("edge01", 10), _acct("edge02", 5)], now=1_800_000_000)
+    assert not os.path.exists(config.ACCT_SWITCH_PATH)
+    assert acctroom.switches() == []
+
+
+def test_switched_at_after_last_line_is_the_time():
+    acctroom.publish([_acct("edge01", 10, active=True)], now=1_800_000_000)
+    acctroom.publish([_acct("edge02", 10, active=True)], now=1_800_000_900,
+                     switch_pct=95, next_name="edge01", switched_at=1_800_000_500)
+    assert acctroom.switches()[-1] == (_kst(1_800_000_500), "edge02")
+
+
+def test_switched_at_not_after_last_line_falls_back_to_now():
+    acctroom.publish([_acct("edge01", 10, active=True)], now=1_800_000_000)
+    acctroom.publish([_acct("edge02", 10, active=True)], now=1_800_000_900,
+                     switch_pct=95, next_name="edge01", switched_at=1_799_999_000)
+    assert acctroom.switches()[-1] == (_kst(1_800_000_900), "edge02")
+
+
+def test_broken_lines_are_skipped_and_do_not_block_append():
+    with open(config.ACCT_SWITCH_PATH, "w", encoding="utf-8") as f:
+        f.write('not json\n{"at": "x", "name": "a"}\n[1]\n{"at": "2026-12-01T10:00:00", "name": "edge01"}\n'
+                '{"at": "2026-12-01T09:00:00", "name": 5}\n')
+    assert acctroom.switches() == [(datetime.datetime(2026, 12, 1, 10, 0, 0), "edge01")]
+    acctroom.publish([_acct("edge01", 10, active=True)], now=1_800_000_000)      # 마지막 유효 줄과 같아 안 적는다
+    assert len(acctroom.switches()) == 1
+    acctroom.publish([_acct("edge02", 10, active=True)], now=1_800_000_100)
+    assert [n for _, n in acctroom.switches()] == ["edge01", "edge02"]
+
+
+def test_switches_sorted_oldest_first():
+    with open(config.ACCT_SWITCH_PATH, "w", encoding="utf-8") as f:
+        f.write('{"at": "2026-12-02T10:00:00", "name": "b"}\n{"at": "2026-12-01T10:00:00", "name": "a"}\n')
+    assert [n for _, n in acctroom.switches()] == ["a", "b"]
+
+
+def test_write_failure_does_not_fail_publish(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ACCT_SWITCH_PATH", str(tmp_path / "no" / "dir" / "x"))
+    (tmp_path / "no").write_text("file blocks dir")          # 디렉터리를 못 만든다
+    assert acctroom.publish([_acct("edge01", 10, active=True)], now=1_800_000_000) == 1
+    assert acctroom.read(now=1_800_000_000)[1] == "edge01"
+
+
+def test_append_after_unterminated_last_line_starts_a_new_line():
+    with open(config.ACCT_SWITCH_PATH, "w", encoding="utf-8") as f:
+        f.write('{"at": "2026-12-01T10:00:00", "name": "edge01"}\n{"at": "2026-12-01T1')
+    acctroom.publish([_acct("edge02", 10, active=True)], now=1_800_000_000)
+    assert [n for _, n in acctroom.switches()] == ["edge01", "edge02"]
+
+
+# ---- bin/acct-switch-seed ----
+
+import subprocess
+import sys
+
+_SEED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "acct-switch-seed")
+_LOG = (
+    "2026-10-01 15:31:14 edgeA ok 전환됨: 이 머신 → edgeA(x@example.test) · 이전 로그인은 edgeB 에 파킹\n"
+    "2026-10-01 17:54:14 edgeB ok 자동 전환됨: 이 머신 → edgeB(x@example.test)\n"
+    "2026-10-01 18:00:00 edgeC fail 전환됨: 이 머신\n"
+    "2026-10-01 18:10:00 edgeC ok 전환됨: 다른 머신\n"
+    "엉뚱한 줄\n"
+    "2026-10-02 09:00:00 edgeA ok 전환됨: 이 머신\n")
+
+
+def _seed(tmp_path, *args, log=_LOG):
+    lg = tmp_path / "sw.log"
+    lg.write_text(log, encoding="utf-8")
+    env = dict(os.environ, WATCHDOG_ACCT_SWITCH=config.ACCT_SWITCH_PATH, WATCHDOG_HOME=str(tmp_path))
+    return subprocess.run([sys.executable, _SEED, str(lg), *args], env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_seed_fills_empty_record_with_matching_lines_only(tmp_path):
+    r = _seed(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert [(a.isoformat(), n) for a, n in acctroom.switches()] == [
+        ("2026-10-01T15:31:14", "edgeA"), ("2026-10-01T17:54:14", "edgeB"), ("2026-10-02T09:00:00", "edgeA")]
+
+
+def test_seed_fills_only_lines_before_first_record_and_keeps_the_rest_verbatim(tmp_path):
+    keep = '{"at": "2026-10-01T17:00:00", "name": "edgeB"}\n{"at": "2026-10-03T00:00:00", "name": "edgeA"}'   # 끝 줄바꿈 없음
+    with open(config.ACCT_SWITCH_PATH, "w", encoding="utf-8") as f:
+        f.write(keep)
+    assert _seed(tmp_path).returncode == 0
+    text = open(config.ACCT_SWITCH_PATH, encoding="utf-8").read()
+    assert text.endswith(keep + "\n")
+    assert [a.isoformat() for a, _ in acctroom.switches()] == [
+        "2026-10-01T15:31:14", "2026-10-01T17:00:00", "2026-10-03T00:00:00"]
+
+
+def test_seed_twice_is_the_same(tmp_path):
+    _seed(tmp_path)
+    once = open(config.ACCT_SWITCH_PATH, encoding="utf-8").read()
+    r = _seed(tmp_path)
+    assert r.returncode == 0 and open(config.ACCT_SWITCH_PATH, encoding="utf-8").read() == once
+    assert not [p for p in os.listdir(os.path.dirname(config.ACCT_SWITCH_PATH)) if p.endswith(".tmp")]
+
+
+def test_seed_dry_run_writes_nothing(tmp_path):
+    r = _seed(tmp_path, "--dry-run")
+    assert r.returncode == 0 and "3" in r.stdout
+    assert not os.path.exists(config.ACCT_SWITCH_PATH)
+
+
+def test_seed_missing_log_fails_without_writing(tmp_path):
+    env = dict(os.environ, WATCHDOG_ACCT_SWITCH=config.ACCT_SWITCH_PATH, WATCHDOG_HOME=str(tmp_path))
+    r = subprocess.run([sys.executable, _SEED, str(tmp_path / "none.log")], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and not os.path.exists(config.ACCT_SWITCH_PATH)
+
+
+def test_끝이_글자_중간에서_끊긴_기록에도_다음_줄을_붙인다():
+    """끝 확인을 글자로 하면 끊긴 다중 바이트에서 디코드 오류가 나고, 삼켜져 기록이 영영 안 쌓였다(#20436 리뷰)."""
+    with open(config.ACCT_SWITCH_PATH, "wb") as f:
+        f.write('{"at": "2026-12-01T10:00:00", "name": "edge01"}\n{"at": "2026-12-01T11:00:00", "name": "계'.encode()[:-1])
+    acctroom.publish([_acct("edge02", 10, active=True)], now=1_800_000_000)
+    assert [n for _, n in acctroom.switches()] == ["edge01", "edge02"]

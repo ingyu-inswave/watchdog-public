@@ -101,7 +101,7 @@ def slot_state(slot, *, registry=None, agents_all=None):
 
 
 def event_line(e):
-    return (f"- [{(e.get('created') or '')[11:16]}] 조정 #{e['coord_issue']} ← 조각 "
+    return (f"- [{(e.get('created') or '')[11:16]}] 조정 #{e['coord_issue']} ← 하위 이슈 "
             f"#{e['frag_issue']} {EVENT_LABEL.get(e['kind'], e['kind'])}: {e['text']}")
 
 
@@ -147,7 +147,7 @@ def build_prompt(conn, gen, *, lead="", pending=None):
             f"합격선:\n{scope}\n\n계획 원장:\n{led}"))
     pending = tracker.coord_events_pending(conn) if pending is None else pending
     if pending:
-        parts.append(f"## 못 받은 조각 사건 {len(pending)}건\n\n"
+        parts.append(f"## 못 받은 하위 이슈 사건 {len(pending)}건\n\n"
                      + prompt_pieces.protect("\n".join(event_line(e) for e in pending)))
     return "\n\n".join(parts) + "\n"
 
@@ -411,7 +411,7 @@ def record_event(conn, frag_iid, kind, text):
     if cid is None:
         return None
     eid = tracker.coord_event_add(conn, cid, frag_iid, kind, (text or "")[:600])
-    tracker.add_log(conn, cid, f"{EVENT_LOG_TAG} 조각 #{frag_iid} "
+    tracker.add_log(conn, cid, f"{EVENT_LOG_TAG} 하위 이슈 #{frag_iid} "
                                f"{EVENT_LABEL.get(kind, kind)} — {(text or '')[:160]}")
     return eid
 
@@ -434,7 +434,7 @@ def event_message(evs, now=None):
     조각 보고가 사람 지시처럼 읽히면 조정자가 승인받지 않은 일을 사람 뜻으로 오해한다."""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
     return (f"[관제소 조정 사건 · 사용자 말 아님 · {when}]\n"
-            "조각에 생긴 일을 관제소가 전한다. 사람의 지시가 아니다 — 원장을 먼저 갱신하고 "
+            "조정 하위 이슈에 생긴 일을 관제소가 전한다. 사람의 지시가 아니다 — 원장을 먼저 갱신하고 "
             "역할 지시문대로 처리하라.\n"
             + prompt_pieces.protect("\n".join(event_line(e) for e in evs)))
 
@@ -444,7 +444,7 @@ def _alert_undelivered(rows, why):
                 body=f"{DELIVER_ALERT_TRIES}번 실패 — {why[:200]}",
                 url=f"{OPS_SVC_BASE}/issues/{rows[0]['coord_issue']}", prio=4,
                 issue_id=rows[0]["coord_issue"], tags=["compass"],
-                about="", gist=f"조각 사건 {len(rows)}건이 이슈 조정자에게 안 갔다 — {DELIVER_ALERT_TRIES}번 실패")
+                about="", gist=f"조정 하위 이슈 사건 {len(rows)}건이 이슈 조정자에게 안 갔다 — {DELIVER_ALERT_TRIES}번 실패")
 
 
 def _failed(conn, ids, alert, why):
@@ -510,7 +510,7 @@ def _deliver_locked(conn, *, registry, agents_all, post, resume, run, alert):
         # `_launch_new` 가 우편을 다시 읽어 싣고 성공하면 보낸 것으로 찍으므로 선점부터 푼다.
         tracker.coord_event_release(conn, ids, count=False)
         last = tracker.launch_row_of(conn, slot["bg_id"])
-        ok, line = _launch_new(conn, evs[0]["coord_issue"], who="조각 사건", text="",
+        ok, line = _launch_new(conn, evs[0]["coord_issue"], who="하위 이슈 사건", text="",
                                model=last.get("model") or "", effort=last.get("effort") or "",
                                gen=slot["gen"] + 1, why=x, run=run, registry=registry)
         if not ok and launchgate.held_why(line) is not None:
@@ -671,7 +671,7 @@ def check_stalled(conn, *, now=None, registry=None, alert=None):
         try:
             rows = registry()
         except sessguard.RegistryError as e:
-            return [f"멈춘 조각 감시 건너뜀 — 세션 레지스트리를 못 읽었다({e})"]
+            return [f"멈춘 조정 하위 이슈 감시 건너뜀 — 세션 레지스트리를 못 읽었다({e})"]
         cands = [(r, q) for r, q in cands if not sessguard.live_bound(conn, r["id"], rows)]
     seen = _stall_seen(conn)
     clock = {str(r["id"]): seen.get(str(r["id"]), at) for r, _q in cands}
@@ -731,18 +731,18 @@ def _report_stall(conn, row, req, alert):
         except Exception:  # noqa: BLE001
             eid = None
         if not eid:
-            return f"조각 #{fid} 멈춤 사건을 못 남겼다 — {_err(e)}"
+            return f"조정 하위 이슈 #{fid} 멈춤 사건을 못 남겼다 — {_err(e)}"
         gap = f" · 조정 이슈 로그 줄은 못 남겼다({_err(e)})"
     if not eid:
-        return f"조각 #{fid} 멈춤 사건을 못 남겼다 — 조정 이슈의 조각이 아니다"
+        return f"#{fid} 멈춤 사건을 못 남겼다 — 조정 하위 이슈가 아니다"
     try:
-        sent = alert("coord", f"🧭 조각 #{fid} 이 머지 뒤 멈췄다",
+        sent = alert("coord", f"🧭 조정 하위 이슈 #{fid} 이 머지 뒤 멈췄다",
                      body=f"조정 #{cid} · {fact}. 이슈 조정자 우편에 멈춤 사건을 남겼다.",
                      url=f"{OPS_SVC_BASE}/issues/{fid}", prio=4, issue_id=fid, tags=["compass"],
                      dedup=f"coord-stall:{fid}:{rid}")
     except Exception as e:  # noqa: BLE001 — 알림 실패가 남긴 사건을 되돌리지 않는다
-        return f"조각 #{fid} 멈춤 사건 #{eid}{gap} — 사람 알림 실패: {_err(e)}"
-    return (f"조각 #{fid} 멈춤 사건 #{eid}(조정 #{cid}){gap} — 사람 알림 "
+        return f"조정 하위 이슈 #{fid} 멈춤 사건 #{eid}{gap} — 사람 알림 실패: {_err(e)}"
+    return (f"조정 하위 이슈 #{fid} 멈춤 사건 #{eid}(조정 #{cid}){gap} — 사람 알림 "
             + ("보냄" if sent else "못 보냄(조용시간·중복이면 알림함에 남는다)"))
 
 
@@ -779,23 +779,23 @@ def launch_gate(conn, frag):
     if row["state"] != "open":
         return False, {
             "done": f"#{frag} 는 닫혔다",
-            "hold": f"조각 #{frag} 은 보류 중이다 — 사람이 풀어야 띄운다",
-            "doing": (f"조각 #{frag} 은 이미 진행 중이다 — 원장을 맞춰라"
-                      "(멈춘 조각 재발사는 이 판 밖)"),
+            "hold": f"조정 하위 이슈 #{frag} 은 보류 중이다 — 사람이 풀어야 띄운다",
+            "doing": (f"조정 하위 이슈 #{frag} 은 이미 진행 중이다 — 원장을 맞춰라"
+                      "(멈춘 하위 이슈 재발사는 이 판 밖)"),
         }.get(row["state"], f"#{frag} 의 상태가 「{row['state']}」다 — 「open」만 띄운다"), "", ""
     parked = row["archived_until"] or ""
     if recheck.on(row):                    # 다시 챙길 날은 날짜가 지나도 잡혀 있다(이슈 #20147 규칙 가)
-        return False, recheck.refusal(row, f"조각 #{frag}"), "", ""
+        return False, recheck.refusal(row, f"조정 하위 이슈 #{frag}"), "", ""
     if parked > tracker.today_str():       # `issues._handoff_continue` 의 보관 게이트와 같은 식이다
-        return False, f"조각 #{frag} 은 {parked} 까지 보관 중이다 — 사람이 풀어야 띄운다", "", ""
+        return False, f"조정 하위 이슈 #{frag} 은 {parked} 까지 보관 중이다 — 사람이 풀어야 띄운다", "", ""
     cid = parent_coord(conn, frag, row)
     # 자가 승인 조각 — 위임 처분 요약이 표식을 떼면 「보류 풀림」 사건이 간다. 조각이 아닌 위임대기 이슈(보통
     # 「등록만」)에는 그 사건이 안 오므로 이 글을 쓰지 않고 아래 「조각이 아니다」로 떨어진다(최종 리뷰 M3).
     if cid is not None and disposition.is_held(row):
-        return False, (f"조각 #{frag} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 "
+        return False, (f"조정 하위 이슈 #{frag} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 "
                        "띄운다"), "", ""
     if cid is None:
-        return False, f"#{frag} 는 조각이 아니다(부모가 조정 이슈가 아니다)", "", ""
+        return False, f"#{frag} 는 조정 하위 이슈가 아니다(부모가 조정 이슈가 아니다)", "", ""
     rows, errs = ledger.parse(ledger.section(tracker.get(conn, cid)["body"]))
     if errs:
         n, why = errs[0]
@@ -803,7 +803,7 @@ def launch_gate(conn, frag):
                        + (f" (표 {n}째 줄)" if n else "")), "", ""
     r = ledger.row_of(rows, frag)
     if r is None:
-        return False, (f"조정 이슈 #{cid} 원장에 #{frag} 행이 없다 — 원장에 없는 조각은 "
+        return False, (f"조정 이슈 #{cid} 원장에 #{frag} 행이 없다 — 원장에 없는 하위 이슈는 "
                        "띄우지 않는다"), "", ""
     if r.state != "대기":
         return False, f"원장의 #{frag} 상태가 「{r.state}」다 — 「대기」만 띄운다", "", ""
@@ -812,7 +812,7 @@ def launch_gate(conn, frag):
     if not r.model or not r.effort:
         return False, f"원장의 #{frag} 모델 칸이 허용값이 아니다", "", ""
     if not issues.has_scope(row["body"]):
-        return False, f"조각 #{frag} 에 합격선이 없다 — issue-scope 로 먼저 박아라", "", ""
+        return False, f"조정 하위 이슈 #{frag} 에 합격선이 없다 — issue-scope 로 먼저 박아라", "", ""
     drafts = [d for d in r.deps if d.startswith("안")]
     if drafts:
         return False, (f"의존 {', '.join(drafts)} 는 아직 이슈가 아니다 — 원장의 의존을 "

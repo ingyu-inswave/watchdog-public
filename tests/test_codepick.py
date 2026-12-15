@@ -195,7 +195,8 @@ def test_import_time_cache_already_holds_ext_letters(tmp_path):
 def test_code_server_is_a_drawer_shortcut_to_the_picker(boot_cache):
     assert ("code", "code-server", "/o") in ui.EXT_LINKS
     html = ui.drawer("/")
-    assert 'href="/o" target="_blank" rel="noopener" data-hk="k">code-server<' in html
+    # 끝의 `data-ext` 는 「내 링크」 카드가 바로가기 절만 갈아 끼우는 표지다(이슈 #20434).
+    assert 'href="/o" target="_blank" rel="noopener" data-hk="k" data-ext>code-server<' in html
 
 
 def test_drawer_ext_links_carry_data_hk(boot_cache):
@@ -203,7 +204,7 @@ def test_drawer_ext_links_carry_data_hk(boot_cache):
     for lid, _label, url in ui.EXT_LINKS:
         ch = ui.EXT_HOTKEY_DEFAULTS.get(ui.ext_key(lid), "")
         hk = f' data-hk="{ch}"' if ch else ""       # 글자 없이 등록한 바로가기는 링크만 선다
-        assert f'href="{url}" target="_blank" rel="noopener"{hk}>' in html
+        assert f'href="{url}" target="_blank" rel="noopener"{hk} data-ext>' in html
 
 
 def test_ext_letters_are_unique_against_screens():

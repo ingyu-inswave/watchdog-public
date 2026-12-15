@@ -32,7 +32,7 @@ def test_parse_good_table():
     assert rows[1].issue == 902 and rows[1].deps == ("#901",)
     assert rows[2].issue is None and rows[2].deps == ("#902", "안4")
     assert (rows[0].model, rows[0].effort) == ("opus", "high")
-    assert ledger.counts_line(rows) == "조각 4개(계획 2 · 대기 1 · 머지 1)"
+    assert ledger.counts_line(rows) == "하위 이슈 4개(계획 2 · 대기 1 · 머지 1)"
     assert ledger.row_of(rows, 902).state == "대기"
 
 
@@ -89,7 +89,7 @@ def conn():
 def test_api_writes_the_section_and_logs_counts(conn):
     iid = tracker.create(conn, "큰 일", size="L", tags="조정", body="설명")
     code, text = issues.handle_ledger_api(iid, f"{ledger.HEAD}\n\n{GOOD}")
-    assert code == 200 and "조각 4개" in text
+    assert code == 200 and "하위 이슈 4개" in text
     body = tracker.get(conn, iid)["body"]
     assert body.startswith("설명") and ledger.section(body) == GOOD
     assert tracker.log_last_at(conn, iid, "[계획 원장]")
@@ -110,13 +110,13 @@ def test_api_refuses_non_coord_issue_bad_format_and_broken_markers(conn):
 
 def test_create_with_parent(conn):
     parent = tracker.create(conn, "큰 일", size="L", tags="조정")
-    code, _b, loc = issues.handle_create({"title": ["조각"], "size": ["S"], "parent": [str(parent)]})
+    code, _b, loc = issues.handle_create({"title": ["하위 이슈"], "size": ["S"], "parent": [str(parent)]})
     kid = int(loc.split("added=")[1])
     assert tracker.get(conn, kid)["parent_id"] == parent
     tracker.update(conn, parent, state="done")
-    code, body, loc = issues.handle_create({"title": ["조각2"], "size": ["S"], "parent": [str(parent)]})
+    code, body, loc = issues.handle_create({"title": ["하위 이슈2"], "size": ["S"], "parent": [str(parent)]})
     assert code == 400 and loc == "" and "닫혔다" in body
-    code, body, loc = issues.handle_create({"title": ["조각3"], "size": ["S"], "parent": ["99999"]})
+    code, body, loc = issues.handle_create({"title": ["하위 이슈3"], "size": ["S"], "parent": ["99999"]})
     assert code == 400 and "없다" in body
 
 
@@ -355,7 +355,7 @@ def test_section_is_empty_unless_the_pair_is_whole():
 
 
 def test_counts_line_and_row_of_edges():
-    assert ledger.counts_line([]) == "조각 0개"
+    assert ledger.counts_line([]) == "하위 이슈 0개"
     rows, _e = ledger.parse(GOOD)
     assert ledger.row_of(rows, "901").frag == "#901"             # 문자열 번호도 받는다
     assert ledger.row_of(rows, 4) is None                        # 안4 는 번호가 아니다
@@ -418,7 +418,7 @@ def test_api_log_line_carries_the_counts(conn):
     iid = tracker.create(conn, "큰 일", size="L", tags="조정")
     issues.handle_ledger_api(iid, GOOD)
     texts = [x["text"] for x in tracker.logs(conn, iid)]
-    assert "[계획 원장] 갱신 — 조각 4개(계획 2 · 대기 1 · 머지 1)" in texts
+    assert "[계획 원장] 갱신 — 하위 이슈 4개(계획 2 · 대기 1 · 머지 1)" in texts
 
 
 def test_api_error_list_is_capped_and_says_so(conn):
@@ -519,7 +519,7 @@ def test_route_writes_the_ledger_through_the_live_console(token, conn):
             "POST", f"/issues/{iid}/ledger", {"X-Watchdog-Token": "tok"},
             f"{ledger.HEAD}\n\n{GOOD}".encode("utf-8"))
     assert status == 200 and headers["content-type"].startswith("text/plain")
-    assert text == f"ledger #{iid} — 조각 4개(계획 2 · 대기 1 · 머지 1)"
+    assert text == f"ledger #{iid} — 하위 이슈 4개(계획 2 · 대기 1 · 머지 1)"
     body = tracker.get(conn, iid)["body"]
     assert ledger.section(body) == GOOD and body.startswith("원래 본문")
 
@@ -576,10 +576,10 @@ def _kid(loc):
 
 def test_create_parent_takes_a_hash_prefix_and_ignores_a_blank_field(conn):
     parent = tracker.create(conn, "큰 일", size="L", tags="조정")
-    _c, _b, loc = issues.handle_create({"title": ["조각H"], "size": ["S"], "parent": [f"#{parent}"]})
+    _c, _b, loc = issues.handle_create({"title": ["하위 이슈H"], "size": ["S"], "parent": [f"#{parent}"]})
     assert tracker.get(conn, _kid(loc))["parent_id"] == parent
     for blank in ("", "  "):
-        _c, _b, loc = issues.handle_create({"title": [f"조각빈칸{len(blank)}"], "size": ["S"], "parent": [blank]})
+        _c, _b, loc = issues.handle_create({"title": [f"하위 이슈빈칸{len(blank)}"], "size": ["S"], "parent": [blank]})
         assert tracker.get(conn, _kid(loc))["parent_id"] is None
     _c, _b, loc = issues.handle_create({"title": ["부모 없음"], "size": ["S"]})
     assert tracker.get(conn, _kid(loc))["parent_id"] is None
@@ -589,11 +589,11 @@ def test_create_parent_refusals_create_nothing(conn):
     parent = tracker.create(conn, "큰 일", size="L", tags="조정")
     n = conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0]
     for bad in ("x", "1.5", "-3", "0x1", "#", f"##{parent}", f"#{parent}x", f"{parent} 2"):
-        code, body, loc = issues.handle_create({"title": [f"조각{bad}"], "size": ["S"], "parent": [bad]})
+        code, body, loc = issues.handle_create({"title": [f"하위 이슈{bad}"], "size": ["S"], "parent": [bad]})
         assert code == 400 and loc == "" and "부모" in body, bad
     tracker.update(conn, parent, state="done")
     code, body, loc = issues.handle_create({"title": ["닫힌 밑"], "size": ["S"], "parent": [str(parent)]})
-    assert code == 400 and "닫힌 이슈 밑에 조각을 만들지 않는다" in body
+    assert code == 400 and "닫힌 이슈 밑에 하위 이슈를 만들지 않는다" in body
     assert conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0] == n
 
 
@@ -614,7 +614,7 @@ def test_create_parent_is_checked_even_when_the_title_guard_would_hit(conn):
     assert code == 400 and loc == "" and "없다" in body
 
 
-PARENT_NOW = "조각 이슈는 coord-launch 로 띄운다 — --now 를 빼라"
+PARENT_NOW = "조정 하위 이슈는 coord-launch 로 띄운다 — --now 를 빼라"
 
 
 def _traces(conn):
@@ -628,7 +628,7 @@ def test_create_refuses_a_fragment_that_asks_for_an_immediate_launch(conn):
     parent = tracker.create(conn, "큰 일", size="L", tags="조정")
     before = _traces(conn)
     code, body, loc = issues.handle_create(
-        {"title": ["조각"], "size": ["S"], "parent": [str(parent)], "now": ["1"]})
+        {"title": ["하위 이슈"], "size": ["S"], "parent": [str(parent)], "now": ["1"]})
     assert code == 400 and loc == "" and PARENT_NOW in body
     assert _traces(conn) == before                       # 이슈 행도 로그도 생성 이벤트도 안 남았다
 
@@ -637,7 +637,7 @@ def test_create_parent_with_now_is_refused_before_the_parent_is_looked_at(conn):
     before = _traces(conn)
     for bad in ("99999", "x", "#"):
         code, body, loc = issues.handle_create(
-            {"title": [f"조각{bad}"], "size": ["S"], "parent": [bad], "now": ["1"]})
+            {"title": [f"하위 이슈{bad}"], "size": ["S"], "parent": [bad], "now": ["1"]})
         assert code == 400 and loc == "" and PARENT_NOW in body, bad
     assert _traces(conn) == before
 
@@ -655,7 +655,7 @@ def test_create_parent_with_now_is_refused_even_when_the_title_guard_would_hit(c
 def test_create_parent_without_an_immediate_launch_request_still_creates(conn, now):
     parent = tracker.create(conn, "큰 일", size="L", tags="조정")
     code, _b, loc = issues.handle_create(
-        {"title": [f"조각{now or 'x'}"], "size": ["S"], "parent": [str(parent)], "now": [now]})
+        {"title": [f"하위 이슈{now or 'x'}"], "size": ["S"], "parent": [str(parent)], "now": [now]})
     assert code == 200 and tracker.get(conn, _kid(loc))["parent_id"] == parent
 
 
@@ -708,10 +708,10 @@ def test_cli_posts_the_file_raw_with_token_and_source_headers(cli, monkeypatch, 
 
     def fake_urlopen(req, timeout=None):
         sent.append((req.full_url, req.get_method(), dict(req.header_items()), req.data))
-        return _Reply("ledger #7 — 조각 4개(계획 2 · 대기 1 · 머지 1)\n".encode())
+        return _Reply("ledger #7 — 하위 이슈 4개(계획 2 · 대기 1 · 머지 1)\n".encode())
     monkeypatch.setattr(cli.urllib.request, "urlopen", fake_urlopen)
     cli.main(["issue-ledger", "7", "--file", str(f)])                 # 예외 없음 = 종료 0
-    assert capsys.readouterr().out == "ledger #7 — 조각 4개(계획 2 · 대기 1 · 머지 1)\n"
+    assert capsys.readouterr().out == "ledger #7 — 하위 이슈 4개(계획 2 · 대기 1 · 머지 1)\n"
     (url, method, headers, data), = sent
     assert (url, method) == ("http://ops.example/issues/7/ledger", "POST")
     assert data == f.read_bytes()
@@ -817,7 +817,7 @@ def test_issue_ledger_script_writes_the_ledger_through_the_real_console(token, c
     with LiveConsole() as c:
         p = _run_bin("issue-ledger", [str(iid), "--file", str(f)], c.base, tmp_path)
     assert p.returncode == 0, p.stderr
-    assert p.stdout.strip() == f"ledger #{iid} — 조각 4개(계획 2 · 대기 1 · 머지 1)"
+    assert p.stdout.strip() == f"ledger #{iid} — 하위 이슈 4개(계획 2 · 대기 1 · 머지 1)"
     body = tracker.get(conn, iid)["body"]
     assert ledger.section(body) == GOOD and body.startswith("원래 본문")
     src = [r for r in tracker.logs(conn, iid) if r["text"].startswith("[계획 원장]")]
@@ -839,12 +839,12 @@ def test_issue_ledger_script_shows_every_row_error_and_exits_nonzero(token, conn
 def test_issue_new_script_creates_the_fragment_under_its_parent(token, conn, tmp_path):
     parent = tracker.create(conn, "큰 일", size="L", tags="조정")
     with LiveConsole() as c:
-        p = _run_bin("issue-new", ["조각 하나", "--size", "S", "--parent", f"#{parent}"], c.base, tmp_path)
+        p = _run_bin("issue-new", ["하위 이슈 하나", "--size", "S", "--parent", f"#{parent}"], c.base, tmp_path)
         assert p.returncode == 0, p.stderr
         kid = int(p.stdout.split()[0].lstrip("#"))
         assert p.stdout.split()[1] == f"{c.base}/issues/{kid}"
     row = tracker.get(conn, kid)
-    assert row["parent_id"] == parent and row["title"] == "조각 하나" and row["src_kind"] == "cli"
+    assert row["parent_id"] == parent and row["title"] == "하위 이슈 하나" and row["src_kind"] == "cli"
 
 
 def test_issue_new_script_registers_nothing_under_a_closed_or_missing_parent(token, conn, tmp_path):
@@ -852,8 +852,8 @@ def test_issue_new_script_registers_nothing_under_a_closed_or_missing_parent(tok
     tracker.update(conn, parent, state="done")
     n = conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0]
     with LiveConsole() as c:
-        closed = _run_bin("issue-new", ["조각", "--size", "S", "--parent", str(parent)], c.base, tmp_path)
-        missing = _run_bin("issue-new", ["조각", "--size", "S", "--parent", "99999"], c.base, tmp_path)
+        closed = _run_bin("issue-new", ["하위 이슈", "--size", "S", "--parent", str(parent)], c.base, tmp_path)
+        missing = _run_bin("issue-new", ["하위 이슈", "--size", "S", "--parent", "99999"], c.base, tmp_path)
     assert closed.returncode == 1 and f"부모 #{parent} 은 닫혔다" in closed.stderr
     assert missing.returncode == 1 and "부모 #99999 이 없다" in missing.stderr
     assert closed.stdout == missing.stdout == ""
@@ -866,8 +866,8 @@ def test_form_route_refuses_a_missing_or_closed_parent_with_400(token, conn):
     tracker.update(conn, parent, state="done")
     n = conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0]
     with LiveConsole() as c:
-        missing = c.post("/issues/new", {"title": "조각", "size": "S", "parent": "99999"}, token="tok")
-        closed = c.post("/issues/new", {"title": "조각", "size": "S", "parent": str(parent)}, token="tok")
+        missing = c.post("/issues/new", {"title": "하위 이슈", "size": "S", "parent": "99999"}, token="tok")
+        closed = c.post("/issues/new", {"title": "하위 이슈", "size": "S", "parent": str(parent)}, token="tok")
     assert missing[0] == 400 and missing[1] == "" and "부모 #99999 이 없다" in missing[2]
     assert closed[0] == 400 and closed[1] == "" and f"부모 #{parent} 은 닫혔다" in closed[2]
     assert conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0] == n
@@ -878,7 +878,7 @@ def test_form_route_refuses_a_fragment_with_now_and_writes_nothing(token, conn):
     before = _traces(conn)
     with LiveConsole() as c:
         status, loc, body = c.post(
-            "/issues/new", {"title": "조각", "size": "S", "parent": str(parent), "now": "1"}, token="tok")
+            "/issues/new", {"title": "하위 이슈", "size": "S", "parent": str(parent), "now": "1"}, token="tok")
     assert status == 400 and loc == "" and PARENT_NOW in body
     assert _traces(conn) == before
 
@@ -887,14 +887,14 @@ def test_issue_new_script_refuses_a_fragment_with_now_and_writes_nothing(token, 
     parent = tracker.create(conn, "큰 일", size="L", tags="조정")
     before = _traces(conn)
     with LiveConsole() as c:
-        p = _run_bin("issue-new", ["조각", "--size", "S", "--parent", str(parent), "--now"], c.base, tmp_path)
+        p = _run_bin("issue-new", ["하위 이슈", "--size", "S", "--parent", str(parent), "--now"], c.base, tmp_path)
     assert p.returncode == 1 and p.stdout == "" and PARENT_NOW in p.stderr
     assert _traces(conn) == before
 
 
 def test_issue_new_script_gives_the_same_reason_when_the_console_is_unreachable(tmp_path):
     """클라이언트가 먼저 거절한다 — 죽은 주소(`WATCHDOG_OPS=http://127.0.0.1:9`)여도 사유가 「닿지 못했다」에 가려지지 않는다."""
-    p = _run_bin("issue-new", ["조각", "--size", "S", "--parent", "5", "--now"], "http://127.0.0.1:9", tmp_path)
+    p = _run_bin("issue-new", ["하위 이슈", "--size", "S", "--parent", "5", "--now"], "http://127.0.0.1:9", tmp_path)
     assert p.returncode == 1 and p.stdout == "" and PARENT_NOW in p.stderr and "닿지 못했다" not in p.stderr
 
 

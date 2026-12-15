@@ -34,7 +34,8 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 | [`docs/console-screens.md`](docs/console-screens.md) | 웹 콘솔 화면별 노하우 — 이슈 트래커·결과 리포트·홈 타일·인박스·회차 카드·`/assist`·fragment 캐시·배포 사본·세션 목록 `/sessions`. 접힌 화면(`/work`·`/ai`·`/verdict`)과 그 까닭도 여기 |
 | [`docs/sessions.md`](docs/sessions.md) | `claude --bg` 세션 CLI 계약 — 발사 출력 id8·`stop` rc 함정·`agents --json` 캐시·정리 화이트리스트·env 2종 |
 | [`docs/console-paths.md`](docs/console-paths.md) | 명령 경로(token·soft·hard)·웹 콘솔 입력 경로·일일 브리핑·팀 서버와 자기 PC 경계·위치 글자 자리표시자 — 본체에서 옮긴 세부(이슈 #20344) |
-| [`docs/coordinator.md`](docs/coordinator.md) | 이슈 조정자(이슈 #841) — 관제소에 하나뿐인 이슈 조정자가 계획 원장으로 조각 이슈를 쪼개 띄우고 조각 사건을 받는다. 모든 이슈에 「산 세션은 하나」 가드(`sessguard`)와 인계 잠금 |
+| [`docs/coordinator.md`](docs/coordinator.md) | 이슈 조정자(이슈 #841) — 관제소에 하나뿐인 이슈 조정자가 계획 원장으로 조정 하위 이슈를 쪼개 띄우고 하위 이슈 사건을 받는다. 모든 이슈에 「산 세션은 하나」 가드(`sessguard`)와 인계 잠금 |
+| [`docs/connect.md`](docs/connect.md) | 이미 자기 도구가 있는 팀원이 읽는 안내(이슈 #20434) — 겹침 보기, 메뉴에 링크로 달기, 함께 돌 때 부딪치는 것, 끄는 법, 관제소가 안 뜰 때, 바깥 도구 문(도구 토큰·주소 넷·예시) |
 | [`docs/install-app.md`](docs/install-app.md) | 설치형 앱(이슈 #716·#732) — manifest·Chrome 정책·아이콘 재생성, https 전환 뒤 데스크톱·폰 재설치와 링크가 앱 창에 모이는 길, 알려진 결과 |
 | [`docs/icons.md`](docs/icons.md) | 아이콘 폰트 self-host subset — 없는 이름은 글자로 노출, 재생성·2겹 그물(이슈 #34) |
 | [`docs/ux-profile.md`](docs/ux-profile.md) | 관제소 UX 프로필 — `ui-ux-expert` 에이전트가 읽는 제품 사실(사용자·기기, 사용 기록 읽는 법, 목표 그림, 아이콘, 크기·토큰, 손맛 상수, 사용자 반응). 발사 절차는 `~/.claude/notes/ux-agent.md`(이슈 #1215) |

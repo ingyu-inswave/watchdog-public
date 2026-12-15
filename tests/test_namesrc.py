@@ -289,8 +289,15 @@ def test_screens_and_actions(corpus, monkeypatch):
     ix = build_names()
     acts = _items(ix, "a:")
     want = {p for p, _l, _g in hotkeys.screens()} | {"/settings/menu", "/projects"}   # 개인 모드는 고치기 화면 항목과 메뉴 밖 프로젝트가 더 선다. 설계 #1647 6.4 끝·판 3 Task 5, #2348 판 2
+    want |= {"/settings#sec-desk", "/settings#sec-desk:MDI", "/settings#sec-desk:SDI"}      # 설정 카드 「데스크톱 창」(이슈 #20433)
     want.add("/issues#지금")                                # 「지금」으로 찾으면 이슈(#20145 판 2 판단 45)
+    want.add("/usage")                                     # 메뉴 밖 화면 토큰 사용량(이슈 #20436)
+    assert acts["a:/usage"].name == "토큰 사용량" and acts["a:/usage"].href == "/usage" and acts["a:/usage"].loc == "시스템"
+    assert [h.item.href for h in ix.search("토큰", kinds={"act"}).rows][:1] == ["/usage"]
     assert {k[2:] for k in acts} == want
+    for q, g in (("MDI", 1), ("sdi", 1), ("탭", 9), ("한 화면", 9), ("데스크톱 창", 9)):      # 약어는 앞머리로 맞아야 머리글자만 맞는 코드 이름보다 앞선다
+        got = [h for h in ix.search(q, kinds={"act"}).rows if h.item.href == "/settings#sec-desk"]
+        assert got and min(h.grade for h in got) <= g, (q, got)
     p, label, group = hotkeys.screens()[0]
     assert acts[f"a:{p}"].name == label and acts[f"a:{p}"].href == p and acts[f"a:{p}"].kind == "act"
 

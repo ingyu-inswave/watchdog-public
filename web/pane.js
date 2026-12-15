@@ -123,12 +123,15 @@
 
   /* ── 갈고리 — 칸 창(w)을 받아 부를 때만 만진다 ── */
 
+  /* 칸 창이 아직 그 문서인가 — 셸이 못 읽는 문서(sandbox·교차 출처)로 갔으면 `w.document` 읽기가 던진다. 그것도 다른 문서다(이슈 #20439) */
+  function same(w, doc){ try{ return w.document===doc; }catch(e){ return false; } }
+
   /* 화면이 직접 부르는 history.back()·go(-n)(대화 머리 ‹·미디어·시트·예약 창·문서 「목록」)은 셸이 그 칸만 되돌린다. 브라우저처럼 한 박자
      뒤에 step(n) 을 부르고, step 이 정확히 false 를 내면(셸이 받지 않는다 — 덮개 층이 열린 채의 뒤로 등) 원래 back·go 로 넘긴다. 그새 문서가
      바뀌었으면 아무것도 안 한다. go(n≥0) 은 원래 것. length 도 그 칸 것(depth()) — 화면은 돌아갈 곳이 있는지 이것으로 보고 없으면 링크로 간다 */
   WP.hookHistory=function(w, step, depth){
     var H=w.history, doc=w.document, hback=H.back, hgo=H.go;
-    function later(n, fall){ setTimeout(function(){ if(w.document===doc&&step(n)===false)fall(); }, 0); }
+    function later(n, fall){ setTimeout(function(){ if(same(w, doc)&&step(n)===false)fall(); }, 0); }
     H.back=function(){ later(1, function(){ hback.call(H); }); };
     H.go=function(n){ if(+n<0)later(-n, function(){ hgo.call(H, n); });else hgo.apply(H, arguments); };
     Object.defineProperty(H, 'length', {configurable:true, get:function(){ return depth(); }});
@@ -217,7 +220,7 @@
   WP.paintOf=function(w, cb){
     var doc=w.document, p=w.performance, n=0;
     (function look(){
-      if(w.document!==doc)return;
+      if(!same(w, doc))return;
       var f=p.getEntriesByName('first-contentful-paint')[0];
       if(!f&&n++<MOVE_TRIES){ setTimeout(look, MOVE_GAP); return; }
       cb(f?f.startTime:null, (p.getEntriesByType('navigation')[0]||{}).responseStart);

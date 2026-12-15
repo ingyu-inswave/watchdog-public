@@ -24,7 +24,7 @@ IDLE_MS = "3000"
 
 
 def parse(argv=None):
-    ap = argparse.ArgumentParser(prog="dbbench-integ", description="DB 작업대 엔진 통합 시험")
+    ap = argparse.ArgumentParser(prog="dbbench-integ", description="DB 화면 엔진 통합 시험")
     ap.add_argument("conns", help="접속정보 파일(dbbench-testdb json 이 찍는 자리)")
     ap.add_argument("pytest_args", nargs=argparse.REMAINDER, help="pytest 에 그대로 넘길 인자(-k 등)")
     return ap.parse_args(argv)

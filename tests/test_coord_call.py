@@ -83,7 +83,7 @@ def test_gone_coordinator_is_replaced_by_the_next_generation(conn, world):
     assert kw["skip_perms"] is True and kw["display"] == "2세대 이슈 조정 세션"
     assert "너는 이슈 조정자를 맡은 2세대 이슈 조정 세션이다" in prompt and "관제소의 이슈 조정자" in prompt
     assert f"#{world['a']} 큰 일 A" in prompt and f"#{world['b']} 큰 일 B" in prompt
-    assert "조각 #999 닫힘" in prompt                      # 못 받은 사건이 발사문에 실린다
+    assert "하위 이슈 #999 닫힘" in prompt                      # 못 받은 사건이 발사문에 실린다
     slot = tracker.coord_slot(conn)
     assert (slot["bg_id"], slot["gen"]) == ("dddddddd", 2)
     for iid in (world["a"], world["b"]):                   # 열린 조정 이슈 전부에 붙는다
@@ -141,7 +141,7 @@ def test_only_the_current_coordinator_may_be_woken_or_posted(conn, world):
 
 
 def test_parent_coord(conn, world):
-    kid = tracker.create(conn, "조각", size="S", parent_id=world["a"])
+    kid = tracker.create(conn, "하위 이슈", size="S", parent_id=world["a"])
     plain = tracker.create(conn, "일반 후속", size="S", parent_id=kid)
     assert coord.parent_coord(conn, kid) == world["a"]
     assert coord.parent_coord(conn, plain) is None and coord.parent_coord(conn, world["a"]) is None

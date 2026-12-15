@@ -54,16 +54,16 @@ def _confirm_claude(conn, iid):
 def _tree(conn):
     """조정 이슈 하나(R)와 조각 둘(F1, F2)."""
     cid = _mk(conn, "큰 일", size="L", tags="조정")
-    f1 = _mk(conn, "조각1", parent_id=cid)
-    f2 = _mk(conn, "조각2", parent_id=cid)
+    f1 = _mk(conn, "하위 이슈1", parent_id=cid)
+    f2 = _mk(conn, "하위 이슈2", parent_id=cid)
     return cid, f1, f2
 
 
 def _plan(conn, models=("sonnet·low", "sonnet·low"), deps=("—", "#{0}")):
     """원장까지 갖춘 조정 이슈와 조각 둘 — 조각 둘 다 합격선이 있고 원장 상태는 「대기」다."""
     cid = _mk(conn, "큰 일", size="L", tags="조정")
-    ids = [_mk(conn, f"조각{i + 1}", parent_id=cid,
-               body=issues.apply_scope("", f"조각{i + 1} 합격선")) for i in range(2)]
+    ids = [_mk(conn, f"하위 이슈{i + 1}", parent_id=cid,
+               body=issues.apply_scope("", f"하위 이슈{i + 1} 합격선")) for i in range(2)]
     lines = [f"| #{i} | 일 | {d.format(*ids)} | claude-home:a{n}.py | {m} | 대기 |"
              for n, (i, d, m) in enumerate(zip(ids, deps, models))]
     body = issues._apply_marked("", ledger.BEGIN, ledger.END, ledger.HEAD,
@@ -91,7 +91,7 @@ def test_launch_queue_never_returns_a_fragment(conn):
     plain = _confirm_claude(conn, _mk(conn, "일반"))
     parent = _mk(conn, "일반 부모")
     kid = _confirm_claude(conn, _mk(conn, "일반 부모의 후속", parent_id=parent))
-    assert tracker.triage_chip(_row(conn, f1), [], [])[0] == "ready", "조각이 큐 칩 조건은 갖췄다 — 막는 것은 조각 판정뿐이다"
+    assert tracker.triage_chip(_row(conn, f1), [], [])[0] == "ready", "하위 이슈가 큐 칩 조건은 갖췄다 — 막는 것은 하위 이슈 판정뿐이다"
     assert [r["id"] for r in tracker.launch_queue(conn, limit=10)] == [plain, kid]
 
 
@@ -109,7 +109,7 @@ def test_a_fragment_the_queue_skips_does_not_use_up_the_limit(conn):
 def test_a_fragment_stays_out_of_the_queue_when_its_parent_tag_is_one_of_several(conn):
     """부모의 태그가 여럿 중 하나여도 조각이다(쉼표 원소 일치). `조정X`·`x조정` 처럼 이름만 비슷한 태그의 자식은 조각이 아니다."""
     multi = _mk(conn, "여럿", size="L", tags="a,조정,b")
-    f_multi = _confirm_claude(conn, _mk(conn, "여럿의 조각", parent_id=multi))
+    f_multi = _confirm_claude(conn, _mk(conn, "여럿의 하위 이슈", parent_id=multi))
     lookalike = _mk(conn, "닮은 태그", size="L", tags="조정X,x조정")
     kid = _confirm_claude(conn, _mk(conn, "닮은 태그의 자식", parent_id=lookalike))
     assert [r["id"] for r in tracker.launch_queue(conn, limit=10)] == [kid]
@@ -129,7 +129,7 @@ def test_the_batch_queue_cannot_launch_a_fragment_the_gate_refuses(conn, _isolat
     ok, why, *_ = coord.launch_gate(conn, f2)
     assert not ok and "머지 안 됨" in why, why
     assert batch.fill_launch_queue() == (0, "")
-    assert _isolate_dispatch_run_claude == [], "배치가 조각을 띄웠다"
+    assert _isolate_dispatch_run_claude == [], "배치가 하위 이슈를 띄웠다"
     assert tracker.get(conn, f2)["state"] == "open"
     # 반대 면 — 앞 조각이 머지돼 게이트를 통과하는 조각은 coord-launch 로 원장의 model·effort 로 뜬다
     tracker.merge_req_mark(conn, tracker.merge_reqs_for(conn, f1)[-1]["id"], "merged", "abc")
@@ -160,8 +160,8 @@ def test_issue_rows_draws_no_verdict_cell_for_a_fragment_but_a_pill(conn):
     plain = _mk(conn, "일반")
     rows = [_row(conn, i) for i in (f1, plain)]
     html = issues.issue_rows(rows, "tok", "/issues", coord_of=tracker.coord_parent_map(conn, [f1, plain]))
-    assert not _cell(html, f1) and 'value="drop"' in html, "조각 칸은 없고 일반 이슈 칸은 있어야 한다"
-    assert f"조정 #{cid} 조각" in html
+    assert not _cell(html, f1) and 'value="drop"' in html, "하위 이슈 칸은 없고 일반 이슈 칸은 있어야 한다"
+    assert f"조정 #{cid} 하위 이슈" in html
     assert _cell(html, plain)
     assert html.count("조정 #") == 1                                # 알약은 조각에만
 
@@ -172,7 +172,7 @@ def test_issue_rows_draws_no_verdict_cell_for_a_coordination_issue_but_a_pill(co
     html = issues.issue_rows([_row(conn, cid)], "tok", "/issues")
     assert not _cell(html, cid) and 'name="verdict"' not in html
     assert "조정 이슈</span>" in html
-    assert "조각</span>" not in html
+    assert "하위 이슈</span>" not in html
 
 
 def test_issue_rows_keeps_the_cell_for_an_untriaged_ordinary_row(conn):
@@ -199,7 +199,7 @@ def test_the_pill_stands_only_where_the_cell_would_have(conn):
     html = issues.issue_rows(rows, "tok", "/issues", coord_of=tracker.coord_parent_map(conn, ids))
     assert "조정 #" not in html and 'name="verdict"' not in html
     # 병합 모드도 칸을 안 그리는 모드다 — 알약 자리를 만들지 않는다
-    open_frag = _mk(conn, "열린 조각", parent_id=cid)
+    open_frag = _mk(conn, "열린 하위 이슈", parent_id=cid)
     html = issues.issue_rows([_row(conn, open_frag)], "tok", "/issues", merge=True,
                              coord_of=tracker.coord_parent_map(conn, [open_frag]))
     assert "조정 #" not in html
@@ -214,7 +214,7 @@ def test_the_issue_list_page_draws_no_cell_for_fragments_or_the_coordination_iss
         assert f'href="/issues/{i}"' in html and not _cell(html, i), i
     assert f'href="/issues/{cid}"' in html and not _cell(html, cid)
     assert _cell(html, plain)
-    assert html.count(f"조정 #{cid} 조각") == 2 and html.count("조정 이슈</span>") == 1
+    assert html.count(f"조정 #{cid} 하위 이슈") == 2 and html.count("조정 이슈</span>") == 1
 
 
 def test_the_default_issue_list_folds_the_chain_to_the_coordination_issue_without_a_cell(conn):
@@ -233,14 +233,14 @@ def test_the_default_issue_list_shows_a_fragment_as_the_representative_without_a
     html = issues.render_issues_page("tok")
     assert f'href="/issues/{f1}"' in html
     assert not _cell(html, f1)
-    assert f"조정 #{cid} 조각" in html
+    assert f"조정 #{cid} 하위 이슈" in html
 
 
 def test_rendering_asks_the_parents_in_one_query_not_one_per_row(conn, monkeypatch):
     """행마다 `tracker.get` 으로 부모를 읽지 않는다 — 목록은 행이 많다. 한 번 그릴 때 일괄 조회는 정확히 한 번이다."""
     cid = _mk(conn, "큰 일", size="L", tags="조정", kind="urgent")
     for n in range(6):
-        _mk(conn, f"조각{n}", parent_id=cid, kind="urgent")
+        _mk(conn, f"하위 이슈{n}", parent_id=cid, kind="urgent")
     seen = []
     real = tracker.coord_parent_map
     monkeypatch.setattr(tracker, "coord_parent_map", lambda c, ids: seen.append(sorted(ids)) or real(c, ids))
@@ -307,7 +307,7 @@ def test_a_fragment_refuses_every_verdict_and_nothing_is_written(conn, verdict):
     before = _snapshot(conn, f1)
     code, page, loc = _post(f1, verdict)
     assert code == 409 and loc == ""
-    assert f"조각 #{f1} 은 조정 이슈 #{cid} 의 이슈 조정자가 띄운다 — 판정 칸을 쓰지 않는다" in page
+    assert f"하위 이슈 #{f1} 은 조정 이슈 #{cid} 의 이슈 조정자가 띄운다 — 판정 칸을 쓰지 않는다" in page
     assert _snapshot(conn, f1) == before
     assert before[-1] == 1, "미응답 결정이 그대로 열려 있어야 한다"
 

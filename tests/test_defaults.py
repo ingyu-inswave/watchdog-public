@@ -235,20 +235,26 @@ def test_spawn_selects_share_the_launch_option_lists():
     assert defaults.choices("launch.spawn_ctx_max") == defaults.CTX_CHOICES
 
 
-def test_spawn_opts_read_the_spawn_settings_not_the_launch_ones():
-    """판 밖 발사 고정 옵션은 발사 기본값(launch.model·ctx_max)이 아니라 판 밖
-    발사 값을 읽는다 — 발사 기본 컨텍스트 25% 로 뜨면 S 한 건도 빠듯하다."""
-    _set(**{"launch.model": "sonnet", "launch.ctx_max": "25"})
+def test_spawn_opts_split_by_who_asked():
+    """세션이 찾아 띄운 것은 제 칸(spawn_*)을, 사람이 바란 것은 세션 발사 기본값을 읽는다(이슈 #20432) — 컨텍스트는
+    `_spawn_opts` 가, 모델·effort 는 회차 성격이 고른다."""
+    _set(**{"launch.model": "sonnet", "launch.effort": "high", "launch.ctx_max": "25"})
     conn = tracker.connect()
+
+    def got(asked):
+        opts = issues._spawn_opts(conn, asked)
+        eff = issues._launch_opts_from({}, opts, defaults.load(conn, "launch"),
+                                       issues.ROUND_ASKED if asked else issues.ROUND_SPAWN)
+        return eff["model"], eff["effort"], opts["ctx_max"], opts["notify"]
     try:
-        assert issues._spawn_opts(conn) == {
-            "model": "opus", "effort": "medium", "ctx_max": 40, "notify": 1}
+        assert got(False) == ("opus", "medium", 40, 1)
+        assert got(True) == ("sonnet", "high", 25, 1)
         assert issues._spawn_cap(conn) == 2
         tracker.setting_set(conn, "launch.spawn_ctx_max", "60")
-        tracker.setting_set(conn, "launch.spawn_effort", "high")
+        tracker.setting_set(conn, "launch.spawn_effort", "low")
         tracker.setting_set(conn, "launch.spawn_cap", "3")
-        opts = issues._spawn_opts(conn)
-        assert (opts["ctx_max"], opts["effort"]) == (60, "high")
+        assert got(False) == ("opus", "low", 60, 1)
+        assert got(True) == ("sonnet", "high", 25, 1)
         assert issues._spawn_cap(conn) == 3
     finally:
         conn.close()
@@ -438,3 +444,12 @@ def test_edit_form_channel_select_comes_from_tracker_channels():
     for c in tracker.CHANNELS[1:]:
         assert f'<option value="{c}">' in html or \
             f'<option value="{c}" selected>' in html, c
+
+
+def test_coerce_spec_works_on_unregistered_spec_and_matches_coerce():
+    s = defaults.Spec("x.n", "g", "수", "h", "int", ((1, "a"), (3, "b")), 1, range(0), None)
+    assert defaults.coerce_spec(s, "3") == 3 and defaults.coerce_spec(s, "2") == 1
+    for sp in defaults.SPECS:
+        assert defaults.choices(sp.key) == tuple(o for o, _l in sp.options)
+        for raw in (None, "", "1", "0", "x", "3"):
+            assert defaults.coerce(sp.key, raw) == defaults.coerce_spec(sp, raw)

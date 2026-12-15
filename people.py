@@ -36,7 +36,9 @@ PERSON_KEYS = (
     "notify.lane.ask", "notify.lane.alert", "notify.lane.result", "notify.lane.log",  # 관심사 갈래 받는 방식(#20415)
     "menu.mine",                                              # 내 메뉴 — 고른 화면 경로 배열 JSON(#1647)
     "menu.tools",                                             # 「도구 모두」 차례·숨김 JSON(#20252)
+    "links.mine",                                             # 내 링크 목록 JSON(#20434)
     "sessions.cost_view",                                     # 세션 비용 칸 금액·토큰(#20209)
+    "usage.period",                                           # 사용량 화면 첫 기간(#20436)
     "issues.row_title_lines",                                 # 이슈 목록 제목 줄 수(#20284)
     "issues.order_stall", "issues.order_urgent", "issues.order_human", "issues.order_age",   # 대기 칸 차례(#20421)
     "issues.next_n",                                          # 다음 처리 카드 건수(#20421)
@@ -44,6 +46,7 @@ PERSON_KEYS = (
     "view.theme", "view.fz_desk", "view.fz_phone",           # 보기 — 테마·글자 크기 데스크톱·폰(#20317)
     "mine.proj_order",                                        # 한 줄 담기 프로젝트 단추 차례(#20152 판 2)
     "mine.week_lead",                                         # 매주 하는 일이 「지금 할 것」에 서는 때(#20152 판 3)
+    "tool.notify",                                            # 바깥 도구 알림을 어디로 받을지(#20434 판 2)
 )
 
 # ── 사람 ────────────────────────────────────────────────────────────────────

@@ -609,3 +609,41 @@ def test_plugin_stream_rewritten_per_chunk(seeded, relay_srv, monkeypatch):
     assert rows[3]["cs"] == f"{OUT}/offsite/{cs_hp}"
     status, _h, text = lc.request("GET", "/t-relay-stream", cookie)
     assert status == 200 and f"{TEST_OPS_BASE}/issues/0" in text and OUT not in text
+
+
+# ── 설정 화면 「내 링크」(이슈 #20434) ────────────────────────────────────────────────────────────
+
+def test_my_link_address_survives_remove_and_undo_through_domain(seeded, relay_srv):
+    """도메인으로 연 화면에서 링크를 지우고 되돌려도 적은 주소가 그대로다 — 단추가 든 값(`data-f`)과 폼 칸, 보이는 글은 쓴 대로 나간다."""
+    import mylinks
+    _lc, _iid, cookie, _nid, _rid = seeded
+    host = urllib.parse.urlsplit(TEST_OPS_BASE).hostname
+    urls = [f"http://{host}:8181/a?x=1&y=2", f"{TEST_CODE_SERVER_BASE}/?folder=/w", f"{LEGACY_TEST_BASE}/todos"]
+    conn = tracker.connect()
+    try:
+        ids = [mylinks.add(conn, f"도구 {i}", u, show=False)["id"] for i, u in enumerate(urls)]
+    finally:
+        conn.close()
+    hdrs = {**cookie, "Content-Type": FORM_CT}
+
+    def send(action, **form):
+        data = urllib.parse.urlencode({"token": TOKEN, **form}).encode()
+        status, _h, body = _relay(relay_srv, "POST", f"/settings/links/{action}", hdrs, data, origin=ORIGIN)
+        assert status == 200, body
+        return json.loads(body)
+    _s, _h, page = _relay(relay_srv, "GET", "/settings", cookie, origin=ORIGIN)
+    page = page.decode()
+    card = page[page.index('id="sec-links"'):]
+    for rid, u in zip(ids, urls):
+        row = card[card.index(f'data-id="{rid}"'):]
+        assert _html.unescape(re.search(r'name="url" value="([^"]*)"', row).group(1)) == u           # 고치는 칸
+        assert u in _html.unescape(re.sub(r"<!--.*?-->", "", row[:row.index("</summary>")])), u       # 보이는 주소
+        got = send("remove", id=rid)["card"]
+        undo = json.loads(_html.unescape(re.search(r'data-a="undo"[^>]*data-f="([^"]*)"', got).group(1)))
+        assert json.loads(undo["row"])["url"] == u
+        send("restore", row=undo["row"], at=undo["at"])
+    conn = tracker.connect()
+    try:
+        assert [r["url"] for r in mylinks.load(conn)] == urls
+    finally:
+        conn.close()

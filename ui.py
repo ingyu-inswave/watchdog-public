@@ -110,6 +110,10 @@ _WEB_BASE_EDITS = {
         ("var IK = 'wd.itab',", "var IK = 'wd.itab' + WDB,"),
         ("  var SF_K = 'wd.sfold', WSEG_K = 'wd.wseg';", "  var SF_K = 'wd.sfold' + WDB, WSEG_K = 'wd.wseg' + WDB;"),   # 대기 칸 접이·나눔 기억(이슈 #20361)
     ),
+    "issueload.js": (
+        ("var WDB = '';", "var WDB = @B@;"),
+        ("fetch('/issues/load'", "fetch(WDB + '/issues/load'"),
+    ),
     "sessionchat.js": (
         ("return '/issues/' + iid + '/sessionchat';", "return @B@ + '/issues/' + iid + '/sessionchat';"),
     ),
@@ -269,6 +273,8 @@ TALKLIST_JS = _web("talklist.js")
 # 작업 흐름(이슈 #1082) — 1180px 이상의 상세 패널 바꿔 끼우기, 30초 목록 재조회(거르기 글 `q` 를 싣는다). 셸 번들이 아니라
 # `flow_view.render_page` 끝 인라인 <script> 로 싣는다(SESSIONS_JS 와 같은 방식).
 FLOW_JS = _web_based("flow.js")
+# 이슈 목록 행의 「그 이슈 몫 CPU」 알약(이슈 #20268) — 5초마다 `/issues/load` 를 받아 행 제목 칸에 알약을 단다. FLOW_JS 곁에 인라인.
+ISSUELOAD_JS = _web_based("issueload.js")
 
 # 차례별 보기 고정 구획 정렬 손잡이(이슈 #20011) — 손잡이 끌기 → `POST /issues/pin-order`. `flow_view.render_page` 끝 인라인, FLOW_JS
 # 뒤. 주소 접두는 `window.WD_BASE` 로 읽어 `_web` 이다.
@@ -495,6 +501,9 @@ ENTERED_JS = _web("entered.js")
 # `GET /inbox/mark` 로 채운다. 캡처는 찍지 않는다 — 선택자·뷰포트만 담고, 발사된 세션이
 # `capture shot` 으로 같은 자리를 다시 찍는다(D7 ①).
 MARK_JS = _web("mark.js")
+# 팀원의 화면 마킹이 담당자에게 가는 갈래(이슈 #20442) — mark.js 가 `GET /inbox/mark` 의 `to` 가 `keeper` 일 때 띠·상자·알약을 넘긴다
+# (`window.wdMarkKeeper`). 셸 묶음에서 MARK_JS 바로 뒤, 별도 창은 `mark_float` 의 같은 스크립트 안이다.
+MARK_KEEPER_JS = _web("mark_keeper.js")
 
 # 지금 보이는 화면을 브라우저에서 JPEG 로 굽는다(이슈 #20110) — `window.wdBake(opt)`. 입력칸 값은 가린다.
 BAKE_JS = _web("bake.js")
@@ -841,6 +850,8 @@ GROUP.update({path: group for group, items in SUBNAV.items()
               for path, _label, _ic in items})
 # 메뉴 칸이 없는 화면의 켜짐 묶음(이슈 #2348 판 2) — 프로젝트 화면은 이슈 묶음을 켠다.
 GROUP["/projects"] = "/issues"
+# 토큰 사용량(`/usage`, 이슈 #20436)도 메뉴 칸이 없다 — 켜지는 칸은 `usage_page.home()` 이 고르고(Claude 계정, 없으면 대시보드) 묶음은 시스템이다.
+GROUP["/usage"] = "/infra"
 
 # `g` 코드 화면 이동 글자의 공장값(이슈 #349) — 경로는 `drawer_items()` 가 내는
 # 것(NAV·SUBNAV·**DRAWER_EXTRA**)이고, **레일에 서는 화면을 늘리면 여기 글자도
@@ -987,6 +998,21 @@ def popout_size():
 def popout_shell():
     """미리 짓기 문맥(`console.target_ctx` 의 `shell.popout`)에 싣는 값."""
     return dict(_POP)
+
+
+# 데스크톱 창을 여는 꼴(이슈 #20433) — `tabs`(탭 여럿, 셸) | `single`(한 화면씩). 같은 꼴의 프로세스 캐시다: `desk.warm_window` 가 콘솔
+# 기동과 설정 저장 뒤에 갈아 끼운다. 읽는 것은 셸 판정(`desk.wants_shell`·`desk.boot_wanted`)뿐이고 둘 다 콘솔 프로세스의 일이라 짓기 ctx 에는 없다.
+_DESK_WINDOW = "tabs"
+
+
+def set_desk_window(v):
+    """캐시를 갈아 끼운다 — 모르는 값은 공장값(`tabs`)."""
+    global _DESK_WINDOW
+    _DESK_WINDOW = "single" if v == "single" else "tabs"
+
+
+def desk_window():
+    return _DESK_WINDOW
 
 
 # 대화 면(`/issues/<번호>/talk`, 조수 대화 `/secretary/<번호>`) — 자기 머리 단추(`talkview._win_html`)가 있어 공용 「따로 열기」를 그리지 않고,
@@ -1417,9 +1443,9 @@ def stage_back_html(parent, label, svg=False):
     `svg=True` 는 아이콘 폰트·셸 CSS 가 없는 창용이다 — 아이콘은 인라인 SVG, 꼴은 style 속성(보임·숨김은 `STAGE_BACK_FLOAT_CSS`)."""
     name = esc(label)
     if svg:
-        return (f'<a class="stg-back" href="{url(parent)}" data-stage-back aria-label="뒤로 — {name}" title="뒤로 — {name}" '
+        return (f'<a class="stg-back" href="{esc(url(parent))}" data-stage-back aria-label="뒤로 — {name}" title="뒤로 — {name}" '
                 f'style="{_STAGE_BACK_STYLE}">{STAGE_BACK_SVG}<span class="stg-bl" style="{_STAGE_BACK_BL_STYLE}">{name}</span></a>')
-    return (f'<a class="stg-back" href="{url(parent)}" data-stage-back aria-label="뒤로 — {name}" title="뒤로 — {name}">'
+    return (f'<a class="stg-back" href="{esc(url(parent))}" data-stage-back aria-label="뒤로 — {name}" title="뒤로 — {name}">'
             f'{icon("chevron_left")}<span class="stg-bl">{name}</span></a>')
 
 
@@ -1923,8 +1949,9 @@ def hidden_rows():
 # **화면**의 SOT 라(GROUP·active 칩·dedupe 그물이 전부 그 전제) 외부 URL 을 섞으면 그 계약이
 # 흐려진다. 드로어 말미에 절 하나로만 선다.
 #
-# 링크는 두 곳에서 온다(이슈 #1051, 결정 1049.11). site.toml `[[links]]`(`config.SITE_LINKS`)가
-# 먼저 서고, 켠 플러그인이 `reg.link` 로 낸 것이 등록 순서대로 뒤에 붙는다(`add_ext_links`).
+# 사람이 설정 화면에서 더한 「내 링크」(이슈 #20434, `set_my_links`)가 맨 앞이고, 나머지는 두 곳에서 온다
+# (이슈 #1051, 결정 1049.11). site.toml `[[links]]`(`config.SITE_LINKS`)가 먼저 서고, 켠 플러그인이 `reg.link` 로 낸 것이
+# 등록 순서대로 뒤에 붙는다(`add_ext_links`).
 # code-server(이슈 #1015)는 콘솔 안 경로(`/o` 선택 창)지만 여기 선다 — 고르면 그 탭이
 # code-server 로 넘어가는 「떠나는 링크」라 새 탭으로 열어야 하고, 화면 표에 넣으면
 # 팔레트·하단 탭이 같은 탭으로 연다. 칸: (id, 라벨, URL). id 는 단축키 표의 키
@@ -1991,6 +2018,38 @@ def add_ext_links(items):
                 hotkeys_on(), hotkeys_promo())
 
 
+# 내 링크(이슈 #20434) — 사람이 설정 화면에서 더한 바로가기 [(id, 이름, 여는 주소)]. 정본은 `setting` 표의 `links.mine` 이고 `mylinks` 가
+# 기동·저장 때 `set_my_links` 로 갈아 끼운다. 사이트 줄 앞에 선다. 짓기 프로세스는 셸 값(`links_shell`)으로 따라온다.
+_MY_LINKS = ()
+_MY_LINKS_LOCK = threading.Lock()      # 안에서 바깥을 부르지 않는다(`config.link_problem` 은 순수) — `mylinks._warm_lock` 아래서 잡혀도 순서가 한 방향이다
+
+
+def set_my_links(rows):
+    """앞서 세운 내 링크를 빼고 새 목록을 `EXT_LINKS` 맨 앞에 세운다. 그리다 던질 행(꼴·주소·UTF-8 로 못 내는 글자)과 이미 있는 id 는
+    건너뛴다 — 저장값 하나가 모든 화면을 죽이지 않게 여기서는 던지지 않는다. 목록은 한 번에 갈아 끼운다(그리는 스레드가 여럿이다)."""
+    global _MY_LINKS
+    with _MY_LINKS_LOCK:
+        old = {r[0] for r in _MY_LINKS}
+        rest = [r for r in EXT_LINKS if r[0] not in old]
+        seen, mine = {r[0] for r in rest}, []
+        for row in rows or ():
+            if not (isinstance(row, (list, tuple)) and len(row) == 3) or config.link_problem(*row, "") or row[0] in seen:
+                continue
+            try:
+                "".join(row).encode("utf-8")
+            except UnicodeEncodeError:
+                continue
+            seen.add(row[0])
+            mine.append(tuple(row))
+        EXT_LINKS[:] = mine + rest
+        _MY_LINKS = tuple(mine)
+
+
+def links_shell():
+    """지금 선 내 링크의 JSON 꼴 `[[id, 이름, 여는 주소]…]` — 미리 짓기 ctx 의 셸 값(`console.target_ctx`)이라 바뀌면 다시 짓는다."""
+    return [list(r) for r in _MY_LINKS]
+
+
 # 팀 서버의 관리 첫 화면(이슈 #20046) — `server.portal.ADMIN_HOME` 과 같은 값이다(콘솔과 서버는 서로를 싣지 않아 따로 적고
 # `tests/test_ext_links.py` 가 같음을 잰다). 서버 첫 주소는 내 콘솔로 보내므로 관리 화면은 이 메뉴로 들어간다.
 TEAM_ADMIN_ID = "team-admin"
@@ -2005,15 +2064,24 @@ def _team_link():
     return [row] if base.startswith(("http://", "https://")) else []
 
 
+SITE_LINK_BAD = []     # (번호, 이름, 주소, 까닭) — 빠진 사이트 줄 전부. 설정 화면과 알림이 이것만 읽는다(이슈 #20434)
+
+
 def _check_site_links():
-    """site.toml 바로가기를 화면 글자와 서로에 대해 잰다 — 겹치면 기동 거부(조용한 폴백 금지). 팀 서버 관리 줄이 그 뒤에 선다."""
-    try:
-        links, keys, _todo = _link_plan(list(config.SITE_LINKS) + _team_link())
-    except ValueError as e:
-        raise config.sitecfg.SiteError(
-            f"site.toml 의 [[links]] — {config.sitecfg.site_path()}: {e}") from None
-    EXT_LINKS[:] = links
-    EXT_HOTKEY_DEFAULTS.update(keys)
+    """site.toml 바로가기를 화면 글자와 서로에 대해 잰다 — 걸린 줄만 빼고 뜬다(이슈 #20434). 줄마다 하나씩 재야 들어간
+    줄이 다음 줄과 견주어진다. 팀 서버 관리 줄이 그 뒤에 서고, 걸리면 번호 0 으로 적는다. 까닭은 `SITE_LINK_BAD` 에 든다."""
+    bad = list(config.SITE_LINK_BAD)
+    todo = [(no, row) for no, row in zip(config.SITE_LINK_NOS, config.SITE_LINKS)]
+    todo += [(0, row) for row in _team_link()]
+    for no, row in todo:
+        try:
+            links, keys, _todo = _link_plan([row])
+        except ValueError as e:
+            bad.append((no, row[1] if isinstance(row[1], str) else row[0], row[2], str(e).removeprefix("바로가기 ")))
+            continue
+        EXT_LINKS[:] = links
+        EXT_HOTKEY_DEFAULTS.update(keys)
+    SITE_LINK_BAD[:] = sorted(bad, key=lambda b: b[0])
 
 
 _check_site_links()
@@ -2054,6 +2122,28 @@ def drawer_items(gpath, glabel, gic=""):
         items = [] if gpath in HIDDEN else [(gpath, glabel, gic)]
     seen = {p for p, _l, _i in items}
     return items + [x for x in DRAWER_EXTRA.get(gpath, ()) if x[0] not in seen]
+
+
+def ext_html():
+    """메뉴의 「바로가기」 절 — 머리와 줄. 링크가 하나도 없으면(사이트 설정도 플러그인 등록도 내 링크도 없는 설치) 빈 글이다.
+
+    새 탭으로 연다(콘솔을 떠나는 링크라 현재 화면을 잃지 않게). 켜짐 표시는 없다 — 외부 URL 은 콘솔 경로가 아니다. 접힌 메뉴
+    (`folded`)에서는 「도구 모두」 안에 서는 꼴(`tfold`)이다. 머리와 줄마다 든 `data-ext` 는 설정 화면의 「내 링크」 카드가 저장한 뒤
+    이 절만 갈아 끼우는 표지다(이슈 #20434) — 줄은 드로어의 직계 자식이어야 한다(폰 시트 `readMenu`)."""
+    if not EXT_LINKS:
+        return ""
+    fold = folded()
+    cls = " tfold" if fold else ""
+    out = [f'<div class="dsect{cls}" data-ext>{"" if fold else icon("arrow_right_alt") + " "}바로가기</div>']
+    # `data-hk`(이슈 #1015) — KEYS_JS 의 chord 가 이 속성으로 찾고, target=_blank 를
+    # 보고 새 탭으로 연다. 레일 배지도 화면 줄과 같은 규칙으로 선다.
+    hk = hotkeys() if hotkeys_on() else {}
+    for lid, label, url in list(EXT_LINKS):
+        ch = hk.get(ext_key(lid), "")
+        hk_attr = f' data-hk="{esc(ch)}"' if ch else ""
+        out.append(f'<a class="ditem sub{cls}" href="{esc(addr(url))}" target="_blank" '
+                   f'rel="noopener"{hk_attr} data-ext>{esc(label)}</a>')
+    return "".join(out)
 
 
 def drawer(active):
@@ -2097,20 +2187,7 @@ def drawer(active):
         # 하위 항목도 아이콘을 단다 — 시트의 2열 목록이 이 아이콘을 그대로 쓴다.
         out.extend(_ditem(p, lb, active, ic=ic, sub=True) for p, lb, ic in items)
     out.append(_ditem("/search", "검색", active, ic="search"))
-    # 외부 바로가기 — 새 탭으로 연다(콘솔을 떠나는 링크라 현재 화면을 잃지
-    # 않게). active 표시는 없다: 외부 URL 은 콘솔 경로가 아니다. 아이콘은
-    # subset 보유분(assets/msr-icons.txt)에서 고른다 — open_in_new 는 없다.
-    # 링크가 하나도 없으면(사이트 설정도 플러그인 등록도 없는 설치) 머리도 안 그린다.
-    if EXT_LINKS:
-        out.append(f'<div class="dsect">{icon("arrow_right_alt")} 바로가기</div>')
-    # `data-hk`(이슈 #1015) — KEYS_JS 의 chord 가 이 속성으로 찾고, target=_blank 를
-    # 보고 새 탭으로 연다. 레일 배지도 화면 줄과 같은 규칙으로 선다.
-    hk = hotkeys() if hotkeys_on() else {}
-    for lid, label, url in EXT_LINKS:
-        ch = hk.get(ext_key(lid), "")
-        hk_attr = f' data-hk="{esc(ch)}"' if ch else ""
-        out.append(f'<a class="ditem sub" href="{esc(addr(url))}" target="_blank" '
-                   f'rel="noopener"{hk_attr}>{esc(label)}</a>')
+    out.append(ext_html())
     return _drawer_wrap(out)
 
 
@@ -2456,14 +2533,7 @@ def _team_drawer(active):
         out.append(f'<div class="dsect tfold" data-g="{esc(addr(gpath))}">{esc(head)}</div>')
         out.extend(_tditem(p, lb, active, ic, sub=True, tool=True) for p, lb, ic in items)
     out.append(_tditem("/search", "검색", active, "search", sub=True, tool=True, quick=True))
-    if EXT_LINKS:
-        out.append('<div class="dsect tfold">바로가기</div>')
-    hk = hotkeys() if hotkeys_on() else {}
-    for lid, label, url in EXT_LINKS:
-        ch = hk.get(ext_key(lid), "")
-        hk_attr = f' data-hk="{esc(ch)}"' if ch else ""
-        out.append(f'<a class="ditem sub tfold" href="{esc(addr(url))}" target="_blank" '
-                   f'rel="noopener"{hk_attr}>{esc(label)}</a>')
+    out.append(ext_html())
     out.append(_tditem("/settings/menu", "내 메뉴 고치기", active, "edit", sub=True, tool=True, edit=True))
     return _drawer_wrap(out)
 
@@ -2668,9 +2738,13 @@ STAGEBACK_JS = _web("stageback.js")
 # 셸 번들을 안 싣는 셸 문서(`desk`·`stageshell`)는 `VIEW_JS_URL` 로 따로 싣는다. 주소는 뿌리 `data-view-save` 를 읽어 접두 글자가 없다 — `_web` 이다.
 VIEW_JS = _web("view.js")
 
+# 굽기만 든 자산(이슈 #20442) — `wdBake` 가 없는 문서(패널·별도 창)의 팀원 마킹이 받아 싣는다. 주소는 마킹 스크립트 앞에 적는다(접두는 `WD_BASE`).
+BAKE_JS_URL = _register_asset("bake", "js", _JS_CTYPE, BAKE_JS)
+MARK_KEEPER_PART = f"window.wdBakeUrl={json.dumps(BAKE_JS_URL)};\n" + MARK_KEEPER_JS
+
 SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
-                  FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
+                  FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, SECWIN_JS, STAGEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
@@ -3027,6 +3101,10 @@ PHONE_TOP = {
                                       "지난 창이 있을 때만 선다")),
     "/settings": (("#sec-menu a", 1, "내 메뉴 고치기 — 남는다. 화면의 본문에 있는 단추다"),),
     "/settings/menu": ((".mm .crumbs a", 1, "설정(길잡이) — 남는다"),),
+    # 토큰 사용량(이슈 #20436) — 메뉴 밖 화면. 본문 「되돌아가기」(.us-back)는 폰에서 숨고 머리 뒤로 단추 하나다
+    "/usage": ((".us-tabs > a", 3, "무엇이 먹었나·줄일 곳·가르기 — 남는다. 지금 보기를 말한다"),
+               (".us-per > a", 4, "기간 7·14·30일(상세는 「전체」까지) — 남는다. 지금 기간을 말한다"),
+               (".us-empty a.btn", 1, "센 적 없음·못 엶의 다음 걸음 — 남는다. 빈 화면의 단추다")),
     "/search": (("input.sw-q", 1, "찾을 말 — 남는다(이번 밖). 열 때 글 칸에 커서가 서서 누르지 않아도 친다"),
                 ("button.sw-tab", 5, "갈래 탭 — 남는다(이번 밖)"),
                 ("button.sw-flt", 1, "거르기 — 남는다(이번 밖)"),
@@ -3039,7 +3117,7 @@ PHONE_TOP = {
 # (`tests/test_phone_top.py` 의 `FIX`)의 번호다 — 이슈 1(상세·결정·리포트 1·머지 요청 1), 이슈 2(대화), 저장소 `edge`.
 PHONE_EXTRA = ("/issues/1", "/issues/2/talk", "/issues?view=made", "/issues?view=list",
                "/code/edge/main/blob/doc/r.md", "/docs/console/console-guide-1-start.html", "/merge/1/gate",
-               "/issues/1/report/1", "/secretary/start", "/settings/menu", "/search")
+               "/issues/1/report/1", "/secretary/start", "/settings/menu", "/search", "/usage")
 
 
 def _check_acts(acts):
@@ -3170,7 +3248,7 @@ def slot_hotkeys(active):
     return f'<div id="slot-hk" hidden>{"".join(_HK_ANCHOR_RE.findall(drawer(active)))}</div>'
 
 
-def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh="", acts=(), act_on="", act_pressed=None, sendkey=True, markkey=True, head=None, head_end="", head_tabs=""):
+def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh="", acts=(), act_on="", act_pressed=None, sendkey=True, markkey=True, head=None, head_end="", head_tabs="", back=None):
     """화면 한 장. refresh 는 스스로 새로 고치는 초 단위 간격이다(넣지 않으면 자동 갱신 없음). 표지 `<meta name="wd-refresh">` 를 보고
     `web/fresh.js` 의 타이머가 새로 고친다 — 화면 보내기 창이 열려 있으면 건너뛴다(이슈 #20110). 스크립트가 꺼진 브라우저만 meta refresh 다.
 
@@ -3186,6 +3264,9 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     **스크립트는 전부 남긴다**: 드래그·조각 로더·키 층은 패널 안에서도 돌아야 하고, iframe 은
     각자 독립 document 라 키 이벤트가 포커스된 패널에만 간다. 모든 화면이 같은 신선도 속성을
     싣는다(이슈 #20004) — 크롬 끔은 `<body>` 의 class 만 다르다(tests/test_chrome.py).
+
+    back(이슈 #20436): 폰 뒤로 단추(`a.stg-back`)의 갈 곳 `(앱 주소, 이름)` — 단계 지도의 부모 대신 질의·조각까지 든 자리로 보낼 때
+    (토큰 사용량 상세 → 온 목록의 그 줄). 안 주면 단계 지도의 부모다. 단계 2 이상의 크롬 문서에서만 쓰인다.
 
     recent(이슈 #390 보정 2): 최근 화면 칩에 쓸 이름. 안 주면 `RECENT_JS` 가 종전대로
     <h1> 을 읽는다 — 그래서 이 인자를 안 쓰는 화면의 `<body>` 는 글자 하나까지 같다.
@@ -3340,7 +3421,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     if stg is not None and stg.level:
         fresh_attr += f' data-stage="{stg.level}" data-parent="{esc(stg.parent)}" data-stage-name="{esc(stg.name or title)}"'
         if stg.level >= 2 and chrome and not slot and not stage:
-            stage_back = stage_back_html(stg.parent, stg.parent_label)
+            stage_back = stage_back_html(*(back or (stg.parent, stg.parent_label)))
     if slot:
         if refresh:
             fresh_attr += f' data-slot-refresh="{int(refresh)}"'
@@ -3542,6 +3623,9 @@ TALK_CSS = _web("talk.css")
 # 대시보드(`/dashboard`, 이슈 #2386) — `dashboard_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 표 칸 폭·차트 파생 토큰 넷·고른 행 바탕 10% 는 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 DASHBOARD_CSS = _web("dashboard.css")
+# 토큰 사용량(`/usage`, 이슈 #20436) — `usage_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 줄 칸 폭과
+# 막대 무늬는 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
+USAGE_CSS = _web("usage.css")
 # 저장소(`/repos`, 이슈 #20028) — `repos_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 표 칸 폭과
 # 432px 판은 이 화면 범위다). 스크립트는 `ROWPANEL_JS` 뒤에 서고, 주소는 화면이 그린 폼에서 읽어 둘 다 `_web` 이다.
 REPOS_CSS = _web("repos.css")
@@ -3568,6 +3652,7 @@ BATCH_JS = _web("batch.js")
 BATCHTEAM_JS = _web("batchteam.js")
 SETTINGS_CSS = _web("settings.css")
 SETTINGS_JS = _web("settings.js")
+DESKSET_JS = _web("deskset.js")          # 「데스크톱 창」 카드(이슈 #20433) — 카드 바로 뒤에 인라인
 # 설정 화면 머지 큐 카드(이슈 #20168) — 폰 시트·Esc 닫기·폰 선언 접기·`#merge-<키>` 초점. `SWIPE_JS`·`BATCH_JS` 뒤에 선다. 주소를 안 읽어 `_web`.
 MERGESET_JS = _web("mergeset.js")
 # 저장소 고르기(이슈 #20028 판 2) — `repo_pick` 이 그린 목록·띄우기 줄·폼을 쓰는 화면만 인라인으로 싣는다. 스크립트는 알림을 내는
@@ -3607,6 +3692,10 @@ PCS_CSS = _web("pcs.css")
 PCS_JS = _web("pcs.js")
 # 설정 화면 「PC」 카드(이슈 #20228 판 2 작업 9) — 등록 표·목록·고치기 판 꼴. `settings_page.render_page` 가 `PCS_CSS`(단추·빼 두기 메뉴·상태) 뒤에 싣는다.
 PCSET_CSS = _web("pcset.css")
+# 설정 화면 「내 링크」·「켤 때 빠진 것」 카드(이슈 #20434 판 1) — 꼴(`MYLINKS_CSS`)과 보내기·카드 갈아 끼우기(`MYLINKS_JS`).
+# `settings_page.render_page` 가 그 화면에만 싣는다. 주소는 카드가 들고 있어(`data-post`) 둘 다 `_web` 이다.
+MYLINKS_CSS = _web("mylinks.css")
+MYLINKS_JS = _web("mylinks.js")
 # 머지 큐(`/merge`, 이슈 #2413) — `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 14px 경계 `.mq` 와 행·줄·절 꼴은 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 MQ_CSS = _web("mq.css")
@@ -3679,7 +3768,7 @@ def mark_float(nonce=None):
     return (f'<style>{MARK_FLOAT_CSS}</style>'
             f'<button type="button" class="topmark markfloat" aria-label="화면 마킹"'
             f' aria-pressed="false" title="{title}"{_token_attr()}{hk}>{MARK_ICON_SVG}</button>'
-            f'<script{na}>{wb}{MARK_JS}</script>')
+            f'<script{na}>{wb}{MARK_JS}\n;\n{MARK_KEEPER_PART}</script>')
 
 
 def message_page(msg, *, title=BRAND, active=""):

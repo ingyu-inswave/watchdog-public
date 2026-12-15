@@ -64,15 +64,17 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # #20344 가 「사람에게 물을 때」·「판 밖 발견」 두 절의 긴 명령 꼴을 session-report ⑤ 로 미뤄 열두 값을 모두 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
 # #20348 이 날짜 기다림 줄(`issues._wait_line`)에 깨울 대상 표지 안내(`--cond-issue`·`--cond-merge`)를 더해 그 줄이 실리는 다섯 값
 # (`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 다시 쟀다 — 그 문장을 빼면 앞 값과 같다.
+# #1952 가 조정 하위 이슈 꼬리(`fragment`)의 「조각」을 「하위 이슈」로 바꿔 그 값만 다시 쟀다 — 옛 이름으로 되돌리면 앞 값과 같다.
+# #20432 가 `--now` 로 뜬 세션의 금지 줄(`issues._SPAWN_FORBID`)에서 「판 밖 발사」를 걷어 `spawned` 를 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
 _NO_LEDGER_SHA = {
     "plain": ({}, "622420b6b98a084e"),
     "scope": ({"scope": "- 안: x"}, "7a8770ce46b35ce8"),
     "next_pan": ({"next_pan": 8}, "90c193f72de5791e"),
-    "fragment": ({"fragment_of": 900}, "76f45afb6f405070"),
+    "fragment": ({"fragment_of": 900}, "bf9f89a9143c8525"),
     "plan": ({"perm_mode": "plan"}, "d024834622a8b898"),
     "probe": ({"mode": "probe"}, "12991b6449cc0d2a"),
     "design": ({"mode": "design"}, "8d7f95323d261487"),
-    "spawned": ({"spawned": True}, "8229b42ab89425da"),
+    "spawned": ({"spawned": True}, "ac857224983ce668"),
     "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "f4a94a7bed83d6fa"),
     "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "6e9222611739b478"),
     "scope_below": ({"scope": "- 안: x", "scope_above": False}, "706e3abcacef08c1"),

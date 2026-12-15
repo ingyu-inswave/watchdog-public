@@ -1213,8 +1213,9 @@ def test_leftover_wait_tag_on_our_hold_does_not_hide_the_date(conn):
     assert _kind(conn, iid)["kind"] == "resv"
 
 
-def test_slot_wait(conn):
-    both = f"{tracker.SPAWN_TAG},{tracker.WAIT_SLOT_TAG}"
+@pytest.mark.parametrize("tag", tracker.SPAWN_TAGS)
+def test_slot_wait(conn, tag):
+    both = f"{tag},{tracker.WAIT_SLOT_TAG}"
     ok, owned = _issue(conn, tags=both), _issue(conn, tags=both)
     tracker.update(conn, owned, owner="me")
     untagged = _issue(conn, tags=tracker.WAIT_SLOT_TAG)

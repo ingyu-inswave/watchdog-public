@@ -64,7 +64,7 @@ def test_items_shape_order_and_states(monkeypatch):
         got = palette.items(c)
     finally:
         c.close()
-    assert [s["path"] for s in got["screens"]] == [p for p, _l, _g in hotkeys.screens()]
+    assert [s["path"] for s in got["screens"]] == [p for p, _l, _g in hotkeys.screens() + hotkeys.search_only()]
     first = got["screens"][0]
     assert set(first) == {"path", "name", "group", "key"}
     assert first["key"] == ui.HOTKEY_DEFAULTS.get(first["path"], "")
@@ -334,7 +334,7 @@ def test_layer0_screens_are_the_hotkey_screens(monkeypatch):
         personal = palette.layer0(c, None)
     finally:
         c.close()
-    personal_screens = [p for p, _l, _g in hotkeys.screens()]
+    personal_screens = [p for p, _l, _g in hotkeys.screens() + hotkeys.search_only()]
     assert [s["path"] for s in personal["screens"]] == personal_screens
     assert "/todos" in personal_screens
 
@@ -421,3 +421,17 @@ def test_layer0_recent_carries_branch_places(monkeypatch):
     assert top["key"] == "bf:a/Opened.java" and top["places"] == list(_BPLACES)
     assert top["href"] == "/code/edge/develop/blob/a/Opened.java"         # 창에서 연 주소(B28)는 그대로
     json.dumps(got, ensure_ascii=False)
+
+
+def test_usage_screen_is_in_the_palette_but_not_the_menu(monkeypatch):
+    """토큰 사용량(이슈 #20436) — 메뉴 밖 화면이라 단축키 칸에는 없고 팔레트 화면 목록 끝에 「시스템」 묶음으로 선다."""
+    import usage_page
+    monkeypatch.setattr(ui, "_HK", {"map": dict(ui.HOTKEY_DEFAULTS), "on": True})
+    assert hotkeys.SEARCH_ONLY == ((usage_page.PATH, usage_page.TITLE),)
+    assert usage_page.PATH not in {p for p, _l, _g in hotkeys.screens()}
+    c = tracker.connect()
+    try:
+        got = palette.items(c)["screens"]
+    finally:
+        c.close()
+    assert got[-1] == {"path": "/usage", "name": "토큰 사용량", "group": "시스템", "key": ""}

@@ -28,7 +28,7 @@ def test_own_coordinator_session_round_wins_over_the_chain_row(monkeypatch):
 
 def test_without_own_session_names_the_fragment(monkeypatch):
     run = {"n": 1, "run": "", "session": {"iid": 4, "n": 1}}
-    assert _what(monkeypatch, _got(run, None)) == "지금 할 일 없음 — 조각 #4 1회차 세션이 돌고 있다"
+    assert _what(monkeypatch, _got(run, None)) == "지금 할 일 없음 — 하위 이슈 #4 1회차 세션이 돌고 있다"
 
 
 def test_own_row_from_the_chain_is_unchanged(monkeypatch):

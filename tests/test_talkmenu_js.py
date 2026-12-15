@@ -296,7 +296,7 @@ def test_sheet_css_lives_outside_the_root_and_keeps_the_feel_values():
 
 def test_menu_opener_is_drawer_tile():
     """#20071 결정 18(16절 1·2·4) — 폰 ⋮ 손잡이는 ＋ 서랍 「메뉴」 칸(`[data-d=menu]`)이고 머리 줄 ⋮(`.tk-more`)는 없다. 메뉴 항목·
-    차례·이름은 #20061 그대로이고, 넓은 창의 「화면 보내기」(#20110)가 둘째 묶음 끝에 더 섰다."""
+    차례·이름은 #20061 그대로이고, 넓은 창의 「화면 보내기」(#20110)가 둘째 묶음 끝에, 다음 결정·결정 목록(#20435)이 그 묶음 앞에 더 섰다."""
     import re
 
     import talkview
@@ -307,7 +307,7 @@ def test_menu_opener_is_drawer_tile():
     assert re.findall(r'data-act="([a-z-]+)"', h) == ["pin", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset",
                                                        "kill"]          # 새 세션으로 넘어가기(이슈 #20300)는 다시 띄우기 바로 뒤
     assert re.findall(r'<span class="l">([^<]+)</span>', h) == \
-        ["이슈 고정", "모델 바꾸기", "다시 띄우기", "새 세션으로 넘어가기", "이슈 정보", "대화 목록", "이 대화에서 찾기", "받는 세션 바꾸기", "보기 설정", "화면 보내기", "세션 끄기"]
+        ["이슈 고정", "모델 바꾸기", "다시 띄우기", "새 세션으로 넘어가기", "다음 결정", "결정 목록", "이슈 정보", "대화 목록", "이 대화에서 찾기", "받는 세션 바꾸기", "보기 설정", "화면 보내기", "세션 끄기"]
 
 
 def test_feel_values_come_from_the_shared_module():

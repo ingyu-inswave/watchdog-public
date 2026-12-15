@@ -92,7 +92,7 @@ def _candidate_rows(conn, *, for_action=False, iid=None):
            + " AND NOT " + tracker.by_hand_clause(conn, "issue_task.id"))
     args = [arch_day, *tree_args]
     # 위임 처분 「등록만」 판(`위임대기`, 이슈 #1963 설계 6.3)은 위임 처분 요약 뒤에 풀릴 때까지 정리자 몫이 아니다.
-    skip = [TAG_HUMAN, TAG_DEFER, _old(TAG_HUMAN), _old(TAG_DEFER), tracker.SPAWN_TAG, disposition.HOLD_TAG]
+    skip = [TAG_HUMAN, TAG_DEFER, _old(TAG_HUMAN), _old(TAG_DEFER), *tracker.SPAWN_TAGS, disposition.HOLD_TAG]
     if not for_action:
         skip += [TAG_SUGGEST, _old(TAG_SUGGEST)]
     for tag in skip:

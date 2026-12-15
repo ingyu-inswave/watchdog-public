@@ -1,0 +1,116 @@
+/* 설정 화면 「내 링크」(`#sec-links`, `.lk`)와 「켤 때 빠진 것」(`#sec-skipped`, `.sk`) 카드(이슈 #20434 판 1) — `settings_page.render_page`
+   가 그 화면에만 인라인으로 싣는다. 정본은 시안 `specs/2026-12-15-own-tools-links-mockups` 의 `src/links.css` 다. 색은 셸 토큰만, 글자는 `--uz` 를 따른다. */
+.set .card.lkc{--ctl:32px;--row:48px;padding:0;font-size:calc(14px * var(--uz, 1));line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere}
+@media (pointer:coarse){.set .card.lkc{--ctl:44px;--row:64px}}
+.lkc [hidden]{display:none !important}
+/* 실린 뒤에 채우는 자리(상태·까닭·길 낱말) — 비어 있을 때 틈을 만들지 않는다 */
+.lk-slot,.lk-form{display:contents}
+.lkc>.card-head{margin:0;padding:12px 16px 4px}
+.lkc p{margin:0}
+.lkc a{color:var(--accent)}
+.lkc .msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1;vertical-align:0}
+.lkc code{padding:0 4px;border-radius:4px;background:var(--surface-2);font-size:calc(12px * var(--uz, 1));overflow-wrap:anywhere}
+.lkc :is(a,button,summary,input,[tabindex]):focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.lkc summary:focus-visible{outline-offset:-2px}
+.lk-lead,.lk-also{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.lk-lead{padding:0 16px 12px}
+.lk-also{padding:12px 16px;border-top:1px solid var(--border)}
+.lk-also a{display:inline-flex;align-items:center;min-height:24px}
+
+/* 방금 한 일 한 줄 — 화면을 떠날 때까지 남는다(되돌리기가 시간에 쫓기지 않는다) */
+.lk-note{display:flex;align-items:center;gap:8px;min-height:var(--row);padding:4px 16px;border-top:1px solid var(--border);background:var(--surface-2)}
+.lk-note:focus{outline:none}
+.lk-note>span:not(.msr){flex:1;min-width:0}
+.lk-note .msr{color:var(--ok)}
+.lk-note.bad .msr{color:var(--danger)}
+
+/* 행 — 두 줄, 통째로 누르는 자리 하나(머지 큐 절의 작업 행과 같은 꼴) */
+.lk-list{list-style:none;margin:0;padding:0}
+.lk-list>li{border-top:1px solid var(--border)}
+.lk-d>summary{display:flex;align-items:center;gap:12px;min-height:var(--row);padding:4px 16px;list-style:none;cursor:pointer;-webkit-user-select:none;user-select:none;touch-action:pan-y}
+.lk-d>summary::-webkit-details-marker{display:none}
+.lk-d[open]>summary{background:var(--sel-bg)}
+.lk-new .lk-d>summary{box-shadow:inset 4px 0 0 var(--accent)}
+@media (hover:hover){.lk-d:not([open])>summary:hover{background:var(--surface-2)}}
+.lk-tx{flex:1;min-width:0}
+.lk-n,.lk-u{display:block;line-height:calc(20px * var(--uz, 1))}
+.lk-n{font-weight:600}
+.lk-u{display:flex;gap:8px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.lk-u>span:first-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.lk-u .lk-w{flex:none}
+.lk-x{display:inline-flex;color:var(--muted);transition:transform var(--t-med) var(--ease-std)}
+.lk-d[open]>summary .lk-x{transform:rotate(180deg)}
+@media (prefers-reduced-motion:reduce){.lk-x{transition:none}}
+
+/* 상태 — 그림 + 글 + 색. 탈 없는 행에는 없다 */
+.lk-st{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:calc(12px * var(--uz, 1));font-weight:600;white-space:nowrap;color:var(--muted)}
+.lk-st.wr{color:var(--warn)}
+.lk-st.dg{color:var(--danger)}
+
+/* 더하기 줄 — 목록의 끝, 새 링크가 설 자리 */
+.lk-add>summary{justify-content:flex-start;gap:8px;color:var(--accent);font-weight:600}
+.lk-add[open]>summary{color:var(--text)}
+
+/* 펼친 칸 */
+.lk-ed{display:grid;gap:12px;padding:12px 16px 16px}
+.lk-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.lk-top .lk-open{display:inline-flex;align-items:center;gap:4px;min-height:var(--ctl);margin-right:auto;font-weight:600;text-decoration:none}
+.lk-open>span:not(.msr){text-decoration:underline}      /* 밑줄은 글에만 — 아이콘에는 긋지 않는다 */
+.lk-why{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;background:var(--warn-bg)}
+.lk-why>span:not(.msr){flex:1;min-width:0}
+.lk-why .msr{color:var(--warn)}
+.lk-why.qt{background:var(--surface-2)}
+.lk-why.qt .msr{color:var(--muted)}
+.lk-f{display:grid;grid-template-columns:80px minmax(0,560px);gap:4px 16px;align-items:start}
+.lk-f>label,.lk-f>.lk-lb{font-weight:600;line-height:calc(24px * var(--uz, 1));padding:4px 0}
+.lk-f .lk-c{display:grid;gap:4px;min-width:0}
+.set .lkc .lk-c input[type=text]{box-sizing:border-box;width:100%;min-height:var(--ctl);margin:0;padding:4px 8px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:max(14px, calc(14px * var(--uz, 1)))}
+@media (pointer:coarse){.set .lkc .lk-c input[type=text]{font-size:max(16px, calc(16px * var(--uz, 1)))}}
+.set .lkc .lk-c input[aria-invalid=true]{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
+.lk-err{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;color:var(--danger)}
+.lk-c>input+.lk-err{margin-top:4px}      /* 칸의 포커스 테두리(바깥 4px)가 「붙이기」 단추에 닿지 않게 */
+.lk-err>span:not(.msr){flex:1;min-width:200px}
+.lk-hp{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.lk-ways{display:grid;gap:4px}
+.lk-way{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 8px;align-items:start;min-height:var(--ctl);padding:4px 0;cursor:pointer}
+.lk-way input{width:20px;height:20px;margin:0;accent-color:var(--accent)}
+.lk-way b{font-weight:600;line-height:calc(20px * var(--uz, 1))}
+.lk-way small{grid-column:2;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+
+/* 단추 — 채운 것은 펼친 칸의 주 동작 하나. 크기는 마우스 32 · 터치 44 */
+.set .lkc .btn{flex:none;width:auto;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:var(--ctl);margin:0;padding:4px 12px;border:1px solid transparent;border-radius:8px;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;white-space:nowrap}
+.set .lkc .btn.ghost{border-color:var(--control-border);background:var(--surface)}
+.set .lkc .btn.danger{border-color:var(--control-border);background:var(--surface);color:var(--danger)}
+.lk-bt{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-left:96px}
+.lk-bt .danger{margin-left:auto !important}
+.lk-busy{display:inline-flex;align-items:center;gap:4px}
+.set .lkc .btn[aria-disabled=true]{background:var(--surface-2);color:var(--muted);cursor:default}      /* 보내는 동안 — 포커스를 쥐고 있게 `disabled` 를 안 쓴다 */
+/* 포커스를 옮겨 굴릴 때 고정 머리와 하단 탭에 안 가린다 — 값은 `.row` 와 같다 */
+.lkc :is(.lk-note,.lk-err,summary,input,button,a,.lk-st){scroll-margin:64px 0 88px}
+
+/* 「켤 때 빠진 것」 행 */
+.sk-row{display:flex;align-items:center;gap:12px;min-height:var(--row);padding:8px 16px}
+.sk-row>.msr{align-self:flex-start;margin-top:0}
+.sk-row.wr>.msr{color:var(--warn)}
+.sk-row.dg>.msr{color:var(--danger)}
+.sk-row.qt>.msr{color:var(--muted)}
+.sk-b{display:block;color:var(--text)}
+.sk-u{display:block;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.sk-k{color:var(--muted);font-weight:400;font-size:calc(12px * var(--uz, 1))}
+
+/* 좁은 카드(719px 아래) — 칸을 쌓는다. 폭으로 가른다(마우스든 터치든) */
+.lkc{container:lkc/inline-size}
+@container lkc (max-width:719px){
+  .lk-f{grid-template-columns:minmax(0,1fr)}
+  .lk-f>label,.lk-f>.lk-lb{padding:0}
+  .lk-bt{padding-left:0}
+  .lk-bt .go,.set .lkc .lk-bt .go{flex:1}
+  .lk-bt .lk-stop{flex:1}
+  .lk-bt .danger{flex:1 0 100%}
+  .lk-why{flex-wrap:wrap}
+  .lk-why>span:not(.msr){flex:1 0 calc(100% - 32px)}
+  .lk-why>.btn{margin-left:28px !important}
+  .sk-row{flex-wrap:wrap}
+  .sk-row>.lk-tx{flex:1 0 calc(100% - 32px)}
+  .sk-row>.btn,.sk-row>.lk-st{margin-left:32px !important}
+}

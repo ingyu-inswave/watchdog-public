@@ -161,10 +161,13 @@ def _seeding(user_id):
 
 
 def _seed_opens(limit):
-    """옛 `code_recent` → 최근 행 꼴(키는 이름 색인과 같은 `f:<저장소>:<경로>`). 모르는 저장소 행은 건너뛴다."""
-    out = []
+    """옛 `code_recent` → 최근 행 꼴(키는 이름 색인과 같은 `f:<저장소>:<경로>`). 모르는 저장소 행은 건너뛴다.
+    저장소 spec 은 저장소마다 한 번만 읽는다 — `merge_repo` 가 통째 deepcopy 라 행마다 부르면 500행에 CPU 40ms 다(이슈 #20443)."""
+    out, specs = [], {}
     for repo, path, at in _select("SELECT repo, path, at FROM code_recent ORDER BY at DESC LIMIT ?", (limit,)):
-        spec = config.merge_repo(repo)
+        if repo not in specs:
+            specs[repo] = config.merge_repo(repo)
+        spec = specs[repo]
         if spec is None:
             continue
         try:

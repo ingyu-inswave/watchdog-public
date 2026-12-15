@@ -47,7 +47,8 @@ Spec = namedtuple("Spec", "key group label help kind options default validate sc
                   defaults=("team",))
 
 # 그룹 id → 화면 카드 제목. 순서가 곧 화면 순서.
-GROUPS = (("ui", "화면·동작"),
+GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`settings_page._desk_card`, 이슈 #20433)
+          ("ui", "화면·동작"),
           ("view", "보기"),
           ("launch", "세션 발사 기본값"),
           ("subagent", "subagent 모델"),
@@ -57,7 +58,8 @@ GROUPS = (("ui", "화면·동작"),
           ("dispose", "위임 처분"),
           ("rules", "규칙 화면"),
           ("update", "업데이트"),
-          ("stagemap", "이슈 스카이라인"))
+          ("stagemap", "이슈 스카이라인"),
+          ("mark", "화면 마킹"))
 # 「달력·동기화」(cal) 그룹은 google 플러그인이 설정 자리로 낸다(판 G) — 핵심 그룹 뒤에 선다.
 
 # ---- 발사 옵션 상수(이슈 #240 C2 로 issues.py 에서 이사 — issues 는 재수출) ----
@@ -122,7 +124,7 @@ CTX_CHOICES = (25, 30, 40, 50, 60, 70, 80, 90)
 CTX_RANGE = range(10, 91)
 CTX_DEFAULT = 70
 
-# 판 밖 발사 동시 상한 선택지(이슈 #768) — 살아 있는 판 밖 발사 세션 수의 상한.
+# 바로 띄우기 동시 상한 선택지(이슈 #768) — `issue-new --now` 로 뜬 산 세션 수의 상한.
 # 기본 2 는 #703 큐 상한과 같은 크기다(부하일 머지 게이트 실패는 경합이었다).
 SPAWN_CAP_CHOICES = (1, 2, 3, 4)
 SPAWN_CAP_RANGE = range(1, 11)
@@ -162,6 +164,8 @@ RULES_MEMIDX_RANGE = range(10, 101)
 # 코드 상수(`updateinfo.CHECK_FLOOR_MIN`·`CHECK_CEIL_MIN`)와 같아야 한다(`tests/test_updateinfo.py` 가 잰다).
 UPDATE_EVERY_CHOICES = (15, 30, 60, 360)
 UPDATE_EVERY_RANGE = range(10, 1441)
+# 저절로 보내기까지의 분(이슈 #20442). 1분 밑은 안 된다 — 메모 상자의 「쓰는 중」 신호가 20초마다라, 그보다 짧으면 쓰는 사이에 간다.
+MARK_QUIET_RANGE = range(1, 61)
 SKY_BASE_DAYS_RANGE = range(1, 91)      # 이슈 스카이라인 기준 기간(일) — 하루부터 석 달
 SKY_BASE_PCT_RANGE = range(50, 100)     # 기준 백분위 — 50 밑은 절반이 넘음이라 기준이 아니다
 SKY_WINDOW_H_RANGE = range(1, 169)      # 다시 보기 창(시간) — 한 시간부터 이레
@@ -212,6 +216,17 @@ SPECS = (
     Spec("sessions.cost_view", "ui", "세션 비용 칸",
          "세션 목록과 이슈 줄의 비용 칸에 사용 금액(달러)을 보일지 토큰 사용량(2.2M 꼴)을 보일지. 회차가 여럿인 이슈는 전 회차 합이다",
          "select", (("usd", "사용 금액(달러)"), ("tokens", "토큰 사용량")), "usd", None, "person"),
+    # 독자는 `usage_page`(이슈 #20436) — 주소에 `days` 가 없을 때의 첫 기간
+    Spec("usage.period", "ui", "사용량 화면 첫 기간",
+         "토큰 사용량 화면을 열 때 먼저 보일 기간. 화면 위 단추로 그때그때 바꿀 수 있다",
+         "select", (("7", "최근 7일"), ("14", "최근 14일"), ("30", "최근 30일")), "7", None, "person"),
+    # 독자는 `usageshare.is_on`(이슈 #20436 판 4) — 켜면 배치 「토큰 사용량 팀에 보내기」가 날짜마다 접은 합계를 팀 서버에 올리고
+    # `/usage` 의 팀 탭이 팀 합계를 받는다. 콘솔 설정이다 — 보내는 배치에는 누른 사람이 없고 개인 콘솔은 한 사람 것이다
+    Spec("usage.team_share", "ui", "사용량 팀에 보내기",
+         "켜면 하루 세 번, 날짜마다 접은 합계(날짜·모델·주 세션인지 하위인지·팀 저장소·팀 이슈 번호·계정 구별값·토큰과 환산 금액·"
+         "요청 수·못 센 회차 수)를 팀 서버에 올리고 사용량 화면의 팀 탭이 열린다. 제목·대화 글·발사문·파일 경로·개인 이슈 번호·"
+         "시각·계정 메일은 올리지 않는다. 끄면 그날부터 안 올라가고, 올린 것은 팀 탭에서 지운다",
+         "select", (("off", "보내지 않음"), ("send", "합계를 보냄")), "off", None),
     # 독자는 `flow_view.title_lines` — 목록 뿌리의 CSS 변수(`--row-title-lines`)로 싣는다. 좁은 꼴(목록 900px 밑)만 읽고 데스크톱 꼴은
     # 늘 한 줄이다. 꼬리 줄 수 2 는 CSS 상수(이슈 #20284 판단 25)
     Spec("issues.row_title_lines", "ui", "이슈 목록 제목 줄 수",
@@ -234,6 +249,12 @@ SPECS = (
     Spec("issues.next_n", "ui", "다음 처리 카드",
          "이슈 목록 작업 탭 맨 위에 다음에 할 이슈를 몇 건까지 내밀지. 끄면 카드가 없다",
          "int", ((0, "끔"), (1, "1건"), (3, "3건"), (5, "5건")), 3, NEXT_N_RANGE, "person"),
+    # 데스크톱 창을 여는 꼴(이슈 #20433) — 독자는 `desk.warm_window`(→ `ui.set_desk_window` 캐시 → `desk.wants_shell`·`desk.boot_wanted`).
+    # 쿠키나 `localStorage` 에 두지 않는다 — 주소마다 따로 살아 말없이 꺼져 있던 것이 옛 켬끔을 걷은 까닭이다(#20219)
+    Spec("desk.window", "desk", "창을 여는 꼴",
+         "데스크톱의 앱 창과 브라우저 탭에 관제소 탭 줄을 세울지. 「한 화면씩」이면 나란히 보기와 아래 상태 표시줄이 없다. "
+         "폰은 늘 한 화면씩이다",
+         "select", (("tabs", "여러 화면을 탭으로 (MDI)"), ("single", "한 화면씩 (SDI)")), "tabs", None),
     # 따로 창(이슈 #20297) — 독자는 `desk.warm_popout`(→ `ui.set_popout` 캐시 → `ui.page` 머리 단추·`desk.render_shell`)
     Spec("desk.popout_btn", "ui", "따로 열기 단추",
          "데스크톱 화면 머리에 이 화면만 따로 창으로 여는 단추를 둔다. 폰에는 없다",
@@ -264,16 +285,22 @@ SPECS = (
     Spec("mine.week_lead", "ui", "매주 하는 일이 서는 때",
          "「내가 할 일」에서 매주 하는 일을 차례 며칠 전부터 「지금 할 것」에 세울지. 그 전에는 「14일 안 기한」에 선다",
          "select", (("1", "하루 전부터"), ("0", "그날부터"), ("2", "이틀 전부터")), "1", None, "person"),
+    # 독자는 `tooldoor.notify`(이슈 #20434 판 2) — 바깥 도구 문으로 온 알림. 알림함에만이면 원장에 사유 `tool` 로만 남고, 폰으로도면
+    # 결과 갈래(`lane="result"`)로 보내 그 갈래의 받는 방식을 따른다
+    Spec("tool.notify", "ui", "바깥 도구 알림",
+         "바깥 도구가 보낸 알림을 어디로 받을지. 알림함에만이면 폰이 울리지 않는다",
+         "select", (("inbox", "알림함에만"), ("phone", "폰으로도 보낸다")), "inbox", None, "person"),
     # ---- 세션 발사 기본값(이슈 상세 「옵션 바꿔 띄우기」 폼의 초기값 · 자동 이어발사의 빈칸 채움) ----
     Spec("launch.mode", "launch", "방향",
          "세션이 어디까지 하고 멈추나. 분석 계열(설계까지·조사만)은 리포트만 "
          "붙이고 이슈를 닫지 않는다. 후속·이어발사엔 승계되지 않는다",
          "select", SESSION_MODE_OPTIONS, "do", None),
     Spec("launch.model", "launch", "모델",
-         "발사 폼 select 의 초기 선택. 목록 밖 제출도 이 값으로 떨어진다",
+         "이슈를 처음 띄울 때의 모델. 사람이 누른 띄우기, 조수에게 부탁했거나 사람 글에서 나온 이슈, 승인된 이슈의 자동 발사가 "
+         "쓴다. 세션이 스스로 찾아 띄운 것은 아래 「세션이 찾아 띄울 때」, 다음 회차는 아래 이어·재개 회차 칸을 쓴다",
          "select", SESSION_MODEL_OPTIONS, "opus", None),
     Spec("launch.effort", "launch", "effort",
-         "'-' 는 지정 안 함(CLI 기본)",
+         "이슈를 처음 띄울 때의 effort. 쓰이는 발사는 위 「모델」과 같다. '-' 는 지정 안 함(CLI 기본)",
          "select", SESSION_EFFORT_OPTIONS, "-", None),
     # 회차 성격 갈래(이슈 #20336) — 독자는 `issues._launch_opts_from`(`issues.ROUND_KEYS`). 차례는 판에 정한 값 → 이 칸 →
     # 앞 세션 값 → 위 설정 기본이다. 공장값 「물려받기」는 이 칸을 건너뛰어 오늘 동작과 같다.
@@ -302,7 +329,7 @@ SPECS = (
          "plan 은 '이 이슈는 설계까지만' — 후속·이어발사엔 승계되지 않는다",
          "select", SESSION_PERM_OPTIONS, "-", None),
     Spec("launch.ctx_max", "launch", "컨텍스트 상한",
-         "프롬프트 끝에 붙는 예산 지침의 %. 이어발사는 부모 세션 값이 우선",
+         "프롬프트 끝에 붙는 예산 지침의 %. 쓰이는 발사는 위 「모델」과 같고, 다음 회차는 앞 세션 값이 우선",
          "int", tuple((c, f"{c}%") for c in CTX_CHOICES), CTX_DEFAULT, CTX_RANGE),
     # 「후속 자동 발사 기본 체크」(launch.auto_next)는 이슈 #1481 에서 걷었다 — 세션이 넘기면 그 체크와
     # 상관없이 뜨므로 발사 칸도 이 설정도 더 하는 일이 없다. 저장된 옛 행은 읽는 키가 없어 쓰이지 않는다.
@@ -317,27 +344,27 @@ SPECS = (
     Spec("launch.notify", "launch", "폰 알림 기본 체크",
          "세션이 막히거나 사슬이 완주하면 폰으로 알린다 — 초기 체크 상태만",
          "bool", (), "0", _is_one),
-    # ---- 판 밖 발견 즉시 발사(이슈 #768, `bin/issue-new --now`) ----
-    # 발사 옵션은 부모 세션이 아니라 여기서 온다(issues._spawn_opts) — 판 밖
-    # 발사는 사슬이 아니라서 부모 옵션(예: 컨텍스트 25%)을 물려받지 않는다.
-    Spec("launch.spawn_model", "launch", "판 밖 발사 모델",
-         "세션이 판 밖 발견을 `issue-new --now` 로 등록 즉시 띄울 때의 모델",
+    # ---- 세션이 찾아 띄울 때(이슈 #768, `bin/issue-new --now`) ----
+    # 발사 옵션은 부모 세션이 아니라 여기서 온다(`issues.ROUND_KEYS`·`_spawn_opts`) — 사슬이 아니라서 부모 옵션(예:
+    # 컨텍스트 25%)을 물려받지 않는다. 같은 명령이라도 사람이 바란 일(`issues._is_asked`)은 위 일반 기본값이다(이슈 #20432).
+    Spec("launch.spawn_model", "launch", "세션이 찾아 띄울 때 모델",
+         "세션이 일하다 찾은 다른 문제를 사람에게 묻지 않고 이슈로 열어 바로 띄울 때만 쓴다(기록에는 「판 밖 발사」로 남는다). "
+         "조수에게 부탁했거나 사람 글에서 나온 이슈는 위 「모델」을 쓴다",
          "select", SESSION_MODEL_OPTIONS, "opus", None),
-    Spec("launch.spawn_effort", "launch", "판 밖 발사 effort",
-         "세션이 판 밖 발견을 `issue-new --now` 로 등록 즉시 띄울 때의 "
-         "effort — '-' 는 지정 안 함(CLI 기본)",
+    Spec("launch.spawn_effort", "launch", "세션이 찾아 띄울 때 effort",
+         "위 「세션이 찾아 띄울 때 모델」과 같은 발사의 effort. '-' 는 지정 안 함(CLI 기본)",
          "select", SESSION_EFFORT_OPTIONS, "medium", None),
-    Spec("launch.spawn_ctx_max", "launch", "판 밖 발사 컨텍스트 상한",
-         "판 밖 발사 세션 프롬프트 끝 예산 지침의 %. S 한 건을 한 세션에 끝낼 몫",
+    Spec("launch.spawn_ctx_max", "launch", "세션이 찾아 띄울 때 컨텍스트 상한",
+         "같은 발사의 프롬프트 끝 예산 지침의 %. 작은(S) 일 한 건을 한 세션에 끝낼 몫",
          "int", tuple((c, f"{c}%") for c in CTX_CHOICES), 40, CTX_RANGE),
-    Spec("launch.spawn_cap", "launch", "판 밖 발사 동시 상한",
-         "살아 있는 판 밖 발사 세션이 이 수에 닿으면 새 발사는 `wait:slot` 으로 "
-         "기다렸다가 자리가 나면 뜬다",
+    Spec("launch.spawn_cap", "launch", "바로 띄우기 동시 상한",
+         "이슈를 열자마자 띄운(`issue-new --now`) 세션이 이 수만큼 살아 있으면 새 것은 기다렸다가 자리가 나면 뜬다. "
+         "세션이 찾아 띄운 것과 조수가 부탁받아 바로 띄운 작은 일을 함께 센다",
          "int", tuple((n, f"{n}개") for n in SPAWN_CAP_CHOICES), 2, SPAWN_CAP_RANGE),
     # 승인 대기열(이슈 #914) — 옛 「하루 한 번 2건」 자동 발사를 대신한다. 독자는 `issues.launch_ready_now`.
     Spec("launch.queue_cap", "launch", "자동 발사 동시 상한",
          "승인된 이슈(담당 클로드·칩 바로가능)를 살아 있는 세션이 이 수에 닿을 때까지 10분 "
-         "tick 마다 띄운다. 0 이면 자동 발사를 끈다(판정 칸·이슈 정리자 승인도 대기열에만 선다)",
+         "tick 마다 위 「모델」·「effort」 값으로 띄운다. 0 이면 자동 발사를 끈다(판정 칸·이슈 정리자 승인도 대기열에만 선다)",
          "int", tuple((n, "0 (끔)" if n == 0 else f"{n}개") for n in QUEUE_CAP_CHOICES),
          3, QUEUE_CAP_RANGE),
     # 계정 여유 브레이크(이슈 #20259) — 독자는 `launchgate.acct_block`. 공장값 90 은 「공장값 = 오늘 동작」의 첫 예외다.
@@ -510,6 +537,16 @@ SPECS = (
     Spec("stagemap.wall_shift", "stagemap", "전광판 번인 옮김",
          "전광판이 60초마다 화면 전체를 2px 씩 아홉 자리로 옮겨 화면에 자국이 남지 않게 한다",
          "bool", (), "1", _is_one),
+    # ---- 화면 마킹(이슈 #20442, 결정 20442.1) ---- 독자는 `markbatch`. 담당자가 따로 있는 팀원 콘솔에서만 하는 일이 있다.
+    Spec("mark.to", "mark", "찍은 마크가 가는 곳",
+         "팀원이 화면에 찍은 마크를 관제소 담당자에게 보낼지, 내 인박스에 담을지. 보내면 그림을 팀원 모두가 본다. 바꾸면 다음 마크부터다",
+         "select", (("keeper", "관제소 담당자에게 저절로 보낸다"), ("inbox", "내 인박스에 담는다")), "keeper", None),
+    Spec("mark.quiet", "mark", "저절로 보내기까지",
+         "마지막으로 찍고 이만큼 지나면 모아 둔 마크를 보낸다. 마킹을 끄면 기다리지 않고 보낸다",
+         "int", ((1, "1분"), (5, "5분"), (10, "10분"), (30, "30분")), 5, MARK_QUIET_RANGE),
+    Spec("mark.portal", "mark", "팀 포털 마크 가져오기",
+         "관제소 담당자의 콘솔이 팀 포털에 팀원이 찍은 마크를 이만큼마다 가져와 찍은 사람마다 받은 요청으로 세운다. 끄면 인박스의 단추로만 가져온다",
+         "select", (("10", "10분마다"), ("30", "30분마다"), ("60", "60분마다"), ("0", "끔")), "10", None),
 )
 
 _BY_KEY = {s.key: s for s in SPECS}
@@ -607,9 +644,12 @@ def spec_bounds(s):
     return s.validate[0], s.validate[-1], s.validate.step
 
 
+def _int_ok_spec(s, v):
+    return v in s.validate if _is_span(s.validate) else v in tuple(o for o, _l in s.options)
+
+
 def _int_ok(key, v):
-    s = _BY_KEY[key]
-    return v in s.validate if _is_span(s.validate) else v in choices(key)
+    return _int_ok_spec(_BY_KEY[key], v)
 
 
 def _int_of(raw):
@@ -659,17 +699,16 @@ def accepts(key, raw):
     return True
 
 
-def coerce(key, raw):
-    """저장 문자열(또는 None) → 독자가 쓰는 값. 순수 함수.
+def coerce_spec(s, raw):
+    """저장 문자열(또는 None) → 독자가 쓰는 값. 순수 함수. `coerce` 의 Spec 판 — 표에 안 실린 항목(플러그인 설정)도 잰다.
 
     select: 목록 밖은 **설정된 기본**(공장값)으로. int: 그 키의 폭(없으면 선택지) 밖이면
     공장값(`launch.ctx_max` 에선 `parse_ctx` 와 같다). bool: 키별 진리 함수
     (overlay 만 '명시 "0" 이어야 꺼짐'). text: 정규식 밖은 공장값 — 저장
     게이트(`accepts`)가 막지만 CLI·옛 행이 남긴 값을 독자가 그대로 믿지
     않는다."""
-    s = _BY_KEY[key]
     if s.kind == "select":
-        return raw if raw in choices(key) else s.default
+        return raw if raw in tuple(o for o, _l in s.options) else s.default
     if s.kind == "int":
         # 그 키의 선택지로 잰다(이슈 #768) — `parse_ctx` 는 컨텍스트 목록
         # (CTX_CHOICES)만 알아서, 컨텍스트가 아닌 int 칸(판 밖 발사 동시
@@ -679,12 +718,17 @@ def coerce(key, raw):
             v = int(raw)
         except (TypeError, ValueError):
             return s.default
-        return v if _int_ok(key, v) else s.default
+        return v if _int_ok_spec(s, v) else s.default
     if s.kind == "bool":
         return s.validate(s.default if raw is None else raw)
     if s.kind in ("text", "secret"):
-        return raw if accepts(key, raw) else s.default
+        return raw if raw is not None and s.validate.fullmatch(raw) is not None else s.default
     raise ValueError(f"알 수 없는 kind: {s.kind!r}")
+
+
+def coerce(key, raw):
+    """`coerce_spec` 의 키 판 — 표에 실린 항목."""
+    return coerce_spec(_BY_KEY[key], raw)
 
 
 def get(conn, key, user=None):

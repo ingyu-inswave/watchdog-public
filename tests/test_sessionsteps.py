@@ -513,3 +513,13 @@ def test_quiet_round_watch_link_is_the_given_href():
     assert '<p class="sl-lk"><a href="/live/i7-work">관전 ▸</a></p>' in html
     assert 'class="sl-lk"' not in ss.render_steps(out, RND, token="t", rounds=[RND], quiet=True)
     assert 'class="sl-lk"' not in ss.render_steps(out, RND, token="t", rounds=[RND], watch="/live/i7-work")
+
+
+def test_expanded_summary_links_to_usage_detail_from_the_start():
+    """펼친 요약 끝에 토큰 사용량 상세(처음부터의 합)로 가는 길이 하나 선다(이슈 #20436). 번호 없는 회차는 안 선다."""
+    out = ss.assemble(_inp())
+    html = ss.render_steps(out, RND, token="t", rounds=[RND])
+    tail = html.split('class="sl-sum"')[1]
+    assert f'<a class="sl-us" href="/usage?issue={int(RND.iid)}&amp;days=all">' in tail
+    assert ss.USAGE_LABEL in tail and "data_usage" in tail
+    assert ss._usage_link(RND._replace(iid=None)) == "" and ss._usage_link(RND._replace(iid="x1")) == ""

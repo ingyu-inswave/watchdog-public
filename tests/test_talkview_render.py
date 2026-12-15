@@ -895,14 +895,19 @@ def test_more_menu_has_three_groups_in_order(monkeypatch):
     assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset",
                                                        "kill"]       # 새 세션으로 넘어가기(이슈 #20300)는 다시 띄우기 바로 뒤
     # 넓은 창은 둘째 묶음을 숨기고 그 끝의 「화면 보내기」만 세운다 — 제 가름줄을 따로 든다(#20110)
-    assert m.count("<hr ") == 3 and m.index('class="tk-mg2"') < m.index('class="tk-mgd"') < m.index('class="tk-mg3"')
+    assert m.count("<hr ") == 3 and m.index("data-dec-next") < m.index('class="tk-mi tk-mg2"') < m.index('class="tk-mgd"') < m.index('class="tk-mg3"')
     for ic in ("push_pin", "memory", "play_circle", "info", "forum", "find_in_page", "swap_horiz", "tune", "stop_circle"):
         assert f">{ic}<" in m, ic
     assert '<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="false" data-act="pin">' in m
     assert "이슈 고정" in m and "모델 바꾸기" in m and "이 대화에서 찾기" in m and "보기 설정" in m and "세션 끄기" in m
     assert re.search(r'data-act="relaunch" hidden>', m) and re.search(r'data-act="kill" hidden>', m)
     assert re.search(r'data-act="sheet" hidden>', m)                       # 회차 하나 — 고를 것이 없다(결정 6)
+    # 다 답함 줄이 걷힌 뒤의 길(이슈 #20435) — 넓은 창에도 서는 두 줄이고, 다음 결정은 JS 가 번호를 채울 때까지 숨는다
+    assert re.search(r'<a class="tk-mi" role="menuitem" data-dec-next href="/decisions" hidden>', m)
+    assert re.search(r'<a class="tk-mi" role="menuitem" href="/decisions"><[^>]*>call_split</span><span class="l">결정 목록</span></a>', m)
     f = re.search(r'<form class="tk-launchf" action="/sessions/launch" method="post" hidden>(.*?)</form>', m, re.S)
+    x = talkview._menu_html(iid, None, token="t", facts={"pinned": 0, "coord": 0, "pm": "", "pe": "", "dm": "", "de": "", "rounds": 1, "next": 9})
+    assert re.search(r'data-dec-next href="/issues/9/talk#dec"><.*?<span class="l">다음 결정 #9</span>', x)
     assert f and '<input type="hidden" name="back" value="talk">' in f.group(1)
     assert f'<input type="hidden" name="iid" value="{iid}">' in f.group(1) and 'name="token"' in f.group(1)
     head = re.search(r'<div class="tk-menu"[^>]*>', page).group(0)

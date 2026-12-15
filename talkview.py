@@ -1131,9 +1131,12 @@ def _limit_held(conn, recv, now, memo):
 def open_decs_attr(conn, iid):
     """조각 뿌리의 `data-decs="<열린 결정 id>,…"`(밀어 둔 것 포함, id 오름차순) — 펴 둔 결정 카드가 다른 기기·탭에서 답한(또는 다시
     연) 결정을 알아채는 재료다(이슈 #20252, `web/deccard.js` `driftOf`). 흐름 줄의 `a[data-dec]` 는 불러온 창 안의 물음만 있어 못 쓴다.
-    결정이 답해지면 도장(`_history` 의 결정 상태별 요약)이 바뀌어 새 조각이 오니 따로 묻는 고리가 없다. 늘 싣는다(빈 값도)."""
-    ids = [str(r[0]) for r in conn.execute(
+    결정이 답해지면 도장(`_history` 의 결정 상태별 요약)이 바뀌어 새 조각이 오니 따로 묻는 고리가 없다. 늘 싣는다(빈 값도).
+    팀으로 올라간 옛 번호면 카드 조각과 같은 행(`_moved_rows`)에서 센다 — 둘이 어긋나면 카드가 조각마다 다시 받는다."""
+    moved = _moved_rows(conn, iid)
+    ids = sorted(r["id"] for r in moved[1] if r["state"] == "open") if moved else [r[0] for r in conn.execute(
         "SELECT id FROM issue_decision WHERE issue_id=? AND state='open' ORDER BY id", (int(iid),))]
+    ids = [str(i) for i in ids]
     return f'data-decs="{",".join(ids)}" '
 
 
@@ -1683,6 +1686,7 @@ def _relay_dim(th):
     """⋮ 「새 세션으로 넘어가기」 덧글 처음 값 — 받는 세션 실이 없으면 빈 글."""
     return MENU_RELAY_DIM.format(n=int(th["n"]), m=int(th["n"]) + 1) if th and th.get("n") else ""
 MENU_FIND = "이 대화에서 찾기"
+MENU_DECS, MENU_DECNEXT = "결정 목록", "다음 결정"     # 대화 결정 카드의 다 답함 줄이 걷힌 뒤에도 남는 길(이슈 #20435)
 MENU_VIEWSET = "보기 설정"
 MENU_SCREEN = "화면 보내기"     # 서랍 칸도 같은 이름이다(이슈 #20110)
 MENU_KILL = "세션 끄기"
@@ -1760,7 +1764,8 @@ def _menu_html(iid, th, *, token, facts, role=""):
        이슈 값을 안 쓴다) · 다시 띄우기(숨음 — 흐름 조각 `data-relaunch` 를 읽어 JS 가 켠다. 누르면 숨은 폼
        `POST /sessions/launch` 를 `back=talk` 로 보낸다) · 새 세션으로 넘어가기(숨음 — 산 세션이 있고 넘기는 중이 아닐 때 JS 가
        켠다, 이슈 #20300. 조정 이슈는 줄이 없다).
-    2. 옮겨 가기와 보기(`.tk-mg2`): 이슈 정보 · 대화 목록 · 이 대화에서 찾기 · 받는 세션 바꾸기(회차가 둘 이상일 때만 — 처음 값은
+    2. 옮겨 가기와 보기(`.tk-mg2`): 다음 결정(`facts` 의 `next` — 열린 결정이 있는 다음 이슈, 없으면 숨음)과 결정 목록(이 둘은 넓은 창에도 선다, 이슈
+       #20435) · 이슈 정보 · 대화 목록 · 이 대화에서 찾기 · 받는 세션 바꾸기(회차가 둘 이상일 때만 — 처음 값은
        `rounds`, 그 뒤는 JS 가 지금 회차로 고친다) · 보기 설정(도구 줄 보기·글자 크기·테마·새 창을 시트 한 장에).
        넓은 창은 이 묶음을 숨기고 끝의 「화면 보내기」(`.tk-mgd`, 이슈 #20110 판단 5)만 세운다 — 폰은 거꾸로 ＋ 서랍 칸이 그 입구라
        이 줄을 숨긴다. 창을 안 싣는 새 창(`chrome=0`)에는 없다.
@@ -1772,7 +1777,7 @@ def _menu_html(iid, th, *, token, facts, role=""):
     줄 그물이 손잡이 수를 센다)."""
     import sessionlist      # 함수 안 — sessionlist 는 대화 면 모듈을 함수 안에서 싣는다(순환을 피한다)
     iid = int(iid)
-    pinned, rounds = bool(facts["pinned"]), int(facts["rounds"])
+    pinned, rounds, nx = bool(facts["pinned"]), int(facts["rounds"]), facts.get("next")
     mi = 'type="button" class="tk-mi" role="menuitem"'
     m2 = 'type="button" class="tk-mi tk-mg2" role="menuitem"'
     attrs = (f'data-iid="{iid}" data-pinned="{int(pinned)}" data-coord="{int(bool(facts["coord"]))}" '
@@ -1801,7 +1806,13 @@ def _menu_html(iid, th, *, token, facts, role=""):
                f'<button {mi} data-act="relay-now" hidden>{ui.icon("forward")}<span class="l">{MENU_RELAY}</span>'
                f'<span class="dim tk-mrel">{_relay_dim(th)}</span></button>')
             + launchf
-            + '<hr class="tk-mg2" role="separator">'
+            + '<hr role="separator">'
+            # 다음 결정은 그릴 때 잰 것이고(없으면 숨는다), 여기서 다 답하면 `web/deccard.js` `menuNext` 가 마지막 값으로 고친다. 넓은 창도
+            # 두 줄을 보인다(새 창·나란히 보기에는 왼쪽 메뉴가 없다)
+            + (f'<a class="tk-mi" role="menuitem" data-dec-next href="{ui.base()}/issues/{int(nx)}/talk#dec">' if nx else
+               f'<a class="tk-mi" role="menuitem" data-dec-next href="{ui.base()}/decisions" hidden>')
+            + f'{ui.icon("chevron_right")}<span class="l">{MENU_DECNEXT}{f" #{int(nx)}" if nx else ""}</span></a>'
+            + f'<a class="tk-mi" role="menuitem" href="{ui.base()}/decisions">{ui.icon("call_split")}<span class="l">{MENU_DECS}</span></a>'
             + f'<a class="tk-mi tk-mg2" role="menuitem" data-face-go href="{ui.base()}/issues/{iid}{INFO_MARK}">{ui.icon("info")}'
               f'<span class="l">{MENU_INFO}</span></a>'
             + f'<button {m2} data-act="tl-open">{ui.icon("forum")}<span class="l">{TL_LABEL}</span></button>'
@@ -2137,6 +2148,23 @@ def _deccard_html(token, issue, drows, *, live, next_iid=None):
     return decision_panel.talk_card(token, issue, drows, live=bool(live), wait_tag=wait_tag, next_iid=next_iid)
 
 
+def _moved_rows(conn, iid):
+    """팀으로 올라간 옛 번호면 `(새 번호, 결정 행들)`, 아니면 None(이슈 #20431). 행은 팀 이슈 쪽 것이고 `id` 만 옛 결정 id 다 —
+    올리기 전에 열어 둔 카드는 옛 id 로 고른 답과 쓰던 글을 들고 있어, 새 id 를 주면 그것을 잃고 「답함」이라고 잘못 알린다. 옛
+    id 로 온 답은 `decisions.handle_answer`·`handle_answers` 가 팀 쪽 결정에 잇는다. 올린 뒤 팀 이슈에 새로 생긴 물음은 싣지
+    않는다(옛 화면이 들던 것만)."""
+    import teampromote      # 함수 안 — 합류한 콘솔에서만 쓰는 길이다
+    new = teampromote.promoted_to(conn, int(iid))
+    if new is None:
+        return None
+    olds = {}
+    for r in tracker.decisions(conn, int(iid)):
+        to = teampromote.moved_decision(conn, r["id"])
+        if to is not None:
+            olds[to["id"]] = r["id"]
+    return new, [dict(r, id=olds[r["id"]]) for r in decision_panel.batch_rows(conn, new) if r["id"] in olds]
+
+
 def _next_iid(conn, iid, drows):
     """열린 결정이 있을 때만 「다음 결정」을 잰다 — 카드가 없으면 쓸 자리가 없다."""
     return decisions.next_open_issue(conn, iid) if any(r["state"] == "open" for r in drows) else None
@@ -2145,15 +2173,15 @@ def _next_iid(conn, iid, drows):
 def render_deccard(token, iid, *, agents):
     """GET /issues/<id>/talk/deccard → (코드, HTML) — 페이지 GET 이 바닥 칸에 그린 결정 카드와 같은 마크업(이슈 #2403 판단 42).
     카드를 펼 때 다시 받아 다른 곳에서 답한 결정을 걸러 낸다. 열린 결정이 없으면 200 빈 글, 없는 이슈는 404. 아무것도 쓰지
-    않는다."""
+    않는다. 팀으로 올라간 옛 번호면 팀 이슈 쪽 결정을 낸다(`_moved_rows`)."""
     conn = tracker.connect()
     try:
         issue = tracker.get(conn, int(iid))
         if issue is None:
             return 404, ""
         live = face_live(tracker.sessions_for(conn, int(iid)), agents)
-        drows = decision_panel.batch_rows(conn, int(iid))
-        nxt = _next_iid(conn, int(iid), drows)
+        at, drows = _moved_rows(conn, iid) or (int(iid), decision_panel.batch_rows(conn, int(iid)))
+        nxt = _next_iid(conn, at, drows)
     finally:
         conn.close()
     return 200, _deccard_html(token, issue, drows, live=live, next_iid=nxt)
@@ -2212,7 +2240,7 @@ def render_page(token, iid, *, session="", agents, registry):
         live = face_live(rows, agents)
         drows = decision_panel.batch_rows(conn, iid)
         nxt = _next_iid(conn, iid, drows)
-        facts = _menu_facts(conn, iid, issue)
+        facts = dict(_menu_facts(conn, iid, issue), next=nxt or decisions.next_open_issue(conn, iid))
         dsaved, nmine = talkdrawer.load(conn), talkmine.count(conn, iid)   # ＋ 서랍 칸 차례·내 글 수(이슈 #20071)
         foreign = ui.foreign_head_of(conn, iid)          # 범위 밖 머리(이슈 #20179 판 4 작업 8, 판단 49) — 정보 면과 같은 줄
     finally:

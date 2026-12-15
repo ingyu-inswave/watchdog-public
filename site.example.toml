@@ -91,7 +91,7 @@ path = []
 # device_prefix = ""
 #
 # [plugins.dbbench]
-# # DB 작업대가 쓸 JDK 의 java 경로. 비우면 env WATCHDOG_JAVA, 그다음 ~/.jdks 아래 17 이상 중 가장 높은 판.
+# # DB 화면이 쓸 JDK 의 java 경로. 비우면 env WATCHDOG_JAVA, 그다음 ~/.jdks 아래 17 이상 중 가장 높은 판.
 # java = ""
 #
 # [plugins.edgesquare]
@@ -149,8 +149,11 @@ server_url = ""
 # .worktrees/latest-develop 이다. 없으면 화면이 안내한다.
 latest_worktree = ""
 
-# 바로가기 링크 — 드로어에 더한다. 여러 개면 절을 되풀이한다.
+# 바로가기 링크 — 메뉴의 「바로가기」에 더한다. 여러 개면 절을 되풀이한다. 고치면 관제소를 다시 띄워야 실린다.
+# 혼자 쓰는 링크는 설정 화면 「내 링크」 카드가 쉽다(다시 띄우지 않는다).
+# id 는 영문 소문자로 시작하고 소문자·숫자·_·- 만 쓴다. url 은 http://, https:// 또는 / 로 시작한다.
 # hotkey 는 바로가기 글자(g 다음 한 글자)다. 비우면 글자 없이 링크만 든다.
+# 틀린 줄은 그 줄만 빠지고 관제소는 뜬다. 까닭은 설정 화면 「켤 때 빠진 것」 카드와 알림에 나온다.
 # [[links]]
 # id = "docs"
 # label = "문서"
@@ -272,3 +275,14 @@ repo_dir = ""
 # 아래 값은 PC 에서 쓰이는 경로다 — 그 PC 에 실제로 있는 자리를 적는다. 없는 이름은 그 종류가 PC 로 안 간다.
 # java_home = "/usr/lib/jvm/java-17-openjdk-amd64"     # 종류 needs 의 java>=17.0 은 이 자리의 bin/java 부터 본다
 # gradle_home = "/opt/gradle"
+
+[usage]
+# 토큰 사용량 화면의 모델 단가 덮기(이슈 #20436 판 2). 코드 표에 없는 새 모델이나 바뀐 단가를 여기서 먼저 고친다.
+# 모델 이름은 `[1m]`·날짜 꼬리를 뗀 꼴로 적고, 다섯 항목(달러 / 100만 토큰)이 모두 0 이상의 수여야 쓴다 —
+# 하나라도 빠지면 그 모델은 코드 표로 돌아가고 `usagecalc.py` 의 리포트가 까닭을 말한다. 덮으면 날짜와 프롬프트 10만 구분 없이 그 값 하나다.
+# [usage.prices."claude-opus-5-5"]
+# input = 4
+# cache_write_5m = 5
+# cache_write_1h = 8
+# cache_read = 0.2
+# output = 20

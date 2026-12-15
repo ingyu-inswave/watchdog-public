@@ -144,6 +144,27 @@ def test_teamjobs_shapes(run):
     assert code == 403 and set(out) == {"error", "message"} and out["error"] == "repo_mismatch"
 
 
+def test_usage_shapes(run):
+    """팀 사용량 끝점 셋의 응답 칸 — 손으로 옮긴 기대값(`usage_srv.COLS` 도 스키마에서 짓지 않고 옮겼다)."""
+    from server import usage_srv
+    a = run.api
+    cols = ["login", "date", "model", "sub", "repo", "issue", "acct", "inp", "cw", "cr", "out", "usd", "n", "lost"]
+    r = {"model": "m", "sub": 0, "repo": "edge", "issue": None, "acct": "", "inp": 1, "cw": 0, "cr": 0, "out": 0,
+         "usd": None, "n": 1, "lost": 0}
+    code, _, out = a.call("GET", "/usage?since=2026-12-01&until=2026-12-17", who="bob")
+    assert code == 403 and set(out) == {"error", "message", "visibility", "sent"}
+    code, _, out = a.call("POST", "/usage", {"date": "2026-12-16", "rows": [r]})
+    _ok(code, out, 200, {"date", "rows"})
+    code, _, out = a.get("/usage?since=2026-12-01&until=2026-12-17")
+    _ok(code, out, 200, {"visibility", "me", "team", "counted", "counted_before", "partial", "partial_before", "people",
+                         "cols", "rows"})
+    assert out["cols"] == cols == list(usage_srv.COLS)
+    assert all(set(p) == {"login", "name", "state", "last", "first_day", "last_day"} for p in out["people"]) and out["people"]
+    assert len(out["rows"]) == 1 and len(out["rows"][0]) == len(cols)
+    code, _, out = a.call("POST", "/usage/clear", {})
+    _ok(code, out, 200, {"deleted"})
+
+
 def test_lists(run):
     tracker.setting_set(run.conn, "team.label", "응용팀")
     for path, key, row in (("/people", "people", PERSON), ("/repos", "repos", REPO),

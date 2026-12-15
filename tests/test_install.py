@@ -335,6 +335,21 @@ def test_install_keeps_existing_site_toml(tmp_path, stub):
     assert (w.home / "wd-deploy" / "bin" / "watchdog").exists() and not w.dst.exists()
 
 
+def test_install_warns_about_dropped_links_but_goes_on(tmp_path, stub):
+    """있는 site.toml 의 틀린 `[[links]]` 줄은 설치를 막지 않는다 — 메뉴에서만 빠지니 한 줄로 알린다(이슈 #20434)."""
+    w = World(tmp_path, stub)
+    (w.home / ".watchdog").mkdir(mode=0o700)
+    mine = ('[me]\nname = "기존"\nemail = ""\n\n[plugins]\nenabled = []\n\n'
+            '[notify]\nsinks = ["discord"]\n\n[paths]\ndeploy_dir = "~/wd-deploy"\n\n[[links]]\nid = "ok"\nlabel = "멀쩡"\nurl = "https://192.0.2.1/"\n'
+            '[[links]]\nid = "x"\nlabel = "엑스"\nurl = "javascript:alert(1)?token=abc"\n')
+    site = w.home / ".watchdog" / "site.toml"
+    site.write_text(mine, encoding="utf-8")
+    r = w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+    assert site.read_text(encoding="utf-8") == mine
+    [note] = [s for s in r.stderr.splitlines() if s.startswith("주의: 사이트 설정의 메뉴 링크")]
+    assert "1줄이 틀려" in note and "2번째 줄 엑스:" in note and "abc" not in note
+
+
 def test_install_dry_run_writes_nothing(tmp_path, stub):
     _Stub.posts.clear()
     # 빈 HOME — 무엇을 할지만 찍는다
@@ -390,6 +405,21 @@ def test_install_with_systemd_starts_console_and_asks(tmp_path, stub):
     # 답이 없으면(입력 끝) 역시 0 이 아니다
     r = w.run(*args, stdin="", env=env)
     assert r.returncode != 0
+
+
+def test_install_waits_for_console_by_time_not_by_tries(tmp_path, stub):
+    """등록 막이가 멈춘 플러그인에 프로세스를 끝내면(20초) 재시작 5초 뒤 둘째 기동이 선다 — 기다림이 30초 어림에서 접히면 안 된다.
+    횟수가 아니라 시한(`INSTALL_UP_SEC`, 기본 90초)으로 묶는다(이슈 #20434)."""
+    text = open(INSTALL, encoding="utf-8").read()
+    assert "seq 1 30" not in text and '${INSTALL_UP_SEC:-90}' in text
+    w = World(tmp_path, stub, systemctl=FAKE_SYSTEMCTL_LIVE)
+    curl = w.root / "fakebin" / "curl"
+    curl.write_text('#!/usr/bin/env bash\necho "$*" >> "$FAKE_STATE/curl.log"\nprintf 503\n', encoding="utf-8")
+    curl.chmod(0o755)
+    env = w.env(WATCHDOG_OPS=stub, INSTALL_UP_SEC="4")
+    r = w.run("--name", "시험", "--webhook-file", str(w.hook_file), stdin="\ny\n", env=env)
+    assert r.returncode != 0 and "200 으로 답하지 않는다" in r.stderr and "503" in r.stderr
+    assert 2 <= len(w.log("curl.log")) <= 6              # 옛 고리는 30번 물었다
 
 
 def test_install_update_does_not_restart_a_timer_turned_off_on_screen(tmp_path, stub):
@@ -1047,7 +1077,9 @@ def test_install_update_asks_nothing_and_sends_no_test_notification(tmp_path, st
     assert (w.home / ".watchdog" / "team-token").read_text(encoding="utf-8") == TEAM_TOKEN + "\n"
     assert _snapshot(w.home) == before, sorted(set(before.items()) ^ set(_snapshot(w.home).items()))[:10]
     assert "  이미 같다 — 건드리지 않았다" in r.stdout                          # 바뀐 단계만 쓴다
-    assert r.stdout.splitlines()[-1] == "설치 끝 — 갱신은 git pull --ff-only 뒤 bin/install --update"
+    assert r.stdout.splitlines()[-2] == "설치 끝 — 갱신은 git pull --ff-only 뒤 bin/install --update"
+    # 설치 끝 안내(이슈 #20434 판 4) — 설치 중에는 세션을 띄우지 않고 한 줄로 알려 주기만 한다
+    assert r.stdout.splitlines()[-1] == "이미 쓰는 내 도구가 있으면 watchdog connect <도구 폴더> 로 잇는다(설정 화면 「내 도구 잇기」도 같다)"
     # dry-run 도 시험 알림을 보내겠다고 적지 않는다
     r = w.run_ok("--update", "--dry-run", "--no-systemd", stdin="n\n")
     assert "  (dry-run) 시험 알림은 보내지 않는다(--update)\n" in r.stdout and "notify --test" not in r.stdout

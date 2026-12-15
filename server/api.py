@@ -916,7 +916,7 @@ def _dispatcher(method):
 def routes():
     """서버 라우트 표에 더할 행 — `app.default_routes` 가 싣는다. 번호가 든 경로는 접두 행 하나가 받고 안에서 고른다.
     접두 POST 행의 본문 상한은 가장 큰 첨부 몫이고, 끝점마다 제 상한(JSON 1 MiB 등)으로 다시 잰다."""
-    from server import blobs, tjobs
+    from server import blobs, tjobs, usage_srv
     Route = app.Route
     return [
         Route("GET", f"{API}/me", endpoint(get_me, gate=False), name="me"),
@@ -933,6 +933,10 @@ def routes():
               max_bytes=blobs.max_body(), name="issue-write"),
         Route("POST", f"{API}/todos/", endpoint(_dispatcher("POST")), prefix=True, name="todo-write"),
         Route("POST", f"{API}/login-code", endpoint(post_login_code), name="login-code"),
+        # 팀 사용량 합계(이슈 #20436 판 4) — 사람 토큰만, 판 문 안. 일지에 싣지 않는다(`server/usage_srv.py`)
+        Route("POST", f"{API}/usage", endpoint(usage_srv.post_usage), name="usage-put"),
+        Route("GET", f"{API}/usage", endpoint(usage_srv.get_usage), name="usage"),
+        Route("POST", f"{API}/usage/clear", endpoint(usage_srv.clear_usage), name="usage-clear"),
         # 팀 주기 작업(이슈 #20223 판 3) — 실행기 셋은 기계 토큰만, 판 문 밖(실행기는 콘솔이 아니다)
         Route("POST", f"{API}/teamjobs/register", endpoint(tjobs.register, gate=False, who="machine"),
               name="teamjobs-register"),

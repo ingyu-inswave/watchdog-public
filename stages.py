@@ -33,6 +33,19 @@ _FIXED = (
     (re.compile(r"/search"), "/issues", "search"),
 )
 _HOME = "/issues"
+# 토큰 사용량(이슈 #20436) — 메뉴 밖 화면이라 부모를 메뉴 등록으로 정한다. Claude 계정 칸이 메뉴에 있으면 그 칸, 없으면 대시보드
+USAGE = "/usage"
+_USAGE_PARENTS = ("/infra/claude", "/dashboard")
+
+
+def usage_parent(menu: Sequence[tuple]) -> tuple:
+    """`/usage` 의 부모 `(앱 경로, 이름)` — 메뉴(`desk.menu_rows()` 꼴)에 등록된 `/infra/claude` 가 있으면 그것, 없으면 `/dashboard`.
+    플러그인 이름이 아니라 메뉴 등록으로 본다(공개판에는 계정 메뉴가 없다). `of`·`table`·`usage_page.home` 이 함께 쓴다."""
+    names = {row[0]: row[1] for row in menu}
+    for path in _USAGE_PARENTS:
+        if path in names:
+            return path, names[path]
+    return "/dashboard", "대시보드"
 
 
 def _label(path: str, names: dict) -> str:
@@ -63,6 +76,9 @@ def of(path: str, menu: Sequence[tuple]) -> Stage:
     for pat, parent, kind in _FIXED:
         if pat.fullmatch(path):
             return Stage(2, parent, _label(parent, names), "", kind)
+    if path == USAGE:
+        parent, label = usage_parent(menu)
+        return Stage(2, parent, label, "", "usage")
     best = None
     for p in names:
         if p == "/" or not p:
@@ -107,4 +123,6 @@ def table(menu: Sequence[tuple], tabs: Sequence[str]) -> dict:
     home = tab_of(_HOME)
     rules = [[r"^/issues/\d+(?:/talk)?$", 2, _HOME, home], [r"^/issues/(\d+)/.+$", 3, "/issues/$1", home]]
     rules += [["^(?:" + pat.pattern + ")$", 2, parent, tab_of(parent)] for pat, parent, _kind in _FIXED]
+    usage = usage_parent(menu)[0]
+    rules.append(["^" + re.escape(USAGE) + "$", 2, usage, tab_of(usage)])
     return {"tabs": list(tabs), "roots": roots, "rules": rules, "apart": list(_APART_JS), "other": [2, _HOME, home]}

@@ -259,9 +259,9 @@ def _merge_gone(conn, row):
 def _slot_gone(conn, row, tags):
     """판 밖 발사 자리 대기의 조건이 깨졌나(`batch.slot_waiters` 와 같은 잣대) — 깨지면 자리가 나도 안 뜬다."""
     if (row.get("state") == "open" and row.get("size") == "S" and not row.get("owner") and not row.get("is_req")
-            and tracker.SPAWN_TAG in tags and not _sessions(conn, row["id"])):
+            and set(tracker.SPAWN_TAGS) & set(tags) and not _sessions(conn, row["id"])):
         return None
-    return "판 밖 발사 대기 조건이 깨졌다(열림·크기 S·담당 없음·세션 없음)", "", "", []
+    return "바로 띄우기 자리 대기 조건이 깨졌다(열림·크기 S·담당 없음·세션 없음)", "", "", []
 
 
 def _waits_gone(conn, row):

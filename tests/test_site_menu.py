@@ -16,6 +16,7 @@ import pytest  # noqa: E402
 import console  # noqa: E402,F401 — 플러그인 메뉴까지 실린 모집단으로 잰다
 import desk  # noqa: E402
 import hotkeys  # noqa: E402
+import mylinks  # noqa: E402
 import mymenu  # noqa: E402
 import prebuild_worker  # noqa: E402
 import sitecfg  # noqa: E402
@@ -240,10 +241,11 @@ def test_saved_hidden_path_still_saves(conn):
 def test_warm_order_hides_before_warming(monkeypatch):
     calls = []
     monkeypatch.setattr(mymenu, "apply_site_hide", lambda: calls.append("hide"))
+    monkeypatch.setattr(mylinks, "warm", lambda: calls.append("mylinks"))
     monkeypatch.setattr(hotkeys, "warm", lambda: calls.append("hotkeys"))
     monkeypatch.setattr(mymenu, "warm", lambda: calls.append("mymenu"))
     prebuild_worker.warm()
-    assert calls == ["hide", "hotkeys", "mymenu"]
+    assert calls == ["hide", "mylinks", "hotkeys", "mymenu"]
 
 
 def test_console_main_hides_before_warming(monkeypatch, _no_console_threads):

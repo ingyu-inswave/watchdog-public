@@ -74,7 +74,7 @@ def _same(lc, path):
 
 
 def _targets(iid):
-    return ["/issues", "/merge", f"/issues/{iid}"]
+    return ["/issues", "/merge", f"/issues/{iid}", "/field"]     # `/field` 는 기술지원 창(이슈 #20242)
 
 
 def test_route_body_is_render_target_body(env):
@@ -100,10 +100,10 @@ def test_slot_form_is_the_slot_route_body(env):
 
 
 def test_target_kind():
-    assert [console.target_kind(p) for p in ("/issues", "/merge", "/issues/7", "/issues/7/")] == \
-        ["issues", "merge", "detail", "detail"]
+    assert [console.target_kind(p) for p in ("/issues", "/merge", "/issues/7", "/issues/7/", "/field")] == \
+        ["issues", "merge", "detail", "detail", "field"]
     # `/` 는 이슈로 302 하고 옛 「지금」 조각은 빈 조각이다(#20145 판 2) — 미리 짓지 않는다
-    for p in ("/", "/now/cards", "/now/next", "/delegate/card",
+    for p in ("/", "/now/cards", "/now/next", "/delegate/card", "/field/start", "/field/x",
               "/issues/7/panel", "/issues/flow", "/delegate", "/todos/next", "/code", "/issues/x"):
         assert console.target_kind(p) is None, p
     with pytest.raises(ValueError):
@@ -128,12 +128,12 @@ def test_ctx_round_trips_through_json(env):
 def test_ctx_schema(env):
     _lc, iid = env
     ctx = console.target_ctx((f"/issues/{iid}", None, True, None))
-    assert set(ctx) == {"token", "stamp", "dv", "agents", "shell", "fails", "repos"}
+    assert set(ctx) == {"token", "stamp", "dv", "agents", "shell", "fails", "repos", "day"}
     assert ctx["repos"] == {"gen": config.REPOS_GEN, "default": config.MERGE_REPO_DEFAULT}       # 등록 판(이슈 #20089)
     assert ctx["token"] == "tok" and ctx["stamp"] == [changes.BOOT, 0] and ctx["dv"] is None
     assert ctx["agents"]["rows"] == {ROW["id"]: ROW} and ctx["agents"]["error"] == ""
     assert set(ctx["agents"]) == {"rows", "error", "at", "gen"}
-    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "view", "popout"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
+    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "view", "popout", "links"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
     assert console.target_ready((f"/issues/{iid}", None, True, None), ctx)
 
 
@@ -372,3 +372,25 @@ def test_scope_is_planted_from_key_and_restored(monkeypatch):
 def test_target_locals_carry_scope():
     names = [n for o, n in console._TARGET_LOCALS if o is ui._REQ][0]
     assert {"scope", "peek"} <= set(names)
+
+
+def test_field_state_follows_the_day():
+    """`/field` 는 오늘 날짜가 폼 기본값에 박힌다 — 날만 바뀌어도 미리 짓기 번호가 달라 다시 짓고, 그 날짜로 그린다(이슈 #20242).
+    다른 대상의 번호는 날짜를 싣지 않는다(자정에 맨 `/issues` 를 다시 짓게 하지 않는다)."""
+    key = ("/field", None, True, None)
+    ctx = console.target_ctx(key)
+    assert ctx["day"] == __import__("datetime").date.today().isoformat()
+    ctx["dv"] = [1, 1]
+    other = dict(ctx, day="2001-02-03")
+    assert None is not console._pb_state(ctx, 0, key) != console._pb_state(other, 0, key)
+    plain = ("/issues", None, True, None)
+    assert console._pb_state(ctx, 0, plain) == console._pb_state(other, 0, plain)
+    body = console.render_target(key, other)[1]
+    assert 'name="date" value="2001-02-03"' in body
+
+
+def test_field_query_draws_directly(env):
+    """질의 붙은 `/field` 는 지금처럼 직접 그린다 — 같은 폼이 선다."""
+    lc, _iid = env
+    code, body = lc.get("/field?x=1")
+    assert code == 200 and 'action="/field/start"' in body

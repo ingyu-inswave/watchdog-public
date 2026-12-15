@@ -93,7 +93,7 @@ def test_five_marks_on_one_path_make_one_group(conn, tok):
     fake = Fake([_mark(i) for i in range(1, 6)])
     res = teammarks.pull(fetch=fake, url="http://x:1", token_file=tok)
     assert res == {"added": 5, "dup": 0, "skipped": 0, "handled": 0, "relinked": 0, "pending": 0,
-                   "error": None}
+                   "issues": 0, "error": None}
     assert fake.calls[0][0] == "http://x:1/ledger/api/team-marks?after=0"
     assert fake.calls[0][1]["authorization"] == "Bearer esqlr_secret"
     assert fake.calls[0][2] == 30
@@ -563,3 +563,332 @@ def test_fetch_never_raises(conn, tok, exc):
 def test_real_fetch_with_bad_url_is_a_reason_not_an_exception():
     """진짜 `_http_fetch` 에 scheme 없는 주소 — 네트워크에 닿기 전에 ValueError 가 나는 자리다."""
     assert teammarks.fetch_all("no-scheme-host", "esqlr_x", 0, fetch=REAL_FETCH) == ([], None, "net")
+
+
+# ── 남의 마크는 찍은 사람마다 받은 요청(이슈 #20442) ───────────────────────────────────────────
+
+import flow  # noqa: E402
+import markreq  # noqa: E402
+import notify  # noqa: E402
+from team_fixture import joined  # noqa: E402
+
+URL = "http://x:1"
+T0 = 1_800_000_000.0
+
+
+@pytest.fixture()
+def me(conn):
+    """내(bob)가 관제소 담당자인 합류한 콘솔 — 남의 마크가 받은 요청 이슈가 되는 자리."""
+    joined(conn, login="bob")
+    tracker.setting_set(conn, "team.srv.team.console_keeper", "bob")
+    return conn
+
+
+@pytest.fixture()
+def bell(monkeypatch):
+    """알림을 모은다 — 발송처는 안 부른다."""
+    got = {"detail": [], "emit": []}
+    monkeypatch.setattr(notify, "emit_detail",
+                        lambda kind, title, **kw: got["detail"].append((kind, title, kw)) or (True, ""))
+    monkeypatch.setattr(notify, "emit",
+                        lambda kind, title, **kw: got["emit"].append((kind, title, kw)) or True)
+    return got
+
+
+def _portal_issues(conn):
+    rows = conn.execute("SELECT * FROM issue WHERE src_kind='web' AND substr(src_detail, 1, ?)=? ORDER BY id",
+                        (len(tracker.PORTAL_MARK_HEAD), tracker.PORTAL_MARK_HEAD)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _pull_as(conn, marks, tok, **kw):
+    return teammarks.pull(fetch=Fake(marks), url=URL, token_file=tok, **kw)
+
+
+def test_marks_of_others_become_one_issue_per_person(me, tok, bell):
+    marks = [_mark(1, login="Sonhwangh"), _mark(2, login="carol"), _mark(3, login="sonhwangh"),
+             _mark(4, login="carol"), _mark(5, login="BOB")]
+    res = _pull_as(me, marks, tok)
+    assert (res["added"], res["issues"], res["error"]) == (1, 2, None)
+    a, b = _portal_issues(me)
+    assert [(r["src_detail"], r["source"], r["tags"]) for r in (a, b)] == [
+        (tracker.PORTAL_MARK_HEAD + "Sonhwangh", "team-mark:1", "repo:edge"),
+        (tracker.PORTAL_MARK_HEAD + "carol", "team-mark:2", "repo:edge")]
+    assert [r["title"] for r in (a, b)] == ["2곳 · 메모 1", "2곳 · 메모 2"]
+    got = markreq.parse(a["body"])
+    assert [(m["portal"], m["login"]) for m in got] == [(1, "Sonhwangh"), (3, "sonhwangh")]
+    assert all(m["path"] == TEAM + PATH and m["pic"] == "" and m["masked"] == 0 for m in got)
+    assert markreq.body(markreq.parse(b["body"])) == b["body"]
+    assert flow.received(me) == {a["id"]: "Sonhwangh", b["id"]: "carol"}
+    inbox_pieces = [r for r in _all_marks(me) if r["src_detail"] == "팀 포털 마킹"]
+    assert [r["source"] for r in inbox_pieces] == ["team-mark:5"]      # 내 마크만 인박스 조각이다
+    assert _cursor(me) == "5"
+    assert [(k, t, kw["body"], kw["lane"], kw["about"]) for k, t, kw in bell["detail"]] == [
+        ("team", f"#{a['id']} 이 나에게 왔다(Sonhwangh)", a["title"], "result", ""),
+        ("team", f"#{b['id']} 이 나에게 왔다(carol)", b["title"], "result", "")]
+
+
+def test_unknown_login_keeps_every_mark_in_the_inbox(conn, tok, bell):
+    res = _pull_as(conn, [_mark(1), _mark(2)], tok)
+    assert (res["added"], res["issues"]) == (2, 0)
+    assert _portal_issues(conn) == [] and bell["detail"] == []
+
+
+def test_a_console_that_is_not_the_keeper_keeps_every_mark_in_the_inbox(me, tok, bell):
+    tracker.setting_set(me, "team.srv.team.console_keeper", "carol")      # 담당자는 다른 사람이다
+    res = _pull_as(me, [_mark(1, login="Sonhwangh"), _mark(2, login="dave"), _mark(3, login="bob")], tok)
+    assert (res["added"], res["issues"], res["error"]) == (3, 0, None)
+    assert _portal_issues(me) == [] and bell["detail"] == [] and flow.received(me) == {}
+    assert sorted(r["source"] for r in _all_marks(me)) == ["team-mark:1", "team-mark:2", "team-mark:3"]
+    assert len(_team_groups(me)) == 1 and _cursor(me) == "3"
+
+
+def test_a_mark_without_a_login_stays_in_the_inbox(me, tok, bell):
+    res = _pull_as(me, [_mark(1, login=""), _mark(2, login="carol")], tok)
+    assert (res["added"], res["issues"]) == (1, 1)
+    assert [r["source"] for r in _all_marks(me) if r["src_detail"] == "팀 포털 마킹"] == ["team-mark:1"]
+
+
+def test_next_pull_makes_a_new_issue(me, tok, bell):
+    fake = Fake([_mark(1, login="carol")])
+    teammarks.pull(fetch=fake, url=URL, token_file=tok)
+    fake.marks.append(_mark(2, login="carol"))
+    res = teammarks.pull(fetch=fake, url=URL, token_file=tok)
+    assert res["issues"] == 1
+    a, b = _portal_issues(me)
+    assert (a["title"], b["title"]) == ("메모 1", "메모 2")
+    assert [m["portal"] for m in markreq.parse(b["body"])] == [2]
+    assert len(bell["detail"]) == 2
+
+
+def test_crash_before_cursor_neither_repeats_nor_loses(me, tok, bell):
+    _pull_as(me, [_mark(1, login="carol"), _mark(2, login="carol")], tok)
+    tracker.setting_set(me, teammarks.CURSOR_KEY, "0")                 # 이슈는 섰는데 커서를 올리기 전에 죽었다
+    res = _pull_as(me, [_mark(1, login="carol"), _mark(2, login="carol"), _mark(3, login="carol")], tok)
+    assert (res["issues"], res["dup"]) == (1, 2)
+    first, second = _portal_issues(me)
+    assert [m["portal"] for m in markreq.parse(first["body"])] == [1, 2]
+    assert [m["portal"] for m in markreq.parse(second["body"])] == [3] and second["source"] == "team-mark:3"
+    assert _cursor(me) == "3"
+    res = _pull_as(me, [_mark(1, login="carol"), _mark(2, login="carol"), _mark(3, login="carol")], tok)
+    assert res["issues"] == 0 and len(_portal_issues(me)) == 2
+
+
+def test_more_marks_than_one_issue_holds_split_and_drop_none(me, tok, bell):
+    marks = [_mark(i, login="carol") for i in range(1, 46)]
+    res = _pull_as(me, marks, tok)
+    assert res["issues"] == 3
+    rows = _portal_issues(me)
+    sizes = [len(markreq.parse(r["body"])) for r in rows]
+    assert sizes == [20, 20, 5]
+    assert [m["portal"] for r in rows for m in markreq.parse(r["body"])] == list(range(1, 46))
+    assert [r["source"] for r in rows] == ["team-mark:1", "team-mark:21", "team-mark:41"]
+    assert _cursor(me) == "45" and len(bell["detail"]) == 3
+
+
+def test_dirty_fields_are_cleaned_and_an_unreadable_mark_goes_to_the_inbox(me, tok, bell, monkeypatch):
+    real = markreq.body
+
+    def body(marks):
+        if any("망가진" in m["memo"] for m in marks):
+            raise ValueError("읽히지 않는다")
+        return real(marks)
+
+    monkeypatch.setattr(markreq, "body", body)
+    marks = [_mark(1, login="carol", title="줄\n바꿈", excerpt="발췌\r\n둘째"),
+             _mark(2, login="carol", memo="망가진 메모"), _mark(3, login="carol")]
+    res = _pull_as(me, marks, tok)
+    assert (res["issues"], res["added"], res["error"]) == (1, 1, None)
+    (row,) = _portal_issues(me)
+    got = markreq.parse(row["body"])
+    assert [m["portal"] for m in got] == [1, 3] and "\n" not in got[0]["title"] and "\n" not in got[0]["excerpt"]
+    assert [r["source"] for r in _all_marks(me) if r["src_detail"] == "팀 포털 마킹"] == ["team-mark:2"]
+    assert _cursor(me) == "3"
+
+
+def test_a_failed_create_holds_the_cursor_back(me, tok, bell, monkeypatch):
+    real = tracker.create
+
+    def create(conn, title, **kw):
+        if kw.get("source") == "team-mark:2":
+            return None
+        return real(conn, title, **kw)
+
+    monkeypatch.setattr(tracker, "create", create)
+    marks = [_mark(1, login="carol"), _mark(2, login="dave"), _mark(3, login="erin")]
+    res = _pull_as(me, marks, tok)
+    assert res["issues"] == 2 and _cursor(me) == "1"                  # 못 만든 2 번 앞까지만 간다
+    monkeypatch.setattr(tracker, "create", real)
+    res = _pull_as(me, marks, tok)
+    assert res["issues"] == 1 and _cursor(me) == "3"                  # 이미 선 1·3 번은 다시 안 서고 2 번만 새로 선다
+    assert sorted(r["src_detail"][len(tracker.PORTAL_MARK_HEAD):] for r in _portal_issues(me)) == ["carol", "dave", "erin"]
+
+
+def test_a_pull_waits_for_the_other_and_never_double_creates(me, tok, bell, monkeypatch):
+    monkeypatch.setattr(teammarks, "PULL_WAIT", 0.05)
+    marks = [_mark(1, login="carol")]
+    assert teammarks._pull_lock.acquire(timeout=1)                    # 저절로 가져오기가 쥐고 있다
+    try:
+        res = _pull_as(me, marks, tok)
+    finally:
+        teammarks._pull_lock.release()
+    assert res["error"] == "busy" and _portal_issues(me) == [] and _cursor(me) == ""
+    assert teammarks.message(error="busy") == teammarks.REASONS["busy"]
+    assert _pull_as(me, marks, tok)["issues"] == 1
+
+
+def test_message_and_query_carry_the_issue_count():
+    assert teammarks.message(added=0, issues=2) == "받은 요청 2건을 세웠다"
+    assert teammarks.message(added=1, issues=2) == "팀 포털 마크 1건을 담았다 · 받은 요청 2건을 세웠다"
+    assert teammarks.message() == "새 마크가 없다"
+    q = urllib.parse.parse_qs(teammarks.redirect_query({"added": 1, "issues": 2}))
+    assert teammarks.message_from_query(q) == teammarks.message(added=1, issues=2)
+
+
+# ── 저절로 가져오기(1분 고리) ───────────────────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def keeper(me, tok, monkeypatch):
+    """`me` 에 포털 주소와 읽기 토큰이 더해진 콘솔."""
+    monkeypatch.setattr(teammarks, "settings", lambda: (URL, tok))
+    return me
+
+
+@pytest.fixture()
+def spy(monkeypatch):
+    calls = []
+
+    def pull(**kw):
+        calls.append(kw)
+        return {"added": 0, "dup": 0, "skipped": 0, "handled": 0, "relinked": 0, "pending": 0, "issues": 0,
+                "error": None}
+
+    monkeypatch.setattr(teammarks, "pull", pull)
+    return calls
+
+
+def test_auto_tick_follows_the_setting(keeper, spy):
+    teammarks.auto_tick(T0)
+    assert len(spy) == 1                                              # 처음엔 바로
+    teammarks.auto_tick(T0 + 599)
+    assert len(spy) == 1                                              # 10분(공장값) 전에는 안 부른다
+    teammarks.auto_tick(T0 + 600)
+    assert len(spy) == 2
+    tracker.setting_set(keeper, "mark.portal", "30")
+    teammarks.auto_tick(T0 + 600 + 1799)
+    assert len(spy) == 2
+    teammarks.auto_tick(T0 + 600 + 1800)
+    assert len(spy) == 3
+    tracker.setting_set(keeper, "mark.portal", "0")
+    teammarks.auto_tick(T0 + 10 ** 6)
+    assert len(spy) == 3                                              # 끔
+
+
+def test_auto_tick_pulls_only_for_the_keeper_with_a_portal_address(keeper, spy, monkeypatch):
+    tracker.setting_set(keeper, "team.srv.team.console_keeper", "carol")
+    teammarks.auto_tick(T0)
+    assert spy == []                                                  # 담당자가 아니다
+    tracker.setting_set(keeper, "team.srv.team.console_keeper", "BOB")
+    teammarks.auto_tick(T0)
+    assert len(spy) == 1                                              # 대소문자 무시
+    monkeypatch.setattr(teammarks, "settings", lambda: ("", "/nope"))
+    teammarks.auto_tick(T0 + 10 ** 5)
+    assert len(spy) == 1                                              # 주소가 없다
+    assert teammarks.auto_state(keeper)["why"] == ""
+
+
+def test_a_console_that_has_not_joined_never_auto_pulls(conn, tok, spy, monkeypatch):
+    monkeypatch.setattr(teammarks, "settings", lambda: (URL, tok))
+    tracker.setting_set(conn, "team.login", "bob")
+    tracker.setting_set(conn, "team.srv.team.console_keeper", "bob")
+    teammarks.auto_tick(T0)
+    assert spy == []
+
+
+def test_auto_state_records_the_result(keeper, tok, bell):
+    assert teammarks.auto_state(keeper) == {"ok_at": "", "fail_at": "", "why": ""}
+    teammarks.auto_tick(T0, fetch=Fake([]))
+    st = teammarks.auto_state(keeper)
+    assert st["ok_at"] and st["why"] == "" and st["fail_at"] == ""
+    teammarks.auto_tick(T0 + 600, fetch=Fake([], status=401))
+    st = teammarks.auto_state(keeper)
+    assert st["why"] == "401" and st["fail_at"] and st["ok_at"]
+
+
+def test_failure_after_success_tells_once(keeper, tok, bell):
+    teammarks.auto_tick(T0, fetch=Fake([]))
+    teammarks.auto_tick(T0 + 600, fetch=Fake([], status=503))
+    teammarks.auto_tick(T0 + 1200, fetch=Fake([], status=503))
+    assert bell["emit"] == [("team", "팀 포털 마크를 못 가져온다",
+                             {"body": teammarks.REASONS["503"], "url": "/settings#sec-g-mark", "prio": 3,
+                              "about": "팀 포털 마크",
+                              "gist": "마크 가져오기가 되다가 멈췄다 — 설정 화면에서 까닭을 본다"})]
+    teammarks.auto_tick(T0 + 1800, fetch=Fake([]))                     # 다시 되면 알림 없이 상태만
+    assert len(bell["emit"]) == 1 and teammarks.auto_state(keeper)["why"] == ""
+    teammarks.auto_tick(T0 + 2400, fetch=Fake([], status=401))         # 다시 안 되기 시작하면 또 한 번
+    assert [e[2]["body"] for e in bell["emit"]] == [teammarks.REASONS["503"], teammarks.REASONS["401"]]
+
+
+def test_never_worked_tells_nothing(keeper, bell):
+    teammarks.auto_tick(T0, fetch=Fake([], status=401))
+    teammarks.auto_tick(T0 + 600, fetch=Fake([], status=401))
+    assert bell["emit"] == [] and teammarks.auto_state(keeper)["why"] == "401"
+    assert teammarks.auto_state(keeper)["ok_at"] == ""
+
+
+def test_a_missing_token_before_any_success_is_a_state_not_a_notice(keeper, bell, tmp_path, monkeypatch):
+    monkeypatch.setattr(teammarks, "settings", lambda: (URL, str(tmp_path / "nope")))
+    teammarks.auto_tick(T0, fetch=Fake([]))
+    assert bell["emit"] == [] and teammarks.auto_state(keeper)["why"] == "no_token"
+
+
+def test_a_crash_inside_pull_is_a_failure_not_a_dead_loop(keeper, bell, monkeypatch):
+    teammarks.auto_tick(T0, fetch=Fake([]))
+    monkeypatch.setattr(teammarks, "pull", lambda **kw: (_ for _ in ()).throw(RuntimeError("db")))
+    teammarks.auto_tick(T0 + 600)
+    assert teammarks.auto_state(keeper)["why"] == "internal" and len(bell["emit"]) == 1
+
+
+def test_auto_state_survives_garbage(conn):
+    tracker.setting_set(conn, "team_marks.auto", "{{")
+    assert teammarks.auto_state(conn) == {"ok_at": "", "fail_at": "", "why": ""}
+
+
+def test_start_thread_loops_without_dying(monkeypatch):
+    calls = []
+
+    def tick(now=None, **kw):
+        calls.append(now)
+        if len(calls) == 1:
+            raise RuntimeError("한 번 실패")
+        if len(calls) == 3:
+            raise SystemExit
+
+    monkeypatch.setattr(teammarks, "auto_tick", tick)
+    with pytest.raises(SystemExit):
+        teammarks._loop(wait=lambda s: None)
+    assert len(calls) == 3
+
+
+def _forged(conn, mark_id, created_login, source=""):
+    """포털 요청 꼴의 이슈 — 본문과 출처 글(`PORTAL_MARK_HEAD`)은 같고 만든 사람만 다르다. 팀 이슈는 `source` 가 동기화되지 않아 빈다."""
+    iid = tracker.create(conn, "흉내", size="S", body=f"### 1\n> 메모\n\n팀 포털 마크: #{mark_id}",
+                         source=source, src=("web", tracker.PORTAL_MARK_HEAD + "dave"))
+    conn.execute("UPDATE issue SET created_login=? WHERE id=?", (created_login, iid))
+    conn.commit()
+    return iid
+
+
+def test_a_teammates_forged_portal_issue_does_not_hide_the_mark(me, tok, bell):
+    """포털 요청 꼴의 이슈라도 만든 사람이 내가 아니면(팀원이 만든 팀 이슈) 그 마크를 「이미 실림」으로 치지 않는다."""
+    _forged(me, 7, "carol")
+    assert 7 not in teammarks._carried(me)
+    res = _pull_as(me, [_mark(7, login="dave")], tok)
+    assert (res["issues"], res["dup"]) == (1, 0)
+
+
+def test_my_own_portal_issue_still_carries_its_marks(me):
+    _forged(me, 8, "", source="team-mark:8")      # 이 콘솔이 만든 로컬 이슈(만든 사람 칸이 빈다)
+    _forged(me, 9, "BOB")                         # 내가 만든 팀 이슈 — 대소문자는 안 가린다
+    assert {8, 9} <= teammarks._carried(me)

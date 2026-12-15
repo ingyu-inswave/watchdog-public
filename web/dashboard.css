@@ -42,6 +42,12 @@
 .db-legend svg{display:block;width:16px;height:12px;flex:none}
 .db-legend .lx{white-space:normal}
 .db-src{margin:0;padding:4px 16px 0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+/* 토큰 사용량으로(이슈 #20436) — 본문 맨 끝 글 링크 하나. 마우스 32px, 터치 44px */
+.db-usage{margin:0;padding:8px 16px 16px}
+.db-usage a{display:inline-flex;align-items:center;gap:4px;min-height:32px;font-size:calc(14px * var(--uz, 1));text-decoration:none}
+.db-usage a:hover{text-decoration:underline}
+.db-usage .msr{font-size:calc(18px * var(--uz, 1))}
+@media (pointer:coarse){.db-usage a{min-height:44px}}
 .db-mleg{margin:0;padding:0 16px 8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 
 /* 절 */

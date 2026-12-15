@@ -34,7 +34,9 @@ def _reset():
     ui.set_chrome(True)
     ui.set_slot(False)
     ui.set_desk_boot(False)
+    ui.set_desk_window("tabs")
     yield
+    ui.set_desk_window("tabs")
     ui.set_chrome(True)
     ui.set_slot(False)
     ui.set_desk_boot(False)
@@ -102,6 +104,44 @@ def test_old_cookie_is_ignored():
         assert desk.wants_shell("GET", "/issues", {}, h) is desk.wants_shell("GET", "/issues", {}, DOC) is False
         assert desk.wants_shell("GET", "/issues", {"desk": ["1"]}, h) is True
         assert desk.boot_wanted("GET", "/issues", {}, h) is desk.boot_wanted("GET", "/issues", {}, DOC) is True
+
+
+def test_single_window_has_no_shell():
+    """설정이 「한 화면씩」이면 셸도 부트도 없다(이슈 #20433) — 주소에 남은 `desk=1` 도 셸을 세우지 않는다."""
+    assert desk.wants_shell("GET", "/issues", {"desk": ["1"]}, ON) and desk.boot_wanted("GET", "/issues", {}, ON)
+    ui.set_desk_window("single")
+    assert desk.wants_shell("GET", "/issues", {"desk": ["1"]}, ON) is False
+    assert desk.boot_wanted("GET", "/issues", {}, ON) is False
+
+
+def test_warm_window():
+    """DB → `ui` 캐시. 행이 없으면 공장값(탭으로)이고, 모르는 값은 탭으로 읽는다."""
+    c = tracker.connect()
+    try:
+        assert desk.warm_window(c) is True and ui.desk_window() == "tabs"
+        tracker.setting_set(c, "desk.window", "single")
+        assert desk.warm_window(c) is True and ui.desk_window() == "single"
+    finally:
+        c.close()
+    ui.set_desk_window("tabs")
+    assert desk.warm_window() is True and ui.desk_window() == "single"      # 제 연결로도 읽는다(콘솔 기동)
+    ui.set_desk_window("bogus")
+    assert ui.desk_window() == "tabs"
+
+
+def test_single_window_over_http(monkeypatch):
+    """설정 화면에서 바로 남기면(부분 POST 204) 다음 문서부터 바뀐다 — `desk=1` 주소도 지금 화면 그대로이고 부트가 없다."""
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    with LiveConsole() as c:
+        def shell():
+            _s, _h, html = c.request("GET", "/keys?desk=1", ON)
+            _s, _h, plain = c.request("GET", "/keys", ON)
+            return 'id="desk-strip"' in html, ui.DESKBOOT_URL in plain
+        assert shell() == (True, True)
+        for v, want in (("single", (False, False)), ("tabs", (True, True))):
+            body = urllib.parse.urlencode({"token": TOKEN, "_live": "1", "desk_window": v})
+            s, _h, _b = c.request("POST", "/settings/save", {"Content-Type": FORM_CT}, body)
+            assert s == 204 and shell() == want, v
 
 
 def test_boot_never_on_shell_address():
@@ -383,14 +423,16 @@ def test_deskboot_has_no_cookie():
     js = ui.DESKBOOT_JS
     assert "cookie" not in js and "wd_desk" not in js
     assert "location.reload" not in js          # 새로 읽기 갈래 없음 — 끝없는 갈아타기 그물
-    assert "display-mode: standalone" in js and "pointer:fine" in js and "innerWidth>=768" in js
+    assert "standalone" not in js and "pointer:fine" in js and "innerWidth>=768" in js       # 브라우저 탭도 설정을 따른다(결정 20433.1)
     assert "location.replace" in js and "desk=1" in js
 
 
-def test_shell_js_has_no_power_switch():
+def test_shell_js_keeps_no_switch_of_its_own():
+    """켬끔은 DB 값 하나다(이슈 #20433) — 셸이 쿠키로 제 켬끔을 두지 않고, 한 화면씩으로 떠날 때 칸 기록을 지우지 않는다."""
     js = (pathlib.Path(__file__).resolve().parents[1] / "web" / "desk.js").read_text(encoding="utf-8")
-    for gone in ("wd_desk", "D.power", "stayOn", "parted", "LATE_MS"):
+    for gone in ("wd_desk", "D.power", "display-mode: standalone", "removeItem(SKEY"):
         assert gone not in js, gone
+    assert "D.single=function" in js
 
 
 def test_slot_js_parts():
@@ -507,17 +549,16 @@ def test_added_boot_is_byte_identical():
 
 # ── 설정에 데스크톱 카드 없음(이슈 #20219) · `?` 한 줄(판단 37) ───────────────
 
-def test_settings_has_no_desk_card(relay_srv):
-    """설정에 「데스크톱」 카드가 없다 — 데스크톱 힌트가 있어도, 사외 길에서도(설계 3.2)."""
+def test_settings_desk_card_is_one_everywhere(relay_srv):
+    """「데스크톱 창」 카드는 어느 길로 열어도 하나다(이슈 #20433) — 힌트·칸·사외 길을 가르지 않는다. 옛 기기별 켬끔 칸은 없다."""
     with LiveConsole() as c:
         s, _h, page = c.request("GET", "/settings", DOC)
         _s, _h, slot = c.request("GET", "/settings?wdslot=1", {**DOC, "Sec-Fetch-Dest": "iframe"})
     s2, _h, relay = relay_request(relay_srv, "GET", "/settings?wdslot=1", {**DOC, "Sec-Fetch-Dest": "iframe"})
     assert s == 200 and s2 == 200
     for html in (page, slot, relay.decode()):
-        # 옛 켬끔 칸은 `id="set-desk"` 였다 — 화면·동작 카드의 따로 창 두 칸(`set-desk_popout_*`, 이슈 #20297)은 그 칸이 아니다
-        assert 'id="sec-desk"' not in html and "sec-desk" not in html and 'id="set-desk"' not in html
-        assert "이 기기에서 한 창 여러 칸" not in html
+        assert html.count('id="sec-desk"') == 1 and html.count('id="set-desk_window"') == 1
+        assert 'id="set-desk"' not in html and "이 기기에서 한 창 여러 칸" not in html
 
 
 def test_help_rows_live_in_keytable():

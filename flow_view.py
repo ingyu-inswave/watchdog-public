@@ -1487,7 +1487,7 @@ def _talk(row):
 # 줄 하나가 요소 하나(`<a>`·`<form>`·`<details>`)이고 `data-pl` 이 그 열쇠다. 열쇠 하나가 줄 둘을 낼 수도 있다(예약 변경과 지금 띄우기).
 # 폰 시트는 공통 엔진이 줄마다 복제한다(web/swipe.js — 단추와 링크의 class 는 엔진 것으로 바뀐다).
 
-LINE_GROUP = {"talk": 2, "info": 2, "perm": 2, "rep": 2, "seen": 2, "unseen": 2, "diag": 3, "resv": 3, "launch": 3, "merge": 3, "code": 3,
+LINE_GROUP = {"talk": 2, "info": 2, "perm": 2, "rep": 2, "seen": 2, "unseen": 2, "diag": 3, "resv": 3, "launch": 3, "merge": 3, "code": 3, "lower": 3, "restore": 3,
               "move": 4, "pin": 4, "asker": 4, "next": 4, "recheck": 4, "archive": 4, "state": 4, "edit": 4, "log": 4, "done": 5, "rcdone": 4, "stop": 5,
               "wend": 4, "wdays": 4, "wjob": 4, "wskip": 4, "wstop": 5}
 TALK_OPEN, INFO_OPEN = "대화 열기", "정보 열기"
@@ -1645,6 +1645,8 @@ def panel_lines(row, *, token="", phone=False, now=None):
         add(f'fu-{int(f["id"])}', _fu_line(f, nav))
     for key, html in _session_lines(row, token, nav, now or dt.datetime.now()):
         add(key, html)
+    for key, html in _low_lines(row, iid, st, token, nav):
+        add(key, html)
     weekly = pri in ("wend", "wdraft")                       # 「내가 할 일」 매주 하는 일(판 3) — 이슈를 닫는 길은 `wstop` 하나
     wl = _week_lines(row, token, nav, pri) if _weekly_ok(row) else {}
     add("wend", wl.get("wend"))                              # 초안이 왔을 때만(바닥이 「초안 열기」라 「이번 차례 끝」이 줄로 선다)
@@ -1673,6 +1675,22 @@ def panel_lines(row, *, token="", phone=False, now=None):
         add("done", _lf("done", f"/issues/{iid}/state", token, ui.icon("check"), DONE_LINE, nav=nav, fields=(("state", "done"),),
                         attrs=_was(st)))
     return out
+
+
+LOWER_LINE, RESTORE_LINE = "낮추기", "되돌리기"
+
+
+def _low_lines(row, iid, st, token, nav):
+    """이슈 낮추기·되돌리기 줄(이슈 #20268) — 낮춘 이슈(`row["low"]`)는 「되돌리기」, 세션이 돈 적 있는 열린 이슈는 「낮추기」(브라우저 확인을
+    거친다). 닫힌 이슈·「내가 할 일」 행·세션이 한 번도 안 돈 이슈는 낮추기가 없다 — 낮출 실행이 없다(닫힌 이슈의 낮춤은 지키는 스레드가
+    스스로 푼다). 둘 다 보통 폼 POST + 302 다(web/flow.js `ACTS` 밖)."""
+    import issuelow
+    if row.get("low"):
+        yield "restore", _lf("restore", f"/issues/{iid}/restore", token, ui.icon("undo"), RESTORE_LINE, nav=nav,
+                             right="낮춘 이슈 — CPU 를 원래대로")
+    elif st != "done" and tab_of(row) != mine.TAB and (had_session(row) or _live_sess(row)):
+        yield "lower", _lf("lower", f"/issues/{iid}/lower", token, ui.icon("trending_down"), LOWER_LINE, nav=nav,
+                           confirm=issuelow.LOWER_CONFIRM)
 
 
 def _weekly_ok(row):
@@ -3448,7 +3466,7 @@ def render_page(token, *, now=None, q="", added=None, nx="", t="work"):
                           names=sc is None, scope=sc, unpicked=unpicked, works=works, tab=t, repo_view=view,
                           title_lines=_title_lines(), order=_wait_prefs())
             + FOLD_OPEN_JS + WSEG_JS + DETAIL_SLOT + "</div>"
-            + f"<script>{ui.FLOW_JS}</script><script>{ui.RESV_JS}</script><script>{ui.RECHECK_JS}</script><script>{ui.PINSORT_JS}</script><script>{ui.DECIDE_JS}</script>"
+            + f"<script>{ui.FLOW_JS}</script><script>{ui.ISSUELOAD_JS}</script><script>{ui.RESV_JS}</script><script>{ui.RECHECK_JS}</script><script>{ui.PINSORT_JS}</script><script>{ui.DECIDE_JS}</script>"
             # 진행 중 행 밀어 가기(이슈 #2376) — 공통 밀기 엔진. 폰 판정에서만 민다
             + f"<script>{ui.SWIPE_JS}</script>"
             # 「안 정함」 정리 칸의 고르는 판(이슈 #20179 판 5 작업 3) — 알림 엔진 뒤
@@ -3619,10 +3637,23 @@ def render_panel(token, iid, *, agents=None, now=None, own=False):
             + f'<div class="wf-ls">{_lines_html(row, token=token, phone=False, now=shown_now)}</div>'
             + (f'<h3 class="wf-sub">최근 기록</h3>{tl}' if tl else "")
             + issue_ladder(row, wait)
-            + f'<h3 class="wf-sub">{RUN_DID}</h3>{big_cells(row, now=shown_now)}{band}')
+            + f'<h3 class="wf-sub">{RUN_DID}</h3>{big_cells(row, now=shown_now)}{band}'
+            + usage_link(rid))
     ask = key == "answer"
     return 200, (f'<div class="wf-panel" data-panel="{rid}"{ANSWER if ask else ""}><div class="wf-pb" data-wf-body>{body}</div>'
                  f'<div class="wf-pf" data-wf-foot>{"" if ask else pri}</div></div>')
+
+
+USAGE_GO = "이 이슈의 토큰 사용량"
+
+
+def usage_link(iid):
+    """상세 끝의 토큰 사용량 화면 이 이슈 상세로(이슈 #20436) — 처음부터의 합(`days=all`). 번호가 아니면 빈 글."""
+    iid = str(iid or "")
+    if not (iid.isascii() and iid.isdigit()):
+        return ""
+    return (f'<p class="wf-usp"><a class="wf-us" href="{ui.esc(ui.addr(f"/usage?issue={int(iid)}&days=all"))}">'
+            f'{ui.icon("data_usage")}{USAGE_GO}</a></p>')
 
 
 def _sess_line(row):

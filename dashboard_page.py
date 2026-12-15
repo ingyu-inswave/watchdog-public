@@ -399,7 +399,14 @@ def _html(out):
     return ('<div class="db" data-dash><div class="db-wrap">' + _top(_ask(start), f"{_hm(now)} 기준") + _legend()
             + (f'<p class="db-src">출처 시각 — {ui.esc(src)}</p>' if src else "")
             + _look(out, windows, same_windows)
-            + "".join(_section(s, windows, same_windows) for s in out["sections"]) + "</div></div>")
+            + "".join(_section(s, windows, same_windows) for s in out["sections"]) + _usage_link() + "</div></div>")
+
+
+def _usage_link():
+    """토큰 사용량 화면으로 가는 길 하나(이슈 #20436) — 메뉴 밖 화면이라 여기와 이슈 화면 비용 요약·검색 창에서 들어간다.
+    폰 위쪽 1/3 에 서지 않게 본문 맨 끝이다(`ui.PHONE_TOP` 「/dashboard」 행을 늘리지 않는다)."""
+    return (f'<p class="db-usage"><a href="{ui.esc(ui.url("/usage"))}">{ui.icon("data_usage")}토큰 사용량 — 어느 이슈가 얼마나 썼나'
+            f'{ui.icon("chevron_right")}</a></p>')
 
 
 # ── 화면 ────────────────────────────────────────────────────────────

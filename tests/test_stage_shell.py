@@ -34,6 +34,7 @@ def _reset():
     ui.set_stage_slot(False)
     ui.set_desk_boot(False)
     ui.set_stage_boot(False)
+    ui.set_desk_window("tabs")          # 데스크톱 부트와의 차례를 잰다 — 시험의 기본은 한 화면씩(루트 conftest `_plain_window`)
     yield
     ui.set_chrome(True)
     ui.set_slot(False)
@@ -158,7 +159,7 @@ def test_stage_map_reproduces_stages_of():
     tabs = set(m["tabs"])
     probe = ([p for p, _l, _i in menu] + ["/", "/issues/12", "/issues/12/talk", "/issues/12/report/3", "/issues/12/file/9",
              "/issues/12/split", "/merge/40/gate", "/secretary/7", "/assist/chat", "/ai/s/ab12cd34", "/docs/console/x.md",
-             "/code/edge/main/blob/a.py", "/projects/5", "/search", "/confirm", "/login", "/nowhere/x",
+             "/code/edge/main/blob/a.py", "/projects/5", "/search", "/usage", "/confirm", "/login", "/nowhere/x",
              "/issues/12/report/3/a/x.html", "/code/edge/main/preview/a.html", "/show/k1/proto.html",
              "/screen/s/" + "0" * 40 + "/i.png", "/offsite/x"]
              + [p + "/child" for p, _l, _i in menu if p != "/"])

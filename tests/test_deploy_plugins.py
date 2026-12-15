@@ -347,3 +347,55 @@ def test_deployed_conftest_is_cleaned_as_a_residue(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "R:conftest.py" in r.stdout and "R:keep.py" not in r.stdout
     assert "changed=1" in r.stdout
+
+
+# ── 멈춰서 건너뛰는 플러그인 한 줄(이슈 #20434) ─────────────────────────────
+
+def _held_block():
+    lines = _lines()
+    begin = [i for i, s in enumerate(lines) if s.startswith("# >>> held-note")]
+    end = [i for i, s in enumerate(lines) if s.startswith("# <<< held-note")]
+    assert len(begin) == 1 and len(end) == 1 and begin[0] < end[0]
+    return "\n".join(lines[begin[0] + 1:end[0]])
+
+
+def _run_held_block(tmp_path, dst):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "OPS_SVC_"))}
+    env.update(HOME=str(tmp_path / "home"), WATCHDOG_HOME=str(tmp_path / "home" / ".watchdog"),
+               WATCHDOG_PLUGIN_PATH=str(tmp_path / "plugins"), WATCHDOG_PLUGINS="bad,fixed")
+    script = f'set -euo pipefail\nDST="{dst}"\n' + _held_block() + '\necho "rc-ok"\n'
+    return subprocess.run(["bash", "-c", script], cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_held_note_follows_the_reach_gate_and_never_blocks(tmp_path):
+    lines = _lines()
+    first = lambda pred: next(i for i, s in enumerate(lines) if pred(s))  # noqa: E731
+    assert first(lambda s: s.startswith("# <<< reach-gate")) < first(lambda s: s.startswith("# >>> held-note")) \
+        < first(lambda s: s.startswith("# >>> root-gate"))
+    (tmp_path / "home" / ".watchdog").mkdir(parents=True)
+    # 기록도 플러그인도 없다 — 조용히 지난다
+    r = _run_held_block(tmp_path, HERE)
+    assert r.returncode == 0 and "rc-ok" in r.stdout and "주의" not in r.stderr
+    # 읽을 수 없는 배포 자리여도 배포는 가던 길이다
+    r = _run_held_block(tmp_path, tmp_path / "없는 자리")
+    assert r.returncode == 0 and "rc-ok" in r.stdout and "주의" not in r.stderr
+
+
+def test_held_note_names_the_plugin_the_deployed_copy_skips(tmp_path):
+    import json
+
+    import plugin_registry
+    for name, body in (("bad", "import time\ndef register(reg):\n    time.sleep(99)\n"), ("fixed", "def register(reg):\n    pass\n")):
+        d = tmp_path / "plugins" / name
+        d.mkdir(parents=True)
+        (d / "plugin.py").write_text(body, encoding="utf-8")
+    state = tmp_path / "home" / ".watchdog"
+    state.mkdir(parents=True)
+    bad = tmp_path / "plugins" / "bad"
+    (state / plugin_registry.HELD_FILE).write_text(json.dumps(
+        {"bad": {"hash": plugin_registry.code_hash(str(bad)), "at": "2026-12-15T10:00:00", "dir": str(bad)},
+         "fixed": {"hash": "0" * 64, "at": "2026-12-15T10:00:00", "dir": str(tmp_path / "plugins" / "fixed")}}), encoding="utf-8")
+    r = _run_held_block(tmp_path, HERE)
+    assert r.returncode == 0 and "rc-ok" in r.stdout
+    [note] = [s for s in r.stderr.splitlines() if s.startswith("주의:")]
+    assert "bad" in note and "fixed" not in note         # 코드가 바뀐 것은 다시 싣는다

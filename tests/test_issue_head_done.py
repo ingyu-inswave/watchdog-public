@@ -289,3 +289,10 @@ def test_mine_close_defers_undoes_and_shows_refusal_in_a_real_browser(conn, tmp_
         "token": "T", "state": "done", "end": "%EC%99%84%EB%A3%8C", "was": "open", "back": "%2Ftodos"}
     assert got["refused"]["shown"] is True                                        # 거절이면 행이 되살아나고
     assert got["refused"]["toast"].startswith("판 밖 등록 물음 1건이 답 없이 남았다 — 행을 되살렸다")
+
+
+def test_detail_more_panel_links_to_the_issue_token_usage(conn):  # noqa: F811
+    """⋯ 정보 줄 끝 — 그 이슈의 토큰 사용량(처음부터의 합)으로 간다(이슈 #20436). 머리 꼬리 줄은 통째로 설정 링크라 거기엔 못 둔다."""
+    a = _mk(conn, "쓴 것")
+    _, page = issues.render_issue_detail("tok", a)
+    assert page.index('id="imore"') < page.index(f'href="/usage?issue={a}&amp;days=all"')      # ⋯ 칸 안

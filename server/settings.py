@@ -1,7 +1,7 @@
 """팀 설정 표(이슈 #2294 판 B 3.9) — 서버가 읽거나 모든 콘솔이 똑같이 따르는 키만 둔다(`defaults.Spec` 꼴을 줄였다).
 
 콘솔 설정 표(`defaults.SPECS`)의 키는 세션을 띄우는 PC 가 제 콘솔에서 읽는 값이라 서버로 오지 않는다. 서버의 팀
-설정은 아래 넷뿐이고, 더 필요하면 `KEYS` 에 한 줄을 더한다 — 포털 `/settings` 화면과 `GET /api/v1/settings` 가 이 표를
+설정은 아래 다섯뿐이고, 더 필요하면 `KEYS` 에 한 줄을 더한다 — 포털 `/settings` 화면과 `GET /api/v1/settings` 가 이 표를
 그대로 따른다.
 
 | 키 | 값 | 누가 읽나 |
@@ -10,6 +10,7 @@
 | `team.version_lag` | 정수 0~20, 기본 2 | 판 비교의 허용 폭 L(판 D) |
 | `team.console_keeper` | 사람 아이디, 기본 빈 글(정하지 않음) | 콘솔의 「화면 보내기」(`screensend.keeper`, 이슈 #20110) |
 | `relay.enabled` | 참거짓, 기본 거짓 | 「도메인으로 열기」 전체 스위치(판 F) |
+| `usage.visibility` | 고르기(`senders`·`admins`·`totals`), 기본 `senders` | 팀 사용량 합계를 누가 보나(이슈 #20436 판 4, `server/usage_srv.py`) |
 
 값은 `setting` 표에 글로 둔다 — 정수는 십진 글, 참거짓은 `1`·`0`. 저장된 값이 꼴 밖이면(손으로 고친 DB 등) 읽기는
 기본값이다. 쓰기(`put`)는 부르는 쪽의 `tx()` 안에서 값 검사 → `setting` 쓰기 → 일지 `setting` `upsert` 한 행이다.
@@ -26,7 +27,7 @@ import tracker
 @dataclasses.dataclass(frozen=True)
 class Key:
     key: str
-    kind: str              # "str" · "int" · "bool" · "person"(켜진 사람의 아이디 — 글이다)
+    kind: str              # "str" · "int" · "bool" · "person"(켜진 사람의 아이디 — 글이다) · "choice"(`options` 가운데 하나)
     default: object
     label: str
     help: str
@@ -34,6 +35,7 @@ class Key:
     hi: int = 0
     max_len: int = 0
     allow_empty: bool = False     # 글을 비워 둘 수 있나 — 비움이 「정하지 않음」인 키만
+    options: tuple = ()           # choice 꼴의 (값, 라벨) — 처음 것이 화면 첫 줄
 
 
 KEYS = (
@@ -46,6 +48,10 @@ KEYS = (
         max_len=39, allow_empty=True),
     Key("relay.enabled", "bool", False, "도메인으로 열기",
         "팀원이 자기 콘솔을 팀 서버의 도메인 주소로 여는 기능을 팀 전체에서 켜고 끈다."),
+    Key("usage.visibility", "choice", "senders", "팀 사용량 보기",
+        "팀원이 보낸 토큰 사용량 합계를 누가 보나. 「보낸 사람끼리」는 자기 합계를 보내는 사람만, 「관리자만」은 팀 서버 관리자만, "
+        "「합계만」은 보낸 사람이 사람 이름 없는 합계만 본다.",
+        options=(("senders", "보낸 사람끼리"), ("admins", "관리자만"), ("totals", "합계만"))),
 )
 BY_KEY = {k.key: k for k in KEYS}
 
@@ -63,6 +69,11 @@ def parse(key, raw):
     if isinstance(raw, bool):
         raw = "1" if raw else "0"
     text = str(raw if raw is not None else "").strip()
+    if s.kind == "choice":
+        values = [v for v, _ in s.options]
+        if text not in values:
+            raise ValueError(f"{s.label}은(는) {'·'.join(label for _, label in s.options)} 가운데 하나다")
+        return text
     if s.kind in ("str", "person"):
         text = " ".join(text.split())
         if not text and not s.allow_empty:

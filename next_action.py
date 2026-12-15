@@ -39,7 +39,7 @@ NOTIFICATION_KIND = {"decision": "ask", "report_ask": "ask", "blocked": "ask", "
 
 # 세션 물음 종류 → 갈래 행의 이름(흐름 `_WAIT_TEXT` 와 같은 낱말, 「물음」만 세션 물음으로 — 결정 30 시안)
 _ASK_WORD = {"card": "질문 카드", "perm": sl.PERM_WORD, "ask": "세션 물음", "held": "글 승인 기다림",
-             "limit": "계정 한도로 멈춤", "blocked": "막힘", "stopped": "세션 물음 · 세움"}
+             "limit": "계정 한도로 멈춤", "blocked": "막힘", "stopped": "세션 물음 · 세움", "acct": "계정 확인 창"}
 _SENT_RE = re.compile(r"(.+?[.!?。？！])(\s|$)")
 _SINCE_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 DETAIL_CUT = 120
@@ -152,7 +152,7 @@ def asked_text(conn, r, act, word):
     kind = r.get("kind") or ""
     if kind == "blocked":
         return (sess.get("detail") or "").strip()[:DETAIL_CUT * 2]
-    if kind in ("held", "limit"):
+    if kind in ("held", "limit", "acct"):
         return ""
     if kind == "perm" and (sess.get("perm") or {}).get("line"):
         return sess["perm"]["line"]

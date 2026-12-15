@@ -532,7 +532,7 @@ def main(now=None):
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001
-        print(f"[watch] 멈춘 조각 감시 실패: {e}", file=sys.stderr)
+        print(f"[watch] 멈춘 조정 하위 이슈 감시 실패: {e}", file=sys.stderr)
     # 못 보낸 조각 사건 재전송(이슈 #841 spec 8절) — 보내기는 콘솔이 한다(깨우기 자리가 콘솔
     # 메모리다). 여기서는 찌르기만. 실패가 감시기를 죽이면 안 된다.
     try:

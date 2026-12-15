@@ -107,10 +107,11 @@ def _population():
     return out + [a for a in ui.PHONE_EXTRA if a not in out]
 
 
-def test_phone_extra_is_eleven_screens_off_the_menu():
-    """메뉴에 없는 화면 11장(시안 inv/inventory.cjs 의 DETAIL 12장 가운데 기술지원 `/field` 는 서브탭 칸이 됐다, 이슈 #20243 판단 5) —
-    메뉴에 오른 화면과 겹치지 않는다."""
-    assert len(ui.PHONE_EXTRA) == 11 == len(set(ui.PHONE_EXTRA))
+def test_phone_extra_is_twelve_screens_off_the_menu():
+    """메뉴에 없는 화면 12장(시안 inv/inventory.cjs 의 DETAIL 12장 가운데 기술지원 `/field` 는 서브탭 칸이 됐다, 이슈 #20243 판단 5 —
+    토큰 사용량 `/usage` 가 더해졌다, 이슈 #20436) — 메뉴에 오른 화면과 겹치지 않는다."""
+    assert len(ui.PHONE_EXTRA) == 12 == len(set(ui.PHONE_EXTRA))
+    assert "/usage" in ui.PHONE_EXTRA
     assert "/field" in {p for p, _l, _g in hotkeys.screens()}
     menu = {p for p, _l, _g in hotkeys.screens()}
     assert not menu & set(ui.PHONE_EXTRA)

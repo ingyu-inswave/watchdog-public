@@ -447,6 +447,13 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-doneline .msr{color:var(--ok)}
 #sessionchat.talk .dc-doneline .t{flex:1 1 auto;min-width:0}
 #sessionchat.talk .dc-doneline a{display:inline-flex;align-items:center;min-height:32px;color:var(--accent)}
+/* 닫기와 걷힘(이슈 #20435) — 단추는 줄의 오른쪽 위 44px 이고 줄 높이를 키우지 않는다. 걷히는 시간은 web/deccard.js `OFF_MS` 와 같다 */
+#sessionchat.talk .dc-doneline{position:relative;padding-right:calc(var(--tap) + 8px);box-sizing:border-box}
+#sessionchat.talk .dc-doneline .x{position:absolute;top:2px;right:2px;display:inline-flex;align-items:center;justify-content:center;
+  width:var(--tap);min-width:var(--tap);height:var(--tap);min-height:0;margin:0;padding:0;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+#sessionchat.talk .dc-doneline .x .msr{color:inherit}
+#sessionchat.talk .dc-doneline.off{height:0!important;margin-top:0;padding-top:0;padding-bottom:0;opacity:0;overflow:hidden;pointer-events:none;
+  transition:height 200ms ease-in-out,margin 200ms ease-in-out,padding 200ms ease-in-out,opacity 200ms ease-in-out}
 /* 다른 곳에서 이미 답한 결정 — 보내지 않았다는 알림 줄만(답 줄·갈래·그림은 숨긴다) */
 #sessionchat.talk .dc-ans.dc-goneonly>:not([data-dc-msg]):not([data-dc-sum]){display:none}
 /* 여럿을 골라 한 번에 보내기(이슈 #20056) — 「보낼 답」을 거치는 카드(`.many`)는 머리가 한 줄이고, 폰에서는 장을 볼 때도 흐름이 자리를

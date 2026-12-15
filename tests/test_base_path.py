@@ -313,7 +313,7 @@ def test_js_uses_wd_base():
 
 # 인라인으로 싣는 `web/*.js`(파일 이름 → `ui` 상수 이름)
 _BASED_WEB = {"sessions.js": "SESSIONS_JS", "flow.js": "FLOW_JS", "sessionchat.js": "SESSIONCHAT_JS",
-              "annot.js": "ANNOT_JS", "tray.js": "TRAY_JS"}
+              "annot.js": "ANNOT_JS", "tray.js": "TRAY_JS", "issueload.js": "ISSUELOAD_JS"}
 
 
 def _based_call_ancestor(node, parent):
@@ -394,6 +394,7 @@ _SERVER_CALL = re.compile(r"(?<![\w.])href\(")
 ADDR_EXPR_OK = {
     ("href", "NIGHTLY_BOT_BASE"),                                         # 팀 야간 봇 서버(바깥 주소)
     ("href", "esc(href)"),
+    ("href", "ui.esc(m['path'])"),                                        # 받은 마크 카드 — 포털 마크의 바깥 `http(s)` 주소만 링크로 단다(이슈 #20442)
     ("href", "abs_url"),                                                  # ui.esc_links — 글 속 `https?://` 절대 주소(이슈 #1498)
     ("href", "path_url"),                                                 # ui._esc_paths — `path_href` 가 접두까지 붙여 돌려준 경로 주소(이슈 #1638)
     ("href", "html.escape(g['key'])"),                                    # 리포트 묶음 안 상대 주소 — 묶음 속 정적 한 장(콘솔 화면이 아니라 접두를 붙이면 깨진다, 이슈 #1556)

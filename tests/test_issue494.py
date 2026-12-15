@@ -521,7 +521,7 @@ def test_decision_gate_on_a_fragment_or_coord_issue_does_not_send_it_to_issue_fo
     assert "--outside" not in text and "--body-file" not in text
     assert "같은 이슈에 이어붙는다" not in text
     # 이월할 길이 없다는 말은 둘 다에 맞는 한 문장이다 — 조각 전용 표현이 아니다
-    assert "조각과 조정 이슈는 후속 이슈를 만들 수 없어 이월할 길이 없다" in text
+    assert "조정 하위 이슈와 조정 이슈는 후속 이슈를 만들 수 없어 이월할 길이 없다" in text
     assert "조각은 후속 이슈를 만들 수 없어" not in text
     # 머리는 그대로다 — 건수와 결정 목록
     assert "미응답 [결정 필요] 1건이 남아 있다" in text
@@ -598,7 +598,7 @@ def test_decision_gate_on_a_coord_issue_never_carries_to_its_open_fragment(tmp_p
     code, text = issues.handle_close_api(cid, "요약", no_report="시험", end="완료")
     assert code == 409, text
     assert "decisions-carried" not in text
-    assert "조각과 조정 이슈는 후속 이슈를 만들 수 없어 이월할 길이 없다" in text
+    assert "조정 하위 이슈와 조정 이슈는 후속 이슈를 만들 수 없어 이월할 길이 없다" in text
     for cmd in (f'{_BIN}/issue-answer {cid}.<번호> <선택지번호> --via-session "<사용자 원문>"',
                 f"{_BIN}/issue-wait-decision {cid}\n",
                 f'{_BIN}/issue-close {cid} "<요약>" --drop-decisions "<사유>" --end <완료|절단|인계> --keep-session'):

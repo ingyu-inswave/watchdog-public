@@ -542,13 +542,14 @@ def test_promote_session_made_ignores_hand_attached_session(conn):
     assert requirement.promote(conn, top)["attached"] == []
 
 
-def test_promote_skips_out_of_scope_launch(conn):
+@pytest.mark.parametrize("tag", tracker.SPAWN_TAGS)
+def test_promote_skips_out_of_scope_launch(conn, tag):
     top = _new(conn)
     kid = _new(conn, "자식", parent_id=top)
-    spawned = _new(conn, "판 밖 발사", parent_id=top, tags=tracker.SPAWN_TAG)
+    spawned = _new(conn, "판 밖 발사", parent_id=top, tags=tag)
     spawned_kid = _new(conn, "그 후손", parent_id=spawned)
     _launch(conn, top, sid="abcd1234")
-    made_spawn = _new(conn, "세션이 판 밖 발사한 것", src=("cli", "issue-new", "abcd1234"), tags=tracker.SPAWN_TAG)
+    made_spawn = _new(conn, "세션이 판 밖 발사한 것", src=("cli", "issue-new", "abcd1234"), tags=tag)
     got = requirement.promote(conn, top)
     assert got["attached"] == [kid] and got["skipped"] == []
     for i in (spawned, spawned_kid, made_spawn):

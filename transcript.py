@@ -958,9 +958,55 @@ def perm_wait(status, waiting_for):
     return status == "waiting" and str(waiting_for or "").startswith("permission")
 
 
-def block(rows, *, live, status, state, asked, waiting_for=""):
+def owner_of(rows):
+    """세션을 연 계정 `(accountUuid, organizationUuid)` — 기록의 마지막 `session-owner` 행(Claude Code 2.1.347 실측, 관제소 이슈
+    #20450). 승인 뒤 계속 도는 세션도 이 행은 옛 계정 그대로다. 없으면 `("", "")`."""
+    r = next((r for r in reversed(rows) if isinstance(r, dict) and r.get("type") == "session-owner"), None) or {}
+    return str(r.get("accountUuid") or ""), str(r.get("organizationUuid") or "")
+
+
+_LOGIN = {"key": None, "val": None}
+_NO_LOGIN = {"uuid": "", "org": "", "moves": frozenset()}
+
+
+def login_now(path=None):
+    """이 머신의 지금 Claude 로그인 — `.claude.json`(`CLAUDE_CONFIG_DIR` 또는 홈)의 oauthAccount 와 이동 승인
+    (`approvedAccountMoves` 의 참 키들) → `{"uuid", "org", "moves"}`. 못 읽으면 빈 값. 파일이 수백 KB 라 (mtime, 크기)가 같으면
+    앞서 읽은 값을 쓴다."""
+    path = path or os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        val = _LOGIN["val"] if _LOGIN["key"] == key else None
+        if val is None:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f) or {}
+            acc = data.get("oauthAccount") if isinstance(data.get("oauthAccount"), dict) else {}
+            mv = data.get("approvedAccountMoves") if isinstance(data.get("approvedAccountMoves"), dict) else {}
+            val = {"uuid": str(acc.get("accountUuid") or ""), "org": str(acc.get("organizationUuid") or ""),
+                   "moves": frozenset(k for k, v in mv.items() if v is True)}
+            _LOGIN.update(key=key, val=val)
+        return val
+    except (OSError, ValueError, AttributeError):
+        return _NO_LOGIN
+
+
+def acct_dialog(rows, status, waiting_for, login):
+    """세션이 계정 확인 창(「This session belongs to another account」)에 걸렸나(관제소 이슈 #20450). 등록부가 창을 열고
+    기다린다고 말하고(`waiting` + `dialog …`), 세션을 연 계정(`owner_of`)이 지금 로그인(`login`, `login_now` 꼴)과 다르며, 그
+    이동이 승인돼 있지 않을 때다 — 승인된 이동이면 그 창은 안 뜨니 열린 창은 다른 창이다. 어느 하나를 모르면 아니다."""
+    if status != "waiting" or not str(waiting_for or "").startswith("dialog") or not login:
+        return False
+    own, oorg = owner_of(rows)
+    if not (own and login.get("uuid")) or own == login["uuid"]:
+        return False
+    return f"login:{own}:{oorg}>login:{login['uuid']}:{login.get('org') or ''}" not in (login.get("moves") or ())
+
+
+def block(rows, *, live, status, state, asked, waiting_for="", login=None):
     """spec 7.3. 위에서부터 먼저 맞는 것이 이긴다. asked 가 거짓이면 파일 근거(held·limit·card)만. `waiting_for` 는 등록부가
-    말한 기다림의 까닭(`sessguard.registry_rows`)이다."""
+    말한 기다림의 까닭(`sessguard.registry_rows`)이다. `login` 은 지금 로그인(`login_now` 꼴) — 주면 계정 확인 창
+    갈래(`acct`, 이슈 #20450)를 잰다."""
     if asked and not live:
         return "gone"
     if _held(rows):
@@ -974,6 +1020,8 @@ def block(rows, *, live, status, state, asked, waiting_for=""):
         return "idle"
     if status == "busy":
         return "busy"
+    if acct_dialog(rows, status, waiting_for, login):
+        return "acct"
     if status == "waiting" and (t or perm_wait(status, waiting_for)):
         return "perm"
     last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") in ("user", "assistant")), None)

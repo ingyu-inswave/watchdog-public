@@ -26,9 +26,11 @@ KST = dt.timezone(dt.timedelta(hours=9))
 QUIET_MIN = 15                    # working 빈틈 6,735개의 p99 19.1분(spec 4.3)
 # limit(계정 한도로 멈춤)도 나를 기다림이다 — 한도가 풀리거나 사람이 계정을 손볼 때까지 세션이 못 가고, 실행기가 같은
 # 세션을 다른 계정으로 다시 띄우지 않는다(held·ask 와 같은 묶음, 기다린 분은 `block_min`).
-BLOCK_WAIT = ("card", "perm", "ask", "held", "limit")
+BLOCK_WAIT = ("card", "perm", "ask", "held", "limit", "acct")
 LIMIT_LINE = "계정 한도"           # 세션 목록 상태 줄 머리 — 「계정 한도 · <때>」(이슈 #20290, 시안 3절 빈칸 18)
 LOGIN_LINE = "로그인 끊김"         # 같은 갈래의 로그인 끊김 머리(설계서 4.3)
+# 계정 전환 뒤 옛 계정으로 연 세션이 「This session belongs to another account」 창에 걸린 상태(이슈 #20450, `transcript.acct_dialog`)
+ACCT_LINE = "계정 확인 창"
 JOB_BROKEN = "?"
 WAIT_TAGS = tracker.WAIT_TAGS_DROPPED_ON_DONE
 OPEN_STATES = ("open", "doing")   # 보류(hold)는 사람이 일부러 세운 것 — 「띄우기 기다림」이 아니다
@@ -302,7 +304,8 @@ def _block_of(sid, *, status, tempo, now, waiting_for="", status_at=0):
         return None, None
     rows = transcript.tail_rows(path)
     kind = transcript.block(rows, live=True, status=status,
-                            state="blocked" if tempo == "blocked" else "", asked=True, waiting_for=waiting_for)
+                            state="blocked" if tempo == "blocked" else "", asked=True, waiting_for=waiting_for,
+                            login=transcript.login_now() if str(waiting_for or "").startswith("dialog") else None)
     if kind == "perm" and status_at:          # subagent 의 요청이면 부모 기록의 마지막 행은 그 전 일이다
         return kind, _mins(now, dt.datetime.fromtimestamp(status_at / 1000, KST).replace(tzinfo=None))
     last = next((r.get("timestamp") for r in reversed(rows) if r.get("timestamp")), "")
@@ -559,6 +562,8 @@ def status_line(v, s, row):
             return f"물음 · 답 기다림 {dur_text(s.block_min)}"
         if k == "held":
             return f"대화 글 승인 기다림 {dur_text(s.block_min)}"
+        if k == "acct":
+            return f"{ACCT_LINE} · 답 기다림 {dur_text(s.block_min)} — 세션 터미널에서 계정을 고른다"
         if k == "blocked":
             return f"막힘 {dur_text(s.quiet_min)}째" + (f" · {s.detail}" if s.detail else "")
         return f"끊김 {dur_text(row.get('stop_min'))}째 — 다음 회차 띄워야 함"
@@ -754,7 +759,7 @@ def _wait_min(v, sig, row):
         return row.get("open_decision_min")
     if k == "card":
         return row.get("open_card_min")
-    if k in ("perm", "ask", "held", "limit"):
+    if k in ("perm", "ask", "held", "limit", "acct"):
         return sig.block_min
     if k == "blocked":
         return sig.quiet_min

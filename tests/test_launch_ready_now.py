@@ -79,8 +79,8 @@ def test_a_running_issue_waits_without_launching_twice(conn, launches):
 def test_a_fragment_of_a_coordinator_waits(conn, launches):
     """조각은 대기열에 안 든다 — 띄우는 일은 조정자의 몫이다(`coord-launch`)."""
     cid = _ready(conn, "큰 일", tags="조정")
-    frag = _ready(conn, "조각", parent_id=cid)
-    assert issues.launch_ready_now(conn, frag, "t") == "대기 — 보관 중이거나 조정 조각이다"
+    frag = _ready(conn, "하위 이슈", parent_id=cid)
+    assert issues.launch_ready_now(conn, frag, "t") == "대기 — 보관 중이거나 조정 하위 이슈다"
     assert launches == []
 
 

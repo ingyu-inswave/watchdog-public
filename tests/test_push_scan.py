@@ -361,6 +361,7 @@ def test_push_hook_session_first_line(conn, tmp_path, legacy, monkeypatch):
 
 def test_blocked_repo_push_hook_not_fired(conn, tmp_path, legacy, monkeypatch):
     """막힌 저장소(꺼진 등록·깨진 선언)의 push 훅은 기한이 지나도 쏘지 않고 알리지도 않는다. 대기는 남는다."""
+    monkeypatch.delitem(batch.CATALOG, "usage-scan")     # 매시 :50 칸이 아래 10:50 tick 의 셈에 섞인다(이슈 #20436)
     clone, tips, spawned = _push_repo(conn, tmp_path, monkeypatch, _manifest(PUSH_CI))
     job = _job(conn, "repo.rk.ci")
     assert batch._mark_push_hooks(conn, "rk", B, "2026-10-17T10:00:00") == 1

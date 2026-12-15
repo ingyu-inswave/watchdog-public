@@ -16,7 +16,7 @@ PATH = "/dbbench"
 JS_PATH = "/dbbench/dbbench.js"
 JS_CTYPE = "text/javascript; charset=utf-8"
 JS_HEADERS = (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-cache"))
-TITLE = "DB 작업대"
+TITLE = "DB"
 RELAY_NOTE = "이 화면 내용은 팀 서버를 지난다"
 _WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 

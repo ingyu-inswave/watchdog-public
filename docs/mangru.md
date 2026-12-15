@@ -25,8 +25,10 @@ API 만 맡는 headless 엔진으로 내려왔다. 1단계의 wg0:8100 caddy 프
 
 관제소 쪽 소비자는 개인 플러그인 `tools/watchdog-personal/mangru/`(이슈 #961 판 B)다.
 
-- `ai_sessions.py` 가 agmon 의 sessions 기능을 관제소 스타일로 그린다(`/ai/s/…` 상세, `/ai/usage` 사용량).
-  두 경로의 페이지 함수는 같은 디렉터리의 `ai_routes.py` 에 있다.
+- `ai_sessions.py` 가 agmon 의 sessions 기능을 관제소 스타일로 그린다(`/ai/s/…` 상세, 그리고 아직 걷지 않았다면 옛 `/ai/usage` 사용량 대시보드).
+  두 경로의 페이지 함수는 같은 디렉터리의 `ai_routes.py` 에 있다. 사용량 화면의 정본은 본체의 `/usage`(`usage_page.py`, 이슈 #20436)로 옮겼고
+  옛 대시보드는 그리로 접는다 — 본체가 `console.ABSORBED["/ai/usage"]` 로 보내되 **플러그인이 같은 경로를 등록하고 있으면 플러그인이 먼저 받으니**
+  `plugin.py` 의 `reg.get("/ai/usage", …)` 를 지워야 접힌다([`console-screens.md`](console-screens.md) 「`/usage` 토큰 사용량」).
 - `plugin.py` 가 그 화면과 세션 제공자(`sessionref`)를 등록한다.
 - 플러그인이 꺼지면 세션 링크는 글자로만 남고 `/ai/s/…` 는 404 다.
 - 배포는 `bin/deploy-console` 이 `<배포 자리>-personal/` 로 옮긴다([`deploy.md`](deploy.md) 「관제소 디렉터리와 배포 자리」).
@@ -43,7 +45,7 @@ terminal 기능은 ttyd `-a`(url-arg)와 `bin/hub-term` 으로 대체했다. agm
 ```
 
 그림의 `/ai` 목록과 `/sessions` 는 이슈 #354(2026-09-05)로 목록과 내비 등재가 접혀 지금은 `/issues` 로
-302 한다. 세션 상세 `/ai/s/<id>` 와 `/ai/usage` 는 살아 있다. 자세한 사정은
+302 한다. 세션 상세 `/ai/s/<id>` 는 살아 있고, `/ai/usage` 는 본체 `/usage` 로 접혔다(플러그인 등록을 걷은 뒤). 자세한 사정은
 [`console-screens.md`](console-screens.md) 의 AI 세션 항목에 있다.
 
 > **주의**

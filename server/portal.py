@@ -496,6 +496,8 @@ def _setting_shown(s, value, logins):
     if s.kind == "person":
         off = f"{value}(켜진 사람이 아님 — 콘솔은 정하지 않은 것으로 본다)" if value else "정하지 않음"
         return _picked(value, logins) or off
+    if s.kind == "choice":
+        return next((label for v, label in s.options if v == value), value)
     return value
 
 
@@ -505,6 +507,10 @@ def _setting_input(s, value, logins):
         return '<select name="value">' + "".join(
             f'<option value="{esc(x)}"{" selected" if x == on else ""}>{esc(x or "정하지 않음")}</option>'
             for x in ["", *logins]) + '</select>'
+    if s.kind == "choice":
+        return '<select name="value">' + "".join(
+            f'<option value="{esc(v)}"{" selected" if v == value else ""}>{esc(label)}</option>'
+            for v, label in s.options) + '</select>'
     if s.kind == "bool":
         return ('<select name="value">'
                 f'<option value="1"{" selected" if value == "1" else ""}>켬</option>'

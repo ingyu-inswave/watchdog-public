@@ -382,3 +382,12 @@ def test_css_tokens_no_hex():
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", rules)
     assert "144px" in css and "184px" in css and "112px" in css and "168px" in css
     assert os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(__file__)), "web", "dashboard.css"))
+
+
+def test_body_ends_with_one_usage_link():
+    """토큰 사용량 화면으로 가는 길이 본문 맨 끝에 하나 선다(이슈 #20436) — 폰 위쪽 1/3 표(`ui.PHONE_TOP`)를 늘리지 않는다."""
+    html = dashboard_page.render_body({}, now=NOW)
+    assert html.count('href="/usage"') == 1
+    tail = html[html.index('class="db-usage"'):]
+    assert tail.endswith("</a></p></div></div>") and "토큰 사용량" in tail and "data_usage" in tail
+    assert html.index('class="db-usage"') > max(html.rfind('class="rp-row'), html.rfind("<section"))

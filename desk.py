@@ -1,4 +1,4 @@
-"""한 창 여러 칸(이슈 #20088) — 데스크톱 앱 창의 셸 문서와 그 문서를 낼지 가르는 서버 몫.
+"""한 창 여러 칸(이슈 #20088) — 데스크톱 창(앱 창·브라우저 탭)의 셸 문서와 그 문서를 낼지 가르는 서버 몫.
 
 셸은 레일(드로어)·FAB·칸 줄·칸 자리·상태 표시줄 뼈대(`bar_html`)만 그리고, 화면은 칸마다 같은 출처 iframe 이 칸 모드(`wdslot=1`, `ui.slot_on`)로 싣는다.
 셸 문서는 **주소의 `desk=1` 과 데스크톱 힌트(`Sec-CH-UA-Mobile: ?0`)가 함께 선 문서 이동**에만 낸다(`wants_shell`). 폰과 힌트 없는
@@ -6,6 +6,8 @@
 
 표지는 직접 주소와 사외 길 모두 주소의 `desk=1` 하나다(이슈 #20219 — 옛 쿠키 `wd_desk` 는 읽지 않는다). 부트(`web/deskboot.js`)가 창 꼴을 보고
 그 주소로 갈아타고, 셸은 위층 주소에 `desk=1` 을 늘 달아 새로 읽어도 돌아온다.
+
+켬끔은 DB 의 설정 하나다(`desk.window`, 이슈 #20433) — 한 화면씩이면 셸도 부트도 내지 않는다.
 """
 import json
 import re
@@ -15,7 +17,7 @@ import relayproto
 import ui
 import view
 
-# 「이 창은 셸 아님」 질의 이름 — 셸이 앱 창이 아님을 알고 `?desk=0` 으로 갈아탄다. console 들머리가 판정 뒤 떼어 낸다.
+# 「이 창은 셸 아님」 질의 이름 — 셸이 설 수 없는 창(터치·좁은 폭)임을 알고 `?desk=0` 으로 갈아탄다. console 들머리가 판정 뒤 떼어 낸다.
 OFF_PARAM = "desk"
 
 # 이슈 상세 갈래 — 셸을 내는 것은 상세와 대화 면 둘뿐이다. 그 밖의 하위 주소(첨부·리포트·동작)는 열쇠가 없다:
@@ -71,7 +73,7 @@ def _flag(query, name, value):
 
 
 def _query_off(query):
-    """질의에 셸 끔 표시 — 패널(`chrome=0`)·칸(`wdslot=1`)·이 창은 셸 아님(`desk=0`, 셸이 앱 창이 아님을 알고 갈아탈 때)."""
+    """질의에 셸 끔 표시 — 패널(`chrome=0`)·칸(`wdslot=1`)·이 창은 셸 아님(`desk=0`, 셸이 설 수 없는 창임을 알고 갈아탈 때)."""
     return _flag(query, "chrome", "0") or _flag(query, ui.SLOT_PARAM, "1") or _flag(query, OFF_PARAM, "0")
 
 
@@ -93,15 +95,16 @@ def wants_shell(method, path, query, headers):
     질의 `desk=1` 은 셸이 위층에 적은 자기 주소(`web/desk.js` `topOf`)다 — 앞 칸이 커밋·세션 상세처럼 화면 열쇠 없는 화면이어도
     새로 읽을 때(F5, 배포 뒤 셸이 스스로) 셸이 돌아오므로 화면 열쇠는 보지 않는다.
     표 주소로 온 사외 요청(격리 문서·손님)은 부르는 쪽(`console._do_get`)이 여기까지 보내지 않는다.
-    `path` 는 접두 뗀 앱 경로, `query` 는 `parse_qs` 꼴(값 목록) 또는 값 하나짜리 dict."""
-    return _flag(query, OFF_PARAM, "1") and _gate(method, path, query, headers, own=True)
+    `path` 는 접두 뗀 앱 경로, `query` 는 `parse_qs` 꼴(값 목록) 또는 값 하나짜리 dict.
+    설정 「창을 여는 꼴」(`desk.window`, 이슈 #20433)이 한 화면씩이면 늘 거짓이다 — 주소에 남은 `desk=1` 도 지금 화면으로 열린다."""
+    return ui.desk_window() == "tabs" and _flag(query, OFF_PARAM, "1") and _gate(method, path, query, headers, own=True)
 
 
 def boot_wanted(method, path, query, headers):
     """첫 진입 갈아타기 부트(`web/deskboot.js`)를 실을까(판단 35) — 셸 조건 가운데 주소의 `desk=1` 만 아직 없는 요청: 문서 이동 · `?0` ·
     패널·칸·끔 질의 없음 · 화면 열쇠 있음. 부트가 창 꼴을 보고 `desk=1` 주소로 갈아타면 `wants_shell` 이 선다. 질의에 `desk=1` 이 이미 있는
-    문서(셸이 섰거나 `_gate` 가 막았다)에는 싣지 않는다 — 끝없는 갈아타기를 막는다."""
-    return _gate(method, path, query, headers) and not _flag(query, OFF_PARAM, "1")
+    문서(셸이 섰거나 `_gate` 가 막았다)에는 싣지 않는다 — 끝없는 갈아타기를 막는다. 설정이 한 화면씩이면 싣지 않는다."""
+    return ui.desk_window() == "tabs" and _gate(method, path, query, headers) and not _flag(query, OFF_PARAM, "1")
 
 
 # 상태 표시줄의 갈래 → (탭 이름, 줄의 칸). 칸과 판의 글은 `statusbar.py` 가 짓고 셸이 받아 끼운다(`web/statusbar.js`).
@@ -153,9 +156,8 @@ def bar_html():
             + "".join(map(panel, BAR)) + "</footer>")
 
 
-def warm_popout(conn=None):
-    """따로 창 설정 두 키(이슈 #20297) DB → `ui` 캐시(`hotkeys.warm` 꼴). DB 실패는 삼키고 캐시를 종전대로 둔다 — 콘솔 기동이
-    설정 하나 때문에 서지 않는다. 성공이면 True."""
+def _load(conn, *keys_):
+    """설정 값 몇 개를 DB 에서 읽는다(`conn` 이 없으면 제 연결) — DB 실패면 None. 콘솔 기동이 설정 하나 때문에 서지 않는다."""
     import sqlite3
 
     import defaults        # 함수 안 — defaults 가 싣는 모듈들이 이 모듈을 싣는다
@@ -165,15 +167,31 @@ def warm_popout(conn=None):
         if own:
             conn = tracker.connect()
         try:
-            btn = defaults.get(conn, "desk.popout_btn")
-            size = defaults.get(conn, "desk.popout_size")
+            return [defaults.get(conn, k) for k in keys_]
         finally:
             if own:
                 conn.close()
     except sqlite3.Error:
+        return None
+
+
+def warm_popout(conn=None):
+    """따로 창 설정 두 키(이슈 #20297) DB → `ui` 캐시(`hotkeys.warm` 꼴). DB 실패면 캐시를 종전대로 둔다. 성공이면 True."""
+    vals = _load(conn, "desk.popout_btn", "desk.popout_size")
+    if vals is None:
         return False
-    ui.set_popout(btn, size)
+    ui.set_popout(*vals)
     return True
+
+
+def warm_window(conn=None):
+    """창을 여는 꼴(`desk.window`, 이슈 #20433) DB → `ui` 캐시. `warm_popout` 과 같은 약속이다."""
+    vals = _load(conn, "desk.window")
+    if vals is None:
+        return False
+    ui.set_desk_window(*vals)
+    return True
+
 
 def render_shell(target, *, stamp=None, keep=False):
     """셸 문서 — 머리(manifest·`shell.css`·`desk.css`·`desk.js`·내비 접기 부트)와 몸(레일·FAB·빈 칸 줄·빈 칸 자리·값 없는 상태 표시줄).

@@ -374,19 +374,20 @@ def _text(ctx):
     # 본문 몫이 0행이 된다(이슈 #1449 리뷰: 전체 탭 깔때기, 기록·본문 탭)
     grades = None if (want_rec and want_body) else ((0, 1) if want_rec else (2, 4))
     res, hits, error = _index_rows(ctx, kinds, grades)
+    hits = [h for h in hits if (want_body if h.grade >= 2 else want_rec)]
+
+    def lay(words):
+        return [row(kind=h.kind, key=h.key, title=h.title, hl=_hl(h.title, ctx.chunks), loc=h.snip,
+                    tail=_text_tail(h, words), href=h.href, grade=h.grade, copies=h.copies, when=h.when or None)
+                for h in hits]
+    # 찾은 행을 리포트 살아 있음 확인·상태 낱말보다 먼저 올린다 — 둘이 부하 때 수십 ms 라 마감+틈을 넘기면 부르는 쪽이
+    # 행을 통째 잃었다(이슈 #20443). 이 미리 올림은 마감을 넘겼을 때만 쓰이고, 그때는 지운 리포트 행이 섞일 수 있다
+    ctx.partial[:] = lay({})
     alive = search._existing_reports(
         [p for p in (search._report_pair(h) for h in hits if h.kind == textindex.KIND_REPORT) if p])
-    words = search.issue_words(hits)
-    items = []
-    for h in hits:
-        if (h.grade >= 2 and not want_body) or (h.grade < 2 and not want_rec):
-            continue
-        if h.kind == textindex.KIND_REPORT and search._report_pair(h) not in alive:
-            continue
-        items.append(row(kind=h.kind, key=h.key, title=h.title, hl=_hl(h.title, ctx.chunks), loc=h.snip,
-                         tail=_text_tail(h, words), href=h.href, grade=h.grade, copies=h.copies, when=h.when or None))
-        ctx.partial.append(items[-1])
-    return items, _index_asof(res, kinds), error
+    hits = [h for h in hits if h.kind != textindex.KIND_REPORT or search._report_pair(h) in alive]
+    ctx.partial[:] = lay({})
+    return lay(search.issue_words(hits)), _index_asof(res, kinds), error
 
 
 # ── 문서(이슈 #2203, 문서 설계 6·10절) ─────────────────────────────────────────────
@@ -557,9 +558,9 @@ def _doc_lay(ctx, hits, doc_tab):
     return out
 
 
-# 대화 행의 세션 행(이름·링크) 기억(계획 결정 이력 34). 개인 플러그인의 `by_id` 는 부를 때마다 하위 에이전트 합을
-# 다 훑어 약 10ms 다(실측) — 대화 기여자 CPU 의 3분의 2. 타자가 이어지는 동안 같은 세션을 다시 묻지 않는다. 세션
-# 이름이 바뀌면 이만큼 늦게 보인다. 제공자가 바뀌면(시험의 대역) 따로 센다.
+# 대화 행의 세션 행(이름·링크) 기억(계획 결정 이력 34). 타자가 이어지는 동안 같은 세션을 다시 묻지 않는다. 읽기는 하위
+# 에이전트 합이 없는 `sessionref.names_by_id` 다 — 합까지 세는 `by_id` 는 세션이 쌓이면서 10ms 에서 58ms 가 되어, 처음
+# 치는 말마다 마감 30ms 를 넘겼다(이슈 #20443). 세션 이름이 바뀌면 이만큼 늦게 보인다. 제공자가 바뀌면(시험의 대역) 따로 센다.
 SESSION_MEMO_SEC = 60
 _SESSION_MEMO = {}               # (제공자, sid) → (만료 시각, 행 또는 None)
 _SESSION_LOCK = threading.Lock()
@@ -579,7 +580,7 @@ def _session_rows(provider, sids):
             else:
                 miss.append(sid)
     if miss:
-        fresh = provider.by_id(miss) or {}
+        fresh = sessionref.names_by_id(miss)
         with _SESSION_LOCK:
             if len(_SESSION_MEMO) > 5000:
                 _SESSION_MEMO.clear()
@@ -594,18 +595,23 @@ def _talk(ctx):
     res, hits, error = _index_rows(ctx, kinds)
     provider = sessionref.get()
     sids = sorted({str(h.meta.get("sid") or "") for h in hits} - {""})
-    known = _session_rows(provider, sids) if sids else {}
-    items = []
-    for h in hits:
-        sid = str(h.meta.get("sid") or "")
-        meta = known.get(sid)
-        bits = [(provider.label(meta) if meta else "") or sid[:8]]
-        if h.copies > 1:
-            bits.append(f"같은 글 {h.copies}개 세션")
-        items.append(row(kind="talk", key=h.key, title=h.title, hl=_hl(h.title, ctx.chunks), loc=h.snip,
-                         tail=" · ".join(b for b in bits if b) or None,
-                         href=provider.href(sid) if meta else "", grade=h.grade, copies=h.copies,
-                         when=h.when or None))
+
+    def lay(known):
+        items = []
+        for h in hits:
+            sid = str(h.meta.get("sid") or "")
+            meta = known.get(sid)
+            bits = [(provider.label(meta) if meta else "") or sid[:8]]
+            if h.copies > 1:
+                bits.append(f"같은 글 {h.copies}개 세션")
+            items.append(row(kind="talk", key=h.key, title=h.title, hl=_hl(h.title, ctx.chunks), loc=h.snip,
+                             tail=" · ".join(b for b in bits if b) or None,
+                             href=provider.href(sid) if meta else "", grade=h.grade, copies=h.copies,
+                             when=h.when or None))
+        return items
+    # 찾은 행을 이름보다 먼저 올린다 — 이름을 읽다 마감을 넘겨도 행은 sid 앞자리로 나간다(이슈 #20443)
+    ctx.partial[:] = lay({})
+    items = lay(_session_rows(provider, sids) if sids else {})
     return items, _index_asof(res, kinds), error
 
 
@@ -691,12 +697,16 @@ def _branch(ctx):
 # 2단계에서 `name`(이름 색인, 20ms)이 1단계의 `file`(20)·`symbol`(90 — 1단계 결정 이력 32 의 옛 심볼 파일 훑기)을
 # 대신한다. `branch`(이슈 #1722 D7)는 코드 갈래와 같은 마감이고 빠른 줄(`FIRST`)에 넣지 않는다. `doc`(관제소 문서·매뉴얼,
 # 이슈 #2203)은 본문 색인을 묶음마다 따로 묻는다 — `text` 와 같은 마감이다.
+# 본문 색인을 읽는 셋(text·doc·talk)의 마감. 30ms 였는데(계획 결정 9) 색인이 3.4GB 로 자라 혼자 돌아도 text 가 p95 46ms,
+# 최대 60ms 라 사람이 친 말의 28%에서 행이 빠졌다. 100ms 면 3~5% 이고 목록 완성 p95 는 180ms 다(이슈 #20443 실측, 2026-12-15).
+# 먼저 온 조각은 먼저 그려지므로 이 값이 첫 행을 늦추지 않는다. 다시 재는 법은 `tests/live/search_bench.py http`.
+INDEX_MS = 100
 CONTRIBUTORS = (
     Contributor("jump", 50, _jump),
     Contributor("name", 20, _name),
-    Contributor("text", 30, _text),
-    Contributor("doc", 30, _doc),
-    Contributor("talk", 30, _talk),
+    Contributor("text", INDEX_MS, _text),
+    Contributor("doc", INDEX_MS, _doc),
+    Contributor("talk", INDEX_MS, _talk),
     Contributor("session", 150, _session),
     Contributor("code", 250, _code),
     Contributor("branch", 250, _branch),

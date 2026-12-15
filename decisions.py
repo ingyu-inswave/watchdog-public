@@ -440,6 +440,32 @@ def _carried_to_ref(conn, to_id):
     return f"{target['issue_id']}.{target['seq']}"
 
 
+def _moved(conn, did):
+    """팀으로 올라간 이슈의 옛 결정이면 팀 이슈 쪽 결정 행, 아니면 None(이슈 #20431). 이미 나간 알림과 열어 둔 화면은 옛 번호를
+    든다 — 답·밀어두기·링크가 여기로 새 행을 찾는다. 판정이 깨지면 종전 길로 간다."""
+    try:
+        import teampromote  # 지연 import — teampromote 가 이 모듈을 부른다
+        return teampromote.moved_decision(conn, did)
+    except Exception as e:  # noqa: BLE001
+        print(f"[decisions] 옮겨 간 결정 판정 실패 {did}: {e}", file=sys.stderr, flush=True)
+        return None
+
+
+def _moved_issue(conn, iid):
+    """팀으로 올라간 옛 번호면 새 번호, 아니면 None — 여러 건 답이 쓴다(`_moved` 와 같은 까닭)."""
+    try:
+        import teampromote  # 지연 import — `_moved` 와 같다
+        return teampromote.promoted_to(conn, iid)
+    except Exception as e:  # noqa: BLE001
+        print(f"[decisions] 올라간 이슈 판정 실패 #{iid}: {e}", file=sys.stderr, flush=True)
+        return None
+
+
+def _moved_closed(row):
+    return (f"이 결정은 팀 이슈 {row['issue_id']}.{row['seq']} 로 옮겨 갔고 그쪽은 이미 답했거나 닫혔다 — 이 답은 저장하지 "
+            f"않았다. {row['issue_id']}.{row['seq']} 를 열어 확인한다")
+
+
 def _read_answer(row, form, *, has_img=False):
     """답 칸(`opt`·`sq`·`b0`…·`note`·`text`) → (거절 글 또는 None, 보기 번호 또는 None, 글). 한 건 답(`handle_answer`)과
     여러 건 답(`handle_answers`)이 이 검사 하나를 쓴다. `has_img` 면 글도 번호도 없는 답(그림만)을 받는다."""
@@ -524,12 +550,24 @@ def handle_answer(did, form, files=()):
     오타 제출이 결정을 닫는 자리를 만들면 판정이 다시 못 믿을 것이 된다.
 
     `files` 는 multipart 답의 그림 파트 [{'filename', 'data'}] 다(이슈 #2394). 그림만 있는 답도 받는다. 그림은 다른
-    검사를 다 지난 뒤에 이슈 첨부로 저장하고 답 글 끝에 경로 꼬리(`answer_images_suffix`)를 붙인다."""
+    검사를 다 지난 뒤에 이슈 첨부로 저장하고 답 글 끝에 경로 꼬리(`answer_images_suffix`)를 붙인다.
+
+    팀으로 올라간 이슈의 옛 결정이면 팀 이슈 쪽 결정에 답한다(이슈 #20431). 그쪽이 이미 닫혔으면 덮지 않고 409 로 알린다 —
+    같은 답을 다시 보낸 것(올리기가 오래 걸려 다시 누른 답)이면 받은 것으로 친다."""
     conn = tracker.connect()
     try:
         row = tracker.get_decision(conn, did)
         if row is None:
             return 404, "그런 결정이 없다", None
+        moved = _moved(conn, did)
+        if moved is not None:
+            did, row = moved["id"], moved
+            if row["state"] != "open":
+                err, opt, text = _read_answer(row, form)
+                same = not err and not files and row["answer"] == (text or _answer_label(row, opt, text))
+                if same and row["state"] == "answered":
+                    return 200, "", _back(form, did, row["issue_id"])
+                return 409, _moved_closed(row), None
         if row["state"] == "carried":
             # 최종 리뷰 finding 2 — 이월된 행에 답하면 부모 결정은 답이
             # 찍히는데 자식 이슈에 넘어간 사본은 여전히 open 이라, 같은
@@ -556,7 +594,9 @@ def handle_answer(did, form, files=()):
         tail = answer_images_suffix(imgs)
         if opt is None and not text:
             text = IMAGE_ONLY_TEXT
-        saved = _save_answer(conn, row, opt, text, by=by, tail=tail)
+        saved = _save_answer(conn, row, opt, text, by=by, tail=tail, expect_state="open" if moved is not None else None)
+        if moved is not None and not saved:
+            return 409, _moved_closed(row), None
         _clear_soon()
         import sessionlist  # 지연 import — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
         sessionlist.drop_list_cache()
@@ -640,9 +680,10 @@ def _promote_ask(conn, did):
         return False
 
 
-def _bulk_row(conn, iid, did):
-    """여러 건 답의 결정 한 행 — (행 또는 None, 거절 글). 이 이슈의 열린 결정만 받는다."""
-    row = tracker.get_decision(conn, did)
+def _bulk_row(conn, iid, did, *, moved=False):
+    """여러 건 답의 결정 한 행 — (행 또는 None, 거절 글). 이 이슈의 열린 결정만 받는다. `moved` 면 화면이 옛 번호의 것이라
+    `did` 를 팀 이슈 `iid` 쪽 결정으로 바꿔 읽는다 — 돌려주는 행의 id 가 `did` 와 다르다."""
+    row = (_moved(conn, did) if moved else None) or tracker.get_decision(conn, did)
     if row is None or row["issue_id"] != iid:
         return None, "이 이슈의 결정이 아니다"
     if row["state"] != "open":
@@ -716,13 +757,15 @@ def handle_accept_proposals(iid, form):
     try:
         if tracker.get(conn, iid) is None:
             return 404, {"error": f"없는 이슈다: #{iid}"}, None
-        ok, fail, addrs, opts = [], [], [], []
+        to = _moved_issue(conn, iid)          # 열어 둔 옛 화면 — 팀 이슈 쪽 결정에 답한다(이슈 #20431)
+        at = to or iid
+        ok, saved, fail, addrs, opts = [], [], [], [], []
         for it in items:
             did_s, _, val = str(it).partition(":")
             if not did_s.isdecimal() or len(did_s) > 12:
                 continue                      # 형식 밖 — 결정 id 가 없으니 돌려줄 자리도 없다
             did = int(did_s)
-            row, why = _bulk_row(conn, iid, did)
+            row, why = _bulk_row(conn, at, did, moved=to is not None)
             if row is None:
                 fail.append({"id": did, "why": why})
                 continue
@@ -742,21 +785,22 @@ def handle_accept_proposals(iid, form):
             if not match:
                 fail.append({"id": did, "why": "화면이 본 제안과 지금 제안이 다르다 — 다시 열어 확인한다"})
                 continue
-            why = _bulk_store(conn, did, lambda: tracker.answer_decision(conn, did, answer=answer, answer_opt=opt,
+            why = _bulk_store(conn, did, lambda: tracker.answer_decision(conn, row["id"], answer=answer, answer_opt=opt,
                                                                          by="user", expect_state="open"))
             if why:
                 fail.append({"id": did, "why": why})
                 continue
             ok.append(did)
+            saved.append(row["id"])
             opts.append(opt)
             addrs.append(f'{row["issue_id"]}.{row["seq"]}')
         if ok:
-            _answer_log(conn, iid, f'[모두 제안대로] {len(ok)}건 — {" · ".join(addrs)}')
-        resume = _bulk_after(conn, iid, ok)
-        left = len(tracker.unanswered_decisions(conn, iid))
+            _answer_log(conn, at, f'[모두 제안대로] {len(ok)}건 — {" · ".join(addrs)}')
+        resume = _bulk_after(conn, at, saved)
+        left = len(tracker.unanswered_decisions(conn, at))
     finally:
         conn.close()
-    return 200, {"ok": ok, "fail": fail, "open_left": left, "resume": resume}, _bulk_loc(form, iid, fail)
+    return 200, {"ok": ok, "fail": fail, "open_left": left, "resume": resume}, _bulk_loc(form, at, fail)
 
 
 def handle_answers(iid, form):
@@ -779,9 +823,11 @@ def handle_answers(iid, form):
     try:
         if tracker.get(conn, iid) is None:
             return 404, {"error": f"없는 이슈다: #{iid}"}, None
+        to = _moved_issue(conn, iid)          # 열어 둔 옛 화면 — 팀 이슈 쪽 결정에 답한다(이슈 #20431)
+        at = to or iid
         ok, fail, picked, new = [], [], [], None
         for did in ids:
-            row, why = _bulk_row(conn, iid, did)
+            row, why = _bulk_row(conn, at, did, moved=to is not None)
             if row is not None:
                 head = f"d{did}_"
                 why, opt, text = _read_answer(row, {k[len(head):]: v for k, v in form.items() if k.startswith(head)})
@@ -791,17 +837,18 @@ def handle_answers(iid, form):
                 fail.append({"id": did, "why": why})
             else:
                 ok.append(did)
-                picked.append((did, opt))
+                picked.append((row["id"], opt))
         # 올리기 결정(이슈 #20080) — 한 건 답과 같은 판정(요청 출처). 답을 **모두 저장한 뒤** 판정한다: 고리 안에서 올리면
         # 옛 번호가 봉해진 뒤 저장한 답은 옛 행에만 남고 새 팀 사본에 가지 않는다(대응표에 오른 행은 다시 보내지 않는다).
         # 올리기 결정이 아닌 것은 `promote_on_answer` 가 그대로 지나간다 — 실제로 오르는 것은 그 하나다.
         for did, opt in picked:
             new = _promote_on_answer(conn, did, opt, "user") or new
-        resume = _bulk_after(conn, new or iid, ok, dids=_new_dids(conn, ok) if new else None)
-        left = len(tracker.unanswered_decisions(conn, new or iid))
+        saved = [d for d, _opt in picked]
+        resume = _bulk_after(conn, new or at, saved, dids=_new_dids(conn, saved) if new else None)
+        left = len(tracker.unanswered_decisions(conn, new or at))
     finally:
         conn.close()
-    loc = _bulk_loc(form, new or iid, fail)
+    loc = _bulk_loc(form, new or at, fail)
     if fail and "nx=refused" not in loc:
         loc += ("&" if "?" in loc else "?") + "nx=refused"
     return 200, {"ok": ok, "fail": fail, "open_left": left, "resume": resume}, loc
@@ -995,9 +1042,10 @@ def handle_defer(did, form):
         return 400, "on 은 1(밀어두기) 또는 0(되올리기)이다", None
     conn = tracker.connect()
     try:
-        row = tracker.get_decision(conn, did)
+        row = _moved(conn, did) or tracker.get_decision(conn, did)     # 옛 카드면 팀 이슈 쪽 결정(이슈 #20431)
         if row is None:
             return 404, "그런 결정이 없다", None
+        did = row["id"]
         was = bool(row["deferred_at"])
         if not tracker.defer_decision(conn, did, on == "1"):
             return 409, "이미 답했거나 닫힌 결정이다 — 밀어 둘 것이 없다", None
@@ -1032,6 +1080,10 @@ def handle_reopen(did, form):
             return 409, (
                 f"이 결정은 {_carried_to_ref(conn, row['carried_to'])} 로 "
                 "이월됐다 — 그쪽에서 되돌려라"), None
+        to = _moved_issue(conn, row["issue_id"])
+        if to is not None:
+            # 옛 번호에서 되살리면 같은 물음이 또 두 장이 된다(이슈 #20431) — 결정은 팀 이슈가 든다.
+            return 409, f"이 이슈는 팀 이슈 #{to} 로 올라가 옛 결정을 되돌릴 수 없다 — #{to} 에서 새로 묻는다", None
         if row["state"] in ("expired", "dropped"):
             issue = tracker.get(conn, row["issue_id"])
             if issue is None or issue["state"] == "done":
@@ -2194,7 +2246,8 @@ def focus_redirect(q):
         return None
     conn = tracker.connect()
     try:
-        row = tracker.get_decision(conn, did)
+        row = _moved(conn, did) or tracker.get_decision(conn, did)     # 이미 나간 알림은 옛 번호를 든다(이슈 #20431)
+        did = row["id"] if row is not None else did
         peek = _peek_for(conn, row["issue_id"]) if row is not None and row["state"] != "open" else ""
     finally:
         conn.close()
@@ -2458,7 +2511,8 @@ def render_page(token, q):
                                r["seq"]), reverse=True)
         # 팀 이슈의 서버에 간 결정은 되돌리기가 거절된다(이슈 #2294 판 C 3.3) — 되돌림 단추를 그리지 않는다.
         locked_reverts = {r["id"] for r in reverts
-                          if tracker.team_locked(conn, "issue_decision", r["issue_id"], r["id"])}
+                          if tracker.team_locked(conn, "issue_decision", r["issue_id"], r["id"])
+                          or _moved_issue(conn, r["issue_id"]) is not None}
         # 최종 리뷰 finding 2 — `all` 보기에 섞이는 `carried` 행의 이월
         # 주소를 conn 이 살아 있는 여기서 미리 구한다(닫힌 뒤엔 못 뗀다).
         # `f=""`(열림) 보기는 rows 가 늘 open 이라 이 목록이 비고, 렌더

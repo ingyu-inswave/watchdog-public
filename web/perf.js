@@ -24,6 +24,18 @@ function size(b) {
 }
 function rate(b) { return b == null || isNaN(b) ? '—' : size(b) + '/s'; }
 function core1(v) { return v == null ? '—' : (v / 100).toFixed(1); }
+/* 이슈별 보기 줄의 이슈 번호 — 이슈 줄과 번호 아는 머지 게이트 줄만(`kind`·`iid` 는 서버가 단다). 없으면 null */
+function issueId(r) { return r && (r.kind === 'issue' || r.kind === 'gate') && r.iid != null ? +r.iid : null; }
+/* 기다림 줄 「가장 많이 쓰는 것」 — 이름별은 이름 둘, 이슈별은 이슈 둘(「그 밖」은 누가 쓰는 것이 아니라 뺀다). 글은 이미 esc 된 조각 */
+function topUsers(P) {
+  if (!P || P.state !== 'ready') return '';
+  var rows = P.rows || [];
+  if (P.view === 'issue') rows = rows.filter(function (r) { return r.kind !== 'other'; });
+  else if (P.view !== 'name') return '';
+  return sortRows(rows, 'cpu').slice(0, 2).map(function (r) { return '<b>' + esc(pname(r.name)) + '</b> ' + core1(r.cpu) + '코어'; }).join(' · ');
+}
+function issueHref(n) { return (window.WD_BASE || '') + '/issues/' + n; }
+function nextView(v) { return v === 'name' ? 'one' : v === 'one' ? 'issue' : 'name'; }
 function pname(n) { return /^\d+\.\d+\.\d+$/.test(n || '') ? 'claude ' + n : String(n == null ? '' : n); }
 function pct1(v) { return v == null ? '—' : v.toFixed(v < 10 ? 1 : 0) + '%'; }
 function r1(v) { return Math.round(v * 10) / 10; }
@@ -140,7 +152,7 @@ function sortRows(rows, key) {
 }
 
 window.wdPerf = {pure: {size: size, rate: rate, core1: core1, pname: pname, cmdHtml: cmdHtml, dots: dots, grid: grid, waitText: waitText,
-                        memParts: memParts, swapLine: swapLine, sortRows: sortRows, topoText: topoText}};
+                        memParts: memParts, swapLine: swapLine, sortRows: sortRows, topoText: topoText, issueId: issueId, topUsers: topUsers, nextView: nextView, issueHref: issueHref}};
 if (typeof document === 'undefined') return;
 
 /* ── 화면 ── */
@@ -173,8 +185,7 @@ function graph(key, hist, o, label, fmt) {
 /* 기다림 줄(K9) — 한 줄: 아이콘 · 첫 글 · 기다린 시간 셋 · 가장 많이 쓰는 것 둘 · 멈춤 */
 function waitLine() {
   var p = D.psi, w = waitText(p, D.cpu, lim('psi'));
-  var P = D.procs || {}, top = P.state === 'ready' && P.view === 'name'
-    ? sortRows(P.rows || [], 'cpu').slice(0, 2).map(function (r) { return '<b>' + esc(pname(r.name)) + '</b> ' + core1(r.cpu) + '코어'; }).join(' · ') : '';
+  var top = topUsers(D.procs);
   var l2 = p ? '지난 10초 일이 기다린 시간 CPU <b class="num">' + pct1(p.cpu) + '</b> · 메모리 <b class="num">' + pct1(p.memory)
       + '</b> · 디스크 <b class="num">' + pct1(p.io) + '</b> (' + lim('psi') + '% 넘으면 모자람)'
     : '일이 기다린 시간은 이 기계에서 못 읽는다';
@@ -324,7 +335,8 @@ function procPanel() {
     + '<th>명령줄' + (one ? '' : ' <span class="mut">— 가장 많이 쓰는 하나</span>') + '</th>'
     + th('cpu', 'CPU 코어 · 합 ' + core1(P.sum_cpu), '152px') + th('rss', '메모리', '88px') + '</tr></thead>';
   var body = rows.map(function (r) {
-    var open = openKey === r.key, name = esc(pname(r.name)) + (!one && r.n > 1 ? '<span class="cnt">×' + r.n + '</span>' : '');
+    var iid = issueId(r), label = esc(pname(r.name));
+    var open = openKey === r.key, name = (iid != null ? '<a class="iss" href="' + esc(issueHref(iid)) + '" title="' + label + ' — 이슈 열기">' + label + '</a>' : label) + (!one && r.n > 1 ? '<span class="cnt">×' + r.n + '</span>' : '');
     return '<tr class="prow" tabindex="0" data-key="' + esc(r.key) + '" aria-expanded="' + open + '" title="' + esc(r.cmd) + '">'
       + (one ? '<td class="n c-pid">' + r.pid + '</td>' : '')
       + '<td class="c-name">' + name + '</td><td class="c-cmd"><code>' + cmdHtml(r.cmd, r.comm) + '</code></td>'
@@ -337,7 +349,8 @@ function procPanel() {
   var left = Math.min(40, rows.length + (P.more || 0)) - rows.length;
   return head + '<span class="meta num">' + P.count + '개 · ' + hms(P.at) + ' 값</span></div>'
     + '<div class="ptool"><div class="seg" role="group" aria-label="보는 법 (v)">'
-    + '<button type="button" data-view="name" aria-pressed="' + !one + '">이름별</button><button type="button" data-view="one" aria-pressed="' + one + '">프로세스별</button>'
+    + '<button type="button" data-view="name" aria-pressed="' + (view === 'name') + '">이름별</button><button type="button" data-view="one" aria-pressed="' + one + '">프로세스별</button>'
+    + '<button type="button" data-view="issue" aria-pressed="' + (view === 'issue') + '">이슈별</button>'
     + '</div><span class="meta">CPU 코어 1.0 = 논리 CPU 하나를 다 씀 (전체 ' + ncpu + ') · 행을 누르면 명령줄 전체</span></div>'
     + '<table class="pt' + (one ? ' one' : '') + '">' + thead + '<tbody>' + body + '</tbody></table>'
     + (left > 0 && !more ? '<button class="pf-btn" type="button" id="pf-more">' + icon('expand_more') + '더 보기 ' + left + '개</button>' : '');
@@ -450,7 +463,7 @@ function toggleRow(key) {
     openKey = openKey === key ? null : key;
     draw(true);
   }
-  if (openKey && view === 'name') { forceRows = true; pull(); }   // 묶음 안 다섯을 바로 받아 채운다
+  if (openKey && view !== 'one') { forceRows = true; pull(); }   // 묶음 안 다섯을 바로 받아 채운다
 }
 function closeRow() {
   if (sheetOpen && window.esqSheet) { window.esqSheet.close(); return true; }
@@ -470,6 +483,7 @@ function togglePause() {
 root.addEventListener('click', function (e) {
   var t = e.target.closest && e.target.closest('[data-view],[data-sort],#pf-pause,#pf-more,tr.prow');
   if (!t || !root.contains(t)) return;
+  if (e.target.closest('a.iss')) return;       // 이슈 링크는 줄을 펼치지 않고 그대로 간다
   if (t.dataset.view) setView(t.dataset.view);
   else if (t.dataset.sort) setSort(t.dataset.sort);
   else if (t.id === 'pf-pause') togglePause();
@@ -513,7 +527,7 @@ window.addEventListener('keydown', function (e) {
       && !document.body.classList.contains('hk-g')) {
     var c = letter(e);
     if (c === 'p') { togglePause(); done = true; }
-    else if (c === 'v') { setView(view === 'name' ? 'one' : 'name'); done = true; }
+    else if (c === 'v') { setView(nextView(view)); done = true; }
     else if (c === 'c') { setSort('cpu'); done = true; }
     else if (c === 'm') { setSort('rss'); done = true; }
   }

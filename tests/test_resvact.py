@@ -263,7 +263,7 @@ def test_a_past_day_is_not_kept(conn, place):
 
 
 @pytest.mark.parametrize("scene,why", [
-    ("done", "닫힌 이슈다"), ("hold", "사람이 보류했다"), ("coord", "조정 이슈는"), ("frag", "의 조각은"), ("migrate", "옮기는 중이다")])
+    ("done", "닫힌 이슈다"), ("hold", "사람이 보류했다"), ("coord", "조정 이슈는"), ("frag", "의 하위 이슈는"), ("migrate", "옮기는 중이다")])
 def test_issues_that_cannot_be_booked(conn, scene, why):
     tags = {"coord": tracker.COORD_TAG, "migrate": tracker.MIGRATE_HOLD_TAG}.get(scene, "")
     parent = _issue(conn, tags=tracker.COORD_TAG) if scene == "frag" else None

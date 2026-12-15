@@ -101,7 +101,7 @@ def _no_delivery_outside_the_console(monkeypatch):
 @pytest.fixture
 def frag(conn, clock):              # conn — conftest 의 임시 DB 연결
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    fid = tracker.create(conn, "조각", size="S", parent_id=cid)
+    fid = tracker.create(conn, "하위 이슈", size="S", parent_id=cid)
     return cid, fid
 
 
@@ -131,7 +131,7 @@ def _live(sid, status="idle"):
 
 
 def _bind(conn, iid, sid=SID):
-    tracker.add_session(conn, iid, "조각", claude_sid=sid, bg_id=sid[:8])
+    tracker.add_session(conn, iid, "하위 이슈", claude_sid=sid, bg_id=sid[:8])
 
 
 # ── 15분 · 1회 · 알림 ────────────────────────────────────────────────────────
@@ -156,11 +156,11 @@ def test_a_merged_open_fragment_without_a_session_stalls_once_after_15_minutes(
     # 조정자에게 가는 우편 줄과 조정 이슈 로그가 「멈춤」으로 읽힌다
     ev = tracker.coord_events_pending(conn)
     assert [e["kind"] for e in ev] == ["stall"] and "멈춤" in coord.event_line(ev[0])
-    assert tracker.logs(conn, cid)[0]["text"].startswith(f"[조정 사건] 조각 #{fid} 멈춤 — 머지 요청")
+    assert tracker.logs(conn, cid)[0]["text"].startswith(f"[조정 사건] 하위 이슈 #{fid} 멈춤 — 머지 요청")
     # 사람 알림 한 번 — 지시문의 「사람 알림은 관제소가 이미 보냈다」가 사실이 되는 자리
     assert len(probe.alerts) == 1
     kind, title, kw = probe.alerts[0]
-    assert (kind, title) == ("coord", f"🧭 조각 #{fid} 이 머지 뒤 멈췄다")
+    assert (kind, title) == ("coord", f"🧭 조정 하위 이슈 #{fid} 이 머지 뒤 멈췄다")
     assert kw["url"] == f"{coord.OPS_SVC_BASE}/issues/{fid}"
     assert (kw["prio"], kw["issue_id"], kw["tags"], kw["dedup"]) == (
         4, fid, ["compass"], f"coord-stall:{fid}:{rid}")
@@ -179,8 +179,8 @@ def test_the_next_checks_do_not_repeat_the_stall(conn, clock, probe, frag):
 
 def test_each_fragment_is_judged_on_its_own(conn, clock, probe):
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    f1 = tracker.create(conn, "조각1", size="S", parent_id=cid)
-    f2 = tracker.create(conn, "조각2", size="S", parent_id=cid)
+    f1 = tracker.create(conn, "하위 이슈1", size="S", parent_id=cid)
+    f2 = tracker.create(conn, "하위 이슈2", size="S", parent_id=cid)
     _merge(conn, f1, "worktree-a")
     _merge(conn, f2, "worktree-b")
     _bind(conn, f2, SID2)
@@ -309,7 +309,7 @@ def _child_of_ordinary(conn, cid, fid):
 
 def _grandchild(conn, cid, fid):
     """조각의 자식(손자)은 조각이 아니다 — 판정은 직접 부모의 조정 태그뿐이다."""
-    kid = tracker.create(conn, "조각의 후속", size="S", parent_id=fid)
+    kid = tracker.create(conn, "하위 이슈의 후속", size="S", parent_id=fid)
     _merge(conn, kid)
     return kid
 
@@ -458,8 +458,8 @@ def test_siblings_that_stall_together_are_each_reported(conn, clock, probe):
     동시에 돈다, coordinator.md). 같은 점검 안에서 앞 조각이 방금 쓴 사건의 `created` 가 뒤 조각의 문턱(그 조각 머지
     요청의 `updated`) 이상이라, 조각을 안 가르면 뒤 조각이 이미 알렸다고 친다."""
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    f1 = tracker.create(conn, "조각1", size="S", parent_id=cid)
-    f2 = tracker.create(conn, "조각2", size="S", parent_id=cid)
+    f1 = tracker.create(conn, "하위 이슈1", size="S", parent_id=cid)
+    f2 = tracker.create(conn, "하위 이슈2", size="S", parent_id=cid)
     _merge(conn, f1, "worktree-a")
     _merge(conn, f2, "worktree-b")
     _check(conn, clock, probe, 0)
@@ -566,8 +566,8 @@ def test_a_raising_human_alert_keeps_the_event_and_the_other_fragments(conn, clo
     journal 에 찍을 줄을 잃는다(tick.py 는 자기 `except Exception` 으로 받으므로 뒤 블록인 찌르기는 그대로 돈다).
     사건 행이 중복 억제라 그 알림은 다시 시도하지 않는다."""
     cid = tracker.create(conn, "큰 일", size="L", tags="조정")
-    f1 = tracker.create(conn, "조각1", size="S", parent_id=cid)
-    f2 = tracker.create(conn, "조각2", size="S", parent_id=cid)
+    f1 = tracker.create(conn, "하위 이슈1", size="S", parent_id=cid)
+    f2 = tracker.create(conn, "하위 이슈2", size="S", parent_id=cid)
     _merge(conn, f1, "worktree-a")
     _merge(conn, f2, "worktree-b")
 
@@ -582,8 +582,8 @@ def test_a_raising_human_alert_keeps_the_event_and_the_other_fragments(conn, clo
     lines = check(15)
     assert [s[0] for s in _stalls(conn)] == [f1, f2]                        # 알림이 터진 조각의 사건도 우편에 남는다
     eid = conn.execute("SELECT id FROM coord_event WHERE frag_issue=? AND kind='stall'", (f1,)).fetchone()[0]
-    assert len(lines) == 2 and lines[0] == f"조각 #{f1} 멈춤 사건 #{eid} — 사람 알림 실패: {said}"
-    assert f"조각 #{f2}" in lines[1] and "사람 알림 보냄" in lines[1]
+    assert len(lines) == 2 and lines[0] == f"조정 하위 이슈 #{f1} 멈춤 사건 #{eid} — 사람 알림 실패: {said}"
+    assert f"하위 이슈 #{f2}" in lines[1] and "사람 알림 보냄" in lines[1]
     assert [a[2]["issue_id"] for a in probe.alerts] == [f2]
     assert check(20) == [] and [a[2]["issue_id"] for a in probe.alerts] == [f2]
 
@@ -693,7 +693,7 @@ def test_the_default_alert_is_a_real_notification(conn, clock, probe, frag):
     assert len(rows) == 1
     r = rows[0]
     assert (r["title"], r["prio"], r["issue_id"], r["dedup"]) == (
-        f"🧭 조각 #{fid} 이 머지 뒤 멈췄다", 4, fid, f"coord-stall:{fid}:{rid}")
+        f"🧭 조정 하위 이슈 #{fid} 이 머지 뒤 멈췄다", 4, fid, f"coord-stall:{fid}:{rid}")
     assert r["url"] == f"{coord.OPS_SVC_BASE}/issues/{fid}" and f"#{rid}" in r["body"]
 
 
@@ -719,7 +719,7 @@ def test_tick_main_runs_the_stall_check_guarded_and_right_before_the_poke():
     poke = [(i, t) for i, t in tries if any(calls(s, "poke_coord_mail") for s in t.body)]
     assert len(stall) == 1 and len(poke) == 1
     handlers = stall[0][1].handlers
-    assert any("멈춘 조각 감시 실패" in ast.unparse(h) for h in handlers)
+    assert any("멈춘 조정 하위 이슈 감시 실패" in ast.unparse(h) for h in handlers)
     assert [ast.unparse(h.type) if h.type is not None else None for h in handlers] == ["Exception"], \
         "멈춤 감시 try 는 옆 블록들처럼 `except Exception` 하나로 받아야 한다(좁히면 sqlite3 오류가 main() 을 죽인다)"
     assert not any(isinstance(n, (ast.Raise, ast.Return)) for h in handlers for n in ast.walk(h)), \
@@ -769,7 +769,7 @@ def test_a_fragment_closed_as_its_refusal_says_releases_the_waiting_fragment(con
     기다리던 조각을 「안 닫힘」으로 거절하고, 닫은 뒤에야 풀린다. 그래서 이미 머지된 조각의 닫힘도 사건으로 우편에 들어야
     조정자가 띄울 차례를 안다 — 빼먹으면 형제는 풀렸는데 아무도 모른다(#863 꼴). 우편 차례는 머지·발견·닫힘이고, 닫힘
     본문 끝은 조정자 지시문의 닫힘 줄이 읽는 `머지 요청 merged(…)` 다."""
-    cid, (f1, f2) = _plan(conn, [("조각1", "—", "opus·high", "발사"), ("조각2", "#{0}", "opus·high", "대기")])
+    cid, (f1, f2) = _plan(conn, [("하위 이슈1", "—", "opus·high", "발사"), ("하위 이슈2", "#{0}", "opus·high", "대기")])
     tracker.update(conn, f1, state="doing")
     tracker.add_session(conn, f1, "i1x1", bg_id="abcd1234", auto_next=0)
     _merged_with_event(conn, f1)
@@ -795,7 +795,7 @@ def test_a_stalled_fragment_closed_by_the_coordinator_releases_the_waiting_fragm
     """멈춤 결정 1) 로 조정자가 닫는 조각도 머지가 닫힘보다 먼저다 — 멈춤은 「머지 뒤」다. 닫힘 사건이 우편에 들어야 조정자가
     지시문의 닫힘 줄대로 기다리던 조각을 띄우고, 그 조각의 `coord-launch` 판정은 닫힌 뒤 풀린다. 닫힌 조각은 다음 점검의
     후보가 아니라서 시계에서도 빠진다."""
-    cid, (f1, f2) = _plan(conn, [("조각1", "—", "opus·high", "발사"), ("조각2", "#{0}", "opus·high", "대기")])
+    cid, (f1, f2) = _plan(conn, [("하위 이슈1", "—", "opus·high", "발사"), ("하위 이슈2", "#{0}", "opus·high", "대기")])
     tracker.update(conn, f1, state="doing")
     _merged_with_event(conn, f1)
     _check(conn, clock, probe, 0)
@@ -834,11 +834,11 @@ def test_role_prompt_tells_the_coordinator_what_to_do_with_a_stall():
     hits = [ln for ln in m.group(1).splitlines() if ln.startswith("  - 멈춤 → 「막힘」")]
     assert len(hits) == 1, "「굴리기」 사건 목록에 멈춤 줄이 하나 있어야 한다"
     line = hits[0]
-    assert "사람 알림은 관제소가 이미 보냈다" in line and "[결정 필요] 조각 #M 멈춤 — " in line
+    assert "사람 알림은 관제소가 이미 보냈다" in line and "[결정 필요] 하위 이슈 #M 멈춤 — " in line
     # 멈춤 결정 문안은 관제소가 받을 때 거는 결정 글 검사를 통과해야 한다(이슈 #1498) — 아니면 조정자가 올릴 때마다 거절된다
-    asks = re.findall(r'"(\[결정 필요\] 조각 #M 멈춤[^"]*)"', line)
+    asks = re.findall(r'"(\[결정 필요\] 하위 이슈 #M 멈춤[^"]*)"', line)
     assert len(asks) == 1 and decisions.lint_decision(asks[0]) == [], asks
-    assert tracker.parse_decision(asks[0])["options"][0].startswith("절단하고 남은 일은 새 조각(안k)으로 — ")
+    assert tracker.parse_decision(asks[0])["options"][0].startswith("절단하고 남은 일은 새 하위 이슈(안k)으로 — ")
     cmds = re.findall(r"`([^`]*/bin/issue-close [^`]*)`", line)
     assert len(cmds) == 1, "멈춤 줄에 issue-close 명령이 하나 있어야 한다"
     argv = [{"<M>": "902", "<요약>": "여기까지"}.get(a, a) for a in shlex.split(cmds[0])[1:]]
@@ -885,14 +885,14 @@ def test_role_prompt_launches_the_waiting_fragments_when_a_merged_fragment_close
     코드에 그대로 있어야 한다."""
     close = _rolling_line("  - 닫힘 → 「닫힘」")
     assert close.startswith("  - 닫힘 → 「닫힘」(본문 끝이 `머지 요청 merged(…)` 면 「머지」).")
-    assert ("머지 요청이 없었거나 이미 머지된 조각이면 그 조각을 기다리던 조각 가운데 의존이 다 풀린 것을 상한 안에서 "
+    assert ("머지 요청이 없었거나 이미 머지된 하위 이슈면 그 하위 이슈를 기다리던 하위 이슈 가운데 의존이 다 풀린 것을 상한 안에서 "
             "띄운다.") in close
-    assert ("머지가 먼저 온 조각은 머지 사건 때 아직 열려 있어 `coord-launch` 가 기다리던 조각을 「#M(안 닫힘)」으로 "
+    assert ("머지가 먼저 온 하위 이슈는 머지 사건 때 아직 열려 있어 `coord-launch` 가 기다리던 하위 이슈를 「#M(안 닫힘)」으로 "
             "거절하므로, 띄울 때는 이 닫힘이다.") in close
     assert _gate_says("(안 닫힘)"), "launch_gate 의 의존 거절에 「(안 닫힘)」이 없다 — 지시문과 판정의 문구가 갈렸다"
     assert close.endswith("머지 요청이 아직 머지 전이면 머지 사건 때 띄운다.")
     stall = _rolling_line("  - 멈춤 → 「막힘」")
-    assert stall.endswith("#M 을 기다리던 조각은 위 「닫힘」 줄대로 띄운다 — 멈춘 조각은 이미 머지됐다.")
+    assert stall.endswith("#M 을 기다리던 하위 이슈는 위 「닫힘」 줄대로 띄운다 — 멈춘 하위 이슈는 이미 머지됐다.")
 
 
 def test_role_prompt_holds_a_waiting_fragment_behind_a_finding_it_needs():
@@ -902,14 +902,14 @@ def test_role_prompt_holds_a_waiting_fragment_behind_a_finding_it_needs():
     번에 오면 발견부터 반영하고 띄우는 일은 그 뒤다 — 차례가 거꾸로면 붙들 칸을 쓰기 전에 띄운다. 멈춤 결정 1) 로 조정자가
     닫는 조각의 남은 일에도 같은 규칙을 쓴다(발견 사건 없이 오는 잔여다)."""
     head = _rolling_line("- 사건이 오면 원장을 **먼저** 쓴다.")
-    assert head.endswith("사건이 한 번에 여럿 오면 발견부터 원장에 반영하고, 닫힘과 머지로 조각을 띄우는 일은 그 뒤에 한다.")
+    assert head.endswith("사건이 한 번에 여럿 오면 발견부터 원장에 반영하고, 닫힘과 머지로 하위 이슈를 띄우는 일은 그 뒤에 한다.")
     finding = _rolling_line("  - 발견 → ")
-    assert "그 일이 아직 「대기」인 조각의 전제이면 그 대기 조각의 의존 칸에도 그 `안k` 를 더한다." in finding
-    assert ("`coord-launch` 는 이슈가 아닌 `안k` 의존을 「아직 이슈가 아니다」로 거절하므로 이 한 칸이 대기 조각을 "
+    assert "그 일이 아직 「대기」인 하위 이슈의 전제이면 그 대기 하위 이슈의 의존 칸에도 그 `안k` 를 더한다." in finding
+    assert ("`coord-launch` 는 이슈가 아닌 `안k` 의존을 「아직 이슈가 아니다」로 거절하므로 이 한 칸이 대기 하위 이슈를 "
             "붙든다.") in finding
     assert _gate_says("아직 이슈가 아니다"), "launch_gate 의 의존 거절에 「아직 이슈가 아니다」가 없다"
     stall = _rolling_line("  - 멈춤 → 「막힘」")
-    assert ("닫은 뒤 남은 일이 대기 조각의 전제이면 아래 「발견」 줄처럼 그 일의 `안k` 를 대기 조각의 의존 칸에 먼저 "
+    assert ("닫은 뒤 남은 일이 대기 하위 이슈의 전제이면 아래 「발견」 줄처럼 그 일의 `안k` 를 대기 하위 이슈의 의존 칸에 먼저 "
             "더하고,") in stall
 
 
@@ -924,13 +924,13 @@ def test_role_prompt_asks_right_away_for_a_draft_that_holds_a_waiting_fragment()
     선택지 셋이 서는지 잰다 — 셋째 「버린다」의 답을 「아직 이슈가 아니다」 줄의 버림 갈래가 받는다. 표식 명령은 진짜 CLI
     파서에, 로그 명령은 `bin/issue-log` 가 받는 인자 꼴(번호 하나와 글 한 줄)에 넣는다."""
     finding = _rolling_line("  - 발견 → ")
-    assert "새 조각이 필요하면 원장에 `안k`(계획)로 올린다." in finding
-    assert ("대기 조각을 붙든 `안k` 와 합격선 안의 새 일은 묻지 않고 스스로 승인한다: ") in finding
-    assert ("L 이거나 위험하거나 관제소가 거절하면, 또는 도는 조각의 합격선에 넣거나 버리자고 권할 때는 결정으로 "
+    assert "새 하위 이슈가 필요하면 원장에 `안k`(계획)로 올린다." in finding
+    assert ("대기 하위 이슈를 붙든 `안k` 와 합격선 안의 새 일은 묻지 않고 스스로 승인한다: ") in finding
+    assert ("L 이거나 위험하거나 관제소가 거절하면, 또는 도는 하위 이슈의 합격선에 넣거나 버리자고 권할 때는 결정으로 "
             "묻는다:") in finding
-    assert ("다른 조각이 돌지 않으면 너를 깨울 사건이 더 오지 않아, 다음 승인을 기다리면 아무도 묻지 않고 대기 조각은 "
+    assert ("다른 하위 이슈가 돌지 않으면 너를 깨울 사건이 더 오지 않아, 다음 승인을 기다리면 아무도 묻지 않고 대기 하위 이슈는 "
             "「대기」로 남는다.") in finding
-    assert finding.endswith("아무 조각도 붙들지 않는 `안k` 도 같다 — 합격선 안이면 지금 자가 승인하고, 묻는 경우면 "
+    assert finding.endswith("아무 하위 이슈도 붙들지 않는 `안k` 도 같다 — 합격선 안이면 지금 자가 승인하고, 묻는 경우면 "
                             "지금 묻는다.")
     bin_ = re.escape(config.CLI_BIN)
     logs = re.findall(rf"`({bin_}/issue-log <N> \"\[결정 필요\] [^`]*)`", finding)
@@ -942,7 +942,7 @@ def test_role_prompt_asks_right_away_for_a_draft_that_holds_a_waiting_fragment()
     d = tracker.parse_decision(argv[1])
     # 보기마다 결과를 ` — ` 뒤에 단다(이슈 #1498) — 머리는 종전 셋 그대로고, 관제소의 결정 글 검사를 통과한다
     heads = [o.split(" — ")[0] for o in d["options"]]
-    assert (d["title"], heads) == ("새 조각 안k 승인", ["이대로", "고쳐서(무엇을)", "버린다"]), d
+    assert (d["title"], heads) == ("새 하위 이슈 안k 승인", ["이대로", "고쳐서(무엇을)", "버린다"]), d
     assert decisions.lint_decision(argv[1]) == []
     w = _bin("issue-wait-decision").parse_args(["883" if a == "<N>" else a for a in shlex.split(waits[0])[1:]])
     assert (w.iid, w.off, w.err) == (883, False, "")
@@ -953,7 +953,7 @@ def test_role_prompt_names_the_acct_refusal_and_how_to_wake():
     import launchgate
     line = _rolling_line(f"  - 「{launchgate.ACCT_HEAD}」 → ")
     assert "「대기」 그대로" in line and "다음 사건이 오면 다시 부른다" in line
-    assert "issue-wait-decision <N>" in line and "[결정 필요] 조각 #M 계정 여유 기다림" in line
+    assert "issue-wait-decision <N>" in line and "[결정 필요] 하위 이슈 #M 계정 여유 기다림" in line
     refusal = launchgate.held_line(f"{launchgate.ACCT_HEAD}(a1 주간 95%, 기준 90%)", requeued=False)
     assert refusal.startswith(f"{launchgate.HELD_HEAD} {launchgate.ACCT_HEAD}")
 
@@ -970,11 +970,11 @@ def test_role_prompt_leaves_a_draft_hold_until_the_draft_is_approved_or_dropped(
     한다. 줄 끝의 두 사실은 바로 아래 테스트가 진짜 원장 쓰기와 발사 판정으로 잰다."""
     line = _rolling_line("  - 「아직 이슈가 아니다」 → ")
     assert line.startswith("  - 「아직 이슈가 아니다」 → 그 `안k` 가 아직 자가 승인 전이거나 승인을 묻는 중이면 거절 "
-                           "줄이 고치라고 해도 그대로 둔다 — 아래 「발견」 줄대로 대기 조각을 일부러 붙든 칸이다.")
-    assert "승인돼 조각 이슈가 되면 의존 칸의 `안k` 를 `#번호` 로 고친다." in line
-    assert ("버리면(사람이 거절했거나 다른 데서 맡기로 했으면) 그 `안k` 를 대기 조각의 의존 칸에서 지우고, 남은 의존이 "
-            "다 풀렸으면 그 조각을 상한 안에서 `coord-launch` 로 띄운다 — 버림은 닫힘이나 머지 사건이 아니라 결정의 답으로 "
-            "와서, 여기서 안 띄우면 그 조각을 띄울 사건이 따로 오지 않는다.") in line
+                           "줄이 고치라고 해도 그대로 둔다 — 아래 「발견」 줄대로 대기 하위 이슈를 일부러 붙든 칸이다.")
+    assert "승인돼 하위 이슈가 되면 의존 칸의 `안k` 를 `#번호` 로 고친다." in line
+    assert ("버리면(사람이 거절했거나 다른 데서 맡기로 했으면) 그 `안k` 를 대기 하위 이슈의 의존 칸에서 지우고, 남은 의존이 "
+            "다 풀렸으면 그 하위 이슈를 상한 안에서 `coord-launch` 로 띄운다 — 버림은 닫힘이나 머지 사건이 아니라 결정의 답으로 "
+            "와서, 여기서 안 띄우면 그 하위 이슈를 띄울 사건이 따로 오지 않는다.") in line
     assert line.endswith("행만 지우고 의존 칸에 남기면 `issue-ledger` 가 「표에 없다」로 거절하고, 행을 「버림」으로 "
                          "두어도 의존 칸에 남은 `안k` 는 계속 붙든다.")
     assert _gate_says("#번호로 고쳐라"), "launch_gate 의 의존 거절이 더는 고치라고 하지 않는다 — 지시문 줄의 말을 맞춰라"
@@ -984,10 +984,10 @@ def test_a_draft_hold_lifts_only_when_the_draft_leaves_the_dependency_column(con
     """위 지시문 줄 끝의 두 사실을 진짜 원장 쓰기(`handle_ledger_api` — `issue-ledger` 가 부르는 자리)와 `launch_gate` 로
     잰다. 대기 조각의 의존 칸에 남은 `안k` 는 그 행이 「계획」이든 「버림」이든 「아직 이슈가 아니다」로 붙들고, 행만 지우고
     의존 칸에 남기면 원장 쓰기가 「표에 없다」로 거절한다. 의존 칸에서 지워야 풀린다(행은 「버림」으로 두든 지우든)."""
-    cid, (f1,) = _plan(conn, [("조각1", "—", "opus·high", "대기")])
+    cid, (f1,) = _plan(conn, [("하위 이슈1", "—", "opus·high", "대기")])
 
     def write(dep, draft_state):
-        rows = [f"| #{f1} | 조각1 | {dep} | claude-home:a | opus·high | 대기 |"]
+        rows = [f"| #{f1} | 하위 이슈1 | {dep} | claude-home:a | opus·high | 대기 |"]
         if draft_state:
             rows.append(f"| 안2 | 남은 일 | — | claude-home:b | opus·high | {draft_state} |")
         return issues.handle_ledger_api(cid, TABLE_HEAD + "\n".join(rows))

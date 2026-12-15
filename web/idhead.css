@@ -117,3 +117,24 @@
   .issue-docs>details.fold-inline:last-child:not([open]),.bodycard .bodytog:not(:checked)~.bodylbl{margin-bottom:-11px}
   .tlhead{margin-top:8px}
 }
+
+/* 안 하고 닫기(이슈 #20442 판단 26·27, next_view.close_slot) — 받은 요청의 머리 줄 단추 칸에 「띄우기」 옆에 서는 접이. 열리면 그 자리에 까닭 칸과 두 단추가 서고
+   그동안 「띄우기」는 없다. 새 색 값 없음, 입력칸 높이 32·터치 44 */
+.nx-line .go>details.rq-close{min-width:0}
+/* 받은 요청 줄은 단추 칸이 「다시 재기·띄우기·예약·안내 글」에 이 접이까지 실려 내용 폭(실측 873px)이 되고, 그리드의 auto 칸이 그 폭을 다 잡아
+   본문 칸이 17px 로 눌렸다(독립 확인 회차 1, #203). 데스크톱도 폰(700px 이하)처럼 단추 칸을 본문 아래 전폭 줄로 내린다 */
+@media (min-width:701px){.nx-line:has(>.go>details.rq-close)>.go{grid-column:var(--dg1,1)/-1;grid-row:3;justify-content:flex-start;margin:12px 0 4px}}      /* 자리는 「고치는 자리」(shell.css `.dg-fx`)와 같은 셋째 행 */
+.rq-close>summary{display:inline-flex;align-items:center;gap:4px;list-style:none;cursor:pointer}
+.rq-close>summary::-webkit-details-marker{display:none}
+.nx-line .go:has(>details.rq-close[open])>:not(details){display:none}
+.nx-line .go:has(>details.rq-close[open]){flex:1 1 100%;justify-content:stretch}
+.rq-close[open]{flex:1 1 100%;width:100%}
+.nx-line .go>details.rq-close[open]>summary{display:none}
+.rq-form{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin:0;text-align:left}
+.rq-form .s{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.rq-form label{font-size:calc(14px * var(--uz, 1));font-weight:600}
+.rq-form label .s{font-weight:400}
+.rq-form input[name=why]{box-sizing:border-box;width:100%;max-width:560px;min-height:32px;padding:4px 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font-family:inherit;font-size:calc(16px * var(--uz, 1))}
+.rq-g{display:flex;flex-wrap:wrap;gap:8px}
+@media (pointer:coarse){.rq-form input[name=why]{min-height:44px}.rq-g .btn.sm{min-height:44px}}

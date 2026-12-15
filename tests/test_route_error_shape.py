@@ -73,13 +73,15 @@ def _too_large(lc, path, extra=None):
 
 
 def _token_routes():
-    return [r for r in console.POST_ROUTES.routes() if r.auth != "none"]
+    # `tool` 행(바깥 도구 문, 이슈 #20434)은 표가 아니라 문 핸들러가 재고 토큰 없음은 401 이라 이 403 대조 밖이다 —
+    # 그 행의 오류 꼴·413 은 tests/test_tooldoor_routes.py 가 잰다
+    return [r for r in console.POST_ROUTES.routes() if r.auth not in ("none", "tool")]
 
 
 def test_every_table_route_is_covered():
     """표의 모든 행이 토큰을 잰다 — 토큰 없는 행이 생기면 아래 403 대조가 그 행을
     조용히 건너뛴다. 그런 행이 필요해지면 이 테스트부터 고쳐 그 사실을 드러내라."""
-    assert _token_routes() == console.POST_ROUTES.routes()
+    assert _token_routes() == [r for r in console.POST_ROUTES.routes() if r.auth != "tool"]
 
 
 @pytest.mark.parametrize("route", _token_routes(), ids=lambda r: r.label)

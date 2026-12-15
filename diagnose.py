@@ -38,7 +38,7 @@ WHEN_DONE = {"merged": "착지", "failed": "실패", "canceled": "취소"}
 CLOSE_HINT = "끝난 방식을 고르면 닫을 수 있다"
 WAKE_OFF = "판 깨우기가 꺼져 있다"                   # 배치 「판 깨우기」가 안 돌면 어느 날짜 예약도 안 뜬다
 # 스스로 승인한 조각의 결론 첫 문장(이슈 #20306) — 안내서(docs/coordinator-guide.html)가 이 말을 인용한다
-COORD_WAIT_FIRST = f"{tracker.COORD_HOLD_WORD} — 이슈 조정자가 띄울 조각"
+COORD_WAIT_FIRST = f"{tracker.COORD_HOLD_WORD} — 이슈 조정자가 띄울 하위 이슈"
 WINDOW = {"book": "예약 띄우기", "edit": "예약 변경", "now": "지금 띄우기", "cancel": "예약 취소"}      # 창에서 하는 동작과 창 이름
 USED = "쓴 것으로 끝난다"                            # 먼저 띄우면 남지 않는 예약
 _LAUNCH_KINDS = ("broken", "past", "idle", "manual")
@@ -392,7 +392,7 @@ def _ev_state(c):
             return value, f"{recheck.day(c.row['archived_until'])}에 다시 챙긴다", False
         return value, f"{c.row['archived_until'][5:]} 까지 보관", False
     if k == "coordwait":
-        return value, "이슈 조정자가 스스로 승인한 조각", False
+        return value, "이슈 조정자가 스스로 승인한 하위 이슈", False
     if k == "manual":
         return value, {"cancel": "예약을 취소했다", "fail": "자동 발사가 막혔다"}.get(mark_by(c.logs)[0], "띄우지 말라고 넘긴 판"), False
     return value, "", False
@@ -567,7 +567,7 @@ def _ok(c):
         mine = "내가 세운 보류가 예약보다 앞선다" if c.turn["short"] else "보류는 풀 때까지 그대로 선다"
         return f"{mine}. 고칠 것은 없다"
     return {"run": "세션이 살아 있고 나를 기다리는 물음이 없다", "idle": "끊긴 것도 막힌 것도 없다",
-            "coordwait": "스스로 승인한 조각이라 보류 풀림을 기다린다. 고칠 것은 없다",
+            "coordwait": "스스로 승인한 하위 이슈라 보류 풀림을 기다린다. 고칠 것은 없다",
             "manual": {"fail": "", "cancel": "예약을 취소해 저절로 뜨지 않는다"}.get(
                 mark_by(c.logs)[0], "넘긴 세션이 띄우기를 사람에게 맡겼다"),
             "archived": "" if c.turn.get("broken") else "보관한 이슈라 목록에서 숨어 있다"}.get(k, "")

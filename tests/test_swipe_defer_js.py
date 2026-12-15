@@ -15,7 +15,9 @@ def _node(js):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — swipe.js defer 동작 검사를 건너뛴다")
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    # 소스는 stdin 으로 넘긴다 — `-e` 인자 하나는 128KB(MAX_ARG_STRLEN) 상한이라, 한글이 \uXXXX 로 늘어난
+    # swipe.js 를 싣다가 「Argument list too long」으로 졌다(이슈 #20447).
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 
@@ -377,3 +379,79 @@ def test_defer_without_json_sends_no_accept_header():
       W.advance(10000);
       return {h: W.calls[0].o.headers === undefined};""")
     assert r["h"] is True
+
+
+# 이슈 #2312 — 앞서 보낸 유예 동작의 실패 알림이 기다리던 다른 유예 동작을 바로 내보내지 않는다
+
+_FAIL_SETUP = """
+  var S = boot(SRC);
+  function urls(){ return W.calls.map(function(c){ return c.url; }); }
+  function btns(){ var t = W.toastEl(); return t ? t.children.filter(function(c){ return c.tagName === 'BUTTON'; }).map(function(b){ return b.textContent; }) : []; }
+  function failLine(){ var t = W.toastEl(); var n = t && t.children.filter(function(c){ return c.className === 'nx-fail'; })[0]; return n ? n.textContent : null; }
+  function reject(i){ W.calls[i].res({redirected:false, url:'https://h/x', text:function(){ return Promise.resolve(''); }}); }
+  S.defer(form('/give', 'id=1'), {text:'맡겼다 — {s}초', onFail:function(){ W.fails++; }});
+  W.advance(1000);
+  var b = S.defer(form('/later', 'id=2'), {text:'나중에로 — {s}초', onSent:function(h){ W.sent.push(h); }});
+  W.advance(500);
+  reject(0); await flush();
+"""
+
+
+def test_fail_while_other_waits_keeps_its_countdown_and_undo():
+    r = _run(_FAIL_SETUP + """
+      var at = {urls: urls(), toast: W.toastText(), btns: btns(), line: failLine(), fails: W.fails,
+                cls: !!W.toastEl().classList.contains('nx-fail-on'), role: W.toastEl().children.filter(function(c){ return c.className === 'nx-fail'; })[0].getAttribute('role')};
+      W.advance(8400);
+      var before = urls();
+      W.advance(1200);
+      return {at: at, before: before, after: urls(), sent: W.sent, toast: W.toastText(), line: failLine()};
+    """)
+    a = r["at"]
+    assert a["urls"] == ["/give"]                       # 실패가 와도 나중에는 아직 안 나갔다
+    assert a["fails"] == 1
+    assert a["toast"] == "나중에로 — 10초"                # 나중에를 민 지 0.5초 — 남은 초를 새로 세지 않는다
+    assert "되돌리기" in a["btns"]
+    assert a["line"] == "서버가 받지 않았다 — 행을 되살렸다"
+    assert a["cls"] is True and a["role"] == "alert"
+    assert r["before"] == ["/give"]                     # 10초를 다 채우기 전엔 안 나간다
+    assert r["after"] == ["/give", "/later"]
+    assert r["toast"] == "서버가 받지 않았다 — 행을 되살렸다"   # 나가면 실패 글만 제 토스트로 한 번 더
+    assert r["line"] is None
+
+
+def test_fail_line_then_undo_sends_nothing_and_shows_fail_again():
+    r = _run(_FAIL_SETUP + """
+      var t = W.toastEl(); var undo = t.children.filter(function(c){ return c.textContent === '되돌리기'; })[0];
+      undo.listeners.click[0]();
+      var shown = {toast: W.toastText(), btns: btns()};
+      W.advance(12000); await flush();
+      return {urls: urls(), shown: shown, toast: W.toastText(), done: b.done};
+    """)
+    assert r["urls"] == ["/give"]                       # 되돌린 나중에는 끝까지 안 나간다
+    assert r["done"] is True
+    assert r["shown"] == {"toast": "서버가 받지 않았다 — 행을 되살렸다", "btns": []}   # 되돌리면 실패 글만 다시 선다
+    assert r["toast"] is None                           # 실패 글 토스트도 제 시간(10초) 뒤 걷혔다
+
+
+def test_fail_line_moves_to_next_deferred_toast():
+    r = _run(_FAIL_SETUP + """
+      W.advance(1000);
+      S.defer(form('/done', 'id=3'), {text:'했다 — {s}초'});
+      return {urls: urls(), toast: W.toastText(), line: failLine(), btns: btns()};
+    """)
+    assert r["urls"] == ["/give", "/later"]             # 셋째가 오면 둘째는 기존 규칙대로 바로 나간다
+    assert r["toast"] == "했다 — 10초"
+    assert r["line"] == "서버가 받지 않았다 — 행을 되살렸다"
+    assert "되돌리기" in r["btns"]
+
+
+def test_fail_with_nothing_waiting_is_plain_toast():
+    r = _run("""
+      var S = boot(SRC);
+      S.defer(form('/give', 'id=1'), {text:'맡겼다', onFail:function(){ W.fails++; }});
+      W.advance(10000);
+      W.calls[0].res({redirected:false, url:'https://h/x', text:function(){ return Promise.resolve(''); }}); await flush();
+      var t = W.toastEl();
+      return {toast: W.toastText(), fails: W.fails, extra: t.children.filter(function(c){ return c.className === 'nx-fail'; }).length};
+    """)
+    assert r == {"toast": "서버가 받지 않았다 — 행을 되살렸다", "fails": 1, "extra": 0}

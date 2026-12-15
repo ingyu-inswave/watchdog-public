@@ -757,10 +757,11 @@ def open_scopes(conn):
     return dict(_scoped(conn, "SELECT id, tags FROM issue_task WHERE state<>'done'" + clause, (day,)))
 
 
-# 화면 보내기로 온 관제소 요청 — 출처가 그 창이고 그 요청의 프로젝트에 묶였다. `config.SELF_REPO` 는 빈 값이면 읽을 때마다 git 을 불러 맞는 이슈에서만 읽는다
+# 화면 보내기·화면 마킹 보내기로 온 관제소 요청 — 출처가 그 창이고 그 요청의 프로젝트에 묶였다(팀 포털 마킹 요청은 `repo:edge` 태그가 정한다).
+# `config.SELF_REPO` 는 빈 값이면 읽을 때마다 git 을 불러 맞는 이슈에서만 읽는다
 _SENT = ("SELECT i.id FROM issue_task i JOIN issue_project ip ON ip.issue_id=i.id JOIN project p ON p.id=ip.project_id"
-         " WHERE i.src_kind=? AND i.src_detail=? AND p.key=?")
-_SENT_ARGS = (*tracker.SCREEN_SEND_SRC, tracker.SCREEN_SEND_PROJECT)
+         " WHERE ((i.src_kind=? AND i.src_detail=?) OR (i.src_kind=? AND i.src_detail=?)) AND p.key=?")
+_SENT_ARGS = (*tracker.SCREEN_SEND_SRC, *tracker.MARK_SEND_SRC, tracker.SCREEN_SEND_PROJECT)
 
 
 def unpicked_key(conn, issue_id=None):

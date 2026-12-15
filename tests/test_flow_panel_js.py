@@ -192,8 +192,8 @@ def test_filled_button_diagnosis_and_folds_in_a_browser(scene):
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])
     assert got["errs"] == []
-    rest = ["pin", "asker", "next", "recheck", "archive", "state", "edit", "log", "done"]
-    # 「내 목록으로」·「세션이 연 이슈로」 줄은 「고정」 바로 뒤(이슈 #20259 판 C 판단 9)
+    rest = ["lower", "pin", "asker", "next", "recheck", "archive", "state", "edit", "log", "done"]
+    # 「낮추기」는 세션 줄 묶음 끝(이슈 #20268). 「내 목록으로」·「세션이 연 이슈로」 줄은 「고정」 바로 뒤(이슈 #20259 판 C 판단 9)
     # 300ms 안에 온 진단 — 그 단추가 채운 단추고 「대화 열기」는 줄로 선다. 같은 일을 하는 「다시 띄우기」 줄은 없다
     assert got["fast"]["pri"] == "diag" and got["fast"]["keys"] == ["talk", "info", *rest]
     assert "대화 열기" not in got["fast"]["foot"] and any("띄우기" in x for x in got["fast"]["foot"]), got["fast"]

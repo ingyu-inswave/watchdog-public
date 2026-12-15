@@ -25,10 +25,10 @@ import repo_state
 import tracker
 
 COORD_BG = "cccccccc"
-TAUGHT = ('[결정 필요] 계획 승인 — 셋으로 나눈다 — 1) 이대로 승인 — 원장대로 조각을 띄운다 (권장, 이유) '
+TAUGHT = ('[결정 필요] 계획 승인 — 셋으로 나눈다 — 1) 이대로 승인 — 원장대로 하위 이슈를 띄운다 (권장, 이유) '
           '2) 고쳐서(무엇을) — 선택지 밖 답에 적은 대로 원장을 고치고 다시 묻는다 · 기본값(답 없으면): 없음 — 기다린다')
 F = {"draft": "안3", "title": "로그 화면 정렬", "body": "로그 화면의 줄 순서를 시각순으로 맞춘다", "size": "M",
-     "deps": "", "why": "계획 원장 합격선 안 — 로그 화면 조각의 남은 몫"}
+     "deps": "", "why": "계획 원장 합격선 안 — 로그 화면 하위 이슈의 남은 몫"}
 TABLE_HEAD = ("| 조각 | 합격선 요약 | 의존 | 파일 영역 | 모델 | 상태 |\n"
               "|---|---|---|---|---|---|\n")
 
@@ -105,7 +105,7 @@ def test_default_auto_answer_is_not_approval(conn, coord_issue):
 
 def test_option_two_and_other_issue_are_not_approval(conn, coord_issue):
     did = _ask_plan(conn, coord_issue)
-    tracker.answer_decision(conn, did, answer="고쳐서 — 조각 둘을 합친다", answer_opt=2, by="user")
+    tracker.answer_decision(conn, did, answer="고쳐서 — 하위 이슈 둘을 합친다", answer_opt=2, by="user")
     assert not disposition.plan_approved(conn, coord_issue)
     other = tracker.create(conn, "다른 조정", size="L", tags=tracker.COORD_TAG)
     did = _ask_plan(conn, other)
@@ -131,7 +131,7 @@ def test_approve_creates_held_fragment_and_self_decision(conn, coord_ready):
     assert {tracker.NO_LAUNCH_TAG, disposition.HOLD_TAG} <= set(row["tags"].split(","))
     assert (row["size"], row["body"], row["title"], row["src_kind"]) == ("M", F["body"], F["title"], "dispose")
     mine = [d for d in tracker.decisions(conn, cid) if d["answered_by"] == "session-decided"]
-    assert mine[-1]["title"] == "새 조각 안3 승인"
+    assert mine[-1]["title"] == "새 하위 이슈 안3 승인"
     assert mine[-1]["answer"] == f"이대로 — {repo_state.josa(f'#{new}', '을', '를')} 만들고 보류 풀림 뒤 띄운다" and mine[-1]["answer_opt"] == 1
     assert tracker.decision_options(mine[-1])[1:3] == ["고쳐서(무엇을)", "버린다"]
     assert mine[-1]["body"] == F["why"]
@@ -153,7 +153,7 @@ def test_approve_inherits_the_coord_repo_tag(conn, coord_ready):
     assert not [t for t in tracker.get(conn, _new_of(text))["tags"].split(",") if t.startswith("repo:")]
     conn.execute("UPDATE issue SET tags=? WHERE id=?", (f"{tracker.COORD_TAG},repo:claude", cid))
     conn.commit()
-    code, text = _approve(conn, cid, {**F, "draft": "안4", "title": "다른 조각"})
+    code, text = _approve(conn, cid, {**F, "draft": "안4", "title": "다른 하위 이슈"})
     assert code == 200, text
     assert "repo:claude" in tracker.get(conn, _new_of(text))["tags"].split(",")
 
@@ -171,8 +171,8 @@ def test_approve_adds_deps_and_inherits_requirement(conn, coord_ready):
     req = tracker.create(conn, "요건", size="S", is_req=1)
     conn.execute("UPDATE issue SET req_id=? WHERE id=?", (req, coord_ready))
     conn.commit()
-    d1 = tracker.create(conn, "앞 조각 1", size="S", parent_id=coord_ready)
-    d2 = tracker.create(conn, "앞 조각 2", size="S", parent_id=coord_ready)
+    d1 = tracker.create(conn, "앞 하위 이슈 1", size="S", parent_id=coord_ready)
+    d2 = tracker.create(conn, "앞 하위 이슈 2", size="S", parent_id=coord_ready)
     code, text = _approve(conn, coord_ready, {**F, "size": "S", "deps": f"{d1}, {d2}"})
     assert code == 200, text
     new = _new_of(text)
@@ -239,7 +239,7 @@ def test_approve_refusals(conn, coord_ready, case, key):
 def test_risk_word_refusal_names_the_fragment_text(conn, coord_ready):
     """자가 승인의 위험 낱말은 조각 글(제목·본문·근거)에서 찾는다 — 「발견 글」이라 하지 않는다(최종 리뷰 M4)."""
     code, text = _approve(conn, coord_ready, {**F, "title": "배포 스크립트 정리"})
-    assert code == 409 and text.startswith("거절(위험): 조각 글에 위험 낱말 「배포」"), text
+    assert code == 409 and text.startswith("거절(위험): 하위 이슈 글에 위험 낱말 「배포」"), text
     key, why = disposition.check(conn, "등록만", coord_ready, {"title": "배포 스크립트 정리", "why": "w", "size": "S"},
                                  COORD_BG, agents={})
     assert key == "위험" and why == "발견 글에 위험 낱말 「배포」이 있다", why   # 판 2 위임 처분 글은 그대로
@@ -264,7 +264,7 @@ def test_bad_input_is_400_and_writes_nothing(conn, coord_ready, fields):
 
 
 def test_closed_dep_is_400(conn, coord_ready):
-    d = tracker.create(conn, "닫힌 조각", size="S", parent_id=coord_ready)
+    d = tracker.create(conn, "닫힌 하위 이슈", size="S", parent_id=coord_ready)
     tracker.update(conn, d, state="done")
     code, text = _approve(conn, coord_ready, {**F, "deps": str(d)})
     assert code == 400 and f"#{d}" in text, text
@@ -304,7 +304,7 @@ def _refused_same(conn, cid, fields, first):
 
 def _ledger_has(conn, cid, *iids):
     """원장에 `#번호` 「대기」 행을 쓴다 — 조정자가 응답대로 원장을 고친 상태."""
-    rows = "\n".join(f"| #{n} | 조각 {n} | — | claude-home:a | opus·high | 대기 |" for n in iids)
+    rows = "\n".join(f"| #{n} | 하위 이슈 {n} | — | claude-home:a | opus·high | 대기 |" for n in iids)
     tracker.update(conn, cid, body=issues._apply_marked("", ledger.BEGIN, ledger.END, ledger.HEAD, TABLE_HEAD + rows))
 
 
@@ -389,7 +389,7 @@ def test_other_draft_and_title_is_allowed(conn, coord_ready):
 
 def test_draft_prefix_does_not_match(conn, coord_ready):
     """안31 의 효과 줄이 안3 을 막지 않는다(안번호 경계)."""
-    code, text = _approve(conn, coord_ready, {**F, "draft": "안31", "title": "다른 조각"})
+    code, text = _approve(conn, coord_ready, {**F, "draft": "안31", "title": "다른 하위 이슈"})
     assert code == 200, text
     code, text = _approve(conn, coord_ready)
     assert code == 200, text
@@ -412,7 +412,7 @@ def test_same_title_child_of_other_issue_does_not_block(conn, coord_ready):
 # ── check 의 조정자 갈래 ──────────────────────────────────────────────
 
 def test_coordinator_may_register_but_not_continue(conn, coord_ready):
-    f = {"title": "조각 안내 글 오타", "body": "", "why": "판 밖", "size": "S"}
+    f = {"title": "하위 이슈 안내 글 오타", "body": "", "why": "판 밖", "size": "S"}
     for kind in ("등록만", "기록만"):
         assert disposition.check(conn, kind, coord_ready, dict(f), COORD_BG, agents={}) is None, kind
     key, why = disposition.check(conn, "이어서", coord_ready, dict(f), COORD_BG, agents={})
@@ -429,7 +429,7 @@ def test_coordinator_may_register_but_not_continue(conn, coord_ready):
 def test_coordinator_register_through_act(conn, coord_ready):
     # `repo` — 이 조정 이슈는 `repo:` 태그가 없어 저장소 둘 아래서 「등록만」이 `--repo` 를 묻는다(이슈 #2005).
     code, text = disposition.act(conn, "등록만", coord_ready,
-                                 {"title": "조각 안내 글 오타", "body": "재현", "why": "판 밖", "size": "S",
+                                 {"title": "하위 이슈 안내 글 오타", "body": "재현", "why": "판 밖", "size": "S",
                                   "repo": "claude"},
                                  COORD_BG, agents={})
     assert code == 200, text
@@ -463,7 +463,7 @@ def test_coord_launch_of_held_fragment_is_refused(conn, coord_ready, _isolate_di
     tracker.update(conn, new, body=issues.apply_scope(tracker.get(conn, new)["body"], "로그 화면 정렬"))
     code, obj = issues.handle_coord_launch_api(new, COORD_BG)
     assert code == 409 and not obj["ok"], obj
-    assert obj["msg"] == f"조각 #{new} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다", obj
+    assert obj["msg"] == f"조정 하위 이슈 #{new} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다", obj
     assert _isolate_dispatch_run_claude == []
     tracker.claim_issue_tag(conn, new, disposition.HOLD_TAG)
     tracker.claim_issue_tag(conn, new, tracker.NO_LAUNCH_TAG)
@@ -590,7 +590,7 @@ def test_cli_size_l_goes_to_the_server(cli, monkeypatch, capsys, tmp_path):
     body.write_text("x\n", encoding="utf-8")
     why = "거절(크기): 자가 승인은 S·M 만이다(받은 값 L) — 결정으로 물어라"
     seen = _fake_console(monkeypatch, lambda req: (_ for _ in ()).throw(_http_error(req, 409, why)))
-    rc = cli.main(["coord-approve", "7", "안3", "큰 조각", "--size", "L", "--body-file", str(body), "--why", "w"])
+    rc = cli.main(["coord-approve", "7", "안3", "큰 하위 이슈", "--size", "L", "--body-file", str(body), "--why", "w"])
     assert rc == 3 and capsys.readouterr().out.strip() == why and len(seen) == 1
 
 

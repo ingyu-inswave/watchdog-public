@@ -125,7 +125,7 @@ def parse(text):
             errs.append((n, f"조각 칸은 #번호 또는 안번호다: {frag!r}"))
             continue
         if frag in seen:
-            errs.append((n, f"조각이 두 번 나온다: {frag}"))
+            errs.append((n, f"하위 이슈가 두 번 나온다: {frag}"))
             continue
         seen.add(frag)
         issue = int(m.group(1)) if m.group(1) else None
@@ -173,7 +173,7 @@ def validate(text):
     """쓰기 전 검사 — (행, 오류). 크기 상한을 더한다(표 글에서 잰다 — 머리 줄·앞뒤 빈 줄은 안 센다)."""
     rows, errs = parse(text)
     if len(rows) > MAX_ROWS:
-        errs.append((0, f"조각이 {len(rows)}개다 — {MAX_ROWS}개까지"))
+        errs.append((0, f"하위 이슈가 {len(rows)}개다 — {MAX_ROWS}개까지"))
     n = len(table_text(text))
     if n > MAX_CHARS:
         errs.append((0, f"원장이 {n:,}자다 — {MAX_CHARS:,}자까지(본문은 발사문마다 붙는다)"))
@@ -207,7 +207,7 @@ def counts_line(rows):
         if r.state in n:
             n[r.state] += 1
     inner = " · ".join(f"{s} {n[s]}" for s in STATES if n[s])
-    return f"조각 {len(rows)}개({inner})" if inner else f"조각 {len(rows)}개"
+    return f"하위 이슈 {len(rows)}개({inner})" if inner else f"하위 이슈 {len(rows)}개"
 
 
 def row_of(rows, iid):

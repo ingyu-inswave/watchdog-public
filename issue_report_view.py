@@ -39,7 +39,10 @@ def report_view_headers(nonce):
     내려받기(`?dl=1`)는 저장본 그대로라 스크립트가 없고 `REPORT_VIEW_HEADERS` 를 그대로 쓴다."""
     # base-uri 'none' — 본문의 `<base href>` 가 마킹의 상대 주소(/inbox/…)를 딴 데로 돌리지 못하게. 저장 리포트
     # 1034건에 `<base` 는 0건이라(2026-10-16 실측) 본문 링크가 깨질 일이 없다.
-    csp = f"{issue_report.REPORT_CSP}; script-src 'nonce-{nonce}'; connect-src 'self'; base-uri 'none'"
+    # img-src 에 blob: 만 더한다(이슈 #20442) — 팀원 마킹 목록의 작은 그림은 받아서 blob: 로 보인다. 'self' 를 열면 본문이 콘솔 주소의 그림을 부른다.
+    # 같은 이름의 지시가 둘이면 앞의 것만 살아 뒤에 덧붙이지 않고 바꾼다.
+    base = issue_report.REPORT_CSP.replace("img-src data:", "img-src data: blob:")
+    csp = f"{base}; script-src 'nonce-{nonce}'; connect-src 'self'; base-uri 'none'"
     return (("X-Content-Type-Options", "nosniff"),
             ("Content-Security-Policy", csp))
 

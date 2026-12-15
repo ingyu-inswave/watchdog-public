@@ -381,7 +381,7 @@ def cmd_seed_demo(out: str, *, say=print) -> int:
 
 
 def parse(argv=None):
-    ap = argparse.ArgumentParser(prog="dbbench-testdb", description="DB 작업대 엔진 통합 시험용 컨테이너")
+    ap = argparse.ArgumentParser(prog="dbbench-testdb", description="DB 화면 엔진 통합 시험용 컨테이너")
     ap.add_argument("cmd", choices=("up", "down", "json", "seed-demo"))
     ap.add_argument("engines", nargs="*", help="up 만 — 기본 여섯: " + " ".join(ENGINES))
     ap.add_argument("--out", default="", help="접속정보 파일(기본 $XDG_RUNTIME_DIR/dbbench-it/conns.json)")

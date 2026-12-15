@@ -206,6 +206,91 @@ def test_deadline_interrupts_with_cut(monkeypatch):
     assert len(full.hits) == 120 and full.cut is False
 
 
+def _late_at(monkeypatch, marker, deadline=100.0):
+    """`marker` 가 든 SQL 이 시작되면 시계를 마감 뒤로 — 그 단계 한가운데서 마감을 넘긴 것을 흉내 낸다."""
+    now = [deadline - 1]
+    monkeypatch.setattr(textindex, "_clock", lambda: now[0])
+    monkeypatch.setattr(textindex, "PROGRESS_STEPS", 1)
+    monkeypatch.setattr(textindex, "ROW_STEPS", 1)
+    _search("데움바늘")
+    conn = textindex._conn()
+
+    def trace(s):
+        if marker in s:
+            now[0] = deadline + 1
+    conn.set_trace_callback(trace)
+    return lambda: conn.set_trace_callback(None)
+
+
+def test_find_stops_tail_ms_before_the_deadline(monkeypatch):
+    """이슈 #20443 — 찾기는 마감보다 `TAIL_MS` 앞에서 멈춘다(뒤 단계가 마감 안에 행을 내게). 반대 상태: 그보다 이르면 다 나온다."""
+    _many()
+    monkeypatch.setattr(textindex, "_clock", lambda: 100 - textindex.TAIL_MS / 1000 / 2)
+    res = _search("마감바늘", deadline=100, limit=1000)
+    assert res.cut is True and res.hits == []
+    monkeypatch.setattr(textindex, "_clock", lambda: 100 - textindex.TAIL_MS / 1000 * 2)
+    res = _search("마감바늘", deadline=100, limit=1000)
+    assert len(res.hits) == 120 and res.cut is False
+
+
+def test_snippets_past_the_deadline_give_rows_without_snippets(monkeypatch):
+    """이슈 #20443 — 발췌가 마감을 넘기면 발췌 없이 행을 낸다(예전엔 발췌를 다 돌아 부르는 쪽이 행을 통째 잃었다).
+    반대 상태: 마감 안이면 발췌가 있다."""
+    _many(5)
+    undo = _late_at(monkeypatch, "MATERIALIZED")
+    try:
+        res = _search("마감바늘", deadline=100.0)
+    finally:
+        undo()
+    assert len(res.hits) == 5 and res.error is None
+    assert all(h.snip == "" for h in res.hits)
+    monkeypatch.setattr(textindex, "_clock", lambda: 0)
+    res = _search("마감바늘", deadline=100.0)
+    assert len(res.hits) == 5 and all("마감바늘" in h.snip for h in res.hits)
+
+
+def test_short_chunk_check_past_the_deadline_drops_unchecked_rows(monkeypatch):
+    """이슈 #20443 — 한 글자 확인도 마감에 끊긴다. 확인하지 못한 행은 내지 않고(글자가 없을 수 있다) `cut` 이다.
+    반대 상태: 마감 안이면 글자가 있는 행만 나온다."""
+    index_docs([_doc(f"s{i}", f"마감바늘 {i} {'q' if i % 2 else 'z'}") for i in range(6)])
+    undo = _late_at(monkeypatch, "instr(title")
+    try:
+        res = _search("마감바늘 q", deadline=100.0)
+    finally:
+        undo()
+    assert res.error is None and res.cut is True and res.hits == []
+    monkeypatch.setattr(textindex, "_clock", lambda: 0)
+    res = _search("마감바늘 q", deadline=100.0)
+    assert sorted(_keys(res)) == ["s1", "s3", "s5"] and res.cut is False
+
+
+def test_trigram_stopped_mid_batches_keeps_rows_already_checked(monkeypatch):
+    """이슈 #20443 리뷰 — trigram 확인이 둘째 묶음에서 끊겨도 첫 묶음에서 확인한 등급 4 행은 남고 `cut` 이다(예전엔
+    끝에 몰아 적어 0행이었다). 반대 상태: 끊기지 않으면 다 나온다."""
+    index_docs([_doc(f"t{i}", f"prewxyzqpost{i} 끝") for i in range(12)])
+    monkeypatch.setattr(textindex, "TRI_BATCH", 2)
+    full = _search("wxyzq", deadline=None)
+    assert len(full.hits) == 12
+    now = [99.0]
+    monkeypatch.setattr(textindex, "_clock", lambda: now[0])
+    monkeypatch.setattr(textindex, "ROW_STEPS", 1)
+    conn = textindex._conn()
+    checks = []
+
+    def trace(s):
+        if s.startswith("SELECT id FROM doc WHERE id IN ("):
+            checks.append(s)
+            if len(checks) == 2:
+                now[0] = 101.0
+    conn.set_trace_callback(trace)
+    try:
+        res = _search("wxyzq", deadline=100.0)
+    finally:
+        conn.set_trace_callback(None)
+    assert len(checks) == 2 and res.cut is True and res.error is None
+    assert len(res.hits) == 2 and all(h.grade == 4 for h in res.hits)
+
+
 class _LateEvent:
     """`is_set()` 을 n 번째 물음부터 참으로 — 질의 도중에 밀려난 요청을 흉내 낸다."""
 
@@ -521,6 +606,7 @@ def test_interrupt_in_the_trigram_literal_check_is_a_stop_not_an_error(monkeypat
     가 결과 전체를 오류로 바꿨다(리뷰 지적 3)."""
     index_docs([_doc("w1", "rate 100% done"), _doc("t1", "build x100%y here")])
     monkeypatch.setattr(textindex, "PROGRESS_STEPS", 1)
+    monkeypatch.setattr(textindex, "ROW_STEPS", 1)
     stmts, base = _traced("100%")
     assert sorted(_keys(base)) == ["t1", "w1"] and base.error is None
     at = _doc_text_stmts(stmts)[-1]
@@ -564,6 +650,7 @@ def test_percent_literal_check_honors_the_deadline(monkeypatch):
     """`%` 확인이 마감에 끊기면 확인한 데까지만 내고 `cut` 이다(오류 아님)."""
     index_docs([_doc(f"p{i}", f"할인 50% 적용 {i}") for i in range(40)])
     monkeypatch.setattr(textindex, "PROGRESS_STEPS", 1)
+    monkeypatch.setattr(textindex, "ROW_STEPS", 1)
     stmts, base = _traced("50%")
     at = _doc_text_stmts(stmts)[0]
     import threading

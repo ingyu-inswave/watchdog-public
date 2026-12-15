@@ -119,6 +119,9 @@
     /* 빈 값은 서버가 안 실린 것으로 읽어 전체 저장이 된다 — 바뀐 것이 없으면 쉼표 하나 */
     sent.value=changed().map(function(x){return x.row.name;}).join(',')||',';
   });
+  /* 「찍은 마크가 가는 곳」(이슈 #20442) — 인박스에 담으면 「저절로 보내기까지」는 쓸 일이 없다. 감춘 칸도 폼에 남아 값은 안 바뀐다 */
+  var to=form.querySelector('select[name=mark_to]'),quiet=form.querySelector('[data-set=mark_quiet]');
+  if(to&&quiet)to.addEventListener('change',function(){quiet.hidden=to.value!=='keeper';});
   window.addEventListener('pageshow',count);       /* 뒤로 가기로 돌아오면 브라우저가 값을 되살린 뒤다 */
   bar.querySelector('.set-msg').hidden=false;
   count();

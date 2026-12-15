@@ -171,10 +171,10 @@ def env(monkeypatch):
 
 
 def _keys(iid):
-    """`test_render_target` 의 대상 셋(사내·크롬) + 칸(이슈 #20088) 셋 + 사외 접두·패널(크롬 끔) 갈래 둘. `/` 와 옛 「지금」
+    """`test_render_target` 의 대상 넷(사내·크롬) + 칸(이슈 #20088) 넷 + 사외 접두·패널(크롬 끔) 갈래 둘. `/` 와 옛 「지금」
     조각은 대상이 아니다(#20145 판 2 — `/` 는 302, 조각은 빈 조각)."""
-    plain = [(p, None, True, None) for p in ("/issues", "/merge", f"/issues/{iid}")]
-    slots = [(p, None, "slot", None) for p in ("/issues", "/merge", f"/issues/{iid}")]
+    plain = [(p, None, True, None) for p in ("/issues", "/merge", f"/issues/{iid}", "/field")]   # `/field` 는 이슈 #20242
+    slots = [(p, None, "slot", None) for p in ("/issues", "/merge", f"/issues/{iid}", "/field")]
     return plain + slots + [("/issues", "/watchdog/c/alice", True, None), ("/merge", "/watchdog/c/alice", False, None)]
 
 

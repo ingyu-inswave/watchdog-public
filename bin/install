@@ -197,7 +197,7 @@ run_fence() {   # $1 이름 [$2 걷을 안쪽 울타리]
     if [ -s "$LOG" ]; then sed 's/^/  /' "$LOG"; else echo "  이미 같다 — 건드리지 않았다"; fi
 }
 
-site_ok() {   # $1 경로 — TOML 꼴과 값의 꼴(config 가 실을 때 내는 SiteError)
+site_ok() {   # $1 경로 — TOML 꼴과 값의 꼴(config 가 실을 때 내는 SiteError). `[[links]]` 의 틀린 줄은 걸리지 않는다(메뉴에서만 빠진다)
     python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sitecfg; sitecfg.load(sys.argv[2])' "$SRC" "$1" \
         && WATCHDOG_SITE="$1" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config' "$SRC"
 }
@@ -322,6 +322,9 @@ except Exception:
     [ -z "$site_cli_bin" ] \
         || die "사용자 머신 — bin/deploy-console 을 써라($SITE 가 [paths] cli_bin 을 적었다. 팀 설치 초안은 비워 둔다). 아무것도 쓰지 않았다"
     site_ok "$SITE" || die "사이트 설정이 깨졌다($SITE) — 고친 뒤 다시 돌려라"
+    # `site_ok` 는 `[[links]]` 의 틀린 줄을 못 거른다 — 그 줄만 메뉴에서 빠지고 콘솔은 뜬다(이슈 #20434). 막지 않고 한 줄로 알린다.
+    site_link_note="$(WATCHDOG_SITE="$SITE" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config.site_link_notice())' "$SRC" 2>/dev/null || true)"
+    [ -z "$site_link_note" ] || echo "$site_link_note" >&2
     if [ -n "$WD_INST" ]; then
         # 있는 site 가 이 벌의 정본이다 — 이름이 없으면 config 가 기본 벌로 읽어 맨 이름 유닛을 렌더한다. 포트도 그 파일 것이다.
         wd_facts="$(python3 "$SRC/instances.py" facts --site "$SITE")" || exit 2     # 이름\t배포 자리\t포트(배포 자리는 빌 수 있다)
@@ -1030,8 +1033,11 @@ else
     done
     base="$("$WD" url)"
     code=""
-    for _ in $(seq 1 30); do
-        code="$(curl -s -o /dev/null -L --max-redirs 3 -w '%{http_code}' --max-time 5 "$base/" || true)"
+    # 시한으로 묶는다(deploy-console 의 reach-gate 와 같게, 이슈 #20434) — 플러그인 등록이 멈추면 콘솔이 20초 뒤 스스로 끝나고
+    # systemd 가 5초 뒤 다시 띄워 둘째 기동에서 선다. 30번 묻고 접으면 그 기동을 못 본다.
+    up_until=$((SECONDS + ${INSTALL_UP_SEC:-90}))
+    while left=$((up_until - SECONDS)); [ "$left" -gt 0 ]; do
+        code="$(curl -s -o /dev/null -L --max-redirs 3 -w '%{http_code}' --connect-timeout 2 --max-time "$((left < 5 ? left : 5))" "$base/" || true)"
         [ "$code" = "200" ] && break
         sleep 1
     done
@@ -1151,3 +1157,4 @@ os.replace(tmp, dst)
 print(f"9 기록 {dst}")
 PY
 say "설치 끝 — 갱신은 git pull --ff-only 뒤 bin/install --update"
+say "이미 쓰는 내 도구가 있으면 watchdog connect <도구 폴더> 로 잇는다(설정 화면 「내 도구 잇기」도 같다)"

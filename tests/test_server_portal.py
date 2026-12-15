@@ -316,14 +316,32 @@ def test_unknown_or_server_setting_key_is_rejected(run):
 
 
 def test_settings_table_and_api_list(run):
-    assert [k.key for k in settings.KEYS] == ["team.label", "team.version_lag", "team.console_keeper", "relay.enabled"]
+    assert [k.key for k in settings.KEYS] == ["team.label", "team.version_lag", "team.console_keeper", "relay.enabled",
+                                             "usage.visibility"]
     assert settings.rows(run.conn) == [{"key": "team.label", "value": "팀"},
                                        {"key": "team.version_lag", "value": "2"},
                                        {"key": "team.console_keeper", "value": ""},
-                                       {"key": "relay.enabled", "value": "0"}]
+                                       {"key": "relay.enabled", "value": "0"},
+                                       {"key": "usage.visibility", "value": "senders"}]
     import tracker
     tracker.setting_set(run.conn, "team.version_lag", "99")             # 손으로 고친 꼴 밖 값은 기본값으로 읽는다
     assert settings.get(run.conn, "team.version_lag") == 2
+
+
+def test_usage_visibility_is_a_choice_line_with_three_options(run):
+    me = run.login(run.alice)
+    text = me.get("/settings")[2]
+    row = next(r for r in text.split('<div class="row">') if "<code>usage.visibility</code>" in r)
+    assert "팀 사용량 보기" in row and "지금 값: 보낸 사람끼리" in row
+    assert re.findall(r'<option value="([^"]*)"( selected)?>', row) == [("senders", " selected"), ("admins", ""),
+                                                                       ("totals", "")]
+    n = len(run.journal())
+    assert me.post("/settings", {"key": "usage.visibility", "value": "admins"})[0] == 303
+    assert _one_row(run, n, "setting", "usage.visibility")[0] == {"key": "usage.visibility", "value": "admins"}
+    assert "지금 값: 관리자만" in me.get("/settings")[2]
+    n = len(run.journal())
+    assert me.post("/settings", {"key": "usage.visibility", "value": "everyone"})[0] == 400
+    assert len(run.journal()) == n
 
 
 # ── 관제소 담당자(이슈 #20110 판단 51) ─────────────────────────────────

@@ -372,11 +372,19 @@ def screen_items():
     # (`projects`)을 import 하지 않도록 아래 「내 메뉴」처럼 글자로 적는다.
     if "/projects" not in seen:
         out.append(Item("a:/projects", "act", "screen", "프로젝트", "/projects", "작업", "/projects"))
+    # 메뉴 밖 화면(이슈 #20436 토큰 사용량) — 검색 창이 입구다. 목록은 팔레트와 같은 `hotkeys.search_only()`
+    out += [Item(f"a:{p}", "act", "screen", label, p, group, p) for p, label, group in hotkeys.search_only() if p not in seen]
     # 「지금」은 이슈 화면으로 합쳐 메뉴에서 빠졌다(#20145 판 2 판단 45) — 손에 밴 「지금」으로 찾으면 이슈가 나온다.
     if "/issues" in seen:
         out.append(Item("a:/issues#지금", "act", "screen", "지금 → 이슈", "/issues", "작업", "/issues"))
     # 경로 글자는 `mymenu_page.PATH` 와 같다 — 이 모듈이 화면 모듈을 import 하지 않도록 글자로 적고 시험이 같은지 잰다.
     out.append(Item("a:/settings/menu", "act", "screen", "내 메뉴", "/settings/menu", "설정", "/settings/menu"))
+    # 설정 화면의 카드 하나(이슈 #20433) — 화면 이름만으로는 「탭」으로 찾을 수 없다. 약어 둘은
+    # 이름 앞머리에 두어야 한다 — 뒤에 있으면 머리글자가 같은 코드 이름(`massDeployInfo`)에 밀려 「전체」 목록에서
+    # 잘린다(사본 콘솔 실측).
+    card = "/settings#sec-desk"
+    out.append(Item(f"a:{card}", "act", "screen", "데스크톱 창 — 탭으로 · 한 화면씩", "/settings", "설정", card))
+    out += [Item(f"a:{card}:{w}", "act", "screen", f"{w} → 데스크톱 창", "/settings", "설정", card) for w in ("MDI", "SDI")]
     return out
 
 

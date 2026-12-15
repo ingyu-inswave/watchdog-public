@@ -49,6 +49,17 @@ def screens():
     return out
 
 
+# 메뉴 밖이지만 검색 창(팔레트·Ctrl+K)에서 찾는 화면(이슈 #20436) — (경로, 이름). 경로 글자는 화면 모듈의 `PATH` 와 같다(시험이 잰다).
+# 단축키 칸(`screens`·`slots`)에는 넣지 않는다 — 메뉴가 늘지 않는다
+SEARCH_ONLY = (("/usage", "토큰 사용량"),)
+
+
+def search_only():
+    """검색 창에만 서는 화면의 (path, label, group_label) — 그룹은 `ui.GROUP` 이 가리키는 메뉴 묶음의 이름, 없으면 ""."""
+    names = {g: label for g, label, _ic in ui.NAV}
+    return [(p, label, names.get(ui.GROUP.get(p, ""), "")) for p, label in SEARCH_ONLY]
+
+
 def slots():
     """글자를 받는 칸 전부 = screens() + 드로어 바로가기(이슈 #1015). 바로가기 칸의 키는
     `ui.ext_key(id)`, 그룹 라벨은 「바로가기」.

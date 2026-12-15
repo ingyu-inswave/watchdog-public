@@ -22,7 +22,7 @@ WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUBNAV = {
     # 「지금」 묶음은 이슈로 합쳤다(#20145 판 2 판단 21) — 맡길 거리는 이슈 묶음 끝(플러그인 칸 뒤)이다.
     # 기술지원(`/field`)은 「이슈」 바로 뒤다(#20243 판단 5) — 공장 글자는 없다.
-    '/issues': (('/issues', '이슈', 'sync'), ('/field', '기술지원', 'support_agent'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/requests', '내 요청', 'send'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/dbbench', 'DB 작업대', 'database'), ('/delegate', '맡길 거리', 'outbox')),
+    '/issues': (('/issues', '이슈', 'sync'), ('/field', '기술지원', 'support_agent'), ('/plan', '일정', 'schedule'), ('/decisions', '결정', 'call_split'), ('/requests', '내 요청', 'send'), ('/merge', '머지 큐', 'account_tree'), ('/code', '코드', 'difference'), ('/live', '관전', 'remove_red_eye'), ('/dbbench', 'DB', 'database'), ('/delegate', '맡길 거리', 'outbox')),
     '/docs': (('/meetings', '회의록', 'mic'), ('/docs', '문서', 'description')),
     '/inbox': (('/inbox', '인박스', 'inbox'), ('/notifications', '알림', 'notifications'), ('/assist', '비서', 'support_agent'), ('/todos', '할 일', 'assignment')),
     '/infra': (('/infra', '현황', 'monitoring'), ('/dashboard', '대시보드', 'data_saver_off'), ('/batch', '배치', 'play_circle'), ('/retention', '보관 현황', 'data_usage'), ('/repos', '저장소', 'source'), ('/gitbench', 'Git', 'commit'), ('/rules', '규칙', 'rule'), ('/update', '업데이트', 'update'), ('/settings', '설정', 'build'), ('/keys', '단축키', 'keyboard')),
@@ -81,4 +81,5 @@ def test_group_is_nav_plus_subnav(menus):
     for table in (SUBNAV, DRAWER_EXTRA):
         want.update({p: g for g, items in table.items() for p, _l, _i in items})
     want["/projects"] = "/issues"      # 메뉴 칸 없는 화면의 켜짐 묶음(이슈 #2348 판 2)
+    want["/usage"] = "/infra"          # 토큰 사용량(이슈 #20436)
     assert menus["group"] == want

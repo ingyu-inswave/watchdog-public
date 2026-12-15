@@ -42,6 +42,11 @@ def _screens():
     return [p for p, _l, _g in hotkeys.screens()]
 
 
+def _search_only():
+    """팔레트 끝에 붙는 메뉴 밖 화면(이슈 #20436 토큰 사용량) — 메뉴 칸이 아니다."""
+    return [p for p, _l, _g in hotkeys.search_only()]
+
+
 def _chosen_rows(kids):
     """드로어 직계 자식 가운데 머리 없는 고른 줄의 경로(`.sub`·`.tfold` 없는 `ditem`)."""
     return [h for _on, h in re.findall(r'<a class="ditem( on)?" href="([^"]+)"', kids)]
@@ -125,7 +130,7 @@ def test_rail_order_and_heads(mine, monkeypatch):
     assert all(body.startswith('<span class="msr"') for _p, body in rows)
     i_tools = kids.index('class="dtools"')
     assert all(kids.index(f'href="{p}"') < i_tools for p in _drawn(SIX))
-    heads = re.findall(r'<div class="dsect tfold"(?: data-g="[^"]*")?>([^<]+)</div>', kids)
+    heads = re.findall(r'<div class="dsect tfold"(?: data-g="[^"]*"| data-ext)?>([^<]+)</div>', kids)
     assert heads == ["작업 묶음", "기록 묶음", "인박스 묶음", "시스템 묶음", "바로가기"]
     assert not re.search(r'<div class="dsect tfold"[^>]*>[^<]*<span', kids)       # 머리 안에 아이콘 없음
     tools = re.findall(r'<a class="ditem sub tfold(?: on)?" href="([^"]+)"', kids)
@@ -356,7 +361,7 @@ def test_palette_first_mine(mine):
     assert all("first" not in s for s in rest)
     groups = {s["group"] for s in rest}
     assert "작업" in groups and not any(g.endswith("묶음") for g in groups)
-    assert sorted(s["path"] for s in screens) == sorted(_screens())
+    assert sorted(s["path"] for s in screens) == sorted(_screens() + _search_only())
 
 
 def test_zero_mine_entries_unchanged(mine):
@@ -368,7 +373,7 @@ def test_zero_mine_entries_unchanged(mine):
     finally:
         c.close()
     assert not any("first" in s for s in screens)
-    assert [s["path"] for s in screens] == _screens()
+    assert [s["path"] for s in screens] == _screens() + _search_only()
     tiles = console.screen_tiles()
     assert tiles.split('<span class="card-title">화면</span></div>', 1)[1].startswith('<div class="meta">')
 

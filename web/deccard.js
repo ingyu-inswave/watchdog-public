@@ -37,6 +37,7 @@
   function againMs(){ var f = window.esqFeel; return f ? f.K.again : 600; }
   var SLOP = 8;          /* 누른 자리에서 이만큼(px) 넘게 움직였으면 글을 긁은 것이지 고른 것이 아니다 */
   var VIB = 10;          /* 진동(ms) */
+  var DONE_MS = 6000, OFF_MS = 200;      /* 다 답함 줄이 서 있는 시간과 걷히는 시간(ms, 이슈 #20435) */
 
   /* ── 순수 함수 ── */
   function get(entries, name){
@@ -244,6 +245,7 @@
   /* 카드 밖 줄(이슈 #20050) — {kind, dids, names([{addr, title}]), how, bulk, …}. kind: 'wait'(유예 → sent 보내는 중 → saved 저장됨) ·
      'up'(그림 올리는 중) · 'left'(떠날 때 beacon 으로 냈다) · 'fail'(못 보냈다) · 'gone'(다른 곳에서 이미 답했다) */
   var mine = false;               /* 이 화면에서 보낸 답이 받아진 적이 있다 — 다 답했을 때 알림 판을 걷는 조건(이슈 #20325) */
+  var endLine = null, lineT = 0;     /* 다 답함 줄과 그 줄을 걷는 시계(이슈 #20435) */
   var G = [], lastGo = 0;         /* lastGo: 쪽이 바뀌는 누름(고르기·다음·보낼 답 보기·제안대로 고르기·보내기)을 누른 때 — 바로 뒤 둘째
                                      누름이 바뀐 쪽에 닿지 않게 */
 
@@ -272,6 +274,7 @@
   function finish(did, gone){
     var d = D[did];
     fr('pendDone', did);
+    if (!gone) told('');
     if (d) d.imgs.forEach(function(im){ try { if (im.url) URL.revokeObjectURL(im.url); } catch (x) {} });
     var n = blank(); n.done = true; n.gone = !!gone; n.at = Date.now();
     D[did] = n;
@@ -281,6 +284,15 @@
     keepImgs();
   }
 
+  /* 다 답함 줄을 이미 보인 결정들(id 를 이은 글, 탭 기억) — 새로 읽거나 다른 화면에 갔다 와서 옛 화면이 다시 맞춰져도 같은 줄을 또 세우지
+     않는다(이슈 #20435). 여기서 다시 답하면(되돌린 결정) 잊는다 */
+  function told(v){
+    try {
+      if (v === undefined) return sessionStorage.getItem(KEY + ':told') || '';
+      if (v) sessionStorage.setItem(KEY + ':told', v); else sessionStorage.removeItem(KEY + ':told');
+    } catch (x) {}
+    return '';
+  }
   /* 탭 기억(판단 32) — 보기(채운 물음 표식 포함)·갈래·글만 */
   function store(){
     var out = {};
@@ -1011,21 +1023,78 @@
     clearHash();
     if (focus) { var b = root.querySelector('a.tk-dec'); if (b && !b.hidden && b.focus) b.focus(); }
   }
-  /* 다 답했다(판단 17) — 카드를 접고 「결정 n건 답함 — 세션 낱말 · 다음 결정 #번호 · 결정 목록」 한 줄. 다음 결정은 마지막으로 받은
-     조각의 `data-next`(결정 화면 열림 목록 차례, 판단 34) — 없으면 그 링크를 안 단다 */
+  /* 다 답했다(판단 17) — 카드를 접고 「결정 n건 답함 — 세션 낱말 · 다음 결정 #번호 · 결정 목록 · 닫기」 한 줄. 다음 결정은 마지막으로 받은
+     조각의 `data-next`(결정 화면 열림 목록 차례, 판단 34) — 없으면 그 링크를 안 단다. 산 세션에 전했으면 사람이 더 할 일이 없으니 잠깐 뒤
+     저절로 걷힌다(이슈 #20435). 산 세션이 없으면 사람이 닫거나 세션이 뜰 때까지 남는다. 걷힌 뒤 두 링크는 ⋮ 메뉴에 있다 */
   function allDone(n){
+    var ids = card ? arts().map(didOf).join() : '';
     fold(false);
-    card = null;
-    var word = lastWord;
-    var w = word === '세션이 답을 기다린다' ? '산 세션에 전했다' : word;
+    card = null; lastN = 0;
+    var word = lastWord, live = word === wordOf(true);
+    var w = live ? '산 세션에 전했다' : word;
     var nx = /^\d+$/.test(lastNext) && lastNext !== String(iid) ? lastNext : '';
-    slotEl.innerHTML = '<p class="dc-doneline" role="status">' + icon('check_circle') + '<span class="t">결정 ' + n + '건 답함'
-      + (w ? ' — ' + esc(w) : '') + '</span>'
-      + (nx ? '<a class="dc-next" href="' + esc(WDB + '/issues/' + nx + '/talk#dec') + '">다음 결정 #' + nx + icon('chevron_right') + '</a>' : '')
-      + '<a href="' + esc(WDB + '/decisions') + '">결정 목록</a></p>';
+    menuNext(nx);
+    clearTimeout(lineT);
+    endLine = null;
+    slotEl.textContent = '';
+    if (!ids || told() !== ids) {
+      told(ids);
+      slotEl.innerHTML = '<p class="dc-doneline" role="status">' + icon('check_circle') + '<span class="t">결정 ' + n + '건 답함'
+        + (w ? ' — ' + esc(w) : '') + '</span>'
+        + (nx ? '<a class="dc-next" href="' + esc(WDB + '/issues/' + nx + '/talk#dec') + '">다음 결정 #' + nx + icon('chevron_right') + '</a>' : '')
+        + '<a href="' + esc(WDB + '/decisions') + '">결정 목록</a>'
+        + '<button type="button" class="x" data-dc-lineoff aria-label="닫기" title="닫기">' + icon('close') + '</button></p>';
+      endLine = slotEl.firstChild;
+      bindLine(endLine);
+      if (live) lineOff();
+    }
     band();
     closeOver('결정 ' + n + '건 답함');
   }
+  /* ⋮ 메뉴 「다음 결정 #번호」(`talkview._menu_html`) — 서버는 숨겨 그리고, 다 답했을 때 여기서 주소를 채워 켠다 */
+  function menuNext(nx){
+    var a = root.querySelector('#tk-menu [data-dec-next]');
+    if (!a) return;
+    a.hidden = !nx;
+    if (nx) { a.setAttribute('href', WDB + '/issues/' + nx + '/talk#dec'); a.querySelector('.l').textContent = '다음 결정 #' + nx; }
+  }
+  /* 다 답함 줄 걷기(이슈 #20435) — 보이는 화면에서 DONE_MS 뒤. 줄을 만지면(움직임·누름) 처음부터 다시 세고, 초점이 줄 안에 있으면 걷지
+     않는다. 마우스가 그냥 얹혀 있는 것은 치지 않는다 — 「지금 보내기」를 누른 그 자리에 이 줄이 서서, 쳐 주면 영영 안 걷힌다 */
+  function lineOff(){
+    clearTimeout(lineT);
+    if (!endLine) return;
+    endLine._auto = true;
+    if (document.visibilityState === 'hidden') return;
+    lineT = setTimeout(function(){ if (endLine && endLine.contains(document.activeElement)) lineOff(); else dropLine(); }, DONE_MS);
+  }
+  /* 높이를 줄여 걷는다 — 흐름이 맨 아래에 붙어 있으면 그만큼 부드럽게 따라 내려오고(web/sessionchat.js `watchSize`), 위를 읽는 중이면
+     글은 제자리다. 초점과 쓰던 글은 건드리지 않는다 */
+  function dropLine(){
+    var el = endLine, fast = false;
+    clearTimeout(lineT);
+    endLine = null;
+    if (!el) return;
+    try { fast = window.matchMedia('(prefers-reduced-motion:reduce)').matches; } catch (x) {}
+    if (fast || !el.offsetHeight) { el.remove(); return; }
+    el.style.height = el.offsetHeight + 'px';
+    void el.offsetHeight;
+    el.classList.add('off');
+    setTimeout(function(){ el.remove(); }, OFF_MS);
+  }
+  function bindLine(el){
+    var x = el.querySelector('[data-dc-lineoff]');
+    var touch = function(e){ if (el === endLine && el._auto && (e.type !== 'pointermove' || e.movementX || e.movementY)) lineOff(); };
+    ['pointermove', 'pointerdown', 'focusout'].forEach(function(t){ el.addEventListener(t, touch); });
+    /* 쓰던 글 칸의 초점(폰 자판)을 뺏지 않는다. 키보드로 닫았으면 초점이 사라지지 않게 글 칸으로 보낸다 */
+    x.addEventListener('mousedown', function(e){ e.preventDefault(); });
+    x.addEventListener('click', function(){
+      if (el !== endLine) return;
+      var had = el.contains(document.activeElement), ta = root.querySelector('.sc-form textarea');
+      dropLine();
+      if (had && ta && ta.focus) ta.focus({preventScroll: true});
+    });
+  }
+  document.addEventListener('visibilitychange', function(){ if (endLine && endLine._auto) lineOff(); });
   /* 알림 판(`web/noteover.js`) 안이면 판을 걷게 한다(이슈 #20325) — 여기서 보낸 답이 받아졌고, 못 보냄·이미 답함 줄이 없을 때만.
      다른 곳에서 답해 비었거나 실패가 남았으면 판을 두어 이 화면이 까닭을 말하게 한다 */
   function closeOver(text){
@@ -1046,7 +1115,7 @@
       if (html !== null) {
         G.slice().forEach(function(g){ if (g.kind === 'left' && g.at <= t0) delRow(g); });
         if (String(html).trim()) ok = adopt(html, t0, soft);
-        else { ok = false; if (lastN) allDone(lastN); else { slotEl.textContent = ''; card = null; fold(false); } }
+        else { ok = false; if (lastN) allDone(lastN); else { if (!endLine) slotEl.textContent = ''; card = null; fold(false); } }
       } else if (G.some(function(g){ return g.kind === 'left'; })) stale = true;
       then(ok);
       if (again) { again = false; sync(); }
@@ -1795,6 +1864,8 @@
     /* 다른 기기·탭에서 답했다(이슈 #20252) — 펴 있든 접혀 있든 뒤에서 맞춘다: 보던 장은 답한 장으로, 띠 수는 남은 것으로, 다
        답했으면 「결정 n건 답함」 줄. 조각은 결정이 답해질 때 도장이 바뀌어 오니 따로 묻지 않는다 */
     var fr = root.querySelector('.sc-frag');
+    /* 산 세션 없이 답해 남겨 둔 다 답함 줄은 세션이 뜨면 할 일을 다했다(이슈 #20435) */
+    if (endLine && !endLine._auto && fr && fr.getAttribute('data-live') === '1') lineOff();
     if (card && fr && driftOf(arts().filter(isOpen).map(didOf), arts().map(didOf), fr.getAttribute('data-decs'))) sync();
   });
 

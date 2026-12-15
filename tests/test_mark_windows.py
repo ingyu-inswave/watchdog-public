@@ -43,7 +43,7 @@ def test_report_view_headers_open_only_the_nonce():
     hdrs = dict(issue_report_view.report_view_headers("N0nce"))
     assert hdrs["X-Content-Type-Options"] == "nosniff"
     csp = hdrs["Content-Security-Policy"]
-    assert csp.startswith(issue_report.REPORT_CSP)
+    assert csp.startswith(issue_report.REPORT_CSP.replace("img-src data:", "img-src data: blob:"))   # 마킹 목록 그림(이슈 #20442)
     d = _csp_dirs(csp)
     assert d["script-src"] == ["'nonce-N0nce'"]          # unsafe-inline·self 없음
     assert d["connect-src"] == ["'self'"]
@@ -202,3 +202,21 @@ def test_float_layers_sit_above_the_sticky_report_bar():
 def test_mark_js_prefers_our_float_toggle():
     """본문이 `<html class="topmark">` 를 달아도 우리 토글을 집는다(#1132 리뷰 Minor 1)."""
     assert "var tog=document.querySelector('.topmark.markfloat')||document.querySelector('.topmark');" in ui.MARK_JS
+
+
+# ── 담당자에게 가는 갈래(이슈 #20442) ─────────────────────────────────────
+
+def test_float_window_carries_keeper_script_and_blob_images_only():
+    """별도 창도 팀원 갈래의 스크립트를 싣는다. 목록의 작은 그림은 `fetch` 로 받아 `blob:` 로 보이므로 리포트 CSP 의 그림 칸에
+    `blob:` 만 더한다 — `'self'` 를 열면 리포트 본문이 콘솔 주소의 그림을 불러 쓸 수 있다."""
+    float_html = ui.mark_float("N0nce")
+    assert '<script nonce="N0nce">' in float_html and ui.MARK_KEEPER_JS in float_html
+    assert float_html.index(ui.MARK_JS) < float_html.index(ui.MARK_KEEPER_JS)
+    d = _csp_dirs(dict(issue_report_view.report_view_headers("N0nce"))["Content-Security-Policy"])
+    assert d["img-src"] == ["data:", "blob:"]
+    assert "'self'" not in d["img-src"] and d["script-src"] == ["'nonce-N0nce'"]
+    # 문서 창(인라인 허용 CSP)도 같은 길이다
+    import console
+    docs = _csp_dirs(console.DOCS_CSP)
+    assert "blob:" in docs["img-src"]
+    assert ui.MARK_KEEPER_JS in docs_page.adapt_html(b"<html><body><p>D</p></body></html>", docs_page.HTML_TYPE).decode("utf-8")

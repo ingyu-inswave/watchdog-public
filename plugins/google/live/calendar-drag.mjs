@@ -197,7 +197,12 @@ const browser = await chromium.launch();
 /* 사본 콘솔 전용 하네스라 인증서 검사를 끈다 — 임시 PKI(README)로 띄운 콘솔도 손대지
    않고 잰다(#784, #780 게이트 3 에서 스크래치 예압으로 우회하던 자리). */
 const _newContext = browser.newContext.bind(browser);
-browser.newContext = (o = {}) => _newContext({ ignoreHTTPSErrors: true, ...o });
+/* 관제소 데스크톱 창의 공장값은 탭 셸이다(이슈 #20433) — 화면 하나를 재는 하네스라 갈아타는 부트를 막는다 */
+browser.newContext = async (o = {}) => {
+  const c = await _newContext({ ignoreHTTPSErrors: true, ...o });
+  await c.route(/\/assets\/deskboot/, (r) => r.abort());
+  return c;
+};
 for (const dev of [
   {name: '데스크톱', tag: 'desktop',
    ctx: {viewport: {width: 1280, height: 900}}},

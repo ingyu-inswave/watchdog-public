@@ -109,8 +109,8 @@ def test_an_argument_outside_the_allowed_values_falls_back_to_the_inherited_one(
 
 def test_a_stale_ledger_refuses(conn, gen1):
     a, b, runs, run = gen1
-    tracker.add_log(conn, a, "[계획 원장] 갱신 — 조각 1개(대기 1)")
-    fid = tracker.create(conn, "조각", size="S", parent_id=a)
+    tracker.add_log(conn, a, "[계획 원장] 갱신 — 하위 이슈 1개(대기 1)")
+    fid = tracker.create(conn, "하위 이슈", size="S", parent_id=a)
     eid = tracker.coord_event_add(conn, a, fid, "close", "x")
     conn.execute("UPDATE coord_event SET delivered_at='2999-01-01T00:00:00' WHERE id=?", (eid,))
     conn.commit()
@@ -123,12 +123,12 @@ def test_the_ledger_must_be_strictly_newer_than_the_last_delivered_event_of_ever
     같은 초도 낡았다(받은 사건보다 「새것」이어야 한다 — 초 단위 시각이 같으면 원장이 그 사건 전에 쓰였을 수
     있다). 1초라도 새것이면 통과다. 거절은 아무것도 안 바꾼다."""
     a, b, runs, run = gen1
-    fid = tracker.create(conn, "조각", size="S", parent_id=b)
+    fid = tracker.create(conn, "하위 이슈", size="S", parent_id=b)
     eid = tracker.coord_event_add(conn, b, fid, "merge", "x")
     _at(conn, "coord_event", eid, "delivered_at", "2026-10-01T10:00:00")
     code, text = coord.handover(conn, "cccccccc", run=run)
     assert code == 409 and f"원장부터 갱신하라(#{b})" in text           # 원장 로그가 아예 없다
-    lid = tracker.add_log(conn, b, "[계획 원장] 갱신 — 조각 1개(머지 1)")
+    lid = tracker.add_log(conn, b, "[계획 원장] 갱신 — 하위 이슈 1개(머지 1)")
     _at(conn, "issue_log", lid, "at", "2026-10-01T10:00:00")              # 같은 초
     assert coord.handover(conn, "cccccccc", run=run)[0] == 409
     _at(conn, "issue_log", lid, "at", "2026-10-01T09:59:59")              # 1초 낡음
@@ -142,11 +142,11 @@ def test_the_ledger_must_be_strictly_newer_than_the_last_delivered_event_of_ever
 def test_an_undelivered_event_does_not_make_the_ledger_stale(conn, gen1):
     """아직 안 보낸 사건은 원장과 견주지 않는다 — 새 세대 발사문이 싣고 보낸 것으로 찍는다."""
     a, b, runs, run = gen1
-    fid = tracker.create(conn, "조각", size="S", parent_id=a)
+    fid = tracker.create(conn, "하위 이슈", size="S", parent_id=a)
     eid = tracker.coord_event_add(conn, a, fid, "close", "완료 — 다 했다")
     code, _ = coord.handover(conn, "cccccccc", run=run)
     assert code == 200
-    assert f"조각 #{fid} 닫힘: 완료 — 다 했다" in runs[0][0]
+    assert f"하위 이슈 #{fid} 닫힘: 완료 — 다 했다" in runs[0][0]
     assert tracker.coord_events_pending(conn) == []
     delivered = conn.execute("SELECT delivered_at FROM coord_event WHERE id=?", (eid,)).fetchone()[0]
     assert delivered and delivered == tracker.coord_last_delivered(conn, a)
@@ -303,7 +303,7 @@ def test_sessions_bound_only_to_ordinary_issues_still_relay(conn, gen1):
     붙은 것)만 있는 세션은 그대로 허가받는다."""
     a, b, runs, run = gen1
     plain = tracker.create(conn, "일반 판", size="M")
-    frag = tracker.create(conn, "조각", size="S", parent_id=a)
+    frag = tracker.create(conn, "하위 이슈", size="S", parent_id=a)
     shut = tracker.create(conn, "끝난 큰 일", size="L", tags="조정")
     tracker.add_session(conn, plain, "s", "", "eeeeeeee")
     tracker.add_session(conn, frag, "s", "", "ffffffff")

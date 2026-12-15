@@ -396,18 +396,20 @@ def _not_sent_why(conn, iid):
     return r["text"][len(NOT_SENT_HEAD):] if r is not None else ""
 
 
-def _sent_before(conn, title, body):
+def _sent_before(conn, title, body, src=tracker.SCREEN_SEND_SRC, since=None):
     """`SAME_SEC` 안에 내가 담당자에게 보낸 같은 요청(제목·본문·출처가 다 같다)의 이슈 번호, 없으면 None. 첫 줄만 같은 다른 요청은 다른 일이다.
     같은 출처라도 이 창의 「새 이슈」로 만든 것은 담당자에게 간 것이 아니다 — 담당이 남인 팀 이슈, 올라갈 차례인 것, 서버가 안 받은 것만 본다.
-    올라가며 안내 행이 된 옛 번호는 셋 다 아니라 새 번호가 잡힌다."""
+    올라가며 안내 행이 된 옛 번호는 셋 다 아니라 새 번호가 잡힌다. `since`(시각 글)를 주면 그때부터 본다 — 화면 마킹의 되보내기는 콘솔이 오래
+    꺼졌다 켜진 뒤에도 앞서 만든 이슈를 찾는다. 그 출처는 담당자에게 보내는 길만 쓰므로 까닭을 적기 전에 죽은 개인 이슈도 보낸 것으로 본다."""
     me = teamsync.login(conn)
-    for r in conn.execute("SELECT id, assignee FROM issue_task WHERE title=? AND body=? AND src_kind=? AND src_detail=? AND created>=?"
+    for r in conn.execute("SELECT id, assignee, state FROM issue_task WHERE title=? AND body=? AND src_kind=? AND src_detail=? AND created>=?"
                           " AND (created_login='' OR created_login=? COLLATE NOCASE) ORDER BY id DESC",
-                          (title, body, *tracker.SCREEN_SEND_SRC, teamsync.plus(None, -SAME_SEC), me)).fetchall():
+                          (title, body, *src, since or teamsync.plus(None, -SAME_SEC), me)).fetchall():
         if teamrange.is_team_id(conn, "issue", r["id"]):
             if r["assignee"] and r["assignee"].lower() != me.lower():
                 return r["id"]
-        elif _pending(conn, r["id"]) or _not_sent_why(conn, r["id"]):
+        elif (_pending(conn, r["id"]) or _not_sent_why(conn, r["id"])
+              or (src == tracker.MARK_SEND_SRC and r["state"] != "done")):
             return r["id"]
     return None
 
@@ -423,8 +425,9 @@ def _refusal_text(no, login):
     return no.message
 
 
-def _to_keeper(title, body, files):
-    """화면 보내기 창이 관제소 담당자에게 보낸 요청(`to=keeper`, 이슈 #20110 판단 43~47) → (code, JSON 답, "").
+def _to_keeper(title, body, files, src=tracker.SCREEN_SEND_SRC, since=None):
+    """화면 보내기 창이 관제소 담당자에게 보낸 요청(`to=keeper`, 이슈 #20110 판단 43~47) → (code, JSON 답, ""). `src` 는 만들 이슈의 출처 —
+    화면 마킹 보내기(이슈 #20442)는 `tracker.MARK_SEND_SRC` 를 싣는다. 같은 요청 알아보기(`_sent_before`)도 그 출처와 `since` 로 본다.
 
     담당자(`screensend.keeper`)와 프로젝트(`screensend.PROJECT`)는 이 콘솔이 정한다. 폼에서 읽는 것은 글과 그림뿐이다 — 받는 사람·저장소·
     띄우기·다듬기 칸은 실려 와도 보지 않는다. 세션은 띄우지 않고 등록 기본값(태그·처리 주체)도 안 쓴다: 처리 주체가 「클로드」인 팀 이슈는 담당자의
@@ -451,15 +454,18 @@ def _to_keeper(title, body, files):
                     return _refused(True, f"팀에 관제소 프로젝트({screensend.PROJECT})가 없어 담당자에게 보낼 수 없다. 관리자가 팀 프로젝트로 만든 뒤 "
                                           "다시 보낸다. 아무것도 만들지 않았다.")
                 body, no = body or "", []
-                iid = _sent_before(conn, title, body)
+                iid = _sent_before(conn, title, body, src, since)
                 if iid is None:
                     iid = tracker.create(conn, title, body=body, size=defaults.factory("issue")["issue.size"], projects=[proj["id"]],
-                                         assignee=login, src=tracker.SCREEN_SEND_SRC, refused=no)
+                                         assignee=login, src=src, refused=no)
                 if not iid:
                     return 500, {**out, "why": "이슈를 적지 못했다"}, ""
                 if no:
                     tracker.add_log(conn, iid, NOT_SENT_HEAD + _refusal_text(no[0], login))
                 got, wait = teamrange.is_team_id(conn, "issue", iid), _pending(conn, iid)
+                if src == tracker.MARK_SEND_SRC and not got and not wait and not _not_sent_why(conn, iid):
+                    # 거절된 뒤 까닭을 적기 전에 끊긴 이슈를 다시 만났다
+                    tracker.add_log(conn, iid, NOT_SENT_HEAD + "팀 서버가 받지 않았다(까닭은 적히지 않았다).")
                 out.update(issue=iid, loc=issues.detail_loc(iid, "/issues"), keeper=got and tracker.get(conn, iid)["assignee"] or login)
                 if got:
                     out["team"] = "sent"

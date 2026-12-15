@@ -23,6 +23,8 @@
 
 담는 것(`sources()` 가 SOT) — **DB 와, DB 가 가리키는 본문 전부**:
 - `tracker.db` — 이슈·로그·결정·머지 요청·알림 원장. 유일한 원본.
+- `usage.db` — 토큰 사용량 시간 칸 합계(이슈 #20436). 대화 기록(`~/.claude/projects`)은 한 달쯤 뒤 지워지므로 그보다 옛
+  행은 이 DB 에만 남는다(파일이 사라져도 행을 안 지운다). **파일이 있을 때만** 담는다 — 안 모은 관제소의 백업은 실패하지 않는다.
 - **본문 트리**: `files/`(이슈 첨부 43개 44M)·`reports/`(리포트 본문 424개
   91M)·`project-files/`(1개), 그리고 켠 플러그인이 `reg.backup` 으로 내는 트리 —
   meetings 플러그인의 `meetings/`(회의록 167개 7.4M)·`memos/`(6개)(판 E).
@@ -140,6 +142,9 @@ DOCS_STALE_DIR = wdhome.path("docs-stale")
 VERIFY_TABLES = ("issue", "issue_log", "issue_report", "merge_request",
                  "project_rev")
 
+# `usage.db`(토큰 사용량 모으기, 이슈 #20436)의 대조 표 — 파일 목록과 시간 칸 합계. 빈 DB 도 ok 를 내는 점은 같다.
+USAGE_VERIFY_TABLES = ("file", "use")
+
 # sqlite 가 다른 쓰기를 기다리는 상한. 백업은 읽기 트랜잭션만 열지만 WAL 에서도
 # writer-writer 가 아닌 **스키마 잠금**은 남는다. 야간이라 넉넉히 준다.
 BUSY_TIMEOUT_SEC = 30
@@ -164,9 +169,14 @@ def sources():
 
 
 def _core_sources():
-    """핵심 대상 — 플러그인 백업 이름 검사(`plugin_registry._backups_check`)도 이 이름들을 읽는다."""
+    """핵심 대상 — 플러그인 백업 이름 검사(`plugin_registry._backups_check`)도 이 이름들을 읽는다.
+
+    `usage.db`(토큰 사용량, 이슈 #20436)는 **파일이 있을 때만** 담는다 — 안 모은 관제소의 백업이 실패하면 안 된다."""
+    usage = ([("db", "usage.db", config.USAGE_DB_PATH, USAGE_VERIFY_TABLES)]
+             if os.path.exists(config.USAGE_DB_PATH) else [])
     return [
         ("db", "tracker.db", tracker.DB_PATH, VERIFY_TABLES),
+        *usage,
         # 본문 트리 — DB 의 메타가 가리키는 실물. 스냅샷 안 이름은 원본
         # 디렉토리 이름과 같게 둔다(RESTORE.md 의 `cp` 가 그대로 읽힌다).
         ("tree", "files", issue_file.FILES_DIR, ()),
@@ -467,6 +477,8 @@ def _restore_md(day, out, meta, restore=None):
         "",
     ]
     for name, r in dbs:
+        if name != "tracker.db":      # tracker 말고 담은 DB(usage.db) — 남은 사이드카를 치우고 덮는다
+            lines.append(f"rm -f {r['source']}-wal {r['source']}-shm")
         lines.append(f"cp {os.path.join(out, name)} {r['source']}")
     if trees:
         lines += [

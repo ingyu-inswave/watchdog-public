@@ -61,4 +61,17 @@ def test_seed_other_row_can_launch(tmp_path, monkeypatch):
     out = _fixture().seed(c, tracker, repo_dir=repo)
     rows = [dict(tracker.get(c, i)) for i in out["other"] + out["plain"][:1]]
     delegate_model.place(c, rows)
-    assert [delegate_view._stopped(r) for r in rows] == [False, True]   # 묶은 「그 밖」 줄만 뜬다 — 다른 행은 그대로
+    assert [delegate_view._stopped(r) for r in rows] == [False, False, True]   # 묶은 「그 밖」 줄만 뜬다 — 다른 행은 그대로
+
+
+def test_seed_other_rows_two_and_ready_unchanged():
+    """이슈 #20429 — 상세⑦~⑩ 은 「그 밖」 줄이 둘 미만이면 SKIP 이다. 씨앗이 「그 밖」 줄 둘을 세우고(앞 것이 ⑦b 가 누르는
+    첫 줄), ③~⑥ 이 재는 「바로」 줄 수와 덩어리 머리는 그대로다(「그 밖」 줄을 더하기 전과 같은 11 줄 · 덩어리 없음)."""
+    import delegate_model
+    c = tracker.connect()
+    fx = _fixture()
+    out = fx.seed(c, tracker, jobs=None)
+    m = delegate_model.build(c)
+    assert [r["id"] for r in m["other"]] == out["other"] and len(out["other"]) >= 2
+    assert [r["title"] for r in m["other"]] == list(fx.OTHER_TITLES)
+    assert m["counts"]["ready"] == len(out["rep"]) + len(out["plain"]) + 3 and m["chunks"] == []

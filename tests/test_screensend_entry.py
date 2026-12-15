@@ -388,11 +388,12 @@ def test_layers_above_the_window_are_known():
     """창(78)보다 높은 층을 새로 세우면 `p` 가 그 밑에 창을 여는지 본다(`keys.js` `sendScreen`). 검색 창과 그 시트는 막았고, 마킹의 셋은 마킹 중
     이라 띠의 단추가 맡고, 툴팁은 눌리지 않는 글이며, 크게 보기와 알림은 이 창의 것이다. 보는 저장소 고르개 겹판(`.scp-pop`)은 열린 동안
     글자 키를 캡처로 먹어 `p` 가 닿지 않고(`scope.js`), 고르개의 받는 중·실패 한 줄(`.scp-line`)은 어느 층 위에서도 보여야 하는 알림이라
-    창 위에 남는 것이 뜻이다(이슈 #20179 판 4 작업 7, 판단 35). 보기 설정 겹판(`.vpop`, 이슈 #20317 작업 4)은 열면 판 안에 포커스를 두고
+    창 위에 남는 것이 뜻이다(이슈 #20179 판 4 작업 7, 판단 35). 팀원 마킹의 띠·상자·크게 보기(`.km-band`·`.km-box`·`.km-view`, 이슈 #20442)는
+    `p` 가 `mark_keeper.js` `toSend` 를 거쳐 셋을 다 걷은 뒤 창을 연다. 보기 설정 겹판(`.vpop`, 이슈 #20317 작업 4)은 열면 판 안에 포커스를 두고
     판 안 글자 키를 캡처로 먹으며(`view.js` `onKey`) 판 밖 누름은 판을 닫아 `p` 가 그 밑에 창을 열 수 없다."""
     over = {re.split(r"[:{]", m.group(1).strip())[0] for m in re.finditer(r"([^{}/]+)\{[^{}]*z-index:(\d+)", ui.CSS) if int(m.group(2)) > 78}
     assert over == {".sw-layer", ".sw-sheet-scrim", ".sw-sheet", ".markhl", ".markbar", ".markbox", ".tipbox", ".ss-view", ".ss-toast",
-                    ".scp-pop", ".scp-line", ".vpop"}
+                    ".scp-pop", ".scp-line", ".vpop", ".km-band", ".km-box", ".km-view"}
 
 
 @needs_browser

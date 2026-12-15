@@ -20,7 +20,8 @@ import fs from 'fs';
 const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), O = 'https://wd.test', out = {}, [A, B, C] = P.ids.map(String);
 const b = await chromium.launch(), wait = (ms) => new Promise((r) => setTimeout(r, ms));
 /* 서버 대역 — 받은 답을 기억해 조각에 답함으로 싣고, 열린 것이 없으면 빈 조각이다. say: 다음 POST 를 어떻게 받나 */
-async function open(hash = '#dec-' + A) {
+async function open(hash = '#dec-' + A, live = false) {
+  const as = (h) => live ? h.replace('data-live="0"', 'data-live="1"') : h;
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 } });
   const log = { posts: [], done: new Set(), say: 'ok', hold: null, r302: {} };
   const card = () => [A, B, C].every((d) => log.done.has(d)) ? ''
@@ -42,9 +43,9 @@ async function open(hash = '#dec-' + A) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: ok.map(Number),
         fail: no.map((d, i) => ({ id: +d, why: i ? '제안이 바뀌었다' : '이미 답했다' })) }) });
     }
-    if (u.pathname.endsWith('/talk/deccard')) { if (log.slow) await log.slow; return html(card()); }
+    if (u.pathname.endsWith('/talk/deccard')) { if (log.slow) await log.slow; return html(as(card())); }
     if (u.pathname === '/decisions') return html('ok');
-    return html(P.page);
+    return html(as(P.page));
   });
   const page = await ctx.newPage(); await page.clock.install();
   page.on('pageerror', (e) => { (out.errors = out.errors || []).push(String(e)); });
@@ -74,7 +75,7 @@ async function open(hash = '#dec-' + A) {
     const xs = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function (b) { window.__pend++; this.addEventListener('loadend', () => later().then(done), { once: true }); return xs.call(this, b); }; });
   await page.goto(`${O}/issues/${P.iid}/talk${hash}`);
-  await page.waitForSelector('#deccard:not([hidden])');
+  if (hash) await page.waitForSelector('#deccard:not([hidden])');
   await page.clock.pauseAt(new Date(Date.now() + 60000));
   const st = () => page.evaluate(() => {
     const c = document.querySelector('#deccard'), on = !!c && !c.hidden, a = on ? c.querySelector('article:not([hidden])') : null;
@@ -153,6 +154,31 @@ const S = {
     r.st = await t.st(); r.first = await t.page.evaluate((d) => document.querySelector(`article[data-did="${d}"]`).dataset.state, A);
     r.order = await t.page.evaluate(() => [...document.querySelectorAll('article.dc-d')].map((x) => x.dataset.did)); return [t, r];
   },
+  async line() {                                                   /* 다 답함 줄(이슈 #20435) — 산 세션이면 6초 뒤 걷히고 되살아나지 않는다 */
+    const t = await open('', true); const r = {}; t.log.done.add(B); t.log.done.add(C);
+    const line = () => t.page.evaluate(() => { const x = document.querySelector('.dc-doneline:not(.off)'); return x ? x.querySelector('.t').textContent : ''; });
+    const go = async () => { await t.page.evaluate(() => document.querySelector('a.tk-dec').click()); await t.settle(); await t.hit('[data-dc-go]');
+      await t.run(700); await t.hit('[data-dc-now]'); await t.settle(); await t.run(2000); await t.settle(); };
+    await go(); r.on = await line(); await t.run(5000); r.mid = await line();
+    await t.page.evaluate(() => document.querySelector('.dc-doneline').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+    await t.run(5000); r.touched = await line();                    /* 만지면 처음부터 다시 센다 */
+    await t.run(1500); r.off = await line(); r.left = await t.page.locator('.dc-doneline').count();
+    /* 옛 화면이 다시 떴다 — 서버가 옛 카드를 그린 쪽을 주고 조각이 그사이 답한 것을 알린다 */
+    const old = () => t.page.evaluate(() => { const f = document.createElement('div'); f.className = 'sc-frag'; f.setAttribute('data-decs', ''); f.setAttribute('data-live', '1');
+      const root = document.getElementById('sessionchat'); root.appendChild(f); root.dispatchEvent(new CustomEvent('tk:frag')); });
+    await t.page.reload(); await t.run(100); await old(); await t.settle(); r.back = await line(); r.card = await t.page.locator('#deccard').count();
+    t.log.done.delete(A); await t.page.reload(); await t.run(100); await go(); r.again = await line();                /* 다시 열어 다시 답했으면 다시 알린다 */
+    await t.page.fill('#say', '쓰던 글'); await t.page.focus('#say'); await t.page.click('[data-dc-lineoff]'); r.x = await line();
+    r.focus = await t.page.evaluate(() => document.activeElement.id + '|' + document.activeElement.value); return [t, r];
+  },
+  async wait() {                                                   /* 산 세션이 없으면 남고, 세션이 뜬 조각이 오면 걷힌다 */
+    const t = await open(); const r = {}; t.log.done.add(B); t.log.done.add(C); await t.page.reload(); await t.page.waitForSelector('#deccard:not([hidden])');
+    await t.hit('[data-dc-go]'); await t.run(700); await t.hit('[data-dc-now]'); await t.settle(); await t.run(2000); await t.settle();
+    await t.run(60000); r.stays = (await t.st()).end;
+    await t.page.evaluate(() => { const f = document.createElement('div'); f.className = 'sc-frag'; f.setAttribute('data-decs', ''); f.setAttribute('data-live', '1');
+      const root = document.getElementById('sessionchat'); root.appendChild(f); root.dispatchEvent(new CustomEvent('tk:frag')); });
+    await t.run(7000); r.off = (await t.st()).end; return [t, r];
+  },
 };
 try { for (const k of Object.keys(S)) { const [t, r] = await S[k](); out[k] = r; await t.ctx.close(); } } finally { await b.close(); }
 console.log(JSON.stringify(out));
@@ -169,7 +195,8 @@ def got(conn, live, tmp_path):  # noqa: F811
     _code, card = live.get(f"/issues/{iid}/talk/deccard")
     page = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
             f'<div id="sessionchat" class="talk" data-iid="{iid}"><div class="sc-dockwrap"><div class="sc-midslot"></div>'
-            f'<div class="sc-decslot">{card}</div></div></div><script>{ui.DECSEND_JS}</script><script>{ui.DECCARD_JS}</script>')
+            f'<div class="sc-decslot">{card}</div><a class="tk-dec" href="#dec" hidden>결정</a>'
+            f'<form class="sc-form"><textarea id="say"></textarea></form></div></div><script>{ui.DECSEND_JS}</script><script>{ui.DECCARD_JS}</script>')
     (tmp_path / "p.json").write_text(json.dumps({"iid": iid, "ids": ids, "card": card, "page": page}), encoding="utf-8")
     js = tmp_path / "t.mjs"
     js.write_text(_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
@@ -224,3 +251,9 @@ def test_card_closes_at_once_and_the_row_outside_carries_the_answer(got):
     e = r["keep"]
     assert e["mark"] == "1" and (e["st"]["did"], e["st"]["text"], e["st"]["rows"]) == (b, "쓰는 중", [])
     assert e["first"] == "answered" and e["order"] == [a, b, c]
+
+    q = r["line"]
+    assert q["on"] == q["mid"] == q["touched"] == "결정 3건 답함 — 산 세션에 전했다"
+    assert (q["off"], q["left"], q["back"], q["card"]) == ("", 0, "", 0)
+    assert q["again"] == q["on"] and q["x"] == "" and q["focus"] == "say|쓰던 글"
+    assert r["wait"]["stays"].startswith("결정 3건 답함") and r["wait"]["off"] == ""

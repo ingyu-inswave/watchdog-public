@@ -707,7 +707,19 @@ def _summary(steps, rnd, cost_text, total=None):
             f' · {cost} ▸</summary>'
             f'<p class="sl-one">일함 {ui.esc(sl.run_text(w.get("work_min") or 0, False))} · 나를 기다림'
             f' {ui.esc(sl.run_text(w.get("me_min") or 0, False))}</p>'
-            f'<div class="sl-wtb">{segs}</div>{money}</details>')
+            f'<div class="sl-wtb">{segs}</div>{money}{_usage_link(rnd)}</details>')
+
+
+USAGE_LABEL = "사용량에서 보기"
+
+
+def _usage_link(rnd):
+    """토큰 사용량 화면의 이 이슈 상세로(이슈 #20436) — 처음부터의 합(`days=all`). 번호 없는 회차면 빈 글."""
+    iid = str(rnd.iid or "")
+    if not (iid.isascii() and iid.isdigit()):
+        return ""
+    return (f'<p class="sl-usp"><a class="sl-us" href="{ui.base()}/usage?issue={int(iid)}&amp;days=all">'
+            f'{ui.icon("data_usage")}{USAGE_LABEL}</a></p>')
 
 
 def _free_decided(free):

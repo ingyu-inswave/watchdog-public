@@ -46,7 +46,7 @@ def _run_row(**kw):
 
 def test_running_row_lines_in_order_and_talk_is_the_filled_button():
     r = _run_row()
-    assert _keys(r) == ["info", "code", "pin", "asker", "next", "recheck", "archive", "state", "edit", "log", "done"]
+    assert _keys(r) == ["info", "code", "lower", "pin", "asker", "next", "recheck", "archive", "state", "edit", "log", "done"]
     key, html = _pri(r)
     assert key == "talk" and _names(html) == ["대화 열기"] and 'href="/issues/5/talk#s-aaaaaaaa"' in html
     assert _names(_line(r, "info")) == ["정보 열기"] and 'href="/issues/5#info"' in _line(r, "info")

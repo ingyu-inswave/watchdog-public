@@ -74,3 +74,29 @@ def test_chain_from_root():
     assert stages.chain("/code/e/main/blob/a.py", MENU) == ("/code", "/code/e/main/blob/a.py")
     assert stages.chain("/merge", MENU) == ("/merge",)
     assert stages.chain("/show/k/p.html", MENU) == ()
+
+
+# ── 토큰 사용량(이슈 #20436) — 메뉴 밖 화면의 부모는 메뉴 등록으로 ─────────────
+
+CLAUDE = ("/infra/claude", "Claude 계정", "x")
+DASH = ("/dashboard", "대시보드", "y")
+
+
+@pytest.mark.parametrize("menu, parent, label", [
+    (MENU + [DASH, CLAUDE], "/infra/claude", "Claude 계정"),
+    (MENU + [DASH], "/dashboard", "대시보드"),
+    (MENU, "/dashboard", "대시보드"),                      # 대시보드도 메뉴에 없으면 이름은 그 이름
+])
+def test_usage_parent_is_claude_menu_else_dashboard(menu, parent, label):
+    assert stages.usage_parent(menu) == (parent, label)
+    st = stages.of("/usage?issue=7&days=all#i7", menu)
+    assert (st.level, st.parent, st.parent_label, st.kind) == (2, parent, label, "usage")
+    assert stages.chain("/usage", menu) == (parent, "/usage")
+
+
+@pytest.mark.parametrize("menu, parent", [(MENU + [DASH, CLAUDE], "/infra/claude"), (MENU + [DASH], "/dashboard")])
+def test_usage_rule_in_browser_table_follows_the_same_parent(menu, parent):
+    import re
+    rules = [r for r in stages.table(menu, ["/issues"])["rules"] if re.search(r[0], "/usage")]
+    assert [r[1:3] for r in rules] == [[2, parent]]
+    assert not re.search(rules[0][0], "/usage/x")

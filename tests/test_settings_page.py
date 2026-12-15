@@ -12,6 +12,9 @@ import tracker  # noqa: E402
 import ui  # noqa: E402
 
 
+MARK_GROUP = "mark"
+
+
 def _f(**kw):
     return {k: [v] for k, v in kw.items()}
 
@@ -42,7 +45,7 @@ def test_서브탭과_라우트가_배선돼_있다():
 def test_모든_키에_입력이_있고_폼은_하나다():
     import defaults
     html = settings_page.render_page("T")
-    for k in (s.key for s in defaults.SPECS):
+    for k in (s.key for s in defaults.SPECS if s.group != MARK_GROUP):          # 「화면 마킹」은 팀에 든 콘솔에만 선다(이슈 #20442)
         assert f'name="{defaults.form_name(k)}"' in html, k
     # 폼이 하나 — 카드별로 쪼개면 bool "항상 쓴다" 규칙이 다른 카드를 "0" 으로 덮는다
     assert html.count('action="/settings/save"') == 1
@@ -172,8 +175,10 @@ def test_field_labels_are_wired_to_their_controls():
     i = html.index('action="/settings/save"')
     form = html[i:html.index("</form>", i)]
     live = settings_page.LIVE_GROUP
+    desk = html[html.index('id="sec-desk"'):html.index('id="sec-g-view"')]          # 「데스크톱 창」 카드(이슈 #20433)
     # 저장 폼과 폼 밖 「보기」 카드(이슈 #20317) — 둘 다 같은 배선이다
-    for part, shown in ((form, [s for s in defaults.SPECS if s.group != live]),
+    for part, shown in ((form, [s for s in defaults.SPECS if s.group not in settings_page.LIVE_GROUPS and s.group != MARK_GROUP]),
+                        (desk, [s for s in defaults.SPECS if s.group == settings_page.DESK_GROUP]),
                         (_view_card(html), [s for s in defaults.SPECS if s.group == live])):
         fors = re.findall(r'<label class="flabel" for="([^"]+)"', part)
         ids = re.findall(r'\sid="([^"]+)"', part)
@@ -348,3 +353,96 @@ console.log(JSON.stringify({before: before, early: early, loaded: loaded, calls:
     assert r["loaded"] == ["18", "14", "term-hc"]                    # 기기에 남은 값(wdView.get)으로 맞춘다
     assert r["calls"] == [["view.theme", "term-amber"], ["view.fz_phone", "20"]]
     assert r["synced"] == ["22", "20", "term-dark"] and r["subs"] == 1 and r["offs"] == 1
+
+
+# ---- 이슈 #20442 작업 6 — 설정 카드 「화면 마킹」(판단 33~35) ---------------------------
+
+def _mark_card(html):
+    i = html.index('id="sec-g-mark"')
+    return html[i:html.index("</form>", i)]
+
+
+def _join(login, keeper="", **settings):
+    import json
+    from team_fixture import joined
+    conn = tracker.connect()
+    joined(conn, login=login)
+    if keeper:
+        tracker.setting_set(conn, "team.srv.team.console_keeper", keeper)
+        conn.execute("INSERT INTO team_person(login, disabled, updated) VALUES(?, 0, '2026-12-05T10:00:00')", (keeper,))
+        conn.commit()
+    for k, v in settings.items():
+        tracker.setting_set(conn, k.replace("_", ".", 1), v)
+    conn.close()
+
+
+def test_mark_card_by_console():
+    """팀 밖에는 카드가 없고, 팀원에게는 앞 둘, 담당자에게는 뒤 하나만 선다(판단 33). 「내 인박스에 담는다」면 뒤 칸이 감춰진다."""
+    assert 'id="sec-g-mark"' not in settings_page.render_page("T") and 'name="mark_' not in settings_page.render_page("T")
+    _join("alice", keeper="bob")                                       # 팀원 — 담당자는 bob
+    html = settings_page.render_page("T")
+    card = _mark_card(html)
+    assert html.index('id="sec-g-mark"') > html.index('action="/settings/save"')       # 저장 폼 안이다
+    assert 'name="mark_to"' in card and 'name="mark_quiet"' in card and 'name="mark_portal"' not in card
+    assert "select[name=mark_to]" in ui.SETTINGS_JS and "data-set=mark_quiet" in ui.SETTINGS_JS.replace("'", "")
+    assert "담당자는 bob 이다" in card and 'data-set="mark_quiet"' in card and 'data-set="mark_quiet" hidden' not in card
+    assert re.search(r'<option value="keeper" selected>', card)
+    tracker_conn = tracker.connect()
+    tracker.setting_set(tracker_conn, "mark.to", "inbox")
+    tracker_conn.close()
+    card = _mark_card(settings_page.render_page("T"))
+    assert re.search(r'data-set="mark_quiet" hidden', card)              # 인박스면 「저절로 보내기까지」는 쓸 일이 없다
+    conn = tracker.connect()                                             # 담당자 — 담당자 자신의 콘솔
+    tracker.setting_set(conn, "team.login", "bob")
+    tracker.setting_set(conn, "team.srv.team.console_keeper", "bob")
+    conn.close()
+    card = _mark_card(settings_page.render_page("T"))
+    assert 'name="mark_portal"' in card and 'name="mark_to"' not in card and 'name="mark_quiet"' not in card
+    assert '<option value="10" selected>' in card and "끔" in card
+
+
+def test_mark_card_without_a_keeper_says_so():
+    _join("alice")                                                       # 팀에 들었으나 담당자가 없다
+    card = _mark_card(settings_page.render_page("T"))
+    assert "지금은 담당자가 없다. 정해질 때까지 내 인박스에 담긴다" in card and 'name="mark_to"' in card
+
+
+def test_saving_keeps_the_hidden_marks_settings():
+    """보이지 않는 칸은 폼에 안 실리고, 저장이 그 값을 바꾸지 않는다 — 담당자 콘솔은 앞 둘을, 팀원 콘솔은 뒤 하나를 지킨다."""
+    _join("alice", keeper="bob")
+    _seed(**{"mark.to": "inbox", "mark.quiet": "12", "mark.portal": "30"})
+    code, _body, _loc = settings_page.handle_save(_f(_form="settings", launch_model="sonnet", mark_to="keeper"))
+    assert code == 200 and _vals("mark.to", "mark.quiet", "mark.portal") == ("keeper", "12", "30")
+    code, _body, _loc = settings_page.handle_save(_f(_form="settings", _changed="mark_quiet", mark_quiet="7"))
+    assert _vals("mark.to", "mark.quiet", "mark.portal") == ("keeper", "7", "30")
+    conn = tracker.connect()
+    tracker.setting_set(conn, "team.login", "bob")
+    conn.close()
+    settings_page.handle_save(_f(_form="settings", _changed="mark_portal", mark_portal="60"))
+    assert _vals("mark.to", "mark.quiet", "mark.portal") == ("keeper", "7", "60")
+
+
+def test_mark_card_says_why_the_portal_failed():
+    """저절로 가져오기가 안 되면 그 줄에 시각, 까닭, 마크가 안 사라진다는 말이 빨갛게 선다(판단 35). 끄면 서지 않는다."""
+    import json
+    import teammarks
+    _join("bob", keeper="bob")                                           # 내가 담당자
+    card = _mark_card(settings_page.render_page("T"))
+    assert 'role="alert"' not in card
+    conn = tracker.connect()
+    tracker.setting_set(conn, teammarks.AUTO_KEY, json.dumps({"fail_at": "2026-12-15T16:50:03", "why": "no_token"}))
+    conn.close()
+    card = _mark_card(settings_page.render_page("T"))
+    err = card[card.index('role="alert"') - 40:]
+    assert "12-15 16:50" in err and ui.esc(teammarks.REASONS["no_token"]) in err
+    assert "팀 포털에 남아 있고" in err
+    _seed(**{"mark.portal": "0"})
+    assert 'role="alert"' not in _mark_card(settings_page.render_page("T"))
+
+
+def test_mark_card_shows_a_rejected_quiet_value():
+    """「화면 마킹」 카드도 다른 카드처럼 저장이 거절한 값(`bad`)을 받는다 — 그 칸 옆에 까닭 줄과 `set-bad` 가 선다."""
+    _join("alice", keeper="bob")
+    card = _mark_card(settings_page.render_page("T", bad={"mark_quiet": "99"}))
+    assert "set-row set-bad" in card and 'value="99"' in card
+    assert 'role="alert"' in card or "set-err" in card

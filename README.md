@@ -281,6 +281,7 @@ Windows 브라우저에서 WSL2 안의 관제소 주소(`watchdog url`)가 바�
 
 ## 더 읽을 것
 
+- [`docs/connect.md`](docs/connect.md): 이미 쓰는 내 대시보드·스크립트·봇을 관제소와 잇는 법, 함께 돌 때 부딪치는 것과 끄는 법
 - [`docs/structure.md`](docs/structure.md): 관제소의 짜임. 핵심과 플러그인, 세 층, 바깥 플러그인 경로
 - [`docs/plugins.md`](docs/plugins.md): 플러그인 켜고 끄기, 세션 쪽 플러그인 `watchdog` 의 스킬과 훅
 - [`plugins/google/README.md`](plugins/google/README.md): google 플러그인의 OAuth 클라이언트 만들기

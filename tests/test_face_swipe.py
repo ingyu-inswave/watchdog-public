@@ -27,7 +27,9 @@ def _node(js):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — swipe.js 면 넘기기 동작 검사를 건너뛴다")
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    # 소스는 stdin 으로 넘긴다 — `-e` 인자 하나는 128KB(MAX_ARG_STRLEN) 상한이라, 한글이 \uXXXX 로 늘어난
+    # swipe.js 를 싣다가 「Argument list too long」으로 졌다(이슈 #20447).
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 

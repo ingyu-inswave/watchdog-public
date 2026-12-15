@@ -32,6 +32,8 @@ const browser = await chromium.launch();
 /* [데스크톱] 월 그리드 빈 칸 클릭 → 팝오버 → 등록 → due 가 그 칸 날짜다. */
 {
   const ctx = await browser.newContext({viewport: {width: 1280, height: 900}});
+  /* 관제소 데스크톱 창의 공장값은 탭 셸이다(이슈 #20433) — 화면 하나를 재는 하네스라 갈아타는 부트를 막는다 */
+  await ctx.route(/\/assets\/deskboot/, (r) => r.abort());
   const page = await ctx.newPage();
   await page.goto(BASE + '/plan', {waitUntil: 'domcontentloaded'});
   /* 대상 칸은 하드코딩 오프셋이 아니라 DOM 의 실제 [data-cell] 에서 고른다 —

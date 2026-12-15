@@ -53,7 +53,7 @@ def _held_fragment(conn, cid, title):
 
 @pytest.fixture
 def two_held_fragments(conn, coord_issue):
-    return coord_issue, [_held_fragment(conn, coord_issue, "가 조각"), _held_fragment(conn, coord_issue, "나 조각")]
+    return coord_issue, [_held_fragment(conn, coord_issue, "가 하위 이슈"), _held_fragment(conn, coord_issue, "나 하위 이슈")]
 
 
 @pytest.fixture
@@ -79,7 +79,7 @@ def test_release_of_fragment_records_event_and_pokes_once(conn, two_held_fragmen
                              "coord-launch 로 띄운다")
     assert pokes == [1]
     texts = [r["text"] for r in tracker.logs(conn, cid)]
-    assert f"{coord.EVENT_LOG_TAG} 조각 #{frags[0]} 보류 풀림 — 위임 처분 요약 뒤 보류가 풀렸다 — 원장이 " \
+    assert f"{coord.EVENT_LOG_TAG} 하위 이슈 #{frags[0]} 보류 풀림 — 위임 처분 요약 뒤 보류가 풀렸다 — 원장이 " \
            "「대기」이고 의존이 풀렸으면 coord-launch 로 띄운다" in texts
     assert "보류 풀림" in coord.event_line(ev[0])
 
@@ -94,7 +94,7 @@ def test_release_of_plain_issue_records_no_event(conn, coord_issue, pokes):
 def test_mixed_release_pokes_once_for_the_fragment_only(conn, coord_issue, pokes):
     plain = tracker.create(conn, "보통 위임 이슈", size="S", tags=HOLD_TAGS)
     _reported(conn, plain)
-    fid = _held_fragment(conn, coord_issue, "가 조각")
+    fid = _held_fragment(conn, coord_issue, "가 하위 이슈")
     assert disposition.release(conn, _t(days=1)) == [plain, fid]
     assert [e["frag_issue"] for e in _events(conn)] == [fid] and pokes == [1]
 
@@ -140,23 +140,23 @@ def test_run_digest_releases_and_pokes(conn, two_held_fragments, pokes):
 @pytest.fixture
 def held_fragment(conn, coord_issue):
     """원장 「대기」 행과 합격선이 있는 조각 — 표식만 빼면 `launch_gate` 를 지나간다."""
-    fid = tracker.create(conn, "가 조각", size="M", parent_id=coord_issue, tags=HOLD_TAGS)
+    fid = tracker.create(conn, "가 하위 이슈", size="M", parent_id=coord_issue, tags=HOLD_TAGS)
     tracker.update(conn, coord_issue, body=issues._apply_marked(
         "", ledger.BEGIN, ledger.END, ledger.HEAD,
-        TABLE_HEAD + f"| #{fid} | 가 조각 | — | claude-home:a | opus·high | 대기 |"))
-    tracker.update(conn, fid, body=issues.apply_scope("", "가 조각 합격선"))
+        TABLE_HEAD + f"| #{fid} | 가 하위 이슈 | — | claude-home:a | opus·high | 대기 |"))
+    tracker.update(conn, fid, body=issues.apply_scope("", "가 하위 이슈 합격선"))
     return fid
 
 
 def _ledger_state(conn, cid, fid, state):
     tracker.update(conn, cid, body=issues._apply_marked(
         "", ledger.BEGIN, ledger.END, ledger.HEAD,
-        TABLE_HEAD + f"| #{fid} | 가 조각 | — | claude-home:a | opus·high | {state} |"))
+        TABLE_HEAD + f"| #{fid} | 가 하위 이슈 | — | claude-home:a | opus·high | {state} |"))
 
 
 def test_launch_gate_names_the_hold(conn, held_fragment):
     ok, why, _, _ = coord.launch_gate(conn, held_fragment)
-    assert not ok and why == (f"조각 #{held_fragment} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다")
+    assert not ok and why == (f"조정 하위 이슈 #{held_fragment} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다")
 
 
 def test_launch_gate_passes_once_released(conn, held_fragment):
@@ -177,7 +177,7 @@ def test_launch_gate_hold_comes_before_fragment_check(conn, held_fragment, coord
     """위임대기 조각은 원장 판정보다 앞에서 위임대기로 거절된다 — 원장 행이 「계획」이어도 「풀린다」다."""
     _ledger_state(conn, coord_issue, held_fragment, "계획")      # 원장 판정까지 가면 「「대기」만 띄운다」
     ok, why, _, _ = coord.launch_gate(conn, held_fragment)
-    assert not ok and why == f"조각 #{held_fragment} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다"
+    assert not ok and why == f"조정 하위 이슈 #{held_fragment} 은 위임 처분 요약 뒤에 풀린다 — 보류 풀림 사건이 오면 띄운다"
 
 
 def test_launch_gate_held_non_fragment_is_not_a_fragment(conn):
@@ -185,10 +185,10 @@ def test_launch_gate_held_non_fragment_is_not_a_fragment(conn):
     오지 않는 이슈에 「조각 … 사건이 오면 띄운다」를 말하면 거짓이다(최종 리뷰 M3)."""
     plain = tracker.create(conn, "보통 위임 이슈", size="S", tags=HOLD_TAGS)
     ok, why, _, _ = coord.launch_gate(conn, plain)
-    assert not ok and why == f"#{plain} 는 조각이 아니다(부모가 조정 이슈가 아니다)", why
+    assert not ok and why == f"#{plain} 는 조정 하위 이슈가 아니다(부모가 조정 이슈가 아니다)", why
     child = tracker.create(conn, "보통 이슈의 자식", size="S", parent_id=plain, tags=HOLD_TAGS)
     ok, why, _, _ = coord.launch_gate(conn, child)
-    assert not ok and why == f"#{child} 는 조각이 아니다(부모가 조정 이슈가 아니다)", why
+    assert not ok and why == f"#{child} 는 조정 하위 이슈가 아니다(부모가 조정 이슈가 아니다)", why
 
 
 def test_launch_gate_unheld_fragment_path_unchanged(conn, held_fragment, coord_issue):

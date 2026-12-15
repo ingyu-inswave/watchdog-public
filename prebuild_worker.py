@@ -180,12 +180,14 @@ def isolate():
 # ── 짓기 ──────────────────────────────────────────────────────────────────────────────────────
 
 def warm():
-    """콘솔 기동(`console.main`)이 그리기 전에 채우는 프로세스 캐시 셋 — 단축키·내 메뉴·따로 창 설정(manifest 는 플러그인을 실은 뒤의
+    """콘솔 기동(`console.main`)이 그리기 전에 채우는 프로세스 캐시 넷 — 내 링크·단축키·내 메뉴·따로 창 설정(manifest 는 플러그인을 실은 뒤의
     모집단으로 다시 짓는다). 모두 DB 를 읽기만 한다. 요청마다의 값은 ctx 가 덮는다(`render_target(adopt_shell=True)`)."""
     import desk
     import hotkeys
+    import mylinks
     import mymenu
     mymenu.apply_site_hide()      # 사이트가 숨긴 화면(이슈 #20203) — 콘솔 기동과 같은 차례로 데우기 앞에
+    mylinks.warm()                # 내 링크(이슈 #20434) — 단축키 칸이 되므로 글자보다 먼저
     hotkeys.warm()
     mymenu.warm()
     desk.warm_popout()            # 따로 창 설정 두 키(이슈 #20297)

@@ -125,6 +125,10 @@ footer.sb.t6 .sb-date{display:none}
 footer.sb.t7 .sb-c:not(.sb-hand):has(>:is(.sb-wr,.sb-dg,.sb-off))>:is(.sb-n,.sb-sub,.sb-ax){display:none}
 footer.sb.t8 [data-g="box"] .sb-c{display:none}
 footer.sb.t8 .sb-line .sb-c{padding:0 2px}          /* 조수 칸(이슈 #20111 결정 57)이 늘린 42px 를 여기서 되찾는다 — 없으면 768 의 경고 여럿에서 「연결」이 잘린다 */
+/* 보는 저장소(#20179)·버전(#20310) 칸이 늘린 68px 를 여기서 되찾는다 — 탭은 이름과 열린 꼴(위 강조 줄·바탕)만 남고 화살표가 빠진다, 시계는 여백과 틈을 4px 로.
+   없으면 768 의 경고 여럿에서 「연결」·「버전」이 잘리고(버전 칸은 판이 없어 경고가 줄에서 사라진다) 390 은 줄이 23px 넘친다 */
+footer.sb.t8 .sb-tab>.msr{display:none}
+footer.sb.t8 .sb-clock{padding:0 4px;gap:4px}
 footer.sb.t8 [data-g="box"]:has(.sb-mk:is(.sb-wr,.sb-dg)) .sb-tab::after{content:'';width:8px;height:8px;background:var(--warn);transform:rotate(45deg) scale(.88)}
 footer.sb.t8 [data-g="box"]:has(.sb-mk.sb-dg) .sb-tab::after{background:var(--danger);border-radius:1px;transform:none}
 footer.sb.t8 [data-g="ops"]{flex:0 1 auto;overflow:hidden}          /* 그래도 모자라면 시계 대신 여기가 잘린다 — `fit` 이 보고 표지를 뗀다 */

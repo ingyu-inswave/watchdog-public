@@ -223,8 +223,9 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
     # · 로드맵 끌기 TRACKDRAG_JS 가 로드맵과 함께 걷혀 17 — #2348 판 3 · 신선도 FRESH_JS #20004 로 18
     # · 화면 안 찾기 INFIND_JS #20007 판 2 로 19 · 알림 판 NOTEOVER_JS 와 「보던 화면으로」 NOTEBACK_JS #20043 으로 21
     # · 조수 누름 규칙 SECRETARY_JS #20111 판 3 으로 22 · 단계 뒤로 단추 STAGEBACK_JS #20200 판 1 로 23
-    # · 조수 창 SECWIN_JS #20243 판 2 로 24 · 보기 값 저장소 VIEW_JS #20317 작업 3 으로 25)
-    assert len(ui.SHELL_JS_PARTS) == 25
+    # · 조수 창 SECWIN_JS #20243 판 2 로 24 · 보기 값 저장소 VIEW_JS #20317 작업 3 으로 25
+    # · 담당자 쪽 팀원 마킹 MARK_KEEPER_PART #20442 로 26)
+    assert len(ui.SHELL_JS_PARTS) == 26
 
 
 def test_assets_are_immutable_and_revalidate_to_304():

@@ -23,6 +23,9 @@
 없는 자동 올리기(`team_pending` 줄 — `auto_pending`·`promote_now`)는 그대로 산 세션이 끝나기를 기다린다. 세션이
 묻지 않고 올리다 끊긴 줄(`confirmed='auto'`, 이슈 #20092 — site 설정이 곧 사람 확인이다)은 기다리지 않는다.
 
+**열린 결정은 팀 쪽 한 장만 남는다**(이슈 #20431). 봉한 직후 옛 번호의 열린 결정을 `carried` 로 닫고 새 결정을 가리키게 한다
+(`settle_moved`). 이미 나간 알림과 열어 둔 화면이 옛 결정 id 로 답하면 `decisions` 가 `moved_decision` 으로 새 결정에 잇는다.
+
 **한 번에 하나.** 몸통은 모듈 잠금(`_LOCK`) 안에서 돈다 — 요청 스레드의 `promote_now` 와 동기화 스레드의 `auto_pending`
 이 겹치면 낡은 줄을 보고 두 번 만들 수 있다. 잠금 안에서 줄을 다시 읽어 잡고, 이미 봉한 이슈면 요청 없이 그 새 번호다.
 
@@ -54,6 +57,7 @@ AUTO_LIMIT = 5                                    # 자동 올리기가 한 바�
 RETRY_REASONS = ("net", "down", "refused", "resync", "in_tx")   # 다음 바퀴에 다시 — 줄은 `wait`
 _STR_FIELDS = ("title", "body", "state", "prio", "kind", "end_kind", "owner", "launch_model", "launch_effort",
                "assignee")
+CARRIED_LOG = "[결정 이월] 열린 결정 "              # 옛 번호에만 남는 안내 줄의 머리 — 새 번호로 보내지 않는다(이슈 #20431)
 PROMOTE_ORIGIN = "promote"                       # 옛 번호의 묶인 세션 행을 새 번호로 복사한 행의 출처(이슈 #20080)
 # 올린 뒤 산 세션에 넣는 글 한 통(이슈 #20080 spec 5.3-4) — `.format(old=, new=)` 뒤 `prompt_pieces.fill_machine` 이
 # `{wd_bin}` 을 채운다(관제소 위치 글자를 적지 않는다, 이슈 #1052).
@@ -107,10 +111,13 @@ def _fields(conn, row):
     return out
 
 
-def _own(conn, fields):
-    """빈 담당을 올린 사람으로 — 로그인이 빈 값이면 그대로 빈 값(이슈 #20080). `fields` 를 고친다."""
+def _own(conn, fields, row=None):
+    """빈 담당을 올린 사람으로 — 로그인이 빈 값이면 그대로 빈 값(이슈 #20080). `fields` 를 고친다. 서버가 안 받아 남은 보낸 요청(화면 보내기·
+    화면 마킹 보내기, `row`)은 올린 사람이 아니라 관제소 담당자에게 간다 — 내 담당으로 올리면 요청이 보낸 사람의 일이 된다(이슈 #20442)."""
     if not fields.get("assignee"):
-        fields["assignee"] = teamsync.login(conn) or ""
+        import screensend  # 함수 안 — screensend 는 repos·teamsync 를 싣는다
+        keeper = screensend.keeper(conn) if row is not None and tracker.sent_src(row) in ("screen", "mark") else ""
+        fields["assignee"] = keeper or teamsync.login(conn) or ""
 
 
 def _create_body(conn, iid, *, op_id, promoted_from=None):
@@ -124,7 +131,7 @@ def _create_body(conn, iid, *, op_id, promoted_from=None):
                                        (iid,))]
     fields = _fields(conn, row)
     if promoted_from is not None:
-        _own(conn, fields)
+        _own(conn, fields, row)
     raw = teamsync.create_body(conn, fields, pids, (teampush.SRC["kind"], teampush.SRC["detail"]),
                                op_id=op_id)
     obj = json.loads(raw)
@@ -201,7 +208,7 @@ def _send_edits_since(conn, iid, new_id):
     sent = frozen.get("fields") or {}
     now = _fields(conn, row)
     if frozen.get("promoted_from") is not None:          # 만들기 본문이 세운 담당을 빈 값으로 되돌리지 않는다(#20080)
-        _own(conn, now)
+        _own(conn, now, row)
     diff = {f: v for f, v in now.items() if _norm(f, sent.get(f)) != v}
     if not diff:
         return
@@ -299,7 +306,10 @@ def _send_child(conn, iid, new_id, table, r, *, op_id):
         def put_decision(ctx):
             if isinstance(resp.get("log"), dict):
                 teamapply.apply_log_row(conn, resp["log"], ctx)
-            teamapply.apply_decision_row(conn, dec, ctx)
+            # 끊긴 올리기를 다시 돌리면 서버는 처음 응답(그때의 열린 결정)을 되돌려준다 — 그새 새 카드에 답했으면 사본이
+            # 더 새것이니 덮지 않는다(이슈 #20431).
+            if tracker.get_decision(conn, int(dec["id"])) is None:
+                teamapply.apply_decision_row(conn, dec, ctx)
             migrate.map_put(conn, "decision", r["id"], int(dec["id"]),
                             {"issue_id": iid, "seq_old": r["seq"], "seq_new": dec["seq"], "new_issue_id": new_id})
         _put(conn, "promote", put_decision)
@@ -380,6 +390,66 @@ def _sealed_id(conn, iid):
     return int(r[0]) if r is not None and r[0] is not None else None
 
 
+def promoted_to(conn, iid):
+    """이 콘솔에서 팀으로 올려 봉한 개인 번호 `iid` 의 새 팀 번호, 아니면 None. 팀 콘솔로 옮긴 옛 안내 행(주소가 http)은
+    이 콘솔에 갈 곳이 없어 None 이다(`sealfwd.forward` 와 같은 자)."""
+    new = _sealed_id(conn, iid)
+    if new is None or new == int(iid) or migrate.sealed_link(conn, iid) != f"/issues/{new}":
+        return None
+    return new
+
+
+def moved_decision(conn, did):
+    """팀으로 올라간 이슈의 옛 결정 `did` → 팀 이슈 쪽 결정 행, 아니면 None(올린 이슈가 아니다·아직 안 봉했다·대응표에
+    없다·사본에서 사라졌다). 옛 행의 상태는 보지 않는다 — 옛 카드에 온 답은 늘 새 행의 것이다(이슈 #20431)."""
+    old = tracker.get_decision(conn, did)
+    new = promoted_to(conn, old["issue_id"]) if old is not None else None
+    if new is None:
+        return None
+    to = _mapped(conn, "decision", did)
+    row = tracker.get_decision(conn, to) if to is not None else None
+    return row if row is not None and row["issue_id"] == new else None
+
+
+def settle_moved(conn, old, new):
+    """봉한 옛 번호 `old` 에 남은 결정을 팀 이슈 `new` 쪽 짝과 맞춘다 → 이월한 수(이슈 #20431). 열린 행은 `carried` 로 닫고
+    갈 행을 잇는다 — 안 닫으면 같은 물음이 두 장 뜨고, 한 시간 뒤 옛 이슈에서 기본값으로 확정되거나 만료된다. 밀어 둔 것은
+    새 행도 밀어 둔다. 보낸 뒤 봉하기 전에 옛 카드로 들어온 답은 새 행에 옮긴다(로컬 답이 보낼 칸을 세워 서버로 간다) — 새 행이
+    이미 답을 받았으면 그 답이 이긴다. 짝이 없는 행은 건드리지 않는다(`resend_stragglers` 가 보낸 뒤 다음 부름이 맞춘다).
+    멱등. 커밋한다."""
+    moved = []
+    for r in tracker.decisions(conn, old):
+        if r["state"] not in ("open", "answered"):
+            continue
+        to = moved_decision(conn, r["id"])
+        if to is None:
+            continue
+        if r["state"] == "answered":
+            if to["state"] == "open":
+                tracker.answer_decision(conn, to["id"], answer=r["answer"], answer_opt=r["answer_opt"],
+                                        by=r["answered_by"], at=r["answered_at"], user=r["answered_user"],
+                                        expect_state="open")
+            continue
+        if not tracker.claim_decision_carried(conn, r["id"], to["id"]):
+            continue                                     # 그새 옛 카드에 답이 왔다 — 다음 부름이 새 행에 옮긴다
+        if r["deferred_at"] and not to["deferred_at"]:
+            tracker.defer_decision(conn, to["id"], True, at=r["deferred_at"])
+        moved.append(f"{old}.{r['seq']} → {new}.{to['seq']}")
+    if moved:
+        tracker.add_log(conn, old, f"{CARRIED_LOG}{len(moved)}건을 팀 이슈 #{new} 로 옮겼다 — {', '.join(moved)}")
+    return len(moved)
+
+
+def _settle_quietly(conn, old, new):
+    """올리기는 이미 끝났다 — 결정 맞추기가 깨져도 세션 묶기와 알리기를 막지 않는다(동기화 바퀴와 묵은 결정 정리가 다시 맞춘다)."""
+    try:
+        settle_moved(conn, old, new)
+    except sqlite3.Error as e:
+        if conn.in_transaction:
+            conn.rollback()
+        _warn(f"#{old} 의 열린 결정을 #{new} 로 못 옮겼다 — 다음 바퀴에", str(e))
+
+
 def promoted_from(conn, new):
     """새 팀 번호 `new` 가 올라오기 전 개인 번호 → 없으면 None(올려서 생긴 이슈가 아니거나 대응표가 아직 없다).
     머지 등록 문턱이 옛 번호 접두 커밋을 찾는 데 쓴다(이슈 #20080). 같은 번호 봉함 행(`old_id == new_id`, #1165 팀 콘솔
@@ -412,6 +482,7 @@ def _promote(conn, iid, *, first, pending_only):
     → `(새 번호, fresh)` — `fresh` 는 이번 호출이 옛 번호를 봉했다(이미 봉한 이슈면 거짓)."""
     sealed = _sealed_id(conn, iid)
     if sealed is not None:
+        _settle_quietly(conn, iid, sealed)
         rebind_after_promote(conn, iid, sealed)          # 멱등 — 봉한 뒤 묶기 전에 끊긴 올리기를 여기서 메운다
         with conn:
             conn.execute("DELETE FROM team_pending WHERE issue_id=?", (iid,))
@@ -440,6 +511,7 @@ def _promote(conn, iid, *, first, pending_only):
         resend_stragglers(conn, iid, int(new_id))        # 보내는 사이 옛 번호에 들어온 기록(이슈 #20080 spec 5.5)
     except TeamPromoteBroken as e:                       # 이미 봉했다 — 여기서 올리기를 깨면 묶기·알리기가 사라진다
         _warn(f"#{iid} 늦은 기록을 못 보냈다 — 동기화 바퀴가 다시 훑는다", str(e))
+    _settle_quietly(conn, iid, int(new_id))              # 옛 번호의 열린 결정을 새 번호 쪽 한 장으로(이슈 #20431)
     rebind_after_promote(conn, iid, int(new_id))         # 로컬 묶음만 — 서버 요청 없음(이슈 #20080)
     with conn:
         conn.execute("DELETE FROM team_pending WHERE issue_id=?", (iid,))
@@ -464,7 +536,7 @@ def resend_stragglers(conn, old, new):
         for r in rows:
             if _mapped(conn, table, r["id"]) is not None:
                 continue
-            if table == "log" and r["text"] == promoted:     # 글이 같은지로 거른다(봉하기 안내 줄은 대응표에 없다)
+            if table == "log" and (r["text"] == promoted or r["text"].startswith(CARRIED_LOG)):   # 옛 번호의 안내 줄
                 continue
             _send_child(conn, old, new, table, r, op_id=f"{pc}-p{old}-{table}-{r['id']}")
             sent += 1
@@ -492,6 +564,7 @@ def rescan_recent(conn, *, now=None):
         try:
             with _LOCK:
                 sent += resend_stragglers(conn, int(m["old_id"]), int(m["new_id"]))
+                _settle_quietly(conn, int(m["old_id"]), int(m["new_id"]))
         except TeamPromoteBroken as e:
             _warn(f"#{m['old_id']} 늦은 기록 다시 훑기가 끊겼다 — 다음 바퀴에", str(e))
     return sent
@@ -602,12 +675,14 @@ def mark_confirmed(conn, iid, how):
 
 
 def _ready(conn, iid, rows):
-    """올려도 되나 — 팀 조건이 사라졌으면 줄을 지우고 거짓, 산 세션이 묶였으면 거짓(사람이 확인한 줄 `confirmed` 은
+    """올려도 되나 — 팀 조건이 사라졌거나 못 닿아 기다리던 보낸 요청(화면 보내기·화면 마킹 보내기)을 사람이 닫았으면(이슈 #20442) 줄을 지우고 거짓, 산 세션이 묶였으면 거짓(사람이 확인한 줄 `confirmed` 은
     산 세션을 기다리지 않는다 — 이슈 #20080). 서버에 새 팀 이슈를 이미 만든
     줄(`new_id`)은 조건과 상관없이 마저 올린다 — 지우면 서버 팀 이슈는 고아로 남고 옛 번호는 봉하지 않아 둘이 된다
     (판 5 결함 5). 지우기도 `new_id IS NULL` 로 걸어 그새 다른 스레드가 `new_id` 를 적은 줄은 건드리지 않는다."""
     import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
-    if not teamsync.judge_issue(conn, iid):
+    row = tracker.get(conn, iid)
+    closed_ask = row is not None and row["state"] == "done" and tracker.sent_src(row) in ("screen", "mark")
+    if closed_ask or not teamsync.judge_issue(conn, iid):
         with conn:
             gone = conn.execute("DELETE FROM team_pending WHERE issue_id=? AND new_id IS NULL", (iid,)).rowcount
         if gone:

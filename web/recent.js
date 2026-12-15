@@ -27,13 +27,22 @@
   var show=list.filter(function(x){return x.p.split('?')[0]!==location.pathname;}).slice(0,SHOW);
   if(show.length){
     var wrap=document.createElement('span');wrap.className='recents';
-    /* 칩 앞 「최근」 글(이슈 #2308) — 폰은 이 묶음째 CSS 가 걷고 메뉴 시트 「최근」 줄이 대신한다(web/sheet.js) */
-    var lb=document.createElement('span');lb.className='rlbl';lb.textContent='최근';wrap.appendChild(lb);
-    show.forEach(function(x){
+    /* 칩 앞 「최근」 글(이슈 #2308) — 폰은 이 묶음째 CSS 가 걷고 메뉴 시트 「최근」 줄이 대신한다(web/sheet.js). 첫 칩과 한 묶음(`.rfirst`)이라
+       자리가 모자라 첫 칩이 빠지면 글도 함께 빠진다(이슈 #20441) */
+    var first=document.createElement('span');first.className='rfirst';
+    var lb=document.createElement('span');lb.className='rlbl';lb.textContent='최근';first.appendChild(lb);
+    var units=show.map(function(x,i){
       var a=document.createElement('a');a.className='rchip';a.href=x.p;
-      a.textContent=x.t;a.title='최근 화면: '+x.t;wrap.appendChild(a);
+      a.textContent=x.t;a.title='최근 화면: '+x.t;
+      if(i){wrap.appendChild(a);return a;}
+      first.appendChild(a);wrap.appendChild(first);return first;
     });
     top.appendChild(wrap);
+    /* 자리가 모자라 CSS 가 둘째 줄로 내려 감춘 칩(shell.css `.recents`)은 키보드와 읽기 프로그램에서도 뺀다 — 폭이 바뀔 때마다 다시 본다 */
+    if(window.ResizeObserver)new ResizeObserver(function(){
+      var y=wrap.getBoundingClientRect().bottom;
+      units.forEach(function(e){e.inert=e.getBoundingClientRect().top>=y;});
+    }).observe(wrap);
   }
   if(name){list.unshift({p:here,t:name});}
   try{localStorage.setItem(KEY,JSON.stringify(list.slice(0,MAX)));}catch(e){}

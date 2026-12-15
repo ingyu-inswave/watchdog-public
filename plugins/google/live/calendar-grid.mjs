@@ -527,6 +527,8 @@ const browser = await chromium.launch();
 // ── 데스크톱 레인 ──
 {
   const ctx = await browser.newContext({viewport: {width: 1280, height: 900}});
+  /* 관제소 데스크톱 창의 공장값은 탭 셸이다(이슈 #20433) — 화면 하나를 재는 하네스라 갈아타는 부트를 막는다 */
+  await ctx.route(/\/assets\/deskboot/, (r) => r.abort());
   const page = await ctx.newPage();
   page.on('dialog', (d) => d.accept());
   await runCore(page, 'desktop', TODAY, {

@@ -16,6 +16,11 @@
     label(row) -> str                 행 제목
     index_seen() -> str               색인이 마지막으로 움직인 시각(ISO) 또는 ""
 
+선택 메서드 하나(없어도 등록된다) — `names_by_id(ids) -> dict`. `by_id` 와 같은 꼴(sid 마다 행)이되 하위 에이전트
+합(`sub_*`)이 없다. 꼴을 중괄호로 적지 마라 — 이 docstring 에 중괄호 꼴이 셋이 되면 `tests/test_css_hygiene.py` 가
+CSS 본문으로 읽고 빨개진다(이슈 #20453). 이름과 링크만 필요한 자리(통합검색 대화 행)가 `names_by_id()` 로 부른다. 합을 세는 데 CPU 가 수십 ms 들어
+검색 마감을 넘긴다(이슈 #20443).
+
 제공자가 없으면 `get()` 은 `NULL` 을 낸다. 모든 메서드가 빈 값이라, 세션 배지·발사 줄·
 대화 검색 행은 **링크 없이** 그려진다. 콘솔 밖 프로세스(배치 러너·머지 워커·감시)에는
 제공자가 등록되지 않으므로 늘 이 갈래다. 죽은 링크(없는 화면으로 가는 404)보다 링크 없음이
@@ -88,3 +93,16 @@ def get():
     import plugin_registry          # 늦은 import — plugin_registry 가 이 모듈의 METHODS 를 쓴다
     provider = plugin_registry.PROVIDERS.get(NAME)
     return NULL if provider is None else _Guard(provider)
+
+
+def names_by_id(ids):
+    """세션 행을 합(`sub_*`) 없이 — 제공자에 선택 메서드가 없으면 `by_id` 로 읽는다. 던지면 빈 값이다."""
+    import plugin_registry
+    fn = plugin_registry.provider_method(NAME, "names_by_id")
+    if fn is None:
+        return get().by_id(ids) or {}
+    try:
+        return fn(ids) or {}
+    except Exception as e:  # noqa: BLE001 — 제공자 결함은 빈 값으로(`_Guard` 와 같다)
+        print(f"[sessionref] names_by_id 실패 — {type(e).__name__}: {e}", file=sys.stderr)
+        return {}

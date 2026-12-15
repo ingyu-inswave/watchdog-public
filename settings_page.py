@@ -36,8 +36,9 @@ text 를 비울 수 없다 — 비우기는 화면 폼(전체)으로.
 `/settings?bad=<칸>&v_<칸>=<적은 글>#set-<칸>` 으로 돌려보내 그 칸 옆에 까닭(`defaults.reject`)을 보이고 적은 글을 칸에 둔다.
 같은 제출의 나머지 칸은 저장된다(거절한 칸만 옛 값).
 
-**「보기」 카드는 저장 폼 밖이다**(이슈 #20317 판단 14·27, 저장 계약 18절). 고르면 기기 스크립트(`wdView.setKey`)가 그 키 하나를
-부분 POST 로 바로 남기고, 저장 단추가 없다. 전체 폼(`_form=settings`)은 이 그룹(`LIVE_GROUP`)을 칸이 실려 와도 쓰지 않는다 —
+**「데스크톱 창」·「보기」 카드는 저장 폼 밖이다**(`LIVE_GROUPS`). 아래는 「보기」 글이고 「데스크톱 창」(이슈 #20433, `web/deskset.js`)도 남기는
+계약이 같다. **「보기」 카드**(이슈 #20317 판단 14·27, 저장 계약 18절). 고르면 기기 스크립트(`wdView.setKey`)가 그 키 하나를
+부분 POST 로 바로 남기고, 저장 단추가 없다. 전체 폼(`_form=settings`)은 이 그룹들(`LIVE_GROUPS`)을 칸이 실려 와도 쓰지 않는다 —
 쓰면 다른 기기에서 바뀐 보기 값을 이 화면을 열 때의 값으로 덮고, 행이 없는 키에 공장값 행을 만들어 옛 값 옮기기(판단 25)를 막는다.
 스크립트가 없으면 이 카드의 칸은 저장되지 않는다. 기기 스크립트의 부분 POST 는 표식(`LIVE_MARKER`)을 실어 화면 이동(302) 대신
 결과(204·400·503)를 받는다 — 표식 없는 부분 POST 와 전체 폼은 옛 계약 그대로다.
@@ -49,7 +50,9 @@ import urllib.parse
 
 import auth
 import config
+import connect_view
 import defaults
+import mylinks_view
 import people
 import plugin_registry
 import subbrake
@@ -68,6 +71,8 @@ BAD_VAL = "v_"
 
 # 고르면 바로 거는 그룹(이슈 #20317) — 저장 폼 밖 카드에 서고, 전체 폼 저장이 쓰지 않는다(모듈 머리말).
 LIVE_GROUP = "view"
+DESK_GROUP = "desk"                             # 「데스크톱 창」 카드(이슈 #20433)
+LIVE_GROUPS = (DESK_GROUP, LIVE_GROUP)
 # 기기 스크립트의 바로 남기기 표식(`web/view.js`, 이슈 #20317 리뷰) — 있으면 답이 화면 이동이 아니라 결과다: 남으면 빈 204,
 # 받지 못한 값은 400, DB 오류는 503. 스크립트는 204 만 성공으로 읽는다 — 로그인 만료(도메인 길의 302 → `opaqueredirect`)와
 # DB 오류(옛 200 「저장 실패」 화면)를 성공으로 읽지 않게. 표식이 없으면(전체 폼·`repo.pick_advance` 끄개) 옛 302·200 그대로다.
@@ -128,7 +133,7 @@ def _number(s, attrs, fid, val, bad):
             f'<p class="set-span meta">{lo}~{hi}{ui.esc(unit)}</p>{err}')
 
 
-def _field(s, val, bad=None, live=False):
+def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False):
     """스펙 하나 → 한 줄(이름·값·설명 세 칸, 이슈 #2310 판단 14). 입력 이름은 `defaults.form_name`.
 
     네 종류가 같은 뼈대다. 720px 이상은 나란히, 그 아래는 쌓는다(`web/settings.css`). 이름은 모든 종류에서
@@ -137,17 +142,19 @@ def _field(s, val, bad=None, live=False):
     **따로** 잇는다 — 라벨 안에 두면 접근명에 통째로 빨려 들어간다(이슈 #395 I1 실측).
 
     `.set-was` 는 「바뀜 — 전 값 …」 자리다(`web/settings.js` 가 채운다). `bad` 는 저장이 거절한 `(적은 글, 까닭)` 이다(숫자 칸만).
-    `live` 는 고르면 바로 거는 칸(「보기」 카드)이다 — 컨트롤에 `data-view-key`·`data-fresh-ignore` 를 달고, 저장 줄이 세는 `data-set`·`.set-was` 를 두지 않는다."""
+    `live` 는 고르면 바로 거는 칸(「보기」 카드)이다 — 컨트롤에 `data-view-key`·`data-fresh-ignore` 를 달고, 저장 줄이 세는 `data-set`·`.set-was` 를 두지 않는다.
+    `note` 는 스펙 도움말 대신 쓰는 글(「화면 마킹」 카드가 담당자 이름을 넣는다), `extra` 는 값 칸 밑에 붙는 조각(이미 이스케이프한 것), `hidden` 은 감춘 줄이다."""
     name = defaults.form_name(s.key)
     fid = f"set-{name}"
     hid = f"{fid}-help"
     # 도움말의 `x` 는 코드 조각이다(#760 SYS-F) — 백틱째 보이던 자리. **이스케이프
     # 뒤에** 바꾼다: 앞에서 바꾸면 우리가 넣은 <code> 까지 글자로 이스케이프되고,
     # 도움말 원문의 꺾쇠가 태그로 살아난다.
-    help_html = _HELP_CODE_RE.sub(r"<code>\1</code>", ui.esc(s.help or ""))
+    text = s.help if note is None else note
+    help_html = _HELP_CODE_RE.sub(r"<code>\1</code>", ui.esc(text or ""))
     help_ = (f'<div class="meta" id="{hid}">{help_html}</div>'
-             if s.help else "")
-    desc = f' aria-describedby="{hid}"' if s.help else ""
+             if text else "")
+    desc = f' aria-describedby="{hid}"' if text else ""
     attrs = f'id="{fid}"{desc} name="{name}"' + (f' data-view-key="{ui.esc(s.key)}" data-fresh-ignore' if live else "")
 
     if s.kind == "secret":
@@ -172,8 +179,63 @@ def _field(s, val, bad=None, live=False):
     row = "field set-row" + (" set-bad" if bad and s.kind == "int" else "")
     mark = "" if live else f' data-set="{name}"'
     was = "" if live else '<p class="set-was" hidden></p>'
-    return (f'<div class="{row}"{mark}><label class="flabel" for="{fid}">{ui.esc(s.label)}</label>'
-            f'<div class="set-v">{ctl}</div><div class="set-h">{was}{help_}</div></div>')
+    return (f'<div class="{row}"{mark}{" hidden" if hidden else ""}><label class="flabel" for="{fid}">{ui.esc(s.label)}</label>'
+            f'<div class="set-v">{ctl}{extra}</div><div class="set-h">{was}{help_}</div></div>')
+
+
+MARK_GROUP = "mark"                              # 「화면 마킹」 카드(이슈 #20442) — 팀에 든 콘솔에만 선다
+
+
+def _mark_state(conn):
+    """「화면 마킹」 카드가 읽는 이 콘솔의 자리 → None(팀에 안 들었다 — 카드가 없다) 또는 {"me": 내가 담당자인가, "keeper": 담당자 로그인
+    (내가 아니고 정해졌을 때만, 아니면 빈 글), "auto": `teammarks.auto_state`}. 함수 안 import — 이 모듈이 팀 모듈 사슬에 얹히지 않게."""
+    import screensend
+    import teamrange
+    import teammarks
+    if not teamrange.joined(conn):
+        return None
+    return {"me": teammarks._is_keeper(conn), "keeper": screensend.keeper(conn), "auto": teammarks.auto_state(conn)}
+
+
+def _rejected(bad, k):
+    """저장이 거절한 칸 `k` 의 `(적은 글, 까닭)` — 거절이 없으면 None(`render_page` 의 카드들과 같은 셈)."""
+    typed = (bad or {}).get(defaults.form_name(k))
+    why = defaults.reject(k, typed) if typed is not None else ""
+    return (typed, why) if why else None
+
+
+def _mark_fields(vals, mark, bad=None):
+    """카드의 칸들 — 담당자가 나이면 「팀 포털 마크 가져오기」만, 아니면 「찍은 마크가 가는 곳」과 「저절로 보내기까지」다(판단 33).
+    안 보이는 칸은 폼에 안 실려 저장이 그 값을 안 바꾼다(`handle_save` 는 안 온 칸을 건너뛴다). 「내 인박스에 담는다」면 뒤 칸은 감춘다 —
+    고르면 `web/settings.js` 가 같이 감추고 보인다. `bad` 는 다른 카드처럼 저장이 거절한 칸이다."""
+    if mark["me"]:
+        state, extra = mark["auto"], ""
+        if vals["mark.portal"] != "0":
+            if state["why"]:
+                import teammarks
+                at = state["fail_at"][5:16].replace("T", " ")
+                extra = (f'<p class="set-err" role="alert">{ui.icon("report_problem")}<span>{ui.esc(at)} 에 못 가져왔다. '
+                         f'{ui.esc(teammarks.REASONS.get(state["why"], teammarks.REASONS["http"]))}. '
+                         '마크는 팀 포털에 남아 있고, 고치면 밀린 것까지 온다</span></p>')
+            elif state["ok_at"]:
+                extra = f'<div class="meta">마지막으로 가져온 때 {ui.esc(state["ok_at"][5:16].replace("T", " "))}</div>'
+        return _field(defaults.spec("mark.portal"), vals["mark.portal"], _rejected(bad, "mark.portal"), extra=extra)
+    note = (f'담당자는 {mark["keeper"]} 이다. 보내면 그림을 팀원 모두가 본다. 바꾸면 다음 마크부터다' if mark["keeper"]
+            else "지금은 담당자가 없다. 정해질 때까지 내 인박스에 담긴다")
+    return (_field(defaults.spec("mark.to"), vals["mark.to"], _rejected(bad, "mark.to"), note=note)
+            + _field(defaults.spec("mark.quiet"), vals["mark.quiet"], _rejected(bad, "mark.quiet"), hidden=vals["mark.to"] != "keeper"))
+
+
+def _desk_card(vals):
+    """「데스크톱 창」 카드(이슈 #20433) — 저장 폼 밖, 저장 단추 없음. 고르면 `web/deskset.js` 가 바로 남기고 이 창을 그 꼴로 바꾼다.
+    「지금 이 창」 줄도 그 스크립트가 쓴다 — 창의 꼴(앱 창·탭·폭·터치)은 서버가 모른다. 스크립트가 없으면 그 줄은 숨은 채다."""
+    return ('<div class="card set-sec" id="sec-desk"><div class="card-head">'
+            f'<span class="card-title">{ui.esc(dict(defaults.GROUPS)[DESK_GROUP])}</span></div>'
+            '<p class="meta set-lead">고르면 바로 걸린다 — 저장 단추가 없다. 어느 PC 에서 이 관제소를 열든 같은 값이다</p>'
+            + "".join(_field(defaults.spec(k), vals[k], live=True) for k in defaults.keys(DESK_GROUP))
+            + '<div class="field set-row" id="desk-now" hidden><span class="flabel">지금 이 창</span>'
+            '<div class="set-v"><b></b></div><div class="set-h"><div class="meta" role="status"></div></div></div>'
+            f'</div><script>{ui.DESKSET_JS}</script>')
 
 
 def _view_card(vals):
@@ -421,25 +483,29 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         conn = tracker.connect()
         try:
             vals = defaults.load(conn, user=auth.acting_user())
+            mark = _mark_state(conn)
         finally:
             conn.close()
     except sqlite3.Error as e:
         return ui.page("설정", ui.alert("조회 실패", str(e), ""),
                        active="/settings")
-    cards, jump = "", [("sec-menu", "내 메뉴")]
+    skipped = mylinks_view.settings_skipped(token)        # 할 말이 없으면 빈 글 — 카드도 칩도 없다(이슈 #20434)
+    cards, jump = "", [("sec-skipped", "켤 때 빠진 것")] if skipped else []
+    jump += [("sec-menu", "내 메뉴"), ("sec-links", "내 링크"), ("sec-connect", "내 도구 잇기"),
+             ("sec-desk", dict(defaults.GROUPS)[DESK_GROUP])]
     view_card = _view_card(vals)
     if view_card:
         jump.append((f"sec-g-{LIVE_GROUP}", dict(defaults.GROUPS)[LIVE_GROUP]))
     for gid, title in defaults.GROUPS:
-        if gid == LIVE_GROUP:
-            continue               # 폼 밖 카드(`_view_card`)
+        if gid in LIVE_GROUPS:
+            continue               # 폼 밖 카드(`_desk_card`·`_view_card`)
         fields = ""
-        for k in defaults.keys(gid):
-            typed = (bad or {}).get(defaults.form_name(k))
-            why = defaults.reject(k, typed) if typed is not None else ""
-            fields += _field(defaults.spec(k), vals[k], (typed, why) if why else None)
+        for k in ([] if gid == MARK_GROUP else defaults.keys(gid)):
+            fields += _field(defaults.spec(k), vals[k], _rejected(bad, k))
+        if gid == MARK_GROUP and mark:
+            fields = _mark_fields(vals, mark, bad)
         if not fields:
-            continue               # 칸이 없는 그룹은 카드째 없다
+            continue               # 칸이 없는 그룹은 카드째 없다(「화면 마킹」은 팀 밖 콘솔에서 없다)
         jump.append((f"sec-g-{gid}", title.removesuffix(" 기본값")))
         cards += (f'<div class="card set-sec" id="sec-g-{gid}"><div class="card-head">'
                   f'<span class="card-title">{ui.esc(title)}</span></div>'
@@ -449,10 +515,17 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
     jump += [("sec-stage", "폰")]           # 이슈 #20200 판 2 — 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
     jump += [("sec-notify", "알림 게이트"), ("sec-keys", "단축키")]
     body = (
-        f'<style>{ui.SETTINGS_CSS}{ui.PCS_CSS}{ui.PCSET_CSS}</style><div class="set">{_jump(jump)}'
+        f'<style>{ui.SETTINGS_CSS}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}</style><div class="set">{_jump(jump)}'
+        # 켤 때 빠진 것(이슈 #20434) — 있을 때만 맨 위. 플러그인 꺼짐·틀린 링크 줄 알림이 `#sec-skipped` 로 온다
+        + skipped
         # 내 메뉴(이슈 #1647 판단 9 ①) — 고른 것이 없어도 늘 선다. 꼴은 끝의 「단축키」 카드에 머리 아이콘 하나를 더한 것이다(설계 6.8).
         # 폼 밖이다 — 「폼은 하나다」 규칙과 안 부딪힌다.
         + _my_menu_card()
+        # 내 링크(이슈 #20434) — 폼 밖. 동작마다 제 길로 바로 저장하고 카드만 갈아 끼운다(설정 폼에 적던 값이 남는다)
+        + mylinks_view.settings_card(token)
+        # 내 도구 잇기(이슈 #20434 판 4) — 폼 밖. 도구 폴더를 적고 누르면 이어 붙이기 세션을 띄운다(`POST /settings/connect`)
+        + connect_view.settings_card(token)
+        + _desk_card(vals)
         # 보기(이슈 #20317 판단 14) — 폼 밖, 「화면·동작」 위. 고르면 바로 걸린다
         + view_card
         # novalidate — 폭 밖 수도 서버까지 가서 그 칸 옆에 까닭이 선다(브라우저 말풍선이 아니라, 이슈 #20252)
@@ -482,7 +555,8 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         f'<p class="meta"><a href="{ui.base()}/keys">단축키 설정으로</a></p></div>'
         # 카드의 스위치 유예·폰 시트는 배치 화면과 같은 스크립트다 — 엔진, 배치, 카드 차례(`web/mergeset.js` 머리말)
         f'</div><script>{ui.SETTINGS_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
-        f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>')
+        f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>'
+        f'<script>{ui.MYLINKS_JS}</script>')
     return ui.page("설정", body, active="/settings",
                    subtitle="판정은 각 화면, 저장은 여기서도")
 
@@ -519,8 +593,8 @@ def handle_save(form):
                 name = defaults.form_name(s.key)
                 if (not full and not form.get(name)) or (only is not None and name not in only):
                     continue
-                if full and s.group == LIVE_GROUP:
-                    continue                       # 보기 칸은 키 하나씩 부분 POST 로만(모듈 머리말)
+                if full and s.group in LIVE_GROUPS:
+                    continue                       # 바로 거는 칸은 키 하나씩 부분 POST 로만(모듈 머리말)
                 sent += 1
                 raw = _f(name)
                 if s.kind == "bool":
@@ -550,6 +624,7 @@ def handle_save(form):
         return 200, ui.page("설정", ui.alert("저장 실패", str(e), ""),
                             active="/settings"), ""
     import desk                                    # 함수 안 — desk 가 싣는 statusbar 가 이 모듈을 싣는다
+    desk.warm_window()                             # 데스크톱 창을 여는 꼴(이슈 #20433) → ui 캐시. 다음에 여는 문서부터 따른다
     desk.warm_popout()                             # 따로 창 설정 두 키(이슈 #20297) → ui 캐시. 다음 화면부터 단추·크기가 따른다
     subbrake.export()                              # subagent 맥락 다섯 칸(이슈 #20341) → 훅이 읽는 파일. 다음 subagent 부터 따른다
     if live:

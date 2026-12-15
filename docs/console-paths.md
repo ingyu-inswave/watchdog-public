@@ -27,7 +27,7 @@
 - 화면별 노하우(이슈 트래커·결과 리포트·홈 타일·`/work`·`/assist`·fragment 캐시·
   배포 사본) → [`docs/console-screens.md`](console-screens.md) SOT.
 - 세션(`claude --bg`) CLI 계약 → [`docs/sessions.md`](sessions.md) SOT.
-- **이슈 출처는 `/issues` 에서 보인다**(이슈 #619) — `src_kind` 10종을
+- **이슈 출처는 `/issues` 에서 보인다**(이슈 #619) — `src_kind` 11종을
   `tracker.create`/`add_log` 목구멍 하나에서 잡아 상세 머리 카드와 로그 줄에
   낸다. CLI 를 새로 만들면 `config.cli_src_headers()` 를 POST 마다 실어라 —
   안 실으면 서버가 사람이 폼에서 친 것으로 기록한다(그물
@@ -50,6 +50,15 @@
 - soft(핵심 `ops` 의 relay 셋 `relay-start`·`relay-stop`·`relay-answer`): `POST /op` + `X-Watchdog-Token` 헤더 → 확인 화면 없이 즉시 실행.
 - hard(슬롯 종료 slot-down·Claude 계정 전환·지금 업데이트 update-now): `/confirm?name=`(토큰 없는 URL) → 브라우저 확인 폼(서버 주입 토큰)에서
   `confirm=1` 제출 → 실행. `/op` 직접 호출은 `confirm=1` 없으면 400. 동작의 실행 전 검사(`precheck`)에 걸리면 돌리지 않고 409(이슈 #20311).
+- 설정 화면의 링크와 플러그인 동작(이슈 #20434): `POST /settings/links/{add,edit,remove,restore,move,relink,look,take}` 와 `POST /settings/plugins/release` 다.
+  토큰은 본문 칸 `token` 이고 답은 JSON 이다. 사람이 누를 때 쓰고, 화면이 실린 뒤 스크립트가 부르는 `look` 은 읽기만 한다. `release` 는 멈춘 플러그인의
+  기록만 지우고 콘솔을 다시 띄우지 않는다. 자세한 것은 [`docs/console-screens.md`](console-screens.md) 설정 절의 「내 링크」 카드 항목이다.
+- 내 도구 이어 붙이기(이슈 #20434 판 4): `POST /api/connect/start`(헤더 토큰, 본문 폼 또는 JSON `folder`)와 설정 카드 폼 `POST /settings/connect`(본문 칸 `token`,
+  띄우면 그 이슈로 302)다. 둘 다 사람이 누른 단추·명령이라 확인 화면이 없다. 이슈를 만들고 세션 하나를 띄울 뿐 도구 폴더에는 쓰지 않는다. 명령은
+  `watchdog connect`, 링크 단계는 세션이 `watchdog mylink add`(같은 `POST /settings/links/add`)로 한다 — 안내는 [`docs/connect.md`](connect.md) 0절이다.
+- 바깥 도구 문(이슈 #20434 판 2): `GET /api/tool/v1/{now,issues}`·`POST /api/tool/v1/{issues,notify}` 는 `Authorization: Bearer` 도구 토큰만 받고
+  공유 토큰은 401 이다(`tooldoor.handle` 이 직접 잰다, 사외 길은 404). 도구 토큰 관리 `POST /api/tooltoken/{add,list,off}` 는 `X-Watchdog-Token` 헤더 토큰이고
+  CLI 는 `watchdog tool` 이다. 팀원이 읽는 안내와 예시는 [`docs/connect.md`](connect.md) 6절, 답 꼴의 정본은 `tests/test_tooldoor_contract.py` 다.
 - 화면: `/infra` 현황 — 첫 탭은 성능(5초 값 갱신), 점검 탭은 `/infra/check`(`snapshot.json`, 30초 자동 갱신, 이슈 #20163). `/claude-run` 은 이슈 #354로 내비 등재가 빠지고 `/inbox` 로 302 한다.
   `/sessions` 는 세션 목록(이슈 #1024)이다(`/sessions/stop`·`/cleanup` POST 는
   남는다 — 끄기 단추는 이슈 없는 백그라운드 세션에만 선다) — 상세 [`docs/console-screens.md`](console-screens.md). 감사: `~/.watchdog/ops.log`.
@@ -83,6 +92,8 @@
 결과 없이 시한(`timeout_s`)에 5분을 더해 지난 실행은 서버가 `timeout` 으로 닫는다. 콘솔은 `teamjobs.py` 가 일지를 받아 보관하고(`GET /teamjobs` 로 tick 마다 새로 받고, 도는 중·대기 작업이 있는 동안은 `team-sync` 스레드가 1분에 한 번 더 받는다 — 이슈 #20427)
 `/batch` 의 EdgeSquare 자리 「공용 · 팀 서버가 돌린다」 갈래에 보인다. 알림은 서버가 아니라 각 콘솔이 일지의 결과 바뀜(성공 → 실패)과 놓침으로 자기 PC 에서 낸다.
 계약은 `specs/2026-12-03-team-shape-pan-b-server-module.md` 2.3·2.4(이슈 #20223 판 3 개정)와 `specs/2026-12-10-periodic-jobs-20223-design.md` 2.4.
+
+**팀 사용량 합계(이슈 #20436 판 4)** — 켠 사람의 콘솔이 날짜마다 접은 토큰 사용량 합계를 팀 서버에 올리고, 보낸 사람끼리 사용량 화면의 「팀」 탭에서 본다(`usageshare.py`·`server/usage_srv.py`). 서버는 받아 두고 돌려줄 뿐 아무것도 실행하지 않고, **일지(`team_change`)에 싣지 않는다** — 일지는 모든 콘솔이 받아 가므로 실으면 보지 말아야 할 사람에게 간다. 보내기는 배치 한 줄(`usage-share`, 09:00·13:00·19:00)이고 위 「명령 경로」의 세 조건을 지킨다. ① 무엇을 올릴지는 코드(`usageshare.ROW_KEYS` 열둘과 `fold`)가 정하고 ② 설정 `usage.team_share`(공장값 「보내지 않음」)와 `/batch` 에서 언제든 끄며 ③ 발사마다 `batch_run` 이력이 남는다. 지우기는 사용량 화면의 확인 카드를 거친 사람 누름(`POST /usage/clear`)만 한다. 누가 보나는 팀 설정 `usage.visibility`(포털 「팀 설정」)다. 화면의 갈래는 [`console-screens.md`](console-screens.md) 「`/usage` 토큰 사용량」 팀 탭 절.
 
 ## 위치 글자 자리표시자(「## 배포」 절에서)
 

@@ -146,37 +146,72 @@ ME_EMAIL = _site_str("me.email", "")
 LINK_ID_RE = re.compile(r"[a-z][a-z0-9_-]*")
 
 
+_URL_CTRL_RE = re.compile(r"[\x00-\x20\x7f]")
+
+
 def link_problem(link_id, label, url, hotkey):
-    """바로가기 한 줄의 꼴 문제(문자열) — 없으면 빈 값. 글자 겹침은 `ui` 가 잰다."""
+    """바로가기 한 줄의 꼴 문제(문자열) — 없으면 빈 값. 글자 겹침은 `ui` 가 잰다.
+
+    사이트 줄·플러그인 줄(`reg.link`)·사람이 더한 줄이 같이 쓴다. 주소의 제어 문자와 못 읽는 꼴은 여기서 막는다 —
+    `ui.addr` 가 던지면 모든 화면이 500 이 된다(이슈 #20434)."""
     if not (isinstance(link_id, str) and LINK_ID_RE.fullmatch(link_id)):
         return f"id 는 [a-z][a-z0-9_-]* 꼴이어야 한다: {link_id!r}"
     if not (isinstance(label, str) and label.strip()):
         return f"{link_id}: 라벨이 비었다"
     if not (isinstance(url, str) and url.startswith(("http://", "https://", "/"))):
-        return f"{link_id}: URL 은 http://, https:// 또는 / 로 시작해야 한다: {url!r}"
+        return f"{link_id}: URL 은 http://, https:// 또는 / 로 시작해야 한다"
+    if _URL_CTRL_RE.search(url):
+        return f"{link_id}: 주소에 쓸 수 없는 글자가 있다"
+    if not url.startswith("/"):
+        try:
+            host = urllib.parse.urlsplit(url).hostname
+        except ValueError:
+            host = None
+        if not host:
+            return f"{link_id}: 주소 꼴이 아니다"
     if not (isinstance(hotkey, str) and len(hotkey) <= 1):
         return f"{link_id}: hotkey 는 빈 값이거나 한 글자여야 한다: {hotkey!r}"
     return ""
 
 
 def _site_links():
+    """`[[links]]` 에서 멀쩡한 줄만 — (줄, 파일 속 번호, 뺀 줄 `(번호, 이름, 적힌 주소, 까닭)`).
+
+    틀린 줄만 빼고 기동은 막지 않는다(이슈 #20434). 이 모듈은 모든 CLI 가 싣는다 — 말하지 않고 까닭만 들고 있다가
+    콘솔이 뜬 뒤 설정 화면과 알림이 낸다(`ui.SITE_LINK_BAD`). 목록이 아예 표 목록이 아니면 통째로 뺀다(번호 0).
+    site.toml 자체가 틀린 TOML 이면 `sitecfg` 가 여기 오기 전에 기동을 거절한다."""
     rows = sitecfg.get("links")
     if rows is None:
-        return ()
+        return (), (), ()
     if not (isinstance(rows, list) and all(isinstance(r, dict) for r in rows)):
-        raise sitecfg.SiteError(f"site.toml 의 links 는 [[links]] 표 목록이어야 한다 — "
-                                f"{sitecfg.site_path()}: {rows!r}")
-    out = []
-    for r in rows:
+        return (), (), ((0, "", "", "links 는 [[links]] 표 목록이어야 한다"),)
+    out, nos, bad = [], [], []
+    for no, r in enumerate(rows, 1):
         row = (r.get("id"), r.get("label"), r.get("url"), r.get("hotkey", ""))
         why = link_problem(*row)
         if why:
-            raise sitecfg.SiteError(f"site.toml 의 [[links]] — {sitecfg.site_path()}: {why}")
+            name = next((x for x in (row[1], row[0]) if isinstance(x, str) and x.strip()), "")
+            bad.append((no, name, row[2] if isinstance(row[2], str) else "", why))
+            continue
         out.append(row)
-    return tuple(out)
+        nos.append(no)
+    return tuple(out), tuple(nos), tuple(bad)
 
 
-SITE_LINKS = _site_links()
+SITE_LINKS, SITE_LINK_NOS, SITE_LINK_BAD = _site_links()
+
+
+def site_link_notice(bad=None):
+    """배포·설치가 stderr 에 찍는 「주의:」 한 줄 — 빠지는 `[[links]]` 줄이 없으면 빈 값. 막지는 않는다(이슈 #20434).
+    기동 검사는 틀린 줄을 못 걸러 내므로(틀린 줄만 메뉴에서 빠진다) 사람이 모르고 지나지 않게 여기서 알린다. 주소는 싣지 않는다."""
+    bad = SITE_LINK_BAD if bad is None else bad
+    if not bad:
+        return ""
+    parts = []
+    for no, name, _url, why in bad:
+        who = " ".join(str(name).split())
+        parts.append((f"{no}번째 줄 " if no else "") + (f"{who}: " if who else "") + " ".join(str(why).split()))
+    return f"주의: 사이트 설정의 메뉴 링크 {len(bad)}줄이 틀려 메뉴에서 빠진다 — " + "; ".join(parts)
 
 
 # 콘솔 바인드 주소와 포트(이슈 #1050) — env `OPS_SVC_HOST`·`OPS_SVC_PORT` → site.toml `[console]`
@@ -961,6 +996,9 @@ def _ops_base():
     return os.environ.get("WATCHDOG_OPS") or OPS_SVC_BASE
 
 
+cli_base = _ops_base   # 공개 이름 — 바깥 도구 문 명령(`bin/tool`)이 공유 토큰 없이 주소만 읽는다
+
+
 def _read_line(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -1158,6 +1196,10 @@ RETENTION_LOG_PATH = os.path.join(RETENTION_DIR, "measure.jsonl")
 RETENTION_STATE_PATH = os.environ.get("WATCHDOG_RETENTION_STATE",
                                       wdhome.path("retention-state.json"))
 
+# 토큰 사용량 DB(`usagescan`, 이슈 #20436 판 2) — 대화 기록에서 시간 칸 합계로 모은 것. 기록은 한 달쯤 뒤 지워져 이 DB 에만 남는 몫이 생기므로
+# 상태 백업에 넣는다(파일이 사라져도 행은 지우지 않는다).
+USAGE_DB_PATH = os.environ.get("WATCHDOG_USAGE_DB", wdhome.path("usage.db"))
+
 # push 재개(이슈 #107 7항, batch.resume_on_push) — 직전 tick 의 origin/develop tip
 # 박제 자리. 저장소의 push 는 이 머신의 배치 push 뿐이라 remote-tracking ref 변화가
 # 곧 push 신호다(네트워크 불요). 감시 대상 저장소는 머지 저장소 기본 행의 path 다
@@ -1166,6 +1208,9 @@ PUSH_STATE_PATH = wdhome.path("push-state.json")
 
 # 계정 여유 스냅숏(`acctroom`) — 개인 플러그인 tick 이 적고 콘솔·배치·머지 워커가 읽는다(이슈 #20259).
 ACCT_ROOM_PATH = wdhome.path("acct-room.json")
+# 계정 전환 기록(`acctroom.switches`, 이슈 #20436 판 3) — 활성 계정이 바뀐 때마다 `{"at","name"}` 한 줄을 덧붙이는 자리다.
+# 사용량 화면이 「이 시간 칸에 어느 계정이었나」를 가를 때 읽는다. 덧붙이기만 하고 새로 쓰지 않는다.
+ACCT_SWITCH_PATH = os.environ.get("WATCHDOG_ACCT_SWITCH", wdhome.path("acct-switch.jsonl"))
 
 # 한도로 선 세션 깨우기(`limitwake`)가 「누구를 어느 한도 줄로 깨웠나」를 적는 자리(이슈 #20275) — 되풀이 막이의 근거다.
 LIMIT_WAKE_PATH = wdhome.path("limit-wake.json")

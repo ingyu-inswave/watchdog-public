@@ -124,7 +124,7 @@ def test_new_and_changed_rows():
         (";",), ("Home", "End"), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",),
         ("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",), ("a",), ("i",), ("l",),
         ("o",), ("1", "–", "4"), ("g", "9"), ("g", "r"), ("Ctrl", "Z"), ("h", "l"), ("클릭",), ("-",), ("=",),
-        ("←",), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter")} | set(_DESK_KEYS) | _PAN_20292  # Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152)
+        ("←",), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter")} | set(_DESK_KEYS) | _PAN_20292  # Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442)
     assert (by[("g", "9")].when, by[("g", "9")].since) == ('[data-sec=""]', "2026-12-11")
     assert (by[("s",)].when, by[("s",)].since, by[("s",)].chg) == ("bar", "2026-12-09", "")
     # 대화 면 키(이슈 #20252 판 4) — 목록 행 → 는 대화로 바뀌었다, t 는 고정, ← 는 목록으로
@@ -171,7 +171,7 @@ _DESK_KEYS = (
 
 def test_desk_rows():
     """`?` 의 칸과 묶음(#20156 판단 79·118, 설계 7절) — 다섯 묶음에 2·2·2·5·3 줄, `s` 는 「화면 꼴」에서 「그 밖」으로 옮겼다.
-    열셋은 셸이 받은 칸 문서(`html[data-wd-pane]`)에서만 서고, 거르기로 찾으면 「데스크톱 앱 창」이 붙는다."""
+    열셋은 셸이 받은 칸 문서(`html[data-wd-pane]`)에서만 서고, 거르기로 찾으면 「데스크톱 탭 창」이 붙는다."""
     heads = [g for g in keytable.GROUPS if g.startswith("칸과 묶음 — ")]
     assert heads == ["칸과 묶음 — 묶음 오가기", "칸과 묶음 — 칸 고르기", "칸과 묶음 — 탭 줄", "칸과 묶음 — 묶음 짜기",
                      "칸과 묶음 — 그 밖"]
@@ -181,7 +181,7 @@ def test_desk_rows():
     flat = [r for x in rows for r in x]
     assert tuple(r.keys for r in flat if r.keys != ("s",)) == _DESK_KEYS and flat[-1].keys == ("s",)
     for r in flat[:-1]:
-        assert (r.when, r.where, r.since, r.chg) == ("html[data-wd-pane]", "데스크톱 앱 창", keytable.DESK_SINCE, ""), r.keys
+        assert (r.when, r.where, r.since, r.chg) == ("html[data-wd-pane]", "데스크톱 탭 창", keytable.DESK_SINCE, ""), r.keys
     dt.date.fromisoformat(keytable.DESK_SINCE)                     # `fresh()` 가 읽는다 — 날짜가 아니면 `/keys` 가 터진다
     layer = [r for r in keytable.ROWS if not r.by or "web/keys.js" in r.by]     # Git 작업대의 `s`(즐겨찾기, #20292)는 그 화면 줄이다
     assert not [r for r in layer if r.grp == "화면 꼴" and r.keys == ("s",)]
@@ -267,7 +267,7 @@ def test_hides_ride_the_overlay_json():
     gb = [r for r in rows if r.get("at") == "Git 작업대" and r.get("h")]
     assert sorted(x for r in gb for x in r["h"]) == ["[", "]", "m", "p", "s"]
     assert {r["w"] for r in gb} == {"#gb-root", "#gb-root .gb-panes.gb-diffmode"}     # [·] 는 차이 보기에서만 가린다(리뷰 I1)
-    assert [r["h"] for r in rows if r.get("at") == "DB 작업대" and r.get("h")] == [["n"], ["[", "]"]]
+    assert [r["h"] for r in rows if r.get("at") == "DB" and r.get("h")] == [["n"], ["[", "]"]]
     assert sum(1 for r in keytable.all_rows() if r.hides) == sum(1 for r in rows if "h" in r)
 
 

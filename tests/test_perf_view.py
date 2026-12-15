@@ -109,6 +109,7 @@ def test_query_is_clamped():
     assert pv.parse_query({"n": ["999"], "view": ["x"], "sort": ["rss"]}) == {"view": "name", "sort": "rss", "n": 14, "open": ""}
     assert pv.parse_query({"n": ["3"], "view": ["one"], "open": ["n:" + "a" * 400]})["open"] == "n:" + "a" * 298
     assert pv.parse_query({"n": ["0"]})["n"] == 14 and pv.parse_query({"n": ["40"]})["n"] == 40
+    assert pv.parse_query({"view": ["issue"]})["view"] == "issue"
     assert pv.parse_query({"n": ["x"], "sort": ["zz"]}) == {"view": "name", "sort": "cpu", "n": 14, "open": ""}
     got = _reply(query={"n": ["999"], "view": ["x"], "sort": ["rss"]})["procs"]
     assert (got["view"], got["sort"]) == ("name", "rss")
@@ -196,6 +197,113 @@ def test_rest_only_when_two_tenths_core():
     assert _reply(Box(rows))["procs"]["rest"] is None                         # 19.9
     assert _reply(Box((P(1, 1, "a", 180.0, GB),)))["procs"]["rest"] == 20.0
     assert _reply(Box(ROWS), {"view": ["one"]})["procs"]["rest"] is None       # 프로세스별에는 없다
+
+
+# ── 이슈별 보기(이슈 #20268) ────────────────────────────────────────────────
+
+class FakeAttr:
+    """`issueload.Attr` 대역 — pid → `((종류, 값), 본체인가)`."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def key(self, pid, start):
+        return self.table[pid], False
+
+
+IROWS = (P(1, 1, "java", 150.0, GB), P(2, 1, "node", 30.0, 2 * GB), P(3, 1, "gradle", 80.0, 3 * GB), P(4, 1, "sh", 10.0, 50),
+         P(5, 1, "x", 5.0, 5), P(6, 1, "y", 40.0, 9), P(7, 1, "z", 20.0, 1), P(8, 1, "w", 60.0, 1), P(9, 1, "node", 1.0, 1))
+ITABLE = {1: ("issue", 7), 2: ("issue", 7), 3: ("gate", 7), 4: ("free", None), 5: ("other", None), 6: ("gate", None),
+          7: ("shared", "gradle"), 8: ("issue", 9), 9: ("issue", 9)}
+
+
+def _issue_table(open_key="", n=14, sort="cpu", title_read=None, cmd=None):
+    got = []
+    tr = title_read or (lambda ids: got.append(list(ids)) or {7: "느린 이슈", 9: ""})
+    out = pv.table({"at": AT, "count": len(IROWS), "rows": IROWS}, view="issue", sort=sort, n=n, open_key=open_key,
+                   cmd=cmd or _cmd([]), attr=FakeAttr(ITABLE), title_read=tr)
+    return out, got
+
+
+@pytest.fixture(autouse=True)
+def _no_title_cache():
+    pv._TITLES.clear()
+    yield
+    pv._TITLES.clear()
+
+
+def test_issue_view_groups_and_labels_every_kind():
+    got, _ = _issue_table()
+    by = {r["key"]: r for r in got["rows"]}
+    assert set(by) == {"i:7", "i:9", "g:7", "g:", "f:", "s:gradle", "o:"}
+    assert [r["key"] for r in got["rows"]][0] == "i:7"                      # cpu 180
+    assert by["i:7"]["name"] == "#7 느린 이슈" and by["i:7"]["kind"] == "issue" and by["i:7"]["iid"] == 7
+    assert by["i:9"]["name"] == "#9"                                        # 제목이 비면 번호만
+    assert by["g:7"]["name"] == "머지 게이트 #7" and by["g:7"]["kind"] == "gate" and by["g:7"]["iid"] == 7
+    assert by["g:"]["name"] == "머지 게이트" and by["g:"]["iid"] is None
+    assert by["f:"]["name"] == "이슈 없는 세션" and by["f:"]["iid"] is None
+    assert by["s:gradle"]["name"] == "공유 — gradle 데몬" and by["o:"]["name"] == "그 밖" and by["o:"]["kind"] == "other"
+    r = by["i:7"]
+    assert (r["n"], r["cpu"], r["rss"], r["pid"]) == (2, 180.0, 3 * GB, None)
+    assert r["cmd"] == "/usr/bin/1" and r["comm"] == "java"                 # 대표 = 그 이슈에서 가장 바쁜 프로세스
+    assert "members" not in r and got["view"] == "issue" and got["sum_cpu"] == sum(p.cpu for p in IROWS)
+
+
+def test_issue_view_labels_the_kotlin_daemon_as_shared():
+    rows = (P(1, 1, "java", 50.0, GB),)
+    out = pv.table({"at": AT, "count": 1, "rows": rows}, view="issue", sort="cpu", n=14, open_key="", cmd=_cmd([]),
+                   attr=FakeAttr({1: ("shared", "kotlin")}), title_read=lambda ids: {})
+    assert [(r["key"], r["name"]) for r in out["rows"]] == [("s:kotlin", "공유 — kotlin 데몬")]
+
+
+def test_issue_view_open_key_members():
+    got, _ = _issue_table(open_key="i:7")
+    r = next(x for x in got["rows"] if x["key"] == "i:7")
+    assert [m["pid"] for m in r["members"]] == [1, 2] and r["members_more"] == 0
+    assert all("members" not in x for x in got["rows"] if x["key"] != "i:7")
+
+
+def test_issue_view_reads_titles_only_for_shown_issue_rows():
+    got, asked = _issue_table(n=2)
+    assert [r["key"] for r in got["rows"]] == ["i:7", "g:7"] and got["more"] == 5
+    assert asked == [[7]]                                                  # 게이트·밖 줄은 제목을 묻지 않는다
+
+
+def test_issue_titles_cache_and_db_failure(monkeypatch):
+    seen = []
+    def read(ids):
+        seen.append(list(ids))
+        return {n: f"t{n}" for n in ids}
+    now = [100.0]
+    clock = lambda: now[0]                                                 # noqa: E731
+    assert pv.issue_titles([3, 4], read=read, clock=clock) == {3: "t3", 4: "t4"}
+    assert pv.issue_titles([3, 5], read=read, clock=clock) == {3: "t3", 5: "t5"} and seen[-1] == [5]
+    now[0] += pv.TITLE_TTL_S + 1
+    pv.issue_titles([3], read=read, clock=clock)
+    assert seen[-1] == [3]
+    assert pv.issue_titles([], read=read, clock=clock) == {}
+    # 못 읽으면 번호만 — 줄이 죽지 않는다. 읽지 못한 값은 캐시하지 않는다
+    pv._TITLES.clear()
+    got, _ = _issue_table(title_read=lambda ids: {})
+    assert {r["key"]: r["name"] for r in got["rows"]}["i:7"] == "#7"
+
+
+def test_db_titles_survive_tracker_failure(monkeypatch):
+    import sqlite3
+    import tracker
+    def boom():
+        raise sqlite3.OperationalError("locked")
+    monkeypatch.setattr(tracker, "connect", boom)
+    assert pv._db_titles([7]) == {}
+
+
+def test_issue_view_reply_has_no_rest_line(monkeypatch):
+    import issueload
+    monkeypatch.setattr(issueload, "ATTR", FakeAttr(ITABLE))
+    monkeypatch.setattr(pv, "_db_titles", lambda ids: {7: "T"})
+    got = _reply(Box(IROWS), {"view": ["issue"]})["procs"]
+    assert got["view"] == "issue" and got["rest"] is None and got["rows"][0]["name"] == "#7 T"
+    assert _reply(Box(ROWS), {"view": ["name"]})["procs"]["rest"] == 145.0       # 이름별은 그대로
 
 
 # ── 기다림·탭 줄·뼈대 ───────────────────────────────────────────────────────

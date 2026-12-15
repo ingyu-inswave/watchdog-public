@@ -54,21 +54,21 @@ def test_finding_line_self_approves_before_it_asks(tmp_path):
     bin_ = re.escape(config.CLI_BIN)
     approve = re.findall(rf"`({bin_}/coord-approve [^`]*)`", line)
     assert len(approve) == 1, approve
-    assert line.index(approve[0]) < line.index("[결정 필요] 새 조각 안k 승인"), "자가 승인이 묻기보다 앞이어야 한다"
-    assert line.index("issue-dispose") < line.index("[결정 필요] 새 조각 안k 승인")
+    assert line.index(approve[0]) < line.index("[결정 필요] 새 하위 이슈 안k 승인"), "자가 승인이 묻기보다 앞이어야 한다"
+    assert line.index("issue-dispose") < line.index("[결정 필요] 새 하위 이슈 안k 승인")
     assert "보류 풀림 사건이 오면 띄운다" in line
     body = tmp_path / "frag.md"
-    body.write_text("조각 설명\n", encoding="utf-8")
+    body.write_text("하위 이슈 설명\n", encoding="utf-8")
     fill = {"<N>": "1963", "안k": "안3", "<S|M>": "M"}
     # `<조각 설명.md>` 는 낱말 사이에 빈칸이 있는 자리표시(issue-new 줄과 같다) — 나누기 전에 경로로 채운다
-    argv = [fill.get(a, a) for a in shlex.split(approve[0].replace("<조각 설명.md>", str(body)))[1:]]
+    argv = [fill.get(a, a) for a in shlex.split(approve[0].replace("<하위 이슈 설명.md>", str(body)))[1:]]
     parsed = _bin("coord-approve").parse_args(argv)
     assert isinstance(parsed, tuple), parsed
     form, cid = parsed
-    assert (cid, form["draft"], form["size"], form["title"]) == (1963, "안3", "M", "<조각 제목>"), form
-    assert form["why"] == "<합격선 안인 까닭>" and form["body"] == "조각 설명\n", form
+    assert (cid, form["draft"], form["size"], form["title"]) == (1963, "안3", "M", "<하위 이슈 제목>"), form
+    assert form["why"] == "<합격선 안인 까닭>" and form["body"] == "하위 이슈 설명\n", form
     # 아무 조각도 붙들지 않는 안k 도 다음 승인까지 미루지 않는다(옛 끝 문장이 남으면 두 지시가 갈린다)
-    assert line.endswith("아무 조각도 붙들지 않는 `안k` 도 같다 — 합격선 안이면 지금 자가 승인하고, 묻는 경우면 지금 "
+    assert line.endswith("아무 하위 이슈도 붙들지 않는 `안k` 도 같다 — 합격선 안이면 지금 자가 승인하고, 묻는 경우면 지금 "
                          "묻는다.")
     assert "다음 승인 때 묻는다" not in line
 
@@ -77,34 +77,34 @@ def test_stall_line_closes_before_it_asks():
     """「멈춤」 줄 — `issue-close` 절단 명령이 「조각 #M 멈춤」 결정 예시보다 앞이다(묻지 않고 닫는 것이 먼저다)."""
     line = _line("굴리기", "  - 멈춤 → 「막힘」")
     assert "묻지 말고 " in line
-    assert line.index("/bin/issue-close ") < line.index("[결정 필요] 조각 #M 멈춤"), "절단이 묻기보다 앞이어야 한다"
-    assert "남은 일을 조각 로그·리포트로 가를 수 없을 때만 결정으로 묻는다" in line
-    assert "1) 이면 위 명령으로 조각을 닫는다" in line
+    assert line.index("/bin/issue-close ") < line.index("[결정 필요] 하위 이슈 #M 멈춤"), "절단이 묻기보다 앞이어야 한다"
+    assert "남은 일을 하위 이슈 로그·리포트로 가를 수 없을 때만 결정으로 묻는다" in line
+    assert "1) 이면 위 명령으로 하위 이슈를 닫는다" in line
 
 
 def test_role_prompt_no_longer_hands_a_stalled_fragment_to_the_human():
     """「하지 않는 것」 8행 — 멈춘 조각은 다시 띄우지 않고 절단해 남은 일을 넘긴다(사람에게 맡기지 않는다)."""
-    line = _line("하지 않는 것", "- 조각 세션을 독촉하거나 정리하지 않는다.")
-    assert line == "- 조각 세션을 독촉하거나 정리하지 않는다. 멈춘 조각을 다시 띄우지 않는다 — 절단하고 남은 일을 넘긴다."
+    line = _line("하지 않는 것", "- 하위 이슈 세션을 독촉하거나 정리하지 않는다.")
+    assert line == "- 하위 이슈 세션을 독촉하거나 정리하지 않는다. 멈춘 하위 이슈를 다시 띄우지 않는다 — 절단하고 남은 일을 넘긴다."
 
 
 def test_role_prompt_plan_section_points_new_drafts_at_self_approval():
     """「계획과 승인」 — 승인 전 금지 줄은 계획 승인 뒤 새로 나온 `안k` 를 자가 승인으로 돌리고, 끝 문장은 띄움이 보류
     풀림 사건 뒤라고 말한다."""
     sec = _section("계획과 승인")
-    assert ("**승인 전에는 조각을 만들지도 띄우지도 않는다.** (계획 승인 뒤 새로 나온 `안k` 는 「발견」 줄의 자가 승인을 "
+    assert ("**승인 전에는 하위 이슈를 만들지도 띄우지도 않는다.** (계획 승인 뒤 새로 나온 `안k` 는 「발견」 줄의 자가 승인을 "
             "탄다.)") in sec
-    assert ("계획을 한 번 승인받으면 조각마다 다시 묻지 않는다. 진행 중 나온 새 조각(`안k`)도 합격선 안이고 S·M 이면 아래 "
+    assert ("계획을 한 번 승인받으면 하위 이슈마다 다시 묻지 않는다. 진행 중 나온 새 하위 이슈(`안k`)도 합격선 안이고 S·M 이면 아래 "
             "「발견」 줄대로 스스로 승인한다 — 띄움은 보류 풀림 사건 뒤다.") in sec
 
 
 def test_role_prompt_event_list_has_the_release_event():
     """사건 목록에 보류 풀림 줄 — 풀린 자가 승인 조각은 이 사건 말고 띄울 계기가 없다."""
     line = _line("굴리기", "  - 보류 풀림 → ")
-    assert line == ("  - 보류 풀림 → 자가 승인한 조각이 위임 처분 요약에 실렸다. 원장이 「대기」이고 의존이 풀렸으면 상한 "
+    assert line == ("  - 보류 풀림 → 자가 승인한 하위 이슈가 위임 처분 요약에 실렸다. 원장이 「대기」이고 의존이 풀렸으면 상한 "
                     "안에서 띄운다.")
     held = _line("굴리기", "  - 「위임 처분 요약 뒤에 풀린다」 → ")
-    assert held == "  - 「위임 처분 요약 뒤에 풀린다」 → 자가 승인한 조각이다. 보류 풀림 사건이 오면 다시 부른다."
+    assert held == "  - 「위임 처분 요약 뒤에 풀린다」 → 자가 승인한 하위 이슈다. 보류 풀림 사건이 오면 다시 부른다."
 
 
 def test_stall_event_text_says_close_without_asking():
@@ -129,6 +129,6 @@ def test_docs_teach_the_same_rule():
     for name, t in texts.items():
         assert "coord-approve" in t and "보류 풀림" in t, name
         assert "다음 승인 때" not in t, name
-        assert "멈춘 조각도 다시 띄우지 않고 결정으로 묻" not in t, name
+        assert "멈춘 하위 이슈도 다시 띄우지 않고 결정으로 묻" not in t, name
         assert "묶음 보고" not in t, name
-    assert "이어가기 대신 절단+새 조각을 결정으로 물어라" not in md
+    assert "이어가기 대신 절단+새 하위 이슈를 결정으로 물어라" not in md

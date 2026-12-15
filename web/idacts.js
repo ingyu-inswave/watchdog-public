@@ -1,5 +1,5 @@
 /* 이슈 상세의 떠 있는 메뉴 「이 화면」 칸(이슈 #20111 판 4, 시안 결정 47) — `issues.render_issue_detail` 이 그 화면에만 싣는다.
-   서버가 칸 일곱(`issues.detail_acts`)을 짓고 머리의 손잡이에 `data-pact="id-<열쇠>"` 를 단다. 칸은 web/fab.js 가 그 손잡이를 대신 누른다.
+   서버가 칸 여덟(`issues.detail_acts`)을 짓고 머리의 손잡이에 `data-pact="id-<열쇠>"` 를 단다. 칸은 web/fab.js 가 그 손잡이를 대신 누른다.
    여기서는 둘을 더한다.
    ① 칸이 화면을 따라간다 — 머리 줄(`data-rk-part="line"`)이 조각으로 바뀌면 「지금 할 일」 칸의 이름·아이콘을 그 줄의 표식
       (`data-pact-name`·`data-pact-icon`, `next_view.mark_go`)에서 다시 읽고, 단추가 없어지면 칸을 빼고 생기면 넣는다. 완료는 그 단추가
@@ -11,7 +11,7 @@
    스크립트가 없으면 걷은 머리 단추가 `noscript` 로 되살아나 폼이 보통으로 나간다. */
 (function(){
   if(window._idacts)return;window._idacts=1;
-  var KEYS=['talk','pin','go','edit','more','set','done'],MADE={done:['완료','check_circle']};
+  var KEYS=['talk','pin','go','close','edit','more','set','done'],MADE={done:['완료','check_circle'],close:['안 하고 닫기','do_not_disturb_alt']};
   var PIN=['고정','고정 해제'],UNDO_MS=10000,SAY_MS=4000,WAIT_MS=30000;
   var cells=document.querySelector('.fabhere .fabcells');
   if(!cells)return;
@@ -49,6 +49,7 @@
       if(!pool.go)pool.go=make('go',name,ic);else paint(pool.go,name,ic);
     }
     if(!pool.done&&target('done'))pool.done=make('done',MADE.done[0],MADE.done[1]);
+    if(!pool.close&&target('close'))pool.close=make('close',MADE.close[0],MADE.close[1]);      /* 받은 요청의 「안 하고 닫기」(이슈 #20442) */
     if(pin&&pool.pin){
       var on=pin.getAttribute('data-on')==='1';
       paint(pool.pin,PIN[on?1:0]);

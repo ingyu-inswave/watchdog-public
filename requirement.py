@@ -184,7 +184,7 @@ def _launch_sids(conn, iid):
 def candidates(conn, iid):
     """`iid` 를 요건으로 올리면 함께 달릴 후보 번호(오름차순) — 후손과 그 이슈의 세션이 만든 이슈의 닫힘.
 
-    세션이 만든 이슈는 `issue.src_session` 이 그 이슈 발사·승계 행의 앞 8자와 같은 것이다. 태그 `판밖발사` 가 붙은
+    세션이 만든 이슈는 `issue.src_session` 이 그 이슈 발사·승계 행의 앞 8자와 같은 것이다. 태그 `판밖발사`·`요청발사` 가 붙은
     이슈는 넘지 않는다(그 후손까지) — 판 밖 발견은 이 요건의 일이 아니다. 다른 요건 행도 넘지 않는다(요건은 요건에
     달리지 않고, 그 밑은 그 요건의 몫이다). 읽기만 한다."""
     seen, out, todo = {iid}, [], [iid]
@@ -201,7 +201,7 @@ def candidates(conn, iid):
             if r["id"] in seen:
                 continue
             seen.add(r["id"])
-            if r["is_req"] or tracker.SPAWN_TAG in (r["tags"] or "").split(","):
+            if r["is_req"] or set(tracker.SPAWN_TAGS) & set((r["tags"] or "").split(",")):
                 continue
             out.append(r["id"])
             todo.append(r["id"])

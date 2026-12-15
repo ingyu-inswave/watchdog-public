@@ -410,10 +410,11 @@ def test_annotation_query_finds_the_at_sign_in_code(monkeypatch, tmp_path):
 
 def test_contributor_deadlines():
     """기여자 마감(ms) — 계획 결정 9, symbol 은 1단계 이탈 90(결정 이력 32: 옛 심볼 파일 훑기 실측 p95 38ms 가
-    20 에 늘 잘렸고, 빠른 줄 뒤에 뜨면 도착 p95 69ms). 바꾸면 실측(`tests/live/search_bench.py http`)의 마감 걸린 비율을 다시 재라."""
+    20 에 늘 잘렸고, 빠른 줄 뒤에 뜨면 도착 p95 69ms). 바꾸면 실측(`tests/live/search_bench.py http`)의 실제 빠짐을 다시 재라.
+    text·doc·talk 은 30 이었다 — 색인이 자라 사람이 친 말의 28%에서 본문 행이 빠져 100 으로 늘렸다(이슈 #20443)."""
     got = {c.name: c.deadline_ms for c in _REAL_CONTRIBUTORS}       # 넓히기 전 표
     # 2단계(#1409 계획 결정 5): name(20) 이 file(20)·symbol(90) 을 대신한다
-    assert got == {"jump": 50, "name": 20, "text": 30, "doc": 30, "talk": 30, "session": 150, "code": 250,
+    assert got == {"jump": 50, "name": 20, "text": 100, "doc": 100, "talk": 100, "session": 150, "code": 250,
                    "branch": 250}
 
 
@@ -517,6 +518,58 @@ def test_talk_rows_reuse_session_metadata_for_a_short_while(monkeypatch):
     now[0] += searchstream.SESSION_MEMO_SEC + 1
     searchstream._talk(searchstream._Ctx(q, "talk", False, searchstream._Shared(), time.monotonic() + 5))
     assert len([c for c in fake.calls if c[0] == "by_id"]) == 2
+
+
+def test_talk_names_come_from_the_light_method_when_the_provider_has_it(monkeypatch):
+    """이름·링크만 필요한 자리다 — 제공자가 선택 메서드 `names_by_id` 를 가지면 하위 에이전트 합까지 세는 `by_id`
+    (실측 CPU 58ms, 마감 30ms)를 부르지 않는다(이슈 #20443). 던지면 감싸개처럼 빈 값이고 행은 sid 앞자리로 남는다."""
+    fake = fake_sessions(monkeypatch, rows=[{"session_id": "s1", "custom_title": "무거운길"}])
+    index_docs([dict(kind=textindex.KIND_TALK, key="t:a", body="가벼운바늘 하나", label="가벼운바늘 하나",
+                     meta={"sid": "s1"})])
+    q = searchq.parse("가벼운바늘")
+
+    def tails():
+        searchstream._SESSION_MEMO.clear()
+        ctx = searchstream._Ctx(q, "talk", False, searchstream._Shared(), time.monotonic() + 5)
+        return [it["tail"] for it in searchstream._talk(ctx)[0]]
+    fake.names_by_id = lambda ids: {"s1": {"session_id": "s1", "custom_title": "가벼운길"}}
+    assert tails() == ["가벼운길"]
+    fake.names_by_id = lambda ids: 1 / 0
+    assert tails() == ["s1"]
+    assert [c for c in fake.calls if c[0] == "by_id"] == []
+
+
+def test_talk_keeps_found_rows_when_naming_sessions_outlives_the_deadline(monkeypatch):
+    """색인이 이미 찾은 대화 행은 세션 이름을 읽다 마감을 넘겨도 버리지 않는다 — 이름 없이 sid 앞자리로 낸다
+    (이슈 #20443: 라이브에서 대화 조각의 절반 넘게가 「마감 초과 · 0행」 이었다)."""
+    fake = fake_sessions(monkeypatch, rows=[])
+    index_docs([dict(kind=textindex.KIND_TALK, key="t:a", body="늦은바늘 하나", label="늦은바늘 하나",
+                     meta={"sid": "abcdefgh-1"})])
+    hold = threading.Event()
+    fake.names_by_id = lambda ids: hold.wait(5) and {}
+    searchstream._SESSION_MEMO.clear()
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", (searchstream.Contributor("talk", 300, searchstream._talk),))
+    try:
+        got = _chunks("늦은바늘", "talk")
+    finally:
+        hold.set()
+    assert [(c["contrib"], c["error"].startswith("마감"), [i["tail"] for i in c["items"]]) for c in got] == [
+        ("talk", True, ["abcdefgh"])]
+
+
+def test_text_keeps_found_rows_when_issue_words_outlive_the_deadline(monkeypatch):
+    """상태 낱말을 읽다 마감을 넘겨도 색인이 찾은 행은 나간다 — 상태 낱말 칸만 빈다(이슈 #20443)."""
+    index_docs([dict(kind=textindex.KIND_ISSUE, key="i:7", title="낱말바늘", body="", label="#7 낱말바늘",
+                     meta={"state": "open"})])
+    hold = threading.Event()
+    monkeypatch.setattr(search, "issue_words", lambda hits: hold.wait(5) and {})
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", (searchstream.Contributor("text", 300, searchstream._text),))
+    try:
+        got = _chunks("낱말바늘", "rec")
+    finally:
+        hold.set()
+    assert [(c["contrib"], c["error"].startswith("마감"), [i["key"] for i in c["items"]]) for c in got] == [
+        ("text", True, ["i:7"])]
 
 
 def test_report_existence_check_uses_a_read_only_connection(monkeypatch):

@@ -2,6 +2,7 @@
 세션 목록(/sessions). ops_svc를 흡수·확장. 실행은 dispatch 공유 코어로 위임.
 표시 이름은 "관제소"(ui.BRAND). site.toml `[console] bind` 로만 바인드. 토큰: soft=X-Watchdog-Token 헤더, hard/claude-run=폼 hidden 주입."""
 import collections.abc
+import datetime
 import gc
 import gzip
 import hashlib
@@ -51,10 +52,12 @@ import searchrecent  # noqa: E402 — 통합검색 사람별 기록(이슈 #1409
 import screensend  # noqa: E402 — 화면 보내기 창의 보낼 곳 목록(이슈 #20110, 읽기만)
 import fileview  # noqa: E402 — 저장소 밖 허용 자리 파일 보기 `/f/`(이슈 #1409 T7)
 import livediff  # noqa: E402
+import malloctune  # noqa: E402 — 스레드별 C 메모리 구역 묶기(이슈 #2168)
 import mineadd  # noqa: E402 — 「내가 할 일」 한 줄 담기 쓰기(이슈 #20152 판 2)
 import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 #2344 판 2)
 import newissue  # noqa: E402 — 이슈 화면 「새 이슈 판」(이슈 #2344 판 3)
 import inbox  # noqa: E402
+import markbatch  # noqa: E402 — 팀원 콘솔의 보낼 마크 묶음(이슈 #20442)
 import teammarks  # noqa: E402 — 팀 포털 화면 마크 불러오기(이슈 #2182)
 import teamjobs  # noqa: E402 — 팀 작업 손잡이·지난 실행 라우트(이슈 #20223 판 3)
 import teamsync  # noqa: E402 — 팀 사본 동기화 스레드·「지금 맞추기」(이슈 #2294 판 C)
@@ -68,6 +71,8 @@ import pcs  # noqa: E402 — PC 표본 스레드(이슈 #20228)
 import pc_view  # noqa: E402 — PC 등록 폼·값 길의 주소와 값 꼴(이슈 #20228 판 2)
 import statusbar  # noqa: E402 — 상태 표시줄 조각·`/statusbar`(이슈 #20109)
 import perf_view  # noqa: E402 — 현황 성능 탭 `/infra`·값 `/infra/perf/data`(이슈 #20163)
+import issueload  # noqa: E402 — 프로세스를 이슈로 매기기, 이슈 목록 행의 값 `/issues/load`(이슈 #20268)
+import issuelow  # noqa: E402 — 이슈 낮추기·되돌리기와 지키는 스레드(이슈 #20268)
 import menucount  # noqa: E402 — 메뉴 숫자 셈·`/menu-counts`(이슈 #20115)
 import prebuild  # noqa: E402 — 자주 여는 화면 미리 짓기 저장소·짓기 프로세스 관리(이슈 #20060 판 3)
 import prebuild_worker  # noqa: E402 — 짓기 프로세스 지문(`fingerprint`) — 머리에서 표준 라이브러리만 싣는다
@@ -97,6 +102,7 @@ import resv_view  # noqa: E402 — 예약 창(이슈 #20018)
 import recheck_view  # noqa: E402 — 다시 챙길 날 창(이슈 #20147)
 import retention  # noqa: E402 — 현황 「디스크」 절이 보관 측정 기록을 읽는다(#2350)
 import retention_page  # noqa: E402 — 보관 현황 화면(#2325)
+import usage_page  # noqa: E402 — 토큰 사용량 화면(#20436)
 import rules_fix  # noqa: E402 — 규칙 화면 맡기기 POST(#20293 판 2)
 import rules_page  # noqa: E402 — 규칙 화면(#20293)
 import dashboard_page  # noqa: E402 — 대시보드 화면(#2386)
@@ -123,6 +129,7 @@ import projects  # noqa: E402
 import prompt_pieces  # noqa: E402
 import repos  # noqa: E402
 import showreg  # noqa: E402 — `watchdog show` 등록 표(이슈 #20059 판 2)
+import connectstart  # noqa: E402 — 내 도구 이어 붙이기 시작(이슈 #20434 판 4)
 import fieldstart  # noqa: E402 — 기술지원 시작(이슈 #2022)
 import remoteview  # noqa: E402 — 원격 보기 진행 작업(이슈 #1374)
 import routes  # noqa: E402
@@ -145,6 +152,8 @@ import talkdrawer  # noqa: E402 — 대화 면 ＋ 서랍 칸 차례 저장(이�
 import talkacts  # noqa: E402 — 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기(이슈 #20061)
 import settings_page  # noqa: E402
 import hotkeys  # noqa: E402
+import mylinks  # noqa: E402 — 내 링크 저장값(이슈 #20434)
+import mylinks_view  # noqa: E402 — 설정 화면 「내 링크」·「켤 때 빠진 것」 카드와 그 길(이슈 #20434)
 import mymenu  # noqa: E402
 import mymenu_page  # noqa: E402 — 내 메뉴 고치기 화면·저장·셈 JSON(이슈 #1647)
 import keys_page  # noqa: E402
@@ -157,6 +166,8 @@ import tlsserve  # noqa: E402
 import steward  # noqa: E402 — 이슈 관리인(이슈 #914)
 import subbrake  # noqa: E402 — subagent 맥락 브레이크 설정 내보내기(이슈 #20341)
 import tracker  # noqa: E402
+import tooldoor  # noqa: E402 — 바깥 도구 문 `/api/tool/v1/`(이슈 #20434 판 2)
+import tooltoken  # noqa: E402 — 도구 토큰 표(이슈 #20434 판 2)
 import workspan  # noqa: E402 — 리포트 알림의 「일 아직」 한 줄(이슈 #20134 판 B)
 import scope  # noqa: E402 — 보는 저장소 낱말과 쿠키(이슈 #20179 판 4)
 import scope_picker  # noqa: E402 — 보는 저장소 고르개 판 `/scope/picker`(이슈 #20179 판 4 작업 7)
@@ -246,6 +257,7 @@ ABSORBED = {
     # 달력은 일정의 보기로 합쳤다(#2348 판 3, 판단 10·56) — 보기가 등록돼 있으면 `absorbed_dest` 가 `view`·`off`·`src` 를 옮긴다
     "/calendar": "/plan",
     "/roadmap": "/issues",     # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
+    "/ai/usage": "/usage",     # 개인 플러그인의 옛 사용량 화면 → 토큰 사용량(#20436 판 3) — 질의는 버린다(기간 글자의 뜻이 다르다)
     "/today": "/issues",       # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다. 「지금」도 이슈로 합쳤다(#20145 판 2)
 }
 
@@ -368,6 +380,28 @@ auth.set_token_source(lambda: _read_token())
 ui.set_band_source(teamver.band)
 
 
+def _site_link_line(no, name, _url, why):
+    """알림 한 줄 — 번호 0 은 파일 속 줄이 아니라(팀 서버 관리 줄·`links` 가 표 목록이 아님) 「0번째 줄」을 적지 않는다."""
+    if no:
+        return f"{no}번째 줄 {name} — {why}"
+    return f"{name} — {why}" if name else why
+
+
+def _report_site_links():
+    """site.toml `[[links]]` 에서 뺀 줄이 있으면 알림 한 건(이슈 #20434) — 같은 날은 한 번. 알림이 죽어도 콘솔은 뜬다."""
+    bad = list(ui.SITE_LINK_BAD)
+    if not bad:
+        return
+    try:
+        notify.emit("other", f"메뉴 링크 {len(bad)}줄을 뺐다",
+                    body="\n".join(_site_link_line(*b) for b in bad),
+                    prio=4, dedup=f"site-links:{time.strftime('%Y-%m-%d')}", tags=["warning"],
+                    lane="alert", about="사이트 설정", gist="틀린 줄만 뺐다 — 관제소는 떴다",
+                    url="/settings#sec-skipped")
+    except Exception as e:  # noqa: BLE001 — 알림이 죽어도 콘솔은 뜬다
+        print(f"메뉴 링크를 뺀 일을 알림함에 못 남겼다: {e}", file=sys.stderr)
+
+
 def _domain_sync():
     """`ui` 의 도메인 주소 캐시를 지금 스위치에 맞춘다(이슈 #20149) — 뜰 때, 켜고 끌 때, 중계 스레드가 스스로 끌 때. 못 읽으면 옛 값 그대로다."""
     try:
@@ -487,9 +521,24 @@ def _box_stat():
     return boxstat.start_thread()
 
 
+def _issue_low():
+    """낮춘 이슈 지키는 데몬 스레드(이슈 #20268) — 사람이 낮춘 이슈의 새 프로세스를 낮은 칸으로 옮기고, 닫힌 이슈의 낮춤을 푼다."""
+    return issuelow.start_thread()
+
+
 def _pc_sampler():
     """PC 표본 데몬 스레드(이슈 #20228 판 2). 30초마다 등록 PC 마다 pcagent stat 을 ssh 한 번으로 부른다."""
     return pcs.start_thread()
+
+
+def _mark_batch():
+    """보낼 마크 묶음 스레드 `mark-batch`(이슈 #20442). 화면에 찍은 마크를 때가 되면 관제소 담당자에게 보낸다."""
+    return markbatch.start_thread()
+
+
+def _team_marks():
+    """팀 포털 마크 저절로 가져오기 스레드 `team-marks`(이슈 #20442). 담당자 콘솔에서만 가져오고, 닫힌 요청의 「처리함」 되적기는 어느 콘솔이든 돈다."""
+    return teammarks.start_thread()
 
 
 def _timerless():
@@ -931,7 +980,9 @@ def parse_issue_path(path):
                                         # 동작 표에 칸이 없어 404 다). 조각 둘은 위 4조각 예외.
                                         "talk",
                                         # 이슈 #20259 — 누가 바랐나 옮기기(POST 만, 동작 표).
-                                        "asker"):
+                                        "asker",
+                                        # 이슈 #20268 — 이슈 낮추기·되돌리기(POST 만, 동작 표).
+                                        "lower", "restore"):
         return None, ""
     return iid, action
 
@@ -1016,7 +1067,7 @@ REPORT_VIEW_HEADERS = issue_report.REPORT_VIEW_HEADERS
 # (같은 표의 조합 C — 검색도 돌고, `allow-popups` 가 없어 `window.open` 은 계속 막힌다).
 # 치르는 값은 관제소 안에 CSP 형태가 두 벌로 갈리는 것뿐이다.
 DOCS_CSP = ("default-src 'none'; style-src 'unsafe-inline'; "
-            "script-src 'unsafe-inline'; img-src 'self' data:; "
+            "script-src 'unsafe-inline'; img-src 'self' data: blob:; "
             "font-src 'self'; connect-src 'self'; media-src 'self'; "
             "form-action 'none'; base-uri 'none'")
 DOCS_VIEW_HEADERS = (("X-Content-Type-Options", "nosniff"),
@@ -2864,7 +2915,10 @@ def is_brief_upload(path):
 # 옛 if/elif 사슬이 그대로 받는다(폴백). 옮긴 라우트는 사슬에서 지운다 — 두 곳에
 # 남기면 표가 늘 이겨서 사슬 쪽은 아무도 안 지나가는 죽은 코드가 된다. 행동이 안
 # 바뀌었다는 증거는 tests/test_route_characterization.py 의 골든이다.
-GET_ROUTES = routes.Registry()
+GET_ROUTES = routes.Registry([
+    # 바깥 도구 문(이슈 #20434 판 2) — 도구 토큰은 `tooldoor.handle` 이 첫 줄에서 잰다(표는 GET 의 auth 를 안 본다)
+    routes.Route("GET", "prefix", tooldoor.PREFIX, "_tool_door_get", auth="tool", resp="json", name="/api/tool/<v>/<끝>"),
+])
 
 # 본문을 읽기 **전에** 갈리는 POST 16갈래(이슈 #737). 넷째 칸은 Handler 메서드
 # 이름이고, 행끼리는 메타 네 칸만 다르다:
@@ -2937,6 +2991,9 @@ POST_ROUTES = routes.Registry([
     # 기술지원 시작(이슈 #2022) — `bin/field-start` 가 부른다. 본문은 폼 인코딩 또는 JSON 이라 raw 로 받아 가른다.
     routes.Route("POST", "exact", fieldstart.API_PATH, "_post_api_field_start",
                  auth="header", body="raw", resp="json", name="/api/field/start"),
+    # 내 도구 이어 붙이기 시작(이슈 #20434 판 4) — `bin/connect` 가 부른다. 본문은 폼 인코딩 또는 JSON(`folder`)이라 raw 로 받아 가른다.
+    routes.Route("POST", "exact", connectstart.API_PATH, "_post_api_connect_start",
+                 auth="header", body="raw", resp="json", name="/api/connect/start"),
     # 조수 시작(이슈 #20111) — `bin/secretary-start` 가 부른다. 받는 칸은 `repo` 하나(폼 본문이나 JSON, #20243).
     routes.Route("POST", "exact", secretary.API_PATH, "_post_api_secretary_start",
                  auth="header", body="raw", resp="json", name="/api/secretary/start"),
@@ -2961,6 +3018,13 @@ POST_ROUTES = routes.Registry([
     # 보여 줄 폴더·파일·포트 등록(이슈 #20059 판 2) — `bin/show` 가 부른다. 본문은 urlencode 폼, 응답 JSON.
     routes.Route("POST", "prefix", "/api/show/", "_post_api_show",
                  auth="header", body="form", resp="json", name="/api/show/<action>"),
+    # 바깥 도구 문(이슈 #20434 판 2) — `Authorization: Bearer` 도구 토큰을 `tooldoor.handle` 이 잰다(표의 `header` 재기는 안 탄다).
+    # 본문 상한은 읽기 전에 413(`post_max_bytes`) 으로 가른다
+    routes.Route("POST", "prefix", tooldoor.PREFIX, "_tool_door_post",
+                 auth="tool", body="json", resp="json", max_bytes=lambda: tooldoor.MAX_BODY, name="/api/tool/<v>/<끝>"),
+    # 도구 토큰 관리(이슈 #20434 판 2) — `bin/` 도구와 설정 화면이 부른다(add·list·off). 공유 토큰 머리, 본문은 urlencode 폼, 응답 JSON
+    routes.Route("POST", "prefix", "/api/tooltoken/", "_post_api_tooltoken",
+                 auth="header", body="form", resp="json", name="/api/tooltoken/<action>"),
     # PC 등록부(이슈 #20228 판 2) — `bin/pc` 가 부른다(list·off·on). 본문은 urlencode 폼, 응답 JSON. PC 길은 라우트 여덟 — 이 접두 하나,
     # 설정 폼 다섯(아래 `FORM_PATHS`), 값 GET(`pc_view.DATA_PATH`), 화면 GET(`pc_view.PATH`, Task 8).
     routes.Route("POST", "prefix", "/api/pcs/", "_post_api_pcs",
@@ -3032,6 +3096,14 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", is_sessionchat_mark, "_post_sessionchat_mark",
                  auth="field", body="form", resp="json",
                  name="/issues/<id>/sessionchat/mark"),
+    # 팀원 콘솔의 보낼 마크 묶음(이슈 #20442) — 담기는 그림이 실려 multipart, 조작은 폼이다. 둘 다 폼 토큰, JSON 응답.
+    routes.Route("POST", "exact", "/mark/add", "_post_mark_add",
+                 auth="field", body="multipart", resp="json",
+                 max_bytes=lambda: markbatch.MAX_POST,
+                 name="/mark/add"),
+    routes.Route("POST", "exact", "/mark/op", "_post_mark_op",
+                 auth="field", body="form", resp="json",
+                 name="/mark/op"),
     # 세션 대화 조작 일곱(이슈 #2112 판 2) — 멈춤·멈춤 취소·끄기·카드 답·끄고 답 보내기·다시 보내기·거두기. 폼 토큰, JSON 응답.
     routes.Route("POST", "pred", is_sessionchat_op, "_post_sessionchat_op",
                  auth="field", body="form", resp="json",
@@ -3061,6 +3133,9 @@ POST_ROUTES = routes.Registry([
     # 기술지원 시작 화면 폼(이슈 #2022) — 띄웠거나 산 세션이 있으면 그 이슈 상세로 302, 그 밖은 알림 화면.
     routes.Route("POST", "exact", fieldstart.START_PATH, "_post_field_start",
                  auth="field", body="form", resp="html", name="/field/start"),
+    # 내 도구 잇기 카드의 폼(이슈 #20434 판 4) — 띄웠거나 산 세션이 있으면 그 이슈 상세로 302, 그 밖은 알림 화면.
+    routes.Route("POST", "exact", connectstart.PATH, "_post_connect_start",
+                 auth="field", body="form", resp="html", name="/settings/connect"),
     # 조수 시작 화면 폼(이슈 #20111) — 응답은 위와 같은 꼴.
     routes.Route("POST", "exact", secretary.PAGE_PATH, "_post_secretary_start",
                  auth="field", body="form", resp="html", name="/secretary/start"),
@@ -3117,6 +3192,10 @@ POST_ROUTES = routes.Registry([
     # PC 등록 카드의 동작(이슈 #20228 판 2) — 동작마다 따로 폼이라 길도 따로다. 성공은 303 으로 `back` 이 고른 곳, 거절은 까닭 화면.
     *(routes.Route("POST", "exact", p, "_post_pc_form",
                    auth="field", body="form", resp="html", max_bytes=8 * 1024, name=p) for p in pc_view.FORM_PATHS),
+    # 설정 화면 「내 링크」·「켤 때 빠진 것」 카드의 동작(이슈 #20434) — fetch 전용, 응답은 갈아 끼울 카드가 든 JSON. 되돌리기는 지운 행을,
+    # 폼은 2000자 주소를 싣는다(한글이면 글자마다 아홉 바이트).
+    *(routes.Route("POST", "exact", p, "_post_my_links",
+                   auth="field", body="form", resp="json", max_bytes=32 * 1024, name=p) for p in mylinks_view.PATHS),
     # 원격 보기 바꾸기·확인·취소·되살리기(이슈 #1374 — spec 5.2·5.10) — 성공은 303 으로 진행 화면 또는 그 줄의 곳.
     routes.Route("POST", "prefix", "/o/remote-view/", "_post_remote_view",
                  auth="field", body="form", resp="html", name="/o/remote-view/<key>/<action>"),
@@ -3233,7 +3312,92 @@ def _plugin_prefix(page, plugin):
                         name=f"{plugin}:{page.path}")
 
 
+def _core_screens():
+    """플러그인을 싣기 **전** 핵심 메뉴 모집단의 화면 주소 — `/` 와 `NAV`·`SUBNAV`·`DRAWER_EXTRA` 의 그룹과 칸.
+    플러그인이 메뉴에 올린 칸은 아직 없으니 들지 않는다(그건 그 플러그인의 화면이다)."""
+    out = {"/"}
+    out.update(row[0] for row in ui.NAV)
+    for table in (ui.SUBNAV, ui.DRAWER_EXTRA):
+        for group, items in table.items():
+            out.add(group)
+            out.update(row[0] for row in items)
+    return frozenset(out)
+
+
+# 라우트 표(`GET_ROUTES`·`POST_ROUTES`)는 손으로 가르는 핵심 화면(`/issues` 등)보다 **먼저** 맞는다 — 플러그인이 그 주소를
+# 등록하면 핵심 화면이 조용히 가로채인다. 그래서 싣기 전 한 번 주소를 뜨고, 그 주소를 건 플러그인은 그것만 끈다.
+# 메뉴에 칸이 없지만 `Handler.do_GET`·`do_POST` 가 `u.path == "…"` 글자로 손수 가르는 단일 핵심 주소(그 갈래를 읽어 뜬 것).
+# 하위 주소를 거느린 것은 아래 `CORE_SUBTREES` 가 덮는다. 플러그인이 이 주소를 정확 행으로 걸면 표가 먼저 맞아 가로챈다.
+CORE_HAND_ADDRS = frozenset({
+    "/projects", "/search", "/team", "/sw.js", "/favicon.ico", "/go", "/pending", "/confirm", "/op",
+    "/f", "/claude-run", "/o",
+})
+CORE_SCREENS = _core_screens() | CORE_HAND_ADDRS
+
+
+# 핵심이 손으로 가르는 하위 주소 묶음(`Handler.do_GET`·`do_POST` 의 `u.path.startswith(...)`·`parse_*_path` 갈래를 읽어 뜬 것) —
+# 메뉴에 칸이 없어 `CORE_SCREENS` 에 안 들지만 접두 행이 이 아래를 덮으면 핵심 상세·폼이 가로채인다.
+# 켜진 플러그인(저장소 `plugins/*` 와 개인 묶음)이 등록한 모든 행이 이 묶음 밖임을 실제 사이트 설정으로 실어 재었다.
+# 뺀 것 — 플러그인이 이어 쓰는 길이다: `/fragment/`(핵심 조각은 이름으로 가르고 플러그인 조각 `/fragment/<이름>` 이 그 확장 길이다)·
+# `/infra/`(핵심 갈래 없음, 개인 `/infra/claude`)·`/assist/`·`/briefing/`·`/calendar/`·`/meetings/`·`/memos/`·`/gitbench/`·`/ai/`·
+# `/webpush/`·`/dbbench/api/` 는 핵심 갈래가 아니라 묶음에 없다.
+# **남은 틈(이슈 #20454)** — 주소를 모듈 상수와 견주는 갈래(`statusbar.PATH`·`changes.PATH`·`perf_view.PATH`·`rules_page.PATH` 등,
+# `do_GET` 의 `u.path == <모듈>.<상수>`)와 앞으로 손으로 더하는 갈래는 이 두 상수가 모른다. 그 주소를 플러그인이 걸면 여전히 가로챈다.
+CORE_SUBTREES = (
+    "/issues/",         # 이슈 상세·첨부·리포트·동작(`parse_issue_path`, GET 의 `startswith("/issues/")`)
+    "/inbox/",          # 인박스 항목(`parse_inbox_path`)
+    "/live/",           # 라이브 세션 화면
+    "/code/",           # 코드 보기
+    "/git/",            # 커밋 화면
+    "/merge/",          # 머지 큐 줄·로그(`merge_queue.parse_merge_path`)
+    "/projects/",       # 프로젝트 화면·파일(`projects.parse_project_path`)
+    "/batch/",          # 배치 팀 실행(`/batch/team/<…>/runs`)·`/batch/new`
+    "/docs/",           # 문서 묶음 정적 산출(`docs_page`)
+    "/sessions/",       # 세션 대화·단계·목록·발사·정리 폼
+    "/settings/",       # 설정 저장·PC·링크 폼
+    "/notifications/",  # 알림 읽음·환경설정 폼
+    "/keys/",           # 단축키 저장 폼
+    "/todos/",          # 할 일 끝냄 폼
+    "/delegate/",       # 위임 폼
+    "/screen/",         # 화면 보기 표
+    "/mark/",           # 표식 그림(`/mark/pic/`)·일괄(`/mark/batch`, `do_POST` 손 갈래 `u.path == "/mark/batch"`) — `/mark/add`·`/mark/op` 는 표 행이라 덮어도 해롭지 않다
+    "/perm/",           # 권한 요청 답
+    "/decisions/",      # 결정 답 폼(`do_POST` 의 `startswith("/decisions/")`)
+    "/api/",            # 핵심 JSON 길(`/api/perm`·`issues`·`chains`·`decisions`·`merge`·`session`·`tool`) — 플러그인 행은 하나도 없다
+    "/code-inbox/",     # 코드 인박스 대상·상태·보내기
+    "/search/",         # 검색 흐름·적중·미리보기·코드·층 0
+    "/team/",           # 팀 보류
+    "/o/",              # 사외 길 안내·`/o/remote-view/`
+    "/assets/",         # 셸 자산 서빙
+    "/palette/",        # 팔레트 항목
+    "/relay/",          # 이어받기 상태
+    "/screensend/",     # 화면 보내기 대상
+)
+
+
+def _claims_core(page):
+    """이 플러그인 행이 가로채는 핵심 주소 하나. 없으면 빈 글. 술어 행(`pred`)은 주소가 코드라 재지 않는다."""
+    path = page.path
+    if page.kind == "prefix":
+        for p in sorted(CORE_SCREENS):
+            if p.startswith(path):
+                return p
+        for sub in CORE_SUBTREES:
+            if sub.startswith(path) or path.startswith(sub):
+                return sub
+    elif page.kind == "exact":
+        if path in CORE_SCREENS:
+            return path
+        for sub in CORE_SUBTREES:
+            if path.startswith(sub):
+                return sub
+    return ""
+
+
 def _plugin_route(page, plugin):
+    hit = _claims_core(page)
+    if hit:
+        raise ValueError(f"핵심 화면 주소를 가로챈다: {hit}")
     if page.kind == "prefix":
         return _plugin_prefix(page, plugin)
     name = f"{plugin}:{page.path}"
@@ -3313,6 +3477,8 @@ ISSUE_FORM_ACTIONS = {
     "resv": "handle_resv",                    # 예약 걸기·변경·취소(이슈 #20018 판 4)
     "recheck": "handle_recheck",              # 다시 챙길 날 넣기·지우기·되돌리기(이슈 #20147)
     "asker": "handle_asker",                  # 누가 바랐나 옮기기(이슈 #20259)
+    "lower": "handle_lower",                  # 이슈 낮추기 — 남는 CPU 로만(이슈 #20268)
+    "restore": "handle_restore",              # 낮춤 되돌리기(이슈 #20268)
 }
 
 # 폼으로 오면 안 되는 동작 → 400 안내문. 제 갈래(raw·multipart 라우트)가 따로
@@ -3759,12 +3925,15 @@ OLD_NOW_GONE = ('<div class="nw-gone" role="status"><p class="meta">새로 열�
 
 
 def target_kind(path):
-    """미리 짓기 대상이면 갈래 이름(`issues`·`merge`·`detail`), 아니면 None. 상세는 동작 없는 이슈 주소다
-    (`parse_issue_path` 가 가른다 — 라우트 갈래와 같은 잣대). `/` 는 이슈로 302 한다(#20145 판 2)."""
+    """미리 짓기 대상이면 갈래 이름(`issues`·`merge`·`detail`·`field`), 아니면 None. 상세는 동작 없는 이슈 주소다
+    (`parse_issue_path` 가 가른다 — 라우트 갈래와 같은 잣대). `/` 는 이슈로 302 한다(#20145 판 2). 기술지원 창 `/field` 는
+    열 때마다 창 목록·저장소 판정·세션 등록부를 새로 모아 2~3초 걸려 대상에 넣었다(이슈 #20242)."""
     if path == "/issues":
         return "issues"
     if path == "/merge":
         return "merge"
+    if path == fieldstart.PATH:
+        return "field"
     iid, action = parse_issue_path(path)
     return "detail" if iid is not None and not action else None
 
@@ -3810,6 +3979,9 @@ def target_ctx(key, *, agents=None):
         a = ({"rows": rows, "error": "", "at": at, "gen": gen}
              if rows is not None and 0 <= age < PANEL_AGENTS_AGE else None)
     return {"token": auth.page_token(), "stamp": list(stamp), "dv": None if dv is None else list(dv), "agents": a,
+            # 관제소 머신의 오늘(이슈 #20242) — `/field` 폼의 날짜 기본값·지난 창 표시가 이 날짜로 그려지고, 그 화면의 미리 짓기
+            # 번호(`_pb_state`)에 들어가 날이 바뀌면 다시 지어진다
+            "day": datetime.date.today().isoformat(),
             "shell": {"hk": {"map": dict(ui.hotkeys()), "on": ui.hotkeys_on(), "promo": ui.hotkeys_promo()},
                       "mine": list(ui._MINE), "home": ui._HOME, "domain": ui.domain(), "domain_up": ui.domain_up(),
                       # 「도구 모두」 사람 차례·숨김(이슈 #20252) — 셸 값이라 지문(`state`)에 들어가 바뀌면 지은 화면이 다시 지어진다
@@ -3817,7 +3989,9 @@ def target_ctx(key, *, agents=None):
                       # 보기 설정(이슈 #20317) — 지은 문서 뿌리에 박힌다. 남긴 시각(`at`)이 지문에 들어가 바꾸면 다시 지어진다
                       "view": _view_read(),
                       # 따로 열기 단추·창 크기(이슈 #20297) — 셸 값이라 짓기 프로세스가 끼운다
-                      "popout": ui.popout_shell()},
+                      "popout": ui.popout_shell(),
+                      # 내 링크(이슈 #20434) — 더하면 미리 지은 화면의 메뉴에도 선다
+                      "links": ui.links_shell()},
             # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
             "fails": cache.failing(),
             # 등록 판(이슈 #20089 작업 6) — 짓기 프로세스는 뜰 때의 기본 저장소 키·등록 사전을 쥐고 있어 이 값으로 따라온다
@@ -3888,6 +4062,9 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         pop = shell.get("popout") or {}
         if pop and pop != ui.popout_shell():       # 따로 열기 단추·창 크기(이슈 #20297) — 저장 뒤 짓기 프로세스도 따라온다
             ui.set_popout(bool(pop.get("btn", True)), pop.get("size") or "mid")
+        mine_links = shell.get("links") or []
+        if mine_links != ui.links_shell():         # 내 링크(이슈 #20434) — 더하고 지운 것을 짓기 프로세스도 따라온다
+            ui.set_my_links(mine_links)
         config.adopt_repos(ctx.get("repos"))       # 콘솔의 등록 판 — 첫 등록 뒤 재시작 없이 상세가 그 저장소를 안다(이슈 #20089)
     saved = _locals_save()
     try:
@@ -3921,6 +4098,10 @@ def _qint(q, name):
 def _draw_target(kind, path, ctx, q):
     token = ctx.get("token") or ""
     a = ctx.get("agents")
+    if kind == "field":
+        # 기술지원 창(이슈 #20242) — 폼의 오늘은 ctx 의 날짜(번호와 같은 값), 창 목록의 「지금」은 그릴 때 지금이다
+        day = ctx.get("day")
+        return 200, fieldstart.render_page(token, today=datetime.date.fromisoformat(day) if day else None)
     if kind == "issues":
         return 200, flow_view.render_page(token, q=(q.get("q") or [""])[0], added=_qint(q, "added"),
                                           nx=(q.get("nx") or [""])[0], t=flow_view.tab_param(q))
@@ -3985,9 +4166,12 @@ def _pb_state(ctx, epoch, key=None):
     sig = hashlib.sha1(json.dumps([ctx.get("token"), ctx.get("shell"), ctx.get("repos")], sort_keys=True,
                                   ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
     gen = None
-    if key is not None and target_kind(key[0]) in ("detail", "merge"):
+    kind = target_kind(key[0]) if key is not None else None
+    if kind in ("detail", "merge"):
         gen = (ctx.get("agents") or {}).get("gen")
-    return tuple(ctx["dv"]), epoch, sig, tuple(ctx.get("stamp") or ()), gen, tuple(ctx.get("fails") or ())
+    state = tuple(ctx["dv"]), epoch, sig, tuple(ctx.get("stamp") or ()), gen, tuple(ctx.get("fails") or ())
+    # `/field` 는 오늘 날짜가 폼 기본값·지난 창 표시에 박힌다 — 날이 바뀌면 DB 가 같아도 다시 짓는다(이슈 #20242)
+    return state + (ctx.get("day"),) if kind == "field" else state
 
 
 def _pb_agents_gen(key, ctx):
@@ -4125,6 +4309,7 @@ def menu_counter(**kw):
 
 
 MENU = menu_counter()
+tooldoor.MENU = MENU      # 문의 「멈춘 이슈」는 메뉴 숫자 셈이 든 값을 읽는다(이슈 #20434 판 2)
 statusbar.BOARD.menu = lambda: MENU.view()       # 상태 표시줄의 「결정」·「내 차례」가 메뉴 숫자와 같은 값을 읽는다(이슈 #20109)
 scope_picker.MENU = lambda: MENU.view()          # 고르개 판의 줄마다 손댈 것·「다른 저장소 n」도 같은 값(이슈 #20179 판 4 작업 7)
 statusbar.BOARD.agents = lambda: (_agents_warm(), peek_agents(PANEL_AGENTS_AGE)[0])[1]       # 뒤 대화 칸 신호(`turns`, 이슈 #20156)가 읽는 산 목록 — 묻지 않고 낡으면 요청 밖에서 데운다
@@ -4583,7 +4768,7 @@ class Handler(BaseHTTPRequestHandler):
         return path, (config.base_path() if config.request_is_relay() else None), form, ui.scope()
 
     def _target_body(self, u, q, agents=None):
-        """다섯 대상 갈래의 (code, body) — 미리 짓기가 켜졌고 질의 없는 GET(사외 길 탭 범위 `repo=` 는 질의로 치지 않는다, #20331)이면 저장소를 먼저 본다(`prebuild.Manager.get`),
+        """여섯 대상 갈래(맨 `/issues`·`/merge`·상세·`/field`)의 (code, body) — 미리 짓기가 켜졌고 질의 없는 GET(사외 길 탭 범위 `repo=` 는 질의로 치지 않는다, #20331)이면 저장소를 먼저 본다(`prebuild.Manager.get`),
         아니면 지금처럼 직접 그린다. 머리·사외 바꿔 쓰기·압축은 부르는 쪽의 `_send` 그대로다(본문만 바뀐다). `agents` 는 상세·
         `/merge` 라우트가 잰 (행, 사유). 사외 접두면 셸 자산 주소(`/assets/<해시>`)를 이 콘솔에 등록해 둔다 — 짓기 프로세스나
         앞선 요청이 그린 본문이 가리키는 주소다. 직접 그리기의 예외는 그대로 올린다(라우트가 실패 화면으로 접는다)."""
@@ -4764,6 +4949,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
                                  (("Cache-Control", "no-store"),))
                 return
+            elif u.path == issueload.DATA_PATH:
+                # 이슈 목록 행의 이슈별 CPU(이슈 #20268) — 목록이 보이는 동안 5초마다 묻는다. 그래서 감사 줄을 남기지 않는다(`perf_view.DATA_PATH` 와 같다).
+                # 표로 온 요청은 글 없는 404 다. 물을 때마다 프로세스 훑기를 살려 둔다. 이 갈래는 `/issues/<번호>` 길 읽기보다 앞이다.
+                _REQ.logged = True
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                boxstat.SAMPLER.procs_wanted()
+                got = issueload.load_reply(boxstat.SAMPLER, issueload.ATTR, issuelow.lowered())
+                self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
             elif u.path == skyline_page.DATA_PATH:
                 # 이슈 스카이라인의 값(이슈 #20328 판 2) — 보이는 동안 30초마다 묻는다. 그래서 감사 줄을 남기지 않는다(`perf_view.DATA_PATH` 와 같다).
                 # 표로 온 요청은 글 없는 404 다 — 이슈 제목이 남에게 보이지 않게. 못 읽음은 `ok: false` 와 지난 값으로 200 이다(R4-21)
@@ -4845,6 +5042,12 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, retention_page.render_page(auth.page_token())
                 except Exception as e:  # noqa: BLE001
                     code, body = 200, _page(f"보관 현황 조회 실패: {e}", title="보관 현황", active=retention_page.PATH)
+            elif u.path == usage_page.PATH:
+                # 토큰 사용량(이슈 #20436) — 센 것을 읽기만 한다. 보기는 모두 질의(`tab`·`by`·`pick`·`days`·`issue`·`n`)다(그 모듈 머리말)
+                try:
+                    code, body = usage_page.render_page(q, auth.page_token())
+                except Exception as e:  # noqa: BLE001
+                    code, body = 200, _page(f"토큰 사용량 조회 실패: {e}", title=usage_page.TITLE, active=usage_page.home()[0])
             elif u.path == updaterun.RUN_PATH:
                 # 「지금 업데이트」의 진행(이슈 #20311) — 마지막 실행 기록·도는 중·자동 배포 중, `?log=1` 이면 로그 끝 40줄. 화면이 기록이
                 # 끝나지 않은 동안 2초마다 묻는다 — 그래서 감사 줄을 남기지 않는다(`perf_view.DATA_PATH` 와 같다)
@@ -4889,8 +5092,9 @@ class Handler(BaseHTTPRequestHandler):
                 # (`data-fail`)가 「대시보드를 그리지 못했다」로 바뀐다
                 code, body = 200, dashboard_page.render_body(q)
             elif u.path == fieldstart.PATH:
-                # 기술지원 시작(이슈 #2022) — 사이트·날짜 폼 하나. 제출은 POST 표의 `/field/start`.
-                code, body = 200, fieldstart.render_page(auth.page_token())
+                # 기술지원 시작(이슈 #2022) — 사이트·날짜 폼 하나. 제출은 POST 표의 `/field/start`. 그리기는 미리 짓기와 한 자리다
+                # (`render_target`, 이슈 #20242) — 질의 없는 GET 은 지어 둔 판을 받는다. 그리기 실패는 `render_page` 가 화면에 접는다
+                code, body = self._target_body(u, q)
             elif u.path == secretary.PAGE_PATH:
                 # 조수 시작(이슈 #20111) — 단추 하나. 제출은 POST 표의 같은 주소. `?repo=<키>` 면 그 저장소의 조수(#20243)
                 code, body = 200, secretary.render_page(auth.page_token(), (q.get("repo") or [None])[0] or None)
@@ -5999,6 +6203,24 @@ class Handler(BaseHTTPRequestHandler):
                                   ("Cache-Control", "no-store")))
                 _log("GET", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
                 return
+            elif u.path == "/mark/batch":
+                # 보낼 마크 묶음(이슈 #20442). 읽기만 한다 — 담기와 조작은 `POST /mark/add`·`/mark/op` 이다.
+                try:
+                    code, obj = 200, markbatch.status()
+                except Exception as e:  # noqa: BLE001 — 알약 하나가 화면을 죽이면 안 된다
+                    code, obj = 500, {"error": str(e) or e.__class__.__name__}
+                self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
+                                 "application/json; charset=utf-8",
+                                 (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+                _log("GET", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                return
+            elif u.path.startswith("/mark/pic/"):
+                data = markbatch.picture(u.path[len("/mark/pic/"):])
+                code = 200 if data is not None else 404
+                self._send_bytes(code, data or b"", "image/jpeg" if data else "text/plain; charset=utf-8",
+                                 (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
+                _log("GET", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+                return
             elif u.path == "/screensend/dests":
                 # 화면 보내기 창이 열릴 때 받는 보낼 곳 목록(이슈 #20110). 읽기만 한다 — 보내는 길은 있는 두 길이다.
                 # `iid` 는 창이 열린 화면의 이슈 번호(없거나 못 읽으면 「지금 보는 이슈」 줄만 빠진다).
@@ -6869,6 +7091,39 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(code, body)
 
+    def _post_api_connect_start(self, u, length):
+        """POST /api/connect/start — 내 도구 이어 붙이기 시작(이슈 #20434 판 4). 헤더 토큰은 표가 이미 쟀다. 본문은 폼 또는 JSON(`folder`),
+        응답 JSON(`connectstart.handle_api`)."""
+        data = self.rfile.read(length) if length else b""
+        if len(data) != length:
+            _log("POST", self.path, True, 400)
+            self._send_json(400, '{"ok": false, "error": "본문이 끊겼다"}')
+            return
+        code, obj = connectstart.handle_api(data, self.headers.get("Content-Type", ""))
+        if obj.get("launched"):
+            invalidate_agents()
+        _log("POST", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
+    def _post_connect_start(self, u, length):
+        """POST /settings/connect — 설정 「내 도구 잇기」 카드 폼(이슈 #20434 판 4). 토큰은 폼 필드라 여기서 잰다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        tok_hdr = bool(self.headers.get("X-Watchdog-Token"))
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            _log("POST", self.path, tok_hdr, 403)
+            self._send(403, _page("토큰 불일치", active="/settings"))
+            return
+        code, body, loc = connectstart.handle_form(form)
+        invalidate_agents()
+        _log("POST", self.path, tok_hdr, code)
+        if loc:
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.end_headers()
+            return
+        self._send(code, body)
+
     def _post_api_secretary_start(self, u, length):
         """POST /api/secretary/start — 조수 시작(이슈 #20111). 헤더 토큰은 표가 이미 쟀다. 본문은 비었거나 폼 칸 `repo`
         이거나 JSON `{"repo"}` 다(#20243, `secretary_repo`) — 칸이 없으면 기본 조수다."""
@@ -7115,6 +7370,69 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
         _log("POST", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
+    def _tool_door_send(self, code, obj, extra):
+        """바깥 도구 문의 답 한 건 — 성공·오류·413 모두 머리 셋(`tooldoor.HEADERS`)과 문이 준 덧붙임 머리(`Allow`·`Retry-After`)를 단다."""
+        hdrs = dict(tooldoor.HEADERS)
+        ctype = hdrs.pop("Content-Type")
+        hdrs.update(extra or {})
+        self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), ctype, tuple(hdrs.items()))
+
+    def _tool_door(self, u, data):
+        """문 요청 한 건 — 토큰 재기부터 끝점까지 `tooldoor.handle` 이 한다(표는 `tool` 행의 인증을 안 잰다). 감사 줄엔 경로와
+        머리 유무만 남긴다 — 토큰 원문·질의·본문은 적지 않는다."""
+        code, obj, extra = tooldoor.handle(self.command, u.path, self.headers, data, query=u.query)
+        _log(self.command, u.path, bool(self.headers.get("Authorization")), code)
+        self._tool_door_send(code, obj, extra)
+
+    def _tool_door_get(self, u, q):
+        """GET /api/tool/<v>/<끝> — 직접 답했으니 None(공통 `_send` 를 타지 않는다)."""
+        self._tool_door(u, b"")
+        return None
+
+    def _tool_door_post(self, u, length):
+        """POST /api/tool/<v>/<끝> — 413 은 라우팅 앞에서 갈렸다. 본문이 끊겨 왔으면 400 `input`."""
+        data = self.rfile.read(length) if length else b""
+        if len(data) != length:
+            _log("POST", u.path, bool(self.headers.get("Authorization")), 400)
+            self._tool_door_send(400, {"v": tooldoor.API_VERSION, "error": "본문이 끊겼다", "code": tooldoor.ERRORS[400]}, {})
+            return
+        self._tool_door(u, data)
+
+    def _post_api_tooltoken(self, u, length):
+        """POST /api/tooltoken/<add|list|off> — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 원문 토큰은 `add` 의 201 답에만 실린다 —
+        `_log` 에는 경로만 남기고 본문·답은 적지 않는다."""
+        form = self._read_form(length, '{"error": "본문이 끊겼다"}')
+        if form is None:
+            return
+        action = u.path[len("/api/tooltoken/"):]
+        one = lambda k: (form.get(k) or [""])[0].strip()   # noqa: E731
+        conn = None
+        try:
+            conn = tracker.connect()
+            if action == "add":
+                try:
+                    raw = tooltoken.add(conn, one("name"), one("scope"))
+                    code, obj = 201, {"name": one("name"), "scope": one("scope"), "token": raw}
+                except ValueError as e:
+                    code, obj = 400, {"error": str(e)}
+            elif action == "list":
+                code, obj = 200, {"tools": tooltoken.rows(conn)}
+            elif action == "off":
+                if tooltoken.off(conn, one("name")):
+                    code, obj = 200, {"name": one("name"), "off": True}
+                else:
+                    code, obj = 404, {"error": f"켜진 도구가 없다: {one('name')}"}
+            else:
+                code, obj = 404, {"error": "모르는 동작이다"}
+        except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
+            traceback.print_exc()
+            code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
+        finally:
+            if conn is not None:
+                conn.close()
+        _log("POST", u.path, True, code)
         self._send_json(code, json.dumps(obj, ensure_ascii=False))
 
     def _post_api_show(self, u, length):
@@ -7503,6 +7821,34 @@ class Handler(BaseHTTPRequestHandler):
         code, obj = forcerelay.handle_post(iid, fields, [f for f in ffiles if f["name"] == "img"])
         self._relay_json(u.path, code, obj)
 
+    def _post_mark_add(self, u, length):
+        """POST /mark/add(이슈 #20442) — `_post_relay_now` 와 같은 multipart 계약이고 몸통은 `markbatch.add` 하나다."""
+        data = self.rfile.read(length) if length else b""
+        fields, files = (issue_file.parse_multipart(data, self.headers.get("Content-Type", "")) if len(data) == length else (None, None))
+        if fields is None:
+            self._relay_json(u.path, 400, {"error": "본문이 끊겼거나 multipart 폼이 아니다. 담지 않았다"})
+        elif not auth.form_ok((fields.get("token") or [""])[0]):
+            self._relay_json(u.path, 403, {"error": "토큰 불일치"})
+        else:
+            self._relay_json(u.path, *self._mark_do(markbatch.add, fields, files))
+
+    def _post_mark_op(self, u, length):
+        """POST /mark/op(이슈 #20442) — 묶음 조작. 토큰은 폼 필드이고 몸통은 `markbatch.act` 하나다."""
+        form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace") if length else "")
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            self._relay_json(u.path, 403, {"error": "토큰 불일치"})
+        else:
+            self._relay_json(u.path, *self._mark_do(markbatch.act, form))
+
+    @staticmethod
+    def _mark_do(fn, *args):
+        """파일이나 DB 를 못 쓴 것도 JSON 으로 답한다 — 메모 상자가 글을 든 채 까닭을 보인다."""
+        try:
+            return fn(*args)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return 500, {"error": f"콘솔이 하지 못했다({str(e) or e.__class__.__name__})"}
+
     def _post_rules_fix(self, u, length):
         """POST /rules/fix(이슈 #20293 판 2) — 규칙 화면의 맡기기. 토큰은 폼 필드라 여기서 잰다(`_post_sessionchat_mark` 와 같다)."""
         raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
@@ -7785,6 +8131,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(code, ui.page("PC", ui.alert("저장 못 했다", res, "")
                                          + f'<p class="meta"><a href="{ui.url("/settings#sec-pc")}">돌아가기</a></p>',
                                          active="/settings"))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_my_links(self, u, length):
+        """POST /settings/links/<동작>·/settings/plugins/release — 「내 링크」와 「켤 때 빠진 것」 카드(이슈 #20434). 토큰은 본문 필드라 여기서
+        잰다. 응답은 늘 JSON 이고 꼴은 `mylinks_view.handle` 이 정한다. 빈 칸도 값이라 폼을 빈 값까지 읽는다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, out = 403, {"error": "토큰이 맞지 않는다. 화면을 다시 연다."}
+        else:
+            try:
+                code, out = mylinks_view.handle(u.path.rsplit("/", 1)[1], form)
+            except Exception:  # noqa: BLE001 — `handle` 밖에서 터져도 응답이 비지 않게(스크립트가 읽는 JSON)
+                code, out = mylinks_view.crashed()
+        self._send_json(code, json.dumps(out, ensure_ascii=False))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_issue_repo(self, u, length):
@@ -8181,6 +8542,10 @@ class Handler(BaseHTTPRequestHandler):
                     # 표로 온 `/show/` 의 413 은 격리 머리를 달아야 글 없는 404 로 접히지 않는다(이슈 #20059 판 2)
                     sp = showroute.split(u.path)
                     showroute.send_error(self, showroute.front(self, sp[0]) if sp else "", 413, msg)
+                    return
+                if u.path.startswith(tooldoor.PREFIX):
+                    # 바깥 도구 문의 413 도 v1 오류 꼴 JSON 이다(머리 셋 포함) — 도구는 `{"v","error","code"}` 만 읽는다
+                    self._tool_door_send(413, {"v": tooldoor.API_VERSION, "error": msg, "code": tooldoor.ERRORS[400]}, {})
                     return
                 self._send_error(413, msg, post_resp_kind(u.path))
                 return
@@ -8638,6 +9003,15 @@ class Handler(BaseHTTPRequestHandler):
                         _log("POST", self.path, bool(self.headers.get("X-Watchdog-Token")), 302)
                         return
                     body = _page("모르는 동작이거나 줄 번호가 틀렸다 — /team 에서 다시 눌러라", active="/issues")
+            elif u.path == usage_page.CLEAR_PATH:
+                # 팀 사용량 「올린 것 지우기」(이슈 #20436 판 4) — 확인 카드(`/usage?tab=team&clear=1`)를 거친 사람 누름만 받는다
+                provided = (form.get("token") or [""])[0]
+                if not auth.form_ok(provided):
+                    code, body = 403, _page("토큰 불일치")
+                elif (form.get("confirm") or [""])[0] != "1":
+                    code, body = 400, _page("지우기는 확인 카드를 거쳐야 한다", title=usage_page.TITLE, active=usage_page.home()[0])
+                else:
+                    code, body = usage_page.handle_clear()
             elif u.path in ("/sessions/stop", "/sessions/cleanup"):
                 provided = (form.get("token") or [""])[0]
                 if not auth.form_ok(provided):
@@ -9117,6 +9491,7 @@ def main():
     # 안에서만 돈다. batch.service·머지 워커는 이 표지가 꺼진 채라 직접 부르지 않고 이 콘솔의
     # `/api/coord/` 에 부탁한다(`coord.call_via_console`·`coord.poke`).
     coord.IN_CONSOLE = True
+    malloctune.apply()  # 스레드별 C 메모리 구역 묶기(이슈 #2168) — 아래에서 스레드들이 뜨기 전이어야 한다(먼저 뜨는 것은 플러그인을 실을 때의 등록 시계뿐이고, 그래도 구역은 둘로 묶인다)
     config.validate_console()
     if not _read_token():
         sys.exit("console: 토큰 미설정 — $WATCHDOG_HOME/token(기본 ~/.watchdog/token) 필요")
@@ -9127,9 +9502,12 @@ def main():
     _relay_recover()    # 넘기는 중에 내려간 relay 행 정리·받아 둔 글 넘기기(이슈 #20300) — 같은 까닭으로 대기 일 고리보다 먼저
     _local_queue()
     _team_sync()
+    _mark_batch()       # 팀 동기화 뒤(이슈 #20442) — 꺼지기 전에 보내던 묶음을 잇는다
+    _team_marks()       # 팀 포털 마크 저절로 가져오기와 「처리함」(이슈 #20442)
     _search_indexer()
     _fresh_watcher()
     _box_stat()
+    _issue_low()        # 낮춘 이슈 지키기(이슈 #20268) — 낮춘 이슈가 없으면 /proc 도 안 읽는다
     _stage_log()        # 단계 바뀜 기록(이슈 #20328) — 첫 회차에 표가 비었으면 지난 30일을 한 번 되살린다
     _pc_sampler()       # 등록 PC 표본(이슈 #20228) — pcs.json 을 쓴다
     _timerless()        # systemd 없는 자리에서만 타이머 유닛을 대신 돌린다(이슈 #20097)
@@ -9141,12 +9519,15 @@ def main():
     ctx = tlsserve.context_for_bind(HOST, config.TLS_CERT, config.TLS_KEY, "console")
     cache.sweep_tmp()   # save 도중 죽은 프로세스의 고아 .tmp 청소
     cache.sweep_old()   # 파라미터를 담는 캐시 키가 무한정 쌓이지 않게
+    mylinks.warm()      # 내 링크 저장값 → 메뉴(이슈 #20434). 단축키보다 먼저 — 링크 칸이 서야 그 칸의 글자가 산다.
     hotkeys.warm()      # 단축키 저장값 → ui 캐시(스펙 D5). 실패해도 공장값으로 뜬다.
     desk.warm_popout()  # 따로 창 설정 두 키 → ui 캐시(이슈 #20297). 실패해도 공장값(켬·보통)으로 뜬다.
+    desk.warm_window()  # 데스크톱 창을 여는 꼴 → ui 캐시(이슈 #20433). 실패해도 공장값(탭으로)으로 뜬다.
     subbrake.export()   # subagent 맥락 설정 → subagent-brake.json(이슈 #20341). 실패해도 훅이 공장값으로 돈다.
     mymenu.warm()   # 내 메뉴 저장값 → ui 캐시(#1647 설계 6.3). 플러그인을 실은 뒤라 모집단이 다 있다. 실패해도 지금 메뉴로 뜬다.
     _domain_sync()      # 도메인 주소 → ui 캐시(이슈 #20149). 직접 주소로 깐 앱의 이름이 여기서 갈린다
     plugin_registry.report(PLUGINS)   # import 때 꺼진 플러그인을 알림함에(이슈 #929)
+    _report_site_links()              # import 때 뺀 메뉴 링크 줄을 알림함에(이슈 #20434)
     # 화면 미리보기(:8100) — 같은 프로세스, **다른 오리진**(이슈 #380). 오리진을
     # 가르는 것이 격리의 원인이라 콘솔 포트에 합치면 안 된다(preview.CSP 주석).
     # 못 떠도 콘솔은 뜬다 — 근거는 `start_preview` docstring. 인증서는 관제소와 같다.

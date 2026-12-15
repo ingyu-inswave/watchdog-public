@@ -9,8 +9,9 @@
 `config.PLUGINS_ENABLED` 이고, None 이면 `plugins/` 와 바깥 경로 아래 전부다(바깥 경로를 준 것
 자체가 켜겠다는 뜻이다 — 결정 947.14). 목록을 주면 바깥 플러그인도 그 목록에 이름이 있어야 켜진다.
 
-실패 격리: import 가 실패하거나 register 가 던지거나 등록이 이미 있는 자리와 부딪히면 그
-플러그인만 끈다. 등록은 `Reg` 에 모았다가 register 가 끝까지 돈 뒤 검사를 통과해야 한꺼번에
+실패 격리: import 가 실패하거나 register 가 던지거나(`sys.exit` 도) 등록이 이미 있는 자리와 부딪히면 그
+플러그인만 끈다. 등록이 `REGISTER_LIMIT_SEC` 안에 안 끝나면 이름과 코드 해시를 적고 프로세스를 끝내며, 다음 기동이
+그것을 건너뛴다(아래 「등록 막이」). 등록은 `Reg` 에 모았다가 register 가 끝까지 돈 뒤 검사를 통과해야 한꺼번에
 넣는다 — 반쯤 등록된 플러그인은 없다. 알림 발송처(`reg.sink`)는 수납처(`notify.register_sinks`)가
 묶음 전체를 검사한 뒤 한꺼번에 넣으므로(하나라도 안 되면 하나도 안 넣는다) 마지막 검사 자리에서 넣는다.
 
@@ -85,24 +86,35 @@ stderr 에만 적고, 알림은 진짜 기동(`console.main`)이 `report` 로 �
 조회 캐시·현황 스냅숏·요청 Host)를 읽어야 하는 화면은 콘솔이 `Host(context=...)` 로 넘긴 함수를 여기서 부른다.
 지금은 콘솔이 넘기는 키가 없다(읽던 오늘 화면을 #2348 판 4 로 걷었다) — 이음매만 남았다. 콘솔 밖이나 가짜
 Host 에서는 키가 없으므로, 없을 때의 값은 플러그인이 스스로 정한다.
+
+계약 판(`plugin_api`, 이슈 #20434 판 3): 플러그인이 모듈 최상위에 `API = 1` 을 적으면 `exec_module` 직후 `_check_api` 가 받는
+판(`plugin_api.ACCEPTED`)인지 잰다. 줄이 없으면 옛날처럼 싣고, 안 맞으면 `register` 를 부르기 전에 그 플러그인만 끈다
+(`load_all` 과 `load_headless` 계열 `_exec_register` 둘 다). 약속의 표와 판을 올리는 때는 `plugin_api` 머리말이 정본이다.
 """
 import collections
+import contextlib
 import dataclasses
+import fcntl
+import hashlib
 import importlib.util
+import json
 import os
 import re
 import sys
+import threading
 import time
 import typing
 
 import config
 import notify
+import plugin_api
 import routes
 import scope
 import sessionref
+import wdhome
 
 PLUGINS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
-NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+NAME_RE = plugin_api.NAME_RE  # 정본은 plugin_api — 두 곳에 적지 않는다
 # 제공자 자리 → 그 자리의 제공자가 가져야 할 메서드. 자리는 쓰는 판이 연다.
 PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   # 문서 제공자(판 D, 결정 947.19) — 계약은 `docs_page` 머리말.
@@ -116,8 +128,9 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   # (모르는 자리는 등록을 거절한다).
                   "terminal": ("base",)}
 # 자리의 선택 메서드 — 없어도 등록은 되고, 쓰는 쪽이 `provider_method` 로 있는지 본다. 문서 제공자의
-# `search_sections(since=None)` 은 매뉴얼 절을 본문 색인에 넘긴다(이슈 #2203 — 계약은 `docs_page` 머리말).
-OPTIONAL_METHODS = {"docs": ("search_sections",)}
+# `search_sections(since=None)` 은 매뉴얼 절을 본문 색인에 넘긴다(이슈 #2203 — 계약은 `docs_page` 머리말). 세션 제공자의
+# `names_by_id(ids)` 는 하위 에이전트 합을 세지 않는 가벼운 `by_id` 다(이슈 #20443 — 계약은 `sessionref` 머리말).
+OPTIONAL_METHODS = {"docs": ("search_sections",), "sessions": ("names_by_id",)}
 # 등록된 제공자 {자리: 객체}. 콘솔 프로세스에서만 찬다 — 밖에서는 `sessionref.NULL` 갈래다.
 PROVIDERS = {}
 
@@ -212,6 +225,18 @@ _FAILED = set()     # `load_all` 이 끈 이름 — 지연 등록이 다시 싣�
 # 지연 등록에서 켰는데 못 넣은 자리 {(이름, 종류): 사유} — 실패는 stderr 한 줄로 삼키므로, 빠진 것이
 # 「안 켬」인지 「깨짐」인지는 여기서만 가린다. 백업(`state_backup.plugin_failures`)이 이것으로 퇴화를 낸다.
 HEADLESS_FAILED = {}
+# 마지막 `load_all` 의 결과 [Result] — 설정 화면이 `console` 을 import 하지 않고 읽는다(이슈 #20434). 부를 때마다 새 목록으로 바뀐다.
+LAST_RESULTS = []
+_RELEASED = set()   # 이 프로세스에서 `release` 로 기록을 지운 이름 — 기록이 없어도 「다시 켤 차례」로 보인다(`skipped_rows`)
+
+# 등록 막이(이슈 #20434) — 안전 막이라 설정으로 빼지 않는다.
+REGISTER_LIMIT_SEC = 20             # 플러그인 하나의 import·등록·검사 시한
+HELD_EXIT = 75                      # 시한을 넘겨 스스로 끝낼 때의 종료 코드(EX_TEMPFAIL — 다시 띄우면 된다)
+HELD_FILE = "plugin-held.json"      # `wdhome.path` 아래 {이름: {"hash", "at", "dir"}}
+HELD_DIE_SEC = 5                    # 기록·출력이 막혀도 끝내는 보조 시계 — `late()` 가 켜고 이 시간 뒤 `_die` 를 부른다
+HELD_LOCK_SEC = 2                   # 기록 잠금을 기다리는 상한 — 넘으면 잠금 없이 쓴다(끝내는 일이 먼저다)
+HASH_SKIP = frozenset({"__pycache__", ".git", "tests", "node_modules", ".venv"})
+_LIMITS = threading.local()         # .stack — 이 스레드에서 싣는 중인 플러그인 시계(바깥이 앞)
 # 팀 허용 플러그인 목록(이슈 #1157) — 콘솔은 더 읽지 않는다(팀 모드는 이슈 #2294 판 B 가 걷었다). 발행 트리 도우미
 # `pubgate.team_plugin_names` 가 이 선언을 AST 로 읽는다.
 TEAM_PLUGINS = ("edgesquare",)
@@ -841,6 +866,7 @@ class Result:
     state: str          # loaded · off · failed
     reason: str = ""
     path: str = ""
+    held: bool = False  # 앞서 멈춘 기록 때문에 건너뛰었다(failed 의 한 갈래) — 설정 화면이 「멈춤」과 「실패」를 가른다(이슈 #20434)
 
 
 def enabled_names(env, configured, internal):
@@ -888,8 +914,242 @@ def _find_enabled(env, plugins_dir, configured, results):
     return found, enabled_names(env, configured, list(found))
 
 
+# ------------------------------------------------- 등록 막이(이슈 #20434 판 1)
+#
+# 콘솔·배치·머지 워커가 모두 `_load_one`·`_exec_register` 를 지난다. 등록 중 `sys.exit` 는 거기서 잡아 그 플러그인만 끄고,
+# 멈춤은 시한으로 잡는다: 넘기면 이름과 코드 해시를 적고 프로세스를 끝낸다. 파이썬은 남의 스레드를 멈출 수 없어 끝내는 길뿐이다.
+# 다음 프로세스가 그 이름을 건너뛴다. **기록은 시한을 넘긴 뒤에만 쓴다** — 미리 적고 지우면, 싣는 도중에 배포가 콘솔을 끈 일로
+# 멀쩡한 플러그인이 꺼진다.
+#
+# 못 막는 것: ① GIL 을 쥔 채 멈춘 C 확장(시계 스레드가 못 돈다)과 프로세스째 죽는 일 ② 기록을 못 쓰는 상태 뿌리(꽉 찬 디스크,
+# 권한) — 다음 기동도 같은 자리에서 멈추고 systemd 가 다시 띄우기를 되풀이한다. 둘 다 환경변수 `WATCHDOG_PLUGINS=` 로
+# 플러그인 없이 띄운다.
+
+def code_hash(d):
+    """`d` 아래 `*.py`(`HASH_SKIP` 폴더는 뺀다)의 상대 경로와 내용 sha256. 못 읽는 파일은 경로만 센다 — 던지지 않는다."""
+    files = []
+    for root, dirs, names in os.walk(d):
+        dirs[:] = [x for x in dirs if x not in HASH_SKIP]
+        files += [os.path.relpath(os.path.join(root, n), d) for n in names if n.endswith(".py")]
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        try:
+            with open(os.path.join(d, rel), "rb") as f:
+                body = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            body = "-"
+        h.update(os.fsencode(rel) + b"\0" + body.encode() + b"\n")
+    return h.hexdigest()
+
+
+def _held_path():
+    """멈춘 플러그인 기록의 자리(부를 때마다 정한다). 시험 안에서 운영 자리면 빈 값 — 읽지도 쓰지도 않는다(#20411 과 같은
+    기준. 시험의 자식 프로세스도 든다)."""
+    p = wdhome.path(HELD_FILE)
+    try:
+        wdhome.refuse_live_in_test(p, "멈춘 플러그인 기록")
+    except wdhome.LiveStateInTest:
+        return ""
+    return p
+
+
+def _held_read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in rows.items() if isinstance(v, dict)} if isinstance(rows, dict) else {}
+
+
+def held():
+    """멈춰서 건너뛰는 플러그인 {이름: {"hash", "at", "dir"}}. 파일이 없거나 깨졌으면 빈 딕셔너리."""
+    return _held_read(_held_path())
+
+
+@contextlib.contextmanager
+def _held_lock(path):
+    """기록을 고치는 프로세스끼리 줄을 세운다 — 없으면 동시에 쓴 쪽이 남의 줄을 지운다."""
+    fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        end = time.monotonic() + HELD_LOCK_SEC
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _held_edit(path, change):
+    """기록을 잠그고 읽어 `change(dict) -> bool` 로 고친 뒤 갈아 끼운다. 고쳐서 썼으면 True. 못 쓰면 stderr 한 줄과 False."""
+    if not path:
+        return False
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with _held_lock(path):
+            rows = _held_read(path)
+            if not change(rows):
+                return False
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(json.dumps(rows, ensure_ascii=False, indent=1))
+                os.replace(tmp, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
+    except OSError as e:
+        print(f"[plugin] 멈춘 플러그인 기록을 못 고쳤다: {e}", file=sys.stderr, flush=True)
+        return False
+    return True
+
+
+def _hold(name, d, digest, path):
+    """멈춘 플러그인을 적는다. **시계 스레드가 부르니 여기와 아래 함수들은 아무것도 import 하지 않는다** — 멈춘 쪽이
+    import 락을 쥐고 있을 수 있다."""
+    rec = {"hash": digest, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "dir": d}
+
+    def change(rows):
+        rows[name] = rec
+        return True
+    return _held_edit(path, change)
+
+
+def release(name):
+    """멈춘 기록을 지운다(설정 화면 「다시 켜기」) — 다음에 싣는 프로세스가 한 번 더 싣는다. 지웠으면 True."""
+    done = _held_edit(_held_path(), lambda rows: rows.pop(name, None) is not None)
+    if done:
+        _RELEASED.add(name)
+    return done
+
+
+def _held_text(rec):
+    return (f"앞서 {rec.get('at') or '어느 때'} 에 등록을 {REGISTER_LIMIT_SEC}초 안에 못 끝내 건너뛴다 — "
+            "코드를 고치거나 설정 화면에서 「다시 켜기」를 누르면 다음 기동에 다시 싣는다")
+
+
+def _held_why(name, d):
+    """멈춘 것이라 건너뛸 까닭. 아니면 빈 값 — 코드가 그때와 다르면 기록을 지우고 한 번 더 싣게 한다."""
+    rec = held().get(name)
+    if rec is None:
+        return ""
+    if rec.get("hash") == code_hash(d):
+        return _held_text(rec)
+    if rec.get("dir", d) != d:
+        return ""        # 다른 사본(저장소 체크아웃·배포 사본)이 적은 기록이다 — 우리 코드가 달라도 그 사본의 것은 지우지 않는다
+    # 그사이 다른 프로세스가 새 코드로 다시 적었으면 그 기록은 둔다
+    _held_edit(_held_path(), lambda rows: rows.get(name) == rec and bool(rows.pop(name)))
+    return ""
+
+
+def _die(code):
+    """정리 없이 바로 끝낸다 — 멈춘 주 스레드가 있어 `sys.exit` 로는 안 끝난다. 시험이 갈아 끼운다."""
+    os._exit(code)
+
+
+def _clock(name, d, digest, path):
+    """시한 시계를 켜고 끄는 함수를 돌려준다. 끄는 함수가 돌아온 뒤에는 `_die` 가 안 불린다."""
+    done, backups, lock = [], [], threading.Lock()
+
+    def late():
+        with lock:                       # 등록이 막 끝난 것과 겹치면 먼저 잠근 쪽이 이긴다
+            if done:
+                return
+            back = threading.Timer(HELD_DIE_SEC, lambda: _die(HELD_EXIT))    # 아래가 막혀도(멈춘 stderr 잠금·파일시스템) 끝낸다
+            back.daemon = True
+            back.start()
+            backups.append(back)
+            try:
+                saved = _hold(name, d, digest, path)
+                then = ("다음 기동은 이 플러그인을 건너뛴다" if saved else
+                        "기록을 못 남겨 다음 기동도 여기서 멈춘다. 환경변수 WATCHDOG_PLUGINS= 로 플러그인 없이 띄운다")
+                print(f"[plugin] {name} 이 {REGISTER_LIMIT_SEC}초 안에 등록을 못 끝냈다 — 프로세스를 끝낸다. {then}",
+                      file=sys.stderr, flush=True)
+            finally:
+                _die(HELD_EXIT)
+
+    t = threading.Timer(REGISTER_LIMIT_SEC, late)
+    t.daemon = True
+    t.start()
+
+    def stop():
+        with lock:
+            done.append(1)
+            for back in backups:        # 시험처럼 `_die` 가 돌아오는 경우에만 여기까지 온다 — 보조 시계도 거둔다
+                back.cancel()
+        t.cancel()
+    return stop
+
+
+@contextlib.contextmanager
+def _limit(name, d):
+    """이 안의 import·등록·검사에 시한을 건다. 해시와 자리는 시계를 켜기 전에 정한다(멈춘 사이 코드가 바뀌어도 실은 코드로 적는다).
+
+    등록이 다른 플러그인을 싣게 할 수 있다(알림 하나가 발송처를 싣는다). 안쪽이 도는 동안 바깥 시계는 세우고 끝나면 새로
+    켠다 — 안쪽이 쓴 시간으로 바깥을 멈춘 것으로 적지 않게."""
+    args = (name, d, code_hash(d), _held_path())
+    stack = _LIMITS.__dict__.setdefault("stack", [])
+    if stack:
+        stack[-1][1]()
+    stack.append([args, _clock(*args)])
+    try:
+        yield
+    finally:
+        stack.pop()[1]()
+        if stack:
+            stack[-1][1] = _clock(*stack[-1][0])
+
+
+def _fail_why(e):
+    """등록이 던진 것을 까닭 글로. `sys.exit` 는 예외 이름보다 무엇을 불렀는지가 낫다."""
+    if isinstance(e, SystemExit):
+        return f"등록 중에 sys.exit({e.code!r}) 를 불렀다"
+    return f"{type(e).__name__}: {e}"
+
+
+def held_skipped(env=None, plugins_dir=None):
+    """다음 기동이 건너뛸 플러그인 `[(이름, 기록, 디렉터리)]` — 켠 것 가운데 멈춘 기록의 코드 해시가 지금 코드와 같은 것. 읽기만 한다
+    (`report_held`·배포의 안내 한 줄이 쓴다)."""
+    rows = held()
+    if not rows:
+        return []
+    found, want = _find_enabled(os.environ if env is None else env, plugins_dir, ..., [])
+    return [(n, rows[n], found[n]) for n in want
+            if n in rows and n in found and rows[n].get("hash") == code_hash(found[n])]
+
+
+def skipped_rows(env=None, plugins_dir=None):
+    """설정 화면 「켤 때 빠진 것」의 플러그인 줄 `[(이름, 갈래, 까닭)]`, 이름 순(이슈 #20434). 갈래는 `hung`(멈춘 기록이 있어 다음에도
+    건너뛴다), `again`(건너뛰었거나 기록이 있었는데 이제 기록을 지웠거나 코드가 바뀌었다 — 다음에 띄울 때 다시 싣는다), `failed`(등록이 졌다)."""
+    env = os.environ if env is None else env
+    rows = {n: ("hung", _held_text(rec)) for n, rec, _d in held_skipped(env, plugins_dir)}
+    again = {r.name for r in LAST_RESULTS if r.held}
+    if _RELEASED:
+        again |= _RELEASED & set(_find_enabled(env, plugins_dir, ..., [])[1])       # 그사이 끈 것은 다시 켜지지 않는다
+    for n in again:
+        rows.setdefault(n, ("again", ""))
+    out = [(n, kind, why) for n, (kind, why) in rows.items()]
+    out += [(r.name or os.path.basename(r.path.rstrip("/")), "failed", r.reason)
+            for r in LAST_RESULTS if r.state == "failed" and not r.held and r.name not in rows]
+    return sorted(out)
+
+
+def report_held(emit=None, env=None, plugins_dir=None):
+    """멈춰서 건너뛰는 플러그인마다 알림 한 건(`report` 와 같은 열쇠라 하루 한 번). 콘솔 밖 프로세스가 **싣기를 마친 뒤** 부른다 —
+    싣는 도중에 알리면 발송처 싣기가 이 길로 다시 들어온다. 안 켠 것과 코드가 바뀐 것은 건너뛰는 것이 아니라 뺀다."""
+    report([Result(n, "failed", _held_text(rec), d) for n, rec, d in held_skipped(env, plugins_dir)], emit or _emit_unseen)
+
+
 def load_all(host, *, plugins_dir=None, env=None, configured=...):
     """찾고 켤 것만 싣는다. [Result](실패 포함). 실패는 stderr 에만 적는다 — 알림은 report."""
+    global LAST_RESULTS
     env = os.environ if env is None else env
     CONSOLE_CTX.update(host.context)
     results = []
@@ -905,6 +1165,7 @@ def load_all(host, *, plugins_dir=None, env=None, configured=...):
     for r in results:
         if r.state == "failed":
             print(_message(r), file=sys.stderr)
+    LAST_RESULTS = results
     return results
 
 
@@ -991,9 +1252,9 @@ def load_headless(kinds, env=None, plugins_dir=None):
                 else:
                     _pieces_check(reg.pieces)
                     _pieces_add(reg.pieces)
-            except Exception as e:  # noqa: BLE001
-                print(f"[plugin] {kind} 등록 실패: {name} — {type(e).__name__}: {e}", file=sys.stderr)
-                _headless_fail(name, (kind,), f"{kind} 등록 실패 — {type(e).__name__}: {e}")
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                print(f"[plugin] {kind} 등록 실패: {name} — {_fail_why(e)}", file=sys.stderr)
+                _headless_fail(name, (kind,), f"{kind} 등록 실패 — {_fail_why(e)}")
                 continue
             _APPLIED.add((name, kind))
             HEADLESS_FAILED.pop((name, kind), None)
@@ -1013,6 +1274,16 @@ def load_sinks(env=None, plugins_dir=None):
     return [s for n in found_names for s, _ in _HEADLESS[n].sinks]
 
 
+def _check_api(mod):
+    """플러그인이 적은 계약 판(`API = 1`)이 받는 판인지 잰다 — 줄이 없으면 옛날처럼 싣는다. 안 맞으면 `ValueError` 라
+    싣는 자리의 `except` 가 그 플러그인만 끈다(`register` 를 부르기 전이라 반쯤 등록되지도 않는다, 이슈 #20434 판 3)."""
+    if not hasattr(mod, "API"):
+        return
+    why = plugin_api.api_problem(mod.API)
+    if why:
+        raise ValueError(why)
+
+
 def _exec_register(name, d):
     """`(Reg, None)` 또는 `(None, 사유)`. 사유가 None 이면 실패가 아니다(콘솔이 이미 실었다).
     가림 검사(`_check_shadow`)도 `_load_one` 과 같이 한다 — 옛 최상위 파일이 플러그인 모듈을 가리면
@@ -1022,26 +1293,32 @@ def _exec_register(name, d):
         return None, "콘솔 등록(load_all)이 껐다"
     if f"wdplugin_{name}" in sys.modules and name not in _HEADLESS:
         return None, None   # load_all 이 실었다 — 그쪽이 이미 넣었다
+    why = _held_why(name, d)
+    if why:
+        print(f"[plugin] 건너뜀: {name} — {why}", file=sys.stderr)
+        return None, why
     added = d not in sys.path
     if added:
         sys.path.append(d)
     modname = f"wdplugin_{name}"
     try:
-        spec = importlib.util.spec_from_file_location(modname, os.path.join(d, "plugin.py"))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[modname] = mod
-        spec.loader.exec_module(mod)
-        register = getattr(mod, "register", None)
-        if not callable(register):
-            raise TypeError("plugin.py 에 register(reg) 가 없다")
-        reg = Reg(name)
-        register(reg)
-        _check_shadow(d)
-    except Exception as e:  # noqa: BLE001 — 한 플러그인의 실패가 다른 일을 막으면 안 된다
+        with _limit(name, d):
+            spec = importlib.util.spec_from_file_location(modname, os.path.join(d, "plugin.py"))
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[modname] = mod
+            spec.loader.exec_module(mod)
+            _check_api(mod)
+            register = getattr(mod, "register", None)
+            if not callable(register):
+                raise TypeError("plugin.py 에 register(reg) 가 없다")
+            reg = Reg(name)
+            register(reg)
+            _check_shadow(d)
+    except (Exception, SystemExit) as e:  # noqa: BLE001 — 한 플러그인의 실패가 다른 일을 막으면 안 된다
         sys.modules.pop(modname, None)
         if added:
             sys.path.remove(d)
-        why = f"{type(e).__name__}: {e}"
+        why = _fail_why(e)
         print(f"[plugin] 등록 실패: {name} — {why}", file=sys.stderr)
         return None, why
     _HEADLESS[name] = reg
@@ -1049,56 +1326,63 @@ def _exec_register(name, d):
 
 
 def _load_one(host, name, d):
+    why = _held_why(name, d)
+    if why:
+        _FAILED.add(name)
+        return Result(name, "failed", why, d, held=True)
     added = d not in sys.path
     if added:
         sys.path.append(d)
     modname = f"wdplugin_{name}"
     try:
-        spec = importlib.util.spec_from_file_location(modname, os.path.join(d, "plugin.py"))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[modname] = mod
-        spec.loader.exec_module(mod)
-        register = getattr(mod, "register", None)
-        if not callable(register):
-            raise TypeError("plugin.py 에 register(reg) 가 없다")
-        reg = Reg(name)
-        register(reg)
-        rows = [host.route(p, name) for p in reg.pages]
-        for method, table in host.tables.items():
-            mine = [r for r in rows if r.method == method]
-            _check_pred_samples(routes.Registry(table.routes() + mine), mine)
-        host.check_menu(reg.menus)
-        host.check_links(reg.links)
-        taken = sorted(set(reg.providers) & set(host.providers))
-        if taken:
-            raise ValueError(f"제공자 자리를 이미 누가 차지했다: {taken}")
-        _check_shadow(d)
-        host.check_batch(reg.batches)
-        host.check_ticks(reg.ticks)
-        host.check_ops(reg.ops)
-        host.check_pieces(reg.pieces)
-        _search_check(reg.search_sources, host.search_sources)
-        _backups_check(reg.backups, host.backups)
-        _retention_check(reg.retentions, host.retentions)
-        _timers_check(reg.timers, host.timers)
-        _views_check(name, reg.views, host.views)
-        _scope_check(reg)
-        schemas = [(name, sql, hook) for sql, hook in reg.schemas]
-        host.check_schema(schemas)
-        host.check_settings(reg.settings)
-        scripts = _read_page_scripts(name, d, reg.page_scripts)
-        host.check_resolvers(reg.notify_resolvers)          # 넣기 전에 검사 — 접두가 겹치면 발송처도 안 든다(이슈 #2355)
-        host.register_sinks(reg.sinks)
-        # 거두기 함수는 발송처 뒤에 넣는다 — 이름이 이 플러그인 발송처라(`Reg.sink_clear`) 발송처가 들어갔으면 남과
-        # 겹칠 수 없다. 발송처가 거절되면 거두기도 안 든다.
-        host.register_clearers(reg.sink_clears)
-        host.register_resolvers(reg.notify_resolvers)       # 알림 해소 판정(이슈 #2355) — 위에서 검사했다
-    except Exception as e:  # noqa: BLE001 — 어떤 실패든 이 플러그인만 끈다
+        with _limit(name, d):
+            spec = importlib.util.spec_from_file_location(modname, os.path.join(d, "plugin.py"))
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[modname] = mod
+            spec.loader.exec_module(mod)
+            _check_api(mod)
+            register = getattr(mod, "register", None)
+            if not callable(register):
+                raise TypeError("plugin.py 에 register(reg) 가 없다")
+            reg = Reg(name)
+            register(reg)
+            rows = [host.route(p, name) for p in reg.pages]
+            for method, table in host.tables.items():
+                mine = [r for r in rows if r.method == method]
+                _check_pred_samples(routes.Registry(table.routes() + mine), mine)
+            host.check_menu(reg.menus)
+            host.check_links(reg.links)
+            _letters_check(reg)
+            taken = sorted(set(reg.providers) & set(host.providers))
+            if taken:
+                raise ValueError(f"제공자 자리를 이미 누가 차지했다: {taken}")
+            _check_shadow(d)
+            host.check_batch(reg.batches)
+            host.check_ticks(reg.ticks)
+            host.check_ops(reg.ops)
+            host.check_pieces(reg.pieces)
+            _search_check(reg.search_sources, host.search_sources)
+            _backups_check(reg.backups, host.backups)
+            _retention_check(reg.retentions, host.retentions)
+            _timers_check(reg.timers, host.timers)
+            _views_check(name, reg.views, host.views)
+            _scope_check(reg)
+            schemas = [(name, sql, hook) for sql, hook in reg.schemas]
+            host.check_schema(schemas)
+            host.check_settings(reg.settings)
+            scripts = _read_page_scripts(name, d, reg.page_scripts)
+            host.check_resolvers(reg.notify_resolvers)          # 넣기 전에 검사 — 접두가 겹치면 발송처도 안 든다(이슈 #2355)
+            host.register_sinks(reg.sinks)
+            # 거두기 함수는 발송처 뒤에 넣는다 — 이름이 이 플러그인 발송처라(`Reg.sink_clear`) 발송처가 들어갔으면 남과
+            # 겹칠 수 없다. 발송처가 거절되면 거두기도 안 든다.
+            host.register_clearers(reg.sink_clears)
+            host.register_resolvers(reg.notify_resolvers)       # 알림 해소 판정(이슈 #2355) — 위에서 검사했다
+    except (Exception, SystemExit) as e:  # noqa: BLE001 — 어떤 실패든 이 플러그인만 끈다
         sys.modules.pop(modname, None)
         if added:
             sys.path.remove(d)
         _FAILED.add(name)
-        return Result(name, "failed", f"{type(e).__name__}: {e}", d)
+        return Result(name, "failed", _fail_why(e), d)
     _FAILED.discard(name)
     for r in rows:
         host.tables[r.method].add(r)
@@ -1158,6 +1442,14 @@ def _scope_follows_add(host, pairs):
         (add or scope.add_follow_screen)(path, label)
 
 
+def _letters_check(reg):
+    """한 플러그인이 메뉴와 바로가기에 같은 단축키 글자를 주면 거절한다. `check_menu` 와 `check_links` 는 각각 이 플러그인을 넣기
+    전 표와 견주어 둘 다 통과하고, 메뉴를 넣은 뒤의 `add_links` 가 try 밖에서 던져 콘솔 기동이 깨진다(이슈 #20434)."""
+    both = sorted({m.hotkey for m in reg.menus if m.hotkey} & {x.hotkey for x in reg.links if x.hotkey})
+    if both:
+        raise ValueError(f"메뉴와 바로가기가 같은 단축키 글자를 쓴다: {', '.join(map(repr, both))}")
+
+
 def _check_shadow(d):
     """이 디렉터리의 모듈 이름으로 이미 실린 것이 다른 파일이면 던진다."""
     real = os.path.realpath(d)
@@ -1189,10 +1481,23 @@ def report(results, emit=None, today=None):
             print(f"플러그인 실패를 알림함에 못 남겼다: {e}", file=sys.stderr)
 
 
+def _emit_unseen(r, msg, dedup):
+    """오늘 이미 알렸으면 부르지 않는다 — `emit` 의 dedup 도 같은 판정이지만 막힌 행을 원장에 하나씩 더 쌓는다. 배치는 10분마다
+    부르므로 그대로 두면 하루에 「중복」 행이 140개 넘게 든다(`workspan._send_end` 와 같은 까닭)."""
+    import tracker
+    conn = tracker.connect()
+    try:
+        if notify._seen(conn, dedup, notify._now()):
+            return
+    finally:
+        conn.close()
+    _emit(r, msg, dedup)
+
+
 def _emit(r, msg, dedup):
     import notify
-    # 갈 화면이 없어 주소는 안 준다(플러그인 목록 화면이 없다) — 종류 기본은 기록이라 이상 갈래(`lane`)로 올린다(이슈 #20415 판 3)
-    notify.emit("other", f"플러그인 꺼짐: {r.name or r.path}", body=r.reason[:400],
+    # 종류 기본은 기록이라 이상 갈래(`lane`)로 올린다(이슈 #20415 판 3)
+    notify.emit("other", f"플러그인 꺼짐: {r.name or r.path}", body=r.reason[:400], url="/settings#sec-skipped",
                 prio=4, dedup=dedup, tags=["warning"],
                 lane="alert", about=(r.name or os.path.basename(str(r.path or "")) or "플러그인")[:40],
                 gist="플러그인이 실패해 꺼졌다 — 콘솔은 떴다")

@@ -11,6 +11,9 @@ hard 동작이라, 다른 계정에 여유가 있어도 활성 계정이 바닥�
 바뀌고, 바꿀 계정이 더 썼으면 전환이 안 일어난다. 바꿀 계정이 없거나 꺼져 있으면 활성 계정이다.
 `active` 는 활성 계정의 두 창(주간·5시간)과 자동 전환 칸을 돌려준다(이슈 #20275).
 
+활성 계정이 바뀌면 `publish` 가 계정 전환 기록(`config.ACCT_SWITCH_PATH`, 한 줄 `{"at","name"}`, 덧붙이기만)에도 한 줄 적는다.
+`switches` 가 읽는다(이슈 #20436 판 3). 기록 실패는 삼키고 스냅숏 쓰기와 무관하다.
+
 파일이 없거나, `STALE_S` 넘게 낡았거나, 꼴이 깨졌거나, 판정할 계정이 없으면 `read` 는 None 이다 —
 브레이크가 꺼진 것과 같다. 읽는 쪽(`launchgate`)이 싣으므로 `config` 와 표준 라이브러리만 import 한다.
 """
@@ -91,7 +94,68 @@ def publish(accounts, *, now=None, switch_pct=None, next_name=None, switched_at=
         except OSError:
             pass
         raise
+    _record_switch(rows, now=data["ts"], switched_at=data.get("switched_at"))
     return len(rows)
+
+
+_KST = datetime.timedelta(hours=9)
+
+
+def _kst(epoch):
+    """epoch 초 → 한국 시간 naive(초 단위로 자른다)."""
+    return (datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc) + _KST).replace(tzinfo=None, microsecond=0)
+
+
+def switches():
+    """계정 전환 기록 `[(한국 시간 naive, 계정 이름), …]`, 오래된 순. 파일이 없거나 못 읽으면 [].
+
+    깨진 줄(JSON 아님·꼴 틀림·시각 못 읽음)은 건너뛴다. 같은 시각이면 파일 순서를 지킨다."""
+    out = []
+    try:
+        with open(config.ACCT_SWITCH_PATH, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    name, at = d["name"], d["at"]
+                    if not isinstance(name, str) or not name or not isinstance(at, str):
+                        continue
+                    out.append((datetime.datetime.fromisoformat(at).replace(tzinfo=None), name))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except (OSError, ValueError):
+        return []
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _record_switch(rows, *, now, switched_at):
+    """활성 계정이 기록의 마지막 계정과 다르면 한 줄 덧붙인다. 활성 행이 없으면 안 적는다.
+
+    기록 실패는 삼킨다 — 기록은 사용량 화면의 덤이라 스냅숏(자동 발사 문의 입력)을 못 쓰게 하면 안 된다.
+    시각은 `switched_at` 이 기록의 마지막 줄보다 뒤일 때만 그것을, 아니면 `now`."""
+    try:
+        act = next((r["name"] for r in rows if r["active"]), None)
+        if act is None:
+            return
+        log = switches()
+        if log and log[-1][1] == act:
+            return
+        at = _kst(now)
+        if isinstance(switched_at, int) and not isinstance(switched_at, bool) and switched_at > 0:
+            cand = _kst(switched_at)
+            if not log or cand > log[-1][0]:
+                at = cand
+        path = config.ACCT_SWITCH_PATH
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "ab+") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell() > 0:               # 쓰다 끊겨 줄바꿈이 없는 끝에 이어 붙이면 새 줄까지 깨진다 — 바이트로 봐야 글자 중간에서도 안 깨진다
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    f.write(b"\n")
+            f.write((json.dumps({"at": at.isoformat(timespec="seconds"), "name": act}, ensure_ascii=False) + "\n").encode("utf-8"))
+    except Exception:
+        pass
 
 
 def _reset_passed(resets_at, now):

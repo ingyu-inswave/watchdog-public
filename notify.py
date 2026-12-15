@@ -651,7 +651,7 @@ def _backoff(conn, kind, title, prio, at, issue_id=None):
 # 호출부가 스스로 판단해 접는 사유 — `seen` 은 그 이슈 대화 면을 보는 중이라 결정 카드가 화면에 이미 열린 새 결정이다
 # (이슈 #20173, `batch.push_new_decision`). 사람이 고른 게이트처럼 거두기·폰 상태 카드(`retract.SYSTEM_GATES`)에 넣지 않는다 —
 # 떠나면 미룬 알림이 따로 나간다.
-SUPPRESS_REASONS = ("superseded", "seen")
+SUPPRESS_REASONS = ("superseded", "seen", "tool")   # tool — 바깥 도구 알림을 알림함에만(설정 `tool.notify`, 이슈 #20434)
 
 # 보내지 않았어도 「알렸다」(True)로 치는 사유 — 같은 이슈·같은 제목 알림이 이미 닿아 사람이 보러 온다.
 # False 면 `pushed` 일 때만 알림 시각을 찍는 호출부(결정 깨우기)가 tick 마다 다시 보낸다.

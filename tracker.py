@@ -83,14 +83,17 @@ ATTACH_ORIGINS = tuple(o for o in ORIGINS if o not in ("launch", "repair", "prom
 #   담당 게이트(`OWNER_GATE_OPEN`)는 열지 않는다 ·
 #   sync=팀 서버와 주고받는 쓰기(이슈 #2294 판 B 2.3) — 콘솔의 보낼 칸에서 서버로 간 쓰기와 서버에서 받아
 #   사본에 넣는 쓰기다. 담당 게이트는 보내기 전 콘솔이 이미 걸렀으므로 연다. 헤더로는 못 만든다
+#   tool=바깥 도구 문(`/api/tool/v1/`, 이슈 #20434 판 2)이 도구 토큰으로 넣은 이슈 — 담당 게이트는 열지 않고(담당 `claude`),
+#   `asker_of` 4번 줄에서 `auto` 다. `src_detail` 은 도구 이름, `source` 는 `tooltoken.source_of` 열쇠
 # **`session`·`direct` 는 HTTP 를 안 탄 경로다** — 「디버그」 #597·#598·#600 이
 # 그 얼굴이었고(모듈 직접 호출), 화면이 사각으로 표시하는 것도 그 둘뿐이다.
 # `batch`·`ingest` 도 모듈 직접 호출이지만 정상 경로라 표시 대상이 아니다.
 SRC_KINDS = ("web", "cli", "session", "batch", "ingest", "child", "direct",
-             "steward", "dispose", "sync")
+             "steward", "dispose", "sync", "tool")
 SRC_LABEL = {"web": "웹", "cli": "CLI", "session": "세션", "batch": "배치",
              "ingest": "따옴", "child": "후속", "direct": "직접",
-             "steward": "이슈 정리자", "dispose": "위임 처분", "sync": "동기화"}
+             "steward": "이슈 정리자", "dispose": "위임 처분", "sync": "동기화",
+             "tool": "바깥 도구"}
 # 화면이 **사각**으로 표시하는 갈래 — 바로 위 주석의 "HTTP 를 안 탄 경로" 둘.
 # 목록 경고 점과 상세 배지 색이 이 튜플 하나를 읽는다(두 자리가 갈리면 목록에
 # 안 뜨는 사각이 생긴다). batch·ingest 를 여기 넣지 마라 — 정상 경로다.
@@ -122,6 +125,11 @@ WAIT_ACCT_TAG = "wait:acct"
 # 재개가 고르는 기준, 자식이 안 물려받는 이유) 설명은 이 값을 재노출하는
 # `issues.SPAWN_TAG` 쪽 주석이 SOT.
 SPAWN_TAG = "판밖발사"
+# 사람이 바란 일을 `issue-new --now` 로 바로 띄운 표식(이슈 #20432) — 조수에게 부탁했거나 사람 글 번호가 붙은 이슈(`asker` 가
+# `auto` 가 아닌 것)다. 위 표식 대신 달아 화면에 세션이 찾아 띄운 것으로 보이지 않게 하고, 발사 옵션도 일반 기본값을 쓴다.
+# 막이(동시 상한·`--now` 되풀이 금지·자리 대기 재개)는 둘이 같다 — 그 자리들은 `SPAWN_TAGS` 로 읽는다.
+ASKED_TAG = "요청발사"
+SPAWN_TAGS = (SPAWN_TAG, ASKED_TAG)
 # 판 밖 후속 표식(이슈 #1799) — `issue-followup --outside` 로 딴 자식이 등록될 때 붙는다. 「이 이슈부터 새 트랙」이라는
 # 뜻이다 — 부모 합격선 밖에 일부러 둔 일이라, 부모의 다음 판·결정 이월·완주 판정이 그 자식과 그 아래를 부모 몫으로 읽지
 # 않게 한다(`track_of`). 위 `판밖발사` 와 다른 표식이다 — 쉼표로 쪼갠 토큰 전체로 비교하고 부분 문자열로 재지 마라.
@@ -1064,6 +1072,18 @@ CREATE TABLE IF NOT EXISTS pc_run (
   ended TEXT NOT NULL DEFAULT '',
   beat INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS pc_run_live ON pc_run(state, beat);
+-- 바깥 도구 토큰(이슈 #20434 판 2) — 도구마다 하나. 원문은 안 두고 sha256 16진만, 하루 몫은 같은 행의 UPDATE 한 줄로 센다(tooltoken.py).
+CREATE TABLE IF NOT EXISTS tool_token (
+  name    TEXT PRIMARY KEY,
+  scope   TEXT NOT NULL,
+  hash    TEXT NOT NULL UNIQUE,
+  created TEXT NOT NULL,
+  off_at  TEXT NOT NULL DEFAULT '',
+  last_at TEXT NOT NULL DEFAULT '',
+  day     TEXT NOT NULL DEFAULT '',
+  n_issue INTEGER NOT NULL DEFAULT 0,
+  n_note  INTEGER NOT NULL DEFAULT 0
+);
 """
 
 # 본문 색인 바뀜 일지(이슈 #2142). 색인기(`indexer._sync_tracker`)는 지난번 뒤에 적힌 번호만 읽고, 그 행만 다시 들인다.
@@ -1854,28 +1874,67 @@ SCREEN_SEND_SRC = ("web", "화면 보내기")
 SCREEN_SEND_PROJECT = "watchdog"
 
 
+# 「화면 마킹 보내기」(이슈 #20442)가 만든 이슈의 출처 — 팀원이 화면에 찍은 마크를 담당자에게 보낸 요청이다. 화면 보내기와 같은 길(받은 요청·올라가는 중)을 타고,
+# 팀 서버로도 그대로 가서(`teamsync.wire_src`) 받는 콘솔이 알아본다.
+MARK_SEND_SRC = ("web", "화면 마킹 보내기")
+# 팀 포털에서 가져온 마크를 담당자 콘솔이 이슈로 지은 요청의 출처 머리 — 뒤에 찍은 사람이 붙는다(`("web", PORTAL_MARK_HEAD + <찍은 사람>)`).
+PORTAL_MARK_HEAD = "팀 포털 마킹 요청 · "
+_SENT_SRCS = (SCREEN_SEND_SRC, MARK_SEND_SRC)
+
+
+def _col(row, key):
+    """dict 이든 `sqlite3.Row` 든 칸 하나 — 없으면 빈 글."""
+    try:
+        return row[key] or ""
+    except (KeyError, IndexError):
+        return ""
+
+
+def sent_src(row):
+    """이슈 행의 보낸 요청 갈래 — `screen`(화면 보내기)·`mark`(화면 마킹 보내기)·`portal`(팀 포털 마킹 요청), 아니면 빈 글."""
+    src = (_col(row, "src_kind"), _col(row, "src_detail"))
+    if src == SCREEN_SEND_SRC:
+        return "screen"
+    if src == MARK_SEND_SRC:
+        return "mark"
+    return "portal" if src[0] == "web" and src[1].startswith(PORTAL_MARK_HEAD) else ""
+
+
+def sender_of(row):
+    """받은 요청을 보낸 사람 — 포털 요청은 출처 글에서 읽은 찍은 사람, 그 밖에는 만든 사람(`created_login`)."""
+    if sent_src(row) == "portal":
+        return row["src_detail"][len(PORTAL_MARK_HEAD):]
+    return _col(row, "created_login")
+
+
+def _sent_src_sql(alias):
+    """`alias` 행의 출처가 화면 보내기·화면 마킹 보내기인 SQL 조건 — 값은 이 모듈의 상수다."""
+    return "(" + " OR ".join(f"({alias}.src_kind='{k}' AND {alias}.src_detail='{d}')" for k, d in _SENT_SRCS) + ")"
+
+
 def received_clause(conn, col):
-    """받은 요청을 고르는 SQL 조건 — 남이 「화면 보내기」로 나에게 맡겼고 세션이 한 번도 안 붙은 이슈(이슈 #20110 판단 47·48).
+    """받은 요청을 고르는 SQL 조건 — 남이 「화면 보내기」·「화면 마킹 보내기」로 나에게 맡겼거나(만든 사람이 남), 내 콘솔이 팀 포털 마크로 지은 요청
+    (출처 글이 `PORTAL_MARK_HEAD` 로 시작)이고 세션이 한 번도 안 붙은 이슈(이슈 #20110 판단 47·48, #20442).
     내가 보낸 것은 받은 것이 아니다(등록한 사람이 비었거나 나다). 상태는 부르는 쪽이 본다. 저절로 이슈를 고르는 일은 이것이 아니라
     `by_hand_clause` 를 뺀다. `col`(이슈 번호 열)은 부르는 쪽 코드의 상수다."""
-    kind, detail = SCREEN_SEND_SRC
-    return (f"(EXISTS (SELECT 1 FROM issue_task rq WHERE rq.id={col} AND rq.src_kind='{kind}' AND rq.src_detail='{detail}'"
-            " AND rq.created_login<>''"
+    head = PORTAL_MARK_HEAD
+    return (f"(EXISTS (SELECT 1 FROM issue_task rq WHERE rq.id={col} AND ("
+            f"({_sent_src_sql('rq')} AND rq.created_login<>''"
             " AND rq.created_login<>(SELECT value FROM setting WHERE key='team.login') COLLATE NOCASE)"
+            f" OR (rq.src_kind='web' AND substr(rq.src_detail, 1, {len(head)})='{head}')))"
             f" AND NOT EXISTS (SELECT 1 FROM issue_session rs WHERE rs.issue_id={col}) AND {mine_clause(conn, col)})")
 
 
 def by_hand_clause(conn, col):
     """사람이 눌러야만 시작하는 화면 보내기 요청을 고르는 SQL 조건(이슈 #20110 판단 47) — 받은 요청(`received_clause`)과, 내가 담당자에게
-    보냈는데 아직 안 올라간 요청(`team_pending` 에 있고 담당이 남이며 세션이 안 붙었다)이다. 뒤의 것을 내 콘솔이 저절로 집으면 처리 주체
+    보냈는데 아직 안 올라간 요청(`team_pending` 에 있고 담당이 남이며 세션이 안 붙었다 — 화면 마킹 보내기 포함)이다. 뒤의 것을 내 콘솔이 저절로 집으면 처리 주체
     「클로드」가 함께 올라가 담당자의 콘솔이 띄운다. 사람이 안 눌러도 이슈를 고르는 일(정리자·분류 제안·판 깨우기)이 이것을 빼고, 사람이
     띄우거나 처리 주체를 정하는 길은 보지 않는다."""
     got = received_clause(conn, col)
     if _teamsync(conn) is None:              # 합류하지 않은 DB 에는 `team_pending` 표가 없다
         return got
-    kind, detail = SCREEN_SEND_SRC
     return (f"({got} OR (EXISTS (SELECT 1 FROM issue_task sq JOIN team_pending sp ON sp.issue_id=sq.id WHERE sq.id={col}"
-            f" AND sq.src_kind='{kind}' AND sq.src_detail='{detail}' AND sq.assignee<>''"
+            f" AND {_sent_src_sql('sq')} AND sq.assignee<>''"
             " AND sq.assignee<>(SELECT value FROM setting WHERE key='team.login') COLLATE NOCASE)"
             f" AND NOT EXISTS (SELECT 1 FROM issue_session ss WHERE ss.issue_id={col})))")
 
@@ -2518,7 +2577,7 @@ def asker_of(conn, *, src_kind, src_mid, parent_id, src_session, from_id, by_han
     1. 사람 글 번호(`src_mid`)가 있고 결정 답(`dec-…`)이 아니다 → `me`
     2. 웹·따옴(`web`·`ingest`), 또는 사람 손(`by_hand`)인 후속 → `me`
     3. 후속이면 부모를 따른다 — 부모가 `auto` 면 `auto`, 그 밖(빈 값·없는 부모)은 `me`
-    4. 위임 처분·이슈 정리자·배치(`dispose`·`steward`·`batch`) → `auto`
+    4. 위임 처분·이슈 정리자·배치·바깥 도구(`dispose`·`steward`·`batch`·`tool`) → `auto`
     5. 세션이 연 것(`cli`·`session` 이고 세션 칸이 있다) — 그 세션이 붙은 이슈(새 이슈 자신 빼고)에 창이 있으면 `me`, 조정 이슈가
        있으면 `auto`, 처음 쪽 이슈(`from_id`)가 정해졌으면 `auto`, 어느 이슈에도 안 붙었거나 일하던 이슈를 하나로 못 정하면 `me`
     6. 그 밖 → `me`
@@ -2533,7 +2592,7 @@ def asker_of(conn, *, src_kind, src_mid, parent_id, src_session, from_id, by_han
     if parent_id is not None:
         prow = conn.execute("SELECT asker FROM issue WHERE id=?", (parent_id,)).fetchone()
         return "auto" if is_auto(prow) else "me"
-    if src_kind in ("dispose", "steward", "batch"):
+    if src_kind in ("dispose", "steward", "batch", "tool"):
         return "auto"
     if src_kind in ("cli", "session") and src_session:
         ids = {r[0] for r in conn.execute(
@@ -3642,12 +3701,15 @@ def peek(conn, iid, *, today=None):
     return d
 
 
-def list_ideas(conn, *, parent_id=None, limit=200):
+def list_ideas(conn, *, parent_id=None, limit=200, any_parent=False):
     """인박스 조각(이슈 #354). 이슈가 아니므로 `issue_task` 뷰가 아니라
-    표를 직접 본다 — 뷰는 정확히 이 행들을 가리려고 있다."""
+    표를 직접 본다 — 뷰는 정확히 이 행들을 가리려고 있다. `any_parent` 는
+    묶인 조각까지 한 번에(이미 실린 팀 마크를 가릴 때 — 묶인 조각도 실렸다)."""
     sql = "SELECT * FROM issue WHERE kind='idea'"
     args = []
-    if parent_id is None:
+    if any_parent:
+        pass
+    elif parent_id is None:
         sql += " AND parent_id IS NULL"      # 묶인 조각은 부모 밑에서 그린다
     else:
         sql += " AND parent_id=?"
@@ -3767,8 +3829,8 @@ def launch_queue(conn, limit=2):
     #      호출 세션이 비면 추가로 issue-new CLI 가 등록한 이슈만이다(접면
     #      리뷰 F9, 담당 게이트는 최종 리뷰 FR-M2). `batch.resume_on_slot`
     #      은 `slot_waiters` 가 보관·세션·open 아닌 것, S 아닌 크기·담당
-    #      (owner) 있는 것(컨트롤러 룰링 F1a), 문에 막힌 것을 거른다. 둘 다 옵션은 설정의
-    #      판 밖 발사 값이다.
+    #      (owner) 있는 것(컨트롤러 룰링 F1a), 문에 막힌 것을 거른다. 둘 다 옵션은 설정
+    #      값이고 누가 바랐나로 갈린다(`issues._is_asked`, 이슈 #20432).
     #   ⑩ `by="own"` 조각 발사 `issues.handle_coord_launch_api`(이슈 #841, `bin/coord-launch`)
     #      — 게이트는 `coord.launch_gate` 1~4단계(조각이 열림이고 보관 중이 아님·
     #      부모 원장의 「대기」행·모델 칸과 합격선·의존)와 `sessguard.check_start`
@@ -4311,6 +4373,12 @@ def all_tags(conn):
     for r in conn.execute("SELECT tags FROM issue_task WHERE tags <> ''"):
         seen.update(t for t in r["tags"].split(",") if t)
     return sorted(seen)
+
+
+def row_by_source_any_kind(conn, source):
+    """`source` 가 같은 행의 `id`·`state` — 부류와 무관하게(조각 `idea` 도). 유니크 색인(`source<>''`)이 부류를 안 가리므로
+    같은 열쇠의 겹침을 알아보려면 뷰가 가린 행도 봐야 한다(이슈 #20434 판 2 — 조각으로 바뀐 도구 이슈). 없으면 None."""
+    return conn.execute("SELECT id, state FROM issue WHERE source=?", (source,)).fetchone() if source else None
 
 
 def by_source_prefix(conn, prefix):
@@ -5076,7 +5144,7 @@ def set_decision_state(conn, did, state, *, at=None, expect_state=None, commit=T
     return cur.rowcount > 0
 
 
-def claim_decision_carried(conn, did):
+def claim_decision_carried(conn, did, to_id=None, *, commit=True):
     """이월 전 조건부 확정 — `WHERE ... AND state='open'` 로 좁혀, 그 사이
     사람이 답했으면(state 가 이미 'answered' 등) False 를 낸다.
 
@@ -5086,11 +5154,15 @@ def claim_decision_carried(conn, did):
     사본까지 생긴다(이슈 #404 Ruling R22). `answer_decision` 의
     `expect_state="open"`(Ruling R19, 타이머가 사람 답을 이기면 안 된다)와
     같은 경합급 방어를 이월에도 건다. False 를 받은 호출자는 그 행을
-    이월하지 않고 건너뛴다 — 사람 답이 이미 서 있다는 뜻이다."""
+    이월하지 않고 건너뛴다 — 사람 답이 이미 서 있다는 뜻이다.
+
+    `to_id` 를 주면 갈 행도 같은 UPDATE 로 잇는다 — 팀으로 올린 결정은 새 행이 먼저 있다(`teampromote.settle_moved`,
+    이슈 #20431). `commit=False` 는 부르는 쪽의 트랜잭션에 묶는다."""
     cur = conn.execute(
-        "UPDATE issue_decision SET state='carried' WHERE id=? AND state='open'",
-        (did,))
-    conn.commit()
+        "UPDATE issue_decision SET state='carried', carried_to=COALESCE(?, carried_to) WHERE id=? AND state='open'",
+        (to_id, did))
+    if commit:
+        conn.commit()
     return cur.rowcount > 0
 
 
@@ -8028,7 +8100,7 @@ def merge_register(conn, src_ids, title, body):
     # tick 이 사람 심사 없이 그걸 띄운다. 계정 여유 대기 `wait:acct` 도 같은 까닭으로 뺀다(이슈 #20259).
     tags = ",".join(dict.fromkeys(
         t for r in rows for t in (r["tags"] or "").split(",")
-        if t and t not in (SPAWN_TAG, WAIT_SLOT_TAG, WAIT_ACCT_TAG, NO_LAUNCH_TAG)))
+        if t and t not in (*SPAWN_TAGS, WAIT_SLOT_TAG, WAIT_ACCT_TAG, NO_LAUNCH_TAG)))
     # 병합 크기(이슈 #703 크기 게이트 — brief 표 밖의 14번째 자리, AST 그물이
     # 실측으로 잡았다) — 원본 중 가장 큰 값을 쓴다. 합친 일이 부분집합보다
     # 작을 리는 없다는 가정이고, 원본이 전부 미지정(게이트 이전 구버전

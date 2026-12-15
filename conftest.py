@@ -53,6 +53,12 @@ os.environ["WATCHDOG_SITE"] = os.environ.get("WATCHDOG_TEST_SITE") or os.path.jo
 # 파일**로 고정한다(읽기 전용이라 만들지 않는다). 다른 값으로 돌릴 때만 `WATCHDOG_TEST_TRACKER_DB` 로 명시한다.
 os.environ["WATCHDOG_TRACKER_DB"] = os.environ.get("WATCHDOG_TEST_TRACKER_DB") or os.path.join(
     tempfile.gettempdir(), f"watchdog-test-importdb-{uuid.uuid4().hex}", "tracker.db")
+# 이슈 낮춤 상태 자리 고정(이슈 #20451) — 시험마다의 `issuelow.STATE_PATH` 대입(`_isolate_batch_tables`)은 함수 범위라
+# 모듈 범위 fixture(`test_flow_rel_js` 의 장면 짓기)와 자식 프로세스(미리 짓기 worker)에 안 닿는다. 그 자리에서 흐름 목록을
+# 그리면 운영 `~/.watchdog/issueload-low.json` 으로 가 `LiveStateInTest` 로 진다. 등록 DB 와 같이 **없는 파일**로 고정하고
+# 자식 프로세스는 이 값을 물려받는다. 물려받은 값은 쓰지 않는다(사본 콘솔이 준 자리를 시험이 읽지 않게).
+os.environ["WATCHDOG_ISSUELOW_STATE"] = os.path.join(
+    tempfile.gettempdir(), f"watchdog-test-issuelow-{uuid.uuid4().hex}", "issueload-low.json")
 # 이 브랜치의 `diff_report` 를 재게 한다(이슈 #380 Task 12, 자리는 #1052). `codeview.DIFF_REPORT_DIR`
 # ·`gitlog.DIFF_REPORT_DIR` 은 이제 관제소 트리 안 `diff-report/`(이 파일 옆)라 브랜치 사본을 싣는다.
 # 맨 앞에 꽂는 것은 `codeview`·`gitlog` 보다 먼저 `import diff_report` 하는 테스트(`test_ux_r3_css.py`)를 위해서다.
@@ -63,6 +69,17 @@ import batch  # noqa: E402
 # import 될 때 `load_all` 로 플러그인 잡을 이 표에 넣는다(`_isolate_ops_log` 가 첫 테스트에서 싣는다).
 _CORE_BATCH_TABLES = {n: dict(getattr(batch, n))
                       for n in ("CATALOG", "RUNNERS", "GATES", "AFTER_LAUNCH")}
+# 플러그인 등록 막이(이슈 #20434)는 시한을 넘기면 프로세스를 끝낸다. 부하가 큰 날 느린 싣기 하나가 시험 프로세스째 끄지 않게,
+# 콘솔을 싣기 전에 시한을 늘리고 끝내는 함수를 막는다. 끝내는 길은 자식 프로세스에서 잰다(`tests/test_plugin_guard.py`).
+import plugin_registry  # noqa: E402
+
+
+def _no_exit_in_tests(code):
+    raise AssertionError(f"시험 프로세스를 끝내려 했다(종료 코드 {code}) — 플러그인 등록 시한")
+
+
+plugin_registry.REGISTER_LIMIT_SEC = 3600
+plugin_registry._die = _no_exit_in_tests
 import cache  # noqa: E402
 import claude_run  # noqa: E402
 import config  # noqa: E402
@@ -254,6 +271,17 @@ def _no_real_statusline(tmp_path, monkeypatch):
     sc = sys.modules.get("sessionchat")          # 안 실린 시험에 import 를 더하지 않는다
     if sc is not None:
         sc._SL_LAST.clear()
+
+
+@pytest.fixture(autouse=True)
+def _plain_window():
+    """테스트마다 데스크톱 창을 한 화면씩(`desk.window` = single)으로 둔다(이슈 #20436) — 공장값이 탭이라, 안 막으면 폭 768
+    이상으로 연 브라우저 시험이 화면 대신 셸(`desk.render_shell`)을 받아 선택자가 iframe 속으로 들어간다. `tests/live/flow_copy_console.py`
+    와 같은 약속이다. 셸과 부트를 재는 테스트는 제 파일에서 `ui.set_desk_window("tabs")` 를 부른다."""
+    import ui
+    ui.set_desk_window("single")
+    yield
+    ui.set_desk_window("tabs")
 
 
 @pytest.fixture(autouse=True)
@@ -797,10 +825,17 @@ def _isolate_retention(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_usage_db(tmp_path, monkeypatch):
+    """토큰 사용량 DB(`usagescan`, 이슈 #20436)를 라이브 `~/.watchdog/usage.db` 에서 뗀다."""
+    monkeypatch.setattr(config, "USAGE_DB_PATH", str(tmp_path / "usage-test.db"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_acct_room(tmp_path, monkeypatch):
     """계정 여유 스냅숏(`acctroom`, 이슈 #20259)을 라이브 `~/.watchdog/acct-room.json` 에서 뗀다 —
     라이브 스냅숏이 기준을 넘으면 자동 발사 시험이 막힌다."""
     monkeypatch.setattr(config, "ACCT_ROOM_PATH", str(tmp_path / "acct-room-test.json"))
+    monkeypatch.setattr(config, "ACCT_SWITCH_PATH", str(tmp_path / "acct-switch-test.jsonl"))   # 계정 전환 기록(이슈 #20436)
     monkeypatch.setattr(config, "LIMIT_WAKE_PATH", str(tmp_path / "limit-wake-test.json"))   # 깨운 기록(이슈 #20275)
     monkeypatch.setattr(config, "LIMIT_CARD_PATH", str(tmp_path / "limit-card-test.json"))   # 한도 알림 카드 판(이슈 #20290)
 
@@ -1032,6 +1067,11 @@ def _isolate_batch_tables(monkeypatch, tmp_path):
     monkeypatch.setattr(plugin_registry, "_APPLIED", set(plugin_registry._APPLIED))
     monkeypatch.setattr(plugin_registry, "_FAILED", set(plugin_registry._FAILED))
     monkeypatch.setattr(plugin_registry, "HEADLESS_FAILED", dict(plugin_registry.HEADLESS_FAILED))
+    # 「켤 때 빠진 것」 카드와 설정 칩이 읽는 값(이슈 #20434) — 실패 플러그인을 싣는 시험이 뒤 시험의 `/settings` 에 새지 않게 한다
+    import ui
+    monkeypatch.setattr(plugin_registry, "LAST_RESULTS", list(plugin_registry.LAST_RESULTS))
+    monkeypatch.setattr(plugin_registry, "_RELEASED", set(plugin_registry._RELEASED))
+    monkeypatch.setattr(ui, "SITE_LINK_BAD", list(ui.SITE_LINK_BAD))
     import tick
     monkeypatch.setattr(tick, "TICKS", list(tick.TICKS))
     monkeypatch.setattr(plugin_registry, "FRAGMENTS",
@@ -1052,6 +1092,9 @@ def _isolate_batch_tables(monkeypatch, tmp_path):
     import timers
     monkeypatch.setattr(timers, "CACHE_PATH", str(tmp_path / "timers-cache.json"))
     monkeypatch.setattr(timers, "OFF_PATH", str(tmp_path / "timers-off.json"))
+    # 이슈 낮춤 상태(이슈 #20268) — 덮지 않으면 흐름 목록 시험이 이 기계의 운영 낮춤 상태로 「되돌리기」를 그린다.
+    import issuelow
+    monkeypatch.setattr(issuelow, "STATE_PATH", str(tmp_path / "issueload-low.json"))
     # 판 G: 표 자리(④)·설정 자리(⑥). 설정 셋은 `defaults.add_specs` 가 갈아 끼우는 값이라
     # setattr 로 원래 값을 붙잡아 테스트 뒤 되돌린다. 채팅 프롬프트 조각의 지연 적재는
     # `batch._PLUGIN_JOBS_LOADED` 와 같은 이유로 「이미 했다」로 둔다.
@@ -1361,6 +1404,10 @@ def _menu_caches(monkeypatch):
     import ui
     for name in ("_MINE", "_HOME", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
+    # 내 링크(이슈 #20434) — 목록은 제자리에서 바뀌므로 사본을 물린다. 콘솔을 먼저 싣는다(플러그인 링크가 사본에만 들어가지 않게)
+    import console  # noqa: F401
+    monkeypatch.setattr(ui, "EXT_LINKS", list(ui.EXT_LINKS))
+    monkeypatch.setattr(ui, "_MY_LINKS", ui._MY_LINKS)
 
 
 @pytest.fixture(autouse=True)

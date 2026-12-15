@@ -31,7 +31,8 @@ def _call(*exprs):
 def test_loads_without_a_document():
     """node 의 빈 창에서도 순수 부분만 내놓고 물러난다 — 화면 뼈대(`[data-perf]`)가 없으면 아무것도 그리지 않는다."""
     assert _run("return Object.keys(P).sort();") == sorted(
-        ["size", "rate", "core1", "pname", "cmdHtml", "dots", "grid", "waitText", "memParts", "swapLine", "sortRows", "topoText"])
+        ["size", "rate", "core1", "pname", "cmdHtml", "dots", "grid", "waitText", "memParts", "swapLine", "sortRows", "topoText",
+         "issueId", "topUsers", "nextView", "issueHref"])
 
 
 def test_size_and_rate():
@@ -95,6 +96,37 @@ def test_wait_line_without_psi():
     assert got[3] == {"warn": True, "l1": "메모리가 모자라다"}               # 넘은 것 가운데 가장 큰 것
     assert got[4] == {"warn": True, "l1": "디스크가 밀린다"}                 # 화면이 보이는 소수 한 자리(10.0)로 잰다 — perf_view.wait_level 과 같다
     assert got[5] == {"warn": False, "l1": "CPU 사용률 못 읽음"}
+
+
+def test_view_cycles_name_one_issue():
+    """단축키 v — 이름별 → 프로세스별 → 이슈별 → 이름별(이슈 #20268). 보는 법 단추는 셋이고 이슈별이 마지막이다."""
+    assert _call('P.nextView("name")', 'P.nextView("one")', 'P.nextView("issue")', 'P.nextView("x")') == ["one", "issue", "name", "name"]
+    js = str(ui.PERF_JS)
+    assert re.findall(r'data-view="(\w+)"', js) == ["name", "one", "issue"] and ">이슈별</button>" in js
+    assert "setView(nextView(view))" in js
+
+
+def test_wait_line_top_users_by_view():
+    """기다림 줄 「가장 많이 쓰는 것」 — 이름별은 이름 둘, 이슈별은 이슈 둘(「그 밖」 제외), 프로세스별·재는 중은 없음."""
+    rows = ('[{"name":"java","kind":null,"cpu":50},{"name":"#7 느린 <이슈>","kind":"issue","iid":7,"cpu":300},'
+            '{"name":"그 밖","kind":"other","cpu":900},{"name":"이슈 없는 세션","kind":"free","cpu":120},{"name":"#9","kind":"issue","iid":9,"cpu":10}]')
+    got = _call(f'P.topUsers({{"state":"ready","view":"name","rows":{rows}}})',
+                f'P.topUsers({{"state":"ready","view":"issue","rows":{rows}}})',
+                f'P.topUsers({{"state":"ready","view":"one","rows":{rows}}})',
+                f'P.topUsers({{"state":"measuring","view":"issue","rows":{rows}}})', 'P.topUsers(null)')
+    assert got[0].startswith("<b>그 밖</b> 9.0코어") and "<b>#7" in got[0]       # 이름별은 그대로 위 둘(이 값에서는 종류를 보지 않는다)
+    assert got[1] == "<b>#7 느린 &lt;이슈&gt;</b> 3.0코어 · <b>이슈 없는 세션</b> 1.2코어"
+    assert got[2] == got[3] == got[4] == ""
+
+
+def test_issue_links_only_for_issue_and_numbered_gate_rows():
+    got = _call('P.issueId({"kind":"issue","iid":7})', 'P.issueId({"kind":"gate","iid":12})', 'P.issueId({"kind":"gate","iid":null})',
+                'P.issueId({"kind":"free","iid":null})', 'P.issueId({"kind":"other"})', 'P.issueId({})', 'P.issueId(null)',
+                'P.issueId({"kind":"issue","iid":0})')
+    assert got == [7, 12, None, None, None, None, None, 0]
+    js = str(ui.PERF_JS)
+    assert "(window.WD_BASE || '') + '/issues/'" in js                         # 주소 접두를 붙인다
+    assert "e.target.closest('a.iss')" in js                                   # 링크 누름은 줄을 펼치지 않는다
 
 
 def test_wait_level_matches_the_server():

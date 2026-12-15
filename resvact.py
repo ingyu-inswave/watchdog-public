@@ -46,7 +46,7 @@ def unfit(conn, row, resv=None):
         return "조정 이슈는 이슈 조정자가 맡는다"
     cid = coord.parent_coord(conn, iid, row)
     if cid:
-        return f"조정 이슈 #{cid} 의 조각은 이슈 조정자가 띄운다"
+        return f"조정 이슈 #{cid} 의 하위 이슈는 이슈 조정자가 띄운다"
     if tracker.MIGRATE_HOLD_TAG in (row["tags"] or "").split(","):
         return "팀 콘솔로 옮기는 중이다"
     ts = tracker.teamsync_for_issue(conn, iid)

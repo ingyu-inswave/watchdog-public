@@ -45,10 +45,15 @@ BODY_K = 150
 TRI_SCAN = 400                   # trigram 후보(trigram 이 다 든 문서)를 받는 상한 — 최근 바뀐 순
 TRI_CHECK = 100                  # 그 가운데 글을 읽어 확인하는 상한(비용은 후보 글의 바이트 — 큰 리포트 100장 9MB)
 TRI_GRAMS_ALL = 12               # trigram 이 이보다 많은 긴 덩어리는 두 칸 걸러 덮는 것만 MATCH 에 건다
-TRI_BATCH = 50                   # 확인 한 번의 후보 수 — 보일 행을 채우면 멈춘다
+TRI_BATCH = 25                   # 확인 한 번의 후보 수 — 보일 행을 채우면 멈춘다. 묶음 사이에서는 늘 마감을 보고,
+                                 # 묶음 안은 큰 글 한 행이 끊기지 않는 한 덩어리라 작을수록 넘는 폭이 준다(이슈 #20443)
 SHORT_K = 200                    # 한 글자 덩어리를 원문에서 확인하는 후보 상한(지금 순위 앞쪽부터)
 MAX_CHUNKS = 12
 PROGRESS_STEPS = 1000            # progress handler 가 마감·취소를 보는 VM 단계 간격
+ROW_STEPS = 50                   # 글을 읽는 단계(trigram 확인·한 글자 확인·`%` 확인·발췌)의 간격 — 행 하나가 큰 글이라
+                                 # 한 질의가 1000 단계 안에 끝나 끊기지 않았다(실측 발췌 86ms, 이슈 #20443)
+TAIL_MS = 25                     # 찾기는 마감보다 이만큼 앞에서 멈춘다 — 그 뒤 한 글자 확인·순위·발췌가 마감 안에
+                                 # 행을 낸다. 찾기가 마감까지 돌면 뒤 단계가 마감을 넘겨 부르는 쪽이 행을 통째 잃었다(이슈 #20443)
 WEIGHTS = (8.0, 2.0, 0.3)        # bm25 열 가중 — 제목, 요약·본문, diff(결정 7)
 TRI_MIN = 3                      # trigram 하한 — `%`·`_` 밖 글자가 이만큼 이어진 덩어리라야 trigram 경로를 돈다(결정 이력 2)
 WORD_MIN = 2                     # 한 글자뿐인 질의는 본문을 돌지 않는다(설계 4.5)
@@ -274,13 +279,20 @@ def search(q, *, kinds, limit=50, per_kind=None, injected=False, exact=False,
 
 def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, deadline, cancel, grades=None,
             phrase=None):
-    def stop():
+    def halt(tail):
         return bool((cancel is not None and cancel.is_set())
-                    or (deadline is not None and _clock() > deadline))
+                    or (deadline is not None and _clock() > deadline - tail))
 
-    def each(sql, args, fn):
-        """질의 행을 하나씩 `fn` 에 — 끊겨도 받은 데까지는 반영돼 있다. 받은 행 수를 낸다."""
-        if stop():
+    def stop():                                 # 찾기 — 마감보다 `TAIL_MS` 앞
+        return halt(TAIL_MS / 1000)
+
+    def late():                                 # 뒤 단계(한 글자 확인·발췌) — 마감
+        return halt(0)
+
+    def each(sql, args, fn, until=stop):
+        """질의 행을 하나씩 `fn` 에 — 끊겨도 받은 데까지는 반영돼 있다. 받은 행 수를 낸다. progress handler 는
+        부르는 쪽이 같은 `until` 로 건다."""
+        if until():
             raise _Stop()
         n = 0
         try:
@@ -365,7 +377,9 @@ def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, dead
     conn.set_progress_handler(None, 0)
     capped = False
     if short and grade:
-        capped = _grade_short(conn, grade, score, short, in_title, in_body)
+        conn.set_progress_handler(lambda: 1 if late() else 0, ROW_STEPS)
+        capped = _grade_short(grade, score, short, in_title, in_body, lambda *a: each(*a, until=late))
+        conn.set_progress_handler(None, 0)
         cut = cut or capped
     # 제목에서 여러 덩어리가 구로(등급 0) — 제목 맞음(등급 1) 안에서만 본다. FTS 구 질의로 돌리면 제목에
     # 맞는 행이 없을 때(대화) 일찍 못 끝난다
@@ -377,9 +391,9 @@ def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, dead
     wild = [c for c in chunks if "%" in c]
     if wild and grade:
         keep = set()
-        conn.set_progress_handler(lambda: 1 if stop() else 0, PROGRESS_STEPS)
+        conn.set_progress_handler(lambda: 1 if late() else 0, ROW_STEPS)   # 확인은 뒤 단계 — 마감까지
         try:
-            _literal(each, list(grade), wild, keep)
+            _literal(lambda *x: each(*x, until=late), list(grade), wild, keep)
         except _Stop:
             cut = stopped = True
         conn.set_progress_handler(None, 0)
@@ -395,7 +409,7 @@ def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, dead
         if capped or _filled(conn, seen, limit, per_kind):
             cut = True
         else:
-            conn.set_progress_handler(lambda: 1 if stop() else 0, PROGRESS_STEPS)
+            conn.set_progress_handler(lambda: 1 if stop() else 0, ROW_STEPS)
             try:
                 cut = _trigram(conn, chunks, max(tri, key=len), kinds, injected, grade, each, limit) or cut
             except _Stop:
@@ -407,7 +421,14 @@ def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, dead
         lo, hi = grades
         grade = {i: g for i, g in grade.items() if lo <= g <= hi}
     hits = _rank(conn, grade, score, limit=limit, per_kind=per_kind)
-    return Result(_with_snippets(conn, hits, chunks, phrase), asof, cut, False, None)
+    # 발췌는 마감까지만 — 넘으면 발췌 없이 행을 낸다(행이 발췌보다 앞선다, 이슈 #20443)
+    conn.set_progress_handler(lambda: 1 if late() else 0, ROW_STEPS)
+    try:
+        hits = _with_snippets(conn, hits, chunks, phrase, lambda *a: each(*a, until=late))
+    except _Stop:
+        pass
+    conn.set_progress_handler(None, 0)
+    return Result(hits, asof, cut, False, None)
 
 
 def _ids(ids):
@@ -447,26 +468,32 @@ def _has_all(col, chunks):
     return " AND ".join(parts), args
 
 
-def _short_fields(conn, ids, chunks):
+def _short_fields(each, ids, chunks):
     """`ids` 마다 (제목에 있음, 본문에 있음, 어디든 있음) — 한 글자 덩어리 `chunks` 를 글자 그대로. 계산은
-    SQLite 안에서 하고, 제목·본문에 있으면 diff 는 읽지 않는다."""
+    SQLite 안에서 하고, 제목·본문에 있으면 diff 는 읽지 않는다. 마감에 끊기면(`each` 가 `_Stop`) 받은 데까지를 낸다
+    → (결과, 끊겼나)."""
     t, ta = _has_all("title", chunks)
     b, ba = _has_all("body", chunks)
     d, da = _has_all("diff", chunks)
     sql = (f"SELECT id, {t}, {b}, CASE WHEN ({t}) OR ({b}) THEN 1 ELSE {d} END"
            f" FROM doc WHERE id IN ({_ids(ids)})")
-    return {i: (bool(x), bool(y), bool(z))
-            for i, x, y, z in conn.execute(sql, (*ta, *ba, *ta, *ba, *da))}
+    got = {}
+    try:
+        each(sql, (*ta, *ba, *ta, *ba, *da), lambda r: got.__setitem__(r[0], (bool(r[1]), bool(r[2]), bool(r[3]))))
+    except _Stop:
+        return got, True
+    return got, False
 
 
-def _grade_short(conn, grade, score, short, in_title, in_body):
+def _grade_short(grade, score, short, in_title, in_body, each):
     """한 글자 덩어리로 등급을 다시 매긴다 — 그 열에 FTS 덩어리와 한 글자 덩어리가 모두 있어야 그 열의 등급이다.
-    어디에도 없으면 뺀다. 원문을 읽는 일이라 지금 순위로 앞선 `SHORT_K` 개만 보고 나머지는 뺀다 → 뺐으면 참."""
+    어디에도 없으면 뺀다. 원문을 읽는 일이라 지금 순위로 앞선 `SHORT_K` 개만 보고 나머지는 뺀다. 마감에 끊기면 확인하지
+    못한 것도 뺀다 → 뺐으면 참."""
     order = sorted(grade, key=lambda i: (grade[i], score.get(i) or 0.0, -i))
     look, rest = order[:SHORT_K], order[SHORT_K:]
     for i in rest:
         del grade[i]
-    got = _short_fields(conn, look, short)
+    got, broke = _short_fields(each, look, short)
     for i in look:
         t, b, a = got.get(i, (False, False, False))
         if i in in_title and t:
@@ -477,7 +504,7 @@ def _grade_short(conn, grade, score, short, in_title, in_body):
             grade[i] = 3
         else:
             del grade[i]
-    return bool(rest)
+    return bool(rest) or broke
 
 
 _TOK = re.compile(r"\w+")
@@ -596,8 +623,8 @@ def _trigram(conn, chunks, probe, kinds, injected, grade, each, need):
     # 19ms → 6.4ms) — 비용은 후보 글의 바이트다
     cond, args = _like_all(lit)
     where = (f"kind IN ({','.join('?' * len(kinds))})" + ("" if injected else " AND injected = 0"))
-    found, checked = [], 0
-    while checked < len(cand) and len(found) < need and checked < TRI_CHECK:
+    found, checked = 0, 0
+    while checked < len(cand) and found < need and checked < TRI_CHECK:
         batch = cand[checked:checked + TRI_BATCH]
         checked += len(batch)
         ok = set()
@@ -611,11 +638,12 @@ def _trigram(conn, chunks, probe, kinds, injected, grade, each, need):
             each("SELECT rowid FROM fts_word WHERE fts_word MATCH ? AND rowid BETWEEN ? AND ?",
                  (_phrase(c), min(ok), max(ok)), lambda r: hit.add(r[0]))
             ok &= hit
-        found += [i for i in batch if i in ok]
-    more = more or checked < len(cand)
-    for i in found:
-        grade[i] = 4
-    return more
+        # 묶음마다 바로 적는다 — 다음 묶음에서 끊기면(`_Stop`) 이미 확인한 행을 잃지 않게(이슈 #20443 리뷰)
+        for i in batch:
+            if i in ok:
+                grade[i] = 4
+                found += 1
+    return more or checked < len(cand)
 
 
 def _rank(conn, grade, score, *, limit, per_kind):
@@ -659,7 +687,7 @@ def _probes(chunks, phrase=None):
     return ([phrase] if phrase else []) + list(chunks) + [t for c in chunks for t in re.findall(r"\w+", c)]
 
 
-def _with_snippets(conn, hits, chunks, phrase=None):
+def _with_snippets(conn, hits, chunks, phrase=None, each=None):
     """보이는 행에만 스니펫 — 본문(없으면 diff)에서 구(있으면), 그다음 첫 덩어리의 자리. 맞은 자리 둘레의 창만 SQLite 가
     잘라 준다(`instr(lower(…))` — 대소문자는 ASCII 만 접으니, 못 찾으면 글 머리 창이다)."""
     if not hits:
@@ -673,7 +701,12 @@ def _with_snippets(conn, hits, chunks, phrase=None):
            f" WHERE key IN ({','.join('?' * len(hits))})),"
            " z AS MATERIALIZED (SELECT key, h, lower(h) AS lt FROM y)"
            f" SELECT key, substr(h, max(1, p - {SNIP_BEFORE}), {SNIP_SPAN}) FROM (SELECT key, h, {pos} AS p FROM z)")
-    texts = dict(conn.execute(sql, (*[h.key for h in hits], *probes)))
+    args = (*[h.key for h in hits], *probes)
+    texts = {}
+    if each is None:
+        texts = dict(conn.execute(sql, args))
+    else:                                       # 마감을 보며 — 끊기면 `_Stop` 이 부르는 쪽으로 간다
+        each(sql, args, lambda r: texts.__setitem__(r[0], r[1]))
     out = []
     for h in hits:
         text = texts.get(h.key) or ""

@@ -189,7 +189,7 @@ def test_digest_counts_a_demand_kind_set_to_digest_incl_night_rows(conn, emits):
     _held(conn, "merge_fail", 1, at="2026-10-21T02:00:00", gate="quiet")     # 이상 갈래는 낮 묶음이 아니다 — 안 센다
     tick.check_notice_digest(conn, now="2026-10-21T12:00:00", emit_fn=emits.append_kw)
     assert len(emits) == 1
-    assert emits[0]["title"] == "알림 4건" and emits[0]["body"] == "판 밖 발사 3 · 머지 1"
+    assert emits[0]["title"] == "알림 4건" and emits[0]["body"] == "바로 띄움 3 · 머지 1"
 
 
 def test_digest_runs_for_an_explicit_digest_kind_even_when_notices_are_sent(conn, emits):
@@ -199,7 +199,7 @@ def test_digest_runs_for_an_explicit_digest_kind_even_when_notices_are_sent(conn
     _held(conn, "spawn", 1, at="2026-10-21T10:00:00")
     _held(conn, "chain_done", 1, at="2026-10-21T02:00:00", gate="quiet")   # 통지가 이제 폰에 간다 — 밤사이 몫
     tick.check_notice_digest(conn, now="2026-10-21T12:00:00", emit_fn=emits.append_kw)
-    assert [(e["title"], e["body"]) for e in emits] == [("알림 1건", "판 밖 발사 1")]
+    assert [(e["title"], e["body"]) for e in emits] == [("알림 1건", "바로 띄움 1")]
 
 
 def test_digest_where_leaves_out_kinds_overridden_away_from_digest(conn, emits):

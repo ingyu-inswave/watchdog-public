@@ -59,6 +59,8 @@ import recheck     # 다시 챙길 날(이슈 #20147) — 표준 라이브러리
 import repo_jobs  # 저장소 선언 작업 해석·`command` 일 처리기(이슈 #1155)
 import repos
 import reserve     # 장부의 기다림과 이슈 행 예약 가운데 무엇이 깨우나(이슈 #20018) — reserve 는 batch 를 모른다
+import usagescan  # 토큰 사용량 모으기(이슈 #20436) — 카탈로그 `usage-scan` 의 러너
+import usageshare  # 토큰 사용량 팀에 보내기(이슈 #20436 판 4) — 카탈로그 usage-share 의 러너
 import retention  # 보관 자리 측정(이슈 #2325) — retention 은 잡 상태를 읽을 때만 batch 를 함수 안에서 부른다
 import secretary         # 조수 새벽 교체(이슈 #20111)
 import secretary_ledger  # 조수 판정(이슈 #20111) — 표준 라이브러리만 싣는다
@@ -283,6 +285,25 @@ CATALOG = {
         "run": "retention_measure",
         "seed": [("*", "03:50")],
     },
+    # 토큰 사용량 모으기(이슈 #20436 판 2) — 대화 기록을 이어 읽어 `usage.db` 에 시간 칸 합계로 쌓는다(`usagescan`). 읽기만
+    # 하고 크기·mtime 이 같은 파일은 열지 않아 한 회차가 짧아서 켜진 채 심는다. 매시 :50 인 까닭: 개인 플러그인의 :20·:40 칸과
+    # 04:00 백업·04:10 잡 임시 비우기를 피한다. 03:50 은 보관 자리 크기 재기와 겹치지만 둘 다 idle 입출력이라 괜찮다. `run` 은
+    # 자식 유닛으로 던지고 즉시 돌아온다(usagescan 머리말).
+    "usage-scan": {
+        "name": "토큰 사용량 모으기",
+        "action": "command",
+        "run": "usage_scan",
+        "seed": [("*", f"{h:02d}:50") for h in range(24)],
+    },
+    # 토큰 사용량 팀에 보내기(이슈 #20436 판 4) — 설정 `usage.team_share` 가 「합계를 보냄」일 때만 오늘을 넣은 31일의 날짜별 합계를
+    # 팀 서버에 올린다(`usageshare`). 설정 공장값이 「보내지 않음」이라 켜진 채 심어도 아무것도 나가지 않는다. :00 인 까닭: 매시 :50
+    # 사용량 모으기가 띄운 셈이 보통 10분 안에 끝난 뒤다(`batch.timer` 가 10분 격자라 :55 는 못 쓴다). 하루 세 번이면 낮 동안의 팀 칸이 몇 시간 안에 맞는다.
+    "usage-share": {
+        "name": "토큰 사용량 팀에 보내기",
+        "action": "command",
+        "run": "usage_share",
+        "seed": [("*", "09:00"), ("*", "13:00"), ("*", "19:00")],
+    },
     # 조수 새벽 교체(이슈 #20111) — 조수에게 원장을 갱신하고 다음 세대로 넘기라는 글을 넣는다. 꺼져 있으면 원장으로 새
     # 세대를 띄우고, 조수를 안 쓰는 관제소에서는 아무것도 안 한다. 세션 잡이 아니라 command 다 — 교체는 조수가 자기 턴에서 한다.
     # 04:30 인 까닭: 사람이 안 쓰는 때이고 03:50 크기 재기와 개인 플러그인의 새벽 칸(04:00·04:10·매시 :20·:40)을 피한다.
@@ -498,6 +519,8 @@ RUNNERS = {
     "dispose_digest": disposition.run_batch,
     "dispose_sample": disposition.run_sample_batch,
     "retention_measure": retention.run_batch,
+    "usage_scan": usagescan.run_batch,
+    "usage_share": usageshare.run_batch,
     "secretary_renew": secretary.run_batch,
     "stale_sweep": stalesweep.run_batch,
 }
@@ -2248,6 +2271,11 @@ def run_due(now=None):
     안 나갔다"를 알아챌 장치가 없으면 조용한 미실행이 몇 주씩 쌓인다(I3)."""
     now = now or tracker._now()
     _ensure_plugin_jobs()
+    try:
+        import plugin_registry
+        plugin_registry.report_held()   # 멈춰서 건너뛴 플러그인(이슈 #20434) — 싣기가 끝난 뒤에 알린다
+    except Exception as e:                                  # noqa: BLE001 — 알림이 잡 발사를 막으면 안 된다
+        print(f"[batch] 건너뛴 플러그인을 못 알렸다: {e}", file=_sys.stderr, flush=True)
     conn = tracker.connect()
     try:
         # 코드로 뒤늦게 들어온 카탈로그 항목의 잡을 세운다(이슈 #164).
@@ -2845,8 +2873,12 @@ def settle_closed_issue_decisions(now=None):
     빠진다 — `issue-close` 게이트처럼 `issues._carry_decisions` 로 자식에 이월하면
     살릴 수 있지만, 이월 사본은 살아 있는 이슈에 붙어 **자식 이슈 이름으로 깨움 push 가
     새로 나간다**. 알림이 늘어나는 변경이라 사용자 확정 전에는 하지 않는다(이슈 #570
-    결정 로그). 라이브에서 이 갈래에 걸린 행은 0건이다(2026-09-15 실측)."""
+    결정 로그). 라이브에서 이 갈래에 걸린 행은 0건이다(2026-09-15 실측).
+
+    **팀으로 올린 이슈의 옛 결정은 기한을 기다리지 않고 이월한다**(이슈 #20431) — 올리기가 이미 맞추지만
+    (`teampromote.settle_moved`), 그 자리가 깨졌거나 그 전에 올린 이슈에 남은 행은 여기가 줍는다."""
     import decisions as dmod  # 지연 import — apply_decision_defaults 와 같은 이유
+    import teampromote        # 지연 import — teampromote 가 함수 안에서 이 모듈을 부른다
     now_dt = _parse_now(now or tracker._now())
     limit = _dt.timedelta(minutes=DECISION_AUTO_MINUTES)
     confirmed = expired = 0
@@ -2857,6 +2889,11 @@ def settle_closed_issue_decisions(now=None):
                 continue
             if not tracker.is_mine(conn, row["issue_id"]):  # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
                 continue
+            moved = teampromote.promoted_to(conn, row["issue_id"])
+            if moved is not None:      # 팀으로 올린 이슈 — 짝이 있는 결정은 확정도 만료도 아니고 이월이다(이슈 #20431)
+                teampromote.settle_moved(conn, row["issue_id"], moved)
+                if tracker.get_decision(conn, row["id"])["state"] != "open":
+                    continue
             has_issue = tracker.get(conn, row["issue_id"]) is not None
             if row["notified_at"]:
                 if not _decision_deadline_passed(row, now_dt,
@@ -3520,8 +3557,8 @@ def push_waiters(conn):
 
 
 def slot_waiters(conn):
-    """판 밖 발사 대기 이슈(id 순, 이슈 #768 spec §7-2, 컨트롤러 룰링 F1a) —
-    `판밖발사`·`wait:slot` 을 둘 다 달고, state 가 open 이고, size 가 S 이고,
+    """바로 띄우기 자리 대기 이슈(id 순, 이슈 #768 spec §7-2, 컨트롤러 룰링 F1a) —
+    `판밖발사`·`요청발사` 중 하나와 `wait:slot` 을 달고, state 가 open 이고, size 가 S 이고,
     owner 가 비어 있고, 세션이 한 번도 안 붙은 것.
 
     hold·보관은 **그 상태인 동안만** 뺀다 — 결정이 답해져 open 으로 돌아오거나
@@ -3537,9 +3574,8 @@ def slot_waiters(conn):
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM issue_task WHERE state='open' AND is_req=0" + arch + mine + " ORDER BY id",
         (arch_day,))]
-    want = {issues.SPAWN_TAG, tracker.WAIT_SLOT_TAG}
     return [r for r in rows
-            if want <= set((r["tags"] or "").split(","))
+            if tracker.WAIT_SLOT_TAG in (r["tags"] or "").split(",") and issues._is_spawned(r)
             and r["size"] == "S" and not (r["owner"] or "")
             and not tracker.sessions_for(conn, r["id"])
             and not launchgate.block(conn, r, by="event")]
@@ -3582,7 +3618,7 @@ def resume_on_slot(now=None):
                                            tracker.WAIT_SLOT_TAG):
                 continue                   # 다른 tick 이 먼저 집었다
             line = issues._spawn_fire(conn, tracker.get(conn, row["id"]),
-                                      "판 밖 발사 재개")
+                                      "요청 발사 재개" if issues._is_asked(row) else "판 밖 발사 재개")
             lines.append(f"#{row['id']} {line}")
             if line.startswith("launched"):
                 launched += 1

@@ -300,11 +300,13 @@ def handle_mark(payload):
 
 def mark_status():
     """GET /inbox/mark → 열린 묶음과 그 안 마크 수(`web/mark.js` 알약). 없으면 n=0. 관제소 담당자가 따로 있는
-    콘솔(팀원)이면 `keeper` 가 참이다 — 메모 상자가 마크는 담당자에게 안 간다고 말한다(이슈 #20110 판단 52)."""
-    import screensend  # 함수 안 — screensend 는 issues 를 거쳐 이 모듈을 싣는다
+    콘솔(팀원)이면 `keeper` 가 참이다 — 메모 상자가 마크는 담당자에게 안 간다고 말한다(이슈 #20110 판단 52). 팀에 든 콘솔이면 찍은
+    마크가 갈 곳 `to` 와 보낼 마크 묶음 `batch` 도 든다(이슈 #20442, `markbatch.mark_status`)."""
+    import markbatch   # 함수 안 — 둘 다 issues 를 거쳐 이 모듈을 싣는다
+    import screensend
     conn = tracker.connect()
     try:
-        mate = {"keeper": True} if screensend.keeper(conn) else {}
+        mate = {**({"keeper": True} if screensend.keeper(conn) else {}), **markbatch.mark_status(conn)}
         g = open_mark_group(conn)
         if g is None:
             return {"group": None, "n": 0, **mate}
@@ -314,17 +316,25 @@ def mark_status():
         conn.close()
 
 
+_TEAM_PORTAL_PREAMBLE = ("[팀 포털 마킹] 아래 항목 하나가 팀 포털(EdgeSquare 빌드 서비스, `tools/build-service/`) 화면에 "
+                         "찍은 마크 하나다(화면 주소·자리 선택자·글·좌표). 팀 포털은 GitHub 로그인 세션이 있어야 열리니 "
+                         "라이브 포털 대신 개발 인스턴스나 픽스처로 같은 자리를 재현해 확인해라.\n\n")
+
+
 def mark_preamble(row):
     """마킹 묶음에서 나온 이슈의 발사 머리말 한 줄(없으면 ""). `issues.handle_session_launch` 가
     프롬프트 맨 앞에 붙인다 — 첫 발사(인박스)든 그 뒤 재발사(이슈 화면)든 같다.
 
     명령은 CLI 전체 경로로 적는다 — 세션의 PATH 에 bin 이 없다. 발사문이라 경로는 자리표시 `{wd_bin}` 이고
     실행기가 실행 직전에 채운다(이슈 #1153, `prompt_pieces` 머리말)."""
-    if is_team_mark_group(row):
+    sent = tracker.sent_src(row) if row else ""
+    if is_team_mark_group(row) or sent == "portal":
         # 팀 포털은 GitHub 로그인 세션이 있어야 열린다 — 세션이 라이브 포털을 찍으려 들지 않게 재현 자리를 정한다.
-        return ("[팀 포털 마킹] 아래 항목 하나가 팀 포털(EdgeSquare 빌드 서비스, `tools/build-service/`) 화면에 "
-                "찍은 마크 하나다(화면 주소·자리 선택자·글·좌표). 팀 포털은 GitHub 로그인 세션이 있어야 열리니 "
-                "라이브 포털 대신 개발 인스턴스나 픽스처로 같은 자리를 재현해 확인해라.\n\n")
+        return _TEAM_PORTAL_PREAMBLE
+    if sent == "mark":
+        # 팀원이 자기 콘솔에서 찍어 보낸 마크(이슈 #20442) — 그 주소는 팀원 콘솔의 것이라 이 콘솔에서 열면 다른 화면이거나 안 열린다.
+        return ("[화면 마킹 보내기] 아래 항목이 팀원이 자기 관제소 화면에 찍어 보낸 마크다(메모·화면·자리 선택자·글·좌표·첨부 그림). "
+                "팀원 콘솔의 화면이라 적힌 주소를 열지 말고, 첨부 그림과 선택자로 자기 관제소의 같은 화면을 찾아 확인해라.\n\n")
     if not is_mark_group(row):
         return ""
     wd = "{wd_bin}/watchdog"

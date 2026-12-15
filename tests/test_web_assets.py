@@ -42,6 +42,7 @@ STYLES = {"CSS": "shell.css",
           "TALK_CSS": "talk.css",               # 이슈 #2245 — 대화 면 흐름 줄 꼴·배치(talkview 페이지가 인라인)
           "MYMENU_CSS": "mymenu.css",           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
           "DASHBOARD_CSS": "dashboard.css",     # 이슈 #2386 — 대시보드 화면(dashboard_page 가 인라인)
+          "USAGE_CSS": "usage.css",             # 이슈 #20436 — 토큰 사용량 화면(usage_page 가 인라인)
           "REPOS_CSS": "repos.css",             # 이슈 #20028 — 저장소 화면(repos_page 가 인라인)
           "RULES_CSS": "rules.css",             # 이슈 #20293 — 규칙 화면(rules_page 가 인라인)
           "UPDATE_CSS": "update.css",           # 이슈 #20310 — 업데이트 화면(update_page 가 인라인)
@@ -60,11 +61,14 @@ STYLES = {"CSS": "shell.css",
           "PCS_CSS": "pcs.css",                 # 이슈 #20228 — 현황 PC 탭(pc_view.render_page 가 인라인)
           "SKYLINE_CSS": "skyline.css",         # 이슈 #20328 판 2 — 이슈 스카이라인(skyline_page.render_page 가 인라인)
           "PCSET_CSS": "pcset.css",             # 이슈 #20228 — 설정 「PC」 카드(settings_page.render_page 가 인라인)
+          "MYLINKS_CSS": "mylinks.css",      # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드(인라인)
           "SECRETARY_CSS": "secretary.css",     # 이슈 #20111 판 3 — 조수 머리 단추 표지·대화 고르기(셸 CSS 자산 뒤에 붙는다)
           "SECWIN_CSS": "secwin.css",           # 이슈 #20243 판 2 — 조수 창(셸 CSS 자산에 조수 CSS 뒤로 붙는다)
           "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
-ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
+ADDED = (
+    "MYLINKS_JS",        # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드
+    "WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
          "SESSIONCHAT_JS",      # 이슈 #769 — 이슈 화면 세션 대화 패널
          "BUSY_JS",             # 이슈 #20026 — 대화 화면 「작업 중」 판정(순수 함수, SESSIONCHAT_JS 앞 인라인)
@@ -75,8 +79,10 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "TALKLIST_JS",         # 이슈 #2348 — 대화 목록(거르기·더 보기·폰 길게 누르기 시트)
          "FLOW_JS",             # 이슈 #1082 — 작업 흐름(상세 패널·조각 갱신)
          "MARK_JS",             # 이슈 #1120 — 화면 마킹(상단 바 토글·오버레이)
+         "MARK_KEEPER_JS",      # 이슈 #20442 — 팀원 화면 마킹이 담당자에게(띠·메모 상자·알림, MARK_JS 뒤)
          "BAKE_JS",             # 이슈 #20110 — 지금 보이는 화면을 JPEG 로 굽기(wdBake)
          "SCREENSEND_JS",       # 이슈 #20110 — 화면 보내기 창(wdScreenSend, 굽기와 한 자산)
+         "DESKSET_JS",          # 이슈 #20433 — 설정 화면 「데스크톱 창」 카드(settings_page 가 인라인)
          "POPOUT_JS",           # 이슈 #20297 — 따로 창 열기·다시 붙이기(wdPopout)
          "DELEGATE_JS",         # 이슈 #1228 — 맡길 거리 맡기기·확인 줄·폰 줄 메뉴
          "DECIDE_JS",           # 이슈 #1326 — 결정 바로 답하기(모두 제안대로 유예·되돌리기·beacon)
@@ -156,6 +162,7 @@ ADDED = ("WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블�
          "SLOT_JS",             # 이슈 #20088 — 칸 모드 문서 머리(셸에 붙기·폼 wdslot=1·보일 때만 다시 싣기)
          "DESKBOOT_JS",         # 이슈 #20088 — 첫 진입 갈아타기(쿠키 없는 데스크톱 힌트 요청에만)
          "STATUSBAR_JS",        # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
+         "ISSUELOAD_JS",        # 이슈 #20268 — 이슈 목록 행의 그 이슈 몫 CPU 알약(flow_view.render_page 가 FLOW_JS 곁에 인라인)
          "PERF_JS",             # 이슈 #20163 — 현황 성능 탭 그리기(perf_view.render_page 가 인라인)
          "SKYLINE_JS",          # 이슈 #20328 판 2 — 이슈 스카이라인 그리기·목록 판·전광판(skyline_page.render_page 가 인라인)
          "PCS_JS",              # 이슈 #20228 — 현황 PC 탭 `o`·메뉴 1~4·한눈 줄 포커스(pc_view.render_page 가 인라인)와 설정 카드 판 `o`·`Esc`(settings_page 가 인라인)

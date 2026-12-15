@@ -15,6 +15,9 @@ const browser = await pw.chromium.launch(
 let missed = false;
 try {
   const page = await browser.newPage({ viewport: { width: a.width, height: a.height || 900 } });
+  // 관제소 데스크톱 창의 공장값은 탭 셸이다(이슈 #20433) — 셸로 갈아타면 화면이 iframe 속에 들어가 선택자가 안 맞는다. 화면 하나를 찍는
+  // 도구라 갈아타는 부트를 막고, 셸째 찍으려면 주소에 `desk=1` 을 단다.
+  if (!/[?&]desk=1(&|#|$)/.test(a.url)) await page.route(/\/assets\/deskboot/, (r) => r.abort());
   await page.goto(a.url, { waitUntil: 'load', timeout: 30000 });
   if (a.waitFor) await page.waitForSelector(a.waitFor, { timeout: 15000 });
   if (a.selector && !a.selectorTimeout && !a.fallbackViewport) {

@@ -21,7 +21,7 @@ def _node(js):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — deccard.js 동작 검사를 건너뛴다")
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 

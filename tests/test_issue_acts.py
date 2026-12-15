@@ -100,7 +100,7 @@ def test_head_handles_are_walked_on_phone_and_come_back_without_script(conn):  #
 
 def test_detail_act_icons_are_in_the_icon_table():
     assert {ic for _k, _n, ic in issues.DETAIL_ACTS} <= icon_scan._constant_icons()
-    assert [k for k, _n, _i in issues.DETAIL_ACTS] == ["talk", "pin", "go", "edit", "more", "set", "done"]
+    assert [k for k, _n, _i in issues.DETAIL_ACTS] == ["talk", "pin", "go", "close", "edit", "more", "set", "done"]
 
 
 # ── 지금 할 일 칸 — 줄의 주 동작 단추 ────────────────────────────────────

@@ -148,7 +148,9 @@ def test_g2_16_decision_graph_scrolls_instead_of_shrinking_on_phones():
 # ── SYS-F 설정 도움말의 백틱 ─────────────────────────────────────────────────
 
 def test_sys_f_settings_help_backticks_become_code_after_escaping():
-    html = settings_page._field(defaults.spec("launch.spawn_cap"), 2)
+    # 설명 문구는 쉬운 말로 자주 고치므로 시험이 든 글로 잰다(#20432 가 실제 문구를 고쳐 main 이 졌다, #20437).
+    spec = defaults.spec("launch.spawn_cap")._replace(help="자리가 없으면 `wait:slot` 으로 기다린다")
+    html = settings_page._field(spec, 2)
     assert "<code>wait:slot</code>" in html
     assert "`" not in html
 

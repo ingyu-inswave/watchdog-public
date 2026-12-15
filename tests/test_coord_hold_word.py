@@ -95,7 +95,7 @@ def test_head_has_the_new_words_and_no_launch(conn):
     _cid, fid = _frag(conn)
     line, fold, _out = nv.render_head_for(conn, fid, token="T")
     first = re.search(r'<span class="dg-f">(.*?)</span>', line).group(1)
-    assert first == diagnose.COORD_WAIT_FIRST == "보류 풀림 기다림 — 이슈 조정자가 띄울 조각"
+    assert first == diagnose.COORD_WAIT_FIRST == "보류 풀림 기다림 — 이슈 조정자가 띄울 하위 이슈"
     assert "스스로 승인했다" in line and "사람이 띄울 판" not in line
     assert "data-launch" not in line and "띄우기</button>" not in line
     assert fold == ""
@@ -113,7 +113,7 @@ def test_todos_row_opens_the_fragment_without_verdict_or_close(conn):
 
 def test_fragment_waiting_on_a_dep_has_no_launch_either(conn):
     cid, first = _frag(conn)
-    _cid, fid = _frag(conn, cid, title="뒤 조각")
+    _cid, fid = _frag(conn, cid, title="뒤 하위 이슈")
     assert tracker.add_dep(conn, fid, first) is None
     line, fold, _out = nv.render_head_for(conn, fid, token="T")
     assert "data-launch" not in line and "띄우기</button>" not in line and fold == ""
@@ -122,4 +122,4 @@ def test_fragment_waiting_on_a_dep_has_no_launch_either(conn):
 def test_issue_list_row_keeps_the_fragment_pill_and_is_not_my_turn(conn):
     cid, fid = _frag(conn)
     html = issues.issue_rows([dict(tracker.get(conn, fid))], "T", "/issues", coord_of={fid: cid})
-    assert f"조정 #{cid} 조각" in html and "대기 보류 풀림 기다림" in html and "내 차례 보류" not in html
+    assert f"조정 #{cid} 하위 이슈" in html and "대기 보류 풀림 기다림" in html and "내 차례 보류" not in html

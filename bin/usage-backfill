@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""usage-backfill — 대화 기록이 지워진 옛 회차의 합계를 usage.db 의 `old` 표에 한 번 채운다(이슈 #20436 판 2).
+
+    bin/usage-backfill [--dry-run] [--tracker ~/.watchdog/tracker.db] [--agmon ~/.agmon/data.db]
+
+대화 기록은 한 달쯤 뒤 지워져 그 앞 회차는 `usagescan` 이 못 센다. 그 회차의 세션 합계와 금액은 mangru 색인(개인 묶음)에만
+남아 있어 여기서 읽어 `old` 로 옮긴다. 같은 sid 는 덮어쓰니 다시 돌려도 같은 결과다.
+
+읽기만 하는 곳: 이슈 DB·색인 DB(`?mode=ro`). 쓰는 곳은 usage.db 의 `old` 하나이고, 스캔 잠금을 쥐고 쓴다(남이 쥐었으면 한 줄 찍고 0).
+`--dry-run` 은 아무것도 쓰지 않고 세기만 한다. mangru 를 import 하는 곳은 이 스크립트뿐이다(본체는 개인 묶음을 모른다)."""
+import argparse
+import glob
+import importlib.util
+import os
+import sqlite3
+import sys
+import tempfile
+
+# `tracker.connect()` 가 혹시 불려도 운영 DB 로 가지 않게 — 읽기 전용으로 여는 자리는 `--tracker` 로 따로 준다
+os.environ.setdefault("WATCHDOG_TRACKER_DB", os.path.join(
+    tempfile.gettempdir(), f"usage-backfill-{os.getpid()}", "tracker.db"))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+import config  # noqa: E402
+import sessionlist  # noqa: E402
+import transcript  # noqa: E402
+import usagescan  # noqa: E402
+import wdhome  # noqa: E402
+
+MANGRU = os.path.join(config.PERSONAL_SRC, "mangru", "ai_sessions.py") if config.PERSONAL_SRC else ""
+
+NO_ROW = "색인에 행 없음"
+NO_TOK = "토큰 없음"
+NO_SID = "세션 id 없음"
+
+
+def _open_ro(path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _load_provider(agmon):
+    """→ `f(sids) -> {sid: 색인 행}`. ccusage 덮어쓰기는 `kick=False` 로 — 읽다가 다시 세기를 띄우지 않는다."""
+    if not MANGRU or not os.path.isfile(MANGRU):
+        return None
+    place = os.path.dirname(MANGRU)
+    if place not in sys.path:
+        sys.path.insert(0, place)
+    spec = importlib.util.spec_from_file_location("usage_backfill_ai", MANGRU)
+    ai = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ai)
+    cc = getattr(ai, "ccusage_cost", None)
+    if cc is not None:
+        orig = cc.overlay
+        cc.overlay = lambda rows, *a, **k: orig(rows, *a, **{**k, "kick": False})
+    return lambda sids: ai.sessions_by_id(sids, db_path=agmon)
+
+
+def _at(mrow, created):
+    """`YYYY-MM-DDTHH:MM:SS` 한국 시간 — 색인의 마지막 활동(UTC), 없으면 회차 시작."""
+    k = sessionlist.utc_to_kst((mrow or {}).get("last_activity_at"))
+    if k is not None:
+        return k.strftime("%Y-%m-%dT%H:%M:%S")
+    return str(created).replace(" ", "T")[:19]
+
+
+def _tok(mrow, pre):
+    return [int(mrow.get(pre + k) or 0) for k in
+            ("input_tokens", "cache_creation_tokens", "cache_read_tokens", "output_tokens")]
+
+
+def _usd(usd, tok, unpriced):
+    """토큰이 있는데 금액이 0 이거나 단가를 못 찾은 모델이 들었으면 모른다(None) — 0달러로 두지 않는다."""
+    if usd is None:
+        return None
+    if any(tok) and (usd == 0 or unpriced):
+        return None
+    return float(usd)
+
+
+def row_of(sid, mrow, created):
+    """색인 행 → `old` 행. 토큰이 하나도 없으면 None."""
+    main, sub = _tok(mrow, ""), _tok(mrow, "sub_")
+    if not any(main) and not any(sub):
+        return None
+    unpriced = bool(mrow.get("cost_unpriced_models"))
+    return {"sid": sid, "at": _at(mrow, created), "model": mrow.get("model") or "",
+            "main_usd": _usd(mrow.get("estimated_cost_usd") or 0, main, unpriced),
+            "sub_usd": _usd(mrow.get("sub_cost_usd"), sub, unpriced) if "sub_cost_usd" in mrow else None,
+            "main_tok": main, "sub_tok": sub, "basis": mrow.get("cost_basis") or ""}
+
+
+def asked(tconn, uconn, root=None):
+    """물을 회차 → ([(sid, 시작)], 못 채운 수). 센 세션·대화 기록이 아직 있는 세션은 뺀다.
+    sid 가 빈 수리 행은 못 채운다(bg 앞 8자가 센 쪽에 없을 때만 센다)."""
+    counted = {r[0] for r in uconn.execute("SELECT sid FROM file")} if uconn else set()
+    prefixes = {s[:8] for s in counted}
+    if uconn:
+        prefixes |= {r[0] for r in uconn.execute("SELECT substr(sid, 1, 8) FROM old")}
+    on_disk = {os.path.basename(p)[:-6] for p in glob.glob(
+        os.path.join(glob.escape(root or transcript.projects_root()), "*", "*.jsonl"))}
+    on_disk_pre = {s[:8] for s in on_disk}
+    first, nosid = {}, set()
+    for r in tconn.execute("SELECT s.* FROM issue_session s JOIN issue_task t ON t.id = s.issue_id"
+                           " ORDER BY s.created, s.id"):
+        sid = r["claude_sid"] or ""
+        if sid:
+            if sid not in counted and sid not in on_disk:
+                first.setdefault(sid, r["created"])
+        elif r["bg_id"] and r["bg_id"][:8] not in prefixes | on_disk_pre:
+            nosid.add(r["bg_id"])
+    return sorted(first.items(), key=lambda x: (x[1], x[0])), len(nosid)
+
+
+def collect(tconn, uconn, provider, root=None):
+    """→ (채울 행들, 물은 수, {까닭: 수})."""
+    todo, nosid = asked(tconn, uconn, root)
+    got = provider([s for s, _ in todo]) if todo else {}
+    rows, why = [], {}
+    for sid, created in todo:
+        mrow = got.get(sid)
+        row = row_of(sid, mrow, created) if mrow else None
+        if row is not None:
+            rows.append(row)
+        else:
+            k = NO_ROW if not mrow else NO_TOK
+            why[k] = why.get(k, 0) + 1
+    if nosid:
+        why[NO_SID] = nosid
+    return rows, len(todo) + nosid, why
+
+
+def summary(asked_n, filled, why, dry):
+    miss = sum(why.values())
+    part = " · ".join(f"{k} {v}" for k, v in sorted(why.items())) or "없음"
+    return (f"옛 회차 채우기{'(쓰지 않음)' if dry else ''} — 물은 회차 {asked_n} · 채운 회차 {filled}"
+            f" · 못 채운 회차 {miss}({part})")
+
+
+def main(argv=None, provider=None):
+    ap = argparse.ArgumentParser(prog="usage-backfill")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--tracker", default=wdhome.path("tracker.db"))
+    ap.add_argument("--agmon", default=os.path.expanduser("~/.agmon/data.db"))
+    a = ap.parse_args(argv)
+    if provider is None:
+        provider = _load_provider(a.agmon)
+    if provider is None:
+        print("개인 묶음의 mangru 가 없어 채울 것이 없다 — 끝낸다")
+        return 0
+    held = None
+    if not a.dry_run:
+        held = usagescan._try_lock()
+        if held is None:
+            print("usage-backfill: 이미 도는 회차가 있다 — 끝낸다")
+            return 0
+    try:
+        tconn = _open_ro(a.tracker)
+        uconn = usagescan.open_ro() if a.dry_run else usagescan.connect()
+        try:
+            rows, n, why = collect(tconn, uconn, provider)
+            if not a.dry_run:
+                usagescan.import_old(uconn, rows)
+        finally:
+            tconn.close()
+            if uconn:
+                uconn.close()
+    finally:
+        if held:
+            held.close()
+    print(summary(n, len(rows), why, a.dry_run))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

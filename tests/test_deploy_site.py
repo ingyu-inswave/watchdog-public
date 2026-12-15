@@ -116,3 +116,18 @@ def test_deploy_refuses_site_toml_that_config_rejects(tmp_path):
     assert r.returncode != 0
     assert "깨졌다" in r.stderr and "cli_bin" in r.stderr
     assert dst.read_text(encoding="utf-8") == OTHER
+
+
+BAD_LINKS = ('[[links]]\nid = "ok"\nlabel = "멀쩡"\nurl = "https://192.0.2.1/"\n'
+             '[[links]]\nid = "x"\nlabel = "엑스"\nurl = "javascript:alert(1)?token=abc"\n')
+
+
+def test_deploy_warns_about_dropped_links_but_never_blocks(tmp_path):
+    """틀린 `[[links]]` 줄은 기동을 막지 않고 메뉴에서만 빠진다 — 배포는 가고, 한 줄로 알린다(이슈 #20434). 주소는 싣지 않는다."""
+    r, dst = _run(tmp_path, GOOD + BAD_LINKS)
+    assert r.returncode == 0, r.stderr
+    assert dst.read_text(encoding="utf-8") == GOOD + BAD_LINKS and "site_dirty=1" in r.stdout
+    [note] = [s for s in r.stderr.splitlines() if s.startswith("주의: 사이트 설정의 메뉴 링크")]
+    assert "1줄이 틀려" in note and "2번째 줄 엑스:" in note and "abc" not in note
+    r, _ = _run(tmp_path, GOOD)
+    assert "메뉴 링크" not in r.stderr

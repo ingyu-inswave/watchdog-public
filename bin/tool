@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""tool — 바깥 도구 문의 도구 토큰 관리와 문 부르기(이슈 #20434 판 2).
+
+    tool add <이름> --scope read|write       # 도구 토큰을 한 번만 찍는다
+    tool list
+    tool off <이름>
+    tool put-issue --key K "제목" [--body B | --body-file F] [--due YYYY-MM-DD] [--size S|M|L] [--url U]
+    tool notify "제목" [--body B] [--url U]
+
+관리 셋(add·list·off)은 공유 토큰(`bin/show` 와 같은 길)으로 부른다. 문 부르기 둘(put-issue·notify)은
+**도구 토큰**만 쓴다 — env `WATCHDOG_TOOL_TOKEN` 또는 `--token-file F`. 공유 토큰으로 대신하지 않는다.
+
+종료 코드: 0 성공 · 1 문이 거절했거나 닿지 못함(까닭 한 줄이 stderr) · 2 쓰는 법 오류."""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import config  # noqa: E402
+
+
+def _fail(code, obj, headers=None):
+    msg = obj.get("error", f"HTTP {code}") if isinstance(obj, dict) else str(obj)
+    if code == 429 and headers is not None and headers.get("Retry-After"):
+        msg += f" (Retry-After {headers.get('Retry-After')}초)"
+    print(msg, file=sys.stderr)
+    return 1
+
+
+def _send(path, *, data, headers, resolved):
+    """`(HTTP 코드, 사전, 응답 머리)`. 닿지 못하면 코드 0."""
+    base = resolved[1].rstrip("/")
+    try:
+        with config.cli_request("tool", path, data=data, method="POST", headers=headers, timeout=60,
+                                resolved=resolved) as r:
+            return r.status, json.loads(r.read().decode("utf-8", "replace") or "{}"), r.headers
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace").strip()
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            obj = {"error": raw[:300] or f"HTTP {e.code}"}
+        return e.code, obj, e.headers
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return 0, {"error": f"관제소에 닿지 못했다({base}): {e}"}, None
+
+
+def manage(action, form):
+    token, base = config.cli_token()
+    if not token:
+        return 0, {"error": "토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)"}, None
+    return _send(f"/api/tooltoken/{action}", data=urllib.parse.urlencode(form).encode("utf-8"),
+                 headers={}, resolved=(token, base))
+
+
+def door(end, payload, token):
+    """문 부르기 — 빈 토큰이라 `X-Watchdog-Token` 은 실리지 않는다."""
+    return _send(f"/api/tool/v1/{end}", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                 resolved=("", config.cli_base()))
+
+
+def _tool_token(token_file):
+    tok = ""
+    if token_file:
+        try:
+            with open(token_file, encoding="utf-8") as f:
+                tok = f.read().strip()
+        except OSError as e:
+            print(f"토큰 파일을 못 읽는다: {e}", file=sys.stderr)
+            return None
+    else:
+        tok = os.environ.get("WATCHDOG_TOOL_TOKEN", "").strip()
+    if not tok:
+        print("도구 토큰이 없다 — watchdog tool add 로 만든 값을 WATCHDOG_TOOL_TOKEN 에(또는 --token-file)", file=sys.stderr)
+        return None
+    return tok
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="tool", description="바깥 도구 문의 토큰 관리와 문 부르기")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("add", help="도구 토큰을 만든다(한 번만 보인다)")
+    a.add_argument("name")
+    a.add_argument("--scope", required=True, choices=("read", "write"))
+    sub.add_parser("list", help="도구 토큰 목록")
+    o = sub.add_parser("off", help="도구 토큰을 끈다")
+    o.add_argument("name")
+    pi = sub.add_parser("put-issue", help="바깥 도구가 이슈를 넣는다(같은 key 는 한 번만)")
+    pi.add_argument("title")
+    pi.add_argument("--key", required=True)
+    g = pi.add_mutually_exclusive_group()
+    g.add_argument("--body")
+    g.add_argument("--body-file")
+    pi.add_argument("--due")
+    pi.add_argument("--size", choices=("S", "M", "L"))
+    pi.add_argument("--url")
+    pi.add_argument("--token-file")
+    nt = sub.add_parser("notify", help="바깥 도구가 알림을 보낸다")
+    nt.add_argument("title")
+    nt.add_argument("--body")
+    nt.add_argument("--url")
+    nt.add_argument("--token-file")
+    return p
+
+
+def main(argv):
+    p = build_parser()
+    if len(argv) <= 1:
+        p.print_usage(sys.stderr)
+        return 2
+    if config.cli_wants_help(argv[1:]):
+        p.parse_args(argv[1:])   # argparse 가 도움말을 stdout 에 내고 0 으로 끝낸다
+    n = p.parse_args(argv[1:])
+    if n.cmd == "add":
+        code, obj, _h = manage("add", {"name": n.name, "scope": n.scope})
+        if code not in (200, 201):
+            return _fail(code, obj)
+        print(obj["token"])
+        print("지금만 보인다. 도구 설정에 넣어라 — 다시 볼 수 없다", file=sys.stderr)
+        return 0
+    if n.cmd == "list":
+        code, obj, _h = manage("list", {})
+        if code != 200:
+            return _fail(code, obj)
+        for t in obj.get("tools", []):
+            print("  ".join((t["name"], t["scope"], "켜짐" if t.get("on") else "꺼짐", str(t.get("last_at") or "-"),
+                             f"이슈 {t.get('today_issues', 0)}", f"알림 {t.get('today_notes', 0)}")))
+        return 0
+    if n.cmd == "off":
+        code, obj, _h = manage("off", {"name": n.name})
+        if code != 200:
+            return _fail(code, obj)
+        print(f"껐다 {n.name}")
+        return 0
+    body = n.body
+    if n.cmd == "put-issue" and n.body_file:
+        try:
+            with open(n.body_file, encoding="utf-8") as f:
+                body = f.read()
+        except OSError as e:
+            print(f"본문 파일을 못 읽는다: {e}", file=sys.stderr)
+            return 2
+    tok = _tool_token(n.token_file)
+    if tok is None:
+        return 2
+    if n.cmd == "put-issue":
+        payload = {"key": n.key, "title": n.title}
+        for k, v in (("body", body), ("due", n.due), ("size", n.size), ("url", n.url)):
+            if v:
+                payload[k] = v
+        code, obj, h = door("issues", payload, tok)
+        if code not in (200, 201):
+            return _fail(code, obj, h)
+        print(f"#{obj['id']} 새로 넣었다" if obj.get("created") else f"#{obj['id']} 이미 있다(상태 {obj.get('state')})")
+        return 0
+    payload = {"title": n.title}
+    for k, v in (("body", n.body), ("url", n.url)):
+        if v:
+            payload[k] = v
+    code, obj, h = door("notify", payload, tok)
+    if code != 200:
+        return _fail(code, obj, h)
+    print("알렸다")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

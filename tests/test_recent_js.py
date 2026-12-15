@@ -19,6 +19,7 @@ function mk(tag){ return {tag: tag, kids: [], appendChild: function(c){ this.kid
 var added = [];
 var top = {querySelector: function(){ return {textContent: '이슈'}; }, getAttribute: function(){ return ''; },
            appendChild: function(c){ added.push(c); }};
+var window = {};
 var document = {querySelector: function(){ return top; }, createElement: mk};
 var location = new URL('http://h/issues');
 """
@@ -31,7 +32,8 @@ def _run(saved):
     with open(os.path.join(WEB, "recent.js"), encoding="utf-8") as fh:
         src = fh.read()
     js = (_STUB % json.dumps(json.dumps(saved, ensure_ascii=False)) + src
-          + "\nvar chips = added.length ? added[0].kids.filter(function(k){ return k.className === 'rchip'; }) : [];"
+          + "\nvar chips = added.length ? added[0].kids.flatMap(function(k){ return k.className === 'rfirst' ? k.kids : [k]; })"
+          ".filter(function(k){ return k.className === 'rchip'; }) : [];"
           "\nconsole.log(JSON.stringify({chips: chips.map(function(k){ return [k.href, k.textContent]; }),"
           " saved: JSON.parse(box['wd.recent'])}));")
     p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)

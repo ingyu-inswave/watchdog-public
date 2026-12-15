@@ -378,8 +378,10 @@ def test_shared_fields_match_server():
 
 # relay_client.lan_login_target 의 `POST /login-code` — 사용자가 직접 주소에서 `/lan-login` 을 열 때만 내는 일회용 로그인
 # 코드 받기다(이슈 #20219 판 2). 이슈 쓰기가 아니라 로그인이고, 그 함수 하나로만 허용한다.
+# usageshare._call 은 토큰 사용량 팀 칸의 `POST /usage`·`POST /usage/clear` 다(이슈 #20436 판 4). 이슈 쓰기가 아니라
+# 자기 사용량 올리기·지우기이고, 그 감싸개 하나로만 허용한다.
 WRITE_ALLOWED = {"teampush.py": None, "teampromote.py": None, "teamsync.py": {"remote_first", "api"},
-                 "relay_client.py": {"lan_login_target"}}
+                 "relay_client.py": {"lan_login_target"}, "usageshare.py": {"_call"}}
 
 
 def _imports(tree, module):
@@ -459,6 +461,6 @@ def test_server_requests_only_via_teamapi():
                 bad_writes.append(f"{path}:{line}")
         if _reads_teamapi_address(tree) and _loads_urllib_request(tree):
             raw_callers.append(base)
-    assert not bad_writes, (f"GET 아닌 서버 요청은 teampush·teamsync.remote_first·teampromote·relay_client.lan_login_target 만 낸다: "
+    assert not bad_writes, (f"GET 아닌 서버 요청은 teampush·teamsync.remote_first·teampromote·relay_client.lan_login_target·usageshare._call 만 낸다: "
                             f"{bad_writes}")
     assert raw_callers in ([], ["teamapi.py"]), f"teamapi 밖에서 urllib.request 로 서버를 부른다: {raw_callers}"

@@ -307,7 +307,7 @@ _UNREACH = {}                       # (이슈 id, sha1(본문)) → (monotonic, 
 # 회차가 있는 이슈의 까닭 줄(결정 22, 표식 없음)이 읽는 「자동 길이 띄우지 못하고 남긴 로그」 머리 — 2026-11-05 `add_log`
 # 호출 grep 으로 다시 모았다(spec 은 사본에서 센 목록이라 구현 때 다시 모으라고 했다). 「띄우기 실패」는 실패 줄 몫이라 뺀다.
 AUTO_MISS_HEADS = (
-    "[프리플라이트 차단]", "[재발사 차단]", "[발사 자리 거절]", "[발사 실패]", "[발사 차단]", "[판 밖 발사 실패]",
+    "[프리플라이트 차단]", "[재발사 차단]", "[발사 자리 거절]", "[발사 실패]", "[발사 차단]", "[판 밖 발사 실패]", "[요청 발사 실패]",
     "[결정 재개 안 함]", "[결정 재개 보류]", "[결정 재개 실패]", "[결정 재개 대기]",
     "[push 재개 보류]", "[push 재개 실패]", "[push 재개 끔]", "[push 재개 대기]",
     "[머지 재개 보류]", "[머지 재개 실패]", "[머지 수리 보류]", "[머지 수리 미발사]", issues.BACKSTOP_TAG,
@@ -1220,7 +1220,7 @@ def _coord_head(got, ctx, *, token, fr):
                 r = own
             n = f'{r["n"]}회차 ' if r.get("n") else ""
             if own is None and sid is not None and sid != issue["id"]:
-                n = f"조각 #{sid} {n}"          # 조정 세션 없이 조각 세션만 돈다 — 누구 세션인지 적는다
+                n = f"하위 이슈 #{sid} {n}"          # 조정 세션 없이 조각 세션만 돈다 — 누구 세션인지 적는다
             what = f"지금 할 일 없음 — {n}세션이 돌고 있다" + (f' · {r["run"]}' if r.get("run") else "")
             go = _talk(issue["id"])
         elif issue.get("state") == "done":
@@ -1238,8 +1238,54 @@ def _coord_head(got, ctx, *, token, fr):
 
 
 def render_line(got, *, token, frag=""):
-    """머리 한 줄 — `_render_line` 에 떠 있는 메뉴 「지금 할 일」 칸의 대상 표식(`mark_go`)을 단다. 상세 쪽과 조각이 같은 표식을 낸다."""
-    return mark_go(_render_line(got, token=token, frag=frag))
+    """머리 한 줄 — `_render_line` 에 떠 있는 메뉴 「지금 할 일」 칸의 대상 표식(`mark_go`)을 단다. 상세 쪽과 조각이 같은 표식을 낸다.
+    나를 기다리는 받은 요청이면(`got["rq"]`) 「띄우기」 옆에 「안 하고 닫기」가 선다(이슈 #20442 판단 26·27) — 표식은 `mark_go` 뒤에 달아 주 동작이 되지 않는다."""
+    return close_slot(mark_go(_render_line(got, token=token, frag=frag)), got, token)
+
+
+# ── 안 하고 닫기(이슈 #20442 판단 26·27·30) ─────────────────────────────────────
+# 나를 기다리는 받은 요청(`issues.recv_waiting` — 화면 보내기·마킹 요청·팀 포털 마킹 요청)의 머리 줄 단추 칸에 「띄우기」 옆에 서는 접이다. 누르면 그 자리에
+# 까닭 칸과 「안 하고 닫기」·「취소」가 서고(`.go:has(>details.rq-close[open])` 가 그동안 「띄우기」를 가린다, web/idhead.css) 닫으면 「절단」으로 닫고 그
+# 이슈에 머문다. 접이 안에 `<div>` 를 두지 않는다 — `mark_go` 가 단추 칸을 첫 `</div>` 까지로 읽는다. 폰의 「이 화면」 칸이 같은 손잡이를 누른다(`CLOSE_PACT`).
+CLOSE_PACT = 'data-pact="id-close"'
+CLOSE_LABEL = "안 하고 닫기"
+CLOSE_ICON = "do_not_disturb_alt"
+
+
+def recv_facts(conn, iid):
+    """`_prep` 이 머리 줄 재료에 싣는 값 — 나를 기다리는 받은 요청이면 `{"portal": 닫으면 「처리함」이 될 팀 포털 마크 수}`, 아니면 None.
+    읽다 터지면 None — 「안 하고 닫기」 하나가 머리 줄을 죽이지 않는다."""
+    try:
+        row = tracker.get(conn, iid)
+        if row is None or not issues.recv_waiting(conn, iid):
+            return None
+        import teammarks      # 늦은 import — 합류하지 않은 콘솔은 쓰지 않는다
+        return {"portal": len(teammarks.marks_of_issue(row)) if tracker.sent_src(row) == "portal" else 0}
+    except Exception as e:                              # noqa: BLE001
+        print(f"[next_view] 받은 요청 읽기 실패(#{iid}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return None
+
+
+def close_slot(html, got, token):
+    """머리 줄 `html` 의 단추 칸 끝에 「안 하고 닫기」 접이를 단다. 받은 요청이 아니거나 단추 칸이 없으면 글자 그대로."""
+    rq = got.get("rq")
+    i = html.find(_GO_START)
+    if not rq or i < 0:
+        return html
+    j = html.find("</div>", i)
+    iid = int(got["issue"]["id"])
+    said = (f'<span class="s">닫으면 팀 포털의 마크 {int(rq["portal"])}개도 「처리함」이 된다</span>' if rq["portal"] else "")
+    box = (f'<details class="rq-close"><summary class="btn sm ghost nx-b" {CLOSE_PACT} data-pact-name="{CLOSE_LABEL}"'
+           f' data-pact-icon="{CLOSE_ICON}"' + ui.tip("이 요청을 하지 않고 닫는다 — 절단으로 닫고 까닭은 이슈 기록에 남는다")
+           + f'>{ui.icon(CLOSE_ICON)} {CLOSE_LABEL}</summary>'
+           f'<form class="rq-form" action="{ui.addr(f"/issues/{iid}/state")}" method="post">'
+           + ui.hidden("token", token) + ui.hidden("state", "done") + ui.hidden("end", "절단") + ui.hidden("was", "open")
+           + ui.hidden("stay", "1") + ui.hidden("back", "/issues")
+           + f'<label for="rq-why-{iid}">안 하는 까닭 <span class="s">안 적어도 된다. 보낸 사람도 이 이슈에서 본다</span></label>'
+           f'<input id="rq-why-{iid}" name="why" type="text" maxlength="{issues.WHY_MAX}" autocomplete="off">{said}'
+           f'<span class="rq-g"><button type="submit" class="btn sm">{CLOSE_LABEL}</button>'
+           '<button type="button" class="btn sm ghost" data-rq-cancel>취소</button></span></form></details>')
+    return html[:j] + box + html[j:]
 
 
 # ── 「지금 할 일」 칸(이슈 #20111 판 4, 시안 결정 47) ─────────────────────────────
@@ -1406,6 +1452,7 @@ def _prep(conn, iid, *, now=None, seen_override=None, look="", fresh=False, meas
         return None, ""
     seen = got.get("seen") if seen_override is None else seen_override
     got["band_fail"] = _band_fail_rids(conn, iid, now)
+    got["rq"] = recv_facts(conn, iid)
     look = look if look in issues.LOOKS else ""
     # `look=pf` — 서버가 누른 순간 잰 값이 그린 값과 달랐다. 캐시를 믿지 않고 다시 잰다: 첫 그림은 「확인 중」이고
     # 조각(`fresh&look`)이 늦게 잰다. 첫 그림은 여전히 재지 않는다(`measure` 는 부른 쪽 값, 상세는 False). 리뷰 Important 2

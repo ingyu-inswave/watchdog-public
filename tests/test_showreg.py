@@ -7,6 +7,7 @@ import http.server
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -434,6 +435,33 @@ def test_port_reregistered_from_other_folder_gets_new_key(tmp_path, conn):
         assert second["key"] != first["key"] and second["workdir"] == os.path.realpath(b)
         assert showreg.get(conn, first["key"]) is None and showreg.lookup(first["key"]) is None
         assert showreg.check_live(second) == ""
+    finally:
+        _stop(proc)
+
+
+def test_swap_key_db_error_does_not_fail_the_registration(tmp_path, conn, monkeypatch, capsys):
+    """열쇠 갈이는 옛 등록이 이미 바뀌고 커밋된 뒤다 — 내 링크 갈이의 DB 오류가 등록을 실패시키면 안 된다(이슈 #20434)."""
+    import mylinks
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    port = _free_port()
+    proc = None
+    try:
+        proc = _serve(port, a)
+        first, _ = showreg.register(conn, f"http://127.0.0.1:{port}/", issue=1, title="A", session="",
+                                    now="2026-12-08T10:00:00")
+        _stop(proc)
+        proc = _serve(port, b)
+
+        def boom(*_a):
+            raise sqlite3.OperationalError("database is locked")
+        monkeypatch.setattr(mylinks, "swap_key", boom)
+        second, existing = showreg.register(conn, f"http://127.0.0.1:{port}/", issue=2, title="B", session="",
+                                            now="2026-12-08T10:00:00")
+        assert existing is False and second["replaced"] == first["key"]
+        assert showreg.get(conn, second["key"]) is not None
+        assert "database is locked" in capsys.readouterr().err
     finally:
         _stop(proc)
 

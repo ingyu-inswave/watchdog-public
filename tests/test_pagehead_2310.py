@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
+import flow_view  # noqa: E402
 import ui  # noqa: E402
 from helpers import inline_assets  # noqa: E402
 from test_shell_2308 import PHONE_TOUCH, PW, _blocks, _decls, _rule, needs_browser  # noqa: E402
@@ -127,12 +128,19 @@ function head(){
     .map((e) => [e.className.split(' ')[0], R(e)]).filter((x) => x[1].w > 0);
   const hit = (a, c) => a.w > 0 && c.w > 0 && a.l < c.r - .5 && c.l < a.r - .5 && a.t < c.b - .5 && c.t < a.b - .5;
   const cs = getComputedStyle(top), de = document.documentElement;
-  return { over: de.scrollWidth - de.clientWidth, top: R(top), h1: R(h1), sub: sub && R(sub), lh: parseFloat(getComputedStyle(h1).lineHeight),
+  /* 머리 칸끼리 겹침(이슈 #20441) — 잘려 안 보이는 칩은 세지 않고, 보이는 칩은 상자 안에 통째로 있어야 한다 */
+  const kids = [...top.children].map((e) => [e.className.split(' ')[0] || e.tagName, R(e)]).filter((x) => x[1].w > 0 && x[1].h > 0), pairs = [];
+  kids.forEach((x, i) => kids.slice(i + 1).forEach((y) => { if (hit(x[1], y[1])) pairs.push(x[0] + '×' + y[0]); }));
+  const box = top.querySelector('.recents'), bb = box && R(box);
+  const chips = box && [...box.querySelectorAll('.rchip')].map((a) => { const r = R(a);
+    return r.t >= bb.b ? (a.closest('[inert]') ? 'out' : 'out-but-focusable') : r.r <= bb.r + .5 && !a.closest('[inert]') ? 'in' : 'cut'; });
+  return { pairs, chips, h1full: h1.scrollWidth <= h1.clientWidth, over: de.scrollWidth - de.clientWidth, top: R(top), h1: R(h1), sub: sub && R(sub), lh: parseFloat(getComputedStyle(h1).lineHeight),
     subAlign: sub && getComputedStyle(sub).textAlign, seen: Object.fromEntries(seen), side: [cs.paddingLeft, cs.paddingRight],
     hits: seen.filter((x) => hit(x[1], R(h1)) || (sub && hit(x[1], R(sub)))).map((x) => x[0]) };
 }
 const W = { phone: PHONE, m640: { viewport: { width: 640, height: 800 } }, m900: { viewport: { width: 900, height: 800 } },
             m1280: { viewport: { width: 1280, height: 800 } } };
+const TABS_W = [768, 1024, 1180, 1280, 1440, 1920];
 const R = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
 const fab = (page) => page.evaluate(() => {
   const q = (s) => document.querySelector(s), R = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
@@ -157,6 +165,8 @@ const slide = (page, sel) => page.evaluate((sel) => {
   }, 350));
 }, sel);
 try {
+  for (const w of TABS_W) { const { ctx, page } = await open('tabs', { viewport: { width: w, height: 800 } });
+    await page.waitForTimeout(100); out.head['tabs_' + w] = await page.evaluate(head); await ctx.close(); }
   for (const name of Object.keys(P)) for (const [k, o] of Object.entries(W)) {
     const { ctx, page } = await open(name, o); out.head[name + '_' + k] = await page.evaluate(head); await ctx.close(); }
   /* 폰 떠 있는 메뉴(이슈 #20111 판 3) — 탭으로 펴고 닫기, 뒤로 가기, 칸 누름, 누른 채 밀기 */
@@ -199,6 +209,9 @@ def run(tmp_path_factory):
         kw = {"active": "/code", "subtitle": LONG_S, "acts": ACTS}
         pages = {"long": ui.page(LONG_T, BODY, **kw), "short": ui.page("코드", BODY, active="/code", subtitle="가 · 나"),
                  "nosub": ui.page("코드", BODY, active="/code"), "panel": ui.page(LONG_T, BODY, chrome=False, **kw)}
+        # 이슈 화면 머리 — 탭 넷과 「안 정함」, 최근 칩이 한 줄에 선다(이슈 #20441)
+        pages["tabs"] = ui.page("이슈", BODY, active="/code", subtitle="고정 7 · 내 차례 0 · 진행 중 7 · 예약 5",
+                                head_tabs=flow_view.tabs_html({}, "work"), head_end=flow_view.unpicked_link(None, 12, "", 2))
         ui.set_mine(("/", "/issues", "/code"))
         pages["mine"] = ui.page(LONG_T, BODY, **kw)
         ui.set_mine(())
@@ -228,6 +241,19 @@ def test_title_stays_on_one_line_and_nothing_overlaps(run, name, w):
     assert abs(m["h1"]["h"] - m["lh"]) < 1 and m["h1"]["w"] > 30
     if m["sub"]:
         assert m["sub"]["h"] < 24                                      # 부제도 한 줄
+
+
+@needs_browser
+@pytest.mark.parametrize("w", [768, 1024, 1180, 1280, 1440, 1920])
+def test_tabbed_head_keeps_the_title_and_drops_chips_whole(run, w):
+    """탭이 선 머리(이슈 #20441) — 자리가 모자라면 최근 칩이 통째로 빠지고(키보드에서도 빠진다) 제목은 다 보이며 어느 칸도 안 겹친다."""
+    m = run["head"][f"tabs_{w}"]
+    assert m["over"] == 0 and m["pairs"] == [] and m["h1full"] and m["h1"]["w"] > 30
+    assert set(m["chips"]) <= {"in", "out"} and m["chips"] == sorted(m["chips"])      # 앞 칩부터 남는다
+    if w == 1920:
+        assert m["chips"] == ["in"]                                   # 「이슈」 칩은 지금 화면 이름과 같아 안 선다
+    if w == 1180:
+        assert "out" in m["chips"]                                     # 모자란 폭을 실제로 잰다
 
 
 @needs_browser

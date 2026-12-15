@@ -531,6 +531,61 @@ def test_other_issues_stay_where_they_were(desk):
     assert (steward_ids, sorted(triage_ids)) == (want, want) and steward.has_work(desk)[0]
 
 
+PORTAL_SRC = ("web", tracker.PORTAL_MARK_HEAD + "carol")
+
+
+def test_marks_and_portal_requests_are_received(desk):
+    """화면 마킹 보내기(만든 사람이 남)와 팀 포털 마킹 요청(내 콘솔이 지었다)은 화면 보내기와 같이 받은 요청이다 — 보낸 사람은 포털이면 찍은 사람이다."""
+    import flow
+    mark, portal = 153, 154
+    _screen_send(desk, mark, "alice", src=tracker.MARK_SEND_SRC)
+    _screen_send(desk, portal, "bob", src=PORTAL_SRC)
+    own_mark = _screen_send(desk, 155, "bob", src=tracker.MARK_SEND_SRC)         # 내가 보낸 마킹은 받은 것이 아니다
+    local = tracker.create(desk, "내 콘솔이 지은 포털 요청", size="S", src=PORTAL_SRC)
+    assert flow.received(desk) == {REQ: "alice", mark: "alice", portal: "carol", local: "carol"} and own_mark not in flow.received(desk)
+    assert _picked(desk) == ([own_mark], [own_mark])                                # 받은 것은 저절로 안 고르고, 내가 보낸 것만 후보다
+    assert [tracker.sent_src(tracker.get(desk, i)) for i in (REQ, mark, portal, own_mark)] == ["screen", "mark", "portal", "mark"]
+    assert tracker.sent_src({"src_kind": "web", "src_detail": "새 이슈 판"}) == "" and tracker.sender_of(tracker.get(desk, mark)) == "alice"
+    tracker.add_session(desk, portal, "i154x1", claude_sid=SID, bg_id="b0000002")      # 첫 세션이 붙으면 끝난다
+    assert portal not in flow.received(desk)
+
+
+def test_a_refused_request_goes_up_to_the_keeper(member):
+    """서버가 안 받아 개인 이슈로 남은 보낸 요청은 팀으로 올릴 때 담당이 관제소 담당자다 — 보통 이슈는 올린 사람이다."""
+    for src in (tracker.SCREEN_SEND_SRC, tracker.MARK_SEND_SRC):
+        iid = tracker.create(member, "남은 요청", size="S", src=src)
+        assert json.loads(teampromote._create_body(member, iid, op_id="x", promoted_from=iid))["fields"]["assignee"] == "bob"
+    plain = tracker.create(member, "보통 이슈", size="S", src=("web", "새 이슈 판"))
+    assert json.loads(teampromote._create_body(member, plain, op_id="y", promoted_from=plain))["fields"]["assignee"] == "alice"
+    kept = tracker.create(member, "담당이 있다", size="S", src=tracker.MARK_SEND_SRC)
+    member.execute("UPDATE issue SET assignee='alice' WHERE id=?", (kept,))
+    member.commit()
+    assert json.loads(teampromote._create_body(member, kept, op_id="z", promoted_from=kept))["fields"]["assignee"] == "alice"
+
+
+def test_closing_a_waiting_request_stops_it(member, monkeypatch):
+    """못 닿아 올라갈 차례에 선 보낸 요청을 닫으면 올라가지 않는다. 보통 팀 이슈는 닫아도 올라가고, 서버에 이미 만든 줄은 마저 올린다."""
+    api = team_fixture.FakeApi(monkeypatch)
+    pid = tracker.project_get(member, "watchdog")["id"]
+    with LiveConsole() as c:
+        sent = _send(c, "/issues/new", TO)[1]["issue"]
+    marked = tracker.create(member, "마킹 요청", size="S", projects=[pid], assignee="bob", src=tracker.MARK_SEND_SRC)
+    plain = tracker.create(member, "보통 팀 이슈", size="S", projects=[pid], assignee="bob")
+    half = tracker.create(member, "만들다 만 요청", size="S", projects=[pid], assignee="bob", src=tracker.MARK_SEND_SRC)
+    member.execute("UPDATE team_pending SET new_id=999 WHERE issue_id=?", (half,))
+    assert {r[0] for r in _rows(member, "SELECT issue_id FROM team_pending")} == {sent, marked, plain, half}
+    for iid in (sent, marked, plain, half):
+        tracker.update(member, iid, state="done")
+    api.on("POST", "/issues", 201, {"issue": _new_issue(id=151, title="보통 팀 이슈")})
+    api.calls.clear()
+    teamsync.mark_up(member)
+    teampromote.auto_pending(member)
+    assert [json.loads(c[2])["fields"]["title"] for c in api.calls if c[:2] == ("POST", "/issues")] == ["보통 팀 이슈"]
+    left = {r[0] for r in _rows(member, "SELECT issue_id FROM team_pending")}
+    assert not left & {sent, marked}                                  # 닫은 요청은 줄도 지워졌다
+    assert half not in left or any(c[1] == "/issues/999" for c in api.calls)       # 서버에 이미 만든 줄은 마저 올린다
+
+
 def test_received_is_about_me_and_ends_with_the_first_session(desk):
     def ids():
         return [r[0] for r in _rows(desk, "SELECT id FROM issue_task WHERE " + tracker.received_clause(desk, "issue_task.id"))]
@@ -620,9 +675,11 @@ def test_sending_the_picture_again_does_not_attach_it_twice(conn, monkeypatch):
 
 def test_mark_status_tells_a_member_console(member):
     """마킹 메모 상자의 한 줄(판단 52) — 담당자가 따로 있는 콘솔에만 선다."""
-    assert inbox.mark_status() == {"group": None, "n": 0, "keeper": True}
+    got = inbox.mark_status()
+    assert {k: got[k] for k in ("group", "n", "keeper", "to")} == {"group": None, "n": 0, "keeper": True, "to": "keeper"}
     _pull(member, _keeper("alice"))
-    assert inbox.mark_status() == {"group": None, "n": 0}
+    got = inbox.mark_status()
+    assert (got["to"], got["batch"]["state"], "keeper" in got) == ("inbox", "idle", False)
 
 
 # ── 끝에서 끝 — 하위 프로세스로 띄운 시험 팀 서버 ─────────────────────────────

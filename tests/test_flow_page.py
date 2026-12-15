@@ -1205,3 +1205,11 @@ def test_page_and_fragment_pass_the_wait_prefs(monkeypatch):
     tracker.setting_set(conn, "issues.order_age", "new")
     conn.close()
     assert "→ 최근 것 · " in fv.render_list_fragment("TOK")
+
+
+def test_이슈_상세_끝에_그_이슈의_토큰_사용량_링크():
+    """이슈 상세 끝 — 토큰 사용량 화면의 그 이슈 상세(처음부터의 합)로 간다(이슈 #20436). 번호가 아니면 링크가 없다."""
+    import flow_view
+    html = flow_view.usage_link(2481)
+    assert 'href="/usage?issue=2481&amp;days=all"' in html and flow_view.USAGE_GO in html and "data_usage" in html
+    assert flow_view.usage_link(None) == "" and flow_view.usage_link("x1") == ""

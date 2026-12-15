@@ -281,6 +281,9 @@
        붙기도 안 붙기도 한다), 로그인이 끊겼으면 로그인 화면이다. 거절이면 행을 되살리고 「서버가 받지 않았다 — 행을
        되살렸다」(`o.why(거절 화면 HTML)` 이 글을 내면 그 글), 연결이 끊겼으면 「보내지 못했다 — 행을 되살렸다」(o.onFail). 보냈으면 o.onSent(how) — how 'timer'|'now'|'beacon'.
        기다리는 중에 다른 defer 가 오면 앞 것은 그 자리에서 보낸다(되돌리기 기회는 마지막 하나 — 토스트는 하나다).
+       앞서 보낸 것의 실패 알림은 이 규칙을 타지 않는다(이슈 #2312) — 기다리는 것의 토스트 위쪽에 실패 글 한 줄(`.nx-fail`, 여럿이면
+       마지막 것)을 더하고 남은 초·되돌리기는 그대로 둔다. 기다리던 것이 나가거나 되돌려지면 그 실패 글만 제 토스트로 한 번 더 선다
+       (폰을 안 보던 사이의 실패를 놓치지 않게). 그 사이 새 defer 가 오면 실패 글은 새 토스트로 옮겨 간다.
        기다리는 중에 화면을 떠나면(visibilitychange hidden·pagehide) sendBeacon 으로 바로 보내고, 토스트를 되돌리기 없는
        o.sentText(기본 「이미 보냈다」)로 바꾼다 — 돌아와서 누른 되돌리기가 아무 일도 안 하는 거짓말을 막는다. beacon 은 답을
        못 받으므로 거절을 알 수 없다(onSent 는 보낸 것으로 부른다). 브라우저가 beacon 을 안 받으면(상한 64KB 는 하나가 아니라 나가는 중인
@@ -316,6 +319,7 @@
   /* dying: 문서가 내려가는 중(pagehide) — 보통 fetch 를 걸어도 살아남지 못한다 */
   function send(p,how,dying){
     if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
+    if(how!=='beacon'&&p.failText&&toastEl&&toastEl===p.el)toast(p.failText);   /* 기다리는 동안 붙은 앞 것의 실패 글(이슈 #2312) */
     if(how==='beacon'){   /* beacon 은 답을 못 받는다 — 모두 바로 보낸다 */
       p.posts.forEach(beam);
       var mine=toastEl&&toastEl===p.el;
@@ -368,11 +372,20 @@
     if(!ok&&sent.length)text=PART;
     if(p.o.back)text=text.replace('행을 되살렸다',function(){return p.o.back;});
     p.restore();
-    toast(text);
+    /* 다른 것이 기다리는 중이면 그 토스트를 걷지 않는다 — 걷으면 toast() 가 그것을 바로 보내 되돌리기를 잃는다(이슈 #2312) */
+    if(pend&&pend!==p&&toastEl&&toastEl===pend.el)note(pend,text);else toast(text);
     if(p.o.onFail)p.o.onFail({sent:sent,left:p.posts,refused:!!refused});
+  }
+  /* 기다리는 것의 토스트에 실패 글 한 줄 — 위쪽에 서서 단추 자리를 밀지 않는다(CSS `.nx-fail-on`). 둘째 실패는 같은 줄을 바꾼다 */
+  function note(p,text){
+    p.failText=text;var n=p.noteEl;
+    if(!n){n=document.createElement('span');n.className='nx-fail';n.setAttribute('role','alert');
+      p.el.insertBefore(n,p.el.firstChild||null);p.el.classList.add('nx-fail-on');p.noteEl=n;}
+    n.textContent=text;
   }
   function defer(form,o){
     o=o||{};
+    var carry=pend&&pend.failText&&toastEl&&toastEl===pend.el?pend.failText:'';   /* 앞 것에 붙어 있던 실패 글은 새 토스트로 옮긴다 */
     if(pend)send(pend,'now');
     var row=o.row||form.closest('[data-swipe-l],[data-swipe-r]');
     var p={at:Date.now(),posts:o.posts||[{action:form.action,data:new URLSearchParams(new FormData(form))}],o:o,done:false,
@@ -383,8 +396,10 @@
     toast(text,function(){
       if(p.done)return;p.done=true;clearTimeout(p.timer);if(pend===p)pend=null;
       p.restore();if(o.onUndo)o.onUndo();
+      if(p.failText)toast(p.failText);
     },text.indexOf('{s}')>=0?Date.now()+T.undo:0,o.now?function(){now(p);}:null);
     p.el=toastEl;
+    if(carry)note(p,carry);
     return p;
   }
   /* 지금 보내기 — 보냈으면 참. 이미 나갔거나(시간 만료·떠남) 되돌렸거나 첫 누름 직후면 아무것도 안 한다 */

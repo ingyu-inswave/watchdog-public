@@ -37,7 +37,7 @@ import urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import cli_request, cli_token  # noqa: E402
 
-USAGE = "usage: coord-launch <조각N>"
+USAGE = "usage: coord-launch <하위 이슈 번호>"
 # 관제소는 발사까지 한 요청 안에서 한다(원격에 세션을 띄운다). 그 전에 끊고 다시 부르면 아직 안 보이는
 # 첫 세션 곁에 둘째가 뜰 수 있어 넉넉히 기다린다.
 TIMEOUT_SEC = 60
@@ -73,7 +73,7 @@ def main(argv):
         # 시간이 넘었으면 끊은 쪽이 이 스크립트라 관제소는 아직 띄우는 중일 수 있다.
         late = isinstance(getattr(e, "reason", e), TimeoutError)
         return cannot_ask(f"관제소에 닿지 못했다({base}): {e}"
-                          + (" — 관제소가 아직 띄우는 중일 수 있다. 조각 이슈의 세션을 확인한 뒤 "
+                          + (" — 관제소가 아직 띄우는 중일 수 있다. 그 하위 이슈의 세션을 확인한 뒤 "
                              "다시 불러라" if late else ""))
     text = raw.decode("utf-8", "replace")
     try:

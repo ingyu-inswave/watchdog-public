@@ -1829,16 +1829,49 @@
   /* owed — 새 기동의 `*` 변경. 지금 못 새로 읽으면 칸에 나눈다(쓰던 글은 몇 시간도 남는다). 유예 중이거나 보내는 중인 것이 있으면 그것부터
      기다린다 — `fresh.js` 는 밀기의 유예를 바쁨으로 안 봐서, 나누면 앞 칸이 스스로 다시 받아 되돌릴 틈이 사라진다 */
   function sweep(){
-    var pen=false, held=false, wait=false, leave=stale||nologin, going=leave, busy=going&&dialogOn(), ev=owed;
+    if(off&&!cardOn())off=null;
+    var pen=false, held=false, wait=false, leave=stale||nologin, going=leave||!!off, busy=going&&dialogOn(), ev=owed;
     clearTimeout(sweepT);sweepT=0;
-    tabs.forEach(function(t){
+        tabs.forEach(function(t){
       t.pen=losing(t);
       pen=pen||t.pen;held=held||(leave&&(writing(t)||unsent(t)));busy=busy||t.loading;wait=wait||t.posts>0||(going&&pending(t));
     });
-    if(leave&&!held&&!busy&&!wait){ try{ sessionStorage.setItem(AUTO, 'desk'); }catch(e){} location.reload(); return; }
+    if(off&&!off.sent&&!busy&&!wait)part();
+    if(leave&&!off&&!held&&!busy&&!wait){ try{ sessionStorage.setItem(AUTO, 'desk'); }catch(e){} location.reload(); return; }
     if(ev&&!wait){ owed=null; share(ev); }
     draw();
-    if(pen||leave)sweepT=setTimeout(sweep, TICK_MS);
+    if(pen||leave||off)sweepT=setTimeout(sweep, TICK_MS);
+  }
+
+  /* ── 한 화면씩으로 바꾸기(이슈 #20433) — 설정 칸의 카드(`web/deskset.js`)가 부른다. 새로 읽기와 같은 것(보내는 중·싣는 중·유예 중인 답·열린
+     창)을 기다렸다가, 떠나면 사라질 쓰던 글이 있으면 한 번 묻고, 카드가 값을 남긴 뒤(`save`) 카드의 주소로 떠난다. 물렀으면 아무것도 남기지
+     않는다(`back`). 칸 기록은 지우지 않는다 — 이 창에서 탭으로 되돌리면 열어 둔 칸이 다시 선다.
+     off — {to: 떠날 주소(경로 접두까지), win·doc: 부른 카드의 창과 문서, save: 값을 남기고 되었나를 돌려주는 함수, back: 물렀을 때 부를 함수, sure: 버려도 된다고 답한 칸 id, sent: 남기는 중} ── */
+  var off=null, ASK_SINGLE={q:'쓰던 글이 있는 칸이 있다 — 한 화면씩으로 바꾸면 그 글이 사라질 수 있다', yes:'바꾸기', no:'그대로 두기'};
+  D.single=function(o){
+    off=o?{to:o.to, win:o.win, doc:o.win.document, save:o.save, back:o.back, sure:[], sent:false}:null;
+    sweep();
+  };
+  /* 부른 카드가 아직 그 칸에 있나 — 기다리는 사이에 칸이 다른 화면으로 가거나 닫히면 카드의 save 는 답이 없다. 그대로 두면 바꾸기도 새로 읽기도
+     끝나지 않으니 없던 일로 한다. 칸이 옮겨 가도 contentWindow 는 같은 것이라 문서까지 견준다 */
+  function cardOn(){ return tabs.some(function(t){ var w=win(t); return !!w&&w===off.win&&w.document===off.doc; }); }
+  /* 떠나면 잃는 글이 있는 칸 — `beforeunload` 의 판정과 같다(닫은 화면 보내기 창에 남은 글은 이 창에 적혀 있어 잃지 않는다) */
+  function lost(){ return tabs.filter(function(t){ return writing(t)&&losing(t); }); }
+  function part(){
+    var o=off, pens=lost();
+    if(pens.some(function(t){ return o.sure.indexOf(t.id)<0; })){
+      ask(function(){ o.sure=pens.map(function(t){ return t.id; }); sweep(); }, function(){ if(off===o){ off=null; o.back(); } }, ASK_SINGLE);
+      return;
+    }
+    o.sent=true;
+    o.save().then(function(ok){
+      if(off!==o)return;
+      off=null;
+      if(!ok)return;
+      /* 버리기로 한 칸은 먼저 뺀다 — 두면 그 화면의 `beforeunload` 로 브라우저가 한 번 더 묻는다. 남기는 사이에 새로 쓰기 시작한 칸은 두어 묻게 한다 */
+      tabs.forEach(function(t){ if(o.sure.indexOf(t.id)>=0&&t.frame)t.frame.remove(); });
+      location.replace(o.to);          /* 위층 주소는 늘 `desk=1` 을 달아(`topOf`) 같은 주소일 수 없다 — 문서를 새로 읽는다 */
+    });
   }
 
   /* ── 셸 긴 대기(판단 15·33·38) — `fresh.js` 의 loop 와 같은 약속(`/fresh?since=&boot=&wait=1`, 보이고 포커스가 있을 때만)을 창에 하나만 쥔다.
@@ -2567,9 +2600,9 @@
     if(!b||!b.classList.contains('desk'))return;
     target=norm((b.getAttribute('data-desk-target')||'/').split('#')[0]+location.hash);   /* 조각(`#L10`·`#dec`)은 서버에 안 간다 — 여기서 잇는다 */
     brand=document.title;
-    /* 셸은 설치형 앱 창·고운 포인터·폭 768 이상에서만 선다 — 하나라도 아니면 지금 화면으로 한 번 갈아탄다(갈림길 2) */
+    /* 셸은 고운 포인터·폭 768 이상에서만 선다(앱 창이든 브라우저 탭이든, 결정 20433.1) — 하나라도 아니면 지금 화면으로 한 번 갈아탄다(갈림길 2) */
     var fit=false;
-    try{ fit=matchMedia('(display-mode: standalone)').matches&&matchMedia('(pointer:fine)').matches&&innerWidth>=768; }catch(e){ fit=false; }
+    try{ fit=matchMedia('(pointer:fine)').matches&&innerWidth>=768; }catch(e){ fit=false; }
     if(!fit){
       var x=new URL(base()+target, location.origin);
       x.searchParams.set('desk','0');
