@@ -37,13 +37,14 @@ function still(s){
 /* 자기 명령을 기다리며 턴을 닫은 하위 작업이 상한 안에 있나(이슈 #20124 판단 10) — 그동안 그 기록은 안 늘어 60초 신호로는 못 본다 */
 function waits(bg, t, L){ return (bg || []).some(function(x){ return x.kind === 'agent' && known(x.wait) && t - x.wait < L.bg; }); }
 
-/* s = 서버 신호 `data-sig`(kind, sub, row, turn, ended, tools, subs, ref, bg)에 화면이 아는 것을 더한 것 — bgs 도는 작업의 요약
+/* s = 서버 신호 `data-sig`(kind, sub, row, turn, ended, tools, subs, ref, bg, held)에 화면이 아는 것을 더한 것 — bgs 도는 작업의 요약
      (`WDTalkBg.sum(bg)`, 없거나 모르면 null — 그때는 이름 없는 글이다),
      t 지금, ok 응답을 기다리기 시작한 때(대개 마지막 응답), lost 끊겼다(그때 lostT), back 탭에 돌아온 뒤 지난 밀리초(응답이 오면
      null)와 떠난 때 backT, card 지금 줄 자리에 질문 카드가 섰다(늦은 카드는 kind 가 card 가 아니다), text 서버가 그린 지금 글.
    돌려주는 것 — kind 판정한 종류(끊김·불러오는 중·카드가 이긴 뒤의 값), w·wt 첫 낱말과 거기 붙는 시간, rest 부제의 뒤 글, d·ds 데스크톱
      설명과 시간(d 가 비고 tool 이 있으면 도구 이름과 명령), tail 흐름 끝 글, ph 글 칸 안내(빈 글이면 지금 안내 그대로), tone 색,
-     bgw 이름을 아는 작업을 기다린다(흐름 끝은 글 대신 「기다리는 중 · 이름」 단추라 tail 이 빈다).
+     bgw 이름을 아는 작업을 기다린다(흐름 끝은 글 대신 「기다리는 중 · 이름」 단추라 tail 이 빈다), held 턴을 끝냈고 다음 회차가
+     보류다(이슈 #20467 — 일하는 세션이 아니지만 지금 줄은 이 판정의 글을 쓴다).
    모양 shape — prog(점과 테: 60초 안에 나아가는 것을 봤다), alive(찬 점: 살아 있다는 답은 왔다), open(빈 고리: 확인하지 못한다),
      me(호박: 내가 답할 것), rest(흐린 점), 빈 글(점 없음).
    move 되풀이 움직임, left 그 움직임이 저절로 서야 할 때까지 남은 밀리초, beat 응답이 올 때 한 번 번진다,
@@ -52,7 +53,7 @@ function waits(bg, t, L){ return (bg || []).some(function(x){ return x.kind === 
 function judge(s, lim){
   var L = lim || LIM, net = s.t - s.ok, k = s.kind, returned = known(s.back);
   var o = {kind: k, w: '', wt: '', rest: '', d: '', ds: '', tail: '', ph: '', tone: '', shape: '', tool: null,
-           work: false, turn: false, bgw: false, quiet: false, lost: false, late: false, move: false, beat: false, left: 0};
+           work: false, held: false, turn: false, bgw: false, quiet: false, lost: false, late: false, move: false, beat: false, left: 0};
   function set(w, shape, tone, d){ o.w = w; o.shape = shape; o.tone = tone; o.d = d || s.text || ''; return o; }
   if (s.lost || (returned ? s.back >= NET.lost - NET.ask : net >= NET.lost)) {
     o.kind = 'unknown'; o.lost = true; o.ph = '상태를 모른 채 보낸다';
@@ -73,6 +74,15 @@ function judge(s, lim){
      단계 글(「n회차를 끄는 중」)이 그대로이고, 도는 아이콘은 그 줄 몫이다 */
   if (k === 'frelay') return set('새 세션으로 넘기는 중', 'alive', 'ok');
   if (k === 'frelay_fail') return set('띄울 차례', 'rest', '');
+  /* 끝내고 다음 회차에 넘긴 세션(이슈 #20467) — 이슈가 다음 회차를 붙들어 두었고(`held`, 서버 `sessionchat.held_why`) 본 세션의 턴이
+     닫혔으면 「끝남」이다. 남은 백그라운드 작업이 등록부를 busy·shell 로 붙들어도 「아래 작업이 끝나기를 기다리는 중」이라 하지 않는다 —
+     그 결과를 받을 회차는 이미 끝났고, 사람이 기다리는 줄 알고 글을 보내면 끝난 세션이 맥락을 통째 다시 읽는다. 멈추는·끄는 중과
+     멈춤(`sub`)은 사람이 한 일이라 그 글이 이긴다. 데스크톱 지금 줄도 이 판정을 쓴다(`held` — 서버 글로 돌아가지 않게) */
+  if (s.held && !s.sub && (k === 'idle' || k === 'shell' || (k === 'busy' && known(s.ended) && !(known(s.turn) && s.turn > s.ended)))) {
+    o.held = true; o.rest = '다음 회차 보류: ' + s.held; o.ph = '보내면 이 세션이 다시 깨어난다 — 다음 회차는 관제소가 띄운다';
+    if (known(s.ended)) o.ds = '끝난 지 ' + sec(still(s) - s.ended);
+    return set('끝남', 'rest', '', o.rest);
+  }
   if (k === 'idle') return set('쉬는 중', 'rest', '');
   if (k === 'gone') return set('종료됨', 'rest', '');
   var launch = k === 'waking' ? '깨우는 중' : k === 'relay' ? '다음 회차 뜨는 중' : '';

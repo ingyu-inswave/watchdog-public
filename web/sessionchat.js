@@ -2241,7 +2241,7 @@ function bind(root){
     return n;
   }
   /* 일하는 세션은 아이콘 자리에 상태 점이 선다 — 도는 고리 그림이 서 있으면 고장으로 읽힌다(이슈 #20026 판단 15) */
-  function nowIcon(wd, o){ return o.kind === 'loading' ? icon('sync') : o.work || wd.mark ? MARK : wd.icon ? icon(esc(wd.icon)) : ''; }
+  function nowIcon(wd, o){ return o.kind === 'loading' ? icon('sync') : o.work || o.held || wd.mark ? MARK : wd.icon ? icon(esc(wd.icon)) : ''; }
   function textHtml(t){ return '<span class="txt">' + esc(t) + '</span>'; }
   function toolHtml(name, cmd){ return '<span class="tn">' + esc(name) + '</span><code class="cmd">' + esc(cmd) + '</code>'; }
   function srvD(wd){ return wd.tool ? toolHtml(wd.tool, wd.cmd) : textHtml(wd.text); }
@@ -2254,7 +2254,7 @@ function bind(root){
   }
   /* 지금 줄을 판정에 맞춘다 — 일하는 세션과 불러오는 중만 바꾸고 나머지는 서버가 그린 글이다. 바뀐 칸만 쓴다 */
   function nowSync(n, o){
-    var wd = n.wd, ours = o.work || o.kind === 'loading', word = ours ? o.w : wd.word, tone = ours ? (o.tone || 'idle') : wd.tone;
+    var wd = n.wd, ours = o.work || o.held || o.kind === 'loading', word = ours ? o.w : wd.word, tone = ours ? (o.tone || 'idle') : wd.tone;
     var d = !ours ? srvD(wd) : o.d || !o.tool ? textHtml(o.d) : toolD(wd, o.tool);
     var ic = nowIcon(wd, o), key = [tone, word, ic].join('\n');
     if (n.wdK !== key) {

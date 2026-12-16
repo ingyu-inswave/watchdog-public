@@ -288,3 +288,34 @@ def test_limit_subtitle_reads_the_case_tail():
         return [r.shape, r.tone, B.subtitle(r, 7, '').filter(Boolean).join(' · ')]; })));""")
     assert got == [["rest", "", "계정 한도 · 00:00 깨움 · #7"], ["rest", "", "로그인 끊김 · 계정 바뀌면 깨움 · #7"],
                     ["me", "warn", "계정 한도 · 00:00 풀림 · #7"]]
+
+
+# 이슈 #20467 캡처 — #2522 2회차가 17:15 에 턴을 끝내고 인계했는데(다음 회차는 계정 여유 대기) 하위 작업이 붙든 백그라운드 셸이 남아
+# 등록부는 busy 였다. 상태 줄이 「조용함 — 아래 작업이 끝나기를 기다리는 중」을 띄워 사람이 끝난 세션에 글을 보냈다
+_HANDED = dict(t=4000, ok=4000, turn=0, ended=2000, sig=2000, bg=[["agent", 10, 1000]], subs=dict(n=1, sig=1000, tool=None))
+
+
+def test_ended_turn_with_a_held_next_round_says_ended_not_waiting():
+    before = _judge(**_HANDED)
+    assert (before["w"], before["d"], before["bgw"]) == ("조용함", "아래 작업이 끝나기를 기다리는 중", True)
+    r = _judge(**_HANDED, held="계정 여유 기다림")
+    assert (r["w"], r["rest"], r["d"], r["ds"]) == ("끝남", "다음 회차 보류: 계정 여유 기다림", "다음 회차 보류: 계정 여유 기다림",
+                                                    "끝난 지 33분 20초")
+    assert (r["held"], r["work"], r["bgw"], r["tail"], r["shape"], r["move"], r["turn"]) == (True, False, False, "", "rest", False, False)
+    assert r["ph"] == "보내면 이 세션이 다시 깨어난다 — 다음 회차는 관제소가 띄운다"
+    # 폰 부제도 같은 말이다
+    assert _node(_HEAD + "console.log(JSON.stringify(B.subtitle(J(" + json.dumps({**_HANDED, "held": "계정 여유 기다림"})
+                 + "), 2522, '컨텍스트 30%')));") == ["끝남", "다음 회차 보류: 계정 여유 기다림 · #2522", "컨텍스트 30%"]
+
+
+@pytest.mark.parametrize("o", [dict(kind="shell", ended=2000), dict(kind="shell", ended=None), dict(kind="idle", ended=2000)])
+def test_shell_and_idle_sessions_with_a_held_next_round_are_ended_too(o):
+    assert _judge(t=4000, ok=4000, held="자리 기다림", **o)["w"] == "끝남"
+
+
+def test_held_next_round_does_not_hide_a_running_turn_or_a_stop():
+    """사람이 끝난 세션에 글을 보내 새 턴이 돌면 「작업 중」이고, 멈추는·끄는 중과 멈춤은 사람이 한 일이라 그 글이 이긴다."""
+    assert _judge(**{**_HANDED, "turn": 3990}, held="계정 여유 기다림")["w"] == "작업 중"
+    assert _judge(t=4000, ok=4000, turn=0, ended=None, sig=3990, held="계정 여유 기다림")["w"] == "작업 중"
+    assert _judge(**_HANDED, held="계정 여유 기다림", sub="stop") == _judge(**_HANDED, sub="stop")
+    assert _judge(t=4000, ok=4000, kind="idle", sub="stopped", held="계정 여유 기다림")["w"] == "쉬는 중"

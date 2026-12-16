@@ -12,6 +12,7 @@ import flow
 import next_action as na
 import next_view
 import notify
+import notifshape
 import people
 import textlinks
 import tracker
@@ -314,11 +315,65 @@ def _body_html(r):
     """`_body_text` 를 이스케이프하고 맨 URL·실재 경로를 새 창 링크로(이슈 #1638). **잘린 본문의 끝 낱말은 글자로 둔다** —
     컷이 주소 한가운데를 지나면 `…` 까지 주소로 읽혀(`…` 는 주소 글자다) 틀린 곳으로 가고, 잘린 경로는 엉뚱한 폴더가
     실재할 수 있다. 끝 낱말 앞까지만 링크한다."""
-    text = _body_text(r)
-    if len(r["body"] or "") <= BODY_CHARS:
+    return _linked(_body_text(r), len(r["body"] or "") > BODY_CHARS)
+
+
+def _linked(text, cut):
+    """이스케이프 + 맨 URL·실재 경로 링크. 잘린 글(`cut`)이면 끝 낱말은 글자로 둔다(`_body_html`)."""
+    if not cut:
         return textlinks.esc(text)
     i = max(text.rfind(" "), text.rfind("\n"))
     return textlinks.esc(text[:i]) + ui.esc(text[i:]) if i >= 0 else ui.esc(text)
+
+
+# 폰 알림과 같은 꼴(이슈 #20425, 설계서 `specs/2026-12-14-push-redesign-20415-design.md` §5.2) — 원장 행의 제목·본문은 호출부가
+# 준 그대로고, 화면에 그릴 때 발송 직전과 같은 손질(`notify.shape_note`)을 한 번 더 부른다. 원장에 없는 `about`·`gist` 칸은
+# 다시 못 지으니, 그 칸을 따로 준 호출부의 행은 제목·본문에서 지은 꼴이다(꼴은 같고 말이 폰 글과 조금 다를 수 있다).
+# 손질이 안 닿는 행(계정 종류 `notify.ACCT_KINDS`, 손질 실패)은 종전대로 머리 이모지만 뗀 제목과 본문 120자다.
+_CUT_GIST_REF = re.compile(r"#\d*…$")
+
+
+def _title_ref(title):
+    """제목 첫 이슈 `#N` → N, 없으면 None — 발송 손질(`notify.shape_note`)과 같은 규칙(`notifshape.issue_ref`)."""
+    m = notifshape.issue_ref(title or "")
+    return int(m.group(1)) if m else None
+
+
+def shaped(r, titles=None):
+    """원장 행 → `(제목, 요지, 갈래 머리 말)` — 폰 알림의 제목 한 줄과 본문 첫 줄(`notifshape.shape`). 손질이 안 닿으면 None.
+    `titles` 는 실존 이슈의 `{번호: 제목}` — 번호는 행의 `issue_id`(실존할 때만), 없으면 제목 첫 `#N`(`_title_ref`)이다."""
+    titles = titles or {}
+    ln = r.get("lane") or notify.lane_of(r["kind"], prio=int(r.get("prio") or 3), url=r.get("url") or "")
+    # 행의 이슈가 지워졌으면(`titles` 에 없다) 번호 칸 없이 손질한다 — 제목 없는 `#N` 대신 원장 제목이 대상이 된다
+    own = int(r["issue_id"]) if r.get("issue_id") and int(r["issue_id"]) in titles else None
+    iid = own or _title_ref(r["title"])
+    note = {"kind": r["kind"], "title": r["title"] or "", "body": r.get("body") or "", "url": r.get("url") or "",
+            "lane": ln, "issue_id": own}
+    out = notify.shape_note(note, issue_title=titles.get(iid) or "" if iid else "")
+    if not out.get("shaped"):
+        return None
+    lines = out["body"].split("\n")
+    gist = lines[0] if len(lines) > 1 else ""        # 마지막 줄은 늘 「→ 갈 곳」이다 — 행이 링크라 화면엔 안 싣는다
+    return out["title"], gist, notify.LANE_HEAD.get(ln, "")
+
+
+def shown_title(r, titles=None, *, grouped=False):
+    """행 제목 줄 글 — 거르기 칸(`data-title`·`_find`)이 보는 글도 이것이다. 이슈 묶음 안(`grouped`)에서는 `#N 이슈 제목` 을
+    묶음 머리에 맡기고 `<갈래 머리 말> · <요지>` 로 선다(요지가 없으면 폰 제목 그대로)."""
+    sh = shaped(r, titles)
+    if sh is None:
+        return strip_emoji(r["title"])
+    title, gist, head = sh
+    return f"{head}{notifshape.HEAD_SEP}{gist}" if grouped and gist and head else title
+
+
+def _gist_html(gist, known):
+    """요지 한 줄 → 상세 줄 조각. 잘린 요지(`…` 끝)는 끝 낱말을 글자로 두고, 잘려 남은 `#12…` 은 걷는다 — 다른 실존 이슈로
+    가는 링크가 된다(`_body_text` 와 같은 까닭)."""
+    cut = gist.endswith("…")
+    if cut:
+        gist = _CUT_GIST_REF.sub("…", gist)
+    return ui.link_refs(_linked(gist, cut), known)
 
 
 def known_refs(conn, rows):
@@ -343,6 +398,9 @@ def issue_meta(conn, rows):
         if r.get("issue_id"):
             ids.add(int(r["issue_id"]))
         ids |= ui.issue_refs(_body_text(r))
+        ref = _title_ref(r["title"])      # 꼴 손질의 이슈 제목(`shaped`) — 행 제목 첫 `#N`
+        if ref:
+            ids.add(ref)
     if not ids:
         return {}
     try:
@@ -381,7 +439,7 @@ def status_word(r):
     return f'<span class="nst bad">{SEND_FAIL_WORD}</span>'
 
 
-def _row(r, known=frozenset(), *, grouped=False):
+def _row(r, known=frozenset(), *, grouped=False, titles=None):
     """갈래 아이콘 왼쪽(두 줄에 걸쳐), 제목 위, 상세 줄 아래(이슈 #2308 판 3 — 판단 7·8). 갈래는 `recent` 가 실은 `lane` 열이고
     (이슈 #20415 판 2), 그 열이 없는 행만 `notify.lane_of` 로 낸다.
 
@@ -395,24 +453,35 @@ def _row(r, known=frozenset(), *, grouped=False):
     형제 모양을 받아 주는 공용 CSS 가 **없다** — 클래스를 빼면 `.row` 의
     `display:flex` 가 제목과 본문 120자를 가로로 나란히 세운다(리뷰 2차).
 
-    제목은 머리 이모지를 뗀 글이다(`strip_emoji` — 화면에서만). 상세 줄의 내용은 한 줄이다:
-    `시각 · 종류 · 상태 낱말 · #N · 본문`. 본문에 제 줄을 주지 마라(리뷰 1차 Important 2). 이슈별 묶음
-    안(`grouped`)에서는 `#N` 을 뺀다 — 묶음 머리가 이미 그 이슈다.
+    제목·요지는 폰 알림과 같은 꼴이다(`shaped`, 이슈 #20425) — 제목 `<갈래 머리 말> · <무엇이·어디서>`, 상세 줄 끝이 요지다.
+    손질이 안 닿는 행만 머리 이모지를 뗀 제목과 본문 120자다(`strip_emoji` — 화면에서만). 상세 줄의 내용은 한 줄이다:
+    `시각 · 종류 · 상태 낱말 · #N · 요지`(요지가 종류 낱말로 시작하면 종류 낱말은 뺀다). 요지에 제 줄을 주지 마라
+    (리뷰 1차 Important 2). 이슈별 묶음 안(`grouped`)에서는 `#N` 을 빼고 요지를 제목 줄로 올린다 — 묶음 머리가 이미 그 이슈다.
 
     거르기 칸이 보는 재료(`data-title`·`data-wd-name`, 이슈 #20007 판 4)는 묶음 밖 행에만 단다 — 묶음은 통째로 한 줄이다."""
     ln = r.get("lane") or notify.lane_of(r["kind"], prio=int(r.get("prio") or 3), url=r.get("url") or "")
     name, icon = LANE_ICON.get(ln, LANE_ICON["alert"])
-    title = ui.esc(strip_emoji(r["title"]))
+    r = dict(r, lane=ln)
+    sh = shaped(r, titles)
+    title = ui.esc(shown_title(r, titles, grouped=grouped))
     find, mark = ("", "") if grouped else (f' data-title="{title}"', " data-wd-name")
     unread = "" if r.get("is_read") else " unread"
-    body = ui.link_refs(_body_html(r), known)   # 링크 먼저 — URL 안 `#` 을 이슈 번호로 안 읽는다(#1638)
+    if sh is None:
+        body = ui.link_refs(_body_html(r), known)   # 링크 먼저 — URL 안 `#` 을 이슈 번호로 안 읽는다(#1638)
+        label = _label(r["kind"])
+    else:
+        gist = sh[1]
+        body = "" if grouped else _gist_html(gist, known)     # 묶음 안은 요지가 제목 줄에 섰다
+        label = _label(r["kind"])
+        if gist.startswith(label):                          # 요지 머리가 같은 말이면(「세션 종료 — …」) 종류 낱말을 겹쳐 세우지 않는다
+            label = ""
     st = status_word(r)
     return (f'<div class="row nrow{unread}" id="n{r["id"]}" data-lane="{ln}"{find}>'
             f'<span class="nic" title="갈래: {name}">{ui.icon(icon)}</span>'
             f'<a class="row-main" href="{ui.base()}/notifications/read?id={r["id"]}">'
             f'<div class="row-name"{mark}>{title}{_fold_badge(r)}</div></a>'
-            f'<div class="row-detail">{ui.ts(r["at"])} · '
-            f'{ui.esc(_label(r["kind"]))}'
+            f'<div class="row-detail">{ui.ts(r["at"])}'
+            f'{" · " + ui.esc(label) if label else ""}'
             f'{" · " + st if st else ""}'
             f'{"" if grouped else _issue_link(r.get("issue_id"), known)}'
             f'{" · " + body if body else ""}</div></div>')
@@ -477,7 +546,7 @@ def _count_text(rows):
     return f"알림 {len(rows)}건" + (f" · 안 읽음 {unread}" if unread else "")
 
 
-def _group(iid, rows, nx, titles, known, *, token, recv=None):
+def _group(iid, rows, nx, titles, known, *, token, recv=None, itt=None):
     """이슈 하나의 묶음. 할 일이 있으면 머리 행(옛 「지금」 행과 같던 그림·동작) 아래 알림들, 없으면 흐린 한 줄로 접는다.
     받은 요청(`recv` — `flow.received`)은 접지 않고 「받은 요청 · <보낸 사람>」 머리를 세운다(이슈 #20110 판단 49). 세션 상태와 상관없다.
     세션 상태를 모르거나 판정을 못 읽었으면 「없다」고 단정하지 않는다 — 접지 않고 흐린 머리에 그 사정을 적는다.
@@ -485,7 +554,7 @@ def _group(iid, rows, nx, titles, known, *, token, recv=None):
     find = f' data-ids="{iid}" data-title="{ui.esc(titles.get(iid) or "")}"'
     title = f"#{iid} {titles.get(iid) or ''}".rstrip()
     href = f"/issues/{iid}?back=/notifications"
-    items = "".join(_row(r, known, grouped=True) for r in rows)
+    items = "".join(_row(r, known, grouped=True, titles=itt) for r in rows)
     count = ui.esc(_count_text(rows))
     d = nx["next"].get(iid) if nx else None
     if d is not None:
@@ -515,10 +584,16 @@ def _group(iid, rows, nx, titles, known, *, token, recv=None):
             f'<span class="meta">지금 할 일 없음 · {count}</span></summary>{items}</details>')
 
 
-def _list_html(rows, known, nx, titles, *, token, recv=None):
-    return "".join(_row(p[1], known) if p[0] == "one"
-                   else _group(p[1], p[2], nx, titles, known, token=token, recv=recv)
+def _list_html(rows, known, nx, titles, *, token, recv=None, itt=None):
+    """`titles` 는 묶음 머리의 이슈 제목, `itt` 는 행 꼴 손질이 쓸 이슈 제목(`_issue_titles` — 행 제목 `#N` 까지)이다."""
+    return "".join(_row(p[1], known, titles=itt) if p[0] == "one"
+                   else _group(p[1], p[2], nx, titles, known, token=token, recv=recv, itt=itt)
                    for p in grouped(rows, known))
+
+
+def _issue_titles(meta):
+    """`issue_meta` 결과 → `{이슈 번호: 제목}` — 행 꼴 손질(`shaped`)이 쓴다."""
+    return {int(i): (m or {}).get("title") or "" for i, m in meta.items()}
 
 
 def _titles(rows, meta):
@@ -545,15 +620,17 @@ def _load_fail(kinds, err, q="", lane=""):
 
 def _find(conn, rows, q):
     """거르기 글에 맞는 행과 그 묶음 수(이슈 #20007 판 4, 판단 45). 이슈 묶음에 드는 행은 이슈 번호·제목으로, 묶음 밖 행은 화면에
-    보이는 첫 줄(머리 이모지 뗀 제목)로 맞춘다 — 본문은 검색 창 몫이다. 규칙은 `tracker.filter_match` 한 벌이라 화면 맞춤
+    보이는 첫 줄(폰과 같은 꼴의 제목, `shown_title`)로 맞춘다 — 본문은 검색 창 몫이다. 규칙은 `tracker.filter_match` 한 벌이라 화면 맞춤
     (web/filterbox.js `match`)과 같은 답이다."""
-    meta = tracker.issue_meta_map(conn, {int(r["issue_id"]) for r in rows if r.get("issue_id")})
+    meta = tracker.issue_meta_map(conn, {int(r["issue_id"]) for r in rows if r.get("issue_id")}
+                                  | {i for i in (_title_ref(r["title"]) for r in rows) if i})
+    itt = _issue_titles(meta)
 
     def hit(r):
         iid = int(r["issue_id"]) if r.get("issue_id") else None
         if iid in meta:
             return tracker.filter_match(q, meta[iid]["title"], (iid,))
-        return tracker.filter_match(q, strip_emoji(r["title"]))
+        return tracker.filter_match(q, shown_title(r, itt))     # 화면 제목 줄과 같은 글(`_row` 의 `data-title`)
 
     rows = [r for r in rows if hit(r)]
     return rows, len(grouped(rows, meta))
@@ -584,7 +661,8 @@ def _list_inner(conn, token, kinds, n, q, me, lane=""):
         # 목록 표식으로 감싼다(이슈 #780 3k). display:contents 라 배치는 그대로다.
         # 이슈별 묶음은 j/k 한 걸음이 묶음 하나다 — 묶음 뿌리가 `[data-rows] > *` 로 행이 된다.
         out.append('<div data-rows style="display:contents">'
-                   + _list_html(rows, set(meta), nx, titles, token=token, recv=flow.received(conn) if titles else None)
+                   + _list_html(rows, set(meta), nx, titles, token=token, recv=flow.received(conn) if titles else None,
+                                itt=_issue_titles(meta))
                    + '</div>')
         if more:
             out.append(_more_link(kinds, n, q, lane))

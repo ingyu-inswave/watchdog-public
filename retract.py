@@ -196,15 +196,30 @@ def _merge(conn, row):
     if m.group(1) in _AFTER_MERGE_LABELS:
         return _after_merge(conn, row, m.group(1))
     branch, at = m.group(3), row["at"]
-    last = conn.execute("SELECT state FROM merge_request WHERE issue_id=? AND branch=? AND created<=?"
+    last = conn.execute("SELECT * FROM merge_request WHERE issue_id=? AND branch=? AND created<=?"
                         " ORDER BY created DESC, id DESC LIMIT 1", (iid, branch, at)).fetchone()
     if last is not None and last["state"] in ("merged", "canceled"):
         return True
     if conn.execute("SELECT 1 FROM merge_request WHERE issue_id=? AND branch=? AND created>? LIMIT 1",
                     (iid, branch, at)).fetchone() is not None:
         return True                   # 사람이 다시 등록했다
+    if last is not None and last["state"] == "failed" and _failure_superseded(conn, dict(last)):
+        return True                   # 머지 큐 화면이 「해소」로 보는 실패 — 브랜치 끝이 다른 머지로 base 에 들었다
     # 이슈 상태로는 거두지 않는다 — 머지 큐 등록이 곧 인계라 이슈는 등록 때 닫히고, 실패 알림은 닫힌 이슈에 온다.
     return False
+
+
+def _failure_superseded(conn, req):
+    """실패한 머지 요청을 머지 큐 화면과 같은 잣대(`merge_queue.superseded_fn`)로 해소라 보나(이슈 #20462).
+
+    버린 브랜치의 실패는 위 두 갈래(그 요청이 머지·취소됨, 같은 브랜치 재등록)로는 영영 안 거둬진다 — 일은 다른 이름의
+    브랜치로 착지했다(큐 2675: `pan4` 끝이 `p4-3` 머지로 main 에 들었다). 화면·`merge-status` 는 그 실패를 이슈 #20405 부터
+    「해소」로 접는데 폰 카드는 「머지 실패」로 남겨 둘이 갈렸다. 이슈 상태가 아니라 실패한 그 브랜치 끝이 base 에 들었나를
+    git 으로 재니 「이슈 닫힘으로는 안 거둔다」를 깨지 않는다. 못 재면(`branch_in_base` 가 None) 접지 않는다 — 모르면 거두지 않는다.
+    같은 이름 브랜치의 행 전부(저장소 무관 — 저장소 오판별 해소 규칙이 다른 저장소의 머지를 본다)로 판정을 만든다."""
+    import merge_queue   # 지연 import — 무겁다. 해소 판정 하나만 빌린다
+    peers = [dict(r) for r in conn.execute("SELECT * FROM merge_request WHERE branch=?", (req["branch"],))]
+    return merge_queue.superseded_fn(peers)(req) is True
 
 
 def _after_merge(conn, row, label):

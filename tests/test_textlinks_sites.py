@@ -97,14 +97,24 @@ def test_decision_default_note_memo(conn):
 
 
 def test_notification_row_links_text_before_issue_refs():
-    """알림 상세 줄 — 링크가 먼저다. URL 안 `/issues/1624` 를 이슈 번호로 다시 읽지 않는다."""
+    """알림 상세 줄 — 링크가 먼저다. URL 안 `/issues/1624` 를 이슈 번호로 다시 읽지 않는다.
+
+    상세 줄 끝은 폰 알림의 요지(`notifshape.GIST_MAX` 60자, 이슈 #20425)라 `_TEXT` 가 통째로 안 들어간다 —
+    URL 과 경로를 두 행에 나눠 싣는다."""
     import notifications
-    r = {"id": 1, "gate": "", "sent": 1, "is_read": 1, "title": "t", "kind": "decision",
-         "body": _TEXT + " · #1624", "at": "2026-11-10T10:00:00", "issue_id": None}
-    h = notifications._row(r, known={1624})
-    _linked(h)
-    assert '<a href="/issues/1624">#1624</a>' in h
+
+    def row(body):
+        r = {"id": 1, "gate": "", "sent": 1, "is_read": 1, "title": "t", "kind": "decision",
+             "body": body, "at": "2026-11-10T10:00:00", "issue_id": None}
+        h = notifications._row(r, known={1624})
+        assert "…" not in h and not _NESTED_A_RE.search(h), h
+        return h
+
+    h = row(f"리포트 {_URL} · #1624")
+    assert _URL_A in h and '<a href="/issues/1624">#1624</a>' in h
     assert h.count("/issues/1624") == 3           # URL 링크의 href·글자 둘 + 맨 `#1624` 하나
+    h = row("경로 docs/only1.md:3 · 없는 nope/x.md")
+    assert _PATH_A in h and "nope/x.md" in h and 'href="/x/nope' not in h
 
 
 def test_notification_url_fragment_is_not_issue_ref():

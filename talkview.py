@@ -1227,7 +1227,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
         nl, rows = {"kind": block, "at": None if started is None else int(started * 1000)}, view["rows"]
     else:
         nl, rows = view["nl"], view["rows"]
-    sig = sessionchat.sig_attrs(nl, rows, subs, now, bg)
+    sig = sessionchat.sig_attrs(nl, rows, subs, now, bg, sessionchat.held_why(conn, iid))
     th = next((t for t in reversed(f["threads"] or []) if recv and t.get("sid") == recv), None)
     # ⋮ 메뉴 사실(이슈 #20061) — 받는 세션 저장 옵션은 한 번 읽어 `data-opts` 와 꺼진 세션 안내의 모델에 함께 쓴다
     row = (th or {}).get("row") or {}

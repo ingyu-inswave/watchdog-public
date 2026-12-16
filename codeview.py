@@ -3161,6 +3161,47 @@ def render_trace(spec, ref, sha, snap, path, q):
                      f'<div class="trrows">{ui.as_written(body)}</div>{tail}</div>')
 
 
+def _md_links(spec, ref, snap, path, q, wtv=None):
+    """코드 화면 md 렌더의 상대 링크 고리(이슈 #20402, 문서 화면 선례는 `docs_page._rel_href`). `[글](경로)` 의 경로를 이 md
+    파일의 디렉터리 기준으로 풀어, 같은 저장소·같은 판에 파일이 있으면 그 blob 주소, 폴더면 tree 주소를 낸다. 저장소 밖으로
+    나가거나 그 판에 없는 경로는 None(글자로 남는다 — 죽은 링크를 안 만든다). 렌더 보기엔 머리글 id 가 없어 닻은 버린다.
+    작업 트리 모드면 스냅샷에 없는 새 파일(`wtv.new_files`)도 행선지로 친다. 「커밋본 보기」(`wt=0`)는 그 뜻을 싣는다."""
+    key = spec["key"]
+    base = posixpath.dirname(path)
+    wt0 = "0" if _first(q, "wt") == "0" else None
+    extra = tuple(wtv.new_files) if wtv is not None else ()
+    dirs = []                       # 폴더 집합은 폴더 링크가 처음 나올 때 한 번만 짓는다
+
+    def is_dir(p):
+        if not dirs:
+            got = set()
+            for f in list(snap.files) + list(extra):
+                d = posixpath.dirname(f)
+                while d and d not in got:
+                    got.add(d)
+                    d = posixpath.dirname(d)
+            dirs.append(got)
+        return p in dirs[0]
+
+    def href(target):
+        raw = str(target or "").partition("#")[0]
+        if not raw or "\\" in raw or "\0" in raw:
+            return None
+        full = posixpath.normpath(posixpath.join(base, raw))
+        if full == "..":
+            return None
+        if full.startswith("../") or full.startswith("/"):
+            return None
+        if full == ".":
+            return url(key, ref, "tree", wt=wt0)
+        if not raw.endswith("/") and (full in snap.fileset or full in extra):
+            return url(key, ref, "blob", full, wt=wt0)
+        if is_dir(full):
+            return url(key, ref, "tree", full, wt=wt0)
+        return None
+    return href
+
+
 def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
     if wtv is None and not wt_err:
         _wt, wtv, wt_err = _wt_pair(spec, ref, snap, q)
@@ -3253,7 +3294,8 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         # 렌더가 접이로 내려간다. 되돌아가는 손잡이(「렌더」)는 같은 자리에 선다.
         lines, mode = code_lines(path, text)
         # 읽는 글이라 폭을 묶는다(`.mdread`, 이슈 #2310 판단 13) — 코드·표·미리보기는 폭 전부다.
-        rendered = f'<div class="card mdread">{mdrender.md_html(text)}</div>'
+        md_body = mdrender.md_html(text, links=_md_links(spec, ref, snap, path, q, wtv))
+        rendered = f'<div class="card mdread">{md_body}</div>'
         if md_src:
             find = _first(q, "f").strip()[:codecache.Q_MAX]
             src_lines = _src_lines(text)
@@ -3271,7 +3313,7 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
             if wtv is not None:
                 # md 렌더 모드(기본 화면)는 이 카드가 **본문 전체**다 — wt.js(Task 7)
                 # 가 이 카드를 통째로 간다(브리프 Step 4 — `wtcode wtmd`).
-                rendered = f'<div class="card wtcode wtmd mdread">{mdrender.md_html(text)}</div>'
+                rendered = f'<div class="card wtcode wtmd mdread">{md_body}</div>'
             # 이 화면엔 BLOB_JS 조차 없다(위 주석 "스크립트 없음") — 그래도 작업
             # 트리 모드면 wt.js 한 줄은 필요하다(본문 끝에 붙인다, 브리프 Step 3).
             body += rendered + _fold("mdraw", "원문", _code_block(lines, mode)) + wt_js_tag

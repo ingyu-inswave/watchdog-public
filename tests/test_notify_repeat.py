@@ -72,7 +72,8 @@ def test_page_shows_one_row_with_count_badge(conn, sent, monkeypatch):
         _put(conn, f"2026-10-21T1{m}:00:00", "⛔ 프리플라이트 차단: #782 야간 봇", kind="launch_blocked",
              issue_id=782)
     html = notifications.render_page("t")
-    assert html.count(">프리플라이트 차단: #782 야간 봇") == 1 and "⛔" not in html   # 제목 머리 이모지는 화면에서 뗀다(이슈 #2308 판 3)
+    # 접힌 한 줄 — 행 글은 폰 꼴(이슈 #20425)이라 원장 제목 대신 요지 「프리플라이트 차단: 야간 봇」이 한 번 선다
+    assert html.count("프리플라이트 차단") == 1 and "⛔" not in html   # 제목 머리 이모지는 화면에서 뗀다(이슈 #2308 판 3)
     assert "×4" in html
     assert 'data-wd-readall data-n="1"' in html                 # 「모두 읽음」 수도 접은 줄 단위
     assert "답 필요·이상 0건" in html                              # 막힘 기록은 기록 갈래라 머리 수에 안 든다

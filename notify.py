@@ -948,8 +948,9 @@ def _dispatch(note):
 
 
 def _first_ref(title):
-    """제목 안 첫 `#N` → N, 없으면 None(꼴 손질의 이슈 번호 — `issue_from_title` 과 달리 머리가 아니어도 읽는다)."""
-    m = re.search(r"#(\d+)", str(title or ""))
+    """제목 안 첫 이슈 `#N` → N, 없으면 None(꼴 손질의 이슈 번호 — `issue_from_title` 과 달리 머리가 아니어도 읽는다).
+    리포트·머지 요청 번호(「리포트 #2000480」)는 건너뛴다 — 규칙은 `notifshape.issue_ref` 하나다."""
+    m = notifshape.issue_ref(title)
     return int(m.group(1)) if m else None
 
 
@@ -976,14 +977,8 @@ def shape_note(note, *, conn=None, issue_title=None):
             return note
         title = str(note.get("title") or "")
         iid = note.get("issue_id") or _first_ref(title)
-        if issue_title is None:
-            issue_title = ""
-            if iid and conn is not None:
-                try:
-                    row = conn.execute("SELECT title FROM issue WHERE id=?", (iid,)).fetchone()
-                    issue_title = (row[0] if row else "") or ""
-                except Exception:  # noqa: BLE001 — 이슈 제목을 못 읽으면 `#N` 만
-                    issue_title = ""
+        if issue_title is None:     # 이슈 제목 질의는 `_issue_title` 한 곳 — `emit_detail` 은 원장 연결로 읽어 넘긴다
+            issue_title = _issue_title(conn, iid) if conn is not None else ""
         t, b = notifshape.shape(lane, note.get("kind", ""), title, note.get("body", ""), note.get("url", ""),
                                 about=note.get("about") or "", gist=note.get("gist") or "",
                                 issue_id=iid, issue_title=issue_title, heads=LANE_HEAD)

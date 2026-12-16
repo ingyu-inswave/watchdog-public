@@ -43,12 +43,33 @@ PLACES = (
 OTHER_PLACE = "관제소"
 LINK_PLACE = "링크"
 
-_HEX8 = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{8}(?![0-9A-Za-z])")
+# 내부 id — 낱말로 선 소문자 16진 8자리이고 a~f 글자가 하나 이상(숫자만 8자리는 날짜 `20261215` 같은 사람 글이라 남긴다)
+_HEX8 = re.compile(r"(?<![0-9A-Za-z])(?=[0-9]{0,7}[a-f])[0-9a-f]{8}(?![0-9A-Za-z])")
 _SLOT = re.compile(r"\bn\d{3,}\b")
-_ISSUE_REF = re.compile(r"#(\d+)")
+_ISSUE_REF = re.compile(r"(?<![0-9A-Za-z_&])#(\d+)")
+# 바로 앞 낱말이 이것이면 `#N` 은 이슈가 아니다(리포트·머지 요청·큐 번호) — `issue_ref` 가 건너뛴다.
+# 「결정」은 넣지 않는다 — 결정 번호 `#20007.3` 의 앞 수가 이슈 번호다.
+NOT_ISSUE_HEADS = ("리포트", "요청", "큐", "PR")
 _SPACES = re.compile(r"[ \t]{2,}")
+# id 를 지운 자리 표지 — 지운 뒤 괄호 안에 이 표지와 앞 이름표 낱말 하나만 남으면 괄호째 걷는다(「세션(잡 41e2043d)이」 → 「세션이」)
+_GONE = "\x00"
+_EMPTY_PAREN = re.compile(r"[ \t]*\([ \t]*(?:[^\s()\x00]+[ \t]*)?\x00[ \t]*\)")
 _EDGE = " \t:·—,;/-"
 _MIN_TITLE_PREFIX = 2
+
+
+def issue_ref(t):
+    """제목 안 첫 이슈 `#N` 의 match, 없으면 None — 앞 낱말이 `NOT_ISSUE_HEADS` 인 번호(「리포트 #2000480」)는 건너뛴다."""
+    t = str(t or "")
+    for m in _ISSUE_REF.finditer(t):
+        if not t[:m.start()].rstrip().endswith(NOT_ISSUE_HEADS):
+            return m
+    return None
+
+
+def one_line(s):
+    """여러 줄 글을 한 줄로 — 빈 줄을 빼고 ` · ` 로 잇는다(본문 첫 줄이 요지라 둘째 줄부터가 갈 곳 줄 앞에 끼지 않게)."""
+    return HEAD_SEP.join(x.strip() for x in str(s or "").splitlines() if x.strip())
 
 
 def strip_lead(s):
@@ -68,8 +89,13 @@ def _trim(s):
 
 
 def scrub(s):
-    """내부 id 지우기 — 낱말로 선 8자리 소문자 16진과 표지 꼴(`n12345`)을 지우고 겹 공백·앞뒤 구두점을 다듬는다."""
-    s = _SLOT.sub("", _HEX8.sub("", str(s or "")))
+    """내부 id 지우기 — 낱말로 선 8자리 소문자 16진과 표지 꼴(`n12345`)을 지우고 겹 공백·앞뒤 구두점을 다듬는다.
+
+    지운 뒤 괄호 안에 id 앞 이름표 낱말만 남으면(「(잡 41e2043d)」·「(41e2043d)」) 괄호째 걷는다.
+    괄호 안에 다른 사람 글이 함께 있으면 괄호는 두고 id 만 지운다."""
+    s = str(s or "").replace(_GONE, "")
+    s = _SLOT.sub(_GONE, _HEX8.sub(_GONE, s))
+    s = _EMPTY_PAREN.sub("", s).replace(_GONE, "")
     return _trim(s)
 
 
@@ -123,7 +149,7 @@ def _drop_issue_title(rest, issue_title):
 def _remainder(t, issue_id_in_title, issue_title, about):
     """제목에서 about 에 쓴 부분을 뗀 나머지(`rem`)."""
     if issue_id_in_title:
-        m = _ISSUE_REF.search(t)
+        m = issue_ref(t)
         before, rest = t[:m.start()], t[m.end():]
         return _trim(before + " " + _drop_issue_title(rest, issue_title))
     it = (issue_title or "").strip()
@@ -142,7 +168,7 @@ def shape(lane, kind, title, body, url, *, about="", gist="", issue_id=None, iss
     t = strip_lead(title).strip()
     if t.startswith(TODO_HEAD):
         t = t[len(TODO_HEAD):].strip()
-    m = _ISSUE_REF.search(t)
+    m = issue_ref(t)
     in_title = bool(m)
     iid = int(issue_id) if issue_id else (int(m.group(1)) if m else 0)
     issue_title = str(issue_title or "").strip()
@@ -157,7 +183,7 @@ def shape(lane, kind, title, body, url, *, about="", gist="", issue_id=None, iss
     a = cut(a or scrub(t) or t or place_of(url, base), ABOUT_MAX)       # 제목이 비거나 기호뿐이면 갈 곳 이름이 대상이다
 
     if gist:
-        g = str(gist).strip()
+        g = one_line(gist)      # 호출부 요지가 여러 줄이면 한 줄로 — 본문은 「요지 한 줄 + 갈 곳 줄」 두 줄이다
     else:
         first = str(body or "").strip().split("\n", 1)[0]
         b1 = "" if first.strip() == t or first.strip() == str(title or "").strip() else scrub(first)

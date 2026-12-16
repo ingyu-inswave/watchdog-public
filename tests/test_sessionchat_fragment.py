@@ -314,3 +314,25 @@ def test_sig_attrs_waking_counts_from_its_own_start_and_runs_nothing():
         now, sig = _sig(f'<div class="sc-frag"{h}>')
         assert now == 1790734860250
         assert sig == {"kind": kind, "sub": "", "row": 1790734850000, "turn": None, "ended": None, "tools": []}
+
+
+def test_fragment_signal_carries_why_the_next_round_is_held(conn, tmp_path, monkeypatch):
+    """이슈 #20467 — 다음 회차를 붙든 대기 태그를 세션 목록과 같은 말로 싣는다. 계정 여유가 먼저이고, 태그가 없으면 열쇠가 없다.
+    태그만 바뀌어도 도장이 바뀐다(다음 회차가 떠서 태그가 빠지면 지금 줄이 다시 선다)."""
+    iid = sd.issue_with_session(conn)
+    _file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=td.T(1))])
+
+    def held():
+        return _sig(_frag(conn, iid)[1])[1].get("held")
+
+    def stamp():
+        return sessionchat.issue_stamp(conn, iid, sd.SID, registry=[sd.reg(status="idle")], agents=sd.live(status="idle"))
+
+    assert held() is None and sessionchat.held_why(conn, iid) == ""
+    s0 = stamp()
+    tracker.add_issue_tag(conn, iid, "wait:merge")
+    assert held() == "머지 기다림" and stamp() != s0
+    tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
+    assert held() == "계정 여유 기다림"
+    tracker.add_issue_tag(conn, iid, "repo:watchdog")
+    assert sessionchat.held_why(conn, iid) == "계정 여유 기다림"

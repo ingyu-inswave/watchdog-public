@@ -47,7 +47,8 @@ def test_emoji_is_stripped_on_screen_and_in_sent_note_but_stored_text_is_unchang
     assert "🧭" not in sent[0]["title"]
     html = notifications.render_page("tok")
     assert "🧭" not in html
-    assert '<div class="row-name" data-wd-name>결정 필요: #12 길 고르기</div>' in html
+    # 화면 제목도 폰과 같은 꼴이다(이슈 #20425) — 원장 글이 아니라 발송 note 의 제목 그대로
+    assert f'<div class="row-name" data-wd-name>{sent[0]["title"]}</div>' in html
 
 
 def test_strip_emoji_covers_the_measured_heads_and_keeps_text_heads():

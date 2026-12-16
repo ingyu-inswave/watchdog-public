@@ -214,8 +214,20 @@ def test_relative_link_left_as_text_when_hook_declines_or_inside_code():
     assert "[a](nope.md)" in out and "<code>[b](yes.md)</code>" in out
 
 
-def test_relative_links_off_outside_docs_screen():
-    """이슈 본문·리포트·메일(anchors 없음)은 `links` 를 줘도 산출이 그대로다."""
+def test_relative_links_off_without_hook():
+    """이슈 본문·리포트·메일은 `links` 를 안 준다 — 상대 링크는 글자 그대로다."""
     text = "[`a`](a.md) [b](b.md)"
-    assert mdrender.md_html(text, links=lambda t: "/x") == mdrender.md_html(text)
     assert "<a " not in mdrender.md_html(text)
+    assert "<a " not in mdrender.md_html(text, email=True)
+
+
+def test_relative_links_without_anchors_code_screen():
+    """코드 화면 md(이슈 #20402)는 `anchors` 없이 `links` 만 준다 — 상대 링크(글 칸 코드 포함, 표 칸 포함)는 걸고,
+    머리글 id 가 없으니 닻 링크 `[글](#닻)` 은 글자로 둔다. 인라인 코드 안 예시는 글자다."""
+    text = "## 절\n\n[`a`](a.md) [b](#c) `[d](d.md)`\n\n| x | y |\n|---|---|\n| [`e`](e.md) | z |"
+    out = mdrender.md_html(text, links=lambda t: "/code/" + t)
+    assert '<a href="/code/a.md"><code>a</code></a>' in out
+    assert '<a href="/code/e.md"><code>e</code></a>' in out
+    assert "[b](#c)" in out and 'href="#c"' not in out
+    assert "<code>[d](d.md)</code>" in out
+    assert "<h4>절</h4>" in out and " id=" not in out

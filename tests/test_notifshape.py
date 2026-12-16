@@ -109,3 +109,69 @@ def test_issue_title_prefix_cut_only_at_boundary():
     t, b = ns.shape("ask", "decision", "#20018 시안 고르기 화면… — 골라 주세요", "", "https://h/issues/20018",
                  issue_id=20018, issue_title="시안 고르기 화면 다시 짜기")
     assert b.startswith("골라 주세요")
+
+
+def test_scrub_keeps_digit_only_eight():
+    """숫자만 8자리(날짜 `20261215`)는 사람 글이라 남긴다 — 내부 id 는 a~f 글자가 하나 이상인 8자리다(이슈 #20424)."""
+    assert ns.scrub("20261215 밤 배치") == "20261215 밤 배치"
+    assert ns.scrub("세션 1234567a 입력 대기") == "세션 입력 대기"
+    t, b = _shape("alert", "x", "배치 실패", "20261215 밤 배치가 멈췄다", "https://h/batch")
+    assert b == "20261215 밤 배치가 멈췄다\n→ 배치"
+
+
+def test_issue_ref_skips_report_number():
+    """제목 첫 `#N` 이 리포트·머지 요청 번호면 건너뛰고 다음 이슈 `#N` 을 대상으로 삼는다(이슈 #20424)."""
+    t, b = _shape("result", "x", "리포트 #2000480 붙임: #20424 알림 꼴 손질", "", "https://h/issues/20424/report/2000480")
+    assert t == "결과 · #20424"
+    assert ns.issue_ref("머지 요청 #2839 실패") is None
+    assert ns.issue_ref("큐 2839(#20223 브랜치)").group(1) == "20223"
+    assert ns.issue_ref("결정 #20007.3 답").group(1) == "20007"        # 결정 번호의 앞 수는 이슈다
+    assert ns.issue_ref("PR#12 열림") is None
+    import notify
+    assert notify._first_ref("리포트 #2000480 붙임: #20424 끝") == 20424
+
+
+def test_shape_multiline_gist_is_one_line():
+    """호출부 요지가 여러 줄이어도 본문은 「요지 한 줄 + 갈 곳 줄」 두 줄이다(이슈 #20424)."""
+    t, b = _shape("alert", "x", "t", "", "https://h/issues/7", about="예약 글",
+                  gist="예약한 글을 못 보냈다 — 연결 끊김\n\n재시도 3회 실패\n")
+    assert b == "예약한 글을 못 보냈다 — 연결 끊김 · 재시도 3회 실패\n→ 이슈"
+
+
+def test_shape_note_reads_issue_title_once():
+    """`shape_note` 의 이슈 제목 질의는 `notify._issue_title` 한 곳이고, 제목을 받았으면 질의하지 않는다(이슈 #20424)."""
+    import inspect
+    import notify
+
+    class Conn:
+        def __init__(self):
+            self.n = 0
+
+        def execute(self, sql, args=()):
+            assert "FROM issue" in sql
+            self.n += 1
+
+            class Row:
+                def fetchone(self_):
+                    return ("알림 꼴 손질",)
+            return Row()
+
+    assert inspect.getsource(notify).count("SELECT title FROM issue") == 1
+    note = {"lane": "result", "kind": "report_done", "title": "#20424 끝", "body": "", "url": "https://h/issues/20424"}
+    c = Conn()
+    got = notify.shape_note(dict(note), conn=c)
+    assert c.n == 1 and got["title"].endswith("#20424 알림 꼴 손질")
+    c = Conn()
+    got = notify.shape_note(dict(note), conn=c, issue_title="받은 제목")
+    assert c.n == 0 and got["title"].endswith("#20424 받은 제목")
+
+
+def test_scrub_drops_paren_left_empty_by_id():
+    """id 를 지운 자리에 남는 빈 괄호(「(잡 )」·「( )」)는 괄호째 걷는다 — 사람 글이 함께 든 괄호는 둔다(이슈 #20460)."""
+    assert ns.scrub("세션(잡 41e2043d)이 12-16 09:18 뒤로 없다") == "세션이 12-16 09:18 뒤로 없다"
+    assert ns.scrub("세션 (41e2043d) 발사") == "세션 발사"
+    assert ns.scrub("세션(잡: n12345) 거둠") == "세션 거둠"
+    assert ns.scrub("회의(오후 3시) 세션 a45f1d94") == "회의(오후 3시) 세션"
+    assert ns.scrub("세션(잡 41e2043d, 3분 전)") == "세션(잡 , 3분 전)"
+    assert ns.scrub("빈 괄호 () 그대로") == "빈 괄호 () 그대로"
+    assert ns.scrub("(잡 오후)") == "(잡 오후)"

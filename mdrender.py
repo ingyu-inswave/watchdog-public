@@ -57,11 +57,13 @@ def _md_inline(escaped, email=False, local=False):
             return m.group(0) if in_code(m) else m.expand(r'<a href="\2">\1</a>')
 
         rel = local if callable(local) else None
+        bare = isinstance(local, _RelOnly)      # 코드 화면 — 머리글 id 가 없어 `[글](#닻)` 은 글자로 둔다
 
         def relative(m):
             href = None if in_code(m) else rel(html.unescape(m.group(2)))
             return f'<a href="{ui.esc(ui.addr(href))}">{m.group(1)}</a>' if href else m.group(0)
-        escaped = _MD_ANCHOR_RE.sub(anchor, escaped)
+        if not bare:
+            escaped = _MD_ANCHOR_RE.sub(anchor, escaped)
         if rel is not None:
             escaped = _MD_REL_RE.sub(relative, escaped)
     # 맨 URL·실재 경로를 새 창 링크로(이슈 #1638) — `[글](주소)`·`[글](#닻)` 앵커 안은 건드리지 않는다. 메일엔 걸지 않는다:
@@ -70,6 +72,17 @@ def _md_inline(escaped, email=False, local=False):
 
 
 _CODE_SPAN_RE = re.compile(r"<code>.*?</code>")
+
+
+class _RelOnly:
+    """`anchors` 없이 `links` 만 준 렌더(코드 화면 md, 이슈 #20402)의 상대 링크 고리 — 상대 링크만 걸고 닻 링크는 안 건다."""
+    __slots__ = ("fn",)
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __call__(self, target):
+        return self.fn(target)
 
 # 표 렌더(이슈 #371). **콘솔은 클래스, 메일은 인라인 스타일**로 갈라 낸다 —
 # 콘솔은 다크가 1급이라 색을 박으면 밤에 깨지고(`var(--border)` 가 정본,
@@ -185,12 +198,15 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
     `<pre><code>…</code></pre>` 자리에 그대로 들어가고, None 이면 그 꼴 그대로다. 닫히지 않은 울타리도 같다. 안 주면
     산출이 글자 하나까지 그대로다.
 
-    `links(target) -> href | None` 는 상대 링크 고리다(이슈 #20234 — 문서 화면만 `anchors` 와 함께 준다). `[글](경로)` 의
+    `links(target) -> href | None` 는 상대 링크 고리다(이슈 #20234 문서 화면, #20402 코드 화면). `[글](경로)` 의
     경로(이스케이프를 푼 원문, `#닻` 포함)를 받아 주소를 내면 그 링크가 되고(`/` 로 시작하는 콘솔 안 경로면 접두는 여기서
-    `ui.addr` 가 붙인다), None 이면 글자 그대로다. `anchors` 없이 주면
-    쓰지 않는다.
+    `ui.addr` 가 붙인다), None 이면 글자 그대로다. `anchors` 없이 주면(코드 화면) 상대 링크만 걸고 머리글 id·닻 링크는
+    안 단다.
     """
-    local = (links or True) if anchors is not None else False
+    if anchors is not None:
+        local = links or True
+    else:
+        local = _RelOnly(links) if links is not None else False
     lines = str(text or "").split("\n")
     out, stack, para = [], [], []
     in_code, code_buf = False, []
@@ -266,7 +282,7 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
             flush_para()
             close_lists()
             lvl = min(len(m.group(1)) + 2, 6)  # h3부터 — 페이지 h1 과 층이 안 겹치게
-            hid = anchors(m.group(2)) if local else ""
+            hid = anchors(m.group(2)) if anchors is not None else ""
             ida = f' id="{ui.esc(hid)}"' if hid else ""
             out.append(f"<h{lvl}{ida}>{_md_inline(ui.esc(m.group(2)), email, local)}</h{lvl}>")
             continue

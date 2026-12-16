@@ -52,7 +52,8 @@ def test_page_escapes_title():
     finally:
         conn.close()
     html = notifications.render_page("tok")
-    assert "<script>x</script>" not in html and "&lt;script&gt;" in html
+    # 화면 제목은 폰 꼴이라 맨 앞 기호(`<`)가 떨어진다(`notifshape.strip_lead`) — 남은 꺾쇠가 이스케이프되는지 본다
+    assert "<script>x</script>" not in html and "script&gt;x&lt;/script&gt;" in html
 
 
 def test_page_is_empty_without_rows():
@@ -693,11 +694,16 @@ def _first_detail(html):
 
 
 def test_body_preview_is_inline_in_the_detail_line():
-    """본문은 `시각 · 종류 · 본문` 한 줄 안에 산다 — 제 줄을 받지 않는다."""
-    iid, html = _one_row_page()
-    detail = _first_detail(html)
+    """요지는 `시각 · 종류 · 요지` 한 줄 안에 산다 — 제 줄을 받지 않는다. 묶음 밖 행은 요지의 `#N` 이 링크다(이슈 #20425)."""
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "붙은 이슈", size="M")
+        notify.emit("decision", "결정 필요", body=f"본문 #{iid} 참조", now="2026-08-21T12:00:00", conn=conn)
+    finally:
+        conn.close()
+    detail = _first_detail(notifications.render_page("tok"))
     assert "본문" in detail
-    assert "·" in detail            # 시각 · 종류 · 본문
+    assert "·" in detail            # 시각 · 종류 · 요지
     assert f'<a href="/issues/{iid}">#{iid}</a>' in detail
 
 

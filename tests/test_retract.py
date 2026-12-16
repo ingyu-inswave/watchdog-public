@@ -301,6 +301,33 @@ def test_merge_notice_not_resolved_by_done_issue(conn):
     assert _res(conn, row) is False
 
 
+@pytest.mark.parametrize("in_base,want", [(True, True), (False, False), (None, False)])
+def test_abandoned_branch_failure_follows_the_merge_screen_verdict(conn, monkeypatch, in_base, want):
+    """이슈 #20462 — 버린 브랜치의 실패(큐 2675 꼴: 같은 브랜치 재등록 없음, 일은 다른 브랜치로 착지)는 머지 큐 화면의
+    해소 판정(`merge_queue.superseded_fn` — 브랜치 끝이 base 에 들었나)을 따른다. 못 재면(None) 안 거둔다."""
+    import merge_queue
+    seen = []
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: (seen.append(r["id"]), in_base)[1])
+    iid = new_issue(conn, "PC 풀")
+    _mr(conn, iid, "worktree-worktree-i20228-pan4", "failed", "2026-12-04T09:00:00")
+    _mr(conn, iid, "worktree-i20228-p4-3", "merged", "2026-12-04T09:40:00")     # 다른 이름 브랜치로 착지
+    _done(conn, iid)
+    row = _note(conn, "merge_fail", f"머지 게이트 red: #{iid} worktree-worktree-i20228-pan4",
+                url=f"{BASE}/merge", issue_id=iid)
+    assert _res(conn, row) is want
+    assert len(seen) == 1                       # 실패한 그 요청 하나만 잰다
+
+
+def test_branch_in_base_is_not_asked_unless_the_request_failed(conn, monkeypatch):
+    """보류·대기 중 요청은 화면도 해소로 안 접는다 — 브랜치 끝이 base 에 있어도 안 거두고 git 도 안 친다."""
+    import merge_queue
+    monkeypatch.setattr(merge_queue, "branch_in_base", lambda r: pytest.fail("git 을 쳤다"))
+    iid = new_issue(conn, "머지 이슈")
+    _mr(conn, iid, "i1-x", "held", "2026-12-04T09:00:00")
+    row = _note(conn, "merge_fail", f"머지 보류: #{iid} i1-x", url=f"{BASE}/merge", issue_id=iid)
+    assert _res(conn, row) is False
+
+
 # 머지 갈래 알림 주소 — 맨 `/merge`(옛 행)와 `/merge?repo=<낱말>`(이슈 #20179 판 6 새 행)을 같이 읽는다
 
 @pytest.mark.parametrize("url", [f"{BASE}/merge", f"{BASE}/merge?repo=edge", f"{BASE}/merge?pushed=1&repo=none",

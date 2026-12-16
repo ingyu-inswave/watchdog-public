@@ -1566,16 +1566,34 @@ def perm_stamp(conn, sids, now):
 
 
 def state_stamp(conn, iid, agent):
-    """도장에 넣는 세션 상태 — 막혀 쉬면 무엇을 기다리나까지(기다리던 머지가 실패하면 세션 쪽은 안 바뀌고 낱말만 바뀐다). 대화 면 도장도 쓴다."""
+    """도장에 넣는 세션 상태 — 막혀 쉬면 무엇을 기다리나까지(기다리던 머지가 실패하면 세션 쪽은 안 바뀌고 낱말만 바뀐다). 대화 면 도장도 쓴다.
+    다음 회차 보류 까닭(`held_why`)도 든다 — 태그만 바뀌어도(다음 회차가 떠서 `wait:acct` 가 빠지면) 지금 줄이 다시 선다."""
     st = str((agent or {}).get("state") or "")
-    return st, machinewait.peek(conn, iid) if st == "blocked" else None
+    return st, machinewait.peek(conn, iid) if st == "blocked" else None, held_why(conn, iid)
+
+
+# 다음 회차를 붙든 태그(이슈 #20467) — 계정 여유가 지금 막는 것이라 먼저다(`chain_state.WAIT_WORD` 와 같은 차례). 글은 세션 목록의
+# 까닭 낱말(`sessionlist._WAIT_WORD`)을 그대로 쓴다 — 이슈 상세·세션 목록과 같은 말이어야 사람이 한 가지로 읽는다
+HELD_FIRST = (tracker.WAIT_ACCT_TAG,)
+
+
+def held_why(conn, iid):
+    """이슈의 다음 회차가 무엇에 붙들려 있나 → 「계정 여유 기다림」 같은 낱말, 없으면 "". 앞 회차가 인계하며 단 대기 태그
+    (`wait:acct`·`wait:slot`·`wait:merge`·`wait:push`·`wait:decision`·`hold:no-launch`)를 읽는다. 턴을 끝낸 세션의 지금 줄이
+    「하위 작업 기다리는 중」 대신 「끝남 — 다음 회차 보류」로 서게 화면(`web/busy.js`)에 넘긴다(이슈 #20467). 읽기만 한다."""
+    import sessionlist                     # 늦은 import — 세션 목록은 무겁다(이 모듈의 다른 자리와 같다)
+    row = conn.execute("SELECT tags FROM issue WHERE id=?", (int(iid),)).fetchone()
+    tags = [t for t in str((row[0] if row else "") or "").split(",") if t]
+    words = sessionlist._WAIT_WORD
+    tag = next((t for t in (*HELD_FIRST, *tags) if t in tags and t in words), "")
+    return words.get(tag, "")
 
 
 def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, now=None):
     """조각이 달라졌나를 싸게 재는 도장(이슈 #2112). 같은 도장이면 같은 조각이다 — 기다림 요청이 0.2초마다
     다시 재서 달라졌을 때만 조각을 다시 그린다. 앞부분이 그 세션의 등록부 `status`(산 행 없음 `-`, 목록을
     못 읽음 `?`)라 바깥이 busy→idle 도 앞부분만으로 읽는다. 보내기 전 글(이슈 #20289)은 이 세션 글이 아니라 뺀다 —
-    SELECT 다섯(글 행 집계·상태 요약·권한 요청과 질문 카드·멈춤 끄기 요청 둘)과
+    SELECT 여섯(글 행 집계·상태 요약·권한 요청과 질문 카드·멈춤 끄기 요청 둘·다음 회차 보류 태그)과
     `stat`·`listdir`(멈춤 표식·cap 포함), 깨우기 일 판 번호(메모리)뿐이고 아무것도 쓰지 않는다 — GET 안에서 돈다.
     `now` 는 epoch 초(기본 지금)."""
     mine = _reg_of(reg, sid)
@@ -3173,14 +3191,15 @@ def bg_of(path, reg_row):
     return bgtasks.running(path, (reg_row or {}).get("started_at"))
 
 
-def sig_attrs(nl, rows, subs, now, bg=None):
+def sig_attrs(nl, rows, subs, now, bg=None, held=""):
     """조각 뿌리 `.sc-frag` 에 다는 신호 속성 둘(이슈 #20026, 앞 공백 포함) — `data-now`(그린 때의 서버 시각, epoch 밀리초 —
     화면이 시계 차이를 걷는다)와 `data-sig`(JSON — `kind`·`sub`·`turn` 은 지금 줄 `nl` 값, 나머지는 `transcript.signal`).
     뿌리에 두는 까닭은 `.sc-mid` 지문에 들면 새 줄마다 바닥 카드 노드가 갈려서다. 도장에도 넣지 않는다 — 시계가 들면 기다리는
     요청이 바뀐 것 없이 깬다. 세션이 없는 조각도 싣는다 — 화면은 뿌리 속성을 덮어쓸 뿐 지우지 않아, 빠뜨리면 앞 신호가 남는다.
     깨우는 중과 다음 회차 뜨는 중의 `row` 는 그 일의 시작(`nl["at"]`)이다. `now` 는 epoch 초.
     `bg`(`bg_of`)가 있으면 도는 작업 목록 `bg` 와 최근 끝 `ends` 를 싣는다(이슈 #20124). None 이면 두 열쇠가 없다 — 화면은 빈 목록이
-    아니라 「모른다」로 읽어 이름 없는 글을 쓴다(판단 18)."""
+    아니라 「모른다」로 읽어 이름 없는 글을 쓴다(판단 18). `held`(`held_why`)가 있으면 실는다 — 턴을 끝낸 세션이면 화면이
+    「끝남 — 다음 회차 보류」를 세운다(이슈 #20467)."""
     kind = nl["kind"]
     s = transcript.signal(rows, subs)
     if kind in _NOT_UP:
@@ -3196,6 +3215,8 @@ def sig_attrs(nl, rows, subs, now, bg=None):
         sig["lim"] = lim
     if bg is not None:
         sig.update(bg=[] if kind in _NOT_UP else bg["items"], ends=bg["ends"])
+    if held:
+        sig["held"] = held
     # 짝 없는 대리 문자는 UTF-8 로 못 나가 조각 전체가 깨진다 — 그것만 JSON 이스케이프(`\ud83d`)로 적는다
     text = json.dumps(sig, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace").decode("utf-8")
     return f' data-now="{int(now * 1000)}" data-sig="{ui.esc(text)}"'
@@ -3244,5 +3265,5 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
     words = {s: _status_word(_reg_of(reg_rows, s, r.get("bg_id") or "")) for s, r in pairs}
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(v["st"])}" data-block="{ui.esc(nl["kind"])}" '
                  f'data-live="{int(v["live"])}" data-asked="{int(v["asked"])}" data-wait="{wait}" data-sent="{since}" '
-                 f'data-sessions="{ui.esc(json.dumps(words, ensure_ascii=False))}"{sig_attrs(nl, rows, subs, now, bg)}>'
+                 f'data-sessions="{ui.esc(json.dumps(words, ensure_ascii=False))}"{sig_attrs(nl, rows, subs, now, bg, held_why(conn, iid))}>'
                  f'{head}<div class="sc-log" role="log" aria-live="off">{"".join(log)}</div>{mid}{sub}</div>')

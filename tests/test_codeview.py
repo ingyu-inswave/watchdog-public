@@ -423,6 +423,37 @@ def test_blob_md_renders_and_has_raw_fold(repo):
     assert "원문" in r.body and 'id="L1"' in r.body
 
 
+def test_blob_md_render_resolves_relative_links_against_its_dir(repo):
+    """코드 화면 md 렌더의 상대 링크(이슈 #20402) — 그 md 의 디렉터리 기준으로 풀어 같은 저장소·같은 판의 blob·tree 로
+    간다. 저장소 밖·없는 경로는 글자로 남는다(죽은 링크 없음). 닻 `#…` 은 버린다(렌더 보기엔 머리글 id 가 없다)."""
+    path, _ = repo
+    _commit(path, "links", **{"doc/g/g.md": (
+        "[`r.md`](../r.md) [A](../../src/A.java#L2) [데이터](../../data/) [루트](../..)\n"
+        "[없음](nope.md) [밖](../../../etc/passwd) [닻](#x) [웹](https://example.com)\n\n"
+        "| 파일 | 설명 |\n|---|---|\n| [`notes`](../../notes.txt) | 표 칸 |\n")})
+    body = codeview.handle("/code/edge/main/blob/doc/g/g.md", {}).body
+    mdcard = body[body.index('class="card mdread"'):body.index('id="mdraw"')]
+    # 다른 파일로 가는 blob 링크는 보던 파일을 탭으로 싣는다(`url` 의 기존 규약 — 「이전 파일은 탭에 남는다」)
+    assert 'href="/code/edge/main/blob/doc/r.md?t=doc%2Fg%2Fg.md"' in mdcard
+    mdcard = re.sub(r'\?t=[^"]*', "", mdcard)
+    assert '<a href="/code/edge/main/blob/doc/r.md"><code>r.md</code></a>' in mdcard
+    assert '<a href="/code/edge/main/blob/src/A.java">A</a>' in mdcard
+    assert '<a href="/code/edge/main/tree/data">데이터</a>' in mdcard
+    assert '<a href="/code/edge/main/tree">루트</a>' in mdcard
+    assert '<a href="/code/edge/main/blob/notes.txt"><code>notes</code></a>' in mdcard
+    for left in ("[없음](nope.md)", "[밖](../../../etc/passwd)", "[닻](#x)"):
+        assert left in mdcard, left
+    assert 'href="https://example.com"' in mdcard
+
+
+def test_blob_md_render_link_hook_off_in_source_mode_fold_too(repo):
+    """원문 모드(`v=src`)의 접힌 렌더도 같은 링크를 건다 — 두 자리가 한 렌더를 쓴다."""
+    path, _ = repo
+    _commit(path, "links2", **{"doc/h.md": "[r](r.md)\n"})
+    body = codeview.handle("/code/edge/main/blob/doc/h.md", {"v": ["src"]}).body
+    assert '<a href="/code/edge/main/blob/doc/r.md?t=doc%2Fh.md">r</a>' in body
+
+
 def test_blob_image_uses_raw_even_though_excluded_from_snapshot(repo):
     r = codeview.handle("/code/edge/main/blob/img/x.png", {})
     assert r.code == 200 and 'src="/code/edge/main/raw/img/x.png"' in r.body
@@ -4072,6 +4103,23 @@ def test_worktree_blob_reads_the_disk_not_the_snapshot(changes_wt):
     assert 'title="커밋 기준 — 미커밋 줄은 빠진다"' in body
     unmod = codeview.handle("/code/edge/feat/blob/src/a.py", {}).body
     assert 'data-annot="' in unmod and 'title="줄마다 마지막 커밋"' in unmod
+
+
+def test_worktree_md_render_links_reach_new_files(changes_wt):
+    """작업 트리 모드 md 렌더(이슈 #20402) — 스냅샷에 없는 미추적 새 파일도 행선지다. 「커밋본 보기」(`wt=0`)의 원문
+    모드 접힌 렌더는 그 뜻(`wt=0`)을 링크에 싣는다."""
+    repo, work = changes_wt
+    # 헬퍼 `_commit` 은 `add -A` 라 미추적 파일까지 커밋한다 — 새 파일은 커밋 뒤에 만든다.
+    _commit(work, "링크 커밋", **{"doc/r.md": "[키프](../src/keep.py) [새](../fresh.txt)\n"})
+    (work / "fresh.txt").write_text("커밋 뒤에 만든 것\n")
+    (work / "doc/r.md").write_text("# 제목\n\n[새](../fresh.txt) [키프](../src/keep.py)\n")
+    body = re.sub(r'\?t=[^"]*', "", codeview.handle("/code/edge/feat/blob/doc/r.md", {}).body)
+    assert 'class="card wtcode wtmd mdread"' in body
+    assert '<a href="/code/edge/feat/blob/fresh.txt">새</a>' in body
+    assert '<a href="/code/edge/feat/blob/src/keep.py">키프</a>' in body
+    snap = codeview.handle("/code/edge/feat/blob/doc/r.md", {"v": ["src"], "wt": ["0"]}).body
+    assert 'href="/code/edge/feat/blob/src/keep.py?wt=0' in snap
+    assert "[새](../fresh.txt)" in snap and "/code/edge/feat/blob/fresh.txt" not in snap   # 커밋본엔 새 파일이 없다
 
 
 def test_commit_view_escape_hatch_shows_the_snapshot(changes_wt):

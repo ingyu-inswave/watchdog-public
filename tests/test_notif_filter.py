@@ -75,9 +75,9 @@ def test_groups_match_by_number_prefix_and_issue_title_not_by_the_notice_title()
 def test_rows_outside_groups_match_by_the_first_line_on_screen():
     _put(("batch", "🔴 Push 실패", None, "본문에만 있는 낱말 712"), ("cal_soon", "곧 시작: 회의"),
          ("decision", "지워진 이슈 소식", 999999))
-    assert _names(_frag("push")) == ["Push 실패"]                         # 대소문자 무시, 머리 이모지는 화면에 없다
+    assert _names(_frag("push")) == ["기록 · Push 실패"]                  # 대소문자 무시, 머리 이모지는 화면에 없다(폰 꼴 제목)
     assert _names(_frag("🔴")) == []
-    assert _names(_frag("지워진")) == ["지워진 이슈 소식"]
+    assert _names(_frag("지워진")) == ["답 필요 · 지워진 이슈 소식"]        # 지워진 이슈는 번호 없이 원장 제목이 대상이다
     assert _names(_frag("999999")) == []                                # 없는 이슈의 번호로는 안 걸린다
 
 
@@ -109,7 +109,7 @@ def test_a_group_beyond_the_first_page_is_found_and_the_total_is_for_everything(
          ("decision", "결정 하나", near), ("merge", "머지 하나", near))
     assert "먼 관제소" not in _names(_frag())
     html = _frag("관제소")
-    assert _names(html) == ["가까운 관제소", "관제소 배치", "먼 관제소"]
+    assert _names(html) == ["가까운 관제소", "기록 · 관제소 배치", "먼 관제소"]
     assert _mark(html) == ("3", "관제소")                                 # 알림 넷, 묶음 둘 + 묶음 밖 하나
     assert "알림 2건" in html and "data-wd-nmore" not in html
     html = _frag("채움", n=50)
@@ -138,7 +138,7 @@ def test_without_text_the_mark_is_blank_and_the_list_is_as_before():
 def test_text_and_chips_are_both_required_and_every_link_keeps_the_text():
     _put(("decision", "가 & 결정"), ("merge", "가 & 머지"), ("decision", "나 결정"))
     html = notifications.render_page("tok", kind="decision", q=" 가 & ")
-    assert _names(html) == ["가 &amp; 결정"] and _mark(html) == ("1", "가 &amp;")
+    assert _names(html) == ["답 필요 · 가 &amp; 결정"] and _mark(html) == ("1", "가 &amp;")
     hrefs = re.findall(r'<a [^>]*href="(/notifications(?:\?[^"]*)?)" data-keepq>', html)
     # 해제, 칩 다섯(모두 + 갈래 넷), 모두 보기
     assert len(hrefs) == 7 and all(h.endswith(f"q={Q}") for h in hrefs)
@@ -146,7 +146,7 @@ def test_text_and_chips_are_both_required_and_every_link_keeps_the_text():
     form = html[html.index('<form class="nmore-list"'):]
     assert '<input type="hidden" name="q" value="가 &amp;" data-keepq>' in form[:form.index("</form>")]
     lane = notifications.render_page("tok", lane="ask", q=" 가 & ")
-    assert _names(lane) == ["가 &amp; 결정"]                                       # 갈래·글 AND
+    assert _names(lane) == ["답 필요 · 가 &amp; 결정"]                                       # 갈래·글 AND
     form = lane[lane.index('<form class="nmore-list"'):]
     assert '<input type="hidden" name="lane" value="ask">' in form[:form.index("</form>")]
 
@@ -204,12 +204,12 @@ def test_read_all_button_names_everything_it_will_change_while_filtering():
 
 
 def test_text_is_escaped_everywhere():
-    _put(("batch", '<b>"x"</b>'))
-    q = '<b>"x"'
+    _put(("batch", 'a<b>"x"</b>'))
+    q = 'a<b>"x"'
     for html in (notifications.render_page("tok", q=q), notifications.render_page("tok", q='"><img src=x>'), _frag(q)):
         assert "<b>\"x\"" not in html and "<img src=x" not in html
-    assert _names(_frag(q)) == ["&lt;b&gt;&quot;x&quot;&lt;/b&gt;"]
-    assert _mark(_frag(q)) == ("1", "&lt;b&gt;&quot;x&quot;")
+    assert _names(_frag(q)) == ["기록 · a&lt;b&gt;&quot;x&quot;&lt;/b&gt;"]
+    assert _mark(_frag(q)) == ("1", "a&lt;b&gt;&quot;x&quot;")
 
 
 # ── 라우트·실패 ─────────────────────────────────────────────────────────────
@@ -221,8 +221,8 @@ def test_route_serves_the_page_and_the_bare_fragment():
         fst, frag = c.get(f"/notifications?kind=decision&q={Q}&frag=list")
         _st, other = c.get(f"/notifications?q={Q}&frag=rows")
     assert (st, fst) == (200, 200)
-    assert page.startswith("<!doctype html>") and _names(page) == ["가 &amp; 결정"]
-    assert frag.startswith('<i hidden data-wd-total="1" data-q="가 &amp;"></i>') and _names(frag) == ["가 &amp; 결정"]
+    assert page.startswith("<!doctype html>") and _names(page) == ["답 필요 · 가 &amp; 결정"]
+    assert frag.startswith('<i hidden data-wd-total="1" data-q="가 &amp;"></i>') and _names(frag) == ["답 필요 · 가 &amp; 결정"]
     assert "<html" not in frag and "<script" not in frag and "data-wd-fbox" not in frag
     assert other.startswith("<!doctype html>")                           # 모르는 조각 이름은 쪽이다
 

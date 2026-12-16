@@ -202,7 +202,8 @@ def test_the_notification_group_is_not_folded(told):
     assert "<details" not in html and "지금 할 일 없음" not in html and 'data-kind="recv"' in html
     text = " ".join(re.sub(r"<[^>]+>", " ", html).split())
     assert "#150 팀 이슈 150 받은 요청 · alice ·" in text and "알림 1건 · 안 읽음 1" in text
-    assert f"#{REQ} 이 나에게 넘어왔다(alice)" in text               # 알림 글은 지금 것 그대로
+    # 알림 글은 지금 것 그대로 — 묶음 안 행은 `#N` 을 묶음 머리에 맡기고 「<갈래 머리 말> · <요지>」로 선다(이슈 #20425)
+    assert " · 이 나에게 넘어왔다(alice)" in text
     assert f'href="/issues/{REQ}?back=/notifications"' in html
 
 
