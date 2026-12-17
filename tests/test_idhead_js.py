@@ -15,6 +15,7 @@ import console
 import issues
 import sessionlist
 import tracker
+import helpers  # noqa: E402
 from helpers import LiveConsole
 from test_decpanel_js import PW, needs_browser
 from test_repo_pick import w  # noqa: F401 — 저장소 다섯을 세우는 fixture
@@ -357,7 +358,7 @@ await b.close();
 
 def _run(live, scene, iid, tmp_path):
     js = tmp_path / "s.mjs"
-    js.write_text(_JS.replace("__PW__", PW + "/index.mjs"), encoding="utf-8")
+    js.write_text(_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     p = subprocess.run(["node", str(js), scene, live.base, str(iid), SHOTS], capture_output=True, text=True, timeout=120,
                        env={**os.environ, "HOME": HOME})
     assert p.returncode == 0, p.stderr[-3000:]

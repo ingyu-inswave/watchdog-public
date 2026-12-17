@@ -409,7 +409,9 @@
     if (h) {
       e.preventDefault();
       if (e.detail > 1 && cur === h.r.getAttribute('data-key')) {
-        ++seq; clearTimeout(ft); solid();
+        /* 첫 누름이 부른 동작 판을 접는다 — 받는 중이던 조각은 버려져(seq) 판이 hidden 인 채 `cur` 만 남아 isOpen() 이 참이 되고, 보이지 않는
+           층이 첫 Esc 를 받는다(이슈 #20445). 판이 이미 서 있었어도 들어가는 길에 판을 남기지 않는다 */
+        close(false); solid();
         entering();
         h.a.click();
       } else { load(h.r); toRow(h.r); through(e); }

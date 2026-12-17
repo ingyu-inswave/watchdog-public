@@ -737,3 +737,39 @@ console.log(JSON.stringify({afterCombo: afterCombo, comboThenAlone: comboThenAlo
 """
     got = _run_prop(parts, body)
     assert got == {"afterCombo": [], "comboThenAlone": [], "twoAlone": ["open"]}
+
+
+def _escape_run(link_can_focus, pane_open=False):
+    """`escape()` 본문만 떼어 작은 대역 위에서 돌린다 — 포커스가 행 안 다른 곳(a.wf-go)에 있고, 행 자체가 대표 링크다."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — keys.js escape() 검사를 건너뛴다")
+    src = ui.KEYS_JS
+    body = src[src.index("function escape(){"):]
+    body = body[:body.index("\n  }\n") + 4]
+    js = """
+var doc = {activeElement: {id: 'inner'}, querySelector: function(){ return null; }};
+var focused = 0, CAN = %s;
+var link = {matches: function(){ return false; }, focus: function(){ focused++; if (CAN) doc.activeElement = link; }};
+var window = {wdIssueWin: %s};
+var document = doc;
+function zenOn(){ return false; }
+function rowOf(){ return {row: link, link: link}; }
+var SELF = '.self';
+%s
+console.log(JSON.stringify({ret: escape(), focused: focused, moved: doc.activeElement === link}));
+""" % ("true" if link_can_focus else "false", "{isOpen: function(){ return true; }}" if pane_open else "null", body)
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_escape_claims_esc_only_when_focus_really_moved():
+    """이슈 #20445 — 행 자체가 대표 링크인데 tabindex 가 없어 focus() 가 조용히 실패하면 Esc 를 먹지 않는다(먹으면 이슈 창을 닫는
+    아래 층이 Esc 를 못 받는다). 실제로 옮겨졌으면 지금처럼 먹는다."""
+    stuck = _escape_run(False)
+    assert stuck == {"ret": False, "focused": 1, "moved": False}
+    moved = _escape_run(True)
+    assert moved == {"ret": True, "focused": 1, "moved": True}
+    # 이슈 창이 열려 있으면 초점이 옮겨질 수 있어도 먹지 않는다 — Esc 는 창 닫기 몫(두 번 누름으로 연 뒤 초점이 tabindex -1 행 곁 링크에 있는 꼴)
+    assert _escape_run(True, pane_open=True) == {"ret": False, "focused": 0, "moved": False}

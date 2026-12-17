@@ -105,8 +105,9 @@ def _wait_title(head):
     parts = [p for p in (head or "").split(" · ") if p]
     if not parts:
         return "계정 한도 — 풀리면 관제소가 깨운다"
-    lead = "모든 계정 한도" if "모든 계정 한도" in parts else "계정 한도"
-    rest = [p for p in parts[1:] if p != "모든 계정 한도"]
+    leads = (limitcase.ALL_LIMITED, limitcase.AUTO_LIMITED)
+    lead = next((p for p in parts if p in leads), "계정 한도")
+    rest = [p for p in parts[1:] if p not in leads]
     return f"{lead} — {parts[0]}" + (f"({rest[-1]})" if rest else "")
 
 

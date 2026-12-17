@@ -1753,6 +1753,18 @@ def _migrate_notification_read(conn):
 BUSY_TIMEOUT_SEC = 15
 
 
+def _prepare(conn):
+    """WAL 과 스키마를 깐다. 모든 줄이 접속마다 도는 것이라 다시 돌려도 같다(`connect` 가 되풀이한다)."""
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    _migrate(conn)
+    conn.executescript(JOURNAL_SCHEMA)
+    _seed_people(conn)
+    _migrate_notification_read(conn)
+    for _plugin, sql in PLUGIN_SCHEMA:      # 플러그인 표(④) — 핵심 뷰·이관 칸 뒤에 돈다
+        conn.executescript(sql)
+
+
 def connect(path=None, factory=None):
     """스키마 자동 생성 + WAL. 호출자가 close 한다.
 
@@ -1769,15 +1781,19 @@ def connect(path=None, factory=None):
     kw = {"factory": factory} if factory is not None else {}
     conn = sqlite3.connect(p, timeout=BUSY_TIMEOUT_SEC, **kw)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript(SCHEMA)
-    _migrate(conn)
-    conn.executescript(JOURNAL_SCHEMA)
-    _seed_people(conn)
-    _migrate_notification_read(conn)
-    for _plugin, sql in PLUGIN_SCHEMA:      # 플러그인 표(④) — 핵심 뷰·이관 칸 뒤에 돈다
-        conn.executescript(sql)
-    return conn
+    # 새 DB 를 둘이 함께 열면 늦은 쪽이 busy_timeout 을 기다리지 못하고 곧바로 진다(이슈 #20493): WAL 전환은 `database is
+    # locked`, 상대가 표를 짓는 사이의 문장은 `database schema has changed`. 그 둘만 같은 시한 안에서 처음부터 다시 한다.
+    until = time.monotonic() + BUSY_TIMEOUT_SEC
+    while True:
+        try:
+            _prepare(conn)
+            return conn
+        except sqlite3.OperationalError as e:
+            conn.rollback()
+            if not ("locked" in str(e) or "schema has changed" in str(e)) or time.monotonic() >= until:
+                conn.close()
+                raise
+            time.sleep(0.01)
 
 
 # ------------------------------------------------- 플러그인 표 자리(④, 판 G)

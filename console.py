@@ -3326,23 +3326,27 @@ def _core_screens():
 
 # 라우트 표(`GET_ROUTES`·`POST_ROUTES`)는 손으로 가르는 핵심 화면(`/issues` 등)보다 **먼저** 맞는다 — 플러그인이 그 주소를
 # 등록하면 핵심 화면이 조용히 가로채인다. 그래서 싣기 전 한 번 주소를 뜨고, 그 주소를 건 플러그인은 그것만 끈다.
-# 메뉴에 칸이 없지만 `Handler.do_GET`·`do_POST` 가 `u.path == "…"` 글자로 손수 가르는 단일 핵심 주소(그 갈래를 읽어 뜬 것).
-# 하위 주소를 거느린 것은 아래 `CORE_SUBTREES` 가 덮는다. 플러그인이 이 주소를 정확 행으로 걸면 표가 먼저 맞아 가로챈다.
+# 메뉴에 칸이 없지만 `Handler._do_get`·`_do_post` 가 손수 가르는 단일 핵심 주소 — 글자로 견주는 것, 모듈 상수로 견주는 것, 옛 주소
+# 흡수(`ABSORBED`) 셋이다. 하위 주소를 거느린 것은 아래 `CORE_SUBTREES` 가 덮는다. **손 갈래를 새로 더하면 여기나 `CORE_SUBTREES` 에
+# 같이 적는다** — 빠뜨리면 `tests/test_core_addrs.py` 가 두 함수의 글을 읽어 그 줄을 짚는다(이슈 #20454).
 CORE_HAND_ADDRS = frozenset({
     "/projects", "/search", "/team", "/sw.js", "/favicon.ico", "/go", "/pending", "/confirm", "/op",
     "/f", "/claude-run", "/o",
-})
+    changes.PATH, statusbar.PATH, menucount.PATH, scope_picker.PATH, issueload.DATA_PATH, relay_client.LAN_LOGIN_PATH,
+    perf_view.PATH, perf_view.OLD_PATH, perf_view.DATA_PATH, perf_view.CHECK_PATH, pc_view.PATH, pc_view.DATA_PATH,
+    skyline_page.PATH, skyline_page.DATA_PATH, dashboard_page.PATH, dashboard_page.BODY_PATH,
+    rules_page.PATH, rules_page.LIST_PATH, usage_page.PATH, usage_page.CLEAR_PATH,
+    update_page.PATH, updaterun.RUN_PATH, myreq_view.PATH, myreq_view.ROWS_PATH, myreq_view.ITEM_PATH,
+}) | frozenset(ABSORBED)
 CORE_SCREENS = _core_screens() | CORE_HAND_ADDRS
 
 
-# 핵심이 손으로 가르는 하위 주소 묶음(`Handler.do_GET`·`do_POST` 의 `u.path.startswith(...)`·`parse_*_path` 갈래를 읽어 뜬 것) —
+# 핵심이 손으로 가르는 하위 주소 묶음(`Handler._do_get`·`_do_post` 의 `u.path.startswith(...)`·`parse_*_path` 갈래) —
 # 메뉴에 칸이 없어 `CORE_SCREENS` 에 안 들지만 접두 행이 이 아래를 덮으면 핵심 상세·폼이 가로채인다.
 # 켜진 플러그인(저장소 `plugins/*` 와 개인 묶음)이 등록한 모든 행이 이 묶음 밖임을 실제 사이트 설정으로 실어 재었다.
-# 뺀 것 — 플러그인이 이어 쓰는 길이다: `/fragment/`(핵심 조각은 이름으로 가르고 플러그인 조각 `/fragment/<이름>` 이 그 확장 길이다)·
-# `/infra/`(핵심 갈래 없음, 개인 `/infra/claude`)·`/assist/`·`/briefing/`·`/calendar/`·`/meetings/`·`/memos/`·`/gitbench/`·`/ai/`·
-# `/webpush/`·`/dbbench/api/` 는 핵심 갈래가 아니라 묶음에 없다.
-# **남은 틈(이슈 #20454)** — 주소를 모듈 상수와 견주는 갈래(`statusbar.PATH`·`changes.PATH`·`perf_view.PATH`·`rules_page.PATH` 등,
-# `do_GET` 의 `u.path == <모듈>.<상수>`)와 앞으로 손으로 더하는 갈래는 이 두 상수가 모른다. 그 주소를 플러그인이 걸면 여전히 가로챈다.
+# 뺀 것 — 플러그인이 이어 쓰는 길이다: `/fragment/`(핵심 갈래는 모르는 이름의 404 하나고, 조각 `/fragment/<이름>` 은 플러그인 몫이다)·
+# `/infra/`(핵심 주소는 위에 하나씩 적었다, 개인 `/infra/claude`)·`/assist/`·`/briefing/`·`/calendar/`·`/meetings/`·`/memos/`·`/gitbench/`·
+# `/ai/`·`/webpush/`·`/dbbench/api/` 는 핵심 갈래가 아니라 묶음에 없다.
 CORE_SUBTREES = (
     "/issues/",         # 이슈 상세·첨부·리포트·동작(`parse_issue_path`, GET 의 `startswith("/issues/")`)
     "/inbox/",          # 인박스 항목(`parse_inbox_path`)
@@ -3372,26 +3376,32 @@ CORE_SUBTREES = (
     "/palette/",        # 팔레트 항목
     "/relay/",          # 이어받기 상태
     "/screensend/",     # 화면 보내기 대상
+    "/now/",            # 옛 「지금」 조각(`OLD_NOW_FRAGS`)
+    "/secretary/",      # 조수 시작·판 값·대화(`_SEC_TALK_RE`)
+    showroute.PREFIX,   # 등록한 폴더·서버 — 손 갈래가 표보다 앞이라 플러그인 행은 실려도 답하지 못한다
+    fileview.PREFIX,    # 파일 보기
+    config.OFFSITE_PATH,    # 사내 망 링크 안내
 )
 
 
+def _core_owner(path):
+    """주소 하나를 핵심이 답하면 그것을 덮는 핵심 주소나 묶음, 아니면 빈 글."""
+    if path in CORE_SCREENS:
+        return path
+    return next((sub for sub in CORE_SUBTREES if path.startswith(sub)), "")
+
+
 def _claims_core(page):
-    """이 플러그인 행이 가로채는 핵심 주소 하나. 없으면 빈 글. 술어 행(`pred`)은 주소가 코드라 재지 않는다."""
+    """이 플러그인 행이 가로채는 핵심 주소 하나. 없으면 빈 글. 술어 행(`pred`)은 주소가 코드라 아는 주소와 제 표본 주소로만 잰다 —
+    나머지(`/issues/5/state` 만 받는 술어 등)는 `_plugin_route` 가 씌우는 막이가 요청 때 비껴가게 한다."""
     path = page.path
     if page.kind == "prefix":
-        for p in sorted(CORE_SCREENS):
-            if p.startswith(path):
-                return p
-        for sub in CORE_SUBTREES:
-            if sub.startswith(path) or path.startswith(sub):
-                return sub
-    elif page.kind == "exact":
-        if path in CORE_SCREENS:
-            return path
-        for sub in CORE_SUBTREES:
-            if path.startswith(sub):
-                return sub
-    return ""
+        return next((p for p in sorted(CORE_SCREENS) if p.startswith(path)), "") or next(
+            (sub for sub in CORE_SUBTREES if sub.startswith(path) or path.startswith(sub)), "")
+    if page.kind == "pred":
+        return _core_owner(plugin_registry.pred_sample(page.label)) or next(
+            (p for p in sorted(CORE_SCREENS | set(CORE_SUBTREES)) if path(p)), "")
+    return _core_owner(path)
 
 
 def _plugin_route(page, plugin):
@@ -3400,6 +3410,7 @@ def _plugin_route(page, plugin):
         raise ValueError(f"핵심 화면 주소를 가로챈다: {hit}")
     if page.kind == "prefix":
         return _plugin_prefix(page, plugin)
+    pattern = page.path
     name = f"{plugin}:{page.path}"
     if page.method == "GET":
         return routes.Route("GET", "exact", page.path, _plugin_get(page.fn), name=name)
@@ -3407,7 +3418,10 @@ def _plugin_route(page, plugin):
         # 술어 행(판 E)의 이름은 표본 주소다 — 핵심 술어 행과 같은 꼴이라 오류 형식 그물이
         # `<id>` 를 번호로 바꿔 찌른다.
         name = page.label
-    return routes.Route("POST", page.kind, page.path, _plugin_post(page.fn, page.resp),
+
+        def pattern(path, pred=page.path):
+            return not _core_owner(path) and pred(path)     # 핵심 주소는 술어에 묻지도 않는다
+    return routes.Route("POST", page.kind, pattern, _plugin_post(page.fn, page.resp),
                         auth="field", body="form", resp=page.resp, name=name,
                         max_bytes=page.max_bytes)
 
@@ -4007,7 +4021,7 @@ def target_ready(key, ctx):
 # `render_target` 이 심고 되돌리는 스레드 지역 칸 — (객체, 칸 이름들)
 _TARGET_LOCALS = ((auth._REQ, ("principal", "resolver", "caller", "token")),
                   (config._RB, ("value", "origin", "ticket")),   # 표(이슈 #20059) — 빠지면 그린 뒤 표가 지워져 접기·CORS 가 안 선다
-                  (ui._REQ, ("chrome", "slot", "stage", "path", "hk", "scope", "peek", "query", "view")),   # 보는 저장소(이슈 #20179 판 4)·보기 설정(#20317)
+                  (ui._REQ, ("chrome", "slot", "stage", "iwin", "iwin_post", "path", "hk", "scope", "peek", "query", "view")),   # 보는 저장소(이슈 #20179 판 4)·보기 설정(#20317)·이슈 창(#20445)
                   (changes._REQ, ("held", "dv")))
 _UNSET = object()
 
@@ -4029,7 +4043,7 @@ def _locals_restore(saved):
 def render_target(key, ctx, q=None, *, adopt_shell=False):
     """미리 짓기 대상 하나를 그린다 → (상태, 본문 str). `key = (경로, 사외 접두 | None, 꼴, 범위)`. 꼴은 크롬 켬 `True`,
     패널 `False`, 한 창 여러 칸의 칸 `"slot"`(이슈 #20088 — 크롬 켬의 한 꼴이다), 폰 단계 칸 `"stage"`(이슈 #20200 판 2 — 역시 크롬 켬의
-    한 꼴)이다. 범위는 기기가 기억한 보는 저장소의 범위 키
+    한 꼴), 이슈 창·따로 창 안 이슈 문서 `"iwin"`(이슈 #20445 — 크롬 끔의 한 꼴)이다. 범위는 기기가 기억한 보는 저장소의 범위 키
     (전체 None, 이슈 #20179 판 4) — 그리는 동안 `ui.scope()` 다. 잠시 보기(`?repo=`)는 질의라 미리 짓지 않으니 `q` 가 없으면 없음이고,
     라우트가 질의 붙은 주소로 부르면 그 요청의 잠시 보기를 그대로 둔다.
 
@@ -4071,9 +4085,10 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         auth.bind_request({})
         auth.bind_page_token(ctx.get("token") or "")
         config.set_request_base(prefix, None)
-        ui.set_chrome(bool(form))
+        ui.set_chrome(bool(form) and form != "iwin")    # 꼴 글자 `"iwin"` 은 참이다 — 그대로 두면 미리 지은 판에 레일이 선다
         ui.set_slot(form == "slot")
         ui.set_stage_slot(form == "stage")
+        ui.set_iwin(form == "iwin")
         ui.set_request_path(_app_path(path))
         ui.set_scope(scope_key, ui.peek() if q else None)
         hk = shell.get("hk")
@@ -4532,9 +4547,13 @@ class Handler(BaseHTTPRequestHandler):
         `chrome=0` 잇기와 같은 꼴, 조각 `#…` 은 뒤에 그대로). POST 302 는 라우트마다 이 머리를 직접 쓰므로 `_redirect` 가
         아니라 여기 한 자리다 — 빠지면 칸 안 폼 제출의 착지가 크롬 켬으로 서 칸 안에 레일이 한 겹 더 선다. 폰 단계 칸 문서(`wdstage=1`,
         이슈 #20200 판 2)도 같은 까닭으로 `wdstage=1` 을 잇는다 — 빠지면 착지에 하단 탭이 한 겹 더 선다.
-        따로 창·알림 판·조수 창의 POST 착지도 크롬 끔을 잇는다(이슈 #20297) — `chrome=0`, 조수 창이면 `secwin=1` 도."""
+        따로 창·알림 판·조수 창의 POST 착지도 크롬 끔을 잇는다(이슈 #20297) — `chrome=0`, 조수 창이면 `secwin=1` 도.
+        이슈 창·따로 창 안 이슈 문서(`wdiw=1`, 이슈 #20445)는 `chrome=0` 대신 `wdiw=1` 만 잇는다 — `chrome=0` 이 붙으면 착지 문서를
+        `web/popout.js` `isPop`·`web/keys.js` `panelFrame` 이 따로 창·알림 판으로 잘못 읽는다."""
         marks = ([f"{ui.SLOT_PARAM}=1"] if ui.slot_on() else []) + ([f"{ui.STAGE_PARAM}=1"] if ui.stage_slot_on() else [])
-        if not ui.chrome_on():
+        if ui.iwin_on():
+            marks += [f"{ui.IWIN_PARAM}=1"]
+        elif not ui.chrome_on():
             marks += ["chrome=0"] + (["secwin=1"] if ui.secwin_on() else [])
         if (not marks or getattr(self, "_resp_code", None) not in self._REDIRECTS
                 or not isinstance(value, str) or not value.startswith("/") or value.startswith("//")):
@@ -4593,8 +4612,11 @@ class Handler(BaseHTTPRequestHandler):
         `_slot_location` 이 GET·POST 302 모두에 잇는다(이슈 #20088)."""
         if not ui.chrome_on():
             parts = urllib.parse.urlsplit(loc)
-            # 조수 창 모드(이슈 #20243)면 `secwin=1` 도 잇는다 — 창 안 `/secretary` 입구가 대화로 302 할 때 창 꼴을 잃지 않게
-            for kv in ("chrome=0",) + (("secwin=1",) if ui.secwin_on() else ()):
+            # 조수 창 모드(이슈 #20243)면 `secwin=1` 도 잇는다 — 창 안 `/secretary` 입구가 대화로 302 할 때 창 꼴을 잃지 않게.
+            # 이슈 창 안 문서(이슈 #20445)는 `chrome=0` 대신 `wdiw=1` 만 잇는다(`_slot_location` 과 같은 까닭)
+            kvs = ((f"{ui.IWIN_PARAM}=1",) if ui.iwin_on()
+                   else ("chrome=0",) + (("secwin=1",) if ui.secwin_on() else ()))
+            for kv in kvs:
                 if kv not in parts.query.split("&"):
                     parts = parts._replace(query=f"{parts.query}&{kv}" if parts.query else kv)
             loc = urllib.parse.urlunsplit(parts)
@@ -4759,7 +4781,9 @@ class Handler(BaseHTTPRequestHandler):
     def _target_key(self, path):
         """지금 요청의 미리 짓기 열쇠 `(앱 경로, 사외 접두 | None, 꼴, 범위)` — 들머리가 심은 요청 값에서 읽는다(이슈 #20060 판 3).
         범위는 기기가 기억한 보는 저장소(`ui.scope()`, 이슈 #20179 판 4)다 — 잠시 보기(`?repo=`)는 질의라 열쇠에 안 든다."""
-        if ui.chrome_on() and ui.slot_on():
+        if ui.iwin_on():
+            form = "iwin"                  # 이슈 창·따로 창 안 이슈 문서(이슈 #20445) — 들머리가 `wdiw` 를 떼어 맨 주소와 같은 판정을 받는다
+        elif ui.chrome_on() and ui.slot_on():
             form = "slot"
         elif ui.chrome_on() and ui.stage_slot_on():
             form = "stage"                 # 폰 단계 칸(이슈 #20200 판 2) — 들머리가 `wdstage` 를 떼어 맨 주소와 같은 판정을 받는다
@@ -4827,6 +4851,7 @@ class Handler(BaseHTTPRequestHandler):
             ui.set_stage_slot(False)     # 단계 칸 문서도(이슈 #20200 판 2)
             ui.set_desk_boot(False)
             ui.set_secwin(False)         # 조수 창 모드도(이슈 #20243)
+            ui.set_iwin(False)           # 이슈 창 안 문서도(이슈 #20445)
             ui.set_stage_boot(False)
             ui.clear_scope()             # 보는 저장소도 같은 까닭으로(이슈 #20179 판 4)
             ui.clear_request_view()      # 보기 설정도(이슈 #20317)
@@ -4841,8 +4866,10 @@ class Handler(BaseHTTPRequestHandler):
                 _REQ.nav = nav_mark(self.headers, host, config.base_path())
             ui.set_request_path(_app_path(u.path))   # 서브탭 aria-current 의 page/true 가르기(이슈 #2308) — 요청마다 덮어쓴다
             q = urllib.parse.parse_qs(u.query)
-            # 패널 컨텍스트(spec §3) — 요청마다 리셋한다. `chrome=0` 만 끈다.
-            ui.set_chrome((q.get("chrome") or [""])[0] != "0")
+            # 이슈 창·따로 창 안 이슈 문서(이슈 #20445) — `wdiw=1` 만 켠다. 크롬 판정보다 먼저다(표지면 크롬을 끈다). 요청마다 덮어쓴다.
+            ui.set_iwin((q.get(ui.IWIN_PARAM) or [""])[0] == "1")
+            # 패널 컨텍스트(spec §3) — 요청마다 리셋한다. `chrome=0` 과 이슈 창 표지만 끈다.
+            ui.set_chrome((q.get("chrome") or [""])[0] != "0" and not ui.iwin_on())
             # 조수 창 모드(이슈 #20243 작업 6) — `chrome=0` 과 함께인 `secwin=1` 만 켠다. 요청마다 덮어쓴다.
             ui.set_secwin(not ui.chrome_on() and (q.get("secwin") or [""])[0] == "1")
             # 칸 모드(이슈 #20088) — `wdslot=1` 만 켠다. 첫 진입 부트는 아래 셸 판정이 정한다. 둘 다 요청마다 덮어쓴다.
@@ -4864,7 +4891,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif nx in ("retry", "dismiss", "refused"):
                     dest = f"/issues?nx={nx}"
                 keep = [(k, v) for k, v in urllib.parse.parse_qsl(u.query)
-                        if k in (ui.SLOT_PARAM, desk.OFF_PARAM, ui.STAGE_PARAM, ui.STAGE_SHELL_PARAM)]
+                        if k in (ui.SLOT_PARAM, desk.OFF_PARAM, ui.STAGE_PARAM, ui.STAGE_SHELL_PARAM, ui.IWIN_PARAM)]
                 if keep:
                     dest += ("&" if "?" in dest else "?") + urllib.parse.urlencode(keep)
                 self._redirect(dest)
@@ -4896,6 +4923,7 @@ class Handler(BaseHTTPRequestHandler):
             bare = _drop_query_key(_drop_query_key(u, ui.SLOT_PARAM), desk.OFF_PARAM)
             # 단계 표지 둘(칸 `wdstage`, 껍데기 `stage` — 이슈 #20200 판 2)도 같다
             bare = _drop_query_key(_drop_query_key(bare, ui.STAGE_PARAM), ui.STAGE_SHELL_PARAM)
+            bare = _drop_query_key(bare, ui.IWIN_PARAM)     # 이슈 창 표지(이슈 #20445)도 — 미리 지은 판을 받는다
             if bare.query != u.query:
                 u = bare
                 q = urllib.parse.parse_qs(u.query)
@@ -8459,6 +8487,7 @@ class Handler(BaseHTTPRequestHandler):
             ui.set_request_path(None)
             ui.set_slot(False)
             ui.set_secwin(False)         # GET 의 finally 와 짝(이슈 #20243)
+            ui.set_iwin(False)           # GET 의 finally 와 짝(이슈 #20445)
             ui.set_stage_slot(False)
             ui.set_domain_note(True)
             ui.clear_scope()
@@ -8517,16 +8546,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             ui.set_request_path(_app_path(u.path))   # do_GET 과 같다 — POST 가 그리는 화면도 같은 표식
             ui.set_domain_note(False)                # 이 주소는 도메인에서 GET 으로 못 연다(이슈 #20149)
-            ui.set_chrome((urllib.parse.parse_qs(u.query).get("chrome") or [""])[0] != "0")
+            # 이슈 창 안 문서(이슈 #20445) — GET 과 같다. 판 안 폼은 action 에 `wdiw=1` 을 싣고 결과 화면과 302 착지가 같은 꼴로 선다
+            ui.set_iwin((urllib.parse.parse_qs(u.query).get(ui.IWIN_PARAM) or [""])[0] == "1", post=True)
+            ui.set_chrome((urllib.parse.parse_qs(u.query).get("chrome") or [""])[0] != "0" and not ui.iwin_on())
             ui.set_secwin(not ui.chrome_on() and (urllib.parse.parse_qs(u.query).get("secwin") or [""])[0] == "1")   # GET 과 같다
             # 칸 모드(이슈 #20088) — 칸 안 폼은 action 에 `wdslot=1` 을 싣는다(`web/slot.js`). 결과 화면과 302 착지가 칸 모드로 선다.
             ui.set_slot((urllib.parse.parse_qs(u.query).get(ui.SLOT_PARAM) or [""])[0] == "1")
             # 단계 칸 문서(이슈 #20200 판 2) — 칸 안 폼은 action 에 `wdstage=1` 을 싣는다(`web/stageslot.js`)
             ui.set_stage_slot((urllib.parse.parse_qs(u.query).get(ui.STAGE_PARAM) or [""])[0] == "1")
             ui.set_desk_boot(False)
-            # GET 과 같다 — 라우트(`/op` 의 질의 합치기 등)는 셸 질의(`wdslot`·`desk`·`wdstage`·`stage`)를 못 본다
+            # GET 과 같다 — 라우트(`/op` 의 질의 합치기 등)는 셸 질의(`wdslot`·`desk`·`wdstage`·`stage`·`wdiw`)를 못 본다
             u = _drop_query_key(_drop_query_key(u, ui.SLOT_PARAM), desk.OFF_PARAM)
             u = _drop_query_key(_drop_query_key(u, ui.STAGE_PARAM), ui.STAGE_SHELL_PARAM)
+            u = _drop_query_key(u, ui.IWIN_PARAM)
             limit = post_max_bytes(u.path, self.headers.get("Content-Type", ""))
             length, too_big = parse_post_length(self.headers.get("Content-Length"), limit)
             if too_big:

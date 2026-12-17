@@ -3869,7 +3869,7 @@ def steward_expire(now=None):
     return (1, title) if title else (0, "")
 
 
-def merge_waiters(conn, issue_id, rid=0):
+def merge_waiters(conn, issue_id, rid=0, *, archived=False):
     """`wait:merge` 로 #issue_id 의 머지를 기다리는 이슈들(id 순), (깨울 것,
     막혀서 안 깨울 것) 두 목록.
 
@@ -3896,7 +3896,12 @@ def merge_waiters(conn, issue_id, rid=0):
     깨고 태그까지 떼여 진짜 대기가 풀린다. 이 행에는 `awaits`(기다리는 요청 행)가 더 실린다 — 막힌 것이 아니라 제 머지가
     아직 안 온 것이라 부르는 쪽이 실패로 세지 않는다.
 
-    ④ 담당이 빈 팀 이슈(이슈 #20113, `UNASSIGNED_HOLD_WHY`) — 깨우지 않되 보류로 남긴다. 남의 담당은 그 사람 PC 몫이라 뺀다."""
+    ④ 담당이 빈 팀 이슈(이슈 #20113, `UNASSIGNED_HOLD_WHY`) — 깨우지 않되 보류로 남긴다. 남의 담당은 그 사람 PC 몫이라 뺀다.
+
+    ①의 행 가운데 새 세션만 막는 까닭(`launchgate.NEW_ONLY` — 사람이 띄울 판·결정 차단·보관)에 걸린 것은 `live_ok` 가 참이다
+    (이슈 #20419) — 새 세션은 안 띄우되 산 세션이 있으면 깨우기 글은 넣는다(`resume_on_merge`). ②의 미완 선행이 함께 남았으면
+    거짓이다 — 먼저 깨우고 태그를 떼면 그 선행이 착지할 때 못 깬다. `archived` 를 주면 보관 중인 것도 `live_ok` 인 행만
+    `archived` 표시를 달아 함께 돌려준다 — 산 세션이 없으면 부르는 쪽이 종전대로 조용히 넘긴다."""
     # 보관 중인 것은 깨우지 않는다(이슈 #712, push 축과 같은 이유). 머지는
     # 발사 시각이 사람 손 밖이라 그 의미가 더 크다 — 바로 아래 `hold` 를
     # 따로 돌려주는 것과 달리, 보관은 **돌아올 날이 이미 정해져 있어** 영구
@@ -3906,7 +3911,12 @@ def merge_waiters(conn, issue_id, rid=0):
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM issue_task WHERE state<>'done' AND (parent_id=? OR id IN "
         "(SELECT issue_id FROM issue_dep WHERE dep_id=? AND proposed=0))"
-        + _arch + _mine + " ORDER BY id", (issue_id, issue_id, _arch_day))]
+        + ("" if archived else _arch) + _mine + " ORDER BY id",
+        (issue_id, issue_id) if archived else (issue_id, issue_id, _arch_day))]
+
+    def _gone(row):      # `tracker.archive_visible` 의 반대 — 보관 중이라 종전에는 조회에서 빠지던 행
+        return bool(row["archived_until"] and row["archived_until"] > _arch_day)
+
     waiting, held = [], []
     for r in rows:
         if WAIT_MERGE_TAG not in (r["tags"] or "").split(","):
@@ -3926,23 +3936,45 @@ def merge_waiters(conn, issue_id, rid=0):
             # 요건은 일감으로 보고 아래 판정으로 보낸다(이슈 #2225).
             held.append({**r, "hold_why": REQ_HOLD_WHY})
             continue
-        why = launchgate.block(conn, r, by="event")
-        if why:
-            held.append({**r, "hold_why": why})
-            continue
         others = [d[0] for d in conn.execute(
             "SELECT d.dep_id FROM issue_dep d JOIN issue_task b ON b.id=d.dep_id "
             "WHERE d.issue_id=? AND d.proposed=0 AND d.dep_id<>? "
             "AND b.state<>'done' ORDER BY d.dep_id", (r["id"], issue_id))]
+        why = launchgate.block(conn, r, by="event")
+        if why:
+            # 새 세션만 막는 까닭이면 산 세션에는 깨우기 글을 넣는다(이슈 #20419, `live_ok` — 부르는 쪽이 본다)
+            held.append({**r, "hold_why": why, "live_ok": not others and not launchgate.live_block(conn, r, by="event")})
+            continue
         if others:
             held.append({**r, "hold_why": "미완 선행 "
                          + " ".join(f"#{d}" for d in others) + " 이 남았다"})
             continue
         waiting.append(r)
+    if archived:
+        held = [{**h, "archived": True} if _gone(h) else h for h in held if h.get("live_ok") or not _gone(h)]
     held += _unassigned_waiters(conn, "state<>'done' AND (parent_id=? OR id IN "
                                 "(SELECT issue_id FROM issue_dep WHERE dep_id=? AND proposed=0))" + _arch,
                                 (issue_id, issue_id, _arch_day), WAIT_MERGE_TAG)
     return waiting, held
+
+
+WAIT_GATE_TAG = "[머지 대기 주의]"
+
+
+def wait_gate_note(conn, iid: int) -> str:
+    """`merge-request --wait` 를 막 건 이슈가 지금 자동 발사 문에 막혀 착지 때 새 세션으로 못 뜨면 그 경고 한 줄, 아니면 ""
+    (이슈 #20419). 등록 안내는 「산 세션이면 그 세션에 글, 없으면 새 세션」이라 막힌 것을 모르고 멈춘 세션이 사흘 섰다(#20223).
+    새 세션만 막는 까닭이면 산 세션 전달은 산다고 말하고(`merge_waiters` 의 `live_ok`), 아니면 전달도 없다고 말한다."""
+    row = tracker.get(conn, iid)
+    why = launchgate.block(conn, row, by="event") if row is not None else None
+    if not why:
+        return ""
+    hard = launchgate.live_block(conn, row, by="event")
+    if hard:
+        return (f"주의: 이 이슈는 지금 자동 발사 문에 막혀 있다({hard}) — 착지해도 산 세션에 글을 넣지 않고 새 세션도 "
+                "띄우지 않는다. 막은 것을 풀어야 깬다")
+    return (f"주의: 이 이슈는 지금 자동 발사 문에 막혀 있다({why}) — 착지 때 산 세션이 있으면 글을 넣지만, 없으면 새 세션을 "
+            "띄우지 않는다(사람이 띄울 차례로 남는다)")
 
 
 def _awaits_other(conn, iid: int, merged_issue: int, rid: int) -> dict | None:
@@ -4004,7 +4036,7 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
     launched, delivered, lines = 0, 0, []
     where = f"#{issue_id} {branch}".strip()
     try:
-        waiting, held = merge_waiters(conn, issue_id, rid)
+        waiting, held = merge_waiters(conn, issue_id, rid, archived=True)
         for row in held:
             why = row["hold_why"]
             if why == UNASSIGNED_HOLD_WHY and not wake_self:
@@ -4013,9 +4045,28 @@ def resume_on_merge(issue_id, sha, branch="", conn=None, *, pan=0, base="", rid=
                 tracker.add_log(conn, row["id"], f"[머지 대기 유지] {where} 머지 완료({sha[:7]}) — {why} — "
                                                  "깨우지 않는다(그 요청이 착지하면 깨운다)")
                 continue
+            tail = ""
+            if row.get("live_ok"):
+                iid = row["id"]
+                how, why_text, _caller = _wake_waiter_live(conn, iid, _waiter_live_text(iid, issue_id, sha[:10]))
+                if how == "delivered":
+                    delivered += 1
+                    lines.append(f"#{iid} delivered — {why_text}")
+                    _release_merge_wait(conn, iid, issue_id)
+                    tracker.add_log(conn, iid, f"[머지 재개] {where} 머지 완료({sha[:7]}) — {why_text}"
+                                               f"(발사 문 「{why}」은 새 세션만 막는다)")
+                    continue
+                if how:
+                    # 못 전한 글은 아래 `waiting` 길과 같이 알리고 `retry_missed_wakes` 에 맡긴다 — 그 길도 새 세션은 안 띄운다
+                    tail = f" · {why_text}" + (" (5분마다 다시 전한다)" if how == "failed" else "")
+                    _note_missed_wake(conn, iid, how, issue_id, sha, branch, rid)
+                    (_held_notify if how == "held" else _missed_notify)(
+                        conn, iid, f"[머지 재개 보류] {where} 머지 완료({sha[:7]}) — {why_text}")
+                elif row.get("archived"):
+                    continue
             tracker.add_log(conn, row["id"],
                             f"[머지 재개 보류] {where} 머지 완료({sha[:7]}) — "
-                            f"{why} — 깨우지 않는다(태그 유지)")
+                            f"{why} — 깨우지 않는다(태그 유지){tail}")
             lines.append(f"#{row['id']} {why} — 깨우지 않음")
         for row in waiting[:PUSH_RESUME_MAX]:
             iid = row["id"]
@@ -4142,14 +4193,19 @@ def retry_missed_wakes(conn) -> dict:
     그 머지는 다시 착지하지 않으니 여기서 밀지 않으면 `wait:merge` 가 영영 남는다. 대상은 `_missed_wake` 가 있고 지금도
     `merge_waiters` 가 깨울 것으로 고르는 이슈다(보류·보관·미완 선행·남의 담당은 거기서 빠진다). 산 세션이 있으면 다시
     전하고, 없으면 띄운다. 아직 못 전하면 로그도 알림도 없이 다음 tick 을 기다린다 — 첫 실패 때 이미 알렸다. 승인 창에
-    걸린 글(`held`)은 세션이 이미 쥐고 있어 살아 있는 동안 다시 넣지 않는다. 발사는 한 번만 시도한다(`gave-up`)."""
+    걸린 글(`held`)은 세션이 이미 쥐고 있어 살아 있는 동안 다시 넣지 않는다. 발사는 한 번만 시도한다(`gave-up`).
+    새 세션만 막는 까닭에 걸린 대기자(`live_ok`, 이슈 #20419)도 다시 전하되, 산 세션이 없으면 띄우지 않고 기다린다."""
     out = {"delivered": 0, "launched": 0, "failed": 0, "waiting": 0}
     ids = [r["issue_id"] for r in conn.execute(
         "SELECT DISTINCT e.issue_id FROM session_event e JOIN issue_task t ON t.id=e.issue_id"
         " WHERE e.kind=? AND t.state<>'done' ORDER BY e.issue_id", (MISSED_WAKE_EV,)).fetchall()]
     for iid in ids:
         m = _missed_wake(conn, iid)
-        if m is None or iid not in {r["id"] for r in merge_waiters(conn, m["src"], m["rid"])[0]}:
+        if m is None:
+            continue
+        waiting, gated = merge_waiters(conn, m["src"], m["rid"], archived=True)
+        live_only = iid in {r["id"] for r in gated if r.get("live_ok")}
+        if not live_only and iid not in {r["id"] for r in waiting}:
             continue
         if tracker.WAIT_ACCT_TAG in (tracker.get(conn, iid)["tags"] or "").split(","):
             # 계정 여유 대기로 맡긴 이슈는 `resume_on_acct` 몫이다 — 여기서 밀면 5분마다 `[머지 재개 보류]` 가 쌓인다
@@ -4172,11 +4228,11 @@ def retry_missed_wakes(conn) -> dict:
             out["delivered"] += 1
         elif how == "held":
             line = f"[머지 재개 실패] {where} 머지 완료({sha[:7]}) — {why}"
-            tracker.add_log(conn, iid, f"{line} {MISSED_TAIL[how]}")
+            tracker.add_log(conn, iid, f"{line} {'(태그 유지)' if live_only else MISSED_TAIL[how]}")
             _note_missed_wake(conn, iid, how, src, sha, branch, rid)
             _held_notify(conn, iid, line)
             out["waiting"] += 1
-        elif how:
+        elif how or live_only:
             out["waiting"] += 1
         else:
             ok, line = _launch_waiter(conn, iid, src, sha, where, caller)
@@ -4808,10 +4864,11 @@ def _waiter_failed_requests(conn, w) -> list[dict]:
         req = tracker.merge_req(conn, int(last["detail"]))
         if req is None or req["state"] not in _MERGE_FAIL:
             return []
-        # 같은 (저장소, 브랜치)로 이미 다시 올렸으면 그 요청의 착지가 깨운다(`_lands_awaited`) — 알릴 것이 없다
+        # 같은 (저장소, 브랜치)로 이미 다시 올렸으면 그 요청의 착지가 깨운다(`_lands_awaited`) — 알릴 것이 없다. 이미 착지했어도
+        # 같다(이슈 #20419) — 그 착지가 못 깨운 까닭은 `[머지 재개 보류]` 줄이 따로 말하고, 「다시 올려 착지해야 깬다」는 거짓이다.
+        live = (*tracker.MERGE_OPEN_STATES, "merged")
         again = conn.execute("SELECT 1 FROM merge_request WHERE repo=? AND branch=? AND id>? AND state IN (%s) LIMIT 1"
-                             % ",".join("?" * len(tracker.MERGE_OPEN_STATES)),
-                             (req["repo"], req["branch"], req["id"], *tracker.MERGE_OPEN_STATES)).fetchone()
+                             % ",".join("?" * len(live)), (req["repo"], req["branch"], req["id"], *live)).fetchone()
         return [] if again else [req]
     ids = [d for (d,) in conn.execute("SELECT dep_id FROM issue_dep WHERE issue_id=? AND proposed=0 ORDER BY dep_id", (w["id"],))]
     if w["parent_id"]:

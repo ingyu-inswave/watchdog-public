@@ -73,8 +73,10 @@ def _flag(query, name, value):
 
 
 def _query_off(query):
-    """질의에 셸 끔 표시 — 패널(`chrome=0`)·칸(`wdslot=1`)·이 창은 셸 아님(`desk=0`, 셸이 설 수 없는 창임을 알고 갈아탈 때)."""
-    return _flag(query, "chrome", "0") or _flag(query, ui.SLOT_PARAM, "1") or _flag(query, OFF_PARAM, "0")
+    """질의에 셸 끔 표시 — 패널(`chrome=0`)·칸(`wdslot=1`)·이 창은 셸 아님(`desk=0`, 셸이 설 수 없는 창임을 알고 갈아탈 때)·
+    이슈 창·따로 창 안 이슈 문서(`wdiw=1`, 이슈 #20445)."""
+    return (_flag(query, "chrome", "0") or _flag(query, ui.SLOT_PARAM, "1") or _flag(query, OFF_PARAM, "0")
+            or _flag(query, ui.IWIN_PARAM, "1"))
 
 
 def _gate(method, path, query, headers, own=False):

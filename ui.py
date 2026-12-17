@@ -142,6 +142,7 @@ CSS = _web("shell.css")
 SECRETARY_CSS = _web("secretary.css")
 # 조수 창(이슈 #20243 판 2) — 데스크톱 오른쪽 패널·창 머리. 어느 화면에서나 열리므로 조수 CSS 뒤로 붙는다.
 SECWIN_CSS = _web("secwin.css")
+ISSUEWIN_CSS = _web("issuewin.css")     # 이슈 창(이슈 #20445) — 셸 CSS 에 안 넣는 따로 자산(`ISSUEWIN_CSS_URL`)
 SHELL_CSS = CSS + "\n" + SECRETARY_CSS + "\n" + SECWIN_CSS
 
 # 전역 제출 가드 — 같은 폼 연타가 이슈를 두 번 만들던 실사용 결함(2026-08-14)의
@@ -1077,6 +1078,8 @@ def set_chrome(on):
 # 칸 모드 질의 이름(이슈 #20088). `slot` 이 아니다 — home 플러그인의 `slot-down` 이 `slot`(JVM 슬롯
 # 번호)을 `/confirm`·`/op` 매개변수로 쓴다. console 들머리가 읽고 라우팅 전에 떼어 낸다(라우트는 이 키를 못 본다).
 SLOT_PARAM = "wdslot"
+# 이슈 창·따로 창 안 이슈 문서 표지(이슈 #20445) — `wdslot` 처럼 들머리가 읽고 라우팅 전에 떼어 낸다. 떼므로 미리 지은 판(꼴 `"iwin"`)이 쓰인다.
+IWIN_PARAM = "wdiw"
 
 
 def set_slot(on):
@@ -1126,7 +1129,7 @@ def add_desk_boot(html):
 
 def set_stage_boot(on):
     """폰 단계 갈아타기 부트(`web/stageboot.js`, 이슈 #20200 판 2)를 이 화면 머리에 실을지. 서버가 요청으로 정한다
-    (`stageshell.boot_wanted` — 사내는 쿠키가 정확히 `wd_stage=1`, 사외 길은 크롬 문서마다). 끈 사내 화면은 끔이라 바이트가 그대로다."""
+    (`stageshell.boot_wanted` — 사내는 쿠키가 정확히 `wd_stage=0` 이 아니면, 사외 길은 크롬 문서마다). 끈 사내 화면은 끔이라 바이트가 그대로다."""
     _REQ.stage_boot = bool(on)
 
 
@@ -1423,6 +1426,18 @@ def set_secwin(on):
 def secwin_on():
     """조수 창 모드인가 — 요청 밖이면 False."""
     return getattr(_REQ, "secwin", False)
+
+
+def set_iwin(on, post=False):
+    """이슈 창·따로 창 안 이슈 문서(이슈 #20445). 크롬을 끈다. 숨은 단축키 틀·다시 붙이기가 없다. 쿼리 `wdiw=1`(`IWIN_PARAM`)이 켜고
+    console 의 do_GET/do_POST 가 `set_chrome` 앞에서 요청마다 덮어쓴다(기본 끔). 들머리가 판정 뒤 질의에서 떼어 라우트는 이 키를 못 본다."""
+    _REQ.iwin = bool(on)
+    _REQ.iwin_post = bool(on and post)
+
+
+def iwin_on():
+    """이슈 창·따로 창 안 이슈 문서인가 — 요청 밖이면 False."""
+    return getattr(_REQ, "iwin", False)
 
 
 # 아이콘 폰트·셸 CSS 가 없는 창(리포트 열람·/docs html)의 뒤로 단추 — MSR `chevron_left` 글리프를 인라인 SVG 로 싣고 꼴은
@@ -2731,6 +2746,7 @@ NOTEBACK_JS = _web("noteback.js")
 SECRETARY_JS = _web("secretary.js")
 # 조수 창(이슈 #20243 판 2) — 오른쪽 패널(폰은 아래 시트)과 창 머리(`window.wdSecWin`). 조수 공용 스크립트 바로 뒤 — 그 상태(`wdSec`)를 읽는다.
 SECWIN_JS = _web("secwin.js")
+ISSUEWIN_JS = _web("issuewin.js")
 # 단계 뒤로 단추(이슈 #20200 판 1) — 폰 머리 `a.stg-back` 과 대화 면 「‹」의 동작(앞 화면이면 뒤로, 바로 들어왔으면 부모로 바꿔 가기)과
 # 이름 고치기(`window.wdStage`). 셸 번들에서 `FRESH_JS` 바로 앞에 둔다. 주소는 `window.WD_BASE` 를 읽어 접두 글자가 없다 — `_web` 이다.
 STAGEBACK_JS = _web("stageback.js")
@@ -2813,8 +2829,8 @@ STAGE_JS_URL = _register_asset("stage", "js", _JS_CTYPE, PANE_JS + "\n;\n" + STA
 # 고르개를 연다. `stage.js` 와 따로 둔 까닭은 그 파일을 다른 판이 고치고 있어서다(겹침 줄이기). 껍데기 문서만 싣는다.
 STAGESCOPE_JS = _web("stagescope.js")
 STAGESCOPE_JS_URL = _register_asset("stagescope", "js", _JS_CTYPE, STAGESCOPE_JS)
-# 폰 단계 갈아타기 부트(`web/stageboot.js`) — 사내는 쿠키 `wd_stage=1` 인 크롬 문서 이동에만, 사외 길은 크롬 문서마다 머리에 싣는다
-# (`set_stage_boot`). 위층 창·폰 판정·쿠키 `1` 이 모두 맞을 때만 껍데기 주소(`stage=1`)로 갈아탄다.
+# 폰 단계 갈아타기 부트(`web/stageboot.js`) — 사내는 쿠키가 `wd_stage=0` 이 아닌 크롬 문서 이동에, 사외 길은 크롬 문서마다 머리에 싣는다
+# (`set_stage_boot`). 위층 창·폰 판정·켬 판정이 모두 맞을 때만 껍데기 주소(`stage=1`)로 갈아탄다.
 STAGEBOOT_JS = _web("stageboot.js")
 STAGEBOOT_URL = _register_asset("stageboot", "js", _JS_CTYPE, STAGEBOOT_JS)
 # 직접 주소로 연 화면 위의 한 줄(`domain_note`, 이슈 #20149) — 그 줄이 서는 문서에만 싣는다(공유 묶음에 안 넣는 까닭은 위와 같다).
@@ -2831,6 +2847,16 @@ STATUSBAR_JS_URL = _register_asset("statusbar", "js", _JS_CTYPE, STATUSBAR_JS)
 SECRETARY_JS_URL = _register_asset("secretary", "js", _JS_CTYPE, SECRETARY_JS)
 # 조수 창(이슈 #20243 작업 7) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다).
 SECWIN_JS_URL = _register_asset("secwin", "js", _JS_CTYPE, SECWIN_JS)
+# 이슈 창·따로 창(이슈 #20445 판 1) — 셸 번들에 넣지 않는 따로 자산이다. 셸 번들에 넣으면 셸 해시가 바뀌어 설정과 무관하게 폰·사외 길
+# 모든 화면의 바이트가 바뀐다. 따로 두면 바뀌는 곳이 쓰는 화면(설정이 `page` 가 아닌 `/issues`·이슈 정보·대화 면, 표지 문서)뿐이다.
+ISSUEWIN_JS_URL = _register_asset("issuewin", "js", _JS_CTYPE, ISSUEWIN_JS)
+ISSUEWIN_CSS_URL = _register_asset("issuewin", "css", "text/css; charset=utf-8", ISSUEWIN_CSS)
+
+
+def issuewin_tags():
+    """이슈 창 자산 태그 — 셸 번들보다 뒤에 돌아 `wdSecWin`·`_kb0` 을 읽을 수 있다."""
+    return (f'<link rel="stylesheet" href="{addr(ISSUEWIN_CSS_URL)}">'
+            f'<script src="{addr(ISSUEWIN_JS_URL)}" defer></script>')
 # 보기 값 저장소(이슈 #20317 작업 3) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다). 칸 문서는 번들 안의 것을 쓴다.
 VIEW_JS_URL = _register_asset("view", "js", _JS_CTYPE, VIEW_JS)
 # 메뉴 숫자(이슈 #20115) — `/menu-counts` 를 묻고 메뉴 칸에 그린다. 셸 번들이 아니라 드로어 바로 뒤(`_drawer_wrap`)에 서는 자산이다:
@@ -3429,7 +3455,9 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     elif stage:
         body_tag = f'<body class="stage"{fresh_attr}{_stage_head_attrs(title, subtitle, active, stg, head)}>'
     else:
-        body_tag = f'<body{fresh_attr}>' if chrome else f'<body class="nochrome"{fresh_attr}>'
+        # 이슈 창·따로 창 안 이슈 문서(이슈 #20445)는 크롬 끔에 `iwin` 을 더한다 — 판·창 꼴 CSS 와 `web/issuewin.js` 가 읽는다
+        body_tag = (f'<body{fresh_attr}>' if chrome
+                    else f'<body class="nochrome iwin{" iw-post" if getattr(_REQ, "iwin_post", False) else ""}"{fresh_attr}>' if iwin_on() else f'<body class="nochrome"{fresh_attr}>')
     # `.top` 은 안 쓰는 화면에서 **글자 하나까지 종전과 같아야** 한다 — 값이 있을 때만
     # 속성이 붙는다. 중첩 f-string 을 안 쓰는 이유는 이 파일의 하한이 3.11 이라서다
     # (같은 따옴표 중첩은 3.12 부터다 — CLAUDE.md 의 `Python ≥ 3.11`).
@@ -3480,7 +3508,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 을 감추므로 자기 머리 줄 단추(`tk-dock`)다. `data-pc` 를 달지 않는다 — 달면 좁은 마우스 따로 창(560px)에서 폰 CSS 가 걷는다.
     dock_btn = (f'<button type="button" class="topdock tipdown" data-dock hidden aria-label="다시 붙이기"'
                 f'{tip("이 화면을 본 창으로 돌려보내고 이 창을 닫는다")}>{icon("open_in_browser")}</button>'
-                ) if not chrome and not secwin_on() and not (rp and _TALK_PATH_RE.fullmatch(rp)) else ""
+                ) if not chrome and not secwin_on() and not iwin_on() and not (rp and _TALK_PATH_RE.fullmatch(rp)) else ""
     sw_keys = ((" (Shift 두 번)" if findbox else " (/ · Shift 두 번)") if hotkeys_on() else "")
     # 조수 머리 단추(이슈 #20111 판 3) — 셸이 아닌 마우스 화면에서 화면 보내기 왼쪽. 폰은 `data-pc` 로 걷고 하단 줄 끝 단추가 대신한다.
     # 칸 모드(셸이 단추를 든다)와 패널(머리 손잡이가 마킹뿐)에는 없다. 표지(점·수·펼침)는 web/secretary.js 가 칠한다.
@@ -3488,6 +3516,9 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     team_boot = f'<script src="{addr(TEAM_BOOT_URL)}"></script>' if mine_mark and chrome else ""
     team_css = f'<link rel="stylesheet" href="{addr(TEAM_CSS_URL)}">' if mine_mark and chrome else ""
     team_js = f'<script src="{addr(TEAM_MENU_JS_URL)}"></script>' if mine_mark and chrome else ""
+    # 표지 문서의 POST 가 이동 없이 제 본문으로 답한 문서(이슈 #20445) — 이슈 화면이 아니라 이슈 창 자산을 스스로 안 싣는다. 실어야 확인·거절
+    # 화면에서도 j·k·Esc·← 가 듣는다(이슈 화면 본문이 이미 실었으면 더하지 않는다)
+    iw_js = issuewin_tags() if getattr(_REQ, "iwin_post", False) and not chrome and ISSUEWIN_JS_URL not in body else ""
     return (slot_doc if slot else str)(
             f'<!doctype html>{html_tag}<meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,'
@@ -3511,8 +3542,8 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # `~` 계약은 그대로다 — 토글 두 개가 여전히 앞에 있고, `body > .top + .chips`
             # (서브탭)도 인접이 안 깨진다.
             # 따로 창(`chrome=0`, 이슈 #20297)도 숨은 단축키 틀을 받는다 — `g`+글자가 그 창 안에서 옮겨 간다. 조수 창(`secwin=1`)은
-            # 받지 않는다 — `upClaim`(web/keys.js)이 지금처럼 부모에 넘긴다
-            f'{(slot_hotkeys(active) if slot else drawer(active)) if chrome else (slot_hotkeys(active) if not secwin_on() else "")}'
+            # 받지 않는다 — `upClaim`(web/keys.js)이 지금처럼 부모에 넘긴다. 이슈 창·따로 창 안 이슈 문서(`wdiw=1`, 이슈 #20445)도 받지 않는다
+            f'{(slot_hotkeys(active) if slot else drawer(active)) if chrome else (slot_hotkeys(active) if not (secwin_on() or iwin_on()) else "")}'
             f'<div class="top"{top_attr}>'
             f'{stage_back}{topmenu}'
             # 보는 저장소 이름표는 머리 줄 글 뒤에 선다(이슈 #20179 판 4 작업 7) — 부제 앞이고, 폰 머리는 부제를 둘째 줄로 보내(`order`)
@@ -3545,7 +3576,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 앞에 순서대로 서면 파서가 차례로 기다렸다 돌린다.
             f'<script src="{addr(SHELL_JS_URL)}"></script>'
             # 플러그인의 전 화면 스크립트(`PAGE_SCRIPT_URLS`, 판 G)는 셸 바로 뒤에 선다.
-            f'{page_js}{send_js}{pop_js}{sheet_js}{scope_js}{panel_js}{keys}{team_js}</body></html>')
+            f'{page_js}{send_js}{pop_js}{sheet_js}{scope_js}{panel_js}{keys}{team_js}{iw_js}</body></html>')
 
 
 def scope_chip():

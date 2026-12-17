@@ -14,6 +14,7 @@ import pytest
 import searchstream
 import textindex
 import ui
+import helpers  # noqa: E402
 from helpers import LiveConsole, sync_index
 from test_branch_search import _edge
 from test_search_1720_path_ui import PW
@@ -173,7 +174,7 @@ console.log(JSON.stringify(out));
 
 def _run(tmp_path, script, name, *args):
     js = tmp_path / name
-    js.write_text(script.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(script.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as c:
         p = subprocess.run(["node", str(js), c.base, *args], capture_output=True, text=True, timeout=300)
     assert p.returncode == 0, p.stderr[-4000:]

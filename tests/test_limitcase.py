@@ -401,6 +401,38 @@ def test_rows_none_when_missing_or_stale(tmp_path):
     assert old["rows"][0]["name"] == "a1" and (old["switch_pct"], old["next"], old["switched_at"]) == (0, "", 0)
 
 
+def test_rows_keeps_no_auto():
+    """자동 전환에서 뺀 표시(이슈 #20486) — 참일 때만 적고, 읽을 때는 늘 bool 이다."""
+    acctroom.publish([{"name": "a1", "weekly_pct": 10, "resets_at": None, "active": True, "no_auto": True},
+                      {"name": "a2", "weekly_pct": 20, "resets_at": None, "active": False, "no_auto": False}], now=NOW)
+    assert [(r["name"], r["no_auto"]) for r in acctroom.rows(now=NOW)["rows"]] == [("a1", True), ("a2", False)]
+    raw = json.load(open(config.ACCT_ROOM_PATH, encoding="utf-8"))["accounts"]
+    assert raw[0]["no_auto"] is True and "no_auto" not in raw[1]
+
+
+# ---- 자동 전환에서 뺀 계정(이슈 #20486) ----------------------------------------------
+
+def test_excluded_account_is_not_the_one_that_frees_up():
+    """뺀 계정이 먼저 풀려도 관제소가 그리로 바꾸지 않는다 — 깨울 때는 나머지 가운데 이른 풀림이다."""
+    a = all_limited(active_t=D(1, 15), other_t=T9)
+    a["rows"].append(dict(A("fin03", 100, resets=T5), no_auto=True))
+    c = run(a, "any")
+    assert c.wake_at == T9 and "edge01 이 먼저 풀린다" in c.head and "fin03" not in c.head + c.now_text
+    assert "모든 계정 한도" in c.head                                        # 뺀 계정도 한도라 거짓이 아니다
+
+
+def test_excluded_account_with_room_does_not_read_as_all_limited():
+    """뺀 계정에 여유가 있으면 「모든 계정 한도」라고 하지 않고, 카드 제목도 같은 말을 쓴다."""
+    import limitcard
+    a = all_limited(active_t=T9, other_t=T5)
+    a["rows"].append(dict(A("whbaek76", 5), no_auto=True))
+    c = run(a, "any")
+    assert (c.owner, c.wake_at) == ("console", T5)
+    assert c.head == "05:00 에 관제소가 깨운다 · 자동 전환 계정 모두 한도 · edge01 이 먼저 풀린다"
+    assert c.now_text == f"자동 전환 계정이 모두 한도 — 05:00 에 edge01 이 풀리면 관제소가 깨운다. {SEND}"
+    assert limitcard._wait_title(c.head) == "자동 전환 계정 모두 한도 — 05:00 에 관제소가 깨운다(edge01 이 먼저 풀린다)"
+
+
 # ---- of_row ----------------------------------------------------------------------
 
 def _row(**kw):

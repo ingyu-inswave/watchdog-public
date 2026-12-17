@@ -34,6 +34,7 @@ import teamschema
 import teamsync
 import tracker
 import ui
+import helpers  # noqa: E402
 from helpers import LiveConsole
 from team_server import console_site
 from test_decpanel_js import PW, needs_browser
@@ -446,7 +447,7 @@ def test_fetch_again_and_enlarge_in_a_browser(desk, monkeypatch, tmp_path):
         for code, data in ((404, {}), (404, {}), (200, gif)):
             api.on("GET", f"/files/{fid}", code, data)
     js = tmp_path / "look.mjs"
-    js.write_text(LOOK_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(LOOK_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as c:
         p = subprocess.run(["node", str(js), f"{c.base}/issues/{REQ}", f"{c.base}/issues/160"], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr

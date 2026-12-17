@@ -13,6 +13,7 @@ import pytest
 import merge_worker
 import tracker
 import ui
+import helpers  # noqa: E402
 from helpers import LiveConsole
 from test_decpanel_js import PW, needs_browser
 
@@ -133,7 +134,7 @@ def test_halt_row_opens_its_lane_in_a_browser(tmp_path):
     finally:
         conn.close()
     js = tmp_path / "halt.mjs"
-    js.write_text(_HALT_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_HALT_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as lc:
         p = subprocess.run(["node", str(js), lc.base, f"mq{rid}"], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr
@@ -321,7 +322,7 @@ def test_regrow_in_a_browser_keeps_the_document(tmp_path):
     finally:
         conn.close()
     js = tmp_path / "grow.mjs"
-    js.write_text(_GROW_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_GROW_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as lc:
         p = subprocess.run(["node", str(js), lc.base, str(did)], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr

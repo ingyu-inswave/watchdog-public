@@ -177,7 +177,7 @@ def test_self_merge_wake_does_not_rearm_wait_merge(conn, fired):
 def test_missed_wake_retry_skips_parked_issues(conn, monkeypatch):
     iid = _issue(conn, tags=f"wait:merge,{tracker.WAIT_ACCT_TAG}")
     batch._note_missed_wake(conn, iid, "failed", 1, "abc1234", "br", 0)
-    monkeypatch.setattr(batch, "merge_waiters", lambda c, src, rid=0: ([{"id": iid}], []))
+    monkeypatch.setattr(batch, "merge_waiters", lambda c, src, rid=0, **k: ([{"id": iid}], []))
     monkeypatch.setattr(batch, "_launch_waiter", lambda *a, **k: pytest.fail("맡긴 이슈를 다시 밀었다"))
     assert batch.retry_missed_wakes(conn)["waiting"] == 1
 

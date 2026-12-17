@@ -5122,6 +5122,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
 
     repoed·repoed_kind: 기술지원 시작이 저장소를 바꾸고 보낸 302 의 앞 키와 갈래(이슈 #20028) — `repo_pick.moved_note` 가 값을 재고,
     알림은 `web/repopick.js`, 주소에서 지우는 일은 `web/toast_url.js` 다."""
+    import flow_view   # 함수 안 — flow_view 가 이 모듈을 부른다(순환). 이슈 창 자산 태그(이슈 #20445)
     back = safe_back(back)
     look = look if look in LOOKS else ""
     conn = tracker.connect()
@@ -5693,6 +5694,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                         + _HEAD_NOSCRIPT
                         # 기록의 답 그림 줄은 누르면 같은 화면 덮개(이슈 #2403 판단 25, `timeline._answer_strip`)
                         + f"<script>{ui.TALKMEDIA_JS}</script>"
+                        # 이슈 창·따로 창(이슈 #20445 판 1) — 표지 문서이거나 설정이 `page` 가 아닐 때만(따로 자산)
+                        + flow_view.issuewin_doc_tags()
                         # 옛 해시 넘김(이슈 #2245 대응표 17) — 세션 대화가 이 면에 있던 때의 `#sessionchat` 링크는 대화 면으로
                         + "<script>(function(){var a=document.querySelector('nav.faces a[href$=\"/talk\"]');"
                           "if(location.hash==='#sessionchat'&&a)location.replace(a.href);})()</script>",

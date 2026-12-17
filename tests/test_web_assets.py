@@ -64,9 +64,11 @@ STYLES = {"CSS": "shell.css",
           "MYLINKS_CSS": "mylinks.css",      # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드(인라인)
           "SECRETARY_CSS": "secretary.css",     # 이슈 #20111 판 3 — 조수 머리 단추 표지·대화 고르기(셸 CSS 자산 뒤에 붙는다)
           "SECWIN_CSS": "secwin.css",           # 이슈 #20243 판 2 — 조수 창(셸 CSS 자산에 조수 CSS 뒤로 붙는다)
+          "ISSUEWIN_CSS": "issuewin.css",       # 이슈 #20445 판 1 — 이슈 창·따로 창(따로 자산)
           "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
 ADDED = (
+    "ISSUEWIN_JS",       # 이슈 #20445 판 1 — 이슈 창·따로 창·폰 넘김 줄(따로 자산)
     "MYLINKS_JS",        # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드
     "WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
@@ -177,7 +179,7 @@ ADDED = (
          "PANE_JS",             # 이슈 #20200 판 2 — 두 셸(desk·단계)이 같이 쓰는 칸 판정·갈고리(셸 자산 앞에 이어 붙는다)
          "STAGESLOT_JS",        # 이슈 #20200 판 2 — 단계 칸 문서 머리(껍데기에 붙기·첫 그림 알리기·폼 wdstage=1)
          "STAGE_JS",            # 이슈 #20200 판 2 — 폰 단계 껍데기(PANE_JS·STAGEBACK_JS 뒤에 이어 붙는다)
-         "STAGEBOOT_JS",        # 이슈 #20200 판 2 — 폰 단계 갈아타기 부트(쿠키 wd_stage=1 인 크롬 문서·사외 길 머리)
+         "STAGEBOOT_JS",        # 이슈 #20200 판 2 — 폰 단계 갈아타기 부트(쿠키 wd_stage=0 이 아닌 크롬 문서·사외 길 머리)
          "STAGESCOPE_JS",       # 이슈 #20283 — 폰 단계 껍데기의 보는 저장소 이름표·「다른」 칩(껍데기 문서만 싣는 자산)
          "VIEW_JS",             # 이슈 #20317 — 보기 값 저장소 `wdView`(셸 번들 맨 앞·셸 문서 자산)
          )

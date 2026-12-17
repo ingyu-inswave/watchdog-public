@@ -178,6 +178,67 @@ def test_busy_timeout_is_set(tmp_path):
         tracker.BUSY_TIMEOUT_SEC * 1000
 
 
+def _hold_write_lock(path):
+    """아직 WAL 이 아닌 DB 에 쓰기 잠금을 쥔 접속 — 새 DB 를 먼저 연 쪽이 표를 짓는 순간과 같은 상태다."""
+    import sqlite3 as s
+    h = s.connect(path, isolation_level=None, check_same_thread=False)
+    h.execute("CREATE TABLE other(x)")
+    h.execute("BEGIN IMMEDIATE")
+    return h
+
+
+def test_first_open_waits_for_the_other_opener(tmp_path):
+    """새 DB 를 둘이 함께 열면 늦은 쪽은 기다린다(이슈 #20493) — WAL 로 바꾸는 PRAGMA 는 상대가 쓰기 잠금을 쥐고 있으면
+    busy_timeout 을 무시하고 곧바로 `database is locked` 를 던진다."""
+    import threading
+    p = str(tmp_path / "fresh.db")
+    h = _hold_write_lock(p)
+    t = threading.Timer(0.3, lambda: h.execute("COMMIT"))
+    t.start()
+    try:
+        c = tracker.connect(p)
+        assert c.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        c.close()
+    finally:
+        t.join()
+        h.close()
+
+
+@pytest.mark.parametrize("text,calls", [("database schema has changed", 2), ("no such column: zz", 1)])
+def test_first_open_repeats_only_what_the_other_opener_causes(tmp_path, monkeypatch, text, calls):
+    """상대가 표를 짓는 사이에 걸린 문장은 처음부터 다시 하고, 다른 오류는 되풀이 없이 던진다(이슈 #20493)."""
+    import sqlite3 as s
+    real, seen = tracker._migrate, []
+
+    def once(conn):
+        seen.append(1)
+        if len(seen) == 1:
+            raise s.OperationalError(text)
+        return real(conn)
+    monkeypatch.setattr(tracker, "_migrate", once)
+    if calls == 1:
+        with pytest.raises(s.OperationalError, match=text):
+            _conn(tmp_path)
+    else:
+        c = _conn(tmp_path)
+        assert tracker.create(c, "x", size="M")
+        c.close()
+    assert len(seen) == calls
+
+
+def test_first_open_gives_up_after_the_busy_timeout(tmp_path, monkeypatch):
+    """끝내 안 풀리는 잠금은 삼키지 않고 시한 뒤에 던진다."""
+    import sqlite3 as s
+    monkeypatch.setattr(tracker, "BUSY_TIMEOUT_SEC", 0.2)
+    p = str(tmp_path / "stuck.db")
+    h = _hold_write_lock(p)
+    try:
+        with pytest.raises(s.OperationalError, match="locked"):
+            tracker.connect(p)
+    finally:
+        h.close()
+
+
 OLD_SCHEMA = """
 CREATE TABLE issue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -22,13 +22,13 @@
          dur:kv('dur', 300), spring:kv('spring', {stiffness:420, ratio:0.92, restDelta:0.5, restSpeed:4}), eat:kv('eat', 450)};
   S.T=T;
 
-  var OVERLAY_KEYS=['esqSheet','fab','sw','tm','rsv','ss','sheet','pick'];   /* 제 이력 칸을 쌓는 겹침(판단 52) — noteover.js 는 칸 안에서 안 쌓는다 */
+  var OVERLAY_KEYS=['esqSheet','fab','sw','tm','rsv','ss','sheet','pick','iw'];   /* 제 이력 칸을 쌓는 겹침(판단 52) — noteover.js 는 칸 안에서 안 쌓는다 */
   /* 겹침별 「지금 열려 있다」 표지(판 3 정한 것 1) — 각 파일이 제 popstate·닫기에서 보는 표지 그대로. 시트는 상세 시트만 제 칸을 쌓는다
      (`det && isOpen()`, 메뉴 시트는 `sdet` 이 없다) · ＋ 는 체크박스 · 검색 창은 층의 hidden · 그림 덮개는 dialog open · 예약은 `open` 과
      함께 붙는 `on` · 화면 보내기는 `S.open` 과 함께 붙는 뿌리의 `ss-open` · 조수 창 아래 시트(web/secwin.js, #20243 판 2 — 기록 칸
-     `{sheet:1}`)는 열 때 붙고 닫을 때 바로 떼는 `body.secsheet`, 그 저장소 고르개(`{pick:1}`)는 `body.secpicking` */
+     `{sheet:1}`)는 열 때 붙고 닫을 때 바로 떼는 `body.secsheet`, 그 저장소 고르개(`{pick:1}`)는 `body.secpicking` · 이슈 창(web/issuewin.js, #20445 — 기록 칸 `{iw:1}`)은 열 때 붙고 닫을 때 떼는 뿌리의 `iw-open` */
   var OPEN_SEL={esqSheet:'.sheet.sdet.on', fab:'#fabtog:checked', sw:'.sw-layer:not([hidden])', tm:'dialog.tm-ov[open]',
-                rsv:'dialog.rsv.on', ss:'html.ss-open', sheet:'body.secsheet', pick:'body.secpicking'};
+                rsv:'dialog.rsv.on', ss:'html.ss-open', sheet:'body.secsheet', pick:'body.secpicking', iw:'html.iw-open'};
 
   /* ── 작은 도우미 ── */
   function urlOf(x){ return typeof x==='string'?x:(x&&x.url)||''; }
@@ -488,12 +488,19 @@
     return {t:b.getAttribute('data-stage-title')||'', s:b.getAttribute('data-stage-sub')||'', faces:f,
             more:b.getAttribute('data-stage-more')==='1', body:b.getAttribute('data-stage-body')==='1'};
   }
+  /* 켬 판정(기본 켬, 판 3 머지 B) — 쿠키 `wd_stage` 가 `0` 이면 끔, `1` 이면 켬, 그 밖은 Navigation API 가 있고(없으면 칸 안 이동을
+     못 받는다) 애플 브라우저가 아닐 때만 켬(iOS 는 재지 않았다, 판 밖). `stageboot.js`·설정 카드와 같은 답이어야 한다(`tests/test_stage_shell.py`) */
+  function stageOn(cookie, nav, vendor){ var m=/(?:^|;\s*)wd_stage=([^;]*)/.exec(cookie||''), v=m?m[1]:''; return v!=='0'&&(v==='1'||(!!nav&&!/^Apple/.test(vendor||''))); }
+  /* 면 주소의 목록 탭 열쇠(`/issues?t=work` → 'work') — 칸 문서 제목 줄 탭 `a[data-wtab]` 과 맞춘다. 없으면 '' */
+  function faceKey(href){ var m=/[?&]t=([a-z]+)(?:&|#|$)/.exec(String(href||'')); return m?m[1]:''; }
+  /* 단계 1 의 요약 줄 글 — 칸 머리 부제의 빈칸을 줄인 글. 둘째 단계부터는 머리가 부제를 들어 빈 글이다 */
+  function sumText(depth, sub){ return depth===1?String(sub||'').replace(/\s+/g, ' ').trim():''; }
   /* 칸 창의 API 부르기(#20420 ③④ — `wdTalkMore.toggle`·`wdTalkBody.open`) — 칸이 없거나(다른 출처·아직 안 실림) API 가 없으면 false */
   function callSlot(w, api, fn){
     try{ var o=w&&w[api]; if(!o||typeof o[fn]!=='function')return false; o[fn](); return true; }catch(x){ return false; }
   }
 
-  S.pure={pinchFree:pinchFree, headOf:headOf, callSlot:callSlot, lostLine:lostLine, trail:trail, need:need, ladder:ladder, route:route, entryTab:entryTab, keepOf:keepOf, deep:deep, pickRest:pickRest, lock:lock,
+  S.pure={pinchFree:pinchFree, headOf:headOf, callSlot:callSlot, stageOn:stageOn, faceKey:faceKey, sumText:sumText, lostLine:lostLine, trail:trail, need:need, ladder:ladder, route:route, entryTab:entryTab, keepOf:keepOf, deep:deep, pickRest:pickRest, lock:lock,
           release:release, retap:retap, overlayState:overlayState, OPEN_SEL:OPEN_SEL, layerOpen:layerOpen, traverseIsBack:traverseIsBack, coveredBack:coveredBack, staleDrag:staleDrag, pushNow:pushNow,
           loadState:loadState, revive:revive, histMode:histMode, wakeHow:wakeHow, topAddr:topAddr, slotHref:slotHref,
           isFreshAsk:isFreshAsk, slotBack:slotBack, canon:canon, hashOf:hashOf, relayRest:relayRest, mapInfo:mapInfo,
@@ -561,7 +568,7 @@
      칸 창의 navigate(traverse)로 오고, 껍데기가 낸 것이 아니면 OS 뒤로 한 번으로 친다(이 계획이 정한 것 12 — 집 첫 단계는 `paneBack`). */
   var WP=window.wdPane, P=S.pure;
   var HIST_KEY='wd.stage.hist', SAVE_KEY='wd.stage.v1', GO_WAIT=700, GO_LATE=3000;
-  var body=null, slotsEl=null, headEl=null, backEl=null, blEl=null, titleEl=null, subEl=null, facesEl=null, navEl=null, noteEl=null, secEl=null, moreEl=null;
+  var body=null, slotsEl=null, headEl=null, backEl=null, blEl=null, titleEl=null, subEl=null, facesEl=null, navEl=null, noteEl=null, secEl=null, moreEl=null, sumEl=null;
   var info=P.mapInfo(null), TABS=[], NAMES={}, HOME='', FOLDED=false, mode=T.hist;
   var cur='', stacks={}, hist=0, guard=false, going=0, lost=[], seq=0, built=0, nextNo=1, inflight=0, queue=null, started=false, noteT=0;
   var keyed=false;                 /* 마지막 손이 자판이다 — 아니면 새 단계의 뒤로 단추 초점에 테두리를 안 그린다(손가락 누름 뒤 테두리는 잡음) */
@@ -576,7 +583,7 @@
     if(F&&F.phone)return !!F.phone();
     try{ return window.matchMedia('(max-width:1179px) and (pointer:coarse)').matches; }catch(e){ return false; }
   }
-  function cookieOn(){ var m=/(?:^|;\s*)wd_stage=([^;]*)/.exec(document.cookie||''); return !!m&&m[1]==='1'; }
+  function cookieOn(){ return P.stageOn(document.cookie, window.navigation, (window.navigator||{}).vendor); }
   function label(el){
     var s='', n=el.childNodes, i;
     for(i=0;i<n.length;i++)if(n[i].nodeType===3)s+=n[i].nodeValue;
@@ -1067,6 +1074,7 @@
     tally(e);
     if(!again)catchUp(e, w);                        /* 새 문서 — 그 문서가 본 번호와, 실리는 사이 껍데기가 들은 변경 */
     if(!again)try{ if(w.wdSec&&w.wdSec.on)w.wdSec.on(function(){ if(win(topOf(cur))===w)secSync(); }); }catch(x){}   /* 조수 상태를 새로 칠함 */
+    try{ watchCnt(w); }catch(x){}
     if(e===topOf(cur))shown();
     else save();
     menuCheck(w);
@@ -1138,7 +1146,61 @@
     }
     facesEl.hidden=!faces.length;
     body.classList.toggle('sg-f', !!faces.length);
+    setSum(P.sumText(d, h.s));
+    cntSync();
     pinchSync();
+  }
+  /* 단계 1 요약 줄(이슈 목록의 「내 차례 7 · 진행 중 1 …」 등) — 글이 있으면 면 줄 아래 한 줄(`sg-u`), 없으면 자리도 없다 */
+  function setSum(text){
+    if(!sumEl)return;
+    if(sumEl.textContent!==text)sumEl.textContent=text;
+    if(sumEl.hidden!==!text)sumEl.hidden=!text;
+    body.classList.toggle('sg-u', !!text);
+  }
+  /* 맨 칸 문서의 수 배지와 요약 줄 베끼기(계획 작업 9, 결정 20351.1) — 하단 탭 메뉴 숫자(`.mcnt`), 면 줄의 목록 탭 수(`[data-tn]`)와
+     「기술지원」 칩의 수, 단계 1 부제. 조수 단추 표지(secSync)와 같은 꼴이다: 껍데기는 `menucnt.js` 를 안 싣고 칸 문서가 칠한 것을 그대로
+     옮긴다(묻기가 늘지 않고 끈 폰과 값이 갈리지 않는다). 맨 칸이 아직 안 실렸거나 하단 탭이 없는 문서면 하단 탭 배지는 앞 값 그대로다.
+     부르는 때는 머리를 다시 그릴 때(drawHead)·메뉴를 갈아 끼운 때(remenu)·맨 칸의 그 원소가 바뀐 때(watchCnt) */
+  function childOf(el, sel){ var c=el?el.children:[], i; for(i=0;i<c.length;i++)if(c[i].matches(sel))return c[i]; return null; }
+  function putCnt(el, src, sel){
+    var old=childOf(el, sel);
+    if(old&&src&&old.outerHTML===src.outerHTML)return;
+    if(old)el.removeChild(old);
+    if(src)el.appendChild(document.importNode(src, true));
+  }
+  function cntSync(){
+    var top=topOf(cur), w=win(top), d, nav, by={}, menu=null, cs, i, k, a, src;
+    try{
+      if(!w||!w.__wdStageLanded||top.loading)return;
+      d=w.document;
+      nav=d.querySelector('body>nav:not(.faces)');
+      if(nav&&navEl){
+        cs=nav.children;
+        for(i=0;i<cs.length;i++){ if(cs[i].classList.contains('nmenu'))menu=cs[i]; else if(cs[i].getAttribute('href'))by[cellTab(cs[i])]=cs[i]; }
+        cs=navEl.children;
+        for(i=0;i<cs.length;i++){
+          src=cs[i].classList.contains('nmenu')?menu:by[cellTab(cs[i])];
+          if(src)putCnt(cs[i], childOf(src, '.mcnt'), '.mcnt');       /* 메뉴 판이 달라 짝이 없는 칸은 그대로 */
+        }
+      }
+      for(i=0;i<facesEl.children.length;i++){
+        a=facesEl.children[i];
+        k=P.faceKey(a.getAttribute('href'));
+        src=k?d.querySelector('a[data-wtab="'+k+'"]'):null;
+        if(src){ putCnt(a, src.querySelector('[data-tn]'), '[data-tn]'); continue; }
+        cs=d.querySelectorAll('.chips[data-subnav] a.chip');
+        for(k=0;k<cs.length;k++)if(cellTab(cs[k])===cellTab(a)){ putCnt(a, childOf(cs[k], '.mcnt'), '.mcnt'); break; }
+      }
+      src=d.querySelector('.top>.sub');
+      if(st().length===1)setSum(P.sumText(1, src?src.textContent:''));
+    }catch(x){}
+  }
+  function watchCnt(w){
+    var mo, opt={childList:true, subtree:true, characterData:true};
+    if(w.__wdStageCnt||!w.MutationObserver)return;
+    w.__wdStageCnt=1;
+    mo=new w.MutationObserver(function(){ if(win(topOf(cur))===w)cntSync(); });
+    ['body>nav:not(.faces)', '.top', '.chips[data-subnav]'].forEach(function(s){ var el=w.document.querySelector(s); if(el)mo.observe(el, opt); });
   }
   /* 맨 칸이 바뀌거나 칸 문서가 실릴 때 껍데기 뿌리 `vz-free` 를 맞추고 `wdView` 가 `vz-pinch` 를 다시 매기게 한다(#20420 ②) */
   function pinchSync(){
@@ -1713,6 +1775,7 @@
     readNames();
     HOME=homeOf(b.getAttribute('data-stage-home'));
     drawTabs();                                        /* 갈아 끼운 탭에 지금 불빛(「검색」·「메뉴」 포함)을 다시 칠한다 */
+    cntSync();
     run(function(){ var from=topOf(cur); return arrive(P.retab({cur:cur, stacks:stacks}, TABS, HOME, keepsDraft), from).then(sync); });
     return true;
   }
@@ -1859,7 +1922,7 @@
     return TABS.indexOf(hp)>=0?hp:(TABS.indexOf(hi.tab)>=0?hi.tab:(TABS[0]||'menu'));
   }
 
-  /* ── 시작 ── 쿠키가 `1` 이 아니거나 폰이 아니면 지금 칸 주소로 떠난다. `stagehist` 는 이 기기 localStorage 에 적고 주소에서 뗀다.
+  /* ── 시작 ── 켬 판정(`stageOn`)이 거짓이거나 폰이 아니면 지금 칸 주소로 떠난다. `stagehist` 는 이 기기 localStorage 에 적고 주소에서 뗀다.
      이력 칸 번호는 다시 읽기면 history.state 에서, 아니면 0. 더미는 되살리거나 깊은 진입 사슬로(판단 17·44 — 사슬은 서버
      `data-stage-chain` 에 조각 갈래 `entryChain` 을 얹는다. 자신 칸만 바로 싣고, 바로 위 부모는 자신의 첫 그림 뒤, 나머지 조상은 주소만 든
      쉬는 칸. 이력 칸은 sync — tap 갈래면 첫 누름에서 채운다) */
@@ -1893,6 +1956,7 @@
     navEl=body.querySelector('body>nav:not(.sg-faces)');
     secEl=body.querySelector('body>a.secbtn[data-sec]');
     noteEl=document.getElementById('sg-note');
+    sumEl=document.getElementById('sg-sum');
     if(noteEl)noteEl.style.setProperty('--sg-note-fade', T.noteFade+'ms');   /* 알림 줄 움직임 길이도 T 에서 */
     edgeEl=document.getElementById('sg-edge');
     MENU_VER=body.getAttribute('data-menu-ver')||'';

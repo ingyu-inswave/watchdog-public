@@ -43,7 +43,7 @@
 |---|---|---|
 | 단추 꼴 규칙 다섯(카드당 채운 단추 하나, 카드 안 `btn sm`, 이동은 글 링크, 위험은 `sm danger`, 터치 44px) | `docs/console-screens.md` 「단추 꼴 규칙 다섯」 | `tests/test_button_ratchet.py` |
 | 단추 꼴 세 갈래·아이콘만 기준·접는 차례 | `specs/2026-12-11-20253-button-rules-mockups/decisions.md` — 사람 승인 전이다. 승인되면 위 다섯을 고쳐 정본을 하나로 합친다 | 계획만 있음 |
-| 행 누름: 데스크톱은 한 번 누르면 동작 판, 두 번 누르면 대화나 정보. 폰은 한 번 누르면 들어가고 길게 누르면 시트 | `docs/console-screens.md` 「동작 판」(결정 20253.2) | 없음 |
+| 행 누름: 데스크톱은 한 번 누르면 동작 판, 두 번 누르면 설정 「이슈 목록에서 열기」대로(이슈 창·따로 창·화면째) 대화나 정보. 폰은 한 번 누르면 들어가고 길게 누르면 시트 | `docs/console-screens.md` 「동작 판」(결정 20253.2) · 「이슈 창과 따로 창」(이슈 #20445) | 없음 |
 | 결정 단추 이름: 「고르기」는 나가지 않고 「보내기」·「답」은 나간다 | `docs/ux-profile.md` | `tests/test_answers_20056.py` |
 
 ## 4. 아이콘·글자·용어
@@ -80,4 +80,5 @@
 | 시험은 루트 conftest 가 실리는 꼴로만 돌린다. `-c /dev/null` 처럼 conftest 를 빼면 시험이 라이브 `tracker.db` 에 쓴다 | 없음 |
 | 바꾼 곳의 시험과 `bin/claude-test --only precheck` 는 머지 큐에 올리기 전에 직접 돌린다 | 머지 큐 짧은 점검 |
 | 핵심 시험은 플러그인을 켰든 껐든 같다. 플러그인 밖 파일은 그 플러그인을 가리키지 않는다 | `tests/test_layer_boundary.py` |
+| 핵심이 답하는 주소는 플러그인이 가로채지 못한다. 손 갈래 주소를 더하면 `console.CORE_HAND_ADDRS` 나 `CORE_SUBTREES` 에 적는다 | `tests/test_core_addrs.py` |
 | 팀 서버는 콘솔과 플러그인을 import 하지 않는다. 팀 모드는 되살리지 않는다 | `tests/test_server_boundary.py`, `tests/test_no_team_mode.py` |

@@ -2479,7 +2479,7 @@ def _sections(rows, *, token="", now=None, q="", stops="", halts=(), ends=None, 
 
 
 def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, made_n=None, wait_n=None, ends=None,
-                names=False, scope=None, unpicked=None, works=None, tab="work", title_lines=None, repo_view=None, fresh=None, order=None):
+                names=False, scope=None, unpicked=None, works=None, tab="work", title_lines=None, repo_view=None, fresh=None, order=None, open_in=None):
     """작업 흐름 목록 — 묶음 다섯(빈 묶음은 안 그림, 설명은 묶음 머리의 툴팁). 묶음마다 카드(`.wf-bl`) 하나에
     머리(`h2.wf-g`, 첫 줄 — 이슈 #20145 판단 11)와 행이 든다. 내 차례의 오래된 다시 띄우기(`sessionlist.OLD_RELAUNCH_MIN` 넘김)는 띄울 차례와 끊긴 회차로 나눠 접고, 대기의
     `issues.WAIT_FOLD_AFTER` 뒤는 숨기고 「대기 n건 모두 — 만든 순 「대기」」 줄로 넘긴다(판단 40). 최근 끝남은 판정 층
@@ -2500,6 +2500,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
     None 이면 끝 줄은 늦게 닫힌 것이 잘렸을 때의 옛 「최근 처리에서 더 보기」뿐이다.
     works: `_build` 가 지은 일 색인 — 칸 글이 처음 이슈 번호인데 목록에 그 일의 행이 없을 때의 줄 재료. None 이면 그때 한 번 읽는다(`_work_index`).
     title_lines: 좁은 꼴 제목 줄 수(`title_lines`) — 뿌리 `style="--row-title-lines:N"`. None 이면 싣지 않고 CSS 공장값(1)이다.
+    open_in: 이슈 여는 꼴(`open_in`, 이슈 #20445) — 뿌리 `data-open-in="pane|window|page"`(`web/issuewin.js` 가 읽는다). None 이면 싣지 않는다.
     order: 대기 칸 차례 설정(`flow.wait_prefs` 꼴, `_wait_prefs`, 이슈 #20421) — 접이 순서와 칸 머리 기준 한 줄, 작업 탭 맨 위 「다음 처리」
     카드(`nextcard.render`, 거르는 동안은 없다). None 이면 기준 줄도 카드도 없이 옛 그림이다.
 
@@ -2596,6 +2597,9 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
     dsub = f' data-sub="{ui.esc(sub)}"' if sub else ""
     dq = f' data-q="{ui.esc(q)}"' if q else ""
     # 제목 줄 수(이슈 #20284 판단 25) — 쪽과 30초 조각이 이 뿌리를 통째로 갈아 끼우니 설정을 바꾸면 다음 조각부터 함께 바뀐다
+    # 따로 창이면 그 창 크기(「따로 창 크기」 설정)를 함께 싣는다 — `web/popout.js` `features` 가 읽는다(머리 「따로 열기」 단추를 끈 콘솔에도 선다)
+    dopen = (f' data-open-in="{ui.esc(open_in)}"' if open_in else "") + (
+        f' data-popout-size="{ui.esc(ui.popout_size())}"' if open_in == "window" else "")
     dtl = f' style="--row-title-lines:{int(title_lines)}"' if title_lines is not None else ""
     heads = (f' data-unpicked="{int(unpicked)}"' if unpicked is not None else "") + (f' data-mis="{len(mis_rows)}"' if mis_rows is not None else "")
     # 조각의 변경 번호(이슈 #20326) — 작업 탭 쓰기 뒤 다시 받은 이 조각을 web/flow.js 가 `wdFresh.adopt` 에 돌려준다. 전체 쪽은 <body> 가 싣는다
@@ -2609,7 +2613,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
         body = lead + "".join(out)
     else:
         body = empty_list(done_aside=tab == "work" and bool(counts["done"]["n"]))
-    return (f'<div class="wf-list lite" data-pane="list" aria-label="작업 목록"{dsub}{dq}{tabs}{works_attr}{heads}{dtl}>'
+    return (f'<div class="wf-list lite" data-pane="list" aria-label="작업 목록"{dsub}{dq}{tabs}{works_attr}{heads}{dopen}{dtl}>'
             + guide(q, nomatch=bool(q) and not out, made=True, made_n=made_n, wline=wline) + notes + body + "</div>")
 
 
@@ -2712,6 +2716,36 @@ def title_lines(conn):
         return int(defaults.get(conn, "issues.row_title_lines", auth.acting_user()))
     except Exception:  # noqa: BLE001
         return 1
+
+
+def open_in(conn):
+    """보는 사람의 이슈 여는 꼴(`issues.open_in`, 이슈 #20445) — `pane`·`window`·`page`. 못 읽거나 선택지 밖이면 공장값 `pane`."""
+    import auth
+    import defaults
+    try:
+        v = defaults.get(conn, "issues.open_in", auth.acting_user())
+    except Exception:  # noqa: BLE001
+        return "pane"
+    return v if v in ("pane", "window", "page") else "pane"
+
+
+def _open_in():
+    """`open_in` 을 제 연결로 — 쪽과 조각이 `render_list(open_in=)` 에 싣는다."""
+    import tracker
+    try:
+        conn = tracker.connect()
+    except Exception:  # noqa: BLE001
+        return "pane"
+    try:
+        return open_in(conn)
+    finally:
+        conn.close()
+
+
+def issuewin_doc_tags():
+    """이슈 정보·대화 면의 이슈 창 자산 태그(이슈 #20445 판 1) — 표지 문서(`ui.iwin_on()`)이거나 설정이 `page` 가 아닐 때만.
+    설정이 `page` 인 보통 문서에는 한 글자도 안 더해 「화면째」 바이트가 그대로다."""
+    return ui.issuewin_tags() if ui.iwin_on() or _open_in() != "page" else ""
 
 
 def _title_lines():
@@ -3046,7 +3080,7 @@ def render_list_fragment(token, *, now=None, q="", t="work"):
                        notes="".join(ui.alert(*x) for x in notes) + stale, sub=subtitle(rows, t, (now or dt.datetime.now()).date()),
                        q=q, halts=halts, now=now, made_n=_made_n(q, works), wait_n=None if q else _wait_n(), ends=ends,
                        names=sc is None, scope=sc, unpicked=_unpicked_n(), works=works, tab=t, repo_view=view,
-                       fresh=stamp, title_lines=_title_lines(), order=_wait_prefs())
+                       fresh=stamp, title_lines=_title_lines(), order=_wait_prefs(), open_in=_open_in())
 
 
 # ── 「안 정함 n」 요약 줄 끝(이슈 #20179 판 4 — r2 판단 65·85) ─────────────────────
@@ -3464,11 +3498,13 @@ def render_page(token, *, now=None, q="", added=None, nx="", t="work"):
                           notes="".join(ui.alert(*x) for x in notes) + stale, sub=sub,
                           q=q, halts=halts, now=now, made_n=_made_n(q, works), wait_n=None if q else _wait_n(), ends=ends,
                           names=sc is None, scope=sc, unpicked=unpicked, works=works, tab=t, repo_view=view,
-                          title_lines=_title_lines(), order=_wait_prefs())
+                          title_lines=_title_lines(), order=_wait_prefs(), open_in=_open_in())
             + FOLD_OPEN_JS + WSEG_JS + DETAIL_SLOT + "</div>"
             + f"<script>{ui.FLOW_JS}</script><script>{ui.ISSUELOAD_JS}</script><script>{ui.RESV_JS}</script><script>{ui.RECHECK_JS}</script><script>{ui.PINSORT_JS}</script><script>{ui.DECIDE_JS}</script>"
             # 진행 중 행 밀어 가기(이슈 #2376) — 공통 밀기 엔진. 폰 판정에서만 민다
             + f"<script>{ui.SWIPE_JS}</script>"
+            # 이슈 창·따로 창(이슈 #20445 판 1) — 따로 자산. 설정이 `page` 면 싣지 않아 「화면째」 바이트가 그대로다
+            + (ui.issuewin_tags() if _open_in() != "page" else "")
             # 「안 정함」 정리 칸의 고르는 판(이슈 #20179 판 5 작업 3) — 알림 엔진 뒤
             + panel_scripts(swipe=False)
             # 패널의 결정 판(이슈 #2344 판 4, #2280 판단 64) — 엔진(swipe) 뒤. 「방금 처리」 기록(recent_done)은 이 화면에 자리가

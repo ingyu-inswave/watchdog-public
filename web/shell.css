@@ -1159,6 +1159,9 @@ html.vz-pinch{touch-action:pan-x pan-y}
    `html.navfold` 가 맡고, 여기서는 머리 줄·하위 탭을 숨기고 본문 폭 상한을 푼다. `--colcap` 을 body 에 덮는 것은
    넓은 판 화면이 body 에서 `--colcap:1680px` 을 다시 주기 때문이다(`body:has(.gwrap)` 0,1,1 < 여기 0,1,2). */
 html.zen body > .top,html.zen body > .top + .chips{display:none}
+/* 이슈 창·따로 창 안 이슈 문서(`wdiw=1`, 이슈 #20445) — 머리 줄은 판·창의 것(`.iw-head`)이라 문서의 머리 줄을 감춘다. 지우지 않는 것은
+   `.topmark[data-token]` 이 마킹·화면 보내기·보기 설정·단축키 저장의 토큰 자리라서다(web/mark.js·screensend.js·view.js·keys.js). */
+body.iwin > .top{display:none}
 .dsect{display:flex;align-items:center;gap:7px;color:var(--muted);
   font-size:calc(11.5px * var(--uz, 1));font-weight:700;padding:12px 8px 3px}
 a.ditem{display:flex;align-items:center;gap:7px;padding:10px 8px;

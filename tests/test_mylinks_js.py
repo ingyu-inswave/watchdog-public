@@ -13,6 +13,7 @@ import pytest
 import console
 import mylinks
 import ui
+import helpers  # noqa: E402
 from helpers import LiveConsole
 from test_decpanel_js import PW, needs_browser
 from test_my_menu import mine  # noqa: F401 — 픽스처다
@@ -59,7 +60,7 @@ def world(conn, ports, monkeypatch):  # noqa: F811
 
 def _drive(tmp_path, js):
     f = tmp_path / "t.mjs"
-    f.write_text((_HEAD + js + _TAIL).replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    f.write_text((_HEAD + js + _TAIL).replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as con:
         p = subprocess.run([shutil.which("node"), str(f), con.base], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr

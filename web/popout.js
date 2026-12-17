@@ -1,5 +1,5 @@
 /* 따로 창(이슈 #20297, 설계 specs/2026-12-11-popout-20297-design.md) — 관제소 화면 하나를 셸 없이(`chrome=0`) 띄운 작은 창을 여는 공용 부품.
-     window.wdPopout  {open(href, name, size), dock(), typing(), SIZES, pure}
+     window.wdPopout  {open(href, name, size), dock(), typing(), features(size?), SIZES, pure}
        open  — `window.open('', 이름, 꼴)` 로 먼저 창을 잡고 {win, how} 를 돌려준다(막히면 null — 링크 기본 동작에 맡긴다). 빈 창
                (`about:blank`)이면 주소를 싣고(`opened`), 같은 화면을 든 창이면 다시 싣지 않고 앞으로만(`same`), 다른 화면을 든 창이면
                그 창에 쓰던 글이 없을 때만 옮기고(`moved`) 있으면 앞으로만 가져온다(`kept`).
@@ -7,6 +7,7 @@
        dock  — 다시 붙이기(설계 3.3). ① 이 창을 연 창이 셸이면(`opener.top.wdDesk.dock`) 거기 붙이고 ② 아니면 `wd-desk` 채널로 셸을 찾아
                (`dock-ask` → 250ms 안의 `dock-here` 가운데 `seen` 이 가장 늦은 셸에 `dock`) ③ 셸이 없으면 같은 주소를 크롬 있는 새 창으로 연다.
                그 뒤 이 창을 닫는다(③ 이 막히면 닫지 않는다). 쓰던 글이 있으면 먼저 `confirm` 으로 묻는다.
+       features — `window.open` 셋째 인자. size 를 안 주면 이 문서가 든 「따로 창 크기」 설정을 읽는다(이슈 #20445 따로 창).
        SIZES — 창 크기 표. 서버 `ui.POPOUT_SIZES` 와 같은 값이다.
        pure  — DOM 없는 조각(tests/test_popout.py 가 node 로 잰다).
    「따로 창」은 `chrome=0` 이고 최상위 창(iframe 아님)이며 `secwin` 이 아닌 문서다 — 알림 판(`web/noteover.js`)·조수 창(`web/secwin.js`) iframe 도
@@ -30,6 +31,16 @@
   function feat(size){
     var s = own(SIZES, size) ? SIZES[size] : SIZES.mid;
     return 'popup,width=' + s[0] + ',height=' + s[1];
+  }
+
+  /* 이 문서가 든 「따로 창 크기」 설정(`desk.popout_size`)으로 창 꼴 — 따로 연 창을 여는 다른 부품(이슈 목록의 따로 창, web/issuewin.js)이
+     읽는다. 크기는 서버가 그린 자리에서 — 뿌리 표지 `data-popout-size`(셸 몸·이슈 목록 뿌리), 없으면 머리 「따로 열기」 단추의 `data-size` */
+  function features(size){
+    if(!size){
+      var el = D.querySelector('[data-popout-size]'), a = el ? null : D.querySelector('a[data-popout][data-size]');
+      size = el ? el.getAttribute('data-popout-size') : a ? a.getAttribute('data-size') : '';
+    }
+    return feat(size);
   }
 
   /* 질의 고치기 — `drop` 이름을 떼고 `add`([이름, 값])가 있으면 그 값 하나만 남긴다(이미 있으면 그 자리 그대로, 없으면 끝에).
@@ -199,7 +210,7 @@
   }
 
   var P = {feat: feat, popHref: popHref, dockHref: dockHref, isPop: isPop, pickShell: pickShell, name: name, sizeFor: sizeFor, sameScreen: sameScreen};
-  W.wdPopout = {open: open, dock: dock, typing: typing, SIZES: SIZES, pure: P};
+  W.wdPopout = {open: open, dock: dock, typing: typing, features: features, SIZES: SIZES, pure: P};
 
   /* 「따로 열기」 링크 — 수정키 없는 왼쪽 누름만 연다(수정키·가운데 버튼은 브라우저 몫). 창이 떴을 때만 링크 기본 동작을 막는다 */
   D.addEventListener('click', function(e){

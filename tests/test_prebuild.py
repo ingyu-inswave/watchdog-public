@@ -593,14 +593,15 @@ NAV = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
 
 def test_stored_body_keeps_header_rule(live):
     lc, iid, mgr, proc = live
+    nav = {**NAV, "Cookie": "wd_stage=0"}                          # 단계 부트(기본 켬, 이슈 #20200 판 3) 한 줄은 빼고 견준다
     for path in ("/issues", f"/issues/{iid}", "/merge"):
         n0 = len(proc.calls)
-        a = _fetch(lc, path, NAV)
+        a = _fetch(lc, path, nav)
         assert len(proc.calls) == n0 + 1, path                     # 처음은 짓는다
         # 상세의 첫 사람 열람은 열람 기록을 쓴다(작업 1, 앞 기록 없음) — 그 커밋으로 DB 번호가 바뀌어 한 번 더 짓는다
-        a2 = _fetch(lc, path, NAV)
+        a2 = _fetch(lc, path, nav)
         n1 = len(proc.calls)
-        b = _fetch(lc, path, NAV)
+        b = _fetch(lc, path, nav)
         assert len(proc.calls) == n1, path                         # 지어 둔 것을 냈다
         assert a[:2] == a2[:2] == b[:2] and a2 == b, path
         assert a[1]["Cache-Control"] == console.relayproto.NAV_CACHE and a[1]["Vary"] == console.relayproto.NAV_VARY

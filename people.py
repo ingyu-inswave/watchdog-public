@@ -42,6 +42,7 @@ PERSON_KEYS = (
     "issues.row_title_lines",                                 # 이슈 목록 제목 줄 수(#20284)
     "issues.order_stall", "issues.order_urgent", "issues.order_human", "issues.order_age",   # 대기 칸 차례(#20421)
     "issues.next_n",                                          # 다음 처리 카드 건수(#20421)
+    "issues.open_in",                                         # 이슈 목록에서 열기(#20445)
     "repo.pick_advance",                                      # 정리 칸 고르는 판의 「고르면 다음 이슈로」(#20179 판 5)
     "view.theme", "view.fz_desk", "view.fz_phone",           # 보기 — 테마·글자 크기 데스크톱·폰(#20317)
     "mine.proj_order",                                        # 한 줄 담기 프로젝트 단추 차례(#20152 판 2)

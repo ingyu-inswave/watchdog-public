@@ -336,7 +336,7 @@ class Reg:
             raise ValueError(f"술어가 함수가 아니다: {pred!r}")
         # label 은 표본 주소다(핵심 술어 행의 name 과 같은 꼴 — `/issues/<id>/report`). 오류 형식 그물이
         # `<id>` 를 번호로 바꿔 그 주소를 찌르므로, 바꾼 주소를 술어가 받아야 한다.
-        if not (isinstance(label, str) and label.startswith("/") and pred(_sample(label))):
+        if not (isinstance(label, str) and label.startswith("/") and pred(pred_sample(label))):
             raise ValueError(f"label 은 술어가 받는 표본 주소여야 한다(<id> 자리 허용): {label!r}")
         if not callable(fn):
             raise ValueError(f"페이지 함수가 아니다: {fn!r}")
@@ -763,7 +763,7 @@ def _page(method, path, fn, resp, kind="exact", max_bytes=None):
     return Page(method, path, fn, resp, kind, max_bytes)
 
 
-def _sample(label):
+def pred_sample(label):
     """술어 행 이름(`/issues/<id>/report` 꼴)의 표본 주소 — 자리 표시를 실제 값 꼴로 바꾼다."""
     return label.replace("<id>", "1").replace("<key>", "k")
 
@@ -778,7 +778,7 @@ def _check_pred_samples(table, new_rows):
     for r in table.routes():
         if r.kind != "pred" or not r.label.startswith("/"):
             continue
-        sample = _sample(r.label)
+        sample = pred_sample(r.label)
         try:
             hit = table.resolve(r.method, sample)
         except routes.AmbiguousRoute as e:

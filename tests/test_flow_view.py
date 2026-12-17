@@ -158,6 +158,8 @@ def test_new_class_names_do_not_collide():
     `mine_view.py`(이슈 #20152 판 1)는 이 화면의 「내가 할 일」 탭 본문을 그리며 구획·행 꼴 이름(표의 열둘)만 빌린다 — 새 이름은 `mb-` 다.
     처음 한 번 안내(폰 손짓 `web/minememo.js` 작업 5, 데스크톱 끌기 `mine_view.py` 작업 6)는 이 화면의 안내 줄 꼴(`wf-hint`)을 그대로 빌린다.
     `nextcard.py`(이슈 #20421)는 이 화면 작업 탭 맨 위 「다음 처리」 카드를 그리는 `flow_view` 의 갈래 모듈이라 `flow_view.py` 와 같이 친다.
+    이슈 창(`issuewin.css`·`issuewin.js`, 이슈 #20445 판 1)은 창이 열린 동안(`html.iw-open`) 목록을 좁히려고 이 화면 행의 이름(`wf-row`·`wf-st`·`wf-v`·`wf-cost`·`wf-rp`·`wf-md`)과
+    동작 판 `wf-detail` 을 선택자로만 고르고, 받는 중 안내가 행이 든 값 표(`wf-vt`)를 읽는다 — 새 규칙·새 이름은 `iw-` 이고 이 절의 규칙은 건드리지 않는다.
     행 CPU 알약(`issueload.js`, 이슈 #20268)은 이 화면 행(`wf-row`)의 제목 칸(`wf-t`)에 알약(`wf-ld`, 규칙은 이 절)을 넣는 이 화면의 스크립트다."""
     mine = set(re.findall(r"\.(wf-[a-z0-9-]+)", CSS))
     assert {"wf-ring", "wf-cx"} <= mine
@@ -167,6 +169,8 @@ def test_new_class_names_do_not_collide():
               "skyline.js": {"wf-tabs"},
               "minememo.js": {"wf-hint"},
               "secwin.css": {"wf-detail"},
+              "issuewin.css": {"wf-detail", "wf-row", "wf-st", "wf-v", "wf-cost", "wf-rp", "wf-md", "wf-vt"},
+              "issuewin.js": {"wf-vt"},
               "issueload.js": {"wf-row", "wf-t", "wf-ld"},
               # 「내가 할 일」 탭 본문(이슈 #20152 판 1) — 다른 탭과 같은 구획·행 꼴·키 층·시트 엔진을 받으려고 빌리는 이름만
               "mine_view.py": {"wf-b", "wf-bl", "wf-g", "wf-row", "wf-go", "wf-ic", "wf-mk", "wf-t", "wf-pin-h", "wf-empty", "wf-ends",

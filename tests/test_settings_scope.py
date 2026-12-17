@@ -47,6 +47,7 @@ SCOPES = {
     "usage.period": "person",                                   # 사용량 화면 첫 기간(이슈 #20436)
     "sessions.cost_view": "person", "issues.row_title_lines": "person",
     "issues.order_stall": "person", "issues.order_urgent": "person", "issues.order_human": "person",
+    "issues.open_in": "person",
     "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)

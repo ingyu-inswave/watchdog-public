@@ -21,6 +21,7 @@ import showreg
 import teamapi
 import tracker
 import ui
+import helpers  # noqa: E402
 from helpers import RELAY_PREFIX, LiveConsole, relay_request
 from server import share
 from test_decpanel_js import PW, needs_browser
@@ -342,7 +343,7 @@ def test_no_horizontal_overflow_and_touch_sized_controls(team, tmp_path):
     _three()
     _add("d" * 32, "folder", "/srv/x", title="끊을자리가없는이름" * 12 + "/" + "x" * 200, issue=20059)
     js = tmp_path / "layout.mjs"
-    js.write_text(_LAYOUT_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_LAYOUT_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as lc:
         r = subprocess.run(["node", str(js), lc.base + "/show", os.environ.get("SHOW_PAGE_SHOTS", "")],
                            capture_output=True, text=True, timeout=120)

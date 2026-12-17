@@ -2,9 +2,9 @@
 
 껍데기는 머리(`header#sg-head`)·면 줄·칸 자리(`main#sg-slots`)·하단 탭만 그리고, 화면은 단계마다 같은 출처 iframe 하나가 칸 문서 표지
 (`wdstage=1`, `ui.stage_slot_on`)로 싣는다. 껍데기는 **주소 표지 `stage=1`** 인 문서 이동에만 낸다(`wants_shell`) — 쿠키·힌트는 보지 않는다.
-켬끔은 이 출처의 쿠키 `wd_stage` 다. 사내 길은 쿠키가 정확히 `1` 인 크롬 문서에만 갈아타기 부트(`web/stageboot.js`)를 싣고, 사외 길은
+켬끔은 이 출처의 쿠키 `wd_stage` 이고 기본은 켬이다(판 3 머지 B). 사내 길은 쿠키가 정확히 `0` 이 아닌 크롬 문서에 갈아타기 부트(`web/stageboot.js`)를 싣고, 사외 길은
 중계가 쿠키를 떼어 크롬 문서마다 싣는다(`boot_wanted` — `desk.boot_wanted` 꼴). 부트가 위층 창·폰 판정·쿠키를 보고 `stage=1` 주소로
-갈아탄다. 쿠키는 설정 「폰」 카드(`settings_page.stage_card`)가 쓰고 서버는 읽기만 한다. 끈 사내 화면은 판 2 장치가 한 글자도 없다.
+갈아탄다. 쿠키는 설정 「폰」 카드(`settings_page.stage_card`)가 쓰고 서버는 읽기만 한다. 끈(`0`) 사내 화면은 판 2 장치가 한 글자도 없다.
 """
 import json
 
@@ -40,8 +40,8 @@ def cookie(headers, name):
 
 
 def cookie_on(headers):
-    """쿠키 `wd_stage` 가 정확히 `1` 인가 — 없거나 그 밖의 값은 끔(판 2, 기본 켬 뒤집기는 판 3)."""
-    return cookie(headers, COOKIE) == "1"
+    """켬인가 — 쿠키 `wd_stage` 가 정확히 `0` 일 때만 끔이다(기본 켬, 판 3 머지 B). 폰인지와 쿠키 없는 옛 브라우저는 부트가 가른다."""
+    return cookie(headers, COOKIE) != "0"
 
 
 def _has(query, name):
@@ -49,7 +49,8 @@ def _has(query, name):
 
 
 def _gate(method, path, query, headers, dests=("document",)):
-    """껍데기와 부트가 같이 보는 조건 — `GET` · 문서 이동 · 패널(`chrome=0`)·데스크톱 칸(`wdslot=1`)·단계 칸(`wdstage=1`) 아님 · 격리 문서
+    """껍데기와 부트가 같이 보는 조건 — `GET` · 문서 이동 · 패널(`chrome=0`)·데스크톱 칸(`wdslot=1`)·단계 칸(`wdstage=1`)·이슈 창 안 문서
+    (`wdiw=1`, 이슈 #20445) 아님 · 격리 문서
     아님 · 단계 지도가 아는 크롬 화면(메뉴 경로와 그 아래, 지도의 고정 갈래 — 「모르는 주소」 갈래는 빼서 `/login`·`/confirm`·자산은 싸지
     않는다, 판 2 R11). `dests` 는 받는 `Sec-Fetch-Dest` — 껍데기 메뉴 고침의 fetch 만 `empty` 를 더한다(`wants_shell`)."""
     if method != "GET" or headers is None:
@@ -57,7 +58,7 @@ def _gate(method, path, query, headers, dests=("document",)):
     if (headers.get("Sec-Fetch-Dest") or "").strip().lower() not in dests:
         return False
     if (desk._flag(query, "chrome", "0") or desk._flag(query, ui.SLOT_PARAM, "1")
-            or desk._flag(query, ui.STAGE_PARAM, "1")):
+            or desk._flag(query, ui.STAGE_PARAM, "1") or desk._flag(query, ui.IWIN_PARAM, "1")):
         return False
     if relayproto.isolated_prefix(path or "") is not None:
         return False
@@ -75,7 +76,7 @@ def wants_shell(method, path, query, headers):
 
 
 def boot_wanted(method, path, query, headers, relay):
-    """갈아타기 부트를 실을까 — 사외 길이거나 쿠키가 `1` 이고, `stage` 질의가 없고, `_gate`. 데스크톱 셸 주소 표지(`desk=1`)는 막지 않는다 —
+    """갈아타기 부트를 실을까 — 사외 길이거나 쿠키가 `0` 이 아니고, `stage` 질의가 없고, `_gate`. 데스크톱 셸 주소 표지(`desk=1`)는 막지 않는다 —
     데스크톱 셸이 서지 않은 그 주소는 맨 화면과 같은 바이트여야 한다(`tests/test_desk.py` 사외 폰 견주기)."""
     return (relay or cookie_on(headers)) and not _has(query, PARAM) and _gate(method, path, query, headers)
 
@@ -159,6 +160,8 @@ def render_shell(target, *, stamp=None):
             f'{ui.icon("more_vert")}</button></header>'
             f'{scope_chip()}<script src="{ui.addr(ui.STAGESCOPE_JS_URL)}"></script>'
             '<nav class="sg-faces" hidden aria-label="면"></nav>'
+            # 단계 1 의 부제(구획 수 줄) — 감춘 칸 머리 대신 `web/stage.js` `cntSync` 가 맨 칸 `.top>.sub` 를 베낀다(계획 작업 9)
+            '<p id="sg-sum" hidden></p>'
             '<main id="sg-slots"></main>'
             f'{ui.nav(chain[0])}{ui.sec_html()}'
             f'<div id="sg-edge" aria-hidden="true">{ui.icon("chevron_left")}</div>'

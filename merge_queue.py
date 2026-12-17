@@ -591,7 +591,11 @@ def _blocked_by_prediction(conn, row, branch, pred, mode, repo="", pan=0):
                    "머지해 풀고 다시 등록해라")
         if why is None:
             tracker.add_log(conn, iid, merge_predict.wait_log(pred, branch, target, pan))
-            return 200, merge_predict.wait_text(pred, target, pan) + halt
+            # 발사 문에 막혀 있으면 「없으면 새 세션」이 거짓이 된다 — 등록하는 세션이 알고 멈추게 경고를 싣는다(이슈 #20419)
+            note = batch.wait_gate_note(conn, iid)
+            if note:
+                tracker.add_log(conn, iid, f"{batch.WAIT_GATE_TAG} {note}"[:500])
+            return 200, merge_predict.wait_text(pred, target, pan) + (f"{note}\n" if note else "") + halt
         if made:
             # 선행을 건 뒤 대기를 못 걸었다(표식 실패, 예측 중 상대 착지) — 기다리지 않을 선행을 남기지 않는다(이슈 #20271)
             issues.release_wait_deps(conn, iid, dep=target["issue_id"], why="--wait 를 못 걸었다")

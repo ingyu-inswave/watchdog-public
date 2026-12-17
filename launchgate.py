@@ -87,18 +87,32 @@ def _why(key, conn, row, by, today):
     return f"지난 예약이다({r.at[5:]})" if r.past else f"{r.at[5:]} 예약이다"
 
 
-def block(conn, row, *, by, today=None) -> str | None:
-    """`by` 길로 이 이슈(행)를 띄우면 안 되는 까닭 하나, 없으면 None. 모르는 `by` 는 KeyError 다."""
+# 새 세션만 막는 까닭(이슈 #20419) — 산 세션에 깨우기 글을 넣는 것은 띄우기가 아니라서 이것들은 그 전달을 막지 않는다. 착지
+# 깨우기(`batch._resume_self` → `_wake_same_issue`)가 먼저 쓰던 선이다. 사람 보류와 예약은 그 세션에게도 지금 할 일이 없다는
+# 뜻이라 전달까지 막는다. 「사람이 띄울 판」(`hold:no-launch`)을 여기서 빼면 `--wait` 를 건 산 세션이 착지 글을 못 받고 선다(#20223).
+NEW_ONLY = ("arch", "manual", "dblock")
+
+
+def block(conn, row, *, by, today=None, skip=()) -> str | None:
+    """`by` 길로 이 이슈(행)를 띄우면 안 되는 까닭 하나, 없으면 None. 모르는 `by` 는 KeyError 다. `skip` 의 까닭은 보지 않는다."""
     sees = _SEES[by]
     if row is None or not sees:
         return None
     today = today or tracker.today_str()
     for key in sees:
+        if key in skip:
+            continue
         why = _why(key, conn, row, by, today)
         if why:
             return why
     # 판 2 앞의 기계가 세운 기다림 보류 — 날짜 깨우기만 풀고 띄운다. 위 까닭이 하나도 안 서도(장부만 바뀌었다) 보류 위로 안 띄운다
     return "판 기다림으로 보류 중이다" if row["state"] == "hold" and by != "date" else None
+
+
+def live_block(conn, row, *, by, today=None) -> str | None:
+    """`by` 길이 이 이슈의 **산 세션에 글을 넣는 것**까지 막는 까닭, 없으면 None — `block()` 에서 새 세션만 막는 까닭
+    (`NEW_ONLY`)을 뺀 것이다(이슈 #20419)."""
+    return block(conn, row, by=by, today=today, skip=NEW_ONLY)
 
 
 def acct_block(conn, by: str, *, now: float | None = None) -> str | None:

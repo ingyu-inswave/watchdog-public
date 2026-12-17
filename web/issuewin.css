@@ -1,0 +1,110 @@
+/* 이슈 창·따로 창(이슈 #20445 판 1, web/issuewin.js) — 따로 등록한 자산. 꼴은 작업 4·8 이 채운다. */
+
+/* ── 이슈 창(작업 4) — 목록 문서 몸 끝의 고정 판. 동작 판(.wf-detail, z 44)·조수 창(z 43)보다 한 겹 아래이고, 오른쪽 자리는 조수 창 폭이다.
+   폭·자리는 스크립트가 뿌리에 `--iw-w`(판 폭)·`--iw-r`(조수 창 폭)으로 쓴다(`paneFit`). 막는 창이 아니다 ── */
+.iw-pane{position:fixed;z-index:42;top:0;bottom:0;right:var(--iw-r,0px);width:var(--iw-w,560px);box-sizing:border-box;display:flex;flex-direction:column;
+  background:var(--surface);border-left:1px solid var(--border);box-shadow:0 0 16px color-mix(in srgb,var(--scrim) 40%,transparent);
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;color:var(--text)}
+.iw-pane[hidden],.iw-pane [hidden]{display:none!important}
+/* 1180px 밑 마우스 창은 하단 탭 위에서 끝난다 — 동작 판과 같은 규칙(web/shell.css `.wf-detail`) */
+@media (hover:hover) and (max-width:1179px){
+  body:not(.slot,.nochrome)>.iw-pane{bottom:calc(53px + env(safe-area-inset-bottom))}
+}
+/* 여는 움직임 — 시간은 스크립트가 `esqFeel.K.leave` 로 `--iw-dur` 에 쓴다(움직임 줄이기면 0 이라 이 클래스가 안 붙는다) */
+.iw-pane.iw-in{animation:iw-in var(--iw-dur,0ms) var(--ease-in,ease-out)}
+@keyframes iw-in{from{transform:translateX(24px);opacity:0}}
+@media (prefers-reduced-motion:reduce){.iw-pane.iw-in,.iw-pane .iw-spin{animation:none}}
+
+.iw-head{flex:none;display:flex;align-items:center;gap:4px;height:48px;padding:0 8px;box-sizing:border-box;border-bottom:1px solid var(--border)}
+.iw-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:32px;height:32px;padding:0 8px;border:0;border-radius:8px;
+  background:none;color:var(--text);font:inherit;cursor:pointer;white-space:nowrap}
+.iw-b.ico{padding:0}
+.iw-b.line{border:1px solid var(--muted)}
+.iw-b:hover{background:var(--surface-2)}
+.iw-b[aria-disabled=true]{color:var(--muted);opacity:.5;cursor:default;background:none}
+.iw-b .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
+.iw-pane :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.iw-n{min-width:56px;padding:0 4px;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.iw-id{padding:0 4px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.iw-sp{flex:1;min-width:0}
+.iw-drafts:empty{display:none}
+/* 쓰던 글(작업 5) — 머리의 대화 초안 칩과 머리 밑 묻는 줄. 묻는 줄은 막는 창이 아니다 — 목록·조수 창을 그대로 쓴다 */
+.iw-draft{max-width:200px;overflow:hidden;text-overflow:ellipsis;border:1px solid var(--border);color:var(--text)}
+.iw-ask{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--warn-bg)}
+.iw-at{font-weight:600}
+
+.iw-body{flex:1;position:relative;min-height:0;background:var(--bg)}
+.iw-frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
+/* 받는 중·실패(설계 판단 32·33) — 행이 든 값 표를 먼저 보인다 */
+.iw-wait{position:absolute;inset:0;overflow:auto;padding:24px;box-sizing:border-box;background:var(--surface)}
+.iw-wait h2{margin:0 0 16px;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5}
+.iw-wait .wf-vt{margin:0 0 24px;max-width:560px}
+.iw-s{display:flex;align-items:center;gap:8px;margin:0 0 16px;color:var(--muted)}
+.iw-s.bad{align-items:flex-start;color:var(--danger);font-weight:600}
+.iw-s .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
+.iw-spin{animation:iw-sp 1s linear infinite}
+@keyframes iw-sp{to{transform:rotate(360deg)}}
+.iw-ac{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.iw-hint{color:var(--muted)}
+.iw-pane kbd{font:inherit;font-weight:600;color:var(--text);padding:0 4px;margin:0 4px 0 0;border:1px solid var(--border);border-radius:4px;background:var(--surface-2)}
+
+/* ── 창이 열린 동안의 목록(설계 판단 20) — 목록 띠 안에서 행이 다시 흐른다. 판 폭과 조수 창 폭만큼 본문 오른쪽을 비우고(덮는 꼴 `iw-cover` 는
+   비우지 않는다), 표지·#번호·제목 두 줄·단계와 지금 상태만 남긴다. 저장소·비용·모델·끌기 손잡이는 감추고 창을 닫으면 돌아온다 ── */
+html.iw-open:not(.iw-cover) body{padding-right:calc(var(--iw-w,560px) + var(--iw-r,0px) + var(--gut,16px))}
+@media (min-width:768px){html.iw-open:not(.iw-cover) body{max-width:none;margin:0}}
+@media (max-width:1179px){html.iw-open:not(.iw-cover) body :is(.fab,.fabtog){right:calc(var(--iw-w,560px) + var(--iw-r,0px) + 8px)}}
+html.iw-open [data-pane=list] :is(.wf-rp,.wf-cost,.wf-md,.drag-h,.wf-st>.wf-v.xf){display:none!important}
+html.iw-open [data-pane=list] .wf-row{--row-title-lines:2}
+/* 창을 닫은 뒤 보던 행 — 마우스로 닫아도 초점 테두리를 보인다(브라우저는 키로 온 초점에만 그린다). 초점이 떠나면 걷힌다 */
+[data-pane=list] .iw-was:is(:focus,:focus-within){outline:2px solid var(--accent);outline-offset:-2px}
+/* 지금 창에 든 이슈의 행 */
+html.iw-open [data-pane=list] .iw-cur{background:color-mix(in srgb,var(--accent) 10%,var(--surface));box-shadow:inset 4px 0 0 var(--accent)}
+
+/* ── 따로 창(작업 7) — 목록이 이름 `wd-iw` 창 하나에 여는 최상위 표지 문서(`wdiw=1`). 맨 위에 판과 같은 머리 줄(「크게 보기」 없음)과 쓰던 글
+   묻는 줄을 붙여 둔다. 제 높이(묻는 줄 포함)는 스크립트가 뿌리 `--iw-hh` 에 쓴다 — 창 높이를 다 쓰는 대화 면은 그만큼 줄인다. 대화 면 높이는
+   web/sessionchat.js `fit` 이 보이는 칸 높이를 인라인으로 쓰므로 `height` 가 아니라 `max-height` 로 누른다 ── */
+.iw-whead{position:sticky;top:0;z-index:45;background:var(--surface);font-size:calc(14px * var(--uz, 1));line-height:1.5;color:var(--text)}
+.iw-whead [hidden]{display:none!important}
+.iw-whead :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+html.iw-solo #sessionchat.talk{max-height:calc(100dvh - var(--iw-hh,48px))}
+/* 따로 창이 든 이슈의 목록 행 — 목록은 다시 흐르지 않고 표시만 단다(창이 부른 `follow`) */
+[data-pane=list][data-open-in=window] .iw-cur{background:color-mix(in srgb,var(--accent) 10%,var(--surface));box-shadow:inset 4px 0 0 var(--accent)}
+
+/* ── 폰 넘김 줄(작업 8) — 폰 이슈 화면(정보·대화 면) 몸 끝의 고정 덩이(`.iw-dock`): 쓰던 글 묻는 줄 + 바닥 52px 줄 `nav.iw-bar`(목록 · n / N ·
+   이전 · 다음). 하단 탭(53px)이 있는 문서는 그 위에, 하단 탭이 없는 문서(단계 칸 `body.stage`·대화 면)는 바닥에 선다. 탭이 내려가면
+   (`body.navhide`) 같이 내린다. 글 칸에 초점이 가면(`html.iw-kb`, 자판) 감춘다. `nav` 라 셸의 하단 탭 규칙(`nav{position:fixed…}`·
+   `nav{padding-right}`·`nav{touch-action}`·768 이상 가운데 접기·자동 접힘 `body.navhide nav`)을 받으니 면 전환(`nav.faces`)처럼 되돌린다.
+   ＋ 와 그 판, 본문 바닥 여백은 줄 높이(52px)만큼 올린다(shell.css 폰 값 65·121·128, stage.css 칸 값 4·60·56·8 위). 대화 면은 보이는
+   높이를 다 쓰므로 줄 높이만큼 줄인다 ── */
+.iw-dock{display:none}
+@media (max-width:1179px) and (pointer:coarse){
+  .iw-dock{display:block;position:fixed;z-index:41;left:0;right:0;bottom:calc(53px + env(safe-area-inset-bottom));
+    background:var(--surface);border-top:1px solid var(--border);color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5;
+    transition:transform .2s ease}
+  body.navhide:not(.stage):not(:has(#sessionchat.talk)) .iw-dock{transform:translateY(calc(53px + env(safe-area-inset-bottom)))}
+  body.stage .iw-dock{bottom:0}
+  /* 대화 면의 바닥 판(대화 목록 `.tk-tlp` 12·⋮ 메뉴 13·판 15 — 줄 자리까지 내려온다)은 줄 위에 선다 */
+  body:has(#sessionchat.talk) .iw-dock{bottom:0;z-index:11;padding-bottom:env(safe-area-inset-bottom)}
+  html.iw-kb .iw-dock{display:none}
+  .iw-dock [hidden]{display:none!important}
+  .iw-dock :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .iw-dock>nav.iw-bar{position:static;left:auto;right:auto;bottom:auto;z-index:auto;transform:none;transition:none;touch-action:manipulation;
+    display:flex;align-items:center;gap:4px;width:auto;max-width:none;height:52px;margin:0;padding:0 8px;box-sizing:border-box;
+    background:none;border:0;border-radius:0}
+  body.navhide .iw-dock>nav.iw-bar{transform:none}
+  nav.iw-bar .iw-b{height:44px;min-width:44px;padding:0 12px}
+  nav.iw-bar .iw-n{flex:1}
+
+  html.iw-barred body:not(.nochrome){padding-bottom:calc(180px + env(safe-area-inset-bottom))}
+  html.iw-barred:not(.iw-kb) :is(.fab,.fabtog){bottom:calc(117px + env(safe-area-inset-bottom))}
+  html.iw-barred:not(.iw-kb) .fabacts{bottom:calc(173px + env(safe-area-inset-bottom))}
+  html.iw-barred body.stage{padding-bottom:60px}
+  html.iw-barred body.stage:has(.fab){padding-bottom:108px}
+  html.iw-barred:not(.iw-kb) body.stage :is(.fab,.fabtog){bottom:56px}
+  html.iw-barred:not(.iw-kb) body.stage .fabacts{bottom:112px}
+  /* 토스트(shell.css 하단 탭 위 64px)도 줄 위로 */
+  html.iw-barred body:not(.stage) .toast{bottom:calc(117px + env(safe-area-inset-bottom))}
+  html.iw-barred:not(.iw-kb) #sessionchat.talk{max-height:calc(100dvh - 52px - env(safe-area-inset-bottom))}
+}
+/* 대화 면 좁은 머리 — 폰에서 뒤로 단추가 서던 왼쪽 자리가 이 문서에서는 비어 제목이 끝에 붙는다. 흐름 글과 같은 16px 를 둔다 */
+body.iwin #sessionchat.talk>.hd{padding-left:16px}

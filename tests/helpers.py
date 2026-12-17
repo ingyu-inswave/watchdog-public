@@ -1566,3 +1566,11 @@ def imports_of(tree):
                 yield node.lineno, a.name.split(".")[0]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             yield node.lineno, node.module.split(".")[0]
+
+
+def pw_stage_off(pw):
+    """시험이 짓는 스크립트의 `__PW__` 에 넣을 주소 — 터치 창을 폰 단계 이동을 끈 화면(`wd_stage=0`)으로 여는 Playwright(`pw_stage_off.mjs`).
+    단계 이동이 기본 켬이라(이슈 #20200 판 3) 콘솔에 붙는 폰 시험은 `<PW>/index.mjs` 를 바로 싣지 않고 이것을 쓴다."""
+    from urllib.parse import quote
+    here = pathlib.Path(__file__).resolve().with_name("pw_stage_off.mjs")
+    return f"{here}?pw={quote(pw, safe='/')}"

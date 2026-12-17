@@ -22,6 +22,7 @@ import repos
 import sessionlist
 import sitecfg
 import tracker
+import helpers  # noqa: E402
 from helpers import LiveConsole
 from test_decpanel_js import PW, needs_browser
 from test_repo_pick import queued, tags, w  # noqa: F401 — 저장소 다섯을 세우는 fixture
@@ -344,7 +345,7 @@ console.log(JSON.stringify(out));
 
 def _run(live, scene, tmp_path, **arg):
     js = tmp_path / "s.mjs"
-    js.write_text(_JS.replace("__PW__", PW + "/index.mjs"), encoding="utf-8")
+    js.write_text(_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     af = tmp_path / "arg.json"
     af.write_text(json.dumps(arg), encoding="utf-8")
     p = subprocess.run(["node", str(js), scene, live.base, str(af), SHOTS], capture_output=True, text=True, timeout=180,

@@ -95,6 +95,25 @@ def test_call_slot_reaches_the_front_window_api():
     assert got == [[True, 1], False, False, False, False]
 
 
+def test_face_key_and_sum_text():
+    """면 옆 수와 단계 1 요약 줄의 판정(계획 작업 9) — 면 주소의 목록 탭 열쇠, 둘째 단계부터는 요약 줄이 없다(머리가 부제를 든다)."""
+    got = _many(["P.faceKey('/issues?t=work')", "P.faceKey('/w/c/a/issues?repo=x&t=mine#s')", "P.faceKey('/field')", "P.faceKey('/x?at=work')",
+                 "P.faceKey(null)", "P.sumText(1,' 내 차례 7 ·\\n 대기 2 ')", "P.sumText(2,'#3 · 진행 중')", "P.sumText(1,null)"])
+    assert got == ["work", "mine", "", "", "", "내 차례 7 · 대기 2", "", ""]
+
+
+def test_counts_are_copied_from_the_front_slot():
+    """메뉴 숫자·탭 수·구획 수 줄은 맨 칸 문서에서 베낀다(결정 20351.1) — 껍데기가 따로 묻지 않고, 머리를 다시 그릴 때·메뉴를 갈아 끼울 때·
+    칸의 그 원소가 바뀔 때 맞춘다(그리기 실측은 라이브 장면 `counts`)."""
+    js = str(ui.STAGE_JS)
+    def fn(name):
+        i = js.index(f"function {name}(")
+        return js[i:js.index("\n  }\n", i)]
+    assert "cntSync();" in fn("drawHead") and "cntSync();" in fn("remenu") and "cntSync();" in fn("watchCnt")
+    assert "watchCnt(w);" in fn("landed")
+    assert "menu-counts" not in js                                              # 묻는 것은 칸 문서의 menucnt.js 하나다
+
+
 def test_feel_constants_come_from_esqfeel_when_present():
     """손맛 값은 `esqFeel.K` 가 있으면 그것을 읽는다 — 상수 두 벌이 갈라지지 않게."""
     pre = "window.esqFeel={K:{slop:12, swipe:0.4, flingV:200, flingMin:80, dur:250, spring:{stiffness:1}, eat:300}};"
@@ -272,8 +291,10 @@ def test_open_layer_ignores_closed_sheet_entry():
                  "P.layerOpen({wdStage:2}, function(){ return true; })",
                  "P.layerOpen({sheet:1}, function(s){ return s===P.OPEN_SEL.sheet; })",
                  "P.layerOpen({sheet:1}, function(){ return false; })",
-                 "P.layerOpen({pick:1}, function(s){ return s===P.OPEN_SEL.pick; })"])
-    assert got == [False, True, True, False, False, True, False, False, True, False, True]
+                 "P.layerOpen({pick:1}, function(s){ return s===P.OPEN_SEL.pick; })",
+                 "P.layerOpen({iw:1}, function(s){ return s===P.OPEN_SEL.iw; })",
+                 "P.layerOpen({iw:1}, function(){ return false; })"])
+    assert got == [False, True, True, False, False, True, False, False, True, False, True, True, False]
 
 
 def test_open_sel_covers_every_overlay():

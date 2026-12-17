@@ -283,7 +283,7 @@
     if (on && sheet) { used = 0; setVar(0); D.body.classList.remove('secopen'); return; }      /* 폰 시트는 본문을 밀지 않는다 */
     if (!on) { used = 0; setVar(0); unfold(); mark(); handsOff = false; if (!shell) D.body.classList.remove('secopen'); return; }
     unfold();                                   /* 접기 전 레일로 다시 잰다 — 넉넉해졌으면 접은 것을 뗀 채 둔다 */
-    var vw = rootEl().clientWidth || W.innerWidth || 0, f = fit(vw, railW(), want);
+    var vw = rootEl().clientWidth || W.innerWidth || 0, f = fit(vw, railW(), want, reserved ? {minBody: Math.max(MIN_BODY, reserved)} : undefined);
     if (f.fold && !handsOff && !rootEl().classList.contains('navfold')) { rootEl().classList.add('navfold'); folded = true; }
     mark();
     used = f.w;
@@ -291,6 +291,7 @@
     if (!shell) D.body.classList.add('secopen');
     if (grip) grip.setAttribute('aria-valuenow', String(used));
   }
+  var reserved = 0;                               /* 목록 띠·이슈 창이 쓸 몫(`reserve`) — 본문이 이만큼은 남게 창을 줄인다 */
   function relayout(){ if (!on) return; cancelAnimationFrame(frameT); frameT = requestAnimationFrame(layout); }
   /* 레일 접힘을 남(사람의 레일 손잡이·셸의 나란히 접기)이 바꿨다(M3) — 창이 접은 것이 아니게 되니 닫을 때 떼지 않고, 연 동안 다시 접지 않으며,
      바뀐 레일로 다시 잰다. 창이 마지막으로 둔 값(`expect`)과 같으면 제 몫이라 건너뛴다 — 안 그러면 다시 재기가 다시 알림을 부른다 */
@@ -686,6 +687,12 @@
     catch (e) { /* 알릴 곳이 없다 */ }
   }
   /* 포커스를 본문 쪽으로 — 창은 그대로(판단 21) */
+  /* 글 칸 Esc(web/sessionchat.js) — 본문으로 나온 뒤, 이슈 창이 열려 있으면 다음 Esc 한 번은 창을 닫지 않고 초점을 그리로 옮긴다(web/issuewin.js
+     `fromSec`, 이슈 #20445 — 「Esc 두 번이면 이슈 창으로」). 닫을 때의 `blurOut` 갈래는 표시를 달지 않는다 */
+  function escOut(){
+    blurOut();
+    try { var iw = W.wdIssueWin; if (iw && iw.isOpen && iw.isOpen() && iw.fromSec) iw.fromSec(); } catch (e) { /* 이슈 창 없음 */ }
+  }
   function blurOut(){
     if (shell) {
       var dk = W.wdDesk, id = dk && dk.front ? dk.front() : null, f = id != null ? D.getElementById('desk-f-' + id) : null;
@@ -795,8 +802,9 @@
     open: open, close: close, toggle: toggle,
     isOpen: function(){ return on; },
     host: isHost,                                   /* 창을 짓는 문서인가 — 조수 공용 스크립트의 누름이 묻는다(web/secretary.js `win`) */
-    blurOut: blurOut, follow: follow, raise: raise,
+    blurOut: blurOut, escOut: escOut, follow: follow, raise: raise,
     width: function(){ return on ? used : 0; },
+    reserve: function(px){ reserved = Math.max(0, Number(px) || 0); relayout(); },   /* 0 이면 되돌린다 */
     pure: pure
   };
 

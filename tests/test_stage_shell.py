@@ -1,8 +1,8 @@
 """폰 단계 이동(이슈 #20200 판 2 작업 5) — 껍데기 문서(`stageshell.render_shell`, 주소 `stage=1`)·갈아타기 부트(`web/stageboot.js`)·
 설정 「폰」 스위치(쿠키 `wd_stage`).
 
-껍데기는 주소 표지 `stage=1` 인 문서 이동에만 서고, 쿠키·힌트는 보지 않는다. 부트는 사내 길이면 쿠키가 정확히 `wd_stage=1` 인 크롬 문서
-이동에만, 사외 길이면 쿠키가 안 닿아 모든 크롬 문서 이동에 싣는다. 끄면(쿠키 없음·`0`) 사내 폰 화면은 판 2 장치를 한 글자도 갖지 않는다.
+껍데기는 주소 표지 `stage=1` 인 문서 이동에만 서고, 쿠키·힌트는 보지 않는다. 부트는 사내 길이면 쿠키가 정확히 `wd_stage=0` 이 아닌 크롬 문서
+이동에(기본 켬), 사외 길이면 쿠키가 안 닿아 모든 크롬 문서 이동에 싣는다. 끄면(쿠키 `0`) 사내 폰 화면은 판 2 장치를 한 글자도 갖지 않는다.
 """
 import html as htmlmod
 import json
@@ -93,9 +93,9 @@ def test_boot_wanted_gate():
     assert b("GET", "/issues", {}, ON, False)
     assert b("GET", "/issues", {}, PHONE, True)                                  # 사외 길은 쿠키가 안 와 늘 싣는다
     assert b("GET", "/issues", _q("desk=1"), ON, False)                          # 셸 주소의 질의는 부트를 막지 않는다
-    assert not b("GET", "/issues", {}, PHONE, False)
+    assert b("GET", "/issues", {}, PHONE, False)                                 # 기본 켬(판 3 머지 B) — 쿠키 없음도 싣는다
+    assert b("GET", "/issues", {}, {**PHONE, "Cookie": "wd_stage=yes"}, False)
     assert not b("GET", "/issues", {}, {**PHONE, "Cookie": "wd_stage=0"}, False)
-    assert not b("GET", "/issues", {}, {**PHONE, "Cookie": "wd_stage=yes"}, False)
     for qs in ("stage=1", "stage=0", "wdstage=1", "chrome=0", "wdslot=1"):
         assert not b("GET", "/issues", _q(qs), ON, False), qs
         assert not b("GET", "/issues", _q(qs), PHONE, True), qs
@@ -104,13 +104,13 @@ def test_boot_wanted_gate():
     assert not b("GET", "/login", {}, ON, False) and not b("GET", "/show/k1/p.html", {}, PHONE, True)
 
 
-def test_cookie_on_reads_exactly_one():
+def test_cookie_off_reads_exactly_zero():
     s = stageshell_mod()
     assert s.COOKIE == "wd_stage" and s.PARAM == ui.STAGE_SHELL_PARAM == "stage"
-    assert s.cookie_on({"Cookie": "a=1; wd_stage=1"})
-    for raw in ("wd_stage=0", "wd_stage=", "wd_stage=11", "x=1", ""):
-        assert not s.cookie_on({"Cookie": raw}), raw
-    assert not s.cookie_on(None)
+    assert not s.cookie_on({"Cookie": "a=1; wd_stage=0"})
+    for raw in ("wd_stage=1", "wd_stage=", "wd_stage=00", "wd_stage=yes", "x=0", ""):
+        assert s.cookie_on({"Cookie": raw}), raw
+    assert s.cookie_on(None)
 
 
 def stageshell_mod():
@@ -199,7 +199,7 @@ def test_shell_served_on_stage_marker():
     assert '<link rel="manifest"' in head and "theme-color" in head and '<link rel="icon"' in head
     body = html[html.index("<body"):]
     for mark in ('<header id="sg-head"', 'class="sg-back"', 'class="sg-bl"', 'class="sg-t"', 'class="sg-s"',
-                 '<nav class="sg-faces" hidden', '<main id="sg-slots"', 'id="sg-edge"', 'id="sg-note" role="status"', "<nav>"):
+                 '<nav class="sg-faces" hidden', '<p id="sg-sum" hidden>', '<main id="sg-slots"', 'id="sg-edge"', 'id="sg-note" role="status"', "<nav>"):
         assert mark in body, mark
     # 머리 ⋮(이슈 #20420 ③) — 숨은 채 머리 끝에 서고, 맨 칸이 `data-stage-more` 를 달면 `drawHead` 가 켠다
     hd = body[body.index('<header id="sg-head"'):body.index("</header>")]
@@ -345,24 +345,24 @@ _OFF_MARKS = (ui.STAGEBOOT_URL, ui.STAGE_JS_URL, ui.STAGESLOT_JS_URL, ui.STAGESC
 
 
 def test_off_phone_bytes_carry_no_stage_parts(monkeypatch):
-    """쿠키 없음·`wd_stage=0` 인 사내 폰(`Sec-CH-UA-Mobile: ?1`)의 `/issues`·`/settings` 가 같은 바이트이고, `/issues` 에 판 2 부트·칸 장치·
-    껍데기 글자가 없다 — 같은 트리에서 견준다(#20102). 쿠키 `1` 인 요청만 부트를 싣는다(대조군)."""
+    """끈(`wd_stage=0`) 사내 폰(`Sec-CH-UA-Mobile: ?1`)의 `/issues` 에 부트·칸 장치·껍데기 글자가 없고, 쿠키 없음·`1` 은 같은 바이트에
+    부트 한 줄만 더한 것이다 — 같은 트리에서 견준다(#20102). 기본 켬(판 3 머지 B)이라 부트가 없는 쪽은 정확히 `0` 뿐이다."""
     lc, _iid, tok = _plain_console(monkeypatch)
     with lc:
         got = {}
         for path in ("/issues", "/settings"):
             none = _settled_get(lambda: lc.request("GET", path, {**tok, **PHONE}))
+            on = _settled_get(lambda: lc.request("GET", path, {**tok, **ON}))
             zero = _settled_get(lambda: lc.request("GET", path, {**tok, **PHONE, "Cookie": "wd_stage=0"}))
-            assert none[0] == 200 and none == zero, path
-            got[path] = none[1].decode()
-        on = _settled_get(lambda: lc.request("GET", "/issues", {**tok, **ON}))[1].decode()
+            assert none[0] == zero[0] == 200 and none == on, path
+            got[path] = zero[1].decode()
+            assert none[1].decode() == ui.add_stage_boot(got[path]), path           # 다른 것은 부트 한 줄뿐
     left = [m for m in _OFF_MARKS if m in got["/issues"]]
     assert not left, left
-    assert ui.STAGEBOOT_URL in on                                                 # 켠 기기만 부트를 싣는다
     assert got["/settings"].count('id="sec-stage"') == 1                         # 「폰」 카드는 늘 그린다(계획한 예외)
 
 
-def test_boot_only_with_cookie_or_relay(relay_srv):
+def test_boot_unless_cookie_zero_or_relay(relay_srv):
     with LiveConsole() as c:
         _s, _h, on = c.request("GET", "/issues", ON)
         _s, _h, none = c.request("GET", "/issues", PHONE)
@@ -376,7 +376,8 @@ def test_boot_only_with_cookie_or_relay(relay_srv):
     head = on[:on.index("<body")]
     assert head.count(ui.STAGEBOOT_URL) == 1
     assert head.index(ui.STAGEBOOT_URL) < head.index(ui.NAVFOLD_BOOT_URL) < head.index(ui.SHELL_CSS_URL)
-    for html in (none, zero, shell, slot, panel):
+    assert none.count(ui.STAGEBOOT_URL) == 1                                      # 기본 켬 — 쿠키 없는 기기도 싣는다
+    for html in (zero, shell, slot, panel):
         assert ui.STAGEBOOT_URL not in html
     assert _is_shell(shell)
     # 데스크톱 첫 진입 부트와 함께면 데스크톱 부트 뒤다
@@ -411,8 +412,8 @@ def test_prebuilt_page_gets_the_stage_boot(monkeypatch):
             return 200, f'<!doctype html><script src="{ui.NAVFOLD_BOOT_URL}"></script><p>PREBUILT</p>'
     monkeypatch.setattr(console, "_PREBUILD", Store())
     with LiveConsole() as c:
-        _s, _h, plain = c.request("GET", "/issues", PHONE)
-        _s, _h, boot = c.request("GET", "/issues", ON)
+        _s, _h, plain = c.request("GET", "/issues", {**PHONE, "Cookie": "wd_stage=0"})
+        _s, _h, boot = c.request("GET", "/issues", PHONE)
     assert "PREBUILT" in plain and "PREBUILT" in boot
     assert boot.count(ui.STAGEBOOT_URL) == 1 and ui.STAGEBOOT_URL not in plain
 
@@ -428,11 +429,19 @@ def _node(js):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-def test_stageboot_switches_only_on_phone_with_cookie():
+def test_stageboot_switches_on_phone_unless_cookie_zero():
+    """기본 켬(판 3 머지 B) — 폰 판정이면 쿠키 없음도 갈아탄다, 정확히 `0` 만 안 갈아탄다. 쿠키가 없는데 Navigation API 도 없거나 애플 브라우저(아이폰 — iOS 는
+    판 밖)면 지금 화면 그대로다 — 껍데기가 칸 안 이동을 못 받아 하단 탭이 두 겹으로 선다(12-17 실측). `1` 로 직접 켠 기기는 켬."""
     cases = {
         "on": dict(phone=True, cookie="a=1; wd_stage=1", framed=False, search="?x=1"),
         "desktop": dict(phone=False, cookie="wd_stage=1", framed=False, search="?x=1"),
         "nocookie": dict(phone=True, cookie="a=1", framed=False, search="?x=1"),
+        "nocookie_desktop": dict(phone=False, cookie="a=1", framed=False, search="?x=1"),
+        "nocookie_nonav": dict(phone=True, cookie="a=1", framed=False, search="?x=1", nonav=True),
+        "nocookie_apple": dict(phone=True, cookie="a=1", framed=False, search="?x=1", vendor="Apple Computer, Inc."),
+        "nocookie_google": dict(phone=True, cookie="a=1", framed=False, search="?x=1", vendor="Google Inc."),
+        "on_apple": dict(phone=True, cookie="wd_stage=1", framed=False, search="?x=1", vendor="Apple Computer, Inc."),
+        "on_nonav": dict(phone=True, cookie="wd_stage=1", framed=False, search="?x=1", nonav=True),
         "off": dict(phone=True, cookie="wd_stage=0", framed=False, search="?x=1"),
         "framed": dict(phone=True, cookie="wd_stage=1", framed=True, search="?x=1"),
         "already": dict(phone=True, cookie="wd_stage=1", framed=False, search="?x=1&stage=1"),
@@ -442,7 +451,7 @@ def test_stageboot_switches_only_on_phone_with_cookie():
         "desk_head": dict(phone=True, cookie="wd_stage=1", framed=False, search="?desk=1&x=1"),
     }
     js = ("var SRC=" + json.dumps(ui.STAGEBOOT_JS) + ";var CASES=" + json.dumps(cases) + ";var out={};\n"
-          "Object.keys(CASES).forEach(function(k){var c=CASES[k],calls=[],w={};w.top=c.framed?{}:w;\n"
+          "Object.keys(CASES).forEach(function(k){var c=CASES[k],calls=[],w=c.nonav?{}:{navigation:{}};w.navigator={vendor:c.vendor||''};w.top=c.framed?{}:w;\n"
           " var loc={pathname:'/issues',search:c.search,hash:'#d2',replace:function(u){calls.push(u);},reload:function(){calls.push('reload');}};\n"
           " var doc={cookie:c.cookie};\n"
           " function mm(q){return {matches:c.phone&&q==='(max-width:1179px) and (pointer:coarse)'};}\n"
@@ -450,13 +459,14 @@ def test_stageboot_switches_only_on_phone_with_cookie():
           " out[k]={calls:calls,cookie:doc.cookie};});\n"
           "console.log(JSON.stringify(out));")
     out = _node(js)
-    assert out["on"]["calls"] == ["/issues?x=1&stage=1#d2"]
+    for k in ("on", "nocookie", "on_nonav", "nocookie_google", "on_apple"):
+        assert out[k]["calls"] == ["/issues?x=1&stage=1#d2"], k
     # 데스크톱 셸 표지 `desk=1` 은 뗀다 — 남기면 껍데기도 부트도 없는 맨 화면에 선다(최종 리뷰 Minor). 남의 마디는 글자 그대로
     assert out["desk"]["calls"] == ["/issues?stage=1#d2"]
     assert out["desk_mid"]["calls"] == ["/issues?x=1&y=2&stage=1#d2"]
     assert out["desk_end"]["calls"] == ["/issues?x=1&stage=1#d2"]
     assert out["desk_head"]["calls"] == ["/issues?x=1&stage=1#d2"]
-    for k in ("desktop", "nocookie", "off", "framed", "already"):
+    for k in ("desktop", "nocookie_desktop", "nocookie_nonav", "nocookie_apple", "off", "framed", "already"):
         assert out[k]["calls"] == [], k
     assert all(out[k]["cookie"] == cases[k]["cookie"] for k in cases)            # 부트는 쿠키를 쓰지 않는다
 
@@ -481,12 +491,30 @@ def test_settings_card_writes_the_same_cookie():
     assert "document.cookie=" not in ui.STAGEBOOT_JS                              # 부트는 읽기만 한다
 
 
+def test_on_rule_is_the_same_in_boot_shell_and_card():
+    """켬 판정 세 벌(`stageboot.js`·`stage.js` `P.stageOn`·설정 카드)이 같은 답을 낸다 — 갈리면 부트와 껍데기가 서로 떠넘기거나 카드가 거짓말한다."""
+    import settings_page
+    cases = [["", True], ["", False], ["a=1; wd_stage=1", True], ["wd_stage=1", False], ["wd_stage=0", True], ["wd_stage=0; a=1", False],
+             ["wd_stage=yes", True], ["wd_stage=yes", False], ["xwd_stage=0", True],
+             ["", True, "Apple Computer, Inc."], ["wd_stage=1", True, "Apple Computer, Inc."], ["", True, "Google Inc."]]
+    js = ("var SHELL=" + json.dumps(str(ui.PANE_JS) + ";" + str(ui.STAGEBACK_JS) + ";" + str(ui.STAGE_JS)) + ",BOOT=" + json.dumps(ui.STAGEBOOT_JS)
+          + ",CARD=" + json.dumps(settings_page._STAGE_JS) + ",CASES=" + json.dumps(cases) + ";\n"
+          "var sw={};new Function('window','document',SHELL)(sw,undefined);\n"
+          "console.log(JSON.stringify(CASES.map(function(c){var w=c[1]?{navigation:{}}:{},n=0;w.navigator={vendor:c[2]||''};var b={addEventListener:function(){}};w.top=w;\n"
+          " new Function('window','matchMedia','document','location',BOOT)(w,function(){return {matches:true};},{cookie:c[0]},"
+          "{pathname:'/issues',search:'',hash:'',replace:function(){n++;}});\n"
+          " new Function('window','document',CARD)(w,{cookie:c[0],getElementById:function(){return b;}});\n"
+          " return [n===1,sw.wdStageShell.pure.stageOn(c[0],c[1],c[2]),b.checked];})));")
+    want = [True, False, True, True, False, False, True, False, True, False, True, True]
+    assert _node(js) == [[v, v, v] for v in want]
+
+
 def test_settings_stage_card_parts():
     import settings_page
     card = settings_page.stage_card()
     assert '<div class="card" id="sec-stage">' in card and ">폰<" in card
     box = re.search(r'<input type="checkbox" id="set-stage"[^>]*>', card).group(0)
-    assert "data-fresh-ignore" in box and " checked" not in box and "name=" not in box   # 처음은 꺼짐 — 스크립트가 쿠키로 고친다
+    assert "data-fresh-ignore" in box and " checked" in box and "name=" not in box   # 처음은 켜짐(기본 켬) — 스크립트가 쿠키로 고친다
     assert "이 기기에서 폰 단계 이동" in card
     # 보임은 폰 판정뿐 — 설정 화면은 stage.css 를 싣지 않는다
     style = re.search(r"<style>(.*?)</style>", card, re.S).group(1)

@@ -56,7 +56,7 @@ def _clean_row(row):
         at = None
     return {"name": name, "weekly_pct": pct, "resets_at": resets_at, "active": bool(row.get("active")),
             "session_pct": session_pct, "session_resets_at": session_resets_at, "at": at,
-            "error": row.get("error") is True}
+            "error": row.get("error") is True, "no_auto": row.get("no_auto") is True}     # no_auto: 자동 전환에서 뺀 계정(이슈 #20486)
 
 
 def _nonneg_int(v):
@@ -74,8 +74,9 @@ def publish(accounts, *, now=None, switch_pct=None, next_name=None, switched_at=
         for k in ("session_pct", "session_resets_at", "at"):
             if r[k] is None:
                 del r[k]
-        if not r["error"]:                 # 오류·재로그인 표시는 참일 때만 적는다(이슈 #20290)
-            del r["error"]
+        for k in ("error", "no_auto"):     # 오류·재로그인 표시(이슈 #20290)와 자동 전환 제외 표시는 참일 때만 적는다
+            if not r[k]:
+                del r[k]
     data = {"ts": int(now if now is not None else time.time()), "accounts": rows}
     if switch_pct is not None or next_name is not None or switched_at is not None:
         data["switch_pct"] = _nonneg_int(switch_pct)
@@ -228,7 +229,7 @@ def read(*, now=None):
 def rows(*, now=None):
     """깨끗한 행 전부와 꼭대기 자동 전환 칸 `{"rows": [행…], "switch_pct", "next", "switched_at"}`(이슈 #20290).
 
-    행은 `name·weekly_pct·resets_at·session_pct·session_resets_at·active·error` 를 늘 싣는다(모르는 칸은 None, `error` 는 bool).
+    행은 `name·weekly_pct·resets_at·session_pct·session_resets_at·active·error·no_auto` 를 늘 싣는다(모르는 칸은 None, `error`·`no_auto` 는 bool).
     `switch_pct`·`switched_at` 은 없으면 0, `next` 는 없으면 빈 글. 없음·낡음·꼴 깨짐이면 None — 판정 계정이 없어도 행만 있으면 돌려준다."""
     loaded = _load(now)
     if loaded is None:

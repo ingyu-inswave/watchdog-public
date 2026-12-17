@@ -136,16 +136,36 @@ def test_week_gate_closed(conn_w, seen):
     assert f"#{iid} 이 닫혀 있다" in _runs(conn_w)[-1]["detail"]
 
 
-def test_manual_run_counts_as_this_round(conn_w, seen):
-    iid = _weekly(conn_w, draft_due=THU, draft_at="2026-12-10T08:30:00")
-    jid = _job(conn_w, "repo.rk.weekly")["id"]
-    ok, _detail = batch.run_one(jid)
+def test_manual_run_counts_as_this_round(conn_w, seen, monkeypatch):
+    """08:30 몫이 이미 뜬 뒤(차례가 아닐 때) 누른 「지금 실행」 — 첫 줄은 사람이 눌렀다고 말하고, 이번 차례 표식의 때를
+    새로 찍는다. 화면처럼 `now` 없이 부르므로 시계(`tracker._now`)를 박는다 — 안 박으면 목요일 08:30 뒤에 진다(#20491)."""
+    iid = _weekly(conn_w)
+    batch.run_due(THU_RUN)
+    seen.clear()
+    monkeypatch.setattr(tracker, "_now", lambda: "2026-12-10T09:00:00")
+    ok, _detail = batch.run_one(_job(conn_w, "repo.rk.weekly")["id"])
     assert ok is True
     (payload, _kw), = seen
     assert payload.split("\n")[0].startswith(f"이 세션은 관제소 이슈 #{iid} 의 12/10(목) 차례 초안을 만든다.")
     assert payload.split("\n")[1] == batch._manual_prefix_line()
     rep = tracker.repeat_get(conn_w, iid)
-    assert rep["draft_due"] == THU and rep["draft_at"] > "2026-12-10T08:30:00"
+    assert rep["draft_due"] == THU and rep["draft_at"] == "2026-12-10T09:00:00"
+
+
+def test_manual_run_while_due_takes_the_schedule_line(conn_w, seen, monkeypatch):
+    """차례일 때(목 08:31, 08:30 몫이 아직 안 떴다) 누른 「지금 실행」은 그 스케줄 몫으로 돈다 — 첫 줄이 스케줄 줄이고
+    슬롯을 채워 다음 tick 이 또 띄우지 않는다(`run_one`·`_fire` 주석의 약속). 손으로 눌렀다는 것은 이력의 `[수동] ` 이 남긴다."""
+    iid = _weekly(conn_w)
+    monkeypatch.setattr(tracker, "_now", lambda: THU_RUN)
+    ok, _detail = batch.run_one(_job(conn_w, "repo.rk.weekly")["id"])
+    assert ok is True
+    (payload, _kw), = seen
+    lines = payload.split("\n")
+    assert lines[0] == mineweek.prefix_line(iid, THU)
+    assert lines[1] == batch._prefix_line(_sched(conn_w, "08:30"))
+    assert _runs(conn_w)[-1]["detail"].startswith("[수동] ")
+    batch.run_due("2026-12-10T08:40:00")
+    assert len(seen) == 1
 
 
 def test_unlinked_job_unchanged(conn_w, seen):

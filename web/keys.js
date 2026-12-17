@@ -68,9 +68,12 @@
   /* ← → (이슈 #1082 → #20145 → #20252 판 4) — 목록 행의 → 는 판이 닫혀 있으면 그 행의 주 링크(`[data-nav-main]`, Enter 와 같은 곳 —
      대화가 먼저인 이슈는 대화 면)로 들어간다. 판이 열려 있으면(고른 행 `.sel` 이 있다) 종전대로 판을 열고 들어간다(결정이 있으면 결정 판
      뿌리 — web/flow.js, 없으면 첫 항목). `.` 는 늘 판이다. 접이 손잡이에서는 열린 판으로만 간다. 판 안 ← 는 판을 둔 채 목록의 그 행이다. */
+  /* 이슈 창 위에 뜬 동작 판을 걷는다 — 걷었으면 참(이슈 #20445 판 1, Esc 와 같은 차례) */
+  function detailShut(){var P=window._wfPanel;if(!P||!P.isOpen||!P.isOpen())return false;P.close(true);return true;}
   function across(rs,i,k){
     var it=rs[i].row,sel=document.querySelector('[data-pane=list] .sel[data-key]');
     if(paneOf(it).getAttribute('data-pane')==='list'){
+      if(k==='ArrowLeft'){var iw=window.wdIssueWin;if(iw&&iw.isOpen&&iw.isOpen()){if(!detailShut())iw.close('key');return true;}}   /* 이슈 창이 열려 있으면 목록 행의 ← 가 한 겹씩(동작 판 → 창) 닫는다(이슈 #20445 판 1) */
       if(k!=='ArrowRight')return false;
       var main=!sel&&panelRow(it)?it.querySelector('a[data-nav-main][href]'):null;
       if(main){main.click();return true;}
@@ -137,7 +140,19 @@
   var arrowRep=false,TALK_FROM='wd.talkfrom',
       TB_OWN='input,select,textarea,[contenteditable],[role=radiogroup],[role=radio],[role=menu],[role=menuitem],[role=menuitemcheckbox],'+
              '[role=listbox],[role=option],[role=slider],[role=tablist],[role=tab],[role=tree],[role=grid],[role=toolbar]';
+  /* 이슈 창이 열려 있고 ← 에 더 가까운 뜻이 없을 때(arrow 가 거짓 — 보기 칩·판 안 ←·행 메뉴·부품 방향키가 먼저다) 창을 닫는다(이슈 #20445 판 1).
+     목록 행의 ← 는 across 가 먼저 닫으니 여기는 행이 아닌 곳(본문 포커스 등)이다. 글 칸은 위에서 걸러졌고, 표지 문서는 issuewin.js 몫 */
+  function paneLeft(){
+    var iw=window.wdIssueWin;
+    if(!iw||!iw.isOpen||!iw.isOpen()||document.documentElement.classList.contains('iw-doc'))return false;
+    if(document.querySelector('details.rowmenu[open]')||document.querySelector(ARROW_OWN))return false;
+    var a=document.activeElement;
+    if(a&&a.closest&&a.closest(TB_OWN))return false;
+    if(!detailShut())iw.close('key');
+    return true;
+  }
   function talkBack(){
+    if(document.documentElement.classList.contains('iw-doc'))return false;   /* 이슈 창 안 문서의 ← 는 web/issuewin.js 가 받는다(이슈 #20445 판 1) — 목록 화면으로 옮기지 않는다 */
     var root=document.getElementById('sessionchat'),b=root&&root.classList.contains('talk')?root.querySelector('a.tk-back[href]'):null;
     if(!b||layered()||inHScroll())return false;
     var a=document.activeElement;
@@ -356,7 +371,11 @@
       var od=r.row.querySelectorAll('details[open]:not(.rowmenu)');
       if(od.length){Array.prototype.forEach.call(od,function(d){d.open=false;});r.link.focus({preventScroll:true});return true;}
     }
-    if(r&&document.activeElement!==r.link){r.link.focus({preventScroll:true});return true;}
+    /* 포커스가 실제로 옮겨졌을 때만 Esc 를 먹는다 — 행 자체가 대표 링크인데 tabindex 가 없으면(이슈 목록 행) focus() 가 조용히 실패하고,
+       그걸 먹으면 아래 층(이슈 창 닫기 — web/issuewin.js `onListKey`)이 Esc 를 못 받는다(이슈 #20445) */
+    var iw=window.wdIssueWin;
+    if(iw&&iw.isOpen&&iw.isOpen())return false;   /* 이슈 창이 열려 있으면 행으로 초점 되돌리기는 층이 아니다 — Esc 는 창 닫기(web/issuewin.js)의 것 */
+    if(r&&document.activeElement!==r.link){r.link.focus({preventScroll:true});if(document.activeElement===r.link)return true;}
     return false;
   }
   /* b — 메뉴(레일) 접기·펴기(이슈 #1179). 손잡이(.dfold)와 같은 토글이라 접힘은 기억된다(navfold.js). 손잡이가 안 보이는
@@ -1091,6 +1110,7 @@
       if(!pend&&!e.shiftKey&&/^Arrow(Up|Down|Left|Right)$/.test(e.key)){
         arrowRep=!!e.repeat;
         if(arrow(e.key))e.preventDefault();
+        else if(e.key==='ArrowLeft'&&!e.shiftKey&&paneLeft())e.preventDefault();   /* 더 가까운 뜻이 없으면 이슈 창 닫기(#20445) */
         return;
       }
       if(!pend&&e.key==='Enter'){if(enter())e.preventDefault();return;}
@@ -1104,8 +1124,13 @@
       }
       switch(c){
         case 'g':e.preventDefault();arm();break;
-        case 'j':e.preventDefault();move(1);break;
-        case 'k':e.preventDefault();move(-1);break;
+        /* j·k — 이슈 창이 열려 있으면 다음·이전 이슈(이슈 #20445 판 1, 목록 문서의 한 주인은 이 층), 아니면 행 이동. 표지 문서(`html.iw-doc`)의
+           j·k 는 web/issuewin.js 가 받는다 — 그 문서에서는 행 이동도 하지 않는다 */
+        case 'j':case 'k':
+          if(document.documentElement.classList.contains('iw-doc'))break;
+          var iw=window.wdIssueWin;
+          if(iw&&iw.isOpen&&iw.isOpen()){e.preventDefault();iw.step(c==='j'?1:-1);break;}
+          e.preventDefault();move(c==='j'?1:-1);break;
         case 'x':e.preventDefault();quickdone();break;
         case '.':e.preventDefault();menu();break;
         case 'n':e.preventDefault();newIssue();break;

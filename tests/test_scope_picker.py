@@ -22,6 +22,7 @@ import scope_picker
 import statusbar
 import tracker
 import ui
+import helpers  # noqa: E402
 from helpers import LiveConsole
 from test_transfer import _raw
 
@@ -327,7 +328,7 @@ def test_phone_head_long_scope_name_keeps_other_chip_on_its_line(tmp_path):
                                                  "font": os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "msr.woff2")}),
                                      encoding="utf-8")
     js = tmp_path / "fit.mjs"
-    js.write_text(_CHIP_FIT_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_CHIP_FIT_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])

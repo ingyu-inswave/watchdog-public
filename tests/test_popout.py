@@ -124,6 +124,18 @@ def test_popout_js_sizes_match_server():
     assert _pop("[P.feat('narrow'), P.feat('wide')]") == ["popup,width=560,height=860", "popup,width=1280,height=900"]
 
 
+def test_popout_js_features_reads_size_where_server_drew_it():
+    # 이슈 목록의 따로 창(이슈 #20445)이 쓰는 창 꼴 — 뿌리 표지 data-popout-size 가 먼저, 없으면 머리 「따로 열기」 단추 data-size, 둘 다 없으면 보통
+    q = ("(function(){var out = [], ROOT = null, BTN = null;"
+         " document.querySelector = function(s){ return s === '[data-popout-size]' ? ROOT : s === 'a[data-popout][data-size]' ? BTN : null; };"
+         " var el = function(k, v){ return {getAttribute: function(n){ return n === k ? v : null; }}; };"
+         " out.push(window.wdPopout.features());"
+         " BTN = el('data-size', 'narrow'); out.push(window.wdPopout.features());"
+         " ROOT = el('data-popout-size', 'wide'); out.push(window.wdPopout.features());"
+         " out.push(window.wdPopout.features('mid')); return out;})()")
+    assert _pop(q) == ["popup,width=960,height=860", "popup,width=560,height=860", "popup,width=1280,height=900", "popup,width=960,height=860"]
+
+
 def test_popout_js_open_regrabs_same_name():
     # 대역 window.open: 이름 표에 있으면 그 창(location.href 그대로), 없으면 about:blank 새 창.
     # 같은 화면(질의의 셸 표지·chrome·secwin·조각을 빼고 같은 경로+질의)을 든 창이면 다시 싣지 않고 앞으로만(`same`)

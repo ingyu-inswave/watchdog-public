@@ -57,6 +57,10 @@ def _josa(word, a, b):
 
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+# 구획 머리 덧말 — 한도 카드 제목(`limitcard._wait_title`)이 이 글로 가른다
+ALL_LIMITED = "모든 계정 한도"
+AUTO_LIMITED = "자동 전환 계정 모두 한도"      # 자동 전환에서 뺀 계정에는 여유가 있다(이슈 #20486)
+
 # 재설정 글 두 꼴(transcript.py 「LIMIT_RE」 주석) — 「7:20pm (Asia/Seoul)」·「Oct 5, 2pm (Asia/Seoul)」
 _RESETS_RE = re.compile(r"^(?:(?P<mon>[A-Z][a-z]{2}) (?P<day>\d{1,2}), )?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?"
                         r"(?P<ap>am|pm)(?: \((?P<tz>[^)]+)\))?$")
@@ -253,7 +257,10 @@ def case(*, why, hit_at, resets_text, window, acct, mode, state, sid, marked=Fal
     nxt = next((r for r in rows if r["name"] == (acct or {}).get("next") and _healthy(r, thr, now)), None) if switch_on else None
     if nxt is not None:                                                             # 1
         return soon_case(f"{lead} — {retry}관제소가 {_josa(nxt['name'], '으로', '로')} 바꿔 10분 안에 {'다시 ' if retry else ''}깨운다")
-    others = [r for r in rows if not r.get("active") and not r.get("error")]
+    # 자동 전환에서 뺀 계정(`no_auto`, 이슈 #20486)은 풀려도 관제소가 그리로 바꾸지 않는다 — 깨울 때 셈에서 뺀다
+    others = [r for r in rows if not r.get("active") and not r.get("error") and not r.get("no_auto")]
+    # 뺀 계정에 여유가 있으면 「모든 계정」은 거짓이다
+    spared = any(r.get("no_auto") and not r.get("active") and _healthy(r, thr, now) for r in rows)
     all_limited = switch_on and not any(_healthy(r, thr, now) for r in others)
 
     def waits(t, head_tail, now_head):
@@ -280,8 +287,9 @@ def case(*, why, hit_at, resets_text, window, acct, mode, state, sid, marked=Fal
         if not pool:                                                                # 15
             return unknown_time()
         t, name = min(pool)
-        return waits(t, f" · 모든 계정 한도 · {_josa(name, '이', '가')} 먼저 풀린다",
-                     lambda w: f"모든 계정이 한도 — {w} 에 {_josa(name, '이', '가')} 풀리면 관제소가 깨운다.")
+        whose = "자동 전환 계정" if spared else "모든 계정"
+        return waits(t, f" · {AUTO_LIMITED if spared else ALL_LIMITED} · {_josa(name, '이', '가')} 먼저 풀린다",
+                     lambda w: f"{whose}이 {'모두 ' if spared else ''}한도 — {w} 에 {_josa(name, '이', '가')} 풀리면 관제소가 깨운다.")
     # 자동 전환이 안 일어난다(꺼짐·하루 6번·바꿀 계정 없음) — 깨우는 때는 활성 계정이 풀릴 때다
     if mode == "after_switch":                                                      # 6
         return human_with_time("no_switch", f"{why_not}. 계정을 바꾸면 들고 있던 글부터 보낸다")

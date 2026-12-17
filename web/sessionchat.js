@@ -2847,7 +2847,7 @@ function bind(root){
       if (relayOn) return;                             /* 넘어가기 확인 칸 동안 Esc 는 칸 닫기다(web/talkrelay.js, 판단 9) */
       var w = secWin();
       if (!w || !w.blurOut) return;
-      e.preventDefault(); w.blurOut();
+      e.preventDefault(); if (w.escOut) w.escOut(); else w.blurOut();
     });
     ta.addEventListener('focus', function(){ var w = secWin(); if (w && w.raise) w.raise(); });
   }

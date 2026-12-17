@@ -13,6 +13,7 @@ import pytest
 import batch
 import tracker
 import ui
+import helpers  # noqa: E402
 from helpers import LiveConsole, mark_catalog_registered, no_sessions
 from test_batch_page_2310 import F, GOOD, NOW, _add
 from test_batch_places import cat  # noqa: F401 — 자리 판 시험의 가짜 카탈로그(픽스처)
@@ -77,7 +78,7 @@ console.log(JSON.stringify(out));
 
 def _drive(ids, tmp_path, js):
     f = tmp_path / "t.mjs"
-    f.write_text((_HEAD + js + _TAIL).replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    f.write_text((_HEAD + js + _TAIL).replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as con:
         p = subprocess.run([shutil.which("node"), str(f), con.base, json.dumps(ids)], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr

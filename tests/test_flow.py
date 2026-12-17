@@ -1279,7 +1279,7 @@ def test_wait_prefs_factory_and_out_of_list_values():
         "ui", "int", ((0, "끔"), (1, "1건"), (3, "3건"), (5, "5건")), 3, "person")
     assert [k for k in defaults.keys("ui") if k.startswith("issues.")] == [
         "issues.row_title_lines", "issues.order_stall", "issues.order_urgent", "issues.order_human",
-        "issues.order_age", "issues.next_n"]
+        "issues.order_age", "issues.next_n", "issues.open_in"]
     assert {"issues.order_stall", "issues.order_urgent", "issues.order_human", "issues.order_age",
             "issues.next_n"} <= set(people.PERSON_KEYS)
 

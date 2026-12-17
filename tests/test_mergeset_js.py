@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 import tracker
+import helpers  # noqa: E402
 from helpers import LiveConsole, mark_catalog_registered, no_sessions
 from test_batch_js_2310 import PW, needs_browser
 from test_merge_settings import _job, _repo
@@ -85,7 +86,7 @@ console.log(JSON.stringify(out));
 
 def _drive(ids, tmp_path, js):
     f = tmp_path / "t.mjs"
-    f.write_text((_HEAD + js + _TAIL).replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    f.write_text((_HEAD + js + _TAIL).replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as con:
         p = subprocess.run([shutil.which("node"), str(f), con.base, json.dumps(ids)], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr

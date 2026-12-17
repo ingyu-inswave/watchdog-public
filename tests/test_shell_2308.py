@@ -17,6 +17,7 @@ import config  # noqa: E402
 import notifications  # noqa: E402
 import search  # noqa: E402
 import ui  # noqa: E402
+import helpers  # noqa: E402
 from helpers import LiveConsole, inline_assets  # noqa: E402
 
 PHONE_TOUCH = "@media (max-width:1179px) and (pointer:coarse)"
@@ -376,7 +377,7 @@ def browser_run(tmp_path_factory):
     d = tmp_path_factory.mktemp("shell2308")
     (d / "pages.json").write_text(json.dumps(pages), encoding="utf-8")
     js = d / "shell.mjs"
-    js.write_text(_SHELL_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_SHELL_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     p = subprocess.run(["node", str(js), str(d / "pages.json")], capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])

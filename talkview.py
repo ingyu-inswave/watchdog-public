@@ -1527,8 +1527,9 @@ def win_href(iid, session=""):
 
 def _win_html(iid, session=""):
     """머리 줄 「새 창으로 열기」 단추(넓은 창) — 링크라 스크립트 없이도 이름 붙은 창(`wd-talk-<id>`, 같은 이슈는 같은 창)으로 열린다.
-    스크립트가 살아 있으면 `web/sessionchat.js` 가 크기를 준 따로 창(popup)으로 띄운다. 이미 새 창(셸 없는 화면)이면 그리지 않는다."""
-    if not ui.chrome_on():
+    스크립트가 살아 있으면 `web/sessionchat.js` 가 크기를 준 따로 창(popup)으로 띄운다. 이미 새 창(셸 없는 화면)이면 그리지 않는다 —
+    이슈 창·따로 창 안 이슈 문서(`wdiw=1`, 이슈 #20445)는 셸 없는 화면이어도 그린다(판·창에서 대화만 새 창으로 뗀다)."""
+    if not ui.chrome_on() and not ui.iwin_on():
         return ""
     return (f'<a class="btn ghost tk-win" href="{ui.esc(ui.url(win_href(iid, session)))}" target="wd-talk-{int(iid)}" data-act="newwin" '
             f'title="{WIN_TIP}" aria-label="{WIN_LABEL}">{ui.icon("open_in_new")}</a>')
@@ -1537,8 +1538,8 @@ def _win_html(iid, session=""):
 def _dock_html():
     """따로 창(셸 없는 대화 면)의 머리 줄 「다시 붙이기」(이슈 #20297 설계 3.3) — 대화 면은 `.top` 을 감춰 `ui.page` 의 머리 단추가 안
     보이므로 자기 머리 줄에 둔다. `hidden` 으로 그리고 `web/popout.js` 가 데스크톱 따로 창(최상위·폰 터치 폭 아님)에서만 보이고 누름을 받는다 —
-    폰의 「새 창으로 열기」 탭과 알림 판 iframe 에서는 숨은 채다. 크롬 화면·조수 창은 빈 글."""
-    if ui.chrome_on() or ui.secwin_on():
+    폰의 「새 창으로 열기」 탭과 알림 판 iframe 에서는 숨은 채다. 크롬 화면·조수 창·이슈 창 안 문서(이슈 #20445)는 빈 글."""
+    if ui.chrome_on() or ui.secwin_on() or ui.iwin_on():
         return ""
     return (f'<button type="button" class="btn ghost tk-dock" data-dock hidden aria-label="다시 붙이기"'
             f' title="이 화면을 본 창으로 돌려보내고 이 창을 닫는다">{ui.icon("open_in_browser")}</button>')
@@ -1717,8 +1718,9 @@ def _bar_html(iid, title, *, tags=""):
     import fieldstart   # 함수 안 — fieldstart 는 issues 를 싣는다(대화 면 모듈 순환을 피한다)
     iid = int(iid)
     back_to = fieldstart.PATH if fieldstart.FIELD_TAG in (tags or "").split(",") else "/issues"
-    # 조수 창 모드(이슈 #20243)는 ‹ 를 안 그린다 — iframe 이 제 기록 칸이 없어 그 뒤로 가기가 바깥 쪽을 떠나게 한다(머리 줄도 CSS 가 감춘다)
-    back = "" if ui.secwin_on() else (
+    # 조수 창 모드(이슈 #20243)는 ‹ 를 안 그린다 — iframe 이 제 기록 칸이 없어 그 뒤로 가기가 바깥 쪽을 떠나게 한다(머리 줄도 CSS 가 감춘다).
+    # 이슈 창·따로 창 안 문서(이슈 #20445)도 같다 — 닫기는 판·창 머리 줄의 몫이다
+    back = "" if ui.secwin_on() or ui.iwin_on() else (
         f'<a class="tk-back" href="{ui.esc(ui.addr(back_to))}" data-stage-back title="{BACK_LABEL}" aria-label="{BACK_LABEL}">'
         f'{ui.icon("chevron_left")}</a>')
     return (back +
@@ -2221,6 +2223,7 @@ def render_page(token, iid, *, session="", agents, registry):
 
     정보 면 GET 과 같은 자격으로 커밋을 한 번 찾아(`commits.discover`) 흐름 조각이 읽을 메모를 채운다 — 흐름 조각 GET 은
     찾지 않는다."""
+    import flow_view   # 함수 안 — flow_view 가 talkview 를 함수 안에서 싣는다. 이슈 창 자산 태그(이슈 #20445)
     iid = int(iid)
     conn = tracker.connect()
     try:
@@ -2346,7 +2349,9 @@ def render_page(token, iid, *, session="", agents, registry):
             f'<script>{ui.TALKSCHED_JS}</script>'
             # 밀기 엔진(이슈 #20111 판 4 결정 49) — 정보 면으로 넘기기와 면 링크(`nav.faces`·`data-face-go`)의 폰 `location.replace`.
             # 대화 면 스크립트는 엔진을 읽지 않는다(다시 챙길 날 창은 보낼 때 알림 막대로 `esqSwipe.toast` 를 쓴다)
-            f'<script>{ui.SWIPE_JS}</script></div>')
+            f'<script>{ui.SWIPE_JS}</script></div>'
+            # 이슈 창·따로 창(이슈 #20445 판 1) — 표지 문서이거나 설정이 `page` 가 아닐 때만(따로 자산)
+            + flow_view.issuewin_doc_tags())
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)
     # 폰 단계 껍데기 머리 표지(이슈 #20420 ③④) — 껍데기가 머리 오른쪽 ⋮(`#sg-more`)를 세우고 제목 누름을 본문 팝업으로 넘긴다
     return 200, ui.page(f"#{iid} 대화", body, active="/issues",

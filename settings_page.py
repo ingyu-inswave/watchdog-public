@@ -283,7 +283,8 @@ def _my_menu_card():
             f'<p class="meta"><a href="{ui.base()}/settings/menu">내 메뉴 고치기</a></p></div>')
 
 
-# 이 기기에서 폰 단계 이동(이슈 #20200 판 2) — 서버 설정이 아니라 쿠키 `wd_stage`(정확히 `1` 이면 켬)다. 처음 그림은 꺼짐이고 스크립트가
+# 이 기기에서 폰 단계 이동(이슈 #20200 판 2) — 서버 설정이 아니라 쿠키 `wd_stage` 다(기본 켬 — `0` 만 끔, 쿠키가 없으면
+# Navigation API 가 있고 애플이 아닌 브라우저만 켬. `web/stageboot.js` 와 같은 판정). 처음 그림은 켜짐이고 스크립트가
 # 쿠키로 고친다(사외 길 서버는 쿠키를 못 본다). 쿠키가 막혔으면 되돌린다. 켜면 이 화면을 껍데기 주소(`stage=1`)로 갈아타고, 껍데기 칸
 # 안이면 껍데기(`wdStageShell.power`)에 맡긴다 — 끄면 껍데기가 지금 칸 주소로 떠난다.
 STAGE_COOKIE = "wd_stage"
@@ -291,7 +292,8 @@ STAGE_COOKIE_TAIL = "path=/; max-age=315360000; SameSite=Strict; Secure"
 _STAGE_JS = """(function(){
   var b=document.getElementById('set-stage'), S=null;
   try{ if(window.top!==window)S=window.top.wdStageShell; }catch(e){}
-  b.checked=/(^|; )%s=1(;|$)/.test(document.cookie);
+  var m=/(?:^|; *)%s=([^;]*)/.exec(document.cookie||''), c=m?m[1]:'';
+  b.checked=c!=='0'&&(c==='1'||(!!window.navigation&&!/^Apple/.test((window.navigator||{}).vendor||'')));
   b.addEventListener('change', function(){
     var on=b.checked, v=on?'1':'0';
     document.cookie='%s='+v+'; %s';
@@ -310,7 +312,7 @@ def stage_card():
     `data-fresh-ignore` 다(없으면 누른 것만으로 설정 칸이 「쓰는 중」이 된다)."""
     return (f'<style>{_STAGE_CSS}</style>'
             '<div class="card" id="sec-stage"><div class="card-head"><span class="card-title">폰</span></div>'
-            '<div class="field"><label class="cbline"><input type="checkbox" id="set-stage" data-fresh-ignore autocomplete="off">'
+            '<div class="field"><label class="cbline"><input type="checkbox" id="set-stage" checked data-fresh-ignore autocomplete="off">'
             f' 이 기기에서 폰 단계 이동</label></div></div><script>{_STAGE_JS}</script>')
 
 

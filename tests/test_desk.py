@@ -343,7 +343,9 @@ def test_phone_and_relay_bytes_unchanged(monkeypatch, relay_srv):
         # 폰(힌트 `?1`)은 `desk=1` 을 실어도 지금 화면 그대로다(`/` 는 이슈로 302 한다, #20145 판 2)
         for path in ("/issues", "/settings"):
             plain = _settled_get(lambda: lc.request("GET", path, cookie))
-            phone = _settled_get(lambda: lc.request("GET", path, {**cookie, **ON, "Sec-CH-UA-Mobile": "?1"}))
+            # 폰 단계 이동을 끈(`wd_stage=0`) 폰 — 켠 폰은 단계 부트 한 줄이 더 실린다(이슈 #20200 판 3, `tests/test_stage_shell.py` 가 잰다)
+            phone = _settled_get(lambda: lc.request("GET", path, {**cookie, **ON, "Sec-CH-UA-Mobile": "?1",
+                                                                  "Cookie": "; ".join(filter(None, [cookie.get("Cookie"), "wd_stage=0"]))}))
             assert plain[0] == 200 and phone == plain, path
             assert not [m for m in marks if m in plain[1]], path       # 힌트 없는 요청에는 칸 장치가 한 글자도 없다
         # 사외 길의 폰도 그대로다 — 셸 주소(`desk=1`)를 받아 열어도 그 질의 없는 화면과 바이트가 같다(이슈 #20148)
@@ -510,7 +512,7 @@ def test_desk_off_query_keeps_plain_page():
     없음)와 바이트가 같다(차례별 보기, 미리 짓기 대상 그대로)."""
     with LiveConsole() as c:
         plain = _settled(c, "/issues", {})                          # 세션 목록 캐시가 처음 한 번 「받는 중」 줄을 낸다
-        s, _h, off = c.request("GET", "/issues?desk=0", ON)
+        s, _h, off = c.request("GET", "/issues?desk=0", {**ON, "Cookie": "wd_stage=0"})   # 폰 단계 부트(기본 켬, #20200 판 3)는 빼고 견준다
     assert s == 200
     assert 'id="desk-strip"' not in off and ui.DESKBOOT_URL not in off
     assert ui.FLOW_JS in off

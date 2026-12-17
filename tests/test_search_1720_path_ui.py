@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import ui
+import helpers  # noqa: E402
 from helpers import LiveConsole
 from test_search_js import _node
 
@@ -267,7 +268,7 @@ def test_path_field_in_a_real_browser(tmp_path):
     같은 탭이면 경로가 남고 새 탭이면 비며, `sw.opts` 에 `bo.g` 가 없다. 페이지 꼴은 주소 `g=` 가 이기고 주소에 남는다.
     시험 콘솔(LiveConsole, 임시 자료)에 진짜 브라우저로 — 운영 콘솔은 건드리지 않는다."""
     js = tmp_path / "path_field.mjs"
-    js.write_text(_PATH_FIELD_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_PATH_FIELD_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as c:
         p = subprocess.run(["node", str(js), c.base], capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr
@@ -389,7 +390,7 @@ def test_body_tab_in_a_real_browser(tmp_path, monkeypatch):
     index_docs([dict(kind="issue", key=f"i:{n}", title=f"이슈 {n}", body=f"{pad} FEATURE_DISABLED 를 던진다 {n}",
                      label=f"#{n}", href=f"/issues/{n}") for n in range(1, 21)])
     js = tmp_path / "body_tab.mjs"
-    js.write_text(_BODY_TAB_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_BODY_TAB_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as c:
         p = subprocess.run(["node", str(js), c.base], capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr
@@ -479,7 +480,7 @@ def test_cut_is_a_plus_not_a_red_box_in_a_real_browser(tmp_path, monkeypatch, ed
                + [dict(kind="issue", key=f"i:{n}", title=f"이슈 {n}", body=f"공유가 안 되면 주변기기를 보고, 꺼져 있다면 켠다 {n}",
                        label=f"#{n}", href=f"/issues/{n}") for n in range(4, 81)])
     js = tmp_path / "cut.mjs"
-    js.write_text(_CUT_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_CUT_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
     with LiveConsole() as c:
         p = subprocess.run(["node", str(js), c.base], capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr
