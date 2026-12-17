@@ -375,7 +375,45 @@
     return best;
   }
 
-  D.pure={downloading:downloading, keyOf:keyOf, apart:apart, seatKey:seatKey, labelOf:labelOf, restorable:restorable, decide:decide, insertAt:insertAt, nextFront:nextFront,
+  /* ── 칸 하나 꼴(solo, 이슈 #20445 판 2) — `tabs` 는 탭이 아니라 지나온 화면의 차례다: 왼쪽이 뒤로, 오른쪽이 앞으로, 앞 칸이 지금 화면이다 ── */
+  var SOLO_CAP=4;                   /* 살려 두는 칸(앞 칸까지) — 사람이 못 보는 칸이 메모리를 쓰므로 탭 꼴(CAP)보다 적다 */
+  /* 옮기면 무엇이 남고 무엇을 걷나 — 새 화면(push)은 앞으로 갈 칸을 걷는다(브라우저가 앞으로 기록을 지우는 것과 같다) */
+  function soloStep(ids, front, how){
+    var i=ids.indexOf(front);
+    if(how!=='push'||i<0)return {keep:ids.slice(), drop:[]};
+    return {keep:ids.slice(0, i+1), drop:ids.slice(i+1)};
+  }
+  /* 지금 주소 cur 에서 url 로 가면 — 'swap'(그 칸에서 바꿔 싣기, 기록을 안 쌓는다) · 'hash'(칸 안 조각 이동) · 'push'(새 화면). 조각을 뗀 주소는
+     브라우저도 문서를 새로 받는 이동이라 새 화면이다 — 제자리로 하면 조각으로 띄운 것(`#iw=`·`#new`)에 쓰던 글이 사라진다 */
+  function soloAct(cur, url, nav){
+    var h=url.indexOf('#');
+    if(nav==='replace'||cur===url)return 'swap';
+    return h>=0&&url.slice(0, h)===cur.split('#')[0]?'hash':'push';
+  }
+  /* 쉬게 할 칸 id(없으면 null) — 칸 안에서 쌓은 기록(inner)이 없는 칸 먼저(걷으면 그 기록이 헛돈다), 그 안에서 앞 칸에서 먼 칸 먼저, 같으면 앞으로 갈 쪽 */
+  function soloRest(tabs, front, cap){
+    var live=0, at=-1, best=null;
+    tabs.forEach(function(t, i){ if(!t.rest)live++; if(t.id===front)at=i; });
+    if(live<=cap)return null;
+    tabs.forEach(function(t, i){
+      if(t.rest||t.id===front||t.dirty||t.loading||t.posts>0)return;
+      var r=[t.inner>0?1:0, -Math.abs(i-at)];
+      if(!best||r[0]<best.r[0]||(r[0]===best.r[0]&&r[1]<=best.r[1]))best={id:t.id, r:r};
+    });
+    return best?best.id:null;
+  }
+  /* 칸 창 w 가 제 첫 자리에서 몇 기록 뒤에 서 있나 — 그 창과 그 안의 살아 있는 iframe(이슈 창)이 저마다 쌓고 선 자리의 합이다. 합쳐진 기록의 길이
+     (`history.length`)로는 못 센다: 앞으로 쪽에 남은 기록과 셸 밖 문서의 기록까지 든다. 못 읽는 창(다른 출처)은 0 으로 친다 — 적게 세면 뒤로가 한 번
+     헛돌 뿐이고, 많이 세면 화면을 건너뛰거나 관제소 밖으로 나간다 */
+  function soloDepth(w){
+    var n=0, i;
+    try{ n=Math.max(0, w.navigation.currentEntry.index); }catch(e){ n=0; }
+    try{ for(i=0;i<w.length;i++)n+=soloDepth(w[i]); }catch(e){}
+    return n;
+  }
+
+  D.pure={soloStep:soloStep, soloAct:soloAct, soloRest:soloRest, soloDepth:soloDepth, SOLO_CAP:SOLO_CAP,
+          downloading:downloading, keyOf:keyOf, apart:apart, seatKey:seatKey, labelOf:labelOf, restorable:restorable, decide:decide, insertAt:insertAt, nextFront:nextFront,
           pickRest:pickRest, fitOf:fitOf, anchorOf:anchorOf, anchorEl:anchorEl, turnWhy:turnWhy, turnStep:turnStep,
           gTidy:gTidy, gAt:gAt, gNum:gNum, gStep:gStep, gNth:gNth, gShown:gShown, gCands:gCands, gOpenAt:gOpenAt,
           gMove:gMove, gDetach:gDetach, gAttach:gAttach, gShrink:gShrink, gDrop:gDrop, gFromOld:gFromOld, bulkPick:bulkPick, popKey:popKey,
@@ -408,7 +446,9 @@
        pen — 쓰던 글이 있다(표시용, 판정은 그때그때 writing). news — 뒤에 있는 동안 바뀌었다. late — 셸이 못 들은 사이에 앞에 왔다.
        seq — 이 문서가 이미 본 변경 번호. posts — 보내는 중인 쓰기 수. place — 실린 뒤 돌려놓을 자리({url, anchor, open}, rest 와 같은 꼴).
        pb·pf — 그 칸 폭에 서는 「새 변경」 줄과 판(없으면 null). spot — 칸이 포커스를 잃을 때 쥐고 있던 원소.
-       mark·why — 대화 칸이 안 보이게 된 때 적어 둔 `turns` 값과 뒤에 있는 동안 선 까닭(D.turns, #20156 판 2) */
+       mark·why — 대화 칸이 안 보이게 된 때 적어 둔 `turns` 값과 뒤에 있는 동안 선 까닭(D.turns, #20156 판 2)
+     칸 하나 꼴(solo, 설정 「한 화면씩」, 이슈 #20445 판 2): 갈래는 `SOLO` 값 하나로만 가른다. 누름·기록·뜨기는 아래 「칸 하나 꼴」 절에 모았고,
+     칸을 받는 일(가림·긴 대기·못 연 칸·쓰던 글·쉬게 하기)은 탭 꼴과 같은 함수다. 설계는 specs/2026-12-17-i20445-p2-solo-shell-design.md */
   if(typeof document==='undefined'||!document.documentElement)return;
 
   /* 착지 창(판단 29) — LAND_MS: 화면이 가로챈 제출 사건(`defaultPrevented`) 뒤 이어지는 스크립트 이동. POST_MS: 제출 뒤 처음 끝난
@@ -423,6 +463,8 @@
   var L={want:1, vis:[], away:[]}, view=null, rim=null, lines=[];          /* rim — 지금 칸 테두리(.pc), lines — 칸 사이 선(.pd) */
   var G=[], GV=[], pickAt=null, multiWas=false;   /* G — 묶음 목록(설계 3.1). pickAt — 빈 칸 고르기(판단 116, 설계 3.3) {g, at, left, prev}. multiWas — 레일 접힘을 맞춘 때의 anyMulti()
                                                      GV — 그리기·키가 보는 묶음 목록: 빈 칸이 서 있으면 그 묶음 at 자리에 '~pick' 을 끼운 것(cur 도 '~pick'), 아니면 G. arrange 가 짓는다 */
+
+  var SOLO=D.solo=false;            /* 칸 하나 꼴인가 — `boot` 가 몸의 `data-desk-solo` 로 정한다. 칸 문서와 다른 스크립트는 `wdDesk.solo` 로 읽는다 */
 
   function base(){ return window.WD_BASE||''; }
   /* 앱 주소로 맞춘다 — 출처·접두를 떼고(rel) 칸 표시 `wdslot`·셸 끔 `desk` 를 뗀다. 질의는 그 둘이 있을 때만 다시 쓴다 */
@@ -502,18 +544,30 @@
      글이 있다. 그 글은 칸 번호를 단 이름으로 탭에 적혀 있어(`web/screensend.js` 의 `KEY`) 다시 싣거나 쉬었다 깨우면 돌아온다 */
   var DRAFT='wd-ss-draft:';
   function sendWin(t){ try{ var w=win(t); return w&&w.wdScreenSend||null; }catch(e){ return null; } }
-  function left(t){ try{ return !!(JSON.parse(sessionStorage.getItem(DRAFT+t.id)||'{}').text||'').trim(); }catch(e){ return false; } }
-  function forget(t){ try{ sessionStorage.removeItem(DRAFT+t.id); }catch(e){} }      /* 칸 번호는 다시 쓰일 수 있다 */
+  /* 칸 하나 꼴의 칸 번호는 탭 꼴의 것과 같은 꼴(t1)이라, 같은 창에서 설정을 바꾸면 서로의 초안을 보고 지운다 — 칸 하나 꼴은 `s` 를 붙인다(`web/screensend.js` 의 `KEY` 도 같다) */
+  function draftKey(t){ return DRAFT+(SOLO?'s':'')+t.id; }
+  function left(t){ try{ return !!(JSON.parse(sessionStorage.getItem(draftKey(t))||'{}').text||'').trim(); }catch(e){ return false; } }
+  function forget(t){ try{ sessionStorage.removeItem(draftKey(t)); }catch(e){} }      /* 칸 번호는 다시 쓰일 수 있다 */
   /* 지금 문서를 걷으면 안 되는 칸인가 — 쓰던 글, 화면 보내기의 hold, 떠남을 막는 화면. 새 칸으로 열기·쉬게 하지 않기·새로 읽기 미루기가 이 판정이다 */
-  function writing(t){ var n=sendWin(t); return D.dirty(t.id)||!!(n&&n.hold())||blocks(t); }
+  function writing(t){ return writingBy(t, false); }
   /* 닫으면 잃는 것이 있는 칸인가 — 쓰던 글, 화면 보내기의 kept, 떠남을 막는 화면. 닫기 확인·「쓰는 중」이 이 판정이다. 쉬는 칸도 잰다 */
-  function losing(t){ var n=sendWin(t); return D.dirty(t.id)||(n?n.kept():left(t))||blocks(t); }
+  function losing(t){ return losingBy(t, false); }
+  /* mild — 칸 하나 꼴에서 「떠나면 잃는 글」을 물을 때만 거르기 칸과 GET 폼 입력을 글로 안 센다(`wdPane.plain`). 쉬게 할지(soloRestId)·닫기 확인은 안 쓴다 */
+  function typed(t, mild){ var w=win(t); return !!w&&(mild?WP.typing(w, true):WP.typing(w)); }
+  function writingBy(t, mild){ var n=sendWin(t); return typed(t, mild)||!!(n&&n.hold())||blocks(t); }
+  function losingBy(t, mild){ var n=sendWin(t); return typed(t, mild)||(n?n.kept():left(t))||blocks(t); }
+  /* 옮기거나 새로 읽으면 사라질 글이 있는 칸인가 — 칸 하나 꼴은 거르기 칸·GET 폼 입력을 빼고 센다(셸 없는 화면도 새로 읽으면 그 글을 묻지 않고 지운다,
+     이슈 #20445 판 2 리뷰 I-1). 탭 꼴은 losing 그대로. 앞으로 갈 칸을 걷기 전 물음·`beforeunload`·스스로 새로 읽기·설정 바꾸기 물음이 이 판정이다 */
+  function toss(t){ return SOLO?losingBy(t, true):losing(t); }
+  function tossing(t){ return SOLO?writingBy(t, true)&&losingBy(t, true):writing(t)&&losing(t); }
+  function tossHeld(t){ return SOLO?writingBy(t, true):writing(t); }
   /* 못 보냈다는 알림이 서 있는 칸 — 안 본 채 쉬게 하거나 셸을 새로 읽으면 간 줄 안다 */
   function unsent(t){ try{ return !!win(t).document.querySelector('.ss-toast.ss-bad.on'); }catch(e){ return false; } }
 
   /* ── 기억(판단 21·33·82) — 창마다 sessionStorage. 판 번호 v 를 달고 모르는 낱말은 무시한다. 판 2 는 묶음(groups)을 적고 본 때(saw)는 안 적는다. 뒤로 더미(back)도 적는다 — 배포 때마다 셸이 스스로
      새로 읽는다. 같은 문서에서 쌓은 것(past)은 문서와 함께 사라지니 안 적는다 ── */
   function save(places){   /* places — 살아 있는 칸의 자리도 적는다(창이 떠나기 직전에만) */
+    if(SOLO){ soloSave(places); return; }
     try{
       sessionStorage.setItem(SKEY+base(), JSON.stringify({v:VER, front:pickAt?pickAt.prev:frontId,          /* 빈 칸은 안 적는다 — 다시 읽으면 그만둔 것(판단 116) */
 
@@ -629,6 +683,7 @@
   }
   function draw(){
     if(!strip)return;
+    if(SOLO){ rail();sendKey();front();return; }          /* 탭 줄·묶음·칸 수 손잡이가 없다 */
     var row=tabs, solo=row.length<2, n=L.vis.length, ci=gAt(GV, frontId), act=document.activeElement;
     var hot=anyMulti()&&act&&act.closest('#desk-strip [role=tab]');        /* 나란히의 탭 줄은 포커스가 지금 칸과 따로 논다(판단 50) — 창에 묶음이 하나라도 있으면(10절 물음 5) */
     if(many())strip.setAttribute('aria-multiselectable','true');else strip.removeAttribute('aria-multiselectable');
@@ -741,10 +796,10 @@
     if(pickBox)span(pickBox, L.vis.indexOf('~pick'), n);             /* 빈 칸 판 — iframe 대신 그 자리(설계 4.4) */
     var ft=tabById(frontId);span(rim, ft?spotOf(L, ft):L.vis.indexOf(frontId), n);rim.hidden=n<2;
     lines.forEach(function(e, k){ e.hidden=k+2>n; e.style.left=100*(k+1)/n+'%'; });
-    var pens=stale&&tabs.some(writing), miss=stale&&tabs.filter(unsent)[0];
+    var pens=stale&&tabs.some(tossHeld), miss=stale&&tabs.filter(unsent)[0];
     bars.boot.hidden=!(pens||miss);
     if(pens||miss)setText(bars.boot, '관제소가 새로 올라왔다 — '+(pens?'쓰던 글을 보내':'')+(miss?(pens?'고 ':'')+'「'+called(miss.id)+'」 칸의 못 보낸 알림을 확인하':'')+'면 새로 읽는다');
-    bars.login.hidden=!(nologin&&tabs.some(function(x){ return writing(x)||unsent(x); }));
+    bars.login.hidden=!(nologin&&tabs.some(function(x){ return tossHeld(x)||unsent(x); }));
     if(lesson&&!(lesson.split?many():tabById(lesson.from)&&tabById(lesson.to)))lesson=null;      /* 닫은 칸은 「남아 있다」가 아니다 */
     bars.hint.hidden=!lesson;
     if(nosend&&nosend.id!==frontId)nosend=null;
@@ -764,6 +819,7 @@
     }catch(e){ return false; }
   }
   function teach(was, t, via){
+    if(SOLO)return;
     if(lesson&&!lesson.split){ if(lesson.from===t.id)lesson=null; return; }
     if(was&&(via==='link'||via==='menu')&&once(TAUGHT))lesson={from:was.id, to:t.id};
   }
@@ -834,7 +890,7 @@
   }
   /* 셸이 세우는 것들 — 칸 수 손잡이, 칸 줄 밑 줄 자리(본문을 밀 뿐 덮지 않는다), 지금 칸 테두리와 칸 사이 선, 닫기 확인 창(판단 13) */
   function build(){
-    mkView();
+    if(!SOLO)mkView();
     var box=document.getElementById('desk-bars')||document.createElement('div');      /* 서버가 「이 주소는 예비 길이다」 줄을 세웠으면 그 자리를 잇는다(이슈 #20149) */
     box.id='desk-bars';
     bars={hint:mkBar('', 'info', mkBtn('알았다', 'ghost', function(){ lesson=null; draw(); focusSlot(tabById(frontId)); })),
@@ -946,9 +1002,10 @@
   function sync(){
     var t=tabById(frontId);
     if(!t)return;
-    try{ history.replaceState(history.state, '', base()+topOf(t.url)); }catch(e){}
+    try{ history.replaceState(SOLO?{wdSolo:t.id}:history.state, '', base()+topOf(t.url)); }catch(e){}
     document.body.toggleAttribute('data-talk', TALK_RE.test(pathOf(t.url)));
     if(t.name)document.title=brand?brand+' · '+t.name:t.name;   /* 화면(`ui.page`)의 「<브랜드> · <제목>」 꼴 */
+    if(SOLO)soloTitle(t);
   }
 
   /* ── 칸 ── */
@@ -971,6 +1028,7 @@
   function mount(t, u, kind){
     var old=t.frame;
     t.rest=null;t.past=[];t.posts=0;
+    if(SOLO)soloFresh(t);
     begin(t, u, kind);
     t.frame=mkFrame(t, slotHref(u));seat(t);
     if(old)slots.replaceChild(t.frame, old);else slots.insertBefore(t.frame, rim);
@@ -1005,6 +1063,7 @@
   function stay(t, blank){
     calm(t);t.loading=false;t.mode=null;
     if(!blank||tabs.length<2){ draw(); return; }
+    if(SOLO){ soloUndo(t); return; }
     if(pickAt)stopPick(false);                   /* 아래 셈이 지금 칸을 쓴다 — 빈 칸('~pick')으로 돌아가면 안 된다 */
     /* 사람이 닫은 것이 아니다 — 그 칸을 부르기 전의 묶음·탭 차례·지금 칸으로 돌린다(갈림길 1, 설계 5.5).
        그새 사람이 다른 보이는 칸을 눌렀으면 지금 칸은 그 칸이다 */
@@ -1067,6 +1126,7 @@
     arrive(t, t.fail?t.to:u);
     if(!t.fail){ if(how&&!t.aside&&isv(t))stood(t, w, how); catchUp(t); }
     else if(!w)locked();
+    if(SOLO)soloLanded(t);
     cap();
     if(t.pen)soon();
   }
@@ -1745,6 +1805,7 @@
   }
   function sleep(t){
     t.rest=placeOf(t)||{url:t.url, anchor:{y:0}, open:[]};
+    if(SOLO)soloLose(t);
     calm(t);strike(t);
     t.place=null;t.fail=t.news=t.late=false;t.pen=left(t);
   }
@@ -1792,7 +1853,7 @@
      칸은 아직 본 적이 없어도 막 연 것으로 센다 */
   function cap(){
     for(;;){
-      var id=pickRest(tabs.map(function(t){          /* 본 때·연 때(saw·born)는 rec 이 싣는다 — max(saw, born) 먼저, 같으면 seen(판단 77) */
+      var id=SOLO?soloRestId():pickRest(tabs.map(function(t){          /* 본 때·연 때(saw·born)는 rec 이 싣는다 — max(saw, born) 먼저, 같으면 seen(판단 77) */
         var x=rec(t);
         x.dirty=x.dirty||t.loading||t.posts>0||unsent(t);
         return x;
@@ -1834,7 +1895,7 @@
     clearTimeout(sweepT);sweepT=0;
         tabs.forEach(function(t){
       t.pen=losing(t);
-      pen=pen||t.pen;held=held||(leave&&(writing(t)||unsent(t)));busy=busy||t.loading;wait=wait||t.posts>0||(going&&pending(t));
+      pen=pen||t.pen;held=held||(leave&&(tossHeld(t)||unsent(t)));busy=busy||t.loading;wait=wait||t.posts>0||(going&&pending(t));
     });
     if(off&&!off.sent&&!busy&&!wait)part();
     if(leave&&!off&&!held&&!busy&&!wait){ try{ sessionStorage.setItem(AUTO, 'desk'); }catch(e){} location.reload(); return; }
@@ -1846,21 +1907,22 @@
   /* ── 한 화면씩으로 바꾸기(이슈 #20433) — 설정 칸의 카드(`web/deskset.js`)가 부른다. 새로 읽기와 같은 것(보내는 중·싣는 중·유예 중인 답·열린
      창)을 기다렸다가, 떠나면 사라질 쓰던 글이 있으면 한 번 묻고, 카드가 값을 남긴 뒤(`save`) 카드의 주소로 떠난다. 물렀으면 아무것도 남기지
      않는다(`back`). 칸 기록은 지우지 않는다 — 이 창에서 탭으로 되돌리면 열어 둔 칸이 다시 선다.
-     off — {to: 떠날 주소(경로 접두까지), win·doc: 부른 카드의 창과 문서, save: 값을 남기고 되었나를 돌려주는 함수, back: 물렀을 때 부를 함수, sure: 버려도 된다고 답한 칸 id, sent: 남기는 중} ── */
+     칸 하나 꼴(solo)에서 탭으로 바꿀 때도 같은 길이다 — 부르는 쪽이 물음 글(`ask` {q, yes, no})을 주고, 떠날 주소(`to`)를 안 주면 이 주소를 새로 읽는다.
+     off — {to: 떠날 주소(경로 접두까지), ask: 물음 글(없으면 ASK_SINGLE), win·doc: 부른 카드의 창과 문서, save: 값을 남기고 되었나를 돌려주는 함수, back: 물렀을 때 부를 함수, sure: 버려도 된다고 답한 칸 id, sent: 남기는 중} ── */
   var off=null, ASK_SINGLE={q:'쓰던 글이 있는 칸이 있다 — 한 화면씩으로 바꾸면 그 글이 사라질 수 있다', yes:'바꾸기', no:'그대로 두기'};
   D.single=function(o){
-    off=o?{to:o.to, win:o.win, doc:o.win.document, save:o.save, back:o.back, sure:[], sent:false}:null;
+    off=o?{to:o.to, ask:o.ask||ASK_SINGLE, win:o.win, doc:o.win.document, save:o.save, back:o.back, sure:[], sent:false}:null;
     sweep();
   };
   /* 부른 카드가 아직 그 칸에 있나 — 기다리는 사이에 칸이 다른 화면으로 가거나 닫히면 카드의 save 는 답이 없다. 그대로 두면 바꾸기도 새로 읽기도
      끝나지 않으니 없던 일로 한다. 칸이 옮겨 가도 contentWindow 는 같은 것이라 문서까지 견준다 */
   function cardOn(){ return tabs.some(function(t){ var w=win(t); return !!w&&w===off.win&&w.document===off.doc; }); }
   /* 떠나면 잃는 글이 있는 칸 — `beforeunload` 의 판정과 같다(닫은 화면 보내기 창에 남은 글은 이 창에 적혀 있어 잃지 않는다) */
-  function lost(){ return tabs.filter(function(t){ return writing(t)&&losing(t); }); }
+  function lost(){ return tabs.filter(tossing); }
   function part(){
     var o=off, pens=lost();
     if(pens.some(function(t){ return o.sure.indexOf(t.id)<0; })){
-      ask(function(){ o.sure=pens.map(function(t){ return t.id; }); sweep(); }, function(){ if(off===o){ off=null; o.back(); } }, ASK_SINGLE);
+      ask(function(){ o.sure=pens.map(function(t){ return t.id; }); sweep(); }, function(){ if(off===o){ off=null; o.back(); } }, o.ask);
       return;
     }
     o.sent=true;
@@ -1870,6 +1932,8 @@
       if(!ok)return;
       /* 버리기로 한 칸은 먼저 뺀다 — 두면 그 화면의 `beforeunload` 로 브라우저가 한 번 더 묻는다. 남기는 사이에 새로 쓰기 시작한 칸은 두어 묻게 한다 */
       tabs.forEach(function(t){ if(o.sure.indexOf(t.id)>=0&&t.frame)t.frame.remove(); });
+      if(SOLO)leaving=true;
+      if(!o.to){ location.reload(); return; }
       location.replace(o.to);          /* 위층 주소는 늘 `desk=1` 을 달아(`topOf`) 같은 주소일 수 없다 — 문서를 새로 읽는다 */
     });
   }
@@ -1959,7 +2023,10 @@
     if(!t||!w)return;
     /* 화면이 건 받기가 없으면 문서를 새로 읽는다 — 쓰던 글이 있으면 그 칸은 두고 새 칸으로 연다(판단 6). 그때도 줄은 내린다(판단 60) */
     t.news=false;cover(t);
-    if(writing(t)&&!(w.wdFresh&&w.wdFresh.refresh)){ spawn(t.url, gOpenAt(G, t.id), false, 'link'); return; }
+    if(writing(t)&&!(w.wdFresh&&w.wdFresh.refresh)){
+      if(SOLO){ soloOpen(t.url, 'link'); return; }          /* 새 칸은 기록에 쌓아야 뒤로 닿는다 — soloOpen 이 같은 주소에 쓰던 글이 있으면 push 로 쌓는다(이슈 #20445 판 2 리뷰 I-2) */
+      spawn(t.url, gOpenAt(G, t.id), false, 'link'); return;
+    }
     draw();focusSlot(t);
     try{ w.wdFresh.check('bar', true); }catch(e){}
   }
@@ -1975,8 +2042,9 @@
     return t.id;
   }
   /* 모든 칸 이동의 한 길 — how: 'link'(그냥 클릭·스크립트 이동) | 'menu'(레일·g 키) | 'behind'(가운데·Ctrl+클릭) */
-  D.open=function(url, how){
+  D.open=function(url, how, nav){          /* nav — 칸 하나 꼴만 쓴다: 'replace' 면 화면이 부른 `location.replace` 다 */
     if(secClaim(url, how))return null;            /* 조수 창을 여닫았다 — 칸은 그대로다 */
+    if(SOLO)return soloOpen(url, how||'link', nav);
     how=how||'link';
     if(apart(url)){ window.open(base()+rel(url), '_blank', 'noopener'); return null; }
     if(pickAt)stopPick(false);                   /* 링크 열기는 빈 칸 고르기를 그만둔다(판단 116) */
@@ -2023,7 +2091,7 @@
     if(w.history.scrollRestoration!=='manual')w.scrollTo({left:p.x, top:p.y, behavior:'instant'});
     if(old.split('#')[1]!==p.href.split('#')[1])w.dispatchEvent(new w.HashChangeEvent('hashchange', {oldURL:old, newURL:p.href}));
   }
-  D.back=function(){ return stepBack(tabById(frontId), 1); };
+  D.back=function(){ if(SOLO){ history.back(); return true; } return stepBack(tabById(frontId), 1); };
   D.tabs=function(){
     return tabs.map(function(t){
       return {id:t.id, key:t.key, url:t.url, seen:t.seen, saw:t.saw||0, rest:t.rest||null, dirty:D.dirty(t.id), name:t.name, loading:!!t.loading};
@@ -2046,6 +2114,7 @@
      창이 없을 때만(live 면 그 칸 문서가 따라가며 제 주소를 간다) */
   function relayTab(t, word, live){
     t.back=t.back.map(function(u){ return relayUrl(u, word); });
+    if(t.inner)t.inner.list.forEach(function(p){ if(p)p.url=relayUrl(p.url, word); });
     (t.past||[]).forEach(function(p){ if(p&&p.href)p.href=new URL(relayUrl(p.href, word), location.origin).href; });
     if(live)return;
     t.url=relayUrl(t.url, word);if(t.rest&&t.rest.url)t.rest.url=relayUrl(t.rest.url, word);
@@ -2139,7 +2208,7 @@
     return (tg===''||tg==='_blank')&&(ft===''||/^(noopener|noreferrer)([\s,]+(noopener|noreferrer))*$/.test(ft));
   }
   function isBack(e){
-    return (e.key==='BrowserBack')||(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&e.key==='ArrowLeft');
+    return !SOLO&&((e.key==='BrowserBack')||(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&e.key==='ArrowLeft'));
   }
   function charOf(e){
     var k=e.key||'';
@@ -2162,17 +2231,19 @@
   };
   /* 실리는 칸이 어떻게 실렸나 — 'open'(연 것)·'back'(되돌리기)·'reload'·'auto', 다 실린 문서와 칸이 아닌 창은 null. 칸 되돌리기는
      `location.replace` 라 브라우저에는 새로 연 꼴이다 — 이슈 화면 탭 맞춤(`flow_view.tab_fit`)이 본문 맨 앞에서 물어 기억한 탭으로 다시
-     옮기지 않는다(이슈 #20145 판 3 리뷰 → #20152 판 1 탭 둘) */
+     옮기지 않는다(이슈 #20145 판 3 리뷰 → #20152 판 1 탭 둘). 칸 하나 꼴에서 쉬던 칸이 깨는 길은 뒤로·앞으로뿐이라 'back' 으로 답한다 —
+     재는 기록(`stood`)에는 'wake' 그대로 남는다 */
   D.how=function(w){
-    var t=byWin(w);
-    return t&&t.how||null;
+    var t=byWin(w), how=t&&t.how||null;
+    return SOLO&&how==='wake'?'back':how;
   };
   /* 칸 문서에 손잡이를 단다 — 이동 가로채기·뒤로·제출 뒤 착지 표시. 문서 하나에 한 번이고, 이미 달았으면 false.
      `slot.js` 가 없는 같은 출처 문서(안내서 html — 문서 CSP 가 바깥 스크립트를 막는다)는 다 실린 때 landed 가 부른다 */
   function hook(t, w){
     if(w.__wdDeskAdopted)return false;
     w.__wdDeskAdopted=1;
-    w.document.documentElement.setAttribute('data-wd-pane', '');      /* `?` 의 칸과 묶음 줄이 서는 표지(설계 7절, `keytable._DESK`) — 셸 없이 연 칸 주소에는 없다 */
+    if(SOLO)soloAdopt(t, w);
+    else w.document.documentElement.setAttribute('data-wd-pane', '');      /* `?` 의 칸과 묶음 줄이 서는 표지(설계 7절, `keytable._DESK`) — 셸 없이 연 칸 주소에는 없다 */
     if(D.bar)D.bar.hook(w);                          /* 상태 표시줄(`statusbar.js`) — 화면 손잡이보다 먼저 달려야 열린 판의 Esc 를 먼저 받는다 */
     WP.hookScope(w);                                 /* 이 칸에서 고르면 다른 칸·셸이 따라간다(이슈 #20179 판 6 작업 3) */
     /* 문서가 떠날 때 브라우저는 그 문서만 가려졌다고 알린다 — 셸 값만 보면 화면이 「앞으로 왔다」로 읽고 본 때를 보낸다(`webpush.js`) */
@@ -2235,10 +2306,10 @@
     /* 화면이 직접 부르는 history.back()·go(-n)(대화 머리 ‹·미디어·시트·예약 창·문서 「목록」)은 그 칸만 되돌린다. 브라우저처럼 한 박자
        뒤에 돈다. length 도 그 칸 것으로 — 화면은 돌아갈 곳이 있는지 이것으로 보고 없으면 링크로 간다(`wdPane.hookHistory`).
        step 은 false 를 내지 않는다(undefined) — 칸 더미가 모자라도 브라우저 뒤로로 넘기지 않는다(합쳐진 기록의 다른 칸을 걷는다, stepBack 주석) */
-    WP.hookHistory(w, function(n){ if(win(t)===w)stepBack(t, n); }, function(){ return 1+unwind(t, Infinity).took; });
+    if(!SOLO)WP.hookHistory(w, function(n){ if(win(t)===w)stepBack(t, n); }, function(){ return 1+unwind(t, Infinity).took; });
     /* 같은 문서 push 는 떠나는 자리를 더미(past)에 쌓는다. 실리는 중의 replaceState(`docs_back.js` 가 깊이를 다는 것 등)는 landed 에 맡긴다 —
        여기서 주소를 먼저 옮기면 앞 주소가 더미에 안 쌓인다(`wdPane.hookPush` — 아래 navigate 처리기보다 먼저 단다) */
-    WP.hookPush(w, function(p){ stack(t, p); }, function(ty){ if(w.__wdDeskLanded)moved(t, ty); }, norm);
+    if(!SOLO)WP.hookPush(w, function(p){ stack(t, p); }, function(ty){ if(w.__wdDeskLanded)moved(t, ty); }, norm);
     if(w.navigation&&w.navigation.addEventListener){
       w.navigation.addEventListener('navigate', function(e){
         if(w.__wdDeskPass)return;
@@ -2251,6 +2322,7 @@
         if(e.formData)return;                                                     /* 폼 제출(POST) — 막을 수 없는 몸통이라 그대로, 착지는 그 칸 */
         var now=Date.now(), url=e.destination.url, x;
         try{ x=new URL(url); }catch(er){ return; }
+        if(SOLO){ unmark(); soloNav(t, e, x); return; }
         if(x.origin!==location.origin||apart(url)){ e.preventDefault(); window.open(url, '_blank', 'noopener'); return; }   /* 다른 출처와 출처를 끊은 문서는 칸 밖 */
         if(foreign(x)){                                                          /* 로그인이 풀린 채 보낸 것의 착지 — 칸은 보던 화면 그대로 둔다 */
           unmark();e.preventDefault();
@@ -2278,6 +2350,7 @@
         setTimeout(function(){ D.open(url, how); }, 0);
       });
     }
+    if(SOLO){ doc.addEventListener('DOMContentLoaded', function(){ landed(t); }); return true; }          /* 새 탭 누름·뒤로·묶음 키는 브라우저 것이다 */
     /* Ctrl·Meta+클릭·가운데 클릭 — 뒤에 새 칸(판단 8). 창(window)에서 받아 화면 자신의 손잡이가 먼저 돈다 */
     function aside(e){
       if(e.defaultPrevented||e.shiftKey||e.altKey)return;
@@ -2340,7 +2413,7 @@
   /* 키 쓴 날(설계 6.6) — 지금 칸 문서의 키 층이 같은 날 한 번만 보낸다 */
   function used(name){ try{ var w=win(tabById(frontId)||(pickAt&&tabById(pickAt.prev))); if(w&&w._keyActs)w._keyActs.used(name); }catch(e){} }
   function groupKey(e, tabEl){
-    if(e.isComposing||e.metaKey||blocked())return false;
+    if(SOLO||e.isComposing||e.metaKey||blocked())return false;
     var k=e.key, c=e.code||'', d=/^Digit[1-9]$/.test(c)?+c.charAt(5):0, inPane=!!tabEl&&(e.target&&(e.target.ownerDocument||e.target))!==document;
     var to=null, name='';
     /* 묶음 오가기는 그림용 목록(GV)으로 센다 — 빈 칸이 선 묶음은 cur 가 '~pick' 이라 돌아오면 빈 칸이다 */
@@ -2466,6 +2539,7 @@
       if(snd){ fabAct(snd); return; }
       var a=linkOf(e.target);
       if(!a)return;
+      if(SOLO&&(e.type!=='click'||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey))return;          /* 새 탭·새 창으로 여는 누름은 브라우저 그대로 */
       var fab=a.closest('.fab');
       if(fab&&e.type==='click'&&e.button===0){ e.preventDefault(); fabAct(a); return; }
       if(a.hasAttribute('data-wd-help')){
@@ -2484,9 +2558,9 @@
     }
     document.addEventListener('click', press);
     document.addEventListener('auxclick', press);
-    document.addEventListener('mousedown', function(e){ if(e.button===3)e.preventDefault(); }, true);
+    document.addEventListener('mousedown', function(e){ if(e.button===3&&!SOLO)e.preventDefault(); }, true);
     document.addEventListener('mouseup', function(e){
-      if(e.button!==3)return;
+      if(e.button!==3||SOLO)return;
       var b=e.target.closest&&e.target.closest('#desk-slots [data-id]');          /* 칸에 딸린 줄과 판 */
       e.preventDefault();stepBack(tabById(b?b.getAttribute('data-id'):frontId), 1);
     }, true);
@@ -2537,6 +2611,7 @@
     if(x.origin!==location.origin||(x.pathname+'/').indexOf(base()+'/')!==0)return false;
     if(pickAt)stopPick(false);                   /* 알림 누름도 열기다 — 빈 칸 고르기를 그만둔다 */
     if(secClaim(x.href, 'link'))return true;
+    if(SOLO)return soloNoted(norm(x.href));
     var u=norm(x.href), bare=u.split('#')[0], no=gIssueNo(u);
     var t=latest(tabs, function(t){ return no?gIssueNo(t.url)===no:t.url.split('#')[0]===bare; }), keep=no?/^\/issues\/\d+$/.test(u):u===bare;
     if(!t){ spawn(u, gOpenAt(G, frontId), false, 'link'); return true; }
@@ -2569,6 +2644,7 @@
       var ok=false;
       try{ ok=noted(String(url||'')); }catch(e){ ok=false; }
       if(!ok)return false;
+      if(SOLO)return true;                         /* 깜빡일 탭도 알림이 설 탭 밑도 없다 */
       var t=tabById(frontId);
       if(t){ flash(t); note(t.el, '따로 창에서 붙임', ''); }
       return true;
@@ -2594,10 +2670,383 @@
     });
   }
 
+  /* ── 칸 하나 꼴(solo, 이슈 #20445 판 2) ─────────────────────────────────────────────────────────────────
+     뒤로 가기는 브라우저 기록에 맡긴다: 새 화면마다 위층에 `{wdSolo:<칸 id>}` 한 칸을 쌓고, `popstate` 가 오면 그 칸을 앞에 세운다. 칸 안에서 쌓는
+     것(시트·`#iw=`·조각·POST 착지)은 브라우저가 합쳐 세므로 그대로 둔다 — 그래서 여기서는 뒤로를 가로채지도 칸의 history 를 갈지도 않는다.
+     iframe 을 걷었다 새로 세우면(쉬게 하기·F5) 그 칸이 안에서 쌓았던 기록은 남아서 헛돈다: 뒤로를 눌러도 아무 일이 없고 사건도 안 온다.
+     그 칸에 뒤로 서면 그 수만큼 `history.go(-n)` 으로 건너뛴다(soloHop). 칸 기록에 더 드는 것:
+       inner — 이 문서 줄이 쌓은 기록 {at: 지금 자리, list: [{url, state, doc}…]}. 0 번은 칸이 처음 선 자리이고 doc 은 앞 자리와 문서가 다르다는
+               표시다. 자리는 칸 창의 `navigation.currentEntry.index` 로 맞춘다. 문서가 없으면(쉬는 칸) null
+       dead  — 그 칸 자리 뒤에 남은 헛도는 기록 수
+       pos   — 그 칸의 위층 기록이 합쳐진 기록에서 몇째인가(모르면 -1). span — 다음 화면까지 그 사이에 쌓인 수(모르면 -1). 이슈 창처럼 칸 안의
+               iframe 이 쌓은 것은 inner 에 안 잡혀 이 둘로 센다
+       deep  — (기억에만) 적을 때 그 칸이 첫 자리에서 몇 기록 뒤에 서 있었나(soloDepth)
+       cut   — 앞으로 갈 길이 끊겼는데 쓰던 글이 있어 남긴 칸. kept 는 그 글을 사람이 두기로 했다 — 다시 묻지도 걷지도 않고, 같은 주소를 열면 그 칸이 선다
+       born1 — 누름으로 세웠고 아직 문서가 안 섰다. replay — F5 뒤 문서가 서는 자리에서 다시 쌓을 기록. anchor — 새 iframe 의 지금 자리를 기록에
+               아직 안 적었다(안 적으면 그 뒤 칸 안 뒤로가 이 자리에 안 선다) ── */
+  var SOLO_KEY='wd.desk.solo', HIST_MAX=50;       /* 기록 상한 — Chrome 은 창 하나에 50칸까지 두고 앞엣것부터 버린다 */
+  var HOP_MS=60, GO_MS=50;                        /* 건너뛰기가 지나쳤는지 보는 동안 · 건너뛴 뒤 칸을 싣기까지(실측: go 는 1~6ms, 끝났다는 사건은 없다). 길게 잡으면
+                                                     사람이 잇달아 누른 뒤로가 지나친 것으로 읽혀 튕긴다 */
+  var hop=null, backAt=0, leaving=false;          /* hop — 막 건너뛴 것 {id, n, at, again: 지나쳐서 돌아가는 중}. backAt — 건너뛴 뒤에 사람이 글쇠나 창의 ←·→ 를 누른 때(없으면 0). leaving — 위층이 셸 밖으로 가는 중 */
+  var ousted=false;                               /* 밖의 문서가 지금 기록 자리를 갈아 끼운다(`location.replace`) — 돌아오면 한 칸 앞에 선다 */
+  var ASK_SOLO={q:'앞으로 갈 화면에 쓰던 글이 있다 — 옮기면 그 글이 사라진다', yes:'옮기기', no:'그대로 두기'};
+
+  function soloSave(places){
+    try{
+      sessionStorage.setItem(SOLO_KEY+base(), JSON.stringify({v:VER, front:frontId, tabs:tabs.map(function(t){
+        return {id:t.id, url:t.url, rest:t.rest||null, seen:t.seen, inner:t.inner||null, dead:t.dead||0, pos:t.pos, span:t.span,
+          deep:t.frame?Math.max(0, soloDepth(win(t))-(ousted&&t.id===frontId?1:0)):0, cut:!!t.cut, kept:!!t.kept,
+          place:places&&t.frame?placeOf(t):null};
+      })}));
+    }catch(e){}
+  }
+  function soloLoad(){
+    try{
+      var o=JSON.parse(sessionStorage.getItem(SOLO_KEY+base())||'null');
+      return o&&o.v===VER&&Array.isArray(o.tabs)?o:null;
+    }catch(e){ return null; }
+  }
+  function soloNum(v){ return typeof v==='number'&&v>=0?v:-1; }
+  /* 위층 제목은 칸 문서의 제목 그대로 — 화면이 스스로 바꾸는 것(이슈 창)도 따라간다(soloLanded) */
+  function soloTitle(t){
+    var w=win(t), s='';
+    try{ s=w&&w.__wdDeskLanded?w.document.title:''; }catch(e){ s=''; }
+    if(s)document.title=s;
+  }
+  function soloRestId(){
+    return soloRest(tabs.map(function(t){
+      return {id:t.id, rest:t.rest, dirty:writing(t)||unsent(t), loading:t.loading, posts:t.posts, inner:t.inner?t.inner.list.length-1:0};
+    }), frontId, SOLO_CAP);
+  }
+  /* 포커스가 조수 창에 있나 — 있으면 화면을 옮겨도 뺏지 않는다 */
+  function soloHeld(){ var a=document.activeElement; return !!(a&&a.closest&&a.closest('#secwin')); }
+  function soloShow(t, via){ show(t.id, soloHeld()?'none':via); }
+
+  /* ── 기록 셈 ── */
+  /* 칸의 문서가 없어진다 — 안에서 쌓은 것은 이제 헛돈다 */
+  function soloLose(t){
+    if(t.inner)t.dead=t.span>=0?t.span:Math.max(t.dead||0, t.inner.list.length-1);
+    t.inner=null;
+  }
+  /* 새 iframe 을 세운다 — 앞 칸을 그 자리에서 다시 세우는 것(못 연 칸 「다시 싣기」)이면 뒤에 쌓인 것을 건너뛴다 */
+  function soloFresh(t){
+    var n=t.inner&&t.id===frontId?t.inner.at:0;
+    soloLose(t);
+    t.anchor=true;
+    if(n)soloHop(t, n);
+  }
+  function soloHop(t, n){ hop={id:t.id, n:n, at:Date.now()}; backAt=0; history.go(-n); }
+  /* 칸 안의 기록이 움직였다 — type 은 navigationType, fresh 는 새 문서가 섰다. 쌓았으면 브라우저가 앞으로 기록을 지웠으니 앞으로 갈 칸도 걷는다.
+     가린 칸이 쌓아도 브라우저는 지금 자리 뒤에 잇는다: 지워지는 것은 앞 칸의 앞으로 기록이고, 쌓인 하나는 앞 칸의 뒤에 선다(뒤로 한 번이 안 보이게 지나간다).
+     쓰던 글이 있는 칸은 말없이 걷지 않고 남긴다(cut) — 다음에 새 화면으로 갈 때 한 번 묻는다(soloOpen) */
+  function soloMark(t, w, type, fresh){
+    var i=0, N=t.inner||(t.inner={at:0, list:[]}), old, pushed;
+    try{ i=w.navigation.currentEntry.index; }catch(e){ i=N.at; }
+    if(i<0)i=0;
+    pushed=type==='push'&&i>0;
+    old=N.list[i];
+    if(pushed)N.list.length=Math.min(N.list.length, i);
+    while(N.list.length<i)N.list.push(null);
+    N.list[i]={url:norm(w.location.href), state:w.history.state, doc:i>0&&(fresh&&(pushed||type==='replace'||!old)||!pushed&&!!(old&&old.doc))};
+    if(fresh&&type==='replace'&&N.list[i+1])N.list[i+1].doc=true;
+    N.at=i;
+    if(!pushed)return;
+    if(t.id===frontId){ t.dead=0;t.span=-1; }
+    else{
+      old=tabById(frontId);
+      if(old)old.dead=(old.dead||0)+1;                                  /* 앞으로 쪽에 있던 몫은 soloPush 가 위층 자리로 깎는다 */
+      if(t.span<0)t.span=i-1;                                           /* 제 자리 뒤의 수는 쌓기 전 그대로다 */
+    }
+    soloDrop(soloAhead().filter(function(x){ x.cut=toss(x); return !x.cut; }));
+  }
+  function soloAhead(){
+    var d=soloStep(tabs.map(function(t){ return t.id; }), frontId, 'push').drop;
+    return tabs.filter(function(t){ return d.indexOf(t.id)>=0; });
+  }
+  function soloDrop(list){
+    if(!list.length)return;
+    list.forEach(function(t){ calm(t);forget(t);strike(t); });
+    tabs=tabs.filter(function(t){ return list.indexOf(t)<0; });
+    G=gTidy(tabs, G);
+  }
+  /* 다시 쌓을 기록 — 지금 자리까지에서 마지막으로 문서가 바뀐 뒤의 것만(앞 문서의 기록은 이 문서가 되살릴 수 없다). 쌓을 것이 없으면 null */
+  function soloReplay(N){
+    var d=N.at, a;
+    while(d>0&&N.list[d]&&!N.list[d].doc)d--;
+    a=N.list.slice(d, N.at+1);
+    return a.length>1&&a.every(Boolean)?a:null;
+  }
+
+  /* ── 칸 문서 ── */
+  /* 칸 문서를 받는 맨 앞(머리의 `slot.js` 가 부른 자리) — 화면 스크립트가 돌기 전이라 F5 뒤의 주소·상태·기록이 다시 읽은 문서와 같은 꼴로 보인다 */
+  function soloAdopt(t, w){
+    var doc=w.document, N=w.navigation, act=N&&N.activation, a=t.replay, type=act&&act.navigationType||'replace', from=tabs.slice(0, tabs.indexOf(t)).filter(function(x){ return !x.kept; }).pop()||null, moved1=false;
+    doc.documentElement.setAttribute('data-wd-solo', '');
+    t.replay=null;
+    if(!t.loading)t.to=norm(w.location.href);
+    try{
+      if(a&&norm(w.location.href).split('#')[0]===a[a.length-1].url.split('#')[0]){
+        w.history.replaceState(a[0].state, '', slotHref(a[0].url));
+        /* 지금은 문서 머리라 스크롤이 0 이다 — 브라우저가 앞 칸들의 자리를 0 으로 적어, 뒤로 가면(이슈 창·시트 닫기) 보던 자리가 맨 위로 밀린다. 앞 칸들은 되살리지 않게 둔다 */
+        w.history.scrollRestoration='manual';
+        for(var k=1;k<a.length;k++)w.history.pushState(a[k].state, '', slotHref(a[k].url));
+        w.history.scrollRestoration='auto';
+        t.anchor=false;t.dead=0;
+        soloDrop(soloAhead());
+        a[0].doc=false;
+        t.inner={at:a.length-1, list:a};
+      }else soloMark(t, w, type, true);
+    }catch(e){}
+    /* 들어온 곳(`document.referrer`) — iframe 을 셸이 싣고 깨우므로 브라우저 값은 셸 주소다. 화면은 이것으로 앞 화면이 목록인지 보고(대화의 ←, 문서의 「목록」)
+       뒤로 갈지 링크로 갈지 정한다(대화의 ← 는 목록이 적어 둔 제 주소와 글자로 견준다 — 그 칸이 살아 있으면 그 칸의 주소를 그대로 준다).
+       칸 안에서 옮겨 간 문서(POST 착지)는 브라우저 값이 맞다 */
+    moved1=!!t.inner&&t.inner.list.slice(0, t.inner.at+1).some(function(x){ return x&&x.doc; });
+    if(!moved1)Object.defineProperty(doc, 'referrer', {configurable:true, get:function(){
+      var fw=win(from);
+      return from?(fw&&fw.__wdDeskAdopted?fw.location.href:location.origin+slotHref(from.url)).split('#')[0]:'';
+    }});
+    WP.hookPush(w, function(){}, function(ty){ soloMark(t, w, ty, false); if(w.__wdDeskLanded)moved(t, ty==='push'?'solo':ty); }, norm);
+    ['keydown', 'mouseup'].forEach(function(n){ w.addEventListener(n, soloBacked, true); });
+    ['click', 'auxclick'].forEach(function(n){ w.addEventListener(n, soloAside); });
+  }
+  function soloLanded(t){
+    var w=win(t), e;
+    t.born1=false;
+    soloAnchor(t);
+    if(!w||!w.__wdDeskLanded)return;
+    try{
+      e=w.document.querySelector('title');
+      if(e)new w.MutationObserver(function(){ if(t.id===frontId&&win(t)===w)soloTitle(t); }).observe(e, {childList:true, characterData:true, subtree:true});
+    }catch(x){}
+  }
+  /* 새 iframe 의 지금 자리를 기록에 적는다 — 합쳐진 기록의 지금 단계에 붙으므로 그 칸이 앞에 섰을 때만 한다 */
+  function soloAnchor(t){
+    var w=win(t);
+    if(!t.anchor||t.id!==frontId||!w||!w.__wdDeskLanded)return;
+    t.anchor=false;
+    try{ w.history.replaceState(w.history.state, ''); }catch(e){}
+  }
+  function soloBacked(e){
+    if(e.type==='keydown'||e.button===3)backAt=Date.now();          /* 글쇠는 가리지 않는다 — 화면마다 뒤로 가는 글쇠가 다르다(대화의 ←) */
+  }
+  /* 새 탭·새 창으로 여는 누름은 브라우저 것이다. 칸 주소에서 이어진 링크(`?x=1` 처럼 질의만 있는 것은 아니고 스크립트가 지금 주소로 지은 것)에 칸 표시
+     `wdslot` 이 남아 있으면 새 탭이 머리 없는 화면이 되므로 떼고 연다 */
+  function soloAside(e){
+    var a=linkOf(e.target), x;
+    if(e.defaultPrevented||!a)return;
+    if(!(e.type==='auxclick'?e.button===1:e.ctrlKey||e.metaKey||e.shiftKey||/^_blank$/i.test(a.target)))return;
+    try{ x=new URL(a.href); }catch(er){ return; }
+    if(!paneable(x)||!x.searchParams.has('wdslot'))return;
+    e.preventDefault();
+    window.open(base()+norm(x.href), '_blank', 'noopener');
+  }
+  /* 그 자리를 갈아 끼우는 이동인가 — 지금 주소의 링크를 누른 것도 브라우저는 replace 라 하지만 화면이 부른 것이 아니다 */
+  function soloKind(t, e, url){ return e.navigationType==='replace'&&(!e.userInitiated||!t||norm(url)!==t.url)?'replace':''; }
+  /* 칸 문서의 문서 이동(`navigate`) — 가린 칸이 스스로 옮긴 것은 그 칸에서 바꿔 싣고 앞에 세우지 않는다. 새 iframe 으로 싣는다: 가린 칸의
+     `location.replace` 는 지금 단계의 기록만 바꿔, 뒤로 가면 브라우저가 옛 주소로 되돌린다 */
+  function soloNav(t, e, x){
+    var url=x.href, nav=soloKind(t, e, url);
+    e.preventDefault();
+    if(foreign(x)&&/\/login$/.test(x.pathname)){ locked(); return; }
+    var form=e.sourceElement&&(e.sourceElement.tagName==='FORM'?e.sourceElement:e.sourceElement.form), w=form&&win(t);
+    /* GET 폼의 이동을 새 칸으로 넘기면 이 문서가 그대로 남는다 — 제출 때 잠근 단추(`web/submit_guard.js`)를 뒤로 올 때를 위해 풀어 둔다. 잠금은 제출 사건에서 건
+       setTimeout(0) 이라 같은 창의 setTimeout(0) 으로 불러야 그 뒤에 선다(가짜 pageshow 는 쏘지 않는다) */
+    if(w)try{ w.setTimeout(function(){ if(w.wdSubmitGuard)w.wdSubmitGuard.release(); }, 0); }catch(er){}
+    setTimeout(function(){
+      if(tabs.indexOf(t)<0)return;
+      if(t.id===frontId){ D.open(url, 'link', nav); return; }
+      if(!paneable(x)||apart(url))return;
+      mount(t, norm(url), 'ask');t.mode='swap';draw();
+    }, 0);
+  }
+
+  /* ── 옮기기 ── */
+  /* 칸에 못 서는 문서(다른 출처·출처를 끊은 문서·이 콘솔 밖)는 위층 창째 간다 */
+  function soloLeave(url, nav){
+    leaving=true;
+    setTimeout(function(){ leaving=false; }, 0);
+    if(nav==='replace')location.replace(url);else location.assign(url);
+    return null;
+  }
+  function soloOpen(url, how, nav){
+    var abs=/^[a-z][a-z0-9+.-]*:/i.test(url), x=new URL(abs?url:base()+rel(url), location.origin), u=norm(x.href), t=tabById(frontId), act, ahead;
+    if(how==='behind'){ window.open(paneable(x)?base()+u:x.href, '_blank', 'noopener'); return null; }
+    if(!paneable(x)||apart(x.href))return soloLeave(x.href, nav);
+    act=soloAct(t.url, u, nav);
+    if(t.born1&&t.loading&&empty(t))act='swap';                          /* 아직 안 선 화면에서 또 옮겼다 — 브라우저도 서지 않은 화면은 기록에 안 남긴다 */
+    else if(act==='swap'&&nav!=='replace'&&tossHeld(t))act='push';        /* 같은 메뉴를 또 눌렀는데 쓰던 글이 있다 — 그 칸은 두고 새로 연다. 거르기 칸·GET 폼 입력은 글이 아니다 — 셸 없는 화면도 같은 주소를 또 열면 그냥 새로 읽는다 */
+    if(act==='hash'&&!onlyHash(t, slotHref(u)))act='push';
+    if(act==='swap'){ go(t, u, 'swap'); draw(); if(!soloHeld())focusSlot(t); return t.id; }
+    if(act==='hash'){ soloHash(t, u); return t.id; }
+    ahead=soloAhead();
+    if(ahead.some(toss)){
+      ask(function(){ soloPush(u, how); }, function(){ soloKeep(ahead); }, ASK_SOLO);
+      return null;
+    }
+    return soloPush(u, how);
+  }
+  /* 「그대로 두기」 — 길이 끊긴 칸은 앞으로 가도 안 선다. 차례 맨 앞으로 빼 두어 다시 묻지 않고, 같은 주소를 열면 그 칸을 세운다(soloPush) */
+  function soloKeep(list){
+    var k=list.filter(function(x){ return x.cut&&tabs.indexOf(x)>=0&&toss(x); });
+    if(!k.length)return;
+    k.forEach(function(x){ x.kept=true; });
+    tabs=k.concat(tabs.filter(function(x){ return k.indexOf(x)<0; }));
+    draw();
+  }
+  /* 칸 안 조각 이동 — 화면의 링크를 누른 것과 같이 그 칸이 스스로 쌓는다 */
+  function soloHash(t, u){
+    var w=win(t);
+    try{ w.__wdDeskPass=1; w.location.assign(slotHref(u)); }
+    finally{ try{ w.__wdDeskPass=0; }catch(e){} }
+    if(!soloHeld())focusSlot(t);
+  }
+  function soloPush(u, how){
+    var was=tabById(frontId), t, n;
+    soloDrop(soloAhead());
+    while(tabs.length>=HIST_MAX&&(n=tabs.filter(function(x){ return !x.kept; })[0])!==was&&!losing(n))soloDrop([n]);          /* 브라우저가 버린 기록의 칸 — 돌아갈 길이 없다 */
+    t=tabs.filter(function(x){ return x.kept&&x.url===u; })[0];
+    if(t){                                                              /* 쓰던 글을 두기로 한 그 화면이다 — 새로 싣지 않고 다시 길에 세운다 */
+      tabs=tabs.filter(function(x){ return x!==t; }).concat(t);
+      t.cut=t.kept=false;t.dead=0;t.span=-1;t.inner=null;t.anchor=true;t.born=++clock;
+    }else{
+      t=create(u, tabs.length);
+      t.born=++clock;t.born1=true;
+      mount(t, u, 'ask');
+    }
+    try{ history.pushState({wdSolo:t.id}, '', base()+topOf(u)); }catch(e){}
+    n=history.length;
+    if(n>=HIST_MAX)tabs.forEach(function(x){ x.pos=-1; });              /* 앞엣것이 버려져 자리가 밀린다 — 이제 자리로는 못 센다 */
+    else t.pos=n-1;
+    if(was){
+      was.span=was.pos>=0&&t.pos>was.pos?t.pos-was.pos-1:-1;
+      was.dead=was.span>0?Math.min(was.dead||0, Math.max(0, was.span-(was.inner?was.inner.at:0))):0;          /* 깬 칸에서 앞으로를 눌러 헛도는 칸에 선 채 떠났다 */
+      if(was.inner)was.inner.list.length=was.inner.at+1;                /* 칸 안에서 뒤로 온 채 새 화면으로 갔다 — 그 앞쪽은 브라우저가 지웠다 */
+    }
+    soloShow(t, how);
+    soloAnchor(t);
+    return t.id;
+  }
+  /* 새 화면으로 열었는데 내려받기였다 — 보던 화면으로 돌아간다 */
+  function soloUndo(t){
+    if(t.id!==frontId||!t.born1){ draw(); return; }
+    history.back();
+  }
+  /* 위층 기록이 움직였다 — 뒤로·앞으로 */
+  function soloPop(){
+    var st=history.state, id=st&&typeof st.wdSolo==='string'?st.wdSolo:'', t=id?tabById(id):null, was=tabById(frontId), h=hop, back;
+    if(st&&!id)return;                                                   /* 셸의 다른 스크립트가 쌓은 칸이다 */
+    hop=null;
+    if(h&&h.id===frontId&&id!==frontId&&Date.now()-h.at<HOP_MS&&!backAt){          /* 헛도는 수를 많이 셌다 — 한 화면을 건너뛰었으니 돌아간다 */
+      was.dead=h.n-1;
+      hop={id:h.id, n:0, at:0, again:true};
+      history.go(h.n);
+      return;
+    }
+    if(h&&h.again&&t&&t===was&&t.dead>0){ soloHop(t, t.dead); sync(); return; }          /* 제자리로 돌아왔다 — 하나 적게 다시 건너뛴다 */
+    if(t&&t===was){ sync(); return; }
+    if(!t){                                                              /* 모르는 칸(기억이 지워졌거나 주소 줄에서 조각만 고쳤다) — 그 주소로 새로 세운다 */
+      t=create(norm(location.href), was?tabs.indexOf(was)+1:tabs.length);
+      mount(t, t.url, 'ask');
+      if(id)t.how='back';                                                /* 상태가 있으면 기록에서 온 것이다 — 새로 연 것으로 읽히지 않게 */
+    }
+    back=was&&tabs.indexOf(t)<tabs.indexOf(was);
+    if(back&&t.dead>0)soloHop(t, t.dead);                                /* 먼저 부른다 — 아래에서 칸이 깨어 실리는 사이에 끝난다 */
+    if(was&&was.born1&&!was.loading&&empty(was))soloDrop([was]);         /* 내려받기로 끝난 빈 칸 */
+    soloShow(t, 'pane');
+    soloAnchor(t);
+  }
+  /* 알림을 눌렀다·따로 창을 다시 붙인다 — 새 화면으로 연다. 이미 그 화면이면 옮기지 않는다(이슈 들머리는 보던 면 그대로) */
+  function soloNoted(u){
+    var t=tabById(frontId), bare=u.split('#')[0], no=gIssueNo(u), w;
+    if(t&&(t.url===u||(/^\/issues\/\d+$/.test(u)&&gIssueNo(t.url)===no))){
+      w=win(t);
+      if(t.url===u&&u!==bare&&w)w.dispatchEvent(new w.Event('hashchange'));          /* 같은 조각을 또 눌렀다 — 화면이 그 자리로 다시 간다 */
+      if(t.fail)retry(t);
+      return true;
+    }
+    soloOpen(u, 'link');
+    return true;
+  }
+
+  /* ── 뜨기 ── */
+  /* 기억에서 지나온 화면의 차례를 세우고 `history.state.wdSolo` 로 앞 칸을 고른다. 앞 칸만 싣고 나머지는 쉰다 — 뒤로 가서 설 때 깬다. 상태가 없으면 새로
+     들어온 것이다(주소를 열었거나 셸 밖에서 링크로 왔다): 떠날 때의 앞 칸 다음에 새 칸을 세운다. */
+  function soloBoot(){
+    var o=soloLoad(), st=history.state, id=st&&typeof st.wdSolo==='string'?st.wdSolo:'', fr=null, n=0, N, nav='', again='', act=null, from;
+    ((o&&o.tabs)||[]).forEach(function(r){
+      if(!r||typeof r.url!=='string'||typeof r.id!=='string'||tabById(r.id)||apart(r.url))return;
+      var t=create(norm(r.url), tabs.length, r.id, +r.seen||0), m=/^t(\d+)$/.exec(r.id);
+      t.rest=r.rest||r.place||{url:t.url, anchor:{y:0}, open:[]};
+      t.pos=soloNum(r.pos);t.span=soloNum(r.span);t.dead=+r.dead||0;t.cut=!!r.cut;t.kept=!!r.kept;
+      if(o.front===t.id)n=Math.max(0, +r.deep||0);
+      t.inner=r.inner&&Array.isArray(r.inner.list)&&r.inner.list.length&&r.inner.at>=0&&r.inner.at<r.inner.list.length?r.inner:null;
+      t.pen=left(t);
+      if(m&&+m[1]>=nextNo)nextNo=+m[1]+1;
+      if(t.seen>clock)clock=t.seen;
+    });
+    try{ nav=performance.getEntriesByType('navigation')[0].type; }catch(e){}
+    try{ act=navigation.activation; }catch(e){}
+    fr=id?tabById(id):null;
+    if(!fr){
+      frontId=o&&tabById(o.front)?o.front:null;
+      if(frontId)soloDrop(soloAhead());
+      fr=create(target, tabs.length);
+      if(nav==='navigate'&&history.length<HIST_MAX)fr.pos=history.length-1;          /* 새로 들어온 자리만 맨 끝이다 — 다시 읽기·뒤로로 섰는데 기억이 없으면 모른다 */
+      from=tabById(frontId);
+      if(from)from.span=from.pos>=0&&fr.pos>from.pos?fr.pos-from.pos-1:-1;
+    }
+    frontId=fr.id;N=fr.inner;
+    tabs.forEach(function(t){ if(t!==fr)soloLose(t); });
+    /* 앞 칸 — 안에서 쌓은 기록이 있었으면 건너뛰고, 문서가 설 때 다시 쌓는다(soloAdopt). 건너뛸 수는 떠날 때 선 자리(deep)이고,
+       그 자리로 돌아온 것이 확실할 때만 쓴다: 떠날 때의 앞 칸이 아닌 칸에 섰거나(밖에서 여러 칸을 한꺼번에 옮겼다) 앞으로 가기로 들어왔으면 0 이다 */
+    fr.inner=null;fr.anchor=true;
+    if(!N||fr.id!==o.front||(nav==='back_forward'&&act&&act.from&&act.from.index>=0&&act.from.index<act.entry.index))n=0;
+    if(N){
+      fr.dead=Math.max(fr.dead||0, n, fr.span);
+      if(n)fr.replay=soloReplay(N);
+    }
+    fr.place=fr.rest;fr.rest=null;
+    arrange();fold(folded());
+    try{
+      if(nav==='reload')again=sessionStorage.getItem(AUTO)==='desk'?'auto':'reload';
+      else if(nav==='back_forward')again='back';
+      if(sessionStorage.getItem(AUTO)==='desk')sessionStorage.removeItem(AUTO);
+    }catch(e){}
+    function first(){
+      var p=fr.place;
+      if(tabs.indexOf(fr)<0||fr.frame)return;
+      mount(fr, fr.url);
+      fr.place=p;
+      if(again)fr.how=again;
+      if(fr.id===frontId)show(fr.id, soloHeld()?'none':'mouse');
+    }
+    if(n){ soloHop(fr, n); sync(); setTimeout(first, GO_MS); }else first();
+    window.addEventListener('popstate', soloPop);
+    ['keydown', 'mouseup'].forEach(function(k){ document.addEventListener(k, soloBacked, true); });
+    /* 조수 창에 포커스가 있을 때 레일을 누르면 포커스를 안 옮긴다 — 화면만 바뀌고 쓰던 자리가 남는다 */
+    document.addEventListener('mousedown', function(e){
+      var a=e.button===0&&soloHeld()&&linkOf(e.target);
+      if(a&&a.closest('aside.drawer'))e.preventDefault();
+    });
+    /* 위층 창을 옮기는 스크립트·링크(`top.location`·`target=_top` — 이슈 창의 「화면째」)도 새 화면이다. 셸을 끄는 주소(`desk=0`)와 셸 스스로 떠나는 것은 그대로 둔다 */
+    if(window.navigation&&navigation.addEventListener)navigation.addEventListener('navigate', function(e){
+      var x, ty=e.navigationType;
+      if(ty==='traverse'){ if(e.userInitiated)backAt=Date.now(); return; }          /* 창의 ←·→ 를 눌렀다 — 셸이 부른 `history.go` 와 가른다(soloPop) */
+      if(!e.destination.sameDocument)ousted=ty==='replace';
+      if(leaving||!e.cancelable||e.destination.sameDocument||e.hashChange||e.formData||downloading(e)||(ty!=='push'&&ty!=='replace'))return;
+      try{ x=new URL(e.destination.url); }catch(er){ return; }
+      if(!paneable(x)||apart(x.href)||x.searchParams.get('desk')==='0')return;
+      e.preventDefault();ousted=false;
+      ty=soloKind(tabById(frontId), e, x.href);
+      setTimeout(function(){ D.open(x.href, 'link', ty); }, 0);
+    });
+  }
+
   /* ── 뜨기(판단 17·21·35) ── */
   function boot(){
     var b=document.body;
     if(!b||!b.classList.contains('desk'))return;
+    SOLO=D.solo=b.hasAttribute('data-desk-solo');
     target=norm((b.getAttribute('data-desk-target')||'/').split('#')[0]+location.hash);   /* 조각(`#L10`·`#dec`)은 서버에 안 간다 — 여기서 잇는다 */
     brand=document.title;
     /* 셸은 고운 포인터·폭 768 이상에서만 선다(앱 창이든 브라우저 탭이든, 결정 20433.1) — 하나라도 아니면 지금 화면으로 한 번 갈아탄다(갈림길 2) */
@@ -2616,6 +3065,7 @@
     if(!strip||!slots)return;
     seq=b.getAttribute('data-fresh-seq')||'';bootId=b.getAttribute('data-fresh-boot')||'';
     build();
+    if(SOLO){ secBoot();soloBoot();bootEnd();return; }
     var o=load();
     if(o){
       var keep=restorable(o.tabs, menu);
@@ -2650,11 +3100,15 @@
     if(again)tabs.forEach(function(x){ if(x.loading)x.how=again; });
     /* 새로 읽기가 아니라 다른 주소로 들어왔다 — 위층에 적었던 앞 칸 주소와 견준다 */
     if(target!==norm(topOf(fr.url)))D.open(target, 'link');
+    bootEnd();
+  }
+  /* 칸이 선 뒤 셸의 손잡이를 단다 — 두 꼴이 같다 */
+  function bootEnd(){
     shellKeys();shellPress();notes();chan();
     /* 창을 닫거나 새로 읽을 때 — 쓰던 칸이 하나라도 있으면 브라우저가 묻게 하고(판단 24 — 닫은 보내기 창에 남은 글은 새로 읽어도 돌아오고, 셸 밖에서도 안 묻는다), 살아 있는 칸의 자리를 적는다(새로 읽으면 돌아온다) */
     window.addEventListener('beforeunload', function(e){
       save(true);
-      if(tabs.some(function(t){ return writing(t)&&losing(t); })){ e.preventDefault(); e.returnValue=''; }
+      if(tabs.some(tossing)){ e.preventDefault(); e.returnValue=''; }
     });
     document.addEventListener('visibilitychange', plug);
     window.addEventListener('focus', plug);window.addEventListener('blur', plug);leaves(window, function(e){ home=e; });

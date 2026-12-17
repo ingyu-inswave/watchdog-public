@@ -83,6 +83,11 @@ def public_url():
     return f"http://{host}:{port()}{base_path()}"
 
 
+def public_url_set():
+    """공개 주소를 **적어 둔** 사이트인가(env `WATCHDOG_OPS` 나 `[console] url`) — 아니면 `public_url()` 은 바인드에서 짓은 값이라 남에게 못 건넨다."""
+    return bool(os.environ.get("WATCHDOG_OPS") or sitecfg.get("console.url"))
+
+
 # ── 사내 주소(이슈 #20219 판 2) ───────────────────────────────
 
 def lan_url():

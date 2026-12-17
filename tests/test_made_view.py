@@ -1,7 +1,7 @@
 """만든 순 보기 쪽·조각(이슈 #2344 판 2, 판단 9~17·32·33·36·38, r1 점검 문항 3·6·13·14·30) — `made_view`.
 
 - 도구줄: 나눔 단추 셋(차례별 · 만든 순 · 상태별, 만든 순이 가운데), ⋯ 에 차례 뒤집기, 「행 읽는 법」 없음.
-- 거르기 줄: 상태 칩 일곱(수 포함)과 같은 수의 고르기 칸, 「리포트 있음」(`report=1`), 「날짜로 가기」(`from=`).
+- 거르기 줄: 상태 칩 여덟(수 포함)과 같은 수의 고르기 칸, 「리포트 있음」(`report=1`), 「날짜로 가기」(`from=`).
 - 몸통: 만든 날 머리(거른 결과 전체의 그날 수), 행(판 1 화면 거르기 재료 `data-ids`·`data-title`, 판 3 이 붙을 `data-id`),
   「다음 100건 보기 — 남은 n건」, 0건 줄. 조각 `/issues/made/rows` 는 offset 0 이면 몸통째, 그 뒤는 덧붙일 덩이.
 """
@@ -87,15 +87,15 @@ def test_menu_has_order_flip_and_no_legend(seeded):
 def test_state_chips_with_counts_and_select(seeded):
     h = _page(state="done")
     chips = re.findall(r'<a class="chip( on)?"(?: aria-current="true")? href="([^"]+)" data-keepq[^>]*>(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+) <span class="mv-n">([\d,]+)</span>', h)
-    assert [(c[2], c[3]) for c in chips[:7]] == [("전체", "3"), ("진행", "1"), ("예약", "0"), ("대기", "1"),
-                                                ("보류", "0"), ("끝남", "1"), ("보관", "0")]
-    assert [bool(c[0]) for c in chips[:7]] == [False, False, False, False, False, True, False]
-    assert html.unescape(chips[6][1]) == "/issues?view=made&archived=1"
-    assert chips[7][2] == "리포트 있음" and chips[7][3] == "1"
-    assert html.unescape(chips[7][1]) == "/issues?view=made&state=done&report=1"
+    assert [(c[2], c[3]) for c in chips[:8]] == [("전체", "3"), ("진행", "1"), ("예약", "0"), ("대기", "1"),
+                                                ("보류", "0"), ("닫힘 · 일 아직", "0"), ("끝남", "1"), ("보관", "0")]
+    assert [bool(c[0]) for c in chips[:8]] == [False, False, False, False, False, False, True, False]
+    assert html.unescape(chips[7][1]) == "/issues?view=made&archived=1"
+    assert chips[8][2] == "리포트 있음" and chips[8][3] == "1"
+    assert html.unescape(chips[8][1]) == "/issues?view=made&state=done&report=1"
     opts = re.findall(r'<option value="[^"]+" data-keepq( selected)?>([^<]+)</option>', h)
-    assert [o[1] for o in opts] == ["전체 3", "진행 1", "예약 0", "대기 1", "보류 0", "끝남 1", "보관 0"]
-    assert [bool(o[0]) for o in opts] == [False, False, False, False, False, True, False]
+    assert [o[1] for o in opts] == ["전체 3", "진행 1", "예약 0", "대기 1", "보류 0", "닫힘 · 일 아직 0", "끝남 1", "보관 0"]
+    assert [bool(o[0]) for o in opts] == [False, False, False, False, False, False, True, False]
     assert "select data-mv-state" in h
 
 
@@ -153,9 +153,9 @@ def test_tail_words():
 
 def test_state_icons_are_the_decided_ones():
     assert {k: v[1] for k, v in mv.STATE.items()} == {"doing": "progress_activity", "resv": "event", "open": "schedule",
-                                                      "hold": "pause_circle", "done": "check_circle",
+                                                      "hold": "pause_circle", "pend": "schedule", "done": "check_circle",
                                                       "arch": "inventory_2"}
-    assert {k: v[2] for k, v in mv.STATE.items()} == {"doing": "mv-acc", "resv": "mv-acc", "open": "mv-mut", "hold": "mv-mut",
+    assert {k: v[2] for k, v in mv.STATE.items()} == {"doing": "mv-acc", "resv": "mv-acc", "open": "mv-mut", "hold": "mv-mut", "pend": "mv-mut",
                                                       "done": "mv-ok", "arch": "mv-mut"}
 
 
@@ -323,9 +323,9 @@ def test_done_order_from_chips_and_more_keep_the_order(processed, monkeypatch):
     assert "12-03 이전 · " in h
     chips = re.findall(r'<a class="chip( on)?"(?: aria-current="true")? href="([^"]+)" data-keepq[^>]*>(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+) <span class="mv-n">([\d,]+)</span>',
                        _page(order="done"))
-    assert [(x[2], x[3]) for x in chips[:7]] == [("전체", "3"), ("진행", "1"), ("예약", "0"), ("대기", "1"),
-                                                ("보류", "0"), ("끝남", "1"), ("보관", "0")]
-    assert html.unescape(chips[5][1]) == "/issues?view=made&state=done&order=done"
+    assert [(x[2], x[3]) for x in chips[:8]] == [("전체", "3"), ("진행", "1"), ("예약", "0"), ("대기", "1"),
+                                                ("보류", "0"), ("닫힘 · 일 아직", "0"), ("끝남", "1"), ("보관", "0")]
+    assert html.unescape(chips[6][1]) == "/issues?view=made&state=done&order=done"
     monkeypatch.setattr(mv, "PAGE", 1)
     h = _page(order="done")
     more = re.search(r'<a class="mv-more" href="([^"]+)" data-mv-more="(\d+)">', h)
@@ -370,7 +370,7 @@ def reserved():
 def _opens(**qs):
     """상태 칸마다 {이름: (칸의 수, 그 주소가 여는 행 번호)} — 머리 줄 수와 조각의 행도 같은지 함께 본다."""
     out = {}
-    for val, name, n in re.findall(r'<option value="([^"]+)" data-keepq(?: selected)?>(\S+) ([\d,]+)</option>',
+    for val, name, n in re.findall(r'<option value="([^"]+)" data-keepq(?: selected)?>([^<]+) ([\d,]+)</option>',
                                    mv.render_page({k: [v] for k, v in qs.items()})):
         link = urllib.parse.parse_qs(urllib.parse.urlsplit(html.unescape(val)).query)
         page, frag = mv.render_page(link), mv.render_rows(link)[1]
@@ -408,7 +408,7 @@ def test_reserved_rows_say_the_date_whatever_the_stored_state(reserved):
 @pytest.mark.parametrize("qs", [{}, {"order": "done"}, {"q": "예약"}])
 def test_every_state_chip_counts_the_rows_it_opens(reserved, qs):
     got = _opens(**qs)
-    assert list(got) == ["전체", "진행", "예약", "대기", "보류", "끝남", "보관"]
+    assert list(got) == ["전체", "진행", "예약", "대기", "보류", "닫힘 · 일 아직", "끝남", "보관"]
     assert all(n == len(ids) for n, ids in got.values())
     want = {"예약": ("예약 대기", "예약 진행", "예약 보류", "push 대기"), "진행": ("그냥 진행",), "대기": ("그냥 대기",),
             "보류": ("내 보류",), "끝남": ("닫힌 예약",)}
@@ -449,5 +449,5 @@ def test_stored_states_stand_when_judging_fails(reserved, monkeypatch):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(flow, "mark_reserved", boom)
     assert {k: (n, len(ids)) for k, (n, ids) in _opens().items()} == {
-        "전체": (8, 8), "진행": (2, 2), "예약": (0, 0), "대기": (3, 3), "보류": (2, 2), "끝남": (1, 1), "보관": (0, 0)}
+        "전체": (8, 8), "진행": (2, 2), "예약": (0, 0), "대기": (3, 3), "보류": (2, 2), "닫힘 · 일 아직": (0, 0), "끝남": (1, 1), "보관": (0, 0)}
     assert '<b class="mv-acc">진행</b>' in _peek_t2(reserved["예약 진행"])

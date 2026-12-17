@@ -1196,6 +1196,10 @@ RETENTION_LOG_PATH = os.path.join(RETENTION_DIR, "measure.jsonl")
 RETENTION_STATE_PATH = os.environ.get("WATCHDOG_RETENTION_STATE",
                                       wdhome.path("retention-state.json"))
 
+# 임시 폴더 정리(`tmpsweep`, 이슈 #20354)의 회차 기록과 회차 하나만 돌게 하는 잠금.
+TMP_SWEEP_LOG_PATH = os.environ.get("WATCHDOG_TMP_SWEEP_LOG", wdhome.path("tmp-sweep.jsonl"))
+TMP_SWEEP_LOCK = wdhome.path("tmp-sweep.lock")
+
 # 토큰 사용량 DB(`usagescan`, 이슈 #20436 판 2) — 대화 기록에서 시간 칸 합계로 모은 것. 기록은 한 달쯤 뒤 지워져 이 DB 에만 남는 몫이 생기므로
 # 상태 백업에 넣는다(파일이 사라져도 행은 지우지 않는다).
 USAGE_DB_PATH = os.environ.get("WATCHDOG_USAGE_DB", wdhome.path("usage.db"))

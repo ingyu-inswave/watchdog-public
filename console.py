@@ -37,6 +37,7 @@ import codeseen  # noqa: E402 — 본 기록·본 뒤 셈(이슈 #1374)
 import codesend  # noqa: E402
 import commits  # noqa: E402
 import coord  # noqa: E402
+import dbguard  # noqa: E402 — DB 깨짐 바로 알림(이슈 #1837)
 import decisions  # noqa: E402
 import desk  # noqa: E402 — 한 창 여러 칸 셸 문서·칸 모드 판정(이슈 #20088)
 import disposition  # noqa: E402 — 판 밖 위임 처분(이슈 #1963)
@@ -4004,6 +4005,8 @@ def target_ctx(key, *, agents=None):
                       "view": _view_read(),
                       # 따로 열기 단추·창 크기(이슈 #20297) — 셸 값이라 짓기 프로세스가 끼운다
                       "popout": ui.popout_shell(),
+                      # 데스크톱 창을 여는 꼴(이슈 #20445 판 2) — 칸 하나 꼴 셸의 칸 문서는 머리에 조수 단추를 그린다. 지문에 들어가 바꾸면 다시 지어진다
+                      "deskwin": ui.desk_window(),
                       # 내 링크(이슈 #20434) — 더하면 미리 지은 화면의 메뉴에도 선다
                       "links": ui.links_shell()},
             # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
@@ -4076,6 +4079,7 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         pop = shell.get("popout") or {}
         if pop and pop != ui.popout_shell():       # 따로 열기 단추·창 크기(이슈 #20297) — 저장 뒤 짓기 프로세스도 따라온다
             ui.set_popout(bool(pop.get("btn", True)), pop.get("size") or "mid")
+        ui.set_desk_window(shell.get("deskwin"))   # 데스크톱 창 꼴(이슈 #20445 판 2) — 칸 문서 머리의 조수 단추가 이 값을 따른다
         mine_links = shell.get("links") or []
         if mine_links != ui.links_shell():         # 내 링크(이슈 #20434) — 더하고 지운 것을 짓기 프로세스도 따라온다
             ui.set_my_links(mine_links)
@@ -6754,6 +6758,7 @@ class Handler(BaseHTTPRequestHandler):
             # 문서 라우트의 `Location` 인코딩 결함이 정확히 그렇게 조용했고, 리뷰가
             # 와이어를 직접 뜯어보고서야 드러났다. `_log` 는 코드만 적는다.
             traceback.print_exc()
+            dbguard.alarm(sys.exc_info()[1])       # DB 깨짐이면 5분 점검을 안 기다리고 폰으로(이슈 #1837)
             code, body = 500, _page("내부 오류")
         _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
         self._send(code, body)
@@ -8476,6 +8481,9 @@ class Handler(BaseHTTPRequestHandler):
             if not self._guest_refused("POST"):
                 self._forward_sealed()
                 self._do_post()
+        except Exception as e:
+            dbguard.alarm(e)            # do_GET 과 같다(이슈 #1837)
+            raise
         finally:
             config.set_request_base(None)
             _REQ.via = ""
@@ -9519,6 +9527,7 @@ def start_preview(ssl_ctx=None):
 
 
 def main():
+    dbguard.enable_alarm()  # DB 가 깨지면 바로 폰으로(이슈 #1837) — 아래 시작 일들이 DB 를 열기 전이어야 한다
     # 이 프로세스가 콘솔이다(이슈 #841) — 조정자 호출(`coord.call`)은 깨우기 자리를 쥔 콘솔
     # 안에서만 돈다. batch.service·머지 워커는 이 표지가 꺼진 채라 직접 부르지 않고 이 콘솔의
     # `/api/coord/` 에 부탁한다(`coord.call_via_console`·`coord.poke`).

@@ -11,6 +11,7 @@ import issue_file_view
 import issues
 import search
 import tracker
+import workspan
 import ui
 from helpers import LiveConsole, css_rule as _rule, sync_index
 
@@ -149,7 +150,7 @@ def test_done_line_carries_the_filter_word_and_counts_the_matching_done():
 
 def test_done_line_number_is_the_made_view_done_total():
     """「완료」 줄의 수는 링크가 닿는 만든 순 「끝남」의 수다 — 상태별이 사슬을 접어 센 수가 아니다. 사슬 시작점이 닫히고
-    후속이 열려 있으면 상태별은 그 사슬을 열린 대표 하나로 접어 완료로 세지 않지만, 만든 순 「끝남」에는 시작점이 선다."""
+    후속이 열려 있으면 그 시작점은 일이 안 끝나 「끝남」이 아니라 「닫힘 · 일 아직」 칸과 제 줄이 센다(이슈 #20270)."""
     conn = _conn()
     a = _mk(conn, "사과 시작")
     _mk(conn, "사과 후속", parent_id=a)
@@ -157,15 +158,18 @@ def test_done_line_number_is_the_made_view_done_total():
     c = _mk(conn, "배 끝")
     for i in (a, b, c):
         tracker.update(conn, i, state="done")
-    want_all = tracker.made_rows(conn, state="done")["total"]
-    want_q = tracker.made_rows(conn, state="done", q="사과")["total"]
-    assert tracker.made_count(conn, state="done") == want_all
-    assert tracker.made_count(conn, "사과", state="done") == want_q
+    pend = workspan.pending_ids(workspan.index(conn))
+    want_all = tracker.made_rows(conn, state="done", pend=pend)["total"]
+    want_q = tracker.made_rows(conn, state="done", q="사과", pend=pend)["total"]
+    assert tracker.made_count(conn, state="done", pend=pend) == want_all
+    assert tracker.made_count(conn, "사과", state="done", pend=pend) == want_q
+    assert tracker.made_count(conn, "사과", state="pend", pend=pend) == 1
     conn.close()
-    assert want_q == 2
+    assert pend == {a} and (want_all, want_q) == (2, 1)
     for q, want in (("", want_all), ("사과", want_q)):
         done_card = (h := issues.render_issues_page("tok", q=q or None))[h.index(_DONE_CARD):]
         assert f"완료 <b>{want:,}</b> — 만든 순 「끝남」에서 만든 날로 묶어 본다" in done_card
+        assert "닫힘 · 일 아직 <b>1</b> — " in done_card and "view=made&amp;state=pend" in done_card
 
 
 def test_done_line_drops_the_number_under_a_filter_the_link_cannot_carry():

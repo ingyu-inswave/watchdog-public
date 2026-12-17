@@ -141,11 +141,21 @@
   function base(){ return W.WD_BASE || ''; }
   function here(){ return location.pathname + location.search; }
   function phone(){ return !!(W.matchMedia && W.matchMedia(PHONE_Q).matches); }
-  /* 이 목록 문서가 이슈를 어디에 여나 — 설정 「이슈 창」(pane)·「따로 창」(window)인 목록 문서, 칸 문서(「탭으로」)·표지 문서 자신·폰 판정이
+  /* 칸 하나 꼴 셸(설정 「한 화면씩」, `wdDesk.solo`)의 칸 문서면 셸 창, 아니면 null. 레일과 조수 창은 셸에 있고 이 문서의 폭에서 이미 빠졌다 */
+  function shell(){
+    try { var p = W.parent; return p && p !== W && p.wdDesk && p.wdDesk.solo ? p : null; } catch (e) { return null; }   /* 다른 출처 부모는 읽기가 던진다 */
+  }
+  function sec(){ return (shell() || W).wdSecWin; }
+  /* 앞에 선 화면인가 — solo 는 지나온 화면의 칸을 살려 두어 이슈 창을 연 채 가려질 수 있다. 조수 창의 자리(`reserve`)는 앞 칸만 잡는다 */
+  function ahead(){
+    var p = shell(), f;
+    try { f = p && W.frameElement; return !f || f.getAttribute('data-id') === String(p.wdDesk.front()); } catch (e) { return true; }
+  }
+  /* 이 목록 문서가 이슈를 어디에 여나 — 설정 「이슈 창」(pane)·「따로 창」(window)인 목록 문서, 「탭으로」의 칸 문서·표지 문서 자신·폰 판정이
      아닐 때. 그 밖(「화면째」 포함)은 '' — 가로채지 않는다 */
   function mode(){
     var l = list(), b = D.body, m = l && l.getAttribute('data-open-in');
-    return (m === 'pane' || m === 'window') && b && !b.classList.contains('slot') && !b.classList.contains('iwin') && !phone() ? m : '';
+    return (m === 'pane' || m === 'window') && b && (!b.classList.contains('slot') || shell()) && !b.classList.contains('iwin') && !phone() ? m : '';
   }
   function live(){ return mode() === 'pane'; }
   function idx(iid){
@@ -306,6 +316,7 @@
     if (!S.open) { rewind(); return; }
     try { href = w.location.href; } catch (e) { href = ''; }
     if (!href || href === 'about:blank') return;
+    veil(w);
     clearTimeout(S.timer);
     var st = status(w), f = P.faceOf(href), out = P.outside(href);
     if (!answered(w)) {
@@ -428,8 +439,9 @@
   }
 
   /* ── 폭 — 조수 창이 열려 있으면 `reserve` 로 먼저 줄이고 다음 rAF 에 잰다. 닫혀 있으면 `fit`·`reserve` 를 부르지 않는다(secwin `fit` 은
-     본문이 모자라면 w=0 이어도 320 을 내고, `layout` 은 닫힌 창이면 일찍 돌아간다) ── */
-  function secOpen(){ var sw = W.wdSecWin; return !!(sw && sw.isOpen && sw.isOpen() && sw.width && sw.width() > 0); }
+     본문이 모자라면 w=0 이어도 320 을 내고, `layout` 은 닫힌 창이면 일찍 돌아간다). solo 칸은 레일 0·조수 창 0 으로 재고, 레일 접기와 조수 창
+     줄이기는 셸의 `reserve` 가 한다 — 그 결과는 칸의 `resize` 로 온다 ── */
+  function secOpen(){ var sw = sec(); return !!(sw && sw.isOpen && sw.isOpen() && sw.width && sw.width() > 0); }
   function railW(){
     var v = '';
     try { v = W.getComputedStyle(D.body).getPropertyValue('--rail'); } catch (e) { v = ''; }
@@ -438,17 +450,18 @@
   function fit(){
     if (!S.open) return;
     cancelAnimationFrame(S.fitT);
-    if (secOpen()) { W.wdSecWin.reserve(P.RESERVE); S.fitT = requestAnimationFrame(place); } else place();
+    if (ahead() && secOpen()) { sec().reserve(P.RESERVE); S.fitT = requestAnimationFrame(place); } else place();
   }
   function place(){
     if (!S.open) return;
-    var r = root(), secw = secOpen() ? W.wdSecWin.width() : 0;
+    var r = root(), up = shell(), secw = !up && secOpen() ? sec().width() : 0;
     if (S.myFold) { r.classList.remove('navfold'); S.myFold = false; }      /* 접기 전 레일로 다시 잰다 — 넉넉해졌으면 뗀 채 둔다 */
-    var f = P.paneFit(r.clientWidth || W.innerWidth || 0, railW(), secw);
+    var f = P.paneFit(r.clientWidth || W.innerWidth || 0, up ? 0 : railW(), secw);
     if (f.fold && !r.classList.contains('navfold')) { r.classList.add('navfold'); S.myFold = true; }   /* 남이 단 접기는 제 것으로 치지 않는다 */
     r.style.setProperty('--iw-w', f.w + 'px');
     r.style.setProperty('--iw-r', secw + 'px');
     r.classList.toggle('iw-cover', f.cover);
+    if (ahead()) tellShell(f.cover ? 0 : f.w);
   }
   function unplace(){
     var r = root();
@@ -456,7 +469,32 @@
     r.style.removeProperty('--iw-w');
     r.style.removeProperty('--iw-r');
     if (S.myFold) { r.classList.remove('navfold'); S.myFold = false; }
-    if (W.wdSecWin && W.wdSecWin.reserve) W.wdSecWin.reserve(0);
+    release();
+  }
+  /* 셸이 그리는 빠른 액션(＋)이 이슈 창을 비키게 창 폭을 셸 뿌리 `--iw-w` 에 적는다(`desk.css`) — 0 이면 걷는다 */
+  function tellShell(w){
+    var up = shell(), st = up && up.document && up.document.documentElement.style;
+    if (st) { if (w) st.setProperty('--iw-w', w + 'px'); else st.removeProperty('--iw-w'); }
+  }
+  /* 조수 창에 잡아 둔 자리와 셸에 적은 폭을 거둔다 */
+  function giveRoom(){ var sw = sec(); if (sw && sw.reserve) sw.reserve(0); tellShell(0); }
+  function release(){ if (ahead()) giveRoom(); }             /* 가려진 칸은 앞 화면이 잡은 자리를 건드리지 않는다 */
+  /* solo 의 칸이 가려지거나 돌아왔다(셸이 쏘는 `visibilitychange` — web/desk.js `turn`, 떠나는 칸이 먼저다). 가려지면 자리를 놓고 돌아오면 다시
+     잡는다. 브라우저는 판 문서에 칸의 가려짐을 모르므로 이어 알린다 — 안 그러면 안 보이는 대화 면이 「보고 있다」를 계속 보낸다 */
+  function onVis(e){
+    if (!shell() || !S.open) return;
+    if (ahead()) fit(); else giveRoom();
+    if (!e || !e.isTrusted) try { var w = frame.contentWindow; w.document.dispatchEvent(new w.Event('visibilitychange', {bubbles: true})); } catch (x) { /* 비운 판 */ }
+  }
+  /* 판 문서의 `hidden`·`visibilityState` 를 이 칸의 것에 맞춘다(web/desk.js `hook` 과 같은 꼴) */
+  function veil(w){
+    if (!shell()) return;
+    try {
+      var d = w.document, own = Object.getOwnPropertyDescriptor(w.Document.prototype, 'hidden').get, dark = function(){ return D.hidden || own.call(d); };
+      Object.defineProperty(d, 'hidden', {configurable: true, get: dark});
+      Object.defineProperty(d, 'visibilityState', {configurable: true, get: function(){ return dark() ? 'hidden' : 'visible'; }});
+      if (D.hidden) d.dispatchEvent(new w.Event('visibilitychange', {bubbles: true}));
+    } catch (e) { /* 비운 판 */ }
   }
   /* 창이 선 동안 사람이 목록을 굴렸다(휠·터치·스크롤 막대) — 그때는 열기 전 자리가 아니라 지금 보던 자리를 지킨다 */
   function onRoll(e){
@@ -901,7 +939,7 @@
 
   function boot(){
     if (isMarkerDoc()) { root().classList.add('iw-doc'); W.addEventListener('keydown', onMarkerKey); }
-    if (!D.body || D.body.classList.contains('slot')) return;      /* 칸 문서는 셸이 받는다 — node 가짜 창의 몸도 slot 이라 배선이 안 돈다 */
+    if (!D.body || (D.body.classList.contains('slot') && !shell())) return;      /* 「탭으로」의 칸 문서는 셸이 받는다 — node 가짜 창의 몸도 slot 이라 배선이 안 돈다 */
     if (D.body.classList.contains('iwin')) { if (isMarkerDoc() && isTop()) solo(); return; }   /* 표지 문서 — 판 안이면 키만, 최상위면 따로 창 머리 */
     /* 폰 이슈 화면 — 넘김 줄. 크롬 끈 문서(`chrome=0` — 알림 판 web/noteover.js 의 iframe, 새 창 대화)에는 안 세운다: 「목록」이 그 판 안에 콘솔을 한 겹 더 연다 */
     if (phone() && !list() && !D.body.classList.contains('nochrome') && P.faceOf(location.href)) { bar(); return; }
@@ -914,7 +952,12 @@
     W.addEventListener('blur', function(){ S.back = false; });         /* 초점이 판·조수 창 iframe 안으로 들어갔다(그 안 누름은 이 문서에 안 온다) */
     W.addEventListener('popstate', onPop);
     W.addEventListener('resize', function(){ if (S.open) { cancelAnimationFrame(S.rzT); S.rzT = requestAnimationFrame(fit); } });
-    W.addEventListener('pagehide', function(){ if (S.open) try { history.scrollRestoration = S.sr || 'auto'; } catch (e) { /* 그대로 */ } });
+    W.addEventListener('pagehide', function(){
+      if (!S.open) return;
+      try { history.scrollRestoration = S.sr || 'auto'; } catch (e) { /* 그대로 */ }
+      if (shell()) release();                          /* 셸은 남는다 — 이 문서가 잡은 자리만 놓는다 */
+    });
+    D.addEventListener('visibilitychange', onVis);
     /* 30초 갈아 끼우기 — 차례는 그대로, 고른 행 표시만 다시 단다 */
     D.addEventListener('wf:swapped', function(){ if (S.open) mark(S.iid); else if (S.far) mark(S.far); });
     /* 판 안 대화 글 칸이 초안을 쓰거나 지웠다(같은 출처 다른 문서라 이 창에 storage 가 온다) — 칩을 다시 짓는다 */

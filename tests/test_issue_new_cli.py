@@ -118,7 +118,7 @@ def test_issue_number_is_read_from_the_redirect():
 
 
 def test_main_prints_number_and_url(monkeypatch, capsys, tmp_path):
-    """성공 출력은 `#<번호> <URL>` — 뒤 단계(`issue-report`·`phone-say --link`)
+    """성공 출력은 `#<번호> <URL>` — 뒤 단계(`issue-report`·`notify --url`)
     가 그대로 받아 쓴다."""
     class _Resp:
         headers = {"Location": "/issues?added=42"}

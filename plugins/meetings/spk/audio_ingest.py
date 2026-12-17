@@ -386,12 +386,12 @@ def _notify(msg):
     """무인 실패를 사람에게 알린다 — 로그만 남기면 아무도 안 본다(리뷰 I4).
 
     관제소 `bin/notify`(이 파일에서 세 단계 위 관제소 디렉터리의 것, `identify._WD_DIR`)로 보낸다(결정 947.31) — 발송처는 env `WATCHDOG_NOTIFY_SINKS`
-    나 사이트 설정 `[notify] sinks` 가 정한다(둘 다 없으면 discord 기본으로 가서 폰에 안 닿는다). 경보라 `--prio 4`. `bin/notify`
+    나 사이트 설정 `[notify] sinks` 가 정한다(둘 다 없으면 discord 기본으로 가서 폰에 안 닿는다). 경보라 `--kind alert`. `bin/notify`
     는 늘 0 으로 끝나지만 rc 확인은 남긴다 — 실행 자체가 실패하면 로그로 드러난다."""
     try:
         r = subprocess.run(
             [os.path.join(identify._WD_DIR, "bin", "notify"),
-             "--prio", "4", msg], capture_output=True, timeout=20)
+             "--kind", "alert", msg], capture_output=True, timeout=20)
         if r.returncode != 0:
             _log(f"알림 실패(rc={r.returncode}): {msg}")
     except Exception as e:  # noqa: BLE001 — 알림 실패가 인제스트를 막지 않는다

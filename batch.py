@@ -69,6 +69,7 @@ import sessionref
 import instowner  # 세션 소속 판정(이슈 #20204) — 다른 벌 원장을 읽기 전용으로만 연다
 import state
 import steward     # 이슈 관리인(이슈 #914) — steward 는 batch 를 모른다
+import tmpsweep   # 임시 폴더 정리(이슈 #20354) — tmpsweep 은 batch 를 늦게 싣는다
 import tracker
 import transcript  # 산 세션에 넣은 글이 승인 창에 걸렸나(이슈 #2132) — transcript 는 batch 를 모른다
 import ui
@@ -284,6 +285,16 @@ CATALOG = {
         "action": "command",
         "run": "retention_measure",
         "seed": [("*", "03:50")],
+    },
+    # 임시 폴더 정리(이슈 #20354) — `/tmp` 에서 오래 안 바뀌고 아무도 안 쓰는 것을 지운다(`tmpsweep`). 지우는 잡이라 꺼진 채 심는다 —
+    # 남의 관제소에서 묻지 않고 지우지 않는다. 한 회차가 120초 안이라 자식 유닛 없이 여기서 돈다. 매시 :10 인 까닭: 머지 큐가 몰리는
+    # 낮에 시험 자리가 한 시간에 몇 G 씩 쌓이고, :20·:40·:50 은 다른 매시 잡의 칸이다.
+    "tmp-sweep": {
+        "name": "임시 폴더 정리",
+        "action": "command",
+        "run": "tmp_sweep",
+        "seed_enabled": False,
+        "seed": [("*", f"{h:02d}:10") for h in range(24)],
     },
     # 토큰 사용량 모으기(이슈 #20436 판 2) — 대화 기록을 이어 읽어 `usage.db` 에 시간 칸 합계로 쌓는다(`usagescan`). 읽기만
     # 하고 크기·mtime 이 같은 파일은 열지 않아 한 회차가 짧아서 켜진 채 심는다. 매시 :50 인 까닭: 개인 플러그인의 :20·:40 칸과
@@ -523,6 +534,7 @@ RUNNERS = {
     "usage_share": usageshare.run_batch,
     "secretary_renew": secretary.run_batch,
     "stale_sweep": stalesweep.run_batch,
+    "tmp_sweep": tmpsweep.run_batch,
 }
 
 # 이름 → 발사해도 되나. `(통과할까, 사유)` 를 돌려준다. 게이트가 접으면 세션을 안 띄우되
@@ -1400,7 +1412,7 @@ def _launch(job, sched, prefix=None, manual=False, *, claim=None):
 
     line = prefix if prefix is not None else _prefix_line(sched)
     # payload 의 알림 표식(`{notify_cmd|…}`)을 지금 켠 조각의 줄로 바꾼다(결정 947.23) — 기본은
-    # `bin/notify`, home 을 켠 머신은 phone-say 다. 조각은 `_ensure_plugin_jobs`(timer)나
+    # `bin/notify` 다. 조각은 `_ensure_plugin_jobs`(timer)나
     # 콘솔 `load_all`(「지금 실행」)이 실었다.
     payload = prompt_pieces.fill(f'{line}\n\n{item["payload"]}')
     try:
@@ -2638,6 +2650,8 @@ def wake_quiet_decisions(now=None, emit_fn=None):
                 continue
             if not tracker.is_mine(conn, row["issue_id"]):  # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
                 continue
+            if tracker.asked_by_me(conn, tracker.get(conn, row["issue_id"]) or {}):
+                continue        # 내가 낸 팀원 요청의 물음은 내 몫이 아니다 — 답은 요청 화면에서 받는 쪽이 한다(이슈 #20494)
             stale = _decision_is_backfilled(conn, row)
             if stale and stale_today >= STALE_DECISION_WAKE_PER_DAY:
                 continue
@@ -3009,6 +3023,8 @@ def hold_undecided_issues(now=None, emit_fn=None):
         for row in tracker.decisions(conn, state="open"):
             if not tracker.is_mine(conn, row["issue_id"]):  # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
                 continue
+            if tracker.is_ask(tracker.get(conn, row["issue_id"]) or {}):
+                continue        # 팀원 요청은 서버가 일반 쓰기를 409 `use_ask` 로 막는다 — 차단 로그·알림이 소음만 된다(이슈 #20494)
             if _decision_blocks_launch(conn, row, now_dt):
                 blocking.setdefault(row["issue_id"], []).append(row)
 
@@ -3063,6 +3079,10 @@ def hold_undecided_issues(now=None, emit_fn=None):
                 continue               # 아직 막는 결정이 남았다
             issue = tracker.get(conn, iid)
             if issue is None:
+                continue
+            if tracker.is_ask(issue):
+                # 옛 콘솔이 남긴 표식만 걷는다 — 해제 로그는 서버가 409 `use_ask` 로 막고, 재개 발사도 요청에는 없다(이슈 #20494)
+                tracker.add_event(conn, "decision_unblock", issue_id=iid, detail="팀원 요청 — 표식만 걷었다")
                 continue
             old = False
             if issue["state"] == "hold":

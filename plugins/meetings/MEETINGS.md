@@ -21,7 +21,7 @@
    step 0  bin/spk-identify <mid>   → speakers.json (화자별 name·turns·clips·emb)
    step 1  meeting-notes 정리 규칙 + 용어집 적용 → notes.md (참석자·발언 귀속)
    step 2  meta.json status=완료 + subject(한 줄 주제)
-   step 3  알림 줄(프롬프트 조각 — 기본 bin/notify, home 은 phone-say · 익명 화자 있으면 "N명 — 듣고 이름 등록")
+   step 3  알림 줄(프롬프트 조각 — 기본 bin/notify · 익명 화자 있으면 "N명 — 듣고 이름 등록")
 ```
 
 ## 구성요소

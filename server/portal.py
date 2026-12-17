@@ -1,20 +1,22 @@
-"""관제소 포털 — 여섯 화면과 로그인(이슈 #2294 판 B 3.8, #20059).
+"""관제소 포털 — 일곱 화면과 로그인(이슈 #2294 판 B 3.8, #20059, #20494).
 
-포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 화면은 여섯이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
+포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 예외는 팀원 요청 하나다(이슈 #20494): 관제소가 없는 팀원도 폰에서 읽고
+답해야 해서 여기 두되, 요청이 아닌 이슈 번호에는 404 를 내고 이슈 목록·로그·세션은 보이지 않는다. 화면은 일곱이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
 세대·순번을 보인다. 맨 뿌리 `/` 는 내 콘솔이 이어져 있으면 `/c/<아이디>/` 로 보내고, 아니면 첫 화면을 그대로 낸다(이슈 #20046).
 
 | 화면 | 하는 일 | 일지 |
 |---|---|---|
+| 팀원 요청 `/asks`·`/ask/…` | 목록, 보내기 전 고치고 보내기, 요청 하나 읽고 답하기 — 화면과 폼은 `server/asks_portal.py` 가 든다 | `ask`·`issue`·`decision`·`log` |
 | 팀 레포 `/repos` | 목록, 더하기(키·이름표·GitHub `owner/name`·base·묶을 팀 프로젝트), 켜고 끄기 | `repo` `upsert` |
 | 팀 프로젝트 `/projects` | 목록, 더하기(키·이름), 이름·상태·브리프 고치기(지우기 없음 — 끝나면 상태 `done`) | `project` `upsert` |
 | 팀 설정 `/settings` | `server/settings.py` 의 키(3.9) | `setting` `upsert` |
 | 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 이름 고치기, 끄고 켜기, 관리자 정하고 내리기, 잘못 넣은 사람 지우기(확인 화면 한 번 — 이슈 #20104). 마지막 사람·마지막 관리자·나 자신 보호 | `person` `upsert` · `delete` |
-| 내 연결 토큰 `/token` | 발급(평문은 그 응답에 한 번), 목록(해시 없음), 거두기. 관리자에게는 「기계 토큰」 절이 더 선다(이슈 #20223) | 없음 |
+| 내 연결 토큰 `/token` | 발급(갈래 「연결 토큰」·「요청 토큰」 — 요청 토큰은 `team_ask.py login` 두 줄, 평문은 그 응답에 한 번, 이슈 #20494), 목록(해시 없음, 요청 토큰은 알약), 거두기. 관리자에게는 「기계 토큰」 절이 더 선다(이슈 #20223) | 없음 |
 | 보여 주는 중 `/share` | 내 콘솔의 미리보기 하나를 팀원·팀·링크에 허용(확인 화면), 허용한 것의 목록, 끄기 | 없음 |
 
 - **문지기.** 모든 화면은 쿠키 세션(`server/webauth.py`)을 거친다 — 없으면 GET 은 `/login?next=` 로 302, POST 는 403.
   POST 는 폼의 `token` 칸이 그 세션의 CSRF 와 같아야 한다(`webauth.form_ok`, 콘솔 `auth.form_ok` 꼴) — 아니면 403.
-- **관리자만(이슈 #20049).** 앞의 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「내 연결 토큰」과 「보여 주는 중」만 메뉴와 첫 화면
+- **관리자만(이슈 #20049).** 팀 레포·팀 프로젝트·팀 설정·사람 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「팀원 요청」·「내 연결 토큰」·「보여 주는 중」만 메뉴와 첫 화면
   목록에 서고, 나머지는 GET 이든 POST 든 403 과 까닭 한 장이다. 모두에게 여는 화면은 `OPEN_SCREENS` 하나에 적는다 — 새 화면은
   적지 않으면 관리자만이다. 관리자가 아직 없으면 켜진 사람 모두가 쓰고 그렇다고 화면에 적는다.
 - **쓰기 한 번 = 한 트랜잭션 = 일지 한 행.** 폼 하나는 개체 하나를 바꾸고, 행 쓰기와 일지 행(`via` 는 `web`)을 같은
@@ -42,7 +44,7 @@ import people
 import repos
 import tracker
 
-from server import app, conf, conntoken, db, journal, people_srv, relay, settings, share, version_gate, webauth
+from server import app, askfile, asks_portal, conf, conntoken, db, journal, people_srv, relay, settings, share, version_gate, webauth
 from server.app import Response, Route
 
 CSRF_FIELD = "token"
@@ -55,6 +57,7 @@ OWNER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$"
 BASE_DEFAULT = "main"
 
 SCREENS = (
+    ("/asks", "팀원 요청", "팀원에게 묻고 답하기 — 받은 것, 보낸 것, 보내기 전"),
     ("/repos", "팀 레포", "팀 이슈를 띄울 저장소 — 더하기, 켜고 끄기"),
     ("/projects", "팀 프로젝트", "팀 이슈를 묶는 프로젝트 — 더하기, 이름·상태·브리프 고치기"),
     ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 관제소 담당자, 「도메인으로 열기」 스위치"),
@@ -63,7 +66,7 @@ SCREENS = (
     ("/share", "보여 주는 중", "내가 남에게 허용한 화면 — 받는 사람, 기한, 끄기"),
 )
 
-OPEN_SCREENS = frozenset(("/token", "/share"))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
+OPEN_SCREENS = frozenset(("/asks", "/token", "/share"))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
 
 LOGIN_ERROR_TEXT = {
     "not-allowed": "이 GitHub 계정은 사람 목록에 없다 — 관리자에게 아이디를 넣어 달라고 하라"
@@ -84,6 +87,10 @@ LAN_SHARED = ("공유받은 화면에는 사내 주소 로그인 단추가 없�
               " 내 관제소 주소(/c/<내 아이디>/)로 먼저 로그인한 뒤 다시 연다.")
 LAN_NO_LINK = "이 관제소는 지금 팀 서버에 이어져 있지 않다 — 그 관제소의 직접 주소로 연다."
 LAN_OLD = "이 관제소는 사내 주소 로그인을 모르는 판이다 — 관제소를 올리거나 직접 주소로 연다."
+# 팀원 요청(`/asks`·`/ask/…`)은 관제소가 없는 사람도 연다 — 고를 콘솔이 없으니 도메인 주소의 로그인으로 보낸다(이슈 #20494)
+LAN_ASK_RE = re.compile(r"^/(?:asks|ask/[^?#]*)(?:[?#]|$)")
+LAN_ASK = "팀원 요청은 도메인 주소에서 GitHub 로 로그인해 연다."
+LAN_ASK_BUTTON = "도메인 주소로 열기"
 LAN_UNKNOWN = "어느 관제소인지 모르는 주소다 — 사내 주소 로그인은 내 관제소 주소(/c/<아이디>/)를 열면 단추가 선다."
 LAN_CODE_FAIL = "사내 주소 로그인 확인에 실패했다 — 코드는 60초 안에 한 번만 쓴다. 관제소 화면을 다시 열어 단추를 누른다."
 
@@ -119,10 +126,10 @@ def field(label, inner):
 
 
 _CSS = """
-:root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--muted:#5b6470;--line:#d9dde3;--accent:#2457c5;
+:root{color-scheme:light;--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--muted:#5b6470;--line:#d9dde3;--accent:#2457c5;--onaccent:#fff;
 --ok:#1f7a3a;--okbg:#e3f4e8;--idle:#5b6470;--idlebg:#eceff3;--bad:#a3271d;--badbg:#fbe6e4}
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#14171b;--card:#1c2026;--fg:#e6e9ee;
---muted:#9aa3ae;--line:#323842;--accent:#7aa2ff;--ok:#7fd49a;--okbg:#1d3325;--idle:#9aa3ae;--idlebg:#2a2f37;
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#14171b;--card:#1c2026;--fg:#e6e9ee;
+--muted:#9aa3ae;--line:#323842;--accent:#7aa2ff;--onaccent:#10151f;--ok:#7fd49a;--okbg:#1d3325;--idle:#9aa3ae;--idlebg:#2a2f37;
 --bad:#ff9b91;--badbg:#3a2220}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
 font:15px/1.5 system-ui,-apple-system,"Noto Sans KR",sans-serif}
@@ -144,12 +151,63 @@ input,select,textarea{font:inherit;color:var(--fg);background:var(--bg);border:1
 padding:4px 8px;max-width:100%}textarea{width:100%;min-height:80px}
 button{font:inherit;padding:4px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);
 cursor:pointer}a.btn{display:inline-block;text-decoration:none;padding:4px 12px;border-radius:6px;
-border:1px solid var(--line)}button.primary,a.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+border:1px solid var(--line)}button.primary,a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--onaccent)}
 .err{border-color:var(--bad);color:var(--bad)}.secret{font-family:ui-monospace,monospace;word-break:break-all;
 background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px}
 code{font-family:ui-monospace,monospace;font-size:13px}
-.share{overflow-wrap:anywhere}.copy{display:flex;gap:8px;margin:6px 0}.copy input{flex:1;min-width:0}.copy button{flex:none}
+.share{overflow-wrap:anywhere}.copy{display:flex;gap:8px;margin:6px 0}.copy input,.copy textarea{flex:1;min-width:0}.copy:has(textarea){align-items:flex-start}.copy textarea{min-height:0;field-sizing:content}.copy button{flex:none;min-height:32px}
 .check{display:flex;gap:8px;align-items:center}
+/* 머리의 누르는 자리 — 마우스 32px, 터치 44px. 폰에서는 메뉴가 한 줄로 서고 옆으로 민다 */
+header .brand,header nav a{display:inline-flex;align-items:center;min-height:32px}header button{min-height:32px}
+header .cnt{margin-left:5px;padding:0 7px;border-radius:10px;font-size:12px;background:var(--accent);color:var(--card)}
+@media (pointer:coarse){header .brand,header nav a,header button,main button,.copy button,main select,main input:not([type=radio]):not([type=checkbox]):not([type=file]){min-height:44px}}
+@media (max-width:640px){header{gap:0 12px;padding:4px 14px}header form.inline{margin:0}
+header nav{order:3;width:100%;flex-wrap:nowrap;overflow-x:auto;gap:0 16px}header nav a{flex:none;white-space:nowrap}}
+/* 팀원 요청(이슈 #20494) — 폰은 한 줄로 서고 단추 줄이 아래에 붙는다. 넓은 화면은 왼쪽이 물음과 답, 오른쪽이 근거와 파일이다 */
+main.wide{max-width:1200px}
+.ask{--ai:#7a3fb8;--aibg:#f3ebfb;--me:#e7eefc;overflow-wrap:anywhere;word-break:keep-all}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .ask{--ai:#cda6f5;--aibg:#33264a;--me:#22304d}
+}
+.ask h2{margin-top:2px}.ask .pre{white-space:pre-wrap}.ask :is(.card,.new)>:first-child{margin-top:0}.ask :is(.card,.new,.said)>:last-child{margin-bottom:0}
+.ask .pill{margin-left:0;font-weight:600;white-space:nowrap}.ask .pill.ai{color:var(--ai);background:var(--aibg)}
+.ask .pill.hu,.ask .pill.turn{color:var(--accent);background:var(--me)}
+.ask button,.ask .btn,.ask summary,.ask select,.ask input:not([type=radio]):not([type=checkbox]){min-height:32px}
+.ask .btn{display:inline-flex;align-items:center;cursor:pointer;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 12px}
+.ask summary{cursor:pointer;display:flex;align-items:center;gap:6px;color:var(--accent)}.ask summary::before{content:"▸"}
+.ask details[open]>summary::before{content:"▾"}.ask summary::-webkit-details-marker{display:none}
+.ask input[type=radio],.ask input[type=checkbox]{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent)}
+.ask textarea{min-height:0;field-sizing:content;max-height:60vh;padding:8px;resize:vertical;display:block}
+.ask .field{margin:8px 0}.ask .field>input,.ask .field>select{width:100%}.ask fieldset{border:0;padding:0;margin:8px 0;min-width:0}
+.ask legend{padding:0 0 4px;font-size:12px;color:var(--muted)}
+.ask .bad>textarea,.ask .bad>input,.ask .bad>select,.ask .q.bad{border-color:var(--bad)}.ask .bad>.flabel,.ask .bad>legend{color:var(--bad)}
+.ask .q{scroll-margin-top:12px}.ask .qh{display:flex;gap:8px;align-items:baseline;font-weight:600}.ask .qh>.pre{flex:1;min-width:0}
+.ask .opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}.ask .opts.col{grid-template-columns:1fr}
+.ask .opt{display:flex;gap:10px;align-items:center;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.ask .opt:has(:checked){border-color:var(--accent);background:var(--me)}.ask label.check{min-height:32px;cursor:pointer}
+.ask .said{margin:8px 0 0;padding:8px 10px;border-radius:8px;background:var(--me)}
+.ask .top>.new{margin:0 0 14px}.ask .more+label{margin-bottom:8px}
+.ask .new{margin:8px 0;padding:8px 10px;border-radius:8px;border:1px dashed var(--ai);background:var(--aibg)}
+.ask .file{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;border-top:1px solid var(--line);padding:6px 0}.ask .file:first-child,.ask h2+.file{border-top:0}
+.ask .file .nm{flex:1 1 220px;min-width:0}.ask .file .nm a{display:flex;align-items:center;min-height:32px}.ask .file details[open]{flex-basis:100%}
+.ask .acts{gap:8px}.ask .bar{display:flex;gap:8px;align-items:center}.ask .bar .primary{font-weight:600}
+.ask .ln{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;padding:10px 0;border-top:1px solid var(--line);color:inherit;text-decoration:none}
+.ask .ln b{flex:1 1 100%}.ask .ln .meta{margin:0}.ask h2+.ln{border-top:0}
+.ask .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;padding:0;border:0;min-height:0}
+.ask label.btn:focus-within{outline:2px solid var(--accent);outline-offset:2px}.ask .err ul{margin:4px 0;padding-left:20px}
+.ask .err a{color:inherit;display:inline-flex;align-items:center;min-height:32px}.ask .more:not(:checked)~.long{max-height:15em;overflow:hidden;mask-image:linear-gradient(#000 70%,transparent)}
+.ask .pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:0 12px}
+.ask .vis:not(:has([value=picked]:checked)) .pick{display:none}
+@media (min-width:900px){.ask .two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:0 16px;align-items:start}
+.ask .two>.top,.ask .two>.bar{grid-column:1/-1}.ask .two>.main{grid-column:1;grid-row:2}.ask .two>.side{grid-column:2;grid-row:2}
+.ask .more,.ask .more+label{display:none}.ask .more:not(:checked)~.long{max-height:none;mask-image:none}
+.ask .ln b{flex:1 1 320px}.ask .cmp:has(.new){display:grid;grid-template-columns:1fr 1fr;gap:0 12px;align-items:start}}
+@media (max-width:899px){.ask .wideonly{display:none}.ask .two>.bar{position:sticky;bottom:0;margin:0 -16px;background:var(--card);
+border-top:1px solid var(--line);padding:8px 16px calc(8px + env(safe-area-inset-bottom));z-index:2}
+.ask .bar .primary{flex:1}html:has(.ask .bar){scroll-padding-bottom:84px}}
+@media (pointer:coarse){.ask button,.ask .btn,.ask summary,.ask select,.ask .opt,.ask label.check,.ask .file .nm a,.ask .err a,
+.ask input:not([type=radio]):not([type=checkbox]){min-height:44px}.ask input,.ask select,.ask textarea{font-size:16px}
+.ask input[type=radio],.ask input[type=checkbox]{width:22px;height:22px}}
+.ask .vh,.ask input.vh{min-height:0}
 """
 
 
@@ -159,12 +217,18 @@ def screens_for(conn, sess):
     return [s for s in SCREENS if admin or s[0] in OPEN_SCREENS]
 
 
-def page(conn, title, body, *, sess=None, active=""):
-    """한 화면의 HTML — 머리(팀 이름표·쓸 수 있는 화면·로그인한 사람과 로그아웃)와 본문."""
+def _nav_count(conn, sess, path):
+    """메뉴 이름 옆의 수 — 「팀원 요청」에 내 차례인 요청이 몇 건인지. 없으면 빈 글이다."""
+    n = asks_portal.turn_count(conn, sess.login) if path == "/asks" else 0
+    return f' <b class="cnt" title="내 차례">{n}</b>' if n else ""
+
+
+def page(conn, title, body, *, sess=None, active="", wide=False):
+    """한 화면의 HTML — 머리(팀 이름표·쓸 수 있는 화면·로그인한 사람과 로그아웃)와 본문. `wide` 면 본문 폭이 넓다(두 칸짜리 화면)."""
     label = settings.get(conn, "team.label")
     head = f'<a class="brand" href="{esc(href(ADMIN_HOME))}">{esc(label)} 관제소 서버</a>'
     if sess is not None:
-        nav = "".join(f'<a href="{esc(href(p))}"{" class=on" if p == active else ""}>{esc(n)}</a>'
+        nav = "".join(f'<a href="{esc(href(p))}"{" class=on" if p == active else ""}>{esc(n)}{_nav_count(conn, sess, p)}</a>'
                       for p, n, _d in screens_for(conn, sess))
         who = (f'<span class="who"><span>{esc(sess.login)}</span>'
                + form("/logout", sess, '<button type="submit">로그아웃</button>') + '</span>')
@@ -172,7 +236,7 @@ def page(conn, title, body, *, sess=None, active=""):
     return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{esc(title)} · {esc(label)}</title><style>{_CSS}</style></head>'
-            f'<body><header>{head}</header><main>{body}</main></body></html>')
+            f'<body><header>{head}</header><main{" class=wide" if wide else ""}>{body}</main></body></html>')
 
 
 # 포털 응답은 남의 페이지 틀에 실리지 않는다(클릭재킹 — 로그인한 사람의 폼 단추를 겹친 틀로 누르게 하는 것).
@@ -229,6 +293,12 @@ def admin_refusal(conn, sess, path):
     return html_response(403, page(conn, "관리자만", body, sess=sess))
 
 
+def login_redirect(req):
+    """로그인 화면으로 — 다녀오면 지금 주소로(질의까지) 돌아온다."""
+    back = req.path + ("?" + urllib.parse.urlencode(req.query, doseq=True) if req.query else "")
+    return redirect("/login?next=" + urllib.parse.quote(back, safe=""), code=302)
+
+
 def screen(render, active):
     """GET 화면 — 세션이 없으면 로그인으로(질의까지 돌아온다), 관리자만 쓰는 화면이면 403. `render(conn, sess, req, 오류)` → (본문, 제목).
     `Refused` 는 `action` 처럼 그 화면을 오류와 함께 다시 그린다."""
@@ -237,8 +307,7 @@ def screen(render, active):
         try:
             sess = webauth.session(conn, req.headers)
             if sess is None:
-                back = req.path + ("?" + urllib.parse.urlencode(req.query, doseq=True) if req.query else "")
-                return redirect("/login?next=" + urllib.parse.quote(back, safe=""), code=302)
+                return login_redirect(req)
             refused = admin_refusal(conn, sess, active)
             if refused is not None:
                 return refused
@@ -330,7 +399,7 @@ def render_root(conn, sess, req, error):
     facts = (f'서버 판 <code>{esc(app.version())}</code> · 세대 <code>{esc(db.epoch(conn) or "(없음)")}</code>'
              f' · 순번 <code>{journal.head(conn)}</code> · 허용 최저 호환 <code>{_min_compat(conn)}</code>')
     return (f'<div class="card"><h1>관제소 서버</h1><p class="meta">{facts}</p>'
-            '<p class="meta">이슈는 각자의 콘솔에서 본다 — 여기는 팀이 함께 쓰는 관리 일만 한다.</p>'
+            '<p class="meta">이슈는 각자의 콘솔에서 본다 — 여기는 팀이 함께 쓰는 관리 일과 팀원 요청만 한다.</p>'
             f'{_role_line(conn, sess)}<p class="meta">{relay_line(conn, sess)}</p></div>'
             f'{error_card(error)}<div class="card">{items}</div>'), "관제소 서버"
 
@@ -590,10 +659,10 @@ def render_people(conn, sess, req, error):
                field("GitHub 아이디", '<input type="text" name="login" placeholder="octocat" required>')
                + field("이름(선택)", '<input type="text" name="name">')
                + '<button type="submit" class="primary">사람 넣기</button>')
-    rule = ("관리자만 팀 설정, 사람, 저장소, 프로젝트를 고치고 팀원에게는 「내 연결 토큰」과 「보여 주는 중」만 보인다. 마지막 관리자는 내리거나 끌 수 없다. "
+    rule = ("관리자만 팀 설정, 사람, 저장소, 프로젝트를 고치고 팀원에게는 「팀원 요청」, 「내 연결 토큰」, 「보여 주는 중」만 보인다. 마지막 관리자는 내리거나 끌 수 없다. "
             "관리자로 정할 수 있는 사람은 켜져 있고 한 번은 로그인한 사람이다."
             if people_srv.admin_logins(conn) else
-            "아직 관리자가 없어 켜진 사람 모두가 이 화면들을 쓴다. 한 명을 관리자로 정하면 그때부터 나머지 사람에게는 「내 연결 토큰」과 「보여 주는 중」만 보인다.")
+            "아직 관리자가 없어 켜진 사람 모두가 이 화면들을 쓴다. 한 명을 관리자로 정하면 그때부터 나머지 사람에게는 「팀원 요청」, 「내 연결 토큰」, 「보여 주는 중」만 보인다.")
     return (f'<div class="card"><h1>사람</h1>'
             '<p class="meta">끈 사람은 포털에 못 들어오고 그 사람의 연결 토큰도 곧바로 닫힌다. '
             '켜진 사람이 하나뿐이면 끌 수 없다. 지우기는 잘못 넣은 사람만 된다 — 한 번도 로그인하지 않았고 '
@@ -779,19 +848,36 @@ def machine_part(conn, sess, issued=None):
             f'{fresh}{listing}{new}</div>')
 
 
+def _login_line(where, python):
+    """요청 토큰을 적어 두는 명령 한 줄과 「복사」 — 길어서 폰에서도 다 보이게 줄이 바뀌는 칸에 담는다."""
+    line = f"{python} .claude-shared/skills/team-ask/team_ask.py login --url {conf.public_url()}"
+    return (f'<p class="flabel">{esc(where)}</p><div class="copy"><textarea readonly rows="4" aria-label="{esc(where)} 로그인 명령">\n{esc(line)}</textarea>'
+            f'<button type="button" onclick="{esc(_COPY_JS)}">복사</button></div>')
+
+
 def render_token(conn, sess, req, error, *, issued=None, machine_issued=None):
     rows = []
     for t in conntoken.list_for(conn, sess.user_id):
         used = t["last_used"] or "아직 안 씀"
         ver = t["last_version"] or "—"
         revoke = form("/token/revoke", sess, hidden("id", t["id"]) + '<button type="submit">폐기</button>')
-        rows.append(f'<div class="row"><b>{esc(t["label"])}</b>'
-                    f'<p class="meta">만든 때 {esc(t["created"])} · 마지막 사용 {esc(used)} · 마지막 콘솔 판 {esc(ver)}</p>'
-                    f'{relay_cell(conn, sess, t)}{revoke}</div>')
+        ask = t["scope"] == conntoken.ASK
+        rows.append(f'<div class="row"><b>{esc(t["label"])}</b>{" " + pill("idle", "요청 토큰") if ask else ""}'
+                    f'<p class="meta">만든 때 {esc(t["created"])} · 마지막 사용 {esc(used)}'
+                    f'{"" if ask else " · 마지막 콘솔 판 " + esc(ver)}</p>'
+                    f'{"" if ask else relay_cell(conn, sess, t)}{revoke}</div>')
     listing = "".join(rows) or '<p class="meta">살아 있는 연결 토큰이 없다.</p>'
     fresh = ""
-    if issued is not None:
-        label, token = issued
+    if issued is not None and issued[2] == conntoken.ASK:
+        label, token, _scope = issued
+        fresh = ('<div class="card"><h2>새 요청 토큰 — 지금 한 번만 보인다</h2>'
+                 f'<p class="meta">이름표 {esc(label)}. 이 화면을 닫으면 다시 볼 수 없다(잃으면 폐기하고 새로 받는다). '
+                 '이 토큰은 팀원 요청 끝점만 쓴다 — 관제소 연결에는 못 쓴다.</p>'
+                 f'<p class="secret">{esc(token)}</p>'
+                 '<p>EdgeSquare 저장소 폴더의 터미널에서 아래 한 줄을 한 번 돌리고, 물으면 위 토큰을 붙여 넣는다.</p>'
+                 f'{_login_line("맥, 리눅스, WSL", "python3")}{_login_line("윈도우", "py")}</div>')
+    elif issued is not None:
+        label, token, _scope = issued
         url = conf.public_url()
         fresh = ('<div class="card"><h2>새 연결 토큰 — 지금 한 번만 보인다</h2>'
                  f'<p class="meta">이름표 {esc(label)}. 이 화면을 닫으면 다시 볼 수 없다(잃으면 폐기하고 새로 받는다).</p>'
@@ -803,7 +889,10 @@ def render_token(conn, sess, req, error, *, issued=None, machine_issued=None):
                  f' <code>[team]</code> 절과 <code>url = "{esc(url)}"</code></li>'
                  '<li>확인 — <code>watchdog team check</code></li></ol></div>')
     new = form("/token/new", sess,
-               field("이름표(이 토큰을 쓸 PC)", f'<input type="text" name="label" placeholder="타워" '
+               field("갈래", '<select name="scope"><option value="">연결 토큰 — 내 PC 의 관제소용</option>'
+                           f'<option value="{conntoken.ASK}">요청 토큰 — 터미널의 Claude 용</option>'
+                           '</select>')
+               + field("이름표(이 토큰을 쓸 PC)", f'<input type="text" name="label" placeholder="타워" '
                                          f'maxlength="{conntoken.LABEL_MAX}" required>')
                + '<button type="submit" class="primary">발급</button>')
     return (f'{fresh}<div class="card"><h1>내 연결 토큰</h1>'
@@ -814,12 +903,12 @@ def render_token(conn, sess, req, error, *, issued=None, machine_issued=None):
 
 
 def token_new(conn, sess, form_):
-    label = first(form_, "label")
+    label, scope = first(form_, "label"), first(form_, "scope")
     try:
-        _tid, token = conntoken.issue(conn, sess.user_id, label)
+        _tid, token = conntoken.issue(conn, sess.user_id, label, scope=scope)
     except ValueError as e:
         raise Refused(400, str(e)) from None
-    body, title = render_token(conn, sess, None, "", issued=(" ".join(label.split()), token))
+    body, title = render_token(conn, sess, None, "", issued=(" ".join(label.split()), token, scope))
     return html_response(200, page(conn, title, body, sess=sess, active="/token"))
 
 
@@ -859,10 +948,10 @@ def _own_live_token(conn, sess, form_):
     raw = first(form_, "token_id")
     row = None
     if raw.isdecimal():
-        row = conn.execute("SELECT id, label FROM conn_token WHERE id=? AND user_id=? AND revoked_at=''",
-                           (int(raw), sess.user_id)).fetchone()
+        row = conn.execute("SELECT id, label FROM conn_token WHERE id=? AND user_id=? AND revoked_at='' AND scope=''",
+                           (int(raw), sess.user_id)).fetchone()          # 요청 토큰은 「도메인으로 열기」를 못 쓴다
     if row is None:
-        raise Refused(404, "허용할 수 있는 내 토큰이 아니다(이미 폐기했거나 남의 것)")
+        raise Refused(404, "허용할 수 있는 내 토큰이 아니다(이미 폐기했거나 남의 것이거나 요청 토큰)")
     return row
 
 
@@ -1051,7 +1140,7 @@ def login_page(req):
 
 def _lan_login_page(req):
     """사내 출처의 로그인 화면 — GitHub 단추 대신 `next` 주인 콘솔 직접 주소의 `/lan-login` 단추 하나. 단추와 안내 글이 그
-    주인 아이디(로그인될 이름)를 말한다. 단추를 낼 때만 새 `wd_lanstate` 를 심는다. 단추를 못 내면(아이디 모름·공유받은
+    주인 아이디(로그인될 이름)를 말한다. 팀원 요청이면 도메인 주소의 로그인으로 가는 링크다. 단추를 낼 때만 새 `wd_lanstate` 를 심는다. 단추를 못 내면(아이디 모름·공유받은
     화면·연결 없음·옛 콘솔) 까닭 한 줄이다."""
     nxt = webauth.safe_next(req.arg("next") or "/")
     m = LAN_NEXT_RE.match(nxt)
@@ -1066,6 +1155,10 @@ def _lan_login_page(req):
         inner = (f'<p class="meta">{esc(LAN_HOW.format(login=login))}</p>'
                  f'<p><a class="btn sm primary" href="{esc(console_href)}">{esc(LAN_BUTTON.format(login=login))}</a></p>')
         headers = (("Set-Cookie", webauth.lanstate_cookie_header(state)),)
+    elif LAN_ASK_RE.match(nxt) and conf.public_url_set():       # 주소의 앞은 서버 설정뿐이고 `next` 는 거른 앱 경로를 질의로만 싣는다
+        domain_href = conf.public_url() + "/login?next=" + urllib.parse.quote(nxt, safe="")
+        inner = (f'<p class="meta">{esc(LAN_ASK)}</p>'
+                 f'<p><a class="btn sm primary" href="{esc(domain_href)}">{esc(LAN_ASK_BUTTON)}</a></p>')
     else:
         why = (LAN_UNKNOWN if not m else LAN_SHARED if shared
                else LAN_OLD if direct == "" else LAN_NO_LINK)
@@ -1158,6 +1251,9 @@ def routes():
                                          ("/machine/new", machine_token_new),
                                          ("/machine/revoke", machine_token_revoke))),
         *pair("/share", render_share, (("/add", share_add), ("/off", share_off))),
+        *pair("/asks", asks_portal.render_list, (("/new", asks_portal.new_draft),)),
+        Route("GET", "/ask/", asks_portal.get, prefix=True, name="portal-ask"),
+        Route("POST", "/ask/", asks_portal.post, prefix=True, max_bytes=askfile.MAX_BYTES, name="portal-ask-write"),
         Route("GET", "/login", login_page, name="login"),
         Route("GET", "/auth/github/start", github_start, name="github-start"),
         Route("GET", "/auth/github/callback", github_callback, name="github-callback"),

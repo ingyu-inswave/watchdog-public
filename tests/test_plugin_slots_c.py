@@ -109,7 +109,7 @@ def test_prompt_piece_default_is_bin_notify():
     line = prompt_pieces.notify_cmd("병합 끝", url="https://h/issues/1")
     assert line == '{wd_bin}/notify "병합 끝" --url "https://h/issues/1"'      # 실행기가 채운다(이슈 #1153)
     assert prompt_pieces.fill_machine(line) == f'{config.CLI_BIN}/notify "병합 끝" --url "https://h/issues/1"'
-    assert prompt_pieces.notify_cmd("x", alert=True).endswith(" --prio 4")
+    assert prompt_pieces.notify_cmd("x", alert=True).endswith(" --kind alert")
 
 
 def test_prompt_piece_registered_replaces_line_and_fill_uses_it():
@@ -163,7 +163,7 @@ def test_fill_leaves_other_braces():
 def test_default_notify_uses_cli_bin():
     assert prompt_pieces._default_notify("m") == '{wd_bin}/notify "m"'
     assert prompt_pieces.fill_machine(prompt_pieces._default_notify("m", url="u", alert=True)) == \
-        f'{config.CLI_BIN}/notify "m" --url "u" --prio 4'
+        f'{config.CLI_BIN}/notify "m" --url "u" --kind alert'
 
 
 def test_prompt_piece_rejects_unknown_slot_and_clash():
@@ -209,7 +209,7 @@ def _phone_say_constants(path):
 def test_issue_prompts_have_no_phone_say():
     """핵심 최상위와 팀 플러그인(`plugins/**/`)의 생산 코드는 phone-say 를 모른다 — 알림 줄은
     `prompt_pieces.notify_cmd`(f-문자열)나 표식 `{notify_cmd|…}`(배치 payload)로 쓴다. phone-say 는
-    개인 플러그인 home 이 조각으로 등록한다."""
+    걷은 명령이다(이슈 #20456)."""
     files = _scanned_files()
     assert any(p.name == "issues.py" for p in files) and any(p.name == "gjobs.py" for p in files)
     assert any(p.relative_to(_WD).as_posix() == "plugins/meetings/spk/audio_ingest.py" for p in files)
@@ -238,7 +238,7 @@ def test_issue_prompt_uses_registered_piece():
     assert (f'{config.CLI_BIN}/notify "재해석 등록: #{iid} → #<NEW>" '
             f'--url "{OPS_SVC_BASE}/issues/<NEW>"') in p
     owner = prompt_pieces.fill_machine(issues.owner_propose_prompt([row]))
-    assert f'{config.CLI_BIN}/notify "위임 제안 N건" --prio 4' in owner
+    assert f'{config.CLI_BIN}/notify "위임 제안 N건" --kind alert' in owner
 
     seen = []
 

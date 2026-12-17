@@ -283,6 +283,40 @@ def test_first_answer_is_drawn_everywhere():
     assert r["sheet"] == ["14|내 차례 14건", ""]
 
 
+_SLOTS = """function doc(solo, rows){ var h = El(), n = rows ? box(rows) : null; h.hasAttribute = function(k){ return k === 'data-wd-solo' && solo; };
+  return {documentElement: h, nav: n, chips: [], querySelector: function(q){ return q.indexOf('nav') >= 0 ? n : null; }, querySelectorAll: function(){ return this.chips; }}; }
+var slots = [], whole = document.querySelectorAll;
+document.querySelectorAll = function(q){ return q === '#desk-app iframe' ? slots : whole(q); };
+"""
+
+
+def test_solo_shell_draws_the_bar_inside_every_living_slot():
+    """칸 하나 꼴 셸(이슈 #20445 판 2)은 하단 탭 줄이 칸 문서에 있다 — 숫자 엔진은 셸에만 있으므로 셸이 칸마다 그린다. 못 읽는 칸(연결 오류
+    쪽)이 끼어도 나머지를 그린다. 서브탭 줄의 「기술지원」 칩도 같다."""
+    setup = _SLOTS + """nav = null; window.wdDesk = {solo: true}; var a = doc(true, TABS), b = doc(true, TABS); a.chips = [row(['/field', 'chip', '기술지원'])];
+slots = [{contentDocument: a}, {get contentDocument(){ throw new Error('다른 출처'); }}, {contentDocument: null}, {contentDocument: b}];
+say = {at: 7, n: {'/issues': 14, '/decisions': 2, '/field': 1}};"""
+    r = _flow("await run(0); out.a = all(a.nav); out.b = all(b.nav); out.chip = seen(a.chips[0]); out.rail = all(drawer);"
+              "say = {at: 8, n: {'/issues': 13}}; await run(5); out.again = all(b.nav)['이슈'];", setup=setup)
+    assert r["a"] == r["b"] == {"이슈": "14|내 차례 14건", "결정": "2|답할 결정 2건", "지금": "", "머지 큐": "", "검색": "", "메뉴": ""}
+    assert r["chip"] == "1|손댈 창 1건" and r["rail"]["이슈"] == "14|내 차례 14건"
+    assert r["again"] == "13|내 차례 13건"
+
+
+def test_slot_that_lands_later_is_drawn_when_it_asks():
+    """뒤에 실린 칸은 묻기를 기다리지 않는다 — 칸 문서가 `paint` 를 부르면(`web/slot.js`) 든 값을 바로 받는다."""
+    r = _flow("await run(0); slots = [{contentDocument: a}]; M.paint(); out.a = all(a.nav)['이슈']; out.calls = calls.length;",
+              setup=_SLOTS + "nav = null; window.wdDesk = {solo: true}; var a = doc(true, TABS); say = {at: 7, n: {'/issues': 14}};")
+    assert (r["a"], r["calls"]) == ("14|내 차례 14건", 1)
+
+
+def test_tabbed_shell_leaves_its_slots_alone():
+    r = _flow("await run(0); out.a = seen(a.chips[0]);",
+              setup=_SLOTS + "window.wdDesk = {solo: false}; var a = doc(false); a.chips = [row(['/field', 'chip', '기술지원'])];"
+                    "slots = [{contentDocument: a}]; say = {at: 7, n: {'/field': 1}};")
+    assert r["a"] == ""
+
+
 def test_prefixed_console_asks_and_matches_under_its_prefix():
     r = _flow("await run(0); out.u = calls[0][0]; out.nav = all(nav); out.keys = Object.keys(store);",
               setup="window.WD_BASE = '/wd/c/a'; say = {at: 7, n: {'/merge': 2}};"

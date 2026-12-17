@@ -218,8 +218,8 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
 #desk-slots > .pc{z-index:3;box-sizing:border-box;border:2px solid var(--accent)}
 #desk-slots > .pd{z-index:2;width:1px;background:var(--control-border)}
 
-/* ── 768 이상: 드로어가 늘 서는 레일(grid 첫 열)이 된다 ── */
-@media (min-width:768px){
+/* ── 1180 이상: 드로어가 늘 서는 레일(grid 첫 열)이 된다 — 768~1179 는 아래 블록이 잇는다(칸 하나 꼴 셸은 이 폭에서 레일 없이 서랍이다) ── */
+@media (min-width:1180px){
   body.desk{--fabzone:76px}
   body.desk aside.drawer{position:relative;top:auto;bottom:auto;left:auto;width:auto;grid-column:1;grid-row:1 / 4;
     min-height:0;margin-bottom:var(--fabzone);transform:none;visibility:visible;transition:none;z-index:30;
@@ -231,37 +231,48 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
   body.desk .fab,body.desk .fabacts{align-items:flex-start}
   html.navfold body.desk .fab,html.navfold body.desk .fabtog{left:6px}   /* 접힌 레일 56 안에 44 단추 — 14 면 2px 나간다. 768 밑은 오른쪽이라 여기만 */
 }
-/* 768~1179: 레일은 아이콘 줄 56px(판단 17·18) — `html.navfold` 꼴을 이 폭에 그대로 빌린다(그 규칙은 1180 블록 안이라 여기 다시 적는다) */
+/* 768~1179(탭 줄 셸): 레일은 아이콘 줄 56px(판단 17·18) — `html.navfold` 꼴을 이 폭에 그대로 빌린다(그 규칙은 1180 블록 안이라 여기 다시 적는다) */
 @media (min-width:768px) and (max-width:1179px){
-  body.desk{--rail:56px}
-  body.desk aside.drawer{padding:0 6px}
-  body.desk .dhead{position:sticky;top:0;z-index:1;background:var(--surface);margin:0 -6px 6px;padding:10px 0 8px;
+  body.desk{--rail:56px}                  /* 칸 하나 꼴 셸은 아래 끝 블록이 0 으로 되돌린다 — 이 줄이 레일 폭의 출처라 시험(`test_slot_rails_match_css`)이 글자로 읽는다 */
+  /* 위 1180 블록의 값 — 이 폭에서도 탭 줄 셸에는 같은 레일 틀이다(칸 하나 꼴 셸만 뺀다. `:where` 라 특이도는 그대로) */
+  body.desk:where(:not([data-desk-solo])){--fabzone:76px}
+  body.desk:where(:not([data-desk-solo])) aside.drawer{position:relative;top:auto;bottom:auto;left:auto;width:auto;grid-column:1;grid-row:1 / 4;
+    min-height:0;margin-bottom:var(--fabzone);transform:none;visibility:visible;transition:none;z-index:30;
+    overflow-y:auto;overscroll-behavior:contain}
+  body.desk:where(:not([data-desk-solo])) .mtog,body.desk:where(:not([data-desk-solo])) .scrim,body.desk:where(:not([data-desk-solo])) .mtog:checked~.scrim{display:none}
+  /* FAB 는 레일 바닥(1180 블록과 같은 자리) — 레일과 함께 상태 표시줄 위에 선다 */
+  body.desk:where(:not([data-desk-solo])) .fab,body.desk:where(:not([data-desk-solo])) .fabtog{left:14px;right:auto;bottom:calc(20px + var(--desk-bar))}
+  body.desk:where(:not([data-desk-solo])) .fab::before{bottom:var(--desk-bar)}
+  body.desk:where(:not([data-desk-solo])) .fab,body.desk:where(:not([data-desk-solo])) .fabacts{align-items:flex-start}
+  html.navfold body.desk:where(:not([data-desk-solo])) .fab,html.navfold body.desk:where(:not([data-desk-solo])) .fabtog{left:6px}   /* 접힌 레일 56 안에 44 단추 — 14 면 2px 나간다. 768 밑은 오른쪽이라 여기만 */
+  body.desk:where(:not([data-desk-solo])) aside.drawer{padding:0 6px}
+  body.desk:where(:not([data-desk-solo])) .dhead{position:sticky;top:0;z-index:1;background:var(--surface);margin:0 -6px 6px;padding:10px 0 8px;
     justify-content:center;border-bottom:1px solid var(--border)}
-  body.desk .dclose,body.desk .dfold{display:none}
+  body.desk:where(:not([data-desk-solo])) .dclose,body.desk:where(:not([data-desk-solo])) .dfold{display:none}
   /* 레일 머리 보는 저장소 고르개는 접힌 꼴(이슈 #20179 판 4 판단 78 — shell.css 1180 블록 `html.navfold .dscope` 와 같은 값) — 두 줄 고르개가 56px 레일을 넘친다 */
-  body.desk .dscope{flex:none;width:44px;height:44px;min-height:0;padding:0;justify-content:center;border-radius:10px}
-  body.desk .dscope>.dsc2,body.desk .dscope>.dsc2+.msr,body.desk .dothers,body.desk .dpeek{display:none}
-  body.desk .dscope.hot{border:2px solid var(--danger)}
-  body.desk .dscb:not([hidden]){display:block;position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;
+  body.desk:where(:not([data-desk-solo])) .dscope{flex:none;width:44px;height:44px;min-height:0;padding:0;justify-content:center;border-radius:10px}
+  body.desk:where(:not([data-desk-solo])) .dscope>.dsc2,body.desk:where(:not([data-desk-solo])) .dscope>.dsc2+.msr,body.desk:where(:not([data-desk-solo])) .dothers,body.desk:where(:not([data-desk-solo])) .dpeek{display:none}
+  body.desk:where(:not([data-desk-solo])) .dscope.hot{border:2px solid var(--danger)}
+  body.desk:where(:not([data-desk-solo])) .dscb:not([hidden]){display:block;position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;
     border-radius:8px;background:var(--warn);color:var(--surface);font-size:calc(11px * var(--uz, 1));font-weight:600;line-height:calc(16px * var(--uz, 1));text-align:center;
     font-variant-numeric:tabular-nums;box-shadow:0 0 0 2px var(--surface)}
-  body.desk .dsect{font-size:0;gap:0;padding:8px 0 3px;justify-content:center;border-top:1px solid var(--border);margin-top:4px}
-  body.desk .dsect .msr{font-size:calc(16px * var(--uz, 1))}
-  body.desk a.ditem,body.desk a.ditem.sub{font-size:0;gap:0;justify-content:center;padding:9px 0;margin-left:0;
+  body.desk:where(:not([data-desk-solo])) .dsect{font-size:0;gap:0;padding:8px 0 3px;justify-content:center;border-top:1px solid var(--border);margin-top:4px}
+  body.desk:where(:not([data-desk-solo])) .dsect .msr{font-size:calc(16px * var(--uz, 1))}
+  body.desk:where(:not([data-desk-solo])) a.ditem,body.desk:where(:not([data-desk-solo])) a.ditem.sub{font-size:0;gap:0;justify-content:center;padding:9px 0;margin-left:0;
     border-left:0;border-radius:8px}
-  body.desk a.ditem .msr{font-size:calc(20px * var(--uz, 1))}
-  body.desk a.ditem:not(:has(.msr))::before{content:'open_in_new';font-family:'Material Symbols Rounded';font-size:calc(20px * var(--uz, 1));line-height:1;
+  body.desk:where(:not([data-desk-solo])) a.ditem .msr{font-size:calc(20px * var(--uz, 1))}
+  body.desk:where(:not([data-desk-solo])) a.ditem:not(:has(.msr))::before{content:'open_in_new';font-family:'Material Symbols Rounded';font-size:calc(20px * var(--uz, 1));line-height:1;
     font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20}
   /* 메뉴 숫자(#20115) — 아이콘 오른쪽 위에 걸친다(`html.navfold` 의 `.mcnt` 와 같은 꼴) */
-  body.desk :is(a.ditem,.dtools){position:relative}
-  body.desk :is(a.ditem,.dtools)>.mcnt{position:absolute;top:0;right:-4px;margin:0;box-shadow:0 0 0 2px var(--surface)}
-  body.desk :is(a.ditem,.dtools)>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--control-border),0 0 0 2px var(--surface)}
-  body.desk a.ditem.on>.mcnt{box-shadow:0 0 0 2px var(--accent)}
-  body.desk a.ditem.on>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--accent-ink),0 0 0 2px var(--accent)}
-  body.desk .fab,body.desk .fabtog{left:6px}
-  body.desk .fabmain{width:44px;height:44px;padding:0}
-  body.desk .fablbl{display:none}
-  body.desk .fab::before{content:'';position:fixed;left:0;bottom:var(--desk-bar);width:var(--rail);height:var(--fabzone);
+  body.desk:where(:not([data-desk-solo])) :is(a.ditem,.dtools){position:relative}
+  body.desk:where(:not([data-desk-solo])) :is(a.ditem,.dtools)>.mcnt{position:absolute;top:0;right:-4px;margin:0;box-shadow:0 0 0 2px var(--surface)}
+  body.desk:where(:not([data-desk-solo])) :is(a.ditem,.dtools)>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--control-border),0 0 0 2px var(--surface)}
+  body.desk:where(:not([data-desk-solo])) a.ditem.on>.mcnt{box-shadow:0 0 0 2px var(--accent)}
+  body.desk:where(:not([data-desk-solo])) a.ditem.on>.mcnt.unk{box-shadow:inset 0 0 0 1px var(--accent-ink),0 0 0 2px var(--accent)}
+  body.desk:where(:not([data-desk-solo])) .fab,body.desk:where(:not([data-desk-solo])) .fabtog{left:6px}
+  body.desk:where(:not([data-desk-solo])) .fabmain{width:44px;height:44px;padding:0}
+  body.desk:where(:not([data-desk-solo])) .fablbl{display:none}
+  body.desk:where(:not([data-desk-solo])) .fab::before{content:'';position:fixed;left:0;bottom:var(--desk-bar);width:var(--rail);height:var(--fabzone);
     background:var(--surface);border-right:1px solid var(--border);border-top:1px solid var(--border);z-index:-1}
 }
 /* 768 밑: 레일 자리에 메뉴 단추(지금 좁은 창의 드로어). 칸 줄은 그대로(판단 18) — 열린 칸은 닫지 않는다 */
@@ -290,3 +301,48 @@ html[data-fresh-hold] body.slot .fr-bar{display:none}
 /* 상태 표시줄(#20109)로 옮긴 경고 — 알림 발송, 팀 판과 맞추기, 빌려 쓴 세션 목록의 낡음. `data-sb` 는 표시줄이 답을 받고 그 칸이 줄에 서 있는 동안만 선다
    (`web/statusbar.js` `flag`). 표지를 안 보고 감추면 표시줄이 죽은 창과 폰에서 경고가 어디에도 안 보인다 */
 html[data-sb] body.slot :is(details.sinkband,details.stalechip.on-bar,a.teamline){display:none}
+
+
+/* ── 칸 하나 꼴(solo, 설정 「한 화면씩」, 이슈 #20445 판 2) ───────────────────────────────────────────────
+   셸은 칸 문서 하나를 싣는 틀일 뿐이라 지금 「한 화면씩」(셸 없는 화면)과 같게 보여야 한다: 탭 줄·칸 줄 끝 조수 단추·상태 표시줄이 없고
+   (`render_shell` 이 안 그린다 — 여기서는 첫 줄·끝 줄 높이만 0 으로 눌러 격자가 그 자리를 안 남긴다), 화면 머리와 그 안의 조수 단추는 칸 문서가 그린다.
+   표지는 몸의 `data-desk-solo` 다 — 「탭으로」의 규칙은 이 아래 어느 것도 받지 않는다. */
+body.desk[data-desk-solo]{--desk-strip:0px;--desk-bar:0px}
+body.desk[data-desk-solo] #desk-app{grid-template-rows:0 auto minmax(0,1fr) 0}
+body.desk[data-desk-solo] :is(#desk-strip,#desk-app>.dmore){display:none}
+/* 칸 하나 꼴 셸은 1179 밑에서 레일이 없다(`--rail` 을 안 세운다 — 위 두 블록이 탭 줄 셸에만 건다). 드로어는 767 밑과 같은 서랍이고, 여는 문은 셸 없는 화면과 같은 둘이다 —
+   접힌 메뉴(`html.mine`)는 하단 탭 줄의 「메뉴」 칸, 그 밖의 메뉴는 칸 문서 머리의 메뉴 단추(`ui.page` 의 `topmenu`, 지금 화면 머리의 `.topmenu` 와 같은 38px 사각이라
+   칸의 여백이 어떻든 제 자리에 선다). 둘 다 칸 문서(`web/slot.js`)가 셸의 창 폭을 보고 다는 표지가 정한다 — 칸의 폭은 조수 창이 열리면 따로 줄어 창 폭을 못 대신한다.
+   표지는 `data-wd-menu`(창 폭 1179 이하) · `data-wd-col`(768 이상 — 가운데 820 칼럼) · `data-wd-fab`(1023 이하 — 줄 오른쪽 64px 이 빠른 액션 자리). 레일이 선 창 폭에서는 둘 다 감춘다 */
+body.desk[data-desk-solo] .deskmenu{display:none}          /* 767 밑에서도 칸 줄이 없어 그 자리 단추가 설 곳이 없다 — 칸 머리 단추와 하단 탭 줄이 대신한다 */
+html[data-wd-solo] body.slot .topmenu{display:none}
+html[data-wd-solo][data-wd-menu]:not(.mine) body.slot .topmenu{display:flex}
+/* 보는 저장소 이름표와 「다른」 칩도 같은 폭에서 선다 — 레일의 고르개가 없는 창 폭이다. 칸 폭으로 옮겨진 `shell.css` 의 1180 규칙(감춤)을 이긴다 */
+html[data-wd-solo] body.slot :is(.topscope,.topother){display:none}
+html[data-wd-solo][data-wd-menu] body.slot :is(.topscope,.topother:not([hidden])){display:inline-flex}
+html[data-wd-solo] body.slot .top{--tl:0px}
+html[data-wd-solo][data-wd-menu]:not(.mine) body.slot .top{--tl:46px}
+/* 하단 탭 줄 — 칸 문서마다 기본 감춤(`ui.page` 가 칸 하나 꼴 셸의 칸에만 그린다), 창 폭 1179 밑의 칸 하나 꼴 셸에서만 선다. 값은 셸 없는 화면의 `nav` 규칙 그대로다
+   (`shell.css`: 아래 붙박이 · 768 이상은 820 가운데 칼럼과 둥근 윗 모서리 · 1023 이하는 오른쪽 64px 비움). 그 규칙의 폭 문턱은 서버가 레일만큼 옮긴 칸 폭이라 여기서 창 폭 표지로 다시 쓴다 */
+body.slot>nav[data-solo]{display:none}
+html[data-wd-solo][data-wd-menu] body.slot>nav[data-solo]{display:flex;position:fixed;left:0;right:0;bottom:0;transform:none;width:auto;max-width:none;
+  border:0;border-top:1px solid var(--border);border-radius:0;padding-right:0}
+html[data-wd-solo][data-wd-menu][data-wd-col] body.slot>nav[data-solo]{left:50%;right:auto;transform:translateX(-50%);width:100%;max-width:820px;
+  border:1px solid var(--border);border-bottom:0;border-radius:12px 12px 0 0}
+html[data-wd-solo][data-wd-menu][data-wd-fab] body.slot>nav[data-solo]{padding-right:64px}
+/* 본문 끝이 줄 밑에 깔리지 않게 비운다(셸 없는 화면 `body` 의 하단 여백 68px · 768 이상 76px) — 칸 문서 자신의 24px(`body.slot`, 위)을 이긴다 */
+html[data-wd-solo][data-wd-menu] body.slot{padding-bottom:68px}
+html[data-wd-solo][data-wd-menu][data-wd-col] body.slot{padding-bottom:76px}
+/* 바닥에 붙는 줄과 안내도 하단 탭 위로 — 각 화면 CSS 의 1179 밑 규칙은 칸 폭(963 밑)으로 옮겨져 창 폭 964~1179 에서 안 걸린다. 값은 그 규칙들과 같다
+   (`settings.css`·`mymenu.css`·`shell.css`) */
+html[data-wd-solo][data-wd-menu] body.slot :is(.set-bar.on,.mm-bar){bottom:calc(52px + env(safe-area-inset-bottom));z-index:39}
+html[data-wd-solo][data-wd-menu] body.slot .toast.mm-toast{bottom:calc(124px + env(safe-area-inset-bottom))}
+html[data-wd-solo][data-wd-menu] body.slot :is(.hkline,.hkpromo){bottom:calc(72px + env(safe-area-inset-bottom))}
+html[data-wd-solo][data-wd-menu] body.slot .ss-toast{bottom:calc(76px + env(safe-area-inset-bottom))}
+@media (min-width:768px) and (max-width:1179px){
+  body.desk[data-desk-solo]{--rail:0px}
+  /* 조수 창이 열린 동안 빠른 액션은 그 왼쪽에 선다(`secwin.css` 의 `body.secopen` 과 같은 값) — `--secw` 는 열린 동안만 `#desk-app` 에 있다 */
+  body.desk[data-desk-solo] #desk-app[style*="--secw"] :is(.fab,.fabtog){right:calc(var(--secw) + 8px)}
+  /* 앞 칸의 이슈 창이 목록 옆에 서 있으면 그 왼쪽(목록 띠)으로 비킨다 — 폭은 web/issuewin.js 가 셸 뿌리에 적는다(`issuewin.css` 의 같은 규칙은 칸 문서에만 닿는다) */
+  html[style*="--iw-w"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){right:calc(var(--iw-w) + var(--secw,0px) + 8px)}
+}

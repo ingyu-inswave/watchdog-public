@@ -17,9 +17,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import site
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -286,6 +288,33 @@ def test_publish_numbers_releases(tmp_path, env, layout):
     assert _git(remote, "rev-parse", "r2^{commit}") == second
     assert _release_of(remote)["number"] == 2 and _release_of(remote)["source"] == sha2
     assert _git(remote, "log", "-1", "--format=%s", "main") == f"관제소 발행 r2 — watchdog {sha2[:12]}"
+
+
+def test_publish_cleans_its_copy_when_told_to_stop(tmp_path, env):
+    """시한에 SIGTERM 을 받아도 임시 사본(`publish-*`)을 지우고 143 으로 끝난다(이슈 #20354)."""
+    started = tmp_path / "started"
+    _claude_home(tmp_path, env, files={**SYNTH, "tests/test_slow.py": (
+        "import os, pathlib, time\n\n\ndef test_slow():\n"
+        "    pathlib.Path(os.environ['SLOW_STARTED']).write_text('x')\n    time.sleep(120)\n")})
+    p = subprocess.Popen([sys.executable, PUBLISH, "--source", str(tmp_path / "claude-home" / SUB), "--dry-run",
+                          "--customer-names", _names(tmp_path, CUSTOMER), "--state-file", str(tmp_path / "state" / "s")],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         env={**env, "SLOW_STARTED": str(started)}, start_new_session=True)
+
+    def copies():
+        return [n for n in os.listdir(env["TMPDIR"]) if n.startswith("publish-")]
+    try:
+        end = time.monotonic() + 90
+        while not started.exists() and p.poll() is None and time.monotonic() < end:
+            time.sleep(0.1)
+        assert started.exists() and copies(), p.communicate(timeout=5)[0] if p.poll() is not None else "시험이 안 떴다"
+        os.killpg(p.pid, signal.SIGTERM)          # 머지 워커가 시한에 보내는 꼴(그룹째)
+        out, _err = p.communicate(timeout=30)
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+    assert p.returncode == 143 and copies() == [], out
 
 
 def test_publish_no_change_skips_gates_and_pytest(tmp_path, env, monkeypatch, capsys):

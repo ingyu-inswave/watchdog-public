@@ -172,7 +172,8 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     runners = {name: (lambda: (True, "스텁")) for name in ("issue_triage", "hold_review", "pan_wake",
                                                                  "mail_draft_stale", "dispose_digest",
                                                                  "dispose_sample", "mail_draft_prune",
-                                                                 "retention_measure", "usage_scan", "usage_share", "secretary_renew", "stale_sweep")}
+                                                                 "retention_measure", "usage_scan", "usage_share", "secretary_renew", "stale_sweep",
+                                                                 "tmp_sweep")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

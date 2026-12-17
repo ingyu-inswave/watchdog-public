@@ -46,7 +46,10 @@ function launchBusy(f,stop){
     var more=fold.closest&&fold.closest('.id-more');if(more)more.open=false;      /* ⋯ 안에서 띄웠으면 칸을 걷어 위 글을 보인다(이슈 #2309) */
   }
 }
-window.addEventListener('pageshow',function(){
+/* 잠긴 단추를 풀고 띄우는 중으로 바꿔 둔 머리 줄을 서버에서 다시 받는다. bfcache 로 돌아온 때(pageshow)와, 칸 하나 꼴 셸(web/desk.js)이 GET 폼의
+   이동을 새 칸으로 넘겨 이 문서가 그대로 남은 때(뒤로 오면 이 문서가 다시 보인다 — pageshow 가 안 온다)가 부른다. 제출 직후 0ms 에 잠그니
+   부르는 쪽이 같은 창의 setTimeout(0) 으로 불러야 그 잠금보다 뒤에 선다 */
+function release(){
   document.querySelectorAll('button[type=submit][data-guard]').forEach(function(b){
     b.disabled=false;delete b.dataset.guard;
     if(b.dataset.wasHtml){b.innerHTML=b.dataset.wasHtml;delete b.dataset.wasHtml}
@@ -63,5 +66,7 @@ window.addEventListener('pageshow',function(){
     }).catch(function(){});
   }
   document.querySelectorAll('.lfold[data-busy-hid]').forEach(function(d){d.style.display='';delete d.dataset.busyHid});
-});
+}
+window.wdSubmitGuard={release:release};
+window.addEventListener('pageshow',release);
 })();

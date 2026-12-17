@@ -29,6 +29,7 @@ import gatefail
 import merge_worker
 import mainfix
 import repos
+import tmpsweep
 
 TEMP = "_main-check"                # 임시 워크트리 이름 — 하나라서 죽은 실행이 남긴 것을 다음 실행이 그 자리에서 치운다
 KEEP_LOGS = 30
@@ -255,6 +256,9 @@ class Turn:
                         self.note("PC 로 못 보냈다 — 여기서 잰다")
                         p = None
                 if p is None:
+                    short = tmpsweep.room_for_full()     # PC 로 보낸 갈래는 이 머신의 자리를 안 쓴다
+                    if short:
+                        raise Unsure(short)
                     p = self.command(self.gate["all"], cwd, timeout)
                 rc, text = p.returncode, (p.stdout or "") + (p.stderr or "")
             except subprocess.TimeoutExpired as e:

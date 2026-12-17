@@ -5,7 +5,7 @@
                      [--commit <sha> [--repo <저장소>]] [--no-visible-change "<이유>"]
 
 성공하면 **리포트 URL 한 줄**을 stdout 에 낸다 — 그 값을 그대로 사용자에게
-건네고(phone-say --link), 이슈 상세의 '결과 리포트' 카드에도 같은 링크가 뜬다.
+건네고(`notify --url`), 이슈 상세의 '결과 리포트' 카드에도 같은 링크가 뜬다.
 
 **diff-report 산출물만 받는다**(이슈 #238) — 손으로 쓴 HTML 은 generator 마커가
 없어 거절된다. diff 가 없는 작업(조사·점검 등)도 `--proof` 로 diff-report 를 거쳐
@@ -169,7 +169,7 @@ def main(argv):
             print(out)
             if files:
                 # 묶음 주소를 함께 낸다 — 링크가 정말 열리는지 바로 curl 로 재 볼 자리.
-                # stdout 은 「리포트 URL 한 줄」 계약이라(phone-say --link "$(…)") stderr 로 낸다.
+                # stdout 은 「리포트 URL 한 줄」 계약이라(`notify --url "$(…)"`) stderr 로 낸다.
                 for rel in issue_report.bundle_links(data_html)[:5] or sorted(files)[:1]:
                     print(f"{out}/a/{urllib.parse.quote(rel)}", file=sys.stderr)
     except urllib.error.HTTPError as e:

@@ -65,7 +65,7 @@ def test_issue_lookup_and_hash(conn, two):
     assert token.startswith("wdc_") and len(token) > 40
     row = conntoken.lookup(conn, token)
     assert row == {"id": tid, "user_id": a, "login": "alice", "label": "타워", "kind": "person",
-                   "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(), "repo": ""}
+                   "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(), "repo": "", "scope": ""}
     assert conntoken.token_hash(token) == row["token_hash"]
     for bad in ("", "wdc_", "wdc_nope", "wde_" + token[4:], token + "x", None):
         assert conntoken.lookup(conn, bad) is None
@@ -78,7 +78,7 @@ def test_plaintext_and_hash_never_listed(conn, two):
     assert [r["label"] for r in rows] == ["노트북"]
     dumped = json.dumps(rows, ensure_ascii=False)
     assert token not in dumped and conntoken.token_hash(token) not in dumped
-    assert set(rows[0]) == {"id", "label", "created", "last_used", "last_version", "revoked_at"}
+    assert set(rows[0]) == {"id", "label", "created", "last_used", "last_version", "revoked_at", "scope"}
     # DB 에도 평문은 없다
     assert token not in "\n".join(conn.iterdump())
 
@@ -103,6 +103,20 @@ def test_ten_live_tokens_per_person(conn, two):
         conntoken.issue(conn, a, "열한째")
     conntoken.revoke(conn, a, ids[0])
     conntoken.issue(conn, a, "자리 났다")
+
+
+def test_ask_scope_token_and_its_cap(conn, two):
+    """요청 토큰(이슈 #20494) — 같은 표에 `scope='ask'` 로 들고 한 사람 열 개 상한을 연결 토큰과 같이 쓴다."""
+    a, _b = two
+    tid, token = conntoken.issue(conn, a, "터미널", scope=conntoken.ASK)
+    assert conntoken.lookup(conn, token)["scope"] == "ask" and conntoken.list_for(conn, a)[0]["scope"] == "ask"
+    for i in range(conntoken.MAX_PER_PERSON - 1):
+        conntoken.issue(conn, a, f"pc{i}")
+    with pytest.raises(conntoken.TooMany):
+        conntoken.issue(conn, a, "열한째", scope=conntoken.ASK)
+    with pytest.raises(ValueError):
+        conntoken.issue(conn, a, "이상한 갈래", scope="admin")
+    assert conntoken.revoke(conn, a, tid) is True and conntoken.lookup(conn, token) is None
 
 
 @pytest.mark.parametrize("label", ["", "   ", "x" * 41])

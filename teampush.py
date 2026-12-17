@@ -11,7 +11,7 @@
 - **요청 짓기는 `build_request` 한 자리다** — 서버 먼저 만들기(판 C 작업 6)와 올리기도 이것을 부른다.
 - **결과.** 2xx → 응답 행을 받기와 같은 넣기(`teamapply`)로 맞추고 임시 행은 바꿔 단다(`renumber_*`). 실패는
   `teamsync.on_http_fail` 이 가른다 — 끊김은 미루고, 거절·다시 받기는 멈추고, 409 `already_answered`·`not_open` 은
-  서버 행으로 덮고(답 경합 알림·로그), 그 밖 4xx 는 그 줄만 `held` 로 막는다. 막힌 줄은 그 행에 기대는 뒤 줄(같은 결정의
+  서버 행으로 덮고(답 경합 알림·로그), 409 `use_ask`(팀원 요청 이슈)는 줄을 접고 그 이슈를 다시 받으며, 그 밖 4xx 는 그 줄만 `held` 로 막는다. 막힌 줄은 그 행에 기대는 뒤 줄(같은 결정의
   답·상태, 같은 첨부의 설명, 같은 리포트의 할 일)만 막는다.
 - **바꿔 달기**는 `teamschema.applying` 안에서 하고 커밋하지 않는다. 디스크 파일 옮기기는 커밋 뒤에 할 일로 돌려준다.
   표지 안에서는 `team_` 트리거가 모두 꺼지므로 바꾼 행의 보낼 칸 줄은 여기서 손으로 고친다.
@@ -374,6 +374,38 @@ def _hold(conn, line, ids, error, body=None):
         _warn(f"#{iid} 막힌 줄의 서버 값을 다시 받지 못했다 — /team 의 「버리고 서버 것으로 맞추기」로 맞춘다")
 
 
+_ASK_TOLD = set()     # 이번 회차에 「안 나갔다」를 알린 요청 이슈 — 답과 그 답 로그 줄이 알림 둘이 되지 않게(`push_once` 가 비운다)
+
+
+def _ask_notice(conn, line):
+    """안 나간 줄을 사람에게 알려야 하나 → 알릴 글(없으면 None). 사람의 답·메모(출처 web 인 로그)·첨부만이다 — 배치·세션이 쓴 줄은 조용하다."""
+    entity = line["entity"]
+    if entity == "decision_answer":
+        return "답이 나가지 않았다 — 팀원 요청 화면에서 답한다"
+    if entity == "log":
+        row = conn.execute("SELECT src_kind FROM issue_log WHERE id=?", (line["row_id"],)).fetchone()
+        if row is None or row["src_kind"] != "web":
+            return None
+    elif entity != "file":
+        return None
+    return "이 글은 나가지 않았다 — 팀원 요청 화면에서 적는다"
+
+
+def _on_use_ask(conn, line, ids, now_s):
+    """409 `use_ask` — 서버가 팀원 요청 이슈의 일반 쓰기를 막았다(이슈 #20494). 줄을 `held` 로 세우지 않고 `done`(error `use_ask`)으로
+    접은 뒤 그 이슈를 다시 받아 로컬 사본을 서버 값으로 돌린다 — 아직 안 올린 줄 때문에 막힌 알림이 울리고 `/team` 에 줄이 남지 않게.
+    사람이 한 일(답·글 칸의 메모·첨부)만 알린다 — 안 나갔으니 요청 화면에서 다시 해야 한다. 한 회차에 이슈마다 한 번이다."""
+    iid = line["issue_id"]
+    said = _ask_notice(conn, line)                # 다시 받기 앞에서 잰다 — 다시 받으면 안 올린 로그 줄이 사라질 수 있다
+    with conn:
+        _mark_done(conn, ids, now_s, "use_ask")
+    if not _refetch_issue(conn, iid):
+        _warn(f"#{iid} 팀원 요청의 서버 값을 다시 받지 못했다 — /team 의 「버리고 서버 것으로 맞추기」로 맞춘다")
+    if said and iid not in _ASK_TOLD:
+        _ASK_TOLD.add(iid)
+        _notify(said, f"#{iid} 의 요청은 팀원 요청 화면에서 다룬다", iid, lane="result", about="", gist=said)
+
+
 def hold_answer(conn, line, ids, code, body):
     """서버의 거절 응답으로 그 줄(묶음)을 막는다(`_hold`) — 오류 글은 `<코드> <이름> <까닭>`."""
     err = body if isinstance(body, dict) else {}
@@ -591,6 +623,9 @@ def send_row(conn, row, *, now=None):
     if (code == 409 and err.get("error") in ("already_answered", "not_open")
             and entity in ("decision_answer", "decision_state") and isinstance(err.get("decision"), dict)):
         return "done" if _on_closed(conn, line, ids, err["decision"], now_s) else "stop"
+    if code == 409 and err.get("error") == "use_ask":
+        _on_use_ask(conn, line, ids, now_s)
+        return "done"
     hold_answer(conn, line, ids, code, body)
     return "held"
 
@@ -650,6 +685,7 @@ def push_once(conn, *, now=None):
     if _paused(conn, now):
         return 0
     sent, now_s, out = 0, teamsync.now_str(now), ""
+    _ASK_TOLD.clear()
     for (iid,) in conn.execute("SELECT DISTINCT issue_id FROM sync_outbox WHERE state IN ('pending','sending')"
                                " AND (next_try='' OR next_try<=?) ORDER BY issue_id", (now_s,)).fetchall():
         blocked = _held_keys(conn, iid)          # 막힌 줄이 기대게 하는 열쇠 — ('decision', id) 등

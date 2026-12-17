@@ -250,6 +250,9 @@ def check():
                    f"chmod 600 {path}"]
     except OSError as e:
         return 1, [f"연결 토큰 파일을 못 읽는다: {path} ({e.strerror or e}) — 파일 주인과 권한(600)을 고쳐라"]
+    if tok.startswith("wda_"):
+        return 1, [f"연결 토큰 파일 {path} 에 요청 토큰(wda_)이 들어 있다 — 요청 토큰은 팀원 요청 전용이다. 포털 {portal} 에서 "
+                   "연결 토큰(wdc_)을 받아 첫 줄에 붙여 넣어라"]
     if not tok.startswith(TOKEN_PREFIX) or tok == TOKEN_PREFIX:
         return 1, [f"연결 토큰 파일 {path} 의 첫 줄이 {TOKEN_PREFIX} 로 시작하는 토큰이 아니다 — 포털 {portal} 에서 새로 "
                    "받아 첫 줄에 그대로 붙여 넣어라"]

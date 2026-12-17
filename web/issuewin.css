@@ -10,6 +10,8 @@
 @media (hover:hover) and (max-width:1179px){
   body:not(.slot,.nochrome)>.iw-pane{bottom:calc(53px + env(safe-area-inset-bottom))}
 }
+/* 칸 하나 꼴 셸의 칸 문서 — 레일 없는 창 폭(web/slot.js 의 표지 `data-wd-menu`)에서 하단 탭 줄을 든다 */
+html[data-wd-solo][data-wd-menu] body.slot>.iw-pane{bottom:calc(53px + env(safe-area-inset-bottom))}
 /* 여는 움직임 — 시간은 스크립트가 `esqFeel.K.leave` 로 `--iw-dur` 에 쓴다(움직임 줄이기면 0 이라 이 클래스가 안 붙는다) */
 .iw-pane.iw-in{animation:iw-in var(--iw-dur,0ms) var(--ease-in,ease-out)}
 @keyframes iw-in{from{transform:translateX(24px);opacity:0}}

@@ -4,7 +4,7 @@
 문항 3), 조각 `GET /issues/made/rows`(같은 쿼리 + `offset`)가 「다음 100건」과 거르기 칸의 서버 맞춤·「다시 받기」를 준다. 캐시와
 30초 자동 갱신은 없다 — 훑는 중 행이 밀리지 않게(상태별 「자동 갱신 없음」과 같은 관용).
 
-주소(문항 5·6·10): `q`(번호 앞자리·제목 낱말) · `state=open|doing|resv|hold|done` · `archived=1`(보관 — 상태가 아니라 기한 칸) ·
+주소(문항 5·6·10): `q`(번호 앞자리·제목 낱말) · `state=open|doing|resv|hold|pend|done` · `archived=1`(보관 — 상태가 아니라 기한 칸) ·
 `report=1` · `from=YYYY-MM-DD` · `order=asc|done` · `offset` · `sel`(가벼운 판 자리 — 뿌리 `data-sel` 로 건넨다).
 
 차례는 셋이다: 최신 번호부터(기본), 오래된 번호부터(`order=asc`), 처리된 순(`order=done`, #2348 판단 79 — 옛 「최근 처리」
@@ -14,6 +14,9 @@
 
 예약(`state=resv`, 이슈 #20018)은 저장된 상태가 아니라 사슬 판정이다. 열린 이슈만 한 번 재어(`issues.reserved_turns`) 번호 묶음을
 조회에 넘기고, 행과 가벼운 판은 그 갈래의 낱말(「예약 12-13」)을 상태 자리에 쓴다. 진행·대기·보류 칸에는 예약 이슈가 안 선다.
+
+「닫힘 · 일 아직」(`state=pend`, 이슈 #20270)도 저장된 상태가 아니다. 닫혔는데 이어 생긴 이슈가 열려 일이 안 끝난 처음 이슈를 일 색인에서
+골라(`workspan.pending_ids`) 조회에 넘기고, 「끝남」 칸에는 그 이슈가 안 선다.
 
 - `render_page(qs)` — 쪽. 도구줄(`flow_view.toolbar("made")`) 아래 몸통 뿌리 `[data-pane=made]`.
 - `render_rows(qs)` — 조각. `offset` 이 0 이면 몸통 뿌리째(거르기 칸 맞춤·다시 받기), 0 보다 크면 덧붙일 행 덩이
@@ -43,6 +46,7 @@ STATE = {"doing": ("진행", "progress_activity", "mv-acc"),
          "resv": ("예약", "event", "mv-acc"),
          "open": ("대기", "schedule", "mv-mut"),
          "hold": ("보류", "pause_circle", "mv-mut"),
+         "pend": (workspan.PILL_CLOSED_PENDING, "schedule", "mv-mut"),     # 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20134 판단 44·50)
          "done": ("끝남", "check_circle", "mv-ok"),
          "arch": ("보관", "inventory_2", "mv-mut")}
 CHIPS = (("", "전체"), *((k, STATE[k][0]) for k in tracker.MADE_STATES))
@@ -95,16 +99,17 @@ def fetch(p, *, today=None):
         # 일 요약(이슈 #20134 판단 46) — 행의 `data-first`·거르기 칸 아래 한 줄·거르기 SQL 의 처음 번호 맞춤이 같은 색인 하나(한 요청에 한 번).
         # 이슈 둘 이상인 일만 든다. 못 읽으면 일 없이 그린다
         works = workspan.safe_index(conn, "made_view.fetch")
+        pend = workspan.pending_ids(works)
         got = tracker.made_rows(conn, q=p["q"], state=p["st"] if p["st"] != "arch" else None,
                                 archived=p["st"] == "arch", report=p["report"], frm=p["from"] or None,
-                                order=p["order"], offset=p["offset"], limit=PAGE, today=today, resv=turns, works=works,
+                                order=p["order"], offset=p["offset"], limit=PAGE, today=today, resv=turns, pend=pend, works=works,
                                 ids=repos.scope_ids(conn, sc))
         # 정리 칸(이슈 #20179 판 5 작업 2) — 꼬리의 제안·어긋남 글, 「안 정함」 범위의 어긋남 절 행. 못 읽으면 빠진다
         got["repo"] = flow_view.repo_ctx(conn)
         mis = []
         if sc == "" and got["repo"] and got["repo"]["mis_ids"] and not p["offset"] and not p["q"] \
                 and not (p["st"] or p["report"] or p["from"]):
-            mis = tracker.made_rows(conn, order="desc", limit=PAGE, today=today, resv=turns, works=works,
+            mis = tracker.made_rows(conn, order="desc", limit=PAGE, today=today, resv=turns, pend=pend, works=works,
                                     ids=set(got["repo"]["mis_ids"]))["rows"]
     finally:
         conn.close()
@@ -118,11 +123,8 @@ def fetch(p, *, today=None):
 
 
 def state_of(r):
-    """행이나 판 dict → (낱말, 아이콘, 색 class). 예약은 사슬 판정의 낱말(`word` — 「예약 12-13」)이 이름을 대신한다.
-    닫혔는데 일이 안 끝난 처음 이슈는 「끝남」 대신 「닫힘 · 일 아직」·기다림 시계·흐린 글이다(이슈 #20134 판단 44·50 — 표 밖 자리 대조에서 찾았다)."""
+    """행이나 판 dict → (낱말, 아이콘, 색 class). 예약은 사슬 판정의 낱말(`word` — 「예약 12-13」)이 이름을 대신한다."""
     word, icon, cls = STATE[r["st"]]
-    if r["st"] == "done" and (r.get("pending") or (r.get("work") and workspan.pill_word(r["work"], r["id"]))):
-        return workspan.PILL_CLOSED_PENDING, "schedule", "mv-mut"
     return r.get("word") or word, icon, cls
 
 
@@ -170,7 +172,7 @@ def tail(r, today, *, done=False):
         if r.get("reports"):
             parts.append(f'리포트 {int(r["reports"])}')
         return " · ".join(parts)
-    if r["st"] == "done":
+    if r["st"] in ("done", "pend"):
         end = r.get("end_kind") or ""
         w = " ".join(x for x in (when(r.get("done_at"), today), "" if end in _END_QUIET else end) if x)
         if w:
@@ -201,10 +203,12 @@ def row_html(r, today, *, done=False):
     iid = int(r["id"])
     word, icon, cls = state_of(r)
     end = r.get("end_kind") or ""
-    done_at = when(r.get("done_at"), today) if r["st"] == "done" else ""
+    done_at = when(r.get("done_at"), today) if r["st"] in ("done", "pend") else ""
     dtip = ui.tip(end) if done_at and end not in _END_QUIET else ""
     if done:
         done_at, dtip = proc_at(r), ""
+    elif done_at and r["st"] == "pend":
+        done_at = f'{PROC_WORD["close"]} {done_at}'       # 열 머리가 「끝난 때」라 이슈가 닫힌 시각임을 말한다(이슈 #20270)
     day = row_day(r, done)
     note = r.get("_repo_note")
     t2 = " · ".join(x for x in (note, tail(r, today, done=done)) if x)         # 정리 칸 글이 둘째 줄 앞에 선다(이슈 #20179 판 5)
@@ -261,7 +265,7 @@ def _chip(p, key, name, n):
 
 
 def filters_html(p, chips, today):
-    """거르기 줄(판단 13·38) — 1180px 이상은 상태 칩 일곱(수 포함), 그 아래는 고르기 칸(`select`) 하나. 옆에 「리포트 있음」,
+    """거르기 줄(판단 13·38) — 1180px 이상은 상태 칩 여덟(수 포함), 그 아래는 고르기 칸(`select`) 하나. 옆에 「리포트 있음」,
     끝에 「날짜로 가기」(기기 날짜 고르기 → `from=`). 칩 수는 `q`·`from` 만 건 수다(`tracker.made_rows`). 링크와 칸 값은
     거르기 글을 싣고 `data-keepq` 를 달아 치는 동안 `issuefind.js` 가 글을 고친다."""
     count = {"": chips["all"], **{k: chips[k] for k in tracker.MADE_STATES}}
@@ -418,8 +422,8 @@ def _peek_status(d, today):
     if wait:
         parts.append(f'<b class="mv-wrn">결정 답 기다림 {wait}</b>')
     end = d.get("end_kind") or ""
-    if d["st"] == "done" and d.get("done_at"):
-        parts.append(ui.esc(when(d["done_at"], today) + (" 닫힘" if d.get("pending") else " 끝남") + ("" if end in _END_QUIET else " · " + end)))
+    if d["st"] in ("done", "pend") and d.get("done_at"):
+        parts.append(ui.esc(when(d["done_at"], today) + (" 닫힘" if d["st"] == "pend" else " 끝남") + ("" if end in _END_QUIET else " · " + end)))
     elif d["st"] == "doing" and d.get("started_at"):
         parts.append(ui.esc(when(d["started_at"], today) + " 시작"))
     elif d["st"] == "arch" and d.get("archived_until"):
@@ -472,8 +476,8 @@ def render_peek(iid, *, today=None):
             turn = issues.reserved_turns(conn, iid=int(iid)).get(int(iid)) if d else None
             if turn:
                 d.update(st="resv", word=turn["word"])
-            elif d and d["st"] == "done":
-                d["pending"] = workspan.pending_word(conn, int(iid))      # 이슈 한 건 — 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20134 판단 44·50)
+            elif d and d["st"] == "done" and workspan.pending_word(conn, int(iid)):
+                d["st"] = "pend"      # 이슈 한 건 — 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20134 판단 44·50)
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 판 하나만 접는다(목록은 산다)

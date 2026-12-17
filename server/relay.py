@@ -615,10 +615,12 @@ def grant(conn, user_id, token_id):
     """`user_id` 의 살아 있는 토큰 `token_id` 로 허용 행을 쓴다 → 행이 바뀌었나. 남의 토큰·폐기된 토큰·없는 토큰은
     `ValueError`. 다른 토큰으로 바뀌면 옛 토큰의 산 연결을 닫는다(커밋 뒤)."""
     with db.tx(conn):
-        tok = conn.execute("SELECT t.label, u.github_login AS login FROM conn_token t JOIN user u ON u.id=t.user_id"
+        tok = conn.execute("SELECT t.label, t.scope, u.github_login AS login FROM conn_token t JOIN user u ON u.id=t.user_id"
                            " WHERE t.id=? AND t.user_id=? AND t.revoked_at=''", (token_id, user_id)).fetchone()
         if tok is None:
             raise ValueError(f"허용할 수 있는 내 토큰이 아니다: {token_id}")
+        if tok["scope"] == conntoken.ASK:
+            raise ValueError(f"요청 토큰은 「도메인으로 열기」를 허용할 수 없다: {token_id}")
         before = grant_of(conn, user_id)
         changed = before != token_id
         if changed:
@@ -796,7 +798,7 @@ def _admit(req):
         if who is None:
             raise _Deny(401, "unauthorized", "연결 토큰이 없거나 폐기됐다")
         conntoken.touch(conn, who["id"], req.headers.get(version_gate.HEADER) or "")
-        if grant_of(conn, who["user_id"]) != who["id"]:
+        if who["scope"] == conntoken.ASK or grant_of(conn, who["user_id"]) != who["id"]:      # 요청 토큰은 허용 행이 있어도 안 받는다
             raise _Deny(403, "relay_not_allowed", "포털에서 이 PC 의 「도메인으로 열기」를 허용하지 않았다",
                         portal=conf.public_url() + "/token")
         hit = version_gate.check(req.headers, app.version_pair(), settings.get(conn, "team.version_lag"))

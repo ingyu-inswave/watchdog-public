@@ -7,7 +7,8 @@
 표지는 직접 주소와 사외 길 모두 주소의 `desk=1` 하나다(이슈 #20219 — 옛 쿠키 `wd_desk` 는 읽지 않는다). 부트(`web/deskboot.js`)가 창 꼴을 보고
 그 주소로 갈아타고, 셸은 위층 주소에 `desk=1` 을 늘 달아 새로 읽어도 돌아온다.
 
-켬끔은 DB 의 설정 하나다(`desk.window`, 이슈 #20433) — 한 화면씩이면 셸도 부트도 내지 않는다.
+켬끔은 DB 의 설정 하나다(`desk.window`, 이슈 #20433) — 셸과 부트는 두 값 모두 같은 조건으로 내고, 설정은 셸의 꼴만 가른다:
+`tabs` 는 탭 줄·상태 표시줄이 있는 셸, `single`(한 화면씩)은 보이는 칸 하나만 있는 셸(`render_shell(solo=True)`, 몸의 `data-desk-solo`)이다.
 """
 import json
 import re
@@ -91,6 +92,11 @@ def _gate(method, path, query, headers, own=False):
     return own or screen_key(path, [p for p, _l, _i in menu_rows()]) is not None
 
 
+# 셸을 아예 안 내는 모듈 값 — 시험(루트 `conftest.py`)과 사본 콘솔(`tests/live/flow_copy_console.py` 의 `plain`)만 세우고 제품 코드는 세우지 않는다.
+# 셸이 두 설정 모두에 서므로 설정값만으로는 화면을 맨몸으로 받는 시험을 못 지키기 때문이다.
+PLAIN = False
+
+
 def wants_shell(method, path, query, headers):
     """이 요청에 셸 문서를 낼까(2절 「켜지는 곳」의 서버 몫) — `GET` · `Sec-Fetch-Dest: document` · 질의 `desk=1`(켬 표지, 두 길 모두) ·
     `Sec-CH-UA-Mobile: ?0` · 질의에 `chrome=0`·`wdslot=1`·`desk=0` 없음 · 격리 문서 아님.
@@ -98,15 +104,15 @@ def wants_shell(method, path, query, headers):
     새로 읽을 때(F5, 배포 뒤 셸이 스스로) 셸이 돌아오므로 화면 열쇠는 보지 않는다.
     표 주소로 온 사외 요청(격리 문서·손님)은 부르는 쪽(`console._do_get`)이 여기까지 보내지 않는다.
     `path` 는 접두 뗀 앱 경로, `query` 는 `parse_qs` 꼴(값 목록) 또는 값 하나짜리 dict.
-    설정 「창을 여는 꼴」(`desk.window`, 이슈 #20433)이 한 화면씩이면 늘 거짓이다 — 주소에 남은 `desk=1` 도 지금 화면으로 열린다."""
-    return ui.desk_window() == "tabs" and _flag(query, OFF_PARAM, "1") and _gate(method, path, query, headers, own=True)
+    설정 「창을 여는 꼴」(`desk.window`)은 보지 않는다 — 두 값 모두 셸이 서고 꼴만 갈린다. `PLAIN` 이 참이면 늘 거짓이다."""
+    return not PLAIN and _flag(query, OFF_PARAM, "1") and _gate(method, path, query, headers, own=True)
 
 
 def boot_wanted(method, path, query, headers):
     """첫 진입 갈아타기 부트(`web/deskboot.js`)를 실을까(판단 35) — 셸 조건 가운데 주소의 `desk=1` 만 아직 없는 요청: 문서 이동 · `?0` ·
     패널·칸·끔 질의 없음 · 화면 열쇠 있음. 부트가 창 꼴을 보고 `desk=1` 주소로 갈아타면 `wants_shell` 이 선다. 질의에 `desk=1` 이 이미 있는
-    문서(셸이 섰거나 `_gate` 가 막았다)에는 싣지 않는다 — 끝없는 갈아타기를 막는다. 설정이 한 화면씩이면 싣지 않는다."""
-    return ui.desk_window() == "tabs" and _gate(method, path, query, headers) and not _flag(query, OFF_PARAM, "1")
+    문서(셸이 섰거나 `_gate` 가 막았다)에는 싣지 않는다 — 끝없는 갈아타기를 막는다. 설정은 보지 않고, `PLAIN` 이 참이면 싣지 않는다."""
+    return not PLAIN and _gate(method, path, query, headers) and not _flag(query, OFF_PARAM, "1")
 
 
 # 상태 표시줄의 갈래 → (탭 이름, 줄의 칸). 칸과 판의 글은 `statusbar.py` 가 짓고 셸이 받아 끼운다(`web/statusbar.js`).
@@ -195,11 +201,16 @@ def warm_window(conn=None):
     return True
 
 
-def render_shell(target, *, stamp=None, keep=False):
+def render_shell(target, *, stamp=None, keep=False, solo=None):
     """셸 문서 — 머리(manifest·`shell.css`·`desk.css`·`desk.js`·내비 접기 부트)와 몸(레일·FAB·빈 칸 줄·빈 칸 자리·값 없는 상태 표시줄).
     화면 몸통은 그리지 않는다 — 첫 칸은 셸 JS 가 `target`(접두 뗀 앱 주소, 질의 포함)을 칸 모드로 연다.
     `stamp` 는 그릴 때의 (기동 id, 변경 번호) — 안 주면 `changes.stamp()`. `keep` 은 도메인 길(사외 길)이다 — 로그인 풀림 감시와
-    manifest 쿠키 싣기를 한다."""
+    manifest 쿠키 싣기를 한다.
+    `solo` 는 칸 하나 꼴(설정 「한 화면씩」)이다 — 안 주면 설정을 따른다(`ui.desk_window() == "single"`). 몸에 `data-desk-solo` 를 달고, 탭 줄은 감춘 채 세우며
+    칸 줄 끝 조수 단추와 상태 표시줄(뼈대·스크립트·CSS)은 그리지 않는다. 조수 창과 그 스크립트, 따로 창 부품은 그대로 싣는다.
+    `solo=False` 의 글자는 탭 꼴 그대로다."""
+    if solo is None:
+        solo = ui.desk_window() == "single"
     f_boot, f_seq = stamp if stamp is not None else changes.stamp()
     light, dark = ui.THEME_COLORS
     mine = ui.folded()
@@ -220,7 +231,11 @@ def render_shell(target, *, stamp=None, keep=False):
     body_attr = (f' data-desk-target="{ui.esc(target)}" data-desk-menu="{ui.esc(menu)}"'
                  f' data-fresh-seq="{int(f_seq)}" data-fresh-boot="{ui.esc(f_boot)}"'
                  # 따로 창 크기(이슈 #20297) — 탭 메뉴 「창으로 떼기」가 `web/popout.js` 로 여는 창의 크기
-                 f' data-popout-size="{ui.esc(ui.popout_size())}"' + (" data-desk-keep" if keep else ""))
+                 f' data-popout-size="{ui.esc(ui.popout_size())}"' + (" data-desk-keep" if keep else "") + (" data-desk-solo" if solo else ""))
+    bar_css = "" if solo else f'<link rel="stylesheet" href="{ui.addr(ui.STATUSBAR_CSS_URL)}">'
+    bar_js = "" if solo else f'<script src="{ui.addr(ui.STATUSBAR_JS_URL)}"></script>'
+    # 칸 하나 꼴은 지금 화면처럼 서랍·빠른 액션이 Esc 로 닫히고 접힌 레일에 이름이 뜬다 — 그 둘은 셸 문서의 것이라 칸의 스크립트가 못 한다
+    rail_js = f'<script src="{ui.addr(ui.RAILKEYS_JS_URL)}"></script>' if solo else ""
     return (f'<!doctype html>{html_tag}<meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">{view.boot_script()}'
             f'{ui.base_head()}<title>{ui.esc(ui.brand())}</title>'
@@ -231,9 +246,9 @@ def render_shell(target, *, stamp=None, keep=False):
             f'<script src="{ui.addr(ui.NAVFOLD_BOOT_URL)}"></script>{team_boot}{note_js}'
             f'<link rel="stylesheet" href="{ui.addr(ui.shell_css_url())}">{team_css}'
             f'<link rel="stylesheet" href="{ui.addr(ui.DESK_CSS_URL)}">'
-            f'<link rel="stylesheet" href="{ui.addr(ui.STATUSBAR_CSS_URL)}">{note_css}'
+            f'{bar_css}{note_css}'
             # 표시줄 스크립트는 desk.js 뒤다 — `wdDesk.front()` 가 선 뒤에 뜬다
-            f'<script src="{ui.addr(ui.DESK_JS_URL)}"></script><script src="{ui.addr(ui.STATUSBAR_JS_URL)}"></script>'
+            f'<script src="{ui.addr(ui.DESK_JS_URL)}"></script>{bar_js}'
             # 조수(이슈 #20111 판 3) — 상태·누름 공용 스크립트. 셸 문서에서는 누름이 조수 창을 여닫고, 칸 문서의 누름은 셸(`wdDesk.sec`)로 넘어온다
             f'<script src="{ui.addr(ui.SECRETARY_JS_URL)}"></script>'
             # 조수 창(이슈 #20243 작업 7) — 공용 스크립트 뒤. 창 뼈대(`#secwin`)는 아래 격자 여섯째 열에 감춘 채 선다
@@ -246,10 +261,10 @@ def render_shell(target, *, stamp=None, keep=False):
             # 지금 드로어를 연다(판단 18).
             f'<body class="desk"{body_attr}><div class="deskapp" id="desk-app">{ui.TOGGLES}{ui.fab_html()}{ui.drawer("")}'
             f'<label class="deskmenu" for="mtog" aria-label="메뉴" title="메뉴">{ui.icon("menu")}</label>'
-            f'<div role="tablist" id="desk-strip" aria-label="칸"></div>{sec_button()}'
-            f'{bars}<main id="desk-slots"></main><aside id="secwin" class="secwin" hidden></aside>{bar_html()}</div>'
+            f'<div role="tablist" id="desk-strip" aria-label="칸"{" hidden" if solo else ""}></div>{"" if solo else sec_button()}'
+            f'{bars}<main id="desk-slots"></main><aside id="secwin" class="secwin" hidden></aside>{"" if solo else bar_html()}</div>'
             # 보기 값 저장소(이슈 #20317 작업 3) — 셸 문서의 뿌리도 다른 창(칸·따로 창)이 바꾼 값을 따른다. 몸 끝이라 토큰 자리가 다 선 뒤다
-            f'<script src="{ui.addr(ui.VIEW_JS_URL)}"></script>{team_js}</body></html>')
+            f'<script src="{ui.addr(ui.VIEW_JS_URL)}"></script>{team_js}{rail_js}</body></html>')
 
 
 def sec_button():

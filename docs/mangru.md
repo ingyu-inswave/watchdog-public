@@ -115,7 +115,7 @@ ext 를 되살릴 일이 생기면, 업스트림과의 접점은 server.ts handl
 `up-to-date` 를 찍고 끝난다. 업스트림 캐시는 `~/.cache/mangru-upstream` 이고, 없으면 자동으로 클론한다.
 
 스크립트는 새 squash 커밋을 만들어 merge 하고, 빌드와 테스트를 거쳐 `mangru-serve` 를 재기동한다. 충돌,
-더티 트리, 빌드 실패는 phone-say 알림으로 알린다. 실패한 갱신은 스스로 멈춘다. merge 충돌이면
+더티 트리, 빌드 실패는 관제소 알림(`watchdog notify --kind alert`)으로 알린다. 실패한 갱신은 스스로 멈춘다. merge 충돌이면
 `merge --abort` 로 물리고, 빌드나 테스트가 실패하면 서비스는 이전 dist 로 계속 뜬다.
 
 적용 확인은 스크립트 끝 줄 `갱신 완료 — upstream …` 과

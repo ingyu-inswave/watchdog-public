@@ -38,6 +38,7 @@ SCOPES = {
     "issue.tags": "team", "issue.channel": "team",
     "steward.mode": "team", "steward.daily_cap": "team", "steward.focus": "team",
     "dispose.on": "team", "dispose.daily_cap": "team", "dispose.issue_cap": "team", "dispose.sample_k": "team",
+    "tmpsweep.pytest_hours": "team", "tmpsweep.days": "team", "tmpsweep.pressure_pct": "team", "tmpsweep.pressure_days": "team",
     "rules.claude_md_limit": "team", "rules.near_ratio": "team", "rules.memory_index_target": "team",
     "rules.fix_launch": "team",
     "update.auto_check": "team", "update.check_every": "team",

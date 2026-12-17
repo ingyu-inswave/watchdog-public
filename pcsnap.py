@@ -157,7 +157,11 @@ def _write_tree(worktree, git_dir, real_index, base_env, warnings):
     index_env = dict(base_env, GIT_INDEX_FILE=index)
     try:
         if os.path.exists(real_index):
+            # 복사 전의 시각을 그대로 준다 — git 은 index 보다 오래된 파일은 stat 만 보고 안 바뀌었다고 여긴다. 복사한 시각이
+            # 찍히면 index 를 쓴 그 초에 같은 크기로 고친 파일을 놓친다(이슈 #20354).
+            st = os.stat(real_index)
             shutil.copyfile(real_index, index)
+            os.utime(index, ns=(st.st_atime_ns, st.st_mtime_ns))
         else:
             _git(worktree, ["read-tree", "HEAD"], index_env)
         _git(worktree, ["add", "-A", "--", "."] + list(EXCLUDE_PATHSPECS), index_env)

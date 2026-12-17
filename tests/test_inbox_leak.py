@@ -299,6 +299,8 @@ def test_no_new_raw_list_queries():
         # 아니라 참조 무결성 집계라 조각(kind='idea')도 세야 한다 — 뷰로 세면 조각만 가리키는 사람이 지워져 아이디가
         # 허공을 가리킨다. 정확성은 `test_server_auth.py::test_delete_blockers_count_idea_fragments` 가 지킨다.
         ("tools/watchdog/server/people_srv.py", "delete_blockers"),
+        # 팀원 요청의 받은 것·보낸 것 — `ask` 행이 있는 이슈만 물려 읽어 인박스 글이 낄 자리가 없다(이슈 #20494)
+        ("tools/watchdog/server/asks.py", "box_rows"),
         # 이슈 #20134 판 2 — 옛 행 `from_id` 채우기 계획. 목록 화면이 아니라 채우기의 모집단이라 뷰가 가리는 조각 꼴 행도 봐야
         # 한다(처음 쪽이 조각인지 가려내는 일이 이 질의의 몫이고, 만들 때 규칙 `tracker._resolve_from` 도 표를 직접 본다).
         # 정확성은 `test_workspan_backfill.py::test_backfill_skips_parent_and_hub` 가 지킨다.

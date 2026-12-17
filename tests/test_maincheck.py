@@ -398,6 +398,28 @@ def test_pc_run_infra_falls_back_to_one_local_run(repo, cli, tmp_path, monkeypat
     assert [ln.split()[0] for ln in w.ran()][:2] == ["pc-run", "gate"]
 
 
+def test_short_temp_place_is_unsure_not_red(world, cli, monkeypatch, capsys):
+    """이슈 #20354 — 임시 자리가 모자라면 전체 시험을 돌지 않고 못 쟀다고 적는다. 자리가 나면 다음 차례가 잰다."""
+    short = ["임시 자리가 없다"]
+    monkeypatch.setattr(maincheck.tmpsweep, "room_for_full", lambda: short[0])
+    assert [world.check() for _ in range(3)] == [0, 0, 2]
+    assert world.ran() == [] and cli.calls == [] and "last" not in world.saved()
+    assert "못 쟀다(3번째 잇달아) — 임시 자리가 없다" in capsys.readouterr().out
+    short[0] = ""
+    assert world.check() == 0 and world.saved()["last"]["verdict"] == "green"
+
+
+@pytest.mark.parametrize("infra", ["", "1"])
+def test_temp_place_is_measured_only_when_the_test_runs_here(repo, cli, tmp_path, monkeypatch, infra):
+    """PC 로 보낸 갈래는 재지 않고, PC 에 못 보내 여기서 돌 때는 잰다."""
+    w = _pc_world(repo, cli, tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr(maincheck.tmpsweep, "room_for_full", lambda: asked.append(1) or "")
+    if infra:
+        monkeypatch.setenv("FAKE_PCRUN_69", infra)
+    assert w.check() == 0 and w.ran()[0].startswith("pc-run") and len(asked) == bool(infra)
+
+
 def test_pcrun_argv_follows_the_kind_not_gate_remote():
     gate = {"all": ["bin/claude-test", "--here", "--no-stop"], "all_kind": "claude-test"}
     assert maincheck._pcrun_argv(gate, "0123456789abcdef") == [

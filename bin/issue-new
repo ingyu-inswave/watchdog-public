@@ -12,7 +12,7 @@
 
 성공하면 **이슈 번호와 URL 한 줄**을 stdout 에 낸다(`#<번호> <URL>`) — 그
 값을 그대로 다음 단계에 넘기면 된다(`issue-log`·`issue-report` 의 인자,
-`phone-say --link` 의 URL).
+`notify --url` 의 주소).
 `--now` 없이 등록하면 stderr 에 띄우는 명령(`issue-launch <번호>`)을 한 줄 낸다(이슈 #1284).
 
 **이 세션이 직접 할 일이면 `--attach` 를 붙여라**(이슈 #2123). 이 명령은 남이 할 일을 등록하는 길이라

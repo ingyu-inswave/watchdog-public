@@ -22,7 +22,7 @@ import datetime as _dt
 import math
 import re
 
-from server import api, db, people_srv, settings
+from server import api, asks, db, people_srv, settings
 from server.app import ApiError
 
 VIS_KEY = "usage.visibility"
@@ -170,6 +170,10 @@ def get_usage(ctx):
         " d.inp, d.cw, d.cr, d.out, d.usd, d.n, d.lost FROM usage_day d JOIN user u ON u.id = d.user_id"
         " WHERE u.kind='person' AND u.disabled=0 AND d.date >= ? AND d.date < ? ORDER BY d.date, u.github_login",
         (since.isoformat(), until.isoformat()))]
+    hidden = asks.hidden_ids(conn, who.login)
+    for r in rows:
+        if r["issue"] in hidden:         # 못 보는 요청의 번호는 안 보인다 — 쓴 몫은 「이슈 없음」으로 남아 합계가 맞다
+            r["issue"] = None
     cut = mid.isoformat()
     now_in = {r["login"] for r in rows if r["date"] >= cut}
     before_in = {r["login"] for r in rows if r["date"] < cut}

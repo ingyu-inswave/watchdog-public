@@ -196,7 +196,8 @@ def test_screen_is_the_same_but_for_the_note(dom):
 
 
 def test_shell_has_the_note_once_and_drops_its_own_query(dom, srv):
-    ui.set_desk_window("tabs")          # 셸을 잰다 — 시험의 기본은 한 화면씩(루트 conftest `_plain_window`)
+    ui.set_desk_window("tabs")          # 셸을 잰다 — 시험의 기본은 셸 없음(루트 conftest `_plain_window`)
+    desk.PLAIN = False                  # conftest 가 시험이 끝나면 되돌린다
     with LiveConsole() as lc:
         on = DESKTOP          # 켬 표지는 주소의 `desk=1` 이다(이슈 #20219)
         assert "desk-bars" not in lc.request("GET", "/issues", on)[2]

@@ -117,7 +117,9 @@
 
   if (typeof document === 'undefined' || W.wdScreenSend) return;
   var D = document, H = D.documentElement, WDB = W.WD_BASE || '';
-  var SLOT = W.__wdDeskAdopted ? W.frameElement.getAttribute('data-id') : '', KEY = 'wd-ss-draft' + (SLOT ? ':' + SLOT : '');
+  /* 칸 하나 꼴 셸의 칸이면 열쇠에 `s` 를 붙인다 — 같은 창에서 설정을 바꾸면 두 꼴의 칸 번호(t1)가 겹쳐 서로의 초안을 보고 지운다(web/desk.js `draftKey`) */
+  function soloShell() { try { return !!(W.parent && W.parent !== W && W.parent.wdDesk && W.parent.wdDesk.solo); } catch (e) { return false; } }
+  var SLOT = W.__wdDeskAdopted ? W.frameElement.getAttribute('data-id') : '', KEY = 'wd-ss-draft' + (SLOT ? ':' + (soloShell() ? 's' : '') + SLOT : '');
   /* 목록을 못 읽었을 때 남는 보낼 곳 — 새 이슈 하나. 관제소 저장소 키를 몰라 저장소를 안 싣고, 그러면 서버가 등록의 기본 태그로 저장소를
      정한다. 못 정하면 「안 정함」으로 만들고 띄우기는 거절한다.
      그 저장소의 이슈가 팀 이슈가 되는지도 모른다(`new_team` null) */

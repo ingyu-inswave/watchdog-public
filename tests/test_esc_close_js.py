@@ -1,4 +1,4 @@
-"""Esc 닫기(이슈 #780 3j)의 행동 — web/fab.js 와 web/tray.js.
+"""Esc 닫기(이슈 #780 3j)의 행동 — web/layerkeys.js 와 web/tray.js.
 
 test_kbd_repairs.py 의 글자 그물은 의도를 적어 두는 자리이고, 행동을 깨고 글자만 남기는
 변이(소비를 빼거나 순서를 바꾸는 것)는 거기서 살아남는다. 여기서는 node 위에서 가짜 DOM 으로
@@ -19,7 +19,7 @@ import ui
 # 네 스크립트(rowmenu·peek·fab·tray)가 같이 쓰는 「글을 쓰는 칸」 목록 — 한 벌이어야 한다.
 WRITE = ("input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),"
          "textarea,select,[contenteditable]")
-# 화면 고유의 창이 떠 있을 때 그 창을 잡는 표준 선택자 — fab.js 는 이 셋을 한 목록으로 묻는다.
+# 화면 고유의 창이 떠 있을 때 그 창을 잡는 표준 선택자 — layerkeys.js 는 이 셋을 한 목록으로 묻는다.
 WINDOW_SEL = {"rowmenu": "details.rowmenu[open]", "peek": "body>.card.peek",
               "tray": "#codetray .traybody"}
 
@@ -52,7 +52,7 @@ function esc(o){
 """
 
 _FAB = _COMMON + r"""
-// fab.js 가 만지는 것만: 체크박스 둘, 글쓰기 칸 판정, 화면 고유 창 판정, keydown 등록.
+// layerkeys.js 가 만지는 것만: 체크박스 둘, 글쓰기 칸 판정, 화면 고유 창 판정, keydown 등록.
 // 글쓰기 칸·화면 고유의 창 판정은 받은 선택자를 본다 — 표준 선택자와 다르면 「아니다」.
 function boot(o){
   o = o || {};
@@ -122,7 +122,7 @@ _P = '{"preventScroll":true}'
 def test_fab_esc_closes_drawer_first_then_dial_one_at_a_time_and_returns_focus():
     """서랍은 어두운 스크림과 함께 다이얼 위에 뜬다(ui.py 의 층 순서) — 함께 열려 있으면 덮는 쪽인
     서랍이 먼저 닫힌다(판정 T10-d). 하나만 열린 상태의 동작은 그대로다."""
-    got = _node(_script(_FAB, ui.FAB_JS, r"""
+    got = _node(_script(_FAB, ui.LAYERKEYS_JS, r"""
 var W = boot({fab: 1, mtog: 1}), out = {both: []};
 for (var i = 0; i < 3; i++){ var e = W.fire(); out.both.push({calls: e.calls, state: W.state()}); }
 W = boot({fab: 1}); e = W.fire(); out.dial_only = {calls: e.calls, state: W.state()};
@@ -140,7 +140,7 @@ console.log(JSON.stringify(out));
 
 
 def test_fab_esc_yields_to_consumed_events_screen_windows_and_writing_fields():
-    got = _node(_script(_FAB, ui.FAB_JS, r"""
+    got = _node(_script(_FAB, ui.LAYERKEYS_JS, r"""
 var cases = {
   consumed: [{fab: 1, mtog: 1}, {defaultPrevented: true}],      // 앞선 처리기(행 메뉴·바구니·작은 창)가 이미 닫았다
   window_rowmenu: [{fab: 1, mtog: 1, window: 'rowmenu'}, {}],   // 화면 고유의 창이 떠 있다 — 창마다 표준 선택자로
@@ -239,12 +239,12 @@ def test_esc_selectors_and_write_list_match_the_scripts_that_create_those_things
     # 바구니: tray.js 가 `#codetray` 안에 `.traybody` 를 그린다
     assert "document.getElementById('codetray')" in ui.TRAY_JS and '<div class="traybody">' in ui.TRAY_JS
     assert WINDOW_SEL["tray"] == "#codetray .traybody"
-    for name, js in (("rowmenu", ui.ROWMENU_JS), ("peek", ui.PEEK_JS), ("fab", ui.FAB_JS), ("tray", ui.TRAY_JS)):
+    for name, js in (("rowmenu", ui.ROWMENU_JS), ("peek", ui.PEEK_JS), ("fab", ui.LAYERKEYS_JS), ("tray", ui.TRAY_JS)):
         assert f"var WRITE='{WRITE}';" in js, name
 
 
 # ── 좁은 폭 서랍의 Tab 가두기(#953) ──────────────────────────────────────────
-# fab.js 가 만지는 것만: #mtog, `aside.drawer` 안 조작 요소(보이는 것만 센다), `.scrim` 의 계산된 display
+# layerkeys.js 가 만지는 것만: #mtog, `aside.drawer` 안 조작 요소(보이는 것만 센다), `.scrim` 의 계산된 display
 # (1180px+ 레일이면 none — 모달이 아니다), 열린 dialog(팔레트) 판정. 서랍 끝에 숨은 항목(`.dfold` 는 좁은 폭에서
 # display:none)을 하나 둬서, 그걸 「끝」으로 치면 마지막 보이는 항목에서 Tab 이 서랍 밖으로 샌다.
 _TRAP = r"""
@@ -282,7 +282,7 @@ function boot(o){
 
 
 def test_drawer_traps_tab_only_at_its_ends_while_it_is_a_modal():
-    got = _node(_TRAP.replace("__SRC__", json.dumps(ui.FAB_JS)) + r"""
+    got = _node(_TRAP.replace("__SRC__", json.dumps(ui.LAYERKEYS_JS)) + r"""
 var S = {shiftKey: true}, cases = {
   from_toggle: [{open: 1, at: 'mtog'}, {}],              // 연 직후 — 첫 Tab 은 서랍 첫 항목(종전엔 #fabtog)
   from_toggle_back: [{open: 1, at: 'mtog'}, S],

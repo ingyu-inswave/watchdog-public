@@ -95,7 +95,7 @@ def test_no_reserved_section_when_there_is_none(monkeypatch):
 def test_state_filters_leave_reserved_issues_to_the_reserved_chip(ids):
     h = _page(state="resv")
     assert [int(x) for x in re.findall(r'data-key="issue-(\d+)"', h)] == [ids["held"], ids["late"]]
-    assert re.findall(r'href="/issues\?state=(\w+)"', h)[:5] == ["open", "doing", "resv", "hold", "done"]
+    assert re.findall(r'href="/issues\?state=(\w+)"', h)[:6] == ["open", "doing", "resv", "hold", "pend", "done"]
     held = _page(state="hold")
     assert f'issue-{ids["held"]}"' not in held and f'issue-{ids["mine"]}"' in held
     assert f'issue-{ids["late"]}"' not in _page(state="doing")

@@ -73,6 +73,7 @@ import pcrun  # noqa: E402
 import prompt_pieces  # noqa: E402
 import scope  # noqa: E402
 import sessguard  # noqa: E402
+import tmpsweep  # noqa: E402
 import tracker  # noqa: E402
 import work  # noqa: E402
 import worktree_archive  # noqa: E402
@@ -159,8 +160,9 @@ LEDGER_CLI = "bin/gate-ledger"
 LEDGER_BEAT_SEC = 60            # 주인 생존 표시 간격 — 기록이 낡았다고 보는 300초(STALE_SEC)보다 넉넉히 짧게
 LEDGER_POLL_SEC = 10            # 남의 실행을 기다리며 plan 을 다시 부르는 간격
 LEDGER_PLAN_TIMEOUT_SEC = 120   # plan 은 스냅샷(트리 계산)을 떠서 beat·finish 보다 길다
-# 기다림이 예산을 다 썼다 — 보류와 달리 `HOLD_LIMIT` 에 세지 않는다(남의 실행 탓이다).
+# 기다림이 예산을 다 썼거나 전체 시험의 임시 자리가 모자라다 — 보류와 달리 `HOLD_LIMIT` 에 세지 않는다(이 요청 탓이 아니다).
 WAIT_PREFIX = "대기:"
+ROOM_WAIT_PREFIX = f"{WAIT_PREFIX} 자리 부족 — "      # 뒤는 `tmpsweep.room_for_full` 의 글(이슈 #20354)
 # plan 의 skip evidence 머리(EdgeSquare `lines.ledger_evidence`). 이 머리로 시작하지 않는 skip 은 계약 밖이라 믿지 않는다.
 LEDGER_REUSE_HEAD = "게이트 기록 재사용"
 # 기록 CLI 가 없거나 깨져 옛 규칙으로 물러났는데 브랜치가 base 를 담았다 — run_gate 가 이 요약을 내면 process 는
@@ -3024,6 +3026,8 @@ def _gate_quick(conn, rid, row, spec, msg):
     같은 뜻이고, 빨간 채로 머지하는 기록에는 `"base_red"` 가 붙는다.
 
     - 짧은 점검을 돌고, `full_first_reason` 에 걸린 요청만 전체 시험을 먼저 받는다. 브랜치가 base 를 담았어도 건너뛰지 않는다.
+    - 전체 시험 앞에서 임시 자리를 잰다(`tmpsweep.room_for_full`). 모자라면 돌지 않고 `대기:` 로 돌려보낸다 — 돌면 sqlite 가
+      디스크가 찼다며 지고 그 빨강이 이 요청 탓이 된다(이슈 #20354).
     - 빨강이면 base 와 견준다(`_against_base`). 이 요청 탓이 아니고 선언한 레인이 다 돌았으면 게이트한 M 을 그대로 올린다.
     - 전체 시험이 앞의 짧은 점검에서 멈췄으면 나머지는 아무도 안 쟀다. 그 빨강이 base 탓이면 `gate_all` 로 끝까지 돌아 그 결과로
       정한다.
@@ -3033,6 +3037,10 @@ def _gate_quick(conn, rid, row, spec, msg):
     full = gate_timeout(spec)
     why = full_first_reason(spec, base, branch)
     if why:
+        _mark(conn, rid, "running", "전체 시험 앞 — 임시 자리를 재는 중")
+        short = tmpsweep.room_for_full()
+        if short:
+            return False, ROOM_WAIT_PREFIX + short, None, ""
         runs = [(f"전체 시험({why})", _gate_copy(spec, spec["gate"], spec["gate_marks"], full)),
                 (f"끝까지 도는 전체 시험({why})", _gate_copy(spec, spec["gate_all"], spec["gate_marks"], full))]     # 앞이 멈췄을 때만
     else:
@@ -3043,7 +3051,7 @@ def _gate_quick(conn, rid, row, spec, msg):
         ok, summary, gated = _gate_result(run_gate(one, branch, base, rid, msg))
         if gated is None and not ok:
             # 빨강이 아니거나(갈래는 요약의 머리가 정한다) 판정한 출력이 없는 빨강이다 — 견줄 이름이 없다
-            return False, summary if summary.startswith(("보류:", "충돌:", "경합:")) else f"{summary} — {what}", None, ""
+            return False, summary if summary.startswith(("보류:", "충돌:", "경합:", WAIT_PREFIX)) else f"{summary} — {what}", None, ""
         if gated is None:
             return True, summary, None, f"{what} 초록"
         if not why and full_first_reason(spec, gated["base"], gated["branch"]):
@@ -3630,8 +3638,8 @@ def _process(rid, prev_detail=_UNSET):
         if gate_ran:
             if not ok:
                 if summary.startswith(WAIT_PREFIX):
-                    # **남의 실행을 기다리다 예산을 다 썼다**(이슈 #1527) — 빨강도 경합도 아니고, 이 행 탓도
-                    # 아니라 보류 계수(`HOLD_LIMIT`)에 넣지 않는다. 같은 문안이면 다시 알리지 않는다.
+                    # **남의 실행을 기다리다 예산을 다 썼거나**(이슈 #1527) **임시 자리가 모자라다**(이슈 #20354) — 빨강도
+                    # 경합도 아니고, 이 행 탓도 아니라 보류 계수(`HOLD_LIMIT`)에 넣지 않는다. 같은 문안이면 다시 알리지 않는다.
                     return _wait_held(conn, rid, row, summary, prev_detail)
                 if summary.startswith("보류:"):
                     # **게이트가 판정을 못 낸 것이지 빨강이 아니다**(이슈 #803, spec
@@ -4034,15 +4042,17 @@ def _red_one(conn, rid, row, summary):
 
 
 def _wait_held(conn, rid, row, summary, prev_detail):
-    """`대기:` — 같은 트리를 남이 돌리는 중이라 예산 안에 판정을 못 얻었다(이슈 #1527). approved 로 되돌리고 detail
-    에 그 문안을 쓴다. 보류 계수는 늘리지도 지우지도 않는다 — 직전 연속 보류 k 를 꼬리(` · 보류 k/N 유지`)로 실어
+    """`대기:` — 같은 트리를 남이 돌리는 중이라 예산 안에 판정을 못 얻었거나(이슈 #1527) 전체 시험의 임시 자리가 모자라 안 돌았다
+    (`ROOM_WAIT_PREFIX`, 이슈 #20354). approved 로 되돌리고 detail 에 그 문안을 쓴다. 보류 계수는 늘리지도 지우지도 않는다 — 직전 연속 보류 k 를 꼬리(` · 보류 k/N 유지`)로 실어
     다음 보류가 k+1 로 잇게 한다(`_next_hold`). 같은 detail 이면 다시 알리지 않는다. 반환 모양은 `_hold_next` 와 같다."""
     last = row["detail"] if prev_detail is _UNSET else prev_detail
     k = _wait_kept_holds(last)
     detail = f"{summary} · 보류 {k}/{HOLD_LIMIT} 유지" if k else summary
     _mark(conn, rid, "approved", detail)
     if detail != (last or ""):
-        _notify(row, "머지 대기", detail, about="", gist="같은 트리를 남이 돌리는 중이라 머지가 대기한다")
+        _notify(row, "머지 대기", detail, about="",
+                gist="임시 폴더 자리가 모자라 전체 시험을 못 돌고 머지가 대기한다" if summary.startswith(ROOM_WAIT_PREFIX)
+                else "같은 트리를 남이 돌리는 중이라 머지가 대기한다")
     return False, detail, "held"
 
 

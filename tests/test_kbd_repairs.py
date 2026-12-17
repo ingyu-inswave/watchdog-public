@@ -475,8 +475,8 @@ def test_project_page_has_date_fold_form():
 
 # ---- Esc 닫기(spec 3j) --------------------------------------------------------
 
-def test_fab_js_closes_drawer_then_quick_actions_and_yields():
-    js = _js("fab.js")
+def test_layerkeys_js_closes_drawer_then_quick_actions_and_yields():
+    js = _js("layerkeys.js")
     assert "var ids=['mtog','fabtog'];" in js                # 덮는 서랍이 먼저(판정 T10-d), 한 번에 하나
     assert "defaultPrevented" in js and "details.rowmenu[open]" in js
 

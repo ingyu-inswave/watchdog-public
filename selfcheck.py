@@ -1,8 +1,9 @@
-"""핵심 자체 점검(이슈 #1051, 결정 1049.8) — 상태 저장소 백업 신선도와 TLS 인증서 만료.
+"""핵심 자체 점검(이슈 #1051, 결정 1049.8) — 트래커 DB, 상태 저장소 백업 신선도, TLS 인증서 만료.
 
-두 점검은 관제소 자신을 재므로 핵심 tick(`tick.main`)의 한 자리로 돈다. 예전에는 home 플러그인의 감시
+점검은 관제소 자신을 재므로 핵심 tick(`tick.main`)의 한 자리로 돈다. 예전에는 home 플러그인의 감시
 tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치에는 백업도 점검도 없었다.
 
+- 트래커 DB(이슈 #1837): 새로 열어 읽히는지와 잠금·WAL 세대를 잰다(`dbguard.check`). DB 파일이 없으면 점검이 꺼진다.
 - 백업: `state_backup.BACKUP_DIR`(site.toml `[backup] dir`)이 비면 백업도 이 점검도 꺼진다.
 - TLS: `config.TLS_CERT` 파일이 없으면 점검이 꺼진다(루프백 평문 설치에는 인증서가 없다).
 - 보관 측정(이슈 #2325): 보관 정책 대장의 측정 기록(`config.RETENTION_LOG_PATH`)이 이틀 넘게 안 남았으면 실패다.
@@ -21,11 +22,13 @@ import sys
 import time
 
 import config
+import dbguard
 import notify
 import scope
 import state
 import state_backup
 import tlsserve
+import tracker
 
 # 상태 저장소 백업(이슈 #531)의 신호. 백업이 조용히 죽는 걸 막는 유일한 장치라, 유닛 이름은 여기 한 벌만
 # 둔다(`systemd/backup-state.{service,timer}.in` 템플릿의 유닛 이름과 같아야 한다 — 어긋나면 `systemctl show` 가 rc=0 에
@@ -228,9 +231,16 @@ def _retention_measure(now):
 
 # ── 한 회차 ───────────────────────────────────────────────────────────────
 
+def check_tracker_db(problems):
+    """트래커 DB 가 성한가(이슈 #1837) — `dbguard.check` 의 문제 목록으로 가른다. 깨지면 관제소 전체가 서므로 urgent 다."""
+    return _result("tracker_db", not problems, "urgent", " / ".join(problems) or "관제소 DB 읽기와 잠금 정상")
+
+
 def gather(now):
-    """켜진 점검의 결과 목록 — 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다), 그 뒤 보관 측정."""
+    """켜진 점검의 결과 목록 — 트래커 DB(파일이 있을 때) 다음 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다), 그 뒤 보관 측정."""
     out = []
+    if os.path.isfile(tracker.DB_PATH):
+        out.append(check_tracker_db(dbguard.check(tracker.DB_PATH)))
     if state_backup.BACKUP_DIR:
         out.append(check_backup_state(
             unit_status(BACKUP_SERVICE_UNIT), unit_status(BACKUP_TIMER_UNIT),

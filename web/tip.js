@@ -41,8 +41,13 @@ function hide(){
    글(레일 칸). 키 층(window._keyActs)이 없으면 — 단축키 끔 — 지금 길 그대로다. 마우스·키보드 포커스에만: pointer:coarse
    (폰 길게 누르기)에는 키를 싣지 않는다(판단 29). 자리는 place 와 같은 가장자리 규칙(EDGE), 레일 칸은 오른쪽. */
 var box=null,kcur=null;
+/* 키 표 — 칸 하나 꼴 셸(web/desk.js `wdDesk.solo`)에는 키 스크립트가 없다. 레일은 셸에 있으므로 앞 칸의 표를 빌린다(요소의 속성만 읽는다) */
+function acts(){
+  if(window._keyActs||!window.wdDesk||!window.wdDesk.solo)return window._keyActs;
+  try{return document.getElementById('desk-f-'+window.wdDesk.front()).contentWindow._keyActs;}catch(e){return null;}
+}
 function keyOf(el){
-  var ka=window._keyActs;
+  var ka=acts();
   if(!ka||!ka.keyFor||!el||el.nodeType!==1)return null;
   if(window.matchMedia&&matchMedia('(pointer:coarse)').matches)return null;
   var k=ka.keyFor(el);
@@ -52,7 +57,7 @@ function keyOf(el){
 }
 /* 가장 가까운 툴팁 주인 — 키가 있으면 그 요소, data-tip 만 있으면 null(지금 길) */
 function keyedFrom(x){
-  if(!window._keyActs)return null;
+  if(!acts())return null;
   for(;x&&x.nodeType===1&&x!==document.body;x=x.parentElement){
     if(keyOf(x))return x;
     if(x.hasAttribute('data-tip'))return null;
@@ -67,7 +72,7 @@ function showKey(el){
     document.body.appendChild(box);}
   el.classList.add('tipk');
   if(k.key&&!el.hasAttribute('aria-keyshortcuts'))el.setAttribute('aria-keyshortcuts',ariaKeys(k.key));
-  var name=window._keyActs.keyName?window._keyActs.keyName(el,false):(el.getAttribute('data-tip')||el.getAttribute('aria-label')||'');
+  var ka=acts(),name=ka.keyName?ka.keyName(el,false):(el.getAttribute('data-tip')||el.getAttribute('aria-label')||'');
   if(window.wdMenuCnt)name+=window.wdMenuCnt.tip(el);      /* 접힌 레일 — 「결정 · 답할 결정 3건」(web/menucnt.js) */
   box.innerHTML='<span>'+esc(name)+(k.note?' — '+esc(k.note):'')+'</span>'+
     (k.key?'<span>'+k.key.split(' ').map(function(x){return '<kbd>'+esc(x)+'</kbd>';}).join('')+'</span>':'');

@@ -26,6 +26,7 @@ NUMBER_KEYS = {"launch.ctx_max", "launch.spawn_ctx_max", "launch.spawn_cap", "la
                "steward.daily_cap", "dispose.daily_cap", "dispose.issue_cap", "dispose.sample_k",
                "launch.acct_floor",                  # 계정 여유 브레이크(이슈 #20259)
                "rules.claude_md_limit", "rules.near_ratio", "rules.memory_index_target",   # 규칙 화면(이슈 #20293)
+               "tmpsweep.pytest_hours", "tmpsweep.days", "tmpsweep.pressure_pct", "tmpsweep.pressure_days",   # 임시 폴더 정리(이슈 #20354)
                "update.check_every",                 # 새 버전 확인 간격(이슈 #20310)
                "stagemap.base_days", "stagemap.base_pct",   # 이슈 스카이라인 기준선(이슈 #20328 판 2)
                "stagemap.window_h", "stagemap.replay_s", "stagemap.age_step_min",      # 다시 보기·전광판 순환(판 3)

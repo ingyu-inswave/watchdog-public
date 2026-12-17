@@ -175,7 +175,7 @@ def test_rail_head_is_the_picker_and_fold_moved_to_the_foot():
 
 
 def test_phone_title_chip_and_screen_acts():
-    """폰 머리 제목 옆 이름표(읽는 이름 「보는 저장소: X」)와 감춘 「다른」 칩(판단 58·82·83) — 패널·칸 문서에는 없다. 칸 문서는 드로어가 없어
+    """폰 머리 제목 옆 이름표(읽는 이름 「보는 저장소: X」)와 감춘 「다른」 칩(판단 58·82·83) — 패널과 탭 줄 셸의 칸 문서에는 없다(칸 하나 꼴의 칸은 `test_desk_window.py`). 칸 문서는 드로어가 없어
     보는 저장소 스크립트를 따로 싣는다."""
     ui.set_scope("", None)
     html = ui.page("이슈", "<p>x</p>", active="/issues", acts=(ui.SCOPE_ACT,))
@@ -186,11 +186,14 @@ def test_phone_title_chip_and_screen_acts():
     # 「이 화면」 칸 대신 「어디서나」 맨 앞 「저장소」 칸이 연다(이슈 #20420 ①) — `SCOPE_ACT` 는 `fab_html` 이 걸러 낸다
     assert html.count('data-pact="scope"') == 1 and 'data-fab-pact="scope"' not in html and html.count('class="fabact fabscope" data-scope-open') == 1
     assert "topscope" not in ui.page("이슈", "<p>x</p>", chrome=False)
+    was = ui._DESK_WINDOW
+    ui.set_desk_window("tabs")
     ui.set_slot(True)
     try:
         slot = ui.page("이슈", "<p>x</p>")
     finally:
         ui.set_slot(False)
+        ui.set_desk_window(was)
     assert "topscope" not in slot and f'<script src="{ui.SCOPE_JS_URL}"></script>' in slot
     assert ui.SCOPE_ACT == ("scope", "보는 저장소", "source", "scope")
 
@@ -267,12 +270,13 @@ def test_desk_shell_icon_rail_folds_the_picker():
     """한 창 여러 칸 셸의 768~1179 띠는 레일이 아이콘 줄 56px 이다(`web/desk.css` — `html.navfold` 꼴을 빌려 다시 적는다). 레일 머리 고르개도
     접힌 꼴(44px 아이콘·작은 배지·빨간 테, 판단 78)이어야 레일 폭을 안 넘는다(리뷰 고침 1회차 — 1000px 에서 scrollWidth 180/55 로 넘쳤다)."""
     css = ui.DESK_CSS
+    P = "body.desk:where(:not([data-desk-solo]))"          # 칸 하나 꼴 셸(이슈 #20445 판 2)은 이 폭에 레일이 없어 아이콘 줄 규칙을 받지 않는다
     band = css[css.index("@media (min-width:768px) and (max-width:1179px){"):]
     band = band[:band.index("\n}\n")]
     assert ".dhead b" not in band
-    assert "body.desk .dscope{flex:none;width:44px;height:44px;min-height:0;padding:0;justify-content:center;border-radius:10px}" in band
-    assert "body.desk .dscope>.dsc2,body.desk .dscope>.dsc2+.msr,body.desk .dothers,body.desk .dpeek{display:none}" in band
-    assert "body.desk .dscope.hot{border:2px solid var(--danger)}" in band and "body.desk .dscb:not([hidden]){display:block;" in band
+    assert P + " .dscope{flex:none;width:44px;height:44px;min-height:0;padding:0;justify-content:center;border-radius:10px}" in band
+    assert P + " .dscope>.dsc2," + P + " .dscope>.dsc2+.msr," + P + " .dothers," + P + " .dpeek{display:none}" in band
+    assert P + " .dscope.hot{border:2px solid var(--danger)}" in band and P + " .dscb:not([hidden]){display:block;" in band
 
 
 PW = os.environ.get("PLAYWRIGHT_MODULE") or os.path.expanduser("~/git/EdgeSquare/tests/e2e/node_modules/playwright")

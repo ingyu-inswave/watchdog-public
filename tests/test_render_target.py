@@ -133,7 +133,7 @@ def test_ctx_schema(env):
     assert ctx["token"] == "tok" and ctx["stamp"] == [changes.BOOT, 0] and ctx["dv"] is None
     assert ctx["agents"]["rows"] == {ROW["id"]: ROW} and ctx["agents"]["error"] == ""
     assert set(ctx["agents"]) == {"rows", "error", "at", "gen"}
-    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "view", "popout", "links"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
+    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "view", "popout", "deskwin", "links"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
     assert console.target_ready((f"/issues/{iid}", None, True, None), ctx)
 
 

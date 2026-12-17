@@ -36,7 +36,7 @@ TJOB_SCHED_COLS = ("id", "dow", "at", "every_min", "enabled")
 CHANGE_KEYS = ("seq", "tx", "at", "by", "via", "entity", "op", "id", "issue_id", "fields", "data")
 
 ENTITIES = ("issue", "log", "decision", "report", "file", "todo", "commit", "issue_projects", "issue_deps",
-            "project", "repo", "setting", "person", "tjob")
+            "project", "repo", "setting", "person", "tjob", "ask")
 
 
 # ── 행의 꼴 ───────────────────────────────────────────────────────────
@@ -136,6 +136,19 @@ def tjob_row(conn, job_id):
             "created_at": r["created_at"], "updated_at": r["updated_at"]}
 
 
+def ask_row(conn, iid):
+    """보낸 요청 하나 — `ask` 행과 달린 파일 줄(본문은 안 싣는다, 기한 `expires` 는 끈 뒤에도 남는다). 요청이 아니면 None."""
+    r = conn.execute("SELECT * FROM ask WHERE issue_id=?", (iid,)).fetchone()
+    if r is None:
+        return None
+    files = [{"id": f["id"], "name": f["name"], "bytes": f["bytes"], "expires": f["expires"]}
+             for f in conn.execute("SELECT id, name, bytes, expires FROM ask_file WHERE issue_id=? ORDER BY id", (iid,))]
+    return {"issue_id": r["issue_id"], "from": r["from_login"], "to": r["to_login"], "state": r["state"],
+            "due_at": r["due_at"], "back_count": r["back_count"], "items": json.loads(r["items"] or "[]"),
+            "visible": r["visible"], "viewers": json.loads(r["viewers"] or "[]"), "sent_at": r["sent_at"],
+            "turned_at": r["turned_at"], "files": files}
+
+
 def setting_row(conn, key):
     r = conn.execute("SELECT key, value FROM setting WHERE key=?", (key,)).fetchone()
     return dict(r) if r is not None else None
@@ -193,10 +206,17 @@ def head(conn):
     return conn.execute("SELECT COALESCE(MAX(seq), 0) FROM team_change").fetchone()[0]
 
 
-def changes_after(conn, after, limit):
+def changes_after(conn, after, limit, hide=None):
     """순번이 `after` 보다 큰 변경을 순번 차례로 → `(변경들, next, head, more)`. `limit` 개를 채운 뒤 마지막 행의
     묶음(`tx`)이 덜 끝났으면 그 묶음의 끝까지 더 싣는다. `next` 는 실은 마지막 순번(없으면 `after`), `more` 는
-    `head > next`."""
+    `head > next`.
+
+    `hide` 는 받는 사람이 못 보는 요청의 이슈 번호를 돌려주는 함수(`asks.hidden_ids`, 설계서 5.4)이거나 `None` 이다 — 그 번호의
+    줄은 돌려주는 변경에서만 뺀다. **행을 다 읽은 뒤에** 부른다: 먼저 읽으면 그 사이에 올라온 비공개 요청의 줄이 목록엔 없는 채
+    행에만 실려 한 번 새고 커서가 지나간다. 나중에 읽으면 읽은 행의 요청은 반드시 목록에 든다. 요청 줄(`ask`)은 `issue_id` 가 비어도
+    `entity_id`(이슈 번호)로 한 번 더 거른다.
+    `next`·`more` 는 거르기 **전** 행으로 정한다. 거른 뒤로 재면 거른 줄만 있는 쪽에서 `next` 가 안 나아가 받기가 멈추고, 거른
+    줄의 개수로 숨은 줄이 있음이 드러난다."""
     rows = list(conn.execute("SELECT * FROM team_change WHERE seq > ? ORDER BY seq LIMIT ?", (after, limit)))
     if rows:
         last = rows[-1]
@@ -204,4 +224,7 @@ def changes_after(conn, after, limit):
                                   (last["tx"], last["seq"])))
     h = head(conn)
     nxt = rows[-1]["seq"] if rows else after
-    return [change(r) for r in rows], nxt, h, h > nxt
+    hidden = hide() if hide else frozenset()
+    hidden_text = {str(i) for i in hidden}       # `entity_id` 는 글자 칸이다
+    return [change(r) for r in rows if r["issue_id"] not in hidden
+            and not (r["entity"] == "ask" and r["entity_id"] in hidden_text)], nxt, h, h > nxt

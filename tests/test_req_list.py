@@ -48,7 +48,7 @@ def test_req_chip_sits_after_states_before_archive(conn):
     html = issues.render_issues_page(TOK)
     first_row = html.split('<div class="chips scrollx">', 1)[1].split("</div>", 1)[0]
     labels = [_html.unescape(x) for x in re.findall(r'<a class="chip(?: on)?"(?: aria-current="true")? href="[^"]*">(?:<span class="msr" aria-hidden="true">check</span>)?([^<]*)</a>', first_row)]
-    states = ["열림", "진행", "예약", "보류", "완료"]      # 「예약」은 상태가 아니라 계산한 사실이지만 같은 줄에 선다(이슈 #20018)
+    states = ["열림", "진행", "예약", "보류", "닫힘 · 일 아직", "완료"]      # 「예약」은 상태가 아니라 계산한 사실이지만 같은 줄에 선다(이슈 #20018)
     assert labels[:len(states) + 3] == ["전체"] + states + ["요건", "보관함"]
     assert "요건만" not in html
 
@@ -153,12 +153,12 @@ def test_req_list_keeps_requirement_that_starts_a_chain(conn):
     r = _new(conn, "사슬 시작 요건", is_req=1, state="done")   # 닫힌 시작점 + 열린 후속 = 접으면 후속이 대표
     tail = _new(conn, "후속 판", parent_id=r)
     html = issues.render_issues_page(TOK, req_only=True)
-    # 닫힌 요건은 「완료」 줄로 간다(완료 행은 싣지 않는다 — 이슈 #2344 판단 35) — 후속이 대표로 서지 않는다.
+    # 후속이 열린 닫힌 요건은 「닫힘 · 일 아직」 줄로 간다(이슈 #20270)(완료 행은 싣지 않는다 — 이슈 #2344 판단 35) — 후속이 대표로 서지 않는다.
     # 거르기가 끌기를 잠가 줄은 완료가 있을 때만 서고, 요건 거르기는 링크가 못 실어 수 없이 낱말만 낸다
-    assert '<span>완료 — 만든 순 「끝남」에서 만든 날로 묶어 본다</span>' in html and "완료 <b>" not in html
+    assert '<span>닫힘 · 일 아직 — 이어 생긴 이슈가 아직 열려 있다</span>' in html and "일 아직 <b>" not in html
     assert f'href="/issues/{r}"' not in html
     assert f"#{tail} 후속 판" not in html
-    assert f'href="/issues/{r}"' in issues.render_issues_page(TOK, req_only=True, state="done")
+    assert f'href="/issues/{r}"' in issues.render_issues_page(TOK, req_only=True, state="pend")
 
 
 def test_req_and_done_state_is_closed_requirements(conn):

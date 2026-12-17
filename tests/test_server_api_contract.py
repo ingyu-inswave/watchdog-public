@@ -38,6 +38,13 @@ PERSON = {"login", "name", "disabled"}
 REPO = {"key", "label", "github", "base", "project", "enabled"}
 PROJECT = {"key", "name", "state", "brief"}
 SETTING = {"key", "value"}
+# 팀원 요청(이슈 #20494) — 설계서 5.1 의 `ask` 표와 `files` 줄에서 손으로 옮겼다(`ask` 일지 줄의 `data`).
+ASK = {"issue_id", "from", "to", "state", "due_at", "back_count", "items", "visible", "viewers", "sent_at", "turned_at",
+       "files"}
+ASK_VIEW = ASK | {"title", "body", "repo", "questions", "notes", "overdue"}      # `overdue` 는 응답을 지을 때 잰다 — 일지(`ASK`)에는 없다
+ASK_QUESTION = {"seq", "kind", "round", "title", "body", "options", "state", "answer", "answer_opt", "answered_login", "answered_at"}
+ASK_NOTE = {"at", "by", "kind", "text"}
+ASK_FILE = {"id", "name", "bytes", "expires"}
 # 팀 주기 작업(이슈 #20223 판 3) — 계획서 Task 3 에서 손으로 옮겼다.
 TJOB = {"id", "repo", "key", "name", "unit", "timeout_s", "note", "enabled", "last_result", "last_at", "prev_result",
         "missed_slot", "schedules", "created_at", "updated_at"}
@@ -352,3 +359,43 @@ def test_pan_c_requests_in_contract(run):
     assert code == 201, out
     logs = [c for c in a.changes(0, limit=1000)[2]["changes"] if c["entity"] == "log" and c["data"]["id"] == out["log"]["id"]]
     assert logs and logs[0]["data"]["src_kind"] == "cli" and logs[0]["data"]["src_detail"] == "issue-log"
+
+
+def test_ask_row_and_the_changes_that_carry_it(run):
+    """`ask` 일지 줄의 `data` 칸 — 설계서 5.1 에서 손으로 옮긴 목록과 같다. 요청 행은 시험이 표에 바로 넣는다."""
+    from server import journal
+    iid = run.api.new_issue("요청 꼴")
+    now = tracker._now()
+    run.conn.execute("INSERT INTO ask(issue_id, from_login, to_login, state, items, sent_at, turned_at)"
+                     " VALUES (?, 'alice', 'bob', 'waiting', '[{\"seq\":1,\"kind\":\"fact\"}]', ?, ?)", (iid, now, now))
+    run.conn.execute("INSERT INTO ask_file(owner_id, issue_id, name, sha256, bytes) VALUES (1, ?, 'a.txt', 'x', 3)", (iid,))
+    run.conn.commit()
+    row = journal.ask_row(run.conn, iid)
+    assert set(row) == ASK and all(set(f) == ASK_FILE for f in row["files"]) and len(row["files"]) == 1
+    assert (row["visible"], row["viewers"], row["due_at"], row["back_count"]) == ("all", [], "", 0)
+    assert "ask" in journal.ENTITIES
+
+
+def test_ask_send_turn_close_and_read_share_one_shape(run):
+    """보내기·공 넘기기·끝내기·읽기의 `ask` 는 한 꼴(`asks.view`)이다 — 포털과 공용 스킬이 이 칸을 읽는다."""
+    a, web = run.api, {"kind": "web"}
+    code, _, out = a.post("/asks/drafts", {"to": "bob", "title": "확인", "repo": "edge",
+                                           "items": [{"kind": "person", "title": "되나?", "options": ["된다"]}]})
+    assert code == 201, out
+    code, _, sent = a.post(f"/asks/drafts/{out['draft']['id']}/send", {"rev": 1, "src": web})
+    _ok(code, sent, 201, {"ask"})
+    iid = sent["ask"]["issue_id"]
+    code, _, turned = a.post(f"/asks/{iid}/turn", {"action": "ask_back", "text": "어느 DB?", "src": web}, who="bob")
+    _ok(code, turned, 200, {"ask"})
+    code, _, refused = a.post(f"/asks/{iid}/close", {})
+    assert (code, refused["error"]) == (409, "bad_state")
+    assert a.post(f"/asks/{iid}/turn", {"action": "resend", "text": "운영", "src": web})[0] == 200
+    code, _, answered = a.post(f"/asks/{iid}/turn", {"action": "answer", "answers": [{"seq": 1, "opt": 1}], "src": web}, who="bob")
+    _ok(code, answered, 200, {"ask"})
+    code, _, closed = a.post(f"/asks/{iid}/close", {})
+    _ok(code, closed, 200, {"ask"})
+    read = a.get(f"/asks/{iid}")[2]
+    assert read["ask"] == closed["ask"] and read["answer_draft"] is None
+    for out in (sent, turned, refused, answered, closed):
+        assert set(out["ask"]) == ASK_VIEW
+        assert all(set(q) == ASK_QUESTION for q in out["ask"]["questions"]) and all(set(n) == ASK_NOTE for n in out["ask"]["notes"])

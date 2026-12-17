@@ -216,6 +216,20 @@ def test_lan_login_page_points_to_owner_console(lan_run):
     assert _lan_page(r)[1] != state                                      # 열 때마다 새 state
 
 
+def test_lan_login_page_points_asks_to_the_domain(lan_run, monkeypatch):
+    """팀원 요청(이슈 #20494)은 관제소가 없는 사람도 연다 — 사내 주소로 열면 도메인 로그인으로 가는 링크를 준다."""
+    monkeypatch.setenv("WATCHDOG_OPS", "https://team.example/wd")
+    for nxt in ("/ask/2520", "/asks", "/ask/draft/3", "/ask/2520/file/7", "/asks?x=//evil.example"):
+        st, state, body, _resp = _lan_page(lan_run, nxt)
+        want = "https://team.example/wd/login?next=" + urllib.parse.quote(nxt, safe="")
+        assert st == 200 and f'href="{html.escape(want)}"' in body and state == "", nxt
+    for nxt in ("/token", "/askew", "//evil.example/ask/1", "https://evil.example/ask/1", "/ask/../c/alice/", "/\\evil/ask/1"):
+        assert "team.example/wd/login" not in _lan_page(lan_run, nxt)[2], nxt
+    monkeypatch.delenv("WATCHDOG_OPS")
+    monkeypatch.setattr(portal.conf, "public_url_set", lambda: False)     # 적어 둔 공개 주소가 없으면 못 건넨다
+    assert "/login?next=%2Fask" not in _lan_page(lan_run, "/ask/2520")[2].split("<main", 1)[1]
+
+
 def test_lan_login_page_other_cases(lan_run):
     r = lan_run
     _st, state, body, _resp = _lan_page(r, "/token")

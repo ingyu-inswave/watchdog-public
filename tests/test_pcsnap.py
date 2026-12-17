@@ -51,6 +51,20 @@ def test_dirty_tree_is_a_fixed_commit_and_index_is_untouched(wt):
     assert _git(wt, "log", "-1", "--format=%an <%ae>", s1["sha"]) == "pc-run <pc-run@watchdog>"
 
 
+def test_same_second_same_size_edit_is_not_missed(wt):
+    """index 를 쓴 그 초에 같은 크기로 고친 파일도 스냅숏에 든다. git 은 index 의 mtime 이 파일보다 새것이면 내용을 다시 안 본다 —
+    임시 index 에 복사한 시각이 찍히면 초를 넘긴 호출이 변경을 통째로 놓친다(이슈 #20354 머지 게이트, 3000회에 14회)."""
+    _git(wt, "config", "core.trustctime", "false")      # ctime 은 꾸밀 수 없다 — mtime 만으로 그 순간을 만든다
+    sec = 1_700_000_000
+    os.utime(wt / "a.txt", (sec, sec))
+    _git(wt, "add", "a.txt")
+    (wt / "a.txt").write_text("z\n")
+    os.utime(wt / "a.txt", (sec, sec))
+    os.utime(wt / ".git" / "index", (sec, sec))
+    s = pcsnap.make(str(wt))
+    assert s["clean"] is False and _git(wt, "show", f"{s['sha']}:a.txt") == "z"
+
+
 def test_big_untracked_file_falls_back_without_hashing(wt):
     (wt / "huge.bin").write_bytes(b"0" * (pcsnap.FILE_MAX + 1))
     s = pcsnap.make(str(wt))

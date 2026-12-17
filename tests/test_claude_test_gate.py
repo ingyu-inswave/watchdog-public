@@ -1481,6 +1481,25 @@ def test_console_lane_goes_parallel_only_when_xdist_is_there(gate, monkeypatch, 
     assert ("직렬(xdist 없음)" in summary) is (not has_xdist)
 
 
+@pytest.mark.parametrize("version, steals", [("3.8.0", True), ("3.2.0", True), ("3.1.9", False), ("2.5.0", False),
+                                             ("dev", False), (None, False)])
+def test_console_lane_steals_work_only_when_xdist_knows_how(gate, monkeypatch, version, steals):
+    """관제소 레인은 `--dist worksteal` 로 돈다 — 기본 분배는 느린 배포 시험이 몰린 첫 덩이를 한 워커가 혼자 돌아 레인 시한에
+    끊겼다(이슈 #20354). 그 값을 모르는 옛 xdist(3.2 아래)·판을 못 읽는 설치는 붙이지 않는다 — 붙이면 사용법 오류로 레인이 선다."""
+    from importlib import metadata
+
+    def ver(name):
+        assert name == "pytest-xdist"
+        if version is None:
+            raise metadata.PackageNotFoundError(name)
+        return version
+    monkeypatch.setattr(gate.importlib.util, "find_spec", lambda name: object() if name == "xdist" else None)
+    monkeypatch.setattr(metadata, "version", ver)
+    args = gate.xdist_args()
+    assert args[:2] == ["-n", "auto"]
+    assert (args[2:] == ["--dist", "worksteal"]) is steals and (args[2:] == []) is (not steals)
+
+
 def test_pubgate_lane_overlaps_the_precheck(gate, monkeypatch, capsys):
     """발행 게이트 레인은 짧은 점검이 끝나기 **전에** 시작한다(머리말 「발행 게이트 레인」). 줄은 `짧은점검` 앞에 찍는다 —
     머지 진행 화면이 레인 줄을 받은 때를 단계 끝으로 읽는다(이슈 #20121)."""

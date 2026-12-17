@@ -82,7 +82,7 @@ def scene(tmp_path_factory):
                 "/issues/5/talk": tagged, "/issues/6/talk": plain,
                 "/decisions": slot_page("결정", "<p>결정</p>", active="/decisions")}
     with pytest.MonkeyPatch.context() as mp:
-        js = write_payload(d, mp, lambda: desk.render_shell("/__target__", stamp=("B", 5)), _SCENES, slots)
+        js = write_payload(d, mp, lambda: desk.render_shell("/__target__", stamp=("B", 5), solo=False), _SCENES, slots)
         text = js.read_text(encoding="utf-8").replace("A.url", f"'{_URL}'")
         text = text.replace("const H = ", "A.html = A.html.replace('/__target__', (opt.url || '').replace(/&/g, '&amp;'));\n  const H = ", 1)
         js.write_text(text, encoding="utf-8")

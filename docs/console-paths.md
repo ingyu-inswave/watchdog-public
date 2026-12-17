@@ -79,6 +79,12 @@
 설치·사이트 키·유닛·nginx·백업과 되돌리기는 [`docs/deploy.md`](deploy.md) 「서버 모듈」, 계약은
 `specs/2026-12-03-team-shape-pan-b-server-module.md` 2.3·2.4.
 
+**팀원 요청(이슈 #20494)** — 팀원이 다른 팀원에게 묻고 답하는 길도 팀 서버가 든다. 요청은 팀 이슈 하나와 `ask` 행 하나이고, 받은 사람은 관제소 없이 포털(`/asks`)에서 폰으로도 답할 수 있다.
+터미널의 Claude 가 쓰는 요청 토큰(`wda_`, `conn_token.scope='ask'`)으로는 팀원에게 글을 보내지 못한다. 초안과 답 초안을 올리고, 파일을 달거나 끄고, 받은 답을 끝낼 수만 있다. 서버는 보내기와 공 넘기기를 요청 토큰에 403 `ask_only` 로 막고, 연결 토큰이어도
+`src.kind` 가 `web`(로그인한 포털 화면)이 아니면 403 `person_only` 로 막는다. 그래서 요청이 나가는 것은 늘 사람이 포털에서 단추를 누른 뒤다. 못 보는 요청은 일지 받기와 번호 읽기 모두에서
+없는 번호와 같게 보이고, 이 판단은 `server/asks.py` 하나가 한다. 팀원 요청 이슈는 서버가 일반 끝점의 쓰기를 409 `use_ask` 로 막고, 사람 손이 아닌 자동 일(정리자·분류 제안·판 깨우기)은
+`tracker.by_hand_clause` 로 이 이슈를 고르지 않는다. 세부는 [`docs/components.md`](components.md) 의 `server/asks*.py` 행과 설계서 `specs/2026-12-17-ask-teammate-20492-design.md` 다.
+
 **자기 PC 에 일을 나누는 것(`pcs`·`pcagent`·`pc_view`·`pcrun`·`pcsnap`·`bin/pc`·`bin/pc-run`, 이슈 #20228)은 팀 모드가 아니다** — 가르는 기준 셋이다. ① 관제소 하나가
 자기 PC 를 자기 ssh 키로 부른다. PC 쪽에 서버에서 일을 끌어가는 상주 프로그램이 없고, `pcagent` 는 ssh 강제 명령으로 호출마다 뜨고 끝난다. PC 쪽 실행은 `systemd-run --user` 유닛이다(실행 한 건마다 하나).
 ② 팀 서버(`server/`)와 `teamapi` 를 거치지 않는다. 남의 PC 는 없다. ③ 계정을 나누지 않는다. PC 마다 사람이 만든 장기 토큰 한 장을 그 PC 에

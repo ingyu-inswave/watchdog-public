@@ -11,6 +11,8 @@
 토큰이 묶인 저장소 하나다(사람 토큰은 빈 값).
 `usage_day` 는 팀 사용량 합계(이슈 #20436 판 4) — 사람·날짜·모델·주/하위·팀 레포 키(빈 글 = 개인 저장소)·
 팀 이슈 번호(0 = 없음)·계정 구별값마다 한 행, `usd` NULL 은 단가 모름. 일지에 싣지 않는다(`server/usage_srv.py`).
+팀원 요청(이슈 #20494) 표 셋 — `ask` 는 보낸 요청(이슈와 1:1, 일지에 실린다), `ask_draft` 는 안 나간 글(일지에 안 싣고 쓴 사람만 읽는다),
+`ask_file` 은 보여 주는 파일의 줄(본문은 서버 폴더). `conn_token.scope` 는 빈 값이 연결 토큰, `ask` 가 요청 토큰이다.
 `relay_grant` 는 이 판에서 빈 채로 만들고 판 F 가 쓴다(나중에 표를 더하는 이전을 피한다).
 스키마는 칸 더하기만 한다 — 표나 칸을 지우지 않는다."""
 import sqlite3
@@ -26,7 +28,8 @@ CREATE INDEX IF NOT EXISTS idx_tc_entity ON team_change(entity, entity_id);
 CREATE TABLE IF NOT EXISTS conn_token (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '',
   token_hash TEXT NOT NULL UNIQUE, created TEXT NOT NULL, last_used TEXT NOT NULL DEFAULT '',
-  last_version TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '', repo_key TEXT NOT NULL DEFAULT '');
+  last_version TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '', repo_key TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS op_seen (
   user_id INTEGER NOT NULL, op_id TEXT NOT NULL, route TEXT NOT NULL, body_sha TEXT NOT NULL,
   code INTEGER NOT NULL, response TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (user_id, op_id));
@@ -63,17 +66,35 @@ CREATE TABLE IF NOT EXISTS usage_day (
   out INTEGER NOT NULL, usd REAL, n INTEGER NOT NULL, lost INTEGER NOT NULL, sent_at TEXT NOT NULL,
   PRIMARY KEY (user_id, date, model, sub, repo, issue_id, acct));
 CREATE INDEX IF NOT EXISTS idx_ud_date ON usage_day(date);
+CREATE TABLE IF NOT EXISTS ask (                       -- 보낸 요청. 이슈와 1:1, 일지에 실려 관제소로 간다
+  issue_id INTEGER PRIMARY KEY, from_login TEXT NOT NULL, to_login TEXT NOT NULL,
+  state TEXT NOT NULL, due_at TEXT NOT NULL DEFAULT '', back_count INTEGER NOT NULL DEFAULT 0,
+  items TEXT NOT NULL,                                 -- [{"seq":1,"kind":"fact|person"}]
+  visible TEXT NOT NULL DEFAULT 'all',                 -- all | pair | picked (5.4)
+  viewers TEXT NOT NULL DEFAULT '[]',                  -- picked 일 때 고른 로그인
+  sent_at TEXT NOT NULL, turned_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ask_draft (                 -- 안 나간 글. 일지에 안 싣는다, 쓴 사람만 읽는다
+  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,                                  -- request | answer
+  issue_id INTEGER,                                    -- answer 일 때 그 요청
+  body TEXT NOT NULL, by TEXT NOT NULL DEFAULT '',     -- JSON, 쓴 주체(agent | person)
+  rev INTEGER NOT NULL DEFAULT 1, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ask_file (                  -- 보여 주는 파일(5.5). 본문은 서버 폴더에 둔다
+  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL,
+  draft_id INTEGER, issue_id INTEGER,                  -- 보내기 전에는 초안, 보낸 뒤에는 요청
+  name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
+  days INTEGER NOT NULL DEFAULT 7, expires INTEGER NOT NULL DEFAULT 0);   -- 기한은 보낸 때부터 센다
 """
 
 # 있던 표에 나중에 더한 칸 — 새 DB 는 위 `CREATE` 가 들고, 옛 DB 는 `ensure` 가 `ALTER TABLE ADD COLUMN` 으로 더한다
 # (`tracker._MIGRATE_COLS` 와 같은 꼴, 칸 더하기만).
 ADDED_COLS = {
-    "conn_token": (("repo_key", "TEXT NOT NULL DEFAULT ''"),),
+    "conn_token": (("repo_key", "TEXT NOT NULL DEFAULT ''"), ("scope", "TEXT NOT NULL DEFAULT ''")),
     "tjob": (("disabled_by", "TEXT NOT NULL DEFAULT ''"), ("missed_slot", "TEXT NOT NULL DEFAULT ''")),
 }
 
 TABLES = ("team_change", "conn_token", "op_seen", "relay_grant", "relay_share", "login_code",
-          "tjob", "tjob_sched", "tjob_run", "usage_day")
+          "tjob", "tjob_sched", "tjob_run", "usage_day", "ask", "ask_draft", "ask_file")
 
 
 def ensure(conn):

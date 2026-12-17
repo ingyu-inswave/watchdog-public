@@ -868,3 +868,20 @@ def test_shaped_note_keeps_title_and_flattens_second_line(monkeypatch, tmp_path)
         n = _sends(f)[-1]
     assert n["notification"]["title"] == "이상 · x"
     assert n["notification"]["body"] == "요지 → 머지 요청"
+
+
+def test_db_alarm_reaches_the_server_with_a_broken_db(monkeypatch, tmp_path):
+    """DB 가 깨졌다는 알림은 그 DB 없이 나가야 한다(이슈 #1837) — 원장·카드가 다 못 읽혀도 서버에 닿는다."""
+    import notify
+    import tracker
+    path = tmp_path / "t.db"
+    path.write_bytes(b"not a database at all" * 400)
+    monkeypatch.setattr(tracker, "DB_PATH", str(path))
+    for k in ("QUEUE", "CARD", "EVENTS"):
+        monkeypatch.setenv("WATCHDOG_WEBPUSH_" + k, str(tmp_path / k))
+    got = []
+    monkeypatch.setattr(wpsend, "send", lambda note, c=None, extra_close=(): got.append(note) or {
+        "ok": True, "status": 200, "code": "", "eventId": "e", "candidateCount": 1})
+    monkeypatch.setattr(notify, "_dispatch", lambda note: wpsend.send_note(note))
+    assert notify.emit_detail("watch_fail", "🔴 관제소 DB 깨짐", body="file is not a database", prio=5) == (True, "")
+    assert len(got) == 1 and got[0]["urgency"] == "high"

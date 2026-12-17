@@ -56,6 +56,7 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("issue", "이슈 등록 기본값"),
           ("steward", "이슈 정리"),
           ("dispose", "위임 처분"),
+          ("tmpsweep", "임시 폴더 정리"),
           ("rules", "규칙 화면"),
           ("update", "업데이트"),
           ("stagemap", "이슈 스카이라인"),
@@ -166,6 +167,10 @@ UPDATE_EVERY_CHOICES = (15, 30, 60, 360)
 UPDATE_EVERY_RANGE = range(10, 1441)
 # 저절로 보내기까지의 분(이슈 #20442). 1분 밑은 안 된다 — 메모 상자의 「쓰는 중」 신호가 20초마다라, 그보다 짧으면 쓰는 사이에 간다.
 MARK_QUIET_RANGE = range(1, 61)
+# 임시 폴더 정리(이슈 #20354) — 지우는 나이와 급한 기준. 아래 끝이 1 인 까닭은 0 이면 방금 만든 것도 지워서다.
+TMP_PYTEST_HOURS_RANGE = range(1, 169)
+TMP_DAYS_RANGE = range(1, 31)
+TMP_PRESSURE_PCT_RANGE = range(50, 100)
 SKY_BASE_DAYS_RANGE = range(1, 91)      # 이슈 스카이라인 기준 기간(일) — 하루부터 석 달
 SKY_BASE_PCT_RANGE = range(50, 100)     # 기준 백분위 — 50 밑은 절반이 넘음이라 기준이 아니다
 SKY_WINDOW_H_RANGE = range(1, 169)      # 다시 보기 창(시간) — 한 시간부터 이레
@@ -249,7 +254,7 @@ SPECS = (
     Spec("issues.next_n", "ui", "다음 처리 카드",
          "이슈 목록 작업 탭 맨 위에 다음에 할 이슈를 몇 건까지 내밀지. 끄면 카드가 없다",
          "int", ((0, "끔"), (1, "1건"), (3, "3건"), (5, "5건")), 3, NEXT_N_RANGE, "person"),
-    # 데스크톱 창을 여는 꼴(이슈 #20433) — 독자는 `desk.warm_window`(→ `ui.set_desk_window` 캐시 → `desk.wants_shell`·`desk.boot_wanted`).
+    # 데스크톱 창을 여는 꼴(이슈 #20433) — 독자는 `desk.warm_window`(→ `ui.set_desk_window` 캐시 → `desk.render_shell` 의 꼴). 두 값 모두 셸이 서고 꼴만 갈린다 — `tabs` 는 탭 줄이 있는 셸, `single` 은 칸 하나 셸.
     # 쿠키나 `localStorage` 에 두지 않는다 — 주소마다 따로 살아 말없이 꺼져 있던 것이 옛 켬끔을 걷은 까닭이다(#20219)
     Spec("desk.window", "desk", "창을 여는 꼴",
          "데스크톱의 앱 창과 브라우저 탭에 관제소 탭 줄을 세울지. 「한 화면씩」이면 나란히 보기와 아래 상태 표시줄이 없다. "
@@ -484,6 +489,19 @@ SPECS = (
          "주 1회 지난주 위임 처분 가운데 이 수만큼 무작위로 골라 맞았는지 결정으로 묻는다(위임 처분 표본 대조). "
          "0 이면 묻지 않는다",
          "int", tuple((n, f"{n}건") for n in DISPOSE_SAMPLE_K_CHOICES), 3, DISPOSE_SAMPLE_K_RANGE),
+    # 임시 폴더 정리(이슈 #20354) — 독자는 `tmpsweep.load_rule`. 켜고 끄기와 시각은 배치 화면이 정본이다.
+    Spec("tmpsweep.pytest_hours", "tmpsweep", "시험 자리를 지우는 나이",
+         "pytest 가 남긴 임시 자리가 이만큼 안 바뀌었으면 지운다. 도는 시험의 자리는 나이와 상관없이 남긴다. 정리를 켜고 끄기와 시각은 배치 화면에서 정한다",
+         "int", tuple((n, f"{n}시간") for n in (1, 3, 6, 12, 24)), 3, TMP_PYTEST_HOURS_RANGE),
+    Spec("tmpsweep.days", "tmpsweep", "나머지를 지우는 나이",
+         "그 밖의 임시 파일과 폴더가 이만큼 안 바뀌었으면 지운다. 산 프로그램이 쓰는 것은 남긴다",
+         "int", tuple((n, f"{n}일") for n in (1, 2, 3, 7)), 3, TMP_DAYS_RANGE),
+    Spec("tmpsweep.pressure_pct", "tmpsweep", "급한 기준을 쓰는 사용률",
+         "임시 폴더 사용률이 이 값을 넘으면 나머지를 급할 때의 나이로 지운다",
+         "int", tuple((n, f"{n}%") for n in (70, 80, 90)), 80, TMP_PRESSURE_PCT_RANGE),
+    Spec("tmpsweep.pressure_days", "tmpsweep", "급할 때 나머지를 지우는 나이",
+         "사용률이 위 값을 넘은 동안만 쓴다",
+         "int", tuple((n, f"{n}일") for n in (1, 2, 3)), 1, TMP_DAYS_RANGE),
     # 규칙 화면(이슈 #20293) — 독자는 rules.limits. 팀 규칙 8,000·메모리 목차 25,000 은 외부 계약이라 상수(rules.py)다
     Spec("rules.claude_md_limit", "rules", "규칙 파일 글자 상한",
          "규칙 화면이 CLAUDE.md 꼴 규칙 파일의 글자 수를 이 값과 견준다. 넘으면 고칠 것이다. "

@@ -98,6 +98,7 @@ def test_query_off_reads_iwin_mark():
 def test_marked_document_navigation_gets_no_shell(lc, iid, monkeypatch):
     import stageshell
     monkeypatch.setattr(ui, "desk_window", lambda: "tabs")
+    monkeypatch.setattr(desk, "PLAIN", False)       # 셸 판정이 서는 상태에서 표지가 막는지 잰다
     q = {"wdiw": ["1"], desk.OFF_PARAM: ["1"]}
     assert not desk.wants_shell("GET", f"/issues/{iid}", q, DOC)
     assert not desk.boot_wanted("GET", f"/issues/{iid}", {"wdiw": ["1"]}, DOC)

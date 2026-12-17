@@ -80,6 +80,8 @@ USAGE_SHARE = ("usage-share",)
 SECRETARY_RENEW = ("secretary-renew",)
 # 묵은 이슈 정리(이슈 #20259) — 월요일 10:40
 STALE_SWEEP = ("stale-sweep",)
+# 임시 폴더 정리(이슈 #20354) — 지우는 command 잡이라 꺼진 채 심긴다. 켜기 전에는 아래 월요일 목록에 안 든다.
+TMP_SWEEP = ("tmp-sweep",)
 # 월요일 밤에 차례가 오는 핵심 잡 — 평일 잡 전부, 월요일 잡(보류 재고·위임 처분 표본 대조), 매일 잡(판 깨우기·위임 처분
 # 요약·보관 자리 크기 재기·조수 교체). 금요일 잡(효과 측정)은 안 뜬다. 이것도 파생이 아니라 리터럴이다(위 EFFECT 머리말).
 MONDAY = ("issue-triage", "issue-steward", "hold-review", "pan-wake", "dispose-digest", "dispose-sample",
@@ -215,10 +217,10 @@ def test_ensure_catalog_jobs_plants_missing_keys_on_an_already_seeded_db():
     added = batch.ensure_catalog_jobs(conn, FRI_EARLY)
 
     assert sorted(added) == sorted(ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_SAMPLE
-                          + RETENTION_MEASURE + USAGE_SCAN + USAGE_SHARE + SECRETARY_RENEW + STALE_SWEEP)
+                          + RETENTION_MEASURE + USAGE_SCAN + USAGE_SHARE + SECRETARY_RENEW + STALE_SWEEP + TMP_SWEEP)
     keys = {(j.get("catalog_key") or "") for j in tracker.batch_jobs(conn)}
     assert set(EFFECT + ISSUE_TRIAGE + ISSUE_STEWARD + HOLD_REVIEW + PAN_WAKE + DISPOSE_DIGEST + DISPOSE_SAMPLE
-                          + RETENTION_MEASURE + USAGE_SCAN + USAGE_SHARE + SECRETARY_RENEW + STALE_SWEEP) <= keys
+                          + RETENTION_MEASURE + USAGE_SCAN + USAGE_SHARE + SECRETARY_RENEW + STALE_SWEEP + TMP_SWEEP) <= keys
     assert not keys & set(RETIRED), "걷어낸 키가 잡으로 심겼다"
     conn.close()
 
@@ -443,7 +445,7 @@ def test_registered_jobs_actually_fire_at_their_hour(monkeypatch):
     같은 그물은 그 플러그인 tests 에 있다."""
     runners = {name: (lambda: (True, "스텁")) for name in (
         "issue_triage", "hold_review", "pan_wake", "dispose_digest", "dispose_sample",
-        "retention_measure", "usage_scan", "usage_share", "secretary_renew", "stale_sweep")}
+        "retention_measure", "usage_scan", "usage_share", "secretary_renew", "stale_sweep", "tmp_sweep")}
     assert set(runners) == set(batch.RUNNERS)
     for name, fn in runners.items():
         monkeypatch.setitem(batch.RUNNERS, name, fn)

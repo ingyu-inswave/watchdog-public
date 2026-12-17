@@ -193,6 +193,7 @@ RECENT_JS = _web("recent.js")
 # 스크롤 + 다이얼 닫기(체크 해제)를 얹는다 — 링크 액션들은 페이지 전환으로
 # 저절로 닫히지만 맨위로는 같은 화면에 남아서 닫아 줘야 한다.
 FAB_JS = _web("fab.js")
+LAYERKEYS_JS = _web("layerkeys.js")
 
 # 패널 스크립트(spec §3) — `chrome=0` 로 그려진 화면에만 실린다(KEYS_JS 의 조건부 적재와
 # 같은 꼴). 같은 오리진 링크 클릭과 폼 제출에 chrome=0 을 잇는다: GET 폼은 hidden 필드
@@ -1001,8 +1002,8 @@ def popout_shell():
     return dict(_POP)
 
 
-# 데스크톱 창을 여는 꼴(이슈 #20433) — `tabs`(탭 여럿, 셸) | `single`(한 화면씩). 같은 꼴의 프로세스 캐시다: `desk.warm_window` 가 콘솔
-# 기동과 설정 저장 뒤에 갈아 끼운다. 읽는 것은 셸 판정(`desk.wants_shell`·`desk.boot_wanted`)뿐이고 둘 다 콘솔 프로세스의 일이라 짓기 ctx 에는 없다.
+# 데스크톱 창을 여는 꼴(이슈 #20433) — `tabs`(탭 여럿, 탭 줄이 있는 셸) | `single`(한 화면씩, 칸 하나 셸). 같은 꼴의 프로세스 캐시다: `desk.warm_window` 가 콘솔
+# 기동과 설정 저장 뒤에 갈아 끼운다. 읽는 것은 셸의 꼴(`desk.render_shell` 의 `solo` 기본값)과 칸 문서 머리의 조수 단추(`page` 의 `sec_top`)고, 뒤엣것은 미리 지은 문서에 박히므로 짓기 ctx(`console.target_ctx` 의 `shell.deskwin`)가 싣는다. 셸을 낼지(`desk.wants_shell`·`desk.boot_wanted`)는 이 값을 보지 않는다.
 _DESK_WINDOW = "tabs"
 
 
@@ -1729,17 +1730,17 @@ def group_root(gpath):
     return items[0][0] if items else gpath
 
 
-def nav(active):
+def nav(active, solo=False):
     """하단 탭. 하위 경로(/ai 등)를 보고 있어도 그 그룹 탭(기록)이 켜진다. 개인 접힌 메뉴는 `_team_nav`
-    (이슈 #1346·#1647)."""
+    (이슈 #1346·#1647). `solo` 는 칸 하나 꼴 셸의 칸 문서가 그리는 줄의 표지(`data-solo`) — 모양은 `desk.css` 가 정한다."""
     if folded():
-        return _team_nav(active)
+        return _team_nav(active, solo)
     cur = GROUP.get(active, active)
     items = "".join(
         f'<a href="{esc(addr(group_root(path)))}" class="{"on" if path == cur else ""}">'
         f'<span class="ic msr">{esc(ic)}</span>{esc(label)}</a>'
         for path, label, ic in NAV)
-    return f"<nav>{items}</nav>"
+    return f"<nav{' data-solo' if solo else ''}>{items}</nav>"
 
 
 # 고른 화면에 서브탭이 없을 때 서브탭 자리를 채우는 빈 표지(이슈 #1647 판 3) — `page()` 만 쓴다.
@@ -2573,7 +2574,7 @@ def _field_after_issues(first, loose, groups):
     return first[:i] + [row] + first[i:], loose, [g for g in groups if g[3]]
 
 
-def _team_nav(active):
+def _team_nav(active, solo=False):
     """팀 하단 탭(결정 5·21·31) — 첫 단계 넷과 주소 없는 「메뉴」 칸. 「메뉴」는 드로어 토글의 label 이라 스크립트
     없이도 드로어를 연다(폰에서는 시트 스크립트가 가로채 메뉴 시트를 연다). 접힌 화면(메뉴 안, 첫 단계 밖)에서는
     「메뉴」가 켜지고, 메뉴 밖 주소에서는 아무것도 켜지지 않는다.
@@ -2597,7 +2598,7 @@ def _team_nav(active):
               '<span class="ic msr">search</span>검색</a>')
     cells += (f'<label class="nmenu{" on" if menu_on else ""}" for="mtog">'
               '<span class="ic msr">menu</span>메뉴</label>')
-    return f"<nav>{cells}</nav>"
+    return f"<nav{' data-solo' if solo else ''}>{cells}</nav>"
 
 
 def _team_subnav(active):
@@ -2760,7 +2761,7 @@ MARK_KEEPER_PART = f"window.wdBakeUrl={json.dumps(BAKE_JS_URL)};\n" + MARK_KEEPE
 
 SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
-                  FAB_JS, TIP_JS, NAVFOLD_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
+                  FAB_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, SECWIN_JS, STAGEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
@@ -2780,6 +2781,8 @@ PANEL_JS_URL = _register_asset("panel", "js", _JS_CTYPE, PANEL_JS)
 # 화면 보내기(이슈 #20110)는 누를 때만 쓰므로 셸 묶음과 갈라 `defer` 로 싣는다. 패널 화면(`chrome=False`)에는 첫 판에 안 싣는다.
 SCREENSEND_JS_URL = _register_asset("screensend", "js", _JS_CTYPE, BAKE_JS + "\n;\n" + SCREENSEND_JS)
 POPOUT_JS_URL = _register_asset("popout", "js", _JS_CTYPE, POPOUT_JS)
+# 칸 하나 꼴 셸(이슈 #20445 판 2)이 그리는 레일·서랍·빠른 액션의 키와 툴팁 — 화면 문서는 공용 묶음(`SHELL_JS_PARTS`)으로 받는다
+RAILKEYS_JS_URL = _register_asset("railkeys", "js", _JS_CTYPE, LAYERKEYS_JS + "\n;\n" + TIP_JS)
 # 밀기 엔진을 자산으로 싣는 화면(파일 첫 화면 `codeview.render_landing`, 회의록 목록)이 쓰는 주소.
 SWIPE_JS_URL = _register_asset("swipe", "js", _JS_CTYPE, SWIPE_JS)
 # 손맛 모듈과 Motion(이슈 #20186 설계 2.4) — 모든 문서 머리에 선다. Motion 은 원본 그대로(206,682바이트)라 정적 목록
@@ -3381,9 +3384,14 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     toggles = TOGGLES if chrome and not slot else ""
     # 좌상단 메뉴(이슈 #140) — 드로어를 연다. 전 화면 경로가 그 안에 있다. 폰(시트가 서는 터치 폭)과 하단 탭에 「메뉴」 칸이
     # 있는 접힌 메뉴(팀·내 메뉴)에서는 CSS 가 감춘다 — 같은 드로어·시트로 가는 문이 둘이었다(이슈 #2308 판단 1). DOM 은 남긴다.
-    # 폰에서 감추는 머리 손잡이는 `data-pc` 를 단다(이슈 #20111 판 3 — 시안의 `wide` 는 `.btn.wide` 와 겹친다).
+    # 폰에서 감추는 머리 손잡이는 `data-pc` 를 단다(이슈 #20111 판 3 — 시안의 `wide` 는 `.btn.wide` 와 겹친다). 칸 하나 꼴 셸(`single`)의 칸은
+    # 레일 없는 창 폭(768~1179)에서 셸 없는 화면과 같은 때에 선다 — 접힌 메뉴가 아닐 때(`desk.css`)고, 눌림은 셸의 드로어를 연다(`web/slot.js`).
+    # 그 밖의 폭과 접힌 메뉴에서는 `desk.css` 가 감춘다.
     topmenu = (f'<label class="topmenu" for="mtog" aria-label="메뉴" data-pc>'
-               f'{icon("menu")}</label>') if chrome and not slot else ""
+               f'{icon("menu")}</label>') if chrome and (not slot or _DESK_WINDOW == "single") else ""
+    # 하단 탭 — 칸 하나 꼴 셸의 칸 문서는 셸 없는 화면과 같은 줄을 레일 없는 창 폭(768~1179)에서 든다(`data-solo` 표지, 모양은 `desk.css`·표지는 `web/slot.js`).
+    # 접힌 메뉴의 줄은 「메뉴」 칸이 있어 위 머리 단추를 `team.css` 가 걷던 것과 짝이다. 탭 셸의 칸은 줄이 셸에 있어 안 그린다(바이트 그대로).
+    bottom_nav = nav(active, solo=slot) if chrome and (not slot or _DESK_WINDOW == "single") else ""
     # 빠른 액션 FAB(이슈 #143) — 스피드 다이얼. 데스크톱 알약은 전 화면 동일하다(화면별 「이 화면」 절과 「검색」 칸은 폰
     # 판에만 선다 — 아래 이슈 #20111 판 3). 맨위로가
     # 다이얼에서 가장 가까운 칸 — 셋 중 가장 잦은 동작이라 엄지 이동이 제일 짧아야 한다.
@@ -3511,8 +3519,9 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
                 ) if not chrome and not secwin_on() and not iwin_on() and not (rp and _TALK_PATH_RE.fullmatch(rp)) else ""
     sw_keys = ((" (Shift 두 번)" if findbox else " (/ · Shift 두 번)") if hotkeys_on() else "")
     # 조수 머리 단추(이슈 #20111 판 3) — 셸이 아닌 마우스 화면에서 화면 보내기 왼쪽. 폰은 `data-pc` 로 걷고 하단 줄 끝 단추가 대신한다.
-    # 칸 모드(셸이 단추를 든다)와 패널(머리 손잡이가 마킹뿐)에는 없다. 표지(점·수·펼침)는 web/secretary.js 가 칠한다.
-    sec_top = top_sec_html() if chrome and not slot else ""
+    # 탭 셸의 칸(셸이 칸 줄 끝에 단추를 든다)과 패널(머리 손잡이가 마킹뿐)에는 없다. 칸 하나 꼴 셸(`single`)의 칸은 줄이 없어 머리가 든다.
+    # 표지(점·수·펼침)는 web/secretary.js 가 칠한다.
+    sec_top = top_sec_html() if chrome and (not slot or _DESK_WINDOW == "single") else ""
     team_boot = f'<script src="{addr(TEAM_BOOT_URL)}"></script>' if mine_mark and chrome else ""
     team_css = f'<link rel="stylesheet" href="{addr(TEAM_CSS_URL)}">' if mine_mark and chrome else ""
     team_js = f'<script src="{addr(TEAM_MENU_JS_URL)}"></script>' if mine_mark and chrome else ""
@@ -3547,8 +3556,8 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             f'<div class="top"{top_attr}>'
             f'{stage_back}{topmenu}'
             # 보는 저장소 이름표는 머리 줄 글 뒤에 선다(이슈 #20179 판 4 작업 7) — 부제 앞이고, 폰 머리는 부제를 둘째 줄로 보내(`order`)
-            # 이름표가 제목 옆에 남는다
-            f'<h1>{esc(title)}</h1>{head_tabs}{peek_tag() if chrome else ""}{sub}{head_end}{scope_chip() if chrome and not slot else ""}'
+            # 이름표가 제목 옆에 남는다. 칸 하나 꼴 셸의 칸은 `topmenu` 와 같은 폭에서 든다(`desk.css`)
+            f'<h1>{esc(title)}</h1>{head_tabs}{peek_tag() if chrome else ""}{sub}{head_end}{scope_chip() if chrome and (not slot or _DESK_WINDOW == "single") else ""}'
             # 검색은 어느 그룹에도 안 속한다(이슈 #68 1항) — 요건이 "어느 화면을 열지
             # 모를 때"라, 탭 하나로 가두면 정작 헤맬 때 못 찾는다. 그래서 머리에 상시로 둔다.
             # 화면 마킹 토글(이슈 #1120) — 검색 옆. 누르면 일어나는 일이 「이 화면의 자리를
@@ -3566,7 +3575,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             f'{icon("search")}<span class="tslbl">검색</span>'
             f'{"<kbd>/</kbd>" if hotkeys_on() and not findbox else ""}</a></div>'
             # 잠시 보기 띠와 「이 화면은 저장소를 가리지 않는다」 줄(이슈 #20179 판 4 작업 8)은 머리 아래·본문 앞이다 — 서브탭 인접 계약 뒤
-            f'{sub_html}{note}{band}{(peek_band() + scope_line()) if chrome else ""}{body}{nav(active) if chrome and not slot else ""}'
+            f'{sub_html}{note}{band}{(peek_band() + scope_line()) if chrome else ""}{body}{bottom_nav}'
             # 조수 단추(이슈 #20111 판 3)는 시트 껍데기 뒤 — 하단 탭 띠의 포커스 표시가 `nav:has(+.sheetscrim)` 인접에 기댄다
             f'{sheet}{sec_html() if chrome and not slot else ""}'
             # 모든 페이지에 싣는다 — 가드는 폼 있는 화면 전부의 연타 방어고,

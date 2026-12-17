@@ -27,6 +27,7 @@ import traceback
 # 타는 원칙은 그대로다 — config 는 상수만 든 모듈이라 의존이 한 방향이다.
 import claude_run
 import config
+import dbguard
 import mineweek  # 매주 하는 일의 날짜 셈(이슈 #20152 판 3) — 표준 라이브러리만 싣는다
 import recheck  # 다시 챙길 날 판정(이슈 #20147) — 표준 라이브러리만 싣는다
 import secretary_ledger  # 조수 판별(이슈 #20111) — 표준 라이브러리만 싣는다
@@ -1772,6 +1773,8 @@ def connect(path=None, factory=None):
     (이슈 #2294 판 B 3.3)."""
     p = path or DB_PATH
     wdhome.refuse_live_in_test(p, "트래커 DB")   # 루트 conftest 없이 돈 시험이 운영 DB 에 쓰지 않게(이슈 #20411)
+    if p == DB_PATH and not wdhome.in_pytest():
+        dbguard.guard(p)            # 이 프로세스가 DB 파일을 sqlite 밖에서 열면 잠금이 풀려 DB 가 깨진다(이슈 #1837)
     d = os.path.dirname(p)
     if d:
         os.makedirs(d, exist_ok=True)
@@ -1792,8 +1795,13 @@ def connect(path=None, factory=None):
             conn.rollback()
             if not ("locked" in str(e) or "schema has changed" in str(e)) or time.monotonic() >= until:
                 conn.close()
+                dbguard.alarm(e)        # DB 깨짐이면 콘솔이 바로 알린다(이슈 #1837) — 다른 프로세스와 보통 오류는 지나간다
                 raise
             time.sleep(0.01)
+        except sqlite3.DatabaseError as e:
+            conn.close()
+            dbguard.alarm(e)
+            raise
 
 
 # ------------------------------------------------- 플러그인 표 자리(④, 판 G)
@@ -1896,6 +1904,26 @@ MARK_SEND_SRC = ("web", "화면 마킹 보내기")
 # 팀 포털에서 가져온 마크를 담당자 콘솔이 이슈로 지은 요청의 출처 머리 — 뒤에 찍은 사람이 붙는다(`("web", PORTAL_MARK_HEAD + <찍은 사람>)`).
 PORTAL_MARK_HEAD = "팀 포털 마킹 요청 · "
 _SENT_SRCS = (SCREEN_SEND_SRC, MARK_SEND_SRC)
+# 「팀원 요청」(이슈 #20494)이 만든 이슈의 출처 — 팀 서버가 만든 요청이다. 물은 사람이 누구든 사람이 답하는 글이라
+# 이슈 정리자가 집지 않는다(`by_hand_clause`). `_SENT_SRCS`·`flow.received` 는 관제소 화면 판(판 2)이 다룬다.
+ASK_SRC = ("web", "팀원 요청")
+
+
+def is_ask(row):
+    """이 이슈는 팀원 요청인가(`ASK_SRC`) — dict 이든 `sqlite3.Row` 든. 서버가 일반 쓰기를 409 `use_ask` 로 막는 이슈라, 사람 손
+    없이 도는 쓰기(발사 차단·조용시간 깨우기·묵은 이슈 정리)는 이것을 건너뛴다. SQL 판은 `ask_clause`."""
+    return (_col(row, "src_kind"), _col(row, "src_detail")) == ASK_SRC
+
+
+def asked_by_me(conn, row):
+    """팀원 요청(`is_ask`)이고 만든 사람이 나(`team.login`)인가 — 내가 물은 요청. 합류 안 한 DB 는 거짓."""
+    me = console_login(conn)
+    return bool(me) and is_ask(row) and _col(row, "created_login").lower() == me.lower()
+
+
+def ask_clause(alias):
+    """`alias` 행의 출처가 팀원 요청인 SQL 조건 — `is_ask` 의 SQL 판. 값은 이 모듈의 상수다."""
+    return f"({alias}.src_kind='{ASK_SRC[0]}' AND {alias}.src_detail='{ASK_SRC[1]}')"
 
 
 def _col(row, key):
@@ -1945,8 +1973,9 @@ def by_hand_clause(conn, col):
     """사람이 눌러야만 시작하는 화면 보내기 요청을 고르는 SQL 조건(이슈 #20110 판단 47) — 받은 요청(`received_clause`)과, 내가 담당자에게
     보냈는데 아직 안 올라간 요청(`team_pending` 에 있고 담당이 남이며 세션이 안 붙었다 — 화면 마킹 보내기 포함)이다. 뒤의 것을 내 콘솔이 저절로 집으면 처리 주체
     「클로드」가 함께 올라가 담당자의 콘솔이 띄운다. 사람이 안 눌러도 이슈를 고르는 일(정리자·분류 제안·판 깨우기)이 이것을 빼고, 사람이
-    띄우거나 처리 주체를 정하는 길은 보지 않는다."""
+    띄우거나 처리 주체를 정하는 길은 보지 않는다. 「팀원 요청」(`ASK_SRC`)은 만든 사람이 나여도 뺀다 — 답이 돌아온 요청을 정리자가 집지 않게."""
     got = received_clause(conn, col)
+    got = f"({got} OR EXISTS (SELECT 1 FROM issue_task aq WHERE aq.id={col} AND {ask_clause('aq')}))"      # 팀원 요청은 누가 만들었든 뺀다
     if _teamsync(conn) is None:              # 합류하지 않은 DB 에는 `team_pending` 표가 없다
         return got
     return (f"({got} OR (EXISTS (SELECT 1 FROM issue_task sq JOIN team_pending sp ON sp.issue_id=sq.id WHERE sq.id={col}"
@@ -3523,9 +3552,10 @@ def open_tag_counts(conn, tags):
 
 # 만든 순 보기(이슈 #2344 판 2, 판단 8·10·13·32, r1 점검 문항 10·12·13) — 한 번에 받는 행 수와 상태 칸 열쇠. 「보관」은 상태가
 # 아니라 기한 칸이다(`open` 이고 `archived_until > 오늘`) — 주소는 `archived=1`, 칸 열쇠는 `arch`. 「예약」(`resv`)도 상태가 아니라
-# 사슬 판정이 낸 번호 묶음이다(이슈 #20018) — 부르는 쪽이 `issues.reserved_turns` 로 재어 넘긴다.
+# 사슬 판정이 낸 번호 묶음이다(이슈 #20018) — 부르는 쪽이 `issues.reserved_turns` 로 재어 넘긴다. 「닫힘 · 일 아직」(`pend`, 이슈 #20270)도
+# 같은 꼴이다 — 저장된 상태는 `done` 이고, 일이 안 끝난 처음 이슈 묶음을 `workspan.pending_ids` 로 재어 넘긴다.
 MADE_PAGE = 100
-MADE_STATES = ("doing", "resv", "open", "hold", "done", "arch")
+MADE_STATES = ("doing", "resv", "open", "hold", "pend", "done", "arch")
 _MADE_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 # 처리된 순(`order="done"`, #2348 판단 79) — 「처리」는 `closed_daily` 와 같은 세 출처다(닫힘·리포트 사건 `session_event`, 착지한
 # 머지 `merge_request.state='merged'` 의 `updated`). 이슈마다 가장 늦은 한 건이 그 이슈의 「마지막 처리」다. 같은 초에 둘이면
@@ -3566,6 +3596,11 @@ def _resv_sql(resv):
     return f"(state<>'done' AND id IN ({','.join(str(int(i)) for i in sorted(resv))}))"
 
 
+def _pend_sql(pend):
+    """닫혔는데 일이 안 끝난 처음 이슈 묶음 → 만든 순 조건(이슈 #20270). 재는 사이 다시 열린 이슈는 빠지게 상태를 한 번 더 본다."""
+    return f"(state='done' AND id IN ({','.join(str(int(i)) for i in sorted(pend))}))"
+
+
 def _promoted_sql(conn):
     """팀으로 올려 봉한 개인 이슈를 빼는 절(이슈 #20404) — 같은 일이 새 팀 번호 행으로 서니 만든 순에도 한 행만 선다. 없으면 빈 글."""
     import donefacts  # 함수 안 — donefacts 는 머리에서 tracker 를 싣지 않지만 순환을 만들지 않게
@@ -3574,7 +3609,7 @@ def _promoted_sql(conn):
 
 
 def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None, order="desc",
-              offset=0, limit=MADE_PAGE, today=None, resv=(), works=None, ids=None):
+              offset=0, limit=MADE_PAGE, today=None, resv=(), pend=(), works=None, ids=None):
     """만든 순 일괄 조회 — `issue_task`(조각 뺀 이슈)를 번호 차례(기본 내림, `order="asc"` 오름)로 `limit` 건.
 
     거르기: `q` 는 `_filter_sql`(번호 앞자리·제목 낱말, 본문 안 봄). `state` 는 `doing`·`hold`·`done`·`open`(대기 = `open` 이고
@@ -3583,6 +3618,8 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     그날과 그 앞(내림) 또는 그날과 그 뒤(오름)에 만든 이슈만 — 꼴이 아니면 무시한다.
 
     `resv` 는 예약인 이슈 번호(`issues.reserved_turns`)다. `state="resv"` 는 그 묶음만, 진행·대기·보류와 그 칩 수는 그 묶음을 뺀다.
+    `pend` 는 닫혔는데 일이 안 끝난 처음 이슈 번호(`workspan.pending_ids`)다. `state="pend"` 는 그 묶음만, 「끝남」과 그 칩 수는 그 묶음을
+    뺀다(이슈 #20270) — 그래서 칩 수의 합이 「전체」다. 안 주면 모두 「끝남」이다.
 
     `ids` 는 보는 저장소의 이슈 집합(`ids_sql`, 이슈 #20179 판 4 작업 4) — `q`·`frm` 처럼 행·날짜·칩 수 모두에 건다. None 은 거르지 않는다.
 
@@ -3592,7 +3629,7 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     때(`pat`) 내림으로. 행에 `pat`·`pkind`(마지막 처리 갈래)가 붙고, `frm` 은 처리 날 기준(그날과 그 앞), `days` 의 열쇠도 처리
     날이다. 칩 수도 처리된 이슈 안에서 센다. `dayev` 는 이 조각 행이 선 처리 날마다 그날 사건 수(`processed_by_kind`).
 
-    돌려주는 dict: `rows`(id·title·state·st(칸 열쇠, 보관이면 `arch`·예약이면 `resv`)·archived_until·created·started_at·done_at·end_kind·parent_id·
+    돌려주는 dict: `rows`(id·title·state·st(칸 열쇠, 보관이면 `arch`·예약이면 `resv`·일이 안 끝났으면 `pend`)·archived_until·created·started_at·done_at·end_kind·parent_id·
     reports), `total`(거른 결과 전체 수), `remaining`(이 조각 뒤로 남은 수), `days`({만든 날: 건수} — 거른 결과 전체, 문항 13),
     `chips`({`all`·`MADE_STATES`·`report`: 수} — `q`·`frm` 만 건 같은 거르기, 판단 13). 쿼리 세 번(행·날짜·칩), 행마다 묻지 않는다."""
     day = today or today_str()
@@ -3601,7 +3638,7 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     asc = order == "asc"
     done = order == "done"
     arch = "(state='open' AND archived_until IS NOT NULL AND archived_until>?)"
-    rsv = _resv_sql(resv)
+    rsv, pnd = _resv_sql(resv), _pend_sql(pend)
     has_rep = "EXISTS(SELECT 1 FROM issue_report r WHERE r.issue_id=issue_task.id)"
     src = f" issue_task JOIN ({_PROC_LAST}) pl ON pl.issue_id=issue_task.id" if done else " issue_task"
     dcol = "substr(pl.pat,1,10)" if done else "substr(created,1,10)"
@@ -3622,6 +3659,10 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
         wargs.append(day)
     elif st == "resv":
         where += " AND " + rsv
+    elif st == "pend":
+        where += " AND " + pnd
+    elif st == "done":
+        where += f" AND state='done' AND NOT {pnd}"
     elif st == "open":
         where += f" AND state='open' AND NOT {rsv}" + archive_visible(day)[0]
         wargs.append(day)
@@ -3635,13 +3676,13 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
             "SELECT id, title, state, archived_until, wait_since, wait_note, created, started_at, done_at, end_kind, parent_id,"
             " (SELECT COUNT(*) FROM issue_report r WHERE r.issue_id=issue_task.id) AS reports,"
             + (" pl.pat AS pat, pl.pkind AS pkind," if done else "")
-            + f" {arch} AS is_arch, {rsv} AS is_resv FROM" + src + where
+            + f" {arch} AS is_arch, {rsv} AS is_resv, {pnd} AS is_pend FROM" + src + where
             + (" ORDER BY pl.pat DESC, id DESC" if done else " ORDER BY id " + ("ASC" if asc else "DESC"))
             + " LIMIT ? OFFSET ?",
             [day, *wargs, int(limit), max(0, int(offset or 0))]):
         d = dict(r)
-        is_arch, is_resv = d.pop("is_arch"), d.pop("is_resv")
-        d["st"] = "resv" if is_resv else "arch" if is_arch else d["state"]
+        is_arch, is_resv, is_pend = d.pop("is_arch"), d.pop("is_resv"), d.pop("is_pend")
+        d["st"] = "resv" if is_resv else "arch" if is_arch else "pend" if is_pend else d["state"]
         rows.append(d)
     days = {r["d"]: r["n"] for r in conn.execute(
         f"SELECT {dcol} AS d, COUNT(*) AS n FROM" + src + where + " GROUP BY d", wargs)}
@@ -3651,7 +3692,8 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
         f" COALESCE(SUM({rsv}),0) AS n_resv,"
         f" COALESCE(SUM(state='open' AND NOT {rsv} AND NOT {arch}),0) AS n_open,"
         f" COALESCE(SUM(state='hold' AND NOT {rsv}),0) AS n_hold,"
-        " COALESCE(SUM(state='done'),0) AS n_done,"
+        f" COALESCE(SUM({pnd}),0) AS n_pend,"
+        f" COALESCE(SUM(state='done' AND NOT {pnd}),0) AS n_done,"
         f" COALESCE(SUM({arch}),0) AS n_arch,"
         f" COALESCE(SUM({has_rep}),0) AS n_report FROM" + src + base,
         [day, day, *bargs]).fetchone()
@@ -3664,12 +3706,13 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     return out
 
 
-def made_count(conn, q="", *, state=None, today=None, resv=(), works=None, ids=None):
+def made_count(conn, q="", *, state=None, today=None, resv=(), pend=(), works=None, ids=None):
     """만든 순 「전체」에서 `q` 에 맞는 수 — `made_rows(q=q)["total"]` 와 같은 수를 COUNT 한 번으로(차례별 거르기 길잡이
     「끝난 이슈까지 만든 순에서 보기 — n건」, 이슈 #2344 판단 7·41). 행·날짜·칩 세 쿼리를 다 돌릴 까닭이 없다.
     `state="open"` 이면 만든 순 「대기」 칸의 수(`open` 이고 보관도 예약(`resv`)도 아님 — 같은 `resv` 를 준 `made_rows` 와 같다) — 차례별
     「대기 n건 모두 — 만든 순 「대기」」 줄의 n 이 누른 뒤 서는 쪽의 수와 같게(판단 40). `state="done"` 이면 만든 순 「끝남」 칸의 수
-    (`made_rows(state="done", q=q)["total"]` 와 같다) — 상태별 「완료」 줄의 n 이 누르면 서는 쪽의 수와 같게. `ids` 는 `made_rows` 와 같다."""
+    (`made_rows(state="done", q=q)["total"]` 와 같다) — 상태별 「완료」 줄의 n 이 누르면 서는 쪽의 수와 같게. `state="pend"` 는
+    「닫힘 · 일 아직」 칸의 수다 — 둘 다 같은 `pend` 를 준 `made_rows` 와 같다(이슈 #20270). `ids` 는 `made_rows` 와 같다."""
     fsql, fargs = _filter_sql(q, conn, works)
     isql, iargs = ids_sql(ids)
     sql, args = "SELECT COUNT(*) FROM issue_task WHERE 1=1" + isql + fsql + _promoted_sql(conn), [*iargs, *fargs]
@@ -3678,7 +3721,9 @@ def made_count(conn, q="", *, state=None, today=None, resv=(), works=None, ids=N
         sql += f" AND state='open' AND NOT {_resv_sql(resv)}" + clause
         args.append(day)
     elif state == "done":
-        sql += " AND state='done'"
+        sql += f" AND state='done' AND NOT {_pend_sql(pend)}"
+    elif state == "pend":
+        sql += " AND " + _pend_sql(pend)
     return int(conn.execute(sql, args).fetchone()[0])
 
 

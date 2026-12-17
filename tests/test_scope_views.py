@@ -17,6 +17,7 @@ import repos
 import scope
 import tracker
 import ui
+import workspan
 
 
 @pytest.fixture(autouse=True)
@@ -132,9 +133,10 @@ def test_state_view_done_count_follows_the_scope_and_link_carries_the_peek(db):
     conn, i = db
     for extra in ("r2 끝 하나", "r2 끝 둘"):
         tracker.update(conn, tracker.create(conn, extra, size="S", tags="repo:r2"), state="done")
-    every = tracker.made_count(conn, state="done")
-    assert every == 3 and tracker.made_count(conn, state="done", ids=repos.scope_ids(conn, "r2")) == 2
-    assert "완료 <b>3</b> — " in _done_card(issues.render_issues_page("tok"))
+    pend = workspan.pending_ids(workspan.index(conn))
+    every = tracker.made_count(conn, state="done", pend=pend)
+    assert (every, len(pend)) == (2, 1) and tracker.made_count(conn, state="done", pend=pend, ids=repos.scope_ids(conn, "r2")) == 2
+    assert "완료 <b>2</b> — " in _done_card(issues.render_issues_page("tok"))
     ui.set_scope("r2", None)
     assert "완료 <b>2</b> — " in _done_card(issues.render_issues_page("tok"))
     assert 'href="/issues?view=made&amp;state=done"' in _done_card(issues.render_issues_page("tok"))

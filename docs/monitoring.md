@@ -25,16 +25,16 @@
 
 - home 개인 플러그인(`watchdog-personal/home/` 의 `watch`, `checks`, `collectors`)의 tick(`infra`)이 셋을 잽니다(`wg_tunnel`,
   `edgesquare_dev`, `disk`). 상태는 `~/.watchdog/state.json`, 결과는 `snapshot.json` 입니다.
-- 핵심 자체 점검(`selfcheck.py`, 이슈 #1051, 결정 1049.8)이 둘을 잽니다(`backup_state`, `tls_cert`). 관제소 자신을 재는
+- 핵심 자체 점검(`selfcheck.py`, 이슈 #1051, 결정 1049.8)이 셋을 잽니다(`tracker_db`, `backup_state`, `tls_cert`). 관제소 자신을 재는
   점검이라 핵심에 있습니다. 상태는 `~/.watchdog/selfcheck-state.json`, 결과는 `selfcheck.json` 으로 home 과 따로 둡니다.
 - 같은 핵심 자체 점검이 PC 알림 셋(`pc_up:<이름>`, `pc_setup:<이름>`, `pc_busy:<이름>`)을 더 잽니다(이슈 #20228). 콘솔 표본 스레드가 30초마다 쓰는
   `~/.watchdog/pcs.json` 을 읽을 뿐 PC 에 ssh 를 하지 않습니다. 같은 상태 파일에 두지만 결과 파일(`selfcheck.json`)과 점검 줄에는
   싣지 않습니다. 셋 다 PC 를 등록한 설치에만 생깁니다.
 
-`/` 와 `/infra` 의 점검 줄은 home 현황 제공자(`infra_view.snapshot`)가 핵심 결과를 자기 셋 뒤에 이어 붙여 다섯 줄로
-냅니다. home 을 끈 관제소는 핵심 둘의 알림만 받고 점검 카드는 없습니다.
+`/` 와 `/infra` 의 점검 줄은 home 현황 제공자(`infra_view.snapshot`)가 핵심 결과를 자기 셋 뒤에 이어 붙여 여섯 줄로
+냅니다. home 을 끈 관제소는 핵심 셋의 알림만 받고 점검 카드는 없습니다.
 
-핵심 둘은 자리가 없으면 꺼집니다. site.toml `[backup] dir` 가 비면 백업도 `backup_state` 점검도 없고,
+핵심 셋은 자리가 없으면 꺼집니다. 트래커 DB 파일이 없으면 `tracker_db` 가 서지 않고, site.toml `[backup] dir` 가 비면 백업도 `backup_state` 점검도 없고,
 `config.TLS_CERT` 파일이 없으면(루프백 평문 설치) `tls_cert` 점검이 없습니다. 꺼진 점검은 알림도 줄도 내지 않습니다.
 
 ### 점검 표
@@ -45,6 +45,7 @@
 | `edgesquare_dev` | 타워 로컬 `registry.json` 과 프로세스, 포트. 실행 JVM 의 포트 생존과 orphan JVM 을 본다 | JVM 은 살아 있는데 포트 무응답, 또는 registry 밖 JVM |
 | `disk` | 타워의 `df`, 그리고 ssh 로 lig-x1 `df`(도달할 때만 잰다. 꺼진 호스트는 디스크 문제가 아니다) | 사용률 > 85% |
 | `backup_state` | `systemctl --user show` 로 `backup-state.service` 의 마지막 실행과 `.timer` 의 가동, `state_backup.latest()` 로 최신 스냅샷의 나이(이슈 #534) | 마지막 실행 실패, 타이머가 안 떠 있음, 스냅샷 없음, 최신 스냅샷이 48시간(`BACKUP_MAX_AGE_SEC`)보다 낡음, 못 읽음. 모두 high 이고 걸린 것을 함께 적는다 |
+| `tracker_db` | 자식 프로세스(`dbguard.py`)로 트래커 DB 를 새로 열어 읽고, WAL 과 색인이 같은 세대인지, DB 를 쥔 프로세스가 잠금을 잃지 않았는지 본다(이슈 #1837) | 하나라도 어긋나면 urgent. 세대와 잠금은 세 번 이어 잰 것만 센다. 콘솔이 깨짐 오류를 만나면 이 점검을 안 기다리고 바로 알린다(`dbguard.alarm`, 30분에 한 번). 표 안쪽 페이지만 깨진 것은 여기서 안 재고 야간 백업의 `integrity_check` 가 잡는다 |
 | `tls_cert` | `openssl x509 -enddate`(`config.TLS_CERT`, 이슈 #732) | 30일 안(`TLS_WARN_DAYS`)이면 high, 만료되었거나 못 읽으면 urgent. 갱신은 손으로 한다([`deploy.md`](deploy.md) 「인증서」) |
 | `pc_up:<이름>` | `pcs.json` 의 까닭 `down`(ssh 로 닿는가). 「늘 켜 둠」으로 등록했고 사람이 빼 두지 않았고 한 번이라도 잰 PC 만 센다 | 닿지 않음. high, 알림 본문은 PC 화면과 같은 까닭 첫 글(「닿지 않는다 — 마지막 닿음 HH:MM」 등). 연속 두 번 관찰 뒤에만 |
 | `pc_setup:<이름>` | `pc_up` 과 같은 PC 가운데 닿는 것(`down` 이 아닌 것)만. 까닭 `auth`(관제소 키·호스트 키)·`agent`(PC 쪽 프로그램이 없거나 낡음) | 둘 중 하나라도 있으면 실패. high, 알림 본문은 그 까닭 글(사람이 칠 `bin/pc check <이름>` 줄 포함)을 ` / ` 로 이은 것. 연속 두 번 관찰 뒤에만 |
@@ -88,7 +89,7 @@ crash 또는 hang 이고, registry 밖의 JVM 은 orphan 입니다. 이렇게 �
 
 ### 전이 규칙
 
-`state.json`(핵심 둘은 `selfcheck-state.json`)에 점검별 `{status, since}` 를 두고, 상태가 바뀌었을 때만 발행합니다. PC 알림(`pc_up`·`pc_setup`·`pc_busy`)은 같은 관찰이 두 번 이어졌을 때만 상태로 인정하므로, 그 셈은 점검 이름을 열쇠로 한 최상위 `_streak` 키에 따로 둡니다. 이 키는 점검 칸이 아닙니다.
+`state.json`(핵심 셋은 `selfcheck-state.json`)에 점검별 `{status, since}` 를 두고, 상태가 바뀌었을 때만 발행합니다. PC 알림(`pc_up`·`pc_setup`·`pc_busy`)은 같은 관찰이 두 번 이어졌을 때만 상태로 인정하므로, 그 셈은 점검 이름을 열쇠로 한 최상위 `_streak` 키에 따로 둡니다. 이 키는 점검 칸이 아닙니다.
 
 | 전이 | 발행 |
 |---|---|
@@ -317,6 +318,7 @@ tmp 파일, os.replace)입니다.
 | `state-backup` | site `[backup] dir`(비면 줄이 없다) | `unit:backup-state.service` | `state_backup.KEEP_DAYS` |
 | `worktree-archive` | `~/.watchdog/worktree-archive` | `unit:merge-worker.service` | `worktree_archive.PRUNE_DAYS`(나이는 meta.json 을 읽을 수 있는 백업만) |
 | `merge-leftover-<저장소>` | 등록 저장소마다 `<저장소>/.claude/worktrees` | `unit:merge-worker.service` | `merge_worker.LEFTOVER_DAYS`·`LEFTOVER_LIMIT` |
+| `tmp` | `/tmp` | `batch:tmp-sweep`(켰을 때만. 꺼져 있으면 「알림만」) | 없음 — 나이는 설정 `tmpsweep.*` |
 
 `claude_run.JOBS_FRESH_DAYS` 는 넣지 않았습니다. 끝난 세션을 되찾을 때의 신선도 창이지 무엇을 지우는 보관 기한이 아닙니다.
 

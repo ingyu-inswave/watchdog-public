@@ -685,8 +685,25 @@ def _core_env(lane_env_):
 
 def xdist_args():
     """관제소 레인의 병렬 인자 — 자식 pytest 와 같은 인터프리터에 xdist 가 있을 때만 `-n auto`.
-    없는 기계(새로 받은 사본·CI)는 예전처럼 직렬로 돈다. 병렬이 게이트를 세우게 두지 않는다."""
-    return ["-n", "auto"] if importlib.util.find_spec("xdist") else []
+    없는 기계(새로 받은 사본·CI)는 예전처럼 직렬로 돈다. 병렬이 게이트를 세우게 두지 않는다.
+
+    분배는 `worksteal` 이다(이슈 #20354, 큐 2862·2965). 기본 `load` 는 처음에 이름 차례로 이어진 덩이(시험 수 ÷ 워커 ÷ 4, 지금 약 340개)를
+    워커마다 주고 그 덩이는 다른 워커가 못 가져간다. `tests/test_deploy_*` 가 한 덩이에 모여 그 워커 혼자 직렬로 약 830초(12-18 실측,
+    main 과 브랜치 같음)를 돌아, 바쁜 날 레인 시한 1200초에 끊겼다. `worksteal` 은 먼저 빈 워커가 남의 남은 몫을 가져간다.
+    3.2 아래 xdist 는 그 값을 몰라 사용법 오류로 서므로 판을 보고 붙인다."""
+    if not importlib.util.find_spec("xdist"):
+        return []
+    return ["-n", "auto", *(["--dist", "worksteal"] if _xdist_steals() else [])]
+
+
+def _xdist_steals():
+    """깔린 xdist 가 `--dist worksteal` 을 아는가(3.2 부터). 판을 못 읽으면 모르는 것으로 본다."""
+    from importlib import metadata
+    try:
+        major, minor = (int(x) for x in metadata.version("pytest-xdist").split(".")[:2])
+    except (metadata.PackageNotFoundError, ValueError):
+        return False
+    return (major, minor) >= (3, 2)
 
 
 def run_plugin_project():

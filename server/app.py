@@ -193,7 +193,7 @@ def health(req):
 
 
 def default_routes():
-    """서버의 라우트 표 — `health`, 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 포털 여섯 화면과
+    """서버의 라우트 표 — `health`, 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 포털 일곱 화면과
     로그인(`server/portal.py`). 둘이 이 모듈의 `Route`·`ApiError` 를 쓰므로 여기서 늦게 싣는다."""
     from server import api, portal, relay
     return Router([
@@ -270,6 +270,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(resp.body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         for k, v in resp.headers:
+            if k.lower() == "x-content-type-options":      # 위에서 이미 보냈다 — 응답이 한 번 더 달면 같은 머리가 두 줄 나간다
+                continue
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":

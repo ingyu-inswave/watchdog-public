@@ -77,7 +77,7 @@ LOG_MAX_BYTES = 1_000_000
 
 # 핵심 자리 키 — 플러그인은 이 키를 못 쓴다(`plugin_registry._retention_check`). 머지 큐 스윕은 저장소마다 한 줄이라
 # 접두로 막는다.
-CORE_KEYS = frozenset({"retention-record", "state-backup", "worktree-archive"})
+CORE_KEYS = frozenset({"retention-record", "state-backup", "worktree-archive", "tmp"})
 CORE_KEY_PREFIXES = ("merge-leftover-",)
 
 # 판정 상태 → (알약 종류, 사람 말).
@@ -198,6 +198,7 @@ def core_places():
     하나라 등록 저장소(`config.MERGE_REPOS`)마다 한 줄을 세운다."""
     import merge_worker
     import state_backup
+    import tmpsweep
     import worktree_archive
     out = [make_place("retention-record", {
         "label": "보관 대장 측정 기록", "path": config.RETENTION_DIR, "owner": "관제소 보관 대장",
@@ -216,6 +217,18 @@ def core_places():
         "consts": [("worktree_archive.PRUNE_DAYS", worktree_archive.PRUNE_DAYS)],
         "note": "meta.json 이 없거나 못 읽는 백업은 지우지 않는다",
         "age_filter": _archive_ages_out, "age_filter_why": "meta.json 없음(실행기가 나이로 안 지운다)"},
+        source="core"))
+    try:
+        swept = tmpsweep.job_on()
+    except Exception as e:  # noqa: BLE001 — 잡 표를 못 읽으면 꺼진 것으로 본다(대장은 산다)
+        print(f"[retention] 임시 폴더 정리의 켜짐을 못 읽었다: {e}", file=sys.stderr)
+        swept = False
+    # 정리 잡은 꺼진 채 심는다 — 안 켠 관제소에서 「정리 잡 꺼짐」이 울리지 않게 켜졌을 때만 실행기로 올린다. 나이 상한을 안 적는 까닭은
+    # 산 자리와 남의 소유는 아무리 오래돼도 남기 때문이다(적으면 늘 「상한 넘음」이다).
+    out.append(make_place("tmp", {
+        "label": "임시 폴더", "path": tmpsweep.ROOT, "owner": "tmpsweep", "stale_days": 1,
+        "disposal": "비우기" if swept else "알림만", "runner": f"batch:{tmpsweep.JOB_KEY}" if swept else "",
+        "note": "지우는 나이는 설정 화면 「임시 폴더 정리」가 정한다" if swept else "정리 잡이 꺼져 있다 — 배치 화면에서 켠다"},
         source="core"))
     for rkey, spec in list(config.MERGE_REPOS.items()):
         root = (spec or {}).get("path")

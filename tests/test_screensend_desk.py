@@ -232,7 +232,7 @@ def scene(tmp_path_factory):
                 "/merge": slot_page("머지 큐", f'<div class="mq" data-mqreload="1"></div><div id="mq-panel"></div><script>{ui.MQ_JS}</script>', active="/merge"),
                 "/live/1": slot_page("관전", "<p>변경</p>", active="/issues", sendkey=False)}
     with pytest.MonkeyPatch.context() as mp:
-        js = write_payload(d, mp, lambda: desk.render_shell("/__target__", stamp=("B", 5)), _SCENES, slots)
+        js = write_payload(d, mp, lambda: desk.render_shell("/__target__", stamp=("B", 5), solo=False), _SCENES, slots)
         text = js.read_text(encoding="utf-8").replace("A.url", f"'{_URL}'")
         # 셸은 열린 주소를 그대로 첫 칸에 연다 — 장면마다 주소가 다르다
         text = text.replace("const H = ", "A.html = A.html.replace('/__target__', (opt.url || '').replace(/&/g, '&amp;'));\n  const H = ", 1)

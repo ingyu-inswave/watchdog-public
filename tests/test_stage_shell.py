@@ -34,7 +34,8 @@ def _reset():
     ui.set_stage_slot(False)
     ui.set_desk_boot(False)
     ui.set_stage_boot(False)
-    ui.set_desk_window("tabs")          # 데스크톱 부트와의 차례를 잰다 — 시험의 기본은 한 화면씩(루트 conftest `_plain_window`)
+    ui.set_desk_window("tabs")          # 데스크톱 부트와의 차례를 잰다 — 시험의 기본은 셸 없음(루트 conftest `_plain_window`)
+    desk.PLAIN = False                  # conftest 가 시험이 끝나면 되돌린다
     yield
     ui.set_chrome(True)
     ui.set_slot(False)

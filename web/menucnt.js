@@ -221,8 +221,24 @@
     if(m)el.appendChild(m);
   }
   function link(a){return pathOf(a.getAttribute('href'),base());}
+  /* 칸 하나 꼴 셸(web/desk.js `wdDesk.solo`)은 드로어만 들고 하단 탭 줄과 서브탭 줄은 칸 문서에 있다(이슈 #20445 판 2) — 셸이 받은 답을 살아
+     있는 칸마다 그린다. 칸 문서는 실리는 때 `paint` 를 불러 받는다(web/slot.js). 탭 줄 셸의 칸은 하단 탭이 없어 그대로 둔다 */
+  function slots(){
+    var out=[];
+    if(window.wdDesk&&window.wdDesk.solo)each(document.querySelectorAll('#desk-app iframe'),function(f){
+      var d=null;
+      try{d=f.contentDocument;}catch(e){}
+      if(d&&d.documentElement&&d.documentElement.hasAttribute('data-wd-solo'))out.push(d);
+    });
+    return out;
+  }
   function paint(){
-    var nav=document.querySelector('body > nav:not(.faces)'),dr=document.querySelector('aside.drawer');
+    draw(document);
+    each(slots(),draw);
+    paintScope();
+  }
+  function draw(doc){
+    var nav=doc.querySelector('body > nav:not(.faces)'),dr=document.querySelector('aside.drawer');
     var tabs={},all=[],fold=[],menu=null,tools=null,p;
     each(nav&&nav.children,function(el){
       if(has(el,'nmenu')){menu=el;return;}
@@ -246,10 +262,9 @@
     }
     /* 폰 시트의 화면 칸 — 「최근」 칩과 대화 줄에는 달지 않는다. 서브탭 줄(`.chips[data-subnav]`)은 「기술지원」 칩에만 단다(이슈 #20243
        판단 5) — 그 칸은 하단 탭이 없어 폰에서 수가 보이는 자리가 이 줄이다. 다른 칩의 수는 하단 탭·레일이 말한다 */
-    each(document.querySelectorAll('.sheet a.sgi, .sheet a.sli, .chips[data-subnav] a.chip'),function(el){
+    each(doc.querySelectorAll('.sheet a.sgi, .sheet a.sli, .chips[data-subnav] a.chip'),function(el){
       var p=link(el);if(p&&(!has(el,'chip')||p===FIELD))put(el,val(p),WORD[p],bad(p));
     });
-    paintScope();
   }
   /* 보는 저장소 자리(3-3) — 값이 같으면 다시 그리지 않는다 */
   function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
@@ -278,14 +293,14 @@
       var nm=t.querySelector('[data-scope-name]');
       t.setAttribute('aria-label','보는 저장소: '+(nm?nm.textContent:'')+(said?' · '+said:'')+' — 바꾸기');
     }
-    var c=document.querySelector('.topother');
-    if(fresh(c,key)){
-      var hot=!!(v&&v.red.length);
+    each([document].concat(slots()),function(d){      /* 칸 하나 꼴 셸의 칸 문서도 머리 칩을 든다(레일 없는 창 폭) */
+      var c=d.querySelector('.topother'),hot=!!(v&&v.red.length);
+      if(!fresh(c,key))return;
       c.classList.toggle('hot',hot);
       c.innerHTML=(hot?msr('report_problem'):'')+'<span class="lb">다른</span>'+(count?num(v.n):'');
       c.setAttribute('aria-label',(said||'다른 저장소')+' — 눌러서 저장소별로 본다');
       c.hidden=!(count||hot);
-    }
+    });
     /* ＋ 판 「저장소」 칸(#20420 ①)은 껍데기 칩이 걷힌 폰 단계 화면에서 「다른」 칩의 빨간 표지(문제·줄 정지)도 맡는다 — 칸에 `hot` 을 칠한다 */
     var red=!!(v&&v.red.length);
     Array.prototype.forEach.call(document.querySelectorAll('[data-scope-otxt]'),function(el){

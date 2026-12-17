@@ -175,8 +175,17 @@
      안 살린다: 같은 대화가 본문과 창에 두 벌 서고, 단추가 창 닫기와 돌아가기 사이에서 갈린다(판 2 전체 리뷰 Important). 열림 기억은 그대로
      두어 다음 보통 쪽에서 되살아난다. 셸은 주소가 앞 칸 주소라 늘 살린다 */
   function restoreHere(stored, phone, shell, secPage){ return stored === '1' && !phone && (shell || !secPage); }
+  /* 초점을 바란 뒤 사람이 초점을 옮겼나(이슈 #20495) — 바란 때 `a` 와 대화가 실린 때 `b` 를 견준다. 자리는 {el: 초점 든 원소(바탕이면 null),
+     fr: 그 원소가 든 iframe(위층이면 null)}. 옮겼으면 실린 조수 창이 초점을 가져오지 않는다. 창 속(`sec`)을 누른 것은 창을 바란 것이라 글 칸으로
+     보내되, 창 속의 다른 것을 골랐으면 둔다. 바란 자리가 사라져(`live` 거짓 — 칸이 다시 실림, 시작 단추가 숨음) 바탕으로 떨어진 것은 옮긴 것이 아니다 */
+  function moved(a, b, sec, ta, live){
+    if (b.el && b.el === a.el) return false;
+    if (b.fr === sec) return !!b.el && b.el !== ta;
+    if (b.el || b.fr !== a.fr) return true;
+    return !!a.el && live;
+  }
   var pure = {fit: fit, keyStep: keyStep, head: head, pickHtml: pickHtml, tempRows: tempRows, pinOf: pinOf, snap: snap, hold: hold,
-              historyPlan: historyPlan, restoreHere: restoreHere};
+              historyPlan: historyPlan, restoreHere: restoreHere, moved: moved};
   /* 열쇠 `clampW` 는 따옴표로 쓴다 — 맨 꼴 `…pW: 값` 은 커밋 비밀 가림(secret-scrub `PW:` 대입 규칙)에 걸려 커밋본만 깨진다 */
   pure['clampW'] = clampW;
 
@@ -206,7 +215,7 @@
 
   /* ── 든 값 ── */
   var on = false, want = clampW(lsGet(KW) || START_W), used = 0, folded = false, box = null, grip = null, frame = null, src = '';
-  var origin = null, focusWant = false, drag = null, frameT = 0, tview = null, started = {}, menu = null, starting = false, why = '';
+  var origin = null, focusWant = null, drag = null, frameT = 0, tview = null, started = {}, menu = null, starting = false, why = '';
   var pin, pinWant = null, expect = null, handsOff = false, glowWant = false;      /* 창에 묶은 열쇠·열 때 받은 열쇠, 레일 접힘을 마지막으로 둔 값·사람이 손댐 */
   /* 폰 시트 — 시트 꼴인가, 지금 높이 이름·보이는 높이, 끌기, 무시할 popstate 수와 그 뒤에 할 일, 고르개, 길게 누르기, 숨기기 타이머 */
   var sheet = false, det = 'low', shownH = 0, sd = null, ignore = 0, queue = [], pk = null, hd = null, swallow = null, eatTill = 0, hideT = 0;
@@ -333,11 +342,27 @@
       setTimeout(function(){ x.classList.remove('secnew'); }, GLOW_MS);
     } catch (e) { /* 다른 출처 */ }
   }
+  /* 지금 초점 — 같은 출처 iframe(셸의 칸·이슈 창) 속까지 따라 들어간다. `focusWant` 는 바란 순간의 이 값이다(안 바라면 null) */
+  function here(){
+    var d = D, fr = null, e = null, x;
+    try {
+      while (d) {
+        e = d.activeElement;
+        x = e && e.tagName === 'IFRAME' ? e.contentDocument : null;
+        if (!x) break;
+        fr = e; d = x;
+      }
+    } catch (err) { /* 다른 출처 — 그 iframe 까지만 */ }
+    return {el: e && e !== d.body && e !== d.documentElement ? e : null, fr: fr};
+  }
+  function shown(e){ return !!(e && e.isConnected && e.ownerDocument.defaultView && (!e.checkVisibility || e.checkVisibility())); }
+  /* 대화가 실렸다 — 바란 초점을 글 칸에 준다. 실리는 동안 사람이 다른 곳으로 옮겼으면 그대로 두고 바란 것을 거둔다 */
   function landed(){
     if (!focusWant || !on) return;
-    var t = compose();
+    var t = compose(), a = focusWant;
     if (!t) return;
-    focusWant = false;
+    focusWant = null;
+    if (moved(a, here(), frame, t, shown(a.el))) return;
     try { frame.focus(); t.focus({preventScroll: true}); } catch (e) { /* 다른 출처면 못 옮긴다 */ }
   }
   /* 지금 머리 — 판의 머리에, 이 창에서 막 시작한 조수(판이 아직 모르는 것)를 덧댄다 */
@@ -382,7 +407,7 @@
 
   /* ── 빈 꼴의 시작(판단 12) ── */
   function start(){
-    var h = now(), key = h.repo, fd;
+    var h = now(), key = h.repo, fd, from = here();      /* 초점은 누른 때로 잰다 — 답을 기다리는 동안 옮긴 것도 옮긴 것이다 */
     if (starting || !W.fetch || !W.URLSearchParams) return;
     starting = true; why = ''; render();
     fd = new URLSearchParams();          /* 라우트는 urlencoded 폼을 읽는다(`_post_secretary_start`) — multipart 면 토큰을 못 찾는다 */
@@ -392,7 +417,7 @@
       .then(function(r){ return r.text().then(function(t){ var j = {}; try { j = JSON.parse(t) || {}; } catch (e) { j = {}; } j.status = r.status; return j; }); })
       .then(function(j){
         starting = false;
-        if (j.ok && j.issue) { started[key == null ? '' : key] = j.issue; why = ''; focusWant = true; if (W.wdSec && W.wdSec.ask) W.wdSec.ask(); }
+        if (j.ok && j.issue) { started[key == null ? '' : key] = j.issue; why = ''; focusWant = from; if (W.wdSec && W.wdSec.ask) W.wdSec.ask(); }
         else why = j.error || ('시작하지 못했다(' + j.status + ')');
         render();
       }, function(){ starting = false; why = '시작하지 못했다 — 연결을 확인한다'; render(); });
@@ -438,7 +463,7 @@
       if (hit) tview = {id: hit.id, url: hit.url, parent: m.sec.id};
     }
     closeMenu(true);
-    focusWant = true;
+    focusWant = here();
     render();
   }
 
@@ -650,7 +675,7 @@
       layout();
       tell();
     }
-    focusWant = !!opts.focus && !sheet;           /* 폰은 열 때 자판을 부르지 않는다 — 글 칸을 누르면 높은 높이로 오른다(판단 26) */
+    focusWant = opts.focus && !sheet ? here() : null;           /* 폰은 열 때 자판을 부르지 않는다 — 글 칸을 누르면 높은 높이로 오른다(판단 26) */
     render();
     if (W.wdSec && W.wdSec.ask) W.wdSec.ask();      /* 열 때 한 번 — 묻기는 한 번에 하나이고 새 고리를 두지 않는다 */
     return true;
@@ -661,7 +686,7 @@
     closeMenu(false);
     if (wasSheet && how !== 'pop' && how !== 'leave') hist('close');      /* × ·끌어 닫기·단추 — 제 칸을 스스로 걷는다(판단 48) */
     on = false;
-    focusWant = false;
+    focusWant = null;
     tview = null;
     pin = undefined; pinWant = null;
     ssSet(KON, null);
@@ -691,7 +716,11 @@
      `fromSec`, 이슈 #20445 — 「Esc 두 번이면 이슈 창으로」). 닫을 때의 `blurOut` 갈래는 표시를 달지 않는다 */
   function escOut(){
     blurOut();
-    try { var iw = W.wdIssueWin; if (iw && iw.isOpen && iw.isOpen() && iw.fromSec) iw.fromSec(); } catch (e) { /* 이슈 창 없음 */ }
+    try {
+      /* 칸 하나 꼴 셸(`wdDesk.solo`)이면 이슈 창은 앞 칸의 문서에 있다 */
+      var dk = shell && W.wdDesk, f = dk && dk.solo ? D.getElementById('desk-f-' + dk.front()) : null, iw = (f ? f.contentWindow : W).wdIssueWin;
+      if (iw && iw.isOpen && iw.isOpen() && iw.fromSec) iw.fromSec();
+    } catch (e) { /* 이슈 창 없음 */ }
   }
   function blurOut(){
     if (shell) {
@@ -771,7 +800,7 @@
       if (t.closest('[data-secwin-x]')) { e.preventDefault(); close(e.detail === 0 ? 'key' : 'click'); return; }
       if (t.closest('[data-secwin-chip]')) { e.preventDefault(); if (sheet) openPick(el.chip); else openMenu('repo'); return; }
       if (t.closest('[data-secwin-temps]')) { e.preventDefault(); openMenu('temp'); return; }
-      if (t.closest('[data-secwin-back]')) { e.preventDefault(); tview = null; focusWant = true; render(); el.chip.focus(); return; }
+      if (t.closest('[data-secwin-back]')) { e.preventDefault(); tview = null; el.chip.focus(); focusWant = here(); render(); return; }
       if (t.closest('[data-secwin-big]')) { e.preventDefault(); big(); return; }
       if (t.closest('[data-secwin-start]')) { e.preventDefault(); start(); return; }
       x = t.closest('.secmi');

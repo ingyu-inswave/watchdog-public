@@ -471,7 +471,7 @@ def test_search_window_goes_through_the_press_rule():
 
 
 def test_head_button_on_mouse_pages_only():
-    """셸이 아닌 마우스 화면의 머리 단추 — 화면 보내기 왼쪽, `data-pc` 로 폰에서 걷고, 칸 모드·패널에는 없다."""
+    """셸이 아닌 마우스 화면의 머리 단추 — 화면 보내기 왼쪽, `data-pc` 로 폰에서 걷고, 탭 줄 셸의 칸과 패널에는 없다(칸 하나 셸의 칸은 줄이 없어 머리가 든다)."""
     html = ui.page("이슈", "<p>x</p>", active="/issues")
     top = html[html.index('<div class="top"'):html.index("</div>", html.index('<div class="top"'))]
     assert top.index('class="topsec') < top.index('class="topsend')
@@ -482,7 +482,10 @@ def test_head_button_on_mouse_pages_only():
     assert "topsec" not in ui.page("이슈", "<p>x</p>", chrome=False)
     ui.set_slot(True)
     try:
+        ui.set_desk_window("tabs")
         assert "topsec" not in ui.page("이슈", "<p>x</p>", active="/issues")
+        ui.set_desk_window("single")
+        assert 'class="topsec' in ui.page("이슈", "<p>x</p>", active="/issues")
     finally:
         ui.set_slot(False)
 

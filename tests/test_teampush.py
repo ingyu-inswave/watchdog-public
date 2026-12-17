@@ -1036,3 +1036,106 @@ def test_closed_409_after_leave_does_not_resurrect_rows(bob, monkeypatch, notes)
     assert teampush.send_row(bob, line) == "stop"
     assert team_fixture.team_rows(bob) == team_fixture.NO_TEAM_ROWS
     assert notes == []
+
+
+# ── 팀원 요청 이슈의 409 use_ask(이슈 #20494) ─────────────────────────
+
+ASK = 151
+_SNAP = {"logs": [], "decisions": [], "reports": [], "files": [], "todos": [], "commits": [], "projects": [],
+         "deps": [], "seq": 3}
+
+
+def _ask_issue(conn):
+    team_fixture.team_issue(conn, ASK, title="요청", assignee="alice", size="S", src_kind="web",
+                            src_detail="팀원 요청", created_login="bob")
+
+
+def _use_ask(api, path):
+    api.on("POST", path, 409, {"error": "use_ask", "message": "팀원 요청은 요청 끝점으로만 쓴다"})
+    api.on("GET", f"/issues/{ASK}", 200, {"issue": _issue_data(ASK, title="서버 제목", src_detail="팀원 요청"), **_SNAP})
+
+
+def test_use_ask_log_folds_to_done_refetches_and_stays_quiet(conn, monkeypatch, notes):
+    api = team_fixture.FakeApi(monkeypatch)
+    _ask_issue(conn)
+    tracker.add_log(conn, ASK, "[발사 차단] 옛 콘솔이 쓴 줄", src=("batch", "", ""))
+    _x(conn, "UPDATE issue SET title='내 제목' WHERE id=?", ASK)
+    _use_ask(api, f"/issues/{ASK}")
+    api.on("POST", f"/issues/{ASK}/logs", 409, {"error": "use_ask", "message": "요청 끝점으로만"})
+    teampush.push_once(conn)
+    assert {ln["state"] for ln in _outbox(conn, issue_id=ASK)} == {"done"}
+    assert {ln["error"] for ln in _outbox(conn, issue_id=ASK)} == {"use_ask"}
+    assert ("GET", f"/issues/{ASK}") in _paths(api)
+    assert tracker.get(conn, ASK)["title"] == "서버 제목"                 # 로컬 사본이 서버 값으로 돌아왔다
+    assert notes == []
+    n = len(api.calls)
+    teampush.push_once(conn)
+    assert len(api.calls) == n                                            # 되풀이하지 않는다
+
+
+def test_use_ask_decision_answer_folds_reopens_and_alerts_once(conn, monkeypatch, notes):
+    api = team_fixture.FakeApi(monkeypatch)
+    _ask_issue(conn)
+    _server(conn, teamapply.apply_decision_row, _decision_data(402, seq=1, iid=ASK))
+    _x(conn, "UPDATE issue_decision SET state='answered', answer='가', answer_opt=0, answered_at=?,"
+             " answered_by='user' WHERE id=402", _at())
+    api.on("POST", f"/issues/{ASK}/decisions/1/answer", 409, {"error": "use_ask", "message": "요청 끝점으로만"})
+    api.on("GET", f"/issues/{ASK}", 200, {"issue": _issue_data(ASK, src_detail="팀원 요청"), **_SNAP,
+                                          "decisions": [_decision_data(402, seq=1, iid=ASK)]})
+    teampush.push_once(conn)
+    assert [(ln["state"], ln["error"]) for ln in _outbox(conn, entity="decision_answer")] == [("done", "use_ask")]
+    assert tracker.get_decision(conn, 402)["state"] == "open"            # 답이 서버 값으로 되돌아 물음이 다시 열린다
+    assert len(notes) == 1 and "답이 나가지 않았다" in notes[0][1]
+    assert "팀원 요청 화면" in notes[0][1] + (notes[0][2].get("body") or "") + (notes[0][2].get("gist") or "")
+    assert "막혔다" not in notes[0][1]
+
+
+def test_use_ask_person_memo_is_announced_once_and_batch_or_session_lines_stay_silent(conn, monkeypatch, notes):
+    """사람이 요청 이슈 글 칸에 적은 메모(src web)는 안 나갔다고 한 번 알린다. 배치·세션이 쓴 줄은 조용하다."""
+    api = team_fixture.FakeApi(monkeypatch)
+    _ask_issue(conn)
+    _use_ask(api, f"/issues/{ASK}")
+    api.on("POST", f"/issues/{ASK}/logs", 409, {"error": "use_ask", "message": "요청 끝점으로만"})
+    tracker.add_log(conn, ASK, "운영 DB 는 이미 바꿨다", src=("web", "이슈 화면", ""))
+    tracker.add_log(conn, ASK, "또 한 줄", src=("web", "이슈 화면", ""))
+    tracker.add_log(conn, ASK, "배치 줄", src=("batch", "", ""))
+    tracker.add_log(conn, ASK, "세션 줄", src=("session", "", "s1"))
+    teampush.push_once(conn)
+    assert {ln["state"] for ln in _outbox(conn, issue_id=ASK)} == {"done"}
+    assert len(notes) == 1 and "나가지 않았다" in notes[0][1] and "팀원 요청 화면" in notes[0][1]
+    assert "막혔다" not in notes[0][1]
+    assert len(api.calls) and sum(1 for c in _paths(api) if c == ("GET", f"/issues/{ASK}")) >= 1
+
+
+def test_use_ask_attachment_is_announced_and_answer_with_its_log_is_one_notice(conn, monkeypatch, notes):
+    api = team_fixture.FakeApi(monkeypatch)
+    _ask_issue(conn)
+    issue_file.save(conn, ASK, "a.txt", b"abc", "메모")
+    api.on("POST", f"/issues/{ASK}/files", 409, {"error": "use_ask", "message": "요청 끝점으로만"})
+    _use_ask(api, f"/issues/{ASK}")
+    teampush.push_once(conn)
+    assert [ln["error"] for ln in _outbox(conn, entity="file")] == ["use_ask"]
+    assert len(notes) == 1 and "나가지 않았다" in notes[0][1]
+    del notes[:]
+    _server(conn, teamapply.apply_decision_row, _decision_data(402, seq=1, iid=ASK))
+    _x(conn, "UPDATE issue_decision SET state='answered', answer='가', answer_opt=0, answered_at=?,"
+             " answered_by='user' WHERE id=402", _at())
+    tracker.add_log(conn, ASK, "[결정 답] 가", src=("web", "이슈 화면", ""))
+    api.on("POST", f"/issues/{ASK}/decisions/1/answer", 409, {"error": "use_ask", "message": "요청 끝점으로만"})
+    api.on("POST", f"/issues/{ASK}/logs", 409, {"error": "use_ask", "message": "요청 끝점으로만"})
+    api.on("GET", f"/issues/{ASK}", 200, {"issue": _issue_data(ASK, src_detail="팀원 요청"), **_SNAP,
+                                          "decisions": [_decision_data(402, seq=1, iid=ASK)]})
+    teampush.push_once(conn)
+    assert len(notes) == 1                                                # 답과 그 로그 줄은 알림 하나다
+
+
+def test_other_409_still_holds_and_alerts(conn, monkeypatch, notes):
+    """짝 — use_ask 가 아닌 409 는 오늘대로 줄을 막고 「팀 보내기가 막혔다」를 울린다."""
+    api = team_fixture.FakeApi(monkeypatch)
+    _ask_issue(conn)
+    tracker.add_log(conn, ASK, "다른 409")
+    api.on("POST", f"/issues/{ASK}/logs", 409, {"error": "conflict", "message": "겹쳤다"})
+    api.on("GET", f"/issues/{ASK}", 200, {"issue": _issue_data(ASK), **_SNAP})
+    teampush.push_once(conn)
+    assert [ln["state"] for ln in _outbox(conn, entity="log")] == ["held"]
+    assert len(notes) == 1 and "팀 보내기가 막혔다" in notes[0][1]

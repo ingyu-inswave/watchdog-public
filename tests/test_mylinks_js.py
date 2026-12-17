@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 import console
+import desk
 import mylinks
 import ui
 import helpers  # noqa: E402
@@ -211,8 +212,9 @@ def test_phone_sheet_shows_the_new_link_without_reload(world, mine, tmp_path):  
 def test_desk_shell_swaps_the_menu_of_the_top_document(world, monkeypatch, tmp_path):
     """한 창 여러 칸 셸 — 카드는 칸 문서에, 드로어는 위층 문서에 있다. 절이 새로 서거나 사라져도 새로 연 화면과 같은 자리다.
 
-    셸은 설정 「창을 여는 꼴」이 탭일 때만 선다(이슈 #20433). 시험의 기본은 한 화면씩이라 여기서 켠다."""
+    시험의 기본은 셸 없음(루트 conftest `_plain_window`)이라 여기서 켠다."""
     ui.set_desk_window("tabs")
+    desk.PLAIN = False             # conftest 가 시험이 끝나면 되돌린다
     monkeypatch.setattr(ui, "EXT_LINKS", [r for r in ui.EXT_LINKS if r[0].startswith("my-")])   # 플러그인이 낸 줄을 빼야 절이 비는 때가 생긴다
     for r in mylinks.load(world)[1:]:
         mylinks.remove(world, r["id"])

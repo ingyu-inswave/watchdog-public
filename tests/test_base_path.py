@@ -406,6 +406,7 @@ ADDR_EXPR_OK = {
     ("href", "_merge_settings_href(repo)"),                               # 머지 큐 화면 → 설정 머지 큐 카드 — 도우미가 `ui.url` 로 접두를 붙인다(이슈 #20168)
     ("href", "_merge_settings_href(key)"),
     ("href", "_merge_settings_href(PUSH_REPO)"),
+    ("href", "esc(domain_href)"),                                        # 사내 주소로 연 팀원 요청 — 도메인 로그인(`conf.public_url()` 에 접두가 이미 들었다, 이슈 #20494)
     ("href", "esc(console_href)"),                                       # 사내 로그인 단추 — 내 콘솔 직접 주소(서버 경로가 아닌 바깥 절대 주소, 이슈 #20219)
     ("href", "rel(name)"),                                                # /show 폴더 목록 — 그 폴더 안 상대 주소(격리 문서라 콘솔 접두를 붙이면 깨진다, 이슈 #20398)
     ("src", "rel(name)"),

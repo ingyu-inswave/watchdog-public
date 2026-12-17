@@ -721,3 +721,117 @@ def test_phone_bar_hop_relabels_header_back_to_the_list():
     assert _phonedoc("/issues/13#info", look, ss=ss, referrer="https://wd.test/issues?q=x") == keep
     assert _phonedoc("/issues/13#info", look, ss=dict(_PHONE_ORDER, **{"wd.iw.hop": "11"}), referrer="https://wd.test/issues/12") == keep
     assert _phonedoc("/issues/13/talk", look, ss=ss, referrer="https://wd.test/issues/13") == keep
+
+
+# ── 판 2 작업 4 — 칸 하나 꼴 셸(「한 화면씩」)의 칸 문서에서 이슈 창이 선다 ──────────────────────────────────
+
+def _paned(expr, solo=True, sec=None, vw=1280, slot=True):
+    # 칸 문서(`body.slot`)의 목록 — 부모 창은 셸(`wdDesk`·`wdSecWin`). 조수 창은 `SEC`(열림·폭)로 흉내 내고 `reserve` 부른 값을 RES 에 적는다.
+    # 칸의 `--rail` 은 일부러 240 으로 둔다 — solo 의 폭 셈이 그것도, 칸 문서 제 `wdSecWin` 도 안 본다는 것을 잰다
+    js = (_STUB + "var WL = {}, DL = {}, RES = [], PUSH = [], FRONT = 't1', VW = " + str(vw) + ";\n"
+          "var SEC = " + json.dumps(sec or {"on": False, "w": 0}) + ";\n"
+          "function Sec(){ return {isOpen: function(){ return SEC.on; }, width: function(){ return SEC.on ? SEC.w : 0; }, reserve: function(n){ RES.push(n); }}; }\n"
+          "var location = {href: 'https://wd.test/issues?wdslot=1', origin: 'https://wd.test', pathname: '/issues', search: '?wdslot=1', hash: ''};\n"
+          "var history = {state: null, scrollRestoration: 'auto', pushState: function(s, t, u){ history.state = s; PUSH.push(u); },"
+          " replaceState: function(s){ history.state = s; }, back: function(){ PUSH.push('back'); }};\n"
+          "function Row(n){ var r = Stub('row'); r.setAttribute('data-key', 'issue-' + n); r.matches = function(){ return false; };"
+          " var a = {getAttribute: function(){ return '/issues/' + n; }}; r.querySelector = function(q){ return /nav-main/.test(q) ? a : null; }; return r; }\n"
+          "var ROWS = [Row(11), Row(12)], LIST = Stub('list'); LIST.setAttribute('data-open-in', 'pane'); LIST.contains = function(){ return true; };"
+          " LIST.querySelector = function(q){ var m = /issue-(\\d+)/.exec(q); return m ? ROWS[m[1] - 11] : null; };\n"
+          "var HTML = Stub('html'), BODY = Stub('body'); Object.defineProperty(HTML, 'clientWidth', {get: function(){ return VW; }});\n"
+          + ("BODY.classList.add('slot');\n" if slot else "") +
+          "var document = {body: BODY, documentElement: HTML, readyState: 'complete', title: '이슈', hidden: false, activeElement: null,"
+          " addEventListener: function(k, f){ (DL[k] = DL[k] || []).push(f); }, createElement: function(t){ var e = Stub(t); e.lastChild = Stub('last'); e.classList.toggle = function(c, v){ e.classList[v ? 'add' : 'remove'](c); }; return e; },"
+          " querySelector: function(q){ return q === '[data-pane=list]' ? LIST : null; }, querySelectorAll: function(){ return []; }};\n"
+          "HTML.classList.toggle = function(c, v){ HTML.classList[v ? 'add' : 'remove'](c); };\n"
+          "var requestAnimationFrame = function(f){ f(); return 1; }, cancelAnimationFrame = function(){}, setTimeout = function(){ return 1; }, clearTimeout = function(){};\n"
+          "var UP = {}, SHELL = {document: {documentElement: {style: {setProperty: function(k, v){ UP[k] = v; }, removeProperty: function(k){ delete UP[k]; }}}}, wdDesk: {solo: " + json.dumps(solo) + ", front: function(){ return FRONT; }}, wdSecWin: Sec()};\n"
+          "var window = {addEventListener: function(k, f){ (WL[k] = WL[k] || []).push(f); }, matchMedia: function(){ return {matches: false}; },"
+          " getComputedStyle: function(){ return {getPropertyValue: function(){ return '240px'; }}; }, sessionStorage: Store({}), localStorage: Store({}),"
+          " innerHeight: 800, scrollY: 0, scrollTo: function(){}, parent: SHELL, frameElement: {getAttribute: function(){ return 't1'; }},"
+          " _kb0: {rows: function(){ return ROWS.map(function(r){ return {row: r}; }); }, focusRow: function(){}}};\n"
+          "window.top = SHELL;\n"
+          + ui.ISSUEWIN_JS +
+          "\nvar IW = window.wdIssueWin;\n"
+          "function fire(m, k){ (m[k] || []).forEach(function(f){ f({isTrusted: false}); }); }\n"
+          "function box(){ return [HTML.style['--iw-w'], HTML.style['--iw-r']]; }\n"
+          "var R = " + expr + ";\nconsole.log(JSON.stringify(R));")
+    return _node(js)
+
+
+def test_solo_pane_list_opens_the_issue_window_and_tabs_pane_still_stands_aside():
+    # solo 칸에서만 선다 — 「탭으로」의 칸·셸 없이 연 칸 주소는 배선도 열기도 없다
+    r = _paned("[IW.open('11', 'info'), IW.isOpen(), PUSH, HTML.classList.contains('iw-open'), (WL.click || []).length > 0]")
+    assert r == [True, True, ["/issues?wdslot=1#iw=11/info"], True, True]
+    assert _paned("[IW.open('11', 'info'), IW.isOpen(), (WL.click || []).length]", solo=False) == [False, False, 0]
+    assert _paned("(window.parent = window, [IW.open('11', 'info'), IW.isOpen()])") == [False, False]
+
+
+def test_solo_width_takes_the_pane_width_without_rail_or_secretary():
+    # 칸 폭에서 레일과 조수 창은 이미 빠졌다 — 판 1 설계 「1280 에서 접기」 표의 (창 폭 - 레일 - 조수 창) 칸에서 같은 폭이 나온다. 레일 접기는 셸 몫이다
+    for vw, sec, w in ((1920 - 252 - 400, 400, 948), (1440 - 240 - 320, 320, 560), (1280 - 56 - 320, 320, 584), (1280 - 240, 0, 720),
+                       (1180 - 216, 0, 644), (1100, 0, 780)):
+        r = _paned("(IW.open('11', 'info'), [box(), HTML.classList.contains('navfold'), HTML.classList.contains('iw-cover'), RES])",
+                   sec={"on": sec > 0, "w": sec}, vw=vw)
+        assert r == [[str(w) + "px", "0px"], False, False, [880] if sec else []], vw
+
+
+def test_solo_width_follows_the_pane_resize_and_close_gives_the_room_back():
+    # 조수 창을 열거나 끌면 칸의 폭이 바뀐다 — `resize` 로 다시 잰다. 닫으면 셸의 조수 창에 자리를 돌려준다
+    r = _paned("(IW.open('11', 'info'), SEC.on = true, SEC.w = 320, VW = 904, fire(WL, 'resize'), [box(), RES.slice(), (IW.close('x'), RES)])", vw=1040)
+    assert r == [["584px", "0px"], [880], [880, 0]]
+
+
+def test_solo_hidden_pane_holds_no_room_in_the_secretary_window():
+    # 이슈 창을 연 채 다른 화면으로 갔다 — 칸은 살아 있지만 가려졌으니 조수 창에 잡아 둔 자리를 놓고, 돌아오면 다시 잡는다. 가려진 동안의
+    # 폭 변화는 앞 화면의 조수 창을 건드리지 않는다
+    r = _paned("(IW.open('11', 'info'), FRONT = 't2', document.hidden = true, fire(DL, 'visibilitychange'), fire(WL, 'resize'),"
+               " RES.push('back'), FRONT = 't1', document.hidden = false, fire(DL, 'visibilitychange'), RES)",
+               sec={"on": True, "w": 320}, vw=904)
+    assert r == [880, 0, "back", 880]
+
+
+def test_solo_pane_document_leaving_gives_the_room_back():
+    assert _paned("(IW.open('11', 'info'), fire(WL, 'pagehide'), RES)", sec={"on": True, "w": 320}, vw=904) == [880, 0]
+
+
+def test_desk_counts_typed_text_inside_the_issue_window():
+    # 셸은 쓰던 글이 있는 칸을 쉬게 하지 않는다 — 판 안 문서의 글 칸은 칸 문서의 입력란이 아니라 `wdIssueWin.dirty` 로 묻는다
+    js = ("var window = {addEventListener: function(){}}, document = {addEventListener: function(){}}, location = {href: 'https://wd.test/', origin: 'https://wd.test'};\n"
+          + ui.PANE_JS +
+          "\nfunction W(open, dirty){ return {wdFresh: {pure: {dirty: function(){ return false; }}}, document: {querySelectorAll: function(){ return []; }},"
+          " wdIssueWin: {isOpen: function(){ return open; }, dirty: function(){ return dirty; }}}; }\n"
+          "var T = window.wdPane.typing, plain = W(false, false); delete plain.wdIssueWin;\n"
+          "console.log(JSON.stringify([T(W(true, true)), T(W(true, false)), T(W(false, true)), T(plain)]));")
+    assert _node(js) == [True, False, False, False]
+
+
+def test_secretary_compose_esc_marks_the_issue_window_of_the_front_pane():
+    # 셸의 조수 창은 이슈 창을 제 문서가 아니라 앞 칸에서 찾는다(칸 하나 꼴일 때만)
+    def run(solo):
+        js = _DOM.replace("El('slot')", "El('desk')") + (
+            "var C = [], F = {focus: function(){ C.push('frame'); }, contentWindow: {focus: function(){ C.push('pane'); },"
+            " wdIssueWin: {isOpen: function(){ return true; }, fromSec: function(){ C.push('mark'); }}}};\n"
+            "document.getElementById = function(id){ return id === 'desk-f-t1' ? F : null; };\n"
+            "window.wdDesk = {solo: " + json.dumps(solo) + ", front: function(){ return 't1'; }};\n"
+            + ui.SECWIN_JS + "\nwindow.wdSecWin.escOut();\nconsole.log(JSON.stringify(C));")
+        return _node(js)
+    assert run(True) == ["frame", "pane", "mark"]
+    assert run(False) == ["frame", "pane"]
+
+
+def test_solo_tells_the_shell_its_width_so_the_quick_button_steps_aside():
+    # 빠른 액션(＋)은 셸 문서에 있다 — 앞 칸의 이슈 창 폭을 셸 뿌리 `--iw-w` 에 적어 `desk.css` 가 그만큼 비킨다. 닫힘·가려짐·목록을 덮는 꼴에는 없다
+    r = _paned("(IW.open('11', 'info'), [UP['--iw-w'], (FRONT = 't2', document.hidden = true, fire(DL, 'visibilitychange'), fire(WL, 'resize'), UP['--iw-w'] || ''),"
+               " (FRONT = 't1', document.hidden = false, fire(DL, 'visibilitychange'), UP['--iw-w']), (VW = 780, fire(WL, 'resize'), UP['--iw-w'] || ''),"
+               " (VW = 1100, fire(WL, 'resize'), IW.close('x'), UP['--iw-w'] || '')])", vw=1100)
+    assert r == ["780px", "", "780px", "", ""]
+    css = ui._web("desk.css")
+    assert "html[style*=\"--iw-w\"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){right:calc(var(--iw-w) + var(--secw,0px) + 8px)}" in css
+
+
+def test_solo_window_ends_above_the_bottom_tabs():
+    # 레일 없는 창 폭의 칸 문서(표지 `data-wd-menu`, web/slot.js)는 하단 탭 줄을 든다 — 이슈 창은 셸 없는 화면처럼 그 위에서 끝난다
+    css = ui.ISSUEWIN_CSS
+    rule = "html[data-wd-solo][data-wd-menu] body.slot>.iw-pane{bottom:calc(53px + env(safe-area-inset-bottom))}"
+    assert rule in css and css.index(rule) < css.index("/* 여는 움직임")

@@ -18,9 +18,30 @@
   }
   // ① 셸이 이 칸을 받는다 — 셸(`web/desk.js` 의 `wdDesk.adopt`)이 아직 없거나 다른 출처면 조용히 넘어간다.
   try{if(window.parent&&window.parent!==window&&window.parent.wdDesk&&window.parent.wdDesk.adopt)window.parent.wdDesk.adopt(window);}catch(e){}
+  // ①-1 칸 하나 꼴 셸(`wdDesk.solo`)의 창 폭 1179 밑은 레일이 없다 — 칸 문서가 셸 없는 화면과 같은 문(머리 메뉴 단추 `.topmenu` 또는 하단 탭 줄의 「메뉴」 칸 `.nmenu`)을 들고
+  // 그 자리를 비우게 창 폭 표지를 단다(`desk.css`): `data-wd-menu`(1179 이하) · `data-wd-col`(768 이상) · `data-wd-fab`(1023 이하). 칸의 폭이 아니라 창의 폭(조수 창이 열리면
+  // 칸만 좁아진다)이라 셸에게 묻는다. 두 문이 여는 드로어는 셸에 있다. 탭 줄 셸의 칸에는 아무것도 달지 않는다.
+  // 물음은 셸 창의 것이라 칸 문서가 떠나도 남는다 — 떠날 때 떼지 않으면 걷힌 문서가 셸에 붙들려 메모리가 안 돌아온다. 되살아나면 다시 단다.
+  var solo=null;
+  try{var P=window.parent;if(P&&P!==window&&P.wdDesk&&P.wdDesk.solo){
+    solo=P;
+    var de=document.documentElement,tags=[['data-wd-menu','(max-width:1179px)'],['data-wd-col','(min-width:768px)'],['data-wd-fab','(max-width:1023px)']].map(function(f){
+      var mq=P.matchMedia(f[1]);return {mq:mq,set:function(){de.toggleAttribute(f[0],mq.matches);}};
+    });
+    var watch=function(){tags.forEach(function(t){t.set();t.mq.addEventListener('change',t.set);});};
+    watch();
+    window.addEventListener('pagehide',function(){tags.forEach(function(t){t.mq.removeEventListener('change',t.set);});});
+    window.addEventListener('pageshow',function(e){if(e.persisted)watch();});
+    document.addEventListener('click',function(e){
+      var l=e.target.closest&&e.target.closest('label.topmenu,label.nmenu'),m=l&&P.document.getElementById('mtog');
+      if(m){e.preventDefault();m.click();if(m.checked)m.focus({preventScroll:true});}      // 초점도 넘긴다 — Esc 로 닫기와 Tab 가두기(`web/layerkeys.js`)는 셸 문서의 키만 듣는다
+    });
+  }}catch(e){}
   // ①-2 메뉴 숫자(#20115)는 레일을 든 셸에만 있다 — 칸 안에서 답이 저장되면 셸에게 바로 다시 묻게 한다(`fresh.js`·`sessionchat.js` 가 부른다).
   try{if(window.parent!==window&&window.parent.wdDesk)window.wdMenuCnt={ask:function(after){var c=window.parent.wdMenuCnt;if(c)c.ask(after);},
     paint:function(){},tip:function(){return '';}};}catch(e){}
+  // 칸 하나 꼴 셸의 칸은 하단 탭 줄을 제가 든다 — 줄이 문서에 선 때 셸에게 칠해 달라고 한다(그 뒤로는 셸이 답을 받을 때마다 칠한다).
+  try{if(solo)document.addEventListener('DOMContentLoaded',function(){var c=solo.wdMenuCnt;if(c)c.paint();});}catch(e){}
   // ② 폼 제출에 칸 표시를 잇는다(`web/panel.js` 의 `chrome=0` 꼴) — GET 폼은 숨은 칸, 그 밖은 action 쿼리. 그래야 제출 뒤
   // 화면(302 착지 포함 — 서버가 Location 에 잇는다)도 칸 모드라 칸 안에 레일이 한 겹 더 서지 않는다.
   function mark(u){try{var x=new URL(u,location.href);if(x.origin!==location.origin)return u;

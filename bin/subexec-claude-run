@@ -78,8 +78,6 @@ CLAUDE="${SUBEXEC_CLAUDE:-$HOME/.local/bin/claude}"
 # 그 env 를 물려받은 세션은 한글 렌더·폭 계산이 깨진다(2026-08-14 실측:
 # /etc/default/locale LANG="" 로 PC attach 한글이 전부 '_' 였다).
 case "${LANG:-}" in *[Uu][Tt][Ff]*) ;; *) export LANG=C.UTF-8 ;; esac
-VOICE="$HOME/.claude/tools/phone-say/voice"
-[ -x "$VOICE" ] && "$VOICE" talk >/dev/null 2>&1 || true   # 미접속 세션 폰 운전 가능
 PROMPT="$(printf %s "$B64" | base64 -d)"
 cd "$CWD"
 

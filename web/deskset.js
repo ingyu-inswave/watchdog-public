@@ -1,7 +1,8 @@
 /* 설정 화면 「데스크톱 창」 카드(이슈 #20433, `settings_page._desk_card`) — 고르면 그 키 하나를 바로 남기고(부분 POST, `_live=1`, 204 만 성공)
    이 창을 그 꼴로 바꾼다. 못 남기면 고른 값을 되돌리고 말한다.
-     한 화면씩 — 셸의 칸 안이면 셸에 맡긴다(`wdDesk.single`, `web/desk.js`): 쓰던 글을 묻고 떠나는 것은 셸의 일이고, 값은 셸이 떠나기로 한 때에 남긴다.
+     한 화면씩 — 탭 셸의 칸 안이면 셸에 맡긴다(`wdDesk.single`, `web/desk.js`): 쓰던 글을 묻고 떠나는 것은 셸의 일이고, 값은 셸이 떠나기로 한 때에 남긴다.
      탭으로    — 창 꼴이 맞으면 셸 주소(`desk=1`)로 갈아탄다. 이 화면에 적던 값이 있으면 갈아타지 않는다 — 다음에 여는 화면부터 선다.
+                 칸 하나 꼴 셸(`wdDesk.solo`)의 칸 안이면 거꾸로 셸에 맡긴다 — 값을 남긴 뒤 셸이 이 주소를 새로 읽어 탭 줄이 선다.
    「지금 이 창」 줄은 이 창이 왜 그 꼴인지를 적는다. 조건은 서버(`desk._gate`)·부트(`web/deskboot.js`)와 같다. */
 (function(){
   var card=document.getElementById('sec-desk'), s=card&&card.querySelector('select'), row=document.getElementById('desk-now');
@@ -22,9 +23,10 @@
     narrow:['한 화면씩', '창 폭이 768px 보다 좁아서다 — 넓힌 뒤 여는 화면부터 탭 줄이 선다'],
     later:['한 화면씩', '다음에 여는 화면부터 탭 줄이 선다']
   };
+  var ASK_TABS={q:'쓰던 글이 있는 칸이 있다 — 탭으로 바꾸면 그 글이 사라질 수 있다', yes:'바꾸기', no:'그대로 두기'};
   function media(q){ try{ return matchMedia(q).matches; }catch(e){ return false; } }
   function kind(){
-    if(D)return set==='tabs'?'shell':'stale';
+    if(D)return D.solo?'single':set==='tabs'?'shell':'stale';     /* 칸 하나 꼴 셸은 이미 「한 화면씩」이다 */
     if(!media('(pointer:fine)'))return 'touch';
     if(!navigator.userAgentData||navigator.userAgentData.mobile)return 'plain';      /* 서버가 보는 `Sec-CH-UA-Mobile: ?0` 의 짝 */
     if(set==='single')return 'single';
@@ -64,9 +66,10 @@
   s.addEventListener('change', function(){
     var v=s.value;
     if(D&&D.single){
-      if(v==='single'){
+      /* 셸에 맡기는 쪽 — 탭 셸에서는 한 화면씩(다른 주소로 떠남), 칸 하나 꼴 셸에서는 탭으로(`to` 없이 — 같은 주소를 새로 읽음) */
+      if(v===(D.solo?'tabs':'single')){
         say('보내는 중인 것과 쓰던 글을 살피고 바꾼다');
-        D.single({to:AT, win:window, save:function(){ return post(v); }, back:function(){ s.value=set;say(''); }});
+        D.single({to:D.solo?undefined:AT, ask:D.solo?ASK_TABS:undefined, win:window, save:function(){ return post(v); }, back:function(){ s.value=set;say(''); }});
         return;
       }
       D.single(null);

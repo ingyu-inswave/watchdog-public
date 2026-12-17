@@ -4208,7 +4208,7 @@ details.tlmore[open]>summary{margin-bottom:2px}
 .mv-ord b{font-weight:600}
 .mv-ord a{margin-left:auto;padding:4px 0}
 .mv-tbl{background:var(--surface);border:1px solid var(--border);border-radius:8px}
-.mv-th,.mv-row{display:grid;grid-template-columns:20px 48px minmax(0,1fr) 88px 48px 96px;gap:8px;align-items:center;padding:0 12px}
+.mv-th,.mv-row{display:grid;grid-template-columns:20px 48px minmax(0,1fr) max(88px, calc(88px * var(--uz, 1))) 48px max(96px, calc(96px * var(--uz, 1)));gap:8px;align-items:center;padding:0 12px}
 .mv-th{position:sticky;top:0;z-index:3;height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));font-size:calc(12px * var(--uz, 1));color:var(--muted);background:var(--surface-2);
   border-radius:8px 8px 0 0;border-bottom:1px solid var(--border)}
 .mv-day{position:sticky;top:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));z-index:2;display:flex;align-items:center;gap:4px;height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));padding:0 12px;
@@ -4972,6 +4972,8 @@ p.wf-none{margin:0;padding:12px;font-size:calc(14px * var(--uz, 1));color:var(--
 @media (hover:hover) and (max-width:1179px){
   body:not(.slot,.nochrome)>.wf-cols>.wf-detail{bottom:calc(53px + env(safe-area-inset-bottom))}      /* 앱 창의 칸에는 하단 탭이 없다 */
 }
+/* 칸 하나 꼴 셸의 칸 문서는 레일 없는 창 폭(web/slot.js 의 표지 `data-wd-menu`)에서 하단 탭 줄을 든다 */
+html[data-wd-solo][data-wd-menu] body.slot>.wf-cols>.wf-detail{bottom:calc(53px + env(safe-area-inset-bottom))}
 /* 목록 폭 1280px 가운데(1회차 판단 9) — 1600px 밑 창의 읽기 폭 상한(1200px)보다 넓다. 좁은 창은 남은 폭 전부다 */
 @media (min-width:1180px){body:has(>.wf-cols){--colcap:1280px}}
 /* 판은 굴리는 몸(.wf-pb)과 붙박이 바닥(.wf-pf)이다. 머리의 꼬리 줄과 닫기는 굴려도 남는다 */

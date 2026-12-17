@@ -31,7 +31,7 @@ import sqlite3
 import claude_run
 import tracker
 
-from server import app, conntoken, db, journal, settings, version_gate
+from server import app, asks, conntoken, db, journal, settings, version_gate
 from server.app import ApiError, json_response
 
 API = "/api/v1"
@@ -127,6 +127,7 @@ class Caller:
     version: str
     kind: str = "person"          # `person` 이거나 `machine`(기계 토큰, 이슈 #20223 판 3)
     repo: str = ""                # 기계 토큰이 묶인 저장소 키(사람은 빈 값) — 실행기 끝점이 잰다(`tjobs._own_repo`)
+    scope: str = ""               # 사람 토큰의 갈래 — 빈 값은 연결 토큰, `ask` 는 요청 토큰(이슈 #20494)
 
 
 @dataclasses.dataclass
@@ -184,15 +185,19 @@ def authenticate(conn, req):
     extra = conn.execute("SELECT t.created, u.name FROM conn_token t JOIN user u ON u.id=t.user_id WHERE t.id=?",
                          (row["id"],)).fetchone()
     return Caller(row["user_id"], row["login"], extra["name"] if extra else "", row["id"], row["label"],
-                  extra["created"] if extra else "", version, row["kind"], row.get("repo", ""))
+                  extra["created"] if extra else "", version, row["kind"], row.get("repo", ""), row.get("scope", ""))
 
 
 def check_kind(who, allowed):
-    """기계 토큰은 실행기 끝점(`allowed="machine"`)만, 사람 토큰은 그 밖의 끝점만 쓴다 — 아니면 403."""
+    """기계 토큰은 실행기 끝점(`allowed="machine"`)만, 사람 토큰은 그 밖의 끝점만 쓴다 — 아니면 403. 요청 토큰(`who.scope`
+    가 `ask`, 이슈 #20494)은 `allowed="ask"` 인 팀원 요청 끝점만 쓰고 그 밖의 사람 끝점은 403 `ask_only` 다. `"ask"` 끝점은
+    사람의 두 토큰(연결·요청)을 다 받고 기계 토큰은 받지 않는다."""
     if who.kind == conntoken.MACHINE and allowed != conntoken.MACHINE:
         raise ApiError(403, "machine_not_allowed", "기계 토큰은 팀 주기 작업의 실행기 끝점만 쓴다")
     if who.kind != conntoken.MACHINE and allowed == conntoken.MACHINE:
         raise ApiError(403, "machine_only", "이 끝점은 작업 실행기의 기계 토큰만 쓴다")
+    if who.scope == conntoken.ASK and allowed == "person":
+        raise ApiError(403, "ask_only", "요청 토큰은 팀원 요청 끝점만 쓴다")
 
 
 def check_epoch(conn, req):
@@ -401,8 +406,10 @@ def project_ids(conn, keys):
 
 
 def team_refs(conn, ids):
-    """번호들이 모두 서버(팀) 이슈인가 — 아니면 422 `personal_ref`(작성자 판단 9 의 두 번째 그물)."""
-    missing = [i for i in ids if conn.execute("SELECT 1 FROM issue WHERE id=?", (i,)).fetchone() is None]
+    """번호들이 모두 서버(팀) 이슈인가 — 아니면 422 `personal_ref`(작성자 판단 9 의 두 번째 그물). 전체가 안 보는 요청(`asks.private_ids`)의
+    번호는 없는 번호로 친다 — 선행·부모 칸은 읽는 모두에게 번호를 보이므로, 이어 두면 못 보는 사람에게 요청이 있음이 샌다."""
+    private = asks.private_ids(conn)
+    missing = [i for i in ids if i in private or conn.execute("SELECT 1 FROM issue WHERE id=?", (i,)).fetchone() is None]
     if missing:
         raise ApiError(422, "personal_ref", "팀 이슈가 아닌 번호를 가리킨다", ids=missing)
 
@@ -419,6 +426,14 @@ def team_bound(conn, tags, pids):
         if conn.execute("SELECT 1 FROM repo WHERE key=? AND enabled=1", (key,)).fetchone():
             return True
     return False
+
+
+def _decision_ref(conn, did):
+    """이월 출처·도착 결정 — 전체가 안 보는 요청의 결정은 없는 결정으로 친다(`team_refs` 와 같은 까닭: 이월 칸이 모두에게 읽힌다)."""
+    row = tracker.get_decision(conn, did)
+    if row is not None and row["issue_id"] in asks.private_ids(conn):
+        return None
+    return row
 
 
 def _issue_or_404(conn, iid):
@@ -461,7 +476,7 @@ def get_changes(ctx):
     head = journal.head(conn)
     if after > head:
         raise ApiError(409, "cursor_ahead", "after 가 서버의 마지막 순번보다 크다 — 서버를 되돌렸다", head=head)
-    changes, nxt, head, more = journal.changes_after(conn, after, limit)
+    changes, nxt, head, more = journal.changes_after(conn, after, limit, hide=lambda: asks.hidden_ids(conn, ctx.who.login))
     return ok(200, {"after": after, "next": nxt, "head": head, "more": more, "changes": changes}, conn)
 
 
@@ -651,7 +666,7 @@ def add_decision(ctx, iid):
 
     def work(j, cleanup):
         _issue_or_404(conn, iid)
-        if carried_from is not None and tracker.get_decision(conn, carried_from) is None:
+        if carried_from is not None and _decision_ref(conn, carried_from) is None:
             raise rejected(f"이월 출처 결정이 없다: {carried_from}")
         lid = log_id
         log = None
@@ -716,7 +731,7 @@ def set_decision_state(ctx, iid, seq):
 
     def work(j, cleanup):
         did = _decision_by_seq(conn, iid, seq)
-        if carried_to is not None and tracker.get_decision(conn, carried_to) is None:
+        if carried_to is not None and _decision_ref(conn, carried_to) is None:
             raise rejected(f"이월한 곳의 결정이 없다: {carried_to}")
         if not tracker.set_decision_state(conn, did, state, expect_state="open"):
             raise _closed(conn, did)
@@ -856,8 +871,8 @@ def post_login_code(ctx):
 # ── 라우트 ────────────────────────────────────────────────────────────
 
 def _table():
-    """경로 → 끝점(번호가 든 경로). 리포트·첨부 끝점은 `server/blobs.py`, 팀 작업 끝점은 `server/tjobs.py` 가 든다."""
-    from server import blobs, tjobs
+    """경로 → 끝점(번호가 든 경로). 리포트·첨부 끝점은 `server/blobs.py`, 팀 작업 끝점은 `server/tjobs.py`, 팀원 요청 끝점은 `server/asks_api.py` 가 든다."""
+    from server import asks_api, blobs, tjobs
     rows = [
         ("GET", r"/issues/(\d+)", get_issue),
         ("POST", r"/issues/(\d+)", update_issue),
@@ -869,13 +884,13 @@ def _table():
         ("POST", r"/issues/(\d+)/projects", set_projects),
         ("POST", r"/issues/(\d+)/deps", set_deps),
         ("POST", r"/todos/(\d+)", set_todo),
-    ] + blobs.ROUTES + tjobs.ROUTES
+    ] + blobs.ROUTES + tjobs.ROUTES + asks_api.ROUTES
     return [(m, re.compile(API + p), fn) for m, p, fn in rows]
 
 
 def endpoint(fn, *, gate=True, who="person"):
     """끝점 → 라우트 핸들러: 연결을 열고, 인증하고, 주체 종류를 재고(`who` — 사람 끝점에 기계 토큰, 기계 끝점에 사람 토큰은
-    403), 판 문을 지나(`gate`), 세대를 잰 뒤 부른다. 차례가 곧 우선이다 — 401 이 403 보다, 403 이 426 보다, 426 이 410 보다
+    403, `person` 끝점에 요청 토큰은 403 `ask_only`, `ask` 끝점은 사람의 두 토큰을 다 받는다), 판 문을 지나(`gate`), 세대를 잰 뒤 부른다. 차례가 곧 우선이다 — 401 이 403 보다, 403 이 426 보다, 426 이 410 보다
     먼저고, 거절돼도 인증이 토큰의 `last_version` 을 이미 적었다."""
     def handler(req):
         conn = db.connect()
@@ -894,6 +909,32 @@ def endpoint(fn, *, gate=True, who="person"):
     return handler
 
 
+_GATED_ROW = {"reports": ("SELECT issue_id FROM issue_report WHERE id=?", "리포트"),
+              "files": ("SELECT issue_id FROM issue_file WHERE id=?", "첨부"),
+              "todos": ("SELECT issue_id FROM human_todo WHERE id=?", "할 일")}
+
+
+def ask_gate(ctx, method, segment, num):
+    """번호를 받는 경로의 문(이슈 #20494, 설계서 5.2·5.4) — 끝점을 부르기 **전에** 서고, 본문은 읽지 않는다.
+
+    `segment` 는 경로의 첫 마디(`issues`·`reports`·`files`·`todos`), `num` 은 그 마디의 번호다. 리포트·첨부·할 일은 그 행의
+    이슈 번호를 먼저 찾는다. 차례는 ① 없거나 못 보면 그 개체의 404 — 없는 번호와 못 보는 번호가 같은 코드·글이고 본문 검사보다
+    앞이라 400 과 404 의 차이로도 안 샌다 ② 쓰기(POST)인데 볼 수 있는 요청이면 409 `use_ask`. ②가 ①보다 앞서면 못 보는
+    사람에게 409 가 숨은 번호가 있음을 알린다."""
+    conn = ctx.conn
+    if segment == "issues":
+        what = "이슈"
+        iid = num if conn.execute("SELECT 1 FROM issue WHERE id=?", (num,)).fetchone() is not None else None
+    else:
+        sql, what = _GATED_ROW[segment]
+        row = conn.execute(sql, (num,)).fetchone()
+        iid = row[0] if row is not None else None
+    if iid is None or not asks.can_see(conn, ctx.who.login, iid):
+        raise not_found(what)
+    if method == "POST" and asks.ask_of(conn, iid) is not None:
+        raise ApiError(409, "use_ask", "팀원 요청 이슈는 일반 끝점으로 쓰지 못한다 — 팀원 요청 화면(또는 team-ask)에서 한다")
+
+
 def _dispatcher(method):
     table = None
 
@@ -907,6 +948,9 @@ def _dispatcher(method):
                 ids = [int(g) for g in m.groups()]
                 if not all(in_range(i) for i in ids):
                     raise bad_request("경로의 번호는 0 이상 2**63 미만이다", ["path"])
+                segment = ctx.req.path[len(API) + 1:].split("/", 1)[0]
+                if segment in ("issues", "reports", "files", "todos"):
+                    ask_gate(ctx, method, segment, ids[0])
                 return fn(ctx, *ids)
         raise ApiError(404, "not_found", "없는 경로다")
     dispatch.__name__ = f"dispatch_{method.lower()}"
@@ -916,7 +960,7 @@ def _dispatcher(method):
 def routes():
     """서버 라우트 표에 더할 행 — `app.default_routes` 가 싣는다. 번호가 든 경로는 접두 행 하나가 받고 안에서 고른다.
     접두 POST 행의 본문 상한은 가장 큰 첨부 몫이고, 끝점마다 제 상한(JSON 1 MiB 등)으로 다시 잰다."""
-    from server import blobs, tjobs, usage_srv
+    from server import askfile, asks_api, blobs, tjobs, usage_srv
     Route = app.Route
     return [
         Route("GET", f"{API}/me", endpoint(get_me, gate=False), name="me"),
@@ -932,6 +976,11 @@ def routes():
         Route("POST", f"{API}/issues/", endpoint(_dispatcher("POST")), prefix=True,
               max_bytes=blobs.max_body(), name="issue-write"),
         Route("POST", f"{API}/todos/", endpoint(_dispatcher("POST")), prefix=True, name="todo-write"),
+        # 팀원 요청(이슈 #20494) — 요청 토큰도 쓰는 끝점(`who="ask"`), 판 문 밖. 쓰기 접두 행의 상한은 파일 하나(20MB)이고 JSON 끝점은 1 MiB 로 다시 잰다
+        Route("GET", f"{API}/asks", endpoint(asks_api.get_asks, gate=False, who="ask"), name="asks"),
+        Route("GET", f"{API}/asks/", endpoint(_dispatcher("GET"), gate=False, who="ask"), prefix=True, name="ask-get"),
+        Route("POST", f"{API}/asks/", endpoint(_dispatcher("POST"), gate=False, who="ask"), prefix=True,
+              max_bytes=askfile.MAX_BYTES, name="ask-write"),
         Route("POST", f"{API}/login-code", endpoint(post_login_code), name="login-code"),
         # 팀 사용량 합계(이슈 #20436 판 4) — 사람 토큰만, 판 문 안. 일지에 싣지 않는다(`server/usage_srv.py`)
         Route("POST", f"{API}/usage", endpoint(usage_srv.post_usage), name="usage-put"),

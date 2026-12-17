@@ -299,8 +299,10 @@ CORE_MODULES = frozenset({
     "relayreach",                        # 알림·링크 물러서기 — 도메인·사내·직접 판정과 relay.reach 칸(#20219 판 3)
     "isolate",                           # 격리 머리 한 벌(CSP·CORS) — 사외 `/screen/`·`/show/` 가 같이 쓴다(#20059)
     "tick",                              # 주기 작업 자리(⑤)와 핵심 tick 러너
+    "dbguard",                           # 운영 DB 지킴이 — 파일 열기 막이와 깨짐 점검(#1837)
     "selfcheck",                         # 핵심 자체 점검 — 백업 신선도와 TLS 만료(#1051)
     "retention",                         # 보관 정책 대장 — 자리 측정·기록·전이 알림(#2325)
+    "tmpsweep",                          # 임시 폴더 정리와 전체 시험 앞의 자리 막이(#20354)
     "timers",                            # 이 기계의 systemd 타이머 — 허용 목록·상태 판정·캐시·끈 기록(#20223 판 2)
     "retract",                           # 해소된 폰 알림 거두기 — tick 이 돈다(#2354)
     "retention_page",                    # 「보관 현황」 화면 /retention(#2325)

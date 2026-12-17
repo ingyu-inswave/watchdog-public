@@ -317,7 +317,7 @@ def test_overlay_keys_cover_every_pushed_layer():
     web = Path(__file__).resolve().parent.parent / "web"
     pushed = {}
     for f in sorted(web.glob("*.js")):
-        if f.name == "stage.js":
+        if f.name in ("stage.js", "desk.js"):          # 셸 문서의 위층 기록이다 — 폰 껍데기의 칸 문서에는 실리지 않는다
             continue
         for m in re.finditer(r"(?:pushState\(\s*|push:\s*)\{\s*([A-Za-z_]\w*)\s*:", f.read_text(encoding="utf-8")):
             pushed.setdefault(m.group(1), f.name)

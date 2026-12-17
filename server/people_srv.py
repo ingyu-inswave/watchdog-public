@@ -23,7 +23,7 @@
 지우고 다시 넣는다."""
 import people
 
-from server import db, relay, share
+from server import askfile, db, relay, share
 
 
 class LastPersonError(ValueError):
@@ -200,6 +200,10 @@ def delete_blockers(conn, user_id):
     n += conn.execute("SELECT COUNT(*) FROM human_todo WHERE done_login=? COLLATE NOCASE", (login,)).fetchone()[0]
     if n:
         out.append(f"결정·할 일 {n}건에 이 아이디가 남았다")
+    n = conn.execute("SELECT COUNT(*) FROM ask WHERE from_login=? COLLATE NOCASE OR to_login=? COLLATE NOCASE",
+                     (login, login)).fetchone()[0]
+    if n:
+        out.append(f"팀원 요청 {n}건에 물은 사람이나 받은 사람으로 남았다")
     return out
 
 
@@ -224,8 +228,12 @@ def delete(conn, user_id, *, me, also=None):
             also(conn, row)
         for table in ("login_session", "op_seen", "relay_grant"):     # 로그인한 적 없으면 비었지만 남김없이
             conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
+        bodies = [r[0] for r in conn.execute("SELECT id FROM ask_file WHERE owner_id=?", (user_id,))]
+        for table in ("ask_draft", "ask_file"):                       # 그 사람의 안 나간 글과 올린 파일 줄(본문은 커밋 뒤에 지운다)
+            conn.execute(f"DELETE FROM {table} WHERE owner_id=?", (user_id,))
         share.drop_person(conn, user_id)      # 주인이거나 받는 사람인 미리보기 공유(같은 tx 안)
         conn.execute("DELETE FROM user WHERE id=?", (user_id,))
+    askfile.remove_bodies(bodies)          # 지운 것이 커밋된 뒤에 — 못 지운 쓰기가 가리키던 본문을 먼저 지우지 않는다
     return row
 
 

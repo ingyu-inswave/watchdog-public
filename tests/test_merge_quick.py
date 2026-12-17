@@ -245,6 +245,34 @@ def test_full_paths_request_gets_the_full_test_first(conn, quick, seen):        
     assert "전체 시험" in done and "core.py" in done
 
 
+def test_full_test_waits_while_the_temp_place_is_short(conn, quick, seen, monkeypatch):      # noqa: F811
+    """이슈 #20354 — 전체 시험 몫의 임시 자리가 없으면 돌지 않고 되돌린다. 빨강도 보류도 아니라 몇 번이 이어져도 실패로 내려가지 않고,
+    알림은 한 번이다. 자리가 나면 그대로 돈다. 짧은 점검만 받는 요청은 재지 않는다."""
+    short, gists = ["자리가 없다"], []
+    monkeypatch.setattr(merge_worker.tmpsweep, "room_for_full", lambda: short[0])
+    monkeypatch.setattr(merge_worker, "_notify", lambda row, title, msg, **kw: gists.append((title, kw["gist"])))
+    _commit(quick, "feature", {"core.py": "x = 1\n"})
+    iid, rid = _row(conn)
+    tracker.merge_req_mark(conn, rid, "approved", "보류(2/3): 앞 사유")
+    for _ in range(4):
+        ok, _summary, verdict = merge_worker.process(rid)
+        row = tracker.merge_req(conn, rid)
+        assert (ok, verdict, row["state"]) == (False, "held", "approved"), row["detail"]
+        assert row["detail"] == "대기: 자리 부족 — 자리가 없다 · 보류 2/3 유지"
+    assert not os.path.exists(os.environ["FAKE_GATE_LOG"]), "게이트는 한 번도 안 돌았다"
+    (title, gist), = gists
+    assert title == "머지 대기" and "임시 폴더" in gist and "남이" not in gist
+    assert seen["repair"] == [] and _no_halt(conn) and _clean(quick)
+    short[0] = ""
+    assert merge_worker.process(rid)[2] == "ok" and _calls() == [""]
+
+
+def test_quick_check_does_not_measure_the_temp_place(conn, quick, seen, monkeypatch):      # noqa: F811
+    monkeypatch.setattr(merge_worker.tmpsweep, "room_for_full", lambda: "자리가 없다")
+    _iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "ok" and _calls() == ["--only precheck"]
+
+
 def test_flaky_passed_by_the_quick_check_is_recorded(conn, quick, seen):            # noqa: F811
     _commit(quick, "feature", {"flaky": "x\n"})
     _iid, rid = _row(conn)

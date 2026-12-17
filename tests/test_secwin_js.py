@@ -96,6 +96,28 @@ def test_bundle_carries_secwin_after_secretary():
 
 # ── 작업 8: 창 머리 ──────────────────────────────────────────────────────────────
 
+def test_late_chat_leaves_the_focus_a_person_moved():
+    """이슈 #20495 — 조수 대화가 실리는 동안 사람이 초점을 옮겼으면 실린 뒤 글 칸으로 가져오지 않는다. 초점을 바란 때(`a`)와 실린 때(`b`)의 자리
+    {el: 초점 든 원소(바탕이면 null), fr: 그 원소가 든 iframe(위층이면 null)} 를 견준다. 바란 자리가 사라져 바탕으로 떨어진 것은 옮긴 것이 아니다."""
+    r = _pure("""(function(){
+      var btn = {n: 'btn'}, row = {n: 'row'}, ta = {n: 'ta'}, link = {n: 'link'}, sec = {n: 'sec'}, s1 = {n: 's1'}, s2 = {n: 's2'};
+      function at(el, fr){ return {el: el || null, fr: fr || null}; }
+      function m(a, b, live){ return P.moved(a, b, sec, ta, live !== false); }
+      return {
+        same: m(at(btn), at(btn)), row: m(at(btn), at(row)), key: m(at(null), at(null)), fromBody: m(at(null), at(row)),
+        blank: m(at(btn), at(null)), gone: m(at(btn), at(null), false),
+        slotSame: m(at(btn, s1), at(btn, s1)), slotRow: m(at(btn, s1), at(row, s1)), slotReload: m(at(null, s1), at(null, s1)),
+        otherSlot: m(at(btn, s1), at(null, s2)), otherSlotGone: m(at(btn, s1), at(null, s2), false), topToSlot: m(at(btn), at(null, s1)),
+        inSec: m(at(btn), at(null, sec)), inSecBox: m(at(btn), at(ta, sec)), inSecLink: m(at(btn), at(link, sec)), askAgain: m(at(link, sec), at(link, sec))
+      };
+    })()""")
+    assert r == {"same": False, "row": True, "key": False, "fromBody": True,
+                 "blank": True, "gone": False,
+                 "slotSame": False, "slotRow": True, "slotReload": False,
+                 "otherSlot": True, "otherSlotGone": True, "topToSlot": True,
+                 "inSec": False, "inSecBox": False, "inSecLink": True, "askAgain": False}
+
+
 def _head(expr):
     return _pure("(function(h){ return h && Object.assign({}, h, {sec: h.sec ? h.sec.id : null}); })(" + expr + ")")
 

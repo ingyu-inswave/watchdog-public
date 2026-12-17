@@ -125,7 +125,7 @@ def test_cached_transcript_reused(tmp_path):
 
 def test_audio_ingest_notify_calls_bin_notify(monkeypatch, tmp_path):
     """무인 실패 알림은 관제소 `bin/notify` 로 간다(결정 947.31) — 발송처는 유닛의
-    `WATCHDOG_NOTIFY_SINKS` 가 정한다. 경보라 `--prio 4`. rc 가 0 이 아니면 로그로 드러난다."""
+    `WATCHDOG_NOTIFY_SINKS` 가 정한다. 경보라 `--kind alert`. rc 가 0 이 아니면 로그로 드러난다."""
     calls, logs = [], []
     class R:
         returncode = 0
@@ -134,7 +134,7 @@ def test_audio_ingest_notify_calls_bin_notify(monkeypatch, tmp_path):
     ai._notify("전사 실패: X")
     wd = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(ai.__file__)))))
     assert calls[0] == [os.path.join(wd, "bin", "notify"),
-                        "--prio", "4", "전사 실패: X"]
+                        "--kind", "alert", "전사 실패: X"]
     assert not any("phone-say" in a for a in calls[0])
     assert os.path.isfile(calls[0][0])       # 관제소 디렉터리(이 파일에서 세 단계 위)의 bin/notify
     # 비정상 종료는 로그로 드러난다

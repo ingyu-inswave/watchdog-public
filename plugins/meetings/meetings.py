@@ -3,7 +3,7 @@
 저장: MEETINGS_DIR/<id>/{raw.txt, notes.md, meta.json}. 인코딩은 브라우저 JS가
 UTF-8 로 정규화해 보내므로 서버는 디코드하지 않는다. 정리는 dispatch.run_claude
 재사용 — 완료 알림은 정리 세션 몫이다(폴링 구조 회피, spec ADR). 알림 줄은 프롬프트 조각
-(`prompt_pieces.notify_cmd`, 결정 947.31)이 고른다 — 기본 `bin/notify`, home 은 phone-say."""
+(`prompt_pieces.notify_cmd`, 결정 947.31)이 고른다 — 기본 `bin/notify`."""
 import bisect
 import fcntl
 import json

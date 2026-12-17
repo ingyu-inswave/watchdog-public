@@ -1,7 +1,7 @@
 """프롬프트 조각 자리(⑨, 판 C) — 발사 프롬프트가 「사람에게 알려라」고 지시하는 셸 한 줄을 고른다.
 
 핵심 기본값은 `bin/notify` 다(켠 발송처로 나간다). 플러그인은 `reg.prompt_piece("notify_cmd", fn)`
-으로 그 줄을 바꿔 낀다 — 사용자 머신의 home 은 phone-say 줄을 등록해 폰 알림이 그대로 간다(결정 947.23).
+으로 그 줄을 바꿔 낄 수 있다(결정 947.23). 지금 끼우는 플러그인은 없다 — 경보 줄은 `--kind alert`(갈래 「이상」)다.
 `fn(msg, url="", alert=False) -> str`. msg·url 의 쌍따옴표는 부르는 쪽이 걷는다.
 
 정적 글(배치 카탈로그의 payload)은 표식 `{notify_cmd|alert|<글>}`·`{notify_cmd|link=<주소>|<글>}`·
@@ -45,7 +45,7 @@ def _default_notify(msg, url="", alert=False):
     if url:
         line += f' --url "{url}"'
     if alert:
-        line += " --prio 4"
+        line += " --kind alert"     # 갈래 없이 보내면 기록으로 떨어져 폰이 안 울린다(이슈 #20456)
     return line
 
 

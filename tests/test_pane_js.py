@@ -149,6 +149,38 @@ out([WP.writing(win({els:[el(false), el(true)]})), WP.writing(win({els:[el(true,
     assert got == [True, False, True, False, True, False, False, True, True, False]
 
 
+def test_typing_mild_skips_filter_boxes_and_get_form_inputs_only():
+    """칸 하나 꼴 셸이 「떠나면 잃는 글」을 물을 때(mild)는 거르기 칸과 GET 폼 입력을 뺀다(이슈 #20445 판 2 리뷰 I-1).
+    그냥 재면(쉬게 할지 가르는 판정) 그대로 센다. POST 폼 입력은 거르기 칸이어도·textarea 는 GET 폼 안이어도 글이다."""
+    got = _run(_FAKE_WIN + r"""
+function inp(d, o){ var e=el(d); o=o||{}; e.tagName=o.tag||'INPUT'; e.form=o.form===undefined?null:o.form; e.hasAttribute=function(a){ return !!o.filter&&a==='data-wd-filter'; }; return e; }
+var G={method:'get'}, P={method:'post'}, N={method:''};
+function both(els){ var w=win({els:els}); return [WP.typing(w), WP.typing(w, true)]; }
+out([
+  both([inp(true, {filter:true})]),                              // 폼 밖 거르기 칸
+  both([inp(true, {filter:true, form:N})]),                      // method 없는 폼 안 거르기 칸
+  both([inp(true, {form:G})]),                                   // GET 폼의 체크 상자·검색 칸
+  both([inp(true, {form:P})]),                                   // POST 폼 입력
+  both([inp(true, {filter:true, form:P})]),                      // POST 폼 안이면 거르기 칸도 글
+  both([inp(true, {tag:'TEXTAREA', form:G})]),                   // GET 폼 안 textarea
+  both([inp(true)]),                                             // 폼 밖 일반 입력
+  both([inp(true, {filter:true}), inp(true, {form:P})]),         // 거르기 칸과 진짜 글이 같이
+  both([inp(false, {filter:true})]),
+  WP.writing(win({els:[inp(true, {filter:true})]}))
+]);
+""")
+    assert got == [[True, False], [True, False], [True, False], [True, True], [True, True], [True, True], [True, True],
+                   [True, True], [False, False], True]
+
+
+def test_typing_mild_keeps_the_issue_window_text():
+    got = _run(_FAKE_WIN + r"""
+var w=win({els:[]}); w.wdIssueWin={isOpen:function(){ return true; }, dirty:function(){ return true; }};
+out([WP.typing(w), WP.typing(w, true)]);
+""")
+    assert got == [True, True]
+
+
 _FAKE_TIMER = r"""
 var timers=[];
 var setTimeout=function(fn, ms){ timers.push({fn:fn, ms:ms}); };

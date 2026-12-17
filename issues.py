@@ -46,7 +46,7 @@ import merge_band  # 머지 진행 띠(이슈 #1328) — merge_band 는 issues �
 import migrate    # 옮긴 안내 행·옮기지 않은 부모(이슈 #1165 A10) — migrate 는 issues 를 안 부른다
 import preflight
 import project_file
-import prompt_pieces  # 알림 줄(⑨, 결정 947.23) — 기본 bin/notify, home 이 phone-say 로 바꿔 낀다
+import prompt_pieces  # 알림 줄(⑨, 결정 947.23) — 기본 bin/notify, 플러그인이 바꿔 낄 수 있다
 import recheck    # 다시 챙길 날(이슈 #20147) — 표준 라이브러리만 싣는다
 import repo_pick  # 저장소 고르기(이슈 #20028) — repo_pick 은 issues 를 안 부른다
 import repo_state
@@ -1036,7 +1036,8 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         # 그 라벨이 미판정과 다른 사실이라 그대로 둔다.
         # 예약·닫을 차례처럼 사슬 판정이 정한 이슈는 저장된 상태 이름 대신 그 글이 선다 — 차례별 행과 같은 글이다(이슈 #20018)
         st_label = (ui.esc(turn_text) if turn_text else "" if (st == "open" and chip == "untriaged" and not is_req)
-                    else ui.esc(tracker.STATE_LABEL.get(st, st)))
+                    else ui.esc((workspan.pill_word(r["_work"], r["id"]) if r.get("_work") else None)     # 닫혔는데 일이 안 끝난 처음 이슈(#20270)
+                                or tracker.STATE_LABEL.get(st, st)))
         words = " · ".join(x for x in (
             st_label, prio, due, chip_badge, size_badge, kbadge, todaymark,
             owner_badge, req, prom) if x)
@@ -1178,6 +1179,7 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
                 and not owner and not archived and not req_only and not team)
     chips = [(s, tracker.STATE_LABEL[s]) for s in tracker.STATES]
     chips.insert(tracker.STATES.index("doing") + 1, (RESV_STATE, RESV_LABEL))
+    chips.insert([s for s, _ in chips].index("done"), (PEND_STATE, workspan.PILL_CLOSED_PENDING))
     for s, label in chips:
         out += tchip(label,
                      {"state": s, "tag": tag, "q": q, "kind": kind,
@@ -1278,9 +1280,11 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
 
 RESV_STATE = "resv"                 # 상태별 보기의 「예약」 — 이슈 상태가 아니라 계산한 사실이라(이슈 #20018) 쿼리 값만 같은 자리를 쓴다
 RESV_LABEL = "예약"
+PEND_STATE = "pend"                 # 「닫힘 · 일 아직」(이슈 #20270) — 저장된 상태는 `done` 인데 이어 생긴 이슈가 열려 일이 안 끝난 처음 이슈. 「완료」에서 뺀다
 HOLD_EMPTY = ("내가 미룬 이슈가 없다",
               "보류는 내가 일부러 미룬 이슈만 선다. 이슈의 행 메뉴에서 「보류로」를 누르면 여기로 온다.")
 RESV_EMPTY = ("예약한 이슈가 없다", "정한 날짜나 머지·push 를 기다려 관제소가 띄울 이슈가 여기 선다.")
+PEND_EMPTY = ("닫혔는데 일이 안 끝난 이슈가 없다", "이슈는 닫혔지만 이어 생긴 이슈가 열려 있으면 여기 선다. 그것이 닫히면 「완료」로 간다.")
 
 
 def list_rows(conn, *, state=None, **kw):
@@ -1290,11 +1294,19 @@ def list_rows(conn, *, state=None, **kw):
     import flow     # 함수 안 — flow 가 sessionlist 를, sessionlist 가 이 모듈을 부른다(순환)
     kw["owner_user"] = auth.acting_user()
     rows, capped = [], False
+    if state in ("done", PEND_STATE):
+        # 「완료」와 「닫힘 · 일 아직」을 일 색인으로 가른다(이슈 #20270) — 묶음은 질의에 걸어 조회 상한에 안 잘린다
+        works = kw.get("works")
+        pend = workspan.pending_ids(workspan.safe_index(conn, "issues.list_rows") if works is None else works)
+        if state == PEND_STATE:
+            kw["ids"] = pend if kw.get("ids") is None else pend & set(kw["ids"])
+        rows = tracker.list_issues(conn, state="done", limit=LIST_LIMIT, **kw)
+        return [r for r in rows if (r["id"] in pend) == (state == PEND_STATE)], len(rows) >= LIST_LIMIT
     for st in (("open", "doing", "hold") if state == RESV_STATE else (state,)):
         part = tracker.list_issues(conn, state=st, limit=LIST_LIMIT, **kw)
         capped = capped or len(part) >= LIST_LIMIT
         rows += part
-    if state and state != "done":
+    if state:
         _with_turns(conn, rows, chain=False)
         rows = [r for r in rows if _is_resv(r) == (state == RESV_STATE)]
         if state == RESV_STATE:
@@ -1419,6 +1431,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         # 처음 번호 맞춤(`list_issues`·`made_count` 의 `works`)이 같은 색인 하나를 쓴다 — 한 요청에 한 번 짓는다(머지 전 리뷰 Important 2).
         # 못 읽으면 처음 번호 맞춤·한 줄만 빠진다
         work_idx = workspan.safe_index(conn, "issues.render_issues_page")
+        pend = workspan.pending_ids(work_idx)       # 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20270) — 「완료」 줄과 따로 센다
         # capped: 상한에 닿았다 — 더 있을 수 있다(아래 `data-wd-total` 주석)
         rows, capped = list_rows(conn, state=state, tag=tag, q=q, kind=kind,
                                  project=project, owner=owner,
@@ -1526,12 +1539,13 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         # 못하는 거르기(태그·종류·프로젝트·담당·요건·보관함)가 서 있으면 두 수가 갈라지므로 수를 내지 않는다. 상태 거르기가
         # 서 있으면 줄이 없다. 못 세면 수 없이 줄만 선다. 보는 저장소는 같은 범위로 센다 — 기억한 범위는 그 화면도 따르고(쿠키),
         # 잠시 보기는 링크가 `repo=` 를 잇는다(이슈 #20179 판 4).
-        done_n = None
+        done_n = pend_n = None
         if not (state or tag or kind or project or owner or req_only or archived or team):
             try:
-                done_n = tracker.made_count(conn, q or "", state="done", ids=scoped, works=work_idx)   # 링크가 잠시 보기를 잇는다(아래 `made`)
+                done_n, pend_n = (tracker.made_count(conn, q or "", state=s, pend=pend, ids=scoped, works=work_idx)
+                                  for s in ("done", "pend"))   # 링크가 잠시 보기를 잇는다(아래 `_made_line`)
             except sqlite3.Error:
-                done_n = None
+                done_n = pend_n = None
         for r in rows:
             r["_work"] = work_idx.get(r["id"])
     finally:
@@ -1554,8 +1568,8 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
 
     sections = None
     if state:
-        live_rows, done_rows = rows, []
-        if state == "done":
+        live_rows, done_rows, pend_rows = rows, [], []
+        if state in ("done", PEND_STATE):
             # 완료 목록은 최근 완료가 위(이슈 #70 7항) — 종전 _ORDER 는
             # 우선순위·마감 기준이라 "방금 닫은 게 어디 갔지"가 됐다.
             live_rows = sorted(rows, key=_done_key, reverse=True)
@@ -1567,6 +1581,9 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                      and not _pin(r)]
         done_ids = {id(r) for r in done_rows}
         live_rows = [r for r in rows if id(r) not in done_ids]
+        # 닫혔는데 일이 안 끝난 이슈는 「완료」가 아니라 제 줄로 간다(이슈 #20270)
+        pend_rows = [r for r in done_rows if r["id"] in pend]
+        done_rows = [r for r in done_rows if r["id"] not in pend]
         # 미결은 고정·진행·대기 세 구획(이슈 #124 5항) — 새 상태 없이 기존
         # open·hold 를 '대기'로 묶는다. 구획 안 순서는 종전(rank 계약) 그대로
         # 이고(리스트 내포는 안정), 핀은 상태 무관 최상위 계약(#70 8항)을
@@ -1658,7 +1675,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
     # 카드가 그대로 말하고 뿌리에 `data-wd-nozero` 를 달아 이슈 엔진이 0건 줄을 켜지 않게 한다. 칩이 하나라도 걸린 빈 목록도
     # (글이 함께 걸렸어도) 카드 몫이다 — 0건 줄은 글만 탓하고, 카드의 「필터·검색 풀고 전체 보기」 한 번에 다 푸는 길이 사라진다
     chips_on = bool(state or tag or kind or project or owner or team or archived)
-    qzero = bool(q) and not live_rows and not done_rows and not req_only and not chips_on
+    qzero = bool(q) and not live_rows and not done_rows and not pend_rows and not req_only and not chips_on
     if live_rows:
         rows_html = issue_rows(live_rows, token, back,
                                reorder=can_reorder, live=live, merge=merge,
@@ -1695,16 +1712,19 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         done_note = ("" if not done_rows else
                      f"완료 {done_n:,}건은 아래 「완료」 줄에서 만든 순으로 본다" if done_n is not None
                      else "완료는 아래 「완료」 줄에서 만든 순으로 본다")
+        if pend_rows and not done_rows:
+            done_note = "닫혔지만 일이 안 끝난 이슈는 아래 「닫힘 · 일 아직」 줄에서 만든 순으로 본다"
+        closed_rows = done_rows or pend_rows
         if archived:
             head, note = ("보관 중인 이슈가 없다",
                           "목록 행 ⋯ 메뉴의 「보관」으로 미룬 이슈가 여기 모인다")
-        elif req_only and not done_rows and q:
+        elif req_only and not closed_rows and q:
             # 「요건」 + 검색 0건(이슈 #1556 시안 44번) — 요건 거르기는 켠 채 검색어만 지운다.
             head = f"「{q}」에 맞는 요건이 없다"
             clear = ui.esc(list_back(state=state, tag=tag, kind=kind, project=project,
                                      owner=owner, chrome=ui.chrome_on(), req_only=True))
             note = f'<a href="{ui.addr(clear)}">검색어 지우기</a>'
-        elif req_only and not done_rows:
+        elif req_only and not closed_rows:
             # 「요건」 빈 목록(시안 21번) — 만드는 길 한 줄과 거르기 끄기. 다른 거르기는 그대로 둔다.
             # 다른 거르기가 켜져 있으면 요건이 딴 상태에 있을 수 있다 — 「아직 없다」는 거짓말이 된다.
             head = ("조건에 맞는 요건이 없다" if (state or tag or kind or project or owner)
@@ -1713,20 +1733,20 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                                    owner=owner, chrome=ui.chrome_on()))
             note = ('이슈 상세의 「요건으로 지정」이나 <code>issue-new --req new</code> 로 만든다<br>'
                     f'<a href="{ui.addr(off)}">요건 거르기 끄기</a>')
-        elif state in ("hold", RESV_STATE) and not (tag or q or kind or project or owner or req_only or team):
-            head, note = HOLD_EMPTY if state == "hold" else RESV_EMPTY      # 뜻이 바뀐 낱말을 빈 자리에서 알린다(판단 37)
+        elif state in ("hold", RESV_STATE, PEND_STATE) and not (tag or q or kind or project or owner or req_only or team):
+            head, note = {"hold": HOLD_EMPTY, RESV_STATE: RESV_EMPTY, PEND_STATE: PEND_EMPTY}[state]      # 뜻이 바뀐 낱말을 빈 자리에서 알린다(판단 37)
         elif state or tag or q or kind or project or owner or req_only or team:
             clear = ui.esc(list_back(chrome=ui.chrome_on()))
-            head = ("조건에 맞는 미결 이슈가 없다" if done_rows
+            head = ("조건에 맞는 미결 이슈가 없다" if closed_rows
                     else "조건에 맞는 이슈가 없다")
-            note = ((ui.esc(done_note) + "<br>" if done_rows else "")
+            note = ((ui.esc(done_note) + "<br>" if closed_rows else "")
                     + f'<a href="{ui.addr(clear)}">필터·검색 풀고 전체 보기</a>')
-        elif done_rows:
+        elif closed_rows:
             head, note = "미결 이슈가 없다", done_note
         else:
             head, note = "아직 이슈가 없다", "위 빠른등록으로 담는다"
         if repo and shown == repos.NO_REPO and not (state or tag or q or kind or project or owner or req_only or team or archived) \
-                and not done_rows:
+                and not closed_rows:
             # 「저장소 없음」이 0건이면 그 칸의 빈 상태(이슈 #20179 판 5 작업 2, 판단 22) — 차례별과 같은 꼴
             body += flow_view.scope_empty(shown, repo["unpicked"], token, repo["sug_none"])
         elif not qzero:
@@ -1739,6 +1759,10 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
                  + issue_rows(mis_list, token, back, live=live, dcounts=dcounts, blockers=mis_maps.get("blockers"),
                                        decisions=mis_maps.get("decisions"), proposed=mis_maps.get("proposed"),
                                        coord_of=mis_maps.get("coord_of")) + '</div>')
+    def _made_line(st, ic, word, n, tail, drop="", extra=""):
+        made = ui.with_peek(f"/issues?view=made&state={st}" + (f"&q={urllib.parse.quote(q, safe='')}" if q else ""))
+        return (f'<div class="card iss-done"{drop}><a href="{ui.esc(ui.addr(made))}" data-keepq>{ui.icon(ic)}<span>{word}'
+                + (f' <b>{n:,}</b>' if n is not None else "") + f' — {tail}</span></a>{extra}</div>')
     if done_rows or (can_reorder and live_rows):
         # 완료는 줄 하나(이슈 #2344 판단 35) — 접이 카드(이슈 #70 1항)는 2천 행을
         # 한 덩이로 펼쳐 「마냥 스크롤」이 됐다. 끝난 이슈는 만든 순 「끝남」이
@@ -1751,12 +1775,11 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         # `data-drop="done"` 이 ui.REORDER_JS 가 보는 표식이고, 끄는 행은 줄
         # 안의 빈 `.rows` 로 옮겨 그 자리에 선다(놓으면 닫고 새로 그린다).
         drop = ' data-drop="done"' if can_reorder else ""
-        made = ui.with_peek("/issues?view=made&state=done" + (f"&q={urllib.parse.quote(q, safe='')}" if q else ""))
-        body += (f'<div class="card iss-done"{drop}><a href="{ui.esc(ui.addr(made))}" data-keepq>'
-                 f'{ui.icon("format_list_bulleted")}<span>완료'
-                 + (f' <b>{done_n:,}</b>' if done_n is not None else "")
-                 + ' — 만든 순 「끝남」에서 만든 날로 묶어 본다</span></a>'
-                 + ('<div class="rows"></div>' if can_reorder else "") + '</div>')
+        body += _made_line("done", "format_list_bulleted", "완료", done_n, "만든 순 「끝남」에서 만든 날로 묶어 본다", drop,
+                           '<div class="rows"></div>' if can_reorder else "")
+    if pend_n or (pend_n is None and pend_rows):
+        # 닫혔지만 일이 안 끝난 이슈는 「완료」 수에 안 들어 제 줄을 둔다(이슈 #20270) — 끌어 놓는 자리가 아니다
+        body += _made_line(PEND_STATE, "schedule", workspan.PILL_CLOSED_PENDING, pend_n, "이어 생긴 이슈가 아직 열려 있다")
     # 뿌리 표지 둘 — `data-q` 는 이 몸통이 어느 글로 걸렀는지, `data-drag` 는 끌기 목록인지(거르기 칸이 끌기 목록은 갈아
     # 끼우지 않고 쪽을 새로 연다 — 끌기 스크립트는 처음 연 목록에만 붙는다). 길잡이 줄(「본문까지 찾기」)과 0건 줄
     # (`ui.filter_zero`)은 맨 앞에 선다 — 0건 줄은 `qzero` 일 때 보이는 채로, 아니면 숨긴 채(위 `qzero` 주석)

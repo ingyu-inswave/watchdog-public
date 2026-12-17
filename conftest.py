@@ -5,8 +5,10 @@
 경로가 늘어나면(meetings.render_detail_page 가 액션 카드를 통해 그렇게 됐다)
 무관해 보이던 기존 테스트가 조용히 실 데이터를 건드린다(리뷰 Minor).
 """
+import atexit
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,24 +43,39 @@ if "WATCHDOG_TEST_PLUGINS" in os.environ:
     os.environ["WATCHDOG_PLUGINS"] = os.environ["WATCHDOG_TEST_PLUGINS"]
 else:
     os.environ.pop("WATCHDOG_PLUGINS", None)
+# 아래 「없는 파일」 자리들 — 이름만 정하고 만들지 않지만, 시험마다의 격리가 안 닿는 길(모듈 범위 fixture 가 그리는 화면, 물려받은 자식
+# 프로세스)이 `tracker.connect` 로 폴더째 만든다(12-17 실측, `/tmp/watchdog-test-importdb-*` 72개). 이름을 정한 프로세스가 끝날 때
+# 지운다(이슈 #20354). `WATCHDOG_TEST_*` 로 받은 자리와 fork 한 자식은 건드리지 않는다.
+_NO_PLACES = []
+
+
+def _no_place(what, name):
+    d = os.path.join(tempfile.gettempdir(), f"watchdog-test-{what}-{uuid.uuid4().hex}")
+    _NO_PLACES.append(d)
+    return os.path.join(d, name)
+
+
+def _drop_no_places(owner=os.getpid()):
+    for d in _NO_PLACES if os.getpid() == owner else ():
+        shutil.rmtree(d, ignore_errors=True)
+
+
+atexit.register(_drop_no_places)
 # 사이트 설정 고정(이슈 #1050) — `config` 의 상수는 import 때 site.toml 에서 값을 받는다. 사용자의
 # `~/.watchdog/site.toml` 이나 물려받은 `WATCHDOG_SITE` 를 읽으면 기본값 테스트가 머신마다 갈린다.
 # 플러그인 경로와 같은 이유로 물려받은 값은 쓰지 않고 **없는 파일**로 고정한다(사이트 설정 없음).
 # 다른 값으로 돌릴 때만 `WATCHDOG_TEST_SITE` 로 명시한다. 자식 프로세스는 고정된 값을 물려받는다.
-os.environ["WATCHDOG_SITE"] = os.environ.get("WATCHDOG_TEST_SITE") or os.path.join(
-    tempfile.gettempdir(), f"watchdog-test-nosite-{uuid.uuid4().hex}", "site.toml")
+os.environ["WATCHDOG_SITE"] = os.environ.get("WATCHDOG_TEST_SITE") or _no_place("nosite", "site.toml")
 # 등록 DB 자리 고정(이슈 #1153 Task 3) — `config.MERGE_REPOS` 는 첫 접근에 등록 표를 읽고, 그 첫 접근이
 # 수집 때(`gitlog.GH_TO_KEY`·`merge_queue.PUSH_REPO` 가 import 때 행을 읽는다) 테스트마다의
 # `tracker.DB_PATH` monkeypatch 보다 먼저 온다. 그때 라이브 `~/.watchdog/tracker.db` 에 닿지 않게 **없는
 # 파일**로 고정한다(읽기 전용이라 만들지 않는다). 다른 값으로 돌릴 때만 `WATCHDOG_TEST_TRACKER_DB` 로 명시한다.
-os.environ["WATCHDOG_TRACKER_DB"] = os.environ.get("WATCHDOG_TEST_TRACKER_DB") or os.path.join(
-    tempfile.gettempdir(), f"watchdog-test-importdb-{uuid.uuid4().hex}", "tracker.db")
+os.environ["WATCHDOG_TRACKER_DB"] = os.environ.get("WATCHDOG_TEST_TRACKER_DB") or _no_place("importdb", "tracker.db")
 # 이슈 낮춤 상태 자리 고정(이슈 #20451) — 시험마다의 `issuelow.STATE_PATH` 대입(`_isolate_batch_tables`)은 함수 범위라
 # 모듈 범위 fixture(`test_flow_rel_js` 의 장면 짓기)와 자식 프로세스(미리 짓기 worker)에 안 닿는다. 그 자리에서 흐름 목록을
 # 그리면 운영 `~/.watchdog/issueload-low.json` 으로 가 `LiveStateInTest` 로 진다. 등록 DB 와 같이 **없는 파일**로 고정하고
 # 자식 프로세스는 이 값을 물려받는다. 물려받은 값은 쓰지 않는다(사본 콘솔이 준 자리를 시험이 읽지 않게).
-os.environ["WATCHDOG_ISSUELOW_STATE"] = os.path.join(
-    tempfile.gettempdir(), f"watchdog-test-issuelow-{uuid.uuid4().hex}", "issueload-low.json")
+os.environ["WATCHDOG_ISSUELOW_STATE"] = _no_place("issuelow", "issueload-low.json")
 # 이 브랜치의 `diff_report` 를 재게 한다(이슈 #380 Task 12, 자리는 #1052). `codeview.DIFF_REPORT_DIR`
 # ·`gitlog.DIFF_REPORT_DIR` 은 이제 관제소 트리 안 `diff-report/`(이 파일 옆)라 브랜치 사본을 싣는다.
 # 맨 앞에 꽂는 것은 `codeview`·`gitlog` 보다 먼저 `import diff_report` 하는 테스트(`test_ux_r3_css.py`)를 위해서다.
@@ -275,13 +292,18 @@ def _no_real_statusline(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _plain_window():
-    """테스트마다 데스크톱 창을 한 화면씩(`desk.window` = single)으로 둔다(이슈 #20436) — 공장값이 탭이라, 안 막으면 폭 768
-    이상으로 연 브라우저 시험이 화면 대신 셸(`desk.render_shell`)을 받아 선택자가 iframe 속으로 들어간다. `tests/live/flow_copy_console.py`
-    와 같은 약속이다. 셸과 부트를 재는 테스트는 제 파일에서 `ui.set_desk_window("tabs")` 를 부른다."""
+    """테스트마다 데스크톱 창을 한 화면씩(`desk.window` = single)으로 두고 셸 판정을 끈다(`desk.PLAIN` = True, 이슈 #20436·#20445) —
+    한 화면씩도 셸(칸 하나)을 세우므로 설정값만으로는 안 막힌다. 안 막으면 폭 768 이상으로 연 브라우저 시험이 화면 대신 셸(`desk.render_shell`)을
+    받아 선택자가 iframe 속으로 들어간다. `tests/live/flow_copy_console.py` 의 `plain` 과 같은 약속이다.
+    셸과 부트를 재는 테스트는 제 파일에서 `ui.set_desk_window(...)` 와 `desk.PLAIN = False` 를 부른다 — 이 고정물이 끝에 둘 다 되돌린다."""
+    import desk
     import ui
+    plain = desk.PLAIN
     ui.set_desk_window("single")
+    desk.PLAIN = True
     yield
     ui.set_desk_window("tabs")
+    desk.PLAIN = plain
 
 
 @pytest.fixture(autouse=True)
@@ -822,6 +844,18 @@ def _isolate_retention(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RETENTION_LOG_PATH", str(d / "measure.jsonl"))
     monkeypatch.setattr(config, "RETENTION_STATE_PATH", str(tmp_path / "retention-state-test.json"))
     monkeypatch.setattr(retention, "unit_timestamp", lambda unit, prop, run=None: None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_tmpsweep(tmp_path, monkeypatch):
+    """임시 폴더 정리(`tmpsweep`, 이슈 #20354)의 뿌리·기록·잠금을 진짜 `/tmp` 와 라이브에서 떼고(뿌리는 만들지 않는다), 자리는 늘 넉넉하게,
+    docker 는 없는 것으로 둔다 — 시험 결과가 이 머신의 빈 자리와 컨테이너에 매이지 않게."""
+    import tmpsweep
+    monkeypatch.setattr(tmpsweep, "ROOT", str(tmp_path / "tmpsweep-root"))
+    monkeypatch.setattr(config, "TMP_SWEEP_LOG_PATH", str(tmp_path / "tmp-sweep-test.jsonl"))
+    monkeypatch.setattr(config, "TMP_SWEEP_LOCK", str(tmp_path / "tmp-sweep-test.lock"))
+    monkeypatch.setattr(tmpsweep, "room", lambda path: (1 << 40, 1 << 40))
+    monkeypatch.setattr(tmpsweep, "_docker_bin", lambda: None)
 
 
 @pytest.fixture(autouse=True)

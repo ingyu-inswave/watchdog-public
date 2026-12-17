@@ -1,4 +1,4 @@
-"""포털 여섯 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
+"""포털 일곱 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
 
 화면마다 GET 200 과 폼 POST, CSRF 없는 POST 403, 쓰기마다 일지 한 행(토큰은 0), 사람 목록에 씨앗 행이 안 보이는지,
 `team.version_lag` 의 0~20 밖 값 거절, 가짜 GitHub 로그인으로 들어가는 길을 루프백 빈 포트의 서버에 대고 잰다.
@@ -86,7 +86,7 @@ def run():
     r.close()
 
 
-SCREENS = ("/", "/repos", "/projects", "/settings", "/people", "/token", "/share")
+SCREENS = ("/", "/asks", "/repos", "/projects", "/settings", "/people", "/token", "/share")
 
 
 @pytest.mark.parametrize("path", SCREENS)
@@ -96,8 +96,8 @@ def test_each_screen_renders_for_a_logged_in_person(run, path):
     assert r.getheader("Content-Type").startswith("text/html")
     assert r.getheader("Cache-Control") == "no-store"
     assert "alice" in text and "로그아웃" in text
-    for p in ("/repos", "/projects", "/settings", "/people", "/token", "/share"):
-        assert f'href="{p}"' in text                      # 머리의 여섯 화면
+    for p in ("/asks", "/repos", "/projects", "/settings", "/people", "/token", "/share"):
+        assert f'href="{p}"' in text                      # 머리의 일곱 화면
 
 
 def test_portal_responses_refuse_framing(run):
@@ -135,6 +135,7 @@ POSTS = (
     ("/people/rename", {"id": "2", "name": "새 이름"}),
     ("/people/delete/ask", {"id": "3"}),
     ("/people/delete", {"id": "3"}),
+    ("/asks/new", {"op_id": "op-1"}),
     ("/token/new", {"label": "타워"}),
     ("/token/revoke", {"id": "1"}),
     ("/share/add", {"key": "ab" * 16, "path": "", "name": "표", "to": "team", "days": "7"}),
@@ -530,6 +531,31 @@ def test_token_issue_shows_plain_once_and_writes_no_journal(run):
     assert len(run.journal()) == n
 
 
+def test_token_form_offers_a_kind_and_an_ask_token_shows_the_login_lines(run, monkeypatch):
+    """발급 폼에 갈래(연결 토큰·요청 토큰)가 있다. 요청 토큰의 발급 응답은 site.toml 안내 대신 서버 주소가 든 로그인 두 줄(파이썬, 윈도우)이고,
+    목록 줄에는 알약 「요청 토큰」이 서며 「도메인으로 열기 허용」 단추는 없다. 요청 토큰으로는 허용 확인도 못 연다."""
+    monkeypatch.setenv("WATCHDOG_OPS", 'https://team.example/wd?a=1&b="2')
+    me = run.login(run.alice)
+    _, _, form_page = me.get("/token")
+    assert 'name="scope"' in form_page and "연결 토큰" in form_page and "요청 토큰" in form_page
+    code, _, text = me.post("/token/new", {"label": "터미널", "scope": "ask"})
+    assert code == 200 and "새 요청 토큰" in text and "team-ask login" not in text
+    tail = ".claude-shared/skills/team-ask/team_ask.py login --url https://team.example/wd?a=1&amp;b=&quot;2"     # 주소는 이스케이프한다
+    boxes = re.findall(r'<div class="copy"><textarea readonly[^>]*>\n([^<]*)</textarea><button type="button" onclick="[^"]+">복사</button>', text)
+    assert boxes == ["python3 " + tail, "py " + tail]
+    assert "윈도우" in text and "EdgeSquare 저장소 폴더" in text
+    assert "site.toml" not in text and "watchdog team check" not in text and "team-token" not in text
+    row = run.conn.execute("SELECT id, scope FROM conn_token").fetchone()
+    assert row["scope"] == "ask"
+    _, _, again = me.get("/token")
+    assert "요청 토큰</span>" in again and "도메인으로 열기 허용" not in again and 'action="/token/relay/ask"' not in again
+    assert me.post("/token/relay/ask", {"token_id": str(row["id"])})[0] == 404
+    assert me.post("/token/relay/grant", {"token_id": str(row["id"])})[0] == 404
+    assert me.post("/token/new", {"label": "x", "scope": "admin"})[0] == 400
+    code, _, plain = me.post("/token/new", {"label": "타워", "scope": ""})                 # 갈래 없이 낸 것은 연결 토큰
+    assert code == 200 and "새 연결 토큰" in plain and "watchdog team check" in plain and "team_ask.py" not in plain
+
+
 def test_logout_clears_session(run):
     me = run.login(run.alice)
     code, r, _ = me.post("/logout", {})
@@ -819,7 +845,7 @@ def test_login_round_trip_keeps_root_and_admin_home_apart(run):
 # ── 관리자만(이슈 #20049) ─────────────────────────────────────────────
 
 ADMIN_SCREENS = ("/repos", "/projects", "/settings", "/people")
-ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/token", "/share", "/logout"))) + (
+ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/asks", "/token", "/share", "/logout"))) + (
     ("/people/admin", {"id": "4", "on": "1"}),)                 # 4 = bob — 팀원이 스스로를 올리는 길
 
 
@@ -842,7 +868,7 @@ def test_member_sees_only_the_open_screens(run):
     bob = run.login(run.bob)
     for path in ("/", "/?admin=1", "/token"):
         code, _, text = bob.get(path)
-        assert code == 200 and 'href="/token"' in text and 'href="/share"' in text, path
+        assert code == 200 and all(f'href="{p}"' in text for p in ("/asks", "/token", "/share")), path
         for p in ADMIN_SCREENS:
             assert f'href="{p}"' not in text, (path, p)
     assert "관리자(alice)" in bob.get("/")[2]
@@ -1212,3 +1238,10 @@ def test_start_share_kills_after_the_commit_and_refuses_an_open_transaction(rrun
     with pytest.raises(RuntimeError, match="tx"), db.tx(rrun.conn):
         relay.start_share(rrun.conn, rrun.alice, **fields)
     assert [s["id"] for s in _shares()] == [new["id"]]
+
+
+def test_native_controls_follow_the_dark_screen():
+    """`color-scheme` 이 없으면 어두운 화면에서 안 고른 라디오와 체크 칸이 하얗게 서고 날짜 칸 그림이 안 보인다(이슈 #20494)."""
+    light, dark = portal._CSS.split("@media (prefers-color-scheme: dark)")[:2]
+    assert ":root{color-scheme:light;" in light
+    assert '{:root:not([data-theme="light"]){color-scheme:dark;' in dark

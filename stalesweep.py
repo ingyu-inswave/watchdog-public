@@ -74,6 +74,7 @@ def candidates(conn, now=None):
         "SELECT issue_task.*, (SELECT MAX(at) FROM issue_log l WHERE l.issue_id=issue_task.id) AS last_log"
         " FROM issue_task WHERE state='open' AND is_req=0 AND pinned=0 AND updated<?"
         " AND NOT EXISTS (SELECT 1 FROM issue_session s WHERE s.issue_id=issue_task.id)"
+        " AND NOT " + tracker.ask_clause("issue_task") +             # 팀원 요청은 서버가 쓰기를 막는다 — 정리 대상이 아니다(이슈 #20494)
         " AND COALESCE((SELECT MAX(at) FROM issue_log l WHERE l.issue_id=issue_task.id), '')<?"
         " AND " + tracker.mine_clause(conn, "issue_task.id"),     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
         (cut, cut)).fetchall()

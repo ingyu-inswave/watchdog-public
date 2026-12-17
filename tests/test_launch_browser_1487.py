@@ -421,6 +421,27 @@ console.log(JSON.stringify({plain: b.textContent, launch: r.b.innerHTML, fold: r
     assert out == {"plain": "저장", "launch": '<span class="msr">play_arrow</span> 띄우기', "fold": ""}
 
 
+def test_guard_release_is_the_same_function_pageshow_runs():
+    """칸 하나 꼴 셸이 GET 폼 이동을 새 칸으로 넘기면 문서가 그대로 남는다 — 뒤로 오면 단추가 「…」 로 잠긴 채라(이슈 #20445 판 2 리뷰 I-3)
+    셸이 `wdSubmitGuard.release()` 로 푼다. 풀이는 pageshow 와 같은 함수이고 잠긴 단추만 되돌린다(잠그기 전에 부르면 아무것도 안 한다)."""
+    out = _guard(r"""
+var f = new El('FORM'), b = new El('BUTTON'), other = new El('BUTTON'); b._text = '고른 종류 보기'; other._text = '저장';
+f.sel['button[type=submit]'] = [b];
+W.doc = mkdoc({});
+var win = run(""" + json.dumps(ui.SUBMIT_GUARD_JS) + r""", W.doc);
+var before = typeof win.wdSubmitGuard.release;
+win.wdSubmitGuard.release();                                  // 잠그기 전 — 아무 일 없다
+submit(W.doc, f, b); flush();
+var locked = [b.textContent, b.disabled];
+W.doc.querySelectorAll = function(s){ return s === 'button[type=submit][data-guard]' ? [b] : []; };
+W.doc.querySelector = function(s){ return null; };
+win.wdSubmitGuard.release();
+console.log(JSON.stringify({before: before, locked: locked, text: b.textContent, disabled: b.disabled, guard: b.dataset.guard || null,
+  same: win.listeners.pageshow.length === 1}));
+""")
+    assert out == {"before": "function", "locked": ["…", True], "text": "고른 종류 보기", "disabled": False, "guard": None, "same": True}
+
+
 # toast_url.js — 한 번 쓰는 쿼리 지우기
 
 @pytest.mark.parametrize("href,expect", [

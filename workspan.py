@@ -480,6 +480,12 @@ def members_of_first(conn, nums, works=None):
     return {n: list(works[n]["ids"]) for n in nums if n in works and works[n]["first"] == n}
 
 
+def pending_ids(works):
+    """일 색인(`index` 값)에서 닫혔는데 일이 안 끝난 처음 이슈 번호 묶음 — 목록의 「닫힘 · 일 아직」 칩(이슈 #20270)이 「끝남」에서 빼고 따로
+    세는 이슈다. 행 낱말(`pill_word`)과 같은 판정이라 칩 수와 행 글자가 갈리지 않는다."""
+    return {i for i, b in works.items() if pill_word(b, i)}
+
+
 def warn(where, exc):
     """일 층이 터진 것을 stderr 한 줄로 남긴다 — 부르는 화면은 일 없이 산다(「일 아직」이 조용히 「완료」로 떨어진 까닭을 로그에서 찾게)."""
     print(f"[workspan] {where}: 일 층 실패(일 없이 그린다): {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)

@@ -558,8 +558,8 @@ def test_collapsed_rep_row_toggle_targets_display_issue():
     html = issues.render_issues_page("TOK")
     assert f'action="/issues/{a}/state"' not in html
     assert f'action="/issues/{b}/state"' in html      # 표시 행(말단) 자신의 버튼
-    # 펼치면 각자 자기 버튼 — 완료 행은 「완료」 거르기에 선다(기본 목록은 「완료」 줄 하나, 이슈 #2344 판단 35)
-    expanded = issues.render_issues_page("TOK", expand=True, state="done")
+    # 펼치면 각자 자기 버튼 — 완료 행은 「닫힘 · 일 아직」 거르기에 선다(후속이 열림, 이슈 #20270)(기본 목록은 「완료」 줄 하나, 이슈 #2344 판단 35)
+    expanded = issues.render_issues_page("TOK", expand=True, state="pend")
     assert f'action="/issues/{a}/state"' in expanded
 
 
@@ -595,8 +595,8 @@ def test_expanded_done_row_shows_open_chain_pill():
     a, b, c = _chain3(conn)
     tracker.update(conn, a, state="done")
     conn.close()
-    # 완료 행은 「완료」 거르기에 선다(기본 목록은 「완료」 줄 하나, 이슈 #2344 판단 35)
-    expanded = issues.render_issues_page("TOK", expand=True, state="done")
+    # 완료 행은 「닫힘 · 일 아직」 거르기에 선다(후속이 열림, 이슈 #20270)(기본 목록은 「완료」 줄 하나, 이슈 #2344 판단 35)
+    expanded = issues.render_issues_page("TOK", expand=True, state="pend")
     assert f"후속 열림 #{b} #{c}" in expanded
     collapsed = issues.render_issues_page("TOK")
     assert "후속 열림" not in collapsed
@@ -635,7 +635,7 @@ def test_done_filter_shows_members_not_collapsed_root():
     a, b, c = _chain3(conn)
     tracker.update(conn, a, state="done")
     conn.close()
-    html = issues.render_issues_page("TOK", state="done")
+    html = issues.render_issues_page("TOK", state="pend")
     assert "시작점" in html                        # done 구성원 자신이 나온다
     assert "후속1" not in html and "후속2" not in html
     assert f"후속 열림 #{b} #{c}" in html

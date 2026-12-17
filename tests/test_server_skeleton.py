@@ -405,6 +405,8 @@ def test_server_snapshot_holds_three_and_restore_md_names_server():
     assert "console.service" not in md and "~/.watchdog/" not in md
     assert "systemctl --user stop watchdog-server.service" in md
     assert "watchdog-server new-epoch" in md
+    steps, skipped = md.split("## 담지 않은 것")
+    assert "ask-files" in steps and "ask-files" in skipped      # 팀원 요청 파일은 스냅숏에 없다 — 되살리기 차례와 담지 않은 것 둘 다 적는다
     assert f"mv {tracker.DB_PATH} {tracker.DB_PATH}.before-restore" in md
 
 

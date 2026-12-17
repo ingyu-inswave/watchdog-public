@@ -30,7 +30,8 @@ FORM_CT = "application/x-www-form-urlencoded"
 
 
 @pytest.fixture(autouse=True)
-def _reset():
+def _reset(monkeypatch):
+    monkeypatch.setattr(desk, "PLAIN", False)      # 셸을 재는 파일 — 루트 conftest 가 켠 「셸 없음」 값을 푼다
     ui.set_chrome(True)
     ui.set_slot(False)
     ui.set_desk_boot(False)
@@ -106,12 +107,49 @@ def test_old_cookie_is_ignored():
         assert desk.boot_wanted("GET", "/issues", {}, h) is desk.boot_wanted("GET", "/issues", {}, DOC) is True
 
 
-def test_single_window_has_no_shell():
-    """설정이 「한 화면씩」이면 셸도 부트도 없다(이슈 #20433) — 주소에 남은 `desk=1` 도 셸을 세우지 않는다."""
-    assert desk.wants_shell("GET", "/issues", {"desk": ["1"]}, ON) and desk.boot_wanted("GET", "/issues", {}, ON)
+def test_single_window_also_has_a_shell():
+    """설정이 「한 화면씩」이어도 셸도 부트도 「탭으로」와 같은 조건으로 선다(이슈 #20445 판 2) — 설정은 셸의 꼴만 가른다."""
+    for v in ("tabs", "single"):
+        ui.set_desk_window(v)
+        assert desk.wants_shell("GET", "/issues", {"desk": ["1"]}, ON) is True, v
+        assert desk.boot_wanted("GET", "/issues", {}, ON) is True, v
+        assert desk.wants_shell("GET", "/issues", {}, ON) is False, v
+        assert desk.boot_wanted("GET", "/issues", {"desk": ["1"]}, ON) is False, v
+
+
+def test_plain_flag_turns_the_shell_off():
+    """`desk.PLAIN`(시험·사본 콘솔만 세운다)이면 설정이 무엇이든 셸도 부트도 없다 — 주소에 남은 `desk=1` 도 지금 화면으로 열린다."""
+    for v in ("tabs", "single"):
+        ui.set_desk_window(v)
+        desk.PLAIN = True
+        assert desk.wants_shell("GET", "/issues", {"desk": ["1"]}, ON) is False
+        assert desk.boot_wanted("GET", "/issues", {}, ON) is False
+        desk.PLAIN = False
+
+
+def test_solo_shell_shape():
+    """칸 하나 셸(`solo=True`) — 몸에 `data-desk-solo`, 탭 줄은 감춘 채 서고 조수 단추·상태 표시줄(뼈대·스크립트·CSS)은 없다. 조수 창은 그대로다."""
+    solo = desk.render_shell("/issues", stamp=("b", 1), solo=True)
+    tabs = desk.render_shell("/issues", stamp=("b", 1))
+    assert "data-desk-solo" in solo and "data-desk-solo" not in tabs
+    assert '<footer class="sb"' not in solo and '<footer class="sb"' in tabs
+    assert ui.STATUSBAR_JS_URL not in solo and ui.STATUSBAR_CSS_URL not in solo
+    assert ui.STATUSBAR_JS_URL in tabs and ui.STATUSBAR_CSS_URL in tabs
+    assert 'id="desk-sec"' not in solo and 'id="desk-sec"' in tabs
+    assert re.search(r'<div role="tablist" id="desk-strip"[^>]* hidden>', solo)
+    assert 'id="desk-strip"' in tabs and not re.search(r'id="desk-strip"[^>]* hidden>', tabs)
+    for keep in ('id="secwin"', ui.SECRETARY_JS_URL, ui.SECWIN_JS_URL, ui.POPOUT_JS_URL, 'id="desk-slots"', 'data-desk-target="/issues"'):
+        assert keep in solo, keep
+
+
+def test_render_shell_default_follows_the_setting():
+    """`solo` 를 안 주면 설정을 따른다 — 「한 화면씩」이면 칸 하나 셸, 「탭으로」면 지금 셸. 명시한 값이 앞선다."""
     ui.set_desk_window("single")
-    assert desk.wants_shell("GET", "/issues", {"desk": ["1"]}, ON) is False
-    assert desk.boot_wanted("GET", "/issues", {}, ON) is False
+    assert "data-desk-solo" in desk.render_shell("/issues", stamp=("b", 1))
+    assert "data-desk-solo" not in desk.render_shell("/issues", stamp=("b", 1), solo=False)
+    ui.set_desk_window("tabs")
+    assert "data-desk-solo" not in desk.render_shell("/issues", stamp=("b", 1))
+    assert "data-desk-solo" in desk.render_shell("/issues", stamp=("b", 1), solo=True)
 
 
 def test_warm_window():
@@ -130,15 +168,15 @@ def test_warm_window():
 
 
 def test_single_window_over_http(monkeypatch):
-    """설정 화면에서 바로 남기면(부분 POST 204) 다음 문서부터 바뀐다 — `desk=1` 주소도 지금 화면 그대로이고 부트가 없다."""
+    """설정 화면에서 바로 남기면(부분 POST 204) 다음 문서부터 바뀐다 — 두 값 모두 셸과 부트가 서고, 「한 화면씩」의 셸은 칸 하나(`data-desk-solo`)다."""
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
     with LiveConsole() as c:
         def shell():
             _s, _h, html = c.request("GET", "/keys?desk=1", ON)
             _s, _h, plain = c.request("GET", "/keys", ON)
-            return 'id="desk-strip"' in html, ui.DESKBOOT_URL in plain
-        assert shell() == (True, True)
-        for v, want in (("single", (False, False)), ("tabs", (True, True))):
+            return 'id="desk-strip"' in html, ui.DESKBOOT_URL in plain, "data-desk-solo" in html
+        assert shell() == (True, True, False)
+        for v, want in (("single", (True, True, True)), ("tabs", (True, True, False))):
             body = urllib.parse.urlencode({"token": TOKEN, "_live": "1", "desk_window": v})
             s, _h, _b = c.request("POST", "/settings/save", {"Content-Type": FORM_CT}, body)
             assert s == 204 and shell() == want, v
