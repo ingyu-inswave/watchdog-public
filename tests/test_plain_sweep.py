@@ -220,3 +220,50 @@ def test_issue_attach_marks_only_chat_lines(monkeypatch, capsys):
     assert capsys.readouterr().out.splitlines() == ["★ #7 [open] 배포 얘기 (launch) [대화]",
                                                     "  #8 [open] 보통 (attach)",
                                                     "  #9 [open] 옛 응답 (attach)"]
+
+
+# ── 사람 터미널에 켜져 있는 세션(이슈 #20544 판 2) ──────────────────────────────────────
+
+TERM = "dddddddd"
+
+
+def _interactive_row(bg):
+    return {"sid": bg + "-x", "bg": bg, "pid": 1, "proc_start": "1", "status": "idle", "status_at": 1, "started_at": 1, "waiting_for": "",
+            "sock": "", "cwd": "~", "kind": "interactive", "spare": False, "name": ""}
+
+
+def test_the_cli_list_drops_a_terminal_row_so_the_sweep_never_sees_it():
+    """`claude agents --json` 은 대화형 행에 `id` 를 안 준다 — 목록을 읽는 쪽(`parse_agents`)이 그 행을 버리니 정리자 몫으로 오르지 않는다."""
+    import claude_run
+    raw = json.dumps([{"sessionId": "dddddddd-x", "kind": "interactive", "state": "done", "status": "idle"},
+                      {"id": ISSUE, "sessionId": ISSUE + "-x", "kind": "background", "state": "done"}])
+    assert [a["id"] for a in claude_run.parse_agents(raw)] == [ISSUE]
+
+
+def test_a_terminal_session_that_reached_the_sweep_is_not_stopped(world, conn, monkeypatch):
+    """목록이 어긋나 id 가 붙은 대화형 행이 들어와도(대비) 끄는 자리(`dispatch.stop_session`)가 거절한다 — 끈 수 0, 실패 1건."""
+    import sessguard
+    from helpers import _REAL_STOP_SESSION
+    ran = []
+    monkeypatch.setattr(dispatch, "stop_session", _REAL_STOP_SESSION)
+    monkeypatch.setattr(dispatch.subprocess, "run", lambda argv, **kw: ran.append(argv))
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [_interactive_row(TERM)])
+    monkeypatch.setattr(tracker, "owned_bg_ids", lambda c, days=7: {CHAT, ISSUE, OTHER, TERM})
+    world.agents([_agent(TERM, state="done")])
+    batch.sweep_finished(T0)
+    n, line = batch.sweep_finished(T_LATE)
+    assert n == 0 and ran == [] and dispatch.TERMINAL_KEEP in line
+
+
+def test_background_rows_next_to_a_terminal_one_are_still_stopped(world, conn, monkeypatch):
+    import sessguard
+    from helpers import _REAL_STOP_SESSION
+    ran = []
+    monkeypatch.setattr(dispatch, "stop_session", _REAL_STOP_SESSION)
+    monkeypatch.setattr(dispatch.subprocess, "run", lambda argv, **kw: (ran.append(argv[-1]), type(
+        "R", (), {"stdout": f"stopped {argv[-1]}", "stderr": "", "returncode": 0})())[1])
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [_interactive_row(TERM)])
+    monkeypatch.setattr(tracker, "owned_bg_ids", lambda c, days=7: {CHAT, ISSUE, OTHER, TERM})
+    world.agents([_agent(TERM, state="done"), _agent(ISSUE, state="done")])
+    batch.sweep_finished(T0)
+    assert batch.sweep_finished(T_LATE)[0] == 1 and ran == [ISSUE]

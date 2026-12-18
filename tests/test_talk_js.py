@@ -543,11 +543,11 @@ def test_o_key_cycles_the_tool_view_and_is_listed():
     import keys_page
     src = ui.KEYS_JS
     assert "case 'o':if(window.talkView){e.preventDefault();talkView.cycle();}break;" in src
-    # ? 겹침은 키 표 하나에서 그린다(#2345 판단 18) — 대화 면의 o 줄은 대화 면 뿌리가 있을 때만. 내 요청 화면(#20161)의 o 줄은
-    # 그 화면 뿌리일 때만이다. 현황 PC 탭(#20228)의 o 줄도 그 화면 뿌리일 때만, 저장소 고르는 판(#20179 판 5)의 o 줄은 그 판이 섰을 때만 —
+    # ? 겹침은 키 표 하나에서 그린다(#2345 판단 18) — 대화 면의 o 줄은 대화 면 뿌리가 있을 때만. 현황 PC 탭(#20228)의
+    # o 줄도 그 화면 뿌리일 때만, 저장소 고르는 판(#20179 판 5)의 o 줄은 그 판이 섰을 때만 —
     # 모두 화면 한정이라 한 화면에 겹쳐 뜨지 않는다
     import keytable
-    assert sorted(r.when for r in keytable.ROWS if r.keys == ("o",)) == ["#sec-pc", ".sc.talk", "[data-pcs]", "[data-rp]", "[data-rq]"]
+    assert sorted(r.when for r in keytable.ROWS if r.keys == ("o",)) == ["#sec-pc", ".sc.talk", "[data-pcs]", "[data-rp]"]
     assert "#sessionchat.talk" not in src
     # 키 표 하나(#2345 판단 18) — 키 칸의 「대화 면」 꼬리는 줄의 자리(where)로 옮겼다
     # 12항 1 — 글 속 화살표를 말로

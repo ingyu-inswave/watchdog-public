@@ -6,6 +6,9 @@
      갈아 끼우기를 미룬다), `lay(몸, {label, from, kind, act(단추), at, hold, closed})`·`shut(초점을 돌리나)`(뜬 판·시트 — 폴더 판과 같은 것).
    - 폰의 한 칸에서는 행이 링크 그대로 `/talk/<번호>` 로 간다(폰 단계 이동이 잇는다). 그 밖에서는 iframe 에 싣고 주소만 바꾼다. iframe 은
      `location.replace` 로 갈아 탭 기록을 쌓지 않는다 — 기록 한 칸은 주소(`pushState`)가 든다.
+   - 번호가 없는 행(`a[data-sid]`, 관제소 밖에서 연 세션)은 누르면 `POST /talk/open` 으로 번호를 만들고(`adopt`) 받은 번호로 `open` 한다. 폰도 링크를
+     따라가지 않고 이 길을 탄 뒤 간다. 누르는 동안 행은 `aria-busy`, 두 번 눌러도 한 번이다. 못 만들면 목록 위 줄(`#pc-nope`)에 까닭을 말하고 행은 그대로다.
+     받은 뒤 목록을 다시 받아 그 행이 번호 행으로 바뀌고 초점이 남는다(`born`). `j`·`k` 로 지나가기만 할 때는 번호를 만들지 않는다.
    - 목록은 30초마다, 보이는 탭으로 돌아올 때, 대화를 연 뒤 조각만 다시 받는다. 고른 행, 보던 자리, 초점, 펼친 쪽을 지킨다. 손가락이나
      단추가 목록 위에 눌려 있으면 뗄 때까지 미룬다 — 누름이 사라진 행에 떨어지지 않게.
    - `fresh(폴더 판도 여나)`, `take(번호, 거두기의 답)` — 거둔 글을 새 대화 칸에 채운다. 칸을 앞 상태로 돌리는 함수를 준다(web/plainops.js `recalled`).
@@ -108,7 +111,8 @@
   if (window.ResizeObserver) new ResizeObserver(settle).observe(rowsEl);
   function mark() {
     qa('.pc-row', rowsEl).forEach(function (a) {
-      if (+a.getAttribute('data-id') === sel) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+      var i = +a.getAttribute('data-id');                     /* 번호 없는 행은 0 — 고른 것이 없는 때(0)와 같게 읽지 않는다 */
+      if (i && i === sel) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
     });
   }
   function show(id) {
@@ -206,7 +210,14 @@
   function anchor() {
     if (!rowsEl.scrollTop) return null;
     var top = rowsEl.getBoundingClientRect().top, a = qa('.pc-row', rowsEl).filter(function (x) { return x.getBoundingClientRect().bottom > top; })[0];
-    return { y: rowsEl.scrollTop, id: a && a.getAttribute('data-id'), d: a ? a.getBoundingClientRect().top - top : 0 };
+    return { y: rowsEl.scrollTop, id: a && rowKey(a), d: a ? a.getBoundingClientRect().top - top : 0 };
+  }
+  /* 행의 열쇠 — 번호가 있으면 `i<번호>`, 없으면 `s<세션>`. 번호를 받은 행(`born`)은 같은 행으로 찾는다 */
+  function rowKey(x) { var i = x.getAttribute('data-id'); return i ? 'i' + i : 's' + x.getAttribute('data-sid'); }
+  function rowFor(k) {
+    if (!k) return null;
+    var sid = k.charAt(0) === 's' ? k.slice(1) : '', id = sid ? born[sid] : k.slice(1);
+    return (sid && q1('.pc-row[data-sid="' + sid + '"]', rowsEl)) || (id ? q1('.pc-row[data-id="' + id + '"]', rowsEl) : null);
   }
   function put(l, keep) {
     var html = l.innerHTML, at = l.getAttribute('data-at');
@@ -214,7 +225,7 @@
     unstale();
     roomSet(l.getAttribute('data-room'));
     if (cur && keep && html === last) { cur.setAttribute('data-at', at); return; }
-    var a = keep ? anchor() : null, f = document.activeElement, fid = f && rowsEl.contains(f) && f.getAttribute('data-id');
+    var a = keep ? anchor() : null, f = document.activeElement, fid = f && rowsEl.contains(f) && f.classList.contains('pc-row') && rowKey(f);
     var fidAt = fid ? qa('.pc-row', rowsEl).indexOf(f) : -1;   /* `at`(위)는 갈아 끼울 조각의 때라 이름을 겹치지 않는다 */
     if (!keep) holds = 0;                                      /* 다른 목록으로 갈아탔다 — 열려 있던 이름 칸도 함께 걷혔다 */
     rowsEl.textContent = '';
@@ -222,9 +233,9 @@
     last = html; shownQ = st.q;
     mark();
     rowsEl.scrollTop = a ? a.y : 0;
-    var r = a && a.id && q1('.pc-row[data-id="' + a.id + '"]', rowsEl);
+    var r = a && rowFor(a.id);
     if (r) rowsEl.scrollTop += r.getBoundingClientRect().top - rowsEl.getBoundingClientRect().top - a.d;
-    r = fid && q1('.pc-row[data-id="' + fid + '"]', rowsEl);
+    r = fid && rowFor(fid);
     if (!r && fidAt >= 0) { var left = qa('.pc-row', rowsEl); r = left[Math.min(fidAt, left.length - 1)]; }      /* 보관한 행의 초점은 그 자리의 행으로 */
     if (r) r.focus({ preventScroll: true });
     settle();
@@ -259,7 +270,7 @@
   }
   /* 갈아 끼우면 안 되는 동안 — 누르고 있거나, 행 메뉴·이름 칸이 열려 있거나, 행이 밀리는 중이다(`.sw-bg` 는 web/swipe.js 의 띠) */
   var holds = 0, lateT = 0;
-  function rowsBusy() { return pressed || holds > 0 || !!q1('.sw-bg', rowsEl); }
+  function rowsBusy() { return pressed || holds > 0 || adopting > 0 || !!q1('.sw-bg', rowsEl); }
   function later() {
     late = true;
     clearTimeout(lateT);
@@ -300,7 +311,7 @@
         return filt.flush().then(function () {
           var a = q1('.pc-row', rowsEl);
           if (!a) return null;
-          open(a.getAttribute('data-id'));
+          if (a.hasAttribute('data-sid')) adopt(a); else open(a.getAttribute('data-id'));
           return false;
         });
       }
@@ -320,6 +331,7 @@
     var t = e.target.closest ? e.target.closest('a,button') : null;
     if (!t) return;
     if (t.classList.contains('pc-row')) {
+      if (t.hasAttribute('data-sid')) { e.preventDefault(); adopt(t); return; }      /* 폰도 링크를 따라가지 않는다 — 번호를 만든 뒤 `open` 이 간다 */
       if (coarse() && !wide()) return;                         /* 폰은 링크 그대로 — 단계 이동이 잇는다 */
       e.preventDefault();
       open(t.getAttribute('data-id'));
@@ -344,6 +356,48 @@
     else if (t.hasAttribute('data-pc-model')) pan('model', t);
     else if (t.hasAttribute('data-pc-norepo')) toggleRepo();
   });
+  /* 번호 없는 행 누르기 — 번호를 만들고(`POST /talk/open`, 같은 세션을 두 번 눌러도 대화는 하나다) 그 대화를 연다. 못 만들면 행은 그대로고 까닭을 위에 말한다 */
+  var adopting = 0, inflight = {}, born = {};
+  function nope(why) {
+    var n = q1('.pc-lst>[data-pc-open-err]');
+    if (n) n.remove();
+    if (!why) return;
+    n = document.importNode(q1('#pc-nope').content, true);
+    q1('[data-pc-why]', n).textContent = why;
+    rowsEl.parentNode.insertBefore(n, rowsEl);
+  }
+  function adopt(a) {
+    var sid = a.getAttribute('data-sid');
+    if (!sid || inflight[sid]) return Promise.resolve(false);
+    if (born[sid]) { open(born[sid]); return Promise.resolve(true); }       /* 번호는 받았고 목록이 아직 그 행을 안 바꿨다 — 다시 만들지 않고 연다 */
+    inflight[sid] = 1; adopting++;
+    a.setAttribute('aria-busy', 'true');
+    nope('');
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null, cut = ctl ? setTimeout(function () { ctl.abort(); }, 30000) : 0;
+    function end() { clearTimeout(cut); delete inflight[sid]; adopting--; }
+    return fetch(root.getAttribute('data-open'), {
+      method: 'POST', credentials: 'same-origin', signal: ctl ? ctl.signal : undefined,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+      body: 'token=' + encodeURIComponent(fe.token.value) + '&sid=' + encodeURIComponent(sid)
+    }).then(function (r) {
+      return r.json().then(function (o) { return o; }, function () { throw new Error('HTTP ' + r.status); });
+    }).then(function (o) {
+      if (!o || !o.ok || !(+o.id > 0)) { var x = new Error((o && o.error) || '대화로 열지 못했다'); x.server = true; throw x; }
+      return o;
+    }).then(function (o) {
+      born[sid] = +o.id;
+      end();
+      open(+o.id);
+      refresh();                                               /* 그 행이 번호 행으로 바뀐다 — 초점은 `born` 이 남긴다 */
+      return true;
+    }, function (e) {
+      end();
+      a.removeAttribute('aria-busy');
+      nope(e && e.server ? e.message : '답을 받지 못했다. 목록을 다시 받아 대화가 열렸는지 본다.');
+      if (!(e && e.server)) refresh();                        /* 서버가 안 된다고 답했으면 행은 그대로다. 답을 못 받았으면 됐을 수 있어 다시 읽는다 */
+      return false;
+    });
+  }
   function older(btn) {
     var n = ++seq, l = q1('[data-pc-list]', rowsEl), had = qa('.pc-row', l).length;
     btn.setAttribute('aria-busy', 'true');
@@ -721,6 +775,6 @@
   }
   window.addEventListener('hashchange', function () { if (location.hash === '#new') arrive(); });
   arrive();
-  window.wdPlain = { _p: P, open: open, fresh: fresh, take: take, list: refresh, to: to, pending: function () { return !!due; }, hold: hold, lay: lay, shut: closePan, sel: function () { return sel; } };
+  window.wdPlain = { _p: P, open: open, adopt: adopt, fresh: fresh, take: take, list: refresh, to: to, pending: function () { return !!due; }, hold: hold, lay: lay, shut: closePan, sel: function () { return sel; } };
   reveal();
 })();

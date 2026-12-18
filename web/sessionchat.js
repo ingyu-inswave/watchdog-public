@@ -1350,7 +1350,7 @@ function bind(root){
        보일 때도 한 번 읽는다 */
     if (win.addEventListener) win.addEventListener('storage', function(e){ if (!e || e.key == null || e.key === DRAFT) dfollow(); });
     if (document.addEventListener) document.addEventListener('visibilitychange', function(){ if (document.visibilityState !== 'hidden') dfollow(); });
-    /* 고른 파일 되살리기는 비동기다 — 끝나면 `draftReady` 가 풀린다(「내 요청」의 고치기 `?edit=` 가 그 뒤에 돈다, 이슈 #20289). 고치기가
+    /* 고른 파일 되살리기는 비동기다 — 끝나면 `draftReady` 가 풀린다(이슈 목록 묶음의 고치기 `?edit=` 가 그 뒤에 돈다, 이슈 #20289). 고치기가
        먼저 글 칸을 채웠으면(`filled`) 늦게 온 옛 파일을 그 글에 붙이지 않는다. IndexedDB 가 없거나 답이 없으면 1.5초 뒤 풀린다 */
     draftReady = new Promise(function(res){
       var done = false, fin = function(){ if (!done) { done = true; res(); } };
@@ -2128,7 +2128,7 @@ function bind(root){
   function stateTell(){
     if (!talk || !verdict) return;
     var d = frag ? frag.dataset : {};
-    var k = [verdict.kind, verdict.w, sig && sig.sub, sid(), d.relaunch, d.opts, d.ilive, bgCount()].join('|');
+    var k = [verdict.kind, verdict.w, sig && sig.sub, sid(), d.relaunch, d.opts, d.term, d.ilive, bgCount()].join('|');
     if (k === stateKey) return;
     stateKey = k;
     if (typeof root.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') root.dispatchEvent(new win.CustomEvent('tk:state'));
@@ -2952,7 +2952,7 @@ function bind(root){
     var slm = q1(subslot, '.sl-m'), kd = q1(midslot, '.sc-killdata'), unread = [];
     if (kd && typeof kd.getAttribute === 'function') { try { unread = JSON.parse(kd.getAttribute('data-unread') || '[]'); } catch (x) { unread = []; } }
     return {kind: v.kind || '', w: v.w || '', sub: (sig && sig.sub) || '', lost: !!v.lost, sid: sid(), round: isNaN(rn) ? 0 : rn,
-            opts: d.opts || '', relaunch: d.relaunch || '', sm: d.sm || '', se: d.se || '', ilive: d.ilive === '1',
+            opts: d.opts || '', term: d.term === '1', plain: !!root.dataset.place, relaunch: d.relaunch || '', sm: d.sm || '', se: d.se || '', ilive: d.ilive === '1',
             head: slm ? String(slm.textContent || '').trim() : '',
             tools: ((sig && sig.tools) || []).map(function(t){ return t.name; }),
             bgN: bgCount(),

@@ -593,3 +593,95 @@ def test_a_failed_merge_does_not_hide_the_question_push(conn, sent, monkeypatch)
     tracker.merge_req_mark(conn, rid, "failed", "게이트 빨강")
     plainpush.check(conn, agents=_agent((sid, "blocked")), now=NOW)
     assert _lanes(sent) == ["ask"]
+
+
+# ── 사람 터미널에 켜져 있는 세션(이슈 #20544 판 2, 판단 7) ──────────────────────────────
+
+def _terminal(monkeypatch, sid, kind="interactive"):
+    import sessguard
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [{"sid": sid, "bg": sid[:8], "kind": kind, "status": "idle", "spare": False,
+                                                                       "pid": 1, "proc_start": "1", "sock": "", "cwd": "", "status_at": 0, "started_at": 0,
+                                                                       "waiting_for": "", "name": ""}])
+
+
+def _sent_from_console(conn, iid, sid, at):
+    """관제소 화면에서 세션으로 보낸 글 한 줄 — 보낸 때는 `at`."""
+    tracker.add_session_chat(conn, iid, sid, "c00000001", "socket", "여기서 보낸 글", [])
+    conn.execute("UPDATE issue_session_chat SET created=? WHERE issue_id=? AND sid=?", (_loc(at), iid, sid))
+    conn.commit()
+
+
+def test_nothing_is_pushed_for_a_chat_that_a_human_sits_at_in_a_terminal(conn, sent, monkeypatch):
+    iid, sid = _chat(conn, "터미널에서 친 글이다 여기")
+    _terminal(monkeypatch, sid)
+    _check(conn)
+    assert sent == []
+    assert _pushed(conn, iid)                      # 안 보낸 것도 알린 것으로 적는다 — 터미널을 닫은 뒤 지난 답이 뒤늦게 울리지 않는다
+    monkeypatch.undo()
+    _check(conn)
+    assert sent == []
+
+
+def test_a_question_in_a_terminal_chat_is_not_pushed_either(conn, sent, monkeypatch):
+    at = _at(minutes=10)
+    iid, sid = _chat(conn, at=at, rows=_turn("일", at, say="지울까?"))
+    _terminal(monkeypatch, sid)
+    _check(conn, agents=_agent((sid, "blocked")))
+    assert sent == []
+
+
+def test_a_background_session_chat_is_pushed_as_before(conn, sent, monkeypatch):
+    iid, sid = _chat(conn, "백그라운드 세션이다 여기")
+    _terminal(monkeypatch, sid, kind="bg")
+    _check(conn)
+    assert _lanes(sent) == ["result"]
+
+
+def test_a_failed_launch_alert_is_still_pushed_for_a_terminal_chat(conn, sent, monkeypatch):
+    """경보는 사람이 터미널 앞에 앉아 있어도 알 일이다 — 막는 것은 답과 물음뿐이다."""
+    iid, sid = _chat(conn, "못 띄운 대화 여기", rows=())
+    plainchat._set(conn, iid, fail_kind="glitch", fail_text="세션이 제때 안 떴다")
+    _terminal(monkeypatch, sid or "ffffffff-1111-4222-8333-000000000000")
+    _check(conn)
+    assert _lanes(sent) == ["alert"]
+
+
+def test_the_answer_to_a_text_sent_from_the_console_is_pushed(conn, sent, monkeypatch):
+    """마지막 사람 글이 관제소에서 간 것이면 사람은 터미널을 보고 있지 않다 — 답은 폰에 간다."""
+    at = _at(minutes=30)
+    sid = _sid()
+    iid, _ = _chat(conn, rows=())
+    _attach(conn, iid, sid, _at(hours=2))
+    typed, put, back = _at(hours=1), at, _at(minutes=20)
+    rows = _turn("터미널에서 쳤다", typed) + [td.peer_turn("여기서 보낸 글", "pc1", ts=_utc(put)), td.answer("답했다.", ts=_utc(back)),
+                                              td.turn_end(ts=_utc(back), uuid="e-pc1")]
+    _write(sid, rows, back)
+    _sent_from_console(conn, iid, sid, put)
+    _terminal(monkeypatch, sid)
+    _check(conn)
+    assert _lanes(sent) == ["result"]
+
+
+def test_a_text_typed_in_the_terminal_after_the_console_one_silences_the_answer(conn, sent, monkeypatch):
+    sid = _sid()
+    iid, _ = _chat(conn, rows=())
+    _attach(conn, iid, sid, _at(hours=2))
+    put, typed, back = _at(minutes=50), _at(minutes=30), _at(minutes=20)
+    rows = [td.peer_turn("여기서 보낸 글", "pc1", ts=_utc(put)), td.answer("첫 답", ts=_utc(put)), td.turn_end(ts=_utc(put), uuid="e1")]
+    rows += _turn("그 뒤 터미널에서 쳤다", typed) + [td.answer("둘째 답", ts=_utc(back))]
+    _write(sid, rows, back)
+    _sent_from_console(conn, iid, sid, put)
+    _terminal(monkeypatch, sid)
+    _check(conn)
+    assert sent == []
+
+
+def test_an_unreadable_registry_does_not_silence_the_push(conn, sent, monkeypatch):
+    import sessguard
+    iid, sid = _chat(conn, "등록부를 못 읽는다 여기")
+
+    def broken(*a, **k):
+        raise sessguard.RegistryError("읽을 수 없다")
+    monkeypatch.setattr(sessguard, "registry_rows", broken)
+    _check(conn)
+    assert _lanes(sent) == ["result"]                # 알림이 한 번 더 가는 쪽이 덜 나쁘다

@@ -42,12 +42,13 @@ def test_freed_letters_are_not_reassigned():
 def test_retired_letter_h_goes_to_issues():
     """판단 22 — 「지금」 칸이 빠져 `h` 를 가진 칸이 없어도 `g h` 는 이슈로 간다. 키 스크립트가 놓은 글자 표를
     `data-hk-old`(접두 붙은 주소)로 싣고 `keys.js` 의 `chord` 가 칸이 없을 때 읽는다(동작은 test_keys_retired_js)."""
-    assert ui.HOTKEY_RETIRED == {"h": "/issues"}
+    assert ui.HOTKEY_RETIRED == {"h": "/issues", "1": "/issues?asked=1"}      # `1` 은 내 요청 화면이 놓았다(#20558)
+    assert "/requests" not in ui.HOTKEY_DEFAULTS and "1" not in ui.HOTKEY_DEFAULTS.values()
     assert "/" not in ui.HOTKEY_DEFAULTS and "h" not in ui.HOTKEY_DEFAULTS.values()
     html = ui.page("t", "<p>b</p>")
     tag = re.search(r'<script src="[^"]*keys[^"]*"[^>]*>', html).group(0)
     m = re.search(r'data-hk-old="([^"]+)"', tag)
-    assert m and json.loads(m.group(1).replace("&quot;", '"')) == {"h": "/issues", "9": "/secretary"}
+    assert m and json.loads(m.group(1).replace("&quot;", '"')) == {"1": "/issues?asked=1", "h": "/issues", "9": "/secretary"}
     assert "hkOld()[c]" in ui.KEYS_JS and "data-hk-old" in ui.KEYS_JS
 
 

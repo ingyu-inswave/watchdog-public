@@ -452,7 +452,7 @@ def _live(sid=SID, status="idle", sock="/run/test/peer.sock"):
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, f"{sid[:4]}.json"), "w", encoding="utf-8") as f:
         import json
-        json.dump({"pid": 4242, "sessionId": sid, "messagingSocketPath": sock,
+        json.dump({"pid": os.getpid(), "sessionId": sid, "messagingSocketPath": sock,
                    "status": status}, f)
     return sock
 

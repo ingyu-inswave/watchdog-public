@@ -31,11 +31,13 @@ import forcerelay       # 새 세션으로 넘어가기 단계·받아 둔 글(�
 import issue_file
 import issue_report
 import secretary_ledger  # 조수·임시 조수 이슈 판정과 이름(이슈 #20111 판 3)
+import sessguard
 import sessionchat
 import sessionctl
 import sessionwake
 import slashcmds        # 「/」 목록의 받는 세션 스킬·명령(이슈 #20099)
 import plainchat       # 이슈 없는 대화(이슈 #20544) — 이름·주소·첫 글
+import plainoutside    # 관제소 밖에서 연 대화의 표지(판 2)
 import plaindiff       # 그 대화의 바뀐 파일과 고치기 시작한 줄
 import recheck         # 다시 챙길 날 ⋮ 메뉴 글(이슈 #20147) — 표준 라이브러리만
 import talkacts         # ⋮ 메뉴 이름·「모델 바꿈」 줄·띄우기 갈래(이슈 #20061)
@@ -414,6 +416,9 @@ def _fold_counts(items, sid8):
     return tools, says, (min(ms), max(ms)) if ms else None
 
 
+OUTSIDE_TEXT = "관제소 밖에서 시작"
+
+
 def _seam(iid, it, key, items):
     th = it["th"]
     n, sid8 = th["n"], th["sid8"]
@@ -436,6 +441,8 @@ def _seam(iid, it, key, items):
                 + _a(f"/issues/{int(iid)}/talk?session={ui.esc(sid8)}", SHARED_BTN))
     elif seam == "expired":
         body = f'{n}회차 · {ui.esc(_origin_text(th))} · {EXPIRED_TAIL}'
+    elif place and (th.get("row") or {}).get("origin") == "attach":      # 관제소 밖에서 연 세션(이슈 #20544 판 2) — 회차도 띄운 값도 없다
+        body = f"{OUTSIDE_TEXT} · {ui.esc(place)}"
     elif place and n == 1:          # 일반 대화의 시작(이슈 #20544) — 「12-17 12:39 시작 · 관제소 폴더 · Opus high」
         row, at = th.get("row") or {}, timeline.norm(th.get("at"))
         body = " · ".join(ui.esc(x) for x in (f"{at[5:10]} {at[11:16]} 시작", place,
@@ -878,8 +885,9 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
                                            sessionctl.has_gate(recv)),
             late=view.get("late"), extra=fr_html)
         on = nl["kind"] != "gone"
-        # 쉬는 일반 대화는 「세션이 끝났다」고 하지 않는다 — 꺼진 세션의 값 줄은 비운다(판단 12)
-        sub = (sessionchat.render_sub(keys) if nl.get("rest") and not on else
+        # 쉬는 일반 대화는 「세션이 끝났다」고 하지 않는다 — 꺼진 세션의 값 줄은 비운다(판단 12). 값 파일이 없다는 말도 안 한다.
+        # 터미널에 켜져 있는 세션도 값 파일이 없다는 말을 안 한다 — 그 세션의 값 파일은 그 터미널 설정이 쓰는 것이라 없어도 이상이 아니다
+        sub = (sessionchat.render_sub(keys) if (nl.get("rest") and not on) or ((nl.get("rest") or (plain and nl.get("term"))) and sessionchat._statusline_mtime(recv) is None) else
                sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, on, handle=True)))
         kind = nl["kind"]
     who = _who_piece(None if plain and len(threads or []) < 2 else th, keys)
@@ -1320,7 +1328,9 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     row = (th or {}).get("row") or {}
     bg_id = row.get("bg_id") or (recv[:8] if recv else "")
     opts = claude_run.respawn_opts(bg_id) if recv else None
-    has_opts = "" if not recv else "1" if opts is not None else "0"
+    # 사람 터미널에 켜져 있는 세션(이슈 #20544) — 메뉴에 끄는 줄이 없다. 저장 옵션이 있어도 모델을 바꾸려면 꺼야 하니 없는 것으로 친다
+    term = sessguard.in_terminal((view or {}).get("mine_reg"))
+    has_opts = "" if not recv else "1" if opts is not None and not term else "0"
     mlabel = talkacts.ro(talkacts.label(opts["model"] or "", opts["effort"] or "")) if opts and opts["model"] else ""
     relaunch = (talkacts.relaunch_kind(conn, iid, tracker.get(conn, iid), registry=registry,
                                        now=datetime.datetime.fromtimestamp(now)) if block in ("gone", "none", "frelay_fail") else "")
@@ -1354,11 +1364,12 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
         lock = "closed"
     given = _given_attr(conn, iid) if secretary_ledger.is_secretary(issue) else ""
     decs = open_decs_attr(conn, iid)
+    term_attr = 'data-term="1" ' if term else ""
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" {mine}{given}{decs}'
                  f'data-lim="{int(lim)}" data-pre="{len(pre)}" '
                  f'data-asked="{asked}" data-wait="{wait}" data-sent="{since}" data-lock="{ui.esc(lock)}" data-ph="{ui.esc(ph)}" data-ph-n="{ui.esc(ph_n)}" '
                  f'data-sid="{ui.esc(recv)}" data-from="{ui.esc((f.get("window") or {}).get("start") or "")}" '
-                 f'{word}{sends}data-opts="{has_opts}" data-relaunch="{ui.esc(relaunch)}" data-ilive="{ilive}" data-fr="{ui.esc(frelay_attr(fr))}" '
+                 f'{word}{sends}data-opts="{has_opts}" {term_attr}data-relaunch="{ui.esc(relaunch)}" data-ilive="{ilive}" data-fr="{ui.esc(frelay_attr(fr))}" '
                  f'data-sm="{ui.esc(row.get("model") or "")}" '
                  f'data-se="{ui.esc(row.get("effort") or "")}"{sig}>'
                  f'{dock}<div class="sc-log" role="log" aria-live="off">{"".join(items)}</div></div>')
@@ -1832,6 +1843,11 @@ def is_plain(issue):
     return tracker.is_chat(issue)
 
 
+def is_outside(pc):
+    """관제소 밖(터미널이나 `claude agents`)에서 시작한 대화인가 — `pc` 는 `plainchat.get` 의 행이다."""
+    return str((pc or {}).get("nonce") or "").startswith(plainoutside.KEY_HEAD)
+
+
 def plain_place(conn, issue):
     """머리 첫 자리 글 — 「<저장소> 폴더」, 저장소 없이 연 대화는 「저장소 없음」(판단 7)."""
     key = repos.tag_repo(issue.get("tags")) or repos.scope_of(conn, issue["id"])
@@ -1860,7 +1876,9 @@ def _plain_menu(iid, facts):
            + _pc_item(iid, "promote", ui.icon("add_task"), PLAIN_PROMOTE))
     arch = (_pc_item(iid, "unarchive", ui.icon("undo"), PLAIN_UNARCHIVE) if facts.get("archived") else
             _pc_item(iid, "archive", ui.icon("inventory_2"), PLAIN_ARCHIVE))
-    return (top, _pc_item(iid, "place", ui.icon("source"), PLAIN_PLACE),
+    # 관제소 밖에서 시작한 대화는 늘 시작한 대화라 폴더를 못 바꾼다(`plainchat.place`) — 눌러 봐야 거절이라 줄을 세우지 않는다
+    place = "" if facts.get("outside") else _pc_item(iid, "place", ui.icon("source"), PLAIN_PLACE)
+    return (top, place,
             f'<hr role="separator">{arch}', f'<div class="tk-mnum" role="none">{PLAIN_NUM.format(iid=int(iid))}</div>')
 
 
@@ -1874,12 +1892,15 @@ def _plain_hint():
 
 
 def plain_rest(view):
-    """일반 대화가 쉬는 꼴 → `"done"`(답을 마침)·`"stop"`(멈춤)·`""`(쉬는 중이 아니거나 한도처럼 따로 말할 것이 있다). 세션이 떠 있는지는
+    """일반 대화가 쉬는 꼴 → `"done"`(답을 마침)·`"stop"`(멈춤)·`"term"`·`"termask"`·`""`(쉬는 중이 아니거나 한도처럼 따로 말할 것이 있다). 세션이 떠 있는지는
     화면이 말하지 않는다 — 보내면 어느 쪽이든 이어진다(판단 12). 사람이 멈춘 턴과 답 없이 끊긴 턴이 「멈춤」이다(목록의 판정
-    `plainlist._judge` 와 같은 자)."""
+    `plainlist._judge` 와 같은 자). 사람 터미널에 켜져 있는 세션은 쉬는 동안 그 사실을 말한다 — `"term"`, 소켓 글을 바로 받는 설정이 없는
+    PC 면 `"termask"`(설계서 4.4)."""
     nl = (view or {}).get("nl") or {}
     if nl.get("kind") not in ("idle", "gone") or nl.get("pending") or nl.get("case") is not None or nl.get("limit"):
         return ""
+    if nl.get("term"):
+        return "term" if sessionchat.inbound_ok() else "termask"
     if nl.get("sub") == "stopped":
         return "stop"
     rows = (view or {}).get("rows") or []
@@ -2580,7 +2601,7 @@ def render_page(token, iid, *, session="", agents, registry):
         pc = plainchat.get(conn, iid)      # 이슈가 된 대화에도 있다 — 커밋 줄의 「바뀐 파일」 판을 그 화면에서도 연다
         if plain:
             pc = pc or {}
-            facts.update(pinned=bool(pc.get("pinned_at")), archived=bool(pc.get("archived_at")))
+            facts.update(pinned=bool(pc.get("pinned_at")), archived=bool(pc.get("archived_at")), outside=is_outside(pc))
             card = plain_card(conn, iid, ths)
             if card:
                 lock = ""
@@ -2601,7 +2622,7 @@ def render_page(token, iid, *, session="", agents, registry):
     tparts = _temp_html(sec, closed) if role == "temp" else None
     # 폰 머리줄(#2395 — ‹ · 제목 덩이 · ⋮, ⋮ 는 #20071 에 ＋ 서랍 칸으로 갔다가 #20420 ③ 에 머리 줄에도 돌아왔다)은 같은 머리 줄 끝에 서고 CSS 가 폭에 따라 옛 손잡이와 갈라 보인다. ⋮ 메뉴는 머리 줄 밖
     # 넓은 창 제목을 누르면 본문 팝업(이슈 #20420 ④) — 폰 제목 덩이(`.tk-tt`)와 같은 `data-bp-open`. 팝업은 메뉴 뒤 뿌리 자식
-    ident = (f'<span class="tk-id tk-plc">{ui.icon("chat_bubble")}{ui.esc(place)}</span><span class="tk-title" title="{ui.esc(title)}">' if plain else
+    ident = (f'<span class="tk-id tk-plc">{ui.icon("terminal" if is_outside(pc) else "chat_bubble")}{ui.esc(place)}</span><span class="tk-title" title="{ui.esc(title)}">' if plain else
              f'<span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}" '
              'role="button" tabindex="0" aria-haspopup="dialog" data-bp-open>')
     # 대화 목록 단추 — 일반 대화를 목록 옆 칸에 실었으면 그 목록이 왼쪽에 서 있다(새 창에서는 그대로 선다)

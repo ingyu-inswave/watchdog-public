@@ -1,6 +1,7 @@
 /* 대화 목록(`/talk`, 이슈 #20544)의 행 — 메뉴, 밀기, 키. 목록 화면만 싣는다(`plainpage.render_page`, `web/plainchat.js` 뒤).
    - 메뉴: 마우스 오른쪽 누름, 키 `.`, 폰은 길게 누르기(500ms, web/swipe.js `detail` 의 `lift`). 몸은 `<template id="pc-rowmenu">` 이고 뜬 판과
      시트는 폴더 판과 같은 `wdPlain.lay` 다. 동작은 `wdPlainOps.run` — 그 표에 줄이 없는 동작(`promote`)은 메뉴에 세우지 않는다.
+   - 번호 없는 행(`a[data-sid]`, 관제소 밖에서 연 세션)의 메뉴는 「대화로 열기」 하나다(번호가 있어야 하는 동작은 모두 뺀다). 밀기는 없고, `j`·`k` 는 초점만 옮긴다.
    - 밀기: 왼쪽 = 보관 하나(공용 엔진 web/swipe.js, 문턱도 그대로). 서버가 보관할 수 있다고 한 행(`data-can-archive`)만 밀린다.
    - 키: 글쇠 층(web/keys.js)이 `wdPlainRow` 를 부른다. 글 칸·뜬 판 거르기는 그쪽이 먼저 한다. */
 (function () {
@@ -9,7 +10,9 @@
   /* 다음 자리 — `at` 은 지금 자리(없으면 -1), `first` 는 자리가 없을 때 설 행. 끝에서는 그대로다 */
   function next(n, at, d, first) { return !n ? -1 : at < 0 ? Math.max(0, first) : Math.max(0, Math.min(n - 1, at + d)); }
   /* 메뉴에서 뺄 동작 — `r` 은 행의 {pinned, archived, issue, place(폴더를 바꿀 수 있나)}, `ops` 는 있는 동작 이름 */
+  var OWN = ['pin', 'unpin', 'rename', 'promote', 'place', 'archive', 'unarchive'];      /* 번호가 있어야 하는 동작 */
   function drops(r, ops) {
+    if (r.sid) return OWN;                                                /* 번호 없는 행은 「대화로 열기」만 남는다 */
     return [r.pinned ? 'pin' : 'unpin', r.archived ? 'archive' : 'unarchive'].concat(r.place ? [] : ['place'], r.issue || ops.indexOf('promote') < 0 ? ['promote'] : []);
   }
   /* 보관이 쉬는 까닭(서버 `plainlist.Row.arch_note`) — 쉬지 않으면 빈 글 */
@@ -30,12 +33,13 @@
   function held() { var a = D.activeElement; return a && a.classList.contains('pc-row') && box.contains(a) ? a : null; }
   function facts(r) {
     var h = function (k) { return r.hasAttribute('data-' + k); };
-    return { pinned: h('pinned'), archived: h('archived'), issue: h('issue'), can: h('can-archive'), why: r.getAttribute('data-why') || '', place: h('can-place'), state: r.getAttribute('data-state') };
+    return { sid: h('sid'), pinned: h('pinned'), archived: h('archived'), issue: h('issue'), can: h('can-archive'), why: r.getAttribute('data-why') || '', place: h('can-place'), state: r.getAttribute('data-state') };
   }
   function ctx(r) { return L.ctx(idOf(r), r.title); }
 
   /* ── 동작 ── */
   function act(op, r) {
+    if (op === 'adopt') return P.adopt(r);
     var c = ctx(r), id = c.id;
     if (op === 'archive') return O.run(op, c, null, true).then(function (ok) { if (ok) L.archived(id, c.title); });
     if (op === 'place') return pick(r, c);
@@ -77,16 +81,22 @@
     P.shut();
     d.className = 'pc-pan pc-rm';
     d.appendChild(D.importNode(tpl.content, true));
-    drops(f, Object.keys(O.OPS)).forEach(function (op) { var b = q('[data-pc-op=' + op + ']'); if (b) b.remove(); });
+    drops(f, Object.keys(O.OPS)).concat(f.sid ? [] : ['adopt']).forEach(function (op) { var b = q('[data-pc-op=' + op + ']'); if (b) b.remove(); });
     words = Array.prototype.map.call(r.querySelectorAll('.pc-s>b'), function (b) { return b.textContent; });
-    if (!words.length || (f.state === 'new' && !f.archived)) words = ['답을 마침'];      /* 「새 답」은 목록이 말한다 — 여기는 지금 상태다 */
+    if (f.sid) { if (r.getAttribute('data-out')) words.push(r.getAttribute('data-out')); }
+    else if (!words.length || (f.state === 'new' && !f.archived)) words = ['답을 마침'];      /* 「새 답」은 목록이 말한다 — 여기는 지금 상태다 */
     if (name) words.push(name);
     q('[data-pc-rt]').textContent = r.title;
     q('[data-pc-rs]').textContent = words.join(' · ');
-    q('[data-pc-rn]').textContent = idOf(r);
     var a = q('[data-pc-win]'), b = q('[data-pc-op=archive]');
-    a.href = a.getAttribute('href').replace('/0?', '/' + idOf(r) + '?');
-    a.target = 'wd-talk-' + idOf(r);
+    if (f.sid) {                                                          /* 번호도 새 창도 아직 없다 */
+      [a, q('[data-pc-num]')].concat(Array.prototype.slice.call(d.querySelectorAll('hr'))).forEach(function (x) { if (x) x.remove(); });
+      a = null;
+    } else {
+      q('[data-pc-rn]').textContent = idOf(r);
+      a.href = a.getAttribute('href').replace('/0?', '/' + idOf(r) + '?');
+      a.target = 'wd-talk-' + idOf(r);
+    }
     if (b && no) { b.disabled = true; b.querySelector('[data-pc-why]').textContent = no; }
     var ok = P.lay(d, { label: r.title, from: r, kind: 'row', at: at, hold: pid, act: function (b, e) {
       if (b.hasAttribute('data-pc-win')) { pop(b, e); P.shut(true); return; }
@@ -146,7 +156,7 @@
     var first = rs.findIndex(function (r) { return r.getBoundingClientRect().bottom > top; }), r = rs[next(rs.length, at, d, first)];
     if (!r) return;
     if (shown()) { r.focus({ preventScroll: true }); r.scrollIntoView({ block: 'nearest' }); }
-    if (sel) P.to(idOf(r));                                                 /* 대화가 열려 있으면 오른쪽이 따라온다 */
+    if (sel && !r.hasAttribute('data-sid')) P.to(idOf(r));                 /* 대화가 열려 있으면 오른쪽이 따라온다 — 번호 없는 행은 초점만(번호를 만들지 않는다) */
   }
   /* 이슈가 된 대화의 칸은 보통 이슈의 대화 면이라 글쇠를 안 보낸다 — 그 문서의 키 층이 부를 길을 여기서 달아 준다(web/keys.js 가 `wdPlainOps` 의
      `framed`·`send` 만 본다) */
@@ -179,7 +189,7 @@
   };
   K.pin = function () {
     var r = held() || byId(P.sel());
-    if (r) act(r.hasAttribute('data-pinned') ? 'unpin' : 'pin', r);
+    if (r && !r.hasAttribute('data-sid')) act(r.hasAttribute('data-pinned') ? 'unpin' : 'pin', r);
     return !!r;
   };
   /* `r` — 열린 대화의 글 칸. 새 대화 칸이면 거짓(키 층이 이 문서의 글 칸으로 간다) */

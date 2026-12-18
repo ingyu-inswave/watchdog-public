@@ -36,17 +36,20 @@
      `relaunch` 는 서버가 알린 갈래('' | 'launch' | 'next'), `live` 는 등록부에 산 세션이 있다는 신호(없으면 거짓) — 회차가 없어도
      산 세션이 있으면 서버가 look=live 로 거절하니 「띄우기」를 세우지 않는다. 회차 글자는 호출 쪽이 라이브 `rounds` 를 넘긴다.
      `relay` 는 「새 세션으로 넘어가기」(이슈 #20300 판단 2·13) — 산 세션이 있을 때(busy·idle·wait)만, 조정 이슈와 넘기는 중(`fr`)이면
-     없다. 꺼졌으면 그 자리에 「다시 띄우기」가 선다(둘이 함께 서지 않는다) */
+     없다. 꺼졌으면 그 자리에 「다시 띄우기」가 선다(둘이 함께 서지 않는다).
+     `term` 은 받는 세션이 사람 터미널에 켜져 있다는 신호(이슈 #20544) — 끄기도 넘어가기도 없다(서버도 거절한다). 이슈 없는 대화(`plain`)에
+     저장 옵션이 없으면(`opts` 0) 모델 줄도 없다 — 고를 수 있는 것이 「다음 회차」뿐인데 대화에는 회차가 없다 */
   function plan(st){
     var c = st.c, pinned = !!st.pinned, rounds = st.rounds | 0;
+    var up = (c === 'busy' || c === 'idle' || c === 'wait') && !st.term;
     return {
       pin: {on: pinned, label: pinned ? '고정 해제' : '이슈 고정'},
-      model: st.coord ? null : {rest: c === 'rest'},
+      model: st.coord || (st.plain && st.opts === '0') ? null : {rest: c === 'rest'},
       relaunch: c === 'off' && st.relaunch && !st.live
         ? {label: st.relaunch === 'launch' ? '띄우기' : '다시 띄우기', round: rounds + 1} : null,
       sid: rounds >= 2,
-      kill: c === 'busy' || c === 'idle' || c === 'wait',
-      relay: !st.coord && (c === 'busy' || c === 'idle' || c === 'wait') && !st.fr
+      kill: up,
+      relay: !st.coord && up && !st.fr
         ? {round: rounds, dim: rounds + '회차를 끄고 ' + (rounds + 1) + '회차로'} : null
     };
   }
@@ -257,7 +260,7 @@
     function sync(){
       var st = api.state(), c = cls(st), live = c === 'busy' || c === 'idle' || c === 'wait';
       var p = plan({c: c, pinned: d().pinned === '1', coord: d().coord === '1', relaunch: st.relaunch, rounds: rounds(st), live: st.ilive,
-                    fr: !!st.fr});
+                    fr: !!st.fr, term: st.term, plain: st.plain, opts: st.opts});
       var pr = q1(menu, '[data-act=pin]'), pic = q1(pr, '.msr');
       if (pr) {
         if (pr.getAttribute('aria-checked') !== String(p.pin.on)) pr.setAttribute('aria-checked', String(p.pin.on));
@@ -265,6 +268,7 @@
         setText(q1(pr, '.l'), p.pin.label);
       }
       var mrow = q1(menu, '[data-act=model]'), slm = q1(root, '.sl-m');
+      if (st.plain) hide(mrow, !p.model);
       if (mrow && p.model) {
         var pm = d().pm || '', pe = d().pe || '', cur = parseCur(st.head), now = '', next = '';
         if (!cur && (st.sm || st.se)) cur = {name: label(st.sm, st.se), model: st.sm, effort: st.se};

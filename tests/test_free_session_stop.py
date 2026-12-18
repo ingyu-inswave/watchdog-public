@@ -223,3 +223,39 @@ def test_nameless_registry_falls_back_to_the_job_name_and_hand_sessions_are_not_
     assert r["name"] == "메일 초안"                        # 등록부 이름이 없으면 잡 state 의 이름
     [f] = _flow(conn)
     assert f["job"] == "" and flow.tab_key(f) == "work"
+
+
+# ── 「대화로 열기」(이슈 #20544 판 2) ──
+
+def test_open_form_stands_only_for_a_row_the_server_would_adopt():
+    row = {"sid": "aaaa2005-1111-4222-8333-444444444444", "talk": True}
+    html = sl.open_form(row, "tok", cls="btn sm")
+    assert 'action="/talk/open"' in html and 'name="sid" value="aaaa2005-1111-4222-8333-444444444444"' in html
+    assert 'name="token" value="tok"' in html and "대화로 열기" in html
+    assert sl.open_form({"sid": "x", "talk": False}, "tok") == "" and sl.open_form({"sid": "x"}, "tok") == ""
+
+
+@pytest.mark.parametrize("can", [True, False])
+def test_free_session_row_carries_the_same_verdict_as_the_adopt_rule(conn, monkeypatch, can):
+    import plainoutside
+    asked = []
+    monkeypatch.setattr(plainoutside, "can", lambda c, sid, *a, **k: asked.append(sid) or can)
+    _live(kind="interactive", job=None, status="busy")
+    [r] = _rows(conn)
+    assert r["talk"] is can and asked and asked[0].startswith(BG)
+    sheet = flow_view.row_html(_flow(conn)[0], token="tok", now=NOW)
+    assert ("/talk/open" in sheet and "대화로 열기" in sheet) is can
+    frag = sl.render_steps_fragment({"s": [BG]}, token="tok", now=NOW)
+    assert ("/talk/open" in frag) is can
+    assert "/sessions/stop" not in sheet                     # 대화형이라 끄기 폼은 어느 쪽에도 없다
+
+
+def test_a_session_with_an_issue_gets_no_open_button(conn, monkeypatch):
+    import plainoutside
+    monkeypatch.setattr(plainoutside, "can", lambda *a, **k: True)
+    iid = tracker.create(conn, "일", size="S")
+    tracker.add_session(conn, iid, "i1", claude_sid=f"{BG}-1111-4222-8333-444444444444", bg_id=BG)
+    _live()
+    [r] = _rows(conn)
+    assert r["iid"] == iid and not r.get("talk")
+    assert "/talk/open" not in flow_view.row_html(_flow(conn)[0], token="tok", now=NOW)

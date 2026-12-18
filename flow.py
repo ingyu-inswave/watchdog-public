@@ -800,8 +800,8 @@ def _sess(srow):
     if srow is None:
         return None
     # detail: 세션이 남긴 상태 한 줄 — 「다음 할 일」의 막힘 행이 물은 말 줄로 쓴다(이슈 #1327 결정 30). perm: 열린 권한 요청
-    # stop: 화면에서 끌 수 있는 이슈 없는 백그라운드 세션(이슈 #20052)
-    return {k: srow.get(k) for k in ("key", "iid", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "perm", "stop")}
+    # stop: 화면에서 끌 수 있는 이슈 없는 백그라운드 세션(이슈 #20052). talk: 대화로 열 수 있는 이슈 없는 세션(이슈 #20544)
+    return {k: srow.get(k) for k in ("key", "iid", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "perm", "stop", "talk")}
 
 
 def _free_row(srow, now=None):

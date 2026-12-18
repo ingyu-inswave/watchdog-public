@@ -130,3 +130,19 @@ def test_set_mine_keeps_strings_once_in_order():
 def test_console_main_warms_my_menu_after_plugins():
     src = inspect.getsource(console.main)
     assert "mymenu.warm()" in src and src.index("hotkeys.warm()") < src.index("mymenu.warm()")
+
+
+def test_saved_requests_screen_drops_out_everywhere(conn, monkeypatch):
+    """내 요청 화면(`/requests`)은 이슈 목록으로 합쳤다(#20558) — 내 메뉴·「도구 모두」·첫 화면·단축키에 저장돼 있어도 메뉴가 안 깨지고,
+    「플러그인 꺼짐」 행으로도 서지 않는다. 남은 값을 그대로 둔 채 다시 저장해도 받는다."""
+    import hotkeys
+    monkeypatch.setattr(ui, "_HK", ui._HK)                        # 저장이 캐시를 갈아 끼운다 — 시험 뒤 되돌린다
+    tracker.setting_set(conn, mymenu.KEY, json.dumps(["/issues", "/requests", "/merge"]))
+    tracker.setting_set(conn, mymenu.HOME_KEY, "/requests")
+    tracker.setting_set(conn, mymenu.TOOLS_KEY, json.dumps({"order": [["/issues", ["/decisions", "/requests", "/code"]]], "hide": ["/requests"]}))
+    tracker.setting_set(conn, hotkeys.KEY_MAP, json.dumps({"/requests": "1", "/issues": "i"}))
+    assert mymenu.load(conn) == ["/issues", "/merge"] and mymenu.load_home(conn) == ""
+    assert mymenu.load_tools(conn) == ([("/issues", ["/decisions", "/code"])], [])
+    mapping, _on = hotkeys.load(conn)
+    assert "/requests" not in mapping and "1" not in mapping.values() and mapping["/issues"] == "i"
+    hotkeys.save(conn, mapping, True, keep_empty=[p for p, ch in mapping.items() if not ch])

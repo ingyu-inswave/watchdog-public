@@ -1,6 +1,6 @@
 (function(){
-  /* 보내기 전 글 — 예약 발송·임시저장(이슈 #20289 판 2). `talkview` 페이지가 `SESSIONCHAT_JS`·`TALKMENU_JS` 뒤에, `/requests` 가
-     `MYREQ_JS` 뒤에 인라인으로 싣는다. 이 앞부분은 DOM 을 모르는 순수 판단(프리셋 시각·시각 고르개 범위·메뉴 줄 가르기)이고
+  /* 보내기 전 글 — 예약 발송·임시저장(이슈 #20289 판 2). `talkview` 페이지가 `SESSIONCHAT_JS`·`TALKMENU_JS` 뒤에 인라인으로 싣고, 이슈 화면 세
+     보기도 싣는다. 이 앞부분은 DOM 을 모르는 순수 판단(프리셋 시각·시각 고르개 범위·메뉴 줄 가르기)이고
      `window.WDTalkSched` 로 내놓는다(시험: tests/test_talksched_js.py). 메뉴 마크업은 서버 `chatsched_view.menu_html` 이 짓고 여기와
      `web/sessionchat.js`(작성 줄 메뉴)는 `prep` 으로 열 때마다 지금 상태·지금 시각에 맞춘다. 서버 계약은 판 1 계획서 「판 2 넘김」
      (`POST /issues/<n>/sessionchat` 의 `when=kept|sched`, `…/sessionchat/keep/{when,send,delete,take}`).
@@ -123,7 +123,7 @@
       .catch(function(){ return {status: 0, j: {}}; });
   }
 
-  /* 유예 중인 지우기(대화 면·「내 요청」 함께) — 열쇠 → {url, data, timer, onDone}. 10초가 지나면 보내고, 쪽이 숨거나(visibilitychange
+  /* 유예 중인 지우기(대화 면·이슈 목록 묶음 함께) — 열쇠 → {url, data, timer, onDone}. 10초가 지나면 보내고, 쪽이 숨거나(visibilitychange
      hidden) 떠나면(pagehide) 그 자리에서 beacon 으로 보낸 뒤 비운다(bfcache 로 돌아와 두 번 지우지 않게). 쪽을 다시 읽거나 다른 곳으로 가기
      전에는 `flushDels` 로 먼저 보낸다. 보낸 뒤의 되돌리기는 아무 일도 안 하고 「이미 지웠다」다(`undoDel` 이 거짓) */
   var pendDel = {};
@@ -160,7 +160,7 @@
     window.addEventListener('pagehide', flushDels);
   }
 
-  /* 뜨는 메뉴 하나(보내기 전 말풍선·「내 요청」 판의 「보내는 때」) — 누른 손잡이 곁에 뜬다. 넓은 창은 손잡이 위(자리가 없으면 아래),
+  /* 뜨는 메뉴 하나(보내기 전 말풍선·이슈 목록 묶음의 「보내는 때」) — 누른 손잡이 곁에 뜬다. 넓은 창은 손잡이 위(자리가 없으면 아래),
      폰은 화면 바닥에 붙는다(CSS `data-at=ph`). 들고 남은 `esqFeel.enter`·`leave`(빠진 뒤 숨김). Esc·바깥 누름에 닫히고 초점을 연
      손잡이로 돌린다. `pick(when, el)` 이 고른 줄을 받는다 */
   function floater(menu, pick){
@@ -245,7 +245,7 @@
   /* ── 대화 면 ───────────────────────────────────────────────────────────────────────────────────────────────
      흐름 끝 보내기 전 말풍선(`.ln.pre[data-pre]`, 서버 `chatsched_view.pre_lines`)의 [보내는 때 ^]·[고치기]·[다시 보내기], 접힌 한 줄
      (`.tk-prefold`), 지우기의 10초 되돌리기(그동안 말풍선을 숨기고, 유예가 끝나거나 쪽을 떠날 때 `keep/delete`), 알림 링크
-     `#m-<mid>` 도착, 「내 요청」의 「대화에서 고치기」(`?edit=<id>`). 알림은 ⋮ 메뉴 알림 줄(`root.tkMenu.note` — 지금 줄 바로 위)이다.
+     `#m-<mid>` 도착, 이슈 목록 묶음의 「대화에서 고치기」(`?edit=<id>`). 알림은 ⋮ 메뉴 알림 줄(`root.tkMenu.note` — 지금 줄 바로 위)이다.
      409(그새 보냈거나 바뀜)면 흐름을 다시 받고 짧게 알린다 */
   function bindTalk(root){
     if (!root || root.tkSched || !root.scApi || !root.classList || !root.classList.contains('talk')) return;
@@ -368,7 +368,7 @@
       klass(el, 'tk-hit', true);
       setTimeout(function(){ klass(el, 'tk-hit', false); }, 2400);
     }
-    /* 「내 요청」 「대화에서 고치기」 — `?edit=<id>` 로 왔다. 한 번 고치고 주소에서 뗀다(새로 고침이 다시 걷지 않게) */
+    /* 이슈 목록 묶음의 「대화에서 고치기」 — `?edit=<id>` 로 왔다. 한 번 고치고 주소에서 뗀다(새로 고침이 다시 걷지 않게) */
     try {
       var u = new URL(window.location.href), eid = u.searchParams.get('edit');
       if (eid && /^\d+$/.test(eid)) {
@@ -381,33 +381,29 @@
     root.tkSched = {edit: edit, drop: drop, fire: fire, menu: fl};
   }
 
-  /* ── 「보내기 전」 묶음 — 「내 요청」(`/requests`, 뿌리 `[data-rq]`) 맨 위와 이슈 화면 세 보기의 그릇(`[data-unsent-box]`) ───────────────
-     `/requests`(판단 16, 빈칸 15):
-     줄(`button.rq-pre`)을 넓은 창은 누르면 오른쪽 판에, 폰은 길게 누르면 시트에 같은 내용(`.rq-predet`)을 옮긴다(폰 짧게 누름은 그
-     이슈 대화로). 판·시트의 [보내는 때 ^] 는 같은 메뉴(지우기 포함)이고, 고르면 서버에 보내고 쪽을 다시 읽는다. 지우기는 10초 되돌리기.
-     이슈 화면(이슈 #20525 판 2): 읽기 판이 없어 폰도 데스크톱도 줄을 누르면 바로 아래 `.rq-predet` 이 그 자리에서 펴지고 접힌다
-     (`aria-expanded`). 그릇은 목록 조각과 함께 갈리니 `bindBox` 가 새 그릇에 다시 붙인다 — 돌려주는 함수가 문서에 건 듣기와 body 로 옮긴
-     메뉴를 걷는다 */
+  /* ── 「보내기 전」 묶음 — 「내 요청」 칩을 켠 이슈 화면 세 보기의 그릇(`[data-unsent-box]`, 이슈 #20525 판 2) ───────────────
+     폰도 데스크톱도 줄(`button.rq-pre`)을 누르면 바로 아래 `.rq-predet` 이 그 자리에서 펴지고 접힌다(`aria-expanded`). [보내는 때 ^] 는
+     말풍선과 같은 메뉴(지우기 포함)이고, 고르면 서버에 보내고 쪽을 다시 읽는다. 지우기는 10초 되돌리기. 그릇은 목록
+     조각과 함께 갈리니 `bindBox` 가 새 그릇에 다시 붙인다 — 돌려주는 함수가 문서에 건 듣기와 body 로 옮긴 메뉴를 걷는다 */
   function bindReq(rq){
     var sec = q1(rq, '.rq-pres');
     if (!sec || sec.tkSched) return null;
     sec.tkSched = true;
-    var inBox = !!(rq.hasAttribute && rq.hasAttribute('data-unsent-box'));
-    var pane = q1(rq, '[data-rq-pane]'), menuEl = q1(sec, '.tk-lpb'), cur = null;
+    var menuEl = q1(sec, '.tk-lpb'), cur = null;
     function tok(){ return rq.getAttribute('data-token') || ''; }
     function url(iid, op){ return base() + '/issues/' + iid + '/sessionchat/keep/' + op; }
     function toast(t, undo, ms){ if (window.esqSwipe && window.esqSwipe.toast) window.esqSwipe.toast(t, undo || null, null, null, ms); }
     function reload(){
-      /* 이슈 화면(이슈 #20525 판 2) — 그새 칩을 껐으면 다시 그릴 묶음이 없고, 쓰던 글이 있으면(「할 일 한 줄」·새 이슈) 새로 읽지 않는다 */
-      if (inBox && !document.querySelector('[data-unsent-box]')) return;
-      if (inBox && writing()) { qa(sec, '.rq-pre').forEach(function(r){ fold(r, false); }); return; }      /* 펴 둔 줄이 30초 갱신을 막지 않게 접는다 */
+      /* 그새 칩을 껐으면 다시 그릴 묶음이 없고, 쓰던 글이 있으면(「할 일 한 줄」·새 이슈) 새로 읽지 않는다 */
+      if (!document.querySelector('[data-unsent-box]')) return;
+      if (writing()) { qa(sec, '.rq-pre').forEach(function(r){ fold(r, false); }); return; }      /* 펴 둔 줄이 30초 갱신을 막지 않게 접는다 */
       flushDels(); try { window.location.reload(); } catch (x) { /* 못 다시 읽는다 */ }
     }
     function writing(){
       return qa(document, 'textarea,input[type=text],input:not([type])').some(function(x){
         return x.offsetParent && x.value.trim() && x.value !== x.defaultValue; });
     }
-    /* 이슈 화면에서 지우기가 끝났다 — 유예 10초 뒤라 사람은 이미 다른 것을 쓰고 있다. 쪽도 목록도 다시 읽지 않고 그 줄만 뗀다. 이미 나갔거나
+    /* 지우기가 끝났다 — 유예 10초 뒤라 사람은 이미 다른 것을 쓰고 있다. 쪽도 목록도 다시 읽지 않고 그 줄만 뗀다. 이미 나갔거나
        없는 글(409 `late`·`gone`)도 떼고, 못 지웠으면 숨긴 줄을 다시 세운다 */
     function dropped(id, res){
       var j = res.j || {}, ok = res.status === 200 && j.ok;
@@ -446,33 +442,22 @@
       var row = document.querySelector('.rq-pre[data-pre="' + id + '"]');
       if (!row) return;
       row.hidden = on;
-      if (inBox && on) fold(row, false);
-    }
-    function show(row){
-      var det = detOf(row);
-      if (!det) return;
-      qa(sec, '.rq-pre').forEach(function(r){ klass(r, 'on', r === row); });
-      var paneOn = !!(pane && pane.offsetParent !== null);       /* 좁은 창은 판이 숨는다(myreq.css) — 그때는 시트 */
-      if ((phoneNow() || !paneOn) && window.esqSheet) { window.esqSheet.open('<div class="rq-predet in" data-iid="' + det.getAttribute('data-iid') + '" data-pre="'
-        + det.getAttribute('data-pre') + '">' + det.innerHTML + '</div>', {label: '보내기 전'}); return; }
-      if (!pane) return;
-      pane.innerHTML = '<div class="rq-predet in" data-iid="' + det.getAttribute('data-iid') + '" data-pre="' + det.getAttribute('data-pre') + '">'
-        + det.innerHTML + '</div>';
+      if (on) fold(row, false);
     }
     function drop(iid, id){
       var key = 't:' + iid + ':' + id;
-      if (!delLater(key, url(iid, 'delete'), {token: tok(), id: id}, function(res){ if (res) inBox ? dropped(id, res) : done(res, ''); })) return;
+      if (!delLater(key, url(iid, 'delete'), {token: tok(), id: id}, function(res){ if (res) dropped(id, res); })) return;
       hide(id, true);
       toast(T.deleted, function(){
         if (!undoDel(key)) { toast(T.gone, null, 2000); return; }
         hide(id, false);
       }, undoMs());
     }
-    /* 다른 곳으로 가는 링크(대화에서 고치기 등)는 가기 전에 유예 중인 지우기를 보낸다. 이슈 화면은 묶음 안 링크만 — 목록 행도 링크인데
+    /* 다른 곳으로 가는 링크(대화에서 고치기 등)는 가기 전에 유예 중인 지우기를 보낸다. 묶음 안 링크만 본다 — 목록 행도 링크인데
        누르면 쪽을 안 떠나고 동작 판이 열린다(떠날 때는 `pagehide` 가 보낸다) */
     function leaving(e){
       var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-      if (a && !e.defaultPrevented && (!inBox || rq.contains(a))) flushDels();
+      if (a && !e.defaultPrevented && rq.contains(a)) flushDels();
     }
     document.addEventListener('click', leaving, true);
     function pick(w, x){
@@ -480,9 +465,9 @@
       if (!c) return;
       if (w === 'delete') { drop(c.iid, c.id); return; }
       if (w === 'now') { postForm(url(c.iid, 'send'), {token: tok(), id: c.id}).then(function(res){
-        /* 이슈 화면은 나간 글의 줄만 뗀다 — 예약으로 남은 글(계정 한도)은 아래 새로 고침이 다시 그린다 */
-        if (inBox && over(res)) { dropped(c.id, res); return; }
-        if (inBox && res.status === 200 && res.j && res.j.ok && res.j.state !== 'sched') { toast(okText('send', res.j), null, 1500); unlist(c.id); return; }
+        /* 나간 글의 줄만 뗀다 — 예약으로 남은 글(계정 한도)은 아래 새로 고침이 다시 그린다 */
+        if (over(res)) { dropped(c.id, res); return; }
+        if (res.status === 200 && res.j && res.j.ok && res.j.state !== 'sched') { toast(okText('send', res.j), null, 1500); unlist(c.id); return; }
         done(res, okText('send', res.j));
       }); return; }
       var due = w === 'kept' ? '' : w === 'at' ? pickedDue(menuEl) : x.getAttribute('data-due');
@@ -508,21 +493,9 @@
       if (menuEl && menuEl.parentNode === document.body) menuEl.remove();
     }
     qa(sec, '.rq-pre').forEach(function(row){
-      if (inBox) {
-        fold(row, false);
-        if (pendDel['t:' + row.getAttribute('data-iid') + ':' + row.getAttribute('data-pre')]) row.hidden = true;
-        row.addEventListener('click', function(){ fold(row, row.getAttribute('aria-expanded') !== 'true'); });
-        return;
-      }
-      var held = false, F = feel();
-      if (F && F.press) F.press(row, {onStart: function(){ held = false; }, onFire: function(){ if (!phoneNow()) return; held = true; if (F.buzz) F.buzz(); show(row); },
-                                     onCancel: function(){}});
-      row.addEventListener('click', function(e){
-        if (held) { held = false; e.preventDefault(); return; }
-        if (phoneNow()) { flushDels(); window.location.href = base() + '/issues/' + row.getAttribute('data-iid') + '/talk'; return; }
-        show(row);
-      });
-      row.addEventListener('contextmenu', function(e){ if (phoneNow()) e.preventDefault(); });
+      fold(row, false);
+      if (pendDel['t:' + row.getAttribute('data-iid') + ':' + row.getAttribute('data-pre')]) row.hidden = true;
+      row.addEventListener('click', function(){ fold(row, row.getAttribute('aria-expanded') !== 'true'); });
     });
     return off;
   }
@@ -540,8 +513,6 @@
   function boot(){
     var r = document.getElementById('sessionchat');
     if (r) bindTalk(r);
-    var q = document.querySelector('[data-rq]');
-    if (q) bindReq(q);
     window.WDTalkSched.bindBox = bindBox;
     bindBox();
     document.addEventListener('wf:swapped', bindBox);

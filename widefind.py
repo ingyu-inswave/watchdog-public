@@ -1,6 +1,6 @@
 """이슈 목록 거르기 칸을 내 글로 넓힌다(이슈 #20525) — 칸에 친 낱말이 내가 보낸 글·결정에 친 글에 들었으면 그 글이 간 이슈도 맞는다.
 
-**읽기만 한다 · 화면 글 없음 · 모집단은 `myreq.load` 와 같다.** 트래커를 쓰지 않고 검색 색인도 짓거나 고치지 않는다. 모집단은 보낸 글
+**읽기만 한다 · 화면 글 없음.** 트래커를 쓰지 않고 검색 색인도 짓거나 고치지 않는다. 모집단은 보낸 글
 (거두거나 보내기 전 글이 아니고, 다시 보낸 글이면 새 행만)과 사람이 친 결정 답(`myreq.typed_answer`)이다. 번호꼴 낱말은 글을 보지 않는다.
 글이 가리키는 이슈는 ① 글이 간 이슈 ② 그 글(짝 값)로 만든 이슈 ③ 그 글을 짝 값으로 단 로그의 이슈 — 각각 인계 사슬의 끝까지.
 그리기(이스케이프)는 부르는 쪽 몫이다."""
@@ -14,7 +14,7 @@ import tracker
 
 SAID_CUT = 90                                    # 맞은 문장 한 줄의 글자 상한(앞뒤 `…` 는 따로)
 _IN_CHUNK = 500                                  # IN (...) 한 번에 싣는 수
-_SPLIT = re.compile(r"(?<=[.?!])\s+|\n+")        # `myreq.best_sentence` 와 같은 문장 나눔
+_SPLIT = re.compile(r"(?<=[.?!])\s+|\n+")        # 문장 나눔
 
 # 본문 층(계획이 정한 것 3·5) — 이 상수들은 부를 때마다 읽는다(시험이 바꾼다)
 BODY_CAP = 20                                    # 층에 서는 이슈 수 상한
@@ -162,12 +162,11 @@ def _reach(conn, items):
             logged.setdefault(r["src_mid"], set()).add(r["issue_id"])
     targets = {k: {i} | made.get(m, set()) | logged.get(m, set()) for k, (i, m) in items.items()}
     raw = _chain_raw(conn, set().union(*targets.values()))
-    import myreq_stage                                   # 늦은 import — myreq_stage 가 이 모듈 쪽을 싣지 않게
     out = {}
     for k, ts in targets.items():
         ids = set()
         for i in ts:
-            ids |= {i, myreq_stage.chain_path(raw, i)[-1]}
+            ids |= {i, myreq.chain_path(raw, i)[-1]}
         out[k] = ids
     return out
 
@@ -216,7 +215,7 @@ def load_asked(conn):
 
 
 def _chain_raw(conn, ids):
-    """`myreq_stage.chain_path` 가 읽는 꼴 — `ids` 와 그 후속(`parent_id` 사슬) 이슈. 뷰(`issue_task`)로 읽는다."""
+    """`myreq.chain_path` 가 읽는 꼴 — `ids` 와 그 후속(`parent_id` 사슬) 이슈. 뷰(`issue_task`)로 읽는다."""
     cols = "SELECT id, state, end_kind, created, parent_id FROM issue_task WHERE "
     issues, children = {}, {}
     rows = _in(conn, cols + "id IN ({ids})", ids)

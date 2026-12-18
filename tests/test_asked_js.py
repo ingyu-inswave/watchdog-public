@@ -329,17 +329,20 @@ def test_bundle_row_opens_in_place_and_binds_again_after_a_swap(view, tmp_path, 
         assert "asked=1" in r["after"]["url"] and r["after"]["chip"] and r["after"]["box"] and r["wide"] <= 0, w
 
 
-def test_deleted_bundle_row_stays_hidden_across_a_swap_and_undo_brings_it_back(tmp_path, seed):  # noqa: F811
+@pytest.mark.parametrize("phone", [False, True])
+def test_deleted_bundle_row_stays_hidden_across_a_swap_and_undo_brings_it_back(phone, tmp_path, seed):  # noqa: F811
+    """폰은 메뉴가 바닥에 붙는다 — 하단 탭에 가리면 끝 줄 「지우기」가 안 눌린다(이슈 #20558)."""
     _unsent(seed["a"])
     got = _browse(tmp_path, _ROW + r"""
-      const { page, net } = await open('/issues?asked=1');
-      await page.click('.rq-pre'); await page.click('.rq-predet [data-pact=when]'); await wait(300);
-      await page.click('.tk-lpb [data-when=delete]'); await wait(300);
+      const { page, net } = await open('/issues?asked=1', I.phone ? 390 : 1280, I.phone ? PHONE : {});
+      const hit = (s) => I.phone ? page.tap(s, { timeout: 5000 }) : page.click(s, { timeout: 5000 });
+      await hit('.rq-pre'); await hit('.rq-predet [data-pact=when]'); await wait(300);
+      await hit('.tk-lpb [data-when=delete]'); await wait(300);
       const seen = () => page.evaluate(() => [...document.querySelectorAll('.rq-pre,.rq-predet')].map((x) => !!x.offsetParent));
       out.gone = await seen();
       out.soft = await page.evaluate(() => window._wfRefreshSoft()); out.swapped = await seen();
-      await page.click('.toast button'); await wait(200); out.undo = await seen(); out.posts = net.posts;
-    """)
+      await hit('.toast button'); await wait(200); out.undo = await seen(); out.posts = net.posts;
+    """, {"phone": phone})
     assert got == {"gone": [False, False], "soft": True, "swapped": [False, False], "undo": [True, False], "posts": []}
 
 

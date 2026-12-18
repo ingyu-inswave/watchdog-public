@@ -131,7 +131,7 @@ def sock(tmp_path):
     reg = tmp_path / "sessions"
     reg.mkdir(exist_ok=True)
     (reg / "4242.json").write_text(json.dumps(
-        {"sessionId": sd.SID, "pid": 4242, "messagingSocketPath": path,
+        {"sessionId": sd.SID, "pid": os.getpid(), "messagingSocketPath": path,
          "status": "idle", "cwd": "/tmp", "name": "t"}))
     try:
         yield got

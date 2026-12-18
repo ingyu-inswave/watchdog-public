@@ -149,7 +149,7 @@ def test_via_marker_only_for_scheduler_sent_rows():
     assert "09:00 예약 발송" in html
 
 
-# ── 「내 요청」 ─────────────────────────────────────────────────────────────────────────────────────────────
+# ── 보내기 전 묶음 ─────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_unsent_group_absent_with_no_rows_and_lists_rows():
     assert cv.unsent_html([], AM) == ""
@@ -161,22 +161,6 @@ def test_unsent_group_absent_with_no_rows_and_lists_rows():
     assert '<span class="rq-pl">첫 줄</span>' in h and cv.RECV_LINE in h
     assert f'href="{ui.base()}/issues/42/talk?edit=1"' in h and "대화에서 고치기" in h
     assert 'data-kind="pre"' in h and "tk-lpb" in h
-
-
-def test_requests_page_draws_the_group_only_with_rows(monkeypatch):
-    import myreq_view
-    monkeypatch.setattr(myreq_view, "_views", lambda conn, now, text: ("", ""))
-    page = myreq_view.render_page("tok", {})
-    assert '<section class="rq-pres"' not in page and ui.TALKSCHED_JS not in page
-    conn = tracker.connect()
-    iid = tracker.create(conn, "보낼 글 있는 이슈", size="S")
-    tracker.add_session_chat(conn, iid, "", "mm1", "socket", "아침에 볼 글", "", state="kept")
-    conn.commit()
-    conn.close()
-    page = myreq_view.render_page("tok", {})
-    assert '<section class="rq-pres"' in page and f"#{iid} 에 보낼 글" in page and ui.TALKSCHED_JS in page
-    assert page.index("rq-pres") < page.index('data-rq-view="sent"')
-    assert '<section class="rq-pres"' not in myreq_view.render_page("tok", {"q": ["아침"]})     # 찾기 중에는 안 그린다
 
 
 # ── 대화 면 조각·페이지 ──────────────────────────────────────────────────────────────────────────────────────

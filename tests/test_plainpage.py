@@ -13,7 +13,7 @@ import repos
 import tracker
 import ui
 from helpers import LiveConsole
-from test_plainlist import _ask, _at, _chat, _quiet  # noqa: F401 — `_quiet` 는 autouse 픽스처다
+from test_plainlist import _ask, _at, _chat, _quiet, _out_memory, _outside  # noqa: F401 — `_quiet`·`_out_memory` 는 autouse 픽스처다
 
 PHONE = {"Sec-CH-UA-Mobile": "?1"}
 
@@ -299,3 +299,81 @@ def test_markup_is_balanced(conn):
         p = P()
         p.feed(html)
         assert p.st == []
+
+
+# ── 관제소 밖에서 연 세션(판 2) ─────────────────────────────────────────────
+
+@pytest.fixture
+def no_registry(monkeypatch):
+    import sessguard
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [])
+
+
+def _sid_tag(html, sid):
+    m = re.search(rf'<a class="pc-row[^>]*data-sid="{sid}"[^>]*>', html)
+    return m.group(0) if m else ""
+
+
+def test_row_without_a_number_links_to_the_open_address_and_carries_the_session(conn, no_registry):
+    sid = _outside("터미널에서 친 글", at=_at(hours=1))
+    st, _h, body = _get("/talk")
+    tag = _sid_tag(body, sid)
+    assert st == 200 and tag
+    assert f'href="/talk?open={sid}"' in tag and "data-id" not in tag and "aria-current" not in tag
+    assert 'data-out="밖에서 시작"' in tag and 'data-state=""' in tag and "data-can-archive" not in tag and "data-pinned" not in tag
+    row = body[body.index(tag):]
+    row = row[:row.index("</a>")]
+    assert 'class="pc-ic' in row and ">terminal<" in row and "밖에서 시작 · 나: 터미널에서 친 글" in row
+
+
+def test_row_that_is_selected_is_not_confused_with_the_row_without_a_number(conn, no_registry):
+    iid, _ = _chat(conn)
+    sid = _outside(at=_at(hours=3))
+    _st, _h, body = _get(f"/talk/{iid}")
+    assert 'aria-current="true"' in _row_tag(body, iid) and "aria-current" not in _sid_tag(body, sid)
+    assert 'data-open="/talk/open"' in body and 'id="pc-nope"' in body
+
+
+def test_numbered_outside_row_shows_the_mark_and_keeps_its_number(conn, no_registry):
+    import plainoutside
+    sid = _outside(at=_at(hours=1), say="답이다")
+    iid = plainoutside.adopt(conn, sid, lambda: [], plainlist.dt.datetime.now())
+    _st, _h, body = _get("/talk")
+    tag = _row_tag(body, iid)
+    assert tag and "data-sid" not in tag and 'data-out="밖에서 시작"' in tag
+
+
+def test_live_terminal_word_is_on_the_row_that_is_open_in_a_terminal(conn, monkeypatch):
+    import sessguard
+    sid = _outside(at=_at(hours=1))
+    monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: [{"sid": sid, "bg": sid[:8], "kind": "interactive", "status": "idle", "spare": False}])
+    _st, _h, body = _get("/talk")
+    assert 'data-out="터미널에도 켜져 있음"' in _sid_tag(body, sid)
+
+
+def test_open_address_only_asks_and_never_makes_a_conversation(conn, no_registry):
+    sid = _outside(at=_at(hours=1))
+    st, _h, body = _get(f"/talk?open={sid}")
+    assert st == 200 and conn.execute("SELECT COUNT(*) FROM plain_chat").fetchone()[0] == 0
+    form = re.search(r'<form class="pc-open"[^>]*>.*?</form>', body, re.S).group(0)
+    assert 'method="post"' in form and 'action="/talk/open"' in form and f'name="sid" value="{sid}"' in form and 'name="token"' in form
+    assert "이 세션을 대화로 연다" in form and "대화로 열기" in form
+    assert conn.execute("SELECT COUNT(*) FROM plain_chat").fetchone()[0] == 0
+
+
+def test_open_address_says_so_when_the_session_cannot_be_opened(conn, no_registry):
+    gone = "aaaaaaaa-1111-4222-8333-944455556666"
+    _st, _h, body = _get(f"/talk?open={gone}")
+    assert "대화로 열 수 없는 세션이다" in body and 'class="pc-open"' not in body
+    _st, _h, body = _get("/talk?open=../etc")
+    assert 'class="pc-open"' not in body and "대화로 열 수 없는" not in body                                              # 세션 번호 꼴이 아니면 쪽지가 없다
+
+
+def test_form_post_from_that_note_opens_the_conversation_without_a_script(conn, no_registry):
+    import auth
+    sid = _outside(at=_at(hours=1))
+    with LiveConsole() as lc:
+        st, h, _b = lc.request("POST", "/talk/open", {"Accept": "text/html", "Content-Type": "application/x-www-form-urlencoded"},
+                               body=f"token={auth.page_token()}&sid={sid}".encode())
+    assert st == 303 and re.fullmatch(r"/talk/\d+", h["location"])
+    assert conn.execute("SELECT COUNT(*) FROM plain_chat WHERE nonce=?", (f"out:{sid}",)).fetchone()[0] == 1

@@ -135,7 +135,7 @@ def test_no_screen_has_the_scope_line():
     """`ui.SUBNAV` 와 플러그인 경로를 돌며 줄이 어디에도 없음을 단언한다 — 곳곳에 떠서 자리만 차지한다는 사람 말(마크 #20478)로 모든 화면에서 걷었다.
     `/gitbench` 의 「이 화면의 저장소는 여기서 고른다」 글도 같다."""
     paths = {p for items in ui.SUBNAV.values() for p, _l, _i in items} | _plugin_paths()
-    paths |= {"/infra/check", "/sessions", "/search", "/requests", "/batch", "/keys", "/new-screen-nobody-listed",
+    paths |= {"/infra/check", "/sessions", "/search", "/batch", "/keys", "/new-screen-nobody-listed",
               "/issues", "/decisions", "/merge", "/rules", "/skyline"}
     for path in sorted(paths):
         html = _page(path, scope_key="claude")

@@ -825,6 +825,7 @@ ABSORBED_EXPECTED = {
     "/roadmap": "/issues",   # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
     "/ai/usage": "/usage",   # 옛 사용량 화면 → 토큰 사용량(#20436 판 3)
     "/today": "/issues",     # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다. 「지금」도 이슈로(#20145 판 2)
+    "/requests": "/issues?asked=1",   # 내 요청 화면 → 이슈 목록의 「내 요청」 칩(#20558). 찾던 글 `q` 는 `absorbed_dest` 가 잇는다
 }
 
 
@@ -876,7 +877,11 @@ def test_live_get_absorbed_paths_redirect(monkeypatch):
      "/assist/chat?space=spaces/A&label=%EC%8B%9C&msg=spaces/A/messages/1&at=2026-12-04T10%3A00%3A00%2B09%3A00"),
     ("/recent", "p=30&n=100", "/issues?view=made&order=done"),
     ("/ai", "q=x", "/issues"),
-    ("/roadmap", "off=4", "/issues")])
+    ("/roadmap", "off=4", "/issues"),
+    ("/requests", "view=res", "/issues?asked=1"),
+    ("/requests", "q=", "/issues?asked=1"),
+    ("/requests", "q=+", "/issues?asked=1"),
+    ("/requests", "view=sent&q=%EB%A9%94%EB%89%B4+a%26b", "/issues?asked=1&q=%EB%A9%94%EB%89%B4+a%26b")])
 def test_absorbed_dest(path, query, want):
     """방을 가리키는 옛 채팅 주소는 질의를 한 글자도 안 바꾸고 방 화면으로 간다 — 다시 인코딩하면
     KST 오프셋의 `+` 가 공백으로 뭉개진다(`plugins/google/chat.py` 의 `_q`). 그 밖은 표 값 그대로다."""
@@ -889,6 +894,19 @@ def test_live_old_chat_room_address_keeps_its_query(monkeypatch):
     with LiveConsole() as live:
         assert live.get_raw("/chat?space=spaces/A&label=x")[:2] == (302, "/assist/chat?space=spaces/A&label=x")
         assert live.get_raw("/chat")[:2] == (302, "/assist")
+
+
+def test_live_old_requests_address_opens_the_asked_list(monkeypatch):
+    """내 요청 화면(#20558) — 칸 모드(`wdslot=1`)와 패널(`chrome=0`) 표시를 잇고, 화면만 부르던 조각 둘은 없는 주소다."""
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    with LiveConsole() as live:
+        assert live.get_raw("/requests?q=x")[:2] == (302, "/issues?asked=1&q=x")
+        assert live.get_raw("/requests?wdslot=1")[:2] == (302, "/issues?asked=1&wdslot=1")
+        assert live.get_raw("/requests?chrome=0")[:2] == (302, "/issues?asked=1&chrome=0")
+        assert live.get("/requests/rows")[0] == 404 and live.get("/requests/item?key=u:1")[0] == 404
+        code, body = live.get("/issues?asked=1")
+        assert code == 200 and 'data-asked="1"' in body and 'href="/requests"' not in body
 
 
 def test_live_ai_session_detail_not_redirected(monkeypatch):

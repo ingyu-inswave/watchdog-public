@@ -505,10 +505,10 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
     셸도 tilde 확장을 한다). 그래서 wrapper 는 절대경로를 수신한다.
 
     extra_env(이슈 #1159, 열린 결정 2): 세션 env 사전. 주면 열 번째 자리
-    b64env(JSON 객체의 base64)를 더하고 wrapper 가 bg 갈래 `--settings` 의
-    `env` 칸으로 합친다. None(기본)이면 자리를 안 붙여 argv 가 지금과 같다 —
-    실행기 데몬만 준다(제 트리의 wrapper 를 쓴다). resume 은 저장된 옵션으로
-    깨므로 env 를 받지 않는다 — 둘을 함께 주면 ValueError."""
+    b64env(JSON 객체의 base64)를 더하고 wrapper 가 `--settings` 의 `env` 칸으로 합친다(빈 사전이면 칸 없이
+    `--settings` 만 간다). None(기본)이면 자리를 안 붙여 argv 가 지금과 같다.
+    **resume 과 함께 주는 것은 저장된 옵션이 없는 세션의 첫 이어 띄우기에만이다**(이슈 #20544 — 관제소 밖 터미널
+    세션, 실측: 같은 번호로 이어진다). 저장된 옵션이 있는 세션에 주면 그 플래그가 이겨 사본이 뜬다."""
     if model not in (None, "", "-") and model not in MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
     if effort is not None and effort not in EFFORT_LEVELS:
@@ -521,8 +521,6 @@ def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
         raise ValueError(f"resume 대상이 전체 세션 UUID 꼴이 아니다: {resume!r}")
     if resume is not None and not RESUME_CWD_RE.match(cwd):
         raise ValueError(f"resume cwd 가 안전한 절대경로 꼴이 아니다: {cwd!r}")
-    if extra_env is not None and resume is not None:
-        raise ValueError("resume 은 세션 env 를 받지 않는다")
     if extra_env is not None and not (isinstance(extra_env, dict) and all(
             isinstance(k, str) and isinstance(v, str) for k, v in extra_env.items())):
         raise ValueError(f"세션 env 는 글→글 사전이다: {extra_env!r}")

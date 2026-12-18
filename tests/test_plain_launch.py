@@ -598,6 +598,7 @@ def test_settings(conn):
         "chat.start_dir": ("새 대화의 폴더", "scope", ["보고 있는 저장소", "마지막에 쓴 폴더", "저장소 없음"]),
         "chat.model": ("새 대화의 모델", "", [same, *claude_run.MODELS]),
         "chat.effort": ("새 대화의 effort", "", [same, *claude_run.EFFORT_LEVELS]),
+        "chat.outside": ("관제소 밖에서 연 세션", "both", ["함께 보인다", "터미널만 보인다", "보이지 않는다"]),
         "chat.promote_hint": ("코드를 고치기 시작하면 이슈로 바꾸기 권하기", "1", ["권한다", "권하지 않는다"]),
         "chat.answer_push": ("안 보고 있을 때 온 답의 폰 알림", "1", ["보낸다", "보내지 않는다"]),
         "chat.phone_slot": ("폰 하단 오른쪽 끝 단추", "secretary", ["조수", "대화"])}

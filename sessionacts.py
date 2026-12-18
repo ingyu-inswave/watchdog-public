@@ -255,7 +255,8 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         if sessionctl.killing(tracker.session_ctls(conn, sid), reg_row):
             return 409, {"error": KILLING}
         flags = claude_run.respawn_opts(bg)
-        if flags is None:                      # 저장 옵션이 없다 — 터미널에서 연 세션이다. 끄기 전에 거절한다
+        # 저장 옵션이 없으면 터미널에서 연 세션이다. 옵션이 있어도 지금 터미널에 켜져 있으면 바꾸려고 끌 수 없다(이슈 #20544)
+        if flags is None or sessguard.in_terminal(reg_row):
             return 409, {"error": TERMINAL, "terminal": True}
         live = bool(reg_row)
         status = reg_row.get("status") or ""

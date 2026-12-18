@@ -92,7 +92,7 @@ def test_off_never_reads_my_messages_and_leaves_no_mark(view, seed, monkeypatch)
     monkeypatch.setattr(widefind, "load_asked", boom)
     _unsent(seed["a"])
     for h in (body(view, asked=False), page(view, asked=False), body(view, q="가나", asked=False)):
-        shown = re.sub(r"<(script|style)>.*?</\1>", "", h, flags=re.S)
+        shown = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", h, flags=re.S)
         assert "asked=1" not in shown and "data-asked" not in shown and "data-unsent-box" not in shown
     h = body(view, asked=False)
     assert {seed["a"], seed["x"]} <= keys(h) and "data-asked" not in root_tag(view, h) and "data-wd-total" not in root_tag(view, h)
@@ -381,8 +381,8 @@ def test_unsent_box_ignores_repo_scope_and_survives_a_broken_read(seed, monkeypa
     _unsent(seed["x"])
     monkeypatch.setattr(ui, "shown_scope", lambda: "zzz")
     assert "보내기 전 1" in body("made")
-    import myreq_view
-    monkeypatch.setattr(myreq_view, "unsent_html", lambda *a: 1 / 0)
+    import chatsched_view
+    monkeypatch.setattr(chatsched_view, "unsent_html", lambda *a: 1 / 0)
     assert "<div data-unsent-box" not in body("made")
 
 
@@ -391,19 +391,11 @@ def test_made_chunk_has_no_unsent_box(seed, monkeypatch):
     assert "data-unsent-box" not in mv.render_rows({"asked": ["1"], "offset": ["2"]})[1]
 
 
-def test_bundle_css_resolves_its_sizes_without_the_requests_root():
-    css, req = ui.UNSENT_CSS, ui.MYREQ_CSS
+def test_bundle_css_sets_every_size_it_uses():
+    css = ui.UNSENT_CSS
     box = re.search(r"\[data-unsent-box\]\{(.*?)\}", css, re.S).group(1)
-    root = re.search(r"^\.rq\{(.*?)\}", req, re.S | re.M).group(1)
-    val = lambda s, k: re.search(re.escape(k) + r":([^;]+);", s).group(1)
     used = set(re.findall(r"var\((--rq-[a-z]+)", css))
-    assert used == {"--rq-row", "--rq-ctl", "--rq-sel"}
-    assert all(val(box, k) == val(root, k) for k in used)                # 두 자리의 값이 갈리지 않는다
-    for sel in (".rq-pres{", ".rq-pre{", ".rq-predet", ".rq-btn{", ".rq-dh{", ".rq-ic{", ".rq-no{"):
-        assert "\n" + sel in css and "\n" + sel not in req
-    import myreq_view
-    h = myreq_view.render_page("T", {})
-    assert h.index(req) < h.index(css)                                   # 옮기기 전 차례 그대로 — 묶음 규칙이 뒤다
+    assert used == {"--rq-row", "--rq-ctl", "--rq-sel"} and all(k + ":" in box for k in used)
 
 
 # ── 주소 갈래(console) ─────────────────────────────────────────────────────────────────────────────

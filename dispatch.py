@@ -12,6 +12,7 @@ import config
 import ops
 import peersock
 import prompt_pieces
+import transcript
 import work
 
 
@@ -100,6 +101,9 @@ def tmux_sessions():
     return claude_run.parse_tmux_ls(p.stdout)
 
 
+TERMINAL_KEEP = "터미널에서 연 세션이라 여기서 끄지 않는다"
+
+
 def stop_session(bg_id):
     """세션 종료. (멈췄나, 출력요약). 일 종류 `stop` 으로 `work` 를 지난다(이슈 #1153) — 몸통은
     `_stop_now`."""
@@ -110,7 +114,16 @@ def _stop_now(bg_id):
     """`stop_session` 의 몸통. (멈췄나, 출력요약).
 
     `claude stop` 은 **없는 id 에도 rc=0** 이고 "No job matching …" 을 낸다
-    (실측) — rc 만 보면 안 멈춘 것을 멈췄다고 말한다. 출력까지 봐야 판정이다."""
+    (실측) — rc 만 보면 안 멈춘 것을 멈췄다고 말한다. 출력까지 봐야 판정이다.
+
+    **사람 터미널에 켜져 있는 세션은 끄지 않는다**(이슈 #20544). 화면의 끄기, 자동 정리, 이어달리기가 모두 이 자리를 지나므로 마지막
+    막이를 여기 둔다. 등록부를 못 읽으면 터미널인지 모르니 끄지 않는다 — 나중에 다시 끄는 쪽이 싸다."""
+    import sessguard            # 함수 안 — sessguard 가 이 모듈을 싣는다
+    try:
+        if sessguard.terminal_bg(bg_id):
+            return False, TERMINAL_KEEP
+    except sessguard.RegistryError as e:
+        return False, f"세션 등록부를 못 읽어 끄지 않았다 — {e}"
     p = subprocess.run(claude_run.stop_argv(bg_id), capture_output=True,
                        text=True, timeout=15)
     out = ((p.stdout or "") + (p.stderr or "")).strip()[:200]
@@ -256,11 +269,18 @@ def resume_claude(session_id, prompt, cwd, *, issue_id=None):
     return res
 
 
+def _job_dir_exists(id8):
+    """그 id8 의 잡 폴더가 `jobs/` 나 보관 자리에 있나 — 있으면 CLI 가 저장한 옵션이 있는 세션이다."""
+    path = claude_run.job_path(id8, "state.json")
+    return bool(path) and os.path.isdir(os.path.dirname(path))
+
+
 def _resume_now(session_id, prompt, cwd):
     """`resume_claude` 의 몸통 — 멈춘 세션 이어 띄우기(이슈 #746 P23 — 스파이크 Task 3 (g) 실측). (ok, 출력요약).
 
     `run_claude` 과 같은 발사 경로(`build_argv` → ssh → subexec-claude-run)를
-    타지만 인자는 `resume=session_id`·`cwd` 뿐이다 — model·effort·perm_mode·
+    타지만 인자는 `resume=session_id`·`cwd` 뿐이다(예외 하나 — 기록은 있고 잡 폴더가 없는 세션의 첫 이어 띄우기는
+    `extra_env` 도 준다, 아래 본문) — model·effort·perm_mode·
     skip_perms 는 **일부러 안 준다**: 스파이크가 3번 재서 확인했다 — 짧은 8자
     id 는 대화형 "Resume session" 선택 창에서 영영 멈추고, 거기에 아무 플래그든
     하나만 더 있어도(`--dangerously-skip-permissions` 단독조차) 저장된 옵션
@@ -290,10 +310,10 @@ def _resume_now(session_id, prompt, cwd):
     프롬프트를 든 **새** 세션을 rc=0 으로 띄운다(woke 줄이 안 나온다). 그
     rc=0 을 성공으로 접으면(옛 폴백이 그랬다) 원장엔 엉뚱한 id 가 남고 우편은
     옛 세션 밑에 멈춰 있고, 그 새 세션은 받지도 못할 우편을 가리키는 프롬프트를
-    쥔 채 떠돈다. 그래서 **성공은 `parse_woke_id(stdout+stderr) == session_id
-    [:8]` 하나뿐**이다(두 스트림을 합쳐서, 자르지 않고 찾는다 — CLI 가 그 줄을
-    어느 쪽에 낼지는 계약이 아니다). 그 등식이 거짓이면 전부 실패고, 출력에
-    `parse_bg_id` 가 잡는 `backgrounded · <id> · …` 줄(옛 사본이 띄운 그 고아
+    쥔 채 떠돈다. 그래서 **성공은 둘뿐이다**(두 스트림을 합쳐서, 자르지 않고 찾는다 — CLI 가 그 줄을 어느 쪽에 낼지는
+    계약이 아니다): `parse_woke_id(stdout+stderr) == session_id[:8]` 이거나, 그 줄이 없고 `parse_bg_id` 가 같은 id8 인
+    것(끝난 터미널 세션은 「woke session」 없이 `backgrounded · <같은 id8>` 만 낸다, 이슈 #20544 실측 F6). 번호가
+    다르면 전부 실패고, 출력에 `parse_bg_id` 가 잡는 `backgrounded · <id> · …` 줄(옛 사본이 띄운 그 고아
     세션)이 있으면 그 id 를 돌려줘 기록 몫이 `_record_bg_id(id, "resume-stray")` 로
     원장에 남겨 자동 정리가 거둬 가게 한다 — **여기서 그 세션을 멈추지는 않는다**(정리
     정책은 sweep 몫이다).
@@ -301,10 +321,14 @@ def _resume_now(session_id, prompt, cwd):
     `(ok, 출력요약, 깨운 id8, 고아 id8)` 을 돌려준다 — 뒤 둘은 성공일 때 `woke`, 고아가
     떴을 때 `stray` 이고 나머지는 빈 값이다. DB 를 열지 않는다 — 원장 기록은 기록 몫 `_rec_resume` 이
     한다(이슈 #1159)."""
-    argv, _name = claude_run.build_argv(prompt, int(time.time()), cwd=cwd, resume=session_id)
     # 보관 자리로 옮긴 잡이면 되돌린다(이슈 #2134) — `--resume` 은 `jobs/<id8>` 의 저장된 잡 상태를 읽는다. 없으면 새 id 의
     # 사본이 뜬다. 앞 조회(`coord`·`sessionchat`·`/code`)가 이미 되돌렸어도 한 번 더 — 이어 띄우기의 마지막 길목이다.
     claude_run.unarchive(session_id[:8])
+    # 설정은 저장된 옵션이 없는 세션의 첫 이어 띄우기에만 싣는다(이슈 #20544 — 관제소 밖 터미널 세션). 있는 세션에
+    # 플래그를 주면 사본이 뜬다. 그래서 되돌린 **뒤에** 잡 폴더(`jobs/`·보관 자리)를 본다 — 보관에서 막 나온 세션은 있는 쪽이다.
+    first = bool(transcript.path_for(session_id)) and not _job_dir_exists(session_id[:8])
+    argv, _name = claude_run.build_argv(prompt, int(time.time()), cwd=cwd, resume=session_id,
+                                        extra_env=(instance_env() or {}) if first else None)
     p = subprocess.run(argv, capture_output=True, text=True, timeout=20)
     out = ((p.stdout or "") + (p.stderr or "")).strip()
     if p.returncode != 0:
@@ -318,6 +342,8 @@ def _resume_now(session_id, prompt, cwd):
         return (True, out[:200], woke, "")
     head = out[:200]
     stray = claude_run.parse_bg_id(out)
+    if not woke and stray == want:        # 끝난 터미널 세션: 「woke session」 줄 없이 같은 번호의 `backgrounded` 만 난다
+        return (True, head, want, "")
     if stray:
         msg = (f"「woke session {want}」 확인 줄이 없다 — ~/bin/subexec-claude-run "
                f"이 옛 사본일 수 있다(대신 고아 세션 {stray} 이 떴다): {head}")

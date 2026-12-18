@@ -152,7 +152,7 @@ def closest(el, parsed):
 LINES = [
     ("셸 머리", "body > .top"), ("대화 머리", ".sc.talk > header.hd"), ("셸 칸 줄", ".deskbar, #desk-strip, #desk-sec"),
     ("이슈 도구 줄", ".wf-bar"), ("이슈 칩", ".iss-list > .chips"), ("이슈 칩 접기", "details.chipfold"), ("내가 만든 거르기", ".mv-f"),
-    ("이슈 상세 손잡이", ".id-hrow"), ("내 요청", ".rq-tools"), ("맡길 거리", ".dlg-head"), ("대시보드", ".db-top"),
+    ("이슈 상세 손잡이", ".id-hrow"), ("맡길 거리", ".dlg-head"), ("대시보드", ".db-top"),
     ("코드 받기", ".lfetch"), ("코드 찾기", ".lfindcard"), ("문서", ".dh"), ("문서 부제", ".dh-sub"), ("회의록", ".mt-bar"),
     ("세션 거르기", ".fbox-bar"), ("알림 칩", ".nchips"), ("알림 모두 읽음", '.card > form[action$="/notifications/read"]'), ("일정", ".ctool"), ("일정 칩", ".fchips"),
     ("간트", ".card-head .ztools"), ("DB 머리", ".dbb-head"), ("DB 연결 줄", ".dbb-tbar"), ("DB 탭", ".dbb-tabs"),
@@ -261,7 +261,7 @@ _SCREENS = {}                  # {이름: HTML} — 처음 시험이 한 번 짓
 
 # 그물이 보는 화면 — 결정서 2.4절의 목록(`/decisions`·`/merge`·`/batch` 는 지금 「든다」 줄의 단추가 없어도 단추가 서면 잡히게 남긴다).
 # 열쇠는 요청 경로다(이슈 번호는 N). 뒤 둘은 라우트를 안 지나는 렌더다.
-SCREENS = ["/issues", "/issues?view=list", "/issues?view=made", "/issues/N", "/issues/N/talk", "/secretary", "/decisions", "/requests", "/talk",
+SCREENS = ["/issues", "/issues?view=list", "/issues?view=made", "/issues/N", "/issues/N/talk", "/secretary", "/decisions", "/talk",
            "/merge", "/code", "/plan", "/plan?view=gantt", "/delegate", "/notifications", "/dashboard", "/batch", "/sessions", "/keys",
            "/search?q=tip", "/docs", "/meetings", "/dbbench", "/gitbench", "/infra",
            "/dashboard?chrome=0", "/issues/N/talk?chrome=0",       # 따로 창 문서 — 머리의 「다시 붙이기」(`.topdock`·`.tk-dock`)가 선다
@@ -325,7 +325,7 @@ def test_net_sees_the_known_lines(screens):
     for name, markup in screens.items():
         for r in controls(markup):
             seen.setdefault(r["line"], set()).add(name)
-    must = ["셸 머리", "대화 머리", "셸 칸 줄", "이슈 도구 줄", "이슈 상세 손잡이", "내 요청", "맡길 거리", "대시보드", "코드 받기", "문서",
+    must = ["셸 머리", "대화 머리", "셸 칸 줄", "이슈 도구 줄", "이슈 상세 손잡이", "맡길 거리", "대시보드", "코드 받기", "문서",
             "일정", "간트", "알림 모두 읽음", "DB 머리", "DB 연결 줄"]
     assert [m for m in must if m not in seen] == [], {m: sorted(seen.get(m, ())) for m in must}
     assert sum(len(controls(m)) for m in screens.values()) > 100
@@ -342,7 +342,7 @@ def test_net_sees_the_known_lines(screens):
 _EMPTY = {}
 
 # 빈 자료로 라우트를 지나는 화면(트래커에 이슈 0건, 거르기 글 「zzz」 는 아무것에도 안 맞는다)
-EMPTY_PATHS = ["/issues", "/issues?view=list", "/issues?view=list&q=zzz", "/issues?view=made", "/requests?q=zzz",
+EMPTY_PATHS = ["/issues", "/issues?view=list", "/issues?view=list&q=zzz", "/issues?view=made", 
                "/notifications?q=zzz", "/keys", "/batch", "/docs?q=zzz", "/code", "/delegate", "/dashboard", "/merge",
                "/decisions", "/plan", "/plan?view=gantt", "/sessions", "/meetings", "/dbbench", "/gitbench", "/infra"]
 
@@ -541,11 +541,11 @@ def test_net4_every_product_icon_is_in_the_dictionary():
 
 
 def test_net4_nav_icons_are_left_out_only_when_nothing_else_uses_them():
-    """④ 가 빼는 것은 `ui.NAV`·`ui.SUBNAV` 에서만 오는 이름뿐이다 — 그 밖 자리에서도 쓰는 이동 아이콘(`send` 등)은 남는다."""
+    """④ 가 빼는 것은 `ui.NAV`·`ui.SUBNAV` 에서만 오는 이름뿐이다 — 그 밖 자리에서도 쓰는 이동 아이콘(`forum` 등)은 남는다."""
     nav, full = icon_scan.nav_icons(), set(icon_scan.scan_sources(personal_root=""))
     left_out = full - set(icon_scan.scan_sources(personal_root="", nav=False))
     assert left_out and left_out <= nav, sorted(left_out - nav)
-    assert "send" in nav and "send" not in left_out
+    assert "forum" in nav and "forum" not in left_out
 
 
 def test_dictionary_names_match_the_table_column():

@@ -27,6 +27,7 @@ STOP_HEAD = "[관제소 멈춤 "     # 문이 내는 stopReason 머리(`session-
 KILL_FAIL = "끄기 요청이 닿지 못했다 — 세션은 하던 대로 일한다"
 MARKER_FAIL = "멈춤 표식을 못 썼다 — 세션은 하던 대로 일한다"
 REG_FAIL = "세션 목록을 못 읽었다"
+TERMINAL_NOSTOP = "터미널에서 연 세션이라 여기서 멈추지 못한다 — 그 터미널에서 Esc 로 멈춘다"
 # 관제소가 들고 있는 글 상태 — 받아 둔 글(`held`)과 끝난 뒤 보내기(`after`, 이슈 #2395). 끄면 둘 다 거둔다(`kill`)
 HELD_STATES = ("held", "after")
 
@@ -143,6 +144,8 @@ def stop(conn, iid, sid, *, reg_row, rows, path):
     if status == "waiting":
         return 200, {"late": "waiting"}
     if not has_gate(sid):
+        if sessguard.in_terminal(reg_row):       # 문이 없을 때의 다음 길은 끄기 확인인데, 터미널 세션은 끄지 않는다(이슈 #20544)
+            return 409, {"error": TERMINAL_NOSTOP}
         return 200, {"ok": False, "nogate": True}
     m = marker(sid)
     if m is not None:
@@ -181,7 +184,8 @@ def cancel(conn, iid, sid, *, rows):
 
 def kill(conn, iid, sid, bg, *, reg_row, rows, held, stop_session=None):
     """세션 끄기 → (코드, 응답). 행(kind kill, 지금 턴, detail `{"pid", "unread"}`)을 먼저 쓰고 `stop_session(bg)`.
-    `unread` 는 큐에 남은 표지 든 글 mid 와 관제소가 들고 있는(`HELD_STATES`) 글 mid. 실패면 행 `failed` + 출력, 502.
+    사람 터미널에 켜져 있는 세션은 끄지 않고 409 다(이슈 #20544) —
+    끄고 답 보내기와 모델 바꾸기도 이 길을 지난다. `unread` 는 큐에 남은 표지 든 글 mid 와 관제소가 들고 있는(`HELD_STATES`) 글 mid. 실패면 행 `failed` + 출력, 502.
     성공이면 들고 있던 글을 거두고(`withdrawn`, 끄면 거둠) 표식을 지운다(풀림 4).
 
     `stop_session` 이 None 이면 부를 때 `dispatch.stop_session` 을 찾는다 — 정의 때 묶으면 시험이 그 이름에 건 가짜를
@@ -190,6 +194,8 @@ def kill(conn, iid, sid, bg, *, reg_row, rows, held, stop_session=None):
         return 502, {"error": REG_FAIL}
     if reg_row == {}:
         return 200, {"late": "gone"}
+    if sessguard.in_terminal(reg_row):
+        return 409, {"error": dispatch.TERMINAL_KEEP, "terminal": True}
     stop_session = stop_session or dispatch.stop_session
     unread = [q["mid"] for q in transcript.unread_queue(rows or []) if q["mid"]]
     hold = [c for c in (held or []) if c.get("state") in HELD_STATES]

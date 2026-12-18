@@ -1,17 +1,15 @@
-/* 「보내기 전」 묶음(이슈 #20289 → #20525 판 2) — 「내 요청」 화면(`/requests`, `web/myreq.css` 뒤)과 이슈 화면 세 보기(「내 요청」 칩을 켠 목록 맨
-   위 `[data-unsent-box]`)가 함께 싣는다. 치수·고른 줄 색(`--rq-row`·`--rq-ctl`·`--rq-sel`)은 `/requests` 에서는 뿌리 `.rq` 가, 이슈 화면에서는
-   묶음 그릇 `[data-unsent-box]` 가 같은 값으로 세운다. 색은 셸 토큰만(새 색 없음) */
+/* 「보내기 전」 묶음(이슈 #20289 → #20525 판 2) — 이슈 화면 세 보기가 싣는다(「내 요청」 칩을 켠 목록 맨 위 `[data-unsent-box]`).
+   색은 셸 토큰만(새 색 없음) */
 
-/* 이슈 화면의 그릇 — `.rq` 조상이 하던 일(치수·글자·숨김)을 맡는다. `/requests` 에는 이 그릇이 없다 */
+/* 그릇 — 치수(`--rq-row`·`--rq-ctl`)·고른 줄 색(`--rq-sel`)·글자·숨김을 세운다 */
 [data-unsent-box]{--rq-row:40px;--rq-ctl:32px;--rq-sel:color-mix(in srgb, var(--accent) 14%, var(--surface));
   margin:0 0 12px;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 [data-unsent-box] [hidden]{display:none!important}
-[data-unsent-box] .rq-pres{margin-top:0}
-/* 이슈 화면에는 읽기 판이 없어 글 전문이 줄 바로 아래에서 펴진다 */
+/* 글 전문이 줄 바로 아래에서 펴진다 */
 [data-unsent-box] .rq-predet{padding:12px 16px 16px;border-bottom:1px solid var(--border)}
 @media (max-width:1179px) and (pointer:coarse){[data-unsent-box]{--rq-ctl:44px}}
 
-/* 묶음 안에서 쓰는 조각 — `/requests` 의 줄과 판도 같은 이름을 쓴다 */
+/* 묶음 안에서 쓰는 조각 */
 .rq-ic{display:inline-grid;place-items:center}
 .rq-ic.s .msr{font-size:calc(16px * var(--uz, 1))}
 .rq-no{color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums;margin-right:4px}
@@ -21,9 +19,9 @@
   border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;
   text-decoration:none;cursor:pointer;white-space:nowrap}
 
-/* 맨 위 「보내기 전」 묶음(이슈 #20289 판단 16, 빈칸 15) — 띠와 같은 그릇. 줄은 #N 제목 · 글 첫 줄 · 보낼 때(넓은 창 한 줄, 좁은 창 두 줄).
-   넓은 창은 누르면 오른쪽 판, 폰은 길게 누르면 시트(`web/talksched.js`). 판 내용의 글 전부는 점선 칸 */
-.rq-pres{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+/* 묶음(이슈 #20289 판단 16) — 줄은 #N 제목 · 글 첫 줄 · 보낼 때(넓은 창 한 줄, 좁은 창 두 줄). 누르면 아래에 펴진다(`web/talksched.js`).
+   펴진 내용의 글 전부는 점선 칸 */
+.rq-pres{background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .rq-pre{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) minmax(0,1fr) auto;align-items:center;column-gap:12px;box-sizing:border-box;
   width:100%;min-height:max(var(--rq-row), calc(40px * var(--uz, 1)));margin:0;padding:0 12px;border:0;border-bottom:1px solid var(--border);background:var(--surface);
   color:var(--text);font:inherit;text-align:left;cursor:pointer;-webkit-touch-callout:none;user-select:none}
@@ -34,7 +32,6 @@
 .rq-pt,.rq-pl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rq-pl{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .rq-pw{font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.rq-predet.in{padding:16px}
 .rq-predet h3{margin:0 0 8px;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5}
 .rq-ptext{margin:0 0 12px;padding:8px 12px;border:1px dashed var(--accent);border-radius:12px;background:color-mix(in srgb,var(--accent) 8%,var(--surface));
   white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere}

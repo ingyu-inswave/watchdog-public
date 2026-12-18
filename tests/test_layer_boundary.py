@@ -83,6 +83,7 @@ CORE_MODULES = frozenset({
     "plaindiff",                         # 일반 대화의 바뀐 파일, 고치기 시작한 줄, 「이슈로 바꾸기」 확인 판(#20544)
     "phoneslot",                                         # 폰 하단 끝 단추에 둘 것 — 조수·대화(#20544)
     "plainchat", "plainlist", "plainpage", "plainpush",   # 일반 대화(「대화」)의 값과 동작, 화면, 폰 알림 — plain_chat 표(#20544)
+    "plainoutside",                      # 관제소 밖에서 연 세션을 대화로 열기(#20544 판 2)
     "menucount",                         # 메뉴 숫자 셈과 들고 있기·/menu-counts(이슈 #20115)
     "hotkeys", "keys_page", "keyuse", "palette", "jump",
     "keytable",                          # 키 표 하나 — /keys 고정 키·키 자산(겹침·툴팁)의 정본(이슈 #2345 판단 18)
@@ -252,9 +253,7 @@ CORE_MODULES = frozenset({
     "talkmine",                          # 대화 면 내 글 목록 — 항목·판 표시·조각 뿌리 수(#20071)
     "talkfind",                          # 대화 면 이 대화에서 찾기 — 모든 회차 훑기·줄 열쇠(#20301)
     "talkdrawer",                        # 대화 면 ＋ 서랍 칸 표와 차례 저장 talk.drawer(#20071)
-    "myreq",                             # 내 요청 — 내 글 모으기·짝 어림·묶기·두 보기·찾기(#20161)
-    "myreq_stage",                       # 내 요청 — 맡긴 일의 단계·띠·봤음 판정(#20161)
-    "myreq_view",                        # 내 요청 — 쪽·조각·판 HTML 과 길(#20161)
+    "myreq",                             # 내 글 공용 조각 — 친 답 가르기·인계 사슬·보내기 전 글(#20161, 화면은 #20558 로 걷음)
     "slashcmds",                         # 대화 입력칸 「/」 목록의 받는 세션 스킬·명령 — 디스크 훑기와 캐시(#20099)
     "talkmedia",                         # 이슈 대화 면의 미디어 순수 함수 — 오디오·비디오 판별·그림 경로·`/f/` 주소(#2245 판 3)
     "fieldstart",                        # 기술지원 시작 — 이슈·지침·발사·살려 둠 한 번에(#2022)

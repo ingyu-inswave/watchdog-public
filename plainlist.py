@@ -8,6 +8,9 @@
 - 목록(`build`): 나를 기다림 → 고정 → 날짜. 메뉴 수(`waiting_count`)는 첫 묶음과 같은 행을 센다.
 - 찾기: 이름·폴더·내 글·마지막 답은 DB 에서, 그 앞의 글은 대화 색인에서 찾는다(`textindex.talk_in`). 색인은 10분마다 서므로 방금
   주고받은 글은 빠질 수 있다. 여기서 색인을 짓거나 갱신하지 않는다.
+- 밖에서 연 세션(이슈 #20544 판 2): 번호가 아직 없는 세션(`plainoutside.found`)은 날짜 묶음에 시각순으로 섞인다. 행의 `id` 는 0 이고
+  `sid` 가 열쇠다. 눌러야 번호가 생긴다(`plainoutside.adopt`). 번호를 준 세션(`nonce` 가 `out:`)은 보통 행이고 표지만 단다.
+  보관한 대화 보기에는 서지 않는다. 거르기는 이름·폴더·마지막 답을 DB 밖에서 재고 본문은 그 기록 경로를 색인에 묻는다.
 """
 import collections
 import datetime as dt
@@ -21,9 +24,11 @@ import commits
 import machinewait
 import permask
 import plainchat
+import plainoutside
 import repos
 import scope as scopes
 import screensend
+import sessguard
 import sessionctl
 import talk
 import textindex
@@ -44,6 +49,9 @@ AGENT_LAG_S = 75               # 화면은 60초 지난 세션 목록도 준다(
 # 상태 → (낱말, 아이콘). 답을 마친 대화는 낱말이 없다(판단 11). 작업 중의 아이콘은 상태 점이라 이름이 없다.
 STATES = {"wait": ("나를 기다림", "contact_support"), "work": ("작업 중", ""), "new": ("새 답", "chat_bubble"),
           "fail": ("못 띄움", "warning"), "hold": ("계정 여유 기다림", "token"), "": ("", "chat_bubble")}
+OUT_WORDS = {"out": "밖에서 시작", "live": "터미널에도 켜져 있음"}      # `live` 는 등록부에 사람 터미널(`interactive`)로 살아 있다
+OUT_ICON = "terminal"
+_REG_STATE = {"busy": "working", "waiting": "blocked", "idle": "done"}      # 등록부 상태 → 세션 목록의 낱말(`plainoutside._fill` 과 같다)
 MINE = ("wait", "fail")        # 「나를 기다림」 묶음에 서는 상태
 WAIT_GROUP, PIN_GROUP = "나를 기다림", "고정"
 # 사람 글 가운데 관제소가 글을 덧댄 것의 표지 — 색인에서는 뺀다. 덧댄 글(발사문 꼬리, 보낸 글의 머리)에 걸리면 낱말 하나로 모든 대화가
@@ -65,13 +73,15 @@ class Row(NamedTuple):
     at: str              # 마지막 움직임
     pinned: bool
     archived: bool
-    issue_no: int        # 이슈가 된 대화면 그 번호, 아니면 0
+    issue_no: int        # 이슈가 된 대화면 그 번호(팀으로 올렸으면 팀 번호), 아니면 0
     issue_closed: bool
     gone: bool           # 기록이 지워졌다
     fresh: bool          # 아직 안 본 새 답
     can_archive: bool
     arch_note: str = ""  # 보관할 수 없을 때 메뉴에 적을 까닭
     can_place: bool = False      # 폴더를 바꿀 수 있다 — 못 띄웠거나 여유를 기다리는 대화
+    sid: str = ""                # 번호가 아직 없는 밖의 세션이면 그 세션 번호(`id` 는 0)
+    outside: str = ""            # 관제소 밖에서 연 세션의 표지 — `OUT_WORDS` 의 키(`out`·`live`), 아니면 빈 글
 
 
 class Page(NamedTuple):
@@ -283,9 +293,36 @@ def _look_commit(row, tail):
         commits.rescan(row["issue_id"], repos.tag_repo(row["tags"]))
 
 
-def refresh(conn, *, agents, now=None):
+def _once(read):
+    """등록부를 읽는 함수 → 한 번만 읽고 그 답(예외도)을 되풀이하는 함수. 한 번의 목록 짓기가 등록부를 두 번 읽지 않게 한다."""
+    box = []
+
+    def get():
+        if not box:
+            try:
+                box.append((True, (read or sessguard.registry_rows)()))
+            except sessguard.RegistryError as e:
+                box.append((False, e))
+        ok, v = box[0]
+        if ok:
+            return v
+        raise v
+    return get
+
+
+def _interactive(read):
+    """{세션 번호: 세션 목록 꼴 행} — 등록부에 사람 터미널(`interactive`)로 살아 있는 세션. 못 읽으면 빈 사전이다."""
+    live = plainoutside._registry(read)[0] or {}
+    return {sid: {"sid": sid, "state": _REG_STATE.get(r.get("status"), "")} for sid, r in live.items() if r.get("kind") == "interactive"}
+
+
+def _is_out(row):
+    return (row["nonce"] or "").startswith(plainoutside.KEY_HEAD)
+
+
+def refresh(conn, *, agents, now=None, registry=None):
     """기록이 새로워진 대화의 마지막 답과 턴 상태를 다시 적는다 → 기록을 다시 읽은 대화 수. `agents` 는 산 세션(`{bg id: 행}`이나 행
-    목록), 못 읽었으면 None — 그때는 세션이 사라졌다고 판단하지 않는다.
+    목록), 못 읽었으면 None — 그때는 세션이 사라졌다고 판단하지 않는다. `registry` 는 등록부를 읽는 함수다(`plainoutside.found` 와 같다).
 
     기록이 그대로여도 세션 목록이 담아 둔 턴과 어긋나면 고친다(턴 끝 줄 없이 끝난 세션, 일하다 사라진 세션). 띄우다 만 행은 못
     띄움(`glitch`)으로 바꿔 사람이 다시 띄울 수 있게 한다. 보관한 대화가 깨어나 사람에게 물으면 보관을 푼다 — 보관한 채로는 그 물음이
@@ -294,6 +331,9 @@ def refresh(conn, *, agents, now=None):
     agents = _by_id(agents)
     rows, sess, names = _rows(conn, 0), _sessions(conn), transcript.sid_names()
     live_sids = {a.get("sid"): a for a in (agents or {}).values() if a.get("pid")}
+    if any(_is_out(r) for r in rows):                  # 터미널에 켜진 세션은 세션 목록(`claude agents`)에 없다 — 도구가 2분 넘게 돌아도 「멈춤」이 아니다
+        for sid, a in _interactive(registry).items():
+            live_sids.setdefault(sid, a)
     asks, fails = {}, {}
     if any(r["archived_at"] for r in rows):
         asks, fails = _asks(conn, sess, merge=False), _merge_failures(conn)
@@ -483,6 +523,9 @@ def _at(row, mine):
     return max(row["last_at"], row["created"], mine.get(row["issue_id"], ("", ""))[0])
 
 
+_BKEY_RE = re.compile(r"[0-9a-f-]{1,40}")
+
+
 def _day(at, now):
     d = plainchat._parse(at)
     if d is None:
@@ -491,26 +534,72 @@ def _day(at, now):
     return {0: "오늘", 1: "어제"}.get(gap) or d.strftime("%m-%d" if d.year == now.year else "%Y-%m-%d")
 
 
-def _cursor(row, mine):
-    return f"{_at(row, mine)}.{row['issue_id']}"
+def _key(iid):
+    """줄 맞춤 열쇠 — 번호는 자리를 채워 글로 견줘도 숫자 차례다. 번호 없는 밖의 세션은 세션 번호 글이다."""
+    return f"{iid:012d}" if isinstance(iid, int) else iid
 
 
-def _after(row, mine, before):
+def _cursor(at, key):
+    """다음 쪽의 `before` — `<시각>.<열쇠>`. 번호는 옛 꼴(`<시각>.<번호>`)과 같은 글이다."""
+    return f"{at}.{int(key) if key.isdecimal() else key}"
+
+
+def _after(at, key, before):
     """`before` 쪽의 마지막 행보다 뒤(오래된 쪽)인가. 읽을 수 없는 값이면 거르지 않는다(첫 쪽부터)."""
-    at, _dot, iid = before.rpartition(".")
-    return not at or not iid.isdecimal() or (_at(row, mine), row["issue_id"]) < (at, int(iid))
+    bat, _dot, bkey = before.rpartition(".")
+    if not bat or not _BKEY_RE.fullmatch(bkey):
+        return True
+    return (at, key) < (bat, _key(int(bkey)) if bkey.isdecimal() else bkey)
 
 
-def build(conn, *, scope, q="", before="", arch=False, agents, now=None):
+def _out_scope(fn, o):
+    """밖의 세션의 범위 키 — 번호를 줄 때(`plainoutside.adopt`)와 같은 규칙이라 누르기 전후로 범위가 같다."""
+    key = fn(o.cwd)
+    return key if repos.KEY_RE.fullmatch(key) else repos.NO_REPO
+
+
+def _find_out(outs, keys, q):
+    """거르기 글에 맞는 밖의 세션 → `{세션 번호: 맞은 토막}`. 규칙은 `_find` 와 같고 글은 DB 가 아니라 기록에서 읽는다 — 이름·폴더, 마지막 답,
+    첫 글, 그 앞의 글(색인)."""
+    words = list(dict.fromkeys(q.split()))
+    rels = {}
+    for o in outs:
+        rel = talk.cache_rel(o.path)
+        if rel:
+            rels[rel] = o.sid
+    said = {}
+    for w in words:
+        for rel, hit in textindex.talk_in(list(rels), w, skip=_WRAPPED).items():
+            said.setdefault((rels[rel], w), hit)
+    out = {}
+    for o in outs:
+        label, snip, answer = f"{o.title}\n{scopes.name(keys[o.sid])}".casefold(), "", []
+        for w in words:
+            cf = w.casefold()
+            if cf in label:
+                continue
+            answer = answer or [plainoutside.last(o)]          # 기록 꼬리는 이름에 안 맞는 낱말이 있을 때만 읽는다
+            who, text = next((x for x in [("답", answer[0]), ("나", o.text)] if cf in x[1].casefold()), None) or said.get((o.sid, w)) or ("", "")
+            if not text:
+                break
+            snip = snip or f"{who}: {_around(text, w)}"
+        else:
+            out[o.sid] = snip
+    return out
+
+
+def build(conn, *, scope, q="", before="", arch=False, agents, now=None, registry=None):
     """목록 한 쪽 → `Page`. `scope` 는 보는 범위(`ui.shown_scope()` — 전체면 None), `q` 는 거르기 글, `arch` 는 보관한 대화 보기,
-    `agents` 는 `refresh` 와 같다. 먼저 기록이 새로워진 대화를 다시 적는다.
+    `agents` 는 `refresh` 와 같다, `registry` 는 등록부를 읽는 함수다. 먼저 기록이 새로워진 대화를 다시 적는다.
 
     묶음은 「나를 기다림」·「고정」·날짜(오늘·어제·`MM-DD`)이고 안은 최근 순이다. 앞의 둘은 첫 쪽에 모두 싣고, 나머지는 `PAGE` 개씩
     `before`(앞 쪽의 `more`)로 잇는다 — 다음 쪽의 첫 날짜 묶음은 앞 쪽의 마지막 묶음과 이름이 같을 수 있다. 거르기는 보관한 것까지 찾아
-    묶음 하나로 낸다. 보관한 대화 보기는 날짜 묶음만이다."""
+    묶음 하나로 낸다. 보관한 대화 보기는 날짜 묶음만이다. 밖에서 연 세션(번호가 아직 없는 것)은 날짜 묶음과 거르기 묶음에 시각순으로 섞이고
+    보관한 대화 보기에는 서지 않는다."""
     now = now or dt.datetime.now()
+    reg = _once(registry)
     try:
-        refresh(conn, agents=agents, now=now)
+        refresh(conn, agents=agents, now=now, registry=reg)
     except sqlite3.OperationalError as e:            # 쓰기 잠금이 길다 — 담아 둔 값으로 목록은 낸다
         print(f"[plainlist] 다시 적지 못했다: {e}", file=sys.stderr, flush=True)
     q = " ".join((q or "").split())
@@ -519,19 +608,25 @@ def build(conn, *, scope, q="", before="", arch=False, agents, now=None):
     asks = _plus_merge(conn, held)
     rows.sort(key=lambda r: (_at(r, mine), r["issue_id"]), reverse=True)
     inside = {r["issue_id"] for r in rows if scope is None or _scope(conn, r) == scope}
+    outs = [] if arch else plainoutside.found(conn, reg, now)
+    keys = {o.sid: _out_scope(repos.dir_scope_fn(conn), o) for o in outs} if outs else {}
     if q:
-        snips = _find(conn, rows, sess, q, now)
+        snips, out_snips = _find(conn, rows, sess, q, now), _find_out(outs, keys, q)
         rows = [r for r in rows if r["issue_id"] in snips]
+        outs = [o for o in outs if o.sid in out_snips]
     else:
-        snips = {}
+        snips, out_snips = {}, {}
         archived = sum(1 for r in rows if r["archived_at"] and r["issue_id"] in inside)
         rows = [r for r in rows if bool(r["archived_at"]) == bool(arch)]
     here = [r for r in rows if r["issue_id"] in inside]
-    if not here:
-        return Page([], "", {"q": q, "arch": bool(arch), "archived": 0 if q else archived}, len(rows))
+    here_out = [o for o in outs if scope is None or keys[o.sid] == scope]
+    if not here and not here_out:
+        return Page([], "", {"q": q, "arch": bool(arch), "archived": 0 if q else archived}, len(rows) + len(outs))
+    live = set(_interactive(reg)) if any(_is_out(r) for r in here) else set()
 
     def cell(r):
-        return _cell(conn, r, scope=scope, asks=asks, held=held, mine=mine, sess=sess, names=names, snip=snips.get(r["issue_id"], ""), now=now)
+        return _cell(conn, r, scope=scope, asks=asks, held=held, mine=mine, sess=sess, names=names, snip=snips.get(r["issue_id"], ""), now=now,
+                     live=live)
 
     groups, rest = [], here
     if not q and not arch:
@@ -540,26 +635,52 @@ def build(conn, *, scope, q="", before="", arch=False, agents, now=None):
         rest = [r for r in here if not r["pinned_at"] and r not in wait]
         if not before:
             groups = [(name, [cell(r) for r in rs]) for name, rs in ((WAIT_GROUP, wait), (PIN_GROUP, pins)) if rs]
-    left = [r for r in rest if _after(r, mine, before)] if before else rest
-    shown, more = left[:PAGE], _cursor(left[PAGE - 1], mine) if len(left) > PAGE else ""
+    # 번호가 있는 행과 없는 행을 한 줄로 세운다 — 열쇠는 번호(자리 채움)나 세션 번호라 시각이 같아도 차례가 정해진다
+    items = sorted([(_at(r, mine), _key(r["issue_id"]), r) for r in rest] + [(o.at, o.sid, o) for o in here_out], key=lambda t: t[:2], reverse=True)
+    left = [t for t in items if _after(t[0], t[1], before)] if before else items
+    shown, more = left[:PAGE], _cursor(*left[PAGE - 1][:2]) if len(left) > PAGE else ""
+
+    def made(t):
+        o = t[2]
+        return _out_cell(o, keys[o.sid], scope=scope, snip=out_snips.get(o.sid, "")) if isinstance(o, plainoutside.Out) else cell(o)
     if q:
         n = sum(1 for r in here if r["archived_at"])
-        groups = [(f"맞는 대화 {len(here)}" + (f" · 보관 {n} 포함" if n else ""), [cell(r) for r in shown])]
+        groups = [(f"맞는 대화 {len(here) + len(here_out)}" + (f" · 보관 {n} 포함" if n else ""), [made(t) for t in shown])]
     else:
         days = {}
-        for r in shown:
-            days.setdefault(_day(_at(r, mine), now), []).append(cell(r))
+        for t in shown:
+            days.setdefault(_day(t[0], now), []).append(made(t))
         groups += days.items()
     return Page(groups, more, None, 0)
 
 
-def _cell(conn, row, *, scope, asks, held, mine, sess, names, snip, now):
+def _out_cell(o, key, *, scope, snip):
+    """번호가 아직 없는 밖의 세션의 행. 둘째 줄은 거른 토막, 없으면 마지막 답의 첫 문장이나 「나: 첫 글」이다."""
+    last = "" if snip else plainoutside.last(o)
+    sub = snip or (_first(last) if last else "") or f"나: {_cut(o.text)}"
+    word, icon = STATES["work" if o.busy else ""]
+    return Row(id=0, title=o.title, icon=OUT_ICON if not word else icon, state="work" if o.busy else "", state_word=word,
+               repo=scopes.name(key) if scope is None else "", sub=sub, at=o.at, pinned=False, archived=False, issue_no=0,
+               issue_closed=False, gone=False, fresh=False, can_archive=False, sid=o.sid, outside="live" if o.live else "out")
+
+
+def _cell(conn, row, *, scope, asks, held, mine, sess, names, snip, now, live=frozenset()):
     iid, st = row["issue_id"], _state(row, asks)
     issue = row["kind"] != tracker.CHAT_KIND
+    no, closed = iid, row["status"] == "done"
+    if issue and closed:                                  # 팀으로 올렸으면 옛 번호는 닫힌 안내 행이다 — 새 번호와 그 상태를 말한다
+        import teampromote                                # 늦은 import — 팀 모듈 없이도 목록은 읽힌다
+        new = teampromote.promoted_to(conn, iid)
+        to = tracker.get(conn, new) if new else None
+        if to is not None:
+            no, closed = new, to["state"] == "done"
     ss = sess.get(iid, ())
     gone = bool(ss) and not row["fail_kind"] and row["turn"] != "work" and not any(
         _path(s, _sid(s, None, names), names, now, "") for s in ss)
     word, icon = STATES[st]
+    out = _is_out(row)
+    if out and not st:
+        icon = OUT_ICON                                   # 밖에서 연 대화는 상태가 없을 때 말풍선 대신 터미널이다(시안 term)
     can = not row["archived_at"] and iid not in held and not plainchat.archive_refusal(conn, row)
     if snip:
         sub = snip
@@ -577,7 +698,8 @@ def _cell(conn, row, *, scope, asks, held, mine, sess, names, snip, now):
         sub = sub or (f"나: {my}" if my else "")
     return Row(id=iid, title=row["title"], icon="inventory_2" if row["archived_at"] else icon, state=st, state_word=word,
                repo=scopes.name(_scope(conn, row)) if scope is None else "", sub=sub, at=_at(row, mine),
-               pinned=bool(row["pinned_at"]), archived=bool(row["archived_at"]), issue_no=iid if issue else 0,
-               issue_closed=issue and row["status"] == "done", gone=gone, fresh=st == "new",
+               pinned=bool(row["pinned_at"]), archived=bool(row["archived_at"]), issue_no=no if issue else 0,
+               issue_closed=issue and closed, gone=gone, fresh=st == "new",
                can_archive=can, arch_note="" if can or row["archived_at"] else "답을 마친 뒤에" if iid in held or row["turn"] in ("work", "wait") else "글을 거둔 뒤에",
-               can_place=not issue and bool(row["fail_kind"] or (row["hold_at"] and not ss)))
+               can_place=not issue and bool(row["fail_kind"] or (row["hold_at"] and not ss)),
+               outside=("live" if row["nonce"][len(plainoutside.KEY_HEAD):] in live else "out") if out else "")

@@ -156,10 +156,12 @@ def test_dims_and_ph():
 
 
 def test_can_relay_follows_the_menu_rule():
-    """보내는 때 메뉴의 넘어가기 줄(판단 2·13) — 산 세션이 있고 넘기는 중이 아니며 조정 이슈가 아닐 때만."""
+    """보내는 때 메뉴의 넘어가기 줄(판단 2·13) — 산 세션이 있고 넘기는 중이 아니며 조정 이슈가 아닐 때만. 사람 터미널에
+    켜져 있는 세션(`term`, 이슈 #20544)도 관제소가 못 꺼 줄이 안 선다."""
     r = _js("""[R.can({c: 'busy'}), R.can({c: 'idle'}), R.can({c: 'wait'}), R.can({c: 'off'}), R.can({c: 'rest'}),
-               R.can({c: 'idle', fr: true}), R.can({c: 'idle', coord: true})]""")
-    assert r == [True, True, True, False, False, False, False]
+               R.can({c: 'idle', fr: true}), R.can({c: 'idle', coord: true}),
+               R.can({c: 'idle', term: true}), R.can({c: 'busy', term: true})]""")
+    assert r == [True, True, True, False, False, False, False, False, False]
 
 
 def test_keep_once_per_relay_id():

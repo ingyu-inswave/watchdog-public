@@ -235,13 +235,12 @@ def test_archive_allowed_when_quiet(conn, turn):
     assert plainchat.get(conn, iid)["archived_at"]
 
 
-def test_new_human_message_clears_archive(conn):
+def test_sending_a_message_brings_an_archived_chat_back(conn):
     iid = _new(conn)
-    plainchat.archive(conn, iid)
-    plainchat.touch_human(conn, iid)
-    assert plainchat.get(conn, iid)["archived_at"] == ""
-    plainchat.touch_human(conn, iid)                      # 보관 아닌 대화에는 아무 일도 없다
-    plainchat.touch_human(conn, 999999)                   # 대화가 아닌 번호도 조용히 지나간다
+    for state, back in (("kept", False), ("sent", True), ("waking", True), ("sched", True)):      # 임시저장은 아직 보낸 글이 아니다
+        plainchat.archive(conn, iid)
+        tracker.add_session_chat(conn, iid, "s" * 8, f"m-{state}", "socket", "이어서", [], state=state)
+        assert (plainchat.get(conn, iid)["archived_at"] == "") is back, state
 
 
 # ── 이슈로 바꾸기 ───────────────────────────────────────────────────────────

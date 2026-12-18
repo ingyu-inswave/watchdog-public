@@ -45,8 +45,8 @@ def test_archive_says_why_it_rests():
 
 def test_menu_body_names_only_ops_the_server_has():
     ops = re.findall(r'data-pc-op="(\w+)"', plainpage._rowmenu())
-    assert ops == ["pin", "unpin", "rename", "promote", "place", "archive", "unarchive"]
-    assert set(ops) <= set(plainchat.OPS)
+    assert ops == ["pin", "unpin", "rename", "adopt", "promote", "place", "archive", "unarchive"]
+    assert set(ops) - {"adopt"} <= set(plainchat.OPS)               # 「대화로 열기」는 번호가 없는 행의 것이라 `POST /talk/open` 이 따로 받는다
 
 
 def test_letter_keys_are_shown_only_when_they_work(monkeypatch):
@@ -91,3 +91,31 @@ def test_ctrl_z_does_not_take_the_text_field_or_the_bare_z():
     h = js[js.index("W.addEventListener('keydown'"):js.index("/* ← — 새 대화")]
     assert "e.shiftKey" in h and "e.altKey" in h and "!(e.ctrlKey || e.metaKey)" in h and "k !== 'z'" in h
     assert "textarea,select,[contenteditable],input:" in h                         # 글 칸의 Ctrl+Z 는 그 칸 몫
+
+
+# ── 번호 없는 행(관제소 밖에서 연 세션) ─────────────────────────────────────
+
+def test_row_without_a_number_keeps_only_open_as_a_conversation():
+    """메뉴에는 「대화로 열기」 하나만 남는다 — 번호가 있어야 하는 동작은 모두 뺀다. 번호 있는 행은 그 한 줄만 빠지고 앞 규칙 그대로다."""
+    ops = "['pin','unpin','archive','unarchive','rename','promote']"
+    assert call(f"P.drops({{sid:true}},{ops})") == ["pin", "unpin", "rename", "promote", "place", "archive", "unarchive"]
+    assert call(f"P.drops({{sid:true,pinned:true,archived:true,issue:true,place:true}},{ops})") == ["pin", "unpin", "rename", "promote", "place", "archive", "unarchive"]
+    assert "adopt" not in call(f"P.drops({{pinned:false,archived:false,issue:false}},{ops})")
+
+
+def test_keys_only_move_the_focus_over_a_row_without_a_number():
+    """`j`·`k` 로 지나가기만 할 때 번호를 만들지 않는다 — 열린 대화가 따라오는 `P.to` 는 번호 있는 행에만 부른다. `t` 로 고정도 안 한다."""
+    js = _js()
+    step = js[js.index("function go(d) {"):js.index("/* 이슈가 된 대화의 칸은")]
+    assert "if (sel && !r.hasAttribute('data-sid')) P.to(idOf(r));" in step
+    pin = js[js.index("K.pin = function"):js.index("/* `r` — 열린 대화의 글 칸.")]
+    assert "!r.hasAttribute('data-sid')" in pin
+
+
+def test_menu_of_a_row_without_a_number_hides_the_number_and_the_new_window():
+    js = _js()
+    menu = js[js.index("function menu(r, at, pid) {"):js.index("/* 길게 눌렀는데")]
+    assert "f.sid ? [] : ['adopt']" in menu and "[data-pc-num]" in menu and "querySelectorAll('hr')" in menu
+    assert "if (op === 'adopt') return P.adopt(r);" in js[js.index("function act(op, r) {"):js.index("/* 폴더 바꾸기")]
+    rowmenu = plainpage._rowmenu()
+    assert 'data-pc-num>번호 #<span data-pc-rn>' in rowmenu and 'data-pc-op="adopt"' in rowmenu

@@ -360,3 +360,20 @@ def test_secretary_menu_stop_row_follows_the_turn():
     assert r["idle"] == [True, False]
     assert r["unknown"] is True
     assert r["post"] == ["/issues/7/sessionchat/stop"]
+
+
+def test_plan_has_no_kill_or_relay_for_a_session_open_in_a_terminal():
+    """사람 터미널에 켜져 있는 세션(`term`)은 일하는 중·쉬는 중·기다림 어느 때도 「세션 끄기」와 「새 세션으로 넘어가기」가 안 선다.
+    같은 값에서 `term` 만 빼면 전처럼 둘 다 선다."""
+    for c in ("busy", "idle", "wait"):
+        p = _js("M.plan({c: '%s', rounds: 2, term: true})" % c)
+        assert p["kill"] is False and p["relay"] is None, c
+        p = _js("M.plan({c: '%s', rounds: 2})" % c)
+        assert p["kill"] is True and p["relay"] is not None, c
+
+
+def test_plan_hides_the_model_line_of_a_plain_chat_without_saved_options():
+    """일반 대화인데 저장 옵션이 없으면(`opts` '0' — 터미널에서 연 세션이 그렇다) 고를 것이 다음 회차뿐이라 모델 줄이 안 선다. 이슈 대화는 그대로다."""
+    assert _js("M.plan({c: 'idle', rounds: 1, plain: true, opts: '0'})")["model"] is None
+    assert _js("M.plan({c: 'idle', rounds: 1, plain: true, opts: '1'})")["model"] is not None
+    assert _js("M.plan({c: 'idle', rounds: 1, opts: '0'})")["model"] is not None

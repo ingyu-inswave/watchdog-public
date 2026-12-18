@@ -18,6 +18,7 @@ import repos
 import secretary
 import secretary_ledger
 import sessionacts
+import sessguard
 import sessionchat
 import sessionchat_data as sd
 import talkflow
@@ -587,6 +588,7 @@ def test_routes_send_temp_give_and_pass(conn, live, fake_launch, monkeypatch, tm
     monkeypatch.setattr(tempsec, "_spawn", lambda cid: tempsec._give_thread(cid, tracker.DB_PATH))   # 넘기기를 요청 안에서
     monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "reg"))                       # 일하는 조수 세션 하나
     helpers.write_session(str(tmp_path / "reg"), sd.SID, status="busy", sock=str(tmp_path / "s.sock"))
+    monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)
     sec = _sec(conn)
     body, ctype = _multipart({"token": "tok", "when": "temp", "text": "타워 디스크 봐 줘", "once": ONCE})
     code, obj = _post_json(live, f"/issues/{sec}/sessionchat", body, ctype)

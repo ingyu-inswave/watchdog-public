@@ -38,7 +38,7 @@ STYLES = {"CSS": "shell.css",
           "TEAM_CSS": "team.css",               # 이슈 #1346 — 팀 메뉴(팀 모드 화면에만 싣는 자산)
           "DOCS_CSS": "docs.css",               # 이슈 #1619 — 문서 허브·md 문서 화면(docs_page 가 인라인)
           "TODOS_CSS": "todos.css",             # 이슈 #2145 — 할 일 한 화면(todos.render_page 가 인라인)
-          "TALKSCHED_CSS": "talksched.css",     # 이슈 #20289 — 「보내는 때」 메뉴 줄 꼴(대화 면·「내 요청」이 인라인)
+          "TALKSCHED_CSS": "talksched.css",     # 이슈 #20289 — 「보내는 때」 메뉴 줄 꼴(대화 면·이슈 화면 세 보기가 인라인)
           "TALK_CSS": "talk.css",               # 이슈 #2245 — 대화 면 흐름 줄 꼴·배치(talkview 페이지가 인라인)
           "MYMENU_CSS": "mymenu.css",           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
           "DASHBOARD_CSS": "dashboard.css",     # 이슈 #2386 — 대시보드 화면(dashboard_page 가 인라인)
@@ -58,10 +58,9 @@ STYLES = {"CSS": "shell.css",
           "DESK_CSS": "desk.css",               # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서·칸 모드 문서가 싣는 자산)
           "DOMAINNOTE_CSS": "domainnote.css",   # 이슈 #20149 — 「이 주소는 예비 길이다」 줄(그 줄이 서는 문서만 싣는 자산)
           "STATUSBAR_CSS": "statusbar.css",     # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
-          "MYREQ_CSS": "myreq.css",             # 이슈 #20161 — 내 요청 화면(myreq_view.render_page 가 인라인)
           "PLAINCHAT_CSS": "plainchat.css",     # 이슈 #20544 — 대화 화면(plainpage.render_page 가 인라인)
           "PLAINOPS_CSS": "plainops.css",       # 이슈 #20544 — 대화 이름 칸(plainpage·일반 대화의 대화 면이 인라인)
-          "UNSENT_CSS": "unsent.css",           # 이슈 #20525 판 2 — 「보내기 전」 묶음(내 요청·이슈 화면 세 보기가 인라인)
+          "UNSENT_CSS": "unsent.css",           # 이슈 #20525 판 2 — 「보내기 전」 묶음(이슈 화면 세 보기가 인라인)
           "INFRA_CSS": "infra.css",             # 이슈 #20163 — 현황 탭 줄·점검 탭(perf_view·현황 화면이 인라인)
           "PERF_CSS": "perf.css",               # 이슈 #20163 — 현황 성능 탭(perf_view.render_page 가 인라인)
           "PCS_CSS": "pcs.css",                 # 이슈 #20228 — 현황 PC 탭(pc_view.render_page 가 인라인)
@@ -119,7 +118,6 @@ ADDED = (
          "PLAINCHAT_JS",        # 이슈 #20544 — 대화 화면(목록 다시 받기·두 칸·보내기)
          "PLAINOPS_JS",         # 이슈 #20544 — 대화 이름·보관·고정·읽음(목록 화면과 일반 대화의 대화 면)
          "PLAINROW_JS",         # 이슈 #20544 — 대화 목록 행의 메뉴·밀기·키
-         "MYREQ_JS",            # 이슈 #20161 — 내 요청 화면(보기 전환·판·키·폰 누름 — Task 7·8)
          "REPOPICK_JS",         # 이슈 #20028 판 2 — 이슈의 저장소 고르기(누르면 저장·다시 그리기·되돌리기)
          "REPOPANEL_JS",        # 이슈 #20179 판 5 작업 3 — 「안 정함」 정리 칸의 고르는 판(데스크톱 행 아래 판·폰 시트·고르면 다음으로·Ctrl z)
          "IDHEAD_JS",           # 이슈 #2309 — 이슈 상세 설정 시트(고르면 저장·되돌리기)·⋯·본문 펼치기

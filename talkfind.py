@@ -320,7 +320,7 @@ def _history(conn, iid, issue, ths, shown, ws, add):
     evs = timeline.events(conn, iid, found=commits.remembered(iid))
     logs = list(reversed(tracker.logs(conn, iid)))
     allc = [dict(r) for r in conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? ORDER BY id", (int(iid),))]
-    chats = [c for c in allc if c["state"] not in tracker.CHAT_PRE_STATES]
+    chats = tracker.talk_chats(conn, iid)
     paired = talkflow.pair({"logs": logs, "events": evs, "chats": chats, "threads": ths,
                             "leases": tracker.leases_of(conn, iid), "decisions": tracker.decisions(conn, iid),
                             "field": talkflow.field_issue(issue)})
@@ -372,8 +372,7 @@ def _mine(conn, iid, issue, ths, ws, add):
     말풍선이 없다(로그가 남으면 `_history` 가 그 로그로 맞춘다). 열쇠·이름표는 내 글 목록과 같은 `talkmine._keys` 다. 거둔 글도
     흐름은 「거둠」 말풍선으로 그리니 찾는다(내 글 목록만 뺀다, #20071 결정 13). 찾을 글은 `web/talkmine.js` `match` 와 같이 글과
     첨부 이름이다."""
-    rows = [dict(r) for r in conn.execute(
-        f"SELECT * FROM issue_session_chat WHERE issue_id=? AND {tracker.CHAT_NOT_PRE} ORDER BY id", (int(iid),))]
+    rows = tracker.talk_chats(conn, iid)
     keys = talkmine._keys(conn, iid, issue, rows, ths)
     files = sessionchat.chat_files(conn, iid, rows)
     first = {}

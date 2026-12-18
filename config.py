@@ -1848,7 +1848,7 @@ def cli_src_headers(name, src_mid=""):
 
 
 SRC_MID_ERROR = "--src-mid 는 대화 번호(c 로 시작하는 9자) 또는 dec-<번호>다"
-SRC_MID_HELP = "[--src-mid <대화 번호>]  사람 글 머리의 대화 번호 — 내 요청 화면이 그 글과 이 일을 잇는다"
+SRC_MID_HELP = "[--src-mid <대화 번호>]  사람 글 머리의 대화 번호 — 이슈 목록의 「내 요청」 칩과 내 글 찾기가 그 글과 이 일을 잇는다"
 
 
 def split_src_mid(argv, value_opts=()):

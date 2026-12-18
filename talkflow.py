@@ -12,6 +12,7 @@ import time
 import commits
 import decisions
 import plainchat       # 일반 대화의 첫 글(이슈 #20544)
+import plainoutside    # 관제소 밖에서 연 대화의 표지(판 2)
 import plaindiff       # 그 대화의 「바뀐 파일」 손잡이와 「코드를 고치기 시작했다」 줄
 import screensend
 import secretary_ledger
@@ -28,7 +29,7 @@ _FROM_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}|s:
 _BEFORE_RE = re.compile(r"([0-9a-f]{8}):([0-9]{1,12})")
 _CACHE_MAX = 32
 FIRST_KEY = "m:first"               # 일반 대화 첫 글 말풍선 열쇠(이슈 #20544)
-DEC_MINE_KEY = "m:dec-{id}"         # 결정 카드에 쓴 내 글 말풍선 열쇠(이슈 #20260) — 내 요청 링크 `#m-dec-<id>` 와 짝
+DEC_MINE_KEY = "m:dec-{id}"         # 결정 카드에 쓴 내 글 말풍선 열쇠(이슈 #20260) — 주소 조각 `#m-dec-<id>` 와 짝
 _CACHE_BYTES = 128 * 1024 * 1024    # 캐시에 든 읽기의 바이트 합 상한(푼 행은 파일 크기의 1.2~1.4배, #2245 검토 실측)
 _cache = collections.OrderedDict()  # (path, full, start, since_ms, cap) → ((mtime_ns, size), (rows, cut), 읽은 바이트)
 _cache_bytes = 0
@@ -36,13 +37,15 @@ _cache_lock = threading.Lock()
 
 
 def only_here(conn, iid):
-    """이 이슈에만 붙은 세션의 bg id 집합(설계 6.3 의 SQL 그대로). 저장하지 않는다 — 나중에 다른 이슈에 붙으면
-    다음 그리기부터 그 세션은 대화 대신 한 줄(「세션 X 가 이 이슈에 커밋」)이 된다."""
+    """이 이슈에만 붙은 세션의 bg id 집합(설계 6.3). 저장하지 않는다 — 나중에 다른 이슈에 붙으면
+    다음 그리기부터 그 세션은 대화 대신 한 줄(「세션 X 가 이 이슈에 커밋」)이 된다. 팀으로 올려 번호가 바뀐 것은 다른 이슈가 아니다 —
+    옛 번호와 새 번호(`tracker.talk_ids`)를 하나로 센다."""
+    same = set(tracker.talk_ids(conn, iid))
     rows = conn.execute(
         "SELECT bg_id, group_concat(DISTINCT issue_id) AS issues FROM issue_session"
         " WHERE bg_id IN (SELECT bg_id FROM issue_session WHERE issue_id=? AND bg_id<>'')"
         " GROUP BY bg_id", (int(iid),))
-    return {r["bg_id"] for r in rows if str(r["issues"]) == str(iid)}
+    return {r["bg_id"] for r in rows if {int(x) for x in str(r["issues"]).split(",")} <= same}
 
 
 def _epoch_ms(at):
@@ -636,8 +639,14 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         end_rows[last["row"]["id"]] = last["row"]
     evs = timeline.events(conn, iid, found=commits.remembered(iid), ends=timeline.round_ends(list(end_rows.values()), agents))
     born = plainchat.get(conn, iid)         # 대화로 시작한 번호(이슈 #20544) — 아니면 None 이고 아래 갈래가 모두 쉰다
+    others = tracker.talk_ids(conn, iid)[1:]                  # 팀으로 올리기 전이나 올린 뒤의 번호 — 대화는 하나다
+    first_id = int(iid) if born else next((n for n in others if plainchat.get(conn, n)), None)      # 첫 글과 그 첨부가 사는 번호
+    chat = tracker.is_chat(issue)
+    outside = bool(chat and born and born["nonce"].startswith(plainoutside.KEY_HEAD))     # 관제소 밖에서 연 대화(판 2)
     if born:
         evs = plaindiff.mark_files(conn, iid, evs)
+    if outside:                             # 번호를 준 때와 관제소가 센 회차는 이 대화에서 있었던 일이 아니다
+        evs = [ev for ev in evs if ev["kind"] not in ("create", "round_end")]
     logs = list(reversed(tracker.logs(conn, iid)))
     # 보내기 전 글(임시저장·예약, 이슈 #20289)은 「보낸 글」이 아니다 — 짝·읽은 그림은 보낸 글로만 짓고, 그 행들은 `pre` 로 따로
     # 싣는다(말풍선은 판 2 가 지금 줄 위에 그린다). 첨부 거르기(`sent`)는 둘 다 본다 — 보내기 전 첨부가 「첨부」 줄로 서지 않게
@@ -650,6 +659,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                and c["state"] not in ("failed", "withdrawn")}
     pids = {c["id"] for c in parked}
     chats = [c for c in allc if c["state"] not in tracker.CHAT_PRE_STATES and c["id"] not in pids]
+    if others:                              # 다른 번호로 보낸 글도 같은 실에 선다. 받아 둔 글과 보내기 전 글은 제 번호의 것만 싣는다
+        chats = [c for c in tracker.talk_chats(conn, iid) if c["id"] not in pids]
     paired = pair({"logs": logs, "events": evs, "chats": chats, "threads": ths, "leases": tracker.leases_of(conn, iid),
                    "decisions": tracker.decisions(conn, iid),
                    "field": field_issue(issue)})
@@ -718,14 +729,13 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                                         full=full, now=now)
 
     # 일반 대화(이슈 #20544) — 첫 글은 발사문에 실려 갔다. 접힌 「발사 글」 대신 보통 내 말풍선으로 세우고 관제소 꼬리는 뺀다
-    chat = tracker.is_chat(issue)
     started = False                 # 「코드를 고치기 시작했다」 줄을 세웠나 — 작업 폴더를 처음 만든 실 하나만
     first_fids = None               # 첫 글이 실은 첨부 번호 — 말풍선을 그렸을 때만 목록이다
 
     def first_line(text, fids, ms, at, sid):
         nonlocal first_fids
         first_fids = fids
-        c = {"mid": "", "text": text, "created": at, "sid": sid, "fids": ",".join(map(str, fids))}
+        c = {"mid": "", "text": text, "created": at, "sid": sid, "fids": ",".join(map(str, fids)), "issue_id": first_id}
         k = keys(FIRST_KEY)
         return sessionchat.Line(ms, k, sessionchat._mine_html(iid, c, None, sessionchat.chat_files(conn, iid, [c]), key=k, card=True),
                                 "mine", None)
@@ -733,6 +743,9 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     def first_of(sid):
         def read(e):
             got = plainchat.read_prompt(e["text"])
+            if got is None and outside:     # 발사문이 아니라 사람이 터미널에서 친 첫 글이다 — 접지 않는다
+                k = keys(FIRST_KEY + ":" + sid[:8])
+                return sessionchat.Line(sessionchat._ms(e["ts"]), k, sessionchat.typed_html(e, k), "other", None)
             if got is None:
                 return None
             text, fids, mine = got
@@ -763,7 +776,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                         now_tool_id=(nl.get("tool") or {}).get("id"), reg=v["reg_rows"],
                         names=v["names"], is_console=v["is_console"], ctls=v["ctls"],
                         say_who=SAY_ONE if chat and len(ths) < 2 else SAY_WHO.format(n=t["n"]), prompt_head=PROMPT_HEAD, mine_who=mine_who, card=True, gist=gist,
-                        sid=sid, sent=reads, first=first_of(sid) if born else None)
+                        sid=sid, sent=reads, first=first_of(sid) if first_id else None, chat=chat,
+                        ask_term=bool(nl.get("ask_term")))
                     lines = sessionchat.session_lines(v["rows"], ctx)
                     shown |= ctx.drawn
                     wt = plaindiff.worktree_event(conn, iid, v["rows"], chat=chat) if born and not started else None
@@ -792,7 +806,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
             last_line[t["n"]] = max(got)
 
     # 기록이 아직 없는 대화(띄우는 중이거나 못 띄웠다) — 글은 행의 본문에서 세운다(계획 D3)
-    if born and chat and first_fids is None and (issue.get("created") or "") >= start:
+    # 관제소 밖에서 연 대화는 첫 글이 세션 기록에 「터미널에서 친 글」로 이미 있다
+    if born and chat and first_fids is None and not outside and (issue.get("created") or "") >= start:
         head = next((s for s in seams if s["th"]["n"] == 1), None)
         if head is not None or not ths:
             at = timeline.norm(issue.get("created"))

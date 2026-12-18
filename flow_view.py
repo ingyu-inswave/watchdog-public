@@ -311,16 +311,17 @@ def asked_attr(asked):
 
 
 def unsent_box(token, q, asked):
-    """칩이 켜진 목록 맨 위의 보내기 전 묶음(모든 이슈의 임시저장·예약 글, 「내 요청」 화면과 같은 `myreq_view.unsent_html`) — 세 보기 뿌리의
+    """칩이 켜진 목록 맨 위의 보내기 전 묶음(모든 이슈의 임시저장·예약 글 — 자료 `myreq.unsent`, 꼴 `chatsched_view.unsent_html`) — 세 보기 뿌리의
     첫 자식이다. 글 `q` 가 있거나 칩이 꺼졌거나 0건이면 빈 글. 보는 저장소와 탭을 가리지 않는다. 세는 행이 아니다(`data-title` 없음)."""
     if asked is None or q:
         return ""
-    import myreq_view
+    import chatsched_view
+    import myreq
     import tracker
     try:
         conn = tracker.connect()
         try:
-            inner = myreq_view.unsent_html(conn, dt.datetime.now())
+            inner = chatsched_view.unsent_html(myreq.unsent(conn), dt.datetime.now())
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 — 묶음 하나 때문에 목록이 죽으면 안 된다
@@ -1603,7 +1604,7 @@ def _talk(row):
 # 줄 하나가 요소 하나(`<a>`·`<form>`·`<details>`)이고 `data-pl` 이 그 열쇠다. 열쇠 하나가 줄 둘을 낼 수도 있다(예약 변경과 지금 띄우기).
 # 폰 시트는 공통 엔진이 줄마다 복제한다(web/swipe.js — 단추와 링크의 class 는 엔진 것으로 바뀐다).
 
-LINE_GROUP = {"talk": 2, "info": 2, "perm": 2, "rep": 2, "seen": 2, "unseen": 2, "diag": 3, "resv": 3, "launch": 3, "merge": 3, "mqrepair": 3, "code": 3, "lower": 3, "restore": 3,
+LINE_GROUP = {"talk": 2, "open": 2, "info": 2, "perm": 2, "rep": 2, "seen": 2, "unseen": 2, "diag": 3, "resv": 3, "launch": 3, "merge": 3, "mqrepair": 3, "code": 3, "lower": 3, "restore": 3,
               "move": 4, "pin": 4, "asker": 4, "next": 4, "recheck": 4, "archive": 4, "state": 4, "edit": 4, "log": 4, "done": 5, "rcdone": 4, "stop": 5,
               "wend": 4, "wdays": 4, "wjob": 4, "wskip": 4, "wstop": 5}
 MQ_REPAIR_LINE = "머지 큐 수리 보기"      # 머지 큐 수리 중인 이슈 행의 줄(이슈 #20277) — 그 요청 행 `/merge#mq<큐 번호>` 로 간다
@@ -1743,7 +1744,9 @@ def panel_lines(row, *, token="", phone=False, now=None):
     if row["free"]:
         import flow
         import sessionlist as sl
-        form = sl.stop_form({**(row.get("session") or {}), "title": row["title"]}, token, back=flow.BACK)
+        sess = {**(row.get("session") or {}), "title": row["title"]}
+        add("open", sl.open_form(sess, token, attrs=' data-pl="open"').replace('<button type="submit"', f'<button type="submit"{nav}', 1))
+        form = sl.stop_form(sess, token, back=flow.BACK)
         add("stop", form.replace("<form ", '<form data-pl="stop" ', 1).replace('<button type="submit"', f'<button type="submit"{nav}', 1))
         return out
     iid, iss, st = int(row["iid"]), row.get("issue") or {}, _iss_state(row)

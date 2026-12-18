@@ -3,12 +3,14 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 
 import pytest
 
 import peersock
+import sessguard
 
 SID = "11111111-2222-4333-8444-555555555555"
 
@@ -32,15 +34,25 @@ def _reg(tmp_path, monkeypatch, rows):
 
 
 def test_lookup_finds_the_row_by_session_id(tmp_path, monkeypatch):
+    me = os.getpid()
     _reg(tmp_path, monkeypatch, [
-        (10, {"pid": 10, "sessionId": "other", "messagingSocketPath": "/x/10.sock"}),
-        (11, {"pid": 11, "sessionId": SID, "messagingSocketPath": "/x/11.sock",
-              "status": "idle", "cwd": "/tmp/w", "name": "t"}),
-        (11, {"pid": 11, "sessionId": SID, "messagingSocketPath": "/x/11.sock",
+        (10, {"pid": me, "sessionId": "other", "messagingSocketPath": "/x/10.sock"}),
+        (11, {"pid": me, "sessionId": SID, "messagingSocketPath": "/x/11.sock", "procStart": sessguard.proc_start(me),
               "status": "idle", "cwd": "/tmp/w", "name": "t"})])
-    assert peersock.lookup(SID) == {"pid": 11, "sock": "/x/11.sock", "status": "idle",
+    assert peersock.lookup(SID) == {"pid": me, "sock": "/x/11.sock", "status": "idle",
                                     "cwd": "/tmp/w", "name": "t"}
     assert peersock.lookup("no-such") is None
+
+
+def test_lookup_skips_a_session_whose_process_is_gone(tmp_path, monkeypatch):
+    """강제로 끝난 세션은 등록부 파일과 소켓 파일이 남는다 — 산 것으로 읽으면 이어 띄우지 못하고 늘 실패한다(이슈 #20544)."""
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    row = {"pid": dead.pid, "sessionId": SID, "messagingSocketPath": "/x/11.sock"}
+    _reg(tmp_path, monkeypatch, [(11, row)])
+    assert peersock.lookup(SID) is None
+    _reg(tmp_path, monkeypatch, [(11, {**row, "pid": os.getpid(), "procStart": "1"})])     # 번호를 물려받은 남의 프로세스
+    assert peersock.lookup(SID) is None
 
 
 def test_lookup_skips_broken_and_keyless_files(tmp_path, monkeypatch):

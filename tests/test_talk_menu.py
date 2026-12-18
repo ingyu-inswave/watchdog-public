@@ -15,8 +15,8 @@ import ui  # noqa: E402
 
 def test_sessions_is_not_a_subtab_any_more():
     paths = [p for p, *_ in ui.SUBNAV["/issues"]]
-    # 판단 28(뒤는 플러그인 칸, 둘째는 #20544 대화, 셋째는 #20243 기술지원, 「내 요청」 뒤 「팀원 요청」은 #20494 판 2)
-    assert paths[:10] == ["/issues", "/talk", "/field", "/plan", "/decisions", "/requests", "/asks", "/merge", "/code", "/live"]
+    # 판단 28(뒤는 플러그인 칸, 둘째는 #20544 대화, 셋째는 #20243 기술지원, 「결정」 뒤 「팀원 요청」은 #20494 판 2)
+    assert paths[:9] == ["/issues", "/talk", "/field", "/plan", "/decisions", "/asks", "/merge", "/code", "/live"]
     assert "/sessions" not in paths
 
 

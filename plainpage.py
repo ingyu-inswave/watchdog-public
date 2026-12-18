@@ -7,17 +7,19 @@
 
 화면 스크립트 `web/plainchat.js` 가 잡는 손잡이:
 
-- `#pc` 뿌리 — `data-sel`(고른 번호, 없으면 0) · `data-home`(`/talk`) · `data-list`(조각 주소) · `data-item`·`data-frame`(대화 하나의 주소와
+- `#pc` 뿌리 — `data-sel`(고른 번호, 없으면 0) · `data-home`(`/talk`) · `data-list`(조각 주소) · `data-open`(`POST /talk/open` 주소) · `data-item`·`data-frame`(대화 하나의 주소와
   iframe 주소 — `/0` 자리에 번호를 넣는다). 주소는 접두가 붙은 채다. 폭을 재는 컨테이너이고 칸 셋은 그 안 `.pc-two` 에 선다
 - `.pc-lst` 목록 칸 — `[data-pc-filter]` 거르기 칸 자리(빈 목록이면 칸 대신 `<template>`), `[data-pc-rows]` 조각이 들어가는 구르는 자리
 - 조각 `[data-pc-list]` — `data-at`(읽은 시각) · `data-empty`(대화가 하나도 없음). 안에 `section.pc-g[data-g]`(묶음) > `.pc-rw` >
-  `a.pc-row[data-id][data-state]`, 끝에 `.pc-end`(`[data-before]` 더 보기, `[data-arch]` 보관 여닫기)
+  `a.pc-row[data-id][data-state]`, 끝에 `.pc-end`(`[data-before]` 더 보기, `[data-arch]` 보관 여닫기). 관제소 밖에서 연 세션 가운데 번호가 아직
+  없는 행은 `data-id` 대신 `data-sid`(세션 번호)를 달고 `href` 가 `/talk?open=<sid>` 다 — 눌러야 번호가 생긴다(`POST /talk/open`, 스크립트 없이
+  그 주소로 오면 「이 세션을 대화로 연다」 폼 하나가 선다. GET 은 아무것도 만들지 않는다)
 - `#pc-new` 새 대화 칸 — `[data-pc-place]`·`[data-pc-model]` 판을 여는 단추, `[data-pc-norepo]` 「저장소 없이」, `[data-pc-v=…]` 값 글자,
   `form[data-pc-form]` 과 글 칸 `#pc-text`. `data-pc-last` 는 「저장소 없이」를 풀 때 돌아갈 폴더
-- 판의 몸 `<template id="pc-place">`(`[data-repo]`)·`<template id="pc-model">`(`[data-model][data-effort]`), 못 읽음 줄 `<template id="pc-stale">`,
+- 판의 몸 `<template id="pc-place">`(`[data-repo]`)·`<template id="pc-model">`(`[data-model][data-effort]`), 못 읽음 줄 `<template id="pc-stale">`, 번호를 못 만들었다는 줄 `<template id="pc-nope">`(`[data-pc-why]` 까닭),
   붙인 파일을 빼는 아이콘 `<template id="pc-x">`
 - 행 메뉴의 몸 `<template id="pc-rowmenu">`(`web/plainrow.js`) — `[data-pc-op]` 동작, `[data-pc-win]` 새 창, `[data-pc-rt]`·`[data-pc-rs]`·`[data-pc-rn]`
-  이름·상태·번호, `[data-pc-why]` 보관이 쉬는 까닭
+  이름·상태·번호(`[data-pc-num]` 번호 줄), `[data-pc-why]` 보관이 쉬는 까닭. 번호 없는 행에는 `[data-pc-op=adopt]` 하나만 선다
 - `#pc-talk` 대화 칸 — `[data-pc-back]`(한 칸일 때만 보인다), `iframe#pc-frame`
 """
 import datetime as dt
@@ -32,6 +34,7 @@ import claude_run
 import defaults
 import plainchat
 import plainlist
+import plainoutside
 import repo_pick
 import repos
 import scope as scopes
@@ -92,13 +95,17 @@ def _row(r, *, q, sel, now, day):
         sub.append(_mark(r.repo, q))
     if r.issue_no:
         sub.append(f"이슈 #{r.issue_no}" + (" 닫힘" if r.issue_closed else ""))
+    if r.outside:
+        sub.append(plainlist.OUT_WORDS[r.outside])
     if r.sub:
         sub.append(_mark(r.sub, q))
-    return (f'<div class="pc-rw"><a class="pc-row{" hot" if r.state in _HOT else ""}" href="{ui.esc(ui.addr(_to(f"{PATH}/{r.id}")))}" data-id="{r.id}"'
+    # 번호가 없는 행은 열쇠가 세션 번호다 — 링크는 열기 쪽지(`open_note`)로 가고, 스크립트가 누름을 `POST /talk/open` 으로 바꾼다
+    href, key = (_to(PATH, open=r.sid), f'data-sid="{ui.esc(r.sid)}"') if r.sid else (_to(f"{PATH}/{r.id}"), f'data-id="{r.id}"')
+    return (f'<div class="pc-rw"><a class="pc-row{" hot" if r.state in _HOT else ""}" href="{ui.esc(ui.addr(href))}" {key}'
             f' data-state="{ui.esc(r.state)}"' + (' data-pinned="1"' if r.pinned else "") + (' data-archived="1"' if r.archived else "")
             + (' data-can-archive="1"' if r.can_archive else "") + (f' data-why="{ui.esc(r.arch_note)}"' if r.arch_note else "")
             + (' data-can-place="1"' if r.can_place else "") + (f' data-issue="{r.issue_no}"' if r.issue_no else "")
-            + (' data-gone="1"' if r.gone else "") + (f' data-place="{ui.esc(r.repo + ("" if r.repo == repos.NO_REPO_NAME else " 폴더"))}"' if r.repo else "") + " data-nav-item" + f' title="{ui.esc(r.title)}"' + (' aria-current="true"' if r.id == sel else "")
+            + (' data-gone="1"' if r.gone else "") + (f' data-place="{ui.esc(r.repo + ("" if r.repo == repos.NO_REPO_NAME else " 폴더"))}"' if r.repo else "") + (f' data-out="{ui.esc(plainlist.OUT_WORDS[r.outside])}"' if r.outside else "") + " data-nav-item" + f' title="{ui.esc(r.title)}"' + (' aria-current="true"' if r.id and r.id == sel else "")
             + f'><span class="pc-ic {tone}">{ic}</span><span class="pc-mid"><span class="pc-t">'
             + (f'<span class="pc-pin">{ui.icon("push_pin")}</span>' if r.pinned else "") + f'{_mark(r.title, q)}</span>'
             f'<span class="pc-u"><span class="pc-s">{" · ".join(sub)}</span><span class="pc-tm num">{ui.esc(_time(r.at, now, day))}</span>'
@@ -170,6 +177,21 @@ def render_list(conn, q, agents=None):
     return _list(conn, q, agents)[0]
 
 
+def open_note(conn, token, sid):
+    """`/talk?open=<세션>` 위에 서는 쪽지 — 스크립트 없이 번호 없는 행(`a[data-sid]`)을 누르면 오는 주소다. GET 은 아무것도 만들지 않고, 만드는
+    것은 이 폼의 POST(`/talk/open`) 하나다. 열 수 없는 세션이면 그 말만 한다. 세션 번호 꼴이 아니면 쪽지가 없다."""
+    if not plainoutside.SID_RE.fullmatch(sid or ""):
+        return ""
+    if not plainoutside.can(conn, sid):
+        return (f'<div class="pc-note" role="alert">{ui.icon("warning")}<div><b>대화로 열 수 없는 세션이다</b><p>기록이 지워졌거나 관제소나 다른 세션이 '
+                "일하려고 띄운 것이다.</p></div></div>")
+    return (f'<form class="pc-open" method="post" action="{ui.esc(ui.addr(plainoutside.OPEN_PATH))}" data-pc-open>'
+            f'<input type="hidden" name="token" value="{ui.esc(token)}"><input type="hidden" name="sid" value="{ui.esc(sid)}">'
+            f'<p><b>이 세션을 대화로 연다</b></p><p class="c-mut">관제소 밖에서 시작한 세션 <span class="num">{ui.esc(sid[:8])}</span> 에 번호를 주고 '
+            "이 목록에 남긴다.</p>"
+            f'<button type="submit" class="btn sm pri">{ui.icon("chat")}대화로 열기</button></form>')
+
+
 def error_html():
     """목록을 못 읽었을 때 목록 자리에 서는 글 — 까닭은 서버 로그에 남는다."""
     return ('<div class="pc-note" role="alert" data-pc-err>' + ui.icon("warning") + '<div><b>목록을 읽지 못했다</b><p>새 대화는 시작할 수 있다.</p>'
@@ -185,7 +207,9 @@ def _stale():
     return ('<template id="pc-stale"><div class="pc-note" role="alert" data-pc-err>' + ui.icon("warning")
             + '<div><b>목록을 다시 읽지 못했다</b><p><span data-pc-at></span>에 읽은 목록을 보이고 있다. 새 대화는 시작할 수 있다.</p>'
             f'<button type="button" class="btn ghost" data-pc-reload data-keep-label="next">{ui.icon("refresh")}다시 받기</button></div></div></template>'
-            f'<template id="pc-x">{ui.icon("close")}</template>')
+            f'<template id="pc-x">{ui.icon("close")}</template>'
+            '<template id="pc-nope"><div class="pc-note" role="alert" data-pc-open-err>' + ui.icon("warning")
+            + '<div><b>이 세션을 대화로 열지 못했다</b><p data-pc-why></p></div></div></template>')
 
 
 def _rowmenu():
@@ -196,10 +220,10 @@ def _rowmenu():
     return ('<template id="pc-rowmenu"><div class="pc-sh"><b data-pc-rt></b><span class="c-mut" data-pc-rs></span></div>'
             '<div class="pc-mis" role="menu" aria-label="이 대화">'
             + it("pin", "push_pin", "고정", t) + it("unpin", "push_pin", "고정 풀기", t, fill=True) + it("rename", "edit", "이름 바꾸기")
-            + it("promote", "add_task", "이슈로 바꾸기") + it("place", "source", "폴더 바꾸기")
+            + it("adopt", "chat", "대화로 열기") + it("promote", "add_task", "이슈로 바꾸기") + it("place", "source", "폴더 바꾸기")
             + f'<a class="pc-mi" role="menuitem" data-pc-win href="{ui.esc(ui.addr(PATH + "/0"))}?chrome=0">{ui.icon("open_in_new")}<span class="pc-l">새 창으로 열기</span></a>'
             + '<hr>' + it("archive", "inventory_2", "보관", '<span class="c-mut" data-pc-why></span>') + it("unarchive", "undo", "목록으로 되돌리기")
-            + '<hr></div><div class="pc-sh c-mut num">번호 #<span data-pc-rn></span> — 커밋과 머지 큐에 남는 번호</div></template>')
+            + '<hr></div><div class="pc-sh c-mut num" data-pc-num>번호 #<span data-pc-rn></span> — 커밋과 머지 큐에 남는 번호</div></template>')
 
 
 # ── 새 대화 칸 ──────────────────────────────────────────────────────────────
@@ -336,17 +360,18 @@ def render_page(token, *, iid=0, q=None, agents=None):
             body, blank = error_html(), False
         new = _new(conn, token, bool(iid))
         row = plainchat.get(conn, iid) if iid else None
+        ask = open_note(conn, token, _q1(q, "open")) if _q1(q, "open") else ""
     finally:
         conn.close()
     flt = ui.filter_box("이름이나 주고받은 글로", "대화", q=_q1(q, "q"), attrs="data-pc-q")
     html = (
         f"<style>{ui.PLAINCHAT_CSS}{ui.PLAINOPS_CSS}</style>"
         f'<div id="pc" class="pc{" sel" if iid else ""}" data-sel="{iid}" data-home="{ui.esc(ui.addr(PATH))}" data-list="{ui.esc(ui.addr(LIST_PATH))}"'
-        f' data-item="{ui.esc(ui.addr(PATH + "/0"))}" data-frame="{ui.esc(ui.addr(f"/issues/0/talk?{ui.IWIN_PARAM}=1"))}">'
+        f' data-open="{ui.esc(ui.addr(plainoutside.OPEN_PATH))}" data-item="{ui.esc(ui.addr(PATH + "/0"))}" data-frame="{ui.esc(ui.addr(f"/issues/0/talk?{ui.IWIN_PARAM}=1"))}">'
         f'<div class="pc-two"><div class="pc-lst"><header class="pc-hd"><h2>{plainchat.NAME}</h2>'
         f'<button type="button" class="pc-add" data-pc-new aria-label="{plainchat.NEW}" aria-pressed="{"false" if iid else "true"}"'
         f'{ui.tip(plainchat.NEW)}>{ui.icon("add_comment")}</button></header>'
-        f'<div data-pc-filter>{f"<template>{flt}</template>" if blank else flt}</div>'
+        f'<div data-pc-filter>{f"<template>{flt}</template>" if blank else flt}</div>{ask}'
         f'<div class="pc-rows" data-pc-rows>{body}</div></div>'
         + new + _talk(iid, q) + _stale() + _rowmenu() + "</div></div>"
         f"<script>{ui.FILTERBOX_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.PLAINOPS_JS}</script><script>{ui.PLAINCHAT_JS}</script>"

@@ -619,7 +619,7 @@ def test_sessguard_live_bound_sees_promote_rows(tmp_path, monkeypatch, srv, regi
     conn, iid, new, _posted = _live_promoted(tmp_path, monkeypatch, srv)
     try:
         assert sessguard.live_bound(conn, new, LIVE_ROWS) == [
-            {"bg": "b1", "sid": "sid-1", "status": "busy", "busy": True, "cwd": "", "sock": "/x.sock"}]
+            {"bg": "b1", "sid": "sid-1", "status": "busy", "busy": True, "cwd": "", "sock": "/x.sock", "kind": ""}]
         assert batch._decision_resume_opts(conn, new)[0]["bg_id"] == "b1"
     finally:
         conn.close()

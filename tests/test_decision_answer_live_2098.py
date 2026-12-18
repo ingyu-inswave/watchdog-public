@@ -70,7 +70,7 @@ def _live(status="idle"):
     d = os.environ["WATCHDOG_CLAUDE_SESSIONS"]
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, f"{SID[:4]}.json"), "w", encoding="utf-8") as f:
-        json.dump({"pid": 4242, "sessionId": SID, "messagingSocketPath": SOCK,
+        json.dump({"pid": os.getpid(), "sessionId": SID, "messagingSocketPath": SOCK,
                    "status": status}, f)
 
 

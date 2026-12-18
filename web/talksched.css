@@ -1,11 +1,12 @@
-/* 「보내는 때」 메뉴 줄 꼴(이슈 #20289 판 2) — 대화 면(`talkview`)과 「내 요청」(`/requests`)이 함께 싣는다. 대화 면의 옛 메뉴 규칙
-   (`#sessionchat.talk .tk-lpi` — id 특이도)보다 앞서게 고르개마다 `:is(#sessionchat,body)` 를 앞에 둔다(「내 요청」은 메뉴를 body 로 옮긴다).
+/* 「보내는 때」 메뉴 줄 꼴(이슈 #20289 판 2) — 대화 면(`talkview`)과 이슈 화면 세 보기(보내기 전 묶음)가 함께 싣는다. 대화 면의 옛 메뉴 규칙
+   (`#sessionchat.talk .tk-lpi` — id 특이도)보다 앞서게 고르개마다 `:is(#sessionchat,body)` 를 앞에 둔다(묶음은 메뉴를 body 로 옮긴다).
    색은 셸 토큰만(새 색 없음). 정본: specs/2026-12-11-20253-pan2-mockups/decisions.md 1.4절·판단 6·7·37·40 */
 :is(#sessionchat,body) .tk-lp.tk-lpb{position:fixed;z-index:40;display:flex;flex-direction:column;box-sizing:border-box;width:min(300px,calc(100vw - 16px));
   max-height:70vh;overflow-y:auto;overscroll-behavior:contain;padding:4px;background:var(--surface);color:var(--text);
   border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow);font-size:var(--fs-body,14px)}
 :is(#sessionchat,body) .tk-lp.tk-lpb[hidden]{display:none}
-:is(#sessionchat,body) .tk-lp.tk-lpb[data-at=ph]{left:8px;right:8px;bottom:8px;top:auto;width:auto}
+/* 폰은 바닥에 붙는다 — 하단 탭(40)·＋(47)·시트(70) 위여야 맨 끝 「지우기」가 눌린다(이슈 #20558) */
+:is(#sessionchat,body) .tk-lp.tk-lpb[data-at=ph]{z-index:72;left:8px;right:8px;bottom:8px;top:auto;width:auto}
 :is(#sessionchat,body) .tk-lp .tk-lph{display:flex;align-items:center;justify-content:space-between;padding-left:12px;color:var(--muted);font-size:var(--fs-meta,12px)}
 :is(#sessionchat,body) .tk-lp .tk-lpx0{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;margin:0;padding:0;border:0;
   border-radius:999px;background:none;color:var(--muted);cursor:pointer}

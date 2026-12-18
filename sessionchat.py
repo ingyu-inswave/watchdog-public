@@ -40,12 +40,14 @@ import bgtasks     # 도는 백그라운드 작업(이슈 #20124)
 import mdrender
 import sessionref
 import claude_run
+import claudedirs
 import dispatch    # 대화 기본 경로(`post_chat`, 이슈 #1153) — dispatch 는 sessionchat 을 모른다
 import issue_file
 import machinewait
 import peersock
 import prompt_pieces
 import secretary_ledger
+import sessguard
 import sessionctl
 import sessionwake
 import talkhl      # 대화 면 칠하기 — codeview·pygments 는 talkhl 함수 안에서만 실린다(CLI 적재 비용 0)
@@ -323,6 +325,9 @@ def _check_sid(conn, iid, sid, agents, agents_err):
 def _resolve(sid, lookup, sock_exists, agents_all):
     """spec 6.2 2단계 → ('socket', 소켓 경로) · ('resume', cwd) · (None, (코드, 응답)).
 
+    `agents --all` 에도 행이 없으면 기록 파일(`transcript.home_cwd`)에서 폴더를 찾는다(끝난 터미널 세션, 이슈 #20544).
+    폴더 꼴·있는지 검사는 두 길이 같이 탄다.
+
     살았음의 정본은 CLI 레지스트리다(F1). 행이 있는데 소켓 파일이 없으면 죽은 것으로
     접지 않고 502 — bg 발사는 늘 소켓을 묶으므로 이 꼴은 조회 틈이다."""
     try:
@@ -333,15 +338,25 @@ def _resolve(sid, lookup, sock_exists, agents_all):
         if not sock_exists(row["sock"]):
             return None, (502, {"error": f"{SOCKET_FAIL}: 소켓 파일이 없다({row['sock']})"})
         return "socket", row["sock"]
+    # 터미널에 켜져 있는데 소켓을 아직 안 적은 세션이다(막 떴거나 소켓을 안 여는 CLI). 이어 띄우면 사람이 쓰는 폴더에서 사본이 돈다
+    try:
+        if any(r["sid"] == sid and sessguard.in_terminal(r) for r in sessguard.registry_rows()):
+            return None, (409, {"error": "터미널에 켜져 있는데 아직 글을 받지 못한다 — 잠시 뒤 다시 보내거나 그 터미널에 쓴다"})
+    except sessguard.RegistryError as e:
+        return None, _asked_fail(str(e))
     # 보관 자리로 옮긴 끝난 세션은 `--all` 목록에 없다 — 되돌린 뒤 묻는다(이슈 #2134). id8 은 세션 uuid 앞 8자다.
     claude_run.unarchive((sid or "")[:8])
     rows_all, err = agents_all()
     if rows_all is None:
         return None, _asked_fail(err)
     r = next((a for a in rows_all if a.get("sid") == sid), None)
-    if r is None:
-        return None, (409, {"error": "그 세션을 못 찾았다(claude agents --all) — 지워졌을 수 있다"})
-    cwd = r.get("cwd") or ""
+    if r is not None:
+        cwd = r.get("cwd") or ""
+    else:
+        # 끝난 터미널 세션은 `--all` 목록에 없다(이슈 #20544 실측 F5) — 기록이 남았으면 그 머리의 시작 폴더로 잇는다.
+        cwd = transcript.home_cwd(sid)
+        if not cwd:
+            return None, (409, {"error": "그 세션을 못 찾았다(claude agents --all) — 지워졌을 수 있다"})
     if not cwd:
         return None, (409, {"error": "그 세션의 작업 폴더를 모른다 — 이어 띄울 수 없다"})
     if not claude_run.RESUME_CWD_RE.match(cwd):
@@ -1515,9 +1530,11 @@ def chat_files(conn, iid, chats):
     if not fids:
         return {}
     marks = ",".join("?" * len(fids))
-    rows = conn.execute(f"SELECT id, name FROM issue_file WHERE issue_id=? AND id IN ({marks})",
-                        (int(iid), *fids)).fetchall()
-    return {int(r["id"]): (r["name"] or "", _head_is_raster(iid, r["id"])) for r in rows}
+    # 팀으로 올리기 전에 보낸 글의 파일은 그 글의 번호에 남아 있다(이슈 #20544, `tracker.talk_chats`)
+    ids = sorted({int(iid), *(int(c["issue_id"]) for c in chats if c.get("issue_id"))})
+    rows = conn.execute(f"SELECT id, issue_id, name FROM issue_file WHERE issue_id IN ({','.join('?' * len(ids))}) AND id IN ({marks})",
+                        (*ids, *fids)).fetchall()
+    return {int(r["id"]): (r["name"] or "", _head_is_raster(r["issue_id"], r["id"])) for r in rows}
 
 
 def shots_html(shots, *, img_cls=""):
@@ -1934,8 +1951,9 @@ def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, who="내 �
     `who` 는 이름표(대화 면은 보낸 곳을 적는다, #2245). 줄에 글 행의 `sid` 를 `data-sid` 로 단다 — 지문 밖이다.
     `card`(대화 면, #2245 판 3 판단 14)면 그림을 말풍선 폭 그림 칸 하나(`shots_html`, 두 장부터 2열)로 모으고 파일은 그 뒤에 둔다.
     예약대로 관제소가 보낸 글(`via == "sched"`, 이슈 #20289)은 이름표 아래 「09:00 예약 발송」 표지가 선다(`chatsched_view.via_html`).
-    `lad` 가 None 이면 사다리가 없다 — 일반 대화의 첫 글은 발사문에 실려 가 전달 기록이 없다(이슈 #20544)."""
-    iid = int(iid)
+    `lad` 가 None 이면 사다리가 없다 — 일반 대화의 첫 글은 발사문에 실려 가 전달 기록이 없다(이슈 #20544). 첨부 주소는 글이 사는 번호
+    (`issue_id`)의 것이다 — 팀으로 올리기 전에 보낸 글은 옛 번호에 있다."""
+    iid = int(c.get("issue_id") or iid)
     fids = [int(fid) for fid in (c.get("fids") or "").split(",") if fid.isdecimal()]
     got = {fid: (files or {}).get(fid) for fid in fids}
     if card:
@@ -2037,7 +2055,7 @@ def _tool_media(e, *, iid, sid, sent):
 
 
 def _tool_html(e, *, key, now_kind, now_tool_id, cut=False, card=False, gist=transcript.tool_gist, sid="", iid=None,
-               sent=None):
+               sent=None, ask_term=False):
     """도구 한 줄(시안 `lnTool`). 열린 카드는 「질문 카드」·첫 물음 header·「아래에서 답한다」, 기다리는 권한 요청은
     「아래에서 확인」, 오류는 「오류」. `.out`(입력 전문 + 결과 앞 OUT_MAX 줄)은 늘 싣고 CSS 가 `.open` 일 때만 보인다.
     `cut` 은 끊긴 턴(끝 행 없음 + 등록부에 산 행 없음)이다 — 결과 없는 도구는 도는 것이 아니라 「끊김」이다(R15, 판단 글.
@@ -2058,7 +2076,7 @@ def _tool_html(e, *, key, now_kind, now_tool_id, cut=False, card=False, gist=tra
         shown = "질문 카드"
         short = str(q0.get("header") or "") or _first_line(q0.get("question"), transcript.GIST_MAX) or short
         if running:
-            wait = "아래에서 답한다"
+            wait = "터미널에서 답한다" if ask_term else "아래에서 답한다"
     elif running and now_kind in ("perm", "perm_term") and e["id"] == now_tool_id:
         wait = "아래에서 확인"
     if not wait and e["error"]:
@@ -2158,6 +2176,9 @@ def _wake_html(key, e):
                   f' title="{ui.esc(e["text"])}"')
 
 
+TYPED_WHO = "터미널에서 친 글"
+
+
 def _other_html(e, key, *, reg, names, is_console):
     """패널 밖 글(시안 `lnOther`) — 터미널에서 친 글·다른 세션이 보낸 글. handback 은 접힌 「서브에이전트 보고」.
     터미널에서 친 글은 class 에 `human` 을 더한다 — 대화 면이 사람 글로 칠한다(#2245)."""
@@ -2165,7 +2186,7 @@ def _other_html(e, key, *, reg, names, is_console):
         name = str((e.get("origin") or {}).get("name") or "")
         return _folded_text(key, "서브에이전트 보고" + (f" · {name}" if name else ""), e["text"], e["ts"])
     if e["who"] == "human":
-        ic, who, tip = ui.icon("keyboard"), "터미널에서 친 글", ""
+        ic, who, tip = ui.icon("keyboard"), TYPED_WHO, ""
     else:
         name, tip = peer_name(e.get("origin"), reg, names, is_console)
         ic, who = ui.icon("forum"), "다른 세션이 보낸 글" + (f" · {name}" if name else "")
@@ -2173,6 +2194,12 @@ def _other_html(e, key, *, reg, names, is_console):
     inner = (ic + f'<div><span class="who"{title}>{ui.esc(who)}</span>'
              f'<div class="txt">{ui.esc(e["text"])}</div></div><time>{_clock(e["ts"])}</time>')
     return _keyed(key, "div", "ln other human" if e["who"] == "human" else "ln other", inner)
+
+
+def typed_html(e, key):
+    """일반 대화에서 사람이 터미널에서 친 글(이슈 #20544 판 2) — 관제소에서 보낸 글과 같은 내 글 꼴이고 이름표만 다르다. 전달 기록은 없다."""
+    return _keyed(key, "div", "ln mine typed", ui.icon("person") + f'<div><span class="who">{TYPED_WHO}</span><div class="txt">{ui.esc(e["text"])}</div></div>'
+                  f'<time>{_clock(e["ts"])}</time>')
 
 
 def _cut(tn, alive):
@@ -2295,6 +2322,8 @@ class LogCtx:
     sid: str = ""
     sent: object = None
     first: object = None      # 일반 대화(이슈 #20544) — 발사문 항목 → `Line` 또는 None(None 이면 접힌 「발사 글」 줄)
+    ask_term: bool = False   # 열린 질문 카드를 터미널에서만 답할 수 있나(`session_view`)
+    chat: bool = False       # 일반 대화인가 — 터미널에서 친 글이 내 글 꼴로 선다
     by_mid: dict = dataclasses.field(init=False, repr=False)
     by_id: dict = dataclasses.field(init=False, repr=False)
     drawn: set = dataclasses.field(init=False, repr=False)
@@ -2383,7 +2412,7 @@ def turn_lines(tn, tk, ctx):
             k = ctx.keys(f"t:{e['id']}")
             out.append(Line(_ms(e["ts"]), k, _tool_html(e, key=k, now_kind=ctx.now_kind, now_tool_id=ctx.now_tool_id,
                                                         cut=cut, card=ctx.card, gist=ctx.gist, sid=ctx.sid,
-                                                        iid=ctx.iid, sent=ctx.sent), "tool", e))
+                                                        iid=ctx.iid, sent=ctx.sent, ask_term=ctx.ask_term), "tool", e))
         elif t == "say":
             k = ctx.row_key(e)
             out.append(Line(_ms(e["ts"]), k, _say_html(e, k, who=ctx.say_who, fence=talkhl.fence if ctx.card else None,
@@ -2399,8 +2428,9 @@ def turn_lines(tn, tk, ctx):
                                                           e["text"], e["ts"]), "prompt", None))
         elif t == "other":
             k = ctx.row_key(e)
-            out.append(Line(_ms(e["ts"]), k, _other_html(e, k, reg=ctx.reg, names=ctx.names, is_console=ctx.is_console),
-                            "other", None))
+            html = (typed_html(e, k) if ctx.chat and e["who"] == "human" else
+                    _other_html(e, k, reg=ctx.reg, names=ctx.names, is_console=ctx.is_console))
+            out.append(Line(_ms(e["ts"]), k, html, "other", None))
     got = []
 
     def keep(k):                     # 턴 끝 줄의 열쇠를 받아 둔다 — `_end_html` 은 그릴 때만 열쇠를 딴다
@@ -2534,6 +2564,12 @@ NOW_TEXT = {
     "stopped": "보내면 이어 간다",
     "relay": "{n}회차가 뜨는 중 — 발사 글을 읽은 뒤 보낸 글을 읽는다",
 }
+# 사람 터미널에 켜져 있는 세션(`nl["term"]`, 이슈 #20544)이 기다리는 글 — 답하는 자리가 `claude attach` 가 아니라 그 터미널이다
+NOW_TERM_TEXT = {
+    "held": "보낸 글이 터미널의 승인 창에 있다 — 그 터미널에서 승인해야 읽힌다",
+    "wait": "세션이 켜져 있는 터미널에서 묻고 있다 — 거기서 답한다",
+    "perm_term": "권한 요청을 기다린다 — 세션이 켜져 있는 터미널에서 답한다",
+}
 # 계정 한도 지금 줄(이슈 #20290 판단 26) — 글은 판정 하나(`limitcase`)의 `now_text` 다. 관제소 몫은 흐린 `token`, 사람 몫은
 # `warning`(시안 아이콘 표). 판정이 없으면 섰다는 사실만 쓴다 — 하는 코드가 없는 약속(「풀리면 이어 띄운다」 꼴)을 다시 두지 마라.
 LIMIT_NOW_LABEL = {"limit": "계정 한도", "login": "로그인 끊김"}
@@ -2560,6 +2596,7 @@ CARD_NOTE_NOHOOK = ("<b>이 세션은 관제소 답을 바로 못 받는다.</b>
                     "글은 사라지고, 뜬 뒤 30초쯤 걸린다.")                                  # 결정 41
 CARD_NOTE_LATE = ("<b>마감이 지나 세션이 이 카드 없이 턴을 끝냈다.</b> 지금 답하면 새 글로 들어가 세션이 새 턴에서 "
                   "잇는다.")                                                              # 결정 19
+CARD_NOTE_TERM = "<b>터미널에 켜져 있는 세션이다.</b> 이 질문은 그 터미널에서 답한다."      # 답을 받는 훅이 없고 끄고 보낼 수도 없다(이슈 #20544)
 CARD_PICK = "보기를 고르면 「답 보내기」가 열린다"          # 패널 JS 가 고른 답 글로 바꾼다
 CARD_WHY_HOOK = "고른 답으로 세션이 이 턴을 바로 잇는다"
 CARD_CUE = "카드 안에서 아래로 내리면 보기가 더 있다"
@@ -2613,7 +2650,29 @@ def _due_html(row, now):
 
 # 쉬는 일반 대화(이슈 #20544 판단 12) — (아이콘, 첫 낱말, 글). 판정은 `talkview.plain_rest` 가 `nl["rest"]` 로 싣는다
 PLAIN_REST = {"done": ('<i class="mk" aria-hidden="true"></i>', "답을 마침", "글을 보내면 이어진다"),
-              "stop": (ui.icon("stop_circle"), "멈춤", "글을 보내면 이어 간다")}
+              "stop": (ui.icon("stop_circle"), "멈춤", "글을 보내면 이어 간다"),
+              # 사람 터미널에 켜져 있고 쉬는 세션(판 2) — 소켓 글을 받는 설정이 없으면 보낸 글이 그 터미널의 승인 창에 걸린다
+              "term": (ui.icon("terminal"), "터미널에도 켜져 있음", "여기서 보낸 글과 답이 그 화면에도 보인다"),
+              "termask": (ui.icon("terminal"), "터미널에도 켜져 있음", "터미널에서 승인해야 읽힌다")}
+
+
+_INBOUND = {}                              # 설정 파일 → (수정 시각, 소켓 글을 바로 받나)
+
+
+def inbound_ok():
+    """이 PC 의 Claude 설정이 소켓 글을 승인 없이 받게 해 두었나(`crossSessionInbound` 가 `accept`). 터미널에서 연 세션은 관제소가 설정을
+    주지 않아 이 파일이 정한다. 파일이 없거나 깨졌으면 아니다 — 그때 CLI 도 묻는다."""
+    path = claudedirs.sub("settings.json") or os.path.expanduser("~/.claude/settings.json")
+    try:
+        mt = os.stat(path).st_mtime_ns
+        hit = _INBOUND.get(path)
+        if hit is None or hit[0] != mt:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+            hit = _INBOUND[path] = (mt, isinstance(cfg, dict) and cfg.get("crossSessionInbound") == "accept")
+        return hit[1]
+    except (OSError, ValueError):
+        return False
 
 
 def _now_html(nl):
@@ -2621,7 +2680,8 @@ def _now_html(nl):
     상태가 바뀐 것은 패널 JS 의 숨은 칸(`.sc-live`) 하나가 읽는다(이슈 #20026, 둘이면 같은 낱말을 두 번 읽는다).
     기다림·권한 요청(터미널)·승인 대기 줄의 웹 터미널 [답하기]·[터미널] 단추는 걷었다(이슈 #2395).
     작업 중 갈래(`sub`)는 이름과 글만 바꾼다: 끄는 중은 단추 없음, 멈추는 중은 [멈춤 취소]·[세션 끄기], 그 밖 작업 중은
-    [멈춤]. 깨우는 중은 행 created 부터 센 초(`at`, 패널 JS 가 센다 — R20)다."""
+    [멈춤]. 사람 터미널에 켜져 있는 세션(`term`, 이슈 #20544)에는 [세션 끄기]가 없고, 멈춤 문이 없으면(`nogate`) [멈춤]도 없다 — 문이 없을 때
+    [멈춤]의 다음 길이 끄기라서다. 깨우는 중은 행 created 부터 센 초(`at`, 패널 JS 가 센다 — R20)다."""
     kind, sub = nl["kind"], nl.get("sub") or ""
     if kind == "limit" or (kind == "gone" and (nl.get("case") is not None or nl.get("limit"))):
         return _limit_now_html(nl)
@@ -2632,6 +2692,8 @@ def _now_html(nl):
     tone, ic, label = NOW_KIND.get(kind, NOW_KIND["unknown"])
     sec, acts = "", []
     text = NOW_TEXT.get(kind, NOW_TEXT["unknown"])
+    if nl.get("term"):
+        text = NOW_TERM_TEXT.get(kind, text)
     d = ""
     if kind == "busy":
         t = nl.get("tool")
@@ -2650,8 +2712,8 @@ def _now_html(nl):
             parts.append("턴 " + _up(nl["turn_t0"]))
         sec = " · ".join(parts)
         if sub == "stop":
-            acts += [BTN_UNSTOP, BTN_KILL]
-        elif sub != "kill":
+            acts += [BTN_UNSTOP] if nl.get("term") else [BTN_UNSTOP, BTN_KILL]
+        elif sub != "kill" and nl.get("term") != "nogate":
             acts.append(BTN_STOP)
     elif kind == "waking":
         if nl.get("at") is not None:
@@ -2925,7 +2987,7 @@ def _card_row(conn, sid, rows, now):
 def _card_html(tool, prow, *, now, mode):
     """질문 카드(시안 `cardBlock`·`cardAct`). `mode`(`card_mode`) — `hook`: [답 보내기](채운 단추) · `late`: 머리 「마감 지남」,
     알림 줄 `CARD_NOTE_LATE`, [답을 새 글로 보내기](같은 `data-act="answer"`, F17 — 서버가 새 글로 가른다) · `nohook`: 알림 줄
-    `CARD_NOTE_NOHOOK`, 붉은 테두리 [끄고 답 보내기].
+    `CARD_NOTE_NOHOOK`, 붉은 테두리 [끄고 답 보내기] · `term`: 사람 터미널에 켜져 있고 훅도 없다 — 보기만 하고 단추가 없다.
     단추는 닫혀 그리고(`disabled`) 패널 JS 가 물음마다 답이 서면 연다. 여러 개 고름 끝에 「하나도 안 고름」(`__none`), 물음마다
     「다른 답」(`__other` + 글 칸). 보기 값은 원래 이름이다(결정 44). `prow` 는 이 카드의 답을 받는 행이고 그 행이 있을 때만
     마감을 단다. 늦은 답이 행을 잡은 카드(`answered_ua='panel-msg'`)는 단추 없이 보낸 시각을 적는다(Task 7 넘김)."""
@@ -2938,7 +3000,7 @@ def _card_html(tool, prow, *, now, mode):
     due = _due_html(mine, now) if mine else ""
     tid = ui.esc(tool.get("id") or "")
     sent = mode == "late" and mine is not None and mine.get("answered_ua") == _PANEL_MSG
-    off = " disabled" if sent else ""
+    off = " disabled" if sent or mode == "term" else ""
     panes = []
     for qi, q in enumerate(qs):
         multi = bool(q.get("multiSelect"))
@@ -2975,10 +3037,12 @@ def _card_html(tool, prow, *, now, mode):
                           f'{ui.esc(q.get("header") or "")}</span></button>' for qi, q in enumerate(qs))
                 + "</div>")
     late = " late" if mode == "late" or (mine and _is_late(mine, now)) else ""
-    note = {"nohook": CARD_NOTE_NOHOOK, "late": CARD_NOTE_LATE}.get(mode, "")
+    note = {"nohook": CARD_NOTE_NOHOOK, "late": CARD_NOTE_LATE, "term": CARD_NOTE_TERM}.get(mode, "")
     if sent:
         at = str(mine.get("answered_at") or "")[11:19]
         act = f'<span class="meta"><span class="pick">{CARD_LATE_SENT.format(at=ui.esc(at))}</span></span>'
+    elif mode == "term":
+        act = ""
     else:
         btn = (BTN_ANSWER_KILL if mode == "nohook"
                else BTN_ANSWER.format(label="답을 새 글로 보내기" if mode == "late" else "답 보내기"))
@@ -2990,7 +3054,7 @@ def _card_html(tool, prow, *, now, mode):
             f'<span class="k">{ui.icon("contact_support")}나를 기다림</span>'
             f'<span class="h2">질문 카드{" · " + ui.esc(header) if header else ""}</span>{due}</div>'
             + (f'<div class="cq-note">{note}</div>' if note else "")
-            + f'{tabs}</div>{"".join(panes)}<div class="cq-act">{act}</div></div>')
+            + f'{tabs}</div>{"".join(panes)}' + (f'<div class="cq-act">{act}</div>' if act else "") + "</div>")
 
 
 def _perm_html(conn, prow, *, now):
@@ -3057,7 +3121,7 @@ def render_mid(conn, nl, *, prow, now, keys, killdata=None, late=None, extra="")
     `LATE_HIDDEN_KINDS`(종료됨·새 세션·깨우는 중)도 「끄는 중」도 아닐 때 그 카드를 `late` 꼴로 그린다(결정 19, R8).
     `extra`(HTML)는 그 아래 같은 자리에 붙는다 — 새 세션으로 넘어가기의 끄기 실패 줄(이슈 #20300, 옛 세션이 살아 있다)."""
     if nl["kind"] == "card" and nl.get("tool"):
-        view = _card_html(nl["tool"], prow, now=now, mode=card_mode(prow))
+        view = _card_html(nl["tool"], prow, now=now, mode="term" if nl.get("ask_term") else card_mode(prow))
     elif late is not None and nl["kind"] not in LATE_HIDDEN_KINDS and nl.get("sub") != "kill":
         view = _card_html(late[0], late[1], now=now, mode="late")
     elif nl["kind"] == "perm" and prow:
@@ -3167,7 +3231,6 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
         return None
     sessions = tracker.sessions_for(conn, iid)
     if registry is _READ:
-        import sessguard           # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
         try:
             registry = sessguard.registry_rows()
         except sessguard.RegistryError as e:
@@ -3193,7 +3256,7 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
     if rows is None:
         rows = tail(path) if path else []
     has_file = bool(path)
-    chats = tracker.session_chats(conn, iid, sid)     # 읽기만 한다 — GET 은 안 쓴다(state·reason·resend_of 를 싣는다)
+    chats = tracker.talk_chats(conn, iid, sid)        # 읽기만 한다 — GET 은 안 쓴다(state·reason·resend_of 를 싣는다)
     # 판 2 조작(설계 5.7·5.8)
     ctls = tracker.session_ctls(conn, sid)
     job = sessionwake.running(sid)
@@ -3221,11 +3284,14 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
                              killing=sessionctl.killing(ctls, mine_reg),
                              machine=machinewait.peek(conn, iid) if ask_state == "blocked" else None)
     nl = _with_limit_case(conn, iid, sid, rows, nl, mine_reg, now)
+    if sessguard.in_terminal(mine_reg):
+        nl["term"] = "gate" if sessionctl.has_gate(sid) else "nogate"
     # 질문 카드 행은 조작 라우트와 같은 규칙(`permask.card_of`, F8)으로 찾는다 — 열린 카드면 그 행, 아니면 마감 뒤 카드.
     # 꺼진 세션·깨우는 중·끄는 중의 늦은 카드는 `render_mid` 가 내린다(R8)
     late = None
     if nl["kind"] == "card":
         prow = _card_row(conn, sid, rows, now)
+        nl["ask_term"] = bool(nl.get("term")) and card_mode(prow) == "nohook"       # 답을 받는 훅이 없고 끌 수도 없다 — 터미널에서 답한다
     else:
         late = _late_card(conn, sid, rows, now)
     v.update(st=st, prow=prow, nl=nl, late=late)

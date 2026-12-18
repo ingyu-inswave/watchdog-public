@@ -77,6 +77,40 @@ def path_for(sid):
     return hits[0]
 
 
+HEAD_BYTES = 64 * 1024
+
+
+def home_cwd(sid):
+    """그 세션을 이어 띄울 폴더, 모르면 빈 글. CLI 는 `--resume` 을 **세션이 시작한 폴더**의 프로젝트 자리에서만 찾는다.
+
+    기록 머리(64KB)의 `cwd` 가운데 프로젝트 폴더 이름(영문·숫자 밖을 `-` 로 바꾼 꼴)이 기록 파일의 부모 폴더
+    이름과 같은 첫 값이다. 세션 중간에 `cd` 한 줄이 먼저 와도 시작 폴더를 고르려는 것이고, 같은 값이 없으면 첫 `cwd` 다."""
+    path = path_for(sid)
+    if not path:
+        return ""
+    slug = os.path.basename(os.path.dirname(path))
+    try:
+        with open(path, "rb") as f:
+            head = f.read(HEAD_BYTES)
+    except OSError:
+        return ""
+    first = ""
+    for raw in head.split(b"\n"):
+        if b'"cwd"' not in raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue                      # 64KB 에서 잘린 끝 줄
+        cwd = row.get("cwd") if isinstance(row, dict) else None
+        if not isinstance(cwd, str) or not cwd:
+            continue
+        if re.sub(r"[^A-Za-z0-9]", "-", cwd) == slug:
+            return cwd
+        first = first or cwd
+    return first
+
+
 _NAMES_MEMO = {}                   # 프로젝트 루트 → (monotonic 시각, 이름 집합)
 
 

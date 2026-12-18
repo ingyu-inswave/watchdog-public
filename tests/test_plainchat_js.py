@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 import plainchat
+import plainpage
 import ui
 
 
@@ -146,3 +147,45 @@ def test_an_open_chat_refetches_the_list_when_the_watched_repo_changes():
     block = js[js.index("addEventListener('wd:scope'"):][:200]
     assert "if (!idOf(location.pathname, item)) return;" in block and "get(false)" in block
     assert call("[P.idOf('/talk','/talk/0'),P.idOf('/talk/12','/talk/0')]") == [0, 12]
+
+
+# ── 번호 없는 행(관제소 밖에서 연 세션, 이슈 #20544 판 2) — 눌러 보는 동작은 사본 콘솔에서 브라우저로 쟀다 ─────────────
+
+def _js():
+    return str(ui.PLAINCHAT_JS)
+
+
+def test_a_row_without_a_number_is_pressed_through_post_and_never_followed_as_a_link():
+    """폰도 링크를 따라가지 않는다 — 단계 이동이 링크를 잇기 전에 `POST /talk/open` 으로 번호를 만들어야 한다. 그래서 폰 분기(`coarse()`) 앞이다."""
+    js = _js()
+    click = js[js.index("root.addEventListener('click'"):js.index("else if (t.hasAttribute('data-pc-new')) fresh();")]
+    assert click.index("t.hasAttribute('data-sid')") < click.index("if (coarse() && !wide()) return;")
+    assert "e.preventDefault(); adopt(t); return;" in click
+    adopt = js[js.index("function adopt(a) {"):js.index("function older(btn) {")]
+    assert "root.getAttribute('data-open')" in adopt and "&sid=' + encodeURIComponent(sid)" in adopt and "fe.token.value" in adopt
+    assert "inflight[sid]" in adopt and "aria-busy" in adopt                           # 두 번 눌러도 한 번, 누르는 동안 행은 바쁘다
+    assert adopt.index("if (born[sid])") < adopt.index("fetch(")                       # 번호를 받은 뒤 목록이 갈리기 전에 또 눌러도 다시 만들지 않는다
+    assert adopt.index("open(+o.id)") < adopt.index("refresh();")                      # 받은 번호로 연 뒤 목록을 다시 받는다
+    assert "nope(" in adopt and "removeAttribute('aria-busy')" in adopt               # 실패하면 까닭을 말하고 행은 그대로다
+    assert "if (!(e && e.server)) refresh();" in adopt                                 # 서버가 안 된다고 하면 다시 안 읽는다 — 답을 못 받았을 때만
+
+
+def test_the_filter_top_hit_and_the_selected_mark_do_not_take_a_row_without_a_number_for_zero():
+    js = _js()
+    assert "if (a.hasAttribute('data-sid')) adopt(a); else open(a.getAttribute('data-id'));" in js
+    mark = js[js.index("function mark() {"):js.index("function show(id) {")]
+    assert "if (i && i === sel)" in mark                                                # 번호 없는 행(0)이 「고른 것 없음」(0)과 같지 않다
+
+
+def test_focus_and_place_survive_the_swap_when_a_row_gets_its_number():
+    js = _js()
+    assert "function rowKey(x)" in js and "born[sid]" in js
+    put = js[js.index("function put(l, keep) {"):js.index("/* 계정 여유")]
+    assert "rowKey(f)" in put and "rowFor(fid)" in put and "rowFor(a.id)" in put
+    assert "adopting > 0" in js[js.index("function rowsBusy()"):js.index("function later()")]      # 누르는 동안 목록을 갈아 끼우지 않는다
+    assert "adopt: adopt" in js
+
+
+def test_the_failure_line_template_stands_above_the_list():
+    html = plainpage._stale()
+    assert '<template id="pc-nope">' in html and "data-pc-open-err" in html and "data-pc-why" in html

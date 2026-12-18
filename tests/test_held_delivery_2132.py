@@ -193,7 +193,7 @@ def cli(monkeypatch):
     monkeypatch.setattr(transcript, "DELIVERY_WAIT_S", 0.05)
     d = os.environ["WATCHDOG_CLAUDE_SESSIONS"]
     with open(os.path.join(d, "0f0f.json"), "w", encoding="utf-8") as f:
-        json.dump({"pid": 4242, "sessionId": SID, "messagingSocketPath": SOCK, "status": "busy"}, f)
+        json.dump({"pid": os.getpid(), "sessionId": SID, "messagingSocketPath": SOCK, "status": "busy"}, f)
     return state
 
 

@@ -19,7 +19,9 @@
 `RETRY_MAX` 번까지만이고, 30분 지난 결과는 포기한다(발송처가 없는 자리에서 15초마다 원장 행과 로그가 쌓이지 않게).
 
 보내지 않는 것: 이슈가 된 대화(이슈 목록이 센다 — 판단 42), 사람이 멈춘 턴, 일하는 중, 「여유가 돌아오면 보내기」 기다림(그 글이 시작한 일의 답은 결과로 간다).
-열린 결정과 권한 요청이 있는 물음은 그 알림이 따로 가므로 안 보낸다(`permask`·`batch.push_new_decision`)."""
+열린 결정과 권한 요청이 있는 물음은 그 알림이 따로 가므로 안 보낸다(`permask`·`batch.push_new_decision`).
+사람 터미널에 켜져 있는 세션의 답과 물음도 안 보낸다 — 사람이 그 앞에 앉아 있다(판 2, `_at_terminal`). 마지막 사람 글이 관제소에서 간 것이면
+보낸다. 안 보낸 것은 알린 것으로 적는다 — 나중에 터미널을 닫아도 지난 답이 뒤늦게 울리지 않는다."""
 import datetime as dt
 import sys
 
@@ -27,7 +29,10 @@ import config
 import notify
 import plainchat
 import plainlist
+import plainoutside
+import sessguard
 import tracker
+import transcript
 import viewing
 
 RETRY_MAX = 3                # 발송이 안 될 때 한 사건을 두드리는 가장 많은 횟수(원장 행과 로그가 끝없이 쌓이지 않게)
@@ -79,6 +84,33 @@ def _held(row, now, agents, agents_at):
     if waited >= HOLD_MAX_S:
         return False
     return waited < plainlist.AGENT_LAG_S or (agents_at is not None and agents_at < end.timestamp())
+
+
+TYPED_BYTES = 4 * 1024 * 1024    # 「터미널에서 친 마지막 글」을 찾으려고 읽는 꼬리 — 도구 줄이 길면 목록이 읽는 256KB 밖에 있다
+
+
+def _at_terminal(conn, iid):
+    """사람이 터미널에 앉아 보고 있는 대화인가 — 마지막 세션이 사람 터미널에 켜져 있고 마지막 사람 글도 거기서 친 것이다. 등록부를 못
+    읽으면 아니라고 한다(알림이 한 번 더 가는 쪽이 덜 나쁘다)."""
+    s = conn.execute("SELECT claude_sid FROM issue_session WHERE issue_id=? AND origin<>'commit' ORDER BY created DESC, id DESC LIMIT 1",
+                     (int(iid),)).fetchone()
+    sid = s[0] if s else ""
+    try:
+        if not sid or not any(r["sid"] == sid and sessguard.in_terminal(r) for r in sessguard.registry_rows()):
+            return False
+    except sessguard.RegistryError:
+        return False
+    sent = conn.execute(f"SELECT MAX(created) FROM issue_session_chat WHERE issue_id=? AND sid=? AND {tracker.CHAT_NOT_PRE}",
+                        (int(iid), sid)).fetchone()[0]
+    if not sent:
+        return True
+    path = transcript.path_for(sid)
+    rows = transcript.tail_rows(path, TYPED_BYTES) if path else []
+    typed = next((r.get("timestamp") for r in reversed(rows) if plainoutside._human(r)), None)
+    if typed is None:                    # 그 꼬리에 친 글이 없다 — 꼬리가 시작한 뒤에 보낸 글이면 그것이 마지막이다
+        typed = next((r.get("timestamp") for r in rows if r.get("timestamp")), None)
+    at, put = transcript._epoch(typed), transcript._local_epoch(sent)
+    return at is not None and put is not None and at > put
 
 
 def _claim(conn, iid, old, new):
@@ -137,6 +169,9 @@ def _one(conn, row, asks, now, agents, agents_at, answer_on, blind=False):
         _claim(conn, iid, old, key)
         return False
     if lane == "result" and _held(row, now, agents, agents_at):
+        return False
+    if lane != "alert" and _at_terminal(conn, iid):
+        _claim(conn, iid, old, key)
         return False
     viewed = viewing.seen(iid, now=now.timestamp())
     if viewed and lane == "ask":                            # 보는 동안 온 물음은 쓴 것이 아니다 — 답 없이 떠나면 한 번 간다

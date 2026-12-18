@@ -968,8 +968,10 @@ def _row(conn, c, now, cwd="", name=""):
            # 회차의 출처와 발사 때 이름(이슈 #20277) — 머지 큐 수리 세션(`origin=repair`, `merge-<큐>-…`)을 이슈 행이 알아본다
            "origin": rnd.origin, "label": rnd.label}
     if rnd.iid is None:
+        import plainoutside        # 함수 안 — 대화 모듈을 끌고 온다
         row["cwd"] = cwd
         row["name"] = name or title
+        row["talk"] = plainoutside.can(conn, rnd.sid)        # 「대화로 열기」(`open_form`)가 서나
     info = {"stop_min": _mins(now, c.end) if c.end else 0}
     asked = [d for d in (kst(t) for _d, t in sig.open_decisions) if d]
     if asked:
@@ -1590,6 +1592,21 @@ def stop_form(row, token, *, back="", cls=""):
             + f'<button type="submit"{btn}>{ui.icon("stop_circle")} {STOP_LABEL}</button></form>')
 
 
+OPEN_LABEL = "대화로 열기"
+
+
+def open_form(row, token, *, cls="", attrs=""):
+    """이슈 없는 세션을 대화로 여는 폼(이슈 #20544 판 2) — 이슈 목록의 판과 세션 화면이 같이 쓴다. 누르면 번호를 만들고 그 대화로 간다.
+    관제소나 다른 세션이 일하려고 띄운 세션이면 빈 글이다(`row["talk"]`, `plainoutside.can` — 서버가 거절하는 것과 같은 자)."""
+    if not row.get("talk"):
+        return ""
+    import plainoutside
+    btn = f' class="{cls}"' if cls else ""
+    return (f'<form class="sl-open"{attrs} action="{ui.addr(plainoutside.OPEN_PATH)}" method="post">'
+            + ui.hidden("token", token) + ui.hidden("sid", row["sid"])
+            + f'<button type="submit"{btn}>{ui.icon("chat")} {OPEN_LABEL}</button></form>')
+
+
 def _fragment_for(conn, c, notes, *, token, now, open_step=None):
     """판정 재료 하나 → (행, 펼친 조각 HTML). 웹 터미널 「터미널 ▸」·「답하기 ▸」 단추는 걷었다(이슈 #2395)."""
     import links
@@ -1598,7 +1615,7 @@ def _fragment_for(conn, c, notes, *, token, now, open_step=None):
     head = "".join(ui.alert(*n) for n in notes) + _perm_box(row)
     if c.rnd.iid is None:
         left = f'<p>{ui.esc(c.sig.detail)}</p>' if c.sig.detail else ""
-        return row, head + left + ui.empty("이슈 없는 세션이라 단계가 없다") + stop_form(row, token, cls="btn sm danger")
+        return row, head + left + ui.empty("이슈 없는 세션이라 단계가 없다") + open_form(row, token, cls="btn sm") + stop_form(row, token, cls="btn sm danger")
     watch = ""
     if c.v == ("work", "quiet"):
         # 관전 링크는 브랜치 바로가기 묶음에서 얻는다(이슈 #1119, spec 1113 §4.7) — 폴더 이름으로 슬러그를 지어 내면

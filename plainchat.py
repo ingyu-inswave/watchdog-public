@@ -5,7 +5,7 @@
 `start` 하나이고 사람이 보낸 요청에서만 부른다.
 
 - 만들기(`create`): 화면이 만든 열쇠(`nonce`) 하나에 대화 하나. 두 번 눌러도, 두 프로세스가 함께 만들어도 이슈 행과 이 표의 행은 하나다.
-- 보관(`archive`): 지우기는 없다. 일하는 중이거나 기다리는 글이 있으면 못 한다. 새 사람 글이 오면(`touch_human`) 풀린다.
+- 보관(`archive`): 지우기는 없다. 일하는 중이거나 기다리는 글이 있으면 못 한다. 글을 보내면(`tracker.add_session_chat`) 풀린다.
 - 이슈로 바꾸기(`promote`): 같은 번호의 `kind` 를 `normal` 로 바꾼다. `tracker.promote` 를 안 부르고 제 UPDATE 를 쓴다 — 거기서
   부르는 `teamsync.on_idea_promoted` 가 팀에 올리기 때문이다(설계서 4.5: 혼자 한 대화가 팀에 보이면 되돌릴 수 없다). 10초(`UNDO_SEC`)
   안에는 `unpromote` 로 되돌린다. 세션에 이슈 글을 넣는 것은 10초가 지난 뒤이고(`tell` — 콘솔 타이머와 5분 점검), 멈춘 세션이면
@@ -234,12 +234,6 @@ def archive(conn, iid):
 def unarchive(conn, iid):
     _need(conn, iid)
     _set(conn, iid, archived_at="")
-
-
-def touch_human(conn, iid):
-    """새 사람 글이 왔다 — 보관한 대화면 보관을 푼다(글을 보내면 목록으로 돌아온다). 대화가 아니거나 보관이 아니면 아무 일도 없다."""
-    conn.execute("UPDATE plain_chat SET archived_at='' WHERE issue_id=? AND archived_at<>''", (_num(iid),))
-    conn.commit()
 
 
 def pin(conn, iid, on):

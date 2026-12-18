@@ -13896,6 +13896,9 @@ def handle_session_kill(iid, form):
             "다른 이슈·남의 세션은 여기서 건드릴 수 없다")
             + _back_card(iid), active="/issues"), ""
     try:
+        if sessguard.terminal_bg(bg_id):
+            return 409, ui.page("이슈", ui.alert(dispatch.TERMINAL_KEEP, f"{bg_id} 은 사람 터미널에 켜져 있다", "그 터미널에서 끝낸다")
+                                + _back_card(iid), active="/issues"), ""
         ok, out = dispatch.stop_session(bg_id)
         if not ok:
             # rc=0 + "No job matching …" 도 여기로 온다 — 이미 끝난 세션이라는

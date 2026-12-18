@@ -372,6 +372,7 @@ def test_live_view_readers_are_listed():
         ("decisions.py", "_scope_test"),           # 기록 보기가 보는 저장소의 대화 결정을 남긴다
         ("plainlist.py", "_rows"),                 # 대화 목록 — `plain_chat` 에 든 행만 조인한다
         ("plainlist.py", "_merge_failures"),       # 대화 목록 — 머지 실패를 대화(kind='chat')만 한 번에 읽는다
+        ("plainoutside.py", "_number"),            # 밖에서 연 세션이 이미 붙은 번호 — 세션 하나의 번호만 읽는다
         ("issues.py", "handle_api_relay_facts"),   # 인계하는 대화 세션의 이름 재료 — 번호 하나만 읽는다
         ("plainchat.py", "_owners"),               # 기록 없는 세션을 띄웠을 수 있는 다른 대화 — kind='chat' 만 읽는다
         ("talkview.py", "_card_stamp"),            # 대화 안내 칸의 도장 — 그 대화 번호 하나만 읽는다

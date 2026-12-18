@@ -1213,8 +1213,8 @@ _MIGRATE_COLS = {
         ("src_kind", "TEXT NOT NULL DEFAULT ''"),
         ("src_detail", "TEXT NOT NULL DEFAULT ''"),
         ("src_session", "TEXT NOT NULL DEFAULT ''"),
-        # 짝 기록(이슈 #20161 판 2) — 이 이슈를 만들게 한 사람 글의 번호(`config.SRC_MID_RE`, 없으면 빈 값). 「내 요청」 화면이
-        # 시각 어림 대신 이 값으로 글과 간 곳을 잇는다. 이 PC 의 칸이라 팀 서버와 주고받지 않는다(`src_session` 과 같다).
+        # 짝 기록(이슈 #20161 판 2) — 이 이슈를 만들게 한 사람 글의 번호(`config.SRC_MID_RE`, 없으면 빈 값). 이슈 목록의
+        # 「내 요청」 칩과 내 글 찾기(`widefind`), 누가 바란 이슈인가(`asker_of`)가 이 값을 읽는다. 이 PC 의 칸이라 팀 서버와 주고받지 않는다(`src_session` 과 같다).
         ("src_mid", "TEXT NOT NULL DEFAULT ''"),
         # 종료 유형(이슈 #703) — '' | '완료' | '절단' | '인계'.
         # 글로벌 룰 "종료는 완료·절단·인계 셋뿐이고 절단은 미완이 아니다" 를
@@ -7764,7 +7764,7 @@ def delete_file(conn, iid, fid):
 # ----------------------------------------------- 이슈 화면 세션 대화(이슈 #769)
 
 # 보내기 전 글(이슈 #20289) — 임시저장(`kept`)·예약(`sched`) 행은 사람이 아직 안 보낸 글이다. 이 표를 「보낸 글」로 읽는 곳은
-# 이 상태를 뺀다(설계 3.1, 계획 「읽는 곳 판정표」). 표준 라이브러리만 싣는 모듈(`myreq`·`donefacts`)은 같은 글자를 그대로 쓴다.
+# 이 상태를 뺀다(설계 3.1, 계획 「읽는 곳 판정표」). 표준 라이브러리만 싣는 모듈(`donefacts`)과 `widefind`은 같은 글자를 그대로 쓴다.
 CHAT_PRE_STATES = ("kept", "sched")
 CHAT_NOT_PRE = "state NOT IN ('kept','sched')"
 
@@ -7784,12 +7784,34 @@ def add_session_chat(conn, iid, sid, mid, mode, text, fids, state="sent", *, rea
             (int(iid), sid, mid, mode, text or "",
              ",".join(str(int(f)) for f in fids), now, state, now, reason or "",
              None if resend_of is None else int(resend_of), once or "", due or "", via or ""))
+        if state != "kept":            # 보관한 대화에 글을 보내면 목록으로 돌아온다(이슈 #20544) — 임시저장은 아직 보낸 글이 아니다
+            conn.execute("UPDATE plain_chat SET archived_at='' WHERE issue_id=? AND archived_at<>''", (int(iid),))
     except sqlite3.IntegrityError:
         if conn.in_transaction:
             conn.rollback()
         raise
     conn.commit()
     return cur.lastrowid
+
+
+def talk_ids(conn, iid):
+    """이 이슈와 같은 대화인 번호들 — 자기 번호가 처음이다. 팀으로 올리면 번호만 바뀌고 세션은 그대로라(이슈 #20544), 올리기 전 번호와 새 번호의
+    대화는 하나다. 대응표는 이 PC 에만 있다. 팀 콘솔로 옮긴 옛 안내 행은 번호가 같아 걸리지 않는다."""
+    iid = int(iid)
+    if not _has_table(conn, "migrate_map"):
+        return [iid]
+    rows = conn.execute("SELECT new_id FROM migrate_map WHERE kind='seal' AND old_id=? AND new_id<>old_id"
+                        " UNION SELECT old_id FROM migrate_map WHERE kind='seal' AND new_id=? AND new_id<>old_id", (iid, iid))
+    return [iid, *sorted(int(r[0]) for r in rows if r[0] is not None)]
+
+
+def talk_chats(conn, iid, sid=None):
+    """그 대화에 보낸 글 — `session_chats` 와 같되 올리기 전후 번호(`talk_ids`)의 글을 함께 준다. 화면이 읽기만 할 때 쓴다. 행의 `issue_id` 가
+    그 글과 첨부가 사는 번호다."""
+    ids = talk_ids(conn, iid)
+    return [dict(r) for r in conn.execute(
+        f"SELECT * FROM issue_session_chat WHERE issue_id IN ({','.join('?' * len(ids))}) AND {CHAT_NOT_PRE}"
+        + (" AND sid=?" if sid is not None else "") + " ORDER BY id", (*ids, *([sid] if sid is not None else [])))]
 
 
 def session_chats(conn, iid, sid, limit=None):

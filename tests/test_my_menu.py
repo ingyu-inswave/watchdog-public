@@ -263,7 +263,7 @@ def test_subnav_rule(mine):
 
 # 사용자 관제소의 실제 내 메뉴(라이브 `setting.menu.mine`, 2026-12-11 읽기 전용으로 읽었다) — 플러그인 화면(`/infra/claude`·`/db`·`/meetings`)은
 # 시험 자식에 없어 그릴 때 건너뛴다
-LIVE_MINE = ("/issues", "/decisions", "/merge", "/infra/claude", "/assist", "/settings", "/infra", "/dashboard", "/requests", "/db",
+LIVE_MINE = ("/issues", "/decisions", "/merge", "/infra/claude", "/assist", "/settings", "/infra", "/dashboard", "/db",
              "/gitbench", "/meetings", "/docs")
 
 

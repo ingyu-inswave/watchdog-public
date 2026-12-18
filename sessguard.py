@@ -155,6 +155,17 @@ def registry_rows(read_start=None, broken=None):
     return out
 
 
+def in_terminal(row):
+    """등록부 행이 사람 터미널에 켜져 있는 세션인가(이슈 #20544) — 관제소는 이런 세션을 끄지 않는다. 사람이 그 앞에 앉아 있다."""
+    return bool(row) and row.get("kind") == "interactive"
+
+
+def terminal_bg(bg, registry=None):
+    """bg id 가 가리키는 세션이 지금 사람 터미널에 켜져 있나. 관제소가 이어 띄웠던 세션도 사람이 터미널에서 다시 열면 그렇다 — 누가 처음
+    띄웠는지로는 못 가른다. 등록부를 못 읽으면 `RegistryError` 가 오른다."""
+    return any(in_terminal(r) and bg in (r["bg"], r["sid"][:8]) for r in (registry or registry_rows)())
+
+
 def _bound(conn, iid):
     """이슈에 묶인 세션 행 — bg 마다 최신 하나. commit 묶음은 뺀다(커밋 메시지로 우연히 붙음)."""
     seen, out = set(), []
@@ -168,7 +179,7 @@ def _bound(conn, iid):
 
 
 def live_bound(conn, iid, rows):
-    """묶인 세션 가운데 레지스트리에 산 것 — [{bg, sid, status, busy, cwd, sock}]. 대화형 세션도 센다.
+    """묶인 세션 가운데 레지스트리에 산 것 — [{bg, sid, status, busy, cwd, sock, kind}]. 대화형 세션도 센다.
     쉬는 중은 status 가 `idle` 일 때뿐이다 — 다른 값이면 일하는 중으로 친다(spec 9.1).
     `cwd` 는 세션이 도는 폴더, `sock` 은 세션 수신 소켓이다 — `rows` 에 없으면(`sessionlist.live_rows`) 빈 글이다."""
     out = []
@@ -177,7 +188,8 @@ def live_bound(conn, iid, rows):
         r = next((x for x in rows if x["bg"] == bg or (sid and x["sid"] == sid)), None)
         if r is not None:
             out.append({"bg": bg, "sid": r["sid"] or sid, "status": r["status"],
-                        "busy": r["status"] != "idle", "cwd": r.get("cwd") or "", "sock": r.get("sock") or ""})
+                        "busy": r["status"] != "idle", "cwd": r.get("cwd") or "", "sock": r.get("sock") or "",
+                        "kind": r.get("kind") or ""})
     return out
 
 

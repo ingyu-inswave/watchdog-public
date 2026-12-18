@@ -70,7 +70,7 @@ def test_retired_map_is_built_with_addr(monkeypatch):
     """주소는 `ui.addr` 로 짓는다 — 경로 접두 설치에서도 `g h` 가 접두 안 이슈로 간다(글자로 박지 않는다)."""
     import config
     monkeypatch.setattr(config, "BASE_PATH", "/wd")
-    assert json.loads(ui.hk_old_json()) == {"h": "/wd/issues", "9": "/wd/secretary"}
+    assert json.loads(ui.hk_old_json()) == {"1": "/wd/issues?asked=1", "h": "/wd/issues", "9": "/wd/secretary"}
 
 
 def test_secretary_letter_follows_the_saved_letter(monkeypatch):
@@ -78,7 +78,7 @@ def test_secretary_letter_follows_the_saved_letter(monkeypatch):
     monkeypatch.setitem(ui._HK, "map", {"/secretary": "7"})
     assert json.loads(ui.hk_old_json())["7"] == ui.addr("/secretary")
     monkeypatch.setitem(ui._HK, "map", {})
-    assert set(json.loads(ui.hk_old_json())) == {"h"}
+    assert set(json.loads(ui.hk_old_json())) == {"h", "1"}
 
 
 _SEC_SCENE = r"""

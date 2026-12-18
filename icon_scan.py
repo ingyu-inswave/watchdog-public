@@ -51,7 +51,6 @@ def _constant_icons(nav=True):
     import issues
     import links
     import merge_rows_view
-    import myreq_view
     import notifications
     import pace
     import plainlist
@@ -109,8 +108,6 @@ def _constant_icons(nav=True):
             | {flow_view.AUTO_ICON}
             # 이슈 상세 「이 화면」 칸 일곱(이슈 #20111 판 4 결정 47) — `(열쇠, 이름, 아이콘)` 튜플의 아이콘 열
             | {ic for _k, _n, ic in issues.DETAIL_ACTS}
-            # 내 요청 화면의 상태 아이콘(이슈 #20161) — `myreq_view.STATE_ICON` 딕트 룩업으로 그린다.
-            | set(myreq_view.STATE_ICON.values())
             # 규칙 화면(이슈 #20293) — 「이 화면」 칸 표 `ACTS` 의 아이콘 열과 상태 아이콘 딕트(`ICON` 룩업으로 그린다)
             | {ic for _k, _n, ic, _t in rules_page.ACTS} | set(rules_page.ICON.values()) | {rules_page.OK_ICON}
             # 보관 현황 비우기 화면 「이 화면」 칸(이슈 #20485 6-2) — `ACTS` 튜플의 아이콘 열

@@ -802,9 +802,8 @@ SUBNAV = {
                 # `/verdict`)는 이슈 #442 로 접혔지만 이 자리는 안 옮긴다 —
                 # 남은 인접 계약(merge-code)이 그대로다.
                 ("/decisions", "결정", "call_split"),
-                # 내 요청(이슈 #20161)은 결정 뒤다 — 결정이 묻는 입구라면 이쪽은 내가 맡긴 것의 출구다
-                ("/requests", "내 요청", "send"),
-                # 팀원 요청(이슈 #20494 판 2)은 내 요청 바로 뒤다 — 내 요청이 세션에 맡긴 것의 출구라면 이쪽은 팀원에게 물은 것의 출구다.
+                # 내 요청(`/requests`, 이슈 #20161)은 이슈 목록의 「내 요청」 칩으로 합쳤다(이슈 #20558) — 옛 주소는 `/issues?asked=1` 로 302 한다.
+                # 팀원 요청(이슈 #20494 판 2)은 결정 뒤다 — 결정이 묻는 입구라면 이쪽은 팀원에게 물은 것의 출구다.
                 # 합류 안 한 관제소에서는 화면이 합류 안내 한 줄이다(칸은 그대로 — 메뉴는 합류를 모른다). 공장 글자는 없다(아래 `HOTKEY_DEFAULTS`).
                 ("/asks", "팀원 요청", "forum"),
                 # 이슈 스카이라인(`/skyline`, #20328 판 2)은 메뉴 칸이 없다 — 이슈 화면 제목 줄의 셋째 탭(「작업 · 내가 할 일 · 스카이라인」,
@@ -891,8 +890,6 @@ HOTKEY_DEFAULTS = {
     # 대화(#20544 판단 2)도 글자 없이 선다 — 소문자·숫자가 다 찼다. 빈 글자 선례는 `/field`. 새 대화는 `Shift+N` 이다(`keytable`).
     "/talk": "",
     "/decisions": "u", "/merge": "m",
-    # 내 요청(#20161)은 `1` — 소문자는 다 찼다(아래 `/sessions` 주석).
-    "/requests": "1",
     # 팀원 요청(#20494 판 2)은 글자 없이 선다 — 소문자·숫자가 다 찼다(아래 `/sessions`·`/update` 주석). 빈 글자 선례는 `/field`.
     "/asks": "",
     "/code": "v", "/live": "w",
@@ -928,7 +925,8 @@ HOTKEY_FIXED = {"r": "보는 저장소"}
 # 메뉴에서 빠진 칸이 놓은 글자 → 갈 곳(#20145 판 2 판단 22). 「지금」(`/`)의 `h` 는 이슈로 간다 — 손가락 기억을 살린다.
 # 놓은 글자는 다른 칸에 다시 주지 않는다(위 `o`·`a`·`c` 와 같다). 키 스크립트의 `data-hk-old` 로 실려
 # `web/keys.js` 의 `chord` 가 그 글자를 가진 칸이 없을 때만 읽는다 — 사람이 그 글자를 다른 칸에 주었으면 그 칸이 먼저다.
-HOTKEY_RETIRED = {"h": "/issues"}
+# 내 요청 화면(`/requests`)의 `1` 은 그 화면을 흡수한 자리 — 「내 요청」 칩을 켠 이슈 목록으로 간다(이슈 #20558).
+HOTKEY_RETIRED = {"h": "/issues", "1": "/issues?asked=1"}
 
 
 # 프로세스 캐시(스펙 D5) — page() 는 DB 를 안 연다. 초기값은 공장값·켬이고
@@ -3279,8 +3277,6 @@ PHONE_TOP = {
     "/infra": (("div.itabs > a.tab", 3, "성능·PC·점검 탭 — 남는다. 지금 보기를 말한다(이슈 #20163·#20228)"),),
     "/todos": ((".td-at a", 1, "새로 읽기 — 남는다. 아래로 당기면 같은 일이다"),
                (".fbox-bar input", 1, "사유·이슈 번호·제목 필터 — " + _FILTER)),
-    "/requests": ((".rq-seg button", 2, "보낸 순서·결과 기준 — 남는다. 지금 차례를 말한다(이슈 #20161 내 요청)"),
-                  (".rq-tools > button.rq-find", 1, "거르기 — 목록 거르기 칸을 연다. 남는다. 「이 화면」에도 있다")),
     # 팀원 요청(이슈 #20494 판 2) — 합류 안 한 관제소의 빈 화면에는 그 다음 걸음 링크 하나만 선다(`/usage` 빈 화면과 같은 처분)
     "/asks": (("div.asks > p.ak-goto > a", 1, "팀 서버 합류 화면 — 남는다. 합류 안 한 관제소의 빈 화면에 하나뿐인 다음 걸음이다"),),
     "/dashboard": (("a.db-rf", 1, "다시 읽기 — 남는다. 아래로 당기면 같은 일이다. 「이 화면」에도 있다"),),
@@ -3871,13 +3867,8 @@ RULES_JS = _web("rules.js")
 # 40/48 줄은 이 화면 범위다). 스크립트는 밀기 엔진(`SWIPE_JS`)·거르기 칸(`FILTERBOX_JS`) 뒤에 서고, 주소는 화면이 그린 폼에서 읽어 둘 다 `_web` 이다.
 UPDATE_CSS = _web("update.css")
 UPDATE_JS = _web("update.js")
-# 내 요청(`/requests`, 이슈 #20161) — `myreq_view.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 행 높이
-# 40/48/64 와 440px 판은 이 화면 범위다). 스크립트는 밀기 엔진(`SWIPE_JS`)·거르기 칸(`FILTERBOX_JS`) 뒤에 서고, 주소는 쪽 뿌리의
-# `data-rows`·`data-item`(접두가 붙은 채)에서 읽어 둘 다 `_web` 이다.
-MYREQ_CSS = _web("myreq.css")
-# 「보내기 전」 묶음의 꼴(이슈 #20289 → #20525 판 2) — `/requests`(`MYREQ_CSS` 뒤)와 이슈 화면 세 보기(「내 요청」 칩의 묶음)가 함께 싣는다.
+# 「보내기 전」 묶음의 꼴(이슈 #20289 → #20525 판 2) — 이슈 화면 세 보기(「내 요청」 칩의 묶음)가 싣는다.
 UNSENT_CSS = _web("unsent.css")
-MYREQ_JS = _web("myreq.js")
 # 대화(`/talk`, 이슈 #20544) — `plainpage.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 두 칸 폭과 48px 행은 이
 # 화면 범위다). 주소는 화면 뿌리 `#pc` 의 `data-*`(접두가 붙은 채)에서 읽어 둘 다 `_web` 이다.
 PLAINCHAT_CSS = _web("plainchat.css")
@@ -3982,10 +3973,10 @@ TALKDRAWER_JS = _web("talkdrawer.js")
 # 페이지가 `TALKDRAWER_JS` 뒤에 인라인으로 싣는다. 주소를 짓지 않아 `_web` 이다.
 TALKWAKE_JS = _web("talkwake.js")
 # 보내기 전 글(예약 발송·임시저장, 이슈 #20289 판 2) — 앞부분은 DOM 을 모르는 순수 판단(`window.WDTalkSched` — 프리셋 시각·시각 고르개
-# 범위·메뉴 줄 가르기), 뒤는 보내기 전 말풍선 손잡이·접힘·지우기 되돌리기·고치기·`#m-<mid>` 도착·「내 요청」 「보내기 전」 판과 시트.
-# `talkview` 페이지는 `TALKWAKE_JS` 뒤, `/requests` 는 `MYREQ_JS` 뒤에 인라인으로 싣는다. 주소는 `window.WD_BASE` 로 지어 `_web` 이다.
+# 범위·메뉴 줄 가르기), 뒤는 보내기 전 말풍선 손잡이·접힘·지우기 되돌리기·고치기·`#m-<mid>` 도착·이슈 목록 「보내기 전」 묶음.
+# `talkview` 페이지는 `TALKWAKE_JS` 뒤에 인라인으로, 이슈 화면 세 보기도 싣는다. 주소는 `window.WD_BASE` 로 지어 `_web` 이다.
 TALKSCHED_JS = _web("talksched.js")
-TALKSCHED_CSS = _web("talksched.css")      # 「보내는 때」 메뉴 줄 꼴 — 대화 면과 「내 요청」이 함께 싣는다
+TALKSCHED_CSS = _web("talksched.css")      # 「보내는 때」 메뉴 줄 꼴 — 대화 면과 이슈 화면 세 보기가 함께 싣는다
 # 대화 면 그림 덮개·제자리 재생(이슈 #2245 판 3) — 흐름 그림 칸(`.tm-shot[data-shot]`)을 누르면 `document.body` 의 `<dialog>` 덮개로
 # 크게 보고(넘기기·키우기·닫기), 영상·음성 [재생] 은 그 자리에서. `talkview` 페이지가 `TALKZOOM_JS` 뒤에 인라인으로 싣는다.
 # 주소는 서버가 `data-shot`·`src` 에 박아 짓지 않아 `_web` 이다.

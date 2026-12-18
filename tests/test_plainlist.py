@@ -1117,3 +1117,229 @@ def test_refresh_waits_until_the_commit_command_ends(conn, monkeypatch):
     monkeypatch.setattr(plainlist, "_committed", {})
     iid, sid = _chat(conn, rows=_commit_rows(_at(minutes=5), "t1", "git commit -m x", ok=False), at=_at(minutes=5))
     plainlist.refresh(conn, agents=_agent((sid, "working")), now=NOW)
+
+
+# ── 관제소 밖에서 연 세션(판 2) ─────────────────────────────────────────────
+
+import plainoutside as po          # noqa: E402
+import scope as scopes             # noqa: E402
+
+OUT_REPO = "/srv/x/git/edge"
+
+
+@pytest.fixture(autouse=True)
+def _out_memory(monkeypatch):
+    for name in ("_HEADS", "_LAST"):
+        monkeypatch.setattr(po, name, {})
+
+
+def _outside(text="터미널에서 친 첫 글이다", *, at=None, cwd=OUT_REPO, say=None, bg=False, started=None):
+    """밖에서 연 세션의 기록 하나 → sid. `at` 은 기록이 마지막으로 바뀐 때, `say` 가 있으면 세션의 마지막 답."""
+    at = at or _at(hours=2)
+    sid = _sid()
+    first = {**td.user(text, _utc(started or at)), "origin": {"kind": "human"}, "cwd": cwd, "entrypoint": "cli"}
+    if bg:
+        first["sessionKind"] = "bg"
+    rows = [first] + ([td.answer(say, ts=_utc(at))] if say else [])
+    d = os.path.join(transcript.projects_root(), re.sub(r"[^A-Za-z0-9]", "-", cwd))
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"{sid}.jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(td.lines(rows))
+    os.utime(path, (at.timestamp(), at.timestamp()))
+    return sid
+
+
+def _registry(*rows):
+    """등록부 대역 — `(sid, 낱말, 상태)`."""
+    out = [{"sid": s, "bg": s[:8], "kind": k, "status": st, "spare": False} for s, k, st in rows]
+    return lambda: out
+
+
+def _flat(page):
+    return [r for _n, rows in page.groups for r in rows]
+
+
+def test_outside_row_is_mixed_into_the_day_group_by_time(conn):
+    new, _ = _chat(conn, at=_at(hours=1))
+    old, _ = _chat(conn, at=_at(hours=3))
+    sid = _outside(at=_at(hours=2), say="찾았다. 두 번째 줄은 따로다.")
+    page = _build(conn, registry=_registry())
+    assert [(r.id, r.sid) for r in _flat(page)] == [(new, ""), (0, sid), (old, "")]
+    r = _flat(page)[1]
+    assert (r.title, r.icon, r.state, r.state_word, r.outside, r.sub) == ("터미널에서 친 첫 글이다", "terminal", "", "", "out", "찾았다.")
+    assert (r.at, r.pinned, r.archived, r.can_archive, r.issue_no, r.gone, r.fresh) == (_loc(_at(hours=2)), False, False, False, 0, False, False)
+
+
+def test_outside_row_without_an_answer_says_what_the_person_wrote(conn):
+    _outside("배포 로그 좀 봐 줘")
+    assert _flat(_build(conn, registry=_registry()))[0].sub == "나: 배포 로그 좀 봐 줘"
+
+
+def test_outside_row_that_is_working_has_the_dot_and_the_word(conn):
+    sid = _outside()
+    r = _flat(_build(conn, registry=_registry((sid, "interactive", "busy"))))[0]
+    assert (r.state, r.state_word, r.icon, r.outside) == ("work", "작업 중", "", "live")
+
+
+def test_outside_live_word_only_for_a_terminal_that_is_open(conn):
+    a, b = _outside(at=_at(hours=1)), _outside(at=_at(hours=2), bg=True)
+    rows = {r.sid: r.outside for r in _flat(_build(conn, registry=_registry((a, "interactive", "idle"), (b, "bg", "idle"))))}
+    assert rows == {a: "live", b: "out"}
+
+
+def test_outside_rows_follow_the_scope_and_count_as_elsewhere_and_zero(conn, monkeypatch):
+    monkeypatch.setattr(repos, "dir_scope_fn", lambda c: lambda cwd: "edge" if cwd == OUT_REPO else repos.NO_REPO)
+    sid = _outside()
+    assert [r.sid for r in _flat(_build(conn, scope="edge", registry=_registry()))] == [sid]
+    other = _build(conn, scope="wd", registry=_registry())
+    assert other.groups == [] and other.elsewhere == 1 and other.zero == {"q": "", "arch": False, "archived": 0}
+    assert _build(conn, scope="wd", q="없는낱말", registry=_registry()).elsewhere == 0
+
+
+def test_no_conversation_at_all_means_no_outside_session_either(conn):
+    page = _build(conn, registry=_registry())
+    assert page.zero is not None and page.elsewhere == 0
+    _outside()
+    assert _build(conn, registry=_registry()).zero is None
+
+
+def test_outside_row_shows_the_folder_only_when_the_scope_is_all(conn, monkeypatch):
+    monkeypatch.setattr(repos, "dir_scope_fn", lambda c: lambda cwd: "edge")
+    _outside()
+    assert _flat(_build(conn, scope=None, registry=_registry()))[0].repo == scopes.name("edge")
+    assert _flat(_build(conn, scope="edge", registry=_registry()))[0].repo == ""
+
+
+def test_archive_view_has_no_outside_row(conn):
+    _outside()
+    gone, _ = _chat(conn, at=_at(hours=5), archived_at=_loc(NOW))
+    assert [r.id for r in _flat(_build(conn, arch=True, registry=_registry()))] == [gone]
+
+
+def test_outside_setting_off_or_terminal_only(conn):
+    a, b = _outside(at=_at(hours=1)), _outside(at=_at(hours=2), bg=True)
+    tracker.setting_set(conn, "chat.outside", "term")
+    assert [r.sid for r in _flat(_build(conn, registry=_registry()))] == [a]
+    tracker.setting_set(conn, "chat.outside", "off")
+    assert _build(conn, registry=_registry()).zero is not None
+
+
+def test_filter_finds_outside_rows_by_title_folder_last_answer_and_first_text(conn, monkeypatch):
+    monkeypatch.setattr(repos, "dir_scope_fn", lambda c: lambda cwd: "edge")
+    a = _outside("머지큐가 왜 안 도나", at=_at(hours=1), say="락이 걸렸다")
+    b = _outside("다른 일을 한다", at=_at(hours=2), say="끝났다")
+    found = lambda q: {r.sid: r.sub for r in _flat(_build(conn, q=q, registry=_registry()))}      # noqa: E731
+    assert set(found("머지큐")) == {a}
+    assert set(found("락이")) == {a}
+    assert set(found("다른")) == {b}
+    assert set(found("edge")) == {a, b}
+    assert found("락이")[a].startswith("답: ")
+    assert found("없는낱말") == {}
+
+
+def test_filter_group_counts_outside_rows(conn):
+    _chat(conn, text="맞는 대화 하나", at=_at(hours=1))
+    _outside("맞는 터미널 글", at=_at(hours=2))
+    page = _build(conn, q="맞는", registry=_registry())
+    assert page.groups[0][0] == "맞는 대화 2" and len(page.groups[0][1]) == 2
+
+
+def test_pages_cut_across_both_kinds_without_a_gap_or_a_repeat(conn, monkeypatch):
+    monkeypatch.setattr(plainlist, "PAGE", 3)
+    want = []
+    for i in range(8):
+        if i % 2:
+            want.append(("o", _outside(f"밖의 글 {i}", at=_at(hours=i + 1))))
+        else:
+            want.append(("n", _chat(conn, f"안의 글 {i}", at=_at(hours=i + 1))[0]))
+    got, before = [], ""
+    for _ in range(6):
+        page = _build(conn, before=before, registry=_registry())
+        got += [r.sid or r.id for r in _flat(page)]
+        before = page.more
+        if not before:
+            break
+    assert got == [k for _t, k in want]
+    assert plainlist.PAGE == 3
+
+
+def test_cursor_of_an_outside_row_carries_the_session_id_and_the_old_form_still_reads(conn, monkeypatch):
+    monkeypatch.setattr(plainlist, "PAGE", 1)
+    sid = _outside(at=_at(hours=1))
+    n1, _ = _chat(conn, at=_at(hours=2))
+    n2, _ = _chat(conn, at=_at(hours=3))
+    page = _build(conn, registry=_registry())
+    assert page.more == f"{_loc(_at(hours=1))}.{sid}"
+    # 옛 꼴 커서(시각.번호)는 번호 자리로 읽는다 — 그 번호 행 뒤부터다
+    assert [r.id for r in _flat(_build(conn, before=f"{_loc(_at(hours=2))}.{n1}", registry=_registry()))][:1] == [n2]
+    assert [r.sid for r in _flat(_build(conn, before="깨진", registry=_registry()))][:1] == [sid]
+
+
+def test_numbered_outside_row_is_a_normal_row_with_the_mark(conn):
+    sid = _outside(at=_at(hours=2), say="답이다")
+    iid = po.adopt(conn, sid, _registry(), NOW)
+    r = _row(conn, iid, registry=_registry())
+    assert (r.id, r.sid, r.outside, r.icon) == (iid, "", "out", "terminal")
+    assert _row(conn, iid, registry=_registry((sid, "interactive", "idle"))).outside == "live"
+    assert [x.outside for x in _flat(_build(conn, registry=_registry()))] == ["out"]
+
+
+def test_numbered_outside_row_that_is_new_keeps_the_new_icon(conn):
+    sid = _outside(at=_at(hours=2), say="답이다")
+    iid = po.adopt(conn, sid, _registry(), NOW)
+    plainchat._set(conn, iid, turn="done", turn_at=_loc(_at(minutes=5)), read_at=_loc(_at(hours=1)))
+    r = _row(conn, iid, registry=_registry())
+    assert (r.state, r.icon, r.outside) == ("new", "chat_bubble", "out")
+
+
+def test_outside_rows_cost_little_on_top_of_the_list(conn):
+    import time
+    for i in range(40):
+        _outside(f"글 {i}", at=_at(hours=i + 1), say="답")
+    _build(conn, registry=_registry())                  # 기억이 서는 첫 부름
+    t = time.perf_counter()
+    for _ in range(5):
+        plainoutside_found = po.found(conn, _registry(), NOW)
+    assert (time.perf_counter() - t) / 5 < 0.05 and len(plainoutside_found) == 40
+
+
+# ── 터미널에 켜진 세션은 세션 목록에 없다 ──────────────────────────────────
+
+def _quiet_work(conn, *, mtime_age, say=False):
+    """번호를 준 밖의 세션 — 턴이 열린 채(도구 부름, `say` 면 답) 기록이 `mtime_age` 초 조용하다."""
+    at = NOW - dt.timedelta(seconds=mtime_age)
+    sid = _outside(at=at)
+    iid = po.adopt(conn, sid, _registry(), NOW)
+    path = transcript.path_for(sid)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(td.lines([td.turn_user("일", "p1", ts=_utc(at)), td.answer("답이다", ts=_utc(at)) if say else td.tool_use("Bash", ts=_utc(at))]))
+    os.utime(path, (at.timestamp(), at.timestamp()))
+    plainchat._set(conn, iid, turn="work", turn_at=_loc(at), src_mtime=0)
+    return iid, sid
+
+
+def test_a_live_terminal_session_is_not_dead_while_a_tool_runs_long(conn):
+    iid, sid = _quiet_work(conn, mtime_age=600)
+    plainlist.refresh(conn, agents={}, now=NOW, registry=_registry((sid, "interactive", "busy")))
+    assert _turn_of(conn, iid)[0] == "work"
+
+
+def test_the_same_session_without_the_registry_row_is_cut_off(conn):
+    iid, _sid_ = _quiet_work(conn, mtime_age=600)
+    plainlist.refresh(conn, agents={}, now=NOW, registry=_registry())
+    assert _turn_of(conn, iid)[0] == "stopped"
+
+
+def test_registry_idle_means_done_for_a_numbered_outside_row(conn):
+    iid, sid = _quiet_work(conn, mtime_age=600, say=True)
+    plainlist.refresh(conn, agents={}, now=NOW, registry=_registry((sid, "interactive", "idle")))
+    assert _turn_of(conn, iid)[0] == "done"
+
+
+def test_refresh_does_not_read_the_registry_without_a_numbered_outside_row(conn):
+    _chat(conn)
+
+    def boom():
+        raise AssertionError("등록부를 읽었다")
+    plainlist.refresh(conn, agents={}, now=NOW, registry=boom)

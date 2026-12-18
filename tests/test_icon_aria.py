@@ -102,7 +102,7 @@ def test_progress_icon_spin_places():
     assert 'class="msr wf-mk m-work spin"' in flow_view.lead_mark({"lead": "work"})
     assert "ui.icon(dash_model.LOADING_ICON, spin=False)" in open(os.path.join(HERE, "dashboard_page.py"),
                                                                   encoding="utf-8").read()
-    for js, needle in (("myreq.js", "n === 'progress_activity' ? ' spin'"), ("talkmine.js", "n === 'progress_activity' ? ' spin'"),
+    for js, needle in (("talkmine.js", "n === 'progress_activity' ? ' spin'"),
                        ("searchwin.js", "n === 'progress_activity' ? ' spin'"), ("desk.js", "name==='progress_activity'?'msr spin'"),
                        ("keys_page.js", 'class="msr spin" aria-hidden="true">progress_activity')):
         assert needle in open(os.path.join(HERE, "web", js), encoding="utf-8").read(), js

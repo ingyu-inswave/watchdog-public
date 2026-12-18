@@ -81,7 +81,7 @@
     return {act: 'error', t: j.error || (status ? 'HTTP ' + status : LOST)};
   }
   /* 넘어가기 줄이 서나(판단 2·13) — st = {c(메뉴 갈래), fr(넘기는 중), coord(조정 이슈)} */
-  function can(st){ st = st || {}; return !st.coord && !st.fr && !!stateOf(st.c); }
+  function can(st){ st = st || {}; return !st.coord && !st.fr && !st.term && !!stateOf(st.c); }     /* `term` 사람 터미널에 켜져 있는 세션 — 관제소가 못 끈다(이슈 #20544) */
   /* 끄기 실패·끄기 전 실패의 쓴 글 돌려놓기(판단 6) — fr(조각 `data-fr`), text(글 칸의 글), seen(돌려놓은 relay id), n(글 칸에 든
      파일 수) → 'fill' 글 칸에 돌려놓는다, 'busy' 글 칸이 차 있어 알림 줄만, '' 할 일 없음. 글 칸에 같은 글이 그대로 있고 돌려놓을
      파일이 더 없으면 할 일이 없다(끄기 전 실패는 202 가 아니라 글 칸을 걷지 않았다). 띄우기 실패는 글이 받아 둔 채 다음 세션으로 간다 */
@@ -118,7 +118,7 @@
     var cf = null, pvCtl = null;
     /* `redraw` — 글 칸을 코드로 바꾼 뒤(보낸 것 걷기·고치기 채우기, `input` 이 안 온다) 「쓴 글 n자」 줄을 맞춘다 */
     root.tkRelay = {open: open, close: close, isOpen: function(){ return !!cf; }, focusGo: function(){ focusRl('go'); }, redraw: draw,
-                    can: function(){ var s = api.state(); return can({c: M.cls(s), fr: !!s.fr, coord: coord()}); },
+                    can: function(){ var s = api.state(); return can({c: M.cls(s), fr: !!s.fr, term: s.term, coord: coord()}); },
                     sendDim: function(){ return sendDim(rounds()); }};
     /* 주소는 뿌리 `data-flow`(접두가 박힌 서버 글 `<접두>/issues/<id>/talk/flow`)에서 짓는다 — `tail` 은 아래 마디(`preview`) */
     function url(tail){ return String(root.dataset.flow || '').replace(/\/talk\/flow$/, '/relay-now') + (tail ? '/' + tail : ''); }
@@ -153,7 +153,7 @@
     function open(){
       if (cf) { focusRl('cancel'); return; }
       var s = api.state(), st = stateOf(M.cls(s));
-      if (!st || s.fr || coord()) return;
+      if (!st || s.fr || s.term || coord()) return;
       cf = {n: rounds(), state: st, sec: root.dataset.role === 'sec', pv: null, detOpen: false, fullOpen: false, moved: '', err: '',
             going: false, h: ''};
       api.relayConfirm(true, ph('confirm', cf.n));

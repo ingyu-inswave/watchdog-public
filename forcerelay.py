@@ -345,7 +345,8 @@ def refusal(conn, iid, issue, live, *, owned, waking, registry=None):
         return _refuse("coord")
     if not live:
         return _refuse("none")
-    if any(s["bg"] not in owned for s in live):
+    # 관제소가 이어 띄웠던 세션도 사람이 터미널에서 다시 열었으면 그 사람의 것이다(이슈 #20544)
+    if any(s["bg"] not in owned or sessguard.in_terminal(s) for s in live):
         return _refuse("human")
     sessguard.resolve_leases(conn, iid=iid, registry=registry)
     if tracker.leases_open(conn, iid):
@@ -674,6 +675,8 @@ def _stop_one(bg, deps, setst):
         row = next((r for r in deps.registry() if r["bg"] == bg), None)
     except sessguard.RegistryError as e:
         return f"{why} · 끝낼 프로세스를 못 찾았다 — {e}"
+    if sessguard.in_terminal(row):          # 확인 칸을 지난 뒤 사람이 터미널에서 열었다 — 그 프로세스를 끝내지 않는다
+        return f"{why} · 사람 터미널에 켜져 있어 프로세스를 끝내지 않았다"
     if row is not None:
         start = row.get("proc_start") or ""
         if not start:

@@ -35,7 +35,11 @@ def root():
 
 
 def lookup(sid):
-    """sid → 행 dict 또는 None. 깨진 파일·소켓 경로 없는 행은 건너뛴다."""
+    """sid → 행 dict 또는 None. 깨진 파일·소켓 경로 없는 행은 건너뛴다.
+
+    프로세스가 없는 행도 건너뛴다(이슈 #20544) — 강제로 끝났거나 PC 가 꺼진 세션은 등록부 파일과 소켓 파일이 남는다. 그 행을
+    믿으면 없는 소켓에 글을 넣으려다 늘 실패하고 이어 띄우지 못한다. 산 판정은 `sessguard.registry_rows` 와 같다."""
+    import sessguard            # 함수 안 — sessguard 가 싣는 dispatch 가 이 모듈을 싣는다
     d = root()
     if not os.path.exists(d):
         return None
@@ -58,6 +62,10 @@ def lookup(sid):
             pid = int(r.get("pid") or 0)
         except (TypeError, ValueError):
             pid = 0
+        if pid > 0:
+            start, want = sessguard.proc_start(pid), str(r.get("procStart") or "")
+            if start is None or (start and want and start != want):
+                continue
         return {"pid": pid, "sock": str(sock), "status": str(r.get("status") or ""),
                 "cwd": str(r.get("cwd") or ""), "name": str(r.get("name") or "")}
     return None

@@ -13,7 +13,7 @@ import timeline
 import tracker
 
 MINE = "내 글"
-_LIVE = "issue_id=? AND state NOT IN ('withdrawn','kept','sched')"
+_LIVE = "state NOT IN ('withdrawn','kept','sched')"
 
 
 DEC_WHO = "결정 {iid}.{seq} 답"     # 결정 카드에 쓴 글의 이름표(이슈 #20260) — 흐름 말풍선 머리(`talkview.DEC_MINE_WHO`)와 같다
@@ -30,17 +30,24 @@ def dec_rows(conn, iid):
     return [(d, t) for d, t in ((d, decisions.typed_text(d, me)) for d in rows) if t]
 
 
+def _where(conn, iid):
+    """(조건, 값) — 이 대화의 내 글. 팀으로 올려 번호가 바뀌었으면 두 번호의 글이다(`tracker.talk_ids`)."""
+    ids = tracker.talk_ids(conn, iid)
+    return f"issue_id IN ({','.join('?' * len(ids))}) AND {_LIVE}", ids
+
+
 def count(conn, iid):
     """거둔 행을 뺀 내 글 수 + 결정 카드에 쓴 글 수 — 조각 뿌리 `data-mine`(서랍 두 칸이 서는지·오가기의 m)."""
-    n = int(conn.execute(f"SELECT COUNT(*) FROM issue_session_chat WHERE {_LIVE}", (int(iid),)).fetchone()[0])
+    where, ids = _where(conn, iid)
+    n = int(conn.execute(f"SELECT COUNT(*) FROM issue_session_chat WHERE {where}", ids).fetchone()[0])
     return n + len(dec_rows(conn, iid))
 
 
 def version(conn, iid):
     """판 표시 `"<수>:<MAX(id)>:<MAX(updated)>"`(거둔 행 제외, 12절 5) — 행이 없으면 `"0::"`. 글이 더해지거나 거둬지거나
     상태가 바뀌면 달라진다. 흐름 도장(`talkview.flow_stamp`)이 이미 같은 표를 집계하므로 이 값이 바뀌면 조각도 다시 온다."""
-    n, mid, upd = conn.execute(f"SELECT COUNT(*), MAX(id), MAX(updated) FROM issue_session_chat WHERE {_LIVE}",
-                               (int(iid),)).fetchone()
+    where, ids = _where(conn, iid)
+    n, mid, upd = conn.execute(f"SELECT COUNT(*), MAX(id), MAX(updated) FROM issue_session_chat WHERE {where}", ids).fetchone()
     v = f"{int(n)}:{'' if mid is None else int(mid)}:{upd or ''}"
     decs = dec_rows(conn, iid)
     if decs:                       # 결정 카드에 쓴 글(이슈 #20260) — 답이 더해지면 판이 바뀐다
@@ -79,7 +86,7 @@ def items(conn, iid, *, threads):
     항목: `mid` · `n`(첫 같은 `sid` 실의 회차, 없으면 None) · `sid8` · `created`(행 값 그대로) · `text`(빈 글 가능) · `files`
     (`[{"id", "name", "img"}]` — `img` 는 `sessionchat.chat_files` 의 그림 판정, 첨부 표에서 지워진 파일은 뺀다) · `who` · `key`
     (흐름의 `data-k`, `_keys`) · `gone`(그 회차가 보관 지남 `seam == "expired"`) · `round_at`(그 실의 `at`, 회차를 못 찾으면 None)."""
-    allrows = [dict(r) for r in conn.execute(f"SELECT * FROM issue_session_chat WHERE issue_id=? AND {tracker.CHAT_NOT_PRE} ORDER BY id", (int(iid),))]
+    allrows = tracker.talk_chats(conn, iid)
     chats = [c for c in allrows if c.get("state") != "withdrawn"]
     # 짝 맞추기는 흐름과 같은 재료(거둔 행 포함 전부)로 돌린다 — 짝 5 의 1:1 차례가 흐름과 같아야 이름표·열쇠가 같다
     keys = _keys(conn, iid, tracker.get(conn, iid) or {}, allrows, threads)
@@ -104,7 +111,7 @@ def items(conn, iid, *, threads):
 
 
 def dec_items(conn, iid, *, threads):
-    """결정 카드에 쓴 글의 목록 항목(이슈 #20260) — 꼴은 `items` 항목과 같다. `mid` 는 `dec-<결정 id>`(내 요청의 짝 값과 같다),
+    """결정 카드에 쓴 글의 목록 항목(이슈 #20260) — 꼴은 `items` 항목과 같다. `mid` 는 `dec-<결정 id>`(짝 기록 값과 같다 — `config.SRC_MID_RE`),
     `key` 는 흐름 말풍선 열쇠 `m:dec-<id>`(`talkflow.DEC_MINE_KEY`), 회차는 답한 시각에 돌던 회차(그 시각보다 늦지 않게 뜬 마지막
     실 — 오가기가 그 회차부터 불러와 말풍선을 찾는다), `files` 는 답 그림(첨부 표에 남은 것)."""
     import decisions               # 늦은 import — decisions 가 ui 를 싣는다

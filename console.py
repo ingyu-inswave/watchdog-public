@@ -63,6 +63,7 @@ import inbox  # noqa: E402
 import markbatch  # noqa: E402 — 팀원 콘솔의 보낼 마크 묶음(이슈 #20442)
 import teammarks  # noqa: E402 — 팀 포털 화면 마크 불러오기(이슈 #2182)
 import teamjobs  # noqa: E402 — 팀 작업 손잡이·지난 실행 라우트(이슈 #20223 판 3)
+import teampromote  # noqa: E402 — 팀으로 올린 대화의 새 번호(이슈 #20544)
 import teamsync  # noqa: E402 — 팀 사본 동기화 스레드·「지금 맞추기」(이슈 #2294 판 C)
 import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
 import team_page  # noqa: E402 — `/team` 동기화 상태 화면(이슈 #2294 판 C 3.10)
@@ -117,7 +118,6 @@ import repo_panel  # noqa: E402 — 「안 정함」 정리 칸의 고르는 판
 import repos_page  # noqa: E402 — 저장소 화면(#20028)
 import update_page  # noqa: E402 — 업데이트 화면(#20310)
 import updaterun  # noqa: E402 — 「지금 업데이트」 실행 기록(#20311)
-import myreq_view  # noqa: E402 — 내 요청 화면(#20161)
 import repos_steps  # noqa: E402 — 저장소 더하기·묶기·끄고 켜기, 프로젝트 기본의 걸음(#20028)
 import sessionref  # noqa: E402
 import talkview  # noqa: E402 — 이슈 대화 면 페이지·흐름 조각·탭 상태(이슈 #2245)
@@ -129,6 +129,7 @@ import delegate_view  # noqa: E402 — 맡길 거리(이슈 #1228)
 import palette  # noqa: E402
 import work  # noqa: E402 — 내장 실행기의 대기 일 고리(늦춘 멈춤, #1159)
 import plainchat  # noqa: E402 — 이슈 없이 여는 대화 `/talk`(이슈 #20544)
+import plainoutside  # noqa: E402 — 관제소 밖에서 연 세션을 대화로 열기(이슈 #20544 판 2)
 import plaindiff  # noqa: E402 — 그 대화의 바뀐 파일과 「이슈로 바꾸기」 판(#20544)
 import plainpage  # noqa: E402 — 그 화면(#20544)
 import plan  # noqa: E402
@@ -267,6 +268,8 @@ ABSORBED = {
     "/roadmap": "/issues",     # 로드맵 폐기(#2348 판 3, U1) — 질의는 버린다
     "/ai/usage": "/usage",     # 개인 플러그인의 옛 사용량 화면 → 토큰 사용량(#20436 판 3) — 질의는 버린다(기간 글자의 뜻이 다르다)
     "/today": "/issues",       # 오늘 흡수(#2348 판 4, U3) — 질의는 버린다. 「지금」도 이슈로 합쳤다(#20145 판 2)
+    # 내 요청 화면은 이슈 목록의 「내 요청」 칩으로 합쳤다(#20558, 사람 결정 20525.7) — 찾던 글 `q` 는 `absorbed_dest` 가 잇는다
+    "/requests": "/issues?asked=1",
 }
 
 # 옛 `/calendar?…` 질의 가운데 일정 보기(`/plan?view=…`)가 그대로 받는 이름 — `remember`·`d` 는 버린다
@@ -303,17 +306,20 @@ def nav_mark(headers, host, base):
 
 
 def absorbed_dest(path, query):
-    """흡수된 `path`(`ABSORBED` 의 키)가 보낼 주소. 질의를 옮기는 흡수는 `/chat`·`/calendar` 둘이다.
+    """흡수된 `path`(`ABSORBED` 의 키)가 보낼 주소. 질의를 옮기는 흡수는 `/chat`·`/calendar`·`/requests` 셋이다.
     `/chat` — 질의에 빈 값이 아닌 `space` 가 있으면 방 화면 `/assist/chat?` 뒤에 질의를 **원문 그대로** 붙인다.
     다시 인코딩하면 KST 오프셋의 `+` 가 공백으로 뭉개진다(`plugins/google/chat.py` 의 `_q`).
     `/calendar` — 일정 화면에 보기가 등록돼 있으면 `CALENDAR_CARRY` 이름의 조각만 원문 그대로 `/plan?` 뒤에 잇는다
-    (남은 것이 없거나 보기가 없으면 `/plan`). 그 밖은 표 값이다(질의는 버린다)."""
+    (남은 것이 없거나 보기가 없으면 `/plan`).
+    `/requests` — 빈 값이 아닌 찾기 글 `q` 만 원문 그대로 잇는다(이슈 #20558). 그 밖은 표 값이다(질의는 버린다)."""
     if path == "/chat" and (urllib.parse.parse_qs(query).get("space") or [""])[0]:
         return "/assist/chat?" + query
     if path == "/calendar" and plugin_registry.screen_views("/plan"):
         keep = [c for c in query.split("&") if c.partition("=")[0] in CALENDAR_CARRY]
         if keep:
             return "/plan?" + "&".join(keep)
+    if path == "/requests" and (urllib.parse.parse_qs(query).get("q") or [""])[0].strip():
+        return ABSORBED[path] + "&" + next(c for c in query.split("&") if c.startswith("q=") and len(c) > 2)
     return ABSORBED[path]
 
 
@@ -3228,6 +3234,9 @@ POST_ROUTES = routes.Registry([
                  auth="field", body="multipart", resp="json",
                  max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
                  name=plainchat.NEW_PATH),
+    # 관제소 밖에서 연 세션에 번호 주기(이슈 #20544 판 2) — 칸 `sid`, 폼 토큰. 스크립트에는 JSON, 폼이면 303 으로 그 대화.
+    routes.Route("POST", "exact", plainoutside.OPEN_PATH, "_post_talk_open",
+                 auth="field", body="form", resp="json", max_bytes=4 * 1024, name=plainoutside.OPEN_PATH),
     # 한 대화의 동작(이슈 #20544) — 어떤 동작이 있나는 `plainchat.OPS` 가 정한다. 폼 토큰, JSON 응답. 본문은 이슈 본문까지 싣는다.
     routes.Route("POST", "pred", plainchat.is_file_op_path, "_post_plain_file_op",
                  auth="field", body="multipart", resp="json", max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
@@ -3392,7 +3401,7 @@ CORE_HAND_ADDRS = frozenset({
     perf_view.PATH, perf_view.OLD_PATH, perf_view.DATA_PATH, perf_view.CHECK_PATH, pc_view.PATH, pc_view.DATA_PATH,
     skyline_page.PATH, skyline_page.DATA_PATH, dashboard_page.PATH, dashboard_page.BODY_PATH,
     rules_page.PATH, rules_page.LIST_PATH, usage_page.PATH, usage_page.CLEAR_PATH, usage_page.PACE_PATH,
-    update_page.PATH, updaterun.RUN_PATH, myreq_view.PATH, myreq_view.ROWS_PATH, myreq_view.ITEM_PATH,
+    update_page.PATH, updaterun.RUN_PATH,
 }) | frozenset(ABSORBED)
 CORE_SCREENS = _core_screens() | CORE_HAND_ADDRS
 
@@ -5201,16 +5210,6 @@ class Handler(BaseHTTPRequestHandler):
                 # 저장소(이슈 #20028) — 등록된 저장소에서 무엇이 되고 안 되면 왜인가. 읽기만 하고 git 을 안 부른다. 판정 실패는
                 # `render_page` 가 화면 안에서 말한다
                 code, body = 200, repos_page.render_page(auth.page_token(), q)
-            elif u.path == myreq_view.PATH:
-                # 내 요청(이슈 #20161) — 읽기만 한다. 실패는 화면 안 한 줄
-                try:
-                    code, body = 200, myreq_view.render_page(auth.page_token(), q)
-                except Exception as e:  # noqa: BLE001
-                    code, body = 200, _page(f"내 요청 조회 실패: {e}", title="내 요청", active=myreq_view.PATH)
-            elif u.path == myreq_view.ROWS_PATH:
-                code, body = myreq_view.render_rows(q)
-            elif u.path == myreq_view.ITEM_PATH:
-                code, body = myreq_view.render_item(q)
             elif u.path == showpage.PATH:
                 # 보여 주는 화면(이슈 #20059 판 4) — 정확 경로만이다. `/show/` 아래는 위에서 `showroute` 가 받고, 손님은
                 # `_guest_refused` 가 먼저 끊는다. 목록을 못 읽으면 `render_page` 가 화면 안에서 말한다
@@ -5961,6 +5960,10 @@ class Handler(BaseHTTPRequestHandler):
                 elif iid is not None and action == "talk":
                     # 대화 면 페이지(이슈 #2245 설계 6.1) — 몸은 `_talk_page`(조수 대화 `/secretary/<번호>` 와 같이 쓴다).
                     # 이슈 없이 연 대화(이슈 #20544)의 주소는 `/talk/<번호>` 다. 그 화면이 iframe 에 실은 문서(`wdiw=1`)는 여기서 그린다.
+                    moved = self._moved_chat(iid)
+                    if moved:
+                        self._redirect(f"/issues/{moved}/talk" + (f"?{u.query}" if u.query else ""))
+                        return
                     if not ui.iwin_on() and self._is_plain_chat(iid):
                         self._redirect(f"{plainpage.PATH}/{iid}" + (f"?{u.query}" if u.query else ""))
                         return
@@ -6795,12 +6798,8 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path in ABSORBED:
                 # 흡수·접기(이슈 #354) — 정확 일치(`in ABSORBED`)다. `/ai/s/xxx`(mangru
                 # 플러그인의 접두 행)는 표가 사슬보다 먼저 받으므로 여기 오지 않는다.
-                # 질의를 옮기는 흡수는 `/chat`·`/calendar` 둘 — `absorbed_dest`.
-                self.send_response(302)
-                self.send_header("Location", absorbed_dest(u.path, u.query))
-                self.end_headers()
-                _log("GET", self.path,
-                     bool(self.headers.get("X-Watchdog-Token")), 302)
+                # 질의를 옮기는 흡수는 `/chat`·`/calendar`·`/requests` 셋 — `absorbed_dest`.
+                self._redirect(absorbed_dest(u.path, u.query))
                 return
             elif u.path.startswith("/o/remote-view/"):
                 # 원격 보기 바꾸기 진행 화면·진행 조각·보관한 편집(이슈 #1374 — spec 5.2·5.10). code-server 주소가 없어도
@@ -7348,7 +7347,7 @@ class Handler(BaseHTTPRequestHandler):
         `done`(완료 리포트 `report_done`)·`ask`(확인 요청 `report_ask`)·빈 값(`other`)·`alert`(종류 `other` + 갈래 `alert`, 이상 — 결정 20415.6), 그 밖은 400. `issue` 는 양의
         정수나 빈 값이고 그 밖은 400 이다 — 비면 제목 머리의 `#N`(`notify.issue_from_title`)을 이슈로 읽어 같은
         이슈의 결정 알림과 몰림으로 묶인다(팀 모드는 예전처럼 `other`·이슈 없음 — `notify.cli_target`). 출처 헤더는 다른 API 처럼 로그에만 쓰고 알림에 싣지 않는다.
-        짝 기록 헤더(`X-Watchdog-Src-Mid`, 이슈 #20161 판 2)만은 원장 `refs` 의 `src_mid` 로 싣는다 — 「내 요청」이 답 알림을 그 글에 잇는다."""
+        짝 기록 헤더(`X-Watchdog-Src-Mid`, 이슈 #20161 판 2)만은 원장 `refs` 의 `src_mid` 로 싣는다 — 어느 글에 한 답인지의 기록이다(읽던 「내 요청」 화면은 이슈 #20558 로 걷혀 지금 이 칸을 읽는 화면은 없다)."""
         form = self._read_form(length, '{"error": "본문이 끊겼다"}')
         if form is None:
             return
@@ -8009,6 +8008,27 @@ class Handler(BaseHTTPRequestHandler):
             if obj.get("ok"):
                 invalidate_agents()          # 이어 여는 대화 면이 묵은 세션 목록으로 「세션 없음」을 그리지 않게
         self._relay_json(u.path, code, obj)
+
+    def _post_talk_open(self, u, length):
+        """POST /talk/open — 관제소 밖에서 연 세션을 대화로 연다(이슈 #20544 판 2). 몸통은 `plainoutside.handle_open` 하나다. 스크립트 없이 누른
+        폼(`Accept` 에 html)은 303 으로 그 대화에 가고, 안 되면 까닭 화면이다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        fields = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((fields.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "error": "토큰 불일치"}
+        else:
+            code, obj = plainoutside.handle_open(fields)
+        if "text/html" not in self.headers.get("Accept", ""):
+            self._relay_json(u.path, code, obj)
+            return
+        if obj["ok"]:
+            code = 303
+            self.send_response(303)
+            self.send_header("Location", obj["loc"])
+            self.end_headers()
+        else:
+            self._send(code, _page(obj["error"], active=plainchat.PATH))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_plain_op(self, u, length):
         """POST /talk/<번호>/<동작> — 한 대화의 동작(이슈 #20544). 토큰은 본문 필드라 여기서 재고 몸통은 `plainchat.handle_op` 하나다."""
@@ -9740,6 +9760,14 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         return bool(row) and row["kind"] == tracker.CHAT_KIND
 
+    def _moved_chat(self, iid):
+        """대화로 시작해 팀으로 올린 옛 번호면 새 번호, 아니면 None(이슈 #20544) — 일과 머지가 새 번호에서 이어지므로 대화도 거기서 연다."""
+        conn = tracker.connect()
+        try:
+            return teampromote.promoted_to(conn, iid) if plainchat.get(conn, iid) is not None else None
+        finally:
+            conn.close()
+
     def _bare_talk(self):
         """`/talk/<번호>` 를 두 칸 틀 없이 대화 면 그대로 낼 요청인가 — 폰(단계 껍데기가 이미 iframe 한 겹이다)과 따로 창."""
         return (ui.stage_slot_on() or ui.iwin_on() or not ui.chrome_on() or self.headers.get("Sec-CH-UA-Mobile") == "?1"
@@ -9753,7 +9781,7 @@ class Handler(BaseHTTPRequestHandler):
         """GET /talk/<번호> — 그 대화를 고른 두 칸 화면, 폰과 따로 창은 대화 면 자체다. 대화가 아닌 번호는 이슈 대화 면으로 302."""
         iid = int(plainpage.ITEM_RE.fullmatch(u.path)[1])
         if not self._is_plain_chat(iid):
-            self._redirect(f"/issues/{iid}/talk" + (f"?{u.query}" if u.query else ""))
+            self._redirect(f"/issues/{self._moved_chat(iid) or iid}/talk" + (f"?{u.query}" if u.query else ""))
             return None
         if self._bare_talk():
             return self._talk_page(iid, q)

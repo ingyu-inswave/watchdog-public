@@ -74,8 +74,7 @@ def test_screens_declare_what_they_watch(seeded):
     # 결정 화면은 열린 권한 요청을 맨 위에 세우니 함께 본다(이슈 #20151)
     want = {"/": "issues decisions perms", "/issues": "issues decisions perms", "/issues?view=list": "issues decisions perms",
             "/decisions": "decisions perms", "/todos": "perms",
-            "/inbox": "issues decisions", "/plan": "issues", f"/issues/{iid}": f"issue:{iid}",
-            "/requests": "issues decisions perms"}
+            "/inbox": "issues decisions", "/plan": "issues", f"/issues/{iid}": f"issue:{iid}"}
     with LiveConsole() as lc:
         for path, words in want.items():
             s, body = lc.get(path)

@@ -3,7 +3,6 @@ import datetime as dt
 
 import donefacts
 import fieldwin
-import myreq
 import screensend
 import secretary
 import secretary_board
@@ -13,6 +12,7 @@ import sessionchat_data as sd
 import talklist
 import talkmine
 import tracker
+import widefind
 from helpers import new_issue
 
 _N = [0]
@@ -43,12 +43,11 @@ def test_talkmine_counts_only_sent_rows(conn):
     assert [it["text"] for it in talkmine.items(conn, iid, threads=[])] == ["간 글은 열 글자를 넘긴다"]
 
 
-def test_myreq_reads_only_sent_rows(conn):
+def test_widefind_reads_only_sent_rows(conn):
     iid = sd.issue_with_session(conn)
     _pair(conn, iid)
-    raw = myreq.load(conn, None, dt.datetime(2026, 12, 11, 9, 0))
-    assert [m["tx"] for m in raw["msgs"] if m["k"] == "c"] == ["간 글은 열 글자를 넘긴다"]
-    assert myreq._last_msg_before(conn, dt.datetime(2026, 12, 11)) == myreq.ts(SENT_AT)
+    assert widefind.load_asked(conn) == {iid: SENT_AT}
+    assert [m.text for m in widefind.load_said(conn, "열").by_issue[iid]] == ["간 글은 열 글자를 넘긴다"]
 
 
 def test_talklist_latest_is_the_sent_row(conn):
