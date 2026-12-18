@@ -18,6 +18,9 @@
    30분 마감으로 닫힌 질문 카드가 이 턴의 마지막 도구면 끝 — 그 카드가 결정 화면에 남아 있고, 물음을 글로 다시 적은 것은
    마감 글이 시킨 일이다(`perm-ask.py` `CARD_DEADLINE_MSG`).
 
+일반 대화(「대화」, 이슈 #20544)에 붙은 세션은 되돌리지 않는다 — 사람이 앞에 앉은 창이라 물음은 대화에서 바로 한다. 응답에 `kind` 가
+없는 옛 콘솔이면 지금대로 이슈로 본다. 되돌리기 어려운 실행의 승인은 발사문 꼬리가 결정 카드로 시킨다.
+
 표식은 `<WATCHDOG_SESSION_CTL 또는 ~/.watchdog/session-ctl>/<세션 id>/ask-card` 한 줄이다(세션 정리가 그 디렉터리째 쓴다). 표식을 못 쓰면
 되돌리지 않는다 — 끝없이 되돌리는 것보다 놓치는 편이 낫다. 되돌리는 글은 세션이 읽으므로 영어다. 관제소가 없거나 안 닿거나 어떤
 예외든 출력 없이 0 — 훅 실패가 세션을 막지 않는다.
@@ -148,6 +151,8 @@ def run(data, env=None):
         return None
     issues = [i for i in issues if i.get("origin") != "commit"] or issues
     main_ = next((i for i in issues if i.get("state") != "done"), issues[0])
+    if main_.get("kind") == "chat":
+        return None
     rows = get("/api/decisions?pending=1")
     if covered(kind, rows, {i["id"] for i in issues}, start):
         return None

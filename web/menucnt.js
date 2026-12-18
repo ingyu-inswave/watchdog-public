@@ -16,13 +16,17 @@
         이름은 답의 `nm`(범위 키 → 이름)이다. 모두 누르면 고르개다.
      3-4. 서브탭 「기술지원」(`/field`, 이슈 #20243 판단 5)도 같은 칸 하나다 — 레일·시트·서브탭 줄의 그 칩에 선다. 작업 수와 겹치지 않아 대신
         말하는 합에 그대로 더한다.
+     3-5. 대화(`/talk`, 이슈 #20544 판단 14)의 `fresh`({경로: [안 본 새 답이 선 범위 키…]})는 수가 아니라 아이콘 몫이다 — 그 칸의 아이콘이 채워지고(`msr--fill`)
+        읽는 글에 「새 답」이 붙는다. 기억한 범위가 있으면 그 범위의 새 답만 센다. 대화 화면에 있는 동안은 칠하지 않는다(목록이 그 말을 한다).
+     3-6. 폰 하단 끝 단추에 대화를 둔 동안(이슈 #20544) 「메뉴」 칸은 대화 수를 빼고 조수의 볼 것을 더하며, 시트의 조수 줄에 그 수가 선다.
      4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가, 「메뉴」 칸이 없는 기본 메뉴는 「작업」 탭이 대신 말한다(결정 8, 이슈 #20141). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
    숨은 글까지 `.mcnt` 안에 두어 keys.js `keyName` 과 sheet.js `labelOf` 의 이름에 개수가 섞이지 않는다. 움직임도 `aria-live` 도 없다(결정 17).
    DOM 없는 판정은 `pure` 에 모았다(tests/test_menucnt_js.py 가 node 로 잰다). */
 (function(){
   if(window.wdMenuCnt)return;
-  var ISSUES=/*app*/'/issues',FIELD=/*app*/'/field',DECS=/*app*/'/decisions',WORD={};
+  var ISSUES=/*app*/'/issues',FIELD=/*app*/'/field',DECS=/*app*/'/decisions',TALK=/*app*/'/talk',SECP=/*app*/'/secretary',WORD={};
   WORD[ISSUES]='내 차례';WORD[DECS]='답할 결정';WORD[/*app*/'/merge']='손댈 것';
+  WORD[TALK]='나를 기다림';   /* 대화(이슈 #20544 판단 14) — 「나를 기다림」 묶음의 행 수. 안 본 새 답은 수에 안 들고 답의 `fresh` 가 아이콘을 채운다 */
   WORD[FIELD]='손댈 창';      /* 서브탭 「기술지원」(이슈 #20243 판단 5) — 답이 왔거나 탈 난 기술지원 창. 이슈 칸 셈이 함께 낸다 */
   var ASK_MS=5000,AWAY_MS=30000,STALE_MS=60000,LIMIT_MS=10000;
   var UNK='개수를 못 셌다';
@@ -41,6 +45,7 @@
   function obj(m){return !!m&&typeof m==='object'&&!Array.isArray(m);}
   /* 답 글 → {at, n[, b, by, bby, s, halt]} 또는 null(실패). 로그인 화면 같은 HTML 도 여기서 실패가 된다. 모양이 틀린 칸은 빠진 칸으로 친다.
      `b` 는 1 이상의 정수만 받고, 하나도 없으면 키째 뺀다(옛 저장값과 같은 꼴). 판 4 칸도 없거나 틀리면 키째 빠진다 — `s` 가 null(전체)이면 없다 */
+  function fr(a){var o={};o[TALK]=a.filter(function(x){return typeof x==='string';});return o;}
   function parse(text){
     var j=null,n={},b={},by={},bby={},k,has=false,hasBy=false,hasBby=false,o,m;
     try{j=JSON.parse(text);}catch(e){return null;}
@@ -58,6 +63,7 @@
     if(hasBby)o.bby=bby;
     if(typeof j.s==='string')o.s=j.s;
     if(Array.isArray(j.halt))o.halt=j.halt.filter(function(x){return typeof x==='string';});
+    if(obj(j.fresh)&&Array.isArray(j.fresh[TALK]))o.fresh=fr(j.fresh[TALK]);
     if(obj(j.nm)){m={};for(k in j.nm)if(Object.prototype.hasOwnProperty.call(j.nm,k)&&typeof j.nm[k]==='string')m[k]=j.nm[k];o.nm=m;}
     return o;
   }
@@ -90,6 +96,7 @@
     if(hasBy)o.by=by;
     if(hasBby)o.bby=bby;
     if(typeof got.s==='string')o.s=got.s;
+    if(got.fresh)o.fresh=got.fresh;else if(got.n[TALK]===undefined&&held&&held.fresh)o.fresh=held.fresh;   /* 대화 칸을 못 셌으면 든 것 */
     if(got.halt)o.halt=got.halt;else if(held&&held.halt)o.halt=held.halt;
     if(got.nm||held&&held.nm)o.nm=got.nm||held.nm;
     return o;
@@ -176,6 +183,12 @@
     if(lost!=null&&(n===undefined||lost>=STALE_MS))n=null;
     return {n:n,red:reds(held)};
   }
+  /* 대화 칸의 안 본 새 답 — 기억한 범위가 있으면 그 범위에 선 것만(없으면 어느 범위든). 못 셌거나 답에 없으면 거짓 */
+  function freshOf(held,path){
+    var a=held&&held.fresh&&held.fresh[path];
+    if(path!==TALK||!Array.isArray(a)||!a.length)return false;
+    return typeof held.s==='string'?a.indexOf(held.s)>=0:true;
+  }
   /* 다음 물음까지의 간격 — 가려졌으면 -1(묻지 않는다) */
   function gap(visible,focus){return !visible?-1:focus?ASK_MS:AWAY_MS;}
   /* 링크 주소 → 세는 칸의 경로, 아니면 ''. 경로 접두(WD_BASE)를 떼고 본다 */
@@ -197,6 +210,10 @@
   function bad(p){var v=val(p);return typeof v==='number'&&v>0?badOf(held,p):0;}
 
   /* ── 그리기 ── */
+  /* 폰 하단 끝 단추에 둔 것(이슈 #20544, web/phoneslot.js) — 대화를 두었으면 참이다. 그동안 「메뉴」 칸은 대화 수 대신 조수의 볼 것을 말한다: 자리에 선
+     쪽의 수는 단추가 말하고, 없는 쪽이 부르는 것은 메뉴가 말한다(phone-slot 판단 13) */
+  function chatSlot(doc){return !!doc.querySelector('.secbtn[data-slot="chat"]');}
+  function secSee(doc){var b=chatSlot(doc)&&window.wdSec&&window.wdSec.state();return b&&b.see>0?b.see:0;}
   function has(el,c){return !!(el.classList&&el.classList.contains(c));}
   function each(list,f){Array.prototype.forEach.call(list||[],f);}
   function put(el,v,word,nbad){
@@ -222,6 +239,18 @@
     if(m)el.appendChild(m);
   }
   function link(a){return pathOf(a.getAttribute('href'),base());}
+  /* 대화 칸의 새 답 표지(판단 14) — 아이콘 채움과 읽는 글. 대화 화면 안(`#pc`)에서는 칠하지 않는다. 같은 값이면 건드리지 않는다.
+     「대화 화면 안」은 이 문서에 `#pc` 가 있거나 그 칸 자체가 켜진 칸(`on` — 레일·하단 탭이 지금 화면으로 표시)일 때다. 탭 셸은 레일이 셸 문서에 있고
+     /talk 는 칸 iframe 안이라 `#pc` 만으로는 못 가린다 */
+  function mark(el,p){
+    if(p!==TALK)return;
+    var on=freshOf(held,p)&&!document.getElementById('pc')&&!has(el,'on'),ic=null,old=null;
+    each(el.children,function(c){if(has(c,'msr')&&!ic)ic=c;if(has(c,'mnew'))old=c;});
+    if(ic)ic.classList.toggle('msr--fill',on);
+    if(on&&!old){
+      var m=document.createElement('span');m.className='mnew srlive';m.textContent=' 새 답';el.appendChild(m);
+    }else if(!on&&old)el.removeChild(old);
+  }
   /* 칸 하나 꼴 셸(web/desk.js `wdDesk.solo`)은 드로어만 들고 하단 탭 줄과 서브탭 줄은 칸 문서에 있다(이슈 #20445 판 2) — 셸이 받은 답을 살아
      있는 칸마다 그린다. 칸 문서는 실리는 때 `paint` 를 불러 받는다(web/slot.js). 탭 줄 셸의 칸은 하단 탭이 없어 그대로 둔다 */
   function slots(){
@@ -237,6 +266,7 @@
     draw(document);
     each(slots(),draw);
     paintScope();
+    if(window.wdSlot)window.wdSlot.paint();
   }
   function draw(doc){
     var nav=doc.querySelector('body > nav:not(.faces)'),dr=document.querySelector('aside.drawer');
@@ -247,24 +277,30 @@
       if(p)tabs[p]=el;
     });
     each(dr&&dr.children,function(el){
+      if(has(el,'ritem'))el=el.querySelector('a.ditem')||el;    /* 지금 줄은 `div.ritem` 이 싼다(이슈 #20485 판단 29) — 수는 그 안 줄에 단다 */
       if(has(el,'dtools')){tools=el;return;}
       var p=has(el,'ditem')?link(el):'';
       if(!p)return;
-      all.push(p);put(el,val(p),WORD[p],bad(p));
+      all.push(p);put(el,val(p),WORD[p],bad(p));mark(el,p);
       if(has(el,'tfold')&&!has(el,'on'))fold.push(p);      /* 켜진 화면 줄은 닫혀도 남는다(team.css) */
     });
     if(tools)put(tools,speak(fold,val),'',speakBad(fold,bad));
-    var rest=all.filter(function(p){return !tabs[p];});
-    if(menu)put(menu,speak(rest,val),'',speakBad(rest,bad));
+    var chat=chatSlot(doc),see=secSee(doc);
+    var rest=all.filter(function(p){return !tabs[p]&&!(chat&&p===TALK);});
+    function plus(v){return typeof v==='number'?v+see:v;}
+    if(menu)put(menu,plus(speak(rest,val)),'',speakBad(rest,bad));
     /* 기본 메뉴는 「메뉴」 칸이 없어 폰에서 결정·머지 큐 칸이 안 보인다 — 그 칸들이 든 묶음의 「작업」 탭이 함께 말한다 */
     for(p in tabs){
-      if(p===ISSUES&&!menu&&rest.length)put(tabs[p],speak([p].concat(rest),val),'',speakBad([p].concat(rest),bad));
+      if(p===ISSUES&&!menu&&rest.length)put(tabs[p],plus(speak([p].concat(rest),val)),'',speakBad([p].concat(rest),bad));
       else put(tabs[p],val(p),WORD[p],bad(p));
+      mark(tabs[p],p);
     }
     /* 폰 시트의 화면 칸 — 「최근」 칩과 대화 줄에는 달지 않는다. 서브탭 줄(`.chips[data-subnav]`)은 「기술지원」 칩에만 단다(이슈 #20243
        판단 5) — 그 칸은 하단 탭이 없어 폰에서 수가 보이는 자리가 이 줄이다. 다른 칩의 수는 하단 탭·레일이 말한다 */
     each(doc.querySelectorAll('.sheet a.sgi, .sheet a.sli, .chips[data-subnav] a.chip'),function(el){
       var p=link(el);if(p&&(!has(el,'chip')||p===FIELD))put(el,val(p),WORD[p],bad(p));
+      if(p&&!has(el,'chip'))mark(el,p);
+      if(!p&&(el.getAttribute('href')||'')===base()+SECP)put(el,see,'볼 것',0);      /* 대화를 둔 동안 첫 단에 서는 조수 줄 */
     });
   }
   /* 보는 저장소 자리(3-3) — 값이 같으면 다시 그리지 않는다 */
@@ -374,7 +410,8 @@
   function back(){newer();paint();ask();}
 
   window.wdMenuCnt={ask:ask,paint:paint,tip:tip,
-    pure:{parse:parse,saved:saved,merge:merge,shown:shown,badOf:badOf,other:other,reds:reds,others:others,speak:speak,speakBad:speakBad,label:label,gap:gap,pathOf:pathOf}};
+    talk:function(){return {wait:val(TALK)||0,fresh:freshOf(held,TALK)};},      /* 폰 하단 끝 단추(web/phoneslot.js)가 메뉴 줄과 같은 값을 쓴다 */
+    pure:{parse:parse,saved:saved,merge:merge,shown:shown,badOf:badOf,other:other,reds:reds,others:others,speak:speak,speakBad:speakBad,label:label,gap:gap,pathOf:pathOf,freshOf:freshOf}};
 
   document.addEventListener('visibilitychange',function(){if(visible())back();else stop();});
   window.addEventListener('focus',function(){ask();});

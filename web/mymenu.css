@@ -9,6 +9,7 @@
 .mm .crumbs{font-size:calc(12px * var(--uz, 1));color:var(--muted);margin:0 0 4px}
 .mm .crumbs a{color:var(--muted)}
 .mm-lead{color:var(--muted);margin:0 0 4px;max-width:640px}
+.mm-lead b{color:var(--text);font-weight:600}
 .mm-per{color:var(--muted);font-size:calc(12px * var(--uz, 1));margin:0 0 16px}
 .mm-nojs{margin:0 0 16px;color:var(--muted)}
 .mm-short{display:none}
@@ -28,13 +29,23 @@
 .mm-head b:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .mm-colh{grid-area:days;text-align:right;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
 
-/* 폰 하단 탭 미리보기 — 초안의 앞 넷(꺼진 칸 건너뜀) + 점선 「메뉴」(판단 52) */
-.mm-tabpv{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border)}
-.mm-tabpv .mm-pvl{flex:none;width:calc(72px * var(--uz, 1));color:var(--muted);font-size:calc(12px * var(--uz, 1))}
-.mm-tabpv ol{flex:1;min-width:0;display:flex;list-style:none;margin:0;padding:0;gap:4px}
-.mm-tabpv li{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;padding:4px 0;border-radius:8px;
-  background:var(--surface-2);font-size:calc(12px * var(--uz, 1));color:var(--text);text-align:center}
-.mm-tabpv li.mm-mn{background:none;border:1px dashed var(--control-border);color:var(--muted)}
+/* 폰 하단 탭 미리보기 — 초안의 앞 넷(꺼진 칸 건너뜀) + 「검색」 + 점선 「메뉴」(판단 52). 이슈 #20485 판단 27: 제품 여섯 칸을
+   가장 좁은 360 폭 기하(오른쪽 64px 은 조수 단추 자리)로 그려 칸 글이 몇 줄인지 잰다 — 하단 탭은 틀이라 글자 배율을 따르지 않는다(`--uz:1`).
+   칸 값은 셸 `nav a`(안쪽 여백 7·2·8, 글 10.5px/1.25, 아이콘 20px). 칸 글은 `.ntl` — 셸 `.tl`(시간순 기록 세로선)과 다른 이름 */
+.mm-tabpv{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;border-bottom:1px solid var(--border)}
+.mm-tabpv .mm-pvl{flex:0 1 auto;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.mm-tabpv ol{--uz:1;font-size:calc(10.5px * var(--uz, 1));flex:none;width:calc(360px - 64px);display:flex;list-style:none;margin:0;padding:0;
+  border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface)}
+.mm-tabpv li{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;padding:7px 2px 8px;color:var(--muted);
+  line-height:1.25;text-align:center}
+.mm-tabpv li .msr{font-size:calc(20px * var(--uz, 1));width:calc(20px * var(--uz, 1));line-height:1.2}
+.mm-tabpv .ntl{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-width:100%;
+  word-break:keep-all;overflow-wrap:anywhere}
+.mm-tabpv li.mm-mn{border-left:1px dashed var(--control-border)}
+/* 화면 스크립트가 두 줄로 서는 칸에 단다 — 경고색 밑선, 아래 줄 `.mm-pvw` 가 그 이름들을 말한다 */
+.mm-tabpv li.wrap{box-shadow:inset 0 -3px 0 var(--warn);color:var(--warn)}
+.mm-pvw{flex:1 0 100%;display:flex;align-items:flex-start;gap:8px;margin:0;color:var(--warn);font-size:calc(12px * var(--uz, 1))}
+.mm-pvw .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1))}
 
 /* 목록과 행 */
 .mm-list{list-style:none;margin:0;padding:0}
@@ -47,6 +58,22 @@
 .mm-nm{grid-area:nm;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:0 8px}
 /* 이름은 줄임표 없이 감싼다(판단 72·27) */
 .mm-lb{min-width:0;white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
+/* 이름 단추(이슈 #20485 판단 2) — 글처럼 보이는 단추. 늘 서는 단서는 모든 기기에서 점선 밑줄 하나이고, 연필은 마우스에서 올리거나
+   초점일 때만 선다(폰은 그리지 않는다 — 이름 자리가 먼저다). 꺼진 행의 이름은 단추가 아니다(`span.mm-lb`) */
+button.mm-lb{display:inline-flex;align-items:center;flex-wrap:wrap;gap:0 8px;min-height:var(--mm-ctl);max-width:100%;padding:0 4px;
+  margin-left:-4px;border:0;border-radius:6px;background:none;color:inherit;font:inherit;text-align:left;cursor:text}
+.mm-lb .t{min-width:0;text-decoration:underline dotted var(--control-border);text-underline-offset:4px}
+.mm-lb .pen{display:none;color:var(--muted)}
+.mm-lb .pen .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1))}
+@media (hover:hover){button.mm-lb:hover{background:var(--surface-2)}button.mm-lb:hover .pen{display:inline-flex}}
+button.mm-lb:focus-visible .pen{display:inline-flex}
+@media (pointer:coarse){.mm button.mm-lb .pen{display:none}}
+/* 아래 줄 — 공장 이름·하단 탭 이름·저절로·조수. 기술지원·조수 줄은 늘 그려 두고 저절로 행·숨긴 화면 카드에서만 보인다 */
+.mm-lb .sub{display:inline-flex;align-items:center;gap:8px;min-width:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.mm-lb .sub:empty{display:none}
+.mm-orig{min-width:0;overflow-wrap:anywhere}          /* 줄임표 없이 감싼다(판단 72) */
+.mm-autol,.mm-secn{display:none}
+.mm-row.mm-auto .mm-autol,.mm-list[data-list=hidden] .mm-secn{display:inline}
 .mm-st{display:flex;align-items:center;gap:4px;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:nowrap}
 .mm-st .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1))}
 /* 첫 화면(이슈 #20010) — 행 표지와 내 메뉴 카드의 첫 화면 줄. 꺼진 행은 고를 수 없다 */
@@ -62,7 +89,7 @@
 .mm-days{grid-area:days;text-align:right;font-variant-numeric:tabular-nums;color:var(--text)}
 .mm-days.lo{color:var(--muted)}
 .mm-row.off .mm-nm,.mm-row.off .mm-ic{color:var(--muted)}
-.mm-row [data-act=out],.mm-row [data-act=in],.mm-row [data-act=show]{grid-area:act;justify-self:end}
+.mm-row [data-act=out],.mm-row [data-act=in],.mm-row [data-act=show],.mm-row [data-act=why],.mm-row .btn[data-act=fhide]{grid-area:act;justify-self:end}
 .mm-row .rowmenu{grid-area:mn;justify-self:end}
 .mm .rowmenu>summary{min-width:var(--mm-ctl);min-height:var(--mm-ctl);border-radius:8px}
 /* 같은 행 HTML 이 세 목록 어디서든 같다 — 무엇이 보일지는 목록이 가른다. 숨김은 격자 칸을 지킨다(`visibility`).
@@ -74,7 +101,43 @@
 .mm-list[data-list=hidden] [data-act=show]{display:inline-flex;align-items:center;white-space:nowrap}
 /* 숨긴 화면 행은 행 메뉴 칸이 비어 있다 — 「되살리기」가 그 칸까지 써서 폰 좁은 칸에서도 한 줄로 선다 */
 .mm-list[data-list=hidden] .mm-row [data-act=show]{grid-column:act-start/mn-end}
-.mm-list[data-list=hidden] [data-act=in],.mm-list[data-list=hidden] [data-act=out],.mm-list[data-list=hidden] .rowmenu{display:none}
+.mm-list[data-list=hidden] [data-act=in],.mm-list[data-list=hidden] [data-act=why],.mm-list[data-list=hidden] [data-act=out],
+.mm-list[data-list=hidden] .rowmenu{display:none}
+/* 첫 단에 못 넣는 화면의 꺼진 「넣기」(판단 65) — 점선 테두리·흐린 글. `disabled` 가 아니라 초점을 받고 누르면 까닭 줄이 선다 */
+.mm .btn[aria-disabled=true]{color:var(--muted);border-style:dashed;cursor:help}
+/* 저절로 선 기술지원(판단 63) — 점선 윗선, 손잡이 칸은 빈자리(끌지 않는다). 저절로 몫(`.mm-am` — 「숨기기」 단추, 행 메뉴의 까닭·
+   「내 메뉴 끝에 넣기」·「숨기기」)은 이 행에서만 보이고, 옮기기·첫 화면·「빼기」는 쉰다 */
+.mm-row.mm-auto{border-top:1px dashed var(--control-border)}
+.mm-row.mm-auto .mm-hdl{visibility:hidden}
+/* 앞의 `.mm` 은 특이도 몫이다 — 행 메뉴 칸 꼴 `.rowmenu .rmenu button.mi`(web/shell.css, 0-3-1)가 이기면 저절로 행 메뉴에 옮기기가 다시 선다(Task 8 사본 실측) */
+.mm .mm-row:not(.mm-auto) .mm-am{display:none}
+.mm .mm-row.mm-auto [data-act=out],.mm .mm-row.mm-auto [data-mv],.mm .mm-row.mm-auto .mm-homemi,.mm .mm-row.mm-auto .mm-hidemi{display:none}
+/* 저장한 뒤에 생긴 겹침(판단 60) — 내 메뉴 카드 위 경고 띠, 두 행에 경고색 왼쪽 선 */
+.mm-warn{display:flex;align-items:flex-start;gap:8px;margin:0 0 8px;padding:8px 12px;border-radius:12px;background:var(--warn-bg);color:var(--warn)}
+.mm-warn .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1));margin-top:2px}
+.mm-row.mm-dup{box-shadow:inset 4px 0 0 var(--warn)}
+/* 행 메뉴의 이름 칸 — 가름선·「공장 이름 X」 머리·저절로 까닭 */
+.mm .rmenu hr{margin:4px 0;border:0;border-top:1px solid var(--border)}
+.mm .rmenu .mi-head{display:block;padding:8px 12px 4px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.mm .rmenu .mi-why{display:block;max-width:240px;padding:8px 12px;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:normal}
+/* 행 아래 줄(고치는 칸 안내·까닭, 화면 스크립트가 세운다) */
+.mm-hintli{list-style:none}
+.mm-hint{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:32px;padding:4px 12px 4px 72px;border-top:1px dashed var(--border);
+  background:var(--surface);color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.mm-hint .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1))}
+.mm-hint .cnt{margin-left:auto;flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.mm-hint .fit{display:inline-flex;align-items:center;gap:4px}
+.mm-hint .warn,.mm-hint.warn{color:var(--warn)}
+.mm-hint.bad{color:var(--danger);background:var(--danger-bg)}
+.mm-hint.why{align-items:flex-start;flex-wrap:nowrap;padding-top:8px;padding-bottom:8px}
+.mm-hint.why .msr{margin-top:2px}
+/* 이름 고치는 칸(판단 2·4) — 이름 단추 자리에 서는 한 칸과, 하단 탭 칸 행 아래 줄 둘째 줄의 짧은 이름 칸(화면 스크립트가 세운다).
+   글자 크기는 셸 입력 칸 값 그대로(16px 밑이면 iOS 가 확대한다) */
+.mm-nm .mm-in{flex:1 1 auto;width:100%;min-width:0;min-height:var(--mm-ctl);padding:0 8px;border:1px solid var(--accent);border-radius:8px;background:var(--surface)}
+.mm-hint .mm-tin{flex:none;width:calc(96px * var(--uz, 1));min-height:var(--mm-ctl);padding:0 8px;border:1px solid var(--accent);border-radius:8px;background:var(--surface)}
+.mm-in[aria-invalid=true],.mm-tin[aria-invalid=true]{border-color:var(--danger)}
+.mm-hint .how,.mm-hint .fit{display:inline-flex;align-items:flex-start;gap:4px}
+.mm-hint .tlab{color:var(--text)}
 .mm-list[data-list=hidden] .mm-hdl{visibility:hidden}
 .mm-list[data-list=hidden] .mm-nm,.mm-list[data-list=hidden] .mm-ic{color:var(--muted)}
 /* JS 가 다는 상태 — 방금 넣은 행 왼쪽 선(바탕이 아니다, 4.1), 끄는 중, 자리 옮김 */
@@ -83,7 +146,7 @@
 .mm-row.mm-moving{transition:transform var(--t-med) var(--ease-std)}
 /* 끄는 동안 편 빈 묶음(이슈 #20252) — 놓을 자리 한 줄 */
 .mm-list.mm-drop{min-height:var(--mm-row);margin:0 12px 4px;border:1px dashed var(--control-border);border-radius:8px}
-.mm-cut{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 12px;border-top:1px dashed var(--control-border);
+.mm-cut{display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 12px;border-top:1px dashed var(--control-border);
   color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .mm-gsub{padding:12px 12px 4px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);border-top:1px solid var(--border)}
 .mm-head+.mm-gsub{border-top:0}
@@ -104,28 +167,65 @@
 .mm .btn.ghost{border-color:var(--control-border);background:var(--surface)}
 .mm .btn.ghost.mm-quiet{border-color:transparent;background:none;color:var(--muted);font-weight:400}
 @media (pointer:coarse){.mm .rowmenu .rmenu button.mi{min-height:44px}}
+/* 행 길게 누르기(판단 24) — 누름이 글 고르기·바로 가기 말풍선을 열지 않게. 고치는 칸은 그대로 고른다 */
+@media (pointer:coarse){.mm-row{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+  .mm-row input{-webkit-user-select:text;user-select:text}}
 
 /* 저장 줄 — 화면 끝 고정(마우스 48·터치 64). 1179px 이하는 하단 탭 위(선례 web/shell.css `.sc-dock .sc-dockwrap`) */
 .mm-bar{position:sticky;bottom:0;z-index:4;display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:48px;padding:0 12px;
   background:var(--bg);border-top:1px solid var(--border)}
 @media (pointer:coarse){.mm-bar{min-height:64px}}
-@media (max-width:1179px){.mm-bar{bottom:calc(52px + env(safe-area-inset-bottom));z-index:39}}
+@media (max-width:1179px){.mm-bar{bottom:var(--mm-navh, calc(52px + env(safe-area-inset-bottom)));z-index:39}}   /* --mm-navh: 화면 스크립트가 잰 하단 탭 높이(안전 여백 포함) */
 .mm-err{flex:1 0 100%;display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 12px;border-radius:8px;
   background:var(--danger-bg);color:var(--danger)}
-.mm-stat{flex:1;min-width:0;display:flex;align-items:center;gap:4px;min-height:var(--mm-ctl);color:var(--muted)}
+/* 바뀐 것 없고 고치는 중이 아니면 제자리(판단 30) — 화면 스크립트가 `data-idle` 을 켜고 끈다 */
+.mm-bar[data-idle]{position:static}
+/* 붙은 저장 줄(과 1179 밑 하단 탭) 밑에 행이 숨지 않게 — 초점이 와 굴러오는 행의 바닥 여백. 줄 높이는 화면 스크립트가 4의 배수로
+   올려 `--mm-barh` 로 내린다(제자리면 0, 판단 30) */
+.mm-row,.mm-hintli{scroll-margin-bottom:calc(var(--mm-barh, 0px) + 8px)}
+@media (max-width:1179px){.mm-row,.mm-hintli{scroll-margin-bottom:calc(var(--mm-barh, 0px) + 60px + env(safe-area-inset-bottom))}}
+/* 상태 글은 말줄임하지 않고 접힌다(600 밑 폭도) */
+.mm-stat{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:var(--mm-ctl);color:var(--muted);white-space:normal}
+.mm-stat b{color:var(--text);font-weight:600}
+/* 좁은 뿌리(600 밑)의 「바꾼 것 n」 — 누르면 목록이 줄 바로 위로 펼쳐진다. 넓은 폭은 상태 글이 셋까지 말한다. 보이고 숨는 것은
+   화면 스크립트(`narrow()` — 뿌리 폭)가 `hidden` 하나로 가른다 — 창 폭 미디어로 다시 가르면 뿌리가 창보다 좁을 때 저장 줄이 빈다 */
+.mm-chg{display:block}
+.mm-chg>summary{list-style:none;display:inline-flex;align-items:center;gap:4px;min-height:var(--mm-ctl);cursor:pointer;color:var(--text);font-weight:600}
+.mm-chg>summary::-webkit-details-marker{display:none}
+.mm-chg[open]>summary .msr{transform:rotate(180deg)}
+.mm-chgl{position:absolute;left:0;right:0;bottom:100%;margin:0;padding:8px 12px 8px 32px;max-height:50vh;overflow:auto;
+  background:var(--surface);border-top:1px solid var(--border);color:var(--text)}
+.mm-chgl li{padding:4px 0}
 .mm-save{display:flex;margin:0}
+/* 숨은 재기 칸(이슈 #20485) — 메뉴 시트 두 칸 줄(`.sgrid` 4열 `.sgi`, 360 폭)과 레일 이름 자리(132px — 1180 레일 216 에서 「g 4」 표지가 선 줄의 실측, 표지 없는 줄은 156px, 이슈 #20485 Task 8)의 글 값. 메뉴 틀이라 `--uz:1` */
+.mm-meas{--uz:1;font-size:calc(15px * var(--uz, 1));position:absolute;left:-9999px;top:0;visibility:hidden;pointer-events:none}
+.mm-meas span{display:block;line-height:1.25;word-break:keep-all;overflow-wrap:anywhere}
+.mm-meas [data-k=sheet]{width:calc((360px - 16px - 3px) / 4 - 6px);font-size:calc(10.5px * var(--uz, 1));font-weight:600}
+.mm-meas [data-k=rail]{width:132px;font-size:calc(13.5px * var(--uz, 1));font-weight:400}
 
 /* 저장 뒤 토스트(판단 33·74) — 저절로 사라지지 않고(JS 가 10초 뒤 지운다) 저장 줄 위에 선다. 선례 `.toast.nx-toast` */
-.toast.mm-toast{animation:none;opacity:1;display:flex;align-items:center;gap:12px;white-space:normal;max-width:calc(100vw - 32px);bottom:64px}
+/* 폭은 글 폭(max-content)까지 — `left:50%` 로 선 상자는 줄어드는 폭이 창의 반이라 390 에서 「저장/했다」「되돌리/기」로 낱말 중간이 갈렸다(Task 8 사본) */
+.toast.mm-toast{animation:none;opacity:1;display:flex;align-items:center;gap:12px;white-space:normal;word-break:keep-all;width:max-content;
+  max-width:calc(100vw - 32px);bottom:64px}
 @media (max-width:1179px){.toast.mm-toast{bottom:calc(124px + env(safe-area-inset-bottom))}}
-.toast.mm-toast button{min-height:32px;padding:0 12px;border:1px solid var(--bg);border-radius:8px;background:none;color:inherit;
+.toast.mm-toast button{flex:none;white-space:nowrap;min-height:32px;padding:0 12px;border:1px solid var(--bg);border-radius:8px;background:none;color:inherit;
   font-family:inherit;font-size:inherit;font-weight:600;cursor:pointer}
 @media (pointer:coarse){.toast.mm-toast button{min-height:44px}}
 
 /* 좁은 본문 — g 글자 칸과 긴 글을 걷는다(판단 45·67) */
 @media (max-width:599px){
-  .mm-head,.mm-row{padding:0 8px 0 4px;grid-template-columns:var(--mm-ctl) 20px minmax(0,1fr) 44px var(--mm-act) var(--mm-ctl);
+  /* 연 날 칸 36·단추 칸 60(「숨기기」 세 글자, 판단 64) */
+  .mm{--mm-act:60px}
+  .mm-head,.mm-row{padding:0 8px 0 4px;grid-template-columns:var(--mm-ctl) 20px minmax(0,1fr) 36px var(--mm-act) var(--mm-ctl);
     grid-template-areas:"hdl ic nm days act mn"}
+  /* 이름 단추가 이름 자리를 다 쓰고 아래 줄을 단추 안 둘째 줄로 쌓는다. 이름은 두 줄까지 접고, 두 줄이면 아래 줄을 접는다(판단 8·64 —
+     공장 이름은 행 메뉴 머리와 읽기 이름에 남는다). `two` 는 화면 스크립트가 그린 뒤 높이로 단다 */
+  .mm-row:not(.off) .mm-nm{flex-wrap:nowrap}
+  button.mm-lb{display:grid;grid-template-columns:minmax(0,1fr) auto;justify-content:start;align-content:center;width:100%;flex:1 1 auto}
+  .mm-lb .sub{grid-column:1/-1}
+  .mm-row .mm-lb .t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.25}
+  .mm-lb.two .sub{display:none}
+  .mm-hint{padding:4px 12px}
   .mm-head{padding:8px 8px 8px 12px}
   .mm-hk,.mm-long,.mm-stx{display:none}
   .mm-short{display:inline}

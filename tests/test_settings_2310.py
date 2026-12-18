@@ -28,7 +28,8 @@ def _f(**kw):
 
 
 def _spec(kind, **kw):
-    return defaults.Spec("x.y", "ui", "가짜 칸", kw.get("help", "설명 글"), kind, kw.get("options", ()), "", None)
+    return defaults.Spec("x.y", "ui", "가짜 칸", kw.get("help", "설명 글"), kind, kw.get("options", ()), "",
+                         defaults._is_one if kind == "bool" else None)     # 판정 칸 — 공장값 줄(#20485)이 bool 은 판정으로 읽는다
 
 
 def _rows():
@@ -53,8 +54,8 @@ def test_every_kind_has_name_value_and_help_cells():
              ("bool", True, {}), ("text", "글", {}), ("secret", SECRET, {})]
     for kind, val, kw in cases:
         html = settings_page._field(_spec(kind, **kw), val)
-        assert html.startswith('<div class="field set-row" data-set="x_y"><label class="flabel" for="set-x_y">가짜 칸</label>'
-                               '<div class="set-v">'), kind
+        assert re.match(r'<div class="field set-row" data-set="x_y"[^>]*><label class="flabel" for="set-x_y">가짜 칸</label>'
+                        r'<div class="set-v">', html), kind                  # 맞춤 칸(`data-f*`)은 이름 앞에 선다(#20485)
         v, h = html.split('<div class="set-h">')
         assert re.search(r'<(?:input type="\w+"|select) id="set-x_y" aria-describedby="set-x_y-help" name="x_y"', v), kind
         assert h.startswith('<p class="set-was" hidden></p>') and '<div class="meta" id="set-x_y-help">설명 글</div>' in h, kind
@@ -62,7 +63,7 @@ def test_every_kind_has_name_value_and_help_cells():
 
 def test_help_cell_stands_even_without_help():
     html = settings_page._field(_spec("text", help=""), "")
-    assert '<div class="set-h"><p class="set-was" hidden></p></div>' in html and "aria-describedby" not in html
+    assert '<div class="set-h"><p class="set-was" hidden></p>' in html and 'class="meta" id=' not in html and "aria-describedby" not in html
 
 
 def test_secret_value_never_reaches_the_page():
@@ -76,16 +77,16 @@ def test_secret_value_never_reaches_the_page():
 def test_jump_chips_match_the_standing_cards_in_order(monkeypatch):
     monkeypatch.setattr(settings_page.mylinks_view, "settings_skipped", lambda token: "")       # 이 기계에서 빠진 플러그인에 안 걸리게
     html = settings_page.render_page("T")
-    nav = re.search(r'<div class="set-jump" role="navigation" aria-label="절 이동">(.*?)</div>', html).group(1)
-    hrefs = re.findall(r'<a href="#([^"]+)">', nav)
+    nav = re.search(r'<div class="set-toc" role="navigation" aria-label="절" data-set-toc>(.*?)</div>', html).group(1)
+    hrefs = re.findall(r'<a href="#([^"]+)" data-toc=', nav)
     cards = re.findall(r'<(?:div class="card(?: set-sec| lkc lk)?"|section class="mset") id="([^"]+)"[^>]*>', html)   # 머지 큐 절(#20168 C10)
     assert hrefs == cards and len(set(hrefs)) == len(hrefs) >= 9
     assert (html.count('<div class="card"') + html.count('<div class="card ')
             + html.count('<section class="mset"')) == len(cards)                      # 이름표 없는 카드가 없다
     assert nav.index('href="#sec-menu"') < nav.index('href="#sec-desk"') < nav.index('href="#sec-g-view"')      # 이슈 #20433
-    names = re.findall(r'">([^<]+)</a>', nav)
+    names = re.findall(r'<a [^>]*><span>([^<]+)</span>', nav)
     # 「보기」는 저장 폼 밖 카드라 「화면·동작」 위에 선다(이슈 #20317 판단 14)
-    assert names[:7] == ["내 메뉴", "내 링크", "내 도구 잇기", "데스크톱 창", "보기", "화면·동작", "세션 발사"] and names[-2:] == ["알림 게이트", "단축키"]
+    assert names[:7] == ["내 메뉴", "내 링크", "내 도구 잇기", "데스크톱 창", "보기", "화면·동작", "검색 창에 싣기"] and names[-2:] == ["알림 게이트", "단축키"]
     assert names.index("머지 큐") == names.index("도메인으로 열기") - 1
     assert names.index("PC") == names.index("도메인으로 열기") + 1 and names.index("PC") == names.index("폰") - 1   # 이슈 #20228 K7
     # 「폰」(이슈 #20200 판 2)은 늘 선다 — 알림 게이트 바로 앞. 보임은 폰 판정 CSS 몫이다
@@ -113,7 +114,7 @@ def test_changed_list_writes_only_those_keys():
     _seed(**{"launch.model": "sonnet", "merge.auto": "1"})
     before = _rows()
     form = _f(token="T", _form="settings", _changed="launch_ctx_max", launch_model="opus", launch_ctx_max="50", issue_prio="high")
-    assert settings_page.handle_save(form) == (200, "", "/settings")
+    assert settings_page.handle_save(form) == (200, "", "/settings?done=1")
     assert _rows() == {**before, "launch.ctx_max": "50"}
 
 
@@ -220,10 +221,10 @@ def test_js_counts_names_both_values_and_reverts():
       r.back = [head(), items(), was(W.ctx), was(W.auto), q('set-undo').hidden, W.bar.classList.contains('on')];
       return r;
     """)
-    assert got["idle"] == [False, "바뀐 항목 없음", True, True, False]
-    assert got["one"] == ["바뀐 항목 1", ["컨텍스트 상한 30% 에서 40% 로"], "바뀜 — 전 값 30%", False, False, True, "188px"]
-    assert got["two"] == ["바뀐 항목 2", ["컨텍스트 상한 30% 에서 40% 로", "머지 큐 자동 실행 켬에서 끔으로"], "바뀜 — 전 값 켬", True]
-    assert got["back"] == ["바뀐 항목 없음", [], None, None, True, False]
+    assert got["idle"] == [False, "저장 전 없음", True, True, False]
+    assert got["one"] == ["저장 전 1건", ["컨텍스트 상한 30% 에서 40% 로"], "저장 전 — 전 값 30%", False, False, True, "188px"]
+    assert got["two"] == ["저장 전 2건", ["컨텍스트 상한 30% 에서 40% 로", "머지 큐 자동 실행 켬에서 끔으로"], "저장 전 — 전 값 켬", True]
+    assert got["back"] == ["저장 전 없음", [], None, None, True, False]
 
 
 def test_js_text_empty_value_secret_and_default_first_option():
@@ -236,9 +237,9 @@ def test_js_text_empty_value_secret_and_default_first_option():
       r.leak = W.form.textContent.indexOf('SECRET');
       return r;
     """)
-    assert got["blank"] == "바뀐 항목 없음"
+    assert got["blank"] == "저장 전 없음"
     assert got["items"] == ["처리 주체 미정에서 나로", "태그 빈 값에서 a, b 로", "웹훅 새 값"]
-    assert got["was"] == ["바뀜 — 전 값 미정", "바뀜 — 전 값 빈 값", "바뀜 — 새 값을 넣었다"]
+    assert got["was"] == ["저장 전 — 전 값 미정", "저장 전 — 전 값 빈 값", "저장 전 — 새 값을 넣었다"]
     assert got["leak"] == -1
 
 
@@ -268,7 +269,7 @@ def test_js_three_or_more_fold_and_item_goes_to_its_field():
       r.go = [W.scrolled, W.focused === W.own];
       return r;
     """)
-    assert got["fold"] == ["바뀐 항목 4", 2, "외 2", "false"]
+    assert got["fold"] == ["저장 전 4건", 2, "외 2", "false"]
     assert got["open"] == [4, "접기", "true"]
     assert (got["stay"], got["shut"]) == (4, 2)
     assert got["go"] == [[["set-own", "center"]], True]
@@ -289,9 +290,9 @@ def test_js_undo_submit_names_and_pageshow():
     """)
     assert got["none"] == [1, ",", "hidden"]
     assert got["three"] == [1, "ctx,auto,tags", "hidden"]
-    assert got["undo"] == ["바뀐 항목 없음", True, True, "", True]
+    assert got["undo"] == ["저장 전 없음", True, True, "", True]
     assert got["after"] == [1, ",", "hidden"]
-    assert got["back"] == ["바뀐 항목 1", ["태그 빈 값에서 되살린 글로"]]
+    assert got["back"] == ["저장 전 1건", ["태그 빈 값에서 되살린 글로"]]
 
 
 def test_js_keeps_the_edited_field_above_the_bar_only_while_it_sticks():

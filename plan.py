@@ -656,7 +656,9 @@ def _row(row, track_inner, *, rid=None, drag=False, act=None, num="",
     # 트랙이 행마다 다른 자가 된다(.rowact CSS 주석).
     act = act if act is not None else '<div class="rowact"></div>'
     cls = f" {row_cls}" if row_cls else ""
-    return (f'<div class="row{cls}"{rid_attr}>'
+    # 필터 칸의 행 속성(이슈 #20485 판단 56·59) — 맞출 글 「#번호 제목」, 번호는 앞자리로도, 착지 열쇠는 이슈 번호
+    find = ui.find_attrs(f'#{row["id"]} {row["title"]}', (row["id"],), str(row["id"]))
+    return (f'<div class="row{cls}"{rid_attr}{find}>'
             f'<div class="glabel">{handle}<span class="tx">'
             # 번호도 링크다(이슈 #715) — 전엔 제목만 링크라 번호를 눌러도
             # 아무 일이 없었다. 제목 링크와 **형제**로 둔다(겹친 앵커 금지).
@@ -1036,7 +1038,7 @@ def _phone_view_js(view, keys):
             .replace("%OK%", ok).replace("%DEF%", "day" if "day" in keys else GANTT) + "</script>")
 
 
-def render_gantt(conn, token, cap, today=None, back=GANTT_BACK):
+def render_gantt(conn, token, cap, today=None, back=GANTT_BACK, fq=""):
     t = (datetime.date.fromisoformat(today) if today
          else datetime.date.today())
     start, end = window(today)
@@ -1081,7 +1083,7 @@ def render_gantt(conn, token, cap, today=None, back=GANTT_BACK):
     # data-rows 세 무리(끝난 것 접기·순서 컨테이너·일정 미지정 감싸기)가 j/k 로
     # 화면 순서대로 걸린다(이슈 #780 3k). 접혀 있으면 행이 모집단에서 빠진다.
     rows.append(
-        f'<details class="gsec"{open_attr} data-rows><summary class="seclab">'
+        f'<details class="gsec"{open_attr} data-wd-fgroup data-rows><summary class="seclab">'
         f'<span class="sk">✓ 끝난 것(실적) — 최근 '
         f'{DONE_SHOW_DAYS}일 완료 {done_n}건 (초록 채움 = 실측) ▾</span>'
         f'</summary>{done_rows or ""}</details>')
@@ -1209,12 +1211,14 @@ def render_gantt(conn, token, cap, today=None, back=GANTT_BACK):
                 '.gantt .gscale .gtrack{background:none}</style>')
     # data-start·data-days 는 마감 드래그가 **절대 날짜**를 만드는 자다
     # (기간 손잡이의 delta 계약과 다르다 — 아래 _DUEDRAG_JS 주석).
+    # 필터 칸(이슈 #20485 판단 56·59) — 간트 뿌리는 `.gantt` 다. 막대·끌기는 그대로고 거른 행은 `data-wd-fout` 으로만 숨는다
+    find = ui.row_find_bar("번호·제목", "이슈", q=fq, total=done_n + len(queue) + len(off))
     gantt = (f'<div class="card">{tools}{track_bg}<div class="gwrap">'
              f'<div class="gantt" data-start="{start.isoformat()}"'
-             f' data-days="{days}" data-token="{ui.esc(token)}">'
+             f' data-days="{days}" data-token="{ui.esc(token)}" data-wd-rows>'
              f'{_scale(start, days, labels)}'
              f'{body_rows}</div></div></div>')
-    return (stats + gantt + f"<script>{_JS}</script>"
+    return (find + stats + gantt + ui.filter_zero("이슈가") + ui.ROWFIND_SCRIPTS + f"<script>{_JS}</script>"
             + f"<script>{ui.ROWMENU_JS}</script>")
 
 
@@ -1237,7 +1241,7 @@ def _scan_pair_btn(token, act, a_id, b_id, label, confirm=""):
             f'<button type="submit">{ui.esc(label)}</button></form>')
 
 
-def render_scan(conn, token):
+def render_scan(conn, token, fq=""):
     # 보관분 제외(이슈 #712 · 머지 전 리뷰 I3). 이 화면은 병합·사슬·에픽·
     # 정체 일괄 처리 버튼을 달아 「지금 결정하라」고 말하는 자리다 — 사람이
     # 그 날짜까지 안 보기로 정해 치운 것을 여기 세우면 보관이 곧 잔소리가
@@ -1268,8 +1272,19 @@ def render_scan(conn, token):
                                  "이 쌍은 다시 묻지 않습니다.")
                 + '</span>')
 
+    def fa(title, ids, at):
+        """진단 목록 줄의 필터 속성(이슈 #20485 판단 59) — 줄 하나가 한 건이다(쌍·묶음·정체 이슈)."""
+        return ui.find_attrs(title, ids, at)
+
+    def pair_find(a, b):
+        return fa("#%s %s #%s %s" % (a["id"], a["title"], b["id"], b["title"]), (a["id"], b["id"]), "pair-%s-%s" % (a["id"], b["id"]))
+
+    def group_find(k, v):
+        return fa("[%s] " % k + " ".join("#%s %s" % (r["id"], r["title"]) for r in v), [r["id"] for r in v], "grp-%s" % k)
+
     p_rows = "".join(
-        f'<div class="row"><span class="t" style="flex:1;font-size:calc(13px * var(--uz, 1))">'
+        f'<div class="row"{pair_find(a, b)}>'
+        f'<span class="t" style="flex:1;font-size:calc(13px * var(--uz, 1))">'
         f'{link(a)}<br>{link(b)}<br>'
         f'<small class="meta">제목 유사도 {j * 100:.0f}%</small>'
         f'{pair_actions(a, b)}</span></div>'
@@ -1312,7 +1327,8 @@ def render_scan(conn, token):
                 '<button type="submit">에픽 사슬화</button></form>')
 
     g_rows = "".join(
-        f'<div class="row"><span style="flex:1;font-size:calc(13px * var(--uz, 1))">'
+        f'<div class="row"{group_find(k, v)}>'
+        f'<span style="flex:1;font-size:calc(13px * var(--uz, 1))">'
         f'<b>[{ui.esc(k)}]</b> {len(v)}건 — '
         + " · ".join(f'<a href="{ui.base()}/issues/{r["id"]}?back=/plan?tab=scan">'
                      f'#{r["id"]}</a>' for r in v)
@@ -1320,7 +1336,8 @@ def render_scan(conn, token):
         for k, v in groups.items()) or ui.empty("없음")
 
     s_rows = "".join(
-        f'<div class="row"><label class="t" style="flex:1;font-size:calc(13px * var(--uz, 1))">'
+        f'<div class="row"{fa("#%s %s" % (r["id"], r["title"]), (r["id"],), str(r["id"]))}>'
+        f'<label class="t" style="flex:1;font-size:calc(13px * var(--uz, 1))">'
         f'<input type="checkbox" name="sids" value="{r["id"]}"> '
         f'{link(r)} <small class="meta">갱신 {ui.ts(r.get("updated")) or "?"}'
         '</small></label></div>'
@@ -1348,18 +1365,19 @@ def render_scan(conn, token):
                            f"정체 재고(갱신 {STALE_SCAN_DAYS}일+)")
                 + (f'<div class="rows">{forget}</div>' if forget else "")
                 + '</div>')
+    find = ui.row_find_bar("번호·제목", "진단", q=fq, total=len(pairs) + len(groups) + len(stale))
     return (
-        '<div class="card"><div class="card-title">중복 의심 '
+        find + '<div data-wd-rows><div class="card" data-wd-fgroup><div class="card-title">중복 의심 '
         f'{ui.pill("bad" if pairs else "idle", f"{len(pairs)}쌍")}</div>'
         '<p class="meta">제목 토큰 유사도 — 같은 사슬 쌍과 "서로 다른 일" '
         '판정 쌍은 뺐다.</p>'
         f'<div class="rows">{p_rows}</div></div>'
-        '<div class="card"><div class="card-title">주제 군집 '
+        '<div class="card" data-wd-fgroup><div class="card-title">주제 군집 '
         f'{ui.pill("warn" if groups else "idle", f"{len(groups)}묶음")}</div>'
         f'<div class="rows">{g_rows}</div></div>'
-        '<div class="card"><div class="card-title">정체 재고 '
+        '<div class="card" data-wd-fgroup><div class="card-title">정체 재고 '
         f'{ui.pill("idle", f"갱신 {STALE_SCAN_DAYS}일+ {len(stale)}건")}</div>'
-        f'<div class="rows">{s_rows}</div></div>')
+        f'<div class="rows">{s_rows}</div></div></div>' + ui.filter_zero("항목이") + ui.ROWFIND_SCRIPTS)
 
 
 def _fv(form, key, default=""):
@@ -1423,9 +1441,13 @@ def handle_scan_act(form):
                     # `src=` 를 못 넘겨 스레드에 심는다. **A2 표에 없는
                     # 16번째 생성 경로다**(표는 15개를 셌다) — 안 심으면
                     # 요청 층의 기본 라벨(`web` + 경로)로 떨어진다.
+                    import plainchat    # 함수 안 — 대화에서 바뀐 이슈의 이름이 팀 제목이 되지 않게(이슈 #20544)
+                    title, err = plainchat.merge_title(conn, [lo, hi])
+                    if err:
+                        return _scan_fail("병합 실패", err)
                     tracker.set_src("web", "진단 탭 중복 병합")
                     new_id, err = tracker.merge_register(
-                        conn, [lo, hi], row_lo["title"],
+                        conn, [lo, hi], title,
                         f"진단 탭 중복 판정 병합(이슈 #51) — 원본 "
                         f"#{lo}·#{hi}")
                     if err:
@@ -1531,8 +1553,9 @@ def render_page(token, tab="", cap_raw="", today=None, *, view_raw="", remember_
         try:
             conn = tracker.connect()
             try:
-                inner = (render_scan(conn, token) if scan
-                         else render_gantt(conn, token, cap, today, back=gantt_back(src, cap_raw)))
+                fq = (q.get("q") or [""])[0].strip()
+                inner = (render_scan(conn, token, fq) if scan
+                         else render_gantt(conn, token, cap, today, back=gantt_back(src, cap_raw), fq=fq))
             finally:
                 conn.close()
         except sqlite3.Error as e:
@@ -1549,5 +1572,6 @@ def render_page(token, tab="", cap_raw="", today=None, *, view_raw="", remember_
     phone = _phone_view_js(view, keys) if views and not scan else ""
     body = phone + lead + view_bar(view, views, scan=scan, keep=keep, cap=cap_tail) + inner
     # 달력 보기의 「오늘」은 아이콘만 단추라(단추 규칙 #20278 어긋남 21) 폰의 떠 있는 메뉴 「이 화면」에 글자 칸이 있다 — 본문의 단추를 대신 누른다
-    acts = (TODAY_ACT,) if views and view != GANTT else ()
+    # 간트·진단은 필터 칸이 서면 폰 ＋ 「필터 칸」이 그 칸을 찾는다(판단 56·59) — 달력 보기는 칸이 없고 `q` 를 읽지 않는다
+    acts = (TODAY_ACT,) if views and view != GANTT else ((ui.FIND_ACT,) if 'data-pact="find"' in inner else ())
     return ui.page("일정", body, active="/plan", fresh="issues", acts=acts)

@@ -54,13 +54,18 @@ PRIO_LABEL = {"high": "높음", "normal": "보통", "low": "낮음"}
 
 # 'idea' = 인박스 조각(이슈 #354) — 아직 이슈가 아닌 것. 이슈 화면에는
 # VIEW `issue_task` 가 가리고, 발사·승격 때 'normal' 로 올라온다.
-KINDS = ("urgent", "dated", "unblock", "normal", "idea")
+# 'chat' = 일반 대화(이슈 #20544) — 이슈를 만들지 않고 연 대화. 같은 뷰가 가리고, 조각과 달리 세션이 붙는다.
+CHAT_KIND = "chat"
+# 이슈가 아닌 행 — 이슈 화면·사슬·팀 판정 어디에도 안 선다. 원표(`issue`)를 바로 읽어 `kind` 를 견주는 자리는 이 묶음을 본다.
+# 「조각이냐」만 묻는 자리(인박스, 발사·붙이기 거절)는 'idea' 하나를 그대로 견준다 — 일반 대화는 띄우고 붙인다.
+HIDDEN_KINDS = ("idea", CHAT_KIND)
+KINDS = ("urgent", "dated", "unblock", "normal") + HIDDEN_KINDS
 KIND_LABEL = {"urgent": "긴급", "dated": "기한", "unblock": "차단해제", "normal": "일반"}
-# 화면 선택지(필터 칩·부류 드롭다운)용 — 'idea' 는 KIND_LABEL 에도 없고
+# 화면 선택지(필터 칩·부류 드롭다운)용 — 'idea'·'chat' 은 KIND_LABEL 에도 없고
 # 이슈 화면 선택지에도 없다(뷰가 가리는 것과 같은 이유). `KINDS` 를 그대로
 # 돌며 KIND_LABEL[k] 를 찾던 자리가 KeyError 로 실측됐다(issues.py 필터
 # 칩·부류 드롭다운, defaults.py 「이슈 등록 기본값」).
-TASK_KINDS = tuple(k for k in KINDS if k != "idea")
+TASK_KINDS = tuple(k for k in KINDS if k not in HIDDEN_KINDS)
 # `issue_session.origin` 의 값 도메인(이슈 #378) — 스키마 주석과 짝이다.
 # 'repair'(이슈 #841)는 머지 워커가 띄운 수리 세션이다 — 관제소가 띄웠으니 가드의
 # 묶음(sessguard.BOUND_ORIGINS)에는 들지만, 회차의 발사 옵션 박제가 아니다.
@@ -1092,6 +1097,19 @@ CREATE TABLE IF NOT EXISTS tool_token (
   n_issue INTEGER NOT NULL DEFAULT 0,
   n_note  INTEGER NOT NULL DEFAULT 0
 );
+-- 일반 대화(이슈 #20544) — 대화 행(`issue.kind='chat'`)만의 값: 보관·고정·읽음·이슈로 바꾼 때·못 띄움·기다리는 글·목록이 쓰는 마지막 답과 상태.
+-- 값과 동작은 plainchat.py. `nonce` 는 화면이 만든 열쇠라 같은 열쇠의 두 번째 만들기가 같은 번호를 받는다.
+CREATE TABLE IF NOT EXISTS plain_chat (
+  issue_id INTEGER PRIMARY KEY, nonce TEXT NOT NULL DEFAULT '', created TEXT NOT NULL,
+  archived_at TEXT NOT NULL DEFAULT '', pinned_at TEXT NOT NULL DEFAULT '', read_at TEXT NOT NULL DEFAULT '',
+  promoted_at TEXT NOT NULL DEFAULT '', promoted_told INTEGER NOT NULL DEFAULT 0, old_title TEXT NOT NULL DEFAULT '',
+  fail_kind TEXT NOT NULL DEFAULT '', fail_text TEXT NOT NULL DEFAULT '', fail_bg TEXT NOT NULL DEFAULT '',
+  hold_at TEXT NOT NULL DEFAULT '',
+  last_at TEXT NOT NULL DEFAULT '', last_who TEXT NOT NULL DEFAULT '', last_text TEXT NOT NULL DEFAULT '',
+  turn TEXT NOT NULL DEFAULT '', turn_at TEXT NOT NULL DEFAULT '', src_mtime REAL NOT NULL DEFAULT 0,
+  pushed_at TEXT NOT NULL DEFAULT '',
+  first_text TEXT, recalled_at TEXT NOT NULL DEFAULT '');   -- `recalled_at` 은 기다리던 글을 거둔 때. `first_text` 는 사람의 첫 글. 이슈가 되면 `issue.body` 는 세션이 쓴 본문으로 바뀐다. NULL 이면 모른다(`issue.body` 로 읽는다)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_plain_chat_nonce ON plain_chat(nonce) WHERE nonce <> '';
 """
 
 # 본문 색인 바뀜 일지(이슈 #2142). 색인기(`indexer._sync_tracker`)는 지난번 뒤에 적힌 번호만 읽고, 그 행만 다시 들인다.
@@ -1278,6 +1296,10 @@ _MIGRATE_COLS = {
         # 팀 서버가 아는 쓴 사람의 로그인(이슈 #20519) — 서버 행(`by`)으로만 채운다(`teamapply.apply_log_row`). 개인 이슈 줄과
         # 아직 서버에 안 간 내 줄은 빈 값이고, 발사문은 빈 값을 남의 줄로 치지 않는다(`askcopy.other_writer`).
         ("by_login", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    "plain_chat": (
+        ("first_text", "TEXT"),       # 대화의 첫 글(이슈 #20544) — CREATE TABLE 끝과 같은 차례
+        ("recalled_at", "TEXT NOT NULL DEFAULT ''"),
     ),
     # 보낸 글의 전달 상태(이슈 #2112) — CREATE TABLE 끝과 같은 차례. 옛 행은 기본값 sent 로 남는다.
     "issue_session_chat": (
@@ -1519,8 +1541,15 @@ _MIGRATE_COLS = {
 }
 
 
+def _stale_views(conn, want):
+    """`want`(창 이름 → 정의 글) 가운데 DB 에 저장된 글이 다르거나 없는 이름들 — sqlite 는 `CREATE VIEW` 문장을 쓴 글자 그대로
+    둔다(`IF NOT EXISTS` 만 뺀다)."""
+    have = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='view'").fetchall())
+    return [name for name, sql in want.items() if have.get(name) != sql]
+
+
 def _migrate(conn):
-    # 이슈 화면이 보는 창(이슈 #354). 조각(kind='idea')만 가린다 — 화이트리스트
+    # 이슈 화면이 보는 창(이슈 #354). 이슈가 아닌 행(`HIDDEN_KINDS`)만 가린다 — 화이트리스트
     # (`kind='normal'`)로 쓰면 urgent·dated·unblock 이슈가 조용히 사라진다.
     # `SELECT *` 라서 ALTER 로 컬럼이 늘어도 뷰가 따라온다(재생성 불필요, 실측).
     # SCHEMA(정적 DDL 문자열)가 아니라 여기 두는 이유 — `_migrate` 는 이미
@@ -1533,9 +1562,25 @@ def _migrate(conn):
     # `open_blockers_map`·중복 검사까지 눈이 멀어, 보관한 선행에 걸린 후행이
     # ⛔ 에서 🟢 로 뒤집혀 자동 발사되고 같은 제목의 이슈가 새로 생긴다.
     # 가리는 일은 목록·큐 호출 지점이 한 줄씩 명시적으로 한다.
-    conn.execute(
-        "CREATE VIEW IF NOT EXISTS issue_task AS"
-        " SELECT * FROM issue WHERE kind <> 'idea'")
+    # **저장된 정의가 이 글과 다를 때만** 지우고 다시 만든다(이슈 #20544) — `CREATE VIEW IF NOT EXISTS` 는 있는 창을 안 바꿔
+    # 옛 정의가 남는다. 접속마다 여러 프로세스에서 도는 자리라 보통 길은 읽기 한 번이고 쓰기 잠금을 안 잡는다. 바꿀 때는
+    # 잠금 안에서 다시 재서 늦은 쪽이 아무것도 안 한다. 옛 빌드로 되돌려도 그쪽은 있는 창을 그대로 쓴다.
+    # 둘째 창 `issue_live` 는 조각만 뺀다(이슈 #20544) — 세션에서 번호를 찾거나, 기다리던 것을 깨우거나, 알리고 세는 길이 읽는다.
+    # 그런 길이 `issue_task` 를 읽으면 가린 일반 대화가 끊긴다. 화면 목록이 이것을 읽으면 대화가 샌다 — 읽어도 되는 함수의
+    # 목록은 `tests/test_inbox_leak.py::test_live_view_readers_are_listed` 다.
+    want = {name: f"CREATE VIEW {name} AS SELECT * FROM issue WHERE kind NOT IN ({', '.join(repr(k) for k in hide)})"
+            for name, hide in (("issue_task", HIDDEN_KINDS), ("issue_live", ("idea",)))}
+    if _stale_views(conn, want):
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for name in _stale_views(conn, want):
+                conn.execute(f"DROP VIEW IF EXISTS {name}")
+                conn.execute(want[name])
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
     added_asker = False
     for table, cols in _MIGRATE_COLS.items():
         have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
@@ -2229,7 +2274,7 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
            is_req=0, req_id=None, inherit_req=True, recipient="", mail_thread="",
            projects=(), assignee=None, refused=None, src_mid="", from_id=None):
     """이슈 하나. 제목이 비거나 상태/우선순위/kind/size/owner 가 허용 목록 밖이면
-    None. kind 가 'idea' 가 아닌데 size 가 비어도 None(이슈 #703 크기 게이트,
+    None. kind 가 이슈인데(`HIDDEN_KINDS` 밖) size 가 비어도 None(이슈 #703 크기 게이트,
     아래 INSERT 앞 주석 참조). source 가 이미 있으면 None(회의록 중복 등록).
     parent_id 가 있으면 그 이슈의 후속(계보 사슬, 이슈 #30) — 정수가 아니면 None.
 
@@ -2273,9 +2318,9 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
     # 카드에서 만드는 후속까지 막힌다. 그 폼도 child 를 심는다.
     # 그래서 게이트는 "size 가 비면 거절" 하나이고, 대신 모든 생성 경로가
     # 값을 갖는다(그물: tests/test_size_gate.py 의 공급 전수 검사).
-    # idea 는 issue_task 뷰(kind <> 'idea') 밖이라 판정 큐에 안 든다 — 크기를
-    # 물을 대상이 아니다. 면제 조건이 kind 하나인 것이 요점이다.
-    if kind != "idea" and not size:
+    # 조각·일반 대화(HIDDEN_KINDS)는 issue_task 뷰 밖이라 판정 큐에 안 든다 —
+    # 크기를 물을 대상이 아니다. 면제 조건이 kind 하나인 것이 요점이다.
+    if kind not in HIDDEN_KINDS and not size:
         return None
     # owner 게이트(이슈 #703 spec §6.1.2 · §14 불변식).
     # 사람이 클릭한 것만 확정 담당이 된다. 세션이 자기 후속에 claude 를 박을
@@ -2318,7 +2363,7 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
     ts = _teamsync(conn)
     team_plan = None
     projects = list(projects or ())
-    if ts is not None and kind != "idea":
+    if ts is not None and kind not in HIDDEN_KINDS:      # 조각·일반 대화는 개인 번호로만 산다
         tags, projects, assignee = ts.inherit(conn, parent_id, tags, projects, assignee)
         if ts.judge(conn, tags, projects, parent_id, kind=kind):
             # 아래 INSERT 가 막을 중복 — 서버에 고아 팀 이슈를 남기지 않게 먼저 거른다(조각의 출처는 보지 않는다:
@@ -2610,22 +2655,28 @@ def _apply_created(conn, ts, iid, row, projects):
     _teamschema().unmark_applying(conn)
 
 
+def is_chat(row):
+    """일반 대화 행인가(이슈 #20544) — `kind` 가 `CHAT_KIND` 다. dict 든 `sqlite3.Row` 든 받고, None 이거나 칸이 없으면 거짓이다."""
+    return bool(row) and "kind" in row.keys() and row["kind"] == CHAT_KIND
+
+
 def is_hub(row):
-    """허브 이슈인가(이슈 #20134 판 2) — 쉼표 태그 원소에 `HUB_TAGS` 하나가 있거나 제목이 `HUB_TITLE_HEAD` 로 시작한다.
-    None 이면 거짓. 허브에서 생긴 이슈는 허브에 잇지 않고 저마다 처음 이슈다."""
+    """허브 이슈인가(이슈 #20134 판 2) — 쉼표 태그 원소에 `HUB_TAGS` 하나가 있거나 제목이 `HUB_TITLE_HEAD` 로 시작하거나
+    일반 대화(`is_chat`)다. None 이면 거짓. 허브에서 생긴 이슈는 허브에 잇지 않고 저마다 처음 이슈다."""
     if not row:
         return False
     tags = {t.strip() for t in (row["tags"] or "").split(",")}
-    return bool(tags & set(HUB_TAGS)) or (row["title"] or "").startswith(HUB_TITLE_HEAD)
+    return bool(tags & set(HUB_TAGS)) or (row["title"] or "").startswith(HUB_TITLE_HEAD) or is_chat(row)
 
 
 def is_window(row):
-    """창 이슈인가(이슈 #20259) — 쉼표 태그 원소에 `WINDOW_TAGS` 하나가 있거나 제목이 `HUB_TITLE_HEAD` 로 시작한다.
+    """창 이슈인가(이슈 #20259) — 쉼표 태그 원소에 `WINDOW_TAGS` 하나가 있거나 제목이 `HUB_TITLE_HEAD` 로 시작하거나
+    일반 대화(`is_chat`)다 — 셋 다 사람이 말을 건 자리다.
     `is_hub` 에서 조정 이슈만 뺀 꼴이다. None 이면 거짓."""
     if not row:
         return False
     tags = {t.strip() for t in (row["tags"] or "").split(",")}
-    return bool(tags & set(WINDOW_TAGS)) or (row["title"] or "").startswith(HUB_TITLE_HEAD)
+    return bool(tags & set(WINDOW_TAGS)) or (row["title"] or "").startswith(HUB_TITLE_HEAD) or is_chat(row)
 
 
 def is_auto(row):
@@ -2706,7 +2757,7 @@ def _resolve_from(conn, new_id, from_id, parent_id, s_kind, s_detail, s_session)
        행의 이슈(새 이슈 자신 제외)가 후보다 — 하나면 그것, 여럿이면 `origin='launch'` 행만 다시 봐 하나면 그것, 아니면 None.
        후보와 명시한 `from_id` 는 먼저 `forward_sealed` 로 봉한 옛 번호 → 새 번호로 바꾼다(올린 뒤 만든 이슈가 봉한 번호에 남지 않게).
        그 밖의 출처(사람 폼·배치·동기화·받아들이기·후속)는 None.
-    3. 후보 행이 없거나 조각(`idea`)이거나 허브면 None."""
+    3. 후보 행이 없거나 조각·일반 대화(`HIDDEN_KINDS`)거나 허브면 None."""
     if parent_id is not None:
         return None
     cand = None
@@ -2730,7 +2781,7 @@ def _resolve_from(conn, new_id, from_id, parent_id, s_kind, s_detail, s_session)
     if cand is None or cand == new_id:
         return None
     row = conn.execute("SELECT kind, tags, title FROM issue WHERE id=?", (cand,)).fetchone()
-    if row is None or row["kind"] == "idea" or is_hub(row):
+    if row is None or row["kind"] in HIDDEN_KINDS or is_hub(row):
         return None
     return cand
 
@@ -2873,6 +2924,13 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
         if conn.in_transaction:
             raise ValueError("update(expect=…) 는 열린 트랜잭션 안에서 부르지 않는다 — "
                              "조건이 어긋나 되돌릴 때 호출자의 쓰기까지 지운다")
+    if fields.get("kind") in KINDS:
+        # 일반 대화와 이슈를 오가는 길은 `plainchat` 의 바꾸기와 되돌리기뿐이다(이슈 #20544) — 묵은 편집 폼이 이슈가 된 대화를 다시 목록에서
+        # 지우거나, 종류를 안 실은 폼(`normal` 로 읽힌다)이 대화를 바꾼 때도 없이 이슈로 만들지 않게 그 칸만 흘린다. 루프보다 먼저 빼야 아래
+        # 크기 칸의 판정도 남는 종류로 한다.
+        r = conn.execute("SELECT kind FROM issue WHERE id=?", (iid,)).fetchone()
+        if r is not None and (r["kind"] == CHAT_KIND) != (fields["kind"] == CHAT_KIND):
+            del fields["kind"]
     sets, vals = [], []
     for k, v in fields.items():
         if k not in _EDITABLE:
@@ -2932,7 +2990,7 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
         if k == "size" and not v:
             # 크기 게이트의 짝(이슈 #703) — create 가 빈 size 를 막아도 update 가
             # 열려 있으면 판정된 이슈를 수정 폼에서 비울 수 있다. 판정 큐에 든
-            # 행(kind <> 'idea')은 크기를 잃지 않는다. 거절이 아니라 그 필드만
+            # 행(kind 가 HIDDEN_KINDS 밖)은 크기를 잃지 않는다. 거절이 아니라 그 필드만
             # 흘리는 이유는 부분 갱신 계약이다 — 제목을 고치려던 요청이 크기
             # 칸 때문에 통째로 실패하면 안 된다.
             #
@@ -2944,9 +3002,9 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
                 r = conn.execute("SELECT kind FROM issue WHERE id=?",
                                  (iid,)).fetchone()
                 new_kind = r["kind"] if r else None
-            if new_kind != "idea":
+            if new_kind not in HIDDEN_KINDS:
                 continue            # 판정 큐 행은 크기 칸만 흘린다(no-op)
-            v = None                # idea 는 그대로 비움 허용(기존 동작)
+            v = None                # 조각·일반 대화는 비움 허용
         sets.append(f"{k}=?")          # k 는 _EDITABLE 상수에서만 온다
         vals.append(v)
     if not sets:
@@ -3313,6 +3371,7 @@ def delete(conn, iid):
     # 점이 다르다(최종 리뷰 finding 5, backfill 의 고아→expired 는 백필이
     # 스스로 만든 행만 다뤄 이 자리를 못 대신한다).
     conn.execute("DELETE FROM issue_decision WHERE issue_id=?", (iid,))
+    conn.execute("DELETE FROM plain_chat WHERE issue_id=?", (iid,))        # 일반 대화의 값(이슈 #20544) — 없는 번호를 가리키지 않게
     # 열람 기록(이슈 #1327) — 없는 이슈의 시각은 뜻이 없다
     conn.execute("DELETE FROM issue_seen WHERE issue_id=?", (iid,))
     # 매주 반복 줄(이슈 #20152 판 3) — 닫기와 달리 지우기는 줄도 지운다(한 줄 담기 되돌리기 포함). 남으면 작업 키를 쥔 채 남는다
@@ -3643,7 +3702,7 @@ def _promoted_sql(conn):
 
 
 def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None, order="desc",
-              offset=0, limit=MADE_PAGE, today=None, resv=(), pend=(), works=None, ids=None, said=None):
+              offset=0, limit=MADE_PAGE, today=None, resv=(), pend=(), works=None, ids=None, said=None, sent=None):
     """만든 순 일괄 조회 — `issue_task`(조각 뺀 이슈)를 번호 차례(기본 내림, `order="asc"` 오름)로 `limit` 건.
 
     거르기: `q` 는 `_filter_sql`(번호 앞자리·제목 낱말·내 글 `said`, 본문 안 봄). `state` 는 `doing`·`hold`·`done`·`open`(대기 = `open` 이고
@@ -3663,6 +3722,10 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     때(`pat`) 내림으로. 행에 `pat`·`pkind`(마지막 처리 갈래)가 붙고, `frm` 은 처리 날 기준(그날과 그 앞), `days` 의 열쇠도 처리
     날이다. 칩 수도 처리된 이슈 안에서 센다. `dayev` 는 이 조각 행이 선 처리 날마다 그날 사건 수(`processed_by_kind`).
 
+    `order="sent"` 는 내가 마지막으로 보낸 때 순이다(이슈 #20525 판 2). `sent` 는 `widefind.load_asked` 의 dict(이슈 번호 → 시각)이고,
+    그 이슈만 그 시각 내림으로 나온다 — 처리된 순과 같은 길(`pl.pat`·`pl.pkind="sent"`, `frm` 도 보낸 날 기준)이다. 처리된 순만의
+    덧값(`dayev`)은 만들지 않는다. `sent` 가 None 이면 `order="desc"` 와 같다.
+
     돌려주는 dict: `rows`(id·title·state·st(칸 열쇠, 보관이면 `arch`·예약이면 `resv`·일이 안 끝났으면 `pend`)·archived_until·created·started_at·done_at·end_kind·parent_id·
     reports), `total`(거른 결과 전체 수), `remaining`(이 조각 뒤로 남은 수), `days`({만든 날: 건수} — 거른 결과 전체, 문항 13),
     `chips`({`all`·`MADE_STATES`·`report`: 수} — `q`·`frm` 만 건 같은 거르기, 판단 13). 쿼리 세 번(행·날짜·칩), 행마다 묻지 않는다."""
@@ -3671,11 +3734,18 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     frm = frm if frm and _MADE_DAY.fullmatch(frm) else None
     asc = order == "asc"
     done = order == "done"
+    sentm = order == "sent" and sent is not None
+    joined = done or sentm                                   # 처리된 순·보낸 때 순은 `pl`(이슈마다 때 한 건)과 묶는다
     arch = "(state='open' AND archived_until IS NOT NULL AND archived_until>?)"
     rsv, pnd = _resv_sql(resv), _pend_sql(pend)
     has_rep = "EXISTS(SELECT 1 FROM issue_report r WHERE r.issue_id=issue_task.id)"
     src = f" issue_task JOIN ({_PROC_LAST}) pl ON pl.issue_id=issue_task.id" if done else " issue_task"
-    dcol = "substr(pl.pat,1,10)" if done else "substr(created,1,10)"
+    sargs = []
+    if sentm:                                                # FROM 자리의 `?` 라 SELECT 의 `?`(arch) 뒤, WHERE 의 `?` 앞에 선다
+        src = (" issue_task JOIN (SELECT CAST(key AS INTEGER) AS issue_id, value AS pat, 'sent' AS pkind"
+               " FROM json_each(?)) pl ON pl.issue_id=issue_task.id")
+        sargs = [json.dumps({str(int(k)): v for k, v in sent.items()})]
+    dcol = "substr(pl.pat,1,10)" if joined else "substr(created,1,10)"
     base, bargs = " WHERE 1=1", []
     isql, iargs = ids_sql(ids)
     base = base + isql.replace(" id IN", " issue_task.id IN") + _promoted_sql(conn)   # 처리된 순은 `pl` 과 묶여 `id` 만으로는 모호하다
@@ -3709,17 +3779,17 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     for r in conn.execute(
             "SELECT id, title, state, archived_until, wait_since, wait_note, created, started_at, done_at, end_kind, parent_id,"
             " (SELECT COUNT(*) FROM issue_report r WHERE r.issue_id=issue_task.id) AS reports,"
-            + (" pl.pat AS pat, pl.pkind AS pkind," if done else "")
+            + (" pl.pat AS pat, pl.pkind AS pkind," if joined else "")
             + f" {arch} AS is_arch, {rsv} AS is_resv, {pnd} AS is_pend FROM" + src + where
-            + (" ORDER BY pl.pat DESC, id DESC" if done else " ORDER BY id " + ("ASC" if asc else "DESC"))
+            + (" ORDER BY pl.pat DESC, id DESC" if joined else " ORDER BY id " + ("ASC" if asc else "DESC"))
             + " LIMIT ? OFFSET ?",
-            [day, *wargs, int(limit), max(0, int(offset or 0))]):
+            [day, *sargs, *wargs, int(limit), max(0, int(offset or 0))]):
         d = dict(r)
         is_arch, is_resv, is_pend = d.pop("is_arch"), d.pop("is_resv"), d.pop("is_pend")
         d["st"] = "resv" if is_resv else "arch" if is_arch else "pend" if is_pend else d["state"]
         rows.append(d)
     days = {r["d"]: r["n"] for r in conn.execute(
-        f"SELECT {dcol} AS d, COUNT(*) AS n FROM" + src + where + " GROUP BY d", wargs)}
+        f"SELECT {dcol} AS d, COUNT(*) AS n FROM" + src + where + " GROUP BY d", [*sargs, *wargs])}
     c = conn.execute(
         "SELECT COUNT(*) AS n_all,"
         f" COALESCE(SUM(state='doing' AND NOT {rsv}),0) AS n_doing,"
@@ -3730,7 +3800,7 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
         f" COALESCE(SUM(state='done' AND NOT {pnd}),0) AS n_done,"
         f" COALESCE(SUM({arch}),0) AS n_arch,"
         f" COALESCE(SUM({has_rep}),0) AS n_report FROM" + src + base,
-        [day, day, *bargs]).fetchone()
+        [day, day, *sargs, *bargs]).fetchone()
     total = sum(days.values())
     out = {"rows": rows, "total": total,
            "remaining": max(0, total - max(0, int(offset or 0)) - len(rows)), "days": days,
@@ -4507,7 +4577,9 @@ def by_source_prefix(conn, prefix):
 def chain_root_id(conn, iid):
     """parent_id 를 따라 올라간 시작점 id. 순환·끊긴 참조(수동 조작)는 그
     자리에서 멈춰 현재 id 를 시작점으로 본다 — 걷기가 무한루프·없는 행 참조로
-    죽으면 목록 전체가 죽는다(행 단위 격리와 같은 원칙)."""
+    죽으면 목록 전체가 죽는다(행 단위 격리와 같은 원칙). 일반 대화(`CHAT_KIND`)는
+    시작점이 못 된다 — 거기까지 올라가면 접힌 목록(`collapse_chains`)의 표시 행이
+    이슈가 아닌 대화로 바뀐다."""
     seen = {iid}
     cur = iid
     while True:
@@ -4516,8 +4588,9 @@ def chain_root_id(conn, iid):
         if r is None or r["parent_id"] is None or r["parent_id"] in seen:
             return cur
         p = r["parent_id"]
-        if conn.execute("SELECT 1 FROM issue WHERE id=?",
-                        (p,)).fetchone() is None:
+        up = conn.execute("SELECT kind FROM issue WHERE id=?",
+                          (p,)).fetchone()
+        if up is None or up["kind"] == CHAT_KIND:
             return cur
         seen.add(p)
         cur = p
@@ -6106,20 +6179,24 @@ def add_event(conn, kind, issue_id=None, bg_id="", detail="", *, commit=True):
         conn.commit()
 
 
+def _not_chat(col):
+    """그 칸의 번호가 일반 대화(이슈 #20544)가 아니라는 SQL 조건 — 「최근 처리」와 사람 할 일은 이슈의 일만 센다. 이슈가 된 대화와 지운
+    이슈는 든다."""
+    return f"NOT EXISTS (SELECT 1 FROM issue_live x WHERE x.id={col} AND x.kind='{CHAT_KIND}')"
+
+
 def events(conn, limit=20, kinds=None, since=None):
     """세션 이벤트 최신순. kinds=('close','report') 같은 tuple 필터,
-    since='2026-08-17T00:00:00' 이상만. 이슈 삭제 후에도 행은 남는다(스펙 C)."""
+    since='2026-08-17T00:00:00' 이상만. 이슈 삭제 후에도 행은 남는다(스펙 C). 일반 대화의 사건은 뺀다."""
     sql, vals = "SELECT * FROM session_event", []
-    conds = []
+    conds = [_not_chat("session_event.issue_id")]
     if kinds:
         conds.append(f"kind IN ({','.join('?' * len(kinds))})")
         vals.extend(kinds)
     if since:
         conds.append("at >= ?")
         vals.append(since)
-    if conds:
-        sql += " WHERE " + " AND ".join(conds)
-    sql += " ORDER BY id DESC LIMIT ?"
+    sql += " WHERE " + " AND ".join(conds) + " ORDER BY id DESC LIMIT ?"
     vals.append(limit)
     return [dict(r) for r in conn.execute(sql, vals)]
 
@@ -6150,7 +6227,7 @@ def closed_daily(conn, days=7, now=None):
     rows = conn.execute(
         "SELECT d, COUNT(*) AS n FROM ("
         "  SELECT substr(at,1,10) AS d FROM session_event"
-        "   WHERE kind IN ('close','report') AND at >= ?"
+        f"   WHERE kind IN ('close','report') AND at >= ? AND {_not_chat('session_event.issue_id')}"
         "  UNION ALL"
         "  SELECT substr(updated,1,10) AS d FROM merge_request"
         "   WHERE state='merged' AND updated >= ?"
@@ -6162,14 +6239,14 @@ def closed_daily(conn, days=7, now=None):
 
 
 def notify_sessions(conn, bg_ids):
-    """notify=1 세션만 [{bg_id, issue_id, title}] — watch 의 blocked 알림 대상."""
+    """notify=1 세션만 [{bg_id, issue_id, title}] — watch 의 blocked 알림 대상. 일반 대화의 세션도 든다(`issue_live`)."""
     ids = [b for b in bg_ids if b]
     if not ids:
         return []
     marks = ",".join("?" * len(ids))
     return [dict(r) for r in conn.execute(
         "SELECT s.bg_id, s.issue_id, i.title FROM issue_session s"
-        " JOIN issue_task i ON i.id=s.issue_id"
+        " JOIN issue_live i ON i.id=s.issue_id"
         f" WHERE s.notify=1 AND s.bg_id IN ({marks})", ids)]
 
 
@@ -6819,7 +6896,7 @@ def collapse_chains(conn, rows, *, keep=frozenset()):
                         None if _parked else root["id"])
             for m in chain:
                 if (m["id"] in keep and m["state"] == "done" and m["id"] != _disp_id
-                        and m.get("kind") != "idea" and not ((m["archived_until"] or "") > _today)):
+                        and m.get("kind") not in HIDDEN_KINDS and not ((m["archived_until"] or "") > _today)):
                     solo = dict(m)
                     solo.update(_rep_state="done", _chain_n=1, _open_n=0, _work_keep=True,
                                 _pinned=1 if m.get("pinned") else 0,
@@ -7064,7 +7141,7 @@ def attach_session(conn, iid, bg_id, meta, origin="attach"):
     이미 들어간 행을 낸다.
 
     **조각(kind='idea')·없는 이슈엔 못 붙인다 — `None` 반환**(코드리뷰
-    Important 2). `issues_of_session` 은 조각을 가리는 `issue_task` 뷰를
+    Important 2). `issues_of_session` 은 조각을 가리는 `issue_live` 뷰를
     INNER JOIN 한다 — 조각이 `attached_at` 최솟값(이 함수 자신의 "주 이슈"
     계약)으로 가장 먼저 붙으면 그 행 자체가 조인 결과에서 통째로 사라져
     계약이 조용히 깨진다. 발사 경로(`issues.py:4475` 근방)의 동형 검사와
@@ -7078,7 +7155,7 @@ def attach_session(conn, iid, bg_id, meta, origin="attach"):
     `None` 은 그 확인을 건너뛴 호출에 대한 마지막 방어선일 뿐이다.
 
     **나중에 승격되면**(조각이던 이슈가 `tracker.promote` 로 kind='normal'
-    이 되면) 이 검사를 소급 적용하지 않는다 — `issue_task` 는 살아 있는 뷰
+    이 되면) 이 검사를 소급 적용하지 않는다 — `issue_live` 는 살아 있는 뷰
     (`kind<>'idea'`)라 승격 즉시 그 행이 조인 결과에 다시 나타난다. 다만 이
     함수가 조각을 이유로 거절한 호출은 애초에 행을 안 만드므로, 승격 뒤
     다시 (같은 bg_id·이슈로) 이 함수를 불러야 비로소 행이 생긴다 — 승격이
@@ -7135,14 +7212,27 @@ def issues_of_session(conn, bg_id):
     이슈가 나중에 붙인 이슈에 밀리면 안 된다). `created` 는 세션 시작 시각으로
     통일되어 행마다 같으므로 순서를 못 가른다.
 
-    `issue` 표가 아니라 `issue_task` 뷰를 조인한다 — 목록형 결과라
-    `test_no_new_raw_list_queries`(조각 누수 그물)의 대상이고, 조각(kind=
-    'idea')에 세션이 잘못 붙는 사고가 나도 여기서 새지 않는다(`pending_
-    verdicts` 와 같은 관례)."""
+    `issue` 표가 아니라 `issue_live` 뷰를 조인한다 — 조각(kind='idea')에
+    세션이 잘못 붙는 사고가 나도 여기서 새지 않는다. `issue_task` 가 아닌 것은
+    일반 대화(kind='chat')도 제 세션의 번호라서다 — 빠지면 깨우기 가드·인계·
+    사용량이 그 세션을 이슈 없는 것으로 본다(이슈 #20544)."""
     return [dict(r) for r in conn.execute(
-        "SELECT s.*, t.title, t.state FROM issue_session s"
-        " JOIN issue_task t ON t.id=s.issue_id WHERE s.bg_id=?"
+        "SELECT s.*, t.title, t.state, t.kind FROM issue_session s"
+        " JOIN issue_live t ON t.id=s.issue_id WHERE s.bg_id=?"
         " ORDER BY s.attached_at, s.id", (bg_id,))]
+
+
+def chat_bg_ids(conn, bg_ids):
+    """`bg_ids` 가운데 일반 대화의 세션(이슈 #20544) — 대화에 붙었고, 커밋 제목으로 우연히 붙은 것 말고는 다른 이슈에 안 붙은 id.
+    정리자(`batch.sweep_finished`)가 「턴이 끝나 막힌 대화」를 가르는 근거다. 커밋으로 붙은 이슈는 세지 않는다 — 대화가 코드를
+    고치다 남의 커밋 접두로 이슈에 걸려도 그 세션은 여전히 대화다(`issues_of_session` 이 주 이슈를 고르는 규칙과 같다)."""
+    ids = [b for b in dict.fromkeys(bg_ids) if b]
+    if not ids:
+        return set()
+    return {r[0] for r in conn.execute(
+        "SELECT s.bg_id FROM issue_session s JOIN issue_live t ON t.id=s.issue_id"
+        f" WHERE s.bg_id IN ({','.join('?' * len(ids))}) GROUP BY s.bg_id"
+        " HAVING SUM(t.kind=?)>0 AND SUM(t.kind<>? AND s.origin<>'commit')=0", (*ids, CHAT_KIND, CHAT_KIND))}
 
 
 def sessions_for(conn, iid):
@@ -7315,7 +7405,8 @@ def closed_bg_ids(conn, bg_ids):
     있으면(같은 세션을 두 이슈에 붙인 경우) 빠진다 — 그 세션은 아직 일하는 이슈의 몫이다. 어느 이슈에도 안 걸린
     id 도 빠진다 — 이슈 연결이 없으면 '닫힌 이슈의 지난 회차' 라는 근거가 없다.
 
-    `issue_task` 뷰를 조인한다(조각 누수 그물 `test_no_new_raw_list_queries`) — 조각에 붙은 줄도, 이슈 행이 사라진 줄(지운
+    일반 대화에 걸린 줄은 열린 일로 센다(`issue_live`) — 대화 세션이 커밋으로 물었던 이슈가 닫혔다고 대화까지 끄면 안 된다
+    (이슈 #20544). 조각은 그 뷰가 뺀다 — 조각에 붙은 줄도, 이슈 행이 사라진 줄(지운
     이슈)도 닫힘으로 세지 않고 판정에서 뺀다 — 모르는 것을 닫힌 것으로 접으면 남의 세션을
     끄는 쪽으로 기운다. 창(`owned_bg_ids` 의 7일)은 두지 않는다 — 닫힌 이슈의 묵은 회차가 바로 그 창 밖에서 되살아나는
     세션이고, 연결 줄 자체가 '관제소가 그 이슈에 붙인 세션' 이라는 근거다. 빈 입력이면 DB 를 안 친다."""
@@ -7326,7 +7417,7 @@ def closed_bg_ids(conn, bg_ids):
     states = {}
     for r in conn.execute(
             f"SELECT s.bg_id AS bg_id, i.state AS state FROM issue_session s"
-            f" JOIN issue_task i ON i.id=s.issue_id WHERE s.bg_id IN ({marks})", ids):
+            f" JOIN issue_live i ON i.id=s.issue_id WHERE s.bg_id IN ({marks})", ids):
         states.setdefault(r["bg_id"], set()).add(r["state"])
     return {b for b, st in states.items() if st == {"done"}}
 
@@ -7507,12 +7598,14 @@ def latest_verdicts_map(conn, ids):
 def _todo_select():
     """할 일 목록 조회의 머리. 이슈 표를 뷰(`issue_task`)가 아니라 그대로 본다 — 뷰로 붙이면 조각(kind='idea')
     이슈의 할 일이 「지워진 이슈」로 그려진다. 할 일은 사람 몫이라 이슈 종류와 무관하게 선다(그물
-    `test_no_new_raw_list_queries` 의 `allow` 항목이 이 함수 이름을 지목한다)."""
+    `test_no_new_raw_list_queries` 의 `allow` 항목이 이 함수 이름을 지목한다). 일반 대화의 할 일은 뺀다(이슈 #20544) — 대화에는
+    리포트가 없고, 대화 제목이 이슈 사이에 서면 안 된다. 이슈가 된 대화의 할 일은 선다."""
     return ("SELECT h.*, t.title AS issue_title, t.state AS issue_state, t.body AS issue_body,"
             " r.title AS report_title, r.verdict AS report_verdict"
             " FROM human_todo h"
             " LEFT JOIN issue t ON t.id=h.issue_id"
-            " LEFT JOIN issue_report r ON r.id=h.report_id")
+            " LEFT JOIN issue_report r ON r.id=h.report_id"
+            f" WHERE COALESCE(t.kind,'')<>'{CHAT_KIND}'")
 
 
 def _insert_todos(conn, iid, rid, pairs, *, at=None):
@@ -7548,13 +7641,13 @@ def open_todos(conn):
     """안 끝낸 할 일 — 오래된 것 먼저. 행에 이슈 제목·상태·본문과 리포트 제목·판정을 붙인다(이슈나 리포트가
     지워졌으면 그 칸은 None)."""
     return [dict(r) for r in conn.execute(
-        _todo_select() + " WHERE h.done_at IS NULL ORDER BY h.created ASC, h.id ASC")]
+        _todo_select() + " AND h.done_at IS NULL ORDER BY h.created ASC, h.id ASC")]
 
 
 def done_todos(conn, limit=20):
     """최근에 끝낸 할 일 — 끝낸 시각 새것 먼저."""
     return [dict(r) for r in conn.execute(
-        _todo_select() + " WHERE h.done_at IS NOT NULL ORDER BY h.done_at DESC, h.id DESC LIMIT ?",
+        _todo_select() + " AND h.done_at IS NOT NULL ORDER BY h.done_at DESC, h.id DESC LIMIT ?",
         (int(limit),))]
 
 
@@ -7590,12 +7683,13 @@ def drop_report_todos(conn, rid):
 
 
 def open_todo_count(conn, older_than=None):
-    """안 끝낸 할 일 수. `older_than`(`_now()` 꼴 시각)을 주면 그보다 먼저 생긴 것만 센다."""
+    """안 끝낸 할 일 수 — 목록(`open_todos`)처럼 일반 대화의 것은 뺀다. `older_than`(`_now()` 꼴 시각)을 주면 그보다 먼저 생긴 것만 센다."""
+    sql = ("SELECT COUNT(*) FROM human_todo h WHERE done_at IS NULL"
+           f" AND {_not_chat('h.issue_id')}")
     if older_than is None:
-        r = conn.execute("SELECT COUNT(*) FROM human_todo WHERE done_at IS NULL").fetchone()
+        r = conn.execute(sql).fetchone()
     else:
-        r = conn.execute("SELECT COUNT(*) FROM human_todo WHERE done_at IS NULL AND created<?",
-                         (older_than,)).fetchone()
+        r = conn.execute(sql + " AND created<?", (older_than,)).fetchone()
     return r[0]
 
 

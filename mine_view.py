@@ -257,8 +257,8 @@ def _head(key, n, items, today):
             f'{FOLD_CLOSE if open_ else FOLD_OPEN}</button></h2>')
 
 
-def _done_tail(q):
-    if q:
+def _done_tail(filtering):
+    if filtering:
         return ""
     import flow
     return (f'<div class="wf-ends"><a class="wf-more" href="{ui.esc(ui.addr(flow.DONE_MORE_HREF))}" data-wmore>'
@@ -287,14 +287,15 @@ def sections(rows, today):
     return out
 
 
-def render_board(rows, *, token="", today=None, now=None, q=""):
+def render_board(rows, *, token="", today=None, now=None, q="", filtering=None):
     """「내가 할 일」 탭 행(`flow_view.tab_of(r) == "mine"`, 거르기를 지난 것) → 목록 본문 html. 행이 없으면 거르지 않을 때는 「내가 할 일이
     없다」 한 줄과 「할 일 한 줄 담기」 단추 하나(판 1 계획이 정한 것 9 → 판 2 계획이 정한 것 3 — 구획 머리 없음), 거를 때는 빈 글
-    (`render_list` 가 길잡이를 세운다)."""
+    (`render_list` 가 길잡이를 세운다). filtering: 거르는 중인가(글이나 「내 요청」 칩, 이슈 #20525 판 2) — 안 주면 글 `q` 로 정한다."""
+    filtering = bool(q) if filtering is None else filtering
     now = now or dt.datetime.now()
     today = today or now.date()
     if not rows:
-        if q:
+        if filtering:
             return ""
         # 이 탭의 담는 문은 한 줄 담기다(판 2 계획이 정한 것 3) — 「새 이슈」는 도구줄에 그대로 있다
         return (f'<div class="wf-empty">{ui.empty(EMPTY)}'
@@ -317,7 +318,7 @@ def render_board(rows, *, token="", today=None, now=None, q=""):
             body = "".join(row_html(r, token=token, today=today, now=now, sec=key) for r, _it in pairs)
         secs.append((key, f'<section class="wf-b mb-s" data-mb-sec="{key}" aria-label="{ui.esc(mine.SEC_NAME[key])}">'
                           f'<div class="wf-bl">{_head(key, len(pairs), items, today)}{body}</div>'
-                          f'{_done_tail(q) if key == "done" else ""}</section>'))
+                          f'{_done_tail(filtering) if key == "done" else ""}</section>'))
     html, cols = "", ""
     for key, s in secs:
         if key in COLS:

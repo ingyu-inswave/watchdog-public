@@ -37,7 +37,8 @@ async function run(sec){
 }
 function El(cls, href, text){
   var e = {className: cls || '', children: [], attrs: {}, textContent: text || '', href: href};
-  e.classList = {contains: function(c){ return (' ' + e.className + ' ').indexOf(' ' + c + ' ') >= 0; }};
+  e.classList = {contains: function(c){ return (' ' + e.className + ' ').indexOf(' ' + c + ' ') >= 0; },
+    toggle: function(c, on){ var has = this.contains(c); if (on && !has) e.className = (e.className + ' ' + c).trim(); if (!on && has) e.className = e.className.split(' ').filter(function(x){ return x !== c; }).join(' '); }};
   e.getAttribute = function(k){ return k === 'href' ? (href || null) : k in e.attrs ? e.attrs[k] : null; };
   e.setAttribute = function(k, v){ e.attrs[k] = String(v); };
   e.appendChild = function(c){ e.children.push(c); return c; };
@@ -47,7 +48,7 @@ function El(cls, href, text){
 function row(x){ return El(x[1], x[0], x[2]); }
 function box(rows){ var b = El(); b.children = rows.map(row); return b; }
 var html = El(), nav = null, drawer = null, sheet = [];
-var document = {documentElement: html, body: El(), readyState: 'complete', createElement: function(){ return El(); },
+var document = {documentElement: html, body: El(), readyState: 'complete', createElement: function(){ return El(); }, getElementById: function(i){ return i === 'pc' && window.onTalk ? El() : null; },
   addEventListener: on, hasFocus: function(){ return S.focus; },
   querySelector: function(q){ return q.indexOf('nav') >= 0 ? nav : q === 'aside.drawer' ? drawer : null; },
   querySelectorAll: function(){ return sheet; }};
@@ -569,8 +570,8 @@ _LIVE = r"""
 import { chromium } from '__PW__';
 import fs from 'fs';
 const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https://wd.test', out = {};
-/* 서버는 이슈 칸을 세면 서브탭 「기술지원」(`/field`, 이슈 #20243) 칸도 늘 함께 낸다 — 0 이어도 낸다(없으면 「메뉴」의 합이 기다린다) */
-let N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0 }, B = {}, at = 1;
+/* 서버는 이슈 칸을 세면 서브탭 「기술지원」(`/field`, 이슈 #20243) 칸도 늘 함께 낸다 — 0 이어도 낸다(없으면 「메뉴」의 합이 기다린다). 대화(`/talk`, 이슈 #20544)도 센 칸이라 같다 */
+let N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0, '/talk': 0 }, B = {}, at = 1;
 const b = await chromium.launch();
 async function open(name, opts){
   const ctx = await b.newContext(opts);
@@ -599,14 +600,14 @@ try {
     await page.tap('body > nav .nmenu'); await page.waitForFunction(() => document.querySelector('.sheet.on') && !document.querySelector('.sheet').getAnimations().length);
     out.sheet = (await look(page, '.sheet a.sgi')).filter((x) => x.t);
     out.sheetOther = await page.$$eval('.sheet a:not(.sgi):not(.sli) .mcnt', (x) => x.length);
-    N = { '/issues': 3, '/decisions': 1, '/merge': 2, '/field': 0 };
+    N = { '/issues': 3, '/decisions': 1, '/merge': 2, '/field': 0, '/talk': 0 };
     await page.evaluate(() => wdMenuCnt.ask(true)); await page.waitForFunction(() => document.querySelector('.sheet a.sgi > .mcnt').firstChild.textContent === '2');
     out.sheetLater = (await look(page, '.sheet a.sgi')).filter((x) => x.t).map((x) => x.t);
     await ctx.close(); }
-  N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0 };
+  N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0, '/talk': 0 };
   { const { ctx, page } = await open('mine', { viewport: { width: 1280, height: 800 } });
-    out.rail = await look(page, 'aside.drawer > a.ditem:not(.tfold), aside.drawer > .dtools');
-    await page.click('.dfold'); out.fold = await look(page, 'aside.drawer > a.ditem:not(.tfold), aside.drawer > .dtools');
+    out.rail = await look(page, 'aside.drawer > a.ditem:not(.tfold), aside.drawer > .ritem > a.ditem, aside.drawer > .dtools');
+    await page.click('.dfold'); out.fold = await look(page, 'aside.drawer > a.ditem:not(.tfold), aside.drawer > .ritem > a.ditem, aside.drawer > .dtools');
     await page.hover('aside.drawer a[href="/decisions"]'); out.tip = await page.$eval('.tipbox', (x) => x.hidden ? '' : x.textContent);
     out.name = await page.evaluate(() => window._keyActs.keyName(document.querySelector('aside.drawer a[href="/decisions"]'), true));
     out.aria = await page.locator('aside.drawer a[href="/decisions"]').ariaSnapshot();
@@ -618,7 +619,7 @@ try {
   /* 문제 표지 — 알약이 넓어져도 안 잘리고 아이콘 위로 덜 올라온다. 한 자리·두 자리·「99+」 */
   out.bad = [];
   for (const n of [3, 14, 128]) {
-    N = { '/issues': n, '/decisions': 0, '/merge': 0, '/field': 0 }; B = { '/issues': 1 };
+    N = { '/issues': n, '/decisions': 0, '/merge': 0, '/field': 0, '/talk': 0 }; B = { '/issues': 1 };
     { const { ctx, page } = await open('mine', PHONE);
       const x = (await look(page, 'body > nav > a')).find((y) => y.href === '/issues');
       x.ic = await page.$eval('body > nav > a[href="/issues"] > .mcnt > .msr', (e) => { const c = getComputedStyle(e), r = e.getBoundingClientRect();
@@ -628,11 +629,11 @@ try {
   /* 경고 글자의 크기·색이 레일·시트의 `.msr` 규칙에 안 밀린다 — 접힌 레일(20px)·켜진 줄·「도구 모두」, 폰 시트의 지금 화면 칸(--accent-ink) */
   const glyph = (page, sel) => page.$eval(sel, (e) => { const c = getComputedStyle(e), r = e.getBoundingClientRect(), p = e.parentNode.getBoundingClientRect();
     return { size: c.fontSize, color: c.color, w: r.width, h: r.height, inside: r.left >= p.left - 0.5 && r.right <= p.right + 0.5, numLeft: e.parentNode.firstChild.getBoundingClientRect().left, right: r.right }; });
-  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 0 }; B = { '/issues': 1 };
+  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 0, '/talk': 0 }; B = { '/issues': 1 };
   { const { ctx, page } = await open('mine', { viewport: { width: 1280, height: 800 } });
-    out.glyph = { open: await glyph(page, 'aside.drawer > a.ditem[href="/issues"] > .mcnt > .msr') };
-    await page.click('.dfold'); out.glyph.fold = await glyph(page, 'aside.drawer > a.ditem[href="/issues"] > .mcnt > .msr'); await ctx.close(); }
-  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 0 }; B = { '/issues': 1 };
+    out.glyph = { open: await glyph(page, 'aside.drawer a.ditem[href="/issues"] > .mcnt > .msr') };
+    await page.click('.dfold'); out.glyph.fold = await glyph(page, 'aside.drawer a.ditem[href="/issues"] > .mcnt > .msr'); await ctx.close(); }
+  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 0, '/talk': 0 }; B = { '/issues': 1 };
   { const { ctx, page } = await open('tools', { viewport: { width: 1280, height: 800 } });
     /* 이 페이지는 이슈 칸이 「도구 모두」 밖이라 문제가 안 선다 — 같은 꼴의 알약을 손으로 달아 team.css 의 `.dtools .msr` 규칙과 겨룬다 */
     await page.evaluate(() => { const t = document.querySelector('aside.drawer > .dtools'), m = document.createElement('span'), i = document.createElement('i');
@@ -645,14 +646,14 @@ try {
     out.glyph.sheetOn = await page.$$eval('.sheet .sgi.on > .mcnt.bad, .sheet .sli.on > .mcnt.bad', (x) => x.length);
     if (out.glyph.sheetOn) out.glyph.sheet = await glyph(page, '.sheet .sgi.on > .mcnt.bad > .msr, .sheet .sli.on > .mcnt.bad > .msr');
     await ctx.close(); }
-  N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0 }; B = {};
+  N = { '/issues': 3, '/decisions': 14, '/merge': 128, '/field': 0, '/talk': 0 }; B = {};
   { const { ctx, page } = await open('personal', { viewport: { width: 1000, height: 800 } });
     out.wide = await look(page, 'body > nav > a'); await ctx.close(); }
   { const { ctx, page } = await open('nokeys', { viewport: { width: 1280, height: 800 } });
-    out.nokeys = (await look(page, 'aside.drawer > a.ditem')).filter((x) => x.t); await ctx.close(); }
+    out.nokeys = (await look(page, 'aside.drawer > a.ditem, aside.drawer > .ritem > a.ditem')).filter((x) => x.t); await ctx.close(); }
   /* 사용자 관제소의 내 메뉴(「이슈」 첫 단, 「기술지원」 없음) 위 기술지원 화면 — 드로어 첫 단 「이슈」 뒤 자동 자리(이슈 #20243 판단 5)와
      서브탭 줄(`data-subnav`)의 「기술지원」 칩에 수와 경고, 폰 줄의 오른쪽 흐림(판단 57) */
-  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 2 }; B = { '/field': 1 };
+  N = { '/issues': 3, '/decisions': 1, '/merge': 0, '/field': 2, '/talk': 0 }; B = { '/field': 1 };
   const chip = (page) => page.$eval('body > .top + .chips[data-subnav] > a.chip[href="/field"]', (e) => {
     const m = e.querySelector(':scope > .mcnt'), row = e.parentNode, cs = getComputedStyle(row);
     return { t: m ? m.firstChild.textContent : '', cls: m ? m.className : '', say: m ? m.getAttribute('data-say') : '',
@@ -665,7 +666,7 @@ try {
     await ctx.close(); }
   { const { ctx, page } = await open('live', { viewport: { width: 1280, height: 800 } });
     out.live.wide = await chip(page);
-    out.live.rail = await page.$$eval('aside.drawer > a.ditem:not(.tfold)', (els) => els.map((e) => { const m = e.querySelector(':scope > .mcnt');
+    out.live.rail = await page.$$eval('aside.drawer > a.ditem:not(.tfold), aside.drawer > .ritem > a.ditem', (els) => els.map((e) => { const m = e.querySelector(':scope > .mcnt');
       return [e.getAttribute('href'), m ? m.firstChild.textContent : '', m ? m.className : '']; }));
     await ctx.close(); }
 } finally { await b.close(); }
@@ -764,7 +765,8 @@ def test_field_count_shows_in_a_personal_menu_in_a_browser(live):
     assert "linear-gradient" in lv["chip"]["mask"] and lv["chip"]["pr"] == "32px"
     assert lv["wide"]["mask"] in ("none", "")                                       # 데스크톱 줄은 흐리지 않는다
     rail = [h for h, _t, _c in lv["rail"]]
-    assert rail[:2] == ["/issues", "/field"] and ["/field", "2", "mcnt bad"] in lv["rail"]
+    # 「이슈」 뒤 둘째는 대화(이슈 #20544), 셋째가 기술지원이다
+    assert rail[:3] == ["/issues", "/talk", "/field"] and ["/field", "2", "mcnt bad"] in lv["rail"]
     sheet = {h: (t, c) for h, t, c in lv["sheet"]}
     assert sheet.get("/field") == ("2", "mcnt bad"), lv["sheet"]
 
@@ -817,3 +819,56 @@ def test_others_name_the_problems_and_halted_lanes_outside_the_scope():
     assert got[1]["n"] is None and got[1]["red"] == got[0]["red"]
     assert got[2] is None
     assert got[3] == ["BB 문제 2", "AA 문제 1", "dd 문제 1", "AA 줄 정지"]
+
+
+# ── 대화 칸(이슈 #20544 판단 14) ─────────────────────────────────────────────
+
+def test_talk_count_and_fresh_ride_the_reply():
+    """`/talk` 칸의 수와 범위별 수는 다른 칸처럼 읽고, `fresh`(안 본 새 답이 선 범위 키들)는 글 아닌 것을 버리고 읽는다."""
+    ok = json.dumps({"at": 1, "n": {"/talk": 2}, "by": {"/talk": {"aa": 2}}, "fresh": {"/talk": ["aa", 7, "none"], "/issues": ["x"]}})
+    got = _pure(f"P.parse({json.dumps(ok)})")
+    assert got["n"] == {"/talk": 2} and got["by"] == {"/talk": {"aa": 2}} and got["fresh"] == {"/talk": ["aa", "none"]}
+    assert "fresh" not in _pure("""P.parse('{"at": 1, "n": {"/talk": 0}}')""")
+    assert _pure("""P.parse('{"at": 1, "n": {"/talk": 0}, "fresh": {"/talk": "aa"}}')""") == {"at": 1, "n": {"/talk": 0}}
+    assert _pure("P.pathOf('/talk', '')") == "/talk" and _pure("P.pathOf('/wd/talk', '/wd')") == "/talk"
+
+
+def test_fresh_of_follows_the_remembered_scope():
+    held = '{at: 1, n: {"/talk": 0}, fresh: {"/talk": ["aa"]}%s}'
+    assert _pure(f"P.freshOf({held % ''}, '/talk')") is True                       # 전체 — 어느 범위든
+    assert _pure(f"P.freshOf({held % ', s: \"aa\"'}, '/talk')") is True
+    assert _pure(f"P.freshOf({held % ', s: \"bb\"'}, '/talk')") is False         # 다른 저장소의 새 답은 이 메뉴가 말하지 않는다
+    assert _pure("P.freshOf({at: 1, n: {}}, '/talk')") is False
+    assert _pure(f"P.freshOf({held % ''}, '/issues')") is False
+
+
+def test_fresh_survives_a_reply_that_did_not_count_talk_but_not_one_that_did():
+    held = f'{{at: 10, t: {NOW}, n: {{"/talk": 1}}, fresh: {{"/talk": ["aa"]}}}}'
+    assert _pure(f'P.merge({held}, {{at: 11, n: {{"/issues": 2}}}}, {NOW + 1000})')["fresh"] == {"/talk": ["aa"]}
+    assert "fresh" not in _pure(f'P.merge({held}, {{at: 11, n: {{"/talk": 1}}}}, {NOW + 1000})')       # 센 답에 없으면 새 답이 없다
+    assert _pure(f'P.merge({held}, {{at: 11, n: {{"/talk": 1}}, fresh: {{"/talk": ["bb"]}}}}, {NOW + 1000})')["fresh"] == {"/talk": ["bb"]}
+
+
+def test_talk_item_fills_its_icon_and_reads_new_reply_only_off_the_talk_screen():
+    """다른 화면에서는 대화 칸 아이콘이 채워지고(`msr--fill`) 읽는 글 「새 답」이 서며, 수는 그대로다. 대화 화면 안에서는 칠하지 않는다."""
+    rail = "drawer = box([['/issues', 'ditem', '이슈'], ['/talk', 'ditem', '대화'], ['/field', 'ditem', '기술지원']]);"
+    setup = rail + "say = {at: 7, n: {'/issues': 1, '/talk': 3, '/field': 0}, fresh: {'/talk': ['aa']}}; "
+    body = """await run(0);
+var t = drawer.children[1]; t.children.unshift(El('msr', null, 'chat_bubble'));    /* 아이콘은 칸의 첫 자식이다 */
+await M.paint();
+out.on = [t.children[0].className, t.children.map(function(c){ return c.className; })];
+say = {at: 8, n: {'/issues': 1, '/talk': 3, '/field': 0}}; await run(5);
+out.off = [t.children[0].className, t.children.map(function(c){ return c.className; })];
+window.onTalk = true; say = {at: 9, n: {'/issues': 1, '/talk': 3, '/field': 0}, fresh: {'/talk': ['aa']}}; await run(5);
+out.onTalkScreen = t.children[0].className;
+/* 탭 셸 — 레일은 셸 문서에 있어 `#pc` 가 없고, 앞 칸이 /talk 이면 레일 줄이 `on` 이다(web/desk.js rail) */
+window.onTalk = false; t.className = 'ditem on'; say = {at: 10, n: {'/issues': 1, '/talk': 3, '/field': 0}, fresh: {'/talk': ['aa']}}; await run(5);
+out.tabsFront = [t.children[0].className, t.children.map(function(c){ return c.className; })];
+t.className = 'ditem'; await M.paint();
+out.tabsAway = t.children[0].className;"""
+    got = _flow(body, setup=setup)
+    assert got["on"][0] == "msr msr--fill" and "mnew srlive" in got["on"][1] and any(c.startswith("mcnt") for c in got["on"][1])
+    assert got["off"][0] == "msr" and "mnew srlive" not in got["off"][1]
+    assert got["onTalkScreen"] == "msr"
+    assert got["tabsFront"][0] == "msr" and "mnew srlive" not in got["tabsFront"][1]       # 탭 셸에서 /talk 가 앞이면 칠하지 않는다
+    assert got["tabsAway"] == "msr msr--fill"

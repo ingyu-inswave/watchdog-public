@@ -202,6 +202,14 @@ def files_block(files):
             + "\n".join(lines))
 
 
+def images_block(images):
+    """첨부 이미지 목록 — images 는 [(저장 이름, 절대 경로)]. 비면 빈 글."""
+    if not images:
+        return ""
+    return (f"첨부 이미지 {len(images)}장 — Read 도구로 열어 봐라:\n"
+            + "\n".join(f"- {n} → {p}" for n, p in images))
+
+
 def chat_body(iid, mid, text, images, now=None, files=()):
     """소켓·resume 공통 본문(spec 6.3). images·files 는 [(저장 이름, 절대 경로)] — files 는 이미지가 아닌
     첨부다(이슈 #2022).
@@ -210,12 +218,8 @@ def chat_body(iid, mid, text, images, now=None, files=()):
     지나도 사람이 적은 `{wd_…}` 가 글자 그대로 간다(이슈 #1153)."""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
     head = f"[관제소 이슈 #{int(iid)} 대화 {mid} · 사용자가 보냄 · {when}]"
-    img = ""
-    if images:
-        img = (f"첨부 이미지 {len(images)}장 — Read 도구로 열어 봐라:\n"
-               + "\n".join(f"- {n} → {p}" for n, p in images))
     return prompt_pieces.protect("\n\n".join(
-        x for x in (head, NOTE, (text or "").strip(), img, files_block(files)) if x))
+        x for x in (head, NOTE, (text or "").strip(), images_block(images), files_block(files)) if x))
 
 
 def _log_line(who, text, n_img, n_file, tail):
@@ -1929,7 +1933,8 @@ def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, who="내 �
     """내 글 한 줄(시안 `lnMine`) — 글, 첨부(`_attach_html`), 사다리, 보낸 시각. 깨우는 중 초는 행 `created` 부터 센다.
     `who` 는 이름표(대화 면은 보낸 곳을 적는다, #2245). 줄에 글 행의 `sid` 를 `data-sid` 로 단다 — 지문 밖이다.
     `card`(대화 면, #2245 판 3 판단 14)면 그림을 말풍선 폭 그림 칸 하나(`shots_html`, 두 장부터 2열)로 모으고 파일은 그 뒤에 둔다.
-    예약대로 관제소가 보낸 글(`via == "sched"`, 이슈 #20289)은 이름표 아래 「09:00 예약 발송」 표지가 선다(`chatsched_view.via_html`)."""
+    예약대로 관제소가 보낸 글(`via == "sched"`, 이슈 #20289)은 이름표 아래 「09:00 예약 발송」 표지가 선다(`chatsched_view.via_html`).
+    `lad` 가 None 이면 사다리가 없다 — 일반 대화의 첫 글은 발사문에 실려 가 전달 기록이 없다(이슈 #20544)."""
     iid = int(iid)
     fids = [int(fid) for fid in (c.get("fids") or "").split(",") if fid.isdecimal()]
     got = {fid: (files or {}).get(fid) for fid in fids}
@@ -1940,7 +1945,7 @@ def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, who="내 �
     else:
         thumbs = "".join(_attach_html(iid, fid, got[fid]) for fid in fids)
     created = transcript._local_epoch(c.get("created"))
-    base = transcript._epoch(lad.get("base")) if lad.get("base") else None     # R28 — 받음(ms)이 기준, 없으면 created
+    base = transcript._epoch(lad.get("base")) if lad and lad.get("base") else None     # R28 — 받음(ms)이 기준, 없으면 created
     by_recv = base is not None
     if not by_recv:
         base = created
@@ -1948,8 +1953,9 @@ def _mine_html(iid, c, lad, files, *, key, around="", mid_turn=False, who="내 �
     inner = (ui.icon("person") + f'<div><span class="who">{ui.esc(who)}</span>' + chatsched_view.via_html(c)
              + (f'<div class="txt">{ui.esc(c.get("text") or "")}</div>' if c.get("text") else "")
              + (f'<div class="files">{thumbs}</div>' if thumbs else "")
-             + _ladder_html(lad, base, around, mid_turn, by_recv, mid=c.get("mid") or "",
-                            t0=None if created is None else int(created * 1000), relay_n=relay_n) + "</div>"
+             + ("" if lad is None else
+                _ladder_html(lad, base, around, mid_turn, by_recv, mid=c.get("mid") or "",
+                             t0=None if created is None else int(created * 1000), relay_n=relay_n)) + "</div>"
              + f'<time>{ui.esc((c.get("created") or "")[11:19])}</time>')
     return _keyed(key, "div", "ln mine", inner, f' data-sid="{ui.esc(c.get("sid") or "")}"')
 
@@ -2288,6 +2294,7 @@ class LogCtx:
     relay_n: object = None
     sid: str = ""
     sent: object = None
+    first: object = None      # 일반 대화(이슈 #20544) — 발사문 항목 → `Line` 또는 None(None 이면 접힌 「발사 글」 줄)
     by_mid: dict = dataclasses.field(init=False, repr=False)
     by_id: dict = dataclasses.field(init=False, repr=False)
     drawn: set = dataclasses.field(init=False, repr=False)
@@ -2384,6 +2391,8 @@ def turn_lines(tn, tk, ctx):
         elif (t == "prompt" or (t == "other" and e.get("who") in ("human", "peer"))) and wake_acct(e["text"]) is not None:
             k = ctx.row_key(e)
             out.append(Line(_ms(e["ts"]), k, _wake_html(k, e), "evt", None))
+        elif t == "prompt" and ctx.first is not None and (first := ctx.first(e)) is not None:
+            out.append(first)
         elif t == "prompt":
             k = ctx.row_key(e)
             out.append(Line(_ms(e["ts"]), k, _folded_text(k, ctx.prompt_head + " ".join(e["text"].split())[:60] + "…",
@@ -2602,6 +2611,11 @@ def _due_html(row, now):
             '마감까지 <b></b></span>')
 
 
+# 쉬는 일반 대화(이슈 #20544 판단 12) — (아이콘, 첫 낱말, 글). 판정은 `talkview.plain_rest` 가 `nl["rest"]` 로 싣는다
+PLAIN_REST = {"done": ('<i class="mk" aria-hidden="true"></i>', "답을 마침", "글을 보내면 이어진다"),
+              "stop": (ui.icon("stop_circle"), "멈춤", "글을 보내면 이어 간다")}
+
+
 def _now_html(nl):
     """지금 줄 하나(시안 `nowLine`) — `data-kind` 는 지금 줄 종류다(합격 측정이 `.now[data-kind]` 를 잰다). 알림 영역이 아니다 —
     상태가 바뀐 것은 패널 JS 의 숨은 칸(`.sc-live`) 하나가 읽는다(이슈 #20026, 둘이면 같은 낱말을 두 번 읽는다).
@@ -2611,6 +2625,10 @@ def _now_html(nl):
     kind, sub = nl["kind"], nl.get("sub") or ""
     if kind == "limit" or (kind == "gone" and (nl.get("case") is not None or nl.get("limit"))):
         return _limit_now_html(nl)
+    if nl.get("rest"):          # `data-kind` 는 `idle` 이다 — 끝난 세션도 대화 면 CSS 의 「종료됨 지금 줄 숨김」에 안 걸린다
+        ic, label, text = PLAIN_REST[nl["rest"]]
+        return (f'<div class="now" data-kind="idle" data-rest="{nl["rest"]}"><span class="k idle">{ic}{label}</span>'
+                f'<span class="d"><span class="txt">{text}</span></span></div>')
     tone, ic, label = NOW_KIND.get(kind, NOW_KIND["unknown"])
     sec, acts = "", []
     text = NOW_TEXT.get(kind, NOW_TEXT["unknown"])

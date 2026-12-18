@@ -421,7 +421,7 @@ def test_가르기는_값마다_줄이고_누르면_그_값의_이슈가_선다(
     picked = show(tab="split", by="model", pick="sonnet")
     assert f'id="i{b}"' in picked and f'id="i{a}"' not in picked
     assert "이슈 없이 쓴 것 $10" in text(picked) and "합계 $20" in text(picked)
-    assert "거르기 풀기" in picked
+    assert "필터 풀기" in picked
 
 
 def test_목록은_10개이고_50개까지_펼친다(show, u, conn):

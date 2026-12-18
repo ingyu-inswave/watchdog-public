@@ -500,7 +500,35 @@ def test_moving_worktrees_stand_above_the_resting_fold(monkeypatch):
     assert rest == ["done", "none"]
     assert line == "쉬는 워크트리 2 · 미커밋 있는 것 1"
     assert "워크트리 7개 · 움직이는 것 5<" in body
-    assert '<details class="card" data-keep-tab="rest"><summary>' in body, "처음엔 접혀 있고 펼침은 탭이 기억한다"
+    assert '<details class="card" data-wd-fgroup data-keep-tab="rest"><summary>' in body, "처음엔 접혀 있고 펼침은 탭이 기억한다"
+
+
+def test_row_find_text_skips_empty_parts(monkeypatch):
+    """맞출 글은 빈 조각(브랜치 없음·저장소 없음)을 건너뛰어 잇는다 — 공백이 겹치거나 끝에 남지 않는다(이슈 #20485 Minor 7)."""
+    p = _probe("detached-x", 3)
+    p = p._replace(branch="") if hasattr(p, "_replace") else livediff.Probe(**{**p.__dict__, "branch": ""})
+    _top, _rest, _line, body = _index(monkeypatch, [p], [])
+    titles = re.findall(r'data-title="([^"]*)"', body)
+    assert titles and all("  " not in t and t == t.strip() for t in titles), titles
+
+
+def test_index_rows_carry_slug_at(monkeypatch):
+    """필터 칸(이슈 #20485 판단 56·57) — 뿌리 `data-wd-rows`, 행 `data-at=<슬러그>`·맞출 글(슬러그·브랜치·저장소), 이름 링크, 접이도 같은 속성·접이 표지.
+    칸은 폴링이 갈아 끼우는 `#livebody` 밖이고(조각엔 없다), 전체 화면에 서며, 분모는 몸통 안 표지가 알린다."""
+    probes = [_probe("work-a", 9), _probe("rest-a", 1)]
+    _top, _rest, _line, body = _index(monkeypatch, probes, [("work-a", _st("working"))])
+    assert body.count("data-wd-rows") == 1 and 'data-wd-total-n="2"' in body
+    assert body.count('data-at="work-a"') == 1 and body.count('data-at="rest-a"') == 1
+    assert 'data-title="work-a work-a repo"' in body and 'data-title="rest-a rest-a repo"' in body
+    assert body.count("data-wd-name") == 2 and body.count("data-wd-fgroup") == 2, "움직이는 카드와 쉬는 접이가 묶음이다"
+    assert body.index('data-wd-rows') < body.index('data-at="work-a"') < body.index('data-at="rest-a"') < body.index("data-wd-fzero")
+    assert "data-wd-fbox" not in body, "조각에는 칸이 없다 — 칸은 #livebody 밖"
+    page = h("/live", {}, agents={"0": _agent("/w/work-a", id="00000000", sid="", **_st("working"))}).body
+    assert page.index('placeholder="워크트리·브랜치 필터"') < page.index('id="livebody"')
+    assert 'data-unit="워크트리"' in page and 'data-pact="find"' in page and "_wdRowFind" in page
+    assert "wd:regrown" in livediff.LIVE_JS, "조각을 갈아 끼운 뒤 칸이 새 뿌리에 다시 붙는다"
+    q = h("/live", {"q": ["work"]}, agents=None).body
+    assert 'value="work"' in q
 
 
 @pytest.mark.parametrize("state,status,moving", [
@@ -591,7 +619,7 @@ def test_worktree_rows_live_inside_a_card(wt):
     repo, work = wt
     body = h("/live", agents={"a": _agent(str(work))}).body
     assert '<div class="rows">' in body
-    assert '<div class="card"><div class="rows">' in body, \
+    assert '<div class="card" data-wd-fgroup><div class="rows">' in body, \
         "목록이 카드 밖에 있다 — 음수 여백이 본문 밖으로 샌다"
 
 

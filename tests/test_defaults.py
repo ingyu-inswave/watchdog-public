@@ -472,6 +472,23 @@ def test_coerce_spec_works_on_unregistered_spec_and_matches_coerce():
             assert defaults.coerce(sp.key, raw) == defaults.coerce_spec(sp, raw)
 
 
+def test_search_find_keys_are_team_bools_in_search_group():
+    """검색 창에 싣기(이슈 #20485 6-1, 판단 19·38) — 색인이 콘솔에 하나라 사람 칸이 아니고, 카드는 「화면·동작」 바로 뒤다."""
+    for k in ("search.find.settings", "search.find.keys", "search.find.batch"):
+        s = defaults.spec(k)
+        assert (s.kind, s.group, s.scope, s.default, s.validate) == ("bool", "search", "team", "1", defaults._is_one)
+    ids = [g for g, _t in defaults.GROUPS]
+    assert dict(defaults.GROUPS)["search"] == "검색 창에 싣기" and ids.index("search") == ids.index("ui") + 1
+
+
+def test_search_find_list_screens_are_off_by_default():
+    """목록 화면 원천 셋(판 2, 판단 57) — 다른 결과를 밀어내거나 자주 바뀌어 공장값은 끔이다."""
+    for k in ("search.find.todos", "search.find.merge", "search.find.live"):
+        s = defaults.spec(k)
+        assert (s.kind, s.group, s.scope, s.default, s.validate) == ("bool", "search", "team", "0", defaults._is_one)
+    assert tuple(defaults.keys("search"))[-3:] == ("search.find.todos", "search.find.merge", "search.find.live")
+
+
 def test_pace_specs_registered():
     """처리량 단계 두 키(이슈 #20511 판 2, 판단 25·39) — 저장 값·공장값·거절, 자리는 두 상한 밑·계정 여유 기준 위(판단 24)."""
     assert defaults.choices("launch.pace") == ("auto", "stop", "low", "mid", "high")

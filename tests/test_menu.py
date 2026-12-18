@@ -38,11 +38,11 @@ def test_drawer_includes_merge_queue():
 
 
 def test_field_cell_follows_issues():
-    """서브탭 「기술지원」(`/field`, 이슈 #20243 판단 5)은 「이슈」 바로 뒤다 — 단축키 공장 글자는 없다(소문자·숫자가 다 찼다).
+    """서브탭 「기술지원」(`/field`, 이슈 #20243 판단 5)은 「이슈」와 「대화」(이슈 #20544 판단 2) 뒤다 — 단축키 공장 글자는 없다(소문자·숫자가 다 찼다).
     기술지원 화면은 그 칸을 켠다."""
     import fieldstart
-    assert [p for p, _l, _i in ui.SUBNAV["/issues"]][:2] == ["/issues", "/field"]
-    assert ui.SUBNAV["/issues"][1] == ("/field", "기술지원", "support_agent")
+    assert [p for p, _l, _i in ui.SUBNAV["/issues"]][:3] == ["/issues", "/talk", "/field"]
+    assert ui.SUBNAV["/issues"][2] == ("/field", "기술지원", "support_agent")
     assert ui.HOTKEY_DEFAULTS["/field"] == "" and ui.GROUP["/field"] == "/issues"
     assert 'href="/field" aria-current' in ui.subnav("/field")
     src = open(fieldstart.__file__, encoding="utf-8").read()
@@ -218,6 +218,9 @@ def test_fab_quick_action_links():
     assert 'href="/issues#new" data-wd-new' in acts      # 새 이슈 판(#2344 판 3) — 이슈 화면 위에 판이 선다
     assert 'href="/inbox"' in acts
     assert "인박스에 던지기" in acts
+    # 새 대화(이슈 #20544 판단 3) — 새 이슈 바로 옆이고, 링크라 JS 없이도 /talk 로 간다(`#new` 가 글 칸에 커서를 둔다)
+    assert re.search(r'data-wd-new>[^<]*<span class="msr"[^>]*>note_add</span><span class="fabn">새 이슈</span></a>'
+                     r'<a class="fabact" href="/talk#new" data-newtalk><span class="msr"[^>]*>add_comment</span><span class="fabn">새 대화</span></a>', acts)
     assert 'data-ss-open=".topsend"' in acts             # 화면 보내기는 이 화면을 찍는 일이라 주소가 없다(#20110)
     assert '/claude-run' not in html, "전 화면 FAB 가 접힌 화면을 가리킨다"
 

@@ -329,7 +329,7 @@ def test_settings_take_out_summary_advertises_o_not_dot(monkeypatch):
     import settings_page
     monkeypatch.setattr(pcs, "current_board", lambda now=None: _board())
     page = settings_page.render_page("T")
-    lo, hi = page.index('<div class="card" id="sec-pc">'), page.index('id="sec-notify"')
+    lo, hi = page.index('<div class="card" id="sec-pc" '), page.index('id="sec-notify"')
     at = [m.start() for m in re.finditer(r'<details class="rowmenu pmenu"><summary', page)]
     assert at and all(lo < i < hi for i in at), (lo, hi, at)
     assert re.search(r'<summary class="pbtn" aria-haspopup="menu" title="빼 두기 \(o\)">', page[lo:hi])

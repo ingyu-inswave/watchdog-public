@@ -269,3 +269,53 @@ def test_ids_narrow_the_processed_order(proc):
     """처리된 순은 처리 사건 표(`pl`)와 묶여도 `ids` 가 이슈 번호로 건다."""
     conn, a = proc
     assert _ids(tracker.made_rows(conn, ids={a[1], a[3], a[7]}, order="done", today=TODAY)) == [a[3], a[1]]
+
+
+# ── 보낸 때 순(`order="sent"`, 이슈 #20525 판 2) ───────────────────────────────────────────────────────────────
+
+SENT_AT = {1: "2026-12-02T10:00:00", 3: "2026-12-03T12:00:00", 4: "2026-12-03T09:00:00", 7: "2026-12-04T08:00:00"}
+
+
+def _sent(a):
+    return {a[i]: t for i, t in SENT_AT.items()}
+
+
+def test_sent_order_is_last_sent_time_desc_and_only_sent_issues(db):
+    conn, a, _ = db
+    got = tracker.made_rows(conn, order="sent", sent=_sent(a), today=TODAY)
+    assert _ids(got) == [a[7], a[3], a[4], a[1]]
+    r = {x["id"]: x for x in got["rows"]}
+    assert (r[a[3]]["pat"], r[a[3]]["pkind"]) == ("2026-12-03T12:00:00", "sent") and r[a[1]]["reports"] == 1
+    assert got["total"] == 4 and got["days"] == {"2026-12-04": 1, "2026-12-03": 2, "2026-12-02": 1}   # 날은 보낸 날
+    assert "dayev" not in got
+    assert got["chips"]["all"] == 4 and got["chips"]["done"] == 2 and got["chips"]["doing"] == 1
+
+
+def test_sent_order_same_time_breaks_by_id_desc_and_ignores_unknown_ids(db):
+    conn, a, _ = db
+    sent = {a[2]: "2026-12-03T09:00:00", a[5]: "2026-12-03T09:00:00", 99999: "2026-12-05T00:00:00"}
+    assert _ids(tracker.made_rows(conn, order="sent", sent=sent, today=TODAY)) == [a[5], a[2]]
+    assert tracker.made_rows(conn, order="sent", sent={}, today=TODAY)["total"] == 0
+
+
+def test_sent_order_with_state_q_report_frm_and_paging(db):
+    conn, a, _ = db
+    s = _sent(a)
+    assert _ids(tracker.made_rows(conn, order="sent", sent=s, state="done", today=TODAY)) == [a[4], a[1]]
+    assert _ids(tracker.made_rows(conn, order="sent", sent=s, q="대화", today=TODAY)) == [a[3], a[1]]
+    assert _ids(tracker.made_rows(conn, order="sent", sent=s, report=True, today=TODAY)) == [a[4], a[1]]
+    assert _ids(tracker.made_rows(conn, order="sent", sent=s, state="done", q="리포트", today=TODAY)) == [a[4]]
+    assert _ids(tracker.made_rows(conn, order="sent", sent=s, frm="2026-12-03", today=TODAY)) == [a[3], a[4], a[1]]
+    got = tracker.made_rows(conn, order="sent", sent=s, limit=2, today=TODAY)
+    assert _ids(got) == [a[7], a[3]] and got["total"] == 4 and got["remaining"] == 2
+    got = tracker.made_rows(conn, order="sent", sent=s, limit=2, offset=2, today=TODAY)
+    assert _ids(got) == [a[4], a[1]] and got["remaining"] == 0
+    arch = tracker.made_rows(conn, order="sent", sent={a[5]: "2026-12-04T00:00:00", **s}, archived=True, today=TODAY)
+    assert _ids(arch) == [a[5]]                                                # 날짜 바인딩(arch 의 `?`)과 json 차례가 안 얽힌다
+    assert tracker.made_rows(conn, order="sent", sent=s, ids={a[1], a[3]}, today=TODAY)["total"] == 2
+
+
+def test_sent_order_without_sent_reads_as_desc(db):
+    conn, a, _ = db
+    assert _ids(tracker.made_rows(conn, order="sent", today=TODAY)) == _ids(tracker.made_rows(conn, today=TODAY))
+    assert "pat" not in tracker.made_rows(conn, order="sent", today=TODAY)["rows"][0]

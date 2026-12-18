@@ -16,3 +16,10 @@ def test_every_search_icon_is_in_font_and_seen_by_scan():
     for name in searchui.ICONS.values():
         assert name in icon_scan.manifest_names(), name
         assert name in used, name
+
+
+def test_list_rows_use_tune_and_filter_list():
+    """화면 목록 행(이슈 #20485 6-1 판단 33·34) — 설정은 `tune`, 「모두 보기」는 `filter_list`. 표에 든 뜻과 창이 그리는 이름이 같다."""
+    import ui
+    assert searchui.ICONS["set"] == "tune" and searchui.ICONS["filter"] == "filter_list"
+    assert "row.src === 'settings') return 'tune'" in ui.SEARCH_JS

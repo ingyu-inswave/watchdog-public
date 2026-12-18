@@ -254,12 +254,12 @@ def test_toolbar_menu_items():
         ("/delegate", "맡길 거리"), ("/merge", "머지 큐 열기")]     # 맡길 거리는 「지금」 묶음에서 왔다(#20145 판 2 판단 20)
     assert "맡길 거리" in re.search(r'<summary aria-label="더 보기 — 보기"[^>]*>', menu).group(0)    # 툴팁 글에도
     assert "행 읽는 법" in menu and fv.LEGEND in menu and fv.LEGEND_CELLS in menu
-    assert "<kbd>n</kbd> 새 이슈" in menu and "<kbd>f</kbd> 거르기 칸" in menu and "<kbd>j</kbd>" in menu
+    assert "<kbd>n</kbd> 새 이슈" in menu and "<kbd>f</kbd> 필터 칸" in menu and "<kbd>j</kbd>" in menu
     # 키와 행 누르는 법(#2280 판단 88 → 이슈 #20145) — Enter·→·`.`·r, 폰 누름·길게 누름, 데스크톱 누름·점 셋
     legend = menu[menu.index('<div class="wf-legend-b">'):menu.index("</details>")]
     assert re.findall(r"<p>(.*?)</p>", legend) == [
         fv.LEGEND, fv.LEGEND_CELLS,
-        "<kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 거르기 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · <kbd>Enter</kbd> 들어가기 · "
+        "<kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 필터 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · <kbd>Enter</kbd> 들어가기 · "
         "<kbd>→</kbd> 동작 판 · <kbd>.</kbd> 판의 고정 · <kbd>r</kbd> 판의 기록 쓰기",
         fv.LEGEND_TOUCH, fv.LEGEND_DESK]     # 한 번 누름=판(이슈 #20255), 숨은 값·관련 이슈 펼침(이슈 #20284, test_flow_page)
     for v in ("list", "chains", "made"):
@@ -273,9 +273,9 @@ def test_toolbar_filter_field_contract():
     assert 'name=' not in field and "data-wd-find" not in field          # `/` 가 가로채지 않는다(판단 49)
     assert 'value="ab"' in field and 'data-view="list"' in field
     # 공용 칸(`ui.filter_box`, 이슈 #20007 판 3) — 안내 글은 「번호·제목 거르기」 한 문형, 본문 안내는 0건 줄 단추가 맡는다
-    assert 'placeholder="번호·제목 거르기" aria-label="번호·제목 거르기"' in field and 'data-unit="이슈"' in field
+    assert 'placeholder="번호·제목 필터" aria-label="번호·제목 필터"' in field and 'data-unit="이슈"' in field
     assert 'class="fbox" role="search" data-wd-fbox' in h
-    assert ui.icon("filter_list") in h
+    assert re.search(r'data-wd-fbox><button [^>]*class="fbtn"[^>]*data-wd-fmenu', h)    # 칸 맨 앞은 필터 메뉴 단추다(「내 요청」, 이슈 #20525 판 2)
     jump = re.search(r'data-jump="([^"]+)"', field).group(1)
     rx = re.compile(html.unescape(jump), re.I)
     assert rx.search("#12") and rx.search("1.2") and not rx.search("12") and not rx.search("대화")
@@ -359,7 +359,7 @@ def test_keys_f_tries_the_filter_field_first():
 
 def test_flow_js_refresh_carries_the_filter_and_typing_does_not_block_it():
     js = ui.FLOW_JS
-    assert "frag('/issues/flow' + fq())" in js and "window._wfRefresh = function(){ return refreshList(true); };" in js
+    assert "frag('/issues/flow' + fq(q))" in js and "window._wfRefresh = function(q){ return latest(refreshList(true, false, null, q)); };" in js
     busy = js[js.index("function busy(){"):js.index("function dirty(except){")]
     assert "[data-wd-filter]" in busy
 
@@ -371,7 +371,9 @@ def test_issuefind_js_has_no_console_path_literals_and_core_pieces():
     for needle in ("window.wdFilter", "F.mount(inp", "frag=rows", "window._sw.open(null, {q:", "data-drag", "window._wfRefresh",
                    "data-sw-q", "data-wd-total", "api.flush()"):
         assert needle in js, needle
-    assert "history.replaceState(" not in js and "DEBOUNCE" not in js
+    # 주소의 글 `q` 는 모듈이 고친다. 엔진이 주소를 고치는 자리는 「내 요청」 칩(`asked`, 이슈 #20525 판 2) 하나다
+    assert js.count("history.replaceState(") == 1 and "DEBOUNCE" not in js
+    assert "history.replaceState(" in js[js.index("function setAsked("):js.index("function toggle(")]
 
 
 

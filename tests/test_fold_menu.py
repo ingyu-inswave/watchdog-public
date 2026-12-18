@@ -89,7 +89,7 @@ def test_sheet_team_branch_contract():
     # 시트를 여는 세 길 — 「메뉴」 칸, 띠 위로 쓸기(sdStart open), 칸 길게 누르기
     assert "if (t.closest('body > nav .nmenu') && openMenu())" in js
     assert "var html = TEAM ? menuHtml() : (g ? groupHtml(g) : allHtml());" in js
-    assert "if (TEAM) { openMenu(); return; }" in js
+    assert "if (TEAM) { openMenu(href || ''); return; }" in js      # 길게 누른 칸 주소를 싣는다(이슈 #20485 판단 28)
     assert "e.target.closest(TEAM ? 'body > nav a[href],body > nav .nmenu' : 'body > nav a[href]')" in js
     # 켜진 첫 단계 칸 다시 누르기는 가로채지 않는다 — 팀 갈래가 openHere 보다 먼저 돌아간다
     i_team = js.index("if (TEAM) {\n      /* 팀: 켜진 첫 단계 칸을 다시 누르면")

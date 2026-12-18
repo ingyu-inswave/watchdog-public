@@ -198,12 +198,6 @@ def test_snap_prototype_scenes_and_the_close_threshold():
     assert r == ["high", "low", "close", "close", "low", "close", "high", "high", "low"]
 
 
-def test_hold_is_500ms_within_8px():
-    """조수 단추 길게 누르기(판단 28) — 500ms 를 채우고 8px 안에서 움직였을 때만."""
-    assert _pure("[P.hold(650, 0, 0), P.hold(650, 24, 0), P.hold(400, 0, 0), P.hold(500, 6, 5), P.hold(500, 6, 6)]") == \
-        [True, False, False, True, False]
-
-
 def test_history_plan():
     """뒤로 가기(판단 48·49·47 — 이 결정 문서가 정본). 열기는 `{sheet:1}` 한 칸, 높이를 바꿔도 칸을 더 안 쌓는다, ×·끌어 닫기는 그 칸을
     스스로 걷고(`back`) 그 한 번의 popstate 를 무시한다, 뒤로 가기(popstate)는 시트만 닫는다(쪽은 그대로), 고르개는 제 칸 `{pick:1}`,
@@ -254,10 +248,10 @@ def test_history_plan():
     ]
 
 
-def test_phone_button_carries_the_hold_mark_and_phone_top_is_unchanged():
-    """폰 조수 단추는 길게 누르기 표지(`data-sec-hold`)를 단다. 시트 머리의 누르는 것은 시트 안이라 `PHONE_TOP` 표와 상관없다."""
+def test_phone_button_carries_the_slot_mark_and_phone_top_is_unchanged():
+    """폰 조수 단추는 자리 표지(`data-slot` — 길게 누르면 대화와 바뀐다, web/phoneslot.js)를 단다. 시트 머리의 누르는 것은 시트 안이라 `PHONE_TOP` 표와 상관없다."""
     html = ui.sec_html()
-    assert html.startswith('<a class="secbtn" ') and " data-sec-hold" in html and " data-sec " in html
+    assert html.startswith('<a class="secbtn" ') and ' data-slot="secretary"' in html and " data-sec " in html
     assert "secwin" not in repr(ui.PHONE_TOP)
 
 

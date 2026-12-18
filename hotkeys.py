@@ -43,7 +43,7 @@ def screens():
     for gpath, glabel, _ic in ui.NAV:
         items = ui.drawer_items(gpath, glabel, _ic)
         if not items:
-            out.append((gpath, glabel, glabel))
+            out.append((gpath, ui.screen_name(gpath, glabel), glabel))   # 대표 칸 이름은 메뉴 이름, 꼬리 묶음 이름은 공장(이슈 #20485)
             continue
         out.extend((p, label, glabel) for p, label, _i in items)
     return out

@@ -80,6 +80,9 @@ CORE_MODULES = frozenset({
     "pcsnap",                            # 작업본 스냅숏·PC 로 push·sync 묶음(#20228)
     "pcrun",                             # 무거운 실행 보내기 — 고르기·타워 자리·실행 고리(#20228)
     "pc_view",                           # PC 화면의 주소·폼 동작·값 꼴 — 화면은 판 2 뒤 작업(#20228)
+    "plaindiff",                         # 일반 대화의 바뀐 파일, 고치기 시작한 줄, 「이슈로 바꾸기」 확인 판(#20544)
+    "phoneslot",                                         # 폰 하단 끝 단추에 둘 것 — 조수·대화(#20544)
+    "plainchat", "plainlist", "plainpage", "plainpush",   # 일반 대화(「대화」)의 값과 동작, 화면, 폰 알림 — plain_chat 표(#20544)
     "menucount",                         # 메뉴 숫자 셈과 들고 있기·/menu-counts(이슈 #20115)
     "hotkeys", "keys_page", "keyuse", "palette", "jump",
     "keytable",                          # 키 표 하나 — /keys 고정 키·키 자산(겹침·툴팁)의 정본(이슈 #2345 판단 18)
@@ -292,6 +295,7 @@ CORE_MODULES = frozenset({
     # 핵심 — 대화 검색
     "search", "searchq", "talk",
     "textindex", "indexer", "searchstream",   # 본문 색인 질의·색인기·흘려보내기(#1382)
+    "findlist",                          # 검색 창에 싣는 화면 목록 원천·맞춤(#20485 6-1)
     "fileview",                          # 저장소 밖 허용 자리 파일 보기 /f/(#1409)
     "searchrecent",                      # 통합검색 사람별 최근 기록·클릭·보존(#1409)
     "namematch", "hangul",               # 이름 매처·두벌식 자판과 초성(#1409)

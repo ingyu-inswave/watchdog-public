@@ -94,7 +94,7 @@ def test_저장_라운드트립과_주인_판정():
     # = 0" 규칙이 돈다(부분 POST 는 보낸 키만 바꾼다, 아래 부분 POST 절).
     code, _b, loc = settings_page.handle_save(
         _f(token="T", _form="settings", merge_auto="1"))
-    assert (code, loc) == (200, "/settings")
+    assert code == 200 and loc.startswith("/settings?done=") and "bad=" not in loc   # 전체 폼 저장은 쓴 칸 수를 싣는다(이슈 #20485)
     conn = tracker.connect()
     assert tracker.setting_get(conn, "merge.auto", "") == "1"
     # 체크 안 한 박스(overlay)는 폼에 안 실려도 "0" 으로 쓴다 — 안 쓰면
@@ -115,7 +115,7 @@ def test_걷힌_cal_view_폼_값은_저장되지_않는다():
 def test_work_id_라운드트립과_안_보낸_overlay_는_0():
     code, _b, loc = settings_page.handle_save(_f(
         token="T", _form="settings", cal_work_id="work-cal@example.com"))
-    assert (code, loc) == (200, "/settings")
+    assert code == 200 and loc.startswith("/settings?done=") and "bad=" not in loc   # 전체 폼 저장은 쓴 칸 수를 싣는다(이슈 #20485)
     conn = tracker.connect()
     d = defaults.load(conn)
     conn.close()

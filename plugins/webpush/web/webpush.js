@@ -185,7 +185,7 @@
   }
 
   /* ── 사람이 화면을 볼 때 본 때를 서버에 알린다(이슈 #20072 판단 9) — 안 본 할 일을 가르는 기준이다. 10초 안에는 되풀이하지 않는다.
-     대화 화면(`/issues/<n>/talk`)이면 그 이슈 번호를 실어 그 답 카드도 바로 닫는다.
+     대화 화면(`/issues/<n>/talk`, 일반 대화는 `/talk/<n>`)이면 그 이슈 번호를 실어 그 답 카드도 바로 닫는다.
      사람 없이 실린 화면은 본 것이 아니다(`unattended`) — 켜 둔 데스크톱 창이 할 일을 모두 「봤다」로 바꾼다. 그때는 앞으로 올 때나 첫 손길에 보낸다 ── */
   var SEEN_GAP_MS = 10000, lastSeen = 0;
   async function markSeen(){
@@ -193,8 +193,8 @@
     var t = Date.now();
     if (t - lastSeen < SEEN_GAP_MS) return;
     lastSeen = t;
-    var m = /\/issues\/(\d+)\/talk\/?$/.exec((window.location || {}).pathname || '');
-    await post('/webpush/seen', m ? {talk: m[1]} : {});
+    var m = /\/(?:issues\/(\d+)\/talk|talk\/(\d+))\/?$/.exec((window.location || {}).pathname || '');
+    await post('/webpush/seen', m ? {talk: m[1] || m[2]} : {});
   }
 
   /* 사람 없이 실렸나 — 가려진 채 실렸거나, 간격마다 스스로 새로 고치는 화면(`/infra`·`/relay` — `ui.page(refresh=)`)이거나, 스크립트가 스스로 다시 읽은

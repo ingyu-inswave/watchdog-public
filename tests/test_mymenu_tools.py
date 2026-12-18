@@ -148,8 +148,8 @@ def test_drawer_follows_person_order_group_move_and_hide():
     ui.set_tools(_order(**{"/code": ("/issues", 0), "/batch": ("/docs", 0)}), ["/dashboard"])
     seq = _drawer_seq(ui.drawer("/issues"))
     work = seq[seq.index("작업 묶음") + 1:seq.index("기록 묶음")]
-    assert work[:2] == ["/code", "/plan"]       # 첫 단(/issues 와 그 뒤 자동 자리 /field, 이슈 #20243 판단 5)을 뺀 차례 — /code 를 맨 앞으로 옮겼다
-    assert _first_rows(ui.drawer("/issues")) == ["/issues", "/field", "/merge"]
+    assert work[:2] == ["/code", "/plan"]       # 첫 단(/issues 와 그 뒤 자동 자리 /talk·/field, 이슈 #20544·#20243 판단 5)을 뺀 차례 — /code 를 맨 앞으로 옮겼다
+    assert _first_rows(ui.drawer("/issues")) == ["/issues", "/talk", "/field", "/merge"]
     assert "/decisions" in work and "/sessions" in work                       # 고치기 화면 밖 칸(/sessions)도 제 묶음에 남는다
     rec = seq[seq.index("기록 묶음") + 1:seq.index("인박스 묶음")]
     assert rec[0] == "/batch"                                                 # 시스템 → 기록 묶음으로 옮겼다
@@ -166,7 +166,11 @@ def test_drawer_follows_person_order_group_move_and_hide():
     # 「도구 모두」에서 숨긴 기술지원은 「이슈」 뒤 자동 자리에도 안 선다(이슈 #20243 판단 5) — 사람이 숨긴 것을 메뉴가 되살리지 않는다
     ui.set_tools([], ["/field"])
     html = ui.drawer("/issues")
-    assert _first_rows(html) == MINE and "/field" not in _drawer_seq(html)
+    assert _first_rows(html) == [MINE[0], "/talk", *MINE[1:]] and "/field" not in _drawer_seq(html)
+    # 대화(이슈 #20544 판단 2)도 같다 — 숨긴 쪽만 안 서고 기술지원은 그대로 선다
+    ui.set_tools([], ["/talk"])
+    html = ui.drawer("/issues")
+    assert _first_rows(html) == [MINE[0], "/field", *MINE[1:]] and "/talk" not in _drawer_seq(html)
 
 
 def test_new_screen_not_in_order_keeps_its_default_neighbour():

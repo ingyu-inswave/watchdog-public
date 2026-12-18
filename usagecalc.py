@@ -212,9 +212,10 @@ def axes(owners):
 # ── 이슈에 잇기 ─────────────────────────────────────────
 
 def _session_rows(tconn):
-    """bg → 세션 행들(`tracker.issues_of_session` 과 같은 표·차례). 세션마다 물으면 매번 표를 훑어 한 번에 읽는다."""
+    """bg → 세션 행들(`tracker.issues_of_session` 과 같은 표·차례). 세션마다 물으면 매번 표를 훑어 한 번에 읽는다.
+    일반 대화의 세션은 그 대화 번호에 붙는다(`issue_live`)."""
     out = collections.defaultdict(list)
-    for r in tconn.execute("SELECT s.bg_id, s.issue_id, s.origin, s.created, s.launch_by FROM issue_session s JOIN issue_task t ON t.id = s.issue_id"
+    for r in tconn.execute("SELECT s.bg_id, s.issue_id, s.origin, s.created, s.launch_by FROM issue_session s JOIN issue_live t ON t.id = s.issue_id"
                            " WHERE s.bg_id <> '' ORDER BY s.attached_at, s.id"):
         out[r["bg_id"]].append(r)
     return out

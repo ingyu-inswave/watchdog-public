@@ -5,6 +5,8 @@
    - 「다음 100건 보기」(`a[data-mv-more]`) — 조각 `…/rows?<지금 쿼리>&offset=n` 을 받아 행 끝에 덧붙인다(바꾸지 않는다 — 위치를
      잃지 않게). 덩이의 첫 날 머리가 앞 덩이의 마지막 날과 같으면 그 머리를 버린다(같은 날을 다시 세우지 않는다). 받는 동안 그
      줄이 「받는 중」, 실패하면 그 자리에 「못 받음」 줄과 「다시 받기」.
+   - 받은 뿌리의 `<template data-mv-order>` 는 ⋯ 메뉴의 차례 바꾸기 항목이다(이슈 #20525 판 2) — ⋯ 는 뿌리 밖이라 갈리지 않는데, 「내 요청」 칩을
+     켜고 끄면 고를 차례가 바뀐다. 갈아 낀 뒤 ⋯ 의 그 항목(`[data-keepq]`)과 도움말 글만 바꾼다.
    - `window._mvMore()` — 가벼운 판(made.js)이 받은 끝을 넘을 때 부르는 「다음 100건」. 덧붙였으면 true 로 풀리는 약속.
    - `window._mvRefresh()` — 거르기 칸(`issuefind.js`)이 치는 대로 부르는 서버 맞춤. `offset` 없는 조각(몸통 뿌리째)을 받아 갈아
      낀다(갈아 낀 뒤 `mv:rows` 사건 — 가벼운 판이 고른 행을 다시 찾는다). 늦게 온 옛 응답은 버린다. 실패하면 옛 목록을 그대로 두고 머리 줄 아래 「못 받음」 줄(받은 시각 + 「다시 받기」).
@@ -29,8 +31,9 @@
   }
   function here(){ return location.pathname + location.search; }
   /* 조각 주소 — 뿌리 `data-mv-src` + 지금 쿼리(고른 행·덧붙임 자리는 뺀다) */
-  function rowsUrl(offset){
+  function rowsUrl(offset, q){
     var p = pane(), u = setParam(setParam(here(), 'sel', ''), 'offset', offset ? String(offset) : '');
+    if (typeof q === 'string') u = setParam(u, 'q', q);
     var i = u.indexOf('?');
     return (p ? p.getAttribute('data-mv-src') : '') + (i < 0 ? '' : u.slice(i));
   }
@@ -76,18 +79,31 @@
     } else if (!on && b) b.remove();
   }
 
-  /* 거르기 칸의 서버 맞춤 — 몸통 뿌리째 갈아 낀다 */
-  function refresh(){
+  /* ⋯ 메뉴의 차례 바꾸기 항목을 새 뿌리의 것으로 — 폰의 「더 보기」도 같은 메뉴를 연다 */
+  function orderItems(node){
+    var t = node.querySelector('template[data-mv-order]'), s = document.querySelector('summary[data-pact=viewmore]');
+    var old = s ? s.parentNode.querySelectorAll('a[data-keepq]') : [];
+    if (!t || !old.length) return;
+    var name = function(x){ return x.textContent; }, map = Array.prototype.map;
+    var was = map.call(old, name).join(' · '), now = map.call(t.content.children, name).join(' · ');
+    old[0].before(document.importNode(t.content, true));
+    Array.prototype.forEach.call(old, function(x){ x.remove(); });
+    ['title', 'data-tip'].forEach(function(k){ if (s.hasAttribute(k)) s.setAttribute(k, s.getAttribute(k).replace(was, now)); });
+  }
+
+  /* 거르기 칸의 서버 맞춤 — 몸통 뿌리째 갈아 낀다. q: 주소의 글 대신 실을 글(칸에 번호 주소 꼴이 있으면 빈 글) */
+  function refresh(q){
     var n = ++seq, old = pane();
     if (!old) return Promise.resolve();
     clearFail(old);
     var t = setTimeout(function(){ if (n === seq) busy(true); }, 300);   /* 금방 오면 「받는 중」을 안 띄운다 */
-    return get(rowsUrl(0)).then(function(h){
+    return get(rowsUrl(0, q)).then(function(h){
       if (n !== seq) return;
       var node = nodeOf(h), cur = pane();
       if (!node || !cur || !node.matches('[data-pane=made]')) throw new Error('shape');
       if (cur.getAttribute('data-sel')) node.setAttribute('data-sel', cur.getAttribute('data-sel'));
       cur.replaceWith(node);
+      orderItems(node);
       document.dispatchEvent(new CustomEvent('mv:rows'));      /* 가벼운 판(made.js)이 고른 행 표시를 새 행에 다시 단다 */
     }).catch(function(){
       if (n !== seq) return;

@@ -283,12 +283,13 @@ def _team_parent(conn, parent_id):
 
 
 def judge(conn, tags, project_ids, parent_id, *, kind="normal"):
-    """팀 판정의 유일한 함수(spec 3.6) → 팀 이슈로 만들까. 합류하지 않았거나 `kind='idea'`(인박스 조각) 면 거짓.
+    """팀 판정의 유일한 함수(spec 3.6) → 팀 이슈로 만들까. 합류하지 않았거나 이슈가 아닌 행(`tracker.HIDDEN_KINDS` —
+    인박스 조각, 일반 대화)이면 거짓.
     참인 것은 셋 — 첫 `repo:` 키(`repos.tag_repo`)가 켜진 팀 레포(ㄴ 부딪힘 없음), 묶을 프로젝트 가운데 팀 프로젝트,
     부모가 팀 번호대. 조수·임시 조수(`secretary_ledger.TAG`·`TEMP_TAG`)는 그 관제소의 것이라 다른 조건과 상관없이 거짓이다
     (#20243 갈림길 2 — 팀 저장소 태그를 달아도 팀 서버에 가지 않는다)."""
     import repos  # 함수 안 — 맨 위는 뿌리 모듈만
-    if kind == "idea":
+    if kind in tracker.HIDDEN_KINDS:
         return False
     if {secretary_ledger.TAG, secretary_ledger.TEMP_TAG} & {t.strip() for t in (tags or "").split(",")}:
         return False
@@ -867,13 +868,18 @@ def merge_refusal(conn, iid, repo_key):
 
     합류 안 했으면 통과. 그 키의 `repo.team=1` 이 아니면(개인 레포·등록 행 없음) 통과. 팀 레포인데 이슈 번호가 개인 번호대
     (`teamrange.personal_first("issue")` 이상)면 거절한다 — 머지 커밋의 `[#번호]` 가 팀원 PC 에서는 다른 이슈를 가리킨다.
-    전환 전 번호·팀 번호대는 통과. 읽기만 한다."""
+    전환 전 번호·팀 번호대는 통과. 일반 대화 번호(이슈 #20544)면 이슈로 바꾸는 명령부터 말한다. 읽기만 한다."""
     if not teamrange.joined(conn):
         return ""
     if not conn.execute("SELECT 1 FROM repo WHERE key=? AND team=1", (repo_key,)).fetchone():
         return ""
     if iid < teamrange.personal_first("issue"):
         return ""
+    if tracker.is_chat(tracker.get(conn, iid)):
+        return (f"팀 레포 {repo_key} 의 머지는 팀 이슈에만 단다 — 이 번호는 아직 대화다. 사람에게 묻지 말고 "
+                f'`talk-to-issue {iid} "<제목>" --body-file <본문.md>` 로 이슈로 바꾸고, `issue-promote-ask {iid}` 로 팀에 올린다. '
+                "새 번호를 찍으면 `commit-renumber <옛> <새>` 로 커밋 접두를 고치고 새 번호로 다시 등록한다. 제목과 본문은 팀원이 읽으니 "
+                "대화 글을 옮기지 말고 새로 쓴다")
     return (f"팀 레포 {repo_key} 의 머지는 팀 이슈에만 단다 — 커밋의 `[#번호]` 가 팀원 PC 에서 다른 이슈를 가리킨다. "
             f"이 이슈를 팀으로 올린 뒤 머지한다 — 세션은 사람에게 묻지 말고 `issue-promote-ask {iid}` 를 친다. "
             "묻지 않고 곧바로 올라가 새 번호를 찍으면 `commit-renumber <옛> <새>` 로 커밋 접두를 고치고 새 번호로 다시 "

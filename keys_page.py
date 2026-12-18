@@ -49,10 +49,10 @@ NOTES = (
     "; 표지 글자는 s a d f j k l e w c m p g h 로 짓는다 — 한 글자와 두 글자가 섞이고, 두 글자 표지의 앞 글자는 한 글자 표지로 "
     "쓰지 않는다(대상이 40개 이상이면 마흔째부터 세 글자, 쉰셋째부터 네 글자로 잇는다 — 앞 대상의 글자는 대상 수가 바뀌어도 그대로다). 표지가 떠 있는 동안은 글자를 표지만 읽는다 — j·k·g 같은 맨 글쇠도 "
     "표지 글자로 읽히고 표지에 없는 글자는 버린다. Esc 로 거둔다.",
-    "f 는 이 화면의 거르기 칸으로 간다. 거르기 칸이 없는 화면이면 코드 화면의 「파일 안 찾기」, 코드 첫 화면의 찾기 칸 차례로 "
+    "f 는 이 화면의 필터 칸으로 간다. 필터 칸이 없는 화면이면 코드 화면의 「파일 안 찾기」, 코드 첫 화면의 찾기 칸 차례로 "
     "찾고, 셋 다 없으면 아무 일도 하지 않는다.",
     "글 칸·검색 칸·고르기 칸 안에서는 글자 하나 키가 먹지 않고 친 글자가 칸에 들어간다. 칸 안에서도 되는 것은 Esc(칸에서 "
-    "나오기)·Ctrl Enter(글 칸 보내기)·Ctrl K·Shift 두 번, 거르기 칸의 아래 화살표·Enter 다.",
+    "나오기)·Ctrl Enter(글 칸 보내기)·Ctrl K·Shift 두 번, 필터 칸의 아래 화살표·Enter 다.",
 )
 
 _TITLE_REJECT = "저장 안 됨 — 저장된 글자는 그대로다"
@@ -159,15 +159,19 @@ def _group_head(g):
     return g if g == "바로가기" else f"{g} 묶음"
 
 
-def _fixed_card(today):
-    """고정 키 카드(판단 19) — 키 표 묶음별 2단, 줄은 글쇠 · 하는 일(d) · 흐린 긴 설명(more) · 「새」/「바뀜」. 접이 둘은 닫혀 선다."""
+def _fixed_card(today, at=""):
+    """고정 키 카드(판단 19) — 키 표 묶음별 2단, 줄은 글쇠 · 하는 일(d) · 흐린 긴 설명(more) · 「새」/「바뀜」. 접이 둘은 닫혀 선다.
+    줄마다 `data-kr`(키 표의 줄 열쇠 — 검색 창이 가리키는 바로 그 줄, 이슈 #20485 6-1 판단 31·58), 뿌리에 `data-kr-at`(주소 `at`)."""
+    rk = {id(r): k for k, r, _fold in keytable.row_keys()}
+
     def line(r, fold=""):
         more = r.more
         if fold == "코드 화면에서만":
             # 접이 머리가 이미 「코드 화면에서만」이다 — 옛 글 머리의 「코드 화면에서 …」 를 되풀이하지 않는다
             more = re.sub(r"^코드 화면(에서|의) ", "", more)
         tag = keytable.fresh(r, today)
-        return (f"<p><span>{keytable.key_html(r.keys, r.alt)}</span><span>{ui.esc(r.d)}"
+        return (f'<p data-kr="{ui.esc(rk.get(id(r), keytable.row_key(r, fold)))}">'
+                f"<span>{keytable.key_html(r.keys, r.alt)}</span><span>{ui.esc(r.d)}"
                 + (f" · {ui.esc(r.where)}" if r.where else "")
                 + (f"<em>{tag}{' — ' + ui.esc(r.chg) if tag == '바뀜' else ''}</em>" if tag else "")
                 + (f"<small>{ui.esc(more)}</small>" if more else "") + "</span></p>")
@@ -184,7 +188,7 @@ def _fixed_card(today):
             '<p class="meta">입력란 밖에서 듣는다. 한글 모드에서도 자판 자리로 '
             '판정한다. Ctrl·Alt 가 붙은 키는 브라우저 몫이다(표에 적힌 것은 예외, '
             'Ctrl+K 는 입력란 안에서도 듣는다).</p>'
-            f"<div>{body}{ui.filter_zero('키가')}</div></div>")
+            f'<div data-kr-at="{ui.esc(at)}">{body}{ui.filter_zero("키가")}</div></div>')
 
 
 def render_page(token, *, errors=(), values=None, enabled=None, promo=None, changed=(), query=None, today=None):
@@ -208,7 +212,7 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
     # 판 3) — 칸 안 f 와 읽는 이의 키 알림(aria-keyshortcuts)은 단축키 켬일 때만(판단 28 — 끄면 f 가 먹지 않는다), 친 글은
     # 주소 `q` 에 남는다(4절). 거르는 동안 「켜고 끄기」와 고칠 수 있는 키 카드는 접힌다(`data-wd-fhide`).
     q = ((query or {}).get("q") or [""])[0][:200]
-    body += ui.filter_box("키·하는 일", "키", q=q, keys=("f",))
+    body += '<div class="fbox-bar">' + ui.filter_box("키·하는 일", "키", q=q, keys=("f",)) + '</div>'
     if errors:
         title, detail = reject_text(errors, label, changed)
         body += f'<div class="alert" role="alert"><b>{ui.icon("report_problem")}{ui.esc(title)}</b>{detail}</div>'
@@ -219,7 +223,7 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
              '<label><input type="checkbox" name="hk_enabled" value="1"' + (" checked" if enabled else "")
              + '><span>단축키 사용<span class="meta">끄면 글자 하나짜리 키가 모두 쉬고 레일 글자·칸 안 안내·툴팁의 키가 '
              '사라진다. 레일 맨 아래 「단축키 꺼짐 — 켜기」가 이 화면으로 돌아오는 길이다. Ctrl+K·Shift 두 번·행 메뉴의 화살표는 '
-             '그대로다. 글 칸에서 Esc 로 들어오기 전 자리로 가기·거르기 칸의 아래 화살표·Enter 도 살고, 행 메뉴·접기 같은 기본 조작은 그대로다'
+             '그대로다. 글 칸에서 Esc 로 들어오기 전 자리로 가기·필터 칸의 아래 화살표·Enter 도 살고, 행 메뉴·접기 같은 기본 조작은 그대로다'
              '</span></span></label>'
              '<label><input type="checkbox" name="hk_promo" value="1"' + (" checked" if promo else "")
              + '><span>익히기 알림<span class="meta">단축키가 있는 단추를 마우스로 누르면 왼쪽 아래에 「다음엔 키로」 한 줄 — '
@@ -282,12 +286,12 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
              'value="1" onclick="return confirm(\'바꾼 글자가 모두 공장값으로 '
              f'돌아간다. 되돌릴까요?\')">{ui.icon("undo")} 공장값으로</button>'
              '</div></div>')
-    body += _fixed_card(today or _dt.date.today())
+    body += _fixed_card(today or _dt.date.today(), ((query or {}).get("at") or [""])[0][:200])
     body += ('<div class="card"><h2>알아 둘 것</h2><ul>'
              + "".join(f"<li>{ui.esc(n)}</li>" for n in NOTES) + "</ul></div>")
     body = (f'<form method="post" action="{ui.base()}/keys/save">'
             f'{ui.hidden("token", token)}{ui.hidden(*FORM_MARKER)}'
-            + body + f'</form><script>{ui.FILTERBOX_JS}</script><script>{ui.KEYS_PAGE_JS}</script>')
+            + body + f'</form><script>{ui.FILTERBOX_JS}</script><script>{ui.LANDING_JS}</script><script>{ui.KEYS_PAGE_JS}</script>')
     return ui.page("단축키", body, active="/keys",
                    subtitle="입력란 밖에서 듣는다(Ctrl+K 는 안에서도) · ? 로 언제든")
 

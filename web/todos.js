@@ -269,6 +269,9 @@
   function pin(){
     if(!band)return;var top=document.querySelector('.top'),y=0;
     if(top){var p=getComputedStyle(top).position;if(p==='fixed'||p==='sticky')y=Math.round(top.getBoundingClientRect().height);}
+    /* 폰은 필터 칸이 띠 위 전체 폭이다 — 칸 높이만큼 덜 붙어 칸은 밀려나고 갈래 줄만 남는다 */
+    var fb=band.querySelector('.fbox-bar');
+    if(fb&&window.matchMedia&&window.matchMedia('(max-width:1179px) and (pointer:coarse)').matches){var cs=getComputedStyle(fb);y-=Math.round(fb.offsetHeight+(parseFloat(cs.marginTop)||0)+(parseFloat(cs.marginBottom)||0));}
     band.style.top=y?y+'px':'';
   }
   pin();window.addEventListener('resize',pin);

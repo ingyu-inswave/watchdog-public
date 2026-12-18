@@ -83,6 +83,7 @@ function judge(s, lim){
     if (known(s.ended)) o.ds = '끝난 지 ' + sec(still(s) - s.ended);
     return set('끝남', 'rest', '', o.rest);
   }
+  if ((k === 'idle' || k === 'gone') && s.word) return set(s.word, 'rest', '');     // 쉬는 일반 대화(이슈 #20544) — 「답을 마침」·「멈춤」
   if (k === 'idle') return set('쉬는 중', 'rest', '');
   if (k === 'gone') return set('종료됨', 'rest', '');
   var launch = k === 'waking' ? '깨우는 중' : k === 'relay' ? '다음 회차 뜨는 중' : '';
@@ -157,9 +158,9 @@ function judge(s, lim){
 }
 /* 폰 부제 — [첫 낱말(과 거기 붙는 시간), 나머지, 컨텍스트]. 첫 낱말만 굵고 색이 있고, 컨텍스트는 자리가 모자라면 통째로 빠져서 나눠
    준다(판단 20). 상태를 모르는 동안은 번호만 잇는다 */
-function subtitle(o, iid, ctx){
+function subtitle(o, iid, ctx, place){     // place — 일반 대화(이슈 #20544)는 번호 대신 폴더를 말한다
   var blind = o.w === '상태 모름' || o.kind === 'loading';
-  return [join([o.w, o.wt], ' '), join([o.rest, iid ? '#' + iid : '']), blind ? '' : ctx || ''];
+  return [join([o.w, o.wt], ' '), join([o.rest, place || (iid ? '#' + iid : '')]), blind ? '' : ctx || ''];
 }
 /* 점 클래스 — `stand` 는 움직이지 않는 자리(움직임 줄이기, 다른 자리가 움직이는 동안의 머리 점)라 점과 테를 선 채로 둔다 */
 function mkCls(o, stand){

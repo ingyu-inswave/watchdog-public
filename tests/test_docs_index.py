@@ -197,7 +197,7 @@ def test_hub_box_is_the_shared_filter_box(folder):
     html = docs_page.render_index("머지")
     tag = re.search(r'<input type="search" data-wd-filter[^>]*>', html).group(0)
     assert "data-wd-find" in tag and "data-dh-q" in tag and 'data-unit="문서·절"' in tag and 'value="머지"' in tag
-    assert 'placeholder="문서·절 이름 거르기"' in tag and "name=" not in tag
+    assert 'placeholder="문서·절 이름 필터"' in tag and "name=" not in tag
     assert "dh-bar" not in html and "data-dh-clear" not in html and "data-dh-k" not in html
     assert html.index(ui.FILTERBOX_JS) < html.index(ui.DOCS_HUB_JS)
     js = ui.DOCS_HUB_JS

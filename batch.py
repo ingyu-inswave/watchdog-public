@@ -3600,11 +3600,11 @@ def push_waiters(conn):
       올린 뒤 남은 `wait:push` 를 조용히 빼면 재개 의사가 기록 없이 사라진다. 일은 달린 이슈에서 한다.
       **단 자기 머지 기록이 있는 요건은 일감으로 보고 깨운다**(`_req_held`, 이슈 #2225) — 요건 이슈 자신이 판을
       짜고 머지한 경우가 있고, 요건 표시는 풀릴 일이 없어 보류하면 push 마다 보류 줄만 쌓인다.
-    막힌 행마다 `hold_why` 에 사유를 싣는다(`merge_waiters` 와 같은 칸)."""
+    막힌 행마다 `hold_why` 에 사유를 싣는다(`merge_waiters` 와 같은 칸). 일반 대화도 기다리던 push 에 깬다(`issue_live`)."""
     arch, arch_day = tracker.archive_visible()
-    mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+    mine = " AND " + tracker.mine_clause(conn, "issue_live.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM issue_task WHERE state<>'done'" + arch + mine
+        "SELECT * FROM issue_live WHERE state<>'done'" + arch + mine
         + " ORDER BY id", (arch_day,))]
     waiting, held = [], []
     for r in rows:
@@ -3632,7 +3632,7 @@ def slot_waiters(conn):
     분할(크기를 바꾸며 태그는 남긴다)·수동 태그 편집이 두 표식을 비 S·담당
     있는 이슈에 남길 수 있는데, 태그만 보면 그 판정·크기를 기계가 건너뛴다.
     자동 발사 문(`launchgate`)에 막힌 것도 같다 — tick 이 10분마다 다시 보므로
-    로그 없이 뺀다."""
+    로그 없이 뺀다. 일반 대화는 자리를 기다리지 않아 `issue_task` 그대로다."""
     arch, arch_day = tracker.archive_visible()
     mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
@@ -3726,11 +3726,13 @@ def acct_waiters(conn):
     다만 사건이 없는 **팀 이슈**는 뺀다(이슈 #20468) — 맡긴 사건은 `session_event` 라 팀으로 가지 않고 꼬리표만 간다. 그러니
     그 이슈는 같은 담당의 다른 PC 가 맡긴 것이고, 다시 띄우는 것도 그 PC 몫이다. 빼지 않으면 같은 계정으로 붙은 둘째 콘솔이
     그 PC 에 없는 저장소로 띄우려다 거절 줄과 꼬리표 떼고 달기를 팀 서버로 퍼뜨린다(12-16 노트북 시험 관제소의 #2522). 둘 다
-    저장소가 있으면 한 이슈에 세션이 둘 뜬다."""
+    저장소가 있으면 한 이슈에 세션이 둘 뜬다.
+
+    일반 대화도 든다(`issue_live`, 이슈 #20544) — 깨우기가 계정 여유에 막혀 맡겨지면 다시 띄울 길이 여기뿐이다."""
     import teamrange  # 함수 안 — 표준 라이브러리만 싣는다(이 파일의 다른 자리와 같은 꼴)
-    mine = tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+    mine = tracker.mine_clause(conn, "issue_live.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = conn.execute(
-        "SELECT * FROM issue_task WHERE state<>'done' AND is_req=0"
+        "SELECT * FROM issue_live WHERE state<>'done' AND is_req=0"
         f" AND instr(',' || tags || ',', ',{tracker.WAIT_ACCT_TAG},') > 0 AND {mine} ORDER BY id").fetchall()
     out = []
     for r in rows:
@@ -3898,6 +3900,30 @@ def resume_on_acct(now=None):
     return launched, " · ".join(lines)
 
 
+def start_held_chats():
+    """계정 여유를 기다리는 대화(`/talk` 의 「여유가 돌아오면 보내기」, 이슈 #20544)를 여유가 돌아왔으면 띄운다 → 띄운 수. 배치 예외 세 조건:
+    무엇을 띄울지는 코드(`plainchat.start_held` — 사람이 「여유가 돌아오면 보내기」로 맡긴 글, 한 점검에 `HELD_MAX` 개)이고, 화면에서 끄는
+    길은 잡 「판 깨우기」다(꺼졌거나 켜진 스케줄이 없으면 아무것도 안 한다 — 맡긴 글은 그대로 남아 대화 화면이 그렇게 말한다. 「거두기」는 그
+    글 하나를 빼는 길이다). 띄우려 한 대화마다 그 잡에 `batch_run` 한 줄을 남긴다(`_room_wake_run` 과 같은 꼴, 슬롯은 안 태운다) —
+    못 띄운 것도 적는다. 판정과 하나만 띄우기는 `plainchat.start_held` 다."""
+    import plainchat            # 늦은 import — plainchat 이 issues 를 부른다
+    conn = tracker.connect()
+    try:
+        job = tracker.batch_job_by_key(conn, "pan-wake")
+        if job is None or catalog_off(conn, "pan-wake"):
+            return 0
+
+        def mark(iid, res):
+            line = "launched" if res["ok"] else f"launch-failed: {res['fail_kind']}"
+            try:
+                tracker.batch_mark_run(conn, job["id"], None, "", bool(res["ok"]), f"[대화] #{iid} {line}", consume=False)
+            except sqlite3.Error as e:      # 이력 한 줄을 못 남겨도 이미 뜬 세션과 나머지 대화는 그대로 간다
+                print(f"[batch] plain-held 이력 실패: {e}", file=sys.stderr, flush=True)
+        return plainchat.start_held(conn, on_start=mark)
+    finally:
+        conn.close()
+
+
 def _room_wake_run(conn, iid):
     """사람·세션이 건 계정 여유 예약이 떴으면 잡 「판 깨우기」에 `batch_run` 한 줄을 남긴다(`wake_tick` 과 같은 꼴, 슬롯은 안 태운다)."""
     job = tracker.batch_job_by_key(conn, "pan-wake")
@@ -4046,15 +4072,17 @@ def merge_waiters(conn, issue_id, rid=0, *, archived=False):
     ①의 행 가운데 새 세션만 막는 까닭(`launchgate.NEW_ONLY` — 사람이 띄울 판·결정 차단·보관)에 걸린 것은 `live_ok` 가 참이다
     (이슈 #20419) — 새 세션은 안 띄우되 산 세션이 있으면 깨우기 글은 넣는다(`resume_on_merge`). ②의 미완 선행이 함께 남았으면
     거짓이다 — 먼저 깨우고 태그를 떼면 그 선행이 착지할 때 못 깬다. `archived` 를 주면 보관 중인 것도 `live_ok` 인 행만
-    `archived` 표시를 달아 함께 돌려준다 — 산 세션이 없으면 부르는 쪽이 종전대로 조용히 넘긴다."""
+    `archived` 표시를 달아 함께 돌려준다 — 산 세션이 없으면 부르는 쪽이 종전대로 조용히 넘긴다.
+
+    대기자에는 일반 대화도 든다(`issue_live`, 이슈 #20544) — 대화 세션도 `--wait` 를 건다."""
     # 보관 중인 것은 깨우지 않는다(이슈 #712, push 축과 같은 이유). 머지는
     # 발사 시각이 사람 손 밖이라 그 의미가 더 크다 — 바로 아래 `hold` 를
     # 따로 돌려주는 것과 달리, 보관은 **돌아올 날이 이미 정해져 있어** 영구
     # 대기가 아니다. 그래서 조용히 빼도 잃는 것이 없다.
     _arch, _arch_day = tracker.archive_visible()
-    _mine = " AND " + tracker.mine_clause(conn, "issue_task.id")    # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+    _mine = " AND " + tracker.mine_clause(conn, "issue_live.id")    # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM issue_task WHERE state<>'done' AND (parent_id=? OR id IN "
+        "SELECT * FROM issue_live WHERE state<>'done' AND (parent_id=? OR id IN "
         "(SELECT issue_id FROM issue_dep WHERE dep_id=? AND proposed=0))"
         + ("" if archived else _arch) + _mine + " ORDER BY id",
         (issue_id, issue_id) if archived else (issue_id, issue_id, _arch_day))]
@@ -4342,7 +4370,7 @@ def retry_missed_wakes(conn) -> dict:
     새 세션만 막는 까닭에 걸린 대기자(`live_ok`, 이슈 #20419)도 다시 전하되, 산 세션이 없으면 띄우지 않고 기다린다."""
     out = {"delivered": 0, "launched": 0, "failed": 0, "waiting": 0}
     ids = [r["issue_id"] for r in conn.execute(
-        "SELECT DISTINCT e.issue_id FROM session_event e JOIN issue_task t ON t.id=e.issue_id"
+        "SELECT DISTINCT e.issue_id FROM session_event e JOIN issue_live t ON t.id=e.issue_id"
         " WHERE e.kind=? AND t.state<>'done' ORDER BY e.issue_id", (MISSED_WAKE_EV,)).fetchall()]
     for iid in ids:
         m = _missed_wake(conn, iid)
@@ -4678,7 +4706,8 @@ def _resume_self(conn, iid: int, sha: str, branch: str, pan: int, base: str, *, 
         text = f"{SELF_RESUME_TAG} {where} 은 이미 깨웠다 · 다시 띄우지 않음"
         tracker.add_log(conn, iid, text)
         return SELF_RESUME_SKIP, text
-    ledger = bool(pan_ledger.parse_ledger(row["body"] or ""))
+    # 일반 대화(이슈 #20544)의 본문은 사람의 첫 글이다 — 붙여 넣은 장부는 이 대화의 할 일이 아니다
+    ledger = not tracker.is_chat(row) and bool(pan_ledger.parse_ledger(row["body"] or ""))
     awaited, by = _awaited_rid(conn, iid), "event"
     if issues.self_merge_waiting(conn, iid) and _lands_awaited(conn, rid, awaited):
         if tracker.claim_issue_tag(conn, iid, WAIT_MERGE_TAG):
@@ -4784,7 +4813,8 @@ def _wake_booked(conn) -> str:
 def _wake_rows(conn, where, arg=None):
     """닫히지 않은 내 담당 이슈 가운데 `where` 에 맞는 행과 그 판 장부 — 날짜 깨우기(`wake_waiting_pans`)와 조건 깨우기
     (`wake_cond_met`)가 같이 쓰는 행 고르기다. 행은 깨우기 바로 앞에서 다시 읽는다 — 앞 이슈를 띄우는 몇 초 사이에 사람이 날짜를
-    바꿀 수 있다. 팀 이슈는 내 담당만(판 C 3.9)."""
+    바꿀 수 있다. 팀 이슈는 내 담당만(판 C 3.9). 일반 대화는 안 든다 — 예약 창과 `--wait-until` 이 거절해 걸 길이 없고, 첫 글 원문이
+    본문이라 붙여 넣은 남의 판 장부를 제 예약으로 읽게 된다(이슈 #20544)."""
     sql = f"FROM issue_task WHERE state<>'done' AND {where} AND {tracker.mine_clause(conn, 'issue_task.id')}"
     args = () if arg is None else (arg,)
     for r in conn.execute(f"SELECT id {sql} ORDER BY id", args).fetchall():
@@ -5089,10 +5119,10 @@ def notice_failed_merge_waits(conn) -> dict:
     착지하면 종전대로 깬다."""
     import issues     # 지연 import — issues 는 batch 를 모른다(순환 없음)
     res = {"waiters": 0, "requests": 0}
-    mine = tracker.mine_clause(conn, "issue_task.id")
+    mine = tracker.mine_clause(conn, "issue_live.id")     # 일반 대화도 기다린다(`merge_waiters` 와 같은 모집단)
     asked: dict[int, bool] = {}                 # 요청 번호 → 이 실행이 처음 알리나
     fresh: dict[int, tuple[dict, list]] = {}
-    for w in conn.execute("SELECT * FROM issue_task WHERE state<>'done' AND tags LIKE '%wait:merge%' "
+    for w in conn.execute("SELECT * FROM issue_live WHERE state<>'done' AND tags LIKE '%wait:merge%' "
                           f"AND {mine} ORDER BY id").fetchall():
         if WAIT_MERGE_TAG not in (w["tags"] or "").split(",") or issues.self_merge_waiting(conn, w["id"]):
             continue
@@ -5838,7 +5868,17 @@ def _sweep_keep_prune(live_ids):
             pass
 
 
-def sweep_targets(seen, rows, attached=(), keep=(), owned=None, now=None):
+def chat_waiting_ids(rows, chat, perm_sids=()):
+    """일반 대화(이슈 #20544)의 세션 가운데 턴이 끝나 `blocked` 로 남은 것의 id — 순수. 대화는 물음을 대화에서 하므로 물음으로 턴을 마친
+    세션이 `done` 이 아니라 `blocked` 로 쌓인다(하나에 약 390MB). 열린 권한 요청이 있으면(`perm_sids` 는 그 세션 id, `sid` 칸)
+    사람 답을 기다리는 중이라 안 센다. 이슈 세션의 `blocked` 는 여기 안 든다 — 그쪽은 물음이 결정 카드로 서 있다."""
+    chat, perm_sids = set(chat), set(perm_sids)
+    return {a["id"] for a in rows
+            if a.get("kind") == claude_run.BG_KIND and a.get("state") == CLOSED_BLOCKED_STATE
+            and a["id"] in chat and a.get("sid") not in perm_sids}
+
+
+def sweep_targets(seen, rows, attached=(), keep=(), owned=None, now=None, chat=(), perm_sids=()):
     """(이번에 멈출 id 목록, 다음 tick 에 넘길 박제) — 순수.
 
     `seen` 은 `{id: 처음 done 으로 본 ISO 시각}`. 반환하는 박제도 같은 꼴이고,
@@ -5856,9 +5896,12 @@ def sweep_targets(seen, rows, attached=(), keep=(), owned=None, now=None):
 
     `owned` 는 관제소를 경유해 뜬 id 집합(`tracker.owned_bg_ids`). **여기 없는
     세션은 이 박제에 안 싣는다** — 그쪽 시계는 `sweep_quiet_targets` 가 따로 잰다.
-    `None` 은 '전부 우리 것' 이라 읽는다(순수 함수만 따로 시험하는 자리)."""
+    `None` 은 '전부 우리 것' 이라 읽는다(순수 함수만 따로 시험하는 자리).
+
+    `chat` 은 일반 대화의 세션 id(`tracker.chat_bg_ids`)다 — 그 가운데 턴이 끝나 막힌 것(`chat_waiting_ids`)도 같은 유예를 센다.
+    `perm_sids` 는 열린 권한 요청이 있는 세션 id 로, 그 대화는 안 센다(설계서 4.3)."""
     now_dt = _parse_now(now or tracker._now())
-    done = {a["id"] for a in claude_run.finished(rows)}
+    done = {a["id"] for a in claude_run.finished(rows)} | chat_waiting_ids(rows, chat, perm_sids)
     if owned is not None:
         done &= set(owned)
     keep_out, targets = {}, []
@@ -5951,6 +5994,21 @@ def _still_quiet(bg_id, quiet):
         return False
 
 
+def _still_chat_waiting(bg_id):
+    """멈추기 직전에 다시 읽는다(이슈 #20544) — 고른 뒤 앞선 멈춤들(건당 최대 15초)을 지나는 사이 대화가 글을 받아 일하기 시작했거나
+    카드·권한 요청이 섰으면 False. 못 읽어도 False 다 — 산 세션을 끄는 것보다 다음 tick 이 싸다."""
+    try:
+        import permask
+        rows = dispatch.agents()
+        conn = tracker.connect()
+        try:
+            return bg_id in chat_waiting_ids(rows, tracker.chat_bg_ids(conn, [bg_id]), permask.pending_sids(conn))
+        finally:
+            conn.close()
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
 def _still_closed_blocked(bg_id):
     """멈추기 직전에 목록을 다시 읽는다(이슈 #20158 독립 리뷰 Minor) — 고른 뒤 앞선 멈춤들(건당 최대 15초)을 지나는 사이
     사람이 그 기록을 열어 pid 가 섰으면 False. 못 읽어도 False 다 — 산 세션을 끄는 것보다 다음 tick 이 싸다."""
@@ -5958,6 +6016,23 @@ def _still_closed_blocked(bg_id):
         return bg_id in closed_blocked_candidates(dispatch.agents())
     except Exception:                                       # noqa: BLE001
         return False
+
+
+def _sweep_chat_inputs(conn, rows):
+    """(막힌 채 센 일반 대화의 세션 id, 열린 권한 요청이 있는 세션 id) — `sweep_targets` 의 재료(이슈 #20544).
+
+    「열린 요청」은 권한 요청과 질문 카드 모두다(`permask.pending_sids`) — 질문 카드를 올린 대화는 훅이 답을 기다리며 `blocked` 로 서 있고,
+    멈추면 늦게 온 답을 받을 쪽이 없다. 권한 요청을 못 읽으면 대화 몫을 통째로 접는다(빈 집합) — 모르는 채로 답을 기다리는 세션을 끄는 것보다 다음 tick 이 싸다.
+    그 실패가 이슈 세션의 정리까지 막지는 않는다."""
+    candidates = [a["id"] for a in rows if a.get("kind") == claude_run.BG_KIND and a.get("state") == CLOSED_BLOCKED_STATE]
+    if not candidates:
+        return set(), set()
+    try:
+        import permask          # 함수 안 — 알림·화면 모듈을 끌고 온다
+        return tracker.chat_bg_ids(conn, candidates), permask.pending_sids(conn)
+    except Exception as e:                                  # noqa: BLE001
+        print(f"[batch] 대화 세션 정리 재료를 못 읽었다: {type(e).__name__}: {e}", file=sys.stderr)
+        return set(), set()
 
 
 def sweep_finished(now=None):
@@ -5991,6 +6066,7 @@ def sweep_finished(now=None):
             kept = _sweep_kept_ids(conn)
             kept_ever = _sweep_kept_ids(conn, days=None)
             closed = tracker.closed_bg_ids(conn, closed_blocked_candidates(rows))
+            chat, perm_sids = _sweep_chat_inputs(conn, rows)
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
@@ -6005,8 +6081,8 @@ def sweep_finished(now=None):
     prev_free = prev_free if isinstance(prev_free, dict) else {}
     # 살려 둠은 칸과 옛 표식 파일 둘 다다(열린 결정 4 — 옛 파일은 한 판 동안 함께 읽는다).
     marks = _sweep_keep_ids()
-    targets, seen = sweep_targets(prev, rows, attached=attached,
-                                  keep=marks | kept, owned=owned, now=now)
+    targets, seen = sweep_targets(prev, rows, attached=attached, keep=marks | kept, owned=owned, now=now,
+                                  chat=chat, perm_sids=perm_sids)
     stopped, failed = [], []
     # 손으로 띄운 세션은 기본 벌 몫이다(이슈 #20204 설계서 2.3) — 이름 있는 벌은 이 몫을 돌지 않는다. 정상 경로라 실패
     # 줄이 없고, 박제는 그대로 둔다. 기본 벌은 다른 벌 원장에 든 세션을 손 세션 후보에서 뺀다 — 그 원장을 못 읽으면
@@ -6027,11 +6103,14 @@ def sweep_finished(now=None):
                 failed.append(f"세션 등록부 조회 실패 — 직접 띄운 세션은 건너뜀: {e}")
     # 닫힌 이슈의 막힌 기록 — 살려 둠은 창 없이 읽는다(닫힌 이슈의 묵은 회차가 바로 7일 창 밖에 있다).
     closed_targets = sweep_closed_targets(rows, closed, attached=attached, keep=marks | kept_ever)
+    chat_blocked = chat_waiting_ids(rows, chat, perm_sids)       # 멈추기 직전 다시 읽을 몫
     for bg_id in dict.fromkeys(targets + list(quiet) + closed_targets):
         if bg_id in quiet and not _still_quiet(bg_id, quiet[bg_id]):
             continue
         if bg_id in closed_targets and bg_id not in targets and bg_id not in quiet \
                 and not _still_closed_blocked(bg_id):
+            continue
+        if bg_id in chat_blocked and not _still_chat_waiting(bg_id):
             continue
         try:
             ok, out = dispatch.stop_session(bg_id)
@@ -7936,7 +8015,7 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q="", timer
         + f'<p class="meta">{ui.esc(SESSION_RESULT_NOTE)}</p><p class="meta">{ui.esc(SKIP_NOTE)}</p>'
         # 맨 아래 줄은 조각 자리(이슈 #1051). 자리를 밝힌 조각(`batch.place`)은 제 판에 서고, 그 판이 없으면 여기 선다(판단 84).
         + plugin_registry.render_fragments("batch.footer") + rest
-        + f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>'
+        + f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LANDING_JS}</script><script>{ui.LISTFIND_JS}</script>'
           f'<script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script><script>{ui.BATCHTEAM_JS}</script>')
     return ui.page("배치", body, active="/batch",
                    subtitle=f'켜짐 {on} · 지금도 실패 {n["fail"]} · 놓침 {n["miss"]} · 10분마다 확인')
@@ -8486,6 +8565,13 @@ if __name__ == "__main__":
             print(f"[batch] acct-resume: {_summary}", file=sys.stderr, flush=True)
     except Exception as _e:                                 # noqa: BLE001
         print(f"[batch] acct-resume 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 계정 여유를 기다리는 대화(이슈 #20544) — 사람이 앞에서 기다리는 글이라 바로 뒤다.
+        _n = start_held_chats()
+        if _n:
+            print(f"[batch] plain-held: 기다리던 대화 {_n}개를 띄웠다", file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] plain-held 실패: {_e}", file=sys.stderr, flush=True)
     try:
         # 한도 알림 카드의 판 진행(이슈 #20290) — 깨우기 뒤라 깨운 판은 차례 2 로 남는다. 세션 목록 행을 한 번 모은다.
         limit_card(_now_arg)

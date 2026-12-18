@@ -190,6 +190,13 @@ def test_talk_screen_sends_its_issue_number():
     assert _page("/wd/issues/42/talk/x")[3] == [None, None]
 
 
+def test_plain_chat_screen_sends_its_number_too():
+    """대화(이슈 #20544) 화면 `/talk/<번호>` 도 그 대화의 답 카드를 닫는다. 목록 `/talk` 와 다른 길은 아니다."""
+    assert _page("/wd/talk/42")[3] == ["42", "42"]
+    assert _page("/talk/7/")[3] == ["7", "7"]
+    assert _page("/talk")[3] == [None, None] and _page("/wd/talk/42/x")[3] == [None, None]
+
+
 def test_screen_without_token_does_not_post_seen():
     assert _page("/wd/issues", tok=False)[0:3] == [0, 0, 0]
 

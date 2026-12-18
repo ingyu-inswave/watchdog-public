@@ -154,6 +154,7 @@
       for(var i = 0; i < els.length; i++){
         var el = els[i];
         if(el.closest && el.closest('[data-fresh-ignore]'))continue;
+        if(el.hasAttribute && el.hasAttribute('data-wd-filter'))continue;      /* 필터 칸에 친 글은 쓰던 글이 아니다(이슈 #20485) */
         if(F.dirty(el))return true;
       }
     }catch(e){}

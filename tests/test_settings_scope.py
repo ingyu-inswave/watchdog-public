@@ -4,6 +4,7 @@
 import ast
 import os
 import sys
+import re
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -24,15 +25,19 @@ FREE = next(ch for ch in "abcdefhijklmnopqrstuvwxyz0123456789" if ch not in hotk
 # 설정 키 전수 표 — (키, scope). `defaults.SPECS` 와 글자 그대로 같아야 한다(한쪽만 늘면 여기서 선다).
 SCOPES = {
     "merge.auto": "team",
+    "search.find.settings": "team", "search.find.keys": "team", "search.find.batch": "team",   # 검색 창에 싣기(이슈 #20485 6-1)
+    "search.find.todos": "team", "search.find.merge": "team", "search.find.live": "team",
     "launch.mode": "team", "launch.model": "team", "launch.effort": "team", "launch.perm_mode": "team",
     "launch.next_model": "team", "launch.next_effort": "team",          # 회차 성격 갈래(이슈 #20336)
     "launch.resume_model": "team", "launch.resume_effort": "team",
     "launch.impl_effort_cap": "team",                                     # 단계 상한(이슈 #20356)
-    "launch.ctx_max": "team", "launch.skip_perms": "team", "launch.perm_answer": "team", "launch.notify": "team",
+    "launch.ctx_max": "team", "launch.team_auto": "team", "launch.skip_perms": "team", "launch.perm_answer": "team", "launch.notify": "team",
     "launch.spawn_model": "team", "launch.spawn_effort": "team", "launch.spawn_ctx_max": "team",
     "launch.spawn_cap": "team", "launch.queue_cap": "team",
     "launch.pace": "person", "launch.pace_room": "person",            # 처리량 단계·자동 높임 문턱(이슈 #20511 판 2)
     "launch.acct_floor": "team", "launch.team_auto": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
+    "chat.start_dir": "team", "chat.model": "team", "chat.effort": "team",   # 대화(이슈 #20544)
+    "chat.promote_hint": "team", "chat.answer_push": "team", "chat.phone_slot": "person",
     "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339
     "subagent.model_recipient": "team", "subagent.model_uiux": "team", "subagent.model_qa": "team",
     "issue.prio": "team", "issue.kind": "team", "issue.owner": "team", "issue.size": "team",
@@ -161,7 +166,8 @@ def test_save_goes_to_the_setting_table_and_ignores_unknown_keys():
 def test_page_has_no_team_card():
     page = settings_page.render_page("T")
     assert "알림 받는 사람" not in page and "Discord 웹훅" not in page and 'name="notify_route"' not in page
-    assert ">알림</span>" not in page                                          # 그룹 카드째 없다
+    body = re.sub(r'<aside class="drawer".*?</aside>', "", page, flags=re.S)   # 드로어 줄 이름(`span.dlb`, 이슈 #20485)의 「알림」 화면은 카드가 아니다
+    assert ">알림</span>" not in body                                          # 그룹 카드째 없다
 
 
 def test_full_form_writes_every_key_like_before():

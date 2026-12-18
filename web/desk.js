@@ -562,10 +562,11 @@
   function forget(t){ try{ sessionStorage.removeItem(draftKey(t)); }catch(e){} }      /* 칸 번호는 다시 쓰일 수 있다 */
   /* 지금 문서를 걷으면 안 되는 칸인가 — 쓰던 글, 화면 보내기의 hold, 떠남을 막는 화면. 새 칸으로 열기·쉬게 하지 않기·새로 읽기 미루기가 이 판정이다 */
   function writing(t){ return writingBy(t, false); }
-  /* 닫으면 잃는 것이 있는 칸인가 — 쓰던 글, 화면 보내기의 kept, 떠남을 막는 화면. 닫기 확인·「쓰는 중」이 이 판정이다. 쉬는 칸도 잰다 */
-  function losing(t){ return losingBy(t, false); }
-  /* mild — 칸 하나 꼴에서 「떠나면 잃는 글」을 물을 때만 거르기 칸과 GET 폼 입력을 글로 안 센다(`wdPane.plain`). 쉬게 할지(soloRestId)·닫기 확인은 안 쓴다 */
-  function typed(t, mild){ var w=win(t); return !!w&&(mild?WP.typing(w, true):WP.typing(w)); }
+  /* 닫으면 잃는 것이 있는 칸인가 — 쓰던 글, 화면 보내기의 kept, 떠남을 막는 화면. 닫기 확인·「쓰는 중」이 이 판정이다. 쉬는 칸도 잰다.
+     필터 칸에 친 글은 잃을 글이 아니다(이슈 #20485) — writing 은 그대로 센다(필터를 친 칸을 쉬게 하거나 다른 화면으로 갈아 싣지 않는다) */
+  function losing(t){ return losingBy(t, 'filter'); }
+  /* mild — 'filter' 는 필터 칸을, true 는 칸 하나 꼴에서 「떠나면 잃는 글」을 물을 때만 거르기 칸과 GET 폼 입력까지 글로 안 센다(`wdPane.plain`). 쉬게 할지(soloRestId)·닫기 확인은 안 쓴다 */
+  function typed(t, mild){ var w=win(t); return !!w&&WP.typing(w, mild); }
   function writingBy(t, mild){ var n=sendWin(t); return typed(t, mild)||!!(n&&n.hold())||blocks(t); }
   function losingBy(t, mild){ var n=sendWin(t); return typed(t, mild)||(n?n.kept():left(t))||blocks(t); }
   /* 옮기거나 새로 읽으면 사라질 글이 있는 칸인가 — 칸 하나 꼴은 거르기 칸·GET 폼 입력을 빼고 센다(셸 없는 화면도 새로 읽으면 그 글을 묻지 않고 지운다,
@@ -940,14 +941,97 @@
   /* 레일 켜짐 — 앞 칸 열쇠의 메뉴 줄(이슈 한 건은 「이슈」) */
   function rail(){
     var t=tabById(frontId)||(pickAt&&tabById(pickAt.prev)), k=t?(t.key==='issue'?/*app*/'/issues':t.key):'';      /* 빈 칸 동안은 고르기 전 칸 */
-    var as=document.querySelectorAll('aside.drawer a.ditem');
+    var as=document.querySelectorAll('aside.drawer a.ditem'), dr=document.querySelector('aside.drawer'), onEl=null, onP='';
     for(var i=0;i<as.length;i++){
       var p='';
       try{ var x=new URL(as[i].href); p=x.origin===location.origin?rel(x.pathname):''; }catch(e){ p=''; }
       var on=!!k&&p===k;
       as[i].classList.toggle('on',on);
       if(on)as[i].setAttribute('aria-current','page');else as[i].removeAttribute('aria-current');
+      if(on&&!onEl){ onEl=as[i]; onP=p; }
     }
+    if(dr)renSync(dr, onEl, onP);
+    /* 켜진 칸이 바뀌면 메뉴 칸의 새 답 표지도 다시 그린다 — 대화 화면이 앞이면 칠하지 않는다(web/menucnt.js `mark`) */
+    try{ if(window.wdMenuCnt)window.wdMenuCnt.paint(); }catch(e){}
+  }
+  /* 레일 지금 줄 입구(이슈 #20485 판단 29·71) — 서버(`ui._ren`)는 그 쪽의 지금 줄 하나만 `div.ritem`(줄 + `a.dren`)으로 싸 내린다. 이 셸은
+     `.on` 을 칸마다 옮기므로 입구도 따라 옮긴다: 옛 싸개를 풀고, 새 지금 줄 `on`(앱 경로 `p`)이 화면 줄이면 다시 싼다. 화면 줄이 아닌 것은
+     검색·바깥 링크·끝 줄 「내 메뉴 고치기」(`data-edit`)와 고치기 화면 자신이다(서버는 모집단 `factory_names` 로 가른다 — 드로어에 서는
+     줄 가운데 모집단 밖은 이 넷뿐이다). 이름은 줄의 `span.dlb`, 주소는 서버와 같은 `WD_BASE` + 고치기 화면 + `?rename=<경로>` 다. */
+  function renSync(dr, on, p){
+    var old=dr.querySelector('.ritem'), edit=(window.WD_BASE||'')+'/settings/menu';
+    if(old&&on&&old.children[0]===on)return;
+    if(old){
+      var a=old.querySelector('a.ditem');
+      if(a)old.parentNode.insertBefore(a, old);
+      old.parentNode.removeChild(old);
+    }
+    if(!on||!p||/^\/(search|settings\/menu)$/.test(p)||on.target==='_blank'||on.hasAttribute('data-edit'))return;
+    var nm=on.querySelector('.dlb'), say='「'+(nm?nm.textContent.trim():'')+'」 이름 바꾸기';
+    var w=document.createElement('div'), r=document.createElement('a');
+    w.className='ritem'; r.className='dren';
+    r.setAttribute('href', edit+'?rename='+encodeURIComponent(p));
+    r.setAttribute('aria-label', say); r.setAttribute('title', say);
+    r.innerHTML='<span class="msr" aria-hidden="true">edit_note</span>';
+    on.parentNode.insertBefore(w, on); w.appendChild(on); w.appendChild(r);
+  }
+  /* ── 메뉴 고침(이슈 #20485 판 3) — 고치기 화면(`web/mymenu.js`)이 저장하거나 되돌리면 `wd-desk` 채널로 알린다(다른 창의 셸도 받는다). 레일은 이
+     문서 것이라 칸만 다시 열어서는 안 바뀐다. 서버가 그린 메뉴 있는 화면 한 장(`desk=0`)을 받아 레일 줄을 갈고, 같은 문서의 고치기 행에서 이름을
+     읽어 칸 이름 표(`menu`)·탭 이름·열린 화면의 제목을 맞춘다 ── */
+  var menuNo=0;
+  function remenu(){
+    var no=++menuNo;
+    fetch(base()+'/settings/menu?desk=0', {cache:'no-store', credentials:'same-origin'}).then(function(r){ return r.ok?r.text():null; }).then(function(s){
+      if(s===null||no!==menuNo)return;                 /* 잇달아 저장했다 — 마지막 것만 그린다 */
+      var d=new DOMParser().parseFromString(s, 'text/html'), now=d.querySelector('aside.drawer'), dr=document.querySelector('aside.drawer'), lab={};
+      if(!now||!dr)return;
+      Array.prototype.forEach.call(d.querySelectorAll('.mm-row[data-p]'), function(r){ lab[r.getAttribute('data-p')]=r.getAttribute('data-label'); });
+      if(!menuRows(dr, now))menuNames(dr, lab);
+      retitle(lab);
+      rail();draw();
+      if(window.wdMenuCnt)window.wdMenuCnt.paint();      /* 새 줄에 숫자를 다시 단다 */
+    }).catch(function(e){ if(window.console)console.warn('desk menu', e); });
+  }
+  /* 레일 줄(머리 `.dhead` 와 바닥 `.drfeet` 사이)을 새 것으로 간다. 「도구 모두」 단추는 듣개가 달려 있어 지금 것을 둔다. 내 메뉴를 처음 채웠거나
+     다 비워 접힌 꼴이 갈리면(`.dtools` 가 한쪽에만 있다) 문서의 꼴과 자산까지 달라 갈지 않는다 — 이름만 고치고 차례는 다시 열 때 선다 */
+  function menuRows(dr, now){
+    var keep=dr.querySelector('.dtools'), at=now.querySelector('.dtools'), foot=dr.querySelector('.drfeet');
+    if(!foot||!keep!==!at)return false;
+    function mid(x){ return Array.prototype.filter.call(x.children, function(n){ return !n.classList.contains('dhead')&&!n.classList.contains('drfeet'); }); }
+    var a=document.activeElement, h=a&&dr.contains(a)&&!foot.contains(a)?a.getAttribute('href'):null, top=dr.scrollTop;
+    mid(dr).forEach(function(n){ if(n!==keep)dr.removeChild(n); });
+    mid(now).forEach(function(n){ dr.insertBefore(n===at?keep:document.importNode(n, true), foot); });
+    dr.scrollTop=top;
+    if(h)Array.prototype.some.call(dr.querySelectorAll('a.ditem'), function(x){ if(x.getAttribute('href')!==h)return false; x.focus({preventScroll:true}); return true; });
+    return true;
+  }
+  function menuNames(dr, lab){
+    Array.prototype.forEach.call(dr.querySelectorAll('a.ditem'), function(a){
+      var p='', l=a.querySelector('.dlb'), b=a.parentNode.querySelector('.dren');
+      try{ var x=new URL(a.href); p=x.origin===location.origin?rel(x.pathname):''; }catch(e){}
+      if(!l||!lab[p])return;
+      l.textContent=lab[p];l.setAttribute('title', lab[p]);
+      if(b&&b.parentNode===a.parentNode){ b.setAttribute('aria-label', '「'+lab[p]+'」 이름 바꾸기');b.setAttribute('title', '「'+lab[p]+'」 이름 바꾸기'); }
+    });
+  }
+  /* 옛 메뉴 이름을 그대로 쓰던 탭 이름과 화면 제목만 바꾼다 — 화면이 스스로 지은 제목(「결정 3건」)은 둔다(서버 `ui.page` 와 같은 규칙) */
+  function retitle(lab){
+    menu.forEach(function(m){
+      var was=m[1], now=lab[m[0]];
+      if(!now||now===was)return;
+      m[1]=now;
+      tabs.forEach(function(t){
+        if(t.key!==m[0])return;
+        try{
+          var d=win(t)&&win(t).document, h=d&&d.querySelector('.top h1');
+          if(h&&!h.children.length&&squash(h.textContent)===was){
+            h.textContent=now;
+            if(d.title.indexOf(was)===0)d.title=now+d.title.slice(was.length);
+          }
+        }catch(e){}
+        if(t.name===was){ t.name=now; if(t.frame)t.frame.title=now; }
+      });
+    });
   }
   /* 빠른 액션 「화면 보내기」의 글쇠 — `p` 를 제 것으로 쓰는 화면(`.topsend[data-nokey]`)이 앞에 있으면 안 적는다 */
   function sendKey(){
@@ -2112,6 +2196,14 @@
     });
   };
   D.front=function(){ return frontId; };
+  /* 열려 있는 칸을 앞에 세우고 그 칸 창을 돌려준다 — 주소를 안 바꾸고 다시 받지도 않으며 쓰던 글을 건드리지 않는다. 칸이 없거나 쉬는 칸이라 창이 없으면
+     null 이다. `Shift+N`(web/keys.js `newTalk`)이 쓰던 글이 든 /talk 칸으로 갈 때 쓴다 — 링크 규칙(`D.open`)은 쓰던 글 보호로 새 칸을 열기 때문이다 */
+  D.reveal=function(id){
+    var t=tabById(id);
+    if(!t)return null;
+    if(id!==frontId)show(id, 'link');
+    return win(t);
+  };
 
   /* ── 한 창의 칸 모두가 같은 저장소(이슈 #20179 판 6 작업 3, r1 판단 53) — 한 칸이 고르면 다른 산 칸이 따라가고 셸 문서(레일 이름·사외 길 링크·
      메뉴 숫자·표시줄)도 맞춘다. 퍼뜨리기는 두 셸 공용(`wdPane.scopeFollow`)이고 셸은 산 칸 창·칸 수(쉬는 칸 포함 — 고르개 판 바닥 줄)를 건다.
@@ -2742,6 +2834,7 @@
       var m=e&&e.data;
       if(!m||typeof m!=='object')return;
       if(m.base!==base())return;          /* 같은 출처에 접두가 다른 관제소 — 그쪽 따로 창·셸의 글은 받지 않는다(채널 글은 모두 base 를 싣는다) */
+      if(m.type==='menu'){ remenu(); return; }          /* 내 메뉴를 저장했다 — 이 창의 레일도 새 메뉴로 */
       if(m.type==='dock-ask'){ deskCh.postMessage({type:'dock-here', id:shellId, base:base(), seen:document.hasFocus()?Date.now():seenAt}); return; }
       if(m.type==='dock'){
         if(m.id!==shellId||typeof m.url!=='string')return;

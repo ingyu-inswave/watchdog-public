@@ -158,7 +158,7 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
     fab = _fab(html)
     any_ = _sec(fab, "fabany")
     assert any_[:2] == ("어디서나", "어디서나")
-    assert _names(any_[2]) == ["새 이슈", "인박스에 던지기", "화면 보내기", "맨위로"]
+    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로"]
     assert '<p class="fabhint" hidden>누른 채 밀어서 떼도 된다</p>' in fab
     assert "fabhere" not in fab                                         # 절이 비면 서지 않는다
 
@@ -176,7 +176,7 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
         ["", "", "칸5", "칸4", "칸3", "칸2", "칸1", "칸0"]
 
     nav_end = html.index("</nav>")
-    sec = re.search(r'<a class="secbtn" href="/secretary" role="button" data-sec data-sec-hold aria-label="([^"]+)" aria-pressed="false">', html)
+    sec = re.search(r'<a class="secbtn" href="/secretary" role="button" data-sec data-slot="secretary" aria-label="([^"]+)" aria-pressed="false"', html)
     assert sec and sec.group(1) == secretary_ledger.NAME and sec.start() > nav_end   # nav 밖, 하단 줄 오른쪽 끝
     assert ui.icon("room_service") in html[sec.start():html.index("</a>", sec.start())]
     assert "secbtn" not in ui.page("t", "", chrome=False) and "secbtn" not in ui.page("t", "", acts=acts, chrome=False)
@@ -186,7 +186,7 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
 def test_unfolded_console_gets_search_cell(monkeypatch):
     monkeypatch.setattr(ui, "folded", lambda: False)
     cells = _sec(_fab(ui.page("t", "")), "fabany")[2]
-    assert _names(cells) == ["새 이슈", "인박스에 던지기", "화면 보내기", "맨위로", "검색"]
+    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "검색"]
     assert f'<a class="fabact fabsrch" href="/search" data-swopen>{ui.icon("search")}' in cells
     monkeypatch.setattr(ui, "folded", lambda: True)
     assert "fabsrch" not in ui.page("t", "")

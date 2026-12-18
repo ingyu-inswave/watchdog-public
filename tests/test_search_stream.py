@@ -29,7 +29,8 @@ from test_namesrc import corpus  # noqa: F401 — 대역 말뭉치 픽스처(이
 
 CHUNK_KEYS = {"contrib", "gen", "asof", "done", "error", "note", "items"}
 ROW_KEYS = {"kind", "key", "title", "hl", "loc", "tail", "href", "ref", "line", "grade", "gap",
-            "stale", "copies", "when", "mru", "picked", "copies_at", "phrase", "loose", "places", "doc"}
+            "stale", "copies", "when", "mru", "picked", "copies_at", "phrase", "loose", "places", "doc",
+            "src", "srcn"}
 
 
 def _url(q, **kw):
@@ -290,7 +291,7 @@ def test_client_disconnect_sets_the_cancel_event(monkeypatch, tmp_path):
 # ── 접두·범위 ──────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("q,tab,want", [
-    ("Foo", "all", {"jump", "name", "text", "doc", "talk", "session", "code", "branch"}),
+    ("Foo", "all", {"jump", "name", "list", "text", "doc", "talk", "session", "code", "branch"}),
     ("#Foo", "all", {"jump", "name"}),
     # 이슈 #1435 D5: 대문자로 시작하는 `@` 는 화면 이름에 코드 본문(애너테이션)을 더한다 — 본문 색인(`text`)은 안 돈다.
     # 창의 칩은 이 꼴을 전체 탭으로 보낸다(`web/search.js` `prefix()`). 이름 탭으로 오면 이름만이다.
@@ -303,13 +304,13 @@ def test_client_disconnect_sets_the_cancel_event(monkeypatch, tmp_path):
     ("/Foo", "all", {"jump", "name", "branch"}),
     ("?Foo", "all", {"jump", "name", "text"}),
     ("~Foo", "all", {"jump", "talk", "session"}),
-    (">설정", "all", {"jump", "name"}),
+    (">설정", "all", {"jump", "name", "list"}),
     ('"new Foo("', "all", {"jump", "code", "text", "branch"}),
     ("Foo", "rec", {"name", "text"}),
     ("Foo", "body", {"text", "code", "branch"}),
     ("Foo", "name", {"name"}),
     ("Foo", "file", {"name", "branch"}),
-    ("Foo", "act", {"name"}),
+    ("Foo", "act", {"name", "list"}),
     ("Foo", "talk", {"talk", "session"}),
     ("Foo", "doc", {"name", "doc"}),                 # 문서 제목은 이름 색인, 문서·절 행은 문서 기여자(이슈 #2203)
     ("#Foo", "rec", set()),
@@ -414,7 +415,7 @@ def test_contributor_deadlines():
     text·doc·talk 은 30 이었다 — 색인이 자라 사람이 친 말의 28%에서 본문 행이 빠져 100 으로 늘렸다(이슈 #20443)."""
     got = {c.name: c.deadline_ms for c in _REAL_CONTRIBUTORS}       # 넓히기 전 표
     # 2단계(#1409 계획 결정 5): name(20) 이 file(20)·symbol(90) 을 대신한다
-    assert got == {"jump": 50, "name": 20, "text": 100, "doc": 100, "talk": 100, "session": 150, "code": 250,
+    assert got == {"jump": 50, "name": 20, "list": 20, "text": 100, "doc": 100, "talk": 100, "session": 150, "code": 250,
                    "branch": 250}
 
 
@@ -602,7 +603,7 @@ def test_name_contributor_replaces_file_and_symbol(corpus):
     from test_namesrc import build_names
     names = [c.name for c in searchstream.CONTRIBUTORS]
     assert "file" not in names and "symbol" not in names and names[:2] == ["jump", "name"]
-    assert searchstream.FIRST == {"jump", "name", "text", "doc", "talk"}
+    assert searchstream.FIRST == {"jump", "name", "list", "text", "doc", "talk"}
     build_names()
     got = _chunks("StartManagerSpringConfig", cid="c1")
     name = next(ch for ch in got if ch["contrib"] == "name")

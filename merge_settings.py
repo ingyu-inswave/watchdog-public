@@ -284,8 +284,10 @@ def card_html(token, repo, er, name, items, now, refs, *, saved=None, raced=None
             f'<section class="blk blk-when"><div class="bh"><h4>시점</h4></div>{when}</section></article>')
 
 
-def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None, gated=None, job=None):
-    """설정 화면 「머지 큐」 절 전체 — 머리 글, 자동 실행 한 줄, 등록 순 저장소 카드. 읽기만 한다."""
+def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None, gated=None, job=None, head_tail=""):
+    """설정 화면 「머지 큐」 절 전체 — 머리 글, 자동 실행 한 줄, 등록 순 저장소 카드. 읽기만 한다. `head_tail` 은 머리 제목 뒤에 붙는 조각
+    (설정 화면의 「바로 걸림」 꼬리표, 이미 이스케이프한 것 — 이슈 #20485)."""
+    import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 부른다
     now = now or tracker._now()
     conn = tracker.connect()
     try:
@@ -300,8 +302,7 @@ def section_html(token, *, auto_on, auto_href, now=None, saved=None, raced=None,
                                  saved=saved, raced=raced, gated=gated, job=job, live=live) for r, er in pairs)
     else:
         body = f'<p class="meta">등록된 저장소가 없다 — <a href="{ui.base()}/repos">저장소 화면</a>에서 더한다</p>'
-    return ('<section class="mset" id="sec-merge"><div class="mset-head"><h2>머지 큐</h2></div>'
-            '<p class="mset-lead">게이트와 내보내기는 저장소 선언이 정한다 — 바꾸려면 선언을 고쳐 머지한다. '
-            '시점과 켜고 끄기는 여기서 바꾼다.</p>'
+    return (f'<section class="mset" id="sec-merge"><div class="mset-head"><h2>머지 큐</h2>{head_tail}</div>'
+            f'<p class="mset-lead">{settings_page.card_lead("sec-merge")}</p>'
             f'<p class="mset-lead mset-last">머지 큐 자동 실행 <b>{"켬" if auto_on else "끔"}</b> · '
             f'<a href="{ui.esc(auto_href)}">화면·동작 절에서 바꾼다</a></p>{body}</section>')

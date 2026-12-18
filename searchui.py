@@ -13,7 +13,7 @@ ICONS = {
     "search": "search",                  # 입력 앞, 머리 검색 단추
     "close": "close",                    # 창 닫기(데스크톱)
     "back": "arrow_back",                # 창 닫기(폰)
-    "filter": "filter_list",             # 거르기
+    "filter": "filter_list",             # 거르기, 화면 목록 「모두 보기」 행
     "preview": "visibility",             # 미리보기(켬은 FILL 1)
     "file": "description",               # 파일, 본문 줄
     "name": "code",                      # 코드 이름
@@ -25,6 +25,7 @@ ICONS = {
     "talk": "forum",                     # 대화
     "doc": "menu_book",                  # 문서 행·절 행(이슈 #2203 결정 15)
     "act": "arrow_right_alt",            # 관제소 화면(동작)
+    "set": "tune",                       # 화면 목록의 설정 행(이슈 #20485 6-1)
     "url": "open_in_new",                # 붙여 넣은 주소
     "more": "expand_more",               # 더 보기·펼치기
     "recent_query": "history",           # 최근 찾은 말

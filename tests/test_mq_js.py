@@ -396,3 +396,11 @@ def test_mq_pressed_refresh_rides_the_replacing_fetch():
         off = 93000; tickFn(); await flush(); o.after = calls.length;                   // 놓았다 — 다음 틱은 받는다
     """)
     assert o == {"calls": [".", "!"], "held": 2, "r": True, "events": ["mp:swapped"], "observed": "col9", "after": 3}
+
+
+def test_mq_ignores_filtered_rows_and_the_filter_box_in_refresh():
+    """필터가 숨긴 행(`data-wd-fout`)은 j/k·고른 것 패널에 안 닿고, 필터 칸에 치는 글·초점은 30초 갈기를 막지 않는다(이슈 #20485 Minor 1·I1).
+    동작은 브라우저 하네스로 재고(보고서), 여기는 두 줄이 빠지지 않게 문장만 짚는다 — `vis` 와 `editing` 둘뿐이다."""
+    src = ui.MQ_JS
+    assert "!el.closest('[data-wd-fout]')" in src.split("function vis(el)", 1)[1].split("\n", 1)[0]
+    assert "a.closest('[data-wd-fbar]')" in src.split("function editing()", 1)[1].split("function pendN", 1)[0]

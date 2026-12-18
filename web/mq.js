@@ -57,7 +57,7 @@
   function sheetEl(){return document.querySelector('.sheet');}
   function keyOf(el){return el?el.getAttribute('data-mpkeep')||'':'';}
   function goOf(el){return el?el.getAttribute('data-mqlane')||keyOf(el):'';}   /* 이 행을 누르면 고르는 열쇠 */
-  function vis(el){return !el.hidden&&!el.closest('[hidden]')&&el.style.display!=='none';}
+  function vis(el){return !el.hidden&&!el.closest('[hidden]')&&!el.closest('[data-wd-fout]')&&el.style.display!=='none';}   /* 필터가 숨긴 행(web/rowfind.js)도 안 보이는 행이다 */
   function rows(){return [].filter.call(root.querySelectorAll('.mq-col [data-mpkeep]'),function(el){return vis(el)&&!pend[keyOf(el)]});}
   function rowOf(k){
     if(!k)return null;
@@ -128,6 +128,8 @@
   }
   function editing(){
     var a=document.activeElement;
+    /* 필터 칸(이슈 #20485 I1)은 갈아 끼워도 산다(web/fresh.js swapRoot) — 거기 치는 글은 갱신을 안 막고, 한글 조합 중만 미룬다 */
+    if(a&&a.closest&&a.closest('[data-wd-fbar]'))return !!(window.wdFresh&&window.wdFresh.composing&&window.wdFresh.composing());
     return !!(a&&a.matches&&a.matches('input:not([type=checkbox]):not([type=hidden]),textarea,select'));
   }
   function pendN(){return Object.keys(pend).length;}
@@ -222,6 +224,12 @@
     });
     recount();
   }
+  /* 전부 보기 주소의 `at` 이 「전부」 절 밖의 행(손댈 실패·산 요청)이면 여기서 닿는다 — 절 안의 행은 web/rowfind.js 몫이다. 통합검색은
+     상태를 안 가리고 모든 요청을 싣는다(이슈 #20485) */
+  function landAbove(q){
+    var m=/[?&]at=(\d+)(&|$)/.exec(q),r=m&&/[?&]all=1(&|$)/.test(q)&&rowOf('mq'+m[1]);
+    if(r&&window.wdLand&&!r.closest('.mq-sec[data-sec="done"]'))window.wdLand.mark(r);
+  }
   function init(){
     root=document.querySelector('.mq');panel=document.getElementById('mq-panel');
     if(!root||!panel)return;
@@ -230,6 +238,7 @@
     if(hk&&/[?&]all=1(&|$)/.test(sq)&&!/[?&](at|page)=/.test(sq)&&!rowOf('mq'+hk[1])){location.replace(location.pathname+sq+'&at='+hk[1]+location.hash);return;}
     layout();
     fromHash();
+    landAbove(sq);
     window.esqMq.now=function(){return {cf:cfOpen(),pend:pendN(),editing:editing()};};   /* 점검기가 갱신 미룸을 읽는다 */
     window.addEventListener('hashchange',fromHash);
     window.addEventListener('popstate',function(){
@@ -297,6 +306,8 @@
       }else if(mode()==='panel'&&!held)select(pick(model()),'auto');
       place();
     });
+    /* 필터 칸이 전부 보기 목록을 갈았다(web/rowfind.js) — 고른 행 표시만 다시 단다. 판은 그대로 둔다(행이 걸러졌어도 사람이 고른 것이다) */
+    document.addEventListener('wd:refilled',function(){if(cur)mark(cur);});
     /* 둘째 걸음 — 문서 위임(판·시트 모두) */
     document.addEventListener('click',function(e){
       var t=e.target.closest&&e.target.closest('[data-mqcf-go],[data-mqcf-stop]');if(!t)return;

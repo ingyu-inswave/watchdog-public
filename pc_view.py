@@ -487,16 +487,18 @@ def _new_panel(token, rank):
             + _form(token, None, new=True, rank=rank) + "</div>")
 
 
-def settings_card(token, board, now=None, error=""):
+def settings_card(token, board, now=None, error="", head_tail=""):
     """설정 화면 「PC」 카드(`settings_page.render_page` 가 「도메인으로 열기」 뒤에 싣는다). `board` 는 `pcs.current_board` 꼴이고,
-    못 읽었으면 None(`error` 가 까닭 글). 카드는 `<div class="card" id="sec-pc">` 로 시작한다 — 절 이동 칩 시험이 그 꼴만 센다."""
+    못 읽었으면 None(`error` 가 까닭 글). `head_tail` 은 머리 제목 뒤에 붙는 조각(설정 화면의 「바로 걸림」 꼬리표 — 이슈 #20485, 이미
+    이스케이프한 것). 카드는 `<div class="card" id="sec-pc">` 로 시작한다 — 절 이동 칩 시험이 그 꼴만 센다."""
     now = time.time() if now is None else now
-    head = (f'<div class="card" id="sec-pc"><div class="card-head"><span class="card-title">PC</span>'
+    head = (f'<div class="card" id="sec-pc"><div class="card-head"><span class="card-title">PC</span>' + head_tail
             + ('' if board is None else f'<a class="pbtn end" href="#{NEW_ID}">{ui.icon("add")}PC 더하기</a>') + "</div>")
     if board is None:
         return head + f'<p class="meta">못 읽었다: {ui.esc(error or "모름")}</p></div>'
     rank = min(999, max((p["rank"] for p in board), default=0) + 1)
-    lead = ('<p class="pc-lead">무거운 실행과 세션을 나눠 받을 PC. 저장하면 바로 쓴다(위 저장 줄과 따로). '
+    import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 부른다
+    lead = (f'<p class="pc-lead">{settings_page.card_lead("sec-pc")} '
             f'지금 상태는 <a href="{ui.esc(ui.addr(PATH))}">현황 › PC</a>. '
             'ssh 키·토큰은 그 PC 에 사람이 터미널에서 둔다 — 등록 뒤 <code>bin/pc check &lt;이름&gt;</code> 이 칠 명령을 찍는다.</p>')
     if board:

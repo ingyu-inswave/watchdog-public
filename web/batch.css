@@ -211,6 +211,9 @@
   .bt-sec .tilegrid,.bt-more[open]>.tilegrid{display:block;margin:0;background:var(--surface);border-top:1px solid var(--border)}
   .bt-more{border-bottom:1px solid var(--border)}
   .bt{border:0;border-radius:0;background:none}
+  /* 검색 창에서 고른 타일(web/landing.js 착지 표시, 이슈 #20485 6-1) — 위 `background:none` 이 공용 표시 바탕을 덮지 않게, 초점 테두리는 화면 끝에서 잘리니 안으로 */
+  .bt[data-wd-at]{background:var(--sel-bg)}
+  .bt:focus-visible{outline-offset:-2px}
   .bt:not([hidden])~.bt::before{content:"";display:block;margin-left:48px;border-top:1px solid var(--border)}
   .bt>details>summary,.bt>details[open]>summary{min-height:64px;padding:8px 16px;border-radius:0}
   .bt>details>summary:focus-visible,.bt-more>summary:focus-visible{outline-offset:-2px}

@@ -1551,10 +1551,10 @@ def attach_turns(conn, issues, live, today, taken=None):
 
 def _hidden_members(conn, issues, live, today, taken, *, doing):
     """사슬의 표시 이슈 뒤에 숨은 구성원 가운데 제 행으로 설 것(id → 이슈 행, `rows` 의 `member_issues`) — 사슬 갈래가 내 차례인
-    열린 구성원(이슈 #20018)과 받은 요청, `doing` 이면(옛 「지금」 재료) 진행 구성원 전부. 조각과 보관 중인 것은 뺀다."""
+    열린 구성원(이슈 #20018)과 받은 요청, `doing` 이면(옛 「지금」 재료) 진행 구성원 전부. 조각·일반 대화와 보관 중인 것은 뺀다."""
     shown = {i["id"] for i in issues}
     ids = [m["id"] for i in issues for m in _members(i) if m["id"] not in shown and m.get("state") != "done"]
-    got = [r for r in _issue_rows(conn, ids) if r.get("kind") != "idea" and not ((r.get("archived_until") or "") > today)]
+    got = [r for r in _issue_rows(conn, ids) if r.get("kind") not in tracker.HIDDEN_KINDS and not ((r.get("archived_until") or "") > today)]
     attach_turns(conn, got, live, today, taken)
     return {r["id"]: r for r in got
             if r["_turn"]["kind"] in TURN_ME or r["_recv"] or r["_rc"] or (doing and r["state"] == "doing")}

@@ -162,7 +162,7 @@ def _locked(conn, iid, work):
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = tracker.get(conn, iid)
-        if row is None or row["kind"] == "idea":         # 인박스 조각은 이슈가 아니라 깨우기가 안 본다(`issue_task`)
+        if row is None or row["kind"] in tracker.HIDDEN_KINDS:         # 조각·일반 대화는 이슈가 아니라 깨우기가 안 본다(`issue_task`)
             return 404, f"없는 이슈다: #{iid}"
         code, said = work(row)
         if code == 200:

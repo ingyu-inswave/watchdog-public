@@ -27,7 +27,7 @@ def personal(monkeypatch):
 def test_card_on_top_in_zero_slots(personal):
     html = settings_page.render_page("T")
     card = settings_page._my_menu_card()
-    assert card and html.index(card) < html.index('action="/settings/save"')
+    assert card and html.index('id="sec-menu"') < html.index('action="/settings/save"')
     assert f'{ui.icon("edit")} 내 메뉴</span>' in card and "고른 화면이 없다 — 메뉴는 기본 모양이다" in card
     assert '<p class="meta"><a href="/settings/menu">내 메뉴 고치기</a></p>' in card
 

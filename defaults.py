@@ -49,8 +49,10 @@ Spec = namedtuple("Spec", "key group label help kind options default validate sc
 # 그룹 id → 화면 카드 제목. 순서가 곧 화면 순서.
 GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`settings_page._desk_card`, 이슈 #20433)
           ("ui", "화면·동작"),
+          ("search", "검색 창에 싣기"),   # 독자는 `findlist.enabled`(이슈 #20485 6-1)
           ("view", "보기"),
           ("launch", "세션 발사 기본값"),
+          ("chat", "대화"),             # 이슈 없이 여는 대화 `/talk`(이슈 #20544)
           ("subagent", "subagent 모델"),
           ("subctx", "subagent 맥락"),   # 키는 `subagent.*` 지만 카드는 모델(이슈 #20339)과 따로 선다(이슈 #20341)
           ("pcpick", "무거운 실행 고르기"),   # 키는 `pc.*` — 등록 카드 「PC」(`sec-pc`)와 따로 선다(이슈 #20545)
@@ -97,6 +99,12 @@ SESSION_EFFORTS = tuple(v for v, _label in SESSION_EFFORT_OPTIONS)
 INHERIT = "inherit"
 ROUND_MODEL_OPTIONS = ((INHERIT, "물려받기"),) + SESSION_MODEL_OPTIONS
 ROUND_EFFORT_OPTIONS = ((INHERIT, "물려받기"),) + SESSION_EFFORT_OPTIONS
+
+# 새 대화의 모델·effort(이슈 #20544) — 빈 값은 「세션 발사 기본값」(`launch.*`)을 그대로 쓴다. 「-」(CLI 기본)는 두지 않는다:
+# 새 대화 칸에서 고른 값은 이슈 행의 판에 정한 값(`launch_model`·`launch_effort`)에 남는데 그 칸이 「-」를 안 받는다.
+CHAT_SAME = ("", "세션 발사 기본값과 같게")
+CHAT_MODEL_OPTIONS = (CHAT_SAME,) + tuple((v, v) for v in claude_run.MODELS)
+CHAT_EFFORT_OPTIONS = (CHAT_SAME,) + tuple((v, v) for v in claude_run.EFFORT_LEVELS)
 
 # 권한 모드 select(이슈 #197) — 허용 값의 SOT 는 claude_run.PERM_MODES(CLI 계약).
 # '-' = 지정 안 함. plan 은 "이 이슈는 설계까지만" 의 표기이자 강제다 — 세션이
@@ -439,6 +447,28 @@ SPECS = (
     Spec("launch.limit_wake_batch", "launch", "한도로 선 배치 세션",
          "배치가 띄운 세션도 깨울까. 잡이 빼 달라고 한 세션(EdgeSquare push 처럼 사람이 미루는 것)은 어느 쪽이든 깨우지 않는다",
          "select", (("1", "깨운다"), ("0", "깨우지 않는다")), "1", None),
+    # ---- 대화(이슈 #20544) ---- 독자는 `plainchat`. 권한 모드와 컨텍스트 상한은 위 「세션 발사 기본값」을 그대로 잇는다.
+    # 「0」도 참인 글이다 — 켬·끔 둘은 `plainchat.promote_hint`·`answer_push` 로 읽는다.
+    Spec("chat.start_dir", "chat", "새 대화의 폴더",
+         "새 대화 칸이 처음 고르는 폴더. 전체를 보고 있거나 그 저장소를 쓸 수 없으면 마지막에 쓴 폴더, 그것도 없으면 "
+         "「저장소 없음」이다",
+         "select", (("scope", "보고 있는 저장소"), ("last", "마지막에 쓴 폴더"), ("none", "저장소 없음")), "scope", None),
+    Spec("chat.model", "chat", "새 대화의 모델",
+         "대화를 새로 시작할 때의 모델. 새 대화 칸에서 고른 값이 있으면 그것이 이긴다",
+         "select", CHAT_MODEL_OPTIONS, "", None),
+    Spec("chat.effort", "chat", "새 대화의 effort",
+         "대화를 새로 시작할 때의 effort. 새 대화 칸에서 고른 값이 있으면 그것이 이긴다",
+         "select", CHAT_EFFORT_OPTIONS, "", None),
+    Spec("chat.promote_hint", "chat", "코드를 고치기 시작하면 이슈로 바꾸기 권하기",
+         "대화에서 코드를 고치기 시작하거나 일이 커지면 「이슈로 바꾸기」를 한 번 권할지. 권하지 않아도 메뉴에서 바꿀 수 있다",
+         "select", (("1", "권한다"), ("0", "권하지 않는다")), "1", None),
+    Spec("chat.answer_push", "chat", "안 보고 있을 때 온 답의 폰 알림",
+         "보고 있지 않은 대화에 답이 오면 폰으로 알릴지",
+         "select", (("1", "보낸다"), ("0", "보내지 않는다")), "1", None),
+    # 폰 하단 끝 단추의 자리 — 독자는 `phoneslot`(→ `ui.set_phone_slot` 캐시 → `ui.sec_html`). 그 단추를 길게 눌러도 같은 행을 쓴다.
+    Spec("chat.phone_slot", "chat", "폰 하단 오른쪽 끝 단추",
+         "그 단추를 길게 눌러도 바뀐다. 여기에 없는 쪽은 폰 메뉴의 「이슈」 아래에 선다. 데스크톱은 그대로다",
+         "select", (("secretary", "조수"), ("chat", "대화")), "secretary", None, "person"),
     # ---- subagent 모델(이슈 #20339) ---- 독자는 플러그인 훅 `claude-plugin/hooks/subagent-model.py`(관제소 DB 를 읽기 전용으로
     # 읽는다). 호출에 `model` 을 적으면 그 값이 이기고, 훅이 없는 세션은 전역 settings 의 `CLAUDE_CODE_SUBAGENT_MODEL` 과 정의의
     # `model:` 이 같은 값을 준다. 공장값은 결정 20339.2 에서 사람이 고른 값이다.
@@ -606,6 +636,25 @@ SPECS = (
     Spec("stagemap.wall_shift", "stagemap", "전광판 번인 옮김",
          "전광판이 60초마다 화면 전체를 2px 씩 아홉 자리로 옮겨 화면에 자국이 남지 않게 한다",
          "bool", (), "1", _is_one),
+    # ---- 검색 창에 싣기(이슈 #20485 6-1, 판단 19·38) ---- 독자는 `findlist.enabled`. 이름 색인이 콘솔에 하나라 사람 칸이 아니다(판단 36·38)
+    Spec("search.find.settings", "search", "검색 창에 싣기 — 설정 항목",
+         "설정 화면의 칸과 카드를 검색 창에 싣는다. 고르면 설정 화면이 친 낱말로 필터를 건 채 그 칸에 닿는다",
+         "bool", (), "1", _is_one),
+    Spec("search.find.keys", "search", "검색 창에 싣기 — 단축키",
+         "단축키 화면의 키와 하는 일을 싣는다. 「글자 크기」로 찾으면 글자 작게·크게 키(-·=)가 나온다",
+         "bool", (), "1", _is_one),
+    Spec("search.find.batch", "search", "검색 창에 싣기 — 배치",
+         "배치 이름을 싣는다. 고르면 배치 화면이 친 낱말로 필터를 건 채 그 배치에 닿는다",
+         "bool", (), "1", _is_one),
+    Spec("search.find.todos", "search", "검색 창에 싣기 — 할 일",
+         "열린 할 일을 싣는다. 같은 사유 줄이 많아(「메일 발송」 31건) 다른 결과를 밀어낼 수 있다",
+         "bool", (), "0", _is_one),
+    Spec("search.find.merge", "search", "검색 창에 싣기 — 머지 큐 요청",
+         "머지 요청(브랜치·이슈 번호·저장소)을 싣는다. 이슈 행과 겹치는 결과가 는다",
+         "bool", (), "0", _is_one),
+    Spec("search.find.live", "search", "검색 창에 싣기 — 관전 워크트리",
+         "관전 화면의 워크트리 이름을 싣는다. 워크트리가 자주 생기고 지워져 결과가 자주 바뀐다",
+         "bool", (), "0", _is_one),
     # ---- 무거운 실행 고르기(이슈 #20545, 결정 20545.1) ---- 독자는 `pcs.current_board`(→ `pcrun.candidates`)와 `pcs.handle_api`.
     Spec("pc.busy_load", "pcpick", "바쁜 PC 로 볼 부하",
          "5분 부하가 코어 수의 이 % 이상이면 바쁜 PC 다. 무거운 실행(전체 시험 등)은 안 바쁜 PC 로 먼저 가고, "

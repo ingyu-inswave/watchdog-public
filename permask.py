@@ -302,6 +302,16 @@ def waiting(conn, *, now=None):
              "path": perm_path(conn, r["id"]) or session_path(conn, r)[0]} for r, iid in zip(rows, iids)]
 
 
+def pending_sids(conn, *, now=None):
+    """답을 기다리는 행이 하나라도 있는 세션 id 집합 — 권한 요청과 질문 카드(`can_answer=1`) 모두, 맥박과 상관없이 마감 전인 것.
+    정리자(`batch._sweep_chat_inputs`, 이슈 #20544)가 쓴다: 질문 카드를 올린 세션은 훅이 카드를 기다리며 `blocked` 로 서 있는데,
+    그 세션을 멈추면 늦게 온 답을 받을 쪽이 없다. 맥박이 끊긴 권한 요청도 마감까지 세션을 둔다 — 안 멈추는 쪽이 싸다.
+    `open_rows` 는 질문 카드를 빼고 맥박도 보므로 이 용도에 못 쓴다. 세션 id 가 빈 행은 뺀다."""
+    at = now or _now()
+    return {r[0] for r in conn.execute("SELECT DISTINCT session_id FROM perm_ask WHERE state='pending' AND expires_at > ?"
+                                       " AND session_id<>''", (_stamp(at),))}
+
+
 def open_by_sid(conn, *, now=None):
     """세션 id → 그 세션의 열린 권한 요청 행(dict, `get` 과 같은 칸). 한 세션에 여럿이면 가장 오래 기다린 것이다 — 그것에
     답하면 다음 것이 그 자리에 온다. 세션 id 가 빈 행은 뺀다."""

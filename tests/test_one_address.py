@@ -279,7 +279,7 @@ def test_relay_links_gone():
 # ── 설정의 옮기는 차례 ────────────────────────────────────────────────────────────
 
 def _card(page):
-    return re.search(r'<div class="card" id="relay-card">.*?(?=<div class="card")', page, re.S)[0]
+    return re.search(r'<div class="card" id="relay-card"[^>]*>.*?(?=<div class="card")', page, re.S)[0]
 
 
 def test_card_steps_in_the_four_states(dom, srv):

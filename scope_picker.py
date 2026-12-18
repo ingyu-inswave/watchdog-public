@@ -150,8 +150,8 @@ def render(conn, current, *, view=None, keys_on=None, panes=1):
             f'<span class="scp-nm"><b>{ui.esc(name)}</b>{marks}</span>'
             f'<span class="scp-n" aria-label="열린 이슈 {n}건">{n:,}</span><span class="scp-b">{badge}</span></button>')
     head_keys = (f'<span class="scp-hk"><kbd>g</kbd> <kbd>r</kbd> · 숫자 0~{last}</span>' if keys_on else "")
-    filt = (f'<div class="scp-f">{ui.icon("search")}<input type="search" class="scp-q" placeholder="저장소 거르기"'
-            ' aria-label="저장소 거르기" autocomplete="off" spellcheck="false"></div>' if registered >= FILTER_AT else "")
+    filt = (f'<div class="scp-f">{ui.icon("search")}<input type="search" class="scp-q" placeholder="저장소 필터"'
+            ' aria-label="저장소 필터" autocomplete="off" spellcheck="false"></div>' if registered >= FILTER_AT else "")
     unread = _unread(view)
     foot = (f'<p class="scp-ft">{ui.icon("info")}<span>이슈 없는 세션 {unread}건은 작업 폴더를 못 읽어 「전체」에서만 보인다</span></p>'
             if unread else "")

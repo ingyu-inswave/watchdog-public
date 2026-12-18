@@ -25,8 +25,11 @@
   function ic(n){ return n ? '<span class="msr" aria-hidden="true">' + esc(n) + '</span>' : ''; }
   function haptic(ms){ try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
   /* 라벨은 **텍스트 노드만** 모은다 — `textContent` 를 그냥 쓰면 아이콘 span 의
-     ligature 이름(`label`·`event` …)이 라벨 앞에 붙어 나온다. */
+     ligature 이름(`label`·`event` …)이 라벨 앞에 붙어 나온다. 드로어 줄은 이름을 `span.dlb` 가 싼다(이슈 #20485 — 두 줄 접기) —
+     있으면 그 글이 이름이다. */
   function labelOf(el){
+    var l = el.querySelector && el.querySelector('.dlb');
+    if (l) return l.textContent.trim();
     var s = '';
     Array.prototype.forEach.call(el.childNodes, function(n){
       if (n.nodeType === 3) s += n.nodeValue; });
@@ -43,6 +46,8 @@
      때마다 `extHtml` 이 드로어에서 읽는다 — 설정 화면의 「내 링크」 카드가 화면을 새로 열지 않고 그 절만 갈아 끼운다(이슈 #20434). */
   var GROUPS = [], LOOSE = [], INDEX = {}, FIRST = {};
   function isExt(el){ return el.target === '_blank'; }
+  /* 드로어 직계 자식 하나 — 지금 줄은 `div.ritem` 이 줄(`a.ditem`)과 이름 바꾸기 단추(`a.dren`)를 싼다(이슈 #20485 판단 29) — 그 안 줄을 읽는다 */
+  function rowOf(el){ return el.classList && el.classList.contains('ritem') ? el.querySelector('a.ditem') || el : el; }
   function readMenu(){
     var byPath = {};
     GROUPS = []; LOOSE = []; INDEX = {};
@@ -55,6 +60,7 @@
     });
     var cur = null;
     Array.prototype.forEach.call(drawer.children, function(el){
+      el = rowOf(el);
       if (el.classList && el.classList.contains('dsect')) {
         /* `data-g` 없는 절(바로가기)은 그룹이 아니다 — 그 아래 항목은 콘솔 밖 외부 URL 이라
            그룹 칸으로 실으면 안 된다(시트 「바로가기」 절 `extHtml` 이 새 탭 링크로 따로 싣는다). */
@@ -87,6 +93,7 @@
       FIRST[a.getAttribute('href') || ''] = 1; });
     var cur = null;
     Array.prototype.forEach.call(drawer.children, function(el){
+      el = rowOf(el);
       if (el.classList && el.classList.contains('dsect')) {
         var gp = el.getAttribute('data-g') || '';
         cur = gp ? { path: gp, label: labelOf(el), icon: '', items: [] } : null;
@@ -312,7 +319,7 @@
         '<div class="sgrid">' + g.items.map(function(it){
           return '<a class="sgi' + (it.path === here ? ' on' : '') +
             '" href="' + esc(it.path) + '">' + ic(it.icon) +
-            '<span>' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
+            '<span class="sgl">' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
     });
     /* 전 화면은 그룹 바 자리가 비므로 그 자리에 닫기 바를 세운다 — 바닥은
        내용 높이와 무관하게 늘 같은 자리라 엄지가 외운 곳이 안 바뀐다. */
@@ -323,7 +330,7 @@
   /* 팀 메뉴 시트(결정 20·28·51) — 머리 「메뉴」, 「최근」 줄(이슈 #2308 — 머리 바로 아래로 올렸다), 빠른 이동(맡길 거리·검색,
      머리 아이콘 없음), 네 묶음을 한 장에(묶음 머리는 글자만), 「바로가기」 절과 아이디 · 로그아웃 줄(이슈 #2308 리뷰 —
      드로어에만 있던 둘), 바닥은 닫기 줄. 「전 화면」 단추·묶음 바·좌우 쓸기는 없다 — 이 시트가 곧 전 화면이다. */
-  function menuHtml(){
+  function menuHtml(from){
     var here = curPath();
     /* mine: 하단 탭에 안 선 고른 칸 — 앞 넷은 바닥 「내 메뉴」 절, 그 뒤(아홉째부터)는 머리 바로 아래 절(판단 51) */
     var rest = MINE ? PICKS.filter(function(c){ return !FIRST[c.path]; }) : [];
@@ -342,10 +349,10 @@
         '<div class="sgrid">' + g.items.map(function(it){
           return '<a class="sgi' + (it.path === here ? ' on' : '') +
             '" href="' + esc(it.path) + '">' + ic(it.icon) +
-            '<span>' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
+            '<span class="sgl">' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
     });
     out += extHtml(false) + meHtml() + (MINE ? '' : footRows());     /* 내 메뉴 시트는 바닥(mineFoot)에 붙은 줄 위에 선다 */
-    if (MINE) return out + mineFoot(foot, here);
+    if (MINE) return out + mineFoot(foot, here, renHtml(typeof from === 'string' && from ? from : here));
     return out + '<div class="sgbar"><button class="gb" type="button" ' +
       'data-close="1">' + ic('clear') + '닫기</button></div>';
   }
@@ -354,20 +361,30 @@
     return '<div class="sgrid">' + cells.map(function(it){
       return '<a class="sgi' + (it.path === here ? ' on' : '') +
         '" href="' + esc(it.path) + '">' + ic(it.icon) +
-        '<span>' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
+        '<span class="sgl">' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
   }
   /* mine 바닥(판단 51) — 「내 메뉴」 절(다섯째~여덟째, 있을 때만)과 [닫기][내 메뉴 고치기]. 시트 바닥에 붙어(team.css
      `html.mine .sheet .smfoot`) 시트를 열자마자 스크롤 없이 보인다. 단추 줄은 팀 바닥 닫기 줄과 같은 `sgbar` 라
      거기서 아래로 끌어도 닫힌다. [내 메뉴 고치기]의 주소·글·아이콘은 드로어 끝 줄(`EDIT`)에서 읽는다. */
-  function mineFoot(foot, here){
+  function mineFoot(foot, here, ren){
     return '<div class="smfoot">' +
-      (foot.length ? '<div class="ssect">내 메뉴</div>' + mineGrid(foot, here) : '') + footRows() +
+      (foot.length ? '<div class="ssect">내 메뉴 — 다섯째~여덟째</div>' + mineGrid(foot, here) : '') + footRows() + ren +
       '<div class="sgbar smbar"><button class="gb" type="button" data-close="1">' + ic('clear') + '닫기</button>' +
       (EDIT ? '<a class="gb' + (EDIT.path === here ? ' on' : '') + '" href="' + esc(EDIT.path) + '">' +
         ic(EDIT.icon || 'edit') + esc(EDIT.label || '내 메뉴 고치기') + '</a>' : '') +
       '</div></div>';
   }
-  function openMenu(){ return openSheet(menuHtml(), null); }
+  /* 「「이름」 이름 바꾸기」 줄(이슈 #20485 판단 28) — `path` 는 길게 누른 하단 탭 칸 주소, 아니면 지금 화면. 그 주소가 메뉴 화면 칸일 때만
+     선다: 드로어를 읽은 `INDEX` 에 있고 끝 줄(`EDIT`)도 빠른 이동 고정 칸(`LOOSE` — 검색)도 아니다. 고치기 화면의 주소는 끝 줄에서 읽고
+     (이 파일은 화면 경로 글자를 들지 않는다), `?rename=` 값은 칸 주소에서 `WD_BASE` 앞머리를 뗀 앱 경로다. */
+  function renHtml(path){
+    var rec = INDEX[path];
+    if (!rec || !EDIT || rec === EDIT || LOOSE.indexOf(rec) >= 0) return '';
+    var b = window.WD_BASE || '', app = b && path.indexOf(b + '/') === 0 ? path.slice(b.length) : path;
+    return '<a class="sh-ren" href="' + esc(EDIT.path + '?rename=' + encodeURIComponent(app)) + '">' + ic('edit_note') +
+      '<span>「' + esc(rec.label) + '」 이름 바꾸기</span></a>';
+  }
+  function openMenu(from){ return openSheet(menuHtml(from), null); }
 
   /* ── 열고 닫기 ──────────────────────────────────────────────────────── */
   var peek = null;
@@ -751,7 +768,7 @@
          시트를 띄운 그 손짓이 곧바로 그 탭으로 이동해 버린다. */
       armSuppress(); haptic(14);
       /* 팀: 어느 칸을 길게 눌러도 같은 메뉴 시트(결정 19) */
-      if (TEAM) { openMenu(); return; }
+      if (TEAM) { openMenu(href || ''); return; }
       if (!openGroup(href)) openAll();
     }, esqFeel.K.hold), H: esqFeel.hold(a) };
     a.classList.add('pressing');
@@ -1121,7 +1138,7 @@
   });
   /* owned — 남의 끌기 자리(OWNED). 화면 넘기기(web/swipe.js)도 거기서는 시작하지 않는다.
      menu·here — 폰 단계 껍데기(web/stage.js, 이슈 #20200 판 2)가 하단 「메뉴」와 켜진 탭 다시 누름을 맨 칸 문서에 시킨다 */
-  window.esqSheet={open:openDetail,swap:swapDetail,step:stepIn,close:closeSheet,isOpen:isOpen,owned:owned,menu:openMenu,here:openHere};
+  window.esqSheet={reread:readMenu,open:openDetail,swap:swapDetail,step:stepIn,close:closeSheet,isOpen:isOpen,owned:owned,menu:openMenu,here:openHere};
 
   /* ── I5: bfcache 로 돌아오면 메뉴가 열린 채로 온다 ─────────────────────
      시트 항목은 전부 `<a href>` 라 정상 흐름이 「열기 → 항목 탭 → 이동」이고 그

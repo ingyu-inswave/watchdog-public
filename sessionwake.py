@@ -24,6 +24,7 @@ import time
 import claude_run
 import dispatch
 import peersock
+import plainchat
 import sessguard
 import sessionchat
 import tracker
@@ -190,25 +191,28 @@ def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, c
         db = connect()
         size0 = size_of(path)
         t_start = time.time()
-        ok, msg = sessionchat._call_resume(resume, sid, job["body"], job["cwd"])
-        if not ok:
-            fail = WHY_RESUME_FAIL.format(msg=msg)
-        else:
-            t0, seen = clock(), False
-            while True:
-                reg = _registered(registry, sid)
-                if reg or size_of(path) > size0:
-                    seen = bool(reg)
-                    tracker.set_session_chat_state(db, cid, "sent", only_from="waking")
-                    got = True
-                    break
-                st = job_state(sid[:8]) if reg is False else None
-                if st and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start:
-                    fail = WHY_NOT_UP
-                    break
-                if clock() - t0 >= WAKE_CAP_S:
-                    break                       # 행을 그대로 둔다 — 렌더가 일 없는 waking 으로 가른다
-                sleep(WAKE_EVERY_S)
+        # 이슈가 된 대화(이슈 #20544)면 세션이 아직 못 받은 이슈 글을 사람 글 뒤에 붙인다 — 세션이 뜬 것을 본 뒤에만 건넸다고 적는다
+        with plainchat.wake_note(db, job.get("iid")) as (extra, told):
+            ok, msg = sessionchat._call_resume(resume, sid, job["body"] + extra, job["cwd"])
+            if not ok:
+                fail = WHY_RESUME_FAIL.format(msg=msg)
+            else:
+                t0, seen = clock(), False
+                while True:
+                    reg = _registered(registry, sid)
+                    if reg or size_of(path) > size0:
+                        seen = bool(reg)
+                        tracker.set_session_chat_state(db, cid, "sent", only_from="waking")
+                        got = True
+                        told()
+                        break
+                    st = job_state(sid[:8]) if reg is False else None
+                    if st and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start:
+                        fail = WHY_NOT_UP
+                        break
+                    if clock() - t0 >= WAKE_CAP_S:
+                        break                   # 행을 그대로 둔다 — 렌더가 일 없는 waking 으로 가른다
+                    sleep(WAKE_EVERY_S)
         if fail:
             tracker.set_session_chat_state(db, cid, "failed", reason=fail, only_from="waking")
         on_done = job.get("on_done")

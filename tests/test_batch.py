@@ -1608,14 +1608,14 @@ def test_batch_page_has_a_filter_box_tile_names_and_folds_the_rest(tmp_path, mon
     assert code == 200
     body = html[html.index('<div class="fbox-bar">'):]
     inp = re.search(r"<input [^>]*data-wd-filter[^>]*>", body).group(0)
-    assert 'value="&lt;가&gt;"' in inp and 'data-unit="배치"' in inp and 'placeholder="배치 이름 거르기"' in inp
+    assert 'value="&lt;가&gt;"' in inp and 'data-unit="배치"' in inp and 'placeholder="배치 이름 필터"' in inp
     assert 'data-wd-lst="[data-wd-tiles]"' in inp
     assert 'data-title="가 &lt;&quot;잡&quot;&gt;"' in body and 'data-title="나잡"' in body
     assert body.count('<span class="bt-name" data-wd-name ') == 2
-    # 차례: 칸 → 묶음 뿌리 → 0건 줄 → 접는 절(새 잡 카드·설명 줄) → 공용 모듈 → 화면 엔진
+    # 차례: 칸 → 묶음 뿌리 → 0건 줄 → 접는 절(새 잡 카드·설명 줄) → 공용 모듈 → 착지 모듈 → 화면 엔진
     marks = ['<div data-wd-tiles>', '<div class="fbox-zero" data-wd-fzero data-subj="배치가" hidden>',
              '<div data-wd-fhide><details class="card"><summary>새 잡 만들기', batch.SESSION_RESULT_NOTE,
-             f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>']
+             f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LANDING_JS}</script><script>{ui.LISTFIND_JS}</script>']
     at = [body.index(m) for m in marks]
     assert at == sorted(at), at
     assert 'value=""' in re.search(r"<input [^>]*data-wd-filter[^>]*>", batch.render_page("t", now=THU)).group(0)

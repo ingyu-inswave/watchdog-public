@@ -452,6 +452,43 @@ def test_site_env_is_resolved_or_keeps_it_off_the_pcs(repo):
     assert _go(w, repo, "session", site=site)[0] == 0
     assert sent[0]["env"] == {"WD_NAMES": "acme,demo"} and sent[0]["deadline_s"] == 7200
 
+def _env_site(table):
+    return lambda k, d=None: table if k == "pcrun.env" else d
+
+def _env_toml(repo, extra=""):
+    toml = repo / ".watchdog" / "repo.toml"
+    toml.write_text(toml.read_text() + 'env = { WD_NAMES = "site:names", WD_HOME = "site:home" }\n' + extra)
+
+def test_a_pc_table_overrides_only_its_own_values(repo):
+    _env_toml(repo)
+    site = _env_site({"names": "base", "home": "/h", "pc-b": {"names": "own"}})
+    for pc, want in (("pc-b", "own"), ("pc-c", "base")):
+        w = World([_pc(pc)])
+        sent = _submits(w)
+        assert _go(w, repo, "session", site=site)[0] == 0
+        assert sent[0]["env"] == {"WD_NAMES": want, "WD_HOME": "/h"}
+
+@pytest.mark.parametrize("priority", ["merge", "batch", "session"])
+@pytest.mark.parametrize("table", [{"home": "/h", "pc-c": {"names": "own"}},                            # 한 대에만 있는 값
+                                   {"home": "/h", "names": "own", "pc-b": {"names": ""}}])                 # 앞 PC 가 비운 값
+def test_a_pc_without_the_value_is_skipped_for_the_next(repo, priority, table):
+    _env_toml(repo)
+    site = _env_site(table)
+    w = World([_pc("pc-b"), _pc("pc-c", rank=2)])
+    sent = _submits(w)
+    rc, out = _go(w, repo, priority, site=site)
+    assert rc == 0 and [(s["pc_name"], s["env"]["WD_NAMES"]) for s in sent] == [("pc-c", "own")]
+    assert not [c for c in w.calls if c[0] == "ssh" and c[1] == "pc-b"]      # 값이 없는 PC 는 부르지도 않는다
+    assert "PC-RUN pc-b 에는 안 보낸다 — 사이트 설정 [pcrun.env.pc-b] 에 쓸 값이 없다: names" in out
+
+def test_an_emptied_value_keeps_the_kind_off_that_pc(repo):
+    _env_toml(repo)
+    site = _env_site({"names": "base", "home": "/h", "pc-b": {"home": ""}})
+    w = World([_pc("pc-b")])
+    sent = _submits(w)
+    rc, out = _go(w, repo, "merge", site=site)
+    assert rc == 69 and not sent and "PC 자리 없음" in out and "pc-b 에는 안 보낸다" in out and "쓸 값이 없다: home" in out
+
 def test_sync_present_is_checked_and_a_vanished_path_skips_the_pc(repo, tmp_path):
     toml = repo / ".watchdog" / "repo.toml"
     toml.write_text(toml.read_text() + 'sync = ["names"]\nenv = { WD_NAMES = "sync:names" }\n')

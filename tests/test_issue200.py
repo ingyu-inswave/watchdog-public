@@ -439,7 +439,8 @@ def test_propose_card_renders_only_when_hint_and_no_owner():
     assert '>직접 처리</button>' in html
 
     # 세션 카드 위 — 제안 카드가 세션 카드보다 앞선다.
-    assert html.index("Claude 제안") < html.index("세션</span>")
+    body = html[html.index("</aside>"):]                                  # 드로어 줄 이름(`span.dlb`, 이슈 #20485)의 「세션」 화면은 카드가 아니다
+    assert body.index("Claude 제안") < body.index("세션</span>")
 
     conn = tracker.connect()
     tracker.update(conn, iid, owner="claude")

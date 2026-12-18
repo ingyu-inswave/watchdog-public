@@ -126,12 +126,13 @@ def test_new_and_changed_rows():
         (";",), ("Home", "End"), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",),
         ("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",), ("a",), ("i",), ("l",),
         ("o",), ("1", "–", "4"), ("g", "9"), ("g", "r"), ("Ctrl", "Z"), ("h", "l"), ("클릭",), ("-",), ("=",),
-        ("←",), ("Esc", "←"), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter"), ("y",), ("↑", "↓"), ("Alt", "G")} | set(_DESK_KEYS) | _PAN_20292  # Alt G — 검색 창 거르기(#20278), y·↑ ↓ — 따로 열기, 첫 행과 보기 칩·탭 줄 오가기(#20485), Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442)
+        ("←",), ("Esc", "←"), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter"), ("y",), ("↑", "↓"), ("Alt", "G"), ("Shift", "N")} | set(_DESK_KEYS) | _PAN_20292  # Alt G — 검색 창 거르기(#20278), y·↑ ↓ — 따로 열기, 첫 행과 보기 칩·탭 줄 오가기(#20485), Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442), Shift N — 새 대화(#20544)
     assert (by[("g", "9")].when, by[("g", "9")].since) == ('[data-sec=""]', "2026-12-11")
     assert (by[("s",)].when, by[("s",)].since, by[("s",)].chg) == ("bar", "2026-12-09", "")
     # 대화 면 키(이슈 #20252 판 4) — 목록 행 → 는 대화로 바뀌었다, t 는 고정, ← 는 목록으로
     assert (by[("←", "→")].since, by[("←", "→")].chg) == ("2026-12-12", "목록 행 → 는 동작 판을 열었다")
-    assert (by[("t",)].when, by[("t",)].since) == ("[data-pane=list] form[data-pl=pin], #sessionchat .tk-menu [data-act=pin]", "2026-12-12")
+    assert (by[("t",)].when, by[("t",)].since) == (
+        "[data-pane=list] form[data-pl=pin], #sessionchat .tk-menu [data-act=pin], " + keytable._TALK_PIN + ", #pc .pc-row", "2026-12-12")
     assert "Ctrl+T 는 쓰지 않는다" in by[("t",)].more
     assert (by[("←",)].when, by[("←",)].since) == (".sc.talk a.tk-back", "2026-12-12")
     # 툴팁 끝 키 — 동작 판 「고정」 줄과 대화 면 ⋮ 「이슈 고정」(dev-standards 1절)
@@ -309,3 +310,29 @@ def test_keys_asset_carries_the_table():
     body = ui.shell_asset(ui.KEYS_JS_URL[len("/assets/"):])[0].decode()
     assert body.startswith("window._WDKEYS=" + keytable.as_json() + ";")
     assert body.index("window._WDKEYS=") < body.index("window._hk")
+
+
+def test_shift_n_is_the_global_new_talk_key():
+    """`Shift+N`(이슈 #20544 판단 3) — 「어디서나」 줄이고 키 층(`web/keys.js`)이 받는다. 코드 화면의 걸린 줄 이전·다음 줄이 `n` 을 가리면 이 줄도 함께 가려진다
+    (겹침 도움말이 가림 글자의 Shift 짝을 같이 뺀다)."""
+    import os
+    row = next(r for r in keytable.all_rows() if r.keys == ("Shift", "N"))
+    assert row.grp == "어디서나" and row.d == "새 대화" and not row.by and not row.hides and row.since
+    code = next(r for r in keytable.all_rows() if r.keys == ("n", "Shift", "N"))
+    assert "n" in code.hides and "Shift+N 은 이전" in code.more
+    js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "keys.js"), encoding="utf-8").read()
+    assert "if(c==='n'&&e.shiftKey){e.preventDefault();newTalk();return;}" in js         # 맨 `n`(새 이슈)보다 앞이다
+    assert "w.wdPlain.fresh()" in js and "u=WDB+'/talk#new'" in js and "go(u)" in js
+    # 틀 속에서 눌렀을 때(수리 2): 탭 셸은 셸을 다시 읽지 않고 wdDesk 로, 그 밖의 틀은 맨 위 문서를 옮긴다(올라가는 겹 수를 3 으로 자르지 않는다)
+    body = js.split("function newTalk(){")[1].split("/* /code 레일의 트리 필터로")[0]
+    assert "deskTalk(w.wdDesk,u)" in js and "D.reveal(t.id)" in js and "if(w===w.top)break;" in body and "i<3" not in body
+    assert "ks.length===2&&ks[0]==='Shift'&&!!hid[String(ks[1]).toLowerCase()]" in js      # 동작은 test_keys_layer_js.test_hidden_letter_takes_only_its_shift_pair
+
+
+def test_row_keys_unique_and_stable():
+    got = keytable.row_keys()
+    ks = [k for k, _r, _f in got]
+    assert len(set(ks)) == len(ks) == len(keytable.ROWS) + sum(len(r) for _t, r in keytable.FOLDS)
+    assert [r for _k, r, _f in got] == list(keytable.all_rows())
+    assert "Esc@화면 마킹 띠" in ks and "Esc@화면 마킹 띠~2" in ks
+    assert keytable.row_keys() == got

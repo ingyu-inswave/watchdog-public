@@ -32,15 +32,21 @@ def items(conn):
     """{"screens": [...], "issues": [...], "jump": [...]} — screens 는 드로어 순서, issues 는
     /issues 목록과 같은 정렬(rank 오름차순, 빈 rank 는 뒤)이고 보관분은 뺀다."""
     keys = ui.hotkeys()
+    fnames = ui.factory_names()
+
+    def row(path, label, group, **more):
+        """화면 줄 하나 — 내 이름이 공장 이름과 다르면 `alias` 에 공장 이름을 단다(검색이 둘 다로 찾는다, 이슈 #20485)."""
+        out = {"path": path, "name": label, "group": group, "key": keys.get(path, ""), **more}
+        if fnames.get(path) not in (None, label):
+            out["alias"] = fnames[path]
+        return out
     if ui.folded():
         # 팀 모드(이슈 #1346 결정 7)와 개인 접힌 메뉴(#1647) — 같은 모집단을 첫 단계 표 순서로. 첫 단계·맡길 거리는
         # 꼬리 글이 없고, `first` 가 팔레트 빈 입력의 화면 묶음(첫 단계 + 새 이슈 + 검색)을 고른다.
-        screens = [{"path": p, "name": label, "group": group, "key": keys.get(p, ""),
-                    **({"first": True} if first else {})}
+        screens = [row(p, label, group, **({"first": True} if first else {}))
                    for p, label, group, first in ui.fold_screens()]
     else:
-        screens = [{"path": p, "name": label, "group": group, "key": keys.get(p, "")}
-                   for p, label, group in hotkeys.screens()]
+        screens = [row(p, label, group) for p, label, group in hotkeys.screens()]
     have = {s["path"] for s in screens}
     screens += [{"path": p, "name": label, "group": group, "key": ""}
                 for p, label, group in hotkeys.search_only() if p not in have]    # 메뉴 밖 화면(이슈 #20436)
@@ -83,11 +89,20 @@ def _branch_recent(rows, ix):
     return out
 
 
+def _screen_recent(rows, screens):
+    """최근 연 화면 행(`a:<경로>`)을 지금 메뉴 이름으로 고친다(이슈 #20485) — 기록에는 연 때의 이름이 적혀 있어, 이름을 바꾸거나
+    공장 이름으로 되돌린 뒤에도 옛 이름 줄이 검색에 남았다. 화면 목록에 없는 경로는 적힌 이름 그대로다."""
+    names = {"a:" + s["path"]: s["name"] for s in screens}
+    return [dict(r, title=names[r["key"]]) if r["key"] in names else r for r in rows]
+
+
 def layer0(conn, user_id, *, now=None):
     """`items` + 그 사람(`auth.acting_user()`, 개인 모드 None)의 `recent`(최근 연 것 50, 최근 순)·`queries`
     (결과를 연 질의 5)·`picks`(고름 사본 — 화면이 글쇠마다 `promoted`·`picked_counts` 규칙을 적용한다)."""
-    return {**items(conn),
-            "recent": _branch_recent(searchrecent.recent(user_id, LAYER0_RECENT, now=now), nameindex.current()),
+    out = items(conn)
+    rows = _branch_recent(searchrecent.recent(user_id, LAYER0_RECENT, now=now), nameindex.current())
+    return {**out,
+            "recent": _screen_recent(rows, out["screens"]),
             "queries": searchrecent.recent_queries(user_id, LAYER0_QUERIES, now=now),
             "picks": searchrecent.picks_snapshot(user_id, now=now)}
 

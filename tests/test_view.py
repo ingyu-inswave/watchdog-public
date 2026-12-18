@@ -60,7 +60,7 @@ def test_specs_three_keys():
     assert [v for v, _ in s["view.theme"].options] == [v for v, _ in view.THEMES]
     assert s["view.theme"].default == "default" and s["view.theme"].scope == "person"
     assert ("view", "보기") in defaults.GROUPS
-    assert [g for g, _t in defaults.GROUPS][:3] == ["desk", "ui", "view"]
+    assert [g for g, _t in defaults.GROUPS][:4] == ["desk", "ui", "search", "view"]
     assert set(view.KEYS) <= set(people.PERSON_KEYS)
 
 

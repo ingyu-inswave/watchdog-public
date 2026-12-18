@@ -212,7 +212,7 @@ def test_all_page_slices_on_the_server():
     assert [r["id"] for r in mid] == list(range(150, 50, -1)) and span["n"] == 2
     last, span = merge_rows.all_page(rows, {}, {}, 3)
     assert [r["id"] for r in last] == list(range(50, 0, -1)) and span == {"n": 3, "pages": 3, "start": 200, "end": 250,
-                                                                         "total": 250}
+                                                                         "total": 250, "all": 250}
     over, span = merge_rows.all_page(rows, {}, {}, 40)
     assert [r["id"] for r in over] == [r["id"] for r in last] and span["n"] == 3
     # `at` — 그 큐 번호가 든 쪽이 쪽 번호를 이긴다. 목록에 없는 번호는 쪽 번호 그대로
@@ -220,6 +220,47 @@ def test_all_page_slices_on_the_server():
     assert merge_rows.all_page(rows, {}, {}, 1, at="30")[1]["n"] == 3
     assert merge_rows.all_page(rows, {}, {}, 2, at=999)[1]["n"] == 2
     assert merge_rows.all_page(rows, {}, {}, 2, at="x")[1]["n"] == 2
+
+
+def test_filter_reqs_matches_branch_repo_and_number():
+    """필터 칸의 서버 거름(이슈 #20485 판단 4) — 브랜치·저장소·`#이슈번호`, 번호꼴은 이슈 번호·요청 번호의 앞자리."""
+    rows = [_mr(11, "merged", branch="feat x", repo="edge", issue=123),
+            _mr(12, "merged", branch="fix y", repo="claude", issue=45),
+            _mr(13, "canceled", branch="feat z", repo="claude", issue=9)]
+    ids = lambda q: [r["id"] for r in merge_rows.filter_reqs(rows, q)]   # noqa: E731
+    assert ids("#123") == [11] and ids("123") == [11]
+    assert ids("feat x") == [11] and ids("feat") == [11, 13]
+    assert ids("claude") == [12, 13], "저장소 이름으로도 맞는다"
+    assert ids("claude feat") == [13], "낱말은 모두 맞아야 한다"
+    assert ids("13") == [13], "요청 번호의 앞자리"
+    assert ids("") == [11, 12, 13] and ids("  ") == [11, 12, 13]
+    assert ids("zzz") == []
+
+
+def test_all_page_filters_before_paging_and_at_finds_in_filtered():
+    rows = _many(250)
+    page, span = merge_rows.all_page(rows, {}, {}, 1, q="b2")
+    assert span["all"] == 250
+    want = [r["id"] for r in sorted(rows, key=lambda r: -r["id"]) if "b2" in r["branch"]]
+    assert span["total"] == len(want) and [r["id"] for r in page] == want[:100]
+    assert merge_rows.all_page(rows, {}, {}, 1, at=want[-1], q="b2")[1]["n"] == (len(want) - 1) // 100 + 1, "거른 목록에서 at 이 든 쪽"
+    assert merge_rows.all_page(rows, {}, {}, 1, at=999, q="b2")[1]["n"] == 1, "목록에 없는 at 은 쪽 번호 그대로"
+    assert merge_rows.all_page(rows, {}, {}, 1, q="nope") == ([], merge_rows.page_span(0, 1) | {"all": 250})
+
+
+def test_all_page_keeps_the_row_the_search_landed_on():
+    """통합검색은 느슨하게 맞춰 친 글 그대로는 안 맞는 요청도 낸다(「feat/find-1」→ 215) — 고른 줄은 거른 목록에도 제 차례에 선다.
+    화면 쪽 붙든 줄(`web/rowfind.js` `keep`)처럼 수에는 안 든다."""
+    rows = _many(250)
+    for at in (249, "115", 1):                                    # 맨 앞 · 가운데 · 맨 뒤
+        page, span = merge_rows.all_page(rows, {}, {}, 1, at=at, q="b2")
+        ids = [r["id"] for r in page]
+        assert int(at) in ids and ids == sorted(ids, reverse=True)
+        assert span["total"] == len(merge_rows.filter_reqs(rows, "b2")), "수는 맞은 것만"
+    page, span = merge_rows.all_page(rows, {}, {}, 1, at=7, q="nope")
+    assert [r["id"] for r in page] == [7] and span["total"] == 0
+    page, span = merge_rows.all_page(rows, {}, {}, 1, at=2, q="b1")   # 맞은 것 111건, 2 는 그 사이 — 둘째 쪽
+    assert span["n"] == 2 and 2 in [r["id"] for r in page]
 
 
 def test_done_items_show_all_draws_one_page_only():

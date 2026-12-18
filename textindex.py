@@ -749,6 +749,28 @@ def lookup(keys, *, kinds, injected=False):
     return [got[k] for k in keys if k in got]
 
 
+def talk_in(rels, word, *, skip=()):
+    """대화 기록 `rels`(캐시 상대경로, `talk.cache_rel`) 가운데 `word` 가 글자 그대로 든 것 → `{rel: (역할, 글)}` — 기록마다 가장 최근 글
+    하나. `search` 는 최근에 바뀐 문서 몇백 개까지만 보므로, 정해진 기록 몇 개 안에서 빠짐없이 찾는 자리(대화 목록의 거르기, 이슈
+    #20544)가 쓴다. `skip` 의 글자가 든 사람 글은 뺀다. 색인이 없거나 못 읽으면 빈 사전이다."""
+    conn, out = _conn(), {}
+    if conn is None or not word:
+        return out
+    like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    plain = "".join(" AND instr(d.body, ?)=0" for _ in skip)
+    try:
+        for k in range(0, len(rels), 500):
+            part = rels[k:k + 500]
+            for rel, role, body, _at in conn.execute(
+                    "SELECT o.rel, o.role, d.body, MAX(COALESCE(o.at,'')) FROM talk_occ o JOIN doc d ON d.key='t:'||o.hash"
+                    f" WHERE o.rel IN ({','.join('?' * len(part))}) AND d.injected=0 AND d.body LIKE ? ESCAPE '\\'"
+                    f" AND (o.role<>'user' OR (1{plain})) GROUP BY o.rel", (*part, like, *skip)):
+                out[rel] = ("나" if role == "user" else "답", body)
+    except sqlite3.Error:
+        return {}
+    return out
+
+
 # ── 상태 ───────────────────────────────────────────────────────────────────────
 
 def status():

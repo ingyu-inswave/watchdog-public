@@ -138,6 +138,31 @@ def candidates(board, runs, priority, *, pick="", skip=(), tower=True, merge_soo
     return ok
 
 
+def resolve_env(env, table, name=""):
+    """종류 `env` 를 그 PC 의 값으로 푼다 → `(환경, 빠진 이름들)`. `site:<이름>` 은 사이트 설정 `[pcrun.env.<PC 이름>]` 이 먼저이고
+    없으면 `[pcrun.env]` 다(이슈 #20547 — PC 마다 JDK 자리가 다르다). 없거나 줄바꿈이 들었거나 PC 표가 빈 글로 비운 이름이 빠진
+    것이다 — 빈 글은 「이 PC 에는 없다」는 뜻이라 그 이름을 쓰는 종류가 그 PC 로 안 간다. `sync:` 는 PC 가 푼다."""
+    table = table if isinstance(table, dict) else {}
+    own = table.get(name) if name else None
+    own = own if isinstance(own, dict) else {}
+    got, missing = {}, []
+    for key, val in env.items():
+        kind, _, ref = val.partition(":")
+        if kind == "site":
+            v = own.get(ref, table.get(ref))
+            if not isinstance(v, str) or "\n" in v or "\r" in v or ref in own and not v:
+                missing.append(ref)
+                continue
+            val = v
+        got[key] = val
+    return got, missing
+
+
+def env_gap(name, missing):
+    """그 PC 로 안 가는 까닭 한 줄 — `pc-run` 과 `bin/pc check` 가 함께 쓴다."""
+    return f"사이트 설정 [pcrun.env.{name}] 에 쓸 값이 없다: {', '.join(missing)}"
+
+
 def idle_pc(board, runs, mem_mb, *, merge_soon=False):
     """타워가 바쁠 때(바쁨·과부하) 그 종류를 지금 받을 한가한 원격 PC → `(이름, "")`, 없으면 `("", 까닭)`. 작은 시험을 보낼지 묻는
     자리다(`bin/pc idle`) — 머지 게이트가 곧 쓸 PC 와 `mem_mb` 가 안 들어가는 PC 는 세지 않는다."""
@@ -314,7 +339,6 @@ class _Run:
         self.pick_told = False           # `--pc` 로 집은 PC 를 못 쓰는 까닭을 이미 찍었나
         self.notes = []
         self.remote_off = ""             # 원격 후보를 모두 뺀 까닭(빈 글이면 원격도 쓴다)
-        self.env_out = {}                # PC 에 실을 종류 env(`site:` 를 푼 값)
         self.snap = None                 # 보낼 커밋 `{sha, tree, head}` — `--ref` 면 들머리에서, 아니면 첫 원격 후보에서
         self.packs = {}                  # sync 이름 → (바이트, sha256) 또는 예외
         self.active = None               # 지금 기다리는 원격 실행 `(target, rid)`
@@ -545,25 +569,13 @@ class _Run:
         missing = [n for n in self.spec["sync"] if not isinstance(sync, dict) or not isinstance(sync.get(n), str)]
         if missing:
             return "사이트 설정 [pcrun.sync] 에 없다: " + ", ".join(missing)
-        self.env_out, missing = self.resolve_env()
+        table = self.site("pcrun.env", {}) or {}
+        _env, missing = resolve_env(self.spec["env"], table)
+        if isinstance(table, dict):              # 어느 PC 표라도 대면 그 PC 에는 갈 수 있다 — PC 마다는 `remote` 가 가른다
+            missing = [n for n in missing if not any(isinstance(v, dict) and v.get(n) for v in table.values())]
         if missing:
             return "사이트 설정 [pcrun.env] 에 없다: " + ", ".join(missing)
         return ""
-
-    def resolve_env(self):
-        """종류 `env` — `site:<이름>` 은 사이트 설정 `[pcrun.env]` 값으로 푼다(없거나 줄바꿈이면 빠진 것), `sync:` 는 PC 가 푼다."""
-        table = self.site("pcrun.env", {}) or {}
-        got, missing = {}, []
-        for key, val in self.spec["env"].items():
-            kind, _, ref = val.partition(":")
-            if kind == "site":
-                v = table.get(ref) if isinstance(table, dict) else None
-                if not isinstance(v, str) or "\n" in v or "\r" in v:
-                    missing.append(ref)
-                    continue
-                val = v
-            got[key] = val
-        return got, missing
 
     # ── 고리 ──
 
@@ -825,6 +837,12 @@ class _Run:
     def remote(self, pc):
         """한 PC 에 보내고 끝까지 기다린다 → 끝난 rc, 그 PC 를 버렸으면 None."""
         name, target = pc["name"], pc["ssh"]
+        env, missing = resolve_env(self.spec["env"], self.site("pcrun.env", {}), name)
+        if missing:
+            why = f"안 보낸다 — {env_gap(name, missing)}"
+            self.say(f"PC-RUN {name} 에는 {why}")
+            self.drop(name, why)
+            return None
         if not self.sync_to(pc) or not self.seeded(pc):
             return None
         rid = _new_rid()
@@ -841,7 +859,7 @@ class _Run:
             raise _Deadline()
         req = {"proto": 1, "id": rid, "repo": self.repo, "kind": self.o.kind, "priority": self.o.priority,
                "sha": self.snap["sha"], "tree": self.snap["tree"], "cmd": list(self.spec["cmd"]), "pc_name": name,
-               "args": list(self.o.extra), "env": dict(self.env_out), "mem_mb": self.spec["mem_mb"],
+               "args": list(self.o.extra), "env": env, "mem_mb": self.spec["mem_mb"],
                "slots": int(pc.get("slots") or 1), "needs": list(self.spec["needs"]), "sync": list(self.spec["sync"]),
                "cond": {"power": bool(pc.get("only_on_power")), "net": pc.get("only_on_net") or ""},
                "label": self.o.label[:_LABEL_MAX],

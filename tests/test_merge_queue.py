@@ -1016,6 +1016,115 @@ def test_show_all_page_renders_only_that_page(conn):
     assert f'id="mq{ids[0]}"' in at and "101–105" in at, "at= 은 그 행이 든 쪽을 연다"
 
 
+def _seed_feat_and_fix(conn, n_feat, n_fix):
+    iid = tracker.create(conn, "기준", size="M")
+    ids = {"feat": [], "fix": []}
+    for kind, n in (("feat", n_feat), ("fix", n_fix)):
+        for i in range(n):
+            rid = tracker.merge_req_create(conn, iid, f"{kind}-{i}", "초록")
+            tracker.merge_req_mark(conn, rid, "merged", f"{rid:012x} 머지")
+            conn.execute("UPDATE merge_request SET updated=? WHERE id=?",
+                         (f"2026-11-01T{rid // 3600:02d}:{rid // 60 % 60:02d}:{rid % 60:02d}", rid))
+            ids[kind].append(rid)
+    conn.commit()
+    return iid, ids
+
+
+def test_all_view_has_box_total_and_keeps_q_in_pager(conn):
+    """전부 보기 칸(이슈 #20485 판단 4·56) — 서버가 q 로 먼저 거르고 쪽을 나눈다, 쪽 줄과 표지가 같은 글을 든다."""
+    _, ids = _seed_feat_and_fix(conn, 150, 100)
+    html = merge_queue.render_page("tok", show_all=True, q="feat", page=1)
+    assert 'data-wd-total="150" data-q="feat"' in html
+    assert 'placeholder="이슈 번호·브랜치 필터"' in html and 'data-wd-total-all="250"' in html
+    assert 'data-wd-rows data-wd-paged' in html
+    assert 'href="/merge?all=1&q=feat&page=2" rel="next"' in html, "다음 쪽 링크가 같은 글을 잇는다"
+    assert 'href="/merge">최근만 보기' in html
+    assert html.count('class="mq-item"') == 100 and all(f'id="mq{r}"' in html for r in ids["feat"][-100:])
+    assert not any(f'id="mq{r}"' in html for r in ids["fix"])
+    # 거른 목록 안 행은 속성을 단다 — 화면 거름과 서버 거름이 같은 글을 본다
+    assert 'data-title="feat-' in html and f'data-at="{ids["feat"][-1]}"' in html
+    # 2쪽도 글을 지킨다
+    p2 = merge_queue.render_page("tok", show_all=True, q="feat", page="2")
+    assert 'data-wd-total="150" data-q="feat"' in p2 and 'href="/merge?all=1&q=feat" rel="prev"' in p2
+
+
+def test_all_view_zero_match_keeps_root_marker_and_visible_zero_line(conn):
+    _seed_feat_and_fix(conn, 3, 2)
+    html = merge_queue.render_page("tok", show_all=True, q="nomatch")
+    assert 'data-wd-rows data-wd-paged' in html and 'data-wd-total="0" data-q="nomatch"' in html
+    assert "「nomatch」에 맞는 요청이 없다" in html and "맞는 것 0건" in html
+    assert 'class="mq-item"' not in html.split('data-sec="done"', 1)[1]
+
+
+_NASTY_Q = 'a&b "c" 한글'
+
+
+def _seed_korean(conn, n_hit, n_miss=2):
+    r"""브랜치 이름은 영숫자로 시작해 `\w./-` 만 받으니(`tracker._BRANCH_RE`) 한글은 맞는 행에 들 수 있고 `&`·`"`·공백은 못 든다."""
+    iid = tracker.create(conn, "기준", size="M")
+    for i in range(n_hit + n_miss):
+        rid = tracker.merge_req_create(conn, iid, (f"b-한글-{i}" if i < n_hit else f"other-{i}"), "초록")
+        tracker.merge_req_mark(conn, rid, "merged", f"{rid:012x} 머지")
+    conn.commit()
+
+
+def test_all_view_escapes_q_with_quote_amp_space_and_korean(conn):
+    """칸 글이 속성·링크·0건 줄로 들어가는 자리마다 이스케이프된다(이슈 #20485 Minor 4) — `"`·`&`·공백·한글이 든 글이 속성을 깨거나
+    다른 질의 값으로 읽히지 않는다."""
+    import html as _h
+    import urllib.parse as up
+    _seed_korean(conn, 101)
+    # 쪽 링크 — 글이 질의값으로 퍼센트 부호화되어 `&`·`"`·공백이 속성·다른 질의를 깨지 않는다
+    href = merge_queue.all_href(2, _NASTY_Q)
+    assert up.parse_qs(up.urlparse(href).query) == {"all": ["1"], "q": [_NASTY_Q], "page": ["2"]}
+    assert href == "/merge?all=1&q=a%26b%20%22c%22%20%ED%95%9C%EA%B8%80&page=2"
+    span = {"n": 2, "pages": 3, "total": 250, "start": 100, "end": 200, "all": 300}
+    pg = merge_queue.pager_html(span, _NASTY_Q)
+    assert _NASTY_Q not in pg and pg.count('href="') == 3 and '"c"' not in pg
+    assert 'href="/merge?all=1&q=a%26b%20%22c%22%20%ED%95%9C%EA%B8%80" rel="prev"' in pg
+    # 맞는 한글 글 — 표지·칸 값이 그대로 실리고 쪽 링크가 글을 잇는다
+    out = merge_queue.render_page("tok", show_all=True, q="한글", page=1)
+    assert 'data-wd-total="101" data-q="한글"' in out and 'value="한글"' in out
+    assert 'href="/merge?all=1&q=%ED%95%9C%EA%B8%80&page=2" rel="next"' in out
+    # 0건 — 맞는 행이 없는 날 글: 표지·칸 값은 속성 이스케이프, 0건 줄은 본문 이스케이프, 날 글이 새지 않는다
+    zero = merge_queue.render_page("tok", show_all=True, q='"zz&<b>" 한글')
+    esc = _h.escape('"zz&<b>" 한글')
+    assert f'data-wd-total="0" data-q="{esc}"' in zero and f'value="{esc}"' in zero
+    assert f"「{esc}」에 맞는 요청이 없다" in zero
+    sec = zero.split('data-sec="done"', 1)[1]
+    assert "zz&<b>" not in zero and "zz&amp;&lt;b&gt;" in sec
+
+
+def test_merge_route_passes_q_to_the_all_view(conn):
+    """`/merge` 라우트(`console.render_target` 의 merge 갈래)가 질의 `q` 를 걷어 전부 보기에 넘긴다 — 앞뒤 공백은 떼고 글자는 그대로."""
+    import console
+    _seed_korean(conn, 3)
+    key = ("/merge", None, True, None)
+    code, out = console.render_target(key, console.target_ctx(key), {"all": ["1"], "q": ["  한글  "], "page": ["1"]})
+    assert code == 200 and 'data-wd-total="3" data-q="한글"' in out
+    code, plain = console.render_target(key, console.target_ctx(key), {"all": ["1"]})
+    assert 'data-q=""' in plain and 'data-wd-total="5"' in plain
+
+
+def test_default_view_has_no_row_root_and_plus_goes_to_all_box(conn):
+    _seed_feat_and_fix(conn, 2, 1)
+    html = merge_queue.render_page("tok", show_all=False, q="feat")
+    assert "data-wd-rows" not in html and 'data-pact="find"' not in html
+    assert 'href="/merge?all=1#find"' in html, "폰 ＋ 필터 칸이 전부 보기 쪽 칸으로 간다"
+    allp = merge_queue.render_page("tok", show_all=True)
+    assert 'data-pact="find"' in allp and "_wdRowFind" in allp
+
+
+def test_q_then_at_opens_page_of_at(conn):
+    _, ids = _seed_feat_and_fix(conn, 150, 100)
+    first = ids["feat"][0]       # 가장 옛 feat — 거른 목록 2쪽
+    html = merge_queue.render_page("tok", show_all=True, q="feat", at=str(first))
+    assert f'id="mq{first}"' in html and "101–150" in html
+    # 거른 목록에 없는 at 은 쪽 번호 그대로
+    html = merge_queue.render_page("tok", show_all=True, q="feat", at=str(ids["fix"][0]))
+    assert "1–100" in html
+
+
 # ── 화면 입구(이슈 #715·#1119) — 행에서 코드·code-server·관전으로 ────────────────────
 
 @pytest.fixture
@@ -1675,6 +1784,18 @@ def test_register_tail_on_plain_issue_names_keep_session_and_worktree_removal(co
     assert "--keep-session" in text
     assert "워크트리를 지운다" in text and "git 무시 파일" in text
     assert "판 장부 이슈라" not in text
+
+
+def test_register_tail_on_a_plain_chat_has_no_report_or_close_and_says_where_the_result_lands(conn):
+    """일반 대화(이슈 #20544)는 이슈가 아니다 — 등록 꼬리가 리포트도 닫기도 시키지 않고, 머지 결과가 이 대화에 선다고 말한다.
+    합격선이 든 글을 붙여 넣은 대화여도 같다(이슈 갈래 판정을 지나지 않는다). 워크트리 삭제 경고는 그대로 싣는다."""
+    cid = tracker.create(conn, "배포 얘기", kind="chat", body=issues.apply_scope("본문", "A 를 한다\n- 밖: B"))
+    code, text = merge_queue.handle_request_api(cid, "b-chat", "초록")
+    assert code == 200, text
+    assert "머지 결과는 이 대화에 선다" in text
+    for word in ("issue-report", "issue-close", "issue-followup", "diff-report", "session-report", "리포트"):
+        assert word not in text, word
+    assert "워크트리를 지운다" in text and "[머지 완료] 를 기다리지 마라" in text
 
 
 # ── 배포 표(이슈 #2298) — 머지 카드 알약 · 상태 카드 행 · 머리 부제 ────────────────────────

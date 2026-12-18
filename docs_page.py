@@ -711,7 +711,7 @@ def render_index(q=""):
     zero = ('<div class="dh-empty" data-dh-zero hidden>'
             '<h3><span>「<span data-dh-zq></span>」에 맞는 문서나 절이 없다</span></h3>'
             f'<p>관제소 문서 {len(docs)}편의 제목·파일 이름과 절 머리 {nsec}개에서 찾았다.'
-            '<span data-dh-zb hidden> <span data-dh-zbt></span> <span data-dh-zbn></span>건은 벌 이름만 거른다'
+            '<span data-dh-zb hidden> <span data-dh-zbt></span> <span data-dh-zbn></span>건은 벌 이름에만 필터를 건다'
             '(그 안은 벌마다 자체 검색).</span> 본문 속 낱말은 검색 창이 찾는다.</p>'
             f'<p>{_body_button(q, "dh-btn dh-body")}</p></div>')
     brand_html = f'<section class="dh-brand" id="brand" data-dh-brand>{brand}</section>' if brand else ""

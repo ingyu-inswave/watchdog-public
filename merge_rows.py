@@ -506,22 +506,45 @@ def page_span(total, page, size=ALL_PAGE):
     return {"n": n, "pages": pages, "start": start, "end": min(total, start + size), "total": total}
 
 
-def all_page(rows, repairs, resolved, page=1, at=None):
-    """전부 보기 한 쪽 → `(쪽 행, page_span)`. `at`(큐 번호)이 이 목록에 있으면 그 행이 든 쪽이 `page` 를 이긴다 —
-    다른 화면이 거는 `#mq<번호>` 링크가 제 행이 든 쪽에 닿게(`?all=1&at=<번호>`)."""
-    pick = all_pick(rows, repairs, resolved)
-    if at is not None:
-        try:
-            idx = [int(r["id"]) for r in pick].index(int(at))
-        except (TypeError, ValueError):
-            idx = None
-        if idx is not None:
-            page = idx // ALL_PAGE + 1
+def req_text(r):
+    """필터 칸이 맞추는 요청 한 줄의 글(이슈 #20485 판단 4) — 화면 행의 `data-title` 과 서버 거름이 같은 글을 본다."""
+    return f"{r.get('branch') or ''} {_repo(r)} #{r.get('issue_id') or ''}"
+
+
+def filter_reqs(rows, q):
+    """요청 행을 필터 글로 거른다(차례 그대로) — 브랜치·저장소·`#이슈번호`, 번호꼴 낱말은 이슈 번호·요청 번호의 앞자리로도 맞는다.
+    빈 글은 모두 맞는다. 화면의 `web/rowfind.js` 와 같은 규칙(`tracker.filter_match`)이다."""
+    if not (q or "").strip():
+        return list(rows)
+    return [r for r in rows if tracker.filter_match(q, req_text(r), ids=(r.get("issue_id"), r.get("id")))]
+
+
+def all_page(rows, repairs, resolved, page=1, at=None, q=""):
+    """전부 보기 한 쪽 → `(쪽 행, page_span)`. `q` 가 있으면 먼저 그 글로 거른 뒤 쪽을 나눈다(판단 4) — `span["total"]` 은 거른 수,
+    `span["all"]` 은 거르지 않은 수다. `at`(큐 번호)이 이 목록에 있으면 그 행이 든 쪽이 `page` 를 이긴다 —
+    다른 화면이 거는 `#mq<번호>` 링크가 제 행이 든 쪽에 닿게(`?all=1&at=<번호>`). `q` 에 안 맞는 `at` 도 제 차례에 세운다 —
+    통합검색은 느슨하게 맞춰 친 글 그대로는 안 맞는 요청을 낸다. 화면의 붙든 줄(`web/rowfind.js`)처럼 수에는 안 든다(판단 73)."""
+    full = all_pick(rows, repairs, resolved)
+    pick = filter_reqs(full, q)
+    try:
+        want = None if at is None else int(at)
+    except (TypeError, ValueError):
+        want = None
+    held = next((i for i, r in enumerate(full) if int(r["id"]) == want), None)
+    idx = None                                                     # 거른 목록에서 그 행이 설 차례
+    if held is not None:
+        before = {int(r["id"]) for r in full[:held]}
+        idx = sum(1 for r in pick if int(r["id"]) in before)
+        page = idx // ALL_PAGE + 1
     span = page_span(len(pick), page)
-    return pick[span["start"]:span["end"]], span
+    span["all"] = len(full)
+    shown = pick[span["start"]:span["end"]]
+    if idx is not None and all(int(r["id"]) != want for r in shown):
+        shown.insert(idx - span["start"], full[held])
+    return shown, span
 
 
-def done_items(facts, progress, *, show_all=False, resolved=None, page=1, at=None):
+def done_items(facts, progress, *, show_all=False, resolved=None, page=1, at=None, q=""):
     """오늘 끝남 → `{"items": [item], "more": int, "head": str, "page": page_span|None}`(판단 17). `progress` 는
     `{rid: merge_progress 행}`.
 
@@ -540,7 +563,7 @@ def done_items(facts, progress, *, show_all=False, resolved=None, page=1, at=Non
         return (repairs.get(int(r["id"])) or {}).get("key")
     span = None
     if show_all:
-        pick, span = all_page(rows, repairs, resolved, page, at)
+        pick, span = all_page(rows, repairs, resolved, page, at, q)
         folded = {}
     else:
         pick = [r for r in rows if (r["state"] == "merged" and str(r.get("updated") or "")[:10] == today)

@@ -122,6 +122,7 @@
      않는다 — 브라우저 탭에는 페이지에 오지 않고 앱 창에서는 새 창이 뜬다(specs/2026-12-09-desk-groups-20156-design.md 「쓰지 않는 키」) */
   function pinKey(){
     if(layered())return false;
+    if(window.wdPlainRow&&window.wdPlainRow.pin)return window.wdPlainRow.pin();   /* 대화 목록(이슈 #20544)의 포커스한 행이나 열린 대화 */
     var tk=document.getElementById('sessionchat');
     if(tk&&tk.tkMenu&&tk.tkMenu.pin)return tk.tkMenu.pin();
     var l=document.querySelector('[data-pane=list]');if(!l)return false;
@@ -153,12 +154,14 @@
     return true;
   }
   function talkBack(){
-    if(document.documentElement.classList.contains('iw-doc'))return false;   /* 이슈 창 안 문서의 ← 는 web/issuewin.js 가 받는다(이슈 #20445 판 1) — 목록 화면으로 옮기지 않는다 */
+    var po=window.wdPlainOps,framed=!!(po&&po.framed);       /* 대화 목록 옆 칸(이슈 #20544) — 부모의 목록으로 초점을 넘긴다 */
+    if(!framed&&document.documentElement.classList.contains('iw-doc'))return false;   /* 이슈 창 안 문서의 ← 는 web/issuewin.js 가 받는다(이슈 #20445 판 1) — 목록 화면으로 옮기지 않는다 */
     var root=document.getElementById('sessionchat'),b=root&&root.classList.contains('talk')?root.querySelector('a.tk-back[href]'):null;
-    if(!b||layered()||inHScroll())return false;
+    if((!b&&!framed)||layered()||inHScroll())return false;   /* 옆 칸 문서에는 「‹」 가 없다 */
     var a=document.activeElement;
     if(a&&a.closest&&a.closest(TB_OWN))return false;
     if(arrowRep)return true;   /* 누르고 있는 ← 의 반복은 먹기만 한다 — 뒤로 가기를 두 번 하지 않게 */
+    if(framed){po.send('back');return true;}
     var S=window.wdStage,FK=window._focusKeep;
     if(S&&S.shut&&S.shut())return true;
     var iid=root.getAttribute('data-iid')||'',m=null;
@@ -178,6 +181,7 @@
     if(f&&f.requestSubmit)f.requestSubmit();
   }
   function menu(){
+    if(window.wdPlainRow&&window.wdPlainRow.menu){if(!layered())window.wdPlainRow.menu();return;}   /* 대화 목록(이슈 #20544) */
     var r=rowOf();if(!r)return;
     /* 행 → 판 행(이슈 #2308)의 동작은 숨은 묶음 안이다 — `.` 는 숨은 ⋯ 를 열지 않고 판을 연다(판이 없는 화면이면 아무것도) */
     if(r.row.matches('.rp-row:not(a)')){if(window.esqRowPanel)window.esqRowPanel.open(r.row);return;}
@@ -288,6 +292,12 @@
       return true;
     }
     if(k==='ArrowLeft'&&talkBack())return true;   /* 대화 면 ← — 목록으로(#20252 판 4) */
+    /* 대화 목록(이슈 #20544, web/plainrow.js) — ↑·↓ 는 행을 옮기고 열린 대화가 따라온다. ← 는 새 대화 칸에서 목록으로 */
+    var pr=window.wdPlainRow;
+    if(pr&&pr.arrow&&!layered()&&!inHScroll()&&!(a&&a.closest&&a.closest(TB_OWN))){
+      if(k==='ArrowUp'||k==='ArrowDown'){if(pr.arrow(k==='ArrowDown'?1:-1))return true;}
+      else if(k==='ArrowLeft'&&pr.left())return true;
+    }
     var side=k==='ArrowLeft'||k==='ArrowRight';
     var rs=rows();if(!rs.length)return body&&side&&viewTab(k);
     var i=cur(rs);
@@ -495,7 +505,7 @@
     if(!n){
       var c=el.cloneNode(true);
       /* 개수(메뉴 숫자 .mcnt — web/menucnt.js, .badge)도 뺀다 — 안 빼면 「결정 12 g u」처럼 개수가 이름에 섞인다 */
-      Array.prototype.forEach.call(c.querySelectorAll('.msr,kbd,.mcnt,.badge'),function(x){x.remove();});
+      Array.prototype.forEach.call(c.querySelectorAll('.msr,kbd,.mcnt,.mnew,.badge'),function(x){x.remove();});
       n=c.textContent||'';
     }
     n=n.replace(/\s+/g,' ').trim();
@@ -526,7 +536,11 @@
     all.forEach(function(r){if(r.h&&r.h.length&&whenOk(r.w))r.h.forEach(function(c){hid[c]=1;});});
     function hidden(r){
       if(r.g!=='어디서나'&&r.w!=='bar')return false;
-      return r.k.concat(r.or||[]).some(function(c){return hid[c];});
+      /* 가린 글자의 Shift 짝(Shift+N 새 대화)도 함께 가린다 — 그 글자를 화면이 먹으면 Shift 판도 그 화면 것이다. Ctrl+N 처럼 다른 글쇠가 더 든
+         줄은 화면이 안 먹으니 남긴다 */
+      return [r.k,r.or||[]].some(function(ks){
+        return ks.some(function(c){return hid[c];})||ks.length===2&&ks[0]==='Shift'&&!!hid[String(ks[1]).toLowerCase()];
+      });
     }
     t.rows.forEach(function(r){
       var ok=whenOk(r.w);
@@ -593,10 +607,10 @@
       document.body.appendChild(help);
     }
     help.innerHTML='<header><h2>이 화면 단축키</h2><label><span class="msr" aria-hidden="true">filter_list</span>'+
-      '<input type="search" placeholder="키나 하는 일로 거른다" aria-label="단축키 거르기" autocomplete="off"></label>'+
+      '<input type="search" placeholder="키·하는 일 필터" aria-label="단축키 필터" autocomplete="off"></label>'+
       '<button type="button" class="hkclose tipdown" aria-label="닫기" data-tip="닫기"><span class="msr" aria-hidden="true">close</span></button></header>'+
       '<div>'+helpBody('')+'</div>'+
-      '<footer><span>이 화면에서 되는 키만 — 다른 화면의 키는 거르기 칸에 쳐서 찾는다</span>'+
+      '<footer><span>이 화면에서 되는 키만 — 다른 화면의 키는 필터 칸에 쳐서 찾는다</span>'+
       '<a href="'+WDB+'/keys">전체 목록과 글자 바꾸기 — 단축키 화면</a></footer>';
     helpBack=document.activeElement;
     help.showModal();
@@ -628,6 +642,36 @@
     var sw=window.wdSecWin;if(sw&&sw.newIssue){sw.newIssue({origin:document.activeElement,how:'key'});return;}
     if(!focusTitle())go(WDB+'/issues#new');
   }
+  /* Shift+N — 새 대화(이슈 #20544 판단 3). 대화 화면이면(오른쪽 대화 칸 문서에서도) 쪽을 다시 싣지 않고 새 대화 칸의 글 칸으로, 아니면 /talk#new 로
+     가서 거기서 글 칸에 커서가 선다(web/plainchat.js). 새 이슈 `n` 과 같은 자리의 짝이다.
+     틀 속 문서에서 눌렀을 때는 틀마다 길이 다르다. 맨 위(window.top)까지 올라가며 처음 만나는 문서로 가른다:
+       ① 대화 문서(`#pc`) — 쪽을 그대로 두고 새 대화 칸만 세운다.
+       ② 탭 셸(`wdDesk.open` 이 있는 문서, 창 꼴 「탭」·「한 화면씩」) — 셸을 다시 읽지 않고 /talk 칸을 열거나(없으면) 그 칸으로 간다(`wdDesk.open`, 빠른 액션
+          「새 대화」 링크와 같은 길). 셸을 새로 읽으면 다른 칸의 쓰던 글이 이탈 확인에 걸리고 칸 상태가 되살림에 맡겨진다.
+       ③ 그 밖의 틀(폰 단계 껍데기·이슈 창) — 셸이 칸을 대신 받지 않으니 맨 위 문서를 /talk#new 로 보내 틀 바깥으로 나간다. */
+  /* 탭 셸에서 새 대화 — 이미 열린 /talk 칸(가장 최근에 본 것)이 있으면 그 칸을 앞에 세워 그 칸의 새 대화 칸으로(쓰던 글이 든 채여도 새 칸을 안 연다),
+     없거나 칸 창을 못 얻으면 링크 규칙(빠른 액션 「새 대화」와 같은 길)으로 /talk#new 를 연다 */
+  function deskTalk(D,u){
+    var T=D.tabs?D.tabs():[],t=null,i,win=null;
+    for(i=0;i<T.length;i++)if(T[i].key==='/talk'&&(!t||(T[i].seen||0)>(t.seen||0)))t=T[i];
+    if(t&&D.reveal)win=D.reveal(t.id);
+    try{if(win&&win.wdPlain&&win.wdPlain.fresh&&win.document.getElementById('pc')){win.wdPlain.fresh();return;}}catch(e){}
+    D.open(u,'link');
+  }
+  function newTalk(){
+    var w=window,i,up=window,u=WDB+'/talk#new';
+    for(i=0;i<8&&w;i++){
+      try{
+        if(w.wdPlain&&w.wdPlain.fresh&&w.document.getElementById('pc')){w.wdPlain.fresh();return;}
+        if(w.wdDesk&&typeof w.wdDesk.open==='function'){deskTalk(w.wdDesk,u);return;}
+      }catch(e){}
+      up=w;
+      if(w===w.top)break;
+      w=w.parent&&w.parent!==w?w.parent:null;
+    }
+    /* 대화 문서도 셸도 없으면 맨 위 문서(칸·창 틀의 바깥)를 /talk 로 보낸다 — 틀 속 문서에서 눌러도 그 틀만 바뀌지 않게 */
+    try{up.location.href=window.__off?window.__off(u):u;}catch(e){go(u);}
+  }
   /* /code 레일의 트리 필터로(#717 눈 게이트 2). 레일이 안 보이는 폭·화면에선
      false — 대체 화면이 없다(트리 필터는 그 레일 안에서만 뜻이 있다). */
   function focusTree(){
@@ -657,6 +701,7 @@
      간다(이슈 #20145). 잠긴 칸(disabled)은 건너뛴다. 들어오기 전 자리는 키 바탕(kbdbase.js)이 기억해 Esc 가 그리로 돌린다(동작 판의 칸은
      Esc 가 판을 닫는다 — flow.js). 보이는 칸이 없으면 상태 줄 — 판이 닫힌 목록 화면이면 이슈를 열면 칸이 있다고 잇는다(판단 40). */
   function compose(){
+    if(window.wdPlainRow&&window.wdPlainRow.write&&window.wdPlainRow.write())return true;   /* 대화 목록(이슈 #20544) — 열린 대화의 글 칸 */
     var r=rowOf();
     /* 「내가 할 일」 탭(이슈 #20152 판 1) — 포커스한 행이나 고른 행(.sel)의 메모를 펴고 그 글 칸으로(web/minememo.js). 다른 탭은 판의 기록 칸 그대로 */
     if(window._mineWrite&&document.querySelector('[data-mine-board]')){
@@ -808,7 +853,7 @@
     try{var o=JSON.parse((me&&me.getAttribute&&me.getAttribute('data-hk-old'))||'{}');if(o&&typeof o==='object')oldMap=o;}catch(_){}
     return oldMap;
   }
-  var ptrKind='',pbox=null,pT=null,PROMO_MS=4000;
+  var ptrKind='',pbox=null,pT=null,pL=null,PROMO_MS=4000;
   /* today() 는 위 키 사용 날(#2346)의 것을 같이 쓴다 */
   function promoSeen(k){try{var m=JSON.parse(localStorage.getItem('wd.hkpromo')||'{}');return !!m&&m[k]===today();}catch(_){return false;}}
   function promoMark(k){
@@ -818,8 +863,47 @@
       o[k]=t;localStorage.setItem('wd.hkpromo',JSON.stringify(o));
     }catch(_){}
   }
+  /* 알림이 글 칸(`data-wd-compose` 의 폼, 같은 출처 iframe 안의 것까지)을 덮으면 그 위로 올린다 → 화면 바닥에서 띄울 px, 안 덮거나 올릴 자리가 없으면 0(CSS 의
+     바닥 자리) */
+  function promoLift(box,forms,h){
+    var top=h;
+    forms.forEach(function(f){if(f.right>box.left&&f.left<box.right&&f.bottom>box.top&&f.top<box.bottom)top=Math.min(top,f.top);});
+    return top<h&&top-8>=box.bottom-box.top?Math.round(h-top+8):0;
+  }
+  function promoForms(doc,dx,dy){
+    var out=[];
+    function each(sel,fn){Array.prototype.forEach.call(doc.querySelectorAll(sel),fn);}
+    each('[data-wd-compose]',function(t){
+      var r=(t.closest('form')||t).getBoundingClientRect();
+      if(r.height>window.innerHeight*0.4)r=t.getBoundingClientRect();      /* 글 칸이 든 큰 폼(새 이슈 화면)은 글 칸만 피한다 */
+      if(r.width&&r.height)out.push({left:r.left+dx,right:r.right+dx,top:r.top+dy,bottom:r.bottom+dy});
+    });
+    each('iframe',function(f){
+      var r=f.getBoundingClientRect(),d=null;
+      if(!r.width||!r.height)return;
+      try{d=f.contentDocument;}catch(_){}
+      if(d)out=out.concat(promoForms(d,r.left+dx,r.top+dy));
+    });
+    return out;
+  }
+  function promoPlace(){
+    if(!pbox||pbox.hidden)return;
+    pbox.style.bottom='';
+    var b=promoLift(pbox.getBoundingClientRect(),promoForms(document,0,0),window.innerHeight);
+    if(b)pbox.style.bottom=b+'px';
+  }
+  /* 이 문서가 든 틀(iframe)의 표식 — 맨 위 문서면 ''. 누른 문서만 다음 화면에서 알림을 잇게 한다: 목록 문서와 그 안의 대화 칸은 같은 sessionStorage 를
+     읽어 둘 다 세우고 있었다(이슈 #20544). 틀 요소는 그 안의 문서가 바뀌어도 남는다 */
+  function promoSeat(set){
+    var f=null;
+    try{f=window.frameElement;}catch(_){}
+    if(!f)return window.parent===window?'':'?';
+    if(set)f.__hkpromo=set;
+    return f.__hkpromo||'?';
+  }
   function promoOff(){
     if(pT){clearTimeout(pT);pT=null;}
+    if(pL){clearInterval(pL);pL=null;}
     if(pbox)pbox.hidden=true;
     try{sessionStorage.removeItem('wd.hkpromo.now');}catch(_){}
   }
@@ -833,6 +917,8 @@
     pbox.hidden=false;
     if(pT)clearTimeout(pT);
     pT=setTimeout(promoOff,ms);
+    promoPlace();
+    if(!pL)pL=setInterval(promoPlace,250);      /* 글 칸은 알림보다 늦게 서기도 한다(대화 칸 iframe) */
   }
   function promoStop(){
     promoOn=false;promoOff();
@@ -852,7 +938,7 @@
       if(!k.key||promoSeen(k.key))return;
       var nm=keyName(x,true);
       promoMark(k.key);
-      try{sessionStorage.setItem('wd.hkpromo.now',JSON.stringify({k:k.key,n:nm,t:Date.now()}));}catch(_){}
+      try{sessionStorage.setItem('wd.hkpromo.now',JSON.stringify({k:k.key,n:nm,t:Date.now(),f:promoSeat(Date.now()+'.'+Math.random())}));}catch(_){}
       promoShow(k.key,nm,PROMO_MS);
       return;
     }
@@ -860,7 +946,7 @@
   if(promoOn){
     try{
       var pn=JSON.parse(sessionStorage.getItem('wd.hkpromo.now')||'null'),left=pn?PROMO_MS-(Date.now()-pn.t):0;
-      if(left>0&&document.body)promoShow(String(pn.k),String(pn.n),left);
+      if(left>0){if((pn.f||'')===promoSeat()&&document.body)promoShow(String(pn.k),String(pn.n),left);}      /* 다른 문서에서 누른 것이면 그 문서가 잇는다 */
       else if(pn)sessionStorage.removeItem('wd.hkpromo.now');
     }catch(_){}
   }
@@ -1026,15 +1112,18 @@
      없다)은 뺀다. 새 탭 칸(target=_blank)은 「바로가기 — 새 탭」 한 묶음. data-hk 가 없는 칸은 「글자 없음」으로 흐리게 —
      까닭(공장값을 누가 쓰나)은 서버가 그리는 /keys 에만 있다(판단 48). 세 칸 나눔은 CSS(columns)가 한다. */
   function textOf(el){var s='';for(var n=el.firstChild;n;n=n.nextSibling)if(n.nodeType===3)s+=n.nodeValue;return s.trim();}
+  /* 화면 줄 이름 — 드로어 줄은 이름을 `span.dlb` 가 싼다(이슈 #20485 두 줄 접기). 없으면(바깥 링크) 글 마디 */
+  function nameOf(el){var l=el.querySelector('.dlb');return l?l.textContent.trim():textOf(el);}
   function whichHtml(){
     var dr=document.querySelector('aside.drawer');if(!dr)return '';
     var root=document.documentElement,folded=root.classList.contains('team')||root.classList.contains('mine');
     var secs=[],cur=null,head=[],ext=[];
     Array.prototype.forEach.call(dr.children,function(el){
+      if(el.classList.contains('ritem'))el=el.querySelector('a.ditem')||el;     /* 지금 줄 싸개(이슈 #20485 판단 29) — 그 안 줄 */
       if(el.classList.contains('dsect')){cur={name:textOf(el),items:[]};secs.push(cur);return;}
       if(!el.matches('a.ditem')||el.hasAttribute('data-edit'))return;
       if(/\/search$/.test(el.getAttribute('href')||''))return;
-      var it={k:el.getAttribute('data-hk')||'',lb:textOf(el),on:el.classList.contains('on')};
+      var it={k:el.getAttribute('data-hk')||'',lb:nameOf(el),on:el.classList.contains('on')};
       if(el.target==='_blank')ext.push(it);else if(cur)cur.items.push(it);else head.push(it);
     });
     if(head.length){
@@ -1187,11 +1276,20 @@
         if(/^[a-z0-9,.;]$/.test(c)){e.preventDefault();chord(c,e.key);}
         return;
       }
+      /* Shift+N — 새 대화(이슈 #20544 판단 3). 코드 화면의 걸린 줄 이전(blob.js)이 먼저 먹는다(`defaultPrevented`) */
+      if(c==='n'&&e.shiftKey){e.preventDefault();newTalk();return;}
       switch(c){
         case 'g':e.preventDefault();arm();break;
         /* j·k — 이슈 창이 열려 있으면 다음·이전 이슈(이슈 #20445 판 1, 목록 문서의 한 주인은 이 층), 아니면 행 이동. 표지 문서(`html.iw-doc`)의
            j·k 는 web/issuewin.js 가 받는다 — 그 문서에서는 행 이동도 하지 않는다 */
         case 'j':case 'k':
+          /* 대화 목록(이슈 #20544) — 목록 문서는 행을 옮기고(열린 대화가 따라온다), 옆 칸 문서는 부모에 옆 대화를 부탁한다 */
+          var pr=window.wdPlainRow,po=window.wdPlainOps;
+          if((pr&&pr.step)||(po&&po.framed)){
+            e.preventDefault();if(layered())break;
+            if(pr&&pr.step)pr.step(c==='j'?1:-1);else po.send(c==='j'?'next':'prev');
+            break;
+          }
           if(document.documentElement.classList.contains('iw-doc'))break;
           var iw=window.wdIssueWin;
           if(iw&&iw.isOpen&&iw.isOpen()){e.preventDefault();iw.step(c==='j'?1:-1);break;}
@@ -1255,7 +1353,7 @@
     graceOn:function(){return G.on();},   /* 숫자 키 답 유예 중인가 — 화면 신선도(web/fresh.js, #20004)가 그동안 다시 받기를 미룬다 */
     /* DOM 없는 글 짓기·표지 글자·유예 상태 기계(#2345) — tests/test_keys_layer_js.py 가 node 로 잰다 */
     pure:{missText:missText,rText:rText,labels:labels,graceText:graceText,ch:ch,graceMachine:graceMachine,
-          whenOk:whenOk,helpGroups:helpGroups,hop:hop}
+          whenOk:whenOk,helpGroups:helpGroups,hop:hop,promoLift:promoLift}
   };
   /* n 으로 넘어온 /issues#new — 도착 즉시 제목 입력에 포커스하고 해시를
      지운다(새로고침마다 다시 포커스되지 않게 — TOAST_URL_JS 와 같은 논거). 새 이슈 판이 있는 쪽은 판이 해시를 읽는다(#2344 판 3) */

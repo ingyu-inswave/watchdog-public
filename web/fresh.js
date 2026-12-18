@@ -276,11 +276,21 @@
   document.addEventListener('pointerdown',touched,opt);
   document.addEventListener('scroll',touched,opt);
 
+  /* 필터 칸(`[data-wd-fbar]`, 이슈 #20485 I1) — 친 글은 주소 `q` 에 실려 서버가 같은 글로 그리고, 갈아 끼울 때 칸 자체가 산다(`keepBars`).
+     그래서 거기 친 글은 바쁨이 아니고, 초점은 받기가 칸을 살리는 화면(화면이 건 받기·뿌리 갈기 — `run` 의 차례)에서만 바쁨이 아니다
+     (안 그러면 전부 보기에서 필터를 쓰는 동안 30초 갱신이 굶는다). 그 밖(일정·할 일)은 받기가 쪽 전체 다시 싣기라 초점을 바쁨으로 센다 —
+     치던 글과 캐럿, 폰 자판을 잃는다. 한글 조합 중은 늘 미룬다 */
+  function ownBox(el){return !!(el&&el.closest&&el.closest('[data-wd-fbar]'));}
+  var composing=0;
+  document.addEventListener('compositionstart',function(){composing=1;},true);
+  document.addEventListener('compositionend',function(){composing=0;},true);
+  F.composing=function(){return composing>0;};
   function anyDirty(){
     var els=document.querySelectorAll('input, textarea, select');
     for(var i=0;i<els.length;i++){
       var el=els[i];
       if(el.closest&&el.closest('[data-fresh-ignore]'))continue;
+      if(ownBox(el))continue;
       if(dirty(el))return true;
     }
     return false;
@@ -288,6 +298,7 @@
   function focused(){
     var a=document.activeElement;
     if(!a||!a.tagName)return false;
+    if(ownBox(a)&&(typeof F.refresh==='function'||document.querySelector('[data-fresh-root]')))return composing>0;
     return focusBusy(a.tagName,a.type,a.isContentEditable);
   }
   /* 화면 보내기 창(이슈 #20110) — 열려 있거나 찍는 중, 닫은 채 보내는 중이면 다시 받기가 글과 그림을 끊는다 */
@@ -372,6 +383,33 @@
      하나를 먹는다. 다음 성공은 뿌리째 갈아 경고도 함께 걷힌다. 같은 뿌리를 받는 중이면 그 받기를 돌려준다(겹쳐 받지 않는다) —
      그때 forced 로 불렀으면 받는 중인 받기를 forced 로 올린다. 간 뒤 document 에 wd:regrown{detail:{sel}} 을 낸다 ── */
   var growing={};
+  /* 갈아 끼울 때 필터 칸은 새 것으로 바꾸지 않고 옛 칸을 새 뿌리의 그 자리로 옮긴다 — 친 글·붙은 듣개가 그대로고 초점·캐럿은 옮긴 뒤 되돌린다.
+     같은 순서로 같은 수가 있을 때만(없으면 서버 그림대로). 서버가 센 전체 수만 새 칸에서 받는다. 한글 조합 중에는 갈지 않는다(`focused`) —
+     원소를 옮기면 조합이 끊긴다 */
+  function keepBars(old,node){
+    var a=old.querySelectorAll?old.querySelectorAll('[data-wd-fbar]'):[],b=node.querySelectorAll?node.querySelectorAll('[data-wd-fbar]'):[],out=[];
+    if(!a.length||a.length!==b.length)return out;
+    for(var i=0;i<a.length;i++)out.push({old:a[i],nu:b[i]});
+    return out;
+  }
+  function syncBar(p){
+    var o=p.old.querySelector?p.old.querySelector('[data-wd-filter]'):null,n=p.nu.querySelector?p.nu.querySelector('[data-wd-filter]'):null;
+    if(!o||!n)return;
+    var t=n.getAttribute('data-wd-total-all');
+    if(t==null)o.removeAttribute('data-wd-total-all');else o.setAttribute('data-wd-total-all',t);
+  }
+  function swapRoot(old,node){
+    var kept=keepBars(old,node);
+    if(!kept.length){old.replaceWith(node);return;}
+    var a=document.activeElement,mine=!!(a&&a.tagName&&ownBox(a)),s=null,e=null,d=null;
+    if(mine){try{s=a.selectionStart;e=a.selectionEnd;d=a.selectionDirection;}catch(x){}}
+    kept.forEach(syncBar);
+    kept.forEach(function(p){p.nu.replaceWith(p.old);});
+    old.replaceWith(node);
+    if(mine&&document.activeElement!==a){
+      try{a.focus({preventScroll:true});if(s!=null&&a.setSelectionRange)a.setSelectionRange(s,e,d||'none');}catch(x){}
+    }
+  }
   function warnStale(sel){
     if(document.querySelector('.fresh-stale'))return;    /* 하나만 — 되풀이된 실패가 쌓이지 않게 */
     var a=document.createElement('div');
@@ -425,7 +463,7 @@
       var K=window._focusKeep,fk=null;
       try{fk=K&&K.key?K.key(old):null;}catch(e){fk=null;}
       var node=document.importNode(nu,true);
-      old.replaceWith(node);
+      swapRoot(old,node);
       try{if(fk)K.restore(node,fk);}catch(e){}
       unstale();hideBar();
       try{document.dispatchEvent(new CustomEvent('wd:regrown',{detail:{sel:sel}}));}

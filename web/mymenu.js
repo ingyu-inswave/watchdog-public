@@ -7,8 +7,13 @@
    - 넣기는 내 메뉴 끝, 넣은 행 `.mm-just`(다음 동작 때 걷힘), 초점은 「도구 모두 안」의 같은 차례 「넣기」(59).
      빼기는 행을 `data-i` 차례로 제 묶음에 돌려놓고(꺼진 행은 떼어 메모리에 둔다 — 「바꾼 것 버리기」가 되살린다),
      초점은 내 메뉴의 같은 차례 「빼기」, 목록이 비면 빈 상태 첫 단추(59).
-   - 매 변경 뒤 미리보기 줄·다섯째 서는 행 앞 점선·배지 둘·빈 상태와 제안을 다시 그린다(47·52·57·61). 점선 자리는 서버와 같은
-     규칙이다 — 다섯째 서는 행 바로 앞, 꺼진 행은 세지 않는다(시안 render.js).
+   - 매 변경 뒤 미리보기 줄·끊는 줄 둘·배지 둘·빈 상태와 제안을 다시 그린다(47·52·57·58·61). 끊는 줄 자리는 서버와 같은
+     규칙이다(`cuts`) — 첫 줄은 하단 탭 넷째 행 바로 뒤, 꺼진 행은 세지 않고 저절로 행은 시트 바닥 칸으로 센다.
+   - 저절로 선 대화·기술지원(이슈 #20485 판단 63, 대화는 #20544): 초안이 `autoOn` 을 채우면 그 행이 「이슈」 바로 뒤 저절로 행(`.mm-auto`)으로 서고,
+     초안·셈·하단 탭·끌기에 들지 않는다. 「숨기기」·「내 메뉴 끝에 넣기」는 숨기기·넣기와 같은 초안 바꿈이다. 꺼진 「넣기」(65)는
+     까닭 줄을 펴고 접는다. 폰 판정에서는 행을 길게 눌러 행 메뉴를 연다(24·51).
+   - 저장 줄(30): 바뀐 것이 없으면 제자리(`data-idle`), 상태 글은 「바꾼 것」 목록(`changes`·`statText`), 600 밑 폭은 펼침
+     `details.mm-chg`. 마지막 동작 글은 읽기 칸 `.mm-say` 가 읽는다.
    - 「모두 빼기」는 초안만 비운다(34·56), 제안 단추는 30일 연 날로 초안을 채운다(16·17).
    - 행 메뉴(12): `ui.MOVE_ITEMS` 누름을 받아 옮기고 메뉴를 닫은 뒤 그 행의 ⋯ 로 초점. 끝 칸 `disabled` 는 `rowmenu.js` 가 열릴
      때 부르는 `window._reorder.sync` 고리로 잰다 — 이 화면엔 reorder.js 의 끌기 목록 표식이 없어 그쪽이 고리를 안 심으니 여기서
@@ -44,7 +49,7 @@
   var NARROW = 600;                  // 뿌리 폭이 이보다 좁으면 짧은 글(판단 45·67)
   var Y_KEY = 'wd.mymenu.y';
   // 서버(mymenu_page.CUT·NOTE·DAYS_SR)와 같은 글 — 서버가 안 그린 상태로 바뀔 때 여기서 세운다(시험이 짝을 잰다)
-  var CUT = '폰 하단 탭은 여기까지 · 아래는 폰 메뉴 시트 바닥';
+  var CUT = '폰 하단 탭은 여기까지 · 메뉴 시트 바닥 「다섯째~여덟째」: ', CUT_TOP = '여기부터 메뉴 시트 맨 위 「아홉째부터」';
   // 첫 화면(이슈 #20010) — mymenu_page.HOME_* 와 같은 글
   var HOME_ON = '첫 화면으로', HOME_OFF = '첫 화면 풀기';
   var HOME_TAIL_ON = '관제소 주소와 홈 화면 앱을 열면 이 화면이 뜬다', HOME_TAIL_OFF = '행 ⋯ 메뉴의 「첫 화면으로」로 고른다';
@@ -82,8 +87,10 @@
     return { short: label + jo(label) + ' 뺐다',
       long: '「' + label + '」' + jo(label) + ' 뺐다' + (groupLabel ? ' — 「도구 모두」 ' + groupLabel + ' 묶음으로 돌아간다' : '') + '. 저장 전' };
   }
-  function badge(standing, off){ return standing + '칸' + (off ? ' · 꺼짐 ' + off : ''); }
-  function failConn(){ return '저장하지 못했다 — 콘솔에 닿지 않는다. 고친 것은 이 화면에 남아 있다.'; }
+  // 셋째 값은 저절로 선 기술지원 행 수(이슈 #20485 판단 63 — 서버 _mine_card 와 같은 글)
+  function badge(standing, off, auto){ return standing + '칸' + (off ? ' · 꺼짐 ' + off : '') + (auto ? ' · 저절로 ' + auto : ''); }
+  // 연결 실패와 5xx 둘 다(판단 74) — 남는 것과 할 일을 사람 말로
+  function failConn(){ return '저장하지 못했다 — 관제소가 지금 저장을 받지 못했다. 고친 이름과 묶음은 이 화면에 그대로 있으니 다시 저장한다'; }
   function failReject(reason){ return '저장하지 못했다 — 콘솔이 받지 않았다(' + reason + '). 고친 것은 이 화면에 남아 있다.'; }
   // 첫 화면을 고른/푼 뒤 저장 줄 글(이슈 #20010)
   function msgHome(label, on){
@@ -91,15 +98,98 @@
       : { short: '첫 화면을 풀었다', long: '첫 화면을 풀었다 — 관제소 주소를 열면 이슈 화면이 뜬다. 저장 전' };
   }
   // 저장 몸 — `p` 는 차례 있는 반복 칸, `n` 은 그 수(서버가 목록 꼴을 잰다, 설계 6.8), `home` 은 첫 화면(빈 값은 고르지 않음),
-  // `tools` 는 「도구 모두」 차례·숨김 JSON(이슈 #20252 — 글자가 아니면 안 싣는다, 빈 글은 기본 차례로)
-  function body(token, paths, home, tools){
+  // `tools` 는 「도구 모두」 차례·숨김 JSON(이슈 #20252 — 글자가 아니면 안 싣는다, 빈 글은 기본 차례로), `names` 는 메뉴 이름 JSON
+  // (이슈 #20485 — 같은 규칙, 빈 글은 행을 지워 공장 이름으로)
+  function body(token, paths, home, tools, names){
     var q = new URLSearchParams();
     q.append('token', token);
     q.append('n', String(paths.length));
     paths.forEach(function(p){ q.append('p', p); });
     if (typeof home === 'string') q.append('home', home);
     if (typeof tools === 'string') q.append('tools', tools);
+    if (typeof names === 'string') q.append('names', names);
     return q.toString();
+  }
+  /* ── 이름(이슈 #20485 판단 5·6·49·67·68, 짧은 이름 칸과 「남겨 둔다」 사람 결정) ── */
+  // 파이썬 `str.isspace()` 글자 — 서버 `" ".join(s.split())` 와 같은 갈래. JS `\s` 는 U+FEFF 도 공백으로 보아 쓰지 않는다
+  var WS = /[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+  var ODD = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u;      // mylinks._odd 와 같은 갈래(제어·대리·줄 가름·문단 가름)
+  var FIXED = ['검색', '메뉴'];                   // 하단 탭에 늘 서는 두 칸 — mymenu.FIXED_TAB_WORDS
+  // 정규화(판단 68) — 서버 `mymenu.norm_name` 과 같은 결과. 거절이면 `err`
+  function normName(raw){
+    var s = String(raw == null ? '' : raw);
+    var v = s.normalize('NFC').split(WS).filter(function(x){ return x; }).join(' ');
+    return { v: v, err: ODD.test(s) ? '줄바꿈·제어 글자는 넣지 않는다' : '' };
+  }
+  function cp(v){ return Array.from(v).length; }
+  function batchim(v){
+    var s = String(v), c = s.charCodeAt(s.length - 1);
+    return c >= 0xAC00 && c <= 0xD7A3 ? (c - 0xAC00) % 28 : -1;      // -1 한글 아님, 0 받침 없음, 8 ㄹ
+  }
+  function iga(v){ var b = batchim(v); return b < 0 ? '이(가)' : b ? '이' : '가'; }
+  function ro(v){ var b = batchim(v); return b < 0 ? '(으)로' : b && b !== 8 ? '으로' : '로'; }
+  // 서버 `str.casefold()` 와 같은 접기 — 겹침을 대소문자 없이 견줄 열쇠. JS `toLowerCase()` 는 ß·ẞ·ﬁ 를 펴지 않고 끝 시그마(ς)를
+  // 남겨, 글자마다 작게·크게·작게 돌린 뒤 시그마를 하나로 모은다. 점 없는 ı 는 casefold 가 두고, 체로키 작은 글자는 큰 글자로 접는다
+  var CHEROKEE = /[\uab70-\uabbf\u13f8-\u13fd]/g;
+  function fold(v){
+    return Array.from(String(v == null ? '' : v)).map(function(c){
+      if (c === '\u0131') return c;
+      return c.toLowerCase().toUpperCase().toLowerCase().replace(/\u03c2/g, '\u03c3').replace(CHEROKEE, function(y){
+        var k = y.charCodeAt(0);
+        return String.fromCharCode(k >= 0xab70 ? k - 0xab70 + 0x13a0 : k - 8);
+      });
+    }).join('');
+  }
+  // 고치는 칸 하나의 잘못 — 길이, 다른 화면과 겹침(`taken` 은 `fold` 열쇠, `own` 과 대소문자 없이 같으면 겹침을 보지 않는다)
+  function nameProblem(v, own, taken, max){
+    if (cp(v) > max) return max + '자까지 적는다';
+    var k = fold(v);
+    if (v && k !== fold(own) && taken[k]) return '「' + v + '」' + iga(v) + ' 이미 메뉴에 있다 — 다른 이름을 적는다';
+    return '';
+  }
+  // 이름 칸 아래 줄의 줄 수 알림(판단 49·67, 계획 「시안 밖」) — `o = {slot, lines, sheet, rail, short, tl, name}`. `lines` 는 하단 탭
+  // 칸 줄 수, `sheet`·`rail` 은 메뉴 시트 칸·좁은 레일 줄 수, `short` 는 하단 탭 짧은 이름, `tl` 은 이 이름에 밀리는 공장 짧은 이름
+  var SHORT_TIP = ' — 아래 짧은 이름 칸에 적으면 하단 탭에는 그 이름이 선다';
+  var ALL_SEEN = '에서 두 줄로 선다 — 다 보인다';
+  function fitNote(o){
+    if (o.slot) {
+      if (o.short) return ['', '하단 탭에는 짧은 이름 「' + o.short + '」' + iga(o.short) + ' 선다' + (o.rail > 1 ? ' · 좁은 레일' + ALL_SEEN : '')];
+      var tl = o.tl && o.name !== o.tl ? ' — 공장 짧은 이름 「' + o.tl + '」 대신 이 이름이 선다' : '';
+      if (!(o.lines > 1)) return ['', '폰 하단 탭 한 줄에 든다' + tl];
+      return ['warn', (o.lines === 2 ? '폰 하단 탭에서 두 줄로 선다' : '폰 하단 탭에서는 두 줄까지만 보이고 뒤는 말줄임') + tl + SHORT_TIP];
+    }
+    var at = [];
+    if (o.sheet > 1) at.push('폰 메뉴 시트');
+    if (o.rail > 1) at.push('좁은 레일');
+    return ['', at.length ? at.join('·') + ALL_SEEN : ''];
+  }
+  // 짧은 이름 칸 아래 줄 — 0 은 빈 칸
+  function shortNote(lines){ return !lines ? ['', ''] : lines > 1 ? ['warn', '폰 하단 탭에서 두 줄로 선다'] : ['', '한 줄에 든다']; }
+  // 겹침(판단 6·60, 짧은 이름은 앞 넷만 — 「남겨 둔다」 사람 결정) — 서버 `mymenu.clashes` 와 같은 결과 `[[겹친 글, 내가 지은 쪽, 다른 쪽]]`. `rows` 는 모집단 차례의
+  // `{p, fl, name, tab, tl}`(내 이름·짧은 이름은 없으면 빈 글), `slots` 는 하단 탭 앞 넷. 「검색」·「메뉴」는 다른 쪽이 빈 글이다
+  function clashList(rows, slots){
+    var low = fold, n = {}, t = {}, inSlot = {}, out = [], seen = {};
+    slots.forEach(function(p){ inSlot[p] = 1; });
+    rows.forEach(function(r){
+      n[r.p] = r.name || r.fl;
+      if (inSlot[r.p]) t[r.p] = r.tab || r.name || r.tl || r.fl;
+    });
+    rows.forEach(function(r){
+      var mine = [];
+      if (r.name && low(r.name) !== low(r.fl)) mine.push(r.name);
+      if (inSlot[r.p] && r.tab && low(r.tab) !== low(n[r.p])) mine.push(r.tab);
+      mine.forEach(function(v){
+        var k = low(v), others = rows.filter(function(q){
+          return q.p !== r.p && (low(n[q.p]) === k || (q.p in t && low(t[q.p]) === k));
+        }).map(function(q){ return q.p; });
+        if (FIXED.indexOf(k) >= 0) others.unshift('');
+        others.forEach(function(q){
+          var key = JSON.stringify([k, r.p, q]);
+          if (!seen[key]) { seen[key] = 1; out.push([v, r.p, q]); }
+        });
+      });
+    });
+    return out;
   }
   // 「도구 모두」 글(이슈 #20252) — 숨김·되살림·묶음 옮김·기본 차례 뒤 저장 줄 글. mymenu_page.HIDE_MI·TOOLS_RESET 과 같은 말
   function msgHide(label){
@@ -117,6 +207,72 @@
   function msgReset(){ return { short: '도구 모두 기본 차례로', long: '「도구 모두」를 기본 차례로 돌렸다 — 숨긴 화면은 그대로다. 저장 전' }; }
   // 이웃 사이 자리 — 앞·뒤 행의 `data-i`(없으면 null). 정수 자리를 피하려고 끝에서는 0.5 만큼 벗어난다
   function between(a, b){ return a === null && b === null ? 0 : a === null ? b - 0.5 : b === null ? a + 0.5 : (a + b) / 2; }
+  function eun(v){ var b = batchim(v); return b < 0 ? '은(는)' : b ? '은' : '는'; }
+  /* ── 저절로 행·끊는 줄·저장 줄(이슈 #20485 판단 30·58·63·65) ── */
+  // 기술지원이 저절로 이슈 뒤에 서는가 — 서버 `ui.field_auto` 와 같은 규칙. `mine` 은 초안 내 메뉴(저절로 행 빼고), `hidden` 은 초안
+  // 숨김, `present` 는 그 화면 행이 이 화면에 있는가(사이트가 숨긴 화면은 모집단 밖이라 행이 없다)
+  function autoOn(mine, hidden, after, p, present){
+    return !!present && mine.indexOf(after) >= 0 && mine.indexOf(p) < 0 && hidden.indexOf(p) < 0;
+  }
+  // 끊는 줄 둘(판단 58) — 서버 `_mine_card` 와 같은 자리. `seq` 는 내 메뉴 목록의 행 차례 `[경로, 'on'|'off'|'auto']`. 첫 줄은 하단 탭
+  // 넷째 행 바로 뒤이고 시트 바닥 칸(하단 탭 넷을 뺀 서는 행과 저절로 행의 앞 넷 — `web/sheet.js` `menuHtml` 과 같은 셈)이 있을
+  // 때만 선다. 둘째 줄은 바닥 넷 끝 행 뒤, 그 뒤 칸이 있을 때만. → `{at, foot, at2}`(자리는 그 행의 차례, 없으면 -1)
+  function cuts(seq){
+    var n = 0, at = -1, picks = [];
+    seq.forEach(function(x, i){
+      if (x[1] === 'off') return;
+      if (x[1] === 'on' && n < TAB) { n += 1; if (n === TAB) at = i; return; }
+      picks.push([x[0], i]);
+    });
+    if (at < 0 || !picks.length) return { at: -1, foot: [], at2: -1 };
+    var foot = picks.slice(0, TAB);
+    return { at: at, foot: foot.map(function(x){ return x[0]; }), at2: picks.length > TAB ? foot[TAB - 1][1] : -1 };
+  }
+  // 「바꾼 것」 목록(판단 30) — `a` 저장값, `b` 초안, 꼴 `{mine, home, name, tab, hide, order, label, fl, slots}`. 화면 이름은 초안의
+  // 지금 이름(`label`, 없으면 `fl`). 앞 넷 밖으로 밀린 짧은 이름은 남으니(「남겨 둔다」 사람 결정) 밀려남은 지움이 아니다 — 짧은 이름 줄은
+  // 값이 바뀐 것만 말하고 `slots` 는 읽지 않는다
+  function changes(a, b){
+    var out = [];
+    function lab(p){ return (b.label || {})[p] || (b.fl || {})[p] || p; }
+    function keys(x, y){
+      var k = {};
+      Object.keys(x || {}).concat(Object.keys(y || {})).forEach(function(q){ k[q] = 1; });
+      return Object.keys(k).sort();
+    }
+    function has(l, p){ return (l || []).indexOf(p) >= 0; }
+    keys(a.name, b.name).forEach(function(p){
+      var o = (a.name || {})[p] || '', n = (b.name || {})[p] || '', was = o || (a.fl || {})[p] || p;
+      if (o === n) return;
+      out.push('이름 「' + was + '」' + jo(was) + (n ? ' 「' + n + '」' + ro(n) : ' 공장 이름으로'));
+    });
+    keys(a.tab, b.tab).forEach(function(p){
+      var o = (a.tab || {})[p] || '', n = (b.tab || {})[p] || '';
+      if (o === n) return;
+      out.push(n ? '짧은 이름 「' + n + '」' : '짧은 이름 「' + o + '」 지움');
+    });
+    var add = b.mine.filter(function(p){ return !has(a.mine, p); }), del = a.mine.filter(function(p){ return !has(b.mine, p); });
+    add.forEach(function(p){ out.push('「' + lab(p) + '」 내 메뉴에 넣음'); });
+    del.forEach(function(p){ out.push('「' + lab(p) + '」 내 메뉴에서 뺌'); });
+    if (!add.length && !del.length && a.mine.join('\n') !== b.mine.join('\n')) out.push('내 메뉴 차례');
+    if ((a.home || '') !== (b.home || '')) out.push(b.home ? '첫 화면 「' + lab(b.home) + '」' : '첫 화면 풀기');
+    (b.hide || []).forEach(function(p){ if (!has(a.hide, p)) out.push('「' + lab(p) + '」 숨김'); });
+    (a.hide || []).forEach(function(p){ if (!has(b.hide, p)) out.push('「' + lab(p) + '」 되살림'); });
+    if (a.order !== b.order) out.push('도구 모두 차례');
+    return out;
+  }
+  // 저장 줄 상태 글(판단 30) — `state` 는 ''·'edit'(고치는 중)·'bad'(고칠 이름이 있다). 넓은 폭은 셋까지 말하고 「외 n건」, 600 밑 폭은
+  // 한 줄을 지킨다(목록은 「바꾼 것 n」 펼침이, 오류 글은 고치는 칸 아래 줄이 든다). `touch` 면 적용 낱말이 「완료」다
+  function statText(list, narrow, state, touch){
+    if (state === 'bad') return '고칠 이름 1' + (narrow ? '' : ' — 그 칸 아래 줄을 본다');
+    if (state === 'edit' && !list.length) return narrow ? '고치는 중' : '고치는 중 — ' + (touch ? '완료' : 'Enter') + '로 적용하거나 바로 저장';
+    if (!list.length) return '저장한 그대로';
+    var n = list.length;
+    return '바꾼 것 ' + n + (narrow ? '' : ' — ' + list.slice(0, 3).join(', ') + (n > 3 ? ' 외 ' + (n - 3) + '건' : ''));
+  }
+  // 첫 단에 못 넣는 화면의 까닭 줄(판단 65 — 묶음 고치기는 판 B 라 「이름과 묶음은」을 「이름은」으로 줄였다)
+  function whyText(label){
+    return '「' + label + '」' + eun(label) + ' 첫 단(내 메뉴)에 못 넣는다 — 세션에 딸린 목록이라 「도구 모두」에만 두는 제품 규칙이다(#2417). 이름은 여기서 바꾼다';
+  }
   // 저장 응답 → 성공이면 null, 거절이면 이유 한 줄. 이유는 평문 거절만 — 프록시·서버의 text/html(413 등) 첫 줄은
   // `<!doctype` 이라 'HTTP 상태'로 쓴다
   function reason(status, ctype, t){
@@ -127,7 +283,8 @@
   }
   window._mymenu = { jo: jo, suggest: suggest, sugCopy: sugCopy, msgIn: msgIn, msgOut: msgOut, msgHome: msgHome, badge: badge,
     failConn: failConn, failReject: failReject, body: body, reason: reason, msgHide: msgHide, msgShow: msgShow, msgGroup: msgGroup,
-    msgReset: msgReset, between: between };
+    msgReset: msgReset, between: between, normName: normName, iga: iga, ro: ro, nameProblem: nameProblem, fitNote: fitNote,
+    shortNote: shortNote, clashList: clashList, fold: fold, autoOn: autoOn, cuts: cuts, changes: changes, statText: statText };
 
   if (typeof document === 'undefined') return;
   var root = document.querySelector('section.mm');
@@ -144,12 +301,13 @@
   var pv = one('.mm-tabpv'), pvList = one('.mm-tabpv ol'), pvMenu = one('.mm-tabpv li.mm-mn');
   var empty = one('.mm-empty'), sug = one('.mm-sug'), foot = one('.mm-cfoot');
   var stat = one('.mm-stat'), revertB = one('[data-act="revert"]'), err = one('.mm-err'), errt = one('.mm-errt');
+  var barEl = one('.mm-bar'), say = one('.mm-say'), chg = one('details.mm-chg'), chgn = one('.mm-chgn'), chgl = one('ol.mm-chgl');
   var form = one('form.mm-save'), saveB = one('[data-act="save"]', form);
   var groups = all('ul.mm-list[data-group]');
   var hidList = one('ul.mm-list[data-list="hidden"]'), hidCard = one('[data-card="hidden"]');
   var hBadge = hidCard ? one('.mm-hbadge', hidCard) : null, hEmpty = hidCard ? one('.mm-hempty', hidCard) : null;
   var tfoot = one('.mm-tfoot', restCard);
-  var cut = one('li.mm-cut', mine);
+  var cut = one('li.mm-cut:not(.mm-cut2)', mine), cut2 = one('li.mm-cut2', mine);
   var saved = [];
   try { saved = JSON.parse(root.getAttribute('data-saved') || '[]'); } catch (_) { saved = []; }
   var savedHome = root.getAttribute('data-home') || '', homeP = savedHome;   // 첫 화면 — 저장값과 초안
@@ -160,9 +318,14 @@
   var reduce = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
   function rowsIn(list){ return list ? Array.prototype.filter.call(list.children, function(n){ return n.classList.contains('mm-row'); }) : []; }
-  function standing(){ return rowsIn(mine).filter(function(r){ return !r.classList.contains('off'); }); }
-  function draft(){ return rowsIn(mine).map(function(r){ return r.getAttribute('data-p'); }); }
-  function changed(){ return draft().join('\n') !== saved.join('\n') || homeP !== savedHome || toolsState() !== tools0; }
+  // 저절로 선 기술지원 행(`.mm-auto`, 판단 63)은 내 메뉴 목록에 서도 초안이 아니다 — 저장값·셈·하단 탭·끌기·옮기기에서 뺀다
+  function isAuto(r){ return r.classList.contains('mm-auto'); }
+  function mineRows(){ return rowsIn(mine).filter(function(r){ return !isAuto(r); }); }
+  function standing(){ return mineRows().filter(function(r){ return !r.classList.contains('off'); }); }
+  function draft(){ return mineRows().map(function(r){ return r.getAttribute('data-p'); }); }
+  function changed(){
+    return draft().join('\n') !== saved.join('\n') || homeP !== savedHome || toolsState() !== tools0 || namesKey(namesDraft()) !== names0;
+  }
   function narrow(){ return root.getBoundingClientRect().width < NARROW; }
   function usable(el){ return !!el && !el.disabled && !el.closest('[hidden]'); }
   function focusFirst(cands){
@@ -177,6 +340,7 @@
   }
   // 「도구 모두 안」으로 — 제 묶음 안 `data-i` 차례 자리. 꺼진 행(묶음 없음)은 떼어 둔다
   function putBack(r){
+    unauto(r);
     // 숨긴 화면(`data-hid`)은 묶음이 아니라 숨긴 화면 목록으로 돌아간다 — 내 메뉴에 고른 채 숨겼던 화면을 빼도 숨김이 산다(이슈 #20252)
     if (r.getAttribute('data-hid') === '1' && hidList) { hidList.appendChild(r); return; }
     var ul = r.hasAttribute('data-i') ? home(r) : null;
@@ -295,12 +459,397 @@
     paths.forEach(function(p){ var r = by[p]; if (r) { delete gone[p]; mine.appendChild(r); } });
   }
   function pool(){
-    return all('.mm-row[data-i]').filter(function(r){ return r.parentNode !== hidList; }).map(function(r){
+    return all('.mm-row[data-i]').filter(function(r){
+      return r.parentNode !== hidList && !isAuto(r) && !r.hasAttribute('data-nofirst');      // 첫 단에 못 넣는 화면은 제안하지 않는다
+    }).map(function(r){
       var d = r.getAttribute('data-days');
       return { p: r.getAttribute('data-p'), days: d === '' || d === null ? NaN : +d, i: +r.getAttribute('data-i'),
         label: r.getAttribute('data-label'), r: r };
     });
   }
+
+  /* ── 이름(이슈 #20485 판단 2·4·6·49·52·64·67, 짧은 이름 칸 — 계획 「시안 밖」) ──
+     행의 `data-label`(지금 이름)·`data-tab`(내 짧은 이름)이 이름 초안이다 — 차례 초안이 행 차례 그 자체인 것과 같다. 꺼진 행(`data-fl`
+     없음)과 이 화면에 행이 없는 경로의 이름은 저장값(뿌리 `data-names`)을 그대로 든다 — 화면에 안 보인다고 저장에서 떨어뜨리지 않는다.
+     고치기는 한 번에 행 하나(`edit`). 하단 탭 칸 행이면 아래 줄에 짧은 이름 칸이 함께 선다 — 두 칸을 한 번 열고 한 번 닫는다. */
+  var NAME_MAX = +root.getAttribute('data-name-max'), TAB_MAX = +root.getAttribute('data-tab-max');
+  var SEC_P = root.getAttribute('data-sec-p') || '', AUTO_PS = (root.getAttribute('data-auto-p') || '').split(' ').filter(Boolean);
+  // 서버 mymenu_page.NAME_FAC·NAME_SAME·NAME_AUTO·NAME_SEC 와 같은 글(시험이 짝을 잰다)
+  var NAME_FAC = '공장 이름 ', NAME_SAME = '공장 이름 그대로', NAME_AUTO = '저절로 · 이슈 뒤', NAME_SEC = '조수 단추는 남는다';
+  var PV_TAIL = '이 폰 하단 탭에서 두 줄로 선다 — 칸 한 줄에는 한글 4자 안팎이 든다. 짧은 이름 칸에 적거나 그대로 저장해도 된다';
+  var coarse = window.matchMedia ? window.matchMedia('(pointer:coarse)') : null;
+  var savedNames = { name: {}, tab: {} };
+  try {
+    var sn = JSON.parse(root.getAttribute('data-names') || '{}');
+    savedNames = { name: sn && sn.name || {}, tab: sn && sn.tab || {} };
+  } catch (_) {}
+  var bands = all('.mm-warn');                 // 저장한 뒤에 생긴 겹침 띠(서버) — 초안 겹침이 풀리면 걷는다
+  var meas = {};
+  all('.mm-meas span[data-k]').forEach(function(m){ meas[m.getAttribute('data-k')] = m; });
+  var edit = null;
+
+  function fl(r){ return r.getAttribute('data-fl'); }
+  function named(r){ return r.hasAttribute('data-fl'); }
+  function nameRows(){ return all('.mm-row').filter(named); }
+  function pOf(r){ return r.getAttribute('data-p'); }
+  // 하단 탭 칸 — 초안 내 메뉴에서 서는 앞 넷(저절로 행·첫 단에 못 넣는 화면 빼고, 서버 mymenu.tab_slots 와 같은 셈)
+  function slotRows(){
+    return standing().filter(function(r){ return named(r) && !r.classList.contains('mm-auto') && !r.hasAttribute('data-nofirst'); }).slice(0, TAB);
+  }
+  // 고치는 동안은 적는 값(정규화 뒤)이 그 행의 이름·짧은 이름이다 — 미리보기와 재기가 따라온다
+  function liveName(r){ return edit && edit.r === r ? normName(edit.inp.value).v || fl(r) : r.getAttribute('data-label'); }
+  function liveTab(r){ return edit && edit.r === r && edit.tin ? normName(edit.tin.value).v : r.getAttribute('data-tab') || ''; }
+  // 하단 탭 칸에 설 이름 — 내 짧은 이름 > 내 메뉴 이름 > 공장 짧은 이름 > 공장 이름(ui.tab_name)
+  function tabText(r){
+    var n = liveName(r);
+    return liveTab(r) || (n !== fl(r) ? n : '') || r.getAttribute('data-tl') || n;
+  }
+  function clashes(){
+    return clashList(nameRows().map(function(r){
+      var l = r.getAttribute('data-label');
+      return { p: pOf(r), fl: fl(r), name: l !== fl(r) ? l : '', tab: r.getAttribute('data-tab') || '', tl: r.getAttribute('data-tl') || '' };
+    }), slotRows().map(pOf));
+  }
+  // 고치는 행 하나가 피할 글 — 다른 서는 행의 지금 이름, 앞 넷에 서는 하단 탭 이름, 「검색」·「메뉴」(`fold` 열쇠)
+  function takenFor(r){
+    var t = {}, slots = slotRows();
+    nameRows().forEach(function(q){
+      if (q === r) return;
+      var l = q.getAttribute('data-label');
+      t[fold(l)] = 1;
+      if (slots.indexOf(q) < 0) return;
+      var x = q.getAttribute('data-tab') || (l === fl(q) ? q.getAttribute('data-tl') : '');
+      if (x) t[fold(x)] = 1;
+    });
+    FIXED.forEach(function(w){ t[w] = 1; });
+    return t;
+  }
+  function sortKeys(o){ var out = {}; Object.keys(o).sort().forEach(function(k){ out[k] = o[k]; }); return out; }
+  function namesDraft(){
+    var name = {}, tab = {}, seen = {};
+    all('.mm-row').forEach(function(r){
+      var p = pOf(r), l = r.getAttribute('data-label'), t = r.getAttribute('data-tab') || '';
+      seen[p] = 1;
+      if (!named(r)) {
+        if (savedNames.name[p]) name[p] = savedNames.name[p];
+        if (savedNames.tab[p]) tab[p] = savedNames.tab[p];
+        return;
+      }
+      if (l !== fl(r)) name[p] = l;
+      if (t) tab[p] = t;                       // 앞 넷 밖 짧은 이름도 싣는다 — 다시 들면 선다
+    });
+    Object.keys(savedNames.name).forEach(function(p){ if (!seen[p]) name[p] = savedNames.name[p]; });
+    Object.keys(savedNames.tab).forEach(function(p){ if (!seen[p]) tab[p] = savedNames.tab[p]; });
+    return { name: sortKeys(name), tab: sortKeys(tab) };
+  }
+  function namesKey(n){ return JSON.stringify({ name: sortKeys(n.name), tab: sortKeys(n.tab) }); }
+  var names0 = namesKey(savedNames);
+  // 저장 몸의 `names` — 이름을 바꿨을 때만 싣는다. 늘 실으면 낡은 탭의 차례 저장이 다른 탭이 바꾼 이름을 말없이 되돌린다. 짧은 이름을 새
+  // 차례로 다시 재는 것은 서버(`mymenu.save`)가 한다. 두 칸이 다 비면 빈 글(행을 지운다)
+  function namesSend(){
+    var d = namesDraft();
+    if (namesKey(d) === names0) return undefined;
+    return Object.keys(d.name).length || Object.keys(d.tab).length ? JSON.stringify(d) : '';
+  }
+  // 처음 연 이름(「바꾼 것 버리기」가 돌아갈 곳)
+  var nm0 = {};
+  nameRows().forEach(function(r){ nm0[pOf(r)] = [r.getAttribute('data-label'), r.getAttribute('data-tab') || '']; });
+  function restoreNames(){
+    nameRows().forEach(function(r){
+      var x = nm0[pOf(r)];
+      if (x) { r.setAttribute('data-label', x[0]); r.setAttribute('data-tab', x[1]); }
+    });
+  }
+  function ic(name){ var o = document.createElement('span'); o.className = 'msr'; o.setAttribute('aria-hidden', 'true'); o.textContent = name; return o; }
+  function mk(tag, cls, text){ var o = document.createElement(tag); if (cls) o.className = cls; if (text != null) o.textContent = text; return o; }
+  function orig(text, wrap){
+    var o = mk('span', 'mm-orig', text);
+    if (!wrap) return o;
+    var w = mk('span', wrap);
+    w.appendChild(o);
+    return w;
+  }
+  // 행 안 다른 단추의 읽기 이름(「X 내 메뉴에서 빼기」 등) 앞머리를 새 이름으로
+  function relabel(r, label){
+    if (r._al === undefined) { r._al = label; return; }
+    var was = r._al;
+    if (was === label) return;
+    all('[aria-label]', r).forEach(function(el){
+      var a = el.getAttribute('aria-label');
+      if (!el.classList.contains('mm-lb') && a.indexOf(was + ' ') === 0) el.setAttribute('aria-label', label + a.slice(was.length));
+    });
+    r._al = label;
+  }
+  // 이름 단추·아래 줄·읽기 이름·행 메뉴 이름 칸·겹침 표지를 초안대로(서버 mymenu_page._name_parts·_clash_bands 와 같은 규칙)
+  function drawNames(){
+    var slots = slotRows(), cl = clashes(), dup = {}, plain = {};
+    cl.forEach(function(c){ dup[c[1]] = 1; if (c[2]) { dup[c[2]] = 1; plain[c[2]] = 1; } });
+    nameRows().forEach(function(r){
+      var p = pOf(r), label = r.getAttribute('data-label'), f = fl(r), ren = label !== f, tab = r.getAttribute('data-tab') || '';
+      var parts = [], aria = [label], b = r.querySelector('button.mm-lb');
+      if (ren) { parts.push(orig(NAME_FAC + f)); aria.push(NAME_FAC + f); }
+      if (slots.indexOf(r) >= 0) {
+        var t = tab || (ren ? label : '') || r.getAttribute('data-tl') || label;
+        if (t !== label) { parts.push(orig('하단 탭 「' + t + '」')); aria.push('하단 탭에서는 ' + t); }
+      } else if (tab) { parts.push(orig('하단 탭에 들면 「' + tab + '」')); aria.push('하단 탭에 들면 ' + tab); }
+      if (AUTO_PS.indexOf(p) >= 0) parts.push(orig(NAME_AUTO, 'mm-autol'));
+      if (r.classList.contains('mm-auto')) aria.push('저절로 이슈 뒤에 선다');
+      if (p === SEC_P) parts.push(orig(NAME_SEC, 'mm-secn'));
+      if (plain[p] && !ren) parts.push(orig(NAME_SAME));
+      r.classList.toggle('mm-dup', !!dup[p]);
+      if (b) {
+        var tt = b.querySelector('.t'), sub = b.querySelector('.sub');
+        if (tt) tt.textContent = label;
+        if (sub) { sub.textContent = ''; parts.forEach(function(x){ sub.appendChild(x); }); }
+        b.setAttribute('aria-label', aria.join(', ') + ' — 이름 바꾸기');
+      }
+      var h = r.querySelector('.rmenu .mi-head'), u = r.querySelector('.rmenu [data-act="unname"]');
+      if (h) { h.textContent = NAME_FAC + f; h.hidden = !ren; }
+      if (u) u.hidden = !ren;
+      relabel(r, label);
+    });
+    bands.forEach(function(x){ x.hidden = !cl.length; });
+  }
+  /* 재기(판단 49·57·64) — 글자 수로 어림하지 않고 제품 칸 CSS 로 그린 칸의 높이를 줄 높이로 나눈다. 하단 탭은 미리보기 칸 `.ntl`,
+     시트·레일은 숨은 재기 칸 `.mm-meas`(둘 다 `--uz:1` 틀) */
+  function linesOf(el){
+    if (!el || !el.getClientRects().length) return 0;
+    var cs = getComputedStyle(el), lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.25;
+    return lh ? Math.max(1, Math.round(el.scrollHeight / lh)) : 1;
+  }
+  function measureText(k, text){
+    var m = meas[k];
+    if (!m) return 0;
+    m.textContent = text || ' ';
+    return linesOf(m);
+  }
+  function pvCell(p){
+    var hit = null;
+    all('li[data-pv]', pvList).forEach(function(li){ if (li.getAttribute('data-pv') === p) hit = li.querySelector('.ntl'); });
+    return hit;
+  }
+  function setNote(el, note){
+    el.className = (el.className.split(' ')[0]) + (note[0] ? ' ' + note[0] : '');
+    el.textContent = '';
+    if (note[0] && note[1]) el.appendChild(ic('warning'));
+    if (note[1]) el.appendChild(document.createTextNode(note[1]));
+  }
+  // 미리보기 — 앞 넷(초안, 적는 동안은 적는 값) + 「검색」·「메뉴」(판단 27·52). 아이콘은 그 행의 것을 옮겨 쓴다
+  function drawPv(){
+    if (!pvList) return;
+    all('li[data-pv]', pvList).forEach(function(li){ pvList.removeChild(li); });
+    var before = one('li.mm-sr', pvList) || pvMenu;
+    slotRows().forEach(function(r){
+      var li = mk('li'), icn = r.querySelector('.mm-ic .msr');
+      li.setAttribute('data-pv', pOf(r));
+      if (icn) li.appendChild(icn.cloneNode(true));
+      li.appendChild(mk('span', 'ntl', tabText(r)));
+      pvList.insertBefore(li, before);
+    });
+    var pw = one('.mm-pvw', pv), wrapped = [];
+    all('li[data-pv]', pvList).forEach(function(li){
+      var t = li.querySelector('.ntl'), n = linesOf(t);
+      li.classList.toggle('wrap', n > 1);
+      if (n > 1) wrapped.push('「' + t.textContent + '」' + (n > 2 ? '(두 줄 뒤 말줄임)' : ''));
+    });
+    if (!pw) return;
+    pw.hidden = !wrapped.length;
+    pw.textContent = '';
+    if (wrapped.length) { pw.appendChild(ic('warning')); pw.appendChild(mk('span', '', wrapped.join(' ') + PV_TAIL)); }
+  }
+  // 600 밑 폭에서 이름이 두 줄이 된 행 — 그린 뒤 이름 높이로 단다(판단 64, 글자 수 어림 금지)
+  function markTwo(){
+    var n = narrow();
+    all('.mm-row button.mm-lb').forEach(function(b){
+      var t = b.querySelector('.t'), two = false;
+      if (n && t && t.getClientRects().length) {
+        var lh = parseFloat(getComputedStyle(t).lineHeight) || 0;
+        two = lh > 0 && t.getBoundingClientRect().height > lh * 1.5;
+      }
+      b.classList.toggle('two', two);
+    });
+  }
+
+  /* 고치기(판단 2·4) — 적용은 Enter·두 칸 밖으로 초점이 나감·저장 누름, 취소는 Esc. 잘못이면 칸이 남고 초점을 빼앗지 않는다 */
+  function check(){
+    var r = edit.r, n = normName(edit.inp.value), taken = takenFor(r), nm = n.v || fl(r);
+    var c = { name: n.v, nm: nm, tab: null, e1: n.err || nameProblem(n.v, fl(r), taken, NAME_MAX), e2: '' };
+    if (edit.tin) {
+      var tv = normName(edit.tin.value);
+      c.tab = tv.v;
+      c.e2 = tv.err || nameProblem(tv.v, nm, taken, TAB_MAX);
+    }
+    return c;
+  }
+  function paint(c){
+    var e = edit, r = e.r, slot = slotRows().indexOf(r) >= 0, bad1 = e.shown && !!c.e1, bad2 = e.shown && !!c.e2;
+    var short = c.tab && c.tab !== c.nm ? c.tab : '', cell = slot ? pvCell(pOf(r)) : null;
+    e.bad = bad1 || bad2;
+    e.cnt.textContent = cp(c.name) + '/' + NAME_MAX;
+    e.h.classList.toggle('bad', bad1);
+    if (bad1) e.inp.setAttribute('aria-invalid', 'true'); else e.inp.removeAttribute('aria-invalid');
+    e.how.textContent = '';
+    if (bad1) { e.how.appendChild(ic('report_problem')); e.how.appendChild(document.createTextNode(c.e1)); }
+    else e.how.textContent = e.howText;
+    var o = { slot: slot, name: c.nm, short: short };
+    if (slot) {
+      o.lines = linesOf(cell);
+      o.rail = measureText('rail', c.nm);
+      var tl = r.getAttribute('data-tl') || '';
+      if (c.nm !== fl(r)) o.tl = tl;
+    } else {
+      o.sheet = measureText('sheet', c.nm);
+      o.rail = measureText('rail', c.nm);
+    }
+    setNote(e.fit, bad1 ? ['', ''] : fitNote(o));
+    if (!e.tin) return;
+    e.tcnt.textContent = cp(c.tab) + '/' + TAB_MAX;
+    e.th.classList.toggle('bad', bad2);
+    if (bad2) e.tin.setAttribute('aria-invalid', 'true'); else e.tin.removeAttribute('aria-invalid');
+    e.ttail.textContent = '';
+    if (bad2) { e.ttail.appendChild(ic('report_problem')); e.ttail.appendChild(document.createTextNode(c.e2)); }
+    else e.ttail.textContent = '비우면 위 이름';
+    setNote(e.tfit, bad2 ? ['', ''] : shortNote(short ? linesOf(cell) : 0));
+  }
+  // 적는 동안 — 글 수·미리보기·재기·(한 번 거절된 뒤면) 오류 줄을 바로 고친다
+  function live(){ if (!edit) return; var c = check(); drawPv(); paint(c); }
+  function nameBtn(r){ return r.querySelector('button.mm-lb'); }
+  function startEdit(r){
+    if (busy || drag || !r || !nameBtn(r)) return;
+    if (edit) {
+      if (edit.r === r) { edit.inp.focus({ preventScroll: true }); return; }
+      if (!apply(true)) return;
+    }
+    all('details.rowmenu[open]').forEach(function(d){ d.removeAttribute('open'); });
+    var b = nameBtn(r), f = fl(r), p = pOf(r), slot = slotRows().indexOf(r) >= 0;
+    var inp = mk('input', 'mm-in');
+    inp.type = 'text'; inp.value = r.getAttribute('data-label'); inp.maxLength = 40; inp.spellcheck = false;
+    inp.setAttribute('aria-label', f + ' 메뉴 이름');
+    inp.setAttribute('enterkeyhint', 'done');
+    inp.setAttribute('autocomplete', 'off');
+    inp.setAttribute('aria-describedby', 'mm-hint');
+    b.hidden = true;
+    b.parentNode.insertBefore(inp, b.nextSibling);
+    r.classList.add('editing');
+    var li = mk('li', 'mm-hintli'), h = mk('div', 'mm-hint');
+    h.id = 'mm-hint';
+    var howText = (coarse && coarse.matches ? '완료하면 적용' : 'Enter 적용 · Esc 취소') + ' · 비우면 공장 이름(' + f + ')'
+      + (p === SEC_P ? ' · 조수 단추·조수 창은 「조수」 그대로' : '');
+    var how = mk('span', 'how'), fit = mk('span', 'fit'), cnt = mk('span', 'cnt');
+    how.setAttribute('aria-live', 'polite');                // 오류 줄 — role 없이 알린다
+    h.appendChild(how); h.appendChild(fit); h.appendChild(cnt);
+    li.appendChild(h);
+    edit = { r: r, inp: inp, li: li, h: h, how: how, howText: howText, fit: fit, cnt: cnt, tin: null, shown: false, bad: false };
+    if (slot) {
+      var th = mk('div', 'mm-hint mm-tabh'), lab = mk('label', 'tlab', '하단 탭 짧은 이름'), tin = mk('input', 'mm-tin');
+      th.id = 'mm-thint';
+      tin.type = 'text'; tin.id = 'mm-tin'; tin.value = r.getAttribute('data-tab') || ''; tin.maxLength = 40; tin.spellcheck = false;
+      tin.setAttribute('enterkeyhint', 'done');
+      tin.setAttribute('autocomplete', 'off');
+      tin.setAttribute('aria-describedby', 'mm-thint');
+      lab.htmlFor = 'mm-tin';
+      var ttail = mk('span', 'how'), tfit = mk('span', 'fit'), tcnt = mk('span', 'cnt');
+      ttail.setAttribute('aria-live', 'polite');
+      [lab, tin, ttail, tfit, tcnt].forEach(function(x){ th.appendChild(x); });
+      li.appendChild(th);
+      edit.tin = tin; edit.th = th; edit.ttail = ttail; edit.tfit = tfit; edit.tcnt = tcnt;
+    }
+    r.parentNode.insertBefore(li, r.nextSibling);
+    quiet();
+    live();
+    bar();
+    inp.focus({ preventScroll: true });
+    inp.select();
+    if (li.scrollIntoView) li.scrollIntoView({ block: 'nearest' });
+  }
+  // 고치기 끝 — 칸·아래 줄을 걷고 이름 단추를 되살린다
+  function close(){
+    var e = edit;
+    edit = null;
+    if (e.li.parentNode) e.li.parentNode.removeChild(e.li);
+    if (e.inp.parentNode) e.inp.parentNode.removeChild(e.inp);
+    e.r.classList.remove('editing');
+    var b = nameBtn(e.r);
+    if (b) b.hidden = false;
+    return e;
+  }
+  function backTo(e){
+    var b = nameBtn(e.r);
+    if (window._kb0 && window._kb0.giveBack) window._kb0.giveBack(e.li, b, head);
+    else if (b) b.focus({ preventScroll: true });
+  }
+  // 적용 → 맞으면 true. `soft` 는 초점이 이미 밖으로 나간 적용(흐림·다른 동작·저장) — 초점을 옮기지 않는다
+  function apply(soft){
+    if (!edit) return true;
+    var c = check();
+    if (c.e1 || c.e2) {
+      edit.shown = true;
+      drawPv();
+      paint(c);
+      bar();
+      return false;
+    }
+    var r = edit.r, label = c.nm, tab = c.tab === null ? r.getAttribute('data-tab') || '' : c.tab;
+    if (tab === label) tab = '';                // 제 이름과 같은 짧은 이름은 지운 것(서버도 담지 않는다)
+    var e = close();
+    r.setAttribute('data-label', label);
+    r.setAttribute('data-tab', tab);
+    quiet();
+    draw();
+    bar();
+    if (!soft) backTo(e);
+    return true;
+  }
+  function cancelEdit(){
+    if (!edit) return;
+    var e = close();
+    draw();
+    bar();
+    backTo(e);
+  }
+  // 「공장 이름으로」 — 이름을 지우고 적용(짧은 이름은 그대로, 공장 이름과 같아지면 지운 것)
+  function unname(r){
+    if (busy || drag) return;
+    if (edit && edit.r !== r && !apply(true)) return;
+    if (edit) close();
+    var f = fl(r);
+    r.setAttribute('data-label', f);
+    if (r.getAttribute('data-tab') === f) r.setAttribute('data-tab', '');
+    quiet();
+    draw();
+    bar();
+    var b = nameBtn(r);
+    if (b) b.focus({ preventScroll: true });
+  }
+  function editDirty(){
+    return !!edit && (normName(edit.inp.value).v !== edit.r.getAttribute('data-label')
+      || (!!edit.tin && normName(edit.tin.value).v !== (edit.r.getAttribute('data-tab') || '')));
+  }
+  root.addEventListener('input', function(e){ if (edit && (e.target === edit.inp || e.target === edit.tin)) { live(); bar(); } });
+  root.addEventListener('keydown', function(e){
+    if (!edit || (e.target !== edit.inp && e.target !== edit.tin)) return;
+    if (e.key === 'Escape') {
+      // 두 칸 어디서든 취소 — 한 층만 닫는다(kbdbase.js 의 칸 Esc·keys.js 가 비켜 간다)
+      if (window._kb0 && window._kb0.takeEsc ? window._kb0.takeEsc(e) : !e.defaultPrevented && (e.preventDefault(), true)) cancelEdit();
+      return;
+    }
+    if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;   // 한글 조합 중 Enter 는 조합 끝이다
+    if (e.key === 'Enter') { e.preventDefault(); apply(false); }
+    else if (e.key === 'Tab' && !e.shiftKey && e.target === edit.inp && edit.tin) { e.preventDefault(); edit.tin.focus(); }
+    else if (e.key === 'Tab' && e.shiftKey && e.target === edit.tin) { e.preventDefault(); edit.inp.focus(); }
+  });
+  // 두 칸 밖(그 행·아래 줄 밖)으로 초점이 나가면 적용 — 창을 떠난 것(다른 창·탭)은 나간 것이 아니다
+  root.addEventListener('focusout', function(e){
+    if (!edit || (e.target !== edit.inp && e.target !== edit.tin)) return;
+    var cur = edit, to = e.relatedTarget;
+    if (to && (cur.r.contains(to) || cur.li.contains(to))) return;
+    setTimeout(function(){
+      if (edit !== cur || !document.hasFocus()) return;
+      var a = document.activeElement;
+      if (a && (cur.r.contains(a) || cur.li.contains(a))) return;
+      apply(true);
+    }, 0);
+  });
 
   /* ── 다시 그리기 ── */
   function drawSug(){
@@ -318,34 +867,64 @@
     m.textContent = c.meta;
     sug.appendChild(m);
   }
+  // 끊는 줄 둘(판단 58) — 서버 `_mine_card` 와 같은 자리·글(`cuts`). 글의 이름은 초안의 지금 이름이다
+  function cutLi(cls){ var li = mk('li', cls); li.setAttribute('aria-hidden', 'true'); return li; }
+  function pastRow(r){
+    var at = r.nextSibling;
+    while (at && at.nodeType === 1 && at.classList.contains('mm-hintli')) at = at.nextSibling;   // 그 행의 아래 줄 뒤
+    return at;
+  }
+  function drawCuts(){
+    [cut, cut2].forEach(function(c){ if (c && c.parentNode) c.parentNode.removeChild(c); });
+    var rs = rowsIn(mine), by = {}, c = cuts(rs.map(function(r){
+      by[pOf(r)] = r;
+      return [pOf(r), isAuto(r) ? 'auto' : r.classList.contains('off') ? 'off' : 'on'];
+    }));
+    if (c.at < 0) return;
+    cut = cut || cutLi('mm-cut');
+    cut.textContent = CUT + c.foot.map(function(p){ return by[p].getAttribute('data-label'); }).join('·');
+    mine.insertBefore(cut, pastRow(rs[c.at]));
+    if (c.at2 < 0) return;
+    cut2 = cut2 || cutLi('mm-cut mm-cut2');
+    cut2.textContent = CUT_TOP;
+    mine.insertBefore(cut2, pastRow(rs[c.at2]));
+  }
+  /* 저절로 선 대화·기술지원(판단 63, `data-auto-p` 의 차례로 잇달아 선다) — 초안이 서버 `ui.field_auto` 조건을 채우면 그 행을 내 메뉴 「이슈」 행 바로 뒤 저절로 행으로 세우고,
+     풀리면 제 묶음 자리로 돌린다(내 메뉴에 넣었거나 숨겼으면 그 자리 그대로). 모든 바꿈 뒤 `draw()` 가 먼저 부른다 */
+  var AUTO_AFTER = root.getAttribute('data-auto-after') || '';
+  function unauto(r){ r.classList.remove('mm-auto'); r.removeAttribute('data-auto'); }
+  function autoSync(){
+    var by = {}, lead = null, dr = draft(), hid = hiddenPaths();
+    all('.mm-row').forEach(function(x){ by[pOf(x)] = x; });
+    mineRows().forEach(function(x){ if (pOf(x) === AUTO_AFTER) lead = x; });
+    AUTO_PS.forEach(function(p){
+      var r = by[p];
+      if (!r) return;
+      if (!autoOn(dr, hid, AUTO_AFTER, p, true)) {
+        if (isAuto(r)) { unauto(r); if (r.parentNode === mine) putBack(r); }
+        return;
+      }
+      if (!lead) return;
+      r.classList.add('mm-auto');
+      r.setAttribute('data-auto', '1');
+      // 이미 앞 행(「이슈」나 앞 저절로 행) 바로 뒤(사이에 아래 줄·끊는 줄만)면 옮기지 않는다 — 다시 붙이면 그 행 안 초점이 떨어진다
+      var prev = r.parentNode === mine ? r.previousElementSibling : null;
+      while (prev && !prev.classList.contains('mm-row')) prev = prev.previousElementSibling;
+      if (prev !== lead) mine.insertBefore(r, pastRow(lead));
+      lead = r;
+    });
+  }
   function draw(){
-    var rs = rowsIn(mine), on = standing(), none = !rs.length;
-    mBadge.textContent = badge(on.length, rs.length - on.length);
+    autoSync();
+    var rs = mineRows(), on = standing(), none = !rs.length, au = rowsIn(mine).filter(isAuto).length;
+    mBadge.textContent = badge(on.length, rs.length - on.length, au);
     if (rs.length > on.length && offTitle) mBadge.setAttribute('title', offTitle); else mBadge.removeAttribute('title');
     [mBadge, mColh, pv, mine, foot].forEach(function(el){ if (el) el.hidden = none; });
     empty.hidden = !none;
     all('p[data-when]', empty).forEach(function(p){
       p.hidden = p.getAttribute('data-when') === 'fresh' ? saved.length > 0 : saved.length === 0;
     });
-    // 미리보기 — 앞 넷(꺼진 칸 건너뜀) + 「메뉴」(판단 52). 아이콘은 그 행의 것을 옮겨 쓴다
-    all('li[data-pv]', pvList).forEach(function(li){ pvList.removeChild(li); });
-    on.slice(0, TAB).forEach(function(r){
-      var li = document.createElement('li'), ic = r.querySelector('.mm-ic .msr'), s = document.createElement('span');
-      li.setAttribute('data-pv', r.getAttribute('data-p'));
-      if (ic) li.appendChild(ic.cloneNode(true));
-      s.textContent = r.getAttribute('data-label');
-      li.appendChild(s);
-      pvList.insertBefore(li, pvMenu);
-    });
-    // 점선 — 다섯째 서는 행 바로 앞(서버 _mine_card 와 같은 규칙)
-    if (cut && cut.parentNode) cut.parentNode.removeChild(cut);
-    if (on.length > TAB) {
-      if (!cut) {
-        cut = document.createElement('li');
-        cut.className = 'mm-cut'; cut.setAttribute('aria-hidden', 'true'); cut.textContent = CUT;
-      }
-      mine.insertBefore(cut, on[TAB]);
-    }
+    drawCuts();
     var total = 0;
     groups.forEach(function(ul){
       var n = rowsIn(ul).length, h = ul.previousElementSibling;
@@ -363,11 +942,16 @@
     if (tfoot) tfoot.hidden = atDefault();
     if (none) drawSug();
     drawHome();
+    // 이름(이슈 #20485) — 아래 줄·겹침을 초안대로, 미리보기를 다시 그리고 잰다(고치는 중이면 그 칸 아래 줄도)
+    drawNames();
+    drawPv();
+    if (edit) paint(check());
+    markTwo();
   }
   // 첫 화면 — 내 메뉴에서 빠진 화면은 첫 화면도 풀린다(서버 mymenu.save 와 같은 규칙). 표지·행 메뉴 글·첫 화면 줄을 초안대로
   function drawHome(){
     var hr = null;
-    rowsIn(mine).forEach(function(r){ if (r.getAttribute('data-p') === homeP && !r.classList.contains('off')) hr = r; });
+    mineRows().forEach(function(r){ if (r.getAttribute('data-p') === homeP && !r.classList.contains('off')) hr = r; });
     if (!hr) homeP = '';
     all('.mm-row').forEach(function(r){
       var on = r === hr, b = r.querySelector('.mm-homeb'), mi = r.querySelector('[data-act="home"]');
@@ -380,18 +964,57 @@
     if (t) t.textContent = ' — ' + (hr ? HOME_TAIL_ON : HOME_TAIL_OFF);
   }
   function setStat(t){ if (stat.textContent !== t) stat.textContent = t; }
+  // 「바꾼 것」을 견줄 초안 꼴(`changes` 의 `b`) — 저장값 꼴 `base0` 은 처음 연 값이다(끝의 시작 자리에서 짓는다)
+  function shape(){
+    var nd = namesDraft(), label = {};
+    all('.mm-row').forEach(function(r){ label[pOf(r)] = r.getAttribute('data-label'); });
+    return { mine: draft(), home: homeP, name: nd.name, tab: nd.tab, hide: hiddenPaths(), order: JSON.stringify(arrange('data-g', 'data-i')),
+      label: label, fl: fl0, slots: slotRows().map(pOf) };
+  }
+  // 600 밑 폭의 「바꾼 것 n」 펼침 — `list` 가 없으면 접고 감춘다
+  function drawChg(list){
+    if (!chg) return;
+    chg.hidden = !list;
+    if (!list) { chg.removeAttribute('open'); return; }
+    var t = statText(list, true, '');
+    if (chgn.textContent !== t) chgn.textContent = t;
+    var k = JSON.stringify(list);
+    if (chgl._k === k) return;
+    chgl._k = k;
+    chgl.textContent = '';
+    list.forEach(function(x){ chgl.appendChild(mk('li', '', x)); });
+  }
+  /* 저장 줄(판단 30) — 바뀐 것 없고 고치는 중이 아니면 카드 끝 제자리(`data-idle`), 아니면 바닥에 붙는다. 상태 글은 `statText`, 겹침으로
+     저장이 막히면 늘 그 까닭을 말한다. 마지막 동작 글(`msg`)은 읽기 칸 `.mm-say` 가 읽어 준다(상태 글 자리에는 서지 않는다).
+     붙은 줄의 높이는 4의 배수로 올려 `--mm-barh` 로 내린다 — 행이 초점을 받아 굴러올 때 줄 밑에 숨지 않는 여백이다 */
   function bar(){
-    var ch = changed();
+    var ch = changed(), n = narrow(), list = changes(base0, shape());
+    var idle = !ch && !edit && !failed && !busy;
     revertB.hidden = !ch;
-    if (busy) { saveB.disabled = true; setStat('저장하는 중'); return; }
-    saveB.disabled = !(ch || failed);
-    saveB.textContent = failed ? '다시 저장' : '저장';
-    var n = narrow();
-    setStat(msg ? (n ? msg.short : msg.long) : !ch ? '저장한 그대로' : n ? '저장 전' : '저장 전 — 저장하면 데스크톱과 폰에 함께 걸린다');
+    if (barEl) { if (idle) barEl.setAttribute('data-idle', ''); else barEl.removeAttribute('data-idle'); }
+    var spoken = msg ? (n ? msg.short : msg.long) : '';
+    if (say && say.textContent !== spoken) say.textContent = spoken;
+    // 고치는 중이면 저장이 적용하고 저장한다(판단 4). 잘못된 칸·초안의 겹침(저장 뒤 생긴 겹침 띠 포함)은 풀릴 때까지 막는다
+    var cl = edit || busy ? [] : clashes(), blocked = !!(edit && edit.bad) || cl.length > 0;
+    var open = n && list.length && !busy && !edit && !cl.length;
+    drawChg(open ? list : null);
+    stat.hidden = !!open;
+    if (busy) { saveB.disabled = true; setStat('저장하는 중'); }
+    else {
+      saveB.disabled = blocked || !(ch || failed || edit);
+      saveB.textContent = failed ? '다시 저장' : '저장';
+      setStat(cl.length ? '「' + cl[0][0] + '」' + iga(cl[0][0]) + ' 이미 메뉴에 있다 — 다른 이름을 적는다'
+        : statText(list, n, edit ? (edit.bad ? 'bad' : 'edit') : '', !!(coarse && coarse.matches)));
+    }
+    root.style.setProperty('--mm-barh', idle || !barEl ? '0px' : Math.ceil(barEl.getBoundingClientRect().height / 4) * 4 + 'px');
+    // 하단 탭 높이 — 칸 이름이 두 줄이면(판단 57) 52 를 넘는다. 줄이 그만큼 올라서야 탭에 안 덮인다(offsetHeight 는 숨김 이동을 안 탄다)
+    var nv = document.querySelector('body > nav');
+    root.style.setProperty('--mm-navh', nv && nv.offsetHeight ? nv.offsetHeight + 'px' : '');
   }
   function quiet(){
     msg = null;
     all('.mm-row.mm-just').forEach(function(r){ r.classList.remove('mm-just'); });
+    all('li.mm-whyli').forEach(closeWhy);
     if (failed) { failed = false; err.hidden = true; }
   }
 
@@ -430,6 +1053,7 @@
   // 초안을 바꾸는 동작 하나 — 저장 중·끄는 중에는 받지 않는다
   function act(fn){
     if (busy || drag) return false;
+    if (edit && !apply(true)) return false;          // 고치던 이름을 먼저 적용한다 — 잘못이면 그 칸이 남고 동작은 쉰다
     var before = snap();
     quiet();
     fn();
@@ -444,7 +1068,7 @@
     var r = d.closest && d.closest('li.mm-row');
     if (!r) return;
     if (r.parentNode === mine) {
-      var rs = rowsIn(mine), i = rs.indexOf(r), last = rs.length - 1;
+      var rs = mineRows(), i = rs.indexOf(r), last = rs.length - 1;
       all('button[data-mv]', d).forEach(function(b){
         var m = b.getAttribute('data-mv');
         b.disabled = ((m === 'up' || m === 'top') && i <= 0) || ((m === 'down' || m === 'bottom') && i >= last);
@@ -461,15 +1085,36 @@
   }
   if (!window._reorder) window._reorder = { sync: sync };
   function move(r, how){
-    var rs = rowsIn(mine), i = rs.indexOf(r), others = rs.filter(function(x){ return x !== r; });
+    var rs = mineRows(), i = rs.indexOf(r), others = rs.filter(function(x){ return x !== r; });
     var j = how === 'up' ? i - 1 : how === 'down' ? i + 1 : how === 'top' ? 0 : others.length;
     if (j < 0 || j > others.length) return;          // 끝 칸 — sync() 가 단추를 꺼 두지만 키보드 연타도 막는다
     mine.insertBefore(r, others[j] || null);
   }
 
+  /* ── 꺼진 「넣기」의 까닭 줄(판단 65) — 누르면 그 행 바로 뒤에 서고 다시 누르면 접힌다. 초안은 바뀌지 않고 초점은 그대로다 ── */
+  function closeWhy(li){
+    var r = li._row, wb = r && r.querySelector('[data-act="why"]');
+    if (wb) wb.setAttribute('aria-expanded', 'false');
+    if (li.parentNode) li.parentNode.removeChild(li);
+  }
+  function toggleWhy(r, b){
+    var had = all('li.mm-whyli').some(function(x){ return x._row === r; });     // 그 행의 까닭 줄(사이에 다른 아래 줄이 있어도)
+    all('li.mm-whyli').forEach(closeWhy);
+    if (had) return;
+    var li = mk('li', 'mm-hintli mm-whyli'), h = mk('div', 'mm-hint why');
+    li._row = r;
+    h.setAttribute('role', 'note');
+    h.appendChild(ic('info'));
+    h.appendChild(mk('span', '', whyText(r.getAttribute('data-label'))));
+    li.appendChild(h);
+    r.parentNode.insertBefore(li, r.nextSibling);
+    b.setAttribute('aria-expanded', 'true');
+  }
+  function menuOf(r){ return r && r.querySelector('details.rowmenu > summary'); }
+
   /* ── 누르기 ── */
   function restIns(){ return all('ul.mm-list[data-group] [data-act="in"]'); }
-  function mineOuts(){ return all('[data-act="out"]', mine); }
+  function mineOuts(){ return all('[data-act="out"]', mine).filter(function(b){ return !b.closest('.mm-auto'); }); }
   function emptyBtn(){ return one('button', empty); }
   root.addEventListener('click', function(e){
     var b = e.target.closest && e.target.closest('button');
@@ -539,9 +1184,89 @@
       var by = {};
       pool().forEach(function(x){ by[x.p] = x.r; });
       if (act(function(){ suggest(pool(), min).forEach(function(p){ if (by[p]) mine.appendChild(by[p]); }); })) focusFirst([]);
+    } else if (a === 'fhide' && r && isAuto(r) && hidList) {
+      // 저절로 행 「숨기기」 — 「도구 모두」 숨기기와 같은 초안 바꿈(숨긴 화면 카드로). 초점은 아래 행의 ⋯(없으면 위 행)
+      e.preventDefault();
+      var fd = b.closest('details.rowmenu'), up = r.previousElementSibling, down = r.nextElementSibling;
+      while (up && !up.classList.contains('mm-row')) up = up.previousElementSibling;
+      while (down && !down.classList.contains('mm-row')) down = down.nextElementSibling;
+      if (fd) fd.removeAttribute('open');
+      if (!act(function(){ unauto(r); r.setAttribute('data-hid', '1'); hidList.appendChild(r); msg = msgHide(r.getAttribute('data-label')); })) return;
+      focusFirst([down && down.parentNode === mine && menuOf(down), up && up.parentNode === mine && menuOf(up)]);
+    } else if (a === 'fin' && r && isAuto(r)) {
+      // 「내 메뉴 끝에 넣기」 — 넣기와 같다(내 메뉴 끝, `mm-just`, 「빼기」가 선다). 초점은 그 행의 ⋯
+      e.preventDefault();
+      var nd = b.closest('details.rowmenu');
+      if (nd) nd.removeAttribute('open');
+      if (!act(function(){
+        unauto(r);
+        mine.appendChild(r);
+        r.classList.add('mm-just');
+        msg = msgIn(r.getAttribute('data-label'), standing().indexOf(r) + 1);
+      })) return;
+      focusFirst([menuOf(r)]);
+    } else if (a === 'why' && r) {
+      e.preventDefault();
+      toggleWhy(r, b);
+    } else if (a === 'rename' && r) {
+      e.preventDefault();
+      startEdit(r);
+    } else if (a === 'unname' && r && named(r)) {
+      e.preventDefault();
+      var ud = b.closest('details.rowmenu');
+      if (ud) ud.removeAttribute('open');
+      unname(r);
     } else if (a === 'revert') {
-      if (act(function(){ restore(saved); restoreTools(); homeP = savedHome; })) focusFirst([]);   // 「내 메뉴」 머리로
+      if (edit) close();                               // 버리기는 고치던 칸도 버린다
+      if (act(function(){ restore(saved); restoreTools(); homeP = savedHome; restoreNames(); })) focusFirst([]);   // 「내 메뉴」 머리로
     }
+  });
+
+  /* ── 행 길게 누르기(판단 24·51) — 폰 판정(`pointer:coarse`)에서만, 마우스 창에는 없다. 행 어디서나(이름 단추 위도) `esqFeel.K.hold`
+     면 그 행 메뉴를 연다. 손잡이·다른 단추·입력 칸·행 메뉴에서는 시작하지 않고, `K.slop` 넘게 움직이거나 먼저 떼거나 굴리면 취소.
+     누르는 동안 행에 공용 진행(`esqFeel.hold` — `.holding`·`--hold`). 연 뒤 떼는 손가락의 click 은 먹는다(시트와 같은 `K.eat`) —
+     안 먹으면 이름 단추 위에서 뗀 손이 고치기를 연다 ── */
+  var lp = null, eat = null;
+  function lpCancel(){ if (lp) { clearTimeout(lp.t); lp.H.cancel(); lp = null; } }
+  root.addEventListener('pointerdown', function(e){
+    var F = window.esqFeel, t = e.target;
+    if (!F || !coarse || !coarse.matches || e.pointerType === 'mouse' || e.button || e.isPrimary === false || busy || drag) return;
+    var r = t.closest && t.closest('li.mm-row'), d = r && r.querySelector('details.rowmenu');
+    if (!r || !root.contains(r) || !d || !d.getClientRects().length) return;           // 행 메뉴가 없는 자리(숨긴 화면 카드)
+    if (t.closest('.mm-hdl, input, textarea, select, summary, .rmenu, a') || (t.closest('button') && !t.closest('button.mm-lb'))) return;
+    lpCancel();
+    var me = lp = { x: e.clientX, y: e.clientY, pid: e.pointerId, H: F.hold(r), t: setTimeout(function(){
+      if (lp !== me) return;
+      lp = null;
+      me.H.end();
+      if (busy || drag || edit) return;
+      eat = { pid: me.pid, until: 0 };                 // 손을 뗄 때까지 먹고, 뗀 뒤 `K.eat` 안에 오는 click 하나를 먹는다
+      F.buzz();
+      d.setAttribute('open', '');
+    }, F.K.hold) };
+  });
+  window.addEventListener('pointermove', function(e){
+    if (lp && e.pointerId === lp.pid && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > window.esqFeel.K.slop) lpCancel();
+  });
+  ['pointerup', 'pointercancel'].forEach(function(n){
+    window.addEventListener(n, function(e){
+      lpCancel();
+      if (eat && !eat.until && e.pointerId === eat.pid) eat.until = Date.now() + window.esqFeel.K.eat;
+    }, true);
+  });
+  window.addEventListener('scroll', function(){ lpCancel(); }, true);
+  window.addEventListener('click', function(e){
+    if (!eat) return;
+    var late = eat.until && Date.now() > eat.until;
+    eat = null;
+    if (late) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  // 길게 누름이 글 고르기·바로 가기 메뉴를 열지 않게(입력 칸은 그대로)
+  root.addEventListener('contextmenu', function(e){
+    var t = e.target;
+    if (coarse && coarse.matches && t.closest && t.closest('li.mm-row') && !t.closest('input')) e.preventDefault();
   });
 
   /* ── 끌기(판단 46) ── */
@@ -564,7 +1289,7 @@
   // 행 전부가 후보라 묶음 머리를 넘어 옆 묶음에 놓인다(이슈 #20252)
   function place(y){
     if (!drag) return;
-    var kids = area === mine ? rowsIn(mine).filter(function(x){ return x !== drag; }) : dropSlots();
+    var kids = area === mine ? mineRows().filter(function(x){ return x !== drag; }) : dropSlots();
     for (var k = 0; k < kids.length; k++) {
       var n = kids[k], b = n.getBoundingClientRect(), l = n.parentNode;
       if (y > b.bottom) continue;
@@ -584,7 +1309,9 @@
       if (drag || busy || e.button || e.isPrimary === false) return;   // 우클릭·보조 포인터로는 안 잡는다
       var h = e.target.closest && e.target.closest('.mm-hdl');
       var r = h && h.closest('li.mm-row');
-      if (!r || (box === mine ? r.parentNode !== mine : !inRest(r))) return;
+      if (!r || isAuto(r) || (box === mine ? r.parentNode !== mine : !inRest(r))) return;
+      if (edit && !apply(true)) return;              // 고치던 이름을 먼저 적용 — 아래 줄이 행에서 떨어져 남지 않게
+      all('li.mm-whyli').forEach(closeWhy);          // 까닭 줄이 행에서 떨어져 남지 않게
       drag = r; area = box; pid = e.pointerId; lastY = e.clientY; fromList = r.parentNode; fromNext = r.nextSibling;
       // 「도구 모두 안」 끌기 동안은 빈 묶음도 머리와 놓을 자리를 편다 — 놓은 뒤 draw() 가 다시 접는다
       if (box !== mine) groups.forEach(function(ul){
@@ -640,17 +1367,22 @@
 
   /* ── 저장(판단 33·49·63·64) ── */
   // 성공이면 null, 거절이면 이유 한 줄. 콘솔에 닿지 못하면 거부된 약속
-  function post(paths, home, tools){
+  function post(paths, home, tools, names){
     var tok = form.querySelector('input[name="token"]');
     return fetch(form.action, { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body(tok ? tok.value : '', paths, home, tools) })
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body(tok ? tok.value : '', paths, home, tools, names) })
       .then(function(r){
         return r.text().then(function(t){ return reason(r.status, r.headers.get('Content-Type'), t); });
       });
   }
   // 같은 주소를 한 번 쓰는 쿼리로 다시 연다 — 0칸에서 처음 고르면 `<html>` 표식과 팀 자산이 새로 붙어야 한다(설계 6.6)
+  // 데스크톱 셸의 레일은 위층 문서 것이라 이 칸만 다시 열어서는 안 바뀐다 — 채널로 알리면 셸마다(다른 창도) 새 메뉴를 받는다(web/desk.js `remenu`)
+  function tellShells(){
+    try { var c = new BroadcastChannel('wd-desk'); c.postMessage({ type: 'menu', base: window.WD_BASE || '' }); c.close(); } catch (_) {}
+  }
   function reopen(q){
     leaving = true;
+    tellShells();
     try { sessionStorage.setItem(Y_KEY, String(window.scrollY || window.pageYOffset || 0)); } catch (_) {}
     location.replace(location.pathname + '?saved=' + q);
   }
@@ -667,24 +1399,30 @@
     e.preventDefault();
     if (busy || drag) return;
     var refocus = document.activeElement === saveB;
+    if (edit && !apply(true)) return;                  // 고치는 중이면 적용하고 저장한다 — 잘못이면 칸이 남고 저장은 쉰다
+    if (clashes().length) { bar(); return; }
     busy = true;
     bar();
-    post(draft(), homeP, toolsSend()).then(function(why){
+    post(draft(), homeP, toolsSend(), namesSend()).then(function(why){
       if (why === null) reopen('1'); else fail(failReject(why), refocus);
     }, function(){ fail(failConn(), refocus); });
   }, true);
   window.addEventListener('beforeunload', function(e){
-    if (leaving || !changed()) return;
+    if (leaving || !(changed() || editDirty())) return;
     e.preventDefault();
     e.returnValue = '';
   });
-  window.addEventListener('resize', bar);
+  window.addEventListener('resize', function(){ bar(); drawPv(); if (edit) paint(check()); markTwo(); });
 
   /* ── 다시 연 화면 — 한 번 쓰는 쿼리를 지우고 적어 둔 스크롤로 ── */
+  // `?rename=<경로>`(판단 52) — 레일 지금 줄·메뉴 시트 「이름 바꾸기」가 연다. 행이 없으면 열지 않고, 둘 다 인자를 지운다
+  var renameP = null;
   try {
     var u = new URL(location.href);
-    if (u.searchParams.has('saved') && history.replaceState) {
+    renameP = u.searchParams.get('rename');
+    if ((u.searchParams.has('saved') || u.searchParams.has('rename')) && history.replaceState) {
       u.searchParams.delete('saved');
+      u.searchParams.delete('rename');
       history.replaceState(history.state, '', u.pathname + u.search + u.hash);
     }
   } catch (_) {}
@@ -733,7 +1471,9 @@
         bar();
         var prevHome = toast.getAttribute('data-prev-home') || '';
         var prevTools = toast.getAttribute('data-prev-tools');     // 직전 저장이 「도구 모두」를 바꿨을 때만 있다(빈 글은 행 없음)
-        post(prev, prev.indexOf(prevHome) >= 0 ? prevHome : '', prevTools === null ? undefined : prevTools).then(function(why){
+        var prevNames = toast.getAttribute('data-prev-names');     // 직전 저장의 이름 행 글(빈 글은 행 없음, 이슈 #20485)
+        post(prev, prev.indexOf(prevHome) >= 0 ? prevHome : '', prevTools === null ? undefined : prevTools,
+          prevNames === null ? undefined : prevNames).then(function(why){
           if (why === null) reopen('undo'); else undoFail(why);
         }, function(){ undoFail('콘솔에 닿지 않는다'); });
       });
@@ -793,6 +1533,18 @@
   if (root.getAttribute('data-state') === 'counting' && daysUrl && window.fetch) poll(0);
 
   var tools0 = toolsState();
+  var fl0 = {};
+  all('.mm-row').forEach(function(r){ fl0[pOf(r)] = r.getAttribute('data-fl') || r.getAttribute('data-label'); });
+  var base0 = { mine: saved.slice(), home: savedHome, name: savedNames.name, tab: savedNames.tab, hide: hiddenPaths(),
+    order: JSON.stringify(arrange('data-g', 'data-i')), label: {}, fl: fl0, slots: [] };
   draw();
   bar();
+  if (renameP) {
+    var rr = null;
+    nameRows().forEach(function(r){ if (pOf(r) === renameP && nameBtn(r)) rr = r; });
+    if (rr) {
+      if (rr.scrollIntoView) rr.scrollIntoView({ block: 'center' });
+      startEdit(rr);
+    }
+  }
 })();

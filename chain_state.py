@@ -514,21 +514,21 @@ def _role(row, open_ids, children, is_root):
 
 
 def members(conn, iid):
-    """사슬 구성원 행(`chain_of` 순서, 조각 제외, `_depth` 는 시작점이 0). 시작점은 `iid` 에서 부모를 따라 올라가다 조각·끊긴
+    """사슬 구성원 행(`chain_of` 순서, 조각·일반 대화 제외, `_depth` 는 시작점이 0). 시작점은 `iid` 에서 부모를 따라 올라가다 조각·끊긴
     참조 앞에서 멈춘 행이고(`tracker.chain_index` 와 같은 잣대), 구성원은 그 시작점의 후손뿐이다 — `chain_of` 는 조각까지 올라가
-    조각의 자식을 전부 걸어 조각 아래 형제를 한 사슬로 묶기 때문이다. `iid` 가 조각이면 종전대로 그 아래를 모두 싣는다.
+    조각의 자식을 전부 걸어 조각 아래 형제를 한 사슬로 묶기 때문이다. `iid` 가 조각·일반 대화면 그 아래를 모두 싣는다.
     이슈 상세 계보 카드의 행과 `build` 의 구성원이 이 함수 하나를 쓴다 — 카드가 `chain_of` 를 따로 걸어 조각 아래 형제 사슬에서
     CLI 와 다른 행을 냈다(#1955)."""
     me = tracker.get(conn, iid)
     if me is None:
         return []
-    if me.get("kind") == "idea":
-        rows = [r for r in tracker.chain_of(conn, iid) if r.get("kind") != "idea"]
+    if me.get("kind") in tracker.HIDDEN_KINDS:
+        rows = [r for r in tracker.chain_of(conn, iid) if r.get("kind") not in tracker.HIDDEN_KINDS]
     else:
         seen, root = {iid}, me
         while root.get("parent_id") is not None and root["parent_id"] not in seen:
             par = tracker.get(conn, root["parent_id"])
-            if par is None or par.get("kind") == "idea":
+            if par is None or par.get("kind") in tracker.HIDDEN_KINDS:
                 break
             seen.add(par["id"])
             root = par

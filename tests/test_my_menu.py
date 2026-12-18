@@ -59,10 +59,11 @@ def _tab_hrefs(html):
 
 def _drawn(seq):
     """드로어 첫 단이 그리는 차례 — 내 메뉴에 「이슈」가 있고 「기술지원」이 없으면 그 바로 뒤에 「기술지원」이 선다(`ui.FIELD_AFTER`, 이슈 #20243
-    판단 5). 저장값과 하단 탭은 그대로다."""
+    판단 5). 「대화」(`ui.TALK_AFTER`, 이슈 #20544 판단 2)도 같은 자리이고 기술지원 앞이다. 저장값과 하단 탭은 그대로다."""
     seq = list(seq)
-    if "/issues" in seq and "/field" not in seq:
-        seq.insert(seq.index("/issues") + 1, "/field")
+    if "/issues" in seq:
+        at = seq.index("/issues") + 1
+        seq[at:at] = [p for p in ("/talk", "/field") if p not in seq]
     return seq
 
 
@@ -168,7 +169,7 @@ def test_bottom_tabs(mine):
         mine(paths)
         html = ui.nav("/nope")
         assert _tab_hrefs(html) == want
-        assert html.endswith('<span class="ic msr">menu</span>메뉴</label></nav>')
+        assert html.endswith('<span class="ic msr">menu</span><span class="ntl">메뉴</span></label></nav>')
         assert ">작업<" not in html and ">기록<" not in html
     mine(SIX)
     for active in ("/merge", "/plan", "/settings/menu"):
@@ -180,7 +181,7 @@ def test_bottom_tabs(mine):
 
 def test_bottom_tab_uses_short_tab_label(mine, monkeypatch):
     """이슈 #20191 — 메뉴 등록의 짧은 이름(`reg.menu(..., tab=)`)은 하단 탭 칸에만 선다. 드로어·서브탭은 원래 이름이고,
-    칸에는 원래 이름을 `title` 로 단다. 짧은 이름이 없는 칸은 종전 글자 그대로다(`title` 없음)."""
+    칸 글(`span.ntl`, 이슈 #20485)의 `title` 은 메뉴 이름이다 — 짧은 이름이 없는 칸은 글과 `title` 이 같다."""
     import plugin_registry
     for name in ("SUBNAV", "GROUP", "HOTKEY_DEFAULTS", "TAB_LABELS"):
         monkeypatch.setattr(ui, name, type(getattr(ui, name))(getattr(ui, name)))
@@ -189,9 +190,9 @@ def test_bottom_tab_uses_short_tab_label(mine, monkeypatch):
                                                 tab="계정")])
     mine(("/issues", "/zz-acct"))
     html = ui.nav("/nope")
-    assert '<a href="/zz-acct" class="" title="Claude 계정"><span class="ic msr">person</span>계정</a>' in html
-    assert '<a href="/issues" class=""><span class="ic msr">' in html            # 짧은 이름 없는 칸은 그대로
-    assert "</span> Claude 계정</a>" in ui.drawer("/nope")                    # 드로어는 원래 이름
+    assert '<a href="/zz-acct" class=""><span class="ic msr">person</span><span class="ntl" title="Claude 계정">계정</span></a>' in html
+    assert '<a href="/issues" class=""><span class="ic msr">sync</span><span class="ntl" title="이슈">이슈</span></a>' in html   # 짧은 이름 없는 칸
+    assert '<span class="dlb" title="Claude 계정">Claude 계정</span></a>' in ui.drawer("/nope")   # 드로어는 원래 이름
     assert ui.tab_label("/issues", "이슈") == "이슈"
 
 
@@ -207,13 +208,18 @@ def test_menu_tab_label_checked_and_passed():
         ui.check_menu_items([plugin_registry.MenuItem("/infra", "/zz-t", "긴 이름", "person", "/batch", "8", tab="  ")])
 
 
-def test_bottom_tab_cells_are_one_line():
-    """이슈 #20191 — 접힌 메뉴의 하단 탭 칸 글은 한 줄이다(넘치면 말줄임). 같은 폭 칸 규칙(`min-width:0;overflow:hidden`)
-    위에 얹는다."""
+def test_bottom_tab_cells_wrap_to_at_most_two_lines():
+    """접힌 메뉴의 하단 탭 칸 글(`span.ntl`)은 두 줄까지 접고 그 뒤만 말줄임한다(이슈 #20485 판단 57 — #20191 의 한 줄 말줄임을 바꿨다).
+    칸 높이는 두 줄에서 묶이고, 칸마다 같은 폭(`min-width:0;overflow:hidden`) 규칙은 그대로다. 짧은 이름 상한 4자가 360·390 칸에서 한 줄인지는
+    브라우저 하네스(`tests/live/menu-names.mjs`)가 잰다."""
+    import mymenu
     css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "team.css"),
                encoding="utf-8").read()
-    assert (":is(html.team,html.mine) nav a,:is(html.team,html.mine) nav .nmenu"
-            "{white-space:nowrap;text-overflow:ellipsis}") in css
+    assert ":is(html.team,html.mine) nav a,:is(html.team,html.mine) nav .nmenu{position:relative;min-width:0;overflow:hidden}" in css
+    rule = re.search(r":is\(html\.team,html\.mine\) nav \.ntl\{[^}]*\}", css).group(0)
+    assert "-webkit-line-clamp:2" in rule and "line-height:1.25" in rule and "overflow:hidden" in rule
+    assert "nav .nmenu{white-space:nowrap;text-overflow:ellipsis}" not in css       # #20191 의 한 줄 규칙은 걷었다
+    assert mymenu.TAB_MAX == 4
 
 
 def test_bottom_tabs_have_one_tap_search_before_menu(mine):
@@ -221,8 +227,8 @@ def test_bottom_tabs_have_one_tap_search_before_menu(mine):
     for paths in (("/issues",), SIX):
         mine(paths)
         html = ui.nav("/nope")
-        assert html.endswith('<a href="/search" class="nsearch" data-swopen><span class="ic msr">search</span>검색</a>'
-                             '<label class="nmenu" for="mtog"><span class="ic msr">menu</span>메뉴</label></nav>')
+        assert html.endswith('<a href="/search" class="nsearch" data-swopen><span class="ic msr">search</span><span class="ntl">검색</span></a>'
+                             '<label class="nmenu" for="mtog"><span class="ic msr">menu</span><span class="ntl">메뉴</span></label></nav>')
         assert html.count('href="/search"') == 1
     mine(SIX)
     assert '<a href="/search" class="nsearch on" data-swopen>' in ui.nav("/search")
@@ -268,8 +274,8 @@ def test_field_stands_right_after_issues_in_a_personal_menu(mine):
     kids = _drawer_children(ui.drawer("/issues"))
     rows = _chosen_rows(kids)
     standing = [p for p in LIVE_MINE if p in ui.GROUP]
-    assert rows == _drawn(standing) and rows[:2] == ["/issues", "/field"]
-    assert f'<a class="ditem" href="/field">{ui.icon("support_agent")} 기술지원</a>' in kids           # 메뉴 숫자가 칸을 찾는 꼴(a.ditem, tfold 아님)
+    assert rows == _drawn(standing) and rows[:3] == ["/issues", "/talk", "/field"]      # 대화(이슈 #20544 판단 2)가 기술지원 앞이다
+    assert f'<a class="ditem" href="/field">{ui.icon("support_agent")} <span class="dlb" title="기술지원">기술지원</span></a>' in kids           # 메뉴 숫자가 칸을 찾는 꼴(a.ditem, tfold 아님)
     assert 'class="ditem sub tfold" href="/field"' not in kids                                     # 「도구 모두」에 겹쳐 서지 않는다
     assert _tab_hrefs(ui.nav("/issues")) == standing[:4]                                            # 하단 탭은 사람이 고른 앞 넷
     assert ui._MINE == LIVE_MINE and "/field" not in ui.first_tier()
@@ -286,18 +292,36 @@ def test_field_stands_right_after_issues_in_a_personal_menu(mine):
 def test_field_keeps_the_place_the_person_gave_it(mine):
     """사람이 내 메뉴에 「기술지원」을 넣었으면 그 자리 그대로다 — 「이슈」 뒤로 옮기지 않는다. 「이슈」가 없는 내 메뉴에는 세우지 않는다."""
     mine(("/issues", "/decisions", "/merge", "/field"))
-    assert _chosen_rows(_drawer_children(ui.drawer("/plan"))) == ["/issues", "/decisions", "/merge", "/field"]
+    assert _chosen_rows(_drawer_children(ui.drawer("/plan"))) == ["/issues", "/talk", "/decisions", "/merge", "/field"]
     assert _tab_hrefs(ui.nav("/plan")) == ["/issues", "/decisions", "/merge", "/field"]
     mine(("/docs", "/decisions"))
     kids = _drawer_children(ui.drawer("/plan"))
     assert _chosen_rows(kids) == ["/docs", "/decisions"] and 'class="ditem sub tfold" href="/field"' in kids
 
 
+def test_talk_stands_right_after_issues_before_field(mine):
+    """「대화」(`/talk`, 이슈 #20544 판단 2)는 내 메뉴에 없어도 첫 단 「이슈」 바로 뒤에 저절로 서고 기술지원이 있으면 그 앞이다. 사람이 내 메뉴에
+    넣었으면 그 자리 그대로, 「이슈」가 없는 내 메뉴에는 안 선다. 저장값과 하단 탭은 그대로다."""
+    mine(LIVE_MINE)
+    kids = _drawer_children(ui.drawer("/issues"))
+    assert _chosen_rows(kids)[:3] == ["/issues", "/talk", "/field"]
+    assert f'<a class="ditem" href="/talk">{ui.icon("chat_bubble")} <span class="dlb" title="대화">대화</span></a>' in kids and 'class="ditem sub tfold" href="/talk"' not in kids
+    assert "/talk" not in ui._MINE and "/talk" not in _tab_hrefs(ui.nav("/issues"))
+    mine(("/issues", "/decisions", "/talk"))
+    assert _chosen_rows(_drawer_children(ui.drawer("/plan"))) == ["/issues", "/field", "/decisions", "/talk"]
+    mine(("/docs", "/decisions"))
+    assert 'class="ditem sub tfold" href="/talk"' in _drawer_children(ui.drawer("/plan"))
+    # 대화 화면은 그 칸을 켠다 — 서브탭 줄도 「이슈」 묶음이다
+    mine(LIVE_MINE)
+    assert ui.GROUP["/talk"] == "/issues" and ui.HOTKEY_DEFAULTS["/talk"] == ""
+    assert '<a class="ditem on" href="/talk">' in ui.page("대화", "<p>x</p>", active="/talk")
+
+
 # ── 걸러 내기와 접두 ──────────────────────────────────────────────────────────
 
 def test_disabled_path_is_skipped_everywhere(mine):
     mine((OFF, "/issues", "/decisions"))
-    assert _chosen_rows(_drawer_children(ui.drawer("/plan"))) == ["/issues", "/field", "/decisions"]
+    assert _chosen_rows(_drawer_children(ui.drawer("/plan"))) == ["/issues", "/talk", "/field", "/decisions"]
     assert _tab_hrefs(ui.nav("/plan")) == ["/issues", "/decisions"]          # 하단 탭은 저장값 그대로
     assert OFF not in ui.page("계획", "<p>b</p>", active="/plan")
 
@@ -305,7 +329,7 @@ def test_disabled_path_is_skipped_everywhere(mine):
 def test_junk_paths_never_stand(mine):
     mine(("/search", "ext:code", "/issues"))
     kids = _drawer_children(ui.drawer("/plan"))
-    assert _chosen_rows(kids) == ["/issues", "/field"]
+    assert _chosen_rows(kids) == ["/issues", "/talk", "/field"]
     assert kids.count('href="/search"') == 1
 
 

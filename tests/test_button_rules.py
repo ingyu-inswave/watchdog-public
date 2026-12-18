@@ -164,9 +164,9 @@ _Q = selector("button, a.btn, a.ob, a.ni-new, a.dh-body, a.db-rf, a.mt-up, a.top
 _OUT = selector(".rchip, .wf-unl, .dh-tgl, .dh-gh, .dh-row, .row, .tk-title, .id-mpanel *, [popover] *, .menu *, .rmenu *, "
                 ".band *, dialog *, .tk-thm *")      # `.tk-thm` — 좁은 꼴 더 보기 메뉴 안의 「보기 설정」 줄(메뉴 항목)
 # 값 고르기(1-2)·화면 이동·단계 뒤로 — 단추 규칙 밖. `.ztools .zv` — 일정·간트 크기 무리의 가운데 값 단추(「100%」, 누르면 기본 — 2.7절)는
-# 값이다. 그 양옆 작게·크게(`remove`·`add`)는 아이콘만 단추라 그물 ①⑤ 가 「<이름표> 작게/크게」 이름을 잰다(이슈 #20279 판 2, 어긋남 19·20)
+# 값이다. `.fchip` 은 켜진 필터 칩(`ui.filter_box(menu=)`, 이슈 #20485 판단 90)이라 `.chip` 과 같은 값 고르기다. 그 양옆 작게·크게(`remove`·`add`)는 아이콘만 단추라 그물 ①⑤ 가 「<이름표> 작게/크게」 이름을 잰다(이슈 #20279 판 2, 어긋남 19·20)
 _VALUE_SELF = selector("[role=radio], [role=tab], [role=option], [role=menuitem], [role=menuitemradio], [aria-checked], "
-                       ".chip, a.stg-back, .topmenu, .topscope, .topother, .tk-fz1, .ztools .zv")
+                       ".chip, .fchip, a.stg-back, .topmenu, .topscope, .topother, .tk-fz1, .ztools .zv")
 # `.tk-fz` — 대화 글자 크기 무리(작게·100%·크게)는 크기를 고르는 값 무리다(1-2·2.7절 「지금 그대로」). `.tk-fz1` 은 좁은 꼴의 같은 무리 한 단추다
 _VALUE_UP = selector("[role=radiogroup], [role=tablist], [role=listbox], nav, .seg, .faces, .sbar, .vseg, .tk-fz, .nmore-list")      # `.nmore-list` — 「종류 더」 폼: 종류 고르기 칸과 그 제출 단추(값 고르기의 끝)
 _NOT_TEXT = selector(".msr, kbd, .cnt, .dot, .sr, .n")
@@ -261,7 +261,7 @@ _SCREENS = {}                  # {이름: HTML} — 처음 시험이 한 번 짓
 
 # 그물이 보는 화면 — 결정서 2.4절의 목록(`/decisions`·`/merge`·`/batch` 는 지금 「든다」 줄의 단추가 없어도 단추가 서면 잡히게 남긴다).
 # 열쇠는 요청 경로다(이슈 번호는 N). 뒤 둘은 라우트를 안 지나는 렌더다.
-SCREENS = ["/issues", "/issues?view=list", "/issues?view=made", "/issues/N", "/issues/N/talk", "/secretary", "/decisions", "/requests",
+SCREENS = ["/issues", "/issues?view=list", "/issues?view=made", "/issues/N", "/issues/N/talk", "/secretary", "/decisions", "/requests", "/talk",
            "/merge", "/code", "/plan", "/plan?view=gantt", "/delegate", "/notifications", "/dashboard", "/batch", "/sessions", "/keys",
            "/search?q=tip", "/docs", "/meetings", "/dbbench", "/gitbench", "/infra",
            "/dashboard?chrome=0", "/issues/N/talk?chrome=0",       # 따로 창 문서 — 머리의 「다시 붙이기」(`.topdock`·`.tk-dock`)가 선다
@@ -446,7 +446,7 @@ JS_NEXT = {
     "web/madelist.js": [("다시 받기", "refresh")],
     "web/flow.js": [("다시 받기", "refresh"), ("다시 받기", "refresh")],
     "web/batchteam.js": [("다시 받기", "refresh")],
-    "web/talkmine.js": [("다시 받기", "refresh"), ("거르기 지우기", "filter_list_off")],
+    "web/talkmine.js": [("다시 받기", "refresh"), ("필터 지우기", "filter_list_off")],
     "web/talkfind.js": [("T.retry", "refresh"), ("T.toolGo", "build"), ("T.global", "search")],
     "web/talkbg.js": [("다시 받기", "refresh")],
     "web/resv.js": [("다시 받기", "refresh")],
@@ -594,11 +594,11 @@ def test_every_icon_only_name_in_the_spec_is_reachable():
           ("refresh", "다시 읽기"), ("open_in_new", "새 창으로 열기 — 이 대화만"), ("open_in_new", "따로 열기 — 이 화면만 따로 창으로 연다"),
           ("open_in_browser", "다시 붙이기"), ("find_in_page", "이 대화에서 찾기"), ("find_in_page", "본문에서 찾기"), ("tune", "보기 설정 — 100%"),
           ("tune", "보기 설정"), ("remove", "글자 작게 (관제소 전체)"), ("add", "연결 추가 (n)"), ("unfold_less", "도구 보기: 묶음"),
-          ("keyboard", "이 화면 단축키 (?)"), ("today", "오늘"), ("note_add", "새 이슈 — 첫 말 (n)"), ("filter_list", "거르기"),
+          ("keyboard", "이 화면 단축키 (?)"), ("today", "오늘"), ("note_add", "새 이슈 — 첫 말 (n)"), ("filter_list", "필터"),
           ("visibility", "미리보기"), ("mic", "STT 업로드"), ("pause", "멈춤 — 그래프와 표 (p)"), ("push_pin", "고정"), ("edit", "편집"),
           ("forum", "대화 목록"), ("my_location", "현재 브랜치로"), ("star", "즐겨찾기만 보기"), ("close", "닫기")}
     assert [(i, n) for i, n in sorted(ok) if not iconwords.name_ok(i, n)] == []
-    no = {("filter_list", "거르기 지우기"), ("search", "찾기"), ("refresh", "다시 세기"), ("refresh", "새로고침"), ("more_horiz", "보기 더"),
+    no = {("filter_list", "필터 지우기"), ("search", "찾기"), ("refresh", "다시 세기"), ("refresh", "새로고침"), ("more_horiz", "보기 더"),
           ("tune", "보기"), ("open_in_new", "이 대화만 새 창으로 연다"), ("chevron_left", "돌아가기"), ("no_such_icon", "닫기")}
     assert [(i, n) for i, n in sorted(no) if iconwords.name_ok(i, n)] == []
 
@@ -660,7 +660,7 @@ def test_net_passes_a_well_formed_bar():
     ("⑤ 사전 밖 아이콘", _bar(_ib("more_vert", "더 보기", "더 보기")), "⑤"),
     ("⑤ aria-label 이 그 아이콘의 이름이 아니다", _bar(_ib("refresh", "다시 세기", "다시 읽기")), "⑤"),
     ("⑤ 툴팁 첫머리가 그 아이콘의 이름이 아니다", _bar(_ib("refresh", "다시 읽기", "목록을 다시 읽는다")), "⑤"),
-    ("⑤ 이름 앞머리만 같다(「거르기」≠「거르기 지우기」)", _bar(_ib("filter_list", "거르기 지우기", "거르기 지우기")), "⑤"),
+    ("⑤ 이름 앞머리만 같다(「필터」≠「필터 지우기」)", _bar(_ib("filter_list", "필터 지우기", "필터 지우기")), "⑤"),
     ("⑤ 다른 뜻의 이름(검색 아이콘에 「찾기」)", _bar(_ib("search", "찾기", "찾기 (f)")), "⑤"),
 ])
 def test_net_catches_a_broken_button(what, markup, rule):

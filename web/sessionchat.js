@@ -2072,6 +2072,7 @@ function bind(root){
     Object.keys(g).forEach(function(k){ s[k] = g[k]; });
     s.card = !!q1(midslot, '.cq');
     s.text = n ? n.wd.text : '';
+    s.word = frag && frag.dataset ? frag.dataset.word || '' : '';
     s.bgs = BG.sum(s.bg);
     verdict = BUSY.judge(s);
     if (n) nowSync(n, verdict);
@@ -2295,7 +2296,8 @@ function bind(root){
     if (!talk) return;
     if (bar.subw && verdict) {
       /* 「컨텍스트 N%」는 따로 싼다 — 자리가 모자라면 CSS(`.tk-subw`)가 그 덩이를 통째로 뺀다(판단 20). 여기서 폭을 재면 초마다 배치를 시킨다 */
-      var s = BUSY.subtitle(verdict, iid, ctxOf());
+      var s = BUSY.subtitle(verdict, iid, ctxOf(), root.dataset.place);
+      if (!s[0] && verdict.kind === 'none' && frag) s[0] = frag.dataset.word || '';      /* 세션이 없는 일반 대화(이슈 #20544) — 「못 띄움」·「계정 여유 기다림」 */
       /* 조수 대화는 안 끝난 임시 조수 수를 글로 말한다(「임시 조수 2」, 이슈 #20111 결정 5) — 폰 머리에 누르는 것을 더하지 않는다 */
       if (role && nTemps && root.dataset.tname) s[1] = [s[1], root.dataset.tname + ' ' + nTemps].filter(Boolean).join(' · ');
       var h = '<span class="s1">' + [s[0] ? '<b class="' + verdict.tone + '">' + esc(s[0]) + '</b>' : '', esc(s[1])].filter(Boolean).join(' · ')
@@ -2466,9 +2468,13 @@ function bind(root){
   function lpEatOff(){ lpEat = false; if (lpEatT) { clearTimeout(lpEatT); lpEatT = 0; } }
   /* 보낼 것이 있나 — 글(빈칸만이면 없다)·고른 파일·고치기로 돌아온 첨부 */
   function hasSome(){ return !!((ta && String(ta.value || '').trim()) || files.length || kfids.length); }
+  /* 세션이 없는 일반 대화(이슈 #20544) — 기다리는 글에 덧붙이거나 새로 시작하는 글은 그 길(web/plainops.js `sendHere`)로만 간다. 받는 세션이
+     없어 예약·임시저장을 걸 곳이 없다 */
+  function noWhen(){ var c = root.dataset ? root.dataset.card : ''; return c === 'hold' || c === 'gone'; }
   /* 「보내는 때」 메뉴는 보낼 글·파일이 있으면 늘 연다(이슈 #20289 판단 4 — 전에는 일하는 중만). 조수 대화도 쉬는 중이면 지금 보내기·
      예약 발송·임시저장 셋으로 연다(빈칸 14) */
   function lpWanted(){
+    if (noWhen()) return false;
     if (role === 'sec') return !!bar.lp && !locked() && !closedNow && hasSome();
     return !!bar.lp && !locked() && !stopOn && !relayOn && hasSome();
   }
@@ -2607,6 +2613,7 @@ function bind(root){
      (빈칸 10 — 실패면 남긴다). 걸린 글은 다음 흐름 조각의 보내기 전 말풍선으로 선다. 실패는 안내 줄에 까닭과(닿지 못했으면) [다시 걸기] */
   var chev = talk && form ? q1(form, '.tk-lpchev') : null;
   var EMPTY_NOTE = chev && chev.getAttribute('data-empty') || '보낼 글을 먼저 쓴다', emptyT = 0;
+  var NOWHEN_NOTE = '이 글은 보내는 때를 고르지 않는다 — 보내기로 보낸다';
   function sayEmpty(){
     say(EMPTY_NOTE);
     clearTimeout(emptyT);
@@ -2629,6 +2636,7 @@ function bind(root){
     if (lpOpen) { lpSet(false); return; }
     if (relayOn) { relayFocus(); return; }             /* 넘어가기 확인 칸 동안 펼침 칸은 쉰다(판단 7) */
     if (!hasSome() || locked()) { sayEmpty(); return; }
+    if (noWhen()) { say(NOWHEN_NOTE); return; }
     if (lpWanted()) lpSet(true, how);
   }
   function pickToggle(it){
@@ -2646,6 +2654,7 @@ function bind(root){
   }
   var schedBusy = false, schedLast = null;
   function schedSend(when, due){
+    if (noWhen()) { say(NOWHEN_NOTE); return Promise.resolve({ok: false}); }
     if (!talk || !form || !ta || locked() || closedNow) return Promise.resolve({ok: false});
     if (!hasSome()) { sayEmpty(); return Promise.resolve({ok: false}); }
     if (schedBusy) return Promise.resolve({ok: false});

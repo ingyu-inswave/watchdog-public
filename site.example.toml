@@ -276,6 +276,14 @@ repo_dir = ""
 # 아래 값은 PC 에서 쓰이는 경로다 — 그 PC 에 실제로 있는 자리를 적는다. 없는 이름은 그 종류가 PC 로 안 간다.
 # java_home = "/usr/lib/jvm/java-17-openjdk-amd64"     # 종류 needs 의 java>=17.0 은 이 자리의 bin/java 부터 본다
 # gradle_home = "/opt/gradle"
+# vitest_max_forks = "7"                               # JS 시험 작업자 수 — 최대와 최소를 같은 수로 함께 준다(최대만 낮추면 안 뜬다)
+# vitest_min_forks = "7"
+#
+# PC 한 대만 다른 값은 `[pcrun.env.<PC 이름>]` 에 적는다 — 그 PC 에 보낼 때 위 값보다 먼저 쓴다. 빈 글로 비우면 「이 PC 에는 없다」는
+# 뜻이라, 그 이름을 쓰는 종류는 그 PC 로 안 간다. `bin/pc check <PC 이름>` 이 저장소 안에서 종류마다 찍는다.
+# [pcrun.env.laptop]
+# java_home = "/opt/jdk-17"
+# docker_host = ""                                     # 이 PC 에는 컨테이너 종류를 안 보낸다
 
 [usage]
 # 토큰 사용량 화면의 모델 단가 덮기(이슈 #20436 판 2). 코드 표에 없는 새 모델이나 바뀐 단가를 여기서 먼저 고친다.

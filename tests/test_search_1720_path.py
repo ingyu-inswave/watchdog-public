@@ -341,9 +341,9 @@ def test_all_tab_with_path_drops_records_but_keeps_jump_and_actions(monkeypatch)
 
 
 @pytest.mark.parametrize("tab,want", [
-    ("all", {"jump", "name", "code", "branch"}), ("file", {"name", "branch"}), ("name", {"name"}),
+    ("all", {"jump", "name", "list", "code", "branch"}), ("file", {"name", "branch"}), ("name", {"name"}),
     ("body", {"code", "branch"}),
-    ("rec", set()), ("talk", set()), ("act", {"name"}),
+    ("rec", set()), ("talk", set()), ("act", {"name", "list"}),
 ])
 def test_select_with_path(tab, want):
     scope = codecache.path_scope("devicerelay")

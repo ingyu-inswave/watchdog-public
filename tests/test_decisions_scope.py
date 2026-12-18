@@ -164,8 +164,8 @@ def test_perms_only_do_not_raise_an_empty_card(db, monkeypatch):
     tracker.defer_decision(conn, a2, True)
     conn.commit()
     html = decisions.render_page("tok", {})
-    card = html.split('<div class="card dlist">', 1)[1]
-    assert card.startswith('<details class="dfr"') and "밀어 둔 결정 1건 — 배지·재알림에서 빠짐" in card
+    card = html.split('<div class="card dlist" data-wd-fgroup>', 1)[1]
+    assert card.startswith('<details class="dfr" data-wd-fgroup') and "밀어 둔 결정 1건 — 배지·재알림에서 빠짐" in card
     assert "밀어 둔 것</span>" not in html                    # 「답할 결정 N건 — … 밀어 둔 것」 머리 카드가 아니다
 
 

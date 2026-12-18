@@ -3,6 +3,7 @@
 키 흐름·0건 원인·Enter 가 여는 곳 같은 순수 규칙은 node 로 `tests/test_search_js.py` 가 잰다. 여기는 라우트(미리보기 몸통·
 옛 탭 302·페이지 꼴)와 화면 글자 그물(여는 길 넷, 폰 뒤로 가기, 토큰만 쓰는 CSS)이다. 화면 동작 자체는 사본 콘솔 캡처가 잰다.
 """
+import json
 import os
 import re
 import subprocess
@@ -216,7 +217,7 @@ def test_error_chunk_shown_in_place():
     win = _web("searchwin.js")
     assert "'<div class=\"sw-err\" role=\"alert\">' + icon('report_problem')" in win
     assert "errs.forEach(function(c){ html += me.errHTML(c, v.contrib[c]); });" in win
-    assert "['jump', 'name'].forEach(function(c){ var x = v.contrib[c]; if (x && x.error) notes += me.errHTML(c, x); });" in win
+    assert "['jump', 'name', 'list'].forEach(function(c){ var x = v.contrib[c]; if (x && x.error) notes += me.errHTML(c, x); });" in win
     assert "background:var(--danger-bg)" in css_rule(ui.CSS, ".sw-err")
 
 
@@ -229,6 +230,48 @@ def test_phone_layer_back_closes():
     assert "if (closeSheet()){ try { history.pushState({sw: 1}, '', location.href); } catch (_) {} return; }" in win
     assert "(max-width:700px), (max-width:1179px) and (pointer:coarse)" in win
     assert "height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)))" in css_rule(ui.CSS, ".sw.sw-phone .sw-row")
+
+
+def test_phone_pick_goes_after_its_own_back_has_landed():
+    """이슈 #20485 — 폰에서 고른 결과로 가는 일(`then`)은 창이 쌓은 기록 칸을 걷는 뒤로 가기의 popstate 다음 틱에 한 번만 한다. 겹치면 폰
+    단계 껍데기가 그 되감기를 사람의 뒤로로 읽어 방금 연 화면을 걷는다. popstate 가 안 오면 1초 뒤에, 쌓은 칸이 없으면(데스크톱) 그 자리에서."""
+    win = _web("searchwin.js")
+    i, end = win.index("  function close(restore, fromPop"), "  /* 폰 뒤로 가기(결정 44)"
+    js = """
+var log, layer, cur, back, timers, pops, history, location = {href: '/x'};
+var document = {documentElement: {classList: {remove: function(){}}}, contains: function(){ return true; }};
+var window = {addEventListener: function(n, f){ pops.push(f); }, removeEventListener: function(n, f){ pops = pops.filter(function(x){ return x !== f; }); }};
+function setTimeout(f, ms){ timers.push({f: f, ms: ms}); return timers.length; }
+function clearTimeout(n){ if (timers[n - 1]) timers[n - 1].f = null; }
+function closeSheet(){}
+function isOpen(){ return !layer.hidden; }
+function SW(mode){ this.mode = mode; }
+function reset(state){ log = []; timers = []; pops = []; layer = {hidden: false}; back = {focus: function(){ log.push('focus'); }};
+  cur = {inp: {blur: function(){}}}; history = {state: state, back: function(){ log.push('back'); }}; }
+function pop(){ history.state = null; pops.slice().forEach(function(f){ f(); }); }
+function tick(ms){ timers.forEach(function(t){ if (t.f && t.ms === ms){ var f = t.f; t.f = null; f(); } }); }
+function go(){ log.push('go'); }
+""" + win[i:win.index(end)] + """
+var out = [];
+reset({sw: 1}); new SW('win').close(true, go); out.push(log.slice()); pop(); out.push(log.slice()); tick(0); out.push(log.slice()); pop(); tick(0); tick(1000); out.push(log);
+reset({sw: 1}); new SW('win').close(false, go); tick(1000); pop(); tick(0); out.push(log);
+reset(null); new SW('win').close(true, go); out.push(log);
+reset({sw: 1}); new SW('win').close(true); pop(); tick(0); out.push(log);
+reset({sw: 1}); close(true, true); out.push(log);
+reset(null); layer.hidden = true; new SW('win').close(false, go); out.push(log);
+reset({sw: 1}); new SW('page').close(false, go); out.push(log);
+console.log(JSON.stringify(out));
+"""
+    r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [
+        ["back", "focus"], ["back", "focus"], ["back", "focus", "go"], ["back", "focus", "go"],       # popstate 다음 틱, 한 번
+        ["back", "go"],                                                                            # popstate 가 안 왔다
+        ["focus", "go"],                                                                           # 데스크톱 — 기다리지 않는다
+        ["back", "focus"], ["focus"],                                                              # ←·Esc · 사람의 뒤로
+        ["go"], ["go"]]                                                                            # 닫힌 창 · /search 페이지 꼴
+    # 떠나는 길은 모두 `close` 의 `then` 으로 간다 — 닫고 바로 가는 줄이 되살아나면 폰에서 앞 화면으로 되돌아간다
+    assert not re.search(r"close\((?:true|false)\);\s*(?:go\(|r\._run|if \(window\._palette)", win)
 
 
 def test_phone_filter_button_outside_tab_scroller():
@@ -261,7 +304,7 @@ def test_open_beacon_carries_token_and_window_id():
     win = _web("searchwin.js")
     assert "navigator.sendBeacon(u, f)" in win and "f.append('token', token());" in win
     assert "['sid', sid], ['act', act]" in win
-    assert "if (!row || !row.key || row._rq || row._more || row._act || row._run || row._goall || row._skip) return;" in win   # 안 본 곳 행(#1722)도
+    assert "if (!row || !row.key || row._rq || row._more || row._act || row._run || row._goall || row._gotab || row._skip) return;" in win   # 안 본 곳 행(#1722)도
 
 
 def test_no_raw_colors_in_search_css():
@@ -714,3 +757,16 @@ def test_search_swipe_list_follows_only_after_horizontal_lock():
     down(200, 100); d = DRAGS[1]; move(190, 101); out.horiz = d.gate(); up(); tick(0);
     console.log(JSON.stringify(out));""")
     assert got == {"has": "function", "none": False, "wobble": False, "vert": False, "horiz": True}
+
+
+def test_list_rows_heads_notice_and_go_tab_wiring():
+    """화면 목록 행(이슈 #20485 6-1) — 원천 머리는 고를 줄(`flat`)에 넣지 않아 ↑↓ 가 건너뛰고, 「동작 탭에서 …」 행은 탭만 바꾸며, 다시
+    짓는 중은 안내 줄(`sw-note`)로 그린다. 「모두 보기」·「동작 탭에서 …」 행은 최근 연 것에 남기지 않는다."""
+    win = _web("searchwin.js")
+    add = win[win.index("function add(row, band){"):]
+    assert add.index("if (row._head){ html += '<div class=\"sw-grp\" role=\"presentation\">'") < add.index("flat.push(row)")
+    assert "if (r._gotab){ this.setTab(r._gotab); return; }" in win
+    assert "['jump', 'name', 'list'].forEach(" in win
+    assert "if (/^색인을 다시 짓는 중/.test(w)){ h += '<div class=\"sw-note\">' + icon('progress_activity')" in win
+    beacon = win[win.index("function beacon("):win.index("function beacon(") + 400]
+    assert "row._gotab" in beacon and "S.isSeeAll(row)" in beacon

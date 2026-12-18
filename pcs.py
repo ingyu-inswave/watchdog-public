@@ -1048,14 +1048,31 @@ def _live_lines(target, live):
 
 
 def _java_lines(java):
-    """`bin/pc check` 의 java 줄 — 알림이라 `bad` 에 안 넣는다. 종류 선언의 `java>=N` 은 PC 쪽이 종류 env 의 `JAVA_HOME` 으로
-    다시 재니, 이 줄은 PATH 의 java 다."""
-    gate = "java>=N 을 요구하는 종류는 이 PC 로 안 간다"
+    """`bin/pc check` 의 java 줄 — 알림이라 `bad` 에 안 넣는다. 이 줄은 PATH 의 java 다 — 종류가 `JAVA_HOME` 을 주면 PC 쪽이 보낼 때
+    그 자리로 다시 잰다(이슈 #20547 — JDK 가 홈 아래에만 있는 PC 도 받는다)."""
+    gate = "java>=N 을 요구하면서 JAVA_HOME 을 안 주는 종류는 이 PC 로 안 간다"
     if not java:
-        return [f"· Java 가 없다 — {gate}"]
+        return [f"· PATH 에 Java 가 없다 — {gate}"]
     if not java.get("version"):
-        return [f"· Java 판을 못 읽었다({java.get('path')}) — {gate}"]
+        return [f"· PATH 의 Java 판을 못 읽었다({java.get('path')}) — {gate}"]
     return [f"✔ Java {java['version']} ({java.get('path')})"]
+
+
+def kind_lines(kinds, table, name):
+    """`bin/pc check` 의 종류 줄 — 사이트 값을 쓰는 종류마다 그 PC 로 가나(이슈 #20547). `kinds` 는 `pcrun.kinds_at`, `table` 은
+    사이트 설정 `[pcrun.env]`. 알림이라 `bad` 에 안 넣는다 — 일부러 막아 둔 종류도 여기 선다."""
+    import pcrun        # 늦은 import — pcrun 이 pcs 를 import 한다
+    out = []
+    for kind, spec in sorted(kinds.items()):
+        if not any(v.startswith("site:") for v in spec["env"].values()):
+            continue
+        env, missing = pcrun.resolve_env(spec["env"], table, name)
+        if missing:
+            out.append(f"· 종류 {kind} 는 이 PC 로 안 보낸다 — {pcrun.env_gap(name, missing)}")
+        else:
+            home = env.get("JAVA_HOME")
+            out.append(f"✔ 종류 {kind} 의 사이트 값이 있다" + (f" — JAVA_HOME {home}" if home else ""))
+    return out
 
 
 def _scp_line(target, wd_dir):

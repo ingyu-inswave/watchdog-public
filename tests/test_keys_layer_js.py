@@ -580,6 +580,30 @@ def test_help_groups_drop_hidden_everywhere_rows():
     assert "새 이슈" not in ds(code) and "화면 보내기" in ds(code)
 
 
+def test_hidden_letter_takes_only_its_shift_pair():
+    """화면이 `n` 을 가리면 Shift+N 줄도 빠지지만, 그 화면이 안 먹는 Ctrl+N·Ctrl+Shift+N·Ctrl+Alt+Shift+N 줄은 남는다(이슈 #20544)."""
+    def row(d, *k, **kw):
+        return {"k": list(k), "or": [], "g": "어디서나", "d": d, "w": "", "at": "", **kw}
+    table = {"groups": ["어디서나"], "folds": [], "rows": [
+        row("새 이슈", "n"), row("새 대화", "Shift", "N"), row("클래스", "Ctrl", "N"), row("파일", "Ctrl", "Shift", "N"), row("이름", "Ctrl", "Alt", "Shift", "N"),
+        {"k": ["n"], "or": [], "g": "어디서나 아님", "d": "연결 추가", "w": ".db", "at": "", "h": ["n"]}]}
+    got = _run("""
+W._WDKEYS = %s; document.querySelector = function(s){ return s === '.db' ? {} : null; };
+console.log(JSON.stringify(P.helpGroups('')));
+""" % json.dumps(table, ensure_ascii=False))
+    assert [r["d"] for g in got for r in g["rows"]] == ["클래스", "파일", "이름"]
+
+
+def test_learning_hint_is_lifted_off_the_composer():
+    """익히기 알림이 글 칸 폼을 덮으면 그 위로 올린다 — 안 덮거나(다른 열) 올릴 자리가 없으면 CSS 자리 그대로다(이슈 #20544)."""
+    got = _run("""
+var b = {left: 16, right: 280, top: 742, bottom: 784}, f = {left: 0, right: 390, top: 700, bottom: 800};
+console.log(JSON.stringify([P.promoLift(b, [f], 800), P.promoLift(b, [{left: 400, right: 900, top: 700, bottom: 800}], 800), P.promoLift(b, [], 800),
+  P.promoLift(b, [{left: 0, right: 390, top: 20, bottom: 800}], 800)]));
+""")
+    assert got == [108, 0, 0, 0]
+
+
 @pytest.mark.parametrize("solo,head", [("false", "그 밖"), ("true", "화면 꼴")])
 def test_status_bar_row_leaves_the_pane_group_in_single_screen(solo, head):
     """「한 화면씩」 창에도 상태 표시줄이 서서 `s` 줄이 선다(이슈 #20485 4-4). 칸도 묶음도 없는 창이라 「칸과 묶음 — 그 밖」이 아니라

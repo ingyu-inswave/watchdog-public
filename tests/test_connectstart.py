@@ -324,9 +324,9 @@ def test_form_route(tok, tool, fake_launch):
 def test_settings_page_has_the_card_and_chip():
     import settings_page
     html = settings_page.render_page("T")
-    card = re.search(r'<div class="card set-sec" id="sec-connect">.*?</form></div>', html, re.S).group()
+    card = re.search(r'<div class="card set-sec" id="sec-connect"[^>]*>.*?</form></div>', html, re.S).group()
     assert f'action="{connectstart.PATH}"' in card and 'name="folder"' in card and 'name="token" value="T"' in card
     assert "세션 띄우기" in card and "watchdog connect" in card and 'placeholder="~/my-tool"' in card
-    assert '<a href="#sec-connect">내 도구 잇기</a>' in html
+    assert '<a href="#sec-connect" data-toc="sec-connect"><span>내 도구 잇기</span>' in html
     assert html.index('id="sec-links"') < html.index('id="sec-connect"') < html.index('id="sec-desk"')
     assert ".cn-row" in html          # 폰·데스크톱 줄 꼴이 설정 CSS 에 실렸다

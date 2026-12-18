@@ -435,3 +435,24 @@ def test_usage_screen_is_in_the_palette_but_not_the_menu(monkeypatch):
     finally:
         c.close()
     assert got[-1] == {"path": "/usage", "name": "토큰 사용량", "group": "시스템", "key": ""}
+
+
+def test_layer0_recent_screens_take_the_current_menu_name():
+    """최근 연 화면은 연 때의 이름이 아니라 지금 메뉴 이름으로 선다(이슈 #20485) — 이름을 바꾸거나 공장 이름으로 되돌린 뒤
+    옛 이름 줄이 검색에 남지 않게. 메뉴에 없는 화면과 다른 종류의 기록은 적힌 이름 그대로다."""
+    import searchrecent
+    now = 1_790_000_000
+    for i, (key, kind, title, href) in enumerate((
+            ("a:/issues", "act", "옛 이름", "/issues"), ("a:/nowhere", "act", "없는 화면", "/nowhere"),
+            ("f:edge:src/A.java", "file", "A.java", "/code/edge/develop/blob/src/A.java"))):
+        searchrecent.record_open(None, {"key": key, "kind": kind, "title": title, "href": href},
+                                 "옛", 0, sid=f"s{i}", now=now + i)
+    c = tracker.connect()
+    try:
+        got = palette.layer0(c, None, now=now + 10)
+    finally:
+        c.close()
+    names = {s["path"]: s["name"] for s in got["screens"]}
+    titles = {r["key"]: r["title"] for r in got["recent"]}
+    assert titles["a:/issues"] == names["/issues"] != "옛 이름"
+    assert titles["a:/nowhere"] == "없는 화면" and titles["f:edge:src/A.java"] == "A.java"

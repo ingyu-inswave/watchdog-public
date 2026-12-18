@@ -37,7 +37,7 @@ def menu_rows():
     서브탭 없는 그룹은 그룹 자신이 한 줄이다. 같은 경로는 처음 것만 둔다. 사이트가 숨긴 화면(`ui.hidden_rows()`, 이슈 #20203)은
     끝에 붙는다 — 레일(`ui.drawer`)에는 안 서도 주소로 열면 셸 안 칸이 되고 칸 이름·아이콘이 선다."""
     out, seen = [], set()
-    groups = [ui.drawer_items(gpath, glabel, gic) or [(gpath, glabel, gic)] for gpath, glabel, gic in ui.NAV]
+    groups = [ui.drawer_items(gpath, glabel, gic) or [(gpath, ui.screen_name(gpath, glabel), gic)] for gpath, glabel, gic in ui.NAV]
     for items in groups + [ui.hidden_rows()]:
         for p, label, ic in items:
             if p not in seen:

@@ -10,10 +10,10 @@ import ui
 
 def settings_card(token):
     """카드 HTML — `<div class="card set-sec" id="sec-connect">` 로 시작한다(절 이동 칩 시험이 그 꼴만 센다)."""
+    import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 먼저 import 한다
     return (
         '<div class="card set-sec" id="sec-connect"><div class="card-head"><span class="card-title">내 도구 잇기</span></div>'
-        '<p class="set-lead meta">이미 쓰는 도구 폴더를 주면 Claude 세션이 읽고, 관제소와 겹치는 것과 잇는 길을 결정 카드로 묻는다. '
-        '폴더는 읽기만 하고, 승인한 것만 잇는다.</p>'
+        f'<p class="set-lead meta">{settings_page.card_lead("sec-connect")}</p>'
         f'<form class="set-row cn-row" method="post" action="{ui.addr(connectstart.PATH)}" data-launch>'
         + ui.hidden("token", token)
         + '<label class="flabel cn-lb" for="cn-folder">도구 폴더</label>'

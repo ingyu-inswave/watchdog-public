@@ -808,6 +808,8 @@ NOT_REFS = {
     "team_ask.issue_id", "ask_wait.ask_id", "ask_wait.draft_id", "ask_wait.issue_id", "ask_notice.issue_id",
     # 답 초안 세션 기록(판 3) — `ask_id` 는 서버가 정한 팀 요청 번호라 바꿔 달 일이 없다
     "ask_draft_run.ask_id",
+    # 일반 대화의 값(이슈 #20544) — 개인 이슈 번호다. 팀으로 올려도 옛 번호에 남고 서버로 안 간다
+    "plain_chat.issue_id",
     # 글 칸 — 번호가 아니다
     "code_query_recent.ref",          # git 참조(브랜치) 글
     "sync_outbox.op_id", "team_pending.op_id", "pc_run.run_id",

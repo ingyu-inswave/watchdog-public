@@ -263,7 +263,8 @@ def test_subnav_frequency_order_with_pairs():
     assert "/calendar" not in paths      # 달력은 일정의 보기다(이슈 #2348 판 3)
     assert "/projects" not in paths      # 프로젝트는 메뉴 칸이 없다(이슈 #2348 판 2)
     assert "/sessions" not in paths      # 세션 목록은 서브탭 칸이 없다(이슈 #2417 판단 3·28)
-    assert paths.index("/plan") == 2     # 둘째 칸은 기술지원이다(이슈 #20243 판단 5)
+    assert paths[1] == "/talk"           # 「대화」는 「이슈」 바로 뒤다(이슈 #20544 설계서)
+    assert paths.index("/plan") == 3     # 기술지원은 「대화」 다음 칸이다(이슈 #20243 판단 5, #20544 로 한 칸 밀림)
     # 머지 큐·판정 짝은 판정을 되접으며 풀렸다 — 지금 짝은 머지 큐·코드다.
     assert "/roadmap" not in paths       # 로드맵은 걷혔다(이슈 #2348 판 3)
     # AI 세션·메모는 이슈 #354 에서 각각 판정·인박스로 흡수되며 빠졌고,

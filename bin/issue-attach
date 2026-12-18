@@ -32,6 +32,7 @@ USAGE = ('usage: issue-attach [<이슈번호>…] [--bg <id8>] [--origin <출처
 BG_RE = re.compile(r"\A[0-9a-f]{8}\Z")
 # 커밋 제목 접두 — `[#97]` · `[#90,#92]` · `[#97][Matrix]` 를 받고 `[N/A]` 와
 # 옛 `[ESQ-702]` 는 안 받는다(형식 SOT: tools/githooks/commit-msg 머리 주석).
+CHAT_MARK = " [대화]"       # `session-issue-context.py` 가 이 꼴을 읽는다
 SUBJECT_RE = re.compile(r"\A\[#(\d+(?:\s*,\s*#?\d+)*)\]")
 
 
@@ -148,7 +149,9 @@ def main(argv):
             return 0
         for r in data["issues"]:
             mark = "★" if r["id"] == data["primary"] else " "
-            print(f"{mark} #{r['id']} [{r['state']}] {r['title']} ({r['origin']})")
+            # 일반 대화(이슈 #20544)는 끝에 표식을 단다 — 훅이 읽는다. `kind` 가 없는 옛 콘솔 응답은 지금 꼴 그대로다.
+            chat = CHAT_MARK if r.get("kind") == "chat" else ""
+            print(f"{mark} #{r['id']} [{r['state']}] {r['title']} ({r['origin']}){chat}")
         return 0
     rc = 0
     for n in nums:

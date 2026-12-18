@@ -100,7 +100,7 @@ def _locked(conn, iid, work):
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = tracker.get(conn, iid)
-        if row is None or row["kind"] == "idea":
+        if row is None or row["kind"] in tracker.HIDDEN_KINDS:
             return 404, f"없는 이슈다: #{iid}", {}
         if row["state"] == "done":
             return 409, CLOSED, {}

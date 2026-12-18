@@ -40,8 +40,9 @@ def page(monkeypatch, tmp_path):
 
 
 def _population():
-    """고치기 화면 후보 — 모집단에서 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`, 이슈 #2417 판단 3)을 뺀 것."""
-    return [p for _g, _l, _i, items in ui.menu_groups() for p, _lb, _ic in items if p not in ui.NO_FIRST_TIER]
+    """고치기 화면 행 — 모집단 전부. 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`)도 「도구 모두 안」에 꺼진 「넣기」로 선다
+    (이슈 #20485 판단 54 — 예전에는 후보에서 뺐다)."""
+    return [p for _g, _l, _i, items in ui.menu_groups() for p, _lb, _ic in items]
 
 
 def _mine(html):
@@ -102,7 +103,8 @@ def test_chosen_rows_in_saved_order_and_off_row_named_by_path(page):
     html = page(("/issues", OFF, "/docs"))
     assert html.startswith('<!doctype html><html lang="ko" class="mine" data-theme=')
     mine = _mine(html)
-    assert re.findall(r'data-p="([^"]+)"', mine) == ["/issues", OFF, "/docs"]
+    # 이슈가 있고 대화·기술지원이 없으면 둘이 이슈 바로 뒤 저절로 행으로 선다(이슈 #20485 판단 63, 대화는 이슈 #20544 판단 2)
+    assert re.findall(r'data-p="([^"]+)"', mine) == ["/issues", "/talk", "/field", OFF, "/docs"]
     off_tag = _tag(mine, f'data-p="{OFF}"')
     off = mine[mine.index(f'data-p="{OFF}"'):]
     assert 'class="mm-row off"' in off_tag and "플러그인 꺼짐" in off and f'<span class="mm-lb">{OFF}</span>' in off
@@ -112,7 +114,7 @@ def test_chosen_rows_in_saved_order_and_off_row_named_by_path(page):
     assert re.search(r'data-i="\d+"', on_tag) and 'data-days="29"' in on_tag
     rest = html[html.index('data-card="rest"'):]
     assert 'data-p="/issues"' not in rest and 'data-p="/docs"' not in rest
-    assert ">2칸 · 꺼짐 1<" in html and 'title="꺼진 화면은 칸 수와 폰 하단 탭에서 세지 않는다"' in html
+    assert ">2칸 · 꺼짐 1 · 저절로 2<" in html and 'title="꺼진 화면은 칸 수와 폰 하단 탭에서 세지 않는다"' in html  # 이슈 #20485 판단 63 — 이슈 뒤 저절로 선 대화·기술지원
     assert re.search(r'<a class="ditem sub tfold on" href="/settings/menu"[^>]*data-edit="1"', html)   # 판단 55
     pv = _preview(html)
     assert re.findall(r'<li[^>]*data-pv="([^"]+)"', pv) == ["/issues", "/docs"]            # 꺼진 칸은 건너뛴다
@@ -167,9 +169,19 @@ def test_emptied_group_keeps_hidden_head_and_list(page):
 def test_cut_line_after_fourth_standing(page):
     html = page(("/docs", OFF, "/issues", "/decisions", "/infra", "/merge"))
     seq = re.findall(r'data-p="([^"]+)"|(mm-cut)', _mine(html))
-    assert [a or b for a, b in seq] == ["/docs", OFF, "/issues", "/decisions", "/infra", "mm-cut", "/merge"]
-    assert "폰 하단 탭은 여기까지 · 아래는 폰 메뉴 시트 바닥" in _mine(html)
-    assert "mm-cut" not in _mine(page(("/docs", OFF, "/issues", "/decisions", "/infra")))  # 서는 칸 넷이면 점선 없음
+    # 이슈 #20485 판단 58·63 — 이슈 뒤에 저절로 선 기술지원은 하단 탭 칸이 아니라 메뉴 시트 바닥 칸이다. 첫 점선은 하단 탭 넷째 행
+    # 바로 뒤이고, 점선 글이 시트 바닥 넷의 이름(저절로 행 포함)을 말한다
+    assert [a or b for a, b in seq] == ["/docs", OFF, "/issues", "/talk", "/field", "/decisions", "/infra", "mm-cut", "/merge"]
+    assert mymenu_page.CUT + "대화·기술지원·머지 큐" in _mine(html)
+    # 이슈가 넷째면 저절로 행은 점선 아래(시트 바닥 칸)다
+    seq = re.findall(r'data-p="([^"]+)"|(mm-cut)', _mine(page(("/docs", "/decisions", "/infra", "/issues", "/merge"))))
+    assert [a or b for a, b in seq] == ["/docs", "/decisions", "/infra", "/issues", "mm-cut", "/talk", "/field", "/merge"]
+    # 서는 칸 넷에 저절로 행 둘 — 저절로 행이 시트 바닥 칸이라 점선이 선다
+    html = _mine(page(("/docs", OFF, "/issues", "/decisions", "/infra")))
+    seq = re.findall(r'data-p="([^"]+)"|(mm-cut)', html)
+    assert [a or b for a, b in seq] == ["/docs", OFF, "/issues", "/talk", "/field", "/decisions", "/infra", "mm-cut"]
+    assert mymenu_page.CUT + "대화·기술지원<" in html
+    assert "mm-cut" not in _mine(page(("/docs", OFF, "/decisions", "/infra", "/merge")))  # 저절로 행 없이 서는 칸 넷이면 점선 없음
 
 
 @pytest.mark.parametrize("state,note,cell", [
@@ -274,10 +286,11 @@ def test_css_contract():
 
 
 def test_sessions_is_not_a_candidate_even_if_saved(page):
-    """이슈 #2417 판단 3 — `/sessions` 는 「도구 모두」 전용이라 고치기 화면 후보에 없다. 저장값에 있어도 「내 메뉴」에 안 선다."""
+    """이슈 #2417 판단 3 — `/sessions` 는 「도구 모두」 전용이라 내 메뉴에 못 넣는다. 저장값에 있어도 「내 메뉴」에 안 선다.
+    이슈 #20485 판단 54 로 「도구 모두 안」에는 꺼진 「넣기」 행으로 선다(이름·숨기기·끌기는 다른 행과 같다)."""
     assert any(p == "/sessions" for p, *_ in ui.drawer_items("/issues", "이슈"))     # 모집단에는 있다
     html = page(mine=("/docs", "/issues", "/sessions"))
     rest = html[html.index('data-card="rest"'):]
-    assert 'data-p="/sessions"' not in rest
+    assert 'data-p="/sessions"' in rest and 'data-nofirst="1"' in _tag(rest, 'data-p="/sessions"')
     assert 'data-p="/sessions"' not in _mine(html)
     assert 'data-p="/issues"' in _mine(html)

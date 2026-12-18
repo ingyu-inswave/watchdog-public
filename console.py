@@ -71,6 +71,7 @@ import changes  # noqa: E402 — 화면 신선도 감시기·`/fresh`(이슈 #20
 import boxstat  # noqa: E402 — 타워 수집기 스레드(이슈 #20109)
 import stagelog  # noqa: E402 — 단계 바뀜 기록 일꾼(이슈 #20328)
 import pcs  # noqa: E402 — PC 표본 스레드(이슈 #20228)
+import phoneslot  # noqa: E402 — 폰 하단 끝 단추에 둘 것 `/talk/slot`(이슈 #20544)
 import pc_view  # noqa: E402 — PC 등록 폼·값 길의 주소와 값 꼴(이슈 #20228 판 2)
 import statusbar  # noqa: E402 — 상태 표시줄 조각·`/statusbar`(이슈 #20109)
 import perf_view  # noqa: E402 — 현황 성능 탭 `/infra`·값 `/infra/perf/data`(이슈 #20163)
@@ -127,6 +128,9 @@ import next_view  # noqa: E402 — 다음 할 일 카드·상세 머리 한 줄(
 import delegate_view  # noqa: E402 — 맡길 거리(이슈 #1228)
 import palette  # noqa: E402
 import work  # noqa: E402 — 내장 실행기의 대기 일 고리(늦춘 멈춤, #1159)
+import plainchat  # noqa: E402 — 이슈 없이 여는 대화 `/talk`(이슈 #20544)
+import plaindiff  # noqa: E402 — 그 대화의 바뀐 파일과 「이슈로 바꾸기」 판(#20544)
+import plainpage  # noqa: E402 — 그 화면(#20544)
 import plan  # noqa: E402
 import preview  # noqa: E402
 import projects  # noqa: E402
@@ -460,13 +464,22 @@ def _app_path(path):
 LOCAL_QUEUE_SEC = 15
 
 
+def _plain_push_step(conn):
+    """대화의 폰 알림(이슈 #20544, `plainpush.check`) — 화면을 안 여는 동안에도 답과 물음이 폰에 가게 기록을 다시 읽고 알릴 일을 알린다. 세션 목록은
+    캐시를 먼저 쓰고, 보낼 결과가 있는데 캐시가 비었거나 그 턴이 끝난 때보다 낡았을 때만 새로 묻는다(`live_agents`, 8초 캐시) — 보낼 것이 없으면
+    아무것도 안 묻는다. 목록을 모르면 결과는 안 나간다(물음이 소리 없는 결과로 먼저 가지 않게). 콘솔이 꺼진 때는 감시 점검이 맡는다."""
+    import plainpush
+    rows, age = peek_agents(max_age=PANEL_AGENTS_AGE)
+    plainpush.check(conn, agents=rows, agents_at=None if rows is None else time.time() - age, fetch=live_agents)
+
+
 def _local_queue_loop(*, wait=time.sleep, interval=LOCAL_QUEUE_SEC):
     """내장 실행기의 대기 일 고리 — 때가 된 `queued` 일(늦춘 멈춤, 열린 결정 4)을 `interval` 마다 처리한다. 같은 회차에 임시
-    조수 쓸기(`tempsec.sweep` — 결과 없이 끝난 임시 조수 줄, 닫힌 뒤 살아 있는 세션 끄기)도 돈다. 한 번의 실패는 다음 회차를
-    막지 않고, 일 처리의 실패가 쓸기를 막지 않는다."""
+    조수 쓸기(`tempsec.sweep` — 결과 없이 끝난 임시 조수 줄, 닫힌 뒤 살아 있는 세션 끄기)와 대화의 폰 알림(`_plain_push_step`)도 돈다.
+    한 번의 실패는 다음 회차를 막지 않고, 일 처리의 실패가 쓸기를 막지 않는다."""
     while True:
         wait(interval)
-        for step in (work.run_queued, tempsec.sweep):
+        for step in (work.run_queued, tempsec.sweep, _plain_push_step):
             try:
                 conn = tracker.connect()
                 try:
@@ -1338,7 +1351,7 @@ def _screen_rows():
         return _folded_screen_rows()
     groups = []
     for gpath, glabel, gic in ui.NAV:
-        items = ui.drawer_items(gpath, glabel, gic) or ((gpath, glabel, gic),)
+        items = ui.drawer_items(gpath, glabel, gic) or ((gpath, ui.screen_name(gpath, glabel), gic),)
         chips = "".join(f'<a class="chip" href="{ui.addr(ui.esc(p))}">{ui.esc(lb)}</a>'
                         for p, lb, _ic in items)
         groups.append(f'<div class="meta">{ui.icon(gic)} {ui.esc(glabel)}</div>'
@@ -2935,6 +2948,11 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "prefix", tooldoor.PREFIX, "_tool_door_get", auth="tool", resp="json", name="/api/tool/<v>/<끝>"),
     # 새 이슈 창 조각(이슈 #20485 판 2 3-1) — `frag=1` 이면 폼 조각, 아니면 302 `/issues#new`. `/issues/` 하위라 CORE_SUBTREES 가 덮는다
     routes.Route("GET", "exact", newissue.PATH, "_get_issue_new", resp="html", name="/issues/new"),
+    # 대화(이슈 #20544) — 목록과 새 대화 `/talk`, 목록 조각 `/talk/list`, 대화 하나 `/talk/<번호>`. 하위는 CORE_SUBTREES 가 덮는다
+    routes.Route("GET", "exact", plainpage.PATH, "_get_plain", resp="html", name="/talk"),
+    routes.Route("GET", "exact", plainpage.LIST_PATH, "_get_plain_list", resp="html", name="/talk/list"),
+    routes.Route("GET", "pred", plaindiff.is_panel_path, "_get_plain_panel", resp="html", name="/talk/<id>/<판>"),
+    routes.Route("GET", "pred", plainpage.ITEM_RE.fullmatch, "_get_plain_item", resp="html", name="/talk/<id>"),
 ])
 
 # 본문을 읽기 **전에** 갈리는 POST 16갈래(이슈 #737). 넷째 칸은 Handler 메서드
@@ -3205,6 +3223,20 @@ POST_ROUTES = routes.Registry([
                  auth="field", body="form", resp="plain", name="/settings/menu/save"),
     # 대화 면 ＋ 서랍 칸 차례 저장(이슈 #20071 결정 36) — 내 메뉴 저장과 같은 계약(폼 토큰, 평문 ok·4xx + 이유 한 줄). 사외 길에서도
     # 받는다(같은 출처 POST — 중계 문지기의 Referer 접두 검사를 탄다).
+    # 새 대화(이슈 #20544, 설계서 4.2) — 글·첨부·폴더를 받아 대화를 만들고 세션을 띄운다. multipart, 폼 토큰, JSON 응답.
+    routes.Route("POST", "exact", plainchat.NEW_PATH, "_post_talk_new",
+                 auth="field", body="multipart", resp="json",
+                 max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
+                 name=plainchat.NEW_PATH),
+    # 한 대화의 동작(이슈 #20544) — 어떤 동작이 있나는 `plainchat.OPS` 가 정한다. 폼 토큰, JSON 응답. 본문은 이슈 본문까지 싣는다.
+    routes.Route("POST", "pred", plainchat.is_file_op_path, "_post_plain_file_op",
+                 auth="field", body="multipart", resp="json", max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
+                 name=f"{plainchat.PATH}/<id>/<file-op>"),
+    routes.Route("POST", "pred", plainchat.is_op_path, "_post_plain_op",
+                 auth="field", body="form", resp="json", max_bytes=512 * 1024, name=f"{plainchat.PATH}/<id>/<op>"),
+    # 폰 하단 끝 단추에 둘 것(이슈 #20544) — 그 단추를 길게 누르면 온다. 정확한 주소라 위 `/talk/<번호>/<동작>` 과 겹치지 않는다.
+    routes.Route("POST", "exact", phoneslot.PATH, "_post_talk_slot",
+                 auth="field", body="form", resp="json", name=phoneslot.PATH),
     routes.Route("POST", "exact", "/talk/drawer", "_post_talk_drawer",
                  auth="field", body="form", resp="plain", name="/talk/drawer"),
     # 사외 길 켜기·끄기(이슈 #2294 판 F 작업 8). 켜기는 사내 화면에서만(중계로 온 요청은 핸들러가 403), 끄기는 폼 토큰이나 헤더 토큰
@@ -3395,6 +3427,7 @@ CORE_SUBTREES = (
     "/code-inbox/",     # 코드 인박스 대상·상태·보내기
     "/asks/",           # 팀원 요청 보내기 전 화면과 보내기 폼(`asks_page.parse_draft_path`, 이슈 #20494 판 2)
     "/search/",         # 검색 흐름·적중·미리보기·코드·층 0
+    "/talk/",           # 대화 하나와 목록 조각, 새 대화 보내기(이슈 #20544)
     "/team/",           # 팀 보류
     "/o/",              # 사외 길 안내·`/o/remote-view/`
     "/assets/",         # 셸 자산 서빙
@@ -4047,12 +4080,16 @@ def target_ctx(key, *, agents=None):
                       "mine": list(ui._MINE), "home": ui._HOME, "domain": ui.domain(), "domain_up": ui.domain_up(),
                       # 「도구 모두」 사람 차례·숨김(이슈 #20252) — 셸 값이라 지문(`state`)에 들어가 바뀌면 지은 화면이 다시 지어진다
                       "tools": ui.tools_shell(),
+                      # 메뉴 이름(이슈 #20485) — 셸 값이라 지문에 들어가 바꾸면 다시 지어진다
+                      "names": ui.names_shell(),
                       # 보기 설정(이슈 #20317) — 지은 문서 뿌리에 박힌다. 남긴 시각(`at`)이 지문에 들어가 바꾸면 다시 지어진다
                       "view": _view_read(),
                       # 따로 열기 단추·창 크기(이슈 #20297) — 셸 값이라 짓기 프로세스가 끼운다
                       "popout": ui.popout_shell(),
                       # 데스크톱 창을 여는 꼴(이슈 #20445 판 2) — 칸 하나 꼴 셸의 칸 문서는 머리에 조수 단추를 그린다. 지문에 들어가 바꾸면 다시 지어진다
                       "deskwin": ui.desk_window(),
+                      # 폰 하단 끝 단추에 둔 것(이슈 #20544) — 지은 문서의 단추가 이 값이다
+                      "slot": ui.phone_slot(),
                       # 내 링크(이슈 #20434) — 더하면 미리 지은 화면의 메뉴에도 선다
                       "links": ui.links_shell()},
             # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
@@ -4118,6 +4155,9 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         tools = shell.get("tools") or {}
         if tools != ui.tools_shell():              # 「도구 모두」 차례·숨김(이슈 #20252) — 저장 뒤 짓기 프로세스도 따라온다
             ui.set_tools(tools.get("order") or (), tools.get("hide") or ())
+        names = shell.get("names") or {}
+        if names != ui.names_shell():              # 메뉴 이름(이슈 #20485) — 저장 뒤 짓기 프로세스도 따라온다
+            ui.set_names(names.get("name") or {}, names.get("tab") or {})
         ui.set_domain(shell.get("domain") or "")
         up = bool(shell.get("domain_up"))
         if up != ui.domain_up():                   # 짓기 프로세스에는 중계 스레드가 없다 — 콘솔이 잰 값으로 답한다
@@ -4126,6 +4166,7 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         if pop and pop != ui.popout_shell():       # 따로 열기 단추·창 크기(이슈 #20297) — 저장 뒤 짓기 프로세스도 따라온다
             ui.set_popout(bool(pop.get("btn", True)), pop.get("size") or "mid")
         ui.set_desk_window(shell.get("deskwin"))   # 데스크톱 창 꼴(이슈 #20445 판 2) — 칸 문서 머리의 조수 단추가 이 값을 따른다
+        ui.set_phone_slot(shell.get("slot"))       # 폰 하단 끝 단추(이슈 #20544)
         mine_links = shell.get("links") or []
         if mine_links != ui.links_shell():         # 내 링크(이슈 #20434) — 더하고 지운 것을 짓기 프로세스도 따라온다
             ui.set_my_links(mine_links)
@@ -4169,7 +4210,7 @@ def _draw_target(kind, path, ctx, q):
         return 200, fieldstart.render_page(token, today=datetime.date.fromisoformat(day) if day else None)
     if kind == "issues":
         return 200, flow_view.render_page(token, q=(q.get("q") or [""])[0], added=_qint(q, "added"),
-                                          nx=(q.get("nx") or [""])[0], t=flow_view.tab_param(q))
+                                          nx=(q.get("nx") or [""])[0], t=flow_view.tab_param(q), asked=flow_view.asked_param(q))
     if kind == "merge":
         rows = a.get("rows") if a else None
 
@@ -4181,7 +4222,8 @@ def _draw_target(kind, path, ctx, q):
         return 200, merge_queue.render_page(token, pushed=(q.get("pushed") or [""])[0] == "1",
                                             raced=(q.get("raced") or [""])[0] == "1",
                                             show_all=(q.get("all") or [""])[0] == "1", agents=agents,
-                                            page=(q.get("page") or ["1"])[0], at=(q.get("at") or [None])[0])
+                                            page=(q.get("page") or ["1"])[0], at=(q.get("at") or [None])[0],
+                                            q=(q.get("q") or [""])[0].strip())
     # detail
     iid = parse_issue_path(path)[0]
     rows, agents_error = (a.get("rows"), a.get("error") or "") if a else (None, "세션 목록 캐시가 비었다")
@@ -4368,7 +4410,8 @@ def menu_counter(**kw):
     """콘솔 손잡이를 꽂은 `menucount.Counter` — 셈 함수는 부를 때 찾는다(시험이 갈아 끼운다)."""
     return menucount.Counter({menucount.ISSUES: _menu_issues,
                               menucount.DECISIONS: lambda: _menu_db(menucount.decision_count),
-                              menucount.MERGE: lambda: _menu_db(menucount.merge_count)},
+                              menucount.MERGE: lambda: _menu_db(menucount.merge_count),
+                              menucount.TALK: lambda: _menu_db(menucount.talk_count)},
                              mark=lambda: _menu_db(menucount.issue_mark), lists=menucount.SessionList(),
                              seq=changes.stamp, **kw)
 
@@ -5205,7 +5248,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
             elif u.path == secretary_board.STATE_PATH:
                 # 조수 판 JSON(이슈 #20111 판 3) — 단추·고르기가 묻는다. 아무것도 쓰지 않는다. 사외 길에서도 열린다(폰 — 표시줄이 없다).
-                body = json.dumps(self._secretary_state(), ensure_ascii=False)
+                # `slot` 은 폰 하단 끝 단추에 둔 것(이슈 #20544) — 다른 폰 화면이 이 물음에 따라온다(web/phoneslot.js).
+                body = json.dumps({**self._secretary_state(), "slot": ui.phone_slot()}, ensure_ascii=False)
                 self._send_bytes(200, body.encode(), "application/json; charset=utf-8", (("Cache-Control", "no-store"),))
                 _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
                 return
@@ -5230,7 +5274,7 @@ class Handler(BaseHTTPRequestHandler):
                     auth.page_token(), more=(q.get("more") or [""])[0] == "1",
                     bundle=(q.get("bundle") or [None])[0],
                     gave=int(gave_raw) if gave_raw.isdecimal() else None,
-                    bundled=int(bundled_raw) if bundled_raw.isdecimal() else None)
+                    bundled=int(bundled_raw) if bundled_raw.isdecimal() else None, q=(q.get("q") or [""])[0])
             elif u.path == delegate_view.LIST_PATH:
                 # 맡길 거리 목록 조각 — 맡긴 뒤 다시 받기와 세션 모으는 중 백오프(`data-refetch`)가 부른다
                 code, body = 200, delegate_view.render_list_fragment(
@@ -5537,7 +5581,7 @@ class Handler(BaseHTTPRequestHandler):
                 qkeys = {k for k, _v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)}
                 # 따로 창(`chrome=0`)도 차례별이다(이슈 #20297) — 두 허용 집합에 `chrome` 이 든다
                 tv = (q.get("t") or [""])[0]
-                if "t" in qkeys and qkeys <= {"q", "nx", "added", "t", "repo", "chrome"} and tv not in flow_view.TAB_NAME:
+                if "t" in qkeys and qkeys <= {"q", "nx", "added", "t", "repo", "chrome", "asked"} and tv not in flow_view.TAB_NAME:
                     # 탭(`flow_view.TABS` — `t=work` 작업, `t=mine` 내가 할 일, 이슈 #20152 판 1)이 아닌 `t`. 옛 기술지원 탭(#20145 판 3
                     # `t=field`)은 걷었다(이슈 #20243 판 3 작업 13) — 그 창 목록 `/field` 로, 그 밖 모르는 `t` 는 `t` 만 뺀 차례별 주소로
                     # 보낸다. `t=work` 는 302 하지 않고 그린다 — 단계 칸 면 줄(`flow_view.STAGE_TAB_HREF`)이 그 주소로 탭 기억을 작업으로
@@ -5549,11 +5593,12 @@ class Handler(BaseHTTPRequestHandler):
                         rest = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if k != "t"]
                         self._redirect("/issues" + ("?" + urllib.parse.urlencode(rest) if rest else ""))
                     return
-                if qkeys <= {"q", "nx", "added", "repo", "t", "chrome"}:
+                if qkeys <= {"q", "nx", "added", "repo", "t", "chrome", "asked"}:
                     # 맨 `/issues` 는 작업 흐름(이슈 #1082, spec 1055 §5.4 태스크 6) — ssh(agents) 없이 세션 목록
                     # 캐시를 빌린다. 거르기 글 `q` 하나만 실린 주소도 차례별이다(이슈 #2344 — 거르기 칸이 주소에 남긴다).
                     # `nx` 는 패널 결정 판의 거절 표식(`flow.FLOW_REFUSED_LOC`, 판 4)과 옛 「지금」의 머지 실패 행 표식이고, `added` 는
                     # 담기 뒤 표식이다 — 차례별 쪽이 고정 낱말·숫자만 토스트로 낸다(#20145 판 2, 옛 `/` 가 302 로 싣는다).
+                    # `asked` 는 필터 칸의 「내 요청」 칩(이슈 #20525 판 2)이다 — 글 `q` 처럼 주소에만 있다.
                     # `repo` 는 그 화면만의 잠시 보기(이슈 #20179 판 4)다 — 질의라 미리 지은 본문을 안 거치고 직접 그린다.
                     # `t` 는 탭(`t=mine` 이면 「내가 할 일」, 이슈 #20152 판 1 — 여기 오는 `t` 는 위에서 탭 이름만 남았다).
                     # 그 밖의 쿼리가 하나라도 있으면(필터·`view=list`) 아래 상태별 목록이다 — 상태별 담기는 `view=list` 를 싣는다.
@@ -5589,6 +5634,8 @@ class Handler(BaseHTTPRequestHandler):
                             req_only=(q.get("req") or [""])[0] == "1",
                             # 목록 몸통 조각(이슈 #2344) — 거르기 칸이 치는 대로 받아 갈아 낀다
                             frag=(q.get("frag") or [""])[0] == "rows",
+                            # 「내 요청」 칩(이슈 #20525 판 2) — 주소에만 있다
+                            asked=flow_view.asked_param(q),
                             # 「팀」 거르기(이슈 #2294 판 C 3.9) — 합류하지 않은 콘솔이면 화면이 버린다
                             team=(q.get("team") or [None])[0] or None)
                     except Exception as e:
@@ -5606,7 +5653,7 @@ class Handler(BaseHTTPRequestHandler):
                 _agents_warm()
                 _kick_stale_fetch()
                 code, body = 200, flow_view.render_list_fragment(auth.page_token(), q=(q.get("q") or [""])[0],
-                                                                  t=flow_view.tab_param(q))
+                                                                  t=flow_view.tab_param(q), asked=flow_view.asked_param(q))
             elif (u.path.startswith("/issues/") and "/report/" in u.path
                   and parse_report_asset_path(u.path)[0] is not None):
                 # 리포트에 딸린 시안 묶음(이슈 #1216) — 헤더는 REPORT_ASSET_HEADERS 가 SOT.
@@ -5913,6 +5960,10 @@ class Handler(BaseHTTPRequestHandler):
                                                 active="/issues")
                 elif iid is not None and action == "talk":
                     # 대화 면 페이지(이슈 #2245 설계 6.1) — 몸은 `_talk_page`(조수 대화 `/secretary/<번호>` 와 같이 쓴다).
+                    # 이슈 없이 연 대화(이슈 #20544)의 주소는 `/talk/<번호>` 다. 그 화면이 iframe 에 실은 문서(`wdiw=1`)는 여기서 그린다.
+                    if not ui.iwin_on() and self._is_plain_chat(iid):
+                        self._redirect(f"{plainpage.PATH}/{iid}" + (f"?{u.query}" if u.query else ""))
+                        return
                     code, body = self._talk_page(iid, q)
                 elif iid is not None and action == "talk/flow":
                     # 대화 면 흐름 조각(이슈 #2245 설계 6.1·6.6) — **아무것도 쓰지 않는다**(`commits.discover` 도 안 부른다).
@@ -6576,8 +6627,11 @@ class Handler(BaseHTTPRequestHandler):
                     mq = {k: int(v) if v.isdecimal() else None for k in ("saved", "raced", "gated", "job")
                           for v in [(q.get(k) or [""])[0]]}
                     # bad·v_<칸> — 저장이 거절한 숫자 칸과 적은 글(이슈 #20252, `settings_page.handle_save`)
+                    # q·c·at — 설정 화면 찾기(이슈 #20485 6-1, 판단 31·42): 친 글·「공장값과 다름」 켬·착지할 칸 열쇠. done — 저장한 칸 수
                     code, body = 200, settings_page.render_page(
-                        auth.page_token(), bad=settings_page.bad_from_query(q), **mq)
+                        auth.page_token(), bad=settings_page.bad_from_query(q), q=(q.get("q") or [""])[0][:200],
+                        c=(q.get("c") or [""])[0] == "1", at=(q.get("at") or [""])[0][:120],
+                        done=int(q["done"][0][:6]) if (q.get("done") or [""])[0][:6].isdecimal() else None, **mq)
                 except Exception as e:
                     code, body = 200, _page(f"설정 조회 실패: {e}",
                                             title="설정", active="/settings")
@@ -6621,7 +6675,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/todos":
                 # 내 할 일(이슈 #1478) — 리포트 「당신이 할 일」이 「했다」를 누를 때까지 남는 자리.
                 try:
-                    code, body = 200, todos.render_page(auth.page_token())
+                    code, body = 200, todos.render_page(auth.page_token(), q=(q.get("q") or [""])[0])
                 except Exception as e:
                     code, body = 200, _page(f"할 일 조회 실패: {e}",
                                             title="할 일", active="/todos")
@@ -7940,6 +7994,48 @@ class Handler(BaseHTTPRequestHandler):
         code, obj = forcerelay.handle_post(iid, fields, [f for f in ffiles if f["name"] == "img"])
         self._relay_json(u.path, code, obj)
 
+    def _post_talk_new(self, u, length):
+        """POST /talk/new — 새 대화(이슈 #20544). `_post_relay_now` 와 같은 multipart 계약이고 몸통은 `plainchat.handle_new` 하나,
+        응답은 늘 JSON 이다."""
+        data = self.rfile.read(length) if length else b""
+        fields, ffiles = (issue_file.parse_multipart(data, self.headers.get("Content-Type", "")) if len(data) == length
+                          else (None, None))
+        if fields is None:
+            code, obj = 400, {"ok": False, "error": "본문이 끊겼거나 multipart 폼이 아니다 — 아무것도 만들지 않았다"}
+        elif not auth.form_ok((fields.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "error": "토큰 불일치"}
+        else:
+            code, obj = plainchat.handle_new(fields, ffiles)
+            if obj.get("ok"):
+                invalidate_agents()          # 이어 여는 대화 면이 묵은 세션 목록으로 「세션 없음」을 그리지 않게
+        self._relay_json(u.path, code, obj)
+
+    def _post_plain_op(self, u, length):
+        """POST /talk/<번호>/<동작> — 한 대화의 동작(이슈 #20544). 토큰은 본문 필드라 여기서 재고 몸통은 `plainchat.handle_op` 하나다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        fields = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        self._plain_op(u, fields, ())
+
+    def _post_plain_file_op(self, u, length):
+        """파일을 함께 받는 동작(`plainchat.FILE_OPS`) — `POST /talk/new` 와 같은 multipart 계약이다."""
+        data = self.rfile.read(length) if length else b""
+        fields, ffiles = (issue_file.parse_multipart(data, self.headers.get("Content-Type", "")) if len(data) == length
+                          else (None, None))
+        if fields is None:
+            self._relay_json(u.path, 400, {"ok": False, "error": "본문이 끊겼거나 multipart 폼이 아니다 — 아무것도 보내지 않았다"})
+        else:
+            self._plain_op(u, fields, ffiles)
+
+    def _plain_op(self, u, fields, files):
+        if not auth.form_ok((fields.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "error": "토큰 불일치"}
+        else:
+            iid, op = plainchat.op_path(u.path)
+            code, obj = plainchat.handle_op(iid, op, fields, files)
+            if obj.get("ok") and op in plainchat.LAUNCH_OPS:
+                invalidate_agents()          # `_post_talk_new` 와 같은 까닭
+        self._relay_json(u.path, code, obj)
+
     def _post_inbox_mark(self, u, length):
         """POST /inbox/mark — 화면 마킹 담기(이슈 #1120, 자리 여럿 #20485 판 2). 본문 꼴 둘을 Content-Type 으로 가른다: urlencoded(그림 없음,
         옛 꼴 `token=…&payload=<JSON>`)와 multipart(같은 두 칸 + 그림 `pic<n>`). 응답은 알약 재료 JSON `{id, group, n}`."""
@@ -8349,6 +8445,16 @@ class Handler(BaseHTTPRequestHandler):
             code, out = mymenu_page.handle_save(form)
             self._send_plain(code, out)
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_talk_slot(self, u, length):
+        """POST /talk/slot — 폰 하단 끝 단추에 둘 것(이슈 #20544). 본문은 폼(`token`, `value`)이고 몸통은 `phoneslot.handle` 하나다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code, obj = 403, {"ok": False, "error": "토큰 불일치"}
+        else:
+            code, obj = phoneslot.handle(form, auth.acting_user())
+        self._relay_json(u.path, code, obj)
 
     def _post_talk_drawer(self, u, length):
         """POST /talk/drawer — 대화 면 ＋ 서랍 칸 차례 저장(이슈 #20071 결정 36). 본문은 폼(`token`, `order`=칸 열쇠 JSON 배열 글).
@@ -9625,6 +9731,55 @@ class Handler(BaseHTTPRequestHandler):
             self._record_view(iid)
         return code, body
 
+    def _is_plain_chat(self, iid):
+        """이슈 없이 연 대화인가(이슈 #20544) — 이슈가 된 대화는 아니다."""
+        conn = tracker.connect()
+        try:
+            row = plainchat.get(conn, iid)
+        finally:
+            conn.close()
+        return bool(row) and row["kind"] == tracker.CHAT_KIND
+
+    def _bare_talk(self):
+        """`/talk/<번호>` 를 두 칸 틀 없이 대화 면 그대로 낼 요청인가 — 폰(단계 껍데기가 이미 iframe 한 겹이다)과 따로 창."""
+        return (ui.stage_slot_on() or ui.iwin_on() or not ui.chrome_on() or self.headers.get("Sec-CH-UA-Mobile") == "?1"
+                or "Mobi" in (self.headers.get("User-Agent") or ""))
+
+    def _get_plain(self, u, q):
+        """GET /talk — 대화 목록과 새 대화 칸(이슈 #20544)."""
+        return 200, plainpage.render_page(auth.page_token(), q=q, agents=_agents_shown()[0])
+
+    def _get_plain_item(self, u, q):
+        """GET /talk/<번호> — 그 대화를 고른 두 칸 화면, 폰과 따로 창은 대화 면 자체다. 대화가 아닌 번호는 이슈 대화 면으로 302."""
+        iid = int(plainpage.ITEM_RE.fullmatch(u.path)[1])
+        if not self._is_plain_chat(iid):
+            self._redirect(f"/issues/{iid}/talk" + (f"?{u.query}" if u.query else ""))
+            return None
+        if self._bare_talk():
+            return self._talk_page(iid, q)
+        return 200, plainpage.render_page(auth.page_token(), iid=iid, q=q, agents=_agents_shown()[0])
+
+    def _get_plain_list(self, u, q):
+        """GET /talk/list — 목록 조각. 못 읽으면 500 과 「다시 받기」 글이다(화면은 그린 목록을 남겨 둔다). 직접 답했으니 None."""
+        try:
+            conn = tracker.connect()
+            try:
+                code, html = 200, plainpage.render_list(conn, q, _agents_shown()[0])
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            plainpage.log_error(e)
+            code, html = 500, plainpage.error_html()
+        self._send_bytes(code, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+        return None
+
+    def _get_plain_panel(self, u, q):
+        """GET /talk/<번호>/promote·files — 대화 면이 띄우는 판 조각(이슈 #20544). 읽기만 한다. 직접 답했으니 None."""
+        code, html = plaindiff.handle_panel(u.path, q)
+        self._send_bytes(code, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
     def _is_secretary_chat(self, iid):
         conn = tracker.connect()
         try:
@@ -9737,6 +9892,7 @@ def main():
     hotkeys.warm()      # 단축키 저장값 → ui 캐시(스펙 D5). 실패해도 공장값으로 뜬다.
     desk.warm_popout()  # 따로 창 설정 두 키 → ui 캐시(이슈 #20297). 실패해도 공장값(켬·보통)으로 뜬다.
     desk.warm_window()  # 데스크톱 창을 여는 꼴 → ui 캐시(이슈 #20433). 실패해도 공장값(탭으로)으로 뜬다.
+    phoneslot.warm()    # 폰 하단 끝 단추에 둘 것 → ui 캐시(이슈 #20544). 실패해도 공장값(조수)으로 뜬다.
     subbrake.export()   # subagent 맥락 설정 → subagent-brake.json(이슈 #20341). 실패해도 훅이 공장값으로 돈다.
     mymenu.warm()   # 내 메뉴 저장값 → ui 캐시(#1647 설계 6.3). 플러그인을 실은 뒤라 모집단이 다 있다. 실패해도 지금 메뉴로 뜬다.
     _domain_sync()      # 도메인 주소 → ui 캐시(이슈 #20149). 직접 주소로 깐 앱의 이름이 여기서 갈린다

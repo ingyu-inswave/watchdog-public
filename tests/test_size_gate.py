@@ -206,7 +206,7 @@ def test_handoff_omitted_size_inherits_parent(conn):
 
 def test_every_create_call_supplies_size():
     """`tracker.create(` 를 부르는 비테스트 코드는 전부 size 를 싣거나
-    kind='idea' 여야 한다.
+    kind='idea'(또는 `tracker.CHAT_KIND`) 여야 한다.
 
     이 그물이 없으면 다음에 누가 create 호출부를 하나 더 만들 때 그 경로가
     조용히 409 로 죽는다 — 야간 배치처럼 사람이 안 보는 자리면 며칠 뒤에야
@@ -217,10 +217,14 @@ def test_every_create_call_supplies_size():
         if path.name.startswith("test_"):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
+        # 제 모듈에 `def create` 가 있으면 맨 이름 `create(` 는 그 함수다(plainchat.create — 안에서 tracker.create 를 따로 부른다, 이슈 #20544)
+        own = any(isinstance(n, ast.FunctionDef) and n.name == "create" for n in tree.body)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             fn = node.func
+            if own and isinstance(fn, ast.Name):
+                continue
             name = (fn.attr if isinstance(fn, ast.Attribute)
                     else getattr(fn, "id", ""))
             if name != "create":
@@ -229,9 +233,13 @@ def test_every_create_call_supplies_size():
                     isinstance(fn.value, ast.Name) and fn.value.id == "tracker"):
                 continue
             kws = {k.arg for k in node.keywords if k.arg}
+            # 조각(kind='idea')과 일반 대화(`tracker.CHAT_KIND`, 이슈 #20544)는 `HIDDEN_KINDS` 라 게이트 밖이다 —
+            # 대화가 이슈로 바뀔 때 크기를 채운다(승격과 같은 길). 리터럴 'idea' 와 이름 CHAT_KIND 둘만 안다.
             idea = any(k.arg == "kind"
-                       and isinstance(k.value, ast.Constant)
-                       and k.value.value == "idea" for k in node.keywords)
+                       and (isinstance(k.value, ast.Constant) and k.value.value == "idea"
+                            or isinstance(k.value, ast.Attribute) and k.value.attr == "CHAT_KIND"
+                            and isinstance(k.value.value, ast.Name) and k.value.value.id == "tracker")
+                       for k in node.keywords)
             if "size" not in kws and not idea:
                 missing.append(f"{path.name}:{node.lineno}")
     assert not missing, (

@@ -27,6 +27,7 @@ import acctroom
 import dash_collect
 import defaults
 import pace
+import plainchat
 import tracker
 import usagecalc as uc
 import usagescan
@@ -426,6 +427,11 @@ class Book:
             longest = self.usage.execute("SELECT max_ctx FROM file WHERE id = ?", (file_id,)).fetchone()[0]
             found.append((_usd_of(cells), cells[0].role, family, effort, sum(c.n for c in cells), longest))
         return sorted(found, reverse=True)[:k], len(found)
+
+    def chat(self, iid):
+        """일반 대화의 번호면 그 이름, 이슈면 빈 글(이슈 #20544) — 화면은 대화를 `#번호` 가 아니라 이름으로 부른다."""
+        row = tracker.get(self.tracker, iid)
+        return (row["title"] or plainchat.NAME) if tracker.is_chat(row) else ""
 
     def state(self, iid):
         """이슈 상태 글자. 없는 번호면 빈 글."""

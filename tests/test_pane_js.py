@@ -151,9 +151,9 @@ out([WP.writing(win({els:[el(false), el(true)]})), WP.writing(win({els:[el(true,
 
 def test_typing_mild_skips_filter_boxes_and_get_form_inputs_only():
     """칸 하나 꼴 셸이 「떠나면 잃는 글」을 물을 때(mild)는 거르기 칸과 GET 폼 입력을 뺀다(이슈 #20445 판 2 리뷰 I-1).
-    그냥 재면(쉬게 할지 가르는 판정) 그대로 센다. POST 폼 입력은 거르기 칸이어도·textarea 는 GET 폼 안이어도 글이다."""
+    그냥 재면(쉬게 할지 가르는 판정) 그대로 센다. POST 폼 입력은 이름 있는 거르기 칸이어도·textarea 는 GET 폼 안이어도 글이다."""
     got = _run(_FAKE_WIN + r"""
-function inp(d, o){ var e=el(d); o=o||{}; e.tagName=o.tag||'INPUT'; e.form=o.form===undefined?null:o.form; e.hasAttribute=function(a){ return !!o.filter&&a==='data-wd-filter'; }; return e; }
+function inp(d, o){ var e=el(d); o=o||{}; e.tagName=o.tag||'INPUT'; e.form=o.form===undefined?null:o.form; e.name=o.name||''; e.hasAttribute=function(a){ return !!o.filter&&a==='data-wd-filter'; }; return e; }
 var G={method:'get'}, P={method:'post'}, N={method:''};
 function both(els){ var w=win({els:els}); return [WP.typing(w), WP.typing(w, true)]; }
 out([
@@ -161,7 +161,8 @@ out([
   both([inp(true, {filter:true, form:N})]),                      // method 없는 폼 안 거르기 칸
   both([inp(true, {form:G})]),                                   // GET 폼의 체크 상자·검색 칸
   both([inp(true, {form:P})]),                                   // POST 폼 입력
-  both([inp(true, {filter:true, form:P})]),                      // POST 폼 안이면 거르기 칸도 글
+  both([inp(true, {filter:true, form:P, name:'x'})]),            // POST 폼 안의 이름 있는 거르기 칸은 글
+  both([inp(true, {filter:true, form:P})]),                      // 이름이 없으면 안 보내는 칸 — 글이 아니다(단축키 화면)
   both([inp(true, {tag:'TEXTAREA', form:G})]),                   // GET 폼 안 textarea
   both([inp(true)]),                                             // 폼 밖 일반 입력
   both([inp(true, {filter:true}), inp(true, {form:P})]),         // 거르기 칸과 진짜 글이 같이
@@ -169,8 +170,19 @@ out([
   WP.writing(win({els:[inp(true, {filter:true})]}))
 ]);
 """)
-    assert got == [[True, False], [True, False], [True, False], [True, True], [True, True], [True, True], [True, True],
-                   [True, True], [False, False], True]
+    assert got == [[True, False], [True, False], [True, False], [True, True], [True, True], [True, False], [True, True],
+                   [True, True], [True, True], [False, False], True]
+
+
+def test_typing_filter_skips_only_the_filter_box():
+    """탭 꼴 셸의 「쓰는 중」·떠남 물음(이슈 #20485) — 필터 칸에 친 글만 빼고 나머지는 그대로 센다(GET 폼의 검색 칸·POST 폼으로 보내는 칸·진짜 글)."""
+    got = _run(_FAKE_WIN + r"""
+function inp(d, o){ var e=el(d); e.tagName='INPUT'; e.form=o.form||null; e.name=o.name||''; e.hasAttribute=function(a){ return !!o.filter&&a==='data-wd-filter'; }; return e; }
+var G={method:'get'}, P={method:'post'};
+out([[inp(true, {filter:true})], [inp(true, {filter:true, form:G})], [inp(true, {form:G})], [inp(true, {filter:true, form:P})], [inp(true, {filter:true, form:P, name:'x'})], [inp(true, {})],
+     [inp(true, {filter:true}), inp(true, {form:P})]].map(function(els){ return WP.typing(win({els:els}), 'filter'); }));
+""")
+    assert got == [False, False, True, False, True, True, True]
 
 
 def test_typing_mild_keeps_the_issue_window_text():

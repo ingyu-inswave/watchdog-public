@@ -732,6 +732,58 @@ def new_issue(conn, title, **kw):
         tracker.clear_src()
 
 
+OLD_AT = "2020-01-02T03:04:05"      # 묵은 이슈 조회(정리·보류 재고)가 집을 만큼 오래된 시각
+
+
+def hidden_row_reads():
+    """이슈 화면 쪽 목록형 조회 `[(이름, 그 조회가 집을 행 값, fn(conn) → 번호들)]` — 이슈가 아닌 행(`tracker.HIDDEN_KINDS`)이
+    어디에도 안 나오는지 `test_inbox_leak`(조각)와 `test_plain_leak`(일반 대화)가 이 한 표로 잰다."""
+    import hold_review
+    import issue_triage
+    import issues
+    import stalesweep
+    import todos_model
+    import tracker
+
+    def ids(rows):
+        return [r["id"] for r in rows]
+    return [
+        ("list_issues", {}, lambda c: ids(tracker.list_issues(c))),
+        ("collapse_chains", {}, lambda c: ids(tracker.collapse_chains(c, tracker.list_issues(c)))),
+        ("issues.list_rows", {}, lambda c: ids(issues.list_rows(c, state="open")[0])),
+        ("undated_open_issues", {}, lambda c: ids(tracker.undated_open_issues(c))),
+        ("dated_issues_between", {"due": tracker.today_str()},
+         lambda c: ids(tracker.dated_issues_between(c, "2000-01-01", "2999-12-31"))),
+        ("할 일 — 내 차례", {"owner": "me", "tags": "조수"},
+         lambda c: [r["iid"] for r in todos_model.mine_issues(c)["rows"]]),
+        ("자동 발사 후보", {"owner": "claude"}, lambda c: ids(tracker.claude_queue(c))),
+        ("분류 후보", {}, lambda c: ids(issue_triage.candidates(c))),
+        ("정리 후보", {"updated": OLD_AT}, lambda c: ids(stalesweep.candidates(c))),
+        ("보류 재고 후보", {"state": "hold", "updated": OLD_AT},
+         lambda c: [row["id"] for row, _days, _at in hold_review.candidates(c)]),
+    ]
+
+
+def hidden_row_leaks(conn, kind):
+    """`hidden_row_reads` 마다 같은 값의 보통 이슈와 `kind` 행을 나란히 두고 잰다 → `(새는 조회, 보통 이슈도 못 집은 조회)`.
+    둘째가 비지 않으면 그 조회는 아무것도 안 잰 것이라 시험이 진다."""
+    import tracker
+    leaks, blind = [], []
+    for name, cols, read in hidden_row_reads():
+        plain = tracker.create(conn, f"보통 {name}", size="S")
+        hidden = tracker.create(conn, f"가림 {name}", kind=kind)
+        assert hidden, f"kind={kind!r} 가 KINDS 에 없거나 크기를 묻는다"
+        for col, val in cols.items():
+            conn.execute(f"UPDATE issue SET {col}=? WHERE id IN (?,?)", (val, plain, hidden))
+        conn.commit()
+        got = list(read(conn))
+        if hidden in got:
+            leaks.append(name)
+        if plain not in got:
+            blind.append(name)
+    return leaks, blind
+
+
 def open_round(conn, now, mode=None):
     """관리인 회차 하나 — 잡 행(켜짐)을 세우고 `now` 에 실행권을 연다(이슈 #914)."""
     import steward
@@ -885,8 +937,12 @@ def _require(base, parts, what, strict=None, outside="작업 체크아웃 밖 �
 
 def skip_without_claude_home(*parts):
     """claude-home 자리(`claude_home_root()`) 아래 `parts` — `_require` 규칙이되 실패는 `claude_home_here()` 일 때만이다.
-    작업 체크아웃이어도 이 머신에 claude-home 이 없으면(등록 PC) 건너뛴다."""
+    작업 체크아웃이어도 이 머신에 claude-home 이 없으면(등록 PC) 건너뛴다 — 같은 이름의 파일이 있어도 그렇다(이슈 #20547 —
+    노트북의 `~/.claude/settings.json` 은 그 노트북의 것이지 claude-home 의 설정이 아니라, 재면 늘 진다)."""
+    import pytest
     here = claude_home_here()
+    if in_work_checkout() and not here:
+        pytest.skip(f"claude-home 자리가 없다(이 머신에 claude-home 이 없다): {'/'.join(parts)}")
     outside = "작업 체크아웃 밖 사본" if not in_work_checkout() else "이 머신에 claude-home 이 없다"
     return _require(claude_home_root(), parts, "claude-home", strict=here, outside=outside)
 

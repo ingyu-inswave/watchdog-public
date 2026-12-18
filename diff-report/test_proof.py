@@ -1042,6 +1042,91 @@ def test_dotdot_beside_masking_text_still_breaks(tmp_path, monkeypatch, cmd):
     assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
 
 
+_ISSUE_FIND = ('find / -type d -name "playwright*" -path "*node_modules*" -maxdepth 8 -not -path "/proc/*" '
+               '-not -path "{up}/*"')                          # 이슈 #20544 확인자의 원문(자리만 바꿨다)
+
+
+@pytest.mark.parametrize('cmd', [
+    _ISSUE_FIND,
+    _ISSUE_FIND + ' 2>/dev/null | head -5; ls {rd}',
+    "{capture} run --out {rd}/a.json -- find / -name x ! -path '{root}/*'",
+    r"timeout 60 find / \! -path '{root}/*' -name x",
+    r"find / \( -name a -o -name b \) -not -path '{root}/*' -exec ls {{}} +",
+    r"find / -not \( -path '{root}' -o -path '{root}/*' \) -print",
+    "find / -path '{root}/*' -prune -o -name x -print",
+    r"find / \( -path /proc -o -path '{up}/*' \) -prune -o -name x -print",
+    'find / -path {root} -prune -o -name x',                   # 이미 아는 그 이름만 찍힌다
+    'grep -rn --exclude-dir={root} foo /opt',
+    "grep -rn --exclude-dir '{root}' --exclude='{root}/*' foo /opt",
+    "rg -g '!{root}/**' foo /opt; rg --glob='!{root}/*' foo /opt; rg -g'!{root}/*' foo /opt",
+    'grep -rn --exclude-dir={root} foo /',                      # 품는 자리에서 찾아도 정말 막는다
+    r"find / -path /proc -prune -o -path {root} -prune -o -name x -exec ls {{}} \;",
+    "find / -not -path '{root}/*' , -name x -not -path '{root}/*' -print",
+])
+def test_exclusion_values_keep_independence(tmp_path, monkeypatch, cmd):
+    """찾는 명령이 증거 자리를 빼라고 적은 글은 닿은 것이 아니다(#20553)."""
+    root, rd = _round_paths(tmp_path)
+    cmd = cmd.format(root=root, up=root.parent, rd=rd, capture=P.CAPTURE_CMD)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': cmd})], cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    "find {root} -not -path '{root}/check/*'",                 # 시작 자리
+    "find / -path '{root}/*'",                                 # 부정이 없다
+    "find / -path '{root}/*' -name x -not -path '{root}/after/*'",
+    "find / -not -path '{root}/*' -exec cat {root}/items.json ';'",
+    "find / -not -path '{root}/*'; cat {root}/items.json",
+    "find / -not -path '{root}/*' | xargs cat {root}/items.json",
+    "find / -not -path '{root}/*' -newer {root}/items.json",
+    "find / -not -path '{root}/*' -o -print",                  # 그 자리만 찍는다
+    "find / ! ! -path '{root}/*'",
+    r"find / -not \( -not -path '{root}/*' \)",
+    "find / -path '{root}/*' -prune",                          # 바로 아래 이름을 찍는다
+    "find / -path '{root}/*' -prune -o -name x",
+    "find / -path '{root}/after' -prune -exec ls {{}} +",
+    "find / -not -path '{root}/*' -prune -o -print",
+    'find / -not -path {root}/*',                              # 따옴표가 없어 셸이 그 자리를 편다
+    'find / -not -path "$(cat {root}/items.json)"',
+    "find / -not -path '{root}/*' -moo",                       # 모르는 식
+    "find / -not -path '{root}/*' -name 'x",                   # 안 닫힌 따옴표
+    "cat -not -path '{root}/items.json'",                      # 찾는 명령이 아니다
+    "cd $X && find . -not -path '{root}/*'",                   # 풀 수 없는 자리
+    "find $X/.. -not -path '{root}/*'",
+    'grep -rn --exclude-dir=x foo {root}',
+    'grep --exclude-from={root}/items.json foo /opt',
+    'grep -f --exclude {root}/items.json',                     # --exclude 가 -f 의 값이다
+    'grep -e foo -- --exclude {root}/items.json',
+    "rg -g '{root}/**' foo /",                                 # `!` 가 없으면 그 자리만 찾는다
+    # 제외라고 적었지만 막지 못한다(독립 확인 1회차가 실제 find 로 잰 것 포함)
+    "find / -not -path '{root}/*' , -print",
+    "find / -path '{root}/*' -prune , -print",
+    "find / -print -not -path '{root}/*'",
+    "find / -name items.json -exec cat {{}} ';' -not -path '{root}/*'",
+    "find / -depth -path '{root}' -prune -o -print",
+    "find / -path '{root}' -prune -o -name x -delete",
+    "find / -mindepth 9 -path '{root}' -prune -o -print",
+    r"find / \( -not -path '{root}/*' -o -true \) -print",
+    "find / -name x -o -not -path '{root}/*'",
+    "find / -not -path '{root}' -name items.json",             # 그 이름만 빼고 밑은 다 찾는다
+    "find . -not -path '{root}/*'",                            # 시작 자리와 꼴이 달라 늘 안 맞는다
+    "grep -r --exclude='{root}/*' foo /",
+    "grep -r --exclude-dir='{root}/*' foo /",
+    "rg -g '!{root}/**' foo /",
+    "rg -g '!{root}/**' foo",
+    'echo / | xargs grep -r foo --exclude-dir={root}',
+])
+def test_places_beside_an_exclusion_still_break(tmp_path, monkeypatch, cmd):
+    """#20553 이 푼 것은 제외 조건의 값 하나뿐이다 — 시작 자리, 부정 없는 `-path`, `-exec` 뒤의 글, 이어진 명령,
+    제외처럼 보이지만 그 자리를 찍는 식, 읽지 못한 모양은 그대로 깨짐이다."""
+    root, rd = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': cmd.format(root=root)})],
+                    cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
 def test_git_ranges_are_not_path_segments(tmp_path, monkeypatch):
     """A..B · HEAD~3..HEAD · main...x · @{u}.. · 'main'..'HEAD' 는 `..` 경로 조각이 아니다 — 회차
     경로와 한 입력에 있어도, 회차 안으로 cd 한 뒤여도 걸리지 않는다(`@{u}..` 를 중괄호에서 쪼개면

@@ -20,7 +20,7 @@ JS = ui.SHEET_JS
 # ── 계약 문자열 ──
 
 def test_talk_slot_follows_recent_in_menu_html():
-    m = re.search(r"function menuHtml\(\)\{.*?\n  \}\n", JS, re.S)
+    m = re.search(r"function menuHtml\(from\)\{.*?\n  \}\n", JS, re.S)   # 길게 누른 하단 탭 칸 주소(이슈 #20485 판단 28)
     assert m, "menuHtml 을 못 찾았다"
     body = m.group(0)
     # 「최근」 → 내 메뉴(아홉째부터, 이슈 #20485 4-3) → 이어 가는 대화 → 빠른 이동

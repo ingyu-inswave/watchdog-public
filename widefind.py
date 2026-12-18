@@ -136,26 +136,83 @@ def load_said(conn, q):
     by_issue = {}
     if not msgs:
         return Said({w: frozenset() for w in ws}, {})
-    mids = {m[3] for m in msgs.values() if m[3]}
-    made, logged = {}, {}                                # 짝 값 → 그 글로 만든 이슈·로그의 이슈
-    if mids:
-        for r in _in(conn, "SELECT id, src_mid FROM issue_task WHERE src_mid IN ({ids})", mids):
-            made.setdefault(r["src_mid"], set()).add(r["id"])
-        for r in _in(conn, "SELECT issue_id, src_mid FROM issue_log WHERE src_mid IN ({ids})", mids):
-            logged.setdefault(r["src_mid"], set()).add(r["issue_id"])
-    targets = {k: {m[2]} | made.get(m[3], set()) | logged.get(m[3], set()) for k, m in msgs.items()}
-    raw = _chain_raw(conn, set().union(*targets.values()))
-    import myreq_stage                                   # 늦은 import — myreq_stage 가 이 모듈 쪽을 싣지 않게
+    ends = _reach(conn, {k: (m[2], m[3]) for k, m in msgs.items()})
     for k, m in msgs.items():
-        ids = set()
-        for i in targets[k]:
-            ids |= {i, myreq_stage.chain_path(raw, i)[-1]}
+        ids = ends[k]
         for w in m[1]:
             words[w] |= ids
         for i in ids:
             by_issue.setdefault(i, []).append(m[0])
     return Said({w: frozenset(s) for w, s in words.items()},
                 {i: tuple(sorted(v, key=lambda x: (x.at, x.key), reverse=True)) for i, v in by_issue.items()})
+
+
+def _reach(conn, items):
+    """글 → 그 글이 가리키는 이슈들(인계 사슬 끝까지). `items` 는 {글 열쇠: (글이 간 이슈, 짝 값)} → {글 열쇠: {이슈 번호}}.
+    ① 글이 간 이슈 ② 그 글(짝 값)로 만든 이슈 ③ 그 글을 짝 값으로 단 로그의 이슈, 각각 사슬 끝까지.
+    `load_said`(낱말로 고른 글)와 `load_asked`(모든 글)가 같이 쓴다 — 두 모집단이 갈리지 않는 것이 요점이다."""
+    if not items:
+        return {}
+    mids = {m for _i, m in items.values() if m}
+    made, logged = {}, {}                                # 짝 값 → 그 글로 만든 이슈·로그의 이슈
+    if mids:
+        for r in _in(conn, "SELECT id, src_mid FROM issue_task WHERE src_mid IN ({ids})", mids):
+            made.setdefault(r["src_mid"], set()).add(r["id"])
+        for r in _in(conn, "SELECT issue_id, src_mid FROM issue_log WHERE src_mid IN ({ids})", mids):
+            logged.setdefault(r["src_mid"], set()).add(r["issue_id"])
+    targets = {k: {i} | made.get(m, set()) | logged.get(m, set()) for k, (i, m) in items.items()}
+    raw = _chain_raw(conn, set().union(*targets.values()))
+    import myreq_stage                                   # 늦은 import — myreq_stage 가 이 모듈 쪽을 싣지 않게
+    out = {}
+    for k, ts in targets.items():
+        ids = set()
+        for i in ts:
+            ids |= {i, myreq_stage.chain_path(raw, i)[-1]}
+        out[k] = ids
+    return out
+
+
+_TYPED = {}                                              # (결정 id, 답 글) → 친 글인가 — `typed_answer` 가 2,200건에 0.25초라 기억한다
+_TYPED_CAP = 8000                                        # 이보다 늘면 비운다
+
+
+def _typed(did, answer, options):
+    k = (did, answer)
+    v = _TYPED.get(k)                                    # 다른 스레드가 그새 비울 수 있어 다시 찾지 않는다
+    if v is None:
+        if len(_TYPED) >= _TYPED_CAP:
+            _TYPED.clear()
+        v = _TYPED[k] = bool(myreq.typed_answer(answer, options))
+    return v
+
+
+def load_asked(conn):
+    """내 글이 간 이슈 → 그 이슈로 간 내 글 가운데 가장 늦은 시각 {이슈 번호: `YYYY-MM-DDTHH:MM:SS`}(이슈 #20525 판 2).
+    모집단은 `load_said` 와 같다(낱말 조건만 없다) — 보낸 글(거두거나 보내기 전 글 아님, 다시 보낸 글은 새 행만)과 사람이 친 결정 답.
+    글이 가리키는 이슈는 `_reach` 가 정한다. 결정 시각은 `timeline.norm` 으로 채팅 시각과 같은 꼴로 맞춘다."""
+    import timeline
+    items, at = {}, {}
+    for r in conn.execute(
+            "SELECT id, issue_id, mid, created FROM issue_session_chat"
+            " WHERE state NOT IN ('withdrawn','kept','sched')"
+            " AND id NOT IN (SELECT resend_of FROM issue_session_chat"
+            " WHERE resend_of IS NOT NULL AND state<>'withdrawn')"):
+        k = f"c{r['id']}"
+        items[k] = (r["issue_id"], r["mid"] or "")
+        at[k] = r["created"] or ""
+    for r in conn.execute(
+            "SELECT id, issue_id, answer, options, answered_at FROM issue_decision"
+            " WHERE answered_by='user' AND answer<>''"):
+        if _typed(r["id"], r["answer"], r["options"]):
+            k = f"d{r['id']}"
+            items[k] = (r["issue_id"], f"dec-{r['id']}")
+            at[k] = timeline.norm(r["answered_at"])
+    out = {}
+    for k, ids in _reach(conn, items).items():
+        for i in ids:
+            if at[k] > out.get(i, ""):
+                out[i] = at[k]
+    return out
 
 
 def _chain_raw(conn, ids):

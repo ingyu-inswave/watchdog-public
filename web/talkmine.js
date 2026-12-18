@@ -143,13 +143,13 @@
     });
     if (out.length) return out.join('');
     var qv = String(q || '').trim();
-    return qv ? '<div class="ml-state"><span>「' + esc(qv) + '」 든 내 글이 없다</span><button type="button" class="ml-b" data-mla="clear" data-keep-label="next">' + icon('filter_list_off') + '거르기 지우기</button></div>'
+    return qv ? '<div class="ml-state"><span>「' + esc(qv) + '」 든 내 글이 없다</span><button type="button" class="ml-b" data-mla="clear" data-keep-label="next">' + icon('filter_list_off') + '필터 지우기</button></div>'
               : '<div class="ml-state"><span>내 글이 없다</span></div>';
   }
   function listHtml(gs, cur, q, st){
     return '<div class="tk-ml"><div class="ml-top"><div class="ml-sh"><h2>내 글 목록</h2>'
       + '<button type="button" class="ml-x" data-mla="close" aria-label="닫기" title="닫기 (Esc)">' + icon('close') + '</button></div>'
-      + '<div class="ml-flt"><input type="search" class="ml-q" data-mlq="1" name="mine-q" aria-label="내 글 거르기" placeholder="내 글 거르기"'
+      + '<div class="ml-flt"><input type="search" class="ml-q" data-mlq="1" name="mine-q" aria-label="내 글 필터" placeholder="내 글 필터"'
       + ' autocomplete="off" value="' + esc(q) + '"></div></div>'
       + '<div class="ml-body" data-mlb="1">' + bodyHtml(gs, cur, q, st) + '</div></div>';
   }

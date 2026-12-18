@@ -154,7 +154,7 @@ def test_list_filter_box_stands_above_the_list_it_filters():
     mid = _done_meeting(subject='주간 "회의"')
     html = meetings.render_list_page("T", ' "주간" ')
     inp = re.search(r"<input [^>]*data-wd-filter[^>]*>", html).group(0)
-    assert 'value="&quot;주간&quot;"' in inp and 'placeholder="회의 제목·날짜 거르기"' in inp and 'data-unit="회의록"' in inp
+    assert 'value="&quot;주간&quot;"' in inp and 'placeholder="회의 제목·날짜 필터"' in inp and 'data-unit="회의록"' in inp
     marks = ['<div class="wf-bar mt-bar">', inp, '<div class="mt-rows" data-wd-meets>',
              f'/meetings/{mid}"', 'data-wd-fzero data-subj="회의록이" hidden>',
              f'<script>{meetings.ui.FILTERBOX_JS}</script><script>{meetings.ui.LISTFIND_JS}</script>']

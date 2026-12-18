@@ -848,6 +848,27 @@ def rename_session(bg_id, issue_no, jobs_dir=None):
     return _write_state(path, state)
 
 
+def set_session_name(bg_id, name, jobs_dir=None):
+    """세션 이름을 `name` 으로 통째로 바꾼다 — 일반 대화(이슈 #20544)에 붙은 세션은 `#번호` 접두가 아니라 대화 이름을 쓴다.
+    쓰기·실패 계약은 `rename_session` 과 같다(실패는 삼키고 False, 이미 그 이름이면 파일을 안 건드리고 True). 빈 이름은 False."""
+    name = (name or "").strip()
+    if not name or not BG_ID_RE.match(bg_id or ""):
+        return False
+    path = os.path.join(jobs_dir, bg_id, "state.json") if jobs_dir else job_path(bg_id, "state.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return False
+    if not isinstance(state, dict):
+        return False
+    if state.get("name") == name and state.get("nameSource") == "user":
+        return True
+    state["name"] = name
+    state["nameSource"] = "user"
+    return _write_state(path, state)
+
+
 def _read_respawn_flags(bg_id):
     """`(경로, state, respawnFlags)` — 못 읽으면 None. 잡 파일이 없거나 JSON 이 아니거나 최상위가 dict 가 아니거나
     `respawnFlags` 가 문자열 리스트가 아니면 전부 None(fail closed)."""

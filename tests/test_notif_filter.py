@@ -178,7 +178,7 @@ def test_page_order_box_and_folded_sections():
     at = [html.index(m) for m in marks]
     assert at == sorted(at), at
     inp = re.search(r"<input [^>]*data-wd-filter[^>]*>", html).group(0)
-    assert 'placeholder="이슈 번호·제목 거르기"' in inp and 'data-unit="알림 묶음"' in inp and 'value="결정"' in inp
+    assert 'placeholder="이슈 번호·제목 필터"' in inp and 'data-unit="알림 묶음"' in inp and 'value="결정"' in inp
     assert 'data-wd-lst="[data-wd-nlist]"' in inp
     assert "[data-wd-nmore][hidden]{display:none}" in notifications._CSS     # `.btns` 는 flex 라 [hidden] 을 이긴다
 

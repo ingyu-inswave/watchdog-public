@@ -222,7 +222,8 @@ def test_push_timeouts_are_safety_constants():
     assert inspect.signature(pcsnap.seed).parameters["timeout"].default == pcsnap.SEED_TIMEOUT_S == 1800
 
 
-def test_push_failure_returns_the_ssh_reason_not_git_boilerplate(wt, tmp_path):
+def test_push_failure_returns_the_ssh_reason_not_git_boilerplate(wt, tmp_path, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "ko_KR.UTF-8")          # 한국어 로케일(git 번역이 깔린 PC)에서도 같은 까닭이다
     ssh = tmp_path / "ssh"
     ssh.write_text("#!/bin/sh\necho first >&2\necho 'Permission denied (publickey).' >&2\nexit 255\n")
     ssh.chmod(0o755)

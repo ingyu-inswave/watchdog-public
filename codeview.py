@@ -2050,7 +2050,7 @@ def _rc_block(spec, ref, ctx, paths, total, *, title="", right="", grp="", fold=
                                 keep={"from": frm, "to": to, "mode": mode, "grp": grp}, filt=filt))
     cap = (ui.alert("목록을 잘랐다", f"바뀐 파일 {total:,}개 중 앞 {remotebranch.FILES_MAX}개만 보인다.",
                     "나머지는 트리·검색(변경분만 칸)으로 닿아라.") if total > remotebranch.FILES_MAX else "")
-    bar = (f'<div class="lfbar"><label for="{fid}">이 목록 거르기</label><input type="search" id="{fid}" data-lfin '
+    bar = (f'<div class="lfbar"><label for="{fid}">이 목록 필터</label><input type="search" id="{fid}" data-lfin '
            f'autocomplete="off" spellcheck="false" placeholder="파일·폴더 이름 일부" aria-describedby="{fid}-n">'
            f'<span class="meta" id="{fid}-n" data-lfcnt role="status">{len(paths):,}개</span></div>') if filt else ""
     attr = " data-lfilt" if filt else ""
@@ -2317,7 +2317,7 @@ def _remote_changes(spec, ref, sha, q):
             right = f"모두 {base} 에도 있는 커밋이 바꿨다" + (f" — 앞 {remotebranch.FILES_MAX}개만 선다" if big else "")
             parts.append(_rc_block(spec, ref, ctx, sp.dev, sp.dev_total, title=f"본 뒤 바뀐 파일 {sp.dev_total:,}개",
                                    right=right, grp="dev", fid="lf-dev",
-                                   fold="펼치기 — 위 칸에 이름을 치면 펼쳐서 거른다" if big else ""))
+                                   fold="펼치기 — 위 칸에 이름을 치면 펼쳐서 필터를 건다" if big else ""))
         else:
             parts.append(f'<div class="chblk">{ui.empty("이 범위에 바뀐 파일이 없다")}</div>')
     elif st:
@@ -2489,7 +2489,7 @@ def _band_inner(spec, ref, rng, path, action):
     k = items.index(path) + 1 if path in items else 0
     lab = f"{_range_label(spec, rng)} · {_range_list_label(spec, rng)}"
     if rng.lq:
-        lab += f"을 「{rng.lq}」 로 거른"
+        lab += f" · 필터 「{rng.lq}」"
     if k:
         where = f"{lab} {n:,}개 중 {k:,}번째" + (" — 바뀐 줄" if action == "diff" else "")
     else:
@@ -3999,8 +3999,8 @@ def render_landing(q):
     running = any(fetchstate.state(key)["state"] == "run" for key, _spec in repos)
     body = (_landing_find(qv, running=running) + _landing_empty(repos)
             + f'<div class="cardgrid wide" id="lgrid" data-lgrid aria-live="polite">{"".join(cards)}</div>'
-            f'<p class="meta" id="lkeys">거르기 칸에서: 위·아래 화살표 {_cards_word(len(repos))}줄 고르기 · Enter 열기 · Esc 비우기. '
-            f'칸 밖에서: f · / 거르기 칸</p>')
+            f'<p class="meta" id="lkeys">필터 칸에서: 위·아래 화살표 {_cards_word(len(repos))}줄 고르기 · Enter 열기 · Esc 비우기. '
+            f'칸 밖에서: f · / 필터 칸</p>')
     page = (f'<div data-land data-files-min="{remotebranch.FILE_FIND_MIN}" '
             f'data-files-delay="{remotebranch.FILE_FIND_DELAY_MS}" '
             f'data-heldcounts="{ui.esc(HELD_COUNTS_PATH)}" data-lcount-fail="{ui.esc(HELD_COUNT_FAIL)}">{body}</div>'
@@ -4010,7 +4010,7 @@ def render_landing(q):
             + f'<script>{ui.FILTERBOX_JS}</script><script>{ui.CODEFIND_JS}</script>'
             + f'<script src="{ui.addr(ui.SWIPE_JS_URL)}"></script><script>{ui.CODELAND_JS}</script>')
     # 저장소 카드는 넓은 칸 격자에 나란히(#1078) — 안의 브랜치 행이 키 층의 항목이라 .tilegrid 가 아니다.
-    sub = f"브랜치·파일 이름 일부를 치면 {_repos_word()}에서 바로 걸러진다"
+    sub = f"브랜치·파일 이름 일부를 치면 {_repos_word()}에서 바로 필터가 걸린다"
     # 보이는 찾기 칸(`data-wd-find`)이 서는 화면 — 머리 검색 단추의 `/` 표식을 뗀다(이슈 #1619, #1611 결정 31).
     return Resp(200, ui.page("코드", page, active="/code", subtitle=sub, findbox=True))
 

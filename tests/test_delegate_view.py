@@ -244,3 +244,33 @@ def test_other_tail_line():
     # 걷은 뒤 맡길 거리가 하나도 없어도 줄은 남는다
     h = dv.render_list(_m(counts={"ready": 0, "tidy": 0, "other": 0, "total": 0, "direct": 1}), token="T")
     assert dv.EMPTY_ALL in h and '<a href="/issues?t=mine">직접 맡은 일 1건 — 이슈에서</a>' in h
+
+
+def test_delegate_has_row_find_bar_and_row_attrs():
+    """필터 칸(#20485 6-1, 판단 56) — 목록 위 칸, 표·폰 두 벌이 같은 `data-at`, 목록은 칸 바깥 뿌리 안, 폰 ＋ 칸, 접힌 행 규칙."""
+    m = _m(singles=[_row(7, "일곱 <번>")], tidy=[_row(s, f"정리 {s}") for s in range(20, 31)],
+           counts={"ready": 1, "tidy": 11, "other": 0, "total": 12})
+    h = dv.render_page("T", m=m, q="정리")
+    bar = h[h.index('data-wd-fbar'):h.index('<div data-wd-rows>')]
+    assert 'placeholder="번호·제목 필터"' in bar and 'data-unit="이슈"' in bar and 'value="정리"' in bar
+    assert 'data-wd-total-all="12"' in bar and 'data-fk="find"' in h
+    assert h.count('data-at="7"') == 2 and 'data-title="#7 일곱 &lt;번&gt;" data-ids="7" data-at="7"' in h
+    root = h[h.index('<div data-wd-rows>'):h.index("data-wd-fzero")]
+    assert 'class="dlg-desk"' in root and 'class="dlg-phone"' in root and root.count('data-wd-fgroup') >= 2
+    assert h.index(ui.ROWFIND_JS[:40]) < h.index(ui.DELEGATE_JS[:40])
+    css = ui._web("shell.css")
+    assert "[data-wd-filtering] .dlg-morebar" in css and "[data-wd-filtering] tr.dlg-more" in css
+
+
+def test_delegate_total_rides_on_the_list_fragment_and_zero_line_stays_hidden():
+    """분모(`data-wd-total-all`)는 목록 조각이 `data-wd-total-n` 으로 싣는다 — 조각을 다시 받으면 칸이 그 수로 고친다(web/rowfind.js).
+    서버는 q 로 거르지 않으므로 `?q=` 로 열어도 0건 줄은 숨은 채다."""
+    m = _m(singles=[_row(7), _row(8)], tidy=[_row(20), _row(21), _row(7)], counts={"ready": 2, "tidy": 3, "other": 0, "total": 5})
+    frag = dv.render_list(m, token="T")
+    assert 'data-wd-total-n="4"' in frag                         # 7 은 두 곳에 서도 한 번
+    page = dv.render_page("T", m=m, q="없는글")
+    assert 'data-wd-total-all="4"' in page and 'value="없는글"' in page
+    z = page[page.index("data-wd-fzero"):][:200]
+    assert " hidden>" in z and "에 맞는" not in z
+    m2 = _m(singles=[_row(7), _row(8), _row(9)], counts={"ready": 3, "tidy": 0, "other": 0, "total": 3})
+    assert 'data-wd-total-n="3"' in dv.render_list(m2, token="T")

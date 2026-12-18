@@ -145,7 +145,7 @@ def test_o_has_no_autofocus_and_field_is_filter_box(pair):
     html = codepick.render(q="meritz")
     tag = re.search(r'<input type="search" data-wd-filter[^>]*>', html).group(0)
     assert "name=" not in tag and "data-wd-find" in tag and 'data-unit="워크트리"' in tag
-    assert 'placeholder="워크트리·브랜치 거르기"' in tag and 'aria-label="워크트리·브랜치 거르기"' in tag
+    assert 'placeholder="워크트리·브랜치 필터"' in tag and 'aria-label="워크트리·브랜치 필터"' in tag
     assert 'value="meritz"' in tag and f'data-delay="{remotebranch.FIND_DELAY_MS}"' in tag
     assert "찾기</label>" not in html and "pkfind" not in html                 # 옛 「찾기」 레이블 칸이 없다
     assert not re.search(r"<[^>]*\sautofocus[\s>=]", html) and ".focus()" not in ui.CODEPICK_JS

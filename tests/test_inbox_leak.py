@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import issues  # noqa: E402
 import search  # noqa: E402
 import tracker  # noqa: E402
-from helpers import sync_index  # noqa: E402
+from helpers import hidden_row_leaks, sync_index  # noqa: E402
 
 
 @pytest.fixture()
@@ -33,16 +33,8 @@ def _seed(c):
 
 
 def test_idea_hidden_from_every_list(conn):
-    _, idea = _seed(conn)
-    calls = [
-        ("list_issues", lambda: tracker.list_issues(conn)),
-        ("undated_open_issues", lambda: tracker.undated_open_issues(conn)),
-        ("dated_issues_between",
-         lambda: tracker.dated_issues_between(conn, "2000-01-01", "2999-12-31")),
-    ]
-    for name, fn in calls:
-        ids = [r["id"] for r in fn()]
-        assert idea not in ids, f"{name} 이 조각을 흘린다"
+    """조회 표는 `helpers.hidden_row_reads` 가 든다 — 일반 대화(`test_plain_leak`)와 함께 쓴다."""
+    assert hidden_row_leaks(conn, "idea") == ([], [])
 
 
 def test_counts_exclude_ideas(conn):
@@ -346,6 +338,46 @@ def test_no_new_raw_list_queries():
                 continue
             bad.append(f"{rel}:{i + 1} {owner}()")
     assert not bad, "목록형인데 issue_task 뷰를 안 본다:\n  " + "\n  ".join(bad)
+
+
+def _view_readers(view):
+    """`FROM <view>`·`JOIN <view>` 를 치는 `(파일, 함수)` — 관제소 뿌리 기준 경로."""
+    out = set()
+    for path in _leak_scan_files():
+        lines = open(path, encoding="utf-8").read().split("\n")
+        for i, ln in enumerate(lines):
+            if re.search(rf"\b(?:FROM|JOIN) {view}\b", ln):
+                owner = next((m.group(1) for j in range(i, -1, -1) if (m := re.match(r"^\s*def (\w+)", lines[j]))), "(module)")
+                out.add((os.path.relpath(path, _wd_dir()), owner))
+    return out
+
+
+def test_live_view_readers_are_listed():
+    """둘째 창 `issue_live`(조각만 뺀다, 이슈 #20544)를 읽는 함수는 여기 까닭과 함께 올린다. 일반 대화(`kind='chat'`)까지 보이는 창이라
+    화면 목록이 읽으면 대화가 이슈로 샌다 — 위 그물은 `issue` 표 직독만 잡아 이 창을 그냥 지나친다. 올려도 되는 것은 대화 자신의
+    길(세션에서 번호 찾기, 알림, 사용량, 기다리던 것 깨우기, 결정 카드)뿐이고, 정확성은 `tests/test_plain_alive.py` 가 잰다."""
+    allow = {
+        ("tracker.py", "issues_of_session"),       # 세션 → 번호. 깨우기 가드·인계·주 이슈가 모두 여기 기댄다
+        ("tracker.py", "notify_sessions"),         # 막힌 대화 세션의 알림 대상
+        ("tracker.py", "closed_bg_ids"),           # 열린 대화에 걸린 세션을 「닫힌 이슈의 세션」으로 끄지 않게
+        ("tracker.py", "chat_bg_ids"),              # 정리자가 턴이 끝나 막힌 대화 세션을 가린다(이슈 이름 없이 세션 번호로만)
+        ("usagecalc.py", "_session_rows"),         # 대화가 쓴 토큰을 그 번호에 붙인다
+        ("tracker.py", "_not_chat"),               # 대화의 사건과 할 일을 「최근 처리」·사람 할 일에서 빼려고 읽는다
+        ("batch.py", "merge_waiters"),             # 머지를 기다리는 대화
+        ("batch.py", "retry_missed_wakes"),        # 그 깨우기를 못 전했을 때 다시 전하기
+        ("batch.py", "notice_failed_merge_waits"), # 기다리던 머지가 실패했다고 알리기
+        ("batch.py", "push_waiters"),              # push 를 기다리는 대화
+        ("batch.py", "acct_waiters"),              # 계정 여유에 막혀 맡긴 대화
+        ("decisions.py", "render_page"),           # 대화가 올린 결정 카드의 제목과 재개 표식
+        ("decisions.py", "_scope_test"),           # 기록 보기가 보는 저장소의 대화 결정을 남긴다
+        ("plainlist.py", "_rows"),                 # 대화 목록 — `plain_chat` 에 든 행만 조인한다
+        ("plainlist.py", "_merge_failures"),       # 대화 목록 — 머지 실패를 대화(kind='chat')만 한 번에 읽는다
+        ("issues.py", "handle_api_relay_facts"),   # 인계하는 대화 세션의 이름 재료 — 번호 하나만 읽는다
+        ("plainchat.py", "_owners"),               # 기록 없는 세션을 띄웠을 수 있는 다른 대화 — kind='chat' 만 읽는다
+        ("talkview.py", "_card_stamp"),            # 대화 안내 칸의 도장 — 그 대화 번호 하나만 읽는다
+    }
+    got = _view_readers("issue_live")
+    assert got == allow, f"까닭 없이 읽는 곳 {sorted(got - allow)} · 이제 안 읽는 곳 {sorted(allow - got)}"
 
 
 def test_leak_net_actually_reaches_the_gapi_dir():

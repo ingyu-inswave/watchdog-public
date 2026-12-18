@@ -73,6 +73,22 @@ CLOSED_TAIL = ("되살아난 세션이면 지금 디렉터리는 이 세션이 �
                " 일이 더 필요하면 새 이슈(`bin/issue-new`)를 만들자고 권한다.")
 
 
+# 일반 대화(「대화」, 이슈 #20544) — `bin/issue-attach` 가 대화 행 끝에 `[대화]` 를 단다(없는 옛 콘솔이면 달리지 않아 지금과 같다).
+# 이 세션은 이슈가 아니라 대화다: 리포트·닫기·합격선이 없고, 물음은 대화에서 바로 한다. 발사문 꼬리(`plainchat.tail`)와 같은 말이다.
+CHAT_MARK_RE = re.compile(r"\)\s*\[대화\]\s*$")
+CHAT_HEAD = "이 세션은 관제소 이슈가 아니라 대화에 붙어 있다(★ 가 주 대화):"
+CHAT_TAIL = ("이슈가 아니라 대화다. 합격선, 리포트, 닫기가 없다."
+             " 사람에게 물을 것은 대화에서 바로 묻는다. 다만 되돌리기 어려운 실행(배포, 지우기, 밖으로 보내기)의 승인은"
+             " `bin/issue-ask <번호> --title … --wait` 로 결정 카드를 올린다."
+             " 코드를 고칠 때는 워크트리에서 하고 검증 뒤 머지 큐에 올린다.")
+
+
+def is_chat_primary(lines):
+    """주 줄(★, 없으면 첫 줄)이 대화인가. 대화 하나에 이슈가 곁들어 붙은 세션도 주 줄이 대화면 대화다."""
+    main = next((ln for ln in lines if ln.lstrip().startswith("★")), lines[0])
+    return bool(CHAT_MARK_RE.search(main))
+
+
 def all_closed(lines):
     """붙은 이슈 줄이 모두 닫혔나. 상태 칸을 못 읽은 줄이 하나라도 있으면 False — 모르는 것을 닫혔다고 하지 않는다."""
     states = [STATE_RE.search(ln) for ln in lines]
@@ -85,6 +101,8 @@ def build_context(stdout):
              if ISSUE_RE.search(ln)]
     if not lines:
         return ""
+    if is_chat_primary(lines):
+        return "\n".join([CHAT_HEAD] + lines + [CHAT_TAIL])
     if all_closed(lines):
         return "\n".join([CLOSED_HEAD] + lines + [CLOSED_TAIL])
     return "\n".join([HEAD] + lines + [TAIL])

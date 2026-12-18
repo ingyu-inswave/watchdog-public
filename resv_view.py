@@ -361,7 +361,7 @@ def render(token, iid, do, back, *, frag=False):
         conn = tracker.connect()
         try:
             row = tracker.get(conn, iid)
-            if row is None or row["kind"] == "idea":
+            if row is None or row["kind"] in tracker.HIDDEN_KINDS:
                 return out(404, '<p class="dgn-fail">없는 이슈다</p>')
             do = do if do in diagnose.WINDOW else _default(conn, row)
             # 지금 띄우기는 본문 자원을 지금 잰다 — 경고를 보고 누르는 자리다. 나머지는 머리 줄이 재 둔 것만 본다

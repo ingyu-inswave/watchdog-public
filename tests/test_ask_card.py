@@ -269,6 +269,20 @@ def test_session_without_an_issue_is_left_alone(box):
         assert _run(box, f.base) is None
 
 
+def test_plain_chat_is_never_sent_back_for_a_card(box):
+    """일반 대화(이슈 #20544)는 사람이 앞에 앉은 창이라 대화 글로 묻는다 — 결정 카드를 시키지 않는다. `kind` 가 없는 옛 콘솔 응답과
+    이슈 행은 지금과 같다. 커밋으로 붙은 이슈가 곁들어도 주 줄이 대화면 대화다."""
+    with Fake(issues=({"id": 7, "state": "open", "kind": "chat", "origin": "launch"},)) as f:
+        assert _run(box, f.base) is None
+        assert f.seen == ["/api/session/%s/issues" % SID[:8]]            # 열린 결정까지 읽지 않는다
+    with Fake(issues=({"id": 7, "state": "open", "kind": "chat", "origin": "launch"},
+                      {"id": 9, "state": "doing", "kind": "normal", "origin": "commit"})) as f:
+        assert _run(box, f.base, prompt_id="둘째") is None
+    for kind in ({"kind": "normal"}, {}):
+        with Fake(issues=({"id": 7, "state": "doing", **kind},)) as f:
+            assert _run(box, f.base, prompt_id="셋째" + str(len(kind)))["decision"] == "block"
+
+
 @pytest.mark.parametrize("age, issue, text, blocked", [
     (-5, 7, SITE, False),                                   # 이번 턴에 올렸다
     (-5, 7, "1. 🟢 가\n2. 🟡 나", False),

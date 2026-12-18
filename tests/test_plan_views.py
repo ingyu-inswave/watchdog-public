@@ -99,6 +99,40 @@ def test_off_reaches_the_view_and_gantt_ignores_it():
     assert "fakeview" not in plan.render_page("tok", view_raw="gantt", q={"off": ["2"]}, views=_views(*CAL))
 
 
+def test_gantt_and_scan_have_box_calendar_not():
+    """필터 칸(이슈 #20485 판단 56·59) — 간트·진단에만 서고, 월·주·일 달력 보기는 칸도 `q` 도 안 읽는다."""
+    conn = tracker.connect()
+    a = tracker.create(conn, "[분산DB] 클러스터 설정", size="M")
+    b = tracker.create(conn, "[분산DB] 노드 합류", size="M")
+    c = tracker.create(conn, "제외한 일", size="M")
+    tracker.set_sched(conn, c, "off")
+    x = tracker.create(conn, "웹탑 교육 액션 4건", size="M")
+    y = tracker.create(conn, "웹탑 교육 액션 2건", size="M")
+    conn.close()
+    g = plan.render_page("tok", today="2026-08-16", q={"q": ["노드"]}, views=_views(*CAL), view_raw="gantt")
+    assert 'placeholder="번호·제목 필터"' in g and 'value="노드"' in g and 'data-unit="이슈"' in g and 'data-pact="find"' in g
+    assert 'data-wd-total-all="5"' in g and g.count('<div class="gantt" data-start=') == 1 and g.count(' data-wd-rows>') == 1 and "_wdRowFind" in g
+    rows = re.findall(r'<div class="row[^"]*"[^>]*data-title="([^"]*)" data-ids="(\d+)" data-at="(\d+)"', g)
+    assert sorted(int(r[2]) for r in rows) == sorted([a, b, c, x, y]) and all(r[1] == r[2] for r in rows)
+    assert f'data-title="#{b} [분산DB] 노드 합류"' in g
+    assert re.search(r'<details class="gsec"[^>]*data-wd-fgroup', g), "끝난 것 접이는 거르는 동안 열린다"
+    # 폰 ＋ 「필터 칸」 — 달력은 오늘 칸이다
+    assert re.search(r'data-pact="find"', g) and ("필터 칸" in g)
+    for v in CAL:
+        h = plan.render_page("tok", today="2026-08-16", q={"q": ["노드"]}, views=_views(*CAL), view_raw=v)
+        assert "data-wd-fbox" not in h and "data-wd-rows" not in h and 'data-pact="find"' not in h and "필터 칸" not in h
+        assert f'data-k="{v}"' in h
+    sc = plan.render_page("tok", tab="scan", q={"q": ["분산"]}, views=_views(*CAL))
+    assert 'placeholder="번호·제목 필터"' in sc and 'value="분산"' in sc and sc.count('<div data-wd-rows>') == 1
+    assert re.search(r'data-title="#%d [^"]*" data-ids="%d %d" data-at="pair-%d-%d"' % (x, x, y, x, y), sc), "쌍 하나가 한 줄"
+    assert 'data-at="grp-' in sc and sc.count('<div class="card" data-wd-fgroup>') == 3
+
+
+def test_empty_gantt_has_no_box_and_no_find_act():
+    h = plan.render_page("tok", today="2026-08-16")
+    assert "data-wd-fbox" not in h and 'data-pact="find"' not in h
+
+
 def test_view_render_failure_is_isolated():
     html = plan.render_page("tok", view_raw="week", views=_views(*CAL, boom=("week",)))
     assert "보기 조회 실패" in html and "일부러" in html
@@ -262,3 +296,18 @@ def test_phone_gantt_address_is_the_form_back():
     assert {htmlmod.unescape(b) for b in _sched_backs(html, iid)} == {phone}
     assert "view" in urllib.parse.parse_qs(urllib.parse.urlsplit(phone).query)
     assert "if(q.has('view')||q.has('tab'))return;" in plan._PHONE_VIEW_JS
+
+
+def test_scan_stale_checkboxes_sit_in_filterable_rows():
+    """정체 재고의 체크 칸은 필터가 숨기는 행(`data-title`) 안에, 폼째 목록 뿌리(`data-wd-rows`) 안에 선다 — 그래야 web/rowfind.js 가 숨은 행의
+    체크를 제출에서 뺀다(이슈 #20485 I2: 안 보이는 이슈가 「체크한 것 닫기」에 실려 나가던 결함)."""
+    conn = tracker.connect()
+    ids = [tracker.create(conn, t, size="M") for t in ("옛 일 가", "옛 일 나")]
+    conn.execute("UPDATE issue SET updated='2020-01-01T00:00:00' WHERE id IN (%s)" % ",".join(str(i) for i in ids))
+    conn.commit()
+    conn.close()
+    sc = plan.render_page("tok", tab="scan", q={"q": ["가"]}, views=_views(*CAL))
+    root = sc[sc.index('<div data-wd-rows>'):]
+    boxes = re.findall(r'<div class="row"([^>]*)><label[^>]*><input type="checkbox" name="sids" value="(\d+)"', root)
+    assert sorted(int(v) for _a, v in boxes) == sorted(ids)
+    assert all(f'data-title="#{v} ' in a and f'data-at="{v}"' in a for a, v in boxes), "체크 칸은 자기 행(제목·열쇠가 달린) 안에 선다"

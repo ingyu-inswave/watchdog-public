@@ -10,6 +10,7 @@ HTML 이었다(attach·scope·spawn·merge-request), /api 는 403 JSON·413 HTML
 import pytest
 
 import console
+import plainchat
 import tracker
 from helpers import LiveConsole
 
@@ -44,9 +45,9 @@ def _multipart(token):
 
 def _path(route, iid):
     path = (route.label.replace("<id>", str(iid))
-            .replace("<key>", "shape-key"))
+            .replace("<key>", "shape-key").replace("<file-op>", "<op>"))
     # 「<op>」 자리는 그 행이 받는 실제 조작 이름으로 채운다 — 글자 그대로 두면 다른 행(HTML)으로 빠진다(이슈 #20061).
-    for op in ("stop", "pin", "give"):
+    for op in ("stop", "pin", "give", *plainchat.OPS):
         cand = path.replace("<op>", op)
         if "<op>" in path and console.POST_ROUTES.resolve("POST", cand) is route:
             return cand

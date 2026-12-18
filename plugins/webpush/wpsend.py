@@ -323,7 +323,7 @@ CARD_PATH = wdhome.path("webpush-card.json")       # env `WATCHDOG_WEBPUSH_CARD`
 CARD_REFRESH_MIN = 60           # 바뀐 것이 없어도 낮에 이 분마다 다시 쓴다(판단 11·27)
 TICK_MIN = 5                    # 쓸기(tick) 주기 — `systemd/watchdog.timer.in` 의 `OnUnitActiveSec`
 TODO_HEAD = "할 일 · "
-TALK_TAG = re.compile(r"wd\.talk\.(\d{1,18})")
+TALK_TAG = re.compile(r"wd\.(?:talk|chat)\.(\d{1,18})")     # 이슈의 답 카드 `wd.talk.<이슈>` 와 대화(이슈 #20544)의 `wd.chat.<번호>`
 _CARD_TEXT_KEYS = ("seen_at", "last_text", "last_sent", "last_state", "last_counted", "last_quiet", "last_ring")
 # 맨 위 카드는 울리지 않는다(이슈 #20415) — 모든 알림은 제 낱장이다. 결정 장(`wd.dec.<이슈>`)은 이슈마다 한 장이라 장마다 울리면
 # 시끄럽다: 마지막으로 울린 때(`last_ring`)에서 `RING_GAP_MIN` 분이 지났을 때만 울리고, 그 안에 온 장은 조용히 갈아 끼운다.
@@ -529,13 +529,15 @@ def mark_seen(*, talk="", now=None):
     if not _configured():
         return
     now = _now_dt(now)
-    tag = f"wd.talk.{talk}" if str(talk).isdigit() else ""
+    tags = [f"wd.{k}.{talk}" for k in ("talk", "chat")] if str(talk).isdigit() else []
+    shut = []
     with _card() as s:
         had_new = s["last_state"] == "new"
         s["seen_at"] = now.isoformat(timespec="seconds")
-        closed = bool(tag) and s["talk"].pop(tag, None) is not None
-    if closed:
-        clear(tag)
+        shut = [t for t in tags if s["talk"].pop(t, None) is not None]
+    closed = bool(shut)
+    for t in shut:
+        clear(t)
     if had_new or closed:
         push_card(force=had_new, now=now)
 

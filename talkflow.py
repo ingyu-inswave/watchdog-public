@@ -11,6 +11,8 @@ import time
 
 import commits
 import decisions
+import plainchat       # 일반 대화의 첫 글(이슈 #20544)
+import plaindiff       # 그 대화의 「바뀐 파일」 손잡이와 「코드를 고치기 시작했다」 줄
 import screensend
 import secretary_ledger
 import sessionchat
@@ -25,6 +27,7 @@ BEFORE_MAX = 8                      # `before` 커서가 받는 세션 수
 _FROM_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}|s:[0-9a-f]{8}")
 _BEFORE_RE = re.compile(r"([0-9a-f]{8}):([0-9]{1,12})")
 _CACHE_MAX = 32
+FIRST_KEY = "m:first"               # 일반 대화 첫 글 말풍선 열쇠(이슈 #20544)
 DEC_MINE_KEY = "m:dec-{id}"         # 결정 카드에 쓴 내 글 말풍선 열쇠(이슈 #20260) — 내 요청 링크 `#m-dec-<id>` 와 짝
 _CACHE_BYTES = 128 * 1024 * 1024    # 캐시에 든 읽기의 바이트 합 상한(푼 행은 파일 크기의 1.2~1.4배, #2245 검토 실측)
 _cache = collections.OrderedDict()  # (path, full, start, since_ms, cap) → ((mtime_ns, size), (rows, cut), 읽은 바이트)
@@ -50,12 +53,13 @@ def _epoch_ms(at):
         return 0
 
 
-def _seam(t, origin, lease, prev_n, n_of_bg):
+def _seam(t, origin, lease, prev_n, n_of_bg, grace=False):
     """이음매 종류와 인계 출발 회차 → (seam, from_n). 차례대로 첫째가 이긴다(설계 6.3): 남과 나눈 세션 → 기록 없음
-    → 인계 잠금 → origin. continue 로 뜬 새 세대는 origin 이 launch 라 잠금을 origin 보다 먼저 본다."""
+    → 인계 잠금 → origin. continue 로 뜬 새 세대는 origin 이 launch 라 잠금을 origin 보다 먼저 본다.
+    `grace` — 갓 뜨거나(기록 파일은 세션이 뜨고 몇 초 뒤에 선다) 아직 도는 세션이다. 기록이 아직 없어도 보관 지났다고 하지 않는다."""
     if not t["only"]:
         return "shared", None
-    if t["path"] is None:
+    if t["path"] is None and not grace:
         return "expired", None
     if lease is not None:
         return "handoff", n_of_bg.get(lease["old_bg"]) or prev_n
@@ -73,7 +77,8 @@ def threads(conn, iid, *, agents=None, registry=None, path_for=transcript.path_f
     `sid[:8]`)·`at`(`created` 지역 시각 글)·`ms`(epoch ms)·`path`(기록 자리 또는 None)·`only`(이 이슈에만)·`seam`·
     `from_n`(인계 출발 회차)·`lease`(그 회차를 띄운 인계 잠금 행 또는 None)·`batch`(커밋 세션을 배치 잡이 띄웠나).
 
-    `expired` 는 기록 파일이 없는지로만 가른다(보관 기간 값에 기대지 않는다, 설계 8절). sid 를 못 푼 행도
+    `expired` 는 기록 파일이 없는지로만 가른다(보관 기간 값에 기대지 않는다, 설계 8절) — 다만 갓 뜬 세션(`plainchat.RECENT_S` 안)과
+    산 목록(`agents`)에 있는 세션은 기록이 아직 없어도 아니다(기록은 세션이 뜨고 몇 초 뒤에 선다). sid 를 못 푼 행도
     기록 자리가 없으니 `expired` 다. bg id 가 빈 행은 다른 이슈와 나눴다는 근거가 없어 「이 이슈에만」으로 본다."""
     rows = list(reversed(tracker.sessions_for(conn, iid)))
     here = only_here(conn, iid)
@@ -85,13 +90,19 @@ def threads(conn, iid, *, agents=None, registry=None, path_for=transcript.path_f
     for n, r in enumerate(rows, 1):
         bg = r.get("bg_id") or ""
         sid = next((s for s, _r in sessionchat.issue_sids([r], agents, registry)), "")
+        if not sid and bg:
+            # 세션 목록이 아직 sid 를 못 풀었어도(갓 뜬 세션) 기록 파일 이름이 `<bg>-…` 로 디스크에 있으면 그것이 sid 다 — 이름 기억(60초)을 건너뛰고 본다.
+            # 갓 뜬 세션이 아니면 새로 보고도 없던 것은 잠시 기억한다
+            sid = transcript.look_fresh("", bg, time.time() * 1000 - _epoch_ms(r["created"]) < 600000)
+            sid = sid if sessionchat.peersock.SID_RE.match(sid) else ""
         origin = r.get("origin") or "launch"
         lease = lease_of.get(bg) if bg else None
         t = {"row": r, "n": n, "sid": sid, "bg": bg, "sid8": bg or sid[:8],
              "at": r["created"], "ms": _epoch_ms(r["created"]),
              "path": path_for(sid) if sid else None, "only": not bg or bg in here,
              "lease": lease, "batch": origin == "commit" and tracker.batch_launched(conn, bg)}
-        t["seam"], t["from_n"] = _seam(t, origin, lease, n - 1 or None, n_of_bg)
+        grace = plainchat._young(r) or bool(bg and agents and bg in agents)      # 갓 뜬 세션(10분 안)이거나 산 목록에 있다
+        t["seam"], t["from_n"] = _seam(t, origin, lease, n - 1 or None, n_of_bg, grace)
         out.append(t)
     return out
 
@@ -518,6 +529,7 @@ ATTACH_RANK = timeline.RANK["log"]
 LINE_RANK = 2.5
 OVERLAP_SUB = "{j}회차는 {hm} 까지 마무리했다 — 겹친 {sec}초는 두 회차 줄이 시각 순으로 섞이고, 세션 글마다 회차가 붙는다"
 SAY_WHO = "세션 · {n}회차"
+SAY_ONE = "세션"                   # 회차가 하나뿐인 일반 대화(이슈 #20544)는 회차를 말하지 않는다
 PROMPT_HEAD = "발사 글 — "
 # 명령 요지 앞의 `cd <경로> &&`·`<이름>=<값> &&`(판단 44) — 따옴표로 싼 경로·값도 하나로 본다.
 _GIST_HEAD_RE = re.compile(r"""^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*))\s*&&\s*""")
@@ -607,7 +619,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     `compact`(조수 창 모드, 이슈 #20243 판단 55)면 항목을 사람 몫 줄로 좁힌다(`people_only`) — 나머지 칸은 그대로다.
     `pre`(이슈 #20289)는 보내기 전 글과, 예약대로 못 보냈는데 어느 실도 그리지 않는 행이다 — 예약 → 임시저장 → 고아 실패 차례.
     `parked`(이슈 #20300)는 새 세션으로 넘어가기가 받아 둔 글(`sid=''`)이다 — `chats`·짝 재료에 안 들고 id 순이다. 강제 이어달리기로
-    뜬 실의 이음매에는 `force`(`{"len": 인계문 글자 수, "sec": 조수인가}`)가 붙는다."""
+    뜬 실의 이음매에는 `force`(`{"len": 인계문 글자 수, "sec": 조수인가}`)가 붙는다.
+    일반 대화(이슈 #20544)로 연 이슈는 첫 글이 내 말풍선(열쇠 `m:first`)이다. 세션 기록이 아직 없으면 이슈 본문에서 세운다."""
     issue = tracker.get(conn, iid) or {}
     ths = threads(conn, iid, agents=agents, registry=registry, path_for=path_for)
     win = window(ths, issue.get("created") or "", frm=parse_from(frm), session=session)
@@ -622,6 +635,9 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     if last is not None:
         end_rows[last["row"]["id"]] = last["row"]
     evs = timeline.events(conn, iid, found=commits.remembered(iid), ends=timeline.round_ends(list(end_rows.values()), agents))
+    born = plainchat.get(conn, iid)         # 대화로 시작한 번호(이슈 #20544) — 아니면 None 이고 아래 갈래가 모두 쉰다
+    if born:
+        evs = plaindiff.mark_files(conn, iid, evs)
     logs = list(reversed(tracker.logs(conn, iid)))
     # 보내기 전 글(임시저장·예약, 이슈 #20289)은 「보낸 글」이 아니다 — 짝·읽은 그림은 보낸 글로만 짓고, 그 행들은 `pre` 로 따로
     # 싣는다(말풍선은 판 2 가 지금 줄 위에 그린다). 첨부 거르기(`sent`)는 둘 다 본다 — 보내기 전 첨부가 「첨부」 줄로 서지 않게
@@ -701,6 +717,33 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         return sessionchat.session_view(conn, iid, sid, agents=agents, registry=registry, path_for=path_for, rows=rows,
                                         full=full, now=now)
 
+    # 일반 대화(이슈 #20544) — 첫 글은 발사문에 실려 갔다. 접힌 「발사 글」 대신 보통 내 말풍선으로 세우고 관제소 꼬리는 뺀다
+    chat = tracker.is_chat(issue)
+    started = False                 # 「코드를 고치기 시작했다」 줄을 세웠나 — 작업 폴더를 처음 만든 실 하나만
+    first_fids = None               # 첫 글이 실은 첨부 번호 — 말풍선을 그렸을 때만 목록이다
+
+    def first_line(text, fids, ms, at, sid):
+        nonlocal first_fids
+        first_fids = fids
+        c = {"mid": "", "text": text, "created": at, "sid": sid, "fids": ",".join(map(str, fids))}
+        k = keys(FIRST_KEY)
+        return sessionchat.Line(ms, k, sessionchat._mine_html(iid, c, None, sessionchat.chat_files(conn, iid, [c]), key=k, card=True),
+                                "mine", None)
+
+    def first_of(sid):
+        def read(e):
+            got = plainchat.read_prompt(e["text"])
+            if got is None:
+                return None
+            text, fids, mine = got
+            ms = sessionchat._ms(e["ts"])
+            if mine:
+                return first_line(text, fids, ms, "" if ms is None else time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ms / 1000)), sid)
+            k = keys(FIRST_KEY + ":" + sid[:8])
+            return sessionchat.Line(ms, k, sessionchat._folded_text(k, PROMPT_HEAD + " ".join(text.split())[:60] + "…", text, e["ts"]),
+                                    "prompt", None)
+        return read
+
     for t in win["in"]:
         fold = t["sid8"] if t["seam"] == "commit" and t["batch"] else ""
         cut, lines, sid = None, [], t["sid"]
@@ -719,10 +762,16 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                         now_kind="relay" if relaying else nl.get("kind") or "", relay_n=relay["n"] if relaying else None,
                         now_tool_id=(nl.get("tool") or {}).get("id"), reg=v["reg_rows"],
                         names=v["names"], is_console=v["is_console"], ctls=v["ctls"],
-                        say_who=SAY_WHO.format(n=t["n"]), prompt_head=PROMPT_HEAD, mine_who=mine_who, card=True, gist=gist,
-                        sid=sid, sent=reads)
+                        say_who=SAY_ONE if chat and len(ths) < 2 else SAY_WHO.format(n=t["n"]), prompt_head=PROMPT_HEAD, mine_who=mine_who, card=True, gist=gist,
+                        sid=sid, sent=reads, first=first_of(sid) if born else None)
                     lines = sessionchat.session_lines(v["rows"], ctx)
                     shown |= ctx.drawn
+                    wt = plaindiff.worktree_event(conn, iid, v["rows"], chat=chat) if born and not started else None
+                    if wt is not None:
+                        started = True
+                        wms = _local_ms(wt["at"])
+                        entries.append((_order(wms, LINE_RANK, t["n"], len(lines)),
+                                        {"key": keys(_hist_key(wt)), "ms": wms, "kind": "hist", "ev": wt}))
         if cut is not None:
             cuts[t["sid8"]] = cut
         seam = {"key": keys("s:" + t["sid8"]), "ms": t["ms"] or None, "kind": "seam", "th": t, "sub": "",
@@ -741,6 +790,25 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         got = [ln.ms for ln in lines if ln.ms is not None]
         if got:
             last_line[t["n"]] = max(got)
+
+    # 기록이 아직 없는 대화(띄우는 중이거나 못 띄웠다) — 글은 행의 본문에서 세운다(계획 D3)
+    if born and chat and first_fids is None and (issue.get("created") or "") >= start:
+        head = next((s for s in seams if s["th"]["n"] == 1), None)
+        if head is not None or not ths:
+            at = timeline.norm(issue.get("created"))
+            ms = head["ms"] if head is not None else _local_ms(at)
+            ln = first_line(born["body"] or "", [int(r["id"]) for r in frows if not r.get("evidence") and r["id"] not in sent],
+                            ms, at, "")
+            entries.append((_order(ms, LINE_RANK, 1, -1),
+                            {"key": ln.key, "ms": ms, "kind": "line", "line": ln, "sid8": head["th"]["sid8"] if head else "", "fold": ""}))
+    if first_fids:
+        entries = [x for x in entries if not (x[1]["kind"] == "attach" and x[1]["row"]["id"] in first_fids)]
+
+    # 이슈가 된 때 한 줄(판단 52) — 바꾼 시각 자리에 선다. 되돌리면 값이 비어 사라진다
+    bc = plaindiff.became_event(conn, iid, born) if born else None
+    if bc is not None and bc["at"] >= start:
+        bms = _local_ms(bc["at"])
+        entries.append((_order(bms, LINE_RANK, 99, 0), {"key": keys(_hist_key(bc)), "ms": bms, "kind": "hist", "ev": bc}))
 
     # 짝 1·5 — 말풍선이 그려진 글의 로그만 뺀다. 못 그린 글은 로그가 흐름에 남는다(짝을 못 찾으면 두 줄 다)
     entries.extend(ent for mid, ent in by_mid if mid not in shown)

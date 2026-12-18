@@ -2114,17 +2114,19 @@ QCARD_HINT = "결정이 아니라 이슈 대화 화면의 카드다 — 카드�
 QCARD_LATE = "30분 마감 지남 · 카드는 대화 화면에 남아 있다"
 
 
-def _list_row(href, *, icon, title, more="", sub, tip, aria, mute=False, key="", goal="", ask_iid=None):
+def _list_row(href, *, icon, title, more="", sub, tip, aria, mute=False, key="", goal="", ask_iid=None, find=""):
     """결정 화면 목록 한 줄(이슈 #2403 판단 1·2) — 아이콘 하나와 두 줄, 행 전체가 링크 하나(`a.row` — j/k 가 걷고 Enter 가
     연다). 첫 줄은 답할 것(결정 제목·질문), 「외 n건」은 잘리지 않는 따로 칸. 둘째 줄은 「결정 · #번호 · n분째 · 세션 낱말」.
     `href` 는 접두 없는 콘솔 경로(접두는 여기서 `ui.addr`), `tip` 은 이슈 제목(툴팁), `aria` 는 줄의 이름. HTML 인자(`sub`)는
     이스케이프된 것, 나머지는 날 글이다. `goal` 은 그 이슈가 하려는 것(결정의 목적 칸, 이슈 #2416) — 있으면 첫 줄 아래 흐린 한 줄.
-    `ask_iid` 는 결정을 기다리는 이슈 번호 — 주면 `data-ask-iid` 로 실어 다른 탭의 「답함 · 보내는 중」 알약 자리가 된다(#20004 2.6)."""
+    `ask_iid` 는 결정을 기다리는 이슈 번호 — 주면 `data-ask-iid` 로 실어 다른 탭의 「답함 · 보내는 중」 알약 자리가 된다(#20004 2.6).
+    `find` 는 필터 칸의 행 속성(`ui.find_attrs`, #20485 6-1 판단 56) — 줄 하나가 한 건이다."""
     more_html = f'<span class="dl-more">{ui.esc(more)}</span>' if more else ""
     goal_html = (f'<span class="dl-goal">{ui.esc(GOAL_LABEL)} · {ui.esc(projects._plain(goal))}</span>' if goal else "")
     dk = f' data-key="{ui.esc(key)}"' if key else ""
     if ask_iid is not None:
         dk += f' data-ask-iid="{int(ask_iid)}"'
+    dk += find
     return (f'<a class="row dl-row" href="{ui.esc(ui.addr(href))}"{dk} title="{ui.esc(tip)}" aria-label="{ui.esc(aria)}">'
             f'<span class="dl-ic{" mute" if mute else ""}">{ui.icon(icon)}</span>'
             f'<span class="dl-txt"><span class="dl-t"><span class="dl-tt">{ui.esc(title)}</span>{more_html}</span>'
@@ -2143,9 +2145,10 @@ def _question_card_block(cards, names=None):
                        + f'<span class="dl-k">질문 카드</span> · <span class="num">#{int(c["iid"])}</span> · '
                        + ui.esc(QCARD_LATE if c.get("late") else "세션이 답을 기다린다")),
                   tip=f'#{int(c["iid"])} {c.get("title") or ""}',
-                  aria=f'{c.get("question") or ""} — #{int(c["iid"])} 대화에서 답하기', key=f'qc-{int(c["iid"])}')
+                  aria=f'{c.get("question") or ""} — #{int(c["iid"])} 대화에서 답하기', key=f'qc-{int(c["iid"])}',
+                  find=ui.find_attrs(f'{c.get("question") or ""} #{int(c["iid"])} {c.get("title") or ""}', (c["iid"],), f'qc-{int(c["iid"])}'))
         for c in cards)
-    return ('<div class="card qcards dlist"><div class="card-head"><span class="card-title">'
+    return ('<div class="card qcards dlist" data-wd-fgroup><div class="card-head"><span class="card-title">'
             f'{ui.esc(QCARD_TITLE.format(n=len(cards)))}</span></div>'
             f'<p class="meta">{ui.esc(QCARD_HINT)}</p>{rows}</div>')
 
@@ -2162,8 +2165,9 @@ def _perm_block(perms, now, names=False):
                                      f'<span class="num">{ui.esc(age)}</span>' if age else "",
                                      ui.esc(p["who"].removeprefix(no).strip())) if x)       # 발사 세션 이름은 「#번호」로 시작한다
         return _list_row(p["path"], icon="lock_open", title=p["line"], sub=sub, tip=f'{no} {p["title"] or p["who"]}',
-                         aria=f'권한 요청 {p["line"]} — {no} 승인 화면 열기', key=f'perm-{p["id"]}')
-    return ('<div class="card qcards dlist"><div class="card-head"><span class="card-title">'
+                         aria=f'권한 요청 {p["line"]} — {no} 승인 화면 열기', key=f'perm-{p["id"]}',
+                         find=ui.find_attrs(f'{p["line"]} {no} {p["title"] or p["who"]}', (p["iid"],), f'perm-{p["id"]}'))
+    return ('<div class="card qcards dlist" data-wd-fgroup><div class="card-head"><span class="card-title">'
             f'{ui.esc(PERM_TITLE.format(n=len(perms)))}</span></div>'
             f'<p class="meta">{ui.esc(PERM_HINT)}</p>{"".join(map(line, perms))}</div>')
 
@@ -2241,7 +2245,8 @@ def _decision_line(iid, items, *, title, word, now, parked=False, repo=None, ask
     return _list_row(href, icon="snooze" if parked else "contact_support",
                      title=first["title"] or "", more=more, sub=sub, tip=f"#{int(iid)} {title}",
                      aria=f'{first["title"] or ""}{" " + more if more else ""} — #{int(iid)} 대화에서 답하기',
-                     mute=parked, key=f"{'park' if parked else 'dec'}-{int(iid)}", goal=latest_goal(items), ask_iid=iid)
+                     mute=parked, key=f"{'park' if parked else 'dec'}-{int(iid)}", goal=latest_goal(items), ask_iid=iid,
+                     find=ui.find_attrs(f'{first["title"] or ""} #{int(iid)} {title}', (iid,), str(first["id"])))
 
 
 def focus_redirect(q):
@@ -2327,8 +2332,9 @@ def _revert_row(token, row, *, locked=False, gone=()):
         + '<button type="submit" class="btn ghost"'
         + ui.tip("다시 열어 사람이 답하게 한다")
         + '>되돌림</button></form>')
+    fa = ui.find_attrs(f'#{row["issue_id"]}.{row["seq"]} {row["title"] or ""}', (row["issue_id"],), str(row["id"]))
     return (
-        '<div class="row rowform drow" tabindex="-1"><div class="row-main">'
+        f'<div class="row rowform drow" tabindex="-1"{fa}><div class="row-main">'
         f'<div class="row-name">#{row["issue_id"]}.{row["seq"]} '
         f'{textlinks.esc(row["title"])}</div>'
         f'<p class="meta">→ {answer_html(row)} '
@@ -2399,7 +2405,8 @@ TALK_LINK = "대화"
 def _scope_test(conn, f, sc, rows):
     """결정 행 거르기 재료(이슈 #20179 판 4 작업 6) → `({이슈: 범위 키}, 이슈가 범위 안인가)`. 열림 보기는 이슈가 몇 안 돼 이슈마다
     범위를 읽는다(`repos.scopes_of` — 「전체」면 줄의 이름 머리 재료다). 기록 보기(「전체」·「만료」·「되돌릴 수 있음」)는 이슈가 수백이라
-    범위가 설 때만 이슈 전부를 한 번 훑는 집합(`repos.scope_ids`, 같은 판정)으로 가르고 이름은 쓰지 않는다. 「전체」(`sc` None)는 늘 참."""
+    범위가 설 때만 이슈 전부를 한 번 훑는 집합(`repos.scope_ids`, 같은 판정)으로 가르고 이름은 쓰지 않는다. 「전체」(`sc` None)는 늘 참.
+    그 집합은 이슈만 들어 일반 대화의 결정은 대화마다 범위를 읽어 더한다(이슈 #20544)."""
     import repos
     if f == "":
         of = repos.scopes_of(conn, sorted({r["issue_id"] for r in rows}))
@@ -2409,6 +2416,8 @@ def _scope_test(conn, f, sc, rows):
     if sc is None:
         return {}, lambda iid: True
     inn = repos.scope_ids(conn, sc)
+    chats = {r[0] for r in conn.execute("SELECT id FROM issue_live WHERE kind=?", (tracker.CHAT_KIND,))}
+    inn |= {iid for iid in chats & {r["issue_id"] for r in rows} if repos.scope_of(conn, iid) == sc}
     return {}, lambda iid: iid in inn
 
 
@@ -2436,7 +2445,9 @@ def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, go
     「요청 카드에서 답하기」 한 줄이다(이슈 #20494 판 2 Task 6)."""
     items = sorted(items, key=_row_key, reverse=True)
     head = titles.get(iid) or f"이슈 #{iid}"
-    return (f'<div class="card dz" data-iid="{int(iid)}">'
+    # 기록 보기는 이슈 묶음 카드 하나가 한 건이다(필터 칸) — 맞출 글은 이슈 제목과 그 묶음 결정들의 제목
+    fa = ui.find_attrs(f'#{int(iid)} {head} ' + " ".join(r["title"] or "" for r in items), (iid,), f"g{int(iid)}")
+    return (f'<div class="card dz" data-iid="{int(iid)}"{fa}>'
             '<div class="card-head">'
             f'<a class="card-title wrap" href="{ui.base()}/issues/{iid}?back=/decisions">'
             f'#{iid} {ui.esc(head)}</a>'
@@ -2459,6 +2470,7 @@ def render_page(token, q):
     막히는 폰 알림뿐이었다 — 화면 자체가 없어 `/search` 도 결정 히트를
     품은 이슈로 돌려보낼 뿐이었다(docs/console-screens.md:489)."""
     f = (q.get("f") or [""])[0]
+    fq = (q.get("q") or [""])[0]       # 필터 칸 글(#20485 6-1) — 칸이 주소 `q` 에 남긴다
     # 알림 딥링크(스펙 §8.1, 이슈 #404 Ruling R15) — `_loc(did)` 가 내는
     # `?d=<id>` 를 읽어 그 행 하나에만 autofocus 를 얹는다. isdecimal() +
     # try/except 는 parse_decision_path·handle_answer 와 같은 방어 스타일
@@ -2499,9 +2511,10 @@ def render_page(token, q):
             # tracker.all_issues 는 없다(가장 가까운 건 상태 필터가 붙는
             # list_issues 뿐이라 여기엔 과하다) — 필요한 id 만 한 쿼리로
             # 집는다. 행마다 tracker.get 을 부르면 카드 수만큼 쿼리가 는다.
-            # `issue` 가 아니라 `issue_task` 뷰를 본다 — 목록형 쿼리는
+            # `issue` 가 아니라 `issue_live` 뷰를 본다 — 목록형 쿼리는
             # 조각(kind='idea')을 가려야 한다는 계약을 그물이 강제한다
-            # (test_inbox_leak.py::test_no_new_raw_list_queries).
+            # (test_inbox_leak.py::test_no_new_raw_list_queries). 일반 대화는
+            # 결정 카드를 올리므로 제목이 서야 한다(이슈 #20544).
             # **보관분의 결정도 그대로 낸다**(이슈 #712 · 머지 전 리뷰 I6).
             # 보관은 "그 이슈를 그 날짜까지 안 본다"는 뜻이지 "이미 던져진
             # 물음을 취소한다"는 뜻이 아니다 — 결정은 사람이 답해야 비로소
@@ -2510,7 +2523,7 @@ def render_page(token, q):
             # 그쪽은 `batch.resume_on_decision` 에 보관 게이트를 달아 막았다.
             marks = ",".join("?" * len(ids))
             for r in conn.execute(
-                    f"SELECT id, title, tags FROM issue_task"
+                    f"SELECT id, title, tags FROM issue_live"
                     f" WHERE id IN ({marks})", ids):
                 titles[r["id"]] = r["title"]
                 # 결정 재개 표식(이슈 #580) — 카드 머리 토글이 같은 쿼리로 읽는다.
@@ -2620,7 +2633,7 @@ def render_page(token, q):
             # 위에 권한 요청이 있고 답할 결정은 0건 — 빈 카드(「대기 중인 결정 없음」)를 세우지 않는다. 할 일이 있는데 「다 됐다」로
             # 읽힌다(판단 86). 밀어 둔 결정이 있으면 그 한 줄(접힌 줄)만 — 펴면 행이 선다. 질문 카드만 있을 때는 판단 밖이라 지금 그대로다
             if parked:
-                body.append(f'<div class="card dlist"><details class="dfr" data-keep-tab="parked"><summary class="meta">{label}'
+                body.append(f'<div class="card dlist" data-wd-fgroup><details class="dfr" data-wd-fgroup data-keep-tab="parked"><summary class="meta">{label}'
                             f'{ui.icon("expand_more")}</summary>{_lines(pgroups, parked=True)}</details></div>')
         elif groups or parked:
             # 카드 머리 알약은 새 결정만 센다 — 메뉴 배지와 같은 수다(`menucount.decision_count`). 밀어 둔 수는 그 구역 머리가 든다.
@@ -2637,11 +2650,11 @@ def render_page(token, q):
                 hint = '<p class="meta dl-hint">새로 온 결정은 없다. 밀어 둔 결정은 배지와 재알림에서 빠지므로 여기서만 보인다.</p>'
             below = _lines(pgroups, parked=True)
             if len(parked) > PARKED_INLINE:
-                below = (f'<details class="dfr" data-keep-tab="parked"><summary class="meta">{label}{ui.icon("expand_more")}</summary>'
+                below = (f'<details class="dfr" data-wd-fgroup data-keep-tab="parked"><summary class="meta">{label}{ui.icon("expand_more")}</summary>'
                          f'{below}</details>')
             elif parked and groups:
                 below = f'<h3 class="meta dl-h">{label}</h3>{below}'
-            body.append(f'<div class="card dlist"><div class="card-head">{head}</div>{hint}{_lines(groups)}{below}</div>')
+            body.append(f'<div class="card dlist" data-wd-fgroup><div class="card-head">{head}</div>{hint}{_lines(groups)}{below}</div>')
         elif sc is not None:
             # 「다른 저장소에 손댈 것 n」은 고르개·레일의 「다른 저장소 n」과 같은 셈(메뉴 숫자의 내 차례 + 결정, `scope_picker.other_count`,
             # 판단 64)이다(이슈 #20179 판 4 작업 7). 메뉴 셈이 없을 때(손잡이가 안 꽂힌 시험·셈 실패)만 이 화면이 거른 결정·카드·권한 수다
@@ -2667,7 +2680,7 @@ def render_page(token, q):
             body.append(ui.empty("되돌릴 수 있는 자동 확정 없음"))
     if reverts and f == "revert":
         body.append(
-            '<div class="card"><div class="card-head">'
+            '<div class="card" data-wd-fgroup><div class="card-head">'
             '<span class="card-title">되돌릴 수 있음'
             f' (최근 {REVERT_DAYS}일 · 사람이 안 고른 확정)</span></div>'
             + "".join(_revert_row(token, r, locked=r["id"] in locked_reverts, gone=gone.get(r["id"], ())) for r in reverts)
@@ -2682,16 +2695,22 @@ def render_page(token, q):
             f'(최근 {REVERT_DAYS}일) — '
             f'<a href="{ui.base()}/decisions?f=revert">되돌릴 수 있음</a></p>')
 
-    chips = "".join(ui.filter_chip(label, "/decisions" + ("?f=" + v if v else ""), f == v) for v, label in _FILTERS)
+    chips = "".join(ui.filter_chip(label, "/decisions" + ("?f=" + v if v else ""), f == v, keepq=True) for v, label in _FILTERS)
     # 답 폼 스크립트(`web/decide.js`)는 폼이 서는 보기만 — 열림 보기는 목록만이라 싣지 않는다(이슈 #2403 판단 1)
     # 기록 보기(「되돌릴 수 있음」·「전체」·「만료」)의 답 그림 줄은 누르면 같은 화면 덮개로 연다(이슈 #2403 판단 25, `web/talkmedia.js`)
     # 칩 줄과 목록은 뿌리 하나(`data-fresh-root`)에 든다 — 뒤로 되살아난 뒤 셸 신선도(`web/fresh.js` F.regrow)가 문서를 다시 싣지 않고
     # 이 뿌리만 갈아 끼운다(이슈 #20200 판 1). 스크립트는 뿌리 밖이다 — 갈아 끼운 뿌리 안의 스크립트는 돌지 않는다
-    return ui.page("결정", f'<div data-fresh-root><div class="chips">{chips}</div>'
-                   + "".join(body) + '</div>' + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
+    # 필터 칸(#20485 6-1, 판단 56) — 보기 칩 줄 끝. 칩은 `data-keepq` 라 보기를 바꿔도 친 글이 남는다. 목록 뿌리(`data-wd-rows`)는 칩 줄 밖
+    # 목록 묶음이다. 전체 수는 거르지 않은 한 건(줄·묶음 카드)의 수 — 줄은 행 하나가 한 건이다
+    inner = "".join(body)
+    total = len(set(re.findall(r'data-at="([^"]*)"', inner)))
+    bar = ui.row_find_bar("이슈 번호·물음", "결정", q=fq, total=total)
+    return ui.page("결정", f'<div data-fresh-root><div class="chips" data-dl-tools>{chips}{bar}</div>'
+                   f'<div data-wd-rows>{inner}</div>{ui.filter_zero("결정이")}</div>'
+                   + ui.ROWFIND_SCRIPTS + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
                    + (f'<script>{ui.TALKMEDIA_JS}</script>' if f else "")
                    + (f"<style>{ui.ASKCARD_CSS}</style>" if f and asks else ""),     # 기록 묶음의 「요청 카드에서 답하기」 누르는 자리
-                   active="/decisions", fresh="decisions perms", acts=(ui.SCOPE_ACT,))
+                   active="/decisions", fresh="decisions perms", acts=(ui.SCOPE_ACT, ui.FIND_ACT))
 
 
 # ------------------------------------------------------------ 백필(Task 12)

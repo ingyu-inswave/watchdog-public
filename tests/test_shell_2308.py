@@ -296,7 +296,7 @@ function sides(){
   const d = document.querySelector('aside.drawer'), s = document.querySelector('.sheet');
   return {
     open: s.classList.contains('on'),
-    drawer: { links: [...d.querySelectorAll('a[href]')].map((a) => ({ href: a.getAttribute('href'), blank: a.target === '_blank' })),
+    drawer: { links: [...d.querySelectorAll('a[href]')].map((a) => ({ href: a.getAttribute('href'), blank: a.target === '_blank', ren: a.classList.contains('dren') })),
               forms: [...d.querySelectorAll('form')].map(form) },
     sheet: { links: [...s.querySelectorAll('a[href]')].filter(vis).map((a) => ({ href: a.getAttribute('href'),
                blank: a.target === '_blank', rel: a.rel })),
@@ -383,12 +383,14 @@ def browser_run(tmp_path_factory):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-def _unreached(run):
-    """드로어의 링크·폼 가운데 폰에서 안 닿는 것 — 시트에 보이는 링크(바깥 링크는 새 탭 그대로)·하단 탭·시트 폼과 대조한다."""
+def _unreached(run, ren=True):
+    """드로어의 링크·폼 가운데 폰에서 안 닿는 것 — 시트에 보이는 링크(바깥 링크는 새 탭 그대로)·하단 탭·시트 폼과 대조한다.
+    `ren=False` 면 레일 지금 줄의 이름 바꾸기 입구(`a.dren`)는 빼고 잰다 — 기본 모양 시트에는 그 줄이 없다(이슈 #20485 판단 28·71, 터치엔
+    `.dren` 을 그리지 않는다). 내 메뉴 시트는 같은 주소의 「이름 바꾸기」 줄로 닿아야 한다."""
     sheet = {(x["href"], x["blank"]) for x in run["sheet"]["links"]}
     nav = set(run["nav"])
     miss = [x for x in run["drawer"]["links"]
-            if (x["href"], x["blank"]) not in sheet and (x["blank"] or x["href"] not in nav)]
+            if (x["href"], x["blank"]) not in sheet and (x["blank"] or x["href"] not in nav) and (ren or not x.get("ren"))]
     forms = [{k: f[k] for k in ("action", "method", "fields")} for f in run["sheet"]["forms"] if f["button"]]
     miss += [f for f in run["drawer"]["forms"] if {k: f[k] for k in ("action", "method", "fields")} not in forms]
     return miss
@@ -403,7 +405,7 @@ def test_every_drawer_link_and_form_is_reachable_from_the_phone_sheet(browser_ru
     assert run["open"] and run["hamburger"] == "none"
     assert len(run["drawer"]["links"]) >= 15                     # 그물이 비지 않았다
     assert {x["href"] for x in run["drawer"]["links"] if x["blank"]} == {u for _i, _l, u in EXT}
-    assert _unreached(run) == []
+    assert _unreached(run, ren=mode == "mine") == []
     for x in run["sheet"]["links"]:
         if x["blank"]:
             assert "noopener" in x["rel"].split(), x

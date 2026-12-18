@@ -412,12 +412,12 @@ def log(path, *, ref=None, not_=None, n="200", skip="0", q="", author="") -> lis
     if q:
         q = str(q)[:500]
         if _CTRL.search(q):
-            raise GitError(400, "거르기 글에 제어문자가 있음")
+            raise GitError(400, "필터 글에 제어문자가 있음")
         args.append("--grep=" + q)
     if author:
         author = str(author)[:200]
         if _CTRL.search(author):
-            raise GitError(400, "거르기 글에 제어문자가 있음")
+            raise GitError(400, "필터 글에 제어문자가 있음")
         args.append("--author=" + author)
     args += ["--end-of-options", target, "--"]
     out = run(path, args).out

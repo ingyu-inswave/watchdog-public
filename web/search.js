@@ -9,6 +9,12 @@
   /* 전체 탭 위쪽 목록의 문서 행 상한(#2203 문서 설계 10.3) — 문서 기여자 행과 이름 색인의 문서 제목 행을 합쳐 센다.
      서버 `searchstream.DOC_ALL_MAX` 와 같은 값이다(서버는 문서 기여자 몫만 막는다) */
   var DOC_ALL = 5;
+  /* 화면 목록 행(이슈 #20485 6-1, 서버 `searchstream.list_rows`) — 「전체」 탭 위쪽 목록이 보장하는 줄 수(판단 72)와 「동작」 탭의
+     원천 머리 이름. 이름 표의 차례가 원천이 서는 차례다(판단 34, 파이썬 `findlist.ORDER` 와 한 벌) */
+  var LIST_ALL_MIN = 2;
+  var LIST_NAMES = {settings: '설정', keys: '단축키', batch: '배치', todos: '할 일', merge: '머지 큐 요청', live: '관전 워크트리'};
+  function isSeeAll(row){ return /^l:[^:]*:all$/.test(String(row && row.key || '')); }
+  function comma(n){ return num(n, 0).toLocaleString('en-US'); }
   var PICKED_MIN = 3, PREFIX_MIN = 2, Q_MAX = 200;          // searchrecent 의 같은 이름 상수
 
   /* ── 정규화(searchrecent.norm_q): 호환 자모(U+3131~318E) 밖만 NFKC, 소문자, 공백 하나, 앞뒤 공백 제거 ── */
@@ -182,7 +188,9 @@
       st.rows[item.key] = row;
       return;
     }
-    Object.keys(item).forEach(function(k){ if (empty(have[k]) && !empty(item[k])) have[k] = item[k]; });
+    /* 자주 고른 행이 지난 주소로 먼저 서 있으면 화면 목록 조각의 것으로 바꾼다 — 주소에 그때 친 글(`q`)이 들어 있다(#20485 판단 31) */
+    var fresh = contrib === 'list' && have._c === 'picks';
+    Object.keys(item).forEach(function(k){ if ((fresh || empty(have[k])) && !empty(item[k])) have[k] = item[k]; });
     /* 문서 탭에서 문서 행 아래에 펼친 절(#2203 결정 24) — 먼저 온 같은 절 행에도 「어느 문서 아래」 를 단다 */
     if (have.doc && item.doc && item.doc.of && !have.doc.of){
       var d = {};
@@ -240,6 +248,38 @@
   /* 문서 행(#2203): 전체 탭은 보인 문서 행과 같은 파일의 파일 행을 뺀다(결정 13 — 파일 탭·코드 이름 탭은 그대로). 문서 탭도
      본문 맞음은 아래 「본문」 묶음이다(결정 41). 문서 행 아래에 펼친 절(`doc.of`)은 맞음 등급과 무관하게 그 문서 행 바로 뒤에
      온 순서(절 순서)대로 서고 `CAP_TAB` 셈에 넣지 않는다(결정 24) */
+  /* 화면 목록 행이 「전체」 탭에서 묻히지 않게(#20485 판단 72) — 위쪽 `CAP_ALL` 줄에 `LIST_ALL_MIN` 줄이 안 들면 모자란 만큼 다음
+     순위 행을 고정 머리(`PIN` 줄과 바로 가기) 바로 뒤로 올리고, 보인 줄의 끝에서 다른 행을 그만큼 내린다 */
+  function keepList(top, nHead){
+    var shown = top.slice(0, CAP_ALL), rest = top.slice(CAP_ALL), isList = function(r){ return !!r.src; };
+    var need = Math.min(LIST_ALL_MIN, top.filter(isList).length) - shown.filter(isList).length;
+    if (need <= 0) return top;
+    var up = rest.filter(isList).slice(0, need), down = [];
+    for (var i = shown.length - 1; i >= 0 && down.length < need; i--) if (!isList(shown[i])) down.unshift(shown.splice(i, 1)[0]);
+    var nJump = top.filter(function(r){ return r.kind === 'jump'; }).length;
+    shown.splice.apply(shown, [Math.min(Math.max(nHead, PIN + nJump), shown.length), 0].concat(up));
+    return shown.concat(down, rest.filter(function(r){ return up.indexOf(r) < 0; }));
+  }
+  /* 「전체」 탭 끝 줄 — 맞은 화면 목록 행이 보인 것보다 많으면 「동작」 탭으로 가는 행 하나 */
+  function goTabRow(top, shown){
+    var by = {}, n = 0;
+    top.forEach(function(r){ if (r.src) by[r.src] = num(r.srcn, 0); });
+    Object.keys(by).forEach(function(k){ n += by[k]; });
+    if (n <= shown.filter(function(r){ return r.src; }).length) return [];
+    return [{_gotab: 'act', kind: 'act', key: 'gotab:act', title: '동작 탭에서 ' + comma(n) + '건 모두 보기'}];
+  }
+  /* 「동작」 탭의 화면 목록 행 — 원천마다 머리 「<이름> n건」, 그 밑에 순위 순, 「모두 보기」 행은 원천 끝(판단 34) */
+  function listGroups(st, rows){
+    var by = {}, out = [];
+    rows.forEach(function(r){ (by[r.src] = by[r.src] || []).push(r); });
+    var names = Object.keys(LIST_NAMES), extra = Object.keys(by).filter(function(k){ return names.indexOf(k) < 0; });
+    names.concat(extra).forEach(function(k){
+      if (!by[k]) return;
+      out.push({_head: true, key: 'head:' + k, title: (LIST_NAMES[k] || k) + ' ' + comma(by[k][0].srcn) + '건'});
+      out = out.concat(sortRows(st, by[k].filter(function(r){ return !isSeeAll(r); })), by[k].filter(isSeeAll));
+    });
+    return out;
+  }
   function layout(st){
     var top = [], body = [], branch = [], talk = [], all = st.tab === 'all', docTab = st.tab === 'doc';
     var srcs = {}, kids = {};
@@ -268,7 +308,12 @@
       /* 문서 행은 순위 순으로 `DOC_ALL` 줄까지 — 넘는 행은 위쪽 목록에서 빠진다(「더 보기」 셈 밖, 문서 탭에는 그대로) */
       var nDoc = 0;
       top = top.filter(function(r){ return classOf(r.kind) !== 'doc' || ++nDoc <= DOC_ALL; });
+      top = top.filter(function(r){ return !isSeeAll(r); });
+      if (!st.open.top) top = keepList(top, head.length);
     }
+    /* 「동작」 탭의 화면 목록 행은 서버가 원천마다 이미 잘랐다 — `CAP_TAB` 은 지금 화면 행에만 건다 */
+    var lists = st.tab === 'act' ? top.filter(function(r){ return r.src; }) : [];
+    if (lists.length) top = top.filter(function(r){ return !r.src; });
     body = sortRows(st, body);
     branch = sortRows(st, branch);
     talk = sortRows(st, talk);
@@ -284,6 +329,8 @@
     var out = {top: cap('top', top, all ? CAP_ALL : CAP_TAB), body: cap('body', body, all ? CAP_BOTTOM : CAP_TAB),
                branch: cap('branch', phr(branch), all ? CAP_BOTTOM : CAP_GROUP),
                talk: cap('talk', talk, all ? CAP_BOTTOM : CAP_TAB), more: more, head: head.length};
+    if (all) out.top = out.top.concat(goTabRow(top, out.top));
+    if (lists.length) out.top = out.top.concat(listGroups(st, lists));
     if (docTab) out.top = out.top.reduce(function(a, r){ return a.concat([r], kids[r.key] || []); }, []);
     if (st.tab === 'body'){
       /* 본문 탭은 두 묶음(이슈 #1720 D10·D25) — 「코드 줄」 이 먼저, 「관제소 기록 본문」 이 다음, 묶음마다 `CAP_GROUP` 행 뒤 접기
@@ -376,7 +423,7 @@
      「더 있다」(`search.INDEX_CUT_NOTICE`)는 정상 잘림이라 상자가 아니라 묶음 머리 숫자의 「+」(cut), 마감·짓는 중·색인이 아직
      없음은 곧 지나가는 상태라 경고 줄(warn), 그 밖만 진짜 실패(fail — 빨간 상자)다 */
   var CUT_NOTICE = '더 있다 — 낱말을 좁히면 더 나온다';
-  var WARN_ERR = /^(마감 \d+ms 초과|이름 색인을 짓는 중|본문 색인을 짓는 중|본문 색인이 아직 없다|문서의 절과 본문을 색인에 싣는 중)/;
+  var WARN_ERR = /^(마감 \d+ms 초과|이름 색인을 짓는 중|본문 색인을 짓는 중|본문 색인이 아직 없다|문서의 절과 본문을 색인에 싣는 중|색인을 다시 짓)/;
   function splitErr(e){
     var out = {cut: false, warn: [], fail: []};
     String(e || '').split(' · ').forEach(function(p){
@@ -520,6 +567,8 @@
     var k = String(row && row.kind || '');
     if (row && row._rq) return 'history';
     if (row && row._goall) return 'search';
+    if (row && (row._gotab || isSeeAll(row))) return 'filter_list';    // 화면 목록 행(#20485 판단 33·34)
+    if (row && row.src === 'settings') return 'tune';
     if (row && row._skip) return row._skip === 'head' ? 'expand_more' : 'search';   // 안 본 곳 접힌 행·펼친 행(#1722 6절)
     if (k === 'jump') return JUMP_ICON[String(row.key || '').split(':')[1]] || 'arrow_right_alt';
     var c = classOf(k);
@@ -543,6 +592,7 @@
     if (row._more) return {label: row.title, inplace: true};
     if (row._rq) return {label: '「' + row.title + '」 다시 찾기', inplace: true};
     if (row._goall) return {label: '전체에서 찾기', inplace: true};
+    if (row._gotab) return {label: TAB_LABEL[row._gotab] + ' 탭에서 보기', inplace: true};
     if (row._act) return {label: '이 화면의 「' + row.title + '」 누르기', run: true};
     if (row._run) return {label: row.title, run: true};
     if (row._skip) return skipDest(row);
@@ -576,6 +626,7 @@
     if (/^\/decisions/.test(href)) return {label: '결정 화면', href: href};
     if (/^\/meetings/.test(href)) return {label: '회의록', href: href};
     if (/^\/merge/.test(href) && k === 'jump') return {label: '머지 큐', href: href};
+    if (row.src) return {label: isSeeAll(row) ? '필터를 건 화면' : '「' + (row.title || '') + '」 자리', href: href};
     if (k === 'act') return {label: '관제소 ' + (row.title || '') + ' 화면', href: href};
     if (k === 'talk' || k === 'session') return href ? {label: '대화 기록', href: href} : {label: '대화 기록(아직 색인 안 됨)', href: ''};
     return {label: row.title || '', href: href};
@@ -833,6 +884,7 @@
       if (g == null) return;
       row.grade = g; row.gap = 0; row.hl = l0span(row.title, text);
       out.push(row);
+      return true;
     }
     if (tab === 'all' && l0){
       var j = jumpRow(l0.jump, t, '');
@@ -841,7 +893,9 @@
     if (tab === 'all' || tab === 'act'){
       (acts || []).forEach(function(a){ var r = {}; Object.keys(a).forEach(function(k){ r[k] = a[k]; }); add(r, a.title); });
       ((l0 && l0.screens) || []).forEach(function(s){
-        add({kind: 'act', key: 'a:' + s.path, title: s.name, href: s.path, loc: s.path, tail: s.group && s.group !== s.name ? s.group : null, _hk: s.key || null}, s.name);
+        var row = {kind: 'act', key: 'a:' + s.path, title: s.name, href: s.path, loc: s.path, tail: s.group && s.group !== s.name ? s.group : null, _hk: s.key || null};
+        /* 바꾼 화면은 공장 이름(alias)으로도 걸린다 — 줄 제목은 내 이름 그대로(이슈 #20485) */
+        if (!add(row, s.name) && s.alias) add(row, s.alias);
       });
     }
     if ((tab === 'all' || tab === 'rec') && !scoped){
@@ -878,7 +932,7 @@
     return out;
   }
 
-  window._srch = {PIN: PIN, CAP_ALL: CAP_ALL, DOC_ALL: DOC_ALL, CAP_BOTTOM: CAP_BOTTOM, CAP_TAB: CAP_TAB, CAP_GROUP: CAP_GROUP, folderTail: folderTail,
+  window._srch = {PIN: PIN, CAP_ALL: CAP_ALL, LIST_ALL_MIN: LIST_ALL_MIN, LIST_NAMES: LIST_NAMES, isSeeAll: isSeeAll, DOC_ALL: DOC_ALL, CAP_BOTTOM: CAP_BOTTOM, CAP_TAB: CAP_TAB, CAP_GROUP: CAP_GROUP, folderTail: folderTail,
                   normQ: normQ, pickedCounts: pickedCounts, promoted: promoted, qshape: qshape, classOf: classOf,
                   DOC_GROUPS: DOC_GROUPS, kindOrder: kindOrder,
                   rankKey: rankKey, cmpKey: cmpKey, ndjson: ndjson, bandOf: bandOf, tabOf: tabOf,

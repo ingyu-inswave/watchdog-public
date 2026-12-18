@@ -342,3 +342,9 @@ def test_halt_row_points_at_its_lane_without_sharing_its_key():
     assert 'data-mpkeep="halt-edge" data-mqlane="lane-edge"' in row and 'tabindex="-1"' in row
     assert "<template" not in row and "data-mpbody" not in row and "E&lt;dge" in row and "E<dge" not in row
     assert 'aria-label="정지 머지 큐가 멈췄다' in row and "k-halt" in _summary(row)
+
+
+def test_row_without_tail_has_no_dangling_dot():
+    """꼬리 글이 빈 행(머지됨)의 둘째 줄이 가운뎃점으로 끝나지 않는다."""
+    h = V.item_html({"id": 7, "title": "t", "word": "머지됨", "kind": "ok", "repo_label": "appone", "tail": ""})
+    assert 'title="큐 7 · appone"' in h and "appone · <" not in h

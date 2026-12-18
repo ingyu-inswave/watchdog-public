@@ -163,12 +163,17 @@ def _acts(r, kind, token, *, sw=False):
 
 # ── 행 ───────────────────────────────────────────────────────────────────────
 
+def _find(r):
+    """필터 칸 행 속성(#20485 6-1, 판단 56) — 표와 폰 목록 두 벌이 같은 `data-at` 을 달아 수는 이슈 하나를 한 번 센다."""
+    return ui.find_attrs(f"#{r['id']} {r.get('title') or ''}", (r["id"],), str(r["id"]))
+
+
 def _desk_row(r, kind, token, *, head="", more=False):
     """데스크톱 표 한 행(40px) — 번호·제목·크기·대기·분류 제안은 글이고 끝 칸은 `chevron_right` 뿐이다. 행을 누르면 오른쪽
     판(`web/rowpanel.js`)이 열린다. 판이 읽는 꼬리 줄(`.rp-tail`)은 숨겨 둔다 — 표에서는 칸들이 같은 것을 보인다."""
     cls = "dlg-row rp-row" + (" dlg-more" if more else "")
     title = r.get("title") or ""
-    return (f'<tr class="{cls}" data-nav-item data-key="dlg-d-{r["id"]}" data-id="{r["id"]}"{rowpanel.ARIA}>'
+    return (f'<tr class="{cls}" data-nav-item data-key="dlg-d-{r["id"]}" data-id="{r["id"]}"{rowpanel.ARIA}{_find(r)}>'
             f'<td class="num">#{r["id"]}</td>'
             f'<td class="ttl"><span class="rp-t" title="{ui.esc(title)}">{_prio(r)}{ui.esc(_shown_title(r, head))}</span>'
             f'<span class="rp-tail" hidden>{ui.esc(_phone_meta(r))}</span>{_acts(r, kind, token)}'
@@ -195,7 +200,7 @@ def _phone_row(r, kind, token, *, head="", more=False):
                         tail_html=ui.esc(_phone_meta(r)), acts_html=_acts(r, kind, token, sw=True),
                         info_html=_place_info(r, kind),
                         cls="dlg-prow" + (" dlg-more" if more else ""),
-                        attrs=f' data-id="{r["id"]}" data-swipe-l="later"')
+                        attrs=f' data-id="{r["id"]}" data-swipe-l="later"{_find(r)}')
 
 
 def _thead():
@@ -314,7 +319,7 @@ _HINT_PHONE = "길게 누르면 동작 · 왼쪽으로 밀면 나중에"   # 누
 
 def _section(sid, title, n, desc, inner, *, hint=False):
     """묶음 하나 — `hint` 면 절 머리 아래 한 줄 안내(판단 16)를 단다(행이 있는 첫 묶음 하나에만)."""
-    return (f'<section class="dlg-sec" id="{sid}" aria-labelledby="{sid}-h"><h2 id="{sid}-h">{ui.esc(title)} '
+    return (f'<section class="dlg-sec" id="{sid}" data-wd-fgroup aria-labelledby="{sid}-h"><h2 id="{sid}-h">{ui.esc(title)} '
             f'<span class="cnt">{int(n)}</span></h2><p class="dlg-desc">{ui.esc(desc)}</p>'
             f'{rowpanel.hint(_HINT_PHONE, rowpanel.DESK_HINT) if hint else ""}{inner}</section>')
 
@@ -342,12 +347,12 @@ def _ready(m, token, bundle, fill):
         btn = "" if open_ else _chunk_btn(c, fill=cf, nav=True)
         rows_d = "".join(_desk_row(r, "ready", token, head=c["head"]) for r in c["rows"])
         conf = f'<tr class="dlg-cfrow"><td colspan="6" class="dlg-cfcell">{_confirm(c, token)}</td></tr>' if open_ else ""
-        desk.append(f'<tbody class="dlg-bundle" data-bundle="{ui.esc(c["head"])}"><tr class="dlg-bhead" data-nav-item>'
+        desk.append(f'<tbody class="dlg-bundle" data-wd-fgroup data-bundle="{ui.esc(c["head"])}"><tr class="dlg-bhead" data-nav-item>'
                     f'<th colspan="6" scope="rowgroup"><div class="dlg-bh"><div class="dlg-bh-t">{_chunk_head_text(c)}</div>'
                     f'{btn}</div></th></tr>{conf}{rows_d}</tbody>')
         pbtn = "" if open_ else _chunk_btn(c, fill=cf, nav=False, wide=True)
         pconf = _confirm(c, token, phone=True) if open_ else ""
-        phone.append(f'<div class="dlg-pbundle" data-bundle="{ui.esc(c["head"])}"><div class="dlg-pbh">'
+        phone.append(f'<div class="dlg-pbundle" data-wd-fgroup data-bundle="{ui.esc(c["head"])}"><div class="dlg-pbh">'
                      f'{_chunk_head_text(c)}{pbtn}</div>{pconf}'
                      + "".join(_phone_row(r, "ready", token, head=c["head"]) for r in c["rows"]) + "</div>")
     if singles:
@@ -396,6 +401,13 @@ def _direct_tail(counts):
 EMPTY_ALL = "맡길 거리가 없다 — 새 일은 빠른 액션 「새 이슈」로 담는다"
 
 
+def _total(m):
+    """거르지 않은 이슈 수(필터 칸의 분모) — 표와 폰 목록에 두 벌로 서도 이슈 하나는 한 번이다."""
+    rows = ((m.get("queue") or []) + (m.get("singles") or []) + [r for c in m.get("chunks") or () for r in c["rows"]]
+            + (m.get("tidy") or []) + (m.get("other") or []))
+    return len({r["id"] for r in rows})
+
+
 def render_list(m, *, token, more=False, bundle=None):
     """목록 뿌리 — 머리 줄·세 묶음·끝 줄. 조각 `/delegate/list` 도 같은 글이다."""
     counts = m.get("counts") or {}
@@ -403,6 +415,8 @@ def render_list(m, *, token, more=False, bundle=None):
     src = LIST_PATH + ("?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote) if q else "")
     sess = m.get("sess") or "ok"
     attrs = f' data-src="{ui.esc(ui.addr(src))}"'
+    # 필터 칸의 분모(`web/rowfind.js` syncTotal) — 목록 조각을 다시 받으면 칸이 이 수로 고친다
+    attrs += f' data-wd-total-n="{_total(m)}"'
     # 확인 줄이 열려 있으면 목록을 다시 받지 않는다(리뷰 반영 4b) — 받으면 고르던 체크가 백오프마다 지워진다.
     # 그 대신 묶기 POST 가 세션 상태를 모르면 거절한다(아래 `handle_bundle`)
     confirm_open = bool(bundle) and any(c["head"] == bundle for c in m.get("chunks") or ())
@@ -480,9 +494,10 @@ def recent_slot(back):
 
 # 폰 떠 있는 메뉴 「이 화면」 칸(`ui.page(acts=…)`) — 머리 줄의 아이콘만 다시 읽기 단추의 글자 이름. 대상은 콘솔 주소다
 ACTS = (("refresh", "다시 읽기", "refresh", PATH),)
+PAGE_ACTS = ACTS + (ui.FIND_ACT,)
 
 
-def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=None):
+def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=None, q=""):
     """쪽 `/delegate`. 머리에는 제목만 선다 — h1 옆 총수(셸 `subtitle`)는 걷었다(이슈 #2308 판단 1·2): 목록 머리 줄이 이미
     「바로 N · 정리 N · 그 밖 N · 시각 기준」으로 같은 수를 나눠 싣고, 목록을 다시 받으면 그 줄째 바뀐다."""
     if m is None:
@@ -496,15 +511,20 @@ def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=No
             body = '<div class="dlg dlg-l">' + ui.alert("맡길 거리를 읽지 못했다", f"{type(e).__name__}: {e}",
                                                         "잠시 뒤 다시 읽으면 대개 풀린다") + "</div>"
             return ui.page(TITLE, body, active=PATH, acts=ACTS)
-    body = f"<style>{ui.REPOPICK_CSS}</style>" + recent_slot(PATH) + render_list(m, token=token, more=more, bundle=bundle)
+    # 필터 칸(#20485 6-1, 판단 56) — 목록 위. 뿌리 `data-wd-rows` 는 목록 조각(다시 받으면 뿌리째 갈린다)의 바깥이고 표와 폰 목록을 함께 품는다.
+    # 전체 수는 거르지 않은 이슈 수(두 벌로 선 행은 하나)
+    lst = render_list(m, token=token, more=more, bundle=bundle)
+    # `q` 는 칸 값으로만 싣는다 — 서버가 거르지 않아 0건 줄을 보이는 채로 내면 스크립트가 숨기기 전까지 거짓 「0건」이 선다
+    body = (f"<style>{ui.REPOPICK_CSS}</style>" + recent_slot(PATH) + ui.row_find_bar("번호·제목", "이슈", q=q, total=_total(m) or None)
+            + f'<div data-wd-rows>{lst}</div>' + ui.filter_zero("이슈가"))
     if gave:
         body += ui.toast(f"#{int(gave)} 세션을 띄웠다 — 대화 보기", _talk_href(int(gave)))
     elif bundled:
         body += ui.toast(f"묶음 #{int(bundled)} 세션을 띄웠다 — 대화 보기", _talk_href(int(bundled)))
     # 「방금 처리」 목록·밀기 엔진이 먼저(이슈 #1229) — delegate.js 가 읽자마자 둘을 쓴다. 행 → 판(이슈 #2308)은 엔진 뒤
-    body += (f"<script>{ui.ROWMENU_JS}</script><script>{ui.RECENT_DONE_JS}</script>"
+    body += (ui.ROWFIND_SCRIPTS + f"<script>{ui.ROWMENU_JS}</script><script>{ui.RECENT_DONE_JS}</script>"
              f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DELEGATE_JS}</script>")
-    return ui.page(TITLE, body, active=PATH, acts=ACTS)
+    return ui.page(TITLE, body, active=PATH, acts=PAGE_ACTS)
 
 
 # ── POST 손잡이(Task 6) ───────────────────────────────────────────────────────

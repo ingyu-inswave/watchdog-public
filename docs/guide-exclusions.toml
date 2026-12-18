@@ -7,6 +7,7 @@
 # - 규칙의 정본은 `docs/guide-authoring.md` 「화면 덮임 장부」 절이다.
 
 [screens]
+"/talk" = "안내서는 판 2 에서 쓴다"
 "/field" = "안내서 없음"
 "/plan" = "안내서 없음"
 "/requests" = "안내서 없음"

@@ -310,7 +310,7 @@ def test_phone_floating_menu_shape(run):
     assert (o["on"], o["vis"], o["state"], o["hint"]) == (True, "visible", {"fab": 1}, True)
     assert abs(o["panel"]["w"] - 328) < 1 and abs(o["vw"] - o["panel"]["r"] - 8) < 1 and abs(o["main"]["t"] - o["panel"]["b"] - 8) < 1
     # 맨 앞 칸 「저장소 <이름>」(이슈 #20420 ①) — 이름은 시험 콘솔의 보는 저장소이고 끝에 「다른 n」 자리 글이 붙는다
-    assert o["any"][0].startswith("저장소 ") and [x.strip() for x in o["any"][1:]] == ["새 이슈", "인박스에 던지기", "화면 보내기", "맨위로", "검색"]
+    assert o["any"][0].startswith("저장소 ") and [x.strip() for x in o["any"][1:]] == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "검색"]
     assert o["cells"] == ["하나", "셋", "둘"]
     assert o["cellH"] >= 60
 

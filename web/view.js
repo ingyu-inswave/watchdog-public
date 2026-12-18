@@ -130,7 +130,7 @@
   /* 알림 — 보내는 동안은 실패로 알리지 않는다(판·시트의 실패 줄이 저장마다 깜빡이지 않게). 실패가 남으면 다 돌아온 뒤에 알린다 */
   var subs = [], flying = 0, inKey = {}, dirty = {};
   function get(){
-    return {theme: cur.theme, fz: cur[fzKey()], fz_desk: cur.fz_desk, fz_phone: cur.fz_phone, phone: phone(), pending: pend.length > 0 && flying === 0};
+    return {theme: cur.theme, fz: cur[fzKey()], fz_desk: cur.fz_desk, fz_phone: cur.fz_phone, phone: phone(), pending: pend.length > 0 && flying === 0, busy: flying > 0};
   }
   function tell(){
     var g = get(), s = subs.slice();

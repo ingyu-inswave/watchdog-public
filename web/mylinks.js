@@ -145,7 +145,7 @@
       }
       if (old) old.replaceWith(now);
     } else {
-      var gone = document.getElementById(at.id), chip = document.querySelector('.set-jump a[href="#' + at.id + '"]');
+      var gone = document.getElementById(at.id), chip = document.querySelector('[data-set-toc] a[href="#' + at.id + '"]');
       if (gone) gone.remove();
       if (chip) chip.remove();
     }

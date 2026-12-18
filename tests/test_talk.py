@@ -312,6 +312,8 @@ FORBIDDEN_IN_SEARCH_PATH = (
     "'rebuild'", '"rebuild"', "executescript(", "connect_rw(", "import_module(", "__import__(",
     # 이름 색인(#1409) — 짓기·내걸기·원천 읽기는 색인기 몫이다(설계 9.2)
     "nameindex.publish(", "NameIndex(", "namesrc.",
+    # 화면 목록(#20485 6-1) — 짓기·내걸기도 색인기 몫이다(검색 경로는 `current`·`search`·`stale` 로 읽기만)
+    "findlist.sync(", "findlist.publish(",
     # 브랜치·워크트리 변경분(#1722 D11) — 슬롯·목록 짓기는 색인기 원천 몫이다
     "changesrc.",
 )

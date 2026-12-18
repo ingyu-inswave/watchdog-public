@@ -283,6 +283,19 @@ def test_send_note_reply(monkeypatch, tmp_path):
     assert "wd.talk.7" in _card_state(tmp_path)["talk"]
 
 
+def test_plain_chat_reply_card_is_tracked_and_closed_like_an_issue_one(monkeypatch, tmp_path):
+    """대화(이슈 #20544)의 답 카드는 표지가 `wd.chat.<번호>` 다 — 이슈 답 카드(`wd.talk.<이슈>`)와 같이 떠 있는 표지로 적히고 본 때 닫힌다."""
+    with wpfake.Fake() as f:
+        wpfake.env(monkeypatch, tmp_path, f.url)
+        f.answers[("POST", "/send")] = OK
+        assert wpsend.send_note(_note(kind="other", title="답이다", prio=3, seq="n9", cls="reply", slot="wd.chat.7"))
+        assert _sends(f)[-1]["notification"]["tag"] == "wd.chat.7"
+        assert "wd.chat.7" in _card_state(tmp_path)["talk"]
+        wpsend.mark_seen(talk="7")
+    assert "wd.chat.7" not in _card_state(tmp_path)["talk"]
+    assert wpsend.TALK_TAG.fullmatch("wd.chat.7") and not wpsend.TALK_TAG.fullmatch("wd.chat.x")
+
+
 def _emit_through_webpush(monkeypatch, f, **kw):
     """`emit_detail` → 진짜 `_dispatch` → 웹 푸시(와 note 를 적기만 하는 둘째 발송처). (나간 알림, 둘째 발송처가 받은 note)."""
     others = []

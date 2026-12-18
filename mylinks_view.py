@@ -387,8 +387,10 @@ def _why_locked(e):
 
 
 def _reply(conn, req, code, focus, **card):
+    import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 먼저 import 한다
     rows = mylinks.load(conn)
-    out = {"card": links_card(_one(req, "token"), rows, **card), "ext": ui.ext_html(), "focus": focus}
+    # 갈아 끼우는 카드도 처음 그린 카드처럼 찾기 속성을 단다(이슈 #20485 6-1) — 안 달면 한 번 고친 뒤 필터가 이 카드를 못 본다
+    out = {"card": settings_page._mark_card(links_card(_one(req, "token"), rows, **card), "sec-links"), "ext": ui.ext_html(), "focus": focus}
     # 글 칸 둘 — 카드 HTML 을 못 읽는 명령 줄(`bin/mylink`)이 읽는다. 화면 스크립트는 안 본다(있을 때만 실린다)
     if card.get("errors"):
         out["errors"] = dict(card["errors"])
@@ -604,7 +606,8 @@ def _release(form):
             code, note = 503, {"t": "멈춘 기록을 못 지웠다. 디스크와 권한을 보고 다시 누른다.", "bad": True}
     elif was != "again":
         code, note = 400, {"t": "이 플러그인은 멈춘 기록이 없다.", "bad": True}
-    card = skipped_card(token, note=note)
+    import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 먼저 import 한다
+    card = settings_page._mark_card(skipped_card(token, note=note), "sec-skipped")
     if not card:
         return code, {"error": note["t"]} if note else {"card": "", "ext": ui.ext_html(), "focus": ""}
     quoted = name.replace("\\", "\\\\").replace('"', '\\"')

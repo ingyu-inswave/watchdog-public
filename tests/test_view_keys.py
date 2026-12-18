@@ -146,6 +146,7 @@ def live(tmp_path_factory):
     mp = pytest.MonkeyPatch()
     try:
         mp.setattr(config, "BASE_PATH", "")
+        mp.setattr(ui, "_page_token", lambda: "tok")     # 빈 토큰이면 남기기가 안 나간다 — 이 머신의 진짜 토큰에 기대지 않는다
         for name in ("_MINE", "MANIFEST", "MANIFEST_URL"):
             mp.setattr(ui, name, getattr(ui, name))
         ui.set_mine(("/issues", "/decisions", "/docs", "/infra", "/merge"))

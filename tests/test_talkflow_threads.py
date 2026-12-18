@@ -52,3 +52,35 @@ def test_only_here_matches_design_sql():
     _s2, b2 = tk.session(conn, iid, 10, n=2)
     tracker.add_session(conn, other, "o", bg_id=b2)
     assert talkflow.only_here(conn, iid) == {b}
+
+
+def _aged(conn, iid, sec, **kw):
+    """세션 행 하나를 `sec` 초 전에 뜬 것으로 — 시험 기준 시각 `T0` 와 상관없이 지금 기준이다."""
+    import time
+    sid, bg = tk.session(conn, iid, 0, **kw)
+    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - sec))
+    conn.execute("UPDATE issue_session SET created=? WHERE bg_id=?", (at, bg))
+    conn.commit()
+    return sid, bg
+
+
+def test_a_young_or_running_session_without_a_record_is_not_expired(tmp_path, monkeypatch):
+    """기록 파일은 세션이 뜨고 몇 초 뒤에 선다 — 그 사이와 아직 도는 세션을 「보관 기간이 지나 없다」(expired)라 하지 않는다. 오래된 끝난 세션만 그렇다."""
+    conn = tracker.connect()
+    iid, _ = _two_issues(conn)
+    _aged(conn, iid, 3 * 86400, n=1)                          # 사흘 전 · 기록 없음 · 안 돎
+    _s2, b2 = _aged(conn, iid, 3 * 86400, n=2)                # 사흘 전 · 기록 없음 · 아직 돈다(등록부에 있다)
+    _aged(conn, iid, 20, n=3)                                 # 20초 전 · 기록이 아직 안 섰다
+    th = talkflow.threads(conn, iid, agents={b2: {"sid": ""}})
+    assert [(t["n"], t["seam"]) for t in th] == [(1, "expired"), (2, "launch"), (3, "launch")]
+    assert [t["seam"] for t in talkflow.threads(conn, iid)] == ["expired", "expired", "launch"]      # 도는지 모르면(agents 없음) 나이만 본다
+
+
+def test_the_seam_line_of_a_young_session_says_nothing_about_expiry(tmp_path, monkeypatch):
+    """이슈 대화 흐름의 이음매 줄도 같다 — 갓 뜬 세션에 「이 회차 대화는 보관 기간이 지나 없다」가 서지 않는다."""
+    import talkview
+    conn = tracker.connect()
+    iid, _ = _two_issues(conn)
+    _aged(conn, iid, 20, n=1)
+    code, h = talkview.render_flow(conn, iid, sid="", token="tok", agents={}, registry=())
+    assert code == 200 and "보관 기간이 지나" not in h and "1회차" in h

@@ -40,6 +40,13 @@
     row.hidden=false;
   }
   function say(t){ extra=t||'';draw(); }
+  /* 칸 아래 「걸었다 — 전 값 X」(이슈 #20485 6-1 판단 29) — 남긴 뒤에만 쓴다 */
+  function was(v){
+    var r=s.closest&&s.closest('.set-row'), p=r&&r.querySelector('.set-was'), t='';
+    if(!p)return;
+    [].forEach.call(s.options, function(o){ if(o.value===v)t=o.textContent; });
+    p.textContent='걸었다 — 전 값 '+t;p.hidden=false;
+  }
   /* 차례로 하나씩 보낸다 — 닿는 차례가 고른 차례와 같아야 마지막 값이 남는다 */
   function post(v){
     var tk=document.querySelector('.set-form input[name=token]'), at=document.querySelector('.set-form');
@@ -48,7 +55,7 @@
       return fetch(at.getAttribute('action'), {method:'POST', credentials:'same-origin', cache:'no-store', redirect:'manual',
         body:new URLSearchParams({token:tk?tk.value:'', _live:'1', desk_window:v})});
     }).then(function(r){ return r.status===204; }, function(){ return false; }).then(function(ok){
-      if(ok){ set=v;say(''); }
+      if(ok){ if(v!==set)was(set);set=v;say(''); }
       else{
         if(sent===v)sent=set;
         if(s.value===v)s.value=set;                    /* 그새 다시 골랐으면 그 값은 제 답을 기다린다 */

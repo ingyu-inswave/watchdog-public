@@ -61,7 +61,8 @@ _ATTR_RE = re.compile(r"""(?<![\w-])([a-z][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')
 NOT_ADDRESS_ATTRS = {"value", "placeholder", "title", "alt", "aria-label", "content", "data-tip", "data-back", "data-key",
                      "data-sid", "data-name", "data-dir", "data-path", "data-lvpath", "data-lvsig", "data-lvfp", "data-keep",
                      "data-panel", "data-recent", "data-after", "data-token", "data-hk", "data-slot", "data-pane", "data-field",
-                     "data-subnav", "data-parent", "data-relay-skip", "data-lcount"}   # data-subnav: 서브탭 줄의 묶음 이름(`"/"` = 「지금」 묶음, 이슈 #1229) — 주소가 아니다
+                     "data-subnav", "data-parent", "data-relay-skip", "data-lcount", "data-kr", "data-kr-at"}   # data-subnav: 서브탭 줄의 묶음 이름(`"/"` = 「지금」 묶음, 이슈 #1229) — 주소가 아니다
+# data-kr·data-kr-at: 단축키 표 줄 열쇠(`keytable.row_key` — 글쇠 `/` 줄은 `/@어디서나`)와 착지할 열쇠(이슈 #20485 6-1) — 주소가 아니다
 # data-parent: 단계 지도의 부모 앱 경로 값(이슈 #20200 — 판단 33, 접두 없음). 스크립트가 `WD_BASE` 를 붙여 쓴다(`data-back` 과 같다)
 # data-relay-skip: 사외 길 SKIP 앱 경로 접두 목록(이슈 #20179 판 6, 접두 없음) — `web/scope.js` `relayKey` 가 접두를 뗀 경로와 견준다
 # data-lcount: `/code` 첫 화면 워크트리 셈 칸의 열쇠(워크트리 realpath) — 파일 경로라 주소가 아니다(이슈 #2340)

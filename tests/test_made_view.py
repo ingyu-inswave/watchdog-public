@@ -190,7 +190,7 @@ def test_empty_lines(seeded):
     assert 'data-q="회의실 예약" data-wd-total="0"' in h
     assert '<div class="wf-guides" data-guides hidden></div>' in h          # 줄이 없으면 빈 길잡이 상자를 안 세운다
     h = _page(state="hold")
-    assert "이 거르기에 맞는 이슈가 없다" in h and 'class="mv-tbl"' not in h
+    assert "이 필터에 맞는 이슈가 없다" in h and 'class="mv-tbl"' not in h
     assert '<div class="wf-guides" data-guides hidden>' in h
 
 
@@ -198,11 +198,11 @@ def test_params_parse_and_query_roundtrip():
     p = mv.params({"q": [" 대화 면 "], "state": ["done"], "report": ["1"], "from": ["2026-11-20"], "order": ["asc"],
                    "offset": ["100"], "sel": ["12"]})
     assert p == {"q": "대화 면", "st": "done", "report": True, "from": "2026-11-20", "order": "asc", "offset": 100,
-                 "sel": "12"}
+                 "sel": "12", "asked": False}
     assert mv.query(p) == "view=made&state=done&report=1&from=2026-11-20&order=asc&offset=100&q=%EB%8C%80%ED%99%94%20%EB%A9%B4"
     assert mv.params({"archived": ["1"], "state": ["done"]})["st"] == "arch"
     bad = mv.params({"state": ["x"], "from": ["11-20"], "order": ["up"], "offset": ["-1"], "sel": ["a"]})
-    assert bad == {"q": "", "st": "", "report": False, "from": "", "order": "desc", "offset": 0, "sel": ""}
+    assert bad == {"q": "", "st": "", "report": False, "from": "", "order": "desc", "offset": 0, "sel": "", "asked": False}
     # 「²」·「٣」 은 isdigit 이 받아 int() 가 터지거나 엉뚱한 수가 된다 — ASCII 숫자만 받는다(리뷰 Minor)
     for odd in ("²", "١٢", "1²"):
         assert mv.params({"offset": [odd], "sel": [odd]})["offset"] == 0
@@ -314,8 +314,10 @@ def test_done_order_on_line_and_menu(processed):
     assert items == [("/issues?view=made&from=2026-12-03&order=asc&q=%EB%8C%80%ED%99%94", "만든 순을 오래된 번호부터"),
                      ("/issues?view=made&order=done&q=%EB%8C%80%ED%99%94", "처리된 순으로")]
     assert 'class="mv-ord"' not in h
-    assert [n for _u, n in re.findall(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', _page(order="asc"))] == [
-        "만든 순을 최신 번호부터", "처리된 순으로"]
+    # 몸통 끝 `<template data-mv-order>` 에 같은 항목이 한 벌 더 있다 — 조각이 갈리면 스크립트가 ⋯ 로 옮긴다(이슈 #20525 판 2)
+    h = _page(order="asc")
+    for part in (h[h.index('class="rowmenu wf-tools"'):h.index('class="fbox"')], h[h.index("<template data-mv-order>"):]):
+        assert [n for _u, n in re.findall(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', part)] == ["만든 순을 최신 번호부터", "처리된 순으로"]
 
 
 def test_done_order_from_chips_and_more_keep_the_order(processed, monkeypatch):

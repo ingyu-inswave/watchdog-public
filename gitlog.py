@@ -485,13 +485,13 @@ def _render_range(spec, rev, a, b, sep, known_of=None):
     count = f"{LOG_MAX}+" if more_commits else str(len(rows))
     tail = (f'<p class="meta">상한 {LOG_MAX}까지 표시 — 이후는 code-server 그래프에서.</p>'
             if more_commits else "")
-    graph = html.escape(_codeopen_url(repo_path), quote=True)
+    graph = _codeopen_url(repo_path)                 # code-server 주소를 안 정한 관제소면 None — 링크 줄을 안 그린다
+    glink = (f'<p class="meta"><a href="{ui.addr(html.escape(graph, quote=True))}" target="_blank" rel="noreferrer">'
+             f'{ui.icon("account_tree")} code-server 그래프</a></p>' if graph else "")
     head = (f'<div class="card"><div class="card-head"><span class="card-title">'
             f'{ui.icon("call_split")} {ui.esc(a)} → {ui.esc(b)}</span>'
             f'{ui.pill("idle", f"커밋 {count}건")}</div>'
-            f'{_commit_rows(rows, spec["key"], known_ids=known)}{tail}'
-            f'<p class="meta"><a href="{ui.addr(graph)}" target="_blank" rel="noreferrer">'
-            f'{ui.icon("account_tree")} code-server 그래프</a></p></div>')
+            f'{_commit_rows(rows, spec["key"], known_ids=known)}{tail}{glink}</div>')
 
     def blob_of(p):
         return codeview.url(spec["key"], b_sha, "blob", p)

@@ -204,11 +204,14 @@ def test_issue_group_done_all(conn):
     page = todos.render_page("tok")
     first = _row_html(page, f"todo-{t1}")
     more = first[first.index('class="rp-acts"'):]                  # 판의 줄(이슈 #2308 — 옛 펼침에서 옮겼다)
-    assert "이 이슈 할 일 2건 모두 했다" in more
+    assert "이 이슈 할 일 <span data-wd-n>2</span>건 모두 했다" in more      # 수는 필터가 숨긴 행을 뺄 때 바뀌는 자리(#20485 I2)
     form = more[more.index("<form"):more.index("</form>")]
     assert 'action="/todos/done"' in form
     assert f'name="id" value="{t1}"' in form and f'name="id" value="{t2}"' in form
     assert 'name="back" value="todos"' in form
+    # 숨은 행의 id 는 제출에서 빠진다 — 각 id 가 자기 행의 열쇠를 달고, 폼은 `data-wd-bulk`(web/rowfind.js)
+    assert f'name="id" value="{t1}" data-wd-for="todo-{t1}"' in form and f'name="id" value="{t2}" data-wd-for="todo-{t2}"' in form
+    assert "data-wd-bulk" in more[more.index("<form"):more.index(">", more.index("<form"))]
     assert "모두 했다" not in _row_html(page, f"todo-{t2}")
     assert "모두 했다" not in _row_html(page, f"todo-{t3}")
 
@@ -405,3 +408,21 @@ def test_mine_tail_line_absent_without_rows_or_direct(conn):
     """걷은 것도 행도 없으면 묶음이 서지 않는다(지금과 같음)."""
     page = todos.render_page("tok")
     assert 'id="td-mine"' not in page and "직접 맡은 일" not in page
+
+
+def test_todos_has_row_find_bar_and_row_attrs(conn):
+    """필터 칸(#20485 6-1, 판단 56) — 갈래 띠 줄 끝 칸, `.td` 뿌리, 행 속성, 폰 ＋ 칸, 거른 글이 칸에 남는다."""
+    iid = _mk(conn, "할 일 이슈 <b>")
+    tracker.add_todos(conn, iid, 1, [("메일 발송", "회신 초안을 보낸다 https://x.test/a")])
+    _mk(conn, "내가 함", owner="me")
+    page = todos.render_page("tok", q="메일")
+    assert '<div class="td" data-wd-rows>' in page
+    band = page[page.index('class="td-band"'):page.index('<div class="td-empty"')]
+    assert 'placeholder="사유·이슈 번호·제목 필터"' in band and 'data-unit="할 일"' in band and 'value="메일"' in band
+    assert 'data-fk="find"' in page
+    row = _row_html(page, f"todo-{tracker.open_todos(conn)[0]['id']}")
+    m = re.search(r'data-title="([^"]*)" data-ids="(\d+)" data-at="(todo-\d+)"', row)
+    assert m and m.group(2) == str(iid) and m.group(3).startswith("todo-")
+    assert m.group(1).startswith("메일 발송 회신 초안을 보낸다") and m.group(1).endswith(f"#{iid}") and "<" not in m.group(1)
+    assert page.count('data-wd-fgroup') >= 2 and "data-wd-fzero" in page
+    assert page.index(ui.ROWFIND_JS[:40]) < page.index(ui.TODOS_JS[:40])

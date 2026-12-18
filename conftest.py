@@ -6,6 +6,7 @@
 무관해 보이던 기존 테스트가 조용히 실 데이터를 건드린다(리뷰 Minor).
 """
 import atexit
+import gc
 import importlib.util
 import os
 import shutil
@@ -25,6 +26,14 @@ os.environ.pop("WATCHDOG_HOME", None)
 # `WATCHDOG_TOKEN`·`WATCHDOG_TLS_KEY`·`WATCHDOG_TTYD_BASE` 는 줘도 시험이 안 흔들려(12-11 실측) 두었다.
 for _name in ("WATCHDOG_OPS", "OPS_SVC_HOST", "OPS_SVC_PORT", "WATCHDOG_TLS_CERT", "WATCHDOG_TOKEN_FILE"):
     os.environ.pop(_name, None)
+
+# 말과 글꼴 격리(이슈 #20547) — 한국어 로케일에서는 git 안내가 번역돼 나오고, 사람이 `~/.config/fontconfig` 로 기본 글꼴을 바꾼 PC 에서는
+# 브라우저 시험의 글자 폭이 달라진다. 일을 받는 노트북에서 코드와 무관하게 졌다(12-18 실측). 글꼴 설정이 있는 머신만 빈 설정 자리로 돌린다.
+os.environ["LC_ALL"] = "C.UTF-8"
+if os.path.exists(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "fontconfig")):
+    _xdg = tempfile.mkdtemp(prefix="watchdog-test-xdg-")
+    os.environ["XDG_CONFIG_HOME"] = _xdg
+    atexit.register(shutil.rmtree, _xdg, ignore_errors=True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # 플러그인 환경 고정(결정 947.8·947.14) — 콘솔은 프로세스에서 한 번만 import 되고 그때
@@ -233,6 +242,27 @@ def pytest_configure(config):
                             " — helpers.needs_claude_home")
     config.addinivalue_line("markers", "needs_personal(*parts): 개인 묶음 자리가 있어야 도는 테스트"
                             " — helpers.needs_personal")
+
+
+# 안 닫은 DB 연결 거두기(이슈 #20552) — `sqlite3.Connection` 은 제 문장 캐시(`lru_cache`)와 서로 가리켜, `close()` 를 빠뜨리면 참조가 0 이
+# 돼도 순환 gc 가 늙은 세대까지 돌아야 파일이 닫힌다. 객체가 많이 쌓인 워커에서는 그 gc 가 수천 시험에 한 번이라, 워커 6 으로 도는 발행본 시험이
+# systemd 유닛의 소프트 한도 1024 에 닿아 뒤 시험이 줄줄이 `[Errno 24]` 로 졌다(한 워커 675 까지 실측). 셸은 한도가 높아 손으로 돌리면 안 진다.
+FD_STEP = 256
+_FD = {"next": FD_STEP}
+
+
+def _open_files():
+    try:
+        return len(os.listdir("/proc/self/fd"))
+    except OSError:
+        return 0            # /proc 이 없는 기계
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    """시험 하나가 픽스처까지 다 치운 뒤 — 열린 파일이 문턱을 넘었으면 순환 gc 를 한 번 돈다. 거두고도 남은 만큼 문턱을 올린다."""
+    if _open_files() > _FD["next"]:
+        gc.collect()
+        _FD["next"] = _open_files() + FD_STEP
 
 
 @pytest.fixture(autouse=True)
@@ -1049,12 +1079,17 @@ def _isolate_name_index(monkeypatch):
     기억을 테스트마다 비운다. 격리 없이 색인기 회차(`sync_index()`)를 지나가는 테스트는 실 `~/Documents`·
     `~/Downloads` 를 걷고, 앞 테스트가 내건 색인이 다음 테스트의 `/search/stream` 에 실린다. 자리가 필요한 테스트는
     제 몸에서 다시 setattr 한다(이 autouse 보다 나중이라 이긴다)."""
+    import findlist
     import indexer
     import nameindex
     import namesrc
     monkeypatch.setattr(config, "SEARCH_PLACES", {})
     monkeypatch.setattr(nameindex, "_CURRENT", None)
     monkeypatch.setattr(indexer, "_NAMES", namesrc.Memo())
+    monkeypatch.setattr(findlist, "_TABLE", None)              # 화면 목록 표도(이슈 #20485 6-1)
+    monkeypatch.setattr(findlist, "_MARKED", 0)
+    monkeypatch.setattr(findlist, "_BUILT", 0)
+    monkeypatch.setattr(indexer, "_LISTS", {})
     monkeypatch.setattr(indexer, "GC_FREEZE", False)           # 시험 프로세스는 얼리지 않는다(`indexer._gc_park`)
     monkeypatch.setattr(indexer, "_GC_FULL_AT", None)
 
@@ -1419,6 +1454,14 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_pc_sampler", lambda: started.append("pc-sampler"))
     # 줄 선 답 초안 띄우기(이슈 #20494 판 3) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 줄 선 행을 30초마다 집어 run_job 을 돌린다.
     monkeypatch.setattr(console, "_ask_draft", lambda: started.append("ask-draft"))
+    # 보낼 마크 묶음(이슈 #20442) — 진짜 스레드가 남으면 뒤 시험과 `markbatch._WAKE`·`tick` 을 함께 써, 그 고리를 재는 시험이 깨우기를 빼앗겨 진다(이슈 #20552).
+    monkeypatch.setattr(console, "_mark_batch", lambda: started.append("mark-batch"))
+    # 팀 포털 마크 가져오기(이슈 #20442) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 읽고, 담당자 콘솔로 꾸민 시험에서는 팀 서버를 부른다.
+    monkeypatch.setattr(console, "_team_marks", lambda: started.append("team-marks"))
+    # 낮춘 이슈 지키기(이슈 #20268) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에 적힌 이슈를 따라 이 기계의 진짜 프로세스를 낮은 칸으로 옮긴다.
+    monkeypatch.setattr(console, "_issue_low", lambda: started.append("issue-low"))
+    # 사외 길 나가는 연결(이슈 #2294 판 F) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 스위치를 읽고, 켜져 있으면 중계에 잇는다.
+    monkeypatch.setattr(console, "_relay_client", lambda srv: started.append("relay-client"))
     # 미리 짓기(이슈 #20060 판 3) — 진짜로 부르면 관리 스레드가 짓기 프로세스(파이썬 하나, 콘솔 모듈을 싣는다)를 띄운다.
     monkeypatch.setattr(console, "_prebuild_start", lambda: started.append("prebuild"))
     # 메뉴 숫자(이슈 #20115) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 5초마다 센다.
@@ -1443,7 +1486,7 @@ def _menu_caches(monkeypatch):
     재야 하고, 캐시가 새는 길(기동, `mymenu.save`·`warm` 직접 호출)은 이 되돌림이 다 덮는다. 숨긴 화면(`NAV`·`SUBNAV`·
     `HIDDEN`)은 되돌리지 않는다 — `[menu] hide` 를 싣는 시험이 스스로 되돌린다(`tests/test_site_menu.py`)."""
     import ui
-    for name in ("_MINE", "_HOME", "MANIFEST", "MANIFEST_URL"):
+    for name in ("_MINE", "_HOME", "_NAMES", "_TABS", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
     # 내 링크(이슈 #20434) — 목록은 제자리에서 바뀌므로 사본을 물린다. 콘솔을 먼저 싣는다(플러그인 링크가 사본에만 들어가지 않게)
     import console  # noqa: F401

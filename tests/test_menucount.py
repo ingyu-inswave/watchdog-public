@@ -1469,14 +1469,24 @@ def test_route_is_json_no_store_and_never_logged(conn, tmp_path, monkeypatch):
         console.MENU.tick()
         got = json.loads(_raw(c, mc.PATH)[2])
         assert list(got) == ["at", "n", "b", "by", "bby", "halt", "s", "nm"]                                          # 행은 나가지 않는다
-        assert got["n"] == {mc.ISSUES: 1, mc.DECISIONS: 1, mc.MERGE: 0, mc.FIELD: 0}
+        assert got["n"] == {mc.ISSUES: 1, mc.DECISIONS: 1, mc.MERGE: 0, mc.TALK: 0, mc.FIELD: 0}
         assert got["b"] == {}                                                                                       # 문제가 없으면 빈 칸
-        assert got["by"] == {mc.ISSUES: {"": 1}, mc.DECISIONS: {"": 1}, mc.MERGE: {}, mc.FIELD: {}}
+        assert got["by"] == {mc.ISSUES: {"": 1}, mc.DECISIONS: {"": 1}, mc.MERGE: {}, mc.TALK: {}, mc.FIELD: {}}
         assert not log.exists() or mc.PATH not in log.read_text(encoding="utf-8")
         _raw(c, "/fresh")
         log_lines(str(log), 1)                      # 줄은 응답 뒤에 선다(이슈 #20143)
     assert "/fresh" in log.read_text(encoding="utf-8")               # 기록 자리는 살아 있다
     assert console.MENU._asked_at is not None
+
+
+def test_console_counter_wires_the_talk_count(conn, monkeypatch):
+    """「대화」 칸(이슈 #20544 판단 14) — 콘솔 손잡이가 `talk_count` 를 꽂는다. 수는 「나를 기다림」 행 수이고 범위별로 나뉘며, 새 답은 수에 안 들고 `fresh` 로만 선다."""
+    monkeypatch.setattr(console, "_menu_db", lambda fn: fn(conn))
+    monkeypatch.setattr(mc, "talk_count", lambda c: mc.Tally(2, by={"aa": 1, "none": 1}, fresh=["aa"]))
+    c = console.menu_counter()
+    assert c._count(mc.TALK)
+    got = c.reply()
+    assert got["n"][mc.TALK] == 2 and got["by"][mc.TALK] == {"aa": 1, "none": 1} and got["fresh"] == {mc.TALK: ["aa"]}
 
 
 def test_client_gone_leaves_no_line_either(monkeypatch, capsys):

@@ -260,15 +260,15 @@ def test_settings_page_places_both_cards(conn, monkeypatch, _no_wait):
     monkeypatch.setattr(showreg, "get", lambda *a: pytest.fail("그리면서 등록 표를 읽는다"))
     mylinks._write(conn, lambda rows: rows.extend([_row(1, show=KEY), _row(2, "이름 주소", "http://tower.lan:1/")]))
     page = settings_page.render_page("T")
-    chips = re.findall(r'<a href="#([^"]+)">', re.search(r'class="set-jump".*?</div>', page).group())
+    chips = re.findall(r'<a href="#([^"]+)" data-toc=', re.search(r'class="set-toc".*?</div>', page).group())
     assert chips[:2] == ["sec-menu", "sec-links"] and 'id="sec-skipped"' not in page
     assert page.index('id="sec-menu"') < page.index('id="sec-links"') < page.index('class="set-form"')
     assert ".lk-list{" in page and page.index(".lk-list{") < page.index('class="set"')
     _skips(monkeypatch, [("gitbench", "hung", "")])
     page = settings_page.render_page("T")
-    chips = re.findall(r'<a href="#([^"]+)">', re.search(r'class="set-jump".*?</div>', page).group())
+    chips = re.findall(r'<a href="#([^"]+)" data-toc=', re.search(r'class="set-toc".*?</div>', page).group())
     assert chips[:3] == ["sec-skipped", "sec-menu", "sec-links"]
-    assert page.index('class="set-jump"') < page.index('id="sec-skipped"') < page.index('id="sec-menu"')
+    assert page.index('class="set-toc"') < page.index('id="sec-skipped"') < page.index('id="sec-menu"')
 
 
 def test_read_failure_stays_in_its_own_card(monkeypatch):

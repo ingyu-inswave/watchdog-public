@@ -411,8 +411,8 @@ def test_help_overlay_contract():
     클래스 이름 keyhelp 는 라이브 하네스 셋(keys.mjs·walk-keys.mjs·keyboard-only.mjs)이 찾는다."""
     js = ui.KEYS_JS
     for needle in ("dialog", "keyhelp", "이 화면 단축키", "전체 목록과 글자 바꾸기 — 단축키 화면", "data-wd-help",
-                   "키나 하는 일로 거른다", "단축키 거르기", "hkclose", "filter_list", "expand_more",
-                   "이 화면에서 되는 키만 — 다른 화면의 키는 거르기 칸에 쳐서 찾는다", "에 맞는 키가 없다 — ", "전체 목록에서 찾기",
+                   "키·하는 일 필터", "단축키 필터", "hkclose", "filter_list", "expand_more",
+                   "이 화면에서 되는 키만 — 다른 화면의 키는 필터 칸에 쳐서 찾는다", "에 맞는 키가 없다 — ", "전체 목록에서 찾기",
                    "window._WDKEYS"):
         assert needle in js, needle
     assert "helpRows" not in js
@@ -426,7 +426,7 @@ def test_flow_js_contract_strings():
     """작업 흐름 화면 스크립트(이슈 #1082 태스크 7·8 → #20145) — 폰 판정, 조각 주소, 갱신 가드, 포커스 복원."""
     js = ui.FLOW_JS.based("/watchdog")                # 접두를 품은 판(개인 모드 글자는 `WDB +` 가 없다 — R28)
     for needle in ("matchMedia('(max-width:1179px) and (pointer:coarse)')", "WDB + '/issues/' + encodeURIComponent(id) + '/panel'",
-                   "frag(WDB + '/issues/flow' + fq())", "document.visibilityState !== 'visible'",
+                   "frag(WDB + '/issues/flow' + fq(q))", "document.visibilityState !== 'visible'",
                    "}, 30000);", "window._focusKeep.key(old)", "window._focusKeep.restore(node, fk)",
                    "window._focusKeep.save(r)", "details.rowmenu[open]", "<a data-wf-pri href=\"' + WDB + '/issues/'",
                    "[data-pane=list] details[open]", "node.matches('[data-pane=list]')",
@@ -886,7 +886,8 @@ def test_compose_markers_exactly_three():
             hits[os.path.basename(path)] = n
     # 넷째는 새 이슈 판의 글 칸(이슈 #2344 판 3 — 계획 「키보드 판단 51 표식」). 판이 닫혀 있으면 숨은 칸이라 `r` 이 안 간다
     # 다섯째는 규칙 화면 맡기기 폼의 글 칸(이슈 #20293 판 2, 시안 decisions.md 11절) — 판·시트가 열려야 보이는 칸이다
-    assert hits == {"flow_view.py": 1, "issues.py": 1, "talkview.py": 1, "newissue.py": 1, "rules_page.py": 1}, hits
+    # 여섯째는 대화(`/talk`, 이슈 #20544)의 새 대화 칸 첫 글 칸이다 — 새 대화 칸은 늘 보이는 칸이라 `r` 이 거기로 간다
+    assert hits == {"flow_view.py": 1, "issues.py": 1, "talkview.py": 1, "newissue.py": 1, "rules_page.py": 1, "plainpage.py": 1}, hits
     try:
         ui.set_hotkeys(hotkeys.factory(), True)
         for mode, html in _compose_renders():
@@ -1059,8 +1060,8 @@ def test_keys_page_has_filter_and_two_switches():
     body = _form_part(html)
     assert body.count("data-wd-filter") == 1
     # 공용 거르기 칸(이슈 #20007 판 3) — 안내 글 = 읽는 이름 「키·하는 일 거르기」, 센 것 「키」, 주소 q 를 채운다
-    assert 'aria-keyshortcuts="f"' in body and 'aria-label="키·하는 일 거르기"' in body
-    assert 'placeholder="키·하는 일 거르기"' in body and 'data-unit="키"' in body
+    assert 'aria-keyshortcuts="f"' in body and 'aria-label="키·하는 일 필터"' in body
+    assert 'placeholder="키·하는 일 필터"' in body and 'data-unit="키"' in body
     assert 'value="답"' in _form_part(keys_page.render_page("T", query={"q": ["답"]}))
     # 거르는 동안 접히는 카드 둘(켜고 끄기·고칠 수 있는 키)과 고정 키 카드 안 0건 줄
     assert body.count('<div class="card" data-wd-fhide>') == 2 and 'data-wd-fzero data-subj="키가"' in body
@@ -1078,13 +1079,13 @@ def test_keys_page_has_filter_and_two_switches():
 def test_keys_page_filter_kbd_only_when_on():
     """칸 안 <kbd>f</kbd> 는 단축키 켬일 때만(판단 28 — 끄면 칸 안 f 도 꺼진다)."""
     on = _form_part(keys_page.render_page("T"))
-    assert re.search(r"data-wd-filter[^>]*>.*?<kbd>f</kbd></div>", on)        # 칸 상자 끝(지우기 단추 뒤)
+    assert re.search(r'data-wd-filter[^>]*>.*?<kbd aria-hidden="true"[^>]*>f</kbd></div>', on)   # 칸 상자 끝(지우기 단추 뒤)
     ui.set_hotkeys(hotkeys.factory(), False)
     try:
         off = _form_part(keys_page.render_page("T"))
     finally:
         ui.set_hotkeys(hotkeys.factory(), True)
-    assert "<kbd>f</kbd>" not in off.split("data-wd-filter")[1].split("</div>")[0]
+    assert ">f</kbd>" not in off.split("data-wd-filter")[1].split("</div>")[0]
     # 읽는 이의 키 알림도 같은 조건이다 — 끄면 f 가 먹지 않는다(#2345 리뷰)
     assert 'aria-keyshortcuts="f"' in on and 'aria-keyshortcuts="f"' not in off
 
@@ -1300,3 +1301,19 @@ def test_batch_place_tab_strip_row():
     j = keytable.as_json()
     assert "html.bt-js:not(.bt-phone) [data-bt-tabs]" in j and "html.bt-phone [data-bt-sec]" in j
     assert "bt-phone" in ui.BATCH_JS
+
+
+def test_fixed_rows_carry_row_key_and_root_at():
+    """검색 창이 가리키는 키 줄(`keytable.row_keys`)이 줄마다 `data-kr` 로 서고, 주소 `at` 이 고정 키 카드 뿌리에 `data-kr-at` 로 선다
+    (이슈 #20485 6-1 판단 31·58 — 화면 스크립트가 바로 그 줄에 착지한다)."""
+    keys = keytable.row_keys()
+    html = keys_page.render_page("t")
+    assert html.count("<p data-kr=") == len(keys)
+    for k, _r, _fold in keys:
+        assert f'data-kr="{ui.esc(k)}"' in html, k
+    assert 'data-kr-at=""' in html
+    small = next(k for k, r, _f in keys if r.keys == ("-",) and r.d.startswith("글자 작게"))   # 「글자 작게」 줄의 열쇠
+    got = keys_page.render_page("t", query={"q": ["글자"], "at": [small]})
+    assert f'data-kr-at="{ui.esc(small)}"' in got
+    long = keys_page.render_page("t", query={"at": ["가" * 500]})
+    assert 'data-kr-at="' + "가" * 200 + '"' in long and "가" * 201 not in long

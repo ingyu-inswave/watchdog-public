@@ -10,6 +10,7 @@
 (`console._post_api_notify`) 알림이 무엇에 관한 것이었는지 사람이 떠올리게 하는 자리다. 알림은 이 카드 때문에
 실패하면 안 되므로 어떤 오류에도 빈 글을 낸다."""
 import datetime
+import html
 import json
 import re
 import threading
@@ -149,6 +150,7 @@ _ISSUE_BACK = "?back=/todos"
 _URL_IN_ESC_RE = re.compile(r"https?://(?:(?!&(?:quot|#x27|lt|gt);)[^\s<>\"'()「」。가-힣ㄱ-ㆎ])+")
 # 주소 밖 조각의 관제소 경로 후보와 `#이슈 번호` — 앞이 글자·`&`·`/` 면 후보가 아니다(상대 경로 한가운데, `&#x27;`)
 # 번호 뒤는 숫자만 아니면 된다 — `#2145에서` 처럼 조사가 붙어도 링크다(`\b` 는 한글 앞에서 끊기지 않는다)
+_TAG_RE = re.compile(r"<[^>]*>")
 _REF_RE = re.compile(r"(?<![\w&/])(?:(/[A-Za-z][A-Za-z0-9_\-./]*)|#(\d+)(?!\d))")
 
 
@@ -313,20 +315,33 @@ def hub_row(*, kind, key, lead, text_html, iid, wait, wait_title, main_html, sec
     if no_place:
         bits.append(f'<span class="td-npw" title="{ui.esc(no_place)}">주소 없음</span>')
     lead_html = f"<b>{ui.esc(lead)}</b> " if lead else ""
+    # 필터 칸(#20485 6-1, 판단 56) — 맞출 글은 사유 + 글(태그 뗀) + 이슈 번호, 번호는 앞자리로, 열쇠는 행 열쇠(착지 `at`)
+    plain = html.unescape(_TAG_RE.sub("", text_html or "")).strip()
+    attrs += ui.find_attrs(" ".join(x for x in (lead, plain, f"#{int(iid)}" if iid is not None else "") if x),
+                           (iid,), key)
     return rowpanel.row(key=key, icon="", icon_html=_kind_icon(kind), title_html=f"{lead_html}{text_html}",
                         tail_html=" · ".join(bits), acts_html=rowpanel.acts(sec_html + menu_html, main_html),
                         info_html=detail_html, cls="td-row", attrs=attrs)
 
 
-def _post(action, token, ids, label, ic, *, sec=False, main=False, sw="", form_cls="", tip=""):
-    """할 일 폼 하나 — `token`·`id`(여럿이면 여럿)·`back=todos`. sw: 밀기가 누를 폼 표식(`data-sw`)."""
+def _post(action, token, ids, label, ic, *, sec=False, main=False, sw="", form_cls="", tip="", bulk=""):
+    """할 일 폼 하나 — `token`·`id`(여럿이면 여럿)·`back=todos`. sw: 밀기가 누를 폼 표식(`data-sw`).
+    `bulk` 가 있으면 한 폼이 여러 행의 id 를 싣는 「모두 했다」다(이슈 #20485 I2) — `label` 안 `{n}` 이 필터가 숨긴 행을 뺀 수로 바뀌고
+    (`web/rowfind.js`), 각 id 는 그 행의 열쇠(`todo-<id>`)를 달아 숨은 행의 것은 제출에서 빠진다."""
     import flow
     sw_attr = f' data-sw="{sw}"' if sw else ""
     nav = " data-nav-main" if main else ""
+    if bulk:
+        ids_html = "".join(f'<input type="hidden" name="id" value="{int(t)}" data-wd-for="todo-{int(t)}">' for t in ids)
+        text = ui.esc(label).replace("{n}", f'<span data-wd-n>{len(ids)}</span>')
+        sw_attr += " data-wd-bulk"
+    else:
+        ids_html = "".join(ui.hidden("id", str(int(t))) for t in ids)
+        text = ui.esc(label)
     return (f'<form class="nw-f{form_cls}" action="{ui.base()}{action}" method="post"{sw_attr}>'
-            + ui.hidden("token", token) + "".join(ui.hidden("id", str(int(t))) for t in ids)
+            + ui.hidden("token", token) + ids_html
             + ui.hidden("back", flow.TODOS_BACK)
-            + f'<button type="submit" class="{_btn_cls(sec)}"{nav}{ui.tip(tip)}>{ui.icon(ic)} {ui.esc(label)}</button>'
+            + f'<button type="submit" class="{_btn_cls(sec)}"{nav}{ui.tip(tip)}>{ui.icon(ic)} {text}</button>'
               '</form>')
 
 
@@ -344,8 +359,8 @@ def _todo_row(token, r, now, group_ids, known_ids):
         sec = (f'<a class="{_btn_cls(True)}" href="{ui.base()}/issues/{int(iid)}/report/{int(r["report_id"])}"{rowpanel.GO}'
                f'{ui.tip("이 할 일이 나온 리포트를 연다")}>{ui.icon("description")} 리포트</a>')
     if len(group_ids) > 1 and group_ids[0] == tid:
-        sec += _post("/todos/done", token, group_ids, f"이 이슈 할 일 {len(group_ids)}건 모두 했다", "check",
-                     form_cls=" td-all", tip="이 이슈에 남은 할 일을 한꺼번에 끝낸다")
+        sec += _post("/todos/done", token, group_ids, "이 이슈 할 일 {n}건 모두 했다", "check",
+                     form_cls=" td-all", tip="이 이슈에 남은 할 일을 한꺼번에 끝낸다", bulk=True)
     if iid is None:
         issue_dd = "—"
     elif gone:
@@ -418,7 +433,7 @@ def _section(kind, n, desc, inner, foot="", lead=""):
     import todos_model
     name = ui.esc(todos_model.NAMES[kind])
     num = f'<span class="td-n num">{int(n)}</span>' if isinstance(n, int) else f'<span class="td-n">{ui.esc(n)}</span>'
-    return (f'<section class="td-sec" id="td-{kind}" data-kind="{kind}" aria-labelledby="td-h-{kind}">'
+    return (f'<section class="td-sec" id="td-{kind}" data-kind="{kind}" data-wd-fgroup aria-labelledby="td-h-{kind}">'
             f'<header class="td-gh">{_kind_icon(kind)}<h2 id="td-h-{kind}">{name}</h2>'
             f'{num}<p class="td-gd">{ui.esc(desc)}</p></header>{lead}'
             + (f'<div class="td-rows">{inner}</div>' if inner else "") + foot + "</section>")
@@ -516,7 +531,7 @@ def _folded_links(folded):
     return out
 
 
-def band_html(counts, folded):
+def band_html(counts, folded, find=""):
     """갈래 띠(판단 15·16·17) — `<div class="td-band" role="navigation">`. counts 는 갈래 → 수. 값이 None 이면 「세는 중」(세션 상태를 모름),
     `"failed"` 면 「못 읽음」, 키가 없으면 아직 안 온 갈래라 한 덩어리 「불러오는 중」(`data-pending`). 남은 갈래 칩
     (`href="#td-<갈래>"`)을 `todos_model.KINDS` 순으로 먼저, 0건 갈래는 「0건 …」 한 덩어리, 끝에 접어 둠 링크
@@ -561,7 +576,7 @@ def band_html(counts, folded):
     meta = json.dumps([[k, todos_model.NAMES[k], _KIND_ICON[k]] for k in todos_model.KINDS], ensure_ascii=False)
     base = json.dumps(counts, ensure_ascii=False)
     return (f'<div class="td-band" role="navigation" aria-label="갈래" data-k=\'{ui.esc(meta)}\''
-            f' data-base=\'{ui.esc(base)}\'><ul>{h}</ul></div>')
+            f' data-base=\'{ui.esc(base)}\'><ul>{h}</ul>{find}</div>')
 
 
 def _empty_block(folded):
@@ -584,7 +599,7 @@ def _frag(part, wait):
     return f'<div class="td-fw frag-wait" data-frag="{ui.esc(src)}"><p class="td-wait">{_SPIN}{ui.esc(wait)}</p></div>'
 
 
-def render_page(token, now=None):
+def render_page(token, now=None, q=""):
     """`/todos` 골격 — 갈래 띠 → 조각 위 자리 → 리포트 할 일 묶음(끝낸 할 일 접이 포함) → 조각 아래 자리 → 내 차례 이슈
     묶음. 골격 묶음 하나가 예외를 내면 그 묶음 자리에만 경고가 서고 나머지는 선다."""
     import todos_model
@@ -608,18 +623,18 @@ def render_page(token, now=None):
             mine_html, counts["mine"] = _failed_section("mine", e), _FAILED
     finally:
         conn.close()
-    body = (f'<style>{ui.TODOS_CSS}</style><div class="td">'
+    body = (f'<style>{ui.TODOS_CSS}</style><div class="td" data-wd-rows>'
             f'<p class="td-at">{now.strftime("%H:%M")} 기준 · <a href="{ui.base()}/todos">새로 읽기</a></p>'
-            + band_html(counts, folded)
+            + band_html(counts, folded, find=ui.row_find_bar("사유·이슈 번호·제목", "할 일", q=q))
             + _empty_block(folded)
             + _frag("top", "답 기다림·머지 실패·멈춤·계정 불러오는 중…")
             + todo_html
             + _frag("rep", "안 본 리포트 불러오는 중…")
-            + mine_html + "</div>")
+            + mine_html + ui.filter_zero("할 일이", q) + "</div>")
     # 손짓·유예 — 밀기 엔진이 먼저(쓰는 쪽이 읽자마자 `esqSwipe` 를 쓴다), 행 ⋯ 메뉴 닫기는 rowmenu.js
-    scripts = (f"<script>{ui.ROWMENU_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
+    scripts = (ui.ROWFIND_SCRIPTS + f"<script>{ui.ROWMENU_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
                f"<script>{ui.TODOS_JS}</script>")
-    return ui.page("할 일", body + scripts, active="/todos", fresh="perms")
+    return ui.page("할 일", body + scripts, active="/todos", fresh="perms", acts=(ui.FIND_ACT,))
 
 
 # ── 조각 `GET /todos/next?part=top|rep`(이슈 #2145) — 다섯 갈래(답 기다림·머지 실패·멈춤·계정·안 본 리포트)와 머지 큐

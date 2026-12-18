@@ -223,3 +223,23 @@ def test_signal_subs_counts_all_and_takes_the_most_recent_writer(tmp_path):
     with open(a2, "a") as f:
         f.write(td.lines([dict(td.tool_result("s1", ts=T(9)), isSidechain=True)]))
     assert transcript.signal([], transcript.subagents(str(main)))["subs"]["tool"] is None
+
+
+def test_a_note_that_only_goes_on_record_changes_nothing():
+    """subagent 를 쓴 턴 뒤 CLI 가 적기만 하는 두 행(`queueTranscriptOnly`, 이슈 #20544)은 세션이 한 일이 아니다 — 턴을 열지 않고, 물음과 마친
+    때와 「끊긴 턴」 줄을 바꾸지 않는다. 답하는 알림은 앞처럼 턴을 연다."""
+    import talkview
+    done = [td.turn_user("일", "p1", ts=T(0)), td.answer("답이다.", ts=T(1)), td.turn_end(ts=T(2), uuid="e1")]
+    rows = [*done, *td.recorded_note("n1", T(3))]
+    assert transcript.turns(rows) == transcript.turns(done) and transcript.items(rows) == transcript.items(done)
+    assert transcript._ends_with_say(rows)
+    line = transcript.now_line(rows, reg=IDLE)
+    assert (line["kind"], line["at"]) == ("idle", transcript._ms(T(2)))
+    assert transcript.now_line(rows, reg=IDLE, ask_state="blocked")["kind"] == "ask"
+    assert transcript.signal(rows, [])["ended"] == transcript._ms(T(2))
+    for reg in (IDLE, {}):
+        assert talkview.plain_rest({"rows": rows, "nl": transcript.now_line(rows, reg=reg)}) == "done"
+    opened = [*done, td.note_turn("n2", T(3))]
+    assert [t["key"] for t in transcript.turns(opened)] == ["p1", "n2"] and not transcript.turns(opened)[-1]["end"]
+    assert transcript.now_line(opened, reg=BUSY)["turn_t0"] == transcript._ms(T(3))
+    assert talkview.plain_rest({"rows": opened, "nl": transcript.now_line(opened, reg={})}) == "stop"      # 답하다 죽었다

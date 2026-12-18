@@ -33,10 +33,10 @@ def _tags(row):
 
 
 def _takes(conn, iid, n, *, outside=False):
-    """#n 이 #iid 의 일을 받은 이슈일 수 있나 — 있는 다른 이슈이고 조각이 아니다. 판 밖 후속은 그 일의 잔여가 아니라 뺀다
+    """#n 이 #iid 의 일을 받은 이슈일 수 있나 — 있는 다른 이슈이고 조각·일반 대화가 아니다. 판 밖 후속은 그 일의 잔여가 아니라 뺀다
     (`outside` 면 안 뺀다 — 사람이 `--to` 로 밝힌 것)."""
     row = tracker.get(conn, n) if n != iid else None
-    return row is not None and row["kind"] != "idea" and (outside or tracker.OUTSIDE_TAG not in _tags(row))
+    return row is not None and row["kind"] not in tracker.HIDDEN_KINDS and (outside or tracker.OUTSIDE_TAG not in _tags(row))
 
 
 def handed(row):

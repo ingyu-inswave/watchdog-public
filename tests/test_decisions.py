@@ -2954,3 +2954,47 @@ def test_default_clause_without_separator_still_falls_back():
     """구분자 뒤 꼴이 없으면 옛 넓은 규칙으로 간다 — 라이브 1152.1 꼴(`셋의 기본값(답 없으면):`)이 메모를 잃지 않는다."""
     d = tracker.parse_decision("[결정 필요] 묶음 — 1) 가 2) 나 · 열린 결정 셋의 기본값(답 없으면): 둘 다 그대로")
     assert d["default_note"] == "둘 다 그대로"
+
+
+def test_decisions_has_row_find_bar_and_row_attrs(conn):
+    """필터 칸(#20485 6-1, 판단 56) — 칩 줄 끝 칸, 칩 `data-keepq`, 목록 뿌리, 행 속성, 보기마다 같은 칸."""
+    import decisions as dmod
+    import re as _re
+    iid = _issue(conn, "결정 이슈 <i>")
+    did = tracker.add_decision(conn, iid, title="첫 질문", body="b", options=["가", "나"], default_opt=1)
+    tracker.add_decision(conn, iid, title="둘째 질문", body="b", options=["다", "라"])
+    html = dmod.render_page("tok", {"q": ["첫"]})
+    chips = html[html.index('<div class="chips" data-dl-tools>'):html.index('<div data-wd-rows>')]
+    assert 'placeholder="이슈 번호·물음 필터"' in chips and 'data-unit="결정"' in chips and 'value="첫"' in chips
+    assert chips.count("data-keepq") == len(dmod._FILTERS) and 'data-fk="find"' in html
+    assert 'data-wd-total-all="1"' in chips
+    m = _re.search(r'<a class="row dl-row"[^>]*data-title="([^"]*)" data-ids="(\d+)" data-at="(\d+)"', html)
+    assert m and m.group(1) == f"첫 질문 #{iid} 결정 이슈 &lt;i&gt;"
+    assert m.group(2) == str(iid) and m.group(3) == str(did)
+    assert html.index('<div data-wd-rows>') < html.index("dl-row") < html.index("data-wd-fzero")
+    for f in ("all", "expired", "revert"):
+        h = dmod.render_page("tok", {"f": [f]})
+        assert 'data-wd-fbox' in h and '<div data-wd-rows>' in h
+    # 기록 보기는 이슈 묶음 카드 하나가 한 건이다
+    allh = dmod.render_page("tok", {"f": ["all"]})
+    c = _re.search(r'<div class="card dz" data-iid="%d" data-title="([^"]*)" data-ids="%d" data-at="g%d"' % (iid, iid, iid), allh)
+    assert c and c.group(1).startswith(f"#{iid} 결정 이슈 &lt;i&gt;") and "첫 질문" in c.group(1) and "둘째 질문" in c.group(1)
+
+
+def test_decisions_zero_line_stays_hidden_when_opened_with_q(conn):
+    """서버는 q 로 거르지 않는다 — `?q=` 로 열어도 0건 줄은 숨은 채다(스크립트가 거른 뒤에 편다)."""
+    import decisions as dmod
+    iid = _issue(conn, "결정 이슈")
+    tracker.add_decision(conn, iid, title="첫 질문", body="b", options=["가", "나"], default_opt=1)
+    h = dmod.render_page("tok", {"q": ["없는글"]})
+    z = h[h.index("data-wd-fzero"):][:200]
+    assert " hidden>" in z and "에 맞는" not in z and 'value="없는글"' in h
+
+
+def test_decisions_revert_row_has_find_attrs(conn):
+    import decisions as dmod
+    iid = _issue(conn, "되돌림 이슈")
+    did = tracker.add_decision(conn, iid, title="자동 질문", body="b", options=["가", "나"], default_opt=1)
+    tracker.answer_decision(conn, did, answer="1) 가", answer_opt=1, by="default-auto")
+    h = dmod.render_page("tok", {"f": ["revert"]})
+    assert f'data-ids="{iid}" data-at="{did}"' in h and "자동 질문" in h.split('data-title="')[1].split('"')[0]

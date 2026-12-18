@@ -1,7 +1,7 @@
 """이슈 목록의 「요건」 거르기 칩·요건 행 알약·빈 목록(이슈 #1556, Task 14 2부).
 
 모양의 계약은 승인된 시안 r2(`specs/2026-11-08-requirement-card-mockups/decisions.md`) 19·20·21·43·44·45번이다.
-화면 이름은 사용자가 정한 그대로 — 칩 「요건」(옛 「요건만」 아님), 끄는 링크 「요건 거르기 끄기」."""
+화면 이름은 사용자가 정한 그대로 — 칩 「요건」(옛 「요건만」 아님), 끄는 링크 「요건 필터 끄기」."""
 import html as _html
 import re
 from urllib.parse import parse_qs, urlparse
@@ -210,13 +210,13 @@ def test_empty_req_list_says_how_to_make_one(conn):
     card = _empty(issues.render_issues_page(TOK, req_only=True))
     assert card.startswith("요건이 아직 없다</p>")
     assert "「요건으로 지정」" in card and "<code>issue-new --req new</code>" in card
-    assert '<a href="/issues?view=list">요건 거르기 끄기</a>' in card
+    assert '<a href="/issues?view=list">요건 필터 끄기</a>' in card
     assert "검색어 지우기" not in card and "요건만" not in card
 
 
 def test_empty_req_list_off_link_keeps_other_filters(conn):
     card = _empty(issues.render_issues_page(TOK, state="hold", req_only=True))
-    assert '<a href="/issues?state=hold">요건 거르기 끄기</a>' in card
+    assert '<a href="/issues?state=hold">요건 필터 끄기</a>' in card
 
 
 def test_empty_req_list_with_other_filter_does_not_say_none_yet(conn):

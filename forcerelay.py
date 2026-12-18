@@ -50,6 +50,7 @@ DECISIONS_MAX = 10                         # 열린 결정 제목
 LOG_LINES = issues.PROMPT_LOG_MAX          # 이슈 기록 마지막 줄
 LAST_TEXTS = 12                            # 옛 세션 마지막 사람·세션 글
 TEXT_EACH = 600                            # 글마다 상한
+HELD_TEXTS = "없음 — 대화 때의 글은 팀 기록에 싣지 않는다. 필요하면 아래 「더 읽기」의 옛 대화 기록을 읽어라"
 FIRST_SOON = "사람의 첫 글이 곧 온다 — 인계문 다음 글로 받는다."
 GIT_TIMEOUT_S = 5
 ROLE_NAME = {"user": "사람", "assistant": "세션"}
@@ -70,9 +71,14 @@ def _items(rows, each=TEXT_EACH):
     return out
 
 
-def last_texts(rows, n=LAST_TEXTS, each=TEXT_EACH):
-    """옛 세션 주 전사의 마지막 사람·세션 text 블록 `n` 개 — [(role, text[:each])], 오래된 것부터."""
-    return [(role, text) for role, text, _ts in _items(rows, each)[-n:]] if n > 0 else []
+def last_texts(rows, n=LAST_TEXTS, each=TEXT_EACH, since=None):
+    """옛 세션 주 전사의 마지막 사람·세션 text 블록 `n` 개 — [(role, text[:each])], 오래된 것부터. `since`(`plainchat.team_since`)가
+    있으면 그 시각보다 뒤의 글만이고, 시각을 모르는 글은 뺀다(대화 때의 글이 팀 기록으로 가지 않게)."""
+    items = _items(rows, each)
+    if since is not None:
+        import plainchat    # 함수 안 — plainchat 이 issues 를 부르고 이 모듈이 issues 를 싣는다
+        items = [i for i in items if plainchat.after_ts(i[2], since)]
+    return [(role, text) for role, text, _ts in items[-n:]] if n > 0 else []
 
 
 # ── 모으기 ────────────────────────────────────────────────────────────────
@@ -158,6 +164,8 @@ def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.pat
         hand = ""
     path = (path_for(sid) or "") if sid else ""
     rows = tail(path) if path else []
+    import plainchat    # 함수 안 — 위 `last_texts` 와 같은 까닭
+    since = plainchat.team_since(conn, iid)     # 대화였던 팀 번호면 바꾼 뒤의 글만 — 이 인계문은 팀 기록으로 간다
     return {
         "iid": int(iid), "n": _round_n(conn, iid, old), "sid8": sid[:8] or old.get("bg") or "",
         "busy": bool(old.get("busy")),
@@ -166,7 +174,7 @@ def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.pat
         "dirty": [ln for ln in _ask(git, cwd, ["status", "--porcelain"]).splitlines() if ln.strip()],
         "decisions": _decision_titles(conn, iid),
         "logs": _log_lines(conn, iid, cur["id"] if cur else None),
-        "texts": last_texts(rows), "transcript": path,
+        "texts": last_texts(rows, since=since), "texts_held": since is not None, "transcript": path,
         "more": "{wd_bin}/session-tail " + sid + " --n 40",
     }
 
@@ -230,7 +238,7 @@ def _sections(f, first_msg, cut):
     if len(texts) > len(shown):
         body.append(f"(오래된 {len(texts) - len(shown)}개는 자리가 모자라 뺐다 — 아래 「더 읽기」 명령으로 읽는다)")
     body += [f"[{ROLE_NAME.get(role, role)}]\n{p(text[:TEXT_EACH])}" for role, text in shown]
-    s["texts"] = f"## {n}회차 마지막 글\n" + ("\n\n".join(body) if texts else "없음")
+    s["texts"] = f"## {n}회차 마지막 글\n" + ("\n\n".join(body) if texts else (HELD_TEXTS if f.get("texts_held") else "없음"))
 
     s["more"] = ("## 더 읽기\n"
                  f"옛 대화 기록: {f.get('transcript') or '없음'}\n"

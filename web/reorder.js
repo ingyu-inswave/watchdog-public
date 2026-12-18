@@ -103,6 +103,9 @@
     if(drag||e.button||e.isPrimary===false)return;
     var h=e.target.closest('.drag-h');
     if(!h)return;
+    /* 필터가 걸린 동안(`data-wd-filtering` — web/rowfind.js)은 끌지 않는다 — 숨은 행은 좌표가 0 이라 지나쳐져 놓은 자리가 보이는 다음 행 앞이
+       아니라 숨은 행들 뒤가 된다(이슈 #20485). 손잡이는 흐리게 서 있고(shell.css) 누르면 이유를 읽어 준다. 글을 지우면 되돌아온다 */
+    if(list.closest&&list.closest('[data-wd-filtering]')){say('필터를 지우면 끌 수 있다');return;}
     drag=h.closest('.row');
     if(!drag)return;
     before=order();beforeb=bucket(drag);beforeprev=drag.previousElementSibling;

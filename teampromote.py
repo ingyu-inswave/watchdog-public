@@ -120,12 +120,22 @@ def _own(conn, fields, row=None):
         fields["assignee"] = keeper or teamsync.login(conn) or ""
 
 
+def _hold_talk(conn, iid):
+    """대화였던 이슈(이슈 #20544)의 제목이나 본문이 아직 대화 글이면 `TeamPromoteBroken` — 팀에 한 번 올라가면 내려오지 않는다. 칸을
+    서버로 보내는 자리(`_create_body`·`_promote`·`_send_edits_since`)마다 부른다. 사람에게 까닭을 먼저 말하는 것은 `refusal` 이다."""
+    import plainchat   # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
+    why = plainchat.team_refusal(conn, iid)
+    if why:
+        raise TeamPromoteBroken(why, "local")
+
+
 def _create_body(conn, iid, *, op_id, promoted_from=None):
     """`POST /issues` 의 본문 글 — 그 이슈의 지금 칸, 팀 프로젝트 키(`teamsync.create_body`), 출처 `sync`. 사람 확인
     올리기와 조각 올리기는 `promoted_from`(옛 번호)을 싣는다 — 못 닿아 만든 팀 이슈의 자동 올리기는 적어 둔 본문을 그대로
     다시 보내므로 이 함수를 부르지 않는다(계획 8절 갈림 ⑥). 본문은 얼려 두고 같은 바이트로 다시 보낸다.
     `promoted_from` 이 있으면 빈 담당은 올린 사람(`teamsync.login`)이다(이슈 #20080 spec 5.3-2 — 담당이 비면 새 번호에서
-    결정 답 재개와 발사 문턱이 막힌다)."""
+    결정 답 재개와 발사 문턱이 막힌다). 대화였던 이슈는 `_hold_talk` 를 먼저 지난다."""
+    _hold_talk(conn, iid)
     row = tracker.get(conn, iid)
     pids = [r[0] for r in conn.execute("SELECT project_id FROM issue_project WHERE issue_id=? ORDER BY rowid",
                                        (iid,))]
@@ -212,6 +222,7 @@ def _send_edits_since(conn, iid, new_id):
     diff = {f: v for f, v in now.items() if _norm(f, sent.get(f)) != v}
     if not diff:
         return
+    _hold_talk(conn, iid)
     # op_id 에 고칠 본문의 지문을 붙인다 — 같은 본문의 다시 보내기는 서버가 `replayed` 로 받고, 끊긴 사이 옛 이슈가 또
     # 바뀌어 본문이 달라지면 새 쓰기다(고정 op_id 면 409 `op_conflict` 로 영영 막힌다).
     probe = teampush.build_request(conn, "issue", {"issue_id": new_id, "fields": diff}, op_id="")
@@ -233,18 +244,22 @@ def _rows(conn, sql, *args):
 
 def _children(conn, iid):
     """보낼 기록 `[(표, 행들)]` — 로그 → 결정 → 리포트 → 첨부 → 할 일(「했다」만) → 팀 레포 커밋, 표 안은 `id` 차례.
-    「팀 조건이 됐다」 로그는 그 개인 이슈의 안내라 보내지 않고, 개인 레포의 커밋은 「남길 커밋」이라 보내지 않는다."""
+    「팀 조건이 됐다」 로그는 그 개인 이슈의 안내라 보내지 않고, 개인 레포의 커밋은 「남길 커밋」이라 보내지 않는다.
+    대화였던 이슈(이슈 #20544)는 이슈로 바꾼 뒤의 기록만이다(`plainchat.team_kept`) — 보내기·늦은 기록 다시 훑기·미리 보기가 모두 여기를
+    지난다."""
+    import plainchat   # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     logs = [r for r in _rows(conn, "SELECT * FROM issue_log WHERE issue_id=? ORDER BY id", iid)
             if r["text"] != teamsync.GAINED_LOG]
     commits = [r for r in _rows(conn, "SELECT * FROM issue_commit WHERE issue_id=? ORDER BY id", iid)
                if teampush._team_commit(conn, {"row_id": r["id"]})]
-    return [("log", logs),
+    kids = [("log", logs),
             ("decision", _rows(conn, "SELECT * FROM issue_decision WHERE issue_id=? ORDER BY id", iid)),
             ("report", _rows(conn, "SELECT * FROM issue_report WHERE issue_id=? ORDER BY id", iid)),
             ("file", _rows(conn, "SELECT * FROM issue_file WHERE issue_id=? ORDER BY id", iid)),
             ("todo", _rows(conn, "SELECT * FROM human_todo WHERE issue_id=? AND done_at IS NOT NULL ORDER BY id",
                            iid)),
             ("commit", commits)]
+    return plainchat.team_kept(conn, iid, kids)
 
 
 def _mapped(conn, kind, old_id):
@@ -501,6 +516,13 @@ def _promote(conn, iid, *, first, pending_only):
         op, body = pend["op_id"], pend["body"]
         with conn:
             conn.execute("UPDATE team_pending SET state='promoting', error='' WHERE issue_id=?", (iid,))
+    try:
+        _hold_talk(conn, iid)                            # 줄이 선 뒤 한 번 더 — 이제 대화로 되돌리기가 막힌다(`plainchat.unpromote`)
+    except TeamPromoteBroken:
+        if pend is None:
+            with conn:
+                conn.execute("DELETE FROM team_pending WHERE issue_id=? AND new_id IS NULL", (iid,))
+        raise
     new_id = pend["new_id"] if pend is not None and pend["new_id"] else _send_create(conn, iid, op, body)
     _send_edits_since(conn, iid, new_id)                 # 만들기 본문 뒤로 바뀐 칸(Review Focus 4)
     for table, rows in _children(conn, iid):             # 로그 → 결정(+답·상태) → 리포트 → 첨부 → 할 일 → 팀 레포 커밋
@@ -767,9 +789,18 @@ def _unfit(conn, iid):
         return "팀에 합류하지 않았다"
     if teamrange.is_team_id(conn, "issue", iid):
         return "이미 팀 이슈다"
+    row = tracker.get(conn, iid)
+    if row is not None and tracker.is_chat(row):
+        return _talk_why(conn, iid)
     if not teamsync.judge_issue(conn, iid):
         return "팀 조건(팀 레포 태그·팀 프로젝트)이 없다"
     return ""
+
+
+def _talk_why(conn, iid):
+    """대화였던 이슈를 아직 올릴 수 없는 까닭(`plainchat.team_refusal`) — 카드는 그대로 내고(`offer`) 누르거나 부르면 말한다."""
+    import plainchat   # 함수 안 — `_children` 과 같은 까닭
+    return plainchat.team_refusal(conn, iid)
 
 
 def offer(conn, iid):
@@ -791,7 +822,7 @@ def refusal(conn, iid, *, confirmed, src, registry_rows):
     kind, _detail, session = (tuple(src or ()) + ("", "", ""))[:3]
     if session or kind == "session":
         return "세션은 올리지 못한다 — 사람이 확인한다"
-    return ""
+    return _talk_why(conn, iid)
 
 
 def _data_images(iid, rid):
@@ -838,7 +869,11 @@ def preview(conn, iid, *, rules=None, customers=None):
             "report_data_images": sum(_data_images(iid, r["id"]) for r in kids["report"]),
             "files": len(kids["file"]), "file_bytes": sum(int(r["bytes"] or 0) for r in kids["file"]),
             "commits_send": len(kids["commit"]), "commits_keep": every - len(kids["commit"]),
-            "hits": migrate.scan_issue(conn, row, rules) if row else []}
+            "hits": migrate.scan_issue(conn, row, rules, only=_sent_ids(kids)) if row else []}
+
+
+def _sent_ids(kids):
+    return {t: {r["id"] for r in kids[t]} for t in ("log", "decision", "file")}
 
 
 # ── 세션이 올리는 올리기 결정(이슈 #20080 spec 5.2) ───────────────────
@@ -897,7 +932,7 @@ def ask_refusal(conn, iid):
     addr = _open_ask(conn, iid)
     if addr:
         return f"올리기 결정 {addr} 가 답을 기다린다"
-    return ""
+    return _talk_why(conn, iid)
 
 
 # ── 묻지 않고 올리기(이슈 #20092) ─────────────────────────────────────
@@ -968,9 +1003,9 @@ def secret_count(conn, iid, *, rules=None):
     이 검사가 사람 눈을 대신한다(이슈 #20092 리뷰)."""
     rules = _secret_rules() if rules is None else rules
     row = tracker.get(conn, iid)
-    n = len(migrate.scan_issue(conn, row, rules)) if row else 0
-    whole = True
     kids = dict(_children(conn, iid))
+    n = len(migrate.scan_issue(conn, row, rules, only=_sent_ids(kids))) if row else 0
+    whole = True
     for r in kids["report"]:
         k, ok = _blob_hits(issue_report.path_for(iid, r["id"]), rules)
         n, whole = n + k, whole and ok

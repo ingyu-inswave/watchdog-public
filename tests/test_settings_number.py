@@ -105,7 +105,7 @@ def test_in_range_value_outside_the_old_choices_is_saved():
     assert 45 not in defaults.STEWARD_CAP_CHOICES and 7 not in defaults.DISPOSE_DAILY_CAP_CHOICES
     code, _b, loc = settings_page.handle_save(_f(token="T", _form="settings", _changed="steward_daily_cap,dispose_daily_cap",
                                                  steward_daily_cap="45", dispose_daily_cap=" 007 "))
-    assert (code, loc) == (200, "/settings")
+    assert code == 200 and re.fullmatch(r"/settings\?done=\d+", loc), loc          # 전체 폼은 쓴 칸 수를 잇는다(#20485)
     assert (_get("steward.daily_cap"), _get("dispose.daily_cap")) == (45, 7)
     conn = tracker.connect()
     try:
@@ -163,7 +163,7 @@ def test_not_a_number_and_empty_say_why():
 def test_full_form_without_script_keeps_an_emptied_number_as_before():
     """스크립트 없는 전체 폼에서 비운 칸은 폼에서 사라진다 — 종전처럼 옛 값을 두고 돌려보내지 않는다."""
     code, _b, loc = settings_page.handle_save(_f(token="T", _form="settings", launch_model="opus"))
-    assert (code, loc) == (200, "/settings")
+    assert code == 200 and re.fullmatch(r"/settings\?done=\d+", loc), loc          # 전체 폼은 쓴 칸 수를 잇는다(#20485)
 
 
 def test_bad_query_ignores_names_that_are_not_number_fields():
@@ -223,7 +223,7 @@ def _js(expr):
 
 def test_js_refused_field_counts_as_changed_against_the_saved_value():
     got = _js("[page('30'), page(null)]")
-    assert got[0] == {"value": "500", "base": "30", "head": "바뀐 항목 1", "was": "바뀜 — 전 값 30건",
+    assert got[0] == {"value": "500", "base": "30", "head": "저장 전 1건", "was": "저장 전 — 전 값 30건",
                       "item": "하루 상한 30건에서 500건으로", "sent": "cap"}
     # 거절이 아닌 칸(data-base 없음)은 그대로다
-    assert got[1]["value"] == "500" and got[1]["head"] == "바뀐 항목 없음" and got[1]["sent"] == ","
+    assert got[1]["value"] == "500" and got[1]["head"] == "저장 전 없음" and got[1]["sent"] == ","

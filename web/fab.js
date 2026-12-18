@@ -34,6 +34,13 @@ b.addEventListener('click',function(e){
   function back(){backing=true;try{history.back();}catch(e){backing=false;}}
   function seen(){try{return !!localStorage.getItem(HINT);}catch(e){return true;}}
   function hint(on){var h=box.querySelector('.fabhint');if(h)h.hidden=!on;}
+  /* 대신 누르기 — 대상이 입력 칸(필터 칸 `data-pact="find"`, 이슈 #20485 6-1)이면 누르지 않고 초점을 주고 그 자리로 굴린다(web/landing.js) */
+  function fire(x){
+    if(x.tagName!=='INPUT'){x.click();return;}
+    try{x.focus({preventScroll:true});}catch(e){x.focus();}
+    if(window.wdLand){var r=x.getBoundingClientRect();window.wdLand.scrollTo((window.scrollY||0)+r.top-((window.innerHeight||0)-r.height)/2);}
+    else x.scrollIntoView({block:'center'});
+  }
   function clearHov(){[].forEach.call(box.querySelectorAll('.hov'),function(x){x.classList.remove('hov');});}
   try{stale=!!st();}catch(e){}           /* 다른 화면에서 뒤로 와 앉은 칸이 우리 칸이면 다음 뒤로 가기가 마저 걷는다 */
   function opened(){
@@ -54,7 +61,7 @@ b.addEventListener('click',function(e){
   window.addEventListener('popstate',function(){
     /* 누름은 다음 틱에 — 이 popstate 안에서 누르면 같은 쪽 앵커(`#idec`)로 굴린 자리를 뒤로 가기의 굴림 되살리기가 맨 위로 되돌린다
        (이슈 #20145 판 2 합침 — 단계 카드가 결정 카드를 첫 화면 밖으로 밀어 드러났다) */
-    if(backing){backing=false;if(after){var x=after;after=null;setTimeout(function(){x.click();},0);}return;}
+    if(backing){backing=false;if(after){var x=after;after=null;setTimeout(function(){fire(x);},0);}return;}
     if(t.checked){if(st()!==1){held=false;t.checked=false;clearHov();}return;}
     if(st()||held||stale){held=false;stale=false;back();}
   });
@@ -103,11 +110,11 @@ b.addEventListener('click',function(e){
       root.classList.add('fabquick');
       if(el&&held&&st()===1){                        /* 같은 쪽의 일 — 우리 칸을 걷은 popstate 뒤에 누른다(위 ②) */
         var x=after=el;el=null;shut('back');
-        setTimeout(function(){if(after===x){after=null;x.click();}},1000);      /* popstate 가 안 오는 브라우저 */
+        setTimeout(function(){if(after===x){after=null;fire(x);}},1000);      /* popstate 가 안 오는 브라우저 */
       }else shut('act');
       requestAnimationFrame(function(){requestAnimationFrame(function(){root.classList.remove('fabquick');});});
     }
-    if(el)el.click();
+    if(el)fire(el);
   },true);
   /* 「저장소」 칸(`ui.fab_html` 의 `.fabscope`, 이슈 #20420 ①) — 누르면 scope.js 가 고르개를 연다. 그 처리기는 문서 캡처에서 `stopPropagation` 하니
      위 ② 의 칸 처리기(box)까지 안 온다. 그래서 창 캡처(문서보다 먼저)에서 판을 먼저 닫는다 — 고르개의 이력 칸을 쌓기 전에 우리 칸을 `{fab:2}` 로

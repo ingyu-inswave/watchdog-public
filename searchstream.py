@@ -1,8 +1,8 @@
 """`/search/stream` — 기여자 흘려보내기(이슈 #1382 T6, 설계 4.5).
 
-질의 하나에 기여자(jump·name·text·doc·talk·session·code·branch — 2단계에서 name 이 1단계의 file·symbol 을 대신한다,
+질의 하나에 기여자(jump·name·list·text·doc·talk·session·code·branch — 2단계에서 name 이 1단계의 file·symbol 을 대신한다,
 이슈 #1409 계획 결정 5. branch 는 develop 보다 앞선 브랜치·워크트리의 변경분이다, 이슈 #1722. doc 은 관제소 문서와 매뉴얼의
-절이다, 이슈 #2203)들을 띄우고 — 빠른 줄(`FIRST`)을 먼저, 나머지는 빠른
+절이다, 이슈 #2203. list 는 다른 화면의 목록 — 설정 칸·단축키·배치 — 이다, 이슈 #20485)들을 띄우고 — 빠른 줄(`FIRST`)을 먼저, 나머지는 빠른
 줄이 끝나거나 `FIRST_WAIT_MS` 가 지나면(한 프로세스의 GIL 을 나눠 쓴다) — 끝나는 순서대로 조각을
 NDJSON 한 줄씩 낸다 — 대화가 1초 걸려도 다른 조각이 먼저 간다(B5). 조각은
 `{contrib, gen, asof, done, error, note, items}` 이고 기여자마다 조각 하나라 `done` 은 늘 참이다. `note` 는 이름
@@ -10,6 +10,7 @@ NDJSON 한 줄씩 낸다 — 대화가 1초 걸려도 다른 조각이 먼저 �
 기여자의 사정(`{"kind": "branch", …}`, `branchsearch.note`), 문서 기여자의 묶음·브랜드(`{"kind": "doc", "groups", "brands"}`)
 이고 그 밖은 null 이다. 행 칸은 `ROW_KEYS` 이고 `gap`·`copies_at` 은 이름 기여자 몫, `places`(자리 목록)는 브랜치 기여자
 몫, `doc`(묶음·종류 낱말·문서 제목·절 수·브랜드 …)은 문서 행 몫이다(이름 기여자의 문서 제목 행에도 선다).
+`src`(원천 열쇠)·`srcn`(그 원천에서 맞은 수)은 화면 목록 행 몫이다.
 `mru`·`picked` 는 질의를 시작할 때 그 사람의 기록을 한 번 읽어
 (`searchrecent.query_marks`, UX 결정 59) 모든 조각의 행에 채운다 — 기록이 없는 행은 0 이다. 콘솔은 HTTP/1.0 이라 응답 끝은 연결 닫힘이다
 (`console._plugin_stream`).
@@ -43,6 +44,7 @@ import codecache
 import codeview
 import config
 import docs_page
+import findlist
 import jump
 import nameindex
 import search
@@ -51,6 +53,7 @@ import searchrank
 import searchrecent
 import sessionref
 import textindex
+import ui
 
 CTYPE = "application/x-ndjson; charset=utf-8"
 LIMIT = 50                     # 기여자 하나가 내는 행 상한(옛 단일 탭 상한 `search.TAB_CAP` 과 같다)
@@ -59,11 +62,16 @@ POLL_SEC = 0.01                # 요청 표식을 보는 간격(B3 의 100ms 안
 DEADLINE_ERROR = "마감 {ms}ms 초과 — 일부만"
 NO_EDGE = "edge 저장소를 못 찾았다 — 코드 쪽을 못 봤다"
 ROW_KEYS = ("kind", "key", "title", "hl", "loc", "tail", "href", "ref", "line", "grade", "gap",
-            "stale", "copies", "when", "mru", "picked", "copies_at", "phrase", "loose", "places", "doc")
+            "stale", "copies", "when", "mru", "picked", "copies_at", "phrase", "loose", "places", "doc",
+            "src", "srcn")
 NAME_BUILDING = "이름 색인을 짓는 중이다 — 몇 초"
 DOC_BUILDING = "문서의 절과 본문을 색인에 싣는 중이다 — 처음 한 번, 몇 초. 문서 제목은 지금도 나온다"
 # 한 번도 끝까지 못 돈 원천이 마지막 회차에 실패했으면 「싣는 중」 대신 이것이다(제공자가 매번 던지면 「처음 한 번」이 영영 붙는다)
 DOC_FAILED = "문서 색인을 싣지 못했다 — {error}"
+# 화면 목록 조각의 두 안내(이슈 #20485 6-1, 판단 40·51·96) — 낱말 사이에 「 · 」 를 쓰지 않는다(창이 그 글자로 가른다)
+LIST_BUILDING = "색인을 다시 짓는 중 — 방금 켠 화면은 곧 나온다"
+LIST_FAILED = ("색인을 다시 짓지 못했다 — {at}에 지은 색인으로 찾았다. 그 뒤에 켠 화면은 아직 안 나온다. "
+               "「검색 창에 싣기」 카드를 저장하면 다시 짓는다")
 DOC_ALL_MAX = 5                # 전체 탭에서 문서 기여자가 내는 행 상한(문서 설계 10.3 — 위 15줄의 문서 행 5줄 이하)
 # 덧붙인 다른 해석(자판 변환·초성 가운데 원 결과가 아닌 쪽)의 행 등급 — 오타(6) 뒤. 「원 결과가 위, 바꾼 말의 결과는 그
 # 아래 따로」(설계 4.3 한국어 3, B13)를 행 칸만 보는 순위 열쇠가 지키게 한다(결정 이력 34).
@@ -323,6 +331,38 @@ def _name(ctx):
         items.append(_name_row(h, line, stale_ref, secondary))
         ctx.partial.append(items[-1])
     return items, ix.asof, None, res.note
+
+
+def list_rows(text, table):
+    """화면 목록 행(이슈 #20485 6-1, 판단 31·33·34) — 원천마다 앞 `search.MAX_PER_KIND` 행, 넘으면 끝에 「모두 보기」 행. 여는 주소는
+    모든 원천이 한 규칙이다: 그 화면을 친 글(`q`)로 거르고 행 열쇠(`at`)로 닿는다."""
+    def enc(s):
+        return urllib.parse.quote(s, safe="")
+    ws, out = findlist.words(text), []
+    for key, hits, n in findlist.search(text, table=table, per=search.MAX_PER_KIND):
+        src = findlist.SOURCES[key]
+        href = f"{src.screen}{'&' if '?' in src.screen else '?'}q={enc(text)}"
+        out += [row(kind="act", key=f"l:{key}:{e.at}", title=e.title, hl=_hl(e.title, ws), loc=e.sub,
+                    href=f"{href}&at={enc(e.at)}", grade=grade, src=key, srcn=n) for e, grade in hits]
+        if n > len(hits):
+            name = ui.screen_name(src.screen.partition("?")[0], src.screen_name)
+            out.append(row(kind="act", key=f"l:{key}:all", title=f"{src.label} {n:,}건 모두 보기",
+                           loc=f"{name} 화면에 「{text}」 필터를 건 채 연다", href=href, grade=9, src=key, srcn=n))
+    return out
+
+
+def _list(ctx):
+    if ctx.tab not in ("all", "act"):
+        return [], None, None
+    table = findlist.current()
+    if table is None:
+        return [], None, LIST_BUILDING
+    error = None
+    if findlist.stale():
+        error = LIST_BUILDING
+    elif table.error:
+        error = LIST_FAILED.format(at=time.strftime("%m-%d %H:%M", time.localtime(table.built_at)))
+    return list_rows(ctx.query.text, table), table.built_at, error
 
 
 def _index_asof(res, kinds):
@@ -699,11 +739,13 @@ def _branch(ctx):
 # 이슈 #2203)은 본문 색인을 묶음마다 따로 묻는다 — `text` 와 같은 마감이다.
 # 본문 색인을 읽는 셋(text·doc·talk)의 마감. 30ms 였는데(계획 결정 9) 색인이 3.4GB 로 자라 혼자 돌아도 text 가 p95 46ms,
 # 최대 60ms 라 사람이 친 말의 28%에서 행이 빠졌다. 100ms 면 3~5% 이고 목록 완성 p95 는 180ms 다(이슈 #20443 실측, 2026-12-15).
+# `list`(화면 목록, 이슈 #20485)는 메모리의 표 하나를 훑는다.
 # 먼저 온 조각은 먼저 그려지므로 이 값이 첫 행을 늦추지 않는다. 다시 재는 법은 `tests/live/search_bench.py http`.
 INDEX_MS = 100
 CONTRIBUTORS = (
     Contributor("jump", 50, _jump),
     Contributor("name", 20, _name),
+    Contributor("list", 20, _list),
     Contributor("text", INDEX_MS, _text),
     Contributor("doc", INDEX_MS, _doc),
     Contributor("talk", INDEX_MS, _talk),
@@ -717,7 +759,7 @@ CONTRIBUTORS = (
 # 경주라, 무거운 갈래와 함께 돌면 text·talk(CPU 7·16ms)가 마감 30ms 를 넘겼다(실측 85%, 옛 심볼 훑기 시절).
 # 이 줄을 먼저 띄우고, 나머지(세션·코드 — 마감 150~250ms)는 이 줄이 다 끝나거나 `FIRST_WAIT_MS` 가 지나면
 # 띄운다. 마감은 모두 요청 시작 기준 그대로다. 대화가 1초 걸려도 나머지는 `FIRST_WAIT_MS` 뒤에 돈다(B5).
-FIRST = frozenset({"jump", "name", "text", "doc", "talk"})
+FIRST = frozenset({"jump", "name", "list", "text", "doc", "talk"})
 FIRST_WAIT_MS = 30
 # 빠른 줄 안의 머리(#1409 결정 이력 52, 설계 4.5 「0층 → jump → Name(20ms) → Text(30ms)」 순서). 이름 기여자는 마감이 20ms 로
 # 가장 짧은데 text·talk 과 한꺼번에 뜨면 GIL 을 넷이 나눠 혼자 돌 때 5~10ms 인 일이 20ms 를 넘겼다(사본 콘솔 230종 타이핑
@@ -736,7 +778,7 @@ def contributors():
 # 고르지만 이슈 번호이기도 하다. 기록 탭은 이름 색인의 이슈 제목과 본문 색인의 제목 맞음(등급 0·1), 본문 탭은 본문
 # 색인의 본문 맞음(등급 2~4)과 코드 본문이다(계획 결정 4). 브랜치 기여자는 본문 탭에서 줄을 찾고, 파일 탭에서는 줄 없이
 # 안 본 곳(`note`)만 낸다(이슈 #1722 D10).
-_TAB_CONTRIB = {"file": {"name", "branch"}, "name": {"name"}, "rec": {"name", "text"}, "act": {"name"},
+_TAB_CONTRIB = {"file": {"name", "branch"}, "name": {"name"}, "rec": {"name", "text"}, "act": {"name", "list"},
                 "body": {"text", "code", "branch"}, "talk": {"talk", "session"},
                 "doc": {"name", "doc"}}       # 문서 제목은 이름 색인, 문서·절 행은 본문 색인(이슈 #2203)
 

@@ -21,8 +21,8 @@
    상태는 조수 공용 스크립트가 받은 판(`wdSec.state()`·`wdSec.on`)을 읽는다 — 창이 따로 묻는 고리는 없고, 열 때 한 번 `wdSec.ask()` 만 부른다.
   10. 폰(판단 24~30·47~49, 작업 10) — 같은 창이 아래 시트다. 낮은 높이 58%·높은 높이 92%(`visualViewport` 높이 기준 — 자판이 오르면 다시
         잰다), 하단 줄 위에 서고 막이 없다(뒤 화면 누름이 그대로 산다). 손잡이 24px 와 머리 48px 이 한 손잡이 — 끌면 따라오고 놓으면 `snap`,
-        누르면 두 높이를 오간다. 글 칸에 초점이 가면 높은 높이(`raise`, 판단 26). 열린 동안 떠 있는 ＋ 는 숨는다(판단 29). 조수 단추를 길게
-        누르면(500ms·8px 안, 진동 10ms) 저장소 고르개만 뜬다 — 막은 고르개에만 깐다. 뒤로 가기 규칙은 `historyPlan` 이 정본이다(판단 48·49·47):
+        누르면 두 높이를 오간다. 글 칸에 초점이 가면 높은 높이(`raise`, 판단 26). 열린 동안 떠 있는 ＋ 는 숨는다(판단 29). 저장소 고르개는 머리의
+        칩이 연다(단추를 길게 누르면 조수와 대화가 바뀐다 — web/phoneslot.js) — 막은 고르개에만 깐다. 뒤로 가기 규칙은 `historyPlan` 이 정본이다(판단 48·49·47):
         시트는 기록 한 칸(`{sheet:1}`), 고르개는 한 칸 더(`{pick:1}`), 뒤로 가기는 맨 위 한 겹만 닫고 쪽은 그대로, × ·끌어 닫기는 제 칸을
         스스로 걷는다. 남의 기록 칸(검색 창 `{sw:1}`·메뉴 시트 `{esqSheet}`)이 걷히는 중이면 그 뒤에 쌓는다. 폰은 열림을 기억하지 않는다.
   11. 새 이슈 창(이슈 #20485 판 2 3-1, 설계서 `specs/2026-12-18-newissue-popup-design.md` 5·8·14절) — 같은 열에 창 속 종류가 둘이다(`kind`:
@@ -39,7 +39,7 @@
   var START = /*app*/'/secretary/start';
   var MIN = 320, MAX = 640, START_W = 400, STEP = 16, MIN_BODY = 560, RAIL_FOLD = 56, GLOW_MS = 1200;
   /* 폰 시트 손맛 값(6절, 시제품 실측) — 두 높이, 닫힘 문턱(낮은 높이의 25%), 튕김(px/ms), 전환(ms), 방향·취소 문턱(px), 진동(ms) */
-  var LOW = 0.58, HIGH = 0.92, CUT = 0.25, FLING = 0.28, DUR = 300, SLOP = 8, BUZZ = 10, TOP_GAP = 8, STILL_MS = 100, EAT_MS = 400;
+  var LOW = 0.58, HIGH = 0.92, CUT = 0.25, FLING = 0.28, DUR = 300, SLOP = 8, TOP_GAP = 8, STILL_MS = 100;
   var KW = 'wd.secwin.w' + WDB, KON = 'wd.secwin.on', KREPO = 'wd.secwin.repo';
   var BIG = '크게 보기', BACK = '돌아가기', WAITING = '받는 중';
   var MQ_PHONE = W.matchMedia ? W.matchMedia('(max-width:1179px) and (pointer:coarse)') : null;
@@ -152,8 +152,6 @@
   }
   /* 길게 누르기(판단 28) — 500ms 를 채우고 8px 안에서만 움직였다 */
   /* 길게 누르기 시간은 공용 손맛 모듈 `esqFeel.K.hold`(web/feel.js) 한 곳이다 — 모듈 없는 대역(node 시험)에서만 같은 값으로 물러선다 */
-  function holdMs(){ var f = W.esqFeel; return f ? f.K.hold : 500; }
-  function hold(ms, dx, dy){ return ms >= holdMs() && Math.sqrt(dx * dx + dy * dy) <= SLOP; }
   /* 뒤로 가기 규칙(판단 48·49·47 — 결정 문서가 정본) → 할 일. `st` 는 {state: history.state, open: 시트가 열렸나, pick: 고르개가 떴나,
      ignore: 스스로 걷어 무시할 popstate 수}. push — 그 칸을 쌓는다, back+ignorePop — 제 칸을 걷고 그 popstate 는 무시, ignored — 무시한
      popstate, close — 시트만 닫는다(쪽 그대로), closePick — 고르개만, replace — 지금 칸을 바꿔 끼운다(쪽을 다시 읽었으면 칸 비우기,
@@ -218,7 +216,7 @@
     }).join('&');
     return path + (q ? '?' + q : '');
   }
-  var pure = {fit: fit, keyStep: keyStep, head: head, pickHtml: pickHtml, tempRows: tempRows, pinOf: pinOf, snap: snap, hold: hold,
+  var pure = {fit: fit, keyStep: keyStep, head: head, pickHtml: pickHtml, tempRows: tempRows, pinOf: pinOf, snap: snap,
               historyPlan: historyPlan, restoreHere: restoreHere, moved: moved, kindPlan: kindPlan, newHost: newHost, appPath: appPath};
   /* 열쇠 `clampW` 는 따옴표로 쓴다 — 맨 꼴 `…pW: 값` 은 커밋 비밀 가림(secret-scrub `PW:` 대입 규칙)에 걸려 커밋본만 깨진다 */
   pure['clampW'] = clampW;
@@ -274,8 +272,8 @@
   var on = false, want = clampW(lsGet(KW) || START_W), used = 0, folded = false, box = null, grip = null, frame = null, src = '';
   var origin = null, focusWant = null, drag = null, frameT = 0, tview = null, started = {}, menu = null, starting = false, why = '';
   var pin, pinWant = null, expect = null, handsOff = false, glowWant = false;      /* 창에 묶은 열쇠·열 때 받은 열쇠, 레일 접힘을 마지막으로 둔 값·사람이 손댐 */
-  /* 폰 시트 — 시트 꼴인가, 지금 높이 이름·보이는 높이, 끌기, 무시할 popstate 수와 그 뒤에 할 일, 고르개, 길게 누르기, 숨기기 타이머 */
-  var sheet = false, det = 'low', shownH = 0, sd = null, ignore = 0, queue = [], pk = null, hd = null, swallow = null, eatTill = 0, hideT = 0;
+  /* 폰 시트 — 시트 꼴인가, 지금 높이 이름·보이는 높이, 끌기, 무시할 popstate 수와 그 뒤에 할 일, 고르개, 숨기기 타이머 */
+  var sheet = false, det = 'low', shownH = 0, sd = null, ignore = 0, queue = [], pk = null, hideT = 0;
   var el = {};
   /* 새 이슈 창 — 앞 종류, 새 이슈 뒤에 조수가 열려 있나, 몸·붙는 자리, 연 자리, 조수 시트 높이(되돌릴 값), 스크립트 싣기, 지금 채운 조각 질의 */
   var kind = 'sec', under = false, nbox = null, nbody = null, nOrigin = null, secDet = 'low', nLoad = 0, nWait = [], nQ = null, nPend = null;
@@ -580,7 +578,7 @@
     if (plan.back) { ignore++; try { history.back(); } catch (e) { ignore--; } }      /* 고아 칸 — 한 칸 더 물러선다 */
   }
 
-  /* 저장소 고르개(폰, 판단 28·25) — 길게 누르기나 시트 머리 칩이 연다. 아래에서 뜨는 판 하나와 그 막 */
+  /* 저장소 고르개(폰, 판단 28·25) — 시트 머리의 저장소 칩이 연다(이슈 #20544 — 단추를 길게 누르면 조수와 대화가 바뀐다, web/phoneslot.js). 아래에서 뜨는 판 하나와 그 막 */
   function openPick(from){
     var b = board();
     if (!b || pk) return;
@@ -670,44 +668,6 @@
       t.addEventListener('pointerup', dragEnd);
       t.addEventListener('pointercancel', dragCancel);
     });
-  }
-
-  /* 조수 단추 길게 누르기(판단 28) — 고르개만 뜨고(시트는 안 연다) 진동 10ms. 그 누름의 click 은 먹는다 */
-  function holdWire(){
-    D.addEventListener('pointerdown', function(e){
-      var b = e.target && e.target.closest ? e.target.closest('[data-sec-hold]') : null;
-      swallow = null; eatTill = 0;                 /* 새 누름 — 길게 누른 뒤의 click 은 이미 지났다(손가락이 고르개 위에서 떼면 단추에 안 온다) */
-      if (!b || !phone() || e.button > 0) return;
-      clearTimeout(hd && hd.tm);
-      hd = {el: b, x: e.clientX, y: e.clientY, dx: 0, dy: 0, at: Date.now(), fired: false, tm: 0};
-      var me = hd;
-      me.tm = setTimeout(function(){
-        if (hd !== me || !hold(Math.max(holdMs(), Date.now() - me.at), me.dx, me.dy)) return;      /* 타이머가 500ms 를 채웠다 — 시계 눈금에 지지 않게 */
-        me.fired = true; swallow = me.el;
-        try { if (W.navigator && navigator.vibrate) navigator.vibrate(BUZZ); } catch (x) { /* 진동 없음 */ }
-        openPick(me.el);
-      }, holdMs());
-    }, true);
-    D.addEventListener('pointermove', function(e){
-      if (!hd || hd.fired) return;
-      hd.dx = e.clientX - hd.x; hd.dy = e.clientY - hd.y;
-      if (Math.sqrt(hd.dx * hd.dx + hd.dy * hd.dy) > SLOP) { clearTimeout(hd.tm); hd = null; }
-    }, true);
-    /* 길게 누른 손가락을 뗄 때 뒤따르는 click 은 어디에 떨어지든 먹는다 — 고르개가 손가락 밑에서 올라오므로 그 click 이 고르개 줄을 고른다
-       (사본 하네스 실측 — 터치 650ms 누름 뒤 click 이 `.secmi` 에 떨어져 저장소를 고르고 시트를 열었다). 뗀 뒤 잠깐만 먹는다 */
-    function up(){ if (hd) { if (hd.fired) eatTill = Date.now() + EAT_MS; clearTimeout(hd.tm); hd = null; } }
-    D.addEventListener('pointerup', up, true);
-    function holdCancel(){ up(); swallow = null; eatTill = 0; }      /* OS 가 손짓을 가져갔다 — 타이머만 걷고 먹을 click 도 없다 */
-    D.addEventListener('pointercancel', holdCancel, true);
-    D.addEventListener('click', function(e){
-      var late = Date.now() < eatTill, hit = !!swallow && e.target && e.target.closest && e.target.closest('[data-sec-hold]') === swallow;
-      if (!swallow && !late) return;
-      swallow = null; eatTill = 0;
-      if (hit || late) { e.preventDefault(); e.stopImmediatePropagation(); }
-    }, true);
-    D.addEventListener('contextmenu', function(e){
-      if (phone() && e.target && e.target.closest && e.target.closest('[data-sec-hold]')) e.preventDefault();
-    }, true);
   }
 
   /* ── 열고 닫기 ── */
@@ -1121,7 +1081,6 @@
       under = false; shut('leave'); hist('load');
     });
     if (vv()) vv().addEventListener('resize', refit);
-    holdWire();
     W.addEventListener('resize', function(){ if (sheet) refit(); else relayout(); });
     watchRail();
     /* 고르개가 열린 채 창 속(iframe)을 누르면 — 문서의 누름 잡기는 iframe 안을 못 본다. 포커스가 그리로 간 것으로 안다(M4) */

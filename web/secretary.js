@@ -222,8 +222,8 @@
   function from(){
     var p = here();
     if (onSec()) return;
-    var on = D.querySelector('aside.drawer a.ditem.on');
-    ss(FROM, {url: location.pathname + location.search + location.hash, name: fromName(p, on ? textOf(on) : '')});
+    var on = D.querySelector('aside.drawer a.ditem.on'), nm = on && on.querySelector ? on.querySelector('.dlb') : null;   /* 이름은 `span.dlb`(이슈 #20485) */
+    ss(FROM, {url: location.pathname + location.search + location.hash, name: fromName(p, nm ? nm.textContent.trim() : on ? textOf(on) : '')});
   }
   /* 조수 창(이슈 #20243, web/secwin.js) — 창을 짓는 문서(셸·보통 쪽·폰)면 그 손, 칸·창 모드 문서면 null */
   function win(){ var w = W.wdSecWin; return w && w.host && w.host() ? w : null; }
@@ -565,6 +565,7 @@
     }
   });
   W.addEventListener('wd:ask', ask);
+  W.addEventListener('wd:slot', paint);          /* 폰 하단 끝 단추가 조수로 바뀌었다(web/phoneslot.js) */
   W.addEventListener('wd:secwin', paint);        /* 창을 여닫으면 눌린 꼴을 다시 칠한다(web/secwin.js `tell`) */
   D.addEventListener('visibilitychange', function(){ if (D.visibilityState === 'hidden') stop(); else ask(); });
   W.addEventListener('pagehide', stop);

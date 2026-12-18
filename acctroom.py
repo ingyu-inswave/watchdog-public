@@ -333,11 +333,12 @@ def rows(*, now=None):
     data, rows_, _age, _now = loaded
     nxt = data.get("next")
     return {"rows": rows_, "switch_pct": _nonneg_int(data.get("switch_pct")), "next": nxt if isinstance(nxt, str) else "",
-            "switched_at": _nonneg_int(data.get("switched_at"))}
+            "switched_at": _nonneg_int(data.get("switched_at")),
+            "ts": data["ts"]}
 
 
 def active(*, now=None):
-    """활성 계정의 두 창과 자동 전환 칸 `{name, weekly, session, switch_pct, switched_at}`.
+    """활성 계정의 두 창과 자동 전환 칸 `{name, weekly, session, switch_pct, switched_at, ts}` — `ts` 는 잰 시각(초)이다.
 
     `weekly`·`session` 은 그 창의 초기화가 지났으면 0, 모르면 None. 없음·낡음·꼴 깨짐·활성 행 없음이면 None."""
     loaded = _load(now)
@@ -354,4 +355,5 @@ def active(*, now=None):
         return 0 if _reset_passed(resets_at, now) else pct
     return {"name": row["name"], "weekly": used(row["weekly_pct"], row["resets_at"]),
             "session": used(row["session_pct"], row["session_resets_at"]),
-            "switch_pct": _nonneg_int(data.get("switch_pct")), "switched_at": _nonneg_int(data.get("switched_at"))}
+            "switch_pct": _nonneg_int(data.get("switch_pct")), "switched_at": _nonneg_int(data.get("switched_at")),
+            "ts": data["ts"]}

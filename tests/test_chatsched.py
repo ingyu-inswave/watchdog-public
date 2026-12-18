@@ -239,6 +239,7 @@ def test_pick_refuses_no_session_and_an_expired_round(conn, tmp_path, monkeypatc
     bare = tracker.create(conn, "세션 없는 이슈", size="S")
     assert chatsched.pick_sid(conn, bare, "", agents={}, registry=[]) == ("", chatsched.NO_SESSION)
     iid = sd.issue_with_session(conn)
+    conn.execute("UPDATE issue_session SET created='2026-01-01T00:00:00'")       # 갓 뜬 세션은 기록이 아직 없어도 보관 지난 것이 아니다(이슈 #20544)
     assert chatsched.pick_sid(conn, iid, "", agents={}, registry=[]) == ("", chatsched.GONE_SESSION)
 
 

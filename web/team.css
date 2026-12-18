@@ -14,9 +14,11 @@
    뜨거나 빠질 때 리거처 이름 글자 폭만큼 칸이 늘어 「메뉴」 칸이 오른쪽 FAB 밑으로 밀린다(시험 브라우저 실측).
    폰은 그 오른쪽 끝 64px 이 조수 단추 자리다(이슈 #20111 판 3 — `nav{padding-right:64px}` 가 비운다, 셸 「떠 있는 메뉴」 블록). */
 :is(html.team,html.mine) nav a,:is(html.team,html.mine) nav .nmenu{position:relative;min-width:0;overflow:hidden}
-/* 칸 글은 한 줄이다(이슈 #20191) — 고른 화면 이름이 칸보다 길면 두 줄로 접혀 칸 높이가 갈렸다(「Claude 계정」 390 폭에서
-   글 46px / 칸 54px). 긴 이름은 `reg.menu(..., tab=)` 짧은 이름(`ui.tab_label`)으로 줄이고, 그래도 넘치면 여기서 말줄임한다. */
-:is(html.team,html.mine) nav a,:is(html.team,html.mine) nav .nmenu{white-space:nowrap;text-overflow:ellipsis}
+/* 칸 글(`span.ntl`)은 두 줄까지 접고 그 뒤만 말줄임한다(이슈 #20485 판단 57 — #20191 의 한 줄 말줄임을 바꿨다). 한 줄로 묶으면 내 이름이
+   칸에서 잘려 무엇인지 모르고, 줄 수를 풀면 12자 이름이 세 줄 79px 로 탭 줄을 키운다. 긴 이름은 하단 탭 짧은 이름(4자)으로 줄인다.
+   띄어쓰기 없는 이름은 글자 사이에서 접힌다(`overflow-wrap:anywhere`). `title` 이 메뉴 이름 전체다. */
+:is(html.team,html.mine) nav .ntl{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.25;
+  word-break:keep-all;overflow-wrap:anywhere;max-width:100%}
 /* 머리 햄버거는 걷는다(이슈 #2308 판단 1) — 하단 탭 「메뉴」 칸이 같은 드로어의 label 이라 문이 둘이었다. 1180px 이상은 셸이
    이미 걷는다. 드로어 토글(`.mtog`)의 키보드 포커스 표시는 햄버거 대신 「메뉴」 칸에 그린다. */
 :is(html.team,html.mine) .topmenu{display:none}
@@ -101,6 +103,10 @@ html.mine .sheet .smfoot{position:sticky;bottom:0;z-index:1;margin-top:6px;backg
   border-top:1px solid var(--border);padding-bottom:calc(10px + env(safe-area-inset-bottom))}
 html.mine .sheet .smfoot .smbar{margin-top:0;border-top:0}
 html.mine .sheet .smbar a.gb{text-decoration:none}
+/* 바닥 단추 줄 위 「「이름」 이름 바꾸기」 줄(이슈 #20485 판단 28) — 누르는 높이 44px, 강조색 글 */
+html.mine .sheet .sh-ren{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 16px;border-top:1px solid var(--border);
+  color:var(--accent);font-size:calc(14px * var(--uz, 1));text-decoration:none}
+html.mine .sheet .sh-ren .msr{font-size:calc(20px * var(--uz, 1))}
 html.mine .sheet .stools{margin-top:6px;padding-top:10px;border-top:1px solid var(--border);color:var(--muted);
   font-size:calc(11.5px * var(--uz, 1));font-weight:700;letter-spacing:0}
 @media (pointer:coarse){html.mine .sheet .smbar .gb{min-height:44px}}

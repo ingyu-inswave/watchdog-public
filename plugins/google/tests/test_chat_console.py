@@ -548,7 +548,7 @@ def test_spaces_fragment_sorted_by_last_active_with_filter(monkeypatch):
         "spaces/NEW", "spaces/MID", "spaces/OLD", "spaces/NONE"]
     # 공용 거르기 칸(이슈 #20007 판 3) — 빈 채로 그리고(글은 화면 스크립트가 주소 q 에서), 기본 엔진의 목록 뿌리를 단다
     assert ui.filter_box("공간 이름", "공간", keys=("f",), lst="[data-wd-spaces]") in body
-    assert 'placeholder="공간 이름 거르기"' in body and 'value=""' in body
+    assert 'placeholder="공간 이름 필터"' in body and 'value=""' in body
     assert '<div class="rows chat-spaces" data-wd-spaces>' in body
     assert ui.filter_zero("공간이") in body and "chat-spaces-none" not in body
     assert re.findall(r'class="row chat-space sel" href="/assist/chat\?space=([^&"]*)', body) == ["spaces/MID"]

@@ -24,6 +24,9 @@
 .mq .mq-sec:first-child{margin-top:0}
 .mq .mq-sec-h{display:flex;align-items:center;gap:8px;min-height:40px;padding:8px 16px;font-size:calc(14px * var(--uz, 1));line-height:calc(21px * var(--uz, 1));font-weight:600}
 .mq .mq-sec-h .n{font-weight:400;color:var(--muted);font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1))}
+/* 전부 보기 필터 칸(이슈 #20485 판단 56) — 절 머리와 같은 안쪽 여백, 목록 행과는 8px 띈다 */
+.mq .mq-sec>.fbox-bar{margin:0 16px 8px}
+.mq .mq-sec .fbox-zero{padding:16px}
 /* 고른 저장소의 줄 카드 머리 오른쪽 「머지·배포 정본」(이슈 #20179 판단 63) — 그 저장소 절로 간다 */
 .mq .mq-doc{margin-left:auto;display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 8px;border-radius:6px;font-weight:600;font-size:calc(14px * var(--uz, 1));color:var(--text);text-decoration:none;white-space:nowrap}
 @media (pointer:fine){.mq .mq-doc:hover{background:var(--surface-2)}}

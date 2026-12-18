@@ -1,6 +1,7 @@
 /* 설정 화면(`/settings`, 이슈 #2310 판 2) — 바뀐 칸을 세어 저장 줄(`.set-bar`)에 보이고, 제출할 때 바뀐 칸 이름을 싣는다.
+   필터(`web/settingsfind.js`, 이슈 #20485 6-1)가 가린 칸도 세고 보내며, 저장 전 칸이 있으면 떠나기 전에 묻는다.
    스크립트가 없으면 셈 글과 되돌리기가 안 서고 폼 전체가 저장된다(`settings_page.handle_save` 의 종전 길).
-   「바뀜」은 서버가 그린 값(defaultValue·defaultChecked·defaultSelected)과 견준 것이라 원래대로 돌린 칸은 빠진다. */
+   「저장 전」은 서버가 그린 값(defaultValue·defaultChecked·defaultSelected)과 견준 것이라 원래대로 돌린 칸은 빠진다. */
 (function(){
   var form=document.querySelector('.set-form');
   if(!form)return;
@@ -9,7 +10,7 @@
       more=bar.querySelector('.set-more'),note=bar.querySelector('.set-note'),undo=bar.querySelector('.set-undo');
   var rows=[].map.call(form.querySelectorAll('[data-set]'),function(r){
     return {name:r.getAttribute('data-set'),el:r.querySelector('select')||r.querySelector('input'),
-            label:r.querySelector('label').textContent,was:r.querySelector('.set-was'),
+            label:name(r.querySelector('label')),was:r.querySelector('.set-was'),
             unit:(r.querySelector('.set-unit')||{}).textContent||''};      /* 수 칸의 단위(이슈 #20252) — 「전 값 30건」 */
   });
   /* 저장이 거절한 수 칸(이슈 #20252) — 서버가 적은 글을 값에, 저장값을 `data-base` 에 그렸다. 전 값을 저장값으로 돌려놓아 이 칸이
@@ -19,7 +20,14 @@
     if(!el||!el.hasAttribute('data-base'))return;
     var t=el.value;el.defaultValue=el.getAttribute('data-base');el.value=t;
   });
-  var open=false,sent=null;
+  /* 칸 이름 — 이름 옆 수(「검색 창에 싣기」 칸의 `.set-cnt`)는 뺀다 */
+  function name(l){
+    var c=l.querySelector('.set-cnt'),t=l.textContent;
+    return (c?t.replace(c.textContent,''):t).trim();
+  }
+  var open=false,sent=null,going=false,pending=0,lift=0;
+  var root=form.closest&&form.closest('[data-set-root]');
+  function masked(el){return !!(el.closest&&el.closest('[data-wd-fout]'));}        /* 필터로 가린 칸 */
 
   /* select 에서 고른 보기의 글 — key 는 selected(지금)나 defaultSelected(서버가 그린 것). 없으면 첫 보기다 */
   function picked(el,key){
@@ -54,6 +62,7 @@
   }
 
   function go(el){
+    if(masked(el)&&window.wdSetFind)window.wdSetFind.show(el.closest('[data-set]'));     /* 가린 칸으로 가려면 그 칸은 보여야 한다 */
     el.scrollIntoView({block:'center'});
     el.focus({preventScroll:true});
   }
@@ -82,23 +91,38 @@
     more.hidden=n<=SHOWN;
     more.textContent=open?'접기':'외 '+(n-SHOWN);
     more.setAttribute('aria-expanded',open?'true':'false');
-    /* 붙은 줄이 차지하는 바닥 — 칸의 `scroll-margin-bottom` 이 읽는다(자판·Tab 으로 닿은 칸과 그 아래 「바뀜」 한 줄이 저장 줄 뒤에 숨지 않게) */
-    form.style.setProperty('--set-pad',n?bar.offsetHeight+(parseFloat(window.getComputedStyle(bar).bottom)||0)+36+'px':'0px');
+    place();
   }
+  /* 떠 있는 ＋ 가 저장 줄과 겹치면 그 위로 8px 띄운다(판단 49) — 줄이 제자리에 선 동안은 안 비킨다. 잰 값은 `--set-lift`(web/settings.css) */
+  function place(){
+    var n=list.children.length,fab=document.querySelector('.fab'),main=fab&&fab.querySelector('.fabmain'),up=0;
+    if(n&&main&&main.offsetHeight){
+      var b=bar.getBoundingClientRect(),f=fab.getBoundingClientRect(),foot=f.bottom+lift,side=main.getBoundingClientRect();
+      if(side.right>b.left&&side.left<b.right&&foot+8>b.top&&foot-main.offsetHeight-8<b.bottom)up=Math.round(foot+8-b.top);
+    }
+    if(up!==lift){lift=up;document.documentElement.style.setProperty('--set-lift',up+'px');}
+    /* 붙은 줄(과 그 위로 비킨 ＋)이 차지하는 바닥 — 칸의 `scroll-margin-bottom` 이 읽는다(자판·Tab 으로 닿은 칸과 그 아래 「저장 전」 한 줄이
+       저장 줄 뒤에 숨지 않게) */
+    (root||form).style.setProperty('--set-pad',n?bar.offsetHeight+(parseFloat(window.getComputedStyle(bar).bottom)||0)+(up?64:36)+'px':'0px');
+  }
+  window.addEventListener('scroll',function(){if(pending)place();},{passive:true});
+  window.addEventListener('resize',function(){if(pending)place();});
   function count(){
-    var ch=changed(),n=ch.length;
+    var ch=changed(),n=ch.length,off=ch.filter(function(x){return masked(x.row.el);}).length;
+    pending=n;
     rows.forEach(function(r){r.was.hidden=true;r.was.textContent='';});
     list.textContent='';
     ch.forEach(function(x){
-      x.row.was.textContent=x.d.secret?'바뀜 — 새 값을 넣었다':'바뀜 — 전 값 '+x.d.a;
+      x.row.was.textContent=(x.d.secret?'저장 전 — 새 값을 넣었다':'저장 전 — 전 값 '+x.d.a)
+        +(x.row.name.indexOf('search_find_')?'':' · 저장하면 검색 창'+(x.row.el.checked?'에 실린다':'에서 빠진다'));
       x.row.was.hidden=false;
       list.appendChild(item(x));
     });
-    var t=n?'바뀐 항목 '+n:'바뀐 항목 없음';
+    var t=n?'저장 전 '+n+'건'+(off?' · 필터로 가린 '+off+'건 포함':''):'저장 전 없음';
     if(num.textContent!==t)num.textContent=t;      /* role=status — 수가 바뀔 때만 읽는다 */
     if(n<=SHOWN)open=false;
     list.hidden=note.hidden=undo.hidden=!n;
-    bar.classList.toggle('on',n>0);
+    bar.classList.toggle('on',n>0);bar.classList.toggle('set-off',off>0);
     fold();
     return n;
   }
@@ -117,12 +141,21 @@
   form.addEventListener('submit',function(){
     if(!sent){sent=document.createElement('input');sent.type='hidden';sent.name='_changed';form.appendChild(sent);}
     /* 빈 값은 서버가 안 실린 것으로 읽어 전체 저장이 된다 — 바뀐 것이 없으면 쉼표 하나 */
+    going=true;
+    var st=window.wdSetFind&&window.wdSetFind.state(),fq=form.querySelector('input[name=_fq]'),fc=form.querySelector('input[name=_fc]');
+    if(st&&fq)fq.value=st.q;                         /* 저장한 뒤 같은 필터로 돌아온다(`settings_page.handle_save`) */
+    if(st&&fc)fc.value=st.c?'1':'';
     sent.value=changed().map(function(x){return x.row.name;}).join(',')||',';
   });
+  /* 다른 듣개가 보내기를 막았으면 떠남 물음을 도로 켠다 — 창까지 올라온 때라 폼·문서의 듣개가 다 돈 뒤다 */
+  window.addEventListener('submit',function(e){if(e.target===form&&e.defaultPrevented)going=false;});
   /* 「찍은 마크가 가는 곳」(이슈 #20442) — 인박스에 담으면 「저절로 보내기까지」는 쓸 일이 없다. 감춘 칸도 폼에 남아 값은 안 바뀐다 */
   var to=form.querySelector('select[name=mark_to]'),quiet=form.querySelector('[data-set=mark_quiet]');
   if(to&&quiet)to.addEventListener('change',function(){quiet.hidden=to.value!=='keeper';});
-  window.addEventListener('pageshow',count);       /* 뒤로 가기로 돌아오면 브라우저가 값을 되살린 뒤다 */
+  /* 저장 전 칸을 두고 떠나면 묻는다 — 글은 브라우저가 정한다. 이 폼을 내는 중에는 막지 않는다 */
+  window.addEventListener('beforeunload',function(e){if(going||!count())return;e.preventDefault();e.returnValue='';});
+  window.wdSetBar=function(){if(pending)count();};     /* 필터가 바뀌었다 — 가린 수를 다시 센다 */
+  window.addEventListener('pageshow',function(){going=false;count();});       /* 뒤로 가기로 돌아오면 브라우저가 값을 되살린 뒤다 */
   bar.querySelector('.set-msg').hidden=false;
   count();
 })();

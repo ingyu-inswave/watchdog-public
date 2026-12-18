@@ -114,7 +114,7 @@ def test_list_html_head_filter_numbers_and_round_heads():
              _it("a", n=1, round_at="2026-12-07T09:30:00", created="2026-12-07T09:40:00", text="첫째")]
     h = _list(items, cur="b")
     assert "<h2>내 글 목록</h2>" in h
-    assert 'type="search"' in h and 'aria-label="내 글 거르기"' in h and "autofocus" not in h
+    assert 'type="search"' in h and 'aria-label="내 글 필터"' in h and "autofocus" not in h
     assert ">2회차 · 12-08 11:05 시작</h3>" in h and ">1회차 · 12-07 09:30 시작</h3>" in h
     assert h.index("셋째") < h.index("둘째") < h.index("첫째")
     assert [f'<span class="no">{n}</span>' in h for n in (1, 2, 3)] == [True] * 3

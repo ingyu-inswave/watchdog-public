@@ -10,6 +10,7 @@
 ③ 합본이 중복을 접는가 — 특히 **짧은 sha 로 박힌 등록분**과 40자 발견분
 ④ 못 읽는 저장소에서 fail-open 인가(등록분은 그대로, 사유는 화면에 한 줄)
 """
+import collections
 import os
 import subprocess
 import sys
@@ -390,3 +391,20 @@ def test_scan_failure_reason_shows_when_only_recorded_rows_exist(conn, monkeypat
                         lambda i: ([], "자동 수집이 불완전하다 — 못 읽은 저장소"))
     both, _only = commits.issue_cards(iid, list(tracker.commits_for(conn, iid)))
     assert "자동 수집이 불완전하다" in both
+
+
+# ── 대화가 커밋하면 다시 훑는다(이슈 #20544) ─────────────────────────────
+
+def test_rescan_fills_the_memo_past_the_cache(repo, monkeypatch):
+    r, _shas = repo
+    monkeypatch.setattr(commits, "_remembered", collections.OrderedDict())
+    assert commits.discover(29004)[0] == []
+    _sh(r, "checkout", "-q", "i477-live")
+    sha = _commit(r, "[#29004] 대화에서 고친 것", 91)
+    assert commits.discover(29004)[0] == [], "캐시가 살아 있는 동안은 쪽을 다시 열어도 못 찾는다"
+    commits.rescan(29004, "edge").join(20)
+    assert [x["sha"] for x in commits.remembered(29004)] == [sha]
+
+
+def test_rescan_ignores_a_chat_without_a_repo():
+    assert commits.rescan(1, "none") is None and commits.rescan(1, "") is None

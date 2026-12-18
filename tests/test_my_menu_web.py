@@ -71,7 +71,7 @@ def test_searchwin_team_identity_checks_stay():
 MAPPING_SENTENCES = (
     "if (t.closest('body > nav .nmenu') && openMenu())",
     "var html = TEAM ? menuHtml()",
-    "if (TEAM) { openMenu(); return; }",
+    "if (TEAM) { openMenu(href || ''); return; }",       # 길게 누른 칸 주소를 싣는다(이슈 #20485 판단 28)
     "var g = TEAM ? null : curGroup();",
     "if (TEAM) for (var fp in FIRST) seen[fp] = 1;",
     "if (FIRST[href]) return;",
@@ -84,7 +84,7 @@ def test_sheet_keeps_the_team_mapping_sentences():
     js = ui.SHEET_JS
     missing = [s for s in MAPPING_SENTENCES if s not in js]
     assert not missing, missing
-    cut = js.split("function menuHtml()", 1)[1].split("function openMenu", 1)[0]
+    cut = js.split("function menuHtml(from)", 1)[1].split("function openMenu", 1)[0]
     assert "data-peek" not in cut and "data-all" not in cut
     assert "a.ditem:has(>.mcnt)[data-hk]::after{margin-left:0;" in ui.CSS       # 숫자의 꼴은 공통 자산에 산다(이슈 #20115)
 
@@ -95,13 +95,13 @@ def test_sheet_mine_reads_picks_and_edit_from_the_drawer():
     assert "var MINE = document.documentElement.classList.contains('mine');" in js
     assert "hasAttribute('data-edit')" in js
     assert "if (MINE) PICKS.forEach(function(c){ seen[c.path] = 1; });" in js
-    assert "if (MINE)" in js.split("function menuHtml()", 1)[1].split("function openMenu", 1)[0]
+    assert "if (MINE)" in js.split("function menuHtml(from)", 1)[1].split("function openMenu", 1)[0]
     assert PATH_LITERAL.findall(js) == []
 
 
 def test_sheet_mine_copy():
     js = ui.SHEET_JS
-    for s in ("내 메뉴 — 아홉째부터", "도구 모두", "내 메뉴 고치기", '<div class="ssect">내 메뉴</div>'):
+    for s in ("내 메뉴 — 아홉째부터", "도구 모두", "내 메뉴 고치기", '<div class="ssect">내 메뉴 — 다섯째~여덟째</div>'):   # 판단 58
         assert s in js, s
 
 

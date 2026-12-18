@@ -121,6 +121,19 @@ def test_rowmenu_keys_contract():
         assert needle in js, needle
 
 
+def test_rowmenu_fits_the_visible_screen_contract():
+    """행 메뉴는 보이는 화면 안에 선다(이슈 #20551) — 실제 배치는 `tests/live/rowmenu-fit.mjs` 가 재고, 여기는 걸린 고리만 본다."""
+    js = _js("rowmenu.js")
+    # 칠하기 전에 맞춘다(toggle 은 늦다) · 창 크기가 바뀌어도 · 폰 하단 탭·＋·조수·저장 줄 위로
+    assert "attributeFilter:['open']" in js and "addEventListener('resize'" in js
+    assert "each('nav,label.fabmain,.secbtn,.mm-bar'" in js
+    # 항목으로 옮기는 초점은 모두 `go`(초점 + 보이게)를 거친다 — 맨 focus 는 ⋯ 로 돌아가는 자리뿐이다
+    assert js.count("go(d,list[") == 2 and "if(f)go(t,f);" in js
+    assert "list[n].focus(" not in js
+    # 숨은 항목은 초점을 못 받아 End·한 바퀴가 거기서 멈춘다
+    assert "!b.closest('[hidden]')" in js
+
+
 def test_keys_js_leaves_row_menus_to_rowmenu_js():
     js = _js("keys.js")
     assert "closeMenus" not in js
@@ -525,7 +538,8 @@ def test_seven_lists_carry_markers():
     plan_src = _src("plan.py")
     assert 'data-reorder="1" data-reorder-reload="1" data-rows' in plan_src
     # 판정 T11-a — /plan 은 간트의 행 세 무리를 화면 순서대로 걷는다.
-    assert '<details class="gsec"{open_attr} data-rows>' in plan_src
+    # 필터 칸(#20485)이 같은 무리를 거를 때 한 덩이로 숨기는 표지 `data-wd-fgroup` 이 붙었다 — data-rows 는 그대로다
+    assert '<details class="gsec"{open_attr} data-wd-fgroup data-rows>' in plan_src
     assert '<div data-rows style="display:contents">' in plan_src
 
 

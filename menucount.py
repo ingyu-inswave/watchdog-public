@@ -49,6 +49,7 @@ import flow_view
 import merge_queue
 import merge_rows
 import permask
+import plainlist
 import repos
 import sessguard
 import sessionlist
@@ -57,6 +58,7 @@ import tracker
 PATH = "/menu-counts"
 ISSUES, DECISIONS, MERGE = "/issues", "/decisions", "/merge"
 FIELD = "/field"               # 서브탭 「기술지원」(이슈 #20243 판단 5) — 이슈 셈이 함께 내고 `reply` 만 칸으로 세운다
+TALK = "/talk"                 # 「대화」(일반 대화, 이슈 #20544)
 TICK_S = 5.0
 FULL_S = 60.0                  # 이슈 셈의 가장 긴 간격이자 「묻는 창이 있다」로 치는 시간
 LIST_GAP_S = 10.0              # 이 스레드가 세션 목록을 다시 모으는 가장 짧은 간격(목록의 신선 기한과 같다)
@@ -79,7 +81,8 @@ class Tally(typing.NamedTuple):
     합집합(화면 차례, `_top`)이다 — 「전체」의 앞 `ROWS` 개는 늘 그 안에 있다. `bad_by` 는 범위 → 문제 수(이슈 셈만, 0 인 범위는 없다), `halted` 는
     지금 선 머지 줄 키(머지 셈만, 등록 차례), `pby` 는 권한 요청의 범위별 수(결정 셈만, `perms` 의 짝 — 표시줄 결정 칸이 범위 몫에서 뺀다).
     `field_n`·`field_bad`·`field_by` 도 이슈 셈만 채운다 — 서브탭 「기술지원」(`FIELD`)의 수·문제 수·범위별 수다(이슈 #20243 판단 5). 같은
-    흐름 행 묶음으로 `/field` 목록 위 구획(답 기다림·끊김)에 서는 창을 하나씩 센다(`fieldwin.hot`). `n` 에는 안 든다 — 작업 수와 겹쳐 세지 않는다."""
+    흐름 행 묶음으로 `/field` 목록 위 구획(답 기다림·끊김)에 서는 창을 하나씩 센다(`fieldwin.hot`). `n` 에는 안 든다 — 작업 수와 겹쳐 세지 않는다.
+    `fresh` 는 대화 셈(`talk_count`)만 채운다 — 안 본 새 답이 있는 범위 키들이고 `n` 에는 안 든다(이슈 #20544 판단 14)."""
     n: int
     rows: typing.Sequence = ()
     perms: int = 0
@@ -92,6 +95,7 @@ class Tally(typing.NamedTuple):
     field_n: int = 0
     field_bad: int = 0
     field_by: typing.Mapping = types.MappingProxyType({})
+    fresh: typing.Sequence = ()
 
 
 def _by(scopes):
@@ -155,6 +159,13 @@ def merge_count(conn):
     halted = tuple(key for key, _name, _why in merge_queue.halt_lanes(conn))
     lanes = [*halted, *(merge_queue._repo_of(r) for r in merge_rows.needs_rows(rows, repairs, uncertain))]
     return Tally(len(lanes), by=_by(lanes), halted=halted)
+
+
+def talk_count(conn):
+    """`/talk` 목록의 「나를 기다림」 행 수(`plainlist.marks` — 답을 기다리는 대화와 못 띄운 대화, 이슈가 된 대화는 빼고)와 새 답이 선 범위. 담아 둔
+    턴 상태를 읽을 뿐 기록을 다시 읽지 않는다 — 새로 적는 것은 `plainlist.refresh` 다."""
+    wait, fresh = plainlist.marks(conn)
+    return Tally(len(wait), by=_by(wait), fresh=sorted(set(fresh)))
 
 
 def _word(r):
@@ -400,7 +411,7 @@ class Counter:
         이슈 칸만 채우고 0 이거나 못 셌으면 빠진다 — 이슈 #20145 r2 8.2), `by`(경로 → {범위 키: 수}, `n` 과 같은 칸·같은 셈의 짝이라 못 셈이면
         둘 다 None — 이슈 #20179 판 3). 「전체」는 따로 없다 — `n` 이 전체다. `at` 은 세기 전에 잡는다 — 먼저 센 답이 늦게 나가도 옛 답으로 읽힌다.
         판 4 작업 3 이 둘을 더했다 — `bby`(경로 → {범위 키: 문제 수}, `b` 처럼 이슈 칸만이고 0 은 뺀다), `halt`(지금 선 머지 줄 키, 등록 차례 —
-        머지 칸을 아직 못 셌거나 못 셈이면 None). 기억한 범위 `s` 는 요청의 몫이라 라우트가 얹는다.
+        머지 칸을 아직 못 셌거나 못 셈이면 None). `fresh`(경로 → 새 답이 있는 범위 키들)는 있을 때만 선다(이슈 #20544). 기억한 범위 `s` 는 요청의 몫이라 라우트가 얹는다.
         서브탭 「기술지원」 칸(`FIELD`)은 `view` 에 없고 여기서만 선다 — 이슈 칸 셈의 `field_*` 라 이슈 칸이 빠지면 빠지고 못 셈이면 None 이다(이슈 #20243 판단 5)."""
         at = self._clock()
         got = self.view()
@@ -410,6 +421,9 @@ class Counter:
                "by": {path: None if t is None else dict(t.by) for path, t in got.items()},
                "bby": {path: dict(t.bad_by) for path, t in got.items() if t is not None and t.bad_by},
                "halt": None if merge is None else list(merge.halted)}
+        fresh = {path: list(t.fresh) for path, t in got.items() if t is not None and t.fresh}
+        if fresh:
+            out["fresh"] = fresh
         if ISSUES in got:                                  # 서브탭 「기술지원」 — 이슈 칸 셈의 짝이라 그 칸을 따라 빠지고 못 셈이 된다
             t = got[ISSUES]
             out["n"][FIELD] = None if t is None else t.field_n

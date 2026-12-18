@@ -2,6 +2,8 @@
 import pathlib
 import re
 
+import pytest
+
 WD = pathlib.Path(__file__).resolve().parent.parent
 _FROM = re.compile(r'^\s*from conftest import|__import__\("conftest"\)|^\s*import conftest\b', re.M)
 
@@ -33,6 +35,42 @@ def test_root_conftest_imports_no_plugin_module():
         elif isinstance(node, ast.ImportFrom) and node.module:
             names.add(node.module.split(".")[0])
     assert not (names & plugin_mods), f"루트 conftest 가 플러그인 모듈을 import 한다: {sorted(names & plugin_mods)}"
+
+
+# ── 안 닫은 연결 거두기(이슈 #20552) ─────────────────────────────────────────
+
+def test_unclosed_connections_are_collected_before_the_fd_limit(request, tmp_path):
+    """안 닫은 sqlite 연결은 제 문장 캐시와 서로 가리켜 순환 gc 때만 닫힌다 — 시험이 끝날 때 열린 파일이 많으면 루트 conftest 가 거둔다."""
+    import gc
+    import os
+    import sqlite3
+    if not os.path.isdir("/proc/self/fd"):
+        pytest.skip("/proc 이 없다")
+    root = next(p for p in request.config.pluginmanager.get_plugins()
+                if getattr(p, "__file__", None) and pathlib.Path(p.__file__).resolve() == WD / "conftest.py")
+    path = str(tmp_path / "a.db")
+    sqlite3.connect(path).close()
+
+    def held():
+        return sum(1 for o in gc.get_objects() if isinstance(o, _Leaky))
+
+    class _Leaky(sqlite3.Connection):
+        pass
+    was = root._FD["next"]
+    gc.disable()
+    try:
+        for _ in range(40):
+            sqlite3.connect(path, factory=_Leaky)
+        root._FD["next"] = 10 ** 6
+        root.pytest_runtest_logfinish("n", None)
+        assert held() == 40                       # 파일이 적으면 gc 를 안 부른다 — 시험마다 부르면 전체 시험이 느려진다
+        root._FD["next"] = 1
+        root.pytest_runtest_logfinish("n", None)
+        assert held() == 0
+        assert root._FD["next"] > root._open_files()          # 거두고도 많이 남으면 문턱을 올린다 — 시험마다 되풀이하지 않는다
+    finally:
+        gc.enable()
+        root._FD["next"] = was
 
 
 # ── 플러그인 환경 고정(판 B 머지 전 리뷰 Critical) ─────────────────────────

@@ -1,4 +1,4 @@
-import inspect, os, re, shlex, sys
+import inspect, os, re, shlex, sys, threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 import console
@@ -1048,6 +1048,16 @@ def test_main_starts_preview(monkeypatch, capsys):
     """콘솔 기동은 :8100 미리보기를 함께 띄운다."""
     assert _run_main_with_fake_server(monkeypatch) == [1]
     assert "미리보기 서버" not in capsys.readouterr().out
+
+
+def test_main_leaves_no_real_thread_behind(monkeypatch):
+    """시험이 부른 `console.main()` 은 진짜 스레드를 하나도 안 띄운다(이슈 #20552) — 남은 스레드는 뒤 시험의 임시 DB 와 모듈 전역을 함께 쓴다.
+    남은 `mark-batch` 가 `markbatch._WAKE` 를 먼저 내려 그 고리를 재는 시험이 졌다. 기동에 스레드를 더하면 루트 conftest 의
+    `_no_console_threads` 에도 한 줄 더한다."""
+    started = []
+    monkeypatch.setattr(threading.Thread, "start", lambda self: started.append(self.name))
+    _run_main_with_fake_server(monkeypatch)
+    assert started == []
 
 
 def test_post_500_leaves_traceback_in_journal(monkeypatch, capfd, tmp_path):

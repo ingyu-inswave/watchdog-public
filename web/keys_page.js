@@ -20,21 +20,34 @@
     var last=p.lastElementChild;
     return ks.join(' ')+' '+(last?last.textContent:'')+' '+head;
   }
+  /* 착지(이슈 #20485 6-1, 판단 31·58) — 검색 창에서 고른 바로 그 줄(`data-kr`=주소 `at`)을 필터와 상관없이 보이고 표시·초점을 준다.
+     검색 창은 이름 색인으로, 이 화면은 낱말로 맞춰 둘이 갈릴 수 있어서다. 친 글을 고치기 전까지 그 줄은 필터가 가려도 선다 */
+  var at=(fix&&fix.getAttribute('data-kr-at'))||'',pin=null,pinT=null;
   function apply(t){
     var hit=0;
     if(!fix)return {n:0};
+    if(pin&&pinT===null)pinT=t;else if(pin&&t!==pinT)pin=null;
     fix.querySelectorAll(':scope>section, :scope>details').forEach(function(box){
-      var h=box.querySelector('h3, summary>span:not(.msr)'),head=h?h.textContent:'',n=0;
+      var h=box.querySelector('h3, summary>span:not(.msr)'),head=h?h.textContent:'',n=0,keep=false;
       box.querySelectorAll(':scope>p').forEach(function(p){
-        var ok=!t||W.match(t,[],hay(p,head));
-        p.style.display=ok?'':'none';if(ok)n++;
+        var ok=!t||W.match(t,[],hay(p,head)),pinned=p===pin;
+        p.style.display=ok||pinned?'':'none';if(ok)n++;
+        if(pinned)keep=true;
       });
-      box.style.display=n?'':'none';hit+=n;
-      if(box.tagName==='DETAILS')box.open=!!t&&n>0;
+      box.style.display=n||keep?'':'none';hit+=n;
+      if(box.tagName==='DETAILS')box.open=(!!t&&n>0)||keep;
     });
     return {n:hit};
   }
-  if(W)W.mount(q,{apply:apply,top:function(){return false;},url:function(){return !/\/keys\/save$/.test(location.pathname);},zero:function(){return fix?fix.querySelector('[data-wd-fzero]'):null;}});
+  var api=W&&W.mount(q,{apply:apply,top:function(){return false;},url:function(){return !/\/keys\/save$/.test(location.pathname);},zero:function(){return fix?fix.querySelector('[data-wd-fzero]'):null;}});
+  if(at&&fix&&window.wdLand){
+    var row=Array.prototype.filter.call(fix.querySelectorAll('p[data-kr]'),function(p){return p.getAttribute('data-kr')===at;})[0];
+    if(row){
+      pin=row;pinT=null;
+      if(api&&api.run)api.run();else apply('');
+      window.wdLand.mark(row);
+    }
+  }
   var save=F.querySelector('button.pri');
   F.addEventListener('submit',function(e){
     var s=e.submitter;

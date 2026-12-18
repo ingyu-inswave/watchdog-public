@@ -65,6 +65,7 @@ async function open(width, extra, opt){
   if (opt.view) await ctx.addInitScript((v) => { try { localStorage.setItem('wd.mine.view', v); } catch (e) {} }, opt.view);
   const page = await ctx.newPage();
   await page.goto(ORIGIN + '/issues');
+  await page.addStyleTag({ content: '.msr{width:1.2em;overflow:hidden}' });   /* 글꼴이 없어 아이콘 이름 글자가 옆 단추 위로 넘친다(필터 메뉴 단추, 이슈 #20525) */
   await page.waitForTimeout(150);
   return { ctx, page, posts, gets };
 }

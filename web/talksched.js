@@ -173,7 +173,9 @@
         var up = r.top > H / 2;
         if (up) { s.bottom = Math.round(H - r.top + 8) + 'px'; s.maxHeight = Math.round(Math.max(200, r.top - 16)) + 'px'; }
         else { s.top = Math.round(r.bottom + 8) + 'px'; s.maxHeight = Math.round(Math.max(200, H - r.bottom - 16)) + 'px'; }
-        s.left = Math.round(Math.max(8, Math.min(r.right - 300, W - 308))) + 'px';
+        /* 이슈 화면 묶음의 손잡이는 본문 왼쪽 끝에 있다 — 오른쪽 끝에 맞추면 메뉴가 레일 밑으로 들어가 끝 줄(「지우기」)이 가린다 */
+        var lead = b.closest && b.closest('[data-unsent-box]') ? r.left : r.right - 300;
+        s.left = Math.round(Math.max(8, Math.min(lead, W - 308))) + 'px';
       }
       menu.setAttribute('data-at', ph ? 'ph' : 'pop');
     }
@@ -223,12 +225,13 @@
       var n = step(rows(menu), document.activeElement, e.key);
       if (n && n.focus) n.focus();
     });
-    document.addEventListener('pointerdown', function(e){
+    function outside(e){
       if (!at || Date.now() - openAt < 600) return;
       if (menu.contains(e.target) || (at.contains && at.contains(e.target))) return;
       shut(true);
-    }, true);
-    return {open: open, shut: shut, isOpen: function(){ return !!at; }, anchor: function(){ return at; },
+    }
+    document.addEventListener('pointerdown', outside, true);
+    return {open: open, shut: shut, off: function(){ shut(true); document.removeEventListener('pointerdown', outside, true); }, isOpen: function(){ return !!at; }, anchor: function(){ return at; },
             picked: function(){ var i = q1(menu, '.tk-lpdt input'); return i ? i.value : ''; }};
   }
   /* 고른 시각 칸의 값 — 범위 밖이면 null(서버도 400 이지만 먼저 말한다) */
@@ -378,18 +381,52 @@
     root.tkSched = {edit: edit, drop: drop, fire: fire, menu: fl};
   }
 
-  /* ── 「내 요청」(`/requests`) 맨 위 「보내기 전」 묶음(판단 16, 빈칸 15) ─────────────────────────────────────────────
+  /* ── 「보내기 전」 묶음 — 「내 요청」(`/requests`, 뿌리 `[data-rq]`) 맨 위와 이슈 화면 세 보기의 그릇(`[data-unsent-box]`) ───────────────
+     `/requests`(판단 16, 빈칸 15):
      줄(`button.rq-pre`)을 넓은 창은 누르면 오른쪽 판에, 폰은 길게 누르면 시트에 같은 내용(`.rq-predet`)을 옮긴다(폰 짧게 누름은 그
-     이슈 대화로). 판·시트의 [보내는 때 ^] 는 같은 메뉴(지우기 포함)이고, 고르면 서버에 보내고 쪽을 다시 읽는다. 지우기는 10초 되돌리기 */
+     이슈 대화로). 판·시트의 [보내는 때 ^] 는 같은 메뉴(지우기 포함)이고, 고르면 서버에 보내고 쪽을 다시 읽는다. 지우기는 10초 되돌리기.
+     이슈 화면(이슈 #20525 판 2): 읽기 판이 없어 폰도 데스크톱도 줄을 누르면 바로 아래 `.rq-predet` 이 그 자리에서 펴지고 접힌다
+     (`aria-expanded`). 그릇은 목록 조각과 함께 갈리니 `bindBox` 가 새 그릇에 다시 붙인다 — 돌려주는 함수가 문서에 건 듣기와 body 로 옮긴
+     메뉴를 걷는다 */
   function bindReq(rq){
     var sec = q1(rq, '.rq-pres');
-    if (!sec || sec.tkSched) return;
+    if (!sec || sec.tkSched) return null;
     sec.tkSched = true;
+    var inBox = !!(rq.hasAttribute && rq.hasAttribute('data-unsent-box'));
     var pane = q1(rq, '[data-rq-pane]'), menuEl = q1(sec, '.tk-lpb'), cur = null;
     function tok(){ return rq.getAttribute('data-token') || ''; }
     function url(iid, op){ return base() + '/issues/' + iid + '/sessionchat/keep/' + op; }
     function toast(t, undo, ms){ if (window.esqSwipe && window.esqSwipe.toast) window.esqSwipe.toast(t, undo || null, null, null, ms); }
-    function reload(){ flushDels(); try { window.location.reload(); } catch (x) { /* 못 다시 읽는다 */ } }
+    function reload(){
+      /* 이슈 화면(이슈 #20525 판 2) — 그새 칩을 껐으면 다시 그릴 묶음이 없고, 쓰던 글이 있으면(「할 일 한 줄」·새 이슈) 새로 읽지 않는다 */
+      if (inBox && !document.querySelector('[data-unsent-box]')) return;
+      if (inBox && writing()) { qa(sec, '.rq-pre').forEach(function(r){ fold(r, false); }); return; }      /* 펴 둔 줄이 30초 갱신을 막지 않게 접는다 */
+      flushDels(); try { window.location.reload(); } catch (x) { /* 못 다시 읽는다 */ }
+    }
+    function writing(){
+      return qa(document, 'textarea,input[type=text],input:not([type])').some(function(x){
+        return x.offsetParent && x.value.trim() && x.value !== x.defaultValue; });
+    }
+    /* 이슈 화면에서 지우기가 끝났다 — 유예 10초 뒤라 사람은 이미 다른 것을 쓰고 있다. 쪽도 목록도 다시 읽지 않고 그 줄만 뗀다. 이미 나갔거나
+       없는 글(409 `late`·`gone`)도 떼고, 못 지웠으면 숨긴 줄을 다시 세운다 */
+    function dropped(id, res){
+      var j = res.j || {}, ok = res.status === 200 && j.ok;
+      if (!ok) toast(res.status ? (j.error || 'HTTP ' + res.status) : T.lost, null, 4000);
+      if (ok || over(res)) unlist(id); else hide(id, false);
+    }
+    function over(res){ return res.status === 409 && !!res.j && !!(res.j.gone || res.j.late); }      /* 더는 보내기 전 글이 아니다 */
+    /* 지금 문서에서 그 줄을 뗀다(그새 조각이 갈려 줄이 없을 수 있다). 머리 수를 줄이고, 0건이면 묶음째 걷는다 */
+    function unlist(id){
+      var row = document.querySelector('[data-unsent-box] .rq-pre[data-pre="' + id + '"]');
+      if (!row) return;
+      var b = row.closest('[data-unsent-box]'), det = detOf(row), hd = q1(b, '.rq-dh');
+      if (fl && fl.isOpen() && det && det.contains(fl.anchor())) { fl.shut(); cur = null; }
+      if (det) det.remove();
+      row.remove();
+      var n = qa(b, '.rq-pre').length;
+      if (!n) { b.remove(); bindBox(); return; }
+      if (hd) hd.textContent = hd.textContent.replace(/[0-9,]+/, String(n));
+    }
     function done(res, okMsg){
       var j = res.j || {};
       if (res.status === 200 && j.ok) { if (okMsg) toast(okMsg, null, 1500); setTimeout(reload, 300); return; }
@@ -397,6 +434,20 @@
       if (res.status === 409) setTimeout(reload, 1200);
     }
     function detOf(row){ var n = row && row.nextElementSibling; return n && n.classList && n.classList.contains('rq-predet') ? n : null; }
+    function fold(row, on){
+      var det = detOf(row);
+      if (!det) return;
+      det.hidden = !on;
+      row.setAttribute('aria-expanded', on ? 'true' : 'false');
+      klass(row, 'on', on);
+    }
+    /* 유예 중인 지우기의 줄을 숨기고, 되돌렸으면 다시 세운다 — 그새 조각이 갈렸을 수 있어 지금 문서에서 찾는다 */
+    function hide(id, on){
+      var row = document.querySelector('.rq-pre[data-pre="' + id + '"]');
+      if (!row) return;
+      row.hidden = on;
+      if (inBox && on) fold(row, false);
+    }
     function show(row){
       var det = detOf(row);
       if (!det) return;
@@ -409,31 +460,38 @@
         + det.innerHTML + '</div>';
     }
     function drop(iid, id){
-      var row = q1(sec, '.rq-pre[data-pre="' + id + '"]'), key = 't:' + iid + ':' + id;
-      if (!delLater(key, url(iid, 'delete'), {token: tok(), id: id}, function(res){ if (res) done(res, ''); })) return;
-      if (row) row.hidden = true;
+      var key = 't:' + iid + ':' + id;
+      if (!delLater(key, url(iid, 'delete'), {token: tok(), id: id}, function(res){ if (res) inBox ? dropped(id, res) : done(res, ''); })) return;
+      hide(id, true);
       toast(T.deleted, function(){
         if (!undoDel(key)) { toast(T.gone, null, 2000); return; }
-        if (row) row.hidden = false;
+        hide(id, false);
       }, undoMs());
     }
-    /* 다른 곳으로 가는 링크(대화에서 고치기 등)는 가기 전에 유예 중인 지우기를 보낸다 */
-    document.addEventListener('click', function(e){
+    /* 다른 곳으로 가는 링크(대화에서 고치기 등)는 가기 전에 유예 중인 지우기를 보낸다. 이슈 화면은 묶음 안 링크만 — 목록 행도 링크인데
+       누르면 쪽을 안 떠나고 동작 판이 열린다(떠날 때는 `pagehide` 가 보낸다) */
+    function leaving(e){
       var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-      if (a && !e.defaultPrevented) flushDels();
-    }, true);
+      if (a && !e.defaultPrevented && (!inBox || rq.contains(a))) flushDels();
+    }
+    document.addEventListener('click', leaving, true);
     function pick(w, x){
       var c = cur; cur = null;
       if (!c) return;
       if (w === 'delete') { drop(c.iid, c.id); return; }
-      if (w === 'now') { postForm(url(c.iid, 'send'), {token: tok(), id: c.id}).then(function(res){ done(res, okText('send', res.j)); }); return; }
+      if (w === 'now') { postForm(url(c.iid, 'send'), {token: tok(), id: c.id}).then(function(res){
+        /* 이슈 화면은 나간 글의 줄만 뗀다 — 예약으로 남은 글(계정 한도)은 아래 새로 고침이 다시 그린다 */
+        if (inBox && over(res)) { dropped(c.id, res); return; }
+        if (inBox && res.status === 200 && res.j && res.j.ok && res.j.state !== 'sched') { toast(okText('send', res.j), null, 1500); unlist(c.id); return; }
+        done(res, okText('send', res.j));
+      }); return; }
       var due = w === 'kept' ? '' : w === 'at' ? pickedDue(menuEl) : x.getAttribute('data-due');
       if (due === null) { toast(T.pickBad, null, 3000); return; }
       postForm(url(c.iid, 'when'), {token: tok(), id: c.id, due: due}).then(function(res){ done(res, okText('when', res.j)); });
     }
     var fl = menuEl ? floater(menuEl, pick) : null;
     if (menuEl && menuEl.parentNode !== document.body && document.body) document.body.appendChild(menuEl);   /* 셸 시트 위에도 뜨게 */
-    document.addEventListener('click', function(e){
+    function whenMenu(e){
       var b = e.target && e.target.closest ? e.target.closest('[data-pact=when]') : null;
       var det = b && b.closest ? b.closest('.rq-predet') : null;
       if (!b || !det || !fl) return;
@@ -441,8 +499,21 @@
       if (fl.isOpen() && fl.anchor() === b) { fl.shut(); cur = null; return; }
       cur = {iid: det.getAttribute('data-iid'), id: det.getAttribute('data-pre')};
       fl.open(b, {mode: 'idle', lim: false, now: Date.now()}, e.detail === 0);
-    });
+    }
+    document.addEventListener('click', whenMenu);
+    function off(){
+      document.removeEventListener('click', leaving, true);
+      document.removeEventListener('click', whenMenu);
+      if (fl) fl.off();
+      if (menuEl && menuEl.parentNode === document.body) menuEl.remove();
+    }
     qa(sec, '.rq-pre').forEach(function(row){
+      if (inBox) {
+        fold(row, false);
+        if (pendDel['t:' + row.getAttribute('data-iid') + ':' + row.getAttribute('data-pre')]) row.hidden = true;
+        row.addEventListener('click', function(){ fold(row, row.getAttribute('aria-expanded') !== 'true'); });
+        return;
+      }
       var held = false, F = feel();
       if (F && F.press) F.press(row, {onStart: function(){ held = false; }, onFire: function(){ if (!phoneNow()) return; held = true; if (F.buzz) F.buzz(); show(row); },
                                      onCancel: function(){}});
@@ -453,6 +524,17 @@
       });
       row.addEventListener('contextmenu', function(e){ if (phoneNow()) e.preventDefault(); });
     });
+    return off;
+  }
+  /* 이슈 화면의 그릇에 붙인다 — 조각이 갈릴 때마다 부른다(차례별 `wf:swapped`, 만든 순 `mv:rows`, 상태별은 web/issuefind.js 가 직접). 같은
+     그릇이면 그대로 두고, 바뀌었거나 사라졌으면 옛 것을 걷는다 */
+  var box = null;
+  function bindBox(){
+    var el = document.querySelector('[data-unsent-box]');
+    if (box && box.el === el) return;
+    if (box) box.off();
+    var off = el ? bindReq(el) : null;
+    box = off ? {el: el, off: off} : null;
   }
 
   function boot(){
@@ -460,6 +542,10 @@
     if (r) bindTalk(r);
     var q = document.querySelector('[data-rq]');
     if (q) bindReq(q);
+    window.WDTalkSched.bindBox = bindBox;
+    bindBox();
+    document.addEventListener('wf:swapped', bindBox);
+    document.addEventListener('mv:rows', bindBox);
   }
   if (typeof document !== 'undefined' && document.getElementById) boot();
 })();

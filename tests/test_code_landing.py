@@ -112,10 +112,10 @@ def test_landing_one_field_above_cards_name_ref_and_go(land):
     assert '<input type="hidden" name="go" value="1">' in f and 'name="pick" value=""' in f and "data-lpick" in f
     # 공용 거르기 칸(이슈 #20007 판 3 결정 이력 6) — 「찾기」 레이블·「열기」 단추가 없고 단추는 칸 안 지우기 하나
     assert 'name="repo"' not in f and "<label" not in f and "열기</button>" not in f
-    assert f.count("<button") == 1 and "data-wd-fclear" in f and 'placeholder="브랜치·파일·커밋 거르기"' in tag
+    assert f.count("<button") == 1 and "data-wd-fclear" in f and 'placeholder="브랜치·파일·커밋 필터"' in tag
     assert html.count('name="ref"') == 1
     assert html.index("data-lform") < html.index('data-lcard="edge"') < html.index('data-lcard="claude"')
-    assert "브랜치·파일 이름 일부를 치면 두 저장소에서 바로 걸러진다" in html
+    assert "브랜치·파일 이름 일부를 치면 두 저장소에서 바로 필터가 걸린다" in html
     assert '<div class="cardgrid wide" id="lgrid"' in html                    # 카드 격자 그대로(대응표 17)
 
 
@@ -126,7 +126,7 @@ def test_landing_wording_follows_repo_count(land, monkeypatch):
     assert html.count("data-lcard=") == 1
     for gone in ("두 저장소", "두 카드"):
         assert gone not in html, gone
-    assert "브랜치·파일 이름 일부를 치면 저장소에서 바로 걸러진다" in html
+    assert "브랜치·파일 이름 일부를 치면 저장소에서 바로 필터가 걸린다" in html
     assert 'data-wd-fzero data-subj="브랜치가"' in html                 # 0건 줄은 공용 줄(이슈 #20007 판 3)
     assert "위·아래 화살표 줄 고르기" in html
 

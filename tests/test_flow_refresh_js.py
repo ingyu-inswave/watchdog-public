@@ -769,6 +769,25 @@ def test_fragment_url_keeps_the_peek():
                    "blank": "/issues/flow", "other": "/issues/flow"}
 
 
+def test_fragment_url_keeps_the_chip():
+    """조각 주소가 주소의 「내 요청」 칩(`asked=1`, 이슈 #20525 판 2)을 잇는다 — 안 이으면 30초 갱신이 칩을 끈 목록으로 갈아 버린다. `1` 밖의 값은
+    꺼짐이다. 거르기 칸은 번호 주소 꼴 글 대신 빈 글을 실어 받을 수 있다."""
+    got = _run(r"""
+      var r = {};
+      var w = boot({rows: 'LIST:issue-7', search: '?asked=1'}); w.intervals[0](); await flush();
+      r.on = w.calls[w.calls.length - 1].url;
+      w = boot({rows: 'LIST:issue-7', filter: '현장', search: '?q=x&asked=1&repo=edge'}); w.win._wfRefresh(); await flush();
+      r.q = w.calls[w.calls.length - 1].url;
+      w = boot({rows: 'LIST:issue-7', filter: '#12', search: '?asked=1'}); w.win._wfRefresh(''); await flush();
+      r.jump = w.calls[w.calls.length - 1].url;
+      w = boot({rows: 'LIST:issue-7', search: '?asked=10&xasked=1'}); w.intervals[0](); await flush();
+      r.other = w.calls[w.calls.length - 1].url;
+      return r;
+    """)
+    assert got == {"on": "/issues/flow?asked=1", "q": "/issues/flow?q=%ED%98%84%EC%9E%A5&repo=edge&asked=1", "jump": "/issues/flow?asked=1",
+                   "other": "/issues/flow"}
+
+
 def test_refresh_redraws_the_head_unpicked_link():
     """머리 링크 「안 정함 n · 어긋남 m」(이슈 #20179 판 5 작업 2) — 30초 조각 뿌리의 `data-unpicked`·`data-mis` 로 글을 갈고, 둘 다 0 이면 숨기고
     다시 생기면 켠다. 앞 낱말 「전체」는 링크의 `data-unl` 그대로. 속성이 하나라도 없으면(못 센 조각) 링크는 그대로다."""

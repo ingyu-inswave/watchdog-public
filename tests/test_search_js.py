@@ -737,3 +737,90 @@ def test_quoted_query_stays_on_the_doc_tab():
     function mk(tab, q){ var o = Object.create(P); o.st = {tab: tab, q: q}; return o.effTab(); }
     console.log(JSON.stringify([mk('doc', '"머지"'), mk('all', '"머지"'), mk('rec', '"머지"'), mk('doc', '?머지'), S.prefix('"머지"').exact]));""")
     assert got == ["doc", "body", "body", "rec", True]
+
+
+# ── 화면 목록 행(이슈 #20485 6-1, 판단 34·72) ─────────────────────────────────────
+
+def _rows_for_burial():
+    iss = [{"kind": "issue", "key": f"i:{i}", "title": f"모델 고치기 {i}", "grade": 1, "gap": 0} for i in range(20)]
+    lst = [{"kind": "act", "key": f"l:settings:k{i}", "title": f"세션 모델 {i}", "grade": 4, "gap": 0, "src": "settings", "srcn": 5}
+           for i in range(5)]
+    return iss + lst
+
+
+_ADD = ("var v = S.newView({q: '고치기', tab: 'all'}); D.forEach(function(r){ "
+        "S.addChunk(v, {contrib: r.src ? 'list' : 'name', done: true, items: [r]}); });")
+
+
+def test_all_tab_keeps_two_list_rows_after_head_and_adds_go_tab_row():
+    out = _node(_ADD + "var L = S.layout(v); console.log(JSON.stringify({keys: L.top.map(function(r){ return r.key; }), n: L.top.length}));",
+                _rows_for_burial())
+    keys = out["keys"]
+    listed = [k for k in keys if k.startswith("l:settings:")]
+    assert len(listed) >= 2 and keys.index(listed[0]) <= 4
+    assert keys[-1] == "gotab:act"
+
+
+def test_all_tab_guarantee_keeps_pins_count_and_visible_list_rows():
+    """고정한 세 줄은 그대로고, 보인 줄 수는 `CAP_ALL` 이며, 이미 보이던 화면 목록 행은 밀려나지 않는다. 펼치면 순위대로 다 나온다."""
+    rows = [dict(r, grade=0) if r["key"] == "i:0" else r for r in _rows_for_burial()[:14]]
+    rows += [{"kind": "act", "key": "l:keys:a", "title": "고치기 열쇠 가", "grade": 2, "src": "keys", "srcn": 2},
+             {"kind": "issue", "key": "i:90", "title": "고치기 끝", "grade": 3},
+             {"kind": "act", "key": "l:keys:b", "title": "고치기 열쇠 나", "grade": 4, "src": "keys", "srcn": 2},
+             {"kind": "act", "key": "l:keys:all", "title": "단축키 2건 모두 보기", "grade": 9, "src": "keys", "srcn": 2}]
+    out = _node(_ADD + """
+      var K = function(L){ return L.top.map(function(r){ return r.key; }); };
+      var a = S.layout(v); S.pinTop(v, a); var b = S.layout(v); S.expand(v, 'top'); var c = S.layout(v);
+      console.log(JSON.stringify({a: K(a), b: K(b), more: b.more.top, c: K(c)}));""", rows)
+    assert out["a"] == out["b"] and len(out["a"]) == 15 and out["more"] == 2
+    assert out["a"][3] == "l:keys:b" and out["a"][-1] == "l:keys:a"        # 둘 다 보였으니 「동작 탭에서 …」 행이 없다
+    assert len(out["c"]) == 17 and "l:keys:all" not in out["c"] and out["c"][-1] == "l:keys:b"
+
+
+def test_go_tab_row_counts_each_source_once():
+    rows = [{"kind": "act", "key": f"l:{s}:{i}", "title": "글자", "grade": 1, "src": s, "srcn": n}
+            for s, n in (("settings", 1200), ("keys", 9)) for i in range(2)]
+    out = _node(_ADD + "console.log(JSON.stringify(S.layout(v).top.slice(-1)[0]));", rows)
+    assert out == {"_gotab": "act", "kind": "act", "key": "gotab:act", "title": "동작 탭에서 1,209건 모두 보기"}
+
+
+def test_act_tab_groups_by_source_with_heads():
+    rows = [{"kind": "act", "key": "a:/settings", "title": "설정", "grade": 1},
+            {"kind": "act", "key": "l:keys:x", "title": "글자 크게", "grade": 0, "src": "keys", "srcn": 1},
+            {"kind": "act", "key": "l:settings:a", "title": "글자 크기", "grade": 0, "src": "settings", "srcn": 1}]
+    out = _node("var v = S.newView({q: '글자', tab: 'act'}); S.addChunk(v, {contrib: 'list', done: true, items: D});"
+                "var L = S.layout(v); console.log(JSON.stringify(L.top.map(function(r){ return r.key; })));", rows)
+    assert out == ["a:/settings", "head:settings", "l:settings:a", "head:keys", "l:keys:x"]
+
+
+def test_act_tab_shows_every_source_row_and_see_all_last():
+    """원천 행은 서버가 원천마다 이미 잘랐다 — `CAP_TAB` 으로 또 자르면 머리 수와 「모두 보기」 행이 어긋난다."""
+    srcs = ("live", "merge", "todos", "batch", "keys", "settings")
+    rows = [{"kind": "act", "key": f"l:{s}:{k}", "title": "글자", "grade": 9 if k == "all" else 1, "src": s, "srcn": 1200}
+            for s in srcs for k in ("all", *range(8))]
+    out = _node("var v = S.newView({q: '글자', tab: 'act'}); S.addChunk(v, {contrib: 'list', done: true, items: D});"
+                "console.log(JSON.stringify(S.layout(v).top));", rows)
+    assert [r["title"] for r in out if r.get("_head")] == [
+        "설정 1,200건", "단축키 1,200건", "배치 1,200건", "할 일 1,200건", "머지 큐 요청 1,200건", "관전 워크트리 1,200건"]
+    assert len(out) == 6 * 10 and out[9]["key"] == "l:settings:all" and out[-1]["key"] == "l:live:all"
+
+
+def test_list_row_icons_dest_and_errors():
+    out = _node("""console.log(JSON.stringify({ic: D.map(S.kindIcon), say: D.map(function(r){ return S.say(S.dest(r)); }),
+      e: S.splitErr('마감 20ms 초과 — 일부만 · 색인을 다시 짓는 중 — 방금 켠 화면은 곧 나온다 · 색인을 다시 짓지 못했다 — 12-18 09:05에').warn.length}));""",
+                [{"kind": "act", "key": "l:settings:a", "src": "settings", "title": "세션 모델", "href": "/settings?q=a&at=a"},
+                 {"kind": "act", "key": "l:keys:x", "src": "keys", "title": "열기", "href": "/keys?q=a&at=x"},
+                 {"kind": "act", "key": "l:settings:all", "src": "settings", "title": "설정 9건 모두 보기", "href": "/settings?q=a"},
+                 {"kind": "act", "key": "gotab:act", "_gotab": "act", "title": "동작 탭에서 9건 모두 보기"}])
+    assert out["ic"] == ["tune", "arrow_right_alt", "filter_list", "filter_list"] and out["e"] == 3
+    assert out["say"] == ["이 탭에서 「세션 모델」 자리 열기", "이 탭에서 「열기」 자리 열기", "이 탭에서 필터를 건 화면 열기", "동작 탭에서 보기"]
+
+
+def test_promoted_list_row_takes_the_new_landing_address():
+    """자주 고른 행은 지난 주소로 먼저 선다 — 화면 목록 조각이 오면 지금 친 글의 주소로 바뀐다(판단 31)."""
+    picks = [{"q": "모델", "key": "l:settings:a", "kind": "act", "title": "모델", "href": "/settings?q=old&at=a",
+              "sids": ["1", "2", "3"], "last": 1}]
+    out = _node("""var v = S.newView({q: '모델', tab: 'act', picks: D});
+      S.addChunk(v, {contrib: 'list', done: true, items: [{kind: 'act', key: 'l:settings:a', title: '모델', href: '/settings?q=new&at=a', src: 'settings', srcn: 1}]});
+      console.log(JSON.stringify(S.layout(v).top.map(function(r){ return [r.key, r.href || null]; })));""", picks)
+    assert out == [["head:settings", None], ["l:settings:a", "/settings?q=new&at=a"]]

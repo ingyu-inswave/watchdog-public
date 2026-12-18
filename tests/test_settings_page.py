@@ -79,7 +79,7 @@ def test_launch_issue_라운드트립():
         launch_effort="high", launch_skip_perms="1",
         issue_prio="high", issue_size="M", issue_channel="메일",
         issue_tags="a, b"))
-    assert (code, loc) == (200, "/settings")
+    assert code == 200 and re.fullmatch(r"/settings\?done=\d+", loc), loc   # 전체 폼은 쓴 칸 수를 잇는다(#20485)
     conn = tracker.connect()
     d = defaults.load(conn)
     conn.close()
@@ -221,8 +221,8 @@ def test_view_card_present_and_no_save_button():
     # 옵션 글은 %·테마 이름이다(단위는 %만, 판단 37)
     assert '<option value="14" selected>100%</option>' in card and not re.search(r"<option [^>]*>[^<]*px", card)
     assert '>터미널 어두움</option>' in card
-    # 절 이동 칩 — 내 메뉴 바로 뒤, 화면·동작 앞(화면 차례)
-    jump = html[html.index('class="set-jump"'):]
+    # 절 목록 — 내 메뉴 바로 뒤, 화면·동작 앞(화면 차례)
+    jump = html[html.index('data-set-toc'):]
     assert jump.index('href="#sec-menu"') < jump.index('href="#sec-g-view"') < jump.index('href="#sec-g-ui"')
 
 
@@ -254,7 +254,7 @@ def test_full_form_save_leaves_view_keys():
     키에 공장값 행을 만들어 옛 값 옮기기(판단 25)를 막지도 않는다. 보기 칸 이름이 실려 와도(손으로 만든 전체 폼) 안 쓴다."""
     _seed(**{"view.theme": "term-dark"})
     code, _b, loc = settings_page.handle_save(_f(token="T", _form="settings", launch_model="sonnet"))
-    assert (code, loc) == (200, "/settings")
+    assert code == 200 and re.fullmatch(r"/settings\?done=\d+", loc), loc   # 전체 폼은 쓴 칸 수를 잇는다(#20485)
     conn = tracker.connect()
     rows = {k for (k,) in conn.execute("SELECT key FROM setting WHERE key LIKE 'view.%'")}
     conn.close()
@@ -465,6 +465,113 @@ sels[2].value = 'term-dark'; sels[2].L.change();
 console.log(JSON.stringify(calls));
 """)
     assert _node(js) == [["pick", "term-amber"], ["view.fz_desk", "20"], ["view.theme", "term-dark"]]
+
+
+# ── 찾기(이슈 #20485 6-1) ──────────────────────────────────────────────────────
+
+def test_find_bar_menu_and_toc_replace_jump_chips():
+    html = settings_page.render_page("t", q="모델", c=True, at="launch.model")
+    assert 'data-set-root data-at="launch.model" data-c="1"' in html
+    assert 'placeholder="설정 필터"' in html and 'aria-label="설정 이름·설명·키 필터"' in html
+    assert 'data-fkey="c"' in html and 'data-fkey="toc"' in html and 'value="모델"' in html
+    assert 'class="set-jump"' not in html and 'data-set-toc' in html
+    assert '<a href="#sec-g-launch" data-toc="sec-g-launch"><span>세션 발사 기본값</span>' in html
+    assert 'data-pact="toc" hidden' in html
+
+
+def test_rows_carry_match_fields_and_factory_line():
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "launch.model", "sonnet")
+    finally:
+        conn.close()
+    html = settings_page.render_page("t")
+    row = re.search(r'<div class="field set-row"[^>]*data-at="launch\.model"[^>]*>', html).group(0)
+    assert 'data-fk="launch model"' in row and "data-fd" in row and 'data-fo="' in row
+    assert "공장값 opus(기본)" in html
+
+
+def test_live_cards_have_tag_and_search_card_counts():
+    html = settings_page.render_page("t")
+    for cid in ("sec-desk", "sec-g-view", "sec-merge", "sec-pc"):
+        head = html[html.index(f'id="{cid}"'):][:600]
+        assert "바로 걸림" in head, cid
+    card = html[html.index('id="sec-g-search"'):][:3000]
+    assert "이미 검색 창에 있다" in card and re.search(r'<span class="set-cnt">[\d,]+건</span>', card)
+
+
+def test_save_redirect_keeps_q_and_c():
+    code, _body, loc = settings_page.handle_save({"token": ["t"], "_form": ["settings"], "_changed": ["launch_model"],
+                                                 "launch_model": ["sonnet"], "_fq": ["모델"], "_fc": ["1"]})
+    assert code == 200 and loc == "/settings?q=%EB%AA%A8%EB%8D%B8&c=1&done=1"
+
+
+def test_save_redirect_without_find_and_partial_post():
+    _c, _b, loc = settings_page.handle_save({"_form": ["settings"], "_changed": ["launch_model"], "launch_model": ["sonnet"]})
+    assert loc == "/settings?done=1"
+    _c, _b, loc = settings_page.handle_save({"launch_model": ["sonnet"], "_fq": ["x"]})     # 부분 POST 는 그대로
+    assert loc == "/settings"
+
+
+def test_rejected_save_keeps_q_and_c_before_bad():
+    ints = [s for s in defaults.SPECS if defaults.spec_bounds(s) and s.scope != "person" and s.group not in settings_page.LIVE_GROUPS]
+    s = ints[0]
+    name = defaults.form_name(s.key)
+    _c, _b, loc = settings_page.handle_save({"_form": ["settings"], "_changed": [name], name: ["99999999"],
+                                            "_fq": ["글"], "_fc": ["1"]})
+    assert loc.startswith(f"/settings?q=%EA%B8%80&c=1&bad={name}&v_{name}=99999999") and loc.endswith(f"#set-{name}"), loc
+
+
+def test_hidden_find_fields_in_form_and_done_note():
+    html = settings_page.render_page("t", done=3)
+    assert 'name="_fq"' in html and 'name="_fc"' in html
+    assert '<p class="set-done" role="status">저장했다 3건</p>' in html
+    assert 'class="set-done"' not in settings_page.render_page("t")
+
+
+def test_item_total_matches_findlist_settings_source():
+    """찾기 줄의 전체 수(`data-wd-total-all`)는 검색 창 설정 원천의 항목 수와 같다 — 판단 47(원천 머리 수 = 화면 수)."""
+    import findlist
+    conn = tracker.connect()
+    try:
+        n = len(findlist.SOURCES["settings"].items(conn))
+    finally:
+        conn.close()
+    html = settings_page.render_page("t")
+    assert f'data-wd-total-all="{n}"' in html
+
+
+def test_outside_cards_are_items_and_factory_chip_count():
+    html = settings_page.render_page("t")
+    for cid in ("sec-menu", "sec-links", "sec-connect", "sec-merge", "relay-card", "sec-pc", "sec-stage", "sec-notify", "sec-keys"):
+        card = html[html.index(f'id="{cid}"'):][:700]
+        assert f'data-card="' in card and " data-item " in card and f'data-at="{cid}"' in card and 'class="set-hn" hidden' in card, cid
+    assert '<p class="set-was" data-live hidden></p>' in html and '<p class="set-was" hidden></p>' in html   # 바로 걸리는 칸과 저장 칸
+    # 공장값과 다른 칸이 없으면 메뉴 항목 수는 0
+    assert re.search(r'data-fkey="c"[^>]*>.*?<span class="fmi-n">0</span>', html)
+
+
+def test_partial_post_with_bad_value_keeps_bad_redirect():
+    """부분 POST(표식 없음)도 거절하면 `bad`·`v_` 주소로 돌아온다 — 찾기 상태가 없을 뿐 옛 길 그대로다(이슈 #20252)."""
+    s = [s for s in defaults.SPECS if defaults.spec_bounds(s) and s.scope != "person" and s.group not in settings_page.LIVE_GROUPS][0]
+    name = defaults.form_name(s.key)
+    _c, _b, loc = settings_page.handle_save({name: ["99999999"]})
+    assert loc == f"/settings?bad={name}&v_{name}=99999999#set-{name}", loc
+
+
+def test_group_titles_follow_new_groups(monkeypatch):
+    """칸마다 제목 표를 새로 짓지 않되(캐시), 플러그인이 그룹을 더하면(`GROUPS` 가 새 튜플) 따라간다."""
+    a = settings_page._group_titles()
+    assert a is settings_page._group_titles() and a["ui"]
+    monkeypatch.setattr(defaults, "GROUPS", defaults.GROUPS + (("zz", "새 그룹"),))
+    assert settings_page._group_titles()["zz"] == "새 그룹"
+
+
+def test_console_done_param_is_capped():
+    """`done` 는 여섯 자리까지만 읽는다 — 아주 긴 수(`int` 한도 밖)가 화면을 「설정 조회 실패」로 만들지 않는다."""
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "console.py"), encoding="utf-8").read()
+    assert 'int(q["done"][0][:6]) if (q.get("done") or [""])[0][:6].isdecimal()' in src
+    assert int(("9" * 5000)[:6]) == 999999 and "저장했다 999,999건" in settings_page.render_page("t", done=999999)
 
 
 def test_pace_rows_sit_under_the_caps_and_show_the_level_now(conn):

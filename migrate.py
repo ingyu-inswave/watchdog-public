@@ -94,27 +94,31 @@ def _text_hits(where, text, rules):
     return out
 
 
-def scan_issue(conn, row, rules):
-    """옮길 이슈 한 건의 글(제목·본문·로그·결정·첨부 이름)에 건 결과 목록."""
+def scan_issue(conn, row, rules, *, only=None):
+    """옮길 이슈 한 건의 글(제목·본문·로그·결정·첨부 이름)에 건 결과 목록. `only`(`{"log"·"decision"·"file": 번호 집합}`)를 주면
+    그 행만 훑는다 — 팀으로 올리기는 보낼 것만 본다."""
+    def sent(table, r):
+        return only is None or r["id"] in only[table]
     iid = row["id"]
     hits = _text_hits("제목", row["title"], rules) + _text_hits("본문", row["body"], rules)
     for lg in conn.execute("SELECT id, text FROM issue_log WHERE issue_id=? ORDER BY id", (iid,)):
-        hits += _text_hits(f"로그 #{lg['id']}", lg["text"], rules)
-    for d in conn.execute("SELECT seq, title, body, options, answer FROM issue_decision WHERE issue_id=?"
+        hits += _text_hits(f"로그 #{lg['id']}", lg["text"], rules) if sent("log", lg) else []
+    for d in conn.execute("SELECT id, seq, title, body, options, answer FROM issue_decision WHERE issue_id=?"
                           " ORDER BY seq", (iid,)):
         text = "\n".join(d[k] or "" for k in ("title", "body", "options", "answer"))
-        hits += _text_hits(f"결정 {iid}.{d['seq']}", text, rules)
+        hits += _text_hits(f"결정 {iid}.{d['seq']}", text, rules) if sent("decision", d) else []
     for f in conn.execute("SELECT id, name FROM issue_file WHERE issue_id=? ORDER BY id", (iid,)):
-        hits += _text_hits(f"첨부 이름 #{f['id']}", f["name"], rules)
+        hits += _text_hits(f"첨부 이름 #{f['id']}", f["name"], rules) if sent("file", f) else []
     return hits
 
 
 # ── plan ─────────────────────────────────────────────────────────────────
 
 def open_issues(conn):
-    """옮길 후보 — 열린 업무 이슈(조각 제외) {id: row}."""
+    """옮길 후보 — 열린 업무 이슈(조각 제외) {id: row}. 대화였던 이슈(이슈 #20544)도 뺀다 — 옮기기는 기록을 통째로 싣는다."""
     marks = ",".join("?" * len(OPEN_STATES))
-    rows = conn.execute(f"SELECT * FROM issue_task WHERE state IN ({marks}) ORDER BY id", OPEN_STATES)
+    rows = conn.execute(f"SELECT * FROM issue_task WHERE state IN ({marks})"
+                        " AND id NOT IN (SELECT issue_id FROM plain_chat) ORDER BY id", OPEN_STATES)
     return {r["id"]: dict(r) for r in rows}
 
 

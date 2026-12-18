@@ -1310,7 +1310,8 @@ def _touches_outside(rec, pdir, n):
     잰다. Glob 은 path 에 pattern 을 붙이고, 글롭은 맞을 수 있는 경로로 잰다. 풀 수 없는 모양 둘은
     실패로 닫는다: 증거 자리를 가리키는 입력에 닿는 자리를 잴 수 없는 `..` 조각이 섞였거나(웹 주소와
     혼자 선 절대경로의 `..` 는 잴 수 있다 — _loose_dotdot, #2092. DOM 선택자와 가리는 글 속 `..` 는 읽기 전에
-    지운다 — _drop_selectors, #2227·#20057), 그런 입력에서 풀 수 없는 곳
+    지운다 — _drop_selectors, #2227·#20057. 찾는 명령의 제외 조건 값은 닿은 경로로 안 센다 — _drop_excludes,
+    #20553), 그런 입력에서 풀 수 없는 곳
     (변수·명령 치환)으로 cd 했으면 깨짐이다.
 
     이 검사 밖(경로가 입력에 풀린 모양으로 나타나지 않는다 — 에이전트 정의의 처방이 진다): 중괄호
@@ -1423,10 +1424,310 @@ def _expand_assigned(t):
     return ''.join(out)
 
 
+# ── 제외 조건의 값(#20553) ──
+# `find … -not -path '<자리>/*'`, `grep --exclude-dir=<자리>` 의 값은 빼라고 적은 글이지 닿은 경로가 아니다.
+_FIND_PATHS = ('-path', '-wholename', '-ipath', '-iwholename')
+_FIND_ARG = _FIND_PATHS + (
+    '-name', '-iname', '-lname', '-ilname', '-regex', '-iregex', '-regextype', '-type', '-xtype', '-maxdepth',
+    '-mindepth', '-size', '-perm', '-user', '-group', '-uid', '-gid', '-links', '-inum', '-fstype', '-newer',
+    '-anewer', '-cnewer', '-samefile', '-mtime', '-atime', '-ctime', '-mmin', '-amin', '-cmin', '-used')
+_FIND_BARE = ('-prune', '-quit', '-true', '-false', '-empty', '-readable', '-writable', '-executable', '-nouser',
+              '-nogroup', '-depth', '-d', '-xdev', '-mount', '-noleaf', '-daystart', '-follow', '-warn', '-nowarn',
+              '-ignore_readdir_race', '-noignore_readdir_race')
+_FIND_ACTS = {'-print': 0, '-print0': 0, '-ls': 0, '-delete': 0, '-printf': 1, '-fprint': 1, '-fprint0': 1,
+              '-fls': 1, '-fprintf': 2}
+_FIND_EXECS = ('-exec', '-execdir', '-ok', '-okdir')
+# 제외 옵션. rg 의 글롭은 `!` 로 시작할 때만 제외다.
+_GREP_OPTS = ('--exclude', '--exclude-dir')
+_EXCLUDE_OPTS = {'grep': _GREP_OPTS, 'egrep': _GREP_OPTS, 'fgrep': _GREP_OPTS, 'rg': ('--glob', '--iglob', '-g')}
+
+
+class _Unsure(Exception):
+    """셸이나 find 식을 확신 있게 못 읽었다 — 아무것도 빼지 않고 지금처럼 글자대로 잰다."""
+
+
+class _Tok:
+    """셸 낱말 하나 — 따옴표를 푼 글, 원문 자리, 셸이 더 펴는 글(따옴표 밖 글롭·중괄호, 변수, 명령 치환)이 들었나."""
+    __slots__ = ('text', 'start', 'end', 'live')
+
+    def __init__(self, text, start, end, live):
+        self.text, self.start, self.end, self.live = text, start, end, live
+
+
+def _lex(t):
+    """명령 글 → 단순 명령마다 _Tok 목록. 리다이렉트와 그 대상은 뺀다. here-doc, 프로세스 치환, 안 닫힌
+    따옴표는 _Unsure — 낱말의 짝이 어긋난 채로 빼면 진짜 경로를 지울 수 있다."""
+    cmds, cur, i, n, skip = [], [], 0, len(t), False
+    while i < n:
+        c = t[i]
+        if t.startswith('\\\n', i):
+            i += 2
+        elif c in ' \t\r':
+            i += 1
+        elif c == '#':
+            while i < n and t[i] != '\n':
+                i += 1
+        elif c in '<>' or t.startswith('&>', i):
+            if t.startswith('<<', i) or t[i + 1:i + 2] == '(':
+                raise _Unsure
+            if cur and cur[-1].end == i and cur[-1].text.isdigit():
+                cur.pop()                          # 2>… 의 2
+            while i < n and t[i] in '<>&|':
+                i += 1
+            skip = True
+        elif c in ';|&()\n':
+            if cur:
+                cmds.append(cur)
+            cur, skip = [], False
+            i += 1
+        else:
+            s, buf, live, q = i, [], False, None
+            while i < n:
+                c = t[i]
+                if c == '\\' and q != "'" and i + 1 < n:
+                    if q and t[i + 1] not in '"\\$`\n':
+                        buf.append(c)
+                    if t[i + 1] != '\n':
+                        buf.append(t[i + 1])
+                    i += 2
+                    continue
+                if not q and t.startswith("$'", i):
+                    raise _Unsure                  # $'…' 는 따옴표 규칙이 다르다
+                if q:
+                    if c == q:
+                        q = None
+                    else:
+                        live = live or (q == '"' and c in '$`')
+                        buf.append(c)
+                elif c in '\'"':
+                    q = c
+                elif c in ' \t\r\n;|&()<>':
+                    break
+                else:
+                    live = live or c in '$`*?[{'
+                    buf.append(c)
+                i += 1
+            if q:
+                raise _Unsure
+            if not skip:
+                cur.append(_Tok(''.join(buf), s, i, live))
+            skip = False
+    if cur:
+        cmds.append(cur)
+    return cmds
+
+
+def _find_excluded(toks):
+    """find 의 인자 → 제외 조건 값의 _Tok 들.
+
+    부정(`-not`·`!`)이나 `-prune` 이 걸린 `-path` 값 가운데 정말로 막는 것만 낸다. 글자 짝만 보면
+    `-not -path X -o -print`(X 만 찍는다)나 `-exec cat {} + -not -path X`(먼저 읽는다)를 제외로 잘못
+    읽으므로, 값이 맞는다고 놓고 식을 참·거짓·모름으로 풀어 어느 동작에도 이르지 않음이 확실한지 본다."""
+    i, n = 0, len(toks)
+    while i < n and not (toks[i].text in ('(', '!') or
+                         (toks[i].text.startswith('-') and toks[i].text not in ('-H', '-L', '-P'))):
+        i += 1
+    starts = [k for k in toks[:i] if k.text not in ('-H', '-L', '-P')]
+    absolute = bool(starts) and all(k.text.startswith('/') for k in starts)
+    pos, leaves = i, []                        # leaves: [값, 제외 꼴인가]
+    # -depth(-delete 가 켠다)면 -prune 이 안 듣고, -mindepth 위에서는 시험하지 않는다
+    words = {k.text for k in toks}
+    prunes = not words & {'-depth', '-d', '-delete', '-mindepth'}
+
+    def peek():
+        return toks[pos].text if pos < n else None
+
+    def take():
+        nonlocal pos
+        if pos >= n:
+            raise _Unsure
+        pos += 1
+        return toks[pos - 1]
+
+    def listing():
+        kids = [either()]
+        while peek() == ',':
+            take()
+            kids.append(either())
+        return ('list', kids)
+
+    def either():
+        kids = [both()]
+        while peek() in ('-o', '-or'):
+            take()
+            kids.append(both())
+        return ('or', kids)
+
+    def both():
+        kids = [one()]
+        while peek() not in (None, ')', ',', '-o', '-or'):
+            if peek() in ('-a', '-and'):
+                take()
+            kids.append(one())
+        return ('and', kids)
+
+    def one():
+        tok = take()
+        w = tok.text
+        if tok.live:
+            raise _Unsure
+        if w in ('!', '-not'):
+            return ('not', [one()])
+        if w == '(':
+            got = listing()
+            if take().text != ')':
+                raise _Unsure
+            return got
+        if w in _FIND_PATHS:
+            leaves.append([take(), False])
+            return ('path', len(leaves) - 1)
+        if w in _FIND_ARG or (w.startswith('-newer') and len(w) == 8):
+            take()
+            return ('test', w)
+        if w in _FIND_BARE:
+            return ('test', w)
+        if w in _FIND_ACTS:
+            for _ in range(_FIND_ACTS[w]):
+                take()
+            return ('act', w)
+        if w in _FIND_EXECS:
+            prev = None
+            while True:
+                x = take().text
+                if x == ';' or (x == '+' and prev == '{}'):
+                    return ('act', w)
+                prev = x
+        raise _Unsure
+
+    if pos >= n:
+        return []
+    tree = listing()
+    if pos < n:
+        raise _Unsure
+
+    def run(node, k, reach, other, seen, excl=False):
+        """값 k 가 맞을 때 node 의 값(참·거짓, 모르면 None). reach 는 node 가 도는가, other 는 다른 `-path` 의 값.
+        seen 에 동작과 -prune 이 도는가를 모으고, 부정·-prune 이 걸린 잎에 제외 꼴 표시를 한다."""
+        kind, body = node
+        if kind == 'path':
+            leaves[body][1] = leaves[body][1] or excl
+            return True if leaves[body][0].text == leaves[k][0].text else other
+        if kind == 'act':
+            seen['act'].append(reach)
+            return None if body in _FIND_EXECS or body == '-delete' else True
+        if kind == 'test':
+            if body == '-prune':
+                seen['prune'].append(reach)
+            return {'-prune': True, '-true': True, '-false': False}.get(body)
+        if kind == 'not':
+            got = run(body[0], k, reach, other, seen, True)
+            return None if got is None else not got
+        value = kind != 'or'
+        for at, kid in enumerate(body):
+            pruned = kind == 'and' and ('test', '-prune') in body[at + 1:]
+            if kind == 'list':
+                value = run(kid, k, reach, other, seen, excl)
+                continue
+            stop = kind == 'or'                    # 이 값이면 뒤가 안 돈다
+            go = False if value is stop else None if value is None else True
+            go = False if reach is False or go is False else None if None in (reach, go) else True
+            got = run(kid, k, go, other, seen, excl or pruned)
+            if value is not stop:
+                value = got if got is stop or value is not None else None
+        return value
+
+    out, bare = [], []                         # bare: 밑을 안 덮는 부정 — 짝 `X/*` 이 덮으면 함께 낸다
+    for k, (tok, _) in enumerate(leaves):
+        seen = {'act': [], 'prune': []}
+        whole = run(tree, k, True, None, seen)
+        alone = {'act': [], 'prune': []}
+        run(tree, k, True, False, alone)
+        cut = prunes and True in alone['prune']    # 이 자리 밑으로 내려가지 않는다
+        literal = not _GLOB.search(tok.text)
+        # 값이 그 밑까지 덮나 — `X/*` 는 find 에서 `/` 도 넘는다. 글자 그대로의 이름은 -prune 이 있어야 덮는다
+        covers = tok.text.endswith('*') or (cut and not tok.text.endswith('/'))
+        same = tok.text.startswith('*') or tok.text.startswith('/') == absolute    # 시작 자리와 꼴이 같아야 맞는다
+        # 동작이 없으면 식이 참인 것을 찍는다. 이미 아는 글자 그대로의 이름 하나가 찍히는 것은 괜찮다
+        quiet = all(a is False for a in seen['act']) if seen['act'] else whole is False or (literal and cut)
+        if leaves[k][1] and not tok.live and same and quiet:
+            (out if covers else bare).append(tok)
+    covered = {k.text for k in out}
+    return out + [k for k in bare if k.text + '/*' in covered]
+
+
+def _opt_excluded(name, toks, roots):
+    """grep·rg 의 제외 옵션 값의 _Tok 들(`--옵션=값` 이면 그 낱말 통째).
+
+    찾는 자리가 모두 절대경로일 때만 잰다. 증거 자리를 품지 않는 자리에서 찾으면 제외 값은 아무 데도 안 닿고,
+    품는 자리에서 찾으면 정말로 막는 꼴(`--exclude-dir=<글자 그대로의 자리>`)만 뺀다 — grep 의 `--exclude=X/*` 와
+    rg 의 `!/절대경로/**` 는 막지 못한다(실측)."""
+    opts, out, k = _EXCLUDE_OPTS[name], [], 0
+    places = _operands(name, [t.text for t in toks])
+    if not places or not all(p.startswith('/') for p in places) or any(t.live and t.text in places for t in toks):
+        raise _Unsure
+    real = {f(p).rstrip('/') + '/' for p in places for f in (os.path.normpath, os.path.realpath)}
+    apart = not any((r + '/').startswith(p) for r in roots for p in real)
+    while k < len(toks):
+        w, val, opt = toks[k].text, None, None
+        if w == '--':
+            break
+        if w in opts:
+            opt, k = w, k + 1
+            if k < len(toks):
+                val, text = toks[k], toks[k].text
+        elif w.startswith(tuple(o + '=' for o in opts if o.startswith('--'))):
+            val, (opt, text) = toks[k], w.split('=', 1)
+        elif name == 'rg' and w.startswith('-g'):
+            val, text = toks[k], w[2:]
+        elif w in ('--file', '--regexp') or re.match(r'-[A-Za-z]*[efmABC]$', w):
+            k += 1                             # 다음 낱말은 옵션이 아니라 이 옵션의 값이다
+        if val and not val.live and (name != 'rg' or re.match(r'!(?!!)', text)):
+            if apart or (opt == '--exclude-dir' and not _GLOB.search(text) and not text.endswith('/')):
+                out.append(val)
+        k += 1
+    return out
+
+
+def _drop_excludes(t, roots=()):
+    """찾는 명령의 제외 조건 값을 지운 글(#20553). 값 하나만 지우고 시작 자리, 부정 없는 `-path`, `-exec` 뒤의
+    글, 이어진 명령은 그대로 둔다. 셸이 먼저 펴는 값(따옴표 없는 글롭)은 셸이 그 자리를 읽으므로 안 지운다.
+    확신 있게 못 읽은 명령도 그대로다."""
+    try:
+        cmds = _lex(t)
+    except _Unsure:
+        return t
+    spans = []
+    for toks in cmds:
+        words = [k.text for k in toks]
+        if os.path.basename(words[0]) == 'capture' and '--' in words:     # capture run … -- <명령>
+            toks = toks[words.index('--') + 1:]
+            words = [k.text for k in toks]
+        rest, via_xargs = _strip_head(words)
+        if not rest or via_xargs:          # xargs 는 찾을 자리를 표준 입력에서 받는다
+            continue
+        name, args = os.path.basename(rest[0]), toks[len(toks) - len(rest) + 1:]
+        try:
+            if name == 'find':
+                got = _find_excluded(args)
+            elif name in _EXCLUDE_OPTS:
+                got = _opt_excluded(name, args, roots)
+            else:
+                continue
+        except _Unsure:
+            continue
+        spans += [(k.start, k.end) for k in got]
+    for s, e in sorted(spans, reverse=True):
+        t = t[:s] + "''" + t[e:]
+    return t
+
+
 def _shell_hit(reach, text, at, here, prev):
     """Bash 명령 한 줄 → (걸린 조각 또는 None, 옮겨 간 자리, 그 앞 자리)."""
-    t = _unquote(_drop_selectors(_expand_assigned(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text)))))
-    named, blind, extra, loose, glued = bool(reach.named.search(t)), None, set(), None, _glued(t)
+    t = _drop_selectors(_expand_assigned(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))))
+    # 제외 조건의 값도 「증거 자리를 가리키는 입력」에는 든다 — 잴 수 없는 `..`·cd 가 섞이면 지금처럼 닫는다
+    named = bool(reach.named.search(_unquote(t)))
+    t = _unquote(_drop_excludes(t, reach.roots))
+    blind, extra, loose, glued = None, set(), None, _glued(t)
     for simple in _SIMPLE.split(t):
         words = [w for w in _WORDS.split(simple) if w]
         if not words:

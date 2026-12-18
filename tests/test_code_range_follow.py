@@ -157,7 +157,7 @@ def test_band_k_of_n_and_prev_next_within_group_and_filter(rc):
     assert _navlink(last, "다음 파일") == (None, "마지막 파일이다")
     # 거른 말 lq — 걸린 것만 센다
     band = _band(_get("blob", "src/b.txt", dict(rng, lq="SRC")))
-    assert "「SRC」 로 거른 3개 중 2번째" in _text(band)
+    assert "필터 「SRC」 3개 중 2번째" in _text(band)
     nxt, _t = _navlink(band, "다음 파일")
     assert _qs(nxt)["lq"] == "SRC"
     # diff 화면 — 같은 띠에 「— 바뀐 줄」, 앞·다음은 diff 끼리

@@ -642,9 +642,9 @@ def render(repos=None, *, empty="등록된 저장소에서 워크트리 목록�
     # 지우기·Esc·주소 `q`·칸 안 수는 공용 모듈(web/filterbox.js), ↑↓·Enter 는 codepick.js
     find = ui.filter_box("워크트리·브랜치", "워크트리", q=q, keys=("f", "/"),
                          attrs=f'data-delay="{remotebranch.FIND_DELAY_MS}" aria-describedby="pkkeys"')
-    keys = ("거르기 칸에서: 위·아래 화살표 고르기 · Enter 열기(워크트리는 code-server"
+    keys = ("필터 칸에서: 위·아래 화살표 고르기 · Enter 열기(워크트리는 code-server"
             + (", 브랜치는 변경 화면" if remote else "") + ") · Esc 비우기. 칸 밖에서: Enter/Space 열기 · "
-            "1~9 워크트리 바로 열기 · 좌·우 화살표 저장소 · f · / 거르기 칸")
+            "1~9 워크트리 바로 열기 · 좌·우 화살표 저장소 · f · / 필터 칸")
     scripts = f'<script>{ui.FILTERBOX_JS}</script><script>{ui.CODEFIND_JS}</script>'
     if remote:
         scripts += f'<script>{ui.FETCHPOLL_JS}</script>'

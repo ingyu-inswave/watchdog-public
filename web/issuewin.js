@@ -249,8 +249,8 @@
       if (P.stepOf(S.order, S.iid, x[1], S.last).iid) b.removeAttribute('aria-disabled'); else b.setAttribute('aria-disabled', 'true');
     });
     lab.textContent = P.label(S.order, S.iid);
-    lab.title = i < 0 ? '지금 거른 목록에 없는 이슈 — 넘기면 마지막에 본 목록 이슈부터 잇는다'
-      : '지금 거른 목록에서 ' + (i + 1) + '번째, 모두 ' + S.order.length + '건 — 접힌 묶음은 세지 않는다';
+    lab.title = i < 0 ? '지금 필터를 건 목록에 없는 이슈 — 넘기면 마지막에 본 목록 이슈부터 잇는다'
+      : '지금 필터를 건 목록에서 ' + (i + 1) + '번째, 모두 ' + S.order.length + '건 — 접힌 묶음은 세지 않는다';
     pane.querySelector('.iw-id').textContent = '#' + S.iid;
     if (S.win) return;                                 /* 따로 창 — 문서 제목은 이슈 화면 제 것 */
     frame.title = '이슈 #' + S.iid;
@@ -358,6 +358,7 @@
       for (var i = 0; i < els.length; i++) {
         var el = els[i];
         if (el.closest && (el.closest('[data-fresh-ignore]') || el.matches('#sessionchat textarea'))) continue;
+        if (el.hasAttribute && el.hasAttribute('data-wd-filter')) continue;      /* 필터 칸에 친 글은 쓰던 글이 아니다(이슈 #20485) */
         if (F.dirty(el)) return el;
       }
     } catch (e) { /* 다른 출처·비운 판 — 쓰던 글 없음 */ }
@@ -854,7 +855,7 @@
       + '<span class="iw-ab" role="alert"></span><span class="iw-sp"></span>'
       + '<button type="button" class="iw-b line" data-iw="keep">돌아가기</button><button type="button" class="iw-b" data-iw="drop"></button></div>'
       + '<nav class="iw-bar" aria-label="이슈 넘기기">' + barBtn('list', 'arrow_back', '목록')
-      + (b.n ? '<span class="iw-n" role="status" title="지금 거른 목록에서 ' + b.n + '번째, 모두 ' + b.of + '건">' + b.n + ' / ' + b.of + '</span>'
+      + (b.n ? '<span class="iw-n" role="status" title="지금 필터를 건 목록에서 ' + b.n + '번째, 모두 ' + b.of + '건">' + b.n + ' / ' + b.of + '</span>'
         + barBtn('prev', 'arrow_upward', '이전', !b.prev) + barBtn('next', 'arrow_downward', '다음', !b.next) : '')
       + '</nav>';
     D.body.appendChild(pane);

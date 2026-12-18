@@ -225,8 +225,9 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
     # · 조수 누름 규칙 SECRETARY_JS #20111 판 3 으로 22 · 단계 뒤로 단추 STAGEBACK_JS #20200 판 1 로 23
     # · 조수 창 SECWIN_JS #20243 판 2 로 24 · 보기 값 저장소 VIEW_JS #20317 작업 3 으로 25
     # · 담당자 쪽 팀원 마킹 MARK_KEEPER_PART #20442 로 26 · 서랍·빠른 액션의 키 LAYERKEYS_JS 를 fab.js 에서 떼어 #20445 판 2 로 27
-        # · 새 이슈 창 속 자산 주소 NEWISSUE_URL_PART #20485 판 2 로 28)
-    assert len(ui.SHELL_JS_PARTS) == 28
+        # · 새 이슈 창 속 자산 주소 NEWISSUE_URL_PART #20485 판 2 로 28
+        # · 폰 끝 단추의 조수·대화 바꾸기 PHONESLOT_JS #20544 로 29)
+    assert len(ui.SHELL_JS_PARTS) == 29
 
 
 def test_assets_are_immutable_and_revalidate_to_304():

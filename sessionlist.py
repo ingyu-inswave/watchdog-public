@@ -948,7 +948,7 @@ def _row(conn, c, now, cwd="", name=""):
     job = job_state(rnd.bg) if rnd.iid is None else None
     title = ((c.issue or {}).get("title") or "") if rnd.iid is not None else \
         str((job if isinstance(job, dict) else {}).get("name") or rnd.bg)
-    row = {"key": rnd.bg[:8], "bg": rnd.bg, "sid": rnd.sid, "iid": rnd.iid, "title": title,
+    row = {"key": rnd.bg[:8], "bg": rnd.bg, "sid": rnd.sid, "iid": rnd.iid, "title": title, "chat": tracker.is_chat(c.issue),
            "n": rnd.n, "gen": rnd.gen, "group": v.group, "kind": v.kind, "status": "",
            "cost": cost_cell(c, view) if known else "",
            "cost_round": round_text(c.mrow, view) if known else "",
@@ -1192,10 +1192,17 @@ def _find_text(r):
     return f'{r["key"]} {r["title"]}'
 
 
+def _head_html(r):
+    """행의 첫 줄 — `#번호 제목`. 일반 대화(이슈 #20544)는 번호 없이 이름이 대화로 가는 링크다."""
+    if r["iid"] is None:
+        return f'{ui.esc(r["title"])} <span class="sl-free">이슈 없음</span>'
+    if r.get("chat"):
+        return f'<a href="{ui.base()}/talk/{int(r["iid"])}">{ui.esc(r["title"])}</a>'
+    return f'<a href="{ui.base()}/issues/{int(r["iid"])}">#{int(r["iid"])}</a> {ui.esc(r["title"])}'
+
+
 def _row_html(r, open_html=None):
-    head = (f'<a href="{ui.base()}/issues/{int(r["iid"])}">#{int(r["iid"])}</a> {ui.esc(r["title"])}'
-            if r["iid"] is not None
-            else f'{ui.esc(r["title"])} <span class="sl-free">이슈 없음</span>')
+    head = _head_html(r)
     nth = ("" if r["iid"] is None else
            f'{r["n"]}회차' + (f' · {r["gen"]}세대' if r["gen"] >= 2 else "") + " · ")
     bar = "".join(f'<b class="sl-pg" style="flex:{max(1, len(cells))}">'

@@ -34,10 +34,10 @@
 (function(){
   if(window.wdScope)return;
   var PHONE='(max-width:1179px) and (pointer:coarse)';
-  var FOLLOW=/^\/(issues|decisions|merge|rules)\/?$/;
+  var FOLLOW=/^\/(issues|decisions|merge|rules|talk)\/?$/;
 
   /* ── 순수 판정 ── */
-  /* 접두(base)를 뗀 경로가 보는 저장소를 따라가는 화면(이슈 목록 세 보기·결정·머지 큐·규칙)인가 */
+  /* 접두(base)를 뗀 경로가 보는 저장소를 따라가는 화면(이슈 목록 세 보기·결정·머지 큐·규칙·대화)인가 */
   function follows(path,base){
     var p=String(path||'');
     if(base){if(p.indexOf(base+'/')!==0&&p!==base)return false;p=p.slice(base.length)||'/';}
@@ -63,7 +63,7 @@
   /* 잠시 보기 잇기(판단 72) — 링크 주소 href 를 낱말 word 의 잠시 보기로 이은 주소, 이을 것이 아니면 null. 잇는 것: 같은 출처이고 접두(base)를 뗀
      경로가 따라가는 셋이거나 그 아래(이슈 정보·대화·게이트 기록 — 판단 48 「연 이슈 정보에도 남는다」)이며 `repo=` 가 아직 없는 주소. 해시는 남긴다.
      doc 은 문서 주소다 */
-  var FAMILY=/^\/(issues|decisions|merge|rules)(\/|$)/;
+  var FAMILY=/^\/(issues|decisions|merge|rules|talk)(\/|$)/;
   function carry(href,word,base,doc){
     if(!word||!href)return null;
     var u,d;

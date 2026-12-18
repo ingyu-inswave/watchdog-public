@@ -275,8 +275,8 @@ def _push_refs(worktree, target, repo, refspecs, *, key, ssh_bin, timeout):
 
     `--no-verify` 는 워크트리의 pre-push 훅을 건너뛴다 — 스냅숏 push 는 사람의 push 가 아니라 운반이라 훅의 사정으로
     막히면 안 된다(원본 remote-run 과 같다). `--quiet` 는 porcelain 결과 줄까지 지워 쓰지 않는다. 제 프로세스 그룹으로
-    띄워 시한을 넘기면 그룹째 멈춘다."""
-    env = dict(os.environ, GIT_SSH_COMMAND=shlex.join([ssh_bin, "-i", key, *pcs.PUSH_SSH_OPTS]))
+    띄워 시한을 넘기면 그룹째 멈춘다. `LC_ALL=C` 는 `_reason` 이 걸러 낼 git 안내를 영어로 받으려는 것이다(이슈 #20547)."""
+    env = dict(os.environ, LC_ALL="C", GIT_SSH_COMMAND=shlex.join([ssh_bin, "-i", key, *pcs.PUSH_SSH_OPTS]))
     argv = ["git", "-C", worktree, "push", "--porcelain", "--no-verify",
             "%s:%s" % (target, inbox_path(repo)), *refspecs]
     try:

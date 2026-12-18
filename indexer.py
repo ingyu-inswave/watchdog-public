@@ -52,6 +52,7 @@ import codecache
 import config
 import docs_page
 import docsections
+import findlist
 import gitlog
 import issue_report
 import nameindex
@@ -489,12 +490,12 @@ def _tracker_docs(src, scope=None):
                        title=" ".join(x for x in (d["title"], d["tags"], d["requester"]) if x),
                        body=_md_plain(d["body"]), label=label, href=f'/issues/{d["id"]}',
                        at=d["updated"], meta={"state": d["state"]}))
-    # 로그는 원표에 LEFT JOIN 한다 — 지워진 이슈(제목 NULL → 「(지워진 이슈)」)와 조각(`kind='idea'`, 이슈 화면
-    # 어디에도 없어야 한다)을 가르려면 뷰가 아니라 원표의 `kind` 를 봐야 한다(옛 `search._logs` 머리말의 계약,
+    # 로그는 원표에 LEFT JOIN 한다 — 지워진 이슈(제목 NULL → 「(지워진 이슈)」)와 이슈가 아닌 행(`tracker.HIDDEN_KINDS`,
+    # 이슈 화면 어디에도 없어야 한다)을 가르려면 뷰가 아니라 원표의 `kind` 를 봐야 한다(옛 `search._logs` 머리말의 계약,
     # `tests/test_inbox_leak.py` 허용 목록).
     logs_sql = ("SELECT l.id AS lid, l.issue_id AS iid, l.at AS at, l.text AS text, i.title AS ititle"
                 " FROM issue_log l LEFT JOIN issue i ON i.id = l.issue_id"
-                " WHERE (i.kind IS NULL OR i.kind <> 'idea')")
+                f" WHERE (i.kind IS NULL OR i.kind NOT IN ({_marks(tracker.HIDDEN_KINDS)}))")
     if scope is None:
         log_q = [("", ())]
     else:
@@ -502,7 +503,7 @@ def _tracker_docs(src, scope=None):
         log_q += [(f" AND l.id IN ({_marks(c)})", tuple(c)) for c in _in_chunks(scope["logs"])]
     decs = {}                       # 이슈 → 사람이 답한 결정 행(결정 로그를 볼 때만 읽는다, 이슈 #20260)
     for w, args in log_q:
-        for r in src.execute(logs_sql + w, args):
+        for r in src.execute(logs_sql + w, (*tracker.HIDDEN_KINDS, *args)):
             d = dict(r)
             label = f'#{d["iid"]} {d["ititle"] or "(지워진 이슈)"}'
             href, sig = f'/issues/{d["iid"]}', doc_sig("l", label, d["text"], d["at"])
@@ -1203,6 +1204,7 @@ def _prune_trees(root):
 # 때 첫 회차가 다시 짓는다(설계 4.6). 회차 끝에 사람별 최근 기록의 보존 기간 지우기(`searchrecent.sweep`, 계획 결정 8)를
 # 하루 한 번 돈다 — 마지막 지운 시각은 이 원천의 쪽지(`swept`)에 남는다.
 _NAMES = namesrc.Memo()
+_LISTS = {}                        # 화면 목록(`findlist.sync`)의 지난 버전
 SWEEP_EVERY_SEC = 86400
 # 콘솔이 켠다(`console._gc_tune`) — 내건 색인을 GC 밖에 둔다. 색인 항목(`Item` 18만여 개)은 tuple 하위 꼴이라 GC 가
 # 추적을 풀지 않아, 기동 때 얼린(`gc.freeze`) 뒤에 지은 색인은 증분 GC 회차마다 훑여 15~44ms 멈춤을 만들었고
@@ -1235,6 +1237,26 @@ def _gc_park(now=None):
     return "full" if full else "young"
 
 
+def _sync_lists(note):
+    """화면 목록(`findlist`, 이슈 #20485 6-1)을 같은 회차에 맞춘다 — 실패는 쪽지에만 남고 이름 색인을 막지 않는다. 연결은 이름 원천이
+    들고 사는 읽기 전용 연결이다(회차마다 새로 열면 스키마를 다시 읽는다, 이슈 #2147). 그 연결은 행이 튜플이라 원천이 이름으로 읽게
+    잠깐 `sqlite3.Row` 로 바꾼다."""
+    try:
+        ro = namesrc._tracker_conn(_NAMES)
+        prev, ro.row_factory = ro.row_factory, sqlite3.Row
+        try:
+            findlist.sync(_LISTS, ro)
+        finally:
+            ro.row_factory = prev
+    except Exception as e:                                      # noqa: BLE001
+        note["lists_error"] = f"{type(e).__name__}: {e}"
+    table = findlist.current()
+    if table is not None:
+        note["lists"] = {k: len(v) for k, v in table.entries.items()}
+        if table.error:
+            note.setdefault("lists_error", table.error)
+
+
 def _sync_names(conn):
     t0 = time.monotonic()
     prev = _source_note(conn, "names")
@@ -1251,6 +1273,7 @@ def _sync_names(conn):
     else:
         note["items"] = len(nameindex.current())
     note["parts"] = namesrc.summary(_NAMES)
+    _sync_lists(note)
     now = time.time()
     if not note.get("swept") or now - float(note["swept"]) >= SWEEP_EVERY_SEC:
         try:

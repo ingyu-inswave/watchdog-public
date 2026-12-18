@@ -38,6 +38,7 @@ import pcagent  # noqa: E402
 import pcrun  # noqa: E402
 import pcs  # noqa: E402
 import pcsnap  # noqa: E402
+import sitecfg  # noqa: E402
 
 
 def call(action, form, src):
@@ -114,6 +115,8 @@ def cmd_check(name, src):
                                               cli_bin=config.CLI_BIN)
         lines += seed_lines
         ok = ok and seed_ok
+        if repo:
+            lines += pcs.kind_lines(pcrun.kinds_at(top), sitecfg.get("pcrun.env", {}), name)
     print(f"{name} 점검 — {row['ssh']}")
     for ln in lines:
         print(ln)

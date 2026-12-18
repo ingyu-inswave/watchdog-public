@@ -403,7 +403,7 @@ def test_notif_failure_keeps_the_list_and_says_so_until_it_is_right_again():
       r.late = err();                                                   // 떠난 글의 실패는 말하지 않는다
       return r;
     """)
-    line = ["status", "거른 목록을 받지 못했다 — 글을 고치면 다시 받는다", True]
+    line = ["status", "필터 결과 목록을 받지 못했다 — 글을 고치면 다시 받는다", True]
     assert got["none"] is None
     assert got["http"] == [line, ["관제소 알림"], "알림 묶음 1건+"]
     assert got["net"] == [line, 1]
@@ -494,3 +494,47 @@ def test_listfind_has_no_console_path_text():
     js = ui.LISTFIND_JS
     for p in ("/notifications", "/batch", "/meetings", "/issues", "/search"):
         assert p not in js, p
+
+
+# ── 착지(이슈 #20485 6-1, 판단 31·58) ─────────────────────────────────────────
+
+def test_tiles_land_on_at_tile():
+    """주소 `at` 의 타일이 든 판을 고른 판으로 하고(`wdBatchPlaces` 가 있으면 그것으로, 없으면 판 탭 누르기), 필터가 가렸어도 보이게 한 뒤
+    표시·초점(`wdLand.mark`)을 준다. 다른 타일에는 아무것도 안 한다."""
+    got = _run(r"""
+      function keyed(t, key){ var e = tile(t); e.at['data-key'] = key; return e; }
+      function place(k, kids){ return h('details', {'data-bt-sec': '', 'data-place-key': k}, kids); }
+      var t1 = keyed('가 배치', 'job-3'), t7 = keyed('나 배치', 'job-7'), t8 = keyed('다 배치', 'job-8');
+      var p1 = place('claude', [t1]), p2 = place('edge', [h('details', {'class': 'bt-more'}, [t7, t8])]);
+      var tab = function(k){ var a = h('a', {'class': 'tab', 'data-tab': k}, [k]); a.clicks = 0; a.click = function(){ a.clicks++; }; return a; };
+      var tabs = h('nav', {'data-bt-tabs': ''}, [tab('claude'), tab('edge')]);
+      var root = h('div', {'data-wd-tiles': ''}, [p1, p2]);
+      var start = function(search, places){
+        W = null;
+        boot({nodes: [fbox({'data-wd-lst': '[data-wd-tiles]', 'data-unit': '배치'}), tabs, root, fzero('배치가')], search: search});
+        var marks = [], calls = [];
+        W.win.wdLand = {mark: function(el){ marks.push(el.getAttribute('data-key')); }};
+        if (places) W.win.wdBatchPlaces = {phone: function(){ return places === 'phone'; },
+          select: function(k){ calls.push(['select', k]); }, openOnly: function(k){ calls.push(['only', k]); }, fixTab: function(){}};
+        listfind({pathname: '/batch', search: search});
+        return {marks: marks, calls: calls};
+      };
+      var r = {};
+      var a = start('?at=job-7', 'desk');
+      r.desk = [a.marks, a.calls, p2.open || false];
+      a = start('?at=job-7', 'phone');
+      r.phone = [a.marks, a.calls];
+      a = start('?at=job-7', null);
+      r.tab = [a.marks, tabs.children.map(function(x){ return x.clicks; })];
+      // 필터가 그 타일을 가려도(글이 안 맞음) 보인다
+      a = start('?q=%EA%B0%80&at=job-8', 'desk');          // 「가」 — 가 배치만 맞는다
+      r.filtered = [a.marks, t8.hidden, t7.hidden, t1.hidden];
+      a = start('', 'desk'); r.none = [a.marks, a.calls];
+      a = start('?at=job-99', 'desk'); r.missing = [a.marks, a.calls];
+      return r;
+    """)
+    assert got["desk"] == [["job-7"], [["select", "edge"]], True]
+    assert got["phone"] == [["job-7"], [["only", "edge"]]]
+    assert got["tab"] == [["job-7"], [0, 1]]
+    assert got["filtered"][0] == ["job-8"] and got["filtered"][1] is False and got["filtered"][3] is False
+    assert got["none"] == [[], []] and got["missing"] == [[], []]

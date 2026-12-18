@@ -147,7 +147,7 @@ def test_delegate_desktop_rows_are_table_rows_with_cue():
     h = dv.render_list(_m(singles=[_row(7)]), token="T")
     desk = h.split('<div class="dlg-phone')[0]
     tr = _rows(desk)[0]
-    assert tr.startswith('<tr class="dlg-row rp-row" data-nav-item data-key="dlg-d-7" data-id="7" aria-controls="rp-panel" aria-expanded="false">')
+    assert tr.startswith('<tr class="dlg-row rp-row" data-nav-item data-key="dlg-d-7" data-id="7" aria-controls="rp-panel" aria-expanded="false" data-title="#7 제목" data-ids="7" data-at="7">')
     assert '<td class="cue"><span class="msr rp-cue" aria-hidden="true">chevron_right</span></td>' in tr
     assert '<span class="rp-tail" hidden>#7 · 크기 S · 1일 대기 · 분류 제안 제안 없음</span>' in tr
     assert '<col class="c-cue">' in desk and "c-act" not in desk
@@ -174,7 +174,7 @@ def test_todo_rows_have_no_buttons_and_done_is_primary(conn):
     for r in rows:
         p = _primary(r)
         assert 'action="/todos/done"' in p and "했다" in p and 'data-sw="done"' in p
-    assert "이 이슈 할 일 2건 모두 했다" in _split(rows[0])[1].split("data-rp-primary")[0]   # 「모두 했다」는 줄
+    assert "이 이슈 할 일 <span data-wd-n>2</span>건 모두 했다" in _split(rows[0])[1].split("data-rp-primary")[0]   # 「모두 했다」는 줄
     assert "<dt>합격선</dt>" in rows[0] and 'class="rp-info" hidden' in rows[0]
     assert sec.count('class="rp-hint td-hint"') == 1 and todos.TODO_HINT_PHONE in sec
 

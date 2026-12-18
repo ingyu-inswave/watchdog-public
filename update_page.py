@@ -45,7 +45,7 @@ STATE = {"ok": ("check_circle", "up-k-ok"), "warn": ("hourglass_top", "up-k-warn
 # 폰 떠 있는 메뉴 「이 화면」 칸(`ui.page(acts=…)`, 판단 25) — 본문의 `[data-pact]` 를 대신 누른다. 명령 복사 칸은 명령이 설 때만 싣는다.
 ACT_CHECK = ("check", "업데이트 확인", "update", "up-check")
 ACT_COPY = ("copy", "명령 복사", "content_copy", "up-copy")
-ACT_FIND = ("find", "기록 거르기", "filter_list", "up-find")
+ACT_FIND = ("find", "기록 필터", "filter_list", "up-find")
 ACT_GO = ("go", "지금 업데이트", "deployed_code_update", "up-go")       # 단추가 설 때만(판단 8)
 ACT_RETRY = ("go", "다시 시도", "deployed_code_update", "up-go")         # 실패 뒤(판단 12) — 같은 확인 길
 ACT_LOG = ("log", "실행 로그 보기", "receipt_long", "up-log")
@@ -981,11 +981,11 @@ def log_html(v, q=""):
     body = "".join(groups) if groups else '<p class="up-mu up-empty">아직 기록이 없다.</p>'
     closed = "작성자 관제소의 이슈라 이 관제소에서는 열 수 없다."     # 행선지 없는 줄의 시트 꼬리(판단 45)
     return (f'<h2 class="up-h2">업데이트 기록 <span class="up-h2s">{ui.esc(rng)}</span></h2>'
-            f'<div class="up-ltool">{box}<button type="button" data-pact="up-find" hidden tabindex="-1">기록 거르기</button></div>'
+            f'<div class="up-ltool">{box}<button type="button" data-pact="up-find" hidden tabindex="-1">기록 필터</button></div>'
             f'<div class="up-judge" data-up-judge role="status" hidden></div>'
             f'<div class="up-log" data-up-log data-noopen="{ui.esc(closed)}">{head}{body}'
             f'<div class="up-miss" data-up-miss {miss_attrs} hidden><p data-up-misst></p>'
-            f'<button type="button" class="up-btn" data-up-clear data-keep-label="next">{ui.icon("filter_list_off")}거르기 지우기</button></div></div>'
+            f'<button type="button" class="up-btn" data-up-clear data-keep-label="next">{ui.icon("filter_list_off")}필터 지우기</button></div></div>'
             f'<script type="application/json" data-up-verdict>{data}</script>')
 
 

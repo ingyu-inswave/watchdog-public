@@ -35,11 +35,26 @@ TAB_SLOTS = 4           # 폰 하단 탭에 서는 고른 칸 수(판단 26) —
 
 LEAD_LONG = "고른 화면이 고른 순서대로 메뉴 맨 위에 선다. 나머지는 「도구 모두」 아래에 묶음별로 접힌다 — 그 차례와 숨김도 여기서 고친다. "
 LEAD_SHORT = "빼도 지워지지 않는다 — 주소·g 단축키·검색 창으로 그대로 열린다."
+# 이름 바꾸기(이슈 #20485 판단 2·23) — 소개 글 맨 앞. 좁은 폭에서도 서는 첫 문장이다
+LEAD_NAMES = "<b>화면 이름은 누르면 바꾼다.</b> 바꾼 이름은 업데이트 뒤에도 남는다. "
 NOSCRIPT = "이 화면은 JavaScript 가 있어야 고칠 수 있다 — 메뉴는 저장한 그대로 선다."
 NOTE = {"counting": ("progress_activity", "30일 연 날을 세는 중이다 — 고르기와 저장은 된다"),
         "failed": ("report_problem", "30일 연 날을 세지 못했다 — 숫자 없이도 고르기와 저장은 된다")}
 DAYS_SR = {"counting": "세는 중", "failed": "못 셌다"}
-CUT = "폰 하단 탭은 여기까지 · 아래는 폰 메뉴 시트 바닥"
+# 끊는 줄 둘(이슈 #20485 판단 58) — 첫째는 하단 탭 넷 뒤(뒤에 시트 바닥 넷의 이름이 붙는다), 둘째는 시트 바닥 넷 뒤.
+# `web/mymenu.js` 가 같은 글을 쓴다(시험이 짝을 잰다)
+CUT = "폰 하단 탭은 여기까지 · 메뉴 시트 바닥 「다섯째~여덟째」: "
+CUT_TOP = "여기부터 메뉴 시트 맨 위 「아홉째부터」"
+# 이름 자리 글(이슈 #20485) — `.mm-orig` 줄과 행 메뉴
+NAME_FAC = "공장 이름 "
+NAME_SAME = "공장 이름 그대로"
+NAME_AUTO = "저절로 · 이슈 뒤"
+NAME_SEC = "조수 단추는 남는다"
+RENAME_MI = "이름 바꾸기"
+UNNAME_MI = "공장 이름으로"
+AUTO_IN = "내 메뉴 끝에 넣기"
+AUTO_HIDE = "숨기기"
+NOFIRST_TITLE = "첫 단(내 메뉴)에 못 넣는다 — 눌러서 까닭 보기"
 OFF_TITLE = "꺼진 화면은 칸 수와 폰 하단 탭에서 세지 않는다"
 # 첫 화면(이슈 #20010) — 서버와 `web/mymenu.js` 가 같은 글을 쓴다(시험이 짝을 잰다)
 HOME_ON = "첫 화면으로"
@@ -83,11 +98,80 @@ def _days_cell(st, p):
     return f'<span class="mm-days{" lo" if not n else ""}">{n}일</span>'
 
 
-def _row(p, info, st, home_p="", dflt=None, hid=False):
+class _Names:
+    """한 장을 그리는 동안의 이름 사정(이슈 #20485) — 행마다 다시 셈하지 않는다. `fac` 공장 이름(경로 → 이름), `tabs` 내 짧은 이름,
+    `slots` 하단 탭 칸(서는 내 메뉴 앞 넷), `dup` 겹침 띠에 든 행, `plain` 그 가운데 내 이름이 없는 쪽(「공장 이름 그대로」)."""
+
+    def __init__(self, fac=None, tabs=None, slots=(), dup=(), plain=()):
+        self.fac, self.tabs = fac or {}, tabs or {}
+        self.slots, self.dup, self.plain = set(slots), set(dup), set(plain)
+
+
+_NO_NAMES = _Names()
+
+
+def _orig(text):
+    return f'<span class="mm-orig">{ui.esc(text)}</span>'
+
+
+AUTO_P = {p: after for after, p in ui.AUTO_ROWS}             # 저절로 서는 화면 → 그 앞 화면(대화는 이슈 #20544 판단 2)
+AUTO_NO = {ui.FIELD_AFTER[1]: "#20243", ui.TALK_AFTER[1]: "#20544"}
+
+
+def _auto_why(nx, path):
+    """저절로 행 메뉴 머리의 까닭(판단 63) — 이슈·기술지원(대화)은 지금 메뉴 이름으로 말한다."""
+    after = AUTO_P[path]
+    a = ui.screen_name(after, nx.fac.get(after, after))
+    n = ui.screen_name(path, nx.fac.get(path, path))
+    return (f"저절로 선 자리 — 내 메뉴에 「{a}」{mymenu._iga(a)} 있으면 「{n}」{mymenu._iga(n)} 그 바로 뒤에 선다. "
+            f"접힌 「도구 모두」 안에서는 수와 경고 표지가 안 보여서다({AUTO_NO[path]})")
+
+
+def _name_parts(p, label, nx, auto):
+    """이름 단추 한 개와 행 메뉴 끝 이름 칸(이슈 #20485). 아래 줄(`.mm-orig`)은 지금 자리로 정해지는 것만 서고, 기술지원·조수의 줄은
+    늘 그려 두고 CSS 가 저절로 행·숨긴 화면 카드에서만 보인다 — 화면 스크립트가 행을 옮겨도 줄이 따라간다."""
+    f = nx.fac.get(p) or label
+    ren = label != f
+    tab = nx.tabs.get(p, "")
+    subs, aria = [], [label]
+    if ren:
+        subs.append(_orig(NAME_FAC + f))
+        aria.append(NAME_FAC + f)
+    if p in nx.slots:
+        t = ui.tab_name(p, f)
+        if t != label:
+            subs.append(_orig(f"하단 탭 「{t}」"))
+            aria.append(f"하단 탭에서는 {t}")
+    elif tab:                                       # 결정 20485.23 — 앞 넷 밖으로 밀린 짧은 이름은 남아 있다
+        subs.append(_orig(f"하단 탭에 들면 「{tab}」"))
+        aria.append(f"하단 탭에 들면 {tab}")
+    if p in AUTO_P:
+        subs.append(f'<span class="mm-autol">{_orig(NAME_AUTO)}</span>')
+    if auto:
+        aria.append("저절로 이슈 뒤에 선다")
+    if p == ui.SECRETARY_PATH:
+        subs.append(f'<span class="mm-secn">{_orig(NAME_SEC)}</span>')
+    if p in nx.plain:
+        subs.append(_orig(NAME_SAME))
+    btn = (f'<button type="button" class="mm-lb" data-act="rename" aria-label="{ui.esc(", ".join(aria))} — 이름 바꾸기">'
+           f'<span class="t">{ui.esc(label)}</span><span class="pen">{ui.icon("edit")}</span>'
+           f'<span class="sub">{"".join(subs)}</span></button>')
+    mi = (f'<hr><span class="mi-head"{_hidden(not ren)}>{ui.esc(NAME_FAC + f)}</span>'
+          f'<button type="button" class="mi" data-act="rename">{RENAME_MI}</button>'
+          f'<button type="button" class="mi" data-act="unname"{_hidden(not ren)}>{UNNAME_MI}</button>')
+    return f, btn, mi
+
+
+def _row(p, info, st, home_p="", dflt=None, hid=False, nx=_NO_NAMES, auto=False):
     """한 화면 행 — 세 목록(내 메뉴·「도구 모두 안」 묶음·숨긴 화면) 어디서든 같은 HTML. `info` 가 None 이면 꺼진 행(콘솔이 모르는
-    경로 — 이름 자리에 경로 글자). `home_p` 는 저장된 첫 화면 경로 — 그 행에 「첫 화면」 표지가 서고 행 메뉴 끝 칸이 「첫 화면 풀기」다
-    (이슈 #20010). `dflt` 는 기본 자리 `(묶음 경로, 차례)` 다(이슈 #20252 「기본 차례로」). `hid` 면 「도구 모두」에서 숨긴 화면
-    표지(`data-hid`)가 선다 — 숨긴 화면 카드의 행과, 숨긴 채 내 메뉴에 고른 행(빼면 숨긴 화면 카드로 간다)."""
+    경로 — 이름 자리에 경로 글자, 단추가 아니다). `home_p` 는 저장된 첫 화면 경로 — 그 행에 「첫 화면」 표지가 서고 행 메뉴 끝 칸이
+    「첫 화면 풀기」다(이슈 #20010). `dflt` 는 기본 자리 `(묶음 경로, 차례)` 다(이슈 #20252 「기본 차례로」). `hid` 면 「도구 모두」에서
+    숨긴 화면 표지(`data-hid`)가 선다 — 숨긴 화면 카드의 행과, 숨긴 채 내 메뉴에 고른 행(빼면 숨긴 화면 카드로 간다).
+
+    이름(이슈 #20485): 이름 글자는 단추(`.mm-lb`, 판단 2)이고 `data-label`(지금 이름)·`data-fl`(공장 이름)·`data-tab`(내 짧은 이름)·
+    `data-tl`(공장 짧은 이름)을 단다. 첫 단에 못 넣는 화면(`ui.NO_FIRST_TIER`)은 `data-nofirst` 와 꺼진 「넣기」(판단 65), `auto` 면
+    저절로 선 기술지원·대화 행(`mm-auto`, 판단 63)이다. 그 두 행은 어디서든 저절로 행 몫(까닭·「내 메뉴 끝에 넣기」·「숨기기」)을
+    `.mm-am` 으로 함께 그려 두고 CSS 가 `.mm-auto` 일 때만 보인다 — 저절로 서고 풀리는 것은 화면 스크립트가 클래스로 가른다."""
     off = info is None
     label, icon_name, gpath, glabel, i = (p, "", None, None, None) if off else info
     days = str(st["days"].get(p, 0)) if st["state"] == "ok" else ""
@@ -103,20 +187,44 @@ def _row(p, info, st, home_p="", dflt=None, hid=False):
     status = ('' if not off else
               f'<span class="mm-st" title="플러그인을 다시 켜면 이 자리로 돌아온다">{ui.icon("pause_circle_outline")}플러그인 꺼짐'
               '<span class="mm-stx"> — 메뉴에 안 선다</span></span>')
-    return (f'<li class="mm-row{" off" if off else ""}" data-p="{ui.esc(p)}" data-label="{lb}" data-days="{days}"{home}>'
+    nofirst = not off and p in ui.NO_FIRST_TIER
+    names = f' data-tab="{ui.esc(nx.tabs.get(p, ""))}" data-tl="{ui.esc(ui.tab_label(p, ""))}"'
+    if off:
+        name_btn, name_mi = f'<span class="mm-lb">{lb}</span>', ""
+    else:
+        f, name_btn, name_mi = _name_parts(p, label, nx, auto)
+        names = f' data-fl="{ui.esc(f)}"' + names
+    if nofirst:
+        names += ' data-nofirst="1"'
+    if auto:
+        names += ' data-auto="1"'
+    am = ""
+    if not off and p in AUTO_P:
+        am = (f'<button type="button" class="btn sm ghost mm-am" data-act="fhide" aria-label="{lb} 숨기기 — 메뉴 어디에도 안 선다" '
+              f'title="숨기면 레일·메뉴 시트·도구 모두 어디에도 안 선다 — 숨긴 화면에서 되살린다">{AUTO_HIDE}</button>')
+        am_mi = (f'<span class="mi-why mm-am">{ui.esc(_auto_why(nx, p))}</span><hr class="mm-am">'
+                 f'<button type="button" class="mi mm-am" data-act="fin">{AUTO_IN}</button>'
+                 f'<button type="button" class="mi mm-am" data-act="fhide">{AUTO_HIDE}</button>')
+    else:
+        am_mi = ""
+    cls = "mm-row" + (" off" if off else "") + (" mm-auto" if auto else "") + (" mm-dup" if p in nx.dup else "")
+    put_in = (f'<button type="button" class="btn sm ghost" data-act="why" aria-disabled="true" aria-expanded="false" '
+              f'aria-label="{lb} 내 메뉴에 넣기 — 못 넣는다, 까닭 보기" title="{NOFIRST_TITLE}">넣기</button>' if nofirst else
+              f'<button type="button" class="btn sm ghost" data-act="in" aria-label="{lb} 내 메뉴에 넣기">넣기</button>')
+    return (f'<li class="{cls}" data-p="{ui.esc(p)}" data-label="{lb}"{names} data-days="{days}"{home}>'
             f'<span class="mm-hdl" aria-hidden="true" title="끌어서 순서 바꾸기">{ui.icon("drag_indicator")}</span>'
             f'<span class="mm-ic">{ui.icon(icon_name) if icon_name else ""}</span>'
-            f'<span class="mm-nm"><span class="mm-lb">{lb}</span>{status}'
+            f'<span class="mm-nm">{name_btn}{status}'
             f'<span class="mm-homeb"{_hidden(p != home_p)}>{ui.icon("flag")}{HOME_BADGE}</span></span>'
             f'<kbd class="mm-hk">{"g " + ui.esc(letter) if letter else ""}</kbd>'
             + _days_cell(st, p)
-            + f'<button type="button" class="btn sm ghost" data-act="out" aria-label="{lb} 내 메뉴에서 빼기">빼기</button>'
+            + f'<button type="button" class="btn sm ghost" data-act="out" aria-label="{lb} 내 메뉴에서 빼기">빼기</button>{am}'
             f'<details class="rowmenu"><summary aria-label="{lb} 옮기기"{ui.tip("옮기기 — 위로·아래로·맨 위로·맨 아래로")}>'
-            f'{ui.icon("more_horiz")}</summary><div class="rmenu">{ui.MOVE_ITEMS}'
+            f'{ui.icon("more_horiz")}</summary><div class="rmenu">{am_mi}{ui.MOVE_ITEMS}'
             f'<button type="button" class="mi mm-homemi" data-act="home">{HOME_OFF if p == home_p else HOME_ON}</button>'
-            f'{hide_mi}</div></details>'
-            f'<button type="button" class="btn sm ghost" data-act="in" aria-label="{lb} 내 메뉴에 넣기">넣기</button>'
-            f'<button type="button" class="btn sm ghost" data-act="show" aria-label="{lb} 도구 모두에 되살리기">{SHOW_BTN}</button></li>')
+            f'{hide_mi}{name_mi}</div></details>'
+            + put_in
+            + f'<button type="button" class="btn sm ghost" data-act="show" aria-label="{lb} 도구 모두에 되살리기">{SHOW_BTN}</button></li>')
 
 
 def _home_line(saved, by_path, home_p):
@@ -128,46 +236,68 @@ def _home_line(saved, by_path, home_p):
             f'<span class="mm-homet"> — {tail}</span></span></p>')
 
 
-def _mine_card(saved, by_path, st, home_p="", dflt=None, hide=frozenset()):
+def _mine_card(saved, by_path, st, home_p="", dflt=None, hide=frozenset(), nx=_NO_NAMES, auto=()):
+    """「내 메뉴」 카드. `auto` 는 저절로 서는 화면들(대화·기술지원, 서는 차례) — 「이슈」 행 바로 뒤에 저절로 행으로 선다(판단 63). 셈·하단 탭
+    미리보기에 들지 않고 배지가 「n칸 · 저절로 2」처럼 수를 말한다. 끊는 줄 둘(판단 58)은 하단 탭 넷 뒤(시트 바닥 넷의 이름)와 시트 바닥 넷 뒤다 — 시트 바닥 넷은 하단 탭 넷을 뺀
+    시트 차례 앞 넷이고 저절로 행도 든다(`web/sheet.js` `menuHtml` 과 같은 셈)."""
     standing = [p for p in saved if p in by_path]
     n_off = len(saved) - len(standing)
     empty = not saved
+    seq = []                                        # (경로, 저절로 행인가) — 그리는 차례
+    for p in saved:
+        seq.append((p, False))
+        seq += [(x, True) for x in auto if AUTO_P[x] == p]
+    picks = [p for p, a in seq if a or p in by_path]
+    front = standing[:TAB_SLOTS]
+    rest = [p for p in picks if p not in front]
+    foot, top = rest[:TAB_SLOTS], rest[TAB_SLOTS:]
     note = ""
     if st["state"] in NOTE:
         ic, text = NOTE[st["state"]]
         note = f'<div class="mm-note{" mm-fail" if st["state"] == "failed" else ""}">{ui.icon(ic)}{text}</div>'
     badge_title = f' title="{OFF_TITLE}"' if n_off else ""
-    badge = f'{len(standing)}칸' + (f' · 꺼짐 {n_off}' if n_off else "")
+    badge = f'{len(standing)}칸' + (f' · 꺼짐 {n_off}' if n_off else "") + (f" · 저절로 {len(auto)}" if auto else "")
     head = (f'<div class="mm-head"><b tabindex="-1">내 메뉴 <span class="badge mm-badge"{badge_title}{_hidden(empty)}>{badge}</span></b>'
             f'{_colh(empty)}</div>')                # 빈 상태 머리는 제목만(시안 render.js) — 열 머리도 배지와 함께 숨는다
-    tabs = "".join(f'<li data-pv="{ui.esc(p)}">{ui.icon(by_path[p][1])}<span>{ui.esc(by_path[p][0])}</span></li>'
-                   for p in standing[:TAB_SLOTS])
-    preview = (f'<div class="mm-tabpv"{_hidden(empty)}><span class="mm-pvl">폰 하단 탭</span>'
+    # 하단 탭 미리보기(판단 27) — 제품 여섯 칸(앞 넷·검색·메뉴)을 360 폭 기하로. 칸 글은 `.ntl`(셸 `.tl` 과 다른 이름)
+    tabs = "".join(f'<li data-pv="{ui.esc(p)}">{ui.icon(by_path[p][1])}'
+                   f'<span class="ntl">{ui.esc(ui.tab_name(p, nx.fac.get(p) or by_path[p][0]))}</span></li>'
+                   for p in front)
+    preview = (f'<div class="mm-tabpv"{_hidden(empty)}><span class="mm-pvl">폰 하단 탭<span class="mm-pvs"> · 가장 좁은 360 폭</span></span>'
                f'<ol aria-label="폰 하단 탭 — 저장하면 이렇게 선다">{tabs}'
-               f'<li class="mm-mn">{ui.icon("menu")}<span>메뉴</span></li></ol></div>')
+               f'<li class="mm-sr">{ui.icon("search")}<span class="ntl">검색</span></li>'
+               f'<li class="mm-mn">{ui.icon("menu")}<span class="ntl">메뉴</span></li></ol>'
+               '<p class="mm-pvw" aria-live="polite" hidden></p></div>')
     rows, shown = [], 0
-    for p in saved:
-        on = p in by_path
-        if on and shown == TAB_SLOTS and len(standing) > TAB_SLOTS:     # 다섯째 서는 행 바로 앞(꺼진 행은 세지 않는다)
-            rows.append(f'<li class="mm-cut" aria-hidden="true">{CUT}</li>')
+    for p, a in seq:
+        on = not a and p in by_path
+        rows.append(_row(p, by_path.get(p), st, home_p, (dflt or {}).get(p),
+                         (p in hide and p in by_path) and not a, nx, a))
         shown += on
-        rows.append(_row(p, by_path.get(p), st, home_p, (dflt or {}).get(p), p in hide and p in by_path))
+        # 첫 줄은 하단 탭 넷째 행 바로 뒤, 시트 바닥 칸(저절로 행 포함)이 있을 때만(판단 58 — `web/mymenu.js` `cuts` 와 같은 자리).
+        # 이슈가 앞 셋 안이면 저절로 행은 그 위에 서고, 시트 바닥 칸이라는 것은 줄 글이 이름으로 말한다
+        if on and shown == TAB_SLOTS and foot:
+            names = "·".join(ui.esc(by_path[q][0]) for q in foot)
+            rows.append(f'<li class="mm-cut" aria-hidden="true">{ui.esc(CUT)}{names}</li>')
+        if top and p == foot[-1]:
+            rows.append(f'<li class="mm-cut mm-cut2" aria-hidden="true">{ui.esc(CUT_TOP)}</li>')
     lst = f'<ol class="mm-list" data-list="mine" aria-label="내 메뉴 — 순서대로"{_hidden(empty)}>{"".join(rows)}</ol>'
     nav = "·".join(label for _p, label, _i in ui.NAV)
     blank = (f'<div class="mm-empty"{_hidden(not empty)}>'
              f'<p data-when="fresh"{_hidden(bool(saved))}>아직 고른 화면이 없다. 메뉴는 기본 모양 그대로다.</p>'
              f'<p data-when="cleared"{_hidden(not saved)}>고른 화면이 없다. 이대로 저장하면 메뉴가 기본 모양으로 돌아간다 — '
              f'폰 하단 탭은 {ui.esc(nav)}이 된다.</p><div class="mm-sug"></div></div>')
-    foot = (f'<div class="mm-cfoot"{_hidden(empty)}>'
-            '<button type="button" class="btn sm ghost mm-quiet" data-act="clear">모두 빼기</button></div>')
+    foot_html = (f'<div class="mm-cfoot"{_hidden(empty)}>'
+                 '<button type="button" class="btn sm ghost mm-quiet" data-act="clear">모두 빼기</button></div>')
     return (f'<div class="card mm-card" data-card="mine">{note}{head}{preview}{_home_line(saved, by_path, home_p)}'
-            f'{lst}{blank}{foot}</div>')
+            f'{lst}{blank}{foot_html}</div>')
 
 
-def _rest_card(saved, groups, st, hide=frozenset(), dflt=None, at_default=True):
+def _rest_card(saved, groups, st, hide=frozenset(), dflt=None, at_default=True, nx=_NO_NAMES, auto=()):
     """「도구 모두 안」 — 사람 차례의 묶음마다 목록 하나(이슈 #20252 — 끌기·⋯ 옮기기·숨기기). 숨긴 화면은 `_hidden_card` 로 간다.
-    `dflt` 는 경로 → 기본 자리, `at_default` 면 「기본 차례로」 단추가 숨는다(JS 가 초안대로 다시 켠다)."""
-    chosen = set(saved)
+    `dflt` 는 경로 → 기본 자리, `at_default` 면 「기본 차례로」 단추가 숨는다(JS 가 초안대로 다시 켠다). 첫 단에 못 넣는 화면도
+    선다(판단 54 — 꺼진 「넣기」). `auto` 의 화면(대화·기술지원)은 내 메뉴 카드의 저절로 행으로 섰으니 여기 없다(판단 63)."""
+    chosen = set(saved) | set(auto)
     dflt = dflt or {}
     body, total = [], 0
     for gpath, glabel, _gic, items in groups:
@@ -176,16 +306,16 @@ def _rest_card(saved, groups, st, hide=frozenset(), dflt=None, at_default=True):
         name = ui.esc(f"{glabel} 묶음")
         body.append(f'<div class="mm-gsub"{_hidden(not rest)}>{name}</div>'
                     f'<ul class="mm-list" data-group="{ui.esc(gpath)}" data-gl="{ui.esc(glabel)}" aria-label="{name}"{_hidden(not rest)}>'
-                    + "".join(_row(p, info, st, dflt=dflt.get(p)) for p, info in rest) + "</ul>")
+                    + "".join(_row(p, info, st, dflt=dflt.get(p), nx=nx) for p, info in rest) + "</ul>")
     head = f'<div class="mm-head"><b>도구 모두 안 <span class="badge mm-badge">{total}칸</span></b>{_colh()}</div>'
     foot = (f'<div class="mm-cfoot mm-tfoot"{_hidden(at_default)}>'
             f'<button type="button" class="btn sm ghost mm-quiet" data-act="tools-reset">{TOOLS_RESET}</button></div>')
     return f'<div class="card mm-card" data-card="rest">{head}{"".join(body)}{foot}</div>'
 
 
-def _hidden_card(saved, groups, st, hide, dflt):
+def _hidden_card(saved, groups, st, hide, dflt, nx=_NO_NAMES):
     """「숨긴 화면」(이슈 #20252) — 사람이 「도구 모두」에서 숨긴 화면. 행의 「되살리기」가 제 묶음 자리로 돌려놓는다. 숨겼어도
-    내 메뉴에 고른 화면은 내 메뉴에 선다(여기 안 선다)."""
+    내 메뉴에 고른 화면은 내 메뉴에 선다(여기 안 선다). 이름은 여기서도 단추다(판단 70 — 행 메뉴가 없으니 칸을 비워 공장 이름으로)."""
     chosen = set(saved)
     rows = [(p, (lb, ic, gpath, glabel, i)) for gpath, glabel, _gic, items in groups
             for i, (p, lb, ic) in items if p in hide and p not in chosen]
@@ -194,13 +324,43 @@ def _hidden_card(saved, groups, st, hide, dflt):
     return (f'<div class="card mm-card" data-card="hidden">{head}<p class="mm-hnote">{HIDDEN_NOTE}</p>'
             f'<p class="mm-hempty"{_hidden(bool(n))}>{HIDDEN_EMPTY}</p>'
             f'<ul class="mm-list" data-list="hidden" aria-label="숨긴 화면"{_hidden(not n)}>'
-            + "".join(_row(p, info, st, dflt=dflt.get(p), hid=True) for p, info in rows) + "</ul></div>")
+            + "".join(_row(p, info, st, dflt=dflt.get(p), hid=True, nx=nx) for p, info in rows) + "</ul></div>")
+
+
+def _clash_bands(name, tab, saved):
+    """저장한 뒤에 생긴 겹침(판단 60) — 업데이트·다시 켠 플러그인·사이트가 되살린 화면으로 내 이름이 다른 화면 이름과 같아졌다.
+    `(띠 HTML, 겹친 행, 내 이름이 없는 쪽 행)`. 같은 두 화면의 같은 글은 띠 하나다."""
+    bands, dup, plain, seen = [], set(), set(), set()
+    for v, p, q in mymenu.clashes(name, tab, saved):
+        key = (v.casefold(), frozenset((p, q)))
+        if key in seen:
+            continue
+        seen.add(key)
+        dup.add(p)
+        head = f"이름 「{v}」{mymenu._iga(v)} "
+        if not q:                                   # 하단 탭에 늘 서는 「검색」·「메뉴」
+            text = head + f"하단 탭에 늘 서는 「{v}」 칸과 같다 — 이름을 바꿔야 저장된다"
+        else:
+            dup.add(q)
+            k = v.casefold()
+            both = name.get(q, "").casefold() == k or tab.get(q, "").casefold() == k
+            if not name.get(q):
+                plain.add(q)
+            text = head + ("두 화면에 있다 — 둘 다 내가 지은 이름이다. 한쪽 이름을 바꿔야 저장된다" if both else
+                           "두 화면에 있다 — 하나는 내가 지은 이름, 하나는 공장 이름이다. 한쪽 이름을 바꿔야 저장된다")
+        bands.append(f'<p class="mm-warn" role="status">{ui.icon("warning")}<span>{ui.esc(text)}</span></p>')
+    return "".join(bands), dup, plain
 
 
 def _save_bar(token):
-    return ('<div class="mm-bar">'
+    """저장 줄(판단 30) — 바뀐 것 없고 고치는 중이 아니면 `data-idle` 로 카드 끝 제자리에 선다(화면 스크립트가 바뀌면 지운다).
+    600 밑 폭의 「바꾼 것 n」 펼침(`details.mm-chg`)은 스크립트가 채우고 켠다."""
+    return ('<div class="mm-bar" data-idle>'
             f'<div class="mm-err" role="alert" hidden>{ui.icon("report_problem")}<span class="mm-errt"></span></div>'
+            f'<details class="mm-chg" hidden><summary>{ui.icon("expand_less")}<span class="mm-chgn"></span></summary>'
+            '<ol class="mm-chgl"></ol></details>'
             '<span class="mm-stat" aria-live="polite">저장한 그대로</span>'
+            '<span class="srlive mm-say" aria-live="polite"></span>'
             '<button type="button" class="btn sm ghost" data-act="revert" hidden>바꾼 것 버리기</button>'
             f'<form class="mm-save" method="post" action="{ui.base()}{SAVE_PATH}">{ui.hidden("token", token)}'
             '<button type="submit" class="btn sm" data-act="save" disabled>저장</button></form></div>')
@@ -213,7 +373,10 @@ def _toast(query):
         # 직전 저장이 「도구 모두」를 바꿨을 때만 그 전 값을 싣는다(이슈 #20252 — 빈 글은 「행이 없었다」, 되돌리기가 지운다)
         tools = ("" if mymenu._PREV_TOOLS is mymenu.KEEP
                  else f' data-prev-tools="{ui.esc(mymenu._PREV_TOOLS)}"')
-        return (f'<div class="toast mm-toast" role="status" data-prev="{prev}" data-prev-home="{ui.esc(mymenu._PREV_HOME)}"{tools}>'
+        # 메뉴 이름(이슈 #20485)도 같다 — 직전 저장이 바꿨을 때만 그 전 행 글(빈 글은 「행이 없었다」)을 싣는다
+        names = ("" if mymenu._PREV_NAMES is mymenu.KEEP
+                 else f' data-prev-names="{ui.esc(mymenu._PREV_NAMES)}"')
+        return (f'<div class="toast mm-toast" role="status" data-prev="{prev}" data-prev-home="{ui.esc(mymenu._PREV_HOME)}"{tools}{names}>'
                 '<span>내 메뉴를 저장했다</span>'
                 '<button type="button" data-act="undo">되돌리기</button></div>')
     if saved == "undo":
@@ -229,11 +392,10 @@ def render_page(token, query, log_path):
     home_p = ui._HOME if ui._HOME in saved and ui._HOME not in mymenu.RETIRED else ""
     # 모집단 차례 `i` 는 묶음을 건너 이어 센다 — 빼기가 행을 제 묶음 안 제자리로 돌려놓는 열쇠다. 차례는 사람이 고친 「도구 모두」
     # 차례(`ui.tools_groups`, 이슈 #20252)이고, 기본 자리(`data-dg`·`data-di`)는 지금 묶음 차례(`ui.menu_groups`)다.
-    # 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`, 이슈 #2417 판단 3)은 후보에서 뺀다 — 「도구 모두」 전용이다.
+    # 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`, 이슈 #2417 판단 3)도 「도구 모두 안」에 선다 — 넣기만 꺼진다(이슈 #20485 판단 54).
     def number(groups):
         out, n = [], 0
         for gpath, glabel, gic, items in groups:
-            items = [x for x in items if x[0] not in ui.NO_FIRST_TIER]
             out.append((gpath, glabel, gic, list(enumerate(items, start=n))))
             n += len(items)
         return out
@@ -244,19 +406,30 @@ def render_page(token, query, log_path):
     # 행이 없는 저장된 숨김(사이트가 숨긴 화면·꺼진 플러그인 화면) — 다음 저장이 떨어뜨리지 않게 뿌리에 싣는다
     keep = sorted(set(ui.tools_hidden()) - set(by_path))
     at_default = all(by_path[p][2] == g and by_path[p][4] == i for p, (g, i) in dflt.items() if p in by_path)
+    # 메뉴 이름(이슈 #20485) — 저장값·하단 탭 칸·저장 뒤 생긴 겹침, 저절로 선 대화·기술지원(판단 63)
+    shell = ui.names_shell()
+    bands, dup, plain = _clash_bands(shell["name"], shell["tab"], saved)
+    nx = _Names(ui.factory_names(), shell["tab"], [p for p in saved if p in by_path][:TAB_SLOTS], dup, plain)
+    auto = tuple(pair[1] for pair in ui.AUTO_ROWS if ui.field_auto(saved, saved, hide, pair) and pair[1] in by_path)
     root = (f'<section class="mm" data-state="{ui.esc(st["state"])}" '
             f'data-saved="{ui.esc(json.dumps(saved, ensure_ascii=False))}" data-home="{ui.esc(home_p)}" '
             f'data-sug-min="{SUGGEST_MIN}" data-hide-keep="{ui.esc(json.dumps(keep, ensure_ascii=False))}" '
-            f'data-days-url="{ui.base()}{DAYS_PATH}">')
+            f'data-days-url="{ui.base()}{DAYS_PATH}" '
+            f'data-names="{ui.esc(json.dumps(shell, ensure_ascii=False))}" '
+            f'data-auto-after="{ui.esc(ui.FIELD_AFTER[0])}" data-auto-p="{ui.esc(" ".join(AUTO_P))}" '
+            f'data-name-max="{mymenu.NAME_MAX}" data-tab-max="{mymenu.TAB_MAX}" data-sec-p="{ui.esc(ui.SECRETARY_PATH)}">')
     body = (f'<style>{ui.MYMENU_CSS}</style>' + root
-            + f'<div class="crumbs"><a href="{ui.base()}/settings">설정</a></div>'
-            f'<p class="mm-lead"><span class="mm-long">{LEAD_LONG}</span>{LEAD_SHORT}</p>'
+            + f'<div class="crumbs"><a href="{ui.base()}/settings">{ui.esc(ui.screen_name("/settings", "설정"))}</a></div>'
+            f'<p class="mm-lead">{LEAD_NAMES}<span class="mm-long">{LEAD_LONG}</span>{LEAD_SHORT}</p>'
             f'<noscript><p class="mm-nojs">{NOSCRIPT}</p></noscript>'
             + _period(st)
-            + _mine_card(saved, by_path, st, home_p, dflt, hide)
-            + _rest_card(saved, flat, st, hide, dflt, at_default)
-            + _hidden_card(saved, flat, st, hide, dflt)
+            + bands
+            + _mine_card(saved, by_path, st, home_p, dflt, hide, nx, auto)
+            + _rest_card(saved, flat, st, hide, dflt, at_default, nx, auto)
+            + _hidden_card(saved, flat, st, hide, dflt, nx)
             + _save_bar(token)
+            # 숨은 재기 칸 — 메뉴 시트 두 칸 줄·레일 이름 자리에서 이름이 몇 줄로 서는지 화면 스크립트가 잰다
+            + '<div class="mm-meas" aria-hidden="true"><span data-k="sheet"></span><span data-k="rail"></span></div>'
             + "</section>" + _toast(query)
             # 행 메뉴 스크립트가 먼저 — 화면 스크립트가 그 `window._reorder.sync` 고리를 심는다(토스트 뒤라 토스트도 집는다)
             + f"<script>{ui.ROWMENU_JS}</script><script>{ui.MYMENU_JS}</script>")
@@ -267,7 +440,8 @@ def handle_save(form):
     """저장 요청 한 건 → `(상태, 글)`. `form` 은 `parse_qs` 꼴(값은 목록). `p` 는 차례 있는 반복 필드, `n` 은 그 수다 —
     `n` 이 없거나 숫자가 아니거나 `len(p)` 와 다르면 목록 꼴이 깨진 것이라 한 행도 안 쓰고 400 이다(설계 6.8).
     `home` 은 첫 화면 한 칸(빈 값은 고르지 않음, 이슈 #20010). `tools` 는 「도구 모두」 차례와 숨김 JSON 한 칸(이슈 #20252) — 칸이 없으면
-    그대로, 빈 글이면 행을 지워 기본 차례로, 깨진 JSON 은 400.
+    그대로, 빈 글이면 행을 지워 기본 차례로, 깨진 JSON 은 400. `names` 는 메뉴 이름 JSON 한 칸(이슈 #20485, `{"name", "tab"}`) — 같은 규칙이고
+    깨진 JSON 은 400 「이름 꼴이 깨졌다」. 두 탭이 이름을 따로 고치면 나중 저장이 이긴다(결정 20485.24).
     저장 규칙은 `mymenu.save` 가 쥔다: 거절은 `ValueError`(400 + 이유 한 줄), DB 오류는 500 「DB 오류」."""
     p = list(form.get("p") or [])
     n = (form.get("n") or [""])[0]
@@ -282,13 +456,23 @@ def handle_save(form):
             tools = json.loads(traw)
         except ValueError:
             return 400, "「도구 모두」 꼴이 깨졌다"
+    nraw = (form.get("names") or [None])[0]
+    if nraw is None:
+        names = mymenu.KEEP
+    elif not nraw:
+        names = None
+    else:
+        try:
+            names = json.loads(nraw)
+        except ValueError:
+            return 400, "이름 꼴이 깨졌다"
     # 길이 상한 먼저 — 4300 자리를 넘는 숫자 글은 int() 가 ValueError 를 낸다(try 밖이라 500)
     if not n.isascii() or not n.isdigit() or len(n) > 6 or int(n) != len(p):
         return 400, "목록 수가 맞지 않는다"
     try:
         conn = tracker.connect()
         try:
-            mymenu.save(conn, p, home, tools)
+            mymenu.save(conn, p, home, tools, names)
         finally:
             conn.close()
     except ValueError as e:

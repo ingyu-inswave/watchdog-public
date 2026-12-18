@@ -3,36 +3,96 @@
 .set [hidden]{display:none !important}
 .set{font-size:calc(14px * var(--uz, 1));line-height:1.5}
 
-/* 절 이동 — 화면에 선 카드로 가는 `#` 링크. 폰에는 안 선다(승인 시안) */
-.set-jump{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
-.set-jump a{display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border:1px solid var(--control-border);border-radius:999px;
-  background:var(--surface);color:var(--text);font-size:calc(12px * var(--uz, 1));font-weight:600;text-decoration:none;white-space:nowrap}
-.set-jump a:hover{background:var(--surface-2)}
-@media (pointer:coarse){.set-jump a{min-height:44px}}
-@media (max-width:1179px) and (pointer:coarse){.set-jump{display:none}}
+/* 뼈대(이슈 #20485 6-1, 시안 판단 5·11·43·44·49·54·70) — 본문 `.set-main` 은 세로 flex 한 흐름이다. 폼은 `display:contents` 라 폼 안팎
+   카드가 같은 흐름의 항목이고, 필터가 걸린 동안 스크립트가 `order` 로 맞춤 차례를 세운다(DOM 차례·제출 차례는 그대로). 1180px 이상은 왼쪽
+   절 목록과 붙은 찾기 줄, 그 밑은 둘 다 없고 필터 메뉴 「절로 가기」의 판이 목록을 든다. `--set-bar` 는 붙은 찾기 줄 높이, `--set-foot` 은
+   바닥에 붙은 것(하단 탭)의 몫이다 */
+.set{--set-bar:0px;--set-foot:8px}
+.set-main{display:flex;flex-direction:column;min-width:0}
+.set-form{display:contents}
+.set-main>.set-find{order:-1}
+.set-find{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;background:var(--bg)}
+.set-find>.fbox-line{position:relative;flex:1 1 auto}
+.set-find>.fbox-zero{flex:1 0 100%}
+.set-done{flex:none;margin:0;color:var(--muted);font-size:calc(14px * var(--uz, 1));font-variant-numeric:tabular-nums}
+.set-toc{display:none}
+.set-toc a,.set-tocp a{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:32px;padding:4px 8px 4px 12px;
+  border-left:2px solid transparent;color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5;text-decoration:none}
+:is(.set-toc,.set-tocp) a>span:first-child{flex:1;min-width:0;word-break:keep-all;overflow-wrap:anywhere}
+:is(.set-toc,.set-tocp) a:hover{background:var(--surface-2)}
+:is(.set-toc,.set-tocp) a[aria-current=true]{border-left-color:var(--accent);font-weight:600}
+:is(.set-toc,.set-tocp) a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.set-tn{flex:none;color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:400;font-variant-numeric:tabular-nums}
+/* 절 판 — 좁은 마우스 창은 칸 밑에 뜬 층, 폰은 바닥에서 오르는 판. 움직임 없음(손맛 값 표) */
+.set-tocs{display:none}
+.set-tocp{position:absolute;top:calc(100% + 4px);left:0;z-index:40;box-sizing:border-box;width:280px;max-width:100%;max-height:60vh;overflow:auto;
+  overscroll-behavior:contain;padding:4px 0;border:1px solid var(--border);border-radius:4px;background:var(--surface);box-shadow:var(--pop-shadow)}
+.set-toch{margin:0;padding:8px 12px 4px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+@media (max-width:1179px){.set{--set-foot:calc(60px + env(safe-area-inset-bottom))}}
+@media (max-width:1179px) and (pointer:coarse){
+  .set-done{flex:1 0 100%}
+  .set-tocs{display:block;position:fixed;inset:0;z-index:48;background:var(--scrim)}
+  .set-tocp{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:49;width:auto;max-height:70vh;border-width:1px 0 0;border-radius:16px 16px 0 0;
+    padding:8px 0 calc(8px + env(safe-area-inset-bottom))}
+  .set-tocp a{min-height:48px;padding:4px 16px}
+  .set-toch{padding:8px 16px 4px}
+}
+@media (min-width:1180px){
+  .set{--set-bar:48px;--set-side:200px;display:grid;grid-template-columns:var(--set-side) minmax(0,1fr);gap:0 24px;align-items:start}
+  /* 찾기 줄은 절 목록 위까지 뻗는다(시안 d1280) — 절 목록은 그 줄 아래에서 선다 */
+  /* 오른쪽 8px 그림자는 바탕색이다 — 줄 밑으로 지나가는 카드의 그림자가 줄 끝 밖으로 비치지 않게 */
+  .set-find{position:sticky;top:0;z-index:5;margin-left:calc(-24px - var(--set-side));box-shadow:8px 0 0 var(--bg)}
+  .set-toc{display:block;position:sticky;top:var(--set-bar);max-height:calc(100vh - var(--set-bar) - 8px);margin-top:var(--set-bar);overflow:auto;
+    overscroll-behavior:contain}
+  .set-done{margin-left:auto}
+  .set-tocp{display:none}
+}
+@media (min-width:1180px) and (pointer:coarse){
+  .set{--set-bar:60px}
+  .set-toc a{min-height:44px}
+}
 
 /* 카드 — 절마다 하나. 저장 폼의 절은 줄이 카드 끝까지 가고 줄 사이는 선이다 */
-.set .card{margin:0 0 16px;padding:12px 16px;scroll-margin-top:16px}
+.set .card{margin:0 0 16px;padding:12px 16px;scroll-margin-top:calc(var(--set-bar) + 8px)}
+/* 절로 간 카드는 초점만 받는다 — 어디인지는 절 목록의 지금 절과 굴린 자리가 말한다 */
+.set .card[tabindex="-1"]:focus{outline:none}
 .set .card-title{font-size:calc(14px * var(--uz, 1));font-weight:600}
-.set .set-sec{padding:0}
-.set-sec>.card-head{margin:0;padding:12px 16px}
+.set .set-sec{display:flex;flex-direction:column;padding:0}
+.set-sec>.card-head{order:-2;margin:0;padding:12px 16px}
+.set-sec>.set-lead{order:-1}
+#desk-now{order:9999}
+/* 꼬리표와 수는 제목 바로 뒤다(시안) — 머리에 단추가 있는 카드(PC)는 단추가 오른쪽 끝으로 간다. 폰 셸의 제목 최소 폭(55%)도 푼다 */
+.set-main .card-head>.card-title{flex:0 1 auto;min-width:0}
+/* 주소 `#절` 의 테두리 — 필터가 걸리면 지운다(뒤로 가기가 묵은 해시를 되살려 찾기 칸의 초점 테두리와 둘이 선다) */
+.set-main[data-filtering] .card:target{outline:none}
+.set-main .card-head>.set-hn~*{margin-left:auto}
+/* 바로 걸리는 카드의 꼬리표·필터가 걸린 동안의 맞은 수·「검색 창에 싣기」 칸 옆 수·공장값 줄(이슈 #20485 6-1) */
+.set-tag{flex:none;display:inline-flex;align-items:center;box-sizing:border-box;min-height:24px;padding:0 8px;border:1px solid var(--control-border);
+  border-radius:4px;color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:400;white-space:nowrap}
+.set-hn,.set-cnt{flex:none;color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap}
+.set-row .set-fac{font-size:calc(12px * var(--uz, 1))}
 /* 머리 아래 한 줄(보기 카드 「고르면 바로 걸린다」) — 카드가 안쪽 여백 0 이라 머리 글자 줄에 맞춘다 */
 .set-sec>.set-lead{margin:0;padding:0 16px 12px}
+.set-main :is(.meta,.set-lead){word-break:keep-all;overflow-wrap:anywhere}
+/* 초점이 간 칸·착지한 칸은 붙은 찾기 줄(위)과 하단 탭·저장 줄(아래) 뒤에 숨지 않는다(판단 49) */
+.set-row,.set-main :is(a,button,summary,input){scroll-margin:calc(var(--set-bar) + 8px) 0 max(var(--set-pad,0px), var(--set-foot))}
 .set-row{padding:12px 16px;border-top:1px solid var(--border)}
 .set-row .flabel{margin:0;color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:600}
 .set-v,.set-h{min-width:0}
 .set-row select,.set-row input[type=text],.set-row input[type=password]{box-sizing:border-box;width:100%;margin:4px 0;
-  border:1px solid var(--control-border);border-radius:8px;background-color:var(--surface);text-overflow:ellipsis;scroll-margin:16px 0 var(--set-pad,0px)}
+  border:1px solid var(--control-border);border-radius:8px;background-color:var(--surface);text-overflow:ellipsis;scroll-margin:calc(var(--set-bar) + 8px) 0 max(var(--set-pad,0px), var(--set-foot))}
 /* 셸의 입력칸 목록에 password 가 없다 — 같은 값을 준다 */
 .set-row input[type=password]{min-height:32px;padding:4px 8px;color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1));line-height:1.4}
 .set-cb{display:inline-flex;align-items:center;min-height:32px;cursor:pointer}
-.set-row input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:var(--accent);scroll-margin:16px 0 var(--set-pad,0px)}
+.set-row input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:var(--accent);
+  scroll-margin:calc(var(--set-bar) + 8px) 0 max(var(--set-pad,0px), var(--set-foot))}
 .set-row .meta{margin:0;word-break:keep-all}
 .set-was{margin:0;color:var(--accent);font-size:calc(12px * var(--uz, 1));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.set-was[data-live]{color:var(--muted)}
 /* 수 칸(이슈 #20252) — 적는 칸 + 단위, 그 아래 받는 폭 한 줄. 거절한 칸은 칸 테두리와 까닭 줄이 위험 색이다 */
 .set-num{display:flex;align-items:center;gap:8px;margin:4px 0}
 .set-row .set-num input[type=number]{box-sizing:border-box;flex:0 1 160px;width:160px;min-width:0;margin:0;border:1px solid var(--control-border);
-  border-radius:8px;background-color:var(--surface);font-variant-numeric:tabular-nums;scroll-margin:16px 0 var(--set-pad,0px)}
+  border-radius:8px;background-color:var(--surface);font-variant-numeric:tabular-nums;scroll-margin:calc(var(--set-bar) + 8px) 0 max(var(--set-pad,0px), var(--set-foot))}
 .set-unit{flex:none;color:var(--muted)}
 .set-row .set-span{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .set-bad .set-num input[type=number]{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
@@ -56,7 +116,6 @@
 .rl-steps .btns{align-items:center;flex-wrap:wrap;margin-top:4px}
 @media (pointer:coarse){.rl-steps>li>a{display:inline-flex;align-items:center;min-height:44px}}
 
-/* 저장 줄 — 폼의 끝이라 폼 밖 카드(사외 길 등)를 덮지 않는다. 바뀐 것이 있을 때만(`.on`) 화면 바닥에 붙는다 */
 /* 「내 도구 잇기」 카드(이슈 #20434 판 4) — 입력 줄 한 겹. 데스크톱은 이름·칸·단추가 한 줄, 폰은 칸 폭 100% 에 단추가 아래 줄로 접힌다 */
 .set .cn-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .set .cn-row .cn-lb{flex:0 0 auto}
@@ -75,10 +134,13 @@
   .set .cn-row input[type=text]{min-height:44px;font-size:max(16px, calc(16px * var(--uz, 1)))}
 }
 
-.set-bar{display:flex;align-items:center;gap:8px 16px;margin:0 0 16px;padding:12px 16px;border:1px solid var(--border);border-radius:11px;
+/* 저장 줄 — 본문 흐름의 맨 끝(`order`). 저장 전 칸이 있을 때만(`.on`) 화면 바닥에 붙는다 */
+.set-bar{order:9999;display:flex;align-items:center;gap:8px 16px;margin:0 0 16px;padding:12px 16px;border:1px solid var(--border);border-radius:11px;
   background:var(--surface)}
 .set-bar:focus{outline:none}
 .set-bar.on{position:sticky;bottom:0;z-index:4;box-shadow:var(--pop-shadow)}
+/* 걸러 보는 동안 저장 전이 없으면 줄을 세우지 않는다 — 결과만 남는다(판단 49) */
+.set-main[data-filtering] .set-bar:not(.on){display:none}
 .set-msg{flex:1;min-width:0}
 .set-acts{flex:none;display:flex;gap:8px;margin-left:auto}
 .set-acts .btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:4px 16px;
@@ -86,6 +148,8 @@
 .set-acts .btn.ghost{border-color:var(--control-border);background:var(--surface)}
 /* 셈 · 항목(줄마다 하나) · 「외 N」 */
 .set-chg{display:flex;align-items:flex-start;gap:0 4px}
+/* 「필터로 가린 m건 포함」이 붙으면 셈이 길다 — 항목이 다 안 들면 다음 줄로 내린다(무엇으로 바뀌는지가 남게) */
+.set-off .set-chg{flex-wrap:wrap}
 .set-n{flex:none;font-weight:600;line-height:calc(24px * var(--uz, 1))}
 .set-bar:not(.on) .set-n{color:var(--muted);font-weight:400}
 .set-bar.on .set-n::after{content:" —"}
@@ -103,7 +167,7 @@
 .set-to-m{flex:none;white-space:pre}
 .set-to-b{flex-shrink:1;min-width:0}
 .set-more{flex:none;align-self:flex-end;padding:0 4px;color:var(--accent);white-space:nowrap}
-.set-note{margin:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.set-note{margin:0;word-break:keep-all;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 @media (max-width:719.98px){
   .set-bar{flex-wrap:wrap}
   .set-msg{flex:1 0 100%}
@@ -114,24 +178,27 @@
   .set-acts .btn,.set-to,.set-more{min-height:44px}
   .set-to,.set-more{align-items:center}
   .set-more{min-width:44px}
-  .set-bar.on .set-n{line-height:calc(44px * var(--uz, 1))}
+  .set-bar.on .set-n{line-height:max(44px, calc(44px * var(--uz, 1)))}
 }
 /* 1179px 이하는 하단 탭 위(선례 web/mymenu.css `.mm-bar`) — 칸과 패널에는 하단 탭이 없다 */
 @media (max-width:1179px){
   .set-bar.on{bottom:calc(52px + env(safe-area-inset-bottom));z-index:39}
   body:is(.slot,.nochrome) .set-bar.on{bottom:0}
+  /* ＋ 는 저장 줄 위로 비킨다(판단 49) — 겹친 만큼을 web/settings.js `place` 가 잰다 */
+  .fab,.fabtog{margin-bottom:var(--set-lift,0px)}
 }
+@media (max-width:1179px) and (pointer:coarse){.fabacts{margin-bottom:var(--set-lift,0px)}}
 
 /* 「머지 큐」 절(이슈 #20168) — 시안 specs/2026-12-09-merge-settings-mockups/r1(`mock.css` 의 머지 큐 절·작업 행·편집 칸). 절과 카드는
    `.mset` 아래다. 펼친 칸 `.mq-ed` 안의 규칙은 `.mset` 에 기대지 않는다 — 폰 시트가 그 칸을 통째로 복제해 절 밖에 세운다(배치 화면
    `.bt-x` 와 같은 까닭). 켜짐·꺼짐 두 벌 글(`.w-on`·`.w-off`)도 시트 몸(`.sd-body`)에서 같은 규칙을 받는다. */
-.mset{margin:0 0 16px;scroll-margin-top:16px}
-.mset-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:24px 0 4px}
+.mset{margin:0 0 16px;scroll-margin-top:calc(var(--set-bar) + 8px)}
+.mset-head{display:flex;align-items:center;gap:8px;margin:8px 0 4px}
 .mset-head h2,.mset>h2{margin:0;font-size:calc(16px * var(--uz, 1));font-weight:600}
 .mset-lead{margin:0 0 4px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .mset-last{margin-bottom:12px}
 .mset-lead a{display:inline-flex;align-items:center;min-height:32px}
-.mset .card.rc{margin:0 0 16px;padding:0;border-radius:12px;scroll-margin-top:16px}
+.mset .card.rc{margin:0 0 16px;padding:0;border-radius:12px;scroll-margin-top:calc(var(--set-bar) + 8px)}
 .mset .rc:focus{outline:none}
 .mset .rc:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .mset .rc-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px 0}

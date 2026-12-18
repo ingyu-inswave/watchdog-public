@@ -389,12 +389,22 @@ def _done(why, **extra):
     return (False, why), "done", {"reason": why, **extra}
 
 
+def _chat_wait(conn, iid, sid, d, now):
+    """멈춘 **대화**(이슈 #20544)에 「계정 여유가 생기면」으로 보낸 글을 더 기다리게 할 초, 아니면 0(`plainchat.room_wait`). 이슈는 받는
+    세션이 한도로 서 있을 때만 기다리지만(`limit_held`), 대화는 답을 마치고 멈췄어도 깨우는 데 드는 여유를 기다린다(시안 판단 38)."""
+    import plainchat               # 늦은 import — plainchat 이 sessionchat 을 싣는다
+    import talkview
+    bg = next((s["bg_id"] or "" for s in tracker.sessions_for(conn, iid) if s["claude_sid"] == sid), "")
+    return plainchat.room_wait(conn, iid, talkview._alive({"sid": sid, "bg": bg}, d.registry, d.agents), now)
+
+
 def run_sched(p, *, connect=None, deps=None, limit=None, notify_fail=None, now=None):
     """`chat_sched` 일 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 페이로드 `{iid, chat_id, due, try}`.
     - 행이 `sched` 가 아니거나(보냈다·지웠다·임시저장으로 돌렸다) `due` 가 페이로드와 다르면(시각을 바꿨다 — 새 일이 맡는다) `done`.
     - 이슈가 닫혔거나 보관 중이면 `failed`(`CLOSED`). 한도로 미룬 행이 아닌데 예약 시각을 6시간 넘겨 지났으면 `failed`(`LATE`).
     - 받는 세션을 지금 고른다(`pick_sid`). 없으면 `failed`.
     - 받는 세션이 계정 한도로 서 있고 여유가 없으면(`limit_held`) 행 사유를 `limit` 로 두고 `held`(10분 뒤 같은 일).
+    - 「계정 여유가 생기면」으로 보낸 글의 받는 쪽이 멈춘 대화면 계정 여유가 돌아올 때까지 `held`(`_chat_wait`).
     - 그 밖은 `deliver`. 깨우는 중인 세션이면 그 일 줄에 `held` 로 선다. 인계 중(다음 회차 소켓 없음)·깨우기 자리 잡힘이면 실패로
       세지 않고 `held`(1분 뒤 같은 일 — 6시간을 넘기면 `LATE`). 첫 시도(`try`=1)가 실패하면 행은 `sched` 그대로 두고 1분 뒤 `try`=2
       일을 넣는다(못 넣으면 `failed`). 둘째도 실패하면 `failed`. 이어 띄우기의 실패는 깨우기 일이 끝날 때 알린다(`deliver`).
@@ -434,6 +444,8 @@ def run_sched(p, *, connect=None, deps=None, limit=None, notify_fail=None, now=N
                 tracker.set_session_chat_pre(db, cid, iid, state="sched", due=row["due"], reason=LIMIT,
                                              only_from="sched", only_due=row["due"])
             return (False, LIMIT_HELD), "held", {"retry_sec": LIMIT_RETRY_SEC, "reason": LIMIT_HELD}
+        if row["reason"] == LIMIT and (sec := _chat_wait(db, iid, sid, d, now)):
+            return (False, LIMIT_HELD), "held", {"retry_sec": sec, "reason": LIMIT_HELD}
         code, obj = deliver(db, iid, row, sid, d, now=now, keep_on_fail=attempt < 2, notify=notify_fail,
                             connect=connect)
         if code == 200:

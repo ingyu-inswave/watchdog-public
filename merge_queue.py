@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 import autorepair    # 자동 수리 이슈 줄(이슈 #20277) — autorepair 는 이 모듈을 안 부르고 batch 는 함수 안에서만 부른다
 import batch
@@ -637,12 +638,14 @@ def _other_open_deps(conn, iid, target_issue):
 
 
 def _track_kind(conn, iid, row):
-    """등록 꼬리 갈래(이슈 #2006) — "ledger"(판 장부) · "scope"(합격선만) · ""(보통 이슈·조각·조정 이슈).
+    """등록 꼬리 갈래(이슈 #2006) — "ledger"(판 장부) · "scope"(합격선만) · "chat"(일반 대화, 이슈 #20544) · ""(보통 이슈·조각·조정 이슈).
 
     `issues.same_issue_track` 과 같은 잣대다. 다만 조각과 조정 이슈는 `issue-followup` 이 갈래 가리지 않고
     409 라(#863·#841) 같은 이슈 잇기를 권하면 거절되는 명령을 권하게 된다 — 그 둘은 보통 갈래로 둔다."""
     import coord     # 지연 import — issues 가 coord 를 머리에서 부른다(순환 없음)
     import issues
+    if tracker.is_chat(row):
+        return "chat"          # 일반 대화(이슈 #20544) — 리포트도 닫기도 없는 갈래
     body = row["body"] or ""
     if not issues.same_issue_track(body):
         return ""
@@ -685,6 +688,11 @@ def _request_tail(base, iid=None, track=""):
     # 같은 이슈에 잇는 트랙(이슈 #2006) — 판 장부나 합격선이 있으면 `issue-followup` 이 새 번호 없이 같은 이슈에
     # 다음 회차를 잇는다(`issues.same_issue_track`). 옛 꼬리는 그런 이슈에도 「닫고 세션을 정리하라」고 해
     # session-report ⑥ 과 엇갈렸고, 장부 이슈는 판이 착지 전이라 닫기 게이트가 409 를 냈다.
+    # 일반 대화(이슈 #20544)는 이슈가 아니라 리포트도 닫기도 없다. 머지 결과가 이 대화에 선다는 것(성공은 로그와 알림, 실패는 그 대화의
+    # 일)을 말하고, 워크트리 삭제 경고(`gone`)는 그대로 싣는다 — 대화 세션도 등록 뒤 그 워크트리에서 새로 빌드하면 안 된다.
+    if track == "chat":
+        return ("\n등록이 곧 인계다 — [머지 완료] 를 기다리지 마라. 머지 결과는 이 대화에 선다(성공도 실패도 이 대화의 로그와 알림으로 온다). "
+                "이 대화는 이슈가 아니라 따로 끝낼 절차가 없다 — 사람에게 올렸다고 한 줄로 알리고 멈춘다" + gone)
     if track == "ledger":
         return ("\n등록이 곧 인계다 — [머지 완료] 를 기다리지 마라(결과는 워커가 이슈 로그에 남긴다). "
                 "판 장부 이슈라 이 회차는 닫지 않는다 — 판의 끝남은 착지 때 적혀서 지금 닫으면 거절된다. "
@@ -2937,32 +2945,35 @@ def _help_card(halts):
               '창 없음).</p></div>')
 
 
-def all_href(page=1):
-    """전부 보기 한 쪽 경로(이슈 #20252, 접두 없음 — 부르는 쪽이 `ui.url`) — 1쪽은 쪽 번호를 안 단다(옛 `?all=1` 그대로)."""
-    return '/merge?all=1' + (f"&page={int(page)}" if int(page) > 1 else "")
+def all_href(page=1, q=""):
+    """전부 보기 한 쪽 경로(이슈 #20252, 접두 없음 — 부르는 쪽이 `ui.url`) — 1쪽은 쪽 번호를 안 단다(옛 `?all=1` 그대로).
+    `q` 는 필터 칸의 글(이슈 #20485) — 이전·다음·최근만 보기가 같은 글로 거른 목록을 잇는다."""
+    q = (q or "").strip()
+    return ('/merge?all=1' + (f"&q={urllib.parse.quote(q, safe='')}" if q else "")
+            + (f"&page={int(page)}" if int(page) > 1 else ""))
 
 
-def pager_html(span):
+def pager_html(span, q=""):
     """전부 보기 쪽 줄 — 「이전 · 101–200 / 전체 2,595 · 다음 · 최근만 보기」. 끝 쪽의 이전·다음은 글만 흐리게 남겨 자리가
     흔들리지 않는다. 쪽이 하나면 이전·다음 없이 수와 「최근만 보기」만."""
     n, pages, total = span["n"], span["pages"], span["total"]
     count = (f'<span class="num">{span["start"] + 1:,}–{span["end"]:,}</span> / 전체 <span class="num">{total:,}</span>'
-             if total else "끝난 것 0건")
+             if total else ("맞는 것 0건" if (q or "").strip() else "끝난 것 0건"))
     bits = []
     if pages > 1:
-        bits.append(f'<a href="{ui.url(all_href(n - 1))}" rel="prev">{ui.icon("chevron_left")}이전</a>' if n > 1
+        bits.append(f'<a href="{ui.url(all_href(n - 1, q))}" rel="prev">{ui.icon("chevron_left")}이전</a>' if n > 1
                     else f'<span class="mq-pg-off">{ui.icon("chevron_left")}이전</span>')
     bits.append(f'<span class="mq-pg-n">{count}</span>')
     if pages > 1:
-        bits.append(f'<a href="{ui.url(all_href(n + 1))}" rel="next">다음{ui.icon("chevron_right")}</a>' if n < pages
+        bits.append(f'<a href="{ui.url(all_href(n + 1, q))}" rel="next">다음{ui.icon("chevron_right")}</a>' if n < pages
                     else f'<span class="mq-pg-off">다음{ui.icon("chevron_right")}</span>')
     bits.append(f'<a href="{ui.base()}/merge">최근만 보기</a>')
     return f'<p class="mq-more mq-pager" aria-label="전부 보기 쪽 {n}/{pages}">{" · ".join(bits)}</p>'
 
 
-def _done_more(more, total, show_all, span=None):
+def _done_more(more, total, show_all, span=None, q=""):
     if show_all:
-        return pager_html(span) if span else f'<p class="mq-more"><a href="{ui.base()}/merge">최근만 보기</a></p>'
+        return pager_html(span, q) if span else f'<p class="mq-more"><a href="{ui.base()}/merge">최근만 보기</a></p>'
     text = f"오늘 {more}건 더 · 전부 보기({total}건)" if more > 0 else f"전부 보기({total}건)"
     return f'<p class="mq-more"><a href="{ui.base()}/merge?all=1">{text}</a></p>'
 
@@ -2981,12 +2992,33 @@ def _halts_html(facts):
     return f'<p class="mq-halts">{ui.esc(text)}</p>' if text else ""
 
 
-def _done_section(rows, done, bodies, show_all, halts_html=""):
+def _all_section(done, bodies, q):
+    """전부 보기의 오늘 끝남 자리(이슈 #20485 판단 4·56·74) — 머리 아래 필터 칸, 그 아래 갈아 끼우는 뿌리 `[data-wd-rows]`
+    (맨 앞 표지 `data-wd-total`·`data-q` = 서버가 이 글로 센 수, 목록, 0건 줄, 쪽 줄). 쪽 줄을 뿌리 안에 둔다 — 글을 고쳐
+    조각을 받으면 이전·다음 링크와 수가 함께 바뀐다. 칸은 뿌리 밖이라 갈아 끼워도 치던 글이 남는다. `q` 로 거른 몸통이
+    0건이어도 뿌리와 표지는 선다(조각 받기가 뿌리를 못 찾으면 실패로 읽는다)."""
+    import merge_rows   # 지연 import — merge_rows 가 이 모듈을 머리에서 부른다
+    span = done["page"]
+    marker = f'<i hidden data-wd-total="{int(span["total"])}" data-q="{ui.esc(q)}"></i>'
+    find = lambda it: ui.find_attrs(merge_rows.req_text(it["row"]), (it["row"].get("issue_id"), it["id"]), str(it["id"]))   # noqa: E731
+    return ('<section class="mq-sec" data-sec="done">'
+            f'<div class="mq-sec-h">전부 <span class="n num">{ui.esc(done["head"])}</span></div>'
+            + ui.row_find_bar("이슈 번호·브랜치", "요청", q=q, total=span["all"])
+            + f'<div data-wd-rows data-wd-paged>{marker}'
+            + (merge_rows_view.list_html(done["items"], bodies, find) if done["items"] else "")
+            + ui.filter_zero("요청이", "" if done["items"] else q)
+            + pager_html(span, q) + '</div></section>')
+
+
+def _done_section(rows, done, bodies, show_all, halts_html="", q=""):
     """오늘 끝남 절(판단 17·39·40) — 행이 없어도 절은 선다(「전부 보기」 길을 남긴다). 요청이 하나도 없으면 한 줄.
-    `halts_html` 은 머리 바로 아래 정지 집계 한 줄(`_halts_html`)이다 — 기본 화면만 넘긴다."""
+    `halts_html` 은 머리 바로 아래 정지 집계 한 줄(`_halts_html`)이다 — 기본 화면만 넘긴다. 전부 보기는 필터 칸이 서고
+    (`_all_section`), `q` 는 그 칸의 글이다."""
     if not rows:
         return ('<section class="mq-sec" data-sec="done"><p class="mq-empty">머지 요청이 없다 — 워크트리 세션이 '
                 '<code>bin/merge-request</code> 로 올리면 여기 쌓인다.</p></section>')
+    if show_all and done.get("page") and (done["items"] or q):
+        return _all_section(done, bodies, q)
     title = "전부" if show_all else "오늘 끝남"
     if not done["items"]:
         what = "끝난 머지가 없다" if show_all else "오늘 끝난 머지가 없다"
@@ -2999,7 +3031,7 @@ def _done_section(rows, done, bodies, show_all, halts_html=""):
                                         sub_html=halts_html)
 
 
-def _page_parts(conn, token, rows, halts, now, show_all, agents=None, page=1, at=None, only=None):
+def _page_parts(conn, token, rows, halts, now, show_all, agents=None, page=1, at=None, only=None, q=""):
     """화면 한 장의 재료와 몸통 — (줄+손댈 것+도는 중·차례 자리, 오늘 끝남 절). 연결 하나에서 한 번씩 읽는다.
 
     몸통 재료는 **화면 한 장에 한 번**(이슈 #715): 참조 확인(`known_refs`)은 그리는 행의 글만, 브랜치 맵은 그 행의
@@ -3020,18 +3052,18 @@ def _page_parts(conn, token, rows, halts, now, show_all, agents=None, page=1, at
     resolved = merge_rows.resolver_map(everything)
     if only is not None:
         rows = [r for r in rows if _repo_of(r) == only]
-    shown = merge_rows.all_page(rows, repairs, resolved, page, at)[0] if show_all else ()
+    shown = merge_rows.all_page(rows, repairs, resolved, page, at, q)[0] if show_all else ()
     facts = queue_facts(conn, now, rows=everything, halts=halts, repairs=repairs, pending_fn=push_pending_cached,
                         shown=shown, only=only)
     by_id = {int(r["id"]): r for r in rows}
     # 오늘 끝남은 두 번 고른다 — 첫 번은 그릴 행과 묶일 실패를 알려고, 그 행의 실패 요약·제목·게이트 시간을 읽은 뒤
     # 둘째 번이 꼬리를 쓴다(고르기는 순수 함수라 싸다).
-    first = merge_rows.done_items(facts, {}, show_all=show_all, resolved=resolved, page=page, at=at)
+    first = merge_rows.done_items(facts, {}, show_all=show_all, resolved=resolved, page=page, at=at, q=q)
     folded = [by_id[f] for it in first["items"] for f in it["folded"] if f in by_id]
     facts["briefs"].update(merge_progress.fail_briefs(conn, folded))
     facts["titles"].update(tracker.issue_titles(conn, [int(it["issue"]) for it in first["items"]]))
     progress = tracker.merge_progress_map(conn, [it["id"] for it in first["items"] if it["kind"] == "ok"])
-    done = merge_rows.done_items(facts, progress, show_all=show_all, resolved=resolved, page=page, at=at)
+    done = merge_rows.done_items(facts, progress, show_all=show_all, resolved=resolved, page=page, at=at, q=q)
     live = merge_rows.live_items(facts)
     lanes = merge_rows.lane_rows(facts)
     drawn = [it["row"] for it in live["needs"] + live["live"] + done["items"]] + folded
@@ -3077,7 +3109,7 @@ def _page_parts(conn, token, rows, halts, now, show_all, agents=None, page=1, at
                 body += f'<p class="meta mq-prev">앞선 실패 — 큐 {int(f)}</p>' + detail(by_id[f], superseded=True)
         done_bodies[f'mq{it["id"]}'] = body
     return (live_slot_html(conn, now, token=token, facts=facts, bodies=live_bodies),
-            _done_section(rows, done, done_bodies, show_all, "" if show_all else _halts_html(facts)))
+            _done_section(rows, done, done_bodies, show_all, "" if show_all else _halts_html(facts), q=q))
 
 
 _PUBLISHED = {"ok": "공개 발행됨", "todo": "공개 발행 기다림", "red": "공개 발행 실패", "stop": "공개 발행 멈춤 — 다음 점검이 다시 한다"}
@@ -3152,7 +3184,7 @@ def no_lane_html(sc, token):
             f'<p>{NO_LANE_HOW}</p>{go}</div></div>')
 
 
-def render_page(token, pushed=False, raced=False, show_all=False, agents=None, page=1, at=None):
+def render_page(token, pushed=False, raced=False, show_all=False, agents=None, page=1, at=None, q=""):
     """`/merge`(와 `?all=1`) — 줄 → 손댈 것 → 도는 중 · 차례 → main 점검 → 오늘 끝남 → 접힌 줄 셋(이슈 #2413 판 1, 시안 r1 뼈대).
 
     「main 점검」(이슈 #20277)은 큐를 세우지 않으므로 지금 손댈 것 아래이고, 지나간 일인 오늘 끝남보다는 위다. 막힌 줄이
@@ -3166,7 +3198,9 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
     `agents` — 콘솔이 주는 세션 목록 읽기(`console._draw_target` 이 ctx 의 행으로 짓는다 — 행은 `console._merge_agents`
     가 캐시에서 든다). 운영 콘솔은 `__main__` 이라 이 모듈이 `import console` 로 캐시를 못 읽는다(이슈 #20060).
 
-    `page`·`at` — 전부 보기의 쪽(`?page=`)과 그 쪽을 고르는 큐 번호(`?at=`, 이슈 #20252). 기본 화면에서는 안 읽는다."""
+    `page`·`at` — 전부 보기의 쪽(`?page=`)과 그 쪽을 고르는 큐 번호(`?at=`, 이슈 #20252). 기본 화면에서는 안 읽는다.
+    `q` — 전부 보기 필터 칸의 글(이슈 #20485 판단 4·73·74): 서버가 먼저 이 글로 거른 뒤 쪽을 나눈다(`at` 은 거른 목록에서 찾는다).
+    위쪽 지금 도는 머지 줄은 거르지 않는다. 기본 화면은 칸이 없다 — 폰 ＋ 「필터 칸」이 전부 보기 쪽 칸으로 데려간다."""
     try:
         conn = tracker.connect()
         try:
@@ -3203,7 +3237,7 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
         conn = tracker.connect()
         try:
             live, done = _page_parts(conn, token, rows, halts, now, show_all, agents=agents, page=page, at=at,
-                                     only=only)
+                                     only=only, q=q)
         finally:
             conn.close()
     except Exception as e:                              # noqa: BLE001 — 재료 하나가 화면을 죽이면 안 된다
@@ -3237,11 +3271,14 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
             + stuck + live + checks + done
             + f'<section class="mq-sec mq-folds">{folds}</section>'
             + '</div><aside class="mq-panel" id="mq-panel" aria-label="고른 것" tabindex="-1" hidden></aside></div></div>'
+            + (ui.ROWFIND_SCRIPTS if show_all else "")
             + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.MQ_JS}</script>")
     # 30초 갱신은 `web/mq.js` 타이머다 — 둘째 걸음·되돌리기 유예·글 칸 초점이면 미룬다(meta refresh 는 미룰 수
     # 없다). pushed/raced 화면은 같은 주소로 돌아오면 배너가 되살아나므로 표지를 안 단다.
     # 「이 화면」 칸 「보는 저장소」(이슈 #20179 판 4 판단 58) — 폰 머리 이름표를 대신 누른다
-    return ui.page("머지 큐", body, active="/merge", refresh=None, acts=(ui.SCOPE_ACT,))
+    # 전부 보기는 폰 ＋ 「필터 칸」이 그 칸을 찾고, 기본 화면은 전부 보기 쪽 칸으로 데려간다(판단 56·81)
+    acts = (ui.SCOPE_ACT, ui.FIND_ACT) if show_all else (ui.SCOPE_ACT, ("find", "필터 칸", "filter_list", "/merge?all=1#find"))
+    return ui.page("머지 큐", body, active="/merge", refresh=None, acts=acts)
 
 
 def handle_run(rid, _form):

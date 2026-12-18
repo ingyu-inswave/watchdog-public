@@ -535,3 +535,34 @@ def test_eng_url_false_keeps_the_address_and_flush_runs_server_now():
     """)
     assert got["jump"] == [0, "/x?q=old", ["#12"]]           # 주소·data-keepq 는 그대로, 서버 맞춤은 엔진이 정한다
     assert got["flush"] == ["/issues?view=list&q=%EB%8C%80%ED%99%94", ["#12", "대화"], 0, "function"]
+
+
+def test_count_shows_n_of_total_when_filtering_or_on():
+    """전체를 아는 칸(`data-wd-total-all`)은 필터가 걸린 동안 「센 것 n/전체건」 — 칩 필터만 켜져도(`on: true`) 글 없이 선다
+    (#20485 판단 91). 처음 붙일 때도 그 수를 낸다(주소 `c=1` 로 그린 칸)."""
+    got = _run(r"""
+      boot({nodes: [fbox({'data-wd-total-all': '106', 'data-unit': '항목'}), fzero()]});
+      var res = {n: 14, on: true};
+      W.win.wdFilter.mount(W.inp, eng(function(q){ return res; }));
+      var r = [W.out.textContent];
+      res = {n: 3}; W.type('모델'); r.push(W.out.textContent);
+      res = {n: 106}; W.type(''); r.push(W.out.textContent);
+      res = {n: 1234, on: true}; W.type(''); r.push(W.out.textContent);
+      return r;
+    """)
+    assert got == ["항목 14/106건", "항목 3/106건", "", "항목 1,234/106건"]
+
+
+def test_count_without_total_keeps_plain_shape():
+    """전체를 모르는 칸은 「센 것 n건」 꼴 그대로 — 칩 필터가 켜지면(`on: true`) 글 없이도 선다. 처음 붙일 때 글이 없으면 손대지 않는다."""
+    got = _run(r"""
+      boot({nodes: [fbox(), fzero()]});
+      var res = {n: 14, on: true};
+      W.win.wdFilter.mount(W.inp, eng(function(q){ return res; }));
+      var r = [W.out.textContent];
+      W.type('a'); r.push(W.out.textContent);
+      W.type(''); r.push(W.out.textContent);
+      res = {n: 5}; W.type(''); r.push(W.out.textContent);
+      return r;
+    """)
+    assert got == ["", "이슈 14건", "이슈 14건", ""]

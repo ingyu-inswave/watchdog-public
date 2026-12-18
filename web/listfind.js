@@ -17,7 +17,7 @@
 (function(){
   var F = window.wdFilter;
   if (!F) return;
-  var FAIL = '거른 목록을 받지 못했다 — 글을 고치면 다시 받는다';
+  var FAIL = '필터 결과 목록을 받지 못했다 — 글을 고치면 다시 받는다';
 
   function tiles(inp, root){
     var eng = F.basic(inp), apply = eng.apply, was = null, early = false;   /* was: 거르기 전 접이·판들의 열림(거르는 동안만) */
@@ -183,9 +183,39 @@
     return eng;
   }
 
+  /* 착지(이슈 #20485 6-1, 판단 31·58) — 주소 `at` 의 타일(`data-key`)이 든 판을 고른 판으로 하고, 필터가 가렸어도 보이게 한 뒤 표시·초점을
+     준다. 판을 고르는 손잡이(`window.wdBatchPlaces`)는 이 모듈 뒤에 실리는 화면 스크립트 몫이라 문서를 다 읽은 뒤에 한다. 없으면 판 탭을 누른다 */
+  function landTile(root){
+    var at = '', L = window.wdLand;
+    try { at = new URLSearchParams(location.search).get('at') || ''; } catch (_) { return; }
+    if (!at || !L) return;
+    var t = Array.prototype.filter.call(root.querySelectorAll('[data-key]'), function(x){ return x.getAttribute('data-key') === at; })[0];
+    if (!t) return;
+    var sec = null, e, P = window.wdBatchPlaces, key, tab, strip = document.querySelector('[data-bt-tabs]');
+    for (e = t; e && e !== root; e = e.parentElement) {
+      e.hidden = false;
+      if (e.tagName === 'DETAILS') e.open = true;
+      if (!sec && e.hasAttribute('data-bt-sec')) sec = e;
+    }
+    if (strip) strip.hidden = false;
+    key = sec ? sec.getAttribute('data-place-key') : '';
+    if (key) {
+      if (P) { if (P.phone()) P.openOnly(key, false); else P.select(key, false, false); }
+      else if ((tab = document.querySelector('[data-bt-tabs] a[data-tab="' + key + '"]'))) tab.click();
+    }
+    L.mark(t);
+  }
+  var landRoots = [];
+
   Array.prototype.forEach.call(document.querySelectorAll('[data-wd-filter][data-wd-lst]'), function(inp){
     var root = document.querySelector(inp.getAttribute('data-wd-lst'));
     if (!root || inp._wdFilter) return;
     F.mount(inp, root.hasAttribute('data-wd-tiles') ? tiles(inp, root) : root.hasAttribute('data-wd-nlist') ? notif(inp, root) : F.basic(inp));
+    if (root.hasAttribute('data-wd-tiles')) landRoots.push(root);
   });
+  function landAll(){ landRoots.forEach(landTile); }
+  if (landRoots.length) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', landAll);
+    else landAll();
+  }
 })();

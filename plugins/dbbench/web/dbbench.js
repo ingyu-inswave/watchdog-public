@@ -712,7 +712,7 @@
       if (!s.tables.length) { rows.push(infoRow(3, [el('span', {text: '이 스키마에 표가 없다.'}), toQueryBtn(c.id, true)], 'empty')); return; }
       var ts = hits || s.tables;
       ts.slice(0, LIM.tree).forEach(function(t){ rows.push(tableRow(c, name, t)); shown++; });
-      if (ts.length > LIM.tree) rows.push(infoRow(3, (ts.length - LIM.tree) + '개 더 — 거르기 칸으로 좁힌다', 'more'));
+      if (ts.length > LIM.tree) rows.push(infoRow(3, (ts.length - LIM.tree) + '개 더 — 필터 칸으로 좁힌다', 'more'));
     });
     return shown;
   }
@@ -1737,7 +1737,7 @@
   var PT = (function(){
     var p = {};
     p.sel = el('select', {'class': 'dbb-f', 'aria-label': '스키마'});
-    p.inp = el('input', {'class': 'dbb-f', type: 'search', 'aria-label': '표 거르기', placeholder: '표 거르기', autocomplete: 'off',
+    p.inp = el('input', {'class': 'dbb-f', type: 'search', 'aria-label': '표 필터', placeholder: '표 필터', autocomplete: 'off',
                          spellcheck: 'false', 'data-wd-nourl': true});
     p.bar = el('div', {'class': 'dbb-pfilt'}, el('label', {'class': 'dbb-pf'}, icon('filter_list'), p.inp), p.sel);
     p.list = el('ul', {'class': 'dbb-plist', 'aria-label': '표'});
@@ -1782,7 +1782,7 @@
         out.push(li);
         shown++;
       });
-      if (ts.length > LIM.tree) out.push(el('li', {'class': 'dbb-tinfo more', text: (ts.length - LIM.tree) + '개 더 — 거르기 칸으로 좁힌다'}));
+      if (ts.length > LIM.tree) out.push(el('li', {'class': 'dbb-tinfo more', text: (ts.length - LIM.tree) + '개 더 — 필터 칸으로 좁힌다'}));
       if (q && !ts.length) out.push(el('li', {'class': 'dbb-tinfo', text: '「' + q + '」에 맞는 표가 없다'}));
     }
     var sg = sig(PT.list);
@@ -2104,7 +2104,7 @@
       el('div', {'class': 'dbb-dh'}, icon('keyboard'), el('h2', {id: 'dbb-keyt', text: '이 화면 단축키'}),
          el('button', {type: 'button', 'class': 'dbb-b quiet icon', 'aria-label': '닫기', title: '닫기 (Esc)', onclick: function(){ d.close(); }}, icon('close'))),
       el('dl', {},
-        row(kb('f'), '연결·표 거르기 칸으로'),
+        row(kb('f'), '연결·표 필터 칸으로'),
         row(kb('n'), '연결 추가'),
         row(kb('?'), '관제소 전체 단축키 — 지금 화면에서 되는 키'),
         row(kb('q'), '쿼리 탭(편집기에 초점)'),

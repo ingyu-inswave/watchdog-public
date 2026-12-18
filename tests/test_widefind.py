@@ -146,3 +146,73 @@ def test_body_hits_off_skip_and_cap(conn, monkeypatch):
     index_docs([dict(kind="issue", key=f"i:{i}", body="하마 본문", label=str(i), href=f"/issues/{i}") for i in ids])
     got = widefind.body_hits(conn, "하마", widefind.EMPTY_SAID)
     assert len(got.rows) == 3 and got.more
+
+
+# ── 내 글이 간 이슈(`load_asked`, 이슈 #20525 판 2) ──────────────────────────────────────────────────────────
+
+def test_asked_maps_issue_to_latest_message_time(conn):
+    a = d.issue(conn, "글 둘", at=d.stamp(NOW, 900)); b = d.issue(conn, "답만", at=d.stamp(NOW, 900))
+    c = d.issue(conn, "글 없음", at=d.stamp(NOW, 900))
+    d.chat(conn, a, d.stamp(NOW, 100), d.SID, "c0000a001", "먼저 보낸 글")
+    d.chat(conn, a, d.stamp(NOW, 40), d.SID, "c0000a002", "나중에 보낸 글")
+    d.decision_answer(conn, b, d.stamp(NOW, 30), "둘 다 아니고 기린 화면 머리만 고쳐 줘 — 폰에서 잘려서")
+    got = widefind.load_asked(conn)
+    assert got[a] == d.stamp(NOW, 40) and got[b] == d.stamp(NOW, 30) and c not in got
+    assert all(len(v) == 19 and v[10] == "T" for v in got.values())     # 결정 시각도 채팅과 같은 꼴
+
+
+def test_asked_skips_picked_option_withdrawn_sched_and_resent(conn):
+    a = d.issue(conn, "보기만", at=d.stamp(NOW, 900)); b = d.issue(conn, "거둠", at=d.stamp(NOW, 900))
+    s = d.issue(conn, "예약", at=d.stamp(NOW, 900)); r = d.issue(conn, "다시 보냄", at=d.stamp(NOW, 900))
+    d.decision_answer(conn, a, d.stamp(NOW, 5), "하늘색", options=("하늘색", "보라색"))
+    d.chat(conn, b, d.stamp(NOW, 20), d.SID, "c0000b001", "거둔 글")
+    d.chat(conn, s, d.stamp(NOW, 20), d.SID, "c0000s001", "예약 글")
+    old = d.chat(conn, r, d.stamp(NOW, 60), d.SID, "c0000r001", "옛 글")
+    new = d.chat(conn, r, d.stamp(NOW, 10), d.SID, "c0000r002", "새 글")
+    conn.execute("UPDATE issue_session_chat SET state='withdrawn' WHERE mid='c0000b001'")
+    conn.execute("UPDATE issue_session_chat SET state='sched' WHERE mid='c0000s001'")
+    conn.execute("UPDATE issue_session_chat SET resend_of=? WHERE id=?", (old, new)); conn.commit()
+    got = widefind.load_asked(conn)
+    assert set(got) == {r} and got[r] == d.stamp(NOW, 10)               # 다시 보낸 글은 새 행만
+
+
+def test_asked_follows_made_issue_log_issue_and_handoff_chain(conn):
+    old = d.issue(conn, "옛 회차", at=d.stamp(NOW, 900), state="done", end_kind="인계")
+    new = d.issue(conn, "새 회차", at=d.stamp(NOW, 800), parent_id=old)
+    w = d.issue(conn, "조수 창", at=d.stamp(NOW, 900), tags="조수")
+    d.chat(conn, old, d.stamp(NOW, 70), d.SID, "c0000c001", "하마 사진을 붙여 줘")
+    d.chat(conn, w, d.stamp(NOW, 60), d.SID, "c0000c002", "얼룩말 이슈 하나 만들어 줘")
+    made = d.issue(conn, "만든 이슈", at=d.stamp(NOW, 59), src_mid="c0000c002")
+    other = d.issue(conn, "로그 이슈", at=d.stamp(NOW, 900))
+    d.chat(conn, w, d.stamp(NOW, 50), d.SID, "c0000c003", "저기에 남겨 줘")
+    d.fwd_log(conn, other, d.stamp(NOW, 49), "aaaaaaaa", "넘김", src_mid="c0000c003")
+    got = widefind.load_asked(conn)
+    assert {old, new, w, made, other} <= set(got)
+    assert got[old] == got[new] == d.stamp(NOW, 70)                      # 인계로 닫힌 이슈의 사슬 끝도 같은 때
+    assert got[made] == d.stamp(NOW, 60) and got[other] == d.stamp(NOW, 50)
+    assert got[w] == d.stamp(NOW, 50)                                    # 같은 이슈의 글 둘 — 늦은 때
+
+
+def test_asked_keys_cover_said_words(conn):
+    """두 함수의 모집단이 갈리지 않는다 — 낱말로 고른 이슈 집합은 `load_asked` 열쇠의 부분집합이다."""
+    old = d.issue(conn, "옛", at=d.stamp(NOW, 900), state="done", end_kind="인계")
+    new = d.issue(conn, "새", at=d.stamp(NOW, 800), parent_id=old)
+    w = d.issue(conn, "창", at=d.stamp(NOW, 900))
+    d.chat(conn, old, d.stamp(NOW, 70), d.SID, "c0000e001", "하마 사진")
+    d.chat(conn, w, d.stamp(NOW, 60), d.SID, "c0000e002", "하마 이슈 만들어 줘")
+    made = d.issue(conn, "만듦", at=d.stamp(NOW, 59), src_mid="c0000e002")
+    d.decision_answer(conn, made, d.stamp(NOW, 5), "하마 말고 기린 화면 머리만 고쳐 줘 — 폰에서 잘려서")
+    said = widefind.load_said(conn, "하마 기린")
+    asked = widefind.load_asked(conn)
+    assert said.words["하마"] and said.words["기린"]
+    for ids in said.words.values():
+        assert ids <= set(asked)
+    assert {old, new, w, made} <= set(asked)
+
+
+def test_asked_typed_memo_is_bounded(conn, monkeypatch):
+    a = d.issue(conn, "메모", at=d.stamp(NOW, 900))
+    d.decision_answer(conn, a, d.stamp(NOW, 5), "둘 다 아니고 기린 화면 머리만 고쳐 줘 — 폰에서 잘려서")
+    monkeypatch.setattr(widefind, "_TYPED_CAP", 1)
+    widefind._TYPED.clear(); widefind._TYPED[(0, "x")] = True
+    assert a in widefind.load_asked(conn) and len(widefind._TYPED) == 1 and (0, "x") not in widefind._TYPED

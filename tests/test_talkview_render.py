@@ -820,7 +820,7 @@ def test_now_line_is_hidden_only_when_ended():
     assert hides == ["#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone])",
                      "#sessionchat.talk.dc-on>.sc-dockwrap>.sc-midslot:has(.cq)",
                      "#sessionchat.talk.kbd .now .d",
-                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit]))"]
+                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest]))"]
     conn = tracker.connect()
     iid = tracker.create(conn, "지금 줄", size="S")
     ths = [_th(1, "launch")]
@@ -1196,7 +1196,7 @@ def test_phone_css_hides_old_controls_and_keeps_cards_and_two_button_line():
     for sel in (".tk-whoslot", "label.btn", ".cmphint", ".sc-subslot>*"):
         assert sel in phone
     # 넘어가기 실패 줄(#20300)과 계정 한도 줄(#20290 시안 나3)은 폰에도
-    assert (".sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit])){display:none}"
+    assert (".sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest])){display:none}"
             in phone)
     # 넓은 창은 새 조각을 모두 숨긴다
     base = css[:css.index(_PHONE_HEAD)]

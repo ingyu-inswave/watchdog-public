@@ -53,9 +53,11 @@ import autorepair   # 머지 큐 카드 잡 줄의 띠 꼴(이슈 #20277)
 import config
 import connect_view
 import defaults
+import findlist
 import mylinks_view
 import pace   # 처리량 단계 — 두 상한 밑 지금 값과 손 줄(이슈 #20511)
 import people
+import phoneslot
 import plugin_registry
 import subbrake
 import tracker
@@ -70,11 +72,80 @@ CHANGED = "_changed"
 # (빈 글이면 쿼리에서 빠진다 — 칸 이름만 있으면 빈 글로 읽는다).
 BAD = "bad"
 BAD_VAL = "v_"
+# 찾기 상태를 저장 뒤에도 잇는 폼 숨은 칸(이슈 #20485 6-1, 판단 42) — `web/settingsfind.js` 가 제출 때 채운다. 저장하면 같은 `q`·`c` 로 돌아온다.
+FIND_Q = "_fq"
+FIND_C = "_fc"
+# 바로 걸리는 카드의 꼬리표(판단 29) — 거를 때도 늘 선다
+LIVE_TAG = '<span class="set-tag">바로 걸림</span>'
+# 카드 머리의 맞은 칸 수 자리(스크립트가 거르는 동안 채운다)
+HEAD_N = '<span class="set-hn" hidden></span>'
+# 폰 ＋ 「이 화면」 칸의 「절로 가기」(판단 44) — `(열쇠, 이름, 아이콘, 대상)`. 대상은 찾기 줄의 숨은 단추(`data-pact="toc"`)다. 필터 메뉴 항목도 같은 아이콘이다
+ACT_TOC = ("toc", "절로 가기", "toc", "toc")
 
 # 고르면 바로 거는 그룹(이슈 #20317) — 저장 폼 밖 카드에 서고, 전체 폼 저장이 쓰지 않는다(모듈 머리말).
 LIVE_GROUP = "view"
 DESK_GROUP = "desk"                             # 「데스크톱 창」 카드(이슈 #20433)
 LIVE_GROUPS = (DESK_GROUP, LIVE_GROUP)
+# 폼 밖 카드 `(id, 제목, 찾기용 머리 글)` — 검색 창 원천(`findlist`)과 설정 화면 필터가 읽는다(이슈 #20485 6-1, 판단 9). 머리 글이 늘 같은
+# 카드는 화면도 이 글을 그린다(`card_lead` — 다른 모듈의 카드는 함수 안에서 늦게 import 한다, 순환). 머리 글이 때마다 바뀌는 넷
+# (`sec-skipped`·`sec-menu`·`sec-links`·`relay-card`)은 여기 글을 찾기에만 쓰고 화면은 제 글을 그린다.
+CARDS = (
+    ("sec-skipped", "켤 때 빠진 것", "관제소를 켤 때 멈추거나 실패해 빠진 플러그인과 사이트 설정의 틀린 링크 줄"),
+    ("sec-menu", "내 메뉴", "메뉴 맨 위에 설 화면과 그 차례·이름을 고친다"),
+    ("sec-links", "내 링크", "이미 쓰는 도구의 이름과 주소를 적으면 바로가기에 선다. 새 탭으로 열린다."),
+    ("sec-connect", "내 도구 잇기", "이미 쓰는 도구 폴더를 주면 Claude 세션이 읽고, 관제소와 겹치는 것과 잇는 길을 결정 카드로 묻는다. "
+                                "폴더는 읽기만 하고, 승인한 것만 잇는다."),
+    ("sec-merge", "머지 큐", "게이트와 내보내기는 저장소 선언이 정한다 — 바꾸려면 선언을 고쳐 머지한다. 시점과 켜고 끄기는 여기서 바꾼다."),
+    ("relay-card", "도메인으로 열기", "이 관제소를 도메인으로 열 수 있게 켜고 끈다. 팀 서버와 이어진 상태와 도메인 주소를 보인다"),
+    ("sec-pc", "PC", "무거운 실행과 세션을 나눠 받을 PC. 저장하면 바로 쓴다(위 저장 줄과 따로)."),
+    ("sec-stage", "폰", "이 기기에서 폰 단계 이동"),
+    ("sec-notify", "알림 게이트", "조용시간·최소 중요도·종류별 받는 방식은 알림 화면의 폼이 정본이다."),
+    ("sec-keys", "단축키", "화면 이동 글자와 사용 여부는 단축키 화면이 정본이다."),
+)
+_CARD = {cid: (title, lead) for cid, title, lead in CARDS}
+
+
+def card_lead(cid):
+    """폼 밖 카드의 머리 글(`CARDS`) — HTML 로 escape 한 글."""
+    return ui.esc(_CARD[cid][1])
+
+
+def _jumps(*cids):
+    """폼 밖 카드의 절 목록 줄 `(id, 이름)`."""
+    return [(cid, _CARD[cid][0]) for cid in cids]
+
+
+_GT = [None, {}]
+
+
+def _group_titles():
+    """`{그룹 id: 카드 제목}` — 칸마다 새로 짓지 않는다. 플러그인이 그룹을 더하면 `defaults.GROUPS` 가 새 튜플이라 그때만 다시 짓는다."""
+    if _GT[0] is not defaults.GROUPS:
+        _GT[:] = [defaults.GROUPS, dict(defaults.GROUPS)]
+    return _GT[1]
+
+
+def _nf(text):
+    """찾기 속성(`data-f*`)의 글 — 화면의 낱말 맞춤과 검색 창의 표가 같은 `findlist.norm` 규칙을 쓴다(한 규칙)."""
+    return ui.esc(findlist.norm(text))
+
+
+def _mark_card(html, cid, tag=""):
+    """밖에서 그린 폼 밖 카드(`CARDS`)에 찾기 속성을 단다 — 카드 자체가 한 항목이다(`data-item`, 이슈 #20485 6-1). 머리에 맞은 수 자리
+    (`HEAD_N`)가 아직 없으면 머리 끝에 `tag` 와 함께 더한다. 카드가 안 그려졌으면(빈 글) 그대로 돌려준다."""
+    key = f'id="{cid}"'
+    if key not in html:
+        return html
+    title, lead = _CARD[cid]
+    i = html.index(key) + len(key)
+    html = (html[:i] + f' data-card="{_nf(title)}" data-item data-fn="{_nf(title)}" data-fh="{_nf(lead)}" data-at="{cid}"' + html[i:])
+    if HEAD_N not in html:
+        for head in ('class="card-head">', 'class="mset-head">'):
+            if head in html:
+                j = html.index("</div>", html.index(head))
+                html = html[:j] + tag + HEAD_N + html[j:]
+                break
+    return html
 # 기기 스크립트의 바로 남기기 표식(`web/view.js`, 이슈 #20317 리뷰) — 있으면 답이 화면 이동이 아니라 결과다: 남으면 빈 204,
 # 받지 못한 값은 400, DB 오류는 503. 스크립트는 204 만 성공으로 읽는다 — 로그인 만료(도메인 길의 302 → `opaqueredirect`)와
 # DB 오류(옛 200 「저장 실패」 화면)를 성공으로 읽지 않게. 표식이 없으면(전체 폼·`repo.pick_advance` 끄개) 옛 302·200 그대로다.
@@ -90,9 +161,24 @@ VIEW_CARD_JS = """(function(){
   function sync(g){
     if(!card.isConnected){if(off)off();return;}
     sels.forEach(function(s){var v=pick(g,s.getAttribute('data-view-key'));if(s.value!==v)s.value=v;});
+    tell(g);
+  }
+  /* 칸 아래 「걸었다 — 전 값 X」(이슈 #20485 6-1 판단 29) — 보내기가 끝나고 못 남긴 것이 없을 때만 쓴다. 다 돌아오기 전에 또 고르면 처음 값이 전 값이다 */
+  var had={},wait={};
+  function name(s,v){var t='';[].forEach.call(s.options||[],function(o){if(o.value===v)t=o.textContent;});return t;}
+  function tell(g){
+    sels.forEach(function(s){
+      var k=s.getAttribute('data-view-key'),r=s.closest&&s.closest('.set-row'),p=r&&r.querySelector('.set-was');
+      if(k in wait&&!g.busy&&p){
+        var t=!g.pending&&wait[k]!==s.value?name(s,wait[k]):'';
+        p.textContent=t?'걸었다 — 전 값 '+t:'';p.hidden=!t;delete wait[k];
+      }
+      had[k]=s.value;
+    });
   }
   sels.forEach(function(s){
-    s.addEventListener('change',function(){var w=window.wdView,k=s.getAttribute('data-view-key');if(k==='view.theme'&&w&&w.pickTheme)w.pickTheme(s.value);else if(w&&w.setKey)w.setKey(k,s.value);});
+    had[s.getAttribute('data-view-key')]=s.value;
+    s.addEventListener('change',function(){var w=window.wdView,k=s.getAttribute('data-view-key');if(!(k in wait))wait[k]=had[k];if(k==='view.theme'&&w&&w.pickTheme)w.pickTheme(s.value);else if(w&&w.setKey)w.setKey(k,s.value);});
   });
   function hook(){
     var w=window.wdView;
@@ -135,7 +221,7 @@ def _number(s, attrs, fid, val, bad):
             f'<p class="set-span meta">{lo}~{hi}{ui.esc(unit)}</p>{err}')
 
 
-def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False):
+def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, count=None):
     """스펙 하나 → 한 줄(이름·값·설명 세 칸, 이슈 #2310 판단 14). 입력 이름은 `defaults.form_name`.
 
     네 종류가 같은 뼈대다. 720px 이상은 나란히, 그 아래는 쌓는다(`web/settings.css`). 이름은 모든 종류에서
@@ -143,9 +229,14 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False):
     `tests/test_settings_page.py::test_field_labels_are_wired_to_their_controls`). 설명은 `aria-describedby` 로
     **따로** 잇는다 — 라벨 안에 두면 접근명에 통째로 빨려 들어간다(이슈 #395 I1 실측).
 
-    `.set-was` 는 「바뀜 — 전 값 …」 자리다(`web/settings.js` 가 채운다). `bad` 는 저장이 거절한 `(적은 글, 까닭)` 이다(숫자 칸만).
-    `live` 는 고르면 바로 거는 칸(「보기」 카드)이다 — 컨트롤에 `data-view-key`·`data-fresh-ignore` 를 달고, 저장 줄이 세는 `data-set`·`.set-was` 를 두지 않는다.
-    `note` 는 스펙 도움말 대신 쓰는 글(「화면 마킹」 카드가 담당자 이름을 넣는다), `extra` 는 값 칸 밑에 붙는 조각(이미 이스케이프한 것), `hidden` 은 감춘 줄이다."""
+    `.set-was` 는 「저장 전 — 전 값 …」 자리다(`web/settings.js` 가 채운다). `bad` 는 저장이 거절한 `(적은 글, 까닭)` 이다(숫자 칸만).
+    `live` 는 고르면 바로 거는 칸(「보기」 카드)이다 — 컨트롤에 `data-view-key`·`data-fresh-ignore` 를 달고, 저장 줄이 세는 `data-set` 을 두지 않는다. 그 칸의
+    `.set-was[data-live]` 는 「걸었다 — 전 값 …」 자리다(`VIEW_CARD_JS`·`web/deskset.js`).
+    `note` 는 스펙 도움말 대신 쓰는 글(「화면 마킹」 카드가 담당자 이름을 넣는다), `extra` 는 값 칸 밑에 붙는 조각(이미 이스케이프한 것), `hidden` 은 감춘 줄이다.
+
+    찾기(이슈 #20485 6-1): 줄에 낱말 맞춤 칸 다섯(`data-fn` 이름·`data-fk` 키·`data-fc` 카드·`data-fo` 보기·`data-fh` 도움말, 모두 `findlist.norm`)과
+    `data-at`(스펙 키 — 착지 열쇠)을 단다. 공장값과 다르면 `data-fd` 와 설명 밑 「공장값 X」 줄을 둔다(비밀값은 안 둔다, 판단 13·52).
+    `count` 는 「검색 창에 싣기」 칸의 이름 옆 수(`set-cnt`)다."""
     name = defaults.form_name(s.key)
     fid = f"set-{name}"
     hid = f"{fid}-help"
@@ -180,9 +271,33 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False):
         ctl = f'<input type="text" {attrs} value="{ui.esc(val)}" autocomplete="off">'
     row = "field set-row" + (" set-bad" if bad and s.kind == "int" else "")
     mark = "" if live else f' data-set="{name}"'
-    was = "" if live else '<p class="set-was" hidden></p>'
-    return (f'<div class="{row}"{mark}{" hidden" if hidden else ""}><label class="flabel" for="{fid}">{ui.esc(s.label)}</label>'
-            f'<div class="set-v">{ctl}{extra}</div><div class="set-h">{was}{help_}</div></div>')
+    was = '<p class="set-was" data-live hidden></p>' if live else '<p class="set-was" hidden></p>'
+    cnt = "" if count is None else f' <span class="set-cnt">{count:,}건</span>'
+    fac = _factory_line(s, val)
+    card = _group_titles().get(s.group, "")
+    find = (f' data-fn="{_nf(s.label)}" data-fk="{_nf(s.key)}" data-fc="{_nf(card)}"'
+            f' data-fo="{_nf(" ".join(lb for _v, lb in s.options))}" data-fh="{_nf(s.help)}" data-at="{ui.esc(s.key)}"'
+            + (" data-fd" if fac else ""))
+    return (f'<div class="{row}"{mark}{" hidden" if hidden else ""}{find}><label class="flabel" for="{fid}">{ui.esc(s.label)}{cnt}</label>'
+            f'<div class="set-v">{ctl}{extra}</div><div class="set-h">{was}{help_}'
+            + (f'<p class="meta set-fac">공장값 {ui.esc(fac)}</p>' if fac else "") + '</div></div>')
+
+
+def _factory_line(s, val):
+    """칸의 값이 공장값과 다르면 「공장값 X」의 X, 같거나 비밀값이면 빈 글(이슈 #20485 6-1, 판단 13·52). 사람이 읽는 꼴이다 — bool 은
+    「켬」·「끔」, 고르기·옛 보기가 있는 수는 그 보기 라벨, 폭이 있는 수는 수+단위, 글은 그 글 또는 「빈 값」."""
+    if s.kind == "secret":
+        return ""
+    fac = s.default if s.kind == "text" else defaults.coerce_spec(s, s.default)
+    if s.kind == "bool":
+        return "" if bool(val) == bool(fac) else ("켬" if fac else "끔")
+    if str(val) == str(fac):
+        return ""
+    if s.kind == "text":
+        return str(fac) or "빈 값"
+    if s.kind == "int" and defaults.spec_bounds(s):
+        return f"{fac}{_unit(s)}"
+    return dict((str(v), lb) for v, lb in s.options).get(str(fac), str(fac))
 
 
 MARK_GROUP = "mark"                              # 「화면 마킹」 카드(이슈 #20442) — 팀에 든 콘솔에만 선다
@@ -249,8 +364,9 @@ def _mark_fields(vals, mark, bad=None):
 def _desk_card(vals):
     """「데스크톱 창」 카드(이슈 #20433) — 저장 폼 밖, 저장 단추 없음. 고르면 `web/deskset.js` 가 바로 남기고 이 창을 그 꼴로 바꾼다.
     「지금 이 창」 줄도 그 스크립트가 쓴다 — 창의 꼴(앱 창·탭·폭·터치)은 서버가 모른다. 스크립트가 없으면 그 줄은 숨은 채다."""
-    return ('<div class="card set-sec" id="sec-desk"><div class="card-head">'
-            f'<span class="card-title">{ui.esc(dict(defaults.GROUPS)[DESK_GROUP])}</span></div>'
+    title = dict(defaults.GROUPS)[DESK_GROUP]
+    return (f'<div class="card set-sec" id="sec-desk" data-card="{_nf(title)}"><div class="card-head">'
+            f'<span class="card-title">{ui.esc(title)}</span>{LIVE_TAG}{HEAD_N}</div>'
             '<p class="meta set-lead">고르면 바로 걸린다 — 저장 단추가 없다. 어느 PC 에서 이 관제소를 열든 같은 값이다</p>'
             + "".join(_field(defaults.spec(k), vals[k], live=True) for k in defaults.keys(DESK_GROUP))
             + '<div class="field set-row" id="desk-now" hidden><span class="flabel">지금 이 창</span>'
@@ -265,17 +381,20 @@ def _view_card(vals):
     if not fields:
         return ""
     title = dict(defaults.GROUPS).get(LIVE_GROUP, "")
-    return (f'<div class="card set-sec" id="sec-g-{LIVE_GROUP}"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("tune")} {ui.esc(title)}</span></div>'
+    return (f'<div class="card set-sec" id="sec-g-{LIVE_GROUP}" data-card="{_nf(title)}"><div class="card-head">'
+            f'<span class="card-title">{ui.icon("tune")} {ui.esc(title)}</span>{LIVE_TAG}{HEAD_N}</div>'
             '<p class="meta set-lead">고르면 바로 걸린다 — 저장 단추가 없다</p>'
             f'{fields}</div><script>{VIEW_CARD_JS}</script>')
 
 
-def _jump(cards):
-    """절 이동 칩(이슈 #2310 판단 14) — `cards` 는 화면에 선 카드의 `(id, 이름)`, 화면 차례 그대로다. 폰에는 안 선다(CSS).
+def _toc(cards):
+    """절 목록(이슈 #2310 판단 14 → #20485 6-1 판단 11·44·52) — `cards` 는 화면에 선 카드의 `(id, 이름)`, 화면 차례 그대로다. 이름은 카드
+    이름 그대로다(「세션 발사 기본값」). 1180px 이상은 왼쪽 붙박이 목록, 그 밑은 필터 메뉴 「절로 가기」의 판이 이 목록을 복제해 쓴다
+    (`web/settingsfind.js`). `.set-tn` 은 필터가 걸린 동안 그 절의 맞은 칸 수 자리다.
     `<nav>` 요소가 아닌 까닭은 셸이 맨 `nav` 를 화면 바닥에 붙는 하단 탭으로 칠해서다(`web/shell.css` `nav{position:fixed}`)."""
-    return ('<div class="set-jump" role="navigation" aria-label="절 이동">'
-            + "".join(f'<a href="#{cid}">{ui.esc(name)}</a>' for cid, name in cards) + '</div>')
+    return ('<div class="set-toc" role="navigation" aria-label="절" data-set-toc>'
+            + "".join(f'<a href="#{cid}" data-toc="{cid}"><span>{ui.esc(name)}</span><span class="set-tn" hidden></span></a>'
+                      for cid, name in cards) + '</div>')
 
 
 def _save_bar():
@@ -323,8 +442,10 @@ _STAGE_JS = """(function(){
   });
 })();""" % (STAGE_COOKIE, STAGE_COOKIE, STAGE_COOKIE_TAIL, STAGE_COOKIE)
 # 보임은 폰 판정뿐이다 — 설정 화면은 `stage.css` 를 싣지 않는다(끈 화면의 공유 자산 바이트가 그대로여야 한다).
-_STAGE_CSS = ('#sec-stage,.set-jump a[href="#sec-stage"]{display:none}'
-              '@media (max-width:1179px) and (pointer:coarse){#sec-stage{display:block}.set-jump a[href="#sec-stage"]{display:inline-flex}}')
+_STAGE_CSS = ('#sec-stage{display:none}'
+              '@media (max-width:1179px) and (pointer:coarse){#sec-stage{display:block}}'
+              # 절 목록의 「폰」 줄은 폰에서만 선다 — 폰이 아닌 쪽만 감춘다(목록 줄의 `display` 는 `web/settings.css` 몫이라 건드리지 않는다)
+              '@media not all and (max-width:1179px) and (pointer:coarse){a[href="#sec-stage"][data-toc]{display:none}}')
 
 
 def stage_card():
@@ -333,7 +454,7 @@ def stage_card():
     return (f'<style>{_STAGE_CSS}</style>'
             '<div class="card" id="sec-stage"><div class="card-head"><span class="card-title">폰</span></div>'
             '<div class="field"><label class="cbline"><input type="checkbox" id="set-stage" checked data-fresh-ignore autocomplete="off">'
-            f' 이 기기에서 폰 단계 이동</label></div></div><script>{_STAGE_JS}</script>')
+            f' {card_lead("sec-stage")}</label></div></div><script>{_STAGE_JS}</script>')
 
 
 # 이 기기에서 사내 망 링크를 바로 열기(이슈 #20149) — 중계가 쿠키를 떼므로 켬끔은 도메인 origin 의 `localStorage` 에 둔다("1" 이면 켬,
@@ -461,7 +582,7 @@ def _relay_card_live(token):
         domain = relay_client.outside_base(owner=owner) if relayreach.rung_now(on, st.get("state", "")) == "domain" else ""
         steps = move_steps(domain, own=config.OPS_SVC_BASE.rstrip("/"),
                            plugin=plugin_registry.render_fragments("settings.domain", domain=domain, direct=not direct)) if domain else ""
-        return relay_card(token, st, enabled=on, owner=owner, team_url=team_url, direct=direct, steps=steps)
+        return _mark_card(relay_card(token, st, enabled=on, owner=owner, team_url=team_url, direct=direct, steps=steps), "relay-card")
     except Exception as e:  # noqa: BLE001 — 이 칸이 설정 화면 전체를 죽이지 않는다
         return _relay_box(f'<p class="meta">상태를 못 읽었다: {ui.esc(e.__class__.__name__)}</p>', direct)
 
@@ -472,7 +593,7 @@ def _pc_card(token):
     try:
         import pc_view                                          # 함수 안 — PC 화면 모듈은 설정 화면을 열 때만 싣는다
         import pcs
-        return pc_view.settings_card(token, pcs.current_board())
+        return _mark_card(pc_view.settings_card(token, pcs.current_board(), head_tail=LIVE_TAG + HEAD_N), "sec-pc")
     except Exception as e:  # noqa: BLE001
         return ('<div class="card" id="sec-pc"><div class="card-head"><span class="card-title">PC</span></div>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
@@ -483,9 +604,9 @@ def _merge_section(token, vals, saved, raced, gated, job=None):
     못 읽으면 이 절만 한 줄로 바뀐다(`_relay_card_live` 와 같은 규칙 — 설정 화면 전체를 죽이지 않는다)."""
     try:
         import merge_settings                                   # 함수 안 — 배치 모듈을 설정 화면을 열 때만 싣는다
-        return merge_settings.section_html(token, auto_on=bool(vals["merge.auto"]),
+        return _mark_card(merge_settings.section_html(token, auto_on=bool(vals["merge.auto"]),
                                            auto_href=f'#set-{defaults.form_name("merge.auto")}',
-                                           saved=saved, raced=raced, gated=gated, job=job)
+                                           saved=saved, raced=raced, gated=gated, job=job, head_tail=LIVE_TAG + HEAD_N), "sec-merge")
     except Exception as e:  # noqa: BLE001
         return (f'<section class="mset" id="sec-merge"><h2>머지 큐</h2>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></section>')
@@ -497,25 +618,64 @@ def bad_from_query(q):
     return {n: (q.get(BAD_VAL + n) or [""])[0] for n in (q.get(BAD) or []) if n in names}
 
 
-def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None):
+def _search_lead():
+    """「검색 창에 싣기」 카드 머리 글(이슈 #20485 6-1, 판단 20·39) — 이미 검색 창에 있는 갈래는 칸을 주지 않고 글로 알린다. 갈래 이름은
+    검색 창 쪽 표(`search.KINDS`·`plugin_registry.SEARCH_SOURCES`)에서 짓는다 — 갈래가 늘거나 줄어도 글이 어긋나지 않는다."""
+    import search                                               # 함수 안 — 검색 모듈 사슬을 설정 화면을 그릴 때만 싣는다
+    kinds = search.KINDS[:-1] + ("문서", search.KINDS[-1], "대화") + tuple(plugin_registry.SEARCH_SOURCES)
+    return ("검색 창(통합검색)이 이 화면들의 목록도 함께 찾는다. 저장하면 색인을 다시 지어 싣는다(1초 남짓). "
+            f'{" · ".join(kinds)} 갈래는 이미 검색 창에 있다')
+
+
+def _find_counts(conn):
+    """「검색 창에 싣기」 칸 옆 수 `{원천: 건수}` — 못 센 원천(아직 안 등록·읽기 실패)은 빠진다. 그 칸만 수 없이 선다."""
+    out = {}
+    for k in findlist.SOURCES:
+        try:
+            out[k] = findlist.count(conn, k)
+        except Exception:  # noqa: BLE001 — 수 하나가 설정 화면 전체를 죽이지 않는다
+            pass
+    return out
+
+
+_FD_RE = re.compile(r"\sdata-fd[\s>]")
+
+
+def _find_bar(q, c, done, *, total, n_fd):
+    """찾기 줄(이슈 #20485 6-1, 판단 5·42·67) — 저장 폼 밖, `.set-main` 맨 앞. 칸 왼쪽 필터 단추의 메뉴가 「공장값과 다름」과 「절로 가기」를 든다
+    (판단 76·88). `done` 이 있으면 저장 뒤 「저장했다 n건」(판단 42). 0건 줄은 스크립트가 거르는 동안 켠다 — 서버는 안 거르니 글을 안 준다."""
+    menu = (("필터", (ui.FMenuItem("c", "공장값과 다름", "", n_fd, c),)),
+            ("이동", (ui.FMenuItem("toc", "절로 가기", ACT_TOC[2], None, None),)))
+    return ('<div class="set-find" data-wd-fbar>'
+            + ui.filter_box("설정", "항목", q=q, keys=("f",), url=True, attrs='data-set-find aria-label="설정 이름·설명·키 필터"',
+                            menu=menu, total=total, pact=True)
+            + (f'<p class="set-done" role="status">저장했다 {int(done):,}건</p>' if done else "")
+            + '<button type="button" data-pact="toc" hidden></button>'
+            + ui.filter_zero("설정 항목이") + '</div>')
+
+
+def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None, q="", c=False, at="", done=None):
     """`saved`·`raced`·`gated` 는 머지 큐 카드의 배너다(배치 처리기가 `/settings?saved=<잡>#merge-<키>` 로 돌려보낸다).
     `bad` 는 저장이 거절한 칸 `{칸 이름: 적은 글}`(`bad_from_query`) — 까닭은 여기서 `defaults.reject` 로 다시 잰다.
-    `job` 은 착지할 카드 행이다(배치 화면 머지 큐 줄이 `/settings?job=<잡>#merge-<키>` 로 온다, 이슈 #20223 판 1)."""
+    `job` 은 착지할 카드 행이다(배치 화면 머지 큐 줄이 `/settings?job=<잡>#merge-<키>` 로 온다, 이슈 #20223 판 1).
+    `q`·`c`·`at` 은 찾기다(이슈 #20485 6-1, 판단 31·42) — 친 글·「공장값과 다름」 켬·착지할 칸 열쇠(스펙 키나 카드 id). 서버는 거르지 않고
+    글·켬을 찾기 줄에 되돌려 싣기만 한다(거르기는 `web/settingsfind.js`). `done` 은 저장 뒤 「저장했다 n건」의 n 이다."""
     try:
         conn = tracker.connect()
         try:
             vals = defaults.load(conn, user=auth.acting_user())
             mark = _mark_state(conn)
+            counts = _find_counts(conn)
             cur = pace.current(conn, time.time())
         finally:
             conn.close()
     except sqlite3.Error as e:
         return ui.page("설정", ui.alert("조회 실패", str(e), ""),
                        active="/settings")
+    q = (q or "").strip()
     skipped = mylinks_view.settings_skipped(token)        # 할 말이 없으면 빈 글 — 카드도 칩도 없다(이슈 #20434)
-    cards, jump = "", [("sec-skipped", "켤 때 빠진 것")] if skipped else []
-    jump += [("sec-menu", "내 메뉴"), ("sec-links", "내 링크"), ("sec-connect", "내 도구 잇기"),
-             ("sec-desk", dict(defaults.GROUPS)[DESK_GROUP])]
+    cards, jump = "", _jumps("sec-skipped") if skipped else []
+    jump += _jumps("sec-menu", "sec-links", "sec-connect") + [("sec-desk", dict(defaults.GROUPS)[DESK_GROUP])]
     view_card = _view_card(vals)
     if view_card:
         jump.append((f"sec-g-{LIVE_GROUP}", dict(defaults.GROUPS)[LIVE_GROUP]))
@@ -524,38 +684,49 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
             continue               # 폼 밖 카드(`_desk_card`·`_view_card`)
         fields = ""
         for k in ([] if gid == MARK_GROUP else defaults.keys(gid)):
-            fields += _field(defaults.spec(k), vals[k], _rejected(bad, k), extra=_pace_note(k, cur))
+            src = k.removeprefix("search.find.") if gid == "search" else ""
+            fields += _field(defaults.spec(k), vals[k], _rejected(bad, k), count=counts.get(src), extra=_pace_note(k, cur))
         if gid == MARK_GROUP and mark:
             fields = _mark_fields(vals, mark, bad)
         if gid == ASK_GROUP and fields and mark is None:     # 합류 안 한 콘솔에도 카드는 서되 한 줄을 붙인다(이슈 #20494 판 3)
             fields = f'<p class="meta">{ui.esc(ASK_NOT_JOINED)}</p>' + fields
         if not fields:
             continue               # 칸이 없는 그룹은 카드째 없다(「화면 마킹」은 팀 밖 콘솔에서 없다)
-        jump.append((f"sec-g-{gid}", title.removesuffix(" 기본값")))
-        cards += (f'<div class="card set-sec" id="sec-g-{gid}"><div class="card-head">'
-                  f'<span class="card-title">{ui.esc(title)}</span></div>'
-                  f'{fields}</div>')
-    jump += [("sec-merge", "머지 큐"), ("relay-card", "도메인으로 열기")]
-    jump += [("sec-pc", "PC")]
-    jump += [("sec-stage", "폰")]           # 이슈 #20200 판 2 — 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
-    jump += [("sec-notify", "알림 게이트"), ("sec-keys", "단축키")]
-    body = (
-        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}</style><div class="set">{_jump(jump)}'
+        jump.append((f"sec-g-{gid}", title))
+        lead = f'<p class="meta set-lead">{ui.esc(_search_lead())}</p>' if gid == "search" else ""
+        cards += (f'<div class="card set-sec" id="sec-g-{gid}" data-card="{_nf(title)}"><div class="card-head">'
+                  f'<span class="card-title">{ui.esc(title)}</span>{HEAD_N}</div>'
+                  f'{lead}{fields}</div>')
+    # 「폰」(이슈 #20200 판 2)은 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
+    jump += _jumps("sec-merge", "relay-card", "sec-pc", "sec-stage", "sec-notify", "sec-keys")
+    notify = ('<div class="card" id="sec-notify"><div class="card-head">'
+              '<span class="card-title">알림 게이트</span></div>'
+              f'<p class="meta">{card_lead("sec-notify")}</p>'
+              # 이동은 단추가 아니라 글 링크다(단추 꼴 규칙 3, #1180) — 옛 `.btns` 줄의 `a.btn ghost`
+              # 는 #760 G6-10 의 인라인 `a.btn` 겹침을 피하려던 자리였다. 글 링크엔 그 겹침이 없다.
+              f'<p class="meta"><a href="{ui.base()}/notifications">알림 설정으로</a></p></div>')
+    # 단축키(이슈 #349) — g 코드 글자·사용 여부는 /keys 가 정본이다.
+    # 21칸 교차 검증이 SPECS 모양에 안 맞아 여기 폼엔 안 싣는다(스펙 D4).
+    keys = ('<div class="card" id="sec-keys"><div class="card-head">'
+            '<span class="card-title">단축키</span></div>'
+            f'<p class="meta">{card_lead("sec-keys")}</p>'
+            f'<p class="meta"><a href="{ui.base()}/keys">단축키 설정으로</a></p></div>')
+    main = (
         # 켤 때 빠진 것(이슈 #20434) — 있을 때만 맨 위. 플러그인 꺼짐·틀린 링크 줄 알림이 `#sec-skipped` 로 온다
-        + skipped
+        _mark_card(skipped, "sec-skipped")
         # 내 메뉴(이슈 #1647 판단 9 ①) — 고른 것이 없어도 늘 선다. 꼴은 끝의 「단축키」 카드에 머리 아이콘 하나를 더한 것이다(설계 6.8).
         # 폼 밖이다 — 「폼은 하나다」 규칙과 안 부딪힌다.
-        + _my_menu_card()
+        + _mark_card(_my_menu_card(), "sec-menu")
         # 내 링크(이슈 #20434) — 폼 밖. 동작마다 제 길로 바로 저장하고 카드만 갈아 끼운다(설정 폼에 적던 값이 남는다)
-        + mylinks_view.settings_card(token)
+        + _mark_card(mylinks_view.settings_card(token), "sec-links")
         # 내 도구 잇기(이슈 #20434 판 4) — 폼 밖. 도구 폴더를 적고 누르면 이어 붙이기 세션을 띄운다(`POST /settings/connect`)
-        + connect_view.settings_card(token)
+        + _mark_card(connect_view.settings_card(token), "sec-connect")
         + _desk_card(vals)
         # 보기(이슈 #20317 판단 14) — 폼 밖, 「화면·동작」 위. 고르면 바로 걸린다
         + view_card
         # novalidate — 폭 밖 수도 서버까지 가서 그 칸 옆에 까닭이 선다(브라우저 말풍선이 아니라, 이슈 #20252)
         + f'<form class="set-form" method="post" action="{ui.base()}/settings/save" novalidate>'
-        f'{ui.hidden("token", token)}{ui.hidden(*FORM_MARKER)}'
+        f'{ui.hidden("token", token)}{ui.hidden(*FORM_MARKER)}{ui.hidden(FIND_Q, "")}{ui.hidden(FIND_C, "")}'
         + cards
         + _save_bar() + '</form>'
         # 머지 큐(이슈 #20168 판단 1·14) — 폼 밖, 도메인으로 열기 앞. 쓰기는 배치 처리기가 하고 `back` 으로 이 카드로 돌아온다.
@@ -564,26 +735,25 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         + _relay_card_live(token)
         # PC(이슈 #20228 판 2) — 저장 폼 밖, 알림 게이트 앞. 폼은 동작마다 따로고(즉시 저장) 성공하면 이 카드로 돌아온다.
         + _pc_card(token)
-        + stage_card()
-        + '<div class="card" id="sec-notify"><div class="card-head">'
-        '<span class="card-title">알림 게이트</span></div>'
-        '<p class="meta">조용시간·최소 중요도·종류별 받는 방식은 알림 화면의 폼이 '
-        '정본이다.</p>'
-        # 이동은 단추가 아니라 글 링크다(단추 꼴 규칙 3, #1180) — 옛 `.btns` 줄의 `a.btn ghost`
-        # 는 #760 G6-10 의 인라인 `a.btn` 겹침을 피하려던 자리였다. 글 링크엔 그 겹침이 없다.
-        f'<p class="meta"><a href="{ui.base()}/notifications">알림 설정으로</a></p></div>'
-        # 단축키(이슈 #349) — g 코드 글자·사용 여부는 /keys 가 정본이다.
-        # 21칸 교차 검증이 SPECS 모양에 안 맞아 여기 폼엔 안 싣는다(스펙 D4).
-        '<div class="card" id="sec-keys"><div class="card-head">'
-        '<span class="card-title">단축키</span></div>'
-        '<p class="meta">화면 이동 글자와 사용 여부는 단축키 화면이 정본이다.</p>'
-        f'<p class="meta"><a href="{ui.base()}/keys">단축키 설정으로</a></p></div>'
+        + _mark_card(stage_card(), "sec-stage")
+        + _mark_card(notify, "sec-notify")
+        + _mark_card(keys, "sec-keys"))
+    # 항목 수(판단 47) — 칸 + 폼 밖 카드, 기기와 상관없다(폰에만 서는 「폰」 카드는 뺀다, 판단 71). 공장값과 다른 칸 수는 메뉴 항목 옆에 선다
+    total = (main.count(' data-fk="') + main.count(" data-item ")) - (1 if 'id="sec-stage" data-card' in main else 0)
+    n_fd = len(_FD_RE.findall(main))
+    body = (
+        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}</style>'
+        f'<div class="set" data-set-root data-at="{ui.esc(at)}" data-c="{1 if c else 0}">{_toc(jump)}'
+        f'<div class="set-main">{_find_bar(q, c, done, total=total, n_fd=n_fd)}{main}'
         # 카드의 스위치 유예·폰 시트는 배치 화면과 같은 스크립트다 — 엔진, 배치, 카드 차례(`web/mergeset.js` 머리말)
-        f'</div><script>{ui.SETTINGS_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
+        f'</div></div><script>{ui.FILTERBOX_JS}</script><script>{ui.FBOXMENU_JS}</script><script>{ui.LANDING_JS}</script>'
+        # 필터 엔진(이슈 #20485 6-1)은 저장 줄 앞 — 저장 줄의 첫 셈이 가린 칸을 안다
+        f'<script>{ui.SETTINGSFIND_JS}</script><script>{ui.SETTINGS_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
         f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>'
         f'<script>{ui.MYLINKS_JS}</script>')
     return ui.page("설정", body, active="/settings",
-                   subtitle="판정은 각 화면, 저장은 여기서도")
+                   subtitle="판정은 각 화면, 저장은 여기서도",
+                   acts=(ui.FIND_ACT, ACT_TOC))
 
 
 def handle_save(form):
@@ -597,7 +767,8 @@ def handle_save(form):
     둘 다 select 밖·int 밖·text 부적합은 **버리고 옛 값을 유지**한다 — 저장
     실패로 화면을 막지 않는다(발사 폼의 값 폴백과 같은 계약). 비밀값(secret)은
     빈 제출이면 그대로 둔다. 폭이 있는 int 칸을 거절하면 나머지는 저장하고 `/settings` 로 그 칸과 적은 글을 실어
-    돌려보낸다(이슈 #20252 — 화면이 칸 옆에 까닭을 보인다).
+    돌려보낸다(이슈 #20252 — 화면이 칸 옆에 까닭을 보인다). 전체 폼은 찾기 상태(`FIND_Q`·`FIND_C`)를 같은 주소에 이어 돌려보내고
+    (`?q=…&c=1`), 거절이 없으면 쓴 칸 수를 `done` 으로 싣는다(「저장했다 n건」, 이슈 #20485 6-1 판단 42).
 
     바로 남기기 표식(`LIVE_MARKER`, 부분 POST 만)이 있으면 답은 결과다 — 다 받아 쓰면 빈 204, 하나라도 못 받으면 아무것도 안 쓰고
     400, DB 오류는 503(`web/view.js` 가 204 만 성공으로 읽는다)."""
@@ -608,6 +779,7 @@ def handle_save(form):
     live = not full and _f(LIVE_MARKER[0]) == LIVE_MARKER[1]
     sent = 0                                       # 바로 남기기(`live`)로 실려 온 칸 수 — 다 받았나 견준다
     only = set(_f(CHANGED).split(",")) if full and _f(CHANGED) else None
+    fq, fc = _f(FIND_Q)[:200], _f(FIND_C) == "1"      # 찾기 상태 — 돌려보낼 주소에 잇는다
     viewer = auth.acting_user()
     refused = []                                   # 거절한 숫자 칸 [(칸 이름, 적은 글)] — 돌려보낼 주소에 싣는다
     try:
@@ -654,10 +826,18 @@ def handle_save(form):
     import desk                                    # 함수 안 — desk 가 싣는 statusbar 가 이 모듈을 싣는다
     desk.warm_window()                             # 데스크톱 창을 여는 꼴(이슈 #20433) → ui 캐시. 다음에 여는 문서부터 따른다
     desk.warm_popout()                             # 따로 창 설정 두 키(이슈 #20297) → ui 캐시. 다음 화면부터 단추·크기가 따른다
+    phoneslot.warm()                               # 폰 하단 끝 단추에 둘 것(이슈 #20544) → ui 캐시. 다음 화면부터 따른다
+    if any(s.key.startswith("search.find.") for s, _v in plan):
+        findlist.mark_stale()                      # 검색 창에 싣기(이슈 #20485 6-1) → 색인기가 다시 지을 때까지 검색 창이 알린다
     subbrake.export()                              # subagent 맥락 다섯 칸(이슈 #20341) → 훅이 읽는 파일. 다음 subagent 부터 따른다
     if live:
         return 204, "", ""
+    # 찾기 상태를 잇는다(이슈 #20485 6-1, 판단 42) — 저장이 되든 거절되든 같은 `q`·`c` 로 돌아온다. 부분 POST 는 `FIND_*` 가 없어 빈 채다
+    find = [("q", fq)] if fq else []
+    find += [("c", "1")] if fc else []
     if refused:
-        q = [(BAD, n) for n, _raw in refused] + [(BAD_VAL + n, raw) for n, raw in refused if raw]
+        q = find + [(BAD, n) for n, _raw in refused] + [(BAD_VAL + n, raw) for n, raw in refused if raw]
         return 200, "", f"/settings?{urllib.parse.urlencode(q)}#set-{refused[0][0]}"
-    return 200, "", "/settings"
+    if not full:
+        return 200, "", "/settings"                # 부분 POST(CLI·옛 길) — 찾기 상태도 쓴 칸 수도 없다
+    return 200, "", f"/settings?{urllib.parse.urlencode(find + [('done', len(plan))])}"

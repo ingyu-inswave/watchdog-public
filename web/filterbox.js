@@ -1,7 +1,8 @@
 /* 목록 거르기 칸 공용 모듈(이슈 #20007 판 3, 시안 판단 25~31·39·44·45) — `window.wdFilter` 하나.
    칸 HTML 은 `ui.filter_box`, 0건 줄은 `ui.filter_zero` 가 그린다. 화면 엔진은 「무엇을 거르나」만 넘기고(`mount(input, eng)`),
    칸 일은 여기서 한 벌로 한다 — 어느 목록이든 같은 손맛이다.
-   - 치는 순간 `eng.apply(q)` → 칸 안 수(`<output>` 「{센 것} n건」, 글이 있을 때만, 서버가 아직 안 셌으면 「n건+」) · 지우기 단추 ·
+   - 치는 순간 `eng.apply(q)` → 칸 안 수(`<output>` 「{센 것} n건」, 글이 있을 때만, 서버가 아직 안 셌으면 「n건+」. 칸에
+     `data-wd-total-all` 이 있으면 「{센 것} n/전체건」이고, 돌려받은 것에 `on: true`(칩 필터가 켜짐, #20485 판단 91)가 있으면 글이 없어도 선다) · 지우기 단추 ·
      `<kbd>` 힌트(글이 있으면 숨는다) · 0건 줄(칩 줄은 안 숨긴다. 돌려받은 것에 `beside`(센 수 밖에 보이는 행 수)가 있으면 0건이어도
      안 켠다 — 이슈 화면의 두 탭 층, 이슈 #20145 판 3) · `[data-wd-fhide]` 접기(거르는 동안 목록 밖 절) ·
      칠하기(CSS Custom Highlight `wd-filter`, API 가 없으면 안 칠한다).
@@ -89,6 +90,8 @@
       el.hidden = true;
     }
   }
+  /* 천 단위 쉼표 — 목록 머리 줄(「1,094건 · …」)과 같은 꼴 */
+  function comma(n){ return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
   function list(v, q){ v = typeof v === 'function' ? v(q) : v; return v ? (v.length === undefined ? [v] : v) : []; }
 
   /* 칠하기 — 칸이 여럿이어도 강조 이름은 하나라 칸마다 낱말·원소를 두고 모두 모아 한 벌을 다시 단다 */
@@ -148,9 +151,11 @@
   /* 나눠 싣는 목록 엔진 — 기본 엔진 위에 서버 맞춤을 얹는다. 목록 뿌리(`data-wd-lst`) 안쪽이 통째로 서버 조각이고 그 맨 앞에
      표지가 선다: `data-q` 는 서버가 거른 글, `data-wd-total` 은 그 글로 센 전체 수(안 셌거나 못 셌으면 빈 글). `load(q)` 는 뿌리
      안쪽을 그 글의 조각으로 갈고 끝나는 Promise 다 — 늦게 온 조각을 버리는 일과 실패를 알리는 일은 `load` 몫. `synced(q)` 는 지금
-     목록이 그 글로 거른 조각인가다(화면 엔진이 옛 글의 「더 보기」를 숨기거나 Enter 를 미룰 때 쓴다) */
-  function paged(inp, load){
-    var b = basic(inp), sel = inp.getAttribute('data-wd-lst');
+     목록이 그 글로 거른 조각인가다(화면 엔진이 옛 글의 「더 보기」를 숨기거나 Enter 를 미룰 때 쓴다). `b` 는 화면 행을 거르는 바탕
+     엔진이다(없으면 `basic` — web/rowfind.js 가 제 것을 준다) */
+  function paged(inp, load, b){
+    b = b || basic(inp);
+    var sel = inp.getAttribute('data-wd-lst');
     function inRoot(s){ var r = sel ? document.querySelector(sel) : null; return r ? r.querySelector(s) : null; }
     function mark(){ return inRoot('[data-wd-total]'); }
     function synced(q){ var m = mark(); return !!m && (m.getAttribute('data-q') || '') === q; }
@@ -197,6 +202,8 @@
     var out = box ? box.querySelector('[data-wd-fcount]') : null, clr = box ? box.querySelector('[data-wd-fclear]') : null,
         kbd = box ? box.querySelector('kbd') : null;
     var unit = inp.getAttribute('data-unit') || '', nourl = inp.hasAttribute('data-wd-nourl');
+    /* 전체 수는 칸의 속성에서 그때그때 읽는다 — 화면 엔진(web/rowfind.js)이 목록 조각을 다시 받은 뒤 속성을 고친다 */
+    function total(){ var n = parseInt(inp.getAttribute('data-wd-total-all') || '', 10); return isNaN(n) ? null : n; }
     var timer = null, seq = 0, paint = {inp: inp, words: [], els: []}, d = window.document;
     /* 다시 붙일 때(목록 판·시트가 칸을 새로 그린다) 문서에서 빠진 칸의 칠하기는 버린다 — 떨어진 원소를 계속 칠하지 않게 */
     if (d && d.contains) paints = paints.filter(function(p){ return d.contains(p.inp); });
@@ -204,10 +211,12 @@
 
     function val(){ return inp.value.trim(); }
     function zero(){ return eng.zero ? list(eng.zero)[0] || null : zeroNear(box); }
-    function fillZero(z, q){
+    /* `say` — 글 없이 칩 필터만 켠 0건의 글(화면 엔진의 `zero`, #20485 판단 15). 찾을 글이 없으니 검색 창 단추는 숨긴다 */
+    function fillZero(z, q, say){
       var subj = z.getAttribute('data-subj') || '', p = z.querySelector('[data-wd-fzt]'), a = z.querySelector('a[data-sw-q]');
-      if (p) p.textContent = '「' + q + '」에 맞는 ' + subj + ' 없다';
-      if (a) {
+      if (p) p.textContent = q ? '「' + q + '」에 맞는 ' + subj + ' 없다' : say;
+      if (a) a.hidden = !q;
+      if (a && q) {
         var base = a.getAttribute('data-search');
         if (base === null) { base = a.getAttribute('href') || ''; a.setAttribute('data-search', base); }
         a.setAttribute('data-sw-q', q);
@@ -219,16 +228,17 @@
     function show(res, q){
       res = res || {};
       var n = typeof res.n === 'number' ? res.n : null;
-      /* 천 단위 쉼표 — 목록 머리 줄(「1,094건 · …」)과 같은 꼴 */
-      var ns = n === null ? '' : String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-      if (out) out.textContent = q && n !== null ? (unit ? unit + ' ' : '') + ns + '건' + (res.more ? '+' : '') : '';
+      var ns = n === null ? '' : comma(n), lit = !!q || res.on === true;
+      /* 전체를 아는 칸(`data-wd-total-all`)은 필터가 걸린 동안(글이 있거나 칩 필터가 켜짐 — `res.on`) 「센 것 n/전체건」(#20485 판단 91) */
+      if (out) out.textContent = n === null || !lit ? '' : (unit ? unit + ' ' : '') + ns
+        + (total() !== null ? '/' + comma(total()) : '') + '건' + (res.more ? '+' : '');
       if (clr) clr.hidden = !inp.value;
       if (kbd) kbd.hidden = !!inp.value;
       var z = zero();
       if (z) {
-        var none = !!q && n === 0 && !res.more && !res.beside;   /* `beside` — 센 수 밖에 보이는 행(이슈 화면의 두 탭 층) */
+        var none = (!!q || !!res.zero) && n === 0 && !res.more && !res.beside;   /* `beside` — 센 수 밖에 보이는 행(이슈 화면의 두 탭 층) */
         z.hidden = !none;
-        if (none) fillZero(z, q);
+        if (none) fillZero(z, q, res.zero);
       }
       each(document.querySelectorAll('[data-wd-fhide]'), function(x){
         if (!x.hasAttribute('data-wd-fh0')) x.setAttribute('data-wd-fh0', x.hidden ? '1' : '0');
@@ -290,9 +300,11 @@
     });
     if (clr) clr.addEventListener('click', function(){ set(''); inp.focus(); });
 
-    var api = {run: run, q: val, set: set, flush: settle};
+    /* redraw — 지금 글로 화면 맞춤만 다시(주소도 서버도 안 건드린다). 화면이 글 밖의 필터를 바꿨을 때(이슈 #20525 판 2) */
+    var api = {run: run, q: val, set: set, flush: settle, redraw: function(){ show(eng.apply(val()), val()); }};
     inp._wdFilter = api;
-    if (val()) show(eng.apply(val()), val());     /* 주소 q 로 그린 칸 — 수·0건 줄·칠하기만(주소는 이미 그 글이다) */
+    /* 주소 q 로 그린 칸 — 수·0건 줄·칠하기만(주소는 이미 그 글이다). 전체를 아는 칸은 글이 없어도 — 칩 필터가 켜진 채 그렸을 수 있다 */
+    if (val() || total() !== null) show(eng.apply(val()), val());
     return api;
   }
 

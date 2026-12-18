@@ -319,3 +319,11 @@ def test_held_next_round_does_not_hide_a_running_turn_or_a_stop():
     assert _judge(t=4000, ok=4000, turn=0, ended=None, sig=3990, held="계정 여유 기다림")["w"] == "작업 중"
     assert _judge(**_HANDED, held="계정 여유 기다림", sub="stop") == _judge(**_HANDED, sub="stop")
     assert _judge(t=4000, ok=4000, kind="idle", sub="stopped", held="계정 여유 기다림")["w"] == "쉬는 중"
+
+
+def test_plain_chat_rests_with_the_server_word_and_names_the_folder():
+    """일반 대화(이슈 #20544) — 쉬든 꺼졌든 서버가 준 낱말이고, 폰 부제는 번호 대신 폴더다."""
+    for kind in ("idle", "gone"):
+        assert _node(_HEAD + "var r = J(" + json.dumps({"t": 4000, "ok": 4000, "kind": kind, "word": "답을 마침"})
+                     + "); console.log(JSON.stringify([r.w, r.shape, r.work, B.subtitle(r, 7, '', '관제소 폴더').filter(Boolean).join(' · ')]));"
+                     ) == ["답을 마침", "rest", False, "답을 마침 · 관제소 폴더"]

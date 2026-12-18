@@ -585,6 +585,8 @@
   }
   function cookieOn(){ return P.stageOn(document.cookie, window.navigation, (window.navigator||{}).vendor); }
   function label(el){
+    var t=el.querySelector?el.querySelector('.ntl'):null;      /* 하단 탭 칸 글은 `span.ntl` 이 싼다 — 그 title 이 메뉴 이름(이슈 #20485) */
+    if(t)el=t;
     var s='', n=el.childNodes, i;
     for(i=0;i<n.length;i++)if(n[i].nodeType===3)s+=n[i].nodeValue;
     return el.getAttribute('title')||s.trim();
@@ -602,7 +604,12 @@
   function win(e){ try{ var w=e&&e.frame&&e.frame.contentWindow; return w&&w.document?w:null; }catch(x){ return null; } }
   function byWin(w){ var hit=null; each(function(e){ if(!hit&&e.frame&&e.frame.contentWindow===w)hit=e; }); return hit; }
   howOf=function(w){ var e=byWin(w); return e&&e.how||null; };
+  /* 칸 문서가 제 머리 글(`data-stage-title`)을 고쳤다고 알린다 — 대화 이름 바꾸기(이슈 #20544, web/plainops.js) */
+  window.wdStage.reread=function(w){ var e=byWin(w); if(e){ readHead(e, w); drawHead(); save(); } };
   function tabOf(e){ var hit=null; each(function(x, k){ if(x===e)hit=k; }); return hit; }
+  /* 칸 문서가 제 바로 아래 단계의 앱 경로를 묻는다 — 대화 면이 목록으로 떠날 때 아래가 목록이면 뒤로, 아니면 목록을 새로 연다(이슈 #20544,
+     web/plainops.js `leave`). 아래가 없거나 모르는 창이면 빈 글 */
+  window.wdStage.under=function(w){ var e=byWin(w), k=e&&tabOf(e), s=k?stacks[k]:null, i=s?s.indexOf(e):0; return i>0?s[i-1].url.split('?')[0]:''; };
   function tabName(tab){ return NAMES[tab]||(tab==='menu'?'메뉴':tab); }
   function hint(){ return tabName(HOME)+' 첫 화면이다 — 한 번 더 뒤로 가면 앱이 닫힌다'; }
 
@@ -1074,7 +1081,7 @@
     tally(e);
     if(!again)catchUp(e, w);                        /* 새 문서 — 그 문서가 본 번호와, 실리는 사이 껍데기가 들은 변경 */
     if(!again)try{ if(w.wdSec&&w.wdSec.on)w.wdSec.on(function(){ if(win(topOf(cur))===w)secSync(); }); }catch(x){}   /* 조수 상태를 새로 칠함 */
-    try{ watchCnt(w); }catch(x){}
+    try{ watchCnt(w); watchFaces(e, w); }catch(x){}
     if(e===topOf(cur))shown();
     else save();
     menuCheck(w);
@@ -1202,6 +1209,13 @@
     mo=new w.MutationObserver(function(){ if(win(topOf(cur))===w)cntSync(); });
     ['body>nav:not(.faces)', '.top', '.chips[data-subnav]'].forEach(function(s){ var el=w.document.querySelector(s); if(el)mo.observe(el, opt); });
   }
+  /* 칸 문서가 제 면 줄 주소를 고쳤다(이슈 목록의 「내 요청」 칩 — 목록 탭이 `asked=1` 을 싣는다, 이슈 #20525 판 2) — 머리를 다시 읽는다 */
+  function watchFaces(e, w){
+    if(w.__wdStageFaces||!w.MutationObserver||!w.document.body)return;
+    w.__wdStageFaces=1;
+    new w.MutationObserver(function(){ if(win(e)!==w)return; readHead(e, w); if(e===topOf(cur))drawHead(); })
+      .observe(w.document.body, {attributes:true, attributeFilter:['data-faces']});
+  }
   /* 맨 칸이 바뀌거나 칸 문서가 실릴 때 껍데기 뿌리 `vz-free` 를 맞추고 `wdView` 가 `vz-pinch` 를 다시 매기게 한다(#20420 ②) */
   function pinchSync(){
     var r=document.documentElement, free=pinchFree(win(topOf(cur))), v=window.wdView;
@@ -1244,11 +1258,13 @@
     w.addEventListener('keydown', function(){ keyed=true; if(backEl)backEl.removeAttribute('data-quiet'); }, true);
     w.addEventListener('pointerdown', function(){ keyed=false; }, true);
   }
-  /* 뒤로 나오면 그 단계를 연 원소로(desk focusSlot 꼴) — 없으면 칸 문서 */
+  /* 뒤로 나오면 그 단계를 연 원소로(desk focusSlot 꼴) — 없으면 칸 문서. 새 칸이 이미 착지한 줄에 초점을 두었으면(web/landing.js — 검색 창에서
+     고른 설정·단축키) 그대로 둔다: 칸을 다시 초점 잡으면 그 줄의 초점이 빠지고 착지 표시가 걷힌다(이슈 #20485) */
   function focusSlot(e){
     try{
       if(!e||!e.frame)return;
       var w=win(e), sp=e.spot;
+      if(!sp&&document.activeElement===e.frame&&w&&w.document.querySelector('[data-wd-at]'))return;
       e.frame.focus({preventScroll:true});
       if(w)w.focus();
       if(sp&&sp.isConnected&&w&&sp.ownerDocument===w.document)sp.focus({preventScroll:true});
@@ -1804,15 +1820,47 @@
      판정 openLayer 는 이력 칸 채우기 tapped 만 본다). 누름은 detail 1 의 click 이라 손가락 누름처럼 간다(`click()` 의 detail 0 은
      secretary.js 가 자판 누름으로 읽어 첫 줄에 초점을 둔다). 맨 칸이 아직 안 실렸으면 `/secretary` 를 지금 탭에 쌓는다 */
   function onSecClick(ev){
-    var a=ev.target&&ev.target.closest?ev.target.closest('a.secbtn[data-sec]'):null, top, w, b=null;
+    var a=ev.target&&ev.target.closest?ev.target.closest('a.secbtn'):null, top, w, b=null;
     if(!a||a!==secEl||ev.button>0||ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey)return;
     ev.preventDefault();
     top=topOf(cur);
     w=win(top);
+    if(secEl.getAttribute('data-slot')==='chat'){ talkGo(w, clockOf(window, ev.timeStamp)); return; }
     try{ b=w&&w.__wdStageLanded&&!top.loading?w.document.querySelector('.secbtn[data-sec]'):null; }catch(x){ b=null; }
     if(b)b.dispatchEvent(new w.MouseEvent('click', {bubbles:true, cancelable:true, view:w, detail:1}));
     else if(!inflight)run(function(){ return push(/*app*/'/secretary'); }, timed('stage-open', clockOf(window, ev.timeStamp)));
     setTimeout(secSync, 300);
+  }
+  /* 끝 단추에 대화를 두었을 때의 누름(이슈 #20544 판단 5·6·14, 판정은 web/phoneslot.js `pure.press`) — `/talk` 를 지금 탭에 쌓고, 이미 목록이면 그
+     칸을 걷어 있던 화면으로, 대화를 보고 있으면 목록으로 간다. 맨 칸에 조수 창이 열려 있으면 그것부터 닫는다. 연 때(`talkAt`)로 둘째 누름을 거른다 */
+  var talkAt=0;
+  function talkAtOf(e){ return e?window.wdSlotPure.where(String(e.url||'').split(/[?#]/)[0]):''; }
+  function talkGo(w, t0){
+    var s=st(), at=talkAtOf(topOf(cur)), below=talkAtOf(s[s.length-2]), open=false, d;
+    if(inflight)return;
+    try{ open=!!(w&&w.wdSecWin&&w.wdSecWin.isOpen()); }catch(x){}
+    d=window.wdSlotPure.press(at, open, Date.now()-talkAt);
+    function go(){
+      if(inflight||!d.go)return;
+      if(d.go==='back'){
+        if(s.length>1)run(function(){ return back('btn').then(sync); }, timed('stage-back', t0));
+        else run(function(){ return switchTab(TABS[0]); }, timed('stage-tab', t0));
+        return;
+      }
+      if(at==='conv'&&below==='list'){ run(function(){ return back('btn').then(sync); }, timed('stage-back', t0)); return; }
+      talkAt=Date.now();
+      run(function(){ return push(/*app*/'/talk'); }, timed('stage-open', t0));
+    }
+    if(d.close){
+      try{ w.wdSecWin.close('click'); }catch(x){}
+      setTimeout(function(){ secSync(); go(); }, d.go?120:0);      /* 시트가 민 기록 칸이 걷힌 뒤에 쌓는다 */
+      return;
+    }
+    go();
+  }
+  function talkBack(){
+    var s=st(), e=s[s.length-2], h=e&&e.head;
+    return h&&h.t||(e?'이전 화면':'');
   }
   /* 조수 단추 표지 베끼기 — 맨 칸 `.secbtn` 의 `.dot`·`.cnt`·`.sx` 의 hidden 과 `.cnt` 글. 맨 칸이 아직 안 실렸으면 그대로 둔다(조수 상태는
      칸마다 같아 앞 값이 맞다). 칸이 드러날 때(turnAll)·변경 받기(hear) 뒤·누름 뒤 300ms, 그리고 맨 칸 문서가 조수 상태를 새로 칠할 때
@@ -1830,6 +1878,8 @@
     w=win(top);
     try{
       if(!w||!w.__wdStageLanded||top.loading)return;
+      if(window.wdSlot)window.wdSlot.mirror(w, talkAtOf(top), talkBack());      /* 자리 종류와 대화 꼴(이슈 #20544) */
+      if(secEl.getAttribute('data-slot')==='chat')return;
       v=P.secCopy(secRead(w));
     }catch(e){ return; }
     d=secEl.querySelector('.dot'); c=secEl.querySelector('.cnt'); x=secEl.querySelector('.sx');
@@ -1954,7 +2004,7 @@
     moreEl=headEl.querySelector('.sg-more');
     facesEl=body.querySelector('nav.sg-faces');
     navEl=body.querySelector('body>nav:not(.sg-faces)');
-    secEl=body.querySelector('body>a.secbtn[data-sec]');
+    secEl=body.querySelector('body>a.secbtn');
     noteEl=document.getElementById('sg-note');
     sumEl=document.getElementById('sg-sum');
     if(noteEl)noteEl.style.setProperty('--sg-note-fade', T.noteFade+'ms');   /* 알림 줄 움직임 길이도 T 에서 */

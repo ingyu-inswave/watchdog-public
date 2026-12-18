@@ -726,7 +726,10 @@
        web/minedrag.js — 이슈 #20152) 목록을 갈지 않는다 — 갈면 끌던 행이 사라진다 */
     /* 판의 이름 있는 접이(`data-wf-fold`)는 펴 둔 채 갈아도 다시 펴지니(`fill`) 세지 않는다 — 세면 펴 둔 동안 목록이 멈춘다 */
     /* 정리 칸 고르는 판(`[data-rp]`, web/repopanel.js — 이슈 #20179 판 5)이 목록 안에 서 있는 동안도 갈지 않는다 — 갈면 판이 사라진다 */
-    return !!document.querySelector('[data-pane=list] details[open], [data-pane=detail] details[open]:not([data-wf-fold]),'
+    /* 「내 요청」 칩을 켠 목록(이슈 #20525 판 2)은 서버가 거르는 중으로 그려 접이(`data-keep`)를 펴 둔다 — 사람이 편 것이 아니라 세지 않는다.
+       그 목록의 보내기 전 묶음에서 펴 둔 줄이나 열린 「보내는 때」 메뉴(둘 다 `aria-expanded`)가 있으면 갈지 않는다 */
+    var l = list(), kept = l && l.getAttribute('data-asked') === '1' ? ':not([data-keep])' : '';
+    return !!document.querySelector('[data-pane=list] details[open]' + kept + ', [data-pane=list] [data-unsent-box]:not([hidden]) [aria-expanded="true"], [data-pane=detail] details[open]:not([data-wf-fold]),'
       + ' details.rowmenu[open], dialog[open], [data-pinsort].dnd, [data-mine-board].dnd, [data-pane=list] [data-rp]');
   }
   /* 패널 작성칸에 아직 안 낸 글이 있다 — 포커스가 밖으로 나갔어도 30초 갱신이 패널을 갈아 그 글을 지우면 안 된다.
@@ -924,13 +927,15 @@
   }
   /* 조각 주소의 쿼리 — 거르기 칸의 글(`q`)과 지금 탭(`t`, 목록 뿌리의 서버가 그린 `data-tab`). 작업 탭이고 칸이 없거나 비면 빈 글이라
      주소는 종전 그대로다. 탭을 안 실으면 `?t=mine` 쪽이 30초 갱신이나 거르기 첫 글자에 작업 탭으로 돌아간다(이슈 #20145 판 3,
-     #20152 판 1). 지금 주소의 잠시 보기 `repo=` 도 잇는다 — 안 이으면 잠시 본 범위가 30초 뒤 기억한 범위로 돌아간다 */
-  function fq(){
-    var f = document.querySelector('[data-wd-filter]'), v = f ? f.value.trim() : '', l = list(), p = [],
+     #20152 판 1). 지금 주소의 잠시 보기 `repo=` 도 잇는다 — 안 이으면 잠시 본 범위가 30초 뒤 기억한 범위로 돌아간다. 「내 요청」 칩
+     (`asked=1`, 이슈 #20525 판 2)도 주소에만 있어 같다. q: 칸의 글 대신 실을 글(번호 주소 꼴이 칸에 있을 때 거르기 칸이 빈 글을 준다) */
+  function fq(q){
+    var f = document.querySelector('[data-wd-filter]'), v = typeof q === 'string' ? q : f ? f.value.trim() : '', l = list(), p = [],
         t = l ? l.getAttribute('data-tab') : '', rp = /[?&]repo=([^&#]*)/.exec(location.search || '');
     if (v) p.push('q=' + encodeURIComponent(v));
     if (t === 'mine' || t === 'done') p.push('t=' + t);
     if (rp && rp[1]) p.push('repo=' + rp[1]);            /* 잠시 보기(이슈 #20179 판 4) — 주소의 글 그대로. 기억한 범위는 쿠키가 싣는다 */
+    if (/[?&]asked=1(?:&|$)/.test(location.search || '')) p.push('asked=1');
     return p.length ? '?' + p.join('&') : '';
   }
   /* 제목 줄 탭(서버 `flow_view.tabs_html`) — 받은 목록 뿌리의 `data-tabcount`({"work":[수, 문제 수], …}, 거르기 전 전체 셈)로 탭(`a[data-wtab]`)
@@ -1024,15 +1029,23 @@
      받기가 실패하면 앞 범위로 되돌리는 web/scope.js 가 읽는다(이슈 #20179 판 4 작업 7). 미룬 것은 실패도 성공도 아니다 */
   /* t: 제 쓰기 표(`ticket`) — 받은 조각을 돌려주고 푼다. 더 새 받기에 밀렸으면 그 받기가 이 조각보다 새 목록을 세우니 이 조각의 번호로 돌려주고,
      바빠 못 갈았거나 못 받았으면 표만 푼다(미룬 변경은 줄로 간다) */
-  function refreshList(force, kept, t){
+  /* owed: 강제 받기가 아직 목록을 못 갈았다 — 그새 앞지른 보통 받기가 바쁘다고 물러서면 칩·글과 목록이 어긋난 채 남으니 그 받기가 대신 간다.
+     newest: 가장 새 받기의 약속(`latest`) */
+  var owed = false, newest = null;
+  function refreshList(force, kept, t, q){
+    if (force) owed = true;
+    return (newest = pullList(force, kept, t, q));
+  }
+  function pullList(force, kept, t, q){
     var n = ++lseq;
-    return frag('/issues/flow' + fq()).then(function(node){
+    return frag('/issues/flow' + fq(q)).then(function(node){
       return force ? node : still(lh).then(function(){ return node; });
     }).then(function(node){
       var ok = !!node && node.matches('[data-pane=list]');
       if (n !== lseq) { adopt(t, ok ? node : null); return 'later'; }   /* 그 사이 더 새 요청이 나갔다(치는 중) — 그 받기가 간다 */
       lh.at = 0;
-      if (!force && busy()) { adopt(t, null); return 'later'; }        /* 받는 사이 글을 쓰기 시작했다 */
+      if (!force && !owed && busy()) { adopt(t, null); return 'later'; }        /* 받는 사이 글을 쓰기 시작했다 */
+      owed = false;
       if (!ok) { adopt(t, null); setStale(nodeWhy(node)); return false; }
       var old = list(), fk = window._focusKeep && window._focusKeep.key(old), rk = openKeys(), an = anchorOf(old);
       /* 표식 없던 목록에 표식이 새로 왔다 — 쓰기가 세션 목록 캐시를 비웠다(이슈 #20314). 5초 재조회 여섯 번을 이 일로 새로 센다 —
@@ -1070,7 +1083,11 @@
       chase();
       adopt(t, node);
       return true;
-    }).catch(function(e){ lh.at = 0; adopt(t, null); setStale(errWhy(e)); return false; });
+    }).catch(function(e){ lh.at = 0; adopt(t, null); setStale(errWhy(e)); if (n === lseq) owed = false; return false; });
+  }
+  /* 목록을 못 갈았는데 앞지른 받기가 있으면 그 받기까지 기다린다 — 거르기 칸의 받기는 목록이 정말 갈렸는지(아니면 못 받았는지)를 알아야 한다 */
+  function latest(p){
+    return p.then(function(r){ return r !== true && newest !== p ? latest(newest) : r; });
   }
   /* 결정 판(web/decpanel.js)에서 낸 답이 받아졌거나 거절됐다(이슈 #2344 판 4, #2280 판단 83) — root 는 그 판의 뿌리
      (`[data-dp-root]`). 패널이 아직 그 판을 품고 있으면 고른 행의 패널을 다시 받는다 — 그 판 안의 글·고른 보기는 답으로 나갔으니
@@ -1122,7 +1139,7 @@
     } : null, 'hard');
     refreshList(false, true);
   });
-  window._wfRefresh = function(){ return refreshList(true); };
+  window._wfRefresh = function(q){ return latest(refreshList(true, false, null, q)); };
   /* 고정 차례 저장이 끝났다(web/pinsort.js) — 바쁨을 지키는 보통 받기를 새로 건다. 새 받기가 `lseq` 를 올려, 저장 전에 나가 저장 뒤에 닿는
      받기(옮기기 전·중간 차례)를 버린다 — 안 버리면 이어 친 Alt+↑↓ 뒤 그 늦은 응답이 `dnd` 가 떨어진 화면을 옛 차례로 덮는다(이슈 #20361 라이브 하네스) */
   window._wfRefreshSoft = function(){ return refreshList(); };

@@ -248,7 +248,7 @@ def _capped(v):
 
 
 # 폰 떠 있는 메뉴 「이 화면」 칸(`ui.page(acts=…)`) — 아이콘만인 거르기 단추의 글자 이름. 본문의 `[data-pact="rq-find"]` 를 대신 누른다
-ACTS = (("find", "거르기", "filter_list", "rq-find"),)
+ACTS = (("find", "필터", "filter_list", "rq-find"),)
 
 
 def render_page(token, q):
@@ -268,13 +268,13 @@ def render_page(token, q):
     seg = "".join(f'<button type="button" role="radio" data-v="{v}" aria-checked="{"true" if v == view else "false"}"'
                   f'{"" if v == view else not_tab}>{ui.icon("check")}{label}</button>'
                   for v, label in (("sent", "보낸 순서"), ("res", "결과 기준")))
-    body = (f"<style>{ui.MYREQ_CSS}</style><style>{ui.TALKSCHED_CSS}</style>"
+    body = (f"<style>{ui.MYREQ_CSS}</style><style>{ui.UNSENT_CSS}</style><style>{ui.TALKSCHED_CSS}</style>"
             f'<div class="rq" data-rq data-view="{view}" data-token="{ui.esc(token)}" data-rq-rows="{ui.esc(ui.url(ROWS_PATH))}"'
             f' data-rq-item="{ui.esc(ui.url(ITEM_PATH))}">'
             # 제목은 셸 머리(`ui.page`)의 h1 하나 — 쪽 안에 또 두면 두 줄로 겹친다(작업 10 하네스 그림). 찾기 아이콘(좁은 폭만)은 나눔 옆
             f'<div class="rq-tools">{ui.filter_box("맡긴 일·결과·이슈 번호", "줄", q=text, keys=("f",))}'
             f'<div class="rq-seg" role="radiogroup" aria-label="보는 차례"{ui.tip("보는 차례 바꾸기 (v)")}>{seg}</div>'
-            f'<button type="button" class="rq-find" data-rq-find data-pact="rq-find" data-kbd="f" aria-label="거르기"{ui.tip("거르기")}>{ui.icon("filter_list")}</button>'
+            f'<button type="button" class="rq-find" data-rq-find data-pact="rq-find" data-kbd="f" aria-label="필터"{ui.tip("필터")}>{ui.icon("filter_list")}</button>'
             f'</div>'
             f'<div class="rq-cols"><div class="rq-list" data-rq-list>'
             # 「보내기 전」 묶음(이슈 #20289) — 두 보기 위에 늘 같은 자리. 줄·판·시트는 `web/talksched.js` 가 받는다

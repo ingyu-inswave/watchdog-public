@@ -162,7 +162,9 @@ def test_read_next_applies_reset_and_falls_back_on_unknown_pct():
 def test_active_reports_both_windows_and_reset():
     acctroom.publish([_acct("a1", 97, active=True, resets_at=_iso(-1)) | {"session_pct": 40, "session_resets_at": _iso(3)},
                       _acct("a2", 10)], switch_pct=95, next_name="a2", switched_at=1000)
-    assert acctroom.active() == {"name": "a1", "weekly": 0, "session": 40, "switch_pct": 95, "switched_at": 1000}
+    got = acctroom.active()
+    assert abs(got.pop("ts") - time.time()) < 60
+    assert got == {"name": "a1", "weekly": 0, "session": 40, "switch_pct": 95, "switched_at": 1000}
 
 
 def test_active_none_when_stale_or_no_active_row():

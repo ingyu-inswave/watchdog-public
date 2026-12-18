@@ -576,12 +576,13 @@ try {
     await page.mouse.up(); await page.waitForTimeout(500); out.drag = await sheetIs();
     await page.goBack(); await page.waitForURL('**/prev'); out.drag.after = page.url();
     await page.goto(ORIGIN + '/issues'); await painted(page);
-    /* 길게 누르기 — 저장소 고르개만(시트는 안 연다), 막은 고르개에만, 뒤로 한 번은 고르개만 */
-    const sb = await page.$eval('.secbtn', (e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
-    await page.mouse.move(sb[0], sb[1]); await page.mouse.down(); await page.waitForTimeout(700); await page.mouse.up(); await page.waitForTimeout(300);
-    out.hold = { pick: await page.locator('.secpick').count(), look: await sheetIs() };
+    /* 저장소 고르개의 자리는 조수 창 머리의 칩이다(이슈 #20544 — 단추를 길게 누르면 자리가 바뀐다). 뒤로 한 번은 고르개만 */
+    await page.tap('.secbtn'); await page.waitForTimeout(400);
+    await page.tap('[data-secwin-chip]'); await page.waitForTimeout(400);
+    out.chip = { pick: await page.locator('.secpick').count(), look: await sheetIs() };
     await page.goBack(); await page.waitForTimeout(400);
-    out.hold.back = { pick: await page.locator('.secpick').count(), look: await sheetIs() };
+    out.chip.back = { pick: await page.locator('.secpick').count(), look: await sheetIs() };
+    await page.goBack(); await page.waitForTimeout(400);
     const pick = () => page.evaluate(() => wdSec.pick('click', document.querySelector('.secbtn')));
     await pick(); await page.waitForTimeout(400);
     out.open = { on: await sheetOn(page), rows: await page.locator('.sheet [data-sec-row]').count(), toss: await page.locator('.sheet [data-sec-text]').count(),
@@ -690,11 +691,11 @@ def test_phone_back_button_closes_only_the_sheet(run):
 
 
 @needs_browser
-def test_phone_hold_opens_only_the_repo_picker(run):
-    """판단 28·25 — 조수 단추를 길게 누르면 저장소 고르개만 뜨고(시트는 안 연다) 막은 고르개에만. 뒤로 한 번은 고르개만 닫는다."""
-    h = run["hold"]
-    assert h["pick"] >= 1 and not h["look"]["open"] and h["look"]["scrim"] and h["look"]["state"] == {"pick": 1}
-    assert h["back"]["pick"] == 0 and not h["back"]["look"]["scrim"] and h["back"]["look"]["url"] == "/issues"
+def test_phone_chip_opens_the_repo_picker(run):
+    """저장소 고르개는 조수 창 머리의 칩이 연다(이슈 #20544 phone-slot 판단 7). 뒤로 한 번은 고르개만 닫고 시트는 남는다."""
+    h = run["chip"]
+    assert h["pick"] >= 1 and h["look"]["open"] and h["look"]["scrim"] and h["look"]["state"] == {"pick": 1}
+    assert h["back"]["pick"] == 0 and h["back"]["look"]["open"] and not h["back"]["look"]["scrim"] and h["back"]["look"]["url"] == "/issues"
     assert run["open"] == {"on": True, "rows": 2, "toss": 1, "url": "https://wd.test/issues"}
     assert run["back1"] == {"on": False, "url": "https://wd.test/issues"}       # 뒤로 한 번은 시트만
     assert run["back2"] == "https://wd.test/prev"                              # 둘째 뒤로가 앞 화면

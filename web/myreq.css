@@ -61,16 +61,11 @@
 .rq-row:hover{background:var(--surface-2)}
 .rq-row.sel{background:var(--rq-sel);box-shadow:inset 3px 0 0 var(--accent)}
 .rq [hidden]{display:none!important}
-.rq-ic{display:inline-grid;place-items:center}
-.rq-ic.s .msr{font-size:calc(16px * var(--uz, 1))}
 .rq-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rq-row.unseen .rq-t{font-weight:600}
-.rq-no{color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums;margin-right:4px}
 .rq-r{font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rq-a{font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .rq-dst{display:inline-flex;align-items:center;gap:2px;margin-right:8px;white-space:nowrap}
-.rq-dh{display:flex;align-items:center;height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)));margin:0;padding:0 12px;background:var(--surface-2);font-size:calc(12px * var(--uz, 1));font-weight:600;
-  color:var(--muted);border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
 section[data-rq-view=sent]{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .rq-more{display:none;align-items:center;gap:8px;width:100%;height:var(--rq-bh);padding:0 12px 0 44px;border:0;
   border-top:1px solid var(--border);background:var(--surface);color:var(--accent);font:inherit;font-size:calc(12px * var(--uz, 1));font-weight:600;cursor:pointer}
@@ -96,9 +91,6 @@ section[data-rq-view=sent]{position:relative}
 .rq-res{margin:0;white-space:pre-wrap}
 .rq-resq,.rq-note{margin:4px 0 0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .rq-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-.rq-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:var(--rq-ctl);padding:0 12px;
-  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;
-  text-decoration:none;cursor:pointer;white-space:nowrap}
 .rq-btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
 /* 주 단추 안 키 표지 — 셸 kbd 바탕(밝은 칸)에 단추 글자색(흰)이 얹혀 안 읽혔다(작업 10 하네스 그림). `.sw-btn.sw-primary kbd` 와 같은 꼴 */
 .rq-btn.pri kbd{background:transparent;border-color:var(--accent-ink);color:var(--accent-ink)}
@@ -168,33 +160,3 @@ section[data-rq-view=sent]{position:relative}
 }
 
 @media (prefers-reduced-motion:reduce){.rq-row{transition:none}}
-
-/* 맨 위 「보내기 전」 묶음(이슈 #20289 판단 16, 빈칸 15) — 띠와 같은 그릇. 줄은 #N 제목 · 글 첫 줄 · 보낼 때(넓은 창 한 줄, 좁은 창 두 줄).
-   넓은 창은 누르면 오른쪽 판, 폰은 길게 누르면 시트(`web/talksched.js`). 판 내용의 글 전부는 점선 칸 */
-.rq-pres{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
-.rq-pre{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) minmax(0,1fr) auto;align-items:center;column-gap:12px;box-sizing:border-box;
-  width:100%;min-height:max(var(--rq-row), calc(40px * var(--uz, 1)));margin:0;padding:0 12px;border:0;border-bottom:1px solid var(--border);background:var(--surface);
-  color:var(--text);font:inherit;text-align:left;cursor:pointer;-webkit-touch-callout:none;user-select:none}
-.rq-pre:last-of-type{border-bottom:0}
-.rq-pre:hover{background:var(--surface-2)}
-.rq-pre.on{background:var(--rq-sel);box-shadow:inset 3px 0 0 var(--accent)}
-.rq-pre .rq-ic .msr{color:var(--accent)}
-.rq-pt,.rq-pl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rq-pl{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
-.rq-pw{font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.rq-predet.in{padding:16px}
-.rq-predet h3{margin:0 0 8px;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5}
-.rq-ptext{margin:0 0 12px;padding:8px 12px;border:1px dashed var(--accent);border-radius:12px;background:color-mix(in srgb,var(--accent) 8%,var(--surface));
-  white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere}
-.rq-pmeta{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
-.rq-pmeta .msr{font-size:calc(16px * var(--uz, 1))}
-.rq-pacts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-.rq-pacts .rq-btn .msr{font-size:calc(18px * var(--uz, 1))}
-@media (max-width:1179px){
-  .rq-pre{grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) auto;grid-template-rows:calc(21px * var(--uz, 1)) calc(18px * var(--uz, 1));row-gap:4px;
-    min-height:max(48px, calc(48px * var(--uz, 1)));align-content:center}
-  .rq-pre .rq-ic{grid-row:1 / span 2}
-  .rq-pre .rq-pt{grid-column:2;grid-row:1}
-  .rq-pre .rq-pw{grid-column:3;grid-row:1}
-  .rq-pre .rq-pl{grid-column:2 / span 2;grid-row:2;line-height:calc(18px * var(--uz, 1))}
-}

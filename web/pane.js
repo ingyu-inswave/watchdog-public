@@ -156,16 +156,21 @@
   };
 
   /* 떠나도 쓸모를 잃지 않는 입력인가(이슈 #20445 판 2 리뷰 I-1) — 목록 거르기 칸(`data-wd-filter`)과 GET 폼의 입력(검색 칸·종류 고르는 체크 상자).
-     셸 없는 화면은 새로 읽으면 그 글을 말없이 지우고 묻지 않는다. POST 폼의 입력은 어느 것이든 보낼 글이라 아니고(거르기 칸이 POST 폼 안이어도),
+     셸 없는 화면은 새로 읽으면 그 글을 말없이 지우고 묻지 않는다. POST 폼의 입력은 보낼 글이라 아니고(이름 없는 거르기 칸은 안 보내니 뺀다 — `WP.filter`),
      textarea 는 GET 폼 안이어도 아니다 — 글을 쓰는 칸이 `method` 를 안 적은 폼에 든 것을 검색 칸으로 오인하지 않는다 */
+  function sent(el){ var f=el.form, m=f?String(f.method||'get').toLowerCase():''; return m==='post'||m==='dialog'; }
+  /* 필터 칸인가 — 공용 칸(`ui.filter_box`)의 입력이다. POST 폼 안이어도 이름이 없으면 보내지 않는 칸이다(단축키 화면의 칸은 설정 폼 안에 선다) */
+  WP.filter=function(el){
+    return !!(el.hasAttribute&&el.hasAttribute('data-wd-filter'))&&!(el.name&&sent(el));
+  };
   WP.plain=function(el){
-    var f=el.form, m=f?String(f.method||'get').toLowerCase():'';
-    if(m==='post'||m==='dialog')return false;
-    if(el.hasAttribute&&el.hasAttribute('data-wd-filter'))return true;
-    return m==='get'&&String(el.tagName||'').toUpperCase()!=='TEXTAREA';
+    if(WP.filter(el))return true;
+    if(sent(el))return false;
+    return !!el.form&&String(el.tagName||'').toUpperCase()!=='TEXTAREA';
   };
   /* 칸 문서의 입력란에 쓰던 글이 있나(판단 6) — `[data-fresh-ignore]` 빼고 그 창의 `wdFresh.pure.dirty` 로 잰다. `wdFresh` 가 없으면 false.
-     mild 면 `WP.plain` 인 입력도 뺀다 — 칸 하나 꼴 셸이 「떠나면 잃는 글」을 물을 때만 쓴다(쉬게 할지 가르는 판정에는 안 쓴다 — 쉬었다 깬 목록의 거르기가 사라진다) */
+     mild 면 `WP.plain` 인 입력도 뺀다 — 칸 하나 꼴 셸이 「떠나면 잃는 글」을 물을 때만 쓴다(쉬게 할지 가르는 판정에는 안 쓴다 — 쉬었다 깬 목록의 거르기가 사라진다).
+     mild 가 'filter' 면 필터 칸만 뺀다(`WP.filter`) — 탭 꼴 셸의 「쓰는 중」·닫기 확인·떠남 물음(이슈 #20485) */
   WP.typing=function(w, mild){
     try{
       var F=w.wdFresh&&w.wdFresh.pure;
@@ -174,7 +179,7 @@
       for(var i=0;i<els.length;i++){
         var el=els[i];
         if(el.closest&&el.closest('[data-fresh-ignore]'))continue;
-        if(mild&&WP.plain(el))continue;
+        if(mild&&(mild==='filter'?WP.filter(el):WP.plain(el)))continue;
         if(F.dirty(el))return true;
       }
       /* 칸 안 이슈 창(web/issuewin.js, 이슈 #20445)의 글 칸은 또 다른 문서에 있다 */

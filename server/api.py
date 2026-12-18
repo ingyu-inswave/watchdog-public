@@ -61,8 +61,9 @@ INT_MAX = 2 ** 63                     # 번호·정수 칸이 받는 범위 0 �
 
 
 def _domains():
-    """값 검사가 받는 목록 — 422 `rejected` 의 `domains`."""
-    return {"state": list(tracker.STATES), "prio": list(tracker.PRIOS), "kind": list(tracker.KINDS),
+    """값 검사가 받는 목록 — 422 `rejected` 의 `domains`. 일반 대화(`CHAT_KIND`)는 개인 콘솔의 것이라 받지 않는다."""
+    return {"state": list(tracker.STATES), "prio": list(tracker.PRIOS),
+            "kind": [k for k in tracker.KINDS if k != tracker.CHAT_KIND],
             "size": list(tracker.SIZES), "owner": list(tracker.OWNERS), "end_kind": [""] + list(tracker.END_KINDS),
             "launch_model": [""] + list(claude_run.MODELS), "launch_effort": [""] + list(claude_run.EFFORT_LEVELS),
             "step": [""] + list(tracker.STEPS), "decision_state": list(DECISION_SET_STATES)}

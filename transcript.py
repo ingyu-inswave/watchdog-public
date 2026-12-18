@@ -95,6 +95,40 @@ def sid_names(ttl=60):
     return names
 
 
+_MISS_MEMO = {}                   # (프로젝트 루트, sid, bg) → 새로 보고도 없던 때(monotonic). 갓 뜬 세션은 담지 않는다
+MISS_S = 60
+_MISS_MAX = 2000
+
+
+def look_fresh(sid="", bg="", young=False):
+    """기록 파일이 디스크에 있나 — `sid_names` 의 기억(60초)을 건너뛰고 그 세션 하나만 새로 본다 → 찾은 세션 이름(`<sid>` 또는 `<bg>-…`), 없으면 ''.
+    「기록이 지워졌다」(`plainchat._expired`·`plainlist`)고 말하기 전에 부른다 — 기억이 데워진 뒤에 세션이 기록을 지으면 갓 시작한 대화가 최대
+    60초 「지워졌다」로 보이던 것을 막는다(이슈 #20544). 기억에 없을 때만 부르는 곳이라 디렉터리 훑기는 그 세션 몫의 glob 한두 번이다.
+    `young`(갓 뜬 세션)이 아니면 새로 보고도 없던 것을 `MISS_S` 초 기억해 지워진 대화를 요청마다 훑지 않는다. 찾으면 이름 기억을 버려
+    다른 곳도 곧 따라온다."""
+    if not sid and not bg:
+        return ""
+    root, now = projects_root(), time.monotonic()
+    key = (root, sid, bg)
+    if not young and now - _MISS_MEMO.get(key, -MISS_S - 1) < MISS_S:
+        return ""
+    found = ""
+    if sid and glob.glob(os.path.join(root, "*", f"{sid}.jsonl")):
+        found = sid
+    elif bg:
+        hits = sorted(glob.glob(os.path.join(root, "*", f"{bg}-*.jsonl")))
+        if hits:
+            found = os.path.basename(hits[0])[:-len(".jsonl")]
+    if found:
+        _NAMES_MEMO.pop(root, None)
+        _MISS_MEMO.pop(key, None)
+    else:
+        if len(_MISS_MEMO) >= _MISS_MAX:
+            _MISS_MEMO.clear()
+        _MISS_MEMO[key] = now
+    return found
+
+
 def stamp(path, status):
     try:
         st = os.stat(path)
@@ -182,9 +216,20 @@ def _mark_of(text):
     return m.group(1) if m else ""
 
 
+def _recorded_only(row):
+    """CLI 가 기록에 적기만 하고 세션에 턴을 열어 주지 않은 알림 행인가(이슈 #20544) — subagent 의 보고를 이미 글로 받은 세션의 「작업 끝」
+    알림과 그 앞의 `isMeta` 짝이다. 턴 끝 줄 뒤에 붙고 답이 없어, 세면 다 마친 세션이 「작업 중」이나 「멈춤」으로 보인다. 실측(2026-12-19,
+    기록 1,082개): 이 표지(`queueTranscriptOnly`)가 있는 알림은 답이 온 적이 없고, 없는 알림 3,491개는 모두 답이 왔다. 사람이나 다른 세션의
+    글은 이 표지가 있어도 가리지 않는다."""
+    if not row.get("queueTranscriptOnly"):
+        return False
+    kind = _kind_of(row)
+    return kind == "task-notification" or (not kind and bool(row.get("isMeta")))
+
+
 def _wanted(row):
     return isinstance(row, dict) and not row.get("isSidechain") and row.get("type") in (
-        "user", "assistant", "attachment", "system")
+        "user", "assistant", "attachment", "system") and not _recorded_only(row)
 
 
 def first_ts(rows):

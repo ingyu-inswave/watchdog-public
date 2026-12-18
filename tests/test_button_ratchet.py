@@ -42,6 +42,10 @@ BASELINE = {
     "plugins/meetings/meetings.py": (1, 1),
     "plugins/meetings/memos.py": (1, 1),
     "plugins/meetings/share.py": (1, 1),
+    # 이슈 #20544 — 새 대화 칸(`/talk`) 바닥의 「보내기」(.pri). 승인 시안이 그 칸의 유일한 채운 단추로 그린 주 동작이고, 대화 면 바닥 칸의
+    # 「보내기」(talkview.py)와 같은 꼴이다. 파일·다시 받기·모든 저장소 보기는 ghost
+    "plaindiff.py": (1, 0),              # 이슈 #20544 판단 17 — 「이슈로 바꾸기」 확인 판의 하나뿐인 채운 단추
+    "plainpage.py": (1, 0),
     "project_file.py": (1, 1),
     "projects.py": (6, 6),
     "retention_clean_page.py": (1, 0),   # 결정 20485.14 — 목록 화면의 유일한 채운 단추 「지우기 확인으로」

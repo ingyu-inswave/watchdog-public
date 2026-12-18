@@ -80,7 +80,8 @@ function boot(o){
     if (o.wline) { wl.hidden = false; wl.textContent = o.wline[0]; wl.at['data-wq'] = o.wline[1]; }
     if (o.works) at['data-works'] = o.works;
     W.wl = wl;
-    var guides = {hidden: !q, children: [guideA], querySelector: function(s){ return s === 'a[data-sw-q]' ? guideA : null; }};
+    var guides = {hidden: !q, at: {}, getAttribute: function(k){ return this.at[k] === undefined ? null : this.at[k]; },
+                  setAttribute: function(k, v){ this.at[k] = v; }, children: [guideA], querySelector: function(s){ return s === 'a[data-sw-q]' ? guideA : null; }};
     /* 0건 줄(ui.filter_zero) — 글 자리(data-wd-fzt)를 모듈이 채운다 */
     var fzt = {textContent: ''};
     var fzero = {hidden: true, fzt: fzt, getAttribute: function(k){ return k === 'data-subj' ? '이슈가' : null; },
@@ -93,6 +94,7 @@ function boot(o){
       mn: {hidden: false, getAttribute: function(k){ return k === 'data-mq' ? q : null; }}, wmore: {hidden: false},
       querySelectorAll: function(s){ return s === '[data-key^="halt-"]' ? halts : s === 'details' ? []
         : s === '[data-wmore]' ? [this.wmore]
+        : s === '[data-unsent-box]' ? (this.boxes || [])      /* 보내기 전 묶음(이슈 #20525 판 2) — 시험이 단다 */
         : s === '[data-sfbox],[role=tabpanel],[data-sf],[data-wsegs]' ? (this.folds || [])      /* 대기 칸 접이 상자·나눔 두 칸·두 단추 줄(이슈 #20361 작업 8) — 시험이 단다 */
         : s === '[data-sfq]' ? (this.folds || []).filter(function(x){ return x.hasAttribute('data-sfq'); }) : rows; },
       querySelector: function(s){
@@ -142,7 +144,7 @@ function boot(o){
   W.respondFirst = function(){ var f = W.pending.shift(); if (f) f(); };
   var loc = {pathname: '/issues', search: o.search || '', hash: '', replace: function(u){ W.replaced = u; }};
   Object.defineProperty(loc, 'href', {set: function(u){ W.nav = u; }, get: function(){ return ''; }});
-  var hist = {state: null, replaceState: function(s, t, u){ W.url = u; }};
+  var hist = {state: null, replaceState: function(s, t, u){ W.url = u; var i = u.indexOf('?'); loc.search = i < 0 ? '' : u.slice(i); }};   /* 진짜 브라우저처럼 주소가 따라간다 */
   function fetch(url){ W.calls.push(url); return Promise.resolve({ok: true, text: function(){ return Promise.resolve(o.reply || 'ROOT'); }}); }
   var store = {};
   var ss = {getItem: function(k){ return store[k] || null; }, setItem: function(k, v){ store[k] = v; }, removeItem: function(k){ delete store[k]; }};
@@ -153,6 +155,7 @@ function boot(o){
   W.type = function(v){ inp.value = v; inp.listeners.input(); };
   W.enter = function(){ inp.listeners.keydown({key: 'Enter', preventDefault: function(){}}); };
   W.tick = function(){ var t = W.timers; W.timers = []; t.forEach(function(x){ x.f(); }); };
+  W.doc = doc;
   W.segs = segs; W.back = back; W.clr = clr; W.out = out; W.store = store; W.keepq = keepq; W.win = win;
   return W;
 }
@@ -795,3 +798,38 @@ def test_enter_goes_to_a_talk_href_of_a_list_row_with_nav_main_and_not_without()
       return r;
     """)
     assert got == {"main": "/issues/3/talk", "plain": {"nav": None, "sw": "목록"}}
+
+
+def test_chip_alone_is_a_filter_state_with_a_count_and_layers():
+    """「내 요청」 칩만 켜진 목록(이슈 #20525 판 2) — 글이 비어도 목록 밖 층이 선 채이고 칸 안에 수가 선다. 정지 행·「모두」 줄은 안 서고, 보내기 전
+    묶음은 글을 치면 숨고 지우면 돌아온다. 칩이 꺼진 목록은 종전 그대로다(층이 숨고 수가 없다)."""
+    got = _run(r"""
+      function go(asked){
+        var lay = row(9, true, '끝난 것', false, 'xtab'), w = boot({view: 'turn', search: asked ? '?asked=1' : '', rows: [row(1, true, '가나'), row(2, true, '다라'), lay], halts: [halt()]});
+        var box = {hidden: false}, seen = [];
+        w.root.boxes = [box];
+        if (asked) w.root.at['data-asked'] = '1';
+        function snap(){ seen.push([w.out.textContent, w.root.rows.map(function(x){ return !x.hidden; }), !box.hidden, !w.root.halts[0].hidden, !w.root.wmore.hidden, !w.root.fzero.hidden]); }
+        w.type('가'); snap(); w.type(''); snap();
+        return seen;
+      }
+      return {on: go(true), off: go(false)};
+    """)
+    assert got["on"] == [["이슈 1건", [True, False, False], False, False, False, False], ["이슈 2건", [True, True, True], True, False, False, False]]
+    assert got["off"] == [["이슈 1건", [True, False, False], False, False, False, False], ["", [True, True, False], True, True, True, False]]
+
+
+def test_chip_toggle_asks_once_with_the_text_and_goes_back_when_the_list_did_not_come():
+    """켜면 쉬는 시간을 건너뛰어 지금 글과 함께 한 번 받는다. 목록이 안 갈렸으면(못 받음) 주소와 링크를 되돌린다."""
+    got = _run(r"""
+      var w = boot({view: 'turn', rows: [row(1, true, '가나')]}), urls = [];
+      w.type('가');
+      w.doc.listeners['wd:fmenu']({detail: {key: 'asked', on: true}});
+      var r = {url: w.url, refreshed: w.refreshed, timers: w.timers.length, busy: w.root.at['aria-busy']};
+      await flush();
+      r.back = w.url; r.seg = w.segs[0].href; r.busyAfter = w.root.at['aria-busy'] || null;
+      w.doc.listeners['wd:fmenu']({detail: {key: 'other', on: true}}); r.other = w.refreshed;
+      return r;
+    """)
+    assert got == {"url": "/issues?asked=1&q=%EA%B0%80", "refreshed": 1, "timers": 0, "busy": "true", "back": "/issues?q=%EA%B0%80",
+                   "seg": "/issues?q=%EA%B0%80", "busyAfter": None, "other": 1}

@@ -3233,7 +3233,7 @@ def test_landing_puts_worktree_branches_first_with_counts_and_folds_the_rest(lan
     i_fold = body.index("다른 브랜치 <span data-fmore>2</span>")
     assert body.index('href="/code/edge/b02/changes"') < i_fold < body.index('href="/code/edge/b01/changes"')
     assert body.count('class="row" href="/code/edge/') == 8                  # 내 워크트리 1 + 5 + 접이 2(기준은 따로)
-    assert "브랜치·파일 이름 일부를 치면 저장소에서 바로 걸러진다" in body          # 등록이 하나면 「두 저장소」가 아니다
+    assert "브랜치·파일 이름 일부를 치면 저장소에서 바로 필터가 걸린다" in body          # 등록이 하나면 「두 저장소」가 아니다
 
 
 def _filled(body):

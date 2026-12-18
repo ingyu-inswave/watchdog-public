@@ -565,8 +565,13 @@ E.prototype.removeChild = function(c){ this.children.splice(this.children.indexO
 E.prototype.replaceWith = function(n){ var p = this.parentNode, i = p.children.indexOf(this); p.children[i] = n;
   n.parentNode = p; this.parentNode = null; };
 E.prototype.addEventListener = function(k, f){ (this.listeners[k] = this.listeners[k] || []).push(f); };
+E.prototype.removeAttribute = function(k){ delete this.attrs[k]; };
 Object.defineProperty(E.prototype, 'firstChild', {get: function(){ return this.children[0] || null; }});
 function walk(n, pred, out){ n.children.forEach(function(c){ if (pred(c)) out.push(c); walk(c, pred, out); }); return out; }
+// 속성 하나짜리 선택자(`[이름]`)만 안다 — 필터 칸을 찾는 `querySelector(All)`
+E.prototype.querySelectorAll = function(s){ var m = /^\[([a-z-]+)\]$/.exec(s), k = m && m[1];
+  return k ? walk(this, function(c){ return k in c.attrs; }, []) : []; };
+E.prototype.querySelector = function(s){ return this.querySelectorAll(s)[0] || null; };
 var body = new E('BODY'); body.attrs = {'data-fresh': 'issues', 'data-fresh-seq': '0', 'data-fresh-boot': 'b'};
 function rootEl(text){ var r = new E('DIV'); r.attrs['data-fresh-root'] = ''; r.textContent = text; return r; }
 var oldRoot = body.appendChild(rootEl('옛 목록'));
@@ -677,6 +682,52 @@ def test_forced_regrow_swaps_regardless_of_busy():
     """)
     assert o == {"plain": False, "plainKept": True, "bar": 1, "sheet": True, "sheetSwapped": True, "barAfter": 0,
                  "typed": True, "typedSwapped": True, "typedPlain": False, "typedPlainKept": True}
+
+
+def test_filter_box_never_blocks_regrow_and_survives_it():
+    """필터 칸(`[data-wd-fbar]`, 이슈 #20485 I1) — 거기에 친 글·초점은 바쁨이 아니고, 갈아 끼워도 칸은 그 자리의 같은 원소다(글·초점·캐럿을 안 잃는다). 서버가 센 전체 수(`data-wd-total-all`)만 새 칸에서 받는다. 한글 조합 중에는 미룬다(칸을 옮기면 조합이 끊긴다)."""
+    o = _grow("""
+        var F = window.wdFresh;
+        function bar(total){ var b = new E('DIV'); b.attrs['data-wd-fbar'] = '';
+          var i = new E('INPUT'); i.type = 'search'; i.attrs['data-wd-filter'] = ''; i.attrs['data-wd-total-all'] = String(total);
+          i.value = ''; i.defaultValue = ''; b.appendChild(i); return b; }
+        function inBar(el){ return {closest: function(s){ return s.indexOf('data-wd-fbar') >= 0 ? {} : null; }}; }
+        oldRoot.appendChild(bar(5));
+        var box = oldRoot.children[0], inp = box.children[0];
+        inp.tagName = 'INPUT'; inp.value = '머지'; inp.defaultValue = ''; inp.closest = inBar().closest;
+        G.inputs = [inp]; document.activeElement = inp;
+        globalThis.DOMParser = function(){ this.parseFromString = function(t){ return {querySelector: function(s){
+          var r = rootEl('새 목록'); r.appendChild(bar(9)); return r; }}; }; };
+        o.plain = await F.regrow('[data-fresh-root]');
+        var nr = cur(); o.swapped = nr !== oldRoot;
+        o.sameBox = nr.children[0] === box && nr.children.length === 1;
+        o.total = inp.attrs['data-wd-total-all'];
+        o.value = inp.value;
+        // 한글 조합 중에는 미룬다
+        (H.doc.compositionstart || []).forEach(function(f){ f({target: inp}); });
+        var mid = cur(); o.held = await F.regrow('[data-fresh-root]'); o.heldKept = cur() === mid;
+        (H.doc.compositionend || []).forEach(function(f){ f({target: inp}); });
+        o.after = await F.regrow('[data-fresh-root]'); o.afterSwapped = cur() !== mid;
+    """)
+    assert o == {"plain": True, "swapped": True, "sameBox": True, "total": "9", "value": "머지",
+                 "held": False, "heldKept": True, "after": True, "afterSwapped": True}
+
+
+def test_filter_box_focus_holds_the_whole_page_reload():
+    """일정 간트·진단과 할 일 — 필터 칸은 있지만 뿌리도 화면 받기도 없어 받기가 쪽 전체 다시 싣기다. 칸에 초점이 있으면 줄로 미루고,
+    초점이 떠나면 다시 싣는다(글은 주소 `q` 로 돌아온다). 화면이 받기(`wdFresh.refresh`)를 걸었으면 칸에 초점이 있어도 그 받기로 간다."""
+    o = _grow("""
+        oldRoot.parentNode.removeChild(oldRoot);
+        var inp = {tagName: 'INPUT', type: 'search', value: '머지', defaultValue: '',
+          closest: function(s){ return s.indexOf('data-wd-fbar') >= 0 ? {} : null; }};
+        G.inputs = [inp]; document.activeElement = inp;
+        window.wdFresh.check('push'); await tick(); await tick(); o.typing = [G.reloads, bars()];
+        window.wdFresh.refresh = function(){ o.own = (o.own || 0) + 1; };
+        window.wdFresh.check('push'); await tick(); await tick(); o.refresh = [G.reloads, o.own];
+        delete window.wdFresh.refresh; document.activeElement = null;
+        window.wdFresh.check('push', false, true); await tick(); await tick(); o.left = G.reloads;
+    """)
+    assert o == {"typing": [0, 1], "own": 1, "refresh": [0, 1], "left": 1}
 
 
 def test_pressed_bar_regrows_a_decision_page_opened_by_hash():
@@ -1038,7 +1089,7 @@ def test_flow_writes_carry_an_own_ticket():
     assert js.count("var t = ticket(id);") == 2                     # 행 동작 폼과 알림 되돌리기 — 쓰는 이슈 번호를 표에 적는다
     assert "F.mine(id ? [+id] : null)" in js
     assert "stay(key, t); else refreshList(false, true, t);" in js
-    assert "function refreshList(force, kept, t){" in js
+    assert "function refreshList(force, kept, t, q){" in js and "function pullList(force, kept, t, q){" in js
     assert "chase();\n      adopt(t, node);\n      return true;" in js
     assert ".catch(function(e){ lh.at = 0; adopt(t, null);" in js
 

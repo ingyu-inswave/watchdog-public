@@ -175,7 +175,7 @@ def render(token, iid, back, *, frag=False):
         conn = tracker.connect()
         try:
             row = tracker.get(conn, iid)
-            if row is None or row["kind"] == "idea":
+            if row is None or row["kind"] in tracker.HIDDEN_KINDS:
                 return out(404, '<p class="dgn-fail">없는 이슈다</p>')
             html = window(conn, row, token=token, back=_back(back), now=_dt.datetime.now(), live=_live(conn, iid))
         finally:

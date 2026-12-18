@@ -112,9 +112,9 @@ def test_made_view_no_repo_empty_state(world):
     assert "코드와 무관한 일을 모으는 자리" in h
     assert f'제안이 「저장소 없음」인 안 정함 이슈 1건 — <a href="{ui.addr("/issues/%d" % world["none"])}">#{world["none"]}</a>' in h
     assert "안 정함 3건 보기</a>" in h and 'data-scope-token="T"' in h
-    assert "이 거르기에 맞는 이슈가 없다" not in h
+    assert "이 필터에 맞는 이슈가 없다" not in h
     # 거르기가 걸리면 그 칸의 빈 상태가 아니라 거르기 0건 줄이다
-    assert "이 거르기에 맞는 이슈가 없다" in _made(state="hold")
+    assert "이 필터에 맞는 이슈가 없다" in _made(state="hold")
 
 
 def test_made_view_head_link_and_fragment(world):

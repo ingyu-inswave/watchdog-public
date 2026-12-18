@@ -129,7 +129,7 @@ html:has(#sessionchat[data-secwin]),body:has(#sessionchat[data-secwin]){overscro
 #sessionchat.talk[data-secwin]>.hd{display:none}
 /* 서랍의 「← 이슈」(조수 대화에서 떠나기)도 창에서는 안 선다 — 창 밑 화면이 그대로다. 닫기는 창 머리 × 다 */
 #sessionchat.talk[data-secwin] .tk-srow[data-act="sec-leave"]{display:none}
-/* iOS 길게 누르기 콜아웃 — 조수 단추·손잡이의 길게 누르기는 고르개 몫이다(Android 는 contextmenu 막기) */
+/* iOS 길게 누르기 콜아웃 — 하단 끝 단추의 길게 누르기는 자리 바꾸기(web/phoneslot.js)다(Android 는 contextmenu 막기) */
 .secbtn,.secwin .sechandle,.secwin .sechead{-webkit-touch-callout:none}
 
 /* 폰 저장소 고르개(판단 28·25) — 아래에서 뜨는 판, 막은 여기에만 */

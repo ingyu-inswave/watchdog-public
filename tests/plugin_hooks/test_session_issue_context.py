@@ -49,9 +49,33 @@ def test_mixed_or_unknown_state_keeps_the_usual_context():
     assert sic.build_context("aaaaaaaa — 붙은 이슈가 없다\n") == ""
 
 
+def test_chat_primary_line_gets_the_chat_context():
+    """일반 대화(이슈 #20544)는 `bin/issue-attach` 가 줄 끝에 단 `[대화]` 로 알아본다 — 이슈가 아니라 대화라고 말하고, 리포트·닫기를
+    시키지 않으며, 되돌리기 어려운 실행의 승인은 결정 카드라는 줄을 남긴다."""
+    ctx = sic.build_context("★ #9 [open] 배포 얘기 (launch) [대화]\n")
+    assert ctx.startswith(sic.CHAT_HEAD) and ctx.endswith(sic.CHAT_TAIL) and "#9" in ctx
+    assert "이슈가 아니라 대화" in ctx and "issue-ask" in ctx and "결정 카드" in ctx
+    assert sic.TAIL not in ctx and "--end <완료|절단|인계>" not in ctx
+    assert "합격선, 리포트, 닫기가 없다" in ctx and "issue-report" not in ctx and "issue-close" not in ctx
+
+
+def test_chat_context_needs_the_mark_on_the_primary_line_only():
+    """표식이 없으면(옛 콘솔·보통 이슈) 지금과 같고, 주 줄이 이슈면 곁들어 붙은 대화가 있어도 이슈 주입문이다. 제목이 표식을 흉내 내도
+    속지 않는다 — 표식은 줄 끝의 `(출처)` 바로 뒤다."""
+    for out in ("★ #9 [open] 배포 얘기 (launch)\n",
+                "★ #1 [doing] a (launch)\n  #9 [open] 대화 (attach) [대화]\n",
+                "★ #1 [doing] 제목 [대화] (launch)\n"):
+        ctx = sic.build_context(out)
+        assert ctx.startswith(sic.HEAD) and ctx.endswith(sic.TAIL), out
+    ctx = sic.build_context("  #1 [open] a (commit)\n★ #9 [open] 배포 얘기 (launch) [대화]\n")
+    assert ctx.startswith(sic.CHAT_HEAD)
+
+
 if __name__ == "__main__":
     test_tail_points_close_to_end_flag()
     test_build_context_carries_the_end_pointer()
     test_all_closed_issues_get_the_closed_context()
     test_mixed_or_unknown_state_keeps_the_usual_context()
+    test_chat_primary_line_gets_the_chat_context()
+    test_chat_context_needs_the_mark_on_the_primary_line_only()
     print("ok")

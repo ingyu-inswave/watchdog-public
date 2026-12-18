@@ -64,9 +64,10 @@ def _sig(x):
     return f' data-mpsig="{ui.esc(x.get("sig", ""))}"' if x.get("sig") is not None else ""
 
 
-def item_html(item, body=None):
+def item_html(item, body=None, find=""):
     """목록 행 하나. `body` 가 str 이면 몸통, None 이면 빈 자리(조각). 행 머리 단추 안에는 링크·단추·폼이 없고
-    몸통은 `template.mq-sheet` 안이라 렌더되지 않는다 — 판·시트가 복제해 싣는다."""
+    몸통은 `template.mq-sheet` 안이라 렌더되지 않는다 — 판·시트가 복제해 싣는다. `find` 는 필터 칸의 행 속성
+    (`ui.find_attrs`, 전부 보기만 — 이슈 #20485 판단 4)이다."""
     rid = int(item["id"])
     key = f"mq{rid}"
     title = item.get("title") or ""
@@ -74,7 +75,7 @@ def item_html(item, body=None):
     track = ""
     if item.get("kind") == "run" and item.get("band"):
         track = merge_band._track(item["band"], f"{word} 단계", "mp-track mq-track", tag="span")
-    l2 = f'큐 {rid} · {rl} · {tail}'
+    l2 = " · ".join(p for p in (f"큐 {rid}", rl, tail) if p)
     fold = item.get("tail_fold") or ""
     if fold and fold in l2:       # 폰 목록 행이 접는 토막(도는 행의 「 / 보통 …」) — 글은 그대로, 감싸기만
         a, _, b = l2.partition(fold)
@@ -82,7 +83,7 @@ def item_html(item, body=None):
     else:
         l2_html = ui.esc(l2)
     return (f'<div class="mq-item" id="{key}" tabindex="-1" data-kind="{ui.esc(item.get("kind", ""))}" '
-            f'data-mpkeep="{key}"{_sig(item)}>'
+            f'data-mpkeep="{key}"{_sig(item)}{find}>'
             f'<button type="button" class="mq-row{" two" if item.get("two") else ""}" '
             f'aria-label="{ui.esc(word)} {ui.esc(title)}">'
             + _ic(item.get("kind", ""))
@@ -155,20 +156,25 @@ def lanes_section(lanes, bodies=None, title="줄", doc=""):
             + '</section>')
 
 
+def list_html(items, bodies=None, find=None):
+    """목록 행 묶음 `div.mq-list` — `find` 는 행 → 필터 속성 글(전부 보기만, 이슈 #20485)을 내는 함수다."""
+    bodies = bodies or {}
+    return ('<div class="mq-list" data-rows>'
+            + "".join(halt_html(it) if it.get("lane") else
+                      item_html(it, bodies.get(f'mq{int(it["id"])}'), find(it) if find else "")
+                      for it in items)
+            + '</div>')
+
+
 def list_section(key, title, head, items, bodies=None, more_html="", sub_html=""):
     """목록 절 하나 — 행이 없으면 빈 글(절째 빠진다, 점검표 12). `bodies` 는 `{"mq<id>": html}`.
     `sub_html` 은 절 머리 바로 아래 한 줄(오늘 끝남의 정지 집계, 이슈 #20102).
     `lane` 이 있는 item 은 정지 행이다(`merge_rows.halt_items`)."""
     if not items:
         return ""
-    bodies = bodies or {}
     return (f'<section class="mq-sec" data-sec="{ui.esc(key)}">'
             f'<div class="mq-sec-h">{ui.esc(title)} <span class="n num">{ui.esc(head)}</span></div>'
-            + sub_html +
-            '<div class="mq-list" data-rows>'
-            + "".join(halt_html(it) if it.get("lane") else item_html(it, bodies.get(f'mq{int(it["id"])}'))
-                      for it in items)
-            + '</div>' + more_html + '</section>')
+            + sub_html + list_html(items, bodies) + more_html + '</section>')
 
 
 def check_top(stuck):

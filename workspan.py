@@ -62,7 +62,7 @@ def backfill_plan(conn):
             continue
         target, first_created = next(iter(ids.items()))
         origin = heads.get(target)
-        if origin is None or first_created is None or origin["kind"] == "idea" or tracker.is_hub(origin):
+        if origin is None or first_created is None or origin["kind"] in tracker.HIDDEN_KINDS or tracker.is_hub(origin):
             continue
         if not first_created < r["created"]:
             continue
@@ -234,10 +234,10 @@ def _requested(conn, root):
     key = (root["src_session"] or "")[:8]
     if not key:
         return False
-    hosts = conn.execute(
-        "SELECT i.tags, i.title FROM issue_session s JOIN issue_task i ON i.id=s.issue_id"
-        " WHERE s.bg_id<>'' AND substr(s.bg_id,1,8)=?", (key,))
-    return any(tracker.is_hub(h) for h in hosts)
+    # 번호만 모아 낱개로 읽는다 — 일반 대화는 허브인데 뷰 `issue_task` 가 가려서, 뷰로 조인하면 대화에서 청한 일이 빠진다
+    hosts = [r[0] for r in conn.execute(
+        "SELECT DISTINCT issue_id FROM issue_session WHERE bg_id<>'' AND substr(bg_id,1,8)=?", (key,))]
+    return any(tracker.is_hub(tracker.get(conn, i)) for i in hosts)
 
 
 def _load(conn, first, root):

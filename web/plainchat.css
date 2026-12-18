@@ -1,0 +1,186 @@
+/* 대화(`/talk`, 이슈 #20544) 화면 — `plainpage.render_page` 가 그 쪽에만 인라인으로 싣는다. 손잡이와 클래스는 `plainpage.py` 머리말이
+   정본이고, 색과 크기는 `web/shell.css` `:root` 토큰만 쓴다. 꼴은 시안 `specs/2026-12-18-plain-chat-20544-mockups/` 를 옮겼다.
+   - 두 칸과 한 칸은 창이 아니라 본문 폭(`#pc` 컨테이너) 880px 로 가른다(판단 44) — 데스크톱 레일과 탭 셸이 폭을 먹기 때문이다.
+   - 새 대화 칸은 DOM 하나다. 두 칸에서는 오른쪽 칸, 한 칸에서는 목록 밑 바닥 줄이고 머리와 안내와 세 줄을 감춘다.
+   - 판(`.pc-pan`)은 폰에서 셸 시트(`.sheet`, `#pc` 밖)에 들어가므로 판 안의 꼴은 `:is(#pc,.pc-pan)` 로 적는다. */
+
+/* ── 쪽 배치 — 문서는 굴리지 않고 목록만 굴린다. 본보기는 web/talk.css 의 대화 면 ── */
+html:has(#pc),body:has(#pc){height:100%;overflow:hidden;overscroll-behavior:none}
+body:has(#pc){--colcap:none;max-width:none;margin:0;display:flex;flex-direction:column;height:100vh;height:100dvh;background:var(--surface);
+  padding:0 0 calc(53px + env(safe-area-inset-bottom))}
+body.stage:has(#pc){padding:0 0 env(safe-area-inset-bottom)}
+body.nochrome:has(#pc){padding:0}
+body:has(#pc.kbd){padding-bottom:var(--pc-kb,0px)}                 /* 자판이 덮은 만큼 — 하단 탭 자리까지 글 칸이 쓴다 */
+@media (min-width:1180px){body:has(#pc):not(.nochrome){padding:0 0 0 var(--rail)}}
+/* 셸 머리는 폰에만 두고 목록 칸의 머리는 그 밖에만 둔다 — 같은 이름이 두 번 서지 않게 */
+body:has(#pc)>.top{display:none}
+@media (max-width:1179px) and (pointer:coarse){
+  body:has(#pc)>.top{display:flex;flex:none;margin:0;padding-top:4px;padding-bottom:4px;border-bottom:1px solid var(--border)}
+  body:has(#pc)>.top{padding-left:12px;padding-right:12px}            /* 이 쪽은 몸통 여백이 0 이다 — 머리와 탭 줄이 다른 화면과 같은 자리에서 시작하게 */
+  body:has(#pc)>.top+.chips{margin-left:0;margin-right:0}
+  body.stage:has(#pc)>.top{display:none}                              /* 단계 칸에서는 껍데기의 머리와 탭 줄, 범위 칩이 맡는다 — 다른 목록 화면과 같게 */
+  #pc .pc-lst>.pc-hd{display:none}
+}
+@media (max-width:1179px){body:has(#pc) :is(.fab,.fabtog,.fabscrim){display:none}}      /* 글 칸과 겹친다(판단 4) */
+
+#pc{--hit:32px;flex:1;min-height:0;min-width:0;width:100%;margin:0;container-type:inline-size;font-size:calc(14px * var(--uz, 1));line-height:1.45}
+.pc-pan{--hit:32px;font-size:calc(14px * var(--uz, 1));line-height:1.45}
+@media (pointer:coarse){#pc,.pc-pan{--hit:44px}}
+#pc.pc [hidden]{display:none}                                          /* 아래 `#pc .x{display:…}` 들을 이기게 한 겹 더 */
+#pc :is(h2,p){margin:0}
+:is(#pc,.pc-pan) b{font-weight:600}
+:is(#pc,.pc-pan) .c-mut{color:var(--muted)}
+#pc .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+:is(#pc,.pc-pan) .msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+:is(#pc,.pc-pan) :is(button,a):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#pc .btn{flex:none;min-height:0;height:var(--hit);padding:0 12px;border:1px solid var(--control-border);border-radius:8px;display:inline-flex;
+  align-items:center;justify-content:center;gap:4px;font-size:inherit;font-weight:400;white-space:nowrap;cursor:pointer}
+#pc .btn.ghost{background:var(--surface);color:var(--text)}
+#pc .btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+#pc .btn:disabled{background:var(--surface-2);border-color:var(--border);color:var(--muted);cursor:default}
+
+/* ── 칸 ── */
+#pc .pc-two{position:relative;height:100%;display:grid;grid-template:minmax(0,1fr) auto / minmax(0,1fr)}
+#pc :is(.pc-lst,.pc-face,.pc-talk){min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--surface);position:relative}
+#pc .pc-hd{flex:none;height:48px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px;border-bottom:1px solid var(--border)}
+#pc .pc-hd>h2{flex:1;min-width:0;font-size:calc(16px * var(--uz, 1));font-weight:600}
+#pc .pc-hd>.msr{color:var(--muted)}
+#pc .pc-add{flex:none;width:var(--hit);height:var(--hit);display:inline-grid;place-items:center;padding:0;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);cursor:pointer}
+#pc .pc-add[aria-pressed=true]{background:var(--sel-bg);border-color:var(--accent);color:var(--accent)}
+#pc [data-pc-filter]{flex:none;padding:8px 16px}
+#pc [data-pc-filter]:not(:has(>.fbox)){display:none}
+#pc .fbox{max-width:none;border-radius:8px;height:var(--hit)}
+#pc .fbox>input[type=search]{font-size:calc(14px * var(--uz, 1))}
+@media (pointer:coarse){#pc .fbox>input[type=search]{font-size:max(16px, calc(16px * var(--uz, 1)))}}      /* 16 밑이면 iOS 가 화면을 키운다 */
+#pc .pc-rows{flex:1;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;padding-bottom:16px;
+  scroll-padding:8px 0 16px}                                  /* 고른 행을 보이게 굴릴 때 칸 가장자리에 붙이지 않는다(판단 56) */
+
+/* ── 목록 ── */
+#pc .pc-gh{display:flex;align-items:center;gap:4px;min-height:32px;padding:0 16px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
+#pc .pc-gh.w{color:var(--warn)}
+#pc .pc-gh .cnt{min-width:20px;padding:0 4px;border-radius:999px;background:var(--warn-bg);line-height:calc(20px * var(--uz, 1));text-align:center}
+#pc .pc-gh .pc-lnk{margin-left:auto;font-weight:400}
+#pc .pc-rw{position:relative;overflow:hidden}
+#pc .pc-row{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:8px;align-items:center;height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));
+  padding:0 16px;border-bottom:1px solid var(--border);background:var(--surface);color:var(--text);text-decoration:none}
+#pc .pc-row:hover{background:var(--surface-2)}
+#pc .pc-row[aria-current=true]{background:var(--sel-bg)}
+#pc .pc-row[aria-current=true] .pc-u{color:var(--text)}                /* 고른 바탕 위에서는 흐린 글과 강조 글이 4.5:1 에 못 미친다 */
+#pc .pc-row[aria-current=true] .pc-u b{color:inherit}
+#pc .pc-ic{display:grid;place-items:center;color:var(--muted)}
+#pc .c-warn{color:var(--warn)}
+#pc .c-ok{color:var(--ok)}
+#pc .c-acc{color:var(--accent)}
+#pc .c-dan{color:var(--danger)}
+#pc .pc-dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+#pc .pc-mid{min-width:0}
+#pc .pc-t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:calc(20px * var(--uz, 1))}
+#pc .pc-row.hot .pc-t{font-weight:600}
+#pc .pc-pin .msr{margin-right:4px;font-size:calc(16px * var(--uz, 1));color:var(--muted);vertical-align:-3px}
+#pc .pc-u{display:flex;gap:8px;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));color:var(--muted)}
+#pc .pc-s{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pc .pc-tm{flex:none}
+#pc mark{padding:0 2px;border-radius:4px;background:var(--mark-bg);color:var(--text);font-weight:600}
+#pc .pc-more{display:flex;align-items:center;gap:8px;min-height:var(--hit);padding:0 16px;color:var(--muted);font-size:calc(12px * var(--uz, 1));text-decoration:none}
+#pc .pc-more:hover{background:var(--surface-2)}
+#pc .pc-more[aria-busy=true]{opacity:.6}
+#pc .pc-lnk{display:inline-flex;align-items:center;min-height:var(--hit);color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+#pc .pc-empty{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:24px 16px}
+#pc .pc-b{font-weight:600}
+#pc .fbox-zero:not([hidden]){display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:24px 16px 0}
+#pc .fbox-zero+.pc-empty{padding-top:8px}
+#pc .pc-note{flex:none;display:flex;align-items:flex-start;gap:8px;padding:8px 16px;background:var(--danger-bg)}
+#pc .pc-note>.msr{color:var(--danger)}
+#pc .pc-note .btn{margin-top:8px}
+
+/* ── 새 대화 칸. 여기 적은 것이 한 칸(목록 밑 바닥 줄)이고 두 칸은 아래 컨테이너 질의가 얹는다 ── */
+#pc .pc-face>:is(.pc-hd,.pc-flow),#pc .pc-kb{display:none}
+#pc .pc-ft{flex:none;display:flex;flex-direction:column;gap:8px;padding:8px 16px;border-top:1px solid var(--border);background:var(--surface)}
+#pc .pc-opts{display:flex;gap:8px}
+#pc :is(.pc-opt,.pc-tog){height:var(--hit);display:inline-flex;align-items:center;gap:8px;padding:0 8px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+#pc .pc-opt{flex:1;min-width:0}
+#pc .pc-opt .pc-v{flex:1}
+#pc .pc-opt>.msr,#pc .pc-fact>.msr{color:var(--muted)}
+#pc .pc-tog{flex:none;gap:4px;padding:0 12px;white-space:nowrap}
+#pc .pc-tog[aria-pressed=true]{background:var(--sel-bg);border-color:var(--accent);font-weight:600}
+#pc .pc-tog:not([aria-pressed=true]) .pc-ck{display:none}
+#pc .pc-tog .pc-ck{display:inline-flex}
+#pc .pc-v{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pc .pc-flow{flex:1;min-height:0;overflow-y:auto;flex-direction:column;gap:12px;padding:12px 16px 16px}
+#pc .pc-flow::before{content:"";flex:1}                                /* 글 칸 가까이 아래로 붙인다 — justify-content 는 넘칠 때 위를 자른다 */
+#pc .pc-how p+p{margin-top:4px}
+#pc .pc-how a{color:var(--accent)}
+#pc .pc-facts{border-top:1px solid var(--border)}
+#pc .pc-fact{width:100%;min-height:40px;display:grid;grid-template-columns:20px 56px minmax(0,1fr) 20px;column-gap:8px;align-items:center;padding:0 4px;border:0;
+  border-bottom:1px solid var(--border);background:none;color:var(--text);font:inherit;text-align:left}
+#pc button.pc-fact{cursor:pointer}
+#pc button.pc-fact:hover,#pc .pc-opt:hover,#pc .pc-tog:hover{background:var(--surface-2)}
+#pc .pc-fact :is(.pc-k,.c-mut){font-size:calc(12px * var(--uz, 1))}
+#pc .pc-k{color:var(--muted)}
+#pc .pc-frow{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)}
+#pc .pc-frow .pc-fact{flex:1;min-width:0;border-bottom:0}
+#pc .pc-msg{color:var(--danger);overflow-wrap:anywhere}
+#pc .pc-files{display:flex;flex-wrap:wrap;gap:8px}
+#pc .pc-fl{max-width:100%;height:calc(var(--hit) + 2px);display:inline-flex;align-items:center;gap:4px;padding:0 0 0 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+#pc .pc-fl>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pc .pc-fl>button{flex:none;width:var(--hit);height:100%;display:inline-grid;place-items:center;padding:0;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+#pc .pc-cmp{display:flex;align-items:flex-end;gap:8px;margin:0}
+#pc .pc-cmp textarea{flex:1;width:auto;min-width:0;height:var(--hit);min-height:var(--hit);max-height:160px;margin:0;padding:4px 12px;resize:none;
+  border:1px solid var(--control-border);border-radius:8px;background:var(--surface-2);color:var(--text);font:inherit;line-height:calc(22px * var(--uz, 1))}
+#pc .pc-cmp textarea:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#pc .pc-cmp textarea::placeholder{color:var(--muted);opacity:1}
+#pc .pc-file{position:relative}
+#pc .pc-file:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
+#pc .pc-kb{font-size:calc(12px * var(--uz, 1));color:var(--muted);flex-wrap:wrap;gap:4px;align-items:center}
+#pc.busy .pc-file{opacity:.6;pointer-events:none}
+@media (pointer:coarse){
+  #pc .pc-ft{padding:8px}
+  #pc .pc-cmp textarea{padding:8px 16px;border-radius:24px;font-size:max(16px, calc(16px * var(--uz, 1)));line-height:calc(26px * var(--uz, 1))}
+}
+/* 폰 — 파일과 보내기는 둥근 아이콘 단추다. 이름은 `aria-label` 과 글자가 그대로 준다 */
+@media (max-width:1179px) and (pointer:coarse){
+  #pc .pc-cmp .btn{width:44px;min-width:44px;padding:0;border-radius:50%}
+  #pc .pc-cmp .btn>span:not(.msr){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #pc .pc-cmp .pc-file{order:-1}
+}
+
+/* ── 대화 칸 ── */
+#pc .pc-talk>iframe{flex:1;min-height:0;width:100%;border:0;background:var(--surface)}
+#pc .pc-back{flex:none;align-self:stretch;display:flex;align-items:center;gap:4px;height:max(40px, var(--hit));padding:0 12px 0 8px;border:0;border-bottom:1px solid var(--border);
+  background:var(--surface);color:var(--accent);font:inherit;cursor:pointer}
+#pc.sel .pc-lst{display:none}                                          /* 한 칸에서 대화를 고르면 대화만 선다 */
+#pc.sel .pc-talk{grid-row:1 / -1}
+
+@container (min-width:880px){
+  #pc .pc-two{grid-template:minmax(0,1fr) / clamp(360px,40%,460px) minmax(0,1fr)}
+  #pc .pc-lst,#pc.sel .pc-lst{display:flex;border-right:1px solid var(--border)}
+  #pc.sel .pc-talk{grid-row:auto}
+  #pc :is(.pc-opts,.pc-back){display:none}
+  #pc .pc-face>:is(.pc-hd,.pc-flow){display:flex}
+}
+@container (min-width:880px){@media (pointer:fine){#pc .pc-kb{display:flex}}}
+
+/* ── 폴더 판과 모델 판 ── */
+.pc-pan.pc-pop{position:absolute;z-index:20;max-height:min(480px,70%);overflow-y:auto;padding:8px 0;border:1px solid var(--border);border-radius:12px;
+  background:var(--surface);box-shadow:var(--pop-shadow)}
+.pc-pan .pc-sh{padding:4px 16px 8px}
+.pc-pan .pc-sh b{display:block}
+.pc-pan .c-mut{font-size:calc(12px * var(--uz, 1))}
+.pc-pan .pc-mi{width:100%;min-height:var(--hit);display:flex;align-items:center;gap:12px;padding:4px 16px;border:0;background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.pc-pan .pc-mi:hover{background:var(--surface-2)}
+.pc-pan .pc-mi:disabled{color:var(--muted);cursor:default}
+.pc-pan .pc-mi>.msr{color:var(--muted)}
+.pc-pan .pc-mi .pc-ck{flex:none;width:20px;display:inline-flex;color:var(--accent)}
+.pc-pan .pc-mi:not([aria-checked=true]) .pc-ck .msr{visibility:hidden}
+.pc-pan .pc-mi[aria-checked=true] .pc-l{font-weight:600}
+.pc-pan .pc-mi .pc-l{flex:1;min-width:0;overflow-wrap:anywhere}
+.pc-pan .pc-mi .c-mut{font-weight:400}
+.pc-pan .pc-mis+.pc-mi{margin-top:8px;border-top:1px solid var(--border);min-height:calc(var(--hit) + 8px)}
+/* 계정 여유가 없을 때 글 칸 위 한 줄(판단 24) */
+#pc .pc-room{display:flex;align-items:center;gap:8px;margin:0;font-size:calc(12px * var(--uz, 1));color:var(--warn)}
+#pc .pc-room[hidden]{display:none}
+#pc .pc-room .msr{flex:none;font-size:calc(16px * var(--uz, 1))}
+#pc .pc-room b{font-weight:600;color:var(--text)}
+#pc .pc-sm{font-size:calc(12px * var(--uz, 1))}

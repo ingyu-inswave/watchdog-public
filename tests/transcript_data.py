@@ -105,6 +105,25 @@ def peer_turn(text, pid, ti=1, ts=T(0), origin=None):
                      meta=True, origin=origin or {"from": "unknown", "verifiedPeerPid": 1})
 
 
+def note_turn(pid, ts=T(0)):
+    """백그라운드 작업 끝 알림이 연 턴의 첫 행 — 세션이 이 글에 답한다."""
+    return turn_user("<task-notification>\n<task-id>a6cd</task-id>\n<status>completed</status>\n</task-notification>", pid,
+                     kind="task-notification", ts=ts, origin={"producer": "session-task"})
+
+
+def recorded_note(pid, ts=T(0)):
+    """기록에만 남는 알림 두 행(실측 2.1.352, 이슈 #20544) — subagent 의 보고를 이미 글로 받은 세션에 CLI 가 턴 끝 줄 뒤에 적는다. 턴을
+    열지 않고 답도 없다. 여는 알림(`note_turn`)과 다른 것은 `queueTranscriptOnly` 다."""
+    mark = {"rowSource": "recorded", "queueSkipAttachments": True, "queueTranscriptOnly": True}
+    rem = {"type": "user", "timestamp": ts, "uuid": f"r-{pid}", "promptId": pid, "isMeta": True, "turnCompanion": True, **mark,
+           "message": {"role": "user", "content": "<system-reminder>\n<tools-used-before-summary>SubagentHandback</tools-used-before-summary>\n"
+                                                  "</system-reminder>"}}
+    note = {**note_turn(pid, ts), **mark}
+    for k in ("turnPromptId", "turnPosition"):
+        note.pop(k)
+    return [rem, note]
+
+
 def subagent(root, sid, aid, rows, *, desc="d", finished=None):
     """`<root>/<sid>/subagents/agent-<aid>.jsonl`(행마다 `isSidechain`)과 `.meta.json` 을 쓴다 → jsonl 경로."""
     d = os.path.join(str(root), sid, "subagents")

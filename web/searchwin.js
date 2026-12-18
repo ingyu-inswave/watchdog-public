@@ -142,7 +142,8 @@
 
   /* ── 연 것 기록(계획 결정 8) — 열기 직전 sendBeacon(FormData, 토큰 칸 — decide.js 의 꼴) ── */
   function beacon(row, q, rank, sid, act){
-    if (!row || !row.key || row._rq || row._more || row._act || row._run || row._goall || row._skip) return;
+    if (!row || !row.key || row._rq || row._more || row._act || row._run || row._goall || row._gotab || row._skip) return;
+    if (S.isSeeAll(row)) return;                           /* 「설정 n건 모두 보기」 — 더 보기 줄이라 최근 연 것에 남기지 않는다(#20485) */
     var f = new FormData();
     f.append('token', token());
     [['key', row.key], ['kind', row.kind], ['title', row.title], ['href', row.href || ''], ['q', q],
@@ -182,7 +183,7 @@
         '<button class="sw-tbtn sw-clr" type="button" data-act="clear" hidden>지우기</button>' +
         '<button class="sw-ib sw-cls" type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" data-act="close">' + icon('close') + '</button></div>' +
       '<div class="sw-bar"><div class="sw-tabs" role="tablist" aria-label="찾을 종류 (Tab 으로 바꾼다)"></div>' +
-        '<button class="sw-tbtn sw-ico sw-flt" type="button" data-act="filters" aria-pressed="false" aria-label="거르기" data-kbd="Alt G" data-tip="거르기 — 종류·저장소" title="거르기 — 종류·저장소"><span class="sw-fli">' + icon('filter_list') + '</span><b class="sw-fb" aria-hidden="true" hidden></b></button>' +
+        '<button class="sw-tbtn sw-ico sw-flt" type="button" data-act="filters" aria-pressed="false" aria-label="필터" data-kbd="Alt G" data-tip="필터 — 종류·저장소" title="필터 — 종류·저장소"><span class="sw-fli">' + icon('filter_list') + '</span><b class="sw-fb" aria-hidden="true" hidden></b></button>' +
         '<span class="sw-pathbox">' + icon('folder_open') + '<input class="sw-path" type="search" data-act="path" aria-label="경로" title="' + PATH_TITLE + '" placeholder="경로 — devicerelay, *.java" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200"></span>' +
         '<label class="sw-opt" title="스냅샷 사본까지 찾는다 (Alt+N · 창이 열린 채 Shift 두 번)"><input type="checkbox" data-act="inc"> 사본까지</label>' +
         '<button class="sw-tbtn sw-ico sw-pvb" type="button" data-act="prev" aria-pressed="true" aria-label="미리보기" data-kbd="Alt P" data-tip="미리보기 — 켜기·끄기" title="미리보기 — 켜기·끄기"><span class="sw-pvi"></span></button></div>' +
@@ -190,9 +191,11 @@
       '<div class="sw-main"><div class="sw-list" role="listbox" id="' + id + '-list" aria-label="찾은 것"></div>' +
         '<div class="sw-prev" aria-live="off"></div></div>' +
       '<div class="sw-toast" role="status" hidden></div><div class="sw-live" aria-live="polite"></div>' +
-      '<div class="sw-foot"><span class="sw-keys"></span><button class="sw-lnk sw-pagebtn" type="button" data-act="page">페이지로 펼치기</button><span class="sw-fresh"></span></div>';
+      '<div class="sw-foot"><span class="sw-keys"></span><button class="sw-lnk sw-pagebtn" type="button" data-act="page">페이지로 펼치기</button>' +
+        /* 새 대화로 보내기(이슈 #20544 판단 47) — 친 글이 있을 때만 선다. 누르면 /talk 의 새 대화 칸 글 칸에 글이 채워질 뿐 보내지 않는다 */
+        '<button class="sw-lnk sw-talkbtn" type="button" data-act="talk-new" hidden>' + icon('add_comment') + '새 대화로 보내기</button><span class="sw-fresh"></span></div>';
     this.inp = r.querySelector('.sw-q'); this.list = r.querySelector('.sw-list'); this.pv = r.querySelector('.sw-prev');
-    this.inp.addEventListener('input', function(){ me.st.q = me.inp.value; me.st.noAlt = false; me.st.moved = false; me.st.hi = -1; me.kick(); });
+    this.inp.addEventListener('input', function(){ me.st.q = me.inp.value; var tb = r.querySelector('.sw-talkbtn'); if (tb) tb.hidden = !me.st.q.trim(); me.st.noAlt = false; me.st.moved = false; me.st.hi = -1; me.kick(); });
     this.pathIn = r.querySelector('.sw-path');
     this.pathIn.value = this.st.path;
     this.pathIn.addEventListener('input', function(){ me.st.path = me.pathIn.value; me.keepPath(); me.kick(); });
@@ -273,6 +276,7 @@
       else if (k === 'path-fix') this.pathFocus();
       else if (k === 'path-clear') this.setPath('');
       else if (k === 'page') this.toPage();
+      else if (k === 'talk-new') this.toTalk();
       else if (k === 'retry') this.kick();
       else if (k === 'zero-skip'){ if (this.zeroHref) this.leave(this.zeroHref, e.shiftKey || e.ctrlKey || e.metaKey); }
       else if (k === 'rq'){ this.inp.value = a.getAttribute('data-q'); this.st.q = this.inp.value; this.kick(); this.inp.focus(); }
@@ -560,7 +564,7 @@
   };
   P.filtersHTML = function(){
     var tab = this.effTab(), f = this.filtNow(), rows = filtRows(tab, this.docNote());
-    if (!rows) return '<span class="sw-meta">' + (tab === 'body' ? '본문은 검색 칸 오른쪽 손잡이로 좁힌다 — 대소문자 Alt+C · 낱말 Alt+W · 정규식 Alt+X' : '이 종류는 거를 칸이 없다') + '</span>';
+    if (!rows) return '<span class="sw-meta">' + (tab === 'body' ? '본문은 검색 칸 오른쪽 손잡이로 좁힌다 — 대소문자 Alt+C · 낱말 Alt+W · 정규식 Alt+X' : '이 종류는 필터 칸이 없다') + '</span>';
     return rows.map(function(x){ return '<label><input type="checkbox" data-f="' + x[0] + '"' + (f[x[0]] === false ? '' : ' checked') + '> ' + esc(x[1]) + '</label>'; }).join('');
   };
 
@@ -578,7 +582,8 @@
     if (k === 'method'){ var stem = String(r.loc || '').split('/').pop().replace(/\.[^.]+$/, ''); if (stem) bits.push(stem); }
     var repo = repoOf(key) || (r.places && r.places.length ? 'edge' : '');
     if (repo) bits.push(repo);
-    if (r._rq || r._goall) return '';
+    if (r._rq || r._goall || r._gotab) return '';
+    if (r.src) return esc(r.loc || '');                     /* 화면 목록 행 — 보조 글이 화면 이름으로 시작한다(#20485 판단 33) */
     if (r._act) return esc(bits.concat(r.tail ? [r.tail] : []).join(' · '));   /* 「이 행」·「이 화면」 동작의 키 글자(옛 팔레트 오른쪽 kbd) */
     if (r._recent) return esc(bits.concat(r.href && k !== 'file' && S.classOf(k) !== 'name' ? [] : [tail3(String(r.key || '').replace(/^[a-z]:[^:]*:/, ''))]).filter(Boolean).join(' · '));
     if (k === 'act'){
@@ -676,9 +681,13 @@
      상자다. 「더 있다」 는 여기서 그리지 않는다 — 묶음 머리 숫자의 「+」 다 */
   P.errHTML = function(c, info){
     var sp = S.splitErr(info.error), h = '';
-    sp.warn.forEach(function(w){ h += '<div class="sw-warnline">' + icon('warning_amber') + '<span>' + esc(w) + '</span></div>'; });
+    sp.warn.forEach(function(w){
+      /* 화면 목록을 다시 짓는 중(#20485 판단 40)은 걱정할 일이 아니라 안내 줄이다. 못 지은 것은 아래 경고 줄(판단 51) */
+      if (/^색인을 다시 짓는 중/.test(w)){ h += '<div class="sw-note">' + icon('progress_activity') + '<span>' + esc(w) + '</span></div>'; return; }
+      h += '<div class="sw-warnline">' + icon('warning_amber') + '<span>' + esc(w) + '</span></div>';
+    });
     if (!sp.fail.length) return h;
-    if (c === 'doc') return h + '<div class="sw-err" role="alert">' + icon('report_problem') + '<span>' + esc(sp.fail.join(' · ')) +
+    if (c === 'doc' || c === 'list') return h + '<div class="sw-err" role="alert">' + icon('report_problem') + '<span>' + esc(sp.fail.join(' · ')) +
       ' — 위 결과는 그대로다. <button class="sw-lnk" type="button" data-act="retry" data-keep-label="next">' + nextIc('retry') + '다시 찾기</button></span></div>';
     var alt = c === 'talk' || c === 'session' ? ['body', '본문에서 찾기'] : c === 'name' ? ['body', '본문에서 찾기'] : ['name', '코드 이름에서 찾기'];
     return h + '<div class="sw-err" role="alert">' + icon('report_problem') + '<span>' + esc(sp.fail.join(' · ')) + ' — 위 결과는 그대로다. ' +
@@ -845,7 +854,7 @@
     pbox.classList.toggle('sw-filled', !!path);
     if (this.pathIn.value !== st.path && document.activeElement !== this.pathIn) this.pathIn.value = st.path;
     chip.hidden = !phone || !path;
-    if (!chip.hidden){ chip.innerHTML = icon('folder_open') + '<span>' + esc(path) + '</span>'; chip.setAttribute('aria-label', '경로 ' + path + ' — 누르면 거르기'); }
+    if (!chip.hidden){ chip.innerHTML = icon('folder_open') + '<span>' + esc(path) + '</span>'; chip.setAttribute('aria-label', '경로 ' + path + ' — 누르면 필터'); }
     r.querySelector('.sw-pathhelp').hidden = !this.pathFocused || phone;
     r.classList.toggle('sw-filtered', !!this.dropKeys(tab).length || (isBody && this.boOn()));
     /* 글자가 빠진 「거르기」 단추 — 지금 걸린 거르기 수를 모서리 표지로 보인다(끈 종류·저장소 수 + 본문 손잡이가 켜졌으면 하나) */
@@ -872,7 +881,7 @@
     } else if (note && note.kind === 'typo'){
       notes += '<div class="sw-note">' + icon('keyboard') + '<span>「' + esc(note.from) + '」 와 똑같은 이름은 없다. 한두 글자 다른 이름이다</span></div>';
     }
-    ['jump', 'name'].forEach(function(c){ var x = v.contrib[c]; if (x && x.error) notes += me.errHTML(c, x); });
+    ['jump', 'name', 'list'].forEach(function(c){ var x = v.contrib[c]; if (x && x.error) notes += me.errHTML(c, x); });
     /* 문서 조각의 안내(#2203 판단 기록 결정 32) — 문서 탭과 전체 탭의 안내 줄에 한 번. 「싣는 중」 은 경고 줄, 못 읽음은 빨간 상자와
        「다시 찾기」. 전체 탭은 본문 묶음이 같은 색인 글(아직 없음·못 읽음)을 이미 말하면 그 글은 빼고 적는다 */
     var dc = v.contrib.doc;
@@ -895,7 +904,11 @@
     r.querySelector('.sw-notes').innerHTML = notes;
 
     var html = '', flat = [], q = st.q.trim(), anyStale = false, i = 0;
-    function add(row, band){ flat.push(row); html += me.rowHTML(row, i++, band); if (row.stale) anyStale = true; }
+    /* 원천 머리(#20485 판단 34)는 고를 수 없는 줄이라 `flat` 에 넣지 않는다 — ↑↓ 가 건너뛴다 */
+    function add(row, band){
+      if (row._head){ html += '<div class="sw-grp" role="presentation">' + esc(row.title) + '</div>'; return; }
+      flat.push(row); html += me.rowHTML(row, i++, band); if (row.stale) anyStale = true;
+    }
     function more(band, n, label){ flat.push({_more: band, title: (label ? label + ' ' : '') + n + '개 더 펼치기'}); html += me.moreHTML(n, label, i++); }
     var lay = null;
     if (tab === 'page'){
@@ -1016,7 +1029,7 @@
     if (this.done && q && !this.announced && lay){
       this.announced = true;
       var nb = lay.body.length + (lay.more.body || 0), nt = lay.talk.length + (lay.more.talk || 0);
-      r.querySelector('.sw-live').textContent = flat.length ? '찾았다 — 위 ' + (lay.top.length + (lay.more.top || 0)) + '개' + (nb ? ', 본문 ' + nb + '개' : '') + (nt ? ', 대화 ' + nt + '개' : '') : '맞는 것이 없다';
+      r.querySelector('.sw-live').textContent = flat.length ? '찾았다 — 위 ' + (lay.top.filter(function(x){ return !x._head && !x._gotab; }).length + (lay.more.top || 0)) + '개' + (nb ? ', 본문 ' + nb + '개' : '') + (nt ? ', 대화 ' + nt + '개' : '') : '맞는 것이 없다';
     }
     if (showPrev) this.preview();
   };
@@ -1041,7 +1054,29 @@
     if (this.showPrev) this.preview();
   };
   /* 바닥 줄(결정 47) — 고른 행의 Enter 가 여는 곳 */
+  /* 새 대화로 보내기(판단 47) — 글은 주소가 아니라 `sessionStorage` 로 건넨다(접근 기록에 안 남는다). /talk 가 받아 새 대화 칸에 채우고 초점을 준다
+     (web/plainchat.js `arrive`). 이미 /talk 에 있으면 `#new` 가 hashchange 로 같은 길을 탄다 */
+  P.toTalk = function(){
+    var q = this.inp.value.trim();
+    if (!q) return;
+    try { sessionStorage.setItem('wd.talk.prefill', JSON.stringify({ t: Date.now(), q: q })); } catch (_) { return; }
+    /* 폰에서 창이 밀어 둔 이력 칸(`sw`)은 닫을 때 `history.back()` 이 걷는데, 폰 단계 껍데기에서는 그 되돌림이 방금 낸 이동을 덮어 이슈 화면으로
+       돌아간다 — 칸을 걷지 않고 비운 뒤 그 칸 자리에서 옮긴다(`location.replace`). 새 칸을 더 쌓으면 /talk 에서 뒤로 갈 때 같은 화면이 두 번 서고
+       (뒤로 두 번). 폰 단계 껍데기의 칸 문서(틀 속)는 껍데기가 이동을 제 이력으로 받아 칸을 비우기만 하고 종전 길로 간다(replace 하면 껍데기가
+       같은 화면을 한 칸 더 쌓는다 — 실측) */
+    var had = false;
+    try { had = !!(history.state && history.state.sw); if (had) history.replaceState(null, '', location.href); } catch (_) {}
+    if (had && window.parent === window){
+      if (this.mode === 'win') this.close(false);
+      var to = app('/talk#new');
+      location.replace(window.__off ? window.__off(to) : to);
+      return;
+    }
+    this.leave('/talk#new', false);
+  };
   P.foot = function(){
+    var tb = this.root.querySelector('.sw-talkbtn');
+    if (tb) tb.hidden = !this.st.q.trim();
     var fr = this.flat.length ? this.flat[this.st.sel] : null, keys = '';
     /* 띠 줄을 고르면 화면 안 자리로 간다는 것을(판단 17, 2.4 M6) */
     if (fr && fr._pf != null){
@@ -1148,8 +1183,7 @@
   };
   P.leave = function(href, newtab){
     if (newtab){ window.open(app(href), '_blank', 'noopener'); return; }
-    if (this.mode === 'win') this.close(false);
-    go(app(href));
+    this.close(false, function(){ go(app(href)); });
   };
   /* 자리 목록(B21, 9절 글귀) — 자리 이름은 강조색 밑줄 링크 + 그 자리의 줄 번호, 종류, 같은 커밋 이름, 날짜 */
   function placesHTML(r){
@@ -1222,7 +1256,7 @@
     if (!target && this.pvKey === id && this.pvGen === this.gen) return;
     if (!target){ this.pvKey = id; this.pvGen = this.gen; }
     box.innerHTML = this.headHTML(r, forSheet) + '<div class="sw-pvbody"></div>';
-    if (!r || !r.key || r._rq || r._more || r._act || r._run || r._goall || r._skip || isPf(r)) return;
+    if (!r || !r.key || r._rq || r._more || r._act || r._run || r._goall || r._gotab || r._skip || isPf(r)) return;
     if (this.pvctl) this.pvctl.abort();
     var ctl = this.pvctl = new AbortController();
     var pq = {key: r.key || '', kind: r.kind || '', href: r.href || '', line: r.line || '', q: this.st.q.trim()};
@@ -1320,12 +1354,12 @@
     if (r._skip === 'head'){ S.expand(this.v, 'skip'); st.moved = true; this.render(); return; }
     if (r._rq){ this.inp.value = r.title; st.q = r.title; this.kick(); return; }
     if (r._goall){ this.setTab('all'); return; }
+    if (r._gotab){ this.setTab(r._gotab); return; }
     var d = S.dest(r), q = st.q.trim();
     if (q){ recentQ = [q].concat(recentQ.filter(function(x){ return x !== q; })).slice(0, 50); }
     if (talk){
       beacon(r, q, st.sel, this.sid, 'open');
-      if (this.mode === 'win') this.close(false);
-      go(app(talk));
+      this.close(false, function(){ go(app(talk)); });
       return;
     }
     if (how === 'copy'){
@@ -1337,17 +1371,15 @@
     }
     if (r._act){
       var el = r._act;
-      this.close(true);
-      if (window._palette && window._palette.run) window._palette.run(el);
+      this.close(true, function(){ if (window._palette && window._palette.run) window._palette.run(el); });
       return;
     }
-    if (r._run){ this.close(false); r._run(); return; }
+    if (r._run){ this.close(false, function(){ r._run(); }); return; }
     var href = how === 'alt' && d.alt ? d.alt.href : d.href;
     if (!href) return;
     beacon(r, q, st.sel, this.sid, how === 'newtab' || d.newtab ? 'newtab' : 'open');
     if (how === 'newtab' || d.newtab){ window.open(app(href), '_blank', 'noopener'); return; }
-    if (this.mode === 'win') this.close(false);
-    go(app(href));
+    this.close(false, function(){ go(app(href)); });
   };
   P.toPage = function(){
     var p = {q: this.st.q, tab: this.st.tab === 'page' ? 'all' : this.st.tab};
@@ -1507,7 +1539,7 @@
   /* 폰 거르기 시트 — 맨 위가 경로 칸이다(이슈 #1720 D5). `focusPath` 면 그 칸에 커서(머리 칩·Alt+K·「경로 고치기」) */
   P.filterSheet = function(focusPath){
     var me = this, s = sheetEl();
-    s.innerHTML = '<div class="sw-grab"></div><h4>거르기 — ' + esc(tabWord(this.effTab())) + '</h4>' +
+    s.innerHTML = '<div class="sw-grab"></div><h4>필터 — ' + esc(tabWord(this.effTab())) + '</h4>' +
       '<label class="sw-spathl">' + icon('folder_open') + '<span>경로</span></label>' +
       '<input class="sw-spath" type="search" aria-label="경로" placeholder="경로 — devicerelay, *.java" enterkeyhint="search" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="200">' +
       '<p class="sw-meta">' + esc(PATH_SHEET_HELP) + '</p>' +
@@ -1615,18 +1647,35 @@
     sw.inp.focus(); sw.inp.select();
     loadL0();
   }
-  function close(restore, fromPop){
-    if (!isOpen()) return;
+  /* `then` 은 닫은 뒤 할 일(고른 결과로 가기·화면 동작 누르기)이다. 폰은 연 때 쌓은 칸을 걷는 뒤로 가기가 늦게 끝나므로 그 popstate 뒤에
+     한다 — 기다리지 않고 가면 폰 단계 껍데기(web/stage.js `coveredBack`)가 새 단계에 덮인 화면의 그 되감기를 사람의 뒤로로 읽어 방금 연
+     화면을 걷는다(이슈 #20485). popstate 안에서 바로 하지 않고 다음 틱에 하는 까닭은 web/fab.js 의 `after` 와 같다(굴림 되살리기). 칸이
+     없으면(데스크톱) 그 자리에서 한다 */
+  function close(restore, fromPop, then){
+    if (!isOpen()){ if (then) then(); return; }
     layer.hidden = true;
     document.documentElement.classList.remove('sw-open');
     closeSheet();
     if (cur.ctl) cur.ctl.abort();
     if (cur.pvctl) cur.pvctl.abort();
     cur.inp.blur();
-    if (!fromPop && history.state && history.state.sw){ try { history.back(); } catch (_) {} }
+    var own = !fromPop && history.state && history.state.sw;
+    if (own && then) afterPop(then);
+    if (own){ try { history.back(); } catch (_) {} }
     if (restore && back && document.contains(back) && back.focus) back.focus({preventScroll: true});
+    if (!own && then) then();
   }
-  SW.prototype.close = function(restore){ if (this.mode === 'win') close(restore); };
+  /* 다음 popstate 뒤에 한 번 — 안 오면(기록을 못 걷었다) 1초 뒤에 그래도 한다 */
+  function afterPop(fn){
+    var t = setTimeout(run, 1000);
+    function run(){ clearTimeout(t); window.removeEventListener('popstate', pop); fn(); }
+    function pop(){ window.removeEventListener('popstate', pop); clearTimeout(t); t = setTimeout(run, 0); }
+    window.addEventListener('popstate', pop);
+  }
+  SW.prototype.close = function(restore, then){
+    if (this.mode === 'win') close(restore, false, then);
+    else if (then) then();
+  };
   /* 폰 뒤로 가기(결정 44) — 시트가 열려 있으면 시트를, 아니면 층을 닫는다 */
   window.addEventListener('popstate', function(){
     if (!isOpen()) return;

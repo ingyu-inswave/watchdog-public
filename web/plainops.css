@@ -1,0 +1,136 @@
+/* 대화(`/talk`, 이슈 #20544) 한 건에 하는 일의 꼴 — 이름 칸(web/plainops.js `edit`)과 목록 옆 칸 머리의 새 창 단추, 목록 행의 메뉴·밀기(web/plainrow.js). 이슈 없는 대화의 면과 목록 화면만
+   싣는다(보통 이슈의 대화 면은 안 싣는다). 값은 `web/shell.css` `:root` 토큰만 쓴다 */
+.po-rn{display:flex;align-items:center;gap:8px;margin:0;min-width:0;width:100%}
+.po-rn>input{flex:1 1 auto;min-width:0;width:auto;box-sizing:border-box;height:max(32px, var(--tap));margin:0;padding:0 8px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:calc(16px * var(--uz, 1))}
+.po-rn>input:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.po-rn>.btn{flex:none;margin:0}
+/* 머리 제목 자리 — 글이 글 칸으로 바뀐다. 제목 칸의 글(첫 글자 마디)은 크기 0 으로 감춘다 */
+#sessionchat.talk>.hd .tk-title.po-on{font-size:0;text-overflow:clip}
+/* 폰 — 머리 줄 바로 아래 한 줄. 좁으면 단추가 다음 줄로 내려간다 */
+.po-bar{display:none;flex:none;padding:8px 16px;border-bottom:1px solid var(--border);background:var(--surface)}
+.po-bar.po-on{display:block}
+.po-bar .po-rn{flex-wrap:wrap;justify-content:flex-end}
+.po-bar .po-rn>input{flex:1 0 100%;height:44px}
+.po-bar .po-rn>.btn{min-height:44px}
+/* 답을 마친 뒤에야 되는 「보관」 — 줄째 흐리다 */
+#sessionchat.talk .tk-mi[data-pc-op][aria-disabled=true]{color:var(--muted)}
+/* 목록 옆 칸(문서 폭 600px 안팎)도 머리에 「새 창으로 열기」를 세운다 — 좁은 창 규칙(`web/talk.css`)이 감추는 것을 되돌린다. 제목이 더 좁아지면 머리
+   접기(`tkf1`)가 먼저 감춘다 */
+html.iw-doc #sessionchat.talk[data-place]>.hd:not(.tkf1)>.tk-win{display:inline-flex}
+@media (pointer:coarse){html.iw-doc #sessionchat.talk[data-place]>.hd:not(.tkf1)>.tk-win{min-width:44px;min-height:44px}}
+/* ── 목록의 행(web/plainrow.js) ── */
+/* 메뉴가 열린 행 — 무엇에 하는 동작인지(판단 56) */
+#pc .pc-row.mo{background:var(--surface-2);box-shadow:inset 0 0 0 2px var(--accent)}
+#pc .pc-row:focus-visible{outline-offset:-2px}
+.pc-rm hr{height:0;margin:8px 0;border:0;border-top:1px solid var(--border)}
+.pc-rm .pc-sh b{overflow-wrap:anywhere}
+.pc-rm .pc-mi{box-sizing:border-box;text-decoration:none}
+.pc-rm .pc-mi .pc-l{font-weight:400}
+/* 폰 — 길게 누르기는 글 고르기가 아니고, 가로 손짓은 밀기 몫이다. 시트에는 「새 창」이 없다 */
+@media (max-width:1179px) and (pointer:coarse){
+  #pc .pc-row{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  html:not(.sw-zoom) #pc .pc-row{touch-action:pan-y;touch-action:pan-y pinch-zoom}
+  .pc-rm :is([data-pc-win],kbd){display:none}
+}
+/* 제자리 이름 칸 — 행을 감추고 그 자리에 선다. 폰은 단추가 다음 줄로 내려간다 */
+#pc .pc-rw.po-on{display:flex;align-items:center;min-height:calc(48px * var(--uz, 1));padding:0 16px 0 44px;border-bottom:1px solid var(--border);background:var(--surface-2)}
+#pc .pc-rw.po-on>.pc-row{display:none}
+@media (pointer:coarse){
+  #pc .pc-rw.po-on{padding:8px 16px}
+  .pc-rw .po-rn{flex-wrap:wrap;justify-content:flex-end}
+  .pc-rw .po-rn>input{flex:1 0 100%;height:44px}
+  .pc-rw .po-rn>.btn{min-height:44px}
+}
+/* 흐름 줄 안의 글 단추 — 「이슈로 바꾸기」·「바뀐 파일 n개 보기」. 누르는 자리는 글보다 넓다(마우스 32, 터치 44) */
+.po-b{font-weight:400;color:var(--text)}
+button.po-lnk{position:relative;display:inline;margin:0;padding:0;border:0;background:none;color:var(--accent);font:inherit;white-space:nowrap;
+  text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+button.po-lnk::after{content:"";position:absolute;left:-8px;right:-8px;top:50%;height:32px;transform:translateY(-50%)}
+button.po-lnk:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+button.po-lnk[aria-disabled=true]{color:var(--muted);text-decoration:none;cursor:default}
+@media (pointer:coarse){button.po-lnk::after{height:44px}}
+/* 판 — 넓은 창은 연 단추 곁의 칸, 폰은 셸 시트(`.po-sh`) */
+.po-pop{position:fixed;z-index:40;box-sizing:border-box;width:400px;max-width:calc(100vw - 16px);overflow-y:auto;overscroll-behavior:contain;
+  background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow)}
+.po-pn{--tap:32px;padding:12px 16px 16px;font-size:calc(14px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));word-break:keep-all;overflow-wrap:anywhere}
+@media (pointer:coarse){.po-pn{--tap:44px}}
+.po-sh .po-pn{padding-top:4px}
+.po-pn .po-h{margin:0;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:calc(24px * var(--uz, 1));outline:none}
+.po-pn .po-sum{margin-left:4px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
+.po-pn .po-lead{margin:0 0 8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.po-pn form{margin:0}
+.po-fl{display:block;margin:0 0 8px}
+.po-fl>span{display:block;margin-bottom:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.po-fl>input{display:block;box-sizing:border-box;width:100%;height:max(32px, var(--tap));margin:0;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font:inherit}
+.po-fl>input:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.po-pts{margin:0 0 8px;padding:0 0 0 16px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.po-pts>li{margin:0 0 4px}
+.po-err{margin:0 0 8px;font-size:calc(12px * var(--uz, 1));color:var(--danger)}
+.po-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.po-acts>.btn{flex:none;min-height:max(32px, var(--tap));margin:0;padding:0 12px;border:1px solid transparent;border-radius:8px;font-size:calc(14px * var(--uz, 1));font-weight:600}
+.po-acts>.btn.ghost{border-color:var(--control-border);background:var(--surface)}
+.po-fs{margin:0 -16px}
+.po-f{display:flex;align-items:center;gap:8px;min-height:max(32px, var(--tap));padding:0 16px;color:var(--text);text-decoration:none}
+.po-f:hover{background:var(--surface-2)}
+.po-f:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* 맨 아래 줄은 목록이 길어 굴러도 늘 보인다 */
+.po-f.all{position:sticky;bottom:0;margin:8px -16px -16px;padding:8px 16px;border-top:1px solid var(--border);background:var(--surface)}
+.po-f.all:hover{background:var(--surface-2)}
+.po-f .l{flex:1 1 auto;min-width:0;margin:0;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.po-fs .l{direction:rtl;text-align:left}
+.po-f .n{flex:none;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+.po-f .msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+/* 폰 시트 — 속만큼만 선다(셸의 상세 시트는 화면의 58% 다). 파일이 많으면 안이 구른다 */
+.sheet.sdet:has(.po-sh){height:auto;max-height:85dvh}
+.po-sh .po-fl>input{height:44px;font-size:calc(16px * var(--uz, 1))}
+.po-sh .po-acts>.btn{flex:1 1 0;min-height:44px}
+.po-sh .po-f{min-height:44px}
+/* 묶인 커밋 줄 — 열쇠 말은 보통 글 색이고 눌러 펴는 것은 끝의 갈매기가 알린다(시안 code-390: 「커밋 3개 · … 외 2개」) */
+#sessionchat.talk .po-cm details.more>summary{display:inline;margin-left:0;color:inherit}
+#sessionchat.talk .po-cm details.more>summary .msr{vertical-align:-0.2em;color:var(--muted)}
+/* ── 세션이 없는 대화(`talkview._card_html`) — 쓴 글 말풍선, 안내 칸, 글 칸 위 여유 줄 ── */
+#sessionchat.talk .ln.mine.pc-me .txt{white-space:pre-wrap;overflow-wrap:anywhere}
+#sessionchat.talk .ln.mine.pc-me .pc-when{margin-top:4px;text-align:right;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+#sessionchat.talk .ln.mine.pc-me.bad>div{box-shadow:inset 4px 0 0 var(--danger)}
+.pc-card{display:flex;align-items:flex-start;gap:8px;margin:8px 16px;padding:8px 16px;background:var(--surface-2);font-size:calc(14px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));
+  word-break:keep-all;overflow-wrap:anywhere}
+.pc-card.dan{background:var(--danger-bg)}
+.pc-card.warn{background:var(--warn-bg)}
+.pc-card>.msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+.pc-card.dan>.msr{color:var(--danger)}
+.pc-card.warn>.msr{color:var(--warn)}
+.pc-card>div{flex:1 1 auto;min-width:0}
+.pc-card b{font-weight:600}
+.pc-card p{margin:0}
+.pc-card .dim{margin-top:8px;color:var(--muted)}
+.pc-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.pc-acts>.btn{flex:0 0 auto;width:auto;min-height:32px;margin:0;padding:0 12px;border:1px solid transparent;border-radius:8px;font-size:calc(14px * var(--uz, 1));display:inline-flex;align-items:center;gap:4px}
+.pc-acts>.btn.ghost{font-weight:400;border-color:var(--control-border);background:var(--surface);color:var(--text)}
+.pc-acts>.btn.pri,#sessionchat .pc-acts>.btn.pri{font-weight:600;font-size:calc(14px * var(--uz, 1))}   /* `#sessionchat .btn.pri` 의 코드 글자 크기(13px)가 같은 줄 ghost(14px)와 갈리지 않게 */
+.pc-acts>.btn[aria-disabled=true]{background:var(--surface-2);border-color:var(--border);color:var(--muted);cursor:default}
+.pc-why{margin-top:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.pc-why>summary{display:inline-flex;align-items:center;min-height:32px;cursor:pointer}
+.pc-why>pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:inherit}
+@media (pointer:coarse){.pc-acts>.btn,.pc-why>summary{min-height:44px}}
+#sessionchat.talk .pc-restarted{display:block;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+#sessionchat.talk .pc-room{display:flex;align-items:center;gap:8px;margin:0;padding:8px 0;font-size:calc(12px * var(--uz, 1));color:var(--warn)}
+#sessionchat.talk .pc-room[hidden]{display:none}
+#sessionchat.talk .pc-room .msr{font-size:calc(16px * var(--uz, 1))}
+#sessionchat.talk .pc-room b{font-weight:600;color:var(--text)}
+#sessionchat.talk.pc-full .sc-midslot{display:none}
+#sessionchat.talk .now[data-rest=foot]{column-gap:0}
+#sessionchat.talk .now[data-rest=foot] .txt{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+/* 시작하지 않은 대화는 글 칸 자리에 한 줄만, 기다리는 글에 보태는 동안은 보내는 때를 고르지 않는다 */
+#sessionchat.talk:is([data-card=trust],[data-card=glitch],[data-card=recalled],[data-card=boot]) :is(.sc-form,.tk-subrow){display:none}
+#sessionchat.talk:is([data-card=hold],[data-card=gone]) :is(.tk-lpchev,[data-lpo]){display:none}
+#sessionchat.talk.pc-going .sc-form .btn.pri{opacity:.6;pointer-events:none}
+.po-pl{margin:0 -16px -8px}
+.po-pl .po-f{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer}
+.po-pl .po-f:disabled{color:var(--muted);cursor:default}
+.po-pl .po-f .n{margin-left:4px}
+.po-fl>textarea{display:block;box-sizing:border-box;width:100%;margin:0;padding:8px 12px;resize:vertical;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);
+  color:var(--text);font:inherit}
+.po-fl>textarea:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.po-sh .po-fl>textarea{font-size:calc(16px * var(--uz, 1))}

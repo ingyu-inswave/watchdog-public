@@ -53,9 +53,9 @@ def test_project_detail_head_links_all_projects():
 
 
 def test_menu_drops_calendar_and_keeps_plan_third():
-    """달력이 빠진 뒤 일정은 셋째 칸이다 — 둘째는 기술지원(이슈 #20243 판단 5)이 섰다."""
+    """달력이 빠진 뒤 일정은 넷째 칸이다 — 둘째는 대화(이슈 #20544 판단 2), 셋째는 기술지원(이슈 #20243 판단 5)이 섰다."""
     paths = [p for p, *_ in ui.drawer_items("/issues", "이슈")]
-    assert "/calendar" not in paths and paths[:4] == ["/issues", "/field", "/plan", "/decisions"]
+    assert "/calendar" not in paths and paths[:5] == ["/issues", "/talk", "/field", "/plan", "/decisions"]
     assert ui.HOTKEY_DEFAULTS["/plan"] == "p" and "c" not in hotkeys.factory().values()
 
 

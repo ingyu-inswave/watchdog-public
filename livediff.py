@@ -904,6 +904,7 @@ LIVE_JS = """
     box.replaceWith(n);box=n;
     if(window._keepTab)window._keepTab(n,old);
     if(fk)window._focusKeep.restore(n,fk);
+    document.dispatchEvent(new CustomEvent('wd:regrown',{detail:{sel:'#livebody'}}));
   }
   function tick(){
     if(busy)return;
@@ -1220,12 +1221,13 @@ STREAM_JS = """
   });
   document.addEventListener('keydown',function(e){
     if(e.defaultPrevented||e.repeat||e.isComposing)return;
-    if(e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
+    if(e.ctrlKey||e.metaKey||e.altKey)return;
     if(document.body.classList.contains('hk-g'))return;
     var el=e.target;
     if(el&&el.closest&&el.closest('input,textarea,select,[contenteditable]'))return;
     if(!box())return;
-    var K0=window._kb0,k=K0&&K0.ch?K0.ch(e):e.key;   /* 한글 자판(ㅜ·ㅔ)과 Caps Lock 도 같은 키다 — 흘리면 키 층의 새 이슈·화면 보내기가 받는다 */
+    var K0=window._kb0,k=K0&&K0.ch?K0.ch(e):e.key;
+    if(e.shiftKey){if(k==='n')e.preventDefault();return;}   /* Shift+N 은 키 표가 이 화면에서 가린 키다 — 새 대화로 새지 않게 먹는다(이슈 #20544) */   /* 한글 자판(ㅜ·ㅔ)과 Caps Lock 도 같은 키다 — 흘리면 키 층의 새 이슈·화면 보내기가 받는다 */
     if(k==='j'||k==='k'){e.preventDefault();setUnit('file');jump(k==='j'?1:-1);return;}
     if(k==='n'||k==='p'){e.preventDefault();setUnit('hunk');jump(k==='n'?1:-1);}
   });
@@ -1340,14 +1342,15 @@ def _wrap(inner, *, fp, v_url, frag_url, poll, stream=False):
             f'{inner}</div>')
 
 
-def _shell(title, inner, *, subtitle="", stream=False):
+def _shell(title, inner, *, subtitle="", stream=False, acts=(), scripts=""):
     # `STREAM_JS` 는 `ui.KEYS_JS` 보다 **먼저** 실려야 한다 — `page()` 가 키 층을
     # 문서 맨 끝에 싣고, 먼저 등록된 listener 가 먼저 듣는다(그쪽은 첫 줄에서
     # `defaultPrevented` 를 보고 물러난다). 여기 순서가 곧 `j`·`k`·`n`·`p` 의 임자다.
     # `stream` 은 변경 스트림이 서는 화면(비어 있어도 스왑으로 들어온다) — `p` 가 「이전 변경」이라 화면 보내기 키로 적지 않는다.
-    return ui.page(title, CSS + inner + f"<script>{LIVE_JS}</script>"
+    # `scripts` 는 필터 칸 스크립트(`ui.ROWFIND_SCRIPTS`, 이슈 #20485) — 목록 화면만 싣는다. `acts` 는 폰 「이 화면」 칸이다
+    return ui.page(title, CSS + inner + scripts + f"<script>{LIVE_JS}</script>"
                    f"<script>{STREAM_JS}</script>",
-                   active=NAV_HOME, subtitle=subtitle, sendkey=not stream)
+                   active=NAV_HOME, subtitle=subtitle, sendkey=not stream, acts=acts)
 
 
 def _live_pill():
@@ -1465,8 +1468,10 @@ def _wt_row(p, sess_rows):
         bits.append(f'이 판 <b>{p.n_all:,}</b>개')
         bits.append(f'미커밋 {p.n_wt:,}개')
     bits.append(ui.esc(where))
-    return (f'<div class="row"><div class="row-main"><div class="row-name">'
-            f'<a href="{ui.addr(ui.esc(url(wt.slug)))}">{ui.esc(wt.slug)}</a> {badges}</div>'
+    # 필터 칸의 행 속성(이슈 #20485 판단 56·57) — 맞출 글은 슬러그·브랜치·저장소 이름, 착지 열쇠는 슬러그, 칠하기는 이름 링크
+    find = ui.find_attrs(" ".join(x for x in (wt.slug, p.branch, where) if x), (), wt.slug)
+    return (f'<div class="row"{find}><div class="row-main"><div class="row-name">'
+            f'<a href="{ui.addr(ui.esc(url(wt.slug)))}" data-wd-name>{ui.esc(wt.slug)}</a> {badges}</div>'
             f'<div class="row-detail">{" · ".join(bits)}</div></div></div>')
 
 
@@ -1482,7 +1487,13 @@ def _rest_fold(probes, sess):
                       + ([f"조회 실패 {failed:,}"] if failed else []))
     rows = "".join(_wt_row(p, sess.get(p.wt.path)) for p in
                    sorted(probes, key=lambda p: (0 if p.err else 1 if p.n_wt else 2, -p.n_all, p.wt.slug.lower())))
-    return f'<details class="card" data-keep-tab="rest"><summary>{line}</summary><div class="rows">{rows}</div></details>'
+    return f'<details class="card" data-wd-fgroup data-keep-tab="rest"><summary>{line}</summary><div class="rows">{rows}</div></details>'
+
+
+def index_find_bar(q):
+    """관전 목록의 필터 칸(이슈 #20485 판단 56) — `#livebody` 밖에 선다(2초 폴링이 그 몸통을 통째로 갈아 끼우므로 안에 두면 치던 글을
+    잃는다). 분모는 몸통 안 표지가 알린다."""
+    return ui.row_find_bar("워크트리·브랜치", "워크트리", q=((q.get("q") or [""])[0] if q else "").strip())
 
 
 def render_index(q, agents, agents_error, closed=()):
@@ -1510,9 +1521,13 @@ def render_index(q, agents, agents_error, closed=()):
             # 카드 없이 두면 본문(body padding 10px) 바깥으로 2px 씩 삐져나가
             # 폰 390 에서 문서 폭이 392 가 된다(이슈 #395 · main 선병합 실측).
             # 저장소의 다른 `.rows` 열아홉 곳은 전부 카드 안이다.
-            + (f'<div class="card"><div class="rows">{rows}</div></div>' if rows
+            # 목록 뿌리 `[data-wd-rows]` 는 움직이는 목록과 쉬는 접이를 함께 싼다(필터 칸 — 칸은 `#livebody` 밖이라 갈아 끼워도 글이 남는다).
+            # 표지 `data-wd-total-n` 은 조각이 갈릴 때마다 칸의 분모를 고친다
+            + f'<div data-wd-rows><i hidden data-wd-total-n="{len(probes)}"></i>'
+            + (f'<div class="card" data-wd-fgroup><div class="rows">{rows}</div></div>' if rows
                else ui.empty("지금 움직이는 워크트리가 없다" if probes else "워크트리가 없다"))
-            + _rest_fold([p for p in probes if rank[p.wt.path] is None], sess))
+            + _rest_fold([p for p in probes if rank[p.wt.path] is None], sess)
+            + ui.filter_zero("워크트리가") + '</div>')
     return _wrap(body, fp=index_fingerprint(probes, sess if sess_known else None)["fp"],
                  v_url=url(fp="1"), frag_url=url(frag="1"), poll=POLL_MS_INDEX)
 
@@ -2154,7 +2169,9 @@ def handle(raw_path, q, agents=None, agents_error="", closed=()):
                 fp = index_fingerprint(probes, sess if agents is not None else None)
                 return Resp(200, json.dumps(fp), "application/json; charset=utf-8")
             inner = render_index(q, agents, agents_error, closed)
-            return Resp(200, inner if frag else _shell("관전", inner))
+            if frag:
+                return Resp(200, inner)
+            return Resp(200, _shell("관전", index_find_bar(q) + inner, acts=(ui.FIND_ACT,), scripts=ui.ROWFIND_SCRIPTS))
         if action and action not in ACTIONS:
             raise NotFound("없는 동작: " + action[:40])
         wt = resolve(slug)

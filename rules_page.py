@@ -42,7 +42,7 @@ _FOLDED = ("sub", "linked")           # 문제 있는 줄만 펴고 나머지를
 # 폰 ＋ 판 「이 화면」(`ui.page(acts=…)`, 판단 49) — 다섯 칸. 대상은 도구 줄의 다시 읽기 링크, 숨은 「파일 거르기」 단추, 도구 줄의
 # 「규칙 추가」·「점검 맡기기」 단추(뿌리 밖이라 범위가 바뀌어도 늘 하나다), 폰 머리 보는 저장소 이름표다. 아이콘 열은
 # `icon_scan._constant_icons` 가 이 표에서 읽는다.
-ACTS = (("refresh", "다시 읽기", "refresh", "refresh"), ("filter", "파일 거르기", "filter_list", "filter"),
+ACTS = (("refresh", "다시 읽기", "refresh", "refresh"), ("filter", "파일 필터", "filter_list", "filter"),
         ("add", "규칙 추가", "add", "add"), ("audit", "점검 맡기기", "fact_check", "audit"), ui.SCOPE_ACT)
 
 
@@ -694,10 +694,10 @@ def _bar(q=""):
             f'{ui.icon("fact_check")}점검 맡기기</button>'
             f'<a class="btn ghost icon" href="{ui.esc(ui.url("/keys"))}" data-wd-help aria-label="이 화면 단축키"'
             f'{ui.tip("이 화면 단축키")}>{ui.icon("keyboard")}</a>'
-            f'<button type="button" class="btn ghost icon ru-bar-x" data-ru-close aria-label="거르기 닫기"'
-            f'{ui.tip("거르기 닫기")}>{ui.icon("close")}</button>'
+            f'<button type="button" class="btn ghost icon ru-bar-x" data-ru-close aria-label="필터 닫기"'
+            f'{ui.tip("필터 닫기")}>{ui.icon("close")}</button>'
             '</div>'
-            '<button type="button" data-pact="filter" hidden>파일 거르기</button>')
+            '<button type="button" data-pact="filter" hidden>파일 필터</button>')
 
 
 def render_page(token, *, fresh=False, q=""):

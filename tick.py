@@ -6,9 +6,9 @@
 
 `main` 의 순서: ① 켠 플러그인의 화면 밖 자리 적재(`HEADLESS`, 실패는 한 줄로 삼킨다) ② 플러그인
 tick(등록 순) ③ 핵심 열 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료, 보관 측정 신선도, 등록한 PC 의 `pc_up`·`pc_busy` 를 `pcs.json` 에서 읽어 재고 같은 관찰 두 번을 세는 `_streak` 키를 상태 파일에 두고, 규칙 화면의 고칠 것을 몫마다 알리는 `rules_round` 가 `run` 안 끝자리에 선다 — 점검 줄에는 싣지 않는다) → 세션 막힘·종료
-(`check_agents`) → 막힌 자동 수리와 배치 세션(`check_repairs`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) →
+(`check_agents`) → 막힌 자동 수리와 배치 세션(`check_repairs`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) → 대화의 폰 알림(`check_plain_chats`) →
 일 끝남 그물(`workspan.sweep`, 닫기 처리기 밖에서 닫힌 이슈) → 조용시간
-digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기 → 새 버전 확인(`update_check` —
+digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 이슈가 된 대화 알리기(`tell_promoted`) → 멈춘 조각 감시 → 조정 사건 찌르기 → 새 버전 확인(`update_check` —
 `updateinfo.tick_check`, 공개 설치에서 설정 간격이 지났을 때만 공개 저장소에 닿는다, 이슈 #20310). 열은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
 배달된다. 새 버전 확인은 맨 끝이다 — fetch 가 20초까지 걸려도 앞의 점검을 늦추지 않는다.
 
@@ -553,11 +553,30 @@ def poke_coord_mail(conn):
 
 
 def _notify_targets(bg_ids):
+    """세션 막힘·종료 알림의 대상 — 일반 대화는 뺀다. 대화의 물음·답·못 띄움은 `plainpush` 가 한 장으로 알린다(같은 물음이 둘로 가지 않게,
+    이슈를 닫는다는 말이 없는 대화에 「이슈를 닫지 않고 끝났다」가 가지 않게)."""
     conn = tracker.connect()
     try:
-        return tracker.notify_sessions(conn, bg_ids)
+        return [t for t in tracker.notify_sessions(conn, bg_ids)
+                if not tracker.is_chat(conn.execute("SELECT kind FROM issue WHERE id=?", (t["issue_id"],)).fetchone())]
     finally:
         conn.close()
+
+
+def check_plain_chats(conn, now=None, agents=None, agents_at=None):
+    """대화의 폰 알림(이슈 #20544 판단 39, `plainpush.check`) → 알린 대화 번호들. `agents` 가 없으면 지금 산 세션 목록을 묻는다(못 읽으면 None —
+    그때도 담아 둔 턴으로 물음과 못 띄움은 알린다). 콘솔 고리(`console._plain_push_step`)가 15초마다 같은 일을 하고, 여기는 콘솔이 꺼진 때의 그물이다."""
+    import plainpush
+    if agents is None:
+        import dispatch
+        try:
+            agents = dispatch.agents()
+        except Exception as e:  # noqa: BLE001
+            print(f"[watch] 대화 알림: 세션 목록을 못 읽었다: {type(e).__name__}: {e}", file=sys.stderr)
+            agents, agents_at = None, 0.0           # 목록을 모른다 — 결과는 한도까지 기다린다
+    if isinstance(now, str):
+        now = datetime.datetime.fromisoformat(now[:19])
+    return plainpush.check(conn, agents=agents, agents_at=agents_at, now=now)
 
 
 def deliver_parked():
@@ -566,6 +585,16 @@ def deliver_parked():
     conn = tracker.connect()
     try:
         return forcerelay.deliver_orphans(conn)
+    finally:
+        conn.close()
+
+
+def tell_promoted():
+    """5분 점검 몫 — `plainchat.tell_all`(사람이 이슈로 바꾼 대화의 산 세션에 이슈 글) → 넣은 번호들."""
+    import plainchat            # 늦은 import — 띄우기 모듈을 부를 때 싣는다
+    conn = tracker.connect()
+    try:
+        return plainchat.tell_all(conn)
     finally:
         conn.close()
 
@@ -621,6 +650,16 @@ def main(now=None):
             conn.close()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 권한 요청 다시 알리기 실패: {e}", file=sys.stderr)
+    # 대화의 폰 알림(이슈 #20544) — 조용시간 digest 앞이라야 밤에 막힌 알림이 아침 묶음에 든다.
+    try:
+        conn = tracker.connect()
+        try:
+            for n in check_plain_chats(conn):
+                print(f"[watch] 대화 {n} 알림", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 대화 알림 실패: {type(e).__name__}: {e}", file=sys.stderr)
     # 일 끝남 그물(이슈 #20134 판 B) — 닫기 처리기 밖의 닫기 길(동기화·관리인·화면 상태 바꾸기)로 일이 끝났을 때 「일 끝남」을
     # 보낸다. 같은 세대(다시 열림)는 dedup 이 막는다. 자리는 조용시간 digest 앞이다(계획서 Task 7). 실패가 감시기를 죽이면 안 된다.
     try:
@@ -676,6 +715,13 @@ def main(now=None):
             print(f"[watch] 받아 둔 글 {n}개를 넘겼다", file=sys.stderr)
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 받아 둔 글 넘기기 실패: {e}", file=sys.stderr)
+    # 이슈가 된 대화 알리기(이슈 #20544) — 「이슈로 바꾸기」를 누르고 되돌릴 시간이 지난 대화의 산 세션에 합격선과 리포트 절차를 한 번
+    # 넣는다. 보통은 콘솔이 단추 뒤에 건 타이머가 먼저 넣고, 콘솔이 다시 뜬 사이의 것을 여기서 줍는다. 실패가 감시기를 죽이면 안 된다.
+    try:
+        for iid in tell_promoted():
+            print(f"[watch] 이슈가 된 대화 #{iid} 의 세션에 이슈 글을 넣었다", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 이슈가 된 대화 알리기 실패: {e}", file=sys.stderr)
     # 멈춘 조각 감시(이슈 #883, coord.check_stalled) — 머지됐는데 열린 채 산 세션이 없는 조각이 15분 이어지면
     # 조정자 우편에 멈춤 사건 하나를 쓰고 사람에게 한 번 알린다. 우편만 쓰고 보내기는 바로 아래 찌르기가
     # 콘솔에 맡긴다 — 콘솔 밖인 여기서 배달하면 같은 세션에 `--resume` 이 두 번 나간다(#746). 그래서 이

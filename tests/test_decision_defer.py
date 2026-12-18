@@ -41,7 +41,7 @@ def _two(conn):
 
 
 DAY = "2026-11-19"
-FOLD = '<details class="dfr" data-keep-tab="parked">'
+FOLD = '<details class="dfr" data-wd-fgroup data-keep-tab="parked">'
 SUBHEAD = '<h3 class="meta dl-h">'
 HINT = "새로 온 결정은 없다. 밀어 둔 결정은 배지와 재알림에서 빠지므로 여기서만 보인다."
 
@@ -67,7 +67,7 @@ def _fresh(conn, n=1):
 def _card():
     """(카드 머리 제목, 알약 수 또는 None, 카드 몸통) — 열림 보기의 「답할 결정」 카드."""
     h = dmod.render_page("tok", {})
-    m = re.search(r'<div class="card dlist"><div class="card-head"><span class="card-title[^"]*">([^<]*)</span>'
+    m = re.search(r'<div class="card dlist"(?: data-wd-fgroup)?><div class="card-head"><span class="card-title[^"]*">([^<]*)</span>'
                   r'(?:<span class="pill idle num">(\d+)</span>)?</div>(.*)', h, re.S)
     assert m, "답할 결정 카드가 없다"
     return m.group(1), int(m.group(2)) if m.group(2) else None, m.group(3)
@@ -106,6 +106,8 @@ def test_only_parked_from_four_fold(conn):
     assert body.index(HINT) < body.index(FOLD)                        # 접힌 채(open 없음)
     fold = body[body.index(FOLD):body.index("</details>")]
     assert "밀어 둔 결정 4건 — 배지·재알림에서 빠짐" in fold and len(_parked_rows(fold)) == 4 == len(_parked_rows(body))
+    # 접이는 필터 칸의 접이다(이슈 #20485) — 거르는 동안 맞은 행이 들었으면 열려야 하고, 접이 안 행은 필터 속성을 단다
+    assert FOLD.startswith('<details class="dfr" data-wd-fgroup') and fold.count(" data-title=") >= 4
 
 
 @pytest.mark.parametrize("n", [1, 3])

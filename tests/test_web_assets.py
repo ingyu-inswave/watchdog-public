@@ -59,6 +59,9 @@ STYLES = {"CSS": "shell.css",
           "DOMAINNOTE_CSS": "domainnote.css",   # 이슈 #20149 — 「이 주소는 예비 길이다」 줄(그 줄이 서는 문서만 싣는 자산)
           "STATUSBAR_CSS": "statusbar.css",     # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
           "MYREQ_CSS": "myreq.css",             # 이슈 #20161 — 내 요청 화면(myreq_view.render_page 가 인라인)
+          "PLAINCHAT_CSS": "plainchat.css",     # 이슈 #20544 — 대화 화면(plainpage.render_page 가 인라인)
+          "PLAINOPS_CSS": "plainops.css",       # 이슈 #20544 — 대화 이름 칸(plainpage·일반 대화의 대화 면이 인라인)
+          "UNSENT_CSS": "unsent.css",           # 이슈 #20525 판 2 — 「보내기 전」 묶음(내 요청·이슈 화면 세 보기가 인라인)
           "INFRA_CSS": "infra.css",             # 이슈 #20163 — 현황 탭 줄·점검 탭(perf_view·현황 화면이 인라인)
           "PERF_CSS": "perf.css",               # 이슈 #20163 — 현황 성능 탭(perf_view.render_page 가 인라인)
           "PCS_CSS": "pcs.css",                 # 이슈 #20228 — 현황 PC 탭(pc_view.render_page 가 인라인)
@@ -100,6 +103,7 @@ ADDED = (
          "BATCHTEAM_JS",        # 이슈 #20223 판 3 — 배치 화면 팀 주기 작업(지난 실행 그리기·간격 안내, BATCH_JS 뒤 인라인)
          "PACE_JS",           # 이슈 #20511 판 2 — 처리량 판·단계 고르기·키 t·길게 누르기
          "SETTINGS_JS",         # 이슈 #2310 판 2 — 설정 화면(바뀐 항목 셈·바닥 저장 줄)
+         "SETTINGSFIND_JS",     # 이슈 #20485 6-1 — 설정 화면 필터 엔진(맞춤 차례·절 목록과 절 판·착지, SETTINGS_JS 앞 인라인)
          "ROWPANEL_JS",         # 이슈 #2308 — 행 → 판 공용 부품(폰 상세 시트 꼴·데스크톱 오른쪽 판·판 키)
          "DECPANEL_JS",         # 이슈 #2349 — 결정 판 클라이언트(주 단추 글·잠금·보낼 답 줄·POST 목록 유예)
          "RECENT_DONE_JS",      # 이슈 #1229 — 「방금 처리」 줄(esqRecent — 같은 탭 목록·그림)
@@ -112,6 +116,9 @@ ADDED = (
          "REPOS_JS",            # 이슈 #20028 — 저장소 화면 점검·주소 조각(#repo-<키>)으로 판 열기·「명령 복사」
          "RULES_JS",            # 이슈 #20293 — 규칙 화면 거르기 칸 붙이기·맞는 줄의 접이 열기·폰 「파일 거르기」
          "UPDATE_JS",           # 이슈 #20310 — 업데이트 화면 확인 중·명령 복사·기록 거르기·줄 시트
+         "PLAINCHAT_JS",        # 이슈 #20544 — 대화 화면(목록 다시 받기·두 칸·보내기)
+         "PLAINOPS_JS",         # 이슈 #20544 — 대화 이름·보관·고정·읽음(목록 화면과 일반 대화의 대화 면)
+         "PLAINROW_JS",         # 이슈 #20544 — 대화 목록 행의 메뉴·밀기·키
          "MYREQ_JS",            # 이슈 #20161 — 내 요청 화면(보기 전환·판·키·폰 누름 — Task 7·8)
          "REPOPICK_JS",         # 이슈 #20028 판 2 — 이슈의 저장소 고르기(누르면 저장·다시 그리기·되돌리기)
          "REPOPANEL_JS",        # 이슈 #20179 판 5 작업 3 — 「안 정함」 정리 칸의 고르는 판(데스크톱 행 아래 판·폰 시트·고르면 다음으로·Ctrl z)
@@ -142,6 +149,9 @@ ADDED = (
          "ISSUEFIND_JS",        # 이슈 #2344 — 이슈 화면 거르기 칸(치는 대로·주소 q·Enter·검색 창 넘김)
          "FILTERBOX_JS",        # 이슈 #20007 판 3 — 목록 거르기 칸 공용 모듈(window.wdFilter — 화면 엔진 앞 인라인)
          "LISTFIND_JS",         # 이슈 #20007 판 4 — 배치·회의록·알림 목록의 거르기 엔진(FILTERBOX_JS 뒤 인라인)
+         "FBOXMENU_JS",         # 이슈 #20485 6-1 — 필터 칸의 필터 메뉴(window.wdFMenu — FILTERBOX_JS 곁 인라인)
+         "LANDING_JS",          # 이슈 #20485 6-1 — 착지(window.wdLand — 행 표시·초점·굴림)
+         "ROWFIND_JS",          # 이슈 #20485 6-1 판 2 — 목록 화면 필터 엔진(window._wdRowFind — 행 속성만 단 화면, FILTERBOX_JS·LANDING_JS 뒤 인라인)
          "MADELIST_JS",         # 이슈 #2344 판 2 — 만든 순 보기(상태 고르기·날짜로 가기·다음 100건·서버 맞춤)
          "MADE_JS",             # 이슈 #2344 판 2 — 만든 순 가벼운 판(오른쪽 판·시트·이전·다음)
          "NEWISSUE_JS",         # 이슈 #2344 판 3 → #20485 판 2 — 새 이슈 창 속(첨부·한 번 보내기·실패 이어 하기·쓰던 글·두 줄 알림, 따로 자산)
@@ -180,7 +190,7 @@ ADDED = (
          "MERGESET_JS",  # 이슈 #20168 — 설정 머지 큐 카드(폰 시트·Esc·폰 선언 접기·카드 초점)
          "SHOWSTORE_JS",        # 이슈 #20166 — /show/ 폴더·파일 HTML 의 메모리 저장소 대역(showroute 가 inject_tag 로 인라인)
          "SECRETARY_JS",        # 이슈 #20111 판 3 — 조수 누름 규칙·상태 칠하기·대화 고르기(셸 번들)
-         "SECWIN_JS",           # 이슈 #20243 판 2 — 조수 창(셸 번들 조수 뒤·셸 문서)
+         "SECWIN_JS", "PHONESLOT_JS",           # 이슈 #20243 판 2 — 조수 창(셸 번들 조수 뒤·셸 문서)
          "STAGEBACK_JS",        # 이슈 #20200 판 1 — 단계 뒤로 단추 동작·이름(셸 번들, FRESH_JS 앞)
          "PANE_JS",             # 이슈 #20200 판 2 — 두 셸(desk·단계)이 같이 쓰는 칸 판정·갈고리(셸 자산 앞에 이어 붙는다)
          "STAGESLOT_JS",        # 이슈 #20200 판 2 — 단계 칸 문서 머리(껍데기에 붙기·첫 그림 알리기·폼 wdstage=1)

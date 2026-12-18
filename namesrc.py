@@ -47,6 +47,7 @@ import reserve
 import symbols
 import textindex
 import tracker
+import ui
 import workspan
 
 Item = nameindex.Item
@@ -363,11 +364,15 @@ def screen_items():
     넣지 않는다)."""
     rows = hotkeys.screens()
     out, seen = [], set()
+    fnames = ui.factory_names()
     for p, label, group in rows:
         if p in seen:
             continue
         seen.add(p)
         out.append(Item(f"a:{p}", "act", "screen", label, p, group or "", p))
+        # 바꾼 화면은 공장 이름으로도 찾힌다(이슈 #20485 판 3 판단 7·62) — 「지금 → 이슈」 꼴의 별칭 항목
+        if fnames.get(p) not in (None, label):
+            out.append(Item(f"a:{p}#공장", "act", "screen", f"{fnames[p]} → {label}", p, group or "", p))
     # 프로젝트는 메뉴에 서지 않는다(이슈 #2348 판 2) — 입구는 이 행과 상세 머리 「모든 프로젝트」 줄이다. 화면 모듈
     # (`projects`)을 import 하지 않도록 아래 「내 메뉴」처럼 글자로 적는다.
     if "/projects" not in seen:

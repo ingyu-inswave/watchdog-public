@@ -27,11 +27,20 @@
 없는 화면(`ui.NEVER_HIDE`)은 거절, 내 메뉴와 같은 요청에서 둘 다 재고 나서 쓴다). `save` 의 `tools` 를 안 주면(`KEEP`) 행을 그대로
 두고, None 이면 행을 지워 기본 차례로 돌아간다. 사이트 숨김은 모집단에서 화면을 걷으므로 사람 차례보다 먼저다(`ui.tools_groups`).
 
+메뉴 이름(이슈 #20485 판 3 4-5)은 `NAMES_KEY = "menu.names"` 한 행이다 — JSON 객체이고 두 칸 `name`(경로 → 메뉴 이름)·`tab`(경로 → 하단 탭 짧은 이름)을 든다.
+이름은 `NAME_MAX`(12)자, 짧은 이름은 `TAB_MAX`(4)자까지(코드포인트, 정규화 뒤 — `norm_name`, 화면 `web/mymenu.js` 의 `normName` 과 같다).
+적재는 관대하고(깨지면 빈 이름 — 공장 이름 그대로) 저장은 엄격하다: 꼴·길이·겹침(`clashes`)·모르는 화면은 거절하고, 공장 이름과
+같은 이름과 제 메뉴 이름과 같은 짧은 이름은 담지 않으며(공장 이름으로 돌아간다), 두 칸이 다 비면 행을 지운다. 짧은 이름은 모집단 안
+어느 경로든 받는다 — 하단 탭 앞 넷에서 밀려나도 지우지 않고 남겨 두었다가 다시 들면 선다(결정 20485.23). 겹침은 앞 넷에 서는 짧은
+이름끼리와 화면 이름만 견준다. 저장은 내 메뉴·첫 화면·「도구 모두」와 한 요청에서 다 잰 뒤에 쓰고, 덮어쓴 행 글은 `_PREV_NAMES` 에 남겨
+토스트 「되돌리기」가 보낸다. 받는 경로는 모집단 + 지금·직전 저장값에 든 경로다(꺼진 플러그인 화면 이름이 남는다).
+
 `hotkeys.py` 를 넓히지 않는 까닭: 그 모듈은 경로→글자 사상과 글자 겹침 검사를 들고 있어 순서 있는 경로 배열을
 담지 못한다."""
 import json
 import sqlite3
 import sys
+import unicodedata
 
 import hotkeys
 import people
@@ -42,7 +51,11 @@ import ui
 KEY = "menu.mine"
 HOME_KEY = "menu.home"
 TOOLS_KEY = "menu.tools"
-KEEP = object()         # `save(tools=KEEP)` — 「도구 모두」 행을 건드리지 않는다
+NAMES_KEY = "menu.names"
+KEEP = object()         # `save(tools=KEEP)` — 「도구 모두」 행을 건드리지 않는다. `names=KEEP` 도 같다(메뉴 이름 행)
+NAME_MAX = 12           # 메뉴 이름 상한(코드포인트) — 안전 막이라 설정 항목이 아니다
+TAB_MAX = 4             # 하단 탭 짧은 이름 상한 — 360 폭 칸에 한글 4자가 한 줄이다
+FIXED_TAB_WORDS = ("검색", "메뉴")      # 하단 탭에 늘 서는 두 칸의 글 — 이름이 같으면 두 칸을 못 가른다
 
 # 코드 기본값(이슈 #20203) — 새로 깐 관제소가 처음 뜰 때의 내 메뉴와 첫 화면. 공개판에 그대로 실린다. 지금(`/`)은 일부러 뺐다
 # (사용자 결정) — 그 화면은 이슈 화면으로 합쳤다(#20145 판 2, `RETIRED`).
@@ -56,6 +69,8 @@ _PREV = None
 _PREV_HOME = ""         # 직전 저장의 첫 화면 — 되돌리기가 내 메뉴와 함께 돌려놓는다
 # 직전 저장이 「도구 모두」를 바꿨으면 그 전 행 글(행이 없었으면 빈 글), 안 바꿨으면 `KEEP` — 되돌리기가 함께 보낸다
 _PREV_TOOLS = KEEP
+# 직전 저장이 메뉴 이름을 바꿨으면 그 전 행 글(행이 없었으면 빈 글), 안 바꿨으면 `KEEP`
+_PREV_NAMES = KEEP
 
 
 # 메뉴에서 빠진 화면 — 저장값에 남아 있어도 읽을 때 버린다. 「지금」(`/`)은 이슈 화면으로 합쳤다(#20145 판 2 판단 45).
@@ -204,13 +219,122 @@ def _check_tools(conn, tools):
         hseen.add(p)
     return json.dumps({"order": order, "hide": hide}, ensure_ascii=False)
 
+def _parse_names(raw):
+    """`menu.names` 행 글 → `(이름, 짧은 이름)` — 관대하다. 깨졌거나 꼴이 틀린 칸·글 아닌 값·빈 값은 버린다."""
+    try:
+        val = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}, {}
+    if not isinstance(val, dict):
+        return {}, {}
 
-def save(conn, paths, home=None, tools=KEEP):
+    def part(d):
+        return {k: v for k, v in d.items() if isinstance(k, str) and isinstance(v, str) and v} if isinstance(d, dict) else {}
+    return part(val.get("name")), part(val.get("tab"))
+
+
+def load_names(conn):
+    """메뉴 이름 저장값 `(이름 {경로: 이름}, 짧은 이름 {경로: 짧은 이름})`. 행이 없거나 깨졌으면 둘 다 빈 사전(공장 이름 그대로)."""
+    return _parse_names(people.pref_get(conn, NAMES_KEY, None, ""))
+
+
+def norm_name(raw):
+    """사람이 쓴 이름의 정규화(판단 68) — 제어·줄 가름·짝 없는 대리 글자(`Cc·Cs·Zl·Zp`, `mylinks._odd` 와 같은 갈래)가 있으면
+    `ValueError`, 아니면 NFC 로 맞추고 공백 덩어리를 한 칸으로 줄여 앞뒤를 자른다. 화면 `normName` 과 같은 결과여야 한다."""
+    if any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in raw):
+        raise ValueError("줄바꿈·제어 글자는 넣지 않는다")
+    return " ".join(unicodedata.normalize("NFC", raw).split())
+
+
+def _iga(v):
+    """글 끝 글자에 맞는 주격 조사 — 한글이면 받침 유무로 이/가, 아니면 「이(가)」."""
+    c = v[-1:]
+    if "\uac00" <= c <= "\ud7a3":
+        return "이" if (ord(c) - 0xAC00) % 28 else "가"
+    return "이(가)"
+
+
+def tab_slots(paths):
+    """`paths`(내 메뉴 초안) 가운데 모집단에 서고 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`)이 아닌 앞 넷 — 하단 탭 칸."""
+    pop = ui.factory_names()
+    return [p for p in paths if p in pop and p not in ui.NO_FIRST_TIER][:TAB_MAX]
+
+
+def clashes(name, tab, paths):
+    """내가 지은 이름·짧은 이름이 다른 화면과 같은 글(대소문자 없이)로 서는 자리 `[(겹친 글, 내가 지은 쪽 경로, 다른 쪽 경로)]` —
+    경로 차례(모집단 차례)로, 같은 쌍은 한 번만. 다른 쪽은 모집단 다른 화면의 메뉴 이름(내 이름, 없으면 공장 이름)과 앞 넷(`tab_slots`)에
+    서는 하단 탭 이름이고, 하단 탭에 늘 서는 「검색」·「메뉴」(`FIXED_TAB_WORDS`)는 다른 쪽 경로가 빈 글이다. 내 이름이 그 화면의
+    공장 이름과 같거나 내 짧은 이름이 제 메뉴 이름과 같으면 지은 것이 아니라 겹침을 보지 않는다. 짧은 이름은 앞 넷 화면 것만 선다.
+    공장 이름끼리의 겹침은 제품 몫이라 보지 않는다. 저장 검사(`_check_names`)와 같은 함수다."""
+    fac = ui.factory_names()
+    slots = tab_slots(paths)
+    n_of = {q: name.get(q) or fac[q] for q in fac}
+    t_of = {q: tab.get(q) or name.get(q) or ui.tab_label(q, "") or fac[q] for q in slots}
+    fixed = {w.casefold() for w in FIXED_TAB_WORDS}
+    out, seen = [], set()
+    for p in fac:
+        mine = []
+        if name.get(p) and name[p].casefold() != fac[p].casefold():
+            mine.append(name[p])
+        if p in slots and tab.get(p) and tab[p].casefold() != n_of[p].casefold():
+            mine.append(tab[p])
+        for v in mine:
+            key = v.casefold()
+            others = [q for q in fac if q != p and (n_of[q].casefold() == key or (q in t_of and t_of[q].casefold() == key))]
+            if key in fixed:
+                others.insert(0, "")
+            for q in others:
+                if (key, p, q) not in seen:
+                    seen.add((key, p, q))
+                    out.append((v, p, q))
+    return out
+
+
+def _refuse_clash(found):
+    for v, _p, _q in found[:1]:
+        raise ValueError(f"「{v}」{_iga(v)} 이미 메뉴에 있다 — 다른 이름을 적는다")
+
+
+def _check_names(conn, names, paths):
+    """엄격한 검사 → 저장할 JSON 글(두 칸이 다 비면 None). 거절은 `ValueError(이유 한 줄)`. 받는 경로는 모집단과 지금·직전 저장값에
+    든 경로다. 공장 이름과 같은 이름·제 메뉴 이름과 같은 짧은 이름은 담지 않는다. `paths` 는 내 메뉴 초안이다(앞 넷이 하단 탭 칸)."""
+    if not isinstance(names, dict) or set(names) - {"name", "tab"}:
+        raise ValueError("이름 꼴이 아니다")
+    fac = ui.factory_names()
+    allowed = set(fac)
+    for raw in (people.pref_get(conn, NAMES_KEY, None, ""), _PREV_NAMES if isinstance(_PREV_NAMES, str) else ""):
+        allowed.update(p for part in _parse_names(raw) for p in part)
+
+    def clean(kind, limit):
+        src = names.get(kind, {})
+        if not isinstance(src, dict):
+            raise ValueError("이름 꼴이 아니다")
+        out = {}
+        for p, v in src.items():
+            if not isinstance(p, str) or not isinstance(v, str):
+                raise ValueError("이름 꼴이 아니다")
+            v = norm_name(v)
+            if len(v) > limit:
+                raise ValueError(f"{limit}자까지 적는다")
+            if p not in allowed:
+                raise ValueError(f"모르는 화면: {p}")
+            if v:
+                out[p] = v
+        return out
+    name, tab = clean("name", NAME_MAX), clean("tab", TAB_MAX)
+    name = {p: v for p, v in name.items() if v != fac.get(p)}
+    tab = {p: v for p, v in tab.items() if v != (name.get(p) or fac.get(p))}
+    _refuse_clash(clashes(name, tab, paths))
+    return json.dumps({"name": name, "tab": tab}, ensure_ascii=False) if name or tab else None
+
+
+def save(conn, paths, home=None, tools=KEEP, names=KEEP):
     """엄격한 저장 — 거절은 `ValueError(이유 한 줄)`, 성공은 쓴 목록. DB 오류(`sqlite3.Error`)는 삼키지 않는다.
     `home` 은 첫 화면이다 — 빈 값은 고르지 않음, 그 밖은 `paths` 안에 든 경로여야 한다. None(받지 않음)이면 지금 첫 화면을
     `paths` 에 남아 있을 때만 둔다. `tools` 는 「도구 모두」 차례와 숨김(`{"order", "hide"}`, 이슈 #20252) — `KEEP` 이면 그대로,
-    None 이면 행을 지운다(기본 차례). 둘 다 잰 뒤에 쓴다 — 하나라도 걸리면 한 행도 안 쓴다."""
-    global _PREV, _PREV_HOME, _PREV_TOOLS
+    None 이면 행을 지운다(기본 차례). `names` 는 메뉴 이름(`{"name": {…}, "tab": {…}}`, 이슈 #20485) — `KEEP` 이면 그대로, None 이면
+    행을 지운다(공장 이름). 셋 다 잰 뒤에 쓴다 — 하나라도 걸리면 한 행도 안 쓴다."""
+    global _PREV, _PREV_HOME, _PREV_TOOLS, _PREV_NAMES
     if not isinstance(paths, list):
         raise ValueError("경로 목록이 아니다")
     current = load(conn)
@@ -234,20 +358,34 @@ def save(conn, paths, home=None, tools=KEEP):
     elif not isinstance(home, str) or (home and home not in seen):
         raise ValueError(f"첫 화면이 내 메뉴에 없다: {home}")
     tools_raw = None if tools is KEEP or tools is None else _check_tools(conn, tools)
+    names_raw = None if names is KEEP or names is None else _check_names(conn, names, paths)
+    if names is KEEP:                           # 이름은 그대로여도 앞 넷이 바뀌면 짧은 이름이 새로 겹칠 수 있다 — 새로 생긴 겹침만 거절한다
+        kept = load_names(conn)
+        had = clashes(*kept, current)
+        _refuse_clash([c for c in clashes(*kept, paths) if c not in had])
     paths = list(paths)
     old_tools = people.pref_get(conn, TOOLS_KEY, None, "")
+    old_names = people.pref_get(conn, NAMES_KEY, None, "")
     people.pref_set(conn, KEY, None, json.dumps(paths, ensure_ascii=False))
     people.pref_set(conn, HOME_KEY, None, home)
     if tools is None:
         people.pref_clear(conn, TOOLS_KEY, None)
     elif tools is not KEEP:
         people.pref_set(conn, TOOLS_KEY, None, tools_raw)
+    if names is not KEEP:
+        if names_raw is None:
+            people.pref_clear(conn, NAMES_KEY, None)
+        else:
+            people.pref_set(conn, NAMES_KEY, None, names_raw)
     _PREV, _PREV_HOME = current, cur_home
     _PREV_TOOLS = KEEP if tools is KEEP else old_tools
+    _PREV_NAMES = KEEP if names is KEEP else old_names
     ui.set_mine(paths)
     ui.set_home(home)
     if tools is not KEEP:
         ui.set_tools(*_parse_tools(tools_raw or ""))
+    if names is not KEEP:
+        ui.set_names(*_parse_names(names_raw or ""))
     return paths
 
 
@@ -262,6 +400,7 @@ def warm(conn=None):
             paths = load(conn)
             home = load_home(conn)
             tools = load_tools(conn)
+            names = load_names(conn)
         finally:
             if own:
                 conn.close()
@@ -270,4 +409,5 @@ def warm(conn=None):
     ui.set_mine(paths)
     ui.set_home(home)
     ui.set_tools(*tools)
+    ui.set_names(*names)
     return True

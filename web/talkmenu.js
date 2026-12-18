@@ -691,10 +691,11 @@
      마우스 창은 #2245 좁은 꼴이 ①③④ 를 이미 했으므로 그 단계의 폭은 0 이고 ② 만 뜻이 있다. 폰 꼴과 조수 창은 제목 칸이 없어 접지 않는다.
      재는 일은 늘 다 편 꼴에서 시작해 한 번의 그리기 안에서 끝난다(중간 꼴은 안 보인다). 지켜보는 것은 접기로 폭이 바뀌지 않는 것들뿐이라
      (머리 줄, 접지 않는 자식) 접은 결과가 다시 재기를 부르지 않는다 */
-  var FOLD_MIN = 240, FOLD = 4;
+  var FOLD_MIN = 240, FOLD_PLAIN = 200, FOLD = 4;      /* 일반 대화(이슈 #20544)는 목록 옆 칸이라 머리가 좁다 — 시안의 단추 다섯이 다 서는 값 */
   function foldHead(root, menu){
     var hd = q1(root, '.hd'), title = q1(hd, '.tk-title'), fz = q1(hd, '.tk-fz'), fz1 = q1(hd, '.tk-fz1'), th = q1(hd, '.tk-th');
     if (!title || !fz || !fz1 || !title.getClientRects || !window.ResizeObserver) return;
+    var min = root.dataset.place ? FOLD_PLAIN : FOLD_MIN;
     var views = q1(hd, '.tk-views'), view1 = q1(hd, '.tk-view1'), more = q1(hd, '.tk-dmore'), at = 0, lastW = 0;
     function on(el){ return !!(el && el.getClientRects().length); }
     function put(n){
@@ -734,8 +735,8 @@
       if (root.classList.contains('fzpop') && !on(fz1)) pop(false);             /* 창을 넓혀 뜬 칸이 없어졌다 — 남은 표를 지운다 */
       put(0);
       x = v = wide();
-      if (v < FOLD_MIN) for (i = 1; i <= FOLD; i++) { put(i); gains.push(wide() - x); x = wide(); }
-      n = foldSteps(v, gains, FOLD_MIN);
+      if (v < min) for (i = 1; i <= FOLD; i++) { put(i); gains.push(wide() - x); x = wide(); }
+      n = foldSteps(v, gains, min);
       if (held(a, w)) n = was === FOLD ? FOLD : Math.min(n, FOLD - 1);
       put(n);
       lastW = w;

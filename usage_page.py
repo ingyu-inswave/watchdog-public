@@ -22,6 +22,7 @@ import auth
 import defaults
 import desk
 import pace
+import plainchat
 import repos
 import scope
 import stages
@@ -370,6 +371,10 @@ class Page:
         """지금 기간을 잇는 주소."""
         return url(**{"days": self._days(self.days), **q})
 
+    def ident(self, iid):
+        """이슈는 `#번호`, 일반 대화는 이름(이슈 #20544)."""
+        return esc(self.book.chat(iid)) or f"#{iid}"
+
     def issue_url(self, iid):
         """이슈 상세 — 온 자리(`tab`·`by`·`pick`·`n`)를 실어 되돌아가기가 그 목록의 그 줄에 선다."""
         q = self.q
@@ -570,7 +575,7 @@ class Page:
         else:
             text = money(total) if total is not None else usd(a["usd"])
             spent = f'이 PC에서 쓴 것 환산 <b>{text}{" 이상" if a["blind"] and not text.endswith(" 이상") else ""}</b>'
-        top = "".join(go(self.issue_url(i), f"#{i} {usd(v)}", label=f"이슈 {i}, {usd(v)}") for i, v in a["top"])
+        top = "".join(go(self.issue_url(i), f"{self.ident(i)} {usd(v)}", label=f"{self.book.chat(i) or f'이슈 {i}'}, {usd(v)}") for i, v in a["top"])
         return (f'<li><div class="us-l1"><h3>{esc(a["name"])}</h3>{state}<b class="us-rate">{self._rate(a)}</b></div>'
                 + ("" if a["pct"] is None or a["passed"] else bar(a["pct"], 100))
                 + f'<p class="us-fine">{when}</p><p class="us-s">{spent}</p>' + (f'<p class="us-is">{top}</p>' if top else "") + "</li>")
@@ -610,7 +615,7 @@ class Page:
         first = next((x for x in w.uses if x.total.usd), None)
         lead = ""
         if first:
-            lead = (f'<p>가장 많이 쓴 이슈는 {go(self.issue_url(first.iid), f"#{first.iid}")}{ro(str(first.iid))} {usd(first.total.usd)}, '
+            lead = (f'<p>가장 많이 쓴 이슈는 {go(self.issue_url(first.iid), self.ident(first.iid))}{ro(self.book.chat(first.iid) or str(first.iid))} {usd(first.total.usd)}, '
                     f'전체의 {p0(pct(first.total.usd, w.usd))}다.</p>')
         return (f'<section class="card us-card us-lead" aria-labelledby="us-sh"><h2 id="us-sh">{self.label}에 쓴 양</h2>'
                 f'<p class="us-big">환산 {money(w.sum)}</p>{lead}{self.compare()}{self.lost(w.missing)}{self.tokens(w.cells)}'
@@ -646,7 +651,7 @@ class Page:
             amount = money(x.total)
         share = f'<span class="us-vh">하위 에이전트 {p0(pct(total - main, total))}</span>' if total else ""
         return (f'<li id="i{x.iid}"><a class="us-row us-irow" data-nav-item {_href(self.issue_url(x.iid))}>'
-                f'<span class="us-i1"><span class="us-ell">{esc(x.title) or "제목 모름"}</span><span class="us-sub us-ell">#{x.iid} · {state}'
+                f'<span class="us-i1"><span class="us-ell">{esc(x.title) or "제목 모름"}</span><span class="us-sub us-ell">{plainchat.NAME if self.book.chat(x.iid) else f"#{x.iid} · {state}"}'
                 f'<span class="us-hide"> · {esc(x.repo)}</span><span class="us-only"> · {why}</span></span></span>'
                 f'<span class="us-i2 us-hide"><span>{why}</span><span class="us-sub">{times}</span></span><b class="us-i3 us-r">{amount}</b>'
                 f'<span class="us-i4">{two(main, total - main, top)}{share}</span>{ui.icon("chevron_right")}</a></li>')
@@ -771,7 +776,7 @@ class Page:
         total = uc.add(c for x in hot for c in self.cells_of(x.iid))
         if not hot or (total.usd or 0) < uw.WORTH * self.win.usd:
             return None
-        links = "".join(go(self.issue_url(x.iid), f"#{x.iid} {x.rounds}회차 {money(x.total)}") for x in hot[:6])
+        links = "".join(go(self.issue_url(x.iid), f"{self.ident(x.iid)} {x.rounds}회차 {money(x.total)}") for x in hot[:6])
         return total.usd or 0, (f'<li class="us-pad"><div class="us-lv"><h3>아직 열려 있고 {uw.MANY}회차 이상 돈 이슈 {len(hot)}개</h3><b>{money(total)}</b></div>'
                                 f'<p>남은 일을 줄이거나 다른 이슈로 쪼갤 수 있다.</p><p class="us-acts">{links}</p></li>')
 
@@ -820,7 +825,7 @@ class Page:
         amount = cash(hit) if pick else money(w.sum)
         card = f'<p class="us-fine">{self.label}{" · " + by if pick else ""}</p><div class="us-hd"><p class="us-big">환산 {amount}</p>'
         if pick:
-            card += f'<a class="chip on" {_href(clear)} aria-label="{name} 거르기 풀기">{name}{ui.icon("close")}</a>'
+            card += f'<a class="chip on" {_href(clear)} aria-label="{name} 필터 풀기">{name}{ui.icon("close")}</a>'
         card += "</div>"
         if pick and w.usd:
             card += f"<p>{self.label} 전체의 {p0(pct(known(hit), w.usd))}다.</p>"
@@ -929,9 +934,12 @@ class Page:
         full = next((y for y in ever.uses if y.iid == iid), None)
         if not state and not full:
             return empty(f"#{iid} 이슈가 없다", '<p class="us-m">번호를 다시 본다. 지운 이슈일 수도 있다.</p>')
-        head = (f'<header class="us-dh"><p class="us-fine">#{iid} · {tracker.STATE_LABEL.get(state, "상태 모름")} · {esc(repo)}</p>'
+        chat = bool(self.book.chat(iid))
+        what = plainchat.NAME if chat else f'#{iid} · {tracker.STATE_LABEL.get(state, "상태 모름")}'
+        head = (f'<header class="us-dh"><p class="us-fine">{what} · {esc(repo)}</p>'
                 f'<h2>{esc(title) or "제목 모름"}</h2></header>')
-        act = go(ui.addr(f"/issues/{iid}"), "이슈 열기", ui.icon("open_in_new"))
+        act = (go(ui.addr(f"{plainchat.PATH}/{iid}"), "대화 열기", ui.icon("open_in_new")) if chat else
+               go(ui.addr(f"/issues/{iid}"), "이슈 열기", ui.icon("open_in_new")))
         tail = ""
         if self.days != ALL and full:
             if x and full.rounds == x.rounds and full.total.missing == x.total.missing and abs((full.total.usd or 0) - (x.total.usd or 0)) < .005:

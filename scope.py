@@ -101,7 +101,7 @@ _PREFIX_RE = re.compile(r"^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$")
 
 # 범위를 따라가는 세 화면(앱 경로, 그 아래 포함) — `ui.SCOPE_FOLLOW` 의 정본(scope 는 ui 를 못 부른다). 이 경로의 `repo=` 는 탭 범위라
 # 플러그인이 `repo=` 를 다른 뜻으로 읽는 경로로 가져가지 못한다(`check_prefix`).
-FOLLOW = ("/issues", "/decisions", "/merge", "/rules")      # 규칙 `/rules` 는 이슈 #20293 이 더했다
+FOLLOW = ("/issues", "/decisions", "/merge", "/rules", "/talk")      # 규칙 `/rules` 는 이슈 #20293, 대화 `/talk` 는 #20544 가 더했다
 
 
 def check_prefix(prefix):

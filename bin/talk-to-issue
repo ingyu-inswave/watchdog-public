@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""talk-to-issue — 관제소의 대화를 같은 번호의 이슈로 바꾼다(이슈 #20544).
+
+    bin/talk-to-issue <대화번호> "<제목>" [--body-file <파일>]
+
+제목은 이슈 목록에 설 이름이고, `--body-file` 은 이슈 본문이다(무엇을 왜 고치나). 대화 이름이나 대화 글을 옮기지 말고 새로 쓴다 —
+팀 저장소의 이슈로 올리면 팀원이 읽는다. 본문이 대화의 첫 글 그대로면 팀으로 올리기가 거절된다.
+
+바꾸고 나면 합격선, 리포트, 머지, 닫기 절차를 찍는다. 그 대화의 세션이 불렀으면 그 글이 곧 안내이고 관제소가 따로 알리지 않는다.
+이미 이슈가 된 대화면(사람이 「이슈로 바꾸기」를 먼저 눌렀다) 제목과 본문만 고친다. 여러 번 불러도 된다.
+
+토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`(폼 필드), 주소는 `WATCHDOG_OPS`(기본값 config.OPS_SVC_BASE) —
+issue-promote-ask 와 같은 관례다."""
+import json
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import cli_request, cli_token, cli_wants_help  # noqa: E402
+
+USAGE = 'usage: talk-to-issue <대화번호> "<제목>" [--body-file <파일>]'
+
+
+def parse(args):
+    """(번호, 제목, 본문 파일 또는 "") — 꼴이 틀리면 None."""
+    rest, body_file = list(args), ""
+    if "--body-file" in rest:
+        i = rest.index("--body-file")
+        if i + 1 >= len(rest):
+            return None
+        body_file = rest[i + 1]
+        del rest[i:i + 2]
+    if len(rest) != 2 or not rest[0].lstrip("#").isdecimal() or not rest[1].strip() or rest[1].startswith("--"):
+        return None
+    return int(rest[0].lstrip("#")), rest[1].strip(), body_file
+
+
+def main(argv):
+    args = argv[1:]
+    if cli_wants_help(args):
+        print(__doc__.strip())
+        return 0
+    got = parse(args)
+    if got is None:
+        print(USAGE, file=sys.stderr)
+        return 2
+    n, title, body_file = got
+    body = ""
+    if body_file:
+        try:
+            with open(body_file, encoding="utf-8") as f:
+                body = f.read().strip()
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"본문 파일을 못 읽었다({body_file}): {e}", file=sys.stderr)
+            return 1
+        if not body:
+            print(f"본문 파일이 비었다({body_file}) — 아무것도 바꾸지 않았다", file=sys.stderr)
+            return 1
+    token, base = cli_token()
+    if not token:
+        print("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)", file=sys.stderr)
+        return 1
+    base = base.rstrip("/")
+    try:
+        with cli_request("talk-to-issue", f"/talk/{n}/promote",
+                         data={"token": token, "cli": "1", "title": title, "body": body}, method="POST",
+                         timeout=60, resolved=(token, base)) as resp:
+            obj = json.loads(resp.read().decode("utf-8", "replace"))
+        print(f"issue #{n} {obj.get('title', title)}\n\n{obj.get('text', '')}".strip())
+        return 0
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace").strip()
+        try:
+            raw = json.loads(raw)["error"]
+        except (ValueError, KeyError, TypeError):
+            pass
+        print(f"이슈로 바꾸지 않았다 {e.code}: {raw[:500]}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f"관제소에 닿지 못했다({base}): {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

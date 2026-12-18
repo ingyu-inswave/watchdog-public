@@ -27,6 +27,7 @@ import re
 import sys
 import threading
 import urllib.parse
+from collections import namedtuple
 
 import changes
 import config
@@ -106,7 +107,7 @@ _WEB_BASE_EDITS = {
         ("  window._wf = 1;", "  window._wf = 1;\n  var WDB = @B@;"),
         ("fetch('/issues/' + encodeURIComponent(id) + '/panel'", "fetch(WDB + '/issues/' + encodeURIComponent(id) + '/panel'"),
         ("<a data-wf-pri href=\"/issues/' + esc(id)", "<a data-wf-pri href=\"' + WDB + '/issues/' + esc(id)"),
-        ("frag('/issues/flow' + fq())", "frag(WDB + '/issues/flow' + fq())"),
+        ("frag('/issues/flow' + fq(q))", "frag(WDB + '/issues/flow' + fq(q))"),
         ("var IK = 'wd.itab',", "var IK = 'wd.itab' + WDB,"),
         ("  var SF_K = 'wd.sfold', WSEG_K = 'wd.wseg';", "  var SF_K = 'wd.sfold' + WDB, WSEG_K = 'wd.wseg' + WDB;"),   # 대기 칸 접이·나눔 기억(이슈 #20361)
     ),
@@ -303,9 +304,21 @@ ISSUEFIND_JS = _web("issuefind.js")
 # **앞**에 인라인으로 싣는다(두 번 실려도 한 벌). 주소는 지금 쪽 주소와 0건 줄 링크에서 만들어 경로 접두 글자가 없으므로 `_web` 이다.
 FILTERBOX_JS = _web("filterbox.js")
 
+# 필터 칸의 필터 메뉴(이슈 #20485 6-1) — `window.wdFMenu`. `filter_box(menu=…)` 를 그린 화면이 `FILTERBOX_JS` 곁에 인라인으로 싣는다
+# (문서 위임이라 차례는 상관없고 두 번 실려도 한 벌). 주소를 안 들어 `_web` 이다.
+FBOXMENU_JS = _web("fboxmenu.js")
+
+# 착지(이슈 #20485 6-1) — `window.wdLand = {mark, scrollTo}`. 행·칸으로 데려가는 화면이 싣는다(폰 ＋ 「필터 칸」은 없으면 바로 굴린다).
+LANDING_JS = _web("landing.js")
+
 # 목록 화면의 거르기 엔진(이슈 #20007 판 4) — 배치·회의록·알림이 `FILTERBOX_JS` 뒤에 인라인으로 싣는다. `data-wd-lst` 가 있는 칸마다
 # 목록 뿌리의 data 속성에 맞는 엔진을 붙인다. 조각 주소는 지금 쪽 주소에서 만들어 `_web` 이다.
 LISTFIND_JS = _web("listfind.js")
+
+# 행 속성(`find_attrs`)만 달면 되는 목록 화면의 필터 엔진(이슈 #20485 6-1 판 2) — 할 일·결정·맡길 거리·머지 큐 전부 보기·관전·일정. 칸은
+# `row_find_bar`, 목록 뿌리는 `[data-wd-rows]` 다. `listfind.js` 와 같은 화면에 싣지 않는다. `ROWFIND_SCRIPTS` 한 줄을 화면 스크립트 앞에 싣는다.
+ROWFIND_JS = _web("rowfind.js")
+ROWFIND_SCRIPTS = f"<script>{FILTERBOX_JS}</script><script>{LANDING_JS}</script><script>{ROWFIND_JS}</script>"
 
 # 만든 순 보기(이슈 #2344 판 2) — 상태 고르기 칸·날짜로 가기·다음 100건·받는 중·못 받음, 거르기 칸이 부르는 몸통 맞춤
 # (`window._mvRefresh`). `made_view.render_page` 끝 인라인, `ISSUEFIND_JS` 앞. 조각 주소는 뿌리 `data-mv-src`(경로 접두 포함)에서
@@ -777,6 +790,9 @@ SUBNAV = {
     # 세션 목록(`/sessions`)은 서브탭 칸이 없다(이슈 #2417 판단 3·28) — #2348 이 둘째 칸 「대화」로 세웠던 자리를 걷었다.
     # 대화 찾기·열기는 이슈 목록 행에서 하고, 세션 목록은 「도구 모두」에 「세션」으로만 선다(아래 `DRAWER_EXTRA`).
     "/issues": (("/issues", "이슈", "sync"),
+                # 대화(`/talk`, 이슈 #20544 판단 2)는 「이슈」 바로 뒤다 — 이슈 없이 여는 대화라 이슈 목록 옆에 있어야 찾는다. 칸에는 나를 기다리는
+                # 대화 수(`menucount.TALK`)가 달린다. 단축키 공장 글자는 없다(아래 `HOTKEY_DEFAULTS`). 내 메뉴에 없어도 첫 단에 저절로 선다(`TALK_AFTER`).
+                ("/talk", "대화", "chat_bubble"),
                 # 기술지원 창 목록(`/field`, 이슈 #20243 판단 5)은 「이슈」 바로 뒤다 — 이슈 목록에서 뺀 기술지원 창이 여기 서고, 칸에는
                 # 답이 왔거나 탈 난 창의 수(`menucount.FIELD`)가 달린다. 단축키 공장 글자는 없다(아래 `HOTKEY_DEFAULTS`).
                 ("/field", "기술지원", "support_agent"),
@@ -872,6 +888,8 @@ HOTKEY_DEFAULTS = {
     "/issues": "i", "/plan": "p",
     # 기술지원(#20243 판단 5)은 글자 없이 선다 — 소문자·숫자가 다 찼다(`2` 는 맡길 거리). 빈 글자 선례는 `/dbbench`.
     "/field": "",
+    # 대화(#20544 판단 2)도 글자 없이 선다 — 소문자·숫자가 다 찼다. 빈 글자 선례는 `/field`. 새 대화는 `Shift+N` 이다(`keytable`).
+    "/talk": "",
     "/decisions": "u", "/merge": "m",
     # 내 요청(#20161)은 `1` — 소문자는 다 찼다(아래 `/sessions` 주석).
     "/requests": "1",
@@ -1024,6 +1042,22 @@ def set_desk_window(v):
 
 def desk_window():
     return _DESK_WINDOW
+
+
+# 폰 하단 오른쪽 끝 단추에 둔 것(이슈 #20544) — `secretary`(조수) | `chat`(대화). 같은 꼴의 프로세스 캐시다: `phoneslot` 이 콘솔 기동, 설정 저장,
+# `POST /talk/slot` 뒤에 갈아 끼운다. 읽는 것은 `sec_html` 하나고 미리 지은 문서에 박히므로 짓기 ctx(`shell.slot`)가 싣는다.
+PHONE_SLOTS = ("secretary", "chat")
+_PHONE_SLOT = PHONE_SLOTS[0]
+
+
+def set_phone_slot(v):
+    """캐시를 갈아 끼운다 — 모르는 값은 공장값(`secretary`)."""
+    global _PHONE_SLOT
+    _PHONE_SLOT = v if v in PHONE_SLOTS else PHONE_SLOTS[0]
+
+
+def phone_slot():
+    return _PHONE_SLOT
 
 
 # 대화 면(`/issues/<번호>/talk`, 조수 대화 `/secretary/<번호>`) — 자기 머리 단추(`talkview._win_html`)가 있어 공용 「따로 열기」를 그리지 않고,
@@ -1761,7 +1795,7 @@ def subnav(active):
         return ""
     # 아이콘 열은 안 그린다 — 칩 띠는 글자만으로 서는 좁은 줄이고, 아이콘이
     # 필요한 곳은 드로어·레일·시트다(이슈 #522).
-    out = "".join(_subchip(path, label, active) for path, label, _ic in items)
+    out = "".join(_subchip(path, screen_name(path, label), active) for path, label, _ic in items)
     # `data-subnav` 는 묶음 경로(주소가 아니라 이름 — 접두를 붙이지 않는다). 폰에서도 이 줄이 밑줄 탭 한 줄로 보인다(이슈 #2308
     # 판단 15). 이 줄을 읽던 「지금」 서브탭 넘기기(web/swipe.js, 이슈 #1229)는 「지금」 묶음과 함께 걷었다(#20145 판 2).
     return f'<div class="chips" data-subnav="{esc(group)}">{out}</div>'
@@ -1780,7 +1814,7 @@ def subnav_items(active):
     if folded():
         rows = _team_sub_rows(active)
     else:
-        rows = SUBNAV.get(GROUP.get(active), ())
+        rows = [(p, screen_name(p, lb), ic) for p, lb, ic in SUBNAV.get(GROUP.get(active), ())]
     return [(label, path, path == active) for path, label, _ic in rows]
 
 
@@ -1941,8 +1975,9 @@ def apply_hidden(paths):
 
 
 def hidden_rows():
-    """숨긴 칸 [(경로, 라벨, 아이콘)] — 메뉴에는 안 서지만 주소가 열려야 하는 곳(데스크톱 셸 허용 목록·글 속 링크)이 더한다."""
-    return list(_HIDDEN_ROWS)
+    """숨긴 칸 [(경로, 라벨, 아이콘)] — 메뉴에는 안 서지만 주소가 열려야 하는 곳(데스크톱 셸 허용 목록·글 속 링크)이 더한다.
+    라벨은 메뉴 이름(`screen_name`, 이슈 #20485)을 지난다."""
+    return [(p, screen_name(p, lb), ic) for p, lb, ic in _HIDDEN_ROWS]
 
 
 # 외부 바로가기(이슈 #189 9항) — 콘솔 밖에 사는 도구. NAV·SUBNAV 에 안 넣는 이유: 저 둘은 콘솔
@@ -2100,8 +2135,27 @@ def _ditem(path, label, active, ic="", sub=False):
     # KEYS_JS 가 이 속성으로 목적지를 찾고, 1180px+ 레일 배지가 이 값을 그린다.
     hk = hotkeys().get(path, "") if hotkeys_on() else ""
     hk_attr = f' data-hk="{esc(hk)}"' if hk else ""
-    return (f'<a class="{cls}{on}" href="{esc(addr(path))}"{hk_attr}>'
-            f'{ic_html}{esc(label)}</a>')
+    return _ren(path, label, active, f'<a class="{cls}{on}" href="{esc(addr(path))}"{hk_attr}>'
+                f'{ic_html}{_dlb(label)}</a>')
+
+
+def _dlb(label):
+    """드로어 줄의 이름 글(이슈 #20485 판단 57) — 두 줄까지 접고 그 뒤만 말줄임하는 `span.dlb`, `title` 이 전체 이름. 드로어를 읽는
+    스크립트(`web/sheet.js` `labelOf`·`web/keys.js` `nameOf`·`web/secretary.js`)는 이 `span` 의 글을 이름으로 읽는다."""
+    return f'<span class="dlb" title="{esc(label)}">{esc(label)}</span>'
+
+
+def _ren(path, label, active, row):
+    """레일 지금 줄 입구(이슈 #20485 판단 29·71) — 지금 화면(`active`)이 모집단 화면 줄이고 고치기 화면이 아니면 그 줄 `row` 를
+    `div.ritem` 으로 싸고 끝에 `edit_note` 단추(`a.dren`, `?rename=<경로>`)를 단다. 묶음 칸·검색·바깥 링크·메뉴 밖 주소는 그대로다.
+    데스크톱 셸은 `.on` 을 칸마다 옮기므로 `web/desk.js` `renSync` 가 같은 꼴을 따라 옮긴다. 드로어 직계 자식을 도는 읽개는 `.ritem` 이면
+    그 안 `a.ditem` 을 읽는다(`web/sheet.js`·`web/menucnt.js`·`web/keys.js`)."""
+    if path != active or path == "/settings/menu" or path not in factory_names():
+        return row
+    say = esc(f"「{label}」 이름 바꾸기")
+    return (f'<div class="ritem">{row}<a class="dren" href="{esc(addr("/settings/menu?rename=" + urllib.parse.quote(path, safe="")))}"'
+            f' aria-label="{say}" title="{say}">'
+            f'{icon("edit_note")}</a></div>')
 
 
 def drawer_items(gpath, glabel, gic=""):
@@ -2113,7 +2167,14 @@ def drawer_items(gpath, glabel, gic=""):
     `g` 배지가 그 한 줄만 비었다(독립 리뷰 Important 5).
 
     `gic` 는 서브탭 없는 그룹의 대표 항목이 쓸 아이콘이다(이슈 #522) — 안 주면
-    빈 문자열이라 `_ditem` 이 아이콘 없이 그린다(종전과 같은 출력)."""
+    빈 문자열이라 `_ditem` 이 아이콘 없이 그린다(종전과 같은 출력).
+
+    이름은 메뉴 이름(`screen_name`, 이슈 #20485)을 지난다 — 공장 이름은 `factory_names` 가 같은 순회(`_raw_items`)로 낸다."""
+    return [(p, screen_name(p, lb), ic) for p, lb, ic in _raw_items(gpath, glabel, gic)]
+
+
+def _raw_items(gpath, glabel, gic=""):
+    """`drawer_items` 의 순회 — 이름은 공장 그대로. `drawer_items` 와 `factory_names` 가 나눠 쓴다(두 순회가 갈리지 않게)."""
     items = list(SUBNAV.get(gpath, ()))
     if not items and DRAWER_EXTRA.get(gpath):
         # 서브탭 없는 그룹에 추가 화면이 붙으면 그룹 대표도 절 안에 선다 —
@@ -2170,11 +2231,11 @@ def drawer(active):
             mine = [x for x in person.get(gpath, ()) if x[0] not in _TOOLS[1]]
             if not mine:
                 continue                       # 칸이 다 숨었거나 다른 묶음으로 갔다
-            if not (not items and mine == [(gpath, glabel, gic)]):
+            if not (not items and [x[0] for x in mine] == [gpath]):
                 items = mine                   # 서브탭 없는 묶음이 제 칸 하나뿐이면 아래 머리 없는 링크 갈래 그대로
         if not items:
-            # 서브탭도 추가 화면도 없는 그룹은 소제목 없이 링크 하나
-            out.append(_ditem(gpath, glabel, active, ic=gic))
+            # 서브탭도 추가 화면도 없는 그룹은 소제목 없이 링크 하나 — 그 묶음의 대표 칸이라 메뉴 이름을 지난다(이슈 #20485)
+            out.append(_ditem(gpath, screen_name(gpath, glabel), active, ic=gic))
             continue
         # 절 머리에 그룹 경로를 실어 둔다(이슈 #522) — 폰 시트가 이 DOM 을 읽어
         # 그룹별 항목을 모으기 때문이다(별도 목록을 두면 ESQD-141 재발).
@@ -2295,6 +2356,59 @@ def set_mine(paths):
         _rebuild_manifest()
 
 
+# 메뉴 화면 이름(이슈 #20485 판 3 4-5) — 경로 → 내가 바꾼 메뉴 이름(`_NAMES`), 경로 → 하단 탭에만 쓰는 짧은 이름(`_TABS`). `_MINE` 과
+# 같은 사정의 프로세스 캐시이고 정본은 `setting` 표의 `menu.names` 한 행이다. 사전을 통째로 갈아 끼우므로(제자리에서 고치지 않는다)
+# 여러 스레드가 읽어도 반쯤 바뀐 값이 없다. 메뉴 모집단을 내는 자리(`drawer_items`·서브탭·`hidden_rows`·하단 탭·`page` 제목)가
+# 아래 푸는 함수 둘(`screen_name`·`tab_name`)을 지나고, 그 자리를 읽는 모듈은 저절로 따라온다. 묶음 이름은 공장 그대로다(판 B, #20514).
+_NAMES = {}
+_TABS = {}
+
+
+def set_names(names, tabs):
+    """메뉴 이름 캐시 통째 교체 — 글 열쇠·빈 글 아닌 글 값만 남긴다. 앱 바로가기가 메뉴 이름을 싣으므로 manifest 도 다시 짓는다."""
+    global _NAMES, _TABS
+
+    def clean(d):
+        return {k: v for k, v in (d or {}).items() if isinstance(k, str) and isinstance(v, str) and v} if isinstance(d, dict) else {}
+    with _PREFIX_LOCK:
+        _NAMES, _TABS = clean(names), clean(tabs)
+        _rebuild_manifest()
+
+
+def names_shell():
+    """메뉴 이름 캐시의 JSON 꼴 `{"name": {경로: 이름}, "tab": {경로: 짧은 이름}}`(열쇠 차례) — 미리 짓기 ctx 의 셸 값이고
+    (`console.target_ctx`·`render_target(adopt_shell=True)`) `menu_ver` 에 든다. 같은 캐시는 늘 같은 값이 나와야 지문이 흔들리지 않는다."""
+    return {"name": dict(sorted(_NAMES.items())), "tab": dict(sorted(_TABS.items()))}
+
+
+def screen_name(path, factory):
+    """메뉴 자리(레일·드로어·시트·서브탭·제목·`/keys`·검색 등)에 설 화면 이름 — 내 이름, 없으면 `factory`(공장 이름)."""
+    return _NAMES.get(path) or factory
+
+
+def tab_name(path, factory):
+    """하단 탭 칸에 설 이름 — 내 짧은 이름 > 내 메뉴 이름 > 플러그인 공장 짧은 이름(`TAB_LABELS`) > `factory`."""
+    return _TABS.get(path) or _NAMES.get(path) or TAB_LABELS.get(path) or factory
+
+
+def factory_names():
+    """모집단(사이트 숨김을 뺀 `NAV` × SUBNAV·DRAWER_EXTRA, 서브탭 없는 묶음은 대표 칸)의 경로 → 공장 이름. 내 이름을 보지 않는다.
+    한 경로가 두 번 서면 앞 것이다(`desk.menu_rows` 와 같다)."""
+    out = {}
+    for gpath, glabel, gic in NAV:
+        for p, lb, _ic in _raw_items(gpath, glabel, gic) or [(gpath, glabel, gic)]:
+            out.setdefault(p, lb)
+    return out
+
+
+def factory_name(path):
+    """한 화면의 공장 이름 — 모집단에 없으면 사이트가 숨긴 칸(`_HIDDEN_ROWS`)에서, 그래도 없으면 None."""
+    got = factory_names().get(path)
+    if got is not None:
+        return got
+    return next((lb for p, lb, _ic in _HIDDEN_ROWS if p == path), None)
+
+
 def _rebuild_manifest():
     """내 메뉴나 도메인 주소가 바뀐 뒤 — `MANIFEST`·`MANIFEST_URL` 을 갈아 끼우고 도메인 접두의 한 벌도 다음에 부를 때 다시 짓게 한다(설계 3.8).
     `_PREFIX_LOCK` 을 쥔 채 부른다 — 값 둘이 겹쳐 바뀌어도 옛 값으로 지은 것이 남지 않는다. 옛 manifest 자산은 지우지
@@ -2361,8 +2475,13 @@ def first_tier():
 
 
 def menu_ver():
-    """내 메뉴 판 — `first_tier()` 를 줄로 이은 글의 sha256 앞 8자(이슈 #20200 판단 41). 폰 단계 껍데기가 싣고, 메뉴를 고치면 바뀐다."""
-    return hashlib.sha256("\n".join(first_tier()).encode()).hexdigest()[:8]
+    """내 메뉴 판 — `first_tier()` 를 줄로 이은 글의 sha256 앞 8자(이슈 #20200 판단 41). 폰 단계 껍데기가 싣고, 메뉴를 고치면 바뀐다.
+    메뉴 이름(이슈 #20485)이 있으면 `names_shell()` JSON 한 줄을 더한다 — 이름을 바꿔도 껍데기가 하단 탭을 다시 받는다. 이름이 없으면
+    종전 값 그대로다."""
+    text = "\n".join(first_tier())
+    if _NAMES or _TABS:
+        text += "\n" + json.dumps(names_shell(), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
 # 첫 화면(이슈 #20010) — 내 메뉴 고치기 화면에서 따로 고른 경로. 빈 값은 고르지 않음(이슈 화면, #20145 판 2). 정본은 `setting` 표의
@@ -2387,7 +2506,7 @@ def home_path():
 def _fold_rows():
     """(묶음 행, 경로→칸) — 「도구 모두」의 모집단. 묶음 행은 `NAV` 순서의 (그룹 경로, 라벨, 아이콘, [칸…])이고, 칸은
     `drawer_items`(서브탭 없는 묶음은 대표 칸 하나)다. `hotkeys.screens()` 와 모집단이 같다."""
-    rows = [(gpath, glabel, gic, drawer_items(gpath, glabel, gic) or [(gpath, glabel, gic)])
+    rows = [(gpath, glabel, gic, drawer_items(gpath, glabel, gic) or [(gpath, screen_name(gpath, glabel), gic)])
             for gpath, glabel, gic in NAV]
     by_path = {p: (p, lb, ic) for _g, _l, _i, items in rows for p, lb, ic in items}
     return rows, by_path
@@ -2511,7 +2630,7 @@ def _tditem(path, label, active, ic="", *, sub=False, tool=False, quick=False, t
     attrs = ((f' data-hk="{esc(hk)}"' if hk else "") + (' data-quick="1"' if quick else "")
              + (' data-edit="1"' if edit else ""))
     ic_html = icon(ic) + " " if ic else ""
-    return f'<a class="{cls}{on}" href="{esc(addr(path))}"{attrs}>{ic_html}{esc(label)}{tail}</a>'
+    return _ren(path, label, active, f'<a class="{cls}{on}" href="{esc(addr(path))}"{attrs}>{ic_html}{_dlb(label)}{tail}</a>')
 
 
 def _team_drawer(active):
@@ -2532,6 +2651,8 @@ def _team_drawer(active):
         head = f"{glabel} 묶음"
         out.append(f'<div class="dsect tfold" data-g="{esc(addr(gpath))}">{esc(head)}</div>')
         out.extend(_tditem(p, lb, active, ic, sub=True, tool=True) for p, lb, ic in items)
+    # 끝 줄(검색·바로가기·내 메뉴 고치기) 앞 가름선(이슈 #20485 판단 56) — 검색이 마지막 묶음 칸처럼 읽혔다. `a.ditem` 이 아니라 읽개가 건너뛴다
+    out.append('<div class="dsep tfold" aria-hidden="true"></div>')
     out.append(_tditem("/search", "검색", active, "search", sub=True, tool=True, quick=True))
     out.append(ext_html())
     out.append(_tditem("/settings/menu", "내 메뉴 고치기", active, "edit", sub=True, tool=True, edit=True))
@@ -2543,19 +2664,35 @@ def _team_drawer(active):
 # 넣었으면 그 자리를 따르고, 사람이 「도구 모두」에서 숨겼거나 사이트가 숨긴 화면이면 세우지 않는다. 저장값(`menu.mine`)·하단 탭·고치기
 # 화면·서브탭은 그대로다 — 드로어 그림 한 곳만 바꾼다(되돌리기는 이 함수와 `_team_drawer` 의 한 줄).
 FIELD_AFTER = ("/issues", "/field")
+# 대화(이슈 #20544 판단 2)도 같은 까닭으로 같은 자리를 쓴다 — 「이슈」 바로 뒤이고 기술지원이 있으면 그 앞이다. `_field_after_issues` 가 기술지원을
+# 먼저 세우고 대화를 같은 자리에 세워 앞으로 민다.
+TALK_AFTER = ("/issues", "/talk")
+AUTO_ROWS = (TALK_AFTER, FIELD_AFTER)          # 저절로 서는 둘, 서는 차례 — 고치기 화면(`mymenu_page`)이 읽는다
+
+
+def field_auto(tier, mine, hidden, pair=FIELD_AFTER):
+    """기술지원이 저절로 이슈 뒤에 서는가 — `tier` 는 서는 첫 단 경로, `mine` 은 내 메뉴 저장값, `hidden` 은 「도구 모두」 숨김.
+    `pair` 는 (앞 화면, 저절로 서는 화면)이고 대화(`TALK_AFTER`)도 같은 조건으로 잰다.
+    사이트가 숨긴 화면은 모집단(`factory_names`)에 없어 서지 않는다. 드로어(`_field_after_issues`)와 고치기 화면(`mymenu_page`)이
+    같은 조건을 읽는다(이슈 #20485 판단 63)."""
+    after, path = pair
+    return after in tier and path not in mine and path not in hidden and path in factory_names()
 
 
 def _field_after_issues(first, loose, groups):
-    after, path = FIELD_AFTER
-    tier = [p for p, _l, _i in first]
-    if after not in tier or path in tier or path in _MINE:
-        return first, loose, groups
-    row = next((x for _g, _gl, _gi, items in groups for x in items if x[0] == path), None)
-    if row is None:
-        return first, loose, groups
-    i = tier.index(after) + 1
-    groups = [(g, gl, gi, [x for x in items if x[0] != path]) for g, gl, gi, items in groups]
-    return first[:i] + [row] + first[i:], loose, [g for g in groups if g[3]]
+    hidden = tools_hidden()
+    for after, path in reversed(AUTO_ROWS):
+        tier = [p for p, _l, _i in first]
+        if not field_auto(tier, _MINE, hidden, (after, path)):
+            continue
+        row = next((x for _g, _gl, _gi, items in groups for x in items if x[0] == path), None)
+        if row is None:
+            continue
+        i = tier.index(after) + 1
+        groups = [(g, gl, gi, [x for x in items if x[0] != path]) for g, gl, gi, items in groups]
+        groups = [g for g in groups if g[3]]
+        first = first[:i] + [row] + first[i:]
+    return first, loose, groups
 
 
 def _team_nav(active, solo=False):
@@ -2573,15 +2710,16 @@ def _team_nav(active, solo=False):
     first = first[:4]
     tier = {p for p, _l, _i in first}
     menu_on = active not in tier and (active in GROUP or active == "/settings/menu")
+    # 칸 글은 `span.ntl` 이 싼다(이슈 #20485 판단 57 — 두 줄까지 접고 `title` 이 메뉴 이름). 이름 `tl` 은 셸의 시간순 기록 세로선이라 쓰지 않는다.
+    # 칸 이름을 읽는 단계 셸(`web/stage.js` `label`)은 이 `span` 의 `title`, 없으면 글을 읽는다.
     cells = "".join(
-        f'<a href="{esc(addr(p))}" class="{"on" if p == active else ""}"'
-        + (f' title="{esc(lb)}"' if tab_label(p, lb) != lb else "")
-        + f'><span class="ic msr">{esc(ic)}</span>{esc(tab_label(p, lb))}</a>'
+        f'<a href="{esc(addr(p))}" class="{"on" if p == active else ""}">'
+        f'<span class="ic msr">{esc(ic)}</span><span class="ntl" title="{esc(lb)}">{esc(tab_name(p, lb))}</span></a>'
         for p, lb, ic in first)
     cells += (f'<a href="{esc(addr("/search"))}" class="nsearch{" on" if active == "/search" else ""}" data-swopen>'
-              '<span class="ic msr">search</span>검색</a>')
+              '<span class="ic msr">search</span><span class="ntl">검색</span></a>')
     cells += (f'<label class="nmenu{" on" if menu_on else ""}" for="mtog">'
-              '<span class="ic msr">menu</span>메뉴</label>')
+              '<span class="ic msr">menu</span><span class="ntl">메뉴</span></label>')
     return f"<nav{' data-solo' if solo else ''}>{cells}</nav>"
 
 
@@ -2601,7 +2739,7 @@ def _team_sub_rows(active):
     tier = set(first_tier())
     if active in tier:
         return []
-    items = [x for x in SUBNAV.get(GROUP.get(active), ()) if x[0] not in tier]
+    items = [(p, screen_name(p, lb), ic) for p, lb, ic in SUBNAV.get(GROUP.get(active), ()) if p not in tier]
     return items if len(items) >= 2 else []
 
 
@@ -2642,6 +2780,12 @@ def shell_asset(name):
         src = None if base_name.startswith("slot-") else _ASSETS.get(base_name)   # 칸 판의 칸 판은 없다 — 주소를 겹쳐 물어도 안 쌓인다
         if src and name.endswith(".css"):
             data = slot_css(src[0].decode()).encode()
+            got = _ASSETS[name] = (data, src[1], hashlib.sha256(data).hexdigest()[:12])
+    if got is None and name.startswith(_COL_PFX) and name.endswith(".css"):     # 대화 칸 판(`col_doc`) — 칸 판과 같은 길
+        base_name = name[len(_COL_PFX):]
+        src = None if base_name.startswith(("slot-", "col-")) else _ASSETS.get(base_name)
+        if src:
+            data = col_css(src[0].decode()).encode()
             got = _ASSETS[name] = (data, src[1], hashlib.sha256(data).hexdigest()[:12])
     return got
 
@@ -2685,6 +2829,28 @@ def slot_doc(doc):
     """칸 문서 한 장 — 싣는 CSS 를 칸 판으로, 글 속 `<style>` 도 같은 셈으로. `desk.css` 는 칸 폭으로 쓴 파일이라 뺀다."""
     doc = _STYLE_RE.sub(lambda m: slot_css(m[0]), doc)
     return _CSS_LINK_RE.sub(lambda m: m[0] if m[2].startswith("desk.") else m[1] + _SLOT_PFX + m[2], doc)
+
+
+# ── 대화 칸 문서의 폰 문턱(이슈 #20544) ──────────────────────────────────
+# `/talk` 의 오른쪽 칸은 iframe 이라 그 안 미디어 질의가 창이 아니라 칸 폭을 본다. 1280 창의 칸은 624 라 767 문턱에 걸려 마우스 화면인데
+# 폰 꼴로 선다. 두 칸은 본문 880 부터 서고 목록이 360 이상을 먹으니 칸의 가장 좁은 폭은 본문 880 − 목록 360 = 520 이다 — 그래서 이 문서만
+# 폰 문턱을 519(데스크톱 쪽 질의는 520)로 옮긴다. 손가락 질의(`(max-width:1179px) and (pointer:coarse)`)는 그대로라 폰은 폰 꼴이다.
+# 한 자리(`col_doc`)에서 문서의 `<style>`·`<script>` 와 싣는 CSS 를 함께 옮긴다 — CSS 와 JS 의 문턱이 갈리면 꼴이 반씩 섞인다.
+_COL_Q = {"(max-width:767px)": "(max-width:519px)", "(min-width:768px)": "(min-width:520px)"}
+_COL_RE = re.compile("|".join(map(re.escape, _COL_Q)))
+_COL_PFX = "col-" + hashlib.sha256(repr(sorted(_COL_Q.items())).encode()).hexdigest()[:6] + "-"     # 값이 바뀌면 주소도 바뀐다
+_COL_BLOCK_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1>", re.S)
+
+
+def col_css(text):
+    """폰 문턱 질의만 옮긴다 — CSS 의 `@media` 머리와 JS 의 `matchMedia` 글이 같은 꼴이다."""
+    return _COL_RE.sub(lambda m: _COL_Q[m[0]], text)
+
+
+def col_doc(doc):
+    """대화 칸 문서 한 장(이슈 #20544) — 대화 목록 옆 칸에 실은 일반 대화(`wdiw=1`)만 `talkview.render_page` 가 부른다."""
+    doc = _COL_BLOCK_RE.sub(lambda m: col_css(m[0]), doc)
+    return _CSS_LINK_RE.sub(lambda m: m[1] + _COL_PFX + m[2], doc)
 
 
 _JS_CTYPE = "text/javascript; charset=utf-8"
@@ -2731,6 +2897,8 @@ NOTEBACK_JS = _web("noteback.js")
 SECRETARY_JS = _web("secretary.js")
 # 조수 창(이슈 #20243 판 2) — 오른쪽 패널(폰은 아래 시트)과 창 머리(`window.wdSecWin`). 조수 공용 스크립트 바로 뒤 — 그 상태(`wdSec`)를 읽는다.
 SECWIN_JS = _web("secwin.js")
+# 폰 하단 끝 단추의 길게 누르기와 대화 자리(이슈 #20544) — 조수 창 뒤에 선다(누름이 그 창을 닫는다). 단계 껍데기 문서는 따로 싣는다.
+PHONESLOT_JS = _web("phoneslot.js")
 ISSUEWIN_JS = _web("issuewin.js")
 # 단계 뒤로 단추(이슈 #20200 판 1) — 폰 머리 `a.stg-back` 과 대화 면 「‹」의 동작(앞 화면이면 뒤로, 바로 들어왔으면 부모로 바꿔 가기)과
 # 이름 고치기(`window.wdStage`). 셸 번들에서 `FRESH_JS` 바로 앞에 둔다. 주소는 `window.WD_BASE` 를 읽어 접두 글자가 없다 — `_web` 이다.
@@ -2750,7 +2918,7 @@ NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n"
 SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
                   FAB_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
-                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, STAGEBACK_JS, FRESH_JS)
+                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, PHONESLOT_JS, STAGEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
     """셸 CSS 본문(`SHELL_CSS` — shell.css 와 조수 CSS) — 글꼴 주소(`url(/assets/…)`)에 경로 접두를 붙인다. 접두가 비면
@@ -2842,6 +3010,7 @@ STATUSBAR_JS_URL = _register_asset("statusbar", "js", _JS_CTYPE, STATUSBAR_JS)
 SECRETARY_JS_URL = _register_asset("secretary", "js", _JS_CTYPE, SECRETARY_JS)
 # 조수 창(이슈 #20243 작업 7) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다).
 SECWIN_JS_URL = _register_asset("secwin", "js", _JS_CTYPE, SECWIN_JS)
+PHONESLOT_JS_URL = _register_asset("phoneslot", "js", _JS_CTYPE, PHONESLOT_JS)      # 단계 껍데기 문서(`stageshell`)가 싣는다
 # 이슈 창·따로 창(이슈 #20445 판 1) — 셸 번들에 넣지 않는 따로 자산이다. 셸 번들에 넣으면 셸 해시가 바뀌어 설정과 무관하게 폰·사외 길
 # 모든 화면의 바이트가 바뀐다. 따로 두면 바뀌는 곳이 쓰는 화면(설정이 `page` 가 아닌 `/issues`·이슈 정보·대화 면, 표지 문서)뿐이다.
 ISSUEWIN_JS_URL = _register_asset("issuewin", "js", _JS_CTYPE, ISSUEWIN_JS)
@@ -2944,6 +3113,7 @@ def manifest(base, *, outside=False):
 
 
 SECRETARY_PATH = "/secretary"
+TALK_NAME = "대화"      # `/talk` 의 이름(결정 20544.3)
 
 
 def _personal_shortcuts(base):
@@ -2951,7 +3121,8 @@ def _personal_shortcuts(base):
     내 메뉴에 서는 칸이 있으면 그 차례(1~3칸이면 그만큼), 없으면 `NAV` 다. 둘 다 `/` 를 빼고, 내 메뉴에 조수가 있으면 한 번만 선다."""
     mine = _mine_first()
     rest = [(path, label) for path, label, _ic in (mine or NAV) if path not in ("/", SECRETARY_PATH)][:3]
-    return [{"name": label, "url": base + path} for path, label in [(SECRETARY_PATH, secretary_ledger.NAME), *rest]]
+    sec = (SECRETARY_PATH, screen_name(SECRETARY_PATH, secretary_ledger.NAME))     # 메뉴 화면 칸이라 메뉴 이름을 지난다(이슈 #20485)
+    return [{"name": label, "url": base + path} for path, label in [sec, *rest]]
 
 
 def _register_manifest(m):
@@ -3040,8 +3211,10 @@ ACT_NAME_MAX = 8
 # 아래에 있다가 시험의 빈 고정 자료에서 올라온, 원래 있던 손잡이다. 플러그인 화면(`/plan`·`/meetings`)의 행도 이 표 하나에
 # 둔다(글자뿐이라 층 경계와 무관하다) — 그 플러그인을 끄면 그 행은 아무 화면에도 안 맞는다.
 # ⋯(보기 더)는 `data-pc` 로 걷어 표에 없다 — 「이 화면」의 「더 보기」가 대신 누른다(이슈 #20111 판 4, 시안 결정 48)
+# 이 표(_ISSUES_TOP·PHONE_TOP)의 「까닭」 열에 든 「거르기」는 개발자용 글이다 — 시험 실패 글에만 나오고 화면 글이 아니다(tests/test_filter_word.py 허용 목록).
 _ISSUES_TOP = ((".wf-seg > a.chip", 3, "차례별·만든 순·상태별 — 지금 보기를 말하므로 남는다. 「이 화면」에도 있다"),
-               (".wf-bar .fbox input", 1, "번호·제목 거르기 — 남는다. 하단 「검색」으로도 찾는다"))
+               (".wf-bar .fbox input", 1, "번호·제목 필터 — 남는다. 하단 「검색」으로도 찾는다"),
+               (".wf-bar .fbox .fbtn", 1, "필터 메뉴 — 남는다. 「내 요청」이 든 메뉴를 여는 칸 왼쪽 단추다(이슈 #20525 판 2)"))
 _FILTER = "남는다. 친 뒤에는 자판이 아래에 있다"
 _SECRETARY_TOP = (("button.fd-go", 1, "조수 시작 — 남는다. 화면의 본문에 있는 단추다"),)
 PHONE_TOP = {
@@ -3055,7 +3228,8 @@ PHONE_TOP = {
           ("button.topdock", 1, "다시 붙이기 — 폰에는 서지 않는다. 서버가 chrome=0 문서에 hidden 으로 그리고 web/popout.js 가 데스크톱 "
                                 "따로 창(최상위·조수 창 아님·폰 터치 폭 아님)에서만 보인다. 좁은 마우스 따로 창(560px)에서 보여야 해 data-pc 대신 "
                                 "스크립트가 가른다")),
-    "/delegate": ((".dlg-head a.btn", 1, "다시 읽기 — 남는다. 아래로 당기면 같은 일이다. 「이 화면」에도 있다"),
+    "/delegate": ((".fbox-bar input", 1, "번호·제목 필터 — " + _FILTER),
+                  (".dlg-head a.btn", 1, "다시 읽기 — 남는다. 아래로 당기면 같은 일이다. 「이 화면」에도 있다"),
                   (".dlg-foot a", 1, "보관 목록 — 남는다. 목록 끝의 길이다(시안 표 밖)")),
     "/issues": _ISSUES_TOP + ((".wf-hint button", 1, "처음 한 번 안내의 「알았다」 — 남는다. 보는 것이다"),
                               (".wf-tabs a", 4, "작업·내가 할 일 탭 — 판단 24·#20152 판 1, 폰 탭 높이 44px(기술지원은 /field)."
@@ -3074,10 +3248,13 @@ PHONE_TOP = {
                                                 "＋ 서랍 「메뉴」 칸도 같은 메뉴다")),
     "/issues/<n>/report/<n>": (("[data-issue-bar] > a", 1, "관제소 이슈로 — 남는다. 셸 밖 문서의 길잡이다. 기기의 뒤로와 같다"),),
     "/plan": ((".wf-seg > a.chip", 4, "월·주·일·간트 — 남는다. 지금 보기를 말한다"),
+              (".fbox-bar input", 1, "번호·제목 필터 — " + _FILTER + ". 간트·진단에만 선다(달력 보기에는 없다)"),
               (".calnav .ctool a", 3, "앞 날·오늘·다음 날 — 남는다"),
               (".calnav .fchips a", 4, "갈래 넷 — 남는다")),
-    "/decisions": (("div.chips:not([data-subnav]) > a.chip", 4, "열림·되돌릴 수 있음·만료·전체 — 남는다. 지금 거르기를 말한다"),),
+    "/decisions": (("div.chips:not([data-subnav]) > a.chip", 4, "열림·되돌릴 수 있음·만료·전체 — 남는다. 지금 거르기를 말한다"),
+                   (".fbox-bar input", 1, "이슈 번호·물음 필터 — " + _FILTER)),
     "/merge": (("button.mq-row", 2, "저장소마다의 줄 — 남는다. 목록의 행이고 아래로 이어진다"),),
+    "/live": ((".fbox-bar input", 1, "워크트리·브랜치 필터 — " + _FILTER),),
     "/merge/<n>/gate": ((".gl-back a", 2, "이슈로·원문 — 남는다. 기기의 뒤로가 이슈로 돌아간다"),
                         (".gl-pick > summary", 1, "단계 고르기 — 남는다")),
     "/code": ((".lfind input", 1, "거르기 — " + _FILTER),
@@ -3086,7 +3263,7 @@ PHONE_TOP = {
                            (".filehead .acts .seg a", 3, "렌더·코드·blame — 남는다. 지금 보기를 말한다. 자주 눌린다는 자료가 생기면 "
                                                          "「이 화면」에 더한다")),
     "/sessions": ((".fbox-bar input", 1, "세션·이슈 거르기 — " + _FILTER),),
-    "/batch": ((".fbox-bar input", 1, "배치 이름 거르기 — " + _FILTER),),
+    "/batch": ((".fbox-bar input", 1, "배치 이름 필터 — " + _FILTER),),
     "/retention": (("a.rc-disk", 4, "디스크 알약 — 남는다. 어느 디스크가 얼마나 찼는지 말하고 그 묶음으로 간다"),
                    ("form.rc-plan button", 2, "지울 것 보기 — 남는다. 카드 안 단추 하나이고 누르면 재기만 한다(결정 20485.14, 판단 25)")),
     "/keys": ((".fbox input", 1, "키·하는 일 거르기 — " + _FILTER),
@@ -3096,11 +3273,12 @@ PHONE_TOP = {
     "/docs/console/<*>": (("body > div > a", 2, "문서 허브·관제소 — 남는다. 셸 밖 문서의 길잡이다"),
                           ("nav.series > a", 5, "묶음의 다른 편 — 남는다. 셸 밖 문서의 길잡이다")),
     "/inbox": ((".card > form > textarea", 1, "글 칸 — 남는다"),),
-    "/notifications": ((".fbox-bar input", 1, "이슈 번호·제목 거르기 — 남는다"),
+    "/notifications": ((".fbox-bar input", 1, "이슈 번호·제목 필터 — 남는다"),
                        (".nchips > a.chip", 5, "갈래 칩 — 목록 거르기. 남는다(시안 표 밖)"),
                        (".nchips summary", 1, "종류 더 — 목록 거르기. 남는다(시안 표 밖)")),
     "/infra": (("div.itabs > a.tab", 3, "성능·PC·점검 탭 — 남는다. 지금 보기를 말한다(이슈 #20163·#20228)"),),
-    "/todos": ((".td-at a", 1, "새로 읽기 — 남는다. 아래로 당기면 같은 일이다"),),
+    "/todos": ((".td-at a", 1, "새로 읽기 — 남는다. 아래로 당기면 같은 일이다"),
+               (".fbox-bar input", 1, "사유·이슈 번호·제목 필터 — " + _FILTER)),
     "/requests": ((".rq-seg button", 2, "보낸 순서·결과 기준 — 남는다. 지금 차례를 말한다(이슈 #20161 내 요청)"),
                   (".rq-tools > button.rq-find", 1, "거르기 — 목록 거르기 칸을 연다. 남는다. 「이 화면」에도 있다")),
     # 팀원 요청(이슈 #20494 판 2) — 합류 안 한 관제소의 빈 화면에는 그 다음 걸음 링크 하나만 선다(`/usage` 빈 화면과 같은 처분)
@@ -3124,7 +3302,9 @@ PHONE_TOP = {
     "/field": (("button.fw-new", 1, "새 기술지원 창 — 남는다. 목록 맨 위 줄이고 누르면 시작 폼이 그 자리에 펴진다. 「이 화면」에도 있다"),
                (".fw-band button", 1, "정리 띠의 골라 닫기 — 남는다. 테두리 단추이고 고른 뒤 확인을 눌러야 닫는다(이슈 #20243 판단 37). "
                                       "지난 창이 있을 때만 선다")),
-    "/settings": (("#sec-menu a", 1, "내 메뉴 고치기 — 남는다. 화면의 본문에 있는 단추다"),),
+    "/settings": (("#sec-menu a", 1, "내 메뉴 고치기 — 남는다. 화면의 본문에 있는 단추다"),
+                  (".set-find .fbox input", 1, "설정 이름·설명·키 필터 — " + _FILTER),
+                  (".set-find .fbox .fbtn", 1, "필터 메뉴 — 남는다. 「공장값과 다름」과 「절로 가기」가 든 메뉴를 여는 칸 왼쪽 단추다(이슈 #20485 판단 75·88)")),
     "/settings/menu": ((".mm .crumbs a", 1, "설정(길잡이) — 남는다"),),
     # 토큰 사용량(이슈 #20436) — 메뉴 밖 화면. 본문 「되돌아가기」(.us-back)는 폰에서 숨고 머리 뒤로 단추 하나다
     "/usage": ((".us-tabs > a", 3, "무엇이 먹었나·줄일 곳·가르기 — 남는다. 지금 보기를 말한다"),
@@ -3204,6 +3384,8 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
     anys = (f'<button type="button" class="fabact fabscope" data-scope-open aria-haspopup="dialog" aria-label="보는 저장소: {sname}">'
             f'{icon("source")}<span class="fabn">저장소 <span data-scope-name>{sname}</span><span data-scope-otxt> </span></span></button>'
             f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")}<span class="fabn">새 이슈</span></a>'
+            # 「새 대화」(이슈 #20544 판단 3) — `/talk#new` 가 새 대화 칸에 커서를 둔다(web/plainchat.js). `Shift+N` 과 같은 길이다. 이슈 없이 여는 대화라 새 이슈 옆이다
+            f'<a class="fabact" href="{base()}/talk#new" data-newtalk>{icon("add_comment")}<span class="fabn">새 대화</span></a>'
             f'<a class="fabact" href="{base()}/inbox">{icon("inbox")}<span class="fabn">인박스에 던지기</span></a>'
             # 「화면 보내기」(이슈 #20110 판단 4) — 다이얼을 닫고 찍는다. 값은 찍는 동안 도는 단추(닫힌 다이얼 안은 안 보인다)
             f'<button type="button" class="fabact" data-ss-open=".topsend">{icon("screenshot_monitor")}<span class="fabn">화면 보내기</span>'
@@ -3228,16 +3410,26 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
 
 
 def sec_html():
-    """폰 조수 단추(이슈 #20111 판 3, 시안 4.0 「단추 둘」) — 하단 줄 오른쪽 끝 56x48, `nav` 밖에 서고 폰 판정에서만 보인다. 종
-    아이콘과 이름은 늘 서고, 작업 중 초록 점(`.dot`)·볼 것 수(`.cnt`)·안 끝난 임시 조수의 펼침 표시(`.sx`)는 감춘 채 서서 값을
-    web/secretary.js 가 칠한다. 누르면 조수 창(폰 아래 시트)을 여닫고, `data-sec-hold` 로 길게 누르면 저장소 고르개만 뜬다(web/secwin.js,
-    이슈 #20243 판단 28). 스크립트가 없으면 `/secretary` 로 간다. 여닫는 단추라 `role="button"`(눌린 꼴 `aria-pressed` 는 단추 역할에만
-    있다 — 9-10 리뷰 M4), Space 는 web/secretary.js 가 누름으로 받는다."""
-    name = esc(secretary_ledger.NAME)
-    return (f'<a class="secbtn" href="{base()}{SECRETARY_PATH}" role="button" data-sec data-sec-hold aria-label="{name}" aria-pressed="false">'
-            f'<span class="bi">{icon("room_service")}<span class="sx" hidden>{icon("expand_less")}</span></span>'
+    """폰 하단 줄 오른쪽 끝 단추(이슈 #20111 판 3, 시안 4.0 「단추 둘」) — 56x48, `nav` 밖에 서고 폰 판정에서만 보인다. 설정
+    `chat.phone_slot`(`phone_slot()`)이 조수와 대화 가운데 하나를 둔다(이슈 #20544). 길게 누르면 둘이 바뀐다(`web/phoneslot.js` — 바꿀 때
+    이 HTML 과 같은 꼴로 다시 짓는다, 그물 tests/test_phone_slot.py). `data-slot` 이 지금 둔 것이고 바닥 띠 `.hb` 는 누르는 동안 찬다.
+
+    조수일 때: 종 아이콘과 이름은 늘 서고, 작업 중 초록 점(`.dot`)·볼 것 수(`.cnt`)·안 끝난 임시 조수의 펼침 표시(`.sx`)는 감춘 채 서서 값을
+    web/secretary.js 가 칠한다. 누르면 조수 창(폰 아래 시트)을 여닫는다. 스크립트가 없으면 `/secretary` 로 간다. 여닫는 단추라
+    `role="button"`(눌린 꼴 `aria-pressed` 는 단추 역할에만 있다 — 9-10 리뷰 M4), Space 는 web/secretary.js 가 누름으로 받는다.
+    대화일 때: `/talk` 로 가는 링크다. `data-sec` 를 달지 않는다 — 달면 누름이 조수 창을 연다. 수(나를 기다림)와 「새 답」은 web/phoneslot.js 가 칠한다."""
+    sec, chat = esc(secretary_ledger.NAME), TALK_NAME
+    if _PHONE_SLOT == "chat":
+        head = f'href="{base()}/talk" data-slot="chat" aria-label="{chat}" aria-description="길게 누르면 {sec}로 바뀐다"'
+        ic, name = "chat_bubble", chat
+    else:
+        head = (f'href="{base()}{SECRETARY_PATH}" role="button" data-sec data-slot="secretary" aria-label="{sec}" aria-pressed="false"'
+                f' aria-description="길게 누르면 {chat}로 바뀐다"')
+        ic, name = "room_service", sec
+    return (f'<a class="secbtn" {head} draggable="false">'
+            f'<span class="bi">{icon(ic)}<span class="sx" hidden>{icon("expand_less")}</span></span>'
             f'<span class="bn">{name}</span><i class="dot" aria-hidden="true" hidden></i>'
-            '<b class="cnt" aria-hidden="true" hidden></b></a>')
+            '<b class="cnt" aria-hidden="true" hidden></b><i class="hb" aria-hidden="true"></i></a>')
 
 
 def sec_tip(hk):
@@ -3337,6 +3529,9 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     화면마다 지고 가던 184KB 가 첫 방문 한 번으로 줄고, 그 다음부터는 캐시다.
     무엇을 싣느냐는 안 바뀌었다: 14개 공통 조각은 `SHELL_JS_PARTS` 순서 그대로
     한 파일이고, 조건부 셋(sheet·panel·keys)은 종전과 같은 조건으로 갈린다."""
+    # 메뉴 이름(이슈 #20485) — 제목이 그 화면의 공장 이름과 같을 때만 내 이름으로 바꾼다. 「결정 3건」처럼 화면이 지은 제목은 그대로다
+    if active in _NAMES and title == factory_name(active):
+        title = _NAMES[active]
     acts = _check_acts(acts)
     if act_on and act_on not in {a[0] for a in acts}:
         raise ValueError(f"act_on 은 acts 의 열쇠다 — {act_on!r}")
@@ -3680,7 +3875,18 @@ UPDATE_JS = _web("update.js")
 # 40/48/64 와 440px 판은 이 화면 범위다). 스크립트는 밀기 엔진(`SWIPE_JS`)·거르기 칸(`FILTERBOX_JS`) 뒤에 서고, 주소는 쪽 뿌리의
 # `data-rows`·`data-item`(접두가 붙은 채)에서 읽어 둘 다 `_web` 이다.
 MYREQ_CSS = _web("myreq.css")
+# 「보내기 전」 묶음의 꼴(이슈 #20289 → #20525 판 2) — `/requests`(`MYREQ_CSS` 뒤)와 이슈 화면 세 보기(「내 요청」 칩의 묶음)가 함께 싣는다.
+UNSENT_CSS = _web("unsent.css")
 MYREQ_JS = _web("myreq.js")
+# 대화(`/talk`, 이슈 #20544) — `plainpage.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 두 칸 폭과 48px 행은 이
+# 화면 범위다). 주소는 화면 뿌리 `#pc` 의 `data-*`(접두가 붙은 채)에서 읽어 둘 다 `_web` 이다.
+PLAINCHAT_CSS = _web("plainchat.css")
+PLAINCHAT_JS = _web("plainchat.js")
+# 대화 한 건에 하는 일(이름·보관·고정·읽음) — 목록 화면(`PLAINCHAT_JS` 앞)과 일반 대화의 대화 면(`TALKBODY_JS` 뒤)이 같이 싣는다. 주소는
+# `data-pc-url` 에서 읽어 둘 다 `_web` 이다.
+PLAINOPS_CSS = _web("plainops.css")
+PLAINOPS_JS = _web("plainops.js")
+PLAINROW_JS = _web("plainrow.js")      # 목록 행의 메뉴·밀기·키 — 목록 화면만, `PLAINCHAT_JS` 뒤
 # 배치(`/batch`)와 설정(`/settings`, 이슈 #2310 판 2) — `batch.render_page`·`settings_page.render_page` 가 그 화면에만 인라인으로
 # 싣는다. 주소는 화면이 그린 폼에서 읽어 넷 다 `_web` 이고, `BATCH_JS` 는 유예와 시트를 내는 `SWIPE_JS` 뒤에 선다.
 BATCH_CSS = _web("batch.css")
@@ -3689,6 +3895,7 @@ BATCH_JS = _web("batch.js")
 BATCHTEAM_JS = _web("batchteam.js")
 SETTINGS_CSS = _web("settings.css")
 SETTINGS_JS = _web("settings.js")
+SETTINGSFIND_JS = _web("settingsfind.js")      # 설정 화면 필터 엔진(이슈 #20485 6-1) — 공용 칸·메뉴·착지 뒤, `SETTINGS_JS` 앞
 DESKSET_JS = _web("deskset.js")          # 「데스크톱 창」 카드(이슈 #20433) — 카드 바로 뒤에 인라인
 # 설정 화면 머지 큐 카드(이슈 #20168) — 폰 시트·Esc 닫기·폰 선언 접기·`#merge-<키>` 초점. `SWIPE_JS`·`BATCH_JS` 뒤에 선다. 주소를 안 읽어 `_web`.
 MERGESET_JS = _web("mergeset.js")
@@ -3836,10 +4043,49 @@ def not_found_page(path):
 
 
 # 기본 엔진의 목록 뿌리 선택자 — data 속성 선택자 하나만(`[data-wd-spaces]`·`[data-x="y"]`). 클래스·태그에 기대지 않는다
+_ATTR_ARIA = re.compile(r'(?:^|\s)aria-label=')
 _FBOX_LST = re.compile(r'\[data-[a-z0-9-]+(?:="[^"\\]*")?\]')
 
 
-def filter_box(what, unit, *, q="", keys=("f",), name="", url=True, lst="", attrs=""):
+# 필터 메뉴 항목 하나(이슈 #20485 6-1, 시안 판단 76·89) — `on` 이 True/False 면 켜고 끄는 항목(`menuitemcheckbox`, 앞 체크 칸이라
+# `icon` 은 안 쓴다), None 이면 동작 항목(`menuitem`, 앞 `icon`). `n` 은 항목 뒤 수(없으면 None).
+FMenuItem = namedtuple("FMenuItem", "key label icon n on")
+
+# 폰 ＋ 「이 화면」의 「필터 칸」 칸(판단 81) — `filter_box(pact=True)` 의 input(`data-pact="find"`)을 대신 누른다. web/fab.js 는 입력
+# 칸이면 누르지 않고 초점을 주고 그 자리로 굴린다.
+FIND_ACT = ("find", "필터 칸", "filter_list", "find")
+
+
+def _fmenu(menu):
+    """필터 단추·메뉴·칩 세 조각(판단 75~77·87~90) — (단추, 메뉴, 칩들). 켜진 항목 이름은 web/fboxmenu.js `sync` 와 같은 글이다."""
+    groups, chips, on = [], [], []
+    for gname, its in menu:
+        rows = []
+        for it in its:
+            it = FMenuItem(*it)
+            n = "" if it.n is None else f'<span class="fmi-n">{int(it.n):,}</span>'
+            lab = f'<span class="fmi-l">{esc(it.label)}</span>'
+            if it.on is None:
+                rows.append(f'<button type="button" role="menuitem" data-fkey="{esc(it.key)}" tabindex="-1">'
+                            f'{icon(it.icon)}{lab}{n}</button>')
+                continue
+            if it.on:
+                on.append(it.label)
+            rows.append(f'<button type="button" role="menuitemcheckbox" aria-checked="{"true" if it.on else "false"}"'
+                        f' data-fkey="{esc(it.key)}" tabindex="-1" data-flabel="{esc(it.label)}">'
+                        f'<span class="fck">{icon("check")}</span>{lab}{n}</button>')
+            off = f"{it.label} 필터 끄기"
+            chips.append(f'<button type="button" class="fchip" data-wd-fchip="{esc(it.key)}" aria-label="{esc(off)}"{tip(off)}'
+                         f'{"" if it.on else " hidden"}><span>{esc(it.label)}</span>{icon("clear")}</button>')
+        groups.append(f'<div role="group" aria-label="{esc(gname)}"><p class="fmenu-h" aria-hidden="true">{esc(gname)}</p>{"".join(rows)}</div>')
+    name = f"필터 메뉴 — 켜진 필터 {len(on)}: {', '.join(on)}" if on else "필터 메뉴"
+    btn = (f'<button type="button" class="fbtn{" on" if on else ""}" data-wd-fmenu aria-haspopup="menu" aria-expanded="false"'
+           f' aria-label="{esc(name)}"{tip("필터 메뉴")}>{icon("filter_list")}{icon("expand_more")}</button>')
+    box = f'<div class="fmenu" role="menu" aria-label="필터 메뉴" hidden>{"".join(groups)}</div>'
+    return btn, box, "".join(chips)
+
+
+def filter_box(what, unit, *, q="", keys=("f",), name="", url=True, lst="", attrs="", menu=None, total=None, pact=False):
     """목록 거르기 칸 한 벌(이슈 #20007 판 3, 시안 판단 25~31) — 짝 모듈은 `web/filterbox.js`(`FILTERBOX_JS`).
 
     `what` 은 안내 글 앞말이다 — placeholder 와 aria-label 이 같은 「{what} 거르기」이고 보이는 레이블은 없다(판단 26).
@@ -3847,14 +4093,20 @@ def filter_box(what, unit, *, q="", keys=("f",), name="", url=True, lst="", attr
     `/` 가 있으면 `data-wd-find`(keys.js `focusSearch` 가 온다), 비면 `data-wd-nokey`(`f` 도 안 온다). 단축키 켬
     (`hotkeys_on`)일 때만 `aria-keyshortcuts` 와 칸 오른쪽 `<kbd>f</kbd>`(글이 있으면 숨는다)를 단다. `name` 은 폼 안 칸의
     이름이고 비면 달지 않는다 — 이름이 `q` 면 `/` 가 칸으로 샌다(`focusSearch`). `url=False` 면 `data-wd-nourl`(주소에 안 남김).
-    `lst` 는 기본 엔진의 목록 뿌리(data 속성 선택자만 — 아니면 ValueError), `attrs` 는 화면 엔진이 쓰는 data 속성 꼬리다."""
+    `lst` 는 기본 엔진의 목록 뿌리(data 속성 선택자만 — 아니면 ValueError), `attrs` 는 화면 엔진이 쓰는 data 속성 꼬리다 — 그 안에
+    `aria-label=` 이 있으면 칸은 제 이름을 달지 않는다(설정 칸 「설정 이름·설명·키 필터」, #20485 판단 81).
+
+    #20485 6-1(판단 75~79·86~91): `menu`(`((묶음 이름, (FMenuItem, …)), …)`)를 주면 찾기 줄 `.fbox-line` 으로 감싸 칸 맨 앞에
+    필터 단추(`filter_list`·`expand_more`)와 바로 뒤 메뉴(`role=menu`, 숨은 채)를, 칸 뒤에 켜고 끄는 항목마다 칩을 그린다 — 짝 모듈은
+    `web/fboxmenu.js`(`FBOXMENU_JS`). 메뉴가 없는 칸은 왼쪽 아이콘이 없다(판단 86). `total` 은 전체 수(`data-wd-total-all` — 칸 안 수가
+    필터가 걸린 동안 「센 것 n/전체건」), `pact` 면 폰 ＋ 「필터 칸」(`FIND_ACT`)이 이 칸을 찾는다(`data-pact="find"`)."""
     keys = tuple(keys)
     if keys not in ((), ("f",), ("f", "/")):
         raise ValueError(f"거르기 칸 키는 (), ('f',), ('f', '/') 가운데 하나다: {keys!r}")
     if lst and not _FBOX_LST.fullmatch(lst):
         raise ValueError(f"거르기 칸 목록 뿌리는 data 속성 선택자 하나다: {lst!r}")
     q = (q or "").strip()
-    label = esc(f"{what} 거르기")
+    label = esc(f"{what} 필터")
     on = hotkeys_on() and bool(keys)
     attrs = (attrs or "").strip()
     inp = ('<input type="search" data-wd-filter' + f' data-unit="{esc(unit)}"'
@@ -3864,15 +4116,35 @@ def filter_box(what, unit, *, q="", keys=("f",), name="", url=True, lst="", attr
            + ("" if url else " data-wd-nourl")
            + (f' data-wd-lst="{esc(lst)}"' if lst else "")
            + (f' aria-keyshortcuts="{esc(" ".join(keys))}"' if on else "")
-           + f' value="{esc(q)}" placeholder="{label}" aria-label="{label}"'
+           + ("" if total is None else f' data-wd-total-all="{int(total)}"')
+           + (' data-pact="find"' if pact else "")
+           + f' value="{esc(q)}" placeholder="{label}"'
+           + ("" if _ATTR_ARIA.search(attrs) else f' aria-label="{label}"')
            + ' autocomplete="off" spellcheck="false" enterkeyhint="go"'
            + (" " + attrs if attrs else "") + ">")
     # 칸 안 지우기는 아이콘만 `filter_list_off`(이슈 #20279 어긋남 38 — `close` 는 닫기 몫이다)
-    clear = ('<button type="button" data-wd-fclear aria-label="거르기 지우기"' + tip("거르기 지우기 (Esc)")
+    clear = ('<button type="button" data-wd-fclear aria-label="필터 글 지우기"' + tip("필터 글 지우기 (Esc)")
              + ("" if q else " hidden") + f">{icon('filter_list_off')}</button>")
-    kbd = f'<kbd{" hidden" if q else ""}>f</kbd>' if on else ""
-    return (f'<div class="fbox" role="search" data-wd-fbox>{icon("filter_list")}{inp}'
-            f'<output data-wd-fcount aria-live="polite"></output>{clear}{kbd}</div>')
+    # f 표시는 읽기 프로그램에 숨기고(`aria-keyshortcuts` 가 말한다) 툴팁으로 뜻을 단다(#20485 판단 53)
+    kbd = (f'<kbd aria-hidden="true"{tip("단축키 f — 이 칸으로")}{" hidden" if q else ""}>f</kbd>') if on else ""
+    btn, box, chips = _fmenu(menu) if menu else ("", "", "")
+    h = (f'<div class="fbox" role="search" data-wd-fbox>{btn}{box}{inp}'
+         f'<output data-wd-fcount aria-live="polite"></output>{clear}{kbd}</div>')
+    return f'<div class="fbox-line" data-wd-fline>{h}{chips}</div>' if menu else h
+
+
+def find_attrs(title, ids=(), at=""):
+    """목록 행 하나의 필터 속성(web/rowfind.js) — 맞출 글 `data-title`, 번호 `data-ids`(앞자리로 맞춘다), 행 열쇠 `data-at`(주소 `at` 의 착지
+    자리이자 세는 단위 — 표와 폰 목록에 두 벌로 서는 행은 같은 값을 단다). 빈 것은 달지 않는다. 앞에 공백이 하나 붙는다."""
+    ids = " ".join(str(i) for i in ids if i not in (None, ""))
+    return "".join(f' {k}="{esc(v)}"' for k, v in (("data-title", title), ("data-ids", ids), ("data-at", at)) if v)
+
+
+def row_find_bar(what, unit, *, q="", total=None):
+    """목록 화면의 필터 칸 한 줄(판단 56) — 뿌리 `[data-wd-rows]` 를 거르고 폰 ＋ 「필터 칸」(`FIND_ACT`)이 찾는다. `total` 은 거르지 않은
+    전체 수다(`filter_box`)."""
+    return ('<div class="fbox-bar" data-wd-fbar>'
+            + filter_box(what, unit, q=q, lst="[data-wd-rows]", total=total, pact=True) + '</div>')
 
 
 def filter_zero(subj, q=""):

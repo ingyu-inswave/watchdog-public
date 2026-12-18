@@ -850,7 +850,7 @@
       h('div', null, '모두 ' + curName() + ' 에 들어 있다.'),
       h('button', { class: 'btn', 'data-act': 'cmp', 'data-v': '0', 'data-fk': 'cmpall', 'data-keep-label': 'next' }, icon('filter_list_off'), '모든 커밋 보기'));
     if (S.msgQ.trim() || S.auQ.trim()) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '맞는 커밋이 없다'),
-      h('button', { class: 'btn', 'data-act': 'clrlog', 'data-fk': 'clrlog', 'data-keep-label': 'next' }, icon('filter_list_off'), '거르기 지우기'));   // 어긋남 38
+      h('button', { class: 'btn', 'data-act': 'clrlog', 'data-fk': 'clrlog', 'data-keep-label': 'next' }, icon('filter_list_off'), '필터 지우기'));   // 어긋남 38
     return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '커밋이 아직 없다'));
   }
   function logFoot() {
@@ -1058,7 +1058,7 @@
     return h('section', { class: 'pane tree-pane', 'aria-label': '브랜치와 태그' },
       h('div', { class: 'pbar' },
         h('div', { class: 'filt', style: 'flex:1' }, icon('filter_list'),
-          h('input', { class: 'inp', id: 'gb-tfilt', 'data-fk': 'tfilt', placeholder: '브랜치 거르기', value: S.filter, 'aria-label': '브랜치 거르기 (t)', autocomplete: 'off' })),
+          h('input', { class: 'inp', id: 'gb-tfilt', 'data-fk': 'tfilt', placeholder: '브랜치 필터', value: S.filter, 'aria-label': '브랜치 필터 (t)', autocomplete: 'off' })),
         h('button', { class: 'ibtn', 'data-act': 'favonly', 'data-fk': 'favonly', title: '즐겨찾기만 보기', 'aria-label': '즐겨찾기만 보기',
           'aria-pressed': String(S.view.favOnly) }, icon('star', S.view.favOnly ? 'msr--fill' : '')),
         h('button', { class: 'ibtn', 'data-act': 'locate', 'data-fk': 'locate', title: '현재 브랜치로 (.)', 'aria-label': '현재 브랜치로' }, icon('my_location')),
@@ -1071,8 +1071,8 @@
       h('div', { class: 'pbar' }, h('h2', { class: 'ell' }, logTitle()), h('span', { class: 'grow' }), segEl(false)),
       h('div', { class: 'lfilt' },
         h('div', { class: 'filt' }, icon('search'),
-          h('input', { class: 'inp', id: 'gb-mfilt', 'data-fk': 'mfilt', placeholder: '메시지 거르기', value: S.msgQ, 'aria-label': '메시지 거르기', autocomplete: 'off' })),
-        h('input', { class: 'inp', id: 'gb-afilt', 'data-fk': 'afilt', placeholder: '작성자', value: S.auQ, 'aria-label': '작성자 거르기', autocomplete: 'off' })),
+          h('input', { class: 'inp', id: 'gb-mfilt', 'data-fk': 'mfilt', placeholder: '메시지 필터', value: S.msgQ, 'aria-label': '메시지 필터', autocomplete: 'off' })),
+        h('input', { class: 'inp', id: 'gb-afilt', 'data-fk': 'afilt', placeholder: '작성자', value: S.auQ, 'aria-label': '작성자 필터', autocomplete: 'off' })),
       h('div', { class: 'pscroll', 'data-scroll': 'log' }, logTable()),
       logFoot());
   }
@@ -1186,7 +1186,7 @@
     relayLine(),
     h('div', { class: 'macts' }, fetchBtn(true), pullBtn(true), pushBtn(true)),
     h('div', { class: 'mfilt' }, h('div', { class: 'filt' }, icon('filter_list'),
-      h('input', { class: 'inp', id: 'gb-tfilt', 'data-fk': 'tfilt', placeholder: '브랜치 거르기', value: S.filter, 'aria-label': '브랜치 거르기', autocomplete: 'off' })),
+      h('input', { class: 'inp', id: 'gb-tfilt', 'data-fk': 'tfilt', placeholder: '브랜치 필터', value: S.filter, 'aria-label': '브랜치 필터', autocomplete: 'off' })),
       // 보기 설정 입구(판단 20·Ruling F) — 트리 안이 아니라 거르기 줄 옆에 둔다. 즐겨찾기만 보기로 묶음이 다 가려져도 풀 길이 남는다
       // 아이콘만 44px — 이름은 길게 누르기 툴팁(data-tip)과 떠 있는 메뉴 「이 화면」 칸(data-pact, gbpage.ACTS)이 말한다
       h('button', { class: 'btn', 'data-act': 'viewsheet', 'data-fk': 'viewsheet', 'data-pact': 'viewsheet', 'aria-haspopup': 'dialog',
@@ -1197,7 +1197,7 @@
     const seg = segEl(true), empty = logEmpty(true);
     return [seg ? h('div', { class: 'mseg' }, seg) : null,
       h('div', { class: 'mfilt' }, h('div', { class: 'filt' }, icon('search'),
-        h('input', { class: 'inp', id: 'gb-mfilt', 'data-fk': 'mfilt', placeholder: '메시지 거르기', value: S.msgQ, 'aria-label': '메시지 거르기', autocomplete: 'off' }))),
+        h('input', { class: 'inp', id: 'gb-mfilt', 'data-fk': 'mfilt', placeholder: '메시지 필터', value: S.msgQ, 'aria-label': '메시지 필터', autocomplete: 'off' }))),
       empty || h('ul', { class: 'mlist' }, S.log.map(c => h('li', { class: 'mrow' + (S.commit === c.sha ? ' sel' : ''), 'data-commit': c.sha, 'data-fk': 'c:' + c.sha, tabindex: '-1' },
         h('div', { class: 'l1' }, h('span', { class: 'ell' }, c.subject), pills(c.refs, 1)),
         h('div', { class: 'l2' }, h('span', null, c.author), h('span', { class: 'num' }, fmtDate(c.date)), h('span', { class: 'mono' }, s8(c.sha)),
@@ -1445,7 +1445,7 @@
   }
   function droppedLine(d) {
     return d.dropped.length ? h('div', { class: 'line li' }, icon('info'), h('div', null, '고른 것 중 화면에 안 보이는 ' + d.dropped.length + '개(' +
-      nameList(d.dropped) + ')는 보내지 않는다 — 접힌 묶음이나 거르기에 가려 있다.')) : null;
+      nameList(d.dropped) + ')는 보내지 않는다 — 접힌 묶음이나 필터에 가려 있다.')) : null;
   }
   function updModel(d) {
     if (!d.send.length) {
@@ -1612,7 +1612,7 @@
     }
     const k = (a, b) => [h('dt', null, a), h('dd', null, b)];
     return { title: '이 화면 단축키', body: h('dl', { class: 'keys' },
-      h('h4', null, '칸 옮기기'), k('1 · 2 · 3', '트리 · 커밋 표 · 바뀐 파일로'), k('t', '브랜치 거르기 칸'), k('.', '현재 브랜치로'),
+      h('h4', null, '칸 옮기기'), k('1 · 2 · 3', '트리 · 커밋 표 · 바뀐 파일로'), k('t', '브랜치 필터 칸'), k('.', '현재 브랜치로'),
       h('h4', null, '트리 · 커밋 · 파일'), k('위 · 아래', '옮기며 하나만 고르기'), k('s', '고른 브랜치·태그 즐겨찾기 넣고 빼기'), k('Shift+F10', '행 동작 메뉴(우클릭과 같다)'), k('왼쪽 · 오른쪽', '묶음 접기 · 펼치기'), k('Enter', '다음 칸으로 · 차이 보기'),
       h('h4', null, '여러 개 고르기 — 선택 업데이트할 로컬 브랜치'), k('Ctrl·⌘+누르기', '고름 넣고 빼기'), k('Space', '초점 둔 행을 넣고 빼기'),
       k('Shift+누르기', '기준 행부터 범위로 고르기'), k('Shift+위 · 아래', '고른 범위 넓히기'), k('Ctrl+위 · 아래', '고르지 않고 옮기기'),

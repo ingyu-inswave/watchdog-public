@@ -33,6 +33,7 @@ import collections
 import os
 import re
 import sqlite3
+import sys
 import threading
 
 import cache
@@ -370,6 +371,25 @@ def remembered(iid):
             return []
         _remembered.move_to_end(int(iid))
         return list(rows)
+
+
+def rescan(iid, key):
+    """대화가 방금 커밋했다(이슈 #20544, `plainlist.refresh`) — 그 저장소를 캐시(`SCAN_TTL`)를 건너 배경에서 다시 훑고 메모를 채운다. 사람이
+    대화 창 앞에 앉아 있어 쪽을 다시 열지 않으므로, 이렇게 해야 다음 흐름 조각에 커밋 줄이 선다. 모르는 저장소 키면 하지 않는다."""
+    spec = config.MERGE_REPOS.get(key or "")
+    if not spec:
+        return None
+    t = threading.Thread(target=_rescan, args=(int(iid), key, spec), name="commits-rescan", daemon=True)
+    t.start()
+    return t
+
+
+def _rescan(iid, key, spec):
+    try:
+        cache.cached(f"issue-commits-{key}", lambda: list(_repo_rows(key, spec)), fresh=True, ttl=SCAN_TTL)
+        remember(iid, discover(iid)[0])
+    except Exception as e:                                  # noqa: BLE001 — 못 훑으면 다음 쪽 GET 이 찾는다
+        print(f"[commits] #{iid} 커밋을 다시 훑지 못했다: {e}", file=sys.stderr, flush=True)
 
 
 def merge_rows(recorded, found):

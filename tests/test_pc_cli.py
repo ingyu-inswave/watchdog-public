@@ -239,12 +239,23 @@ def test_java_line_is_informational_and_names_what_it_gates():
     lines, ok = _check(dict(PROBE, java=ok_java))
     assert ok and "✔ Java 17.0 (/usr/bin/java)" in lines
     lines, ok = _check(dict(PROBE, java=None))
-    assert ok and "· Java 가 없다 — java>=N 을 요구하는 종류는 이 PC 로 안 간다" in lines
+    assert ok and "· PATH 에 Java 가 없다 — java>=N 을 요구하면서 JAVA_HOME 을 안 주는 종류는 이 PC 로 안 간다" in lines
     lines, ok = _check(dict(PROBE, java={"path": "/usr/bin/java", "version": None}))
-    assert ok and "· Java 판을 못 읽었다(/usr/bin/java) — java>=N 을 요구하는 종류는 이 PC 로 안 간다" in lines
+    assert ok and "· PATH 의 Java 판을 못 읽었다(/usr/bin/java) — java>=N 을 요구하면서 JAVA_HOME 을 안 주는 종류는 이 PC 로 안 간다" in lines
     assert not any("None" in x for x in lines)
     assert not any("Java" in x for x in _check(dict(PROBE))[0])                  # 옛 프로그램은 칸이 없다
     assert not any("Java" in x for x in _check(dict(PROBE, java=ok_java), ssh="local")[0])
+
+
+def test_check_says_which_kinds_the_site_values_let_through():
+    kinds = {"fast": {"env": {"JAVA_HOME": "site:java", "D": "sync:d"}}, "night": {"env": {"JAVA_HOME": "site:java", "S": "site:sock"}},
+             "plain": {"env": {"A": "sync:a"}}}
+    table = {"java": "/opt/jdk", "sock": "unix:///s", "pc-a": {"java": "/srv/jdk", "sock": ""}}
+    assert pcs.kind_lines(kinds, table, "pc-a") == [
+        "✔ 종류 fast 의 사이트 값이 있다 — JAVA_HOME /srv/jdk",
+        "· 종류 night 는 이 PC 로 안 보낸다 — 사이트 설정 [pcrun.env.pc-a] 에 쓸 값이 없다: sock"]
+    assert pcs.kind_lines(kinds, table, "pc-b")[1] == "✔ 종류 night 의 사이트 값이 있다 — JAVA_HOME /opt/jdk"
+
 
 def test_live_node_line_needs_version_22_or_newer():
     for node in ({"path": "/usr/bin/node", "version": "18.19.0"}, {"path": "/usr/bin/node", "version": None}, None):

@@ -10,9 +10,22 @@
 
 /* 갈래 띠 — 툴바(높이 = 행 높이). 남은 갈래 칩을 갈래 순서대로 먼저, 0건 한 덩어리, 접어 둔 것은 끝(판단 17) */
 .td-band{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--border)}
-.td-band>ul{display:flex;align-items:center;gap:0 8px;height:calc(var(--td-row) - 1px);margin:0;padding:0 4px;list-style:none;
-  overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
+.td-band>ul{display:flex;align-items:center;gap:0 8px;height:calc(var(--td-row) - 1px);margin:0;padding:0 24px 0 4px;list-style:none;
+  overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;
+  /* 넘치면 끝을 흐려 더 있다고 알린다 — 오른쪽 안쪽 여백이 흐리는 폭과 같아 끝까지 굴리면 다 보인다 */
+  -webkit-mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent)}
 .td-band>ul::-webkit-scrollbar{display:none}
+/* 필터 칸(#20485 6-1, 판단 56) — 데스크톱은 띠 줄 끝(남는 폭을 받고 480px 까지), 폰은 띠 위 전체 폭(띠가 붙을 때 칸만 위로 밀려난다 — web/todos.js pin) */
+.td-band{display:flex;align-items:center;column-gap:8px}
+.td-band>ul{flex:0 1 auto;min-width:0}
+.td-band>.fbox-bar{flex:1 1 240px;min-width:240px;max-width:480px;margin:0 0 0 auto}
+.td-band>.fbox-bar .fbox{height:36px}
+@media (max-width:1179px) and (pointer:coarse){
+  .td-band{flex-wrap:wrap}
+  .td-band>.fbox-bar{order:-1;flex:1 1 100%;max-width:none;margin:8px 0}
+  .td-band>.fbox-bar .fbox{height:44px}
+  .td-band>ul{flex:1 1 100%}
+}
 .td-band li{flex:none;display:flex;align-items:center}
 .td-band a.td-chip{display:flex;align-items:center;gap:4px;height:32px;padding:0 12px 0 8px;border:1px solid var(--control-border);
   border-radius:16px;color:var(--text);text-decoration:none;white-space:nowrap;background:var(--surface)}

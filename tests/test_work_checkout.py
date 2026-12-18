@@ -157,3 +157,13 @@ def test_claude_home_place_fails_only_where_claude_home_lives(tmp_path, monkeypa
         helpers.skip_without_claude_home("notes", "없는.md")
     assert ei.type is outcome and word in str(ei.value)
 
+
+def test_a_same_named_file_outside_claude_home_is_not_judged(tmp_path, monkeypatch):
+    """claude-home 이 아닌 `~/.claude` 에도 `settings.json` 은 있다(노트북, 이슈 #20547) — 그 파일을 재지 않고 건너뛴다."""
+    (tmp_path / "settings.json").write_text("{}")
+    monkeypatch.setattr(helpers, "in_work_checkout", lambda: True)
+    monkeypatch.setattr(helpers, "claude_home_root", lambda: tmp_path)
+    with pytest.raises(pytest.skip.Exception):
+        helpers.skip_without_claude_home("settings.json")
+    (tmp_path / ".git").mkdir()
+    assert helpers.skip_without_claude_home("settings.json") == tmp_path / "settings.json"

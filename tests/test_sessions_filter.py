@@ -170,7 +170,7 @@ def test_page_has_the_box_above_the_list_and_both_scripts(lists):
     html = sl.render_page("tok", {"view": ["rounds"], "q": [" 관제소 "]}, now=NOW)
     box = html.index('<div class="fbox-bar"><div class="fbox"')
     root = html.index('<div id="sl" data-wd-sl ')
-    assert box < root and 'placeholder="세션·이슈 거르기"' in html and 'data-unit="세션"' in html
+    assert box < root and 'placeholder="세션·이슈 필터"' in html and 'data-unit="세션"' in html
     assert 'data-wd-lst="[data-wd-sl]"' in html and 'value="관제소"' in html
     assert 'data-list="/sessions/list"><i hidden data-wd-total="4" data-q="관제소"></i>' in html      # 안쪽 맨 앞이 표지
     assert html.index(ui.FILTERBOX_JS) < html.index(ui.SESSIONS_JS) and ui.LISTFIND_JS not in html

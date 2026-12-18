@@ -965,6 +965,30 @@ def _issue_title(conn, issue_id):
         return ""
 
 
+def _issue_head(conn, issue_id):
+    """이슈 `(제목, 종류)` — 이슈가 없거나 못 읽으면 None. 대화(`kind='chat'`, 이슈 #20544) 판정과 꼴 손질의 이슈 제목이 한 질의를 같이 쓴다."""
+    if not issue_id:
+        return None
+    try:
+        row = conn.execute("SELECT title, kind FROM issue WHERE id=?", (int(issue_id),)).fetchone()
+    except Exception:  # noqa: BLE001 — 이름을 못 읽어도 알림은 나간다
+        return None
+    return (row[0] or "", row[1]) if row else None
+
+
+def _chat_name(head):
+    """`_issue_head` 가 일반 대화(`kind='chat'`)의 것이면 그 이름, 아니면 None."""
+    return head[0] if head and head[1] == tracker.CHAT_KIND else None
+
+
+def _chat_url(url, issue_id):
+    """일반 대화에 걸린 알림의 주소 — 비었거나 그 이슈 화면(`/issues/<번호>`·`/issues/<번호>/talk`)이면 `/talk/<번호>` 로."""
+    iid = int(issue_id)
+    if not url:
+        return f"{config.OPS_SVC_BASE.rstrip('/')}/talk/{iid}"
+    return re.sub(rf"/issues/{iid}(?:/talk)?(?=[#?]|$)", f"/talk/{iid}", str(url), count=1)
+
+
 def shape_note(note, *, conn=None, issue_title=None):
     """발송 직전 꼴 손질(이슈 #20415 판 3) — 제목 `<갈래 머리 말> · <무엇이·어디서>`, 본문 `<요지>\n→ <갈 곳>`(`notifshape.shape`).
 
@@ -1003,7 +1027,7 @@ def emit(kind, title, **kw):
 def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
                 dedup="", tags=None, actions=None, suppress="",
                 now=None, conn=None, dedup_sent_only=False, burst=True,
-                backoff=True, refs=None, lane=None, about="", gist=""):
+                backoff=True, refs=None, lane=None, about="", gist="", slot=""):
     """(발송했나, 게이트 사유) — 사유가 빈 문자열이면 게이트는 통과한 것이다.
 
     발송은 `_dispatch` 가 켠 발송처 모두에 note 를 넘겨 한다. 발송처 고유 payload 가 필요한 호출자는 `sink(이름)` 으로
@@ -1055,6 +1079,12 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
     안 주면 제목·본문에서 뽑는다. **원장 행의 제목·본문은 호출부가 준 그대로**고 손질은 발송 note 에만 닿는다(`shaped` 표시).
     계정 종류(`ACCT_KINDS`)는 손질하지 않는다.
 
+    **일반 대화**(`kind='chat'` 이슈, 이슈 #20544)에 걸린 알림은 이름이 대상이고 주소가 `/talk/<번호>` 다 — `about` 을 안 주면 대화 이름을,
+    `/issues/<번호>[/talk]` 주소는 `/talk/<번호>` 로 바꾼다(뒤의 `#…`·`?…` 는 그대로). 번호는 사람이 안 쓰는 이름이라 제목에 안 선다.
+
+    `slot` 은 폰 알림 표지를 갈래가 정하는 값 대신 이 값으로 정한다(`_send_row`) — 같은 표지의 알림은 폰에서 앞 것을 바꿔 쓴다. 한 대화의
+    결과·물음·이상이 한 장이 되게 하는 호출부(`plainpush`)만 쓴다. 거두기가 보는 `seq`(`n<행 id>`)는 그대로다.
+
     `refs` 는 해소 판정 근거 dict(이슈 #2355) — 원장 `refs` 칸에 JSON 글로 적힌다(게이트에 막힌 행도). 해소된 알림
     거두기(`retract.resolved`)가 읽는다. 발송 note 에는 안 실린다.
 
@@ -1088,6 +1118,10 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
             # 게이트 사유가 dedup 을 이긴다 — 음소거한 종류의 두 번째 발생이
             # 화면에 "중복"으로 뜨면 사람이 엉뚱한 설정을 고친다.
             pref = load_pref(c)
+            head = _issue_head(c, issue_id)
+            chat = _chat_name(head)
+            if chat is not None:
+                about, url = about or chat, _chat_url(url, issue_id)
             # 갈래가 「내 글에 온 답」을 쓰니 게이트 앞에서 읽는다. `url` 은 호출부가 준 값이다(`note_url` 로 채우기 전).
             explicit = (pref.get("deliver") or {}).get(kind, "")
             reply = kind == "other" and _reply_to_me(c, issue_id, at)
@@ -1108,7 +1142,7 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
             nid = _store(c, at, kind, title, body, url, prio, issue_id, dedup,
                          gate, refs=refs)
             if not gate:            # 꼴 손질이 쓸 이슈 제목 — 못 읽으면 빈 값(`#N` 만)
-                issue_title = _issue_title(c, issue_id or _first_ref(title))
+                issue_title = head[0] if head else _issue_title(c, issue_id or _first_ref(title))
         finally:
             if own:
                 c.close()
@@ -1128,6 +1162,8 @@ def emit_detail(kind, title, *, body="", url="", prio=3, issue_id=None,
         note["url_auto"] = True
     if actions is not None:
         note["actions"] = list(actions)
+    if slot:
+        note["slot_as"] = str(slot)
     note = shape_note(dict(note, issue_id=issue_id, about=about, gist=gist), issue_title=issue_title)
     for k in ("issue_id", "about", "gist"):       # 손질에만 쓴 칸 — 발송처에 새지 않는다(note 키 계약 그대로)
         note.pop(k, None)
@@ -1142,7 +1178,10 @@ def _send_row(conn, nid, note, *, issue_id=None):
     note 에 갈래 `cls` 가 있으면 표지 `slot` 도 싣는다(`_slot`, 이슈 #20072) — 행 번호가 없으면 안 싣는다."""
     if nid is not None:
         note["seq"] = f"n{nid}"
-    if note.get("cls"):
+    slot = note.pop("slot_as", "")
+    if slot:
+        note["slot"] = slot
+    elif note.get("cls"):
         slot = _slot(note["cls"], nid, issue_id, note.get("kind", ""))
         if slot:
             note["slot"] = slot

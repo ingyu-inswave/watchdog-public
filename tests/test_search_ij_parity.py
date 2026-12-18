@@ -122,17 +122,17 @@ def test_parse_drop_reads_only_that_tabs_keys():
 
 
 @pytest.mark.parametrize("drop,want", [
-    ("", {"jump", "name", "text", "doc", "code", "talk", "session", "branch"}),
+    ("", {"jump", "name", "list", "text", "doc", "code", "talk", "session", "branch"}),
     # 기록이 남아 본문 색인은 돈다 — 코드 rg 만 빠진다. 브랜치는 파일 칸이 남아 안 본 곳(`note`)만 낸다(이슈 #1722 D10)
-    ("body", {"jump", "name", "text", "doc", "talk", "session", "branch"}),
-    ("body,rec", {"jump", "name", "doc", "talk", "session", "branch"}),
-    ("talk", {"jump", "name", "text", "doc", "code", "branch"}),
+    ("body", {"jump", "name", "list", "text", "doc", "talk", "session", "branch"}),
+    ("body,rec", {"jump", "name", "list", "doc", "talk", "session", "branch"}),
+    ("talk", {"jump", "name", "list", "text", "doc", "code", "branch"}),
     ("file,name,act", {"jump", "name", "text", "doc", "code", "talk", "session", "branch"}),   # 이름 색인이 기록(이슈 제목)도 맡는다
     # 「문서」 칸이 켜져 있으면 이름 기여자가 돈다 — 문서 제목을 이름 색인이 낸다(이슈 #2203)
     ("file,name,act,rec", {"jump", "name", "text", "doc", "code", "talk", "session", "branch"}),
-    ("branch", {"jump", "name", "text", "doc", "code", "talk", "session"}),
+    ("branch", {"jump", "name", "list", "text", "doc", "code", "talk", "session"}),
     ("file,name,body,rec,talk,act", {"jump", "name", "doc"}),
-    ("doc", {"jump", "name", "text", "code", "talk", "session", "branch"}),
+    ("doc", {"jump", "name", "list", "text", "code", "talk", "session", "branch"}),
     ("file,name,body,rec,doc,talk,act", {"jump"}),                 # 번호 바로 가기는 늘 남는다
 ])
 def test_all_tab_kind_filter_selects_contributors(drop, want):
