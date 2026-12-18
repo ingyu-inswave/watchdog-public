@@ -1,7 +1,7 @@
 """핵심 tick 러너(판 C Task 2) — `tick.main()` 이 감시 timer 의 진입점이다.
 
 순서 계약: ① 켠 플러그인의 화면 밖 자리 적재(실패는 한 줄로 삼킨다) ② 플러그인 tick(등록 순)
-③ 핵심 열(자체 점검 `selfcheck.run` → `check_agents` → 알림 거두기 `retract.sweep` → 답 없는 권한 요청 다시 알리기
+③ 핵심 열(자체 점검 `selfcheck.run` → `check_agents` → 막힌 자동 수리 `check_repairs` → 알림 거두기 `retract.sweep` → 답 없는 권한 요청 다시 알리기
 `check_perm_asks` → 일 끝남 그물 `workspan.sweep` → 조용시간 digest → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기 →
 새 버전 확인 `updateinfo.tick_check`). 핵심 점검은 환경변수로 가짜를 꽂을 수 없어 같은 프로세스에서 스텁해 순서를 재고, 자식 프로세스는
 종료코드와 stderr 만 잰다. 자식 env 에는 `HOME`·`WATCHDOG_TRACKER_DB` 를 임시 자리로 넣는다 —
@@ -23,7 +23,7 @@ import updateinfo
 import workspan
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORE_SIX = ["selfcheck", "agents", "retract", "perm", "workspan", "quiet", "leases", "stall", "poke", "update"]
+CORE_SIX = ["selfcheck", "agents", "repairs", "retract", "perm", "workspan", "quiet", "leases", "stall", "poke", "update"]
 
 
 @pytest.fixture
@@ -32,6 +32,7 @@ def core_six(monkeypatch):
     seen = []
     monkeypatch.setattr(selfcheck, "run", lambda now: seen.append("selfcheck"))
     monkeypatch.setattr(tick, "check_agents", lambda *a, **kw: seen.append("agents"))
+    monkeypatch.setattr(tick, "check_repairs", lambda conn, **kw: seen.append("repairs") or [])
     monkeypatch.setattr(retract, "sweep", lambda conn, **kw: seen.append("retract") or [])
     monkeypatch.setattr(tick, "check_perm_asks", lambda conn, **kw: seen.append("perm") or [])
     monkeypatch.setattr(workspan, "sweep", lambda conn, **kw: seen.append("workspan") or [])
@@ -173,6 +174,16 @@ def test_tick_main_survives_perm_ask_failure(core_six, monkeypatch, capsys):
     tick.main(now=1)
     assert core_six == [s for s in CORE_SIX if s != "perm"]
     assert len([ln for ln in capsys.readouterr().err.splitlines() if "다시 알리기 고장" in ln]) == 1
+
+
+def test_tick_main_survives_repair_check_failure(core_six, monkeypatch, capsys):
+    """막힌 자동 수리 점검(이슈 #20277)이 던져도 거두기부터는 돈다."""
+    def boom(conn, **kw):
+        raise RuntimeError("막힘 점검 고장")
+    monkeypatch.setattr(tick, "check_repairs", boom)
+    tick.main(now=1)
+    assert core_six == [s for s in CORE_SIX if s != "repairs"]
+    assert len([ln for ln in capsys.readouterr().err.splitlines() if "막힘 점검 고장" in ln]) == 1
 
 
 def test_tick_main_survives_update_check_failure(core_six, monkeypatch, capsys):

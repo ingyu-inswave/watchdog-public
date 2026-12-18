@@ -604,3 +604,120 @@ def test_conftest_drops_the_places_it_named(tmp_path):
     assert run() == (["True", "3"], [])
     given = tmp_path / "given" / "tracker.db"
     assert run(WATCHDOG_TEST_TRACKER_DB=str(given)) == (["True", "2"], []) and given.exists()
+
+
+# ── 보관 현황 비우기의 실행기 계약(이슈 #20485 6-2) ────────────────────
+
+def test_clean_plan_lists_what_the_sweep_would_delete_and_writes_nothing(root):
+    _put(root / "old" / "f")
+    _put(root / "pytest-of-me" / "pytest-3" / "f")
+    plan = tmpsweep.clean_plan(time.time() + 4 * DAY, root=str(root), rule=RULE)
+    assert {(t["key"], t["kind"]) for t in plan["todo"]} == {("old", "보통"), ("pytest-of-me/pytest-3", "시험 자리")}
+    assert plan["blocked"] == "" and plan["unseen"] == 0 and plan["kept"] == []
+    assert (root / "old" / "f").exists()
+
+
+def test_clean_plan_criteria_follow_pressure_days_when_disk_is_full(root, monkeypatch):
+    _put(root / "mid" / "f")
+    rule = tmpsweep.Rule(3, 3, 80, 1)
+    monkeypatch.setattr(tmpsweep, "usage", lambda r: 90.0)
+    now = time.time() + 2 * DAY                                   # 2일 된 것 — 급할 때만 지운다
+    plan = tmpsweep.clean_plan(now, root=str(root), rule=rule)
+    text = " ".join(plan["criteria"])
+    assert plan["pressed"] is True and "손댄 지 1일" in text and "80% 넘음" in text and "3일" not in text
+    assert [t["key"] for t in plan["todo"]] == ["mid"]
+    monkeypatch.setattr(tmpsweep, "usage", lambda r: 10.0)
+    calm = tmpsweep.clean_plan(now, root=str(root), rule=rule)
+    ctext = " ".join(calm["criteria"])
+    assert calm["pressed"] is False and "손댄 지 3일" in ctext and "넘음" not in ctext and calm["todo"] == []
+
+
+def test_clean_plan_counts_young_and_what_turns_old_by_horizon(root):
+    _put(root / "young" / "f")
+    now = time.time() + 2 * DAY
+    plan = tmpsweep.clean_plan(now, horizon=now + 1.5 * DAY, root=str(root), rule=RULE)
+    assert plan["todo"] == [] and plan["early"]["n"] == 1 and plan["early"]["bytes"] is None
+    assert plan["early"]["by_horizon"]["n"] == 1 and plan["early"]["by_horizon"]["bytes"] > 0
+
+
+def test_clean_plan_keeps_counts_not_names(root):
+    _put(root / "tmux-1000" / "f")
+    plan = tmpsweep.clean_plan(time.time() + 4 * DAY, root=str(root), rule=RULE)
+    assert plan["kept_counts"] == {"보호 이름": 1} and plan["kept"] == []
+
+
+def test_clean_plan_stops_at_budget_and_reports_unseen(root):
+    for i in range(3):
+        _put(root / f"d{i}" / "f")
+    plan = tmpsweep.clean_plan(time.time() + 4 * DAY, budget_sec=0, root=str(root), rule=RULE)
+    assert plan["unseen"] == 3 and plan["todo"] == []
+
+
+def test_clean_plan_blocked_guard_lists_nothing(root, monkeypatch):
+    def blocked(r):
+        raise tmpsweep.Blocked("소켓 목록을 못 떴다")
+    monkeypatch.setattr(tmpsweep, "snapshot", blocked)
+    plan = tmpsweep.clean_plan(time.time() + 4 * DAY, root=str(root), rule=RULE)
+    assert plan["blocked"] == "소켓 목록을 못 떴다" and plan["todo"] == []
+
+
+def test_clean_apply_deletes_only_listed_and_rechecks(root):
+    for n in ("a", "b", "c"):
+        _put(root / n / "f")
+    got = []
+    r = tmpsweep.clean_apply(["a", "gone-x", "../etc", "c"], on_item=lambda *x: got.append(x),
+                             root=str(root), rule=RULE, now=time.time() + 4 * DAY)
+    assert r == {"blocked": "", "busy": False}
+    assert [(k, res) for k, res, _w, _b in got] == [("a", "removed"), ("gone-x", "gone"), ("../etc", "kept"),
+                                                    ("c", "removed")]
+    assert not (root / "a").exists() and (root / "b").exists()
+
+
+def test_clean_apply_keeps_what_turned_young(root):
+    _put(root / "a" / "f")
+    got = []
+    tmpsweep.clean_apply(["a"], on_item=lambda *x: got.append(x), root=str(root), rule=RULE, now=time.time())
+    assert [(k, res, why) for k, res, why, _b in got] == [("a", "kept", "기준 나이 안")] and (root / "a").exists()
+
+
+def test_clean_apply_is_busy_while_the_sweep_holds_the_lock(root):
+    _put(root / "a" / "f")
+    got = []
+    with tmpsweep._locked() as held:
+        assert held
+        r = tmpsweep.clean_apply(["a"], on_item=lambda *x: got.append(x), root=str(root), rule=RULE,
+                                 now=time.time() + 4 * DAY)
+    assert r == {"blocked": "", "busy": True} and got == [] and (root / "a").exists()
+
+
+def test_root_env_moves_the_place(tmp_path):
+    out = subprocess.run([sys.executable, "-c", "import tmpsweep;print(tmpsweep.ROOT)"], cwd=WD, capture_output=True,
+                         text=True, env={**os.environ, "WATCHDOG_TMP_SWEEP_ROOT": str(tmp_path)}, timeout=60)
+    assert out.stdout.strip() == str(tmp_path)
+
+
+def test_clean_apply_rejects_keys_units_would_never_list(root, tmp_path):
+    outside = tmp_path / "outside"
+    _put(outside / "victim")
+    _put(root / "a" / "f")
+    _put(root / "pytest-of-x" / "pytest-1" / "f")
+    os.symlink(outside, root / "link")
+    got = []
+    r = tmpsweep.clean_apply(["link/victim", "a/f", ".", "./a", "pytest-of-x", "/abs", "a//f", "link"],
+                             on_item=lambda *x: got.append(x), root=str(root), rule=RULE, now=time.time() + 4 * DAY)
+    assert r == {"blocked": "", "busy": False}
+    assert [(k, res) for k, res, _w, _b in got[:7]] == [(k, "kept") for k in
+                                                        ("link/victim", "a/f", ".", "./a", "pytest-of-x", "/abs", "a//f")]
+    assert (outside / "victim").exists() and (root / "a" / "f").exists() and (root / "pytest-of-x" / "pytest-1" / "f").exists()
+    assert got[7][:2] == ("link", "removed") and (outside / "victim").exists()      # 링크 자체만 지워진다
+
+
+def test_clean_apply_does_not_follow_a_symlinked_pytest_home(root, tmp_path):
+    outside = tmp_path / "outside"
+    _put(outside / "pytest-1" / "victim")
+    os.symlink(outside, root / "pytest-of-x")
+    got = []
+    tmpsweep.clean_apply(["pytest-of-x/pytest-1"], on_item=lambda *x: got.append(x), root=str(root), rule=RULE,
+                         now=time.time() + 4 * DAY)
+    assert [(k, res) for k, res, _w, _b in got] == [("pytest-of-x/pytest-1", "kept")]
+    assert (outside / "pytest-1" / "victim").exists()

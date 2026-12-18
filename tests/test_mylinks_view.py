@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import auth  # noqa: E402
+import console  # noqa: E402
 import mylinks  # noqa: E402
 import mylinks_view  # noqa: E402
 import plugin_registry  # noqa: E402
@@ -550,6 +551,7 @@ def test_interrupts_are_not_swallowed(conn, monkeypatch, exc):
 
 def test_post_route_answers_500_json_when_handle_blows_up(monkeypatch):
     monkeypatch.setattr(mylinks_view, "handle", lambda action, form: (_ for _ in ()).throw(RuntimeError("비밀")))
+    monkeypatch.setattr(console, "_read_token", lambda: "links-token")       # 토큰 파일이 없는 PC 에서도 같게(이슈 #20545)
     with LiveConsole() as lc:
         code, _loc, body = lc.post("/settings/links/add", {"name": "도구", "url": "https://a.example/"}, token=auth._shared_token())
     assert code == 500 and set(json.loads(body)) == {"error"} and "비밀" not in body
@@ -565,7 +567,8 @@ PATHS = [f"/settings/links/{a}" for a in ("add", "edit", "remove", "restore", "m
     "/settings/plugins/release"]
 
 
-def test_every_route_needs_the_form_token(conn):
+def test_every_route_needs_the_form_token(conn, monkeypatch):
+    monkeypatch.setattr(console, "_read_token", lambda: "links-token")       # 토큰 파일이 없는 PC 에서도 같게(이슈 #20545)
     with LiveConsole() as lc:
         for p in PATHS:
             for fields in ({}, {"token": "틀린 것"}):

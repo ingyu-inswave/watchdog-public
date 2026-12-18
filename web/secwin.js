@@ -25,6 +25,12 @@
         누르면(500ms·8px 안, 진동 10ms) 저장소 고르개만 뜬다 — 막은 고르개에만 깐다. 뒤로 가기 규칙은 `historyPlan` 이 정본이다(판단 48·49·47):
         시트는 기록 한 칸(`{sheet:1}`), 고르개는 한 칸 더(`{pick:1}`), 뒤로 가기는 맨 위 한 겹만 닫고 쪽은 그대로, × ·끌어 닫기는 제 칸을
         스스로 걷는다. 남의 기록 칸(검색 창 `{sw:1}`·메뉴 시트 `{esqSheet}`)이 걷히는 중이면 그 뒤에 쌓는다. 폰은 열림을 기억하지 않는다.
+  11. 새 이슈 창(이슈 #20485 판 2 3-1, 설계서 `specs/2026-12-18-newissue-popup-design.md` 5·8·14절) — 같은 열에 창 속 종류가 둘이다(`kind`:
+        `sec` 조수, `new` 새 이슈). 열·폭·좁을 때 차례·이슈 창 몫·폰 시트·기록 칸은 하나이고 두 종류가 함께 쓴다. 한 번에 한 종류만 보인다 —
+        조수가 앞일 때 새 이슈를 열면 조수는 실린 채 숨고(`under`), 새 이슈를 닫으면 돌아온다(표는 `kindPlan`). 새 이슈 창을 짓는 문서는
+        `hostNew`(셸·셸 없는 크롬 문서·단계 칸 문서·위층 따로 창)이고, 칸 문서와 iframe 안 크롬 끈 문서는 위 문서로 건넨다(`upper`). 창 속은
+        새 이슈 스크립트(`web/newissue.js`, 따로 자산 `window.wdNewIssueUrl`)가 처음 열 때 한 번 실려 `WdNewIssue.attach(자리, 환경)` 으로 붙는다.
+        모든 문서에서 `[data-wd-new]` 누름(켬끔, 채운 링크 `data-ni-q` 는 늘 열기)과 열린 창으로 건네는 파일 놓기를 받는다.
    움직임 줄이기면 전환 0. DOM 없는 판정은 `pure` 에 모았다(tests/test_secwin_js.py 가 node 로 잰다). */
 (function(){
   if (typeof window === 'undefined' || window.wdSecWin) return;
@@ -184,8 +190,36 @@
     if (b.el || b.fr !== a.fr) return true;
     return !!a.el && live;
   }
+  /* 한 열의 두 종류(설계서 8절 표) — `st = {on, kind, under}`, `ev` 는 openNew·closeNew·openSec·closeSec·toggleSec. 돌려주는 것은 다음 상태와
+     열을 어떻게 할지(`column`: open 연다 · close 닫는다 · keep 그대로 두고 앞 종류만 바꾼다) */
+  function kindPlan(ev, st){
+    st = st || {};
+    var on = !!st.on, k = st.kind === 'new' ? 'new' : 'sec', u = !!st.under;
+    if (ev === 'toggleSec') ev = on && k === 'sec' ? 'closeSec' : 'openSec';
+    if (ev === 'openNew') return on ? {on: true, kind: 'new', under: k === 'sec' ? true : u, column: 'keep'} : {on: true, kind: 'new', under: false, column: 'open'};
+    if (ev === 'closeNew') {
+      if (!on || k !== 'new') return {on: on, kind: k, under: u, column: 'keep'};
+      return u ? {on: true, kind: 'sec', under: false, column: 'keep'} : {on: false, kind: 'sec', under: false, column: 'close'};
+    }
+    if (ev === 'openSec') return {on: true, kind: 'sec', under: false, column: on ? 'keep' : 'open'};
+    if (ev === 'closeSec') return on && k === 'sec' ? {on: false, kind: 'sec', under: false, column: 'close'} : {on: on, kind: k, under: u, column: 'keep'};
+    return {on: on, kind: k, under: u, column: 'keep'};
+  }
+  /* 새 이슈 창을 짓는 문서인가(설계서 5절 「창 주인」) — `c` 는 몸 클래스 판정, `top` 은 위층 창인가. 칸 문서는 아니고, 크롬 끈 문서는 위층
+     따로 창일 때만이다(iframe 안 이슈 창·알림 판·조수 창 속 대화는 위로 건넨다) */
+  function newHost(c, top){ return !c('slot') && (!c('nochrome') || !!top); }
+  /* 보던 화면 앱 경로 — 칸·단계·창 모드 표지를 뗀다(설계서 12절). `path`·`search` 는 location 의 것, `base` 는 접두 */
+  function appPath(path, search, base){
+    path = String(path || '/'); base = base || '';
+    if (base && path.indexOf(base) === 0) path = path.slice(base.length) || '/';
+    var q = String(search || '').replace(/^\?/, '').split('&').filter(function(kv){
+      var k = kv.split('=')[0];
+      return kv && ['wdslot', 'wdstage', 'chrome', 'secwin', 'wdiw', 'desk', 'stage'].indexOf(k) < 0;
+    }).join('&');
+    return path + (q ? '?' + q : '');
+  }
   var pure = {fit: fit, keyStep: keyStep, head: head, pickHtml: pickHtml, tempRows: tempRows, pinOf: pinOf, snap: snap, hold: hold,
-              historyPlan: historyPlan, restoreHere: restoreHere, moved: moved};
+              historyPlan: historyPlan, restoreHere: restoreHere, moved: moved, kindPlan: kindPlan, newHost: newHost, appPath: appPath};
   /* 열쇠 `clampW` 는 따옴표로 쓴다 — 맨 꼴 `…pW: 값` 은 커밋 비밀 가림(secret-scrub `PW:` 대입 규칙)에 걸려 커밋본만 깨진다 */
   pure['clampW'] = clampW;
 
@@ -206,6 +240,29 @@
     return host;
   }
 
+  /* 새 이슈 창을 짓는 문서인가(`newHost`) — 조수 종류의 짓는 규칙(`isHost`)은 그대로다 */
+  function hostNew(){
+    var cl = D.body && D.body.classList, top;
+    if (!cl) return false;
+    isHost();
+    try { top = W.parent === W; } catch (e) { top = false; }
+    return newHost(function(c){ return cl.contains(c); }, top);
+  }
+  /* 새 이슈 창 주인 창 — 이 창부터 같은 출처 부모를 올라가며 처음 짓는 창. 다른 출처에서 끊기면 null */
+  function hostW(){
+    var w = W;
+    for (var i = 0; i < 5 && w; i++) {
+      try {
+        var s = w.wdSecWin;
+        if (s && s.hostsNew && s.hostsNew()) return w;
+        if (!w.parent || w.parent === w) return null;
+        w = w.parent;
+      } catch (e) { return null; }
+    }
+    return null;
+  }
+  function upper(){ var w = hostW(); return w && w !== W ? w.wdSecWin : null; }
+
   /* 이 쪽이 조수 대화 쪽인가 — 조수 공용 스크립트의 판정(주소)과 조수 태그 대화의 뿌리 표지(`#sessionchat[data-role]`) */
   function secPage(){
     var S = W.wdSec, p = S && S.pure;
@@ -220,6 +277,8 @@
   /* 폰 시트 — 시트 꼴인가, 지금 높이 이름·보이는 높이, 끌기, 무시할 popstate 수와 그 뒤에 할 일, 고르개, 길게 누르기, 숨기기 타이머 */
   var sheet = false, det = 'low', shownH = 0, sd = null, ignore = 0, queue = [], pk = null, hd = null, swallow = null, eatTill = 0, hideT = 0;
   var el = {};
+  /* 새 이슈 창 — 앞 종류, 새 이슈 뒤에 조수가 열려 있나, 몸·붙는 자리, 연 자리, 조수 시트 높이(되돌릴 값), 스크립트 싣기, 지금 채운 조각 질의 */
+  var kind = 'sec', under = false, nbox = null, nbody = null, nOrigin = null, secDet = 'low', nLoad = 0, nWait = [], nQ = null, nPend = null;
   function phone(){ return !!(MQ_PHONE && MQ_PHONE.matches); }
   function calm(){ return !!(MQ_CALM && MQ_CALM.matches); }
   function board(){ var S = W.wdSec; return S && S.state ? S.state() : null; }
@@ -260,13 +319,17 @@
       + '<div class="secempty" hidden><p class="secempty-t"></p>'
       + '<button type="button" class="secgo" data-secwin-start></button><p class="secwhy" role="status"></p></div>'
       + '<iframe class="secframe" title="' + nm + ' 대화" src="about:blank"></iframe>'
-      + '<div class="secmenu" role="menu" hidden></div>';
+      + '<div class="secmenu" role="menu" hidden></div>'
+      + '<div class="niw" hidden><div class="niw-head"><div class="niw-hx"><h2 class="niw-t">새 이슈</h2><p class="niw-t2">첫 줄은 제목, 둘째 줄부터는 세션이 처음 읽을 말</p></div>'
+      + '<button type="button" class="secib" data-niw-x aria-label="새 이슈 닫기 — 쓰던 글과 첨부는 남는다" title="닫기 — 쓰던 글과 첨부는 남는다">' + ic('close') + '</button></div>'
+      + '<div class="niw-body" data-niw-body></div></div>';
     grip = box.querySelector('.secgrip');
     frame = box.querySelector('iframe');
     el = {chip: box.querySelector('[data-secwin-chip]'), chipT: box.querySelector('.secchip-t'), st: box.querySelector('[data-secwin-st]'),
           back: box.querySelector('[data-secwin-back]'), temps: box.querySelector('.sectemps'), tempB: box.querySelector('[data-secwin-temps]'),
           empty: box.querySelector('.secempty'), emptyT: box.querySelector('.secempty-t'), go: box.querySelector('[data-secwin-start]'),
           why: box.querySelector('.secwhy'), menu: box.querySelector('.secmenu')};
+    nbox = box.querySelector('.niw'); nbody = box.querySelector('[data-niw-body]');
     frame.addEventListener('load', function(){ glow(); landed(); });
     wire();
     wireSheet();
@@ -284,6 +347,8 @@
     var x = shell ? D.getElementById('desk-app') : rootEl();
     if (!x) return;
     if (w) x.style.setProperty('--secw', w + 'px'); else x.style.removeProperty('--secw');
+    /* 셸은 폭 변수가 `#desk-app` 에만 있어 몸통 아래 알약(`.markpill`)이 못 읽는다 — 뿌리에도 같은 값을 둔다(`secwin.css` 의 알약 규칙) */
+    if (shell) { if (w) rootEl().style.setProperty('--secw', w + 'px'); else rootEl().style.removeProperty('--secw'); }
   }
   function unfold(){ if (folded) { rootEl().classList.remove('navfold'); folded = false; } }
   function mark(){ expect = rootEl().classList.contains('navfold'); }
@@ -377,7 +442,7 @@
     return h;
   }
   function render(){
-    if (!on || !box) return;
+    if (!on || !box || kind !== 'sec') return;        /* 새 이슈가 앞이면 조수 대화를 싣지 않는다 — 닫힌 창처럼 열람을 적지 않게 */
     var b = board(), h = now(), nm = NAME(), temp = tview, rows, tw = '';
     if (temp && (!h.sec || temp.parent !== h.sec.id)) temp = tview = null;     /* 다른 조수로 옮겼다 */
     el.chipT.textContent = (nm ? nm + ' · ' : '') + (h.label || '');
@@ -511,7 +576,7 @@
     var plan = historyPlan('pop', {state: history.state, open: on && sheet, pick: !!pk, ignore: ignore});
     if (plan.ignored) { ignore--; if (!ignore) queue.splice(0).forEach(function(f){ f(); }); return; }
     if (plan.closePick) { shutPick(); return; }
-    if (plan.close) { close('pop'); return; }
+    if (plan.close) { under = false; shut('pop'); return; }     /* 뒤로 가기는 시트째 닫는다 — 기록 칸은 하나다 */
     if (plan.back) { ignore++; try { history.back(); } catch (e) { ignore--; } }      /* 고아 칸 — 한 칸 더 물러선다 */
   }
 
@@ -593,13 +658,13 @@
     v = (b[1] - a[1]) / Math.max(1, b[0] - a[0]);
     if (e && typeof e.timeStamp === 'number' && e.timeStamp - b[0] > STILL_MS) v = 0;      /* 멈췄다 뗐다 — 튕김이 아니다 */
     r = snap(shownH, vvH(), v);
-    if (r === 'close') { close('drag'); return; }
+    if (r === 'close') { shut('drag'); return; }
     setDet(r);
     hist('height');
   }
   function dragCancel(){ if (!sd) return; sd = null; box.classList.remove('drag'); setDet(det); }
   function wireSheet(){
-    [box.querySelector('.sechandle'), box.querySelector('.sechead')].forEach(function(t){
+    [box.querySelector('.sechandle'), box.querySelector('.sechead'), box.querySelector('.niw-head')].forEach(function(t){
       t.addEventListener('pointerdown', dragStart);
       t.addEventListener('pointermove', dragMove);
       t.addEventListener('pointerup', dragEnd);
@@ -646,31 +711,74 @@
   }
 
   /* ── 열고 닫기 ── */
+  /* 앞 종류를 칠한다 — 조수 부분과 새 이슈 몸을 가른다(web/secwin.css `.k-new`) */
+  function setKind(){
+    if (!box) return;
+    box.classList.toggle('k-new', kind === 'new');
+    if (nbox) nbox.hidden = kind !== 'new';
+    box.setAttribute('aria-label', kind === 'new' ? '새 이슈 창' : NAME() + ' 창');
+  }
+  /* 열을 연다 — 데스크톱은 오른쪽 패널, 폰은 아래 시트 `d` 높이(조수 낮은·새 이슈 높은) */
+  function openCol(d){
+    on = true;
+    sheet = phone();
+    clearTimeout(hideT);
+    box.hidden = false;
+    box.classList.remove('in');
+    box.classList.toggle('secsh', sheet);           /* `.sheet` 은 메뉴 시트(web/sheet.js)의 이름이라 쓰지 않는다 */
+    if (sheet) {                                 /* 아래에서 — 막 없이, 떠 있는 ＋ 는 숨긴다(판단 24·25·29) */
+      D.body.classList.add('secsheet');
+      det = d;
+      box.classList.add('drag'); setH(0); void box.offsetWidth; box.classList.remove('drag');
+      setDet(d);
+      hist('open');
+    } else {
+      box.style.height = ''; box.style.bottom = '';
+      if (!calm()) { void box.offsetWidth; box.classList.add('in'); }
+    }
+    layout();
+  }
+  /* 열을 닫는다 — 조수·새 이슈 공용 몸. 초점은 부른 쪽이 돌린다 */
+  function shutCol(how){
+    var wasSheet = sheet;
+    closeMenu(false);
+    if (wasSheet && how !== 'pop' && how !== 'leave') hist('close');      /* × ·끌어 닫기·단추 — 제 칸을 스스로 걷는다(판단 48) */
+    on = false;
+    focusWant = null;
+    tview = null;
+    pin = undefined; pinWant = null;
+    ssSet(KON, null);
+    kind = 'sec'; under = false;
+    if (wasSheet) {                               /* 아래로 내려간 뒤 감춘다 — 움직임 줄이기면 바로 */
+      D.body.classList.remove('secsheet');
+      setH(0);
+      hideT = setTimeout(function(){ if (!on) { box.hidden = true; box.classList.remove('secsh'); sheet = false; setKind(); } }, calm() ? 0 : DUR);
+    } else { box.hidden = true; setKind(); }
+    box.classList.remove('in');
+    src = 'about:blank';
+    if (frame) goFrame('about:blank');
+    layout();
+    tell();
+  }
   function open(how, opts){
     opts = opts || {};
     if (!isHost()) return false;
     build();
     if (opts.repo != null) { pin = opts.repo; pinWant = opts.repo; tview = null; }       /* 볼 것으로 연 조수 — 탭 기억은 안 바꾼다 */
     if (!on) {
-      on = true;
       if (opts.repo == null) { pin = undefined; pinWant = null; }          /* 열 때 정한다(now) */
-      sheet = phone();
+      kind = 'sec'; under = false; setKind();
+      openCol('low');
       if (!sheet) ssSet(KON, '1');
-      clearTimeout(hideT);
-      box.hidden = false;
-      box.classList.remove('in');
-      box.classList.toggle('secsh', sheet);           /* `.sheet` 은 메뉴 시트(web/sheet.js)의 이름이라 쓰지 않는다 */
-      if (sheet) {                                 /* 아래에서 낮은 높이로 — 막 없이, 떠 있는 ＋ 는 숨긴다(판단 24·25·29) */
-        D.body.classList.add('secsheet');
-        det = 'low';
-        box.classList.add('drag'); setH(0); void box.offsetWidth; box.classList.remove('drag');
-        setDet('low');
-        hist('open');
-      } else {
-        box.style.height = ''; box.style.bottom = '';
-        if (!calm()) { void box.offsetWidth; box.classList.add('in'); }
-      }
       origin = opts.origin || null;
+      glowWant = true;
+      tell();
+    } else if (kind === 'new') {                  /* 새 이슈가 앞 — 닫고(글 남음) 조수를 앞에 세운다(설계서 8절 넷째 줄) */
+      endNew('swap');
+      kind = 'sec'; under = false; setKind();
+      if (sheet) setDet('low');
+      else ssSet(KON, '1');
+      origin = opts.origin || origin;
       glowWant = true;
       layout();
       tell();
@@ -680,35 +788,189 @@
     if (W.wdSec && W.wdSec.ask) W.wdSec.ask();      /* 열 때 한 번 — 묻기는 한 번에 하나이고 새 고리를 두지 않는다 */
     return true;
   }
+  /* 조수를 닫는다 — 앞 종류가 조수일 때만 열을 닫는다 */
   function close(how){
-    if (!on || !box) return;
-    var had = box.contains(D.activeElement) || D.activeElement === frame, wasSheet = sheet;
-    closeMenu(false);
-    if (wasSheet && how !== 'pop' && how !== 'leave') hist('close');      /* × ·끌어 닫기·단추 — 제 칸을 스스로 걷는다(판단 48) */
-    on = false;
-    focusWant = null;
-    tview = null;
-    pin = undefined; pinWant = null;
-    ssSet(KON, null);
-    if (wasSheet) {                               /* 아래로 내려간 뒤 감춘다 — 움직임 줄이기면 바로 */
-      D.body.classList.remove('secsheet');
-      setH(0);
-      hideT = setTimeout(function(){ if (!on) { box.hidden = true; box.classList.remove('secsh'); sheet = false; } }, calm() ? 0 : DUR);
-    } else box.hidden = true;
-    box.classList.remove('in');
-    src = 'about:blank';
-    if (frame) goFrame('about:blank');
-    layout();
-    tell();
+    if (!on || !box || kind !== 'sec') return;
+    var had = box.contains(D.activeElement) || D.activeElement === frame;
+    shutCol(how);
     if (how !== 'leave' && (had || how === 'key')) {
       if (origin && origin.isConnected && origin.focus) origin.focus({preventScroll: true}); else blurOut();
     }
     origin = null;
   }
-  function toggle(how, opts){ if (on) { close(how); return false; } return open(how, opts); }
+  function toggle(how, opts){ if (on && kind === 'sec') { close(how); return false; } return open(how, opts); }
+  /* 앞 종류를 닫는다(끌어 닫기·뒤로 가기·떠나기) */
+  function shut(how){ if (kind === 'new') closeNew(how); else close(how); }
+
+  /* ── 새 이슈 창(이슈 #20485 판 2 3-1) ── */
+  /* 문서 `d` 를 든 iframe — 이 문서부터 같은 출처 iframe 을 두 겹까지 찾는다 */
+  function frameOf(d, root, depth){
+    var fs = (root || D).querySelectorAll('iframe'), i, x;
+    for (i = 0; i < fs.length; i++) {
+      try {
+        x = fs[i].contentDocument;
+        if (x === d) return fs[i];
+        if (x && (depth || 0) < 2) { var y = frameOf(d, x, (depth || 0) + 1); if (y) return y.ownerDocument === D ? y : fs[i]; }
+      } catch (e) { /* 다른 출처 */ }
+    }
+    return null;
+  }
+  /* 보던 화면 문서 — 셸이면 앞 칸, 아니면 이 문서 */
+  function screenDoc(){
+    if (shell) {
+      var dk = W.wdDesk, id = dk && dk.front ? dk.front() : null, f = id != null ? D.getElementById('desk-f-' + id) : null;
+      try { if (f && f.contentDocument && f.contentDocument.body) return f.contentDocument; } catch (e) { /* 다른 출처 */ }
+    }
+    return D;
+  }
+  function screenPath(){
+    var d = screenDoc(), l;
+    try { l = d.defaultView.location; } catch (e) { l = location; }
+    return appPath(l.pathname, l.search, WDB);
+  }
+  /* 새 이슈 스크립트를 한 번 싣는다 — 셸 문서·화면 문서 어디서나 같은 자산 */
+  function loadNew(done){
+    if (W.WdNewIssue && W.WdNewIssue.attach) { done(); return; }
+    nWait.push(done);
+    if (nLoad) return;
+    var url = W.wdNewIssueUrl, sc;
+    function fail(){ nLoad = 0; nWait = []; if (nbody) nbody.innerHTML = '<p class="ni-hint niw-err" role="alert">새 이슈 창을 받지 못했다 — 새로 고친 뒤 다시 연다</p>'; }
+    if (!url) { fail(); return; }
+    nLoad = 1;
+    sc = D.createElement('script');
+    sc.src = WDB + url;
+    sc.onload = function(){ nLoad = 2; var q = nWait.splice(0); if (W.WdNewIssue && W.WdNewIssue.attach) q.forEach(function(f){ f(); }); else fail(); };
+    sc.onerror = fail;
+    (D.head || D.body).appendChild(sc);
+  }
+  function envOf(opts){
+    return {base: WDB, screen: screenDoc, back: screenPath, close: closeNew, open: follow, shell: shell, doc: D,
+            origin: function(){ return nOrigin; }, phone: phone, sheet: function(){ return on && sheet; }, raise: raiseSheet,
+            q: opts.q || '', files: opts.files || null, how: opts.how || ''};
+  }
+  function openNew(opts){
+    opts = opts || {};
+    if (!hostNew()) { var u = upper(); return u && u.newIssue ? u.newIssue(opts) : false; }
+    build();
+    var was = on && kind === 'new', q = opts.q || '', plan = kindPlan('openNew', {on: on, kind: kind, under: under}), at;
+    if (!was) {
+      at = here();
+      if (opts.origin && opts.origin !== at.el && opts.origin.ownerDocument) {
+        at = {el: opts.origin, fr: opts.origin.ownerDocument === D ? null : frameOf(opts.origin.ownerDocument)};
+      }
+      nOrigin = at;
+      if (plan.column === 'open') openCol('high');
+      else { secDet = det; if (sheet) setDet('high'); }
+      kind = 'new'; under = plan.under; setKind();
+      if (!sheet) layout();
+      tell();
+    }
+    if (was && q === nQ && W.WdNewIssue && W.WdNewIssue.focus) { W.WdNewIssue.focus(); return true; }   /* 열린 채 — 글 칸으로만(판단 15) */
+    nQ = q;
+    if (opts.files) nPend = opts.files;
+    loadNew(function(){
+      if (!(on && kind === 'new')) return;
+      var en = envOf(opts);
+      en.files = nPend; nPend = null;           /* 창 속이 서기 전에 놓은 파일 */
+      W.WdNewIssue.attach(nbody, en);
+    });
+    return true;
+  }
+  /* 창 속에 닫힘을 알린다 — 글 남김 알림·실패 상태 끝내기는 창 속 몫이다 */
+  function endNew(how){ try { if (W.WdNewIssue && W.WdNewIssue.onClose) W.WdNewIssue.onClose(how); } catch (e) { /* 창 속 오류가 닫기를 막지 않는다 */ } }
+  function closeNew(how){
+    if (!hostNew()) { var u = upper(); if (u && u.closeNew) u.closeNew(how); return; }
+    if (!on || !box || kind !== 'new') return;
+    var had = box.contains(D.activeElement), plan = kindPlan('closeNew', {on: on, kind: kind, under: under});
+    endNew(how);
+    nQ = null;
+    if (plan.column === 'keep') {                 /* 조수가 뒤에 있었다 — 앞으로 돌아온다. 폰은 앞 높이로 */
+      kind = 'sec'; under = false; setKind();
+      if (sheet) setDet(secDet || 'low');
+      layout(); tell(); render();
+    } else shutCol(how);
+    giveBackNew(had, how);
+  }
+  /* 닫은 뒤 초점(설계서 11절) — 초점이 창 안이었거나 바탕으로 떨어졌을 때만. 연 자리, 보이는 「새 이슈」 단추, 앞 칸 차례 */
+  function giveBackNew(had, how){
+    var o = nOrigin, a = D.activeElement, fb, f;
+    nOrigin = null;
+    if (how === 'leave' || how === 'swap' || how === 'done' && !had) return;
+    if (!(had || how === 'key' || !a || a === D.body)) return;
+    try {
+      if (o && o.el && shown(o.el)) {
+        if (o.fr) { o.fr.focus(); if (o.fr.contentWindow) o.fr.contentWindow.focus(); }
+        o.el.focus({preventScroll: true});
+        return;
+      }
+      fb = seenNew(D) || seenNew(screenDoc());
+      if (fb) {
+        f = fb.ownerDocument === D ? null : frameOf(fb.ownerDocument);
+        if (f) { f.focus(); if (f.contentWindow) f.contentWindow.focus(); }
+        fb.focus({preventScroll: true});
+        return;
+      }
+    } catch (e) { /* 다른 출처 — 아래로 */ }
+    blurOut();
+  }
+  function seenNew(d){
+    var xs = d && d.querySelectorAll ? d.querySelectorAll('[data-wd-new]:not([data-ni-q])') : [], i;
+    for (i = 0; i < xs.length; i++) if (shown(xs[i]) && xs[i].getClientRects().length) return xs[i];
+    return null;
+  }
+  function toggleNew(o){
+    if (!hostNew()) { var u = upper(); return u && u.toggleNew ? u.toggleNew(o) : false; }
+    if (on && kind === 'new') { closeNew(o && o.how); return false; }
+    return openNew(o);
+  }
+  function isNewOpen(){
+    if (!hostNew()) { var u = upper(); return !!(u && u.isNewOpen && u.isNewOpen()); }
+    return on && kind === 'new';
+  }
+  /* 놓은 파일을 열린 창에 건넨다 — 닫힌 창을 놓기로 여는 것은 이슈 목록의 갈고리 몫이다 */
+  function newFiles(fs){
+    if (!hostNew()) { var u = upper(); if (u && u.newFiles) u.newFiles(fs); return; }
+    if (!(on && kind === 'new')) return;
+    if (W.WdNewIssue && W.WdNewIssue.files) W.WdNewIssue.files(fs); else nPend = fs;      /* 창 속이 아직 실리는 중 — 붙을 때 건넨다 */
+  }
+  /* 「새 이슈」 단추를 칠한다 — 열린 동안 눌린 꼴(`aria-pressed`·`on`). 채운 링크(`data-ni-q`)는 켬끔이 아니라 칠하지 않는다 */
+  function paintNew(){
+    var hw = hostW(), open = false;
+    try { open = !!(hw && hw.wdSecWin.isNewOpen()); } catch (e) { open = false; }
+    Array.prototype.forEach.call(D.querySelectorAll('[data-wd-new]:not([data-ni-q])'), function(a){
+      a.setAttribute('role', 'button');
+      a.setAttribute('aria-pressed', open ? 'true' : 'false');
+      a.classList.toggle('on', open);
+    });
+  }
+  function hasFiles(e){ var t = e.dataTransfer && e.dataTransfer.types; return !!t && Array.prototype.indexOf.call(t, 'Files') >= 0; }
+  /* 모든 문서에서 도는 몫 — `[data-wd-new]` 누름, 열린 창으로 건네는 놓기, 칠하기(번들이 모든 화면에 싣는다) */
+  function newWire(){
+    D.addEventListener('click', function(e){
+      if (e.defaultPrevented || e.button > 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      var a = e.target && e.target.closest ? e.target.closest('[data-wd-new]') : null;
+      if (!a || shell) return;                     /* 셸 문서의 레일·＋ 판은 셸(`web/desk.js` `fabAct`)이 받는다 */
+      var how = e.detail === 0 ? 'key' : 'click', q = a.getAttribute('data-ni-q');
+      var fab = D.getElementById('fabtog'); if (fab) fab.checked = false;
+      e.preventDefault();
+      if (q != null) openNew({origin: a, q: q, how: how}); else toggleNew({origin: a, how: how});
+    }, true);
+    function over(e){
+      if (e.defaultPrevented || !hasFiles(e) || !isNewOpen()) return;      /* 제 놓는 칸이 먼저 받았으면 비킨다(설계서 14절) */
+      e.preventDefault();
+      if (e.type === 'drop') newFiles(e.dataTransfer.files);
+    }
+    W.addEventListener('dragover', over);
+    W.addEventListener('drop', over);
+    var hw = hostW();
+    try { if (hw && hw !== W) hw.addEventListener('wd:secwin', paintNew); } catch (e) { /* 다른 출처 */ }
+    W.addEventListener('wd:secwin', paintNew);
+    paintNew();
+  }
+
   /* 여닫음을 알린다 — 조수 단추가 눌린 꼴을 칠한다(작업 9) */
   function tell(){
-    try { if (typeof W.dispatchEvent === 'function' && typeof CustomEvent === 'function') W.dispatchEvent(new CustomEvent('wd:secwin', {detail: {open: on}})); }
+    try { if (typeof W.dispatchEvent === 'function' && typeof CustomEvent === 'function') W.dispatchEvent(new CustomEvent('wd:secwin', {detail: {open: on, kind: kind, newOpen: on && kind === 'new'}})); }
     catch (e) { /* 알릴 곳이 없다 */ }
   }
   /* 포커스를 본문 쪽으로 — 창은 그대로(판단 21) */
@@ -741,7 +1003,7 @@
     if (shell && dk && dk.open) { dk.open(new URL(href, location.href).href, 'link'); return; }
     /* 폰 시트의 기록 칸 위에서 떠나면 그 칸을 갈 곳으로 바꿔 끼운다(크게 보기와 같은 꼴) — 안 그러면 같은 쪽 두 칸이 남는다 */
     var plan = sheet && on ? historyPlan('big', {state: W.history ? history.state : null, open: true}) : {};
-    if (plan.replace) { close('leave'); location.replace(href); return; }
+    if (plan.replace) { under = false; shut('leave'); location.replace(href); return; }
     location.href = href;
   }
   function raise(){ raiseSheet(); }                /* 글 칸 초점(web/sessionchat.js) — 폰 시트는 높은 높이로, 데스크톱 패널은 할 일이 없다 */
@@ -798,6 +1060,7 @@
       var t = e.target, x;
       if (!t || !t.closest) return;
       if (t.closest('[data-secwin-x]')) { e.preventDefault(); close(e.detail === 0 ? 'key' : 'click'); return; }
+      if (t.closest('[data-niw-x]')) { e.preventDefault(); closeNew(e.detail === 0 ? 'key' : 'click'); return; }
       if (t.closest('[data-secwin-chip]')) { e.preventDefault(); if (sheet) openPick(el.chip); else openMenu('repo'); return; }
       if (t.closest('[data-secwin-temps]')) { e.preventDefault(); openMenu('temp'); return; }
       if (t.closest('[data-secwin-back]')) { e.preventDefault(); tview = null; el.chip.focus(); focusWant = here(); render(); return; }
@@ -807,6 +1070,14 @@
       if (x && menu) { e.preventDefault(); choose(x); }
     });
     /* 고르개 키(판단 21) — 위·아래(끝에서 돈다)·Home·End, Enter·Space 는 단추 누름, Esc·Tab 은 닫기. 셸·화면 키로 새지 않게 여기서 멈춘다 */
+    /* 새 이슈 창 안의 `n`(셸 문서는 키 층이 없다) — 글 칸 밖이면 글 칸으로. 화면 문서는 키 층이 같은 일을 한다 — 여기서 막아 두 번 안 받게 */
+    box.addEventListener('keydown', function(e){
+      if (kind !== 'new' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      var t = e.target, kb = W._kb0, c = kb && kb.ch ? kb.ch(e) : (e.code === 'KeyN' ? 'n' : '');
+      if (c !== 'n' || (t && t.closest && t.closest('input,textarea,select,[contenteditable]'))) return;
+      e.preventDefault(); e.stopPropagation();
+      if (W.WdNewIssue && W.WdNewIssue.focus) W.WdNewIssue.focus();
+    });
     box.addEventListener('keydown', function(e){
       if (!menu || e.isComposing) return;
       var list = items(), i = list.indexOf(D.activeElement), n = -1;
@@ -829,7 +1100,9 @@
 
   W.wdSecWin = {
     open: open, close: close, toggle: toggle,
-    isOpen: function(){ return on; },
+    isOpen: function(){ return on; },                /* 열이 열렸다(종류 무관) — 이슈 창 `reserve` 가 본다 */
+    isSecOpen: function(){ return on && kind === 'sec'; },
+    newIssue: openNew, closeNew: closeNew, toggleNew: toggleNew, isNewOpen: isNewOpen, newFiles: newFiles, hostsNew: hostNew,
     host: isHost,                                   /* 창을 짓는 문서인가 — 조수 공용 스크립트의 누름이 묻는다(web/secretary.js `win`) */
     blurOut: blurOut, escOut: escOut, follow: follow, raise: raise,
     width: function(){ return on ? used : 0; },
@@ -838,13 +1111,14 @@
   };
 
   function boot(){
-    if (!isHost()) return;
+    newWire();
+    if (!isHost() && !hostNew()) return;
     /* 쪽을 다시 읽었는데 시트·고르개 칸에 서 있다 — 칸을 비우고 다시 열지 않는다(판단 49) */
     hist('load');
     W.addEventListener('popstate', onPop);
     W.addEventListener('pageshow', function(e){
       if (!e || !e.persisted || !on || !sheet) return;     /* 뒤로 돌아온 쪽(bfcache)에 시트가 열린 채다 — 닫고 칸을 비운다 */
-      close('leave'); hist('load');
+      under = false; shut('leave'); hist('load');
     });
     if (vv()) vv().addEventListener('resize', refit);
     holdWire();
@@ -856,7 +1130,7 @@
     });
     if (W.wdSec && W.wdSec.on) W.wdSec.on(function(){ render(); });
     /* 탭에 남은 열림(판단 22) — 데스크톱만. 폰은 다음 쪽에서 다시 열지 않는다(판단 49). 조수 대화 쪽에서는 안 살린다(`restoreHere`) */
-    if (restoreHere(ssGet(KON), phone(), shell, secPage())) open('restore', {});
+    if (isHost() && restoreHere(ssGet(KON), phone(), shell, secPage())) open('restore', {});
   }
   if (D.body) boot(); else D.addEventListener('DOMContentLoaded', boot);
 })();

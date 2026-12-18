@@ -91,7 +91,7 @@ SITES = {
 
 @pytest.mark.parametrize("site", list(SITES))
 def test_reclose_matrix(conn, emitted, site):
-    """첫 닫기는 다섯 곳 모두 [(B, 제목)] 을 한 번 낸다. 이미 done 인 이슈를
+    """첫 닫기는 후속 등록 말고 모두 [(B, 제목)] 을 한 번 낸다. 이미 done 인 이슈를
     다시 닫으면 갈린다. handle_update 는 이전 상태를 본다(편집 폼은 제목만
     고쳐 저장해도 state=done 을 다시 제출한다). handle_followup 은 부모가 이미
     done 이면 전환 자체를 안 한다. 나머지 셋은 다시 모으고 notify 의 dedup
@@ -99,6 +99,10 @@ def test_reclose_matrix(conn, emitted, site):
     close, recollects, _code = SITES[site]
     a, b = _pair(conn)
     close(a)
+    if site == "handle_followup":          # 후속 등록이 곧 인계다 — B 는 새 후속을 기다리니 풀리지 않는다(이슈 #20539)
+        close(a)
+        assert emitted == [] and [r["id"] for r in tracker.deps_of(conn, b)] != [a]
+        return
     assert emitted == [([(b, "후행 B")], a)]
     close(a)
     assert emitted == [([(b, "후행 B")], a)] * (2 if recollects else 1)

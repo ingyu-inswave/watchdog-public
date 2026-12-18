@@ -203,6 +203,29 @@
     flush([k]);
   }
 
+  /* 테마 고른 날 기록(이슈 #20279 판단 11·42·75) — 테마를 머리 단추에서 보기 설정으로 옮긴 것이 맞았나를 30일 뒤 보려고, 사람이 테마를
+     고른 날을 `theme:<값>` 키로 `POST /keys/used`(키 사용 날 기록, `keyuse.py`)에 한 번 적는다. 사람이 고르는 길(보기 설정 판·대화 보기 설정
+     시트·설정 화면 「보기」 카드)만 부른다 — 시작·되살림·다른 창에서 온 값은 `setTheme` 길이라 적지 않는다. 같은 날 같은 키는 한 번만
+     보낸다(`keys.js` 의 `used()` 와 같은 저장소 표 `wd.keyuse`). 주소는 `WD_BASE` 접두 + `/keys/used` 이고, 저장 주소(`data-view-save`)는 있는지만 본다.
+     보내기가 실패해도 보기 값은 그대로다 */
+  function usedTheme(v){
+    if (!okTheme(v)) return;
+    try {
+      var save = attr('data-view-save'), tk = token();
+      if (!save || !tk || typeof fetch !== 'function') return;
+      var t = new Date(), z = function(n){ return (n < 10 ? '0' : '') + n; };
+      var day = t.getFullYear() + '-' + z(t.getMonth() + 1) + '-' + z(t.getDate()), key = 'theme:' + v, m = null;
+      try { m = JSON.parse(localStorage.getItem('wd.keyuse') || 'null'); } catch (e) { m = null; }
+      if (!m || m.d !== day || !m.k) m = {d: day, k: {}};
+      if (m.k[key]) return;
+      var r = fetch((window.WD_BASE || '') + '/keys/used',
+                    {method: 'POST', credentials: 'same-origin', keepalive: true, body: new URLSearchParams({token: tk, key: key})});
+      if (r && r.catch) r.catch(function(){ /* 실패는 조용히 */ });
+      m.k[key] = 1;
+      try { localStorage.setItem('wd.keyuse', JSON.stringify(m)); } catch (e) { /* 저장소를 못 쓴다 */ }
+    } catch (e) { /* 기록은 가벼운 일 — 보기 값에는 닿지 않는다 */ }
+  }
+
   /* 판(작업 4)이 아래에서 이 물건에 여닫기(`openPanel`·`closePanel`)와 꼬리 글(`sum`)을 더한다 */
   var api = {
     THEMES: THEMES, STEPS: STEPS, DEF: DEF, BIG: BIG,
@@ -210,6 +233,9 @@
     uz: uz,
     get: get, on: on,
     setTheme: function(v){ put('theme', v); },
+    /* 사람이 테마를 고른다 — 값을 걸고 그날을 적는다(`usedTheme`). 대화 보기 설정 시트는 `talkTheme.set` 뒤에 `usedTheme` 만 부른다 */
+    pickTheme: function(v){ put('theme', v); usedTheme(v); },
+    usedTheme: usedTheme,
     setFz: function(px){ put(fzKey(), +px); },
     /* 키를 골라 건다(설정 화면 「보기」 카드, 작업 5) — `view.theme`·`view.fz_desk`·`view.fz_phone`. 뿌리에 걸리는 것은 테마와 지금 꼴의
        크기뿐이라 다른 꼴의 크기는 값만 바뀌고 남는다. 모르는 키·값은 버린다 */
@@ -429,7 +455,8 @@
   /* `data-view-open` 이 아닌 단추가 부르는 길(대화 면 머리 단추, 작업 6) — 다시 누름 닫기는 부르는 쪽이 `opener()` 로 가린다.
      연 단추 위 누름은 판 밖 누름으로 치지 않는다(아래 `onClick`) — 그 단추의 제 듣개가 닫을지 정한다 */
   api.openPanel = function(anchor, tail){ if (box()) close(true); open(anchor, tail); };
-  api.closePanel = function(){ close(); };
+  api.closePanel = function(stay){ close(stay === true); };     /* stay — 포커스를 옮기지 않는다(셸이 칸 안의 Esc·누름으로 닫을 때, 이슈 #20485) */
+  api.isPanel = function(){ return !!box(); };
   api.opener = function(){ return box() ? opener : null; };
   api.themeRows = themeRows;
 
@@ -455,7 +482,7 @@
       if (d) api.step(d); else api.setFz(DEF);
       return;
     }
-    if ((x = t.closest('[data-vtheme]'))) { api.setTheme(x.getAttribute('data-vtheme')); x.focus({preventScroll: true}); return; }
+    if ((x = t.closest('[data-vtheme]'))) { api.pickTheme(x.getAttribute('data-vtheme')); x.focus({preventScroll: true}); return; }
     if (t.closest('[data-vretry]')) { api.retry(); return; }
     if (t.closest('[data-vclose]')) { close(); return; }
     if (t.closest('[data-vback]')) {
@@ -481,7 +508,7 @@
       var list = Array.prototype.slice.call(p.querySelectorAll('[data-vtheme]')), i = list.indexOf(r), n = list.length;
       var j = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (/Down|Right/.test(e.key) ? 1 : -1) + n) % n;
       e.preventDefault(); e.stopPropagation();
-      api.setTheme(list[j].getAttribute('data-vtheme'));
+      api.pickTheme(list[j].getAttribute('data-vtheme'));
       list[j].focus({preventScroll: true});
       return;
     }

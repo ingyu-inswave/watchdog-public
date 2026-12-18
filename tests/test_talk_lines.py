@@ -21,6 +21,21 @@ def test_session_lines_flatten_turns_with_times_and_no_fold():
     assert not any("sc-older" in ln.html for ln in lines)
 
 
+def test_say_lines_carry_context_and_the_same_text_in_a_later_window():
+    """5-4 — 대화 면의 세션 글 줄은 컨텍스트 사용량을 단다. 줄 글(지문 포함)은 읽는 창과 무관하다 — 앞 글을 창에 안 든 첫 줄만
+    「앞 글보다」가 빠지고, 그 뒤 줄은 창을 늦춰 다시 읽어도(새 줄 덧붙이기·앞 글 더 읽기) 글자 그대로 같다."""
+    def u(cr):
+        return {"input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": cr}
+    rows = [td.turn_user("q", "p0", ts=td.T(0)),
+            td.answer("a0", ts=td.T(1), usage=u(10_000)), td.answer("a1", ts=td.T(2), usage=u(11_000)),
+            td.answer("a2", ts=td.T(3), usage=u(12_000)), td.turn_end(ts=td.T(4))]
+    full = {ln.key: ln.html for ln in sessionchat.session_lines(rows, _ctx(card=True)) if ln.kind == "say"}
+    late = {ln.key: ln.html for ln in sessionchat.session_lines(rows[2:], _ctx(card=True)) if ln.kind == "say"}
+    assert [h.count('data-cd="+1K"') for h in full.values()] == [0, 1, 1]
+    assert 'data-ctx="11K"' in list(full.values())[0]
+    assert list(late.values())[1] == list(full.values())[2] and 'data-cd' not in list(late.values())[0]
+
+
 def test_who_overrides_and_human_class():
     say = sessionchat._say_html({"text": "답", "ts": td.T(1), "uuid": "u1"}, "u1", who="세션 · 2회차")
     assert '<span class="who">세션 · 2회차</span>' in say

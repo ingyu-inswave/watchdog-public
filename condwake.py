@@ -83,6 +83,28 @@ def attach(cond: str, targets) -> str:
     return f"{base} {mark}" if mark and base else (mark or base)
 
 
+_ITEM_RE = re.compile(r"#\s*(\d+)(?:\s*판\s*(\d+))?|큐\s*(\d+)")
+
+
+def parse_items(text: str) -> list[Target] | None:
+    """창의 조건 칸 글 → 대상 목록(이슈 #20485 3-2 판단 15). 쉼표·「·」·띄어쓰기로 잇는다. 빈 글은 [], 항목 밖 글이 남으면 None."""
+    out = []
+
+    def take(m):
+        out.append(Target("merge", int(m.group(3))) if m.group(3) else Target("issue", int(m.group(1)), int(m.group(2) or 0)))
+        return " "
+    rest = _ITEM_RE.sub(take, text or "")
+    if re.sub(r"[\s,·]+", "", rest):
+        return None
+    return list(dict.fromkeys(out))
+
+
+def mark_body(cond: str) -> str:
+    """조건 글 끝 표지 안 글(문법 밖이어도 그대로), 없으면 ""."""
+    m = _MARK_RE.search(cond or "")
+    return m.group(1).strip() if m else ""
+
+
 def describe(t: Target) -> str:
     if t.kind == "merge":
         return f"큐 {t.n} 머지"
@@ -113,6 +135,19 @@ def state(conn, t: Target) -> str:
     if pan is None:
         return MISSING
     return MET if pan.state in _PAN_DONE else PENDING
+
+
+def waiting_text(conn, cond: str) -> str:
+    """조건 글의 깨울 대상 가운데 아직 안 온 것 → 「#20485 판 3 착지 기다림」·「#7 닫힘 외 2 기다림」(이슈 #20537). 실패로 끝난 머지 요청은 깨우지
+    않으므로 먼저 「큐 9 머지 실패」라고 한다. 표지가 없거나 남은 대상이 없으면 "" — 부르는 쪽이 조건 글로 말한다."""
+    got = [(state(conn, t), t) for t in parse(cond)]
+    failed = next((t for s, t in got if s == FAILED), None)
+    if failed is not None:
+        return f"{describe(failed)} 실패"
+    left = [t for s, t in got if s == PENDING]
+    if not left:
+        return ""
+    return describe(left[0]) + (f" 외 {len(left) - 1}" if len(left) > 1 else "") + " 기다림"
 
 
 def hint(cond: str) -> str:

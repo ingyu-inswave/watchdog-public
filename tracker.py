@@ -25,6 +25,7 @@ import traceback
 
 # 머지 큐가 다루는 저장소 레지스트리(이슈 #170). 이 모듈이 화면·프로세스를 안
 # 타는 원칙은 그대로다 — config 는 상수만 든 모듈이라 의존이 한 방향이다.
+import askcopy  # 팀원 요청 사본 표 읽기(이슈 #20494 판 2) — 표준 라이브러리만 싣는다
 import claude_run
 import config
 import dbguard
@@ -118,6 +119,8 @@ WAIT_SLOT_TAG = "wait:slot"
 # 계정 여유 대기 표식(이슈 #20259) — 계정 여유 브레이크에 걸린 자동 회차가 여유를
 # 기다린다. `batch.resume_on_acct` 가 떼고 다시 띄우고, 완료 전이도 뗀다(아래 튜플).
 WAIT_ACCT_TAG = "wait:acct"
+# 계정 여유 대기 사건 — 이슈 행 예약 읽기(`reserve.room`)가 `issues` 를 못 싣는다(이슈 #20485 3-2). `issues.ACCT_WAIT_EV` 가 다시 내보낸다.
+ACCT_WAIT_EV = "acct_wait"
 # 판 밖 발사 표식(이슈 #768, `issue-new --now`) — 정의 자리가 tracker 인
 # 이유는 이 이름을 읽는 코드가 tracker 안에도 있어서다(`merge_register` 의
 # 태그 합집합이 병합 시 이 표식을 지운다, 접면 리뷰 F1b) — tracker 는
@@ -141,6 +144,10 @@ OUTSIDE_TAG = "판밖"
 # 물려받지 않는다(`issues._strip_wait`·`handle_followup`) — 물려받으면 조각이 또
 # 조정 이슈가 되어 발사가 조정자에게 새어 간다.
 COORD_TAG = "조정"
+# 자동 수리 이슈 표식(이슈 #20277) — 검사 잡·`mainfix`·수리 지시문이 빨강(CI·배치 게이트·main 시험·공개 발행·배포 되돌림)을 보고 스스로 연
+# 이슈에 붙는다. 이 꼬리표가 붙은 이슈는 이슈 목록 차례·수에서 빠지고 거르기 끝 층에만 선다(`flow.tab_key` 의 `"job"`). 세션이 연 이슈
+# (`asker == "auto"`, 이슈 #20259)와 다른 축이다 — 그쪽은 누가 바랐나, 이쪽은 기계의 수리 일이다.
+REPAIR_TAG = "auto:repair"
 # 허브 낱말(이슈 #20134 판 2) — 허브에서 생긴 이슈는 처음 쪽 이슈(`issue.from_id`)가 아니라 저마다 처음 이슈다.
 # 낱말은 `fieldstart.FIELD_TAG`·`secretary_ledger.TAG`·`secretary_ledger.TEMP_TAG`·`COORD_TAG` 와 같다 — tracker 는 앞의 둘을
 # import 하지 못하니(순환) 적어 두고 `tests/test_workspan_store.py` 가 같음을 잰다.
@@ -1241,7 +1248,7 @@ _MIGRATE_COLS = {
         ("assignee", "TEXT NOT NULL DEFAULT ''"),
         ("closed_login", "TEXT NOT NULL DEFAULT ''"),
         ("sync_seq", "INTEGER"),
-        # 장부 없는 예약(이슈 #20018) — 그날 08:00 에 관제소가 띄운다. resv_at='YYYY-MM-DD'('' = 없음) · resv_cond=뜨면 먼저 잴 것
+        # 장부 없는 예약(이슈 #20018) — 그때 관제소가 띄운다. resv_at=`YYYY-MM-DD`(옛 값, 08:00) 또는 `YYYY-MM-DDTHH:MM`('' = 없음, 이슈 #20485 3-2) · resv_cond=뜨면 먼저 잴 것
         # (비어도 된다) · resv_woke=깨웠는데 안 뜬 까닭(`blocked: …`·`backstop`, '' = 아직 안 깨웠다). 판 장부로 말할 수 있는 예약은
         # 장부에 있고 둘이 함께 있으면 장부가 이긴다(`reserve`). 쓰는 함수는 `resv_set`·`resv_clear`·`resv_woke` 셋뿐이다 — `_EDITABLE`
         # 에 넣으면 날짜 꼴 검사가 우회된다. 이 PC 의 칸이라 팀 서버와 주고받지 않는다(`teamschema.SHARED_ISSUE_FIELDS` 에 없다).
@@ -1268,6 +1275,9 @@ _MIGRATE_COLS = {
         ("src_user", "INTEGER"),
         # 짝 기록(이슈 #20161 판 2) — 이 줄을 남기게 한 사람 글의 번호(이슈의 `src_mid` 와 같은 뜻, 없으면 빈 값).
         ("src_mid", "TEXT NOT NULL DEFAULT ''"),
+        # 팀 서버가 아는 쓴 사람의 로그인(이슈 #20519) — 서버 행(`by`)으로만 채운다(`teamapply.apply_log_row`). 개인 이슈 줄과
+        # 아직 서버에 안 간 내 줄은 빈 값이고, 발사문은 빈 값을 남의 줄로 치지 않는다(`askcopy.other_writer`).
+        ("by_login", "TEXT NOT NULL DEFAULT ''"),
     ),
     # 보낸 글의 전달 상태(이슈 #2112) — CREATE TABLE 끝과 같은 차례. 옛 행은 기본값 sent 로 남는다.
     "issue_session_chat": (
@@ -1630,6 +1640,7 @@ def _migrate(conn):
     # 여기서 더한다. 안 더하면 동기화 바퀴의 `teampromote.auto_pending` 이 `no such column` 으로 매번 죽어 받기까지 건너뛴다.
     teamschema.ensure_confirmed(conn)
     teamschema.ensure_tjob(conn)        # 팀 작업 사본 표(이슈 #20223 판 3) — 같은 까닭
+    teamschema.ensure_ask(conn)         # 팀원 요청 사본 표(이슈 #20494 판 2) — 같은 까닭
 
 
 # 정렬: 완료는 뒤로 → 손으로 정한 순번(rank, 없으면 뒤로) → 높은 우선순위 →
@@ -1904,26 +1915,30 @@ MARK_SEND_SRC = ("web", "화면 마킹 보내기")
 # 팀 포털에서 가져온 마크를 담당자 콘솔이 이슈로 지은 요청의 출처 머리 — 뒤에 찍은 사람이 붙는다(`("web", PORTAL_MARK_HEAD + <찍은 사람>)`).
 PORTAL_MARK_HEAD = "팀 포털 마킹 요청 · "
 _SENT_SRCS = (SCREEN_SEND_SRC, MARK_SEND_SRC)
-# 「팀원 요청」(이슈 #20494)이 만든 이슈의 출처 — 팀 서버가 만든 요청이다. 물은 사람이 누구든 사람이 답하는 글이라
-# 이슈 정리자가 집지 않는다(`by_hand_clause`). `_SENT_SRCS`·`flow.received` 는 관제소 화면 판(판 2)이 다룬다.
+# 「팀원 요청」(이슈 #20494)이 만든 이슈의 출처 — 팀 서버가 요청 이슈를 지을 때 싣는 글이다(서버 쪽 `server/asks.py` 가 쓴다). 콘솔은 이 글로
+# 요청을 알아보지 않는다 — 출처 글만 흉내 낸 보통 팀 이슈가 요청 행세를 하기 때문이다(M-4). 알아보는 것은 사본 표 `team_ask` 의 행이다(`is_ask`).
 ASK_SRC = ("web", "팀원 요청")
 
 
-def is_ask(row):
-    """이 이슈는 팀원 요청인가(`ASK_SRC`) — dict 이든 `sqlite3.Row` 든. 서버가 일반 쓰기를 409 `use_ask` 로 막는 이슈라, 사람 손
-    없이 도는 쓰기(발사 차단·조용시간 깨우기·묵은 이슈 정리)는 이것을 건너뛴다. SQL 판은 `ask_clause`."""
-    return (_col(row, "src_kind"), _col(row, "src_detail")) == ASK_SRC
+def is_ask(conn, iid):
+    """이 이슈는 팀원 요청인가 — 사본 표 `team_ask` 에 행이 있나(`askcopy`). 서버가 일반 쓰기를 409 `use_ask` 로 막는 이슈라, 사람 손
+    없이 도는 쓰기(발사 차단·조용시간 깨우기·묵은 이슈 정리)는 이것을 건너뛴다. 표가 없는 DB(합류 안 함·옛 사본)는 거짓. SQL 판은 `ask_clause`."""
+    return askcopy.has_table(conn) and conn.execute(
+        "SELECT 1 FROM team_ask WHERE issue_id=?", (int(iid),)).fetchone() is not None
 
 
-def asked_by_me(conn, row):
-    """팀원 요청(`is_ask`)이고 만든 사람이 나(`team.login`)인가 — 내가 물은 요청. 합류 안 한 DB 는 거짓."""
-    me = console_login(conn)
-    return bool(me) and is_ask(row) and _col(row, "created_login").lower() == me.lower()
+def asked_by_me(conn, iid):
+    """팀원 요청(`is_ask`)이고 물은 사람(`team_ask.from_login`)이 나(`team.login`)인가 — 내가 물은 요청. 합류 안 한 DB 는 거짓."""
+    me = askcopy.me(conn)
+    got = askcopy.row(conn, iid) if me else None
+    return got is not None and got["from_login"].lower() == me.lower()
 
 
-def ask_clause(alias):
-    """`alias` 행의 출처가 팀원 요청인 SQL 조건 — `is_ask` 의 SQL 판. 값은 이 모듈의 상수다."""
-    return f"({alias}.src_kind='{ASK_SRC[0]}' AND {alias}.src_detail='{ASK_SRC[1]}')"
+def ask_clause(conn, alias):
+    """`alias` 행이 팀원 요청인 SQL 조건 — `is_ask` 의 SQL 판. 표가 없는 DB 는 `"0"`(어느 이슈도 요청이 아니다)."""
+    if not askcopy.has_table(conn):
+        return "0"
+    return f"EXISTS (SELECT 1 FROM team_ask ak WHERE ak.issue_id={alias}.id)"
 
 
 def _col(row, key):
@@ -1962,11 +1977,14 @@ def received_clause(conn, col):
     내가 보낸 것은 받은 것이 아니다(등록한 사람이 비었거나 나다). 상태는 부르는 쪽이 본다. 저절로 이슈를 고르는 일은 이것이 아니라
     `by_hand_clause` 를 뺀다. `col`(이슈 번호 열)은 부르는 쪽 코드의 상수다."""
     head = PORTAL_MARK_HEAD
-    return (f"(EXISTS (SELECT 1 FROM issue_task rq WHERE rq.id={col} AND ("
-            f"({_sent_src_sql('rq')} AND rq.created_login<>''"
-            " AND rq.created_login<>(SELECT value FROM setting WHERE key='team.login') COLLATE NOCASE)"
-            f" OR (rq.src_kind='web' AND substr(rq.src_detail, 1, {len(head)})='{head}')))"
-            f" AND NOT EXISTS (SELECT 1 FROM issue_session rs WHERE rs.issue_id={col}) AND {mine_clause(conn, col)})")
+    got = (f"EXISTS (SELECT 1 FROM issue_task rq WHERE rq.id={col} AND ("
+           f"({_sent_src_sql('rq')} AND rq.created_login<>''"
+           " AND rq.created_login<>(SELECT value FROM setting WHERE key='team.login') COLLATE NOCASE)"
+           f" OR (rq.src_kind='web' AND substr(rq.src_detail, 1, {len(head)})='{head}')))")
+    if askcopy.has_table(conn):      # 팀원 요청 — 받는 사람이 나이고 아직 답을 기다리는 것(사본 표 `team_ask`, 출처 글이 아니다)
+        got += (f" OR EXISTS (SELECT 1 FROM team_ask ra WHERE ra.issue_id={col} AND ra.state='waiting' AND ra.to_login<>''"
+                " AND ra.to_login=(SELECT value FROM setting WHERE key='team.login') COLLATE NOCASE)")
+    return f"(({got}) AND NOT EXISTS (SELECT 1 FROM issue_session rs WHERE rs.issue_id={col}) AND {mine_clause(conn, col)})"
 
 
 def by_hand_clause(conn, col):
@@ -1975,7 +1993,8 @@ def by_hand_clause(conn, col):
     「클로드」가 함께 올라가 담당자의 콘솔이 띄운다. 사람이 안 눌러도 이슈를 고르는 일(정리자·분류 제안·판 깨우기)이 이것을 빼고, 사람이
     띄우거나 처리 주체를 정하는 길은 보지 않는다. 「팀원 요청」(`ASK_SRC`)은 만든 사람이 나여도 뺀다 — 답이 돌아온 요청을 정리자가 집지 않게."""
     got = received_clause(conn, col)
-    got = f"({got} OR EXISTS (SELECT 1 FROM issue_task aq WHERE aq.id={col} AND {ask_clause('aq')}))"      # 팀원 요청은 누가 만들었든 뺀다
+    if askcopy.has_table(conn):      # 팀원 요청은 누가 만들었든 뺀다 — 사본 표 `team_ask` 의 행으로 안다(출처 글이 아니다)
+        got = f"({got} OR EXISTS (SELECT 1 FROM team_ask aq WHERE aq.issue_id={col}))"
     if _teamsync(conn) is None:              # 합류하지 않은 DB 에는 `team_pending` 표가 없다
         return got
     return (f"({got} OR (EXISTS (SELECT 1 FROM issue_task sq JOIN team_pending sp ON sp.issue_id=sq.id WHERE sq.id={col}"
@@ -2506,6 +2525,13 @@ def mine_clause(conn, col):
     `"1"` 이고 `teamsync` 를 싣지 않는다."""
     ts = _teamsync(conn)
     return "1" if ts is None else ts.mine_clause(conn, col)
+
+
+def team_auto_here(conn, iid):
+    """이 PC 의 자동 길이 이슈 `iid` 를 골라도 되나(이슈 #20524, `teamsync.auto_here`) — 합류 안 했으면 참이고 `teamsync` 를
+    싣지 않는다."""
+    ts = _teamsync(conn)
+    return ts is None or ts.auto_here(conn, iid)
 
 
 def unassigned_clause(conn, col):
@@ -3405,10 +3431,11 @@ def repeat_mark_draft(conn, iid, due, at, *, commit=True):
 _FILTER_NUM = re.compile(r"#?(\d+)")
 
 
-def filter_match(q, title, ids=(), first=None):
+def filter_match(q, title, ids=(), first=None, said=()):
     """이슈 거르기 칸의 판정(이슈 #2344 판단 5·39) — 띄어 쓴 낱말이 **모두** 맞아야 한다. 낱말 하나는 제목에 들었거나
     (대소문자 무시), 번호꼴(`12`·`#12`)이면 `ids` 가운데 하나가 그 숫자로 시작해도 맞는다. `first` 는 행 이슈가 든 일의 처음 이슈
-    번호다(이슈 #20134 판단 46) — 번호꼴 낱말이 그 번호와 **같을** 때만(앞자리 아님) 그 일의 이슈가 모두 걸린다. 본문은 보지
+    번호다(이슈 #20134 판단 46) — 번호꼴 낱말이 그 번호와 **같을** 때만(앞자리 아님) 그 일의 이슈가 모두 걸린다. `said` 는 이 행에서 내 글로 맞은 낱말
+    모음(`widefind.Said.words_for`) — 번호꼴이 아닌 낱말이 거기 들었으면 제목에 없어도 맞는다(이슈 #20525). 본문은 보지
     않는다 — 본문은 관제소 검색 창(#1409) 몫이다. 빈 글은 모두 맞는다. `list_issues(q=…)` 의 SQL(`_filter_sql`)이 같은 규칙이다."""
     t = (title or "").casefold()
     for w in (q or "").split():
@@ -3416,6 +3443,8 @@ def filter_match(q, title, ids=(), first=None):
         if m and any(str(i).startswith(m.group(1)) for i in ids if i is not None):
             continue
         if m and first is not None and str(first) == m.group(1):
+            continue
+        if not m and w in said:
             continue
         if w.casefold() not in t:
             return False
@@ -3437,10 +3466,11 @@ def _first_num(m):
     return int(g) if str(int(g)) == g else None
 
 
-def _filter_sql(q, conn=None, works=None):
+def _filter_sql(q, conn=None, works=None, said=None):
     """`filter_match` 의 SQL 꼴 — (`AND …` 조각, 인자). 낱말 속 `%`·`_` 는 글자 그대로 찾는다(ESCAPE). `conn` 을 주면 번호꼴 낱말이
     이슈 둘 이상인 일의 처음 이슈 번호일 때 그 일의 구성원도 맞는다(이슈 #20134 판단 46, `filter_match` 의 `first`) — 번호꼴 낱말이
-    없으면 일 색인을 읽지 않는다. `works` 는 요청이 이미 지은 일 색인(`workspan.index` 값) — 주면 다시 짓지 않는다(한 요청에 한 번)."""
+    없으면 일 색인을 읽지 않는다. `works` 는 요청이 이미 지은 일 색인(`workspan.index` 값) — 주면 다시 짓지 않는다(한 요청에 한 번).
+    `said` 는 `{낱말: 번호 모음}`(`widefind.Said.words`) — 번호꼴이 아닌 낱말에 번호가 있으면 제목에 없어도 그 번호의 행이 맞는다(이슈 #20525)."""
     sql, args = "", []
     ws = (q or "").split()
     firsts = {}
@@ -3461,14 +3491,16 @@ def _filter_sql(q, conn=None, works=None):
                 f" OR id IN ({','.join(str(int(i)) for i in mem)})" if mem else "") + ")"
             args += [like, m.group(1) + "%"]
         else:
-            sql += " AND title LIKE ? ESCAPE '\\'"
+            sid = (said or {}).get(w)
+            sql += " AND (title LIKE ? ESCAPE '\\'" + (
+                f" OR id IN ({','.join(str(int(i)) for i in sorted(sid))})" if sid else "") + ")"
             args.append(like)
     return sql, args
 
 
 def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
                 project=None, owner=None, limit=200, archived=None, owner_user=None, req_only=False,
-                team=None, ids=None, works=None):
+                team=None, ids=None, works=None, said=None):
     """이슈 목록. `owner_user` 는 「내 것」 거르기의 사람이다(팀 콘솔 P3, 이슈 #1157) — `owner="me"` 일 때만
     걸리고 그 사람의 담당만 남긴다. None(개인 모드·사람 없는 호출)이면 지금처럼 `owner` 만 본다.
     `archived` 는 보관 칸(이슈 #712)을 가르는 축이다 —
@@ -3509,6 +3541,8 @@ def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
         sql += team_filter_sql(conn, team)
     if owner == "none":
         sql += " AND owner=''"
+        if tag != REPAIR_TAG and not q:     # 자동 수리 이슈(이슈 #20277)는 사람이 담당을 정할 일이 아니다 — 찾거나 그 태그로 거르면 나온다
+            sql += f" AND (','||tags||',') NOT LIKE '%,{REPAIR_TAG},%'"
     elif owner in ("me", "claude"):
         sql += " AND owner=?"
         args.append(owner)
@@ -3527,9 +3561,9 @@ def list_issues(conn, *, state=None, tag=None, q=None, kind=None,
         sql += " AND (','||tags||',') LIKE ?"
         args.append(f"%,{tag},%")
     if q:
-        # 거르기 칸(이슈 #2344 판단 5, r1 점검 문항 15) — 번호 앞자리와 제목 낱말만 본다. 본문은 검색 창 몫이라 걷었다
+        # 거르기 칸(이슈 #2344 판단 5, r1 점검 문항 15) — 번호 앞자리와 제목 낱말, 또 그 낱말이 든 내 글이 간 이슈(`said`, `widefind.load_said`)를 본다. 본문은 검색 창 몫이라 걷었다
         # (옛 `q` 는 제목·본문·번호 일치였다). 규칙은 `filter_match` 와 같다.
-        fsql, fargs = _filter_sql(q, conn, works)
+        fsql, fargs = _filter_sql(q, conn, works, said)
         sql += fsql
         args += fargs
     sql += _ORDER + " LIMIT ?"
@@ -3609,10 +3643,10 @@ def _promoted_sql(conn):
 
 
 def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None, order="desc",
-              offset=0, limit=MADE_PAGE, today=None, resv=(), pend=(), works=None, ids=None):
+              offset=0, limit=MADE_PAGE, today=None, resv=(), pend=(), works=None, ids=None, said=None):
     """만든 순 일괄 조회 — `issue_task`(조각 뺀 이슈)를 번호 차례(기본 내림, `order="asc"` 오름)로 `limit` 건.
 
-    거르기: `q` 는 `_filter_sql`(번호 앞자리·제목 낱말, 본문 안 봄). `state` 는 `doing`·`hold`·`done`·`open`(대기 = `open` 이고
+    거르기: `q` 는 `_filter_sql`(번호 앞자리·제목 낱말·내 글 `said`, 본문 안 봄). `state` 는 `doing`·`hold`·`done`·`open`(대기 = `open` 이고
     보관 아님)이고 `archived` 가 참이면 보관(`open` 이고 `archived_until > 오늘`)만 — 둘 다 오면 보관이 이긴다. 둘 다 없으면 「전체」라
     보관까지 든다(만든 순은 「모든 이슈」다 — 상태별의 「전체」와 다르다, 문항 10). `report` 는 리포트 1건 이상. `frm`(`YYYY-MM-DD`)은
     그날과 그 앞(내림) 또는 그날과 그 뒤(오름)에 만든 이슈만 — 꼴이 아니면 무시한다.
@@ -3647,7 +3681,7 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     base = base + isql.replace(" id IN", " issue_task.id IN") + _promoted_sql(conn)   # 처리된 순은 `pl` 과 묶여 `id` 만으로는 모호하다
     bargs += iargs
     if q:
-        fsql, fargs = _filter_sql(q, conn, works)
+        fsql, fargs = _filter_sql(q, conn, works, said)
         base += fsql
         bargs += fargs
     if frm:
@@ -3706,14 +3740,14 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     return out
 
 
-def made_count(conn, q="", *, state=None, today=None, resv=(), pend=(), works=None, ids=None):
+def made_count(conn, q="", *, state=None, today=None, resv=(), pend=(), works=None, ids=None, said=None):
     """만든 순 「전체」에서 `q` 에 맞는 수 — `made_rows(q=q)["total"]` 와 같은 수를 COUNT 한 번으로(차례별 거르기 길잡이
     「끝난 이슈까지 만든 순에서 보기 — n건」, 이슈 #2344 판단 7·41). 행·날짜·칩 세 쿼리를 다 돌릴 까닭이 없다.
     `state="open"` 이면 만든 순 「대기」 칸의 수(`open` 이고 보관도 예약(`resv`)도 아님 — 같은 `resv` 를 준 `made_rows` 와 같다) — 차례별
     「대기 n건 모두 — 만든 순 「대기」」 줄의 n 이 누른 뒤 서는 쪽의 수와 같게(판단 40). `state="done"` 이면 만든 순 「끝남」 칸의 수
     (`made_rows(state="done", q=q)["total"]` 와 같다) — 상태별 「완료」 줄의 n 이 누르면 서는 쪽의 수와 같게. `state="pend"` 는
     「닫힘 · 일 아직」 칸의 수다 — 둘 다 같은 `pend` 를 준 `made_rows` 와 같다(이슈 #20270). `ids` 는 `made_rows` 와 같다."""
-    fsql, fargs = _filter_sql(q, conn, works)
+    fsql, fargs = _filter_sql(q, conn, works, said)
     isql, iargs = ids_sql(ids)
     sql, args = "SELECT COUNT(*) FROM issue_task WHERE 1=1" + isql + fsql + _promoted_sql(conn), [*iargs, *fargs]
     if state == "open":
@@ -3878,7 +3912,9 @@ def launch_queue(conn, limit=2):
     #   ③ `by="event"` 남의 머지 재개 `batch._launch_waiter` — `batch.resume_on_merge`(착지 때)와 `batch.retry_missed_wakes`(못 전한
     #      깨우기를 머지 워커 tick 이 다시 민다, 이슈 #20031)가 부르고, 둘 다 `merge_waiters` 가 먼저 묻는다(미완 선행은
     #      그쪽이 머지된 이슈를 빼고 따로 센다).
-    #   ④ `by="answer"` 결정 재개 `batch.resume_on_decision` — 보관·보류는 사유를 로그에 남기려고 먼저 거른다.
+    #   ④ `by="answer"` 결정 재개 `batch.resume_on_decision` — 보관·보류는 사유를 로그에 남기려고 먼저 거른다. 발사 조각은
+    #      `batch._launch_round` 이고 팀원 요청 이어 가기 `batch.resume_on_ask`(이슈 #20494)도 같은 조각으로 띄운다 — 닫힘·보류·
+    #      보관·다시 챙길 날은 그쪽도 먼저 거른다.
     #   ⑤ `by="event"` 닫기의 다음 판 `issues.handle_close_api` — 먼저 묻고 안 쏜 까닭을 응답에 싣는다.
     #   ⑥ `by="own"` 합격선 안 이어달리기 `issues._continue_round`(`_handoff_continue`·`_handoff_wait_merge` 가 부른다)
     #   ⑦ `by="event"` 인계 후속 `issues.handle_handoff_api` — 방금 만든 열린 이슈다.
@@ -3932,6 +3968,8 @@ def launch_queue(conn, limit=2):
                               blockers.get(row["id"], []))
         if chip != "ready":
             continue
+        if not team_auto_here(conn, row["id"]):
+            continue           # 다른 PC 가 띄울 팀 이슈(이슈 #20524) — 거른 행이 `limit` 도 순번도 먹지 않는다
         out.append(row)
         if limit is not None and len(out) >= int(limit):
             break
@@ -4045,6 +4083,17 @@ def _is_day(s):
         return False
     try:
         return _dt.date.fromisoformat(s).isoformat() == s
+    except ValueError:
+        return False
+
+
+
+def _is_stamp(s):
+    """정규형 'YYYY-MM-DDTHH:MM' 만 참(이슈 #20485 3-2) — `_is_day` 와 같은 까닭으로 왕복 일치로 잰다."""
+    if not isinstance(s, str) or len(s) != 16 or s[10] != "T" or not _is_day(s[:10]):
+        return False
+    try:
+        return _dt.datetime.strptime(s[11:], "%H:%M").strftime("%H:%M") == s[11:]
     except ValueError:
         return False
 
@@ -4197,8 +4246,9 @@ def recheck_to_notify(conn, last, today):
 
 def resv_set(conn, iid, at, cond, *, commit=True):
     """장부 없는 예약을 적는다(이슈 #20018) — 세 칸을 한 번에 쓰고 `resv_woke` 는 비운다. 썼으면 True, 정규형 날짜가 아니거나 없는
-    이슈면 False. 걸어도 되는 이슈와 날짜인지는 부르는 쪽이 본다."""
-    if not _is_day(at):
+    이슈면 False. 걸어도 되는 이슈와 날짜인지는 부르는 쪽이 본다. 때는 날짜(옛 꼴)나 `YYYY-MM-DDTHH:MM` 둘 다 받는다 —
+    합치기·상태 되돌리기가 옛 값을 다시 쓴다(이슈 #20485 3-2)."""
+    if not (_is_day(at) or _is_stamp(at)):
         return False
     cur = conn.execute("UPDATE issue SET resv_at=?, resv_cond=?, resv_woke='', updated=? WHERE id=?",
                        (at, cond or "", _now(), int(iid)))
@@ -4971,7 +5021,7 @@ def last_answer_source(conn, iid):
 
 def upstream_guidance(conn, iid):
     """조상 사슬에서 후속 세션에 아직 유효한 로그만 추린 목록(#107 1항) —
-    각 항목은 {issue_id, at, text}, 가까운 조상 먼저·같은 이슈 안은 최신 먼저.
+    각 항목은 {issue_id, at, text, by_login}, 가까운 조상 먼저·같은 이슈 안은 최신 먼저.
 
     선별 대상은 **미응답 [결정 필요]와 처리방향**뿐이다 — 전부 실으면
     프롬프트가 밀린다(상한 재단은 호출자 몫). 부모는 대개 닫혀 있어 열린
@@ -4989,7 +5039,7 @@ def upstream_guidance(conn, iid):
         picked = {e["log_id"] for e in unanswered_decisions(conn, aid)}
         for e in logs(conn, aid):
             if e["id"] in picked or e["text"].strip().startswith("처리방향"):
-                out.append({"issue_id": aid, "at": e["at"], "text": e["text"]})
+                out.append({"issue_id": aid, "at": e["at"], "text": e["text"], "by_login": e["by_login"]})
     return out
 
 
@@ -5090,12 +5140,15 @@ def open_decision_counts(conn, *, pending_only=False):
     expired·dropped·carried 는 배지에 안 잡힌다 — 답할 게 없는 결정까지
     세면 배지가 사람을 빈 화면으로 보낸다.
 
+    팀원 요청 이슈는 「받은 사람이 나이고 `waiting`」일 때만 센다(`askcopy.not_to_answer`) — 물은 사람·볼 수만 있는 사람의 숫자에 남의 물음이 안 든다.
+
     `pending_only`(이슈 #1936): 밀어 둔 결정을 뺀다 — 작업 흐름 「답하기」 행이 열린 결정이 모두 밀어 둔 것인지 가린다
     (`flow.rows` 의 `pending`). 이슈 목록 알약·작업 흐름 셈은 기본값(밀어 둔 것도 센다)을 쓴다."""
     extra = " AND deferred_at IS NULL" if pending_only else ""
+    skip = askcopy.not_to_answer(conn)     # 남의 요청의 물음은 내가 답할 것이 아니다(이슈 #20494 판 2, M-3)
     return {r["issue_id"]: r["n"] for r in conn.execute(
         "SELECT issue_id, COUNT(*) n FROM issue_decision"
-        f" WHERE state='open'{extra} GROUP BY issue_id")}
+        f" WHERE state='open'{extra} GROUP BY issue_id") if r["issue_id"] not in skip}
 
 
 def defer_decision(conn, did, on, at=None):

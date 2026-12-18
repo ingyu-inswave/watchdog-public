@@ -8,7 +8,7 @@
 그 주소로 갈아타고, 셸은 위층 주소에 `desk=1` 을 늘 달아 새로 읽어도 돌아온다.
 
 켬끔은 DB 의 설정 하나다(`desk.window`, 이슈 #20433) — 셸과 부트는 두 값 모두 같은 조건으로 내고, 설정은 셸의 꼴만 가른다:
-`tabs` 는 탭 줄·상태 표시줄이 있는 셸, `single`(한 화면씩)은 보이는 칸 하나만 있는 셸(`render_shell(solo=True)`, 몸의 `data-desk-solo`)이다.
+`tabs` 는 탭 줄이 있는 셸, `single`(한 화면씩)은 보이는 칸 하나만 있는 셸(`render_shell(solo=True)`, 몸의 `data-desk-solo`)이다. 아래 상태 표시줄은 둘 다 선다(폭 768 미만의 칸 하나 셸만 감춘다, 이슈 #20485).
 """
 import json
 import re
@@ -207,7 +207,7 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
     `stamp` 는 그릴 때의 (기동 id, 변경 번호) — 안 주면 `changes.stamp()`. `keep` 은 도메인 길(사외 길)이다 — 로그인 풀림 감시와
     manifest 쿠키 싣기를 한다.
     `solo` 는 칸 하나 꼴(설정 「한 화면씩」)이다 — 안 주면 설정을 따른다(`ui.desk_window() == "single"`). 몸에 `data-desk-solo` 를 달고, 탭 줄은 감춘 채 세우며
-    칸 줄 끝 조수 단추와 상태 표시줄(뼈대·스크립트·CSS)은 그리지 않는다. 조수 창과 그 스크립트, 따로 창 부품은 그대로 싣는다.
+    칸 줄 끝 조수 단추는 그리지 않는다. 상태 표시줄(뼈대·스크립트·CSS)은 탭 꼴과 같게 그린다 — 폭 768 미만에서 감추는 것은 `desk.css` 다. 조수 창과 그 스크립트, 따로 창 부품은 그대로 싣는다.
     `solo=False` 의 글자는 탭 꼴 그대로다."""
     if solo is None:
         solo = ui.desk_window() == "single"
@@ -232,8 +232,8 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
                  f' data-fresh-seq="{int(f_seq)}" data-fresh-boot="{ui.esc(f_boot)}"'
                  # 따로 창 크기(이슈 #20297) — 탭 메뉴 「창으로 떼기」가 `web/popout.js` 로 여는 창의 크기
                  f' data-popout-size="{ui.esc(ui.popout_size())}"' + (" data-desk-keep" if keep else "") + (" data-desk-solo" if solo else ""))
-    bar_css = "" if solo else f'<link rel="stylesheet" href="{ui.addr(ui.STATUSBAR_CSS_URL)}">'
-    bar_js = "" if solo else f'<script src="{ui.addr(ui.STATUSBAR_JS_URL)}"></script>'
+    bar_css = f'<link rel="stylesheet" href="{ui.addr(ui.STATUSBAR_CSS_URL)}">'
+    bar_js = f'<script src="{ui.addr(ui.STATUSBAR_JS_URL)}"></script>'
     # 칸 하나 꼴은 지금 화면처럼 서랍·빠른 액션이 Esc 로 닫히고 접힌 레일에 이름이 뜬다 — 그 둘은 셸 문서의 것이라 칸의 스크립트가 못 한다
     rail_js = f'<script src="{ui.addr(ui.RAILKEYS_JS_URL)}"></script>' if solo else ""
     return (f'<!doctype html>{html_tag}<meta charset="utf-8">'
@@ -252,6 +252,8 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
             # 조수(이슈 #20111 판 3) — 상태·누름 공용 스크립트. 셸 문서에서는 누름이 조수 창을 여닫고, 칸 문서의 누름은 셸(`wdDesk.sec`)로 넘어온다
             f'<script src="{ui.addr(ui.SECRETARY_JS_URL)}"></script>'
             # 조수 창(이슈 #20243 작업 7) — 공용 스크립트 뒤. 창 뼈대(`#secwin`)는 아래 격자 여섯째 열에 감춘 채 선다
+            # 새 이슈 창 속 자산 주소(이슈 #20485 판 2) — 창 틀이 처음 열 때 싣는다. 셸 문서는 번들을 안 실어 따로 적는다
+            f'<script>{ui.NEWISSUE_URL_PART}</script>'
             f'<script src="{ui.addr(ui.SECWIN_JS_URL)}"></script>'
             # 따로 창 공용 부품(이슈 #20297) — 창으로 떼기·다시 붙이기 답
             f'<script src="{ui.addr(ui.POPOUT_JS_URL)}" defer></script>'
@@ -262,21 +264,22 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
             f'<body class="desk"{body_attr}><div class="deskapp" id="desk-app">{ui.TOGGLES}{ui.fab_html()}{ui.drawer("")}'
             f'<label class="deskmenu" for="mtog" aria-label="메뉴" title="메뉴">{ui.icon("menu")}</label>'
             f'<div role="tablist" id="desk-strip" aria-label="칸"{" hidden" if solo else ""}></div>{"" if solo else sec_button()}'
-            f'{bars}<main id="desk-slots"></main><aside id="secwin" class="secwin" hidden></aside>{"" if solo else bar_html()}</div>'
+            f'{bars}<main id="desk-slots"></main><aside id="secwin" class="secwin" hidden></aside>{bar_html()}</div>'
             # 보기 값 저장소(이슈 #20317 작업 3) — 셸 문서의 뿌리도 다른 창(칸·따로 창)이 바꾼 값을 따른다. 몸 끝이라 토큰 자리가 다 선 뒤다
             f'<script src="{ui.addr(ui.VIEW_JS_URL)}"></script>{team_js}{rail_js}</body></html>')
 
 
 def sec_button():
     """칸 줄 끝 조수 단추(이슈 #20111 판 3 → 이슈 #20243 판단 14·20·54·56) — 조수 창을 여닫는다(열린 동안 `aria-pressed="true"`·채운 종은
-    `web/desk.js` `secDraw` 가 칠한다). 뼈대만 그린다: 종, 이름, 단축키 글쇠 둘(`g`·그 사람의 글자), 툴팁 「<이름> 창 — 단축키 g 다음 <글자>」.
+    `web/desk.js` `secDraw` 가 칠한다). 뼈대만 그린다: 종, 이름, 툴팁 「<이름> 창 — 단축키 g 다음 <글자>」. 단추 안에는 단축키 글쇠를 그리지 않는다(이슈 #20278 어긋남 1 — 키는 툴팁 글과 `?` 목록이 싣는다).
+    글자를 남기는 단추라 `data-keep-label="clash"`(뜻 사전 1-4 (다))다.
     낱말·볼 것 알약(`.pill`), 좁은 꼴의 점·수(`.sd`·`.sn`)는 감춘 채 서서 `secDraw` 가 칠한다. 값 없는 `data-sec` 는 공용 스크립트(`web/secretary.js`)가 조수 자리로 알아보는 표지다 —
     칠할 자리 이름을 달리 둬 그 스크립트는 이 단추를 칠하지 않는다. `data-token` 은 고르기 판의 맡기는 칸이 읽는다(셸 문서에는 폼이 없다)."""
     import secretary_ledger        # 함수 안 — 맨 위 import 줄은 이슈 #20088 판 3 이 고치는 자리다
     name = ui.esc(secretary_ledger.NAME)
     hk = ui.hotkeys().get(ui.SECRETARY_PATH, "") if ui.hotkeys_on() else ""
-    return (f'<button type="button" id="desk-sec" class="dsec" data-sec{ui._token_attr()} aria-pressed="false" aria-label="{name}"'
-            f' title="{ui.esc(ui.sec_tip(hk))}">{ui.icon("room_service")}<span class="lbl">{name}</span>'
-            '<i class="sd" aria-hidden="true" hidden></i><b class="sn" aria-hidden="true" hidden></b><span class="pill" hidden></span>'
-            f'{ui.sec_kbd(hk)}</button>')
+    # 툴팁은 공용 상자(`ui.tip` — 키보드 초점·길게 누르기에도 뜬다, 이슈 #20278 독립 확인). 줄 맨 위라 아래로 편다
+    return (f'<button type="button" id="desk-sec" class="dsec tipdown" data-sec data-keep-label="clash"{ui._token_attr()} aria-pressed="false" aria-label="{name}"'
+            f'{ui.tip(ui.sec_tip(hk))}>{ui.icon("room_service")}<span class="lbl">{name}</span>'
+            '<i class="sd" aria-hidden="true" hidden></i><b class="sn" aria-hidden="true" hidden></b><span class="pill" hidden></span></button>')
 

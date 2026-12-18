@@ -124,10 +124,15 @@ const b = await chromium.launch();
 const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
 await page.route('**/*', (route) => {
   const u = new URL(route.request().url());
+  if (u.pathname === '/issues/new' && u.searchParams.get('frag') === '1') return route.fulfill({ contentType: 'text/html', body: A.frag });
   if (u.pathname !== '/issues') return route.fulfill({ status: 404, body: '' });
-  return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset=utf-8>${A.block}` });
+  return route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset=utf-8><div class="niw"><div id="slot"></div></div>' });
 });
 await page.goto('http://t.test/issues');
+// 새 이슈는 창 속에서 쓴다(#20485 판 2) — 창 틀이 하듯 창 속 스크립트를 싣고 조각을 받아 붙인다
+await page.addScriptTag({ content: A.js });
+await page.evaluate(() => window.WdNewIssue.attach(document.getElementById('slot'), { q: '', base: '' }));
+await page.waitForSelector('#slot form.ni [data-ni-team]', { state: 'attached' });
 const state = () => page.evaluate(() => ({ hidden: document.querySelector('[data-ni-team]').hidden,
   head: document.querySelector('.rk-fold summary').textContent.replace(/\s+/g, ' ').trim() }));
 const out = { start: await state() };
@@ -145,7 +150,10 @@ def test_저장소를_바꾸면_팀_안내_줄이_따라_바뀐다(w, tmp_path):
     w.execute("UPDATE repo SET team=1 WHERE key='aa'")
     w.commit()
     team_fixture.joined(w)
-    (tmp_path / "p.json").write_text(json.dumps({"block": (ui.set_scope("bb", None), newissue.block("TOK", "/issues"))[1]}), encoding="utf-8")
+    ui.set_scope("bb", None)
+    code, frag = newissue.frag("TOK", {"back": ["/issues"]})
+    assert code == 200 and "data-ni-team" in frag
+    (tmp_path / "p.json").write_text(json.dumps({"frag": frag, "js": str(ui.NEWISSUE_JS)}), encoding="utf-8")
     js = tmp_path / "s.mjs"
     js.write_text(_JS.replace("__PW__", PW + "/index.mjs"), encoding="utf-8")
     p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=120,

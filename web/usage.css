@@ -227,3 +227,46 @@ a.us-row:hover,summary.us-row:hover{background:var(--surface-2)}
   .us-quad{grid-template-columns:minmax(0,1fr)}
 }
 @media (prefers-reduced-motion:reduce){.us summary>.msr,.us-none .us-i1 .msr{transition:none}}
+/* 처리량 띠(이슈 #20511 판 1, 판단 38 — 왼쪽 칸만). 막대 칠·빗금은 회색이다 — 파랑은 이 화면에서 주 세션 뜻 */
+.us .us-pc{padding:16px}
+.us-pc-h{display:flex;align-items:center;gap:8px;min-height:32px}
+.us-pc-i .msr{font-size:calc(20px * var(--uz, 1))}
+.us-pc-ok{color:var(--ok)} .us-pc-warn{color:var(--warn)} .us-pc-danger{color:var(--danger)} .us-pc-mute{color:var(--muted)}
+.us-pc-at{margin-left:auto;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+.us .us-pc-say{margin-top:4px}
+.us-pc-bar{position:relative;height:12px;margin:12px 0 4px;border:1px solid var(--control-border);border-radius:4px;background:var(--surface-2);overflow:hidden}
+.us-pc-now{position:absolute;left:0;top:0;bottom:0;background:var(--muted)}
+.us-pc-proj{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--muted) 0 2px,transparent 2px 6px)}
+.us-pc-proj.us-pc-over{background:repeating-linear-gradient(135deg,var(--warn) 0 2px,transparent 2px 6px)}
+.us-pc-ax{display:flex;justify-content:space-between;gap:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.us-pc-ax b{color:var(--text)}
+.us-pc-facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin-top:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.us-pc-facts>span{display:inline-flex;align-items:center;gap:4px}
+/* 처리량 띠 오른쪽 칸(이슈 #20511 판 2, 판단 6·8·10·32·37) — 1024px 이상 두 칸(오른쪽 360px), 그 밑은 쌓는다. 폰 꼴은 아래 폰 판정이 카드 + 판으로 바꾼다 */
+.us-pc-l{min-width:0}
+.us-pc-r{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+@media (min-width:1024px){.us .us-pc{display:grid;grid-template-columns:minmax(0,1fr) calc(360px * var(--uz, 1));column-gap:24px;align-items:start}
+  .us .us-pc-r{margin-top:0;padding-top:0;border-top:0}}
+.us-pc-lab{display:flex;align-items:center;gap:8px;width:100%;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.us-pc-k{margin-left:auto;font-weight:400}
+.us-pc-k kbd{font:inherit;padding:0 4px;border:1px solid var(--control-border);border-radius:4px}
+.us-pc-seg{display:flex;max-width:100%;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);overflow:hidden}
+.us-pc-seg button{min-height:var(--us-tap);padding:0 12px;border:0;border-right:1px solid var(--border);background:none;color:var(--text);font:inherit;
+  white-space:nowrap;cursor:pointer}
+.us-pc-seg button:last-child{border-right:0}
+.us-pc-seg button:hover{background:var(--surface-2)}
+.us-pc-seg button[aria-pressed=true]{background:var(--sel-bg);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.us-pc-seg button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.us-pc-cap{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.us-pc-cap b{color:var(--text)}
+.us-pc-pin{display:inline-flex;align-items:center;gap:4px;font-weight:600}
+.us .us-pc-tap,.us .us-pc-pk{display:none}
+/* 폰(판단 7·41 — 셸 시트와 같은 질의): 카드 = 판정·문장·막대·처리량 줄. 사실 줄·접이와 오른쪽 칸은 판으로 간다(판단 35, 계획 D17) */
+@media (max-width:1179px) and (pointer:coarse){.us .us-pc{display:block;padding:12px 16px;cursor:pointer}
+  .us-pc-at,.us .us-pc-say2,.us .us-pc-r,.us .us-pc-facts{display:none}
+  .us .us-pc-tap{display:flex;align-items:center;gap:8px;min-height:max(44px, calc(44px * var(--uz, 1)));margin:8px -16px -12px;padding:0 16px;
+    border-top:1px solid var(--border);color:var(--text);text-decoration:none}
+  .us-pc-tap .msr{font-size:calc(20px * var(--uz, 1))}
+  .us-pc-tv{flex:1;min-width:0}
+  .us-pc-chg{font-size:calc(12px * var(--uz, 1));color:var(--accent)}
+  .us .us-pc-pk:target{display:block;margin:12px -16px -12px;padding:0 16px 12px;border-top:1px solid var(--border)}}

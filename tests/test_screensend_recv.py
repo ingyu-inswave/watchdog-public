@@ -187,7 +187,7 @@ def test_a_console_without_a_team_has_none(conn):
 def told(desk):
     """담당이 넘어왔다는 지금 알림 그대로(`teamapply._apply_issue_change`)."""
     ctx = teamapply.Ctx(ranges={k: tuple(v) for k, v in team_fixture.RANGES.items()}, me="bob",
-                        after=[("notify", f"#{REQ} 이 나에게 넘어왔다(alice)", "팀 이슈 150", REQ)], seen=None)
+                        after=[("notify", f"#{REQ} 담당이 나에게 넘어왔다(alice)", "팀 이슈 150", REQ)], seen=None)
     teamapply.run_after(desk, ctx)
     assert desk.execute("SELECT COUNT(*) FROM notification WHERE issue_id=?", (REQ,)).fetchone()[0] == 1
     return desk
@@ -204,7 +204,7 @@ def test_the_notification_group_is_not_folded(told):
     text = " ".join(re.sub(r"<[^>]+>", " ", html).split())
     assert "#150 팀 이슈 150 받은 요청 · alice ·" in text and "알림 1건 · 안 읽음 1" in text
     # 알림 글은 지금 것 그대로 — 묶음 안 행은 `#N` 을 묶음 머리에 맡기고 「<갈래 머리 말> · <요지>」로 선다(이슈 #20425)
-    assert " · 이 나에게 넘어왔다(alice)" in text
+    assert " · 담당이 나에게 넘어왔다(alice)" in text
     assert f'href="/issues/{REQ}?back=/notifications"' in html
 
 
@@ -528,7 +528,7 @@ def test_from_the_members_window_to_the_keepers_screens(srv, member, tmp_path, m
     teamsync.set_setting(desk, "team.caught_up", "1")
     teampull.pull_once(desk)
     assert _at(desk, iid) == ("me", "받은 요청 · alice")
-    assert [r["title"] for r in notify.recent(desk)] == [f"#{iid} 이 나에게 넘어왔다(alice)"]
+    assert [r["title"] for r in notify.recent(desk)] == [f"#{iid} 담당이 나에게 넘어왔다(alice)"]
     html = _detail(iid)
     src = re.search(r'<img[^>]* src="([^"]+)"', html).group(1)
     assert "alice 님이 보낸 화면" in html and not os.path.exists(issue_file.path_for(iid, int(src.split("/")[4])))

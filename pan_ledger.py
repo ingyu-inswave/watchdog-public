@@ -13,6 +13,7 @@ from datetime import date as _date
 
 import config
 import gitlog
+import resvtime
 import tracker
 
 BEGIN = "<!-- 이정표:시작 -->"      # issues.MILESTONE_BEGIN 과 같은 값(시험이 잰다)
@@ -42,7 +43,7 @@ _SIZE_RE = re.compile(r"^\s*크기\s*:\s*(.*?)\s*$")
 # 펜스 — 0~3칸 들여쓴 ``` 또는 ~~~ 로 열고, 같은 글자로 열린 길이 이상이면 닫는다.
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
-_WAIT_RE = re.compile(r"^기다림\s+([0-9]{4}-[0-9]{2}-[0-9]{2})\s*[—–-]+\s*(.*)$")
+_WAIT_RE = re.compile(r"^기다림\s+([0-9]{4}-[0-9]{2}-[0-9]{2})(?:\s+([0-9]{2}:[0-9]{2}))?\s*[—–-]+\s*(.*)$")
 _DONE_RE = re.compile(r"^끝남\s+([0-9a-f]{7,40})$")
 _SKIP_RE = re.compile(r"^안\s*함\s+([0-9]+)\.([0-9]+)$")
 # 탭 밖 제어 문자(줄 가운데 \r 하나·NUL 등) — `format_status` 가 못 쓰는 값을 읽지도 않게 「?」로 접는다.
@@ -61,6 +62,12 @@ class Pan:
     sha: str = ""          # 끝남의 sha
     addr: str = ""         # 안 함의 "<이슈>.<순번>"
     raw: str = ""          # 상태 줄 값 원문
+    hm: str = ""           # 기다림의 시각 HH:MM — 빈 글은 시각 없는 줄(08:00, 이슈 #20485 3-2)
+
+    @property
+    def when(self) -> str:
+        """깨운 줄(`[판 깨움] 판 k <when>`)과 다시 기다리기 거절의 열쇠 — 시각 없는 줄은 날짜만."""
+        return resvtime.ledger_when(self.date, self.hm)
 
 
 def _fenced(lines):
@@ -143,21 +150,23 @@ def parse_ledger(body: str) -> list[Pan] | None:
 
 
 def parse_status(value: str) -> dict:
-    """상태 줄 값 → dict(state, date, cond, sha, addr). 못 읽으면 state "?"."""
+    """상태 줄 값 → dict(state, date, hm, cond, sha, addr). 못 읽으면 state "?"."""
     v = (value or "").strip()
-    out = {"state": "?", "date": "", "cond": "", "sha": "", "addr": ""}
+    out = {"state": "?", "date": "", "hm": "", "cond": "", "sha": "", "addr": ""}
     if _CTRL_RE.search(v):
         return out
     if v == "진행":
         out["state"] = "진행"
     elif m := _WAIT_RE.match(v):
-        cond = m.group(2).strip()
+        hm, cond = m.group(2) or "", m.group(3).strip()
         try:
             _date.fromisoformat(m.group(1))
         except ValueError:
             return out
+        if hm and resvtime.parse_hm(hm) != hm:
+            return out
         if cond:
-            out.update(state="기다림", date=m.group(1), cond=cond)
+            out.update(state="기다림", date=m.group(1), hm=hm, cond=cond)
     elif m := _DONE_RE.match(v):
         out.update(state="끝남", sha=m.group(1))
     elif m := _SKIP_RE.match(v):
@@ -165,12 +174,12 @@ def parse_status(value: str) -> dict:
     return out
 
 
-def format_status(state: str, *, date="", cond="", sha="", addr="") -> str:
+def format_status(state: str, *, date="", cond="", sha="", addr="", hm="") -> str:
     """상태 줄의 값 부분(예 "끝남 52811040e8"). 다시 읽어 같은 상태가 안 나오면 ValueError."""
     if state == "진행":
         v = "진행"
     elif state == "기다림":
-        v = f"기다림 {date} — {cond}"
+        v = f"기다림 {resvtime.ledger_when(date, hm)} — {cond}"
     elif state == "끝남":
         v = f"끝남 {sha}"
     elif state == "안 함":
@@ -251,9 +260,10 @@ def current(pans: list[Pan]) -> Pan | None:
             or next((p for p in pans if p.state == ""), None))
 
 
-def wait_due(pans: list[Pan], today: str) -> list[Pan]:
-    """기다림이고 날짜가 today(YYYY-MM-DD) 이하인 판."""
-    return [p for p in pans if p.state == "기다림" and p.date <= today]
+def wait_due(pans: list[Pan], now: str) -> list[Pan]:
+    """때가 된 기다림 판 — `now` 는 `tracker._now()` 꼴. 날짜만 받으면(옛 부름) 그날 안의 것 모두."""
+    cut = now[:16] if len(now) >= 16 else f"{now[:10]}T23:59"
+    return [p for p in pans if p.state == "기다림" and resvtime.stamp(p.date, p.hm) <= cut]
 
 
 def describe(p: Pan) -> str:
@@ -261,7 +271,7 @@ def describe(p: Pan) -> str:
         return "손대지 않음"
     if p.state == "?":
         return f"못 읽는 상태 줄: {p.raw}"
-    return format_status(p.state, date=p.date, cond=p.cond, sha=p.sha, addr=p.addr)
+    return format_status(p.state, date=p.date, cond=p.cond, sha=p.sha, addr=p.addr, hm=p.hm)
 
 
 def prompt_block(body: str, iid: int) -> str:
@@ -286,8 +296,8 @@ def prompt_block(body: str, iid: int) -> str:
         "착지하면 관제소가 그 판에 끝남을 적는다. 설계서·계획서·중간 저장 머지엔 `--pan` 을 달지 않는다.",
         f"- 판 머지를 올렸으면 `{{wd_bin}}/issue-followup {iid} \"<다음 회차 제목>\" --body-file <인계문> --wait-merge` "
         "로 넘기고 멈춘다 — 같은 이슈에 이어지고 착지하면 관제소가 다음 회차를 띄운다.",
-        f"- 세션이 기다릴 수 없는 조건이 남았으면 `{{wd_bin}}/issue-followup {iid} \"<제목>\" --wait-until <날짜> "
-        "--cond \"<조건>\" --pan <판>` 으로 넘긴다 — 그날 관제소가 같은 이슈를 다시 띄운다. 날짜로 말할 수 없는 "
+        f"- 세션이 기다릴 수 없는 조건이 남았으면 `{{wd_bin}}/issue-followup {iid} \"<제목>\" --wait-until <날짜[THH:MM]> "
+        "--cond \"<조건>\" --pan <판>` 으로 넘긴다 — 그때 관제소가 같은 이슈를 다시 띄운다. 계정 여유가 돌아올 때까지면 `--wait-room` 이다. 날짜로 말할 수 없는 "
         "조건이면 다시 잴 날짜(기본 28일 뒤)를 단다. " + WAIT_GUIDE + ".",
         f"- 모든 판이 끝남·안 함이면 결과 리포트를 쓰고 `{{wd_bin}}/issue-close {iid} --end 완료 …` 로 닫는다.",
         "- 판을 새 이슈로 나누지 않는다. 일하다 찾은 다른 일은 아래 「판 밖 발견」대로 따로 등록·발사할 수 있다.",
@@ -301,7 +311,7 @@ def prompt_block(body: str, iid: int) -> str:
 # ── conn 층 — 근거 대조와 상태 바꾸기(Task 2) ─────────────────────────────
 
 HUMAN_BY = ("user", "user-via-session")      # 사람이 한 답의 `answered_by`(requirement.PERSON_ANSWERED_BY 와 같다)
-GRAMMAR = ("진행 | 기다림 YYYY-MM-DD — 조건 | 끝남 <sha> | 안 함 <이슈>.<순번> | 없음"
+GRAMMAR = ("진행 | 기다림 YYYY-MM-DD[ HH:MM] — 조건 | 끝남 <sha> | 안 함 <이슈>.<순번> | 없음"
            " — 끝남의 sha 는 이 이슈의 착지 머지 sha, 또는 그 머지에 실려 처음 들어간 설계서·계획서 판의 커밋 sha,"
            f" 또는 {SPLIT_TAG} 결정으로 나눈 이슈의 착지 머지 sha")
 NONE_VALUE = "없음"
@@ -531,11 +541,17 @@ def apply(conn, iid: int, k: int, value: str, *, commit: bool = True) -> tuple[i
             if other is not None:
                 return 409, f"판 {other.k} 가 진행이다 — 그 판의 상태를 먼저 바꿔라"
         elif st["state"] == "기다림":
-            today = tracker.today_str()
-            if st["date"] < today:
-                return 409, f"기다림 날짜 {st['date']} 가 오늘({today})보다 앞이다"
-            if v != target.raw and pan_woken(conn, iid, k, st["date"]):     # 글자까지 같은 값은 바꾸는 것이 없어 지나간다
-                return 400, woken_refusal(k, st["date"])
+            now = tracker._now()
+            if st["date"] < now[:10]:
+                return 409, f"기다림 날짜 {st['date']} 가 오늘({now[:10]})보다 앞이다"
+            new_at = resvtime.stamp(st["date"], st["hm"])
+            old_at = resvtime.stamp(target.date, target.hm) if target.state == "기다림" else ""
+            if new_at <= now[:16] and new_at != old_at:       # 그대로 두고 조건만 고치는 것은 지난 때여도 받는다
+                return 409, (f"기다림 때 {resvtime.ledger_when(st['date'], st['hm'])} 이 지났다(지금 {now[11:16]}) — "
+                             f"시각을 붙여 더 늦은 때로 건다(예 기다림 {st['date']} 23:00 — 조건)")
+            when = resvtime.ledger_when(st["date"], st["hm"])
+            if v != target.raw and pan_woken(conn, iid, k, when):     # 글자까지 같은 값은 바꾸는 것이 없어 지나간다
+                return 400, woken_refusal(k, when)
         elif st["state"] == "끝남":
             why = check_done(conn, iid, pans, k, st["sha"])
             if why:
@@ -544,7 +560,7 @@ def apply(conn, iid: int, k: int, value: str, *, commit: bool = True) -> tuple[i
             why = check_skip(conn, iid, k, st["addr"])
             if why:
                 return 409, why
-        new = format_status(st["state"], date=st["date"], cond=st["cond"], sha=st["sha"], addr=st["addr"])
+        new = format_status(st["state"], date=st["date"], cond=st["cond"], sha=st["sha"], addr=st["addr"], hm=st["hm"])
     new_body = set_status(body, k, new)
     after = parse_ledger(new_body)
     now = next(p for p in after if p.k == k)
@@ -601,23 +617,28 @@ WAKE_TAG = "[판 깨움]"
 WAKE_FAIL_TAG = "[판 깨움 실패]"
 
 
-def wake_note(conn, iid: int, k: int, day: str) -> str | None:
-    """이 이슈 로그의 마지막 `[판 깨움] 판 k 날짜` 줄에서 그 머리 뒤 글(`launched`·`blocked: …` 따위). 깨운 적이 없으면 None."""
-    prefix = f"{WAKE_TAG} 판 {k} {day}"
-    r = conn.execute("SELECT text FROM issue_log WHERE issue_id=? AND substr(text, 1, ?)=? ORDER BY id DESC LIMIT 1",
-                     (iid, len(prefix), prefix)).fetchone()
-    return None if r is None else r[0][len(prefix):].lstrip(" —")
+def wake_note(conn, iid: int, k: int, when: str) -> str | None:
+    """이 이슈 로그의 마지막 `[판 깨움] 판 k <when>` 줄에서 그 머리 뒤 글(`launched`·`blocked: …` 따위). 깨운 적이 없으면 None.
+    `when` 은 `Pan.when`(날짜만 또는 「날짜 HH:MM」) — 날짜만 열쇠는 시각 붙은 줄을 잡지 않는다(이슈 #20485 3-2)."""
+    prefix = f"{WAKE_TAG} 판 {k} {when}"
+    for (text,) in conn.execute("SELECT text FROM issue_log WHERE issue_id=? AND substr(text, 1, ?)=? ORDER BY id DESC",
+                                (iid, len(prefix), prefix)):
+        rest = text[len(prefix):]
+        if rest[:1] == " " and rest[1:2].isdigit():      # 「판 k 날짜 HH:MM」 줄 — 날짜만 열쇠(08:00)의 줄이 아니다
+            continue
+        return rest.lstrip(" —")
+    return None
 
 
-def pan_woken(conn, iid: int, k: int, day: str) -> bool:
+def pan_woken(conn, iid: int, k: int, when: str) -> bool:
     """이 이슈 로그에 `[판 깨움] 판 k 날짜` 로 시작하는 줄이 있나 — 같은 (이슈, 판, 날짜)는 한 번만 깨운다. 날짜 깨우기가
     건너뛰는 잣대이자, 그 날짜로 다시 기다리기(`apply`·`issues._handoff_wait_until`)를 거절하는 잣대다 — 둘이 갈리면 깨운 날짜로
     다시 건 기다림이 영영 안 깬다."""
-    return wake_note(conn, iid, k, day) is not None
+    return wake_note(conn, iid, k, when) is not None
 
 
-def woken_refusal(k: int, day: str) -> str:
-    return f"그 날짜는 이미 깨웠다(판 {k} {day}) — 더 늦은 날짜로 다시 기다려라"
+def woken_refusal(k: int, when: str) -> str:
+    return f"그 날짜는 이미 깨웠다(판 {k} {when}) — 더 늦은 날짜로 다시 기다려라"
 
 
 # ── 착지 때 끝남 쓰기(Task 5) ─────────────────────────────────────────
@@ -682,7 +703,7 @@ def mark_landed(conn, mr_row, sha: str) -> str:
 # 거절문이 `bin/issue-close` 의 출력 상한(MAX_ERR_CHARS)을 넘으면 맨 아래 명령부터 잘린다 —
 # 목록은 앞 몇 판만, 제목·사유·sha 는 앞자락만 싣는다(#1609 `DECISION_HEADS_MAX` 와 같은 이유).
 _GATE_LIST_MAX = 6
-_GATE_TITLE_MAX = 28       # 닫기 거절문이 issue-close 상한(2000자) 안에 들게 40 에서 줄였다(이슈 #20348, 3번 줄 안내가 늘었다)
+_GATE_TITLE_MAX = 20       # 닫기 거절문이 issue-close 상한(2000자) 안에 들게 40→28(이슈 #20348)→20(#20517: #20485 가 3번 줄에 시각·--wait-room 을 더해 최악 2024자)
 _GATE_STATE_MAX = 90       # 남은 판의 상태(describe) 한 마디
 _GATE_CLAIM_MAX = 30       # 근거가 안 선 끝남·안 함의 상태 줄 값
 _GATE_WHY_MAX = 90         # 그 사유 — 가운데를 잘라 끝의 다음 할 일(「… 뒤에 적는다」)을 남긴다
@@ -705,13 +726,16 @@ def close_gate(conn, iid: int, bin_: str) -> str:
 
     판마다 끝남이면 `check_done`, 안 함이면 `check_skip` 이 근거를 대고, 그 밖(없음·진행·기다림·「?」)은
     남은 판이다 — 상태 줄 글자만으로는 통과하지 못한다. 장부가 없으면 "". 상태 줄이 하나도 없고 쪼개기 자식
-    (출처 `child`·`#<iid> 쪼갬`)이 있는 옛 펼친 구획(#1016 사슬)은 자식이 판을 맡으니 "". 종료 유형(완료·절단·인계)을 가리지 않고 탈출구
+    (출처 `child`·`#<iid> 쪼갬`)이 있는 옛 펼친 구획(#1016 사슬)은 자식이 판을 맡으니 "". 요청 이슈(`tracker.is_ask`)는 본문이 팀원 글이라 "". 종료 유형(완료·절단·인계)을 가리지 않고 탈출구
     플래그도 없다(#1609 꼴). 3번 줄은 회차를 넘기는 두 길(같은 이슈 `--wait-merge`, 날짜 기다림 `--wait-until … --cond … --pan …`)이다."""
     row = tracker.get(conn, iid)
     if row is None:
         return ""
     pans = parse_ledger(row["body"] or "")
     if not pans:
+        return ""
+    # 요청 이슈(사본 행 `team_ask` 가 있는 이슈)의 본문은 팀원 글이다 — 그 속의 이정표 구획은 우리 판 장부가 아니다(F-1·F-9·R2-1).
+    if tracker.is_ask(conn, iid):
         return ""
     # 쪼개기(`issues._spawn_child`)가 찍는 출처만 본다 — 인계 후속(`issue-followup`)·`issue-new --parent`
     # 자식은 판을 맡지 않았으니 건드리지 않은 장부를 풀어 주지 않는다.
@@ -755,6 +779,6 @@ def close_gate(conn, iid: int, bin_: str) -> str:
         f"<왜 안 하려 하나> — 1) {SKIP_YES} — 판을 장부에서 닫는다 2) {SKIP_NO} — 판이 남고 다음 회차가 잇는다 · "
         "기본값(답 없으면): 없음 — 기다린다'   (권하는 보기 끝에 (권장, <이유>) 를 단다)",
         f"  3. 아직 남았으면 닫지 마라 — 판 머지를 올렸으면 {bin_}/issue-followup {iid} \"<제목>\" --wait-merge, "
-        "조건이 남았으면 --wait-until <날짜> --cond \"<조건>\" --pan <판>(" + WAIT_GUIDE_SHORT + ").",
+        "조건이 남았으면 --wait-until <날짜[THH:MM]> --cond \"<조건>\" --pan <판>(" + WAIT_GUIDE_SHORT + ", 계정 여유가 돌아올 때까지면 --wait-room).",
         "그리고 같은 명령으로 다시 닫아라.",
     ])

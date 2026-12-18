@@ -69,6 +69,18 @@ def test_outside_child_without_scope_also_gets_the_marker(conn):
     assert OUT in _tags(conn, kid)
 
 
+def test_outside_child_drops_the_repair_tag(conn):
+    """자동 수리 이슈(이슈 #20277)의 판 밖 후속은 수리가 아닌 일이다 — 꼬리표를 물려받으면 이슈 목록에서 빠져 안 보인다."""
+    p = _scoped(conn, tags="CI,auto:repair")
+    assert _tags(conn, _followup(p, "판 밖 후속", outside="밖이다")) == ["CI", tracker.OUTSIDE_TAG]
+
+
+def test_plain_child_keeps_the_repair_tag(conn):
+    """이어받은 수리는 같은 일이라 수리 줄에 남는다."""
+    p = tracker.create(conn, "수리", size="S", tags="CI,auto:repair")
+    assert tracker.REPAIR_TAG in _tags(conn, _followup(p, "이어받은 수리"))
+
+
 def test_wait_merge_only_child_has_no_marker(conn):
     # 합격선 이슈의 --wait-merge 는 자식 없이 같은 이슈에서 기다린다(이슈 #1779 D2-3) — 자식은 합격선 없는 판에서 생긴다.
     p = tracker.create(conn, "합격선 없는 판", size="M")

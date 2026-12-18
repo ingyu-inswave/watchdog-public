@@ -333,7 +333,8 @@ def test_handle_update_save_already_done_no_emit(monkeypatch):
     assert not [s for s in sent if s[0] == "dep_unblocked"]
 
 
-def test_handle_followup_close_parent_emits_unblocked(monkeypatch):
+def test_handle_followup_close_parent_moves_dep_to_followup(monkeypatch):
+    """후속 등록이 곧 인계라 후행은 풀리지 않고 새 후속을 기다린다(이슈 #20539) — 해제 알림은 후속이 닫힐 때 나간다."""
     import notify
     sent = []
     monkeypatch.setattr(notify, "emit",
@@ -346,6 +347,9 @@ def test_handle_followup_close_parent_emits_unblocked(monkeypatch):
     code, _body, loc = issues.handle_followup(
         a, {"title": ["후속 잔여"], "close_parent": ["1"]})
     assert code == 200 and loc.startswith("/issues/")
+    assert not [s for s in sent if s[0] == "dep_unblocked"]
+    new = int(loc.rsplit("/", 1)[1])
+    issues.handle_update(new, {"title": ["후속 잔여"], "state": ["done"]})
     hits = [s for s in sent if s[0] == "dep_unblocked"]
     assert len(hits) == 1 and f"#{b}" in hits[0][1]
 

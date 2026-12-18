@@ -82,6 +82,8 @@
 .bt-n{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .bt-sec .tilegrid{gap:8px;margin:0;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));grid-auto-flow:row dense}
 @media (min-width:900px){.bt-sec .tilegrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+/* 켜짐 격자와 꺼짐 격자 사이(이슈 #20277) — 위 `.bt-sec .tilegrid` 의 margin:0 이 갈래 사이 간격 규칙을 이겨 두 격자가 붙었다. 폰은 이어진 행이라 뺀다 */
+@media not all and (max-width:1179px) and (pointer:coarse){.bt-sec :is(.bt-ons,.tilegrid)+.tilegrid,.bt-sec .tilegrid+.bt-ons>.tilegrid:first-of-type{margin-top:8px}}
 /* 펼친 타일은 격자 한 줄을 다 쓰고, 그 앞에 남은 빈 칸은 뒤 타일이 채운다(위 `dense`). 화면 순서는 바뀌어도 키 순서는 문서 순서
    그대로다 — 펼친 타일이 포커스를 쥐고 있어 눈이 그 타일을 따라간다(#1078). */
 .bt:has(>details[open]){grid-column:1/-1}
@@ -118,6 +120,20 @@
 .st-recovered .bt-ic,.st-recovered .bt-st{color:var(--warn)}
 .bt-ic .w-on,.bt-st .w-on{color:var(--muted)}
 .bt-ic .w-off,.bt-st .w-off{color:var(--muted)}
+
+/* 잡의 띠(이슈 #20277) — 산 세션 표지와 자동 수리 이슈 줄. 접힌 타일은 머리 밑에, 펼치면 펼친 칸 맨 위에 선다(폰 시트도 그 칸을 복제한다).
+   글은 타일 이름 자리에 맞춘다. 수리 이슈 줄이 있는 타일은 격자 한 줄을 다 쓴다 — 세 칸 폭에서는 한 줄이 서너 줄로 꺾인다 */
+.bt-live{min-width:0;color:var(--text)}
+.bt-live .ar-line .ar-st{min-height:32px}
+.bt>.bt-live{padding:0 12px 4px calc(calc(20px * var(--uz, 1)) + 24px)}
+.bt:has(>details[open])>.bt-live{display:none}
+.bt:has(>.bt-live .ar-line){grid-column:1/-1}
+.bt-x>.bt-live{grid-column:1/-1}
+.bt-live .ar-talk{text-decoration:none}      /* 아이콘에도 밑줄이 따로 그어진다 — 아이콘과 낱말이 링크임을 말한다 */
+.bt-live .ar-ses+.ar-line{border-top:1px solid var(--border)}
+.bt-live .ar-iss{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;align-content:center}
+.bt[data-landed]{box-shadow:inset 4px 0 0 var(--accent)}
+@media (min-width:900px){.bt-live .ar-line{flex-wrap:nowrap}.bt-live .ar-line>:not(.ar-iss){flex:none}}
 
 /* 펼친 칸 — 왼쪽 값, 오른쪽 스위치와 단추, 그 아래 지난 실행. 좁으면 한 줄로 쌓는다 */
 .bt-x{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:16px 12px;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
@@ -198,6 +214,7 @@
   .bt:not([hidden])~.bt::before{content:"";display:block;margin-left:48px;border-top:1px solid var(--border)}
   .bt>details>summary,.bt>details[open]>summary{min-height:64px;padding:8px 16px;border-radius:0}
   .bt>details>summary:focus-visible,.bt-more>summary:focus-visible{outline-offset:-2px}
+  .bt>.bt-live{padding:0 16px 4px calc(calc(20px * var(--uz, 1)) + 28px)}
   .bt-more{margin:0}
   .bt-more>summary{min-height:48px;padding:4px 16px;border-width:1px 0 0;border-radius:0}
   .bt-names{display:none}

@@ -22,6 +22,11 @@ def test_room_path_is_isolated(tmp_path):
     assert config.ACCT_ROOM_PATH.startswith(str(tmp_path))
 
 
+def test_sample_and_pace_logs_are_isolated(tmp_path):
+    assert config.ACCT_ROOM_LOG_PATH.startswith(str(tmp_path))
+    assert config.PACE_LOG_PATH.startswith(str(tmp_path))
+
+
 def test_missing_file_reads_none():
     assert acctroom.read() is None
 
@@ -328,3 +333,94 @@ def test_끝이_글자_중간에서_끊긴_기록에도_다음_줄을_붙인다(
         f.write('{"at": "2026-12-01T10:00:00", "name": "edge01"}\n{"at": "2026-12-01T11:00:00", "name": "계'.encode()[:-1])
     acctroom.publish([_acct("edge02", 10, active=True)], now=1_800_000_000)
     assert [n for _, n in acctroom.switches()] == ["edge01", "edge02"]
+
+
+# ── 판정 계정 한 벌(이슈 #20485 3-2) ───────────────────────────────────────────
+
+def test_judged_matches_read_and_carries_reset_active_side():
+    reset = _iso(30)
+    acctroom.publish([_acct("a1", 95, active=True, resets_at=reset), _acct("a2", 10, resets_at=_iso(5))])
+    j = acctroom.judged()
+    assert (j["pct"], j["name"]) == acctroom.read()[:2] == (95, "a1") and j["resets_at"] == reset and j["age"] >= 0
+
+
+def test_judged_carries_reset_next_side():
+    reset = _iso(7)
+    acctroom.publish([_acct("a1", 99, active=True, resets_at=_iso(30)), _acct("a2", 10, resets_at=reset)],
+                     switch_pct=95, next_name="a2")
+    j = acctroom.judged()
+    assert (j["pct"], j["name"]) == acctroom.read()[:2] == (10, "a2") and j["resets_at"] == reset
+
+
+def test_judged_none_when_unreadable():
+    assert acctroom.judged() is None
+
+
+T0 = 1_800_000_000
+
+
+def _samples():
+    try:
+        with open(config.ACCT_ROOM_LOG_PATH, encoding="utf-8") as f:
+            return [json.loads(x) for x in f if x.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def test_publish_appends_one_sample_per_account():
+    acctroom.publish([_acct("a1", 40, active=True) | {"at": T0 - 30, "session_pct": 10},
+                      _acct("a2", 100) | {"at": T0 - 30, "no_auto": True}], now=T0)
+    got = _samples()
+    assert [(s["name"], s["at"], s["weekly_pct"]) for s in got] == [("a1", T0 - 30, 40), ("a2", T0 - 30, 100)]
+    assert set(got[0]) == {"at", "name", "weekly_pct", "resets_at", "session_pct", "session_resets_at", "active", "error", "no_auto"}
+    assert (got[0]["active"], got[0]["session_pct"], got[1]["active"], got[1]["no_auto"]) == (True, 10, False, True)
+
+
+def test_row_without_at_uses_publish_time():
+    acctroom.publish([_acct("a1", 40, active=True)], now=T0)
+    assert _samples()[0]["at"] == T0
+
+
+def test_same_fetch_is_not_appended_twice_even_if_at_jitters():
+    acctroom.publish([_acct("a1", 40, active=True) | {"at": T0}], now=T0)
+    acctroom.publish([_acct("a1", 40, active=True) | {"at": T0 + 1}], now=T0 + 300)    # cache.load 의 int(age) 로 1초 흔들린다
+    acctroom.publish([_acct("a1", 41, active=True) | {"at": T0 + 900}], now=T0 + 900)
+    assert [s["at"] for s in _samples()] == [T0, T0 + 900]
+
+
+def test_rows_without_any_pct_and_too_old_rows_are_not_sampled():
+    acctroom.publish([_acct("a1", None, active=True) | {"at": T0}, _acct("a2", 5) | {"at": 123}], now=T0)
+    assert _samples() == []
+
+
+def test_samples_older_than_keep_days_are_trimmed_before_append():
+    old = T0 - acctroom.KEEP_DAYS * 86400 - 60
+    with open(config.ACCT_ROOM_LOG_PATH, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"at": old, "name": "a1", "weekly_pct": 1}) + "\nnot json\n"
+                + json.dumps({"at": T0 - 3600, "name": "a1", "weekly_pct": 39}) + "\n")
+    acctroom.publish([_acct("a1", 40, active=True) | {"at": T0}], now=T0)
+    assert [s["at"] for s in _samples()] == [T0 - 3600, T0]
+
+
+def test_sample_write_failure_does_not_fail_publish(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ACCT_ROOM_LOG_PATH", str(tmp_path / "no" / "dir" / "x"))
+    (tmp_path / "no").write_text("file blocks dir")
+    assert acctroom.publish([_acct("a1", 40, active=True)], now=T0) == 1
+    assert acctroom.read(now=T0)[1] == "a1"
+
+
+def test_stale_cache_point_after_a_hot_refetch_is_not_reappended():
+    """판 1 리뷰 Minor ① — 뜨거운 활성 계정을 tick 마다 새로 받다(`at`=그 tick) 한 번 못 받으면 캐시의 옛 점(`at` 이 더 이르다)이 온다.
+    옛 꼴은 마지막 `at` 과의 거리만 봐 tick 마다 옛 점이 다시 붙었다. 마지막 표본보다 `SAME_S` 넘게 늦을 때만 적는다."""
+    acctroom.publish([_acct("a1", 90, active=True) | {"at": T0}], now=T0)               # 15분 받기
+    acctroom.publish([_acct("a1", 92, active=True) | {"at": T0 + 300}], now=T0 + 300)   # 뜨거워 새로 받음
+    acctroom.publish([_acct("a1", 90, active=True) | {"at": T0 + 1}], now=T0 + 600)     # 새로 받기 실패 — 캐시 값(1초 흔들림)
+    acctroom.publish([_acct("a1", 90, active=True) | {"at": T0 + 2}], now=T0 + 900)
+    assert [(s["at"], s["weekly_pct"]) for s in _samples()] == [(T0, 90), (T0 + 300, 92)]
+
+
+def test_a_future_line_does_not_block_new_samples():
+    with open(config.ACCT_ROOM_LOG_PATH, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"at": T0 + 86400, "name": "a1", "weekly_pct": 50}) + "\n")      # 시계가 앞서 적힌 줄
+    acctroom.publish([_acct("a1", 40, active=True) | {"at": T0}], now=T0)
+    assert [s["at"] for s in _samples()] == [T0 + 86400, T0]

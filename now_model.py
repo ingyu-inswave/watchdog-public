@@ -126,6 +126,8 @@ def partition(rows, *, now, last_sess, updated):
     순서 그대로(예약은 이른 날짜 순)."""
     out = {"ask": [], "stall": [], "run": [], "free": [], "resv": []}
     for r in rows:
+        if r.get("job"):
+            continue                # 배치 세션·자동 수리 이슈는 그 잡 줄이 보인다(이슈 #20277)
         k = r.get("now") or ""
         if r.get("free"):
             if k == "ask":

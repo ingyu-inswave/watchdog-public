@@ -56,7 +56,7 @@
     d.setAttribute('role', 'alert');
     d.innerHTML = '<span class="mv-dng">' + ic('warning') + '</span><span class="mv-grow">목록을 받지 못했다. '
       + esc(at) + ' 에 받은 목록을 그대로 둔다</span>'
-      + '<button type="button" class="btn sm ghost" data-mv-retry>' + ic('refresh') + '다시 받기</button>';
+      + '<button type="button" class="btn sm ghost" data-mv-retry data-keep-label="next">' + ic('refresh') + '다시 받기</button>';
     d.querySelector('[data-mv-retry]').addEventListener('click', function(){ d.remove(); retry(); });
     return d;
   }

@@ -510,9 +510,10 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
 .calnav .ob.ib{width:32px;padding:0}
 .calnav .ob .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
 .calnav .ob.dead{color:var(--muted);border-color:var(--border)}
-@media (hover:hover){.calnav .ob:hover,.calnav .fc:hover{background:var(--surface-2)}}
+@media (hover:hover){.calnav .ob:not([aria-disabled=true]):hover,.calnav .fc:hover{background:var(--surface-2)}}
 .calnav .ztools{display:inline-flex;gap:4px;align-items:center}
-.calnav .zlab{margin-right:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+.calnav .ob.zv{min-width:56px;padding:0 8px;font-variant-numeric:tabular-nums}
+.calnav .ob[aria-disabled=true]{color:var(--muted);border-color:var(--border);cursor:default}
 .calnav .fchips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
 .calnav .fc{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 12px;
   border:1px solid var(--control-border);border-radius:999px;background:var(--surface);color:var(--text);
@@ -1106,7 +1107,7 @@ def _head_card(view, off, start, end, anchor, n, sources):
         dead = " dead" if abs(off + delta) > MAX_OFF else ""
         name = f"{word} {unit}"
         return (f'<a class="ob ib{dead}" href="{ui.addr(step)}{off + delta}{src_qs}"'
-                f' title="{name}" aria-label="{name}">{ic_html}</a>')
+                f'{ui.tip(name)} aria-label="{name}">{ic_html}</a>')
 
     # `오늘` 은 off=0 에도 상시다(이슈 #189 8항) — 조건부로 사라지면 단추
     # 줄이 뷰마다 접혔다 펴져 손이 기억한 자리가 어긋난다. 제자리에서는
@@ -1118,8 +1119,8 @@ def _head_card(view, off, start, end, anchor, n, sources):
     return (f'<div class="card calnav" data-v="{view}"><div class="ctool">'
             '<span class="grp" role="group" aria-label="이동">'
             + arrow(-1, ui.icon("chevron_left"), "앞")
-            + (f'<a class="ob{"" if off else " dead"}"'
-               f' href="{ui.base()}/plan?view={view}&off=0{src_qs}">오늘</a>')
+            + (f'<a class="ob ib{"" if off else " dead"}"'
+               f' href="{ui.base()}/plan?view={view}&off=0{src_qs}" aria-label="오늘" data-pact="cal-today"{ui.tip("오늘")}>{ui.icon("today")}</a>')
             + arrow(1, ui.icon("chevron_right"), "다음")
             + '</span>'
             + f'<b class="crange">{title}</b>'

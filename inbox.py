@@ -129,6 +129,15 @@ MARK_WHOLE = "(화면 전체)"   # 요소 없이 화면에 거는 마크의 자�
 # 않는다 — 찍은 사람이 손쓸 방법이 없는 칸들이다). 메모만은 사람 글이라 넘치면 400 이다.
 _MARK_CAP = {"path": 400, "title": 120, "selector": 400}
 MARK_MEMO_MAX = 4000
+# 한 마크의 자리 여럿(이슈 #20485 판 2, 설계 specs/2026-12-18-multishot-design.md) — 안전 막이라 설정이 아니라 코드 상수다.
+MARK_MAX_PLACES = 6                     # 자리 상한(시안 판단 6). GET /inbox/mark 의 `cap` 으로 브라우저가 읽는다
+MARK_MAX_PIC = 8 * 1024 * 1024          # 그림 한 장 — markbatch.MAX_PIC 과 같은 값(tests/test_mark_places.py 가 잰다)
+MARK_MAX_POST = MARK_MAX_PLACES * MARK_MAX_PIC + 256 * 1024   # 담기·세션 보내기 multipart 상한
+MARK_NOTE_MAX = 200                     # 자리 메모 한 줄
+MARK_PIC_FAIL = "그림 없음(찍지 못했다)"   # markreq.PIC_FAIL 과 같은 글 — markreq 가 이 모듈을 실어 거꾸로는 못 싣는다
+MARK_AREA = "(끌어 고름)"                # 끌어 그린 자리의 머리 — 뒤에 넓이를 감싼 요소의 선택자
+_PLACE_KINDS = ("el", "area", "whole")
+_PIC_FIELD = re.compile(r"pic[1-9][0-9]?")
 _SHELL_PCT = {ch: f"%{ord(ch):02X}" for ch in "$`\\\"' "}
 
 
@@ -195,14 +204,50 @@ def open_mark_group(conn):
     return max(rows, key=lambda r: r["id"]) if rows else None
 
 
-def mark_body(m):
+def _place_head(p):
+    if not p["selector"]:
+        return MARK_WHOLE
+    return f"{MARK_AREA} {p['selector']}" if p["kind"] == "area" else p["selector"]
+
+
+def _place_lines(p, *, note):
+    out = []
+    if p["selector"]:
+        if p["excerpt"]:
+            out.append(f"글: 「{p['excerpt']}」")
+        if p["rect"]:
+            x, y, w, h = p["rect"]
+            out.append(f"좌표: {x},{y} · {w}×{h}" + (f" · 셸 창 {p['shell'][0]}×{p['shell'][1]}" if p["shell"] else ""))
+    if note and p["note"]:
+        out.append(f"메모: {p['note']}")
+    if p["shot"] == "fail":
+        out.append(MARK_PIC_FAIL)
+    elif p["shot"]:
+        out.append(f"그림: {p['shot']}")
+    return out
+
+
+def mark_body(m, *, places=None):
     """마크 dict → 조각 본문(설계 §9.5 의 꼴). 사람이 읽고 세션이 그대로 `capture shot` 인자로
-    옮겨 적는 글이라 칸 이름을 줄 머리에 둔다."""
+    옮겨 적는 글이라 칸 이름을 줄 머리에 둔다.
+
+    `places`(`parse_places` 의 목록)를 주면 자리 여럿 설계(specs/2026-12-18-multishot-design.md 4절)의 꼴이다 —
+    자리 하나면 지금 줄에 필요한 줄만 붙고(자리 메모는 안 쓴다), 둘 이상이면 `자리 n:` 머리와 두 칸 들여 쓴 칸 줄이다.
+    인자 하나로 부르면 지금과 바이트까지 같다(팀원 갈래 `markbatch`·`markreq` 가 부른다)."""
     head = f"화면: {m['path']}"
     if m["title"]:
         head += f" ({m['title']})"
     if m["vw"] and m["vh"]:
         head += f" · {m['vw']}×{m['vh']}"
+    if places is not None:
+        if len(places) == 1:
+            p = places[0]
+            return "\n".join([head, f"자리: {_place_head(p)}", *_place_lines(p, note=False)])
+        lines = [head]
+        for p in places:
+            lines.append(f"자리 {p['n']}: {_place_head(p)}")
+            lines += ["  " + t for t in _place_lines(p, note=True)]
+        return "\n".join(lines)
     lines = [head, f"자리: {m['selector'] or MARK_WHOLE}"]
     if m["selector"]:
         if m["excerpt"]:
@@ -249,18 +294,107 @@ def parse_mark(payload):
     return m, None
 
 
-def handle_mark(payload):
+def parse_places(payload, m):
+    """payload 의 `places` → (자리 목록, None) 또는 (None, 거절 사유). `m` 은 `parse_mark` 의 결과다.
+    `places` 가 없으면 `m` 의 낱 칸으로 자리 하나를 짓는다(옛 클라이언트) — 그 자리로 지은 본문은 `mark_body(m)` 과 바이트가 같다.
+    자리 dict: n·kind·selector·excerpt·rect(튜플|None)·note·pic(파일 칸 이름|"")·nopic(""|"fail")·shell((vw,vh)|None)·shot(""). 차례는 n 오름차순."""
+    try:
+        d = json.loads(payload or "")
+    except ValueError:
+        return None, "마크 형식이 아니다"
+    raw = d.get("places") if isinstance(d, dict) else None
+    if raw is None:
+        return [{"n": 1, "kind": "el" if m["selector"] else "whole", "selector": m["selector"],
+                 "excerpt": m["excerpt"], "rect": m["rect"], "note": "", "pic": "", "nopic": "",
+                 "shell": None, "shot": ""}], None
+    if not isinstance(raw, list) or not raw:
+        return None, "자리 형식이 아니다"
+    if len(raw) > MARK_MAX_PLACES:
+        return None, f"자리는 {MARK_MAX_PLACES}곳까지다"
+    out, seen = [], set()
+    for p in raw:
+        if not isinstance(p, dict):
+            return None, "자리 형식이 아니다"
+        n, kind = _int(p.get("n"), 1, 99), p.get("kind")
+        if n is None or n in seen or kind not in _PLACE_KINDS:
+            return None, "자리 형식이 아니다"
+        seen.add(n)
+        sel = "" if kind == "whole" else _clip(p.get("selector"), _MARK_CAP["selector"])
+        r = p.get("rect") if isinstance(p.get("rect"), dict) else {}
+        rect = tuple(_int(r.get(k), -100000) for k in ("x", "y", "w", "h"))
+        sh = p.get("shell") if isinstance(p.get("shell"), dict) else None
+        shell = (_int(sh.get("vw"), 1), _int(sh.get("vh"), 1)) if sh else None
+        pic = str(p.get("pic") or "")
+        out.append({"n": n, "kind": kind if sel else "whole", "selector": sel,
+                    "excerpt": _clip(p.get("excerpt"), MARK_EXCERPT) if sel else "",
+                    "rect": rect if sel and None not in rect else None,
+                    "note": _clip(p.get("note"), MARK_NOTE_MAX),
+                    "pic": pic if _PIC_FIELD.fullmatch(pic) else "",
+                    "nopic": "fail" if p.get("nopic") == "fail" else "",
+                    "shell": shell if shell and None not in shell else None, "shot": ""})
+    return sorted(out, key=lambda p: p["n"]), None
+
+
+def take_pics(places, pics):
+    """자리마다 붙일 그림 → {n: 바이트}. `pics` 는 {파일 칸 이름: 바이트}. 칸이 없거나 JPEG 가 아니거나 `MARK_MAX_PIC` 를 넘으면
+    그 자리만 `shot="fail"` 로 고치고 마크는 담는다(설계 3.2). 브라우저가 못 찍었다고 적은 자리(`nopic`)도 `shot="fail"`."""
+    import sessionchat   # 늦은 import — 그림 판별의 정본(`raster_type`) 하나를 쓴다
+    got = {}
+    for p in places:
+        data = (pics or {}).get(p["pic"]) if p["pic"] else None
+        if data and len(data) <= MARK_MAX_PIC and sessionchat.raster_type(data) == "image/jpeg":
+            got[p["n"]] = data
+        elif p["pic"] or p["nopic"]:
+            p["shot"] = "fail"
+    return got
+
+
+_PLACE_HEAD_RE = re.compile(r"^자리(?: ([0-9]{1,2}))?: ")
+_PIC_LINE_RE = re.compile(r"^ *그림: (mark-[0-9]+-[0-9]{1,2}\.jpg)$")
+_NOTE_LINE_RE = re.compile(r"^  메모: (.+)$")
+
+
+def mark_pics(body):
+    """마크 본문 → [(자리 번호, 자리 메모, 그림 이름)] — `그림:` 줄이 있는 자리만, 본문 차례대로. 사람이 고친 본문이라 꼴이 어긋난 줄은 건너뛴다."""
+    out, n, note = [], None, ""
+    for line in (body or "").split("\n"):
+        if not line.strip():
+            break            # 빈 줄 뒤는 마크 메모의 둘째 줄부터다
+        h = _PLACE_HEAD_RE.match(line)
+        if h:
+            n, note = int(h.group(1) or 1), ""
+            continue
+        if n is None:
+            continue
+        mn = _NOTE_LINE_RE.match(line)
+        if mn:
+            note = mn.group(1)
+            continue
+        mp = _PIC_LINE_RE.match(line)
+        if mp:
+            out.append((n, note, mp.group(1)))
+    return out
+
+
+def handle_mark(payload, *, pics=None):
     """POST /inbox/mark → (code, dict). 마크 조각 하나를 만들고 열린 묶음 밑에 묶는다(없으면
     묶음부터 만든다). 돌려주는 dict 는 `web/mark.js` 가 알약을 그리는 재료다 —
     {id: 마크, group: 묶음, n: 묶음 안 마크 수}.
+
+    자리 여럿(이슈 #20485 판 2): payload 의 `places` 를 `parse_places` 로 읽고, `pics`({파일 칸 이름: 바이트})의
+    그림은 마크 행을 만든 뒤 `mark-<마크 번호>-<n>.jpg` 첨부로 저장한다. `pics` 없이 부르면 지금과 같다(팀원 갈래 `markbatch`).
 
     묶기는 `handle_group` 과 같은 `tracker.set_parent` 다. 둘 다 새로 만든 조각이라 순환이
     생길 수 없어 `_ancestor_ids` 가드는 안 건다."""
     m, why = parse_mark(payload)
     if why:
         return 400, {"error": why}
+    places, why = parse_places(payload, m)
+    if why:
+        return 400, {"error": why}
+    data = take_pics(places, pics)
     title, rest = _split(m["memo"])
-    body = mark_body(m) + (f"\n\n{rest}" if rest else "")
+    body = mark_body(m, places=places) + (f"\n\n{rest}" if rest else "")
     repo_key = config.SELF_REPO[0]
     repo_tag = repos.REPO_TAG_PREFIX + repo_key if repo_key else ""
     conn = tracker.connect()
@@ -285,6 +419,19 @@ def handle_mark(payload):
         reason = tracker.set_parent(conn, iid, gid)
         if reason:
             return 500, {"error": reason}
+        for p in places:
+            blob = data.get(p["n"])
+            if blob is None:
+                continue
+            name = f"mark-{iid}-{p['n']}.jpg"
+            try:
+                fid = issue_file.save(conn, iid, name, blob)
+            except (OSError, sqlite3.Error, issue_file.PartialSave):
+                fid = None
+            p["shot"] = name if fid else "fail"
+        if data:   # 이름은 행을 만든 뒤에야 짓는다 — 저장된 것만 그림 줄, 실패는 그림 없음 줄로 본문을 다시 쓴다
+            conn.execute("UPDATE issue SET body=? WHERE id=?",
+                         (mark_body(m, places=places) + (f"\n\n{rest}" if rest else ""), iid))
         n = len(tracker.list_ideas(conn, parent_id=gid))
         # 제목·「방금 만졌다」를 한 문장으로 — `handle_add` 와 같은 이유로 직접 쓴다
         # (`tracker.update` 는 순수 touch 를 못 한다).
@@ -308,10 +455,12 @@ def mark_status():
     try:
         mate = {**({"keeper": True} if screensend.keeper(conn) else {}), **markbatch.mark_status(conn)}
         g = open_mark_group(conn)
+        # 마킹 자리의 그림(`mark.shot`)과 자리 상한(이슈 #20485 판 2) — `web/mark.js` `load()` 가 읽는다
+        shot = {"shot": defaults.load(conn, "mark")["mark.shot"], "cap": MARK_MAX_PLACES}
         if g is None:
-            return {"group": None, "n": 0, **mate}
+            return {"group": None, "n": 0, **shot, **mate}
         return {"group": g["id"],
-                "n": len(tracker.list_ideas(conn, parent_id=g["id"])), **mate}
+                "n": len(tracker.list_ideas(conn, parent_id=g["id"])), **shot, **mate}
     finally:
         conn.close()
 
@@ -338,10 +487,12 @@ def mark_preamble(row):
     if not is_mark_group(row):
         return ""
     wd = "{wd_bin}/watchdog"
-    return ("[화면 마킹] 아래 항목 하나가 관제소 화면에 찍은 마크 하나다(화면·자리·글·좌표). "
-            f'먼저 마크마다 `{wd} capture shot --url "$({wd} url)<화면>" '
-            "--selector '<자리>' --width <폭> --height <높이> --out <증거 자리>/marks/<번호>.png` "
-            "로 자리를 찍어라 — 자리가 (화면 전체)면 --selector 를 뺀다.\n\n")
+    return ("[화면 마킹] 아래 항목 하나가 관제소 화면에 찍은 마크 하나다(화면·자리·글·좌표·자리 메모·그림). "
+            "마크에 「그림:」 줄이 있으면 같은 이름의 첨부가 찍은 사람이 본 그대로다 — 아래 「첨부 파일」 절의 명령으로 내려받아 먼저 본다. "
+            "좌표는 그 자리를 찍은 순간 창 안의 CSS px 이고 「화면:」의 폭×높이가 그 창이다. "
+            f'다시 찍어야 하면 `{wd} capture shot --url "$({wd} url)<화면>" '
+            "--selector '<자리>' --width <폭> --height <높이> --out <증거 자리>/marks/<번호>.png` 를 쓴다 — "
+            "자리가 (화면 전체)면 --selector 를 빼고, (끌어 고름)이면 그 뒤의 선택자가 그 넓이를 감싼 요소다.\n\n")
 
 
 # ── Task 3: 기르기 — 덧붙이기·묶기·gather ──────────────────────────────
@@ -672,6 +823,44 @@ def _detach_idea_parent(conn, iid):
     return bool(n)
 
 
+_MARK_PIC_NAME = re.compile(r"mark-[0-9]+-[0-9]{1,2}\.jpg")
+
+
+def carry_mark_files(conn, gid):
+    """관제소 마킹 묶음 `gid` 의 자식 마크 그림(`mark-<번호>-<n>.jpg`)을 묶음 행에 같은 이름으로 복사한다 → (옮긴 수, 못 옮긴 수).
+    묶음에 같은 이름이 있으면 건너뛴다 — 몇 번 불러도 같다. 자식의 첨부는 남는다(시안 판단 45). 관제소 마킹 묶음이 아니면 (0, 0)
+    — 팀 포털 묶음은 밖이다. `issue_file.save` 가 커밋하므로 승격 트랜잭션 안에서 부르지 않는다(이슈 #20485 판 2, 설계 6절)."""
+    if not is_mark_group(tracker.get(conn, gid)):
+        return 0, 0
+    have = {f["name"] for f in tracker.files_for(conn, gid)}
+    moved = lost = 0
+    for ch in reversed(tracker.list_ideas(conn, parent_id=gid, limit=100000)):     # 오래된 마크부터
+        for f in reversed(tracker.files_for(conn, ch["id"])):                       # files_for 는 새 것부터다
+            if not _MARK_PIC_NAME.fullmatch(f["name"] or "") or f["name"] in have:
+                continue
+            try:
+                with open(issue_file.path_for(ch["id"], f["id"]), "rb") as fh:
+                    ok = issue_file.save(conn, gid, f["name"], fh.read()) is not None
+            except (OSError, sqlite3.Error, issue_file.PartialSave):
+                ok = False
+            if ok:
+                have.add(f["name"])
+            moved, lost = moved + ok, lost + (not ok)
+    return moved, lost
+
+
+def _mark_files_block(conn, iid, row):
+    """인박스 발사 프롬프트에 붙일 마크 그림 첨부 절(이슈 #20485 판 2) — 관제소 마킹 묶음이면 자식 그림을 먼저 묶음으로 옮긴다.
+    묶음이 아니어도 마크 하나를 띄우면 그 마크의 그림을 싣는다. 실을 그림이 없으면 ""(종전 프롬프트와 바이트 같다)."""
+    import issue_file_view
+    if is_mark_group(row):
+        carry_mark_files(conn, iid)
+    rows = tracker.files_for(conn, iid)
+    if not is_mark_group(row) and not any(_MARK_PIC_NAME.fullmatch(r["name"] or "") for r in rows):
+        return ""
+    return issue_file_view.prompt_block(iid, rows)
+
+
 def settle_promotion(conn, iid, marks, tail):
     """조각을 이슈로 올리고 인박스를 정리한다 — 발사(`handle_launch`)의 성공 뒤와 「이슈로만 올리기」
     (`handle_promote`, 이슈 #2182)가 같이 부른다. 둘이 갈라지지 않게 이 한 곳이다. 승격이 안 됐으면
@@ -735,6 +924,11 @@ def settle_promotion(conn, iid, marks, tail):
         # 줄 남긴다.
         tracker.add_log(conn, iid, f"[인박스 정리] {note} — {tail}")
     conn.commit()
+    if marks and is_mark_group(tracker.get(conn, iid)):
+        _moved, lost = carry_mark_files(conn, iid)    # 커밋 뒤 — 파일 쓰기가 승격을 중간에 커밋하지 않게. 인박스 발사는 이미 옮겨 0 이다
+        if lost:
+            tracker.add_log(conn, iid, f"[인박스 정리] 그림 {lost}장을 옮기지 못했다 — 마크 첨부에 남아 있다")
+            conn.commit()
     return True
 
 
@@ -807,6 +1001,10 @@ def _launch_team_idea(iid, f, marks):
             if not settle_promotion(conn, iid, marks, "내용은 발사 프롬프트에 실린다"):
                 return 400, ui.page("인박스", ui.empty("조각이 아니다."), active="/inbox"), ""
             run_id = teampromote.promote_now(conn, iid) or iid
+            if marks and is_mark_group(tracker.get(conn, run_id)):
+                # 그림은 `settle_promotion` 안의 옮기기가 이미 묶음에 붙였고 `promote_now` 가 첨부를 함께 올렸다(이슈 #20485 판 2)
+                import issue_file_view
+                f["prompt"] = [f["prompt"][0] + issue_file_view.prompt_block(run_id, tracker.files_for(conn, run_id))]
         except sqlite3.Error as e:
             return 500, ui.page("인박스", ui.empty(f"이슈로 올리지 못했다: {e}"), active="/inbox"), ""
     finally:
@@ -896,6 +1094,15 @@ def handle_launch(iid, form):
     f["prompt"] = [prompt]
     if team:
         return _launch_team_idea(int(iid), f, marks)
+    # 마크 그림(이슈 #20485 판 2) — 첫 발사 프롬프트는 `gather()` 글뿐이고 승격은 발사 뒤라, 발사 **전**에 그림을 묶음으로 옮기고
+    # 첨부 절을 붙인다(설계 6절). 묶음 행 번호는 승격 뒤에도 같은 이슈 번호다.
+    conn = tracker.connect()
+    try:
+        f["prompt"] = [prompt + _mark_files_block(conn, int(iid), row)]
+    except sqlite3.Error:
+        pass      # 그림을 못 실어도 발사는 된다(`issues._files_block` 과 같은 격리) — 이슈 화면에서 다시 띄우면 첨부 절이 실린다
+    finally:
+        conn.close()
     # 프리플라이트 인터스티셜의 재제출 주소를 **인박스 문으로** 되돌린다
     # (코드리뷰 라운드 2, Critical-3). 안 넘기면 「그대로 발사」가
     # `/issues/<id>/session` 으로 곧장 들어가 이 함수를 안 타고, 승격이 이
@@ -928,6 +1135,53 @@ def handle_launch(iid, form):
         finally:
             conn.close()
     return code, html, loc
+
+
+def _mark_split(body):
+    """마크 본문 → (머리 줄들, [(자리 번호, 줄들)], 꼬리 줄들) — 머리는 첫 `자리` 줄 앞(`화면:`), 꼬리는 첫 빈 줄 뒤(마크 메모 둘째 줄부터)."""
+    lines = (body or "").split("\n")
+    cut = next((i for i, ln in enumerate(lines) if not ln.strip()), len(lines))
+    head, spots, tail = [], [], lines[cut:]
+    for line in lines[:cut]:
+        h = _PLACE_HEAD_RE.match(line)
+        if h:
+            spots.append((int(h.group(1) or 1), [line]))
+        elif spots:
+            spots[-1][1].append(line)
+        else:
+            head.append(line)
+    return head, spots, tail
+
+
+def _mark_pics_html(cid, body, files):
+    """마크 본문의 자리마다 한 칸 — 192×120 그림과 「자리 n · 자리 메모」, 그 옆(폰은 아래)에 그 자리의 글줄(시안 판단 26, 이슈 #20485 판 2).
+    누르면 첨부 보기. 첨부가 없는 이름은 그림만 건너뛴다(사람이 본문을 고쳤거나 첨부를 지웠다). `그림:` 줄이 하나도 없으면 ""
+    (호출자가 본문을 종전대로 줄째 보인다)."""
+    if not mark_pics(body):
+        return ""
+    head, spots, tail = _mark_split(body)
+    if not spots:
+        return ""
+    names = {n: (note, name) for n, note, name in mark_pics(body)}
+    out = []
+    if head:
+        out.append(f'<div class="row-detail markrow">{_mark_lines(chr(10).join(head))}</div>')
+    cells = []
+    for n, lines in spots:
+        fig = ""
+        note, name = names.get(n, ("", ""))
+        fid = files.get(name)
+        if fid:
+            cap = f"자리 {n}" + (f" · {ui.esc(note)}" if note else "")
+            fig = (f'<figure class="markpic"><a href="{ui.addr(f"/issues/{cid}/file/{fid}")}">'
+                   f'<img src="{ui.addr(f"/issues/{cid}/file/{fid}/img")}" alt="자리 {n} 그림" loading="lazy" width="192" height="120"></a>'
+                   f'<figcaption>{cap}</figcaption></figure>')
+            lines = [ln for ln in lines if not _PIC_LINE_RE.match(ln)]
+        cells.append(f'<div class="markspot">{fig}<div class="row-detail markrow">{_mark_lines(chr(10).join(lines))}</div></div>')
+    out.append(f'<div class="markspots">{"".join(cells)}</div>')
+    if tail:
+        out.append(f'<div class="row-detail markrow">{_mark_lines(chr(10).join(tail).strip(chr(10)))}</div>')
+    return "".join(out)
 
 
 def _mark_lines(text):
@@ -970,13 +1224,19 @@ def render_detail(token, iid):
         locked = any(tracker.team_locked(conn, "issue", x) for x in under)
         closed = row.get("state") == "done"
         where, can = ("", False) if closed else _repo_fold(conn, row)
+        # 자리 그림(이슈 #20485 판 2) — 마크 본문의 `그림:` 줄이 가리키는 첨부. 그림 줄이 없는 행은 첨부를 읽지 않는다
+        pic_files = {c["id"]: {f["name"]: f["id"] for f in tracker.files_for(conn, c["id"])}
+                     for c in children if is_mark_group(row) and mark_pics(c["body"])}
+        own_pics = ({f["name"]: f["id"] for f in tracker.files_for(conn, iid)}
+                    if mark_pics(row["body"]) else {})
     finally:
         conn.close()
 
     body = f'<div class="card"><h3>{ui.esc(row["title"])}</h3>'
     if row["body"]:
         # 줄바꿈을 살린다 — 마크 본문(화면·자리·글)이 한 줄로 뭉치면 못 읽는다.
-        body += f'<p>{_mark_lines(row["body"])}</p>'
+        body += (_mark_pics_html(iid, row["body"], own_pics)
+                 or f'<p>{_mark_lines(row["body"])}</p>')
     body += f'<div class="row-detail">{ui.ago(row["updated"])}</div></div>'
 
     if logs:
@@ -991,10 +1251,11 @@ def render_detail(token, iid):
         # 보인다 — 어느 자리를 찍었는지가 이 화면에서 바로 읽혀야 발사 전에 고른다.
         marks = is_any_mark_group(row)
         body += '<div class="card" data-rows>' + "".join(
-            f'<div class="row"><a href="{ui.base()}/inbox/{c["id"]}">'
+            f'<div class="row{" markkid" if marks else ""}"><a href="{ui.base()}/inbox/{c["id"]}">'
             f'{ui.esc(c["title"])}</a>'
-            + (f'<div class="row-detail markrow">{_mark_lines(c["body"])}</div>'
-               if marks and c["body"] else "")
+            + (_mark_pics_html(c["id"], c["body"], pic_files.get(c["id"], {}))
+               or (f'<div class="row-detail markrow">{_mark_lines(c["body"])}</div>'
+                   if marks and c["body"] else ""))
             + f'<div class="row-detail">{ui.ago(c["updated"])}</div></div>'
             for c in children) + '</div>'
 

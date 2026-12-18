@@ -242,6 +242,9 @@ def _child_env(d, home):
            if k not in ("WATCHDOG_TRACKER_DB", "WATCHDOG_TOKEN_FILE", "WATCHDOG_USAGE_DB", "WATCHDOG_TOKEN")}
     name = os.path.basename(d)
     env["WATCHDOG_HOME"] = home
+    # 캐시도 이 임시 자리 안에 둔다(이슈 #20354) — 자식은 `os._exit` 로 끝나 정리가 안 돌아서, 물려받은 캐시 자리를 쓰면 거기에,
+    # pytest 아래에서는 `cache` 가 만든 임시 자리가 /tmp 에 남았다. `run` 이 끝날 때 이 자리를 통째로 지운다.
+    env["WATCHDOG_CACHE_DIR"] = os.path.join(home, "child-cache")   # `home/cache` 는 이 자식의 「라이브」 자리라 pytest 아래에서 피해 간다
     site = sitecfg.site_path()
     if os.path.isfile(site):
         env["WATCHDOG_SITE"] = site                 # 플러그인 절 `[plugins.<이름>]` 값을 읽게

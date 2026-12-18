@@ -1,4 +1,31 @@
 (function(){
+  /* 탭 줄 맞춤(이슈 #20485 5-3) — `flow.js` 의 `tabsFit` 과 같은 식이다. 좁은 폭에서는 탭 줄이 줄 안에서 옆으로 밀리므로(CSS `nav.wf-tabs`) 켜진 「스카이라인」을
+     보이는 자리로 옮기고, 더 밀 수 있는 쪽 끝을 `data-ov` 로 알려 흐리게 한다. 이 화면은 `flow.js` 를 안 싣는다 */
+  var tabsMoved=false;      /* 사람이 줄을 밀었으면 다시 켜진 탭으로 되돌리지 않는다(수 칸이 갱신될 때마다 부르므로) */
+  function tabsFit(){
+    var n=document.querySelector('nav.wf-tabs');
+    if(!n)return;
+    var s=n.querySelector('a[aria-selected=true]');
+    if(s&&!tabsMoved&&n.scrollWidth>n.clientWidth){
+      var nr=n.getBoundingClientRect(),sr=s.getBoundingClientRect();
+      if(sr.left<nr.left||sr.right>nr.right)n.scrollLeft+=(sr.left+sr.width/2)-(nr.left+nr.width/2);
+    }
+    tabsMark(n);
+  }
+  /* 더 밀 수 있는 쪽 끝 표시만 — 사람이 줄을 밀 때(`scroll`)는 켜진 탭으로 되돌리지 않는다 */
+  function tabsMark(n){
+    var l=n.scrollLeft>1,r=n.scrollLeft+n.clientWidth<n.scrollWidth-1;
+    if(l||r)n.setAttribute('data-ov',(l?'l':'')+(r?'r':''));else n.removeAttribute('data-ov');
+  }
+  var n=document.querySelector('nav.wf-tabs');
+  if(!n)return;
+  n.addEventListener('scroll',function(){tabsMark(n);},{passive:true});
+  ['wheel','touchstart','pointerdown'].forEach(function(t){n.addEventListener(t,function(){tabsMoved=true;},{passive:true});});
+  window.addEventListener('resize',function(){tabsMoved=false;tabsFit();});
+  tabsFit();
+  if(document.fonts&&document.fonts.ready)document.fonts.ready.then(tabsFit);
+})();
+(function(){
   /* 이슈 스카이라인(`/skyline`, 이슈 #20328 판 2) — 열린 이슈를 단계 칸마다 건물로, 높이는 그 단계에 머문 시간(로그 축).
      값은 `skyline_page.reply`(쪽 뿌리 `data-cfg.src`)가 30초마다 주는 모형 그대로다. 판단(기준선·넘음·병목·무리·문제·되돌이 낱말·
      축 끝·차례)은 모두 서버 모형(`skyline_model.build`)이 했고, 이 파일은 자리를 재서 그리기만 한다. 시안 `mockup-r4/src/sky.js` 의
@@ -183,7 +210,7 @@
     var bad=!ok&&view==='now',eb=$('sk-err');eb.hidden=!bad;   /* 다시 보기는 받은 사건 목록으로 그리니 못 읽음 띠를 얹지 않는다 */
     if(bad)eb.innerHTML=icon('report_problem')+'<span>트래커를 못 읽었다 · '+esc(md(dataAt||D.now).slice(6))+' 값을 흐리게'+
       (kiosk?' · '+(CFG.poll||30)+'초마다 다시 센다':'')+'</span>'+
-      (kiosk?'':'<button type="button" class="sk-btn" data-sk-retry>'+icon('refresh')+'다시 세기</button>');
+      (kiosk?'':'<button type="button" class="sk-btn" data-sk-retry data-keep-label="next">'+icon('refresh')+'다시 세기</button>');
     sky.style.top=bad?(eb.offsetHeight+16)+'px':'';
   }
   function drawMsg(ic,line,sub){
@@ -315,7 +342,7 @@
     if(!D){
       topEl.innerHTML='<div class="sk-meta"><b>'+(ok?'읽는 중':'못 읽음')+'</b>'+(ok?'':' · '+esc(err))+'</div>';
       drawMsg(ok?'progress_activity':'report_problem',ok?'트래커에서 진행 이슈를 읽는 중':'트래커를 못 읽었다 — 지난번에 센 값도 없다','시작 전 · 설계 · 구현 · 머지 · 내보내기 · 쓸 수 있음');
-      foot.innerHTML=kiosk?'':'<div class="sk-key"><button type="button" class="sk-btn" data-sk-retry>'+icon('refresh')+'다시 세기</button></div>';
+      foot.innerHTML=kiosk?'':'<div class="sk-key"><button type="button" class="sk-btn" data-sk-retry data-keep-label="next">'+icon('refresh')+'다시 세기</button></div>';
       return;
     }
     drawTop();drawFoot();

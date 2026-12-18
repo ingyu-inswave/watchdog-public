@@ -43,6 +43,7 @@ STYLES = {"CSS": "shell.css",
           "MYMENU_CSS": "mymenu.css",           # 이슈 #1647 내 메뉴 고치기 화면(mymenu_page 가 인라인) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
           "DASHBOARD_CSS": "dashboard.css",     # 이슈 #2386 — 대시보드 화면(dashboard_page 가 인라인)
           "USAGE_CSS": "usage.css",             # 이슈 #20436 — 토큰 사용량 화면(usage_page 가 인라인)
+          "PACE_CSS": "pace.css",               # 이슈 #20511 판 2 — 처리량 판(사용량 화면·한도 화면 줄이 인라인)
           "REPOS_CSS": "repos.css",             # 이슈 #20028 — 저장소 화면(repos_page 가 인라인)
           "RULES_CSS": "rules.css",             # 이슈 #20293 — 규칙 화면(rules_page 가 인라인)
           "UPDATE_CSS": "update.css",           # 이슈 #20310 — 업데이트 화면(update_page 가 인라인)
@@ -50,8 +51,10 @@ STYLES = {"CSS": "shell.css",
           "SETTINGS_CSS": "settings.css",       # 이슈 #2310 판 2 — 설정 화면(settings_page.render_page 가 인라인)
           "REPOPICK_CSS": "repopick.css",       # 이슈 #20028 판 2 — 저장소 고르기 공용 부품(쓰는 화면이 인라인)
           "IDHEAD_CSS": "idhead.css",           # 이슈 #2309 — 이슈 상세 머리(issues.render_issue_detail 이 인라인)
+          "ASKCARD_CSS": "askcard.css",         # 이슈 #20494 판 2 — 팀원 요청 카드(askcard 가 인라인, 이슈 상세 첫머리)
           "FIELD_CSS": "field.css",             # 이슈 #20028 판 2 — 기술지원 시작(fieldstart 가 인라인)
           "MQ_CSS": "mq.css",                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
+          "AUTOREPAIR_CSS": "autorepair.css",   # 이슈 #20277 — 산 세션 표지·자동 수리 이슈 줄(배치·설정·머지 큐 화면이 인라인)
           "DESK_CSS": "desk.css",               # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서·칸 모드 문서가 싣는 자산)
           "DOMAINNOTE_CSS": "domainnote.css",   # 이슈 #20149 — 「이 주소는 예비 길이다」 줄(그 줄이 서는 문서만 싣는 자산)
           "STATUSBAR_CSS": "statusbar.css",     # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
@@ -68,6 +71,7 @@ STYLES = {"CSS": "shell.css",
           "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
 ADDED = (
+    "RETENTION_CLEAN_JS",  # 이슈 #20485 6-2 — 보관 현황 비우기 화면(따로 자산 `RETENTION_CLEAN_JS_URL`)
     "ISSUEWIN_JS",       # 이슈 #20445 판 1 — 이슈 창·따로 창·폰 넘김 줄(따로 자산)
     "MYLINKS_JS",        # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드
     "WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
@@ -94,6 +98,7 @@ ADDED = (
          "CODELAND_JS",         # 이슈 #2310 — 코드 첫 화면 폰(팀원·기준 브랜치 행을 누르면 상세 시트)
          "BATCH_JS",            # 이슈 #2310 판 2 — 배치 화면(스위치 10초 되돌리기·폰 상세 시트)
          "BATCHTEAM_JS",        # 이슈 #20223 판 3 — 배치 화면 팀 주기 작업(지난 실행 그리기·간격 안내, BATCH_JS 뒤 인라인)
+         "PACE_JS",           # 이슈 #20511 판 2 — 처리량 판·단계 고르기·키 t·길게 누르기
          "SETTINGS_JS",         # 이슈 #2310 판 2 — 설정 화면(바뀐 항목 셈·바닥 저장 줄)
          "ROWPANEL_JS",         # 이슈 #2308 — 행 → 판 공용 부품(폰 상세 시트 꼴·데스크톱 오른쪽 판·판 키)
          "DECPANEL_JS",         # 이슈 #2349 — 결정 판 클라이언트(주 단추 글·잠금·보낼 답 줄·POST 목록 유예)
@@ -139,7 +144,8 @@ ADDED = (
          "LISTFIND_JS",         # 이슈 #20007 판 4 — 배치·회의록·알림 목록의 거르기 엔진(FILTERBOX_JS 뒤 인라인)
          "MADELIST_JS",         # 이슈 #2344 판 2 — 만든 순 보기(상태 고르기·날짜로 가기·다음 100건·서버 맞춤)
          "MADE_JS",             # 이슈 #2344 판 2 — 만든 순 가벼운 판(오른쪽 판·시트·이전·다음)
-         "NEWISSUE_JS",         # 이슈 #2344 판 3 — 새 이슈 판(여는 길·첨부·한 번 보내기·실패 이어 하기·쓰던 글)
+         "NEWISSUE_JS",         # 이슈 #2344 판 3 → #20485 판 2 — 새 이슈 창 속(첨부·한 번 보내기·실패 이어 하기·쓰던 글·두 줄 알림, 따로 자산)
+         "NEWISSUE_HOOK_JS",    # 이슈 #20485 판 2 — 새 이슈 창 갈고리(쪽 폼 걷기·#new·끌어 놓기, 이슈 화면·저장소 채운 쪽 인라인)
          "SEARCH_JS",           # 이슈 #1409 — 통합검색 창(합치기·순위·고정의 순수 함수)
          "SEARCHWIN_JS",        # 이슈 #1409 T11 — 통합검색 창의 화면 층(셸 번들)
          "INFIND_JS",           # 이슈 #20007 판 2 — 화면 안 찾기 엔진·찾은 자리 칩(셸 번들, 검색 창 앞)

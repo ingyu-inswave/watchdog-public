@@ -167,6 +167,21 @@ def test_decide_menu_fronts_existing_tab_as_is():                 # (g)
     assert _decide(tabs, "t1", "/issues", "menu") == {"act": "front", "id": "t2", "behind": False}
 
 
+def test_decide_menu_renews_a_stale_tab():                         # (g2) 이슈 #20515
+    """메뉴로 부른 뒤 칸이 「새 변경」을 받았으면 다시 받기(renew)를 단다 — 쓰던 글이 있으면 안 단다. 메뉴 주소로 가는 링크는
+    메뉴 누름이다(`isMenuPress`)."""
+    stale = dict(_tab("t2", "/decisions", "/decisions", 3), news=True)
+    got = _many([f"P.decide({json.dumps(t)}, 't1', {json.dumps(u)}, {json.dumps(h)}, M)" for t, u, h in [
+        ([ISSUE, stale], "/decisions", "menu"),
+        ([ISSUE, dict(stale, dirty=True)], "/decisions", "menu"),
+        ([ISSUE, stale], "/decisions", "link"),
+        ([ISSUE, dict(stale, news=False)], "/decisions", "menu")]])
+    assert got == [{"act": "front", "id": "t2", "behind": False, "renew": True},
+                   {"act": "front", "id": "t2", "behind": False},
+                   {"act": "front", "id": "t2", "behind": False, "renew": True},
+                   {"act": "front", "id": "t2", "behind": False}]
+
+
 def test_decide_menu_on_front_tab_goes_to_first_screen():         # (h)
     tabs = [_tab("t1", "/merge", "/merge?x=1", 10)]
     assert _decide(tabs, "t1", "/merge", "menu") == {"act": "nav", "id": "t1", "behind": False}
@@ -832,3 +847,23 @@ def test_detach_closes_tab_only_when_window_shows_it():
     body = js[js.index("function detach(id){"):js.index("function closeMany(id, which){")]
     assert "r.how!=='kept'" in body and "close(id)" in body
     assert "'같은 화면의 따로 창에 쓰던 글이 있어 떼지 않았다'" in body
+
+
+def test_count_key_reads_alt_shift_digit():
+    """이슈 #20485 1-4 — Alt+Shift+1·2·3 은 지금 묶음의 칸 수다. 글쇠 자리로 읽고(Shift 면 `key` 는 `!`·`@`·`#`), Alt+숫자(묶음 오가기)·
+    Ctrl+숫자(칸 고르기)·4 이상은 아니다."""
+    def e(code, **kw):
+        return {"code": code, "altKey": False, "shiftKey": False, "ctrlKey": False, "metaKey": False, **kw}
+    alt = {"altKey": True, "shiftKey": True}
+    rows = [(e("Digit1", **alt), 1), (e("Digit2", **alt), 2), (e("Digit3", **alt), 3), (e("Digit4", **alt), 0), (e("Digit1", altKey=True), 0),
+            (e("Digit1", ctrlKey=True), 0), (e("Digit1", ctrlKey=True, **alt), 0), (e("Digit1", metaKey=True, **alt), 0), (e("KeyA", **alt), 0)]
+    assert _many([f"P.countKey({json.dumps(x)})" for x, _ in rows]) == [n for _, n in rows]
+
+
+def test_shell_layer_esc_turn():
+    """이슈 #20485 1-2 — 초점이 칸 안에 있는 Esc 의 차례. 셸 층이 열려 있고 칸 안에 열린 층이 없으면 화면보다 먼저(capture) 셸 층을 닫는다.
+    칸 안에 층이 있으면 그 층에 맡기고, 그 층이 Esc 를 안 받고 흘렸으면(bubble) 그때 닫는다."""
+    rows = [({"shell": 1, "pane": 0}, True), ({"shell": 1, "pane": 1}, False), ({"shell": 0, "pane": 0}, False),
+            ({"shell": 1, "pane": 1, "late": 1}, True), ({"shell": 1, "pane": 1, "late": 1, "eaten": 1}, False),
+            ({"shell": 1, "pane": 0, "eaten": 1}, False), ({"shell": 0, "pane": 1, "late": 1}, False)]
+    assert _many([f"P.escTurn({json.dumps(x)})" for x, _ in rows]) == [w for _, w in rows]

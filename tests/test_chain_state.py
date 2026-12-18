@@ -979,6 +979,15 @@ def test_reserved_issue_is_resv_in_any_state(conn, tmp_path, monkeypatch, state)
         assert k["short"] == "뜨면 먼저: 이레 지켜보기" and "판 2/2" in k["why"] and "보류" not in k["why"]
 
 
+def test_reservation_says_which_target_has_not_come(conn):      # #20525 꼴(이슈 #20537)
+    """조건 글에 깨울 대상이 있으면 목록 행의 짧은 까닭은 아직 안 온 대상이다. 산 세션이 남아 갈래가 run 이어도 같은 글을 싣는다."""
+    other = _issue(conn)
+    iid = _issue(conn, body=_pans(DONE, _until(6, f"긴 조건 글 [깨울 대상: #{other}]")), state="doing")
+    k, run = _kind(conn, iid, live=frozenset()), _kind(conn, iid, live=frozenset({iid}))
+    assert k["kind"] == "resv" and k["short"] == f"#{other} 닫힘 기다림" and "긴 조건 글" in k["why"]
+    assert run["kind"] == "run" and run["short"] == "" and run["waits_on"] == k["waits_on"] == k["short"]
+
+
 def test_human_hold_with_a_date_stays_held(conn):
     iid = _issue(conn, body=_pans(_until(6)), state="hold")
     k = _kind(conn, iid)
@@ -990,7 +999,7 @@ def test_past_reservation(conn):
     missed = _issue(conn, body=_pans(_until(-3)), state="doing")
     k = _kind(conn, missed)
     assert k["kind"] == "past" and k["word"] == f"지난 예약 {_day(-3)[5:]}" and k["resv"].past
-    assert k["short"] == k["resv"].why == "그날 안 떴다 · 다음 08:00 에 뜬다"
+    assert k["short"] == k["resv"].why == "그때 안 떴다 · 막은 것이 풀리면 10분 안에 뜬다"     # 10분 tick 이 깨운다(이슈 #20485 3-2)
     stale = _issue(conn, body=_pans(_until(0)), state="doing")
     assert _kind(conn, stale)["kind"] == "resv"                # 오늘이고 아직 안 깨웠다
     _log(conn, stale, f"[판 깨움] 판 1 {_day(0)} — launched", 0)
@@ -1357,3 +1366,12 @@ def test_gone_merge_with_many_awaited_issues_names_the_first_and_counts_the_rest
 def test_ref_ids_is_empty_outside_gone_merge(conn):
     assert chain_state.ref_ids({}) == [] and chain_state.ref_ids({"broken": None}) == []
     assert chain_state.ref_ids({"broken": {"code": "B1"}}) == []
+
+
+def test_room_wait_beats_a_future_ledger_date(conn):
+    """계정 여유 예약을 건 장부 이슈(이슈 #20485 3-2) — 앞날 기다림 판이 있어도 「예약 · 계정 여유가 돌아오면」이다."""
+    iid = _issue(conn, body=_pans(_until(6)), tags="wait:acct")
+    tracker.add_event(conn, tracker.ACCT_WAIT_EV, issue_id=iid,
+                      detail=json.dumps({"by": "date", "wake": {"k": 1, "date": _day(6), "room": 1, "cond": ""}}))
+    k = _kind(conn, iid)
+    assert (k["kind"], k["word"]) == ("wait", "예약 · 계정 여유가 돌아오면")

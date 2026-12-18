@@ -503,9 +503,9 @@ def test_assigned_to_me_notifies(conn, monkeypatch):
     sent = _capture_notify(monkeypatch)
     ctx = _apply(conn, _ch("issue", "update", _issue_data(TEAM + 1, title="팀 둘", assignee="alice"),
                            fields=["assignee"], by="bob"))
-    assert ctx.after == [("notify", f"#{TEAM + 1} 이 나에게 넘어왔다(bob)", "팀 둘", TEAM + 1)]
+    assert ctx.after == [("notify", f"#{TEAM + 1} 담당이 나에게 넘어왔다(bob)", "팀 둘", TEAM + 1)]
     teamapply.run_after(conn, ctx)
-    assert [(k, t, kw["issue_id"]) for k, t, kw in sent] == [("team", f"#{TEAM + 1} 이 나에게 넘어왔다(bob)", TEAM + 1)]
+    assert [(k, t, kw["issue_id"]) for k, t, kw in sent] == [("team", f"#{TEAM + 1} 담당이 나에게 넘어왔다(bob)", TEAM + 1)]
     assert sent[0][2]["url"].endswith(f"/issues/{TEAM + 1}")
     # 이미 내 담당이면(다시 온 변경), 내가 나에게 맡겼으면, 남에게 갔으면 — 알리지 않는다
     assert _apply(conn, _ch("issue", "update", _issue_data(TEAM + 1, assignee="alice"), fields=["assignee"],

@@ -100,9 +100,10 @@ path = []
 # devhome = "~/.claude/project-configs/EdgeSquare/devhome"
 #
 # [plugins.meetings]
-# # 녹음 폰에 닿는 ssh 대상(사용자@주소). 비우면 폰에서 녹음을 가져오지 않는다.
-# phone_ssh = ""
-# # 회의록 완료 뒤 원본 음성·변환 캐시·폰 ✅ 원본을 지우기까지의 일수(업로드 시각 기준). 0 이하면 끈다.
+# # 폰 녹음 폴더를 Syncthing 양방향으로 받아 두는 타워 폴더들(음성·통화). 비우면 녹음을 수거하지 않는다.
+# # 수거기가 처리한 녹음 이름에 ✅ 를 붙이고 보존 기간이 지난 ✅ 녹음을 지운다 — 양방향이라 폰에도 간다.
+# rec_folders = ["~/phone-rec/voice", "~/phone-rec/call"]
+# # 회의록 완료 뒤 원본 음성·변환 캐시·받는 폴더의 ✅ 녹음을 지우기까지의 일수(업로드 시각 기준). 0 이하면 끈다.
 # audio_retention_days = 7
 #
 # [plugins.gitbench]

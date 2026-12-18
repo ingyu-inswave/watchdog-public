@@ -18,7 +18,10 @@
       폰(`(max-width:1179px) and (pointer:coarse)`) — 탭 대신 절이다. 처음 열림은 탈 난 절만 펴고 그 안 켜짐 접이는 닫는다(사용자
       결정 20223.5). 사람이 닫힌 절 머리를 누르면 다른 절을 닫고 그 머리를 위로 올린다(판단 49) — `toggle` 사건이 아니라 누름을
       가로챈다(사건에서 닫으면 처음 열림의 여럿 펴기도 서로 닫는다). 주소·`?saved=` 는 그 절만 펴고, 절 펴기는 주소를 안 바꾼다.
-      폰 판정이면 `html.bt-phone`(미디어 질의가 바뀌면 다시 잰다). 끝나면 `bt-ready` 를 달아 폰 첫 그림 가림(web/batch.css)을 푼다. 거르기(web/listfind.js)가 쓸 손잡이는 `window.wdBatchPlaces`. */
+      폰 판정이면 `html.bt-phone`(미디어 질의가 바뀌면 다시 잰다). 끝나면 `bt-ready` 를 달아 폰 첫 그림 가림(web/batch.css)을 푼다. 거르기(web/listfind.js)가 쓸 손잡이는 `window.wdBatchPlaces`.
+   ④ 잡 착지(이슈 #20277) — `?job=<번호>#job-<번호>` 로 오면 그 타일이 선 판(폰은 절)과 접이를 펴고 타일을 가운데로 굴려 테(`data-landed`)를
+      단다. 타일은 펼치지 않는다(띠가 접힌 채로 보인다). 주소는 그 자리(`#place-<키>`)로 바꾼다 — 남기면 거르기를 지울 때마다 다시 착지한다.
+      모르는 번호는 조용히 넘어간다. */
 (function(){
   var root=document.documentElement,box=document.querySelector('[data-wd-tiles]'),strip=document.querySelector('[data-bt-tabs]');
   function ready(){root.classList.add('bt-ready');}
@@ -44,7 +47,23 @@
   /* 판 안 요소를 가리키는 주소(판 끝 조각의 앵커 등) — [그 판의 키, 요소] */
   function hashInner(){
     var h=hashText(),el=h&&h.indexOf('place-')!==0?document.getElementById(h):null,d=el&&el.closest('[data-wd-tiles]>details[data-bt-sec]');
-    return d?{k:keyOf(d),el:el}:null;
+    return d?{k:keyOf(d),el:el}:jobTile(/^job-\d+$/.test(h)?h.slice(4):h?'':qs.get('job'));
+  }
+  function jobTile(n){
+    var t=/^\d+$/.test(n||'')&&box.querySelector('[data-key="job-'+n+'"]'),d=t&&t.closest('details[data-bt-sec]');
+    return d?{k:keyOf(d),el:t,job:true}:null;
+  }
+  /* 판 안 요소로 간다 — 판은 이미 골랐다 */
+  function go(hi){
+    if(!hi.job){hi.el.scrollIntoView({block:'start'});return;}
+    for(var d=hi.el.parentElement.closest('details');d&&box.contains(d);d=d.parentElement.closest('details'))d.open=true;
+    fixTab();
+    all('[data-landed]',box).forEach(function(t){t.removeAttribute('data-landed');});
+    hi.el.setAttribute('data-landed','');
+    try{var u=new URL(location.href);u.searchParams.delete('job');u.hash='place-'+hi.k;qs=u.searchParams;history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch(x){}
+    ready();      /* 폰 첫 그림 가림을 먼저 푼다 — 가린 채로는 타일에 자리가 없어 굴러가지 않는다 */
+    hi.el.scrollIntoView({block:'center'});
+    if(!phone())hi.el.focus({preventScroll:true});
   }
   /* 저장·실행·새 잡 뒤 돌아온 주소의 잡이 선 자리(판단 80) — 카드로 옮긴 잡처럼 타일이 없으면 없다 */
   function savedKey(){
@@ -82,15 +101,17 @@
     fixTab();
     return true;
   }
-  /* 폰 처음 열림(r2 몫 2, 20223.5) — 탈 난 절만 펴고 그 안 켜짐 접이는 닫는다. 켜짐 접이 안 「켜짐 n개 더」는 펴 둔다(머리는 CSS 가
+  /* 막힌 띠(이슈 #20277)가 든 자리 — 접혀 있으면 사람이 풀어야 할 줄이 안 보인다 */
+  function stuckIn(d){return !!d.querySelector('.ar-stuck');}
+  /* 폰 처음 열림(r2 몫 2, 20223.5) — 탈 난 절과 막힌 띠가 든 절만 펴고 그 안 켜짐 접이는 닫는다. 켜짐 접이 안 「켜짐 n개 더」는 펴 둔다(머리는 CSS 가
      숨긴다 — 접이 두 단 상한, r2 판단 20) */
   function phoneFirst(){
     secs().forEach(function(d){
       var bad=d.getAttribute('data-trouble')==='1';
       d.classList.remove('sel');
-      d.open=bad&&!d.classList.contains('old');
+      d.open=(bad||stuckIn(d))&&!d.classList.contains('old');
       onsOf(d).forEach(function(o){
-        o.open=!bad;
+        o.open=!bad||stuckIn(o);
         all('details.bt-more',o).forEach(function(m){m.open=true;});
       });
     });
@@ -103,7 +124,7 @@
       /* 주소의 거르기 글로 열린 화면이면 거르기가 편 절을 닫지 않는다 — 거르기 엔진이 이미 거르기 전 열림을 적어 두었다 */
       if(!filtering()&&!(document.querySelector('[data-wd-filter]')||{}).value)phoneFirst();
       if(h)openOnly(h,true);
-      else if(hi){openOnly(hi.k,false);hi.el.scrollIntoView({block:'start'});}
+      else if(hi){openOnly(hi.k,false);go(hi);}
       else if(sv)openOnly(sv,true);
       else fixTab();
       return;
@@ -111,7 +132,7 @@
     var bad=secs().filter(function(d){return d.getAttribute('data-trouble')==='1';})[0];
     var k=h||(hi&&hi.k)||sv||keyOf(box.querySelector(':scope>details[data-bt-sec].sel'))||keyOf(bad)||keyOf(secs()[0]);
     select(k,false,false);
-    if(hi)hi.el.scrollIntoView({block:'start'});
+    if(hi)go(hi);
   }
   try{start();}finally{ready();}
   try{matchMedia(PHONE).addEventListener('change',start);}catch(x){}
@@ -119,7 +140,7 @@
   window.addEventListener('hashchange',function(){
     var h=hashKey(),hi=h?null:hashInner();
     if(h){if(phone())openOnly(h,true);else select(h,false,false);}
-    else if(hi){if(phone())openOnly(hi.k,false);else select(hi.k,false,false);hi.el.scrollIntoView({block:'start'});}
+    else if(hi){if(phone())openOnly(hi.k,false);else select(hi.k,false,false);go(hi);}
   });
   document.addEventListener('click',function(e){
     var t=e.target&&e.target.closest?e.target:null;

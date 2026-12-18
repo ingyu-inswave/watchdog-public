@@ -23,6 +23,7 @@ from typing import NamedTuple
 
 import config
 import deploymark
+import scope
 import tracker
 import wdhome
 
@@ -195,7 +196,11 @@ def _cli(run, name, *args):
 
 
 def _tell(run, title, body, issue=None):
-    _cli(run, "notify", title, "--body", body, "--kind", "ask", "--prio", "4", *(("--issue", str(issue)) if issue else ()))
+    """사람을 부른다. 누르면 머지 큐 화면의 「main 점검」이 열린다 — 자동 수리 이슈는 이슈 목록이 아니라 그 자리에 선다(이슈 #20277).
+    5분 tick(`tick._mainfix_told`)이 이 주소와 이슈 번호로 원장에서 찾아 같은 막힘을 두 번 알리지 않는다."""
+    _cli(run, "notify", title, "--body", body, "--kind", "ask", "--prio", "4",
+         "--url", f"{config.OPS_SVC_BASE}{scope.list_url('/merge', REPO_KEY)}#main-{REPO_KEY}",
+         *(("--issue", str(issue)) if issue else ()))
 
 
 def few(names, n=NAMES_SHOWN):
@@ -275,7 +280,8 @@ def _find(kind, old, state_path):
 def _make(kind, new, state_path, run):
     """번호 없는 칸의 이슈를 만들고 `todo` 를 한다 → `open_fix` 의 결과."""
     title = new["title"]
-    _ok, out, why = _cli(run, "issue-new", title, "--size", "S", "--tags", f"repo:{REPO_KEY}", "--body", new["body"])
+    _ok, out, why = _cli(run, "issue-new", title, "--size", "S", "--tags", f"repo:{REPO_KEY},{tracker.REPAIR_TAG}",
+                       "--body", new["body"])      # 자동 수리 이슈 꼬리표(이슈 #20277) — 이슈 목록에서 빠진다
     made = re.match(r"#(\d+)\b", out)
     if not made:
         _tell(run, "수리 이슈를 못 만들었다", f"{title} — {why}")

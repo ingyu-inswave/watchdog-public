@@ -130,6 +130,36 @@ def test_hub_reads_status_file_when_present(folder):
     assert docs_page._day("2026-11-06", 2026) == "11-06" and docs_page._day("nope") == ""
 
 
+@pytest.mark.parametrize("row,lines,tip", [
+    ({"reviewed": "2026-11-08", "changes": 41}, ("확인 11-08", "변경 41건"), "확인 2026-11-08, 그 뒤 화면 코드 변경 41건"),
+    ({"reviewed": "2026-11-08", "changes": 0}, ("확인 11-08", "그 뒤 변경 없음"), "확인 2026-11-08, 그 뒤 화면 코드 변경 없음"),
+    ({"reviewed": "2026-11-08", "changes": None}, ("확인 11-08", "변경 모름"), "확인 2026-11-08, 그 뒤 화면 코드 변경 수를 세지 못했다"),
+])
+def test_guide_row_shows_review_day_and_changes_left_of_modified(folder, row, lines, tip):
+    """안내서 행의 확인 상태(설계 5.4, 결정 1621.2 「두 줄 글자」) — 고친 날 왼쪽에 확인한 날과 그 뒤 변경 수. 0건을 「최신」이라고
+    쓰지 않는다. 안내서가 아닌 행과 다른 묶음 머리에는 칸이 없다."""
+    import json as _json
+    (folder / docs_page.STATUS_NAME).write_text(_json.dumps(
+        {"generated": "2026-11-10 11:32", "docs": {"g1.html": dict(row, modified="2026-11-09"), "ops.md": {"modified": "2026-11-06"}}}),
+        encoding="utf-8")
+    html = docs_page.render_index()
+    rv, md = docs_page._day("2026-11-08"), docs_page._day("2026-11-09")       # 올해면 MM-DD, 아니면 YYYY-MM-DD
+    cell = (f'<span class="dh-c-k" title="{tip}"><span>{lines[0].replace("11-08", rv)}</span>'
+            f'<span class="dh-k-n">{lines[1]}</span></span><span class="dh-c-d" title="고친 날 2026-11-09">{md}</span>')
+    assert cell in html
+    assert f'<span class="dh-l"><span class="dh-lk">{lines[0].replace("11-08", rv)} · {lines[1]}</span><span class="dh-fn">' in html   # 폰 줄
+    assert "최신" not in html
+    assert html.count('<span class="dh-ch dh-c-k">확인</span>') == 1          # 안내서 묶음 머리에만
+    assert html.count('<span class="dh-c-k"') == 1                          # 안내서 행 하나(ops.md 행엔 없다)
+
+
+def test_guide_row_check_cell_is_blank_without_status(folder):
+    """상태 파일이 없으면(저장소에서 띄운 콘솔·팀 설치 길) 확인 칸은 빈 자리로 남는다 — 줄이 어긋나지 않게 자리만."""
+    html = docs_page.render_index()
+    assert '<span class="dh-c-k"></span><span class="dh-c-d"></span>' in html
+    assert 'class="dh-lk"' not in html
+
+
 @pytest.mark.parametrize("body,why", [
     ("[[group]\nkey=", "를 못 읽었다"),
     ('[[group]]\nkey = "a"\n', "꼴이 틀렸다"),
@@ -179,18 +209,19 @@ def test_query_is_kept_in_the_box_and_escaped(folder):
     assert 'value="머지 &quot;큐&quot;&lt;b&gt;"' in html and "<b>\"" not in html
 
 
-# ── ③ `/` 표식(결정 31) ────────────────────────────────────────────────────
+# ── ③ `/` 표식(결정 31, 이슈 #20278 — 단추 안 글쇠는 걷고 `data-nokey` 가 툴팁 끝 `/` 를 가른다) ──────────────────────
 
 def _topsearch(html):
     return re.search(r'<a class="topsearch.*?</a>', html, re.S).group(0)
 
 
-def test_header_search_drops_slash_kbd_on_findbox_screens(folder, monkeypatch):
+def test_header_search_drops_slash_key_on_findbox_screens(folder, monkeypatch):
     monkeypatch.setattr(ui, "hotkeys_on", lambda: True)
     hub = _topsearch(docs_page.render_index())
-    assert "<kbd>/</kbd>" not in hub and "Shift 두 번" in hub and "(/ ·" not in hub
-    assert "<kbd>/</kbd>" in _topsearch(ui.page("제목", "<p>x</p>", active="/issues"))
-    assert "<kbd>/</kbd>" in _topsearch(ui.page("제목", "<p>x</p>", active="/docs"))   # md 문서 화면 등 칸 없는 화면
+    assert "<kbd" not in hub and " data-nokey" in hub and "Shift 두 번" in hub and "(/ ·" not in hub
+    for page in (ui.page("제목", "<p>x</p>", active="/issues"), ui.page("제목", "<p>x</p>", active="/docs")):   # 둘째는 md 문서 화면 등 칸 없는 화면
+        top = _topsearch(page)
+        assert "<kbd" not in top and "data-nokey" not in top and ">검색<" not in top      # 돋보기뿐 — 글쇠 `/` 는 키 표(ACTS)가 싣는다
 
 
 def test_code_landing_and_search_pass_findbox():
@@ -250,11 +281,15 @@ def test_hub_has_body_search_button_and_zero_hint(folder):
     """결정 17·30 — 세는 줄 오른쪽 끝 「본문에서 찾기」(친 말이 있으면 「본문에서 「…」 찾기」), 스크립트가 없으면 페이지 꼴
     `/search?tab=doc&q=…` 로 간다. 0건 상자 끝 문장과 같은 단추 하나."""
     html = docs_page.render_index("머지")
-    assert html.count("data-dh-body href=") == 2
+    assert html.count('data-dh-body href=') == 1 and html.count('data-dh-ico ') == 1      # 0건 상자 글자 단추 하나, 도구 줄 아이콘 단추 하나
     assert "tab=doc" in html and "q=%EB%A8%B8%EC%A7%80" in html
-    assert "본문에서 「머지」 찾기" in html
+    assert "본문에서 「머지」 찾기" in html          # 0건 상자의 글자 단추(규칙 1-8)
+    # 도구 줄의 것은 아이콘만이다(단추 규칙 1-3) — 이름은 aria-label·툴팁, 친 말은 툴팁 꼬리
+    assert 'data-dh-ico data-pact="dh-body"' in html and 'aria-label="본문에서 찾기"' in html
+    assert 'data-tip="본문에서 찾기 — 「머지」"' in html
     assert "본문 속 낱말은 검색 창이 찾는다." in html
-    assert "본문에서 찾기</a>" in docs_page.render_index()
+    assert "본문에서 찾기</span></a>" in docs_page.render_index()       # 0건 상자의 글자 단추
+    assert 'data-tip="본문에서 찾기"' in docs_page.render_index()
 
 
 def test_hub_zero_heading_has_no_particle_and_no_flex_gaps(folder):

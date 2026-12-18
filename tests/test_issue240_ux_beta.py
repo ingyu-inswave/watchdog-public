@@ -47,7 +47,7 @@ def _tags_page(conn, n, **kw):
 def test_e3_1_seven_tags_fold_the_seventh(conn):
     html = _tags_page(conn, 7)
     assert 'class="fold-inline tagmore"' in html
-    assert "<summary>1개 더</summary>" in html
+    assert "<summary data-more-n=\"1\">1개 더</summary>" in html   # 넘침 표식(이슈 #20278 단추 규칙)
     # 필터 링크는 접이 안팎이 같은 꼴이다
     assert html.count('href="/issues?tag=t0') == 7
     assert 'href="/issues?tag=t06"' in html.split("tagmore")[1]

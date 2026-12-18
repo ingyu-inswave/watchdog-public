@@ -23,6 +23,7 @@ import claude_run   # 받는 세션 저장 옵션(`respawn_opts`, 이슈 #20061)
 import codeview     # 칠하기 색 규칙(`hl_css`) — talkview 는 콘솔 안에서만 실린다
 import commits
 import config
+import askcard          # 팀원 요청이면 결정 카드 대신 「요청 카드에서 답하기」(이슈 #20494 판 2 Task 6)
 import decision_panel   # 대화 결정 카드(`talk_card`, 이슈 #2403)
 import decisions        # 답 글 조각·답한 그림 줄(`answer_parts`·`answer_got_html`)
 import defaults         # 발사 설정 `launch.model`·`launch.effort`(⋮ 메뉴 사실, 이슈 #20061)
@@ -100,7 +101,7 @@ _TONE = {"okf": "ok", "ok": "ok", "warn": "warn", "acc": "acc"}
 _MERGED_ICON = {"merged": "check_circle", "failed": "report_problem", "canceled": "close"}
 _ORIGIN = {"repair": "머지 고침 세션", "attach": "손으로 붙임", "commit": "커밋 세션"}
 
-_TIME_RE = re.compile(r"<time>([0-9]{2}:[0-9]{2}):([0-9]{2})</time>")
+_TIME_RE = re.compile(r'<time(?: data-ctx="([^"]*)"(?: data-cd="([^"]*)")?)?>([0-9]{2}:[0-9]{2}):([0-9]{2})</time>')
 _DATA_H_RE = re.compile(r'( data-h="[0-9a-f]{10}")')
 _WHO_RE = re.compile(r'<span class="who">(.*?)</span>')
 
@@ -147,9 +148,19 @@ def _with_attrs(html, attrs):
     return _DATA_H_RE.sub(lambda m: m[1] + attrs, html, count=1) if attrs else html
 
 
+def _time_cell(m):
+    """`_TIME_RE` 한 건 → 시각 칸. 컨텍스트 사용량(`data-ctx`, 5-4)이 있으면 「13:27 · 127K」 꼴이고 툴팁에 앞 글 대비를 적는다."""
+    ctx, cd, hm, ss = m.groups()
+    if not ctx:
+        return f'<time title="{hm}:{ss}">{hm}</time>'
+    tip = f"{hm}:{ss} · 컨텍스트 {ctx}" + (f" · 앞 글보다 {cd}" if cd else "")
+    return f'<time title="{tip}">{hm}<span class="ctxu"> · {ctx}</span></time>'
+
+
 def _times(html):
-    """세션 줄 HTML 의 `<time>HH:MM:SS</time>` → `<time title="HH:MM:SS">HH:MM</time>`(판단 45)."""
-    return _TIME_RE.sub(lambda m: f'<time title="{m[1]}:{m[2]}">{m[1]}</time>', html)
+    """세션 줄 HTML 의 `<time>HH:MM:SS</time>` → `<time title="HH:MM:SS">HH:MM</time>`(판단 45). 컨텍스트 사용량을 단 칸은
+    `<time title="HH:MM:SS · 컨텍스트 127K · 앞 글보다 +12K">HH:MM<span class="ctxu"> · 127K</span></time>`."""
+    return _TIME_RE.sub(_time_cell, html)
 
 
 def _clip(text):
@@ -163,6 +174,8 @@ def _clip(text):
 
 
 def _a(href, text, *, blank=False):
+    """링크 하나 — `href` 는 앱 경로(`/issues/1`)로 받고 접두는 여기서 `ui.addr` 가 붙인다. 부르는 자리에서 `ui.base()` 를
+    또 붙이면 사외 길(접두 `/watchdog/c/<이름>`)에서 접두가 두 번 붙어 「없는 주소다」로 떨어진다(이슈 #20522)."""
     tgt = ' target="_blank" rel="noopener"' if blank else ""
     return f'<a href="{ui.addr(href)}"{tgt}>{text}</a>'
 
@@ -209,6 +222,10 @@ def _dec_q(iid, ev):
         title = ui.esc(d.get("title") or "")
         if d.get("state") == "open":
             open_ = True
+            if ev.get("ask"):           # 팀원 요청 — 결정 카드 대신 요청 카드(이슈 #20494 판 3 정한 것 10)
+                out.append(f'<div>결정 필요 · {title} · '
+                           f'<a href="{ui.esc(ui.addr(askcard.card_loc(iid)))}">{askcard.GOTO_TEXT}</a></div>')
+                continue
             out.append(f'<div>결정 필요 · {title} · '
                        f'<a href="#dec-{int(d["id"])}" data-dec="{int(d["id"])}">{DEC_Q_LINK}</a></div>')
         else:
@@ -235,7 +252,7 @@ def dec_mine_html(iid, d, text, *, key):
     did = int(d["id"])
     head = (DEC_MINE_WHO.format(iid=int(d.get("issue_id") or iid), seq=int(d.get("seq") or 0))
             + (f' · {d.get("title")}' if d.get("title") else ""))
-    who = _a(f"{ui.base()}/decisions?f=all&d={did}", ui.esc(head))
+    who = _a(f"/decisions?f=all&d={did}", ui.esc(head))
     pick = decisions.picked_label(d)
     sub = f'<div class="dec-pick">{ui.esc(DEC_MINE_PICK.format(label=pick))}</div>' if pick else ""
     got = decisions.answer_got_html(iid, d.get("answer") or "")
@@ -250,7 +267,7 @@ def _temp_line(t):
     맡긴 말(그 임시 조수 대화로 가는 링크). 접음·끊김은 첫 줄이 정한 글이다(결정 36)."""
     first = ui.link_refs(textlinks.esc(t["first"]), known_ids=t.get("known") or set())
     child = int(t["child"])
-    href = f'{ui.base()}/secretary/{child}'
+    href = f'/secretary/{child}'
     ask = f'<div class="sub">{_a(href, ui.esc(t["ask"] or f"#{child}"))}</div>'
     tone = "ok" if t["head"] == talkflow.TEMP_RESULT_HEAD else ""
     return "support_agent", tone, f"<div>{first}</div>{ask}"
@@ -258,7 +275,7 @@ def _temp_line(t):
 
 def _hist_parts(iid, ev):
     """사건 하나 → (아이콘, 색, 글 HTML) 또는 None. 링크는 정보 면 타임라인과 같은 자리다."""
-    k, row, base = ev["kind"], ev.get("row") or {}, ui.base()
+    k, row = ev["kind"], ev.get("row") or {}
     if k == "create":
         return "note_add", "", "등록"
     if k == "log" and ev.get("temp"):
@@ -288,7 +305,7 @@ def _hist_parts(iid, ev):
         return "call_split", "", f'<details class="more"><summary>커밋 {len(rows)}건</summary><div class="full">{lines}</div></details>'
     if k == "report":
         rid = int(row["id"])
-        head = _a(f"{base}/issues/{int(iid)}/report/{rid}",
+        head = _a(f"/issues/{int(iid)}/report/{rid}",
                   f'결과 리포트 {rid} · {ui.esc(row.get("title") or "")}', blank=True)
         verdict = f'<div class="sub">{ui.esc(row["verdict"])}</div>' if row.get("verdict") else ""
         return "description", "ok", head + verdict + _report_shot(iid, rid)
@@ -301,7 +318,7 @@ def _hist_parts(iid, ev):
         return icon, tone, head + (f'<div class="sub">{tail}</div>' if tail else "")
     if k == "child":
         cid = int(row["id"])
-        return "label", "acc", (f'후속 등록 · {_a(f"{base}/issues/{cid}", f"#{cid}")} '
+        return "label", "acc", (f'후속 등록 · {_a(f"/issues/{cid}", f"#{cid}")} '
                                 f'{ui.esc(row.get("title") or "")}')
     if k == "round_end":
         took = timeline._dur(timeline.norm(row.get("created")), ev.get("at"))
@@ -390,7 +407,7 @@ def _fold_counts(items, sid8):
 
 def _seam(iid, it, key, items):
     th = it["th"]
-    n, sid8, base = th["n"], th["sid8"], ui.base()
+    n, sid8 = th["n"], th["sid8"]
     seam = th.get("seam")
     attrs = "" if "~" in key else f' id="s-{ui.esc(sid8)}"'
     attrs += _attrs(it, fold=False)
@@ -406,7 +423,7 @@ def _seam(iid, it, key, items):
                       attrs + ' role="button" tabindex="0" aria-expanded="false"')
     if seam == "shared":
         body = (f'{n}회차 · {ui.esc(SHARED_TEXT.format(name=_name(th)))} · '
-                + _a(f"{base}/issues/{int(iid)}/talk?session={ui.esc(sid8)}", SHARED_BTN))
+                + _a(f"/issues/{int(iid)}/talk?session={ui.esc(sid8)}", SHARED_BTN))
     elif seam == "expired":
         body = f'{n}회차 · {ui.esc(_origin_text(th))} · {EXPIRED_TAIL}'
     else:
@@ -423,7 +440,7 @@ def _seam(iid, it, key, items):
         extra = (f'<details class="ho" data-k="{ui.esc(key)}:ho"><summary>{ui.icon("article")}{HANDOFF_VIEW}</summary>'
                  f'<div class="full">{textlinks.esc(log.get("text") or "")}</div></details>')
     elif seam == "handoff" and it.get("last_handoff"):
-        body += " · " + _a(f"{base}/issues/{int(iid)}/handoff", HANDOFF_VIEW)
+        body += " · " + _a(f"/issues/{int(iid)}/handoff", HANDOFF_VIEW)
     elif seam == "handoff":
         body += f' · <span class="gone">{HANDOFF_GONE}</span>'
     return _keyed(key, "div", "seam", f'<div class="in"><span class="t">{body}</span></div>{extra}'
@@ -550,7 +567,7 @@ def render_items(iid, f, *, token, keys=None):
             out.append(_with_attrs(_times(dec_mine_html(iid, it["row"], it["text"], key=keys(it["key"]))), _attrs(it)))
         elif kind == "attach":
             r = it["row"]
-            href = f"{ui.base()}/issues/{int(iid)}/file/{int(r['id'])}"
+            href = f"/issues/{int(iid)}/file/{int(r['id'])}"
             tx = (f'첨부 · {_a(href, ui.esc(r.get("name") or ""))}'
                   f' · {ui.esc(issue_file._size_label(int(r.get("bytes") or 0)))}') + _attach_media(iid, r)
             out.append(_hist_line(keys(it["key"]), "attach", "attach_file", tx, r.get("created"), attrs=_attrs(it)))
@@ -1455,7 +1472,7 @@ def _views_html():
     seg = "".join(f'<button type="button" class="btn ghost" data-act="view-set" data-v="{v}" title="{name}" '
                   f'aria-label="{name}" aria-pressed="{"true" if v == VIEWS[0][0] else "false"}">{ui.icon(ic)}</button>'
                   for v, name, ic in VIEWS)
-    one = f"{VIEW_HEAD}: {VIEWS[0][1]}"
+    one = f"{VIEW_HEAD}: {VIEWS[0][1]} — 누르면 {VIEWS[1][1]}"
     return (f'<div class="seg tk-views" role="group" aria-label="{VIEW_HEAD}">{seg}</div>'
             f'<button type="button" class="btn ghost tk-view1" data-act="view" title="{one}" aria-label="{one}">'
             f'{ui.icon(VIEWS[0][2])}</button>')
@@ -1492,6 +1509,10 @@ def _tl_panel():
 VIEW_TAIL = " (관제소 전체)"
 
 
+# 좁은 꼴 「100%」 단추의 이름(단추 규칙 판단 62) — 지금 값은 `web/talkzoom.js` `label` 이 고친다(같은 글)
+FZ_POP_NAME = "글자 크기 {pct} — 누르면 작게·크게 칸이 뜬다"
+
+
 def _zoom_html():
     """글자 크기 손잡이(설계 7절, 결정 9) — 넓은 창은 머리 줄 [−][100%][+], 1024 미만 창과 폰은 백분율 단추 하나가 그 세
     칸을 머리 줄 아래 뜬 칸으로 연다. 둘 다 그리고 CSS 가 고른다. 값은 관제소 전체 보기 값이고(이슈 #20317 판단 7·8) 지금 크기와
@@ -1502,7 +1523,8 @@ def _zoom_html():
             f'<button {b} tk-fzv" data-fz="reset" title="기본 크기로(100% = 14px){VIEW_TAIL}" '
             f'aria-label="글자 크기 100%, 누르면 기본 크기로">100%</button>'
             f'<button {b}" data-fz="up" title="글자 크게{VIEW_TAIL}" aria-label="글자 크게">{ui.icon("add")}</button></div>'
-            f'<button {b} tk-fz1" data-fz="pop" aria-expanded="false" aria-label="글자 크기 100%{VIEW_TAIL}, 조정 칸 열기">100%</button>')
+            f'<button {b} tk-fz1" data-fz="pop" aria-expanded="false" title="{FZ_POP_NAME.format(pct="100%")}" '
+            f'aria-label="{FZ_POP_NAME.format(pct="100%")}">100%</button>')
 
 
 # 대화 테마(이슈 2295) — (값, 이름). 첫 값이 기본이다. 정본은 보기 설정 `view.THEMES`(이슈 #20317) — 같은 표를 가리키고,
@@ -1515,7 +1537,8 @@ VSET_HEAD = "보기 설정"
 
 
 WIN_LABEL = "새 창으로 열기"
-WIN_TIP = "이 대화만 새 창으로 연다 — 관제소 메뉴 없이, 읽기·보내기는 여기와 같다"
+WIN_TIP = f"{WIN_LABEL} — 이 대화만 관제소 메뉴 없이 연다. 읽기·보내기는 여기와 같다"
+DOCK_LABEL = "다시 붙이기"
 
 
 def win_href(iid, session=""):
@@ -1541,8 +1564,19 @@ def _dock_html():
     폰의 「새 창으로 열기」 탭과 알림 판 iframe 에서는 숨은 채다. 크롬 화면·조수 창·이슈 창 안 문서(이슈 #20445)는 빈 글."""
     if ui.chrome_on() or ui.secwin_on() or ui.iwin_on():
         return ""
-    return (f'<button type="button" class="btn ghost tk-dock" data-dock hidden aria-label="다시 붙이기"'
-            f' title="이 화면을 본 창으로 돌려보내고 이 창을 닫는다">{ui.icon("open_in_browser")}</button>')
+    return (f'<button type="button" class="btn ghost tk-dock" data-dock hidden aria-label="{DOCK_LABEL}"'
+            f' title="{DOCK_LABEL} — 이 화면을 본 창으로 돌려보내고 이 창을 닫는다">{ui.icon("open_in_browser")}</button>')
+
+
+def _fold_items(iid, session=""):
+    """넓은 창 머리 줄이 넘치면 ⋮ 메뉴 「옮겨 가기·보기」 묶음 끝으로 옮겨 오는 두 줄(이슈 #20278, 단추 규칙 2.5절) — 접는 차례대로
+    「새 창으로 열기」·「대화 목록」이다. `hidden` 으로 그리고 `web/talkmenu.js` 「머리 줄 접기」가 그 단추를 접은 동안만 켠다(폰은 늘
+    숨는다). 새 창 줄의 `tk-win1` 은 이슈 창 안에서 누르면 판을 닫는 표다(`web/panel.js`)."""
+    win = (f'<a class="tk-mi tk-win1" role="menuitem" data-fold="1" data-act="newwin" hidden target="wd-talk-{int(iid)}" '
+           f'href="{ui.esc(ui.url(win_href(iid, session)))}">{ui.icon("open_in_new")}<span class="l">{WIN_LABEL}</span></a>'
+           ) if ui.chrome_on() or ui.iwin_on() else ""
+    return (win + f'<button type="button" class="tk-mi" role="menuitem" data-fold="2" data-act="tl-open" hidden>{ui.icon("forum")}'
+            f'<span class="l">{TL_LABEL}</span></button>')
 
 
 def _win_item(iid, session=""):
@@ -1721,7 +1755,7 @@ def _bar_html(iid, title, *, tags=""):
     # 조수 창 모드(이슈 #20243)는 ‹ 를 안 그린다 — iframe 이 제 기록 칸이 없어 그 뒤로 가기가 바깥 쪽을 떠나게 한다(머리 줄도 CSS 가 감춘다).
     # 이슈 창·따로 창 안 문서(이슈 #20445)도 같다 — 닫기는 판·창 머리 줄의 몫이다
     back = "" if ui.secwin_on() or ui.iwin_on() else (
-        f'<a class="tk-back" href="{ui.esc(ui.addr(back_to))}" data-stage-back title="{BACK_LABEL}" aria-label="{BACK_LABEL}">'
+        f'<a class="tk-back tipdown" href="{ui.esc(ui.addr(back_to))}" data-stage-back{ui.tip(BACK_LABEL)} aria-label="{BACK_LABEL}">'
         f'{ui.icon("chevron_left")}</a>')
     return (back +
             f'<a class="tk-tt" href="{ui.base()}/issues/{iid}{INFO_MARK}" title="{BODYPOP_HEAD}" data-face-go data-bp-open '
@@ -1737,8 +1771,8 @@ def _hmore_html():
     """폰 머리 줄 오른쪽 끝 ⋮(이슈 #20420 ③, 결정 20420.1) — ＋ 서랍 「메뉴」 칸과 같은 메뉴 `#tk-menu` 를 연다(`web/sessionchat.js`
     `opener`). 열면 메뉴가 머리 줄 아래 오른쪽에 선다(`data-at="top"`). 넓은 창은 CSS 가 숨긴다(그 자리는 `.tk-dmore`). 폰 단계
     껍데기는 칸 문서 머리 줄을 감추고 제 머리 `#sg-more` 가 칸 창 `wdTalkMore.toggle()` 로 이 단추를 대신 누른다."""
-    return (f'<button type="button" class="tk-hmore" title="{MORE_LABEL}" aria-label="{MORE_LABEL}" '
-            f'aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
+    return (f'<button type="button" class="tk-hmore tipdown"{ui.tip(MORE_LABEL)} aria-label="{MORE_LABEL}" '
+            f'aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_horiz")}</button>')
 
 
 def _bodypop_html(iid, title, body):
@@ -1759,7 +1793,7 @@ def _bodypop_html(iid, title, body):
             '</div></dialog>')
 
 
-def _menu_html(iid, th, *, token, facts, role=""):
+def _menu_html(iid, th, *, token, facts, role="", session=""):
     """⋮ 메뉴(이슈 #20061 결정 3·4) — 세 묶음이고 줄마다 아이콘이다.
 
     1. 이슈와 세션에 하는 일: 이슈 고정(고정이면 「고정 해제」, `menuitemcheckbox`) · 모델 바꾸기(조정 이슈는 없다 — 조정자 호출은
@@ -1769,7 +1803,7 @@ def _menu_html(iid, th, *, token, facts, role=""):
     2. 옮겨 가기와 보기(`.tk-mg2`): 다음 결정(`facts` 의 `next` — 열린 결정이 있는 다음 이슈, 없으면 숨음)과 결정 목록(이 둘은 넓은 창에도 선다, 이슈
        #20435) · 이슈 정보 · 대화 목록 · 이 대화에서 찾기 · 받는 세션 바꾸기(회차가 둘 이상일 때만 — 처음 값은
        `rounds`, 그 뒤는 JS 가 지금 회차로 고친다) · 보기 설정(도구 줄 보기·글자 크기·테마·새 창을 시트 한 장에).
-       넓은 창은 이 묶음을 숨기고 끝의 「화면 보내기」(`.tk-mgd`, 이슈 #20110 판단 5)만 세운다 — 폰은 거꾸로 ＋ 서랍 칸이 그 입구라
+       넓은 창은 이 묶음을 숨기고(머리 줄이 넘쳐 접힌 단추는 묶음 끝 `_fold_items` 줄로 온다) 끝의 「화면 보내기」(`.tk-mgd`, 이슈 #20110 판단 5)만 세운다 — 폰은 거꾸로 ＋ 서랍 칸이 그 입구라
        이 줄을 숨긴다. 창을 안 싣는 새 창(`chrome=0`)에는 없다.
     3. 끊는 일(`.tk-mg3`, 숨음): 세션 끄기 — 산 세션일 때 JS 가 켠다. 조수·임시 조수 대화(`role`)는 그 위에 멈춤(`.tk-mgp`, 숨음)이 선다 —
        폰 보내기가 멈춤으로 바뀌지 않는 대신이다(이슈 #20111 결정 30). 일하는 중일 때 폰에서만 `web/talkmenu.js` 가 켠다.
@@ -1823,6 +1857,7 @@ def _menu_html(iid, th, *, token, facts, role=""):
               f'<span class="l">{MENU_SID}</span><span class="dim tk-mn">{_round_label(th)}</span></button>'
             + f'<button {m2} data-act="viewset">{ui.icon("tune")}<span class="l">{MENU_VIEWSET}</span>'
               f'<span class="dim tk-mvs">{VIEWS[0][1]} · 100%</span></button>'
+            + _fold_items(iid, session)
             + screen
             + '<hr class="tk-mg3" role="separator" hidden>'
             + (f'<button type="button" class="tk-mi risk tk-mg3 tk-mgp" role="menuitem" data-act="stop" hidden>{ui.icon("stop")}'
@@ -1836,7 +1871,7 @@ def _dmore_html():
     """데스크톱 머리 줄 ⋮(이슈 #20061) — 폰 ＋ 서랍 「메뉴」 칸(#20071)과 같은 메뉴 `#tk-menu` 를 연다. 글자 크기 손잡이 뒤, 폰
     머리줄 앞."""
     return (f'<button type="button" class="btn ghost tk-dmore" title="{MORE_LABEL}" aria-label="{MORE_LABEL}" '
-            f'aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_vert")}</button>')
+            f'aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_horiz")}</button>')
 
 
 DRAWER_MENU, DRAWER_LIST, DRAWER_LAST, DRAWER_EDIT = "메뉴", "내 글 목록", "마지막 내 글", "순서 바꾸기"
@@ -1870,7 +1905,7 @@ def _drawer_tiles(iid, th, off, mine=1):
         "fz": btn("fz", ui.icon("format_size"), MENU_FZ, " data-fzopen"),
         "info": f'<a class="tk-dt" data-d="info" data-face-go href="{ui.base()}/issues/{iid}{INFO_MARK}">{ui.icon("info")}<span>{MENU_INFO}</span></a>',
         # ⋮ 메뉴의 폰 손잡이(결정 18) — 넓은 창 머리 ⋮(`.tk-dmore`)와 같은 메뉴를 연다
-        "menu": btn("menu", ui.icon("more_vert"), DRAWER_MENU, ' aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu"'),
+        "menu": btn("menu", ui.icon("more_horiz"), DRAWER_MENU, ' aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu"'),
         # 이 대화에서 찾기(이슈 #20301 판단 16) — 「메뉴」 바로 뒤. 누르면 서랍을 닫고 찾기 판(셸 시트 92%)을 연다(`web/talkfind.js`)
         "find": btn("find", ui.icon("find_in_page"), DRAWER_FIND, ' data-act="find" aria-haspopup="dialog"'),
         "list": btn("list", ui.icon("person_search"), DRAWER_LIST, ' data-act="mine-list"' + gone),
@@ -1995,23 +2030,44 @@ def _srow_html(role):
             f'<b>{SEC_PICK}</b></button></div>')
 
 
-def _sec_head_html(role):
-    """데스크톱 대화 머리 오른쪽 묶음 맨 앞의 조수 단추(결정 2) — 값 없는 `data-sec` 라 `web/secretary.js` 가 칠하고 누름을 받는다
-    (조수 화면이면 돌아가기). 조수 대화에서는 이름이 「돌아가기 · 이슈」다(갈 곳은 JS 가 고친다). 안 끝난 임시 조수가 있으면 그 뒤에
-    「대화 고르기」 글 단추(JS 가 켠다). 폰 꼴은 CSS 가 숨기고 서랍 줄이 대신한다. 셸 칸 문서(칸 줄 끝 단추가 있다, 결정 1)와 창을
-    안 싣는 새 창에는 없다. 툴팁은 머리 단추와 같은 첫 줄(`ui.sec_tip`, 판단 56 — 조수 화면이면 JS 가 「돌아가기 · <곳> — 단축키 …」로
-    고친다), 조수 창을 여닫는 단추라 `role="button"`·`aria-pressed`(판 2 전체 리뷰 Minor 2)."""
+SEC_BACK_HEAD = f"{BACK_LABEL} — "        # 머리 뒤로 단추의 이름 앞글(단추 규칙 3-3) — 서랍 줄·닫힌 대화 줄은 `SEC_BACK` 그대로다
+
+
+def _sec_hotkey():
+    return ui.hotkeys().get(ui.SECRETARY_PATH, "") if ui.hotkeys_on() else ""
+
+
+def _sec_back_html():
+    """데스크톱 조수·임시 조수 대화 머리 맨 앞(제목 앞)의 뒤로 단추(이슈 #20278, 단추 규칙 3-3) — `chevron_left` 아이콘만, 이름과 툴팁은
+    「뒤로 — <갈 곳>」이다(갈 곳은 `web/secretary.js` 가 고친다). 하는 일은 머리 조수 단추(값 없는 `data-sec`)와 같아서 조수 창이 열려
+    있으면 먼저 창을 닫는다 — 그동안은 JS 가 조수 그림과 이름으로 칠하고, 그 툴팁이 `data-sec-tip` 이다. 폰 꼴은 CSS 가 숨긴다(폰은
+    `a.tk-back` 이 선다). 셸 칸 문서와 창을 안 싣는 새 창에는 없다."""
     if not ui.chrome_on() or ui.slot_on():
         return ""
-    hk = ui.hotkeys().get(ui.SECRETARY_PATH, "") if ui.hotkeys_on() else ""
-    name = f"{SEC_BACK}{SEC_BACK_HOME}" if role else SEC_NAME
-    pick = (f'<button type="button" class="btn ghost tk-secpick" data-act="sec-pick" aria-haspopup="dialog" hidden>{SEC_PICK}'
-            f'{ui.icon("expand_more")}</button>') if role else ""
-    return (f'<a class="btn ghost tk-sec" href="{ui.base()}{ui.SECRETARY_PATH}" role="button" data-sec aria-label="{ui.esc(name)}"'
-            f' aria-pressed="false"{ui.tip(ui.sec_tip(hk))}>'
+    tip, name = ui.sec_tip(_sec_hotkey()), f"{SEC_BACK_HEAD}{SEC_BACK_HOME}"
+    return (f'<a class="btn ghost tk-sec tk-secbk" href="{ui.base()}{ui.SECRETARY_PATH}" role="button" data-sec aria-label="{ui.esc(name)}"'
+            f' aria-pressed="false" data-sec-tip="{ui.esc(tip)}"{ui.tip(name + tip[len(ui.sec_tip("")):])}>'
+            f'<span class="bi">{ui.icon("chevron_left")}</span><i class="dot" aria-hidden="true" hidden></i>'
+            '<b class="cnt" aria-hidden="true" hidden></b></a>')
+
+
+def _sec_head_html(role):
+    """데스크톱 대화 머리 오른쪽 묶음 맨 앞의 조수 단추(결정 2) — 값 없는 `data-sec` 라 `web/secretary.js` 가 칠하고 누름을 받는다. 늘
+    아이콘과 「조수」 글자다(이슈 #20278 — `room_service` 가 레일 「알림」의 종과 닮아 글자를 남긴다, `data-keep-label="clash"`). 단축키는
+    단추 안에 그리지 않고 툴팁(`ui.sec_tip`, 판단 56)과 `?` 목록이 싣는다. 조수 대화에는 이 단추 대신 제목 앞 뒤로 단추
+    (`_sec_back_html`)가 서고, 여기에는 안 끝난 임시 조수가 있을 때 「대화 고르기」 글 단추만 선다(JS 가 켠다). 폰 꼴은 CSS 가 숨기고
+    서랍 줄이 대신한다. 셸 칸 문서(칸 줄 끝 단추가 있다, 결정 1)와 창을 안 싣는 새 창에는 없다. 조수 창을 여닫는 단추라
+    `role="button"`·`aria-pressed`(판 2 전체 리뷰 Minor 2)."""
+    if not ui.chrome_on() or ui.slot_on():
+        return ""
+    if role:
+        return (f'<button type="button" class="btn ghost tk-secpick" data-act="sec-pick" aria-haspopup="dialog" hidden>{SEC_PICK}'
+                f'{ui.icon("expand_more")}</button>')
+    return (f'<a class="btn ghost tk-sec" href="{ui.base()}{ui.SECRETARY_PATH}" role="button" data-sec data-keep-label="clash"'
+            f' aria-label="{ui.esc(SEC_NAME)}" aria-pressed="false"{ui.tip(ui.sec_tip(_sec_hotkey()))}>'
             f'<span class="bi">{ui.icon("room_service")}<span class="sx" hidden>{ui.icon("expand_less")}</span></span>'
-            f'<span class="tslbl">{ui.esc(name)}</span>{f"<kbd>g {ui.esc(hk)}</kbd>" if hk else ""}'
-            '<i class="dot" aria-hidden="true" hidden></i><b class="cnt" aria-hidden="true" hidden></b></a>' + pick)
+            f'<span class="tslbl">{ui.esc(SEC_NAME)}</span>'
+            '<i class="dot" aria-hidden="true" hidden></i><b class="cnt" aria-hidden="true" hidden></b></a>')
 
 
 def _temp_html(sec, closed):
@@ -2181,6 +2237,8 @@ def render_deccard(token, iid, *, agents):
         issue = tracker.get(conn, int(iid))
         if issue is None:
             return 404, ""
+        if tracker.is_ask(conn, int(iid)):      # 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6)
+            return 200, ""
         live = face_live(tracker.sessions_for(conn, int(iid)), agents)
         at, drows = _moved_rows(conn, iid) or (int(iid), decision_panel.batch_rows(conn, int(iid)))
         nxt = _next_iid(conn, at, drows)
@@ -2246,10 +2304,13 @@ def render_page(token, iid, *, session="", agents, registry):
         facts = dict(_menu_facts(conn, iid, issue), next=nxt or decisions.next_open_issue(conn, iid))
         dsaved, nmine = talkdrawer.load(conn), talkmine.count(conn, iid)   # ＋ 서랍 칸 차례·내 글 수(이슈 #20071)
         foreign = ui.foreign_head_of(conn, iid)          # 범위 밖 머리(이슈 #20179 판 4 작업 8, 판단 49) — 정보 면과 같은 줄
+        ask_issue = tracker.is_ask(conn, iid)
     finally:
         conn.close()
     ndec = sum(1 for r in drows if r["state"] == "open")
-    deccard = _deccard_html(token, issue, drows, live=live, next_iid=nxt)
+    # 팀원 요청(이슈 #20494 판 2 Task 6) — 물음은 요청 카드에서 답한다. 결정 카드와 띠 대신 「요청 카드에서 답하기」 한 줄(`a.tk-ask`)이
+    # 띠 자리에 서고, 답 줄임키 `a`·흐름의 「결정 카드에서 답하기」도 그 링크로 간다(`web/deccard.js`). `tk-dec` 를 주지 않는다 — 띠로 읽혀 숨는다
+    deccard = "" if ask_issue else _deccard_html(token, issue, drows, live=live, next_iid=nxt)
     first = next((t for t in reversed(ths) if recv and t.get("sid") == recv), None)
     found, _note = commits.discover(iid)
     commits.remember(iid, found)
@@ -2261,10 +2322,10 @@ def render_page(token, iid, *, session="", agents, registry):
     tparts = _temp_html(sec, closed) if role == "temp" else None
     # 폰 머리줄(#2395 — ‹ · 제목 덩이 · ⋮, ⋮ 는 #20071 에 ＋ 서랍 칸으로 갔다가 #20420 ③ 에 머리 줄에도 돌아왔다)은 같은 머리 줄 끝에 서고 CSS 가 폭에 따라 옛 손잡이와 갈라 보인다. ⋮ 메뉴는 머리 줄 밖
     # 넓은 창 제목을 누르면 본문 팝업(이슈 #20420 ④) — 폰 제목 덩이(`.tk-tt`)와 같은 `data-bp-open`. 팝업은 메뉴 뒤 뿌리 자식
-    head = (f'<header class="hd"><span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}" '
+    head = (f'<header class="hd">{_sec_back_html() if role else ""}<span class="tk-id">#{iid}</span><span class="tk-title" title="{ui.esc(title)}" '
             f'role="button" tabindex="0" aria-haspopup="dialog" data-bp-open>{ui.esc(title)}</span>{_sec_head_html(role)}{faces}{_find_html()}{_tl_html(iid)}{_win_html(iid, session)}{_dock_html()}{_views_html()}'
             f'{_theme_html(_win_item(iid, session))}{_zoom_html()}{_dmore_html()}'
-            f'{_bar_html(iid, title, tags=issue.get("tags") or "")}</header>{_menu_html(iid, first, token=token, facts=facts, role=role)}'
+            f'{_bar_html(iid, title, tags=issue.get("tags") or "")}</header>{_menu_html(iid, first, token=token, facts=facts, role=role, session=session)}'
             f'{_bodypop_html(iid, title, issue.get("body"))}')
     quick = _quick_of(issue)
     # 대화 목록 펼침 판. 뿌리(`#sessionchat.talk`)가 자리 기준이다
@@ -2286,7 +2347,7 @@ def render_page(token, iid, *, session="", agents, registry):
             # 결정 카드 자기 칸(이슈 #2403 판단 42) — 질문 카드 칸(`.sc-midslot`)은 조각마다 갈아 끼우니 따로 둔다
             + f'<div class="sc-decslot">{deccard}</div>'
             # 열린 결정 띠 — 카드 바로 아래·작성 줄 바로 위(이슈 #20252, 펴기·접기 한 자리)
-            + _dec_html(iid, ndec, len(drows), len(drows) - ndec)
+            + (askcard.link_line(iid) if ask_issue else _dec_html(iid, ndec, len(drows), len(drows) - ndec))
             # 내 글 오가기(이슈 #20071 결정 7·8) — 경고 줄과 오가기 줄 그릇. 오가는 동안 폰은 작성 줄 자리를, 넓은 창은 모델 줄 자리를
             # 빌린다. 줄 안은 `web/talkmine.js` 가 짓는다. 그 앞은 ＋ 서랍 순서 바꾸기 손잡이 줄 그릇(결정 34 — 모드 동안 폰 작성 줄 자리를
             # 빌린다, 안은 `web/talkdrawer.js` 가 짓는다)
@@ -2303,7 +2364,8 @@ def render_page(token, iid, *, session="", agents, registry):
     # 경로 접두를 붙인다(`ui.css_with_base` 와 같은 치환). 테마는 문서 뿌리 값이다(`view.boot_script` 가 그리기 전에 단다, 이슈 #20317)
     talk_css = ui.TALK_CSS.replace("url(/assets/", f"url({ui.base()}/assets/") if ui.base() else ui.TALK_CSS
     body = (f'{codeview.hl_css()}{_theme_hl_css()}<style>{talk_css}</style><style>{ui.TALKSCHED_CSS}</style>'
-            f'<div id="sessionchat" class="sc talk{" tk-closedon" if closed else ""}" data-iid="{iid}" data-live="{live}" '
+            + (f"<style>{ui.ASKCARD_CSS}</style>" if ask_issue else "")
+            + f'<div id="sessionchat" class="sc talk{" tk-closedon" if closed else ""}" data-iid="{iid}" data-live="{live}" '
             # 조수 갈래와 조수 번호(이슈 #20111) — 임시 조수 이름은 폰 부제(「임시 조수 2」)가 쓴다. 다른 이슈 대화에는 없다
             + (f'data-role="{role}" data-sec="{sec}" data-tname="{ui.esc(TEMP_NAME)}" ' if role else '')
             # 조수 창 모드(이슈 #20243 작업 6) — JS 가 흐름 받기 주소에 창 질의를 잇고 본문 쪽(`parent.wdSecWin`)과 손을 잡는다.

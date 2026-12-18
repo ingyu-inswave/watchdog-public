@@ -153,7 +153,7 @@ def test_text_and_chips_are_both_required_and_every_link_keeps_the_text():
 
 def test_more_kinds_chip_says_how_many_boxes_are_checked_and_has_no_icon():
     def head(*kinds):
-        return re.search(r'<summary class="chip( on)?">(.*?)</summary>', notifications.render_page("tok", kind=kinds)).groups()
+        return re.search(r'<summary class="chip( on)?" data-more-n>(.*?)</summary>', notifications.render_page("tok", kind=kinds)).groups()
     check = ui.icon("check")
     assert head() == (None, "종류 더")
     assert head("merge") == (" on", check + "종류 더 · 1")
@@ -238,3 +238,9 @@ def test_failure_is_500_for_the_fragment_and_a_readable_page_otherwise(monkeypat
     assert st == 200 and notifications.LOAD_FAIL in page
     assert f'href="/notifications?kind=merge&amp;q={Q}" data-keepq>다시 읽기</a>' in page
     assert "data-wd-fbox" not in page.split("<body", 1)[-1].split("nfail", 1)[0]       # 거를 목록이 없으면 칸도 없다
+
+
+def test_read_all_button_icon_is_done_all():
+    """이슈 #20279 판 2 어긋남 23 — 「모두 읽음」은 `done_all`(일괄), `check` 는 개별 완료 몫이고 글자는 남는다."""
+    h = notifications._read_all_form("tok", 3, "")
+    assert 'data-keep-label="risk"' in h and ui.icon("done_all") in h and ui.icon("check") not in h and "모두 읽음" in h

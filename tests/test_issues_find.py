@@ -2,7 +2,7 @@
 정지 행.
 
 - 거르기 규칙(판단 5·39): 번호 앞자리와 제목 낱말(모두 들어야), 본문은 안 본다 — `tracker.filter_match` 와 `list_issues(q=)`.
-- 차례별 거르기(판단 7·41·33): 묶음 안에서 거르고 빈 묶음은 숨고, 대기 접이는 펴고, 맨 앞에 「본문까지 찾기」 줄.
+- 차례별 거르기(판단 7·41·33): 묶음 안에서 거르고 빈 묶음은 숨고, 대기 접이는 펴고, 맨 앞에 「검색 창에서 더 찾기」 줄.
 - 정지 행(판단 48): 「내 차례」 끝 「머지 큐 몫」 층의 첫 행(세지 않는다, 이슈 #20141), 거르는 동안 숨는다.
 - 도구줄(#2280 판단 10·48·88, 판단 9·10·47): 나눔 단추 둘 + ⋯ + 거르기 칸.
 - 주소: `/issues?q=` 는 차례별, 다른 쿼리는 종전 그대로. 상태별의 목록 몸통 조각 `frag=rows`.
@@ -71,7 +71,7 @@ def test_turn_filter_guide_line_is_first_and_opens_search_window():
     h = _filtered("대화 면")
     guide = '<a class="wf-guide" href="/search?q=%EB%8C%80%ED%99%94%20%EB%A9%B4" data-sw-q="대화 면" data-search="/search?q=">'
     assert guide in h and h.index(guide) < h.index('<section class="wf-b"')
-    assert "본문까지 찾기 — 검색 창에서 「대화 면」" in h
+    assert "검색 창에서 더 찾기 — 「대화 면」" in h
     # 거르지 않을 때도 길잡이·0건 줄(공용 `ui.filter_zero`, 이슈 #20007 판 3)은 숨긴 채 선다 — 화면 거르기가 서버 조각 전에 켠다
     plain = _filtered("")
     assert '<div class="wf-guides" data-guides hidden>' in plain and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in plain
@@ -86,7 +86,7 @@ def test_turn_filter_guide_leads_with_the_made_view_line_and_its_count():
     assert made and made.group(1) == "/issues?view=made&amp;q=%EB%8C%80%ED%99%94%20%EB%A9%B4"
     assert '끝난 이슈까지 만든 순에서 보기<span data-mn data-mq="대화 면"> — 1,234건</span>' in made.group(2)
     assert "format_list_bulleted" in made.group(2)
-    assert made.start() < h.index('data-sw-q="대화 면"') < h.index('<section class="wf-b"')      # 맨 앞, 「본문까지 찾기」 앞
+    assert made.start() < h.index('data-sw-q="대화 면"') < h.index('<section class="wf-b"')      # 맨 앞, 「검색 창에서 더 찾기」 앞
     assert "data-mn" not in _filtered("대화 면")                         # 못 셈 — 수 없이 줄만
     assert "끝난 이슈까지 만든 순에서 보기</span>" in _filtered("대화 면")
     assert "data-made" in _filtered("")                                  # 숨은 길잡이 상자 안에 서 있다(스크립트가 켠다)
@@ -155,7 +155,7 @@ def test_wait_more_line_counts_the_made_open_view_not_the_bucket(monkeypatch):
 def test_turn_filter_no_match_is_one_line_plus_guide():
     h = _filtered("없는말")
     assert '<p data-wd-fzt>「없는말」에 맞는 이슈가 없다</p>' in h and "data-guides>" in h
-    assert "검색 창에서 「없는말」 찾기" in h and "본문까지 찾기" not in h        # 0건 줄 단추가 「본문까지 찾기」 일을 한다
+    assert "검색 창에서 「없는말」 찾기" in h and "검색 창에서 더 찾기" not in h        # 0건 줄 단추가 「검색 창에서 더 찾기」 일을 한다
     assert '<section class="wf-b"' not in h and fv.EMPTY not in h
 
 
@@ -252,7 +252,7 @@ def test_toolbar_menu_items():
     assert re.findall(r'<a class="mi" href="([^"]+)"[^>]*>([^<]+)</a>', menu) == [
         ("/issues?view=chains", "사슬 보기"), ("/field", "기술지원 시작"), ("/secretary/start", "조수 시작"),
         ("/delegate", "맡길 거리"), ("/merge", "머지 큐 열기")]     # 맡길 거리는 「지금」 묶음에서 왔다(#20145 판 2 판단 20)
-    assert "맡길 거리" in re.search(r'<summary aria-label="보기 더"[^>]*>', menu).group(0)    # 툴팁 글에도
+    assert "맡길 거리" in re.search(r'<summary aria-label="더 보기 — 보기"[^>]*>', menu).group(0)    # 툴팁 글에도
     assert "행 읽는 법" in menu and fv.LEGEND in menu and fv.LEGEND_CELLS in menu
     assert "<kbd>n</kbd> 새 이슈" in menu and "<kbd>f</kbd> 거르기 칸" in menu and "<kbd>j</kbd>" in menu
     # 키와 행 누르는 법(#2280 판단 88 → 이슈 #20145) — Enter·→·`.`·r, 폰 누름·길게 누름, 데스크톱 누름·점 셋
@@ -398,7 +398,7 @@ def test_toolbar_menu_button_is_an_icon_button_not_the_done_more_link():
     from helpers import css_rule
     h = fv.toolbar("turn")
     assert 'class="rowmenu wf-tools"' in h and "wf-more" not in h
-    assert f'aria-label="보기 더"' in h and ui.icon("more_horiz") in h
+    assert f'aria-label="더 보기 — 보기"' in h and ui.icon("more_horiz") in h
     css = open(fv.__file__.rsplit("/", 1)[0] + "/web/shell.css", encoding="utf-8").read()
     btn = css_rule(css, ".wf-bar>.wf-tools>summary")
     assert "min-width:32px" in btn and "min-height:32px" in btn and "border:1px solid var(--control-border)" in btn

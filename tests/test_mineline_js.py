@@ -103,7 +103,7 @@ def _browse(tmp_path, body, data):
 
 _SHELL = ('<aside class="drawer"></aside><nav></nav><div class="sheetscrim" aria-hidden="true"></div>'
           '<div class="sheet" role="dialog" aria-label="화면 이동"></div>')
-_NI_STUB = "<script>window.__ni = 0; window.WdNewIssue = {open: function(){ window.__ni++; }};</script>"
+_NI_STUB = "<script>window.__ni = 0; window.wdSecWin = {newIssue: function(){ window.__ni++; }};</script>"
 
 
 def _rows(extra=()):

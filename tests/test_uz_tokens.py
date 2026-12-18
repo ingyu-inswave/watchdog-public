@@ -377,6 +377,8 @@ ROW_RULES = [
     (".wf-row.kid>.wf-go", "height", 32, "@container wflist (min-width:900px)"),
     (".wf-rel-fold,.wf-rel-done", "min-height", 32, "@container wflist (min-width:900px)"),
     (".wf-bar:not(:empty)", "min-height", 32, None),
+    # 목록 끝 층 「본문·대화·결정에서 맞은 이슈」 행(이슈 #20525) — 데스크톱 40, 폰 48
+    (".wf-xb", "min-height", 40, None), (".wf-xb", "min-height", 48, "@media (max-width:1179px) and (pointer:coarse)"),
     (".wf-row:not(.mb-row)>.wf-go", "min-height", 48, "@container wflist (max-width:899px)"),    # 둘째 줄 꼴(이슈 #20361) — 폰도 48(제목 21 + 꼬리 18 + 여백 8)
     (".wf-sf", "min-height", 32, "@media (pointer:fine)"),                                      # 대기 칸 접이 줄 — 마우스 32, 터치는 아래 `.wf-rel-fold` 와 같은 44
     (".wf-ends>.wf-more", "min-height", 44, "@media (max-width:1179px) and (pointer:coarse)"),

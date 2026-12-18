@@ -453,13 +453,62 @@ def test_an_empty_condition_leaves_no_dangling_separator():
     assert reserve.text(bare._replace(past=True, why="까닭"), _day(0)) == f"지난 예약 {_day(6)[5:]} · 까닭"
 
 
-def test_wake_clock_is_the_batch_seed():
-    import batch
-    assert batch.CATALOG["pan-wake"]["seed"] == [("*", reserve.WAKE_AT)]
-
-
 def test_reserve_does_not_load_the_heavy_modules():
     out = subprocess.run([sys.executable, "-c", "import sys, reserve; print([m for m in "
                           "('issues', 'flow', 'batch', 'chain_state') if m in sys.modules])"],
                          capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(reserve.__file__)))
     assert out.stdout.strip() == "[]", out.stderr
+
+
+# ── 때에 시각(이슈 #20485 3-2) ───────────────────────────────────────────────
+
+def test_word_with_time():
+    assert reserve.word(_resv(0, hm="18:30"), _day(0)) == "예약 오늘 18:30"
+    assert reserve.word(_resv(1, hm="18:30"), _day(0)) == "예약 내일 18:30"
+    assert reserve.word(_resv(6, hm="08:00"), _day(0)) == f"예약 {_day(6)[5:]}"
+    assert reserve.word(_resv(6, hm="18:30"), _day(0)) == f"예약 {_day(6)[5:]} 18:30"
+    assert reserve.word(_resv(-3, hm="18:30", past=True, why="x"), _day(0)) == f"지난 예약 {_day(-3)[5:]}"
+
+
+def test_row_resv_reads_time(conn):
+    iid = tracker.create(conn, "t", size="S")
+    assert tracker.resv_set(conn, iid, f"{_day(3)}T18:30", COND)
+    row = tracker.get(conn, iid)
+    r = reserve.of_row(row, _day(0))
+    assert (r.at, r.hm, r.pan) == (_day(3), "18:30", 0)
+    assert reserve.stamp(r) == f"{_day(3)}T18:30"
+    assert reserve.row_date(row) == _day(3) and reserve.state_word(row) == f"예약 {_day(3)[5:]}"
+    p = reserve.row_pan(row)
+    assert (p.k, p.date, p.hm, p.cond) == (0, _day(3), "18:30", COND)
+    assert tracker.resv_set(conn, iid, _day(4), COND)                     # 옛 꼴 — 08:00
+    r = reserve.of_row(tracker.get(conn, iid), _day(0))
+    assert (r.at, r.hm) == (_day(4), "08:00")
+
+
+def test_ledger_resv_reads_time_and_orders_by_time(conn):
+    iid = _issue(conn, f"기다림 {_day(2)} 18:30 — 늦은", f"기다림 {_day(2)} 09:00 — 이른")
+    r = _of(conn, iid)
+    assert (r.at, r.hm, r.pan) == (_day(2), "09:00", 2)
+
+
+@pytest.mark.parametrize("at", ["T18:30", "T24:00", "T8:00", "T18:30:00"])
+def test_resv_set_takes_a_canonical_stamp(conn, at):
+    iid = tracker.create(conn, "t", size="S")
+    ok = at == "T18:30"
+    assert tracker.resv_set(conn, iid, _day(3) + at, COND) is ok
+    assert _cols(conn, iid)[0] == (_day(3) + at if ok else "")
+
+
+def test_room_reads_only_a_room_booking(conn):
+    """「계정 여유가 돌아오면」 예약(이슈 #20485 3-2) — 꼬리표와 마지막 맡김 사건의 `wake.room`."""
+    import json
+    iid = tracker.create(conn, "t", size="S")
+    assert reserve.room(conn, tracker.get(conn, iid)) is None                      # 꼬리표 없음
+    tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
+    tracker.add_event(conn, tracker.ACCT_WAIT_EV, issue_id=iid,
+                      detail=json.dumps({"by": "date", "wake": {"k": 0, "date": _day(1)}}))
+    assert reserve.room(conn, tracker.get(conn, iid)) is None                      # 엔진이 맡긴 정한 때
+    tracker.add_event(conn, tracker.ACCT_WAIT_EV, issue_id=iid,
+                      detail=json.dumps({"by": "date", "wake": {"k": 2, "date": _day(1), "room": 1, "cond": COND}}))
+    r = reserve.room(conn, tracker.get(conn, iid))
+    assert (r.k, r.date, r.cond) == (2, _day(1), COND) and r.at

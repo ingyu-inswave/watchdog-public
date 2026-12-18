@@ -186,6 +186,7 @@ _CSS = ('<style>'
         '.nchips .chip.on{background:var(--sel-bg);color:var(--text);border-color:var(--accent)}'
         '.nchips .chip .msr{font-size:calc(16px * var(--uz, 1));line-height:1}'
         '.nmore{display:contents}'
+        '.nlane-clear{order:2;margin:0 0 0 auto;display:flex}'
         '[data-wd-nmore][hidden]{display:none}'
         '.nmore>summary{list-style:none;cursor:pointer}'
         '.nmore>summary::-webkit-details-marker{display:none}'
@@ -220,16 +221,32 @@ def _href(kinds, q="", n=0, lane=""):
     return "/notifications" + ("?" + "&".join(ps) if ps else "")
 
 
-def _chips(kinds, q="", lane=""):
+def _chips(kinds, q="", lane="", clear=None):
     """「모두」 + 갈래 넷(`notify.LANES` 차례) + 「종류 더」(이슈 #20415 판 2). 처음 열면 「모두」다(결정 2308.1 답 3 — 모든
     갈래가 섞여 보인다). 켜진 칩은 `check` 아이콘 + `--sel-bg`. 칩에 수를 달지 않는다(판단 9·17). 갈래 칩과 종류 고름은 AND 라
     갈래 칩 주소는 고른 종류를, 「종류 더」 폼은 고른 갈래를 지니고, 둘이 함께 켜질 수 있다. 「모두」는 둘 다 푼다. 칩은 거르기
-    글 `q` 와도 AND 라 주소가 그 글을 지닌다."""
+    글 `q` 와도 AND 라 주소가 그 글을 지닌다. `clear` 는 token 이다 — 갈래를 골랐고 그 갈래에 안 읽은 줄이 있으면 「이 갈래 읽음」이 선다(이슈 #20485 8-2).
+    글에서는 「종류 더」 앞이고 CSS `order` 로 줄 끝에 앉는다 — 칩 줄을 `</details></div>` 로 끝나게 두려는 것이다."""
     out = [_chip("모두", _href((), q), not kinds and not lane)]
     for ln in notify.LANES:
         out.append(_chip(LANE_ICON[ln][0], _href(kinds, q, lane=ln), lane == ln))
+    if clear:
+        out.append(_lane_clear_form(clear, kinds, q, lane))
     out.append(_more_box(kinds, q, lane))
     return f'<div class="chips nchips">{"".join(out)}</div>'
+
+
+def _lane_clear_form(token, kinds, q, lane):
+    """「이 갈래 읽음」(이슈 #20485 8-2) — 고른 갈래의 안 읽은 알림만 「모두 읽음」과 같은 읽음 처리로 바꾼다(알림은 남고 다른 갈래는 그대로다).
+    종류 고름과 거르기 글(`q`, 치는 동안 `data-keepq` 칸을 모듈이 고친다)도 함께 지닌다 — 그 고름에 맞는
+    안 읽은 줄은 화면의 50줄 밖에 있어도 함께 읽음이 된다."""
+    return (f'<form class="nlane-clear" method="post" action="{ui.base()}/notifications/read">'
+            f'{ui.hidden("token", token)}{ui.hidden("lane", lane)}'
+            + "".join(ui.hidden("kind", k) for k in kinds)
+            + f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>'
+            f'<button type="submit" class="btn ghost sm"'
+            + ui.tip(f"{LANE_ICON[lane][0]} 갈래의 안 읽은 알림을 읽음으로 바꾼다 — 알림은 남고 다른 갈래는 그대로다")
+            + f'>{ui.icon("check")} 이 갈래 읽음</button></form>')
 
 
 def _chip(label, href, on):
@@ -246,7 +263,7 @@ def _more_box(kinds, q="", lane=""):
         f'{ui.esc(_label(k))}</label>' for k in more_kinds())
     head = f'{ui.icon("check") if kinds else ""}종류 더' + (f" · {len(kinds)}" if kinds else "")
     keep = f'<input type="hidden" name="lane" value="{lane}">' if lane else ""
-    return (f'<details class="nmore"><summary class="chip{" on" if kinds else ""}">{head}</summary>'
+    return (f'<details class="nmore"><summary class="chip{" on" if kinds else ""}" data-more-n>{head}</summary>'
             f'<form class="nmore-list" method="get" action="{ui.base()}/notifications">{keep}'
             f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>'
             f'<fieldset class="nmore-g" aria-label="더 볼 종류">{boxes}</fieldset>'
@@ -699,6 +716,10 @@ def render_page(token, *, kind="", lane="", n=PAGE, q=""):
             pref = notify.load_pref(conn, me)
             total = notify.unread_count(conn, lanes=notify.LANES, user=me, fold=True)
             heed = notify.unread_count(conn, lanes=("ask", "alert"), user=me, fold=True) if total else 0
+            lane_n = notify.unread_count(conn, lanes=(lane,), user=me, fold=True, kinds=kinds) if lane else 0
+            if lane_n and q:             # 거르기 글에 맞는 안 읽은 줄이 없으면 단추도 없다(`read_lane` 과 같은 고름)
+                found, _g = _find(conn, notify.recent(conn, kind=kinds, lanes=(lane,), limit=-1, user=me, fold=True), q)
+                lane_n = sum(1 for r in found if not r.get("is_read"))
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -707,7 +728,7 @@ def render_page(token, *, kind="", lane="", n=PAGE, q=""):
     # 에 있던 버튼은 있어도 없는 것이었다. 미확인이 없으면 버튼도 없다.
     body = [_CSS, _head(token, heed, total, q),
             '<div class="fbox-bar">', ui.filter_box("이슈 번호·제목", "알림 묶음", q=q, lst="[data-wd-nlist]"), '</div>',
-            _filter_line(kinds, q, lane), _chips(kinds, q, lane),
+            _filter_line(kinds, q, lane), _chips(kinds, q, lane, clear=token if lane_n else None),
             f'<div data-wd-nlist>{listing}</div>',
             # 목록 밖 절(경고 줄·설정)은 거르는 동안 접는다
             f'<div data-wd-fhide>{_warn_if_restrictive(pref)}{_pref_form(token, pref)}</div>',
@@ -764,8 +785,8 @@ def _read_all_form(token, n, q=""):
             f'{ui.hidden("token", token)}{ui.hidden("all", "1")}'
             # 높이는 공용 `.btn` 이 정한다 — 터치 44px 하한은 shell.css 의 coarse 블록이, 마우스 32px 은
             # #1077 크기 토큰이 준다(인라인 44px 은 데스크톱에서 혼자 큰 버튼이 됐다)
-            '<button type="submit" class="btn ghost wide">'
-            f'{ui.icon("check")} <span data-wd-readall data-n="{n}">{f"{n:,}건 " if q else ""}모두 읽음</span></button>'
+            '<button type="submit" class="btn ghost wide" data-keep-label="risk">'
+            f'{ui.icon("done_all")} <span data-wd-readall data-n="{n}">{f"{n:,}건 " if q else ""}모두 읽음</span></button>'
             "</form>")
 
 
@@ -905,6 +926,15 @@ def _pref_form(token, pref):
         "</form></details>")
 
 
+def read_lane(conn, lane, kinds=(), q="", me=None):
+    """고른 갈래의 안 읽은 알림만 읽음으로(이슈 #20485 8-2) — 종류 고름과 AND, 거르기 글 `q` 가 있으면 그 글에 맞는 줄만(`_find` 와 같은 맞춤).
+    읽은 행 수를 돌려준다. 목록이 접어 보이는 줄 단위라 접힌 줄의 안 읽은 행은 함께 읽음이 된다."""
+    if not q:
+        return notify.mark_lane_read(conn, lane, kinds, me)
+    rows, _n = _find(conn, notify.recent(conn, kind=kinds, lanes=(lane,), limit=-1, user=me, fold=True), q)
+    return notify.mark_lane_read(conn, lane, kinds, me, groups=[(r["at"][:10], r["kind"], r["title"]) for r in rows])
+
+
 def handle_read(form):
     conn = tracker.connect()
     me = auth.acting_user()
@@ -912,6 +942,11 @@ def handle_read(form):
         if (form.get("all") or [""])[0] == "1":
             notify.mark_all_read(conn, me)
             return 200, "", "/notifications"
+        lane = parse_lane((form.get("lane") or [""])[0])
+        if lane:                         # 「이 갈래 읽음」 — 보던 갈래·종류·글 그대로 돌아간다(이슈 #20485 8-2)
+            kinds, q = parse_kinds(form.get("kind") or []), ((form.get("q") or [""])[0]).strip()
+            read_lane(conn, lane, kinds, q, me)
+            return 200, "", _href(kinds, q, lane=lane)
         raw = (form.get("id") or [""])[0]
         if not raw.isdecimal():
             return 200, "", "/notifications"

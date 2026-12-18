@@ -11,6 +11,8 @@ import sqlite3
 import sys
 import urllib.parse
 
+import askcard
+import askcopy
 import claude_run
 import projects   # 본문 표시 걷기(_plain) 재사용 — projects 는 decisions 를 안 쓴다
 import textlinks
@@ -545,6 +547,15 @@ def _save_answer(conn, row, opt, text, *, by, tail="", expect_state=None):
     return True
 
 
+ASK_ANSWER_HERE = "팀원 요청의 물음은 요청 카드에서 답한다"
+
+
+def ask_refusal(iid):
+    """팀원 요청(`tracker.is_ask`)의 물음에 일반 결정 답 길로 온 답의 거절 글 — 카드 주소를 함께 낸다(이슈 #20494 판 2 Task 6).
+    요청의 답은 팀 서버의 공 넘기기 하나로만 나가고(답 한 벌·받은 사람만), 사본 결정에 답을 적으면 서버가 409 `use_ask` 로 막는다."""
+    return f"{ASK_ANSWER_HERE} — {askcard.card_loc(iid)}"
+
+
 def handle_answer(did, form, files=()):
     """결정 한 건에 답한다. 빈 답·범위 밖 번호는 400 으로 거절한다 —
     오타 제출이 결정을 닫는 자리를 만들면 판정이 다시 못 믿을 것이 된다.
@@ -568,6 +579,8 @@ def handle_answer(did, form, files=()):
                 if same and row["state"] == "answered":
                     return 200, "", _back(form, did, row["issue_id"])
                 return 409, _moved_closed(row), None
+        if tracker.is_ask(conn, row["issue_id"]):
+            return 409, ask_refusal(row["issue_id"]), None
         if row["state"] == "carried":
             # 최종 리뷰 finding 2 — 이월된 행에 답하면 부모 결정은 답이
             # 찍히는데 자식 이슈에 넘어간 사본은 여전히 open 이라, 같은
@@ -757,6 +770,8 @@ def handle_accept_proposals(iid, form):
     try:
         if tracker.get(conn, iid) is None:
             return 404, {"error": f"없는 이슈다: #{iid}"}, None
+        if tracker.is_ask(conn, iid):        # 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6)
+            return 409, {"error": ask_refusal(iid), "card": askcard.card_loc(iid)}, None
         to = _moved_issue(conn, iid)          # 열어 둔 옛 화면 — 팀 이슈 쪽 결정에 답한다(이슈 #20431)
         at = to or iid
         ok, saved, fail, addrs, opts = [], [], [], [], []
@@ -823,6 +838,8 @@ def handle_answers(iid, form):
     try:
         if tracker.get(conn, iid) is None:
             return 404, {"error": f"없는 이슈다: #{iid}"}, None
+        if tracker.is_ask(conn, iid):        # 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6)
+            return 409, {"error": ask_refusal(iid), "card": askcard.card_loc(iid)}, None
         to = _moved_issue(conn, iid)          # 열어 둔 옛 화면 — 팀 이슈 쪽 결정에 답한다(이슈 #20431)
         at = to or iid
         ok, fail, picked, new = [], [], [], None
@@ -2203,7 +2220,7 @@ def repo_tag(key, *, free=False):
     return f'<span class="dl-rp{un}">{ui.esc(text)}</span> · '
 
 
-def _decision_line(iid, items, *, title, word, now, parked=False, repo=None):
+def _decision_line(iid, items, *, title, word, now, parked=False, repo=None, ask=False):
     """결정 목록 한 줄 — 이슈 하나. 첫 줄은 그 이슈의 첫(물은 차례) 결정 제목, 여럿이면 「외 n건」. 누르면 대화 화면 결정
     카드가 펴진 채 열린다(`#dec`, 판단 3). 밀어 둔 구역 줄은 `snooze` 와 「MM-DD 밀어 둠」(흐린 색, 그 줄에서 가장 이른
     날 — 못 읽으면 「밀어 둔 결정」)이고 그 줄의 첫 밀어 둔 결정에서 카드를 편다(`#dec-<id>` — `#dec` 는 첫 열린
@@ -2219,6 +2236,8 @@ def _decision_line(iid, items, *, title, word, now, parked=False, repo=None):
     sub = ((repo_tag(repo) if repo is not None else "") + f'{k} · <span class="num">#{int(iid)}</span>'
            + (f' · <span class="num">{ui.esc(age)}</span>' if age else "") + f' · {ui.esc(word)}')
     href = f"/issues/{int(iid)}/talk#dec-{int(first['id'])}" if parked else f"/issues/{int(iid)}/talk#dec"
+    if ask:        # 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6) — 대화 면 결정 카드로 보내지 않는다
+        href = f"/issues/{int(iid)}#{askcard.CARD_ID}"
     return _list_row(href, icon="snooze" if parked else "contact_support",
                      title=first["title"] or "", more=more, sub=sub, tip=f"#{int(iid)} {title}",
                      aria=f'{first["title"] or ""}{" " + more if more else ""} — #{int(iid)} 대화에서 답하기',
@@ -2249,10 +2268,13 @@ def focus_redirect(q):
         row = _moved(conn, did) or tracker.get_decision(conn, did)     # 이미 나간 알림은 옛 번호를 든다(이슈 #20431)
         did = row["id"] if row is not None else did
         peek = _peek_for(conn, row["issue_id"]) if row is not None and row["state"] != "open" else ""
+        ask = row is not None and tracker.is_ask(conn, row["issue_id"])
     finally:
         conn.close()
     if row is None:
         return None
+    if ask and row["state"] == "open":      # 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6)
+        return f'/issues/{int(row["issue_id"])}#{askcard.CARD_ID}'
     if row["state"] != "open":
         return f"/decisions?f=all&d={did}{peek}"
     o = pick_option(q, row)
@@ -2401,16 +2423,17 @@ def scope_empty(sc, others=0):
     more = ""
     if others:
         more = (f'<p>다른 저장소에 손댈 것이 {int(others):,}건 있다.</p>'
-                f'<a class="ni-new" href="{ui.esc(ui.addr(f"/decisions?repo={scope.ALL}"))}" data-scope-open>'
+                f'<a class="ni-new" href="{ui.esc(ui.addr(f"/decisions?repo={scope.ALL}"))}" data-scope-open data-keep-label="next">'
                 f'{ui.icon("source")}{SCOPE_PICK}</a>')
     return (f'<div class="card"><div class="sc-empty"><h3>{ui.icon("check_circle")}'
             f'{ui.esc(scope.name(sc))}에 답할 결정 0건</h3>{more}</div></div>')
 
 
-def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, gone=None):
+def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, gone=None, ask=False):
     """`/decisions` 기록 보기(「전체」·「만료」)의 이슈 묶음 카드 한 장. 열림 보기는 목록만이라(이슈 #2403 판단 1) 이 카드를
     쓰지 않는다 — 그 보기에 있던 밀어두기 단추·「제안대로 n건 보내기」 줄(#2389)·이어 발사 스위치는 대화 결정 카드와 정보 면 결정
-    카드로 갔다. 머리에는 그 이슈 대화 면 입구가 선다."""
+    카드로 갔다. 머리에는 그 이슈 대화 면 입구가 선다. `ask`(팀원 요청, `tracker.is_ask`)면 행은 모두 읽기만이고 답 폼 대신
+    「요청 카드에서 답하기」 한 줄이다(이슈 #20494 판 2 Task 6)."""
     items = sorted(items, key=_row_key, reverse=True)
     head = titles.get(iid) or f"이슈 #{iid}"
     return (f'<div class="card dz" data-iid="{int(iid)}">'
@@ -2421,9 +2444,10 @@ def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, go
             f'<a class="btn ghost dtalk" href="{ui.base()}/issues/{iid}/talk"{ui.tip("이 이슈의 대화 면으로 간다")}>'
             f'{ui.icon("chat")}{TALK_LINK}</a>'
             + '</div>'
+            + (askcard.link_line(iid) if ask else "")
             + "".join(_decision_row(
                 token, r, focus=(r["id"] == focus_did),
-                readonly=(f in ("all", "expired") and r["state"] != "open"),
+                readonly=ask or (f in ("all", "expired") and r["state"] != "open"),
                 carried_ref=carried_ref.get(r["id"], ""), ctx=ctx.get(r["id"], ()), gone=(gone or {}).get(r["id"], ()))
                       for r in items)
             + '</div>')
@@ -2459,7 +2483,8 @@ def render_page(token, q):
             # 주석). 아래 reverts 계산은 f in ("", "revert") 라 그대로 돈다.
             rows = []
         else:
-            rows = tracker.decisions(conn, state="open")
+            skip = askcopy.not_to_answer(conn)       # 남의 요청의 물음은 내 목록에 안 선다(이슈 #20494 판 2, M-3)
+            rows = [r for r in tracker.decisions(conn, state="open") if r["issue_id"] not in skip]
         # 보는 저장소(이슈 #20179 판 4 작업 6) — 결정 행은 그 이슈의 범위로 거른다(잠시 보기가 이긴다). 열림 보기는 이슈가 몇 안 돼
         # 이슈마다 범위를 읽고(「전체」면 이름 머리 재료로도 쓴다), 기록 보기는 이슈 전부를 한 번 훑는 집합(`repos.scope_ids`)으로 가른다.
         sc = ui.shown_scope()
@@ -2527,6 +2552,7 @@ def render_page(token, q):
         live = _live_issues(conn, ids) if f == "" else set()
         cards = question_cards(conn) if f == "" else []
         perms = waiting_perms(conn) if f == "" else []
+        asks = askcopy.ask_ids(conn, ids)       # 팀원 요청 이슈 — 줄·묶음이 요청 카드로 간다(이슈 #20494 판 2 Task 6)
         # 질문 카드는 카드 이슈의 범위, 권한 요청은 `permask.waiting` 이 단 범위(이슈 없는 요청은 작업 폴더의 저장소, 판단 55)로 거른다
         if cards:
             import repos
@@ -2555,7 +2581,7 @@ def render_page(token, q):
 
     def _cards(gs):
         return [_group_card(token, iid, items, titles=titles, f=f, focus_did=focus_did,
-                            carried_ref=carried_ref, ctx=ctx, gone=gone)
+                            carried_ref=carried_ref, ctx=ctx, gone=gone, ask=iid in asks)
                 for iid, items in sorted(gs.items(), key=_group_key, reverse=True)]
 
     body = []
@@ -2586,7 +2612,7 @@ def render_page(token, q):
 
         def _lines(gs, parked=False):
             return "".join(
-                _decision_line(iid, items, title=titles.get(iid) or "", now=now, parked=parked, word=_word(iid),
+                _decision_line(iid, items, title=titles.get(iid) or "", now=now, parked=parked, word=_word(iid), ask=iid in asks,
                                repo=rscope.get(iid) if names else None)
                 for iid, items in _by_recent(gs))
         label = f'{ui.icon("snooze")}밀어 둔 결정 {len(parked)}건 — 배지·재알림에서 빠짐'
@@ -2663,7 +2689,8 @@ def render_page(token, q):
     # 이 뿌리만 갈아 끼운다(이슈 #20200 판 1). 스크립트는 뿌리 밖이다 — 갈아 끼운 뿌리 안의 스크립트는 돌지 않는다
     return ui.page("결정", f'<div data-fresh-root><div class="chips">{chips}</div>'
                    + "".join(body) + '</div>' + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
-                   + (f'<script>{ui.TALKMEDIA_JS}</script>' if f else ""),
+                   + (f'<script>{ui.TALKMEDIA_JS}</script>' if f else "")
+                   + (f"<style>{ui.ASKCARD_CSS}</style>" if f and asks else ""),     # 기록 묶음의 「요청 카드에서 답하기」 누르는 자리
                    active="/decisions", fresh="decisions perms", acts=(ui.SCOPE_ACT,))
 
 

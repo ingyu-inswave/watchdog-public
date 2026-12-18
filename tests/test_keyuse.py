@@ -279,3 +279,41 @@ console.log(JSON.stringify({sent: W.sent.length, store: JSON.parse(W.store['wd.k
 """)
     assert got == {"sent": 1, "store": {"d": "2026-01-05", "k": {"?": 1}}}
 
+
+
+# ── 테마 고른 날(이슈 #20279 판단 11·42·75) — `theme:<값>` ───────────────────────────────────
+
+def test_theme_pick_keys_are_the_view_theme_values_only():
+    import view
+    for v, name in view.THEMES:
+        assert keyuse.norm_key(f"theme:{v}") == f"theme:{v}"
+        assert keyuse.label(f"theme:{v}") == "테마 고름 → " + name
+    for bad in ("theme:", "theme:neon", "theme:term-dark ", "theme:<script>", "theme"):
+        if bad.strip() == "theme:term-dark":
+            continue                                    # 앞뒤 공백은 norm_key 가 깎는다
+        with pytest.raises(ValueError):
+            keyuse.norm_key(bad)
+
+
+def test_theme_pick_is_stored_with_its_day_and_counted_by_days(tmp_path):
+    keyuse.record(None, "theme:term-dark", _d(3))
+    keyuse.record(None, "theme:term-dark", _d(3))       # 같은 날 두 번째 — 한 행
+    keyuse.record(None, "theme:term-light", _d(1))
+    keyuse.record(None, "theme:term-dark", _d(0))
+    assert _rows() == [(0, _d(3), "theme:term-dark"), (0, _d(1), "theme:term-light"), (0, _d(0), "theme:term-dark")]
+    c = keyuse.connect_ro(tracker.DB_PATH)
+    try:                                                 # 30일 뒤 controller 가 묻는 한 줄 — 테마를 고른 서로 다른 날 수
+        n = c.execute("SELECT COUNT(DISTINCT day) FROM key_use WHERE key LIKE 'theme:%' AND day >= ?", (_d(29),)).fetchone()[0]
+        counts = keyuse.day_counts(c, _d(29), _d(0))
+    finally:
+        c.close()
+    assert n == 3 and counts["theme:term-dark"] == 2 and counts["theme:term-light"] == 1
+
+
+def test_endpoint_takes_theme_pick_and_refuses_unknown_theme(monkeypatch):
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    with LiveConsole() as lc:
+        assert lc.post("/keys/used", {"key": "theme:neon"}, token=TOKEN)[0] == 400
+        status, _loc, body = lc.post("/keys/used", {"key": "theme:term-dark"}, token=TOKEN)
+        assert status == 200 and json.loads(body) == {"ok": True, "new": True}
+    assert _rows() == [(0, _d(0), "theme:term-dark")]

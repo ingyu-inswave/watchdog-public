@@ -25,7 +25,7 @@ def test_render_view_is_a_body_with_the_2308_control_row():
     body = calendar_page.render_view("T", "week", {}, today=TODAY)
     assert "<html" not in body and '<div class="card calnav"' in body
     assert 'class="cseg"' not in body and "calsee" not in body and "다른 정본" not in body
-    assert body.count('class="ob ib') == 2 + 3            # 앞·뒤 + 칸 크기 셋(#2308 그대로)
+    assert body.count('class="ob ib') == 2 + 1 + 2        # 앞·뒤 + 오늘(아이콘만, #20278) + 칸 크기 작게·크게(값 단추 `ob zv` 는 따로, #20279 판 2)
 
 
 def _seg(html):

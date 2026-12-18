@@ -202,6 +202,12 @@
       if (q) q.focus();
     }
 
+    /* 초점을 단추로 — 머리 줄이 넘쳐 단추가 ⋮ 메뉴로 접혔으면(이슈 #20278) 그 메뉴 단추로 */
+    function giveBack(){
+      var m = btn.getClientRects && !btn.getClientRects().length ? document.querySelector('.tk-dmore') : null;
+      (m && m.getClientRects().length ? m : btn).focus();
+    }
+
     function open(){
       if (mode) return;
       if (phone() && window.esqSheet) {
@@ -217,7 +223,7 @@
           var so = new MutationObserver(function(){
             if (window.esqSheet && esqSheet.isOpen()) return;
             so.disconnect();
-            if (mode === 'sheet') { mode = ''; unwatch(); state(false); btn.focus(); }
+            if (mode === 'sheet') { mode = ''; unwatch(); state(false); giveBack(); }
           });
           so.observe(sheetEl, {attributes: true, attributeFilter: ['class']});
         }
@@ -243,7 +249,7 @@
       mode = '';
       unwatch();
       state(false);
-      if (refocus) btn.focus();
+      if (refocus) giveBack();
     }
 
     btn.addEventListener('click', function(e){

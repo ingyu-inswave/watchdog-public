@@ -49,7 +49,7 @@ import subprocess  # noqa: E402
 import console  # noqa: E402
 import settings_page  # noqa: E402
 import tracker  # noqa: E402
-from helpers import LiveConsole  # noqa: E402
+from helpers import LiveConsole, tree_py  # noqa: E402
 from test_route_characterization import FORM_CT, GET_PATHS, PK  # noqa: E402
 
 BASE = "/watchdog"
@@ -375,7 +375,7 @@ def test_python_embedded_js_uses_wd_base():
 def _py_sources():
     """콘솔의 파이썬 소스 — 시험·증적·diff-report·시안 생성기(`specs/`, 콘솔이 싣지 않는 정적 시안을 찍는 스크립트)는 뺀다."""
     out = []
-    for f in sorted(WD_ROOT.rglob("*.py")):
+    for f in tree_py(WD_ROOT):
         rel = f.relative_to(WD_ROOT).parts
         if rel[0] in ("tests", "evidence", "diff-report", "specs", "__pycache__") or "tests" in rel or "__pycache__" in rel:
             continue

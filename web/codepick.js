@@ -20,8 +20,8 @@
    `/`(keys.js focusSearch, `input[data-wd-find]`)·`f`(focusFind)로 간다.
    탭 이름 곁 `.pkcnt` 는 칠 때 그 저장소의 걸린 수다. 다른 탭에만 걸리면 그 칸의 빈 상태 대신 `.pkother` 한 줄로
    알린다(탭은 저절로 안 바꾼다 — 결정 21). 어디에도 없을 때만 빈 상태(결정 44)다 — 「「q」에 맞는 워크트리가 없다」와 검색 창
-   단추는 칸 바로 뒤 공용 0건 줄(판단 29) 하나가, 받기 상태와 「지금 받기」는 칸마다 빈 상태가 말한다. 1~9 번호는 **보이는 워크트리 줄**에만
-   다시 매긴다. 「지금 받기」 뒤 돌아올 자리(`form.pkfetch input[name=back]`)는 친 값을 따른다. 받기 조각을 갈아 끼운
+   단추는 칸 바로 뒤 공용 0건 줄(판단 29) 하나가, 받기 상태와 「가져오기」는 칸마다 빈 상태가 말한다. 1~9 번호는 **보이는 워크트리 줄**에만
+   다시 매긴다. 「가져오기」 뒤 돌아올 자리(`form.pkfetch input[name=back]`)는 친 값을 따른다. 받기 조각을 갈아 끼운
    뒤(`wd:fetch-swapped`)에는 다시 걸러 친 값과 고른 줄(`data-ref`·`data-slug`)을 지킨다. */
 (function(){
   var tabs=[].slice.call(document.querySelectorAll('.pktab')),
@@ -67,7 +67,7 @@
       });
     });
   }
-  /* 주소 `q` 는 공용 모듈이 고친다 — 여기는 「지금 받기」 뒤 돌아올 자리만 */
+  /* 주소 `q` 는 공용 모듈이 고친다 — 여기는 「가져오기」 뒤 돌아올 자리만 */
   function keepQ(q){
     [].slice.call(document.querySelectorAll('form.pkfetch input[name=back]')).forEach(function(b){
       b.value=/*app*/'/o'+(q?'?q='+encodeURIComponent(q):'');

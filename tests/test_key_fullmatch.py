@@ -14,6 +14,7 @@ import remoteview
 import repo_add
 import repos
 import tracker
+from helpers import tree_py
 
 GOOD = ("edge", "edge-vapid", "watchdog")
 BAD = ("aa\n", "edge\n")
@@ -61,7 +62,7 @@ def test_no_key_re_match_left():
     """키 정규식을 `.match` 로 재는 자리가 다시 생기지 않게 — 원본 파이썬 파일을 훑는다."""
     pat = re.compile(r"(?<![_A-Z])(?:PROJECT_)?KEY_RE\.match\(")
     hits = []
-    for p in ROOT.rglob("*.py"):
+    for p in tree_py(ROOT):
         rel = p.relative_to(ROOT).as_posix()
         if rel.startswith(("tests/", "specs/")) or any(s.startswith(".") for s in rel.split("/")):
             continue

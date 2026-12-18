@@ -22,7 +22,7 @@ import teamapi
 import tlsserve
 import tracker
 import ui
-from helpers import RELAY_PREFIX, LiveConsole, relay_request
+from helpers import RELAY_PREFIX, LiveConsole, relay_request, tree_py
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOKEN = "one-address-token"
@@ -270,7 +270,7 @@ def test_relay_links_gone():
     import defaults
     assert "relay.links" not in {s.key for s in defaults.SPECS}
     skip = {"tests", ".claude", ".worktrees", "node_modules", ".git"}        # 절대 경로가 아니라 ROOT 기준 상대 경로로 가른다 — 워크트리 안에서도 살아 있게
-    scanned = [p for p in ROOT.rglob("*.py") if not skip & set(p.relative_to(ROOT).parts)]
+    scanned = [p for p in tree_py(ROOT) if not skip & set(p.relative_to(ROOT).parts)]
     assert len(scanned) > 0
     hits = [str(p.relative_to(ROOT)) for p in scanned if "relay.links" in p.read_text(encoding="utf-8", errors="replace")]
     assert hits == []

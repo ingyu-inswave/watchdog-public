@@ -289,3 +289,23 @@ def test_live_playwright_floor_matches_the_live_kind():
     if live is None:        # 머지 A 의 꾸림 커밋은 선언을 base 로 되돌린다(계획서 결정 이력 R6) — 견줄 낱말이 없다
         pytest.skip("선언에 live 종류가 없다 — 그 선언은 머지 B 에서 들어온다")
     assert pcs.LIVE_PLAYWRIGHT_NEED in live["needs"]
+
+
+def test_idle_names_the_free_pc_only_when_this_machine_is_busy(lc, tmp_path, demo_repo, monkeypatch):
+    """`pc idle <종류>`(이슈 #20545) — 이름은 표준 출력과 0, 없으면 까닭은 표준 오류와 1. 없는 종류·저장소 밖은 2."""
+    (demo_repo / ".watchdog").mkdir()
+    (demo_repo / ".watchdog" / "repo.toml").write_text(
+        'schema = 1\n[repo]\nbase = "main"\n[gate]\ncmd = ["bin/t"]\n[pcrun.kinds.small]\ncmd = ["bin/t"]\nmem_mb = 1024\n')
+    assert lc.post("/settings/pc/add", {**FORM, "name": "tower", "ssh": "local", "rank": "1"}, token=TOKEN)[0] == 303
+
+    def sample(load):
+        return {"kind": "ok", "err": "", "at": 1.0, "last_ok_at": 1.0,
+                "sample": pcs.normalize({**STAT, "load": [load, load, load]})}
+    monkeypatch.setattr(pcs.SAMPLER, "view", lambda: {"tower": sample(4.0), "pc-a": sample(0.1)})
+    p = run_pc(lc, "idle", "small", cwd=demo_repo)
+    assert (p.returncode, p.stdout) == (0, "pc-a\n"), p.stderr
+    assert "바쁨(5분 0.50)" in run_pc(lc).stdout
+    monkeypatch.setattr(pcs.SAMPLER, "view", lambda: {"tower": sample(0.1), "pc-a": sample(0.1)})
+    p = run_pc(lc, "idle", "small", cwd=demo_repo)
+    assert p.returncode == 1 and not p.stdout and "바쁘지 않다" in p.stderr
+    assert run_pc(lc, "idle", "nope", cwd=demo_repo).returncode == 2 and run_pc(lc, "idle", "small", cwd=tmp_path).returncode == 2

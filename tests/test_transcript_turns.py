@@ -126,3 +126,35 @@ def test_human_text_quoting_the_esc_head_is_a_terminal_line():
     quoted = td.turn_user("[Request interrupted by user] 이 글은 다른 세션 출력을 붙인 것", "p2", pi=2, ts=T(3))
     ts = transcript.turns([td.turn_user("일", "p1", ts=T(0)), td.answer("x", ts=T(1)), td.turn_end(ts=T(2)), quoted])
     assert ts[0]["end"]["ms"] == 100 and ts[1]["entries"][0]["who"] == "human"
+
+
+def _u(i, cc, cr, **kw):
+    return {"input_tokens": i, "cache_creation_input_tokens": cc, "cache_read_input_tokens": cr, **kw}
+
+
+def test_say_entry_carries_context_occupancy_and_growth_from_the_previous_say():
+    """5-4 — 세션 글 항목의 `ctx` 는 input + cache_creation + cache_read(`claude-plugin/lib/ctx.py` `occupancy` 와 같은 셈),
+    `ctx_d` 는 앞 세션 글 대비 늘어난 양. usage 가 없거나 `<synthetic>` 이면 둘 다 없다(그 글은 앞 값을 이어 받지도 않는다)."""
+    rows = [td.turn_user("발사", "p1", ts=T(0)),
+            td.answer("첫", ts=T(1), usage=_u(2, 49270, 10908)),
+            td.answer("usage 없음", ts=T(2)),
+            td.answer("둘째", ts=T(3), usage=_u(2, 1048, 60178)),
+            td.answer("가짜", ts=T(4), usage=_u(0, 0, 0), model="<synthetic>"),
+            td.answer("압축 뒤", ts=T(5), usage=_u(2, 500, 10000))]
+    says = [e for tn in transcript.turns(rows) for e in tn["entries"] if e["t"] == "say"]
+    assert [e.get("ctx") for e in says] == [60180, None, 61228, None, 10502]
+    assert [e.get("ctx_d") for e in says] == [None, None, 1048, None, 10502 - 61228]
+    # 한 메시지의 둘째 글은 값이 같다 — 늘어난 양 「+0」 을 적지 않는다
+    two = [td.turn_user("발사", "p1", ts=T(0)), td.answer("첫", ts=T(1), usage=_u(2, 1000, 0)), td.answer("둘째 글", ts=T(1), usage=_u(2, 1000, 0))]
+    assert [e.get("ctx_d") for tn in transcript.turns(two) for e in tn["entries"] if e["t"] == "say"] == [None, None]
+
+
+def test_say_ctx_uses_the_last_message_iteration_like_ctx_py():
+    """advisor 같은 서버 도구 요청은 top-level usage 가 반복을 합산한다 — 마지막 `type: message` 반복을 쓴다."""
+    u = _u(2, 1000, 5000, iterations=[{"type": "advisor_message", "input_tokens": 9, "cache_creation_input_tokens": 9,
+                                       "cache_read_input_tokens": 9},
+                                      {"type": "message", "input_tokens": 3, "cache_creation_input_tokens": 100,
+                                       "cache_read_input_tokens": 400}])
+    says = [e for tn in transcript.turns([td.turn_user("a", "p1", ts=T(0)), td.answer("x", ts=T(1), usage=u)])
+            for e in tn["entries"] if e["t"] == "say"]
+    assert says[0]["ctx"] == 503

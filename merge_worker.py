@@ -39,6 +39,7 @@ spec 이 갖고, 행의 `repo` 키가 그 spec 을 고른다. 정지도 저장�
 **짧은 점검으로 머지하는 저장소**(`[gate.quick]`, 이슈 #20121)는 큐를 세우지 않는다.
 빨강이면 진 시험을 base 에서 다시 돌아 이 요청 탓인지 가른다(`_gate_quick`).
 """
+import contextlib
 import contextvars
 import copy
 import datetime as dt
@@ -2430,7 +2431,9 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
     head = warn + head
     token = _LIVE.set(live)
     try:
-        g = _run_gate_cmd([*_low_prio_prefix(), *spec["gate"]], cwd=gate_cwd, timeout=timeout, env=_gate_env())
+        # 짧은 점검(`late_holds`)이 아니면 표지를 쥔다 — main 점검이 같은 때 타워에서 겹쳐 돌지 않게(이슈 #20545, `pcrun.gate_on`)
+        with contextlib.nullcontext() if spec.get("late_holds") else pcrun.gate_mark():
+            g = _run_gate_cmd([*_low_prio_prefix(), *spec["gate"]], cwd=gate_cwd, timeout=timeout, env=_gate_env())
     except subprocess.TimeoutExpired as e:
         # 타임아웃도 남긴다(spec 4-1) — 20분 뒤 어디서 멈췄는지가 곧 원인이다. 시한을 넘긴
         # 게이트는 `_run_gate_cmd` 가 그룹째 거둔 뒤에야 여기로 온다 — 그래서 호출자가

@@ -30,10 +30,16 @@ def queued(text, ts="2026-09-30T02:25:37.630Z", kind="peer"):
                            "origin": {"kind": kind}}}
 
 
-def answer(text, ts="2026-09-30T02:21:51.000Z"):
-    return {"type": "assistant", "timestamp": ts,
-            "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": ""},
-                                                          {"type": "text", "text": text}]}}
+def answer(text, ts="2026-09-30T02:21:51.000Z", usage=None, model=None):
+    """usage 는 실제 기록처럼 `input_tokens`·`cache_creation_input_tokens`·`cache_read_input_tokens` 를 담은 dict."""
+    row = {"type": "assistant", "timestamp": ts,
+           "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": ""},
+                                                         {"type": "text", "text": text}]}}
+    if usage is not None:
+        row["message"]["usage"] = usage
+    if model is not None:
+        row["message"]["model"] = model
+    return row
 
 
 def tool_use(name, tid="toolu_1", inp=None, ts="2026-09-30T02:25:19.000Z"):

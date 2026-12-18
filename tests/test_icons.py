@@ -11,6 +11,8 @@
 import os
 import re
 
+import pytest
+
 import console
 import icon_scan
 import memos
@@ -94,9 +96,10 @@ def test_icon_scan_sees_personal_plugin_web_js(tmp_path):
 
 
 
-def test_icon_scan_skips_worktree_dir(tmp_path):
-    """관제소가 레포 뿌리면 `.claude/worktrees/` 가 트리 안에 생긴다(이슈 #2294 판 A) — 남의 판 사본은 걷지 않는다."""
-    wt = tmp_path / ".claude" / "worktrees" / "w1"
+@pytest.mark.parametrize("place", [".claude/worktrees", ".worktrees"])
+def test_icon_scan_skips_worktree_dir(tmp_path, place):
+    """관제소가 레포 뿌리면 `.claude/worktrees/`·`.worktrees/` 가 트리 안에 생긴다(이슈 #2294 판 A·#20536) — 남의 판 사본은 걷지 않는다."""
+    wt = tmp_path / place / "w1"
     wt.mkdir(parents=True)
     (wt / "x.py").write_text('ui.icon("not_a_real_icon_wt")\n', encoding="utf-8")
     (tmp_path / "y.py").write_text('ui.icon("not_a_real_icon_root")\n', encoding="utf-8")

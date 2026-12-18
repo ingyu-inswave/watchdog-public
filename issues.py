@@ -20,6 +20,8 @@ import time
 import urllib.parse
 from typing import NamedTuple
 
+import askcopy    # 팀원 요청 사본 — 사슬 칸의 요청 표(`chain_mark_asks`, 이슈 #20494 판 3)
+import askcard    # 팀원 요청 카드 자리·「요청 카드에서 답하기」 줄(이슈 #20494 판 2 Task 6)
 import auth       # 요청의 사람·쓰기 토큰 — auth 는 issues 를 안 부른다
 import chain_state  # 사슬 상태 판정(이슈 #1947) — chain_state 는 issues 를 안 부른다(읽기만)
 import claude_run
@@ -29,6 +31,7 @@ import decision_graph
 import defaults
 import dispatch
 import donefacts  # 인계 받은 이슈 표지·후속 찾기(이슈 #20414) — donefacts 는 issues 를 안 부른다
+import handdep      # 인계로 닫힌 선행을 받은 이슈로 옮기기(이슈 #20539) — issues 를 안 부른다
 import disposition  # 위임대기 판의 띄움 막기(이슈 #1963) — disposition 은 issues 를 함수 안에서만 부른다
 import inbox      # 화면 마킹 머리말(이슈 #1120) — inbox 는 issues 를 함수 안에서만 부른다(순환 없음)
 import issue_docs  # 「이 판의 문서」 칸(이슈 #1331)
@@ -55,8 +58,10 @@ import requirement  # 요건 줄(이슈 #1556) — 새 이슈를 어느 요건�
 import reserve    # 예약 낱말 — reserve 는 issues 를 안 부른다
 import req_card  # 요건 카드 그리기(이슈 #1556) — req_card 는 issues 를 부를 때만 늦게 부른다
 import resvact    # 예약 걸기와 취소(이슈 #20018) — resvact 는 issues 를 안 부른다
+import resvtime   # 예약 때 꼴(이슈 #20485 3-2) — 순수 모듈
 import projects   # D-day 알약 재사용(순환 없음 — projects 는 issues 를 안 쓴다)
 import notify
+import pace        # 처리량 단계(이슈 #20511 판 2) — 두 동시 상한을 늘이고 줄인다. pace 는 issues 를 안 부른다
 import pcs        # 발사문의 「쓸 수 있는 PC」 절(이슈 #20228 판 3) — pcs 는 issues 를 안 부른다
 import condwake  # 기다림의 깨울 대상 표지(이슈 #20348) — condwake 는 issues 를 안 부른다
 import pan_ledger  # 판 장부(이슈 #1779) — 다시 등록 때 상태 줄을 옮긴다. pan_ledger 는 issues 를 안 부른다
@@ -70,6 +75,7 @@ import tracker
 import ui
 import work       # 살려 둠이 늦춘 멈춤 일을 거둔다(이슈 #1159) — work 는 issues 를 안 부른다
 import workspan   # 일 끝남·일 아직 알림(이슈 #20134 판 B) — workspan 은 issues 를 안 부른다
+import widefind   # 칸 낱말이 든 내 글·본문 층(이슈 #20525) — widefind 는 issues 를 안 부른다
 import sessionref
 import timeline   # 이슈 상세 시간순 기록(이슈 #1081)
 from mdrender import md_html
@@ -488,7 +494,7 @@ def head_done(row, token, back="/issues"):
            f'<form action="{ui.base()}/issues/{iid}/state" method="post" data-dg-do="close">'
            f'{ui.hidden("token", token)}{ui.hidden("state", "done")}{ui.hidden("end", "완료")}'
            f'{ui.hidden("was", row["state"])}{ui.hidden("back", back)}'
-           f'<button type="submit" class="btn ghost sm" data-pc data-pact="id-done"'
+           f'<button type="submit" class="btn ghost sm" data-pc data-pact="id-done" data-keep-label="risk"'
            + ui.tip(todos.FIELD_CLOSE_WARN if field else "이 이슈를 완료로 닫는다 — 닫은 자리에서 취소할 수 있다")
            + f'>{ui.icon("check_circle")} 완료</button></form></span>')
     warn = f'<p class="meta id-done-w">{ui.icon("warning")} {ui.esc(todos.FIELD_CLOSE_WARN)}</p>' if field else ""
@@ -530,7 +536,7 @@ def _row_menu(r, token, back, *, reorder=False, turn=None):
                   f'method="post">'
                   f'{ui.hidden("token", token)}{ui.hidden("back", back)}'
                   f'<button type="submit" class="mi">'
-                  f'{ui.icon("arrow_right_alt")} 다음으로</button></form>')
+                  f'{ui.icon("skip_next")} 다음으로</button></form>')
     if turn:
         import next_view     # 함수 안 — next_view 가 이 모듈을 싣는다(순환)
         items += next_view.resv_links(r["id"], turn["kind"], back=back, cls="mi")
@@ -669,6 +675,7 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
     행을 details **안**으로 옮기지 않는 이유: reorder.js 는 행이 컨테이너의 직계
     자식이라는 전제(`bucket()` 의 형제 걷기, `move()` 의 `parentNode===list`)로
     구획과 순서를 읽는다. 끌어 옮긴 순서가 곧 순위라 위 N 건이 지금 볼 것이다."""
+    import flow_view     # 함수 안 — flow_view 가 이 모듈을 부른다(순환). 내 글로 맞은 행의 줄(이슈 #20525)
     if sections is not None:
         # 소제목을 행 스트림에 마커로 끼운다 — 루프 몸통은 그대로 두고 맨
         # 위에서 마커만 걸러 그린다(구획이 행 렌더 계약을 건드리지 않는다).
@@ -1054,12 +1061,12 @@ def issue_rows(rows, token, back, reorder=False, live=None, merge=False,
         fids = " ".join(dict.fromkeys(str(x) for x in (r["id"], r.get("_root_id")) if x))
         ftitle = " ".join(dict.fromkeys(t for t in (r.get("title") or "", r.get("_root_title") or "") if t))
         out += (f'<div class="row{dcls}{fcls}" data-key="issue-{r["id"]}" data-ids="{fids}"{workspan.first_attr(r.get("_work"))}'
-                f' data-title="{ui.esc(ftitle)}"{rid}{_repo_attrs(r)}>'
+                f' data-title="{ui.esc(ftitle)}"{flow_view.said_attr(r.get("_said"))}{rid}{_repo_attrs(r)}>'
                 f'{drag}<div class="row-main">'
                 f'<div class="row-name">{pin_mark}'
                 f'<a href="{ui.base()}/issues/{name_id}" data-wd-name>#{name_id} {name_title}</a>{name_pill}'
                 f'</div>{tree_line}{crumb}'
-                f'<div class="row-detail">{detail}</div></div>'
+                f'<div class="row-detail">{detail}</div>{flow_view.said_html(r.get("_said"))}</div>'
                 f'{toggle}{menu}{verdict_cell}</div>')
     # data-pin-carry: 이 목록의 끌기 저장은 고정 구획 차례도 옮긴다(이슈 #20011, reorder.js 가 `pin=1` 을 싣는다) — 같은
     # REORDER_JS 를 쓰는 `/plan` 예측 큐는 이 표식이 없다
@@ -1230,7 +1237,7 @@ def _filter_chips(conn, state, tag, q, kind, project=None, expand=False,
                        for t in rest)
         fold += (f'<details class="fold-inline tagmore"'
                  f'{" open" if tag in rest else ""}>'
-                 f'<summary>{len(rest)}개 더</summary>'
+                 f'<summary data-more-n="{len(rest)}">{len(rest)}개 더</summary>'
                  f'<div class="chips">{more}</div></details>')
     for k in tracker.TASK_KINDS:
         fold += tchip(f"{tracker.KIND_LABEL[k]}",
@@ -1432,11 +1439,27 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         # 못 읽으면 처음 번호 맞춤·한 줄만 빠진다
         work_idx = workspan.safe_index(conn, "issues.render_issues_page")
         pend = workspan.pending_ids(work_idx)       # 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20270) — 「완료」 줄과 따로 센다
+        # 칸 낱말이 든 내 글(이슈 #20525) — 제목에 없어도 그 글이 간 이슈가 맞고, 그 행 아래에 맞은 문장 한 줄이 선다. 목록 끝 층(본문·대화·결정)의
+        # 재료도 같은 글로 한 번 읽는다. 내 글을 못 읽으면 제목·번호만, 색인만 못 읽으면 길잡이가 한 줄 말한다(`flow_view._find_more` 와 같다)
+        # 칩·거르기가 하나라도 켜져 있으면 층을 싣지 않는다 — 층은 그 거르기를 모르는 색인 맞음이라 거른 밖의 이슈가 서고 0건 줄이 가려진다
+        chips_on = bool(state or tag or kind or project or owner or team or archived)
+        said, xbody = None, None
+        if q:
+            try:
+                said = widefind.load_said(conn, q)
+            except Exception:  # noqa: BLE001 — 내 글 하나 때문에 목록이 죽으면 안 된다
+                said = None
+            if said is not None and not (chips_on or req_only):
+                try:
+                    xbody = widefind.body_hits(conn, q, said, ids=scoped)
+                except Exception:  # noqa: BLE001
+                    xbody = widefind.Body((), False, "off")
+        said_w = said.words if said else None
         # capped: 상한에 닿았다 — 더 있을 수 있다(아래 `data-wd-total` 주석)
         rows, capped = list_rows(conn, state=state, tag=tag, q=q, kind=kind,
                                  project=project, owner=owner,
                                  archived=True if archived else None,
-                                 req_only=req_only, team=team, ids=scoped, works=work_idx)
+                                 req_only=req_only, team=team, ids=scoped, works=work_idx, said=said_w)
         # 보관함은 사슬을 안 접는다 — 상태 필터와 같은 이유다. 접으면 대표 행이
         # **보관되지 않은** 구성원일 수 있어, 보관함이 보관 아닌 것을 보여 준다.
         # 「요건」 거르기(이슈 #1556)도 같은 이유로 안 접는다 — 요건이 사슬 시작점이면 대표 행은 요건 아닌 후속이다.
@@ -1542,7 +1565,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         done_n = pend_n = None
         if not (state or tag or kind or project or owner or req_only or archived or team):
             try:
-                done_n, pend_n = (tracker.made_count(conn, q or "", state=s, pend=pend, ids=scoped, works=work_idx)
+                done_n, pend_n = (tracker.made_count(conn, q or "", state=s, pend=pend, ids=scoped, works=work_idx, said=said_w)
                                   for s in ("done", "pend"))   # 링크가 잠시 보기를 잇는다(아래 `_made_line`)
             except sqlite3.Error:
                 done_n = pend_n = None
@@ -1674,8 +1697,14 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
     # 말한다(어느 목록이든 같은 꼴). 완료만 걸렸거나(아래 「완료」 줄이 그 건을 가리킨다) 요건 거르기(제 글 「요건이 없다」)면
     # 카드가 그대로 말하고 뿌리에 `data-wd-nozero` 를 달아 이슈 엔진이 0건 줄을 켜지 않게 한다. 칩이 하나라도 걸린 빈 목록도
     # (글이 함께 걸렸어도) 카드 몫이다 — 0건 줄은 글만 탓하고, 카드의 「필터·검색 풀고 전체 보기」 한 번에 다 푸는 길이 사라진다
-    chips_on = bool(state or tag or kind or project or owner or team or archived)
     qzero = bool(q) and not live_rows and not done_rows and not pend_rows and not req_only and not chips_on
+    if said is not None:
+        for r in live_rows:       # 제목·번호만으로는 안 맞는 행에만 줄이 선다(`line_for`) — 접은 사슬은 시작점 번호·제목도 함께 본다
+            ids = [x for x in (r["id"], r.get("_root_id")) if x]
+            ftitle = " ".join(dict.fromkeys(t for t in (r.get("title") or "", r.get("_root_title") or "") if t))
+            first = workspan.brief_first(r["_work"]) if r.get("_work") else None
+            r["_said"] = said.line_for(q, ids, ftitle, first)
+    layer = flow_view.body_section(xbody, shown={x for r in live_rows for x in (r["id"], r.get("_root_id")) if x}) if q else ""
     if live_rows:
         rows_html = issue_rows(live_rows, token, back,
                                reorder=can_reorder, live=live, merge=merge,
@@ -1781,7 +1810,7 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
         # 닫혔지만 일이 안 끝난 이슈는 「완료」 수에 안 들어 제 줄을 둔다(이슈 #20270) — 끌어 놓는 자리가 아니다
         body += _made_line(PEND_STATE, "schedule", workspan.PILL_CLOSED_PENDING, pend_n, "이어 생긴 이슈가 아직 열려 있다")
     # 뿌리 표지 둘 — `data-q` 는 이 몸통이 어느 글로 걸렀는지, `data-drag` 는 끌기 목록인지(거르기 칸이 끌기 목록은 갈아
-    # 끼우지 않고 쪽을 새로 연다 — 끌기 스크립트는 처음 연 목록에만 붙는다). 길잡이 줄(「본문까지 찾기」)과 0건 줄
+    # 끼우지 않고 쪽을 새로 연다 — 끌기 스크립트는 처음 연 목록에만 붙는다). 길잡이 줄(「검색 창에서 더 찾기」)과 0건 줄
     # (`ui.filter_zero`)은 맨 앞에 선다 — 0건 줄은 `qzero` 일 때 보이는 채로, 아니면 숨긴 채(위 `qzero` 주석)
     # `data-wd-total` — 이 글로 센 미결 행 수(판단 45). 거르기 칸 「이슈 n건」이 서버 수를 쓴다(완료는 「완료」 줄 몫).
     # 조회가 상한(`LIST_LIMIT`)에 닿았으면 센 수가 전체가 아니다 — 표지를 빼서 엔진이 화면 수 + 「+」(「n건+」)로 말하게 한다
@@ -1792,7 +1821,8 @@ def render_issues_page(token, *, state=None, tag=None, q=None, kind=None,
     # data-works·일 상태 한 줄(이슈 #20134 판단 46·56) — 「목록에 k건」은 이 목록의 미결 행 수(완료는 「완료」 줄 몫)
     works_attr, wline = flow_view.work_filter(q or "", [r.get("_work") for r in live_rows], lambda: work_idx)
     body = (f'<div class="iss-list" data-pane="ilist"{dq}{works_attr}>'
-            f'{flow_view.guide(q or "", nomatch=qzero, wline=wline)}{body}</div>')
+            f'{flow_view.guide(q or "", nomatch=qzero and not layer, wline=wline, note=flow_view.BODY_OFF if q and xbody is not None and xbody.state == "off" else "")}'
+            f'{body}{layer}</div>')
     if frag:
         return body
     body = top + body + f"<script>{ui.FILTERBOX_JS}</script><script>{ui.ISSUEFIND_JS}</script>" + flow_view.panel_scripts()   # 정리 칸 고르는 판(이슈 #20179 판 5 작업 3)
@@ -2180,8 +2210,9 @@ def _stop_block(iid, lead, again="세션을"):
 
 def _wait_line(iid):
     """판 장부 없는 이슈의 날짜 기다림 한 줄(이슈 #20018) — 장부가 있으면 장부 절(`pan_ledger.prompt_block`)이 `--pan` 까지 말한다."""
-    return (f'- 세션이 기다릴 수 없는 조건(며칠 지켜보기 등)이 남았으면 `{{wd_bin}}/issue-followup {iid} "<제목>" --wait-until <날짜> '
-            f'--cond "<조건>"` 으로 넘기고 멈춰라 — 그날 관제소가 같은 이슈를 다시 띄운다. {condwake.GUIDE}. 닫지 않는다.\n')
+    return (f'- 세션이 기다릴 수 없는 조건(며칠 지켜보기 등)이 남았으면 `{{wd_bin}}/issue-followup {iid} "<제목>" --wait-until <날짜[THH:MM]> '
+            f'--cond "<조건>"` 으로 넘기고 멈춰라 — 그때 관제소가 같은 이슈를 다시 띄운다. 계정 여유가 돌아올 때까지면 `--wait-room` 이다. '
+            f'{condwake.GUIDE}. 닫지 않는다.\n')
 
 
 def _merge_block(iid, waits="followup"):
@@ -2419,7 +2450,11 @@ def _tail_mode(row, mode="do"):
 
 def _ledger_block(row):
     """발사문의 판 장부 절(이슈 #1779) — 장부가 없으면 "". 판 제목·상태 줄은 사람이 쓴 본문 글이라 본문을
-    `protect` 로 감싼 뒤 읽는다(이슈 #1153) — 그 속 `{wd_…}` 는 채우지 않고, 절의 명령 `{wd_bin}` 만 채운다."""
+    `protect` 로 감싼 뒤 읽는다(이슈 #1153) — 그 속 `{wd_…}` 는 채우지 않고, 절의 명령 `{wd_bin}` 만 채운다.
+    받은 팀원 요청 이슈는 본문 전체가 팀원 글이라 그 속 이정표를 판 장부로 올리지 않는다(이슈 #20494 판 2, 감싸기 밖 지시 막이)."""
+    import tooltoken   # 함수 안 — `session_prompt` 와 같은 까닭
+    if tooltoken.is_teammate_ask(row):
+        return ""
     return pan_ledger.prompt_block(prompt_pieces.protect(row["body"] or ""), row["id"])
 
 
@@ -2652,7 +2687,7 @@ def session_prompt(row, mode="do"):
     # 고객 판의 두 칸(이슈 #1477) — 고객 실행 조건과 피하고 싶은 방식은 코드에서 못 읽어, 비워 두면
     # 초안·시안을 다 지은 뒤에 조건으로 붙는다. 조각 문구엔 안 붙인다 — 조각 합격선은 이슈 조정자 몫이라
     # 두 칸도 조정자 지시문(prompts/coordinator.md)이 묻는다. 이미 합격선이 박힌 이슈엔 지시 자체가 없다.
-    scope_instr = '' if has_scope(row.get("body")) else (
+    scope_instr = '' if _scope_counts(row) else (
         '- 합격선: 이번 판 합격선을 사용자에게 승인받았으면 그 자리에서 '
         f'`{bin_}/issue-scope {row["id"]} "<합격선>" --out "<~는 밖>"` '
         + ('로 기록하라 — 그 경계가 있어야 합격선 안에서 닫을 일과 판 밖 발견(조정 이슈 로그로 '
@@ -2956,11 +2991,15 @@ def _current_handoff(iid):
     그 뒤에 닫기 줄(`[완료]`·`[절단]`·`[인계]` — `tracker.END_KINDS` 머리)이 있으면 그 인계문은 이미 지나간 회차라 None 이다
     (닫힌 이슈를 다시 열어 띄운 발사가 옛 인계를 「이번 회차」로 받지 않게). 조회 실패는 None — 회차 절이 없어도 발사는
     된다(`_logs_block` 과 같은 격리 원칙). 본문은 로그에 저장된 그대로라 줄바꿈이 산다.
-    화면에서 닫았다가 취소한 줄(`UNDO_LOG` 바로 앞의 `CLOSE_LOG_TAIL` 줄)은 닫기로 치지 않는다 — 회차가 이어진다(이슈 #20018)."""
+    화면에서 닫았다가 취소한 줄(`UNDO_LOG` 바로 앞의 `CLOSE_LOG_TAIL` 줄)은 닫기로 치지 않는다 — 회차가 이어진다(이슈 #20018).
+    가장 최근 인계문을 **다른 팀원**이 썼으면 None 이다(이슈 #20519) — 「이 지시가 우선」 자리에 남의 글을 세우지 않는다. 그 줄은
+    결정 로그 절에 감싸여 실린다."""
+    import askcopy     # 함수 안 — `_logs_block` 과 같은 까닭
     try:
         conn = tracker.connect()
         try:
             entries = tracker.logs(conn, iid)
+            me = askcopy.me(conn)
         finally:
             conn.close()
     except sqlite3.Error:
@@ -2979,6 +3018,8 @@ def _current_handoff(iid):
         if text.startswith(ends) and not text.startswith(HANDOFF_MOVED_PREFIX):
             return None
         if text.startswith(CONTINUE_BODY_TAG):
+            if askcopy.other_writer(e, me):
+                return None
             body = text[len(CONTINUE_BODY_TAG):].strip()
             return {"id": e["id"], "body": body} if body else None
     return None
@@ -3006,18 +3047,24 @@ def _logs_block(iid, lifted=None):
     쌓여 조정 이슈의 결정 행을 밀어낸다. 조수 원장 갱신 행(`secretary_ledger.LOG_HEAD`, 이슈 #20111)도 뺀다.
 
     `lifted` 는 발사문이 「## 이번 회차」 절로 본문 앞에 올린 `[잔여 본문]` 행 id 다(이슈 #1674) — 그 행은 자리만 남기고
-    전문은 싣지 않는다(같은 글이 두 번 실린다)."""
+    전문은 싣지 않는다(같은 글이 두 번 실린다).
+
+    다른 팀원이 쓴 팀 이슈 줄은 「자료로 읽는다」 머리로 감싼다(`prompt_log_text`, 이슈 #20519)."""
+    import askcopy     # 함수 안 — `session_prompt` 의 tooltoken 과 같은 까닭
+    import tooltoken
     try:
         conn = tracker.connect()
         try:
             entries = tracker.logs(conn, iid)
+            ask = askcopy.row(conn, iid) if entries else None
+            me = askcopy.me(conn) if entries else ""
         finally:
             conn.close()
     except sqlite3.Error:
         return ""
     if not entries:
         return ""
-    lines, newest_body, shown = [], True, 0
+    lines, newest_body, shown = [], {True: True, False: True}, 0     # 가장 최근 잔여 본문인가 — 남이 쓴 것(True)과 내 것을 따로 센다
     for e in entries:
         if shown >= PROMPT_LOG_MAX:
             break
@@ -3039,23 +3086,72 @@ def _logs_block(iid, lifted=None):
             continue
         if lifted is not None and e["id"] == lifted:
             text = f"{CONTINUE_BODY_TAG} (이번 회차 인계문 — 전문은 위 「이번 회차」 절)"
-            newest_body = False
+            newest_body[False] = False
         elif text.startswith(CONTINUE_BODY_TAG):
             # 가장 최근 잔여 본문만 전문, 나머지는 접는다(이슈 #494 B4).
-            # entries 는 최근이 위라 처음 만나는 것이 이번 회차 인계문이다.
-            if not newest_body and len(text) > OLD_CONTINUE_BODY_KEEP:
+            # entries 는 최근이 위라 처음 만나는 것이 이번 회차 인계문이다. 다른 팀원이 쓴 것은 내 것과 따로 세어 가장 최근 하나를
+            # 전문으로 싣는다 — 그 인계문은 「이번 회차」 로 올리지 않으므로, 착지 재개가 내 머리 줄만 새로 남긴 뒤에도 여기서
+            # 읽혀야 한다(이슈 #20519).
+            theirs = bool(askcopy.other_writer(e, me))
+            if not newest_body[theirs] and len(text) > OLD_CONTINUE_BODY_KEEP:
                 cut = len(text) - OLD_CONTINUE_BODY_KEEP
-                text = (f"{text[:OLD_CONTINUE_BODY_KEEP]} "
+                text = (f"{tooltoken.close_cut(text[:OLD_CONTINUE_BODY_KEEP], ' ')} "
                         f"…(옛 회차 잔여 본문 {cut}자 접음 — 이미 지나간 "
                         f"지시다, 전문은 이슈 페이지)")
-            newest_body = False
-        lines.append(f'- {e["at"][:10]} {text}')
+            newest_body[theirs] = False
+        lines.append(f'- {e["at"][:10]} {prompt_log_text(e, text, me, ask)}')
         shown += 1
     more = len(entries) - shown
     if more > 0:
         lines.append(f'(외 {more}건 — 이슈 페이지 참조)')
     return '\n결정 로그(최근이 위) — 이 판이 뜨기 전에 남은 줄(앞 판이 남긴 `[잔여]` 포함)은 이번 판의 처리 지침이다:\n' \
         + "\n".join(lines) + '\n'
+
+
+# 팀 서버가 요청 동작의 팀원 글을 이 머리로 요청 이슈 로그에 쓴다(`server/asks.turn`) — 머리 → 그 글을 쓴 쪽(`server/asks.TURNS` 의
+# 첫 칸: 받은 사람 `to`, 물은 사람 `from`). 그물 `tests/test_tool_prompt.py::test_note_heads_match_the_server`.
+ASK_NOTE_WRITER = {askcard.NOTE_HEADS["ask_back"]: "to", askcard.NOTE_HEADS["resend"]: "from",
+                   askcard.NOTE_HEADS["decline"]: "to", askcard.NOTE_HEADS["withdraw"]: "from"}
+
+
+# 줄을 가르는 글자 전부(`str.splitlines` 기준) — 감싼 글 속에 남으면 남의 글이 자기 줄을 새로 열어 불릿이나 끝 줄을 흉내 낸다.
+_LINE_SEP_RE = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _wrapped_block(login, text):
+    """불릿 줄 아래에 이어 붙일 감싼 덩이 — 머리·안내·글·끝 줄이 각자 줄이고 모두 두 칸 들여 쓴다. 글의 줄바꿈은 공백으로 접는다."""
+    import tooltoken   # 함수 안 — `session_prompt` 와 같은 까닭
+    wrapped = tooltoken.wrap_teammate(login, _LINE_SEP_RE.sub(" ", text).strip())
+    return "\n".join("  " + ln for ln in wrapped.split("\n"))
+
+
+def prompt_log_text(e, text, me, ask=None):
+    """발사문에 실을 로그 한 줄의 글 — `e` 는 로그 행, `text` 는 그 행에서 지은 글, `me` 는 내 팀 로그인이다.
+
+    팀원 요청 이슈의 팀원 글 줄은 `_wrap_ask_note` 가, 그 밖에 다른 팀원이 쓴 줄은 여기서 감싼다(이슈 #20519). 내 관제소가 쓴
+    줄과 개인 이슈 줄은 `text` 그대로다. 글머리(`[결정]` 등)도 팀원이 쓴 글이라 감싼 덩이 안에 둔다."""
+    noted = _wrap_ask_note(ask, text, e["by_login"])
+    if noted != text:
+        return noted
+    import askcopy     # 함수 안 — `_logs_block` 과 같은 까닭
+    who = askcopy.other_writer(e, me)
+    return f"{TEAMMATE_LINE}\n{_wrapped_block(who, text)}" if who else text
+
+
+TEAMMATE_LINE = "(다른 팀원이 쓴 줄)"
+
+
+def _wrap_ask_note(ask, text, by=""):
+    """요청 이슈(`ask` = 사본 행)의 팀원 글 줄이면 머리는 두고 글을 `tooltoken.wrap_teammate` 로 감싼다 — 쓴 사람은 글이 아니라
+    로그 행의 쓴 사람(`by`), 모르면 사본 행(`to_login`·`from_login`)에서 읽는다(이슈 #20494 판 2 재리뷰 N-2). 그 밖은 `text` 그대로. 글의 줄바꿈 문자는 공백으로
+    접어 감싼 덩이 안에서 불릿이나 끝 줄을 흉내 내지 못한다(`_wrapped_block`).
+    덩이는 머리 줄·안내 줄·글·끝 줄이 각자 줄이고 불릿 줄 아래 두 칸 들여 써서 불릿 안에 머문다(판 3 Task 7)."""
+    if ask is None:
+        return text
+    for head, side in ASK_NOTE_WRITER.items():
+        if text.startswith(head):
+            return f"{head}\n" + _wrapped_block(by or ask[f"{side}_login"], text[len(head):])
+    return text
 
 
 def _chat_block(iid):
@@ -3077,11 +3173,14 @@ def _upstream_block(iid):
     세션에 닿는 자동 경로가 없어, #69 세션은 #47 로그에 있던 접속 정보를 못
     받고 ssh 차단 하나로 인계했다(2026-08-19 전수 점검 실측). 조상 없음·조회
     실패는 '' — 조상 없는 이슈는 종전 프롬프트와 바이트 동일해야 한다(전문
-    등가 테스트가 고정한 성질, _logs_block 과 같은 격리 원칙)."""
+    등가 테스트가 고정한 성질, _logs_block 과 같은 격리 원칙). 다른 팀원이 쓴 줄은 `_logs_block` 처럼 감싼다(이슈 #20519)."""
+    import askcopy     # 함수 안 — `_logs_block` 과 같은 까닭
     try:
         conn = tracker.connect()
         try:
             entries = tracker.upstream_guidance(conn, iid)
+            asks = {a: askcopy.row(conn, a) for a in {e["issue_id"] for e in entries}}
+            me = askcopy.me(conn) if entries else ""
         finally:
             conn.close()
     except sqlite3.Error:
@@ -3089,7 +3188,7 @@ def _upstream_block(iid):
     if not entries:
         return ""
     lines = [f'- #{e["issue_id"]} {e["at"][:10]} '
-             f'{e["text"].replace(chr(10), " ")}'
+             f'{prompt_log_text(e, e["text"].replace(chr(10), " "), me, asks[e["issue_id"]])}'
              for e in entries[:PROMPT_UPSTREAM_MAX]]
     more = len(entries) - PROMPT_UPSTREAM_MAX
     if more > 0:
@@ -3284,6 +3383,21 @@ def apply_scope(body, text):
 def scope_section(body):
     """본문에서 합격선 구획 안 텍스트를 꺼낸다(순수)."""
     return _marked_section(body, SCOPE_BEGIN, SCOPE_END)
+
+
+def _scope_counts(row):
+    """발사문이 이 이슈 본문의 합격선 구획을 합격선으로 치나 — 받은 팀원 요청 이슈는 치지 않는다. 그 본문은 팀원이 쓴 글이라
+    구획 표지도 팀원이 넣었을 수 있다(이슈 #20494 판 2 재리뷰 N-1) — 기록 지시를 지우거나 꼬리가 그것을 합격선이라 부르면
+    감싼 팀원 글이 다시 지시 자리에 선다. 본문은 통째 감싸 자료로만 싣는다(`tooltoken.wrap_for_prompt`)."""
+    if not has_scope(row.get("body")):
+        return False
+    import tooltoken   # 함수 안 — `session_prompt` 와 같은 까닭
+    return not tooltoken.is_teammate_ask(row)
+
+
+def prompt_scope(row):
+    """발사문 꼬리(`followup_block`)에 넘길 합격선 글 — `_scope_counts` 가 거짓이면 ''."""
+    return scope_section(row["body"]) if _scope_counts(row) else ""
 
 
 def has_milestone(body):
@@ -3963,6 +4077,16 @@ def chain_known_deps(conn, state):
     return {int(b) for bs in tracker.open_blockers_map(conn, ids).values() for b in bs}
 
 
+def chain_mark_asks(conn, state):
+    """열린 구성원 가운데 결정 기다림(`ask`)인 팀원 요청에 `ask_card` 표를 단다 — 다시 줄 「결정에 답하기」가 일반 결정 길(`#idec`) 대신
+    요청 카드로 간다(이슈 #20494 판 3 정한 것 10). 상세 한 번의 판정 결과에만 단다."""
+    opens = [o for o in _open_all(state) if o.get("kind") == "ask"]
+    asks = askcopy.ask_ids(conn, [o["id"] for o in opens]) if opens else frozenset()
+    for o in opens:
+        if o["id"] in asks:
+            o["ask_card"] = True
+
+
 def _handoff_word(iid):
     """「HANDOFF.md」 낱말 — HANDOFF 화면(`/issues/N/handoff`) 링크(판단 19·20)."""
     return f'<a href="{ui.base()}/issues/{int(iid)}/handoff">{HANDOFF_NAME}</a>'
@@ -3982,7 +4106,8 @@ def _restart_html(o, known=None):
         text = text[len(chain_state.HANDOFF_READ):]
     dep = CHAIN_DEP_TEXT.fullmatch(text) if o.get("kind") == "dep" else None
     if o.get("kind") == "ask" and text == CHAIN_ASK_TEXT:
-        body = f'<a href="{ui.base()}/issues/{int(o["id"])}#idec">{CHAIN_ASK_TEXT}</a>'
+        href = askcard.card_loc(o["id"]) if o.get("ask_card") else f'/issues/{int(o["id"])}#idec'
+        body = f'<a href="{ui.esc(ui.addr(href))}">{CHAIN_ASK_TEXT}</a>'
     elif dep and int(dep.group(1)) in (known or ()):            # 실존하는 미완 선행만 링크(`chain_known_deps`)
         n = int(dep.group(1))
         body = f'선행 <a href="{ui.base()}/issues/{n}#lineage">#{n}</a> 끝내기'
@@ -4597,10 +4722,15 @@ def decision_card(token, iid, back, *, keep=(), data_key="", anchor=True):
         issue = tracker.get(conn, iid) if rows else None
         # 결정과 함께 남긴 글(이슈 #1498 §5.3) — 카드 하나에 한 번 읽는다.
         ctx = dmod.context_lines(conn, rows) if rows else {}
+        ask_issue = bool(rows) and tracker.is_ask(conn, iid)
     finally:
         conn.close()
     if not rows:
         return ""
+    if ask_issue:
+        # 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6) — 일반 결정 답 폼을 그리면 서버가 409 로 막는 답을 받는다
+        idec = ' id="idec"' if anchor else ""
+        return f'<div class="card"{idec}>{askcard.link_line(iid)}</div>'
     # 상세에서 답하면 그 상세로 돌아온다(이슈 #1219) — 빈 keep 이면 `/decisions?d=` 로 튀었다.
     keep = keep or (("back", "issue"), ("iback", back))
     # 결정 재개 표식 토글(이슈 #580) — `/decisions` 카드 머리와 한 벌이다.
@@ -4667,6 +4797,13 @@ DETAIL_ACTS = (("talk", "대화", "forum"), ("pin", "고정", "push_pin"), ("go"
                ("close", "안 하고 닫기", "do_not_disturb_alt"), ("edit", "편집", "edit"), ("more", "더 보기", "more_horiz"), ("set", "이슈 설정", "tune"),
                ("done", "완료", "check_circle"))
 PIN_OFF = "고정 해제"
+# 상세 머리의 아이콘만 단추(단추 규칙 #20278 어긋남 40) — 글 이름은 뜻 사전의 것이고, 고정됨은 이름이 아니라 `aria-pressed`·FILL 이 말한다.
+# 폰의 칸(위 `PIN_OFF`)은 글자 항목이라 「고정 해제」로 바꿔 부른다. `web/idacts.js` 의 `put` 이 같은 글을 쓴다(그물 `tests/test_issue_acts.py`)
+PIN_NAME = "고정"
+PIN_TIP_OFF = "고정 — 상태와 무관하게 목록 맨 위에 고정한다 — 미뤄도 까먹지 않는다"
+PIN_TIP_ON = "고정 — 고정돼 있다. 누르면 풀려 목록 정렬이 원래대로 돌아간다"
+EDIT_NAME = "편집"
+EDIT_TIP = "편집 — 제목·본문과 분류·날짜·연결을 이 자리에서 고친다"
 
 
 def detail_acts(iid, *, pinned, go=None, done=True, close=False):
@@ -4813,6 +4950,8 @@ def _side_settings(token, row, back, projs, linked, team=None, repo_row="", stat
                    + _fld("약속일", f'<input type="date" name="promised" '
                                   f'value="{ui.esc(row["promised"] or "")}">'),
                    "dates", ("due", "promised")))
+    import recheck_view     # 함수 안 — recheck_view 가 이 모듈을 싣는다(순환)
+    rows.append(recheck_view.settings_row(row, today=tracker.today_str()))      # 안 걸린 이슈의 입구(이슈 #20485 5-2)
     # `data-sheet-target` — 폰에서 `#iset:target` 이 아래 시트로 뜰 때 fresh.js 가 「열린 시트」로 세는 표지(이슈 #20004).
     # 해시 앵커(`#idec` 등)는 시트가 아니라 안 단다.
     return ('<section class="sblk kv" id="iset" aria-label="설정" data-sheet-target>'
@@ -4931,9 +5070,10 @@ def _sent_by(conn, row):
 
 def recv_waiting(conn, iid):
     """나를 기다리는 받은 요청인가 — 받은 요청(`tracker.received_clause`: 화면 보내기·마킹 보내기·팀 포털 마킹 요청)이고 열려 있고 세션이 안 붙었다.
-    「안 하고 닫기」(`next_view`)가 서는 조건이자 카드가 본문을 쓰인 그대로 보이는 조건이다."""
-    return conn.execute("SELECT 1 FROM issue_task WHERE id=? AND state='open' AND " + tracker.received_clause(conn, "issue_task.id"),
-                        (int(iid),)).fetchone() is not None
+    「안 하고 닫기」(`next_view`)가 서는 조건이자 카드가 본문을 쓰인 그대로 보이는 조건이다. 팀원 요청(`tracker.is_ask`)은 받은 요청 목록에는 서도
+    여기서 뺀다 — 서버가 일반 닫기를 409 `use_ask` 로 막고 요청 카드는 따로 선다(이슈 #20494)."""
+    return conn.execute("SELECT 1 FROM issue_task WHERE id=? AND state='open' AND NOT " + tracker.ask_clause(conn, "issue_task")
+                        + " AND " + tracker.received_clause(conn, "issue_task.id"), (int(iid),)).fetchone() is not None
 
 
 def _recv_of(conn, row):
@@ -5194,6 +5334,10 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                 except Exception as e:  # noqa: BLE001
                     print(f"[issues] 선행 링크 확인 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
                 try:
+                    chain_mark_asks(conn, chain_st)                   # 요청의 「결정에 답하기」는 요청 카드로(이슈 #20494 판 3)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[issues] 요청 링크 확인 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
+                try:
                     chain_left_at = _left_made(conn, chain_st)        # 남겨 둔 것 줄의 「MM-DD 등록」(이슈 #20134 판단 19)
                 except Exception as e:  # noqa: BLE001
                     print(f"[issues] 남겨 둔 것 등록일 읽기 실패(#{iid}): {_exc_line(e)}", file=sys.stderr, flush=True)
@@ -5236,6 +5380,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
         left_parent = migrate.unmoved_parent(conn, row) if row else None
         # 팀으로 올리기(이슈 #2294 판 C 3.6) — 올라갈 차례 머리 줄과 「팀으로 올리기」 카드의 재료. 합류하지 않은 콘솔은 None.
         team_up = _team_up_data(conn, iid) if row and not moved_url else None
+        # 팀원 요청(이슈 #20494 판 2 Task 6) — 요청이면 화면 첫머리에 요청 카드 자리를 둔다(카드는 조각이 서버를 읽어 그린다).
+        ask_issue = bool(row) and tracker.is_ask(conn, iid)
         # 팀·개인 표지와 팀 담당 칸(이슈 #2294 판 C 3.9) — 합류하지 않은 콘솔은 None(표지도 칸도 없다).
         team_side = _team_side(conn, row) if row else None
         # 머지 진행 띠(이슈 #1328 결정 3) — 머리 카드 브랜치 줄 아래. 요청이 없어도 빈 자리는 선다(30초마다 새 요청을
@@ -5270,7 +5416,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                     f'{ui.hidden("token", token)}{ui.hidden("back", back)}'
                     f'<button type="submit" class="btn ghost sm"'
                     + ui.tip("전역 순서 맨 앞으로 올린다 — 일정이 이 이슈를 다음 차례로 잡는다")
-                    + f'>{ui.icon("arrow_right_alt")} 다음으로</button></form>')
+                    + f'>{ui.icon("skip_next")} 다음으로</button></form>')
     done_btn, field_warn = head_done(row, token, back)
     # PIN 토글(이슈 #70 8항) — [다음으로]와 달리 상태 무관이라 항상 낸다.
     # 미루는 중이지만 까먹으면 안 되는 이슈가 대상이라, done·hold 도 꽂힌다.
@@ -5278,12 +5424,10 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     pin_btn = (f'<form action="{ui.base()}/issues/{row["id"]}/pin" method="post" '
                'style="display:inline">'
                f'{ui.hidden("token", token)}{ui.hidden("back", back)}'
-               f'<button type="submit" class="btn sm{"" if pinned else " ghost"}" data-pc data-pact="id-pin"'
-               f' data-on="{1 if pinned else 0}"'
-               + ui.tip("고정을 푼다 — 목록 정렬이 원래대로 돌아간다" if pinned
-                        else "상태와 무관하게 목록 맨 위에 고정한다 — 미뤄도 까먹지 않는다")
-               + f'>{ui.icon("push_pin", fill=pinned)} '
-               + ("고정 해제" if pinned else "고정") + '</button></form>')
+               f'<button type="submit" class="btn sm icon{"" if pinned else " ghost"}" data-pc data-pact="id-pin"'
+               f' data-on="{1 if pinned else 0}" aria-label="{PIN_NAME}" aria-pressed="{"true" if pinned else "false"}"'
+               + ui.tip(PIN_TIP_ON if pinned else PIN_TIP_OFF)
+               + f'>{ui.icon("push_pin", fill=pinned)}</button></form>')
     open_pill = ""
     if open_chain:
         ids = " ".join(f'#{m["id"]}' for m in open_chain)
@@ -5393,9 +5537,11 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 팀 콘솔에서 부모가 개인 콘솔에 남은 번호(spec 4.1 표) — 없는 곳으로 가는 링크 대신 글로 둔다.
     parent_line = (f'<p class="meta">부모 개인 콘솔 #{int(left_parent)}(옮기지 않음)</p>'
                    if left_parent else "")
-    edit_btn = (f'<label class="btn ghost sm" for="edittog{row["id"]}" data-pc data-pact="id-edit"'
-                + ui.tip("제목·본문과 분류·날짜·연결을 이 자리에서 고친다")
-                + f'>{ui.icon("edit")} 편집</label>')
+    # 아이콘만(단추 규칙 #20278 어긋남 40) — 이름은 aria-label, 툴팁 끝 글쇠 `e` 는 키 표 acts(`.id-head label[for^="edittog"]`)가 단다.
+    # 토글 라벨이라 Tab 길은 짝 체크 칸(`input.edittog`)이 서고, `;` 표지는 `label.btn` 이 받는다 — 둘 다 옛 글자 꼴 그대로다
+    edit_btn = (f'<label class="btn ghost sm icon" for="edittog{row["id"]}" data-pc data-pact="id-edit" aria-label="{EDIT_NAME}"'
+                + ui.tip(EDIT_TIP)
+                + f'>{ui.icon("edit")}</label>')
     # 본문과 편집은 **한 카드**다(이슈 #68 4항). 예전엔 읽기 카드가 위,
     # 편집 접기가 리포트·계보 카드 뒤에 따로 있어 한 줄 고치는 데 화면 두
     # 판을 지나야 했다. 두 pane 을 토글로 갈라 두면 제목·본문이 두 번 나오는
@@ -5695,7 +5841,9 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs, lock=lock, seen=seen)
     # 「팀으로 올리기」는 저장소를 바꾸면 서거나 사라진다(#20028 결정 65) — 자리를 늘 두고 고른 뒤 다시 그린다
     # 정보 면에는 단계 카드를 두지 않는다 — 같은 단계를 목록 행과 동작 판이 보인다(#20283, 화면 마킹 #20282, 옛 카드는 #20145 판 2 작업 9)
-    main = (code_card + f'<div data-rk-part="promote">{promote_card}</div>' + docs_card + body_card
+    # 요청 카드는 맨 앞이다(설계서 7.1) — 폰에서는 이슈 화면 첫머리, 데스크톱에서도 본문보다 위다.
+    main = ((askcard.placeholder(row["id"], back) if ask_issue else "")
+            + code_card + f'<div data-rk-part="promote">{promote_card}</div>' + docs_card + body_card
             + merge_card + chat_card + dec_card + tl_sec
             + (f'<script>{ui.DECIDE_JS}</script>' if has_decisions else ""))
     # 요건 카드·달린 이슈 카드·지정 제안 줄은 사이드 맨 위(시안 판단 1) — 회차 끝에 가장 먼저 볼 것이다.
@@ -5705,7 +5853,7 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
                              repo_row=_repo_row(token, repo, judged) if repo else "") + propose_card
             + lineage_card + dep_card + file_card + empty_card + session_card)
     return 200, ui.page("이슈",
-                        f"<style>{ui.REPOPICK_CSS}{ui.IDHEAD_CSS}</style>" + band + moved_note + pending_note + head + foreign
+                        f"<style>{ui.REPOPICK_CSS}{ui.IDHEAD_CSS}{ui.ASKCARD_CSS if ask_issue else ''}</style>" + band + moved_note + pending_note + head + foreign
                         + (_repo_sheet(token, repo, judged) if repo else "")
                         + f'<div class="id-grid"><div class="id-main">{main}</div>'
                         + f'<aside class="id-side" aria-label="설정과 관계">{side}</aside></div>'
@@ -6866,6 +7014,18 @@ def handle_next(iid, form):
     return 200, "", back
 
 
+def _move_deps(conn, iid):
+    """인계로 닫힌 #iid 를 기다리던 이슈의 선행을 받은 이슈로 옮기고(`handdep.move`, 이슈 #20539) 닫기 응답에 붙일 줄을 낸다(없으면
+    ""). 닫힘의 부가 기능이라 실패는 journal 한 줄로 접는다 — 배치 tick 의 `handdep.sweep` 이 다시 본다."""
+    try:
+        return "".join(f"\ndep-moved: #{w} 의 선행 #{iid} → #{to}"
+                       + ("" if fate == handdep.OPEN else " — 받은 이슈가 이미 착지했거나 끝나 저절로 뜨지 않는다")
+                       for w, to, fate in handdep.move(conn, iid))
+    except Exception as e:  # noqa: BLE001
+        print(f"[issues] 선행 옮기기 실패(#{iid} 닫힘): {_exc_line(e)}", file=sys.stderr, flush=True)
+        return ""
+
+
 UNBLOCK_LAUNCH_HEAD = "[선행 해제 발사]"
 
 
@@ -6917,8 +7077,9 @@ def _wake_unblocked(by_iid, uids):
     - 머지 요청이 있으면(열렸든 착지했든 실패했든) 아무것도 안 한다: 열린 요청은 착지가 깨우고, 착지한 요청은 이미
       깨웠고(그때 미완 선행이 남아 보류였으면 그 선행의 닫힘이나 머지가 다시 고른다), 실패·취소한 요청은 코드가 들어오지
       않은 판이다.
-    - 「인계」·「절단」으로 닫힌 선행은 일이 후속으로 넘어갔거나 덜 끝난 판이다 — 선행은 후속으로 옮겨지지 않으니 띄우면
-      후속의 코드 없이 뜬다. 띄우지 않고 그 까닭을 남긴다(사람이 띄울 차례). 옛 닫기 경로의 빈 값은 완료로 본다.
+    - 「인계」·「절단」으로 닫힌 선행은 일이 후속으로 넘어갔거나 덜 끝난 판이다 — 띄우면 후속의 코드 없이 뜬다. 띄우지 않고 그
+      까닭을 남긴다(사람이 띄울 차례). 받은 이슈를 아는 인계는 닫기가 선행을 그리로 먼저 옮겨(`handdep.move`, 이슈 #20539)
+      여기 안 온다. 옛 닫기 경로의 빈 값은 완료로 본다.
     - 대기자의 다른 확정 선행이 닫혔지만 머지가 아직 착지하지 않았으면(`_unlanded_reqs` — 머지 큐에 올리고 바로 닫는
       것이 보통 흐름이다) 띄우지 않는다. 태그를 두니 그 머지가 착지할 때 머지 재개가 띄운다. 여기서 띄우면 태그가 떨어져
       그 착지가 이 대기자를 건너뛰고, 세션은 그 코드가 없는 기준에서 일한다(머지 전 리뷰 Important 1).
@@ -7261,7 +7422,10 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
     후속으로 잇는다 — 없으면 「막힘 · 받은 이슈 모름」이다. 인계로 닫는데 자식도 `[인계]` 줄의 번호도 없으면 막지 않고
     응답에 `warn: 받은 이슈를 모른다 …` 한 줄을 싣는다. 사람에게 넘긴 인계는 `to="사람"` 이고 닫기 줄 끝에 「(사람 몫으로 넘김)」이
     붙는다(이슈 #20416) — 목록은 막힘이 아니라 끝남 행 「사람 몫으로 넘김」으로 세운다. 닫기 앞에 올린 머지 요청이 살아 있으면
-    (`donefacts.receivers`) 경고하지 않는다."""
+    (`donefacts.receivers`) 경고하지 않는다.
+
+    **기다리던 이슈의 선행(이슈 #20539):** 인계면 이 이슈를 선행으로 기다리던 이슈의 선행을 받은 이슈로 옮기고(`_move_deps`,
+    닫힌 뒤 `--to` 만 기록하는 호출도) 옮긴 것마다 응답에 `dep-moved: #<기다리던> 의 선행 #<N> → #<받은>` 한 줄을 싣는다."""
     bin_ = cli_bin_for(auth.current())
     try:
         conn = tracker.connect()
@@ -7592,6 +7756,9 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                              and any(m["id"] == iid and m["blocking"] for m in wk["members"]))
             work_wait = (wk["blocking"][0] if workspan.is_target(wk) and not wk["end"] and wk["blocking"]
                          else None)                     # 약속(따로 알린다)은 일 끝남 대상에만 — 아니면 지금 완주 그대로
+            # 인계면 기다리던 이슈의 선행을 받은 이슈로 먼저 옮긴다(이슈 #20539) — 옮긴 이슈는 아래 해제 재료에 안 든다.
+            # 닫힌 이슈에 `--to` 만 기록하는 호출도 여기를 지난다.
+            moved_line = _move_deps(conn, iid)
             # 선행 해제 재료(이슈 #192 Task 5) — tracker.update(state="done")
             # **뒤**에 조회한다. 앞이면 iid 자신이 아직 열린 것으로 잡혀
             # unblocked_by_done 이 영영 빈 목록을 낸다.
@@ -7763,6 +7930,7 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
     out += stop_line
     out += merge_warn
     out += recv_warn
+    out += moved_line
     if bgs:
         out += "\nbg: " + " ".join(bgs)
     return 200, out
@@ -7848,10 +8016,11 @@ def handle_followup(iid, form):
                     _reg = tracker.register_asks(tracker.unanswered_decisions(conn, iid))
                     if _reg:
                         _carry_decisions(conn, iid, new_id, _reg)
-                    if tracker.update(conn, iid, state="done"):
+                    if tracker.update(conn, iid, state="done", end_kind="인계"):     # 후속 등록이 곧 인계다
                         # 선행 해제 재료(이슈 #192 최종 리뷰 F1) — 실패는
                         # [] 로 접는다: 후속 등록·완료 전환은 이미 성공했으니
                         # 부가 기능인 알림 수집이 그 성공을 물리면 안 된다.
+                        _move_deps(conn, iid)     # 기다리던 이슈는 새 후속을 기다린다(이슈 #20539)
                         try:
                             unblocked = tracker.done_facts(conn, iid).unblocked
                         except sqlite3.Error:
@@ -9245,7 +9414,7 @@ def handle_row_verdict(iid, form):
                     # 남고 tick(`batch.fill_launch_queue`)이 띄운다. 사람의 판정은 정책을
                     # 타지 않는다 — 관리인 정책·제안 모드는 관리인 경로에만 걸린다.
                     try:
-                        launch_ready_now(conn, iid, "판정 칸 「클로드」")
+                        launch_ready_now(conn, iid, "판정 칸 「클로드」", human=True)
                     except Exception as e:  # noqa: BLE001 — 담당 쓰기는 이미 커밋됐다
                         # 시도가 죽었다고 사람의 판정을 오류 화면으로 돌려주지 않는다 —
                         # 판정은 섰다. 이슈가 지금 어떤지(대기열에 남았나·진행으로 잡혔나)는
@@ -9975,8 +10144,9 @@ def _log_continue_body(conn, iid, body):
     if not text:
         return
     if len(text) > CONTINUE_BODY_MAX:
+        import tooltoken   # 함수 안 — `session_prompt` 와 같은 까닭
         cut = len(text) - CONTINUE_BODY_MAX
-        text = (f"{text[:CONTINUE_BODY_MAX]} "
+        text = (f"{tooltoken.close_cut(text[:CONTINUE_BODY_MAX])} "
                 f"…(잘림 {cut}자 — 뒷부분은 어디에도 저장되지 않았다, "
                 f"이 줄에 남은 앞부분이 전부다)")
     tracker.add_log(conn, iid, f"{CONTINUE_BODY_TAG} {text}")
@@ -10232,9 +10402,6 @@ def _stop_caller(conn, iid, bg) -> tuple[bool, str]:
     return False, "부른 세션을 몰라 정지를 예약하지 않았다 — 스스로 멈춰라"
 
 
-_WAIT_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-
-
 def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: str, preset=None) -> tuple[int, str]:
     """`--wait-until <날짜> --cond "<조건>" [--pan <판>]` — 세션이 기다릴 수 없는 조건이 남은 판을 그
     날짜까지 기다림으로 둔다(이슈 #1779 D3). 그날 배치 잡 「판 깨우기」(`batch.wake_waiting_pans`)가 같은 이슈를 다시
@@ -10262,18 +10429,23 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     pan = (pan or "").strip()
     if not pans and pan:
         return 400, "판 장부가 없다 — --pan 을 빼고 다시 쳐라(이슈 전체가 그날 다시 뜬다). 아무것도 남기지 않았다"
+    import defaults        # 지연 import — 설정 「예약 시각 기본값」(이슈 #20485 3-2)
     today = tracker.today_str()
-    day = (until or "").strip()
-    if not day:
-        day = (_dt.date.fromisoformat(today) + _dt.timedelta(days=hold_review.REVIEW_DAYS)).isoformat()
-    try:
-        if not _WAIT_DATE_RE.fullmatch(day):
-            raise ValueError(day)
-        _dt.date.fromisoformat(day)
-    except ValueError:
-        return 400, f"--wait-until 날짜 꼴이 아니다: {day!r} — YYYY-MM-DD 로 준다. 아무것도 남기지 않았다"
+    hm_default = defaults.get(conn, "resv.default_time")
+    raw = (until or "").strip()
+    if not raw:
+        day, hm = (_dt.date.fromisoformat(today) + _dt.timedelta(days=hold_review.REVIEW_DAYS)).isoformat(), hm_default
+    else:
+        got = resvtime.parse_when(raw, hm_default)
+        if got is None:
+            return 400, f"--wait-until 때 꼴이 아니다: {raw!r} — YYYY-MM-DD 나 YYYY-MM-DDTHH:MM 로 준다. 아무것도 남기지 않았다"
+        day, hm = got
     if day < today:
         return 400, f"--wait-until 날짜 {day} 가 오늘({today})보다 앞이다 — 아무것도 남기지 않았다"
+    if resvtime.stamp(day, hm) <= tracker._now()[:16]:
+        return 400, (f"--wait-until 때 {day} {hm} 이 지났다 — 시각을 붙여 준다(예 --wait-until {day}T23:00). "
+                     "아무것도 남기지 않았다")
+    when = resvtime.ledger_when(day, hm)
     cond = (cond or "").strip()
     if not cond:
         return 400, "--cond 가 비었다 — 무엇을 기다리는지(다시 잴 조건)를 적는다. 아무것도 남기지 않았다"
@@ -10291,22 +10463,14 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
         if doing is None:
             return 409, "진행 판이 없다 — --pan 으로 기다릴 판을 정하라. 아무것도 남기지 않았다"
         k = doing.k
-    if pans and pan_ledger.pan_woken(conn, iid, k, day):
-        # 깨운 (판, 날짜)는 다시 깨우지 않는다 — 받으면 그 기다림은 영영 안 깬다(보류 재고도 기다림 판은 안 묻는다).
+    if pans and pan_ledger.pan_woken(conn, iid, k, when):
+        # 깨운 (판, 때)는 다시 깨우지 않는다 — 받으면 그 기다림은 영영 안 깬다(보류 재고도 기다림 판은 안 묻는다).
         # `apply` 도 거절하지만 글자까지 같은 값은 무동작으로 받으므로, 그대로 다시 기다리는 세션을 여기서 막는다.
-        return 400, f"{pan_ledger.woken_refusal(k, day)}. 아무것도 남기지 않았다"
-    code, text = (pan_ledger.apply(conn, iid, k, f"기다림 {day} — {cond}") if pans
-                  else resvact.put(conn, iid, day, cond, bg=bg or ""))
+        return 400, f"{pan_ledger.woken_refusal(k, when)}. 아무것도 남기지 않았다"
+    code, text = (pan_ledger.apply(conn, iid, k, f"기다림 {when} — {cond}") if pans
+                  else resvact.put(conn, iid, day, cond, hm=hm, bg=bg or ""))
     if code != 200:
-        if text == resvact.TEAM_NO_PAN:
-            text += f"\n판 장부를 먼저 등록하라: {cli_bin_for(auth.current())}/issue-milestone {iid} --file <장부.md>"
-        elif text in (resvact.TEAM_RISING, resvact.TEAM_STUCK):
-            # 사람 확인 없는 줄은 산 세션이 묶이면 안 올라가고, 확인한 줄(`confirmed`)은 서버에 닿을 때를 기다린다(`teampromote._ready`)
-            confirmed = conn.execute("SELECT confirmed FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
-            waits = "팀 서버에 닿으면 올라간다" if confirmed and confirmed[0] else "이 세션이 끝나야 올라간다"
-            text += (f"\n{waits} — 기다리지 말고 다시 잴 날짜와 조건을 남기고 멈춰라: "
-                     f"{cli_bin_for(auth.current())}/issue-log {iid} \"<날짜와 조건>\"")
-        return code, f"{text}\n— 아무것도 남기지 않았다"
+        return code, _handoff_resv_refusal(conn, iid, text)
     reopened = _reopen_closed_for_round(conn, iid, title, state="doing")
     if preset:
         tracker.update(conn, iid, **preset)
@@ -10326,9 +10490,9 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
         out.append("이 이슈는 닫지 마라 — 합격선을 다 채웠을 때 닫는다")
         return 200, "\n".join(out)
     if pans:                           # 장부 없는 예약의 사건은 `resvact.put` 이 예약과 함께 남겼다
-        tracker.add_event(conn, pan_ledger.RESV_ON_EV, issue_id=iid, bg_id=bg or "", detail=f"{k}:{day}")
+        tracker.add_event(conn, pan_ledger.RESV_ON_EV, issue_id=iid, bg_id=bg or "", detail=f"{k}:{resvtime.stamp(day, hm)}")
     scheduled, stop_line = _stop_caller(conn, iid, bg)
-    out.append(f"예약 — {f'판 {k} 를 ' if pans else ''}{day} 에 다시 띄운다." + (_STOPPING if scheduled else "") + _preset_note(row))
+    out.append(f"예약 — {f'판 {k} 를 ' if pans else ''}{when} 에 다시 띄운다." + (_STOPPING if scheduled else "") + _preset_note(row))
     if row["state"] == "hold" and not pan_ledger.wait_hold_is_ours(conn, iid):
         out.append("사람이 보류했다 — 풀어야 그날 뜬다")
     out += [reopened] if reopened else []
@@ -10338,10 +10502,61 @@ def _handoff_wait_until(conn, iid, title, body, bg, until: str, cond: str, pan: 
     return 200, "\n".join(out)
 
 
+def _handoff_resv_refusal(conn, iid, text):
+    """`resvact.put`·`put_room` 의 거절 글에 다음 할 일을 붙인다 — 팀 이슈의 장부 없음·올리는 중(`_handoff_wait_until`·`_handoff_wait_room`)."""
+    if text == resvact.TEAM_NO_PAN:
+        text += f"\n판 장부를 먼저 등록하라: {cli_bin_for(auth.current())}/issue-milestone {iid} --file <장부.md>"
+    elif text in (resvact.TEAM_RISING, resvact.TEAM_STUCK):
+        # 사람 확인 없는 줄은 산 세션이 묶이면 안 올라가고, 확인한 줄(`confirmed`)은 서버에 닿을 때를 기다린다(`teampromote._ready`)
+        confirmed = conn.execute("SELECT confirmed FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
+        waits = "팀 서버에 닿으면 올라간다" if confirmed and confirmed[0] else "이 세션이 끝나야 올라간다"
+        text += (f"\n{waits} — 기다리지 말고 다시 잴 날짜와 조건을 남기고 멈춰라: "
+                 f"{cli_bin_for(auth.current())}/issue-log {iid} \"<날짜와 조건>\"")
+    return f"{text}\n— 아무것도 남기지 않았다"
+
+
+def _handoff_wait_room(conn, iid, title, body, bg, cond: str, pan: str, preset=None) -> tuple[int, str]:
+    """`--wait-room [--cond "<먼저 잴 것>"] [--pan <판>]`(이슈 #20485 3-2) — 계정 여유가 돌아오면 같은 이슈를 다시 띄운다. 새 번호는
+    따지 않는다. 저장은 `resvact.put_room`(꼬리표 `wait:acct` + 맡김 사건 `wake.room`)이고, 다시 띄우는 것은 `batch.resume_on_acct` 다.
+    장부 판은 건드리지 않는다 — `--pan` 은 깨움에 싣는 판 번호뿐이다(설계 6절). 깨울 대상 표지는 정한 때와만 쓴다(400).
+    나머지(닫힌 이슈 다시 열기, 정지 예약, 잔여 로그)는 `_handoff_wait_until` 과 같은 차례다. 응답 첫 줄은 `continue #<iid>` 다."""
+    row = tracker.get(conn, iid)
+    pans = pan_ledger.parse_ledger(row["body"] or "")
+    pan, cond = (pan or "").strip(), (cond or "").strip()
+    if condwake.mark_body(cond):
+        return 400, "--wait-room 에는 깨울 대상을 달지 않는다 — 「더 일찍」은 정한 때(--wait-until)와만 쓴다. 아무것도 남기지 않았다"
+    if not pans and pan:
+        return 400, "판 장부가 없다 — --pan 을 빼고 다시 쳐라(이슈 전체가 다시 뜬다). 아무것도 남기지 않았다"
+    if pan and not pan.isdecimal():
+        return 400, f"--pan 은 판 번호다: {pan!r} — 아무것도 남기지 않았다"
+    k = int(pan) if pan else 0
+    code, text = resvact.put_room(conn, iid, cond, k=k, bg=bg or "")
+    if code != 200:
+        return code, _handoff_resv_refusal(conn, iid, text)
+    said_tail = text.split(". ", 1)[1] if ". " in text else ""
+    reopened = _reopen_closed_for_round(conn, iid, title, state="doing")
+    if preset:
+        tracker.update(conn, iid, **preset)
+    tracker.claim_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG)
+    tracker.add_log(conn, iid, f"[잔여] {title}")
+    _log_continue_body(conn, iid, body)
+    row = tracker.get(conn, iid)
+    scheduled, stop_line = _stop_caller(conn, iid, bg)
+    out = [f"continue #{iid} — {OPS_SVC_BASE}/issues/{iid}",
+           f"예약 — {f'판 {k} 를 ' if k else ''}계정 여유가 돌아오면 다시 띄운다." + (_STOPPING if scheduled else "") + _preset_note(row)]
+    out += [said_tail] if said_tail else []
+    if row["state"] == "hold" and not pan_ledger.wait_hold_is_ours(conn, iid):
+        out.append("사람이 보류했다 — 풀어야 뜬다")
+    out += [reopened] if reopened else []
+    out.append(stop_line)
+    out.append("이 이슈는 닫지 마라 — 합격선을 다 채웠을 때 닫는다")
+    return 200, "\n".join(out)
+
+
 def handle_handoff_api(iid, title, body, launch="", wait_push="",
                        wait_merge="", outside="", bg="", size="",
                        body_default="", model="", effort="", replace="",
-                       wait_until="", cond="", pan=""):
+                       wait_until="", cond="", pan="", wait_room=""):
     """POST /issues/<id>/handoff — 발사 세션이 잔여 작업을 후속 이슈로 넘기는
     평문 경로(CLI `bin/issue-followup`, 이슈 #30 추가요건). close API 와 같은
     계약(헤더 토큰·평문 응답)이고, 본문(raw)은 후속 이슈의 body 가 된다.
@@ -10433,7 +10648,9 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
     wait_until·cond·pan(이슈 #1779 D3, `bin/issue-followup --wait-until [<날짜>] --cond "<조건>" --pan <판>`)은 **판이나
     장부 없는 이슈를 날짜까지 기다리게 한다**(`_handoff_wait_until`). wait_until 은 날짜이거나 값 없이 쓴 `1`(오늘 + 28일)이다.
     새 번호를 따지 않는다. 다른 넘김 축(`wait_push`·`wait_merge`·`outside`·`replace`·`launch='0'`)과
-    같이 주거나 wait_until 없이 cond·pan 만 주면 아무것도 남기기 전에 400 이다."""
+    같이 주거나 wait_until 없이 cond·pan 만 주면 아무것도 남기기 전에 400 이다. wait_until 은 시각을 붙일 수 있다
+    (`YYYY-MM-DDTHH:MM`, 이슈 #20485 3-2). wait_room='1'(`--wait-room`)은 때 대신 계정 여유가 돌아오면 띄운다(`_handoff_wait_room`) —
+    wait_until 과 같이 못 쓰고 다른 넘김 축과의 규칙은 같다."""
     bin_ = cli_bin_for(auth.current())
     title = (title or "").strip()
     if not title:
@@ -10444,12 +10661,14 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
     if outside.strip() and replace.strip():
         return 400, ("--outside(합격선 밖 별건)와 --replace(이 이슈를 새 번호로 갈아탐)는 같이 못 쓴다 — "
                      "아무것도 만들지 않았다")
-    wait_until = (wait_until or "").strip()
-    if not wait_until and ((cond or "").strip() or (pan or "").strip()):
-        return 400, "--cond·--pan 은 --wait-until 과 함께 쓴다 — 아무것도 만들지 않았다"
-    if wait_until and (wait_push == "1" or wait_merge == "1" or outside.strip() or replace.strip() or launch == "0"):
-        return 400, ("--wait-until(날짜 기다림)은 --wait-push·--wait-merge·--outside·--replace·--no-launch 와 같이 "
-                     "못 쓴다 — 아무것도 만들지 않았다")
+    wait_until, room = (wait_until or "").strip(), wait_room == "1"
+    if room and wait_until:
+        return 400, "--wait-room 과 --wait-until 은 같이 못 쓴다 — 아무것도 만들지 않았다"
+    if not (wait_until or room) and ((cond or "").strip() or (pan or "").strip()):
+        return 400, "--cond·--pan 은 --wait-until 이나 --wait-room 과 함께 쓴다 — 아무것도 만들지 않았다"
+    if (wait_until or room) and (wait_push == "1" or wait_merge == "1" or outside.strip() or replace.strip() or launch == "0"):
+        return 400, ("--wait-until(때 기다림)·--wait-room(계정 여유 기다림)은 --wait-push·--wait-merge·--outside·--replace·--no-launch 와 "
+                     "같이 못 쓴다 — 아무것도 만들지 않았다")
     try:
         conn = tracker.connect()
         try:
@@ -10491,6 +10710,12 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                                  f"(남은 판: 판 {'·'.join(str(p.k) for p in left)}). 아무것도 만들지 않았다\n"
                                  + split_refusal(iid, bin_) + "\n"
                                  "다시 등록하려면 남은 판을 끝남·안 함으로 적은 뒤 --replace 를 다시 쳐라")
+            if room:
+                # 계정 여유 기다림(이슈 #20485 3-2) — 때 기다림과 같은 자리에서 가른다.
+                try:
+                    return _handoff_wait_room(conn, iid, title, body, bg, cond, pan, preset=preset)
+                except sqlite3.Error as e:
+                    return 500, f"저장하지 못했다: {e}"
             if wait_until:
                 # 날짜 기다림(이슈 #1779 D3) — 판 장부가 있든 없든 같은 이슈가 기다린다(이슈 #20018). 새 번호를 따는 길로
                 # 떨어지지 않게 갈래보다 먼저 가른다.
@@ -10524,7 +10749,9 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                 # 판 밖 후속 표식(이슈 #1799) — 만들 때 함께 박는다(아래 `--no-launch` 표식과 같은 fail-closed). 이 자식은
                 # 제 트랙을 시작해 부모의 다음 판·결정 이월·완주 판정에 안 섞인다(`tracker.track_of`). `--wait-merge` 만
                 # 단 자식은 부모 합격선 안의 머지 대기 잔여라 달지 않는다 — 그건 부모의 다음 판이다.
-                child_tags = tracker.norm_tags(",".join(t for t in (child_tags, tracker.OUTSIDE_TAG) if t))
+                # 자동 수리 꼬리표(이슈 #20277)는 벗긴다 — 수리가 아닌 일이라, 물려받으면 이슈 목록에서 빠져 안 보인다.
+                child_tags = tracker.norm_tags(",".join([t for t in child_tags.split(",") if t and t != tracker.REPAIR_TAG]
+                                                        + [tracker.OUTSIDE_TAG]))
             if launch == "0":
                 # 띄우지 말라는 표식(이슈 #1481)은 만들 때 함께 박는다 — 따로 달면 그 사이 실패가 표식
                 # 없는 후속을 남겨 닫기 뒤 이어발사가 띄운다(#670 구멍, 머지 전 리뷰 Minor). fail-closed.
@@ -10705,7 +10932,7 @@ ROUND_LABEL = {ROUND_NEXT: "이어 회차", ROUND_RESUME: "재개 회차",
 
 # 계정 여유 대기(이슈 #20259 설계 4.3) — 자동 발사가 계정 여유에 막혀 맡긴 사건과 로그 머리, 맡길 때 `last` 에서 남기는 칸.
 # 칸은 `_auto_launch` 가 `last` 에서 읽는 것 전부다(`_inherited_skip_perms`·`_launch_opts_from`·`_row_user`).
-ACCT_WAIT_EV = "acct_wait"
+ACCT_WAIT_EV = tracker.ACCT_WAIT_EV       # 정의는 tracker(이슈 #20485 3-2 — `reserve.room` 이 읽는다)
 ACCT_WAIT_HEAD = "[계정 여유 대기]"
 _PARK_KEYS = ("id", "origin", "ctx_max", "model", "effort", "skip_perms", "notify", "auto_next", "user_id")
 
@@ -11042,7 +11269,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     prompt += followup_block(
         new_id, ctx, bool(auto_next), next_pan=nxt["id"] if nxt else None,
         next_wait=_next_pan_wait(conn, nxt, new_id),
-        perm_mode=perm_mode, scope=scope_section(new_row["body"]),
+        perm_mode=perm_mode, scope=prompt_scope(new_row),
         # 꼬리는 합격선을 가리키기만 한다 — 고친 발사문에 구획이 없으면 전문을 싣는다(이슈 #1674).
         scope_above=has_scope(prompt),   # 표지 판정은 본문과 같은 잣대(이슈 #1676)
         # 판 밖 발사(이슈 #768) — new_row 는 이 함수 첫머리에서 다시 읽은
@@ -11570,14 +11797,15 @@ def _not_ready_reason(conn, row):
 LAUNCH_READY_FAIL_HEAD, LAUNCH_READY_FAIL_TAIL = "[발사 실패]", " — 사람 차례"
 
 
-def launch_ready_now(conn, iid, why, *, live=None):
+def launch_ready_now(conn, iid, why, *, live=None, human=False):
     """승인된 이슈 한 건의 발사를 지금 시도한다(이슈 #914 spec 4.3). 한 줄을 돌려준다.
 
     부르는 자리는 셋이다 — 관리인 `launch`(실행 모드, `steward.act`), 판정 칸 「클로드」
     (`handle_row_verdict`), tick 의 `batch.fill_launch_queue`. 판단은 관리인과 사람이
     이미 했다 — 여기는 기계적 시도 한 번이다.
 
-    1. `launch.queue_cap` 이 0 이면 안 띄운다.
+    1. `launch.queue_cap` 이 0 이면 안 띄운다. 동시 상한은 처리량 단계를 탄 값이다(`pace.cap`, 이슈 #20511) — 사람 손
+       (`human=True`, 판정 칸 「클로드」)은 기준값 밑으로 안 내려가고 높음은 받는다. 단계가 상한을 기준보다 줄여 막으면 대기 줄이 「대기 — 처리량 단계 낮음(동시 2)」 꼴이다.
     2. 대기열 조건(열림·담당 클로드·칩 🟢·보관·조각 아님)을 못 채우면 그 까닭으로
        「대기」다. 선행 미완료·결정 남음이 여기서 걸린다.
     3. 살아 있는 클로드 세션 수를 모르면(`claude agents` 조회 실패) 「대기 — 살아 있는 세션 수를
@@ -11651,9 +11879,14 @@ def launch_ready_now(conn, iid, why, *, live=None):
     되돌림 단계의 sqlite 오류는 삼킨다. 그때 이슈는 진행으로 남고 도우미의 줄이 세션을
     확인하라고 말한다. 되돌려도 `started_at` 은 선점이 박은 시도 시각 그대로다(위
     부수효과)."""
-    cap = defaults.get(conn, "launch.queue_cap")
-    if cap <= 0:
+    base = defaults.get(conn, "launch.queue_cap")
+    if base <= 0:
         return "대기 — 자동 발사 꺼짐(동시 상한 0)"
+    lv = pace.level(conn)
+    cap = pace.cap(conn, "queue", base, human=human, lv=lv)     # 사람 손은 기준값 밑으로 안 내려가고 높음은 받는다(설계 3.1)
+    shrunk = f"대기 — 처리량 단계 {pace.NAMES[lv]}(동시 {cap})"        # 단계가 기준보다 줄여 막을 때의 줄(D8)
+    if cap <= 0:
+        return shrunk
     row = tracker.get(conn, iid)
     if row is None:
         return "대기 — 없는 이슈"
@@ -11666,7 +11899,7 @@ def launch_ready_now(conn, iid, why, *, live=None):
             return "대기 — " + LIVE_UNKNOWN
     room = cap - live
     if room <= 0:
-        return "대기 — 자리 없음"
+        return shrunk if cap < base else "대기 — 자리 없음"
     pos = queue.index(iid)
     if pos >= room:
         return f"대기 — 순번 {pos + 1}"
@@ -11818,10 +12051,11 @@ def _spawn_opts(conn, asked=False):
     return {"ctx_max": d["launch.ctx_max"] if asked else d["launch.spawn_ctx_max"], "notify": 1}
 
 
-def _spawn_cap(conn):
-    """바로 띄우기 동시 상한(`/settings` 의 「바로 띄우기 동시 상한」, 기본 2). 사람이 바란 일도 함께 센다 — 이 상한은
-    누가 바랐나가 아니라 기계에 동시에 도는 세션 수를 막는 것이다(이슈 #20432)."""
-    return defaults.get(conn, "launch.spawn_cap")
+def _spawn_cap(conn, human=False):
+    """바로 띄우기 동시 상한 — 설정 「바로 띄우기 동시 상한」(기본 2)을 처리량 단계로 늘이고 줄인 값(이슈 #20511, `pace.cap`).
+    사람이 바란 일(`human` — 조수가 부탁받아 바로 띄운 일)은 기준값 밑으로 안 내려가고 높음은 받는다(설계 3.1). 사람이 바란 일도 함께 센다 —
+    이 상한은 누가 바랐나가 아니라 기계에 동시에 도는 세션 수를 막는 것이다(이슈 #20432)."""
+    return pace.cap(conn, "spawn", human=human)
 
 
 def _spawn_rows(conn):
@@ -12047,12 +12281,13 @@ def handle_spawn_api(iid, caller_sid):
                 line = f"wait:slot — {held} — 여유가 돌아오면 관제소가 띄운다"
                 _spawn_record(conn, row, line)
                 return 200, line
-            cap = _spawn_cap(conn)
+            cap = _spawn_cap(conn, human=tag == ASKED_TAG)
             if _spawn_live_count(conn, _launch_agents()) >= cap:
                 tracker.add_issue_tag(conn, iid, tag)
                 tracker.add_issue_tag(conn, iid, tracker.WAIT_SLOT_TAG)
-                line = (f"wait:slot — 바로 띄우기 동시 상한 {cap} — 자리가 "
-                        "나면 관제소가 띄운다")
+                full = (f"처리량 단계 {pace.NAMES[pace.level(conn)]}(바로 띄우기 동시 {cap})"
+                        if cap < defaults.get(conn, "launch.spawn_cap") else f"바로 띄우기 동시 상한 {cap}")     # D8
+                line = f"wait:slot — {full} — 자리가 나면 관제소가 띄운다"
                 _spawn_record(conn, row, line)
                 return 200, line
             # 태그를 **먼저** 단다 — `_auto_launch` 가 행을 다시 읽어 꼬리에
@@ -12890,7 +13125,7 @@ def _launch_core(conn, iid, row, opts, prompt):
                              next_pan=nxt["id"] if nxt else None,
                              next_wait=_next_pan_wait(conn, nxt, iid),
                              perm_mode=perm_mode,
-                             scope=scope_section(row["body"]),
+                             scope=prompt_scope(row),
                              scope_above=has_scope(prompt),   # 이슈 #1674 — 자동 발사 자리와 같다
                              mode=_tail_mode(row, mode), spawned=_is_spawned(row),
                              fragment_of=coord.parent_coord(conn, iid, row),

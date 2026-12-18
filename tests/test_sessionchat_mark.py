@@ -245,6 +245,81 @@ def test_send_mark_rechecks_the_session_after_capture_and_never_resumes(conn):
     assert code == 200 and obj["shot"] == "spot" and len(posted) == 1
 
 
+# ── 자리 여럿(이슈 #20485 판 2) — 오린 그림이 오면 서버는 찍지 않는다 ─────────────────
+
+_JPEG = b"\xff\xd8\xff\xe0" + b"j" * 32
+
+
+def _places(*kinds, pic=True):
+    return [{"n": i, "kind": k, "selector": "" if k == "whole" else f"div.P{i}", "excerpt": "",
+             "rect": {"x": i, "y": i, "w": 10, "h": 10}, "pic": f"pic{i}" if pic else ""}
+            for i, k in enumerate(kinds, 1)]
+
+
+def _no_capture(*a, **kw):
+    raise AssertionError("그림이 왔으면 찍지 않는다")
+
+
+def _send_mark_pics(conn, iid, payload, pics, *, capture=_no_capture):
+    posted = []
+    code, obj = sessionchat.send_mark(
+        conn, iid, payload, base=BASE, pin="P", agents=sd.live(), agents_err="",
+        capture=capture, now=sd.NOW, agents_all=lambda: ([], ""), resume=lambda *a: (True, ""),
+        lookup=lambda s: {"pid": 4242, "sock": "/tmp/s.sock"},
+        post=lambda sock_path, text, **kw: posted.append(text), sock_exists=lambda p: True, pics=pics)
+    return code, obj, posted
+
+
+def test_send_mark_with_pictures_does_not_capture(conn):
+    iid = sd.issue_with_session(conn)
+    code, obj, posted = _send_mark_pics(conn, iid, _mark(places=_places("el", "area")),
+                                        {"pic1": _JPEG, "pic2": _JPEG})
+    assert code == 200 and obj["shot"] == "pics" and obj["note"] == "세션에 보냈다 — 찍은 사람이 그림 2장을 붙였다"
+    (body,) = posted
+    assert "자리 1: div.P1" in body and "자리 2: (끌어 고름) div.P2" in body
+    assert "캡처: 찍은 사람이 그림 2장을 붙였다" in body
+    names = sorted(f["name"] for f in tracker.files_for(conn, iid))
+    assert len(names) == 2 and names[0].startswith("mark-") and names[0].endswith("-1.jpg") and names[1].endswith("-2.jpg")
+    assert f"  그림: {names[0]}" in body.split("\n")
+    chat = conn.execute("SELECT fids FROM issue_session_chat").fetchone()
+    assert len(chat[0].split(",")) == 2
+
+
+def test_send_mark_two_places_without_pictures_sends_text_only(conn):
+    iid = sd.issue_with_session(conn)
+    code, obj, posted = _send_mark_pics(conn, iid, _mark(places=_places("el", "whole", pic=False)), None)
+    assert code == 200 and obj["shot"] == "none"
+    assert "캡처: 그림 없이 보냈다" in posted[0] and tracker.files_for(conn, iid) == []
+
+
+def test_send_mark_single_place_without_picture_still_captures(conn):
+    iid = sd.issue_with_session(conn)
+    seen, capture = _cap()
+    code, obj, posted = _send_mark_pics(conn, iid, _mark(places=_places("el", pic=False)), {}, capture=capture)
+    assert code == 200 and obj["shot"] == "spot" and seen and seen[0][1] == "main > div.card:nth-child(2)"
+    assert "캡처: 그 자리를 찍어 붙였다" in posted[0]
+
+
+def test_route_takes_multipart(env, sock, monkeypatch):
+    """multipart(그림)와 urlencoded(종전) 둘 다 200 — 그림이 오면 찍지 않는다. urlencoded 상한은 종전 폼 상한이다."""
+    from test_inbox import _multipart
+    from test_sessionchat_routes import _post
+    iid = _issue()
+    seen, capture = _cap()
+    monkeypatch.setattr(sessionchat, "capture_mark", capture)
+    payload = _mark(path=f"/issues/{iid}", memo="그림 보내기", places=_places("el", "el"))
+    data, ct = _multipart({"token": "tok", "payload": payload}, [("pic1", "pic1.jpg", _JPEG), ("pic2", "pic2.jpg", _JPEG)])
+    with LiveConsole() as c:
+        mp = _post(c.base, f"/issues/{iid}/sessionchat/mark", data, ct, True)
+        form = _post_form(c.base, f"/issues/{iid}/sessionchat/mark", {"token": "tok", "payload": _mark(path=f"/issues/{iid}")})
+    assert mp[0] == 200 and json.loads(mp[2])["shot"] == "pics", mp
+    assert form[0] == 200 and json.loads(form[2])["shot"] == "spot", form
+    assert len(seen) == 1
+    p = f"/issues/{iid}/sessionchat/mark"
+    assert console.post_max_bytes(p, "application/x-www-form-urlencoded") == console.MAX_POST_BYTES
+    assert console.post_max_bytes(p, ct) == inbox.MARK_MAX_POST
+
+
 def test_capture_limit_leaves_room_for_the_relay_answer():
     """찍기와 그 뒤의 일(세션 다시 묻기, 소켓에 쓰기)이 중계의 답 시작 한도 안이다 — 넘으면 글이 세션에 갔는데도 화면은 504 를 받는다."""
     assert sessionchat.CAPTURE_TIMEOUT_S + 10 <= relayproto.RESP_HEAD_TIMEOUT
@@ -399,6 +474,7 @@ def test_flow_panel_mark_of_a_non_first_row_shoots_that_issue_or_falls_back(env,
         target = tracker.create(conn, "뒤 이슈 TARGETROW", size="S")
         tracker.add_session(conn, target, f"i{target}x1", claude_sid=sd.SID, bg_id=sd.BG)
         tracker.reorder(conn, [first, target])
+        tracker.setting_set(conn, "mark.shot", "off")   # 서버 찍기 길을 잰다 — 브라우저 그림 길은 test_mark_multi_js·tests/live/mark-multi.mjs(이슈 #20485 판 2)
         conn.commit()
     finally:
         conn.close()
@@ -489,6 +565,7 @@ def test_flow_mark_sends_to_the_issue_now_in_the_panel_not_the_one_at_open(env, 
         tracker.add_session(conn, target, f"i{target}x1", claude_sid=sd.SID, bg_id=sd.BG)
         dead = tracker.create(conn, "세션 없는 이슈", size="S")
         tracker.reorder(conn, [first, target, dead])
+        tracker.setting_set(conn, "mark.shot", "off")   # 서버 찍기 길을 잰다 — 브라우저 그림 길은 test_mark_multi_js·tests/live/mark-multi.mjs(이슈 #20485 판 2)
         conn.commit()
     finally:
         conn.close()
@@ -509,6 +586,8 @@ def test_flow_mark_sends_to_the_issue_now_in_the_panel_not_the_one_at_open(env, 
 # ── web/mark.js ────────────────────────────────────────────────
 
 _MARK_HARNESS = r"""
+/* 그림을 실으면 FormData 로 보낸다(이슈 #20485 판 2) — 이 하네스의 길(설정 응답 전 = 찍지 않음)은 urlencoded 다 */
+if (typeof FormData === 'undefined') globalThis.FormData = function(){ this.parts = []; this.append = function(k, v, f){ this.parts.push([k, v, f]); }; };
 function El(tag){
   var me = this;
   this.tagName = tag; this.nodeType = 1; this.children = []; this.listeners = {}; this.style = {}; this.dataset = {};
@@ -576,7 +655,7 @@ function boot(o){
     W.tog.click();
     (doc.listeners.click || []).forEach(function(f){ f({target: W.target, clientX: 1, clientY: 1,
       preventDefault: function(){}, stopPropagation: function(){}}); });
-    var b = W.box(); return b ? b.children[3].children.filter(function(x){ return !x.hidden; })
+    var b = W.box(); return b ? b.querySelector('.btns').children.filter(function(x){ return !x.hidden; })
       .map(function(x){ return [x.textContent, x.className]; }) : null;
   };
   return W;
@@ -618,9 +697,9 @@ def test_mark_js_session_branch_posts_the_mark_and_reports_back():
     got = _mark_js(r"""
       var w = boot({path: '/issues', search: '?view=flow', panel: '7', live: true}), r = {};
       w.open();
-      var box = w.box(), ta = box.children[1], row = box.children[3], toS = row.children[1], save = row.children[0];
+      var box = w.box(), ta = box.querySelector('.markmemo'), row = box.querySelector('.btns'), toS = row.children[1], save = row.children[0];
       toS.click();
-      r.empty = [box.children[2].textContent, w.calls.length];       // 빈 메모는 서버에 안 간다(GET 알약 하나뿐)
+      r.empty = [box.querySelector('.markerr').textContent, w.calls.length];       // 빈 메모는 서버에 안 간다(GET 알약 하나뿐)
       ta.value = '여기 겹친다 M1181';
       toS.click();
       var c = w.calls[w.calls.length - 1];
@@ -628,7 +707,7 @@ def test_mark_js_session_branch_posts_the_mark_and_reports_back():
       r.post = [c.url, c.o.method, q.token, JSON.parse(q.payload)];
       r.busy = [toS.textContent, toS.disabled, save.disabled];
       w.reply(c, 409, {error: '이 이슈에 산 세션이 없다'}); await flush();
-      r.failed = [w.box() !== null, box.children[2].textContent, toS.textContent, toS.disabled, save.disabled];
+      r.failed = [w.box() !== null, box.querySelector('.markerr').textContent, toS.textContent, toS.disabled, save.disabled];
       toS.click(); c = w.calls[w.calls.length - 1];
       w.reply(c, 200, {ok: true, shot: 'spot', note: '세션에 보냈다 — 그 자리를 찍어 붙였다'}); await flush();
       r.done = [w.box() === null, w.bar().children[0].textContent];
@@ -651,19 +730,19 @@ def test_mark_js_rereads_the_target_when_sending():
     got = _mark_js(r"""
       var r = {};
       var w = boot({path: '/issues/7', full: true, live: true}); w.open();
-      var box = w.box(), toS = box.children[3].children[1];
-      box.children[1].value = '연 뒤 세션이 멈췄다';
+      var box = w.box(), toS = box.querySelector('.btns').children[1];
+      box.querySelector('.markmemo').value = '연 뒤 세션이 멈췄다';
       w.doc.ids.sessionchat.dataset.live = '0';
       toS.click();
-      r.dead = [w.calls.length, toS.hidden, box.children[2].textContent];
+      r.dead = [w.calls.length, toS.hidden, box.querySelector('.markerr').textContent];
       var v = boot({path: '/issues', panel: '8', live: true, rootIid: '8', inPanel: true}); v.open();
-      var b2 = v.box(), t2 = b2.children[3].children[1];
-      b2.children[1].value = '패널이 바뀌었다';
+      var b2 = v.box(), t2 = b2.querySelector('.btns').children[1];
+      b2.querySelector('.markmemo').value = '패널이 바뀌었다';
       var pn = v.doc.qs['[data-pane=detail] [data-panel]'], other = {getAttribute: function(k){ return k === 'data-panel' ? '9' : null; },
         closest: function(){ return null; }, querySelector: function(){ return {dataset: {iid: '9', live: '1'}}; }};
       v.doc.qs['[data-pane=detail] [data-panel]'] = other;
       t2.click();
-      r.swapped = [v.calls.length, t2.hidden, b2.children[2].textContent, pn.getAttribute('data-panel')];
+      r.swapped = [v.calls.length, t2.hidden, b2.querySelector('.markerr').textContent, pn.getAttribute('data-panel')];
       return r;
     """)
     note = "이 화면 이슈에 산 세션이 없어 보내지 못했다 — 「담기」로 인박스에 담아라"
@@ -678,8 +757,8 @@ def test_mark_js_mark_inside_the_flow_panel_is_scoped_to_that_issue():
     got = _mark_js(r"""
       async function post(o){
         var w = boot(o); w.open();
-        var box = w.box(); box.children[1].value = '패널 안';
-        box.children[3].children[o.live ? 1 : 0].click();
+        var box = w.box(); box.querySelector('.markmemo').value = '패널 안';
+        box.querySelector('.btns').children[o.live ? 1 : 0].click();
         var c = w.calls[w.calls.length - 1], q = {};
         c.o.body.split('&').forEach(function(kv){ var p = kv.split('='); q[p[0]] = decodeURIComponent(p[1]); });
         return [c.url, JSON.parse(q.payload).path, JSON.parse(q.payload).selector];

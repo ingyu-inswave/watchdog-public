@@ -450,8 +450,17 @@ _CSS = """<style>
      (#760 G3-9). 띠 높이(탭 표적)는 두고 글자만 세로 가운데로 세운다. */
   details.gsec>summary.seclab{display:flex;align-items:center}
 }
-.ztools{display:flex;gap:6px;align-items:center;margin-left:auto}
-.ztools .btn{padding:3px 10px;font-size:calc(13px * var(--uz, 1))}
+/* 크기 무리(단추 규칙 2.7절) — 작게·값·크게 테두리 단추. 일정 달력의 같은 무리와 같은 꼴이다 */
+.ztools{display:flex;gap:4px;align-items:center;margin-left:auto}
+.ztools .ob{display:inline-flex;align-items:center;justify-content:center;min-height:32px;min-width:32px;padding:0 8px;
+  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
+  font-size:calc(13px * var(--uz, 1));font-weight:600;line-height:1;text-decoration:none;cursor:pointer}
+.ztools .ob.ib{width:32px;padding:0}
+.ztools .ob.zv{min-width:56px;font-variant-numeric:tabular-nums}
+.ztools .ob .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
+.ztools .ob[aria-disabled=true]{color:var(--muted);border-color:var(--border);cursor:default}
+@media (hover:hover){.ztools .ob:not([aria-disabled=true]):hover{background:var(--surface-2)}}
+@media (pointer:coarse){.ztools .ob{min-height:44px;min-width:44px}.ztools .ob.ib{width:44px}}
 details.gsec>summary{list-style:none;cursor:pointer}
 details.gsec>summary::-webkit-details-marker{display:none}
 .planstats{display:flex;gap:8px;margin-bottom:8px}
@@ -919,6 +928,9 @@ def _move_menu(row):
             f'<div class="rmenu">{ui.MOVE_ITEMS}</div></details>')
 
 
+MORE_NAME = "더 보기 — 보기"         # 도구줄 ⋯ 의 글 이름 — `flow_view.MORE_NAME` 과 같은 값(뜻 사전 more_horiz, 단추 규칙 #20278 어긋남 32)
+# 「이 화면」 칸의 「오늘」 — `(열쇠, 이름, 아이콘, 대상)`. 대상은 달력 조작 줄 「오늘」 단추의 `data-pact`(`plugins/google/calendar_page.py`)
+TODAY_ACT = ("today", "오늘", "today", "cal-today")
 GANTT = "gantt"                      # 코어 보기 — 등록부 보기와 키가 겹치지 못한다(`plugin_registry.RESERVED_VIEWS`)
 VIEW_KEY = "plan.view"               # 서버 기억: 데스크톱에서 나눔 단추로 고른 마지막 보기
 LEGACY_VIEW_KEY = "cal.view"         # 옛 달력(`/calendar`)의 기억 — 읽기만 한다
@@ -984,7 +996,7 @@ def view_bar(view, views, *, scan=False, keep="", cap=""):
                              f'data-seg="{ui.esc(key)}" data-phone-href="{ui.base()}/plan?view={ui.esc(key)}{keep}"')
                             for key, label in [(v.key, v.label) for v in views] + [(GANTT, "간트")]])
     if not scan and view == GANTT:
-        out += ('<details class="rowmenu wf-tools"><summary aria-label="보기 더"' + ui.tip("진단 — 비슷한 이슈·정체")
+        out += (f'<details class="rowmenu wf-tools"><summary aria-label="{MORE_NAME}"' + ui.tip(f"{MORE_NAME} · 진단(비슷한 이슈·정체)")
                 + f'>{ui.icon("more_horiz")}</summary><div class="rmenu">'
                 f'<a class="mi" href="{ui.base()}/plan?tab=scan{cap}">진단 — 비슷한 이슈·정체</a></div></details>')
     return f'<div class="wf-bar">{out}</div>'
@@ -1176,10 +1188,10 @@ def render_gantt(conn, token, cap, today=None, back=GANTT_BACK):
 
     tools = ('<div class="card-head"><span class="card-title">간트</span>'
              + ui.zoom_tools("plan", zvar="--z", wrap=".gwrap",
-                             zmin=1, zmax=8, zdef=1.5, wheel="always")
+                             zmin=1, zmax=8, zdef=1.5, wheel="always", label="배율")
              + '</div>'
              '<p class="meta">드래그로 순서 · 막대 오른쪽 손잡이로 기간 · '
-             '○를 날짜 위로 끌어 마감 · 휠/＋－로 확대</p>'
+             '○를 날짜 위로 끌어 마감 · 휠/크기 단추로 확대</p>'
              # 범례는 글자만이 아니라 **실물 조각**을 낸다 — "예측/실적" 이라는
              # 말로는 화면의 어느 막대를 가리키는지 안 붙는다(이슈 #64 5항).
              '<p class="gkey">'
@@ -1536,4 +1548,6 @@ def render_page(token, tab="", cap_raw="", today=None, *, view_raw="", remember_
         lead = ""
     phone = _phone_view_js(view, keys) if views and not scan else ""
     body = phone + lead + view_bar(view, views, scan=scan, keep=keep, cap=cap_tail) + inner
-    return ui.page("일정", body, active="/plan", fresh="issues")
+    # 달력 보기의 「오늘」은 아이콘만 단추라(단추 규칙 #20278 어긋남 21) 폰의 떠 있는 메뉴 「이 화면」에 글자 칸이 있다 — 본문의 단추를 대신 누른다
+    acts = (TODAY_ACT,) if views and view != GANTT else ()
+    return ui.page("일정", body, active="/plan", fresh="issues", acts=acts)

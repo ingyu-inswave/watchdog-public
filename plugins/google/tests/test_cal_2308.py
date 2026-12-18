@@ -31,15 +31,24 @@ def test_control_row_has_no_filled_button_in_any_view():
         nav = _nav(calendar_page.render_page("T", view_raw=view, today=TODAY))
         assert _filled(nav) == [], view
         assert 'class="btn' not in nav, view                    # 셸 단추 꼴을 아예 안 쓴다
-        assert nav.count('class="ob ib') == 2 + 3                # 앞·뒤 + 칸 크기 셋(아이콘 테두리 단추)
+        assert nav.count('class="ob ib') == 2 + 1 + 2            # 앞·뒤 + 오늘(아이콘만, #20278) + 칸 크기 작게·크게(아이콘 테두리 단추)
+        assert nav.count('class="ob zv"') == 1                   # 값 단추(#20279 판 2, 2.7절)
 
 
 def test_zoom_group_is_labelled_and_each_button_named():
+    """크기 무리(#20279 판 2, 2.7절) — 보이는 「칸 크기」 글은 없고 이름은 무리 aria-label·툴팁이다. 작게·값 「100%」·크게, 글리프·되돌리기 아이콘 없음."""
     nav = _nav(calendar_page.render_page("T", view_raw="week", today=TODAY))
-    z = nav[nav.index('class="ztools"'):]
-    assert 'role="group" aria-label="칸 크기"><span class="zlab">칸 크기</span>' in z
-    for ic, word in (("remove", "칸 크기 좁히기"), ("add", "칸 크기 넓히기"), ("restart_alt", "칸 크기 되돌리기")):
-        assert re.search(rf'title="{word}" aria-label="{word}"><span class="msr" aria-hidden="true">{ic}</span>', z), ic
+    z = nav[nav.index('class="ztools"'):nav.index("</span></div>", nav.index('class="ztools"'))]
+    assert 'role="group" aria-label="칸 크기">' in z   # 무리 툴팁 없음 — 단추 툴팁과 겹쳐 떴다(#20279)
+    assert "zlab" not in z and ">칸 크기<" not in z
+    for ic, word in (("remove", "칸 크기 작게"), ("add", "칸 크기 크게")):
+        assert re.search(rf'data-tip="{word}" title="{word}" aria-label="{word}"[^>]*><span class="msr" aria-hidden="true">{ic}</span>', z), ic
+    assert ('<a class="ob zv" href="#" data-zoom="reset" data-tip="칸 크기 기본으로" title="칸 크기 기본으로" '
+            'aria-label="칸 크기 100%, 누르면 기본">100%</a>') in z
+    assert z.index('data-zoom="out"') < z.index('data-zoom="reset"') < z.index('data-zoom="in"')
+    assert "restart_alt" not in z and not re.search("[\uff0b\uff0d\u27f2]", z)
+    assert 'data-zoom="out"' in z and re.search(r'data-zoom="out"[^>]*aria-disabled="true"', z)      # 기본 배율이 최소라 처음부터 작게는 끝값
+    assert not re.search(r'data-zoom="in"[^>]*aria-disabled', z)
 
 
 def test_arrows_are_outlined_chevrons_named_by_view_unit():

@@ -6,6 +6,8 @@
 
    - 화면은 자리를 누른 순간에 굽는다 — `wdBake` 는 부르는 줄에서 화면을 다 읽으므로 상자를 그리기 전에 부른다. 찍은 자리는 구운 그림 위에
      canvas 로 두 겹 테두리를 그려 넣고, 좌표는 그림/창 비로 옮긴다(`ring`).
+   - 셸의 틀(탭 줄·메뉴·상태 표시줄)을 찍으면 셸 문서를 한 장 더 구워 그 칸 자리에 칸 그림을 얹는다(`joined`, 이슈 #20485). 셸을 못 구우면 칸
+     그림만 가고 테두리는 안 그린다 — 자리는 제목 끝 「 · 왼쪽 메뉴」와 선택자가 말한다.
    - 누른 곳의 글은 입력칸의 값을 안 싣고 이름표만 싣는다(`excerpt`). 지금 갈래(mark.js `excerpt`)는 그대로다.
    - 보이는 탭에서만 다시 읽는다 — 쪽이 열릴 때, 탭이 다시 보일 때, 유예·보내는 중에는 1초마다, 기다림에는 `due` 에 한 번.
    - 사람 글은 `textContent` 로만 싣는다. 이 파일은 별도 창에 인라인으로 실리므로 닫는 태그 글자(`<` 와 `/`)를 쓰지 않는다.
@@ -159,7 +161,10 @@
   function vis(){ return D.visibilityState !== 'hidden'; }
   function now(){ return B ? B.now + (Date.now() - got) / 1000 : Date.now() / 1000; }
   function buzz(){ try { navigator.vibrate(BUZZ); } catch (e) {} }
-  function marking(v){ R.classList.toggle('marking', v); if (C.face) C.face(v); }
+  function marking(v){
+    R.classList.toggle('marking', v); if (C.face) C.face(v);
+    C.far.set(v ? {pick: openBox, esc: esc, busy: function(){ return !!box; }} : null);
+  }
   /* 나란히 보기에서는 앞 칸에만 알림을 띄운다 */
   function front(){
     try { var F = window.frameElement, P = parent.wdDesk; return !(F && P && P.front && F.getAttribute('data-id') !== String(P.front())); } catch (e) { return true; }
@@ -203,11 +208,17 @@
       .catch(function(e){ bakeP = null; throw e; });
     return bakeP;
   }
+  /* 셸 창에도 굽기를 싣는다 — 셸의 틀은 셸 문서 안에서만 읽힌다. 못 실으면 칸 그림만 간다 */
+  function needFar(){
+    var w = C.far.win(), s;
+    if (!w || w.wdBake || w.document.querySelector('script[data-mk-bake]')) return;
+    s = w.document.createElement('script'); s.src = WDB + (window.wdBakeUrl || ''); s.setAttribute('data-mk-bake', ''); w.document.head.appendChild(s);
+  }
 
   /* ── 켜고 끄기 — 끄기는 보내기다(결정 20442.1). 「다른 화면에서 더 찍기」와 「화면 보내기」는 끄되 안 보낸다 ── */
   function start(){
     if (B && B.state === 'grace') { undo(); return; }
-    on = true; open = false; marking(true); need().catch(function(){});
+    on = true; open = false; marking(true); need().catch(function(){}); needFar();
     paint();
     var w = band && band.querySelector('[data-a=whole]');
     if (w) w.focus();
@@ -329,6 +340,24 @@
     var v = C.float ? getComputedStyle(box ? box.el : D.body).getPropertyValue('--mk-' + name) : getComputedStyle(R).getPropertyValue('--' + name);
     return (v || '').trim() || dflt;
   }
+  function load(b){
+    return new Promise(function(ok, no){
+      var u = URL.createObjectURL(b), im = new Image();
+      im.onload = function(){ URL.revokeObjectURL(u); ok(im); }; im.onerror = function(){ URL.revokeObjectURL(u); no(new Error('img')); };
+      im.src = u;
+    });
+  }
+  /* 셸 그림 위 칸 자리에 칸 그림을 얹는다 → 한 장. `f` 는 칸 틀의 셸 좌표, `vw` 는 셸 창 폭 */
+  function joined(a, o, f, vw, cv){
+    return Promise.all([load(a.blob), load(o.blob)]).then(function(p){
+      var c = D.createElement('canvas'), g, k = p[0].naturalWidth / vw;
+      c.width = p[0].naturalWidth; c.height = p[0].naturalHeight; g = c.getContext('2d');
+      g.drawImage(p[0], 0, 0); g.drawImage(p[1], f.left * k, f.top * k, f.width * k, f.height * k);
+      /* 칸 위에 얹힌 셸의 층(덮개 메뉴·빠른 액션)은 셸 그림에서 도로 얹는다 */
+      cv.forEach(function(r){ g.drawImage(p[0], r.left * k, r.top * k, r.width * k, r.height * k, r.left * k, r.top * k, r.width * k, r.height * k); });
+      return new Promise(function(ok, no){ c.toBlob(function(b){ if (b) ok({blob: b, masked: (a.masked || 0) + (o.masked || 0)}); else no(new Error('jpeg')); }, 'image/jpeg', 0.92); });
+    });
+  }
   function ringed(o, r, vw, vh){
     return new Promise(function(ok, no){
       var f = new FileReader();
@@ -351,11 +380,15 @@
     });
   }
   /* 화면을 굽는다 — 이 줄에서 화면을 다 읽는다(상자를 그리기 전). 굽기 상한(5초) 안에 안 오면 그림 없이 간다 */
-  function shoot(r, vw, vh){
-    var job;
+  function shoot(r, vw, vh, shell){
+    var job, w = shell && C.far.win(), f = w && C.far.frame(), cv = w ? C.far.covers() : [], top;
+    if (w) { try { top = w.wdBake(); } catch (e) { top = Promise.reject(e); } top.catch(function(){}); }
     if (window.wdBake) { try { job = Promise.resolve(window.wdBake()); } catch (e) { job = Promise.reject(e); } }
     else job = need().then(function(){ return window.wdBake(); });
     var cap = new Promise(function(ok){ setTimeout(function(){ ok(null); }, SHOT); });
+    if (w) return Promise.race([job.then(function(o){
+      return top.then(function(a){ return joined(a, o, f, vw, cv); }).then(function(x){ return ringed(x, r, vw, vh); }, function(){ return ringed(o, null, vw, vh); });
+    }), cap]).then(function(s){ return s || null; }, function(){ return null; });
     return Promise.race([job.then(function(o){ return ringed(o, r, vw, vh); }), cap]).then(function(s){ return s || null; }, function(){ return null; });
   }
   function cropStyle(s, r, vw, vh){
@@ -388,15 +421,15 @@
   }
   function bake(m){
     m.baking = true; m.shot = null;
-    var job = shoot(m.r, m.data.vw, m.data.vh);
+    var job = shoot(m.r, m.data.vw, m.data.vh, m.far);
     m.job = job;
     job.then(function(s){ if (m.job !== job) return; m.baking = false; m.shot = s; if (box && box.m === m) picRow(); });
   }
   function fit(){
     if (!box) return;
-    var e = box.el, r = box.m.r, vh = window.visualViewport ? visualViewport.height : innerHeight, hh = e.offsetHeight, t;
+    var e = box.el, r = box.m.near, vh = window.visualViewport ? visualViewport.height : innerHeight, hh = e.offsetHeight, t;
     if (!r) t = (vh - hh) / 2; else if (r.bottom + 8 + hh + 8 <= vh) t = r.bottom + 8; else if (r.top - 8 - hh >= 8) t = r.top - 8 - hh; else t = vh - hh - 8;
-    e.style.top = Math.max(8, t) + 'px';
+    e.style.top = Math.max(8, Math.min(t, vh - hh - 8)) + 'px';
     e.style.left = Math.max(8, Math.min(r ? r.left : (innerWidth - e.offsetWidth) / 2, innerWidth - e.offsetWidth - 8)) + 'px';
   }
   function err(t){
@@ -406,19 +439,19 @@
     a.classList.toggle('bad', !!t);
     if (t) a.setAttribute('aria-invalid', 'true'); else a.removeAttribute('aria-invalid');
   }
-  function openBox(el){
+  function openBox(el, key0){
     if (box || !B) return;
     if (B.full) { say('한 번에 ' + MAX + '곳까지다. 담은 것을 먼저 보낸다'); return; }
-    var r = el ? el.getBoundingClientRect() : null, vw = innerWidth, vh = innerHeight, scope = C.panelOf(el);
-    var m = {key: key(Date.now(), Math.random()), r: r, nopic: '', shot: null, baking: true,
-      data: {path: C.markPath(scope), title: C.screenTitle(), vw: vw, vh: vh, memo: '', selector: el ? C.cssPath(el, scope) : '', excerpt: el ? excerpt(el) : '',
+    var scope = C.panelOf(el), sp = C.spotOf(el, scope), r = sp.r;
+    var m = {key: key(Date.now(), Math.random()), r: r, near: sp.near, far: sp.far, nopic: '', shot: null, baking: true,
+      data: {path: sp.path, title: sp.title, vw: sp.vw, vh: sp.vh, memo: '', selector: sp.selector, excerpt: el ? sp.said || excerpt(el) : '',
         rect: r ? {x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height)} : null}};
     bake(m);                                    /* 상자보다 먼저 — 누른 순간의 화면이다 */
-    if (r) place(r);
+    if (sp.far) { unplace(); C.far.place(r); C.far.fold(true); } else { C.far.unplace(); if (r) place(r); }
     var bt = boxText(B.n), sess = C.liveIssue(), live = scope && scope.getAttribute('data-panel') !== sess ? '' : sess;
     var ta = h('textarea', {rows: '3', 'aria-label': '메모', 'aria-describedby': 'km-err', placeholder: '무엇이 불편한가 — 첫 줄이 제목이 된다'});
     var e = h('div', {cls: 'markui km-box km-in', role: 'dialog', 'aria-label': '마크 메모'},
-      h('div', {cls: 'km-bh'}, h('span', {cls: 'km-s km-el', text: el ? m.data.excerpt || m.data.selector : '화면 전체'}), ib('cancel', 'close', '취소 (Esc)')),
+      h('div', {cls: 'km-bh'}, h('span', {cls: 'km-s km-el', text: el ? (sp.zone ? sp.zone + ' · ' : '') + (m.data.excerpt || m.data.selector) : '화면 전체'}), ib('cancel', 'close', '취소 (Esc)')),
       ta, h('p', {cls: 'km-err', id: 'km-err', role: 'alert', hidden: true}, ic('report_problem'), h('span')),
       h('div', {cls: 'km-p'}),
       h('div', {cls: 'km-bb'}, btn('more', bt.more, '', {title: 'Ctrl+Shift+Enter', disabled: bt.full}), btn('done', bt.done, 'pri', {title: 'Ctrl+Enter'}),
@@ -426,24 +459,25 @@
     var back = D.activeElement && D.activeElement !== D.body ? D.activeElement : null;
     /* 돌아갈 자리는 찍은 요소(마우스로 누른 글 조각이면 그것을 품은 링크·단추), 화면 전체면 그 전 초점 — 띠의 단추는 아니다 */
     var spot = el && (el.closest('a[href],button,input,select,textarea,summary,[tabindex]') || el);
+    if (sp.far && !key0) spot = null;          /* 셸의 탭·메뉴를 마우스로 찍었으면 초점은 칸의 띠로 — 셸에 두면 칸의 키가 안 먹는다 */
     box = {el: e, m: m, ta: ta, back: spot || (back && !ours(back) ? back : null)};
     D.body.appendChild(e);
     ta.addEventListener('input', function(){ err(''); });
-    picRow(); paint(); fit(); ta.focus();
+    picRow(); paint(); fit(); if (sp.far) window.focus(); ta.focus();
     /* 상자가 열린 동안은 저절로 안 보낸다(판단 12) — 서버에 20초마다 알린다. 끊기면 마지막 알림에서 조용한 시간이 지난 뒤 간다 */
     op('hold'); clearInterval(T.hold); T.hold = setInterval(function(){ if (box) op('hold'); }, HOLD);
   }
   function closeBox(release){
     clearInterval(T.hold);
     if (!box) return;
-    box.el.remove(); var back = box.back; box = null; unplace();
+    box.el.remove(); var back = box.back; box = null; unplace(); C.far.unplace(); C.far.fold(false);
     if (release) op('release');
     paint();
     return back;
   }
   /* 상자를 닫으면 찍던 자리로 초점이 돌아온다 — 키보드로 이어 찍는다 */
   function regain(back){
-    if (back && back.isConnected && back.focus && back !== D.body) { back.focus(); if (D.activeElement === back) return; }
+    if (back && back.isConnected && back.focus && back !== D.body) { back.focus(); if (back.ownerDocument.activeElement === back) return; }
     var w = band && band.querySelector('[data-a=whole]'); if (w) w.focus();
   }
   function cancel(){ regain(closeBox(true)); }
@@ -503,6 +537,7 @@
   };
 
   /* ── 손 ── */
+  function esc(){ if (box) cancel(); else if (open) ACT.list(); else off(); }
   function ours(t){ return C.ours(t) || !!(t && t.closest && t.closest('.markui')); }
   function stopE(e){ e.preventDefault(); e.stopPropagation(); }
   function wire(){
@@ -533,6 +568,7 @@
     D.addEventListener('contextmenu', function(e){ if (on && !ours(e.target)) e.preventDefault(); }, true);    /* 길게 누르기 메뉴도 막는다 */
     D.addEventListener('mousemove', function(e){
       if (!on || box || matchMedia('(pointer:coarse)').matches) return;
+      C.far.unplace();
       var el = D.elementFromPoint(e.clientX, e.clientY);
       if (!el || ours(el) || el === D.body || el === R) { unplace(); return; }
       place(el.getBoundingClientRect());
@@ -548,9 +584,7 @@
       if (view) { if (e.key === 'Escape' && !e.defaultPrevented) { stopE(e); hideView(); } return; }
       if (box && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { stopE(e); take(e.shiftKey ? 'more' : 'done'); return; }
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (box) { stopE(e); cancel(); }
-      else if (open) { stopE(e); ACT.list(); }
-      else if (on) { stopE(e); off(); }
+      if (box || open || on) { stopE(e); esc(); }
     }, true);
     D.addEventListener('visibilitychange', function(){ if (vis()) read(); else { clearTimeout(T.poll); clearTimeout(T.fade); } });
     window.addEventListener('focus', paint);
@@ -559,7 +593,7 @@
   }
 
   window.wdMarkKeeper = {
-    /* ctx — mark.js 가 넘긴다: tog·token·face·ours·cssPath·panelOf·markPath·screenTitle·liveIssue·float·nochrome·send·batch */
+    /* ctx — mark.js 가 넘긴다: tog·token·face·ours·panelOf·spotOf·far·liveIssue·float·nochrome·send·batch */
     start: function(ctx){
       var first0 = !C;
       C = ctx;

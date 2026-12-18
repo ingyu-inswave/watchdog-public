@@ -602,7 +602,7 @@ def test_routes(member, server):  # noqa: F811
 
 
 def test_console_outside_the_team_sees_nothing_new(conn):
-    assert inbox.mark_status() == {"group": None, "n": 0} and markbatch.add({"key": [_key(1)], "payload": [_payload("x")]}, [])[0] == 409
+    assert inbox.mark_status() == {"group": None, "n": 0, "shot": "crop", "cap": 6} and markbatch.add({"key": [_key(1)], "payload": [_payload("x")]}, [])[0] == 409
     assert not os.path.exists(markbatch._dir())
 
 

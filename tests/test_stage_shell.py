@@ -205,7 +205,7 @@ def test_shell_served_on_stage_marker():
     # 머리 ⋮(이슈 #20420 ③) — 숨은 채 머리 끝에 서고, 맨 칸이 `data-stage-more` 를 달면 `drawHead` 가 켠다
     hd = body[body.index('<header id="sg-head"'):body.index("</header>")]
     assert re.search(r'<button type="button" class="sg-more" hidden [^>]*aria-haspopup="menu"', hd)
-    assert hd.endswith(f'{ui.icon("more_vert")}</button>') and hd.index('class="sg-s"') < hd.index('class="sg-more"')
+    assert hd.endswith(f'{ui.icon("more_horiz")}</button>') and hd.index('class="sg-s"') < hd.index('class="sg-more"')
     css = ui.STAGE_CSS
     assert "#sg-head .sg-more[hidden]{display:none}" in css and "body.stage-shell.sg-m #sg-head{padding-right:52px}" in css
     assert "body.stage #sessionchat.talk>.tk-menu[data-at=top]{top:8px" in css

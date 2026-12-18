@@ -2,8 +2,10 @@
 
 네트워크와 진짜 `~/.watchdog` 은 건드리지 않는다. 자리 크기는 주입한 가짜 `du` 로, 디스크는 `tmp_path` 로 잰다.
 """
+import datetime as dt
 import json
 import os
+import re
 import time
 
 import pytest
@@ -17,6 +19,7 @@ import selfcheck
 import sitecfg
 import state
 import state_backup
+import tmpsweep
 import ui
 import worktree_archive
 
@@ -411,6 +414,31 @@ def test_age_filter_is_core_only():
             retention.make_place("a", {"label": "x", "path": "/a", "age_filter": lambda q: True}, source=src)
 
 
+def test_hand_made_archive_folders_without_meta_stay_out_of_the_age_verdict(tmp_path, monkeypatch):
+    """6-3 — 손으로 만든 보관 폴더(meta.json 없음, 실제로 셋 있다)는 `worktree_archive.prune` 이 영영 안 지우니 나이 셈과 상한
+    판정에서 빠지고 「나이 판정 밖 N개」로 센다. 핵심 `worktree-archive` 줄과 실제 거르개로 끝까지 잰다."""
+    import worktree_archive
+    a = tmp_path / "arc"
+    a.mkdir()
+    now = time.time()
+    monkeypatch.setattr(worktree_archive, "ARCHIVE_DIR", str(a))
+    for name, age, meta in (("2026-12-13-fresh", 1, True), ("2026-10-06-hand", 72, False),
+                            ("2026-11-21-hand", 26, False), ("2026-12-08-hand", 9, False)):
+        d = a / name
+        d.mkdir()
+        if meta:
+            (d / "meta.json").write_text(json.dumps({"archived_at": "2026-12-16T03:00:00"}))
+        os.utime(d, (now - age * DAY, now - age * DAY))
+    p = {x["key"]: x for x in retention.core_places()}["worktree-archive"]
+    rec = retention.measure([p], {"roots": [], "depth": 3, "min_bytes": GB, "timeout": 60}, now=now,
+                            run=FakeDu({str(a): (0, f"10\t{a}\n", "")}))
+    m = rec["places"]["worktree-archive"]
+    assert m["entries"] == 4 and m["age_skipped"] == 3 and 0.9 < m["oldest_days"] < 1.1
+    assert retention.judge(p, m, None, now)["size_ok"] is True
+    assert "나이 판정 밖 3개 — meta.json 없음" in "\n".join(retention.summary(rec, [p], {}, now))
+    assert worktree_archive.prune() == 0 and len(list(a.iterdir())) == 4      # 지우지도 않는다
+
+
 def test_worktree_archive_place_ages_only_dirs_with_readable_meta(tmp_path):
     """핵심 `worktree-archive` 줄의 거르개는 실행기(`worktree_archive.prune`)와 같은 판정 — archived_at 을 읽을
     수 있는 백업만 나이로 지운다."""
@@ -707,10 +735,17 @@ def test_page_without_records_says_so(monkeypatch):
 
 def test_page_rows_have_anchors_chips_and_constants(monkeypatch, tmp_path):
     now = int(time.time())
-    pl = [retention.make_place("a", {"label": "에이", "path": "/x/a", "max_gb": 1, "consts": [("m.K", 14)],
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    pa, pb = str(tmp_path / "a"), str(tmp_path / "b")
+    pl = [retention.make_place("a", {"label": "에이", "path": pa, "max_gb": 1, "consts": [("m.K", 14)],
                                      "note": "sudo 가 필요하다", "runner": "batch:j", "age_filter": lambda q: True,
                                      "age_filter_why": "거른 까닭"}, source="core"),
-          _place("b", label="비", path="/x/b", runner="unit:x.service")]
+          _place("b", label="비", path=pb, runner="unit:x.service")]
+    # 디스크는 측정 기록이 아니라 화면을 열 때 읽는다(GET 의 df_row) — 두 자리 모두 `/` 위다
+    monkeypatch.setattr(retention, "_mount_of", lambda p: "/")
+    monkeypatch.setattr(retention, "df_row", lambda p: {"path": "/", "pct": 61, "used": 61 * GB, "size": 100 * GB,
+                                                        "avail": 39 * GB})
     monkeypatch.setattr(retention, "places", lambda errors=None: pl)
     monkeypatch.setattr(retention, "job_views", lambda p: {
         "a": {"enabled": True, "last_at": now - 60, "last_ok": True, "detail": "됨", "href": "/batch", "name": "잡"},
@@ -718,9 +753,9 @@ def test_page_rows_have_anchors_chips_and_constants(monkeypatch, tmp_path):
               "name": "x.service"}})
     _write_rounds({"ts": now - 3 * DAY, "places": {"a": {"bytes": GB}}},
                   {"ts": now, "at": "2026-12-04T03:50:00+09:00", "took_sec": 3.0,
-                   "places": {"a": {"path": "/x/a", "bytes": 2 * GB, "entries": 3, "oldest_days": 1.0,
+                   "places": {"a": {"path": pa, "bytes": 2 * GB, "entries": 3, "oldest_days": 1.0,
                                     "exists": True, "err": "", "partial": False, "age_skipped": 2},
-                              "b": {"path": "/x/b", "bytes": 5, "entries": 1, "oldest_days": 0.1,
+                              "b": {"path": pb, "bytes": 5, "entries": 1, "oldest_days": 0.1,
                                     "exists": True, "err": "du: 권한 없음", "partial": True}},
                    "unlisted": [{"path": "/srv/u/큰", "bytes": 30 * GB}],
                    "scan": [{"root": "/var/lib/libvirt", "partial": True, "err": "du: 권한 없음"}],
@@ -733,7 +768,7 @@ def test_page_rows_have_anchors_chips_and_constants(monkeypatch, tmp_path):
     assert "m.K = 14" in html and "실행기 상수" in html and "sudo 가 필요하다" in html
     assert "기록 7일 미만" in html
     assert 'href="/batch"' in html and 'href="/infra"' in html
-    assert "/mnt/z" in html and "61%" in html
+    assert "디스크 / 사용 61% · 39.0GB 남음" in html and 'href="#disk-root"' in html and "/mnt/z" not in html
     assert "/var/lib/libvirt" in html                       # 일부만 읽은 훑기 뿌리
     assert "나이 판정 밖 2개 — 거른 까닭" in html
     assert html.index('id="a"') < html.index('id="b"')    # 큰 순
@@ -741,7 +776,8 @@ def test_page_rows_have_anchors_chips_and_constants(monkeypatch, tmp_path):
     row_a = html[html.index('id="a"'):]
     main_a, rest = row_a.split("</tr>", 1)
     assert "m.K = 14" not in main_a and "sudo 가 필요하다" not in main_a and "du: 권한 없음" not in html[html.index('id="b"'):].split("</tr>", 1)[0]
-    assert rest.startswith('<tr class="ret-detail"><td colspan="9">') and "m.K = 14" in rest.split("</tr>", 1)[0]
+    assert rest.startswith('<tr class="ret-detail"><td colspan="8">') and "m.K = 14" in rest.split("</tr>", 1)[0]
+    assert "권한이 없어 못 읽은 폴더 1곳은 크기에서 빠졌다 — 실제는 이보다 크다" in html
 
 
 def test_page_shows_stale_chip_when_last_round_is_old(monkeypatch):
@@ -775,3 +811,226 @@ def test_console_serves_the_page(monkeypatch):
     with LiveConsole() as c:
         code, page = c.get(retention_page.PATH)
     assert code == 200 and "보관 현황" in page
+
+
+def _hooks():
+    return {"plan": lambda *a, **k: {}, "apply": lambda *a, **k: {}, "lock": lambda: "/x/lock"}
+
+
+def test_make_place_takes_clean_hooks_only_with_a_batch_runner():
+    spec = {"label": "에이", "path": "/x/a", "runner": "batch:j", "clean": _hooks()}
+    p = retention.make_place("a", spec, source="plugin:t")
+    assert callable(p["clean"]["apply"]) and p["clean_why"] is None and retention.CLEAN_API == 1
+    assert retention.make_place("b", {"label": "비", "path": "/x/b"}, source="core")["clean"] is None
+    for bad in ({**_hooks(), "plan": 1}, {"plan": _hooks()["plan"]}, "글"):
+        with pytest.raises(ValueError):
+            retention.make_place("a", {**spec, "clean": bad}, source="core")
+    with pytest.raises(ValueError, match="batch"):
+        retention.make_place("a", {**spec, "runner": "unit:x.service"}, source="core")
+    with pytest.raises(ValueError):
+        retention.make_place("a", spec, source="site")
+
+
+def test_clean_why_needs_a_short_text():
+    p = retention.make_place("a", {"label": "에이", "path": "/x/a", "clean_why": {"short": "옮기기만", "long": "긴 글"}},
+                             source="core")
+    assert p["clean_why"] == {"short": "옮기기만", "long": "긴 글"}
+    with pytest.raises(ValueError):
+        retention.make_place("a", {"label": "에이", "path": "/x/a", "clean_why": {"short": ""}}, source="core")
+
+
+def test_core_places_say_why_they_have_no_clean():
+    by = {p["key"]: p for p in retention.core_places()}
+    assert by["worktree-archive"]["clean_why"]["short"] == "5분마다 돎"
+    assert all(p["clean_why"]["short"] == "5분마다 돎" for k, p in by.items() if k.startswith("merge-leftover-"))
+    if "state-backup" in by:
+        assert by["state-backup"]["clean_why"]["short"] == "백업 때 지움"
+
+
+def test_disk_text_is_one_form_and_after_moves_both_numbers():
+    row = {"path": "/", "pct": 85, "used": 1700 * GB, "size": 2100 * GB, "avail": 300 * GB}
+    assert retention.disk_text(row) == "사용 85% · 300.0GB 남음"
+    after = retention.disk_after(row, 20 * GB)
+    assert (after["used"], after["avail"], after["pct"]) == (1680 * GB, 320 * GB, 84)
+    assert retention.disk_change_text(row, after, estimate=True) == \
+        "사용 85% · 300.0GB 남음에서 사용 84% · 320.0GB 남음으로(예상)"
+    assert retention.disk_text(None) == "디스크를 모른다"
+
+
+def test_when_text_says_day_time_and_how_long():
+    now = dt.datetime(2026, 12, 18, 7, 52)
+    assert retention.when_text(dt.datetime(2026, 12, 19, 4, 10), now) == "내일 04:10(약 20시간 뒤)"
+    assert retention.when_text(dt.datetime(2026, 12, 18, 8, 10), now) == "오늘 08:10(약 18분 뒤)"
+    assert retention.when_text(dt.datetime(2026, 12, 22, 7, 52), now) == "12-22 07:52(약 4일 뒤)"
+    assert retention.when_text(None, now) == ""
+
+
+def test_next_at_reads_batch_schedule_or_timer(monkeypatch):
+    import batch
+    at = dt.datetime(2026, 12, 19, 4, 10)
+    monkeypatch.setattr(batch, "next_run_at", lambda conn, key, now: at if key == "j" else None)
+    assert retention.next_at({"runner": "batch:j"}, dt.datetime(2026, 12, 18, 8, 0)) == at
+    monkeypatch.setattr(retention, "unit_timestamp", lambda unit, prop, run=None: 1_800_000_000
+                        if (unit, prop) == ("x.timer", "NextElapseUSecRealtime") else None)
+    assert retention.next_at({"runner": "unit:x.service"}, at) == dt.datetime.fromtimestamp(1_800_000_000)
+    assert retention.next_at({"runner": ""}, at) is None
+
+
+def test_tmp_place_has_clean_hooks_only_when_the_job_is_on(monkeypatch):
+    monkeypatch.setattr(tmpsweep, "job_on", lambda: True)
+    p = {q["key"]: q for q in retention.core_places()}["tmp"]
+    assert p["clean"]["plan"] is tmpsweep.clean_plan and p["clean"]["lock"]() == config.TMP_SWEEP_LOCK
+    monkeypatch.setattr(tmpsweep, "job_on", lambda: False)
+    assert {q["key"]: q for q in retention.core_places()}["tmp"]["clean"] is None
+
+
+# ── 화면: 디스크 묶음 표·비우기 칸·손으로 지운 기록(이슈 #20485 6-2) ─────────────────
+
+@pytest.fixture
+def two_disks(monkeypatch, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    mounts = {str(a): "/", str(b): "/mnt/z"}
+    rows = {"/": {"path": "/", "pct": 85, "used": 1700 * GB, "size": 2100 * GB, "avail": 300 * GB},
+            "/mnt/z": {"path": "/mnt/z", "pct": 12, "used": 1 * GB, "size": 9 * GB, "avail": 8 * GB}}
+    monkeypatch.setattr(retention, "_mount_of", lambda p: mounts.get(str(p), "/"))
+    monkeypatch.setattr(retention, "df_row", lambda p: rows.get(p) or rows.get(mounts.get(str(p), "/")))
+    hooks = {"plan": lambda *x, **k: {}, "apply": lambda *x, **k: {}, "lock": lambda: str(tmp_path / "l")}
+    pl = [retention.make_place("cja", {"label": "보관 자리", "path": str(a), "runner": "batch:jts", "clean": hooks},
+                               source="core"),
+          retention.make_place("cj", {"label": "잡 폴더", "path": str(a), "runner": "batch:ja",
+                                      "clean_why": {"short": "옮기기만", "long": "긴 글"}}, source="core"),
+          retention.make_place("sb", {"label": "백업", "path": str(b)}, source="core"),
+          retention.make_place("gone", {"label": "옛 자리", "path": str(tmp_path / "없음")}, source="core")]
+    monkeypatch.setattr(retention, "places", lambda errors=None: pl)
+    monkeypatch.setattr(retention, "job_views", lambda p: {
+        "cja": {"enabled": True, "name": "끝난 잡 임시 폴더 비우기", "last_at": time.time() - 3600, "last_ok": True,
+                "detail": "tmp 170개 비움 · 디스크 46.5G 늘어남 · 남김: 인계 참조 1 · 브랜치 워크트리 8", "href": "/batch"},
+        "cj": {"enabled": True, "name": "옮기기", "last_at": None, "last_ok": None, "detail": "", "href": "/batch"}})
+    return pl
+
+
+DISK_HEAD = re.compile(r'<tr id="disk-([^"]+)"')
+
+
+def test_page_groups_places_by_disk_fullest_first(two_disks):
+    html = retention_page.render(now=time.time(), token="tok")
+    # 묶음 머리 줄의 차례로 잰다 — 머리 알약에도 「/mnt/z」가 있어 글자 위치로는 못 잰다(사전 판정 F4)
+    assert DISK_HEAD.findall(html) == ["root", "mnt-z", "none"]
+    first, second = html.index('<tr id="disk-root"'), html.index('<tr id="disk-mnt-z"')
+    assert first < html.index('id="cja"') < second < html.index('id="sb"') < html.index('<tr id="disk-none"') < html.index('id="gone"')
+    assert "경로 없는 자리" in html.split('<tr id="disk-none"', 1)[1].split("</tr>", 1)[0]
+    assert "디스크 / 사용 85% · 300.0GB 남음" in html and "사용 12% · 8.0GB 남음" in html
+    assert 'class="rc-disk"' in html and 'id="unlisted"' in html and 'id="cleaned"' in html
+
+
+def test_disk_groups_contract(two_disks):
+    groups = retention_page.disk_groups(two_disks, time.time())
+    assert [g["mount"] for g in groups] == ["/", "/mnt/z", None]
+    assert [p["key"] for p in groups[0]["places"]] == ["cja", "cj"] and groups[2]["row"] is None
+    assert groups[0]["row"]["pct"] == 85 and [p["key"] for p in groups[2]["places"]] == ["gone"]
+
+
+PLAN_FORM = re.compile(r'<form[^>]*class="rc-plan"')
+
+
+def test_clean_cell_offers_plan_only_with_clean_and_job_on(two_disks, monkeypatch):
+    html = retention_page.render(now=time.time(), token="tok")
+    assert 'action="/op?name=retention-plan&amp;key=cja"' in html and "재 보기만 한다" in html
+    assert len(PLAN_FORM.findall(html)) == 1 and "옮기기만" in html and "경로 없음" in html and "정리 잡 없음" in html
+    form = html[html.index('class="rc-plan"'):].split("</form>", 1)[0]
+    assert 'name="token" value="tok"' in form and "지울 것 보기" in form and 'class="btn sm' in form
+    monkeypatch.setattr(retention, "job_views", lambda p: {"cja": {"enabled": False, "name": "x"}})
+    html = retention_page.render(now=time.time(), token="tok")
+    assert not PLAN_FORM.search(html) and "정리 잡 꺼짐" in html
+
+
+def test_job_cell_says_next_and_last_in_one_form(two_disks, monkeypatch):
+    now = dt.datetime(2026, 12, 18, 7, 52)
+    monkeypatch.setattr(retention, "next_at", lambda p, n: dt.datetime(2026, 12, 19, 4, 10) if p["key"] == "cja" else None)
+    html = retention_page.render(now=now.timestamp(), token="tok")
+    assert "다음 내일 04:10(약 20시간 뒤)" in html and "tmp 170개 비움 · 디스크 46.5G 늘어남" in html
+    assert "남김: 인계 참조 1" not in html.split('id="cja"')[1].split("</tr>")[0]
+
+
+def test_unit_job_cell_says_count_is_outside_the_record(two_disks, monkeypatch):
+    pl = two_disks + [retention.make_place("u", {"label": "유닛 자리", "path": two_disks[0]["path"],
+                                                 "runner": "unit:x.service"}, source="core")]
+    monkeypatch.setattr(retention, "places", lambda errors=None: pl)
+    monkeypatch.setattr(retention, "next_at", lambda p, n: None)
+    monkeypatch.setattr(retention, "job_views", lambda p: {"u": {"kind": "unit", "enabled": True, "name": "x.service",
+                                                                 "last_at": time.time() - 60, "last_ok": True,
+                                                                 "detail": "result=success", "href": "/infra/check"}})
+    html = retention_page.render(now=time.time(), token="tok")
+    assert "성공 · 지운 수 기록 밖" in html.split('id="u"')[1].split("</tr>")[0]
+
+
+def test_manual_records_show_in_disk_head_and_section(two_disks, monkeypatch):
+    import retention_clean
+    rec = {"no": 7, "start": {"at": time.strftime("%Y-%m-%dT08:03:00"), "key": "cja", "label": "보관 자리",
+                              "mount": "/", "before": {"avail": 295 * GB, "pct": 85}, "items": [{}] * 24,
+                              "skipped": []},
+           "end": {"after": {"avail": 303 * GB, "pct": 84}}, "state": "done",
+           "counts": {"removed": 24, "removed_bytes": 8_100_000_000, "kept": 1, "kept_names": ["이름"], "gone": 0,
+                      "failed": 0, "unknown": 0, "skipped": 0}}
+    monkeypatch.setattr(retention_clean, "recent_records", lambda n=20: [rec])
+    monkeypatch.setattr(retention_clean, "today_by_mount", lambda now: {"/": rec})
+    html = retention_page.render(now=time.time(), token="tok")
+    assert "오늘 08:03 손으로 24개 · 8.1GB 지움" in html and 'href="/retention/cleaned/7"' in html
+    assert "사용 85% · 295.0GB 남음에서 사용 84% · 303.0GB 남음으로" in html and "남김 1 — 이름" in html
+    head = html.split('<tr id="disk-root"', 1)[1].split("</tr>", 1)[0]
+    assert "손으로 24개" in head and 'href="/retention/cleaned/7"' in head
+
+
+def test_record_that_removed_nothing_shows_neutral_pill_not_green(monkeypatch):
+    base = {"no": 8, "start": {"key": "cja", "label": "보관 자리"}, "end": {}, "state": "done"}
+    none = dict(base, counts={"removed": 0, "failed": 0, "kept": 3, "gone": 0})
+    some = dict(base, counts={"removed": 2, "failed": 0, "kept": 0, "gone": 0})
+    assert "지운 것 없음" in retention_page._rec_state(none) and "pill ok" not in retention_page._rec_state(none)
+    assert "pill ok" in retention_page._rec_state(some)
+
+
+def test_manual_records_section_is_empty_shape_without_records(two_disks):
+    html = retention_page.render(now=time.time(), token="tok")
+    sect = html.split('id="cleaned"', 1)[1].split('id="unlisted"', 1)[0]
+    assert "receipt_long" in sect
+
+
+def test_page_css_uses_14px_and_900px_cards():
+    assert "calc(14px * var(--uz, 1))" in retention_page.CSS and "max-width:900px" in retention_page.CSS
+
+
+def test_phone_top_and_dev_standards_record_the_exception():
+    sels = [s for s, _n, _w in ui.PHONE_TOP["/retention"]]
+    assert sels == ["a.rc-disk", "form.rc-plan button"]
+    text = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "dev-standards.md"),
+                encoding="utf-8").read()
+    assert "결정 20485.14" in text and "지우기 확인으로" in text
+
+
+def test_tmp_row_with_job_off_says_job_off_not_no_job(monkeypatch, tmp_path):
+    """판단 43 — 정리 잡이 꺼진 임시 폴더 줄은 「정리 잡 없음」이 아니라 「정리 잡 꺼짐」(단추 없음)과 배치 화면 링크다.
+    「정리 잡 없음」은 정리 잡이 처음부터 없는 자리만이다."""
+    monkeypatch.setattr(tmpsweep, "job_on", lambda: False)
+    monkeypatch.setattr(tmpsweep, "ROOT", str(tmp_path))
+    tmp = {q["key"]: q for q in retention.core_places()}["tmp"]
+    assert tmp["clean"] is None and tmp["runner"] == "" and tmp["clean_off"] is True
+    never = retention.make_place("none", {"label": "없는 자리", "path": str(tmp_path)}, source="core")
+    assert never["clean_off"] is False
+    monkeypatch.setattr(retention, "places", lambda errors=None: [tmp, never])
+    monkeypatch.setattr(retention, "job_views", lambda pl: {})
+    html = retention_page.render(now=time.time(), token="tok")
+    row, rest = html.split('id="tmp"', 1)[1].split("</tr>", 1)
+    detail = rest.split("</tr>", 1)[0]
+    assert "정리 잡 꺼짐" in row and "정리 잡 없음" not in row and not PLAN_FORM.search(html)
+    # 정리 잡 칸도 「없음」이 아니라 「꺼짐」이다 — 비우기 칸 「정리 잡 꺼짐」과 한 줄에서 엇갈리지 않게(Task 8 사본 캡처 판정)
+    job = row.split('data-k="정리 잡"', 1)[1].split("</td>", 1)[0]
+    assert "꺼짐" in job and "없음" not in job
+    assert 'href="/batch"' in detail and "배치 화면" in detail
+    assert "정리 잡 없음" in html.split('id="none"', 1)[1].split("</tr>", 1)[0]
+
+
+def test_clean_off_is_core_only():
+    with pytest.raises(ValueError):
+        retention.make_place("p", {"label": "x", "path": "/x", "clean_off": True}, source="plugin")

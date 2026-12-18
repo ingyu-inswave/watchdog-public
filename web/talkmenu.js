@@ -210,7 +210,16 @@
     return '<div class="tm-sh">' + h + '</div>';
   }
 
+  /* 머리 줄을 몇 단계 접을까(이슈 #20278, 단추 규칙 2.5절) — `open` 은 다 편 꼴의 제목 칸 폭, `gains` 는 단계마다 제목 칸이 넓어지는 폭(접는
+     차례대로), `min` 은 제목 칸이 지킬 폭이다. 처음으로 `min` 을 채우는 단계 수를 준다. 다 접어도 모자라면 모든 단계다 */
+  function foldSteps(open, gains, min){
+    var n = 0;
+    for (var w = open; w < min && n < gains.length; n++) w += gains[n];
+    return n;
+  }
+
   window.WDTalkMenu = {
+    foldSteps: foldSteps,
     PICK: PICK, SLOW: SLOW, TERMINAL: TERMINAL, MODELS: MODELS, EFFORT: EFFORT,
     cls: cls, plan: plan, sheet: sheet, cutWhat: cutWhat, ro: ro, label: label, parseCur: parseCur, noteText: noteText, bind: bind,
     modelHtml: modelHtml, viewHtml: viewHtml
@@ -582,7 +591,7 @@
       var tv = window.talkView, tz = window.talkZoom, tt = window.talkTheme;
       if (tm === 'v' && tv && tv.set) tv.set(v);
       else if (tm === 'z' && tz) { if (v === '0') tz.set(14); else tz.step(v === '1' ? 1 : -1); }
-      else if (tm === 'th' && tt && tt.set) tt.set(v);
+      else if (tm === 'th' && tt && tt.set) { tt.set(v); if (window.wdView && window.wdView.usedTheme) window.wdView.usedTheme(v); }   /* 고른 날을 적는다(이슈 #20279 판단 75) */
       else if (tm === 'win') {
         /* 새 창 — 머리 줄 단추(sessionchat.js `newWin`)와 같은 따로 창. 막히면 링크 기본 동작에 맡긴다. 수정키는 브라우저 몫.
            공용 부품(`web/popout.js`)으로 연다 — 같은 화면을 든 같은 이름 창이면 다시 싣지 않는다(이슈 #20297) */
@@ -673,6 +682,85 @@
       if (sh && sh.kind === 'model') redraw();
     });
     sync();
+    foldHead(root, menu);
+  }
+
+  /* ── 머리 줄 접기(이슈 #20278, 단추 규칙 2.5절) ──
+     제목 칸(`.tk-title`)이 FOLD_MIN 밑으로 줄면 차례대로 접는다 — ① 새 창으로 ② 대화 목록(⋮ 메뉴의 `data-fold` 줄이 대신 선다) ③ 도구 보기
+     세 칸 → 한 단추 ④ 글자 크기와 보기 설정 → 「100%」 뜬 칸. 꼴은 머리 줄 class `tkf1`~`tkf4`(쌓인다)로 `web/talk.css` 가 그린다. 1024px 밑
+     마우스 창은 #2245 좁은 꼴이 ①③④ 를 이미 했으므로 그 단계의 폭은 0 이고 ② 만 뜻이 있다. 폰 꼴과 조수 창은 제목 칸이 없어 접지 않는다.
+     재는 일은 늘 다 편 꼴에서 시작해 한 번의 그리기 안에서 끝난다(중간 꼴은 안 보인다). 지켜보는 것은 접기로 폭이 바뀌지 않는 것들뿐이라
+     (머리 줄, 접지 않는 자식) 접은 결과가 다시 재기를 부르지 않는다 */
+  var FOLD_MIN = 240, FOLD = 4;
+  function foldHead(root, menu){
+    var hd = q1(root, '.hd'), title = q1(hd, '.tk-title'), fz = q1(hd, '.tk-fz'), fz1 = q1(hd, '.tk-fz1'), th = q1(hd, '.tk-th');
+    if (!title || !fz || !fz1 || !title.getClientRects || !window.ResizeObserver) return;
+    var views = q1(hd, '.tk-views'), view1 = q1(hd, '.tk-view1'), more = q1(hd, '.tk-dmore'), at = 0, lastW = 0;
+    function on(el){ return !!(el && el.getClientRects().length); }
+    function put(n){
+      for (var i = 1; i <= FOLD; i++) { if (i <= n) hd.classList.add('tkf' + i); else hd.classList.remove('tkf' + i); }
+      at = n;
+    }
+    function wide(){ return title.getBoundingClientRect().width; }
+    function rows(gone){
+      Array.prototype.forEach.call(menu.querySelectorAll('[data-fold]'), function(x){ x.hidden = !gone[x.getAttribute('data-fold')]; });
+    }
+    function pop(open){
+      if (open) root.classList.add('fzpop'); else root.classList.remove('fzpop');
+      fz1.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    /* 글자 크기를 만지는 동안 ④ 를 그대로 두나 — 크기를 바꾸면 머리 줄 그림도 커져서, 누르던 단추가 손 밑에서 뜬 칸으로(또는 거꾸로) 옮겨 간다.
+       뜬 칸이나 보기 설정 판이 열려 있거나, 창 폭은 그대로인데 초점이 세 칸 안에 있을 때다. 끝나면(아래 듣개) 다시 잰다 */
+    function held(a, w){
+      return fz1.getAttribute('aria-expanded') === 'true' || !!(th && th.getAttribute('aria-expanded') === 'true') || (w === lastW && fz.contains(a));
+    }
+    /* 아이콘 폰트가 왔나 — 오기 전에는 아이콘 이름이 글자 폭을 차지해 접을 것이 없는 줄도 접힌다. 폰트가 오면 ⋮ 단추의 폭이 바뀌어 다시 잰다 */
+    function inked(){
+      var ic = q1(more, '.msr'), f = document.fonts;
+      try { return !ic || !f || !f.check || f.check('18px ' + getComputedStyle(ic).fontFamily, 'more_horiz'); } catch (x) { return true; }
+    }
+    /* 초점이 있던 단추가 숨었을 때 이어받을 자리 — 같은 일을 하는 단추, 없으면 ⋮ */
+    function heir(a){
+      if (menu.contains(a)) return menu;
+      if (views && views.contains(a)) return view1;
+      if (a === view1) return q1(views, '[aria-pressed=true]');
+      if (a === fz1) return q1(fz, '[data-fz=reset]');
+      return a === th ? fz1 : more;
+    }
+    function fit(){
+      if (root.isConnected === false) return;
+      var a = document.activeElement, was = at, w = hd.clientWidth, gains = [], gone = {}, n, i, x, v;
+      if (!on(title) || !inked()) { put(0); rows(gone); lastW = w; return; }    /* 폰 꼴·조수 창, 아이콘 폰트가 아직 안 온 때 */
+      if (root.classList.contains('fzpop') && !on(fz1)) pop(false);             /* 창을 넓혀 뜬 칸이 없어졌다 — 남은 표를 지운다 */
+      put(0);
+      x = v = wide();
+      if (v < FOLD_MIN) for (i = 1; i <= FOLD; i++) { put(i); gains.push(wide() - x); x = wide(); }
+      n = foldSteps(v, gains, FOLD_MIN);
+      if (held(a, w)) n = was === FOLD ? FOLD : Math.min(n, FOLD - 1);
+      put(n);
+      lastW = w;
+      for (i = 1; i <= n; i++) gone[i] = gains[i - 1] > 0;
+      rows(gone);
+      if (!a || a === document.body || !(hd.contains(a) || menu.contains(a))) return;
+      if (!on(a) && fz.contains(a)) pop(true);                                  /* 창이 좁아져 세 칸이 접혔다 — 뜬 칸을 열어 그 단추에 남는다 */
+      if (!on(a)) { a = heir(a); if (!on(a)) a = more; }
+      if (a && a !== document.activeElement) a.focus({preventScroll: true});
+    }
+    var ro = new ResizeObserver(fit);
+    [hd].concat(['.tk-id', '.tk-sec', '.tk-secpick', 'nav.faces', '.tk-find', '.tk-dock', '.tk-dmore'].map(function(s){ return q1(hd, s); }))
+      .forEach(function(x){ if (x) ro.observe(x); });
+    if (window.MutationObserver) {
+      new MutationObserver(fit).observe(title, {childList: true, characterData: true, subtree: true});
+      var mo = new MutationObserver(fit);
+      [fz1, th].forEach(function(x){ if (x) mo.observe(x, {attributes: true, attributeFilter: ['aria-expanded']}); });
+    }
+    /* 세 칸에서 나갔다 — 다른 머리 단추를 누르는 중이면 그 누름이 끝난 뒤에 잰다(누르는 사이 단추가 움직이면 누름이 빗나간다) */
+    fz.addEventListener('focusout', function(e){ if (!fz.contains(e.relatedTarget)) setTimeout(fit, 300); });
+    /* 1024px 경계 — 꼴(위 ①③④)은 바뀌는데 머리 줄 폭은 그대로일 수 있다(셸 밖 문서는 창 820~1179px 에서 머리 줄이 820px 로 고정이다).
+       그러면 ResizeObserver 가 안 돌아 좁은 제목이 그대로 남는다 */
+    var mq = window.matchMedia ? window.matchMedia('(max-width:1023px)') : null;
+    if (mq && mq.addEventListener) mq.addEventListener('change', fit);
+    fit();
   }
 
   if (typeof document === 'undefined') return;

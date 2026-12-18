@@ -252,8 +252,8 @@ def test_tabbed_head_keeps_the_title_and_drops_chips_whole(run, w):
     assert set(m["chips"]) <= {"in", "out"} and m["chips"] == sorted(m["chips"])      # 앞 칩부터 남는다
     if w == 1920:
         assert m["chips"] == ["in"]                                   # 「이슈」 칩은 지금 화면 이름과 같아 안 선다
-    if w == 1180:
-        assert "out" in m["chips"]                                     # 모자란 폭을 실제로 잰다
+    if w == 1024:
+        assert "out" in m["chips"]                                     # 모자란 폭을 실제로 잰다 — 1180 은 검색 칸을 걷어(이슈 #20278) 자리가 넉넉하다
 
 
 @needs_browser
@@ -287,14 +287,14 @@ def test_no_subtitle_leaves_no_second_row(run):
 @needs_browser
 def test_side_space_matches_the_buttons(run):
     """여백 계산값 — 화면 동작(`acts`)이 있어도 폰 머리에 단추가 늘지 않는다(이슈 #20111 판 3). 폰 머리는 오른쪽 단추를 다 걷어
-    자리도 비운다(판 4 결정 45). 마우스 화면은 조수 머리 단추(`.topsec`) 몫만큼 오른쪽이 넓다(1180 밑 한 칸 46px, 이상은 글 단추
-    128px 과 틈 8px). 패널에는 그 단추가 없다."""
+    자리도 비운다(판 4 결정 45). 마우스 화면은 조수 머리 단추(`.topsec`) 몫만큼 오른쪽이 넓다(이슈 #20278 — 폭마다 같은 「그림 +
+    조수」 72px 와 틈 8px). 검색은 돋보기 하나라 패널도 92px 다. 패널에는 조수 단추가 없다."""
     side = {k: m["side"] for k, m in run["head"].items()}
     assert side["short_phone"] == side["panel_phone"] == side["long_phone"] == side["mine_phone"] == ["0px", "0px"]
     assert side["panel_m640"] == ["0px", "92px"]
-    assert side["mine_m900"] == ["0px", "138px"]
-    assert side["long_m640"] == side["long_m900"] == ["46px", "138px"]
-    assert side["long_m1280"] == ["0px", "430px"] and side["panel_m1280"] == ["0px", "294px"]
+    assert side["mine_m900"] == ["0px", "172px"]
+    assert side["long_m640"] == side["long_m900"] == ["46px", "172px"]
+    assert side["long_m1280"] == ["0px", "172px"] and side["panel_m1280"] == ["0px", "92px"]
 
 
 @needs_browser

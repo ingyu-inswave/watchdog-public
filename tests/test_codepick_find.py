@@ -124,12 +124,12 @@ def test_o_order_find_status_view_summary_worktrees_teammates(pair):
              'data-g="wt"', 'data-g="other"', 'id="pkmates-edge"', 'data-g="mine"']
     pos = [html.index(m) for m in marks]
     assert pos == sorted(pos), list(zip(marks, pos))
-    assert "원격 브랜치 목록" in html and "지금 받기" in html
+    assert "원격 브랜치 목록" in html and "가져오기" in html
 
 
 def test_o_zero_line_is_the_shared_one_right_after_the_box(pair):
     """0건(이슈 #20007 판 3 판단 29) — 칸 바로 뒤 공용 0건 줄 하나(「워크트리가」, 숨은 채)가 글과 검색 창 단추를 말하고,
-    칸마다 빈 상태(`data-fempty`)는 받기 상태와 「지금 받기」만 든다(옛 「「q」 — … 어디에도 없다」 줄은 없다). 어느 탭에도
+    칸마다 빈 상태(`data-fempty`)는 받기 상태와 「가져오기」만 든다(옛 「「q」 — … 어디에도 없다」 줄은 없다). 어느 탭에도
     걸린 줄이 없을 때만 켜는 것은 codepick.js `zero` 몫이다."""
     html = codepick.render()
     box = html.index("data-wd-fbox")
@@ -342,7 +342,7 @@ def test_fetched_param_draws_sentence_once(pair):
     remotebranch.invalidate()
     got = fetchstate.fetch_now([KEY])
     html = codepick.render(fetched=f"{KEY}:{got[KEY]}")
-    assert html.count('class="fsres"') == 1 and "지금 받기" in html
+    assert html.count('class="fsres"') == 1 and "가져오기" in html
     assert "방금 받음 1개" in html and '<span class="pill ok">방금 받음</span>' in html
     assert codepick.render(fetched=f"{KEY}:{got[KEY] - 1}").count('class="fsres"') == 0
     assert codepick.render().count('class="fsres"') == 0
@@ -526,7 +526,7 @@ def test_q_restored_from_url_via_replace_state():
     js = ui.CODEPICK_JS
     assert "history.replaceState" not in js and "history.replaceState(history.state, ''" in ui.FILTERBOX_JS
     assert "window.wdFilter.mount(find," in js
-    # 「지금 받기」 뒤 돌아올 곳도 친 값을 따른다
+    # 「가져오기」 뒤 돌아올 곳도 친 값을 따른다
     assert "form.pkfetch input[name=back]" in js
 
 

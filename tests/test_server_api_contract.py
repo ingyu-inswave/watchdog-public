@@ -16,7 +16,7 @@ import release
 import tracker
 
 from server import api, app, db
-from server_api_fixture import Running
+from server_api_fixture import Running, op
 
 COMMON = {"epoch", "seq"}
 
@@ -399,3 +399,10 @@ def test_ask_send_turn_close_and_read_share_one_shape(run):
     for out in (sent, turned, refused, answered, closed):
         assert set(out["ask"]) == ASK_VIEW
         assert all(set(q) == ASK_QUESTION for q in out["ask"]["questions"]) and all(set(n) == ASK_NOTE for n in out["ask"]["notes"])
+
+
+def test_ask_src_error_shape(run):
+    """일반 이슈 만들기에 요청 출처를 빌리면 422 `ask_src` — 오류 본문은 늘 `{"error", "message"}` 다(이슈 #20494 M-4)."""
+    code, _, out = run.api.post("/issues", {"op_id": op(), "fields": {"title": "x", "size": "S", "tags": "repo:rk"},
+                                            "src": {"kind": "web", "detail": "팀원 요청"}})
+    assert code == 422 and set(out) == {"error", "message"} and out["error"] == "ask_src"

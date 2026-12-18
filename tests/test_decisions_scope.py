@@ -178,7 +178,7 @@ def test_scoped_empty_state_names_the_scope_and_counts_the_others(db):
     html = decisions.render_page("tok", {})
     assert "claude-home에 답할 결정 0건" in html
     assert "다른 저장소에 손댈 것이 2건 있다." in html
-    assert re.search(r'<a class="ni-new" href="/decisions\?repo=all" data-scope-open>.*?저장소 고르기</a>', html)
+    assert re.search(r'<a class="ni-new" href="/decisions\?repo=all" data-scope-open data-keep-label="next">.*?저장소 고르기</a>', html)
     assert "대기 중인 결정 없음" not in html
     conn.execute("UPDATE issue_decision SET state='answered'")
     conn.commit()

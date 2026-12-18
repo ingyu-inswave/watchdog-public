@@ -3,10 +3,12 @@
 가짜 저장소 둘(`helpers.FAKE_MERGE_REPOS` 의 edge·claude)을 등록 표에 세운다 — edge 는 팀 저장소(`team=1`)다. 자기 저장소는
 claude(`config.SELF_REPO`)이고, 카탈로그 항목은 가짜 셋(핵심·edge 를 밝힌 플러그인·밝히지 않은 플러그인)이다.
 """
+import datetime as _dt
 import re
 
 import pytest
 
+import autorepair
 import batch
 import config
 import plugin_registry
@@ -438,3 +440,127 @@ def test_bt_js_line_comes_before_the_tabs_and_panels(world):
     assert batch.BT_JS_LINE == "<script>document.documentElement.classList.add('bt-js')</script>"
     assert h.count(batch.BT_JS_LINE) == 1
     assert h.index(batch.BT_JS_LINE) < h.index('class="bt-tabs"') < h.index("<div data-wd-tiles>")
+
+
+# ── 잡의 띠(이슈 #20277) ─────────────────────────────────────────────────
+
+def _live(monkeypatch, tmp_path, *rows):
+    """등록부에 산 세션을 세운다 — `(잡 키, status, waiting_for)`. 시작은 NOW 12분 전이다."""
+    import os
+
+    import sessguard
+    from helpers import write_job_state, write_session
+    ms = int(_dt.datetime.fromisoformat(NOW).timestamp() * 1000) - 12 * 60000
+    monkeypatch.setattr(sessguard, "proc_start", lambda pid: "100")
+    for i, (key, status, wait) in enumerate(rows):
+        bg = f"{i}abcdef0"
+        write_session(os.environ["WATCHDOG_CLAUDE_SESSIONS"], bg + "-1", pid=4300 + i, status=status, waiting_for=wait, status_at=ms,
+                      started_at=ms, name=f"batch-{key}")
+        write_job_state(bg, {"state": "working"})
+
+
+def _tile(html, jid):
+    i = html.rindex("<article", 0, html.index(f'data-key="job-{jid}"'))
+    return html[i:html.index("</article>", i)]
+
+
+def _outer(tile):
+    """접힌 타일에도 보이는 띠 — 타일의 접이(`</details>`) 뒤에 남는 것."""
+    return tile.rsplit("</details>", 1)[1]
+
+
+def _repair(conn, monkeypatch, title="빨강 <b>", tags="CI,repo:edge"):
+    """`edge_pl` 을 수리 잡으로 — 그 꼬리표가 붙은 자동 수리 이슈 하나를 연다."""
+    monkeypatch.setitem(batch.CATALOG, "edge_pl", {"name": "수리", "action": "session", "owner": "edge", "repair_tag": "CI"})
+    conn.execute("UPDATE batch_job SET catalog_key=key WHERE key='edge_pl'")
+    iid = tracker.create(conn, title, tags=f"{tags},{tracker.REPAIR_TAG}", size="S", state="open")
+    conn.execute("UPDATE issue SET created=? WHERE id=?", ("2026-12-01T00:00:00", iid))
+    conn.commit()
+    return iid
+
+
+def test_live_session_stands_under_the_folded_tile(world, monkeypatch, tmp_path):
+    from helpers import fake_sessions
+    fake_sessions(monkeypatch)
+    _live(monkeypatch, tmp_path, ("core", "busy", ""))
+    html = _page()
+    out = _outer(_tile(html, world["core"]))
+    assert "세션 도는 중 · 12분" in _text(out)
+    assert 'href="/ai/s/claude-code/0abcdef0-1"' in out
+    assert autorepair.CSS in html                                    # 꼴 없이 서면 표지가 맨글자다
+    assert html.count('class="bt-live"') == 2                       # 접힌 줄 밑과 펼친 칸 맨 위(폰 시트가 복제한다)
+    summary = re.search(r"<summary data-nav-main>.*?</summary>", _tile(html, world["core"]), re.S).group(0)
+    assert "ar-ses" not in summary and "<a " not in summary          # 누르는 자리 하나 안에 링크를 두지 않는다
+
+
+def test_badge_has_no_link_without_a_session_provider(world, monkeypatch, tmp_path):
+    import plugin_registry
+    import sessionref
+    monkeypatch.delitem(plugin_registry.PROVIDERS, sessionref.NAME, raising=False)
+    _live(monkeypatch, tmp_path, ("core", "busy", ""))
+    out = _outer(_tile(_page(), world["core"]))
+    assert "세션 도는 중" in out and "<a " not in out
+
+
+def test_repair_line_stands_under_the_badge_with_one_talk_link(conn, world, monkeypatch, tmp_path):
+    from helpers import fake_sessions
+    fake_sessions(monkeypatch)
+    iid = _repair(conn, monkeypatch)
+    _live(monkeypatch, tmp_path, ("edge_pl", "busy", ""))
+    out = _outer(_tile(_page(), world["edge_pl"]))
+    assert out.index("세션 도는 중") < out.index(f"#{iid} 빨강 &lt;b&gt;") < out.index("수리 중 · 12분")
+    assert out.count("대화 열기") == 1
+
+
+def test_stuck_line_stands_without_a_session(conn, world, monkeypatch):
+    _repair(conn, monkeypatch)
+    conn.execute("UPDATE batch_job SET enabled=0 WHERE key='edge_pl'")
+    conn.commit()
+    out = _outer(_tile(_page(), world["edge_pl"]))
+    assert "막힘 · 수리 세션이 안 뜸" in out and "세션 도는 중" not in out
+
+
+def test_issue_without_a_matching_job_is_not_on_this_screen(conn, world, monkeypatch):
+    _repair(conn, monkeypatch, tags="repo:edge")
+    assert "ar-line" not in _root(_page())
+
+
+def test_no_session_and_no_line_means_the_same_markup(world, monkeypatch):
+    html = _root(_page())
+    monkeypatch.setattr(batch, "live_strips", lambda conn, now: {})
+    assert html == _root(_page()) and "bt-live" not in html and "ar-" not in html
+
+
+@pytest.mark.parametrize("broken", ["registry", "lines", "session"])
+def test_unreadable_strip_never_takes_the_page_down(world, monkeypatch, tmp_path, broken):
+    import autorepair
+    import sessguard
+
+    def boom(*a, **k):
+        raise sessguard.RegistryError("x") if broken == "registry" else RuntimeError("x")
+    plain = _root(_page())
+    if broken != "registry":
+        _live(monkeypatch, tmp_path, ("core", "busy", ""))
+    monkeypatch.setattr(*{"registry": (sessguard, "registry_rows"), "lines": (autorepair, "lines"),
+                          "session": (autorepair, "job_sessions")}[broken], boom)
+    assert _root(_page()) == plain
+
+
+def test_registry_and_lines_are_read_once_a_page(world, monkeypatch):
+    import autorepair
+    seen = []
+    for name in ("read_live", "lines"):
+        real = getattr(autorepair, name)
+        monkeypatch.setattr(autorepair, name, lambda *a, _r=real, _n=name, **k: seen.append(_n) or _r(*a, **k))
+    _page()
+    assert seen == ["read_live", "lines"]
+
+
+def test_fold_with_a_strip_inside_is_open(conn, world, monkeypatch, tmp_path):
+    for i in range(batch.ON_SHOWN + 1):
+        _add(conn, f"more{i}", cat="t-core", runs=[GOOD])
+    last = re.findall(r'data-key="job-(\d+)"', _page().split('class="bt-more"')[1])[0]
+    assert '<details class="bt-more" open>' not in _page()
+    key = conn.execute("SELECT key FROM batch_job WHERE id=?", (last,)).fetchone()[0]
+    _live(monkeypatch, tmp_path, (key, "busy", ""))
+    assert '<details class="bt-more" open>' in _page()

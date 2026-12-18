@@ -45,6 +45,37 @@ CREATE TABLE IF NOT EXISTS team_tjob (
   running_since TEXT, run_now_at TEXT, overdue_slot TEXT);
 """
 
+# 팀원 요청(이슈 #20494 판 2) — 서버 `ask` 행 사본(`team_ask`, 일지가 싣는 칸 그대로, JSON 칸은 글)과 이 콘솔의 장부 둘.
+# `ask_wait` 는 요청을 올린 세션이 답을 기다리는 줄(`ask_id` 는 보낸 뒤, `draft_id` 는 보내기 전 — 이슈마다 한 줄),
+# 초안 줄(`ask_id` 비어 있음)은 UNIQUE(ask_id, issue_id) 에 안 걸려(NULL 은 서로 다르다) 부분 유일 색인으로 따로 막는다.
+# `ask_notice` 는 기한 알림을 이미 낸 표시다. 둘은 서버가 모르는 이 콘솔 몫이라 일지에 안 실린다.
+# `ask_draft_run` 은 답 초안 세션 한 판의 기록이다(판 3, `askdraft`) — `how` manual·auto, `state` queued·running·done·error·dropped.
+# `started` 는 queued 면 넣은 때, running 부터는 실제로 띄운 때다. 이것도 이 콘솔 몫이다.
+ASK_SQL = """
+CREATE TABLE IF NOT EXISTS team_ask (
+  issue_id INTEGER PRIMARY KEY, from_login TEXT NOT NULL DEFAULT '', to_login TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT '', due_at TEXT NOT NULL DEFAULT '', back_count INTEGER NOT NULL DEFAULT 0,
+  items TEXT NOT NULL DEFAULT '[]', visible TEXT NOT NULL DEFAULT 'all', viewers TEXT NOT NULL DEFAULT '[]',
+  sent_at TEXT NOT NULL DEFAULT '', turned_at TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS ask_wait (
+  ask_id INTEGER, draft_id INTEGER, issue_id INTEGER NOT NULL, created TEXT NOT NULL,
+  UNIQUE(ask_id, issue_id));
+CREATE INDEX IF NOT EXISTS idx_ask_wait_ask ON ask_wait(ask_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ask_wait_draft ON ask_wait(draft_id, issue_id) WHERE ask_id IS NULL;
+CREATE TABLE IF NOT EXISTS ask_notice (
+  issue_id INTEGER NOT NULL, kind TEXT NOT NULL, due_at TEXT NOT NULL, at TEXT NOT NULL,
+  PRIMARY KEY (issue_id, kind, due_at));
+CREATE TABLE IF NOT EXISTS ask_draft_run (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ask_id INTEGER NOT NULL, turned_at TEXT NOT NULL DEFAULT '',
+  how TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, started TEXT NOT NULL DEFAULT '',
+  ended TEXT NOT NULL DEFAULT '', cost_usd REAL, duration_ms INTEGER, error TEXT NOT NULL DEFAULT '',
+  draft_rev INTEGER, from_login TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_ask_draft_run_ask ON ask_draft_run(ask_id, id);
+CREATE INDEX IF NOT EXISTS idx_ask_draft_run_state ON ask_draft_run(state, id);
+"""
+
+ASK_TABLES = ("team_ask", "ask_wait", "ask_notice", "ask_draft_run")   # `ASK_SQL` 이 세우는 표 — 떠날 때(`teamsync._purge`) 비운다
+
 TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS sync_outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL,
@@ -67,14 +98,14 @@ CREATE TABLE IF NOT EXISTS team_fetch (
 CREATE TABLE IF NOT EXISTS team_conflict (
   kind TEXT NOT NULL, key TEXT NOT NULL, rule TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
   at TEXT NOT NULL, PRIMARY KEY (kind, key));
-""" + TJOB_SQL
+""" + TJOB_SQL + ASK_SQL
 
 NOT_APPLYING = "NOT EXISTS (SELECT 1 FROM sync_applying)"
 _NOW = "strftime('%Y-%m-%dT%H:%M:%S','now','localtime')"   # tracker._now() 꼴
 
 
 def ensure_tables(conn):
-    """판 C 의 표 일곱(여섯 + 팀 작업 `team_tjob`) — 있으면 그대로(`IF NOT EXISTS`). `executescript` 라 열린 트랜잭션은 먼저
+    """판 C 의 표(여섯 + 팀 작업 `team_tjob` + 팀원 요청 넷) — 있으면 그대로(`IF NOT EXISTS`). `executescript` 라 열린 트랜잭션은 먼저
     커밋된다. 옛 `team_pending` 에는 `confirmed` 칸을 더한다(`ensure_confirmed`)."""
     conn.executescript(TABLES_SQL)
     ensure_confirmed(conn)
@@ -88,6 +119,17 @@ def ensure_tjob(conn):
     if "team_pending" not in have or "team_tjob" in have:
         return
     conn.executescript(TJOB_SQL)
+
+
+def ensure_ask(conn):
+    """이미 합류한 콘솔에 팀원 요청 표(`ASK_SQL`)를 더한다(이슈 #20494 판 2·3) — `ensure_tjob` 과 같은 조건이다. 합류했고 판마다 처음
+    더한 표(판 2 `team_ask`, 판 3 `ask_draft_run`) 가운데 하나가 없을 때만 쓴다 — 판 2 에서 합류한 콘솔은 `team_ask` 는 있고
+    `ask_draft_run` 만 없다. `IF NOT EXISTS` 라 있는 표는 그대로다. `tracker._migrate` 가 `ensure_tjob` 다음에 접속마다 부른다."""
+    have = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('team_pending','team_ask','ask_draft_run')")}
+    if "team_pending" not in have or {"team_ask", "ask_draft_run"} <= have:
+        return
+    conn.executescript(ASK_SQL)
 
 
 def ensure_confirmed(conn):

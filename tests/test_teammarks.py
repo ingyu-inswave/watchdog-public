@@ -270,7 +270,7 @@ def _console_mark(memo="관제소 메모"):
 def test_console_mark_after_team_pull_opens_its_own_group(conn, tok):
     teammarks.pull(fetch=Fake([_mark(1)]), url="http://x", token_file=tok)
     tg = _team_groups(conn)[0]["id"]
-    assert inbox.mark_status() == {"group": None, "n": 0}
+    assert inbox.mark_status() == {"group": None, "n": 0, "shot": "crop", "cap": 6}
     _c, a = inbox.handle_mark(_console_mark())
     assert a["group"] != tg and a["n"] == 1
     assert len(tracker.list_ideas(conn, parent_id=tg)) == 1
@@ -280,7 +280,7 @@ def test_team_pull_after_console_mark_does_not_join_console_group(conn, tok):
     _c, a = inbox.handle_mark(_console_mark())
     teammarks.pull(fetch=Fake([_mark(1), _mark(2)]), url="http://x", token_file=tok)
     assert len(tracker.list_ideas(conn, parent_id=a["group"])) == 1
-    assert inbox.mark_status() == {"group": a["group"], "n": 1}
+    assert inbox.mark_status() == {"group": a["group"], "n": 1, "shot": "crop", "cap": 6}
     tg = _team_groups(conn)
     assert len(tg) == 1 and tg[0]["id"] != a["group"]
     assert not inbox.is_mark_group(tg[0])

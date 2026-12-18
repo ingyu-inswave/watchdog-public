@@ -590,7 +590,7 @@ def test_first_mark_opens_tagged_group_and_second_joins_it(conn):
     assert [r["id"] for r in tracker.list_ideas(conn)] == [gid]
     assert sorted(r["id"] for r in tracker.list_ideas(conn, parent_id=gid)) \
         == sorted([a["id"], b["id"]])
-    assert inbox.mark_status() == {"group": gid, "n": 2}
+    assert inbox.mark_status() == {"group": gid, "n": 2, "shot": "crop", "cap": 6}
 
 
 def test_marks_and_group_carry_the_console_repo_through_promote(conn):
@@ -642,7 +642,7 @@ def test_old_untagged_mark_group_gets_the_repo_but_a_set_repo_is_kept(conn):
 
 
 def test_mark_status_without_group(conn):
-    assert inbox.mark_status() == {"group": None, "n": 0}
+    assert inbox.mark_status() == {"group": None, "n": 0, "shot": "crop", "cap": 6}
 
 
 def test_plain_fragment_is_not_taken_as_mark_group(conn):
@@ -709,7 +709,7 @@ def test_launching_mark_group_closes_marks_instead_of_returning_them(conn, monke
     logs = [r["text"] for r in tracker.logs(conn, gid)]
     assert any("마크 2개를 이슈 본문으로 옮기고 닫았다" in t for t in logs), logs
     # 다음 마크는 새 묶음을 연다 — 승격된 이슈에 더 붙지 않는다.
-    assert inbox.mark_status() == {"group": None, "n": 0}
+    assert inbox.mark_status() == {"group": None, "n": 0, "shot": "crop", "cap": 6}
     _c, c = inbox.handle_mark(_mark(memo="세 번째"))
     assert c["group"] != gid and c["n"] == 1
 
@@ -732,8 +732,64 @@ def test_mark_preamble_leads_the_launch_prompt(conn, monkeypatch):
     assert seen[0].count("[화면 마킹]") == 1
     assert "capture shot" in seen[0].split("\n")[0]
     assert "main > div.card:nth-child(2)" in seen[0]
+    assert "첨부 파일(참고자료" not in seen[0]      # 그림 없는 옛 마크 — 첨부 절이 없다(이슈 #20485 판 2)
     # 승격 뒤에도 태그가 남아 재발사 때 같은 머리말을 단다.
     assert inbox.mark_preamble(tracker.get(conn, gid)).startswith("[화면 마킹]")
+
+
+_JPEG = b"\xff\xd8\xff\xe0" + b"j" * 32
+
+
+def _pic_mark(memo="그림 마크"):
+    """그림 하나 달린 마크(이슈 #20485 판 2)."""
+    place = {"n": 1, "kind": "el", "selector": "main", "rect": {"x": 1, "y": 2, "w": 3, "h": 4}, "pic": "pic1"}
+    return inbox.handle_mark(_mark(memo=memo, places=[place]), pics={"pic1": _JPEG})[1]
+
+
+def test_first_launch_prompt_carries_mark_pictures(conn, monkeypatch):
+    """그림 있는 마크 둘을 담고 띄우면 첫 발사 프롬프트에 첨부 절이 서고 묶음 이슈에 그림이 옮겨진다. 자식 첨부는 남는다."""
+    import dispatch
+    seen = []
+    _ok_launch(monkeypatch)
+    monkeypatch.setattr(dispatch, "run_claude",
+                        lambda prompt, *a, **kw: seen.append(prompt)
+                        or ("nm", 0, "backgrounded · def45678"))
+    a, b = _pic_mark(), _pic_mark("둘째")
+    gid = a["group"]
+    _code, _html, loc = inbox.handle_launch(gid, {"token": ["T"], "pf_force": ["1"]})
+    assert loc == f"/issues/{gid}" and len(seen) == 1
+    assert "첨부 파일(참고자료" in seen[0]
+    assert sum(f"/issues/{gid}/file/" in ln for ln in seen[0].split("\n")) == 2
+    assert f"mark-{a['id']}-1.jpg" in seen[0] and f"mark-{b['id']}-1.jpg" in seen[0]
+    assert sorted(f["name"] for f in tracker.files_for(conn, gid)) == sorted([f"mark-{a['id']}-1.jpg", f"mark-{b['id']}-1.jpg"])
+    assert len(tracker.files_for(conn, a["id"])) == 1 and len(tracker.files_for(conn, b["id"])) == 1
+
+
+def test_promote_only_carries_mark_pictures(conn):
+    a = _pic_mark()
+    gid = a["group"]
+    code, _, loc = inbox.handle_promote(gid, {})
+    assert (code, loc) == (302, f"/issues/{gid}")
+    assert [f["name"] for f in tracker.files_for(conn, gid)] == [f"mark-{a['id']}-1.jpg"]
+    assert len(tracker.files_for(conn, a["id"])) == 1
+
+
+def test_relaunch_from_issue_screen_lists_pictures(conn, monkeypatch):
+    """이슈 화면에서 다시 띄우면 기본 프롬프트(`session_prompt`)의 첨부 절이 옮겨진 그림을 싣는다 — 두 벌이 되지 않는다."""
+    import dispatch
+    import issues
+    seen = []
+    _ok_launch(monkeypatch)
+    monkeypatch.setattr(dispatch, "run_claude",
+                        lambda prompt, *a, **kw: seen.append(prompt)
+                        or ("nm", 0, "backgrounded · def45678"))
+    a = _pic_mark()
+    gid = a["group"]
+    inbox.handle_launch(gid, {"token": ["T"], "pf_force": ["1"]})
+    issues.handle_session_launch(gid, {"token": ["T"], "pf_force": ["1"]})
+    assert len(seen) == 2
+    assert seen[1].count(f"/issues/{gid}/file/") == 1 and f"그림: mark-{a['id']}-1.jpg" in seen[1]
+    assert len(tracker.files_for(conn, gid)) == 1
 
 
 def test_plain_fragment_launch_has_no_mark_preamble(conn, monkeypatch):
@@ -837,7 +893,65 @@ def test_mark_routes_enforce_token_and_answer_json(conn, monkeypatch):
             assert r.headers["X-Content-Type-Options"] == "nosniff"
             assert r.headers["Cache-Control"] == "no-store"
             assert r.headers["Content-Type"].startswith("application/json")
-    assert st == {"group": obj["group"], "n": 1}
+    assert st == {"group": obj["group"], "n": 1, "shot": "crop", "cap": 6}
+
+
+
+def _multipart(fields, files):
+    """(본문, Content-Type) — fields {이름: 글}, files [(칸 이름, 파일 이름, 바이트)]."""
+    b = "----mk20485"
+    out = []
+    for k, v in fields.items():
+        out.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    for name, fname, data in files:
+        out.append(f'--{b}\r\nContent-Disposition: form-data; name="{name}"; filename="{fname}"\r\n'
+                   f'Content-Type: image/jpeg\r\n\r\n'.encode() + data + b"\r\n")
+    out.append(f"--{b}--\r\n".encode())
+    return b"".join(out), f"multipart/form-data; boundary={b}"
+
+
+def test_mark_route_takes_multipart_pictures(conn, monkeypatch):
+    """자리 여럿(이슈 #20485 판 2) — 그림이 실리면 multipart 로 온다. JPEG 은 마크 행 첨부, PNG 는 그 자리만 그림 없음."""
+    import json as _json
+    import urllib.request
+    import console
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    place = {"kind": "el", "selector": "main", "excerpt": "", "rect": {"x": 1, "y": 2, "w": 3, "h": 4}}
+    payload = _mark(places=[{**place, "n": 1, "pic": "pic1"}, {**place, "n": 2, "pic": "pic2"}])
+    jpeg = b"\xff\xd8\xff\xe0" + b"j" * 32
+    png = b"\x89PNG\r\n\x1a\n" + b"p" * 32
+    data, ct = _multipart({"token": "tok", "payload": payload},
+                          [("pic1", "pic1.jpg", jpeg), ("pic2", "pic2.jpg", png)])
+    with LiveConsole() as c:
+        req = urllib.request.Request(c.base + "/inbox/mark", data=data, headers={"Content-Type": ct})
+        with urllib.request.urlopen(req) as r:
+            assert r.status == 200
+            obj = _json.loads(r.read())
+    body = tracker.get(conn, obj["id"])["body"]
+    assert f"  그림: mark-{obj['id']}-1.jpg" in body.split("\n")
+    assert "  그림 없음(찍지 못했다)" in body.split("\n")
+    files = tracker.files_for(conn, obj["id"])
+    assert [f["name"] for f in files] == [f"mark-{obj['id']}-1.jpg"]
+    assert console.post_max_bytes("/inbox/mark", "application/x-www-form-urlencoded") == console.MAX_POST_BYTES
+    assert console.post_max_bytes("/inbox/mark", ct) == inbox.MARK_MAX_POST
+
+
+def test_mark_route_refuses_big_urlencoded(conn, monkeypatch):
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    import console
+    from helpers import LiveConsole
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    big = urllib.parse.urlencode({"token": "tok", "payload": "x" * (console.MAX_POST_BYTES + 10)}).encode()
+    with LiveConsole() as c:
+        try:
+            urllib.request.urlopen(c.base + "/inbox/mark", data=big)
+            raise AssertionError("413 이어야 한다")
+        except urllib.error.HTTPError as e:
+            assert e.code == 413
+    assert tracker.list_ideas(conn) == []
 
 
 # ── 이슈 #1444 — 조각 삭제 ─────────────────────────────────────────────
@@ -880,7 +994,7 @@ def test_delete_child_returns_to_parent_and_recounts_mark_group(conn):
     code, _, loc = inbox.handle_delete(a["id"], {})
     assert (code, loc) == (302, f"/inbox/{gid}")
     assert tracker.get(conn, gid)["title"] == inbox.MARK_GROUP_TITLE.format(n=1)
-    assert inbox.mark_status() == {"group": gid, "n": 1}
+    assert inbox.mark_status() == {"group": gid, "n": 1, "shot": "crop", "cap": 6}
 
 
 def test_delete_child_of_plain_fragment_keeps_parent_title(conn):

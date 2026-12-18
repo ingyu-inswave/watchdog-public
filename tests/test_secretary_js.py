@@ -476,9 +476,10 @@ def test_head_button_on_mouse_pages_only():
     top = html[html.index('<div class="top"'):html.index("</div>", html.index('<div class="top"'))]
     assert top.index('class="topsec') < top.index('class="topsend')
     a = top[top.index("<a class=\"topsec"):top.index("</a>", top.index("<a class=\"topsec")) + 4]
-    for bit in ('href="/secretary"', "data-sec ", "data-pc ", 'aria-label="조수"', "<kbd>g</kbd><kbd>9</kbd>", 'class="tslbl">조수<',
+    for bit in ('href="/secretary"', "data-sec ", "data-pc ", 'aria-label="조수"', 'data-keep-label="clash"', 'class="tslbl">조수<',
                 'class="dot"', 'class="cnt"', 'class="sx"', 'aria-pressed="false"', 'data-tip="조수 창 — 단축키 g 다음 9"'):
         assert bit in a, bit
+    assert "<kbd" not in a and 'class="kbds"' not in a        # 단추 안에는 글쇠가 없다 — `g 9` 는 툴팁 첫 줄과 `?` 목록이 싣는다(이슈 #20278 어긋남 1)
     assert "topsec" not in ui.page("이슈", "<p>x</p>", chrome=False)
     ui.set_slot(True)
     try:
@@ -501,12 +502,13 @@ def test_tool_menu_start_item_opens_the_window():
 
 def test_head_reserves_room_for_the_button():
     css = ui.CSS
-    assert ".top:has(>.topsec){--tr:138px}" in css
+    assert ".top:has(>.topsec){--tr:172px}" in css and ".top:has(>.topsec .sx:not([hidden])){--tr:196px}" in css      # 폭마다 같다(이슈 #20278)
     phone = css[css.index("  .top [data-pc]{display:none}"):]
     # 폰은 머리의 오른쪽 단추를 다 걷어(이슈 #20111 판 4 시안 결정 45) 자리도 비운다
-    assert phone.startswith("  .top [data-pc]{display:none}\n  .top:has(>.topsec){--tr:0px}\n  .top{--tl:0px;--tr:0px}")
-    wide = css[css.index("@media (min-width:1180px){\n  .top{--tr:294px}"):]
-    assert ".top:has(>.topsec){--tr:430px}" in wide[:wide.index("\n}")] and ".topsec{right:294px;width:128px;" in wide
+    assert phone.startswith("  .top [data-pc]{display:none}\n  .top:has(>.topsec){--tr:0px}\n  .top:has(>.topsec .sx:not([hidden])){--tr:0px}")
+    assert "\n  .top{--tl:0px;--tr:0px}" in phone[:600]
+    assert "@media (min-width:1180px){\n  .top{--tr:294px}" not in css and ".topsec{right:294px" not in css      # 넓은 창 글 단추·240px 검색 칸 규칙은 걷었다
+    assert ".topsec{position:absolute;right:92px;" in css and "width:72px;height:38px;padding:0 10px;" in css and ".topsec:has(.sx:not([hidden])){width:96px}" in css
 
 
 # ── 브라우저 ────────────────────────────────────────────────────────────────
@@ -722,8 +724,8 @@ def test_row_leaves_after_the_sheet_entry_is_gone(run):
 @needs_browser
 def test_desktop_head_button_pop_keys_and_outside(run):
     d = run["desk"]
-    # 임시 조수 펼침 표시(`.sx`)가 선 꼴이라 128 이 아니라 152 — 128 이면 이름이 「조··」로 잘린다(판 2 전체 리뷰 Minor 8)
-    assert (d["w"], d["h"], d["gap"], d["overlap"]) == (152, 38, 8, False) and d["label"] == "조수 — 작업 중 · 대화 고르기"
+    # 임시 조수 펼침 표시(`.sx`)가 선 꼴이라 72 가 아니라 96 — 72 이면 이름이 「조··」로 잘린다(판 2 전체 리뷰 Minor 8, 이슈 #20278 로 폭마다 같은 꼴)
+    assert (d["w"], d["h"], d["gap"], d["overlap"]) == (96, 38, 8, False) and d["label"] == "조수 — 작업 중 · 대화 고르기"
     assert run["sect"] == {"pop": False, "dot": False, "url": "/issues", "label": None}   # 값 있는 `data-sec` 는 남의 구획
     assert run["win"] == {"open": True, "pressed": "true", "fill": True, "url": "/issues", "key": {"open": False, "pressed": "false"}}
     assert run["pop"] == {"w": 400, "below": True, "rightEdge": 0, "rows": 2}
@@ -810,7 +812,7 @@ try {
     await page.goto(ORIGIN + P.secTalk);
     await page.waitForFunction(() => !!window.wdSec && !!window.wdSec.state(), null, { timeout: 5000 }).catch(() => {});
     out.desk = await page.evaluate(() => { const t = document.querySelector('.tk-sec');
-      return { label: t.getAttribute('aria-label'), text: t.querySelector('.tslbl').textContent, on: t.classList.contains('on') }; });
+      return { label: t.getAttribute('aria-label'), text: t.querySelector('.msr').textContent, tip: t.getAttribute('data-tip'), on: t.classList.contains('on') }; });
     await page.click('.tk-sec');
     await page.waitForURL('**/issues', { timeout: 5000 }).catch(() => {});
     out.desk.url = page.url(); out.desk.errs = errs;
@@ -863,9 +865,9 @@ def test_real_talk_page_gets_the_board_although_it_binds_first(talk_run):
 
 @needs_browser
 def test_real_secretary_talk_by_issue_address_goes_back(talk_run):
-    """작업 8 고침 1회차 Important — 조수 이슈를 `/issues/<n>/talk` 로 열어도 데스크톱 머리 단추는 「돌아가기 · 이슈」이고 누르면 돌아간다."""
+    """작업 8 고침 1회차 Important — 조수 이슈를 `/issues/<n>/talk` 로 열어도 데스크톱 머리 단추는 제목 앞 「뒤로 — 이슈」(이슈 #20278)이고 누르면 돌아간다."""
     d = talk_run["desk"]
-    assert d["label"] == "돌아가기 · 이슈" and d["text"] == "돌아가기 · 이슈" and d["on"] is True
+    assert d["label"] == "뒤로 — 이슈" and d["text"] == "chevron_left" and d["tip"].startswith("뒤로 — 이슈") and d["on"] is False
     assert d["url"] == "https://wd.test/issues" and d["errs"] == []
 
 

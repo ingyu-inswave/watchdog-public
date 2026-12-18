@@ -47,7 +47,10 @@ PERSON_KEYS = (
     "view.theme", "view.fz_desk", "view.fz_phone",           # 보기 — 테마·글자 크기 데스크톱·폰(#20317)
     "mine.proj_order",                                        # 한 줄 담기 프로젝트 단추 차례(#20152 판 2)
     "mine.week_lead",                                         # 매주 하는 일이 「지금 할 것」에 서는 때(#20152 판 3)
+    "ask.draft_mode", "ask.draft_from", "ask.draft_model",     # 답 초안 세션(#20494 판 3)
     "tool.notify",                                            # 바깥 도구 알림을 어디로 받을지(#20434 판 2)
+    "newissue.primary", "newissue.after_launch", "newissue.where",   # 새 이슈 창(#20485 판 2)
+    "launch.pace", "launch.pace_room",                      # 처리량 단계·자동 높임 문턱(#20511)
 )
 
 # ── 사람 ────────────────────────────────────────────────────────────────────

@@ -111,6 +111,17 @@ def test_issue_count_is_the_screen_head(conn, monkeypatch):
     assert mc.issue_count(conn).n == 3
 
 
+def test_issue_count_leaves_job_rows_out(conn, monkeypatch):
+    """자동 수리 이슈와 배치 세션(`job`, 이슈 #20277)은 메뉴의 이슈 수에도 문제 수에도 안 든다 — 목록 수와 같다."""
+    a, rep = new_issue(conn, "물음에 선 이슈"), new_issue(conn, "develop CI 실패", tags=f"CI,{tracker.REPAIR_TAG}")
+    batch = {"iid": None, "bg": "bbbbbbbb", "group": "wait", "kind": "ask", "live": True, "title": "t", "wait_min": 3,
+             "name": "batch-edge-push"}
+    _sessions(monkeypatch, (a, "ask"), (rep, "ask"), batch, (None, "ask"))
+    got = mc.issue_count(conn)
+    assert got.n == 2 and got.bad == 0                       # 일반 이슈 하나와 손 세션 하나만 센다
+    assert _tabs_head()["work"] == [2, 0]
+
+
 def test_menu_ignores_mine_tab(conn, monkeypatch):
     """「내가 할 일」 행은 메뉴 수(작업 탭 수)에 안 든다(이슈 #20152 판 1) — 챙길 날이 돌아온 직접 이슈 셋은 전에는 작업 탭 「내 차례」로
     셌다. 같은 이슈의 담당을 비우면(직접 아님) 작업 탭으로 돌아와 다시 센다."""

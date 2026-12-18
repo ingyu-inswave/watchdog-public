@@ -307,7 +307,7 @@ def test_icons_in_js_are_in_subset():
     # 스캐너는 `icon('이름')` 리터럴만 본다 — 변수·표로 넘긴 이름은 재생성에서 빠져 글자로 찍힌다
     calls = re.findall(r"\bicon\(\s*([^)\s,]*)", src)
     assert calls and all(re.fullmatch(r"'[a-z_][a-z_0-9]*'", c) for c in calls if c != "n"), calls
-    assert {"download", "upload", "merge", "fast_forward", "more_vert"} <= names   # 판 2 쓰기 단추·행 시트
+    assert {"download", "upload", "merge", "fast_forward", "more_horiz"} <= names   # 판 2 쓰기 단추·행 시트(더 보기는 more_horiz, 이슈 #20278 그물 ③)
     assert "star" in names                                            # 판 3 Task 5 — 즐겨찾기 별
     assert {"delete_outline", "restore", "tune", "difference"} <= names   # 판 3 Task 6 — 지우기·되살리기·보기 시트·행 메뉴 비교
 
@@ -495,7 +495,10 @@ def test_desk_bar_one_line_groups():
     """판단 5 — 1280 에서 막대 한 줄. 왼쪽 묶음은 줄고(컨테이너 질의로 표지·낱말을 접음) 오른쪽 쓰기 단추는 줄지 않는다."""
     src, css = _src(JS), _src(CSS).replace(" ", "")
     bar = _fn(src, "deskBar")
-    assert "h('div', { class: 'bl' }" in bar and "h('div', { class: 'br' }, fetchBtn(false), writeBtns()" in bar
+    assert "h('div', { class: 'bl' }" in bar and "h('div', { class: 'br' }," in bar
+    # 오른쪽 끝은 안전한 무리(단축키·가져오기) | 구분선 | 위험 무리(쓰기 넷) — 순서가 곧 Tab 차례(이슈 #20278 어긋남 31)
+    assert bar.index("class: 'bsafe'") < bar.index("'data-act': 'keys'") < bar.index("fetchBtn(false)") < bar.index("class: 'brisk'") < bar.index("writeBtns()")
+    assert ".gb-app.gb-brisk{padding-left:8px;border-left:1pxsolidvar(--border)}" in css
     assert ".gb-app.gb-br{display:flex;align-items:center;gap:8px;flex:none;" in css
     assert "container:gbleft/inline-size" in css and "@containergbleft(max-width:640px)" in css
     # 상태 글은 줄어 줄임표로(쓰기 단추 밑으로 밀리지 않게), 「가져온 지 N분」만 줄지 않는다(판단 29)
@@ -1201,7 +1204,8 @@ def test_js_restore_preview_toast_and_deleted_group():
 def test_js_phone_view_sheet_and_row_sheet_delete():
     src = _src(JS)
     mb = _fn(src, "mBranches")
-    assert "'data-act': 'viewsheet'" in mb and "icon('tune'), '보기'" in mb
+    assert "'data-act': 'viewsheet'" in mb and "'aria-label': '보기 설정'" in mb and "}, icon('tune'))" in mb   # 아이콘만(이슈 #20278 어긋남 46)
+    assert "'data-pact': 'viewsheet'" in mb and "'data-tip': '보기 설정'" in mb          # 폰 「이 화면」 칸 대신 누르기 · 길게 누르기 툴팁
     assert "case 'viewsheet': openDlg({ t: 'view' }" in _fn(src, "act")
     dm = _fn(src, "dlgModel")
     assert "d.t === 'view'" in dm and "viewChecks(true)" in dm
@@ -1249,3 +1253,25 @@ def test_set_url_keeps_the_other_query_keys():
     assert [u for _s, u in got] == ["/b/gitbench?wdscope=edge&repo=watchdog", "/b/gitbench?repo=new&wdscope=all", "/b/gitbench?repo=a+b",
                                     "/b/gitbench?wdscope=edge"]
     assert got[0][0] == {"x": 1, "gb": 2}
+
+
+def test_panes_columns_grow_with_the_window_but_keep_1280_as_it_was():
+    """7-1(팀원 요청 #2513) — 브랜치 칸과 상세 칸은 창 폭을 따라 넓어진다. 아래 한계 둘이 1280 에서는 예전 256·352 와 같다
+    (본문 칼럼이 1280 창에서 ~1000px 안팎이라 16%·22% 가 한계 밑이다). 비교 보기(`.gb-diffmode`)도 브랜치 칸이 같다."""
+    css = _src(CSS)
+    tree, det = "clamp(256px,16%,420px)", "clamp(352px,22%,560px)"
+    squeezed = css.replace(" ", "")
+    assert f"grid-template-columns:{tree} minmax(0,1fr) {det}".replace(" ", "") in squeezed
+    assert f".gb-panes.gb-diffmode{{grid-template-columns:{tree} minmax(0,1fr)}}".replace(" ", "") in squeezed
+    # 1280 창의 본문 폭(레일 240 · 여백 28 둘 = 984)에서 두 값이 한계에 걸려 예전 값과 같다
+    body = 1280 - 240 - 2 * 28
+    assert min(max(256, body * 0.16), 420) == 256 and min(max(352, body * 0.22), 560) == 352
+    # 2863 창(#2513 의 창)은 본문 칼럼 상한이 풀려 둘 다 넓어진다
+    wide = 2863 - 252 - 2 * 32
+    assert min(max(256, wide * 0.16), 420) > 256 and min(max(352, wide * 0.22), 560) > 352
+
+
+def test_dirty_pill_uses_difference_not_edit_note():
+    """이슈 #20279 판 2 어긋남 36 — 바뀐 파일 표지는 `difference`(`edit_note` 는 「적기」 몫)."""
+    body = _fn(_src(JS), "dirtyPill")
+    assert "icon('difference', 's16')" in body and "edit_note" not in body

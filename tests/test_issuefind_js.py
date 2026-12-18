@@ -21,7 +21,7 @@ function flush(){ return new Promise(function(r){ setImmediate(r); }).then(funct
 function attrs(o){ return function(k){ return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null; }; }
 /* 행 — 서버가 싣는 data-ids·data-title 을 든다. 숨으면(hidden) offsetParent 가 null 이다(진짜 브라우저와 같다) */
 function row(id, shown, title, over, extra){
-  /* 다섯째 인자 — 글이면 두 탭 가로지르는 층 이름('same'·'xtab'), 객체면 그 밖의 서버 표식(data-first·data-wwait …) */
+  /* 다섯째 인자 — 글이면 목록 밖 층 이름('same'·'xtab'·'xbody'), 객체면 그 밖의 서버 표식(data-first·data-wwait …) */
   var layer = typeof extra === 'string' ? extra : null, more = extra && typeof extra === 'object' ? extra : null;
   var a = {'data-key': 'issue-' + id, 'data-ids': String(id), 'data-title': title || ''};
   var lay = layer ? {hidden: false, kind: layer, hasAttribute: function(k){ return k === 'data-' + layer; }} : null;   /* 서버 조각의 두 탭 가로지르는 층(`data-same`·`data-xtab`) 안 행 */
@@ -30,8 +30,13 @@ function row(id, shown, title, over, extra){
   var r = {hidden: !!over, key: 'issue-' + id,
     getAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k) ? a[k] : null; },
     hasAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k); },
-    closest: function(s){ return lay && s === '[data-same],[data-xtab]' ? lay : null; }, layer: lay, matches: function(){ return false; },
-    querySelectorAll: function(){ return [{getAttribute: function(){ return '/issues/' + id; }}]; }};
+    closest: function(s){ return lay && s === '[data-same],[data-xtab],[data-xbody]' ? lay : null; }, layer: lay, matches: function(){ return false; },
+    /* 본문 링크 — 서버 그림처럼 href 만 든다. 차례별 본문 링크의 `data-nav-main` 은 `link-main` 표식이 있을 때만(다른 열쇠는 null) */
+    querySelectorAll: function(){
+      var ln = {getAttribute: function(k){ return k === 'href' ? (a['link-href'] || '/issues/' + id) : k === 'data-nav-main' && 'link-main' in a ? '' : null; },
+                closest: function(s){ return lay && s === '[data-xbody]' && layer === 'xbody' ? lay : null; }};
+      return [ln];
+    }};
   Object.defineProperty(r, 'offsetParent', {get: function(){ return r.hidden || !shown ? null : {}; }});
   return r;
 }
@@ -62,7 +67,7 @@ function boot(o){
                {tagName: 'INPUT', value: 'old'}];
   function mkRoot(q, rows, halts){
     /* 길잡이 링크 — 서버 그림처럼 아이콘 span(글꼴 리거처 'search')이 먼저, 글 span(data-gt)이 뒤 */
-    var at = q ? {'data-q': q} : {}, span = {textContent: q ? '본문까지 찾기 — 검색 창에서 「' + q + '」' : ''},
+    var at = q ? {'data-q': q} : {}, span = {textContent: q ? '검색 창에서 더 찾기 — 「' + q + '」' : ''},
         icon = {textContent: 'search'};
     var guideA = {at: {'data-search': '/search?q='}, getAttribute: function(k){ return this.at[k] || null; },
       setAttribute: function(k, v){ this.at[k] = v; }, span: span, icon: icon,
@@ -273,7 +278,7 @@ def test_jump_forms_are_not_written_to_the_address_or_fetched():
 
 def test_typing_filters_the_rows_on_screen_at_once_before_any_fetch():
     """서버 조각은 2~4초 걸린다 — 치는 순간 화면의 행을 같은 규칙(번호 앞자리·제목 낱말 모두, 대소문자 무시)으로 곧바로 거르고
-    정지 행·0건 줄·「본문까지 찾기」 줄을 켜고 끈다(판단 4, 프로필 10-29). 받기는 그 뒤 디바운스가 낸다."""
+    정지 행·0건 줄·「검색 창에서 더 찾기」 줄을 켜고 끈다(판단 4, 프로필 10-29). 받기는 그 뒤 디바운스가 낸다."""
     got = _run(r"""
       var rows = [row(1, true, '대화 면 고치기'), row(2, true, '머지 큐 손보기'), row(23, true, '무관한 ABC')];
       var w = boot({view: 'turn', rows: rows, halts: [halt()]}), r = {};
@@ -289,12 +294,12 @@ def test_typing_filters_the_rows_on_screen_at_once_before_any_fetch():
       return r;
     """)
     assert got["word"] == {"hid": [False, True, True], "halt": True, "lq": "대화", "guide": False,
-                           "text": "본문까지 찾기 — 검색 창에서 「대화」", "href": "/search?q=%EB%8C%80%ED%99%94",
+                           "text": "검색 창에서 더 찾기 — 「대화」", "href": "/search?q=%EB%8C%80%ED%99%94",
                            "nomatch": True, "gline": False, "out": "이슈 1건", "fetched": 0}
     assert got["num"]["hid"] == [True, False, False] and got["num"]["out"] == "이슈 2건"   # 번호 앞자리 2 → #2·#23
     assert got["words"]["hid"] == [True, True, False]
     assert got["none"]["hid"] == [True, True, True] and got["none"]["nomatch"] is False
-    assert got["none"]["gline"] is True and got["none"]["out"] == "이슈 0건"   # 0건 줄 단추가 「본문까지 찾기」 일을 한다
+    assert got["none"]["gline"] is True and got["none"]["out"] == "이슈 0건"   # 0건 줄 단추가 「검색 창에서 더 찾기」 일을 한다
     assert got["noneText"] == "「없는말」에 맞는 이슈가 없다"
     assert got["clear"]["hid"] == [False, False, False] and got["clear"]["halt"] is False
     assert got["clear"]["guide"] is True and got["clear"]["lq"] is None and got["clear"]["fetched"] == 0
@@ -340,7 +345,7 @@ def test_instant_filter_counts_only_the_visible_tab_rows():
 
 def test_zero_tab_rows_with_visible_layer_rows_keep_the_count_but_not_the_zero_line():
     """지금 탭에 맞는 행이 0이어도 두 탭 층(「다른 탭에서 n」·「번호가 같은 이슈」)에 보이는 행이 있으면 — 수는 지금 탭 행 그대로
-    「이슈 0건」이지만 0건 줄(「…에 맞는 이슈가 없다」)은 켜지 않고 길잡이 「본문까지 찾기」 줄도 숨기지 않는다(#20145 판 3 리뷰).
+    「이슈 0건」이지만 0건 줄(「…에 맞는 이슈가 없다」)은 켜지 않고 길잡이 「검색 창에서 더 찾기」 줄도 숨기지 않는다(#20145 판 3 리뷰).
     층에도 보이는 행이 없으면 0건 줄이 선다."""
     got = _run(r"""
       var r = {};
@@ -426,7 +431,7 @@ def test_local_filter_rewrites_the_one_guide_line_after_a_server_filtered_list()
       return {icon: a.icon.textContent, text: a.span.textContent, q: a.getAttribute('data-sw-q'),
               href: a.getAttribute('href'), nomatch: w.root.fzero.hidden};
     """)
-    assert got == {"icon": "search", "text": "본문까지 찾기 — 검색 창에서 「없을법한낱말zz」", "q": "없을법한낱말zz",
+    assert got == {"icon": "search", "text": "검색 창에서 더 찾기 — 「없을법한낱말zz」", "q": "없을법한낱말zz",
                    "href": "/search?q=%EC%97%86%EC%9D%84%EB%B2%95%ED%95%9C%EB%82%B1%EB%A7%90zz", "nomatch": False}
 
 
@@ -725,3 +730,68 @@ def test_section_pill_skips_pinned_rows_and_handoff_blocked_wait_rows():
       return r;
     """)
     assert got["typed"] == ["1", "1"] and got["clear"] == ["2", "2"]
+
+
+def test_body_layer_rows_show_only_for_the_server_text_and_are_not_counted():
+    got = _run(r"""
+      var tab = row(1, true, '다른 제목'), b = row(7, true, '본문 이슈', false, 'xbody');
+      var w = boot({view: 'made', value: '잘린다', rootQ: '잘린다', rows: [tab, b]});
+      w.root.at['data-wd-total'] = '0';
+      w.type('잘린다');
+      var r = {out: w.out.textContent, zero: w.root.fzero.hidden, b: b.hidden};
+      w.type('잘린다 더');
+      r.changed = {b: b.hidden, lay: b.layer.hidden};
+      return r;
+    """)
+    assert got == {"out": "이슈 0건", "zero": True, "b": False, "changed": {"b": True, "lay": True}}
+
+
+def test_said_row_kept_for_the_server_text_and_filtered_by_its_line_while_typing():
+    got = _run(r"""
+      var s = row(1, true, '필터 칸', false, {'data-said': '폰에서 칩이 잘린다!'});
+      var w = boot({view: 'turn', value: '필터 손', rootQ: '필터 손', rows: [s]});   // 서버가 내 글 전체로 맞춘 행
+      w.type('필터 손'); var r = {fresh: s.hidden};
+      w.type('필터 잘린다'); r.line = s.hidden;
+      w.type('필터 없는말'); r.off = s.hidden;
+      return r;
+    """)
+    assert got == {"fresh": False, "line": False, "off": True}
+
+
+def test_enter_goes_to_the_first_body_row_when_no_list_row_is_visible():
+    got = _run(r"""
+      var b = row(7, true, '본문 이슈', false, 'xbody');
+      var w = boot({view: 'turn', value: '잘린다', rootQ: '잘린다', rows: [b]});
+      w.type('잘린다'); w.enter();
+      return {nav: w.nav, sw: w.sw};
+    """)
+    assert got == {"nav": "/issues/7", "sw": None}            # 같은 꼴: test_enter_goes_to_the_same_number_layer_row_…
+
+
+def test_enter_goes_to_a_talk_href_of_the_first_body_row():
+    got = _run(r"""
+      var b = row(7, true, '본문 이슈', false, {'link-href': '/issues/7/talk'});
+      var lay = {hidden: false, kind: 'xbody', hasAttribute: function(k){ return k === 'data-xbody'; }};
+      b.layer = lay; b.closest = function(s){ return s === '[data-same],[data-xtab],[data-xbody]' ? lay : null; };
+      b.querySelectorAll = function(){ return [{getAttribute: function(k){ return k === 'href' ? '/issues/7/talk' : null; },
+                                                closest: function(s){ return s === '[data-xbody]' ? lay : null; }}]; };
+      var w = boot({view: 'turn', value: '잘린다', rootQ: '잘린다', rows: [b]});
+      w.type('잘린다'); w.enter();
+      return {nav: w.nav, sw: w.sw};
+    """)
+    assert got == {"nav": "/issues/7/talk", "sw": None}
+
+
+def test_enter_goes_to_a_talk_href_of_a_list_row_with_nav_main_and_not_without():
+    got = _run(r"""
+      var a = row(3, true, '목록 이슈', false, {'link-href': '/issues/3/talk', 'link-main': ''});
+      var w = boot({view: 'turn', value: '목록', rootQ: '목록', rows: [a]});
+      w.type('목록'); w.enter();
+      var r = {main: w.nav};
+      var c = row(4, true, '목록 이슈', false, {'link-href': '/issues/4/talk'});
+      var w2 = boot({view: 'turn', value: '목록', rootQ: '목록', rows: [c]});
+      w2.type('목록'); w2.enter();
+      r.plain = {nav: w2.nav, sw: w2.sw};
+      return r;
+    """)
+    assert got == {"main": "/issues/3/talk", "plain": {"nav": None, "sw": "목록"}}

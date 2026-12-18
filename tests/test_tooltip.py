@@ -1,5 +1,8 @@
 """버튼 툴팁(이슈 #68 6항) — hover·롱프레스 두 경로와 오작동 방지."""
+import json
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -135,3 +138,40 @@ def test_project_detail_buttons_carry_tips():
     html = projects.render_project_detail("tok", "p1")
     assert "브리프" in html                      # 정말 프로젝트 상세인가
     assert html.count("data-tip=") >= 2
+
+
+def test_key_box_takes_the_browser_title_away_and_gives_it_back(tmp_path):
+    """이슈 #20485 1-1 — 글쇠 상자가 선 동안 그 요소의 `title` 을 떼 브라우저 풍선이 겹치지 않게 하고, 상자를 거두면 되돌린다. `data-tip`
+    없이 `title` 에만 글이 있는 요소(레일 접기 손잡이)는 그 글을 상자에 싣는다. 그새 화면이 새 `title` 을 달았으면 그것을 둔다."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음 — tip.js 검사를 건너뛴다")
+    js = tmp_path / "t.js"
+    js.write_text("""
+var H = {}, boxes = [], noop = function(){};
+function mk(at){ var a = at || {}; return {nodeType: 1, attrs: a, style: {}, hidden: false, offsetWidth: 80, offsetHeight: 20, innerHTML: '', clientLeft: 0, clientWidth: 900,
+  classList: {add: noop, remove: noop, contains: function(){ return false; }},
+  getAttribute: function(n){ return n in a ? a[n] : null; }, hasAttribute: function(n){ return n in a; },
+  setAttribute: function(n, v){ a[n] = v; }, removeAttribute: function(n){ delete a[n]; },
+  closest: function(){ return null; }, matches: function(){ return false; }, contains: function(){ return false; },
+  getBoundingClientRect: function(){ return {left: 100, top: 100, right: 180, bottom: 130, width: 80, height: 30}; }}; }
+var body = mk(); body.appendChild = noop;
+var document = {body: body, documentElement: mk(), activeElement: body,
+  createElement: function(){ var b = mk(); boxes.push(b); return b; },
+  addEventListener: function(t, f){ (H[t] = H[t] || []).push(f); }, getElementById: function(){ return null; }, querySelectorAll: function(){ return []; }};
+var window = {innerHeight: 800, _keyActs: {keyFor: function(el){ return el.attrs.k ? {key: el.attrs.k, note: ''} : null; },
+  keyName: function(el){ return el.attrs['data-tip'] || el.attrs['aria-label'] || ''; }}};
+function getComputedStyle(){ return {overflowX: 'visible'}; }
+%s
+function over(t){ H.mouseover.forEach(function(f){ f({target: t, relatedTarget: null}); }); }
+var chip = mk({k: '1', 'data-tip': '만든 순', title: '만든 순'}), fold = mk({k: 'b', title: '메뉴 접기 (기억)', 'aria-label': '메뉴 접기'}), far = mk();
+var r = [];
+over(chip); r.push('title' in chip.attrs, boxes[0].innerHTML.indexOf('만든 순') >= 0);
+over(fold); r.push(chip.attrs.title, 'title' in fold.attrs, boxes[0].innerHTML.indexOf('메뉴 접기 (기억)') >= 0);
+over(far); r.push(fold.attrs.title, boxes[0].hidden);
+over(chip); chip.attrs.title = '새 글'; over(far); r.push(chip.attrs.title);
+console.log(JSON.stringify(r));
+""" % ui.TIP_JS, encoding="utf-8")
+    p = subprocess.run([node, str(js)], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == [False, True, "만든 순", False, True, "메뉴 접기 (기억)", True, "새 글"]

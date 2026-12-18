@@ -14,6 +14,10 @@ hard 동작이라, 다른 계정에 여유가 있어도 활성 계정이 바닥�
 활성 계정이 바뀌면 `publish` 가 계정 전환 기록(`config.ACCT_SWITCH_PATH`, 한 줄 `{"at","name"}`, 덧붙이기만)에도 한 줄 적는다.
 `switches` 가 읽는다(이슈 #20436 판 3). 기록 실패는 삼키고 스냅숏 쓰기와 무관하다.
 
+같은 `publish` 가 계정마다 한 줄씩 표본 기록(`config.ACCT_ROOM_LOG_PATH`, 덧붙이기)에도 적는다 — 사용 속도를 재는
+`pace` 의 입력이다(이슈 #20511). 받은 때 `at` 기준이고, 그 계정 마지막 표본보다 `SAME_S` 넘게 늦을 때만 적고,
+`KEEP_DAYS` 일 넘은 줄은 걷는다. 이것도 실패는 삼킨다.
+
 파일이 없거나, `STALE_S` 넘게 낡았거나, 꼴이 깨졌거나, 판정할 계정이 없으면 `read` 는 None 이다 —
 브레이크가 꺼진 것과 같다. 읽는 쪽(`launchgate`)이 싣으므로 `config` 와 표준 라이브러리만 import 한다.
 """
@@ -26,6 +30,9 @@ import config
 
 # 스냅숏이 이보다 오래면(초) 없는 것으로 본다 — 45분.
 STALE_S = 2700
+# 표본 기록(`_record_samples`, 이슈 #20511) — 남겨 둘 날수, 같은 받기로 보는 간격(초). 받는 주기는 900초라 60초는 다른 받기를 삼키지 않는다.
+KEEP_DAYS = 8
+SAME_S = 60
 
 
 def _clean_row(row):
@@ -96,6 +103,7 @@ def publish(accounts, *, now=None, switch_pct=None, next_name=None, switched_at=
             pass
         raise
     _record_switch(rows, now=data["ts"], switched_at=data.get("switched_at"))
+    _record_samples(rows, now=data["ts"])
     return len(rows)
 
 
@@ -159,6 +167,79 @@ def _record_switch(rows, *, now, switched_at):
         pass
 
 
+def _record_samples(rows, *, now):
+    """계정마다 표본 한 줄을 표본 기록에 덧붙인다(이슈 #20511 설계 2.1).
+
+    `at`(받은 때, 없으면 `now`)가 `KEEP_DAYS` 보다 오래거나 주간·5시간 % 를 다 모르는 행은 안 적는다. 같은 계정의 마지막 표본보다
+    `SAME_S` 넘게 늦지 않으면 안 적는다 — 같은 받기를 tick 이 되풀이해 내면 `at` 이 1초씩 흔들리고, 새로 받기에 실패하면 캐시의 옛 점이 다시 온다. 기간 넘은 줄이 있으면 기간 안 줄만 남겨
+    다시 쓰고(`os.replace`), 아니면 덧붙이기만 한다. 실패는 삼킨다 — 스냅숏(자동 발사 문의 입력)을 못 쓰게 하면 안 된다."""
+    try:
+        cutoff = now - KEEP_DAYS * 86400
+        new = []
+        for r in rows:
+            at = r.get("at") or now
+            if (r.get("weekly_pct") is None and r.get("session_pct") is None) or at < cutoff:
+                continue
+            new.append({"at": at, "name": r["name"], "weekly_pct": r.get("weekly_pct"), "resets_at": r.get("resets_at"),
+                        "session_pct": r.get("session_pct"), "session_resets_at": r.get("session_resets_at"),
+                        "active": bool(r.get("active")), "error": bool(r.get("error")), "no_auto": bool(r.get("no_auto"))})
+        if not new:
+            return
+        path = config.ACCT_ROOM_LOG_PATH
+        kept = []
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict) and isinstance(d.get("name"), str) and isinstance(d.get("at"), int) and not isinstance(d["at"], bool):
+                        kept.append(d)
+        except FileNotFoundError:
+            pass
+        last = {}
+        for d in kept:
+            if d["at"] <= now + SAME_S:            # 시계가 앞서 적힌 줄은 막이로 안 쓴다 — 쓰면 그 시각까지 아무것도 못 적는다
+                last[d.get("name")] = max(d["at"], last.get(d.get("name"), d["at"]))
+        add = []
+        for d in new:
+            prev = last.get(d["name"])
+            # 마지막 표본보다 `SAME_S` 넘게 늦어야 새 받기다 — 같은 받기(1초 흔들림)와, 뜨거운 계정을 새로 받다 실패해 다시 온 캐시의
+            # 옛 점(마지막보다 이르다)을 둘 다 거른다(판 1 리뷰 Minor ①)
+            if prev is not None and d["at"] <= prev + SAME_S:
+                continue
+            last[d["name"]] = d["at"]
+            add.append(d)
+        trim = any(d["at"] < cutoff for d in kept)
+        if not add and not trim:
+            return
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        dump = lambda d: (json.dumps(d, ensure_ascii=False) + "\n")
+        if trim:
+            tmp = f"{path}.{os.getpid()}.tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write("".join(dump(d) for d in kept if d["at"] >= cutoff) + "".join(dump(d) for d in add))
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            return
+        with open(path, "ab+") as f:           # `_record_switch` 와 같은 바이트 방식 — 줄바꿈 없이 끊긴 끝에 이어 붙이지 않는다
+            f.seek(0, os.SEEK_END)
+            if f.tell() > 0:
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    f.write(b"\n")
+            f.write("".join(dump(d) for d in add).encode("utf-8"))
+    except Exception:
+        pass
+
+
 def _reset_passed(resets_at, now):
     """`resets_at` 이 `now`(epoch 초) 이전이면 참. 못 읽으면 「안 지남」."""
     if resets_at is None:
@@ -194,11 +275,8 @@ def _load(now):
     return data, rows, age, now
 
 
-def read(*, now=None):
-    """판정 계정의 `(쓴 %, 계정 이름, 나이 초)`. 없음·낡음·꼴 깨짐·판정할 계정 없음이면 None.
-
-    자동 전환이 켜져 있고(`switch_pct` > 0) `next` 가 행 이름에 있고 그 행의 % 를 알면, 활성 규칙의 판정과 그 행의 판정 중
-    덜 쓴 쪽이다(같으면 활성 규칙 쪽). 바꿀 계정이 더 썼으면 전환이 일어나지 않으니 활성 계정으로 판정한다."""
+def _judge(now):
+    """판정 계정 행 하나 — `(쓴 %, 행, 나이 초)`, 판정할 수 없으면 None. `read`·`judged` 가 함께 쓴다."""
     loaded = _load(now)
     if loaded is None:
         return None
@@ -207,7 +285,7 @@ def read(*, now=None):
     if _nonneg_int(data.get("switch_pct")) > 0:
         for r in rows:
             if r["name"] == data.get("next") and r["weekly_pct"] is not None:
-                nxt = (0 if _reset_passed(r["resets_at"], now) else r["weekly_pct"], r["name"])
+                nxt = (0 if _reset_passed(r["resets_at"], now) else r["weekly_pct"], r)
                 break
     # 활성 표시는 % 를 모르는 행까지 보고 가른다 — 활성 계정의 % 를 모르면 다른 계정으로 대신 판정하지 않는다.
     if any(r["active"] for r in rows):
@@ -218,12 +296,30 @@ def read(*, now=None):
             continue
         used = 0 if _reset_passed(r["resets_at"], now) else r["weekly_pct"]
         if best is None or used < best[0]:
-            best = (used, r["name"])
+            best = (used, r)
     if nxt is not None and (best is None or nxt[0] < best[0]):
         best = nxt
     if best is None:
         return None
     return best[0], best[1], age
+
+
+def read(*, now=None):
+    """판정 계정의 `(쓴 %, 계정 이름, 나이 초)`. 없음·낡음·꼴 깨짐·판정할 계정 없음이면 None.
+
+    자동 전환이 켜져 있고(`switch_pct` > 0) `next` 가 행 이름에 있고 그 행의 % 를 알면, 활성 규칙의 판정과 그 행의 판정 중
+    덜 쓴 쪽이다(같으면 활성 규칙 쪽). 바꿀 계정이 더 썼으면 전환이 일어나지 않으니 활성 계정으로 판정한다."""
+    j = _judge(now)
+    return None if j is None else (j[0], j[1]["name"], j[2])
+
+
+def judged(*, now=None):
+    """판정 계정의 {"pct", "name", "age", "resets_at"} — `read` 와 같은 계정이다(예약 창 상태 줄이 초기화 시각을 쓴다, 이슈 #20485 3-2).
+    못 읽으면 None."""
+    j = _judge(now)
+    if j is None:
+        return None
+    return {"pct": j[0], "name": j[1]["name"], "age": j[2], "resets_at": j[1].get("resets_at")}
 
 
 def rows(*, now=None):

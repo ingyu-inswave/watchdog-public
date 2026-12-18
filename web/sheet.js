@@ -170,15 +170,41 @@
       '<span class="tl-ic">' + ic('forum') + '</span><span class="tl-t">이슈에서 모두 보기</span>' +
       '<span class="tl-go">' + ic('chevron_right') + '</span></a>';
   }
+  /* 한 줄만 보이고 나머지는 「n개 더」로 접는다(이슈 #20485 4-3) — 대화 네 줄이 첫 화면 절반을 차지해 「내 메뉴」를 찾으려면 스크롤을 많이 해야 했다.
+     조각은 `<a class="tl-row …">` 줄과 끝 줄(`tl-all`)이 한 겹으로 이어진다 — 둘째 줄부터와 「이슈에서 모두 보기」는 `tl-rest` + `hidden` 으로 접고,
+     첫 줄 바로 뒤에 펼침 단추(`data-talk-more`)를 둔다. 접을 줄이 없으면(대화 0·1줄) 조각 그대로다 — 끝 줄 하나만 보이려고 단추를 누르게 하지 않는다. */
+  function talkFold(t, open){
+    var parts = String(t).split(/(?=<a class="tl-row)/), rows = [], all = '', pre = '';
+    parts.forEach(function(p){
+      if (p.indexOf('<a class="tl-row') !== 0) pre += p;
+      else if (p.indexOf('<a class="tl-row tl-all"') === 0) all = p;
+      else rows.push(p);
+    });
+    if (rows.length < 2) return t;
+    var more = (rows.length - 1) + '개 더';
+    /* 클래스 목록(`tl-g-me tl-pin`·`tl-all`)을 깨지 않게 `tl-rest` 를 목록 안에 더하고 `hidden` 은 여는 꼴에 붙인다 */
+    function folded(p){ return p.replace('<a class="tl-row', (open ? '<a' : '<a hidden') + ' class="tl-row tl-rest'); }
+    return pre + rows[0] +
+      '<button type="button" class="tl-more tl-fold" data-talk-more data-more="' + more + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        '<span class="tl-ft">' + (open ? '접기' : more) + '</span>' + ic('expand_more') + '</button>' +
+      rows.slice(1).map(folded).join('') + folded(all);
+  }
+  function talkToggle(btn){
+    var box = btn.closest('[data-talktop]'), open = btn.getAttribute('aria-expanded') !== 'true', lb = btn.querySelector('.tl-ft');
+    Array.prototype.forEach.call(box ? box.querySelectorAll('.tl-rest') : [], function(a){ a.hidden = !open; });
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (lb) lb.textContent = open ? '접기' : (btn.getAttribute('data-more') || '더');
+  }
   function talkHtml(){
     if (TEAMMODE) return '';
     return '<div class="ssect">' + ic('forum') + '이어 가는 대화</div>' +
-      '<div class="stalk" data-talktop>' + (talkCached() || talkAll()) + '</div>';
+      '<div class="stalk" data-talktop>' + (talkCached() ? talkFold(talkCached(), false) : talkAll()) + '</div>';
   }
   function talkPut(my, html){
     if (my !== talkSeq || !isOpen()) return;
     var box = sheet.querySelector('[data-talktop]');
-    if (box) { box.innerHTML = html; nodrag(box); }
+    /* 사람이 펼쳐 둔 동안 새 답이 와도 다시 접지 않는다 */
+    if (box) { box.innerHTML = talkFold(html, !!box.querySelector('[data-talk-more][aria-expanded="true"]')); nodrag(box); }
   }
   function talkLoad(){
     var my = ++talkSeq;
@@ -302,8 +328,9 @@
     /* mine: 하단 탭에 안 선 고른 칸 — 앞 넷은 바닥 「내 메뉴」 절, 그 뒤(아홉째부터)는 머리 바로 아래 절(판단 51) */
     var rest = MINE ? PICKS.filter(function(c){ return !FIRST[c.path]; }) : [];
     var foot = rest.slice(0, 4), top = rest.slice(4);
-    var out = headHtml('menu', '메뉴', null) + recentHtml() + talkHtml() +
-      (top.length ? '<div class="ssect">내 메뉴 — 아홉째부터</div>' + mineGrid(top, here) : '') +
+    /* 차례: 최근 → 내 메뉴(아홉째부터) → 이어 가는 대화 → 빠른 이동(이슈 #20485 4-3 — 쓸 메뉴가 대화보다 앞이다. 앞 넷은 하단 탭, 다섯째~여덟째는 바닥에 붙은 줄이 늘 보인다) */
+    var out = headHtml('menu', '메뉴', null) + recentHtml() +
+      (top.length ? '<div class="ssect">내 메뉴 — 아홉째부터</div>' + mineGrid(top, here) : '') + talkHtml() +
       '<div class="ssect">빠른 이동</div>' +
       '<div class="srec">' + LOOSE.map(function(c){
         return '<a href="' + esc(c.path) + '"' + (c.path === here ? ' class="on"' : '') + '>' +
@@ -1141,6 +1168,8 @@
         return;
       }
       if (t.closest('.sheet [data-all]')) { e.preventDefault(); openAll(); return; }
+      var tm = t.closest('.sheet [data-talk-more]');
+      if (tm) { e.preventDefault(); talkToggle(tm); return; }
       return;
     }
     if (TEAM) {

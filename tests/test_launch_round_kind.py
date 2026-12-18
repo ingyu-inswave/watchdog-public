@@ -126,7 +126,7 @@ def test_every_call_site_states_its_round_kind():
         ("issues", "_continue_round"): "kind or ROUND_NEXT", ("issues", "handle_handoff_api"): "landed_kind",
         ("issues", "handle_close_api"): "ROUND_NEXT",
         ("batch", "resume_on_push"): "issues.ROUND_RESUME", ("batch", "_launch_waiter"): "issues.ROUND_RESUME",
-        ("batch", "resume_on_decision"): "issues.ROUND_RESUME", ("batch", "_wake_same_issue"): "kind",
+        ("batch", "_launch_round"): "issues.ROUND_RESUME", ("batch", "_wake_same_issue"): "kind",
         ("issues", "_wake_unblocked"): "ROUND_RESUME",
         ("batch", "resume_on_acct"): "d.get('kind') or issues.ROUND_NONE",
         ("issues", "launch_ready_now"): None, ("issues", "_spawn_fire"): "kind",

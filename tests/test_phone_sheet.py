@@ -403,7 +403,7 @@ def test_chrome_false_drops_the_sheet():
 
 # ── 인접 형제 선택자가 진짜 서브탭만 잡는가 ──────────────────────────────
 
-TOP_END = '<span class="tslbl">검색</span><kbd>/</kbd></a></div>'   # 머리 검색 단추 끝(#1409 — 칸 꼴 「검색」·`/`)
+TOP_END = '<span class="msr" aria-hidden="true">search</span></a></div>'   # 머리 검색 단추 끝(#20278 — 돋보기만)
 
 
 def _after_top(html):

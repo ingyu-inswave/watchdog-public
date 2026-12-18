@@ -247,6 +247,10 @@ def _capped(v):
             if v.get("capped") else "")
 
 
+# 폰 떠 있는 메뉴 「이 화면」 칸(`ui.page(acts=…)`) — 아이콘만인 거르기 단추의 글자 이름. 본문의 `[data-pact="rq-find"]` 를 대신 누른다
+ACTS = (("find", "거르기", "filter_list", "rq-find"),)
+
+
 def render_page(token, q):
     """`GET /requests` — 두 보기를 함께 그리고(0절 8) `view`(없으면 `sent`)가 아닌 쪽을 숨긴다. `q` 의 `q` 는 찾기 글이다."""
     q = q or {}
@@ -262,7 +266,7 @@ def render_page(token, q):
         conn.close()
     not_tab = ' tabindex="-1"'                            # 3.11 f-string 은 바깥과 같은 따옴표를 안쪽에 못 쓴다
     seg = "".join(f'<button type="button" role="radio" data-v="{v}" aria-checked="{"true" if v == view else "false"}"'
-                  f'{"" if v == view else not_tab}>{label}</button>'
+                  f'{"" if v == view else not_tab}>{ui.icon("check")}{label}</button>'
                   for v, label in (("sent", "보낸 순서"), ("res", "결과 기준")))
     body = (f"<style>{ui.MYREQ_CSS}</style><style>{ui.TALKSCHED_CSS}</style>"
             f'<div class="rq" data-rq data-view="{view}" data-token="{ui.esc(token)}" data-rq-rows="{ui.esc(ui.url(ROWS_PATH))}"'
@@ -270,7 +274,7 @@ def render_page(token, q):
             # 제목은 셸 머리(`ui.page`)의 h1 하나 — 쪽 안에 또 두면 두 줄로 겹친다(작업 10 하네스 그림). 찾기 아이콘(좁은 폭만)은 나눔 옆
             f'<div class="rq-tools">{ui.filter_box("맡긴 일·결과·이슈 번호", "줄", q=text, keys=("f",))}'
             f'<div class="rq-seg" role="radiogroup" aria-label="보는 차례"{ui.tip("보는 차례 바꾸기 (v)")}>{seg}</div>'
-            f'<button type="button" class="rq-find" data-rq-find aria-label="찾기"{ui.tip("찾기 (f)")}>{ui.icon("search")}</button>'
+            f'<button type="button" class="rq-find" data-rq-find data-pact="rq-find" data-kbd="f" aria-label="거르기"{ui.tip("거르기")}>{ui.icon("filter_list")}</button>'
             f'</div>'
             f'<div class="rq-cols"><div class="rq-list" data-rq-list>'
             # 「보내기 전」 묶음(이슈 #20289) — 두 보기 위에 늘 같은 자리. 줄·판·시트는 `web/talksched.js` 가 받는다
@@ -285,7 +289,7 @@ def render_page(token, q):
             f"<script>{ui.SWIPE_JS}</script><script>{ui.FILTERBOX_JS}</script><script>{ui.MYREQ_JS}</script>"
             + (f"<script>{ui.TALKSCHED_JS}</script>" if pre else "")
             + "<script>window.WDReq&&WDReq.boot&&WDReq.boot(document.querySelector('[data-rq]'))</script>")
-    return ui.page("내 요청", body, active=PATH, fresh="issues decisions perms")
+    return ui.page("내 요청", body, active=PATH, fresh="issues decisions perms", acts=ACTS)
 
 
 # ------------------------------------------------------------ 조각
@@ -428,7 +432,7 @@ def unit_panel(u):
     else:
         acts = _btn("대화의 그 글로", "forum", href=u["go"], pri=True, kbd="Enter")
         if u["kind"] == "hand" and u.get("no"):
-            acts += _btn(f"#{int(u['no'])} 대화", "arrow_right_alt", href=u["talk"], kbd="o")
+            acts += _btn(f"#{int(u['no'])} 대화", "forum", href=u["talk"], kbd="o")
         h += f'<h3>지금</h3><p class="rq-res">{ui.esc(u.get("line") or "")}</p><div class="rq-acts">{acts}</div>'
     h += "<h3>사슬</h3>" + _chain(u)
     h += f'<h3>내 글 {len(u["msgs"])}</h3><ul class="rq-mine">{_msgs_html(u["msgs"])}</ul>'
@@ -449,7 +453,7 @@ def sent_panel(s):
         line = " · ".join(x for x in (u.get("line") or "", "짝 어림" if u.get("est") else "") if x)
         acts = _btn("이 일 보기", "check_circle", attrs=f' data-goto="{ui.esc(u["key"])}"')
         if u.get("no"):
-            acts += _btn(f"#{int(u['no'])} 대화", "arrow_right_alt", href=u["talk"])
+            acts += _btn(f"#{int(u['no'])} 대화", "forum", href=u["talk"])
         h += (f'<li><div class="rq-dt">{_title(u)}</div>'
               f'<div class="rq-dl"><b class="k-{st}">{ui.esc(u.get("word") or "")}</b>{" · " + ui.esc(line) if line else ""}</div>'
               f'<div class="rq-acts">{acts}</div></li>')

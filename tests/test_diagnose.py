@@ -304,7 +304,7 @@ def test_reservation_that_would_be_blocked_says_so(conn):                       
 def test_todays_reservation_after_the_hour_waits_for_the_next_run(conn):
     iid = _issue(conn, state="doing", body=_pans(_until(0)))
     assert "지났다" not in _ev(_of(conn, iid), "예약").note
-    assert "오늘 08:00 은 지났다 · 다음 08:00 에 뜬다" in _ev(_of(conn, iid, now=_at(10, 30)), "예약").note
+    assert "오늘 08:00 은 지났다 · 다음 차례(10분 안) 에 뜬다" in _ev(_of(conn, iid, now=_at(10, 30)), "예약").note  # 10분 tick 이 깨운다 — 「다음 08:00」은 「다음 차례(10분 안)」(이슈 #20485 3-2)
 
 
 @pytest.mark.parametrize("tag, value, ok", [
@@ -326,7 +326,7 @@ def test_past_reservation_opens_on_the_reservation_row_and_launch_keeps_it(conn)
     assert _ev(d, "예약")[1:3] == (f"{_wd(_day(-3))} 08:00 · 지남", reserve.WHY_MISSED)
     assert _labels(d) == ["launch 다시 띄우기", "book 다시 예약"]
     fix = d.fixes[0]
-    assert _chg(fix)["예약"] == ("", "다음 08:00 에 또 뜬다")
+    assert _chg(fix)["예약"] == ("", "다음 차례(10분 안) 에 또 뜬다")  # 10분 tick 이 깨운다 — 「다음 08:00」은 「다음 차례(10분 안)」(이슈 #20485 3-2)
     assert "이슈 상태" not in _chg(fix)                                             # 이미 진행이라 안 바뀐다
     _check_launch(conn, iid, fix)
 
@@ -690,7 +690,7 @@ def test_releasing_a_hold_whose_day_has_passed_waits_for_the_next_run(conn):
     for n, now in ((-3, _at(7, 30)), (0, _at(10, 30))):
         iid = _issue(conn, state="doing", body=_pans(_until(n)))
         _hold(conn, iid)
-        assert _chg(_of(conn, iid, now=now).fixes[0])["예약"] == ("멈춤", "다음 08:00 에 1회차")
+        assert _chg(_of(conn, iid, now=now).fixes[0])["예약"] == ("멈춤", "다음 차례(10분 안) 에 1회차")  # 10분 tick 이 깨운다 — 「다음 08:00」은 「다음 차례(10분 안)」(이슈 #20485 3-2)
 
 
 def test_releasing_a_hold_that_still_will_not_run(conn):
@@ -963,7 +963,7 @@ def test_canceling_supersedes_an_older_launch_failure(conn):
 def test_launching_before_a_ledger_date_keeps_it(conn):
     iid = _reserved(conn, "ledger", rounds=1)
     chg = _chg(_of(conn, iid).fixes[1])
-    assert chg["예약"] == ("", f"{_wd(_day(6))} 08:00 그대로 — 그날 또 뜬다") and chg["먼저 잴 것"] == ("", "이레 지켜보기")
+    assert chg["예약"] == ("", f"{_wd(_day(6))} 08:00 그대로 — 그때 또 뜬다") and chg["먼저 잴 것"] == ("", "이레 지켜보기")
     _press_launch(conn, iid)
     assert chg["세션"] == ("없음", "2회차") and reserve.of(conn, tracker.get(conn, iid)).at == _day(6)
 
@@ -986,8 +986,8 @@ def test_a_booked_day_over_a_waiting_pan(conn, n):
     assert resvact.book(conn, iid, _day(6), "재기", was="")[0] == 200
     assert _of(conn, iid).first.startswith(_day(6)[5:]) and _plan(conn, iid, "edit").other is None
     batch.wake_waiting_pans(now=f"{_day(max(n, 0))}T08:00:00", conn=conn)
-    assert tracker.sessions_for(conn, iid) == [] and tracker.get(conn, iid)["resv_at"] == _day(6)
-    when = _day(n)[5:] if n > 0 else "다음 08:00"
+    assert tracker.sessions_for(conn, iid) == [] and tracker.get(conn, iid)["resv_at"] == f"{_day(6)}T08:00"     # 새로 쓰는 꼴은 늘 시각을 붙인다(이슈 #20485 3-2)
+    when = _day(n)[5:] if n > 0 else "다음 차례(10분 안)"  # 10분 tick 이 깨운다 — 「다음 08:00」은 「다음 차례(10분 안)」(이슈 #20485 3-2)
     assert _chg(_of(conn, iid).fixes[1])["예약"] == (f"{_wd(_day(6))} 08:00", f"쓴 것으로 끝난다 · 판 2 의 기다림은 {when} 에 깨운다")
     _press_launch(conn, iid)
     batch.wake_waiting_pans(now=f"{_day(max(n, 1))}T08:00:00", conn=conn)

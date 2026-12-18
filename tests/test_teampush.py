@@ -803,6 +803,11 @@ NOT_REFS = {
     "user_setting.user_id", "work.executor_id",
     # 플러그인 표(켠 플러그인에 따라 있다 없다 한다)
     "cal_event.cal_id", "cal_event.issue_id", "issue_chat.issue_id", "issue_chat_sub.issue_id",
+    # 팀원 요청 사본·장부(이슈 #20494 판 2) — `team_ask.issue_id` 는 서버가 정한 팀 번호라 바꿔 달 일이 없다. 장부 `ask_wait` 의 번호는
+    # 요청 번호·초안 번호(서버)와 이 콘솔 이슈 번호다 — 이슈가 올라가며 번호가 바뀌는 길은 Task 4 가 `ask_wait` 를 쓸 때 다시 잰다.
+    "team_ask.issue_id", "ask_wait.ask_id", "ask_wait.draft_id", "ask_wait.issue_id", "ask_notice.issue_id",
+    # 답 초안 세션 기록(판 3) — `ask_id` 는 서버가 정한 팀 요청 번호라 바꿔 달 일이 없다
+    "ask_draft_run.ask_id",
     # 글 칸 — 번호가 아니다
     "code_query_recent.ref",          # git 참조(브랜치) 글
     "sync_outbox.op_id", "team_pending.op_id", "pc_run.run_id",

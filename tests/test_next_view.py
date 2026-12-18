@@ -1217,3 +1217,12 @@ def test_dg_first_links_only_the_awaited_issue():
     d = diagnose.Diag("띄울 차례 — 기다리던 머지가 안 옴 · #2442 머지됨", "", False, (), None, (), "", "broken", "B4", (2442,))
     assert '/issues/2442">#2442</a>' in nv._dg_first(d)
     assert "<a" not in nv._dg_first(d._replace(first="띄울 차례 — #99 와 같다", refs=()))
+
+
+def test_answer_on_a_request_goes_to_the_ask_card():
+    """팀원 요청 이슈(`ask_card`)의 「답하기」는 요청 카드(`#ask-card`)로 바로 간다 — 일반 결정 길 `#idec` 은 한 줄짜리 안내라 한 번 더
+    눌러야 했다(최종 리뷰 I-2, 판정 T8-a). 일반 이슈는 그대로 `#idec`."""
+    h = _rows_html({"ask": [_d(_ask(5001, ask_card=True))]}, token="T")
+    assert 'href="/issues/5001#ask-card"' in h and "요청 카드에서 답하기" in h and "#idec" not in h
+    h = _rows_html({"ask": [_d(_ask(1318, ask_card=False))]}, token="T")
+    assert 'href="/issues/1318#idec"' in h and "요청 카드" not in h

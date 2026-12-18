@@ -108,6 +108,49 @@ def test_set_theme_posts_one_key():
     assert r["got"]["theme"] == "term-dark" and r["got"]["pending"] is False
 
 
+def _used(r):
+    return [(c["url"], c["body"], c["method"], c["cred"]) for c in r["calls"] if c["url"].endswith("/keys/used")]
+
+
+def test_pick_theme_records_the_day_once_per_theme_per_day():
+    """사람이 테마를 고르면 값을 걸고 `theme:<값>` 을 `POST /keys/used` 로 적는다(이슈 #20279 판단 75). 같은 날 같은 테마는 한 번 —
+    저장소 표 `wd.keyuse`(`keys.js` 와 같은 표)에 오늘 날짜로 남긴다."""
+    r = _run("wdView.pickTheme('term-dark'); wdView.pickTheme('term-light'); wdView.pickTheme('term-dark')")
+    assert _used(r) == [("/keys/used", "token=TK&key=theme%3Aterm-dark", "POST", "same-origin"),
+                        ("/keys/used", "token=TK&key=theme%3Aterm-light", "POST", "same-origin")]
+    assert r["got"]["theme"] == "term-dark"
+    assert any(c["url"] == "/settings/save" for c in r["calls"])                   # 값 저장 길은 그대로
+    r2 = _run("wdView.pickTheme('term-dark'); X.ku = JSON.parse(fStore.getItem('wd.keyuse'))")
+    assert list(r2["x"]["ku"]["k"]) == ["theme:term-dark"] and len(r2["x"]["ku"]["d"]) == 10      # 오늘 날짜 YYYY-MM-DD
+
+
+def test_set_theme_and_other_non_pick_paths_do_not_record():
+    """프로그램이 거는 길(`setTheme`·옛 값 옮기기·다른 창 `storage`)과 모르는 값은 적지 않는다 — 고른 날이 아니다."""
+    r = _run("wdView.setTheme('term-dark'); wdView.pickTheme('neon'); wdView.usedTheme('x'); wdView.setKey('view.theme', 'term-light')")
+    assert _used(r) == []
+    r = _run("wdView.pickTheme('term-dark')", attrs={"data-view-save": ""})
+    assert _used(r) == [], "저장 주소가 없는 화면(보기 값을 못 남기는 창)은 적지 않는다"
+    r = _run("noTok = true; wdView.pickTheme('term-dark')")
+    assert _used(r) == []
+
+
+def test_pick_theme_failure_does_not_touch_the_view_value():
+    r = _run("mode = 'reject'; wdView.pickTheme('term-dark')")
+    assert r["got"]["theme"] == "term-dark" and len(_used(r)) == 1
+
+
+def test_view_panel_and_sheet_theme_pick_paths_call_pick_theme():
+    """사람 길 셋이 모두 기록 길을 탄다 — 보기 설정 판의 누름·화살표(`view.js`), 대화 보기 설정 시트(`talkmenu.js`),
+    설정 화면 「보기」 카드(`settings_page.py`). 프로그램 길은 `setTheme` 그대로다."""
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    vj = open(os.path.join(root, "web", "view.js"), encoding="utf-8").read()
+    assert vj.count("api.pickTheme(") == 2 and "api.setTheme(" not in vj
+    tm = open(os.path.join(root, "web", "talkmenu.js"), encoding="utf-8").read()
+    assert "tt.set(v); if (window.wdView && window.wdView.usedTheme) window.wdView.usedTheme(v);" in tm
+    assert "w.pickTheme(s.value)" in settings_page.VIEW_CARD_JS
+
+
 def test_set_theme_light_and_default_scheme():
     r = _run("wdView.setTheme('term-paper')")
     assert r["a"]["data-scheme"] == "light"

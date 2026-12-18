@@ -33,16 +33,29 @@ RE_MARKUP = re.compile(r'class="[^"]*\bmsr\b[^"]*"[^>]*>\s*([a-z_][a-z_0-9]*)')
 # ④ 정규식이 못 보는 자리 — 상수 테이블의 아이콘 열은 문자열 튜플/딕트라
 #    "이 원소가 아이콘"임을 형태로 알 수 없다. EdgeSquare 의 icons-dynamic.txt
 #    와 같은 역할의 수동 목록이되, 여기선 모듈에서 직접 읽어 드리프트를 없앤다.
-def _constant_icons():
+def nav_icons():
+    """`ui.NAV`·`ui.SUBNAV` 가 그리는 아이콘(레일·서브탭·폰 하단 탭) — 갈 곳을 그리는 이동 아이콘이라
+    뜻 사전(그물 ④, #20253 결정서 판단 70)의 범위 밖이다. 재생성 입력에는 `_constant_icons` 가 넣는다."""
+    import console  # noqa: F401 — import 가 켠 플러그인의 메뉴를 SUBNAV 에 넣는다
+    import ui
+    return ({ic for _p, _l, ic in ui.NAV}
+            | {ic for items in ui.SUBNAV.values() for _p, _l, ic in items})
+
+
+def _constant_icons(nav=True):
+    """상수 테이블의 아이콘 열. `nav=False` 면 `nav_icons()` 를 뺀 나머지 테이블만 본다(그물 ④)."""
     import codeview
     import dash_model
     import flow_view
     import console  # noqa: F401 — import 가 켠 플러그인의 메뉴를 SUBNAV 에 넣는다(아래 셋째 열)
     import issues
+    import links
     import merge_rows_view
     import myreq_view
     import notifications
+    import pace
     import repos_page
+    import retention_clean_page
     import rules_page
     import searchui
     import skyline_page
@@ -56,12 +69,11 @@ def _constant_icons():
     # (매니페스트는 출력 폰트에서 다시 읽으므로 대조 그물도 함께 초록이 된다).
     # 목록을 손으로 베끼지 않고 소스에서 뽑는다 — 베끼면 갈린다.
     sheet_ic = set(re.findall(r"\bic\('([a-z_][a-z_0-9]*)'\)", ui.SHEET_JS))
-    return ({ic for _p, _l, ic in ui.NAV}
+    return ((nav_icons() if nav else set())
             | sheet_ic
-            # SUBNAV·DRAWER_EXTRA 의 셋째 열도 같은 성격이다(이슈 #522) — 튜플
+            # NAV·SUBNAV(`nav_icons`)·DRAWER_EXTRA 의 셋째 열도 같은 성격이다(이슈 #522) — 튜플
             # 원소라 위 정규식 셋 중 어느 것도 못 본다. 빠뜨리면 폰트에 없는
             # 이름이 드로어·레일·시트에 글자 그대로 찍힌다.
-            | {ic for items in ui.SUBNAV.values() for _p, _l, ic in items}
             | {ic for items in ui.DRAWER_EXTRA.values()
                for _p, _l, ic in items}
             | set(issues.KIND_ICON.values())
@@ -78,6 +90,9 @@ def _constant_icons():
             | {dash_model.LOADING_ICON}
             # 머지 큐 행·줄 상태 아이콘(이슈 #2413) — `merge_rows_view.ICON` 딕트 룩업으로 그린다.
             | set(merge_rows_view.ICON.values())
+            # 머지 큐 카드·이슈 바로가기 링크 아이콘(코드·code-server·관전) — `links.ICON` 딕트 룩업으로 그린다(#20279 독립 확인:
+            # 이 표를 안 읽어 그물 ④가 `remove_red_eye` 를 레일 전용으로 잘못 뺐다).
+            | set(links.ICON.values())
             # 이슈 스카이라인 「이 화면」 칸(이슈 #20328 판 2) — `page(acts=…)` 튜플의 셋째 열이라 정규식이 못 본다.
             | {skyline_page.ACT_WALL[2], skyline_page.ACT_RECOUNT[2]}
             # 저장소 화면의 상태와 되는 일(이슈 #20028) — `repos_page.STATE`·`FACT` 딕트의 (아이콘, 색) 첫 열.
@@ -96,6 +111,10 @@ def _constant_icons():
             | set(myreq_view.STATE_ICON.values())
             # 규칙 화면(이슈 #20293) — 「이 화면」 칸 표 `ACTS` 의 아이콘 열과 상태 아이콘 딕트(`ICON` 룩업으로 그린다)
             | {ic for _k, _n, ic, _t in rules_page.ACTS} | set(rules_page.ICON.values()) | {rules_page.OK_ICON}
+            # 보관 현황 비우기 화면 「이 화면」 칸(이슈 #20485 6-2) — `ACTS` 튜플의 아이콘 열
+            | {ic for _k, _n, ic, _t in retention_clean_page.ACTS}
+            # 처리량 단계 「이 화면」 칸(이슈 #20511 판 2) — `page(acts=…)` 튜플의 아이콘 열
+            | {ic for _k, _n, ic, _t in pace.LIMIT_ACTS}
             # 업데이트 화면의 상태 다섯 갈래와 「이 화면」 칸(이슈 #20310) — `update_page.STATE`·`ACT_*` 튜플의 아이콘 열.
             | {ic for ic, _c in update_page.STATE.values()}
             | {a[2] for a in (update_page.ACT_CHECK, update_page.ACT_COPY, update_page.ACT_FIND)})
@@ -104,12 +123,12 @@ def _constant_icons():
 # 개인 묶음 자리(`config.PERSONAL_SRC`, 이슈 #2294 판 A) — 빈 값이면 개인 묶음이 없는 체크아웃이라 건너뛴다.
 PERSONAL = config.PERSONAL_SRC
 # 걷기에서 빼는 디렉터리 — 화면에 안 뜨는 글(테스트·문서·증적)이다. `.claude` 는 관제소가 레포 뿌리일 때
-# 생기는 워크트리 자리(`.claude/worktrees/`)다 — 남의 판의 사본을 걷지 않게 뺀다.
-_SKIP_DIRS = ("__pycache__", "tests", "evidence", "docs", "specs", "plans", ".git", ".claude")
+# 생기는 워크트리 자리(`.claude/worktrees/`)고 `.worktrees` 는 손으로 만든 워크트리 자리다(이슈 #20536) — 남의 판의 사본을 걷지 않게 뺀다.
+_SKIP_DIRS = ("__pycache__", "tests", "evidence", "docs", "specs", "plans", ".git", ".claude", ".worktrees")
 _DEFAULT = object()
 
 
-def scan_sources(root=HERE, personal_root=_DEFAULT):
+def scan_sources(root=HERE, personal_root=_DEFAULT, nav=True):
     """root 아래 .py 와 web/*.js 가 쓰는 아이콘 이름 → {name: {상대경로, ...}}.
 
     `web/` 은 루트 바로 아래와 플러그인 `plugins/<이름>/web/` 둘이고, 개인 플러그인
@@ -123,7 +142,10 @@ def scan_sources(root=HERE, personal_root=_DEFAULT):
     아이콘(`frag.js` 실패 카드의 `warning`)이 재생성 입력에서 빠진다.
 
     tests/ 는 대상 밖이다 — 테스트가 게이트를 스스로 만족시키려고 폰트에 없는
-    이름을 표본으로 쓰는 걸 막을 이유가 없고, 화면에 안 뜬다."""
+    이름을 표본으로 쓰는 걸 막을 이유가 없고, 화면에 안 뜬다.
+
+    `nav=False` 는 상수 테이블 가운데 `nav_icons()`(이동 아이콘)를 빼고 걷는다 — 뜻 사전 그물 ④ 몫이다.
+    재생성은 기본값(`nav=True`)으로 부른다."""
     found = {}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
@@ -145,7 +167,7 @@ def scan_sources(root=HERE, personal_root=_DEFAULT):
         personal_root = PERSONAL if os.path.abspath(root) == HERE else None
     if personal_root and os.path.isdir(personal_root):
         _scan_personal(personal_root, found)
-    for name in _constant_icons():
+    for name in _constant_icons(nav=nav):
         found.setdefault(name, set()).add("<상수 테이블>")
     return found
 

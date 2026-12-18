@@ -71,9 +71,10 @@ PC_LABEL = "PC 에서 할 일로 담기"
 
 
 def new_link(key, want, label, cls="rs-btn"):
-    """글이 채워진 새 이슈 판을 여는 링크 — 주소에는 이름만 싣는다. `label` 이 HTML 이면 부른 쪽이 이스케이프한다."""
+    """글이 채워진 새 이슈 창을 여는 링크 — 주소에는 이름만 싣는다. `label` 이 HTML 이면 부른 쪽이 이스케이프한다.
+    누름은 창 틀(`web/secwin.js`)이 받아 쪽을 옮기지 않고 채운 창을 연다(`data-ni-q`, 이슈 #20485 판 2). 주소는 JS 없는 길로 남는다."""
     q = urllib.parse.urlencode({k: v for k, v in (("new", key), ("for", want)) if v})
-    return _link(f"{PATH}?{q}#new", label, cls)
+    return (f'<a class="{cls}" href="{ui.addr(ui.esc(f"{PATH}?{q}#new"))}" data-wd-new data-ni-q="{ui.esc(q)}">{label}</a>')
 
 
 def _fold(title, body_html):
@@ -381,16 +382,21 @@ def _failed(e):
             f'</details><div class="rs-btns"><a class="rs-btn" href="{ui.url(PATH)}">{ui.icon("refresh")}다시 읽기</a></div></div>')
 
 
-def content(token):
-    """`(판정 목록, 본문)` — 화면, 점검 답, 쓰기를 마친 답(`repos_steps`)이 같이 쓴다."""
+def judged():
+    """`(판정 목록, 사실)` — 쿼리 전용 연결로 읽는다. 화면(`content`)과 새 이슈 창의 채운 조각(`newissue.frag`, 이슈 #20485 판 2)이 같이 쓴다."""
     conn = tracker.connect()
     try:
         conn.execute("PRAGMA query_only=1")            # 여는 길은 쓰지 않는다(결정 62)
         facts = repo_state.collect(conn)
     finally:
         conn.close()
-    judged = [repo_state.judge(key, facts) for key in facts["repos"]]
-    return judged, render_list(judged, token, now=facts["now"]) + (default_html(judged, facts, token) if judged else "")
+    return [repo_state.judge(key, facts) for key in facts["repos"]], facts
+
+
+def content(token):
+    """`(판정 목록, 본문)` — 화면, 점검 답, 쓰기를 마친 답(`repos_steps`)이 같이 쓴다."""
+    js, facts = judged()
+    return js, render_list(js, token, now=facts["now"]) + (default_html(js, facts, token) if js else "")
 
 
 def handle_check(form, token):

@@ -648,6 +648,8 @@ def run_cycle(conn, *, now=None):
     if pushed or raised or _SYNC_NOW.is_set() or _due_pull(conn, now):
         _SYNC_NOW.clear()
         teampull.pull_once(conn, now=now)
+        if can_talk(conn, now) and setting(conn, "team.resync") != "1":
+            teampull.fill_log_by(conn, now=now)         # 옛 줄의 쓴 사람 한 번 채우기(이슈 #20519) — 다 채웠으면 아무것도 안 한다
     if can_talk(conn, now) and setting(conn, "team.resync") != "1":
         teampull.fetch_due(conn, now=now)
     if can_talk(conn, now) and setting(conn, "team.resync") != "1":
@@ -806,6 +808,27 @@ def mine_clause(conn, col):
         return f"NOT ({col} BETWEEN {a} AND {b})"
     return (f"(NOT ({col} BETWEEN {a} AND {b}) OR EXISTS (SELECT 1 FROM issue_task mi WHERE mi.id={col}"
             f" AND mi.assignee<>'' AND mi.assignee=(SELECT value FROM setting WHERE key='team.login')))")
+
+
+def auto_here(conn, iid):
+    """이 PC 의 자동 길(승인 대기열·자리 재개·계정 여유 재개)이 이 이슈를 골라도 되나(이슈 #20524). 팀 번호대가 아니면 참이다.
+
+    같은 팀 계정으로 PC 둘이 붙으면 `mine_clause` 는 둘에게 같은 답을 낸다 — 그래서 PC 마다 가르는 것을 여기 더한다. 설정
+    「팀 이슈 자동 발사」(`launch.team_auto`)가 꺼졌으면 거짓이다(둘 다 저장소가 묶인 PC 의 이중 발사를 막는 자리). 켜졌어도 이슈
+    저장소가 정해졌는데 이 PC 에 안 묶였으면 거짓이다 — 골라 봐야 「이 실행기에 <키> 저장소가 없다」로 거절하고, 그 줄과 「사람이
+    띄울 판」 표식이 팀 이슈 기록으로 다른 PC 에 건너간다(12-14~17 노트북 시험 관제소, 이슈 #20468). 저장소가 안 정해졌거나
+    「저장소 없음」이면 어느 PC 에서나 같은 길이라 가르지 않는다."""
+    if not teamrange.is_team_id(conn, "issue", iid):
+        return True
+    import defaults  # 함수 안 — defaults 가 tracker 를 싣고 이 모듈은 합류 때만 실린다
+    import repos
+    if not defaults.get(conn, "launch.team_auto"):
+        return False
+    key = repos.repo_key_for(conn, iid)
+    if not key or key == repos.NO_REPO:
+        return True
+    r = conn.execute("SELECT local_path FROM executor_repo WHERE executor_id='local' AND repo_key=?", (key,)).fetchone()
+    return bool(r and (r[0] or "").strip())
 
 
 def unassigned_clause(conn, col):
@@ -1189,6 +1212,10 @@ def _purge(conn, first, last, iids):
         # 팀 작업 사본(이슈 #20223 판 3) — 이슈 번호대가 아니라 서버 작업 id 라 통째로 걷는다. 남기면 떠난 콘솔의 배치 화면에 팀 작업이 선다.
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_tjob'").fetchone():
             conn.execute("DELETE FROM team_tjob")
+        # 팀원 요청 사본·이 콘솔 장부(이슈 #20494 판 2) — 남으면 떠난 콘솔에 요청 표식과 기다림 줄이 남는다.
+        for table in teamschema.ASK_TABLES:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                conn.execute(f"DELETE FROM {table}")
         conn.execute(f"DELETE FROM setting WHERE key IN ({', '.join('?' for _ in LEAVE_RESET_KEYS)})",
                      LEAVE_RESET_KEYS)
     for iid in iids:

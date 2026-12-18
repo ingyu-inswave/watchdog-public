@@ -423,20 +423,24 @@ def _api_run_update(flat, now):
 
 
 def handle_api(action, form, session, *, now):
-    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도) · `off`(`name`·`for`) · `on`(`name`) ·
+    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `merge_soon` 은 머지 몫으로 비워 둘 때인가, 실행마다 `yields` 는 머지 게이트에 비켜 줄 실행인가) · `off`(`name`·`for`) · `on`(`name`) ·
     `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`) · `run-update`(`id`·고칠 칸). 거절 400·없는 이름·행 404·모르는 동작 404.
 
     빼 둔 이를 남기는 `by` 는 `cli:<세션>` 이다(세션 머리가 비면 `cli`)."""
     if action == "list":
+        import defaults
         import tracker
         flat = _flat(form)
         root = flat.get("root", "")
         conn = tracker.connect()
         try:
             runs = live_runs(conn, now)
+            keep = bool(defaults.get(conn, "pc.keep_for_merge")) and merge_soon(conn)
         finally:
             conn.close()
-        return 200, {"ts": int(now), "pcs": current_board(now), "runs": runs,
+        for r in runs:
+            r["yields"] = keep and r["caller"] != "merge" and can_use_tower(r["repo"], r["kind"])
+        return 200, {"ts": int(now), "pcs": current_board(now), "runs": runs, "merge_soon": keep,
                      "repo": repo_key_at(root) if isinstance(root, str) else ""}
     if action in ("run-begin", "run-update"):
         flat = _flat(form)
@@ -647,6 +651,16 @@ def overloaded(sample):
     return False
 
 
+def crowded(sample, busy_load):
+    """바쁜가(이슈 #20545) — 5분 부하가 코어당 `busy_load` % 이상이면. 15분 부하는 안 본다: 실행이 끝난 PC 가 그 뒤로도 20분쯤
+    바쁨으로 남아 놀게 된다. 과부하(`overloaded`)와 달리 일은 그대로 받고,
+    고르기(`pcrun.candidates`)에서 안 바쁜 PC 뒤로 밀릴 뿐이다. 0 이면 끔, 못 쟀으면 안 바쁜 것으로 본다."""
+    if not busy_load or sample is None:
+        return False
+    load = _num(sample.get("load5_core"))
+    return load is not None and load * 100 >= busy_load
+
+
 # ── 일을 받나 ─────────────────────────────────────────────────────────────────
 
 REASONS = ("off", "unseen", "down", "auth", "agent", "power", "net", "closed", "busy")
@@ -714,10 +728,11 @@ def reasons(row, st, now):
     return out
 
 
-def board(rows, states, now, busy=None, runs=None):
+def board(rows, states, now, busy=None, runs=None, busy_load=0):
     """등록 행마다 판정을 붙인 목록(차례는 `rows` 그대로) — 화면·알림·발사 고르기가 같이 읽는다.
     `runs`(`live_runs` 행들)를 주면 `busy` 는 그 PC 의 `state == "running"` 행 수이고 항목에 `"runs"`(그 도는 행들)가 붙는다 —
     `queued` 는 아직 PC 에 안 올라가 자리를 안 쓴다. 안 주면 `busy` 는 `{이름: 지금 도는 일 수}` 그대로(없으면 0)이고 `"runs"` 는 빈 목록.
+    `crowded` 는 바쁜 PC 인가다(`crowded`, 문턱 `busy_load` % — 안 주면 늘 거짓).
     `at` 은 그 PC 를 마지막으로 부른 벽시계 시각(안 쟀으면 None) — 닿지 않은 PC 도 언제 쟀는지 화면이 말한다(K1)."""
     out = []
     for row in rows:
@@ -728,6 +743,7 @@ def board(rows, states, now, busy=None, runs=None):
         out.append({**row, "takes": not why, "reasons": why, "reach": bool(st) and st["kind"] == "ok",
                     "kind": st["kind"] if st else None, "err": st["err"] if st else "", "at": st.get("at") if st else None,
                     "last_ok_at": st.get("last_ok_at") if st else None, "sample": st.get("sample") if st else None,
+                    "crowded": crowded(st.get("sample") if st else None, busy_load),
                     "busy": taken, "runs": running, "free": 0 if why else max(0, row["slots"] - taken)})
     return out
 
@@ -869,7 +885,32 @@ SAMPLER = Sampler(rows_fn=rows_from_db, runs_fn=runs_from_db)     # 스레드를
 def current_board(now=None):
     """지금 등록 행 + 표본 상태로 낸 판정 목록 — 콘솔 화면·API 가 읽는다."""
     now = time.time() if now is None else now
-    return board(rows_from_db(), SAMPLER.view(), now, runs=runs_from_db(now))
+    return board(rows_from_db(), SAMPLER.view(), now, runs=runs_from_db(now), busy_load=_setting("pc.busy_load"))
+
+
+def _setting(key):
+    """설정 값 하나 — 부를 때마다 DB 를 열고 닫는다."""
+    import defaults
+    import tracker
+    conn = tracker.connect()
+    try:
+        return defaults.get(conn, key)
+    finally:
+        conn.close()
+
+
+def merge_soon(conn):
+    """게이트를 PC 로 보내는 저장소(선언 `[gate.remote] client` 가 `bin/pc-run`)의 머지 요청이 큐에 있거나 돌고 있나(이슈 #20545).
+    참이면 타워에서도 도는 종류는 타워만 쓴다 — PC 를 머지 게이트 몫으로 비워 둔다."""
+    import tracker
+    return any(((config.MERGE_REPOS.get(r["repo"]) or {}).get("remote") or {}).get("client") == config.PCRUN_CLIENT
+               for r in tracker.merge_reqs_live(conn))
+
+
+def can_use_tower(repo, kind):
+    """그 저장소 선언의 종류가 타워에서도 도나(`tower`) — 선언에 없는 종류는 거짓."""
+    kinds = ((config.MERGE_REPOS.get(repo) or {}).get("pcrun") or {}).get("kinds") or {}
+    return bool((kinds.get(kind) or {}).get("tower"))
 
 
 def _loop(s):
@@ -924,6 +965,8 @@ def list_lines(board, now):
         parts = [f"빈 자리 {p['free']}/{p['slots']}"]
         if s.get("load15_core") is not None:
             parts.append(f"부하 {s['load15_core']:.2f}/코어")
+        if p.get("crowded"):
+            parts.append(f"바쁨(5분 {s['load5_core']:.2f})")
         if s.get("mem_avail_pct") is not None:
             parts.append(f"메모리 {100 - s['mem_avail_pct']:.0f}%")
         if p.get("runs"):
@@ -941,7 +984,8 @@ def prompt_section(board, kinds, now):
     out = ["", "## 쓸 수 있는 PC", "",
            f"발사 때({time.strftime('%H:%M', time.localtime(now))}) 등록 PC 다. 노는 PC 가 있으면 무거운 실행을 "
            "`{wd_bin}/pc-run <종류>` 로 그리로 보낸다 — 이 저장소의 종류: " + ", ".join(kinds)
-           + ". 한 PC 를 집으려면 `--pc <이름>`. 오래 돌았으면 보내기 전에 `{wd_bin}/pc` 로 다시 본다."]
+           + ". 한 PC 를 집으려면 `--pc <이름>`. 오래 돌았으면 보내기 전에 `{wd_bin}/pc` 로 다시 본다."
+           + (" 전체 시험은 `claude-test` 를 `--here` 없이 부른다 — 여유 있는 PC 를 스스로 고른다." if "claude-test" in kinds else "")]
     for kind, spec in kinds.items():          # 캡처를 돌려주는 종류(`results`)는 쓰는 법 한 줄 — 인자는 그 종류의 `usage` 가 든다
         if (spec or {}).get("results"):       # (칸이 없는 옛 명세는 거짓. `usage` 없는 종류에 다른 종류의 인자를 박지 않는다)
             args, _, note = ((spec.get("usage") or "").strip()).partition(" — ")      # `<인자> — <덧말>` 꼴

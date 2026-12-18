@@ -17,7 +17,7 @@ ALLOWED = {"notify.py", "sinks.py"}
 
 
 # 스캔에서 뺄 디렉터리 — 테스트 자신과 빌드 산물.
-SKIP_DIRS = {"tests", "__pycache__", ".git", ".claude", "evidence", "specs", "plans",
+SKIP_DIRS = {"tests", "__pycache__", ".git", ".claude", ".worktrees", "evidence", "specs", "plans",
              "docs"}
 
 

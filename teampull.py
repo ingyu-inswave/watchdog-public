@@ -153,6 +153,51 @@ def pull_once(conn, *, now=None):
     return n
 
 
+# ── 옛 로그의 쓴 사람 ─────────────────────────────────────────────────
+
+LOG_BY_KEY = "team.log_by"                   # 여기까지 읽었다(일지 순번), 다 읽었으면 "done"
+
+
+def fill_log_by(conn, *, now=None):
+    """쓴 사람 칸(`issue_log.by_login`)이 생기기 전에 받은 줄을 한 번 채운다(이슈 #20519) → 이번에 읽은 쪽 수. 이미 지나간 일지를
+    처음부터 커서까지 다시 읽어 로그 줄의 `by` 만 적는다 — 다른 변경은 넣지 않아 알림·재개·이슈 칸이 움직이지 않는다. 쪽마다
+    `team.log_by` 에 자리를 적어 끊기면 거기서 잇는다. 빈 칸이 없는 콘솔은 망을 부르지 않고 끝낸다. 첫 따라잡기 전에는 아무것도
+    안 한다(그 길로 받는 줄은 처음부터 칸이 찬다)."""
+    at = teamsync.setting(conn, LOG_BY_KEY)
+    if at == "done" or not _caught_up(conn):
+        return 0
+    first, last = (teamrange.ranges_of(conn) or {}).get("issue_log", (0, -1))
+    if conn.execute("SELECT 1 FROM issue_log WHERE id BETWEEN ? AND ? AND by_login='' LIMIT 1", (first, last)).fetchone() is None:
+        teamsync.set_setting(conn, LOG_BY_KEY, "done")
+        return 0
+    after, end, n = int(at or 0), int(teamsync.setting(conn, "team.cursor") or 0), 0
+    while after < end:
+        code, body, h = teamsync.api(conn, "GET", "/changes", query={"after": after, "limit": PAGE},
+                                     timeout=teamsync.JSON_TIMEOUT)
+        if code != 200:
+            teamsync.on_http_fail(conn, code, body, h, now=now)
+            return n
+        if not isinstance(body, dict) or not isinstance(body.get("changes"), list) or int(body["next"]) <= after:
+            _warn("옛 로그의 쓴 사람을 채우다 멈췄다 — 응답 꼴이 틀렸거나 나아가지 않는다", repr(body)[:200])
+            return n
+        after, n = int(body["next"]), n + 1
+        try:
+            with teamschema.applying(conn, "log_by"):
+                teamsync.refuse_if_left(conn)
+                for c in body["changes"]:
+                    if c.get("entity") == "log" and isinstance(c.get("data"), dict):
+                        teamapply.fill_log_by(conn, c["data"])
+                _set_raw(conn, LOG_BY_KEY, after)
+        except teamsync.Left:
+            return n
+        except sqlite3.OperationalError as exc:
+            if not _is_lock(exc):
+                raise
+            return n                                     # 잠깐의 잠금 — 적어 둔 자리에서 다음 바퀴가 잇는다
+    teamsync.set_setting(conn, LOG_BY_KEY, "done")
+    return n
+
+
 # ── 세대가 바뀌면 ─────────────────────────────────────────────────────
 
 def _orphans(conn, seen):
@@ -181,6 +226,20 @@ def _drop_unseen_tjobs(conn, seen):
         conn.commit()
 
 
+def _drop_unseen_asks(conn, seen):
+    """다시 받기에서 오지 않은 팀원 요청 사본(`team_ask`)을 걷는다 — 새 세대 서버에 없는 요청이 요청으로 남지 않게(`_drop_unseen_tjobs` 와
+    같은 까닭). 이 콘솔 장부(`ask_wait`·`ask_notice`)는 서버가 모르는 몫이라 둔다. 표가 없으면(옛 합류) 아무것도 안 한다."""
+    keep = {rid for table, rid in seen if table == "team_ask"}
+    try:
+        ids = [r[0] for r in conn.execute("SELECT issue_id FROM team_ask")]
+    except sqlite3.OperationalError:
+        return
+    gone = [(i,) for i in ids if i not in keep]
+    if gone:
+        conn.executemany("DELETE FROM team_ask WHERE issue_id=?", gone)
+        conn.commit()
+
+
 def resync(conn, *, now=None):
     """커서 0 부터 모두 덮어 받는다(보내기는 `team.resync='1'` 동안 쉰다) → 서버에 없는 팀 기록(`team.orphans` 에도
     적는다). 받지 못한 팀 작업 사본은 걷는다(`_drop_unseen_tjobs`). 도중에 끊기면 None — 표시가 남아 다음 바퀴가 다시 한다. 따라잡은 사본이면 새 것을 알리고, 아직 첫
@@ -192,6 +251,7 @@ def resync(conn, *, now=None):
         return None
     orphans = _orphans(conn, seen)
     _drop_unseen_tjobs(conn, seen)
+    _drop_unseen_asks(conn, seen)
     teamsync.set_setting(conn, "team.orphans", json.dumps(orphans, ensure_ascii=False))
     teamsync.set_setting(conn, "team.last_pull", teamsync.now_str(now))
     teamsync._clear(conn, "team.resync")

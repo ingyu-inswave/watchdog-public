@@ -1283,6 +1283,9 @@ SHOT_NOTE = {
     "screen": "화면을 찍어 붙였다",
     "fallback": "자리가 새로 연 화면에서 안 보여(패널 안이면 패널이 닫힌 화면이다) 화면 전체를 찍어 붙였다",
     "fail": "화면을 찍지 못했다 — 글만 보낸다",
+    # 자리 여럿(이슈 #20485 판 2) — 브라우저가 오린 그림을 실어 오면 서버는 찍지 않는다. 쓰는 자리는 `.format(n=…)` 로 읽는다
+    "pics": "찍은 사람이 그림 {n}장을 붙였다",
+    "none": "그림 없이 보냈다",
 }
 
 
@@ -1389,12 +1392,13 @@ def capture_mark(m, url, out, *, pin="", run=None):
     return "fail", (why or f"종료 코드 {r.returncode}")[:300]
 
 
-def mark_text(m, url, shot, why=""):
+def mark_text(m, url, shot, why="", *, places=None, n=0):
     """세션에 갈 글 — 메모가 먼저, 그 아래 인박스 마크 본문(`inbox.mark_body`)과 같은 꼴의 화면·자리·글·좌표,
-    끝에 캡처가 어떻게 됐는지 한 줄. 화면 주소는 관제소 주소까지 붙인 전체다(세션이 다시 찍을 수 있게)."""
+    끝에 캡처가 어떻게 됐는지 한 줄. 화면 주소는 관제소 주소까지 붙인 전체다(세션이 다시 찍을 수 있게).
+    `places` 는 `inbox.parse_places` 의 자리 목록, `n` 은 붙인 그림 수다(이슈 #20485 판 2)."""
     import inbox                        # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
-    tail = SHOT_NOTE[shot] + (f"({why})" if why else "")
-    return (f"{MARK_HEAD} {m['memo']}\n\n{inbox.mark_body({**m, 'path': url})}\n캡처: {tail}")
+    tail = SHOT_NOTE[shot].format(n=n) + (f"({why})" if why else "")
+    return (f"{MARK_HEAD} {m['memo']}\n\n{inbox.mark_body({**m, 'path': url}, places=places)}\n캡처: {tail}")
 
 
 MARK_STOPPED = "찍는 동안 세션이 멈췄다 — 보내지 않았다(마킹은 멈춘 세션을 이어 띄우지 않는다)"
@@ -1407,7 +1411,7 @@ def _no_resume(sid, prompt, cwd):
 
 
 def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=None,
-              agents_again=None, now=None, **send_kw):
+              agents_again=None, now=None, pics=None, **send_kw):
     """POST /issues/<id>/sessionchat/mark 한 번 → (HTTP 코드, 응답 dict).
 
     검사(마크 꼴은 `inbox.parse_mark` 그대로, 산 세션, 관제소 주소)를 다 끝낸 뒤에만 찍고, 찍은 PNG 를
@@ -1415,12 +1419,19 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
     (`shot`)와 사람이 읽을 한 줄(`note`)을 더한다.
 
     찍기는 `CAPTURE_TIMEOUT_S` 까지 걸릴 수 있다 — 그 뒤 `agents_again()`(→ (목록, 사유))으로 다시 물어 그 세션이 아직 살아 있을
-    때만 보낸다. 그 사이에 멈춰도 이어 띄우지 않는다(resume 자리는 `_no_resume`)."""
+    때만 보낸다. 그 사이에 멈춰도 이어 띄우지 않는다(resume 자리는 `_no_resume`).
+
+    자리 여럿(이슈 #20485 판 2): `pics`({파일 칸 이름: 바이트})로 브라우저가 오린 그림이 오면 찍지 않고 그 그림을 붙인다.
+    그림이 없고 자리가 하나면 지금처럼 찍고, 자리가 둘 이상이면 찍지 않고 글만 보낸다."""
     import inbox
     now = time.time() if now is None else now
     m, why = inbox.parse_mark(payload)
     if why:
         return 400, {"error": why}
+    places, why = inbox.parse_places(payload, m)
+    if why:
+        return 400, {"error": why}
+    data = inbox.take_pics(places, pics)
     if agents is None:
         return _asked_fail(agents_err)
     sid = live_sid(tracker.sessions_for(conn, iid), agents)
@@ -1430,13 +1441,22 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
     if url is None:
         return 400, {"error": MARK_NOT_OURS}
     files = []
-    with tempfile.TemporaryDirectory(prefix="scmark-") as d:
-        out = os.path.join(d, "mark.png")
-        shot, swhy = (capture or capture_mark)(m, url, out, pin=pin)   # 늦게 찾는다 — 시험이 갈아 끼운다
-        if shot != "fail":
-            with open(out, "rb") as f:
-                stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-                files = [{"filename": f"mark-{stamp}.png", "data": f.read()}]
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    if data:
+        files = [{"filename": f"mark-{stamp}-{n}.jpg", "data": b} for n, b in sorted(data.items())]
+        for p in places:
+            if p["n"] in data:
+                p["shot"] = f"mark-{stamp}-{p['n']}.jpg"
+        shot, swhy = "pics", ""
+    elif len(places) > 1:
+        shot, swhy = "none", ""
+    else:
+        with tempfile.TemporaryDirectory(prefix="scmark-") as d:
+            out = os.path.join(d, "mark.png")
+            shot, swhy = (capture or capture_mark)(m, url, out, pin=pin)   # 늦게 찾는다 — 시험이 갈아 끼운다
+            if shot != "fail":
+                with open(out, "rb") as f:
+                    files = [{"filename": f"mark-{stamp}.png", "data": f.read()}]
     if agents_again is not None:
         agents, agents_err = agents_again()
         if agents is None:
@@ -1445,10 +1465,10 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
             return 409, {"error": MARK_STOPPED}
     send_kw["resume"] = _no_resume
     send_kw["wake_async"] = False      # 판 1 약속 그대로(F2) — 깨우지 않는 갈래라 실패는 동기 502 + 첨부 거둠
-    code, obj = send(conn, iid, {"sid": [sid], "text": [mark_text(m, url, shot, swhy)]}, files,
+    code, obj = send(conn, iid, {"sid": [sid], "text": [mark_text(m, url, shot, swhy, places=places, n=len(data))]}, files,
                      agents=agents, agents_err=agents_err, now=now, **send_kw)
     if obj.get("ok"):
-        obj = {**obj, "shot": shot, "note": f"세션에 보냈다 — {SHOT_NOTE[shot]}"}
+        obj = {**obj, "shot": shot, "note": f"세션에 보냈다 — {SHOT_NOTE[shot].format(n=len(data))}"}
     return code, obj
 
 
@@ -2070,16 +2090,28 @@ def _tool_html(e, *, key, now_kind, now_tool_id, cut=False, card=False, gist=tra
     return _keyed(key, "div", cls, inner, ' role="button" tabindex="0" aria-expanded="false"')
 
 
-def _say_html(e, key, who="세션", fence=None, clip=True):
+def tok(n, sign=False):
+    """토큰 수 → 짧은 글(5-4) — 1,000 미만은 그대로, 그 위는 K(1,000K 부터는 M 한 자리). `sign` 이면 부호(+·-)를 붙인다."""
+    a = abs(n)
+    body = str(a) if a < 1000 else (f"{round(a / 1000)}K" if a < 999500 else f"{a / 1e6:.1f}M")
+    return ("-" if n < 0 else "+") + body if sign else body
+
+
+def _say_html(e, key, who="세션", fence=None, clip=True, ctx_note=False):
     """세션 글 한 줄(시안 `lnSay`) — `clip` 이면 6줄·480자를 넘을 때 `clip`. `md_html` 이 `<div class="md">` 로 감싸 낸다.
     `who` 는 이름표(대화 면은 회차를 붙인다, #2245), `fence` 는 `md_html` 의 코드 울타리 고리(대화 면은 `talkhl.fence`).
-    대화 면(`card`)은 `clip=False` 다 — 본문이 세션 글이라 터미널처럼 전문이다(#2291). 정보 면은 6줄 자름 그대로다."""
+    대화 면(`card`)은 `clip=False` 다 — 본문이 세션 글이라 터미널처럼 전문이다(#2291). 정보 면은 6줄 자름 그대로다.
+    `ctx_note`(대화 면)이고 글에 컨텍스트 사용량(`ctx`)이 있으면 시각 칸이 `data-ctx`·`data-cd`(앞 글 대비)를 달고 서고,
+    대화 면의 `_times` 가 「13:27 · 127K」 꼴로 바꾼다(5-4). usage 가 없는 글은 시각만 선다."""
     text = e["text"]
     body = mdrender.md_html(text, fence=fence)
     if clip and (text.count("\n") + 1 > SAY_CLIP_LINES or len(text) > SAY_CLIP_CHARS):
         body = body.replace('<div class="md">', '<div class="md clip">', 1)
+    note = ""
+    if ctx_note and e.get("ctx"):
+        note = f' data-ctx="{tok(e["ctx"])}"' + (f' data-cd="{tok(e["ctx_d"], sign=True)}"' if "ctx_d" in e else "")
     inner = (ui.icon("terminal") + f'<div><span class="who">{ui.esc(who)}</span>{body}</div>'
-             f'<time>{_clock(e["ts"])}</time>')
+             f'<time{note}>{_clock(e["ts"])}</time>')
     return _keyed(key, "div", "ln say", inner)
 
 
@@ -2348,7 +2380,7 @@ def turn_lines(tn, tk, ctx):
         elif t == "say":
             k = ctx.row_key(e)
             out.append(Line(_ms(e["ts"]), k, _say_html(e, k, who=ctx.say_who, fence=talkhl.fence if ctx.card else None,
-                                                       clip=not ctx.card), "say", None))
+                                                       clip=not ctx.card, ctx_note=ctx.card), "say", None))
         elif (t == "prompt" or (t == "other" and e.get("who") in ("human", "peer"))) and wake_acct(e["text"]) is not None:
             k = ctx.row_key(e)
             out.append(Line(_ms(e["ts"]), k, _wake_html(k, e), "evt", None))

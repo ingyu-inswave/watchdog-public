@@ -21,6 +21,7 @@ import merge_worker
 import pan_ledger
 import recheck
 import reserve
+import resvtime
 import sessguard
 import tracker
 from helpers import capture_notes, notices_to_phone
@@ -279,7 +280,7 @@ def test_every_call_site_names_its_path():
         ("issues", "_continue_round"): "own", ("issues", "handle_handoff_api"): "event",
         ("issues", "_spawn_fire"): "event", ("issues", "handle_coord_launch_api"): "own",
         ("batch", "resume_on_push"): "event", ("batch", "_launch_waiter"): "event",
-        ("batch", "_wake_same_issue"): "by", ("batch", "resume_on_decision"): "answer",
+        ("batch", "_wake_same_issue"): "by", ("batch", "_launch_round"): "answer",
         ("batch", "resume_on_acct"): "by", ("console", "_launch_for_comment"): "hand",
         ("issues", "_wake_unblocked"): "event"}
 
@@ -308,6 +309,20 @@ def test_acct_block_boundary_off_and_unknown(conn):
     _room(100)
     tracker.setting_set(conn, "launch.acct_floor", "0")
     assert launchgate.acct_block(conn, "own") is None                  # 0 은 끔
+
+
+def test_room_state_four_states_match_acct_block(conn):
+    """예약 창 상태 줄과 계정 여유 재개가 읽는 판정(이슈 #20485 3-2) — `acct_block` 과 같은 잣대다."""
+    def same():
+        return bool(launchgate.acct_block(conn, "own")) == (launchgate.room_state(conn).state == "full")
+    assert launchgate.room_state(conn) == launchgate.Room("unknown", None, "", 90, None) and same()     # 스냅숏 없음
+    _room(97)
+    tracker.setting_set(conn, "launch.acct_floor", "97")
+    assert launchgate.room_state(conn)[:4] == ("full", 97, "a1", 97) and same()                       # 경계 = 기준이면 없음
+    _room(4)
+    assert launchgate.room_state(conn)[:4] == ("room", 4, "a1", 97) and same()
+    tracker.setting_set(conn, "launch.acct_floor", "0")
+    assert launchgate.room_state(conn) == launchgate.Room("off", None, "", 0, None) and same()
 
 
 def test_acct_brake_is_not_part_of_block(conn):
@@ -452,7 +467,7 @@ def test_a_row_reservation_launches_once_and_is_used_up(conn, fired, registry, s
     row = tracker.get(conn, iid)
     assert (row["state"], row["resv_at"], row["resv_cond"], row["resv_woke"]) == ("doing", "", "", "")
     assert _woken(conn, iid) == [_done_line("row", "launched")] and not any(t.startswith("[예약] ") for t in _logs(conn, iid))
-    assert any(t.startswith(f"{issues.CONTINUE_BODY_TAG} 예약한 날짜({_day(0)})가 됐다") for t in _logs(conn, iid))
+    assert any(t.startswith(f"{issues.CONTINUE_BODY_TAG} 예약한 때({resvtime.text(_day(0))})가 됐다") for t in _logs(conn, iid))
     assert _wake(conn, 0).startswith("판 깨움 0건") and _wake(conn, 1).startswith("판 깨움 0건") and fired == [iid]
 
 
@@ -545,7 +560,7 @@ def test_a_live_session_hears_the_date_even_when_the_gate_would_hold(conn, fired
 
 def test_missed_reservation_says_when_it_launches_next(conn):
     iid = _issue(conn, state="doing", body=_body(-2))
-    assert reserve.of(conn, tracker.get(conn, iid)).why == "그날 안 떴다 · 다음 08:00 에 뜬다"
+    assert reserve.of(conn, tracker.get(conn, iid)).why == "그때 안 떴다 · 막은 것이 풀리면 10분 안에 뜬다"     # 10분 tick(이슈 #20485 3-2)
 
 
 # ── 착지(facts F-5) ───────────────────────────────────────────────────

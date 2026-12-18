@@ -85,7 +85,7 @@ def test_value_clear_button_and_kbd_follow_q(keys_on):
     assert 'value="&lt;x&gt;&quot;"' in full
     btn = re.search(r"<button [^>]*data-wd-fclear[^>]*>", full).group(0)
     assert " hidden" not in btn and 'aria-label="거르기 지우기"' in btn and ui.tip("거르기 지우기 (Esc)") in btn
-    assert 'type="button"' in btn and ui.icon("close") in full
+    assert 'type="button"' in btn and ui.icon("filter_list_off") in full and ui.icon("close") not in full     # 어긋남 38
     assert "<kbd hidden>f</kbd>" in full
 
 
@@ -101,7 +101,7 @@ def test_filter_zero_text_and_search_link():
     a = re.search(r"<a [^>]*>", z).group(0)
     assert 'class="btn ghost"' in a and "data-sw-q" in a
     assert f'href="{ui.url("/search?q=")}"' in a and f'data-search="{ui.url("/search?q=")}"' in a
-    assert "검색 창에서" in z
+    assert "검색 창에서" in z and 'data-keep-label="next"' in a and ui.icon("search") in z     # 빈 목록 다음 동작 — 아이콘+글자(1-8)
 
 
 def test_filter_zero_uses_base_prefix(monkeypatch):

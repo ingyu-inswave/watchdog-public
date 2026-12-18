@@ -270,21 +270,31 @@ def facts_html(row, today):
 
 
 def head_line(row, *, token, today, back=""):
-    """정보 면 머리 줄 바로 뒤 형제 줄(`div.rc-line`, 계획 1절 다) — 걸렸으면 줄 둘(첫 낱말은 돌아옴 `st-warn`, 미룸 `st-acc`)과 단추 둘,
-    없으면 안 끝난 이슈 모두에 테두리 단추 「다시 챙길 날」 하나. 닫힌 이슈는 빈 글."""
+    """정보 면 머리 줄 바로 뒤 형제 줄(`div.rc-line`, 계획 1절 다) — 걸렸으면 줄 둘(첫 낱말은 돌아옴 `st-warn`, 미룸 `st-acc`)과 단추 둘.
+    안 걸린 이슈는 빈 글이다 — 그 입구는 설정 칸 줄(`settings_row`, 이슈 #20485 5-2)이 맡는다. 닫힌 이슈도 빈 글."""
     if row.get("state") == "done":
         return ""
     iid = int(row["id"])
     back = back or f"/issues/{iid}"
     lines = recheck.face_lines(row, today)
     if lines is None:
-        return (f'<div class="rc-line"><div class="rc-bs"><a class="btn sm ghost" data-resv href="{ui.esc(ui.addr(href(iid, back)))}">'
-                f'{ui.icon("flag")} {TITLE}</a></div></div>')
+        return ""
     word, _sep, note = lines[0].partition(" — ")
     tone = "st-warn" if recheck.due(row, today) else "st-acc"
     first = f'<span class="{tone}">{ui.esc(word)}</span>' + (f" — {ui.esc(note)}" if note else "")
     return (f'<div class="rc-line"><div class="rc-t"><p>{first}</p><p class="rc-s">{ui.esc(lines[1])}</p></div>'
             f'<div class="rc-bs">{two_buttons(iid, row["state"], token=token, back=back, cls="btn sm ghost", title=row["title"])}</div></div>')
+
+
+def settings_row(row, *, today, back=""):
+    """설정 칸의 「마감·약속일」 줄 바로 뒤 입구 줄(이슈 #20485 5-2) — 다시 챙길 날이 안 걸린 안 끝난 이슈만. 머리 카드에 단추가 홀로 서면
+    머리 줄 밑에서 엉뚱한 자리라(마크 #20294) 날짜를 다루는 설정 칸으로 옮겼다. 걸린 이슈는 머리 카드(`head_line`)가 그대로 맡는다."""
+    if row.get("state") == "done" or recheck.face_lines(row, today) is not None:
+        return ""
+    iid = int(row["id"])
+    return (f'<div class="kvr rc-krow"><span class="k">{TITLE}</span><span class="v"><span class="none">없음</span></span>'
+            f'<a class="btn sm ghost" data-resv href="{ui.esc(ui.addr(href(iid, back or f"/issues/{iid}")))}">'
+            f'{ui.icon("flag")} 날짜 잡기</a></div>')
 
 
 def status_pill(r, today):

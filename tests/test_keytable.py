@@ -21,7 +21,7 @@ OLD_FIXED = (
     (('Enter',), '행 열기'),
     (('x',), '그 행 완료·되돌리기(이슈 목록의 완료 버튼)'),
     (('.',), '그 행의 행 메뉴 열기(상태 전환·다음으로·고정)'),
-    (('n',), '새 이슈 — 제목 입력으로, 없으면 이슈 화면으로'),
+    (('n',), '새 이슈 — 지금 화면 옆에 창을 연다'),
     (('/',), '검색 입력으로, 없으면 검색 화면으로'),
     (('t',), '코드 화면의 트리 필터로(레일이 보이는 폭에서만)'),
     (('f',), '코드 화면의 「파일 안 찾기」 칸으로 — 칸 안에서 ↓/↑ 는 걸린 줄 사이 이동, Esc 는 필터를 풀고 그 줄에 커서를 남긴다'),
@@ -126,7 +126,7 @@ def test_new_and_changed_rows():
         (";",), ("Home", "End"), ("↓",), ("r",), ("Esc",), ("f",), ("1", "–", "9"), ("s",),
         ("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",), ("a",), ("i",), ("l",),
         ("o",), ("1", "–", "4"), ("g", "9"), ("g", "r"), ("Ctrl", "Z"), ("h", "l"), ("클릭",), ("-",), ("=",),
-        ("←",), ("Esc", "←"), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter")} | set(_DESK_KEYS) | _PAN_20292  # Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442)
+        ("←",), ("Esc", "←"), ("PageUp", "PageDown", "Home", "End"), ("w",), ("Space",), ("Tab", "Enter"), ("Ctrl", "Shift", "Enter"), ("y",), ("↑", "↓"), ("Alt", "G")} | set(_DESK_KEYS) | _PAN_20292  # Alt G — 검색 창 거르기(#20278), y·↑ ↓ — 따로 열기, 첫 행과 보기 칩·탭 줄 오가기(#20485), Tab Enter — 배치 폰 절 머리(#20223), Space — 스카이라인 다시 보기(#20328 판 3), ←·PageUp… — 대화 면 목록으로·흐름 굴리기(#20252 판 4), -·= — 글자 크기(#20317 판 2),  1–9·Ctrl Z — 안 정함 칸 고르는 판(#20179 판 5), a — 결정 카드 펴기·접기(#20220), i — 이슈 면 바꾸기(#20197), l — 계보 카드로(#20134), o·1–4 — PC 탭(#20228), g 9 — 조수 창(#20243), g r — 보는 저장소 고르개(#20179), h l·클릭 — 내가 할 일 옮기기(#20152), Ctrl Shift Enter — 팀원 마킹 담고 더 찍기(#20442)
     assert (by[("g", "9")].when, by[("g", "9")].since) == ('[data-sec=""]', "2026-12-11")
     assert (by[("s",)].when, by[("s",)].since, by[("s",)].chg) == ("bar", "2026-12-09", "")
     # 대화 면 키(이슈 #20252 판 4) — 목록 행 → 는 대화로 바뀌었다, t 는 고정, ← 는 목록으로
@@ -167,23 +167,24 @@ _DESK_KEYS = (
     ("Alt", "1", "–", "8"), ("Ctrl", "PageDown"),
     ("Ctrl", "1", "–", "3"), ("F6",),
     ("←", "→", "Home", "End"), ("Enter",),
-    ("Shift", "←", "→"), ("Ctrl", "Shift", "PageUp", "PageDown"), ("Shift", "F10"), ("1", "–", "3"), ("Delete",),
+    ("Shift", "←", "→"), ("Ctrl", "Shift", "PageUp", "PageDown"), ("Shift", "F10"), ("1", "–", "3"), ("Alt", "Shift", "1", "–", "3"), ("Delete",),
     ("Ctrl", "Enter"), ("Alt", "←"))
 
 
 def test_desk_rows():
-    """`?` 의 칸과 묶음(#20156 판단 79·118, 설계 7절) — 다섯 묶음에 2·2·2·5·3 줄, `s` 는 「화면 꼴」에서 「그 밖」으로 옮겼다.
-    열셋은 셸이 받은 칸 문서(`html[data-wd-pane]`)에서만 서고, 거르기로 찾으면 「데스크톱 탭 창」이 붙는다."""
+    """`?` 의 칸과 묶음(#20156 판단 79·118, 설계 7절) — 다섯 묶음에 2·2·2·6·3 줄, `s` 는 「화면 꼴」에서 「그 밖」으로 옮겼다.
+    칸 수 키 Alt+Shift+1~3(이슈 #20485)만 시작 날이 다르다. 열넷은 셸이 받은 칸 문서(`html[data-wd-pane]`)에서만 서고, 거르기로 찾으면 「데스크톱 탭 창」이 붙는다."""
     heads = [g for g in keytable.GROUPS if g.startswith("칸과 묶음 — ")]
     assert heads == ["칸과 묶음 — 묶음 오가기", "칸과 묶음 — 칸 고르기", "칸과 묶음 — 탭 줄", "칸과 묶음 — 묶음 짜기",
                      "칸과 묶음 — 그 밖"]
     assert list(keytable.GROUPS[-5:]) == heads
     rows = [[r for r in keytable.ROWS if r.grp == g] for g in heads]
-    assert [len(x) for x in rows] == [2, 2, 2, 5, 3] and sum(map(len, rows)) == 14
+    assert [len(x) for x in rows] == [2, 2, 2, 6, 3] and sum(map(len, rows)) == 15
     flat = [r for x in rows for r in x]
     assert tuple(r.keys for r in flat if r.keys != ("s",)) == _DESK_KEYS and flat[-1].keys == ("s",)
     for r in flat[:-1]:
-        assert (r.when, r.where, r.since, r.chg) == ("html[data-wd-pane]", "데스크톱 탭 창", keytable.DESK_SINCE, ""), r.keys
+        since = "2026-12-17" if r.keys == ("Alt", "Shift", "1", "–", "3") else keytable.DESK_SINCE
+        assert (r.when, r.where, r.since, r.chg) == ("html[data-wd-pane]", "데스크톱 탭 창", since, ""), r.keys
     dt.date.fromisoformat(keytable.DESK_SINCE)                     # `fresh()` 가 읽는다 — 날짜가 아니면 `/keys` 가 터진다
     layer = [r for r in keytable.ROWS if not r.by or "web/keys.js" in r.by]     # Git 작업대의 `s`(즐겨찾기, #20292)는 그 화면 줄이다
     assert not [r for r in layer if r.grp == "화면 꼴" and r.keys == ("s",)]
@@ -275,7 +276,7 @@ def test_hides_ride_the_overlay_json():
 
 def test_acts_cover_ruling_45():
     sels = [a[0] for a in keytable.ACTS]
-    for s in ("a.ditem[data-hk]", ".dfold", ".topsearch:has(kbd)", ".topmark", ".topsend", "form.quickdone button",
+    for s in ("a.ditem[data-hk]", ".dfold", ".topsearch:not([data-nokey])", ".topmark", ".topsend", "form.quickdone button",
               "details.rowmenu>summary", "form.def button[type=submit]", "form.rev button[type=submit]",
               "button[name=opt]:not(.sq)", "[data-tabs] a.chip", "[data-wd-help]"):
         assert any(s in x for x in sels), s

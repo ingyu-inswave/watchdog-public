@@ -341,7 +341,7 @@ def test_secwin_gets_no_hotkey_frame_or_dock():   # 살필 곳 2
 
 def test_keys_chord_moves_through_go():
     chord = ui.KEYS_JS.split("function chord(c,key){", 1)[1].split("\n  }\n", 1)[0]
-    assert "G.cancel();go(old);return;" in chord and "claim(a.href)))go(a.href);" in chord and "location.href=" not in chord
+    assert "claim(old)))go(old);" in chord and "claim(a.href)))go(a.href);" in chord and "location.href=" not in chord
 
 
 def test_issues_flow_view_ignores_chrome_query(live):

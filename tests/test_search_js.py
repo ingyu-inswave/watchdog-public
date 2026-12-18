@@ -280,11 +280,11 @@ def test_keys_b21():
         S.keyAct(E('Enter', {ctrlKey: true})), S.keyAct(E('Enter', {metaKey: true})), S.keyAct(E('Enter', {altKey: true})),
         S.keyAct(E('Tab')), S.keyAct(E('Tab', {shiftKey: true})), S.keyAct(E('Escape')),
         S.keyAct(E('π', {altKey: true, code: 'KeyP'})), S.keyAct(E('Enter', {isComposing: true})), S.keyAct(E('a')),
-        S.keyAct(E('p', {code: 'KeyP'}))]));""")
+        S.keyAct(E('p', {code: 'KeyP'})), S.keyAct(E('©', {altKey: true, code: 'KeyG'}))]));""")
     assert got == [{"act": "move", "d": 1}, {"act": "move", "d": -1}, {"act": "last"}, {"act": "first"},
                    {"act": "open"}, {"act": "newtab"}, {"act": "newtab"}, {"act": "newtab"}, {"act": "copy"},
                    {"act": "tab", "d": 1}, {"act": "tab", "d": -1}, {"act": "esc"}, {"act": "preview"},
-                   None, None, None]
+                   None, None, None, {"act": "filters"}]
 
 
 def test_shift_shift_detector():

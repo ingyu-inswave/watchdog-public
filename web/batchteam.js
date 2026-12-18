@@ -43,7 +43,7 @@
   }
   function err(msg){
     return '<p class="bt-herr">'+ic('warning')+'<span>그 앞 이력을 못 받았다 — '+esc(msg||'팀 서버에 닿지 않는다')+'. 위 한 줄은 받아 둔 마지막 결과다</span>'+
-      '<button type="button" class="bt-b" data-hist-retry>'+ic('refresh')+'다시 받기</button></p>';
+      '<button type="button" class="bt-b" data-hist-retry data-keep-label="next">'+ic('refresh')+'다시 받기</button></p>';
   }
   /* 간격 안내(P4) — 0시부터 n분마다 서는 한 시간 안의 분들. 여덟을 넘으면 앞 셋 … 끝(한 시간 n번) */
   function marks(n){

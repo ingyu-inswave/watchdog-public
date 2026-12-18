@@ -9,9 +9,27 @@
   var z=parseFloat(localStorage.getItem(key));
   if(!(z>=zmin&&z<=zmax))z=zdef;
   function wraps(){return document.querySelectorAll(sel)}
+  /* 크기 무리(단추 규칙 2.7절) — 값 단추는 배율 ÷ 기본 배율 × 100 반올림(「100%」)이고, 끝값에서 그쪽 단추는 aria-disabled 다.
+     이름표는 무리의 aria-label(달력 「칸 크기」·간트 「배율」)이고 보이는 글은 없다. 바뀔 때마다(`apply`) 다시 쓴다. */
+  var lab=cfg.getAttribute('aria-label')||'배율',EPS=1e-6;
+  function label(){
+    var pc=Math.round(z/zdef*100)+'%';
+    Array.prototype.forEach.call(cfg.querySelectorAll('[data-zoom]'),function(b){
+      var k=b.dataset.zoom;
+      if(k==='reset'){
+        b.textContent=pc;
+        b.setAttribute('aria-label',lab+' '+pc+', 누르면 기본');
+      }else{
+        var end=k==='in'?z>=zmax-EPS:z<=zmin+EPS;
+        if(end)b.setAttribute('aria-disabled','true');
+        else b.removeAttribute('aria-disabled');
+      }
+    });
+  }
   function apply(){
     document.documentElement.style.setProperty(zvar,z.toFixed(2));
     try{localStorage.setItem(key,z.toFixed(2))}catch(_){}
+    label();
   }
   /* 확대는 **잡은 지점을 붙든 채** 커진다 — 가운데를 기준으로 늘리면 보고
      있던 주가 화면 밖으로 튀어 "어디를 보고 있었는지"를 매번 잃는다.
@@ -85,7 +103,7 @@
      매번 같게 떨어지지 않았다 — 같은 동작이 어떤 때는 시간축을, 어떤 때는 페이지
      전체를 키웠다. **어느 쪽이 될지 모르는 확대는 확대가 아니다.** 그래서 두
      손가락은 브라우저에 돌려주고(`.gwrap`·`.trackwrap` 의 `touch-action` 을 뗀
-     것이 그 반환이다) 폰의 확대 수단은 아래 **＋－⟲ 버튼**으로 못 박았다.
+     것이 그 반환이다) 폰의 확대 수단은 아래 **작게·값·크게 버튼**으로 못 박았다.
      되살릴 거면 핀치가 아니라 다른 인터페이스를 얹어라. **데스크톱 트랙패드의
      핀치는 별개다** — 그건 `ctrlKey` 가 붙은 `wheel` 로 오므로 위 휠 절이 그대로
      받는다(여기서 뺀 것은 터치스크린 경로다). 터치 기기에서 이 위 두 손가락은
@@ -100,7 +118,7 @@
         var k=b.dataset.zoom;
         if(k==='reset'){z=zdef;apply();return}
         var w=wraps()[0];
-        zoom(k==='in'?1.3:1/1.3,w?w.clientWidth/2:0,w);
+        zoom(k==='in'?1.2:1/1.2,w?w.clientWidth/2:0,w);   /* 한 번은 늘 ×1.2 (휠도 같은 걸음) */
       });
     });
 })();

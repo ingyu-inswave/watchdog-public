@@ -184,7 +184,7 @@ def test_fold_state_survives_meta_refresh_via_script():
 def test_disk_without_measurement_says_not_measured_yet():
     out = console.render_disk()
     assert "아직 측정 전" in out and "03:50" in out
-    assert re.search(r"\d+% · [^<]+ 남음", out)          # statvfs 사용률은 측정 없이도 머리 줄에 선다
+    assert re.search(r"사용 \d+% · [^<]+ 남음", out)          # statvfs 사용률은 측정 없이도 머리 줄에 선다
     assert 'href="/retention"' in out
     assert '<table class="kt">' not in out
 
@@ -218,10 +218,10 @@ def test_disk_head_line_and_two_column_table(monkeypatch):
     out = console.render_disk()
     assert 'id="infra-disk"' in out and "디스크 — 어디가 찼나" in out
     head = out[out.index("디스크 — 어디가 찼나"):out.index('<table class="kt">')]
-    assert f"/ 77% · {retention.fmt_bytes(2048)} 남음" in head
+    assert f"/ 사용 77% · {retention.fmt_bytes(2048)} 남음" in head
     assert head.count('class="dk hot"') == 1                     # 문턱(DISK_WARN_PCT)을 넘은 것만 주의 표지
     hot = head[head.index('class="dk hot"'):]
-    assert hot.index("warning") < hot.index(f"/mnt/hp {console.DISK_WARN_PCT + 1}%") < hot.index("</span></span>")
+    assert hot.index("warning") < hot.index(f"/mnt/hp 사용 {console.DISK_WARN_PCT + 1}%") < hot.index("</span></span>")
     rows = re.findall(r"<tr>(.*?)</tr>", out)
     assert len(rows) == 2 and all(r.count("<td") == 2 for r in rows)
     assert out.count("대장") == out.count('<span class="tag">대장 밖</span>') == 1

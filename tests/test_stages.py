@@ -100,3 +100,15 @@ def test_usage_rule_in_browser_table_follows_the_same_parent(menu, parent):
     rules = [r for r in stages.table(menu, ["/issues"])["rules"] if re.search(r[0], "/usage")]
     assert [r[1:3] for r in rules] == [[2, parent]]
     assert not re.search(rules[0][0], "/usage/x")
+
+
+def test_asks_is_a_menu_root_and_its_draft_is_one_below():
+    """팀원 요청(이슈 #20494 판 2 Task 7) — `/asks` 는 이슈 묶음의 메뉴 칸(단계 1), 보내기 전 화면 `/asks/draft/<초안>` 은 그 아래 한 칸이다.
+    브라우저 표도 같은 부모를 낸다."""
+    rows = desk.menu_rows()
+    assert stages.of("/asks", rows).level == 1
+    st = stages.of("/asks/draft/41", rows)
+    assert (st.level, st.parent, st.parent_label, st.kind) == (2, "/asks", "팀원 요청", "menu-child")
+    assert stages.chain("/asks/draft/41", rows) == ("/asks", "/asks/draft/41")
+    table = stages.table(rows, ["/issues"])
+    assert table["roots"]["/asks"] == "menu"                         # 하단 탭 뿌리가 아니라 메뉴 칸이다

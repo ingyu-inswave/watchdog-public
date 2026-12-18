@@ -24,7 +24,7 @@
   var WDB = W.WD_BASE || '';
   var HOME = /*app*/'/secretary', START = /*app*/'/secretary/start', STATE = /*app*/'/secretary/state', ISSUES = /*app*/'/issues';
   var STALE_MS = 60000, LIMIT_MS = 10000, PEND_MS = 30000, FROM = 'wd.sec.from', GIST_MAX = 40, CAP = 3;
-  var PICK = '대화 고르기', BACK = '돌아가기 · ', ISSUE_WORD = '이슈', PREV = '이전 화면', NOW_SEEN = '보는 중';
+  var PICK = '대화 고르기', BACK = '돌아가기 · ', HBACK = '뒤로 — ', ISSUE_WORD = '이슈', PREV = '이전 화면', NOW_SEEN = '보는 중';
   var BUSY = '작업 중', WAIT = '답 기다림', IDLE = '쉬는 중', LAUNCHING = '띄우는 중';
   var EMPTY = '맡길 일을 쓴다.';
   /* 낱말 → 상태 점(web/shell.css `.mk`) — secretary_board.DOT 와 같은 표다. 초록 찬 점은 일하는 중뿐이다 */
@@ -248,7 +248,7 @@
 
   /* ── 칠하기 ── */
   function paint(){
-    var w = W.wdSecWin, open = !!(w && w.isOpen && w.isOpen()), last = tipLast(held);
+    var w = W.wdSecWin, open = !!(w && (w.isSecOpen ? w.isSecOpen() : w.isOpen && w.isOpen())), last = tipLast(held);   /* 새 이슈가 앞이면 조수는 안 눌렸다(#20485 판 2) */
     /* 창이 열린 동안의 누름은 창 닫기다(`decide`) — 조수 화면이어도 「돌아가기」로 칠하지 않는다 */
     var b = held, back = onSec() && !open ? backName() : '', v = say(b), many = !!(b && b.temps && b.temps.length), nm = NAME();
     Array.prototype.forEach.call(D.querySelectorAll(SEC), function(el){
@@ -257,18 +257,22 @@
       if (dot) dot.hidden = !!back || v.k !== 'busy';
       if (cnt) { cnt.hidden = !!back || v.k !== 'see'; cnt.textContent = v.k === 'see' ? (v.n > 99 ? '99+' : String(v.n)) : ''; }
       if (sx) sx.hidden = !!back || !many;
-      lb = label(b, nm, back);
+      /* 조수 대화 머리의 뒤로 단추(`data-sec-tip` 을 든 것, 이슈 #20278) — 돌아가는 동안은 `chevron_left` 에 「뒤로 — <곳>」이고, 창이 열린
+         동안의 누름은 창 닫기라 조수 그림과 이름이다. 고른 꼴(`on`)은 칠하지 않는다 */
+      var hb = el.hasAttribute('data-sec-tip');
+      lb = hb && back ? HBACK + back : label(b, nm, back);
       /* 툴팁(판단 56) — 서버가 그린 「<이름> 창 — 단축키 g 다음 9」가 첫 줄이고 둘째 줄은 마지막 답(판단 54). 돌아가기면 「돌아가기 · <곳> — 단축키 …」 */
-      if (el._secTip == null) el._secTip = el.getAttribute('title') || el.getAttribute('data-tip') || '';
+      if (el._secTip == null) el._secTip = el.getAttribute('data-sec-tip') || el.getAttribute('title') || el.getAttribute('data-tip') || '';
       var key = el._secTip.indexOf(' — ') >= 0 ? el._secTip.slice(el._secTip.indexOf(' — ')) : '';
       var tp = back ? lb + key : el._secTip + (last ? '\n' + last : '');
       el.setAttribute('aria-label', lb);
       if (el.hasAttribute('data-tip')) el.setAttribute('data-tip', tp);
       if (el.hasAttribute('title')) el.setAttribute('title', tp);
-      if (el.classList) { if (back) el.classList.add('on'); else el.classList.remove('on'); }
+      if (el.classList) { if (back && !hb) el.classList.add('on'); else el.classList.remove('on'); }
       /* 창이 열린 동안 눌린 꼴 — 채운 아이콘(첫 `.msr`, 판단 54) */
       el.setAttribute('aria-pressed', open ? 'true' : 'false');
       var ico = el.querySelector('.msr');
+      if (hb && ico) ico.textContent = back ? 'chevron_left' : 'room_service';
       if (ico && ico.classList) { if (open) ico.classList.add('msr--fill'); else ico.classList.remove('msr--fill'); }
     });
   }

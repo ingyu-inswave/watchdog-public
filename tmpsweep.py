@@ -29,6 +29,8 @@
 
 기록은 `config.TMP_SWEEP_LOG_PATH` 에 회차마다 한 줄이다. 지우기 전에 그 파일을 연다 — 기록을 남길 수 없으면 지우지 않는다.
 
+보관 현황 비우기(이슈 #20485)는 `clean_plan`·`clean_apply` 로 같은 기준을 쓴다 — 목록은 재기만, 지우기는 같은 잠금 안에서 항목마다 `check` 를 처음부터 다시 한다.
+
 배치 잡 `tmp-sweep`(매시 :10, 꺼진 채 심는다)이 `run_batch` 를 부른다. 손으로는 `python3 tmpsweep.py`(지울 목록만) · `--apply` · `--last`.
 """
 import argparse
@@ -57,7 +59,7 @@ import wdhome
 
 JOB_KEY = "tmp-sweep"                     # batch.CATALOG 의 잡 키
 JOB_NAME = "임시 폴더 정리"
-ROOT = "/tmp"
+ROOT = os.environ.get("WATCHDOG_TMP_SWEEP_ROOT") or "/tmp"
 PROC = "/proc"
 BUDGET_SEC = 120
 REFRESH_SEC = 15
@@ -445,6 +447,110 @@ def _plan(root, guard, rule, pressed, now, deadline):
         else:
             todo.append((u, seen))
     return sorted(todo, key=lambda t: -t[1].bytes), kept, 0
+
+
+# ── 보관 현황 비우기의 실행기 계약(이슈 #20485) ───────────────────────
+
+def clean_plan(now, horizon=None, budget_sec=300, progress=None, *, root=None, rule=None):
+    """지울 목록만 잰다(디스크에 쓰지 않는다) → 화면 계약 dict. `horizon` 이 있으면 그때까지 기준 나이가 차는 항목도 센다.
+
+    `progress(본 수, 전체 수)` 는 항목마다 부른다. 지울 것은 큰 순으로 자르지 않고 다 담는다."""
+    root = os.path.realpath(root or ROOT)
+    rule = rule or load_rule()
+    pressed = usage(root) > rule.pressure_pct            # OSError 는 잡지 않는다 — 자식의 failed 로 끝난다(아래 Blocked 만 목록 없이 돌려준다)
+    days = min(rule.days, rule.pressure_days) if pressed else rule.days
+    urgent = f" 사용률 {rule.pressure_pct}% 넘음 — 급한 기준이다." if pressed else ""
+    plan = {"criteria": [f"손댄 지 {days}일(시험 자리는 {rule.pytest_hours}시간)이 지난 {root} 바로 아래 항목만 지운다.{urgent} "
+                         "쓰는 중이거나 남의 것이면 오래돼도 남긴다."],
+            "pressed": pressed,
+            "exact": [("tmpsweep.days", rule.days), ("tmpsweep.pytest_hours", rule.pytest_hours),
+                      ("tmpsweep.pressure_pct", rule.pressure_pct), ("tmpsweep.pressure_days", rule.pressure_days),
+                      ("늘 빼는 것", "남의 소유 · 쓰는 중 · 도는 pytest · 보호 이름 · 바깥 워크트리 · 마운트·컨테이너")],
+            "todo": [], "over": {"n": 0, "bytes": 0}, "kept": [], "kept_counts": {},
+            "early": {"n": 0, "bytes": None, "by_horizon": {"n": 0, "bytes": 0}}, "unseen": 0, "blocked": ""}
+    try:
+        deadline = _clock() + budget_sec
+        guard = snapshot(root)
+        us = units(root)
+    except Blocked as e:
+        plan["blocked"] = str(e)
+        return plan
+    kept, todo = collections.Counter(), []
+    for i, u in enumerate(us):
+        max_age = rule.max_age(u, pressed)
+        try:
+            seen = check(u, guard, max_age, now, deadline)
+            if seen.why == "기준 나이 안":
+                plan["early"]["n"] += 1
+                if horizon is not None:
+                    later = check(u, guard, max_age, horizon, deadline)       # 첫 재기는 일찍 멈춰 크기가 덜 찬다 — 이 재기의 크기를 쓴다
+                    if not later.why:
+                        plan["early"]["by_horizon"]["n"] += 1
+                        plan["early"]["by_horizon"]["bytes"] += later.bytes
+        except _OutOfTime:
+            plan["unseen"] = len(us) - i
+            break
+        if seen.why:
+            kept[seen.why] += 1
+        else:
+            todo.append({"key": u.rel, "path": u.path, "label": u.rel, "bytes": seen.bytes,
+                         "age_days": round((now - seen.newest) / 86400, 1), "kind": "시험 자리" if u.pytest else "보통"})
+        if progress:
+            progress(i + 1, len(us))
+    plan["todo"] = sorted(todo, key=lambda t: -t["bytes"])
+    plan["kept_counts"] = dict(kept.most_common())
+    return plan
+
+
+def _unit_key_shape(rel):
+    """`units()` 가 내는 키 꼴인가 — 한 조각, 또는 `pytest-of-*/pytest-<N>` 두 조각. 빈·`.`·`..` 조각과 절대 경로는 아니다."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/"):
+        return False
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
+    return len(parts) == 1 or (len(parts) == 2 and bool(PYTEST_HOME_RE.fullmatch(parts[0]) and PYTEST_DIR_RE.fullmatch(parts[1])))
+
+
+def clean_apply(items, *, on_item, root=None, rule=None, now=None):
+    """목록의 항목(`뿌리 아래 상대 경로`)만 지운다 → `{"blocked", "busy"}`. 항목마다 `on_item(키, 결과, 까닭, 바이트)` —
+    결과는 removed·gone·kept·failed. 같은 잠금 안에서 항목마다 `check` 를 처음부터 다시 하고, `tmp-sweep.jsonl` 에는 쓰지 않는다."""
+    root = os.path.realpath(root or ROOT)
+    _refuse_live_root(root)
+    rule = rule or load_rule()
+    with _locked() as got:
+        if not got:
+            return {"blocked": "", "busy": True}
+        try:
+            pressed = usage(root) > rule.pressure_pct
+            guard = snapshot(root)
+        except Blocked as e:
+            return {"blocked": str(e), "busy": False}
+        listed = {u.rel: u for u in units(root)}       # 지울 수 있는 키는 units() 가 내는 꼴뿐이다 — 링크 너머·바깥·묶음 폴더는 못 든다
+        for rel in items:
+            if not _unit_key_shape(rel):
+                on_item(rel, "kept", "목록 밖 경로", 0)
+                continue
+            path = os.path.join(root, rel)
+            if not os.path.lexists(path):
+                on_item(rel, "gone", "", 0)
+                continue
+            u = listed.get(rel)
+            if u is None:
+                on_item(rel, "kept", "목록 밖 경로", 0)
+                continue
+            try:
+                if _clock() - guard.at >= REFRESH_SEC:
+                    guard = snapshot(root)
+                seen = check(u, guard, rule.max_age(u, pressed), time.time() if now is None else now)
+            except Blocked as e:
+                return {"blocked": str(e), "busy": False}
+            if seen.why:
+                on_item(rel, "kept", seen.why, seen.bytes)
+                continue
+            why = _delete(u.path)
+            on_item(rel, "failed" if why else "removed", why, seen.bytes)
+    return {"blocked": "", "busy": False}
 
 
 def sweep(root, rule, *, apply=False, now=None, budget=BUDGET_SEC):

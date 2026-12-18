@@ -162,11 +162,11 @@ def parse_bundle_ids(body):
 
 def delegable(issue, *, blockers=(), parent_open=False):
     """이 이슈가 맡길 거리 모집단에 들 수 있나 — `population` 과 카드(`nextcard`)의 「맡기기」가 같이 쓴다(이슈 #20421). 열림 · 요청 아님 ·
-    `wait:` 꼬리표 없음 · 묶음 이슈 아님 · 상위가 없거나 끝났음(`parent_open` 거짓) · 안 닫힌 선행 없음(`blockers` 빔).
-    보관·`busy`(옛 「지금」 갈래)는 목록·세션 상태를 아는 쪽의 몫이라 여기 없다."""
+    `wait:` 꼬리표 없음 · 묶음 이슈 아님 · 자동 수리 이슈 아님(`auto:repair`, 이슈 #20277 — 기계가 연 수리 일이라 그 잡 줄이 보인다) ·
+    상위가 없거나 끝났음(`parent_open` 거짓) · 안 닫힌 선행 없음(`blockers` 빔). 보관·`busy`(옛 「지금」 갈래)는 목록·세션 상태를 아는 쪽의 몫이라 여기 없다."""
     tags = tags_of(issue)
     return (issue.get("state") == "open" and not issue.get("is_req") and BUNDLE_TAG not in tags
-            and not any(t.startswith("wait:") for t in tags) and not parent_open and not blockers)
+            and tracker.REPAIR_TAG not in tags and not any(t.startswith("wait:") for t in tags) and not parent_open and not blockers)
 
 
 def population(conn, *, busy=frozenset(), archived=False):

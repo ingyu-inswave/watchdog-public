@@ -71,6 +71,19 @@ def test_partition_buckets_and_stall_order():
     assert got["stall"][1]["stall_min"] == 12 * 1440 and got["stall"][1]["stall_src"] == "round"
 
 
+def test_partition_leaves_job_rows_out():
+    """배치 세션과 자동 수리 이슈(`job`, 이슈 #20277)는 상태 표시줄 재료에 안 든다 — 그 잡 줄이 보인다."""
+    issues = [_issue(1, "doing"), _issue(2, "doing", tags=tracker.REPAIR_TAG), _issue(3, "doing", tags=tracker.REPAIR_TAG)]
+    sess = [_sess(1, "work", "working", bg="11110000"), _sess(2, "work", "working", bg="22220000"),
+            _done_round(3, bg="33330000", job_at=_ago_iso(hours=5)),
+            dict(_sess(None, "work", "working", bg="aaaa0000"), name="batch-edge-push"),
+            dict(_sess(None, "wait", "ask", bg="bbbb0000", wait_min=3), name="batch-edge-push"),
+            _sess(None, "work", "working", bg="cccc0000")]
+    got = now_model.partition(_rows(issues, sess), now=NOW, last_sess={}, updated={})
+    assert [r["iid"] for r in got["run"]] == [1] and got["stall"] == [] and got["ask"] == []
+    assert [r["bg8"] for r in got["free"]] == ["cccc0000"]               # 손으로 띄운 이슈 없는 세션은 그대로
+
+
 def test_partition_stall_time_falls_back_to_session_then_issue():
     rows = _rows([_issue(5, "doing"), _issue(6, "doing")], [])
     got = now_model.partition(rows, now=NOW, last_sess={5: _ago_iso(days=3)}, updated={6: _ago_iso(days=1)})

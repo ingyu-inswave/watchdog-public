@@ -145,6 +145,21 @@ def _content_model(row):
     return str(m.get("model") or "") if isinstance(m, dict) else ""
 
 
+def _ctx_of(row):
+    """그 assistant 행의 컨텍스트 사용량 — input + cache_creation + cache_read. 셈은 `claude-plugin/lib/ctx.py` `occupancy` 와
+    같다(서버 도구 요청은 top-level 이 반복을 합산하니 마지막 `type: message` 반복을 쓴다). usage 가 없거나 `<synthetic>`
+    이거나 0 이면 None. 같은 메시지의 블록마다 usage 가 되풀이되니 어느 블록 행이든 같은 값이다(실측)."""
+    m = row.get("message")
+    u = m.get("usage") if isinstance(m, dict) else None
+    if not isinstance(u, dict) or _content_model(row) == SYNTHETIC:
+        return None
+    its = [i for i in (u.get("iterations") or []) if isinstance(i, dict) and i.get("type") == "message"]
+    src = its[-1] if its else u
+    n = sum(v for v in (src.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            if isinstance(v, (int, float)) and not isinstance(v, bool))
+    return int(n) if n > 0 else None
+
+
 def _texts(row):
     c = _content(row)
     if isinstance(c, str):
@@ -469,6 +484,7 @@ def turns(rows):
     한 가지만 `mine` 으로 읽는다(그 밖의 큐 행은 항목도 턴도 만들지 않는다)."""
     out, seen, by_id, dead = [], set(), {}, set()
     cur, cur_prompt = None, ""             # 지금 턴과 그 턴을 연 행의 `promptId`(꼬리 턴·값 없는 행은 "")
+    last_ctx = None                        # 앞 세션 글의 컨텍스트 사용량(5-4 — 글 시각 옆 「+12K」의 기준)
 
     def open_turn(key, start, origin, prompt=""):
         nonlocal cur, cur_prompt
@@ -573,11 +589,18 @@ def turns(rows):
             if cur is not None and cur["proc_end"] and cur["end"] is None and _content_model(r) == SYNTHETIC:
                 continue                       # 끊긴 턴 뒤 이어 띄운 세션의 가짜 답 「No response requested.」
             c = _content(r)
+            ctx = _ctx_of(r)
             for b in (c if isinstance(c, list) else []):
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].strip():
-                    live(ts)["entries"].append({"t": "say", "text": b["text"].strip(), "ts": ts, "uuid": uid})
+                    e = {"t": "say", "text": b["text"].strip(), "ts": ts, "uuid": uid}
+                    if ctx is not None:
+                        e["ctx"] = ctx
+                        if last_ctx is not None and ctx != last_ctx:      # 한 메시지의 둘째 글은 같은 값이다 — 「+0」 을 적지 않는다
+                            e["ctx_d"] = ctx - last_ctx
+                        last_ctx = ctx
+                    live(ts)["entries"].append(e)
                 elif b.get("type") == "tool_use":
                     e = {"t": "tool", "id": b.get("id"), "name": str(b.get("name") or ""),
                          "input": b.get("input") or {}, "ts": ts, "end_ts": "", "error": False, "result": "", "imgs": 0}

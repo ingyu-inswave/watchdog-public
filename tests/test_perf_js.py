@@ -186,10 +186,10 @@ def test_icons_are_literal_calls():
     import icon_scan
     js = str(ui.PERF_JS)
     names = set(icon_scan.RE_CALL.findall(js))
-    assert names == {"check_circle", "warning", "info", "pause", "play_arrow", "expand_more", "arrow_downward", "progress_activity"}
+    assert names == {"check_circle", "warning", "info", "pause", "expand_more", "arrow_downward", "progress_activity", "arrow_right_alt"}
     have = set(open(os.path.join(os.path.dirname(__file__), "..", "assets", "msr-icons.txt"), encoding="utf-8").read().split())
     assert names <= have
-    assert not re.search(r"\bicon\(\s*[a-zA-Z_]", js.replace("function icon(n)", ""))      # 변수·삼항 안 이름 없음
+    assert not re.search(r"\bicon\(\s*[a-zA-Z_]", js.replace("function icon(n, fill)", ""))      # 변수·삼항 안 이름 없음
 
 
 def test_check_tab_is_found_by_its_address_not_by_order():

@@ -220,7 +220,7 @@ body:has(#sessionchat.talk) .fab,body:has(#sessionchat.talk) .fabtog,body:has(#s
 body:has(#sessionchat.talk) .markpill,body:has(#sessionchat.talk) .edgeband{display:none}
 html:has(#sessionchat.talk),body:has(#sessionchat.talk){height:100%;overflow:hidden;overscroll-behavior:none}
 body:has(#sessionchat.talk){padding:0}
-@media (min-width:1180px){body:has(#sessionchat.talk){padding:0 0 0 var(--rail)}}
+@media (min-width:1180px){body:has(#sessionchat.talk):not(.nochrome){padding:0 0 0 var(--rail)}}   /* 따로 연 창(`nochrome`)엔 레일이 없다 — 그 폭을 비우지 않는다(#20485 5-5) */
 #sessionchat.talk{display:flex;flex-direction:column;height:100vh;height:100dvh;margin:0;border:0;border-radius:0;min-width:0}
 
 /* 머리 줄(판단 2) — 번호 · 제목(말줄임, 전문은 title) · 면 전환 · 도구 보기 손잡이. 한 줄이다 */
@@ -580,7 +580,7 @@ body:has(#sessionchat.talk){padding:0}
 .tk-ml .ml-state{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:16px;color:var(--muted);font-size:var(--fs-body);line-height:1.5}
 .tk-ml .ml-state.err{color:var(--danger)}
 .tk-ml .ml-state .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
-.tk-ml .ml-b{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:var(--tap);margin:0;padding:0 12px;
+.tk-ml .ml-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-height:var(--tap);margin:0;padding:0 12px;
   border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:var(--fs-body);cursor:pointer}
 .tk-ml .ml-b:hover{background:var(--surface-2)}
 /* 넓은 창 판 — 머리 줄 아래 오른쪽(`--hdh` 는 JS 가 잰 머리 줄 높이). 폭이 좁은 마우스 창은 거의 가로 가득 */
@@ -608,9 +608,7 @@ body:has(#sessionchat.talk){padding:0}
   color:var(--text);font-size:var(--fs-meta);line-height:1.5}
 .tk-fd .fd-note .msr{flex:none;font-size:calc(16px * var(--uz, 1));color:var(--warn);vertical-align:0}
 .tk-fd .fd-hint{padding:12px 16px;color:var(--muted);font-size:var(--fs-body);line-height:1.5}
-.tk-fd .fd-hint kbd{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;box-sizing:border-box;
-  border:1px solid var(--control-border);border-radius:4px;background:var(--surface-2);font-family:inherit;font-size:var(--fs-meta);
-  font-weight:var(--w-strong);line-height:1;color:var(--text)}
+.tk-fd .fd-hint kbd{color:var(--text)}   /* 꼴은 셸 kbd 기본값 그대로(글쇠 상자, #20278 규칙 2-5) — 글자색만 안내 글보다 진하게 */
 .tk-fd .ml-gh .nl{margin-left:4px}
 .tk-fd .ml-body{border-top:1px solid var(--border)}
 .tk-fd .ml-row{touch-action:pan-y;user-select:none;-webkit-user-select:none}
@@ -919,7 +917,7 @@ body:has(#sessionchat.talk){--colcap:none}
    내 글 꼴을 바꾼다. 고르기는 `web/talkzoom.js`, 칠한 칸 토큰 색은 `talkview._theme_hl_css` 가 테마마다 pygments 스타일(`talkview.THEME_HL`)로 덮는다. */
 #sessionchat.talk{--talk-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR","Noto Sans",
   "Noto Sans CJK KR","Malgun Gothic",sans-serif;font-family:var(--talk-sans)}
-#sessionchat.talk code,#sessionchat.talk kbd,#sessionchat.talk samp,#sessionchat.talk pre{font-family:var(--mono)}
+#sessionchat.talk code,#sessionchat.talk samp,#sessionchat.talk pre,#sessionchat.talk .sc-body kbd{font-family:var(--mono)}   /* kbd 는 흐름 글 속 것만 — 머리·메뉴·작성 줄의 글쇠는 셸 기본값(글꼴 상속, #20278 규칙 2-5) */
 
 /* 터미널 테마 — 글자는 전부 고정폭 하나(셸 `.sc` 의 `--mono` 도 같은 글꼴로). 컨트롤 테두리(`--control-border: var(--muted)`)는 셸 팔레트가 든다 */
 :root[data-theme^=term] #sessionchat.talk{--mono:var(--term-mono);font-family:var(--term-mono);background:var(--bg);color:var(--text)}
@@ -1446,15 +1444,19 @@ body:has(#sessionchat.talk){--colcap:none}
 
 /* ── 조수 대화(이슈 #20111 판 3) — 값은 시안 `src/mock.css` 204~283. 다른 이슈 대화에서 달라지는 것은 서랍 맨 아래 「조수」 줄·＋ 의
    볼 것 수·데스크톱 머리 단추뿐이다. 전환이 없다(움직임 줄이기와 같다) ── */
-/* 데스크톱 머리 오른쪽 묶음 맨 앞의 조수 단추(결정 2) — 1180 밑은 38px 사각 그림, 이상은 이름과 단축키. 폰 꼴은 서랍 줄이 대신한다 */
+/* 데스크톱 머리 오른쪽 묶음 맨 앞의 조수 단추(결정 2) — 모든 마우스 폭에서 그림과 「조수」다(이슈 #20278). 그림은 글자색이고 강조색과
+   고른 바탕은 조수 창이 열린 동안(`aria-pressed`)만이다. 조수 대화에서는 제목 앞 뒤로 단추(`.tk-secbk`, 그림만)가 선다. 폰 꼴은 서랍 줄이
+   대신한다 */
 #sessionchat.talk .tk-sec{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;
   min-width:var(--tap);min-height:var(--tap);margin:0;padding:0 8px;border:1px solid var(--control-border);border-radius:8px;
   color:var(--text);text-decoration:none;white-space:nowrap}
-#sessionchat.talk .tk-sec .bi{display:inline-flex;align-items:center;color:var(--accent)}
+#sessionchat.talk .tk-sec .bi{display:inline-flex;align-items:center}
+#sessionchat.talk .tk-sec[aria-pressed=true] .bi{color:var(--accent)}
 #sessionchat.talk .tk-sec .msr{font-size:calc(18px * var(--uz, 1));vertical-align:0}
-#sessionchat.talk .tk-sec .tslbl,#sessionchat.talk .tk-sec kbd{display:none}
+#sessionchat.talk .tk-sec .tslbl{max-width:160px;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+#sessionchat.talk .tk-secbk{padding:0 6px}
 #sessionchat.talk .tk-sec [hidden]{display:none}
-#sessionchat.talk .tk-sec.on{background:var(--sel-bg);border-color:var(--accent)}
+#sessionchat.talk .tk-sec[aria-pressed=true]{background:var(--sel-bg);border-color:var(--accent)}
 #sessionchat.talk .tk-sec .dot{position:absolute;right:-4px;top:-4px;width:12px;height:12px;border-radius:50%;border:2px solid var(--surface);
   background:var(--ok)}
 #sessionchat.talk .tk-sec .cnt{position:absolute;right:-4px;top:-4px;min-width:20px;height:20px;box-sizing:border-box;padding:0 4px;
@@ -1462,13 +1464,19 @@ body:has(#sessionchat.talk){--colcap:none}
   font-weight:600;line-height:calc(16px * var(--uz, 1));text-align:center}
 #sessionchat.talk .tk-secpick{flex:none;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 #sessionchat.talk .tk-secpick[hidden]{display:none}
-@media (min-width:1180px){
-  #sessionchat.talk .tk-sec .tslbl{display:inline;max-width:160px;overflow:hidden;text-overflow:ellipsis;font-weight:600}
-  #sessionchat.talk .tk-sec kbd{display:inline-block;color:var(--muted);font-weight:400}
-}
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){
   #sessionchat.talk>.hd>.tk-sec,#sessionchat.talk>.hd>.tk-secpick{display:none}
 }
+/* 머리 줄 접기(이슈 #20278, 단추 규칙 2.5절) — 제목 칸이 240px 밑이면 `web/talkmenu.js` 가 머리 줄에 `tkf1`~`tkf4` 를 차례로 쌓는다.
+   ① 새 창으로 ② 대화 목록(둘은 ⋮ 메뉴 「옮겨 가기·보기」 끝 줄로) ③ 도구 보기 세 칸 → 한 단추 ④ 글자 크기(와 보기 설정) → 「100%」 뜬
+   칸. ③④ 는 위 1023px 밑 좁은 꼴과 같은 모습이다. 폰 꼴에는 이 class 가 붙지 않는다 */
+#sessionchat.talk>.hd.tkf1>.tk-win,#sessionchat.talk>.hd.tkf2>.tk-tl,#sessionchat.talk>.hd.tkf3>.tk-views,
+#sessionchat.talk>.hd.tkf4>.tk-th{display:none}
+#sessionchat.talk>.hd.tkf3>.tk-view1,#sessionchat.talk>.hd.tkf4>.tk-fz1{display:inline-flex}
+#sessionchat.talk>.hd.tkf4>.tk-fz{display:none;position:absolute;top:48px;right:8px;z-index:10;background:var(--surface);
+  border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow);padding:8px}
+#sessionchat.talk.fzpop>.hd.tkf4>.tk-fz{display:inline-flex}
+#sessionchat.talk.fzpop>.hd.tkf4>.tk-thm{display:flex;top:calc(48px + var(--tap) + 22px)}
 /* 보내는 때 메뉴의 조수 꼴(결정 26·27) — 머리 글과 닫기, 「다른 방법」, 바닥 두 줄은 큰 글 */
 #sessionchat.talk .sc-form .tk-lp.tk-lpsec{width:min(320px,100%)}
 #sessionchat.talk .tk-lph{display:flex;align-items:center;justify-content:space-between;padding-left:12px;color:var(--muted);font-size:var(--fs-meta)}

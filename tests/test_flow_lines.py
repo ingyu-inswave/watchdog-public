@@ -107,6 +107,24 @@ def test_merge_lines_follow_the_request():
     assert "merge" not in _keys(by[4])
 
 
+def test_queue_repair_row_links_to_its_queue_row_in_panel_and_sheet():
+    """머지가 실패했고 그 요청의 수리 세션이 일하는 이슈 행(이슈 #20277)은 판과 폰 시트에 `/merge#mq<큐 번호>` 로 가는 줄이 서고, 꼬리 까닭은
+    「머지 큐 수리 중」이다. 게이트 로그·재시도 줄은 그대로다. 수리 세션이 없는 실패 행에는 줄이 없다."""
+    rep = dict(_sess(2, "work", "working", bg="bbbbbbbb"), origin="repair", label="merge-8-feat-x")
+    rows = _rows([_issue(2), _issue(3)], sess=[rep, _sess(3, "work", "working", bg="cccccccc")],
+                 merges=[_req(8, 2, "failed"), _req(9, 3, "failed")])
+    by = {r["iid"]: r for r in rows}
+    for phone in (False, True):
+        line = _line(by[2], "mqrepair", phone=phone)
+        assert _names(line) == ["머지 큐 수리 보기"] and 'href="/merge#mq8"' in line
+        assert "mqrepair" not in _keys(by[3], phone=phone)
+        assert _names(_line(by[2], "merge", phone=phone)) == ["머지 재시도", "게이트 로그"]
+    assert fv.tail_text(by[2]) == "머지 큐 수리 중" and fv.tail_text(by[3]).startswith("머지 실패")
+    sheet = fv.row_html(by[2], token="T", now=NOW)
+    assert 'data-pl="mqrepair"' in sheet and 'href="/merge#mq8"' in sheet            # 폰 시트(행의 숨은 덩이)에도 선다
+    assert fv.LINE_GROUP["mqrepair"] == fv.LINE_GROUP["merge"]
+
+
 def test_permission_row_offers_the_approval_screen():
     r = _run_row()
     r = dict(r, action=dict(r["action"], kind="perm", href="/perm/k1"))

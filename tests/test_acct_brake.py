@@ -259,7 +259,8 @@ def test_blocked_again_on_resume_keeps_its_place(conn, fired, monkeypatch):
     a, b = _park(conn), _park(conn)
     first = [w[2] for w in batch.acct_waiters(conn)]
     _room(40)
-    answers = iter([None, "계정 여유가 없다(a1 주간 95%, 기준 90%)", None])   # 재개 문의 · a 발사 · b 발사
+    # 재개 문의는 `launchgate.room_state` 가 스냅숏(40%)으로 답한다(이슈 #20485 3-2) — 대역은 발사 둘의 답이다: a 발사 · b 발사
+    answers = iter(["계정 여유가 없다(a1 주간 95%, 기준 90%)", None])
     monkeypatch.setattr(launchgate, "acct_block", lambda *x, **k: next(answers))
     assert batch.resume_on_acct()[0] == 1 and fired == [b]
     assert tracker.WAIT_ACCT_TAG in tracker.get(conn, a)["tags"].split(",")

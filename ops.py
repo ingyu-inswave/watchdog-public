@@ -13,6 +13,7 @@ ssh 경계 주의(C1, 2026-08-05 whole-branch review): ssh는 호스트 뒤 나�
 감싼다. 리다이렉션 절(_redirect_to_log)의 `>>`·`2>&1`·`<`는 반대로 **원격 셸이 연산자로
 해석해야 하므로 quote하지 않는다** — quote하면 리다이렉션이 아니라 파일명 글자 그대로가
 인자로 들어간다."""
+import functools
 import os
 import re
 import shlex
@@ -99,12 +100,30 @@ def _update_precheck():
     return updaterun.precheck()
 
 
+def _retention_clean(fn_name):
+    """`retention_clean.<fn_name>` 을 늦게 싣는 감싼 함수 — ops 를 싣는 프로세스(감시기·CLI)가 보관 대장을 끌어오지 않게."""
+    def fn(*args, **kwargs):
+        import retention_clean
+        return getattr(retention_clean, fn_name)(*args, **kwargs)
+    fn.__name__ = f"retention_clean_{fn_name}"
+    return fn
+
+
 def _core():
     """핵심 동작 — relay 셋(세션 쪽이라 핵심에 남는다: `/infra` relay 요약·`POST /pending`)과 `update-now`(hard, 이슈 #20311 —
-    `/update` 의 확인 창이 곧 확인 폼이다. 실행 전 검사로 배포 중·도는 업데이트·고정된 설치를 409 로 돌려보내고, 띄우면 303 으로 `/update`)."""
+    `/update` 의 확인 창이 곧 확인 폼이다. 실행 전 검사로 배포 중·도는 업데이트·고정된 설치를 409 로 돌려보내고, 띄우면 303 으로 `/update`),
+    보관 현황 비우기 둘(이슈 #20485 — 재기 `retention-plan` 은 soft 로 지우지 않고, 지우기 `retention-clean` 은 hard. 둘 다
+    결과 주소(목록·기록)로 303)."""
+    rc_ = _retention_clean
     return {
         "update-now": {"tier": "hard", "call": _update_now, "precheck": _update_precheck,
                        "back": "/update", "go": "/update"},
+        "retention-plan": {"tier": "soft", "params": {"key": rc_("valid_key")}, "call": rc_("op_plan"),
+                           "precheck": rc_("precheck_plan"), "back": "/retention", "go": rc_("go")},
+        "retention-clean": {"tier": "hard",
+                            "params": {"key": rc_("valid_key"), "list": rc_("valid_list"), "skip": rc_("parse_skip")},
+                            "call": rc_("op_apply"), "precheck": rc_("precheck_apply"), "back": "/retention",
+                            "go": rc_("go")},
         "relay-start": {"tier": "soft", "argv_fn": _relay_start_argv,
                         "params": {"track": "track"}},
         "relay-stop": {"tier": "soft", "argv_fn": _relay_stop_argv,
@@ -122,7 +141,8 @@ def check(catalog):
     """넣지 않고 검사만. spec 키: tier(soft|hard), 실행 하나(argv 목록 | argv_fn+params | call 함수),
     선택 back(확인 화면의 돌아갈 경로), after(콘솔이 성공·실패와 무관하게 실행 뒤 부르는 함수),
     precheck(실행 전 검사 `() -> str` — 빈 글이면 돌리고, 까닭 한 문장이면 콘솔이 돌리지 않고 409),
-    go(성공하면 콘솔이 「실행됨」 화면 대신 303 으로 보낼 콘솔 안 경로)."""
+    go(성공하면 콘솔이 「실행됨」 화면 대신 303 으로 보낼 콘솔 안 경로 — 글자, 또는 실행 출력을 받아 경로를 돌려주는 함수 `go(out) -> str`).
+    call 과 params 가 함께 있으면 검증한 값을 키워드로 call·precheck 에 묶어 준다(`functools.partial`)."""
     core = _core()
     for name, spec in catalog.items():
         if not (isinstance(name, str) and NAME_RE.fullmatch(name)):
@@ -140,9 +160,10 @@ def check(catalog):
         for pname, ptype in spec.get("params", {}).items():
             if not (ptype in PARAM_TYPES or callable(ptype)):
                 raise ValueError(f"{name}: 모르는 파라미터 꼴 {pname}={ptype!r}")
-        if "go" in spec and not (isinstance(spec["go"], str) and spec["go"].startswith("/")
-                                 and not spec["go"].startswith(("//", "/\\"))):
-            raise ValueError(f"{name}: go 는 콘솔 안 경로(/…)다")
+        if "go" in spec and not callable(spec["go"]) and not (
+                isinstance(spec["go"], str) and spec["go"].startswith("/")
+                and not spec["go"].startswith(("//", "/\\"))):
+            raise ValueError(f"{name}: go 는 콘솔 안 경로(/…)이거나 `go(out) -> 경로` 함수다")
 
 
 def add(catalog):
@@ -207,7 +228,13 @@ def get(name, params):
         elif "argv" in spec:
             out["argv"] = list(spec["argv"])
         else:
-            out["call"] = spec["call"]
+            if spec.get("params"):
+                kwargs = {p: _param(p, t, params.get(p, "")) for p, t in spec["params"].items()}
+                out["call"] = functools.partial(spec["call"], **kwargs)
+                if spec.get("precheck"):
+                    out["precheck"] = functools.partial(spec["precheck"], **kwargs)
+            else:
+                out["call"] = spec["call"]
     except KeyError as e:
         raise RuntimeError(f"{name}: 동작 함수 안에서 KeyError {e}") from e
     return out

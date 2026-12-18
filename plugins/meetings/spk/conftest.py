@@ -1,6 +1,6 @@
 """spk 테스트 격리 — 상태 파일이 실 홈(`~/.watchdog/`)으로 새지 않게 한다.
 
-2026-08-20 실측 사고: `phone_listing` 테스트가 `LOG`·`DIR_STATE_FILE` 을 안
+2026-08-20 실측 사고: `phone_listing`(지금의 `folder_listing`) 테스트가 `LOG`·`DIR_STATE_FILE` 을 안
 가리고 돌아서 **운영 로그에 가짜 진단 줄을 남겼다**(`ssh 실패(rc=255)` 등 —
 픽스처가 만든 값이 진짜 폰 실패처럼 보였다). 로그는 append-only 라 되돌릴 수
 없고, 무인 파이프라인의 유일한 진단 근거를 오염시킨다.
@@ -32,7 +32,7 @@ def _isolate_state_files(tmp_path, monkeypatch):
     # 실 토큰을 읽어 들고, 업로드 경로를 덜 가린 테스트가 진짜 관제소로 POST
     # 할 수 있다. 더미를 깔아 두면 그런 테스트는 인증 실패로 드러난다.
     (tmp_path / "token_file").write_text("test-token", encoding="utf-8")
-    # 스위트는 사이트 설정 없이 돌아 폰 주소가 비고, 빈 주소는 폰을 안 부른다(이슈 #1051).
-    # 가짜 실행기로 폰 경로를 재는 테스트를 위해 문서용 주소를 세운다.
-    monkeypatch.setattr(audio_ingest.identify, "PHONE_SSH", "192.0.2.2")
+    # 받는 폴더(`~/phone-rec/...`)는 **읽기만이 아니라 지우고 이름을 바꾸는** 자리다 — 시험이 깜빡하면
+    # 보존 정리·✅ 표시가 운영 녹음을 건드린다. 빈 목록으로 먼저 덮어 폴더가 필요한 시험만 자기 tmp 로 돌린다.
+    monkeypatch.setattr(audio_ingest.identify, "REC_FOLDERS", [])
     yield

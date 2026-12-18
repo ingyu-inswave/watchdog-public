@@ -74,6 +74,8 @@
 .pf .pf-ibtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;border:0;
   background:transparent;color:var(--muted);cursor:pointer;padding:0;font:inherit}
 .pf .pf-ibtn:hover,.pf .pf-btn:hover{background:var(--surface-2)}
+/* 아이콘만 켬끔 단추(멈춤, 단추 규칙 1-3·3-4) — 켜지면 고른 바탕과 강조색 FILL 아이콘 */
+.pf .pf-ibtn[aria-pressed=true]{background:var(--sel-bg);color:var(--accent)}
 .pf :is(.pf-btn,.pf-ibtn,.seg button,a,tr.prow):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pf .seg{display:inline-flex;border-radius:8px;height:max(32px, calc(24px * var(--uz, 1)))}
 .pf .seg button{border:1px solid var(--control-border);background:var(--surface);color:var(--text);font:inherit;font-size:calc(14px * var(--uz, 1));padding:0 12px;

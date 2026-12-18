@@ -47,7 +47,7 @@ def test_retired_letter_h_goes_to_issues():
     html = ui.page("t", "<p>b</p>")
     tag = re.search(r'<script src="[^"]*keys[^"]*"[^>]*>', html).group(0)
     m = re.search(r'data-hk-old="([^"]+)"', tag)
-    assert m and json.loads(m.group(1).replace("&quot;", '"')) == {"h": "/issues"}
+    assert m and json.loads(m.group(1).replace("&quot;", '"')) == {"h": "/issues", "9": "/secretary"}
     assert "hkOld()[c]" in ui.KEYS_JS and "data-hk-old" in ui.KEYS_JS
 
 

@@ -985,7 +985,7 @@ def log_html(v, q=""):
             f'<div class="up-judge" data-up-judge role="status" hidden></div>'
             f'<div class="up-log" data-up-log data-noopen="{ui.esc(closed)}">{head}{body}'
             f'<div class="up-miss" data-up-miss {miss_attrs} hidden><p data-up-misst></p>'
-            f'<button type="button" class="up-btn" data-up-clear>{ui.icon("filter_list_off")}거르기 지우기</button></div></div>'
+            f'<button type="button" class="up-btn" data-up-clear data-keep-label="next">{ui.icon("filter_list_off")}거르기 지우기</button></div></div>'
             f'<script type="application/json" data-up-verdict>{data}</script>')
 
 

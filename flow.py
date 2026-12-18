@@ -19,6 +19,7 @@
 import datetime as dt
 import re
 
+import askcopy
 import chain_state
 import config
 import defaults
@@ -631,11 +632,14 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
     tmin = _mins(tcell["at"], now) if tcell and tcell["at"] and tk not in TURN_RESV else None
     gated = tk in TURN_ME and not run                    # 머지가 돌거나 차례인 동안의 끊김은 문제가 아니다(5절 「회차가 끊김」)
     fail_req = open_fails[-1] if open_fails else None
+    repair_rid = _repair_rid(srow, open_fails)
     wait_round = bucket == "wait" and (round_said or rest.startswith("회차 끝"))
     # 조수·임시 조수(이슈 #20243 판 3 작업 12) — 이슈 목록은 이 행을 빼고 거르기 끝 층에만 세운다(`flow_view.tab_of`). 조수 행의 열쇠
     # (`repo:<키>`, 없으면 "")는 그 층 행 누름이 조수 창을 그 저장소로 여는 데 쓴다 — 임시 조수는 None(그 대화로 간다)
     sec_main = secretary_ledger.TAG in itags
-    lx = {"field": issuestage.FIELD_TAG in itags, "closed": closed,
+    # 자동 수리 이슈(이슈 #20277) — 기계가 빨강을 보고 연 수리 일이라 이슈 목록 차례에 안 서고 거르기 끝 층에만 선다(`tab_key` 의 `"job"`).
+    # 세션이 연 이슈(`auto`, 이슈 #20259)와 다른 축이다
+    lx = {"field": issuestage.FIELD_TAG in itags, "closed": closed, "job": "repair" if tracker.REPAIR_TAG in itags else "",
           "sec": sec_main or secretary_ledger.TEMP_TAG in itags,
           "sec_key": (repos.tag_repo(issue.get("tags")) or "") if sec_main else None,
           "pending": pending, "pending_text": SESS_PENDING_TEXT,
@@ -645,10 +649,12 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
           "lim": (lim or {}).get("owner") or "", "work_text": _work_text(srow) if srow else "",
           "wait_min": (srow or {}).get("wait_min"), "asked": asked, "ask_age": _age(end_min),
           "answer": answer, "dc": dc, "lstate": lstate, "approved_rid": rid if lstate == "approved" else None,
-          "fail_word": _fail_word(fail_req), "recv": recv,
+          "fail_word": _fail_word(fail_req), "repair_rid": repair_rid, "recv": recv,
           "tk": tk if (gated or tk in TURN_RESV or tk == "wait") else "",
           "bcode": (turn.get("broken") or {}).get("code") or "" if tk == "broken" and gated else "",
           "turn_word": turn.get("word") or "", "turn_short": turn.get("short") or "", "turn_min": tmin,
+          "waits_on": turn.get("waits_on") or "",
+          "quiet_resv": _quiet_resv(turn, now) if group == "work" and kind == "quiet" else "",
           "round_text": (_join(ended or "회차 끝", _ago(_end_at(srow), now)) if layer == "round"
                          else status if round_said else rest if wait_round else ""),
           "round_old": wait_round, "blockers": blockers if bucket == "wait" else [],
@@ -699,7 +705,7 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
             "req": ({k: latest.get(k) for k in ("id", "state", "repo", "branch", "created", "updated")} if latest else None),
             # 브랜치 바로가기(이슈 #1119, spec 1113 §4.7)의 재료 — `links.BranchOf` 또는 None. 묶음은 `build` 가 단다
             "branch": links.of_request(all_reqs[-1]) if all_reqs else branch,
-            "fail_rid": open_fails[-1]["id"] if open_fails else None, "decisions": dc,
+            "fail_rid": open_fails[-1]["id"] if open_fails else None, "repair_rid": repair_rid, "decisions": dc,
             "step": step, "status": status, "hot": bucket == "me", "action": action,
             "session": _sess(srow), "kind": kind,
             # 한도 판정(이슈 #20290) — 「계정 한도」 구획 행과 사람 몫 내 차례 행에만. 구획 머리·동작 판 값 표가 읽는다
@@ -724,7 +730,8 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
             "manual": manual,                      # 사람이 띄울 판 — 「멈춤」이라고 하지 않는다(옛 「지금」 화면도)
             # 물음으로 세운 회차는 세운 뒤 지난 시간이 기다린 시간이다 — 내 차례 안에서 오래 기다린 순에 선다
             "wait_min": end_min if asked else (srow or {}).get("wait_min"), "cost": (srow or {}).get("cost") or "",
-            "run": (srow or {}).get("run") or "",
+            "run": (srow or {}).get("run") or "", "rounds": (srow or {}).get("rounds") or 1,
+            "cost_tip": (srow or {}).get("cost_tip") or "",
             # 옛 「지금」 갈래(이슈 #1214) — 카드 가르기(now)·멈춤 모양(stall). 할 일·알림함·맡길 거리가 아직 읽는다
             "now": now_k, "stall": stall, "n": (srow or {}).get("n"), "gen": (srow or {}).get("gen"),
             "sstatus": (srow or {}).get("status") or "",
@@ -737,6 +744,16 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
             "owner": issue.get("owner") or "", "assignee": issue.get("assignee") or "", **_done_defaults()}
 
 
+def _repair_rid(srow, open_fails):
+    """머지 큐 수리 중인 실패 요청의 큐 번호(이슈 #20277) — 대표 세션이 그 요청의 수리 세션(`origin=repair`, 이름 `merge-<큐>-…`)이고 일하는
+    중(`work`)이면 그 큐 번호, 아니면 None. 세션 행이 이미 든 재료(`sessionlist._row` 의 `origin`·`label`)만 읽어 DB 를 더 안 읽는다.
+    쉬거나 물음에 걸린 수리 세션은 수리 중이 아니다(`merge_queue.repair_state` 의 `repair_idle`)."""
+    if not srow or not open_fails or srow.get("origin") != "repair" or srow.get("group") != "work":
+        return None
+    label = str(srow.get("label") or "")
+    return next((int(f["id"]) for f in reversed(open_fails) if label.startswith(merge_queue._repair_label(f["id"]))), None)
+
+
 def _fail_word(req):
     """열린 머지 실패의 까닭 글(r2 7절) — 「머지 실패 · 관제소 큐 2438 게이트 시험 실패」. 없으면 빈 글."""
     if not req:
@@ -747,12 +764,21 @@ def _fail_word(req):
     return _join("머지 실패", f"{label} 큐 {int(req['id'])} {codestage._fail_short(req.get('detail') or '')}".strip())
 
 
+def _quiet_resv(turn, now):
+    """세션이 조용한 이슈에 걸린 앞날 예약의 글(「#20485 판 3 착지 기다림 · 예약 12-23 09:00」), 없으면 ""(이슈 #20537). 예약을 건 세션이 열린 채
+    남으면 갈래가 「도는 중」이라 행이 「조용함」만 말했다. 다른 구성원의 세션이면 갈래가 run 이 아니라 여기 안 온다."""
+    resv = turn.get("resv") if turn.get("kind") == "run" else None
+    if resv is None or resv.past:
+        return ""
+    return issuestage.resv_words(reserve.word(resv, now.strftime("%Y-%m-%d")), reserve.tail(resv), turn.get("waits_on"))
+
+
 def _turn_cell(turn, issue, srow):
     """행의 `turn` 칸 — 갈래, 끊김 코드, 낱말과 짧은 까닭, 사건 예약의 꼬리표, 시각. 시각은 예약이면 그 날짜(사건을 기다리는 예약은 ""), 나머지는 언제부터 내
     차례였나다 — 끊긴 시각, 지난 예약의 날짜, 닫을 차례는 마지막 회차 끝(없으면 이슈 마지막 변경)."""
     k, b, resv = turn["kind"], turn.get("broken") or {}, turn.get("resv")
     if k in ("resv", "past"):
-        at = resv.at if k == "resv" else f"{resv.at}T{reserve.WAKE_AT}:00"
+        at = resv.at if k == "resv" else f"{resv.at}T{resv.hm}:00"
     elif k == "wait":
         at = ""
     else:
@@ -793,7 +819,9 @@ def _free_row(srow, now=None):
         status = _join("단계 모름", _work_text(srow))
     bg = srow.get("bg") or ""
     act = "terminal" if not me else "perm" if _perm_href(srow) else "reply"
-    return {"key": "bg-" + bg[:8], "iid": None, "title": srow.get("title") or bg[:8], "free": True, "cwd": srow.get("cwd") or "",
+    # 배치 세션(이슈 #20277) — 표시 이름이 `batch-` 로 시작한다. 제목은 요약으로 바뀔 수 있어 등록부의 원래 이름(`name`)으로 안다
+    job = "batch" if str(srow.get("name") or "").startswith(BATCH_HEAD) else ""
+    return {"key": "bg-" + bg[:8], "iid": None, "title": srow.get("title") or bg[:8], "free": True, "cwd": srow.get("cwd") or "", "job": job,
             "other": "dec" if kind == "perm" and srow.get("perm") else "",            # 결정 칸이 센다(이슈 #20151)
             "root_id": None, "state": "", "done_at": end, "bucket": "me" if me else "done" if rest else "run",
             "slices": [_cell(n, "d", "세션 끝남") for n in SESSION_PHASES] if rest else slices_of(srow, has_req=False), "arcs": None, "arcs_none": NO_MERGE_FREE,
@@ -805,6 +833,7 @@ def _free_row(srow, now=None):
             "session": _sess(srow), "kind": kind, "issue": None, "old_relaunch": False, "evidence": {},
             "layer": "", "end_at": "", "next_bg": None, "branch": None,
             "wait_min": srow.get("wait_min"), "cost": srow.get("cost") or "", "run": srow.get("run") or "",
+            "rounds": 1, "cost_tip": "",
             # 옛 「지금」 갈래(`now`, 이슈 #1214) — 이슈 없는 산 세션은 물음이면 답 기다림, 그 밖은 돌고 있음
             "now": "ask" if me else "" if rest else "run", "stall": "", "n": srow.get("n"), "gen": srow.get("gen"),
             "sstatus": srow.get("status") or "", "last_at": _end_at(srow) or srow.get("start") or "",
@@ -1197,17 +1226,21 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
 
 # 행의 갈래 열쇠(이슈 #20145 판 3 → #20243 판 3 → #20152 판 1) — 이슈 화면 탭은 작업·내가 할 일 둘(`flow_view.TABS`)이고, 조수(`sec`)·
 # 기술지원(`field`) 행은 이슈 목록에 안 서고 거를 때 끝 층에만 선다(기술지원 창 목록은 `/field`). `DONE_CAP` 은 갈래마다 센다
-TAB_KEYS = ("work", mine_model.TAB, "field", "sec")
+TAB_KEYS = ("work", mine_model.TAB, "field", "sec", "job")
+# 배치 세션의 표시 이름 머리(`batch._launch_session` 의 `batch-<잡 키>`) — 이슈 없는 산 세션 가운데 이 머리가 붙은 것이 배치 세션이다(이슈 #20277)
+BATCH_HEAD = "batch-"
 
 
 def tab_key(row):
-    """행의 갈래 — 조수·임시 조수 태그(`sec`)면 `"sec"`, 태그 「기술지원」(`field`)이면 `"field"`, 「내가 할 일」에 서는 직접 이슈
-    (`mine.on_tab`)면 `"mine"`, 그 밖(제목만 「[기술지원]」, 이슈 없는 세션 포함)은 `"work"`. 분류는 이 한 곳이다 — 갈래마다 `DONE_CAP`
-    자르기(`rows`)와 그리는 탭(`flow_view.tab_of`)이 같이 쓴다."""
+    """행의 갈래 — 조수·임시 조수 태그(`sec`)면 `"sec"`, 태그 「기술지원」(`field`)이면 `"field"`, 배치 세션과 자동 수리 이슈(`job`, 이슈 #20277)면
+    `"job"`, 「내가 할 일」에 서는 직접 이슈(`mine.on_tab`)면 `"mine"`, 그 밖(제목만 「[기술지원]」, 일반 이슈 없는 세션 포함)은 `"work"`. 분류는 이
+    한 곳이다 — 갈래마다 `DONE_CAP` 자르기(`rows`)와 그리는 탭(`flow_view.tab_of`)이 같이 쓴다."""
     if row.get("sec"):
         return "sec"
     if row.get("field"):
         return "field"
+    if row.get("job"):
+        return "job"
     return mine_model.TAB if mine_model.on_tab(row) else "work"
 
 
@@ -1258,7 +1291,7 @@ def _attach_lead(out, stages):
         r["lead"], r["why"], r["note"] = issuestage.lead(x)
         r["asks"] = issuestage.asks(x)
         r.update(closed=x["closed"], closed_text=x["closed_text"], field=x["field"], sec=bool(x.get("sec")),
-                 sec_key=x.get("sec_key"))
+                 sec_key=x.get("sec_key"), job=x.get("job") or "")
         _bad_to_me(r, mine)                 # 단계 재료 없이 센 수(`menucount.issue_count`)와 목록이 같은 행을 같은 구획에 세운다(판 3 리뷰)
         f = (stages or {}).get(r["iid"]) if stages is not None else None
         if f is None:
@@ -1472,11 +1505,15 @@ def bucket_if(conn, row, turn, *, now):
 
 def received(conn):
     """받은 요청 — `{이슈 번호: 보낸 사람}`(이슈 #20110 판단 48·49, 보낸 사람은 `tracker.sender_of` — 포털 요청은 찍은 사람). 남이 화면 보내기·화면 마킹 보내기로 나에게 맡기거나 내 콘솔이 팀 포털 마크로 지은, 세션이 한 번도 안 붙은 이슈
-    (`tracker.received_clause`) 가운데 열려 있고 내가 아직 정하지 않은 것이다. 보류·보관·예약·선행을 걸었거나 결정·띄우기 실패가 있으면 그
+    (`tracker.received_clause`, 팀원 요청 포함 — 요청은 물음이 늘 열려 있어 갈래 없이 싣는다) 가운데 열려 있고 내가 아직 정하지 않은 것이다. 보류·보관·예약·선행을 걸었거나 결정·띄우기 실패가 있으면 그
     갈래(`chain_state.kind_of`)가 말한다. 보낸 사람이 본문에 붙여 온 장부는 예약이 아니다(`batch.wake_waiting_pans` 와 같은 잣대 — 이 콘솔에서
     건 사건이 있어야 예약이다). 질의는 하나이고 갈래는 걸린 이슈만 잰다."""
     out = {}
     for r in conn.execute("SELECT * FROM issue_task WHERE state='open' AND " + tracker.received_clause(conn, "issue_task.id")).fetchall():
+        ask = askcopy.row(conn, r["id"])
+        if ask is not None:      # 팀원 요청 — 물음이 늘 열려 있어 갈래를 안 본다, 보낸 사람은 사본 표의 물은 사람이다(이슈 #20494)
+            out[r["id"]] = ask["from_login"]
+            continue
         kind = chain_state.kind_of(conn, dict(r), live=set())["kind"]
         pasted = kind in ("resv", "past", "close") and conn.execute(
             "SELECT 1 FROM session_event WHERE issue_id=? AND kind=? LIMIT 1", (r["id"], pan_ledger.RESV_ON_EV)).fetchone() is None

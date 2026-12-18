@@ -288,6 +288,16 @@ def test_local_gate_argv_has_low_prio_prefix(monkeypatch):
     assert seen["env"]["ESQ_TEST_LOW_PRIO"] == "1"
 
 
+def test_local_full_gate_holds_the_mark_and_the_quick_check_does_not(monkeypatch):
+    """타워에서 게이트 전체 시험이 도는 동안만 표지가 선다 — 배치 전체 시험이 보고 기다린다(이슈 #20545)."""
+    seen = []
+    monkeypatch.setattr(merge_worker, "_run_gate_cmd", lambda argv, **k: seen.append(merge_worker.pcrun.gate_on())
+                        or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
+    merge_worker._local_gate({"gate": ["bin/t"], "gate_marks": ()}, "/tmp", None, timeout=5)
+    merge_worker._local_gate({"gate": ["bin/t"], "gate_marks": (), "late_holds": True}, "/tmp", None, timeout=5)
+    assert seen == [True, False] and not merge_worker.pcrun.gate_on()
+
+
 def test_local_gate_argv_plain_without_prefix(monkeypatch):
     seen = {}
 

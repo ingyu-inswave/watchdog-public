@@ -432,6 +432,24 @@ def mark_catalog_registered(conn):
 # AST 훑기를 쓴다. 한 벌만 둔다 — 두 벌이면 한쪽만 넓히는 날 다른 쪽이 조용히
 # 옛 시야로 남는다.
 
+# 저장소를 통째로 걸을 때 내려가지 않는 디렉터리 — 원래 체크아웃에는 다른 세션의 워크트리(`.claude/worktrees`·
+# `.worktrees`)가 들어 있어, 걸으면 남의 판 코드로 시험이 갈리고 몇 분씩 걸린다(이슈 #20536).
+TREE_SKIP = frozenset({".git", ".claude", ".worktrees", "node_modules", "__pycache__"})
+
+
+def tree_py(root):
+    """`root` 아래 `.py` 경로(`pathlib.Path`) 전부, 이름 순 — `sorted(root.rglob("*.py"))` 자리에 쓴다.
+
+    `TREE_SKIP` 은 `root` **아래** 디렉터리 이름으로만 가른다. 절대 경로로 가르면 이 트리 자체가 `.claude/worktrees/`
+    아래일 때 모든 파일이 빠져 시험이 헛돈다. `rglob` 은 거르더라도 다 걸으니 `os.walk` 로 아예 안 내려간다."""
+    import os
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in TREE_SKIP]
+        out += [pathlib.Path(dirpath, f) for f in filenames if f.endswith(".py")]
+    return sorted(out)
+
+
 def module_sources():
     """모듈 루트의 생산 코드 `*.py` 전부 — 최상위와 플러그인(`plugins/<이름>/*.py`, 이슈 #929), 개인 묶음
     (`config.PERSONAL_SRC` 의 `<이름>/*.py` — 이슈 #2294 판 A, 지금 자리에서는 형제 `watchdog-personal` 이다).
@@ -1096,6 +1114,7 @@ _REAL_FRESH_WATCHER = console._fresh_watcher
 _REAL_BOX_STAT = console._box_stat
 _REAL_STAGE_LOG = console._stage_log
 _REAL_PC_SAMPLER = console._pc_sampler
+_REAL_ASK_DRAFT = console._ask_draft
 _REAL_GC_TUNE = console._gc_tune
 # 알림 발송(`notify._dispatch`)의 진짜 구현(이슈 #949) — 켠 발송처 표를 도는 그 함수를 재는
 # 테스트가 되돌릴 때 쓴다(autouse `_isolate_sinks` 가 이미 덮어썼다).

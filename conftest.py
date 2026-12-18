@@ -844,6 +844,9 @@ def _isolate_retention(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RETENTION_LOG_PATH", str(d / "measure.jsonl"))
     monkeypatch.setattr(config, "RETENTION_STATE_PATH", str(tmp_path / "retention-state-test.json"))
     monkeypatch.setattr(retention, "unit_timestamp", lambda unit, prop, run=None: None)
+    import retention_clean
+    monkeypatch.setattr(retention_clean, "SPAWN", lambda argv, unit: (True, ""))
+    monkeypatch.setattr(retention_clean, "unit_alive", lambda unit: False)
 
 
 @pytest.fixture(autouse=True)
@@ -870,6 +873,8 @@ def _isolate_acct_room(tmp_path, monkeypatch):
     라이브 스냅숏이 기준을 넘으면 자동 발사 시험이 막힌다."""
     monkeypatch.setattr(config, "ACCT_ROOM_PATH", str(tmp_path / "acct-room-test.json"))
     monkeypatch.setattr(config, "ACCT_SWITCH_PATH", str(tmp_path / "acct-switch-test.jsonl"))   # 계정 전환 기록(이슈 #20436)
+    monkeypatch.setattr(config, "ACCT_ROOM_LOG_PATH", str(tmp_path / "acct-room-log-test.jsonl"))   # 계정 표본 기록(이슈 #20511)
+    monkeypatch.setattr(config, "PACE_LOG_PATH", str(tmp_path / "pace-log-test.jsonl"))            # 처리량 단계 이력(이슈 #20511 판 2)
     monkeypatch.setattr(config, "LIMIT_WAKE_PATH", str(tmp_path / "limit-wake-test.json"))   # 깨운 기록(이슈 #20275)
     monkeypatch.setattr(config, "LIMIT_CARD_PATH", str(tmp_path / "limit-card-test.json"))   # 한도 알림 카드 판(이슈 #20290)
 
@@ -1412,6 +1417,8 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_stage_log", lambda: started.append("stage-log"))
     # PC 표본 스레드(이슈 #20228) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 읽고 라이브 `pcs.json` 을 쓰고 진짜 PC 에 ssh 를 건다.
     monkeypatch.setattr(console, "_pc_sampler", lambda: started.append("pc-sampler"))
+    # 줄 선 답 초안 띄우기(이슈 #20494 판 3) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 줄 선 행을 30초마다 집어 run_job 을 돌린다.
+    monkeypatch.setattr(console, "_ask_draft", lambda: started.append("ask-draft"))
     # 미리 짓기(이슈 #20060 판 3) — 진짜로 부르면 관리 스레드가 짓기 프로세스(파이썬 하나, 콘솔 모듈을 싣는다)를 띄운다.
     monkeypatch.setattr(console, "_prebuild_start", lambda: started.append("prebuild"))
     # 메뉴 숫자(이슈 #20115) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 5초마다 센다.

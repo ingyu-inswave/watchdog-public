@@ -10,6 +10,7 @@ import inspect
 import json
 import os
 import pathlib
+import socket
 import sys
 
 import pytest
@@ -203,15 +204,15 @@ def test_unbound_executor_refuses(conn, monkeypatch, tmp_path):
     tracker.project_create(conn, "proj-b", "B")
     repos.set_default(conn, "proj-b", "unbound")
     msg = _refused(repos.launch_cwd, conn, _issue(conn, "proj-b"))
-    assert msg == "이 실행기에 unbound 저장소가 없다 — watchdog repo bind <경로>"
+    assert msg == f"이 실행기({socket.gethostname()})에 unbound 저장소가 없다 — watchdog repo bind <경로>"
     _reg(conn, "sitekey", _dir(tmp_path, "site"))
     msg = _refused(repos.launch_cwd, conn, _tagged(conn, "sitekey"), executor_id="other")    # 다른 실행기엔 묶지 않았다
-    assert msg == "이 실행기에 sitekey 저장소가 없다 — watchdog repo bind <경로>"
+    assert msg == "이 실행기(other)에 sitekey 저장소가 없다 — watchdog repo bind <경로>"
 
 
 def test_blank_local_path_refuses(conn, monkeypatch):
     _reg(conn, "sitekey", "")
-    assert "이 실행기에 sitekey 저장소가 없다" in _refused(repos.launch_cwd, conn, _tagged(conn, "sitekey"))
+    assert "에 sitekey 저장소가 없다" in _refused(repos.launch_cwd, conn, _tagged(conn, "sitekey"))
 
 
 def test_launch_refused_when_bound_path_missing(conn, monkeypatch, tmp_path):
@@ -222,7 +223,19 @@ def test_launch_refused_when_bound_path_missing(conn, monkeypatch, tmp_path):
     assert repos.launch_cwd(conn, iid) == path
     os.rmdir(path)
     msg = _refused(repos.launch_cwd, conn, iid)
-    assert msg == f"묶인 경로가 없다: {path} — watchdog repo bind {path} 로 다시 묶어라"
+    assert msg == f"묶인 경로가 없다({socket.gethostname()}): {path} — watchdog repo bind {path} 로 다시 묶어라"
+
+
+def test_refusal_names_the_pc(conn, monkeypatch):
+    """거절 글은 어느 PC 가 거절했는지 싣는다(이슈 #20468) — 「이 PC」는 어디서나 id 가 `local` 이라 호스트 이름이다.
+    같은 계정으로 붙은 PC 둘의 거절 줄이 팀 이슈 기록으로 섞여도 갈린다."""
+    monkeypatch.setattr(repos.socket, "gethostname", lambda: "laptop-b")
+    _reg(conn, "edge", "")
+    assert _refused(repos.launch_cwd, conn, _tagged(conn, "edge")) == \
+        "이 실행기(laptop-b)에 edge 저장소가 없다 — watchdog repo bind <경로>"
+    assert repos.executor_label("pc-lg") == "pc-lg"
+    monkeypatch.setattr(repos.socket, "gethostname", lambda: "")
+    assert repos.executor_label("local") == "local"
 
 
 def test_other_executor_path_is_not_checked_locally(conn, monkeypatch):

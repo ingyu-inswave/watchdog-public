@@ -6,7 +6,10 @@
 `timeout` 은 캡처 묶음 `results` 에만 싣는다),
 `local(argv, cwd, env, *, low_prio) -> rc`(출력은 부른 쪽 표준 출력으로 흘린다, 우선순위 낮춤 접두는 `local` 몫).
 
-고르기는 등록부 차례(rank)이고, 자리 셈은 PC 쪽 `pcagent.admit` 과 같다(머지 몫 하나는 늘 비워 둔다). 타워(`ssh = local`)는
+고르기는 안 바쁜 PC(콘솔이 실은 `crowded`)가 먼저, 그다음 등록부 차례(rank)다(이슈 #20545). 머지 게이트가 곧 PC 를 쓸 때(`merge_soon`)
+타워에서도 도는 종류는 타워만 쓴다. 이미 PC 에서 돌던 것은 메모리로 거절된 머지가 그 PC 를 기다리면(원장 `queued` + `pc`)
+`cancel` 하고 타워에서 처음부터 다시 돈다 — 머지는 `YIELD_WAIT_S` 까지만 기다린다(결정 20545.2). 배치는 타워에서 머지 게이트의
+전체 시험이 도는 동안(`gate_mark`) 타워 자리를 잡지 않는다. 자리 셈은 PC 쪽 `pcagent.admit` 과 같다(머지 몫 하나는 늘 비워 둔다). 타워(`ssh = local`)는
 원격 유닛이 아니라 자리 잠금 파일(`config.PCRUN_SLOT_DIR` 의 `M` 하나 + `1`~`slots-1`)을 잡고 이 머신에서 돈다. 원격은
 `sync` 맞추기 → 씨앗 묻기(`seed-has`) → 스냅숏 push → `submit` → `poll`·`log` 고리이고, 받는 저장소의 ref 가 이 머신에
 있는 커밋을 하나도 안 가리키는 PC 는 push 하지 않고 뺀다(저장소 전체를 보내다 push 시한을 넘긴다 — 사람이
@@ -53,7 +56,11 @@ CONN_RETRY_S = 180           # poll 이 이보다 오래 안 닿으면 그 PC �
 DRAIN_TRIES = 3              # 끝난 뒤 출력 끝을 받는 시도 수 — 다 실패하면 머지는 인프라(69), 그 밖은 경고 한 줄
 DRAIN_GAP_S = 2              # 그 시도 사이 쉼
 RESULTS_TIMEOUT_S = 300      # 캡처 묶음(`results`) 한 번 받는 ssh 시한 — 시도 수·쉼은 `DRAIN_TRIES`·`DRAIN_GAP_S`
+YIELD_WAIT_S = 90            # 메모리로 거절된 머지가 전체 시험이 비켜 주기를 기다리는 한도 — 알아채기 `BOARD_S` + 유닛 멈춤 30초를 담는다
+GATE_WAIT_S = 1200           # 배치가 타워 게이트 전체 시험이 끝나기를 기다리는 한도
+RUN_SHARE_S = 1600           # 그 기다림이 남은 마감에서 남겨 두는 전체 시험 한 벌 몫 — 12-18 타워에서 가장 길었던 것이 1592초다
 TAKEN_OUT = pcs.TAKEN_OUT
+KEPT = "머지 게이트 몫으로 비워 둔다"
 TOWER_DEFAULT_SLOTS = 2      # 콘솔에 못 닿아 등록부가 없을 때 타워 자리 수
 DEADLINE_DEFAULT_S = 7200    # 마감이 없는 실행이 PC 에 싣는 `deadline_s`
 REF_RE = re.compile(r"[0-9a-f]{7,40}")      # `--ref` 꼴 — 줄인 sha 도 받는다(전체 일치로 본다)
@@ -118,15 +125,33 @@ def free_for(pc, priority, runs):
     return max(0, slots - 1 - sum(1 for r in mine if r.get("caller") != "merge"))
 
 
-def candidates(board, runs, priority, *, pick="", skip=(), tower=True):
-    """받고(`takes`) `skip` 밖이고 빈 자리가 있는 PC 를 등록부 차례대로. `pick` 이 그 안에 있으면 맨 앞(없으면 무시).
-    `tower` 가 거짓(종류 선언 `tower = false`)이면 타워 자리(`ssh == "local"`)는 후보가 아니다."""
+def candidates(board, runs, priority, *, pick="", skip=(), tower=True, merge_soon=False):
+    """받고(`takes`) `skip` 밖이고 빈 자리가 있는 PC 를 안 바쁜 것 먼저, 같으면 등록부 차례대로(이슈 #20545). `pick` 이 그 안에 있으면 맨 앞(없으면 무시).
+    `tower` 가 거짓(종류 선언 `tower = false`)이면 타워 자리(`ssh == "local"`)는 후보가 아니다.
+    `merge_soon` 이면 머지 아닌 실행이고 타워도 쓰는 종류일 때 원격 PC 는 후보가 아니다 — 곧 올 머지 게이트 몫으로 비워 둔다."""
+    keep = merge_soon and tower and priority != "merge"
     ok = [p for p in board if p.get("takes") and p.get("name") not in skip and free_for(p, priority, runs) > 0
-          and (tower or p.get("ssh") != "local")]
-    ok.sort(key=lambda p: p.get("rank") or 0)
+          and (tower if p.get("ssh") == "local" else not keep)]
+    ok.sort(key=lambda p: (bool(p.get("crowded")), p.get("rank") or 0))
     if pick:
         ok.sort(key=lambda p: p.get("name") != pick)
     return ok
+
+
+def idle_pc(board, runs, mem_mb, *, merge_soon=False):
+    """타워가 바쁠 때(바쁨·과부하) 그 종류를 지금 받을 한가한 원격 PC → `(이름, "")`, 없으면 `("", 까닭)`. 작은 시험을 보낼지 묻는
+    자리다(`bin/pc idle`) — 머지 게이트가 곧 쓸 PC 와 `mem_mb` 가 안 들어가는 PC 는 세지 않는다."""
+    tower = next((p for p in board if p.get("ssh") == "local"), None)
+    codes = [r.get("code") for r in (tower or {}).get("reasons") or []]
+    if tower is not None and not tower.get("crowded") and "busy" not in codes:
+        return "", "타워가 바쁘지 않다"
+    if merge_soon:
+        return "", KEPT
+    for p in candidates(board, runs, "session", tower=False):
+        avail = (p.get("sample") or {}).get("mem_avail")
+        if not p.get("crowded") and (avail is None or (avail >> 20) - mem_mb >= pcagent.MEM_FLOOR_MB):
+            return p["name"], ""
+    return "", "한가한 PC 가 없다"
 
 
 # ── 타워 자리 ────────────────────────────────────────────────────────────────
@@ -155,6 +180,39 @@ def tower_slot(priority, slots, *, wait_s, clock=time.monotonic, sleep=time.slee
         if clock() >= end:
             return None
         sleep(1)
+
+
+@contextlib.contextmanager
+def gate_mark():
+    """타워에서 머지 게이트의 전체 시험이 도는 동안 쥐는 표지(함께 쥐는 잠금) — 배치가 보고 비킨다(`gate_on`). 못 열어도 게이트는 돈다."""
+    f = None
+    try:
+        os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
+        f = open(slot_path("gate"), "a+")
+        for _ in range(20):                       # `gate_on` 이 찰나에 쥐고 있을 수 있다 — 게이트를 막아 세우지는 않는다
+            with contextlib.suppress(BlockingIOError):
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            time.sleep(0.05)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if f is not None:
+            f.close()
+
+
+def gate_on():
+    """타워에서 머지 게이트의 전체 시험이 도나 — 표지를 혼자 쥐어 보고 바로 놓는다."""
+    try:
+        with open(slot_path("gate"), "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 # ── 선언 ─────────────────────────────────────────────────────────────────────
@@ -249,6 +307,9 @@ class _Run:
         self.lid = None                  # 원장 행 id(못 남겼으면 None)
         self.repo = ""
         self.board, self.runs = [], []
+        self.merge_soon = False          # 머지 게이트가 곧 PC 를 쓴다(콘솔이 잰다) — 이때 타워도 쓰는 종류는 타워만 쓴다
+        self.tight = set()               # 메모리로 거절한 PC — 머지가 비켜 달라고 할 자리
+        self.asked, self.ask_end = "", 0      # 머지가 비켜 주기를 기다리는 PC 와 그 끝 시각
         self.skip = set()
         self.pick_told = False           # `--pc` 로 집은 PC 를 못 쓰는 까닭을 이미 찍었나
         self.notes = []
@@ -322,6 +383,7 @@ class _Run:
         if not isinstance(got, dict) or not isinstance(got.get("pcs"), list):
             raise ApiDown("콘솔 답의 꼴이 맞지 않는다")
         self.board = got["pcs"]
+        self.merge_soon = bool(got.get("merge_soon"))
         self.runs = [r for r in got.get("runs") or [] if self.lid is None or r.get("id") != self.lid]
         self.repo = got.get("repo") or self.repo
 
@@ -345,7 +407,7 @@ class _Run:
 
     def choices(self):
         got = candidates(self.board, self.runs, self.o.priority, pick=self.o.pick, skip=self.skip,
-                         tower=self.tower_ok)
+                         tower=self.tower_ok, merge_soon=self.merge_soon)
         if self.o.pick and not self.pick_told and self.o.pick not in self.skip \
                 and not any(p.get("name") == self.o.pick for p in got):
             self.pick_told = True           # 집은 PC 를 못 쓰는 까닭은 한 번만 — 고르기는 받는 자리로 그대로 간다
@@ -359,7 +421,11 @@ class _Run:
         if not row.get("takes"):
             why = row.get("reasons") or []
             return (why[0].get("text") if why else "") or "일을 안 받는다"
-        return "빈 자리가 없다"
+        return KEPT if self.kept(row) else "빈 자리가 없다"
+
+    def kept(self, row):
+        """그 PC 를 머지 게이트 몫으로 비워 두나 — `candidates` 가 빼는 것과 같은 조건."""
+        return self.merge_soon and self.tower_ok and self.o.priority != "merge" and row.get("ssh") != "local"
 
     @property
     def tower_ok(self):
@@ -507,6 +573,8 @@ class _Run:
             if got is not None:
                 return got
             if self.o.priority == "merge":
+                if self.ask_room():
+                    continue
                 why = ", ".join(self.notes) or "받는 PC 가 없다"
                 self.finish("failed")
                 self.say(infra_line(f"PC 자리 없음 — {why}"))
@@ -528,8 +596,32 @@ class _Run:
                 self.refresh()
                 continue
             why = self.remote_off or ", ".join(self.notes) or (
-                "빈 자리가 없다" if waitable else "받는 PC 가 없다")
+                "받는 PC 가 없다" if not waitable else KEPT if all(self.kept(p) for p in waitable) else "빈 자리가 없다")
             return self.here(why)
+
+    def ask_room(self):
+        """메모리로 거절한 PC 에서 비켜 줄 실행(콘솔이 실은 `yields`)이 돌면 원장에 그 PC 를 기다린다고 적고 다시 고를 때까지 쉰다
+        → 다시 고르나. 통틀어 `YIELD_WAIT_S` 까지다 — 넘으면 표시를 거두고 거짓."""
+        if self.lid is None:                      # 원장 행이 없으면 기다린다고 말할 길이 없다
+            return False
+        if not self.asked:
+            self.asked = next((r["pc"] for r in self.runs if r.get("yields") and r.get("state") == "running"
+                               and r.get("pc") in self.tight), "")
+            if not self.asked:
+                return False
+            self.ask_end = self.clock() + YIELD_WAIT_S
+            self.ledger(pc=self.asked)
+            self.say(f"PC-RUN {self.asked} 의 전체 시험이 비켜 주기를 기다린다 — {YIELD_WAIT_S}초까지")
+        while self.clock() < self.ask_end:
+            self.check_deadline()
+            self.sleep(POLL_S)
+            self.ledger(pc=self.asked)            # 매번 다시 적는다 — 콘솔이 다시 뜨는 중이면 한 번은 사라진다
+            if self.refresh() and not any(r.get("yields") and r.get("state") == "running" and r.get("pc") == self.asked
+                                          for r in self.runs):
+                self.skip.discard(self.asked)
+                return True
+        self.ledger(pc="")
+        return False
 
     def pick_once(self):
         """후보를 차례로 써 본다 → 끝난 rc, 받은 곳이 없으면 None."""
@@ -542,6 +634,8 @@ class _Run:
             pc = left[0]
             tried.add(pc["name"])
             if pc.get("ssh") == "local":
+                if self.o.priority == "batch" and gate_on():
+                    continue                      # 다른 PC 가 없으면 `tower_wait` 가 게이트 끝을 기다린다
                 f = tower_slot(self.o.priority, pc.get("slots") or 0, wait_s=0, clock=self.clock, sleep=self.sleep)
                 if f is None:
                     continue
@@ -609,7 +703,14 @@ class _Run:
             raise _Deadline("타워에 배치 자리가 없다(자리 1 은 머지 몫)")
         wait_s = DEADLINE_DEFAULT_S if left is None else left
         self.say("PC-RUN 타워 자리를 기다린다")
+        self.ledger(pc="", state="queued")        # PC 에서 비켜 온 행이 그 PC 에서 도는 것으로 남지 않게
         with self.beating():
+            if gate_on():
+                self.say("PC-RUN 타워에서 도는 머지 게이트 전체 시험이 끝나기를 기다린다")
+                t = self.clock()
+                while gate_on() and self.clock() - t < min(GATE_WAIT_S, wait_s - RUN_SHARE_S):
+                    self.sleep(POLL_S)
+                wait_s = max(0, wait_s - (self.clock() - t))
             f = tower_slot(self.o.priority, slots, wait_s=wait_s, clock=self.clock, sleep=self.sleep)
         if f is None:
             raise _Deadline(f"타워 자리를 {int(wait_s)}초 안에 못 잡았다")
@@ -663,7 +764,8 @@ class _Run:
 
     def drop(self, name, why):
         self.skip.add(name)
-        self.note(f"{name} {why}")
+        if f"{name} {why}" not in self.notes:         # 비켜 주기를 기다리며 같은 거절을 여러 번 받는다
+            self.note(f"{name} {why}")
 
     def pack(self, name):
         if name not in self.packs:
@@ -756,6 +858,8 @@ class _Run:
                 code, text = reply.kind, reply.err
             self.say(f"PC-RUN {name} 거절 — {code}" + (f"({text.strip()[-120:]})" if text and text.strip() else ""))
             self.drop(name, code)
+            if code == "memory":
+                self.tight.add(name)
             return None
         self.ledger(pc=name, run_id=rid, state="running")
         self.attempt_start()
@@ -870,6 +974,17 @@ class _Run:
                         self.skip.add(name)
                         self.note(f"{name} 안 받는다({taken}) — 다른 PC 로")
                         return None
+                    if self.merge_waits(name):
+                        self.cancel(target, rid)
+                        self.say(f"PC-RUN {name} 를 머지 게이트에 비켜 준다 — 처음부터 다시 돈다")
+                        self.skip.add(name)
+                        self.ledger(pc="", state="queued", note=f"{name} 를 머지 게이트에 비켜 줬다")
+                        return None
+
+    def merge_waits(self, name):
+        """비켜 줄 때인가 — 타워에서도 도는 종류를 부른 쪽이 머지가 아니고, 메모리로 거절된 머지가 원장에서 이 PC 를 기다린다."""
+        return self.tower_ok and self.o.priority != "merge" and any(
+            r.get("caller") == "merge" and r.get("state") == "queued" and r.get("pc") == name for r in self.runs)
 
     def taken_out(self, name):
         """그 PC 가 사람·조건으로 빠졌으면 까닭 글, 아니면 빈 글. 등록부에서 사라져도 빠진 것이다."""

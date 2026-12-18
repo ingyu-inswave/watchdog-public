@@ -154,10 +154,10 @@ def render_shell(target, *, stamp=None):
             f'<script src="{ui.addr(ui.FEEL_JS_URL)}"></script><script src="{ui.addr(ui.MOTION_JS_URL)}" defer></script>'
             f'<script src="{ui.addr(ui.STAGE_JS_URL)}"></script>'
             f'<body class="stage-shell"{body_attr}>'
-            # 머리 ⋮(이슈 #20420 ③) — 맨 칸이 `data-stage-more` 를 달면 `web/stage.js` `drawHead` 가 켠다(저장소 칩이 있던 오른쪽 자리)
+            # 머리 ⋯(이슈 #20420 ③, 그림은 가로 점 셋 `more_horiz` — 이슈 #20278 규칙 3-1) — 맨 칸이 `data-stage-more` 를 달면 `web/stage.js` `drawHead` 가 켠다(저장소 칩이 있던 오른쪽 자리)
             f'<header id="sg-head">{back}<h1 class="sg-t"></h1><p class="sg-s"></p>'
             f'<button type="button" class="sg-more" hidden title="더 보기" aria-label="더 보기" aria-haspopup="menu">'
-            f'{ui.icon("more_vert")}</button></header>'
+            f'{ui.icon("more_horiz")}</button></header>'
             f'{scope_chip()}<script src="{ui.addr(ui.STAGESCOPE_JS_URL)}"></script>'
             '<nav class="sg-faces" hidden aria-label="면"></nav>'
             # 단계 1 의 부제(구획 수 줄) — 감춘 칸 머리 대신 `web/stage.js` `cntSync` 가 맨 칸 `.top>.sub` 를 베낀다(계획 작업 9)

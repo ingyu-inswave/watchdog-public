@@ -88,6 +88,31 @@ class TestZoomTools:
         for k in ("out", "in", "reset"):
             assert f'data-zoom="{k}"' in h
 
+    def test_size_group_shape(self):
+        """크기 무리(#20279 판 2, 2.7절) — 작게(remove)·값 「100%」·크게(add), 보이는 이름표 글 없음, 글리프 없음.
+        이름은 무리 aria-label·툴팁이고 단추 이름은 「<이름표> 작게·크게」, 값 단추는 「<이름표> 100%, 누르면 기본」."""
+        h = ui.zoom_tools("plan", zmin=1, zmax=8, zdef=1.5, label="배율")
+        assert 'role="group" aria-label="배율">' in h   # 무리 툴팁은 두지 않는다 — 단추 툴팁과 겹쳐 떴다(#20279 독립 확인), 이름표는 단추 툴팁 「배율 …」이 싣는다
+        assert re.findall(r'data-zoom="(\w+)"', h) == ["out", "reset", "in"]
+        assert ">remove<" in h and ">add<" in h and "restart_alt" not in h
+        assert not re.search("[\uff0b\uff0d\u27f2－＋⟲]", h)
+        assert 'aria-label="배율 작게"' in h and 'aria-label="배율 크게"' in h
+        assert 'data-tip="배율 기본으로"' in h and 'aria-label="배율 100%, 누르면 기본">100%</a>' in h
+        assert "aria-disabled" not in h                     # 기본 1.5 는 끝값(1·8)이 아니다
+        assert "zlab" not in h and "<span class=\"zlab" not in h
+
+    def test_default_at_an_end_starts_disabled(self):
+        h = ui.zoom_tools("cal", zmin=1, zmax=3, zdef=1, label="칸 크기")
+        assert re.search(r'data-zoom="out"[^>]*aria-disabled="true"', h)
+        assert not re.search(r'data-zoom="in"[^>]*aria-disabled', h)
+
+    def test_gantt_group_is_named_baeyul(self):
+        html = _plan_with_one_issue()
+        z = html[html.index('<span class="ztools"'):]
+        z = z[:z.index("</span></span>") + 14] if "</span></span>" in z else z[:1500]
+        assert 'role="group" aria-label="배율"' in z and 'aria-label="배율 크게"' in z
+        assert not re.search("[\uff0b\uff0d\u27f2]", z)
+
     def test_escapes_selector(self):
         assert "<b>" not in ui.zoom_tools("x", wrap="<b>")
 
@@ -192,6 +217,43 @@ class TestZoomJs:
         """로드 경로 폴백만 있으면 ＋ 를 계속 눌러 zmax 를 넘어 달아난다
         (독립 리뷰 h-6)."""
         assert "Math.min(zmax,Math.max(zmin,z*f))" in ui.ZOOM_JS
+
+    def test_button_step_is_always_1_2_and_wheel_too(self):
+        assert "zoom(k==='in'?1.2:1/1.2," in ui.ZOOM_JS and "zoom(e.deltaY<0?1.2:1/1.2," in ui.ZOOM_JS
+        assert "1.3" not in ui.ZOOM_JS
+
+    def test_value_button_and_ends_follow_zoom_runtime(self):
+        """node 가짜 DOM — 값은 배율 ÷ 기본 × 100 반올림, 한 번 ×1.2, 끝값 aria-disabled, 값 단추는 기본으로, 저장은 localStorage 그대로."""
+        import json
+        from test_sessionchat_js import _node
+        js = r"""
+function Btn(k){this.dataset={zoom:k};this.attrs={};this.textContent='';this.l={};
+  this.setAttribute=function(a,v){this.attrs[a]=v};this.removeAttribute=function(a){delete this.attrs[a]};
+  this.addEventListener=function(t,f){this.l[t]=f}}
+var bs={out:new Btn('out'),reset:new Btn('reset'),in:new Btn('in')};
+var cfg={dataset:{zoomer:'t',zvar:'--z',zwrap:'.w',zmin:'1',zmax:'8',zdef:'1.5',zsync:'0'},
+  getAttribute:function(a){return a==='aria-label'?'배율':null},
+  querySelectorAll:function(){return [bs.out,bs.reset,bs.in]}};
+var store={},style={};
+var document={querySelector:function(){return cfg},querySelectorAll:function(q){return q==='[data-zoom]'?[bs.out,bs.reset,bs.in]:[]},
+  documentElement:{style:{setProperty:function(k,v){style[k]=v}}},addEventListener:function(){}};
+var localStorage={getItem:function(k){return store[k]==null?null:store[k]},setItem:function(k,v){store[k]=v}};
+new Function('document','localStorage','window',""" + json.dumps(ui.ZOOM_JS) + r""")(document,localStorage,{});
+function press(k){bs[k].l.click({preventDefault:function(){}})}
+function snap(){return [bs.reset.textContent,bs.reset.attrs['aria-label'],!!bs.out.attrs['aria-disabled'],!!bs.in.attrs['aria-disabled'],style['--z'],store['zoom:t']]}
+var out=[snap()];
+press('in');out.push(snap());            /* 1.8 → 120% */
+for(var i=0;i<20;i++)press('in');out.push(snap());   /* 8 → 533%, 크게 끝 */
+press('reset');out.push(snap());         /* 기본 */
+for(var i=0;i<20;i++)press('out');out.push(snap()); /* 1 → 67%, 작게 끝 */
+console.log(JSON.stringify(out));
+"""
+        o = _node(js)
+        assert o[0] == ["100%", "배율 100%, 누르면 기본", False, False, "1.50", "1.50"]
+        assert o[1][0] == "120%" and o[1][4] == "1.80"
+        assert o[2] == ["533%", "배율 533%, 누르면 기본", False, True, "8.00", "8.00"]
+        assert o[3][0] == "100%" and o[3][2:4] == [False, False]
+        assert o[4] == ["67%", "배율 67%, 누르면 기본", True, False, "1.00", "1.00"]
 
     def test_sync_only_reacts_to_the_configured_boxes(self):
         """capture 로 받는 scroll 은 **모든** 요소의 것이 온다 — 선택자 대조를

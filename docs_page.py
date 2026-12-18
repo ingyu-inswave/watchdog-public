@@ -1,7 +1,8 @@
 """문서 화면 — `/docs` 목록과 관제소 문서 묶음(#860). 핵심이다(판 D #998, 결정 947.19).
 
 **관제소 문서 묶음**은 굽지 않는 묶음이다 — 이 모듈 옆 `docs/` 를 그대로 읽는다
-(`/docs/console/<이름>`). html 은 파일 서빙이고, md 는 콘솔이 렌더해 관제소 셸 안에 낸다.
+(`/docs/console/<이름>`). html(안내서)은 파일에 공통 CSS 와 시리즈 띠를 넣어 내고(`_dress_guide`, 이슈 #1622) 캡처는
+`docs/guide-img/` 에서 따로 낸다. md 는 콘솔이 렌더해 관제소 셸 안에 낸다.
 이름이 `console_docs()` 목록에 **정확히** 있을 때만 연다(목록과 서빙이 같은 함수를 본다 —
 갈라 두면 목록에서 뺀 것이 URL 로는 열린다). 낡음 판정은 해당이 없다 — 콘솔과 함께 배포되는
 판이라 낡을 산출이 따로 없다.
@@ -26,6 +27,7 @@ import html
 import json
 import os
 import re
+import stat
 import tomllib
 import urllib.parse
 
@@ -91,6 +93,11 @@ def src_key(name):
     return f"f:{r[0]}:{r[1]}/{name}" if r and name else None
 
 
+# 안내서의 공통 셸(이슈 #1622, 설계 5.6) — 여섯 편이 함께 쓰는 CSS 와 캡처 자리. `_` 로 시작하는 이름과 폴더라 문서
+# 목록에 들지 않는다. 안내서 파일은 CSS 도 시리즈 띠도 들지 않고, 서빙할 때 `_dress_guide` 가 넣는다.
+GUIDE_CSS_NAME = "_guide.css"
+GUIDE_IMG_DIR = "guide-img"
+_GUIDE_IMG_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 # 목록표와 상태 파일 — 확장자와 머리 글자 때문에 `console_docs()` 목록에 들지 않는다.
 INDEX_NAME = "index.toml"
 # 판 3 의 `bin/deploy-console` 이 배포 사본에 놓는 상태 파일(설계 5.4). 이 판은 읽기만 한다 — 없으면 고친 날이 빈칸이다.
@@ -270,7 +277,7 @@ def load_index(root=None):
         return None, f"목록표 {path} 가 없다"
     except OSError as e:
         return None, f"목록표 {path} 를 못 읽었다({e.strerror or e})"
-    except tomllib.TOMLDecodeError as e:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         return None, f"목록표 {path} 를 못 읽었다({e})"
     groups = raw.get("group")
     if not isinstance(groups, list) or not groups:
@@ -319,8 +326,9 @@ def hub_groups(docs=None, root=None):
 
 def load_status():
     """판 3 의 상태 파일 `docs/.status.json` — `{"generated": "YYYY-MM-DD HH:MM", "docs": {이름: {"modified":
-    "YYYY-MM-DD"}}}` 꼴로 읽는다. 없거나 못 읽거나 꼴이 다르면 `{}`(고친 날 칸이 빈칸으로 선다 — 설계 5.4, 7절).
-    이 판은 그 파일을 만들지 않는다."""
+    "YYYY-MM-DD"}}}` 꼴로 읽는다. 안내서에는 `reviewed`(확인한 날)와 `changes`(그 뒤 화면 코드 변경 수, 못 셌으면 null)가 더
+    있다. 없거나 못 읽거나 꼴이 다르면 `{}`(고친 날 칸이 빈칸으로 선다 — 설계 5.4, 7절).
+    파일은 `bin/deploy-console` 이 `bin/docs-status --json` 으로 배포 사본에 쓴다(이슈 #1621)."""
     try:
         with open(os.path.join(CONSOLE_DIR, STATUS_NAME), encoding="utf-8") as f:
             data = json.load(f)
@@ -413,29 +421,84 @@ def _render_md(doc, text, origin=None):
                    subtitle=f"관제소 문서 · {doc['name']}")
 
 
+def _open_plain(path):
+    """정규 파일의 바이트 — 심링크는 따라가지 않고, 없거나 정규 파일이 아니면 None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def guide_band(name):
+    """안내서 머리의 시리즈 띠 — 목록표 `guide` 묶음의 순서와 짧은 이름(`band`)으로 그린다. 폴더에 없는 편은 뺀다
+    (팀 발행본에는 이슈 조정자 안내가 없다). 그 묶음의 문서가 아니거나 목록표를 못 읽었으면 빈 글이다."""
+    groups, _err = load_index()
+    g = next((g for g in groups or [] if g["key"] == GUIDE_KEY), None)
+    if g is None or name not in g["docs"]:
+        return ""
+    here = {d["name"] for d in console_docs()}
+    cells = [f"<b>{ui.esc(short)}</b>" if n == name else f'<a href="{ui.url(doc_href(n))}">{ui.esc(short)}</a>'
+             for n, short in zip(g["docs"], g["band"]) if n in here]
+    return "" if not cells else '<nav class="series" aria-label="관제소 안내 문서">\n' + "\n".join(cells) + "\n</nav>\n"
+
+
+def _dress_guide(name, data):
+    """안내서 html 에 공통 셸을 입힌다 — `</head>` 앞에 `_guide.css`, `<main>` 바로 뒤에 시리즈 띠. 파일은 건드리지
+    않는다. 넣을 것이나 넣을 자리가 없으면 그 조각만 빠진 채로 낸다(꾸밈이 없어도 글은 읽힌다). 글자가 아니라
+    바이트로 다뤄 나머지는 파일 그대로 나간다."""
+    css = _open_plain(os.path.join(CONSOLE_DIR, GUIDE_CSS_NAME))
+    if css:
+        data = data.replace(b"</head>", b"<style>\n" + css + b"</style>\n</head>", 1)
+    band = guide_band(name).encode("utf-8")
+    return data.replace(b"<main>\n", b"<main>\n" + band, 1) if band else data
+
+
+def _fetch_guide_img(parts):
+    """`console/guide-img/<안내서 이름>/<캡처 이름>.webp` — 그 자리의 정규 파일인 `.webp` 만 연다. 이름은 글자 허용목록을
+    지나고(`..`·숨김·빈 이름이 못 온다), 폴더든 파일이든 심링크면 열지 않는다."""
+    if len(parts) != 4 or not all(_GUIDE_IMG_PART.match(p) for p in parts[2:]) or not parts[3].endswith(".webp"):
+        return None
+    root = os.path.join(CONSOLE_DIR, GUIDE_IMG_DIR)
+    folder = os.path.join(root, parts[2])
+    if os.path.islink(root) or os.path.islink(folder):
+        return None
+    data = _open_plain(os.path.join(folder, parts[3]))
+    return None if data is None else ("file", "image/webp", data)
+
+
 def _fetch_console(rel, parts, origin=None):
     """관제소 묶음 갈래. 꼴은 `fetch` 와 같고 하나가 더 있다 — md 는 `("page", html)`
     (콘솔 셸에 렌더한 화면)이다.
 
     묶음 목록은 허브의 카드라 `console`·`console/` 은 허브로 보낸다. Location 은 상수다 —
-    입력을 되울리지 않는다(`_loc` 머리말). 하위 경로·끝 슬래시는 없는 것으로 친다."""
+    입력을 되울리지 않는다(`_loc` 머리말). 끝 슬래시와, 안내서 캡처(`guide-img/…`, 이슈 #1622) 밖의 하위 경로는 없는
+    것으로 친다. 안내서 html 은 공통 셸을 입혀 낸다(`_dress_guide`)."""
     if len(parts) == 1:
         return ("redirect", "/docs")
-    if len(parts) != 2 or rel.endswith("/"):
+    if rel.endswith("/"):
+        return None
+    if parts[1] == GUIDE_IMG_DIR:
+        return _fetch_guide_img(parts)
+    if len(parts) != 2:
         return None
     doc = next((d for d in console_docs() if d["name"] == parts[1]), None)
     if doc is None:
         return None
     # 목록 판정과 여는 순간 사이에 파일이 링크로 바뀌어도 따라가지 않는다.
-    try:
-        fd = os.open(os.path.join(CONSOLE_DIR, doc["name"]),
-                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as f:
-            data = f.read()
-    except (OSError, ValueError):
+    data = _open_plain(os.path.join(CONSOLE_DIR, doc["name"]))
+    if data is None:
         return None
     if doc["kind"] == "html":
-        return ("file", HTML_TYPE, data)
+        return ("file", HTML_TYPE, _dress_guide(doc["name"], data))
     return ("page", _render_md(doc, data.decode("utf-8-sig", "replace"), origin))
 
 
@@ -499,6 +562,29 @@ def doc_href(name, anchor=""):
     return f"/docs/{CONSOLE_KEY}/{urllib.parse.quote(name)}" + ("#" + urllib.parse.quote(anchor) if anchor else "")
 
 
+def _checked(status, name):
+    """(표 칸, 폰 줄) — 안내서 행의 확인 상태 칸(설계 5.4, 결정 1621.2 「두 줄 글자」) — 고친 날 왼쪽에 「확인 MM-DD」와 그 뒤 화면 코드
+    변경 수 두 줄. 수는 `bin/docs-status` 가 배포 때 상태 파일에 적은 값이다. 0건은 「그 뒤 변경 없음」이고 「최신」이라고
+    쓰지 않는다(확인 뒤 안 바뀐 것이지 맞다고 다시 본 것이 아니다). 셀 수 없었으면(확인 커밋 모름) 「변경 모름」, 확인 기록이
+    없으면(상태 파일 없음·팀 설치 길) 빈 칸 — 칸 자리는 남겨 줄이 어긋나지 않게 한다. 폰은 칸을 세우면
+    제목 폭이 칸과 사이만큼(84px) 줄어 같은 글을 제목 아래 설명 자리에 한 줄로 둔다(`.dh-lk`, 갈아 보이기는 CSS)."""
+    d = (status.get("docs") or {}) if isinstance(status.get("docs"), dict) else {}
+    row = d.get(name) if isinstance(d.get(name), dict) else {}
+    rv = str(row.get("reviewed") or "")
+    day = _day(rv)
+    if not day:
+        return '<span class="dh-c-k"></span>', ""
+    n = row.get("changes")
+    if n == 0:
+        cnt, tip = "그 뒤 변경 없음", "그 뒤 화면 코드 변경 없음"
+    elif isinstance(n, int) and not isinstance(n, bool) and n > 0:
+        cnt, tip = f"변경 {n}건", f"그 뒤 화면 코드 변경 {n}건"
+    else:
+        cnt, tip = "변경 모름", "그 뒤 화면 코드 변경 수를 세지 못했다"
+    return (f'<span class="dh-c-k" title="확인 {ui.esc(rv[:10])}, {tip}"><span>확인 {ui.esc(day)}</span>'
+            f'<span class="dh-k-n">{cnt}</span></span>', f'<span class="dh-lk">확인 {ui.esc(day)} · {cnt}</span>')
+
+
 def _doc_row(d, info, guide, status):
     """문서 한 줄(결정 8·33·34·37) — 제목, 한 줄 설명, 파일 이름, 절 수, 고친 날. 안내서는 절 줄이 늘 아래에 선다
     (결정 7, 폰은 「N ∨」 단추). 다른 문서는 거른 절 줄이 들어갈 빈 자리(`data-dh-hits`)를 둔다. 거르기 자료(절 머리·
@@ -513,13 +599,15 @@ def _doc_row(d, info, guide, status):
     tgl = (f'<button class="dh-tgl" type="button" data-dh-tgl aria-expanded="false" title="절 {n}개 펴기·접기"'
            f' aria-label="절 {n}개 펴기·접기">{n}{ui.icon("expand_more")}</button>') if guide and n else ""
     lead = ui.esc(info.lead)
+    cell, phone = _checked(status, name) if guide else ("", "")
     line = (f'<div class="dh-line{" has-tgl" if tgl else ""}">'
             f'<a class="dh-row" data-dh-nav href="{ui.url(doc_href(name))}" title="{ui.esc(name)}">'
             f'<span class="dh-main"><span class="dh-t" data-dh-t>{ui.esc(title)}</span>'
-            f'<span class="dh-l"><span class="dh-fn"><span data-dh-f>{ui.esc(name)}</span>'
+            f'<span class="dh-l">{phone}<span class="dh-fn"><span data-dh-f>{ui.esc(name)}</span>'
             f'{" · " if info.lead else ""}</span><span class="dh-lead">{lead}</span></span></span>'
             f'<span class="dh-c-file" data-dh-f>{ui.esc(name)}</span></a>'
             f'<span class="dh-c-n">{n}</span>{tgl}'
+            f'{cell}'
             f'<span class="dh-c-d"{dtitle}>{ui.esc(day)}</span></div>')
     if guide and n:
         links = "".join(f'<a href="{ui.url(doc_href(name, s.anchor))}" data-dh-sec>{ui.esc(s.heading)}</a>' for s in secs)
@@ -539,7 +627,8 @@ def _group(g, docs, status):
             f'<span class="dh-who">{ui.esc(g["reader"])}</span>'
             + (f'<span class="msr dh-chev" aria-hidden="true">expand_more</span>' if g["folded"] else "")
             + '<span class="dh-ch dh-c-file">파일</span><span class="dh-ch dh-c-n">절</span>'
-            '<span class="dh-ch dh-c-d">고친 날</span>')
+            + ('<span class="dh-ch dh-c-k">확인</span>' if guide else "")
+            + '<span class="dh-ch dh-c-d">고친 날</span>')
     attrs = f'data-dh-grp data-g="{ui.esc(g["key"])}"'
     if g["folded"]:
         return (f'<details class="dh-grp" {attrs}><summary class="dh-gh">{head}</summary>'
@@ -556,7 +645,7 @@ def _console_block(docs, status):
         err = (f'<div class="dh-empty err" role="alert"><h3>{ui.icon("report_problem")}'
                f'<span><code>{ui.esc(CONSOLE_DIR)}</code> 에서 읽을 관제소 문서가 없다</span></h3>'
                '<p>콘솔과 함께 배포된 사본에 docs/ 가 빠졌다. 매뉴얼 묶음은 따로 읽으므로 위에 그대로 있다.</p>'
-               + (f'<p><a class="dh-btn" href="{ui.url(tree)}">저장소의 docs 폴더 보기(코드 화면)</a></p>'
+               + (f'<p><a class="dh-btn" href="{ui.url(tree)}" data-keep-label="next">{ui.icon("folder_open")}저장소의 docs 폴더 보기(코드 화면)</a></p>'
                   if tree else "") + '</div>')
         return f'<div class="dh-console" id="console" data-dh-console>{err}</div>'
     groups, why = hub_groups(docs)
@@ -570,13 +659,24 @@ def _console_block(docs, status):
             f'<div class="dh-cols{two}" data-dh-cols>{cols}</div></div>')
 
 
-def _body_button(q, cls="dh-body"):
+# 폰 떠 있는 메뉴 「이 화면」 칸(`ui.page(acts=…)`) — 아이콘만인 도구 줄 단추의 글자 이름. 본문의 `[data-pact="dh-body"]` 를 대신 누른다
+ACTS = (("body", "본문에서 찾기", "find_in_page", "dh-body"),)
+
+
+def _body_button(q, cls="dh-body", icon_only=False):
     """「본문에서 찾기」 단추(결정 17·30, 이슈 #2203) — 검색 창의 문서 탭으로 간다. 스크립트(`web/docs_hub.js`)가 있으면
-    같은 화면에서 창을 열고 친 말을 글과 주소에 갈아 끼운다. 없으면 페이지 꼴 `/search?tab=doc&q=…` 다."""
+    같은 화면에서 창을 열고 친 말을 글과 주소에 갈아 끼운다. 없으면 페이지 꼴 `/search?tab=doc&q=…` 다.
+    도구 줄(세는 줄)의 것은 아이콘만이다(단추 규칙 1-3, 이슈 #20278) — 이름은 `aria-label` 과 툴팁이 들고 친 말은 툴팁 꼬리에 싣는다.
+    0건 상자의 것은 빈 자리의 다음 동작이라 늘 아이콘과 글자다(규칙 1-8)."""
     q = str(q or "").strip()
     qs = urllib.parse.urlencode({"tab": "doc", "q": q})
+    path = "/search?" + qs
+    if icon_only:
+        name = f"본문에서 찾기 — 「{q}」" if q else "본문에서 찾기"
+        return (f'<a class="{cls}" data-dh-body data-dh-ico data-pact="dh-body" href="{ui.esc(ui.url(path))}" aria-label="본문에서 찾기"{ui.tip(name)}>'
+                f'{ui.icon("find_in_page")}</a>')
     label = f"본문에서 「{q}」 찾기" if q else "본문에서 찾기"
-    return f'<a class="{cls}" data-dh-body href="{ui.esc(ui.url("/search?" + qs))}">{ui.esc(label)}</a>'
+    return f'<a class="{cls}" data-keep-label="next" data-dh-body href="{ui.esc(ui.url(path))}">{ui.icon("find_in_page")} <span data-dh-bt>{ui.esc(label)}</span></a>'
 
 
 def _count_line(docs, status, q=""):
@@ -588,7 +688,7 @@ def _count_line(docs, status, q=""):
     return ('<div class="dh-sub">'
             f'<span class="dh-meta" data-dh-meta aria-live="polite">{ui.esc(text)}</span>'
             '<span class="dh-hint" data-dh-hint hidden><kbd>Enter</kbd> 고른 줄 열기</span>'
-            f'{_body_button(q)}</div>')
+            f'{_body_button(q, icon_only=True)}</div>')
 
 
 def render_index(q=""):
@@ -618,4 +718,4 @@ def render_index(q=""):
     body = (f'<style>{ui.DOCS_CSS}</style><div class="dh" data-dh>{bar}{_count_line(docs, status, q)}'
             f'{brand_html}{_console_block(docs, status)}{zero}</div>'
             f'<script>{ui.FILTERBOX_JS}</script><script>{ui.DOCS_HUB_JS}</script>')
-    return ui.page("문서", body, active="/docs", findbox=True)
+    return ui.page("문서", body, active="/docs", findbox=True, acts=ACTS)

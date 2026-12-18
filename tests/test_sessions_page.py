@@ -171,12 +171,63 @@ def test_issue_row_cost_is_all_rounds_total(conn, monkeypatch):
     assert (round(t.usd, 4), t.rounds, t.pending, t.unpriced) == (71.8, 4, 1, 1)
     html = sl.render_list([r], more_hidden=0)
     assert ('<span class="sl-cost" title="4회차 합 · 이번 회차 $1.8 · 집계 전 회차 1개는 빠졌다'
-            ' · 단가를 못 찾은 모델이 든 회차 1개">합 $71.8</span>') in html
+            ' · 단가를 못 찾은 모델이 든 회차 1개 · 시간을 모르는 회차 3개는 빠졌다">합 $71.8</span>') in html
     # 목록 캐시는 행을 JSON 으로 디스크에 둔다 — 합계가 list 로 돌아와도 같은 풀이를 그린다(배포 뒤 /sessions 500)
     cached = json.loads(json.dumps(r, default=str))
     assert isinstance(cached["cost_total"], list)
     assert sl.render_list([cached], more_hidden=0) == html
     assert sl.as_cost_total(cached["cost_total"]) == t and sl.as_cost_total(None) is None
+
+
+def test_issue_row_run_is_sum_of_rounds_without_gaps(conn, monkeypatch):
+    """이슈 줄 시간도 비용처럼 전 회차 합이다(이슈 #20485 5-1) — 회차마다 시작부터 마지막 활동까지만 더하고 회차 사이의 빈 시간은
+    넣지 않는다. 모르는 회차(집계 전, 산 세션도 아님)는 합에서 빼고 풀이에 센다. 회차가 하나면 옛 값 그대로다."""
+    old1, old2 = "bbbbbbbb-1111-4222-8333-444444444444", "cccccccc-1111-4222-8333-444444444444"
+    gone = "dddddddd-1111-4222-8333-444444444444"
+    fake_sessions(monkeypatch, rows=[
+        {"session_id": old1, "estimated_cost_usd": 5.0, "last_activity_at": "2026-10-12T01:00:00Z"},     # 09:00~10:00 = 60분
+        {"session_id": old2, "estimated_cost_usd": 3.0, "last_activity_at": "2026-10-12T03:00:00Z"},     # 10:30~12:00 = 90분
+        {"session_id": SID, "estimated_cost_usd": 1.0, "last_activity_at": "2026-10-12T05:59:00Z"}])
+    iid = tracker.create(conn, "여러 회차 시간", size="M")
+    _sess(conn, iid, old1[:8], "2026-10-12T09:00:00", sid=old1)
+    _sess(conn, iid, old2[:8], "2026-10-12T10:30:00", sid=old2)
+    _sess(conn, iid, gone[:8], "2026-10-12T12:30:00", sid=gone)                   # 활동을 모른다
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)                          # 산 세션 — 지금(15:00)까지 60분
+    _live(monkeypatch)
+    _transcript([tool_use("Bash", "toolu_B", ts="2026-10-12T05:59:00.000Z")])       # 일하는 중 — 쉬는 회차는 마지막 활동까지만 센다
+    (r,), _ = sl.list_rows(conn, now=NOW)
+    assert r["run"] == "합 3시간 30분째" and r["rounds"] == 4
+    assert "시간을 모르는 회차 1개는 빠졌다" in sl.cost_tip(r["cost_total"], r["cost_round"])
+    assert r["cost_tip"] == sl.cost_tip(r["cost_total"], r["cost_round"])
+    # 목록 캐시를 거친 값(list)도 같은 글이다
+    cached = json.loads(json.dumps(r, default=str))
+    assert sl.render_list([cached], more_hidden=0) == sl.render_list([r], more_hidden=0)
+    assert '<span class="sl-run">합 3시간 30분째</span>' in sl.render_list([r], more_hidden=0)
+
+
+@pytest.mark.parametrize("busy,live,here_end,want", [
+    (True, True, None, 60 + 60 * 30),          # 일하는 중 — 어제 09:00 부터 지금 15:00 까지
+    (False, True, "2026-10-11T10:10:00", 60 + 70),     # 산 채로 쉰다 — 늦은 쪽(잡 타임라인)까지만, 밤새 쉰 시간은 안 든다
+    (False, True, None, 60 + 60),              # 잡 타임라인을 못 읽으면 mangru
+    (False, False, "2026-10-11T12:00:00", 60 + 60)])   # 끝난 회차는 mangru 가 먼저
+def test_issue_run_total_leaves_out_resting_time(busy, live, here_end, want):
+    """회차 합은 쉬는 산 세션의 빈 시간을 넣지 않는다(이슈 #20485 리뷰). 앞 회차는 산 채로 남아 있어도 마지막 활동까지다."""
+    import datetime as dt
+    from types import SimpleNamespace as R
+    d = dt.datetime.fromisoformat
+    mine = [R(bg="a", sid="sa", start="2026-10-10T09:00:00", end="2026-10-11T09:00:00"), R(bg="b", sid="sb", start="2026-10-11T09:00:00", end=None)]
+    mangru = {"sa": {"last_activity_at": "2026-10-10T01:00:00Z"}, "sb": {"last_activity_at": "2026-10-11T01:00:00Z"}}
+    got = sl.issue_run_total(mine, mine[1], mangru, d("2026-10-12T15:00:00"), busy=busy, live=live, here_end=here_end and d(here_end))
+    assert got == (want, 0)
+
+
+def test_issue_row_run_one_round_unchanged(conn, monkeypatch):
+    fake_sessions(monkeypatch, rows=[{"session_id": SID, "estimated_cost_usd": 1.0}])
+    iid = tracker.create(conn, "한 회차", size="M")
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _live(monkeypatch)
+    (r,), _ = sl.list_rows(conn, now=NOW)
+    assert r["run"] == "1시간째" and r["rounds"] == 1 and r["cost_tip"] == ""
 
 
 def test_cost_view_tokens_setting_shows_token_usage(conn, monkeypatch):

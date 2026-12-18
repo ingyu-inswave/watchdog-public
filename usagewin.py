@@ -6,14 +6,17 @@
 - **기간**: `window(now, 일수)` 가 오늘을 넣은 N일의 0시부터 지금 시각 칸까지와, 똑같이 N일 앞의 앞 기간을 낸다.
 - **`Win`**: 한 기간의 칸·이슈 합·못 센 회차를 한 번 셈해 쥔다. `iid` 를 주면 그 이슈가 주 이슈인 세션만 읽는다.
   셈이 무거워서(7일 1~2초) 모듈 캐시에 12개까지 둔다 — 열쇠에 마지막으로 센 때와 60초 칸이 든다. 그래서 새로 센 뒤에는
-  옛 캐시가 안 나오고, 이슈 DB 쪽 변화는 늦어도 1분 뒤에 읽는다.
+  옛 캐시가 안 나오고, 이슈 DB 쪽 변화는 늦어도 1분 뒤에 읽는다. 기간이 달라도 같은 이슈 세션 표와 대화 기록 목록은
+  그 분에 한 번만 읽어 기간들이 나눠 쓴다(`uc.Shared`) — 요약 화면은 기간 일곱 벌을 세고, 분마다 첫 열기가 그 셈을 기다린다.
+  칸(`uc.cells`)은 사용량 DB 에서만 나와 그 DB 파일이 바뀔 때까지(보통 매시 한 번) 쥔다. 사이트 단가는 프로세스가 뜰 때
+  한 번 읽는 값이라 열쇠에 안 든다.
 - **모르는 값은 0 으로 내지 않는다**: 계정의 풀리는 때를 모르면 `reset` 이 None, 값을 못 가르면 `usd` 가 None.
 - 계정 몫(`accounts`)은 전환 기록(`acctroom.switches`)으로 시간 칸마다 더 오래 쥔 계정에 준다.
 """
 import collections
 import datetime as dt
 import fcntl
-import json
+import os
 import re
 import sqlite3
 import statistics
@@ -21,9 +24,9 @@ import threading
 import time
 
 import acctroom
-import config
 import dash_collect
 import defaults
+import pace
 import tracker
 import usagecalc as uc
 import usagescan
@@ -47,12 +50,16 @@ _NO_ISSUE_WHO = (uc.WHO_BATCH, uc.WHO_CALL, uc.WHO_PERSON)                      
 
 CACHE_MAX = 12
 _CACHE = collections.OrderedDict()
+_CELLS = collections.OrderedDict()   # (사용량 DB 지문, 시작, 끝) → 칸 — 사용량 DB 가 안 바뀌면 분이 바뀌어도 같다(#20543)
+_SHARED = {}                     # (DB 둘, 센 때, 분) → `uc.Shared` — 그 분에 세는 기간들이 나눠 쓴다(#20543)
 _LOCK = threading.Lock()
 
 
 def clear_cache():
     with _LOCK:
         _CACHE.clear()
+        _CELLS.clear()
+        _SHARED.clear()
 
 
 def _minute():
@@ -81,6 +88,42 @@ def window(now, days):
     return _hour_text(start), _hour_text(end), _hour_text(start - back), _hour_text(end - back)
 
 
+def _stamp(path):
+    """DB 파일의 지문 — 본 파일과 WAL 의 크기·고친 때. 어떤 쓰기든 커밋하면 달라진다. 파일이 없는(메모리) DB 면 None."""
+    if not path:
+        return None
+    out = [path]
+    for name in (path, path + "-wal"):
+        try:
+            st = os.stat(name)
+        except OSError:
+            out.append(None)
+        else:
+            out.append((st.st_size, st.st_mtime_ns))
+    return tuple(out)
+
+
+def _cells(uconn, path, since, until):
+    """`uc.cells` 와 같은 칸(모든 세션). 사용량 DB 가 안 바뀌었으면 앞에서 읽은 것을 낸다 — 부르는 쪽은 고치지 않는다."""
+    stamp = _stamp(path)                  # 읽기 앞에 잰다 — 그 사이 쓰기가 끼면 다음 번에 지문이 달라 다시 읽는다
+    if stamp is None:
+        return uc.cells(uconn, since, until)
+    key = (stamp, since, until)
+    with _LOCK:
+        hit = _CELLS.get(key)
+        if hit is not None:
+            _CELLS.move_to_end(key)
+            return hit
+    made = uc.cells(uconn, since, until)
+    with _LOCK:
+        for old in [k for k in _CELLS if k[0] != stamp]:
+            del _CELLS[old]
+        _CELLS[key] = made
+        while len(_CELLS) > CACHE_MAX:
+            _CELLS.popitem(last=False)
+    return made
+
+
 def _sessions_of(uconn, tconn, iid):
     """이슈에 붙은 세션의 전체 sid — 센 것(`file`)과 옛 합계(`old`) 둘에서. 이슈 장부에는 bg 앞 8자만 있다."""
     bgs = [r[0] for r in tconn.execute(
@@ -100,12 +143,13 @@ class Win:
     cells 칸 · own sid → 주인 · missing 못 센 회차 · sum 전체 합 · uses 이슈마다 합(금액 큰 순) ·
     none 이슈 없는 칸 · usd 전체 금액(모르면 0) · rounds 이슈 회차 수 · cut 합에 모르는 몫이 들었나."""
 
-    def __init__(self, uconn, tconn, since, until, iid=None):
+    def __init__(self, uconn, tconn, since, until, iid=None, shared=None, path=None):
         self.since, self.until, self.iid = since, until, iid
-        sids = None if iid is None else _sessions_of(uconn, tconn, iid)
-        cells = uc.cells(uconn, since, until, sids=sids)
-        own = uc.owners(tconn, cells)
-        missing = uc.missing(uconn, tconn, since, until)
+        cells = (_cells(uconn, path, since, until) if iid is None
+                 else uc.cells(uconn, since, until, sids=_sessions_of(uconn, tconn, iid)))
+        shared = shared or uc.Shared()
+        own = uc.owners(tconn, cells, shared)
+        missing = uc.missing(uconn, tconn, since, until, shared=shared)
         if iid is not None:               # 다른 이슈가 주 이슈인 세션과 그 이슈의 못 센 회차는 이 이슈 몫이 아니다
             cells = [c for c in cells if own[c.sid].iid == iid]
             missing = [m for m in missing if m.iid == iid]
@@ -113,7 +157,7 @@ class Win:
         self.own = own
         self.missing = missing
         self.sum = uc.add(cells, len(missing))
-        self.uses = [x if x.title else x._replace(**dict(zip(("title", "repo"), uc.issue_name(tconn, x.iid))))
+        self.uses = [x if x.title else x._replace(**dict(zip(("title", "repo"), shared.name(tconn, x.iid))))
                      for x in uc.issue_uses(cells, own, missing)]
         self.none = [c for c in cells if own[c.sid].iid is None]
         self.usd = self.sum.usd or 0
@@ -189,16 +233,6 @@ def _reset_time(text):
     return (when + dt.timedelta(seconds=30)).replace(second=0, microsecond=0)
 
 
-def _snapshot_ts():
-    """계정 스냅숏을 적은 때(epoch 초). 없거나 못 읽으면 None."""
-    try:
-        with open(config.ACCT_ROOM_PATH, encoding="utf-8") as f:
-            ts = json.load(f).get("ts")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return ts if isinstance(ts, int) and not isinstance(ts, bool) else None
-
-
 def holder(log, slot, until):
     """시간 칸 `slot`(그 칸의 시작 시각)을 더 오래 쥔 계정. 전환 기록이 칸의 반도 못 덮으면 None(모른다).
 
@@ -250,7 +284,10 @@ class Book:
             if hit is not None:
                 _CACHE.move_to_end(key)
                 return hit
-        made = Win(self.usage, self.tracker, since, until, iid)       # 무거운 셈은 잠금 밖에서 한다(같은 열쇠를 둘이 세도 같은 값)
+            for old in [k for k in _SHARED if k[1:] != key[4:]]:
+                del _SHARED[old]
+            shared = _SHARED.setdefault((self._ident, *key[4:]), uc.Shared())
+        made = Win(self.usage, self.tracker, since, until, iid, shared, self._path(self.usage))       # 무거운 셈은 잠금 밖에서 한다(같은 열쇠를 둘이 세도 같은 값)
         with _LOCK:
             for old in [k for k in _CACHE if k[4:] != key[4:]]:
                 del _CACHE[old]                                       # 센 때나 분이 지난 칸은 다시 맞지 않는다 — 상한까지 메모리만 쥔다
@@ -272,7 +309,7 @@ class Book:
         eta(이 속도면 가득 차는 때) · proj(풀리기 앞에 못 찰 때의 한 주 어림 %)."""
         now_epoch = self.now.replace(tzinfo=KST).timestamp()
         snapshot = acctroom.rows(now=now_epoch)
-        ts = _snapshot_ts()
+        ts = pace.snapshot_ts()
         if snapshot is None:
             if ts is not None and now_epoch - ts > acctroom.STALE_S:
                 return {"stale": int((now_epoch - ts) // 60)}
@@ -290,11 +327,12 @@ class Book:
                 holders[hour] = holder(log, dt.datetime.fromisoformat(hour + ":00"), until)
             return holders[hour]
 
-        rows = [self._account_row(r, at, log, who) for r in snapshot["rows"]]
+        speeds = pace.speeds(pace.read_log(now_epoch))                     # 표본 기록은 한 번만 읽는다
+        rows = [self._account_row(r, at, log, who, speeds.get(r["name"])) for r in snapshot["rows"]]
         rows.sort(key=lambda r: (not r["active"], r["reset"] or dt.datetime.max))
         return {"at": at, "rows": rows}
 
-    def _account_row(self, row, at, log, who):
+    def _account_row(self, row, at, log, who, speed=None):
         reset = _reset_time(row["resets_at"])
         out = {"name": row["name"], "pct": row["weekly_pct"], "reset": reset, "active": row["active"], "usd": None,
                "top": [], "blind": False, "known": log[0][0] if log else None, "any": False,
@@ -312,6 +350,17 @@ class Book:
         out.update(usd=_usd_of(mine), sum=uc.add(mine), top=by_issue.most_common(3), any=bool(mine),
                    blind=any(who(c.hour) is None for c in win.cells))
         pct = row["weekly_pct"]
+        if pct is not None and pct < 100 and speed is not None:
+            # 지금 속도(pace) — 표본이 짧아 못 재면 speed 가 없어 아래 평균으로 간다
+            if speed.rate > 0:
+                full = at + dt.timedelta(hours=(100 - pct) / speed.rate)
+                if full < reset:
+                    out["eta"] = full
+                else:
+                    out["proj"] = pct + speed.rate * (reset - at).total_seconds() / 3600
+            else:
+                out["proj"] = pct
+            return out
         elapsed = (at - start).total_seconds() / 3600
         if pct is not None and elapsed >= 6 and 5 <= pct < 100:
             full = at + dt.timedelta(hours=(100 - pct) / (pct / elapsed))
@@ -320,6 +369,17 @@ class Book:
             else:
                 out["proj"] = pct / elapsed * 168
         return out
+
+    def token_speed(self):
+        """이 PC 의 최근 `pace.TOKEN_HOURS` 칸(마지막으로 센 칸까지)의 시간당 토큰·금액. 센 적이 없으면 None.
+        마지막 칸은 센 때(`scanned_at`, 매시 :50)까지만 들었으니 그 시각까지의 시간으로 나눈다(판 1 리뷰 Minor ③)."""
+        at = uc.scanned_at(self.usage)
+        if not at:
+            return None
+        scanned = dt.datetime.fromisoformat(at)
+        last = scanned.replace(minute=0, second=0, microsecond=0)
+        first = last - (pace.TOKEN_HOURS - 1) * HOUR
+        return pace.token_speed(uc.cells(self.usage, _hour_text(first), _hour_text(last + HOUR)), first, scanned)
 
     # ── 이슈 하나 ──
 

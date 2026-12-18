@@ -211,7 +211,7 @@ def test_더할_폴더가_없으면_그렇게_말한다(c, w):                # 
 def test_선언이_없다는_안내에서_할_일로_담는다(c, w):             # noqa: F811
     """등록 전이라 저장소가 없다 — 판은 `repo:` 칸 없이 서고 어느 폴더인지 사람이 적는다. 폴더를 묶는 걸음에는 이 안내가 없다."""
     w.registered()
-    link = '<a class="rs-btn" href="/repos?for=manifest#new">PC 에서 할 일로 담기</a>'
+    link = '<a class="rs-btn" href="/repos?for=manifest#new" data-wd-new data-ni-q="for=manifest">PC 에서 할 일로 담기</a>'
     assert link in step(c, "/repos/find") and link not in step(c, "/repos/find", {"bind": "old"})
     html = c.get("/repos?for=manifest")[1]
     form = re.search(r'<form id="new".*?</form>', html, re.S).group(0)

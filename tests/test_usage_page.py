@@ -2,6 +2,7 @@
 
 작은 가짜 DB 로만 잰다. 화면의 큰 수는 `usagecalc.report` 와 맞아야 하고, 모르는 값은 0 이 아니라 까닭이 선다.
 지금은 2026-12-15 17:26, 공장값 기간은 12-09 부터다(앞 기간은 12-02 부터). out 100만이면 opus 20달러, sonnet 10달러다."""
+import datetime as dt
 import html as html_
 import re
 
@@ -9,7 +10,9 @@ import pytest
 
 import config
 import console
+import defaults
 import desk
+import pace
 import stages
 import tracker
 import ui
@@ -20,6 +23,7 @@ import usageshare
 import usagewin
 from helpers import LiveConsole
 from test_usagecalc import M, ODD, SONNET, old_row, sess, use
+from test_pace import sample, write_log
 from test_usagecalc import u  # noqa: F401 — 가짜 사용량 DB
 from test_usagewin import NOW, acct, at, epoch, log, make_issue, publish
 
@@ -255,7 +259,7 @@ def test_계정_카드는_모름과_이상과_풀림을_적는다(show, u, conn,
     assert "이 PC에서 쓴 것 환산 $140 이상" in got and "12-13 00:00 앞은 어느 계정이었는지 적어 두지 않아 모른다." in got
     assert "언제 풀리는지 모른다" in got and "사용률 모름" in got
     assert "12-15(화) 17시에 풀렸다. 새 사용률은 아직 못 받았다" in got
-    assert "다른 계정 1개는 다 썼다. 먼저 풀리는 것은 b, 12-17(목) 0시다." in got     # 이미 풀린 d 는 다 쓴 계정이 아니다
+    assert "다른 계정 3개 가운데 1개는 다 썼다. 먼저 풀리는 것은 b, 12-17(목) 0시다." in got     # 이미 풀린 d 는 다 쓴 계정이 아니다
     assert got.count("다 썼다") >= 2
 
 
@@ -671,7 +675,7 @@ def test_합계만이면_사람별로_나누지_않는다(team):
 
 
 def test_키보드_차례는_탭_기간_첫_카드_사람_지우기다(team):
-    got = team()
+    got = re.sub(r'<section class="card us-card us-pc".*?</section>', "", team(), flags=re.S)       # 띠(판 2 에서 설정 링크가 선다)는 따로 잰다
     kinds = []
     for h in hrefs(got):
         kind = ("clear" if "clear=1" in h else "usage" if h.startswith("/usage") else "issue" if h.startswith("/issues/")
@@ -732,3 +736,279 @@ def test_지우기_실패는_까닭을_200_으로_적는다(live_tok, monkeypatc
     monkeypatch.setattr(usageshare, "clear", lambda: (False, "팀 서버에 닿지 못했다(연결 거절)"))
     code, _loc, body = live_tok.post(up.CLEAR_PATH, {"confirm": "1"}, token="tok")
     assert code == 200 and "팀 서버에 닿지 못했다(연결 거절)" in text(body) and "못 지웠다" in text(body)
+
+
+# ── 처리량 띠(이슈 #20511 판 1) ───────────────────────────
+
+def kst(hours):
+    return (NOW + dt.timedelta(hours=hours)).replace(tzinfo=usagewin.KST).isoformat()
+
+
+def band(html):
+    """띠 한 덩이를 태그 없이 — 태그 자리에 빈칸을 넣지 않는다."""
+    part = html.split('id="pace"', 1)[1].split("</section>", 1)[0]
+    return re.sub(r"\s+", " ", html_.unescape(re.sub(r"<[^>]+>", "", part)))
+
+
+def pool_case(monkeypatch, *, a_logs=((-3, 26), (0, 38))):
+    log(monkeypatch, [])
+    publish([acct("a", 38, kst(150), active=True), acct("b", 100, kst(2)), acct("c", 100, kst(70)), acct("d", 100, kst(3))])
+    write_log([sample("a", epoch(NOW) + h * 3600, p) for h, p in a_logs])     # publish 가 덧붙인 표본을 덮어쓴다
+
+
+def test_띠_여유면_지금_속도와_써도_되는_속도를_문장으로(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    pool_case(monkeypatch)
+    got = band(show())
+    assert "다 차기 전에 풀린다" in got and "지금 시간당 4.0%씩 쓴다. 오늘 19시에 b가 풀릴 때까지 시간당 31%를 써도 안 찬다." in got
+    assert "자동 전환 계정 4개 가운데 3개는 다 썼고, 지금은 a 하나로 돈다." in got and "a 38%, 오늘 19시에 46%쯤" in got
+    assert "5시간 창 모름 — 계정 값에 5시간 사용이 아직 없다" in got and "배" not in got          # 배수를 화면에 안 쓴다(판단 14)
+
+
+def test_띠_둘째_문장은_활성이_다_썼으면_남은_계정을_댄다(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    log(monkeypatch, [])
+    publish([acct("a", 100, kst(150), active=True), acct("b", 20, kst(100)), acct("c", 100, kst(70)), acct("d", 100, kst(3))])
+    write_log([sample(n, epoch(NOW) + h * 3600, p) for n, a, b in (("a", 100, 100), ("b", 14, 20)) for h, p in ((-3, a), (0, b))])
+    got = band(show())
+    assert "자동 전환 계정 4개 가운데 3개는 다 썼고, 지금은 b 하나로 돈다." in got and "지금은 a 하나로" not in got
+
+
+def test_띠는_네_탭에_서고_이슈_상세에는_없다(show, u, conn, monkeypatch):
+    a, _ = crowd(u, conn)
+    pool_case(monkeypatch)
+    for tab in ("", "cut", "split", "team"):
+        assert 'id="pace"' in show(tab=tab), tab
+    assert 'id="pace"' not in show(issue=a)
+
+
+def test_띠_받는_곳이_없으면_흐린_한_줄(show, u, conn):
+    crowd(u, conn)
+    got = show()
+    assert "계정 사용률을 받는 곳이 없다" in band(got) and 'data-state="none"' in got and "us-pc-bar" not in got
+
+
+def test_띠_표본이_없으면_재는_중이고_막대는_지금만(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    pool_case(monkeypatch, a_logs=())
+    got = show()
+    assert "속도를 재는 중" in band(got) and "us-pc-now" in got and "us-pc-proj" not in got
+
+
+def test_띠_곧_참과_다_참(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    log(monkeypatch, [])
+    publish([acct("a", 95, kst(70), active=True)])
+    write_log([sample("a", epoch(NOW) - 3 * 3600, 85), sample("a", epoch(NOW), 95)])
+    got = band(show())
+    assert "풀리기 전에 다 찬다 — 오늘 19시쯤" in got and "밑이어야 한다" in got      # 남은 5%p 를 시간당 3.3%p 로 1.5시간 → 18:56 → 19시쯤
+    publish([acct("a", 100, kst(5), active=True), acct("b", 100, kst(2))])
+    got = band(show())
+    assert "다 찼다 — 오늘 19시에 b가 풀린다" in got and "자동 전환 계정 2개가 모두 100%다." in got
+
+
+def test_띠_토큰_속도는_접이_안(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    pool_case(monkeypatch)
+    use(u, "c0000005", hour="2026-12-15T14", out=3 * M)                           # opus 출력 300만 = $60, 세 칸으로 나눔
+    got = band(show())
+    assert "이 PC 토큰은 시간당 106만, 환산 $21이다 — 14~16:50 평균이고 다른 PC 몫은 없다." in got
+
+
+def test_어림_시각은_30분을_더해_시로():
+    assert up.about(NOW.replace(hour=18, minute=56), NOW) == "오늘 19시"
+    assert up.about(NOW.replace(hour=18, minute=29), NOW) == "오늘 18시"
+    assert up.about(NOW.replace(hour=23, minute=40), NOW) == "내일 0시"
+
+
+def test_띠와_계정_카드는_같은_때를_같은_시로_말한다(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    log(monkeypatch, [])
+    publish([acct("a", 95, kst(70), active=True)])
+    write_log([sample("a", epoch(NOW) - 3 * 3600, 85), sample("a", epoch(NOW), 95)])        # 18:56 에 다 찬다
+    html = show()
+    assert "풀리기 전에 다 찬다 — 오늘 19시쯤" in band(html) and "오늘 19시쯤 100%" in band(html)
+    assert "지금 속도면 오늘 19시쯤 다 찬다" in text(html)
+    pool_case(monkeypatch)                                                                # edge 하나만 보면 — 접이와 계정 카드
+    html = show()
+    assert "a 하나만 보면 지금 속도로 내일 9시쯤 다 찬다" in band(html)                      # 17:26 + 15.5시간 = 08:56
+    assert "지금 속도면 내일 9시쯤 다 찬다" in text(html)
+
+
+def test_5시간_창_판정은_같은_값을_두_번_두지_않는다(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    log(monkeypatch, [])
+    publish([dict(acct("a", 40, kst(100), active=True), session_pct=92, session_resets_at=kst(1))])
+    write_log([sample("a", epoch(NOW) - 3 * 3600, 40), sample("a", epoch(NOW) - 2 * 3600, 40, session=70),
+               sample("a", epoch(NOW), 40, session=92)])
+    html = show()
+    got = band(html.split('id="pace-pick"')[0])                                    # 판(판 2)은 띠 왼쪽 글을 다시 싣는다 — 띠 몸만 센다
+    assert 'data-state="soon_session"' in html and "5시간 창이 오늘 18시쯤 찬다 — 18:26에 풀린다" in got
+    assert got.count("92%") == 1 and got.count("11%") == 1 and got.count("18:26") == 1, got
+
+
+# ── 처리량 단계 고르기(이슈 #20511 판 2) ───────────────────
+PNOW = 1_800_000_000
+
+
+def test_pace_post_sets_the_level_and_goes_back_to_where_it_came(conn, monkeypatch):
+    monkeypatch.setattr(pace, "verdict", lambda now=None: pace.Verdict("none"))
+    assert up.handle_pace({"level": ["stop"], "back": ["/usage?tab=cut&days=14"]}, now=PNOW) == (303, "/usage?tab=cut&days=14#pace")
+    assert defaults.get(conn, "launch.pace") == "stop" and pace.read_changes()[-1].why == pace.HAND_WHY
+    assert up.handle_pace({"level": ["auto"], "why": ["undo"], "back": ["/infra/claude"]}, now=PNOW + 60) == (303, "/infra/claude#pace")
+    assert pace.read_changes()[-1].why == pace.UNDO_WHY
+
+
+@pytest.mark.parametrize("back", ["https://evil.example/usage", "//evil/usage", "/usage/clear", "/settings", "/usage\r\nX: y", "", "/usage\\x", "/usage?a=\x01b", "/usage?a=\x7f"])
+def test_pace_post_back_only_to_the_two_screens(back):
+    assert up.pace_back(back) == "/usage#pace"
+
+
+def test_pace_post_refuses_unknown_levels(conn):
+    assert up.handle_pace({"level": ["fast"]}, now=PNOW)[0] == 400
+    assert pace.read_changes() == []
+
+
+def test_pace_route_needs_the_form_token_and_no_session_head(live_tok, conn, monkeypatch):
+    monkeypatch.setattr(pace, "verdict", lambda now=None: pace.Verdict("none"))
+    assert live_tok.post(up.PACE_PATH, {"level": "low", "back": "/usage?tab=cut"}, token="bad")[0] == 403
+    code, _h, _t = live_tok.request("POST", up.PACE_PATH, {"Content-Type": "application/x-www-form-urlencoded", "X-Watchdog-Src": "cli"},
+                                    b"token=tok&level=low")
+    assert code == 403 and defaults.get(conn, "launch.pace") == "auto"
+    code, loc, _b = live_tok.post(up.PACE_PATH, {"level": "low", "back": "/usage?tab=cut"}, token="tok")
+    assert (code, loc) == (303, "/usage?tab=cut#pace") and defaults.get(conn, "launch.pace") == "low"
+    assert live_tok.post(up.PACE_PATH, {"level": "fast"}, token="tok")[0] == 400
+
+
+def test_조각은_화면의_띠와_같고_기간을_세지_않는다(show, u, conn, monkeypatch):
+    """이슈 #20541 — 고른 뒤 갈아 끼울 띠만 낸다. 화면 전체를 그리면 분이 바뀔 때마다 기간 일곱 벌을 다시 세어 몇 초가 걸린다."""
+    crowd(u, conn)
+    pool_case(monkeypatch)
+    html = show(tab="cut", days="14")
+    back = re.search(r'name="back" value="([^"]*)"', html)[1].replace("&amp;", "&")
+    usagewin.clear_cache()
+    monkeypatch.setattr(usagewin, "Win", lambda *a, **k: pytest.fail("띠 조각이 기간을 셌다"))
+    part = up.pace_part(back + "#pace", "")                                            # `show` 는 토큰 없이 그린다
+    assert part.startswith("<section") and 'id="pace-pick"' in part and part in html
+
+
+def test_한도_화면의_조각은_한_줄과_판이다(monkeypatch):
+    monkeypatch.setattr(pace, "limit_line", lambda: '<a class="card pace-ln">줄</a>')
+    assert up.pace_part("/infra/claude#pace", "tok") == '<a class="card pace-ln">줄</a>'
+
+
+def test_part_를_실으면_303_대신_띠_조각을_바로_준다(live_tok, conn, monkeypatch):
+    monkeypatch.setattr(pace, "verdict", lambda now=None: pace.Verdict("none"))
+    code, loc, body = live_tok.post(up.PACE_PATH, {"level": "low", "back": "/usage?tab=cut", "part": "1"}, token="tok")
+    assert code == 200 and not loc and defaults.get(conn, "launch.pace") == "low"
+    assert 'id="pace"' in body and re.search(r'value="low"[^>]*aria-pressed="true"', body) and "<html" not in body
+    monkeypatch.setattr(up, "pace_part", lambda back, token: 1 / 0)                     # 조각을 못 그려도 고름은 섰다 — 303 길로
+    assert live_tok.post(up.PACE_PATH, {"level": "stop", "back": "/usage", "part": "1"}, token="tok")[:2] == (303, "/usage#pace")
+    assert defaults.get(conn, "launch.pace") == "stop"
+
+
+def test_스크립트는_조각을_달라고_보낸다():
+    assert "fd.set('part', '1')" in up.ui.PACE_JS
+
+
+def test_띠_오른쪽_칸은_다섯_단계와_자동이_고른_까닭(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    pool_case(monkeypatch)
+    html = show()
+    got = band(html)
+    right = html.split('class="us-pc-r"', 1)[1].split("</form>", 1)[0]
+    assert re.findall(r'name="level" value="(\w+)"', right) == ["auto", "stop", "low", "mid", "high"]
+    assert re.search(r'value="auto"[^>]*aria-pressed="true"[^>]*>자동 · 보통</button>', right)          # 판단 10
+    assert "자동이 보통을 골랐다 — 아직 바꾼 적이 없어 설정 기준값 그대로다. 자동 발사 동시 3 · 바로 띄우기 2 (기준 3·2)" in got
+    assert "단계가 처음 바뀌면 여기에 시각·까닭·자동인지 손인지가 남는다." in got and "최근 바뀜 0건" not in got   # 빈 이력은 머리 없이(판단 21)
+    assert f'action="{up.PACE_PATH}"' in html and '<input type="hidden" name="back" value="/usage">' in html
+    assert 'class="us-pc-tap" href="#pace-pick" data-pact="pace"' in html and "처리량 자동 · 보통" in got and 'id="pace-pick"' in html
+
+
+def test_띠_손으로_멈추면_표지와_되돌리기(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    pool_case(monkeypatch)
+    t = int(epoch(NOW)) - 74 * 60                                              # 17:26 의 74분 앞 = 16:12
+    pace._append(pace.Change(t - 3600, "auto", "mid", "high", "auto", "auto", "넉넉하다"), now=t)
+    pace._append(pace.Change(t, "hand", "high", "stop", "auto", "stop", pace.HAND_WHY), now=t)
+    tracker.setting_set(conn, "launch.pace", "stop")
+    html = show()
+    got = band(html)
+    assert ("손으로 멈췄다 — 16:12부터, 「자동」을 고를 때까지 그대로다. 자동 발사·바로 띄우기 모두 0이라 승인된 일은 대기열에서 "
+            "기다리고, 사람이 누른 띄우기는 그대로 뜬다.") in got                                  # 판단 37
+    assert "처리량 멈춤 손으로 16:12부터" in got                                                  # 폰 카드 줄(판단 32)
+    assert "최근 바뀜 2건" in got and "자동(높음)에서 멈춤으로" in got and "보통에서 높음으로 — 넉넉하다" in got
+    assert html.index("자동(높음)에서 멈춤으로") < html.index("보통에서 높음으로")                    # 새 것부터
+    assert re.search(r'name="level" value="auto">되돌리기</button>', html) and '<input type="hidden" name="why" value="undo">' in html
+    assert "us-pc-pin us-pc-warn" in html                                                       # 멈춤은 노랑(판단 32)
+    pick = re.sub(r"<[^>]+>", "", html.split('id="pace-pick"', 1)[1].split("</section>", 1)[0])
+    assert pick.count("손으로 멈췄다 — 16:12부터, 「자동」을 고를 때까지 그대로다.") == 1          # 판에도 같은 까닭(시안 ⑤) — 한 번
+
+
+def test_판의_까닭_글은_손_단계일_때만(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    pool_case(monkeypatch)
+    pick = lambda h: h.split('id="pace-pick"', 1)[1].split("</section>", 1)[0]
+    assert 'class="us-pk-cap"' not in pick(show())                                              # 자동 — 줄의 「지금 ○○」가 말한다
+    t = int(epoch(NOW)) - 30 * 60
+    pace._append(pace.Change(t, "hand", "mid", "low", "auto", "low", pace.HAND_WHY), now=t)
+    tracker.setting_set(conn, "launch.pace", "low")
+    got = re.sub(r"<[^>]+>", "", pick(show()))
+    assert got.count("손으로 낮음을 골랐다") == 1 and "16:56부터" in got
+
+
+def test_판은_길게_누른_손가락을_시트에_넘기고_시트_안에서_안쪽_여백을_든다():
+    js, css = ui.PACE_JS, ui.PACE_CSS
+    assert "ln.addEventListener('pointerdown', function(e){ pid = e.pointerId; }, true)" in js and "fired = open(pid)" in js
+    assert "if (hold != null) o.hold = hold;" in js and "open(null)" in js                     # 카드·「이 화면」 칸은 hold 없이
+    assert '<div class="us us-pk us-pk-sh">' in js and ".us.us-pk-sh{padding:0 16px}" in css   # 단계 줄은 margin:0 -16px 로 끝까지
+    assert "text-decoration:none}" in css.split(".us-pk-x{", 1)[1].split("\n.", 1)[0]          # 닫기 × 밑줄 없음
+    assert ".us-pk-fine>span{display:inline-flex;align-items:center;gap:4px}" in css           # 「5시간 창 모름」 아이콘 틈
+
+
+def test_최근_바뀜은_다섯_줄_뒤를_접는다(show, u, conn, monkeypatch):
+    crowd(u, conn)
+    pool_case(monkeypatch)
+    t = int(epoch(NOW)) - 7 * 3600
+    for i in range(7):
+        a, b = ("mid", "high") if i % 2 == 0 else ("high", "mid")
+        pace._append(pace.Change(t + i * 3600, "auto", a, b, "auto", "auto", f"까닭 {i}"), now=t + i * 3600)
+    got = band(show())
+    assert "최근 바뀜 7건" in got and "8일 치 7건 모두" in got
+
+
+def test_줄일_곳_세션이_연_이슈는_처리량_단계도_가리킨다():
+    import inspect
+    assert '("launch.spawn_cap", "launch.pace")' in inspect.getsource(up.Page.cut)               # 판단 44
+
+
+def test_한_번도_안_센_관제소에도_띠가_선다(conn, monkeypatch):
+    monkeypatch.setattr(usagewin, "open_book", lambda now=None: None)
+    monkeypatch.setattr(usagewin, "_now", lambda: NOW)
+    code, html = up.render_page({})
+    assert code == 200 and 'id="pace"' in html and html.index('id="pace"') < html.index("아직 한 번도 세지 않았다")
+    assert ui.PACE_CSS in html
+
+
+def test_띠가_서면_이_화면_칸과_스크립트를_싣는다(show, u, conn, monkeypatch):
+    a, _ = crowd(u, conn)
+    pool_case(monkeypatch)
+    seen = []
+    real = up.ui.page
+    monkeypatch.setattr(up.ui, "page", lambda *x, **k: seen.append(k.get("acts")) or real(*x, **k))
+    _code, page = up.render_page({})
+    assert seen[-1] == (("pace", "처리량 단계", "speed", "pace"),) and ui.PACE_JS in page      # 판단 42
+    _code, page = up.render_page({"issue": [str(a)]})
+    assert seen[-1] == () and ui.PACE_JS not in page                                             # 이슈 상세에는 띠가 없다
+
+
+def test_t_키는_처리량_단계_단추로():
+    import keytable
+    assert [(r.keys, r.when) for r in keytable.ROWS if r.by == ("web/pace.js",)] == [(("t",), "#pace")]
+
+
+def test_speed_아이콘은_폰트와_사전에_있다():
+    import iconwords
+    import pathlib
+    names = pathlib.Path(up.__file__).with_name("assets").joinpath("msr-icons.txt").read_text(encoding="utf-8").split()
+    assert "speed" in names and "speed" in iconwords.ICONS

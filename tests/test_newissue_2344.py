@@ -316,9 +316,11 @@ def test_three_views_carry_sheet_button_and_script(conn):
     for name, html in _views(conn).items():
         assert html.count('<form id="new" class="ni"') == 1, name
         assert 'enctype="multipart/form-data"' in html, name
-        assert 'class="ni-new" href="/issues#new" data-wd-new' in html, name
+        # 도구줄 것은 아이콘만(단추 규칙 #20278 어긋남 39) — 이름은 aria-label, 툴팁 끝 글쇠 n 은 data-kbd
+        assert 'class="ni-new ni-ic" href="/issues#new" data-wd-new data-kbd="n" aria-label="새 이슈"' in html, name
+        assert '새 이슈</a>' not in html.split('class="ni-new ni-ic"')[1].split('</a>')[0], name
         assert newissue.NEW_TIP in html, name
-        assert ui.NEWISSUE_JS in html, name
+        assert ui.NEWISSUE_HOOK_JS in html and ui.NEWISSUE_JS not in html, name     # 창 속은 자산, 쪽에는 갈고리만(#20485 판 2)
         assert 'name="text"' in html and "data-wd-compose" in html, name
         assert 'input type="text" name="title"' not in html.split('<form id="new"')[1].split("</form>")[0], name
         assert "quickfold" not in html, name
@@ -342,9 +344,10 @@ def test_chains_view_has_no_new_button():
 
 
 def test_keys_layer_and_fab_open_the_sheet():
-    assert "if(window.WdNewIssue){window.WdNewIssue.open();return;}" in ui.KEYS_JS
-    assert "go(WDB+'/issues#new')" in ui.KEYS_JS
-    assert "location.hash==='#new'&&!window.WdNewIssue&&focusTitle()" in ui.KEYS_JS
+    # 새 이슈 창(#20485 판 2) — 키 층은 창 주인의 창 틀을 부르고, 창 틀이 없을 때만 종전 길(이슈 화면 `#new`)
+    assert "sw.newIssue({origin:document.activeElement,how:'key'})" in ui.KEYS_JS
+    assert "go(WDB+'/issues#new')" in ui.KEYS_JS and "WdNewIssue.open" not in ui.KEYS_JS
+    assert "location.hash==='#new'&&!window.wdSecWin&&focusTitle()" in ui.KEYS_JS
     page = ui.page("x", "<p>x</p>", active="/")
     assert 'href="/issues#new" data-wd-new' in page
 
@@ -608,6 +611,14 @@ def test_launch_line_without_effort():
     assert "(지금 opus)으로 뜨고" in newissue._launch_line(d)          # effort 가 '-'(지정 안 함)면 모델만
 
 
+def test_launch_line_stay_branch():
+    """새 이슈 창(#20485 판 2)은 띄워도 보던 화면에 머문다 — `stay` 가 거짓이면 쪽 폼 글 그대로."""
+    d = defaults.factory("launch")
+    stay = newissue._launch_line(d, stay=True)
+    assert "띄워도 이 화면에 머문다" in stay and "「담기만」 뒤 이슈에서 띄운다" in stay and "대화 면으로 간다" not in stay
+    assert newissue._launch_line(d) == newissue._launch_line(d, stay=False) and "뜨면 대화 면으로 간다" in newissue._launch_line(d)
+
+
 def test_launch_line_says_skip_perms_when_on():
     """판 단추는 설정 `launch.skip_perms` 를 곧바로 쓴다 — 켜져 있으면 바닥 줄이 「권한 확인 생략」을 말한다(머지 전 리뷰 Minor)."""
     on = newissue._launch_line({"launch.model": "opus", "launch.effort": "high", "launch.skip_perms": True, "launch.perm_mode": "-"})
@@ -621,7 +632,7 @@ def test_js_review_guards_present():
     """머지 전 리뷰 Important 둘의 그물 — 띄우기 실패는 쓰던 글을 비우고, 글이 든 클립보드는 그림을 가로채지 않는다."""
     import pathlib
     js = (pathlib.Path(__file__).resolve().parent.parent / "web" / "newissue.js").read_text(encoding="utf-8")
-    lf = js[js.index("function launchFail"):js.index("function after")]
+    lf = js[js.index("function launchFail"):js.index("function afterFiles")]   # 새 이슈 창(#20485 판 2) — 「첨부 뒤 끝」 함수 이름
     assert lf.index("clearDraft()") < lf.index("mode = 'lfail'")
     assert "getData('text/plain')" in js
 

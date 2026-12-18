@@ -76,91 +76,8 @@ def test_block_at_uses_interval_not_nearest():
     assert idf._block_at(stt, 99)[1] == "셋째 발언"
 
 
-class _FakeRun:
-    """subprocess.run 대역 — 호출 기록 + 시나리오 응답."""
-    def __init__(self, ls_out="", ls_rc=0, scp_rc=0, on_scp=None):
-        self.calls = []
-        self.ls_out, self.ls_rc, self.scp_rc, self.on_scp = ls_out, ls_rc, scp_rc, on_scp
-
-    def __call__(self, cmd, **kw):
-        self.calls.append(cmd)
-        class R: pass
-        r = R()
-        if cmd[0] == "ssh":
-            r.returncode, r.stdout = self.ls_rc, self.ls_out
-        else:
-            if self.on_scp:
-                self.on_scp(cmd)
-            r.returncode, r.stdout = self.scp_rc, ""
-        return r
-
-
-def test_pull_phone_audio_matches_stem(tmp_path):
-    def make_file(cmd):
-        open(cmd[-1], "wb").write(b"x")
-    fake = _FakeRun(ls_out="음성 260810_165844_회의.m4a\n다른파일.txt\n", on_scp=make_file)
-    p = idf.pull_phone_audio("음성 260810_165844_회의_original.txt", "",
-                             dest_dir=str(tmp_path), runner=fake)
-    assert p and p.endswith("음성 260810_165844_회의.m4a")
-    assert fake.calls[0][0] == "ssh" and fake.calls[1][0] == "scp"
-
-
-def test_pull_phone_audio_no_match_returns_none(tmp_path):
-    fake = _FakeRun(ls_out="음성 다른회의.m4a\n")
-    assert idf.pull_phone_audio("없는회의.txt", "", dest_dir=str(tmp_path),
-                                runner=fake) is None
-    # 폴더를 전부(음성 녹음 + 통화 녹음) 훑되 scp 는 시도하지 않는다
-    assert [c[0] for c in fake.calls] == ["ssh"] * len(idf.PHONE_REC_DIRS)
-
-
-def test_pull_phone_audio_ssh_fail_returns_none(tmp_path):
-    fake = _FakeRun(ls_rc=255)
-    assert idf.pull_phone_audio("음성 회의.txt", "", dest_dir=str(tmp_path),
-                                runner=fake) is None
-
-
-def test_pull_phone_audio_scp_fail_returns_none(tmp_path):
-    fake = _FakeRun(ls_out="음성 회의.m4a\n", scp_rc=1)
-    assert idf.pull_phone_audio("음성 회의_original.txt", "",
-                                dest_dir=str(tmp_path), runner=fake) is None
-
-
-def test_pull_scp_path_is_unquoted(tmp_path):
-    """OpenSSH 9+ scp(SFTP 모드)는 따옴표를 경로 문자로 취급 — 원격 경로에
-    쿼팅이 섞이면 실회의 pull 이 No such file 로 죽는다(2026-08-10 실측)."""
-    def make_file(cmd):
-        open(cmd[-1], "wb").write(b"x")
-    fake = _FakeRun(ls_out="음성 회의 이름.m4a\n", on_scp=make_file)
-    idf.pull_phone_audio("음성 회의 이름_original.txt", "",
-                         dest_dir=str(tmp_path), runner=fake)
-    remote = fake.calls[1][-2]
-    assert "'" not in remote and '"' not in remote
-    assert remote.endswith("음성 회의 이름.m4a")
-
-
 def test_stem_strips_pull_mark():
     assert idf._stem("음성 260810_140209_회의 ✅.m4a") == "260810_140209_회의"
-
-
-def test_pull_marks_phone_file_after_scp(tmp_path):
-    def make_file(cmd):
-        open(cmd[-1], "wb").write(b"x")
-    fake = _FakeRun(ls_out="음성 회의.m4a\n", on_scp=make_file)
-    p = idf.pull_phone_audio("음성 회의_original.txt", "",
-                             dest_dir=str(tmp_path), runner=fake)
-    assert p is not None
-    mv = fake.calls[2]
-    assert mv[0] == "ssh" and "mv " in mv[-1] and "✅" in mv[-1]
-
-
-def test_pull_skips_mark_when_already_marked(tmp_path):
-    def make_file(cmd):
-        open(cmd[-1], "wb").write(b"x")
-    fake = _FakeRun(ls_out="음성 회의 ✅.m4a\n", on_scp=make_file)
-    p = idf.pull_phone_audio("음성 회의_original.txt", "",
-                             dest_dir=str(tmp_path), runner=fake)
-    assert p is not None
-    assert len(fake.calls) == 2      # ls + scp 만, mv 없음
 
 
 # --- C1: 재식별이 수동 명명을 파괴하지 않는다 ---
@@ -219,29 +136,6 @@ def test_assign_anon_numbers_stable():
 
 
 # --- I2: pull 은 정확한 파일명을 받는다 ---
-
-def test_pull_exact_name_bypasses_stem_rematch(tmp_path):
-    def make_file(cmd):
-        open(cmd[-1], "wb").write(b"x")
-    # 원격에 ✅ 붙은 동명 파일이 먼저 오지만, exact 지정이면 그것을 집지 않는다
-    fake = _FakeRun(ls_out="음성 회의 ✅.m4a\n음성 회의_original.m4a\n", on_scp=make_file)
-    p = idf.pull_phone_audio("", "", dest_dir=str(tmp_path), runner=fake,
-                             exact_name="음성 회의_original.m4a")
-    assert p and p.endswith("음성 회의_original.m4a")
-    assert fake.calls[0][0] == "scp"      # ls 조회 없이 바로 가져온다
-
-
-def test_pull_mark_deferred(tmp_path):
-    def make_file(cmd):
-        open(cmd[-1], "wb").write(b"x")
-    fake = _FakeRun(ls_out="음성 회의.m4a\n", on_scp=make_file)
-    p = idf.pull_phone_audio("음성 회의.m4a", "", dest_dir=str(tmp_path),
-                             runner=fake, mark=False)
-    assert p is not None
-    assert all(c[0] != "ssh" or "mv " not in c[-1] for c in fake.calls)  # 마킹 유보
-    idf.mark_phone_file("음성 회의.m4a", runner=fake)
-    assert "mv " in fake.calls[-1][-1] and "✅" in fake.calls[-1][-1]
-
 
 def test_write_speakers_preserves_manual_and_fixes_anon(tmp_path):
     """기록 경로 자체가 보존을 보장해야 한다 — 병합을 빼먹으면 이 테스트가 잡는다."""
@@ -322,122 +216,6 @@ def test_assign_anon_numbers_keeps_existing():
 
 # --- 통화 녹음 폴더(2026-08-20) ---
 
-def test_pull_searches_every_rec_dir(tmp_path):
-    """이름으로 찾을 땐 통화 녹음 폴더까지 훑고, scp·마킹은 찾은 폴더로 간다."""
-    calls = []
-
-    def fake(cmd, **kw):
-        calls.append(cmd)
-        r = type("R", (), {"returncode": 0, "stdout": ""})()
-        if cmd[0] == "ssh" and "ls " in cmd[-1]:
-            if idf.PHONE_REC_DIRS[1] in cmd[-1]:
-                r.stdout = "통화 장도윤 수석_260820_160026_문의.m4a\n"
-            else:
-                r.stdout = "음성 다른회의.m4a\n"      # 첫 폴더엔 없다
-        elif cmd[0] == "scp":
-            open(cmd[-1], "wb").write(b"x")
-        return r
-
-    p = idf.pull_phone_audio("통화 장도윤 수석_260820_160026_문의.m4a", "",
-                             dest_dir=str(tmp_path), runner=fake)
-    assert p and p.endswith("통화 장도윤 수석_260820_160026_문의.m4a")
-    scp = next(c for c in calls if c[0] == "scp")
-    assert idf.PHONE_REC_DIRS[1] in scp[-2]          # 통화 폴더에서 가져왔다
-    mv = calls[-1]
-    assert "mv " in mv[-1] and idf.PHONE_REC_DIRS[1] in mv[-1] and "✅" in mv[-1]
-
-
-def test_mark_phone_file_uses_given_dir():
-    """폴더를 빠뜨리면 통화 녹음을 음성 폴더에서 mv 하려다 조용히 실패해
-    같은 녹음을 매 주기 다시 집는다."""
-    calls = []
-    idf.mark_phone_file("통화 A.m4a", runner=lambda cmd, **kw: calls.append(cmd)
-                        or type("R", (), {"returncode": 0})(),
-                        rec_dir="storage/shared/Recordings/Call")
-    assert "Recordings/Call" in calls[0][-1]
-    calls.clear()
-    idf.mark_phone_file("음성 A.m4a", runner=lambda cmd, **kw: calls.append(cmd)
-                        or type("R", (), {"returncode": 0})())
-    assert idf.PHONE_REC_DIR in calls[0][-1]          # 기본은 음성 녹음 폴더
-
-
-def test_rec_dirs_env_override(monkeypatch):
-    """옛 단일 env(`SPK_PHONE_DIR`)도 계속 먹는다 — 새 이름은 `:` 구분 목록."""
-    monkeypatch.setenv("SPK_PHONE_DIR", "a/b")
-    monkeypatch.delenv("SPK_PHONE_DIRS", raising=False)
-    assert idf._env_rec_dirs() == ["a/b"]
-    monkeypatch.setenv("SPK_PHONE_DIRS", "a/b:c/d")
-    assert idf._env_rec_dirs() == ["a/b", "c/d"]
-    monkeypatch.setenv("SPK_PHONE_DIRS", "a/b::c/d:")   # 빈 조각은 버린다
-    assert idf._env_rec_dirs() == ["a/b", "c/d"]
-    monkeypatch.delenv("SPK_PHONE_DIR")
-    monkeypatch.delenv("SPK_PHONE_DIRS")
-    assert idf._env_rec_dirs() == idf._DEFAULT_REC_DIRS
-    assert "Recordings/Call" in idf._DEFAULT_REC_DIRS[1]
-
-
-def test_pull_exact_name_uses_given_rec_dir(tmp_path):
-    """인제스트가 실제로 타는 경로 — exact_name + rec_dir 이면 scp 도 ✅mv 도
-    **그 폴더**로 간다. 이 단언이 없으면 `src_dir = rec_dir or PHONE_REC_DIR` 을
-    `PHONE_REC_DIR` 로 되돌려도 스위트가 초록이다(독립 리뷰 변이 M1 생존).
-    되돌아가면 통화 녹음을 음성 폴더에서 scp 하려다 매 주기 pull 실패한다."""
-    def make_file(cmd):
-        open(cmd[-1], "wb").write(b"x")
-    fake = _FakeRun(on_scp=make_file)
-    call_dir = "storage/shared/Recordings/Call"
-    name = "통화 장도윤 수석_260820_160026_문의.m4a"
-    p = idf.pull_phone_audio("", "", dest_dir=str(tmp_path), runner=fake,
-                             exact_name=name, rec_dir=call_dir)
-    assert p is not None
-    assert fake.calls[0][0] == "scp"                    # ls 조회 없이 바로
-    assert fake.calls[0][-2].endswith(f"{call_dir}/{name}")
-    assert "mv " in fake.calls[1][-1] and call_dir in fake.calls[1][-1]
-
-
-def test_pull_search_honors_explicit_rec_dir(tmp_path):
-    """폴더를 지정하면 그 폴더만 훑는다 — 지정을 무시하고 전 폴더를 도는
-    변이(리뷰 M3)를 잡는다."""
-    calls = []
-
-    def fake(cmd, **kw):
-        calls.append(cmd)
-        r = type("R", (), {"returncode": 0, "stdout": ""})()
-        if cmd[0] == "ssh":
-            r.stdout = "음성 회의.m4a\n"
-        else:
-            open(cmd[-1], "wb").write(b"x")
-        return r
-
-    idf.pull_phone_audio("음성 회의.m4a", "", dest_dir=str(tmp_path),
-                         runner=fake, rec_dir="only/here")
-    ls_calls = [c for c in calls if c[0] == "ssh" and "ls " in c[-1]]
-    assert len(ls_calls) == 1 and "only/here" in ls_calls[0][-1]
-
-
-def test_pull_search_stops_on_ssh_failure(tmp_path):
-    """폰이 꺼져 있으면(rc=255) 나머지 폴더에 ConnectTimeout 을 또 물지 않는다."""
-    calls = []
-    fake = lambda cmd, **kw: (calls.append(cmd),
-                              type("R", (), {"returncode": 255, "stdout": ""})())[1]
-    assert idf.pull_phone_audio("음성 회의.m4a", "", dest_dir=str(tmp_path),
-                                runner=fake) is None
-    assert len(calls) == 1      # 폴더가 둘이어도 한 번만 시도
-
-
-def test_mark_phone_file_reports_failure():
-    """마킹 결과를 호출자가 알 수 있어야 한다 — 무음이면 폰에 ✅ 가 안 붙은
-    사실이 아무 데도 안 남는다. (재처리를 막는 건 SEEN 이지 ✅ 가 아니다.)
-
-    반환값은 '완료 표시가 서 있는가'다 — '이번에 붙였나'로 읽으면 이미 마킹된
-    파일이 호출자 로그에 '마킹 실패'로 잘못 뜬다."""
-    ok = lambda cmd, **kw: type("R", (), {"returncode": 0})()
-    bad = lambda cmd, **kw: type("R", (), {"returncode": 1})()
-    assert idf.mark_phone_file("음성 A.m4a", runner=ok) is True
-    assert idf.mark_phone_file("음성 A.m4a", runner=bad) is False
-    # 이미 마킹된 파일은 mv 없이 True — 실패가 아니다
-    assert idf.mark_phone_file("음성 A ✅.m4a", runner=ok) is True
-
-
 def test_stem_keeps_call_prefix():
     """접두 비대칭은 폴더 간 SEEN 충돌을 막는 안전장치다 — `통화 ` 를 떼면
     두 폴더의 동시각 녹음이 같은 키가 돼 한쪽이 영영 처리되지 않는다."""
@@ -447,7 +225,7 @@ def test_stem_keeps_call_prefix():
         idf._stem("음성 A_260820_160026_문의.m4a")
 
 
-# ── 폰 주소는 meetings 플러그인 절에서(이슈 #1051) ────────────────────────────
+# ── 받는 폴더는 meetings 플러그인 절에서(이슈 #1051·#20518) ───────────────────────
 
 def _spk_child(tmp_path, site_text, code, **extra_env):
     """사이트 설정을 준 자식 프로세스에서 spk 를 싣는다 — stt-audio-ingest 처럼 meetings 디렉터리를
@@ -466,21 +244,63 @@ def _spk_child(tmp_path, site_text, code, **extra_env):
     return p.stdout.strip().splitlines()[-1]
 
 
-def test_phone_ssh_from_section(tmp_path):
-    code = "from spk import identify; print(repr(identify.PHONE_SSH))"
-    assert _spk_child(tmp_path, '[plugins.meetings]\nphone_ssh = "192.0.2.2"\n', code) == "'192.0.2.2'"
-    assert _spk_child(tmp_path, "", code) == "''"
-    assert _spk_child(tmp_path, '[plugins.meetings]\nphone_ssh = "192.0.2.2"\n', code,
-                      SPK_PHONE_SSH="192.0.2.3") == "'192.0.2.3'"
+def test_rec_folders_from_section(tmp_path):
+    """site.toml `[plugins.meetings] rec_folders` 목록을 읽고 `~` 를 편다. 비면 빈 목록이다."""
+    code = "from spk import identify; print(identify.REC_FOLDERS)"
+    site = '[plugins.meetings]\nrec_folders = ["~/phone-rec/voice", "/srv/rec/call"]\n'
+    assert _spk_child(tmp_path, site, code) == f"['{tmp_path}/phone-rec/voice', '/srv/rec/call']"
+    assert _spk_child(tmp_path, "", code) == "[]"
 
 
-def test_pull_without_phone_address_is_none(tmp_path, monkeypatch):
-    """폰 주소가 비면 ssh 를 부르지 않고 None — 「폰 미접속」과 같은 조용한 끝이다."""
-    monkeypatch.setattr(idf, "PHONE_SSH", "")
-    calls = []
-    assert idf.pull_phone_audio("음성 a.txt", "a", dest_dir=str(tmp_path),
-                                runner=lambda *a, **k: calls.append(a)) is None
-    assert calls == []
+def test_rec_folders_single_string_is_one_item_list(tmp_path):
+    code = "from spk import identify; print(identify.REC_FOLDERS)"
+    assert _spk_child(tmp_path, '[plugins.meetings]\nrec_folders = "~/phone-rec/voice"\n', code) \
+        == f"['{tmp_path}/phone-rec/voice']"
+
+
+def test_rec_folders_env_overrides_section(tmp_path):
+    """env `SPK_REC_FOLDERS`(`:` 구분)가 site 설정을 이긴다. 빈 조각은 버린다."""
+    code = "from spk import identify; print(identify.REC_FOLDERS)"
+    site = '[plugins.meetings]\nrec_folders = ["/srv/rec/voice"]\n'
+    assert _spk_child(tmp_path, site, code, SPK_REC_FOLDERS="/a/b::/c/d:") == "['/a/b', '/c/d']"
+
+
+def test_rec_folders_odd_values_do_not_break_import(tmp_path):
+    """숫자 같은 이상한 값은 빈 목록 — 잘못 적은 값이 수거기 전체(import)를 세우면 안 된다."""
+    code = "from spk import identify; print(identify.REC_FOLDERS)"
+    assert _spk_child(tmp_path, "[plugins.meetings]\nrec_folders = 7\n", code) == "[]"
+    assert _spk_child(tmp_path, '[plugins.meetings]\nrec_folders = [1, "", "/ok"]\n', code) == "['/ok']"
+
+
+def test_resolve_audio_default_dirs_include_rec_folders(tmp_path, monkeypatch):
+    """기본 폴더는 inbox 둘 + 받는 폴더다 — 원본이 받는 폴더에만 남은 회의도 재정리가 찾는다.
+    ✅ 붙은 사본도 `_stem` 이 마크를 벗겨 찾는다. 부를 때 읽으므로 시험이 갈아 끼운다."""
+    rec = tmp_path / "voice"
+    rec.mkdir()
+    (rec / "음성 260810_140209_회의 ✅.m4a").write_bytes(b"x")
+    monkeypatch.setattr(idf, "AUDIO_DIRS", [str(tmp_path / "없는 inbox")])
+    monkeypatch.setattr(idf, "REC_FOLDERS", [])
+    assert idf.resolve_audio("음성 260810_140209_회의_original.txt", "") is None
+    monkeypatch.setattr(idf, "REC_FOLDERS", [str(rec)])
+    p = idf.resolve_audio("음성 260810_140209_회의_original.txt", "")
+    assert p == str(rec / "음성 260810_140209_회의 ✅.m4a")
+
+
+def test_resolve_audio_prefers_inbox_over_rec_folder(tmp_path, monkeypatch):
+    inbox, rec = tmp_path / "inbox", tmp_path / "voice"
+    inbox.mkdir()
+    rec.mkdir()
+    (inbox / "음성 회의.m4a").write_bytes(b"x")
+    (rec / "음성 회의 ✅.m4a").write_bytes(b"x")
+    monkeypatch.setattr(idf, "AUDIO_DIRS", [str(inbox)])
+    monkeypatch.setattr(idf, "REC_FOLDERS", [str(rec)])
+    assert idf.resolve_audio("음성 회의.txt", "") == str(inbox / "음성 회의.m4a")
+
+
+def test_ssh_pull_path_is_gone():
+    """ssh·scp 로 폰에 닿던 길은 걷었다(이슈 #20518) — 되살아나면 폰 주소 설정이 다시 필요해진다."""
+    for gone in ("pull_phone_audio", "mark_phone_file", "PHONE_SSH", "PHONE_PORT", "PHONE_REC_DIRS"):
+        assert not hasattr(idf, gone), gone
 
 
 # --- 이슈 #1946: 원본이 보존 기간으로 지워진 뒤 재정리가 와도 화자 정보를 덮지 않는다 ---
@@ -488,7 +308,7 @@ def test_pull_without_phone_address_is_none(tmp_path, monkeypatch):
 def _meeting_without_audio(tmp_path, monkeypatch, speakers=None):
     import json
     monkeypatch.setattr(idf, "AUDIO_DIRS", [str(tmp_path / "inbox")])
-    monkeypatch.setattr(idf, "PHONE_SSH", "")
+    monkeypatch.setattr(idf, "REC_FOLDERS", [])
     mid = "20261101-100000-test"
     d = tmp_path / "meetings" / mid
     d.mkdir(parents=True)

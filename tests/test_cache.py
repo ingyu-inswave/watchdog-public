@@ -424,3 +424,22 @@ def test_session_list_refresh_waits_for_the_page(monkeypatch):
     sessionlist._assembled_base(False, None, wait=False)
     sessionlist._assembled_base(False, None, wait=True)
     assert sessionlist.LIST_LAG_S > 0 and lags == [("sl-list-0", sessionlist.LIST_LAG_S)] * 2
+
+
+def test_pytest_temp_cache_dir_is_removed_when_process_ends(tmp_path):
+    """pytest 아래에서 라이브 자리를 피해 만든 임시 캐시 자리는 그 프로세스가 끝날 때 지워진다(이슈 #20354) — 시험이 띄운
+    하위 프로세스마다 `watchdog-cache-pytest-*` 가 하나씩 남아 /tmp 에 240개가 쌓였다. fork 한 자식이 끝날 때는 지우지 않는다."""
+    import subprocess
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    env = _env_without_pytest(tmp_path / "home")
+    env.update(TMPDIR=str(tmp), PYTEST_CURRENT_TEST="x")
+    code = ("import os, cache; d = cache.CACHE_DIR; print(d)\n"
+            "import sys; sys.stdout.flush(); pid = os.fork()\n"
+            "if pid == 0: raise SystemExit(0)\n"
+            "os.waitpid(pid, 0); print(os.path.isdir(d))")
+    out = subprocess.run([sys.executable, "-c", code], cwd=_HERE_WD, env=env,
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert os.path.basename(out[0]).startswith("watchdog-cache-pytest-") and out[0].startswith(str(tmp))
+    assert out[1] == "True"                          # 자식이 끝나도 부모의 자리는 남는다
+    assert os.listdir(tmp) == []                     # 부모가 끝나면 지워진다

@@ -32,6 +32,11 @@
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
   /* 「받는 중」 아이콘(progress_activity)은 돈다 — 서버 `ui.icon` 과 같은 규칙(이슈 #20252) */
   function icon(n, fill){ return '<span class="msr' + (fill ? ' msr--fill' : '') + (n === 'progress_activity' ? ' spin' : '') + '" aria-hidden="true">' + n + '</span>'; }
+  /* 0건·실패 자리 다음 동작 단추의 아이콘(1-8, 이슈 #20279) — 다시 찾기는 refresh, 경로 풀기는 filter_list_off, 경로 고치기는 edit,
+     다른 곳·탭·사본에서 찾기는 find_in_page. 단추는 늘 아이콘+글자이고 표식은 next 갈래다 */
+  /* 표의 값을 `icon('…')` 글자째로 적는다 — 폰트 재생성(`icon_scan`)이 이 이름들을 이 파일에서 직접 본다 */
+  var NEXT_IC = {retry: icon('refresh'), 'path-clear': icon('filter_list_off'), 'path-fix': icon('edit')};
+  function nextIc(act){ return NEXT_IC[act] || icon('find_in_page'); }
   function app(h){
     h = String(h || '');
     if (!h || /^[a-z]+:/i.test(h)) return h;
@@ -177,10 +182,10 @@
         '<button class="sw-tbtn sw-clr" type="button" data-act="clear" hidden>지우기</button>' +
         '<button class="sw-ib sw-cls" type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" data-act="close">' + icon('close') + '</button></div>' +
       '<div class="sw-bar"><div class="sw-tabs" role="tablist" aria-label="찾을 종류 (Tab 으로 바꾼다)"></div>' +
-        '<button class="sw-tbtn sw-flt" type="button" data-act="filters" aria-pressed="false" title="종류·저장소 거르기">' + icon('filter_list') + '<span>거르기</span></button>' +
+        '<button class="sw-tbtn sw-ico sw-flt" type="button" data-act="filters" aria-pressed="false" aria-label="거르기" data-kbd="Alt G" data-tip="거르기 — 종류·저장소" title="거르기 — 종류·저장소"><span class="sw-fli">' + icon('filter_list') + '</span><b class="sw-fb" aria-hidden="true" hidden></b></button>' +
         '<span class="sw-pathbox">' + icon('folder_open') + '<input class="sw-path" type="search" data-act="path" aria-label="경로" title="' + PATH_TITLE + '" placeholder="경로 — devicerelay, *.java" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200"></span>' +
         '<label class="sw-opt" title="스냅샷 사본까지 찾는다 (Alt+N · 창이 열린 채 Shift 두 번)"><input type="checkbox" data-act="inc"> 사본까지</label>' +
-        '<button class="sw-tbtn sw-pvb" type="button" data-act="prev" aria-pressed="true" title="미리보기 켜기·끄기 (Alt+P)"><span class="sw-pvi"></span><span>미리보기</span></button></div>' +
+        '<button class="sw-tbtn sw-ico sw-pvb" type="button" data-act="prev" aria-pressed="true" aria-label="미리보기" data-kbd="Alt P" data-tip="미리보기 — 켜기·끄기" title="미리보기 — 켜기·끄기"><span class="sw-pvi"></span></button></div>' +
       '<div class="sw-pathhelp" hidden>' + esc(PATH_HELP) + '</div><div class="sw-filters" hidden></div><div class="sw-notes"></div>' +
       '<div class="sw-main"><div class="sw-list" role="listbox" id="' + id + '-list" aria-label="찾은 것"></div>' +
         '<div class="sw-prev" aria-live="off"></div></div>' +
@@ -217,6 +222,12 @@
         var again = me.root.querySelector('.sw-filters input[data-f="' + f + '"]');
         if (again && document.activeElement !== again) again.focus({preventScroll: true});
       }
+    });
+    /* 거르기 줄 안의 키 — Esc·Alt+G 는 접고 검색 칸으로. Tab 은 브라우저 것 그대로 칸 사이를 옮긴다 */
+    r.querySelector('.sw-filters').addEventListener('keydown', function(e){
+      var a = S.keyAct(e);
+      if (!a || (a.act !== 'esc' && a.act !== 'filters')) return;
+      e.stopPropagation(); me.key(e);
     });
     this.gestures();
   };
@@ -668,10 +679,10 @@
     sp.warn.forEach(function(w){ h += '<div class="sw-warnline">' + icon('warning_amber') + '<span>' + esc(w) + '</span></div>'; });
     if (!sp.fail.length) return h;
     if (c === 'doc') return h + '<div class="sw-err" role="alert">' + icon('report_problem') + '<span>' + esc(sp.fail.join(' · ')) +
-      ' — 위 결과는 그대로다. <button class="sw-lnk" type="button" data-act="retry">다시 찾기</button></span></div>';
+      ' — 위 결과는 그대로다. <button class="sw-lnk" type="button" data-act="retry" data-keep-label="next">' + nextIc('retry') + '다시 찾기</button></span></div>';
     var alt = c === 'talk' || c === 'session' ? ['body', '본문에서 찾기'] : c === 'name' ? ['body', '본문에서 찾기'] : ['name', '코드 이름에서 찾기'];
     return h + '<div class="sw-err" role="alert">' + icon('report_problem') + '<span>' + esc(sp.fail.join(' · ')) + ' — 위 결과는 그대로다. ' +
-      '<button class="sw-lnk" type="button" data-act="to-tab" data-tab="' + alt[0] + '">' + alt[1] + '</button></span></div>';
+      '<button class="sw-lnk" type="button" data-act="to-tab" data-tab="' + alt[0] + '" data-keep-label="next">' + nextIc('to-tab') + alt[1] + '</button></span></div>';
   };
   /* 묶음 머리 숫자(D11) — 갈래가 「더 있다」 로 잘렸으면 숫자 뒤 「+」, 풀이는 title·aria-label */
   P.countHTML = function(n, cut){
@@ -782,7 +793,7 @@
     if (n == null) return '<div class="sw-pffoot" data-pf="wait">화면 글을 읽는 중</div>';
     if (!n) return '<div class="sw-empty" data-pf="zero"><h3>' + esc('「' + q + '」 — 이 화면에는 없다') + '</h3>' +
       '<p>머리·메뉴 글은 찾지 않는다. 관제소 전체에서 볼 수 있다.</p>' +
-      '<button class="sw-btn sw-primary" type="button" data-act="to-tab" data-tab="all">전체에서 보기</button></div>' + pfLazy();
+      '<button class="sw-btn sw-primary" type="button" data-act="to-tab" data-tab="all" data-keep-label="next">' + nextIc('to-tab') + '전체에서 보기</button></div>' + pfLazy();
     var name = window._inf.name(), lim = Math.min(n, this.st.pfLim || PF_PAGE), h = pfHead(name, n);
     for (var k = 0; k < lim; k++){ h += this.pfRowHTML(k, flat.length, name); flat.push({_pf: k, key: 'pf:' + k}); }
     if (n > lim){
@@ -821,7 +832,9 @@
     /* 미리보기가 꺼지는 폭 — 자리 칩 행에 ⋯ 를 보이고 누르면 폰과 같은 시트(자리 목록 포함, #1722 B44) */
     r.classList.toggle('sw-narrow', !phone && !wide);
     var pvb = r.querySelector('.sw-pvb');
-    r.querySelector('.sw-flt').setAttribute('aria-pressed', String(!!st.filters && !phone));   /* 폰은 시트를 여는 단추라 눌림이 없다 */
+    var fOn = !!st.filters && !phone, flt = r.querySelector('.sw-flt');
+    flt.setAttribute('aria-pressed', String(fOn));   /* 폰은 시트를 여는 단추라 눌림이 없다 */
+    r.querySelector('.sw-fli').innerHTML = icon('filter_list', fOn);   /* 아이콘만 켬끔 단추 — 켜지면 FILL(단추 규칙 3-4) */
     /* 본문 손잡이는 「화면 안」에도 같은 뜻으로 건다(2.3 Q5) */
     var isBody = tab === 'body' || tab === 'page', bo = st.bo;
     r.querySelector('.sw-bo').hidden = !isBody;
@@ -835,9 +848,18 @@
     if (!chip.hidden){ chip.innerHTML = icon('folder_open') + '<span>' + esc(path) + '</span>'; chip.setAttribute('aria-label', '경로 ' + path + ' — 누르면 거르기'); }
     r.querySelector('.sw-pathhelp').hidden = !this.pathFocused || phone;
     r.classList.toggle('sw-filtered', !!this.dropKeys(tab).length || (isBody && this.boOn()));
+    /* 글자가 빠진 「거르기」 단추 — 지금 걸린 거르기 수를 모서리 표지로 보인다(끈 종류·저장소 수 + 본문 손잡이가 켜졌으면 하나) */
+    var fn = this.dropKeys(tab).length + (isBody && this.boOn() ? 1 : 0), fb = flt.querySelector('.sw-fb');
+    fb.hidden = !fn; fb.textContent = fn ? String(fn) : '';
     var fl = r.querySelector('.sw-filters');
     fl.hidden = !st.filters || phone;
-    if (!fl.hidden) fl.innerHTML = this.filtersHTML();
+    if (!fl.hidden){
+      /* 결과가 올 때마다 다시 그린다 — 칸에 든 포커스는 같은 칸으로 되돌린다(이슈 #20278, 키보드로 거르는 중에 포커스가 사라졌다) */
+      var ff = fl.contains(document.activeElement) && document.activeElement.getAttribute('data-f');
+      fl.innerHTML = this.filtersHTML();
+      ff = ff && fl.querySelector('input[data-f="' + ff + '"]');
+      if (ff) ff.focus({preventScroll: true});
+    }
     this.tabIntoView(tab);                                 /* 도구 줄 칸(경로·사본까지)을 숨긴 뒤라야 탭 칸 폭이 맞다 */
 
     /* 안내 줄(결정 14·49) — 이름 조각의 note. 경로 알림 줄(이슈 #1720 D8)이 맨 위다 */
@@ -1049,7 +1071,7 @@
     if (pz){
       return '<div class="sw-empty" data-pathzero="' + pz.kind + '"><h3>' + esc(pz.head) + '</h3><ul>' +
         pz.items.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' +
-        pz.acts.map(function(a){ return '<button class="sw-btn sw-primary" type="button" data-act="' + a.act + '">' + esc(a.label) + (a.key ? '<kbd>' + a.key + '</kbd>' : '') + '</button>'; }).join('') + '</div>';
+        pz.acts.map(function(a){ return '<button class="sw-btn sw-primary" type="button" data-act="' + a.act + '" data-keep-label="next">' + nextIc(a.act) + esc(a.label) + (a.key ? '<kbd>' + a.key + '</kbd>' : '') + '</button>'; }).join('') + '</div>';
     }
     if (!this.zero){
       this.zero = {copies: null, others: null, waiting: 0};
@@ -1084,10 +1106,10 @@
     } else h = '<div class="sw-empty"><h3>' + esc(info.head) + '</h3>';
     if (info.items.length) h += '<ul>' + info.items.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
     if (this.zero.waiting) h += '<p class="sw-meta">' + icon('progress_activity') + ' 다른 종류와 사본을 재는 중</p>';
-    if (bz && bz.act) h += '<button class="sw-btn sw-primary" type="button" data-act="zero-skip">' + esc(bz.act.label) + '</button> ';
+    if (bz && bz.act) h += '<button class="sw-btn sw-primary" type="button" data-act="zero-skip" data-keep-label="next">' + nextIc('zero-skip') + esc(bz.act.label) + '</button> ';
     info.acts.forEach(function(a, i){
       h += '<button class="sw-btn' + ((bz ? a.primary : i === 0) ? ' sw-primary' : '') + '" type="button" data-act="' + (a.act === 'inc' ? 'retry-inc' : 'to-tab') + '"' +
-           (a.tab ? ' data-tab="' + a.tab + '"' : '') + '>' + esc(a.label) + '</button> ';
+           (a.tab ? ' data-tab="' + a.tab + '"' : '') + ' data-keep-label="next">' + nextIc(a.act) + esc(a.label) + '</button> ';
     });
     return h + '</div>';
   };
@@ -1223,6 +1245,14 @@
       .catch(function(){});
   };
 
+  /* Alt+G — 거르기 줄을 펴고 첫 칸으로, 다시 누르거나 Esc 면 접고 검색 칸으로(이슈 #20278). 폰은 단추와 같은 시트다 */
+  P.filtersKey = function(){
+    if (isPhone()){ this.filterSheet(); return; }
+    this.st.filters = !this.st.filters; this.render();
+    var to = this.st.filters && this.root.querySelector('.sw-filters input');
+    (to || this.inp).focus({preventScroll: true});
+  };
+
   /* ── 키(결정 23, B21) ── */
   P.key = function(e){
     var a = S.keyAct(e), st = this.st, n = this.flat.length;
@@ -1237,11 +1267,12 @@
       return;
     }
     if (a.act === 'esc'){
-      if (st.filters){ st.filters = false; this.render(); return; }
+      if (st.filters){ st.filters = false; this.render(); this.inp.focus({preventScroll: true}); return; }
       if (this.mode === 'win') this.close(true);
       return;
     }
     if (a.act === 'preview'){ st.prev = !st.prev; this.pvKey = null; this.render(); return; }
+    if (a.act === 'filters'){ this.filtersKey(); return; }
     if (a.act === 'inc'){ this.setInc(!st.inc); return; }
     if (a.act === 'hist'){ this.history(a.d); return; }
     /* Alt+K — 어느 탭에서나 경로 칸으로(폰은 거르기 시트, 이슈 #1720 D13). 경로 칸 안의 Alt+K 는 검색 칸으로(위 keydown) */

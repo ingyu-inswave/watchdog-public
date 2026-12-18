@@ -195,7 +195,8 @@ def _leak_scan_files():
     for root in _leak_scan_roots():
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames
-                           if d not in ("__pycache__", "tests", "specs", "plans", "evidence")]
+                           if d not in ("__pycache__", "tests", "specs", "plans", "evidence",
+                                        ".claude", ".worktrees")]      # 다른 세션의 워크트리(이슈 #20536)
             out += [os.path.join(dirpath, fn) for fn in sorted(filenames)
                     if fn.endswith(".py")]
     return out

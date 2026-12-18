@@ -209,7 +209,7 @@ def test_branch_group_in_a_real_browser(tmp_path, monkeypatch):
     z = out["zero"]
     assert z["h3"] == "「IntegrityErrorDeviceVO」 — 찾은 곳에는 없다", z                                 # B37
     assert z["items"][0].startswith("develop 과 브랜치 ") and z["primary"] == 1
-    assert z["label"] == "안 본 1곳에서 찾기 — 코드 화면" and z["skip"] >= 2 and z["help"]              # B38 펼친 채
+    assert z["label"] == "find_in_page안 본 1곳에서 찾기 — 코드 화면" and z["skip"] >= 2 and z["help"]  # B38 펼친 채 — 앞은 아이콘 글자(1-8)
     bz = out["bodyZero"]                                                                                 # I1
     assert bz["bz"] and bz["h3"] == "「esq-test」 — 찾은 곳에는 없다", bz
     assert bz["toTab"] and all(not p for _t, _l, p in bz["toTab"]), bz                                  # 채우지 않은 단추

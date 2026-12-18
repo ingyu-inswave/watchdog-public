@@ -526,7 +526,7 @@ def test_first_failure_offers_retry():
       act('retry').focus(); click(act('retry')); log.push(tx('.bg-no'), fetches.length, foc()); await ans(500); await adv(4900); log.push(fetches.length); await adv(100);
       log.push(fetches.length, tx('.bg-no')); await ans(200, D()); log.push(tx('.bg-out'));
       return log;""")
-    assert r == [None, "내용을 받는 중", "내용을 못 받았다다시 받기", "내용을 받는 중", 2, "title", 2, 3, "내용을 못 받았다다시 받기", "line 1\nline 2"]
+    assert r == [None, "내용을 받는 중", "내용을 못 받았다refresh다시 받기", "내용을 받는 중", 2, "title", 2, 3, "내용을 못 받았다refresh다시 받기", "line 1\nline 2"]
 
 
 def test_request_is_cut_after_eight_seconds():

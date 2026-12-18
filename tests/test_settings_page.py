@@ -7,6 +7,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import defaults  # noqa: E402
+import pace  # noqa: E402
 import settings_page  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
@@ -446,3 +447,39 @@ def test_mark_card_shows_a_rejected_quiet_value():
     card = _mark_card(settings_page.render_page("T", bad={"mark_quiet": "99"}))
     assert "set-row set-bad" in card and 'value="99"' in card
     assert 'role="alert"' in card or "set-err" in card
+
+
+def test_view_card_theme_pick_is_recorded_as_a_pick_other_keys_are_not():
+    """테마 칸은 사람이 고른 날을 적는 `wdView.pickTheme` 로 건다(이슈 #20279 판단 75). 크기 칸은 그대로 `setKey`, `pickTheme` 이 없는
+    옛 기기 스크립트면 테마도 `setKey` 로 건다."""
+    from test_sessionchat_js import _node
+    js = (f"var SRC = {json.dumps(settings_page.VIEW_CARD_JS)};" + _CARD_H + """
+fake.pickTheme = function(v){ calls.push(['pick', v]); };
+win.wdView = fake;
+new Function('window', 'document', SRC)(win, doc);
+dcl.forEach(function(f){ f(); });
+sels[2].value = 'term-amber'; sels[2].L.change();
+sels[0].value = '20'; sels[0].L.change();
+delete fake.pickTheme;
+sels[2].value = 'term-dark'; sels[2].L.change();
+console.log(JSON.stringify(calls));
+""")
+    assert _node(js) == [["pick", "term-amber"], ["view.fz_desk", "20"], ["view.theme", "term-dark"]]
+
+
+def test_pace_rows_sit_under_the_caps_and_show_the_level_now(conn):
+    """판단 24·26 — 두 상한 밑·계정 여유 기준 위, 두 상한 밑에 지금 걸린 수, 단계 밑에 지금 단계와 사용량 화면 링크."""
+    page = settings_page.render_page("T")
+    at = [page.index(f'data-set="{n}"') for n in ("launch_spawn_cap", "launch_queue_cap", "launch_pace", "launch_pace_room", "launch_acct_floor")]
+    assert at == sorted(at)
+    assert "처리량 단계로 지금 2개" in page and "처리량 단계로 지금 3개" in page      # 공장값 — 자동·이력 없음은 보통(기준 2·3)
+    assert "지금 보통(자동)" in page and "/usage#pace" in page
+
+
+def test_saving_the_pace_in_settings_leaves_a_hand_line(conn, monkeypatch):
+    monkeypatch.setattr(pace, "verdict", lambda now=None: pace.Verdict("none"))
+    settings_page.handle_save({"launch_pace": ["low"]})
+    assert [(x.by, x.frm_set, x.to_set, x.why) for x in pace.read_changes()] == [("hand", "auto", "low", pace.SETTINGS_WHY)]
+    settings_page.handle_save({"launch_pace": ["low"]})
+    assert len(pace.read_changes()) == 1                                     # 같은 값은 줄을 안 남긴다(D6)
+    assert "지금 낮음(손)" in settings_page.render_page("T")

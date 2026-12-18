@@ -148,9 +148,11 @@
     home=null;
   }
   bar.isOpen=function(){ return !!open; };
+  /* 줄이 눈에 보이나 — 칸 하나 꼴 셸은 폭 767 이하에서 줄을 감춘다(`desk.css`, 이슈 #20485). 감춘 줄은 판도 못 열고 `s` 도 안 먹는다 */
+  bar.here=function(){ return !!(root&&root.getClientRects().length); };
   bar.close=function(){ close(true); };
   bar.toggle=function(k){
-    if(!root)return;
+    if(!bar.here())return;
     var last='';
     try{ last=localStorage.getItem(LAST); }catch(e){}
     k=pick(k, open, last);
@@ -221,6 +223,7 @@
   var MOVED=['sink', 'sess', 'conn'];
   function fit(){
     var n=tier(window.innerWidth), was=shown;
+    if(open&&!bar.here())close(false);                 /* 열어 둔 채 폭이 줄어 줄이 감춰졌다 — 보이지 않는 판을 열어 두지 않는다 */
     tight(n);
     while(n<PACK&&line.scrollWidth>line.clientWidth)tight(++n);
     shown=n<NARROW&&!MOVED.some(function(k){ return cells[k]&&cut(cells[k]); });

@@ -66,10 +66,10 @@ FAKE_CLAUDE = "#!/bin/sh\nexit 1\n"     # 세션 쪽 플러그인 등록은 이 
 def wd_template(tmp_path_factory):
     """관제소 트리 사본 한 벌(시험·증적·계획은 뺀다). 샌드박스마다 이것을 다시 복사한다."""
     dst = tmp_path_factory.mktemp("wdtree") / "watchdog"
-    # `.git`·`.claude`(메인 체크아웃의 워크트리들) 도 뺀다 — 관제소가 제 레포 뿌리라(이슈 #2294 판 A) 사본에 저장소 표지가 딸려 온다. 메인 체크아웃이면 사본이
+    # `.git`·`.claude`·`.worktrees`(메인 체크아웃의 워크트리들) 도 뺀다 — 관제소가 제 레포 뿌리라(이슈 #2294 판 A) 사본에 저장소 표지가 딸려 온다. 메인 체크아웃이면 사본이
     # 실제 이력의 저장소가 되고, 워크트리면 `.git` 파일이 사본을 워크트리로 보이게 해 배포가 워크트리 가드에 선다.
     shutil.copytree(HERE, dst, symlinks=True, ignore=shutil.ignore_patterns(
-        ".git", ".claude", "tests", "evidence", "plans", "specs", "__pycache__", ".pytest_cache", "node_modules", "*.pyc"))
+        ".git", ".claude", ".worktrees", "tests", "evidence", "plans", "specs", "__pycache__", ".pytest_cache", "node_modules", "*.pyc"))
     return str(dst)
 
 
@@ -602,6 +602,44 @@ def test_deployed_from_code_is_outside_install_fences():
                                              "write_deployed_from")):
             inside.append(ln)
     assert depth == 0 and inside == []
+
+
+def test_docs_status_file_is_written_after_core_copy_fence_only():
+    """`docs/.status.json`(이슈 #1621) — 코어 복사의 `rm -rf "$DST/docs"` 뒤, 울타리 **밖**에서 쓴다(팀 설치 `bin/install` 은
+    core-copy 만 싣고 이 파일은 안 만든다 — 허브 칸은 빈칸). 변경 판정의 `diff -rq` 는 그 파일을 뺀다."""
+    lines = SCRIPT_TEXT.splitlines()
+    end = next(i for i, ln in enumerate(lines) if ln.strip() == "# <<< core-copy")
+    start = next(i for i, ln in enumerate(lines) if ln.strip().startswith("# >>> core-copy"))
+    uses = [i for i, ln in enumerate(lines) if "docs-status" in ln and not ln.lstrip().startswith("#")]
+    assert uses and all(i > end for i in uses), uses                         # 울타리 밖·뒤
+    assert not any("status.json" in ln or "docs-status" in ln for ln in lines[start:end + 1])
+    rm_docs = next(i for i, ln in enumerate(lines) if 'rm -rf "$DST/docs"' in ln and i > start)
+    assert rm_docs < min(uses)                                                # 지운 뒤에 쓴다
+    diffs = [ln for ln in lines if re.search(r'diff -rq .*\bdocs "\$DST/docs"', ln)]
+    assert len(diffs) == 1 and "-x .status.json" in diffs[0], diffs
+
+
+def test_docs_status_file_failure_does_not_stop_deploy():
+    """못 만들어도 배포는 계속이다(경고만) — 만드는 줄이 `if` 조건 안이라 `set -e` 에 안 걸리고, 반쯤 쓴 임시 파일은 치운다."""
+    m = re.search(r'(_ds_tmp="[^\n]*\nif .*?\nfi\n)', SCRIPT_TEXT, re.S)
+    assert m, "상태 파일 블록을 못 찾음"
+    block = m.group(1)
+    assert "bin/docs-status" in block and "--json" in block
+    assert 'mv -f -- "$_ds_tmp" "$DST/docs/.status.json"' in block
+    assert 'rm -f -- "$_ds_tmp"' in block and "주의:" in block and ">&2" in block
+
+
+def test_deploy_writes_status_file_and_rerun_is_still_noop(tmp_path, wd_template, tls_pki):
+    """배포 사본에 상태 파일이 놓이고(git 밖 샌드박스라 고친 날은 빈칸), 둘째 배포는 그 파일 때문에 「갱신: docs/」가 되지 않는다."""
+    box = _personal_box(tmp_path, wd_template, tls_pki)
+    rules = box.rules("https://192.0.2.8:8097")
+    r = box.run(rules=rules)
+    assert r.returncode == 0, r.stderr
+    data = json.loads((box.dst / "docs" / ".status.json").read_text(encoding="utf-8"))
+    assert "generated" in data and "components.md" in data["docs"]
+    assert not list((box.dst / "docs").glob(".status.json.new.*"))
+    r = box.run(rules=rules)
+    assert r.returncode == 0 and "변경 없음 — 복사·재시작 생략" in r.stdout and "갱신: docs/" not in r.stdout, r.stdout
 
 
 # ── 개인 묶음 자리(이슈 #2294 판 A) — `config.personal_src` 규칙 ──────────────────────────────

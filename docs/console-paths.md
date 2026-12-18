@@ -16,6 +16,8 @@
 이 셋 중 하나라도 빠지면 "콘솔이 자동으로 뭘 했는지 아무도 모르는" 상태가 된다.
 계정 자동 전환과 한도 깨우기도 같은 세 조건을 지킨다 — 할 일은 코드가 정하고, 설정 화면에서 끄고, 할 때마다 전환 기록·이슈 로그·알림이 남는다([`docs/sessions.md`](sessions.md) 「계정 한도 대응」).
 
+**저절로 뜨는 답 초안도 같은 세 조건을 지킨다**(이슈 #20494 판 3). 팀원이 보낸 요청이 내게 오면 관제소가 사실 물음의 답 초안 세션을 띄울 수 있다. ① 무엇을 띄울지는 코드(`askdraft` 와 상한 다섯 — 하루 10번, 한 사람이 보낸 것 하루 5번, 같은 요청은 공이 올 때마다 한 번, 동시에 하나, 한 번에 15분과 3달러 — 하루 10번과 한 사람 5번은 저절로 뜬 행(`how='auto'`)만 세고 사람이 누른 것은 뒤 셋에만 묶인다)가 정한다. ② 설정 화면 「팀원 요청」 카드의 `ask.draft_mode` 로 끄고, 공장값이 끈 쪽(`manual`, 누를 때만)이다. ③ 띄울 때마다 `ask_draft_run` 행이 남는다. 줄 선 행을 집어 띄우는 곳은 콘솔 상주 스레드 `askdraft` 하나다 — 배치(`batch.service`)는 Type=oneshot 이라 거기서 띄우면 세션이 배치와 함께 죽는다. 이 세션은 초안까지만 쓰고 보내기는 사람이 카드에서 누르며, 계정 여유 브레이크(`launchgate.acct_block(conn, "askdraft")`)는 누를 때도 걸린다 — [`sessions.md`](sessions.md) 「답 초안 세션은 이슈 세션이 아니다」.
+
 - **token + 허용 목록**(공통): token은 gitignore 파일(`~/.watchdog/token`)에서 읽고
   **URL에 두지 않는다**. 빈 토큰이면 fail-closed(403)·`hmac.compare_digest`(utf-8
   bytes) 상수시간 비교. 동작은 `ops`(핵심 relay 셋·「지금 업데이트」 `update-now`와 플러그인이 등록한 것 — home 의 슬롯 종료, Claude 계정 전환)의 이름→명령으로만 — 임의 명령 불가, argv는
@@ -48,8 +50,13 @@
   `batch` 가 「전달했다」 대신 「승인 창에 걸렸다」로 적고 알린다(이슈 #2132).
 
 - soft(핵심 `ops` 의 relay 셋 `relay-start`·`relay-stop`·`relay-answer`): `POST /op` + `X-Watchdog-Token` 헤더 → 확인 화면 없이 즉시 실행.
+  보관 현황 「지울 것 보기」·「다시 재기」 `retention-plan`(이슈 #20485 — 재기만 하고 지우지 않는다, `POST /op?name=retention-plan&key=` 본문 `token`)도
+  soft 다. 성공하면 303 으로 목록 화면 `/retention/clean/<키>/<목록 id>` 에 간다.
 - hard(슬롯 종료 slot-down·Claude 계정 전환·지금 업데이트 update-now): `/confirm?name=`(토큰 없는 URL) → 브라우저 확인 폼(서버 주입 토큰)에서
   `confirm=1` 제출 → 실행. `/op` 직접 호출은 `confirm=1` 없으면 400. 동작의 실행 전 검사(`precheck`)에 걸리면 돌리지 않고 409(이슈 #20311).
+  보관 현황 지우기 `retention-clean`(이슈 #20485, `POST /op?name=retention-clean&key=<키>&list=<목록 id>` 본문 `token`·`confirm=1`·`skip`)도
+  hard 다. 확인 화면은 `/confirm?name=retention-clean&…` 이 따로 그리고, 실행 전 검사에 걸리면 409 로 그 확인 화면을 띠와 함께 다시 그린다.
+  성공하면 303 으로 기록 화면 `/retention/cleaned/<번호>` 에 간다.
 - 설정 화면의 링크와 플러그인 동작(이슈 #20434): `POST /settings/links/{add,edit,remove,restore,move,relink,look,take}` 와 `POST /settings/plugins/release` 다.
   토큰은 본문 칸 `token` 이고 답은 JSON 이다. 사람이 누를 때 쓰고, 화면이 실린 뒤 스크립트가 부르는 `look` 은 읽기만 한다. `release` 는 멈춘 플러그인의
   기록만 지우고 콘솔을 다시 띄우지 않는다. 자세한 것은 [`docs/console-screens.md`](console-screens.md) 설정 절의 「내 링크」 카드 항목이다.
@@ -84,6 +91,9 @@
 `src.kind` 가 `web`(로그인한 포털 화면)이 아니면 403 `person_only` 로 막는다. 그래서 요청이 나가는 것은 늘 사람이 포털에서 단추를 누른 뒤다. 못 보는 요청은 일지 받기와 번호 읽기 모두에서
 없는 번호와 같게 보이고, 이 판단은 `server/asks.py` 하나가 한다. 팀원 요청 이슈는 서버가 일반 끝점의 쓰기를 409 `use_ask` 로 막고, 사람 손이 아닌 자동 일(정리자·분류 제안·판 깨우기)은
 `tracker.by_hand_clause` 로 이 이슈를 고르지 않는다. 세부는 [`docs/components.md`](components.md) 의 `server/asks*.py` 행과 설계서 `specs/2026-12-17-ask-teammate-20492-design.md` 다.
+
+**팀원 요청 — 관제소 쪽(이슈 #20494 판 2)** — 관제소는 요청을 이슈 출처 글(`tracker.ASK_SRC`)이 아니라 일지의 `ask` 줄이 채우는 사본 표 `team_ask` 의 행으로 알아본다(`tracker.is_ask(conn, 이슈)`). 출처 글은 서버가 요청 이슈를 지을 때 싣는 글일 뿐이다 — 글만 흉내 낸 보통 팀 이슈가 요청 행세를 해 정리·알림·열린 결정 셈을 비껴가지 못하게 하려는 것(M-4)이고, 서버도 일반 이슈 만들기 끝점(`POST /issues`)에서 그 출처를 422 `ask_src` 로 거절한다(요청은 `asks.send` 만 만든다). 사본 표 셋(`team_ask`·`ask_wait`·`ask_notice`)은 합류한 콘솔에만 서고 서버 DB 에는 없다.
+요청을 내보내는 것은 관제소 화면의 폼 둘뿐이다 — `/asks/draft/<초안>` 의 보내기와 요청 카드의 공 넘기기(`/issues/<번호>/ask-turn`). 명령 출처 머리(`X-Watchdog-Src: cli:…`)나 세션 머리(`X-Watchdog-Session`)가 있는 요청은 서버를 부르지 않고 403 이고, 세션은 `watchdog team-ask` 로 초안까지만 올린다. 서버에 못 닿으면 보낼 칸(`sync_outbox`)에 쌓지 않고 거절한다(503) — 나갔는지 모르는 답을 두지 않기 위해서이고, 같은 `op_id` 로 다시 누르면 서버가 한 번만 받는다. 받은 글을 세션에 넣을 때는 늘 `tooltoken.wrap_teammate` 로 감싼다. 알림(공이 넘어옴·기한)과 답으로 이어 가는 길은 [`sessions.md`](sessions.md) 「팀원 요청 답으로 이어 가기」, 화면은 [`console-screens.md`](console-screens.md) 「팀원 요청 카드와 `/asks`」다.
 
 **자기 PC 에 일을 나누는 것(`pcs`·`pcagent`·`pc_view`·`pcrun`·`pcsnap`·`bin/pc`·`bin/pc-run`, 이슈 #20228)은 팀 모드가 아니다** — 가르는 기준 셋이다. ① 관제소 하나가
 자기 PC 를 자기 ssh 키로 부른다. PC 쪽에 서버에서 일을 끌어가는 상주 프로그램이 없고, `pcagent` 는 ssh 강제 명령으로 호출마다 뜨고 끝난다. PC 쪽 실행은 `systemd-run --user` 유닛이다(실행 한 건마다 하나).

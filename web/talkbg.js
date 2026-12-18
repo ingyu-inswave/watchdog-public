@@ -171,7 +171,7 @@ function unfold(k, on){ return '<button type="button" class="lk r" data-bf="' + 
 function bodyHtml(x, v){
   var st = dead(x) && !v.busy ? 'err' : v.st;                     /* 꺼진 세션의 것은 받을 길이 없다 */
   if (!v.d) return st === 'blank' ? '' : st === 'load' ? no('내용을 받는 중')
-    : no('내용을 못 받았다', dead(x) ? '' : '<button type="button" class="ml-b" data-bf="retry">다시 받기</button>');
+    : no('내용을 못 받았다', dead(x) ? '' : '<button type="button" class="ml-b" data-bf="retry" data-keep-label="next">' + icon('refresh') + '다시 받기</button>');
   return '<div class="bg-card">' + (v.d.cmd ? '<div class="bg-in' + (v.all ? ' all' : '') + '">' + lab('명령', unfold('all', v.all))
       + (v.all ? '<pre tabindex="0" data-bf="cmd">' : '<pre class="cl">') + esc(v.d.cmd) + '</pre></div>' : '')
     + '<div class="bg-res">' + lab('출력', lv(lastHtml(x, v), 'span', ' class="r"')) + outHtml(x, v.d) + '</div></div>';

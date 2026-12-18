@@ -50,12 +50,13 @@
     var k = draft && draft.dest;
     return k && k.indexOf('here:') !== 0 && has(list, k) ? k : list.default || null;
   }
-  /* 보낼 곳 한 줄의 글 */
-  function labels(list, key){
+  /* 보낼 곳 한 줄의 글. `start` 는 「세션 바로 띄우기」(이슈 #20485, 안 주면 켬) — 단추 말은 새 이슈 화면(`newissue.py`)과 같다 */
+  function labels(list, key, start){
     if (key === 'keeper') return list.keeper ? {kind: 'keeper', iid: 0, name: '관제소 담당자 ' + list.keeper, tail: '팀 이슈로 만들어 넘긴다', send: '담당자에게 보내기', team: true} : null;
+    var go = launches(list) && start !== false;
     if (key === 'new') return {kind: 'new', iid: 0, name: '새 이슈', team: list.new_team === null ? null : !!list.new_team,
-                               tail: launches(list) ? (list.keeper ? '내 콘솔에 ' : list.repo ? list.repo + ' 저장소에 ' : '') + '만들고 바로 띄운다' : '만들기만 한다 · ' + UNDECIDED,
-                               send: launches(list) ? '새 이슈로 띄우기' : '새 이슈로 담기'};
+                               tail: launches(list) ? (list.keeper ? '내 콘솔에 ' : list.repo ? list.repo + ' 저장소에 ' : '') + (go ? '만들고 바로 띄운다' : '만들기만 한다') : '만들기만 한다 · ' + UNDECIDED,
+                               send: go ? '담고 세션 시작' : '담기만'};
     var r = rowOf(list, key);
     if (!r) return null;
     var o = {iid: r.iid, send: '#' + r.iid + ' 세션에 보내기', team: !!r.team};
@@ -68,7 +69,7 @@
     return o;
   }
   /* 못 보낸 까닭(8절) → 창이 하는 말과 다음에 할 일. `body` 는 JSON 답(JSON 이 아니면 null), `net` 은 답을 못 받음, `pic` 은 그림을 실었나,
-     `kept` 는 이미 서버에 담긴 것({iid, mid} 대화 글 · {iid} 이슈), `bare` 는 새 이슈를 띄우지 않고 만들기만 하는 길(「안 정함」)이다.
+     `kept` 는 이미 서버에 담긴 것({iid, mid} 대화 글 · {iid} 이슈), `bare` 는 새 이슈를 띄우지 않고 만들기만 하는 길(「안 정함」, 「세션 바로 띄우기」를 끔)이다.
      `main` 이 null 이면 주 단추는 보내기 그대로다 */
   function errorOf(a){
     var b = a.body || {}, k = a.kept || null, neu = a.dest === 'new', keep = a.dest === 'keeper', again = ['다시 보내기', 'send'];
@@ -134,10 +135,11 @@
   /* ── 상태 ── */
   function blank(){
     return {text: '', dest: null, picked: false, open: false, destOpen: false, view: false, sending: false, list: 'load', data: null,
-            shot: null, pic: 'ok', at: null, err: null, kept: null, tap: 0, btn: null, main: 'send'};
+            shot: null, pic: 'ok', at: null, err: null, kept: null, tap: 0, btn: null, main: 'send', start: true};
   }
   var S = blank(), root = null, box, ta, view, toast, R = {}, shooting = false, turn = 0, hideT = 0, toastT = 0, memo = false;
   function locked(){ return S.sending || !!(S.err && S.err.lock); }
+  function starts(list){ return launches(list) && S.start; }          /* 새 이슈를 띄우기까지 하나 */
   function listNow(){ return S.list === 'ok' ? S.data : S.list === 'fail' ? BARE : null; }
 
   /* ── 쓰던 글 — 탭 동안(sessionStorage). 그림은 안 남긴다(판단 36) ── */
@@ -210,7 +212,7 @@
   function destIcon(kind){ return kind === 'keeper' ? icon('group') : kind === 'new' ? icon('note_add') : kind === 'here' ? icon('forum')
     : kind === 'sec' ? icon('room_service') : icon('support_agent'); }
   function opt(list, key){
-    var i = labels(list, key);
+    var i = labels(list, key, S.start);
     return '<button class="ss-opt" type="button" role="radio" data-a="pick" data-k="' + esc(key) + '" aria-checked="' + (S.dest === key) + '">' + destIcon(i.kind)
       + who(i.name, i.tail) + icon('check', 'ss-ck') + '</button>';
   }
@@ -224,7 +226,8 @@
       + (list.keeper ? '<div class="ss-sub">관제소 개선</div>' + opt(list, 'keeper') : '')
       + (list.here ? '<div class="ss-sub">지금 보는 이슈</div>' + opt(list, 'here:' + list.here.iid) : '');
     h += '<div class="ss-sub">' + (list.keeper ? '내 기술지원 세션' : '기술지원') + '</div>';
-    if (S.list === 'fail') h += '<div class="ss-none"><span>목록을 못 읽었다</span>' + btn('', 'relist', '다시 읽기') + '</div>';
+    if (S.list === 'fail') h += '<div class="ss-none"><span>목록을 못 읽었다</span><button class="ss-btn" type="button" data-a="relist" data-keep-label="next">'
+      + icon('refresh') + '다시 읽기</button></div>';                                /* 못 읽은 목록의 다음 동작 — 아이콘+글자(1-8) */
     else h += fields.map(function(f){ return opt(list, 'field:' + f.iid); }).join('') || '<div class="ss-none">열린 기술지원이 없다</div>';
     return '<div class="ss-list" role="radiogroup" aria-labelledby="ssDest">' + h + '<div class="ss-sub">따로 시작</div>' + opt(list, 'new') + '</div>';
   }
@@ -239,12 +242,14 @@
     if (i.kind === 'keeper') return h + '<dt>보는 사람</dt><dd>팀원 모두(' + (S.shot ? '글과 그림' : '글') + '). 보낸 뒤에는 지울 수 없다</dd>'
       + '<dt>그다음</dt><dd>담당자가 알림을 받고 시작한다. 진행은 이 이슈에서 본다</dd></dl>';
     if (!launches(list)) return h + '<dt>저장소</dt><dd>' + esc(UNDECIDED) + '</dd><dt>세션</dt><dd>띄우지 않는다. 이슈에서 저장소를 고른 뒤 띄운다</dd></dl>';
-    return h + '<dt>저장소</dt><dd>' + esc(list.repo || GUESS) + '</dd>' + (list.launch ? '<dt>세션</dt><dd>' + esc(list.launch) + '</dd>' : '') + '</dl>';
+    var ses = S.start ? list.launch : '띄우지 않는다. 이슈에서 띄운다';
+    return h + '<dt>저장소</dt><dd>' + esc(list.repo || GUESS) + '</dd>' + (ses ? '<dt>세션</dt><dd>' + esc(ses) + '</dd>' : '') + '</dl>'
+      + '<button class="ss-start" type="button" role="checkbox" data-a="start" aria-checked="' + S.start + '"' + (off ? ' disabled' : '') + '><span class="ss-tick">' + icon('check') + '</span>세션 바로 띄우기</button>';
   }
   function render(){
     sync();
     if (!S.open) return;
-    var list = listNow(), i = S.dest && list ? labels(list, S.dest) : null, off = locked(), e = S.err, s = S.shot, at = S.at;
+    var list = listNow(), i = S.dest && list ? labels(list, S.dest, S.start) : null, off = locked(), e = S.err, s = S.shot, at = S.at;
     var team = !i || i.team === false ? '' : (i.team ? '' : '팀 이슈가 되면 ') + '이 그림은 팀원 모두가 볼 수 있다';
     var main = S.sending ? ['보내는 중', ''] : e && e.main ? e.main : [i ? (S.pic === 'failed' ? '그림 없이 보내기' : i.send) : '보내기', 'send'];
     S.main = main[1];
@@ -376,7 +381,7 @@
   function shoot(){
     var fab = D.getElementById('fabtog'), b = S.btn, over = false, job, t;
     shooting = true; hush(); drop(S.shot);
-    S.shot = null; S.err = null; S.at = W.wdMark.where(); S.at.when = new Date();
+    S.shot = null; S.err = null; S.start = true; S.at = W.wdMark.where(); S.at.when = new Date();
     adopt();
     if (fab) fab.checked = false;                        /* 빠른 액션만 닫고 찍는다(판단 6) */
     dests(false);
@@ -434,7 +439,7 @@
     if (k && k.up) return post(WDB + '/issues/' + k.iid + '/file', pack(form({fmt: 'json', once: '1'}), 'file')).then(function(x){
       if (x.status !== 200 || !x.body || !x.body.ok) { if (x.body && x.status !== 403 && x.status !== 503) x.body = {issue: k.iid, failed: (x.body.failed || []).length ? x.body.failed : [{why: x.body.error || x.body.why}]}; return x; }
       k.up = false;                                      /* 그림은 올랐다 — 남은 일은 띄우기뿐이다(만들기만 하는 길이면 끝났다) */
-      return neu && !launches(list) ? {status: 200, body: {ok: true, issue: k.iid, launched: false}} : ask();
+      return neu && !starts(list) ? {status: 200, body: {ok: true, issue: k.iid, launched: false}} : ask();
     });
     if (k) return post(WDB + '/issues/' + k.iid + '/session', urlenc({fmt: 'json'}));
     o = bodyText({kind: neu || keep ? 'issue' : 'chat', file: keep && s ? fileName(S.at.when) : '', text: S.text, path: S.at.path, title: S.at.title, pic: S.pic,
@@ -442,7 +447,7 @@
     if (keep) return post(WDB + '/issues/new', pack(form({fmt: 'json', to: 'keeper', text: o}), 'files'));
     if (!neu) return post(WDB + '/issues/' + row.iid + '/sessionchat', pack(form({sid: row.sid, text: o}), 'img'));
     f = form({fmt: 'json', to: 'new', text: o});
-    if (launches(list)) f.append('launch', '1');
+    if (starts(list)) f.append('launch', '1');
     if (list.repo) f.append('repo', list.repo);
     return post(WDB + '/issues/new', pack(f, 'files'));
   }
@@ -455,7 +460,7 @@
     ask().then(function(x){ S.sending = false; got(x); });
   }
   function got(x){
-    var b = x.body || {}, neu = S.dest === 'new', keep = S.dest === 'keeper', bare = neu && !launches(listNow()), sid;
+    var b = x.body || {}, neu = S.dest === 'new', keep = S.dest === 'keeper', bare = neu && !starts(listNow()), sid;
     if (x.status === 200 && (neu && !bare ? b.launched : keep || bare ? b.ok && b.issue : b.ok || b.late)) { done(b, neu, keep); return; }
     S.err = errorOf({dest: S.dest, status: x.status, body: x.body, net: x.net, pic: !!S.shot, kept: S.kept, bare: bare});
     if (S.err.code === 'relay') { sid = b.sid || (S.kept && S.kept.sid) || rowOf(S.data, S.dest).sid; S.kept = {iid: iidOf(S.dest), sid: sid, mid: b.mid}; }
@@ -466,7 +471,7 @@
     else say(icon('report_problem'), ' ss-bad', S.err.title, S.err.lock ? '' : '글은 남아 있다', '열기', show);
   }
   function done(b, neu, keep){
-    var made = neu && !b.launched, iid = neu || keep ? b.issue : iidOf(S.dest), pic = !!S.shot;
+    var made = neu && !b.launched, off = made && launches(listNow()), iid = neu || keep ? b.issue : iidOf(S.dest), pic = !!S.shot;
     var url = WDB + '/issues/' + iid + (keep || made ? '' : '/talk'), go = function(){ leave(url); }, was = S.open;
     var first = squash(S.text.trim().split('\n')[0]), what = pic ? '글과 그림을' : '글을';
     S.err = null; if (was) hide();
@@ -476,7 +481,7 @@
     if (keep && b.team === 'queued') say(icon('schedule'), ' ss-wait', '아직 보내지 못했다', b.why || '팀 서버에 닿지 않는다. 내 콘솔에 담아 두었고, 닿으면 저절로 간다.', '이슈 열기', go);
     else if (keep && b.team === 'piclate') say(icon('schedule'), ' ss-wait', '#' + iid + ' 로 글만 보냈다', '그림은 아직 못 올렸다. 팀 서버에 닿으면 저절로 붙는다.', '이슈 열기', go);
     else if (keep) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 로 담당자에게 보냈다', b.keeper + ' 에게 알림이 간다. 진행은 이 이슈에서 본다.', '이슈 열기', go);
-    else if (made) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 를 만들었다', '저장소를 안 정했다. 이슈에서 저장소를 고른 뒤 띄운다.', '이슈 열기', go);
+    else if (made) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 를 만들었다', off ? '세션은 띄우지 않았다. 이슈에서 띄운다.' : '저장소를 안 정했다. 이슈에서 저장소를 고른 뒤 띄운다.', '이슈 열기', go);
     else if (neu) say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 를 만들고 띄웠다', b.title || first, '대화 열기', go);
     else if (b.state === 'waking') say(icon('hourglass_top'), ' ss-wait', '#' + iid + ' 세션을 깨우는 중', '깨면 ' + what + ' 읽는다. 못 깨우면 대화에 표시된다.', '대화 열기', go);
     else if (b.state === 'held') say(icon('hourglass_top'), ' ss-wait', '#' + iid + ' 세션을 깨우는 중', '앞 글 다음에 읽는다. 못 깨우면 대화에 표시된다.', '대화 열기', go);
@@ -518,6 +523,7 @@
     else if (a === 'send') send();
     else if (a === 'dest') { S.destOpen = !S.destOpen; render(); if (S.destOpen) toDest(); }
     else if (a === 'pick') { S.dest = t.getAttribute('data-k'); S.picked = true; S.destOpen = false; S.err = null; save(); render(); focusOn('.ss-cur'); }
+    else if (a === 'start') { S.start = !S.start; render(); focusOn('[data-a=start]'); }
     else if (a === 'relist') dests(false);
     else if (a === 'other') { S.err = null; dests(true); }           /* 목록이 낡아 못 보냈을 수 있다 — 새로 읽어 편다 */
     else if (a === 'again') { hide(); shoot(); }

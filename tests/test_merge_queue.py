@@ -13,12 +13,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 from helpers import _REAL_WORKTREE_INDEX
 
+import autorepair
 import config
 import gatelog  # noqa: E402
 import gitlog  # noqa: E402
 import issues
 import links
 import livediff
+import mainfix
 import merge_queue
 import merge_worker
 from helpers import capture_notes, mq_item
@@ -2856,3 +2858,115 @@ def test_manual_verdict():
     V = merge_worker.manual_verdict
     assert V("충돌: x") == "conflict" and V("게이트 red") == "gate_red" and V("경합: y") is None
     assert V("충돌: x", held="gate_red") == "gate_red" and V("게이트 red", sync=True) == "sync_conflict"
+
+
+# ── 「main 점검」(이슈 #20277) ────────────────────────────────────────
+
+def _repair(conn, title, tags):
+    return tracker.create(conn, title, tags=f"{tags},{tracker.REPAIR_TAG}", size="S")
+
+
+def _last_run(**last):
+    mainfix.update(mainfix.DEFAULT_STATE, lambda s: s.update(last={"sha": "a" * 40, "at": "2026-12-17T10:00:00", **last}))
+
+
+def _checks(html):
+    """화면의 「main 점검」 자리들 — {저장소 키: 자리 HTML}, 선 차례 그대로."""
+    return {m.group(1): m.group(0) for m in re.finditer(r'<section class="mq-sec mq-ck"[^>]* id="main-([^"]*)">.*?</section>', html, re.S)}
+
+
+def test_main_check_has_no_place_without_a_record_or_an_issue(conn):
+    assert _checks(merge_queue.render_page("T")) == {}
+
+
+def test_main_check_quiet_result_line(conn):
+    """초록이면 머리 한 줄뿐이고, 관제소 저장소에만 선다."""
+    _last_run(verdict="green", publish="ok")
+    html = merge_queue.render_page("T")
+    got = _checks(html)
+    assert 'class="mq-ck-top"' not in html
+    assert list(got) == ["watchdog"] and "ar-line" not in got["watchdog"]
+    assert "전체 시험 통과" in got["watchdog"] and "공개 발행됨" in got["watchdog"] and "k-ok" in got["watchdog"]
+
+
+@pytest.mark.parametrize("state, kind, words", [
+    ({"last": {"verdict": "red", "tests": ["tests/test_a.py::test_x[a::b]", "tests/test_b.py::test_y"]}}, "fail",
+     ["전체 시험 실패 2건", "공개 발행 멈춤"]),
+    ({"last": {"verdict": "red", "todo": {"x": 1}, "tests": ["tests/test_a.py::test_x[a::b]", "tests/test_b.py::test_y"]}}, "fail",
+     ["수리 이슈가 아직 안 열림(test_x[a::b] 외 1건)"]),
+    ({"last": {"verdict": "green", "publish": "red"}}, "fail", ["전체 시험 통과", "공개 발행 실패"]),
+    ({"last": {"verdict": "green", "publish": "stop"}}, "wait", ["공개 발행 멈춤 — 다음 점검이 다시 한다"]),
+    ({"last": {"verdict": "green", "publish": "todo"}}, "ok", ["공개 발행 기다림"]),
+    ({"last": {"verdict": "green", "publish": "ok"}, "unsure": 2}, "ok", ["그 뒤 2번 못 잼"]),
+])
+def test_last_check_words(state, kind, words):
+    got = merge_queue._last_check(state)
+    assert got["kind"] == kind and [w for w in words if w not in [got["word"], *got["tail"]]] == []
+
+
+@pytest.mark.parametrize("state", [{}, {"last": None}, {"last": []}, {"last": {"verdict": "?"}}, {"unsure": 3}])
+def test_last_check_without_a_verdict(state):
+    assert merge_queue._last_check(state) is None
+
+
+def test_main_check_lines_per_repo(conn):
+    """저장소마다 자리 하나. 머지 줄이 없는 저장소의 이슈도 선다. 자리는 손댈 것 아래, 오늘 끝남 위다."""
+    a, b, c = _repair(conn, "main 전체 시험 빨강 — <x>", "repo:watchdog"), _repair(conn, "빨강 둘", "repo:edge"), _repair(conn, "빨강 셋", "repo:gone")
+    _repair_done = _repair(conn, "고친 것", "repo:edge")
+    tracker.update(conn, _repair_done, state="done")
+    html = merge_queue.render_page("T")
+    got = _checks(html)
+    assert list(got) == ["edge", "gone", "watchdog"]             # 시험의 등록 표는 edge·claude 둘이다 — 등록 차례가 먼저
+    for key, iid in (("watchdog", a), ("edge", b), ("gone", c)):
+        assert re.findall(r'class="ar-iss" href="/issues/(\d+)"', got[key]) == [str(iid)], key
+    assert "&lt;x&gt;" in got["watchdog"] and ".ar-line" in html.split("</style>")[0]
+    assert html.index('<section class="mq-sec" data-sec="lanes"') < html.index('<section class="mq-sec mq-ck"') < html.index('<section class="mq-sec" data-sec="done"')
+
+
+def test_main_check_leaves_out_issues_that_have_a_job(conn, monkeypatch):
+    line = {"iid": 7, "title": "x", "job": "", "repo": "edge", "state": "wait", "word": "수리 기다림", "stuck": False, "why": "", "sess": None,
+            "place": ""}
+    monkeypatch.setattr(autorepair, "lines", lambda conn, **kw: [dict(line, iid=8, job="fix"), line])
+    assert re.findall(r"/issues/(\d+)", _checks(merge_queue.render_page("T"))["edge"]) == ["7"]
+
+
+def test_main_check_stuck_repo_comes_first(conn):
+    _last_run(verdict="green", publish="ok")
+    iid = _repair(conn, "빨강", "repo:gone")
+    conn.execute("UPDATE issue SET created='2026-01-01T00:00:00' WHERE id=?", (iid,))
+    conn.commit()
+    got = _checks(merge_queue.render_page("T"))
+    html = merge_queue.render_page("T")
+    assert list(got) == ["gone", "watchdog"] and "ar-stuck" in got["gone"]
+    top = re.search(r'<a class="mq-ck-top" href="#main-gone">.*?</a>', html, re.S)
+    assert top and "gone 1" in top.group(0) and "관제소" not in top.group(0)
+    assert top.start() < html.index('<section class="mq-sec" data-sec="lanes"')
+
+
+def test_main_check_follows_the_shown_repo(conn, monkeypatch):
+    _last_run(verdict="green", publish="ok")
+    _repair(conn, "빨강", "repo:edge")
+    _repair(conn, "빨강", "repo:gone")
+    for only, want in (("edge", ["edge"]), ("watchdog", ["watchdog"]), ("claude", []), ("gone", ["gone"])):
+        monkeypatch.setattr(merge_queue, "lane_scope", lambda only=only: only)
+        html = merge_queue.render_page("T")
+        assert list(_checks(html)) == want, only
+        assert ("머지 줄이 없다" in html) == (only not in config.MERGE_REPOS)
+
+
+def test_main_check_read_failures_do_not_break_the_page(conn, monkeypatch):
+    def broken(*a, **kw):
+        raise RuntimeError("x")
+    _last_run(verdict="green", publish="ok")
+    monkeypatch.setattr(autorepair, "lines", broken)
+    got = _checks(merge_queue.render_page("T"))["watchdog"]
+    assert "자동 수리 이슈를 못 읽었다" in got and "전체 시험 통과" in got
+    with monkeypatch.context() as m:
+        m.setattr(merge_queue, "lane_scope", lambda: "edge")
+        got = _checks(merge_queue.render_page("T"))
+        assert list(got) == ["edge"] and "자동 수리 이슈를 못 읽었다" in got["edge"]
+    monkeypatch.setattr(mainfix, "load", broken)
+    assert "자동 수리 이슈를 못 읽었다" in _checks(merge_queue.render_page("T"))["watchdog"]
+    monkeypatch.setattr(merge_queue, "main_checks_html", broken)
+    html = merge_queue.render_page("T")
+    assert _checks(html) == {} and '<section class="mq-sec" data-sec="lanes"' in html

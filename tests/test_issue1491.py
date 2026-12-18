@@ -164,7 +164,9 @@ def test_session_hold_is_refused_and_told_how_to_wait(live, conn, monkeypatch):
     iid = _open_issue(conn)
     code, out, err = _cli([f"/issues/{iid}/state", "state=hold"])
     assert code != 0 and _state(conn, iid) == "open"
-    assert f'issue-followup {iid} "<제목>" --wait-until <날짜> --cond "<조건>" (판 장부 이슈면 --pan <판> 도, 이슈·머지 요청이 끝나길 기다리면 --cond-issue <번호>[:<판>]·--cond-merge <요청번호> 도)' in err
+    # 시각과 계정 여유(이슈 #20485 3-2)
+    assert (f'issue-followup {iid} "<제목>" --wait-until <날짜[THH:MM]> --cond "<조건>" (판 장부 이슈면 --pan <판> 도, 이슈·머지 요청이 끝나길 기다리면 '
+            '--cond-issue <번호>[:<판>]·--cond-merge <요청번호> 도, 계정 여유가 돌아올 때까지면 --wait-room)') in err
     status, _, _ = live.post(f"/issues/{iid}/state", {"state": "hold"}, token="tok")
     assert status == 302 and _state(conn, iid) == "hold"
 

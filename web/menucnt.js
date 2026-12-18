@@ -10,9 +10,10 @@
         「 · 문제 n」이 붙는다. 수는 그대로다. 0 이거나 `b` 가 없으면(옛 저장값) 지금 꼴 그대로, 못 센 칸(「?」)에는 안 단다.
      3-2. 답의 `s`(이 기기가 기억한 보는 저장소의 범위 키, 이슈 #20179 판 4)가 있으면 칸의 수는 `by[경로][s]`(없으면 0), 문제 수는
         `bby[경로][s]` 다. 숫자는 주소의 잠시 보기(`?repo=`)를 따르지 않는다(판단 47). 「다른 저장소 n」은 `pure.other` 다.
-     3-3. 보는 저장소를 고른 동안(작업 7, 판단 9·78·80·83) — 레일 고르개 아래 「다른 저장소 n」 줄과 다른 범위의 빨간 「<이름> 문제 n」·
-        「<이름> 줄 정지」 줄(`[data-scope-others]`), 접힌 레일 고르개의 작은 배지와 빨간 테(`.dscope`), 폰 「다른」 칩(`.topother`), 메뉴 시트의
-        「보는 저장소」 줄 끝 「· 다른 n」(`[data-scope-otxt]`)을 같은 값으로 그린다. 이름은 답의 `nm`(범위 키 → 이름)이다. 모두 누르면 고르개다.
+     3-3. 보는 저장소를 고른 동안(작업 7, 판단 9·78·80·83) — 접힌 레일 고르개의 작은 배지와 빨간 테(`.dscope`), 펼친 레일 고르개의 빨간 배지(`.dscr` — 다른 범위에
+        문제·줄 정지가 있을 때만, 이슈 #20485 4-2: 레일의 「다른 저장소 n」 줄은 걷었다), 폰 「다른」 칩(`.topother`), 메뉴 시트의
+        「보는 저장소」 줄 끝 「· 다른 n」(`[data-scope-otxt]`)을 같은 값으로 그린다. 고르개의 툴팁과 aria-label 이 수와 「<이름> 문제 n」·「<이름> 줄 정지」를 말한다.
+        이름은 답의 `nm`(범위 키 → 이름)이다. 모두 누르면 고르개다.
      3-4. 서브탭 「기술지원」(`/field`, 이슈 #20243 판단 5)도 같은 칸 하나다 — 레일·시트·서브탭 줄의 그 칩에 선다. 작업 수와 겹치지 않아 대신
         말하는 합에 그대로 더한다.
      4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가, 「메뉴」 칸이 없는 기본 메뉴는 「작업」 탭이 대신 말한다(결정 8, 이슈 #20141). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
@@ -273,25 +274,27 @@
   /* 자리마다 그린 값을 `data-scope-said` 로 단다 — 같은 값이면 다시 그리지 않는다. 드로어 뒤에서 먼저 그릴 때는 머리(`.top`)와 시트가 아직 없어
      값이 같아도 뒤에 선 자리는 그 자리대로 그린다 */
   function fresh(el,key){if(!el||el.getAttribute('data-scope-said')===key)return false;el.setAttribute('data-scope-said',key);return true;}
+  /* 고르개의 툴팁(우리 상자 `data-tip` 과 브라우저 `title`) — 처음 실린 글 뒤에 무엇이 있는지 잇는다. 끝 글쇠 「 (g r)」 앞에 넣는다(상자가 글쇠를 따로 읽는다).
+     메뉴 칸에는 달지 않는다 — 그 칸은 이름에 개수가 섞이지 않게 `tip()` 이 접힌 레일 상자에만 잇는다 */
+  function scopeTip(t,said){
+    var base=t.getAttribute('data-tip-base');
+    if(base===null&&t.hasAttribute('data-tip')){base=t.getAttribute('data-tip');t.setAttribute('data-tip-base',base);}
+    if(base===null)return;
+    var bm=/^([\s\S]*?)( \([^)]*\))?$/.exec(base),tx=bm[1]+(said?' — '+said:'')+(bm[2]||'');
+    t.setAttribute('data-tip',tx);t.setAttribute('title',tx);
+  }
   function paintScope(){
     var v=others(held,lost),key=JSON.stringify(v);
     var count=v&&(v.n===null||v.n>0),said=v?[count?(v.n===null?'다른 저장소 '+UNK:'다른 저장소에 손댈 것 '+v.n+'건'):''].concat(v.red).filter(Boolean).join(', '):'';
-    var box=document.querySelector('[data-scope-others]');
-    if(fresh(box,key)){
-      var h='';
-      if(count)h+='<button type="button" class="dother" data-scope-open title="눌러서 저장소별로 본다"><span class="lb">다른 저장소</span>'+num(v.n)+
-        '<span class="srlive"> '+esc(said)+'</span>'+msr('chevron_right')+'</button>';
-      (v?v.red:[]).forEach(function(t){
-        h+='<button type="button" class="dother bad" data-scope-open title="눌러서 저장소별로 본다">'+msr('report_problem')+'<span class="lb">'+esc(t)+'</span>'+msr('chevron_right')+'</button>';
-      });
-      box.innerHTML=h;box.hidden=!h;
-    }
-    var t=document.querySelector('.dscope'),b=t&&t.querySelector('.dscb');
+    var t=document.querySelector('.dscope'),b=t&&t.querySelector('.dscb'),r=t&&t.querySelector('.dscr');
     if(fresh(t,key)){
-      t.classList.toggle('hot',!!(v&&v.red.length));
+      var isred=!!(v&&v.red.length);
+      t.classList.toggle('hot',isred);
       if(b){b.textContent=count?(v.n===null?'?':v.n>99?'99+':String(v.n)):'';b.hidden=!count;}
+      if(r){r.textContent='!';r.hidden=!isred;}      /* 펼친 레일의 빨간 배지 — 접힌 꼴은 CSS 가 감춘다 */
       var nm=t.querySelector('[data-scope-name]');
       t.setAttribute('aria-label','보는 저장소: '+(nm?nm.textContent:'')+(said?' · '+said:'')+' — 바꾸기');
+      scopeTip(t,said);
     }
     each([document].concat(slots()),function(d){      /* 칸 하나 꼴 셸의 칸 문서도 머리 칩을 든다(레일 없는 창 폭) */
       var c=d.querySelector('.topother'),hot=!!(v&&v.red.length);

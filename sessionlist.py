@@ -13,6 +13,7 @@ import time
 import urllib.parse
 from typing import NamedTuple
 
+import askcopy
 import cache
 import claude_run
 import machinewait
@@ -71,6 +72,7 @@ class Round(NamedTuple):
     origin: str
     start: str
     end: str
+    label: str = ""          # 발사 기록의 표시 이름(`issue_session.tmux`) — 수리 세션은 `merge-<큐>-<브랜치>`(이슈 #20277)
 
 
 def rounds_of(conn, iid):
@@ -102,7 +104,7 @@ def rounds_of(conn, iid):
         chain = chain + 1 if r.get("origin") == "inherit" else 0
         out.append(Round(iid, n, chain + 1, r.get("bg_id") or "", r.get("claude_sid") or "",
                          r.get("origin") or "launch", r["created"],
-                         mine[n]["created"] if n < len(mine) else ""))
+                         mine[n]["created"] if n < len(mine) else "", r.get("tmux") or ""))
     return out
 
 
@@ -379,7 +381,7 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
                     or (rnd.sid and r["sid"] == rnd.sid)), None)
     live = None if registry is None else reg is not None
     open_dec = ()
-    if rnd.iid is not None:
+    if rnd.iid is not None and not askcopy.not_to_answer(conn, [rnd.iid]):     # 남의 요청의 물음은 세션의 결정 대기가 아니다(M-3)
         open_dec = tuple((d["id"], d["created"]) for d in tracker.decisions(conn, rnd.iid, state="open")
                          if rnd.start <= d["created"] and (not rnd.end or d["created"] < rnd.end))
     job = job_state(rnd.bg) if rnd.bg else None
@@ -674,12 +676,15 @@ def _unpriced(mrow):
 
 class CostTotal(NamedTuple):
     """이슈 전 회차 비용·토큰 합(이슈 #20209) — 읽은 회차만의 합이고, 못 읽은 회차는 `pending` 으로 센다.
-    `usd`·`tokens` 가 None 이면 한 회차도 못 읽었다."""
+    `usd`·`tokens` 가 None 이면 한 회차도 못 읽었다. `run` 은 회차마다 돈 시간(분)의 합(이슈 #20485 5-1) — 시작부터 마지막 활동까지만
+    더하고 회차 사이의 빈 시간은 넣지 않는다. `run_pending` 은 시간을 몰라 뺀 회차 수, `run` 이 None 이면 한 회차도 몰랐다."""
     usd: object
     rounds: int
     pending: int
     unpriced: int
     tokens: object = None
+    run: object = None
+    run_pending: int = 0
 
 
 def as_cost_total(v):
@@ -703,6 +708,43 @@ def issue_cost_total(mine, rnd, mangru):
         tokens = (tokens or 0) + _tokens(mrow)
         unpriced += _unpriced(mrow)
     return CostTotal(usd, len(mine), pending, unpriced, tokens)
+
+
+def _round_run_min(r, mrow, busy, now, here_end, rest):
+    """회차 하나가 실제로 돈 분 — 시작부터 마지막 활동까지(`busy` 면 지금까지). 끝은 다음 회차 시작을 넘지 않는다(같은 세션을 이어 쓰거나
+    앞 회차가 산 채로 남아도 겹쳐 세지 않게). 모르면 None. `here_end` 는 지금 보는 회차만의 끝 후보이고, `rest` 는 그 회차가 산 채로 쉬나다 —
+    그때는 잡 타임라인과 mangru 가운데 늦은 쪽이 마지막 활동이다(mangru 는 늦게 온다)."""
+    start = kst(r.start)
+    if start is None:
+        return None
+    z = (mrow or {}).get("last_activity_at")
+    seen = utc_to_kst(z) if z else None
+    if busy:
+        end = now
+    elif rest and seen and here_end:
+        end = max(seen, here_end)
+    else:
+        end = seen or here_end
+    nxt = kst(r.end)
+    if end is not None and nxt is not None:
+        end = min(end, nxt)
+    return None if end is None else max(0, _mins(end, start))
+
+
+def issue_run_total(mine, rnd, mangru, now, *, busy, live=False, here_end=None):
+    """그 이슈의 회차들이 돈 시간 합 `(분 또는 None, 시간을 몰라 뺀 회차 수)` — 이미 읽은 레지스트리·mangru 행만 쓴다(회차마다
+    `steps_for` 를 부르지 않는다, 목록을 짓는 시간이 늘지 않게). `busy` 는 지금 보는 회차(`rnd`)가 일하는 중인가다 — 등록부에 있기만 한
+    회차를 지금까지로 세면 마치고 쉬는 세션의 빈 시간이 날마다 더해진다."""
+    total, pending = None, 0
+    for r in mine:
+        here = r.bg == rnd.bg
+        sid = rnd.sid if here else r.sid
+        m = _round_run_min(r, mangru.get(sid) if sid else None, here and busy, now, here_end if here else None, here and live)
+        if m is None:
+            pending += 1
+        else:
+            total = (total or 0) + m
+    return total, pending
 
 
 # 비용 칸에 무엇을 보이나 — 사람 설정 `sessions.cost_view`(이슈 #20209 사람 답: 「사용량으로 표시할지 사용금액으로
@@ -746,6 +788,8 @@ def cost_tip(total, round_val):
         out += f" · 집계 전 회차 {total.pending}개는 빠졌다"
     if total.unpriced:
         out += f" · 단가를 못 찾은 모델이 든 회차 {total.unpriced}개"
+    if total.run_pending:
+        out += f" · 시간을 모르는 회차 {total.run_pending}개는 빠졌다"
     return out
 
 
@@ -840,6 +884,10 @@ def _context(conn, rnd, issue, mine, *, registry, live_bgs, mangru, now, owner=N
         end = ((v.kind == "rest" or (v.kind == "closed" and sig.live)) and (sig.last_at or sig.job_at)) \
             or ended_at(rnd, mrow)
     total = issue_cost_total(mine, rnd, mangru) if rnd.iid is not None and mine else None
+    if total is not None and total.rounds > 1:
+        run, run_pending = issue_run_total(mine, rnd, mangru, now, busy=v.group == "work", live=sig.live,
+                                           here_end=end or (sig.live and (sig.last_at or sig.job_at)) or None)
+        total = total._replace(run=run, run_pending=run_pending)
     return _Ctx(rnd, issue, mine, sig, v, mrow, end, total)
 
 
@@ -888,9 +936,11 @@ def mark(kinds, stale=False):
     return f'<i class="{f"mk {cls}".strip()}" aria-hidden="true"></i>'
 
 
-def _row(conn, c, now, cwd=""):
+def _row(conn, c, now, cwd="", name=""):
     """판정 재료 → 목록 행 dict. 이슈 있는 행은 단계(`sessionsteps.steps_for`)로 막대·남은 수를 얻는다.
-    `cwd` 는 이슈 없는 행만 싣는다(등록부 행의 작업 폴더, 못 읽으면 빈 글) — 이슈 없는 줄의 범위가 그 폴더의 저장소다(이슈 #20179 판 4)."""
+    `cwd` 는 이슈 없는 행만 싣는다(등록부 행의 작업 폴더, 못 읽으면 빈 글) — 이슈 없는 줄의 범위가 그 폴더의 저장소다(이슈 #20179 판 4).
+    `name` 도 이슈 없는 행만 싣는다(`_name_of` — 등록부의 원래 세션 이름, 없으면 잡 state 의 이름). 제목(`title`)은 요약으로 바뀔 수 있어
+    `batch-` 로 시작하는 배치 세션을 가르는 일(`flow._free_row`, 이슈 #20277)은 이 칸으로 한다."""
     import sessionsteps            # 순환 import 를 피한다 — sessionsteps 가 이 모듈을 쓴다
     rnd, sig, v = c.rnd, c.sig, c.v
     known = cost_known()
@@ -903,6 +953,7 @@ def _row(conn, c, now, cwd=""):
            "cost": cost_cell(c, view) if known else "",
            "cost_round": round_text(c.mrow, view) if known else "",
            "cost_total": c.total if known else None, "run": "", "bar": [], "start": rnd.start,
+           "rounds": c.total.rounds if c.total else 1, "cost_tip": "",
            "ended_at": _iso(c.end) if v.group == "ended" else "", "live": bool(sig.live),
            "wait_min": None, "steps": None, "g": _dot(c),
            # 끝난 모양(이슈 #1117) — 작업 흐름이 구획을 가르는 근거. flow_only 는 3일 창 밖이지만 흐름이 쓰는 행
@@ -913,9 +964,12 @@ def _row(conn, c, now, cwd=""):
            "perm": None, "at": _iso(now), "after": None, "stop": sig.stop,
            # 한도 갈래의 까닭·시각(이슈 #20290) — 「계정 한도」 구획·세션 줄·알림 카드가 같은 판정을 읽는 근거
            "limit_why": sig.limit_why, "limit_at": sig.limit_at, "limit_resets": sig.limit_resets,
-           "limit_window": sig.limit_window, "limit": None}
+           "limit_window": sig.limit_window, "limit": None,
+           # 회차의 출처와 발사 때 이름(이슈 #20277) — 머지 큐 수리 세션(`origin=repair`, `merge-<큐>-…`)을 이슈 행이 알아본다
+           "origin": rnd.origin, "label": rnd.label}
     if rnd.iid is None:
         row["cwd"] = cwd
+        row["name"] = name or title
     info = {"stop_min": _mins(now, c.end) if c.end else 0}
     asked = [d for d in (kst(t) for _d, t in sig.open_decisions) if d]
     if asked:
@@ -933,6 +987,13 @@ def _row(conn, c, now, cwd=""):
         st = utc_to_kst((c.mrow or {}).get("started_at")) if c.mrow else None
         to = c.end if v.kind == "rest" and c.end else now
         row["run"] = run_text(_mins(to, st), v.kind != "rest") if st and sig.live else ""
+    t = c.total
+    if rnd.iid is not None and t is not None and t.rounds > 1:
+        # 이슈 줄 시간도 비용처럼 전 회차 합이다(이슈 #20485 5-1) — 몇 회차인지는 `rounds`, 빠진 회차는 풀이(`cost_tip`)에 센다
+        if t.run is not None:
+            row["run"] = "합 " + run_text(t.run, bool(sig.live))
+        if known:
+            row["cost_tip"] = cost_tip(t, row["cost_round"])
     if info.get("open_card_min") is None:
         info["open_card_min"] = sig.block_min
     if sig.limit_why and (v.kind == "limit" or v.group == "ended" or v.kind == "relaunch"):
@@ -943,7 +1004,7 @@ def _row(conn, c, now, cwd=""):
     row["wait_min"] = _wait_min(v, sig, info)
     if v == ("wait", "perm"):
         s2 = sig._replace(block="busy", tempo="active" if sig.tempo == "blocked" else sig.tempo)
-        row["after"] = _row(conn, c._replace(sig=s2, v=verdict(s2)), now, cwd)
+        row["after"] = _row(conn, c._replace(sig=s2, v=verdict(s2)), now, cwd, name)
     return row
 
 
@@ -997,6 +1058,11 @@ def _cwd_of(rnd, live_bgs):
     return ((live_bgs.get(rnd.bg) or {}).get("cwd") or "") if rnd.iid is None else ""
 
 
+def _name_of(rnd, live_bgs):
+    """이슈 없는 회차의 등록부 세션 이름 — 이슈 있는 회차나 등록부에 없는 세션·이름 없는 행은 빈 글(`_row` 가 잡 이름으로 메운다)."""
+    return ((live_bgs.get(rnd.bg) or {}).get("name") or "") if rnd.iid is None else ""
+
+
 def list_rows_with_hidden(conn, *, now=None, more=False):
     """세션 목록 행(spec 4.2). → (행, 맨 위 알림 `(제목, 사유, 까닭)`, 「더 보기」가 늘리는 행 수).
 
@@ -1039,13 +1105,13 @@ def list_rows_with_hidden(conn, *, now=None, more=False):
             if c.v in NEXT_ROUND:
                 # 열린 이슈의 최신 회차는 3일 칼을 받지 않는다(이슈 #1117, spec 1113 §4.1 f1) — 14일 후보 창 안이면
                 # 작업 흐름이 「최근 끝남」·대기에 싣는다. 세션 목록 화면은 지금처럼 그리지 않는다(`render_list`)
-                row = _row(conn, c, now, _cwd_of(rnd, live_bgs))
+                row = _row(conn, c, now, _cwd_of(rnd, live_bgs), _name_of(rnd, live_bgs))
                 row["flow_only"] = True
                 out.append(row)
                 continue
             hid.append({"group": c.v.group, "iid": rnd.iid, "n": rnd.n})
             continue
-        out.append(_row(conn, c, now, _cwd_of(rnd, live_bgs)))
+        out.append(_row(conn, c, now, _cwd_of(rnd, live_bgs), _name_of(rnd, live_bgs)))
     out = latest_ended_per_issue(out)
     # 「더 보기 N」은 `more=1` 에서 늘어나는 행 수다(이슈 #1040 리뷰) — 그 화면도 같은 묶기를 거치므로 셈도 묶기에
     # 맡긴다. 손으로 세면 숨긴 상태 모름 회차가 같은 이슈의 끝난 행을 밀어내는 경우(행이 바뀌기만 한다)를 놓친다.

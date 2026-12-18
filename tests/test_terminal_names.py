@@ -15,7 +15,8 @@ import sessionsteps
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORD = "이어하기"
-_SKIP = ("__pycache__", "tests", "evidence", "docs", "specs", "plans", ".git", "node_modules")
+_SKIP = ("__pycache__", "tests", "evidence", "docs", "specs", "plans", ".git", "node_modules",
+         ".claude", ".worktrees")      # 원래 체크아웃 안 다른 세션의 워크트리(이슈 #20536)
 
 
 def test_session_chat_status_hints_say_terminal():

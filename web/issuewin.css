@@ -48,13 +48,14 @@ html[data-wd-solo][data-wd-menu] body.slot>.iw-pane{bottom:calc(53px + env(safe-
 @keyframes iw-sp{to{transform:rotate(360deg)}}
 .iw-ac{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .iw-hint{color:var(--muted)}
-.iw-pane kbd{font:inherit;font-weight:600;color:var(--text);padding:0 4px;margin:0 4px 0 0;border:1px solid var(--border);border-radius:4px;background:var(--surface-2)}
+.iw-pane kbd{margin:0 4px 0 0}   /* 꼴은 셸 kbd 기본값(글쇠 상자, #20278 규칙 2-5) — 자리만 */
 
 /* ── 창이 열린 동안의 목록(설계 판단 20) — 목록 띠 안에서 행이 다시 흐른다. 판 폭과 조수 창 폭만큼 본문 오른쪽을 비우고(덮는 꼴 `iw-cover` 는
    비우지 않는다), 표지·#번호·제목 두 줄·단계와 지금 상태만 남긴다. 저장소·비용·모델·끌기 손잡이는 감추고 창을 닫으면 돌아온다 ── */
 html.iw-open:not(.iw-cover) body{padding-right:calc(var(--iw-w,560px) + var(--iw-r,0px) + var(--gut,16px))}
 @media (min-width:768px){html.iw-open:not(.iw-cover) body{max-width:none;margin:0}}
 @media (max-width:1179px){html.iw-open:not(.iw-cover) body :is(.fab,.fabtog){right:calc(var(--iw-w,560px) + var(--iw-r,0px) + 8px)}}
+html.iw-open.iw-cover body :is(.fab,.fabtog){display:none}   /* 목록을 다 덮으면 비킬 자리가 없다 — 대화의 보내기를 가린다 */
 html.iw-open [data-pane=list] :is(.wf-rp,.wf-cost,.wf-md,.drag-h,.wf-st>.wf-v.xf){display:none!important}
 html.iw-open [data-pane=list] .wf-row{--row-title-lines:2}
 /* 창을 닫은 뒤 보던 행 — 마우스로 닫아도 초점 테두리를 보인다(브라우저는 키로 온 초점에만 그린다). 초점이 떠나면 걷힌다 */

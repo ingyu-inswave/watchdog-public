@@ -1,0 +1,16 @@
+/* 배치 세션 표지와 자동 수리 이슈 줄(이슈 #20277) — `autorepair.session_html`·`line_html` 을 쓰는 화면이 인라인으로 싣는다.
+   폰 시트가 조각을 복제해 밖에 세우므로 규칙은 화면의 뿌리에 기대지 않는다. 막힘은 아이콘과 낱말로 가르고 색은 거들 뿐이다. */
+.ar-ses,.ar-line{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;min-width:0;font-size:calc(14px * var(--uz, 1));line-height:1.5;
+  word-break:keep-all;overflow-wrap:anywhere}
+.ar-line+.ar-line{border-top:1px solid var(--border)}
+.ar-iss,.ar-talk{display:inline-flex;align-items:center;gap:4px;min-width:0;min-height:32px}
+.ar-talk{text-decoration:none}
+.ar-st{display:inline-flex;align-items:center;gap:4px;min-width:0;font-variant-numeric:tabular-nums}
+.ar-st .msr,.ar-talk .msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1}
+.ar-st .msr{color:var(--muted)}
+.ar-run .msr{color:var(--accent)}
+.ar-landed .msr{color:var(--ok)}
+.ar-ask .msr{color:var(--warn)}
+.ar-stuck{font-weight:600}
+.ar-stuck .msr{color:var(--danger)}
+@media (pointer:coarse){.ar-iss,.ar-talk{min-height:44px}}

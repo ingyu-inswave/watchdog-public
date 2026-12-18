@@ -60,7 +60,7 @@
     function label(){
       var pc = pct(fz), r = btn('reset'), p = btn('pop'), dn = btn('down'), up = btn('up'), th = root.querySelector('.tk-th');
       if (r) { r.textContent = pc; r.setAttribute('aria-label', '글자 크기 ' + pc + ', 누르면 기본 크기로'); }
-      if (p) { p.textContent = pc; p.setAttribute('aria-label', '글자 크기 ' + pc + TAIL + ', 조정 칸 열기'); }
+      if (p) { p.textContent = pc; var pn = '글자 크기 ' + pc + ' — 누르면 작게·크게 칸이 뜬다'; p.setAttribute('aria-label', pn); p.setAttribute('title', pn); }
       /* 폰 ⋮ 메뉴·＋ 서랍의 「글자 크기 N%」(#2395) */
       if (root.querySelectorAll) Array.prototype.forEach.call(root.querySelectorAll('.tk-fzpct'), function(x){ if (x.textContent !== pc) x.textContent = pc; });
       if (dn) dn.disabled = fz <= STEPS[0];

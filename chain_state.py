@@ -14,6 +14,7 @@ import glob as _glob
 import os
 import re
 
+import condwake
 import config
 import pan_check
 import pan_ledger
@@ -338,7 +339,8 @@ def kind_of(conn, row, *, live, today=None):
     {"kind","word","short","why","miss","broken","resv"}. `word` 는 화면 낱말(「예약 12-13」·「띄울 차례」), `short` 는 목록 행에서 그 뒤에
     잇는 짧은 까닭(없으면 "", `row_text` 가 잇는다), `why` 는 계보 카드와 CLI 의 까닭 글이다. `broken` 은 kind 가 broken·archived·
     close 일 때만 찬다(뒤 둘은 끊김 흔적). `resv` 는 이 이슈의 예약(`reserve.Resv`)이거나 None 이고 **갈래와 상관없이** 실린다 —
-    예약으로 부를지는 `kind` 로 정한다. dep 이면 미완 선행 번호 목록 `deps` 가(`build` 가 선행을 다시 묻지 않게, #1955), wait 이면
+    예약으로 부를지는 `kind` 로 정한다. `waits_on` 은 앞날 예약의 조건 글에 적힌 깨울 대상 가운데 아직
+    안 온 것(「#20485 판 3 착지 기다림」, 없으면 "", 이슈 #20537)이고, 있으면 예약의 `short` 도 조건 글 대신 이것이다(전문은 `why`). dep 이면 미완 선행 번호 목록 `deps` 가(`build` 가 선행을 다시 묻지 않게, #1955), wait 이면
     기다리는 것 `wait`(`_wait_info`)가, idle 이면 돈 회차 수 `ran`(세션을 못 읽었으면 0 — 끝났다고 하지 않는다)이 더 든다."""
     iid = row["id"]
     today = today or tracker.today_str()
@@ -346,10 +348,12 @@ def kind_of(conn, row, *, live, today=None):
     is_live = live is not None and iid in live
     judge = live is not None and row.get("state") != "done"
     resv = reserve.of(conn, row, today)
+    on = condwake.waiting_text(conn, resv.cond) if resv is not None and not resv.past else ""
+    resv_short = on or (reserve.tail(resv) if resv is not None else "")
 
     def out(kind, why, miss="", broken=None, word="", short=""):
         return {"kind": kind, "word": word or KIND_WORD[kind], "short": short, "why": why + note, "miss": miss,
-                "broken": broken, "resv": resv}
+                "broken": broken, "resv": resv, "waits_on": on}
 
     def out_broken(b):
         word, short = BROKEN_WORD[b["code"]]
@@ -401,9 +405,10 @@ def kind_of(conn, row, *, live, today=None):
     # 9 wait — 앞날 예약이 있으면 문이 push·남의 머지·자리를 날짜까지 막는다. 자기 머지를 기다린다고 건 것만 예약을 이기므로, 그
     # 머지가 아직 올 수 있을 때만 wait 이고 아니면 날짜(11)다. 지난 예약은 사건을 안 막는다. 기다리던 것이 더는 안 오면 broken
     # B4 인데, 날짜가 있으면 다음에 뜨는 때가 그 날짜라 아래 10·11 이 받는다
+    # 계정 여유 대기는 날짜보다 앞이다 — 계정 여유 예약을 건 장부 이슈와, 그날이 와 미뤄진 날짜 예약(이슈 #20485 3-2)
     if waits and resv is not None and not resv.past:
         own = "wait:merge" in waits and _self_awaited(conn, iid) is not None and _merge_gone(conn, row) is None
-        waits = ["wait:merge"] if own else []
+        waits = ["wait:acct"] if "wait:acct" in waits else ["wait:merge"] if own else []    # 계정 여유가 지금 막는 것이다
     if waits and not (resv is not None and _waits_gone(conn, row)):
         b4 = _b4(conn, row, _dt.datetime.now()) if judge else None
         if b4:
@@ -419,7 +424,7 @@ def kind_of(conn, row, *, live, today=None):
     if resv is not None and (judge or not resv.past):
         src = f"판 {resv.pan}/{resv.n}" if resv.pan else reserve.ROW_DATE
         return out("past" if resv.past else "resv", " · ".join(x for x in (src, _clip(reserve.tail(resv))) if x),
-                   word=reserve.word(resv, today), short=reserve.tail(resv))
+                   word=reserve.word(resv, today), short=resv_short)
     if judge:
         # 12 close
         body = row.get("body") or ""

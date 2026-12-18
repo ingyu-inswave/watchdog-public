@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 
+import autorepair    # 자동 수리 이슈 줄(이슈 #20277) — autorepair 는 이 모듈을 안 부르고 batch 는 함수 안에서만 부른다
 import batch
 import cache
 import claude_run
@@ -46,6 +47,7 @@ import flow_view     # 머지 띠 그림(이슈 #1082) — flow_view 는 ui 만 
 import gatelog
 import gitlog
 import links
+import mainfix        # 마지막 전체 시험 기록(이슈 #20277) — mainfix 는 config·deploymark·tracker 만 부른다
 import merge_band    # 머지 진행 띠 자리·도는 줄(이슈 #1217 마크 2) — merge_band 는 이 모듈을 함수 안에서만 부른다
 import merge_halts    # 오늘 정지 집계 한 줄(이슈 #20102) — merge_halts 는 config·merge_worker·tracker 만 부른다
 import merge_lane    # 머지 큐 줄 판 단계(이슈 #2413 판 3) — merge_lane 은 이 모듈·merge_rows 를 import 하지 않는다
@@ -3078,6 +3080,62 @@ def _page_parts(conn, token, rows, halts, now, show_all, agents=None, page=1, at
             _done_section(rows, done, done_bodies, show_all, "" if show_all else _halts_html(facts)))
 
 
+_PUBLISHED = {"ok": "공개 발행됨", "todo": "공개 발행 기다림", "red": "공개 발행 실패", "stop": "공개 발행 멈춤 — 다음 점검이 다시 한다"}
+
+
+def _last_check(state):
+    """`main-check.json` 의 마지막 전체 시험 → `merge_rows_view.check_section` 의 `result`, 잰 적이 없으면 None.
+    초록인데 발행본에서 졌거나 발행이 멈췄으면 아이콘이 그쪽을 따른다. 그 뒤로 못 잰 차례가 있으면 묵은 값이라고 말한다."""
+    last = state.get("last")
+    if not isinstance(last, dict) or last.get("verdict") not in ("green", "red"):
+        return None
+    tests = [str(t).split("::", 1)[-1] for t in last.get("tests") or ()]
+    if last["verdict"] == "red":
+        kind, word, tail = "fail", "전체 시험 실패" + (f" {len(tests)}건" if tests else ""), ["공개 발행 멈춤"]
+    else:
+        kind, word = {"red": "fail", "stop": "wait"}.get(last.get("publish"), "ok"), "전체 시험 통과"
+        tail = [_PUBLISHED[last["publish"]]] if last.get("publish") in _PUBLISHED else []
+    if last.get("todo"):                    # 수리 이슈를 못 열었다 — 줄이 안 서므로 무엇이 졌는지 여기서 말한다
+        tail.append("수리 이슈가 아직 안 열림" + (f"({mainfix.few(tests, 1)})" if tests else ""))
+    if state.get("unsure"):
+        tail.append(f"그 뒤 {int(state['unsure'])}번 못 잼")
+    return {"kind": kind, "word": word, "at": last.get("at") or "", "tail": tail}
+
+
+def main_checks_html(conn, now, only=None):
+    """「main 점검」(이슈 #20277) → (맨 위 막힘 한 줄, 자리들). 막힌 줄이 없으면 앞 것은 빈 글이다.
+
+    자리는 저장소마다 `section#main-<키>` 다: 맞는 잡이 없는 자동 수리 이슈의 줄과, 관제소는 마지막 전체 시험 결과. 둘 다 없는 저장소는
+    자리가 없다. 막힌 줄이 있는 저장소가 먼저, 다음이 등록 차례다. 머지 줄이 없는 저장소의 이슈도 선다 — 어디에도 안 보이는 빨강이
+    없게 하는 그물이다. `only` 는 보는 저장소 하나다.
+
+    재료 하나를 못 읽으면 그 말만 세우고 나머지는 그린다 — 화면도 머지 줄도 이 자리 때문에 서지 않는다."""
+    lines, result, note = [], None, ""
+    try:
+        lines = [x for x in autorepair.lines(conn, live=autorepair.read_live(), now=now) if not x["job"]]
+    except Exception as e:                              # noqa: BLE001 — 보조 자리가 화면을 죽이면 안 된다
+        print(f"[merge_queue] main 점검 — 자동 수리 이슈 읽기 실패: {e!r}", file=sys.stderr, flush=True)
+        note = "자동 수리 이슈를 못 읽었다"
+    try:
+        result = _last_check(mainfix.load(os.path.expanduser(mainfix.DEFAULT_STATE)))
+    except Exception as e:                              # noqa: BLE001 — 위와 같다
+        print(f"[merge_queue] main 점검 — 전체 시험 기록 읽기 실패: {e!r}", file=sys.stderr, flush=True)
+    by_repo = {}
+    for x in lines:
+        by_repo.setdefault(x["repo"], []).append(x)
+    note_at = mainfix.REPO_KEY if only is None else only    # 못 읽었다는 말은 보는 저장소의 자리에 선다
+    for k in (mainfix.REPO_KEY if result else None, note_at if note else None):
+        if k is not None:
+            by_repo.setdefault(k, [])
+    order = list(config.MERGE_REPOS)
+    keys = sorted((k for k in by_repo if only in (None, k)),
+                  key=lambda k: (not any(x["stuck"] for x in by_repo[k]), order.index(k) if k in order else len(order), k))
+    stuck = [(k, _repo_label(k) or "관제소", n) for k in keys if (n := sum(1 for x in by_repo[k] if x["stuck"]))]
+    return merge_rows_view.check_top(stuck), "".join(merge_rows_view.check_section(
+        k, _repo_label(k) or "관제소", result if k == mainfix.REPO_KEY else None, [autorepair.line_html(x) for x in by_repo[k]],
+        now=now, note=note if k == note_at else "") for k in keys)
+
+
 NO_LANE_HOW = "머지 줄은 저장소마다 하나다. 이 칸의 이슈는 저장소를 정한 뒤에 머지한다."
 
 
@@ -3088,14 +3146,17 @@ def no_lane_html(sc, token):
     import flow_view   # 지연 import — flow_view 는 merge_rows 를 거쳐 이 모듈을 부른다
     import scope
     # 잠시 보기 동안은 `scope_to` 가 빈 글이라 「전체」 잠시 보기 주소로 가는 맨 링크다(기억한 범위는 그대로, 이슈 #20179 판 4 작업 8)
-    go = (f'<a class="ni-new" href="{ui.esc(ui.addr(f"/merge?repo={scope.ALL}"))}"{flow_view.scope_to(scope.ALL, token)}>'
+    go = (f'<a class="ni-new" href="{ui.esc(ui.addr(f"/merge?repo={scope.ALL}"))}"{flow_view.scope_to(scope.ALL, token)} data-keep-label="next">'
           f'{ui.icon("account_tree")}전체 줄 보기</a>')
     return (f'<div class="card"><div class="sc-empty"><h3>{ui.icon("account_tree")}{ui.esc(scope.name(sc))}에는 머지 줄이 없다</h3>'
             f'<p>{NO_LANE_HOW}</p>{go}</div></div>')
 
 
 def render_page(token, pushed=False, raced=False, show_all=False, agents=None, page=1, at=None):
-    """`/merge`(와 `?all=1`) — 줄 → 손댈 것 → 도는 중 · 차례 → 오늘 끝남 → 접힌 줄 셋(이슈 #2413 판 1, 시안 r1 뼈대).
+    """`/merge`(와 `?all=1`) — 줄 → 손댈 것 → 도는 중 · 차례 → main 점검 → 오늘 끝남 → 접힌 줄 셋(이슈 #2413 판 1, 시안 r1 뼈대).
+
+    「main 점검」(이슈 #20277)은 큐를 세우지 않으므로 지금 손댈 것 아래이고, 지나간 일인 오늘 끝남보다는 위다. 막힌 줄이
+    있으면 맨 위에 그 자리로 내려가는 한 줄이 더 선다 — 손댈 것이 긴 날에도 먼저 보인다.
 
     맨 위 요약 카드와 머리 부제는 걷었다(판단 2) — 수는 절 머리·줄 행 「차례 N」·도는 행이 한 번씩 말한다. 행을
     누르면 지금 카드 몸통이 데스크톱은 오른쪽 판(`aside.mq-panel`), 폰은 셸 상세 시트에 선다(판 2 — 같은 POST 손잡이,
@@ -3122,11 +3183,22 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
                        active="/merge")
     # 보는 저장소(이슈 #20179 판 4 작업 6) — 고른 저장소면 그 줄의 행·줄 표 한 줄·그 줄의 정지만. 줄이 없는 범위는 빈 상태(r2 12절)
     only = lane_scope()
+    now = _dt.datetime.now().replace(microsecond=0)
+    try:
+        conn = tracker.connect()
+        try:
+            stuck, checks = main_checks_html(conn, now, only)
+        finally:
+            conn.close()
+    except Exception as e:                              # noqa: BLE001 — 보조 자리가 화면을 죽이면 안 된다
+        print(f"[merge_queue] main 점검 자리 실패: {e!r}", file=sys.stderr, flush=True)
+        stuck = checks = ""
+    css = f"<style>{ui.MQ_CSS}{autorepair.CSS}</style>"     # 30초 갱신은 `.mq-col` 만 갈아서 줄이 나중에 서도 꼴이 있게 늘 싣는다
     if only is not None and only not in config.MERGE_REPOS:
-        return ui.page("머지 큐", no_lane_html(only, token), active="/merge", refresh=None, acts=(ui.SCOPE_ACT,))
+        return ui.page("머지 큐", no_lane_html(only, token) + (f'{css}<div class="mq">{checks}</div>' if checks else ""),
+                       active="/merge", refresh=None, acts=(ui.SCOPE_ACT,))
     if only is not None:
         halts = {k: v for k, v in halts.items() if k == only}
-    now = _dt.datetime.now().replace(microsecond=0)
     try:
         conn = tracker.connect()
         try:
@@ -3159,10 +3231,10 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
     # 띠 자리를 4초·30초마다 다시 받는 스크립트(이슈 #1217 마크 2), 공용 지연 실행 엔진(내리기 10초 되돌리기),
     # 판·시트·주소 조각(이슈 #2413)은 맨 끝에 둔다 — 엔진이 화면 스크립트보다 먼저다.
     reload_attr = "" if (pushed or raced) else ' data-mqreload="30"'
-    body = (f'<style>{ui.MQ_CSS}</style><div class="mq"{reload_attr}><div class="mq-grid"><div class="mq-col">'
+    body = (f'{css}<div class="mq"{reload_attr}><div class="mq-grid"><div class="mq-col">'
             + (_pushed_banner() if pushed else "")
             + (_push_raced_banner() if raced else "")
-            + live + done
+            + stuck + live + checks + done
             + f'<section class="mq-sec mq-folds">{folds}</section>'
             + '</div><aside class="mq-panel" id="mq-panel" aria-label="고른 것" tabindex="-1" hidden></aside></div></div>'
             + f"<script>{ui.MERGE_BAND_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.MQ_JS}</script>")

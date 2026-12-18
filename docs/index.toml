@@ -31,7 +31,8 @@ key = "canon"
 label = "고칠 때 읽는 정본"
 reader = "관제소 코드를 고치는 사람과 세션이 읽는다"
 word = "정본"
-docs = ["dev-standards.md", "console-screens.md", "components.md", "sessions.md", "console-paths.md", "coordinator.md", "icons.md", "ux-profile.md"]
+docs = ["dev-standards.md", "console-screens.md", "guide-authoring.md", "components.md", "sessions.md", "console-paths.md", "coordinator.md", "icons.md",
+        "ux-profile.md"]
 
 [[group]]
 key = "record"

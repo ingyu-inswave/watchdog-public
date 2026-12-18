@@ -119,7 +119,7 @@ def test_marked_talk_has_new_window_but_no_back_or_dock(lc, iid):
     assert st == 200
     assert 'class="nochrome iwin"' in _body_tag(html)
     assert 'a class="btn ghost tk-win"' in html
-    assert 'class="tk-back"' not in html and 'class="btn ghost tk-dock"' not in html   # 글자 `tk-dock` 은 인라인 CSS 에도 있다
+    assert 'class="tk-back tipdown"' not in html and 'class="btn ghost tk-dock"' not in html   # 글자 `tk-dock` 은 인라인 CSS 에도 있다
 
 
 def test_chrome0_talk_keeps_old_shape(lc, iid):
@@ -127,7 +127,7 @@ def test_chrome0_talk_keeps_old_shape(lc, iid):
     st, _loc, html = lc.get_raw(f"/issues/{iid}/talk?chrome=0", FRAME)
     assert st == 200
     assert 'a class="btn ghost tk-win"' not in html and 'class="btn ghost tk-dock"' in html
-    assert 'class="tk-back"' in html and "iwin" not in _body_tag(html)
+    assert 'class="tk-back tipdown"' in html and "iwin" not in _body_tag(html)
 
 
 # ── 4. 미리 짓기 열쇠 ───────────────────────────────────────────────────────────────────────────

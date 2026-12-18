@@ -66,19 +66,21 @@ def test_followup_block_without_ledger_is_unchanged(kw):
 # (`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 다시 쟀다 — 그 문장을 빼면 앞 값과 같다.
 # #1952 가 조정 하위 이슈 꼬리(`fragment`)의 「조각」을 「하위 이슈」로 바꿔 그 값만 다시 쟀다 — 옛 이름으로 되돌리면 앞 값과 같다.
 # #20432 가 `--now` 로 뜬 세션의 금지 줄(`issues._SPAWN_FORBID`)에서 「판 밖 발사」를 걷어 `spawned` 를 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
+# #20485 판 2 가 날짜 기다림 줄(`issues._wait_line`)에 시각(`<날짜[THH:MM]>`)·「그때」·`--wait-room` 안내를 더해 그 줄이 실리는 다섯 값
+# (`plain`·`scope`·`spawned`·`scope_below`·`auto_next`)을 #20517 이 다시 쟀다 — 옛 글로 되돌리면 앞 값과 같다.
 _NO_LEDGER_SHA = {
-    "plain": ({}, "622420b6b98a084e"),
-    "scope": ({"scope": "- 안: x"}, "7a8770ce46b35ce8"),
+    "plain": ({}, "02633e35a275d7fa"),
+    "scope": ({"scope": "- 안: x"}, "2b789ec8f26e2636"),
     "next_pan": ({"next_pan": 8}, "90c193f72de5791e"),
     "fragment": ({"fragment_of": 900}, "bf9f89a9143c8525"),
     "plan": ({"perm_mode": "plan"}, "d024834622a8b898"),
     "probe": ({"mode": "probe"}, "12991b6449cc0d2a"),
     "design": ({"mode": "design"}, "8d7f95323d261487"),
-    "spawned": ({"spawned": True}, "ac857224983ce668"),
+    "spawned": ({"spawned": True}, "3caf5b2923d3574e"),
     "next_wait_merge": ({"next_pan": 8, "next_wait": "merge"}, "f4a94a7bed83d6fa"),
     "next_wait_push": ({"next_pan": 8, "next_wait": "push"}, "6e9222611739b478"),
-    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "706e3abcacef08c1"),
-    "auto_next": ({"auto_next": True}, "622420b6b98a084e"),
+    "scope_below": ({"scope": "- 안: x", "scope_above": False}, "1eb6dfda8864cea0"),
+    "auto_next": ({"auto_next": True}, "02633e35a275d7fa"),
 }
 
 

@@ -45,7 +45,7 @@ function hms(t) {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map(function (x) { return String(x).padStart(2, '0'); }).join(':');
 }
 function vals(a) { return (a || []).filter(function (v) { return v != null; }); }
-function icon(n) { return '<span class="msr" aria-hidden="true">' + n + '</span>'; }
+function icon(n, fill) { return '<span class="msr' + (fill ? ' msr--fill' : '') + '" aria-hidden="true">' + n + '</span>'; }
 function mk(lv) { return lv ? '<i class="mk ' + lv + '" aria-hidden="true"></i>' : ''; }
 
 /* 명령줄 — 실행 파일 이름(`comm`)만 굵게. 이름이 명령줄에 없거나 커널 이름(`[…`)이면 굵게 하지 않는다(K7). comm 은 15자에서 잘려
@@ -192,15 +192,15 @@ function waitLine() {
   return '<div class="pf-wait' + (w.warn ? ' warn' : '') + '" id="wait" aria-live="polite">'
     + (w.warn ? icon('warning') : icon('check_circle'))
     + '<span class="l1">' + esc(w.l1) + '</span><span class="l2">' + l2 + (top ? ' · 가장 많이 쓰는 것 ' + top : '') + '</span>'
-    + '<span class="acts"><button class="pf-btn" id="pf-pause" type="button" aria-pressed="' + paused + '" title="그래프와 표를 멈춘다 (p)">'
-    + (paused ? icon('play_arrow') + '다시 흐르기' : icon('pause') + '멈춤') + '</button></span></div>';
+    + '<span class="acts"><button class="pf-ibtn" id="pf-pause" type="button" aria-pressed="' + paused + '" aria-label="멈춤" data-kbd="p"'
+    + ' data-tip="멈춤 — 그래프와 표" title="멈춤 — 그래프와 표">' + icon('pause', paused) + '</button></span></div>';
 }
 function failLine() {
   var chk = checkHref();
   return '<div class="pf-wait warn" id="wait" role="alert">' + icon('warning')
     + '<span class="l1">수집기가 30초 넘게 답이 없다</span>'
     + '<span class="l2">아래 값과 그래프는 마지막으로 받은 ' + hms(D.at) + ' 의 것이다. 콘솔이 살아 있는지는 점검 탭에서 본다.</span>'
-    + (chk ? '<span class="acts"><a class="pf-btn" href="' + esc(chk) + '">점검 탭 열기</a></span>' : '') + '</div>';
+    + (chk ? '<span class="acts"><a class="pf-btn" data-keep-label="next" href="' + esc(chk) + '">' + icon('arrow_right_alt') + '점검 탭 열기</a></span>' : '') + '</div>';
 }
 function checkHref() {
   var a = document.querySelector('.itabs a.tab[href$="infra/check"]');

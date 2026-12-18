@@ -115,6 +115,7 @@
     for(var i=0;i<ls.length;i++)if(ls[i].getClientRects().length)return true;
     return false;
   }
+  K0.layered=layered;      /* 화면 스크립트의 키(`web/pace.js` 의 t)도 같은 층 판정을 쓴다 — 한 곳에 둔다 */
   /* t — 고정·고정 풀기(이슈 #20252 판 4). 대화 면은 ⋮ 메뉴 「이슈 고정」과 같은 길(web/talkmenu.js `tkMenu.pin` — 알림 줄과 되돌리기),
      이슈 목록은 포커스한 행(없으면 판을 연 행 `.sel`)의 「고정」 줄 폼을 낸다 — 판이 그 행 것이면 판의 줄, 아니면 행에 실린 숨은 시트 줄
      (`flow_view._pin_form`). 어느 폼이든 web/flow.js 가 JSON 길(`data-wf-json`)로 내고 10초 되돌리기 알림을 세운다. Ctrl+T 는 쓰지
@@ -234,12 +235,53 @@
     if(!n)return false;   /* 끝 칩 — 키를 먹지 않고 브라우저에 흘린다 */
     go(n.getAttribute('href'));return true;
   }
+  /* 목록 ↔ 보기 칩 ↔ 위 탭 줄(이슈 #20485) — 첫 행에서 ↑ 는 보기 칩(`[data-tabs]`)의 켜진 칩, 칩에서 ↑ 는 위 탭 줄(이슈 화면 `.wf-tabs`, 다른
+     화면은 하위 탭)의 켜진 탭이고 ↓ 로 되돌아온다. 한쪽이 없는 화면은 있는 쪽으로 간다. 보기 칩이 없고 거르기 칩만 있는 화면(결정)은 그 칩 줄이 칩
+     자리다. 목록과 나란한 거르기 칩(filter)은 보기 칩 아래 줄로 친다. from 은 지금 자리, has 는 있는 자리 — 갈 데가 없으면 '' */
+  function hop(from,k,has){
+    var to=k==='ArrowUp'?{row:['chip','tab'],filter:['chip','tab'],chip:['tab']}[from]
+                        :{tab:['chip','row'],chip:['row'],filter:['row']}[from];
+    for(var i=0;to&&i<to.length;i++)if(has[to[i]])return to[i];
+    return '';
+  }
+  var TOPTAB='.wf-tabs, .top + .chips';
+  function bars(){
+    var pick=function(q,not){
+      var l=document.querySelectorAll(q);
+      for(var i=0;i<l.length;i++){
+        var on=!(not&&l[i].matches(not))&&shown(l[i])&&l[i].querySelector('.chip.on, [role=tab][aria-selected="true"]');
+        if(on&&shown(on))return {el:l[i],on:on};
+      }
+      return null;
+    };
+    return {tab:pick(TOPTAB),chip:pick('[data-tabs]')||pick('.chips',TOPTAB)};
+  }
+  /* 켜진 칩·탭이나 첫 행으로 옮긴다. 옮겼으면 true. at 은 지금 자리의 요소 — 위로는 그 앞, 아래로는 그 뒤에 선 줄만 본다 */
+  function hopFrom(from,k,at,rs){
+    var b=bars(),up=k==='ArrowUp',side=up?2:4,i;   /* DOCUMENT_POSITION_PRECEDING · FOLLOWING */
+    var ok=function(el){return !!(at.compareDocumentPosition(el)&side);};
+    var row=-1,below=rs.filter(function(x){return ok(x.row);});
+    i=firstVisible(below);if(i>=0)row=rs.indexOf(below[i]);
+    var to=hop(from,k,{tab:b.tab&&ok(b.tab.el),chip:b.chip&&ok(b.chip.el),row:row>=0});
+    if(!to)return false;
+    if(to==='row')focusRow(rs,row);else b[to].on.focus();
+    return true;
+  }
+  /* 이 자리(목록 칸이면 그 칸)의 첫 행인가 — 동작 판의 첫 항목은 아니다(판에서 목록 밖으로 새지 않는다) */
+  function topRow(rs,i){
+    var pn=paneOf(rs[i].row);
+    if(pn&&pn.getAttribute('data-pane')!=='list')return false;
+    return i===0||(!!pn&&paneOf(rs[i-1].row)!==pn);
+  }
   function arrow(k){
     if(document.querySelector('details.rowmenu[open]')||document.querySelector(ARROW_OWN))return false;
     var a=document.activeElement,body=!a||a===document.body||a===document.documentElement;
     var tab=a&&a.closest&&a.closest('.chips .chip');
+    if((k==='ArrowUp'||k==='ArrowDown')&&a&&a.closest&&(tab||a.closest('.wf-tabs a'))){
+      var bc=bars().chip;
+      return hopFrom(a.closest(TOPTAB)?'tab':bc&&bc.el.contains(a)?'chip':'filter',k,a,rows());
+    }
     if(tab){
-      if(k!=='ArrowLeft'&&k!=='ArrowRight')return false;
       var cs=Array.prototype.filter.call(tab.parentElement.querySelectorAll('.chip'),shown),
           j=cs.indexOf(tab)+(k==='ArrowRight'?1:-1);
       if(j>=0&&j<cs.length)cs[j].focus();
@@ -288,9 +330,11 @@
       }
       /* 격자 밖으로 — 격자의 첫(위) 또는 끝(아래) 항목 다음 칸 */
       var edge=d>0?kids[kids.length-1]:kids[0];
+      if(d<0&&rs[0]&&rs[0].row===edge&&hopFrom('row',k,edge,rs))return true;   /* 격자가 화면의 첫 항목이면 위 칩·탭 줄로 */
       for(var e2=0;e2<rs.length;e2++)if(rs[e2].row===edge){focusRow(rs,e2+d);return true;}
       return true;
     }
+    if(d<0&&topRow(rs,i)&&hopFrom('row',k,it,rs))return true;
     move(d);return true;
   }
   /* Enter — 스스로 포커스를 받는 항목에서만(링크·버튼은 브라우저가 이미 연다) */
@@ -401,13 +445,22 @@
   function zenOn(){return document.documentElement.classList.contains('zen');}
   /* s — 데스크톱 상태 표시줄 펼침(#20109). 표시줄은 셸 문서의 것이라 맨 위 창에서 찾는다(칸 안 패널에서도 같은 창이다). 셸이 없는 폰과
      브라우저 탭에서는 null 이고 키를 막지 않는다. */
-  function shellBar(){try{return window.top.wdDesk.bar||null;}catch(e){return null;}}
+  function soloShell(){try{return !!window.top.wdDesk.solo;}catch(e){return false;}}
+  function shellBar(){try{var b=window.top.wdDesk.bar;return b&&(!b.here||b.here())?b:null;}catch(e){return null;}}
   /* m — 상단 바 마킹 토글을 누른다(#1132). 토글이 없거나 `m` 이 제 것인 화면(`data-nokey` — 현황 성능 탭, #20163)이면 아무 일 없음. */
   function toggleMark(){var t=document.querySelector('.topmark:not([data-nokey])');if(t)t.click();}
   /* p — 머리의 「화면 보내기」를 누른다(#20110, `wdScreenSend.press`). 단추가 없는 화면, `p` 가 제 것인 화면(`data-nokey` — 관전의 변경 스트림),
      창이 밑에 깔릴 층이 떠 있는 동안은 흘린다. */
   function sendScreen(){
     return !!(document.querySelector('.topsend:not([data-nokey])')&&window.wdScreenSend&&window.wdScreenSend.press());
+  }
+  /* y — 머리의 「따로 열기」를 누른다(이슈 #20485). 링크 누름이라 창 크기·같은 이름 창 앞으로·막힌 창의 갈래가 그 단추 그대로다(web/popout.js).
+     대화 면은 머리가 없어 자기 단추 「새 창으로 열기」(`a.tk-win`)를 누른다. 단추가 없거나 안 보이는 화면(설정에서 끔, 좁은 창·폰)과
+     대화창이 덮은 동안은 흘린다 */
+  function popOut(){
+    var a=document.querySelector('a.toppop')||document.querySelector('a.tk-win');
+    if(!a||!shown(a)||document.querySelector('dialog[open]'))return false;
+    a.click();return true;
   }
   /* ? — 「이 화면 단축키」 겹침(이슈 #1077 → #2345 판단 17·18). 키 표 하나(window._WDKEYS — keytable.py 가 키 자산 앞에
      싣는다)에서 그린다 — /keys 고정 키와 같은 표다. 거르기 칸이 비면 이 화면에서 되는 줄만(when — 옛 손 목록의 DOM 질의를
@@ -478,8 +531,11 @@
     t.rows.forEach(function(r){
       var ok=whenOk(r.w);
       if(hidden(r))return;
-      if(ql?!hit(r,r.g):!ok)return;
-      (by[r.g]=by[r.g]||[]).push(one(r,ok));
+      /* 상태 표시줄 줄(`s`)은 표에서 「칸과 묶음 — 그 밖」에 산다. 「한 화면씩」 창에도 그 줄이 서지만(이슈 #20485 4-4) 칸도 묶음도 없으니
+         「화면 꼴」에 세운다 */
+      var g=r.w==='bar'&&soloShell()?'화면 꼴':r.g;
+      if(ql?!hit(r,g):!ok)return;
+      (by[g]=by[g]||[]).push(one(r,ok));
     });
     t.groups.forEach(function(g){if(by[g])out.push({g:g,rows:by[g]});});
     t.folds.forEach(function(f){
@@ -568,7 +624,8 @@
     /* 「내가 할 일」 탭에서는 한 줄 담기 칸이 먼저다(이슈 #20152 판 2, 판단 25) — 보이는 칸이 있으면 그리 간다 */
     var ol=document.querySelector('[data-mol] [data-mol-text]');
     if(ol&&vis(ol)){ol.focus();return;}
-    if(window.WdNewIssue){window.WdNewIssue.open();return;}
+    /* 새 이슈 창(이슈 #20485 판 2) — 창 주인 문서(셸·이 쪽)의 오른쪽 열 창. 열려 있으면 글 칸으로만 간다. 창 틀이 없으면 종전 길 */
+    var sw=window.wdSecWin;if(sw&&sw.newIssue){sw.newIssue({origin:document.activeElement,how:'key'});return;}
     if(!focusTitle())go(WDB+'/issues#new');
   }
   /* /code 레일의 트리 필터로(#717 눈 게이트 2). 레일이 안 보이는 폭·화면에선
@@ -657,9 +714,15 @@
     if(!a){
       /* 메뉴에서 빠진 칸이 놓은 글자(키 스크립트 data-hk-old, #20145 판 2 판단 22 — 「지금」의 h 는 이슈로). 그 글자를 가진
          칸이 있으면 위에서 그 칸으로 갔다 — 사람이 다른 칸에 준 글자가 먼저다. */
-      var old=hkOld()[c];
-      if(typeof old==='string'&&old){used(goKey({href:old}));G.cancel();go(old);return;}
+      /* 조수 글자(`9`)도 이 표에 든다(이슈 #20278) — 메뉴에서 조수 칸을 숨겨도 머리 「조수」 단추의 키는 듣는다. 창·칸 속 문서면 부모의 누름
+         규칙이 먼저 받는다(그 문서를 조수 화면으로 옮기지 않게). */
       if(upClaim(c))return;
+      var old=hkOld()[c];
+      if(typeof old==='string'&&old){
+        used(goKey({href:old}));G.cancel();
+        if(!(window.wdSec&&window.wdSec.claim(old)))go(old);
+        return;
+      }
       status(missText(key,c));return;
     }
     used(goKey(a));
@@ -675,7 +738,9 @@
     try{
       var p=window.parent;if(!p||p===window||!p.wdSec||!p.wdSec.claim)return false;
       var a=p.document.querySelector('a.ditem[data-hk="'+c+'"]');
-      return !!a&&p.wdSec.claim(a.href);
+      /* 부모 메뉴에도 조수 칸이 없으면(숨김) 이 문서 키 표의 주소로 묻는다 — 조수가 아닌 주소는 claim 이 거절한다 */
+      var h=a?a.href:hkOld()[c];
+      return typeof h==='string'&&!!h&&p.wdSec.claim(h);
     }catch(e){return false;}
   }
   /* `chrome=0` iframe(알림 판 — 조수 창 `secwin=1` 은 서버가 숨은 틀을 안 싣는다)은 숨은 틀(`#slot-hk`)이 있어도 쓰지 않는다 — 그 틀은
@@ -1146,6 +1211,7 @@
         case 'm':e.preventDefault();toggleMark();break;   /* 화면 마킹 켜고 끄기(#1132) — 토글은 mark.js 가 쥔다 */
         /* 메뉴 접기·펴기(#1179). 처리했을 때만 막는다 — 코드 화면에서 먼저 막으면 annot.js 가 defaultPrevented 를 보고 줄 blame 을 버린다 */
         case 'b':if(navFold())e.preventDefault();break;
+        case 'y':if(popOut())e.preventDefault();break;   /* 따로 열기(#20485) — 단추가 없는 화면은 흘린다 */
         case 'z':e.preventDefault();zen(!zenOn());break;   /* 집중 보기(#1179) — Esc 로도 푼다 */
         /* 글자 크기(#20317 판단 15) — - 작게, = 와 + 크게. 처리했을 때만 막는다(보기 값이 없는 문서는 흘린다) */
         case '-':if(fontKey(-1))e.preventDefault();break;
@@ -1189,10 +1255,10 @@
     graceOn:function(){return G.on();},   /* 숫자 키 답 유예 중인가 — 화면 신선도(web/fresh.js, #20004)가 그동안 다시 받기를 미룬다 */
     /* DOM 없는 글 짓기·표지 글자·유예 상태 기계(#2345) — tests/test_keys_layer_js.py 가 node 로 잰다 */
     pure:{missText:missText,rText:rText,labels:labels,graceText:graceText,ch:ch,graceMachine:graceMachine,
-          whenOk:whenOk,helpGroups:helpGroups}
+          whenOk:whenOk,helpGroups:helpGroups,hop:hop}
   };
   /* n 으로 넘어온 /issues#new — 도착 즉시 제목 입력에 포커스하고 해시를
      지운다(새로고침마다 다시 포커스되지 않게 — TOAST_URL_JS 와 같은 논거). 새 이슈 판이 있는 쪽은 판이 해시를 읽는다(#2344 판 3) */
-  if(location.hash==='#new'&&!window.WdNewIssue&&focusTitle()&&history.replaceState)
+  if(location.hash==='#new'&&!window.wdSecWin&&focusTitle()&&history.replaceState)
     history.replaceState(null,'',location.pathname+location.search);
 })();

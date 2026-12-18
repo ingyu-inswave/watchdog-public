@@ -506,14 +506,16 @@ def test_published_docs_do_not_link_unpublished_files():
 
 
 def test_work_checkout_guides_keep_the_coordinator_link():
-    """작업 레포의 안내서 1~5편에는 조정자 안내로 가는 길이 남는다(이슈 #20117). 공개본에는 그 파일이 없다."""
+    """작업 레포의 안내서 1~5편에는 조정자 안내로 가는 길이 남는다(이슈 #20117). 공개본에는 그 파일이 없다.
+    그 길은 시리즈 띠이고 서빙할 때 그린다(`docs_page.guide_band`, 이슈 #1622)."""
+    import docs_page
     docs = os.path.join(WD, "docs")
     if not os.path.isfile(os.path.join(docs, "coordinator-guide.html")):
         pytest.skip("공개본 — 조정자 안내가 없다")
     guides = sorted(n for n in os.listdir(docs) if n.startswith("console-guide-"))
     assert len(guides) == 5
     for n in guides:
-        assert 'href="coordinator-guide.html"' in pubgate.read_text(os.path.join(docs, n)), n
+        assert 'href="/docs/console/coordinator-guide.html"' in docs_page.guide_band(n), n
 
 
 def test_publish_docs_drops_marked_html_and_unwraps_md_links(tmp_path):

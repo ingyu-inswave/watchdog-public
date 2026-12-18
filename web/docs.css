@@ -7,8 +7,7 @@
   word-break:keep-all;overflow-wrap:anywhere;touch-action:pan-y}
 .dh h2,.dh h3,.dh p{margin:0;font-size:calc(14px * var(--uz, 1));font-weight:400}
 .dh mark{background:var(--mark-bg);color:var(--text);font-weight:600;border-radius:2px;padding:0}
-.dh kbd{font-family:inherit;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));font-weight:400;padding:0 4px;border:1px solid var(--border);border-radius:4px;
-  background:var(--surface-2);color:var(--muted);white-space:nowrap;flex:none}
+.dh kbd{flex:none}   /* 꼴은 셸 kbd 기본값(글쇠 상자, #20278 규칙 2-5) — 자리만 */
 .dh .msr{font-size:calc(20px * var(--uz, 1));vertical-align:middle;flex:none}
 .dh [hidden]{display:none!important}
 
@@ -20,6 +19,10 @@
 .dh-sub .dh-body{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:calc(13px * var(--uz, 1));
   color:var(--accent);text-decoration:none;padding:0 4px;line-height:calc(32px * var(--uz, 1))}
 .dh-sub .dh-body:hover{text-decoration:underline}
+/* 도구 줄의 아이콘만 단추(단추 규칙 1-3, 이슈 #20278) — 마우스 32 · 터치 44 정사각 */
+.dh-sub .dh-body[data-dh-ico]{display:inline-grid;place-items:center;width:32px;height:32px;max-width:none;padding:0;border-radius:8px;
+  color:var(--muted);overflow:visible}   /* 글 꼴의 overflow:hidden 이 툴팁(::after)을 자른다 */
+.dh-sub .dh-body[data-dh-ico]:hover{background:var(--surface-2);color:var(--text);text-decoration:none}
 .dh-note{display:flex;align-items:center;gap:8px;min-height:32px;margin:0 0 8px;padding:4px 12px;font-size:calc(12px * var(--uz, 1));
   border-radius:8px;background:var(--danger-bg);color:var(--danger)}
 
@@ -43,6 +46,11 @@ details:not([open])>.dh-gh .dh-ch{display:none}
   white-space:nowrap;display:none}
 .dh-c-n{flex:0 0 32px;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 .dh-c-d{flex:0 0 48px;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.dh-c-k{flex:0 0 76px;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;font-size:calc(11px * var(--uz, 1));
+  line-height:1.25;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dh-c-k .dh-k-n{color:var(--text)}
+.dh-ch.dh-c-k{display:block;text-align:right}
+.dh-lk{display:none}
 @container grp (min-width:720px){.dh-c-file{display:block}.dh-fn{display:none}}
 
 /* ── 문서 행 ── */
@@ -150,12 +158,16 @@ details:not([open])>.dh-gh .dh-ch{display:none}
   .dh-hint{display:none}
   .dh-sub{min-height:44px}
   .dh-sub .dh-body{line-height:calc(44px * var(--uz, 1))}
+  .dh-sub .dh-body[data-dh-ico]{width:44px;height:44px}
   .dh-gh{height:48px}
   .dh-brand>.card>.card-head{height:48px}
   .dh-brand>.card>.card-head .who{display:none}
   .dh-line{padding:0 8px 0 0}
   .dh-line.on,.dh-hit.on,.dh-more.on{background:transparent;border-left-color:transparent}
   .dh-line.has-tgl>.dh-c-n{display:none}
+  .dh-grp .dh-c-k{display:none}
+  .dh-doc:not(.byname) .dh-lk{display:inline}
+  .dh-doc:not(.byname) .dh-lk~.dh-lead{display:none}
   .dh-grp[data-g=guide] .dh-ch.dh-c-n{flex-basis:56px;text-align:center}
   .dh-tgl{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;flex:0 0 56px;
     height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));padding:0;border:0;background:transparent;color:var(--muted);font-family:inherit;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:400;

@@ -31,7 +31,8 @@ SCOPES = {
     "launch.ctx_max": "team", "launch.skip_perms": "team", "launch.perm_answer": "team", "launch.notify": "team",
     "launch.spawn_model": "team", "launch.spawn_effort": "team", "launch.spawn_ctx_max": "team",
     "launch.spawn_cap": "team", "launch.queue_cap": "team",
-    "launch.acct_floor": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
+    "launch.pace": "person", "launch.pace_room": "person",            # 처리량 단계·자동 높임 문턱(이슈 #20511 판 2)
+    "launch.acct_floor": "team", "launch.team_auto": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
     "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339
     "subagent.model_recipient": "team", "subagent.model_uiux": "team", "subagent.model_qa": "team",
     "issue.prio": "team", "issue.kind": "team", "issue.owner": "team", "issue.size": "team",
@@ -49,6 +50,7 @@ SCOPES = {
     "sessions.cost_view": "person", "issues.row_title_lines": "person",
     "issues.order_stall": "person", "issues.order_urgent": "person", "issues.order_human": "person",
     "issues.open_in": "person",
+    "newissue.primary": "person", "newissue.after_launch": "person", "newissue.where": "person",   # 새 이슈 창(#20485 판 2)
     "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
@@ -62,7 +64,10 @@ SCOPES = {
     "stagemap.window_h": "team", "stagemap.replay_s": "team", "stagemap.skip_lead": "team",     # 다시 보기·전광판 순환(판 3)
     "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
     "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
-    "mark.portal": "team",
+    "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team",
+    "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person",   # 답 초안 세션(#20494 판 3)
+    "mark.shot": "team",                                        # 마킹 자리의 그림(이슈 #20485 판 2)
+    "resv.default_time": "team", "resv.first_pick": "team",     # 예약 시각·처음 고를 줄(이슈 #20485 3-2, 계정 여유 기준과 같은 묶음)
 }
 
 
@@ -91,8 +96,9 @@ def test_plugin_settings_default_to_team_scope():
 
 
 def _py_files():
+    # 원래 체크아웃에는 다른 세션의 워크트리(`.claude/worktrees`·`.worktrees`)가 들어 있다 — 남의 판 코드는 읽지 않는다(이슈 #20535).
     for dirpath, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in {"tests", "__pycache__", ".git", "evidence", "docs", "plans", "specs"}]
+        dirs[:] = [d for d in dirs if d not in {"tests", "__pycache__", ".git", "evidence", "docs", "plans", "specs", ".claude", ".worktrees"}]
         for fn in files:
             if fn.endswith(".py"):
                 yield os.path.join(dirpath, fn)

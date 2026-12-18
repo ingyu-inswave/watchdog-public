@@ -171,6 +171,29 @@ def list_section(key, title, head, items, bodies=None, more_html="", sub_html=""
             + '</div>' + more_html + '</section>')
 
 
+def check_top(stuck):
+    """맨 위 「main 점검 막힘 n」 한 줄 — 누르면 막힌 첫 자리로 내려간다. `stuck` 은 `[(저장소 키, 이름, 막힌 줄 수)]`, 비면 빈 글이다."""
+    if not stuck:
+        return ""
+    where = " · ".join(f"{ui.esc(label)} {n}" for _key, label, n in stuck)
+    return (f'<a class="mq-ck-top" href="#main-{ui.esc(stuck[0][0])}">{_ic("stop")}<span class="t"><b>main 점검 막힘</b> · {where}</span>'
+            f'{ui.icon("expand_more")}</a>')
+
+
+def check_section(key, label, result, lines, *, now, note=""):
+    """「main 점검」 자리 하나(이슈 #20277) — 머리 한 줄에 마지막 전체 시험 결과, 그 아래 자동 수리 이슈 줄. 줄이 없으면 머리 한 줄뿐이라
+    조용하다. `result` 는 `{"kind", "word", "at", "tail"}` 또는 None, `lines` 는 그려진 줄(`autorepair.line_html`)이다.
+    누르면 판이 열리는 행이 아니라 링크가 든 글이라 `data-rows`(j/k)와 `data-mpkeep` 을 달지 않는다."""
+    said = ""
+    if result:
+        bits = [f"<b>{ui.esc(result['word'])}</b>", ui.ts(result["at"], now=now) if result["at"] else "", *map(ui.esc, result["tail"])]
+        said = f'<span class="mq-ck-r">{_ic(result["kind"])}<span>{" · ".join(b for b in bits if b)}</span></span>'
+    return (f'<section class="mq-sec mq-ck" data-sec="check" id="main-{ui.esc(key)}">'
+            f'<div class="mq-sec-h">{ui.esc(label)} main 점검{said}</div>'
+            + (f'<p class="mq-more">{ui.esc(note)}</p>' if note else "")
+            + (f'<div class="mq-ck-l">{"".join(lines)}</div>' if lines else "") + '</section>')
+
+
 def stale_line():
     """갱신 끊김 줄(판단 28) — 회색. 보임은 CSS 가 `.mq-live.is-stale` 에서만(`web/merge_band.js` 가 class 를 단다)."""
     return (f'<p class="mq-stale">{ui.icon("sync")} 갱신 끊김 · <span class="mp-seen num"></span> 에 본 값 · '

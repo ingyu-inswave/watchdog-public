@@ -139,10 +139,11 @@ def _tidy_item(r):
 
 
 def _tidy_btn(r, *, fill=False, label="정리하러"):
-    """바로가 비었을 때 빈 칸 안의 「#N 정리하러」 — 행 밖 단추라 화면의 채운 단추 하나가 될 수 있다."""
+    """바로가 비었을 때 빈 칸 안의 「#N 정리하러」 — 행 밖 단추라 화면의 채운 단추 하나가 될 수 있다. 빈 자리의 다음 동작이라
+    아이콘+글자에 `data-keep-label="next"` 다(1-8, 이슈 #20279)."""
     cls = "btn sm dlg-fill" if fill else "btn sm ghost"
     loc = issues.detail_loc(r["id"], PATH, edit=True)
-    return (f'<a class="{cls}" href="{ui.esc(ui.addr(loc))}"{ui.tip(_TIP_TIDY)}>'
+    return (f'<a class="{cls}" href="{ui.esc(ui.addr(loc))}" data-keep-label="next"{ui.tip(_TIP_TIDY)}>'
             f'{ui.icon("edit_note")}{ui.esc(label)}</a>')
 
 
@@ -412,12 +413,12 @@ def render_list(m, *, token, more=False, bundle=None):
     lead = (f'<p class="dlg-lead">다른 일에 묶이지 않은 대기 이슈 — <span class="nb">바로 <b>{int(counts.get("ready") or 0)}</b></span>'
             f' · <span class="nb">정리 <b>{int(counts.get("tidy") or 0)}</b></span>'
             f' · <span class="nb">그 밖 <b>{int(counts.get("other") or 0)}</b></span>{stamp}</p>')
-    refresh = (f'<a class="btn sm ghost" data-act="refresh" href="{ui.addr(PATH)}"{ui.tip("목록을 다시 읽는다")}>'
-               f'{ui.icon("refresh")}새로고침</a>')
+    refresh = (f'<a class="btn sm ghost icon" data-act="refresh" href="{ui.addr(PATH)}" aria-label="다시 읽기"{ui.tip("다시 읽기 — 목록을 다시 읽는다")}>'
+               f'{ui.icon("refresh")}</a>')
     head = f'<div class="dlg-head">{lead}{refresh}</div>'
     pending = ""
     if sess == "pending":
-        hint = " · 묶기는 상태가 모인 뒤에 된다 — 잠시 뒤 새로고침" if confirm_open else ""
+        hint = " · 묶기는 상태가 모인 뒤에 된다 — 잠시 뒤 다시 읽기" if confirm_open else ""
         pending = f'<p class="dlg-pending">{_PENDING}{hint}</p>'
     foot = (f'<p class="dlg-foot">보관 중 {int(m.get("archived_n") or 0)}건 — 기한이 지나면 여기로 돌아온다 · '
             f'<a href="{ui.addr("/issues?archived=1")}">보관 목록</a> · 분류 제안은 자동 분류가 붙인 것이다'
@@ -477,6 +478,10 @@ def recent_slot(back):
             ' aria-live="polite" hidden></div>')
 
 
+# 폰 떠 있는 메뉴 「이 화면」 칸(`ui.page(acts=…)`) — 머리 줄의 아이콘만 다시 읽기 단추의 글자 이름. 대상은 콘솔 주소다
+ACTS = (("refresh", "다시 읽기", "refresh", PATH),)
+
+
 def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=None):
     """쪽 `/delegate`. 머리에는 제목만 선다 — h1 옆 총수(셸 `subtitle`)는 걷었다(이슈 #2308 판단 1·2): 목록 머리 줄이 이미
     「바로 N · 정리 N · 그 밖 N · 시각 기준」으로 같은 수를 나눠 싣고, 목록을 다시 받으면 그 줄째 바뀐다."""
@@ -490,7 +495,7 @@ def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=No
         except Exception as e:                              # noqa: BLE001
             body = '<div class="dlg dlg-l">' + ui.alert("맡길 거리를 읽지 못했다", f"{type(e).__name__}: {e}",
                                                         "잠시 뒤 다시 읽으면 대개 풀린다") + "</div>"
-            return ui.page(TITLE, body, active=PATH)
+            return ui.page(TITLE, body, active=PATH, acts=ACTS)
     body = f"<style>{ui.REPOPICK_CSS}</style>" + recent_slot(PATH) + render_list(m, token=token, more=more, bundle=bundle)
     if gave:
         body += ui.toast(f"#{int(gave)} 세션을 띄웠다 — 대화 보기", _talk_href(int(gave)))
@@ -499,7 +504,7 @@ def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=No
     # 「방금 처리」 목록·밀기 엔진이 먼저(이슈 #1229) — delegate.js 가 읽자마자 둘을 쓴다. 행 → 판(이슈 #2308)은 엔진 뒤
     body += (f"<script>{ui.ROWMENU_JS}</script><script>{ui.RECENT_DONE_JS}</script>"
              f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DELEGATE_JS}</script>")
-    return ui.page(TITLE, body, active=PATH)
+    return ui.page(TITLE, body, active=PATH, acts=ACTS)
 
 
 # ── POST 손잡이(Task 6) ───────────────────────────────────────────────────────

@@ -605,13 +605,14 @@ def test_뷰_나눔은_머리_줄에_묶이고_오늘은_상시다():
     seg = seg[:seg.index("</div>")]
     assert re.findall(r'data-seg="([^"]+)"', seg) == ["month", "week", "day", "gantt"]
     assert 'class="cseg"' not in html
-    assert '>오늘</a>' in html
-    today_a = [a for a in html.split("<a ") if ">오늘</a>" in "<a " + a][0]
-    assert "dead" in today_a.split(">")[0]
+    # 오늘은 아이콘만(`today`, 단추 규칙 #20278 어긋남 21) — 이름은 aria-label·툴팁이고 보이는 글은 없다
+    today_a = [a for a in html.split("<a ") if 'aria-label="오늘"' in a][0]
+    assert "dead" in today_a.split(">")[0] and ">today</span></a>" in today_a and 'data-tip="오늘"' in today_a
+    assert ">오늘</a>" not in html
     # 이동한 창에서는 살아 있는 버튼이다
     html2 = calendar_page.render_page(view_raw="month", off_raw="2",
                                       today="2026-08-24")
-    today_a2 = [a for a in html2.split("<a ") if ">오늘</a>" in "<a " + a][0]
+    today_a2 = [a for a in html2.split("<a ") if 'aria-label="오늘"' in a][0]
     assert "dead" not in today_a2.split(">")[0]
 
 
@@ -862,3 +863,12 @@ def test_event_page_links_existing_refs_only():
     assert f'<a href="/issues/{iid}">#{iid}</a>' in html
     assert f"/issues/{gone}" not in html
     assert f"#{gone}" in html
+
+
+def test_오늘_단추는_아이콘만이고_폰_이_화면_칸이_대신_누른다():
+    """단추 규칙 #20278 어긋남 21 — 오늘은 `today` 아이콘만이라 폰의 떠 있는 메뉴 「이 화면」에 글자 칸이 있어야 한다.
+    칸은 본문 단추의 `data-pact` 를 대신 누르므로 둘이 같은 이름이어야 한다."""
+    html = calendar_page.render_page(view_raw="month", today="2026-08-24")
+    assert 'data-pact="cal-today"' in html and 'data-fab-pact="cal-today"' in html
+    cell = html[html.index('data-fab-pact="cal-today"'):]
+    assert ">오늘</span>" in cell[:cell.index("</button>")]

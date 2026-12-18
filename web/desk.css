@@ -115,8 +115,8 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
 @media (max-width:1179px){#desk-view .lb:not(.short){display:none}#desk-view{padding-left:8px}}
 
 /* 조수 단추(이슈 #20111 판 3, 시안 4.0 「단추 둘」·mock.css `.sec.strip`) — 칸 줄 오른쪽 끝, 높이 32. 조수 창을 여닫는다(이슈 #20243 판단 20).
-   창이 열린 동안 눌린 꼴(바탕·밑줄·굵게, 채운 종 — 판단 54). 움직임이 없다(0ms). 1180 밑은 단축키가 빠지고, 768 밑은 그림만에
-   작업 중 점·볼 것 수가 그림에 붙는다 */
+   창이 열린 동안 눌린 꼴(바탕·밑줄·굵게, 채운 종 — 판단 54). 움직임이 없다(0ms). 단추 안에는 단축키 글쇠가 없다(이슈 #20278),
+   768 밑은 그림만에 작업 중 점·볼 것 수가 그림에 붙는다 */
 #desk-sec{grid-column:5;grid-row:1;position:relative;display:flex;align-items:center;gap:8px;height:var(--desk-strip);margin:0;padding:0 12px;
   box-sizing:border-box;border:0;border-left:1px solid var(--border);border-bottom:1px solid var(--border);background:var(--surface-2);
   color:var(--text);font:inherit;font-size:calc(13px * var(--uz, 1));line-height:1.5;white-space:nowrap;cursor:pointer;user-select:none;-webkit-user-select:none}
@@ -124,16 +124,15 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
 #desk-sec.on{background:var(--surface);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
 #desk-sec.on>.msr:first-child{color:var(--accent)}
 #desk-sec:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* 툴팁(이슈 #20278) — 셸 문서는 가장자리 밀어 넣기(web/tip.js)를 싣지 않고 이 단추가 줄 오른쪽 끝이라, 상자 오른쪽을 단추 오른쪽에 맞춘다 */
+#desk-sec[data-tip]::after{left:auto;right:0;transform:none}
 #desk-sec>.msr{font-size:calc(16px * var(--uz, 1))}
 #desk-sec .pill{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:4px;background:var(--surface);color:var(--muted);
   font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:calc(20px * var(--uz, 1))}
 #desk-sec .pill.ok{color:var(--ok);background:var(--ok-bg)}
 #desk-sec .pill.new{color:var(--accent-ink);background:var(--accent);font-weight:600}
-#desk-sec kbd{color:var(--muted);font-weight:400}
-#desk-sec kbd+kbd{margin-left:2px}
 #desk-sec>.sd,#desk-sec>.sn{display:none}
 #desk-sec [hidden]{display:none}          /* 위 display 들과 특이도가 같다 — 뒤에 둔다 */
-@media (max-width:1179px){#desk-sec kbd{display:none}}
 @media (max-width:767px){
   #desk-sec{width:40px;padding:0;justify-content:center;gap:0}
   #desk-sec :is(.lbl,.pill){display:none}
@@ -251,7 +250,8 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
   body.desk:where(:not([data-desk-solo])) .dclose,body.desk:where(:not([data-desk-solo])) .dfold{display:none}
   /* 레일 머리 보는 저장소 고르개는 접힌 꼴(이슈 #20179 판 4 판단 78 — shell.css 1180 블록 `html.navfold .dscope` 와 같은 값) — 두 줄 고르개가 56px 레일을 넘친다 */
   body.desk:where(:not([data-desk-solo])) .dscope{flex:none;width:44px;height:44px;min-height:0;padding:0;justify-content:center;border-radius:10px}
-  body.desk:where(:not([data-desk-solo])) .dscope>.dsc2,body.desk:where(:not([data-desk-solo])) .dscope>.dsc2+.msr,body.desk:where(:not([data-desk-solo])) .dothers,body.desk:where(:not([data-desk-solo])) .dpeek{display:none}
+  body.desk:where(:not([data-desk-solo])) .dscope>.dsc2,body.desk:where(:not([data-desk-solo])) .dscope>.dsc2+.msr,body.desk:where(:not([data-desk-solo])) .dpeek{display:none}
+  body.desk:where(:not([data-desk-solo])) .dscr:not([hidden]){display:none}
   body.desk:where(:not([data-desk-solo])) .dscope.hot{border:2px solid var(--danger)}
   body.desk:where(:not([data-desk-solo])) .dscb:not([hidden]){display:block;position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;
     border-radius:8px;background:var(--warn);color:var(--surface);font-size:calc(11px * var(--uz, 1));font-weight:600;line-height:calc(16px * var(--uz, 1));text-align:center;
@@ -304,12 +304,18 @@ html[data-sb] body.slot :is(details.sinkband,details.stalechip.on-bar,a.teamline
 
 
 /* ── 칸 하나 꼴(solo, 설정 「한 화면씩」, 이슈 #20445 판 2) ───────────────────────────────────────────────
-   셸은 칸 문서 하나를 싣는 틀일 뿐이라 지금 「한 화면씩」(셸 없는 화면)과 같게 보여야 한다: 탭 줄·칸 줄 끝 조수 단추·상태 표시줄이 없고
-   (`render_shell` 이 안 그린다 — 여기서는 첫 줄·끝 줄 높이만 0 으로 눌러 격자가 그 자리를 안 남긴다), 화면 머리와 그 안의 조수 단추는 칸 문서가 그린다.
+   셸은 칸 문서 하나를 싣는 틀일 뿐이라 지금 「한 화면씩」(셸 없는 화면)과 같게 보여야 한다: 탭 줄·칸 줄 끝 조수 단추가 없고
+   (`render_shell` 이 안 그린다 — 여기서는 첫 줄 높이만 0 으로 눌러 격자가 그 자리를 안 남긴다), 화면 머리와 그 안의 조수 단추는 칸 문서가 그린다.
+   아래 상태 표시줄은 탭 꼴과 같게 선다(이슈 #20485 4-4) — 폭 767 이하에서만 감추고 끝 줄 높이도 0 으로 되돌린다(탭 꼴은 그 폭에도 선다). 조수 창(`#secwin`)은 격자의
+   1~3 줄이라 줄 위에서 끝난다.
    표지는 몸의 `data-desk-solo` 다 — 「탭으로」의 규칙은 이 아래 어느 것도 받지 않는다. */
-body.desk[data-desk-solo]{--desk-strip:0px;--desk-bar:0px}
-body.desk[data-desk-solo] #desk-app{grid-template-rows:0 auto minmax(0,1fr) 0}
+body.desk[data-desk-solo]{--desk-strip:0px}
 body.desk[data-desk-solo] :is(#desk-strip,#desk-app>.dmore){display:none}
+@media (max-width:767px){
+  body.desk[data-desk-solo]{--desk-bar:0px}
+  body.desk[data-desk-solo] #desk-app{grid-template-rows:0 auto minmax(0,1fr) 0}
+  body.desk[data-desk-solo] footer.sb{display:none}
+}
 /* 칸 하나 꼴 셸은 1179 밑에서 레일이 없다(`--rail` 을 안 세운다 — 위 두 블록이 탭 줄 셸에만 건다). 드로어는 767 밑과 같은 서랍이고, 여는 문은 셸 없는 화면과 같은 둘이다 —
    접힌 메뉴(`html.mine`)는 하단 탭 줄의 「메뉴」 칸, 그 밖의 메뉴는 칸 문서 머리의 메뉴 단추(`ui.page` 의 `topmenu`, 지금 화면 머리의 `.topmenu` 와 같은 38px 사각이라
    칸의 여백이 어떻든 제 자리에 선다). 둘 다 칸 문서(`web/slot.js`)가 셸의 창 폭을 보고 다는 표지가 정한다 — 칸의 폭은 조수 창이 열리면 따로 줄어 창 폭을 못 대신한다.
@@ -341,8 +347,11 @@ html[data-wd-solo][data-wd-menu] body.slot :is(.hkline,.hkpromo){bottom:calc(72p
 html[data-wd-solo][data-wd-menu] body.slot .ss-toast{bottom:calc(76px + env(safe-area-inset-bottom))}
 @media (min-width:768px) and (max-width:1179px){
   body.desk[data-desk-solo]{--rail:0px}
+  /* 빠른 액션은 셸 바닥 기준이라 상태 표시줄 높이만큼 올려 줄에 안 가린다(하단 탭 줄은 칸 문서 안이라 줄 위에서 선다) */
+  body.desk[data-desk-solo] :is(.fab,.fabtog){bottom:calc(64px + var(--desk-bar) + env(safe-area-inset-bottom))}
   /* 조수 창이 열린 동안 빠른 액션은 그 왼쪽에 선다(`secwin.css` 의 `body.secopen` 과 같은 값) — `--secw` 는 열린 동안만 `#desk-app` 에 있다 */
   body.desk[data-desk-solo] #desk-app[style*="--secw"] :is(.fab,.fabtog){right:calc(var(--secw) + 8px)}
   /* 앞 칸의 이슈 창이 목록 옆에 서 있으면 그 왼쪽(목록 띠)으로 비킨다 — 폭은 web/issuewin.js 가 셸 뿌리에 적는다(`issuewin.css` 의 같은 규칙은 칸 문서에만 닿는다) */
   html[style*="--iw-w"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){right:calc(var(--iw-w) + var(--secw,0px) + 8px)}
+  html[style*="--iw-cover"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){display:none}
 }

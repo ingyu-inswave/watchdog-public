@@ -1,5 +1,27 @@
 
 (function(){
+  /* 자리 안 입력란에 친 것이 있거나 포커스가 안에 있나 — `web/fresh.js` 의 판정(`wdFresh.pure.dirty`)을 빌린다 */
+  function typing(el){
+    var a=document.activeElement;
+    if(a&&a!==document.body&&el.contains(a)&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return true;
+    var d=window.wdFresh&&window.wdFresh.pure&&window.wdFresh.pure.dirty;
+    if(!d)return false;
+    var els=el.querySelectorAll('input, textarea, select');
+    for(var i=0;i<els.length;i++)if(d(els[i]))return true;
+    return false;
+  }
+  /* 고정 간격 다시 읽기 한 번 예약(이슈 #20494 답 초안 세션) — 탭이 가려져 있거나 자리 안에 쓰던 글·포커스가 있으면 그 번은 건너뛴다
+     (가려진 탭이 팀 서버를 계속 읽지 않게, 갈아 끼우면 친 글을 잃지 않게). n 은 1 + 잇단 실패 수다 */
+  function later(el,src,n,every){
+    var tick=function(){
+      if(!el.isConnected)return;
+      if(document.hidden||typing(el)){setTimeout(tick,every);return;}
+      el.dataset.frag=src;
+      load(el,n);
+    };
+    setTimeout(tick,every);
+  }
+  var FIXED_FAILS=6;   /* 고정 간격 자리가 잇달아 못 받으면 멈추는 횟수 — 서버가 4xx·5xx 를 내도 5초마다 두드리지 않는다 */
   function load(el,n){
     fetch(el.dataset.frag).then(function(r){
       if(!r.ok)throw new Error(r.status);
@@ -15,6 +37,12 @@
       if(fk)window._focusKeep.restore(node,fk);
       var again=node.getAttribute('data-refetch');
       if(!again)return;
+      var every=+node.getAttribute('data-refetch-every')||0;
+      if(every>0){
+        /* 고정 간격으로 계속 다시 읽는다(이슈 #20494 답 초안 세션) — 받은 조각이 표식을 떼면 멈춘다. 받으면 실패 수를 지운다 */
+        later(node,again,1,every);
+        return;
+      }
       if(n<4){
         setTimeout(function(){
           node.dataset.frag=again;
@@ -29,6 +57,16 @@
           a.textContent='새로고침';g.appendChild(a);}
       }
     }).catch(function(){
+      var ev=+el.getAttribute('data-refetch-every')||0;
+      if(n>0&&ev>0&&el.isConnected){
+        /* 고정 간격 자리 — 끊겨도 다음 번에 다시 읽되, FIXED_FAILS 번 잇달아 못 받으면 멈추고 새로고침을 단다 */
+        if(n<FIXED_FAILS){later(el,el.dataset.frag,n+1,ev);return;}
+        var p=document.createElement('p');p.className='meta';p.setAttribute('data-refetch-stop','');
+        p.textContent='다시 읽지 못해 멈췄다 · ';
+        var a=document.createElement('a');a.href='';a.textContent='새로고침';p.appendChild(a);
+        el.appendChild(p);
+        return;
+      }
       if(n>0)return;
       /* 자리가 스스로 실패 글을 든 경우(이슈 #1964 계보 카드 띄우기 자리) — 경고 상자 대신 그 글을 링크로 그린다 */
       var fb=el.getAttribute('data-fail');

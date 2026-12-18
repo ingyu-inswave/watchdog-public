@@ -436,9 +436,9 @@ def test_view_set_marks_the_root_and_both_handles():
       w.win.talkView.set('zz'); r.bad = tvs(o);
       w.win.talkView.set('b'); r.api = [tvs(o), m.store['talk:view']];
       return r;""", _VIEW)
-    assert r["boot"] == [["tv-a"], ["false", "false", "true"], "unfold_more", "도구 보기: 전부 펼침", "도구 보기: 전부 펼침"]
-    assert r["set"] == [["tv-l"], ["false", "true", "false"], "format_list_bulleted", "도구 보기: 줄마다", "도구 보기: 줄마다", "l"]
-    assert r["cyc"] == [["tv-a"], ["false", "false", "true"], "unfold_more", "도구 보기: 전부 펼침", "도구 보기: 전부 펼침", "a"]
+    assert r["boot"] == [["tv-a"], ["false", "false", "true"], "unfold_more", "도구 보기: 전부 펼침 — 누르면 묶음", "도구 보기: 전부 펼침 — 누르면 묶음"]
+    assert r["set"] == [["tv-l"], ["false", "true", "false"], "format_list_bulleted", "도구 보기: 줄마다 — 누르면 전부 펼침", "도구 보기: 줄마다 — 누르면 전부 펼침", "l"]
+    assert r["cyc"] == [["tv-a"], ["false", "false", "true"], "unfold_more", "도구 보기: 전부 펼침 — 누르면 묶음", "도구 보기: 전부 펼침 — 누르면 묶음", "a"]
     assert r["bad"] == ["tv-a"]
     assert r["api"] == [["tv-b"], "b"]
 
@@ -1895,13 +1895,14 @@ def test_view_sheet_sets_view_zoom_theme_and_opens_the_new_window_like_the_heade
     """결정 7 — 도구 줄 보기(`talkView.set`)·글자 크기(`talkZoom.step`/`set(14)`)·테마(`talkTheme.set`). 바뀌면 시트를 다시 그리고
     메뉴 「보기 설정」 값을 고친다. 새 창은 머리 줄 단추와 같은 따로 창(공용 부품 `wdPopout.open` 좁게, 이슈 #20297)이고 시트를 닫는다(판정 16).
     테마는 보기 설정 판과 같은 견본 라디오 줄(`wdView.themeRows` — 여기서는 대역)이고 누르거나 화살표로 고른다(이슈 #20317 판단 13)."""
-    r = _sheet_run("""var calls = [], fz = 16, th = 'default';
+    r = _sheet_run("""var calls = [], fz = 16, th = 'default', used = [];
       var win = {winLink: '/issues/7/talk?chrome=0',
                  talkZoom: {get: function(){ return fz; }, set: function(v){ calls.push('set:' + v); fz = v; },
                             step: function(d){ calls.push('step:' + d); fz += 2 * d; }},
                  talkTheme: {THEMES: {'default': '기본', 'term-dark': '터미널 어두움'}, get: function(){ return th; },
                              set: function(v){ calls.push('th:' + v); th = v; }},
                  wdView: {THEMES: [['default', '기본', ''], ['term-dark', '터미널 어두움', ''], ['term-hc', '고대비 어두움', '']],
+                          usedTheme: function(v){ used.push(v); },
                           themeRows: function(cur, attr){ return this.THEMES.map(function(t){
                             return '<button role="radio" aria-checked="' + (t[0] === cur) + '" ' + attr(t[0]) + '>' + t[1] + '</button>'; }).join(''); }},
                  open: function(u, n, f){ calls.push([u, n, f]); return {focus: function(){}}; },
@@ -1928,13 +1929,14 @@ def test_view_sheet_sets_view_zoom_theme_and_opens_the_new_window_like_the_heade
       out.endv = w.win.talkView.get();
       var ev = tapTm(w, {'data-tm': 'win', href: '/issues/7/talk?chrome=0', target: 'wd-talk-7'});
       out.win = [ev.defaultPrevented, o.box.hidden];
-      out.calls = calls;
+      out.calls = calls; out.used = used;
       return out;""")
     assert r["open"] == [False, True, True, True]
     assert r["view"] == ["l", True, "줄마다 · 114%"]
     assert r["zoom"] is True and r["theme"] is True and r["arrow"] is True
     assert r["home"] is True and r["end"] is True and r["endv"] == "l", "Home·End 는 테마 라디오에만"
     assert r["win"] == [True, True]
+    assert r["used"] == ["term-dark", "term-hc", "default", "term-hc"], "테마를 사람이 고를 때마다(누름·화살표·Home·End) 고른 날을 적는다(이슈 #20279 판단 75)"
     assert r["calls"] == ["step:1", "set:14", "th:term-dark", "th:term-hc", "th:default", "th:term-hc",
                           ["/issues/7/talk?chrome=0", "wd-talk-7", "narrow"]]
 

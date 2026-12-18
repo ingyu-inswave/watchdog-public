@@ -72,8 +72,8 @@ S.fab = async () => {
   await fb.fill('.ss textarea', '쓰던 글'); await x.dial(); await sleep(200);      /* 이미 열려 있다 — 다시 찍지 않는다 */
   r.again = await fb.evaluate(() => [wdScreenSend.isOpen(), document.querySelector('.ss textarea').value]);
   await fb.click('.ss [data-a=close]');
-  /* 마킹 중이면 끄고 찍는다 */
-  await fb.evaluate(() => wdMark.set(true)); await x.dial(); await x.up(fb); r.mark = await fb.evaluate(() => wdMark.on());
+  /* 마킹 중이면 끄고 찍는다 — 셸의 `p` 로 연다. 마킹 중에 빠른 액션을 누르면 다이얼이 아니라 셸 틀 자리(「빠른 액션」)를 고른다(이슈 #20485 판 1) */
+  await fb.evaluate(() => wdMark.set(true)); await page.focus(`#desk-strip [role=tab][data-id="${b}"]`); await page.keyboard.press('p'); await x.up(fb); r.mark = await fb.evaluate(() => wdMark.on());
   return { ...r, x };
 };
 /* 받을 수 없는 칸 — 말한다 */

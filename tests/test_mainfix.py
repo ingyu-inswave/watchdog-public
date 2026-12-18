@@ -12,11 +12,17 @@ import threading
 
 import pytest
 
+import autorepair
 import config
 import mainfix
 import tracker
 
 T1, T2 = "tests/test_a.py::test_a", "tests/test_b.py::test_b[x - y]"
+
+
+def place():
+    """머지 큐 화면의 「main 점검」 — tick 의 막힘 알림이 여는 주소와 글자까지 같아야 한 번만 간다."""
+    return config.OPS_SVC_BASE + autorepair.place_href({"place": "", "repo": mainfix.REPO_KEY})
 
 
 def _sh(repo, *args):
@@ -99,9 +105,9 @@ def test_first_red_makes_one_issue_and_launches_it(w):
     got = w.open([T1, T2, T1], blamed=(31, 32, 31))
     n = got["issue"]
     assert got == {"issue": n, "did": "new"}
-    assert w.cli.calls[0] == ("issue-new", "main 전체 시험 빨강 — x", "--size", "S", "--tags", "repo:watchdog", "--body", "본문")
+    assert w.cli.calls[0] == ("issue-new", "main 전체 시험 빨강 — x", "--size", "S", "--tags", "repo:watchdog,auto:repair", "--body", "본문")
     row = tracker.get(w.conn, n)
-    assert row["size"] == "S" and row["tags"] == "repo:watchdog"
+    assert row["size"] == "S" and row["tags"] == "repo:watchdog,auto:repair"
     assert w.cli.named("issue-launch") == [(str(n),)] and w.cli.named("notify") == []
     logs = w.cli.named("issue-log")
     assert [i for i, _t in logs] == ["31", "32"] and all(f"#{n}" in t and "\n" not in t for _i, t in logs)
@@ -149,7 +155,7 @@ def test_same_test_red_after_the_fix_landed_makes_a_new_one_and_the_third_calls_
     assert w.cli.named("issue-launch") == []
     (title, *opts), = w.cli.named("notify")
     assert "사람" in title + " ".join(opts) and opts[opts.index("--issue") + 1] == str(third["issue"])
-    assert opts[opts.index("--kind") + 1] == "ask"
+    assert opts[opts.index("--kind") + 1] == "ask" and opts[opts.index("--url") + 1] == place()
     w.cli.names()
     assert w.open([T1]) == {"issue": third["issue"], "did": "kept"} and w.cli.names() == []   # 열어 둔 이슈가 다시 알리지 않게 한다
 
@@ -203,6 +209,7 @@ def test_refused_launch_keeps_the_number_and_calls_a_person(w):
     assert got["did"] == "failed" and got["issue"] == w.slot()["issue"] is not None
     (title, *opts), = w.cli.named("notify")
     assert "issue-launch 가 거절했다" in " ".join(opts) and opts[opts.index("--issue") + 1] == str(got["issue"])
+    assert opts[opts.index("--url") + 1] == place()
     assert w.open() == {"issue": got["issue"], "did": "kept"}
 
 

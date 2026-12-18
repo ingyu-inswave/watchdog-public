@@ -43,11 +43,28 @@ def test_factory_launch_equals_todays_literals():
         "launch.spawn_ctx_max": 40, "launch.spawn_cap": 2,
         # 승인 대기열(이슈 #914) — 하루 한 번 2건 발사를 대신하는 동시 상한이라 오늘 동작과 겹치지 않는다.
         "launch.queue_cap": 3,
+        # 처리량 단계(이슈 #20511 판 2) — 「공장값 = 오늘 동작」의 예외다. 계정 스냅숏이 없는 관제소(공개판)에서는 자동이 늘
+        # 보통이라 두 상한이 기준값 그대로고, 있는 관제소에서는 여유에 따라 오르내린다(결정 20511.1).
+        "launch.pace": "auto", "launch.pace_room": "0.5",
+        # 팀 이슈 자동 발사(이슈 #20524) — 켬이 오늘 동작이다(저장소 안 묶인 팀 이슈 건너뛰기는 설정과 상관없이 선다).
+        "launch.team_auto": True,
         # 계정 여유 기준(이슈 #20259) — 「공장값 = 오늘 동작」의 첫 예외다. 계정 스냅숏이 없는 관제소(공개판)에서는
         # 막지 않으므로 오늘 동작과 같고, 있는 관제소에서는 남은 10%를 사람이 직접 시키는 일 몫으로 둔다.
         "launch.acct_floor": 90,
         # 한도로 선 세션 깨우기(이슈 #20275) — 계정 스냅숏이 없으면 아무것도 안 하므로 오늘 동작과 겹친다.
-        "launch.limit_wake": "any", "launch.limit_wake_batch": "1"}
+        "launch.limit_wake": "any", "launch.limit_wake_batch": "1",
+        # 예약 시각(이슈 #20485 3-2) — 08:00 은 오늘 깨우는 시각 그대로다. 처음 고를 줄 room 은 예외 — 여유가 없을 때만
+        # 「계정 여유가 돌아오면」을 골라 두고, 여유가 있거나 못 읽으면 오늘처럼 「내일」이다.
+        "resv.default_time": "08:00", "resv.first_pick": "room"}
+
+
+def test_resv_default_time_accepts_24h_only():
+    """예약 시각 기본값(이슈 #20485 3-2) — 「HH:MM」 24시간만 받는다."""
+    assert defaults.accepts("resv.default_time", "18:30")
+    assert defaults.accepts("resv.default_time", "00:00") and defaults.accepts("resv.default_time", "23:59")
+    for bad in ("24:00", "8:00", "", "1830"):
+        assert not defaults.accepts("resv.default_time", bad), bad
+    assert defaults.accepts("resv.first_pick", "d1") and not defaults.accepts("resv.first_pick", "bogus")
 
 
 def test_limit_wake_specs_registered():
@@ -453,3 +470,16 @@ def test_coerce_spec_works_on_unregistered_spec_and_matches_coerce():
         assert defaults.choices(sp.key) == tuple(o for o, _l in sp.options)
         for raw in (None, "", "1", "0", "x", "3"):
             assert defaults.coerce(sp.key, raw) == defaults.coerce_spec(sp, raw)
+
+
+def test_pace_specs_registered():
+    """처리량 단계 두 키(이슈 #20511 판 2, 판단 25·39) — 저장 값·공장값·거절, 자리는 두 상한 밑·계정 여유 기준 위(판단 24)."""
+    assert defaults.choices("launch.pace") == ("auto", "stop", "low", "mid", "high")
+    assert defaults.choices("launch.pace_room") == ("0.3", "0.5", "0.7")
+    assert defaults.coerce("launch.pace", None) == "auto" and defaults.coerce("launch.pace", "fast") == "auto"
+    assert defaults.coerce("launch.pace_room", None) == "0.5" and not defaults.accepts("launch.pace_room", "0.9")
+    keys = defaults.keys("launch")
+    assert keys.index("launch.queue_cap") + 1 == keys.index("launch.pace") == keys.index("launch.pace_room") - 1
+    assert keys.index("launch.pace_room") + 1 == keys.index("launch.acct_floor")
+    assert "처리량 단계가 이 값을 기준으로 늘이고 줄인다" in defaults.spec("launch.spawn_cap").help
+    assert "처리량 단계가 이 값을 기준으로 늘이고 줄인다" in defaults.spec("launch.queue_cap").help

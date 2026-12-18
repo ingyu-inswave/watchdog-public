@@ -88,7 +88,9 @@ def test_key_step():
 
 def test_bundle_carries_secwin_after_secretary():
     parts = ui.SHELL_JS_PARTS
-    assert parts[parts.index(ui.SECRETARY_JS) + 1] == ui.SECWIN_JS
+    # 새 이슈 창 속 자산 주소(이슈 #20485 판 2)가 둘 사이에 선다 — 창 틀이 읽기 전에 적혀 있어야 한다
+    assert parts[parts.index(ui.SECRETARY_JS) + 1] == ui.NEWISSUE_URL_PART
+    assert parts[parts.index(ui.SECRETARY_JS) + 2] == ui.SECWIN_JS
     assert ui.SECWIN_CSS in ui.SHELL_CSS and ui.SHELL_CSS.index(ui.SECRETARY_CSS) < ui.SHELL_CSS.index(ui.SECWIN_CSS)
     assert ui.SECWIN_JS_URL.startswith("/assets/secwin.")
     assert "조수" not in re.sub(r"/\*.*?\*/", "", ui.SECWIN_JS, flags=re.S)    # 이름은 서버 답(`name`)에서 읽는다
@@ -257,3 +259,50 @@ def test_phone_button_carries_the_hold_mark_and_phone_top_is_unchanged():
     html = ui.sec_html()
     assert html.startswith('<a class="secbtn" ') and " data-sec-hold" in html and " data-sec " in html
     assert "secwin" not in repr(ui.PHONE_TOP)
+
+
+# ── 새 이슈 창(이슈 #20485 판 2 3-1) — 한 열의 두 종류 ─────────────────────────
+
+def test_kind_plan_shares_one_column():
+    """설계서 8절 표 다섯 줄 그대로 — 닫힘에서 새 이슈, 조수 앞에서 새 이슈(조수는 숨는다), 새 이슈 닫기면 조수 복귀, 새 이슈 앞에서 조수,
+    새 이슈만 열린 채 닫기."""
+    r = _pure("""[P.kindPlan('openNew', {on: false}), P.kindPlan('openNew', {on: true, kind: 'sec'}),
+      P.kindPlan('closeNew', {on: true, kind: 'new', under: true}), P.kindPlan('openSec', {on: true, kind: 'new', under: true}),
+      P.kindPlan('closeNew', {on: true, kind: 'new', under: false}), P.kindPlan('toggleSec', {on: true, kind: 'new'}),
+      P.kindPlan('toggleSec', {on: true, kind: 'sec'}), P.kindPlan('closeSec', {on: true, kind: 'new', under: true}),
+      P.kindPlan('openNew', {on: true, kind: 'new', under: true})]""")
+    assert r == [{"on": True, "kind": "new", "under": False, "column": "open"},
+                 {"on": True, "kind": "new", "under": True, "column": "keep"},
+                 {"on": True, "kind": "sec", "under": False, "column": "keep"},
+                 {"on": True, "kind": "sec", "under": False, "column": "keep"},
+                 {"on": False, "kind": "sec", "under": False, "column": "close"},
+                 {"on": True, "kind": "sec", "under": False, "column": "keep"},
+                 {"on": False, "kind": "sec", "under": False, "column": "close"},
+                 {"on": True, "kind": "new", "under": True, "column": "keep"},
+                 {"on": True, "kind": "new", "under": True, "column": "keep"}]
+
+
+def test_new_host_documents():
+    """창 주인(설계서 5절) — 셸·보통 쪽·위층 따로 창(크롬 끔)은 짓고, 칸 문서와 iframe 안 크롬 끈 문서는 건넨다."""
+    r = _pure("""[['desk'], [], ['slot'], ['nochrome'], ['nochrome']].map(function(cls, i){
+      return P.newHost(function(c){ return cls.indexOf(c) >= 0; }, i !== 4); })""")
+    assert r == [True, True, False, True, False]
+
+
+def test_screen_path_drops_slot_marks():
+    r = _pure("""[P.appPath('/wd/merge', '?wdslot=1&x=2&chrome=0', '/wd'), P.appPath('/issues/3', '', ''),
+      P.appPath('/wd', '?wdstage=1', '/wd'), P.appPath('/merge', '?secwin=1&wdiw=1', '')]""")
+    assert r == ["/merge?x=2", "/issues/3", "/", "/merge"]
+
+
+def test_shell_document_names_the_new_issue_asset_before_secwin():
+    import desk
+    html = desk.render_shell("/issues", stamp=("b", 0))
+    assert ui.NEWISSUE_URL_PART.strip() in html
+    assert html.index(ui.NEWISSUE_URL_PART.strip()) < html.index(ui.SECWIN_JS_URL)
+    assert ui.NEWISSUE_JS_URL.startswith("/assets/newissue.")
+
+
+def test_secwin_api_has_new_issue_hands():
+    r = _pure("Object.keys(window.wdSecWin).filter(function(k){ return /[Nn]ew|isSecOpen/.test(k); }).sort()")
+    assert r == ["closeNew", "hostsNew", "isNewOpen", "isSecOpen", "newFiles", "newIssue", "toggleNew"]

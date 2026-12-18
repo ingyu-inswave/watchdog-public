@@ -36,6 +36,10 @@ WINDOW_DAYS = 7                       # 이보다 오래된 알림은 다시 보
 MAX_PER_SWEEP = 50                    # 쓸기 한 번에 거두기를 쏘는 행 수 상한 — 남은 행은 다음 tick 이 본다
 FROM_KEY = "notify.clear_from_id"     # 쓸기 시작점 — 이 id 뒤 행부터 표지가 있다(배포 뒤 첫 tick 이 적는다)
 
+# 막힌 자동 수리·배치 세션 알림(`tick.check_repairs`, 이슈 #20277) — 지금 막힌 것의 표 `{열쇠: dedup}` 와 그 dedup 의 머리
+REPAIR_KEY = "notify.repair_stuck"
+REPAIR_HEAD = "repair_stuck:"
+
 _DECISION_URL = re.compile(r"/decisions\?d=(\d+)\Z")
 _MERGE_TITLE = re.compile(r"(.+?): #(\d+) (\S+)\Z")     # merge_worker `_notify` 꼴 `<라벨>: #<iid> <branch>`
 # 머지된 **뒤의** 실패(merge_worker `_deploy_after_drain`·`_push_after_drain`) — 머지 요청은 이미 merged 라 머지
@@ -179,6 +183,21 @@ def _session_blocked(conn, row, agents_state):
     if st:
         return True
     return _issue_done(conn, row["issue_id"])
+
+
+def repairs_stuck(conn):
+    """지금 막힌 자동 수리·배치 세션의 표 `{열쇠: dedup}`. 아직 적은 적이 없거나 못 읽으면 None(모름)."""
+    try:
+        got = json.loads(tracker.setting_get(conn, REPAIR_KEY, ""))
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def _repair_stuck(conn, row):
+    """그 막힘이 표에서 빠졌나 — 풀렸거나, 풀렸다가 다시 막혀 새 알림이 맡는다."""
+    now = repairs_stuck(conn)
+    return now is not None and row["dedup"] not in now.values()
 
 
 def _merge_url(url):
@@ -328,6 +347,8 @@ def resolved(conn, row, now, agents_state, agents_at=None):
         return _perm_ask(conn, row, now, agents_state, agents_at)
     if kind == "blocked" and (row["dedup"] or "").startswith("blocked:"):
         return _session_blocked(conn, row, agents_state)
+    if kind == "blocked" and (row["dedup"] or "").startswith(REPAIR_HEAD):
+        return _repair_stuck(conn, row)
     if kind in ("merge_fail", "blocked"):
         return _merge(conn, row)
     if kind == "report_ask":

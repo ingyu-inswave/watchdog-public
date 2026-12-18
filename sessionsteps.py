@@ -667,6 +667,8 @@ def _total_line(total, c):
     here = f"{sl.money(c['usd'])}({sl.tok_text(c['total'])})" if c else sl.COST_PENDING
     whole = sl.money(total.usd) + ("" if total.tokens is None else f"({sl.tok_text(total.tokens)})")
     out = f"이번 회차 {here} · {total.rounds}회차 합 {whole}"
+    if total.run is not None:          # 이슈 줄 시간과 같은 합(이슈 #20485 5-1) — 머리의 시간은 이번 회차 것이라 합은 여기에 둔다
+        out += f" · 돈 시간 합 {sl.dur_text(total.run)}"
     if total.pending:
         out += f" · 집계 전 회차 {total.pending}개 빠짐"
     line = f'<p class="sl-one">{ui.esc(out)}</p>'

@@ -89,6 +89,17 @@ def test_decision_launch_queues_a_guarded_stop_for_the_prior_round(conn, listed,
     assert line in [r["text"] for r in tracker.logs(conn, iid)]
 
 
+def test_stop_line_comes_right_after_the_launch_line(conn, listed, launch):
+    """줄 차례 — 발사 줄(`[결정 재개] … 세션 자동 발사`)이 먼저, `[앞 회차 정지]` 줄이 바로 뒤다. 발사 조각(`batch._launch_round`)을
+    떼어 냈어도 정지 줄은 부르는 쪽이 발사 줄 뒤에 적는다(이슈 #20494 판 2 Task 4)."""
+    iid = _issue(conn)
+    st, line = batch.resume_on_decision(conn, iid, by="user", source="answer")
+    rows = sorted(tracker.logs(conn, iid), key=lambda r: r["id"])
+    at = next(k for k, r in enumerate(rows) if r["text"] == line)
+    assert st == "launched" and rows[at + 1]["text"].startswith("[앞 회차 정지] 앞 세대 ")
+    assert len(rows) == at + 2                                                   # 정지 줄이 마지막이다
+
+
 def test_blocked_launch_queues_nothing(conn, listed, launch):
     launch["line"] = "launch-blocked: 산 세션이 있다 (발사는 관제소에서)"
     iid = _issue(conn)

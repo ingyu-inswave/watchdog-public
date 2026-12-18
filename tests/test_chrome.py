@@ -175,8 +175,8 @@ def test_nav_rail_has_a_fold_handle_remembered_in_the_browser():
     desktop = ui.CSS.index("@media (min-width:1180px){")
     assert ui.CSS.index("\n.dfold{display:none}") < desktop
     assert ui.CSS.index("html.navfold{--rail:") > desktop
-    # 접힌 레일의 머리는 보는 저장소 고르개 아이콘 하나(이슈 #20179 판 4 판단 78) — 두 줄 이름·펼침 화살표·「다른 저장소」 줄을 접는다
-    assert "html.navfold .dscope>.dsc2,html.navfold .dscope>.dsc2+.msr,html.navfold .dothers,html.navfold .dpeek{display:none}" in ui.CSS
+    # 접힌 레일의 머리는 보는 저장소 고르개 아이콘 하나(이슈 #20179 판 4 판단 78) — 두 줄 이름·펼침 화살표·줄을 접는다
+    assert "html.navfold .dscope>.dsc2,html.navfold .dscope>.dsc2+.msr,html.navfold .dpeek{display:none}" in ui.CSS
     # 아이콘 없는 항목(바로가기 외부 링크)은 접힘 때 글리프를 빌려 빈 클릭 영역이 안 남는다.
     assert "html.navfold a.ditem:not(:has(.msr))::before{content:'open_in_new'" in ui.CSS
 

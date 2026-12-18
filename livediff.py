@@ -1278,9 +1278,7 @@ CSS = """
 .lvnew{font-size:calc(11.5px * var(--uz, 1));color:var(--accent);white-space:nowrap;
   max-width:46vw;overflow:hidden;text-overflow:ellipsis}
 .lvhint{font-size:calc(11px * var(--uz, 1));color:var(--muted);margin:0 0 8px}
-.lvhint kbd{font:calc(11px * var(--uz, 1)) ui-monospace,SFMono-Regular,Menlo,monospace;
-  border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;
-  padding:1px 5px;background:var(--surface-2)}
+/* `.lvhint kbd` 꼴 규칙은 걷었다 — 셸 kbd 기본값(글쇠 상자, #20278 규칙 2-5)이 그린다 */
 .lvstream{margin:0}
 .lvsec{border:1px solid var(--border);border-radius:8px;margin:0 0 10px;
   background:var(--surface);overflow:hidden}

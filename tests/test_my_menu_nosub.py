@@ -19,7 +19,7 @@ def mine(monkeypatch):
 
 
 def _after_top(html):
-    return re.search(r'<kbd>/</kbd></a></div>(<div class="chips[^"]*"[^>]*>)', html).group(1)
+    return re.search(r'aria-hidden="true">search</span></a></div>(<div class="chips[^"]*"[^>]*>)', html).group(1)
 
 
 def test_chosen_screen_gets_the_holder(mine):

@@ -18,6 +18,7 @@ import sqlite3
 import sys
 import time
 
+import askcopy
 import notify
 import notifshape
 import recheck
@@ -177,7 +178,10 @@ def _decision_groups(conn, since, pref):
     if notify.deliver_of("decision", pref) in _USER_OFF:
         return {}
     out = {}
+    skip = askcopy.not_to_answer(conn)       # 남의 요청의 물음은 맨 위 카드에 안 선다(이슈 #20494 판 2, M-3)
     for r in conn.execute("SELECT id, issue_id, created FROM issue_decision WHERE state='open' AND deferred_at IS NULL"):
+        if r["issue_id"] in skip:
+            continue
         key = f"decision:{r['issue_id']}"
         g = out.setdefault(key, {"cat": "decision", "key": key, "issue": r["issue_id"], "at": "", "ats": [],
                                  "tag": "", "title": "", "marks": [], "n": 0, "did": 0, "url": ""})

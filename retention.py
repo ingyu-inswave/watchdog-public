@@ -72,7 +72,13 @@ RUNNER_RE = re.compile(r"(batch:[a-z][a-z0-9-]*|unit:[A-Za-z0-9@_.:-]+\.service)
 _FIELDS = ("label", "path", "owner", "max_age_days", "max_gb", "disposal", "runner", "stale_days", "consts", "note")
 # 핵심 자리만 쓰는 칸 — `age_filter(경로) -> bool` 은 바로 아래 항목 가운데 실행기가 나이로 지우는 것만 참이다.
 # 함수라 사이트 TOML 로는 적을 수 없고, 플러그인에는 열지 않는다(실행기와 다른 판정을 대장이 갖게 되면 안 된다).
-_CORE_ONLY = ("age_filter", "age_filter_why")
+# `clean_off` 는 정리 잡이 꺼져 실행기·`clean` 을 비운 자리라는 표지다 — 화면이 「정리 잡 없음」 대신 「정리 잡 꺼짐」을 말한다(설계 판단 43).
+_CORE_ONLY = ("age_filter", "age_filter_why", "clean_off")
+# 비우기 흐름(이슈 #20485 판 3)이 쓰는 칸 — `clean` 은 plan·apply·lock 콜러블 셋(실행기가 배치 잡일 때만),
+# `clean_why` 는 「왜 비우기 단추가 없나」 짧은 글·긴 글. 사이트 TOML 로는 적을 수 없다(콜러블).
+_CLEAN_FIELDS = ("clean", "clean_why")
+CLEAN_API = 1
+_CLEAN_HOOKS = ("plan", "apply", "lock")
 LOG_MAX_BYTES = 1_000_000
 
 # 핵심 자리 키 — 플러그인은 이 키를 못 쓴다(`plugin_registry._retention_check`). 머지 큐 스윕은 저장소마다 한 줄이라
@@ -145,7 +151,7 @@ def make_place(key, spec, *, source):
         raise ValueError(f"보관 대장 키는 [a-z][a-z0-9_-]* 꼴이다: {key!r}")
     if not isinstance(spec, dict):
         raise ValueError(f"{key}: spec 은 dict 여야 한다")
-    extra = sorted(set(spec) - set(_FIELDS) - set(_CORE_ONLY))
+    extra = sorted(set(spec) - set(_FIELDS) - set(_CORE_ONLY) - set(_CLEAN_FIELDS))
     if extra:
         raise ValueError(f"{key}: 모르는 칸 {extra}")
     core_only = sorted(set(spec) & set(_CORE_ONLY))
@@ -159,6 +165,8 @@ def make_place(key, spec, *, source):
         path = path()
     if not (isinstance(path, str) and path.strip()):
         raise ValueError(f"{key}: path 는 빈 글이 아니어야 한다: {path!r}")
+    clean = _clean_hooks(key, spec, source)
+    clean_why = _clean_why(key, spec.get("clean_why"))
     out = {"key": key, "path": os.path.expanduser(path.strip()), "source": source,
            "label": _field("label", spec.get("label")),
            "owner": _field("owner", spec.get("owner", "")),
@@ -171,8 +179,35 @@ def make_place(key, spec, *, source):
            "note": _field("note", spec.get("note", "")),
            "age_filter": age_filter,
            "age_filter_why": str(spec.get("age_filter_why") or ""),
+           "clean": clean, "clean_why": clean_why, "clean_off": bool(spec.get("clean_off")),
            "site_ignored": []}
     return out
+
+
+def _clean_hooks(key, spec, source):
+    """`clean` 칸 검사 — 없으면 None. 사이트 TOML 은 못 쓰고, 실행기가 배치 잡(`batch:`)인 자리만 갖는다."""
+    clean = spec.get("clean")
+    if clean is None:
+        return None
+    if source == "site":
+        raise ValueError(f"{key}: clean 은 사이트 설정으로 적을 수 없다")
+    if not (isinstance(clean, dict) and set(clean) == set(_CLEAN_HOOKS) and all(callable(clean[h]) for h in _CLEAN_HOOKS)):
+        raise ValueError(f"{key}: clean 은 {_CLEAN_HOOKS} 함수 셋을 가진 dict 여야 한다")
+    if not str(spec.get("runner") or "").startswith("batch:"):
+        raise ValueError(f"{key}: clean 은 실행기가 batch:<잡 키> 인 자리만 갖는다")
+    return {h: clean[h] for h in _CLEAN_HOOKS}
+
+
+def _clean_why(key, why):
+    """`clean_why` 칸 검사 — 없으면 None. `short` 는 빈 글이 아닌 글, `long` 은 글(없으면 빈 글)."""
+    if why is None:
+        return None
+    if not (isinstance(why, dict) and isinstance(why.get("short"), str) and why["short"].strip()):
+        raise ValueError(f"{key}: clean_why 는 빈 글이 아닌 short 를 가진 dict 여야 한다")
+    long = why.get("long", "")
+    if not isinstance(long, str):
+        raise ValueError(f"{key}: clean_why.long 은 글이어야 한다")
+    return {"short": why["short"].strip(), "long": long}
 
 
 def _slug(text):
@@ -210,13 +245,18 @@ def core_places():
             "max_age_days": state_backup.KEEP_DAYS, "disposal": "비우기",
             "runner": f"unit:{selfcheck.BACKUP_SERVICE_UNIT}",
             "consts": [("state_backup.KEEP_DAYS", state_backup.KEEP_DAYS)],
-            "note": "meta.json 을 못 읽는 스냅샷은 지우지 않는다"}, source="core"))
+            "note": "meta.json 을 못 읽는 스냅샷은 지우지 않는다",
+            "clean_why": {"short": "백업 때 지움",
+                          "long": "스냅샷은 하루 하나이고 상태 백업이 뜰 때 기준을 넘은 것을 지운다 — 정리 사이에 기준을 넘는 것이 생기지 않는다"}},
+            source="core"))
     out.append(make_place("worktree-archive", {
         "label": "워크트리 백업", "path": worktree_archive.ARCHIVE_DIR, "owner": "worktree_archive",
         "max_age_days": worktree_archive.PRUNE_DAYS, "disposal": "비우기", "runner": "unit:" + config.unit_name("merge-worker.service"),
         "consts": [("worktree_archive.PRUNE_DAYS", worktree_archive.PRUNE_DAYS)],
         "note": "meta.json 이 없거나 못 읽는 백업은 지우지 않는다",
-        "age_filter": _archive_ages_out, "age_filter_why": "meta.json 없음(실행기가 나이로 안 지운다)"},
+        "age_filter": _archive_ages_out, "age_filter_why": "meta.json 없음(실행기가 나이로 안 지운다)",
+        "clean_why": {"short": "5분마다 돎",
+                      "long": "머지 워커가 5분마다 5일 지난 백업을 지운다 — 손으로 만든 폴더(meta.json 없음)는 지우지 않는다(결정 20485.1)"}},
         source="core"))
     try:
         swept = tmpsweep.job_on()
@@ -228,7 +268,9 @@ def core_places():
     out.append(make_place("tmp", {
         "label": "임시 폴더", "path": tmpsweep.ROOT, "owner": "tmpsweep", "stale_days": 1,
         "disposal": "비우기" if swept else "알림만", "runner": f"batch:{tmpsweep.JOB_KEY}" if swept else "",
-        "note": "지우는 나이는 설정 화면 「임시 폴더 정리」가 정한다" if swept else "정리 잡이 꺼져 있다 — 배치 화면에서 켠다"},
+        "note": "지우는 나이는 설정 화면 「임시 폴더 정리」가 정한다" if swept else "정리 잡이 꺼져 있다 — 배치 화면에서 켠다",
+        "clean": {"plan": tmpsweep.clean_plan, "apply": tmpsweep.clean_apply, "lock": lambda: config.TMP_SWEEP_LOCK} if swept else None,
+        "clean_off": not swept},
         source="core"))
     for rkey, spec in list(config.MERGE_REPOS.items()):
         root = (spec or {}).get("path")
@@ -240,7 +282,9 @@ def core_places():
             "owner": "merge_worker", "disposal": "비우기", "runner": "unit:" + config.unit_name("merge-worker.service"),
             "consts": [("merge_worker.LEFTOVER_DAYS", merge_worker.LEFTOVER_DAYS),
                        ("merge_worker.LEFTOVER_LIMIT", merge_worker.LEFTOVER_LIMIT)],
-            "note": f"머지된 지 {merge_worker.LEFTOVER_DAYS}일 안의 워크트리만 다시 지운다 — 쓰는 중인 워크트리는 남는다"},
+            "note": f"머지된 지 {merge_worker.LEFTOVER_DAYS}일 안의 워크트리만 다시 지운다 — 쓰는 중인 워크트리는 남는다",
+            "clean_why": {"short": "5분마다 돎",
+                          "long": "머지 워커가 5분마다 기준에 든 것을 지운다 — 남은 것은 기준 밖이다"}},
             source="core"))
     return out
 
@@ -657,6 +701,70 @@ def df_rows(paths):
         pct = math.ceil(used * 100 / (used + avail)) if used + avail else 0
         seen[dev] = {"path": mount, "pct": pct, "used": used, "size": size, "avail": avail}
     return sorted(seen.values(), key=lambda r: r["path"])
+
+
+def df_row(path):
+    """`path` 가 걸친 파일 시스템 한 줄(`df_rows` 의 첫 줄) 또는 None(못 읽음)."""
+    rows = df_rows([path])
+    return rows[0] if rows else None
+
+
+def disk_after(row, freed):
+    """`freed` 바이트를 비운 뒤의 디스크 줄 — `used` 는 0 밑으로 안 가고, `pct` 는 `df_rows` 와 같은 식(올림)이다."""
+    used = max(row["used"] - freed, 0)
+    avail = row["avail"] + freed
+    pct = math.ceil(used * 100 / (used + avail)) if used + avail else 0
+    return {**row, "pct": pct, "used": used, "avail": avail}
+
+
+def disk_text(row):
+    """보관 현황 화면·비우기 알림·지시문이 쓰는 디스크 글의 유일한 꼴 「사용 N% · XGB 남음」.
+
+    상태 줄(`statusbar`)의 디스크 칸은 디스크 여러 개를 한 줄에 잇는 다른 꼴이라 이 함수를 쓰지 않는다."""
+    if not row:
+        return "디스크를 모른다"
+    return f"사용 {row['pct']}% · {fmt_bytes(row.get('avail'))} 남음"
+
+
+def disk_change_text(before, after, *, estimate=False):
+    """비우기 전후 글 「…남음에서 …남음으로」 — 예상이면 끝에 「(예상)」."""
+    return f"{disk_text(before)}에서 {disk_text(after)}으로" + ("(예상)" if estimate else "")
+
+
+def when_text(at, now):
+    """다음 때 글의 유일한 꼴 「내일 04:10(약 20시간 뒤)」 — `at`·`now` 는 로컬 naive `datetime`. None 이면 빈 글."""
+    if at is None:
+        return ""
+    days = (at.date() - now.date()).days
+    day = "오늘" if days == 0 else "내일" if days == 1 else at.strftime("%m-%d")
+    sec = (at - now).total_seconds()
+    if sec < 60:
+        gap = "곧"
+    elif sec < 3600:
+        gap = f"약 {round(sec / 60)}분 뒤"
+    elif sec < 48 * 3600:
+        gap = f"약 {round(sec / 3600)}시간 뒤"
+    else:
+        gap = f"약 {round(sec / 86400)}일 뒤"
+    return f"{day} {at.strftime('%H:%M')}({gap})"
+
+
+def next_at(place, now):
+    """자리 실행기의 다음 때(로컬 naive `datetime`) 또는 None — 배치 잡은 켜진 스케줄에서, 유닛은 짝 타이머의
+    `NextElapseUSecRealtime` 에서 읽는다. 읽기만 한다."""
+    runner = place.get("runner") or ""
+    if runner.startswith("batch:"):
+        import batch
+        import tracker
+        conn = tracker.connect()
+        try:
+            return batch.next_run_at(conn, runner[len("batch:"):], now)
+        finally:
+            conn.close()
+    if runner.startswith("unit:") and runner.endswith(".service"):
+        ts = unit_timestamp(runner[len("unit:"):-len(".service")] + ".timer", "NextElapseUSecRealtime")
+        return _dt.datetime.fromtimestamp(ts) if ts else None
+    return None
 
 
 def scan_roots(roots):

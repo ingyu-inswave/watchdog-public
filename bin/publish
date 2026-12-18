@@ -498,6 +498,17 @@ def parallel_args(name):
     return ["-n", str(fullslots.WORKERS)]
 
 
+def _gate_tool():
+    """형제 `bin/claude-test` 모듈 — 진 시험의 오류 원문을 실패 절에서 뽑는 함수(`first_reasons`)를 같이 쓴다. pytest 의 짧은
+    요약은 80칸에서 이유를 자르고, 시험 이름이 길면 이유를 통째로 뺀다(이슈 #20463)."""
+    from importlib.machinery import SourceFileLoader
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "claude-test")
+    loader = SourceFileLoader("_publish_claude_test", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
 def _pytest(name, cwd, targets, env, work, idx):
     """(초록?, 한 줄). 자식의 임시 자리(`--basetemp`·TMPDIR)는 작업 디렉터리 안 — 같이 지워진다."""
     import claude_run  # 지연 import — 설정(`config`)을 물고 온다. `--site` 가 `WATCHDOG_SITE` 를 정한 뒤여야 한다
@@ -522,10 +533,13 @@ def _pytest(name, cwd, targets, env, work, idx):
     first = ""
     if not ok:
         bad = [l for l in lines if l.startswith(("FAILED ", "ERROR "))]
+        gate = _gate_tool()
+        why = gate.first_reasons(text, bad)
         for l in bad:
-            print(l, flush=True)
+            nid = gate._nodeid(l)
+            print(f"{l.split(' ', 1)[0]} {nid} - {why[nid]}" if why.get(nid) else l, flush=True)
         if bad:     # 판정 줄이 이유를 실을 수 있게 첫 실패 하나를 줄에 붙인다(이슈 #2379)
-            first = " · 첫 실패 " + bad[0].split()[1] + (f" 외 {len(bad) - 1}건" if len(bad) > 1 else "")
+            first = " · 첫 실패 " + gate._nodeid(bad[0]) + (f" 외 {len(bad) - 1}건" if len(bad) > 1 else "")
     return ok, f"pytest {name} · {'초록' if ok else '빨강'} · {tail}{first}"
 
 

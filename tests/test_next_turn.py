@@ -77,7 +77,7 @@ def test_past_line_keeps_the_launch_button(conn, alive):                        
     d = _day(-3)
     i = _mk(conn, f"기다림 {d} — 재기", state="doing", sessions=1)
     line, _f = _head(conn, i)
-    assert _txt(line)[:2] == [f"지난 예약 — {d[5:]} 08:00 에 못 떴다", "까닭: 그날 깨운 기록이 없다 · 다음 08:00 에 뜬다. 2회차를 띄울 차례다"]
+    assert _txt(line)[:2] == [f"지난 예약 — {d[5:]} 08:00 에 못 떴다", "까닭: 그때 깨운 기록이 없다 · 다음 차례(10분 안) 에 뜬다. 2회차를 띄울 차례다"]
     assert len(_launch_forms(line)) == 1 and 'class="btn sm"' in line and "k-past" in line
     tracker.add_log(conn, i, f"{pan_ledger.WAKE_TAG} 판 1 {d} — launched")
     assert _txt(_head(conn, i)[0])[0] == f"지난 예약 — {d[5:]} 에 떴는데 날짜가 그대로다"

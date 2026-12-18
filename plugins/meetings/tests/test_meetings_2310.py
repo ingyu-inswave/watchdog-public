@@ -206,8 +206,9 @@ def test_tool_bar_holds_order_filter_count_and_upload(five):
     page = _list(q="주간")
     bar = page[page.index('<div class="wf-bar mt-bar">'):page.index("data-wd-meets>")]
     at = [bar.index(s) for s in ('class="chips wf-seg"', "data-wd-fbox", '<span class="mt-n">회의록 5</span>',
-                                 '<a class="mt-up" href="/meetings?upload=1">')]
+                                 '<a class="mt-up" href="/meetings?upload=1" aria-label="STT 업로드"')]
     assert at == sorted(at)
+    assert 'data-tip="STT 업로드"' in bar and "mt-up" in bar and "> STT 업로드</a>" not in bar      # 아이콘만 단추(규칙 1-3)
     assert 'value="주간"' in bar and 'data-wd-lst="[data-wd-meets]"' in bar
     assert f"<style>{meetings.CSS}</style>" in page and f"<script>{meetings.JS}</script>" in page
 

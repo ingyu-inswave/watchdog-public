@@ -178,7 +178,13 @@ def test_wait_past_date_refused(conn):
     assert (p.state, p.date, p.cond) == ("기다림", "2999-12-09", "한 달 오탐 집계")
 
 
-def test_wait_today_is_allowed(conn):
+@pytest.fixture
+def morning(monkeypatch):
+    """오늘 07:00 으로 굳힌다 — 시각 없는 기다림은 그날 08:00 이라(#20485 판 2) 08:00 뒤에 돌면 「지났다」로 진다."""
+    monkeypatch.setattr(tracker, "_now", lambda: f"{tracker.today_str()}T07:00:00")
+
+
+def test_wait_today_is_allowed(conn, morning):
     iid = _ledgered(conn)
     assert pl.apply(conn, iid, 3, f"기다림 {tracker.today_str()} — 오늘")[0] == 200
 
@@ -197,7 +203,7 @@ def test_unknown_grammar_is_400(conn):
     iid = _ledgered(conn)
     code, text = pl.apply(conn, iid, 3, "끝났음")
     assert code == 400
-    assert "진행 | 기다림 YYYY-MM-DD — 조건 | 끝남 <sha> | 안 함 <이슈>.<순번> | 없음" in text
+    assert "진행 | 기다림 YYYY-MM-DD[ HH:MM] — 조건 | 끝남 <sha> | 안 함 <이슈>.<순번> | 없음" in text
     assert tracker.get(conn, iid)["body"] == LEDGER
 
 
@@ -242,7 +248,7 @@ def test_handle_api_rejects_bad_pan_number(conn):
 
 # ── 이미 깨운 날짜(이슈 #20018) ────────────────────────────────────────
 
-def test_wait_on_an_already_woken_date_is_refused(conn):
+def test_wait_on_an_already_woken_date_is_refused(conn, morning):
     """깨운 (판, 날짜)는 다시 깨우지 않는다 — `issue-followup --wait-until` 만 거절하고 `issue-pan` 은 받던 구멍."""
     iid = _ledgered(conn)
     today = tracker.today_str()

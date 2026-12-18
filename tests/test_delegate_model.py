@@ -129,6 +129,7 @@ def test_population_filters(conn):
     keep = _mk(conn, "남는다")
     _mk(conn, "기다림", tags="관제소,wait:merge")
     _mk(conn, "묶음 이슈", tags="묶음")
+    _mk(conn, "자동 수리 이슈", tags=f"CI,{tracker.REPAIR_TAG}")      # 기계가 연 수리 일이라 맡길 거리가 아니다(이슈 #20277)
     doing = _mk(conn, "진행"); tracker.update(conn, doing, state="doing")
     arch = _mk(conn, "보관"); assert tracker.archive(conn, arch, "2999-01-01")
     _mk(conn, "조각", kind="idea")

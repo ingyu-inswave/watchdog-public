@@ -100,9 +100,9 @@ def test_menu_row_and_hotkey():
 
 
 PHASE1_OPS = ("engines", "conns", "conn-save", "conn-delete", "test", "schemas", "tables", "columns", "data", "query", "cancel")
-PHASE1_ICONS = ("check_circle", "hourglass_top", "report_problem", "warning_amber", "info", "filter_list", "add", "more_vert",
+PHASE1_ICONS = ("check_circle", "hourglass_top", "report_problem", "warning_amber", "info", "filter_list", "add", "more_horiz",
                 "chevron_right", "terminal", "close", "refresh", "play_arrow", "stop", "expand_more", "expand_less",
-                "keyboard", "arrow_back")
+                "keyboard", "chevron_left")
 
 
 def _held_icons():
@@ -620,16 +620,11 @@ def test_first_repo_through_the_console_cookie_query_and_relay(live_repos, monke
     assert code == 200 and _first(body) == "bb-vapid"
 
 
-def test_screen_follows_and_has_no_scope_line(scoped):
-    """작업대는 따라가는 화면이다 — 「이 화면은 저장소를 가리지 않는다」 줄이 서지 않고, 고르개 판 「따라가는 화면」 줄에 이름이 든다."""
+def test_screen_follows_and_joins_the_picker_text(scoped):
+    """작업대는 따라가는 화면이다 — 고르개 판 「따라가는 화면」 줄에 이름이 든다(「저장소를 가리지 않는다」 줄은 이슈 #20485 4-1 로 어디에도 없다)."""
     import scope
     import scope_picker
     assert scope.follow_screen(dbb_page.PATH)
-    ui.set_request_path(dbb_page.PATH)
-    try:
-        assert ui.scope_line() == ""
-    finally:
-        ui.set_request_path(None)
     text = scope_picker.follows_text()
     assert "머지 큐 · DB · 메뉴 숫자" in text
 
@@ -666,3 +661,11 @@ def test_script_listens_to_scope_change_and_remembers_it():
     i = src.index("document.addEventListener('wd:scope'")
     block = src[i:src.index("});", i)]
     assert "load()" in block and "writeRepo(v)" in block
+
+
+def test_pending_apply_marks_use_difference_not_edit_note():
+    """이슈 #20279 판 2 어긋남 36 — 반영 대기 표지(`.dbb-st`·`.dbb-dml`·띠)는 `difference`, `edit_note` 는 「적기」 몫."""
+    js = _js()
+    assert "edit_note" not in js
+    assert "el('span', {'class': 'dbb-st warn'}, icon('difference'), '반영 대기')" in js
+    assert "el('div', {'class': 'dbb-dml', role: 'status'}, icon('difference')," in js

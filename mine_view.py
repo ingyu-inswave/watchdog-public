@@ -201,6 +201,7 @@ def row_html(row, *, token="", today=None, now=None, sec=None, pin=False):
     둘째 줄 차례)를 감싸고, 링크 밖 형제로 메모 자리와 숨은 메모 덩이가 선다. 넓은 꼴은 덩이와 묶음을 `display:contents` 로 풀고 `order` 로
     때 · 프로젝트 · 제목 · 뒤 말 차례로 세운다(web/shell.css). 좁은 꼴은 덩이가 둘째 줄 한 칸이고, 묶음 뒤에 프로젝트가 설 폭이 없으면
     프로젝트가 감춘 줄로 빠지고 묶음 안에서 뒤 말이 준다(이슈 #20152 판 3 고침 2·5회차).
+    내 글로 맞은 행(`row["said"]`, 이슈 #20525)은 둘째 줄 덩이 뒤, 링크 안에 맞은 내 글 한 줄(`flow_view.said_html`)이 선다.
     sec: 그 행이 선 구획(없으면 item 의 것). pin: 날짜 없는 고정끼리 끄는 손잡이(`flow_view.row_html(pin=True)` 와 같은 꼴)."""
     now = now or dt.datetime.now()
     today = today or now.date()
@@ -233,7 +234,8 @@ def row_html(row, *, token="", today=None, now=None, sec=None, pin=False):
             f'{hdl}<a class="wf-go" href="{ui.esc(ui.addr(flow_view.row_href(row)))}" data-nav-main title="{ui.esc(full)}">'
             f'<span class="wf-ic">{_mark(it, today)}</span>'
             f'<span class="wf-t" data-lp-t data-wd-name><span class="id">#{iid}</span> {ui.esc(row["title"])}</span>'
-            f'<span class="mb-l2"><span class="mb-wt">{when}<span class="mb-tail" data-lp-m>{tail}</span></span>{pj}</span></a>'
+            f'<span class="mb-l2"><span class="mb-wt">{when}<span class="mb-tail" data-lp-m>{tail}</span></span>{pj}</span>'
+            f'{flow_view.said_html(row.get("said"))}</a>'
             f'{_last(it, open_)}{_memo(it, token, open_, flow_view._iss_state(row) or "open")}{sheet}</div>')
 
 

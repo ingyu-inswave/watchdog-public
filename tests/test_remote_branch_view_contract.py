@@ -43,7 +43,8 @@ NEW_MODULES = ["remoteview.py", "fetchstate.py", "codeseen.py", "remotebranch.py
                "web/codefind.js", "web/fetchpoll.js", "web/rvjob.js"]
 # 이 판이 고친 기존 화면 모듈과 그 모듈이 이 판 앞(HEAD 4f321a25a)에 쓰던 아이콘 이름 — 시험에 박는다.
 # `sync`·`account_tree` 는 코드 첫 화면 폰 판의 줄 아이콘이다(이슈 #2310 시안 C 아이콘 표)
-BEFORE_ICONS = {"codepick.py": {"sync"}, "web/codepick.js": set(),
+# `cloud_download` 은 「가져오기」 단추의 뜻 사전 아이콘이다(이슈 #20278 `iconwords.py`, 옛 「지금 받기」 refresh 를 바꿨다)
+BEFORE_ICONS = {"codepick.py": {"sync", "cloud_download"}, "web/codepick.js": set(),
                 "codeview.py": {"description", "difference", "folder_open", "history", "manage_search", "search",
                                 "visibility", "account_tree"}}
 

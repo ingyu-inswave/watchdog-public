@@ -17,6 +17,7 @@ import ui
 _MD_CODE_RE = re.compile(r"`([^`\n]+)`")
 _MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _MD_ITAL_RE = re.compile(r"\*([^*\n]+)\*")
+_STAR = "\x00"     # 코드 조각 안 `*` 의 자리표
 # http(s) 만 링크로 — javascript: 등은 규칙상 애초에 안 잡힌다
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 # 문서 화면만 켜는 같은 문서 안 닻 링크(`[글](#닻)`, 이슈 #1619) — `anchors` 를 줄 때만 건다. 이스케이프를 지난
@@ -40,9 +41,11 @@ def is_marker_line(line):
 
 
 def _md_inline(escaped, email=False, local=False):
-    escaped = _MD_CODE_RE.sub(r"<code>\1</code>", escaped)
+    # 코드 조각 안의 `*` 는 예시 글자다 — 굵게·기울임을 거는 동안 빼 두었다가 되돌린다(이슈 #20455). 조각 단위로 쪼개지
+    # 않는 까닭은 `**글 `이름` 글**` 처럼 코드를 감싼 굵게가 그대로 서야 해서다.
+    escaped = _MD_CODE_RE.sub(lambda m: f"<code>{m[1].replace('*', _STAR)}</code>", escaped)
     escaped = _MD_BOLD_RE.sub(r"<b>\1</b>", escaped)
-    escaped = _MD_ITAL_RE.sub(r"<i>\1</i>", escaped)
+    escaped = _MD_ITAL_RE.sub(r"<i>\1</i>", escaped).replace(_STAR, "*")
     escaped = _MD_LINK_RE.sub(
         r'<a href="\2" target="_blank" rel="noopener">\1</a>', escaped)
     if local:

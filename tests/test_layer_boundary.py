@@ -24,7 +24,7 @@ import re
 import pytest
 
 import config
-from helpers import in_work_checkout
+from helpers import in_work_checkout, tree_py
 
 WD = pathlib.Path(__file__).resolve().parent.parent
 PLUGINS = WD / "plugins"
@@ -89,6 +89,7 @@ CORE_MODULES = frozenset({
     "menu_days",                         # 내 메뉴 고치기 화면의 30일 연 날 셈(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
     "mymenu_page",                       # 내 메뉴 고치기 화면 /settings/menu(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
     "icon_scan", "console", "state_backup",
+    "iconwords",                         # 뜻 사전 — 아이콘 이름과 단추 이름 틀·글자 남는 갈래(이슈 #20278)
     "rowpanel",                          # 행 → 판 공용 부품 — 행 안 단추 0, 폰 시트·데스크톱 오른쪽 판(#2308 판 2)
     "decision_panel",                    # 결정 판 HTML 서버 함수 — 지금 손댈 것 결정 행·이슈 화면이 같이 쓴다(#2349)
     "dash_collect",                      # 대시보드 집계 — 창 29개를 tracker.db 읽기 전용으로 센다(#2386 판 1)
@@ -103,6 +104,7 @@ CORE_MODULES = frozenset({
     "usagewin",                          # 토큰 사용량 화면이 읽는 셈 — 기간·견주기·계정 몫·회차 목록·캐시(#20436 판 3)
     "usageshare",                        # 토큰 사용량 합계를 팀 서버로 올리고 팀 합계를 받는다 — 접기·보내기·받기(#20436 판 4)
     "usage_page",                        # 토큰 사용량 화면 `/usage` — 세 탭(무엇이 먹었나·줄일 곳·가르기)과 이슈 상세(#20436 판 3)
+    "pace",                              # 계정 사용 속도·소진 예상·판정 — 표본 기록을 읽어 잰다(#20511)
     # 핵심 — 알림함과 알림 단일 경로
     "notify", "notifshape", "notifications", "todos",
     "todos_model",                       # 할 일 한 화면의 재료 — 일곱 갈래 이름·기다린 시간·내 차례 이슈(#2145)
@@ -110,6 +112,8 @@ CORE_MODULES = frozenset({
     # 핵심 — 이슈 트래커(결정·리포트·프로젝트 포함)
     "tracker", "issues", "issuestage", "decisions",
     "tooltoken",                         # 바깥 도구 토큰 표·하루 몫·출처 열쇠·발사문 머리(#20434 판 2)
+    "askgit_mcp",                        # 답 초안 세션의 읽기 전용 git MCP 서버(#20494 판 3)
+    "askdraft",                          # 답 초안 세션 — 인자·발사문·결과 읽기, 실행·저절로 뜨는 길(#20494 판 3)
     "plugin_api",                        # 플러그인 약속 창구·API 판 막이(#20434 판 3) — plugin_registry 가 싣는 가벼운 모듈
     "plugin_check",                      # 플러그인 점검 — 읽기 점검과 따로 띄운 프로세스 실제 싣기(#20434 판 3, bin/plugin)
     "plugin_kit",                        # 플러그인 본보기 만들기·사이트 설정 고치기(#20434 판 3, bin/plugin new)
@@ -126,9 +130,14 @@ CORE_MODULES = frozenset({
     "teamver",                           # 콘솔과 팀 서버의 판 상태·띠(#2294 판 D)
     "teamschema",                        # 팀 사본 동기화의 표·보낼 칸 트리거·`sync_applying` 표지(#2294 판 C 3.3)
     "teamapply",                         # 받은 변경을 로컬 사본에 넣기·레포·프로젝트 부딪힘(#2294 판 C 3.7)
+    "askcopy",                           # 팀원 요청 사본 표 읽기 — 출처 글이 아니라 `team_ask` 행으로 요청을 안다(#20494 판 2)
+    "askweb",                            # 팀원 요청 — 화면 폼이 팀 서버 요청 끝점을 부르는 얇은 층·이 PC 비밀값 훑기(#20494 판 2 Task 6)
+    "askcard",                           # 팀원 요청 — 이슈 화면 첫머리의 요청 카드 조각과 그 폼(공 넘기기, #20494 판 2 Task 6)
+    "asks_page",                         # 팀원 요청 — 목록 `/asks` 와 보내기 전 화면·보내기 폼(#20494 판 2 Task 7)
     "teamjobs",                          # 팀 작업 사본·읽기·손잡이 — 서버가 일정과 장부를 들고 실행기가 돌린다(#20223 판 3)
     "teamsync",                          # 팀 사본 동기화의 바탕 — 설정 키·서버 부르기·끊김·거절 표시(#2294 판 C)
     "workspan",                          # 이어 생긴 이슈와 일(work) — from_id 채우기·일 계산(#20134 판 2)
+    "widefind",                          # 이슈 목록 칸 낱말 넓히기 — 내 글 맞춤·본문 층 재료(#20525 판 1)
     "teampush",                          # 보내기·접기·얼리기·바꿔 달기(#2294 판 C 3.4·3.5)
     "teampull",                          # 받기·커서·세대 다시 받기·본문 내려받기(#2294 판 C 3.7)
     "teampromote",                       # 팀으로 올리기 — 못 닿아 만든 팀 이슈·조각 자동 올리기(#2294 판 C 3.6)
@@ -158,6 +167,7 @@ CORE_MODULES = frozenset({
     "pan_ledger",                        # 판 장부 — 읽기·상태 줄·문지기(#1779)
     "condwake",                          # 기다림의 깨울 대상 표지 — 읽기·검사(#20348)
     "reserve",                           # 예약 판정과 낱말 — 판 장부에서 계산(#20018)
+    "resvtime",                          # 예약 때(날짜·시각) 글과 판정 — 순수 함수(#20485 3-2)
     "resvact",                           # 예약 걸기와 취소 — 판 장부나 이슈 행에 적는다(#20018)
     "resv_view",                         # 예약 창 — 걸기·변경·취소·지금 띄우기(#20018)
     "recheck",                           # 다시 챙길 날 판정과 글 — 표준 라이브러리만(#20147)
@@ -187,6 +197,7 @@ CORE_MODULES = frozenset({
     "gatefail",                          # 게이트 로그의 진 시험 이름 읽기와 그 시험만 다시 돌기(#20121)
     "maincheck",                         # main 전체 시험 한 차례 — 탓 찾기와 발행(#20121)
     "mainfix",                           # main 빨강과 배포 되돌림의 수리 이슈 하나, 그 기록 파일(#20121)
+    "autorepair",                        # 배치 세션과 자동 수리 이슈의 지금 — 잡 줄·「main 점검」·막힘 알림의 한 판정(#20277)
     "gate_stages", "merge_progress", "merge_band",   # 머지 진행 — 게이트 단계 가르기·띠 자료·띠 그림(#1328)
     "merge_rows",                                    # 머지 큐 행·줄 자료(#2413)
     "merge_rows_view",                               # 머지 큐 행·줄·절 그리기(#2413)
@@ -259,6 +270,7 @@ CORE_MODULES = frozenset({
     "flow", "flow_view",                 # 작업 흐름 행 모델과 그림(#1082)
     "nextcard",                          # 작업 탭 「다음 처리」 카드 후보·그림(#20421)
     "donefacts",                         # 끝난 행 사실 — 후속 찾기·리포트·세션 수(#2417)
+    "handdep",                           # 인계로 닫힌 선행을 받은 이슈로 옮기기(#20539)
     "made_view",                         # 이슈 화면 「만든 순」 보기(#2344 판 2)
     "newissue",                          # 이슈 화면 「새 이슈 판」 — 폼·한 번 길(#2344 판 3)
     "now_model", "now_view",             # 옛 첫 화면 「지금」 행 모델과 그림(#1214)
@@ -306,6 +318,8 @@ CORE_MODULES = frozenset({
     "timers",                            # 이 기계의 systemd 타이머 — 허용 목록·상태 판정·캐시·끈 기록(#20223 판 2)
     "retract",                           # 해소된 폰 알림 거두기 — tick 이 돈다(#2354)
     "retention_page",                    # 「보관 현황」 화면 /retention(#2325)
+    "retention_clean",                   # 보관 현황 비우기 — 목록·기록 파일·자식 유닛·ops 두 동작(#20485)
+    "retention_clean_page",              # 보관 현황 비우기의 목록·확인·기록 화면(#20485)
     "state",                             # 상태 파일 load/save/전이
     "ops",                               # 동작 목록 자리(⑧) — relay 셋과 검증
     "prompt_pieces",                     # 프롬프트 조각 자리(⑨)
@@ -521,7 +535,7 @@ def _project_plugin_refs(tree, name, owned):
 
 
 def _boundary_files(exclude):
-    for p in sorted(WD.rglob("*.py")):
+    for p in tree_py(WD):
         rel = p.relative_to(WD)
         if any(part in _BOUNDARY_SKIP_DIRS for part in rel.parts):
             continue

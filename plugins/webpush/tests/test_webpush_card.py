@@ -15,6 +15,9 @@ import retract  # noqa: E402
 import tracker  # noqa: E402
 import wpcard  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(_PLUGIN)), "tests"))     # 핵심 tests — 요청 사본 도우미
+from ask_copy_fixture import apply_changes, console_at, send_changes  # noqa: E402
+
 NOW_DT = datetime.datetime.now().replace(microsecond=0)
 NOW = NOW_DT.isoformat()
 
@@ -277,6 +280,20 @@ def test_decision_group_carries_latest_open_decision_id(conn):
     g = wpcard._decision_groups(conn, ago(600), notify.load_pref(conn))[f"decision:{iid}"]
     last = conn.execute("SELECT id FROM issue_decision WHERE issue_id=? AND seq=2", (iid,)).fetchone()[0]
     assert g["did"] == last
+
+
+def test_decision_groups_skip_other_peoples_asks(tmp_path):
+    """남의 요청(`team_ask` 에서 받은 사람이 내가 아니거나 답을 기다리지 않는 것)의 열린 물음은 맨 위 카드에 안 선다(이슈 #20494 판 2, M-3)."""
+    changes = send_changes(5001, "alice", "bob", 2)
+    alice, bob = console_at(tmp_path / "a.db", "alice"), console_at(tmp_path / "b.db", "bob")
+    try:
+        for c, me in ((alice, "alice"), (bob, "bob")):
+            apply_changes(c, changes, me)
+        assert wpcard._decision_groups(alice, ago(600), notify.load_pref(alice)) == {}
+        assert wpcard._decision_groups(bob, ago(600), notify.load_pref(bob))["decision:5001"]["n"] == 2
+    finally:
+        alice.close()
+        bob.close()
 
 
 def test_collect_dedup_row_does_not_make_a_seen_one_unseen(conn):

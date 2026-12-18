@@ -212,7 +212,7 @@
         if (base === null) { base = a.getAttribute('href') || ''; a.setAttribute('data-search', base); }
         a.setAttribute('data-sw-q', q);
         a.setAttribute('href', base + enc(q));
-        a.textContent = '검색 창에서 「' + q + '」 찾기';
+        (a.querySelector('[data-wd-fzb]') || a).textContent = '검색 창에서 「' + q + '」 찾기';   /* 글 자리만 — 아이콘은 남는다(1-8) */
       }
     }
     /* 화면 맞춤의 결과를 칸에 — 수·지우기·kbd·0건 줄·목록 밖 절·칠하기 */

@@ -39,8 +39,7 @@ footer.sb .sb-num{min-width:20px;text-align:right;color:var(--text);font-weight:
 footer.sb :is(.sb-n,.sb-num).sb-wr{color:var(--warn);font-weight:600}
 footer.sb :is(.sb-n,.sb-num).sb-dg{color:var(--danger);font-weight:600}
 footer.sb .sb-n.sb-zero{color:var(--muted)}
-footer.sb .sb-kbd{display:inline-block;min-width:16px;height:16px;padding:0 4px;border:1px solid var(--control-border);border-radius:4px;
-  background:none;font-family:inherit;font-size:calc(11px * var(--uz, 1));line-height:calc(14px * var(--uz, 1));font-weight:400;color:var(--muted);text-align:center}
+/* 줄 안 글쇠(`kbd.sb-kbd`)는 셸 kbd 기본값(글쇠 상자, #20278 규칙 2-5)이 그린다 — 줄 높이 32 안에 20 이 들어간다. 여기는 꼴 규칙을 두지 않는다 */
 
 /* 내 몫(판단 100·101) — 0 이어도 자리를 지킨다 */
 footer.sb .sb-big{font-size:calc(16px * var(--uz, 1));line-height:calc(16px * var(--uz, 1));font-weight:600;font-variant-numeric:tabular-nums}

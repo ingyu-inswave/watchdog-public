@@ -39,6 +39,8 @@ import traceback
 import types
 import typing
 
+import askcard
+import askcopy
 import changes
 import decisions
 import fieldwin
@@ -115,12 +117,15 @@ def decision_count(conn):
     질문 카드는 None), href, repo(범위 키)}` 이고 결정마다 하나다(화면은 이슈마다 한 줄이지만 수는 결정 수다). 범위는 결정이 달린 이슈 — 권한 요청은
     그 세션의 이슈(`tracker.issue_of_sid`), 없으면 이슈 없음이다(설계 5.3)."""
     cards, perms, groups = decisions.waiting_cards(conn), permask.open_rows(conn), {}
+    skip = askcopy.not_to_answer(conn)      # 남의 요청의 물음은 내 숫자에 안 든다(이슈 #20494 판 2, M-3)
     for r in tracker.decisions(conn, state="open"):
-        if not r["deferred_at"]:
+        if not r["deferred_at"] and r["issue_id"] not in skip:
             groups.setdefault(r["issue_id"], []).append(r)
     rows = [{"key": f"card-{c['rid']}", "iid": c["iid"], "ask": c["question"] or "물음 글을 못 읽었다", "since": None, "href": c["path"]}
             for c in cards]
-    rows += [{"key": str(r["id"]), "iid": iid, "ask": r["title"], "since": r["created"], "href": f"/issues/{iid}/talk#dec-{r['id']}"}
+    asks = askcopy.ask_ids(conn, groups)    # 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 3 정한 것 10)
+    rows += [{"key": str(r["id"]), "iid": iid, "ask": r["title"], "since": r["created"],
+              "href": askcard.card_loc(iid) if iid in asks else f"/issues/{iid}/talk#dec-{r['id']}"}
              for iid, items in decisions._by_recent(groups) for r in items]
     owners = [r["iid"] for r in rows] + [tracker.issue_of_sid(conn, p["session_id"] or "") for p in perms]
     scope = repos.scopes_of(conn, [i for i in owners if i])

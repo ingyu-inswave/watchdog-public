@@ -1,8 +1,9 @@
 """「토큰 사용량」 화면 `/usage`(이슈 #20436 판 3) — 어느 이슈가 얼마를 왜 먹었고 다음에 무엇을 줄이나.
 
 결정은 시안의 `specs/2026-12-15-usage-screen-20436-mockups/v2/decisions.md` 가 정한다. 셈은 `usagewin` 이 하고 여기는 그리기만 한다.
-**읽기만 한다** — 화면을 열어도 세지 않고 쓰지 않는다. 팀 탭(판 4)은 보내기가 켜졌을 때만 팀 서버에서 합계를 받고(`usageshare.fetch`),
-지우기는 확인 카드를 거친 `POST /usage/clear`(`handle_clear`) 하나다.
+**읽기만 한다** — 화면을 열어도 세지 않고 쓰지 않는다. 쓰기는 둘이다: 확인 카드를 거친 `POST /usage/clear`(`handle_clear`, 팀 탭)와
+처리량 단계 고르기 `POST /usage/pace`(`handle_pace`, 확인 카드 없음 — 되돌리기 쉽다, 설계 4절). 팀 탭(판 4)은 보내기가 켜졌을 때만
+팀 서버에서 합계를 받는다(`usageshare.fetch`).
 
 - **주소가 곧 상태다**: `tab`(없음 · `cut` · `split` · `team`, 팀 탭만 `clear=1` 확인 카드) · `by`(가르는 축) · `pick`(축의 값) · `days`(7 · 14 · 30, 이슈 상세만 `all`) ·
   `issue` · `n`(50). 아는 값만 받고 나머지는 없던 것으로 본다(`_read`). `days` 는 **그 사람의 설정 기본값(`usage.period`)과 같을 때만**
@@ -10,14 +11,17 @@
 - **모르는 값은 0 이나 $0 으로 내지 않는다**: 칸의 금액은 `money` 하나로 짓는다(단가 모름 · 못 셌다 · 모름 · 「이상」).
 - 파란 칠과 빗금(`two`)은 주 세션과 하위 에이전트만 뜻한다. 다른 막대(`bar`)는 회색이다.
 - 켜지는 메뉴와 되돌아가는 곳은 `home()` 하나가 정한다.
+- 머리의 처리량 띠는 `pace` 의 판정을 그린다(이슈 #20511 판 1, 판단 38) — 단계 고르기는 `POST /usage/pace`(판 2).
 """
 import datetime as dt
 import sqlite3
-from urllib.parse import urlencode
+import time
+from urllib.parse import urlencode, urlsplit
 
 import auth
 import defaults
 import desk
+import pace
 import repos
 import scope
 import stages
@@ -35,6 +39,8 @@ DAYS = (7, 14, 30)
 ALL = "all"
 TABS = (("", "무엇이 먹었나"), ("cut", "줄일 곳"), ("split", "가르기"), ("team", "팀"))
 CLEAR_PATH = "/usage/clear"         # 팀 탭 「올린 것 지우기」의 POST(판 4) — `console._do_post` 가 받는다
+PACE_PATH = "/usage/pace"           # 처리량 단계 고르기의 POST(이슈 #20511 판 2, 판단 40) — `console._do_post` 가 받는다
+PACE_UNDO = "undo"                  # 폼 칸 `why` 의 이 값만 뜻이 있다 — 「최근 바뀜」 되돌리기(판단 12)
 WEEK = 7                         # 팀 탭 사람 줄의 견줌은 탭과 상관없이 최근 7일과 그 앞 7일(「지난주」)이다(설계서 6.4)
 BANDS = uc._BANDS
 BIG = 2                          # 맥락 길이 칸 번호 — 20만 넘게
@@ -131,12 +137,114 @@ def clock(when, now):
     return {0: "오늘", 1: "내일"}.get(gap, day(when)) + f" {when.hour}시"
 
 
+def about(when, now):
+    """어림한 때(「~쯤」) — 30분을 더해 시로 반올림한다. 계정 카드와 처리량 띠가 같은 때를 같은 시로 말한다(이슈 #20511).
+    어림이 아닌 때(초기화 시각)는 `clock`·`_hm` 이 그대로 쓴다."""
+    return clock(when + dt.timedelta(minutes=30), now)
+
+
 def ago(minutes):
     if minutes < 1:
         return "방금"
     if minutes < 60:
         return f"{minutes}분 전"
     return f"{minutes // 60}시간 전" if minutes < 2880 else f"{minutes // 1440}일 전"
+
+
+def _long(mins):
+    return f"{mins}분" if mins < 60 else f"{mins // 60}시간" if mins < 2880 else f"{mins // 1440}일"
+
+
+def _hm(epoch, now):
+    """epoch 초 → 같은 날이면 「HH:MM」, 아니면 「MM-DD(요일) HH:MM」."""
+    when = uw._naive_kst(epoch)
+    return f"{when:%H:%M}" if when.date() == now.date() else f"{day(when)} {when:%H:%M}"
+
+
+def _dur(sec):
+    mins = int(sec // 60)
+    if mins < 60:
+        return f"{mins}분"
+    return f"{mins // 60}시간" + (f" {mins % 60}분" if mins % 60 else "")
+
+
+def rate_text(x):
+    """시간당 %p — 큰 값은 정수, 작은 값은 자리를 더한다."""
+    return f"{x:.0f}" if x >= 10 else f"{x:.1f}" if x >= 0.1 else f"{x:.2f}"
+
+
+def pace_icon(state):
+    """띠 판정의 (아이콘 HTML, 결 `ok|warn|danger|mute`)."""
+    if state == "room":
+        return ui.icon("event_available"), "ok"
+    if state in ("soon", "soon_session"):
+        return ui.icon("priority_high"), "warn"
+    if state == "full":
+        return ui.icon("block"), "danger"
+    if state == "measuring":
+        return ui.icon("hourglass_top"), "mute"
+    if state == "stale":
+        return ui.icon("cloud_off"), "warn"
+    return ui.icon("cloud_off"), "mute"
+
+
+def pace_title(v, now):
+    """띠 제목 — 이스케이프한 글. `now` 는 화면의 지금(KST naive)."""
+    def when(epoch):
+        return clock(uw._naive_kst(epoch), now)
+
+    def eta(epoch):
+        return about(uw._naive_kst(epoch), now)
+    if v.state == "room":
+        return "다 차기 전에 풀린다"
+    if v.state == "soon":
+        return f"풀리기 전에 다 찬다 — {eta(v.eta)}쯤" if v.eta else "풀리기 전에 다 찬다"
+    if v.state == "soon_session":
+        return f"5시간 창이 {eta(v.session.eta)}쯤 찬다 — {_hm(v.session.resets, now)}에 풀린다"
+    if v.state == "full":
+        if v.deadline is None:
+            return "다 찼다"
+        return f"다 찼다 — {when(v.deadline)}에 {esc(v.deadline_name)}{josa(v.deadline_name, '이', '가')} 풀린다"
+    if v.state == "measuring":
+        return f"속도를 재는 중 — {_hm(v.ready, now)}부터 보인다" if v.ready else "속도를 재는 중"
+    if v.state == "stale":
+        return f"계정 사용률을 {_long(v.stale_min)}째 못 받았다"
+    return "계정 사용률을 받는 곳이 없다"
+
+
+LINE_CSS = (
+    ".pace-ln{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 12px;margin:8px 0 12px;text-decoration:none;color:var(--text)}"
+    ".pace-ln:hover{background:var(--surface-2)}"
+    ".pace-t{flex:1;min-width:0}"
+    ".pace-f{font-size:calc(12px * var(--uz, 1));color:var(--muted)}"
+    ".pace-i .msr{font-size:calc(20px * var(--uz, 1))}"
+    ".pace-f .msr{font-size:calc(16px * var(--uz, 1));vertical-align:-3px;margin-right:2px}"
+    ".pace-ln>.msr{color:var(--muted)}"
+    ".pace-ok{color:var(--ok)}.pace-warn{color:var(--warn)}.pace-danger{color:var(--danger)}.pace-mute{color:var(--muted)}"
+    "@media (max-width:1179px) and (pointer:coarse){.pace-ln{min-height:56px;padding:8px 12px}.pace-f{display:block}}"
+)
+
+
+def pace_line(v, now, tconn):
+    """한도 화면 맨 위 한 줄(`pace.limit_line` 이 부른다) — 판정 · 처리량 단계 · 지금 시간당 n%(판단 23·32). 줄을 누르면 `/usage#pace`,
+    폰에서 길게 누르거나 「이 화면」 칸 「처리량 단계」(숨은 `[data-pact=pace]`)를 누르면 같은 자리에서 판(판단 34·42, `web/pace.js`).
+    `now` 는 화면의 지금(KST naive), `tconn` 은 읽기만."""
+    now_s = now.replace(tzinfo=uw.KST).timestamp()
+    cur = pace.current(tconn, now_s)
+    icon, tone = pace_icon(v.state)
+    if cur.setting == "auto":
+        lv = f"처리량 자동 · {pace.NAMES[cur.level]}"
+    else:
+        lv = (f'<span class="pace-{"warn" if cur.setting == "stop" else "mute"}">{ui.icon("push_pin")}</span>'
+              f"처리량 {pace.NAMES[cur.setting]}(손)")
+    fast = (f" · 지금 시간당 {rate_text(v.rate)}%" if v.state in ("room", "soon", "soon_session") and v.rate is not None else "")
+    parts = pace_parts(v, now, now_s, int(defaults.get(tconn, "launch.acct_floor")), None)
+    return (f'<style>{LINE_CSS}{ui.PACE_CSS}</style><a class="card pace-ln" href="{esc(ui.addr("/usage"))}#pace">'
+            f'<span class="pace-i pace-{tone}">{icon}</span>'
+            f'<span class="pace-t"><b>{pace_title(v, now)}</b> <span class="pace-f">{lv}{fast}</span></span>{ui.icon("chevron_right")}</a>'
+            '<button type="button" class="pace-pact" data-pact="pace" hidden>처리량 단계</button>'
+            + pace_pick(pace_speed_html(v, now, parts), cur, now, auth.page_token(), "/infra/claude", hidden=True)
+            + f"<script>{ui.PACE_JS}</script>")
 
 
 # ── 조각 ────────────────────────────────────────────────
@@ -290,6 +398,15 @@ class Page:
         except (ValueError, TypeError):
             return None
 
+    def here(self):
+        """지금 보는 자리의 앱 주소 — 단계를 고른 뒤 돌아올 곳(판단 40)."""
+        q = self.q
+        return app_url(tab=q["tab"], by=q["by"], pick=q["pick"], n=q["n"], days=self._days(self.days))
+
+    def pace_band(self):
+        """머리의 처리량 띠 — 판정은 `pace.verdict` 가 하고 여기는 모듈 함수 `pace_band_html` 로 그리기만 한다."""
+        return pace_band_html(self.book.tracker, self.now, self.token, self.here(), tok=self.book.token_speed)
+
     def head(self):
         q = self.q
         tabs = ""
@@ -308,7 +425,7 @@ class Page:
             fresh = f'<span class="us-text">{fresh}</span>'
         if self.scan["running"]:
             fresh += " · 다시 세는 중"
-        return f'{self.back()}<div class="us-tools">{tabs}<div role="navigation" class="us-seg us-per" aria-label="기간">{per}</div><p class="us-when">{when} · {fresh}</p></div>'
+        return f'{self.back()}{"" if self.iid else self.pace_band()}<div class="us-tools">{tabs}<div role="navigation" class="us-seg us-per" aria-label="기간">{per}</div><p class="us-when">{when} · {fresh}</p></div>'
 
     def alerts(self, total):
         """합을 읽기 전에 알아야 할 것 — 묵음·못 읽은 기록·덜 끝난 셈·단가 모름·보는 저장소. `total` 은 지금 보이는 합이다."""
@@ -329,7 +446,7 @@ class Page:
         if key is not None:
             name = esc(scope.name(key))
             value = repos.NO_REPO_NAME if key == repos.NO_REPO else key or uc.NO_REPO_TAG
-            # 「이 화면은 저장소를 가리지 않는다」 줄은 셸이 머리 밑에 이미 세운다 — 여기는 그 저장소 몫으로 가는 길만 둔다
+            # 여기는 그 저장소 몫으로 가는 길만 둔다
             out += f'<p class="us-scope">{go(self.to(tab="split", by="repo", pick=value), name + " 몫만 보기", ui.icon("folder_open"))}</p>'
         return out
 
@@ -392,10 +509,10 @@ class Page:
             return "", ""
         if "stale" in got:
             mins = got["stale"]
-            long = f"{mins}분" if mins < 60 else f"{mins // 60}시간" if mins < 2880 else f"{mins // 1440}일"
+            long = _long(mins)
             text = f"계정 사용률을 {long}째 못 받았다. 마지막 값은 {clock(self.now - dt.timedelta(minutes=mins), self.now)} 것이라 보이지 않는다."
             return (f'<section class="card us-card us-wide"><h2>계정 주간 한도</h2><p class="us-m">{text}</p></section>',
-                    f'<p class="card us-card us-narrow us-limno">{ui.icon("warning")}<span>{text}</span></p>')
+                    f'<p class="card us-card us-narrow us-limno">{ui.icon("cloud_off")}<span>{text}</span></p>')
         rows = got["rows"]
         text = "%는 Anthropic이 주는 값이고, 금액은 이 PC에서 쓴 것만 센 것이다. 같은 계정을 다른 PC도 써서 둘을 나눠 읽지 않는다."
         since = next((a["known"] for a in rows if a["known"]), None)
@@ -405,12 +522,12 @@ class Page:
         body = f'<ul class="us-lim">{"".join(self._account(a) for a in rows)}</ul>{note(text)}'
         now = next((a for a in rows if a["active"]), None)
         full = [a for a in rows if self._spent(a) and not a["active"]]
-        line1 = "지금 쓰는 계정을 모른다"
+        line1 = "계정 주간 한도 · 지금 쓰는 계정을 모른다"
         if now:
-            line1 = " · ".join(x for x in (f'{esc(now["name"])} {self._rate(now)}', self._pace(now)) if x)
+            line1 = f'계정 주간 한도 · {esc(now["name"])} {self._rate(now)}'
         line2 = f"계정 {len(rows)}개의 주간 한도"
         if full:
-            line2 = f"다른 계정 {len(full)}개는 다 썼다."
+            line2 = f"다른 계정 {len(rows) - 1 if now else len(rows)}개 가운데 {len(full)}개는 다 썼다."
             soon = min((a for a in full if a["reset"]), key=lambda a: a["reset"], default=None)
             if soon:
                 line2 += f' 먼저 풀리는 것은 {esc(soon["name"])}, {day(soon["reset"])} {soon["reset"].hour}시다.'
@@ -430,7 +547,7 @@ class Page:
 
     def _pace(self, a):
         if a["eta"]:
-            return f'지금 속도면 <b>{clock(a["eta"] + dt.timedelta(minutes=30), self.now)}쯤</b> 다 찬다'
+            return f'지금 속도면 <b>{about(a["eta"], self.now)}쯤</b> 다 찬다'
         return f'지금 속도면 풀릴 때 {a["proj"]:.0f}%다' if a["proj"] else ""
 
     def _account(self, a):
@@ -640,7 +757,7 @@ class Page:
             self.lever("opus가 맡은 구현과 작업 리뷰", lambda c, _w: c.family == "opus", lambda c, _w: c.role in ("구현", "작업 리뷰"),
                        "그 일의 금액에서", ("subagent.model_default",),
                        extra='<p class="us-fine">이 설정은 모델을 안 적고 띄운 것에만 든다. 계획이나 세션이 opus를 적어 띄우면 그대로 opus로 돈다.</p>'),
-            self.lever("세션이 스스로 연 이슈", opened, lambda _c, _w: True, "전체 금액에서", ("launch.spawn_cap",), blind=unknown_who,
+            self.lever("세션이 스스로 연 이슈", opened, lambda _c, _w: True, "전체 금액에서", ("launch.spawn_cap", "launch.pace"), blind=unknown_who,
                        extra=f'<p class="us-fine">이슈 {count:,}개다. 이 상한은 한꺼번에 도는 수를 묶을 뿐 이슈 수를 줄이지는 않는다.{hint}</p>'),
             self._hot()]
         out = sorted((x for x in out if x), key=lambda x: -x[0])
@@ -1111,6 +1228,272 @@ def _days_only(n):
     return "" if n is None else f"({n}일치)"
 
 
+# ── 처리량 띠(이슈 #20511 판 1·2) ───────────────────────
+
+HIST_TOP = 5
+LEVEL_TIPS = {"stop": "승인된 일은 단계가 오르면 뜬다", "low": "기준의 절반(올림)", "mid": "설정 기준값", "high": "기준을 늘린 값(6까지, 기준이 이미 6 이상이면 그대로)"}
+
+
+def pace_bar(v, now, now_s):
+    """(막대 HTML, 축 글, aria 글) — 없으면 빈 글 셋. 막대 칠은 회색이다(파랑은 주 세션 뜻)."""
+    if v.state not in ("measuring", "room", "soon", "soon_session") or v.active is None or v.active_pct is None:
+        return "", "", ""
+    now_pct = v.active_pct
+    fills = f'<i class="us-pc-now" style="width:{now_pct}%"></i>'
+    who, tail = f"{esc(v.active)} {now_pct}%", ""
+    sp = v.active_speed
+    if v.state != "measuring" and sp is not None and sp.rate > 0 and v.deadline is not None:
+        proj = now_pct + sp.rate * (v.deadline - now_s) / pace.HOUR
+        if proj >= 100:
+            hit = about(uw._naive_kst(now_s + (100 - now_pct) / sp.rate * pace.HOUR), now)
+            fills += f'<i class="us-pc-proj us-pc-over" style="left:{now_pct}%;width:{100 - now_pct}%"></i>'
+            tail = f", {hit}쯤 100%"
+        else:
+            end = round(proj)
+            fills += f'<i class="us-pc-proj" style="left:{now_pct}%;width:{max(0, end - now_pct)}%"></i>'
+            tail = f", {clock(uw._naive_kst(v.deadline), now)}에 {end}%쯤"
+    flat = who + tail
+    said = f"<b>{who}</b>{tail}"
+    bar_ = f'<div class="us-pc-bar" role="img" aria-label="{flat}">{fills}</div>'
+    return bar_, said, flat
+
+def pace_facts(v, now, tok):
+    """(사실 줄 HTML, 접이 HTML) — 둘 다 없을 수 있다."""
+    if v.state in ("none", "stale"):
+        return "", ""
+    ses = v.session
+    if v.state == "soon_session":
+        fact = ""          # 제목·첫 문장이 5시간 창의 %·속도·풀리는 때를 이미 말한다 — 띠에 같은 값을 두 번 두지 않는다
+    elif ses is None:
+        fact = f'<span>{ui.icon("cloud_off")}5시간 창 모름 — 계정 값에 5시간 사용이 아직 없다</span>'
+    else:
+        text = f"5시간 창 {ses.pct}%"
+        if ses.rate is not None:
+            text += f", 시간당 {rate_text(ses.rate)}%"
+        if ses.resets is not None:
+            text += f" — {_hm(ses.resets, now)}에 풀린다"
+        fact = f"<span>{text}</span>"
+    lines = []
+    s = v.active_speed
+    name = esc(v.active) if v.active else ""
+    if v.state in ("room", "soon", "soon_session") and s is not None:
+        now_s = now.replace(tzinfo=uw.KST).timestamp()
+        if len(v.rates) >= 2:
+            who = ", ".join(f"{esc(n)} {rate_text(r)}%" for n, r in v.rates)
+            lines.append(f"시간당 {rate_text(v.rate)}%는 계정마다 최근 빠르기를 더한 값이다 — {who}.")
+        else:
+            after = "풀린 뒤 " if s.after_reset else ""
+            lines.append(f"시간당 {rate_text(s.rate)}%는 {name}{josa(v.active, '이', '가')} {after}{_hm(s.since, now)}부터 "
+                         f"{_dur(s.until - s.since)} 동안 {s.rise}% 오른 빠르기다.")
+        who = "자동 전환 계정에" if v.switch else f"{name}에"
+        lines.append(f"시간당 {rate_text(v.fair)}%는 {who} 남은 양 {v.left}%를 {_hm(v.deadline, now)}까지 남은 "
+                     f"{_dur(v.deadline - now_s)}으로 나눈 값이다.")
+        if v.switch and len(v.pool) >= 2 and s.rate > 0:
+            eta1 = now_s + (100 - v.active_pct) / s.rate * pace.HOUR
+            if v.active_reset is not None and eta1 > v.active_reset:
+                proj1 = v.active_pct + s.rate * (v.active_reset - now_s) / pace.HOUR
+                lines.append(f"{name} 하나만 보면 풀릴 때 {round(proj1)}%다.")
+            else:
+                lines.append(f"{name} 하나만 보면 지금 속도로 {about(uw._naive_kst(eta1), now)}쯤 다 찬다(계정 주간 한도 카드).")
+    if tok is not None:
+        price = ("환산은 단가 모름" if tok.usd is None else f'환산 {usd(tok.usd)}{" 이상" if tok.at_least else ""}')
+        lines.append(f"이 PC 토큰은 시간당 {tokn(int(tok.tok))}, {price}이다 — {tok.first:%H}~{tok.until:%H:%M} 평균이고 다른 PC 몫은 없다.")
+    how = fold("어떻게 셌나", "".join(f"<p>{x}</p>" for x in lines), "us-why us-pc-how") if lines else ""
+    return fact, how
+
+def pace_parts(v, now, now_s, floor, tok):
+    """띠 왼쪽 칸의 글 여섯 조각 `(첫 문장, 둘째 문장, 막대, 축 글, 사실 줄, 접이)` — 판정마다 문장(판단 5·6·14). `floor` 는 계정 여유 기준(%),
+    `tok` 은 토큰 속도(없으면 None)."""
+    pool = len(v.pool)
+    first, second = "", ""
+    if v.state == "room":
+        first = (f"지금 <b>시간당 {rate_text(v.rate)}%</b>씩 쓴다. {clock(uw._naive_kst(v.deadline), now)}에 {esc(v.deadline_name)}"
+                 f"{josa(v.deadline_name, '이', '가')} 풀릴 때까지 <b>시간당 {rate_text(v.fair)}%</b>를 써도 안 찬다.")
+    elif v.state == "soon":
+        first = (f"지금 <b>시간당 {rate_text(v.rate)}%</b>씩 쓴다. {clock(uw._naive_kst(v.deadline), now)} 풀림까지 버티려면 "
+                 f"<b>시간당 {rate_text(v.fair)}%</b> 밑이어야 한다.")
+    elif v.state == "soon_session":
+        ses = v.session
+        first = f"5시간 창 <b>{ses.pct}%</b>, 시간당 {rate_text(ses.rate)}%다."
+        if v.ratio is not None and v.ratio < 1:
+            first += " 주간은 여유가 있어도 이 창이 먼저 막는다."
+    elif v.state == "full":
+        first = f"자동 전환 계정 {pool}개가 모두 100%다." if v.switch and pool >= 2 else f"{esc(v.active)}{josa(v.active, '이', '가')} 100%다."
+        if floor > 0:
+            first += f" 계정 여유 기준({floor}%)이 자동 발사를 막고 있다."
+    elif v.state == "measuring":
+        first = "표본은 15분마다 하나씩 쌓인다."
+    elif v.state == "stale":
+        first = f"마지막 값은 {_hm(v.at, now)} 것이라 속도를 보이지 않는다."
+        if home()[0] == "/infra/claude":
+            first += " " + go(ui.addr("/infra/claude"), "Claude 계정 화면에서 다시 받기", ui.icon("chevron_right"))
+    else:
+        first = "계정마다 쓴 %를 보내 주는 곳이 없어 속도를 잴 수 없다."
+    if v.switch and v.spent and v.state in ("room", "soon", "soon_session"):
+        left = [n for n in v.pool if n not in v.spent]
+        rest = pool - len(v.spent)
+        second = f"자동 전환 계정 {pool}개 가운데 {len(v.spent)}개는 다 썼고, " + (
+            f"지금은 {esc(left[0])} 하나로 돈다." if rest == 1 and left else f"남은 {rest}개로 돈다.")
+    bar_, axis, _flat = pace_bar(v, now, now_s)
+    fact, how = pace_facts(v, now, tok)
+    return first, second, bar_, axis, fact, how
+
+
+def pace_speed_html(v, now, parts):
+    """판 「속도」 칸(판단 35) — 띠 왼쪽과 같은 글. 막대는 없다(시안 ④)."""
+    first, second, _bar, _axis, fact, how = parts
+    icon, tone = pace_icon(v.state)
+    return (f'<p><span class="us-pc-i us-pc-{tone}">{icon}</span> <b>{pace_title(v, now)}.</b> {first}</p>'
+            + (f'<p class="us-pk-fine">{second}</p>' if second else "") + (f'<p class="us-pk-fine">{fact}</p>' if fact else "") + how)
+
+
+def _caps(lv, cur):
+    return f"자동 발사 {pace.scale(lv, cur.queue_base)} · 바로 띄우기 {pace.scale(lv, cur.spawn_base)}"
+
+
+def pace_form(cur, token, back, *, rows=False):
+    """단계 고르기 폼 — 띠는 다섯 칸 나눔 단추(판단 8·10), 판은 48px 단추 줄(판단 9). 누름·Enter·Space 가 고르고 방향키는 초점만
+    옮긴다(`web/pace.js`). 스크립트가 없으면 폼 그대로 `POST /usage/pace`(판단 43)."""
+    out = []
+    for v in pace.SETTINGS:
+        on = "true" if v == cur.setting else "false"
+        if rows:
+            ds = (("여유를 보고 오르내린다" + (f" · 지금 {pace.NAMES[cur.level]}" if cur.setting == "auto" else "")) if v == "auto"
+                  else _caps(v, cur) + (" · 설정 기준값" if v == "mid" else ""))
+            out.append(f'<button type="submit" name="level" value="{v}" aria-pressed="{on}"><span class="us-pk-dot" aria-hidden="true"></span>'
+                       f'<span class="us-pk-nm">{pace.NAMES[v]}</span><span class="us-pk-ds">{ds}</span></button>')
+        else:
+            label = f"자동 · {pace.NAMES[cur.level]}" if v == "auto" and cur.setting == "auto" else pace.NAMES[v]
+            tip = (f"여유를 보고 스스로 오르내린다 — 지금은 {pace.NAMES[cur.level]}" if v == "auto" else f"{_caps(v, cur)} — {LEVEL_TIPS[v]}")
+            out.append(f'<button type="submit" name="level" value="{v}" title="{esc(tip)}" aria-pressed="{on}">{label}</button>')
+    return (f'<form method="post" action="{esc(ui.addr(PACE_PATH))}" data-pace>{ui.hidden("token", token)}{ui.hidden("back", back)}'
+            f'<div class="{"us-pk-rows" if rows else "us-pc-seg"}" role="group" aria-label="처리량 단계">{"".join(out)}</div></form>')
+
+
+def pace_reason(cur, now):
+    """오른쪽 칸 까닭 글(판단 10·37)."""
+    caps = f"자동 발사 동시 <b>{cur.queue}</b> · 바로 띄우기 <b>{cur.spawn}</b> (기준 {cur.queue_base}·{cur.spawn_base})"
+    if cur.setting == "auto":
+        return f"자동이 <b>{pace.NAMES[cur.level]}</b>을 골랐다 — {esc(cur.why)}. {caps}"
+    since = f"{_hm(cur.since, now)}부터, " if cur.since else ""
+    if cur.setting == "stop":
+        return (f'<span class="us-pc-pin us-pc-warn">{ui.icon("push_pin")}손으로 멈췄다</span> — {since}「자동」을 고를 때까지 그대로다. '
+                "자동 발사·바로 띄우기 모두 <b>0</b>이라 승인된 일은 대기열에서 기다리고, 사람이 누른 띄우기는 그대로 뜬다.")
+    return (f'<span class="us-pc-pin us-pc-mute">{ui.icon("push_pin")}손으로 {pace.NAMES[cur.setting]}을 골랐다</span> — '
+            f"{since}「자동」을 고를 때까지 그대로다. {caps}")
+
+
+def pace_tap(cur, now):
+    """폰 카드 맨 아래 줄(판단 7·32·33) — 누르면 판(`web/pace.js`), 스크립트가 없으면 `#pace-pick` 으로(판단 43)."""
+    if cur.setting == "auto":
+        pin, what, tail = "", f"자동 · {pace.NAMES[cur.level]}", ""
+    else:
+        pin = f'<span class="us-pc-{"warn" if cur.setting == "stop" else "mute"}">{ui.icon("push_pin")}</span>'
+        what = pace.NAMES[cur.setting]
+        tail = f' <span class="us-fine">손으로 {_hm(cur.since, now)}부터</span>' if cur.since else ' <span class="us-fine">손으로</span>'
+    return (f'<a class="us-pc-tap" href="#pace-pick" data-pact="pace">{pin}<span class="us-pc-tv">처리량 <b>{what}</b>{tail}</span>'
+            '<span class="us-pc-chg">바꾸기</span></a>')
+
+
+def _lv_label(s, lv):
+    return f"자동({pace.NAMES[lv]})" if s == "auto" else pace.NAMES[s]
+
+
+def pace_change_text(c):
+    """최근 바뀜 한 줄 글(판단 21) — 자동 줄은 단계와 까닭, 손 줄은 설정이 자동이었는지까지(까닭은 「손으로 골랐다」가 아닐 때만)."""
+    if c.by == "auto":
+        return f"{pace.NAMES[c.frm]}에서 {pace.NAMES[c.to]}으로 — {esc(c.why)}"
+    tail = f" — {esc(c.why)}" if c.why != pace.HAND_WHY else ""
+    return f"{_lv_label(c.frm_set, c.frm)}에서 {_lv_label(c.to_set, c.to)}으로{tail}"
+
+
+def _hist_row(c, i, now, token, back):
+    step = pace.LEVELS.index(c.to) - pace.LEVELS.index(c.frm)
+    icon = ui.icon("trending_up") if step > 0 else ui.icon("trending_down") if step < 0 else ""
+    undo = ""
+    if i == 0 and c.by == "hand":            # 맨 위가 손 줄일 때만 — 그 줄의 「전」 설정으로(판단 12)
+        undo = (f' <form method="post" action="{esc(ui.addr(PACE_PATH))}" data-pace class="us-pk-uf">{ui.hidden("token", token)}'
+                f'{ui.hidden("back", back)}{ui.hidden("why", PACE_UNDO)}'
+                f'<button type="submit" class="us-pk-undo" name="level" value="{c.frm_set}">되돌리기</button></form>')
+    return (f'<tr><td class="us-pk-when">{_hm(c.at, now)}</td><td>{icon}{pace_change_text(c)}</td>'
+            f'<td class="us-pk-who">{"자동" if c.by == "auto" else "손"}{undo}</td></tr>')
+
+
+def pace_hist(cur, now, token, back, *, fold=True):
+    """최근 바뀜(판단 21) — 띠는 접이(기본 닫힘), 판은 펼친 목록. 다섯 줄 넘으면 끝에 「8일 치 n건 모두」 접이. 비었으면 머리 없이 한 줄."""
+    if not cur.changes:
+        return '<p class="us-pk-fine us-pk-none">단계가 처음 바뀌면 여기에 시각·까닭·자동인지 손인지가 남는다.</p>'
+    rows = [_hist_row(c, i, now, token, back) for i, c in enumerate(cur.changes)]
+    body = f'<table class="us-pk-t"><tbody>{"".join(rows[:HIST_TOP])}</tbody></table>'
+    if len(rows) > HIST_TOP:
+        body += (f'<details class="us-pk-more"><summary>{pace.KEEP_DAYS}일 치 {len(rows)}건 모두{ui.icon("expand_more")}</summary>'
+                 f'<table class="us-pk-t"><tbody>{"".join(rows[HIST_TOP:])}</tbody></table></details>')
+    if not fold:
+        return body
+    return f'<details class="us-pk-hist"><summary>최근 바뀜 {len(rows)}건{ui.icon("expand_more")}</summary>{body}</details>'
+
+
+def pace_setlink():
+    return go(ui.addr("/settings#sec-g-launch"), "기준값과 자동 높임 문턱 — 설정", ui.icon("tune"))
+
+
+def pace_right(cur, now, token, back):
+    """띠 오른쪽 칸(판단 6·8·10·11·21) — 데스크톱만(폰은 판)."""
+    return (f'<div class="us-pc-r"><div class="us-pc-lab">처리량 단계<span class="us-pc-k"><kbd>t</kbd> 로 고르기</span></div>'
+            f'{pace_form(cur, token, back)}<p class="us-pc-cap">{pace_reason(cur, now)}</p>{pace_hist(cur, now, token, back)}'
+            f'{pace_setlink()}</div>')
+
+
+def pace_pick(speed_html, cur, now, token, back, *, hidden=False):
+    """폰 판 「속도와 처리량 단계」(판단 7·9·21·35·43) — 띠와 한도 화면 줄(`pace.limit_line`)이 같은 꼴로 싣는다. 스크립트가 있으면
+    `web/pace.js` 가 셸 시트에 이 안쪽을 연다. 없으면 사용량 화면은 `:target` 으로 보이고, 한도 화면은 `hidden`(줄 누름이 대신 길이다).
+    손 단계면 단계 줄 밑에 띠 오른쪽 칸과 같은 까닭 글(`pace_reason`, 시안 ⑤) — 자동이면 줄의 「지금 ○○」가 이미 말해 싣지 않는다.
+    띠 안의 이 판은 폰 `:target` 에서만 보이고 그때 오른쪽 칸은 숨으니 같은 글이 한 화면에 두 번 서지 않는다."""
+    return (f'<div class="us us-pk us-pc-pk" id="pace-pick" role="group" aria-label="속도와 처리량 단계"{" hidden" if hidden else ""}>'
+            f'<div class="us-pk-h"><h2>속도와 처리량 단계</h2><a class="us-pk-x" href="#pace" data-pk-close aria-label="닫기" title="닫기">'
+            f'{ui.icon("close")}</a></div>'
+            f'<div class="us-pk-sec"><h3>속도</h3>{speed_html}</div>'
+            f'<div class="us-pk-sec"><h3>처리량 단계</h3>{pace_form(cur, token, back, rows=True)}'
+            + (f'<p class="us-pk-cap">{pace_reason(cur, now)}</p>' if cur.setting != "auto" else "")
+            + '<p class="us-pk-fine">사람이 누른 띄우기·결정 답 재개는 단계를 타지 않고, 조수 부탁은 기준 밑으로 내려가지 않는다.</p></div>'
+            f'<div class="us-pk-sec"><h3>최근 바뀜</h3>{pace_hist(cur, now, token, back, fold=False)}{pace_setlink()}</div></div>')
+
+
+def pace_band_html(tconn, now, token, back, tok=None):
+    """머리의 처리량 띠(판단 5·6·7·38) — 왼쪽 판정 칸, 오른쪽 단계 칸, 폰 판. `tconn` 은 읽기만(설정·여유 기준), `tok` 은 토큰 속도를
+    돌려주는 부름(없으면 토큰 줄이 없다), `back` 은 고른 뒤 돌아올 앱 주소. 사용량 DB 를 안 읽는다 — 안 센 관제소에도 선다(D12)."""
+    now_s = now.replace(tzinfo=uw.KST).timestamp()
+    v = pace.verdict(now=now_s)
+    cur = pace.current(tconn, now_s)
+    icon, tone = pace_icon(v.state)
+    t = tok() if tok is not None and v.state not in ("none", "stale") else None
+    parts = pace_parts(v, now, now_s, int(defaults.get(tconn, "launch.acct_floor")), t)
+    first, second, bar_, axis, fact, how = parts
+    at = f'<span class="us-pc-at">계정 값 {_hm(v.at, now)}</span>' if v.at else ""
+    facts = f'<div class="us-pc-facts">{fact}{how}</div>' if fact or how else ""
+    left = (f'<div class="us-pc-l"><div class="us-pc-h"><span class="us-pc-i us-pc-{tone}">{icon}</span><h2 id="us-pch">{pace_title(v, now)}</h2>{at}</div>'
+            f'<p class="us-pc-say">{first}</p>' + (f'<p class="us-pc-say2">{second}</p>' if second else "")
+            + (f'{bar_}<div class="us-pc-ax"><span>{axis}</span><span>100%</span></div>' if bar_ else "")
+            + f"{facts}{pace_tap(cur, now)}</div>")
+    return (f'<section class="card us-card us-pc" id="pace" aria-labelledby="us-pch" data-state="{v.state}" data-level="{cur.level}" '
+            f'data-set="{cur.setting}">{left}{pace_right(cur, now, token, back)}'
+            f'{pace_pick(pace_speed_html(v, now, parts), cur, now, token, back)}</section>')
+
+
+def _never_band(token):
+    """한 번도 안 센 관제소에도 처리량 띠(D12) — 띠는 사용량 DB 를 안 읽는다. 이슈 DB 를 못 열면 빈 글."""
+    try:
+        conn = tracker.connect()
+    except sqlite3.Error:
+        return ""
+    try:
+        return pace_band_html(conn, uw._now(), token, PATH)
+    except sqlite3.Error:
+        return ""
+    finally:
+        conn.close()
+
+
 # ── 못 그리는 때 ────────────────────────────────────────
 
 def _never():
@@ -1133,13 +1516,13 @@ def _body(q, token=""):
     try:
         book = uw.open_book()
         if book is None:
-            return title, _never(), back
+            return title, _never_band(token) + _never(), back
         with book:
             page = Page(book, q, token)
             if page.iid:
                 title, back = DETAIL_TITLE, page.parent()
             if not page.scan["at"]:
-                return title, _never(), back
+                return title, _never_band(token) + _never(), back
             return title, page.render(), back
     except sqlite3.Error as e:
         return title, _broken(e), back
@@ -1149,10 +1532,54 @@ def handle_clear():
     """`POST /usage/clear`(토큰·확인은 부르는 쪽이 본다) → (200, HTML). 성공이든 실패든 결과 한 장과 팀 탭으로 가는 길이다."""
     ok, line = usageshare.clear()
     body = empty("올린 것을 지웠다" if ok else "못 지웠다", f'<p class="us-m">{esc(line)}</p>', button(url(tab="team"), "팀 탭으로", True))
-    return 200, ui.page(TITLE, f'<style>{ui.USAGE_CSS}</style><div class="us">{body}</div>', active=home()[0])
+    return 200, ui.page(TITLE, f'<style>{ui.USAGE_CSS}{ui.PACE_CSS}</style><div class="us">{body}</div>', active=home()[0])
+
+
+def pace_back(raw):
+    """POST 뒤 돌아갈 앱 주소(판단 40, D10) — 경로가 정확히 `/usage`·`/infra/claude` 인 앱 주소만 받고(`tab=`·`days=` 는 남는다),
+    아니면 `/usage`. 둘 다 끝에 `#pace`. 바깥 주소·`//`·역슬래시·제어 문자(줄바꿈 포함)는 접는다(`Location` 헤더로 나간다)."""
+    raw = raw or ""
+    try:
+        p = urlsplit(raw)
+    except ValueError:
+        return PATH + "#pace"
+    if p.scheme or p.netloc or p.path not in (PATH, "/infra/claude") or any(c == "\\" or ord(c) < 32 or ord(c) == 127 for c in raw):
+        return PATH + "#pace"
+    return p.path + (f"?{p.query}" if p.query else "") + "#pace"
+
+
+def handle_pace(form, now=None):
+    """`POST /usage/pace`(토큰·출처 머리는 부르는 쪽이 본다) → `(303, 갈 앱 주소)` 또는 `(400, 글)`.
+    `level` 은 `pace.SETTINGS` 다섯, `why=undo` 면 까닭 「되돌림」. 같은 값이면 줄 없이 그대로 303."""
+    level = (form.get("level") or [""])[0]
+    if level not in pace.SETTINGS:
+        return 400, "처리량 단계 값이 틀렸다"
+    why = pace.UNDO_WHY if (form.get("why") or [""])[0] == PACE_UNDO else pace.HAND_WHY
+    conn = tracker.connect()
+    try:
+        pace.choose(conn, level, now=time.time() if now is None else now, why=why)
+    finally:
+        conn.close()
+    return 303, pace_back((form.get("back") or [""])[0])
+
+
+def pace_part(back, token):
+    """고른 뒤 `web/pace.js` 가 갈아 끼울 조각만(이슈 #20541) — `back` 이 한도 화면이면 그 한 줄과 판, 아니면 처리량 띠. 화면 전체는 셈
+    캐시(`usagewin._minute`)가 분마다 비어 그때마다 기간 일곱 벌을 다시 센다 — 띠는 그 셈을 안 쓰니 여기서는 세지 않는다."""
+    back = back.removesuffix("#pace")
+    if urlsplit(back).path != PATH:
+        return pace.limit_line()
+    book = uw.open_book()
+    if book is None:
+        return _never_band(token)
+    with book:
+        return pace_band_html(book.tracker, book.now, token, back, tok=book.token_speed)
 
 
 def render_page(q, token=""):
     """`GET /usage` → (상태, HTML). 센 적이 없거나 자료를 못 열어도 200 이고 까닭이 화면에 선다."""
     title, body, back = _body(q, token)                                # 토큰은 팀 탭 지우기 확인 폼이 싣는다
-    return 200, ui.page(title, f'<style>{ui.USAGE_CSS}</style><div class="us">{body}</div>', active=home()[0], back=back)
+    acts = pace.LIMIT_ACTS if 'data-pact="pace"' in body else ()     # 처리량 띠가 선 화면만 「이 화면」 칸과 스크립트(판단 42)
+    js = f'<script>{ui.PACE_JS}</script>' if acts else ''
+    return 200, ui.page(title, f'<style>{ui.USAGE_CSS}{ui.PACE_CSS}</style><div class="us">{body}</div>{js}', active=home()[0], back=back,
+                        acts=acts)

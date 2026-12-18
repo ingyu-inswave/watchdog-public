@@ -522,3 +522,18 @@ def test_drift_is_checked_on_every_flow_fragment():
     body = body[:body.index("\n  });")]
     assert "driftOf(arts().filter(isOpen).map(didOf), arts().map(didOf), fr.getAttribute('data-decs'))) sync();" in body
     assert "setInterval" not in body and "setTimeout" not in body
+
+
+def test_fold_key_a_goes_to_the_ask_card_on_an_ask_issue():
+    """팀원 요청 이슈(이슈 #20494 판 2 Task 6) — 대화 면에 결정 카드가 없고 「요청 카드에서 답하기」(`a.tk-ask`)가 서 있으면 `a` 는 그
+    링크로 간다(답 줄임키가 요청 카드로 간다). 글 칸에 쓰는 중·겹창·Ctrl 류는 여전히 키가 아니다. 흐름의 「결정 카드에서 답하기」
+    (`a[data-dec]`)도 카드가 없으면 그 링크로 간다."""
+    assert _fkey(has=False, ask=True) == "ask"
+    assert _fkey(has=False, ask=True, typing=True) == "" and _fkey(has=False, ask=True, mod=True) == ""
+    assert _fkey(has=False, ask=True, dialog=True) == "" and _fkey(has=False, ask=True, ch="b") == ""
+    assert _fkey(has=False) == "" and _fkey(ask=True) == "unfold"
+    js = ui.DECCARD_JS
+    blk = js[js.index("/* 펴기·접기 키 `a`(이슈 #20220)"):js.index("/* 끌어 놓기(판단 22")]
+    assert "a.tk-ask" in blk and "act === 'ask'" in blk
+    click = js[js.index("/* 여는 길 — 띠(`#dec`)"):js.index("if ((b = t.closest('.dc-out'))")]
+    assert "a.tk-ask" in click and "!card" in click

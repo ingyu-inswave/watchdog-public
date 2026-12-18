@@ -55,8 +55,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_PLUGINS = ("edgesquare",)
 
 # 관제소 발행 트리에서 빼는 자리 — 기록(spec 6절), 실제 기록을 캡처한 안내서(결정 1083.7 — 이슈 #20083 에서 편마다
-# 캡처를 보고 예시 기록으로 찍은 1~5편은 실었다. 조정자 안내는 캡처에 고객사 이름과 홈 경로가 있어 남는다), 라이브 콘솔
-# 하네스(판 B Task 0 재측정 3 — 레인 (1) 이 import·경로로 읽지 않는다), 작업 레포 선언과 git 훅(이슈 #2294 판 A
+# 캡처를 보고 예시 기록으로 찍은 1~5편은 실었다. 조정자 안내는 캡처에 고객사 이름과 홈 경로가 있어 글과 캡처
+# 폴더(이슈 #1622) 둘 다 뺀다), 라이브 콘솔 하네스(판 B Task 0 재측정 3 — 레인 (1) 이 import·경로로 읽지 않는다), 작업 레포 선언과 git 훅(이슈 #2294 판 A
 # spec 3.7·3.10 — 작업 레포 몫이라 공개 레포에는 싣지 않는다).
 PUBLISH_EXCLUDE = (
     ".watchdog/",
@@ -65,14 +65,15 @@ PUBLISH_EXCLUDE = (
     "specs/",
     "plans/",
     "docs/coordinator-guide.html",
+    "docs/guide-img/coordinator-guide/",
     "tests/live/",
 )
 # 추적되지 않는 산출물 자리 — 발행본(`git archive`)에는 없지만 작업 트리를 걸을 때 뺀다(이슈 #1052).
 ARTIFACT_PATHS = ("diff-report/served/", "diff-report/.run/")
 # 이름으로 어디서든 빼는 디렉터리 — 캐시와 저장소 메타. `.claude` 는 관제소가 레포 뿌리일 때 생기는 워크트리 자리
-# (`.claude/worktrees/`, 이슈 #2294 판 A) — 남의 판 사본을 걷지 않게 뺀다. 같은 이름의 파일도 뺀다 — 워크트리 뿌리의
+# (`.claude/worktrees/`, 이슈 #2294 판 A)이고 `.worktrees` 는 손으로 만든 워크트리 자리다(이슈 #20536) — 남의 판 사본을 걷지 않게 뺀다. 같은 이름의 파일도 뺀다 — 워크트리 뿌리의
 # `.git` 은 디렉터리가 아니라 본 저장소 자리(홈 절대경로)를 적은 파일이라, 걸으면 머지 게이트(워크트리)가 개인 리터럴로 선다.
-SKIP_NAMES = frozenset({".git", "__pycache__", ".pytest_cache", "node_modules", ".claude"})
+SKIP_NAMES = frozenset({".git", "__pycache__", ".pytest_cache", "node_modules", ".claude", ".worktrees"})
 
 Hit = collections.namedtuple("Hit", "rule path line")
 Run = collections.namedtuple("Run", "name cwd targets env")

@@ -97,7 +97,7 @@
   }
   function lateFail(me,html){
     me.slot.innerHTML=(html||'<p class="dgn-fail">진단을 읽지 못했다 — 관제소에 닿지 않는다</p>')
-      +'<button type="button" class="btn sm ghost nx-b" data-rp-again><span class="msr" aria-hidden="true">refresh</span> 다시 받기</button>';
+      +'<button type="button" class="btn sm ghost nx-b" data-rp-again data-keep-label="next"><span class="msr" aria-hidden="true">refresh</span> 다시 받기</button>';
   }
   /* 판을 닫으면 자리와 바닥 단추를 문서에서 뗀다 — 남으면 같은 id 의 폼이 둘이 되고, 고른 채 남은 칸이 화면 신선도(web/fresh.js)를
      붙든다. 시트는 내려가는 동안(300ms) 보이므로 그 뒤에 뗀다 */

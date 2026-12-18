@@ -70,6 +70,9 @@
     }
     var t=latest(tabs, same);   /* 그 열쇠에서 가장 최근에 앞에 있던 칸(판단 28) */
     if(!t)return NEW;
+    /* 메뉴로 부른 칸이 뒤에서 「새 변경」을 받았으면 셸이 다시 받기를 대신 누른다 — 메뉴 숫자를 보고 눌렀는데 묵은 화면이 서면 숫자가
+       거짓처럼 보인다(이슈 #20515). 쓰던 글이 있으면 줄만 세운다(판단 6) */
+    if(how==='menu'&&t.news&&!t.dirty)return {act:'front', id:t.id, behind:false, renew:true};
     if(how==='menu'||rel(t.url)===u)return {act:'front', id:t.id, behind:false};
     return t.dirty?NEW:{act:'nav', id:t.id, behind:false};
   }
@@ -412,7 +415,16 @@
     return n;
   }
 
-  D.pure={soloStep:soloStep, soloAct:soloAct, soloRest:soloRest, soloDepth:soloDepth, SOLO_CAP:SOLO_CAP,
+  /* Alt+Shift+1·2·3 — 지금 묶음의 칸 수(이슈 #20485). 아니면 0. Shift 를 누르면 글자가 `!`·`@`·`#` 라 글쇠 자리로 읽는다 */
+  function countKey(e){
+    var m=e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey?/^Digit([1-3])$/.exec(e.code||''):null;
+    return m?+m[1]:0;
+  }
+  /* 초점이 칸 안인 Esc 로 지금 셸 층을 닫나(이슈 #20485) — o: shell 셸에 열린 층, pane 칸 안에 열린 층, late 화면의 손잡이가 다 돈 뒤인가,
+     eaten 화면이 그 Esc 를 받았나. 칸 안에 층이 없으면 화면보다 먼저, 있으면 그 층이 흘린 때만 닫는다 */
+  function escTurn(o){ return !!o.shell&&!o.eaten&&(!o.pane||!!o.late); }
+
+  D.pure={countKey:countKey, escTurn:escTurn, soloStep:soloStep, soloAct:soloAct, soloRest:soloRest, soloDepth:soloDepth, SOLO_CAP:SOLO_CAP,
           downloading:downloading, keyOf:keyOf, apart:apart, seatKey:seatKey, labelOf:labelOf, restorable:restorable, decide:decide, insertAt:insertAt, nextFront:nextFront,
           pickRest:pickRest, fitOf:fitOf, anchorOf:anchorOf, anchorEl:anchorEl, turnWhy:turnWhy, turnStep:turnStep,
           gTidy:gTidy, gAt:gAt, gNum:gNum, gStep:gStep, gNth:gNth, gShown:gShown, gCands:gCands, gOpenAt:gOpenAt,
@@ -490,7 +502,7 @@
   function win(t){ try{ var w=t&&t.frame&&t.frame.contentWindow; return w&&w.document?w:null; }catch(e){ return null; } }
   function rec(t){
     var g=G[gAt(G, t.id)];
-    return {id:t.id, key:t.key, url:t.url, seen:t.seen, born:t.born, saw:t.saw||0, rest:t.rest, dirty:writing(t), multi:!!g&&g.ids.length>1};
+    return {id:t.id, key:t.key, url:t.url, seen:t.seen, born:t.born, saw:t.saw||0, rest:t.rest, dirty:writing(t), news:!!t.news, multi:!!g&&g.ids.length>1};
   }
   function iconOf(key){
     var k=key==='issue'?/*app*/'/issues':key;
@@ -854,7 +866,7 @@
     lb.className='lb';view.appendChild(lb);
     function mk(n){
       var b=document.createElement('button'), tx=document.createElement('span');
-      b.type='button';b.setAttribute('role','radio');b.setAttribute('data-n',n);
+      b.type='button';b.setAttribute('role','radio');b.setAttribute('data-n',n);b.setAttribute('aria-keyshortcuts','Alt+Shift+'+n);
       tx.textContent=n+'칸';b.appendChild(tx);
       b.addEventListener('click', function(e){
         if(b.getAttribute('aria-disabled')==='true')return;
@@ -885,7 +897,8 @@
       var c=i+1, off=c>room;
       bs[i].setAttribute('aria-checked',c===L.want?'true':'false');bs[i].tabIndex=c===L.want?0:-1;
       bs[i].setAttribute('aria-disabled',off?'true':'false');
-      bs[i].title=off?'붙일 낱탭이 없다':c===1?'지금 칸만 본다 — 묶음 풀기 (탭 줄에서 1)':c>L.want?'지금 묶음을 '+c+'칸으로 — 빈 칸에서 붙일 낱탭을 고른다 (탭 줄에서 '+c+')':'지금 묶음을 '+c+'칸으로 (탭 줄에서 '+c+')';
+      bs[i].title=off?'붙일 낱탭이 없다':c===1?'지금 칸만 본다 — 묶음 풀기':c>L.want?'지금 묶음을 '+c+'칸으로 — 빈 칸에서 붙일 낱탭을 고른다':'지금 묶음을 '+c+'칸으로';
+      bs[i].title+=' (Alt+Shift+'+c+' · 탭 줄에서 '+c+')';
     }
   }
   /* 셸이 세우는 것들 — 칸 수 손잡이, 칸 줄 밑 줄 자리(본문을 밀 뿐 덮지 않는다), 지금 칸 테두리와 칸 사이 선, 닫기 확인 창(판단 13) */
@@ -2057,6 +2070,7 @@
     if(d.act==='flash'){ flash(t); note(t.el, '「'+shortOf(t)+'」 이미 열려 있다'); return t.id; }
     if(d.act==='stay'||d.act==='nav'){ go(t, u, 'push'); draw(); }
     if(t.id!==from){ show(t.id, how); if(how!=='menu')flash(t); }
+    if(d.renew)renew(t);
     return t.id;
   };
   /* 칸 하나를 n 단계 되돌린다(판단 22) — Alt+←·단추 3·화면의 history.back()·go(-n) 이 모두 이 길이다. 같은 문서에서 쌓은 것
@@ -2130,7 +2144,7 @@
      `/secretary` 링크)을 받는 손(`wdDesk.sec.press`)과 칸 이동이 정확히 `/secretary`(레일 「조수」)일 때의 걸쇠(secClaim)만 든다.
      조수 대화(`/secretary/<n>` — 크게 보기, 판단 23)는 보통 칸이다 ── */
   function secState(){ var S=window.wdSec; try{ return S&&S.state?S.state():null; }catch(e){ return null; } }
-  function secWin(){ var w=window.wdSecWin; return !!(w&&w.isOpen&&w.isOpen()); }
+  function secWin(){ var w=window.wdSecWin; return !!(w&&w.isOpen&&w.isOpen()&&!(w.isNewOpen&&w.isNewOpen())); }   /* 새 이슈가 앞이면 조수는 안 눌렸다(#20485 판 2) */
   /* 이름은 서버 답(`name`), 답 전에는 단추의 이름 글(서버가 `secretary_ledger.NAME` 으로 그린다) */
   function secWord(){
     var b=secState(), e=document.querySelector('#desk-sec .lbl');
@@ -2167,6 +2181,7 @@
     e.setAttribute('aria-pressed', up?'true':'false');
     e.setAttribute('aria-label', lb);
     e.title=secTip+(last?'\n'+last:'');
+    e.setAttribute('data-tip', e.title);   /* 공용 툴팁 상자(키보드 초점)도 같은 글 */
     var ico=e.querySelector('.msr');
     if(ico)ico.classList.toggle('msr--fill', up);
     var pill=e.querySelector('.pill'), sd=e.querySelector('.sd'), sn=e.querySelector('.sn');
@@ -2350,6 +2365,7 @@
         setTimeout(function(){ D.open(url, how); }, 0);
       });
     }
+    hookLayers(w);
     if(SOLO){ doc.addEventListener('DOMContentLoaded', function(){ landed(t); }); return true; }          /* 새 탭 누름·뒤로·묶음 키는 브라우저 것이다 */
     /* Ctrl·Meta+클릭·가운데 클릭 — 뒤에 새 칸(판단 8). 창(window)에서 받아 화면 자신의 손잡이가 먼저 돈다 */
     function aside(e){
@@ -2381,7 +2397,56 @@
     return true;
   }
 
-  /* ── 셸 키(판단 34) — s(상태 표시줄)는 셸이 하고, 셸에 포커스가 있을 때 g+글자·/·?·p·Ctrl+K·Shift 두 번은 앞 칸 문서로 포커스를 옮기고 같은 키를 그 문서에
+  /* ── 셸 층(이슈 #20485) — 셸 문서에 뜨지만 초점은 칸 안에 있을 수 있는 것들, 위에 뜬 차례. 칸은 다른 문서라 셸의 Esc·바깥 누름 손잡이가 칸 안의 것을
+     못 본다. 상태 표시줄 판은 제 손잡이(`D.bar.hook`)가, 탭 메뉴는 초점을 잃으면 스스로 닫는 길이 있어 여기 없다. shut(true) 는 초점을 옮기지 않는다 —
+     사람이 이미 칸에 있다. 새 셸 층을 만들면 여기에 더한다 ── */
+  function togLayer(id){
+    function el(){ return document.getElementById(id); }
+    return {on:function(){ var t=el(); return !!(t&&t.checked); },
+            shut:function(stay){ var t=el(); t.checked=false; if(!stay)t.focus({preventScroll:true}); }};
+  }
+  var LAYERS=[
+    {on:function(){ var s=window.wdScope; return !!(s&&s.isOpen&&s.isOpen()); }, shut:function(stay){ window.wdScope.close(!!stay); }},           /* 「보는 저장소」 */
+    {on:function(){ var v=window.wdView; return !!(v&&v.isPanel&&v.isPanel()); }, shut:function(stay){ window.wdView.closePanel(!!stay); }},     /* 「보기 설정」 */
+    togLayer('mtog'), togLayer('fabtog')];          /* 좁은 폭 서랍, 빠른 액션 */
+  function layerOn(){ for(var i=0;i<LAYERS.length;i++)if(LAYERS[i].on())return LAYERS[i]; return null; }
+  /* 칸 안에 열린 층 — 대화창·행 메뉴·시트·검색 창·뜬 메뉴와 판(`web/keys.js` LAYERED 와 같은 목록), 이슈 목록의 동작 판과 이슈 창 */
+  var PANE_LAYER='dialog[open], details.rowmenu[open], html.sw-open, .sheet.on, [role=menu]:not([hidden]), [role=dialog]:not([hidden]):not(dialog)';
+  function paneLayer(w){
+    try{
+      var es=w.document.querySelectorAll(PANE_LAYER);
+      for(var i=0;i<es.length;i++)if(es[i].checkVisibility())return true;
+      return !!((w._wfPanel&&w._wfPanel.isOpen&&w._wfPanel.isOpen())||(w.wdIssueWin&&w.wdIssueWin.isOpen&&w.wdIssueWin.isOpen()));
+    }catch(e){ return false; }
+  }
+  function bareEsc(e){ return e.key==='Escape'&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey; }
+  /* 칸 문서(와 조수 창 문서)의 Esc 와 누름 — Esc 는 먼저(capture) 한 번, 화면이 흘린 뒤(bubble) 한 번 본다 */
+  function hookLayers(w){
+    function esc(late){
+      return function(e){
+        var l=bareEsc(e)?layerOn():null;
+        if(!l||!escTurn({shell:true, pane:!late&&paneLayer(w), late:late, eaten:e.defaultPrevented}))return;
+        e.preventDefault();e.stopImmediatePropagation();
+        l.shut(true);
+      };
+    }
+    w.addEventListener('keydown', esc(false), true);
+    w.addEventListener('keydown', esc(true));
+    w.addEventListener('pointerdown', function(){ var l=layerOn(); if(l)l.shut(true); }, true);          /* 누름은 막지 않는다 — 한 번에 칸에서도 먹는다 */
+  }
+  /* 초점이 셸에 있는 Esc — 셸 층의 손잡이가 다 돈 뒤(창 bubble)에 본다. 열린 층이 남았으면(탭 꼴에는 서랍·빠른 액션의 Esc 손잡이가 안 실린다) 그 층을
+     닫고, 없으면 레일·탭 줄·상태 표시줄에서 앞 칸의 쓰던 자리로 돌아간다. 조수 창과 글 칸의 Esc 는 그쪽 것이고, 칸이 마킹을 켠 동안(`html.marking`)은
+     마킹의 것이다 — `web/mark.js` 가 같은 창의 bubble 에 나중에 걸려, 여기서 먼저 막으면 마킹이 안 꺼진다 */
+  function shellEsc(e){
+    if(!bareEsc(e)||e.defaultPrevented||e.repeat||askBox.open||menuEl)return;
+    var l=layerOn(), t=e.target;
+    if(l){ e.preventDefault(); l.shut(false); return; }
+    if(document.documentElement.classList.contains('marking'))return;
+    if(t&&t.closest&&t.closest('#secwin, dialog, input:not([type=checkbox]), textarea, select, [contenteditable]'))return;
+    e.preventDefault();focusSlot(nowTab(), true);
+  }
+
+  /* ── 셸 키(판단 34) — s(상태 표시줄)는 셸이 하고, 셸에 포커스가 있을 때 g+글자·/·?·p·y·Ctrl+K·Shift 두 번은 앞 칸 문서로 포커스를 옮기고 같은 키를 그 문서에
      다시 쏜다(keys.js 는 isTrusted 를 보지 않는다). 칸 줄의 ←·→·Home·End 는 탭 목록 관례로 칸을 바꾸고 포커스는 칸 줄에 남는다. 나란히에서는 포커스만
      옮기고 Enter·Space 가 부른다(판단 50) — 지나가는 칸마다 지금 칸과 자리를 바꾸면 안 된다 ── */
   function relay(evs){
@@ -2439,6 +2504,17 @@
       if(to===frontId)focusSlot(nowTab(), true);else show(to, 'pane');
       return true;
     }
+    else if(countKey(e)){
+      /* 지금 묶음의 칸 수(이슈 #20485) — 손잡이 1칸·2칸·3칸을 누른 것과 같다. 초점이 탭 줄이었으면 지금 칸의 탭에, 갈 데를 잃었으면 지금 칸에 둔다 */
+      e.preventDefault();e.stopPropagation();
+      if(e.repeat)return true;
+      used('desk:count');count(countKey(e), '키');
+      if(!pickAt&&tabById(frontId)){
+        if(tabEl&&!inPane)rove(tabById(frontId));
+        else if(!document.activeElement||document.activeElement===document.body)focusSlot(tabById(frontId), true);
+      }
+      return true;
+    }
     if(!name||to==null||!(to==='~pick'&&pickAt||tabById(to)))return false;          /* 묶음이 없거나 그 칸이 없다 — 아무 일 없음 */
     e.preventDefault();e.stopPropagation();used(name);
     if(to===frontId)focusSlot(tabById(to), true);else show(to, 'pane');
@@ -2447,6 +2523,18 @@
   var sh={last:0, held:false, other:false};
   function shellKeys(){
     hands(window);
+    window.addEventListener('keydown', shellEsc);
+    /* 조수 창 문서도 다른 문서다 — 실릴 때마다 단다(`load` 는 안 올라오므로 잡기 단계) */
+    var sec=document.getElementById('secwin');
+    if(sec)sec.addEventListener('load', function(e){
+      try{
+        if(e.target.tagName!=='IFRAME')return;
+        var w=e.target.contentWindow;
+        hookLayers(w);
+        /* 칸 수 키(Alt+Shift+1·2·3)는 조수 창 안에서도 먹는다 — 다른 묶음 키는 칸 문서의 것이라 거기 안 닿는다 */
+        w.addEventListener('keydown', function(k){ if(countKey(k))groupKey(k, null); }, true);
+      }catch(x){}
+    }, true);
     document.addEventListener('focusin', function(){ tabAt=0; });
     document.addEventListener('pointerdown', unnote, true);
     document.addEventListener('keydown', function(e){
@@ -2483,8 +2571,8 @@
       var c=charOf(e), mod=e.ctrlKey||e.metaKey;
       /* s — 상태 표시줄(#20109)은 셸 것이라 칸으로 넘기지 않는다. 단축키 끔은 앞 칸에 키 층(`_hk`)이 없는 것으로 안다. 반복은 버린다 — 칸에서
          s 를 누르고 있으면 판이 포커스를 쥔 뒤의 반복이 여기로 와 다시 닫는다 */
-      if(c==='s'&&!mod&&!e.altKey&&D.bar&&(win(tabById(frontId))||{})._hk){ e.preventDefault(); if(!e.repeat)D.bar.toggle(); return; }
-      var fwd=(!mod&&!e.altKey&&(c==='g'||c==='/'||c==='?'||(c==='p'&&!e.repeat)))||(mod&&!e.altKey&&!e.shiftKey&&c==='k');
+      if(c==='s'&&!mod&&!e.altKey&&D.bar&&D.bar.here()&&(win(tabById(frontId))||{})._hk){ e.preventDefault(); if(!e.repeat)D.bar.toggle(); return; }
+      var fwd=(!mod&&!e.altKey&&(c==='g'||c==='/'||c==='?'||((c==='p'||c==='y')&&!e.repeat)))||(mod&&!e.altKey&&!e.shiftKey&&c==='k');
       if(!fwd)return;
       e.preventDefault();
       relay([{type:'keydown', key:e.key, code:e.code, shiftKey:e.shiftKey, ctrlKey:e.ctrlKey, metaKey:e.metaKey, altKey:e.altKey}]);
@@ -2569,20 +2657,15 @@
     if(b)b.addEventListener('click', flip);
     window._navfold={toggle:flip, label:function(){ fold(document.documentElement.classList.contains('navfold')); }};
   }
-  /* 빠른 액션(판단 26) — 「새 이슈」는 앞 칸에 새 이슈 판이 있으면 그 판, 없으면 이슈 목록 칸을 메뉴 누름으로 불러 실린 뒤 판을
-     연다. 「인박스에 던지기」는 링크 누름, 「맨위로」는 앞 칸, 「화면 보내기」(#20110)는 앞 칸을 찍고 창이 그 칸 안에 선다 */
+  /* 빠른 액션(판단 26) — 「새 이슈」는 셸 열의 새 이슈 창을 여닫는다(이슈 #20485 판 2 — 칸은 그대로). 「인박스에 던지기」는 링크 누름, 「맨위로」는 앞 칸, 「화면 보내기」(#20110)는 앞 칸을 찍고 창이 그 칸 안에 선다 */
   function fabAct(a){
     var tog=document.getElementById('fabtog');
     if(tog)tog.checked=false;
     var t=tabById(frontId), w=win(t);
+    /* 새 이슈 창(이슈 #20485 판 2) — 셸 열에 창을 여닫는다. 칸은 그대로다 */
+    if(a.hasAttribute('data-wd-new')){ var sw=window.wdSecWin; if(sw&&sw.toggleNew){ sw.toggleNew({origin:a, how:'click'}); return; } }
     if(!t)return;                                 /* 빈 칸 동안은 지금 칸에 기대는 빠른 액션을 하지 않는다(설계 3.3) */
     if(a.hasAttribute('data-ss-open')){ shoot(t, w); return; }
-    if(a.hasAttribute('data-wd-new')){
-      try{ if(w&&w.WdNewIssue&&w.WdNewIssue.open){ focusSlot(t); w.WdNewIssue.open(); return; } }catch(e){}
-      var id=D.open(/*app*/'/issues', 'menu'), n=tabById(id);
-      if(n)whenLanded(n, function(nw){ if(nw&&nw.WdNewIssue&&nw.WdNewIssue.open){ focusSlot(n); nw.WdNewIssue.open(); } });
-      return;
-    }
     if(a.classList.contains('fabtop')){ try{ if(w)w.scrollTo(0,0); }catch(e){} focusSlot(t); return; }
     if(routable(a))D.open(a.href, 'link');
   }

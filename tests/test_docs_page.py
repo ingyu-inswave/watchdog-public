@@ -12,7 +12,7 @@ import urllib.request
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from helpers import LiveConsole, in_work_checkout  # noqa: E402
+from helpers import LiveConsole  # noqa: E402
 
 import docs_page  # noqa: E402
 import plugin_registry  # noqa: E402
@@ -167,9 +167,85 @@ def test_console_docs_missing_dir_is_empty_not_crash(hub):
 
 
 def test_console_html_is_served_as_file(console_docs):
-    """html 은 브랜드 문서와 같은 꼴 — 콘솔이 복귀 줄과 문서 CSP 를 얹어 낸다."""
+    """html 은 브랜드 문서와 같은 꼴 — 콘솔이 복귀 줄과 문서 CSP 를 얹어 낸다. 공통 CSS 도 목록표도 없는 폴더라 파일
+    그대로다(입히는 쪽은 `test_guide_gets_the_common_shell_when_served`)."""
     assert docs_page.fetch("console/guide.html") == (
         "file", docs_page.HTML_TYPE, (console_docs / "guide.html").read_bytes())
+
+
+@pytest.fixture
+def guide_shell(console_docs):
+    """안내서 묶음 — 편 둘(하나는 폴더에 없다)과 공통 CSS, 캡처 하나, 열리면 안 되는 이웃들(이슈 #1622)."""
+    d = console_docs
+    (d / "guide.html").write_text("<html><head><title>안내</title>\n</head>\n<body>\n<main>\n<p>글</p></main></body></html>",
+                                  encoding="utf-8")
+    (d / "two.html").write_text("<html><head></head><body><main>\n둘</main></body></html>", encoding="utf-8")
+    (d / "_guide.css").write_text("main{max-width:880px}\n", encoding="utf-8")
+    (d / "index.toml").write_text('[[group]]\nkey = "guide"\nlabel = "쓰는 법"\ndocs = ["two.html", "guide.html", "gone.html"]\n'
+                                  'band = ["1 처음", "2 <둘>", "3 없음"]\n', encoding="utf-8")
+    img = d / "guide-img" / "guide"
+    img.mkdir(parents=True)
+    (img / "open-1.webp").write_bytes(b"RIFFwebp")
+    (img / "note.txt").write_text("글", encoding="utf-8")
+    (img / ".hid.webp").write_bytes(b"x")
+    (img / "dir.webp").mkdir()
+    os.symlink(img / "open-1.webp", img / "link.webp")
+    os.symlink(img, d / "guide-img" / "linked")
+    return d
+
+
+def test_guide_gets_the_common_shell_when_served(guide_shell):
+    """CSS 는 `</head>` 앞, 시리즈 띠는 `<main>` 뒤 — 순서와 글자는 목록표, 폴더에 없는 편은 띠에서 빠진다.
+    나머지 바이트는 파일 그대로다."""
+    kind, ctype, data = docs_page.fetch("console/guide.html")
+    raw = (guide_shell / "guide.html").read_text(encoding="utf-8")
+    css = "<style>\nmain{max-width:880px}\n</style>\n"
+    band = ('<nav class="series" aria-label="관제소 안내 문서">\n<a href="/docs/console/two.html">1 처음</a>\n<b>2 &lt;둘&gt;</b>\n</nav>\n')
+    out = data.decode("utf-8")
+    assert (kind, ctype) == ("file", docs_page.HTML_TYPE)
+    assert out == raw.replace("</head>", css + "</head>").replace("<main>\n", "<main>\n" + band)
+
+
+def test_guide_still_opens_without_table_or_css(guide_shell):
+    raw = (guide_shell / "guide.html").read_bytes()
+    (guide_shell / "_guide.css").unlink()
+    for broken in ("깨진 = [".encode("utf-8"), "깨진 = 1".encode("cp949"),
+                   '[[group]]\nkey = "guide"\nlabel = "x"\ndocs = ["guide.html"]\n'.encode("utf-8")):    # 셋째는 band 가 없다
+        (guide_shell / "index.toml").write_bytes(broken)
+        assert docs_page.fetch("console/guide.html")[2] == raw, broken
+
+
+def test_guide_img_root_link_and_fifo_do_not_open(guide_shell, tmp_path):
+    """캡처 뿌리가 심링크거나 이름만 `.webp` 인 파이프·폴더면 열지 않고, 연 손잡이를 남기지 않는다."""
+    os.mkfifo(guide_shell / "guide-img" / "guide" / "pipe.webp")
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(5):
+        assert docs_page.fetch("console/guide-img/guide/pipe.webp") is None
+        assert docs_page.fetch("console/guide-img/guide/dir.webp") is None
+    assert len(os.listdir("/proc/self/fd")) == before
+    (guide_shell / "guide-img").rename(tmp_path / "away")
+    os.symlink(tmp_path / "away", guide_shell / "guide-img")
+    assert docs_page.fetch("console/guide-img/guide/open-1.webp") is None
+
+
+def test_guide_capture_is_served(guide_shell):
+    assert docs_page.fetch("console/guide-img/guide/open-1.webp") == ("file", "image/webp", b"RIFFwebp")
+    with LiveConsole() as c:
+        h = _headers(c.base, "/docs/console/guide-img/guide/open-1.webp")
+        assert h.get("Content-Type") == "image/webp" and h.get("X-Content-Type-Options") == "nosniff"
+        assert c.get("/docs/console/guide-img/guide/..%2f..%2f_guide.css")[0] == 404
+
+
+@pytest.mark.parametrize("rel", [
+    "console/guide-img", "console/guide-img/guide", "console/guide-img/open-1.webp",
+    "console/guide-img/guide/nosuch.webp", "console/guide-img/guide/note.txt", "console/guide-img/guide/.hid.webp",
+    "console/guide-img/guide/dir.webp", "console/guide-img/guide/link.webp", "console/guide-img/linked/open-1.webp",
+    "console/guide-img/../guide.html", "console/guide-img/guide/../../_guide.css", "console/guide-img/guide/open-1.webp/",
+    "console/guide-img/guide/open-1.webp\x00", "console/guide-img/guide/open-1.webp\n", "console/guide-img/guide/sub/open-1.webp",
+    "console/_guide.css",
+])
+def test_guide_img_opens_only_plain_webp_in_place(rel, guide_shell):
+    assert docs_page.fetch(rel) is None
 
 
 def test_console_md_is_rendered_in_console_shell(console_docs):
@@ -244,24 +320,6 @@ def test_console_md_heading_past_8kb_stays_in_body(console_docs):
     assert {r["name"]: r["title"] for r in docs_page.console_docs()}["deep.md"] == "deep.md"
     kind, html = docs_page.fetch("console/deep.md")
     assert kind == "page" and '<h3 id="부록">부록</h3>' in html
-
-
-def test_coordinator_guide_keeps_the_console_contract():
-    """저장소의 안내 HTML 이 관제소와 맺은 계약 — 속성 없는 `<body>` 라야 복귀 줄이 붙고
-    (`adapt_html` 은 정확히 그 꼴을 찾는다, 못 찾으면 조용히 안 붙인다), 문서 CSP 가 외부
-    리소스를 막으니 외부 스크립트·스타일·글꼴·이미지를 싣지 않는다."""
-    path = os.path.join(os.path.dirname(os.path.abspath(docs_page.__file__)),
-                        "docs", "coordinator-guide.html")
-    if not os.path.exists(path) and not in_work_checkout():
-        pytest.skip("안내 HTML 이 없는 트리(발행본은 이 파일을 뺀다) — 작업 체크아웃에서 없으면 빨강")
-    with open(path, "rb") as f:
-        data = f.read()
-    assert docs_page._bar() in docs_page.adapt_html(data, docs_page.HTML_TYPE)
-    text = data.decode("utf-8")
-    assert text.count("<body") == 1 and "<body>" in text
-    assert not re.search(r"<(script|link|img|iframe|source|video|audio)\b[^>]*"
-                         r"\b(src|href)\s*=\s*[\"']?(https?:)?//", text, re.I)
-    assert "@import" not in text and not re.search(r"url\(\s*[\"']?(https?:)?//", text)
 
 
 @pytest.mark.parametrize("rel", ["console", "console/"])

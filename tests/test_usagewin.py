@@ -514,6 +514,7 @@ def test_이미_풀린_계정은_값을_모른다(book, monkeypatch):
     (100, 84, None, None),           # 이미 찼다
 ])
 def test_한도_어림의_문턱(book, monkeypatch, pct, started_ago_h, eta_h, proj):
+    """표본이 없으면 창 시작부터의 평균(이슈 #20436 문턱 그대로)."""
     log(monkeypatch, [])
     ts = epoch(NOW) - 60
     snap_at = dt.datetime.fromtimestamp(ts, KST).replace(tzinfo=None)
@@ -632,3 +633,112 @@ def test_분이_지난_캐시_칸은_새로_넣을_때_지운다(book, u, monkey
     monkeypatch.setattr(usagewin, "_minute", lambda: 2)
     book.win("2026-12-09T00", "2026-12-15T18")
     assert len(usagewin._CACHE) == 1
+
+
+def _counting(monkeypatch, module, name):
+    """`module.name` 이 몇 번 불렸는지 센다."""
+    calls, real = [], getattr(module, name)
+    monkeypatch.setattr(module, name, lambda *a, **kw: calls.append(a) or real(*a, **kw))
+    return calls
+
+
+def test_같은_분의_기간들은_이슈_세션_표와_기록_목록을_한_번만_읽는다(book, u, conn, monkeypatch):
+    """기간마다 다시 읽어 분이 바뀐 뒤 첫 열기가 1초 걸렸다(#20543)."""
+    minute = [1]
+    monkeypatch.setattr(usagewin, "_minute", lambda: minute[0])
+    make_issue(conn, "b0000001")
+    make_issue(conn, "b0000002")                                       # 센 것이 없어 기록 목록을 찾는다
+    use(u, "b0000001", hour="2026-12-14T09")
+    tables = [_counting(monkeypatch, usagecalc, n) for n in ("_session_rows", "_batch_bgs")]
+    files = _counting(monkeypatch, usagecalc.glob, "glob")
+    wins = [book.win(f"2026-12-{d:02d}T00", "2026-12-15T18") for d in (1, 5, 9)]
+    assert all(len(w.missing) == 1 and len(w.uses) == 2 for w in wins)
+    assert [len(c) for c in tables] == [1, 1] and len(files) == 1
+    minute[0] += 1
+    book.win("2026-12-01T00", "2026-12-15T18")
+    assert [len(c) for c in tables] == [2, 2] and len(files) == 2
+    assert len(usagewin._SHARED) == 1                                  # 지난 분의 것은 버린다
+
+
+def test_칸은_분이_바뀌어도_쥐고_사용량_DB_가_바뀌면_다시_읽는다(book, u, monkeypatch):
+    """모으기 도중에는 `scanned_at` 이 그대로인 채 칸이 는다 — 파일 지문이라 그때도 묵은 칸을 안 낸다."""
+    minute = [1]
+    monkeypatch.setattr(usagewin, "_minute", lambda: minute[0])
+    use(u, "b0000001", hour="2026-12-14T09")
+    reads = _counting(monkeypatch, usagecalc, "cells")
+    span = ("2026-12-09T00", "2026-12-15T18")
+    assert book.win(*span).usd == pytest.approx(20.0)
+    minute[0] += 1
+    assert book.win(*span).usd == pytest.approx(20.0) and len(reads) == 1
+    use(u, "b0000002", hour="2026-12-14T10")
+    minute[0] += 1
+    assert book.win(*span).usd == pytest.approx(40.0) and len(reads) == 2
+    assert len(usagewin._CELLS) == 1
+
+
+def test_나눠_쓴_기간의_셈이_따로_센_것과_같다(book, u, conn):
+    a = make_issue(conn, "b0000001")
+    sess(conn, issue(conn, "둘"), "b0000001", origin="commit")          # 주 이슈를 물어 정하는 세션
+    sess(conn, a, "b0000002", origin="repair")
+    batch(conn, "b0000003")
+    make_issue(conn, "b0000004")                                       # 못 센 회차
+    for k, hour in enumerate(("2026-12-02T09", "2026-12-10T09", "2026-12-14T09"), 1):
+        use(u, f"b000000{k}", hour=hour)
+    for span in (("2026-12-09T00", "2026-12-15T18"), ("2026-12-02T00", "2026-12-08T18"), ("2026-12-01T05", "2026-12-15T18")):
+        got, alone = book.win(*span), usagewin.Win(u, conn, *span)
+        assert (got.cells, got.own, got.missing, got.uses) == (alone.cells, alone.own, alone.missing, alone.uses)
+
+
+# ── 계정 소진 예상: 지금 속도(pace)와 토큰 속도 ───────────────────
+
+from test_pace import sample, write_log  # noqa: E402
+
+
+def _pace_case(monkeypatch, reset_h, logs):
+    log(monkeypatch, [])
+    ts = epoch(NOW) - 60
+    snap_at = dt.datetime.fromtimestamp(ts, KST).replace(tzinfo=None)
+    publish([acct("a", 40, (snap_at + dt.timedelta(hours=reset_h)).replace(tzinfo=KST).isoformat(), active=True)], ts=ts)
+    write_log([sample("a", ts + d, p) for d, p in logs])
+    return snap_at
+
+
+def test_표본이_있으면_지금_속도로_가득_찰_때를_어림한다(book, monkeypatch):
+    snap_at = _pace_case(monkeypatch, 40, [(-6 * 3600, 28), (-3 * 3600, 34), (0, 40)])          # 시간당 2%p
+    row = book.accounts()["rows"][0]
+    assert abs((row["eta"] - (snap_at + dt.timedelta(hours=30))).total_seconds()) < 120 and row["proj"] is None
+
+
+def test_풀리기_앞에_못_차면_풀릴_때의_퍼센트(book, monkeypatch):
+    _pace_case(monkeypatch, 10, [(-6 * 3600, 28), (-3 * 3600, 34), (0, 40)])
+    row = book.accounts()["rows"][0]
+    assert row["eta"] is None and row["proj"] == pytest.approx(60, abs=0.5)
+
+
+def test_그대로인_계정은_지금_퍼센트로_풀린다(book, monkeypatch):
+    _pace_case(monkeypatch, 10, [(-4 * 3600, 40), (0, 40)])
+    row = book.accounts()["rows"][0]
+    assert row["eta"] is None and row["proj"] == 40
+
+
+def test_표본이_짧으면_예전_평균으로_어림한다(book, monkeypatch):
+    log(monkeypatch, [])
+    ts = epoch(NOW) - 60
+    snap_at = dt.datetime.fromtimestamp(ts, KST).replace(tzinfo=None)
+    start = snap_at - dt.timedelta(hours=84)
+    publish([acct("a", 60, (start + dt.timedelta(days=7)).replace(tzinfo=KST).isoformat(), active=True)], ts=ts)
+    write_log([sample("a", ts - 1800, 59), sample("a", ts, 60)])                                   # 30분 — 못 잰다
+    row = book.accounts()["rows"][0]
+    assert abs((row["eta"] - (snap_at + dt.timedelta(hours=56))).total_seconds()) < 120
+
+
+def test_토큰_속도는_마지막으로_센_칸까지_세_칸(book, u):
+    u.execute("UPDATE meta SET v = '2026-12-15T16:50:00' WHERE k = 'scanned_at'")
+    use(u, "b0000001", hour="2026-12-15T14", out=3 * M)
+    use(u, "b0000002", hour="2026-12-15T13", out=9 * M)                                            # 창 밖
+    got = book.token_speed()
+    # 14:00~16:50 은 2시간 50분이다 — 마지막 칸(16시)은 50분까지만 셌다(판 1 리뷰 Minor ③)
+    assert got.tok == pytest.approx(3_000_000 / (170 / 60)) and got.usd == pytest.approx(60 / (170 / 60))
+    assert (got.first, got.until) == (dt.datetime(2026, 12, 15, 14), dt.datetime(2026, 12, 15, 16, 50))
+    u.execute("DELETE FROM meta WHERE k = 'scanned_at'")
+    assert book.token_speed() is None

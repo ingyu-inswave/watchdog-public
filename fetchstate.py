@@ -3,7 +3,7 @@
 받기는 머지 큐와 **같은 명령**(`git fetch -q origin`, `--prune` 없음 — 결정 64)이고 같은 저장소별 캐시
 (`merge-push-pending-<키>`, 60초 SWR)를 함께 쓴다. 받기 한 번은 늘 `merge_queue.push_pending` 의 fetch
 한 줄을 지나 여기 `fetch` 로 온다 — 그래서 `push_pending_cached`(/merge 화면)·`push_pending_peek`(열 때 받기 `kick` —
-이슈 목록·`/code`·`/o`·원격 변경 화면 — 와 머지 큐 조각)·`handle_push`(push 단추, 캐시 없음)·`fetch_now`(「지금 받기」)가 모두 **한 수열**로 센다.
+이슈 목록·`/code`·`/o`·원격 변경 화면 — 와 머지 큐 조각)·`handle_push`(push 단추, 캐시 없음)·`fetch_now`(「가져오기」)가 모두 **한 수열**로 센다.
 
 기록은 메모리에만 둔다(저장소마다 번호·성공 시각·시도 시각·실패 한 줄·마지막 받기 하나의 결과). 이력은
 남기지 않는다 — 콘솔이 다시 켜지면 번호가 0 부터라 옛 `fetched=` 문장은 서지 않는다(결정 17).
@@ -41,7 +41,7 @@ class Result:
     no: int = 0
     changed: list = field(default_factory=list)
     new: list = field(default_factory=list)
-    how: str = ""           # "open"(열 때 받기·머지 큐) · "now"(「지금 받기」)
+    how: str = ""           # "open"(열 때 받기·머지 큐) · "now"(「가져오기」)
     at: str = ""            # 받기가 끝난 시각
     ok: bool = False
 
@@ -248,7 +248,7 @@ def kick(repo_key):
 
 
 def fetch_now(repo_keys):
-    """「지금 받기」 — 저장소마다 같은 캐시 키를 동기로 다시 채운다(끝날 때까지 기다린다). {키: 받기 번호}."""
+    """「가져오기」 — 저장소마다 같은 캐시 키를 동기로 다시 채운다(끝날 때까지 기다린다). {키: 받기 번호}."""
     import merge_queue
     out = {}
     for k in repo_keys:
@@ -344,7 +344,7 @@ def sentence_html(repo_key, fetched_no, *, ahead_count=0):
     m = sum(1 for x in r.new if x in mates)
     if r.how != "now" and not (n or m):
         return ""
-    how = "지금 받기" if r.how == "now" else "열 때 받기"
+    how = "가져오기" if r.how == "now" else "열 때 받기"
     head = f"<b>받았다 — {ui.esc(remotebranch.when(r.at, now=_now()))}({how})</b>. "
     moved = list(r.changed) + list(r.new)
     if moved:

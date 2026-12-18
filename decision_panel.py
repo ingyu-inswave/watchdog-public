@@ -600,7 +600,7 @@ def _card_article(token, iid, row, m, *, cur, wait_tag=False, same_goal=False):
             + ui.hidden("token", token) + ui.hidden("on", on)
             + f'<button type="submit">{ui.icon(ic)}{word}</button></form>'
             # 보기·글·그림을 비운다(이슈 #20056 판단 12) — 여럿일 때만 스크립트가 보인다
-            + f'<button type="button" data-dc-wipe hidden>{ui.icon("restart_alt")}{CARD_WIPE}</button>'
+            + f'<button type="button" data-dc-wipe hidden>{ui.icon("clear_all")}{CARD_WIPE}</button>'
             # 이어 발사 스위치(판단 18) — 결정 화면·정보 면과 같은 폼(`_wait_toggle`)이고, 누르면 대화 화면 스크립트가 화면을 떠나지
             # 않고 fetch 로 보낸다(302 는 따라가지 않으니 `back` 은 JS 가 없을 때의 자리 — 이슈 상세)
             + decisions._wait_toggle(token, int(iid), wait_tag, "detail")

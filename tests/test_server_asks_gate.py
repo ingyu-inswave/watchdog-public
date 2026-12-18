@@ -374,18 +374,25 @@ def test_login_code_is_ask_only_for_an_ask_token(run):
 # ── 정리자와 사람 지우기 ───────────────────────────────────────────────
 
 def test_steward_never_picks_an_ask(conn):
-    mine = tracker.create(conn, "내가 만든 요청", size="S", src=(*tracker.ASK_SRC, ""))
-    other = tracker.create(conn, "받은 요청", size="S", src=(*tracker.ASK_SRC, ""))
+    """요청은 사본 표 `team_ask` 의 행으로 알아본다(M-4) — 출처 글만 「팀원 요청」인 이슈는 요청이 아니라 정리자가 집을 수 있다."""
+    import teamschema
+    conn.executescript(teamschema.ASK_SQL)                      # 합류 안 한 시험 DB 에 사본 표만 깐다
+    mine = tracker.create(conn, "내가 만든 요청", size="S")
+    other = tracker.create(conn, "받은 요청", size="S")
+    src_only = tracker.create(conn, "출처 글만 흉내", size="S", src=(*tracker.ASK_SRC, ""))
     plain = tracker.create(conn, "그냥 일", size="S")
     conn.execute("UPDATE issue SET created_login='me-login' WHERE id=?", (mine,))
     conn.execute("UPDATE issue SET created_login='someone' WHERE id=?", (other,))
+    for iid, frm, to in ((mine, "me-login", "bob"), (other, "someone", "me-login")):
+        conn.execute("INSERT INTO team_ask(issue_id, from_login, to_login, state) VALUES (?, ?, ?, 'waiting')", (iid, frm, to))
     conn.commit()
     clause = tracker.by_hand_clause(conn, "issue_task.id")
     held = {r[0] for r in conn.execute(f"SELECT id FROM issue_task WHERE {clause}")}
-    assert held == {mine, other} and plain not in held
+    assert held == {mine, other} and plain not in held and src_only not in held
+    assert tracker.is_ask(conn, mine) and tracker.is_ask(conn, other) and not tracker.is_ask(conn, src_only)
     import steward
     assert not steward.is_candidate(conn, mine, for_action=False) and not steward.is_candidate(conn, other, for_action=False)
-    assert steward.is_candidate(conn, plain, for_action=False)
+    assert steward.is_candidate(conn, plain, for_action=False) and steward.is_candidate(conn, src_only, for_action=False)
     assert tracker.ASK_SRC == ("web", "팀원 요청")
 
 
@@ -414,3 +421,32 @@ def test_delete_removes_the_persons_drafts_and_files(run):
     people_srv.delete(run.conn, uid, me=keep)
     owners = lambda t: [r[0] for r in run.conn.execute(f"SELECT owner_id FROM {t}")]      # noqa: E731
     assert owners("ask_draft") == [keep] and owners("ask_file") == [keep]
+
+
+# ── 일반 만들기는 요청 출처를 빌리지 못한다(M-4 서버 쪽) ──────────────────
+
+def _changes(run):
+    return run.api.get("/changes?after=0")[2]
+
+
+def test_general_create_cannot_borrow_the_ask_src(run):
+    before = _changes(run)
+    # 팀 프로젝트가 걸려 있어 `not_team` 로는 거절되지 않는다 — 거절하는 것은 출처 막이 하나뿐이다
+    body = {"op_id": op(), "fields": {"title": "x", "size": "S"}, "projects": ["team"],
+            "src": {"kind": "web", "detail": "팀원 요청"}}
+    code, _, out = run.api.post("/issues", body, who="alice")
+    assert (code, out["error"], out["message"]) == (422, "ask_src", "팀원 요청은 보내기로만 만든다")
+    assert _changes(run) == before
+
+
+def test_other_web_detail_is_still_accepted(run):
+    body = {"op_id": op(), "fields": {"title": "x", "size": "S"}, "projects": ["team"], "src": {"kind": "web", "detail": "화면"}}
+    assert run.api.post("/issues", body, who="alice")[0] == 201
+
+
+def test_send_still_makes_an_ask(run):
+    code, _, out = run.api.post("/asks/drafts", {"to": "bob", "title": "확인", "repo": "edge",
+                                                 "items": [{"kind": "person", "title": "되나?", "options": ["된다"]}]}, who="alice")
+    assert code == 201, out
+    code, _, sent = run.api.post(f"/asks/drafts/{out['draft']['id']}/send", {"rev": 1, "src": {"kind": "web"}}, who="alice")
+    assert code == 201 and sent["ask"]["issue_id"]

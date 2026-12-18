@@ -382,7 +382,7 @@
   function due(st, late){
     return el('span', {'class': 'dbb-num', 'data-dbb-due': String(st._due), 'data-dbb-late': late ? true : null, text: fmtLeft(txLeft(st))});
   }
-  function bandIcon(st, late){ return st.unknown ? icon('hourglass_top', 'dbb-bi') : late ? icon('priority_high', 'dbb-bi') : icon('edit_note', 'dbb-bi'); }
+  function bandIcon(st, late){ return st.unknown ? icon('hourglass_top', 'dbb-bi') : late ? icon('priority_high', 'dbb-bi') : icon('difference', 'dbb-bi'); }
   /* 데스크톱 한 줄 — 연결 이름 — 무엇 · 「변경 보기」 · 남은 시간 · 롤백 · 커밋 */
   function bandRow(c, st, i){
     var ms = txLeft(st), late = ms !== null && ms <= TX_LATE, n = st.changes_total || 0, open = !!TXS.open[c.id];
@@ -650,7 +650,7 @@
     if (state === 'busy') return el('span', {'class': 'dbb-st warn'}, icon('hourglass_top'), '확인 중');
     if (state === 'bad') return el('span', {'class': 'dbb-st bad'}, icon('report_problem'), '실패');
     if (state === 'nodriver') return el('span', {'class': 'dbb-st warn'}, icon('warning_amber'), '드라이버 없음');
-    if (state === 'txpend') return el('span', {'class': 'dbb-st warn'}, icon('edit_note'), '반영 대기');
+    if (state === 'txpend') return el('span', {'class': 'dbb-st warn'}, icon('difference'), '반영 대기');
     if (state === 'txunk') return el('span', {'class': 'dbb-st warn'}, icon('hourglass_top'), '확인 중');
     return null;
   }
@@ -664,8 +664,8 @@
         el('span', {'class': 'dbb-nm', text: c.name}),
         el('span', {'class': 'dbb-l2'}, st, st ? ' · ' : '', el('span', {text: LABEL[c.engine] + ' · ' + where(c)}))),
       el('button', {type: 'button', 'class': 'dbb-b quiet icon dbb-menu-b', 'data-dbb-menu': c.id, tabindex: '-1',
-                    title: '연결 메뉴 — 연결 확인·고치기·지우기 (Shift+F10)', 'aria-label': c.name + ' 연결 메뉴', 'aria-haspopup': 'menu'},
-         icon('more_vert')),
+                    title: '더 보기 — 연결 확인·고치기·지우기 (Shift+F10)', 'aria-label': '더 보기 — ' + c.name + ' 연결 메뉴', 'aria-haspopup': 'menu'},
+         icon('more_horiz')),
       icon('chevron_right', 'dbb-go'));
     li._dbb = {k: 'c', cid: c.id};
     return li;
@@ -674,13 +674,13 @@
     return el('li', {'class': 'dbb-tinfo l' + level + (cls ? ' ' + cls : ''), role: 'none'}, kids);
   }
   function retryBtn(cid, schema){
-    var b = el('button', {type: 'button', 'class': 'dbb-b', 'data-dbb-act': 'retry'}, icon('refresh'), '다시 읽기');
+    var b = el('button', {type: 'button', 'class': 'dbb-b', 'data-dbb-act': 'retry', 'data-keep-label': 'next'}, icon('refresh'), '다시 읽기');
     b._dbb = {cid: cid, schema: schema};
     return b;
   }
   function toQueryBtn(cid, strong){
-    return el('button', {type: 'button', 'class': 'dbb-b' + (strong ? ' strong' : ''), 'data-dbb-act': 'toquery', 'data-id': cid},
-              icon('terminal'), '쿼리로');
+    return el('button', {type: 'button', 'class': 'dbb-b' + (strong ? ' strong' : ''), 'data-dbb-act': 'toquery',
+                           'data-id': cid, 'data-keep-label': 'next'}, icon('terminal'), '쿼리로');
   }
   /* 펴 둔 연결의 자식 줄 — 보인 표 줄 수를 돌려준다 */
   function kids(rows, c, n, q, all){
@@ -733,7 +733,7 @@
     } else if (S.loadErr) {
       out.push(el('li', {'class': 'dbb-err', role: 'presentation'},
         el('p', {text: S.loadErr}),
-        el('button', {type: 'button', 'class': 'dbb-b', 'data-dbb-act': 'reload'}, icon('refresh'), '다시 읽기')));
+        el('button', {type: 'button', 'class': 'dbb-b', 'data-dbb-act': 'reload', 'data-keep-label': 'next'}, icon('refresh'), '다시 읽기')));
     } else {
       groups().forEach(function(g){
         var rows = [];
@@ -750,7 +750,8 @@
         if (!g.list.length) {
           out.push(el('li', {'class': 'dbb-empty', role: 'presentation'},
             el('p', {text: g.kind === 'shared' ? '공용 연결이 없다' : g.name + ' 저장소에 딸린 연결이 없다'}),
-            el('button', {type: 'button', 'class': 'dbb-b strong', 'data-dbb-act': 'add', 'data-repo': g.key},
+            el('button', {type: 'button', 'class': 'dbb-b strong', 'data-dbb-act': 'add',
+                                'data-repo': g.key, 'data-keep-label': 'next'},
                icon('add'), '연결 추가')));
           return;
         }
@@ -993,7 +994,7 @@
                             'aria-label': t.table + ' 다시 읽기', title: '다시 읽기'}, icon('refresh'));
     if (phone()) {
       return [el('div', {'class': 'dbb-pbar'},
-          el('button', {type: 'button', 'class': 'dbb-b quiet icon', 'data-dbb-act': 'back', 'aria-label': '뒤로', title: '뒤로'}, icon('arrow_back')),
+          el('button', {type: 'button', 'class': 'dbb-b quiet icon', 'data-dbb-act': 'back', 'aria-label': '뒤로', title: '뒤로', 'data-tip': '뒤로'}, icon('chevron_left')),
           el('div', {'class': 'dbb-t'}, el('b', {text: t.table}), el('span', {text: (c ? c.name : '') + (t.schema ? ' · ' + t.schema : '') + shown})),
           ref),
         el('div', {'class': 'dbb-seg'}, segView(t)), nopkBox(t)];
@@ -1054,7 +1055,7 @@
     return out;
   }
   function refBtn(t){
-    return el('button', {type: 'button', 'class': 'dbb-b', 'data-dbb-act': 'tref', 'data-key': t.key}, icon('refresh'), '다시 읽기');
+    return el('button', {type: 'button', 'class': 'dbb-b', 'data-dbb-act': 'tref', 'data-key': t.key, 'data-keep-label': 'next'}, icon('refresh'), '다시 읽기');
   }
   function tabStat(t){
     if (t.view === 'cols') return el('span', {'class': 'dbb-hint', text: '열 정보는 읽기만 한다'});
@@ -1498,7 +1499,7 @@
     else if (S.loadErr) st.push(el('div', {'class': 'dbb-msg bad', role: 'alert'}, icon('report_problem'), el('span', {text: S.loadErr})));
     else if (!S.conns.length) {
       st.push(blank([el('p', {text: '쿼리를 돌릴 연결이 없다.'}),
-        el('button', {type: 'button', 'class': 'dbb-b strong', 'data-dbb-act': 'add'}, icon('add'), '연결 추가')]));
+        el('button', {type: 'button', 'class': 'dbb-b strong', 'data-dbb-act': 'add', 'data-keep-label': 'next'}, icon('add'), '연결 추가')]));
     } else if (!c) st.push(el('p', {'class': 'dbb-hint', text: '왼쪽 목록에서 연결을 고른다.'}));
     else st.push(resultBlock(c));
     fill(Q.state, st);
@@ -1586,7 +1587,7 @@
         out.push(el('div', {'class': 'dbb-gwrap'}, grid(r.columns, rows, '쿼리 결과', Q)));
       } else if (r.kind !== 'read' && heldSt(r.tx) && typeof r.count === 'number' && r.count >= 0) {
         /* 쓰기가 잡혔다(반영 대기) — 바뀐 행 수와 커밋 안내(띠는 데스크톱 위, 폰 아래) */
-        out.push(el('div', {'class': 'dbb-dml', role: 'status'}, icon('edit_note'),
+        out.push(el('div', {'class': 'dbb-dml', role: 'status'}, icon('difference'),
           el('span', {}, el('b', {text: r.count + '행 바뀜 — 아직 반영 전이다.'}), el('br'),
              el('span', {'class': 'dbb-meta', text: (phone() ? '아래' : '위') + ' 띠의 「커밋」을 눌러야 다른 연결에서 보인다. ' + res.ms + 'ms'}))));
         out.push(warnList(r.warnings || []));
@@ -1719,11 +1720,11 @@
     }
     var n = T[c.id], sn = n && n.pick ? n.sch[n.pick] : null, count = sn && sn.st === 'ok' ? ' ' + sn.tables.length : '';
     var bar = el('div', {'class': 'dbb-pbar'},
-      el('button', {type: 'button', 'class': 'dbb-b quiet icon', 'data-dbb-act': 'back', 'aria-label': '뒤로', title: '뒤로'}, icon('arrow_back')),
+      el('button', {type: 'button', 'class': 'dbb-b quiet icon', 'data-dbb-act': 'back', 'aria-label': '뒤로', title: '뒤로', 'data-tip': '뒤로'}, icon('chevron_left')),
       el('div', {'class': 'dbb-t'}, el('b', {text: c.name}), el('span', {text: LABEL[c.engine] + ' · ' + where(c)})),
-      el('button', {type: 'button', 'class': 'dbb-b quiet icon', 'data-dbb-act': 'reload', 'aria-label': '다시 읽기', title: '다시 읽기'}, icon('refresh')),
+      el('button', {type: 'button', 'class': 'dbb-b quiet icon', 'data-dbb-act': 'reload', 'aria-label': '다시 읽기', title: '다시 읽기', 'data-tip': '다시 읽기'}, icon('refresh')),
       el('button', {type: 'button', 'class': 'dbb-b quiet icon', 'data-dbb-act': 'sheet', 'data-id': c.id,
-                    'aria-label': '연결 메뉴', title: '연결 메뉴'}, icon('more_vert')));
+                    'aria-label': '더 보기 — 연결 메뉴', title: '더 보기 — 연결 메뉴', 'data-tip': '더 보기 — 연결 메뉴'}, icon('more_horiz')));
     var seg = el('div', {'class': 'dbb-seg'}, el('span', {role: 'group', 'aria-label': '연결 화면 보기'},
       el('button', {type: 'button', 'data-dbb-seg': 'tables', 'aria-pressed': bool(S.seg === 'tables'), text: '표' + count}),
       el('button', {type: 'button', 'data-dbb-seg': 'query', 'aria-pressed': bool(S.seg === 'query'), text: '쿼리'})));
@@ -2105,6 +2106,7 @@
       el('dl', {},
         row(kb('f'), '연결·표 거르기 칸으로'),
         row(kb('n'), '연결 추가'),
+        row(kb('?'), '관제소 전체 단축키 — 지금 화면에서 되는 키'),
         row(kb('q'), '쿼리 탭(편집기에 초점)'),
         row([kb('['), ' ', kb(']')], '앞 탭 · 뒤 탭'),
         row(kb('x'), '지금 탭 닫기(쿼리 탭은 안 닫힌다)'),
@@ -2118,7 +2120,7 @@
     showModal(d);
   }
 
-  /* ── 연결 메뉴(데스크톱 행 ⋮) ─────────────────────────────────────── */
+  /* ── 연결 메뉴(데스크톱 행 ⋯) ─────────────────────────────────────── */
   var menu = null;
   function closeMenu(back){
     if (!menu) return;

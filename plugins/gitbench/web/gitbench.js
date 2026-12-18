@@ -811,7 +811,7 @@
   }
   function treeBody(phone) {
     if (S.refsErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '브랜치를 읽지 못했다'), h('div', null, S.refsErr),
-      h('button', { class: 'btn', 'data-act': 'rerefs', 'data-fk': 'rerefs' }, icon('refresh'), '다시 읽기'));
+      h('button', { class: 'btn', 'data-act': 'rerefs', 'data-fk': 'rerefs', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (!S.refs) return h('div', { class: 'busy' }, icon('hourglass_top'), '브랜치 불러오는 중');
     const rows = visibleRows();
     const ids = rows.map(r => r.id);
@@ -843,14 +843,14 @@
   }
   function logEmpty(phone) {
     if (S.logErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '커밋을 읽지 못했다'), h('div', null, S.logErr),
-      h('button', { class: 'btn', 'data-act': 'relog', 'data-fk': 'relog' }, icon('refresh'), '다시 읽기'));
+      h('button', { class: 'btn', 'data-act': 'relog', 'data-fk': 'relog', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (S.logBusy && !S.log.length) return h('div', { class: 'busy' }, icon('hourglass_top'), shortOf(S.logRef) + ' 커밋 불러오는 중');
     if (S.log.length) return null;
     if (S.cmp && canCompare()) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, shortOf(S.logRef) + ' 에만 있는 커밋이 없다'),
       h('div', null, '모두 ' + curName() + ' 에 들어 있다.'),
-      h('button', { class: 'btn', 'data-act': 'cmp', 'data-v': '0', 'data-fk': 'cmpall' }, '모든 커밋 보기'));
+      h('button', { class: 'btn', 'data-act': 'cmp', 'data-v': '0', 'data-fk': 'cmpall', 'data-keep-label': 'next' }, icon('filter_list_off'), '모든 커밋 보기'));
     if (S.msgQ.trim() || S.auQ.trim()) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '맞는 커밋이 없다'),
-      h('button', { class: 'btn', 'data-act': 'clrlog', 'data-fk': 'clrlog' }, '거르기 비우기'));
+      h('button', { class: 'btn', 'data-act': 'clrlog', 'data-fk': 'clrlog', 'data-keep-label': 'next' }, icon('filter_list_off'), '거르기 지우기'));   // 어긋남 38
     return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '커밋이 아직 없다'));
   }
   function logFoot() {
@@ -858,7 +858,7 @@
     let t = '커밋 ' + S.log.length + '개' + (S.logDone ? '' : ' · 더 있음');
     if (S.cmp && canCompare()) t += ' · ' + curName() + ' 에 없는 것만';
     if (S.logMoreErr) return h('div', { class: 'lfoot num' }, h('span', { class: 'danger' }, '다음 커밋을 읽지 못했다: ' + S.logMoreErr),
-      h('button', { class: 'linkbtn', 'data-act': 'relogmore', 'data-fk': 'relogmore' }, '다시 읽기'));
+      h('button', { class: 'linkbtn', 'data-act': 'relogmore', 'data-fk': 'relogmore', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     return h('div', { class: 'lfoot num' }, S.logBusy ? [icon('hourglass_top', 's16'), ' 더 불러오는 중'] : t);
   }
   function logTable() {
@@ -908,7 +908,7 @@
   function detBody(phone) {
     if (!S.commit) return h('div', { class: 'empty' }, h('div', null, '커밋을 고르면 메시지와 바뀐 파일이 여기 선다.'));
     if (S.detErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '커밋을 읽지 못했다'), h('div', null, S.detErr),
-      h('button', { class: 'btn', 'data-act': 'redet', 'data-fk': 'redet' }, icon('refresh'), '다시 읽기'));
+      h('button', { class: 'btn', 'data-act': 'redet', 'data-fk': 'redet', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (!S.det) return h('div', { class: 'busy' }, icon('hourglass_top'), '커밋 ' + s8(S.commit) + ' 불러오는 중');
     const [subj, body] = msgParts(S.det.message);
     return [h('div', { class: phone ? 'mdet' : 'det' }, h('h3', null, subj), body ? h('pre', { class: 'body' }, body) : null, metaEl(S.det)),
@@ -938,7 +938,7 @@
   }
   function diffBody() {
     if (S.diffErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '차이를 읽지 못했다'), h('div', null, S.diffErr),
-      h('button', { class: 'btn', 'data-act': 'rediff', 'data-fk': 'rediff' }, icon('refresh'), '다시 읽기'));
+      h('button', { class: 'btn', 'data-act': 'rediff', 'data-fk': 'rediff', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (!S.diff) return h('div', { class: 'busy' }, icon('hourglass_top'), '차이 불러오는 중');
     if (S.diff.binary) return h('div', { class: 'empty' }, h('div', null, '바이너리 파일이라 차이를 글로 보이지 않는다.'));
     const { rows, head } = diffRows(S.diff.diff);
@@ -997,16 +997,17 @@
   }
   function dirtyPill() {
     const r = repoRow();
-    return r && r.dirty > 0 ? h('span', { class: 'pill dirty', title: '바뀐 파일 ' + r.dirty }, icon('edit_note', 's16'),
+    return r && r.dirty > 0 ? h('span', { class: 'pill dirty', title: '바뀐 파일 ' + r.dirty }, icon('difference', 's16'),
       h('span', { class: 'dw' }, '바뀐 파일 '), String(r.dirty)) : null;
   }
   function fetchBtn(phone) {
-    return h('button', { class: 'btn', 'data-act': 'fetch', 'data-fk': 'fetch', disabled: S.fetching || !S.key,
+    // 글자를 남기는 까닭은 「Pull 과 그림이 닮아서」다(판단 60, 표식 clash) — 위험 무리가 아니라 구분선 앞 안전 무리에 선다
+    return h('button', { class: 'btn', 'data-act': 'fetch', 'data-fk': 'fetch', 'data-keep-label': 'clash', disabled: S.fetching || !S.key,
       title: phone ? null : '원격 모두에서 가져오기 (f) — 로컬 브랜치와 작업 트리는 그대로' }, icon('cloud_download'), '가져오기');
   }
   // 쓰기 단추(판단 5) — 글자 + 아이콘, 채움 없음. 누르면 미리보기 상자부터 연다
   function pullBtn(phone) {
-    return h('button', { class: 'btn', 'data-act': 'pull', 'data-fk': 'pull', disabled: !S.key,
+    return h('button', { class: 'btn', 'data-act': 'pull', 'data-fk': 'pull', 'data-keep-label': 'risk', disabled: !S.key,
       title: phone ? null : '현재 브랜치를 upstream 에서 받기 (l) — 미리보기부터' }, icon('download'), 'Pull');
   }
   const NO_PUSH = '보낼 브랜치가 없다(detached) — 트리에서 로컬 브랜치를 고른다';
@@ -1014,7 +1015,7 @@
   const NO_MERGE = '머지할 브랜치를 트리에서 고른다(현재 브랜치 밖)';
   function pushBtn(phone) {
     const b = phone ? curFull() : pushTarget();                        // 폰 첫 쪽은 늘 현재 브랜치, 다른 브랜치는 행 시트(판단 7)
-    return h('button', { class: 'btn', 'data-act': 'push', 'data-id': b, 'data-fk': 'push', disabled: !S.key || !b,
+    return h('button', { class: 'btn', 'data-act': 'push', 'data-id': b, 'data-fk': 'push', 'data-keep-label': 'risk', disabled: !S.key || !b,
       title: phone ? null : b ? 'push — ' + shortOf(b) + ' (p) — 미리보기부터' : NO_PUSH },
       icon('upload'), 'Push');
   }
@@ -1023,9 +1024,9 @@
     const mf = mergeFrom();
     const n = pickedLocals().length;                                   // 고른 로컬 수 — 가려진 것은 확인 상자가 따로 알린다
     return [pullBtn(false), pushBtn(false),
-      h('button', { class: 'btn', 'data-act': 'merge', 'data-id': mf, 'data-fk': 'merge', disabled: !mf,
+      h('button', { class: 'btn', 'data-act': 'merge', 'data-id': mf, 'data-fk': 'merge', 'data-keep-label': 'risk', disabled: !mf,
         title: mf ? shortOf(mf) + ' 를 현재 브랜치에 머지 (m) — 미리보기부터' : NO_MERGE }, icon('merge'), '머지'),
-      h('button', { class: 'btn', 'data-act': 'upd', 'data-fk': 'upd', disabled: !S.key || !n,
+      h('button', { class: 'btn', 'data-act': 'upd', 'data-fk': 'upd', 'data-keep-label': 'risk', disabled: !S.key || !n,
         title: n ? '고른 로컬 ' + n + '개를 각자의 upstream 으로 빨리감기 (u) — 확인부터' : NO_UPD },
         icon('fast_forward'), '선택 업데이트', n ? h('span', { class: 'cnt num' }, n99(n)) : null)];
   }
@@ -1045,8 +1046,13 @@
         h('span', { class: 'kindtag', title: r ? r.path : null }, kindName(r)),
         curPill(), dirtyPill(), statusEl(),
         h('button', { class: 'ibtn', 'data-act': 'refresh', 'data-fk': 'refresh', title: '다시 읽기', 'aria-label': '다시 읽기' }, icon('refresh'))),
-      h('div', { class: 'br' }, fetchBtn(false), writeBtns(),
-        h('button', { class: 'ibtn', 'data-act': 'keys', 'data-fk': 'keys', title: '이 화면 단축키', 'aria-label': '이 화면 단축키' }, icon('keyboard'))));
+      // 오른쪽 끝 둘: 안전한 무리(단축키·가져오기) | 세로 구분선 | 위험 무리(Pull·Push·머지·선택 업데이트, 판단 49·규칙 1-5).
+      // 접지 않고 감싼다 — 좁으면 위험 무리가 통째로 둘째 줄로 내려간다(2.5절)
+      h('div', { class: 'br' },
+        h('div', { class: 'bsafe' },
+          h('button', { class: 'ibtn', 'data-act': 'keys', 'data-fk': 'keys', title: '이 화면 단축키 (?)', 'aria-label': '이 화면 단축키' }, icon('keyboard')),
+          fetchBtn(false)),
+        h('div', { class: 'brisk', role: 'group', 'aria-label': '원격·여럿에 닿는 쓰기' }, writeBtns())));
   }
   function treePane() {
     return h('section', { class: 'pane tree-pane', 'aria-label': '브랜치와 태그' },
@@ -1056,7 +1062,7 @@
         h('button', { class: 'ibtn', 'data-act': 'favonly', 'data-fk': 'favonly', title: '즐겨찾기만 보기', 'aria-label': '즐겨찾기만 보기',
           'aria-pressed': String(S.view.favOnly) }, icon('star', S.view.favOnly ? 'msr--fill' : '')),
         h('button', { class: 'ibtn', 'data-act': 'locate', 'data-fk': 'locate', title: '현재 브랜치로 (.)', 'aria-label': '현재 브랜치로' }, icon('my_location')),
-        h('button', { class: 'ibtn', 'data-act': 'viewmenu', 'data-fk': 'viewmenu', title: '보기', 'aria-label': '보기',
+        h('button', { class: 'ibtn', 'data-act': 'viewmenu', 'data-fk': 'viewmenu', title: '보기 설정', 'aria-label': '보기 설정',
           'aria-haspopup': 'menu', 'aria-expanded': String(!!S.menu && S.menu.kind === 'view') }, icon('tune'))),
       h('div', { class: 'pscroll', 'data-scroll': 'tree' }, treeBody(false)));
   }
@@ -1078,7 +1084,7 @@
   function diffPanes() {
     const f = curFile(), [subj] = msgParts(S.det ? S.det.message : '');
     return [h('section', { class: 'pane', 'aria-label': '바뀐 파일' },
-      h('div', { class: 'pbar' }, h('button', { class: 'btn', 'data-act': 'undiff', 'data-fk': 'undiff', title: '커밋으로 (Esc)' }, icon('arrow_back'), '커밋으로')),
+      h('div', { class: 'pbar' }, h('button', { class: 'ibtn', 'data-act': 'undiff', 'data-fk': 'undiff', title: '뒤로 — 커밋 (Esc)', 'aria-label': '뒤로 — 커밋' }, icon('chevron_left'))),
       h('div', { class: 'pscroll', 'data-scroll': 'dfiles' },
         h('div', { class: 'det', style: 'padding-bottom:4px' }, h('h3', { style: 'font-size:calc(14px * var(--uz, 1))' }, subj),
           h('div', { class: 'meta' }, h('span', null, h('span', { class: 'mono' }, s8(S.commit)), S.det ? ' · ' + S.det.author : ''))),
@@ -1105,7 +1111,7 @@
     if (!S.menu || S.menu.kind !== 'view') return null;
     const item = (act, fk, ic, label) => h('button', { role: 'menuitem', 'data-act': act, 'data-fk': fk, tabindex: '-1' }, ic, label);
     const [grp, fav] = viewChecks();
-    return h('div', { class: 'menu', role: 'menu', 'aria-label': '보기', style: 'left:' + S.menu.x + 'px;top:' + S.menu.y + 'px' },
+    return h('div', { class: 'menu', role: 'menu', 'aria-label': '보기 설정', style: 'left:' + S.menu.x + 'px;top:' + S.menu.y + 'px' },
       grp, fav,
       h('hr'),
       item('selbehind', 'menu:inc', icon('arrow_downward'), '들어올 것 있는 로컬 모두 고르기'),
@@ -1176,13 +1182,15 @@
           h('span', { class: 't' }, h('span', { class: 'ell' }, r ? r.name : '저장소'), h('span', { class: 'kindtag' }, kindName(r))),
           h('span', { class: 's' }, curPill(true), dirtyPill(), statusEl())),
         icon('expand_more')),
-      h('button', { class: 'ibtn', 'data-act': 'refresh', 'data-fk': 'refresh', 'data-ptr-press': '', 'aria-label': '다시 읽기' }, icon('refresh'))),
+      h('button', { class: 'ibtn', 'data-act': 'refresh', 'data-fk': 'refresh', 'data-ptr-press': '', 'aria-label': '다시 읽기', 'data-tip': '다시 읽기' }, icon('refresh'))),
     relayLine(),
     h('div', { class: 'macts' }, fetchBtn(true), pullBtn(true), pushBtn(true)),
     h('div', { class: 'mfilt' }, h('div', { class: 'filt' }, icon('filter_list'),
       h('input', { class: 'inp', id: 'gb-tfilt', 'data-fk': 'tfilt', placeholder: '브랜치 거르기', value: S.filter, 'aria-label': '브랜치 거르기', autocomplete: 'off' })),
       // 보기 설정 입구(판단 20·Ruling F) — 트리 안이 아니라 거르기 줄 옆에 둔다. 즐겨찾기만 보기로 묶음이 다 가려져도 풀 길이 남는다
-      h('button', { class: 'btn', 'data-act': 'viewsheet', 'data-fk': 'viewsheet', 'aria-haspopup': 'dialog' }, icon('tune'), '보기')),
+      // 아이콘만 44px — 이름은 길게 누르기 툴팁(data-tip)과 떠 있는 메뉴 「이 화면」 칸(data-pact, gbpage.ACTS)이 말한다
+      h('button', { class: 'btn', 'data-act': 'viewsheet', 'data-fk': 'viewsheet', 'data-pact': 'viewsheet', 'aria-haspopup': 'dialog',
+        'aria-label': '보기 설정', 'data-tip': '보기 설정' }, icon('tune'))),
     treeBody(true)];
   }
   function mLog() {
@@ -1213,20 +1221,20 @@
     if (S.selMode && p === 'br') {
       const n = pickedLocals().length;
       return [h('div', { class: 'mhead selhead' },
-        h('button', { class: 'ibtn', 'data-act': 'selcancel', 'data-fk': 'selcancel', 'aria-label': '고르기 그만' }, icon('close')),
+        h('button', { class: 'ibtn', 'data-act': 'selcancel', 'data-fk': 'selcancel', 'aria-label': '고르기 그만', 'data-tip': '고르기 그만' }, icon('close')),
         h('h2', null, '고르는 중 · ', h('span', { class: 'num' }, String(n)), '개')),
       h('div', { class: 'mpage', 'data-page': 'br' }, mBranches()),
       h('div', { class: 'selbar', role: 'toolbar', 'aria-label': '고르기' },
         h('button', { class: 'btn', 'data-act': 'selbehind', 'data-fk': 'selbehind' }, icon('arrow_downward'), '들어올 것 모두'),
         h('span', { class: 'grow' }),
-        h('button', { class: 'btn', 'data-act': 'upd', 'data-fk': 'selupd', disabled: !n }, icon('fast_forward'),
+        h('button', { class: 'btn', 'data-act': 'upd', 'data-fk': 'selupd', 'data-keep-label': 'risk', disabled: !n }, icon('fast_forward'),
           h('span', { class: 'num' }, '업데이트 ' + n99(n) + '개')))];      // 글 마디 하나 — 단추의 flex gap 이 낱말 사이에 끼지 않게
     }
     const head = S.stack.length > 1 ? h('div', { class: 'mhead' },
-      h('button', { class: 'ibtn', 'data-act': 'back', 'data-fk': 'back', 'aria-label': '뒤로' }, icon('arrow_back')),
+      h('button', { class: 'ibtn', 'data-act': 'back', 'data-fk': 'back', 'aria-label': '뒤로', 'data-tip': '뒤로' }, icon('chevron_left')),
       h('h2', null, mTitle(p)),
-      p === 'log' ? h('button', { class: 'ibtn', 'data-act': 'rowmore', 'data-id': S.primary, 'data-fk': 'rowmore', 'aria-label': shortOf(S.logRef) + ' 동작',
-        'aria-haspopup': 'dialog' }, icon('more_vert')) : null) : null;
+      p === 'log' ? h('button', { class: 'ibtn', 'data-act': 'rowmore', 'data-id': S.primary, 'data-fk': 'rowmore', 'aria-label': '더 보기 — ' + shortOf(S.logRef) + ' 동작',
+        'data-tip': '더 보기 — ' + shortOf(S.logRef) + ' 동작', 'aria-haspopup': 'dialog' }, icon('more_horiz')) : null) : null;
     const body = p === 'log' ? mLog() : p === 'cm' ? detBody(true) : p === 'df' ? mDiff() : mBranches();
     // 들어오는 쪽은 CSS 애니메이션으로 — 넘기는 사이에 응답이 와 다시 그려도 지난 시간만큼 앞당겨 이어 간다
     const spent = S.enterAt ? Date.now() - S.enterAt : FEEL.trans;
@@ -1406,7 +1414,7 @@
     }
     return { title, body: [h('div', { class: 'lines' }, lines), extra, outFold(typeof res.output === 'string' ? res.output : '', open)], btns: [closeBtn()] };
   }
-  // 폰 행 시트(판단 10·32) — 길게 누른 트리 행, 또는 커밋 쪽 머리의 more_vert. 다른 브랜치 push·머지는 여기서
+  // 폰 행 시트(판단 10·32) — 길게 누른 트리 행, 또는 커밋 쪽 머리의 more_horiz. 다른 브랜치 push·머지는 여기서
   function rowModel(d) {
     const id = d.id, b = id === 'HEAD' ? curFull() : kindOf(id) === 'local' ? id : null;
     const items = [h('li', null, h('button', { 'data-act': 'rowlog', 'data-id': id, 'data-fk': 'row:log' }, icon('format_list_bulleted'), '커밋 보기'))];
@@ -1571,7 +1579,7 @@
     if (d.t === 'del') return delModel(d);
     if (d.t === 'restore') return restoreModel(d);
     if (d.t === 'tidyres') return tidyResultModel(d);
-    if (d.t === 'view') return { title: '보기', flush: true, body: h('ul', { class: 'sacts' }, viewChecks(true).map(b => h('li', null, b))) };
+    if (d.t === 'view') return { title: '보기 설정', flush: true, body: h('ul', { class: 'sacts' }, viewChecks(true).map(b => h('li', null, b))) };
     if (isWrite(d)) {
       const m = d.t === 'push' ? pushModel(d) : mergeModel(d);
       if (d.phase === 'running')
@@ -1644,7 +1652,7 @@
   // ── 그리기 ─────────────────────────────────────────
   function emptyPage() {
     if (S.reposErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '저장소 목록을 읽지 못했다'), h('div', null, S.reposErr),
-      h('button', { class: 'btn', 'data-act': 'rerepos', 'data-fk': 'rerepos' }, icon('refresh'), '다시 읽기'));
+      h('button', { class: 'btn', 'data-act': 'rerepos', 'data-fk': 'rerepos', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (!S.repos) return h('div', { class: 'busy' }, icon('hourglass_top'), '저장소 목록 불러오는 중');
     if (!S.repos.length) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '고를 저장소가 없다'),
       h('div', null, '관제소에 등록한 저장소가 없고, 사이트 설정 [plugins.gitbench] roots 아래에도 git 폴더가 없다.'));

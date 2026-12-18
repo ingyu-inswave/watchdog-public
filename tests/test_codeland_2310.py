@@ -1,4 +1,4 @@
-"""코드 첫 화면 폰(이슈 #2310 판 1, 시안 C 판단 11·20) — 브랜치 한 건 두 줄, 행 안 단추는 판으로, 「지금 받기」는 거르기 칸 옆 하나.
+"""코드 첫 화면 폰(이슈 #2310 판 1, 시안 C 판단 11·20) — 브랜치 한 건 두 줄, 행 안 단추는 판으로, 「가져오기」는 거르기 칸 옆 하나.
 
 `/o` 와 같은 원격 줄(`codepick._remote_row`)을 쓰므로 `/o` 글자가 그대로인지, 데스크톱 꼴이 폰 질의 밖으로 안 새는지를 마크업으로
 보고, 행 높이·판의 줄이 가는 곳·조각이 갈린 뒤·거르는 중은 진짜 브라우저(Playwright)로 잰다."""
@@ -114,7 +114,7 @@ def test_css_drawn_icon_is_in_the_font():
     assert "call_split" in icon_scan.manifest_names() and icon_scan.scan_sources().get("call_split")
 
 
-# ── 「지금 받기」 하나 ─────────────────────────────────────────────────────
+# ── 「가져오기」 하나 ─────────────────────────────────────────────────────
 
 def _fetch_all(html):
     m = re.search(r'<div class="card lfindcard"><form method="get".*?</form>(<form method="post" action="/code/fetch" '
@@ -132,7 +132,7 @@ def test_one_fetch_button_next_to_the_filter(land):
 def test_fetch_button_is_off_while_any_repo_is_fetching(land, monkeypatch):
     real = fetchstate.state
     monkeypatch.setattr(fetchstate, "state", lambda k: dict(real(k), state="run") if k == "claude" else real(k))
-    assert 'type="submit" title="origin 에서 지금 받는다 — 끝날 때까지 기다린다" disabled aria-busy="true"' in _fetch_all(_body())
+    assert 'type="submit" data-keep-label="clash" title="가져오기 — origin 에서 지금 받는다. 끝날 때까지 기다린다" disabled aria-busy="true"' in _fetch_all(_body())
 
 
 # ── 꼴은 폰 질의 안, [data-land] 안 ──────────────────────────────────────────
@@ -218,7 +218,7 @@ try {
     out[k] = await page.evaluate(look); out[k].cut = await page.evaluate(() => [...document.querySelectorAll('[data-ref] .row-detail:has(>.lcut)')].filter((e) => e.getClientRects().length)
       .map((e) => { const c = e.querySelector('.lcut'); return [e.lastElementChild.getBoundingClientRect().right <= e.getBoundingClientRect().right + .5, c.scrollWidth > c.clientWidth, !!e.querySelector('[data-lcount]')]; }));
     await ctx.close(); }
-  /* 방금 누른 「지금 받기」(제출 가드가 끈 단추)는 상태 읽기가 끝나도 안 켠다 */
+  /* 방금 누른 「가져오기」(제출 가드가 끈 단추)는 상태 읽기가 끝나도 안 켠다 */
   { const { ctx, page } = await open('idle', PHONE); out.guard = await page.evaluate(() => { const b = document.querySelector('.lfall button'); b.disabled = true; b.dataset.guard = '1';
       document.querySelectorAll('[data-fetchpoll]').forEach((el) => document.dispatchEvent(new CustomEvent('wd:fetch-done', { detail: { el } }))); return b.disabled; }); await ctx.close(); }
   /* 판 — 줄마다 어디로 가나. 같은 이름 브랜치는 누른 저장소의 것으로 */

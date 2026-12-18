@@ -34,6 +34,7 @@ import flow_view
 import recheck
 import tracker
 import ui
+import widefind
 import workspan
 
 VIEW = "made"
@@ -100,10 +101,26 @@ def fetch(p, *, today=None):
         # 이슈 둘 이상인 일만 든다. 못 읽으면 일 없이 그린다
         works = workspan.safe_index(conn, "made_view.fetch")
         pend = workspan.pending_ids(works)
+        # 칸 낱말이 든 내 글(이슈 #20525) — 제목에 없어도 내 글이 간 이슈가 맞고, 그 행 아래에 맞은 문장 한 줄이 선다. 못 읽으면 제목·번호만
+        said = None
+        if p["q"]:
+            try:
+                said = widefind.load_said(conn, p["q"])
+            except Exception:  # noqa: BLE001 — 내 글 하나 때문에 목록이 죽으면 안 된다
+                said = None
+        scoped = repos.scope_ids(conn, sc)
         got = tracker.made_rows(conn, q=p["q"], state=p["st"] if p["st"] != "arch" else None,
                                 archived=p["st"] == "arch", report=p["report"], frm=p["from"] or None,
                                 order=p["order"], offset=p["offset"], limit=PAGE, today=today, resv=turns, pend=pend, works=works,
-                                ids=repos.scope_ids(conn, sc))
+                                ids=scoped, said=said.words if said else None)
+        # 목록 끝 층 재료 — 첫 쪽만(덧붙임 덩이에는 층이 없다). 색인을 못 읽으면 길잡이가 한 줄 말한다
+        got["said"], got["body"] = said, None
+        # 상태·리포트·날짜 거르기가 켜져 있거나 처리된 순(처리 사건 있는 이슈로 좁아진다)이면 층을 싣지 않는다 — 층은 그 거르기를 모르는 색인 맞음이다
+        if said is not None and not p["offset"] and not (p["st"] or p["report"] or p["from"] or p["order"] == "done"):
+            try:
+                got["body"] = widefind.body_hits(conn, p["q"], said, ids=scoped)
+            except Exception:  # noqa: BLE001
+                got["body"] = widefind.Body((), False, "off")
         # 정리 칸(이슈 #20179 판 5 작업 2) — 꼬리의 제안·어긋남 글, 「안 정함」 범위의 어긋남 절 행. 못 읽으면 빠진다
         got["repo"] = flow_view.repo_ctx(conn)
         mis = []
@@ -115,6 +132,8 @@ def fetch(p, *, today=None):
         conn.close()
     for r in got["rows"] + mis:
         r["work"] = works.get(r["id"])
+        if said is not None:        # 정리 칸 어긋남 행(`mis`)은 칸 글이 비었을 때만 서니 여기 들지 않는다
+            r["said"] = said.line_for(p["q"], [r["id"]], r["title"], workspan.brief_first(r["work"]) if r["work"] else None)
         if r["st"] == "resv":
             r["word"] = turns[r["id"]]["word"]
     got["mis_rows"] = mis
@@ -213,12 +232,12 @@ def row_html(r, today, *, done=False):
     note = r.get("_repo_note")
     t2 = " · ".join(x for x in (note, tail(r, today, done=done)) if x)         # 정리 칸 글이 둘째 줄 앞에 선다(이슈 #20179 판 5)
     return (f'<a class="mv-row" href="{ui.base()}/issues/{iid}" data-nav-item data-key="issue-{iid}" data-id="{iid}"'
-            f' data-ids="{iid}"{workspan.first_attr(r.get("work"))} data-title="{ui.esc(r["title"])}" data-day="{ui.esc(day)}"'
+            f' data-ids="{iid}"{workspan.first_attr(r.get("work"))} data-title="{ui.esc(r["title"])}"{flow_view.said_attr(r.get("said"))} data-day="{ui.esc(day)}"'
             f'{flow_view.repo_attrs(r, iid)} title="#{iid} {ui.esc(r["title"])}">'
             f'<span class="mv-ic {cls}">{ui.icon(icon, spin=False)}</span>'
             f'<span class="mv-no">{iid}</span>'
             f'<span class="mv-ti"><span class="mv-t1" data-wd-name><span class="mv-hn">#{iid}</span> {ui.esc(r["title"])}</span>'
-            f'<span class="mv-t2{" mv-rn" if note else ""}">{t2}</span></span>'
+            f'<span class="mv-t2{" mv-rn" if note else ""}">{t2}</span>{flow_view.said_html(r.get("said"))}</span>'
             f'<span class="mv-st {cls}"{ui.tip(r.get("word"))}>{ui.esc(word)}</span>'
             f'<span class="mv-rp">{int(r["reports"]) if r.get("reports") else ""}</span>'
             f'<span class="mv-dt"{dtip}>{ui.esc(done_at)}</span></a>')
@@ -326,7 +345,7 @@ def _mis_section(rows, repo, today):
 
 
 def pane(p, got, today, token=""):
-    """몸통 뿌리 `[data-pane=made]` — 거르기 줄, 머리 줄, 표(열 머리 · 날짜 머리 · 행), 다음 100건, 0건 줄과 「본문까지 찾기」.
+    """몸통 뿌리 `[data-pane=made]` — 거르기 줄, 머리 줄, 표(열 머리 · 날짜 머리 · 행), 다음 100건, 0건 줄과 「검색 창에서 더 찾기」, 끝 층.
     뿌리에 `data-q`(서버가 거른 글 — 판 1 Enter 가 본다)·`data-mv-src`(조각 주소 — `data-rows` 가 아니다: 그 이름은 셸 j/k 의
     「자식 하나하나가 행」 표식이라 뿌리의 자식(거르기 줄·표)이 행으로 잡혀 j 가 첫 행에 갇힌다)·`data-at`(받은 시각 — 「못 받음」 줄)·
     `data-sel`(판 3) 을 단다.
@@ -358,10 +377,14 @@ def pane(p, got, today, token=""):
     # data-wd-total — 이 글(`data-q`)로 센 전체 수(판단 45, 머리 줄 수와 같다). 거르기 칸 「이슈 n건」이 서버 수를 쓴다
     # data-works·일 상태 한 줄(이슈 #20134 판단 46·56) — 이 쪽에 선 행의 일만(「목록에 k건」은 이 쪽 행 수다)
     works_attr, wline = flow_view.work_filter(q, [r.get("work") for r in rows], lambda: got["works"])
+    # 목록 끝 층(이슈 #20525) — 쪽에 선 행은 뺀다. 층 행은 수에 안 들고, 층만 선 0건은 0건 줄이 안 선다
+    xb = got.get("body")
+    layer = flow_view.body_section(xb, shown={r["id"] for r in rows}) if q else ""
     return (f'<div class="mv" data-pane="made"' + (f' data-q="{ui.esc(q)}" data-wd-total="{int(got["total"])}"' if q else "")
             + works_attr + f' data-mv-src="{ui.esc(ui.addr(ROWS_PATH))}" data-at="{ui.esc(_stamp())}" data-sel="{ui.esc(p["sel"])}">'
             + flow_view.wline_html(q, wline) + filters_html(p, got["chips"], today) + order_line(p) + head_html(p, got["total"]) + lead + body
-            + flow_view.guide(q, nomatch=bool(q) and not rows, wline=None) + "</div>")
+            + layer + flow_view.guide(q, nomatch=bool(q) and not rows and not layer, wline=None,
+                                      note=flow_view.BODY_OFF if q and xb is not None and xb.state == "off" else "") + "</div>")
 
 
 def render_rows(qs, *, today=None):
@@ -449,8 +472,12 @@ def peek_html(d, today):
     word, icon, cls = state_of(d)
     body = ""
     if d["decisions"]:
+        dec = f"/issues/{iid}#idec"
+        if d.get("ask"):                # 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 3 정한 것 10)
+            import askcard              # 늦은 import — `issues` 와 같다
+            dec = askcard.card_loc(iid)
         body += f'<h3 class="pk-sh">결정 <span class="pk-c">{len(d["decisions"])}</span></h3>' + "".join(
-            _line(f"/issues/{iid}#idec", "snooze" if x["deferred"] else "contact_support", x["title"],
+            _line(dec, "snooze" if x["deferred"] else "contact_support", x["title"],
                   "밀어 둠 · 답하기" if x["deferred"] else "답하기") for x in d["decisions"])
     body += reports_block(iid, d["reports"], d["report_count"], d["state"], d.get("end_kind") or "", today)
     body += ('<h3 class="pk-sh">이슈</h3>' + _line(f"/issues/{iid}/talk", "forum", "대화 보기")
@@ -473,6 +500,8 @@ def render_peek(iid, *, today=None):
         conn = tracker.connect()
         try:
             d = tracker.peek(conn, iid, today=today)
+            if d:
+                d["ask"] = tracker.is_ask(conn, iid)
             turn = issues.reserved_turns(conn, iid=int(iid)).get(int(iid)) if d else None
             if turn:
                 d.update(st="resv", word=turn["word"])

@@ -1099,3 +1099,70 @@ def test_steward_leaves_asked_issues_alone(conn):
     asked = tracker.create(conn, "부탁", size="S", tags=ASKED)
     ids = {r["id"] for r in steward._candidate_rows(conn)}
     assert asked not in ids and plain in ids
+
+
+def test_throughput_level_scales_the_spawn_cap(conn, live, sent):
+    tracker.setting_set(conn, "launch.pace", "high")                      # 기준 2 → 4, 도는 3
+    _running(conn, live, 3)
+    assert issues.handle_spawn_api(_new(conn, tags=SPAWN), SID)[1].startswith("launched")     # 표식 없는 새 이슈는 사람이 바란 일(기준값)이라 판 밖 발사 표식을 단다
+    tracker.setting_set(conn, "launch.pace", "low")                       # 2 → 1
+    assert issues.handle_spawn_api(_new(conn, title="둘째", tags=SPAWN), SID)[1] == (
+        "wait:slot — 처리량 단계 낮음(바로 띄우기 동시 1) — 자리가 나면 관제소가 띄운다")
+
+
+def test_asked_launch_uses_the_base_cap_even_when_stopped(conn, live, sent):
+    tracker.setting_set(conn, "launch.pace", "stop")
+    _running(conn, live, 1)
+    assert issues.handle_spawn_api(_new(conn, tags=ASKED), SID)[1].startswith("launched")      # 조수가 부탁받은 일은 기준 2
+    assert issues.handle_spawn_api(_new(conn, title="판 밖", tags=SPAWN), SID)[1] == (
+        "wait:slot — 처리량 단계 멈춤(바로 띄우기 동시 0) — 자리가 나면 관제소가 띄운다")
+
+
+def test_resume_under_stop_runs_only_asked_waiters_at_the_base_cap(conn, live, sent):
+    """멈춤이면 찾은 일은 기다리고, 조수가 부탁받은 일은 기준값(2)으로 뜬다(D7)."""
+    tracker.setting_set(conn, "launch.pace", "stop")
+    _running(conn, live, 1)
+    found = _waiting(conn, title="찾은 것")
+    asked = _new(conn, title="부탁받은 것", tags=f"{ASKED},{SLOT}")
+    n, summary = batch.resume_on_slot()
+    assert n == 1 and f"#{asked} launched" in summary and f"#{found}" not in summary
+    assert SLOT in _tags(conn, found) and SLOT not in _tags(conn, asked)
+
+
+def test_plain_human_issue_uses_the_base_cap_when_stopped(conn, live, sent):
+    """표식 없는 새 이슈(사람이 바란 일, `_is_asked`)도 멈춤에서 기준값(2)으로 뜬다."""
+    tracker.setting_set(conn, "launch.pace", "stop")
+    _running(conn, live, 1)
+    assert issues.handle_spawn_api(_new(conn), SID)[1].startswith("launched")
+
+
+def test_asked_launch_rides_the_high_level(conn, live, sent):
+    """높음이면 부탁받은 일도 기계 길과 같은 상한(기준 2 → 4)을 받는다 — 판 밖 발사만 먼저 뜨지 않게(최종 리뷰 I1)."""
+    tracker.setting_set(conn, "launch.pace", "high")
+    _running(conn, live, 2)
+    assert issues.handle_spawn_api(_new(conn, tags=ASKED), SID)[1].startswith("launched")
+
+
+def test_resume_gives_asked_waiters_the_high_cap(conn, live, sent):
+    """높음에서 자리를 기다리는 부탁받은 일은 판 밖 발사와 같은 상한 4 로 센다 — 기준 2 로 세어 건너뛰지 않는다."""
+    tracker.setting_set(conn, "launch.pace", "high")
+    _running(conn, live, 2)
+    asked = _new(conn, title="부탁받은 것", tags=f"{ASKED},{SLOT}")
+    found = _waiting(conn, title="찾은 것")
+    n, summary = batch.resume_on_slot()
+    assert n == 2 and f"#{asked} launched" in summary and f"#{found} launched" in summary, summary
+
+
+def test_resume_follows_the_level(conn, live, sent):
+    tracker.setting_set(conn, "launch.pace", "high")                      # 기준 2 → 4, 도는 2 → 자리 2
+    _running(conn, live, 2)
+    for i in range(3):
+        _waiting(conn, title=f"대기 {i}")
+    assert batch.resume_on_slot()[0] == 2
+
+
+def test_resume_under_stop_skips_the_agents_lookup_without_asked_waiters(conn, monkeypatch):
+    tracker.setting_set(conn, "launch.pace", "stop")
+    _waiting(conn)
+    monkeypatch.setattr(issues, "_launch_agents", lambda: (_ for _ in ()).throw(AssertionError("멈춤인데 조회했다")))
+    assert batch.resume_on_slot() == (0, "")

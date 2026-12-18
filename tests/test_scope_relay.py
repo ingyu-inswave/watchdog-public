@@ -561,17 +561,14 @@ def test_plugin_scope_skip_refuses_the_following_routes(tmp_path):
 
 # ---------------------------------------------------------------- 따라가는 플러그인 화면(`reg.scope_follow`, 이슈 #20183 판 3)
 
-def test_plugin_scope_follow_drops_the_scope_line_and_joins_the_picker_text(tmp_path):
-    """플러그인이 `reg.scope_follow('/fakebench', '가짜 작업대')` 로 둔 화면은 「이 화면은 저장소를 가리지 않는다」 줄이 서지 않고(그 아래 경로도),
-    고르개 판 「따라가는 화면」 줄의 머지 큐 뒤에 이름이 든다. 핵심 `FOLLOW` 셋과 사외 길의 `repo=` 뜻(탭 범위)은 그대로다."""
+def test_plugin_scope_follow_joins_the_picker_text(tmp_path):
+    """플러그인이 `reg.scope_follow('/fakebench', '가짜 작업대')` 로 둔 화면은 고르개 판 「따라가는 화면」 줄의 머지 큐 뒤에 이름이 든다.
+    (「저장소를 가리지 않는다」 줄은 이슈 #20485 4-1 로 모든 화면에서 걷었다.) 핵심 `FOLLOW` 셋과 사외 길의 `repo=` 뜻(탭 범위)은 그대로다."""
     res = _skip_plugin(tmp_path, "def register(reg):\n    reg.scope_follow('/fakebench', '가짜 <작업대>')\n")
     assert res["fakebench"].state == "loaded"
     assert scope.plugin_follow() == (("/fakebench", "가짜 <작업대>"),)
     assert scope.follow_screen("/fakebench") and scope.follow_screen("/fakebench/x") and not scope.follow_screen("/fakebenchx")
     assert "/fakebench" not in scope.FOLLOW and not scope.other_repo("/fakebench")
-    for path, line in (("/fakebench", False), ("/fakebench/x", False), ("/infra", True)):
-        ui.set_request_path(path)
-        assert bool(ui.scope_line()) is line, path
     assert scope_picker.follows_text() == scope_picker.FOLLOWS.replace("머지 큐 ·", "머지 큐 · 가짜 &lt;작업대&gt; ·", 1)
 
 
@@ -603,13 +600,12 @@ def test_plugin_scope_follow_clash_disables_only_that_plugin(tmp_path):
     assert scope.plugin_follow() == (("/fakebench", "남의 작업대"),)
 
 
-# ---------------------------------------------------------------- 대화 화면에는 저장소 줄이 없다(이슈 #20420 ⑤)
+# ---------------------------------------------------------------- 대화 화면에는 저장소 줄이 없다(이슈 #20420 ⑤, #20485 4-1 로 어디에도 없다)
 
 def test_talk_screens_have_no_scope_line():
-    """조수 창 「크게 보기」가 가는 조수 대화(`/secretary/<번호>`)에 「저장소를 가리지 않는다」 줄이 서면 높이 100% 대화 뿌리가 그만큼 밀려
-    입력창이 하단 탭줄 아래로 숨는다(폰 390 실측 64px). 대화 면 둘은 줄이 없고, 고르는 입구 `/secretary`·`/secretary/start` 는 그대로다."""
-    for path, line in (("/secretary/20195", False), ("/issues/20420/talk", False),
-                       ("/secretary", True), ("/secretary/start", True), ("/secretary/20195x", True)):
+    """조수 대화(`/secretary/<번호>`)와 이슈 대화 면, 고르는 입구 `/secretary` 에도 「저장소를 가리지 않는다」 줄이 없다 — 줄이 높이 100% 대화
+    뿌리를 밀어 입력창이 하단 탭줄 아래로 숨던 일(폰 390 실측 64px)도 줄과 함께 사라졌다."""
+    for path in ("/secretary/20195", "/issues/20420/talk", "/secretary", "/secretary/start", "/secretary/20195x"):
         ui.set_request_path(path)
-        assert bool(ui.scope_line()) is line, path
+        assert "scnote" not in ui.page("화면", "<p>x</p>"), path
     ui.set_request_path(None)

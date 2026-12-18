@@ -216,3 +216,10 @@ def test_empty_first_page_offers_older_not_empty_line():
     sent = body.split('data-rq-view="sent"', 1)[1].split("</section>", 1)[0]
     assert myreq_view.EMPTY not in sent
     assert f'data-before="{(NOW.date() - dt.timedelta(days=19)).isoformat()}"' in sent and "1건 보기" in sent
+
+
+def test_talk_buttons_use_forum_not_arrow_right_alt():
+    """이슈 #20279 판 2 어긋남 35 — 「#N 대화」는 `forum`(`arrow_right_alt` 는 「그리로 가기」 몫)."""
+    src = open(myreq_view.__file__, encoding="utf-8").read()
+    calls = re.findall(r'_btn\(f"#\{int\(u\[\'no\'\]\)\} 대화", "(\w+)"', src)
+    assert calls == ["forum", "forum"]

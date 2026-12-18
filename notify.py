@@ -1374,7 +1374,7 @@ def _lane_where(lanes):
     return f"({LANE_SQL}) IN ({','.join('?' * len(got))})", got
 
 
-def unread_count(conn, *, notice=False, lanes=None, user=None, fold=False):
+def unread_count(conn, *, notice=False, lanes=None, user=None, fold=False, kinds=()):
     """**미확인** 건수 — 기본은 요구 종류만(`lanes` 도 `notice` 도 없을 때), notice=True 면 통지 쪽을 센다. 읽음은 `notification_read` 만 본다(사람마다).
     `lanes`(관심사 갈래 여럿, 이슈 #20415 판 2)가 주어지면 `notice` 대신 그 갈래의 안 읽은 것을 센다 — 알림함 머리 카드는
     답 필요·이상, 「모두 읽음」 수는 네 갈래 합이다.
@@ -1384,12 +1384,18 @@ def unread_count(conn, *, notice=False, lanes=None, user=None, fold=False):
     내야 하기 때문이다(안 세면 "옮겼다"가 "지웠다"로 보인다).
 
     `fold=True`(이슈 #1321)는 `recent(fold=True)` 가 세우는 줄 단위로 센다 — 미확인 행이 하나라도 있는 접힌
-    줄의 수다. 목록이 접어 보이는 자리의 배지는 이것을 써야 「미확인 N건」과 목록의 줄 수가 어긋나지 않는다."""
+    줄의 수다. 목록이 접어 보이는 자리의 배지는 이것을 써야 「미확인 N건」과 목록의 줄 수가 어긋나지 않는다.
+
+    `kinds`(이슈 #20485 8-2)는 그 종류들만 센다 — 알림함 「이 갈래 읽음」이 갈래와 종류 고름의 AND 로 안 읽은 줄이 있는지 본다."""
     reader = _reader(conn, user)
     if lanes is not None:
         cls, cargs = _lane_where(lanes)
     else:
         cls, cargs = _class_where(notice), NOTICE_KINDS
+    kinds = [k for k in kinds if k]
+    if kinds:
+        cls += f" AND kind IN ({','.join('?' * len(kinds))})"
+        cargs = [*cargs, *kinds]
     base = "FROM notification WHERE " + _UNREAD + " AND " + cls
     sql = (f"SELECT COUNT(*) n FROM (SELECT 1 {base} GROUP BY {_FOLD_KEY})" if fold
            else f"SELECT COUNT(*) n {base}")
@@ -1418,6 +1424,35 @@ def mark_read(conn, nid, user=None, *, fold=False):
             (reader, _now(), nid))
     conn.commit()
     return cur.rowcount > 0
+
+
+def mark_lane_read(conn, lane, kinds=(), user=None, groups=None):
+    """한 갈래의 안 읽은 알림만 읽음으로 적는다(이슈 #20485 8-2) — `mark_all_read` 와 같은 읽음 처리이고 다른 갈래는 그대로다. 행 단위 갈래
+    (`LANE_SQL`)로 가르므로 호출부가 덮은 갈래(`refs` 의 `lane`)도 목록과 같은 답이다. `kinds` 는 알림함의 종류 고름이다(AND).
+    `groups` 는 거르기 글에 맞은 접은 줄의 `(날짜, 종류, 제목)` 열쇠들 — 주면 그 줄들만 적는다. 적은 행 수를 돌려준다."""
+    reader = _reader(conn, user)
+    if reader is None:
+        return 0
+    cond, cargs = _lane_where((lane,))
+    where, args = [_UNREAD, cond], [reader, *cargs]
+    kinds = [k for k in kinds if k]
+    if kinds:
+        where.append(f"kind IN ({','.join('?' * len(kinds))})")
+        args += kinds
+    n = 0
+    for i in range(0, len(groups), 500) if groups is not None else [None]:
+        w, a = list(where), list(args)
+        if groups is not None:
+            part = groups[i:i + 500]
+            if not part:
+                break
+            w.append(f"({_FOLD_KEY}) IN (VALUES {','.join(['(?,?,?)'] * len(part))})")
+            a += [x for g in part for x in g]
+        cur = conn.execute("INSERT OR IGNORE INTO notification_read(notification_id, user_id, at)"
+                           " SELECT id, ?, ? FROM notification WHERE " + " AND ".join(w), (reader, _now(), *a))
+        n += cur.rowcount
+    conn.commit()
+    return n
 
 
 def mark_all_read(conn, user=None):

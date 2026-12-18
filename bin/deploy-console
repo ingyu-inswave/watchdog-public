@@ -546,7 +546,9 @@ for f in "${drfiles[@]}" "${path_files[@]}"; do
 done
 # docs/ — CLAUDE.md 를 옮기는 이상 그 링크가 가리키는 SOT 도 함께 옮긴다(2026-08-15
 # 분리). 안 옮기면 배포 사본의 CLAUDE.md 가 전부 깨진 링크가 된다.
-if ! diff -rq docs "$DST/docs" >/dev/null 2>&1; then
+# `.status.json` 은 배포가 코어 복사 **뒤에** 따로 쓰는 배포 사본 전용 파일이다(이슈 #1621) — 원본에 없는 파일을 차이로
+# 읽으면 배포마다 「갱신」이 되어 「변경 없음」에 닿지 못하니 뺀다.
+if ! diff -rq -x .status.json docs "$DST/docs" >/dev/null 2>&1; then
     echo "갱신: docs/"
     changed=1
 fi
@@ -1119,6 +1121,21 @@ cp -- "${static_assets[@]}" "$DST/assets/"
 rm -rf "$DST/docs" && cp -r -- docs "$DST/docs"
 rm -rf "$DST/prompts" && cp -r -- prompts "$DST/prompts"
 # <<< core-copy
+# 문서 상태 파일(이슈 #1621, 설계 5.4) — 배포 사본에는 git 이 없어 허브 「고친 날」·안내서 확인 상태를 못 재므로 저장소에서
+# 재어 `docs/.status.json` 으로 놓는다. **울타리 밖**이다: `bin/install`(팀 설치)은 core-copy 만 떼어 쓰니 팀 설치에는
+# 이 파일이 안 생기고 허브 칸은 빈칸으로 선다(결정). 위 `rm -rf "$DST/docs"` 가 배포마다 이 파일을 지우므로 코어 복사가
+# 도는 배포마다 다시 쓴다(복사가 돌았는데 파일이 없는 창을 남기지 않는다) — 변경 없음으로 끝나는 배포는 이 단계까지 오지
+# 않아 파일이 그대로다. 못 만들어도 배포는 멈추지 않는다(경고만, 반쯤 쓴 파일을 안 남기려 임시 파일에 쓴 뒤 옮긴다).
+_ds_tmp="$DST/docs/.status.json.new.$$"
+if timeout 30 python3 "$SRC/bin/docs-status" --json > "$_ds_tmp" 2>/dev/null \
+        && python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$_ds_tmp" 2>/dev/null \
+        && mv -f -- "$_ds_tmp" "$DST/docs/.status.json"; then
+    :
+else
+    rm -f -- "$_ds_tmp"
+    echo "주의: 문서 상태 파일(docs/.status.json)을 못 만들었다 — 허브 「고친 날」 칸이 빈칸으로 선다" >&2
+fi
+unset _ds_tmp
 # 잔재는 새 *.py 를 놓은 **뒤에** 지운다 — 먼저 지우면 옛 코드가 도는 창 안에서
 # 그 이름을 부르는 import 가 죽는다. 못 지워도 배포를 멈추지 않는다: 여기서
 # 멈추면 파일은 새것인데 서비스는 재시작 전 옛 코드인 반쯤 된 상태가 남는다.

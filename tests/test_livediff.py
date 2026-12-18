@@ -1620,8 +1620,9 @@ def test_worktree_page_shows_no_screen_send_key(wt):
     for path, q, own in (("/live/feat-wt", {}, True), ("/live/feat-wt", {"view": ["wt"]}, True), ("/live", {}, False), ("/live/feat-wt/f/src/a.py", {}, False)):
         body = h(path, q).body
         send = re.search(r'<button type="button" class="topsend[^>]*>', body).group(0)
-        assert ("data-nokey" in send) is own and ('title="화면 보내기 (p) · 화면 마킹 (m)"' in send) is not own, path
-        assert ('title="화면 보내기 · 화면 마킹 (m)"' in send) is own and ("<kbd>p</kbd>" in body.split("빠른 액션</span>", 1)[1].split("fabsep", 1)[0]) is not own, path
+        # 툴팁은 늘 한 이름이고 `p` 글쇠는 툴팁 끝 상자가 `data-nokey` 를 보고 싣는다(이슈 #20278 판단 29)
+        assert ("data-nokey" in send) is own and 'title="화면 보내기"' in send and "(p)" not in send, path
+        assert ("<kbd>p</kbd>" in body.split("빠른 액션</span>", 1)[1].split("fabsep", 1)[0]) is not own, path
 
 
 def test_lost_page_shows_no_screen_send_key(wt):

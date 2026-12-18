@@ -1880,3 +1880,18 @@ def test_memory_indexes_follow_repo_slugs(tmp_path):
         want.append(f"{home}/.claude/projects/{slug}/memory/MEMORY.md")
     assert indexes == want
     assert len(want) == 2
+
+
+def test_open_decision_rows_skip_other_peoples_asks(tmp_path):
+    """브리핑의 열린 결정에 남의 요청의 물음은 안 든다 — 받은 사람이 나이고 답을 기다릴 때만 든다(이슈 #20494 판 2, M-3)."""
+    from ask_copy_fixture import apply_changes, console_at, send_changes
+    changes = send_changes(5001, "alice", "bob", 2)
+    alice, bob = console_at(tmp_path / "a.db", "alice"), console_at(tmp_path / "b.db", "bob")
+    try:
+        for c, me in ((alice, "alice"), (bob, "bob")):
+            apply_changes(c, changes, me)
+        assert briefing._decisions_open_rows(alice) == []
+        assert [r["addr"] for r in briefing._decisions_open_rows(bob)] == ["5001.1", "5001.2"]
+    finally:
+        alice.close()
+        bob.close()

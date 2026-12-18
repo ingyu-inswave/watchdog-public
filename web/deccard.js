@@ -175,10 +175,12 @@
   }
   /* 카드 펴기·접기 키 `a`(이슈 #20220) — 접혀 있으면 펴고 초점을 카드로, 펴져 있으면 접고 초점을 띠로(Esc 와 같다). 글 칸에 쓰는
      중·겹창·Ctrl 류·카드가 없는 화면(남은 결정 0)이면 키가 아니다(셸로 흘린다). o: {ch, mod, typing, dialog, has(띠나 카드가 서 있다),
-     open(카드가 펴졌다)}. 돌려줌: 'fold' · 'unfold' · '' */
+     open(카드가 펴졌다), ask(팀원 요청 이슈라 「요청 카드에서 답하기」 링크가 서 있다 — 이슈 #20494 판 2 Task 6)}.
+     돌려줌: 'fold' · 'unfold' · 'ask'(카드 없이 요청 링크만 있으면 그 링크로 간다) · '' */
   function foldKeyOf(o){
     o = o || {};
-    if (String(o.ch || '') !== 'a' || o.mod || o.typing || o.dialog || !o.has) return '';
+    if (String(o.ch || '') !== 'a' || o.mod || o.typing || o.dialog) return '';
+    if (!o.has) return o.ask ? 'ask' : '';
     return o.open ? 'fold' : 'unfold';
   }
   /* 여는 주소 조각(판단 9, 이슈 #2406 W5) — `#dec`·`#dec-<id>`·`#dec-<id>-o<보기 번호>`(알림 단추가 그 보기를 미리 고른 채 연다).
@@ -1644,6 +1646,8 @@
     /* 여는 길 — 띠(`#dec`)·흐름 「결정 카드에서 답하기」(`#dec-<id>`). 펴진 동안의 띠는 접는 길이다(이슈 #20252) */
     if ((b = t.closest('a[data-dec]')) && root.contains(b)) {
       e.preventDefault();
+      var ak = !card && root.querySelector('a.tk-ask');   /* 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6) */
+      if (ak) { location.href = ak.href; return; }
       if (open && card && !b.getAttribute('data-dec')) { fold(true); return; }
       openCard(b.getAttribute('data-dec') || '', true);
       return;
@@ -1786,10 +1790,11 @@
                          typing: K0 && K0.isEdit ? K0.isEdit(t)
                            : !!(t && t.closest && t.closest('textarea,select,[contenteditable],input:not([type=radio]):not([type=checkbox])')),
                          dialog: !!document.querySelector('dialog[open]'),
-                         has: !!card && (open || !!(b && !b.hidden)), open: open && !!card});
+                         has: !!card && (open || !!(b && !b.hidden)), open: open && !!card, ask: !!root.querySelector('a.tk-ask')});
     if (!act) return;
     e.preventDefault(); e.stopPropagation();
-    if (act === 'fold') fold(true); else openCard('', true);
+    if (act === 'ask') location.href = root.querySelector('a.tk-ask').href;
+    else if (act === 'fold') fold(true); else openCard('', true);
   }, true);
   /* 끌어 놓기(판단 22, 데스크톱) — 펴진 카드 위로 파일을 끌어 오면 놓을 자리 표시(`dc-drop`), 놓으면 `add`(그림 아닌 파일은 경고 줄
      규칙 그대로). 파일이 아닌 끌기(글·링크)는 손대지 않는다. 대화 뿌리(web/sessionchat.js)도 놓기를 받아 작성 줄에 붙이니 잡기

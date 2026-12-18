@@ -302,7 +302,7 @@ def test_a_second_runner_backs_off_instead_of_writing_twice():
 # 파일 보기·0층 자료(palette — 창이 페이지마다 미리 받는다)를 더했다.
 SEARCH_PATH_FILES = ("search.py", "searchq.py", "textindex.py", "searchstream.py", "searchrank.py",
                      "namematch.py", "hangul.py", "nameindex.py", "searchrecent.py", "searchpreview.py", "fileview.py",
-                     "palette.py", "branchsearch.py")
+                     "palette.py", "branchsearch.py", "widefind.py")
 # 검색 경로가 부르면 안 되는 것: talk 캐시 갱신, 색인기의 빌드·갱신 진입점, 스냅샷·심볼 짓기, 스키마·쓰기 연결.
 # 색인기 모듈 import 는 AST 로(`import indexer`·`from indexer import …`·`import indexer as x`), 본문 색인 쓰기 SQL 은
 # 대소문자를 가리지 않는 정규식으로(`SEARCH_PATH_SQL_WRITE`) 잰다 — 글자 목록만으로는 `from indexer import

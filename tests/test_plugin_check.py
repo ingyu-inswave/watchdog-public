@@ -205,6 +205,19 @@ def test_child_env_strips_live_state_and_points_home_to_temp(tmp_path, monkeypat
     assert os.path.dirname(d) in env["WATCHDOG_PLUGIN_PATH"].split(os.pathsep)
 
 
+def test_run_leaves_nothing_in_temp_dir(tmp_path, monkeypatch):
+    """실어 보기가 끝나면 임시 폴더에 아무것도 안 남는다(이슈 #20354). 자식은 `os._exit` 로 끝나 정리가 안 돌아서, 캐시가 자식의
+    「라이브」 자리(`home/cache`)면 pytest 아래 `cache` 가 만든 `watchdog-cache-pytest-*` 가 남았다."""
+    t = tmp_path / "t"
+    t.mkdir()
+    monkeypatch.setenv("TMPDIR", str(t))
+    monkeypatch.setattr(plugin_check.tempfile, "tempdir", str(t))
+    monkeypatch.delenv("WATCHDOG_CACHE_DIR", raising=False)      # 시험이 자식을 띄우던 꼴 그대로
+    monkeypatch.setenv("WATCHDOG_PLUGINS", "")
+    assert plugin_check.run(mk(tmp_path, GOOD)) is None
+    assert os.listdir(t) == []
+
+
 def test_run_removes_temp_home_after_timeout(tmp_path, monkeypatch):
     homes = []
     real = plugin_check.tempfile.mkdtemp

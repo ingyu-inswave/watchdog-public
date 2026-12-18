@@ -555,3 +555,16 @@ def test_the_live_count_is_unknown_not_zero_when_the_agents_lookup_failed(conn, 
         raise AssertionError("이미 조회한 agents 를 넘겼는데 다시 물었다")
     monkeypatch.setattr(issues, "_launch_agents", boom)
     assert issues._live_claude_active_count(conn, up) == 1
+
+
+def test_fill_launch_queue_follows_the_throughput_level(conn, monkeypatch, _isolate_dispatch_run_claude):
+    """처리량 단계(이슈 #20511 판 2) — 높음이면 기준 1 이 2 로(max(1, min(2, 6))), 멈춤이면 대기열을 보지도 않는다."""
+    monkeypatch.setattr(issues, "_launch_agents", lambda: {})
+    ids = [_claude_issue(conn, f"대기 {i}") for i in range(3)]
+    tracker.setting_set(conn, "launch.queue_cap", "1")
+    tracker.setting_set(conn, "launch.pace", "high")
+    assert batch.fill_launch_queue()[0] == 2
+    assert [tracker.get(conn, i)["state"] for i in ids] == ["doing", "doing", "open"]
+    tracker.setting_set(conn, "launch.pace", "stop")
+    monkeypatch.setattr(issues, "_launch_agents", lambda: (_ for _ in ()).throw(AssertionError("멈춤인데 물었다")))
+    assert batch.fill_launch_queue() == (0, "")

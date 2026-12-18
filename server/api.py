@@ -528,6 +528,8 @@ def create_issue(ctx):
     conn, who = ctx.conn, ctx.who
     raw, body = ctx.json({"op_id", "fields", "projects", "src", "promoted_from"}, ("op_id", "fields"))
     op_id, src = op_id_of(body["op_id"]), src_of(body.get("src"))
+    if src == tracker.ASK_SRC:      # 요청은 `asks.send` 만 만든다 — 일반 끝점에서 출처 글을 빌려 위조하지 못하게(이슈 #20494 M-4)
+        raise ApiError(422, "ask_src", "팀원 요청은 보내기로만 만든다")
     fields = issue_fields(body["fields"])
     keys = body.get("projects", [])
     promoted = int_of(body.get("promoted_from"), "promoted_from", none=True)

@@ -133,7 +133,7 @@
   function bodyHtml(gs, cur, q, st){
     if (st === 'loading') return '<div class="ml-state">' + icon('progress_activity') + '<span>내 글을 받는 중</span></div>';
     if (st === 'error') return '<div class="ml-state err">' + icon('report_problem') + '<span>내 글 목록을 못 받았다</span>'
-      + '<button type="button" class="ml-b" data-mla="retry">다시 받기</button></div>';
+      + '<button type="button" class="ml-b" data-mla="retry" data-keep-label="next">' + icon('refresh') + '다시 받기</button></div>';
     var out = [];
     (gs || []).forEach(function(g){
       var rows = g.items.filter(function(x){ return match(x, q); });
@@ -143,7 +143,7 @@
     });
     if (out.length) return out.join('');
     var qv = String(q || '').trim();
-    return qv ? '<div class="ml-state"><span>「' + esc(qv) + '」 든 내 글이 없다</span><button type="button" class="ml-b" data-mla="clear">거르기 지우기</button></div>'
+    return qv ? '<div class="ml-state"><span>「' + esc(qv) + '」 든 내 글이 없다</span><button type="button" class="ml-b" data-mla="clear" data-keep-label="next">' + icon('filter_list_off') + '거르기 지우기</button></div>'
               : '<div class="ml-state"><span>내 글이 없다</span></div>';
   }
   function listHtml(gs, cur, q, st){

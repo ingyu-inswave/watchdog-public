@@ -1,65 +1,112 @@
-"""「보관 현황」 화면 `/retention`(이슈 #2325) — 보관 정책 대장과 마지막 측정.
+"""「보관 현황」 화면 `/retention`(이슈 #2325, 디스크 묶음 표와 비우기 칸은 #20485 6-2).
 
-**읽기만 한다.** 렌더 중에 표를 쓰지 않는다 — 화면을 여는 것만으로 무엇이
-자라면 안 된다(옛 `batch.home_summary` 머리말의 논거). 크기는 측정 기록(`retention.read_rounds`)에서 오고, 정리 잡 상태만 화면을 열 때 읽는다
-(배치 잡 표 질의 한 번 + 유닛마다 `systemctl --user show`).
+**GET 은 재지 않는다.** 렌더 중에 표를 쓰지 않고 아무것도 띄우지 않는다 — 화면을 여는 것만으로 무엇이 자라면 안 된다
+(옛 `batch.home_summary` 머리말의 논거). 크기는 측정 기록(`retention.read_rounds`)에서 오고, 화면을 열 때 읽는 것은
+셋뿐이다 — 디스크 남은 자리(`retention.df_row`, 묶음마다 한 번), 다음 정리 때(`retention.next_at`, 켜진 정리 잡마다),
+정리 잡 상태(배치 잡 표 질의 한 번 + 유닛마다 `systemctl --user show`). 손으로 지운 기록은 `retention_clean` 의 기록 파일을
+읽기만 한다.
 
-머리: 대장 경로·훑기 뿌리가 걸친 디스크마다 사용률, 마지막 측정 시각(이틀 넘으면 낡음 칩). 표(큰 순): 자리·주인·
-처분·현재 크기·상한(알림 문턱)·가장 오래된 것·주간 증가·정리 잡·상태. 자리마다 줄이 둘이다 — 본 줄에는 짧은 칸만
-두고(칸이 제 낱말보다 좁아지지 않게), 긴 글(메모·실행기 상수·나이 판정 밖·판정 사유·잡의 마지막 결과·일부만 잰
-오류)은 그 밑 전폭 상세 줄에 둔다. 한 칸에 긴 글을 넣으면 실제 자료에서 칸이 한 글자 폭으로 눌려 줄이 수백 px 로
-늘었다(복사본 콘솔 1280px 실측). 본 줄의 `id` 가 대장 키라 알림 링크(`/retention#<키>`)가 그 줄로 간다. 아래 절은
-대장에 없는 큰 자리(`id="unlisted"`). 좁은 화면에서는 표 줄이 카드로 접힌다(칸 이름이 값 앞에 선다).
+머리: 디스크 알약(`a.rc-disk`, 사용률 높은 묶음부터, 누르면 그 묶음으로 간다), 「크기는 … 측정 · 남은 자리는 지금 값」,
+안내 한 줄. 낡음 칩·측정 실패 띠·빈 기록·대장 항목 건너뜀 줄은 종전 그대로다.
+
+표: 자리를 놓인 디스크마다 묶는다(`disk_groups` — 사용률 높은 디스크 먼저, 경로가 지금 없는 자리는 맨 끝 「경로 없는
+자리」 묶음). 묶음 머리 줄(`tr#disk-<슬러그>`)은 디스크 글(`retention.disk_text`)과 오늘 손으로 지운 기록 링크다. 묶음
+안은 크기 순이다. 칸은 자리·주인·처분(한 칸 두 줄)·현재 크기(둘째 줄 「상한 …」)·가장 오래된 것·주간 증가·정리 잡(잡 이름,
+「다음 … · 지난 …」)·상태·비우기. 비우기 칸은 `clean` 이 있고 정리 잡이 켜진 자리만 「지울 것 보기」 POST 폼
+(`retention-plan`, 재기만 한다)이고, 그 밖은 단추 없이 까닭 낱말이다.
+
+자리마다 줄이 둘이다 — 본 줄에는 짧은 칸만 두고(칸이 제 낱말보다 좁아지지 않게), 긴 글(비우기 까닭·일부만 잰 풀이·판정
+사유·측정 오류·나이 판정 밖·메모·실행기 상수·잡의 마지막 결과)은 그 밑 전폭 상세 줄에 둔다. 한 칸에 긴 글을 넣으면 실제
+자료에서 칸이 한 글자 폭으로 눌려 줄이 수백 px 로 늘었다(복사본 콘솔 1280px 실측). 본 줄의 `id` 가 대장 키라 알림
+링크(`/retention#<키>`)가 그 줄로 간다. 아래 절은 「손으로 지운 기록」(`id="cleaned"`)과 대장에 없는 큰 자리
+(`id="unlisted"`). 900px 아래에서는 표 줄이 카드로 접힌다(칸 이름이 값 앞에 선다).
+
+폰 위쪽의 누르는 것(디스크 알약, 카드 안 「지울 것 보기」)은 `ui.PHONE_TOP["/retention"]` 에 까닭이 있다 — 결정 20485.14 의
+예외다(`docs/dev-standards.md` 2절).
 """
 import datetime as _dt
+import os
+import re
+import sys
 import time
 
 import retention
+import retention_clean
+import retention_clean_page
 import ui
 
 PATH = "/retention"
+RECORDS_SHOWN = 20
 
 CSS = """<style>
-.ret-head{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:4px 0 8px}
-.ret-note{color:var(--muted);font-size:calc(12px * var(--uz, 1));margin:4px 0 10px}
+.ret{font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.ret-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:4px 0 8px}
+a.rc-disk{text-decoration:none;display:inline-flex}
+a.rc-disk .pill{font-size:calc(12px * var(--uz, 1))}
+.ret-meta{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.ret-note{color:var(--muted);font-size:calc(12px * var(--uz, 1));margin:4px 0 12px}
+.ret-h{font-size:calc(15px * var(--uz, 1));font-weight:600;margin:24px 0 8px}
 .ret-wrap{overflow-x:auto}
-table.ret-t{width:100%;border-collapse:collapse;font-size:calc(13px * var(--uz, 1));background:var(--surface);border-radius:8px;
+table.ret-t{width:100%;border-collapse:collapse;font-size:calc(14px * var(--uz, 1));background:var(--surface);border-radius:8px;
   box-shadow:inset 0 0 0 1px var(--border);word-break:keep-all}
-.ret-t th{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);text-align:left;padding:6px 8px;
+.ret-t th{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);text-align:left;padding:8px;
   box-shadow:inset 0 -1px 0 var(--border);white-space:nowrap}
-.ret-t td{padding:6px 8px;vertical-align:top;white-space:nowrap}
+.ret-t td{padding:8px;vertical-align:top;white-space:nowrap}
 .ret-t tr.ret-main td{box-shadow:inset 0 -1px 0 var(--border)}
 .ret-t tr.ret-main.has-detail td{box-shadow:none;padding-bottom:2px}
 .ret-t tr.ret-detail td{box-shadow:inset 0 -1px 0 var(--border);padding-top:0;white-space:normal}
-.ret-t tbody tr:last-child td{box-shadow:none}
+.ret-t tr.ret-dh th{background:var(--surface-2);color:var(--text);font-size:calc(14px * var(--uz, 1));white-space:normal;
+  padding:8px;box-shadow:inset 0 -1px 0 var(--border),inset 0 1px 0 var(--border)}
+.ret-dh .ret-dn{font-weight:600;margin-right:8px}
+.ret-dh .ret-today{font-weight:400;margin-left:12px;white-space:nowrap}
+.ret-dh .ret-today .msr,.ret-t .job .sub .msr{vertical-align:-3px;font-size:calc(14px * var(--uz, 1))}
+.ret-dh .ret-today .msr{color:var(--ok)}
 .ret-t td.place{white-space:normal;min-width:12em}
 .ret-t td.owner{white-space:normal;min-width:6em}
+.ret-t td.job{white-space:normal;min-width:12em}
+.ret-t td.st{white-space:normal;min-width:6em}
+.ret-t td.st .pill{display:inline-block;margin:0 4px 4px 0}
+.ret-t td.clean{white-space:normal;min-width:7em;max-width:9em}
 .ret-t td.num{text-align:right;font-variant-numeric:tabular-nums}
-.ret-t .sub{display:block;color:var(--muted);font-size:calc(11.5px * var(--uz, 1));white-space:normal;overflow-wrap:anywhere;
+.ret-t .sub{display:block;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:normal;overflow-wrap:anywhere;
   text-align:left;flex:none;margin:0}
 .ret-t td.place .sub{word-break:break-all}
 .ret-t td.num .sub{text-align:right;white-space:nowrap}
-.ret-t .pill+.pill{margin-left:4px}
 .ret-t .muted{color:var(--muted)}
+.ret-t .ret-id{overflow-wrap:normal}
+.rc-plan{margin:0}
+.rc-plan .btn.sm{font-size:calc(14px * var(--uz, 1));min-height:32px;font-weight:600;white-space:nowrap}
 .ret-dl{display:flex;flex-wrap:wrap;gap:2px 16px;color:var(--muted);font-size:calc(12px * var(--uz, 1));overflow-wrap:anywhere}
 .ret-dl>span{min-width:0}
-.ret-dl code{font-size:calc(11.5px * var(--uz, 1))}
+.ret-dl b{color:var(--text);font-weight:600}
+.ret-dl code{font-size:calc(12px * var(--uz, 1))}
 .ret-t tr:target td,.ret-t tr:target+tr.ret-detail td{background:var(--surface-2)}
-@media (max-width:700px){
-  table.ret-t,.ret-t tbody,.ret-t tr,.ret-t td{display:block;width:auto;white-space:normal}
+.ret-empty{display:flex;gap:8px;align-items:flex-start;padding:12px 16px;border-radius:8px;background:var(--surface);
+  box-shadow:inset 0 0 0 1px var(--border);color:var(--muted)}
+.ret-empty>.msr{flex:none}
+.ret-rec .pill .msr{vertical-align:-3px;font-size:calc(14px * var(--uz, 1))}
+@media (max-width:900px){
+  table.ret-t,.ret-t tbody,.ret-t tr,.ret-t td,.ret-t th{display:block;width:auto;white-space:normal}
   .ret-t thead{display:none}
-  .ret-t tr.ret-main{padding:6px 4px 0}
-  .ret-t tr.ret-detail{padding:0 4px 6px;box-shadow:inset 0 -1px 0 var(--border)}
-  .ret-t tr.ret-main:not(.has-detail){padding-bottom:6px;box-shadow:inset 0 -1px 0 var(--border)}
-  .ret-t td,.ret-t tr.ret-main td,.ret-t tr.ret-detail td{box-shadow:none;padding:2px 8px;min-width:0}
+  .ret-t tr.ret-dh th{box-shadow:none;border-radius:8px}
+  .ret-t tr.ret-main{padding:8px 4px 0}
+  .ret-t tr.ret-detail{padding:0 4px 8px;box-shadow:inset 0 -1px 0 var(--border)}
+  .ret-t tr.ret-main:not(.has-detail){padding-bottom:8px;box-shadow:inset 0 -1px 0 var(--border)}
+  .ret-t td,.ret-t tr.ret-main td,.ret-t tr.ret-detail td{box-shadow:none;padding:2px 8px;min-width:0;max-width:none}
   .ret-t tr.ret-main td{display:flex;gap:8px}
   .ret-t td.num,.ret-t td.num .sub{text-align:left}
   .ret-t tr.ret-main td::before{content:attr(data-k);flex:0 0 6.5em;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
   .ret-t td>div{min-width:0;flex:1}
+  .rc-plan .btn.sm{width:100%;justify-content:center}
+}
+@media (max-width:900px),(pointer:coarse){
+  .rc-plan .btn.sm{min-height:44px}
+  a.rc-disk{min-height:44px;align-items:center}
 }
 </style>"""
 
-COLS = ("자리", "주인", "처분", "현재 크기", "상한", "가장 오래된 것", "주간 증가", "정리 잡", "상태")
+COLS = ("자리", "주인·처분", "현재 크기", "가장 오래된 것", "주간 증가", "정리 잡", "상태", "비우기")
+_MORE_LINES = re.compile(r"외 (\d+)줄")
 
 
 def _iso(epoch):
@@ -75,39 +122,184 @@ def _sub(text):
     return f'<span class="sub">{ui.esc(text)}</span>' if text else ""
 
 
-def _limit_cell(p):
-    """상한(알림 문턱)만 — 실행기 상수는 상세 줄로 간다."""
+def _disk_kind(row):
+    pct = (row or {}).get("pct")
+    if pct is None:
+        return "idle"
+    return "bad" if pct >= 90 else ("warn" if pct >= 80 else "idle")
+
+
+def _slug(mount):
+    if mount is None:
+        return "none"
+    return "root" if mount == "/" else retention._slug(mount)
+
+
+# ── 디스크 묶음 ─────────────────────────────────────────────────────────
+
+def disk_groups(pl, now=None):
+    """자리를 놓인 디스크마다 묶는다 → `[{"mount": 글 | None, "row": df 행 | None, "places": [...]}]`.
+
+    사용률 높은 묶음부터, 경로가 지금 없는(`os.path.exists` 가 거짓) 자리는 맨 끝 `mount` None 묶음이다 — 모르는 디스크에
+    넣지 않는다(설계 판단 52). 마운트는 `retention._mount_of`, 디스크 행은 묶음마다 `retention.df_row` 한 번이다(행의
+    `path` 가 곧 그 마운트다 — 기록의 `mount` 와 같은 값). 묶음 안 차례는 받은 `pl` 차례 그대로다(화면이 크기 순으로 넘긴다).
+    `now` 는 계약 꼴이다 — 묶음은 지금 값만 읽는다."""
+    del now
+    groups, missing = {}, []
+    for p in pl:
+        path = p.get("path") or ""
+        if not (path and os.path.exists(path)):
+            missing.append(p)
+            continue
+        mount = retention._mount_of(path)
+        g = groups.get(mount)
+        if g is None:
+            try:
+                row = retention.df_row(mount)
+            except Exception as e:  # noqa: BLE001 — 디스크를 못 읽으면 「디스크를 모른다」로 서고 화면은 산다
+                print(f"[retention_page] 디스크를 못 읽었다({mount}): {e}", file=sys.stderr)
+                row = None
+            g = groups[mount] = {"mount": mount, "row": row, "places": []}
+        g["places"].append(p)
+    out = sorted(groups.values(), key=lambda g: (-(g["row"]["pct"] if g["row"] else -1), g["mount"]))
+    if missing:
+        out.append({"mount": None, "row": None, "places": missing})
+    return out
+
+
+def _today_link(rec):
+    """묶음 머리의 「오늘 hh:mm 손으로 n개 · 크기 지움」 → 그 기록 화면."""
+    at = str(rec["start"].get("at") or "")
+    hhmm = at[11:16] if len(at) >= 16 else ""
+    c = rec["counts"]
+    text = f"오늘 {hhmm} 손으로 {int(c.get('removed') or 0)}개 · {retention.fmt_bytes(int(c.get('removed_bytes') or 0))} 지움"
+    href = f"{retention_clean_page.RECORD_PREFIX}{int(rec['no'])}"
+    return f'<a class="ret-today" href="{ui.esc(ui.url(href))}">{ui.icon("check_circle_outline")} {ui.esc(text)}</a>'
+
+
+def _group_head(g, today):
+    if g["mount"] is None:
+        inner = '<span class="ret-dn">경로 없는 자리</span><span class="muted">디스크를 모른다</span>'
+    else:
+        inner = (f'<span class="ret-dn">디스크 {ui.esc(g["mount"])}</span>'
+                 + ui.pill(_disk_kind(g["row"]), retention.disk_text(g["row"])))
+        rec = today.get(g["mount"])
+        if rec:
+            inner += _today_link(rec)
+    return (f'<tr id="disk-{ui.esc(_slug(g["mount"]))}" class="ret-dh">'
+            f'<th colspan="{len(COLS)}" scope="rowgroup">{inner}</th></tr>')
+
+
+# ── 칸 ────────────────────────────────────────────────────────────────
+
+def _limit_text(p):
+    """현재 크기 칸 둘째 줄 「상한 …」(알림 문턱) — 실행기 상수는 상세 줄로 간다."""
     bits = []
     if p.get("max_gb") is not None:
         bits.append(f"{p['max_gb']:g}GB")
     if p.get("max_age_days") is not None:
         bits.append(f"{p['max_age_days']:g}일")
-    return ui.esc(" · ".join(bits)) if bits else '<span class="muted">없음</span>'
+    return "상한 " + (" · ".join(bits) if bits else "없음")
 
 
-def _job_cell(p, job):
-    """켜짐/꺼짐 칩과 마지막 실행 시각만 — 잡 이름·결과 줄·링크는 상세 줄로 간다."""
+def _last_result(p, job):
+    """「지난」 뒤의 결과 글 — 배치 잡은 마지막 결과 글의 앞 두 조각(` · ` 로 가름) 그대로, 유닛은 지운 수를 모른다(판단 53)."""
+    ok = job.get("last_ok")
+    word = "" if ok is None else ("성공" if ok else "실패")
+    if p["runner"].startswith("unit:"):
+        return " · ".join(x for x in (word, "지운 수 기록 밖") if x)
+    head = " · ".join(str(job.get("detail") or "").split(" · ")[:2]).strip()
+    if ok is False:
+        return " · ".join(x for x in (word, head) if x)
+    return head or word
+
+
+def _next_at(p, job, now_dt):
+    if not job or job.get("enabled") is False:
+        return None
+    try:
+        return retention.next_at(p, now_dt)
+    except Exception as e:  # noqa: BLE001 — 다음 때를 못 읽으면 그 조각만 빠진다
+        print(f"[retention_page] 다음 정리 때를 못 읽었다({p['key']}): {e}", file=sys.stderr)
+        return None
+
+
+def _job_cell(p, job, now):
+    """첫 줄 잡 이름, 둘째 줄 「다음 <when_text> · 지난 <ui.ts> <결과 글>」. 꺼짐은 상태 칸이 말한다."""
     if not p.get("runner"):
-        return '<span class="muted">없음</span>'
+        # clean_off — 정리 잡이 꺼져 core_places 가 실행기를 비운 자리다. 「없음」이면 비우기 칸 「정리 잡 꺼짐」과 엇갈린다
+        return f'<span class="muted">{"꺼짐" if p.get("clean_off") else "없음"}</span>'
     if job is None:
         return ui.pill("warn", "못 찾음")
-    on = ui.pill("ok", "켜짐") if job.get("enabled") is not False else ui.pill("warn", "꺼짐")
-    when = (ui.ts(_iso(job["last_at"])) if job.get("last_at")
-            else ("모름" if job.get("last_unknown") else "안 돎"))
-    return f"{on} {when}"
+    now_dt = _dt.datetime.fromtimestamp(now)
+    bits = []
+    when = retention.when_text(_next_at(p, job, now_dt), now_dt)
+    if when:
+        bits.append(ui.esc(f"다음 {when}"))
+    if job.get("last_at"):
+        res = _last_result(p, job)
+        bits.append(f"지난 {ui.ts(_iso(job['last_at']))}" + (f" {ui.esc(res)}" if res else ""))
+    else:
+        bits.append("지난 모름" if job.get("last_unknown") else "아직 안 돎")
+    name = ui.esc(job.get("name") or p["runner"])
+    return f'<span class="jn">{name}</span><span class="sub">{ui.icon("schedule")} {" · ".join(bits)}</span>'
 
 
-def _status_cell(v, m):
+def _status_cell(v, m, job):
     kind, text = retention.STATUS[v["status"]]
     out = ui.pill(kind, text)
+    if job is not None and job.get("enabled") is False and v["status"] != "job_off":
+        out += ui.pill(*retention.STATUS["job_off"])
     if m and m.get("partial"):
         out += ui.pill("warn", "일부만 잼")
     return out
 
 
-def _detail_items(p, m, v, job):
-    """상세 줄의 조각들(이미 이스케이프한 HTML) — 긴 글은 전부 여기다. 상수는 하나씩 따로 서서 줄바꿈된다."""
-    items = []
+def _clean(p, job):
+    """비우기 칸 → (칸 HTML, 상세 줄 앞 조각 또는 빈 글, 폼인가)."""
+    batch_href = (job or {}).get("href") or "/batch"
+    if p.get("clean") or p.get("clean_off"):    # clean_off — 정리 잡이 꺼져 core_places 가 실행기를 비운 자리(판단 43)
+        if p.get("clean") and (job or {}).get("enabled") is True:
+            return None, "", True
+        lead = (f'<b>비우기 없음 · 정리 잡 꺼짐</b> 정리 잡이 꺼져 있어 다음 정리가 없다 — '
+                f'<a href="{ui.esc(ui.url(batch_href))}">배치 화면</a>에서 켜면 「지울 것 보기」가 선다')
+        return "정리 잡 꺼짐", lead, False
+    if not os.path.exists(p.get("path") or ""):
+        short, long = "경로 없음", "경로가 없다 — 지울 것이 없다"
+    elif p.get("clean_why"):
+        short, long = p["clean_why"]["short"], p["clean_why"].get("long") or ""
+    elif not p.get("runner"):
+        short, long = "정리 잡 없음", "정리 잡이 없어 화면이 쓸 지우는 기준이 없다 — 무엇을 지울지는 사람이 정한다"
+    elif p.get("disposal") == "알림만":
+        short, long = "지우지 않는 자리", "정리 잡이 이 자리를 지우지 않는다 — 지우는 기준이 없다"
+    else:
+        short, long = "정리 잡이 맡는다", "정리 잡이 제 기준으로 지운다 — 이 화면에는 그 기준을 재는 길이 없다"
+    lead = f"<b>{ui.esc('비우기 없음 · ' + short)}</b>" + (f" {ui.esc(long)}" if long else "")
+    return short, lead, False
+
+
+def _plan_form(p, token):
+    return (f'<form class="rc-plan" method="post" action="{ui.url("/op")}?name=retention-plan&amp;key={ui.esc(p["key"])}">'
+            f'{ui.hidden("token", token)}<button type="submit" class="btn sm ghost">지울 것 보기</button></form>'
+            f'{_sub("재 보기만 한다")}')
+
+
+def _partial_item(m):
+    """「일부만 잼」 풀이 — 측정 오류 줄의 「외 n줄」로 못 읽은 폴더 수를 센다(판단 38)."""
+    err = str(m.get("err") or "").split(" · ")[0]
+    if "시간 초과" in err:
+        return "<b>일부만 잼</b> " + ui.esc("시간 안에 다 못 재 크기가 덜 셌다 — 실제는 이보다 크다")
+    n = (1 + int(_MORE_LINES.search(err).group(1))) if _MORE_LINES.search(err) else (1 if err else 0)
+    text = (f"권한이 없어 못 읽은 폴더 {n}곳은 크기에서 빠졌다 — 실제는 이보다 크다" if n
+            else "권한이 없어 못 읽은 폴더가 크기에서 빠졌다 — 실제는 이보다 크다")
+    return "<b>일부만 잼</b> " + ui.esc(text)
+
+
+def _detail_items(p, m, v, job, lead):
+    """상세 줄의 조각들(이미 이스케이프한 HTML) — 긴 글은 전부 여기다. 비우기 까닭과 일부만 잰 풀이가 앞에 선다."""
+    items = [lead] if lead else []
+    if m.get("partial"):
+        items.append(_partial_item(m))
     why = " · ".join(x for x in (v.get("size_why"), v.get("job_why")) if x)
     if why:
         items.append(ui.esc(why))
@@ -134,46 +326,133 @@ def _detail_items(p, m, v, job):
     return items
 
 
-def _place_row(p, m, job, rounds, now):
+def _place_row(p, m, job, rounds, now, token):
     v = retention.judge(p, m, job, now)
     m = m or {}
     size = retention.fmt_bytes(m.get("bytes"))
     if m and not m.get("exists", True):
         size = "없음"
-    entries = _sub(f"항목 {m['entries']}개") if m.get("entries") is not None else ""
+    entries = _sub(f"항목 {m['entries']:,}개") if m.get("entries") is not None else ""
     grow = retention.weekly_growth(rounds, p["key"])
     grow_html = (ui.esc(("+" if grow > 0 else "") + retention.fmt_bytes(grow)) if grow is not None
                  else '<span class="muted">기록 7일 미만</span>')
     oldest = (ui.esc(retention._days(m["oldest_days"])) if m.get("oldest_days") is not None else "—")
-    items = _detail_items(p, m, v, job)
+    word, lead, form = _clean(p, job)
+    clean_html = _plan_form(p, token) if form else f'<span class="muted">{ui.esc(word)}</span>'
+    items = _detail_items(p, m, v, job, lead)
+    owner = (f'<span class="ret-id">{ui.esc(p["owner"] or "주인 없음")}</span>{_sub(p["disposal"])}')
     main = (f'<tr id="{ui.esc(p["key"])}" class="ret-main{" has-detail" if items else ""}">'
             + _td("자리", f'<b>{ui.esc(p["label"])}</b>{_sub(p["path"])}', "place")
-            + _td("주인", ui.esc(p["owner"] or "주인 없음"), "owner")
-            + _td("처분", ui.esc(p["disposal"]))
-            + _td("현재 크기", ui.esc(size) + entries, "num")
-            + _td("상한", _limit_cell(p))
+            + _td("주인·처분", owner, "owner")
+            + _td("현재 크기", ui.esc(size) + entries + _sub(_limit_text(p)), "num")
             + _td("가장 오래된 것", oldest, "num")
             + _td("주간 증가", grow_html, "num")
-            + _td("정리 잡", _job_cell(p, job))
-            + _td("상태", _status_cell(v, m))
+            + _td("정리 잡", _job_cell(p, job, now), "job")
+            + _td("상태", _status_cell(v, m, job), "st")
+            + _td("비우기", clean_html, "clean")
             + "</tr>")
     if not items:
         return main
-    detail = ('<tr class="ret-detail"><td colspan="9"><div class="ret-dl">'
+    detail = (f'<tr class="ret-detail"><td colspan="{len(COLS)}"><div class="ret-dl">'
               + "".join(f"<span>{x}</span>" for x in items) + "</div></td></tr>")
     return main + detail
 
 
-def _table(rows, cols):
+def _table(bodies, cols, cls=""):
+    """`bodies` 는 tbody 마다의 줄 HTML 목록이다."""
     head = "".join(f"<th>{ui.esc(c)}</th>" for c in cols)
-    return f'<div class="ret-wrap"><table class="ret-t"><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+    tb = "".join(f"<tbody>{''.join(rows)}</tbody>" for rows in bodies)
+    return f'<div class="ret-wrap"><table class="ret-t{(" " + cls) if cls else ""}"><thead><tr>{head}</tr></thead>{tb}</table></div>'
 
+
+# ── 손으로 지운 기록 ───────────────────────────────────────────────────
+
+def _rec_state(rec):
+    """기록 상태 → 알약 HTML."""
+    state, c = rec["state"], rec["counts"]
+    end = rec.get("end") or {}
+    if state == "running":
+        return ui.pill("idle", "지우는 중", "hourglass_top")
+    if state == "cut":
+        return ui.pill("warn", "중간에 멈춤", "warning")
+    if state == "busy":
+        return ui.pill("idle", "지우지 않음 — 정리 잡이 도는 중")
+    if state == "blocked":
+        return ui.pill("bad", "지우다 멈춤" if c.get("removed") else "지우지 않음", "report_problem") + (
+            _sub(str(end.get("blocked") or "")))
+    if c.get("failed"):
+        return ui.pill("bad", "일부 못 지움", "report_problem")
+    if not c.get("removed"):
+        return ui.pill("idle", "지운 것 없음")                  # 남기거나 이미 없었던 것뿐 — 초록 「지움」이 아니다
+    return ui.pill("ok", "지움", "check_circle_outline")
+
+
+def _rec_row(rec):
+    start, c = rec["start"], rec["counts"]
+    end = rec.get("end") or {}
+    href = f"{retention_clean_page.RECORD_PREFIX}{int(rec['no'])}"
+    label = start.get("label") or start.get("key") or ""
+    notes = []
+    if c.get("kept"):
+        names = " · ".join(str(x) for x in (c.get("kept_names") or ()) if x)
+        notes.append(f"남김 {int(c['kept'])}" + (f" — {names}" if names else ""))
+    if c.get("failed"):
+        notes.append(f"못 지움 {int(c['failed'])}")
+    if c.get("unknown"):
+        notes.append(f"결과 모름 {int(c['unknown'])}")
+    if c.get("skipped"):
+        notes.append(f"뺌 {int(c['skipped'])}")
+    before, after = start.get("before"), end.get("after")
+    if before and after:
+        disk = retention.disk_change_text(before, after)
+    elif before:
+        disk = f"지우기 전 {retention.disk_text(before)}"
+    else:
+        disk = "—"
+    where = (f'<a href="{ui.esc(ui.url(href))}">{ui.esc(label)}</a>'
+             f'<span class="sub">{_rec_state(rec)} {ui.esc(" · ".join(notes))}</span>')
+    return ('<tr class="ret-main">'
+            + _td("때", ui.ts(start.get("at")))
+            + _td("자리 · 결과", where, "place")
+            + _td("지운 수", ui.esc(f"{int(c.get('removed') or 0):,}개"), "num")
+            + _td("크기", ui.esc(retention.fmt_bytes(int(c.get("removed_bytes") or 0))), "num")
+            + _td("디스크 남은 자리", ui.esc(disk), "owner")
+            + "</tr>")
+
+
+def _records_section(recs):
+    out = ['<h2 id="cleaned" class="sect ret-h">손으로 지운 기록</h2>']
+    if not recs:
+        out.append(f'<div class="ret-empty">{ui.icon("receipt_long")}<span>「지울 것 보기」에서 지우면 여기에 '
+                   '때·자리·개수·크기와 지운 목록이 남는다. 정리 잡이 지운 양은 자리마다 「정리 잡」 칸과 '
+                   f'<a href="{ui.esc(ui.url("/batch"))}">배치 화면</a>에 있다.</span></div>')
+        return "".join(out)
+    out.append(_table([[_rec_row(r) for r in recs]], ("때", "자리 · 결과", "지운 수", "크기", "디스크 남은 자리"), "ret-rec"))
+    return "".join(out)
+
+
+def _read_records(now):
+    """(최근 기록들, {마운트: 오늘 기록}) — 기록 파일을 못 읽어도 화면은 산다."""
+    try:
+        recs = retention_clean.recent_records(RECORDS_SHOWN)
+    except Exception as e:  # noqa: BLE001
+        print(f"[retention_page] 손으로 지운 기록을 못 읽었다: {e}", file=sys.stderr)
+        recs = []
+    try:
+        today = retention_clean.today_by_mount(now)
+    except Exception as e:  # noqa: BLE001
+        print(f"[retention_page] 오늘 지운 기록을 못 읽었다: {e}", file=sys.stderr)
+        today = {}
+    return recs, today
+
+
+# ── 대장에 없는 큰 자리 ─────────────────────────────────────────────────
 
 def _unlisted(last):
     items = (last or {}).get("unlisted") or []
     scans = (last or {}).get("scan") or []
     scan_s = retention.scan_settings()
-    out = [f'<h2 id="unlisted" class="sect">대장에 없는 큰 자리</h2>',
+    out = ['<h2 id="unlisted" class="sect ret-h">대장에 없는 큰 자리</h2>',
            f'<p class="ret-note">훑기 뿌리 {ui.esc(", ".join(scan_s["roots"]))} 를 깊이 {scan_s["depth"]} 까지 훑어, '
            f'대장 자리를 뺀 잔여가 {ui.esc(retention.fmt_bytes(scan_s["min_bytes"]))} 이상인 경로다(같은 바이트는 한 번만 센다). '
            f'대장에 올리려면 사이트 설정 <code>[retention.places.&lt;키&gt;]</code> 에 적는다.</p>']
@@ -187,12 +466,14 @@ def _unlisted(last):
     rows = [f'<tr id="{ui.esc(retention.anchor_for_path(u["path"]))}" class="ret-main">'
             + _td("경로", ui.esc(u["path"]), "place") + _td("잔여 크기", ui.esc(retention.fmt_bytes(u["bytes"])), "num")
             + "</tr>" for u in items]
-    out.append(_table(rows, ("경로", "잔여 크기")))
+    out.append(_table([rows], ("경로", "잔여 크기")))
     return "".join(out)
 
 
-def render(now=None):
-    """본문 HTML."""
+# ── 화면 ──────────────────────────────────────────────────────────────
+
+def render(now=None, token=""):
+    """본문 HTML. `token` 은 「지울 것 보기」 폼(`POST /op`)에 들어간다."""
     now = time.time() if now is None else now
     errors = []
     pl = retention.places(errors)
@@ -200,14 +481,16 @@ def render(now=None):
     good = [r for r in rounds if "places" in r]
     last = good[-1] if good else None
     jobs = retention.job_views(pl)
-    parts = [CSS]
-    head = []
-    for d in (last or {}).get("df") or ():
-        kind = "bad" if d["pct"] >= 90 else ("warn" if d["pct"] >= 80 else "idle")
-        head.append(ui.pill(kind, f'디스크 {d["path"]} {d["pct"]}%'))
-    if last:
-        head.append(f'<span class="meta">마지막 측정 {ui.ts(last.get("at") or _iso(last["ts"]))}'
-                    f' · {last.get("took_sec", "?")}초</span>')
+    measured = (last or {}).get("places") or {}
+    order = sorted(pl, key=lambda p: (-((measured.get(p["key"]) or {}).get("bytes") or -1), p["key"]))
+    groups = disk_groups(order, now)
+    recs, today = _read_records(now)
+    parts = [CSS, '<div class="ret">']
+    head = [f'<a class="rc-disk" href="#disk-{ui.esc(_slug(g["mount"]))}">'
+            + ui.pill(_disk_kind(g["row"]), f'디스크 {g["mount"]} {retention.disk_text(g["row"])}') + "</a>"
+            for g in groups if g["mount"] is not None]
+    when = f'크기는 {ui.ts(last.get("at") or _iso(last["ts"]))} 측정 · ' if last else ""
+    head.append(f'<span class="ret-meta">{when}남은 자리는 지금 값</span>')
     parts.append(f'<div class="ret-head">{"".join(head)}</div>')
     if last and now - last["ts"] > retention.MEASURE_STALE_SEC:
         parts.append(ui.stale_chip(f"측정이 {retention._days((now - last['ts']) / 86400)} 전 값이다",
@@ -219,18 +502,18 @@ def render(now=None):
         parts.append(ui.empty("측정 기록이 아직 없다 — 배치 잡 「보관 자리 크기 재기」가 매일 03:50 에 잰다"))
     for e in errors + list((last or {}).get("ledger_errors") or ()):
         parts.append(f'<p class="meta">{ui.pill("warn", "대장 항목 건너뜀")} {ui.esc(e)}</p>')
-    parts.append('<p class="ret-note">상한은 알림 문턱이다 — 사이트 설정 <code>[retention]</code> 의 상한을 고쳐도 정리 '
-                 '실행기가 지우는 것은 바뀌지 않는다. 실행기가 실제로 쓰는 값은 자리 밑 상세 줄의 「실행기 상수」다. '
-                 '정리 잡이 기준 일수(자리마다, 기본 3일) 넘게 안 돌면 「오래 안 돎」이다.</p>')
-    measured = (last or {}).get("places") or {}
-    order = sorted(pl, key=lambda p: (-((measured.get(p["key"]) or {}).get("bytes") or -1), p["key"]))
-    rows = [_place_row(p, measured.get(p["key"]), jobs.get(p["key"]), good, now) for p in order]
-    parts.append(_table(rows, COLS))
+    parts.append('<p class="ret-note">자리는 놓인 디스크마다 묶었다. 「지울 것 보기」는 그 자리 정리 잡과 같은 기준으로 지금 '
+                 '지울 수 있는 것을 재 본다 — 지우는 것은 목록과 확인을 거친 뒤다. 상한은 알림 문턱이다.</p>')
+    bodies = [[_group_head(g, today)]
+              + [_place_row(p, measured.get(p["key"]), jobs.get(p["key"]), good, now, token) for p in g["places"]]
+              for g in groups]
+    parts.append(_table(bodies, COLS))
+    parts.append(_records_section(recs))
     parts.append(_unlisted(last))
+    parts.append("</div>")
     return "".join(parts)
 
 
 def render_page(token=""):
-    """`GET /retention` — 화면 한 장."""
-    del token
-    return ui.page("보관 현황", render(), active=PATH, subtitle="보관 정책 대장과 마지막 측정")
+    """`GET /retention` — 화면 한 장. `token` 은 「지울 것 보기」 폼에 들어간다."""
+    return ui.page("보관 현황", render(token=token), active=PATH, subtitle="보관 정책 대장과 마지막 측정")

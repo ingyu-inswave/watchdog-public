@@ -100,7 +100,10 @@ def test_band_css_generalised():
             "  html:not(.sw-zoom) [data-mine-board] [data-nav-item][data-mine-iid]"
             "{touch-action:pan-y;touch-action:pan-y pinch-zoom}")
     # 엔진은 폰 판정에서만 민다 — 행의 touch-action 도 그 블록 안에만 있다(최종 리뷰 Minor: 밖에 있으면 데스크톱 터치 화면의 가로 이동을 막는다)
-    assert css.count(rule) == 1 and rule in media_block(css, "@media (max-width:1179px) and (pointer:coarse){")
+    # 같은 머리의 블록이 여럿일 수 있다(#20485 판 2 가 마킹 그림 블록을 앞에 더했다) — 그 머리의 블록 가운데 하나 안에 있으면 된다
+    head = "@media (max-width:1179px) and (pointer:coarse){"
+    blocks = [media_block(css[m.start():], head) for m in re.finditer(re.escape(head), css)]
+    assert css.count(rule) == 1 and any(rule in b for b in blocks)
     assert "bg.className='sw-bg sw-'+dir+' sw-'+(act.cls||'go')" in ui.SWIPE_JS
 
 

@@ -1,4 +1,4 @@
-"""팀원 요청(`tracker.ASK_SRC`) 이슈에 사람 손 없이 도는 콘솔 일이 소음을 내지 않는다(이슈 #20494, 인터페이스 점검 I-1).
+"""팀원 요청(사본 표 `team_ask` 의 행이 있는 이슈 — 출처 글이 아니다, 이슈 #20494 판 2 M-4) 에 사람 손 없이 도는 콘솔 일이 소음을 내지 않는다(이슈 #20494, 인터페이스 점검 I-1).
 
 서버는 요청 이슈의 일반 쓰기를 전부 409 `use_ask` 로 막는다. 요청 카드는 뒤 판이라 그 사이 옛 모양의 콘솔 일 — 발사 차단·조용시간 깨우기·
 묵은 이슈 정리 — 이 요청을 건드려 로그와 알림이 쌓이지 않게 한다. 양 상태로 잰다: 보통 팀 이슈는 그대로 로그·알림·정리 후보가 된다.
@@ -28,8 +28,10 @@ def conn():
     c = tracker.connect()
     team_fixture.joined(c)                                    # 나 = alice
     for iid, ask, who in ((ME, True, "alice"), (OTHER_ASK, True, "bob"), (PLAIN, False, "bob")):
-        team_fixture.team_issue(c, iid, size="S", assignee="alice", created_login=who,
-                                **({"src_kind": "web", "src_detail": "팀원 요청"} if ask else {}))
+        team_fixture.team_issue(c, iid, size="S", assignee="alice", created_login=who)
+        if ask:                                               # 요청은 사본 표의 행이다 — 출처 글은 일부러 안 넣는다(M-4)
+            c.execute("INSERT INTO team_ask(issue_id, from_login, to_login, state) VALUES (?, ?, 'alice', 'waiting')", (iid, who))
+    c.commit()
     yield c
     c.close()
 
@@ -58,11 +60,10 @@ def _events(conn, iid, kind):
 # ── 술어 ─────────────────────────────────────────────────────────────
 
 def test_is_ask_and_clause_agree(conn):
-    rows = {r["id"]: r for r in conn.execute("SELECT * FROM issue WHERE id IN (?,?,?)", (ME, OTHER_ASK, PLAIN))}
-    assert [tracker.is_ask(rows[i]) for i in (ME, OTHER_ASK, PLAIN)] == [True, True, False]
-    sql = conn.execute(f"SELECT id FROM issue_task t WHERE {tracker.ask_clause('t')} ORDER BY id").fetchall()
+    assert [tracker.is_ask(conn, i) for i in (ME, OTHER_ASK, PLAIN)] == [True, True, False]
+    sql = conn.execute(f"SELECT id FROM issue_task t WHERE {tracker.ask_clause(conn, 't')} ORDER BY id").fetchall()
     assert [r["id"] for r in sql] == [ME, OTHER_ASK]
-    assert [tracker.asked_by_me(conn, rows[i]) for i in (ME, OTHER_ASK, PLAIN)] == [True, False, False]
+    assert [tracker.asked_by_me(conn, i) for i in (ME, OTHER_ASK, PLAIN)] == [True, False, False]
 
 
 # ── 발사 차단 ────────────────────────────────────────────────────────

@@ -622,12 +622,12 @@ def test_failed_refresh_keeps_the_list_and_shows_time_retry_and_reason():
     got = _run(r"""
       var RD = Date, T = [8, 11];
       Date = function(){ return new RD(2026, 11, 6, T[0], T[1], 0); }; Date.now = RD.now;
-      function txt(e){ return (e.textContent || '') + e.children.map(txt).join(''); }
+      function txt(e){ return (e.textContent || e.text || '') + (e.children || []).map(txt).join(''); }   /* 글 마디(createTextNode)는 text */
       function find(e, tag){ if (e.tagName === tag) return e;
-        for (var i = 0; i < e.children.length; i++) { var f = find(e.children[i], tag); if (f) return f; } return null; }
+        for (var i = 0; i < (e.children || []).length; i++) { var f = find(e.children[i], tag); if (f) return f; } return null; }
       function card(w){ var e = w.inserted[w.inserted.length - 1];
         return {n: w.inserted.length, removed: e.removed, role: e.getAttribute('role'), text: txt(e),
-                head: txt(e.children[0]), why: txt(find(e, 'DETAILS')), btn: find(e, 'BUTTON').textContent,
+                head: txt(e.children[0]), why: txt(find(e, 'DETAILS')), btn: txt(find(e, 'BUTTON')),
                 icon: txt(find(e, 'SPAN'))}; }
       var w = boot(), r = {};
       w.call(); await flush();
@@ -653,9 +653,9 @@ def test_failed_refresh_keeps_the_list_and_shows_time_retry_and_reason():
       r.last = card(w);
       return r;
     """)
-    head = "새 목록을 받지 못했다 — 아래는 {} 에 받은 목록이다다시 받기"
+    head = "새 목록을 받지 못했다 — 아래는 {} 에 받은 목록이다refresh다시 받기"
     assert got["net"]["head"] == "report_problem" + head.format("08:11") and got["net"]["role"] == "alert"
-    assert got["net"]["why"] == "까닭연결 실패 (net)" and got["net"]["btn"] == "다시 받기" and got["kept"] is True
+    assert got["net"]["why"] == "까닭연결 실패 (net)" and got["net"]["btn"] == "refresh다시 받기" and got["kept"] is True
     assert got["okRemoved"] is True
     assert got["e500"]["n"] == 2 and got["e500"]["head"].endswith(head.format("08:20"))     # 마지막 받은 시각
     assert got["e500"]["why"] == "까닭응답 500" and got["e500"]["removed"] is False

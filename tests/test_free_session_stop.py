@@ -204,3 +204,22 @@ def test_stop_failure_is_said(monkeypatch):
     _live()
     code, body, loc, _s, _d = _post(monkeypatch, gone=False, seen="rest", back="flow")
     assert loc == "" and "종료됐는지 알 수 없다" in body
+
+
+# ── 배치 세션은 원래 이름으로 안다(이슈 #20277) ──
+
+def test_batch_session_row_carries_its_registry_name_and_takes_the_job_lane(conn):
+    """제목은 잡 state 의 이름(요약으로 바뀔 수 있다)이고, `batch-` 판정은 등록부의 원래 이름으로 한다 — 줄은 이슈 목록 갈래가 아니다."""
+    _live(job="working", status="busy", name="batch-edge-push")
+    [r] = _rows(conn)
+    assert r["name"] == "batch-edge-push" and r["title"] == "메일 초안"
+    [f] = _flow(conn)
+    assert f["job"] == "batch" and flow.tab_key(f) == "job"
+
+
+def test_nameless_registry_falls_back_to_the_job_name_and_hand_sessions_are_not_batch(conn):
+    _live(job="working", status="busy")
+    [r] = _rows(conn)
+    assert r["name"] == "메일 초안"                        # 등록부 이름이 없으면 잡 state 의 이름
+    [f] = _flow(conn)
+    assert f["job"] == "" and flow.tab_key(f) == "work"

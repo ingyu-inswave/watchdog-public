@@ -1036,7 +1036,12 @@ def test_here_is_stripped_everywhere(gate, monkeypatch, capsys):
     ([], {"CLAUDECODE": "1"}, True),
     (["--no-stop"], {"CLAUDECODE": "1"}, True),
     (["--skip", "plugin-personal"], {"CLAUDECODE": "1"}, True),
-    (["--here"], {"CLAUDECODE": "1"}, False),
+    (["--here"], {"CLAUDECODE": "1"}, True),                           # 세션의 --here 는 막이가 아니다(이슈 #20545)
+    (["--here", "--no-stop"], {"CLAUDECODE": "1"}, True),
+    ([], {"CLAUDECODE": "1", "WATCHDOG_TEST_HERE": "1"}, False),
+    (["--here"], {}, False),
+    (["--here", "--no-stop"], {"CLAUDECODE": "1", "WATCHDOG_GATE_RUN": "1"}, False),
+    (["--here"], {"CLAUDECODE": "1", "WATCHDOG_PCRUN_INSIDE": "1"}, False),
     ([], {}, False),                                                   # 사람 터미널·배치·워커
     (["--only", "precheck"], {"CLAUDECODE": "1"}, False),
     (["--rerun", "pytest=a"], {"CLAUDECODE": "1"}, False),
@@ -1052,7 +1057,7 @@ def test_send_only_from_a_session_full_run(gate, argv, env, sends, repo_pair, mo
         assert got is None
     else:
         assert got == ["/usr/bin/python3", os.path.join(str(main), "bin", "pc-run"), "claude-test", "--priority",
-                       "session", "--", *argv]
+                       "session", "--", *[a for a in argv if a != "--here"]]
 
 
 def test_send_only_when_called_from_inside_the_measured_repo(gate, monkeypatch, repo_pair):

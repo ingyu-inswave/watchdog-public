@@ -288,7 +288,7 @@
       b._fast = Date.now() - at <= FAST;
       prim(b);
     }).catch(function(){
-      if (s.isConnected) s.innerHTML = '<p class="dgn-fail">진단을 읽지 못했다</p><button type="button" class="btn sm ghost nx-b" data-wf-again>'
+      if (s.isConnected) s.innerHTML = '<p class="dgn-fail">진단을 읽지 못했다</p><button type="button" class="btn sm ghost nx-b" data-wf-again data-keep-label="next">'
         + '<span class="msr" aria-hidden="true">refresh</span> 다시 받기</button>';
     });
   }
@@ -870,8 +870,11 @@
       if (!stale) {
         stale = el('div', 'alert lst-stale');
         stale.setAttribute('role', 'alert');
-        var head = el('p', 'lst-stale-h'), ic = el('span', 'msr', 'report_problem'), btn = el('button', 'btn', '다시 받기');
+        var head = el('p', 'lst-stale-h'), ic = el('span', 'msr', 'report_problem'), btn = el('button', 'btn'), bic = el('span', 'msr', 'refresh');
         ic.setAttribute('aria-hidden', 'true');
+        bic.setAttribute('aria-hidden', 'true');
+        btn.appendChild(bic); btn.appendChild(document.createTextNode('다시 받기'));      /* 못 받은 목록의 다음 동작 — 아이콘+글자(1-8) */
+        btn.setAttribute('data-keep-label', 'next');
         staleHead = el('b');
         btn.setAttribute('type', 'button');
         btn.setAttribute('data-stale-retry', '');
@@ -947,7 +950,35 @@
         + '<span class="msr msr--fill" aria-hidden="true">warning</span>' : '>')
         + (word ? '<span class="wf-tnw">' + esc(word) + '</span>' : '') + n + '</span>');
     });
+    tabsFit();       /* 수 칸이 바뀌면 탭 폭이 바뀐다 */
   }
+  /* 탭 줄 맞춤(이슈 #20485 5-3) — 좁은 폭에서는 탭 줄이 줄 안에서 옆으로 밀린다. 켜진 탭이 안 보이면 가운데로 옮기고, 더 밀 수 있는 쪽 끝을
+     `data-ov`(`l`·`r`·`lr`)로 알려 CSS 가 흐리게 한다. `skyline.js` 가 같은 식을 쓴다 */
+  var tabsMoved=false;      /* 사람이 줄을 밀었으면 다시 켜진 탭으로 되돌리지 않는다(수 칸이 갱신될 때마다 부르므로) */
+  function tabsFit(){
+    var n=document.querySelector('nav[data-badtip]');
+    if(!n)return;
+    var s=n.querySelector('a[aria-selected=true]');
+    if(s&&!tabsMoved&&n.scrollWidth>n.clientWidth){
+      var nr=n.getBoundingClientRect(),sr=s.getBoundingClientRect();
+      if(sr.left<nr.left||sr.right>nr.right)n.scrollLeft+=(sr.left+sr.width/2)-(nr.left+nr.width/2);
+    }
+    tabsMark(n);
+  }
+  /* 더 밀 수 있는 쪽 끝 표시만 — 사람이 줄을 밀 때(`scroll`)는 켜진 탭으로 되돌리지 않는다 */
+  function tabsMark(n){
+    var l=n.scrollLeft>1,r=n.scrollLeft+n.clientWidth<n.scrollWidth-1;
+    if(l||r)n.setAttribute('data-ov',(l?'l':'')+(r?'r':''));else n.removeAttribute('data-ov');
+  }
+  (function(){
+    var n=document.querySelector('nav[data-badtip]');
+    if(!n)return;
+    n.addEventListener('scroll',function(){tabsMark(n);},{passive:true});
+    ['wheel','touchstart','pointerdown'].forEach(function(t){n.addEventListener(t,function(){tabsMoved=true;},{passive:true});});
+    window.addEventListener('resize',function(){tabsMoved=false;tabsFit();});
+    tabsFit();
+    if(document.fonts&&document.fonts.ready)document.fonts.ready.then(tabsFit);
+  })();
   /* 탭 위 ← → (판단 30 — 새 키를 안 만든다) — 포커스를 옆 탭으로 옮기고, 끝에서는 멈춘 채 키를 먹는다. Enter 는 링크 그대로 연다.
      포커스가 탭 밖이면 손대지 않는다 — 본문의 ← → 는 키 층(keys.js)의 보기 바꾸기다. 이 파일이 키 층보다 먼저 받는다 */
   document.addEventListener('keydown', function(e){

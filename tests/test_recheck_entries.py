@@ -163,15 +163,36 @@ def test_info_face_lines_and_buttons(conn):
     h = _face(conn, later)
     assert f'<span class="st-acc">{_wd(_day(7))}에 다시 챙긴다</span> — {NOTE}' in h and "· 그때까지 보관함에</p>" in h
     none = _mk(conn)
-    h = _face(conn, none)
-    assert h.count("<a ") == 1 and "다시 챙길 날</a>" in h and "완료로" not in h
-    assert html.unescape(re.search(r'href="([^"]+)"', h).group(1)) == f"/issues/{none}/recheck?back=/issues/{none}"
+    assert _face(conn, none) == ""                    # 안 걸린 이슈는 머리 카드에 줄이 없다 — 입구는 설정 칸 줄(#20485 5-2)
     tracker.update(conn, none, state="done")
     assert _face(conn, none) == ""
     # 정보 면 화면에서 머리 줄 바로 뒤에 서고 창 스크립트가 실린다
     _code, page = issues.render_issue_detail("T", due, agents={})
     assert page.index('id="launch"') < page.index('class="rc-line"') and ui.RECHECK_JS in page
     assert page.index(ui.RESV_JS) < page.index(ui.RECHECK_JS)
+
+
+def _srow(conn, iid):
+    return recheck_view.settings_row(dict(tracker.get(conn, iid)), today=tracker.today_str())
+
+
+def test_settings_row_only_for_open_issue_without_recheck(conn):
+    """안 걸린 안 끝난 이슈의 입구는 설정 칸 줄이다(이슈 #20485 5-2). 걸린 이슈(보관·돌아옴)와 닫힌 이슈는 이 줄이 없다."""
+    none = _mk(conn)
+    h = _srow(conn, none)
+    assert h.startswith('<div class="kvr rc-krow"><span class="k">다시 챙길 날</span>') and h.count("<a ") == 1 and "날짜 잡기</a>" in h
+    assert html.unescape(re.search(r'href="([^"]+)"', h).group(1)) == f"/issues/{none}/recheck?back=/issues/{none}"
+    assert 'data-resv' in h
+    assert _srow(conn, _mk(conn, "recheck")) == "" and _srow(conn, _mk(conn, "due")) == ""
+    tracker.update(conn, none, state="done")
+    assert _srow(conn, none) == ""
+    # 화면 — 안 걸린 이슈는 마감·약속일 줄 바로 뒤, 머리 카드에는 없다. 걸린 이슈는 머리 카드에 서고 설정 칸에는 없다
+    fresh = _mk(conn)
+    _code, page = issues.render_issue_detail("T", fresh, agents={})
+    assert page.index("마감·약속일") < page.index('class="kvr rc-krow"') and 'class="rc-line"' not in page
+    held = _mk(conn, "recheck")
+    _code, page = issues.render_issue_detail("T", held, agents={})
+    assert 'class="rc-line"' in page and "rc-krow" not in page.split("</style>")[-1]
 
 
 def test_info_face_waiting_started_today():

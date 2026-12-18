@@ -123,7 +123,7 @@ def test_drawer_html_order_and_edit_last():
                      "menu": "메뉴", "find": "대화에서 찾기", "list": "내 글 목록", "last": "마지막 내 글", "wake": "화면 켜 두기", "screen": "화면 보내기", "when": "보내는 때",
                      "edit": "순서 바꾸기"}
     assert ('<button type="button" class="tk-dt" data-d="menu" aria-haspopup="menu" aria-expanded="false" '
-            f'aria-controls="tk-menu">{ui.icon("more_vert")}<span>메뉴</span></button>') in h
+            f'aria-controls="tk-menu">{ui.icon("more_horiz")}<span>메뉴</span></button>') in h
     assert f'data-d="list" data-act="mine-list">{ui.icon("person_search")}<span>내 글 목록</span>' in h
     # 이 대화에서 찾기(이슈 #20301 판단 16) — 「메뉴」 바로 뒤, 누르면 찾기 판(`web/talkfind.js`)
     assert (f'<button type="button" class="tk-dt" data-d="find" data-act="find" aria-haspopup="dialog">{ui.icon("find_in_page")}'

@@ -40,6 +40,11 @@ def _relay_note() -> str:
             f'<span title="{ui.esc(settings_page.RELAY_RISK)}">{RELAY_NOTE}</span></p>')
 
 
+# 폰 떠 있는 메뉴의 「이 화면」 칸(`ui.page(acts=…)`) — 연결 목록 머리의 「연결 추가」는 아이콘만이 되었다(이슈 #20278 규칙 1-7).
+# 대상 `add` 는 그 단추의 `data-pact`. 아이콘 `add` 는 화면 스크립트·이 파일의 `ui.icon("add")` 리터럴이 폰트 이름 수집에 잡힌다
+ACTS = (("add", "연결 추가", "add", "add"),)
+
+
 def first_repo() -> str:
     """작업대가 처음 고를 저장소 낱말(판 3, 설계 8절) — 셸의 `data-repo-first` 에 실려 화면 스크립트가 읽는다.
 
@@ -67,14 +72,14 @@ def _body(token: str) -> str:
             '<button type="button" class="dbb-b quiet icon dbb-phone" data-dbb-act="reload" aria-label="다시 읽기"'
             f'{ui.tip("다시 읽기")}>{ui.icon("refresh")}</button>'
             '<span class="dbb-sp"></span>'
-            '<button type="button" class="dbb-b quiet dbb-desk" data-dbb-act="keys" aria-haspopup="dialog"'
-            f'{ui.tip("이 화면 단축키")}>{ui.icon("keyboard")}단축키</button>'
+            '<button type="button" class="dbb-b quiet icon dbb-desk" data-dbb-act="keys" aria-haspopup="dialog" aria-label="이 화면 단축키"'
+            f'{ui.tip("이 화면 단축키 (?)" if ui.hotkeys_on() else "이 화면 단축키")}>{ui.icon("keyboard")}</button>'
             '</div>')
     tree = ('<aside class="dbb-tree" aria-label="연결">'
             '<div class="dbb-tbar">'
             + ui.filter_box("연결·표", "건", keys=("f",), url=False, attrs="data-dbb-filter")
-            + '<button type="button" class="dbb-b" data-dbb-act="add"'
-            + f'{ui.tip("연결 추가 (n)" if ui.hotkeys_on() else "연결 추가")}>{ui.icon("add")}연결</button>'
+            + '<button type="button" class="dbb-b icon" data-dbb-act="add" data-pact="add" aria-label="연결 추가"'
+            + f'{ui.tip("연결 추가 (n)" if ui.hotkeys_on() else "연결 추가")}>{ui.icon("add")}</button>'
             '</div>'
             '<div id="dbb-note" class="dbb-notes"></div>'
             '<ul id="dbb-list" class="dbb-tlist" role="tree" aria-label="연결" aria-busy="true">'
@@ -93,7 +98,7 @@ def _body(token: str) -> str:
 
 def page(path, params, token=""):
     """`GET /dbbench` — 데이터 없는 셸. 토큰은 화면 스크립트의 POST 에 실을 값이다."""
-    return 200, ui.page(TITLE, _body(token), active=PATH), None
+    return 200, ui.page(TITLE, _body(token), active=PATH, acts=ACTS), None
 
 
 def script(path, params, token=""):

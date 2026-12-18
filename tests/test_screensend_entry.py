@@ -33,7 +33,7 @@ def test_head_has_one_visible_button_and_hidden_mark_toggle(monkeypatch):
     html = ui.page("t", "<p>b</p>")
     (send,), (mark,) = _SEND.findall(html), _MARK.findall(html)
     assert ' data-ss-open' in send and ' aria-label="화면 보내기"' in send and ui.icon("screenshot_monitor") in send
-    assert 'title="화면 보내기 (p) · 화면 마킹 (m)"' in send and "aria-pressed" not in send
+    assert 'title="화면 보내기"' in send and 'data-tip="화면 보내기"' in send and "(p)" not in send and "aria-pressed" not in send   # 한 이름 — 글쇠 p 는 키 표가 싣는다(#20278 판단 29)
     # 화면 마킹 토글은 감춘 채 남는다 — mark.js 가 이것으로 서고 keys.js·screensend.js 가 토큰을 여기서 읽는다
     head = mark[:mark.index(">")]
     assert " hidden" in head and ' data-token="tok-1"' in head and ' aria-label="화면 마킹"' in head and ' aria-pressed="false"' in head
@@ -43,7 +43,7 @@ def test_head_has_one_visible_button_and_hidden_mark_toggle(monkeypatch):
 
 def test_tooltip_has_no_keys_when_hotkeys_are_off(keys_off):
     html = ui.page("t", "<p>b</p>")
-    assert 'title="화면 보내기 · 화면 마킹"' in _SEND.search(html).group(0)
+    assert 'title="화면 보내기"' in _SEND.search(html).group(0)
     assert "<kbd>p</kbd>" not in html
 
 
@@ -88,7 +88,7 @@ def test_talk_surface_entries_and_saved_drawer_order():
     facts = {"pinned": False, "coord": False, "pm": "", "pe": "", "dm": "", "de": "", "rounds": 2}
     m = talkview._menu_html(7, None, token="t", facts=facts)
     names = re.findall(r'<span class="l">([^<]+)</span>', m)
-    assert names[-3:] == ["보기 설정", "화면 보내기", "세션 끄기"]
+    assert names[-3:] == ["대화 목록", "화면 보내기", "세션 끄기"]
 
 
 def test_talk_window_without_chrome_has_no_dead_entries():
@@ -279,8 +279,8 @@ def scene(harness):
     return run_scene(harness)
 
 
-REST = ["screenshot_monitor", None, "화면 보내기 (p) · 화면 마킹 (m)", "화면 보내기", False]
-ON = ["ads_click", "true", "화면 마킹 끄기 (m)", "화면 마킹", True]
+REST = ["screenshot_monitor", None, "화면 보내기", "화면 보내기", False]
+ON = ["ads_click", "true", "화면 마킹 끄기", "화면 마킹", True]
 
 
 @needs_browser
@@ -316,7 +316,7 @@ def test_m_still_toggles_marking_in_one_press(scene):
 @pytest.mark.parametrize("name", ["modes", "modes390"])
 def test_mark_mode_from_window_then_back_keeps_draft(scene, name):
     r = scene(name)
-    assert r["mark"] == [False, ON] and r["bar"] == ["화면 전체", "화면 보내기", "끄기"] and r["box"] == [True] * 4
+    assert r["mark"] == [False, ON] and r["bar"] == ["화면 전체 고르기", "화면 보내기", "끄기"] and r["box"] == [True] * 4
     assert r["back"] == ["쓰던 글", True, REST, 0]
     assert len(r["at"]) == 2 and not r["at"][1]["bar"] and r["at"][1]["ic"] == "screenshot_monitor"         # 마킹을 끄고 새로 찍는다
 
@@ -385,14 +385,15 @@ def test_p_stays_out_of_the_search_window(scene):
 
 
 def test_layers_above_the_window_are_known():
-    """창(78)보다 높은 층을 새로 세우면 `p` 가 그 밑에 창을 여는지 본다(`keys.js` `sendScreen`). 검색 창과 그 시트는 막았고, 마킹의 셋은 마킹 중
-    이라 띠의 단추가 맡고, 툴팁은 눌리지 않는 글이며, 크게 보기와 알림은 이 창의 것이다. 보는 저장소 고르개 겹판(`.scp-pop`)은 열린 동안
+    """창(78)보다 높은 층을 새로 세우면 `p` 가 그 밑에 창을 여는지 본다(`keys.js` `sendScreen`). 검색 창과 그 시트는 막았고,
+    마킹의 층(가리킴·끄는 넓이·자리 틀 `.mklayer`·띠·메모 칸·자리 크게 보기 `.mkview`, 이슈 #20485 2-1)은 마킹 중이라 띠의 단추가 맡고,
+    툴팁은 눌리지 않는 글이며, 크게 보기와 알림은 이 창의 것이다. 보는 저장소 고르개 겹판(`.scp-pop`)은 열린 동안
     글자 키를 캡처로 먹어 `p` 가 닿지 않고(`scope.js`), 고르개의 받는 중·실패 한 줄(`.scp-line`)은 어느 층 위에서도 보여야 하는 알림이라
     창 위에 남는 것이 뜻이다(이슈 #20179 판 4 작업 7, 판단 35). 팀원 마킹의 띠·상자·크게 보기(`.km-band`·`.km-box`·`.km-view`, 이슈 #20442)는
     `p` 가 `mark_keeper.js` `toSend` 를 거쳐 셋을 다 걷은 뒤 창을 연다. 보기 설정 겹판(`.vpop`, 이슈 #20317 작업 4)은 열면 판 안에 포커스를 두고
     판 안 글자 키를 캡처로 먹으며(`view.js` `onKey`) 판 밖 누름은 판을 닫아 `p` 가 그 밑에 창을 열 수 없다."""
     over = {re.split(r"[:{]", m.group(1).strip())[0] for m in re.finditer(r"([^{}/]+)\{[^{}]*z-index:(\d+)", ui.CSS) if int(m.group(2)) > 78}
-    assert over == {".sw-layer", ".sw-sheet-scrim", ".sw-sheet", ".markhl", ".markbar", ".markbox", ".tipbox", ".ss-view", ".ss-toast",
+    assert over == {".sw-layer", ".sw-sheet-scrim", ".sw-sheet", ".markhl", ".markbar", ".markbox", ".mkdraw", ".mklayer", ".mkview", ".tipbox", ".ss-view", ".ss-toast",
                     ".scp-pop", ".scp-line", ".vpop", ".km-band", ".km-box", ".km-view"}
 
 
@@ -411,9 +412,9 @@ def test_marking_key_during_the_shot_does_not_stack(scene):
 
 @needs_browser
 def test_tooltip_and_action_search_know_both(scene):
-    """툴팁은 두 이름과 두 키 그대로(끝에 글쇠를 또 안 단다). 「동작」 찾기에는 감춘 화면 마킹도 남는다."""
+    """툴팁은 한 이름 「화면 보내기」에 키 표의 글쇠 p 한 상자, 마킹 중에는 「화면 마킹 끄기」에 m(이슈 #20278 판단 29). 「동작」 찾기에는 감춘 화면 마킹도 남는다."""
     r = scene("tips")
-    assert r["rest"] == r["back"] == ["", '"화면 보내기 (p) · 화면 마킹 (m)"']
+    assert r["rest"] == r["back"] == ["화면 보내기p", ""]
     assert r["on"] == ["화면 마킹 끄기m", ""]
     assert r["acts"] == [["화면 마킹", "단축키 m"], ["화면 보내기", "단축키 p"]] and r["ran"] is True
 
@@ -463,5 +464,5 @@ def test_talk_drawer_and_menu_entries(tmp_path, monkeypatch):
     assert r["menu"] is False and r["info"] is True                   # 폰은 서랍 칸이 입구다 — ⋮ 에 또 세우지 않는다
     r = get("talk")
     assert r["rows"][-1] == "화면 보내기" and "보기 설정" not in r["rows"] and r["last"] is True
-    assert len(r["at"]) == 1 and not r["at"][0]["menu"] and r["more"] == "more_vert" and "tk-dmore" in r["focus"]
+    assert len(r["at"]) == 1 and not r["at"][0]["menu"] and r["more"] == "more_horiz" and "tk-dmore" in r["focus"]
     assert r["p"] == 2 and r["post"] == "tok-1"

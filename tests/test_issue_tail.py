@@ -84,7 +84,8 @@ def test_head_order(conn):  # noqa: F811
 
 def test_head_buttons_are_done_edit_pin(conn):  # noqa: F811
     acts = _block(_detail(_mk(conn, "열린 것")), '<span class="id-hacts"')
-    assert re.findall(r"(완료|편집|다음으로|고정)</", acts) == ["완료", "편집", "고정"]
+    # 완료는 글자를 남기고, 편집·고정은 아이콘만이다(단추 규칙 #20278 어긋남 40) — 순서는 aria-label 로 센다
+    assert re.findall(r"(완료)</|aria-label=\"(편집|고정)\"", acts) == [("완료", ""), ("", "편집"), ("", "고정")]
 
 
 def test_tail_words(conn):  # noqa: F811
@@ -128,8 +129,8 @@ def test_fold_outside_only_when_launch_stands(conn):  # noqa: F811
     head = _head(h)
     line = _block(head, '<div class="nx-line')
     rest = head[head.index(line) + len(line):]
-    rc = _block(rest, '<div class="rc-line')                                               # 다시 챙길 날 줄(#20147)은 머리 줄 바로 뒤 형제
-    assert rest.startswith(rc) and rest[len(rc):].startswith('<details class="lfold">')    # 머리 카드 직계, 그 줄 바로 다음
+    assert "rc-line" not in head and rest.startswith('<details class="lfold">')            # 안 걸린 이슈는 머리 카드에 다시 챙길 날 줄이 없다(#20485 5-2) — 머리 카드 직계, 머리 줄 바로 다음
+    assert '<div class="kvr rc-krow">' in h                                                 # 입구는 설정 칸의 마감·약속일 줄 뒤
     assert "lfold" not in _panel(h)
     h = _detail(_mk(conn, "끝난 것", state="done"))
     assert _panel(h).startswith('<div class="id-mpanel"><details class="lfold">') and h.count('class="lfold"') == 1

@@ -37,6 +37,8 @@ MARKS = {"bad": ("warning", "문제", "bad"), "me": ("person", "내 차례", "wa
          "lim": ("token", "계정 한도", "mute")}
 NOT_CLOSED = "안 닫힘"
 WORKING = "일하는 중"
+# 머지 요청이 실패했고 그 요청의 수리 세션이 일하는 중인 이슈 행의 까닭(이슈 #20277) — 「머지 실패」 글을 대신한다. 표지는 그대로 빨강이다
+MQ_REPAIR = "머지 큐 수리 중"
 
 
 # ── 단계(4절) ────────────────────────────────────────────────────────────────
@@ -236,9 +238,9 @@ def _lead(x):
 
       field 기술지원 창인가 · closed · pending(세션 상태 받는 중) · bucket · group·kind(대표 세션) · wait_text · work_text
       wait_min · relaunch · asked(물음으로 세웠다)·ask_age · answer·dc·deferred(열린 결정, 모두 밀어 뒀나) · lstate(최신 요청)
-      fail_word(「머지 실패 · 큐 N 까닭」, 없으면 "") · approved_rid · recv(보낸 사람) · tk·bcode·turn_word·turn_short·turn_min(사슬 갈래와 그
+      fail_word(「머지 실패 · 큐 N 까닭」, 없으면 "") · repair_rid(그 요청의 수리 세션이 일하는 중이면 그 큐 번호) · approved_rid · recv(보낸 사람) · tk·bcode·turn_word·turn_short·turn_min(사슬 갈래와 그
       시각에서 지난 분) · round_text(「띄울 차례 · n회차 끝남」) · round_old(7일 넘어 대기에 섰다) · blockers · tag_word · hold_text ·
-      stopped_text · manual · closed_text(「닫힘 n 전」) · layer"""
+      stopped_text · quiet_resv(조용한 세션 뒤에 걸린 예약의 글) · waits_on(그 예약이 기다리는 대상) · manual · closed_text(「닫힘 n 전」) · layer"""
     if x.get("pending"):
         return "", x.get("pending_text") or "", []
     problems = _problems(x)
@@ -247,13 +249,15 @@ def _lead(x):
         return "me", me1, [problems[0][1]] if problems else []
     if problems:
         m, word = problems[0]
-        note = [WORKING] if x.get("group") in ("work", "unknown") else []
+        note = [WORKING] if x.get("group") in ("work", "unknown") and word != MQ_REPAIR else []
         return m, word, note
     if x.get("lim") == "console":           # 「계정 한도」 구획 — 까닭은 깨울 때(「00:00 깨움」, 이슈 #20290)
         return "lim", x.get("wait_text") or "", []
     group = x.get("group")
     if group == "work":
         w = x.get("work_text") or ""
+        if x.get("quiet_resv"):             # 세션은 조용하고 남은 일은 예약뿐 — 무엇을 기다리나가 까닭, 조용한 시간은 덧말이다(이슈 #20537)
+            return "wait", x["quiet_resv"], [w] if w else []
         return ("quiet" if w.startswith("조용함") else "work"), work_words(w), []
     if group == "unknown":
         return "", x.get("work_text") or "상태 모름", []
@@ -307,7 +311,7 @@ def _problems(x):
     if tk == "past":
         out.append(("bad", " · ".join(p for p in (x.get("turn_word"), x.get("turn_short")) if p)))
     if x.get("fail_word"):
-        out.append(("bad", x["fail_word"]))
+        out.append(("bad", MQ_REPAIR if x.get("repair_rid") else x["fail_word"]))
     if x.get("group") == "wait" and k in _PROBLEM_WAIT and x.get("lim") != "console":     # 관제소가 깨울 한도 행은 문제가 아니다
         out.append(("bad", x.get("wait_text") or ""))
     return out
@@ -329,10 +333,16 @@ def _turn4(x):
     return ""
 
 
+def resv_words(word, short, waits_on=""):
+    """예약의 까닭 글. 깨울 대상이 남았으면 대상이 날짜보다 앞이다 — 폰의 한 줄 꼬리는 뒤가 잘리고, 멈춘 까닭은 날짜가 아니라 대상이다
+    (이슈 #20537). 그 밖은 「예약 12-13 · 뜨면 먼저: …」 그대로다."""
+    return " · ".join(p for p in ((waits_on, word) if waits_on else (word, short)) if p)
+
+
 def _waiting(x):
     """6절 차례 5 — 예약, 선행·머지·push·자리 기다림, 머지 차례, 밀어 둔 결정."""
     if x.get("bucket") == "resv" or x.get("tk") in ("resv", "wait"):
-        return " · ".join(p for p in (x.get("turn_word"), x.get("turn_short")) if p)
+        return resv_words(x.get("turn_word"), x.get("turn_short"), x.get("waits_on") if x.get("tk") == "resv" else "")
     if x.get("deferred") and int(x.get("dc") or 0):
         return f"밀어 둔 결정 {int(x['dc'])}건"
     if x.get("blockers"):

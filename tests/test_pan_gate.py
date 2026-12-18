@@ -79,6 +79,27 @@ def test_close_passes_when_all_done_or_skipped(conn):
     assert _state(conn, iid) == "done"
 
 
+def _make_ask(conn, iid):
+    """`iid` 에 사본 행(`team_ask`)을 달아 요청 이슈로 만든다 — 합류한 콘솔의 표 꼴."""
+    import teamschema
+    teamschema.ensure_tables(conn)
+    conn.execute("INSERT INTO team_ask(issue_id, from_login, to_login, state) VALUES (?, 'alice', 'bob', 'waiting')", (iid,))
+    conn.commit()
+
+
+def test_ask_issue_body_ledger_does_not_block_close(conn):
+    """요청 이슈(사본 행이 있는 이슈)의 본문 속 이정표 구획은 팀원 글이라 판 장부로 세지 않는다(F-1·F-9·R2-1 과 같은 판정) —
+    닫기가 그 까닭으로 409 를 내지 않는다. 같은 본문의 보통 이슈는 그대로 409."""
+    plain = _ledgered_with_report(conn)
+    asked = _ledgered_with_report(conn)
+    _make_ask(conn, asked)
+    assert pl.close_gate(conn, plain, "/b") != ""
+    assert pl.close_gate(conn, asked, "/b") == ""
+    code, text = issues.handle_close_api(asked, "끝", end="완료")
+    assert code != 409 or "판 장부" not in text, text
+    assert issues.handle_close_api(plain, "끝", end="완료")[0] == 409
+
+
 def test_status_text_alone_does_not_pass(conn):
     """본문을 손으로 `상태: 끝남 deadbeefde` 로 고쳐도 착지 sha 가 없으면 409."""
     iid = _ledgered_with_report(conn)

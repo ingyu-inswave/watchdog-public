@@ -10,11 +10,12 @@
 
 /* ── 도구 줄 ── 차례 · 거르기 칸 · 오른쪽 끝에 총수와 STT 업로드 */
 .mt-n{flex:none;margin-left:auto;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
-.mt-up{flex:none;margin-left:8px;display:inline-flex;align-items:center;gap:4px;min-height:32px;font-size:calc(14px * var(--uz, 1));text-decoration:none}
-.mt-up .msr{font-size:calc(18px * var(--uz, 1))}
-.mt-up:hover{text-decoration:underline}
+/* 아이콘만 단추(단추 규칙 1-3, 이슈 #20278) — 마우스 32 · 터치 44 정사각 */
+.mt-up{flex:none;margin-left:8px;display:inline-grid;place-items:center;width:32px;height:32px;border-radius:8px;color:var(--muted);text-decoration:none}
+.mt-up .msr{font-size:calc(20px * var(--uz, 1))}
+.mt-up:hover{background:var(--surface-2);color:var(--text)}
 .mt-x{flex:none;display:inline-flex;align-items:center;min-height:32px;font-size:calc(14px * var(--uz, 1))}
-@media (pointer:coarse){.mt-up,.mt-x{min-height:44px}}
+@media (pointer:coarse){.mt-up{width:44px;height:44px}.mt-x{min-height:44px}}
 /* 셸이 거르기 칸을 한 줄 전부로 벌리는 폭 — 칸을 둘째 줄로 내려 첫 줄에 차례와 총수가 함께 선다 */
 @media (max-width:767px),(max-width:1179px) and (pointer:coarse){.mt-bar>.fbox{order:1}}
 /* 폰은 업로드가 머리 「더 보기」 판에 있다. 그 단추가 없는 패널(`chrome=0`)에서는 감추지 않는다 */

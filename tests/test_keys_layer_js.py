@@ -580,6 +580,20 @@ def test_help_groups_drop_hidden_everywhere_rows():
     assert "새 이슈" not in ds(code) and "화면 보내기" in ds(code)
 
 
+@pytest.mark.parametrize("solo,head", [("false", "그 밖"), ("true", "화면 꼴")])
+def test_status_bar_row_leaves_the_pane_group_in_single_screen(solo, head):
+    """「한 화면씩」 창에도 상태 표시줄이 서서 `s` 줄이 선다(이슈 #20485 4-4). 칸도 묶음도 없는 창이라 「칸과 묶음 — 그 밖」이 아니라
+    「화면 꼴」에 세운다. 탭 줄 창은 표 그대로다."""
+    table = {"groups": ["화면 꼴", "그 밖"], "folds": [],
+             "rows": [{"k": ["s"], "or": [], "g": "그 밖", "d": "상태 표시줄", "w": "bar", "at": ""}]}
+    got = _run("""
+W._WDKEYS = %s; W.top = {wdDesk: {solo: %s, bar: {}}};
+document.querySelector = function(){ return null; };
+console.log(JSON.stringify(P.helpGroups('')));
+""" % (json.dumps(table, ensure_ascii=False), solo))
+    assert [(g["g"], [r["d"] for r in g["rows"]]) for g in got] == [(head, ["상태 표시줄"])]
+
+
 # 겹친 층 Esc·닫은 뒤 포커스(이슈 #20292, docs/dev-standards.md 1절) — 열린 층이 부르는 `_kb0.takeEsc`·`_kb0.giveBack`.
 # 키 바탕만 대역 문서 위에 올리고 가짜 이벤트·가짜 요소로 잰다(DOM 없이). 짓는 쪽 그물은 tests/test_layer_esc.py.
 _KB0 = """
@@ -773,3 +787,49 @@ def test_escape_claims_esc_only_when_focus_really_moved():
     assert moved == {"ret": True, "focused": 1, "moved": True}
     # 이슈 창이 열려 있으면 초점이 옮겨질 수 있어도 먹지 않는다 — Esc 는 창 닫기 몫(두 번 누름으로 연 뒤 초점이 tabindex -1 행 곁 링크에 있는 꼴)
     assert _escape_run(True, pane_open=True) == {"ret": False, "focused": 0, "moved": False}
+
+
+def test_hop_between_rows_chips_and_tabs():
+    """이슈 #20485 1-1 — 첫 행 ↑ 는 보기 칩, 칩 ↑ 는 위 탭 줄, 탭 ↓ 는 칩, 칩 ↓ 는 첫 행. 한쪽이 없는 화면은 있는 쪽으로 가고, 갈 데가
+    없으면 빈 글(키를 브라우저에 흘린다). 칩 줄이 둘인 화면의 거르기 칩(filter)은 보기 칩으로 올라간다."""
+    full, no_chip, no_tab, none = ({"tab": 1, "chip": 1, "row": 1}, {"tab": 1, "row": 1}, {"chip": 1, "row": 1}, {})
+    rows = [("row", "ArrowUp", full, "chip"), ("chip", "ArrowUp", full, "tab"), ("tab", "ArrowDown", full, "chip"), ("chip", "ArrowDown", full, "row"),
+            ("filter", "ArrowUp", full, "chip"), ("filter", "ArrowDown", full, "row"), ("filter", "ArrowUp", no_chip, "tab"),
+            ("row", "ArrowUp", no_chip, "tab"), ("tab", "ArrowDown", no_chip, "row"), ("row", "ArrowUp", no_tab, "chip"), ("chip", "ArrowUp", no_tab, ""),
+            ("tab", "ArrowUp", full, ""), ("row", "ArrowUp", none, ""), ("chip", "ArrowDown", none, ""), ("row", "ArrowDown", full, "")]
+    got = _run("console.log(JSON.stringify(%s.map(function(r){ return P.hop(r[0], r[1], r[2]); })));" % json.dumps(rows))
+    assert got == [r[3] for r in rows]
+
+
+def _y(body):
+    """키 `y` — 머리의 「따로 열기」 링크(`a.toppop`)가 선 화면에서 친다. `A` 가 그 링크, `hit` 은 누른 수."""
+    return _s("null", """
+var A = {offsetParent: {}, click: function(){ hit.push('pop'); }}, T = null, Q0 = document.querySelector, dlg = null;
+document.querySelector = function(q){ return q === 'a.toppop' ? A : q === 'a.tk-win' ? T : q === 'dialog[open]' ? dlg : Q0(q); };
+""" + body)
+
+
+def test_y_presses_the_popout_button():
+    """이슈 #20485 1-3 — `y` 는 「따로 열기」를 누른 것과 같다. 누르고 있는 반복은 한 번만 열고, 단추가 없거나 안 보이거나(폰) 대화창이 덮으면
+    막지 않고 흘린다. `g y` 는 여전히 단축키 화면이다."""
+    got = _y("""
+var r = [key('y'), hit.length, key('y', {repeat: true}), hit.length];
+A.offsetParent = null; r.push(key('y'), hit.length); A.offsetParent = {};
+dlg = {}; r.push(key('y'), hit.length); dlg = null;
+links.y = {href: '/keys', getAttribute: function(){ return null; }};
+key('g'); key('y'); r.push(hit.length, location.href);
+A = null; r.push(key('y'));
+console.log(JSON.stringify(r));
+""")
+    assert got == [True, 1, False, 1, False, 1, False, 1, 1, "/keys", False]
+
+
+def test_y_presses_the_talk_window_button():
+    """이슈 #20485 1-3 — 대화 면은 머리(`a.toppop`)가 없고 자기 단추 `a.tk-win` 이 있다. `y` 는 그 단추를 누른다(좁은 창에서 CSS 가 감추면 흘린다)."""
+    got = _y("""
+A = null; T = {offsetParent: {}, click: function(){ hit.push('win'); }};
+var r = [key('y'), hit.join()];
+T.offsetParent = null; r.push(key('y'), hit.length);
+console.log(JSON.stringify(r));
+""")
+    assert got == [True, "win", False, 1]

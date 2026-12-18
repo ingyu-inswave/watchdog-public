@@ -527,7 +527,10 @@ def test_tooltip_text_only_on_the_folded_rail():
 out.tips = [M.tip(d[0]), M.tip(d[1]), M.tip(d[2]), M.tip(d[3]), M.tip(d[4])];""", setup="say = {at: 7, n: {'/issues': 0, '/decisions': 3, '/merge': null}};")
     assert r["open"] == ""
     assert r["tips"] == ["", " · 답할 결정 3건", "", " · 개수를 못 셌다", ""]
-    assert "data-tip" not in re.sub(r"/\*.*?\*/", "", str(ui.MENUCNT_JS), flags=re.S)          # 달면 keyName 이 이름으로 읽는다
+    code = re.sub(r"/\*.*?\*/", "", str(ui.MENUCNT_JS), flags=re.S)
+    # 메뉴 칸에 달면 keyName 이 이름으로 읽는다 — `data-tip` 은 보는 저장소 고르개의 툴팁 함수(`scopeTip`, 이슈 #20485 4-2) 안에서만 쓴다
+    outside = code.replace(code[code.index("function scopeTip"):code.index("function paintScope")], "")
+    assert "data-tip" not in outside and "data-tip" in code
 
 
 # ── 셸에 실리는 자리 ──────────────────────────────────────────────────────────

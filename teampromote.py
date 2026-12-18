@@ -588,7 +588,8 @@ def _promote_pending(conn, iid):
 def rebind_after_promote(conn, old, new):
     """옛 번호의 묶인 세션 행(`sessguard._bound` — bg 마다 최신 하나)을 새 번호에 `origin='promote'` 로 복사한다 →
     복사한 bg 목록. 나머지 칸(이름·세션 id·발사 옵션·사람 칸·시작 시각)은 그대로, `attached_at` 은 지금. 새 번호에 같은
-    bg 행이 이미 있으면 건너뛴다(멱등). 옛 행은 그대로 둔다. `issue_session` 은 서버로 가지 않는 로컬 표다. 커밋한다."""
+    bg 행이 이미 있으면 건너뛴다(멱등). 옛 행은 그대로 둔다. `issue_session` 은 서버로 가지 않는 로컬 표다. 팀원 요청 기다림 줄
+    (`ask_wait`)은 복사가 아니라 새 번호로 옮긴다(`askcopy.wait_move`). 커밋한다."""
     import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     cols = [r[1] for r in conn.execute("PRAGMA table_info(issue_session)")
             if r[1] not in ("id", "issue_id", "origin", "attached_at")]
@@ -604,6 +605,10 @@ def rebind_after_promote(conn, old, new):
         except sqlite3.IntegrityError:                  # 그새 같은 쌍이 붙었다(idx_sess_attached_bg) — 멱등
             continue
         done.append(bg)
+    # 팀원 요청 답을 기다리던 줄(`ask_wait`, 이슈 #20494)도 서버로 가지 않는 로컬 장부라 새 번호로 옮긴다 — 안 옮기면 답이 와도 봉한
+    # 옛 번호를 깨운다.
+    import askcopy  # 함수 안 — 위와 같다
+    askcopy.wait_move(conn, old, new)
     conn.commit()
     return done
 

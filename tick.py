@@ -6,7 +6,7 @@
 
 `main` 의 순서: ① 켠 플러그인의 화면 밖 자리 적재(`HEADLESS`, 실패는 한 줄로 삼킨다) ② 플러그인
 tick(등록 순) ③ 핵심 열 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료, 보관 측정 신선도, 등록한 PC 의 `pc_up`·`pc_busy` 를 `pcs.json` 에서 읽어 재고 같은 관찰 두 번을 세는 `_streak` 키를 상태 파일에 두고, 규칙 화면의 고칠 것을 몫마다 알리는 `rules_round` 가 `run` 안 끝자리에 선다 — 점검 줄에는 싣지 않는다) → 세션 막힘·종료
-(`check_agents`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) →
+(`check_agents`) → 막힌 자동 수리와 배치 세션(`check_repairs`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) →
 일 끝남 그물(`workspan.sweep`, 닫기 처리기 밖에서 닫힌 이슈) → 조용시간
 digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 멈춘 조각 감시 → 조정 사건 찌르기 → 새 버전 확인(`update_check` —
 `updateinfo.tick_check`, 공개 설치에서 설정 간격이 지났을 때만 공개 저장소에 닿는다, 이슈 #20310). 열은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
@@ -18,6 +18,7 @@ import sys
 if __name__ == "__main__":
     sys.modules.setdefault("tick", sys.modules[__name__])
 import datetime
+import json
 import os
 import time
 
@@ -76,7 +77,8 @@ def _machine_waits(bg_ids):
 
     - 기계가 깨울 것(머지·push 기다림, 이슈 #20142).
     - 계정 한도·로그인 끊김으로 선 것(대화 기록 갈래 `block == "limit"`, 이슈 #20290 시안 판단 29) — 한도 알림 카드(`limitcard`)가
-      한 판에 카드 하나로 대신 알린다. 다른 갈래(물음·카드·권한)는 그대로 알린다."""
+      한 판에 카드 하나로 대신 알린다. 다른 갈래(물음·카드·권한)는 그대로 알린다.
+    - 권한 요청에 걸린 자동 수리 세션(이슈 #20277) — 그 잡 줄을 여는 알림을 `check_repairs` 가 낸다."""
     import machinewait
     import sessionlist
     out = set()
@@ -86,9 +88,30 @@ def _machine_waits(bg_ids):
             got = sessionlist.context_for(conn, bg)
             if got is not None and (got[0].v.kind in machinewait.WORD or getattr(got[0].sig, "block", "") == "limit"):
                 out.add(bg)
+        out |= _repair_perm_waits(conn, bg_ids)
     finally:
         conn.close()
     return out
+
+
+def _repair_perm_waits(conn, bg_ids):
+    """막힌 세션 가운데 자동 수리 이슈에 붙어 권한 요청을 기다리는 것. 등록부를 못 읽으면 자동 수리 세션을 다 미룬다 — 다음 회차에 물음으로
+    갈리면 그때 「세션 막힘」이 간다. 여기서 던지면 다른 세션의 기계 대기 판정까지 버려지니 실패는 빈 집합이다."""
+    try:
+        mine = {r["bg_id"] for r in conn.execute(
+            "SELECT s.bg_id FROM issue_session s JOIN issue_task i ON i.id=s.issue_id WHERE i.state<>'done'"
+            f" AND (','||i.tags||',') LIKE ? AND s.bg_id IN ({','.join('?' * len(bg_ids))})",
+            (f"%,{tracker.REPAIR_TAG},%", *bg_ids))}
+        if not mine:
+            return set()
+        import autorepair
+        live = autorepair.read_live()
+        if live is None:
+            return mine
+        return mine & {x["sess"]["bg"] for x in autorepair.lines(conn, live=live, now=None) if x["state"] == "perm"}
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 자동 수리 세션 판정 실패: {type(e).__name__}: {e}", file=sys.stderr)
+        return set()
 
 
 def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None, machine_fn=None):
@@ -216,8 +239,9 @@ def check_quiet_release(conn, now=None, emit_fn=None):
     세므로 여기선 나머지만 센다. 낮 묶음이 안 돌면 전부 여기서 센다 — 빼면 그 행은 어느 묶음에도 안 든다.
     알림함만으로 받는 행은 `gate='lane'` 이라 애초에 안 센다. 요약은 센 행들의 갈래 가운데 가장 앞을 따른다(`lane=`).
 
-    아직 열린 권한 요청의 행도 안 센다 — 그 요청은 같은 회차에 제 알림이 따로 나간다(`check_perm_asks`). 남는 것이 없으면
-    묶음도 없다."""
+    아직 열린 권한 요청의 행도 안 센다 — 그 요청은 같은 회차에 제 알림이 따로 나간다(`check_perm_asks`). 밤에 막힌 `mainfix` 알림도
+    같은 이슈의 막힘 알림이 나갔으면(`check_repairs`) 안 센다. 남는 것이 없으면 묶음도 없다."""
+    import retract
     emit = emit_fn or notify.emit
     at = now or datetime.datetime.now().isoformat(timespec="seconds")
     pref = notify.load_pref(conn)
@@ -240,8 +264,10 @@ def check_quiet_release(conn, now=None, emit_fn=None):
     own = [f"perm_ask:{r['id']}" for r in _perm_asks_to_phone(conn, pref, at)]
     got = conn.execute(
         f"SELECT {notify.LANE_SQL} AS lane, COUNT(*) c FROM notification WHERE gate='quiet' AND at>=?{skip}"
-        f" AND dedup NOT IN ({','.join('?' * len(own))}) GROUP BY lane",
-        (since, *sargs, *own)).fetchall()
+        f" AND dedup NOT IN ({','.join('?' * len(own))})"
+        " AND NOT (kind='report_ask' AND EXISTS (SELECT 1 FROM notification n WHERE n.dedup LIKE ? AND n.sent=1 AND n.at>=?"
+        " AND n.issue_id=notification.issue_id AND n.url=notification.url)) GROUP BY lane",
+        (since, *sargs, *own, retract.REPAIR_HEAD + "%", since)).fetchall()
     n = sum(r["c"] for r in got)
     if not n:
         return
@@ -310,6 +336,127 @@ def check_perm_asks(conn, now=None):
         told = conn.execute("SELECT 1 FROM notification WHERE dedup=? AND sent=1", (f"perm_ask_again:{row['id']}",)).fetchone()
         sent, why = permask.notify_again(conn, row, first=not first and told is None, now=here)
         out.append(f"권한 요청 {row['id']} 다시 알림: {'보냄' if sent else why or '발송 실패'}")
+    return out
+
+
+REPAIR_PRIO = 4              # 「세션 막힘」과 같다
+REPAIR_RETRY_SEC = 1800      # 발송이 실패한 막힘 알림은 이만큼 뒤에 다시 한다(`permask.AGAIN_SEC` 와 같은 까닭)
+
+
+def _stuck_repairs(conn, live, here):
+    """지금 막힌 것 `{열쇠: 사건}` — 막힌 자동 수리 이슈는 `i<이슈>`, 이슈 없이 권한 요청에 걸린 배치 세션은 `s<bg>`, 글로 묻고 멈춘 배치
+    세션은 `q<bg>`. 한 세션이 여러 이슈의 수리 세션이면 앞 이슈 하나만 든다(권한 요청은 하나다).
+
+    글로 물은 배치 세션은 이슈에 안 묶여 「세션 막힘」도 결정 알림도 못 받는다. 질문 카드(`soft` 가 아닌 물음)는 승인 화면 알림이
+    맡고, 머지를 올려 두고 기다리는 세션과 열린 결정으로 이미 물은 세션은 뺀다."""
+    import autorepair
+    import batch
+    out, held = {}, set()
+    asks = tracker.open_decision_counts(conn)
+    for line in autorepair.lines(conn, live=live, now=here):
+        sess = line["sess"]
+        if sess and sess["state"] == "ask" and (line["state"] != "ask" or asks.get(line["iid"])):
+            held.add(sess["bg"])
+        if not line["stuck"] or line["state"] == "perm" and sess["bg"] in held:
+            continue
+        if line["state"] == "perm":
+            held.add(sess["bg"])
+        out[f"i{line['iid']}"] = {
+            "state": line["state"], "sess": sess, "iid": line["iid"], "path": autorepair.place_href(line), "why": line["why"],
+            "title": f"⏸ 자동 수리 막힘: #{line['iid']} {line['title']}", "about": "", "gist": f"자동 수리 막힘 — {line['why']}"}
+    for job, sess in autorepair.job_sessions(live, here).items():
+        asked = sess["state"] == "ask" and sess["soft"]
+        if sess["state"] != "perm" and not asked or sess["bg"] in held or asked and tracker.notify_sessions(conn, [sess["bg"]]):
+            continue
+        name = (batch.job_by_key(conn, job) or {}).get("name") or job
+        if asked:
+            out[f"q{sess['bg']}"] = {
+                "state": "ask", "sess": sess, "iid": None, "path": autorepair.job_href(conn, job), "why": "세션이 묻고 답을 기다린다",
+                "title": f"⏸ 배치 세션 답 기다림: {name}", "about": f"배치 세션: {name}", "gist": "세션이 묻고 답을 기다린다"}
+            continue
+        out[f"s{sess['bg']}"] = {
+            "state": "perm", "sess": sess, "iid": None, "path": autorepair.job_href(conn, job), "why": "권한 요청",
+            "title": f"⏸ 배치 세션 막힘: {name}", "about": f"배치 세션: {name}", "gist": "세션이 권한 요청에서 멈췄다"}
+    return out
+
+
+def _perm_told(conn, sess, here):
+    """이 세션의 권한 요청을 `permask` 가 맡았나 — 열린 요청이 있거나(그 화면이 답하는 자리다), 이번 기다림의 요청을 이미 폰에 알렸다(마감이
+    지나 터미널로 넘어간 것)."""
+    import permask
+    since = permask._stamp(here - datetime.timedelta(minutes=(sess["mins"] or 0) + 2))
+    for r in permask.recent_of(conn, [sess["sid"]], now=here):
+        if r["state"] == "pending":
+            return True
+        if r["created_at"] >= since and conn.execute(
+                "SELECT 1 FROM notification WHERE sent=1 AND dedup IN (?,?,?)",
+                [f"{head}:{r['id']}" for head in ("perm_ask", "perm_ask_again", "perm_ask_expired")]).fetchone():
+            return True
+    return False
+
+
+def _mainfix_told(conn, ev, url):
+    """`mainfix` 가 이 이슈의 수리 세션이 안 뜬 것을 이미 알렸나. `bin/notify` 는 늘 0 으로 끝나 `mainfix` 도 모르니 원장을 본다 — 같은
+    이슈와 같은 자리의 확인 요청이 나갔거나 사람이 안 받기로 한 행이다. 조용시간에 막힌 행은 안 간 것이다."""
+    import retract
+    return ev["state"] == "none" and conn.execute(
+        "SELECT 1 FROM notification WHERE kind='report_ask' AND issue_id=? AND url=?"
+        f" AND (sent=1 OR gate NOT IN ('',{','.join('?' * len(retract.SYSTEM_GATES))}))",
+        (ev["iid"], url, *retract.SYSTEM_GATES)).fetchone() is not None
+
+
+def _repair_due(conn, ev, dedup, url, here):
+    """이 막힘을 지금 알릴 차례인가."""
+    row = conn.execute("SELECT MAX(sent=1 OR gate<>'') told, MAX(at) at FROM notification WHERE dedup=?", (dedup,)).fetchone()
+    if row["told"]:
+        return False
+    if row["at"] and (here - datetime.datetime.fromisoformat(row["at"])).total_seconds() < REPAIR_RETRY_SEC:
+        return False
+    if ev["state"] == "perm":
+        # 갓 선 요청은 훅이 첫 알림을 내거나 자동 승인하는 중일 수 있다
+        return ev["sess"]["mins"] != 0 and not _perm_told(conn, ev["sess"], here)
+    if ev["state"] == "ask":
+        return ev["sess"]["mins"] != 0
+    if ev["state"] == "over":
+        # 막 띄운 세션은 등록부에 아직 없고, 이어 띄우는 사이에도 잠깐 없다 — 다음 회차에도 그러면 알린다
+        return (here - datetime.datetime.fromisoformat(dedup[-19:])).total_seconds() >= PERIOD_SEC - 60
+    return not _mainfix_told(conn, ev, url)
+
+
+def check_repairs(conn, now=None):
+    """막힌 자동 수리와, 권한 요청에 걸리거나 글로 묻고 멈춘 배치 세션을 막힘마다 한 번 알린다(이슈 #20277) → 로그 줄 목록. 누르면 그 잡 줄이 열린다.
+
+    지금 막힌 것은 설정 `retract.REPAIR_KEY` 에 `{열쇠: dedup}` 으로 든다. dedup 에 처음 본 시각이 들어, 풀렸다가 다시 막히면 새
+    알림이고 이어지는 동안은 하나다. 보냈는지는 원장이 안다. 풀린 막힘은 표에서 빠지고 뒤따르는 거두기가 폰에서 내린다.
+
+    등록부를 못 읽은 회차(`unread` 줄이 나오는 유일한 때)는 표도 알림도 그대로 둔다. 조용시간에는 시도하지 않고, 끝났을 때 아직
+    막혀 있으면 그때 알린다. 다른 알림이 이미 간 막힘은 건너뛴다(`_perm_told`·`_mainfix_told`). 이슈에 묶인
+    세션의 물음은 결정 알림과 「세션 막힘」이 맡는다."""
+    import autorepair
+    import retract
+    at = (now or datetime.datetime.now().isoformat(timespec="seconds"))[:19]
+    here = datetime.datetime.fromisoformat(at)
+    live = autorepair.read_live()
+    if live is None:
+        return []
+    stuck = _stuck_repairs(conn, live, here)
+    was = retract.repairs_stuck(conn) or {}
+    # 이슈 없던 배치 세션에 이슈가 생기면 열쇠만 바뀐 같은 막힘이다
+    seen = {k: was.get(k) or ev["sess"] and was.get(f"s{ev['sess']['bg']}") or f"{retract.REPAIR_HEAD}{k}:{at}"
+            for k, ev in stuck.items()}
+    if seen != was:
+        tracker.setting_set(conn, retract.REPAIR_KEY, json.dumps(seen, sort_keys=True))
+    if notify.gate_of("blocked", REPAIR_PRIO, at[11:16], dict(notify.load_pref(conn), mute_kinds=())) == "quiet":
+        return []
+    out = []
+    for key, ev in stuck.items():
+        url = config.OPS_SVC_BASE + ev["path"]
+        if not _repair_due(conn, ev, seen[key], url, here):
+            continue
+        sent, why = notify.emit_detail(
+            "blocked", ev["title"], body=ev["why"], url=url, prio=REPAIR_PRIO, issue_id=ev["iid"], tags=["pause_button"],
+            lane="ask" if ev["state"] == "ask" else "alert", about=ev["about"], gist=ev["gist"], dedup=seen[key], burst=False, now=at, conn=conn)
+        out.append(f"{ev['title']} — {ev['why']}: {'보냄' if sent else why or '발송 실패'}")
     return out
 
 
@@ -441,6 +588,16 @@ def main(now=None):
         print(f"[watch] 자체 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
     import dispatch
     check_agents(dispatch.agents, config.AGENTS_STATE_PATH, _notify_targets, machine_fn=_machine_waits)
+    # 막힌 자동 수리와 배치 세션(이슈 #20277) — 거두기 앞이라야 이번 회차에 풀린 막힘의 알림이 같은 회차에 내려간다.
+    try:
+        conn = tracker.connect()
+        try:
+            for line in check_repairs(conn):
+                print(f"[watch] {line}", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 자동 수리 막힘 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
     # 해소된 폰 알림 거두기(이슈 #2354, retract.sweep) — `check_agents` 가 상태 맵을 이번 회차 값으로 갈아 쓴 뒤라야
     # 세션 막힘 판정이 최신이다. 실패가 감시기를 죽이면 안 된다.
     try:

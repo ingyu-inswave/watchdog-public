@@ -169,6 +169,7 @@ def test_window_path_keys_contract():
     find = dict(keytable.FOLDS)["검색 창 안에서만"]
     assert any(r.keys == ("Alt", "C", "W", "X") and r.d == "대소문자·낱말·정규식" for r in find)
     assert any(r.keys == ("Alt", "K") and r.d == "경로" for r in find)
+    assert any(r.keys == ("Alt", "G") and r.d == "거르기" for r in find)      # 아이콘만 단추의 키보드 길(이슈 #20278)
 
 
 def test_phone_sheet_and_chip_contract():

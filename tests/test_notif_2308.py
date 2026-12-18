@@ -114,7 +114,7 @@ def test_first_open_is_all_and_chips_have_no_counts():
     assert labels == ["모두", "답 필요", "이상", "결과", "기록"]
     assert '<a class="chip on" aria-current="true" href="/notifications" data-keepq><span class="msr" aria-hidden="true">check</span>모두</a>' in chips
     assert not re.search(r"\d", "".join(labels))                       # 칩에 수가 없다(판단 17)
-    assert '<summary class="chip">종류 더</summary>' in chips           # 아이콘은 거르기 칸의 것이다(이슈 #20007 판단 37)
+    assert '<summary class="chip" data-more-n>종류 더</summary>' in chips           # 아이콘은 거르기 칸의 것이다(이슈 #20007 판단 37)
 
 
 def test_more_list_holds_every_kind():
@@ -148,7 +148,7 @@ def test_lane_and_kind_are_and():
     html = notifications.render_page("tok", lane="alert", kind=("blocked",))
     assert "머지 보류" in html and "세션 막힘" not in html and "머지 실패 하나" not in html
     chips = _chip_row(html)
-    assert '<summary class="chip on">' in chips and 'value="blocked" checked' in chips
+    assert '<summary class="chip on" data-more-n>' in chips and 'value="blocked" checked' in chips
     assert 'href="/notifications?lane=ask&amp;kind=blocked"' in chips    # 갈래 칩은 고른 종류를 지닌다
     assert "이상 · 막힘 알림만 보는 중" in html
 
@@ -188,7 +188,7 @@ def test_old_single_kind_bookmark_stays_a_kind_pick():
     _store("decision_resume", "결정 재개 하나", sent=1)
     html = notifications.render_page("tok", kind="decision")
     chips = _chip_row(html)
-    assert '<summary class="chip on">' in chips and 'value="decision" checked' in chips
+    assert '<summary class="chip on" data-more-n>' in chips and 'value="decision" checked' in chips
     assert 'value="decision_resume" checked' not in chips
     assert "결정 알림만 보는 중" in html and "결정 재개 하나" not in html
 
@@ -263,3 +263,81 @@ def test_load_failure_is_one_line_with_the_reason(monkeypatch):
     assert 'href="/notifications?kind=decision&amp;kind=decision_resume" data-keepq>다시 읽기</a>' in html
     assert '<div class="chips nchips">' in html                     # 칩 줄은 산다
     assert "알림 설정" not in html
+
+
+# ── 이 갈래 읽음(이슈 #20485 8-2) ──────────────────────────────────────────
+
+def _unread_titles(lane=""):
+    c = tracker.connect()
+    try:
+        rows = notify.recent(c, lanes=(lane,) if lane else (), limit=-1, fold=True)
+        return sorted(r["title"] for r in rows if not r["is_read"])
+    finally:
+        c.close()
+
+
+def _lane_seed():
+    _store("decision", "결정 하나", sent=1)                                     # ask
+    _store("merge_fail", "머지 실패 하나", sent=1, at="2026-12-03T10:01:00")      # alert
+    _store("blocked", "머지 보류", sent=1, at="2026-12-03T10:02:00", refs='{"lane": "alert"}')    # alert(덮음)
+    _store("blocked", "세션 막힘", sent=1, at="2026-12-03T10:03:00")             # ask
+    _store("session_end", "세션 끝", sent=1, at="2026-12-03T10:04:00")           # log
+
+
+def test_lane_clear_button_stands_only_in_a_lane_with_unread():
+    _lane_seed()
+    clear = 'class="nlane-clear"'
+    assert clear not in notifications.render_page("tok")                       # 거르지 않은 화면에는 없다
+    assert clear not in notifications.render_page("tok", kind=("blocked",))    # 종류만 골라도 갈래가 아니다
+    chips = _chip_row(notifications.render_page("tok", lane="alert", kind=("blocked",), q="보류"))
+    form = chips[chips.index(clear) - len('<form '):chips.index("</form>", chips.index(clear)) + 7]
+    assert 'action="/notifications/read"' in form and 'name="token" value="tok"' in form
+    assert '<input type="hidden" name="lane" value="alert">' in form and '<input type="hidden" name="kind" value="blocked">' in form
+    assert '<input type="hidden" name="q" value="보류" data-keepq>' in form and "이 갈래 읽음</button>" in form
+    assert chips.index(clear) < chips.index('<details class="nmore">') # 칩 줄 끝 모양(`</details></div>`)은 그대로
+    assert "order:2" in notifications._CSS.split(".nlane-clear{")[1].split("}")[0]
+    # 거르기 글에 맞는 안 읽은 줄이 없으면 눌러도 바뀔 것이 없으니 단추도 없다
+    assert clear not in notifications.render_page("tok", lane="alert", q="없는 글 zz")
+    # 그 갈래에 안 읽은 줄이 없으면 단추도 없다
+    c = tracker.connect()
+    try:
+        notify.mark_lane_read(c, "log")
+    finally:
+        c.close()
+    assert clear not in notifications.render_page("tok", lane="log")
+    assert clear in notifications.render_page("tok", lane="alert")
+
+
+def test_handle_read_lane_marks_only_that_lane():
+    _lane_seed()
+    code, _b, loc = notifications.handle_read({"lane": ["alert"]})
+    assert (code, loc) == (200, "/notifications?lane=alert")
+    assert _unread_titles() == ["결정 하나", "세션 끝", "세션 막힘"]            # 이상 둘만 읽음, 나머지 갈래는 그대로
+    code, _b, loc = notifications.handle_read({"all": ["1"]})
+    assert _unread_titles() == []                                              # 「모두 읽음」은 그대로 전부
+
+
+def test_handle_read_lane_honours_kind_and_text_filters():
+    _lane_seed()
+    _store("merge_fail", "머지 실패 둘", sent=1, at="2026-12-03T10:05:00")        # alert
+    _store("blocked", "머지 보류 둘", sent=1, at="2026-12-03T10:06:00", refs='{"lane": "alert"}')    # alert
+    _code, _b, loc = notifications.handle_read({"lane": ["alert"], "kind": ["blocked"]})
+    assert loc == "/notifications?lane=alert&kind=blocked"                       # 보던 화면으로 돌아간다
+    assert _unread_titles("alert") == ["머지 실패 둘", "머지 실패 하나"]          # 종류 고름 안 것만
+    _code, _b, loc = notifications.handle_read({"lane": ["alert"], "q": ["둘"]})
+    assert loc == "/notifications?lane=alert&q=%EB%91%98"
+    assert _unread_titles("alert") == ["머지 실패 하나"]                         # 글에 맞는 줄만
+    assert _unread_titles("ask") == ["결정 하나", "세션 막힘"] and _unread_titles("log") == ["세션 끝"]
+    notifications.handle_read({"lane": ["nope"]})                                # 모르는 갈래는 아무것도 읽지 않는다
+    assert _unread_titles("alert") == ["머지 실패 하나"]
+
+
+def test_unread_count_takes_kinds():
+    _lane_seed()
+    c = tracker.connect()
+    try:
+        assert notify.unread_count(c, lanes=("alert",), fold=True) == 2
+        assert notify.unread_count(c, lanes=("alert",), fold=True, kinds=("blocked",)) == 1
+        assert notify.unread_count(c, lanes=("alert",), fold=True, kinds=("decision",)) == 0
+    finally:
+        c.close()

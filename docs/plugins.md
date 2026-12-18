@@ -24,7 +24,7 @@ enabled = ["google", "meetings"]
 | 플러그인 | 켜기 전에 할 일 |
 |---|---|
 | `google` | OAuth 클라이언트를 만들고 동의를 받는다. [`plugins/google/README.md`](../plugins/google/README.md) |
-| `meetings` | 음성 인식 도구를 깐다. 폰 녹음을 가져오려면 `[plugins.meetings] phone_ssh` 를 적는다. [`plugins/meetings/MEETINGS.md`](../plugins/meetings/MEETINGS.md) |
+| `meetings` | 음성 인식 도구를 깐다. 폰 녹음을 가져오려면 Syncthing 으로 받는 폴더를 `[plugins.meetings] rec_folders` 에 적는다(`plugins/meetings/PHONE-SYNCTHING.md`). [`plugins/meetings/MEETINGS.md`](../plugins/meetings/MEETINGS.md) |
 | `gitbench` | `[plugins.gitbench] roots` 에 작업 폴더를 모아 둔 폴더(예: `["~/project/git"]`)를 적는다. 안 적으면 관제소에 등록한 저장소만 보인다. `[plugins] enabled` 키가 없는 사이트에선 켜진다 — 키가 있으면 `"gitbench"` 를 더한다. 읽기·가져오기(fetch)에 더해 push·머지·Pull·선택 업데이트를 미리보기 상자부터 한다(강제 push·체크아웃은 없다, 안전 규칙은 README). [`plugins/gitbench/README.md`](../plugins/gitbench/README.md) |
 | `webpush` | 사람이 `WEB_PUSH` 범위 연계 API 토큰을 토큰 파일(기본 `~/.watchdog/webpush-token`, 권한 600)에 쓴다. `[plugins.webpush]` 에 서버·업무 ID·웹 앱 ID 를 적고, `[notify] sinks` 와 `[plugins] enabled` 에 `"webpush"` 를 더한다. 기기마다 `/webpush` 화면에서 구독한다. [`plugins/webpush/README.md`](../plugins/webpush/README.md) |
 | `dbbench` | JDK 17 이상을 `~/.jdks` 에 두거나 `[plugins.dbbench] java`(env `WATCHDOG_JAVA` 가 이긴다)로 정하고, `<관제소>/plugins/dbbench/bin/dbbench-deps` 를 돌려 드라이버와 다리를 깐다. 연결·비밀번호는 `~/.watchdog/dbbench/` 에만 산다. 연결의 「SSH 터널」 칸을 쓰려면 이 머신에서 `ssh <사람@호스트>` 가 비밀번호 없이(키 인증) 돼야 한다 |

@@ -473,3 +473,29 @@ def test_for_issue_pending_sessions(conn, monkeypatch):
 def test_valid_since():
     assert na.valid_since("2026-10-27T19:50:30") == "2026-10-27T19:50:30"
     assert na.valid_since("2026-10-27") is None and na.valid_since("x' OR 1") is None and na.valid_since(None) is None
+
+
+# ── 팀원 요청의 답하기 행(이슈 #20494 판 2 최종 리뷰 I-2, 판정 T8-a) ─────────────────
+
+def test_ask_hit_on_a_request_marks_the_ask_card():
+    """받은 사람(bob)의 요청 이슈 답하기 행은 `ask_card` 를 싣는다 — 머리 카드가 일반 결정 길(`#idec`) 대신 요청 카드로 보낸다.
+    물은 사람(alice)은 열린 물음이 내 답할 것이 아니라 후보 자체가 없고, 일반 이슈는 `ask_card` 가 거짓이다."""
+    from ask_copy_fixture import console, pull_page, send_page
+    ask = 5001
+    for who, want in (("bob", True), ("alice", None)):
+        c = console(who)
+        try:
+            pull_page(c, send_page(iid=ask, frm="alice", to="bob", questions=1))
+            open_n = len(na.pending_decisions(c, ask))
+            (r,) = _rows([_issue(ask, "doing")], [], [], {ask: open_n})
+            if want is None:                       # 물은 사람 — 흐름 행이 답 기다림이 아니거나 후보가 없다
+                assert open_n == 0 and (r["now"] != "ask" or na.ask_hit(c, r, NOW) is None)
+            else:
+                h = na.ask_hit(c, r, NOW)
+                assert h["act"] == "answer" and h["ask_card"] is True
+            plain = _mk(c, "일반 이슈")
+            tracker.add_decision(c, plain, title="고를 것", body="b")
+            (r,) = _rows([_issue(plain, "doing")], [], [], {plain: 1})
+            assert na.ask_hit(c, r, NOW)["ask_card"] is False
+        finally:
+            c.close()

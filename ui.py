@@ -317,10 +317,12 @@ MADELIST_JS = _web("madelist.js")
 # 목록 차례로 넘긴다. `MADELIST_JS` 의 `window._mvMore` 로 받은 끝을 넘는다. `ISSUEFIND_JS` 뒤. 주소는 뿌리 `data-mv-src` 에서 읽어 `_web`.
 MADE_JS = _web("made.js")
 
-# 새 이슈 판(이슈 #2344 판 3) — 서버가 그린 폼 `form#new.ni`(newissue.sheet)를 덧입힌다: 여는 길(도구줄·FAB `data-wd-new`·`n`·
-# `#new`·끌어 놓기), 첨부 줄, 한 번 보내기와 실패 이어 하기, 쓰던 글. 세 보기 쪽 끝 인라인(`newissue.block`). 주소는 폼 `action`
-# 의 접두를 읽어 만들어 `_web` 이다.
+# 새 이슈 창(이슈 #2344 판 3 → #20485 판 2 3-1) — 창 속은 자산, 쪽에는 갈고리만. 창 속 `NEWISSUE_JS` 는 받은 폼 조각(`newissue.frag`)을
+# 덧입힌다(첨부 줄, 한 번 보내기와 실패 이어 하기, 쓰던 글, 두 줄 알림) — 창 틀(`SECWIN_JS`)이 처음 열 때 `NEWISSUE_JS_URL` 로 싣는다.
+# 갈고리 `NEWISSUE_HOOK_JS` 는 이슈 화면 세 보기·저장소 채운 쪽 끝 인라인(`newissue.block`)이고 쪽 폼(JS 없는 길)을 걷고 `#new` 로 창을 부른다.
+# 둘 다 주소는 폼 `action`·`WD_BASE` 에서 접두를 읽어 `_web` 이다.
 NEWISSUE_JS = _web("newissue.js")
+NEWISSUE_HOOK_JS = _web("newissue_hook.js")
 
 # 공통 밀기 엔진(이슈 #1229) — `window.esqSwipe`: 손맛 값 `T`·폰 판정·문턱·튕김·배경 띠, `bind(뿌리, 행, resolve)`, 10초 지연
 # 실행 `defer`·알림 `toast`. 쓰는 쪽(NEXT_JS, DELEGATE_JS)보다 **먼저** 싣는다 — 그쪽이 읽자마자 `esqSwipe` 를 쓴다. 주소를 안 읽어 `_web` 이다.
@@ -655,36 +657,32 @@ ZOOM_JS = _web("zoom.js")
 
 
 def zoom_tools(name, *, zvar="--z", wrap=".gwrap", zmin=1.0, zmax=6.0,
-               zdef=1.0, sync=False, wheel="always", label=""):
-    """확대 도구 한 벌(＋－⟲) + `ZOOM_JS` 가 읽는 설정. 화면은 이걸 부르기만
-    하면 휠·버튼이 함께 붙는다(**핀치는 안 붙는다** — 이슈 #145) — 설정을
-    화면마다 손으로 쓰면 배율 범위가 조용히 갈린다.
+               zdef=1.0, sync=False, wheel="always", label="배율"):
+    """크기 무리 한 벌(작게 `remove` · 값 「100%」 · 크게 `add`) + `ZOOM_JS` 가 읽는 설정. 화면은 이걸 부르기만
+    하면 휠·버튼이 함께 붙는다(**핀치는 안 붙는다** — 이슈 #145) — 설정을 화면마다 손으로 쓰면 배율 범위가 조용히 갈린다.
 
-    `wheel="ctrl"` 은 맨 휠을 확대로 안 쓴다 — 스크롤 상자가 화면 세로 면적의
-    대부분을 덮는 화면에서 맨 휠 확대는 **페이지 스크롤을 막는다**(ZOOM_JS 의
-    휠 절 주석).
+    `wheel="ctrl"` 은 맨 휠을 확대로 안 쓴다 — 스크롤 상자가 화면 세로 면적의 대부분을 덮는 화면에서 맨 휠 확대는
+    **페이지 스크롤을 막는다**(ZOOM_JS 의 휠 절 주석).
 
-    `label` 을 주면 테두리 아이콘 단추(`remove`·`add`·`restart_alt`) 셋을 그 글 이름표가 붙은 무리로 낸다 — 달력 「칸 크기」
-    (이슈 #2308 판 3 판단 10·18: 채운 단추 0, 단추마다 `aria-label`·`title`). 단추 이름은 「<이름표> 좁히기·넓히기·되돌리기」다.
-    없으면 종전 글리프 단추 그대로다(간트)."""
+    단추 규칙 2.7절(이슈 #20279): 보이는 이름표 글은 없다 — `label`(달력 「칸 크기」, 간트 「배율」)은 무리의 `aria-label`·
+    툴팁이다. 단추 이름은 「<label> 작게」·「<label> 크게」, 값 단추는 `aria-label` 「<label> 100%, 누르면 기본」·툴팁
+    「<label> 기본으로」(값 단추를 누르면 기본 배율). 값은 배율 ÷ 기본 배율 × 100 반올림이고 `ZOOM_JS` 가 바꿀 때마다 다시 쓴다
+    (처음 글은 기본 배율 = 100%). 끝값에서 그쪽 단추는 `aria-disabled="true"` 다(처음 글도 기본 배율이 끝이면 그렇다)."""
     head = (f'<span class="ztools" data-zoomer="{esc(name)}"'
             f' data-zvar="{esc(zvar)}" data-zwrap="{esc(wrap)}"'
             f' data-zmin="{zmin:g}" data-zmax="{zmax:g}" data-zdef="{zdef:g}"'
             f' data-zsync="{"1" if sync else "0"}"'
             f' data-zwheel="{esc(wheel)}"')
-    if label:
-        def btn(z, ic_html, word):
-            name_ = f"{label} {word}"
-            return (f'<a class="ob ib" href="#" data-zoom="{z}" title="{esc(name_)}" aria-label="{esc(name_)}">'
-                    f'{ic_html}</a>')
-        return (head + f' role="group" aria-label="{esc(label)}"><span class="zlab">{esc(label)}</span>'
-                + btn("out", icon("remove"), "좁히기") + btn("in", icon("add"), "넓히기")
-                + btn("reset", icon("restart_alt"), "되돌리기") + '</span>')
-    return (head + '>'
-            '<a class="btn" href="#" data-zoom="out" title="축소">－</a>'
-            '<a class="btn" href="#" data-zoom="in" title="확대">＋</a>'
-            '<a class="btn" href="#" data-zoom="reset" title="배율 초기화">'
-            '⟲</a></span>')
+
+    def btn(z, ic, word, dead):
+        name_ = f"{label} {word}"
+        off = ' aria-disabled="true"' if dead else ""
+        return f'<a class="ob ib" href="#" data-zoom="{z}"{tip(name_)} aria-label="{esc(name_)}"{off}>{icon(ic)}</a>'
+    val = f'{label} 100%, 누르면 기본'
+    return (head + f' role="group" aria-label="{esc(label)}">'
+            + btn("out", "remove", "작게", zdef <= zmin)
+            + f'<a class="ob zv" href="#" data-zoom="reset"{tip(label + " 기본으로")} aria-label="{esc(val)}">100%</a>'
+            + btn("in", "add", "크게", zdef >= zmax) + '</span>')
 
 
 # peek 팝오버. **더블클릭을 안 쓴다** — 폰에 그 제스처가 없다(spec 대응표).
@@ -790,6 +788,9 @@ SUBNAV = {
                 ("/decisions", "결정", "call_split"),
                 # 내 요청(이슈 #20161)은 결정 뒤다 — 결정이 묻는 입구라면 이쪽은 내가 맡긴 것의 출구다
                 ("/requests", "내 요청", "send"),
+                # 팀원 요청(이슈 #20494 판 2)은 내 요청 바로 뒤다 — 내 요청이 세션에 맡긴 것의 출구라면 이쪽은 팀원에게 물은 것의 출구다.
+                # 합류 안 한 관제소에서는 화면이 합류 안내 한 줄이다(칸은 그대로 — 메뉴는 합류를 모른다). 공장 글자는 없다(아래 `HOTKEY_DEFAULTS`).
+                ("/asks", "팀원 요청", "forum"),
                 # 이슈 스카이라인(`/skyline`, #20328 판 2)은 메뉴 칸이 없다 — 이슈 화면 제목 줄의 셋째 탭(「작업 · 내가 할 일 · 스카이라인」,
                 # `flow_view.tabs_html`)이 하나뿐인 입구다(사용자 눈 점검 답 「이슈 화면 안에 탭으로」).
                 ("/merge", "머지 큐", "account_tree"),
@@ -874,6 +875,8 @@ HOTKEY_DEFAULTS = {
     "/decisions": "u", "/merge": "m",
     # 내 요청(#20161)은 `1` — 소문자는 다 찼다(아래 `/sessions` 주석).
     "/requests": "1",
+    # 팀원 요청(#20494 판 2)은 글자 없이 선다 — 소문자·숫자가 다 찼다(아래 `/sessions`·`/update` 주석). 빈 글자 선례는 `/field`.
+    "/asks": "",
     "/code": "v", "/live": "w",
     # 세션 목록(#1024)은 `.` — 소문자는 다 찼다(EXT_HOTKEY_DEFAULTS 가 j·k·x, 플러그인이 e·q·t).
     "/sessions": ".",
@@ -934,8 +937,14 @@ def hotkeys_promo():
 
 
 def hk_old_json():
-    """키 스크립트의 `data-hk-old` 값 — 놓은 글자 → 접두 붙은 주소(JSON). 주소는 `addr` 로 짓는다(글자로 박지 않는다)."""
-    return json.dumps({k: addr(p) for k, p in HOTKEY_RETIRED.items()}, ensure_ascii=False, sort_keys=True)
+    """키 스크립트의 `data-hk-old` 값 — 메뉴에 칸이 없을 때 글자가 갈 곳 → 접두 붙은 주소(JSON). 주소는 `addr` 로 짓는다(글자로 박지 않는다).
+    놓은 글자에 조수 글자를 더한다 — 머리 「조수」 단추는 메뉴에서 조수 칸을 숨겨도 서고 그 툴팁과 `?` 목록이 이 글자를 알려 주므로, 칸이 없어도
+    들어야 한다(이슈 #20278)."""
+    old = dict(HOTKEY_RETIRED)
+    sec = hotkeys().get(SECRETARY_PATH, "")
+    if sec:
+        old[sec] = SECRETARY_PATH
+    return json.dumps({k: addr(p) for k, p in old.items()}, ensure_ascii=False, sort_keys=True)
 
 
 def bind_request_hotkeys(mapping, on=True, promo=True):
@@ -1240,25 +1249,12 @@ def with_peek(href):
 # ── 잠시 보기 띠·따라가지 않는 화면 줄(이슈 #20179 판 4 작업 8 — r1 판단 24·26·47·48·49, r2 판단 66·67·72·81) ─────────────
 # 따라가는 셋 — 본문이 보는 저장소로 걸러지는 화면. `web/scope.js` 의 `FOLLOW` 와 같은 셋이다(시험이 맞춘다).
 SCOPE_FOLLOW = _scope.FOLLOW      # 정본은 scope(플러그인 SKIP 거절이 같이 읽는다 — `scope.check_prefix`)
-# 「이 화면의 저장소는 여기서 고른다」 화면(판단 66) — 제 저장소를 고르는 칸(`gbrepos`)이 있다
-SCOPE_OWN_PICK = "/gitbench"
 
 
 def _follow_family(path):
     """따라가는 셋이거나 그 아래 하나를 여는 화면(이슈 정보·대화·리포트, 게이트 기록) — 잠시 보기 띠가 서는 자리(판단 48: 잠시 본 목록에서
     연 이슈 정보에도 남는다)."""
     return any(path == p or path.startswith(p + "/") for p in SCOPE_FOLLOW)
-
-
-def _scope_line_none(path):
-    """「저장소를 가리지 않는다」 줄이 없는 화면(판단 66) — 따라가는 셋과 그 아래, `/keys`(저장소 일이 안 나온다), `/show`(보여 주는 화면),
-    하나를 여는 화면(세션 상세 `/ai/s/<id>` — 이슈 정보·게이트 기록은 따라가는 셋 아래다), 플러그인이 더한 따라가는 화면(`reg.scope_follow`,
-    이슈 #20183 판 3). 나머지는 기본으로 줄이 선다 — 새 화면도 그렇다."""
-    return (_follow_family(path) or path == "/keys" or path == "/show" or path.startswith("/show/")
-            or path.startswith("/ai/s/") or _scope.follow_screen(path)
-            or path == "/skyline"   # 스카이라인은 어두운 머리 작은 줄이 「모든 저장소」를 말한다(#20328 판 2)
-            # 대화 면 둘(이슈 대화·조수 대화) — 줄이 높이 100% 대화 뿌리 위에 끼면 입력창이 하단 탭줄 아래로 밀린다(#20420 ⑤)
-            or bool(_TALK_PATH_RE.fullmatch(path)))
 
 
 def peek_here():
@@ -1370,18 +1366,6 @@ def peek_doc_attrs():
     if p is None:
         return ""
     return f' data-peek="{esc(peek_name(p))}" data-peek-word="{esc(peek_word(p))}"'
-
-
-def scope_line():
-    """따라가지 않는 화면 머리 아래 한 줄(판단 66·67) — 「이 화면은 저장소를 가리지 않는다 — 보는 저장소(Y)와 상관없이 모든 저장소다」, `/gitbench` 는
-    「이 화면의 저장소는 여기서 고른다 — 보는 저장소(Y)와 따로다」. 줄 없는 화면(`_scope_line_none`)과 요청 밖은 빈 글. Y 는 기억한 값이다."""
-    path = request_path()
-    if path is None or _scope_line_none(path):
-        return ""
-    mine = f'<span data-scope-name>{esc(_scope.name(scope()))}</span>'   # 고르개로 바꾸면 scope.js rename 이 함께 간다(다시 받지 않는 화면)
-    text = (f"이 화면의 저장소는 여기서 고른다 — 보는 저장소({mine})와 따로다" if path == SCOPE_OWN_PICK
-            else f"이 화면은 저장소를 가리지 않는다 — 보는 저장소({mine})와 상관없이 모든 저장소다")
-    return f'<p class="scnote">{icon("source")}<span>{text}</span></p>'
 
 
 def foreign_head(iscope, iid):
@@ -2211,13 +2195,12 @@ def _drawer_wrap(out):
     """드로어 껍데기(스크림·머리·접기 손잡이) 안에 항목 HTML 목록 `out` 을 싣는다 — 개인·팀 드로어가 같이 쓴다. 끝의 스크립트가 메뉴
     숫자를 붙인다(이슈 #20115)."""
     # 머리는 제품 이름 자리에 보는 저장소 고르개(이슈 #20179 판 4 작업 7, r2 판단 4·82) — 앱 이름은 창 제목·설치 앱 이름에 남는다.
-    # 그 아래 「다른 저장소 n」·빨간 「<저장소> 문제 n」·「<저장소> 줄 정지」 줄(`.dothers`, 판단 9·80)은 비운 채 서고 메뉴 숫자 스크립트가
-    # 채운다(숫자는 HTML 에 싣지 않는다 — 미리 지은 본문·골든이 그대로다). 접기 손잡이는 맨 아래 줄로 옮겼다(`_rail_foot`, 판단 4).
+    # 「다른 저장소 n」·「<저장소> 문제 n」·「<저장소> 줄 정지」 줄(`.dothers`)은 걷었다(이슈 #20485 4-2) — 고르개의 배지 자리(`.dscb`·`.dscr`)를 메뉴 숫자
+    # 스크립트가 채운다(숫자는 HTML 에 싣지 않는다 — 미리 지은 본문·골든이 그대로다). 접기 손잡이는 맨 아래 줄로 옮겼다(`_rail_foot`, 판단 4).
     return ('<label class="scrim" for="mtog" aria-label="메뉴 닫기"></label>'
             '<aside class="drawer">'
-            # 「다른 저장소」 줄 자리는 닫기 앞에 두고 CSS `order` 로 아래 줄에 보낸다 — 머리는 닫기(`</label></div>`)로 끝난다
             # 잠시 보기 동안은 고르개 뒤에 「이 화면만 X」(이슈 #20179 판 4 작업 8, 판단 81) — 「다른 저장소」 줄 앞, 둘 다 `order:1` 로 아래 줄
-            f'<div class="dhead">{scope_trigger()}{peek_rail()}<div class="dothers" data-scope-others hidden></div>'
+            f'<div class="dhead">{scope_trigger()}{peek_rail()}'
             f'<label class="dclose" for="mtog" aria-label="메뉴 닫기">'
             f'{icon("close")}</label></div>'
             f'{"".join(out)}{_rail_foot()}</aside><script src="{addr(MENUCNT_JS_URL)}"></script>'
@@ -2227,7 +2210,8 @@ def _drawer_wrap(out):
 def scope_trigger():
     """레일 머리의 보는 저장소 고르개(이슈 #20179 판 4 작업 7, r2 판단 82·78) — 두 줄: 위 12px 흐린 「보는 저장소」, 아래 이름. 이름은 이 기기가
     기억한 범위(`scope()` — 잠시 보기가 아니다, 판단 47)다. 누르면 고르개 판(`web/scope.js`, `data-scope-open`). 접힌 레일은 `source` 아이콘 하나와
-    작은 배지(`.dscb` — 「다른 저장소 n」, 메뉴 숫자 스크립트가 채운다)이고 다른 저장소에 문제·줄 정지가 있으면 빨간 테(`.hot`)다.
+    작은 배지(`.dscb` — 「다른 저장소 n」, 메뉴 숫자 스크립트가 채운다)이고 다른 저장소에 문제·줄 정지가 있으면 빨간 테(`.hot`)다. 펼친 레일은 수 배지 없이
+    문제·줄 정지가 있을 때만 모서리의 빨간 배지(`.dscr`)가 서고, 무엇인지는 툴팁과 `aria-label` 이 말한다(이슈 #20485 4-2).
     `data-scope-token` 은 `POST /scope` 의 폼 토큰이다(이름이 `data-token` 이 아닌 까닭은 `flow_view.scope_to`)."""
     sc = scope()
     name = _scope.name(sc)
@@ -2236,7 +2220,7 @@ def scope_trigger():
             f' data-scope-token="{esc(_page_token())}" aria-haspopup="dialog" aria-label="보는 저장소: {esc(name)} — 바꾸기"'
             f'{tip("보는 저장소 고르기" + key)}>{icon("source")}'
             f'<span class="dsc2"><span class="dsccap">보는 저장소</span><span class="dscn" data-scope-name>{esc(name)}</span></span>'
-            f'{icon("expand_more")}<span class="dscb" aria-hidden="true" hidden></span></button>')
+            f'{icon("expand_more")}<span class="dscb" aria-hidden="true" hidden></span><span class="dscr" aria-hidden="true" hidden></span></button>')
 
 
 def _rail_foot():
@@ -2758,11 +2742,15 @@ VIEW_JS = _web("view.js")
 # 굽기만 든 자산(이슈 #20442) — `wdBake` 가 없는 문서(패널·별도 창)의 팀원 마킹이 받아 싣는다. 주소는 마킹 스크립트 앞에 적는다(접두는 `WD_BASE`).
 BAKE_JS_URL = _register_asset("bake", "js", _JS_CTYPE, BAKE_JS)
 MARK_KEEPER_PART = f"window.wdBakeUrl={json.dumps(BAKE_JS_URL)};\n" + MARK_KEEPER_JS
+# 새 이슈 창 속(이슈 #20485 판 2 3-1) — 셸 번들에 넣지 않는 따로 자산이다(넣으면 셸 해시가 바뀌어 모든 화면의 바이트가 바뀐다, `ISSUEWIN_JS_URL` 과 같은 논거).
+# 창 틀(`SECWIN_JS`)이 처음 열 때 이 주소로 한 번 싣는다. 주소는 창 틀 앞에 적는다(접두는 `WD_BASE`). 셸 문서는 `desk.render_shell` 이 같은 줄을 싣는다
+NEWISSUE_JS_URL = _register_asset("newissue", "js", _JS_CTYPE, NEWISSUE_JS)
+NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n"
 
 SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
                   FAB_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
-                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, SECWIN_JS, STAGEBACK_JS, FRESH_JS)
+                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, STAGEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
     """셸 CSS 본문(`SHELL_CSS` — shell.css 와 조수 CSS) — 글꼴 주소(`url(/assets/…)`)에 경로 접두를 붙인다. 접두가 비면
@@ -2785,6 +2773,10 @@ POPOUT_JS_URL = _register_asset("popout", "js", _JS_CTYPE, POPOUT_JS)
 RAILKEYS_JS_URL = _register_asset("railkeys", "js", _JS_CTYPE, LAYERKEYS_JS + "\n;\n" + TIP_JS)
 # 밀기 엔진을 자산으로 싣는 화면(파일 첫 화면 `codeview.render_landing`, 회의록 목록)이 쓰는 주소.
 SWIPE_JS_URL = _register_asset("swipe", "js", _JS_CTYPE, SWIPE_JS)
+# 보관 현황 비우기 화면(이슈 #20485 6-2, `retention_clean_page`) — 목록 칸을 끄고 켤 때 요약·단추 수와 숨은 `skip` 을 고치고,
+# 확인 화면 제목에 첫 초점을 둔다. 그 화면만 싣는다.
+RETENTION_CLEAN_JS = _web("retention_clean.js")
+RETENTION_CLEAN_JS_URL = _register_asset("retention_clean", "js", _JS_CTYPE, RETENTION_CLEAN_JS)
 # 손맛 모듈과 Motion(이슈 #20186 설계 2.4) — 모든 문서 머리에 선다. Motion 은 원본 그대로(206,682바이트)라 정적 목록
 # (`console.ASSET_STATIC`)이 아니라 내용주소 자산이다 — `bin/deploy-console` 의 고정 자산 하한은 그대로다.
 FEEL_JS_URL = _register_asset("feel", "js", _JS_CTYPE, FEEL_JS)
@@ -3063,7 +3055,7 @@ PHONE_TOP = {
           ("button.topdock", 1, "다시 붙이기 — 폰에는 서지 않는다. 서버가 chrome=0 문서에 hidden 으로 그리고 web/popout.js 가 데스크톱 "
                                 "따로 창(최상위·조수 창 아님·폰 터치 폭 아님)에서만 보인다. 좁은 마우스 따로 창(560px)에서 보여야 해 data-pc 대신 "
                                 "스크립트가 가른다")),
-    "/delegate": ((".dlg-head a.btn", 1, "새로고침 — 남는다. 아래로 당기면 같은 일이다"),
+    "/delegate": ((".dlg-head a.btn", 1, "다시 읽기 — 남는다. 아래로 당기면 같은 일이다. 「이 화면」에도 있다"),
                   (".dlg-foot a", 1, "보관 목록 — 남는다. 목록 끝의 길이다(시안 표 밖)")),
     "/issues": _ISSUES_TOP + ((".wf-hint button", 1, "처음 한 번 안내의 「알았다」 — 남는다. 보는 것이다"),
                               (".wf-tabs a", 4, "작업·내가 할 일 탭 — 판단 24·#20152 판 1, 폰 탭 높이 44px(기술지원은 /field)."
@@ -3089,16 +3081,18 @@ PHONE_TOP = {
     "/merge/<n>/gate": ((".gl-back a", 2, "이슈로·원문 — 남는다. 기기의 뒤로가 이슈로 돌아간다"),
                         (".gl-pick > summary", 1, "단계 고르기 — 남는다")),
     "/code": ((".lfind input", 1, "거르기 — " + _FILTER),
-              (".lfetch button", 1, "지금 받기 — 남는다")),
+              (".lfetch button", 1, "가져오기 — 남는다")),
     "/code/<*>/blob/<*>": ((".filehead .crumbs a", 2, "경로 — 남는다. 지금 보기를 말한다"),
                            (".filehead .acts .seg a", 3, "렌더·코드·blame — 남는다. 지금 보기를 말한다. 자주 눌린다는 자료가 생기면 "
                                                          "「이 화면」에 더한다")),
     "/sessions": ((".fbox-bar input", 1, "세션·이슈 거르기 — " + _FILTER),),
     "/batch": ((".fbox-bar input", 1, "배치 이름 거르기 — " + _FILTER),),
+    "/retention": (("a.rc-disk", 4, "디스크 알약 — 남는다. 어느 디스크가 얼마나 찼는지 말하고 그 묶음으로 간다"),
+                   ("form.rc-plan button", 2, "지울 것 보기 — 남는다. 카드 안 단추 하나이고 누르면 재기만 한다(결정 20485.14, 판단 25)")),
     "/keys": ((".fbox input", 1, "키·하는 일 거르기 — " + _FILTER),
               (".card > label > input", 1, "단축키 켜기 — 남는다. 고르기다")),
     "/docs": ((".dh .fbox input", 1, "문서·절 이름 거르기 — " + _FILTER),
-              ("a.dh-body", 1, "본문에서 찾기 — 남는다")),
+              ("a.dh-body", 1, "본문에서 찾기 — 남는다. 「이 화면」에도 있다")),
     "/docs/console/<*>": (("body > div > a", 2, "문서 허브·관제소 — 남는다. 셸 밖 문서의 길잡이다"),
                           ("nav.series > a", 5, "묶음의 다른 편 — 남는다. 셸 밖 문서의 길잡이다")),
     "/inbox": ((".card > form > textarea", 1, "글 칸 — 남는다"),),
@@ -3108,8 +3102,10 @@ PHONE_TOP = {
     "/infra": (("div.itabs > a.tab", 3, "성능·PC·점검 탭 — 남는다. 지금 보기를 말한다(이슈 #20163·#20228)"),),
     "/todos": ((".td-at a", 1, "새로 읽기 — 남는다. 아래로 당기면 같은 일이다"),),
     "/requests": ((".rq-seg button", 2, "보낸 순서·결과 기준 — 남는다. 지금 차례를 말한다(이슈 #20161 내 요청)"),
-                  (".rq-tools > button.rq-find", 1, "찾기 — 목록 거르기 칸을 연다. 남는다")),
-    "/dashboard": (("a.db-rf", 1, "다시 세기 — 남는다. 아래로 당기면 같은 일이다"),),
+                  (".rq-tools > button.rq-find", 1, "거르기 — 목록 거르기 칸을 연다. 남는다. 「이 화면」에도 있다")),
+    # 팀원 요청(이슈 #20494 판 2) — 합류 안 한 관제소의 빈 화면에는 그 다음 걸음 링크 하나만 선다(`/usage` 빈 화면과 같은 처분)
+    "/asks": (("div.asks > p.ak-goto > a", 1, "팀 서버 합류 화면 — 남는다. 합류 안 한 관제소의 빈 화면에 하나뿐인 다음 걸음이다"),),
+    "/dashboard": (("a.db-rf", 1, "다시 읽기 — 남는다. 아래로 당기면 같은 일이다. 「이 화면」에도 있다"),),
     # 두 작업대(이슈 #20182·#20183)는 화면 본문이 맨 위에서 시작한다 — 고르개·거르기·다시 읽기를 위 표와 같은 처분으로 둔다(이슈 #20210)
     "/dbbench": ((".dbb-repo select", 1, "보는 저장소 — 남는다. 지금 보는 것을 말한다"),
                  (".dbb-head > button.dbb-phone", 1, "다시 읽기 — 남는다. 화면의 본문에 있는 단추다"),
@@ -3133,9 +3129,10 @@ PHONE_TOP = {
     # 토큰 사용량(이슈 #20436) — 메뉴 밖 화면. 본문 「되돌아가기」(.us-back)는 폰에서 숨고 머리 뒤로 단추 하나다
     "/usage": ((".us-tabs > a", 3, "무엇이 먹었나·줄일 곳·가르기 — 남는다. 지금 보기를 말한다"),
                (".us-per > a", 4, "기간 7·14·30일(상세는 「전체」까지) — 남는다. 지금 기간을 말한다"),
+               ("a.us-pc-tap", 1, "처리량 카드의 단계 줄 — 값을 보이므로 남는다. 「이 화면」에도 있다(처리량 단계, 이슈 #20511 판단 7·42)"),
                (".us-empty a.btn", 1, "센 적 없음·못 엶의 다음 걸음 — 남는다. 빈 화면의 단추다")),
     "/search": (("input.sw-q", 1, "찾을 말 — 남는다(이번 밖). 열 때 글 칸에 커서가 서서 누르지 않아도 친다"),
-                ("button.sw-tab", 5, "갈래 탭 — 남는다(이번 밖)"),
+                ("button.sw-tab", 6, "갈래 탭 — 남는다(이번 밖). 거르기·미리보기가 아이콘만이 되어(이슈 #20278) 줄이 비어 탭이 하나 더 보인다(가로로 밀어 고른다)"),
                 ("button.sw-flt", 1, "거르기 — 남는다(이번 밖)"),
                 ("button.sw-mb", 1, "미리보기와 열기 방법 — 남는다(이번 밖)")),
 }
@@ -3199,7 +3196,7 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
     절 둘 「어디서나」(`.fabany`)와 「이 화면」(`.fabhere`, `acts` 를 `seat` 차례로 4열에)이다. 절이 비면 서지 않는다. 데스크톱 레일과
     좁은 마우스 창은 지금 알약 꼴 그대로다 — 절 껍데기는 `display:contents` 로 풀리고 「이 화면」·절 머리·검색 칸은 감춘다(CSS 가
     가른다). `search` 면 「어디서나」의 다섯째 칸 「검색」 — 내 메뉴를 안 고른 콘솔은 하단 줄에 검색이 없다(시안 8절)."""
-    # 「새 이슈」는 새 이슈 판(이슈 #2344 판 3) — 이슈 화면이면 `web/newissue.js` 가 이동을 막고 그 자리에 판을 연다(`data-wd-new`)
+    # 「새 이슈」는 새 이슈 창(이슈 #20485 판 2) — 창 틀(`web/secwin.js`, 셸이면 `web/desk.js` `fabAct`)이 이동을 막고 지금 화면 옆에 창을 연다(`data-wd-new`). 링크는 JS 없는 길
     # 「보는 저장소」 칸(이슈 #20420 ①) — 폰 단계 화면 위 머리의 저장소 칩(`#sg-scope`)을 걷고 이 칸이 맡는다. `data-scope-open` 이라 누르면 scope.js 가
     # 고르개를 열고(web/fab.js 가 그 전에 판을 닫는다), 글의 `[data-scope-name]`·`[data-scope-otxt]` 는 고르개·메뉴 숫자 스크립트가 같이 칠한다.
     # 데스크톱 레일(1180~)은 `.dscope` 가 있어 CSS 가 감춘다. 세 화면 `acts` 의 `SCOPE_ACT` 칸은 이 칸과 겹쳐 아래에서 거른다
@@ -3249,21 +3246,17 @@ def sec_tip(hk):
     return f"{secretary_ledger.NAME} 창" + (f" — 단축키 g 다음 {hk}" if hk else "")
 
 
-def sec_kbd(hk):
-    """조수 단추의 단축키 글쇠 둘(판단 56 — 「g 9」 한 덩이는 수로 읽힌다). 없으면 빈 글."""
-    return f'<span class="kbds" aria-hidden="true"><kbd>g</kbd><kbd>{esc(hk)}</kbd></span>' if hk else ""
-
-
 def top_sec_html():
     """셸이 아닌 마우스 화면의 조수 머리 단추(이슈 #20111 판 3 → 이슈 #20243 판단 20·54·56) — `a.topsec[data-sec]`, 화면 보내기 왼쪽. 조수
-    창을 여닫는다(열린 동안 눌린 꼴은 web/secretary.js 가 칠한다). 1180px 이상은 이름과 단축키 글쇠 둘, 그 밑은 38px 사각 그림이다
-    (web/shell.css). 폰은 `data-pc` 로 걷는다. 스크립트가 없으면 `/secretary` 로 간다."""
+    창을 여닫는다(열린 동안 눌린 꼴은 web/secretary.js 가 칠한다). 마우스 폭마다 같은 꼴 — 그림과 「조수」 글자(web/shell.css), 단추 안에는 글쇠가
+    없다(이슈 #20278 어긋남 1·2, 글쇠 `g 9` 는 툴팁 첫 줄과 `?` 목록이 싣는다). 그림이 레일 「알림」의 종과 닮아 글자를 남기는 단추라
+    `data-keep-label="clash"`(뜻 사전 1-4 (다))다. 폰은 `data-pc` 로 걷는다. 스크립트가 없으면 `/secretary` 로 간다."""
     name = esc(secretary_ledger.NAME)
     hk = hotkeys().get(SECRETARY_PATH, "") if hotkeys_on() else ""
-    return (f'<a class="topsec tipdown" href="{base()}{SECRETARY_PATH}" role="button" data-sec data-pc aria-label="{name}" aria-pressed="false"'
+    return (f'<a class="topsec tipdown" href="{base()}{SECRETARY_PATH}" role="button" data-sec data-keep-label="clash" data-pc aria-label="{name}" aria-pressed="false"'
             f'{tip(sec_tip(hk))}>'
             f'<span class="bi">{icon("room_service")}<span class="sx" hidden>{icon("expand_less")}</span></span>'
-            f'<span class="tslbl">{name}</span>{sec_kbd(hk)}'
+            f'<span class="tslbl">{name}</span>'
             '<i class="dot" aria-hidden="true" hidden></i><b class="cnt" aria-hidden="true" hidden></b></a>')
 
 
@@ -3304,7 +3297,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     값*을 담아라(24자에서 잘린다 — RECENT_JS 의 `slice(0,24)`).
 
     findbox(이슈 #1619, #1611 판단 기록 결정 31): 본문에 늘 보이는 찾기 칸(`data-wd-find`·`name=q`)이 선 화면이면
-    True — `/` 는 그 칸으로 가므로(keys.js `focusSearch`) 머리 검색 단추에서 `/` 표식과 툴팁의 `/` 를 뗀다. 한 화면에
+    True — `/` 는 그 칸으로 가므로(keys.js `focusSearch`) 머리 검색 단추가 `data-nokey` 를 달아 툴팁 끝 글쇠 `/` 를 뗀다. 한 화면에
     `/` 표식이 둘이면 누르기 전에 어디에 설지 모른다. 쓰는 곳은 `/docs` 허브와 `/code` 랜딩·찾기 화면이고, 안 쓰는
     화면은 글자 하나까지 종전과 같다.
 
@@ -3493,11 +3486,12 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     view_attrs = view.root_attrs(vst)
     html_tag = (f'<html lang="ko" class="mine"{peek_attrs}{view_attrs}>' if mine_mark
                 else f'<html lang="ko"{peek_attrs}{view_attrs}>')
-    # 머리 검색 단추의 단축키 안내 — 찾기 칸이 선 화면은 `/` 가 그 칸으로 가므로 Shift 두 번만 적는다(결정 31).
+    # 머리 검색 단추의 단축키 안내 — `/` 는 툴팁 끝 글쇠 상자가 키 표(`keytable.ACTS`)에서 싣는다. 찾기 칸이 선 화면은 `/` 가 그 칸으로 가므로
+    # 단추에 `data-nokey` 를 달아 상자에서 뺀다(결정 31). 글에는 Shift 두 번만 남는다(이슈 #20278 판단 30 — 단추 안 글쇠는 걷었다).
     # 머리 단추 하나에 두 이름(이슈 #20110 판단 1·3) — 누르면 화면 보내기 창이 열리고 화면 마킹은 그 창에서 고른다(`m` 은 한 번에 켠다).
     # 화면 마킹 토글은 감춘 채 남는다 — mark.js 가 그것으로 서고, 토큰도 거기서 읽는다. 패널 화면은 창을 안 실어 토글이 그대로 보인다.
-    send_tip = (f'화면 보내기{" (p)" if sendkey else ""} · 화면 마킹{" (m)" if markkey else ""}' if hotkeys_on()
-                else "화면 보내기 · 화면 마킹")
+    # 툴팁은 한 이름 「화면 보내기」다(이슈 #20278 판단 29) — 글쇠 `p` 는 툴팁 끝 상자가 키 표에서 싣고(`web/tip.js`), 화면 마킹 `m` 은 `?` 목록이 싣는다.
+    send_tip = "화면 보내기"
     # 머리의 화면 보내기·화면 마킹·검색은 폰에서 걷는다(`data-pc`, 이슈 #20111 판 4 시안 결정 45·58) — 화면 보내기는 떠 있는 메뉴 「어디서나」,
     # 검색은 하단 줄 「검색」(내 메뉴를 안 고른 콘솔은 「어디서나」의 「검색」), 마킹을 끄는 일은 마킹 띠의 「끄기」다. DOM 은 남아 `p`·`m` 이 그대로
     # 누르고, 찍는 동안 도는 표시와 닫은 뒤 초점은 보이는 여는 단추로 간다(web/screensend.js `shown`).
@@ -3509,15 +3503,15 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     rp = request_path()
     pop_btn = (f'<a class="toppop tipdown" href="{esc(url(popout_href(rp + (("?" + request_query()) if request_query() else ""))))}"'
                f' target="{esc(popout_name(rp))}" data-popout data-size="{esc(popout_size())}" data-pc aria-label="따로 열기"'
-               f'{tip("이 화면만 따로 창으로 연다")}>{icon("open_in_new")}</a>'
+               f'{tip("따로 열기 — 이 화면만 따로 창으로 연다")}>{icon("open_in_new")}</a>'
                ) if chrome and not stage and popout_btn_on() and rp is not None and not _TALK_PATH_RE.fullmatch(rp) else ""
     # 다시 붙이기(이슈 #20297 설계 3.3) — 따로 창(`chrome=0` 이고 조수 창이 아닌 문서)의 머리, 마킹 토글 앞. 최상위 창인지(알림 판 iframe 은
     # 아니다)와 폰인지는 서버가 모른다 — `hidden` 으로 그리고 `web/popout.js` 가 데스크톱 따로 창(최상위·폰 꼴 아님)에서만 보인다. 대화 면은 `.top`
     # 을 감추므로 자기 머리 줄 단추(`tk-dock`)다. `data-pc` 를 달지 않는다 — 달면 좁은 마우스 따로 창(560px)에서 폰 CSS 가 걷는다.
     dock_btn = (f'<button type="button" class="topdock tipdown" data-dock hidden aria-label="다시 붙이기"'
-                f'{tip("이 화면을 본 창으로 돌려보내고 이 창을 닫는다")}>{icon("open_in_browser")}</button>'
+                f'{tip("다시 붙이기 — 이 화면을 본 창으로 돌려보내고 이 창을 닫는다")}>{icon("open_in_browser")}</button>'
                 ) if not chrome and not secwin_on() and not iwin_on() and not (rp and _TALK_PATH_RE.fullmatch(rp)) else ""
-    sw_keys = ((" (Shift 두 번)" if findbox else " (/ · Shift 두 번)") if hotkeys_on() else "")
+    sw_keys = " (Shift 두 번)" if hotkeys_on() else ""
     # 조수 머리 단추(이슈 #20111 판 3) — 셸이 아닌 마우스 화면에서 화면 보내기 왼쪽. 폰은 `data-pc` 로 걷고 하단 줄 끝 단추가 대신한다.
     # 탭 셸의 칸(셸이 칸 줄 끝에 단추를 든다)과 패널(머리 손잡이가 마킹뿐)에는 없다. 칸 하나 꼴 셸(`single`)의 칸은 줄이 없어 머리가 든다.
     # 표지(점·수·펼침)는 web/secretary.js 가 칠한다.
@@ -3568,14 +3562,13 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 이름은 「화면 마킹 — 고칠 자리를 찍는다」(이슈 #2308 구현자 몫). 아이콘만 두고 글 이름표는 달지 않는다(#2280 판단 67).
             f'{tip("화면 마킹 — 고칠 자리를 찍는다" + (" (m)" if hotkeys_on() and markkey else ""))}>'
             f'{icon("ads_click")}</button>{sec_top}{send_btn}{pop_btn}'
-            # 검색 창을 여는 단추(이슈 #1409 UX 결정 4) — 입력이 아니라 창을 연다. 데스크톱 레일 폭에서는 240px 칸 꼴
-            # (「검색」·`/`), 그 밖은 돋보기 하나. 스크립트가 없으면 링크대로 /search 다.
-            f'<a class="topsearch tipdown" href="{base()}/search" data-swopen data-pc aria-label="검색"'
-            f'{tip("화면 안·파일·코드 이름·이슈·대화를 한 칸에서 찾는다" + sw_keys)}>'
-            f'{icon("search")}<span class="tslbl">검색</span>'
-            f'{"<kbd>/</kbd>" if hotkeys_on() and not findbox else ""}</a></div>'
-            # 잠시 보기 띠와 「이 화면은 저장소를 가리지 않는다」 줄(이슈 #20179 판 4 작업 8)은 머리 아래·본문 앞이다 — 서브탭 인접 계약 뒤
-            f'{sub_html}{note}{band}{(peek_band() + scope_line()) if chrome else ""}{body}{bottom_nav}'
+            # 검색 창을 여는 단추(이슈 #1409 UX 결정 4) — 입력이 아니라 창을 연다. 모든 마우스 창에서 돋보기 하나(이슈 #20278 판단 30, 규칙 1-9),
+            # 단추 안에는 글자도 글쇠도 없다. 스크립트가 없으면 링크대로 /search 다.
+            f'<a class="topsearch tipdown" href="{base()}/search" data-swopen data-pc{" data-nokey" if findbox else ""} aria-label="검색"'
+            f'{tip("검색 — 화면 안·파일·코드 이름·이슈·대화" + sw_keys)}>'
+            f'{icon("search")}</a></div>'
+            # 잠시 보기 띠(이슈 #20179 판 4 작업 8)는 머리 아래·본문 앞이다 — 서브탭 인접 계약 뒤(「저장소를 가리지 않는다」 줄은 #20485 4-1 로 걷었다)
+            f'{sub_html}{note}{band}{peek_band() if chrome else ""}{body}{bottom_nav}'
             # 조수 단추(이슈 #20111 판 3)는 시트 껍데기 뒤 — 하단 탭 띠의 포커스 표시가 `nav:has(+.sheetscrim)` 인접에 기댄다
             f'{sheet}{sec_html() if chrome and not slot else ""}'
             # 모든 페이지에 싣는다 — 가드는 폼 있는 화면 전부의 연타 방어고,
@@ -3666,6 +3659,10 @@ DASHBOARD_CSS = _web("dashboard.css")
 # 토큰 사용량(`/usage`, 이슈 #20436) — `usage_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 줄 칸 폭과
 # 막대 무늬는 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 USAGE_CSS = _web("usage.css")
+# 처리량 판(이슈 #20511 판 2) — 사용량 화면·셸 시트·Claude 계정 화면 줄이 함께 싣는다(`usage.css` 없이도 서는 뿌리 `.us.us-pk`).
+PACE_CSS = _web("pace.css")
+# 처리량 판 스크립트(이슈 #20511 판 2) — 셸 시트로 판을 열고 화면을 옮기지 않고 고른다, 키 t·길게 누르기. 주소는 폼에서 읽어 `_web` 이다.
+PACE_JS = _web("pace.js")
 # 저장소(`/repos`, 이슈 #20028) — `repos_page.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 표 칸 폭과
 # 432px 판은 이 화면 범위다). 스크립트는 `ROWPANEL_JS` 뒤에 서고, 주소는 화면이 그린 폼에서 읽어 둘 다 `_web` 이다.
 REPOS_CSS = _web("repos.css")
@@ -3707,6 +3704,8 @@ REPOPANEL_JS = _web("repopanel.js")
 # 이슈 상세 머리(이슈 #2309) — 꼬리 줄·표지 줄·⋯ 뜬 칸과 폰의 설정 시트. `issues.render_issue_detail` 이 그 화면에만 인라인으로 싣는다. 머리 격자는
 # 셸 `.id-hrow` 다. 스크립트는 저장소 고르기(`REPOPICK_JS`)의 `wdParts` 로 다시 그리므로 그 뒤에 서고, 주소는 폼에서 읽어 둘 다 `_web` 이다.
 IDHEAD_CSS = _web("idhead.css")
+# 요청 카드(이슈 #20494 판 2 Task 6, `askcard.py`) — 팀원 요청 이슈의 화면과 그 폼의 거절 화면에만 인라인으로 싣는다.
+ASKCARD_CSS = _web("askcard.css")
 IDHEAD_JS = _web("idhead.js")
 # 이슈 상세의 떠 있는 메뉴 「이 화면」 칸(이슈 #20111 판 4 결정 47) — 지금 할 일 칸이 머리 줄을 따라가고, 칸으로 누른 고정은 그 자리에서
 # 보내 아래 알림 줄에 되돌리기를 세운다. 그 화면에만 인라인으로 싣고 주소는 폼에서 읽어 `_web` 이다.
@@ -3739,6 +3738,7 @@ MYLINKS_JS = _web("mylinks.js")
 # 머지 큐(`/merge`, 이슈 #2413) — `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 14px 경계 `.mq` 와 행·줄·절 꼴은 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 MQ_CSS = _web("mq.css")
+AUTOREPAIR_CSS = _web("autorepair.css")     # 산 세션 표지·자동 수리 이슈 줄(이슈 #20277) — `autorepair.CSS` 로 배치·설정·머지 큐 화면이 인라인
 # 머지 큐 행 펼침과 주소 조각(이슈 #2413 판 1) — 펼친 행을 `#mq<id>`·`#lane-<키>` 로 남기고 로드·hashchange 때 다시 연다.
 # `merge_queue.render_page` 끝 인라인. 주소를 짓지 않아 `_web` 이다.
 MQ_JS = _web("mq.js")
@@ -3867,8 +3867,9 @@ def filter_box(what, unit, *, q="", keys=("f",), name="", url=True, lst="", attr
            + f' value="{esc(q)}" placeholder="{label}" aria-label="{label}"'
            + ' autocomplete="off" spellcheck="false" enterkeyhint="go"'
            + (" " + attrs if attrs else "") + ">")
+    # 칸 안 지우기는 아이콘만 `filter_list_off`(이슈 #20279 어긋남 38 — `close` 는 닫기 몫이다)
     clear = ('<button type="button" data-wd-fclear aria-label="거르기 지우기"' + tip("거르기 지우기 (Esc)")
-             + ("" if q else " hidden") + f">{icon('close')}</button>")
+             + ("" if q else " hidden") + f">{icon('filter_list_off')}</button>")
     kbd = f'<kbd{" hidden" if q else ""}>f</kbd>' if on else ""
     return (f'<div class="fbox" role="search" data-wd-fbox>{icon("filter_list")}{inp}'
             f'<output data-wd-fcount aria-live="polite"></output>{clear}{kbd}</div>')
@@ -3878,16 +3879,17 @@ def filter_zero(subj, q=""):
     """거르기 0건 줄(판단 29) — 「「q」에 맞는 {subj} 없다」 + 「검색 창에서 「q」 찾기」 단추 하나. `q` 가 비면 숨은 채이고 글은
     `web/filterbox.js` 가 친 글로 채운다. `q` 를 주면(서버가 그 글로 거른 몸통이 이미 0건) 같은 글을 넣어 보이는 채로 낸다 —
     모듈이 채우는 글과 글자까지 같다. `subj` 는 조사까지 붙인 센 것(「이슈가」·「문서나 절이」). 검색 쪽 주소는 여기서만
-    만든다(`data-search` — 모듈은 콘솔 경로 글자를 안 든다)."""
+    만든다(`data-search` — 모듈은 콘솔 경로 글자를 안 든다). 단추는 빈 목록의 다음 동작이라 아이콘+글자이고
+    `data-keep-label="next"` 다(1-8, 이슈 #20279) — 모듈은 글 자리 `[data-wd-fzb]` 만 바꿔 아이콘을 남긴다."""
     q = (q or "").strip()
     if not q:
         return (f'<div class="fbox-zero" data-wd-fzero data-subj="{esc(subj)}" hidden><p data-wd-fzt></p>'
-                f'<a class="btn ghost" data-sw-q="" href="{esc(url("/search?q="))}" data-search="{esc(url("/search?q="))}">'
-                '검색 창에서 찾기</a></div>')
+                f'<a class="btn ghost" data-sw-q="" href="{esc(url("/search?q="))}" data-search="{esc(url("/search?q="))}" data-keep-label="next">'
+                f'{icon("search")}<span data-wd-fzb>검색 창에서 찾기</span></a></div>')
     qq = urllib.parse.quote(q, safe="").replace("~", "%7E")    # 모듈 `enc` 와 같은 꼴(`~` 까지 %XX)
     return (f'<div class="fbox-zero" data-wd-fzero data-subj="{esc(subj)}"><p data-wd-fzt>「{esc(q)}」에 맞는 {esc(subj)} 없다</p>'
-            f'<a class="btn ghost" data-sw-q="{esc(q)}" href="{esc(url("/search?q=" + qq))}" data-search="{esc(url("/search?q="))}">'
-            f'검색 창에서 「{esc(q)}」 찾기</a></div>')
+            f'<a class="btn ghost" data-sw-q="{esc(q)}" href="{esc(url("/search?q=" + qq))}" data-search="{esc(url("/search?q="))}" data-keep-label="next">'
+            f'{icon("search")}<span data-wd-fzb>검색 창에서 「{esc(q)}」 찾기</span></a></div>')
 
 
 def filter_chip(label, href, on, *, n=None, keepq=False, attrs=""):

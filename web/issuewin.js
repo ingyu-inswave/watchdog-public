@@ -461,7 +461,7 @@
     r.style.setProperty('--iw-w', f.w + 'px');
     r.style.setProperty('--iw-r', secw + 'px');
     r.classList.toggle('iw-cover', f.cover);
-    if (ahead()) tellShell(f.cover ? 0 : f.w);
+    if (ahead()) tellShell(f.cover ? 0 : f.w, f.cover);
   }
   function unplace(){
     var r = root();
@@ -471,10 +471,13 @@
     if (S.myFold) { r.classList.remove('navfold'); S.myFold = false; }
     release();
   }
-  /* 셸이 그리는 빠른 액션(＋)이 이슈 창을 비키게 창 폭을 셸 뿌리 `--iw-w` 에 적는다(`desk.css`) — 0 이면 걷는다 */
-  function tellShell(w){
+  /* 셸이 그리는 빠른 액션(＋)이 이슈 창을 비키게 창 폭을 셸 뿌리 `--iw-w` 에 적는다(`desk.css`) — 0 이면 걷는다. 창이 목록을 다 덮으면 비킬 자리가
+     없어 대화의 보내기를 가린다 — `--iw-cover` 를 적어 그동안 감춘다(이슈 #20485 4-4) */
+  function tellShell(w, cover){
     var up = shell(), st = up && up.document && up.document.documentElement.style;
-    if (st) { if (w) st.setProperty('--iw-w', w + 'px'); else st.removeProperty('--iw-w'); }
+    if (!st) return;
+    if (w) st.setProperty('--iw-w', w + 'px'); else st.removeProperty('--iw-w');
+    if (cover) st.setProperty('--iw-cover', '1'); else st.removeProperty('--iw-cover');
   }
   /* 조수 창에 잡아 둔 자리와 셸에 적은 폭을 거둔다 */
   function giveRoom(){ var sw = sec(); if (sw && sw.reserve) sw.reserve(0); tellShell(0); }

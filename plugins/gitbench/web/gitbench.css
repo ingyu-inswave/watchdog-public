@@ -56,6 +56,10 @@
    (390)에서 묶음이 한 줄로 서서 문서를 100% 117px·171% 59px 민다(이슈 #20410 실측, 앞서 #20317 판 2 는 100% 를 넘을 때만 막았다) */
 .gb-app .gb-br{flex-wrap:wrap;max-width:100%}
 .gb-app .gb-br .gb-btn{padding:0 8px}
+/* 오른쪽 끝 두 무리(판단 49·규칙 1-5) — 안전한 무리(단축키·가져오기) | 세로 구분선 | 위험 무리(Pull·Push·머지·선택 업데이트).
+   접지 않고 감싼다: 좁으면 위험 무리가 통째로 둘째 줄로 내려가고, 줄 안에서도 단추끼리 감긴다 */
+.gb-app .gb-bsafe,.gb-app .gb-brisk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.gb-app .gb-brisk{padding-left:8px;border-left:1px solid var(--border)}
 /* 「선택 업데이트 N」의 고른 수 — 두 자리(99+)까지 */
 .gb-app .gb-btn .gb-cnt{font-weight:600;padding:0 4px;border-radius:4px;background:var(--sel-bg);color:var(--text);line-height:calc(20px * var(--uz, 1))}
 .gb-app .gb-btn[disabled] .gb-cnt{background:transparent}
@@ -91,10 +95,11 @@
 .gb-app .gb-notice{display:flex;align-items:center;gap:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted);padding:0 0 8px}
 .gb-phone .gb-notice{align-items:flex-start;padding:8px 4px 0}
 
-/* 세 칸(판단 2) — 트리 256 · 커밋 1fr · 상세 352. 높이는 스크립트가 창 바닥까지 잰다(--gb-h) */
-.gb-panes{height:var(--gb-h,560px);display:grid;grid-template-columns:256px minmax(0,1fr) 352px;
+/* 세 칸(판단 2) — 트리 · 커밋 1fr · 상세. 트리와 상세는 창 폭을 따라 넓어진다(팀원 요청 #2513): 16%·22% 가 한계 밑인 1280 에서는 예전 256 · 352
+   와 같고, 넓은 창에서 420 · 560 까지 자란다. 높이는 스크립트가 창 바닥까지 잰다(--gb-h) */
+.gb-panes{height:var(--gb-h,560px);display:grid;grid-template-columns:clamp(256px,16%,420px) minmax(0,1fr) clamp(352px,22%,560px);
   background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
-.gb-panes.gb-diffmode{grid-template-columns:256px minmax(0,1fr)}
+.gb-panes.gb-diffmode{grid-template-columns:clamp(256px,16%,420px) minmax(0,1fr)}
 .gb-app .gb-pane{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--border)}
 .gb-app .gb-pane:last-child{border-right:0}
 .gb-app .gb-pbar{display:flex;align-items:center;gap:4px;height:40px;padding:0 4px 0 8px;border-bottom:1px solid var(--border);flex:none;min-width:0}
@@ -326,6 +331,8 @@
 .gb-phone .gb-mfilt .gb-filt{flex:1}
 .gb-phone .gb-mfilt .gb-inp{height:44px}
 .gb-phone .gb-mfilt>.gb-btn{height:44px;flex:none;justify-content:center}
+/* 보기 설정은 아이콘만 44px 정사각 — 이름은 길게 누르기 툴팁과 「이 화면」 칸이 말한다(규칙 1-7) */
+.gb-phone .gb-mfilt>.gb-btn[data-act="viewsheet"]{width:44px;padding:0}
 .gb-phone .gb-tree{padding:0;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .gb-phone .gb-tr{gap:8px;padding:0 16px 0 calc(16px + var(--d,0) * 16px);border-bottom:1px solid var(--border);-webkit-touch-callout:none}
 .gb-phone .gb-tr:last-child{border-bottom:0}

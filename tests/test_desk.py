@@ -128,12 +128,12 @@ def test_plain_flag_turns_the_shell_off():
 
 
 def test_solo_shell_shape():
-    """칸 하나 셸(`solo=True`) — 몸에 `data-desk-solo`, 탭 줄은 감춘 채 서고 조수 단추·상태 표시줄(뼈대·스크립트·CSS)은 없다. 조수 창은 그대로다."""
+    """칸 하나 셸(`solo=True`) — 몸에 `data-desk-solo`, 탭 줄은 감춘 채 서고 조수 단추는 없다. 상태 표시줄(뼈대·스크립트·CSS)은 탭 셸과 같게 선다(이슈 #20485 4-4). 조수 창은 그대로다."""
     solo = desk.render_shell("/issues", stamp=("b", 1), solo=True)
     tabs = desk.render_shell("/issues", stamp=("b", 1))
     assert "data-desk-solo" in solo and "data-desk-solo" not in tabs
-    assert '<footer class="sb"' not in solo and '<footer class="sb"' in tabs
-    assert ui.STATUSBAR_JS_URL not in solo and ui.STATUSBAR_CSS_URL not in solo
+    assert '<footer class="sb"' in solo and '<footer class="sb"' in tabs
+    assert ui.STATUSBAR_JS_URL in solo and ui.STATUSBAR_CSS_URL in solo
     assert ui.STATUSBAR_JS_URL in tabs and ui.STATUSBAR_CSS_URL in tabs
     assert 'id="desk-sec"' not in solo and 'id="desk-sec"' in tabs
     assert re.search(r'<div role="tablist" id="desk-strip"[^>]* hidden>', solo)
@@ -320,7 +320,7 @@ def test_shell_has_secwin_column():
 
 
 def test_shell_carries_the_sec_button(monkeypatch):
-    """칸 줄 끝 조수 단추(이슈 #20111 판 3 → 이슈 #20243 판단 20·56) — 탭 줄 바로 뒤, 값 없는 `data-sec`, 종·이름·단축키 글쇠 둘, 툴팁 「조수 창 —
+    """칸 줄 끝 조수 단추(이슈 #20111 판 3 → 이슈 #20243 판단 20·56) — 탭 줄 바로 뒤, 값 없는 `data-sec`, 종·이름(글쇠는 단추 안에 없다), 툴팁 「조수 창 —
     단축키 g 다음 9」, 칠할 자리는 감춘 채. 덮는 조수 칸의 「돌아가기」·임시 조수 펼침 자리는 없다. 공용 스크립트는 셸 문서에도 실리고(표시줄 스크립트
     뒤) 맡기는 칸이 읽을 토큰이 단추에 있다. 단축키를 끄면 글쇠를 안 그리고 툴팁은 「조수 창」이다."""
     import secretary_ledger
@@ -329,7 +329,8 @@ def test_shell_carries_the_sec_button(monkeypatch):
     btn = re.search(r'<button type="button" id="desk-sec"[^>]*>.*?</button>', out).group(0)
     assert out.index('id="desk-strip"') < out.index('id="desk-sec"') < out.index('id="desk-slots"')
     assert ' data-sec ' in btn and 'data-token="tok"' in btn and 'aria-pressed="false"' in btn
-    assert f'<span class="lbl">{secretary_ledger.NAME}</span>' in btn and "room_service" in btn and "<kbd>g</kbd><kbd>9</kbd>" in btn
+    assert f'<span class="lbl">{secretary_ledger.NAME}</span>' in btn and "room_service" in btn
+    assert "<kbd" not in btn and 'data-keep-label="clash"' in btn   # 단추 안에는 글쇠가 없다(#20278 어긋남 1) — 키는 툴팁과 `?` 목록이 싣는다
     assert f'title="{secretary_ledger.NAME} 창 — 단축키 g 다음 9"' in btn
     for cls in ("sd", "sn", "pill"):
         assert re.search(rf'class="{cls}"[^>]*hidden', btn), cls
@@ -663,3 +664,15 @@ def test_slot_page_loads_moved_css():
         assert status == 200 and "@media (min-width:964px){" in body and "@media (min-width:1180px){" not in body
     assert ui.shell_asset("slot-000000-shell.css") is None and ui.shell_asset(ui._SLOT_PFX + "../x.css") is None
     assert ui.shell_asset(ui._SLOT_PFX + name) is None         # 칸 판을 원본 삼아 또 짓지 않는다 — 주소로 메모리를 불리지 못한다
+
+
+def test_solo_statusbar_rows_and_narrow_hide():
+    """칸 하나 셸의 끝 줄(상태 표시줄, 이슈 #20485 4-4)은 폭 768 이상에서 탭 꼴과 같은 높이(`--desk-bar`)로 서고, 767 이하에서만 높이 0 과 감춤으로 되돌린다.
+    빠른 액션은 768~1,179 에서 그 높이만큼 올라 줄에 안 가린다."""
+    css = ui.DESK_CSS
+    head = css[css.index("body.desk[data-desk-solo]{--desk-strip:0px}"):]
+    assert "--desk-bar:0px" not in head[:head.index("@media")]            # 넓은 폭에서는 줄 높이를 0 으로 안 누른다
+    narrow = head[head.index("@media (max-width:767px)"):]
+    narrow = narrow[:narrow.index("\n}")]
+    assert "--desk-bar:0px" in narrow and "footer.sb{display:none}" in narrow and "minmax(0,1fr) 0}" in narrow
+    assert "body.desk[data-desk-solo] :is(.fab,.fabtog){bottom:calc(64px + var(--desk-bar) + env(safe-area-inset-bottom))}" in css

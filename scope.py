@@ -125,7 +125,7 @@ _ACTION_REPO = re.compile(r"^/(merge/resume|issues/[^/]+/merge-request)$")
 
 
 # 플러그인이 더한 「따라가는 화면」(이슈 #20183 판 3 — `reg.scope_follow`) — [(앱 경로, 사람이 읽는 이름)]. 화면이 제 첫 값을 보는 저장소로
-# 정하고 고르개의 `wd:scope` 를 듣는 것은 그 화면 몫이다. 여기 든 경로는 「이 화면은 저장소를 가리지 않는다」 줄이 서지 않고(`ui.scope_line`),
+# 정하고 고르개의 `wd:scope` 를 듣는 것은 그 화면 몫이다. 여기 든 경로는
 # 고르개 판 「따라가는 화면: …」 줄에 이름이 든다(`scope_picker.follows_text`). `FOLLOW` 에는 넣지 않는다 — 그 셋은 서버가 본문을 거르고
 # 잠시 보기 띠가 서는 화면이고, 플러그인 화면은 제 스크립트가 따라간다. 사외 길에서 이 경로의 `repo=` 는 다른 화면처럼 탭 범위다.
 _PLUGIN_FOLLOW = []

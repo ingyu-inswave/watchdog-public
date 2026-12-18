@@ -47,8 +47,9 @@ MERGE_THR = 0.80      # 반분 코사인 미만이면 복수 인물 의심
 MIN_WINDOWS = 10      # 주요 클러스터 컷(≈발화 30초+)
 
 _ORIG = re.compile(r"_original\d*$")
-# pull 완료 마커 — 폰 녹음 파일명에 붙여 "이미 가져간 녹음"을 사용자가 폰에서
-# 구분하게 한다(2026-08-10 사용자 요구). stem 비교에서는 벗겨 재매칭을 보존한다.
+# 처리 완료 마커 — 수거기가 타워 사본 이름에 붙이면 Syncthing 이 폰 파일 이름도 바꿔
+# "이미 가져간 녹음"을 사용자가 폰에서 구분하게 한다(2026-08-10 사용자 요구).
+# stem 비교에서는 벗겨 재매칭을 보존한다.
 PULL_MARK = os.environ.get("SPK_PULL_MARK", "✅")
 
 
@@ -69,11 +70,14 @@ def _stem(name):
 
 
 def resolve_audio(orig_name, title, dirs=None):
-    """STT 파일명(우선)·회의명으로 음성 파일을 찾는다. 없으면 None."""
+    """STT 파일명(우선)·회의명으로 음성 파일을 찾는다. 없으면 None.
+
+    기본 폴더는 inbox 둘 + 폰 녹음 폴더(`REC_FOLDERS`)다. 부를 때 읽는다 — 시험이 갈아 끼운다.
+    폰 폴더의 ✅ 붙은 사본도 `_stem` 이 마크를 벗겨 찾는다(원본이 폰 폴더에만 남은 회의의 재정리)."""
     wanted = [w for w in (_stem(orig_name), _stem(title)) if w]
     if not wanted:
         return None
-    for d in dirs if dirs is not None else AUDIO_DIRS:
+    for d in dirs if dirs is not None else AUDIO_DIRS + REC_FOLDERS:
         try:
             files = sorted(os.listdir(d))
         except OSError:
@@ -84,132 +88,31 @@ def resolve_audio(orig_name, title, dirs=None):
     return None
 
 
-# 폰 pull — txt 인입이 트리거고 그 회의 음성만 가져온다(전체 녹음 동기화 회피,
-# 사용자 제안 2026-08-10). Termux sshd 죽어 있으면 조용히 None → no-audio.
-# 주소는 site.toml `[plugins.meetings] phone_ssh`(이슈 #1051). 비면 폰을 안 부른다.
-PHONE_SSH = os.environ.get("SPK_PHONE_SSH") or _wd_config().sitecfg.section("meetings").get("phone_ssh", "")
-PHONE_PORT = os.environ.get("SPK_PHONE_PORT", "8022")
-# 훑을 녹음 폴더들 — 갤럭시는 음성 녹음과 **통화 녹음을 다른 폴더에 쓴다**
-# (`Recordings/Voice Recorder` vs `Recordings/Call`). 한 곳만 보면 통화로 한
-# 회의는 파일명 게이트(is_named·통화 접두 처리)를 이미 통과하는데도 목록에
-# 들지 못해 영영 안 올라온다 — 2026-08-20 실측: 이름까지 붙인 통화 녹음
-# `통화 장도윤 수석_260820_160026_sitea_sql성능이슈문의.m4a` 가 누락됐다.
-# 폴더 부재·권한 실패는 폴더별로 삼킨다(한 폴더가 없어도 나머지는 훑는다).
-# 폰에는 `Recordings/Sounds/`(워치 녹음)도 있지만 대상이 아니다 — 회의 음성이
-# 아니고, 2026-08-20 실측 시 하위에 `Watch/` 디렉터리뿐 파일이 0건이었다.
-_DEFAULT_REC_DIRS = ["storage/shared/Recordings/Voice Recorder",
-                     "storage/shared/Recordings/Call"]
-
-
-def _env_rec_dirs():
-    """`SPK_PHONE_DIRS`(`:` 구분) > 단일 `SPK_PHONE_DIR`(옛 이름) > 기본값."""
-    env = os.environ.get("SPK_PHONE_DIRS") or os.environ.get("SPK_PHONE_DIR")
+# 폰 녹음 폴더 — 폰의 녹음 폴더 둘(음성 녹음 `Recordings/Voice Recorder`·통화 녹음
+# `Recordings/Call`)을 Syncthing 이 **양방향**으로 맞춰 둔 타워 로컬 폴더다(이슈 #20518).
+# 갤럭시는 통화 녹음을 음성 녹음과 다른 폴더에 쓰므로 한 곳만 보면 통화로 한 회의가 통째로
+# 안 올라온다(2026-08-20 실측: 이름까지 붙인 통화 녹음이 누락) — 폴더가 여럿이다.
+# 폴더 부재·권한 실패는 수거기가 폴더별로 삼킨다(한 폴더가 없어도 나머지는 훑는다).
+# 경로는 사이트 사실이라 설정 화면이 아니라 site.toml `[plugins.meetings] rec_folders`(글 목록,
+# 글 하나면 목록 하나)에 둔다. env `SPK_REC_FOLDERS`(`:` 구분)가 이긴다. 비면 수거기는 로그 한
+# 줄로 끝난다. 폰에는 `Recordings/Sounds/`(워치 녹음)도 있지만 대상이 아니다 — 회의 음성이 아니다.
+def _rec_folders():
+    env = os.environ.get("SPK_REC_FOLDERS")
     if env:
-        return [d for d in env.split(":") if d]
-    return list(_DEFAULT_REC_DIRS)
-
-
-PHONE_REC_DIRS = _env_rec_dirs()
-# 단일 폴더를 전제하는 호출자용 기본값(= 음성 녹음 폴더). 새 코드는 폴더를
-# 인자로 넘겨라 — 통화 녹음은 여기에 없다.
-PHONE_REC_DIR = PHONE_REC_DIRS[0]
-
-
-def _ssh_opts():
-    return ["-p", PHONE_PORT, "-o", "ConnectTimeout=5", "-o", "BatchMode=yes"]
-
-
-def mark_phone_file(name, runner=None, rec_dir=None):
-    """폰 파일명에 완료 마커 — best-effort(실패해도 호출자 흐름은 성공이다).
-
-    반환값은 **폰에 완료 표시가 서 있음이 보장되는가**다(이번에 붙였든 이미
-    붙어 있었든 True, mv 가 실패했을 때만 False). 호출자가 이걸 "마킹 실패"
-    로그에 그대로 쓰므로, '이번에 붙였나' 로 바꾸면 이미 마킹된 파일이 실패로
-    잘못 보고된다. `rec_dir` 은 그 파일이 실제로 있던 폴더다 — 빠뜨리면
-    통화 녹음을 음성 녹음 폴더에서 mv 하려다 실패한다. 그 결과는 **재수거가
-    아니라** "폰에 처리 완료 표시가 안 붙는다" 다: 호출자가 mark 직전에
-    `mark_seen` 을 적고 다음 주기 후보 판정이 SEEN 을 보므로 같은 녹음이 다시
-    돌지는 않는다. 그래서 ✅ 는 사람이 폰에서 보는 표시이고, 재처리를 막는
-    방어선은 SEEN 이다 — 둘을 같은 것으로 보고 한쪽을 지우지 마라."""
-    import shlex
-    import subprocess
-    runner = runner or subprocess.run
-    if not PULL_MARK or PULL_MARK in name:
-        return True      # 붙일 게 없거나 이미 붙어 있다 — 실패가 아니다
-    rec_dir = rec_dir or PHONE_REC_DIR
-    root, ext = os.path.splitext(name)
-    src = shlex.quote(f"{rec_dir}/{name}")
-    dst = shlex.quote(f"{rec_dir}/{root} {PULL_MARK}{ext}")
-    try:
-        r = runner(["ssh", *_ssh_opts(), PHONE_SSH, f"mv {src} {dst}"],
-                   capture_output=True, timeout=15)
-    except Exception:
-        return False
-    return getattr(r, "returncode", 0) == 0
-
-
-def pull_phone_audio(orig_name, title, dest_dir=None, runner=None,
-                     exact_name=None, mark=True, rec_dir=None):
-    """폰 녹음 폴더에서 음성을 spk-audio-inbox 로 복사. 실패는 None.
-
-    exact_name 을 주면 원격 목록 재조회·stem 재해석을 건너뛴다 — 호출자가 이미
-    파일을 고른 경우(자동 인제스트) stem 정규화가 ✅ 붙은 동명 파일을 다시
-    집는 사고를 막는다(리뷰 I2). mark=False 면 마킹을 호출자에게 미룬다
-    (업로드까지 성공한 뒤 마킹 — 리뷰 I4).
-
-    `rec_dir` 로 폴더를 지정할 수 있다. 안 주면 이름 탐색은 `PHONE_REC_DIRS`
-    전부(음성 녹음 + 통화 녹음)를 차례로 훑고, exact_name 경로는 기본 폴더를
-    쓴다 — 통화 녹음을 exact 로 가져올 땐 호출자가 반드시 폴더를 넘겨야 한다."""
-    import shlex
-    import subprocess
-    runner = runner or subprocess.run
-    if not PHONE_SSH:
-        return None      # 폰 주소를 모른다 — 폰 미접속과 같은 끝(no-audio)
-    if exact_name:
-        match = exact_name
-        src_dir = rec_dir or PHONE_REC_DIR
+        raw = [d for d in env.split(":") if d]
     else:
-        wanted = {w for w in (_stem(orig_name), _stem(title)) if w}
-        if not wanted:
-            return None
-        match, src_dir = None, None
-        for d in ([rec_dir] if rec_dir else PHONE_REC_DIRS):
-            try:
-                ls = runner(["ssh", *_ssh_opts(), PHONE_SSH,
-                             f'ls {shlex.quote(d)}'],
-                            capture_output=True, text=True, timeout=15)
-            except Exception:
-                continue      # 폴더 하나가 죽어도 나머지는 훑는다
-            if ls.returncode == 255:
-                return None      # ssh 레벨 실패 = 폰 미접속. 나머지 폴더도 헛수고다
-            if ls.returncode != 0:
-                continue
-            match = next((f for f in ls.stdout.splitlines()
-                          if f.lower().endswith(AUDIO_EXTS)
-                          and _stem(f) in wanted), None)
-            if match:
-                src_dir = d
-                break
-        if not match:
-            return None
-    dest_dir = dest_dir or AUDIO_DIRS[1]
-    os.makedirs(dest_dir, exist_ok=True)
-    dest = os.path.join(dest_dir, match)
-    try:
-        # scp 원격 경로는 쿼팅 금지 — OpenSSH 9+ 는 SFTP 모드라 따옴표를 경로
-        # 문자로 취급해 No such file 이 난다(2026-08-10 실측). ssh ls 는 원격
-        # 셸을 거치므로 반대로 shlex.quote 필수 — 둘을 맞추지 마라.
-        r = runner(["scp", "-P", PHONE_PORT, "-o", "ConnectTimeout=5",
-                    "-o", "BatchMode=yes",
-                    f"{PHONE_SSH}:{src_dir}/{match}",
-                    dest], capture_output=True, timeout=600)
-    except Exception:
-        return None
-    if r.returncode != 0 or not os.path.exists(dest):
-        return None
-    if mark:
-        mark_phone_file(match, runner=runner, rec_dir=src_dir)
-    return dest
+        try:
+            raw = _wd_config().sitecfg.section("meetings").get("rec_folders", [])
+        except Exception:  # noqa: BLE001 — 설정을 못 읽어도 import 가 서야 한다
+            raw = []
+        if isinstance(raw, str):
+            raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return []      # 숫자 같은 이상한 값 — 수거기 전체(import)를 세우지 않는다
+    return [os.path.expanduser(d) for d in raw if isinstance(d, str) and d.strip()]
+
+
+REC_FOLDERS = _rec_folders()
 
 
 def _halves_cos(x, y):
@@ -395,8 +298,8 @@ def run(mid, meetings_dir=None, cache_dir=None):
         write({"status": "error", "error": "meta 없음"})
         return
 
-    audio_src = (resolve_audio(meta.get("orig_name", ""), meta.get("title", ""))
-                 or pull_phone_audio(meta.get("orig_name", ""), meta.get("title", "")))
+    # 받는 폴더(REC_FOLDERS)가 resolve_audio 의 기본 폴더에 들어 있어 폰에서 따로 받아 올 길이 없다.
+    audio_src = resolve_audio(meta.get("orig_name", ""), meta.get("title", ""))
     if audio_src is None:
         # 원본은 보존 기간(audio_ingest.RETENTION_DAYS)이 지나면 수거기가 지운다(이슈 #1946).
         # 그 뒤 재정리가 오면 이미 식별해 실명까지 붙인 결과를 no-audio 로 덮지 않는다 —

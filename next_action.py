@@ -17,6 +17,7 @@
 import datetime as dt
 import re
 
+import askcopy
 import flow
 import merge_queue
 import now_model
@@ -178,7 +179,7 @@ def asked_text(conn, r, act, word):
 
 def pending_decisions(conn, iid):
     """이슈의 열린 결정 중 밀어 두지 않은 것(이슈 #1936 밀어두기) — 답하기 행의 수·물은 말·기다린 시간의 재료."""
-    if iid is None:
+    if iid is None or askcopy.not_to_answer(conn, [iid]):     # 남의 요청의 물음은 내 답하기 행의 재료가 아니다(이슈 #20494 판 2, M-3)
         return []
     return [d for d in tracker.decisions(conn, iid, state="open") if not d["deferred_at"]]
 
@@ -207,6 +208,9 @@ def ask_hit(conn, r, now):
     return {"kind": "ask", "iid": r.get("iid"), "title": r.get("title") or "", "free": bool(r.get("free")),
             "bg": a.get("bg") or "", "bg8": r.get("bg8") or "", "act": act, "dec_iid": a.get("dec_iid"),
             "href": a.get("href") or "",
+            # 팀원 요청 이슈면 답하는 자리는 요청 카드다(이슈 #20494 판 2 최종 리뷰 I-2) — 물은 사람은 위 `pending_decisions` 가 빈 목록이라 여기 안 온다
+            "ask_card": act == "answer" and (a.get("dec_iid") or r.get("iid")) is not None
+                        and tracker.is_ask(conn, a.get("dec_iid") or r.get("iid")),
             "word": word, "wait_min": wait, "q": asked_text(conn, r, act, word), "also": also, "row": r}
 
 

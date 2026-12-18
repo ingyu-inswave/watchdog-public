@@ -369,3 +369,10 @@ def test_answer_note_words():
     assert recheck.answer_note(RC_ISSUE, True) == ""
     assert recheck.answer_note(ISSUE, False) == ""
     assert recheck.DECISION_SKIP == "[결정 재개 안 함] 다시 챙길 날이 걸려 있다 — 사람이 띄운다"
+
+
+def test_wipe_button_uses_clear_all_not_restart_alt():
+    """이슈 #20279 판 2 어긋남 26 — 「비우기」는 `clear_all`, `restart_alt`(다시 띄우기 몫)가 아니다(3-1)."""
+    h = dp.talk_card("T", ISSUE, _open([_row(DFLT, did=61, seq=1), _row(DFLT, did=63, seq=2)]))
+    m = re.search(r'<button type="button" data-dc-wipe hidden>(.*?)</button>', h)
+    assert m and ">clear_all<" in m.group(1) and "restart_alt" not in m.group(1)

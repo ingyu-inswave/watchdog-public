@@ -6,3 +6,4 @@ token
 !/.watchdog/repo.toml
 /.claude/
 /.worktrees/
+docs/.status.json

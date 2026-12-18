@@ -204,15 +204,15 @@ def _token():
 
 
 def _fetch_form(key, *, running=False, back="/o", cls="pkfetch", back_attr=""):
-    """「지금 받기」 — POST `/code/fetch`(그 저장소 하나, `key` 가 비면 등록 저장소 모두). `back` 은 쪽이 친 값을 따라
+    """「가져오기」 — POST `/code/fetch`(그 저장소 하나, `key` 가 비면 등록 저장소 모두). `back` 은 쪽이 친 값을 따라
     고친다(/o 는 `codepick.js` 가 `form.pkfetch`, /code 랜딩은 `codefind.js` 가 `back_attr` 을 단 칸을)."""
     dis = ' disabled aria-busy="true"' if running else ""
     return (f'<form method="post" action="{ui.url("/code/fetch")}" class="{cls}">'
             f'<input type="hidden" name="token" value="{ui.esc(_token())}">'
             f'<input type="hidden" name="repo" value="{ui.esc(key)}">'
             f'<input type="hidden" name="back" value="{ui.esc(back)}"{back_attr}>'
-            f'<button class="btn sm ghost" type="submit" title="origin 에서 지금 받는다 — 끝날 때까지 기다린다"{dis}>'
-            f'{ui.icon("refresh")} 지금 받기</button></form>')
+            f'<button class="btn sm ghost" type="submit" data-keep-label="clash" title="가져오기 — origin 에서 지금 받는다. 끝날 때까지 기다린다"{dis}>'
+            f'{ui.icon("cloud_download")} 가져오기</button></form>')
 
 
 def _spin_pill(kind, text):
@@ -381,7 +381,7 @@ def _summary_html(rm):
 
 
 def _state_html(rm):
-    """받기 상태 줄(결정 47·88 — 「원격 브랜치 목록」 + 상태 글 + 「지금 받기」, 실패·받는 중 안내는 그 아래 줄) +
+    """받기 상태 줄(결정 47·88 — 「원격 브랜치 목록」 + 상태 글 + 「가져오기」, 실패·받는 중 안내는 그 아래 줄) +
     결과 문장(결정 17). 받기 조각 `state_html`."""
     running = fetchstate.state(rm.key)["state"] == "run"
     return (f'<div class="pkstate"><span class="t">원격 브랜치 목록</span>'
@@ -528,7 +528,7 @@ def _wt_groups(rows):
 def _empty_html(key):
     """결정 44 — 칠 때 이 저장소에 걸린 것이 없으면 머리를 걷고 이것만 선다. 「「q」에 맞는 워크트리가 없다」 글과 검색 창
     단추는 칸 바로 아래 공용 0건 줄(`ui.filter_zero`, 이슈 #20007 판 3 판단 29 — `render`)이 말하고, 여기는 받기 상태와
-    「지금 받기」만 남는다(`/code` 첫 화면 0건 카드와 같은 꼴). 저장소 키가 없으면 남는 것이 없어 빈 글이다."""
+    「가져오기」만 남는다(`/code` 첫 화면 0건 카드와 같은 꼴). 저장소 키가 없으면 남는 것이 없어 빈 글이다."""
     if not key:
         return ""
     return ('<div class="pkempty" data-fempty hidden role="status">'
@@ -627,7 +627,7 @@ _STYLE_REMOTE = ('<style>'
 def render(repos=None, *, empty="등록된 저장소에서 워크트리 목록을 못 읽었다.", q="", fetched=""):
     """선택 창 한 장. 워크트리 줄은 code-server URL 을 가진 `<a>` 라 폰에선 누르면 끝이고, 키보드는
     `codepick.js` 가 맡는다(←→ 탭 · ↑↓ 줄 · Enter/Space 열기 · 1~9 바로 열기 · 찾기 칸).
-    `q` 는 찾기 칸의 처음 값(쪽이 그 값으로 거른다, 결정 78), `fetched` 는 「지금 받기」 뒤 한 번 실리는
+    `q` 는 찾기 칸의 처음 값(쪽이 그 값으로 거른다, 결정 78), `fetched` 는 「가져오기」 뒤 한 번 실리는
     `<키>:<받기 번호>,…`(결정 17)."""
     ts = _tabs(repos)
     if not ts:

@@ -29,6 +29,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 | 문서 | 내용 |
 |---|---|
 | [`docs/dev-standards.md`](docs/dev-standards.md) | **관제소 개발 표준 목차**(이슈 #20292) — 규칙마다 정본 자리와 막는 시험. 키보드·폰과 데스크톱 규칙의 정본이고, 나머지는 정본을 가리킨다. 화면을 고치기 전에 연다 |
+| [`docs/guide-authoring.md`](docs/guide-authoring.md) | 안내서 쓰는 법(이슈 #1621) — 독자 길 표, 절의 꼴, `ui` 표기와 `data-example`, 머리 세 줄(확인 표식 옮기는 법), 공통 셸(`docs/_guide.css`·시리즈 띠)과 캡처 자리(`docs/guide-img/`), 화면 덮임 장부 `docs/guide-exclusions.toml`, 문체, 독자 검증. 그물은 `tests/test_guides.py` |
 | [`docs/components.md`](docs/components.md) | `## 구성요소` 표에서 분리한 파일별 노하우 |
 | [`docs/monitoring.md`](docs/monitoring.md) | 점검 세트(wg_tunnel·edgesquare_dev·disk 와 자체 점검) · 상태 전이 알림(소음 억제) |
 | [`docs/console-screens.md`](docs/console-screens.md) | 웹 콘솔 화면별 노하우 — 이슈 트래커·결과 리포트·홈 타일·인박스·회차 카드·`/assist`·fragment 캐시·배포 사본·세션 목록 `/sessions`. 접힌 화면(`/work`·`/ai`·`/verdict`)과 그 까닭도 여기 |
@@ -54,7 +55,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 ① 무엇을 띄울지는 코드(`batch.CATALOG`)가 정하고 ② 화면에서 언제든 끄고 ③ 발사마다 `batch_run` 이력이 남는다 — 하나라도 빠지면
 「콘솔이 자동으로 뭘 했는지 아무도 모르는」 상태가 된다. 계정 자동 전환과 한도 깨우기도 같은 세 조건을 지킨다.
 
-- 동작은 `ops` 허용 목록의 이름→명령으로만, token 은 `~/.watchdog/token`(URL 에 두지 않는다, 빈 토큰은 403). soft(relay 셋)는 즉시, hard(slot-down·계정 전환·update-now)는 확인 폼을 거친다.
+- 동작은 `ops` 허용 목록의 이름→명령으로만, token 은 `~/.watchdog/token`(URL 에 두지 않는다, 빈 토큰은 403). soft(relay 셋·보관 현황 지울 것 재기 `retention-plan`)는 즉시, hard(slot-down·계정 전환·update-now·보관 현황 지우기 `retention-clean`)는 확인 폼을 거친다.
 - 웹 콘솔은 https(wg0:8097, `tlsserve.py`)다. CLI 를 새로 만들면 `config.cli_src_headers()` 를 POST 마다 실어라(그물 `tests/test_cli_src_headers.py`). 검색 경로는 색인을 짓거나 갱신하지 않는다(그물 `tests/test_talk.py`).
 - 세션에 글을 넣는 경로는 `codesend`·`sessionchat` 둘이고 사용자 행동(보내기)에만 쓴다.
 - token·soft·hard 세부, 웹 콘솔 화면·입력 경로 → [`docs/console-paths.md`](docs/console-paths.md) SOT.

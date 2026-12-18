@@ -12,6 +12,8 @@
 import pathlib
 import re
 
+from helpers import tree_py
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # class="..." 값. f-string 의 {…} 조각은 건너뛰고 나머지 글자만 토큰으로 본다
@@ -42,6 +44,7 @@ BASELINE = {
     "plugins/meetings/share.py": (1, 1),
     "project_file.py": (1, 1),
     "projects.py": (6, 6),
+    "retention_clean_page.py": (1, 0),   # 결정 20485.14 — 목록 화면의 유일한 채운 단추 「지우기 확인으로」
     "search.py": (1, 0),
     # 이슈 #2112 판 2 — 질문 카드의 「답 보내기」(.pri). 승인 시안(specs/…-2112-mockups `cardAct`)이 카드의 유일한 채운 단추로
     # 그린 주 동작이다. 멈춤·다시 보내기·거두기는 ghost, 끄기는 danger 로 셌다
@@ -53,7 +56,7 @@ BASELINE = {
     # 결정 35, proto.html `.lock`)이 그 자리의 유일한 채운 단추로 그린 주 동작이고, 닫혔으니 보내기와 함께 서지 않는다.
     # 같은 줄의 돌아가기와 끝줄의 「부탁 접기」는 시안이 테두리 단추로 그려 ghost 다
     "talkview.py": (3, 0),
-    "ui.py": (4, 0),
+    "ui.py": (1, 0),
     "verdict.py": (1, 1),
 }
 
@@ -64,7 +67,7 @@ def _sources():
     # specs/·plans/ 는 시안·설계 자료라 배포되지 않는다(이슈 #1378 — 시안 build.py 의 btn 이 세어져 머지 게이트가 섰다).
     from pubgate import PROJECT_PLUGINS
     skip = tuple(f"plugins/{n}/" for n in PROJECT_PLUGINS)
-    for p in sorted(ROOT.rglob("*.py")):
+    for p in tree_py(ROOT):
         rel = p.relative_to(ROOT).as_posix()
         if rel.startswith(("tests/", "evidence/", "specs/", "plans/") + skip) or "/tests/" in rel:
             continue

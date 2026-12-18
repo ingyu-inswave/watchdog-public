@@ -112,7 +112,9 @@ def test_inside_note_over_shuts_the_sheet():
 
 def test_bundled_just_before_fresh():
     parts = ui.SHELL_JS_PARTS
-    assert parts[-1] == ui.FRESH_JS and parts[-2] == ui.STAGEBACK_JS and parts[-3] == ui.SECWIN_JS and parts[-4] == ui.SECRETARY_JS
+    assert parts[-1] == ui.FRESH_JS and parts[-2] == ui.STAGEBACK_JS and parts[-3] == ui.SECWIN_JS
+    # 창 틀이 읽는 새 이슈 창 속 주소(#20485 판 2)가 창 틀 바로 앞에 끼고, 그 앞이 조수 누름 규칙이다
+    assert parts[-4] == ui.NEWISSUE_URL_PART and parts[-5] == ui.SECRETARY_JS
 
 
 def test_talk_back_uses_the_shared_part():

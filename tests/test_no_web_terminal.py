@@ -1,7 +1,7 @@
 """웹 터미널(ttyd 8098) 단추가 되살아나지 않게 지키는 그물(이슈 #2395).
 
 ttyd-term 은 2026-11-14 부터 꺼져 있고 다시 켜지 않는다 — 화면의 「터미널」·터미널 「답하기」 단추는 전부 죽은 링크였다.
-그 주소를 짓던 한 자리 `issues.resume_href` 를 걷었고, 제품 코드(.py·.js — 시험·spec 과 `.claude/` 는 뺀다) 어디에도
+그 주소를 짓던 한 자리 `issues.resume_href` 를 걷었고, 제품 코드(.py·.js — 시험·spec 과 `.claude/`·`.worktrees/` 는 뺀다) 어디에도
 `:8098` 주소가 없어야 한다. 팀 서버 기본 포트(`server/conf.py` 의 `DEFAULT_PORT = 8098`)는 주소 꼴(`:8098`)이 아니라 걸리지
 않는다.
 """
@@ -10,7 +10,7 @@ import os
 import issues
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_SKIP_TOP = {"tests", "specs", ".claude", ".git", "node_modules", "__pycache__"}
+_SKIP_TOP = {"tests", "specs", ".claude", ".worktrees", ".git", "node_modules", "__pycache__"}
 _SKIP_ANY = {"tests", "__pycache__", "node_modules"}
 
 

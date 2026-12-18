@@ -23,8 +23,13 @@ def test_talk_slot_follows_recent_in_menu_html():
     m = re.search(r"function menuHtml\(\)\{.*?\n  \}\n", JS, re.S)
     assert m, "menuHtml 을 못 찾았다"
     body = m.group(0)
-    assert "recentHtml() + talkHtml()" in body
+    # 「최근」 → 내 메뉴(아홉째부터, 이슈 #20485 4-3) → 이어 가는 대화 → 빠른 이동
+    assert body.index("recentHtml()") < body.index("mineGrid(top") < body.index("talkHtml()") < body.index("ssect\">빠른 이동")
     assert "data-talktop" in JS
+
+
+def test_talk_slot_follows_recent_in_all_screens_sheet():
+    assert "recentHtml() + talkHtml()" in re.search(r"function allHtml\(\)\{.*?\n  \}\n", JS, re.S).group(0)
 
 
 def test_talk_source_and_cache_key():
@@ -73,7 +78,7 @@ var sheet = { classList: CL(), style: {}, offsetHeight: 400, scrollHeight: 400,
 Object.defineProperty(sheet, 'innerHTML', {
   get: function(){ return html; },
   set: function(v){ html = v; var m = /data-talktop>([\s\S]*?)<\/div>/.exec(v);
-    talkNode = { innerHTML: m ? m[1] : '', querySelectorAll: function(){ return []; } }; } });
+    talkNode = { innerHTML: m ? m[1] : '', querySelectorAll: function(){ return []; }, querySelector: function(){ return null; } }; } });
 var scrim = { classList: CL(), style: {}, addEventListener: function(){} };
 var drawer = { children: [], classList: CL(), querySelector: function(){ return null; } };
 function A(href, on){ return { getAttribute: function(a){ return a === 'href' ? href : null; }, childNodes: [],
@@ -199,6 +204,78 @@ def test_team_mode_draws_nothing_and_fetches_nothing():
               head: html.indexOf('이어 가는 대화') >= 0, fetched: fetches.length};
     """, ["team"])
     assert got == {"opened": True, "slot": False, "head": False, "fetched": 0}
+
+
+# ── 한 줄만 보이고 나머지는 「n개 더」로 접는다(이슈 #20485 4-3) ──
+
+FRAG4 = ('<a class="tl-row tl-g-wait" href="/issues/1/talk">#1 첫째</a>'
+         '<a class="tl-row tl-g-work" href="/issues/2/talk">#2 둘째</a>'
+         '<a class="tl-row tl-g-ended" href="/issues/3/talk">#3 셋째</a>'
+         '<a class="tl-row tl-g-ended" href="/issues/4/talk">#4 넷째</a>'
+         '<a class="tl-row tl-all" href="/issues">이슈에서 모두 보기</a>')
+
+
+def test_only_the_first_talk_row_shows_and_the_rest_fold_with_the_all_link():
+    got = _node(f"""
+      store['talk:top'] = {json.dumps(FRAG4)};
+      openMenuByTap();
+      var n = talkNode.innerHTML;
+      var rows = n.split('<a ').slice(1);
+      return {{n: rows.length, shown: rows.filter(function(r){{ return !/^hidden /.test(r); }}).map(function(r){{ return /#\\d|모두 보기/.exec(r)[0]; }}),
+              more: /data-talk-more[^>]*aria-expanded="false"[\\s\\S]*?3개 더/.test(n), firstThenButton: n.indexOf('#1 첫째') < n.indexOf('data-talk-more'),
+              allFolded: /tl-all[^>]*hidden|hidden[^>]*tl-all/.test(n),
+              classes: rows.map(function(r){{ return (/^[^>]*class="([^"]*)"/.exec(r) || [,''])[1]; }})}};
+    """, ["mine"])
+    assert got["shown"] == ["#1"] and got["n"] == 5 and got["more"] is True and got["firstThenButton"] is True and got["allFolded"] is True
+    # 접은 줄은 원래 클래스(`tl-g-*`·`tl-all`)를 그대로 지닌다 — `tl-rest` 를 클래스 목록 안에 더한다(실측: 목록을 닫아 뒤 클래스가 속성으로 새던 결함)
+    assert got["classes"] == ["tl-row tl-g-wait", "tl-row tl-rest tl-g-work", "tl-row tl-rest tl-g-ended", "tl-row tl-rest tl-g-ended", "tl-row tl-rest tl-all"]
+
+
+def test_a_single_talk_row_has_nothing_to_fold():
+    got = _node(f"""
+      store['talk:top'] = {json.dumps(FRAG)};
+      openMenuByTap();
+      var n = talkNode.innerHTML;
+      return {{fold: n.indexOf('data-talk-more') >= 0, hidden: n.indexOf(' hidden') >= 0, all: n.indexOf('tl-all') >= 0}};
+    """, ["mine"])
+    assert got == {"fold": False, "hidden": False, "all": True}
+
+
+def test_the_more_button_opens_and_closes_the_folded_rows():
+    got = _node(f"""
+      store['talk:top'] = {json.dumps(FRAG4)};
+      openMenuByTap();
+      var rest = [{{hidden: true}}, {{hidden: true}}, {{hidden: true}}, {{hidden: true}}], attrs = {{'aria-expanded': 'false', 'data-more': '3개 더'}}, label = {{textContent: '3개 더'}};
+      var btn = {{ getAttribute: function(a){{ return attrs[a]; }}, setAttribute: function(a, v){{ attrs[a] = v; }},
+                  querySelector: function(){{ return label; }},
+                  closest: function(){{ return {{ querySelectorAll: function(){{ return rest; }} }}; }} }};
+      var ev = {{ target: {{ closest: function(s){{ return /data-talk-more/.test(s) ? btn : null; }} }}, preventDefault: function(){{}}, stopPropagation: function(){{}} }};
+      (caps.click || []).forEach(function(f){{ f(ev); }});
+      var open = {{hidden: rest.map(function(r){{ return r.hidden; }}), exp: attrs['aria-expanded'], label: label.textContent}};
+      (caps.click || []).forEach(function(f){{ f(ev); }});
+      return {{open: open, shut: rest.map(function(r){{ return r.hidden; }}), exp2: attrs['aria-expanded'], label2: label.textContent}};
+    """, ["mine"])
+    assert got["open"] == {"hidden": [False] * 4, "exp": "true", "label": "접기"}
+    assert got["shut"] == [True] * 4 and got["exp2"] == "false" and got["label2"] == "3개 더"
+
+
+def test_a_new_answer_does_not_fold_rows_a_person_opened():
+    got = _node(f"""
+      store['talk:top'] = {json.dumps(FRAG4)};
+      openMenuByTap();
+      var before = talkNode.innerHTML.indexOf(' hidden') >= 0;
+      talkNode.querySelector = function(){{ return {{}}; }};                 // 펼침 단추(aria-expanded=true)가 있다
+      pending[0].res(ok({json.dumps(FRAG4)})); await tick(); await tick();
+      return {{before: before, after: talkNode.innerHTML.indexOf(' hidden') >= 0, label: talkNode.innerHTML.indexOf('접기') >= 0}};
+    """, ["mine"])
+    assert got == {"before": True, "after": False, "label": True}
+
+
+def test_fold_css_hides_folded_rows_and_keeps_the_press_height():
+    css = ui.CSS
+    assert ".tl-row[hidden]{display:none}" in css
+    assert 'class="tl-more tl-fold"' in JS                          # 누르는 자리 높이(터치 44px·마우스 32px)는 `.tl-more` 의 것이다
+    assert re.search(r"\.tl-more\{[^}]*min-height:44px", css) and re.search(r"@media \(pointer:fine\)\{[^}]*\.tl-more[^}]*min-height:32px", css)
 
 
 # ── 시트 종류별 자리: 메뉴 시트(내 메뉴 접힘)·전 화면 시트에는 서고, 그룹 시트·팀에는 안 선다 ──

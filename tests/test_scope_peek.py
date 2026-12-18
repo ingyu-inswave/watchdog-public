@@ -5,7 +5,7 @@
   첫 칸이 읽는다). 숫자(레일 고르개 이름)는 기억한 값 그대로다(판단 47).
 - 범위 밖 머리: 이슈 정보·대화 면이 이슈 범위 ≠ 보이는 범위이고 보이는 범위가 「전체」가 아니면 「이 이슈는 X 일이다 · 보는 저장소(Y)는 그대로다」 +
   「X로 바꾸기」(판단 49).
-- 「이 화면은 저장소를 가리지 않는다」 줄: 따라가는 셋과 줄 없음(`/keys`·`/show`·하나를 여는 화면) 밖이면 기본으로 선다. `/gitbench` 만 글이 다르다.
+- 「이 화면은 저장소를 가리지 않는다」 줄은 걷었다(이슈 #20485 4-1) — 어느 화면에도 서지 않는다.
 """
 import re
 
@@ -72,8 +72,8 @@ def test_peek_marks_rail_title_and_document_but_the_rail_name_stays_remembered()
     assert re.search(r'<span class="ptag" data-pc data-peek-only>.*?EdgeSquare · 잠시 보기</span>', html)
     # 레일 고르개는 기억한 값(판단 47) — 이름도 낱말도
     assert '<span class="dscn" data-scope-name>claude-home</span>' in html and 'data-scope-word="claude"' in html
-    # 레일 줄은 고르개 뒤·「다른 저장소」 줄 앞(작업 7 보고 — order:1 로 아래 줄)
-    assert html.index('class="dscope"') < html.index('class="dpeek"') < html.index('data-scope-others')
+    # 레일 줄은 고르개 뒤(작업 7 보고 — order:1 로 아래 줄). 「다른 저장소」 줄은 걷었다(이슈 #20485 4-2)
+    assert html.index('class="dscope"') < html.index('class="dpeek"') and "data-scope-others" not in html
 
 
 def test_peek_all_is_the_whole_scope_word():
@@ -115,7 +115,7 @@ def test_relay_band_has_only_the_way_back(monkeypatch):
     assert re.search(r'<a [^>]*href="/r/abc/issues\?view=made"[^>]*data-peek-drop[^>]*>전체로 돌아가기</a>', band)
 
 
-# ── 따라가지 않는 화면 줄(판단 66·67) ──────────────────────────────────
+# ── 따라가지 않는 화면 줄은 걷었다(이슈 #20485 4-1, 결정 20485.1) ───────────────────
 
 NOT_FOLLOW_LINE = "이 화면은 저장소를 가리지 않는다"
 
@@ -127,47 +127,26 @@ def _line(html):
 
 def _plugin_paths():
     """플러그인이 등록한 메뉴 경로 — 판단 66 이 이름을 든 셋(`/dbbench`·`/db`·`/secretary`)과 `/gitbench`·`/assist` 는 늘 잰다(이 시험 설치에
-    플러그인이 안 꽂혀도 규칙은 경로로 정한다). `/dbbench` 는 #20183 판 3 부터 `reg.scope_follow` 로 따라가는 화면이 되지만, 이 파일은
-    플러그인이 더한 따라가는 화면을 비우고 재므로(fixture `clean`) 핵심 규칙만 본다 — 작업대 쪽은 `plugins/dbbench/tests/test_dbb_page.py`."""
+    플러그인이 안 꽂혀도 규칙은 경로로 정한다)."""
     return {"/dbbench", "/db", "/secretary", "/gitbench", "/assist"}
 
 
-def test_every_menu_screen_that_does_not_follow_has_the_line():
-    """`ui.SUBNAV` 와 플러그인 경로를 돌며 줄 유무를 단언한다 — 새 화면은 기본으로 줄이 선다."""
+def test_no_screen_has_the_scope_line():
+    """`ui.SUBNAV` 와 플러그인 경로를 돌며 줄이 어디에도 없음을 단언한다 — 곳곳에 떠서 자리만 차지한다는 사람 말(마크 #20478)로 모든 화면에서 걷었다.
+    `/gitbench` 의 「이 화면의 저장소는 여기서 고른다」 글도 같다."""
     paths = {p for items in ui.SUBNAV.values() for p, _l, _i in items} | _plugin_paths()
-    paths |= {"/infra/check", "/sessions", "/search", "/requests", "/new-screen-nobody-listed"}
-    follow = {"/issues", "/decisions", "/merge", "/rules"}          # 규칙(이슈 #20293)도 보는 저장소를 따른다
+    paths |= {"/infra/check", "/sessions", "/search", "/requests", "/batch", "/keys", "/new-screen-nobody-listed",
+              "/issues", "/decisions", "/merge", "/rules", "/skyline"}
     for path in sorted(paths):
-        line = _line(_page(path, scope_key="claude"))
-        if path in follow or path == "/keys":
-            assert line is None, path
-        elif path == "/gitbench":
-            assert line == "이 화면의 저장소는 여기서 고른다 — 보는 저장소(claude-home)와 따로다", path
-        else:
-            assert line == f"{NOT_FOLLOW_LINE} — 보는 저장소(claude-home)와 상관없이 모든 저장소다", path
+        html = _page(path, scope_key="claude")
+        assert _line(html) is None, path
+        assert "scnote" not in html and NOT_FOLLOW_LINE not in html and "저장소는 여기서 고른다" not in html, path
 
 
-@pytest.mark.parametrize("path", ["/keys", "/show", "/show/abc/x.html", "/issues/12", "/issues/12/talk", "/issues/12/report/3",
-                                  "/merge/40/gate", "/ai/s/abcd1234", "/decisions", "/issues", "/merge",
-                                  "/skyline"])
-def test_screens_without_the_line(path):
-    assert _line(_page(path, scope_key="claude")) is None
-
-
-def test_requests_screen_does_not_follow():
-    """판단 67 — 내 요청은 따라가지 않는다(줄을 단다)."""
-    # 다시 받지 않는 화면이라 고르개로 바꾸면 이름은 `scope.js` rename 이 `[data-scope-name]` 으로 간다(최종 리뷰 Important)
-    assert re.search(r'<p class="scnote"[^>]*>.*<span data-scope-name>EdgeSquare</span>', _page("/requests", scope_key="edge"), re.S)
-    assert _line(_page("/requests", scope_key="edge")) == f"{NOT_FOLLOW_LINE} — 보는 저장소(EdgeSquare)와 상관없이 모든 저장소다"
-
-
-def test_line_names_all_when_nothing_is_remembered():
-    assert _line(_page("/batch")) == f"{NOT_FOLLOW_LINE} — 보는 저장소(전체)와 상관없이 모든 저장소다"
-
-
-def test_outside_a_request_there_is_no_line():
-    ui.set_request_path(None)
-    assert _line(ui.page("화면", "<p>x</p>")) is None
+def test_the_scope_line_helpers_are_gone():
+    """쓰는 곳이 없어진 함수·표는 함께 걷었다."""
+    for name in ("scope_line", "_scope_line_none", "SCOPE_OWN_PICK"):
+        assert not hasattr(ui, name), name
 
 
 # ── 범위 밖 머리(판단 49) ──────────────────────────────────────────────

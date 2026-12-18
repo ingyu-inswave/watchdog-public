@@ -18,6 +18,7 @@ import condwake
 import issues
 import notify
 import pan_ledger
+import resvtime
 import tracker
 from condwake import Target
 
@@ -184,7 +185,7 @@ def _load_cli():
 
 def test_cli_split_attaches_the_marker():
     cli = _load_cli()
-    rest, until, cond, pan = cli.split_wait_until(
+    rest, until, cond, pan, _room = cli.split_wait_until(
         ["x", "12", "제목", "--cond-issue", "20179:4", "--wait-until", "2026-12-20", "--cond", "한 주 뒤",
          "--cond-merge", "2707", "--cond-issue", "5", "--pan", "2"])
     assert rest == ["x", "12", "제목"] and until == "2026-12-20" and pan == "2"
@@ -276,7 +277,7 @@ def test_handoff_already_met_is_409_and_partial_is_accepted(conn, no_launch):
     assert tracker.get(conn, me)["resv_at"] == ""
     code, text = _handoff(conn, me, f"{COND} [깨울 대상: #{done} · #{open_}]")
     assert code == 200, text
-    assert tracker.get(conn, me)["resv_at"] == DAY
+    assert tracker.get(conn, me)["resv_at"] == f"{DAY}T08:00"     # 새로 쓰는 꼴은 늘 시각을 붙인다(이슈 #20485 3-2)
 
 
 def test_rewait_after_a_cond_wake_is_told_to_drop_the_marker(conn, no_launch):
@@ -359,7 +360,7 @@ def test_sweep_wakes_a_ledger_pan_when_the_target_issue_closes(conn, wakes):
     tracker.update(conn, target, state="done")
     assert batch.wake_cond_met(conn) == {"woken": 1, "failed_notice": 0, "held": 0}
     assert [w["iid"] for w in wakes] == [me] and wakes[0]["by"] == "date"
-    assert wakes[0]["head"].startswith(f"기다리던 대상(#{target} 닫힘)이 끝났다 — 날짜({DAY}) 전에 깨운다. 남은 조건이 있어 "
+    assert wakes[0]["head"].startswith(f"기다리던 대상(#{target} 닫힘)이 끝났다 — 때({resvtime.text(DAY)}) 전에 깨운다. 남은 조건이 있어 "
                                        "다시 기다리면 끝난 대상은 표지에서 빼고")
     assert f"판 2 의 조건 「{COND}" in wakes[0]["head"]
     assert wakes[0]["live"].startswith(wakes[0]["head"].splitlines()[0]) and "지금 자리에서" in wakes[0]["live"]
@@ -383,7 +384,7 @@ def test_sweep_wakes_a_row_reservation(conn, wakes):
     me = _row_waiter(conn, _cond(Target("issue", target)))
     tracker.update(conn, target, state="done")
     assert batch.wake_cond_met(conn)["woken"] == 1
-    assert wakes[0]["iid"] == me and wakes[0]["head"].startswith(f"기다리던 대상(#{target} 닫힘)이 끝났다 — 날짜({DAY}) 전에 깨운다.")
+    assert wakes[0]["iid"] == me and wakes[0]["head"].startswith(f"기다리던 대상(#{target} 닫힘)이 끝났다 — 때({resvtime.text(DAY)}) 전에 깨운다.")
     assert "남은 일을 이어라." in wakes[0]["head"]
     row = tracker.get(conn, me)
     assert row["resv_at"] == ""                                       # launched 면 예약 칸이 빈다
@@ -621,3 +622,31 @@ def test_guidance_is_the_same_sentence_everywhere(conn):
     p = pan_ledger.Pan(k=2, n=2, title="", state="기다림", date=DAY, cond=COND)
     assert g in batch._pan_wake_sentence(7, p) and g in batch._pan_wake_sentence(7, p, "#5 닫힘")
     assert g in batch._pan_wake_sentence(7, pan_ledger.Pan(k=0, n=0, title="", date=DAY, cond=COND))
+
+
+@pytest.mark.parametrize("text,want", [
+    ("#5", [condwake.Target("issue", 5)]), ("#5 판 2", [condwake.Target("issue", 5, 2)]), ("큐 7", [condwake.Target("merge", 7)]),
+    ("#5,큐 7", [condwake.Target("issue", 5), condwake.Target("merge", 7)]),
+    ("#5 · #6", [condwake.Target("issue", 5), condwake.Target("issue", 6)]), ("#5 #6", [condwake.Target("issue", 5), condwake.Target("issue", 6)]),
+    ("", []), ("#5 판", None), ("abc", None),
+])
+def test_parse_items_reads_the_window_field(text, want):
+    """예약 창의 「더 일찍 띄울 조건」 칸(이슈 #20485 3-2)."""
+    assert condwake.parse_items(text) == want
+
+
+def test_mark_body_keeps_text_outside_the_grammar():
+    assert condwake.mark_body("x [깨울 대상: push 뒤]") == "push 뒤" and condwake.mark_body("x") == ""
+
+
+# ── 목록 행의 「무엇을 기다리나」(이슈 #20537) ─────────────────────────────
+
+def test_waiting_text_names_only_what_has_not_come(conn, monkeypatch):
+    got = {7: condwake.MET, 8: condwake.PENDING, 9: condwake.PENDING}
+    monkeypatch.setattr(condwake, "state", lambda _c, t: got[t.n])
+    w = lambda *ts: condwake.waiting_text(conn, condwake.attach(COND, ts))
+    assert w(Target("merge", 7), Target("issue", 8, 3)) == "#8 판 3 착지 기다림"
+    assert w(Target("issue", 8), Target("issue", 9)) == "#8 닫힘 외 1 기다림"
+    assert w(Target("merge", 7)) == "" and condwake.waiting_text(conn, COND) == ""      # 다 왔거나 표지가 없다
+    got[9] = condwake.FAILED
+    assert w(Target("issue", 8), Target("merge", 9)) == "큐 9 머지 실패"                # 실패는 저절로 안 깬다

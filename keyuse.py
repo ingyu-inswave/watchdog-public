@@ -5,12 +5,15 @@
 
 **세는 것.** `g`+글자(어느 화면으로 갔나 — 글자가 아니라 간 곳을 적는다. 글자는 사람이 바꿀 수 있다), `;` 표지,
 `r` 글 칸, `?` 겹침, 결정 숫자 답, 한 창 여러 칸의 묶음 키 다섯(`desk:group`·`desk:pane`·`desk:move`·`desk:count`·
-`desk:menu` — 셸이 칸 문서의 키 층으로 보낸다, 이슈 #20156). 키 이름은 아래 `KEYS` 와 `g:<간 곳>` 꼴뿐이다.
+`desk:menu` — 셸이 칸 문서의 키 층으로 보낸다, 이슈 #20156), 테마를 사람이 고른 날(`theme:<값>` — 이슈 #20279
+판단 11·42·75: 테마를 머리 단추에서 보기 설정으로 옮긴 것이 맞았나를 30일 뒤 보려는 기록이라 날짜가 핵심이다. 불러올 때·되살릴 때의
+테마 걸기는 적지 않는다). 키 이름은 아래 `KEYS` 와 `g:<간 곳>`·`theme:<값>` 꼴뿐이다.
 
 **지표는 쓴 날 수다.** 원시 누름 횟수가 아닌 까닭은 ux 프로필 2절과 같다 — 하루 2만 건 날이 섞이면 횟수는 한 날에
 끌려간다. 그래서 저장부터 사람·날·키마다 한 행(`tracker.key_use`, `INSERT OR IGNORE`)이고, 횟수는 처음부터 없다.
 
-쓰는 길은 `POST /keys/used`(`web/keys.js` 가 sendBeacon 으로, 같은 날 같은 키는 브라우저가 한 번만 보낸다) 하나,
+쓰는 길은 `POST /keys/used`(`web/keys.js` 가 sendBeacon 으로, 테마 고름은 `web/view.js` 의 `wdView.usedTheme` 이 fetch 로 —
+둘 다 같은 날 같은 키는 브라우저가 한 번만 보낸다, 저장소 표 `wd.keyuse` 를 같이 쓴다) 하나,
 읽는 길은 `bin/key-days`(라이브 DB 에 읽기 전용 연결) 하나다.
 """
 import datetime
@@ -19,6 +22,7 @@ import sqlite3
 import urllib.parse
 
 import tracker
+import view
 
 # 고정 키 — 이름 → 사람이 읽는 이름. `bin/key-days` 는 이 아홉을 0 날이어도 늘 보인다(0 은 「숨겨져서 안 쓰였나」부터
 # 본다 — ux 프로필 2절). `desk:` 다섯은 한 창 여러 칸의 묶음 키다(이슈 #20156, 설계 6.6 — 셸이 칸 문서의 키 층으로 보낸다).
@@ -35,6 +39,7 @@ KEYS = {
 }
 GO_PREFIX = "g:"
 GO_MAX = 300
+THEME_PREFIX = "theme:"
 _GO_RE = re.compile(r"^g:\S{1,%d}$" % GO_MAX)
 WINDOW_DAYS = 30
 
@@ -44,6 +49,8 @@ def norm_key(key):
     k = str(key or "").strip()
     if k in KEYS or _GO_RE.match(k):
         return k
+    if k.startswith(THEME_PREFIX) and k[len(THEME_PREFIX):] in view._THEME_SET:   # 보기 값 표(`view.THEMES`)에 있는 값만
+        return k
     raise ValueError(f"키: {k[:40]!r}")
 
 
@@ -51,6 +58,8 @@ def label(key):
     """사람이 읽는 이름 — `g:/issues` 는 `g → /issues`."""
     if key.startswith(GO_PREFIX):
         return "g → " + key[len(GO_PREFIX):]
+    if key.startswith(THEME_PREFIX):
+        return "테마 고름 → " + dict(view.THEMES).get(key[len(THEME_PREFIX):], key[len(THEME_PREFIX):])
     return KEYS.get(key, key)
 
 

@@ -95,6 +95,12 @@ body.secopen :is(.fab,.fabtog){right:calc(var(--secw,400px) + 8px)}
   body.secopen{padding-right:calc(var(--secw,400px) + var(--gut))}
   body.secopen :is(.fab,.fabtog){right:auto}
 }
+/* 마킹 알약(`.markpill`, 넓은 화면은 오른쪽 아래)이 창 바닥줄의 주 단추 「담기만」을 덮었다(이슈 #20485 판 2 후 캡처) — 창이 열린 동안은 그 왼쪽에 선다.
+   `--secw` 는 보통 쪽·셸 모두 뿌리에 있다(`secwin.js` `setVar`). 폰 시트는 알약 자리(왼쪽 아래)를 덮으므로 시트가 열린 동안 알약을 감춘다. */
+@media (min-width:1180px){
+  html[style*="--secw"] .markpill{right:calc(var(--secw) + 16px)}
+}
+body.secsheet .markpill{visibility:hidden}
 
 /* 폰 아래 시트(판단 24~30, web/secwin.js 작업 10) — 하단 줄 위에 서고 막이 없다. 높이·바닥은 스크립트가 `visualViewport` 로 잰다. 손잡이 24 와
    머리 48 이 한 손잡이(판단 30), 시트 안 누르는 것은 44 이상(손잡이 막대 하나 빼고). 높이 전환은 `--t-med`·`--ease-in`, 끄는 동안(`.drag`)과
@@ -130,3 +136,67 @@ html:has(#sessionchat[data-secwin]),body:has(#sessionchat[data-secwin]){overscro
 .secscrim{position:fixed;inset:0;z-index:44;background:var(--scrim)}
 .secpick{position:fixed;left:0;right:0;bottom:0;z-index:45;box-sizing:border-box;max-height:70vh;overflow:auto;overscroll-behavior:contain;
   padding:0 8px calc(8px + env(safe-area-inset-bottom));background:var(--surface);border-radius:16px 16px 0 0;box-shadow:var(--pop-shadow)}
+
+/* 새 이슈 창(이슈 #20485 판 2 3-1, web/secwin.js `kind`) — 같은 열에 창 속 종류가 둘이다. `.k-new` 면 조수 부분을 숨기고 새 이슈 몸을 세운다.
+   머리 40(시트 48 — 손잡이 꼴은 `.sechead` 시트 규칙과 같다). 창 속 폼 덮기는 아래 「새 이슈 창 속」 절 */
+.secwin.k-new>.sechead,.secwin.k-new>.sectemps,.secwin.k-new>.secempty,.secwin.k-new>.secframe{display:none}
+.secwin:not(.k-new)>.niw{display:none}
+.niw{display:flex;flex-direction:column;flex:1;min-height:0}
+.niw[hidden]{display:none}
+.niw-head{display:flex;align-items:center;flex:none;gap:8px;min-height:40px;box-sizing:border-box;padding:4px 4px 4px 16px;border-bottom:1px solid var(--border)}
+.niw-hx{flex:1;min-width:0}
+.niw-t{margin:0;font-size:calc(14px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));font-weight:600}
+.niw-t2{margin:0;color:var(--muted);font-size:calc(12px * var(--uz, 1));line-height:calc(16px * var(--uz, 1))}
+.secwin.secsh .niw-head{min-height:48px;touch-action:none;-webkit-user-select:none;user-select:none}
+.secwin .niw-head{-webkit-touch-callout:none}
+.niw-body{flex:1;min-height:0;display:flex;flex-direction:column}
+.niw-err{padding:16px}
+
+/* 새 이슈 창 속(이슈 #20485 판 2 3-1, web/newissue.js) — 쪽 판(`form.ni`, shell.css 「새 이슈 판」)의 덮개 꼴을 창 몸에 맞게 푼다. 폰 꼴(1179 밑)의
+   시트 규칙이 이기지 않게 같은 매체 질의 안에서 다시 덮는다. 칸 안 규칙(글 칸·첨부 줄·단추)은 쪽 판 그대로 쓴다 */
+.secwin form.ni{display:flex;position:static;inset:auto;top:auto;right:auto;bottom:auto;left:auto;width:auto;height:auto;flex:1;min-height:0;
+  border:0;border-radius:0;box-shadow:none;z-index:auto;padding-bottom:0}
+@media (max-width:1179px){
+  .secwin form.ni{position:static;height:auto;border:0;border-radius:0;box-shadow:none;padding-bottom:env(safe-area-inset-bottom)}
+}
+.secwin .ni-b{padding-top:12px}
+.ni-marks{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+.ni-marks[hidden]{display:none}
+.ni-last,.ni-unsure,.ni-done{display:flex;align-items:center;gap:8px;margin:0;padding:4px 8px;border-radius:8px;background:var(--surface-2);
+  font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));overflow-wrap:anywhere}
+.ni-unsure,.ni-done{background:var(--sel-bg)}
+.ni-done{margin-bottom:8px}
+.ni-done[hidden]{display:none}
+:is(.ni-last,.ni-unsure,.ni-done)>span{flex:1;min-width:0}
+:is(.ni-last,.ni-unsure,.ni-done) .msr{flex:none;font-size:calc(18px * var(--uz, 1))}
+.ni-unsure .ni-ib{width:32px;height:32px}
+.ni-where{display:flex;align-items:center;gap:8px;min-height:var(--ni-ctl);margin-top:8px;font-size:calc(13px * var(--uz, 1))}
+.ni-where[hidden],.ni-hint[data-ni-where-line][hidden]{display:none}
+.ni-where input{width:18px;height:18px;margin:0}
+.ni-set{align-self:flex-start;font-size:calc(12px * var(--uz, 1));color:var(--accent)}
+.ni-set[hidden]{display:none}
+.ni-fh{color:var(--muted);font-weight:400}
+.ni-row.dng{background:var(--danger-bg);border-radius:8px}
+.ni-meta[hidden],.ni-fold[hidden]{display:none}
+.ni-spin{animation:ni-spin 1s linear infinite}
+@keyframes ni-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.ni-spin{animation:none}}
+.niw-load{display:flex;align-items:center;gap:8px;padding:16px}
+.niw-lerr{display:flex;flex-direction:column;gap:8px;padding:16px;--ni-ctl:32px}
+@media (pointer:coarse){.niw-lerr{--ni-ctl:44px}}
+.niw-keep{width:100%;box-sizing:border-box;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);color:var(--text);
+  font:inherit;font-size:calc(13px * var(--uz, 1));resize:vertical}
+/* 담은 뒤 두 줄 알림(설계서 10절) — 창 주인 문서 바닥 가운데, 둘째 줄은 줄만 바꾸고 자르지 않는다 */
+.niw-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:12px;box-sizing:border-box;
+  width:max-content;max-width:min(560px,calc(100vw - 32px));padding:8px 8px 8px 16px;border-radius:12px;background:var(--text);color:var(--bg);
+  box-shadow:var(--shadow);white-space:normal;font-size:calc(13px * var(--uz, 1));line-height:calc(18px * var(--uz, 1))}
+@media (min-width:768px){body:not(.nochrome) .niw-toast{left:calc(50% + var(--rail, 0px)/2)}}
+body.desk .niw-toast{left:50%}
+.niw-tx{flex:1;min-width:0}
+.niw-th{margin:0;font-weight:650;overflow-wrap:anywhere}
+.niw-tl{margin:2px 0 0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere;opacity:.9}
+.niw-tg{flex:none;display:inline-flex;align-items:center;min-height:32px;padding:0 8px;border-radius:8px;color:inherit;font-weight:650;text-decoration:underline}
+.niw-tx-x{flex:none;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;color:inherit;cursor:pointer}
+.niw-tx-x .msr{font-size:calc(18px * var(--uz, 1))}
+@media (pointer:coarse){.niw-tg,.niw-tx-x{min-height:44px;min-width:44px}.niw-toast{bottom:calc(72px + env(safe-area-inset-bottom))}}
+.ni-fl{flex:1;min-width:0}

@@ -9,7 +9,7 @@
 계약 세 줄:
 - **행이 없으면 공장값이 오늘 동작과 바이트 동일**하다(발사 프롬프트·
   `run_claude` kwargs 불변) — `tests/test_defaults.py` 가 `inspect.signature(
-  tracker.create)` 와 대조한다 — 예외 셋: `launch.acct_floor`(90, 스냅숏 없는 관제소에서는 오늘 동작과 같다)·`launch.limit_wake`·`launch.limit_wake_batch`(스냅숏이 없으면 아무것도 안 한다, 이슈 #20275)·`subagent.*` 여섯(모델을 안 적은 subagent 호출을 세션 모델 대신 사람이 고른 모델로 채운다, 결정 20339.2).
+  tracker.create)` 와 대조한다 — 예외 셋: `launch.acct_floor`(90, 스냅숏 없는 관제소에서는 오늘 동작과 같다)·`launch.limit_wake`·`launch.limit_wake_batch`(스냅숏이 없으면 아무것도 안 한다, 이슈 #20275)·`subagent.*` 여섯(모델을 안 적은 subagent 호출을 세션 모델 대신 사람이 고른 모델로 채운다, 결정 20339.2)·`resv.first_pick`(여유가 없을 때만 오늘과 다르다, 이슈 #20485 3-2)·`launch.pace`(자동 — 스냅숏이 없는 관제소에서는 늘 보통이라 오늘 동작과 같다, 이슈 #20511).
 - **기존 키의 주인 판정은 안 건드린다** — merge.auto 는 merge_queue 가, cal 키
   (cal.overlay_personal)는 google 플러그인이 판정한다(판 G 가 그 칸을 플러그인 설정
   자리로 옮겼다. `cal.view` 는 판 3 에서 걷혔다 — 첫 보기 기억은 `plan.view`). 여기 `coerce` 는 그 판정과 **동치**여야 하고(raw ∈
@@ -53,6 +53,7 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("launch", "세션 발사 기본값"),
           ("subagent", "subagent 모델"),
           ("subctx", "subagent 맥락"),   # 키는 `subagent.*` 지만 카드는 모델(이슈 #20339)과 따로 선다(이슈 #20341)
+          ("pcpick", "무거운 실행 고르기"),   # 키는 `pc.*` — 등록 카드 「PC」(`sec-pc`)와 따로 선다(이슈 #20545)
           ("issue", "이슈 등록 기본값"),
           ("steward", "이슈 정리"),
           ("dispose", "위임 처분"),
@@ -60,7 +61,8 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("rules", "규칙 화면"),
           ("update", "업데이트"),
           ("stagemap", "이슈 스카이라인"),
-          ("mark", "화면 마킹"))
+          ("mark", "화면 마킹"),
+          ("ask", "팀원 요청"))     # 답 초안 세션 설정 셋(이슈 #20494 판 3)
 # 「달력·동기화」(cal) 그룹은 google 플러그인이 설정 자리로 낸다(판 G) — 핵심 그룹 뒤에 선다.
 
 # ---- 발사 옵션 상수(이슈 #240 C2 로 issues.py 에서 이사 — issues 는 재수출) ----
@@ -165,6 +167,9 @@ RULES_MEMIDX_RANGE = range(10, 101)
 # 코드 상수(`updateinfo.CHECK_FLOOR_MIN`·`CHECK_CEIL_MIN`)와 같아야 한다(`tests/test_updateinfo.py` 가 잰다).
 UPDATE_EVERY_CHOICES = (15, 30, 60, 360)
 UPDATE_EVERY_RANGE = range(10, 1441)
+# 바쁜 PC 로 볼 부하(이슈 #20545) — 코어당 %. 0 은 끔. 위 끝은 과부하 문턱(`pcs.LOAD15_PER_CORE_MAX` 1.5)이다 — 그 위는 어차피 안 받는다.
+PC_BUSY_LOAD_CHOICES = (0, 20, 30, 50, 75, 100)
+PC_BUSY_LOAD_RANGE = range(0, 151)
 # 저절로 보내기까지의 분(이슈 #20442). 1분 밑은 안 된다 — 메모 상자의 「쓰는 중」 신호가 20초마다라, 그보다 짧으면 쓰는 사이에 간다.
 MARK_QUIET_RANGE = range(1, 61)
 # 임시 폴더 정리(이슈 #20354) — 지우는 나이와 급한 기준. 아래 끝이 1 인 까닭은 0 이면 방금 만든 것도 지워서다.
@@ -257,7 +262,7 @@ SPECS = (
     # 데스크톱 창을 여는 꼴(이슈 #20433) — 독자는 `desk.warm_window`(→ `ui.set_desk_window` 캐시 → `desk.render_shell` 의 꼴). 두 값 모두 셸이 서고 꼴만 갈린다 — `tabs` 는 탭 줄이 있는 셸, `single` 은 칸 하나 셸.
     # 쿠키나 `localStorage` 에 두지 않는다 — 주소마다 따로 살아 말없이 꺼져 있던 것이 옛 켬끔을 걷은 까닭이다(#20219)
     Spec("desk.window", "desk", "창을 여는 꼴",
-         "데스크톱의 앱 창과 브라우저 탭에 관제소 탭 줄을 세울지. 「한 화면씩」이면 나란히 보기와 아래 상태 표시줄이 없다. "
+         "데스크톱의 앱 창과 브라우저 탭에 관제소 탭 줄을 세울지. 「한 화면씩」이면 나란히 보기가 없다. "
          "폰은 늘 한 화면씩이다",
          "select", (("tabs", "여러 화면을 탭으로 (MDI)"), ("single", "한 화면씩 (SDI)")), "tabs", None),
     # 이슈 목록에서 이슈를 여는 꼴(이슈 #20445 판 1) — 독자는 `flow_view.open_in`(→ 목록 뿌리 `data-open-in` → `web/issuewin.js`).
@@ -266,6 +271,16 @@ SPECS = (
          "목록 행을 두 번 누르거나 Enter 로 열 때. 「이슈 창」은 목록 오른쪽에 얹고, 「따로 창」은 브라우저 창 하나를 다시 쓴다. "
          "둘 다 j·k 로 다음 이슈로 넘긴다. 「탭으로」 창에서는 지금처럼 탭으로 연다",
          "select", (("pane", "이슈 창"), ("window", "따로 창"), ("page", "화면째 (지금)")), "pane", None, "person"),
+    # 새 이슈 창(이슈 #20485 판 2 3-1) — 독자는 `newissue.frag`(→ 폼 `data-ni-primary`·`data-ni-after`·보던 화면 체크) → `web/newissue.js`
+    Spec("newissue.primary", "ui", "새 이슈 창 — 채운 단추",
+         "새 이슈 창에서 채운 단추와 Ctrl+Enter 가 무엇을 할지. 담기만이면 세션은 이슈에서 따로 띄운다",
+         "select", (("save", "담기만"), ("launch", "담고 세션 시작")), "save", None, "person"),
+    Spec("newissue.after_launch", "ui", "새 이슈 창 — 세션을 띄운 뒤",
+         "「담고 세션 시작」 뒤에 보던 화면에 머물지 그 대화로 갈지. 데스크톱 셸이면 대화는 새 칸에 열린다",
+         "select", (("stay", "이 화면에 머물고 알림"), ("talk", "대화 면으로 간다")), "stay", None, "person"),
+    Spec("newissue.where", "ui", "새 이슈 창 — 보던 화면 함께 적기",
+         "새 이슈 본문 끝에 글을 쓰기 시작한 화면의 이름과 주소를 한 줄 붙인다. 창에서 이슈마다 끌 수 있다",
+         "bool", (), "1", _is_one, "person"),
     # 따로 창(이슈 #20297) — 독자는 `desk.warm_popout`(→ `ui.set_popout` 캐시 → `ui.page` 머리 단추·`desk.render_shell`)
     Spec("desk.popout_btn", "ui", "따로 열기 단추",
          "데스크톱 화면 머리에 이 화면만 따로 창으로 여는 단추를 둔다. 폰에는 없다",
@@ -370,21 +385,51 @@ SPECS = (
          "int", tuple((c, f"{c}%") for c in CTX_CHOICES), 40, CTX_RANGE),
     Spec("launch.spawn_cap", "launch", "바로 띄우기 동시 상한",
          "이슈를 열자마자 띄운(`issue-new --now`) 세션이 이 수만큼 살아 있으면 새 것은 기다렸다가 자리가 나면 뜬다. "
-         "세션이 찾아 띄운 것과 조수가 부탁받아 바로 띄운 작은 일을 함께 센다",
+         "세션이 찾아 띄운 것과 조수가 부탁받아 바로 띄운 작은 일을 함께 센다. 처리량 단계가 이 값을 기준으로 늘이고 줄인다",
          "int", tuple((n, f"{n}개") for n in SPAWN_CAP_CHOICES), 2, SPAWN_CAP_RANGE),
     # 승인 대기열(이슈 #914) — 옛 「하루 한 번 2건」 자동 발사를 대신한다. 독자는 `issues.launch_ready_now`.
     Spec("launch.queue_cap", "launch", "자동 발사 동시 상한",
          "승인된 이슈(담당 클로드·칩 바로가능)를 살아 있는 세션이 이 수에 닿을 때까지 10분 "
-         "tick 마다 위 「모델」·「effort」 값으로 띄운다. 0 이면 자동 발사를 끈다(판정 칸·이슈 정리자 승인도 대기열에만 선다)",
+         "tick 마다 위 「모델」·「effort」 값으로 띄운다. 0 이면 자동 발사를 끈다(판정 칸·이슈 정리자 승인도 대기열에만 선다). 처리량 단계가 이 값을 기준으로 늘이고 줄인다",
          "int", tuple((n, "0 (끔)" if n == 0 else f"{n}개") for n in QUEUE_CAP_CHOICES),
          3, QUEUE_CAP_RANGE),
+    # 처리량 단계(이슈 #20511 판 2, 설계 3·5절) — 독자는 `pace.level`·`pace.tick`·`pace.choose`. 공장값 auto 는 「공장값 = 오늘 동작」의
+    # 예외다 — 계정 스냅숏이 없는 관제소는 자동이 늘 보통이라 오늘 동작과 같다. 저장 값은 판단 39, 화면 글은 판단 25.
+    Spec("launch.pace", "launch", "처리량 단계",
+         "위 두 동시 상한을 이 단계로 늘이고 줄인다 — 멈춤 0, 낮음 절반(올림), 보통 그대로, 높음 두 배(6까지, 기준이 이미 6 이상이면 그대로). 자동이면 10분마다 계정 "
+         "사용 속도를 보고 빠듯하면 낮음, 넉넉하면 높음으로 오르내린다(올릴 때는 앞 변경에서 30분 뒤). 손으로 고르면 「자동」을 고를 "
+         "때까지 그대로다. 판정 칸 「클로드」와 조수가 부탁받아 바로 띄운 일은 기준값 밑으로 내려가지 않고(높음은 받는다), "
+         "사람이 누른 띄우기는 이 단계를 타지 않는다",
+         "select", (("auto", "자동 — 여유를 보고 오르내린다"), ("stop", "멈춤"), ("low", "낮음"), ("mid", "보통"), ("high", "높음")),
+         "auto", None, "person"),
+    Spec("launch.pace_room", "launch", "자동 높임 문턱",
+         "자동이 높음으로 올리는 때 — 지금 속도가 써도 되는 속도(가장 이른 초기화까지 다 안 차게 쓸 수 있는 속도)의 이만큼 이하이고 "
+         "남은 양이 30% 이상일 때",
+         "select", (("0.3", "써도 되는 속도의 30% 이하"), ("0.5", "절반 이하"), ("0.7", "70% 이하")), "0.5", None, "person"),
     # 계정 여유 브레이크(이슈 #20259) — 독자는 `launchgate.acct_block`. 공장값 90 은 「공장값 = 오늘 동작」의 첫 예외다.
     Spec("launch.acct_floor", "launch", "계정 여유 기준",
          "활성 계정의 주간 사용이 이 % 이상이면 자동 발사(이어달리기·사건 재개·승인 대기열·날짜 깨우기)를 미루고, "
          "밑으로 내려가면 다시 띄운다. 사람이 누른 띄우기와 결정 답 재개, 조수 교체는 막지 않는다. "
-         "계정 사용량을 모르면 막지 않는다. 자동 전환이 켜져 있으면 활성 계정과 바꿀 계정 중 여유가 큰 쪽으로 판정한다",
+         "계정 사용량을 모르면 정한 때 예약은 막지 않고, 「계정 여유가 돌아오면」 예약은 읽힐 때까지 기다린다. 자동 전환이 켜져 있으면 활성 계정과 바꿀 계정 중 여유가 큰 쪽으로 판정한다",
          "int", tuple((n, "0 (끔)" if n == 0 else f"{n}%") for n in ACCT_FLOOR_CHOICES),
          90, ACCT_FLOOR_RANGE),
+    # 팀 이슈 자동 발사(이슈 #20524) — 독자는 `teamsync.auto_here`(→ `tracker.launch_queue`·`batch.slot_waiters`·`batch.acct_waiters`).
+    # 설정 표는 콘솔마다라 같은 팀 계정으로 붙은 PC 마다 따로 켜고 끈다.
+    Spec("launch.team_auto", "launch", "팀 이슈 자동 발사",
+         "끄면 이 PC 의 승인 대기열·바로 띄우기 자리 재개·계정 여유 재개가 팀 이슈를 고르지 않는다(개인 이슈는 그대로). "
+         "같은 팀 계정으로 PC 를 둘 이상 붙였으면 팀 이슈를 띄울 PC 하나만 켜 둔다. 켜 두어도 이슈 저장소가 이 PC 에 "
+         "안 묶인 팀 이슈는 건너뛴다. 사람이 누른 띄우기와 결정 답 재개는 막지 않는다",
+         "bool", (), "1", _is_one),
+    # 예약 시각(이슈 #20485 3-2) — 독자는 `resv_view._when`(시각 칸 처음 값)과 `issues._handoff_wait_until`(날짜만 준 `--wait-until`).
+    Spec("resv.default_time", "launch", "예약 시각 기본값",
+         "예약 창의 시각 칸 처음 값이고, 세션이 시각 없이 날짜만 준 예약(`--wait-until <날짜>`)의 시각이다. 24시간 「HH:MM」. "
+         "이미 걸린 날짜만 예약은 08:00 그대로다",
+         "text", (), "08:00", re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")),
+    # 예약 창 처음 고를 줄(이슈 #20485 3-2) — 독자는 `resv_view._when`. 공장값 room 은 「공장값 = 오늘 동작」의 예외다 — 여유가 있거나 못 읽으면
+    # 오늘처럼 「내일」이고, 여유가 없을 때만 「계정 여유가 돌아오면」을 골라 둔다.
+    Spec("resv.first_pick", "launch", "예약 창 처음 고를 줄",
+         "예약을 새로 걸 때 처음 골라 둘 줄. 변경 창은 늘 지금 예약을 골라 둔다",
+         "select", (("room", "여유가 없으면 「계정 여유가 돌아오면」"), ("d1", "늘 「내일」")), "room", None),
     # 한도로 선 세션 깨우기(이슈 #20275) — 독자는 `limitwake`(작업 4). 스냅숏이 없으면 아무것도 안 해 오늘 동작과 같다.
     Spec("launch.limit_wake", "launch", "한도로 선 세션 깨우기",
          "활성 계정에 여유가 생기면(주간·5시간 모두 자동 전환 기준 밑, 자동 전환이 꺼져 있으면 계정 여유 기준 밑) 계정 한도로 "
@@ -561,7 +606,17 @@ SPECS = (
     Spec("stagemap.wall_shift", "stagemap", "전광판 번인 옮김",
          "전광판이 60초마다 화면 전체를 2px 씩 아홉 자리로 옮겨 화면에 자국이 남지 않게 한다",
          "bool", (), "1", _is_one),
+    # ---- 무거운 실행 고르기(이슈 #20545, 결정 20545.1) ---- 독자는 `pcs.current_board`(→ `pcrun.candidates`)와 `pcs.handle_api`.
+    Spec("pc.busy_load", "pcpick", "바쁜 PC 로 볼 부하",
+         "5분 부하가 코어 수의 이 % 이상이면 바쁜 PC 다. 무거운 실행(전체 시험 등)은 안 바쁜 PC 로 먼저 가고, "
+         "모두 바쁘거나 모두 한가하면 PC 카드의 차례대로 간다. 바쁜 PC 도 일은 받는다. 0 이면 늘 차례대로 간다",
+         "int", tuple((n, "0 (끔)" if n == 0 else f"{n}%") for n in PC_BUSY_LOAD_CHOICES), 30, PC_BUSY_LOAD_RANGE),
+    Spec("pc.keep_for_merge", "pcpick", "머지 몫으로 비워 두기",
+         "게이트를 PC 로 보내는 저장소의 머지 요청이 큐에 있으면, 이 머신에서도 돌 수 있는 실행(전체 시험 등)은 다른 PC 로 보내지 "
+         "않는다. 이미 다른 PC 에서 도는 것은 게이트가 메모리가 모자라 못 들어올 때 멈추고 이 머신에서 처음부터 다시 돈다",
+         "bool", (), "1", _is_one),
     # ---- 화면 마킹(이슈 #20442, 결정 20442.1) ---- 독자는 `markbatch`. 담당자가 따로 있는 팀원 콘솔에서만 하는 일이 있다.
+    # `mark.shot` 의 독자는 `inbox.mark_status` → `web/mark.js`(이슈 #20485 판 2).
     Spec("mark.to", "mark", "찍은 마크가 가는 곳",
          "팀원이 화면에 찍은 마크를 관제소 담당자에게 보낼지, 내 인박스에 담을지. 보내면 그림을 팀원 모두가 본다. 바꾸면 다음 마크부터다",
          "select", (("keeper", "관제소 담당자에게 저절로 보낸다"), ("inbox", "내 인박스에 담는다")), "keeper", None),
@@ -571,6 +626,22 @@ SPECS = (
     Spec("mark.portal", "mark", "팀 포털 마크 가져오기",
          "관제소 담당자의 콘솔이 팀 포털에 팀원이 찍은 마크를 이만큼마다 가져와 찍은 사람마다 받은 요청으로 세운다. 끄면 인박스의 단추로만 가져온다",
          "select", (("10", "10분마다"), ("30", "30분마다"), ("60", "60분마다"), ("0", "끔")), "10", None),
+    # 공장값 `crop` 은 사용자 결정(2026-12-18, specs/2026-12-18-multishot-design.md 9절)
+    Spec("mark.shot", "mark", "마킹 자리의 그림",
+         "자리를 고르면 그 순간 화면을 찍어 마크에 붙인다. 고른 자리만 오릴지, 창 전체에 자리 테를 그릴지, 찍지 않고 받는 세션이 다시 찍게 할지",
+         "select", (("crop", "고른 자리만 오린다"), ("ring", "창 전체에 자리 테를 그린다"), ("off", "찍지 않는다 — 세션이 선택자로 다시 찍는다")),
+         "crop", None),
+    # ---- 팀원 요청 · 답 초안 세션(이슈 #20494 판 3) ---- 사람마다 다르다. 독자는 `askdraft`(`offer_auto`·`build_argv`).
+    Spec("ask.draft_mode", "ask", "답 초안을 쓰는 때",
+         "팀원 요청에 답 초안 세션이 초안을 쓰는 때. 누를 때만이면 요청 줄의 단추를 눌러야 쓴다",
+         "select", (("manual", "누를 때만"), ("picked", "고른 사람의 요청은 저절로"), ("auto", "요청이 오면 저절로")),
+         "manual", None, "person"),
+    Spec("ask.draft_from", "ask", "저절로 쓸 사람",
+         "「고른 사람의 요청은 저절로」일 때 초안을 저절로 쓸 팀원의 로그인. 쉼표로 이어 적는다. 비면 아무것도 저절로 안 뜬다",
+         "text", (), "", re.compile(r"^([A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*)?$"), "person"),
+    Spec("ask.draft_model", "ask", "답 초안 세션 모델",
+         "답 초안 세션이 쓰는 모델",
+         "select", (("sonnet", "sonnet"), ("opus", "opus")), "sonnet", None, "person"),
 )
 
 _BY_KEY = {s.key: s for s in SPECS}

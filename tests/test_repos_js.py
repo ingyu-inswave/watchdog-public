@@ -200,7 +200,9 @@ def test_최근_화면은_채운_새_이슈_판을_기억하지_않는다(url, w
 
 
 def test_채운_판은_담긴_뒤_주소의_쿼리를_뗀다():
-    """`home` 을 받은 뒤, 실패 갈래(첨부·띄우기)로 갈리기 전이다. 브라우저 동작은 사본 콘솔에서 밟았다."""
+    """새 이슈 창(이슈 #20485 판 2) — 채운 링크는 쪽을 옮기지 않아 주소에 채울 이름이 없다. 담은 뒤에는 보던 화면이 아직 저장소 화면일 때만
+    답의 `home` 으로 다시 받고, 셸 칸이면 이 창의 알림 하나만 서게 `added` 를 뗀다. 브라우저 동작은 사본 콘솔에서 밟는다."""
     js = (ui_web / "newissue.js").read_text(encoding="utf-8")
-    at = js.index("W.history.replaceState(null, '', F.getAttribute('data-ni-home').split('#')[0])")
-    assert js.index("home = r.home || ''") < at < js.index("applyUpload(files, r);")
+    fin = js[js.index("function finish("):js.index("function launched(")]
+    assert "/\\/repos$/.test(w.location.pathname)" in fin
+    assert "home.replace(/([?&])added=\\d+&?/, '$1')" in fin and "w.location.replace(B + to)" in fin

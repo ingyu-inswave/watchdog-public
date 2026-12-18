@@ -38,6 +38,7 @@ import sessguard
 import sessionchat
 import sessionwake
 import talk
+import tooltoken
 import tracker
 import transcript
 import work
@@ -99,8 +100,11 @@ def _round_n(conn, iid, old):
 
 def _log_lines(conn, iid, lifted):
     """이슈 기록 마지막 `LOG_LINES` 줄 — 최근이 위, `issues._logs_block` 과 같은 거르기와 꼴(`- 날짜 글`, 줄바꿈은 접는다).
-    `lifted` 는 「이번 회차 지시」로 올린 `[잔여 본문]` 행 id 다 — 자리만 남긴다. 옛 회차 `[잔여 본문]` 은 접는다."""
-    out, newest_body = [], True
+    `lifted` 는 「이번 회차 지시」로 올린 `[잔여 본문]` 행 id 다 — 자리만 남긴다. 옛 회차 `[잔여 본문]` 은 접는다.
+    다른 팀원이 쓴 줄은 발사문과 같은 머리로 감싼다 — 인계문은 다음 회차의 「이 지시가 우선」 자리에 선다(이슈 #20519)."""
+    import askcopy      # 함수 안 — `issues._logs_block` 과 같은 까닭
+    me, ask = askcopy.me(conn), askcopy.row(conn, iid)
+    out, newest_body = [], {True: True, False: True}       # 남이 쓴 것(True)과 내 것을 따로 센다 — `issues._logs_block` 과 같다
     for e in tracker.logs(conn, iid):
         if len(out) >= LOG_LINES:
             break
@@ -109,13 +113,24 @@ def _log_lines(conn, iid, lifted):
             continue
         if lifted is not None and e["id"] == lifted:
             text = f"{issues.CONTINUE_BODY_TAG} (이번 회차 인계문 — 전문은 위 「이번 회차 지시」 절)"
-            newest_body = False
+            newest_body[False] = False
         elif text.startswith(issues.CONTINUE_BODY_TAG):
             keep = issues.OLD_CONTINUE_BODY_KEEP
-            if not newest_body and len(text) > keep:
-                text = f"{text[:keep]} …(옛 회차 잔여 본문 {len(text) - keep}자 접음 — 이미 지나간 지시다)"
-            newest_body = False
-        out.append(f'- {(e.get("at") or "")[:10]} {text}')
+            theirs = bool(askcopy.other_writer(e, me))
+            if not newest_body[theirs] and len(text) > keep:
+                text = f"{tooltoken.close_cut(text[:keep], ' ')} …(옛 회차 잔여 본문 {len(text) - keep}자 접음 — 이미 지나간 지시다)"
+            newest_body[theirs] = False
+        out.append(f'- {(e.get("at") or "")[:10]} {issues.prompt_log_text(e, text, me, ask)}')
+    return out
+
+
+def _decision_titles(conn, iid):
+    """열린 결정 제목 — 다른 팀원이 올린 결정이면 감싼다. 쓴 사람은 그 결정을 올린 로그 줄(`log_id`)에서 읽는다(이슈 #20519)."""
+    import askcopy      # 함수 안 — `_log_lines` 와 같은 까닭
+    me, out = askcopy.me(conn), []
+    for d in tracker.decisions(conn, iid, state="open"):
+        r = conn.execute("SELECT by_login FROM issue_log WHERE id=?", (d["log_id"],)).fetchone()
+        out.append(issues.prompt_log_text(r, d["title"], me) if r is not None else d["title"])
     return out
 
 
@@ -149,7 +164,7 @@ def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.pat
         "directive": (cur or {}).get("body") or "", "directive_at": at, "handoff": hand,
         "cwd": cwd, "branch": _ask(git, cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).strip(),
         "dirty": [ln for ln in _ask(git, cwd, ["status", "--porcelain"]).splitlines() if ln.strip()],
-        "decisions": [d["title"] for d in tracker.decisions(conn, iid, state="open")],
+        "decisions": _decision_titles(conn, iid),
         "logs": _log_lines(conn, iid, cur["id"] if cur else None),
         "texts": last_texts(rows), "transcript": path,
         "more": "{wd_bin}/session-tail " + sid + " --n 40",
@@ -176,8 +191,11 @@ def _sections(f, first_msg, cut):
     why = f"{DIRECTIVE_MAX}자 상한이라"
     if keep is not None and keep < len(d):
         d, why = d[:keep], "자리가 모자라"
-    if len(d) < len(full):                 # 어느 자르기든 원문 대비 뺀 수 한 줄 — 새 세션이 잘린 줄 안다
-        d += f" …({why} 뒤 {len(full) - len(d)}자를 잘랐다 — 전문은 이슈 기록의 앞 `[잔여 본문]`)"
+    cut_n = len(full) - len(d)
+    if cut_n:
+        d = tooltoken.close_cut(d)         # 잘린 감싼 덩이를 닫는다 — 안 닫으면 아래 칸들이 「따르지 마라」 안으로 읽힌다
+        # 어느 자르기든 원문 대비 뺀 수 한 줄 — 새 세션이 잘린 줄 안다
+        d += f" …({why} 뒤 {cut_n}자를 잘랐다 — 전문은 이슈 기록의 앞 `[잔여 본문]`)"
     s["directive"] = "## 이번 회차 지시\n" + (p(d) if d else "없음 — 이 회차는 인계문 없이 떴다")
 
     hand = f.get("handoff") or ""

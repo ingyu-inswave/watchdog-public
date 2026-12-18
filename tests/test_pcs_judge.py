@@ -123,6 +123,15 @@ def test_overloaded_thresholds():
     assert not pcs.overloaded(None)
 
 
+def test_crowded_reads_the_five_minute_load_and_never_the_unread():
+    """바쁨(이슈 #20545) — 5분 부하만, 문턱과 같으면 바쁨, 0 은 끔, 못 쟀으면 안 바쁨."""
+    assert pcs.crowded({"load5_core": 0.3, "load15_core": None}, 30)
+    assert not pcs.crowded({"load5_core": 0.1, "load15_core": 0.9}, 30)        # 막 끝난 PC 는 바쁘지 않다
+    assert not pcs.crowded({"load5_core": 0.29, "load15_core": 0.1}, 30)
+    assert not pcs.crowded({"load5_core": 9, "load15_core": 9}, 0)
+    assert not pcs.crowded(None, 30) and not pcs.crowded({"load5_core": None, "load15_core": "x"}, 30)
+
+
 def test_reasons_order_and_layers():
     assert codes(ROW, _st()) == []
     assert codes(ROW, None) == ["unseen"]

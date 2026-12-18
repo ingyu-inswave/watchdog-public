@@ -134,3 +134,13 @@ def test_dbar_borrows_compose_height():
     shell = (ROOT / "web" / "shell.css").read_text(encoding="utf-8")
     assert "@media (pointer:coarse){.sc{--row:48px;--tap:44px}}" in shell
     assert "composeHold(true)" in (ROOT / "web" / "talkdrawer.js").read_text(encoding="utf-8")
+
+
+def test_nochrome_talk_window_keeps_no_rail_gap():
+    """5-5 — 대화를 따로 창으로 열면(`body.nochrome`, 레일 없음) 왼쪽 레일 폭을 비우지 않는다. 같은 까닭으로 레일 폭을 읽는
+    단축키 안내 알약(`.hkpromo`)과 완료 알림(`.ss-toast`)도 패널 문서에서는 레일 자리를 빼지 않는다."""
+    m = re.search(r"@media \(min-width:1180px\)\{body:has\(#sessionchat\.talk\)([^{]*)\{padding:0 0 0 var\(--rail\)\}\}", CSS)
+    assert m and ":not(.nochrome)" in m.group(1)
+    shell = (ROOT / "web" / "shell.css").read_text(encoding="utf-8")
+    assert re.search(r"body\.nochrome \.hkpromo\{left:16px\}", shell)
+    assert re.search(r"\.nochrome \.ss-toast\{left:50%\}", shell)

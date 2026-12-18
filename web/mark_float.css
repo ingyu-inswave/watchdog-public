@@ -7,6 +7,7 @@
   --mk-surface:#fff;--mk-surface-2:#f0f2f5;--mk-text:#14171a;--mk-muted:#5b6570;--mk-border:#dfe3e8;
   --mk-accent:#0b63ce;--mk-accent-ink:#fff;--mk-danger:#b3261e;
   --mk-control-border:#7b8591;--mk-ok:#197a48;--mk-warn:#8a5a00;--mk-photo-bg:#0f1216;--mk-photo-ink:#e7ecf2;
+  --mk-fill:color-mix(in srgb, var(--mk-accent) 10%, transparent);
   font-family:system-ui,-apple-system,"Segoe UI","Noto Sans KR",sans-serif;line-height:1.4;
   box-sizing:border-box;letter-spacing:normal;text-transform:none}
 /* 어두움 — 뿌리 `data-scheme`(셸·`/docs` 틀이 단다)를 따르고, 그 속성이 없는 문서(묶음의 독립 html, 판단 22)는 OS 질의 폴백이 같은 값을 건다 */
@@ -32,30 +33,80 @@
 .markfloat:focus-visible{outline:2px solid var(--mk-accent);outline-offset:2px}
 .markfloat .markico{display:block;width:22px;height:22px}
 @media print{.markfloat,.markui{display:none !important}}
-html.marking body{cursor:crosshair}
-.markhl{position:fixed;z-index:2147483644;pointer-events:none;display:none;
-  border:2px solid var(--mk-accent);border-radius:4px;background:rgba(76,154,255,.10)}
-.markbar{position:fixed;z-index:2147483645;top:8px;left:50%;transform:translateX(-50%);width:max-content;
-  display:flex;align-items:center;gap:8px;padding:6px 8px 6px 14px;max-width:calc(100vw - 16px);
-  background:var(--mk-surface);border:1px solid var(--mk-accent);border-radius:999px;color:var(--mk-text);
+/* 한 마크에 자리 여럿(이슈 #20485 판 2) — 꼴은 shell.css 의 .mark*·.mk* 와 같고 값만 --mk-* 다. 층은 틀·올린 후보·끄는 넓이(…44) < 띠(…45)
+   < 메모 칸(…46, 손잡이는 그 안) < 크게 보기(…47). 별도 창은 아이콘 글꼴이 없어 아이콘 단추가 글자로 선다 */
+html.marking body{cursor:crosshair;user-select:none;-webkit-user-select:none}
+html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-select:text}
+.markhl{position:fixed;z-index:2147483644;pointer-events:none;display:none;border:2px dashed var(--mk-accent);border-radius:4px;background:none}
+.mkdraw{position:fixed;z-index:2147483644;pointer-events:none;display:none;border:2px dashed var(--mk-accent);border-radius:4px;background:var(--mk-fill)}
+.mklayer{position:absolute;left:0;top:0;width:0;height:0;z-index:2147483644;pointer-events:none}
+.mkfr{position:absolute;box-sizing:border-box;border:2px solid var(--mk-accent);border-radius:4px;background:var(--mk-fill);pointer-events:none}
+.mkfr.fx{position:fixed}
+.mkfr.cur{pointer-events:auto;cursor:move;touch-action:none}
+.mkno{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;box-sizing:border-box;border-radius:10px;
+  background:var(--mk-accent);color:var(--mk-accent-ink);font-size:12px;font-weight:600;line-height:1}
+.mkfr>.mkno{position:absolute;left:10px;top:-24px}
+.mkfr.nb>.mkno{top:auto;bottom:-24px}
+.mkh{position:fixed;z-index:1;width:24px;height:24px;margin:-12px 0 0 -12px;padding:0;border:0;background:none;cursor:nwse-resize;touch-action:none}
+.mkh[data-c=ne],.mkh[data-c=sw]{cursor:nesw-resize}
+.mkh::after{content:"";position:absolute;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;box-sizing:border-box;border-radius:50%;
+  background:var(--mk-surface);border:2px solid var(--mk-accent)}
+.markbar{position:fixed;z-index:2147483645;bottom:68px;left:50%;transform:translateX(-50%);width:max-content;
+  display:flex;align-items:center;gap:8px;padding:6px 8px 6px 14px;max-width:calc(100vw - 16px);box-sizing:border-box;
+  background:var(--mk-surface);border:1px solid var(--mk-accent);border-radius:12px;color:var(--mk-text);
   box-shadow:0 4px 16px rgba(0,0,0,.18);font-size:13px;cursor:auto}
+.markbar.mkaway,.markbox.mkaway{display:none}
 .markhint{color:var(--mk-text);font-weight:600;white-space:nowrap}
-.markbox{position:fixed;z-index:2147483646;top:56px;left:50%;transform:translateX(-50%);width:min(320px,calc(100vw - 16px));
-  padding:10px;background:var(--mk-surface);border:1px solid var(--mk-border);border-radius:10px;color:var(--mk-text);
+.markbox{position:fixed;z-index:2147483646;right:16px;bottom:68px;width:min(400px,calc(100vw - 16px));box-sizing:border-box;
+  max-height:calc(100vh - 32px);overflow:auto;display:flex;flex-direction:column;gap:8px;
+  padding:12px;background:var(--mk-surface);border:1px solid var(--mk-border);border-radius:12px;color:var(--mk-text);
   box-shadow:0 6px 24px rgba(0,0,0,.22);cursor:auto;font-size:14px}
-.markbox textarea{display:block;width:100%;box-sizing:border-box;margin:6px 0 4px;padding:8px;
+.markbox[data-corner]{right:auto;bottom:auto}
+.markbox textarea{display:block;width:100%;box-sizing:border-box;margin:0;padding:8px;
   border:1px solid var(--mk-border);border-radius:8px;background:var(--mk-surface-2);color:var(--mk-text);
   font:inherit;font-size:16px;resize:vertical}
-.markwhere{font-size:12px;color:var(--mk-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.marknote{margin:0 0 4px;font-size:12px;line-height:1.5;color:var(--mk-muted);word-break:keep-all}
-.markerr{font-size:12px;color:var(--mk-danger);min-height:1em}
-.markbox .btns{display:flex;gap:8px;margin-top:6px}
+.markhead{display:flex;align-items:center;gap:8px}
+.markwhere{flex:1;min-width:0;font-size:12px;color:var(--mk-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mklist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-height:304px;overflow:auto}
+.mkpl{display:flex;align-items:flex-start;gap:8px}
+.markui .mkth{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:128px;height:80px;
+  margin:0;padding:0;box-sizing:border-box;border:1px solid var(--mk-border);border-radius:4px;background:var(--mk-surface-2);color:var(--mk-muted);
+  font:inherit;font-size:12px;overflow:hidden;cursor:zoom-in}
+.mkth img{display:block;width:100%;height:100%;object-fit:contain}
+.markui .mkth.bad{border:2px solid var(--mk-danger);color:var(--mk-danger);cursor:pointer}
+.mkth>.mkno{position:absolute;left:4px;top:4px}
+.mkpb{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.mkpm{font-size:12px;line-height:1.5;font-weight:600}
+.mkps{font-size:12px;line-height:1.5;color:var(--mk-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.markbox textarea.mkpn{font-size:14px;padding:4px 8px;min-height:32px;max-height:120px;resize:none;field-sizing:content;line-height:1.5}
+.markui .btn.mkx{flex:none;min-width:32px;padding:0 8px}
+.mknone{margin:0;font-size:12px;line-height:1.5;color:var(--mk-muted)}
+.markui .btn.mkadd{flex:none;width:100%;border:1px dashed var(--mk-control-border);background:none;color:var(--mk-text)}
+.mklab{font-size:12px;color:var(--mk-muted)}
+.marknote{margin:0;font-size:12px;line-height:1.5;color:var(--mk-muted);word-break:keep-all}
+.markerr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--mk-danger);min-height:1em}
+.markbox .btns{display:flex;gap:8px;flex-wrap:wrap}
 .markui .btn{flex:1;min-height:32px;margin:0;padding:0 10px;border:0;border-radius:8px;white-space:nowrap;
-  font:inherit;font-size:14px;font-weight:650;cursor:pointer;text-decoration:none;
+  font:inherit;font-size:14px;font-weight:650;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;
   background:var(--mk-accent);color:var(--mk-accent-ink);box-shadow:none}
 .markui .btn.ghost{background:var(--mk-surface-2);color:var(--mk-text);border:1px solid var(--mk-border)}
 .markui .btn[disabled]{background:var(--mk-surface-2);color:var(--mk-muted);cursor:not-allowed}
 .markbar .btn{flex:none}
+.mkview{position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;background:var(--mk-photo-bg);color:var(--mk-photo-ink);font-size:14px;cursor:auto}
+.mkview header,.mkview footer{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px}
+.mkview .mkvt{flex:1;min-width:0}
+.mkvs{font-size:12px;opacity:.8}
+.mkvstage{flex:1;min-height:0;overflow:auto;padding:0 16px}
+.mkvstage img{display:block;margin:0 auto;max-width:100%}
+@media (max-width:1179px) and (pointer:coarse){
+  .markbox,.markbox[data-corner]{left:0;right:0;top:auto;bottom:0;width:100%;max-height:55vh;border-radius:12px 12px 0 0}
+  .markbox.fold .mklist,.markbox.fold .mknone,.markbox.fold .mkadd,.markbox.fold .mklab,.markbox.fold .markmemo,
+  .markbox.fold .marknote,.markbox.fold .markerr,.markbox.fold .mkhs{display:none}
+  .markui .mkth{width:96px;height:64px}
+  .markui .btn,.markui .btn.mkx{min-height:44px;min-width:44px}
+  .mkh{width:44px;height:44px;margin:-22px 0 0 -22px}
+  .mkh::after{width:24px;height:24px;margin:-12px 0 0 -12px}
+}
 /* 알약 「마킹 N」 — 토글 왼쪽. */
 .markpill{position:fixed;z-index:2147483643;right:66px;bottom:21px;
   display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border-radius:999px;

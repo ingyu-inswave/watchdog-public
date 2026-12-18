@@ -168,7 +168,7 @@
         + (st.desk ? '<br>내려가기 <kbd>↓</kbd> · 고른 곳으로 <kbd>Enter</kbd> · 펼쳐 보기 <kbd>Space</kbd> · 닫기 <kbd>Esc</kbd>' : '') + '</div>';
     }
     if (st.status === 'err') return '<div class="ml-state err">' + icon('report_problem') + '<span>' + T.err + '</span>'
-      + '<button type="button" class="ml-b" data-fda="retry">' + icon('refresh') + '<span>' + T.retry + '</span></button></div>';
+      + '<button type="button" class="ml-b" data-fda="retry" data-keep-label="next">' + icon('refresh') + '<span>' + T.retry + '</span></button></div>';
     var hs = r ? r.hits || [] : [];
     /* 첫 요청과 앞 결과가 빈 다시 찾기는 「찾는 중」 — 앞 결과가 있으면 그대로 두고 요약 자리만 돈다(구현 몫 6.2) */
     if (!r || (st.status === 'loading' && !hs.length)) return '<div class="ml-state">' + icon('progress_activity') + '<span>' + T.loading + '</span></div>';
@@ -176,8 +176,8 @@
       var all = !r.partial && !unreadList(r.unread_rounds).length, z = zeroTool(st);
       return '<div class="ml-state"><span>「' + esc(q) + '」 든 ' + what(st.sc, true) + ' 없다' + (all && N ? ' — ' + N + '개 회차 모두 봤다' : '') + '.'
         + (z ? ' 도구 호출·결과에는 ' + num(r.tool_hits) + '곳 있다.' : '') + '</span>'
-        + (z ? '<button type="button" class="ml-b" data-fda="tool">' + icon('build') + '<span>' + T.toolGo + '</span></button>'
-             : '<button type="button" class="ml-b" data-fda="global">' + icon('search') + '<span>' + T.global + '</span></button>') + '</div>';
+        + (z ? '<button type="button" class="ml-b" data-fda="tool" data-keep-label="next">' + icon('build') + '<span>' + T.toolGo + '</span></button>'
+             : '<button type="button" class="ml-b" data-fda="global" data-keep-label="next">' + icon('search') + '<span>' + T.global + '</span></button>') + '</div>';
     }
     var out = [];
     groups(hs, st.drawn).forEach(function(g){

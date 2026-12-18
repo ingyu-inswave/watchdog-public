@@ -1335,3 +1335,55 @@ def test_wait_row_carries_blockers_and_tag_word_to_the_final_row():
     import nextcard
     first, wait = nextcard._cands([r], flow.WAIT_DEFAULT)
     assert [x["iid"] for x in first + wait] == []
+
+
+# ── 배치 세션·자동 수리 이슈의 갈래 `job`(이슈 #20277) ──────────────────────────
+
+def test_batch_session_and_repair_issue_take_the_job_lane():
+    """이름이 `batch-` 로 시작하는 이슈 없는 세션과 꼬리표 `auto:repair` 이슈는 갈래 `"job"` 이다 — 조수·기술지원 다음 갈래라 이슈 목록 차례에 안 선다."""
+    batch = dict(_sess(None, "work", "working", bg="bbbbbbbb99998888", title="요약으로 바뀐 제목"), name="batch-edge-push")
+    hand = dict(_sess(None, "work", "working", bg="cccccccc99998888", title="손 세션"), name="내가 띄운 세션")
+    bare = _sess(None, "work", "working", bg="dddddddd99998888")             # name 칸이 아예 없는 행
+    rows = _rows([_issue(1, "doing", tags=f"CI,{tracker.REPAIR_TAG},repo:edge"), _issue(2, "doing", tags="CI"),
+                  _issue(3, "doing", tags=f"기술지원,{tracker.REPAIR_TAG}")], [batch, hand, bare])
+    got = {r["key"]: (r["job"], flow.tab_key(r)) for r in rows}
+    assert got["issue-1"] == ("repair", "job") and got["issue-2"] == ("", "work")
+    assert got["issue-3"] == ("repair", "field")            # 조수·기술지원 갈래가 먼저다
+    assert got["bg-bbbbbbbb"] == ("batch", "job")           # 제목이 아니라 원래 이름으로 안다
+    assert got["bg-cccccccc"] == ("", "work") and got["bg-dddddddd"] == ("", "work")
+    assert "job" in flow.TAB_KEYS
+
+
+def test_job_lane_closed_rows_are_capped_apart():
+    """닫힌 자동 수리 이슈가 늦게 닫힌 순 상한(`DONE_CAP`)을 작업 갈래에서 먹지 않는다 — 갈래마다 따로 센다."""
+    work = [_issue(i, "done", done_at=f"2026-10-1{i}T10:00:00") for i in range(1, 6)]
+    rep = [_issue(20 + i, "done", tags=tracker.REPAIR_TAG, done_at=f"2026-10-0{i}T10:00:00") for i in range(1, 3)]
+    rows = _rows(work + rep)
+    assert sorted(r["iid"] for r in rows if r["job"] == "repair") == [21, 22]
+    assert sum(1 for r in rows if r["job"] == "") == 5
+
+
+# ── 머지 큐 수리 중인 요청 이슈 행(이슈 #20277 작업 6) ───────────────────────────
+
+def _repair_sess(label, group="work", kind="working", **kw):
+    return dict(_sess(9, group, kind, bg="aaaaaaaa11112222", **kw), origin="repair", label=label)
+
+
+def test_failed_merge_with_a_working_queue_repair_session_reads_repairing():
+    """머지가 실패했고 그 요청의 수리 세션(`origin=repair`, 이름 `merge-<큐>-<브랜치>`)이 일하면 까닭이 「머지 큐 수리 중」이고 `repair_rid` 가 그 큐 번호다."""
+    r = _one([_issue(9, "doing")], [_repair_sess("merge-7-i9-fix")], [_req(7, 9, "failed")])
+    assert r["repair_rid"] == 7 and r["fail_rid"] == 7
+    assert (r["lead"], r["why"], r["note"]) == ("bad", flow.issuestage.MQ_REPAIR, [])        # 표지는 그대로(빨강), 까닭만 바뀐다
+
+
+@pytest.mark.parametrize("sess", [
+    _repair_sess("merge-8-i9-fix"),                        # 다른 요청의 수리 세션
+    _repair_sess("merge-7-i9-fix", "wait", "ask", wait_min=3),   # 수리 세션이 물음에 걸렸다(수리 중이 아니다)
+    dict(_sess(9, "work", "working", bg="aaaaaaaa11112222"), origin="launch", label="merge-7-i9-fix"),   # 수리가 아닌 세션
+    _sess(9, "work", "working", bg="aaaaaaaa11112222"),    # 재료 칸이 아예 없다
+])
+def test_failed_merge_without_its_working_repair_session_keeps_the_failure_word(sess):
+    r = _one([_issue(9, "doing")], [sess], [_req(7, 9, "failed")])
+    assert r["repair_rid"] is None and r["why"] != flow.issuestage.MQ_REPAIR
+    assert r["why"].startswith("머지 실패") or r["bucket"] == "me"
+

@@ -317,3 +317,25 @@ def test_pinned_rows_say_the_word_once(turn, want, talk):
     판 2 로 걷었다."""
     r = _one([_t(1, turn)])
     assert talk in fv._talk_top_row(r, None, pin=True)
+
+
+# ── 조용한 세션 뒤의 예약(이슈 #20537) ───────────────────────────────────────
+
+def _live_turn(past=False):
+    return dict(_turn("run", "도는 중"), waits_on="#9 판 3 착지 기다림",
+                resv=reserve.Resv("2026-10-20", "조건", 2, 2, 1, past, "", hm="09:00"))
+
+
+@pytest.mark.parametrize("kind,status,past,want", [
+    ("quiet", "조용함 57분째", False, ("wait", "#9 판 3 착지 기다림 · 예약 10-20 09:00", ["조용함 57분"])),
+    ("quiet", "조용함 57분째", True, ("quiet", "조용함 57분", [])),             # 지난 예약은 예약이라 하지 않는다
+    ("working", "시험 돌리는 중", False, ("work", "시험 돌리는 중", [])),        # 일하는 세션은 하는 일이 먼저다
+])
+def test_quiet_session_says_what_the_issue_waits_for(kind, status, past, want):
+    r = _one([_t(1, _live_turn(past))], [_sess(1, "work", kind, status=status)])
+    assert r["bucket"] == "run" and (r["lead"], r["why"], r["note"]) == want
+
+
+def test_reserved_row_puts_the_awaited_target_before_the_date():
+    r = _one([_t(1, dict(_turn("resv", "예약 10-20", "#9 닫힘 기다림"), waits_on="#9 닫힘 기다림"))])
+    assert (r["bucket"], r["lead"], r["why"]) == ("resv", "wait", "#9 닫힘 기다림 · 예약 10-20")

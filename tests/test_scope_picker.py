@@ -153,25 +153,40 @@ def test_decisions_empty_state_opens_the_picker_with_the_same_count(monkeypatch)
     scope_picker.MENU = lambda: VIEW
     html = decisions.render_page("tok", {})
     assert "다른 저장소에 손댈 것이 7건 있다." in html and scope_picker.other_count(VIEW, "claude") == 7
-    assert re.search(r'<a class="ni-new" href="/decisions\?repo=all" data-scope-open>.*?저장소 고르기</a>', html)
+    assert re.search(r'<a class="ni-new" href="/decisions\?repo=all" data-scope-open data-keep-label="next">.*?저장소 고르기</a>', html)
 
 
 def test_rail_head_is_the_picker_and_fold_moved_to_the_foot():
     """레일 머리는 제품 이름 대신 두 줄 고르개(판단 4·82) — 이름은 기억한 범위(잠시 보기가 아니다). 그 아래 「다른 저장소」 줄 자리는 비운 채
-    서고(메뉴 숫자 스크립트가 채운다), 접기 손잡이는 맨 아래 줄로 옮겼다."""
+    서지 않는다(이슈 #20485 4-2 — 다른 저장소의 문제·줄 정지는 고르개의 빨간 배지 `.dscr` 가 맡는다), 접기 손잡이는 맨 아래 줄로 옮겼다."""
     ui.set_scope("edge", "claude")
     d = ui.drawer("")
-    head = d[d.index('<div class="dhead">'):d.index('</div><', d.index('data-scope-others'))]
+    head = d[d.index('<div class="dhead">'):d.index('<label class="dclose"')]
     assert f'<b>{ui.brand()}</b>' not in d
     assert re.search(r'<button type="button" class="dscope" data-scope-open data-scope-word="edge" data-scope-token="[^"]*"'
                      r' aria-haspopup="dialog" aria-label="보는 저장소: EdgeSquare — 바꾸기"', head)
     assert '<span class="dsccap">보는 저장소</span><span class="dscn" data-scope-name>EdgeSquare</span>' in head
     assert '<span class="dscb" aria-hidden="true" hidden></span>' in head                 # 접힌 레일 배지 자리
-    assert '<div class="dothers" data-scope-others hidden>' in head and "dfold" not in head
+    assert '<span class="dscr" aria-hidden="true" hidden></span>' in head                 # 펼친 레일 빨간 배지 자리(문제·줄 정지가 있을 때만)
+    assert "dothers" not in d and "data-scope-others" not in d and "dfold" not in head
     foot = d[d.index('<div class="drfeet">'):]
     assert foot.index('class="drfoot') < foot.index('<button class="dfold"') and "레일 접기" in foot
     ui.clear_scope()
     assert 'data-scope-word="all"' in ui.drawer("") and "data-scope-name>전체<" in ui.drawer("")
+
+
+def test_rail_has_no_others_line_but_a_red_badge_for_problems():
+    """레일의 「다른 저장소 n」 줄(`.dothers`)은 걷었다(이슈 #20485 4-2) — 펼친 레일은 고르개 모서리의 빨간 배지(`.dscr`)가 다른 저장소의 문제·줄 정지가
+    있을 때만 서고, 무엇인지는 툴팁(`data-tip`·`title`)과 `aria-label` 이 말한다. 접힌 레일의 수 배지(`.dscb`)와 빨간 테는 그대로다.
+    폭 1180 미만 머리의 「다른」 칩(`.topother`)은 그 폭의 유일한 표지라 남는다."""
+    assert "dothers" not in ui.CSS and "dother" not in ui.CSS and "dothers" not in ui.DESK_CSS
+    assert ".dscr:not([hidden]){display:block;position:absolute;" in ui.CSS and "background:var(--danger)" in ui.CSS[ui.CSS.index(".dscr:not([hidden])"):][:400]
+    # 접힌 꼴(레일 접힘·칸 여럿 셸 레일)은 수 배지가 맡아 빨간 배지는 숨는다
+    assert "html.navfold .dscr:not([hidden]){display:none}" in ui.CSS
+    assert "body.desk:where(:not([data-desk-solo])) .dscr:not([hidden]){display:none}" in ui.DESK_CSS
+    js = str(ui.MENUCNT_JS)
+    assert "data-scope-others" not in js and "dother" not in js
+    assert ".dscr" in js and "data-tip" in js and "topother" in js
 
 
 def test_phone_title_chip_and_screen_acts():
@@ -275,7 +290,7 @@ def test_desk_shell_icon_rail_folds_the_picker():
     band = band[:band.index("\n}\n")]
     assert ".dhead b" not in band
     assert P + " .dscope{flex:none;width:44px;height:44px;min-height:0;padding:0;justify-content:center;border-radius:10px}" in band
-    assert P + " .dscope>.dsc2," + P + " .dscope>.dsc2+.msr," + P + " .dothers," + P + " .dpeek{display:none}" in band
+    assert P + " .dscope>.dsc2," + P + " .dscope>.dsc2+.msr," + P + " .dpeek{display:none}" in band
     assert P + " .dscope.hot{border:2px solid var(--danger)}" in band and P + " .dscb:not([hidden]){display:block;" in band
 
 

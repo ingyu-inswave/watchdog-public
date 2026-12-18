@@ -14,7 +14,8 @@ import search
 import ui
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_SKIP = ("__pycache__", "tests", "evidence", "docs", "specs", "plans", ".git", "node_modules")
+_SKIP = ("__pycache__", "tests", "evidence", "docs", "specs", "plans", ".git", "node_modules",
+         ".claude", ".worktrees")      # 원래 체크아웃 안 다른 세션의 워크트리(이슈 #20536)
 # 아이콘 하나만 든 단추·링크의 닫는 자리 — 앞이 여는 태그의 `>` 이고(f-string 이음 따옴표·줄바꿈 허용), 뒤가 곧 닫는 태그
 _ONLY = re.compile(r'>\s*(?:[\'"]\s*\n\s*f?[\'"])?\{ui\.icon\(\s*"([a-z_0-9]+)"\s*\)\}\s*</(button|a)>')
 # 아이콘 바로 앞이 속이 든 요소의 닫는 태그면(`…글</span>{icon}</button>`) 글이 있는 단추다 — 이름은 그 글이 낸다.

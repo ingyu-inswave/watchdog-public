@@ -39,8 +39,7 @@
 .dbb .dbb-b.icon .msr{font-size:calc(20px * var(--uz, 1))}
 .dbb .dbb-f{min-height:var(--dbb-ctl);border:1px solid var(--control-border);border-radius:8px;background:var(--surface);
   padding:4px 8px;min-width:0}
-.dbb kbd{font-size:var(--dbb-fs-meta);border:1px solid var(--border);border-radius:4px;padding:0 4px;color:var(--muted);
-  background:var(--surface);white-space:nowrap}
+/* `.dbb kbd` 꼴 규칙은 걷었다 — 셸 kbd 기본값(글쇠 상자, #20278 규칙 2-5)이 그린다 */
 
 /* ── 머리·안내 줄 ── */
 .dbb .dbb-head{display:flex;align-items:center;gap:12px;min-height:32px;flex-wrap:wrap}
@@ -256,7 +255,7 @@
 .dbb .dbb-warns .dbb-b{min-height:24px;padding:0 4px;color:var(--warn)}
 .dbb .dbb-warns ul{margin:4px 0 0;padding-left:20px;color:var(--text)}
 
-/* 연결 메뉴(데스크톱 행 ⋮) */
+/* 연결 메뉴(데스크톱 행 ⋯) */
 .dbb .dbb-menu{position:fixed;z-index:30;min-width:240px;background:var(--surface);border:1px solid var(--control-border);
   border-radius:8px;box-shadow:var(--pop-shadow);padding:8px;display:flex;flex-direction:column;gap:2px}
 .dbb .dbb-menu .dbb-meta{padding:0 8px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -122,7 +122,13 @@
     }
     function setBody(q){
       bodies.forEach(function(b){
-        b.textContent = bodyLabel(q);
+        if (b.hasAttribute('data-dh-ico')) {      /* 도구 줄의 아이콘만 단추 — 이름은 그대로, 친 말은 툴팁 꼬리에 */
+          var t = String(q || '').trim(), tip = t ? '본문에서 찾기 — 「' + t + '」' : '본문에서 찾기';
+          b.setAttribute('data-tip', tip); b.setAttribute('title', tip);
+        } else {
+          var bt = b.querySelector('[data-dh-bt]') || b;
+          bt.textContent = bodyLabel(q);
+        }
         try {
           var u = new URL(b.getAttribute('href'), location.href);
           u.searchParams.set('q', String(q || '').trim());

@@ -51,7 +51,7 @@ POST 술어 행(`reg.post_match`, 판 E): 회의록 동작처럼 경로 안에 i
 (`scope.add_other_repo` 가 넣고, 사외 길 문서의 `<html data-relay-skip>` 이 브라우저에 알린다).
 
 따라가는 화면(`reg.scope_follow`, 이슈 #20183 판 3): 화면이 보는 저장소를 첫 값으로 삼고 고르개의 `wd:scope` 를 들어 따라가면 그 경로와 이름을
-등록한다. 그 화면에는 「이 화면은 저장소를 가리지 않는다」 줄이 서지 않고, 고르개 판 「따라가는 화면: …」 줄에 이름이 든다(`scope.add_follow_screen`).
+등록한다. 고르개 판 「따라가는 화면: …」 줄에 이름이 든다(`scope.add_follow_screen`).
 
 알림함 기록은 `load_all` 이 아니라 `report` 가 한다. 콘솔은 import 될 때 플러그인을 싣는데,
 pytest 는 테스트 모듈을 모으며 콘솔을 import 하고 그때는 conftest 격리(트래커 DB·발송처)가 아직
@@ -564,7 +564,7 @@ class Reg:
 
     def scope_follow(self, path, label):
         """보는 저장소를 따라가는 화면(이슈 #20183 판 3) — 화면이 첫 값을 보는 저장소(`ui.peek`·`ui.scope`)로 정하고 고르개의 `wd:scope` 를
-        들어 따라가는 것은 화면 몫이고, 등록은 그 사실을 셸에 알린다: 「이 화면은 저장소를 가리지 않는다」 줄을 걷고, 고르개 판 「따라가는 화면」
+        들어 따라가는 것은 화면 몫이고, 등록은 그 사실을 셸에 알린다: 고르개 판 「따라가는 화면」
         줄에 `label` 을 더한다. 경로는 `scope.check_prefix` 를 지나고 이 플러그인의 `scope_skip` 접두 아래가 아니다. 넣는 곳은 `scope.add_follow_screen`."""
         scope.check_prefix(path)
         if not (isinstance(label, str) and label.strip()):

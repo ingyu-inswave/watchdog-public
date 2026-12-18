@@ -141,7 +141,7 @@ var HINT_CARD = '이 글은 카드 답이 아니다 — 카드가 끝난 뒤 읽
 function alertFetch(at, raw){
   return '<div class="h">' + icon('report_problem') + '대화를 못 불러왔다</div><div class="meta" title="원문: ' + esc(raw) + '">'
     + '관제소에 닿지 못했다(네트워크). 저절로 다시 보는 중이다 — 아래는 ' + at + ' 에 받은 기록이다.</div>'
-    + '<button class="btn sm ghost" type="button" data-act="reload">' + icon('refresh') + '지금 다시 보기</button>';
+    + '<button class="btn sm ghost" type="button" data-act="reload" data-keep-label="next">' + icon('refresh') + '지금 다시 보기</button>';
 }
 var NOW_OFF = '<div class="now" data-kind="unknown"><span class="k idle">' + icon('priority_high')
   + '상태 모름</span><span class="d"><span class="txt">관제소에 닿지 못해 세션 상태를 모른다</span></span></div>';
@@ -155,7 +155,7 @@ function nowLost(at){
   return '<div class="now" data-kind="unknown"><span class="k idle">' + icon('priority_high')
     + '상태 모름</span><span class="d"><span class="txt">'
     + (at ? at + ' 뒤로 새 줄을 못 받았다 — 다시 받는 중. 보내기는 된다' : '관제소에 닿지 못해 세션 상태를 모른다 — 다시 받는 중. 보내기는 된다')
-    + '</span></span><span class="acts"><button class="btn sm ghost" type="button" data-act="reload">' + icon('refresh')
+    + '</span></span><span class="acts"><button class="btn sm ghost" type="button" data-act="reload" data-keep-label="next">' + icon('refresh')
     + '다시 받기</button></span></div>';
 }
 var TAB_OFF = '<span class="st idle" data-kind="unknown" data-word="상태 모름"></span>';
@@ -862,7 +862,7 @@ function bind(root){
   /* 도구 보기 세 방식(판단 4·6·47·57) — 묶음(`b`)·줄마다(`l`)·전부 펼침(`a`). 뿌리 class `tv-<값>` 하나를 달면 `talk.css` 가
      고른다. 값은 기기(그 브라우저)에 하나 `talk:view`(묶을 때의 `win.localStorage`), 기본 묶음. 머리 손잡이 — 넓은 창 아이콘
      세 칸(`[data-act=view-set]`, `aria-pressed`)과 폰·좁은 창 단추 하나(`.tk-view1`, 지금 방식 아이콘 + 「도구 보기: <방식>」
-     이름, #2291). 값마다 [이름, 다음 값, 아이콘(서버 `talkview.VIEWS` 와 같다)]. 글쇠 `o` 는 keys.js 가 `window.talkView.cycle()`
+     이름 — 누르면 무엇이 되는지도 말한다, #2291·#20278). 값마다 [이름, 다음 값, 아이콘(서버 `talkview.VIEWS` 와 같다)]. 글쇠 `o` 는 keys.js 가 `window.talkView.cycle()`
      로 부른다 */
   var VIEWS = {b: ['묶음', 'l', 'unfold_less'], l: ['줄마다', 'a', 'format_list_bulleted'], a: ['전부 펼침', 'b', 'unfold_more']};
   var VIEW_KEY = 'talk:view', tv = '';
@@ -874,7 +874,7 @@ function bind(root){
     each(root, '[data-act=view-set]', function(x){ x.setAttribute('aria-pressed', x.getAttribute('data-v') === v ? 'true' : 'false'); });
     var one = root.querySelector('.tk-view1'), ic = one && one.querySelector ? one.querySelector('.msr') : null;
     if (ic) ic.textContent = VIEWS[v][2];
-    if (one) { one.title = '도구 보기: ' + VIEWS[v][0]; one.setAttribute('aria-label', one.title); }
+    if (one) { one.title = '도구 보기: ' + VIEWS[v][0] + ' — 누르면 ' + VIEWS[VIEWS[v][1]][0]; one.setAttribute('aria-label', one.title); }
     foldSync();
     if (was && was.gap <= SC_BOTTOM_PX) toEnd();       /* 맨 아래를 보고 있었으면 보기를 바꾼 뒤에도 맨 아래 */
     if (keep) { try { win.localStorage.setItem(VIEW_KEY, v); } catch (x) { /* 저장소를 못 쓴다 — 이 면에서만 */ } }
@@ -3073,10 +3073,9 @@ function bind(root){
       var nm = backName();
       [q1(bar.drawer, '.pk1'), q1(root, '.tk-secpick')].forEach(function(x){ if (x) x.hidden = !nTemps; });
       [q1(bar.drawer, '.tk-bkn'), q1(q1(root, '.tk-closed'), '.tk-bkn')].forEach(function(x){ setText(x, nm); });
-      var lv = q1(bar.drawer, '[data-act=sec-leave]'), cb = q1(root, '.tk-cback'), hl = q1(q1(root, '.tk-sec'), '.tslbl');
+      var lv = q1(bar.drawer, '[data-act=sec-leave]'), cb = q1(root, '.tk-cback');      /* 머리 뒤로 단추의 이름은 web/secretary.js 가 칠한다 */
       if (lv && lv.setAttribute) lv.setAttribute('aria-label', SEC_BACK + nm + ', ' + SEC_KEEP);
       if (cb && cb.setAttribute) cb.setAttribute('aria-label', SEC_BACK + nm);
-      setText(hl, SEC_BACK + nm);
     }
     barSync();
     ph();

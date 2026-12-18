@@ -1,24 +1,26 @@
 """예약 판정(이슈 #20018, 설계 `specs/2026-12-07-reserve-diagnose-design.md` 2절).
 
 예약은 저장하는 상태가 아니라 계산하는 사실이다 — 안 끝난 판이 하나 이상이고 그 판이 모두 기다림이면 예약이다. 장부로 말할 수 없는
-이슈(장부가 없거나 할 판이 여럿이다)는 이슈 행에 적은 날짜(`tracker.resv_set`)가 예약이다. 둘 다 있으면 장부가 이긴다. 이슈 상태
+이슈(장부가 없거나 할 판이 여럿이다)는 이슈 행에 적은 때(날짜·시각 또는 「계정 여유가 돌아오면」, `tracker.resv_set`)가 예약이다. 둘 다 있으면 장부가 이긴다. 이슈 상태
 (진행·보류)와 상관없이 같은 답이 나와야 화면마다 말이 안 갈린다. 여기서는 읽기만 한다.
 
 예약이 있다는 사실과 이슈의 갈래는 다르다 — 산 세션이나 열린 결정이 예약보다 앞선다. 화면은 `chain_state.kind_of` 의
 갈래를 읽고, 이 모듈은 그 판정과 낱말의 재료다. `issues`·`flow`·`batch` 를 싣지 않는다(그쪽이 이 모듈을 싣는다)."""
 import datetime as _dt
+import json
 import re
 from typing import NamedTuple
 
 import pan_ledger
+import resvtime
 import tracker
 
-WAKE_AT = "08:00"                  # 배치 「판 깨우기」 시각(`batch.CATALOG["pan-wake"]`) — 같은 값인지 시험이 잰다
+NEXT = "다음 차례(10분 안)"          # 막힌·놓친 예약이 다시 뜨는 때 — 배치 tick(`resvtime.TICK_MIN`)이 깨운다(이슈 #20485 3-2)
 COND_HEAD = "뜨면 먼저: "           # 조건은 떠서 처음 잴 것이지 떠야 할 조건이 아니다 — 차야 뜨는 것처럼 읽히지 않게 붙인다
 COND_BLANK = "남은 일을 이어서 한다"   # 장부의 조건 글은 비울 수 없다 — 사람이 비우고 잡은 예약은 이 글을 적는다
 CANCEL_HEAD = "[예약 취소]"          # 사람이 취소한 이슈 로그의 머리(`resvact.cancel`)
 ROW_DATE = "이 관제소에 적은 날짜"      # 장부 없는 예약의 출처 — 장부 예약이 「판 k/N」·「판 장부의 날짜」라고 하는 자리에 선다
-WHY_MISSED = f"그날 안 떴다 · 다음 {WAKE_AT} 에 뜬다"     # 안 깨운 기다림은 막은 것이 풀리면 다음 실행이 띄운다
+WHY_MISSED = "그때 안 떴다 · 막은 것이 풀리면 10분 안에 뜬다"     # 안 깨운 기다림은 막은 것이 풀리면 다음 tick 이 띄운다
 WHY_STALE = "떴는데 날짜가 그대로다"
 WHY_BLOCKED = "그날 못 떴다"
 WHY_BACKSTOP = "회차가 너무 많아 멈췄다"
@@ -33,17 +35,18 @@ class Resv(NamedTuple):
     left: int          # 안 끝난 판 수
     past: bool         # 지난 예약 — 날짜가 지났는데 안 깨웠거나, 깨웠는데 날짜가 그대로다
     why: str           # 지난 까닭, 지난 예약이 아니면 ""
+    hm: str = resvtime.LEGACY_AT    # 그 예약의 시각 HH:MM(이슈 #20485 3-2) — 시각 없는 옛 값은 08:00
 
 
 def _waits(body):
-    """안 끝난 판이 모두 기다림이면 그 판들(날짜 순, 같은 날은 장부 순), 아니면 []."""
+    """안 끝난 판이 모두 기다림이면 그 판들(때 순, 같은 때는 장부 순), 아니면 []."""
     if pan_ledger.BEGIN not in (body or ""):       # 열린 이슈마다 부른다 — 장부 없는 본문은 줄을 나누지 않고 거른다
         return []
-    return sorted(pan_ledger.all_waiting(pan_ledger.parse_ledger(body) or []), key=lambda p: p.date)
+    return sorted(pan_ledger.all_waiting(pan_ledger.parse_ledger(body) or []), key=lambda p: resvtime.stamp(p.date, p.hm))
 
 
 def _resv(p, left, past=False, why=""):
-    return Resv(at=p.date, cond=p.cond, pan=p.k, n=p.n, left=left, past=past, why=why)
+    return Resv(at=p.date, cond=p.cond, pan=p.k, n=p.n, left=left, past=past, why=why, hm=p.hm or resvtime.LEGACY_AT)
 
 
 def _row_at(row):
@@ -52,12 +55,12 @@ def _row_at(row):
 
 def _row_resv(row, today):
     """이슈 행에 적은 예약, 없으면 None. 깨웠는데 안 뜬 까닭도 행에 있어(`resv_woke`) DB 를 안 읽는다."""
-    at = _row_at(row)
-    if not at:
+    day, hm = resvtime.split(_row_at(row))
+    if not day:
         return None
-    woke, late = tracker._row_get(row, "resv_woke") or "", at < today
-    return Resv(at=at, cond=tracker._row_get(row, "resv_cond") or "", pan=0, n=0, left=0, past=late or bool(woke),
-                why=_woken_why(woke) if woke else WHY_MISSED if late else "")
+    woke, late = tracker._row_get(row, "resv_woke") or "", day < today
+    return Resv(at=day, cond=tracker._row_get(row, "resv_cond") or "", pan=0, n=0, left=0, past=late or bool(woke),
+                why=_woken_why(woke) if woke else WHY_MISSED if late else "", hm=hm)
 
 
 def row_leads(row, pans):
@@ -92,13 +95,48 @@ def of(conn, row, today=None):
         return _row_resv(row, today)
     last = None
     for p in waits:
-        note = pan_ledger.wake_note(conn, row["id"], p.k, p.date) if p.date <= today else None
+        note = pan_ledger.wake_note(conn, row["id"], p.k, p.when) if p.date <= today else None
         if note is None:
             late = p.date < today
             return _resv(p, len(waits), late, WHY_MISSED if late else "")
         if last is None or p.date > last[0].date:
             last = (p, note)
     return _resv(last[0], len(waits), True, _woken_why(last[1]))
+
+
+def row_pan(row):
+    """이슈 행 예약을 깨우기 판으로(k 0) — `batch` 의 깨우기가 장부 판과 같은 길로 다룬다(이슈 #20485 3-2)."""
+    day, hm = resvtime.split(tracker._row_get(row, "resv_at") or "")
+    return pan_ledger.Pan(k=0, n=0, title="", date=day, hm=hm, cond=tracker._row_get(row, "resv_cond") or "")
+
+
+def stamp(resv):
+    """예약의 때 `YYYY-MM-DDTHH:MM` — 예약 창의 `was`(낙관 잠금)와 짧은 글의 재료."""
+    return resvtime.stamp(resv.at, resv.hm)
+
+
+class Room(NamedTuple):
+    """「계정 여유가 돌아오면」으로 건 예약(이슈 #20485 3-2)."""
+    k: int          # 장부 판 번호, 0 이면 판 없음
+    date: str       # 그 판의 깨움 열쇠(`Pan.when`), 판 없으면 ""
+    cond: str       # 뜨면 먼저 잴 것
+    at: str         # 건 때(사건 시각)
+
+
+def room(conn, row):
+    """「계정 여유가 돌아오면」으로 건 예약, 아니면 None — `wait:acct` 를 달았고 가장 최근 `acct_wait` 사건의 `wake.room` 이 참이다.
+    엔진이 정한 때를 계정 여유에 막혀 맡긴 것(`wake.room` 없음)은 계정 여유 예약이 아니다 — 그 이슈의 예약은 원래 때다."""
+    if tracker.WAIT_ACCT_TAG not in (row["tags"] or "").split(","):
+        return None
+    ev = conn.execute("SELECT at, detail FROM session_event WHERE issue_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+                      (row["id"], tracker.ACCT_WAIT_EV)).fetchone()
+    try:
+        wake = (json.loads(ev["detail"]) or {}).get("wake") if ev else None
+    except (ValueError, AttributeError, TypeError):
+        wake = None
+    if not isinstance(wake, dict) or not wake.get("room"):
+        return None
+    return Room(int(wake.get("k") or 0), str(wake.get("date") or ""), str(wake.get("cond") or ""), ev["at"])
 
 
 def target_pan(pans, resv):
@@ -143,14 +181,14 @@ def canceled_after(conn, iid, at, log_id):
 # ── 낱말 — 화면과 CLI 가 예약을 부르는 말은 여기 하나다 ─────────────────────
 
 def word(resv, today):
-    """「예약 12-13」·「예약 오늘 08:00」·「예약 내일 08:00」·「지난 예약 11-27」."""
+    """「예약 12-13」·「예약 12-13 18:30」·「예약 오늘 08:00」·「예약 내일 18:30」·「지난 예약 11-27」."""
     if resv.past:
         return f"지난 예약 {resv.at[5:]}"
     if resv.at == today:
-        return f"예약 오늘 {WAKE_AT}"
+        return f"예약 오늘 {resv.hm}"
     if resv.at == (_dt.date.fromisoformat(today) + _dt.timedelta(days=1)).isoformat():
-        return f"예약 내일 {WAKE_AT}"
-    return f"예약 {resv.at[5:]}"
+        return f"예약 내일 {resv.hm}"
+    return f"예약 {resv.at[5:]}" + ("" if resv.hm == resvtime.LEGACY_AT else f" {resv.hm}")      # 판단 19
 
 
 def row_date(row):
@@ -158,7 +196,7 @@ def row_date(row):
     if row["state"] not in ("open", "doing"):
         return ""
     waits = _waits(tracker._row_get(row, "body"))
-    return waits[0].date if waits else _row_at(row)
+    return waits[0].date if waits else _row_at(row)[:10]
 
 
 def state_word(row):

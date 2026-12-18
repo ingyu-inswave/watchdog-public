@@ -135,6 +135,26 @@ def test_pin_rows_orders_by_pin_rank_null_first_and_skips_archived(cold_sessions
     assert all(r.get("pin") for r in got)
 
 
+def test_pinned_repair_issue_is_not_a_pin_row_or_a_talk_top_line(cold_sessions):
+    """자동 수리 이슈(`auto:repair`, 이슈 #20277)는 고정해도 대화 목록 고정 자리·`talk_top` 에 안 선다 — 그 잡 줄이 보인다."""
+    conn = tracker.connect()
+    try:
+        a = new_issue(conn, "고정한 일반 이슈")
+        r = new_issue(conn, "고정한 수리 이슈", tags=tracker.REPAIR_TAG)
+        loose = new_issue(conn, "고정 안 한 수리 이슈", tags=tracker.REPAIR_TAG)
+        tracker.add_decision(conn, loose, title="물음", body="")          # 내 차례라 자리가 남으면 서던 줄이다
+        tracker.add_decision(conn, new_issue(conn, "답 기다리는 일반 이슈"), title="물음", body="")
+        for iid in (a, r):
+            tracker.set_pinned(conn, iid, 1)
+        ids = [x["iid"] for x in fv.pin_rows(conn, now=NOW)]
+    finally:
+        conn.close()
+    assert a in ids and r not in ids
+    html = fv.talk_top(5, now=NOW)
+    assert "고정한 일반 이슈" in html and "답 기다리는 일반 이슈" in html
+    assert "고정한 수리 이슈" not in html and "고정 안 한 수리 이슈" not in html
+
+
 def test_pin_rows_chain_shows_open_member_and_orders_by_min_pinned_rank(cold_sessions, monkeypatch):
     """사슬(머지 전 리뷰) — 고정한 닫힌 시작점 a(차례 3) → 고정한 닫힌 a2(차례 1) → 열린 a3(고정 아님, 표시 이슈). 행은 a3 으로
     서고 고정이며, 차례는 고정 구성원 최솟값(1)이라 단독 고정 b(차례 2)보다 앞이다."""

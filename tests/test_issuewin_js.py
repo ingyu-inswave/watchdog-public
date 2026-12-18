@@ -828,6 +828,12 @@ def test_solo_tells_the_shell_its_width_so_the_quick_button_steps_aside():
     assert r == ["780px", "", "780px", "", ""]
     css = ui._web("desk.css")
     assert "html[style*=\"--iw-w\"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){right:calc(var(--iw-w) + var(--secw,0px) + 8px)}" in css
+    # 목록을 다 덮으면 비킬 자리가 없다 — 그동안 감춘다(이슈 #20485 4-4, 폭 800 에서 ＋ 가 보내기 옆 단추를 덮었다)
+    r = _paned("(IW.open('11', 'info'), [UP['--iw-cover'] || '', (VW = 780, fire(WL, 'resize'), UP['--iw-cover'] || ''),"
+               " (VW = 1100, fire(WL, 'resize'), UP['--iw-cover'] || ''), (VW = 780, fire(WL, 'resize'), IW.close('x'), UP['--iw-cover'] || '')])", vw=1100)
+    assert r == ["", "1", "", ""]
+    assert "html[style*=\"--iw-cover\"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){display:none}" in css
+    assert "html.iw-open.iw-cover body :is(.fab,.fabtog){display:none}" in ui._web("issuewin.css")
 
 
 def test_solo_window_ends_above_the_bottom_tabs():

@@ -1272,3 +1272,28 @@ def test_pytest_line_carries_summary_not_server_noise(tmp_path, monkeypatch):
                      "2026-12-06T22:43:25 GET /c/alice/x -> raw\n")
     ok, line = publish._pytest("core", str(tmp_path), ["tests/"], {}, str(tmp_path), 0)
     assert ok and line == "pytest core · 초록 · 10 passed, 2 skipped in 301.50s (0:05:01)"
+
+
+def test_red_lines_keep_the_error_text(tmp_path, monkeypatch, capsys):
+    """진 시험 줄에 오류 원문이 남는다 — pytest 짧은 요약이 80칸에서 자르거나(이름이 길면) 이유를 뺀 것도(이슈 #20463)."""
+    publish = _load_publish()
+    long = "tests/test_b.py::test_other_failures[a b-" + "x" * 80 + "]"
+    _fake_pytest_run(monkeypatch, publish, "\n".join([
+        "==================================== ERRORS ====================================",
+        "_________________ ERROR at setup of test_gate ________________",
+        "    conn = open_db()",
+        "E   sqlite3.OperationalError: database is locked",
+        "=================================== FAILURES ===================================",
+        "_ " + long.split("::")[1] + " _",
+        ">   assert 1 == 2",
+        "E   AssertionError: assert 1 == 2",
+        "=========================== short test summary info ============================",
+        "ERROR tests/test_a.py::test_gate - sq...",
+        "FAILED " + long,
+        "1 failed, 9 passed, 1 error in 3.00s", ""]), rc=1)
+    ok, line = publish._pytest("core", str(tmp_path), ["tests/"], {}, str(tmp_path), 0)
+    out = capsys.readouterr().out
+    assert not ok
+    assert "ERROR tests/test_a.py::test_gate - sqlite3.OperationalError: database is locked" in out
+    assert f"FAILED {long} - AssertionError: assert 1 == 2" in out
+    assert line.endswith("첫 실패 tests/test_a.py::test_gate 외 1건")

@@ -231,3 +231,12 @@ def test_relative_links_without_anchors_code_screen():
     assert "[b](#c)" in out and 'href="#c"' not in out
     assert "<code>[d](d.md)</code>" in out
     assert "<h4>절</h4>" in out and " id=" not in out
+
+
+def test_stars_inside_inline_code_stay_stars():
+    """코드 조각 안의 `*` 는 기울임·굵게가 아니다(이슈 #20455). 코드를 감싼 굵게와 코드 없는 글은 종전 그대로다."""
+    for email in (False, True):
+        out = mdrender.md_html("a `f(x, *, y)` b `g(*, z)` c *기울임*", email=email)
+        assert "<code>f(x, *, y)</code> b <code>g(*, z)</code> c <i>기울임</i>" in out
+        assert "<code>**kw</code>" in mdrender.md_html("`**kw` 와 `**opts`", email=email)
+        assert "<b>앞 <code>이름</code> 뒤</b>" in mdrender.md_html("**앞 `이름` 뒤**", email=email)

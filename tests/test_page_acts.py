@@ -132,6 +132,7 @@ def test_phone_head_hides_send_search_and_mark(kw):
     # 머리 오른쪽 단추 자리(`--tr`)도 폰에서는 비운다 — 걷은 단추의 빈자리가 제목을 줄이지 않게
     phone = "".join(_blocks(ui.CSS, PHONE_TOUCH))
     assert "\n  .top{--tl:0px;--tr:0px}" in phone and "\n  .top:has(>.topsec){--tr:0px}" in phone
+    assert "\n  .top:has(>.topsec .sx:not([hidden])){--tr:0px}" in phone       # 임시 조수 펼침 표시(`--tr:196px`, 마우스 몫)가 폰 머리 폭을 줄이지 않게
 
 
 # ── 떠 있는 메뉴 ────────────────────────────────────────────────────────

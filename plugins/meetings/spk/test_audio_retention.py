@@ -2,6 +2,8 @@
 
 지우는 판정이 틀리면 되살릴 길이 없다(폰 원본은 유일한 사본이다). 그래서 남겨야 하는 쪽 —
 미완료 회의, 미처리 녹음, 경계 1초 앞, 회의 메타가 깨진 캐시, ✅ 없는 폰 녹음 — 을 하나씩 잰다.
+폰 원본은 Syncthing 양방향 폴더로 타워에 와 있고(이슈 #20518), 타워 사본을 지우면 폰 원본도 지워진다.
+시험은 늘 tmp 폴더에서 돌고 `~/phone-rec` 에는 닿지 않는다(conftest 가 `REC_FOLDERS` 를 비워 둔다).
 """
 import json
 import os
@@ -10,8 +12,8 @@ import time
 from spk import audio_ingest as ai
 
 DAY = 86400
-VOICE = "storage/shared/Recordings/Voice Recorder"
-CALL = "storage/shared/Recordings/Call"
+VOICE = "/rec/voice"       # 판정 시험의 폴더 이름표 — 판정만 하고 파일은 안 만진다
+CALL = "/rec/call"
 
 
 def _ts(mid):
@@ -245,92 +247,83 @@ def test_prune_local_removes_and_logs(tmp_path, monkeypatch):
     assert log.count("보존 정리(") == 2
 
 
-def _fake_phone(deleted_ok=lambda name: True, rc=0):
-    """원격 셸 대역 — 명령을 실제 sh 로 풀어 보지 않고, 넘어온 파일 이름 중 지워진 것만 되돌린다."""
-    import shlex
-    calls = []
-
-    class R:
-        returncode = rc
-        stdout = ""
-
-    def runner(argv, **kw):
-        cmd = argv[-1]
-        calls.append(cmd)
-        loop = cmd.split("for f in ", 1)[1].split("; do", 1)[0]
-        r = R()
-        r.stdout = "".join(n + "\n" for n in shlex.split(loop) if deleted_ok(n))
-        return r
-    return runner, calls
+def _folders(tmp_path):
+    voice, call = tmp_path / "voice", tmp_path / "call"
+    voice.mkdir()
+    call.mkdir()
+    return voice, call
 
 
-def test_prune_phone_groups_per_folder_and_quotes(tmp_path, monkeypatch):
+def test_prune_folder_removes_marked_copies_and_logs(tmp_path, monkeypatch):
+    """실제 tmp 파일을 지운다 — 폴더별로 ✅ 사본만, 옆의 ✅ 없는 동명 파일과 기간 안 파일은 남긴다."""
     monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
     monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
     mid2 = "20261101-110000-문의"
-    call = "통화 홍길동_261101_105000_문의.m4a"
+    call_name = "통화 홍길동 프로_261101_105000_문의.m4a"
+    mid3 = "20261108-100000-최근"        # now(11-09 11:00) 기준 업로드 7일이 안 됐다
+    recent = "음성 261101_115000_최근.m4a"
     _meeting(tmp_path / "meetings", MID, ORIG)
-    _meeting(tmp_path / "meetings", mid2, call)
-    listing = [("음성 261101_095000_주간회의 ✅.m4a", 0, VOICE),
-               ("통화 홍길동_261101_105000_문의 ✅.m4a", 0, CALL)]
-    runner, calls = _fake_phone()
-    assert ai.prune_phone(listing, now=_ts(mid2) + 8 * DAY, runner=runner) == 2
-    assert calls == [
-        "cd 'storage/shared/Recordings/Voice Recorder' || exit 1; for f in "
-        "'음성 261101_095000_주간회의 ✅.m4a'; do [ -e \"$f\" ] && rm -- \"$f\" && printf '%s\\n' \"$f\"; done",
-        "cd storage/shared/Recordings/Call || exit 1; for f in "
-        "'통화 홍길동_261101_105000_문의 ✅.m4a'; do [ -e \"$f\" ] && rm -- \"$f\" && printf '%s\\n' \"$f\"; done"]
-    assert open(ai.LOG, encoding="utf-8").read().count("폰 보존 정리(") == 2
+    _meeting(tmp_path / "meetings", mid2, call_name)
+    _meeting(tmp_path / "meetings", mid3, recent)
+    voice, call = _folders(tmp_path)
+    gone_v = _touch(voice / "음성 261101_095000_주간회의 ✅.m4a")
+    keep_v = _touch(voice / ORIG)                                  # ✅ 없음 — 수거기가 손대지 않은 녹음
+    gone_c = _touch(call / "통화 홍길동 프로_261101_105000_문의 ✅.m4a")
+    young = _touch(voice / "음성 261101_115000_최근 ✅.m4a")          # 기간 안
+    listing = ai.folder_listing(dirs=[str(voice), str(call)])
+    now = _ts(mid2) + 8 * DAY
+    assert now - _ts(mid3) < 7 * DAY
+    assert ai.prune_folder(listing, now=now) == 2
+    assert not gone_v.exists() and not gone_c.exists()
+    assert keep_v.exists() and young.exists()
+    log = open(ai.LOG, encoding="utf-8").read()
+    assert log.count("폰 보존 정리(") == 2
+    assert f"폰 보존 정리(완료·업로드 7일 경과): {voice}/음성 261101_095000_주간회의 ✅.m4a" in log
 
 
-def test_prune_phone_remote_loop_really_deletes_only_given_names(tmp_path, monkeypatch):
-    """원격 명령을 진짜 sh 로 돌려 본다 — 공백·쉼표·✅ 이름이 그대로 지워지고 옆 파일은 남는다."""
-    import subprocess
+def test_prune_folder_deletes_only_listed_marked_names(tmp_path, monkeypatch):
+    """공백·쉼표·✅ 이름이 그대로 지워지고 옆 파일은 남는다."""
     monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
     monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
     orig = "음성 261101_095000_주간회의,설계 검토.m4a"
     _meeting(tmp_path / "meetings", MID, orig)
-    phone = tmp_path / "phone" / "Voice Recorder"
-    target = _touch(phone / "음성 261101_095000_주간회의,설계 검토 ✅.m4a")
-    keep = _touch(phone / "음성 261101_095000_주간회의,설계 검토.m4a")
-
-    def runner(argv, **kw):
-        return subprocess.run(["sh", "-c", argv[-1]], cwd=str(tmp_path / "phone"),
-                              capture_output=True, text=True)
-    n = ai.prune_phone([(target.name, 0, "Voice Recorder"), (keep.name, 0, "Voice Recorder")],
-                       now=_ts(MID) + 8 * DAY, runner=runner)
+    voice, _call = _folders(tmp_path)
+    target = _touch(voice / "음성 261101_095000_주간회의,설계 검토 ✅.m4a")
+    keep = _touch(voice / "음성 261101_095000_주간회의,설계 검토.m4a")
+    n = ai.prune_folder([(target.name, 0, str(voice)), (keep.name, 0, str(voice))],
+                        now=_ts(MID) + 8 * DAY)
     assert n == 1 and not target.exists() and keep.exists()
 
 
-def test_prune_phone_partial_failure_keeps_record_of_deleted(tmp_path, monkeypatch):
-    """묶어 지우다 하나가 실패해도 지워진 쪽 기록은 남고, 못 지운 수가 한 줄로 남는다."""
+def test_prune_folder_partial_failure_keeps_record_of_deleted(tmp_path, monkeypatch):
+    """하나가 실패해도(이미 폰에서 지워졌다) 지워진 쪽 기록은 남고, 못 지운 것이 한 줄로 남는다."""
     monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
     monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
     mid2 = "20261101-110000-b"
-    orig2 = "음성 261101_100000_b.m4a"
     _meeting(tmp_path / "meetings", MID, ORIG)
-    _meeting(tmp_path / "meetings", mid2, orig2)
-    listing = [("음성 261101_095000_주간회의 ✅.m4a", 0, VOICE), ("음성 261101_100000_b ✅.m4a", 0, VOICE)]
-    runner, _calls = _fake_phone(deleted_ok=lambda n: "주간회의" in n, rc=1)
-    assert ai.prune_phone(listing, now=_ts(mid2) + 8 * DAY, runner=runner) == 1
+    _meeting(tmp_path / "meetings", mid2, "음성 261101_100000_b.m4a")
+    voice, _call = _folders(tmp_path)
+    present = _touch(voice / "음성 261101_095000_주간회의 ✅.m4a")
+    listing = [(present.name, 0, str(voice)), ("음성 261101_100000_b ✅.m4a", 0, str(voice))]   # 뒤엣것은 파일이 없다
+    assert ai.prune_folder(listing, now=_ts(mid2) + 8 * DAY) == 1
+    assert not present.exists()
     log = open(ai.LOG, encoding="utf-8").read()
-    assert "폰 보존 정리(완료·업로드 7일 경과): " + VOICE + "/음성 261101_095000_주간회의 ✅.m4a" in log
-    assert "1건 못 지움" in log
+    assert f"폰 보존 정리(완료·업로드 7일 경과): {voice}/음성 261101_095000_주간회의 ✅.m4a" in log
+    assert f"폰 보존 정리 실패: {voice}/음성 261101_100000_b ✅.m4a" in log
 
 
-def test_prune_phone_failure_logs_and_counts_zero(tmp_path, monkeypatch):
+def test_prune_folder_failure_logs_and_counts_zero(tmp_path, monkeypatch):
     monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
     monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
     _meeting(tmp_path / "meetings", MID, ORIG)
-    runner, _calls = _fake_phone(deleted_ok=lambda n: False, rc=1)
-    n = ai.prune_phone([("음성 261101_095000_주간회의 ✅.m4a", 0, VOICE)],
-                       now=_ts(MID) + 8 * DAY, runner=runner)
+    voice, _call = _folders(tmp_path)
+    n = ai.prune_folder([("음성 261101_095000_주간회의 ✅.m4a", 0, str(voice))], now=_ts(MID) + 8 * DAY)
     assert n == 0
-    assert "폰 보존 정리 실패(rc=1, 1건 못 지움)" in open(ai.LOG, encoding="utf-8").read()
+    assert "폰 보존 정리 실패" in open(ai.LOG, encoding="utf-8").read()
 
 
 def _broken_meeting_with_old_audio(tmp_path, monkeypatch):
-    """운영 경로(prune_local·prune_phone) 그대로 — 메타가 깨진 회의, seen 에 든 stem, 오래된 inbox·폰 원본."""
+    """운영 경로(prune_local·prune_folder) 그대로 — 메타가 깨진 회의, seen 에 든 stem, 오래된 inbox·폰 원본."""
     monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
     monkeypatch.setattr(ai, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(ai, "CACHE_DIR", str(tmp_path / "cache"))
@@ -350,12 +343,13 @@ def test_prune_local_keeps_broken_meeting_audio(tmp_path, monkeypatch):
     assert audio.exists()
 
 
-def test_prune_phone_keeps_broken_meeting_original(tmp_path, monkeypatch):
+def test_prune_folder_keeps_broken_meeting_original(tmp_path, monkeypatch):
     _broken_meeting_with_old_audio(tmp_path, monkeypatch)
-    runner, calls = _fake_phone()
-    assert ai.prune_phone([("음성 261101_095000_주간회의 ✅.m4a", 0, VOICE)],
-                          now=_ts(MID) + 30 * DAY, runner=runner) == 0
-    assert calls == []
+    voice, _call = _folders(tmp_path)
+    marked = _touch(voice / "음성 261101_095000_주간회의 ✅.m4a", mtime=0)
+    listing = ai.folder_listing(dirs=[str(voice)])
+    assert ai.prune_folder(listing, now=_ts(MID) + 30 * DAY) == 0
+    assert marked.exists()
 
 
 def test_plan_defaults_never_touch_unpaired(tmp_path):
@@ -400,24 +394,39 @@ def test_unpaired_block_logs_on_change_only(tmp_path, monkeypatch):
     assert log.count("짝 없는 파일 정리 다시 켬") == 1
 
 
-def test_run_prunes_local_even_when_phone_unreachable(tmp_path, monkeypatch):
+def test_run_prunes_local_even_when_folders_unreadable(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
+    monkeypatch.setattr(ai, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
+    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(tmp_path / "없음")])   # 하나도 못 읽는다
+    _meeting(tmp_path / "meetings", MID, ORIG)
+    a = _touch(tmp_path / "inbox" / ORIG)
+    monkeypatch.setattr(ai.time, "time", lambda: _ts(MID) + 8 * DAY)
+    ai.run()
+    assert not a.exists()
+
+
+def test_run_prunes_marked_copy_in_rec_folder(tmp_path, monkeypatch):
+    """수거기 한 바퀴(run)가 받는 폴더의 만료된 ✅ 사본을 지운다 — 폰 원본도 따라 지워지는 자리."""
     monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
     monkeypatch.setattr(ai, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
     _meeting(tmp_path / "meetings", MID, ORIG)
-    a = _touch(tmp_path / "inbox" / ORIG)
+    voice, _call = _folders(tmp_path)
+    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(voice)])
+    marked = _touch(voice / "음성 261101_095000_주간회의 ✅.m4a", mtime=_ts(MID) - DAY)
     monkeypatch.setattr(ai.time, "time", lambda: _ts(MID) + 8 * DAY)
-    monkeypatch.setattr(ai, "phone_listing", lambda: None)
     ai.run()
-    assert not a.exists()
+    assert not marked.exists()
 
 
 def test_run_survives_prune_exception(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("x")
     monkeypatch.setattr(ai, "prune_local", boom)
-    monkeypatch.setattr(ai, "prune_phone", boom)
-    monkeypatch.setattr(ai, "phone_listing", lambda: [])
+    monkeypatch.setattr(ai, "prune_folder", boom)
+    voice, _call = _folders(tmp_path)
+    monkeypatch.setattr(ai.identify, "REC_FOLDERS", [str(voice)])
     ai.run()          # 정리가 터져도 수거는 계속 — 예외가 새지 않는다
     log = open(ai.LOG, encoding="utf-8").read()
     assert "보존 정리 예외" in log and "폰 보존 정리 예외" in log

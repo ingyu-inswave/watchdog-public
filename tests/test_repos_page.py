@@ -386,11 +386,12 @@ def test_사외_접두에서_링크가_접두를_단다(world):
 def test_손볼_것의_할_일_단추():
     j = judged("a-b", can_launch=False, fixes=[fix("bad", cmd="cd x", todo=todo("trust", True)), fix(todo=todo("decl")), fix()])
     html = info(repos_page.row_html(j, "t", now=NOW))
-    assert '<a class="rs-btn" href="/repos?new=a-b&amp;for=trust#new">PC 에서 할 일로 담기</a>' in html
-    assert '<a class="rs-btn" href="/repos?new=a-b&amp;for=decl#new">세션에 맡기기</a>' in html
+    # 누름은 창 틀이 받아 쪽을 옮기지 않고 채운 창을 연다(#20485 판 2) — 주소는 JS 없는 길
+    assert '<a class="rs-btn" href="/repos?new=a-b&amp;for=trust#new" data-wd-new data-ni-q="new=a-b&amp;for=trust">PC 에서 할 일로 담기</a>' in html
+    assert '<a class="rs-btn" href="/repos?new=a-b&amp;for=decl#new" data-wd-new data-ni-q="new=a-b&amp;for=decl">세션에 맡기기</a>' in html
     assert html.count("#new") == 2 and "새 이슈 맡기기" not in html
     fine = info(repos_page.row_html(judged("a-b", open_issues=0), "t", now=NOW))
-    assert '<a class="rs-go" href="/repos?new=a-b#new"><b>이 저장소에 새 이슈 맡기기</b>' in fine
+    assert '<a class="rs-go" href="/repos?new=a-b#new" data-wd-new data-ni-q="new=a-b"><b>이 저장소에 새 이슈 맡기기</b>' in fine
 
 
 def new_sheet(html):
@@ -401,8 +402,8 @@ def new_sheet(html):
 def test_쿼리일_때만_새_이슈_판과_스크립트가_선다(world):
     with LiveConsole() as c:
         plain, got = c.get("/repos")[1], c.get("/repos?new=aa")[1]
-    assert new_sheet(plain) is None and ui.NEWISSUE_JS not in plain
-    assert new_sheet(got) and ui.NEWISSUE_JS in got
+    assert new_sheet(plain) is None and ui.NEWISSUE_HOOK_JS not in plain
+    assert new_sheet(got) and ui.NEWISSUE_HOOK_JS in got and ui.NEWISSUE_JS not in got      # 쪽에는 갈고리만(#20485 판 2)
     assert plain.count(ui.REPOPICK_CSS) == got.count(ui.REPOPICK_CSS) == 1      # 프로젝트 기본을 고르는 걸음도 쓴다
     assert 'name="back" value="/repos"' in new_sheet(got)
 

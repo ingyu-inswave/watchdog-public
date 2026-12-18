@@ -512,6 +512,52 @@ def test_filter_crosses_places_and_gives_the_tab_and_folds_back(places, tmp_path
 
 # ── 싣기 ──────────────────────────────────────────────────────────────────
 
+@needs_browser
+def test_phone_opens_the_place_with_a_stuck_strip(places, tmp_path, monkeypatch):
+    """막힌 띠(이슈 #20277)가 든 절과 그 켜짐 접이는 폰에서 펼친 채 선다 — 탈 없는 절이라고 접히면 사람이 풀 줄을 못 본다."""
+    def opened():
+        got = _drive(places, tmp_path, _LOOK + r"""
+      const { page } = await open(PHONE);
+      out.look = await look(page);
+      out.seen = await page.evaluate(() => [...document.querySelectorAll('.ar-st')].some((e) => e.checkVisibility()));
+    """)
+        return got["look"]["open"], got["seen"]
+    strip = '<span class="ar-st ar-{}">막힘</span>'
+    monkeypatch.setattr(batch, "live_strips", lambda conn, now: {"out": strip.format("run")})
+    assert opened() == (["claude", "edge"], False)
+    monkeypatch.setattr(batch, "live_strips", lambda conn, now: {"out": strip.format("stuck")})
+    assert opened() == (["claude", "edge", "personal"], True)
+    monkeypatch.setattr(batch, "live_strips", lambda conn, now: {"core": strip.format("stuck")})
+    assert opened() == (["claude", "edge"], True)        # 탈이 난 절이어도 그 켜짐 접이를 펴 둔다
+
+
+@needs_browser
+def test_job_address_lands_on_the_folded_tile(places, tmp_path):
+    """`?job=<번호>#job-<번호>`(이슈 #20277) — 안 고른 탭·접힌 절과 켜짐 접이 안이어도 그 타일이 화면에 선다. 모르는 번호는 조용히 넘어간다."""
+    got = _drive(places, tmp_path, _LOOK + r"""
+const at = (page, id) => page.evaluate((id) => { const t = document.querySelector(`.bt[data-key="job-${id}"]`), r = t.getBoundingClientRect();
+  return { vis: t.checkVisibility() && r.top >= 0 && r.bottom <= innerHeight, mark: t.hasAttribute('data-landed'), folded: !t.querySelector('details').open,
+    focus: document.activeElement === t, search: location.search }; }, id);
+for (const [n, opts] of [['desk', DESK], ['phone', PHONE]]) {
+  for (const [w, path] of [['both', `?job=${ID.out}#job-${ID.out}`], ['query', `?job=${ID.out}`], ['ons', `?job=${ID.edge_pl}#job-${ID.edge_pl}`]]) {
+    const { ctx, page } = await open(opts, '/batch' + path), id = w === 'ons' ? ID.edge_pl : ID.out;
+    out[n + w] = { ...await look(page), ...await at(page, id) };
+    await ctx.close();
+  }
+  const { ctx, page } = await open(opts, '/batch?job=99999#job-99999'), p2 = await open(opts, '/batch');
+  out[n + 'none'] = [await look(page), await look(p2.page)].map((x) => ({ ...x, hash: '' }));
+  await ctx.close(); await p2.ctx.close();
+}
+""")
+    for n in ("desk", "phone"):
+        for w, key in (("both", "personal"), ("query", "personal"), ("ons", "edge")):
+            g = got[n + w]
+            assert (g["vis"], g["mark"], g["folded"], g["search"], g["hash"]) == (True, True, True, "", f"#place-{key}"), (n, w, g)
+            assert g["focus"] in ((True,) if n == "desk" else (False, None)), (n, w, g)
+        assert got["deskboth"]["tab"] == ["personal"] and got["phoneboth"]["open"] == ["personal"]
+        assert got[n + "none"][0] == got[n + "none"][1], n
+
+
 def test_engine_comes_before_the_screen_script(world):
     html = batch.render_page("T", now=NOW)
     at = [html.index(f"<script>{x}</script>") for x in (ui.FILTERBOX_JS, ui.LISTFIND_JS, ui.SWIPE_JS, ui.BATCH_JS)]

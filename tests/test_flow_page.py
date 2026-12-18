@@ -1020,11 +1020,11 @@ def test_done_row_css_contract():
 def test_no_match_shows_one_next_step():
     """판단 32(계획 어긋난 사실 12) — 차례별 거르기 0건은 묶음 머리 없이 0건 줄(공용 `ui.filter_zero` — 「검색 창에서 「q」 찾기」
     단추, 이슈 #20007 판 3) + 다음 걸음 하나. 만든 순 전체에도 없으면(made_n 0) 「끝난 이슈까지 찾아봤다」 한 줄, 있으면 「끝난
-    이슈까지 만든 순에서 보기 — n건」. 못 셌으면(None) 만든 순 줄. 0건이면 「본문까지 찾기」 줄은 없다(0건 줄 단추가 같은 일)."""
+    이슈까지 만든 순에서 보기 — n건」. 못 셌으면(None) 만든 순 줄. 0건이면 「검색 창에서 더 찾기」 줄은 없다(0건 줄 단추가 같은 일)."""
     rows = _rows([_issue(1, title="대화 면 고치기")])
     zero_line = ('<div class="fbox-zero" data-wd-fzero data-subj="이슈가"><p data-wd-fzt>「없는말」에 맞는 이슈가 없다</p>'
-                 '<a class="btn ghost" data-sw-q="없는말" href="/search?q=%EC%97%86%EB%8A%94%EB%A7%90" data-search="/search?q=">'
-                 '검색 창에서 「없는말」 찾기</a></div>')
+                 '<a class="btn ghost" data-sw-q="없는말" href="/search?q=%EC%97%86%EB%8A%94%EB%A7%90" data-search="/search?q=" data-keep-label="next">'
+                 '<span class="msr" aria-hidden="true">search</span><span data-wd-fzb>검색 창에서 「없는말」 찾기</span></a></div>')
     zero = fv.render_list(rows, token="TOK", q="없는말", made_n=0)
     assert zero_line in zero and "끝난 이슈까지 찾아봤다" in zero and "data-made" not in zero
     three = fv.render_list(rows, token="TOK", q="없는말", made_n=3)
@@ -1033,10 +1033,10 @@ def test_no_match_shows_one_next_step():
     unknown = fv.render_list(rows, token="TOK", q="없는말")
     assert zero_line in unknown and "data-made" in unknown
     for h in (zero, three, unknown):
-        assert '<section class="wf-b"' not in h and "본문까지 찾기" not in h and h.count('data-sw-q=') == 1
+        assert '<section class="wf-b"' not in h and "검색 창에서 더 찾기" not in h and h.count('data-sw-q=') == 1
     assert three.count('class="wf-guide"') == unknown.count('class="wf-guide"') == 1 and 'class="wf-guide"' not in zero
     hit = fv.render_list(rows, token="TOK", q="대화", made_n=0)        # 0건이 아니면 길잡이 두 줄 그대로
-    assert "data-made" in hit and "본문까지 찾기" in hit and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in hit
+    assert "data-made" in hit and "검색 창에서 더 찾기" in hit and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in hit
 
 
 # ── 행 꼴과 제목 줄 수(이슈 #20284 Task 3 — 3절 「구현이 할 일(G)」·2.3절·14절) ─────────────────

@@ -42,7 +42,7 @@ _LIVE = ("pending", "sending")   # 아직 서버에 안 간 보낼 칸 줄
 class Ctx:
     """넣기 한 묶음의 문맥. `after` 는 커밋 뒤에 할 일 —
     `("resume", iid, by)`·`("notify", title, body, iid)`·`("notify_decision", title, body, iid, did)`·
-    `("merged", iid, branch, sha)`·`("notify_job", 제목, 본문, 주소, 중복 키)`·`("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다."""
+    `("merged", iid, branch, sha)`·`("notify_job", 제목, 본문, 주소, 중복 키)`·`("ask_turn", iid, 앞 상태, 뒤 상태)`·`("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다."""
     ranges: dict
     me: str
     after: list
@@ -125,13 +125,23 @@ def apply_issue_row(conn, row, *, fields=None, ctx, create=False):
 # ── 덧붙는 행 ─────────────────────────────────────────────────────────
 
 def apply_log_row(conn, row, ctx=None):
-    """로그 — 서버 번호 그대로, 이미 있으면 건너뛴다(로그는 고치지 않는다). 새로 넣었으면 참."""
-    cur = conn.execute("INSERT OR IGNORE INTO issue_log(id, issue_id, at, text, src_kind, src_detail)"
-                       " VALUES(?, ?, ?, ?, ?, ?)",
+    """로그 — 서버 번호 그대로, 이미 있으면 건너뛴다(로그는 고치지 않는다). 새로 넣었으면 참. 쓴 사람(`by`)은 `by_login` 에
+    담고, 이미 있던 줄이면 빈 칸만 채운다(이슈 #20519)."""
+    cur = conn.execute("INSERT OR IGNORE INTO issue_log(id, issue_id, at, text, src_kind, src_detail, by_login)"
+                       " VALUES(?, ?, ?, ?, ?, ?, ?)",
                        (row["id"], row["issue_id"], row["at"], row["text"], row.get("src_kind") or "",
-                        row.get("src_detail") or ""))
+                        row.get("src_detail") or "", row.get("by") or ""))
+    if cur.rowcount <= 0:
+        fill_log_by(conn, row)
     _see(ctx, "issue_log", row["id"])
     return cur.rowcount > 0
+
+
+def fill_log_by(conn, row):
+    """이미 있는 로그 줄의 빈 쓴 사람 칸을 서버 행 `row` 의 `by` 로 채운다. 번호와 이슈가 둘 다 맞는 줄만."""
+    if row.get("by"):
+        conn.execute("UPDATE issue_log SET by_login=? WHERE id=? AND issue_id=? AND by_login=''",
+                     (row["by"], row["id"], row["issue_id"]))
 
 
 def apply_decision_row(conn, row, ctx):
@@ -229,13 +239,16 @@ def apply_issue_projects(conn, iid, keys):
 
 
 def apply_issue_deps(conn, iid, deps, ranges):
-    """그 이슈의 팀 번호대 선행만 서버 목록(`proposed=0`)으로 바꾼다 — 개인 선행은 둔다."""
+    """그 이슈의 팀 번호대 선행만 서버 목록(`proposed=0`)으로 바꾼다 — 개인 선행은 둔다. 그대로 남는 선행은 건 시각(`created`)을
+    지킨다 — 「기다리기 시작한 뒤의 착지인가」를 이 시각으로 가른다(`handdep._code`, 이슈 #20539)."""
     first, ceiling = ranges["issue"]
+    was = {d: at for d, at in conn.execute(
+        "SELECT dep_id, created FROM issue_dep WHERE issue_id=? AND dep_id BETWEEN ? AND ?", (iid, first, ceiling))}
     conn.execute("DELETE FROM issue_dep WHERE issue_id=? AND dep_id BETWEEN ? AND ?", (iid, first, ceiling))
     now = _now()
     for dep in deps or ():
         conn.execute("INSERT OR IGNORE INTO issue_dep(issue_id, dep_id, created, proposed) VALUES(?, ?, ?, 0)",
-                     (iid, int(dep), now))
+                     (iid, int(dep), was.get(int(dep), now)))
 
 
 # ── 사람·설정 ─────────────────────────────────────────────────────────
@@ -273,6 +286,32 @@ def apply_tjob(conn, change, data, ctx):
     got = teamjobs.result_notice(data, change.get("fields"))
     if got is not None:
         ctx.after.append(("notify_job",) + got)
+
+
+def apply_ask(conn, change, data, ctx):
+    """팀원 요청 일지 행(이슈 #20494 판 2) — 사본 `team_ask` 에 넣는다(JSON 칸 `items`·`viewers`·`files` 는 글로). 이슈 번호가 키라
+    `_upsert`(`id` 열 기준)를 못 쓴다. 넣기 전 행을 돌려준다(없던 행이면 None — 알림이 앞뒤 상태를 견준다). 다시 받기(`ctx.seen`)면
+    이슈 번호를 `("team_ask", iid)` 로 더한다."""
+    import askcopy  # 함수 안 — 맨 위는 가볍게 둔다
+    iid = int(data.get("issue_id") or change["issue_id"])
+    before = askcopy.row(conn, iid)
+    vals = (iid, data.get("from") or "", data.get("to") or "", data.get("state") or "", data.get("due_at") or "",
+            int(data.get("back_count") or 0), json.dumps(data.get("items") or [], ensure_ascii=False),
+            data.get("visible") or "all", json.dumps(data.get("viewers") or [], ensure_ascii=False),
+            data.get("sent_at") or "", data.get("turned_at") or "", json.dumps(data.get("files") or [], ensure_ascii=False))
+    cols = ("issue_id", "from_login", "to_login", "state", "due_at", "back_count", "items", "visible", "viewers",
+            "sent_at", "turned_at", "files")
+    sets = ", ".join(f"{c}=excluded.{c}" for c in cols[1:])
+    conn.execute(f"INSERT INTO team_ask({', '.join(cols)}) VALUES({', '.join('?' for _ in cols)})"
+                 f" ON CONFLICT(issue_id) DO UPDATE SET {sets}", vals)
+    _see(ctx, "team_ask", iid)
+    # 공이 넘어온 요청이면 알림 하나를 쌓는다 — 내 쓰기가 되돌아온 줄(`by == me`)과 바뀐 것 없는 다시 받기는 쌓지 않는다.
+    # 이슈·결정 줄이 같은 묶음에서 먼저 오든 나중에 오든 그쪽 알림은 `run_after` 가 요청 번호로 막는다(M-3, 설계서 7.2).
+    now = askcopy.row(conn, iid)
+    if ctx is not None and (change.get("by") or "") != ctx.me and (
+            before is None or (before["state"], before["turned_at"]) != (now["state"], now["turned_at"])):
+        ctx.after.append(("ask_turn", iid, before["state"] if before else None, now["state"]))
+    return before
 
 
 # ── 레포·프로젝트 부딪힘(판 E 3.6) ────────────────────────────────────
@@ -428,7 +467,7 @@ def _apply_issue_change(conn, change, data, ctx, by):
     new = _issue_of(conn, iid)
     if ("assignee" in written and by != ctx.me and new["assignee"] == ctx.me
             and (old is None or old["assignee"] != ctx.me)):
-        ctx.after.append(("notify", f"#{iid} 이 나에게 넘어왔다({by})", new["title"], iid))
+        ctx.after.append(("notify", f"#{iid} 담당이 나에게 넘어왔다({by})", new["title"], iid))
 
 
 def _apply_log_change(conn, data, ctx, by):
@@ -511,6 +550,8 @@ def apply(conn, change, ctx):
         apply_setting(conn, data)
     elif entity == "tjob":
         apply_tjob(conn, change, data, ctx)
+    elif entity == "ask":
+        apply_ask(conn, change, data, ctx)
 
 
 # ── 커밋 뒤 ───────────────────────────────────────────────────────────
@@ -521,9 +562,23 @@ def _warn(what, exc):
 
 def run_after(conn, ctx):
     """커밋 뒤에 부른다 — 쌓인 할 일(결정 재개·머지 재개·알림)을 한다. 하나가 실패해도 나머지는 하고, 예외는 삼켜 stderr 에만
-    남긴다(넣기는 이미 커밋됐다). `fetch` 는 받기 스레드의 몫이라 여기서는 하지 않는다."""
+    남긴다(넣기는 이미 커밋됐다). `fetch` 는 받기 스레드의 몫이라 여기서는 하지 않는다.
+
+    팀원 요청(`team_ask` 행이 있는 이슈)의 `notify`·`notify_decision`·`resume` 은 건너뛰고 `ask_turn` 이 알림 하나로 갈음한다 —
+    요청 확인은 커밋 뒤라야 같은 묶음의 `ask` 줄이 이미 들어 있다. 공이 물은 사람(나)에게 돌아온 `ask_turn`(답·되물음·답하지 못함)은
+    알림 뒤에 그 요청을 기다리던 이슈를 이어 간다(`batch.resume_on_ask`) — 요청 이슈를 깨우는 길은 이것 하나다."""
+    try:
+        import askcopy
+        asks = askcopy.ask_ids(conn, [i[3] if i[0] in ("notify", "notify_decision") else i[1]
+                                      for i in ctx.after if i[0] in ("notify", "notify_decision", "resume")])
+    except Exception as exc:  # noqa: BLE001 — 알림 막기 조회가 실패해도 넣기는 이미 커밋됐다
+        _warn("요청 알아보기", exc)
+        asks = frozenset()
     for item in list(ctx.after):
         kind = item[0]
+        if asks and kind in ("notify", "notify_decision", "resume") \
+                and int(item[3] if kind != "resume" else item[1]) in asks:
+            continue
         try:
             # 함수 안에서 싣는다 — 무거운 모듈이고 넣기 자체는 이것 없이 돈다. 싣기 실패도 아래에서 삼킨다.
             import config
@@ -551,6 +606,32 @@ def run_after(conn, ctx):
                 about, gist = teamjobs.notice_shape(title)
                 notify.emit("team", title, body=body or "", url=url, prio=4, tags=["warning"], dedup=dedup,
                             about=about, gist=gist)
+            elif kind == "ask_turn":
+                import askcopy
+                _, iid, before, after = item
+                try:
+                    got = askcopy.turn_notice(conn, iid, before, after)
+                    if got is not None:
+                        title, body, dedup = got
+                        # 제목엔 요청 번호를 단다 — 알림함이 같은 날 같은 제목을 한 줄로 접고 읽음도 함께 적어서(이슈 #1321), 번호가
+                        # 없으면 같은 사람·물음 수·기한의 두 요청이 한 줄이 된다. 이슈별 묶음 안의 제목 줄(gist)은 번호 없이 둔다.
+                        notify.emit_detail("team", f"#{int(iid)} {title}", body=body, url=f"{config.OPS_SVC_BASE}/issues/{iid}",
+                                           issue_id=iid, lane="ask" if after in ("waiting", "asked_back") else "result", about="",
+                                           gist=title, dedup=dedup)
+                except Exception as exc:  # noqa: BLE001 — 알림이 깨져도 기다리던 세션은 깨운다
+                    _warn("ask_turn 알림", exc)
+                # 공이 물은 사람(나)에게 돌아왔다 — 이 요청을 기다리던 이슈를 이어 간다(Task 4). 요청 이슈의 `resume` 은 위에서 건너뛰었으니
+                # 깨우는 길은 여기 하나다.
+                r = askcopy.row(conn, iid) if after in ("answered", "asked_back", "declined") else None
+                if r is not None and r["from_login"] and r["from_login"] == askcopy.me(conn):
+                    import batch
+                    batch.resume_on_ask(conn, iid)
+                if after == "waiting":
+                    try:
+                        import askdraft
+                        askdraft.offer_auto(conn, iid)     # 공이 내게 왔다 — 저절로 쓸지는 설정·상한이 정한다(이슈 #20494 판 3)
+                    except Exception as exc:  # noqa: BLE001 — 초안은 덤이라 알림·이어 가기를 막지 않는다
+                        _warn("askdraft 저절로 초안", exc)
             elif kind == "notify_decision":
                 import batch
                 _, title, body, iid, did = item

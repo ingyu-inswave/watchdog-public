@@ -828,3 +828,35 @@ def test_the_exception_line_reads_committed_state_and_leaves_no_open_transaction
     assert not conn.in_transaction
     assert tracker.get(conn, iid)["state"] == "open"
     assert not [e for e in tracker.logs(conn, iid) if e["text"].startswith("[발사 시도 예외]")]
+
+
+def test_throughput_level_scales_the_queue_cap(conn, launches):
+    tracker.setting_set(conn, "launch.pace", "low")                       # 기준 3 → 낮음 2
+    iid = _ready(conn)
+    assert issues.launch_ready_now(conn, iid, "t", live=2) == "대기 — 처리량 단계 낮음(동시 2)"
+    tracker.setting_set(conn, "launch.pace", "high")                      # 3 → 6, 산 세션 5 면 자리 1
+    assert issues.launch_ready_now(conn, iid, "t", live=5).startswith("launched")
+
+
+def test_stop_holds_the_queue_but_not_the_verdict_cell(conn, launches):
+    tracker.setting_set(conn, "launch.pace", "stop")
+    iid = _ready(conn)
+    assert issues.launch_ready_now(conn, iid, "t") == "대기 — 처리량 단계 멈춤(동시 0)" and launches == []
+    assert issues.launch_ready_now(conn, iid, "판정 칸 「클로드」", human=True).startswith("launched")   # 사람 손은 기준값(설계 3.1)
+
+
+def test_verdict_cell_rides_the_high_level_like_the_queue(conn, launches):
+    """높음이면 판정 칸 「클로드」도 기계 길과 같은 상한을 받는다 — 사람이 「자리 없음」을 받은 이슈를 다음 tick 이 띄우지 않게(최종 리뷰 I1)."""
+    tracker.setting_set(conn, "launch.pace", "high")                      # 기준 3 → 6, 산 세션 4 면 자리 2
+    assert issues.launch_ready_now(conn, _ready(conn), "판정 칸 「클로드」", live=4, human=True).startswith("launched")
+
+
+def test_queue_cap_zero_stays_off_at_any_level(conn, launches):
+    tracker.setting_set(conn, "launch.queue_cap", "0")
+    tracker.setting_set(conn, "launch.pace", "high")
+    assert issues.launch_ready_now(conn, _ready(conn), "t", human=True) == "대기 — 자동 발사 꺼짐(동시 상한 0)"
+
+
+def test_verdict_cell_launch_is_a_human_path():
+    src = open(issues.__file__, encoding="utf-8").read()
+    assert 'launch_ready_now(conn, iid, "판정 칸 「클로드」", human=True)' in src

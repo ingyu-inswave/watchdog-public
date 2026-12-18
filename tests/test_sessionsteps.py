@@ -490,6 +490,8 @@ def test_expanded_summary_shows_round_and_total_and_basis():
     assert "단가를 못 찾은 모델이 들어 이 금액은" not in html        # 이번 회차는 단가가 다 있다
     one = ss.render_steps(out, RND, token="t", rounds=[RND], cost_total=sl.CostTotal(1.8, 1, 0, 0))
     assert "회차 합" not in one
+    timed = ss.render_steps(out, RND, token="t", rounds=[RND], cost_total=total._replace(run=300))
+    assert "13회차 합 $80.7(2.2M) · 돈 시간 합 5시간 · 집계 전 회차 1개 빠짐" in timed      # 이슈 #20485 5-1 — 머리의 시간은 이번 회차 것
 
 
 def test_cost_basis_and_unpriced_come_from_provider_row():

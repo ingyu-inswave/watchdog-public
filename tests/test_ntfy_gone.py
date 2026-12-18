@@ -4,6 +4,7 @@ import re
 
 import notify
 import state_backup
+from helpers import tree_py
 from helpers import _REAL_DISPATCH    # autouse 가 덮기 전의 진짜 함수
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -20,7 +21,7 @@ def test_no_ntfy_plugin_dir():
 def test_no_publish_import_outside_tests():
     hits = []
     scanned = 0
-    for p in ROOT.rglob("*.py"):
+    for p in tree_py(ROOT):
         rel = p.relative_to(ROOT)
         if _SKIP_PARTS & set(rel.parts) or p.name == "conftest.py" or p.name == pathlib.Path(__file__).name:
             continue

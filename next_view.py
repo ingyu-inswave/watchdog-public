@@ -13,6 +13,7 @@ import sys
 import time
 import urllib.parse
 
+import askcard
 import defaults
 import diagnose
 import flow
@@ -22,6 +23,7 @@ import next_action as na
 import now_view
 import repo_pick
 import reserve
+import resvtime
 import rowpanel
 import sessionlist as sl
 import tracker
@@ -145,6 +147,9 @@ def _main_action(d, *, token, filled=False, back=flow.NOW_BACK):
     """앞선 갈래의 주 동작 단추 하나(+ 보조 단추 html) — 알림함 묶음 머리 행과 상세 머리 한 줄이 같이 쓴다."""
     h, act = d["hit"], d["action"]["kind"]
     if d["kind"] == "ask":
+        if act == "answer" and h.get("ask_card"):          # 팀원 요청 — 일반 결정 길(`#idec`)은 한 줄 안내라 요청 카드로 바로(I-2)
+            return _link(askcard.card_loc(h.get("dec_iid") or h["iid"]), askcard.GOTO_TEXT, ui.icon("forum"),
+                         "요청 카드에서 답한다", filled=filled, main=True), ""
         if act == "answer":
             return _link(f'/issues/{h.get("dec_iid") or h["iid"]}#idec', "답하기", ui.icon("call_split"),
                          "이슈 상세의 결정 카드에서 답한다", filled=filled, main=True), ""
@@ -582,7 +587,8 @@ def _blank_ctx(got, *, look=""):
             "issue": row, "diag": None, "diag_err": "", "state": row.get("state") or "", "tags": tags, "mark": tracker.NO_LAUNCH_TAG in tags, "rounds": [],
             "fresh": False, "live": None, "reg_err": "", "opts": None, "pf": None, "show_pf": False, "pf_seen": "",
             "fail": None, "reason": "", "look_tail": "", "branch": "", "fold": True, "fold_stop": False,
-            "ended_at": "", "dflt": None, "row": got.get("row"), "turn": None, "repo": None, "pick": None, "launch_form": ""}
+            "ended_at": "", "dflt": None, "row": got.get("row"), "turn": None, "repo": None, "pick": None, "launch_form": "",
+            "ask": None}
 
 
 def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=None, now_ms=None, force_pf=False,
@@ -608,6 +614,8 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
         ctx["branch"] = "coord"
         ctx["dflt"] = defaults.load(conn, "launch")
         return ctx
+    if row.get("state") != "done":
+        ctx["ask"] = askcard.head(conn, iid)       # 팀원 요청 — 머리는 요청 상태 한 줄이다(`_ask_head`, 이슈 #20494 판 3 정한 것 10)
     rows, err = registry if registry is not None else issues._registry_once()
     reg_rows = rows
     ctx["repo"] = repo or issues.repo_facts(conn, row, rows)[0]
@@ -637,7 +645,8 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
     lv = ctx["live"]
     rest = lv is not None and (lv["idle"] or lv.get("design"))     # 쉬는 중, 또는 승인 뒤 멈춘 설계 회차(#1537)
     # 스스로 승인한 조각은 보류가 풀린 뒤 이슈 조정자만 띄운다 — 띄우기 접이를 두지 않는다(이슈 #20306 결정 3)
-    ctx["fold"] = not (lv is not None and not rest) and ctx["look"] != "busy" and not tracker.coord_held(row)
+    ctx["fold"] = (not (lv is not None and not rest) and ctx["look"] != "busy" and not tracker.coord_held(row)
+                   and not ctx["ask"])     # 팀원 요청은 이슈 세션을 띄울 자리가 아니다 — 「옵션 바꿔 띄우기」도 없다
     ctx["fold_stop"] = bool(rest)
     ctx["opts"] = issues.manual_launch_opts(conn, iid, row)
     since = ctx["rounds"][-1]["created"] if ctx["rounds"] else ""
@@ -880,15 +889,16 @@ def _where(ctx):
                else repo_pick.launch_line(st, issues.REPO_CHANGE)) + "</div>")
 
 
-def _root(ctx, kind, sm, body, what, go, fr, *, role="status", cls="", lab=False, opened=False):
-    """머리 줄 뿌리 — 결론 `<summary>` · 편 근거 `<details>` · 줄 글 `.what` · 단추 `.go`. 스크립트가 쥐는 손잡이는 `web/diag.js` 머리말이다."""
+def _root(ctx, kind, sm, body, what, go, fr, *, role="status", cls="", lab=False, opened=False, where=True):
+    """머리 줄 뿌리 — 결론 `<summary>` · 편 근거 `<details>` · 줄 글 `.what` · 단추 `.go`. 스크립트가 쥐는 손잡이는 `web/diag.js` 머리말이다.
+    where=False 면 저장소 아래 칸(`_where`)을 두지 않는다(팀원 요청 — 세션을 띄울 자리가 아니다)."""
     d = ctx["diag"]
     mark = f'<span class="dg-m">진단 {ui.icon("expand_more")}</span>'
     head = (f'<details class="dg-d" data-fresh-ok{" open" if opened else ""}><summary class="dg-t">{sm}{mark}</summary>{body}</details>')
     return (f'<div class="nx-line{" " + cls if cls else ""}" id="launch" tabindex="-1" role="{role}" data-kind="{kind}"'
             f' data-dg="{int(ctx["iid"])}" data-dgk="{ui.esc(d.kind + d.code)}"{fr}>'
             + ('<span class="lab">지금 할 일</span>' if lab else "")
-            + f'{_ic(kind)}{head}<div class="what">{what}</div><div class="go">{go}</div>{_where(ctx)}</div>')
+            + f'{_ic(kind)}{head}<div class="what">{what}</div><div class="go">{go}</div>{_where(ctx) if where else ""}</div>')
 
 
 def _round_no(ctx):
@@ -905,13 +915,13 @@ def _ended_text(ctx):
     return f'{sess_name(last["n"], last["bg"])}{" " + at if at else ""} 종료됨 — {rnd}회차를 띄울 차례'
 
 
-def _resv_day(at, today):
-    """예약 날짜 → 첫 문장의 때 — 「12-13」, 오늘·내일은 「오늘 08:00」·「내일 08:00」."""
+def _resv_day(at, hm, today):
+    """예약 때 → 첫 문장의 때 — 「12-13」·「12-13 18:30」, 오늘·내일은 「오늘 08:00」·「내일 18:30」."""
     if at == today:
-        return f"오늘 {reserve.WAKE_AT}"
+        return f"오늘 {hm}"
     if at == (dt.date.fromisoformat(today) + dt.timedelta(days=1)).isoformat():
-        return f"내일 {reserve.WAKE_AT}"
-    return at[5:]
+        return f"내일 {hm}"
+    return at[5:] + ("" if hm == resvtime.LEGACY_AT else f" {hm}")
 
 
 def turn_text(ctx, today=None):
@@ -923,8 +933,8 @@ def turn_text(ctx, today=None):
     if k == "resv":
         day = WEEKDAYS[dt.date.fromisoformat(r.at).weekday()] + "요일"
         left, pan = (f" — {r.n}판 중 {r.left}판 남음", f"판 {r.pan} · ") if r.pan else ("", "")     # 장부 없는 예약은 판을 말하지 않는다
-        return (f"{_resv_day(r.at, today or tracker.today_str())} 에 {again}{left}",
-                f"{pan}{day} {reserve.WAKE_AT} 에 {n}회차가 뜬다. 지금 할 일은 없다")
+        return (f"{_resv_day(r.at, r.hm, today or tracker.today_str())} 에 {again}{left}",
+                f"{pan}{day} {r.hm} 에 {n}회차가 뜬다. 지금 할 일은 없다")
     if k == "wait":
         tag, ids = t["wait"]["tag"], t["wait"]["ids"]
         if t.get("unassigned"):              # 팀 이슈는 담당 PC 만 깨운다 — 「지금 할 일은 없다」가 거짓이다(이슈 #20113)
@@ -941,8 +951,8 @@ def turn_text(ctx, today=None):
     if k == "past":
         if r.why == reserve.WHY_STALE:
             return f"지난 예약 — {r.at[5:]} 에 떴는데 날짜가 그대로다", f"판 {r.pan} 이 안 끝난 채 남았다. {n}회차를 띄울 차례다"
-        why = f"그날 깨운 기록이 없다 · 다음 {reserve.WAKE_AT} 에 뜬다" if r.why == reserve.WHY_MISSED else r.why
-        return f"지난 예약 — {r.at[5:]} {reserve.WAKE_AT} 에 못 떴다", f"까닭: {why}. {n}회차를 띄울 차례다"
+        why = f"그때 깨운 기록이 없다 · {reserve.NEXT} 에 뜬다" if r.why == reserve.WHY_MISSED else r.why
+        return f"지난 예약 — {r.at[5:]} {r.hm} 에 못 떴다", f"까닭: {why}. {n}회차를 띄울 차례다"
     if k == "close":
         return f"다 끝났는데 안 닫혔다 — {t['short']}", "남은 판도 예약도 없어 저절로 돌지 않는다. 결과를 보고 닫는다"
     code = t["broken"]["code"]
@@ -980,6 +990,8 @@ def _dg_first(d):
 def _dg_kind(ctx):
     """결론의 갈래 → 머리 아이콘 이름(`_ic`). 색은 시안 4절 — 내 차례 `--warn`, 지난 예약 `--danger`, 예약 `--accent`, 나머지 회색."""
     k, ran = ctx["diag"].kind, bool(ctx["rounds"])
+    if k == diagnose.ASK_KIND:          # 팀원 요청 — 내 차례면 답 기다림 색, 남의 차례면 기다림
+        return "ask" if (ctx.get("ask") or {}).get("mine") else "dep"
     if k == "done" and ctx["diag"].pending:
         return "pend"
     if k == "wait":
@@ -1009,9 +1021,10 @@ def _dg_ev(d):
     return f'<div class="dg-ev">{ok}<dl>{rows}</dl></div>'
 
 
-def dg_changes(ctx, fix, many):
+def dg_changes(ctx, fix, many, *, tails=None):
     """「누르면 바뀌는 것」 — 동작마다 한 묶음. 동작이 둘이면 어느 단추의 것인지 머리가 말한다. 띄우기의 옵션 줄은 접이를 펴면 「아래 칸의 값」이다.
-    예약 창(`resv_view`)도 이 표를 쓴다 — 고른 날짜와 글을 따라 바뀌는 줄은 `data-rs-to`·`data-rs-cond`(web/resv.js)다."""
+    예약 창(`resv_view`)도 이 표를 쓴다 — 고른 때와 글을 따라 바뀌는 줄은 `data-rs-to`·`data-rs-early`·`data-rs-cond`(web/resv.js)다.
+    `tails` 는 {줄 이름: HTML} — 그 줄 값 뒤에 붙인다(예약 창의 「언제 뜨나」 문장과 「권한 확인 생략」 줄, 이슈 #20485 3-2)."""
     if not fix.changes:
         return ""
     rows = ""
@@ -1022,10 +1035,11 @@ def dg_changes(ctx, fix, many):
                      '<span class="when-open" hidden>아래 칸의 값으로 띄운다</span></dd>')
             continue
         end = " data-dg-to" if fix.kind == "close" and name == "이슈 상태" else ""
-        dd = {"예약": " data-rs-to", "먼저 잴 것": " data-rs-cond"}.get(name, "") if fix.kind in ("book", "edit") else ""
+        dd = ({"예약": " data-rs-to", "더 일찍": " data-rs-early", "먼저 잴 것": " data-rs-cond"}.get(name, "")
+              if fix.kind in ("book", "edit") else "")
         rows += f"<dt>{ui.esc(name)}</dt><dd{dd}>" + (
             f'{ui.esc(was)} {ui.icon("arrow_right_alt")}<span class="sr">에서</span><b{end}>{ui.esc(to)}</b>' if was
-            else f"<span>{ui.esc(to)}</span>") + "</dd>"
+            else f"<span>{ui.esc(to)}</span>") + (tails or {}).get(name, "") + "</dd>"
     head = f'「{fix.label}」 단추를 누르면 바뀌는 것' if many else "누르면 바뀌는 것"
     return f'<div class="dg-chg"><h3>{ui.esc(head)}</h3><dl>{rows}</dl></div>'
 
@@ -1173,6 +1187,16 @@ def _own_head(ctx, *, token, fr):
     alert = ctx.get("fail") or (br == "busy" and ctx.get("look") == "busy")
     return _root(ctx, _dg_kind(ctx), sm, _dg_ev(d), what + (f'<div class="dg-b">{rec}{body}</div>' if rec or body else ""), go, fr,
                  cls="dg-own" + (" dg-fx" if _in_place(d) else "") + ("" if d.open else " dg-q"), opened=d.open, role="alert" if alert else "status")
+
+
+def _ask_head(ctx, *, fr):
+    """팀원 요청 이슈의 머리 줄(이슈 #20494 판 3, 정한 것 10) — 이슈 세션을 띄울 자리가 아니다. 결론은 요청 상태 한 줄(`diagnose.ASK_KIND`)이고
+    단추는 요청 카드(`#ask-card`)로 가는 링크 하나다. 띄우기·「세션 못 띄움」 아래 칸·「결정 N건이 답을 기다린다」를 두지 않는다."""
+    d, a = ctx["diag"], ctx["ask"]
+    tip = "요청 카드에서 물음에 답한다 — 보내기는 내가 누른다" if a["go"] == askcard.GOTO_TEXT else "요청 카드로 간다 — 물음과 답이 거기 있다"
+    go = _link(askcard.card_loc(ctx["iid"]), a["go"], ui.icon("forum"), tip, filled=a["mine"], main=True)
+    sm = f'<span class="dg-c dg-inl"><span class="dg-f">{_dg_first(d)}</span> {_dg_second(d.second)}</span>'
+    return _root(ctx, _dg_kind(ctx), sm, _dg_ev(d), "", go, fr, cls="dg-own dg-q", where=False)
 
 
 def _again(ctx):
@@ -1375,6 +1399,8 @@ def _render_line(got, *, token, frag=""):
     br = ctx["branch"]
     if br == "coord":
         return _coord_head(got, ctx, token=token, fr=fr)
+    if ctx["diag"].kind == diagnose.ASK_KIND:
+        return _ask_head(ctx, fr=fr)
     if early:
         ctx["diag"] = ctx["diag"]._replace(fixes=())
         return _own_head(ctx, token=token, fr=fr)
@@ -1423,6 +1449,8 @@ def fold_out(ctx):
     (「멈추고 다시 띄우기」)과 승인 뒤 설계 회차는 밖, 조정 이슈·다른 할 일이 머리인 이슈·일하는 세션·등록부를 못 읽은 때는 안, 그 밖은
     고치는 동작에 누를 수 있는 띄우기가 있나로 가른다. `render_line` 이 `fixes` 를 비우기 전에 부른다."""
     br = ctx["branch"]
+    if ctx.get("ask"):
+        return False
     if br in ("idle", "design"):
         return True
     if br in ("coord", "other", "busy", "regerr"):

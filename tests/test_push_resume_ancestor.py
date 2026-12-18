@@ -383,3 +383,126 @@ def test_remote_merge_unreadable_checkout_wakes_as_before(conn, repo, tmp_path, 
     batch.resume_on_push(tip=repo["c1"])
     n, _ = batch.resume_on_push(tip=repo["c2"])
     assert n == 1 and launched == [y]
+
+
+# ── 이슈 #20546 — 요청이 아직 머지되지 않았으면(줄에 있음·실패) 남의 push 에 깨우지 않는다 ──
+# #2559 가 요청 3027(approved)을 올리고 멈췄는데, 머지된 행만 보던 판정이 「확인 대상 없음 → 깨운다」로 흘러 팀원 push 에 떴다.
+
+def _req(conn, iid, state, detail="사유", branch=None):
+    rid = tracker.merge_req_create(conn, iid, branch or f"i{iid}-x", "초록")
+    assert rid and (state == "waiting" or tracker.merge_req_mark(conn, rid, state, detail))
+    return rid
+
+
+def _waits(conn, iid):
+    return [e["text"] for e in tracker.logs(conn, iid) if e["text"].startswith("[push 재개 대기]")]
+
+
+def _wait_issue(conn, **kw):
+    return tracker.create(conn, "머지 뒤 확인", tags="wait:push,repo:edge", size="M", **kw)
+
+
+@pytest.mark.parametrize("state", ["waiting", "approved", "running", "failed"])
+def test_unmerged_request_waits_then_wakes_on_its_push(conn, repo, launched, state):
+    iid = _wait_issue(conn)
+    rid = _req(conn, iid, state)
+    batch.resume_on_push(tip=repo["c1"])
+    n, _ = batch.resume_on_push(tip=repo["c2"])             # 남의 push
+    assert n == 0 and launched == []
+    assert tracker.get(conn, iid)["tags"] == "wait:push,repo:edge"
+    assert len(_waits(conn, iid)) == 1 and f"(큐 {rid})" in _waits(conn, iid)[0]
+    # 머지됐지만 그 커밋이 없는 push — 여전히 자고, 같은 요청의 줄은 늘지 않는다
+    tracker.merge_req_mark(conn, rid, "merged", repo["c3"][:10])
+    path = config.MERGE_REPOS["edge"]["path"]
+    _git(path, "checkout", "-q", "develop")
+    batch.resume_on_push(tip=_commit(path, "c4"))
+    assert launched == [] and len(_waits(conn, iid)) == 1
+    # 그 커밋이 든 push 에서 깬다
+    _git(path, "merge", "-q", "--no-ff", "-m", "m", "side")
+    n, _ = batch.resume_on_push(tip=_git(path, "rev-parse", "HEAD"))
+    assert n == 1 and launched == [iid]
+
+
+@pytest.mark.parametrize("state", ["approved", "failed"])
+def test_newer_unmerged_request_beats_pushed_old_merge(conn, repo, launched, state):
+    """옛 요청의 커밋(c1)은 이미 push 됐다 — 새 요청을 기준으로 잔다."""
+    iid = _wait_issue(conn)
+    _merged(conn, iid, repo["c1"])
+    _req(conn, iid, state)
+    batch.resume_on_push(tip=repo["c1"])
+    assert batch.resume_on_push(tip=repo["c2"])[0] == 0 and launched == []
+
+
+def test_queued_request_beats_later_merge_of_another_branch(conn, repo, launched):
+    """먼저 올린 요청이 아직 줄에 있는데 뒤에 올린 다른 브랜치가 먼저 머지돼 push 됐다 — 줄에 선 쪽을 기다린다."""
+    iid = _wait_issue(conn)
+    _req(conn, iid, "approved", branch="first")
+    _req(conn, iid, "merged", repo["c2"][:10], branch="second")
+    batch.resume_on_push(tip=repo["c1"])
+    assert batch.resume_on_push(tip=repo["c2"])[0] == 0 and launched == []
+
+
+@pytest.mark.parametrize("state", ["approved", "failed"])
+@pytest.mark.parametrize("link", ["dep", "parent"])
+def test_unmerged_request_of_dep_or_parent_waits(conn, repo, launched, link, state):
+    src = tracker.create(conn, "머지할 판", size="M")
+    rid = _req(conn, src, state)
+    iid = _wait_issue(conn, **({"parent_id": src} if link == "parent" else {}))
+    if link == "dep":
+        assert tracker.add_dep(conn, iid, src) is None
+    batch.resume_on_push(tip=repo["c1"])
+    assert batch.resume_on_push(tip=repo["c2"])[0] == 0 and launched == []
+    assert f"#{src} 의 머지 요청(큐 {rid})" in _waits(conn, iid)[0]
+
+
+@pytest.mark.parametrize("old_merge, wakes", [(None, True), ("c2", True), ("c3", False)])
+def test_canceled_request_is_ignored(conn, repo, launched, old_merge, wakes):
+    """취소된 요청은 없는 것으로 친다 — 앞선 머지가 있으면 그것으로, 없으면 대상 없음으로 본다."""
+    iid = _wait_issue(conn)
+    if old_merge:
+        _merged(conn, iid, repo[old_merge])
+    _req(conn, iid, "canceled")
+    batch.resume_on_push(tip=repo["c1"])
+    batch.resume_on_push(tip=repo["c2"])
+    assert launched == ([iid] if wakes else [])
+
+
+def test_failed_request_landed_another_way_does_not_sleep_forever(conn, repo, launched, monkeypatch):
+    """실패한 브랜치가 다른 요청에 얹혀 이미 base 에 들었다 — 다시 등록될 일이 없으니 기다리지 않는다."""
+    import merge_queue
+
+    def real_git(path, *args, timeout=60):                  # conftest 가 막아 둔 git — 여기선 임시 저장소라 진짜로 친다
+        p = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+    monkeypatch.setattr(merge_queue, "_git", real_git)
+    monkeypatch.setattr(merge_queue, "_IN_BASE_MEMO", {})
+    path = config.MERGE_REPOS["edge"]["path"]
+    _git(path, "branch", "landed", repo["c1"])
+    iid = _wait_issue(conn)
+    _req(conn, iid, "failed", branch="landed")
+    batch.resume_on_push(tip=repo["c1"])
+    assert batch.resume_on_push(tip=repo["c2"])[0] == 1 and launched == [iid]
+
+
+@pytest.mark.parametrize("at, wakes", [("2999-01-01T00:00:00", True), ("2000-01-01T00:00:00", False)],
+                         ids=["after-failure", "before-failure"])
+def test_merge_elsewhere_after_local_failure_decides(conn, repo, launched, at, wakes):
+    """내 큐에서 실패한 뒤 남의 PC 에서 머지됐으면 그 커밋으로 재고, 실패보다 앞선 줄이면 다시 등록을 기다린다."""
+    iid = _wait_issue(conn)
+    _req(conn, iid, "failed")
+    _merged_elsewhere(conn, iid, repo["c2"][:7])
+    conn.execute("UPDATE issue_log SET at=? WHERE issue_id=? AND text LIKE '[머지 완료%'", (at, iid))
+    conn.commit()
+    batch.resume_on_push(tip=repo["c1"])
+    batch.resume_on_push(tip=repo["c2"])
+    assert launched == ([iid] if wakes else [])
+
+
+def test_unmerged_request_of_unregistered_repo_wakes_as_before(conn, repo, monkeypatch, launched):
+    """등록에서 빠진 저장소의 요청은 머지될 길이 없다 — 판정 불가로 종전대로 깨운다."""
+    iid = _wait_issue(conn)
+    rid = _req(conn, iid, "failed")
+    conn.execute("UPDATE merge_request SET repo='gone' WHERE id=?", (rid,))
+    conn.commit()
+    batch.resume_on_push(tip=repo["c1"])
+    assert batch.resume_on_push(tip=repo["c2"])[0] == 1 and launched == [iid]

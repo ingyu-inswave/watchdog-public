@@ -21,6 +21,7 @@ import json
 import os
 import re
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -946,15 +947,28 @@ def launch_path(conn, key, *, executor_id="local", claude_json=None, make=True):
         raise NoLaunchRepo(f"저장소 {key} 가 꺼져 있다", "꺼져 있다")
     er = _er(conn, key, executor_id)
     path = ((er or {}).get("local_path") or "").strip()
+    where = executor_label(executor_id)
     if not path:
-        raise NoLaunchRepo(f"이 실행기에 {key} 저장소가 없다 — watchdog repo bind <경로>", "이 PC 에 묶은 폴더가 없다")
+        raise NoLaunchRepo(f"이 실행기({where})에 {key} 저장소가 없다 — watchdog repo bind <경로>", "이 PC 에 묶은 폴더가 없다")
     if executor_id == "local":
         if not os.path.isdir(os.path.expanduser(path)):
-            raise NoLaunchRepo(f"묶인 경로가 없다: {path} — watchdog repo bind {path} 로 다시 묶어라", "폴더가 없다")
+            raise NoLaunchRepo(f"묶인 경로가 없다({where}): {path} — watchdog repo bind {path} 로 다시 묶어라", "폴더가 없다")
         if not trusted(path, claude_json):
-            raise NoLaunchRepo(f"저장소 {key} 의 폴더 신뢰가 없다: {path} — PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
+            raise NoLaunchRepo(f"저장소 {key} 의 폴더 신뢰가 없다({where}): {path} — PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
                                "폴더 신뢰가 없다")
     return path
+
+
+def executor_label(executor_id):
+    """거절 글에 실을 실행기 이름 — 「이 PC」(`local`)는 어느 PC 에서나 같은 id 라 그 PC 의 호스트 이름을, 그 밖은 id 를 낸다.
+    같은 계정으로 팀 서버에 붙은 PC 가 둘이면 거절 줄이 팀 이슈 기록으로 서로 건너가므로, 이름이 없으면 어느 PC 가 거절했는지
+    갈리지 않는다(이슈 #20468 — 12-16 #2522 의 거절은 노트북 시험 관제소가 냈는데 타워 것으로 읽혔다)."""
+    if executor_id != "local":
+        return executor_id
+    try:
+        return socket.gethostname() or executor_id
+    except OSError:
+        return executor_id
 
 
 def launch_cwd_open(issue_id=None, *, repo=None, executor_id="local"):

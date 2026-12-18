@@ -470,11 +470,28 @@ def test_install_loads_existing_deploy_fences():
         assert n not in names
 
 
+def test_install_core_copy_fence_has_no_docs_status():
+    """팀 설치는 `docs/.status.json` 을 안 만든다(이슈 #1621 결정) — 상태 파일 쓰기는 core-copy 울타리 밖이다.
+    install 이 싣는 울타리 안에 `docs-status` 가 끼면 팀 설치에도 파일이 생긴다."""
+    depth, inside = 0, []
+    for ln in open(DEPLOY, encoding="utf-8").read().splitlines():
+        s = ln.strip()
+        if s.startswith("# >>> "):
+            depth += 1
+        elif s.startswith("# <<< "):
+            depth -= 1
+        elif depth and ("docs-status" in ln or ".status.json" in ln):
+            inside.append(ln)
+    assert depth == 0 and inside == []
+    assert "docs-status" not in open(INSTALL, encoding="utf-8").read()
+
+
 # ── 리뷰 반영(머지 전 리뷰) ──────────────────────────────────────────
 
 # 발행 트리에서 테스트·계획·증적은 install 이 쓰지 않는다 — 클론 흉내에서 뺀다(복사 시간만 든다).
 _CLONE_SKIP = shutil.ignore_patterns("evidence", "plans", "specs", "tests", "__pycache__", ".pytest_cache",
-                                     "node_modules", "served", ".run")
+                                     "node_modules", "served", ".run",
+                                     ".claude", ".worktrees")      # 원래 체크아웃 안 다른 세션의 워크트리(이슈 #20536)
 
 
 def test_install_clone_at_default_deploy_dir_drafts_elsewhere(tmp_path, stub):

@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+import acctroom
 import batch
 import flow
 import issues
@@ -38,60 +39,82 @@ def _forms(h):
 
 
 def _when(h):
-    return [(v, bool(on), html.unescape(d)) for v, on, d in re.findall(
-        r'name="at" value="([^"]+)"( checked)?><span><span class="n">[^<]+</span> <span class="d"[^>]*>([^<]*)</span>', h)]
+    """[(값, 골랐나, 덧글)] — 잠긴 줄은 값 앞에 「off:」."""
+    return [(("off:" if off else "") + v, bool(on), html.unescape(d)) for v, on, off, d in re.findall(
+        r'name="at" value="([^"]+)"( checked)?( disabled)?>(?:<span class="msr"[^>]*>\w+</span>)?<span><span class="n">[^<]+</span> '
+        r'<span class="d"[^>]*>([^<]*)</span>', h)]
+
+
+def _attr(form, name):
+    return html.unescape(re.search(rf' {name}="([^"]*)"', form).group(1))
+
+
+ROOM_NO = "계정 여유 기준이 꺼져 있어 고를 수 없다"
 
 
 # ── 걸기와 변경 ─────────────────────────────────────────────────────────────
 
-def test_book_window_offers_three_days_from_today_and_counts_the_crowded_one(conn):
+def test_book_window_offers_room_time_and_four_days_and_counts_the_crowded_one(conn):
+    """줄 차례 — 계정 여유, 시각 칸, 오늘·내일·한 주 뒤·4주 뒤, 날짜 고르기(판단 2). 스냅숏 없는 시험 관제소는 「못 읽음」이라 계정 여유 줄이 잠긴다."""
     for _n in range(2):
         tracker.resv_set(conn, _issue(conn), _day(7), "")
     _reserved(conn, 7)
     iid = _issue(conn)
     h = _win(conn, iid, "book")
     said = f"{_wd(_day(7))} 08:00 · 그날 예약 3건"
-    assert _when(h) == [(_day(1), True, f"{_wd(_day(1))} 08:00"), (_day(7), False, said), (_day(28), False, f"{_wd(_day(28))} 08:00"),
-                        ("pick", False, "")]
+    assert _when(h) == [("off:room", False, "사용량을 못 읽어 고를 수 없다"), (_day(0), False, f"{_wd(_day(0))} 08:00"),
+                        (_day(1), True, f"{_wd(_day(1))} 08:00"), (_day(7), False, said),
+                        (_day(28), False, f"{_wd(_day(28))} 08:00"), ("pick", False, "")]
+    assert h.index('value="room"') < h.index('name="time"') < h.index(f'value="{_day(0)}"')
     form = _forms(h)["book"]
     assert _hidden(form) == {"token": "T", "act": "book", "was": "", "back": ""} and f'action="/issues/{iid}/resv"' in form
-    assert json.loads(html.unescape(re.search(r'data-busy="([^"]*)"', form).group(1))) == {_day(7): 3}
-    assert f"<span data-rs-lab>{_wd(_day(1))} 08:00 예약</span>" in form and "누르면 바뀌는 것" in form and "data-was-at" not in form
-    assert "disabled" not in h and list(_forms(h)) == ["book"]          # 스크립트가 없어도 눌린다
+    assert json.loads(_attr(form, "data-busy")) == {_day(7): 3} and _attr(form, "data-mode") == "book"
+    assert f"<span data-rs-lab>{_wd(_day(1))} 08:00 예약</span>" in form and "누르면 바뀌는 것" in form
+    assert (_attr(form, "data-hm"), _attr(form, "data-was"), _attr(form, "data-tick"), _attr(form, "data-early-tick")) == ("08:00", "", "10", "5")
+    assert json.loads(_attr(form, "data-room"))["state"] == "unknown" and _attr(form, "data-now") == f"{_day(0)}T07:30:00"
+    assert 'name="time" inputmode="numeric"' in form and 'value="08:00"' in form
+    assert list(_forms(h)) == ["book"] and "rsv-cx" not in h                    # 걸기 창에는 취소가 없다
 
 
-def test_today_can_be_picked_only_before_the_hour(conn):
+def test_today_opens_only_while_the_time_is_five_minutes_ahead(conn):
     iid = _issue(conn)
-    assert f'min="{_day(0)}"' in _win(conn, iid, "book") and f'data-min="{_day(0)}"' in _win(conn, iid, "book")
-    assert f'min="{_day(1)}"' in _win(conn, iid, "book", now=_at(8))
+    assert _when(_win(conn, iid, "book"))[1] == (_day(0), False, f"{_wd(_day(0))} 08:00")                 # 07:30, 08:00 — 열림
+    assert _when(_win(conn, iid, "book", now=_at(7, 58)))[1] == (f"off:{_day(0)}", False, "08:00 은 지났다 — 위 시각을 늦추면 고른다")
+    tracker.setting_set(conn, "resv.default_time", "18:30")                   # 기본 시각을 늦추면 낮에도 오늘이 열린다
+    h = _win(conn, iid, "book", now=_at(9))
+    assert _when(h)[1] == (_day(0), False, f"{_wd(_day(0))} 18:30") and 'value="18:30"' in h
+    assert f'min="{_day(0)}"' in h and f'data-min="{_day(0)}"' in h
 
 
 def test_todays_held_reservation_can_keep_its_day(conn):
-    """08:00 이 지나도 안 떴으면 오늘을 그대로 둘 수 있고, 창은 그때 언제 뜨는지 말한다. 앞날 예약에서는 오늘을 새로 못 고른다."""
+    """08:00 이 지나도 안 떴으면 오늘을 그대로 둘 수 있고, 창은 그때 언제 뜨는지 말한다. 앞날 예약에서는 오늘이 잠긴다."""
     late = _at(9, 30)
-    note = "오늘 08:00 은 지났다. 날짜를 그대로 두면 다음 08:00 차례다"
+    note = "오늘 08:00 은 지났다. 날짜를 그대로 두면 다음 차례(10분 안)에 뜬다"  # 10분 tick 이 깨운다 — 「다음 08:00」은 「다음 차례(10분 안)」(이슈 #20485 3-2)
     held, ahead = _reserved(conn, 0), _reserved(conn)
     h = _win(conn, held, "edit", now=late)
-    assert f'value="{_day(0)}" min="{_day(0)}"' in h and f'data-min="{_day(0)}"' in h and note in h
+    assert f'value="{_day(0)}" min="{_day(0)}"' in h and _attr(_forms(h)["book"], "data-keep") == "1" and note in h
+    assert _when(h)[1][0] == _day(0)                                          # 그대로 두는 오늘은 잠그지 않는다
     h = _win(conn, ahead, "edit", now=late)
-    assert f'min="{_day(1)}"' in h and f'data-min="{_day(1)}"' in h and note not in h
+    assert _when(h)[1][0] == f"off:{_day(0)}" and note not in h
     assert note not in _win(conn, held, "edit")                 # 08:00 전이면 오늘 뜬다
     tracker.add_log(conn, held, f"[판 깨움] 판 2 {_day(0)} — backstop")
     h = _win(conn, held, "edit", now=late)
-    assert f'data-min="{_day(1)}"' in h and note not in h
+    assert _attr(_forms(h)["book"], "data-keep") == "0" and note not in h
 
 
-def test_edit_window_starts_from_what_it_has_and_carries_the_cancel(conn):
+def test_edit_window_starts_from_what_it_has_and_links_the_cancel_window(conn):
     iid = _reserved(conn, rounds=1, cond=NASTY)
-    h = _win(conn, iid, "edit")
+    h = _win(conn, iid, "edit", back="/issues")
     assert _when(h)[-1] == ("pick", True, f"{_wd(_day(6))} 08:00") and f'name="day" aria-label="날짜" value="{_day(6)}"' in h
     f = _forms(h)
-    assert list(f) == ["book", "cancel"] and h.index('data-rs-do="book"') < h.index('data-rs-do="cancel"')
-    assert _hidden(f["book"])["was"] == _hidden(f["cancel"])["was"] == _day(6) and _hidden(f["cancel"])["act"] == "cancel"
-    assert f'data-was-at="{_day(6)}"' in f["book"] and "예약 취소 — 그날 안 뜬다" in f["cancel"] and ">닫기</a>" in h
+    assert list(f) == ["book"] and _hidden(f["book"])["was"] == f"{_day(6)}T08:00" == _attr(f["book"], "data-was")
+    # 취소는 바로 보내지 않고 취소 창으로 간다(판단 37)
+    cx = re.search(r'<a class="rsv-cx" href="([^"]+)" data-resv>.*?</a>', h).group(0)
+    assert f"/issues/{iid}/resv?do=cancel&amp;back=/issues" in cx and "예약 취소 — 내가 띄울 때까지 안 뜬다" in cx and ">닫기</a>" in h
     # 사람이 적은 글은 글자 그대로 — 태그도 속성도 되지 않는다
     esc = "첫 &lt;b&gt;&quot;굵게&quot;&lt;/b&gt; &amp; 끝"
     assert f">{esc}</textarea>" in h and f'data-was-cond="{esc}"' in h and "<b>\"굵게" not in h
+    assert "<dt>먼저 잴 것</dt><dd data-rs-cond><span>그대로</span>" in h
 
 
 def test_blank_condition_comes_back_blank(conn):
@@ -101,21 +124,21 @@ def test_blank_condition_comes_back_blank(conn):
 
 def test_booking_again_keeps_what_to_measure_first(conn):
     h = _win(conn, _reserved(conn, -3), "book")
-    assert ">이레 지켜보기</textarea>" in h and _when(h)[0][:2] == (_day(1), True) and _hidden(_forms(h)["book"])["was"] == _day(-3)
+    assert ">이레 지켜보기</textarea>" in h and _when(h)[2][:2] == (_day(1), True) and _hidden(_forms(h)["book"])["was"] == f"{_day(-3)}T08:00"
 
 
 def test_the_pan_that_comes_first_travels_with_the_form(conn):
     iid = _issue(conn, state="doing", body=_pans(_until(3), _until(6)))
-    assert f'data-other="{_day(6)}" data-other-k="2"' in _win(conn, iid, "edit")
+    assert f'data-other="{_day(6)}T08:00" data-other-k="2"' in _win(conn, iid, "edit")
     assert "data-other" not in _win(conn, _reserved(conn), "edit")
 
 
-def test_book_window_warns_when_the_day_will_not_launch(conn, monkeypatch):
+def test_book_window_warns_when_the_time_will_not_launch(conn, monkeypatch):
     iid = _issue(conn)
     tracker.add_dep(conn, iid, _issue(conn, title="앞"))
-    assert "그날이 와도 안 뜬다 — 선행 #" in _win(conn, iid, "book")
+    assert "그때가 와도 안 뜬다 — 선행 #" in _win(conn, iid, "book")
     monkeypatch.setattr(batch, "catalog_off", lambda conn, key: key == "pan-wake")
-    assert "그날이 와도 안 뜬다 — 판 깨우기가 꺼져 있다" in _win(conn, _issue(conn), "book")
+    assert "그때가 와도 안 뜬다 — 판 깨우기가 꺼져 있다" in _win(conn, _issue(conn), "book")
 
 
 def test_book_window_on_a_recheck_issue_says_to_clear_the_date_first(conn):
@@ -124,11 +147,137 @@ def test_book_window_on_a_recheck_issue_says_to_clear_the_date_first(conn):
     at = _day(7)
     assert tracker.recheck_set(conn, iid, at, _day(0), "") is not None
     h = html.unescape(_win(conn, iid, "book"))
-    assert f"그날이 와도 안 뜬다 — 다시 챙길 날 {_wd(at)}이 걸려 있다. 먼저 날짜를 지운다" in h
+    assert f"그때가 와도 안 뜬다 — 다시 챙길 날 {_wd(at)}이 걸려 있다. 먼저 날짜를 지운다" in h
     assert "data-rs-go" in h                                             # 걸 수는 있다
     tracker.add_dep(conn, iid, _issue(conn, title="앞"))                 # 다른 까닭이 앞서면 그 말만 한다
     tracker.recheck_clear(conn, iid)
     assert "먼저 날짜를 지운다" not in html.unescape(_win(conn, iid, "book"))
+
+
+# ── 계정 여유(이슈 #20485 3-2) ──────────────────────────────────────────────
+
+def _snap(pct, name="fin03", reset=None):
+    acctroom.publish([{"name": name, "weekly_pct": pct, "resets_at": reset, "active": True}])
+
+
+def _status(h):
+    m = re.search(r'<div class="rsv-st (\w+)" role="status">(.*?)</div></div>', h, re.S)
+    return m.group(1), re.sub(r"<[^>]+>", "", m.group(2).split('<a class="rsv-set"')[0]).replace("data_usage", "").replace("token", "", 1).strip()
+
+
+def test_status_line_says_room_full_unknown_and_off(conn):
+    iid = _issue(conn)
+    assert _status(_win(conn, iid, "book")) == ("warn", "계정 사용량을 못 읽는다정한 때에 그래도 못 읽으면 여유를 보지 않고 띄운다. "
+                                                        "「계정 여유가 돌아오면」은 읽힐 때까지 기다린다.")
+    _snap(4, "whbaek76")
+    st, text = _status(_win(conn, iid, "book"))
+    assert st == "ok" and text.startswith("계정 여유 있음 whbaek76 이번 주 4% 씀어느 때를 골라도 그때 90% 이상 썼으면")
+    _snap(97, reset=f"{_day(1)}T16:00:00")
+    h = _win(conn, iid, "book")
+    st, text = _status(h)
+    assert st == "warn" and text.startswith(f"계정 여유 없음 fin03 이번 주 97% 씀 · {_wd(_day(1))} 16:00 초기화")
+    link = re.search(r'<a class="rsv-set"[^>]*>', h).group(0)
+    assert 'href="/settings#set-launch_acct_floor"' in link and 'target="_blank"' in link and "(새 탭)" in h
+    tracker.setting_set(conn, "launch.acct_floor", "0")
+    assert _status(_win(conn, iid, "book"))[1].startswith("계정 여유 기준이 꺼져 있다정한 때에 여유를 보지 않고 띄운다.")
+
+
+@pytest.mark.parametrize("pct, pick, room", [(97, "room", "room"), (97, "d1", "d1"), (4, "room", "d1"), (None, "room", "d1")])
+def test_first_pick_follows_the_setting_and_the_room(conn, pct, pick, room):
+    if pct is not None:
+        _snap(pct)
+    tracker.setting_set(conn, "resv.first_pick", pick)
+    h = _win(conn, _issue(conn), "book")
+    on = [v for v, c, _d in _when(h) if c]
+    assert on == (["room"] if room == "room" else [_day(1)])
+    if room == "room":
+        assert "<span data-rs-lab>계정 여유가 돌아오면 예약</span>" in h and '<details class="rsv-early" hidden>' in h
+        assert "24시간 · 고치면 날짜 줄로 옮긴다" in h
+
+
+def test_room_row_locks_while_unknown_or_off_unless_it_is_the_booking(conn):
+    _snap(4, "whbaek76")
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, "room", "먼저", was="")[0] == 200
+    acctroom.publish([])                                                       # 이제 못 읽는다
+    h = _win(conn, iid, "edit")
+    assert _when(h)[0] == ("room", True, "사용량이 읽히고 90% 밑이면 10분 안에 뜬다") and ">먼저</textarea>" in h
+    assert _hidden(_forms(h)["book"])["was"] == "room" and "data-rs-to><span>계정 여유가 돌아오면</span>" in h
+    tracker.setting_set(conn, "launch.acct_floor", "0")
+    assert _when(_win(conn, iid, "edit"))[0][0] == "room" and _when(_win(conn, _issue(conn), "book"))[0] == ("off:room", False, ROOM_NO)
+
+
+def test_room_booking_opens_the_edit_window(lc, conn):      # noqa: F811
+    _snap(97)
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, "room", "", was="")[0] == 200
+    assert '<p class="rsv-k">예약 변경</p>' in lc.get(f"/issues/{iid}/resv?frag=1")[1]
+    assert "지금은 예약이 없다" not in _win(conn, iid, "edit")
+
+
+def test_condition_field_carries_the_session_mark(conn):
+    iid = _issue(conn)
+    tracker.resv_set(conn, iid, f"{_day(3)}T18:30", "재기 [깨울 대상: #5 판 2 · 큐 7]")
+    h = _win(conn, iid, "edit")
+    form = _forms(h)["book"]
+    assert 'name="early" autocomplete="off" spellcheck="false" aria-describedby="rsv-early-d" value="#5 판 2 · 큐 7"' in form
+    assert _attr(form, "data-was-early") == "#5 판 2 · 큐 7" and ">재기</textarea>" in form and 'value="18:30"' in form
+    assert "<dt>더 일찍</dt><dd data-rs-early><span>#5 판 2 · 큐 7 그대로</span>" in h
+    say = html.unescape(re.search(r"data-rs-say>([^<]*)<", h).group(1))
+    assert say == (f"{_wd(_day(3))} 18:30 부터 10분 안에 뜬다. 그 전이라도 다음이 모두 끝나면 5분 안에 뜬다: #5 판 2 착지 · 큐 7 머지. "
+                   "그때도 사용량을 못 읽으면 여유를 보지 않고 띄운다.")
+    tracker.resv_set(conn, iid, f"{_day(3)}T18:30", "재기 [깨울 대상: 아무 글]")      # 문법 밖 표지는 그대로 싣는다
+    assert _attr(_forms(_win(conn, iid, "edit"))["book"], "data-was-early") == "아무 글"
+    assert '<dt hidden>더 일찍</dt>' in _win(conn, _issue(conn), "book")
+
+
+def test_engine_warnings_read_the_timer_cache(conn, monkeypatch):
+    import time as _time
+    iid = _issue(conn)
+    h = _win(conn, iid, "book")
+    assert "배치 tick" not in h and "머지 워커" not in h                       # 캐시가 없으면 모른다
+    now = _time.time()
+    cache = {"at": now - 3600, "units": {"merge-worker": {"state": "on", "last_at": now - 60}}}
+    monkeypatch.setattr(resv_view.timers, "read_cache", lambda: cache)
+    h = _win(conn, iid, "book")
+    assert "정한 때도 계정 여유도 안 뜬다" in h and resv_view.MW_OFF not in h and _attr(_forms(h)["book"], "data-early-off") == "0"
+    cache.update(at=now - 60, units={"merge-worker": {"state": "missing", "last_at": None}})
+    h = _win(conn, iid, "book")
+    assert "정한 때도 계정 여유도 안 뜬다" not in h and resv_view.MW_OFF in h and _attr(_forms(h)["book"], "data-early-off") == "1"
+    assert h.index(resv_view.MW_OFF) > h.index('<details class="rsv-early"')
+
+
+def test_engine_held_reservation_says_it_waits_for_room(conn):
+    iid = _reserved(conn, 2)
+    tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
+    assert resv_view.HELD_ACCT in _win(conn, iid, "edit")
+
+
+def test_skip_perms_stands_on_its_own_line(conn):
+    tracker.setting_set(conn, "launch.skip_perms", "1")
+    h = _win(conn, _issue(conn), "book")
+    assert '<span class="sub"><b>권한 확인 생략</b> · 세션 발사 기본값</span>' in h and " · 권한 확인 생략</span>" not in h
+
+
+def test_nothing_to_do_says_why_the_booking_went(conn):
+    iid = _issue(conn)
+    h = _win(conn, iid, "edit")
+    assert "지금은 예약이 없다" in h and f'href="/issues/{iid}/resv?do=book" data-resv data-rs-next>' in h and "새로 예약하기" in h
+    tracker.resv_set(conn, iid, _day(3), "")
+    tracker.add_event(conn, "resv_on", issue_id=iid, detail=f"0:{_day(3)}T08:00")
+    conn.execute("UPDATE session_event SET at=? WHERE issue_id=?", (f"{_day(0)}T07:00:00", iid))
+    conn.commit()
+    assert resvact.cancel(conn, iid, was=f"{_day(3)}T08:00")[0] == 200
+    conn.execute("UPDATE issue_log SET at=? WHERE issue_id=?", (f"{_day(0)}T07:10:00", iid))
+    conn.commit()
+    h = _win(conn, iid, "edit")
+    assert "에 예약을 취소했다 — 내가 띄울 때까지 안 뜬다" in h and "새로 예약하기" in h
+    tracker.add_session(conn, iid, "t1")
+    conn.execute("UPDATE issue_session SET created=? WHERE issue_id=?", (f"{_day(0)}T07:20:00", iid))
+    conn.commit()
+    h = _win(conn, iid, "edit")
+    assert re.search(r"1회차가 \d\d-\d\d \d\d:\d\d 에 떠서 예약은 쓰였다", h) and f'href="/issues/{iid}#launch" data-rs-next>' in h
+    assert "1회차 보기" in h and "play_circle" in h
 
 
 # ── 지금 띄우기와 사건 예약의 취소 ──────────────────────────────────────────
@@ -136,7 +285,7 @@ def test_book_window_on_a_recheck_issue_says_to_clear_the_date_first(conn):
 def test_now_window_is_the_head_line_launch_form(conn):
     iid = _reserved(conn, rounds=1)
     h = _win(conn, iid, "now", back="/")
-    assert f"{_wd(_day(6))} 08:00 을 기다리지 않고 바로 띄운다." in h and f"{_wd(_day(6))} 08:00 그대로 — 그날 또 뜬다" in h
+    assert f"{_wd(_day(6))} 08:00 을 기다리지 않고 바로 띄운다." in h and f"{_wd(_day(6))} 08:00 그대로 — 그때 또 뜬다" in h
     assert resv_view.LEDGER_NOTE in h and "이레 지켜보기" in h
     (action, _attrs, body), = _launch_forms(h)
     assert action == f"/issues/{iid}/session" and "지금 2회차 띄우기" in body and _hidden(body)["back"] == flow.NOW_BACK
@@ -212,17 +361,17 @@ def test_book_change_and_cancel_by_post(lc, conn, morning, monkeypatch):      # 
     monkeypatch.setattr(sessionlist, "drop_list_cache", lambda: dropped.append(1))
     iid = _issue(conn)
     code, body = _post(lc, iid, act="book", at=_day(7), day=_day(1), cond="재기\n둘째", was="", fmt="json")
-    assert (code, json.loads(body)) == (200, {"ok": True, "said": f"예약했다 — {_day(7)[5:]} 08:00 에 띄운다"}) and dropped == [1]
+    assert (code, json.loads(body)) == (200, {"ok": True, "said": f"예약했다 — {_day(7)[5:]} 08:00 에 띄운다", "field": ""}) and dropped == [1]
     row = tracker.get(conn, iid)
-    assert (row["resv_at"], row["resv_cond"]) == (_day(7), "재기 둘째")
+    assert (row["resv_at"], row["resv_cond"]) == (f"{_day(7)}T08:00", "재기 둘째")     # 새로 쓰는 꼴은 늘 시각을 붙인다(이슈 #20485 3-2)
     assert _post(lc, iid, act="book", at="pick", day=_day(9), was=_day(7), fmt="json")[0] == 200
-    assert (tracker.get(conn, iid)["resv_at"], tracker.get(conn, iid)["resv_cond"]) == (_day(9), "")
+    assert (tracker.get(conn, iid)["resv_at"], tracker.get(conn, iid)["resv_cond"]) == (f"{_day(9)}T08:00", "")
     # 그새 바뀐 예약 — 아무것도 안 바꾸고 지금 것을 말한다
     for act in ("book", "cancel"):
         code, body = _post(lc, iid, act=act, at=_day(1), was=_day(7), fmt="json")
         assert code == 409 and not json.loads(body)["ok"] and f"예약 {_day(9)[5:]}" in json.loads(body)["said"]
-    assert tracker.get(conn, iid)["resv_at"] == _day(9) and dropped == [1, 1]
-    assert json.loads(_post(lc, iid, act="cancel", was=_day(9), fmt="json")[1]) == {"ok": True, "said": "예약을 취소했다 — 내가 띄울 때까지 안 뜬다"}
+    assert tracker.get(conn, iid)["resv_at"] == f"{_day(9)}T08:00" and dropped == [1, 1]     # 새로 쓰는 꼴은 늘 시각을 붙인다(이슈 #20485 3-2)
+    assert json.loads(_post(lc, iid, act="cancel", was=_day(9), fmt="json")[1]) == {"ok": True, "said": "예약을 취소했다 — 내가 띄울 때까지 안 뜬다", "field": ""}
     assert tracker.get(conn, iid)["resv_at"] == "" and tracker.NO_LAUNCH_TAG in tracker.get(conn, iid)["tags"]
 
 
@@ -312,3 +461,16 @@ def test_every_screen_that_opens_the_window_loads_it():
     import flow_view
     for fn in (flow_view.render_page, issues.render_issue_detail):
         assert "ui.RESV_JS" in inspect.getsource(fn)
+
+
+def test_post_refusal_names_the_field(lc, conn, morning):      # noqa: F811
+    """거절을 세울 칸(이슈 #20485 3-2) — 시각 꼴은 `time`, 조건 꼴은 `early`, 낡은 창은 빈 칸(거절 띠)."""
+    iid = _issue(conn)
+    code, body = _post(lc, iid, act="book", at=_day(2), time="25:00", was="", fmt="json")
+    assert code == 400 and json.loads(body)["field"] == "time"
+    code, body = _post(lc, iid, act="book", at=_day(2), time="18:30", early="#5 판", was="", fmt="json")
+    assert code == 400 and json.loads(body)["field"] == "early"
+    code, body = _post(lc, iid, act="book", at=_day(2), time="1830", was="", fmt="json")
+    assert code == 200 and tracker.get(conn, iid)["resv_at"] == f"{_day(2)}T18:30"
+    code, body = _post(lc, iid, act="book", at=_day(3), time="18:30", was="", fmt="json")
+    assert code == 409 and json.loads(body)["field"] == ""

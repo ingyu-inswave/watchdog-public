@@ -22,12 +22,15 @@
      `drag()` 의 걷개는 손짓이 끝날 때(`pointerup`·`pointercancel`, 끌기가 안 일어난 누름 포함) 불러라 — 묶음을 남기면 다음 누름에
      묶음이 쌓여 시작이 여러 번 온다. 문서 capture `pointerup` 에서 걷어도 Motion 의 `onEnd` 는 온다(실측). */
   if(window.esqFeel)return;
+  /* noteAct — 행동이 실린 알림의 머묾(ms) — 새 이슈 창 담음 알림(이슈 #20485 판 2, 설계서 10절) */
   /* findWait·findLand — 대화 안 찾기(이슈 #20301 설계 5절) 찾기 쉼(치기를 멈춘 뒤 서버를 부르기까지 ms)과 도착 높이(흐름 위에서 비율) */
   var K={swipe:0.5,flingV:120,flingMin:60,slop:8,edge:20,pull:80,resist:0.5,close:0.25,full:24,hold:500,buzz:10,buzzBack:5,
-         undo:10000,again:600,dur:300,sheetDur:220,eat:450,eatLong:1000,pending:5000,note:4000,shot:5000,leave:160,findWait:200,findLand:0.33,
+         undo:10000,again:600,dur:300,sheetDur:220,eat:450,eatLong:1000,pending:5000,note:4000,noteAct:10000,shot:5000,leave:160,findWait:200,findLand:0.33,
          /* 이슈 스카이라인(#20328 판 2·3, 시안 R4.8) — 옮김·높이 전환, 사건이 닿은 건물 맥박, 되돌이 표지가 고리를 도는 시간(ms),
             전광판 누른 뒤 아래 줄·번인 옮김 간격(ms) */
          skyFly:700,skyGrow:300,skyPulse:600,skyLoop:900,skyPeek:5000,skyShift:60000,
+         /* 화면 마킹 가장 작은 넓이·손잡이 방향키 한 칸(px, 이슈 #20485 판 2) */
+         mkMin:8,mkStep:8,
          spring:{stiffness:420,ratio:0.92,restDelta:0.5,restSpeed:4},sheet:{stiffness:380,ratio:0.92},pop:{stiffness:520,damping:30}};
   var EASE='cubic-bezier(0.2,0,0,1)';
   /* 진행(0~1)을 되감는 스프링의 멈춤 문턱 — `K.spring` 의 0.5·4 는 px 눈금이라 0~1 값에는 첫 프레임에 멈춘다 */

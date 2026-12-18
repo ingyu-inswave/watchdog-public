@@ -49,10 +49,12 @@ import time
 import urllib.parse
 
 import auth
+import autorepair   # 머지 큐 카드 잡 줄의 띠 꼴(이슈 #20277)
 import config
 import connect_view
 import defaults
 import mylinks_view
+import pace   # 처리량 단계 — 두 상한 밑 지금 값과 손 줄(이슈 #20511)
 import people
 import plugin_registry
 import subbrake
@@ -90,7 +92,7 @@ VIEW_CARD_JS = """(function(){
     sels.forEach(function(s){var v=pick(g,s.getAttribute('data-view-key'));if(s.value!==v)s.value=v;});
   }
   sels.forEach(function(s){
-    s.addEventListener('change',function(){var w=window.wdView;if(w&&w.setKey)w.setKey(s.getAttribute('data-view-key'),s.value);});
+    s.addEventListener('change',function(){var w=window.wdView,k=s.getAttribute('data-view-key');if(k==='view.theme'&&w&&w.pickTheme)w.pickTheme(s.value);else if(w&&w.setKey)w.setKey(k,s.value);});
   });
   function hook(){
     var w=window.wdView;
@@ -184,6 +186,24 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False):
 
 
 MARK_GROUP = "mark"                              # 「화면 마킹」 카드(이슈 #20442) — 팀에 든 콘솔에만 선다
+
+
+def _pace_note(key, cur):
+    """처리량 단계가 지금 건 수(판단 26) — 두 상한과 단계 칸 값 밑 한 줄. 다른 칸·못 읽었으면 빈 글."""
+    if cur is None:
+        return ""
+    if key in ("launch.queue_cap", "launch.spawn_cap"):
+        n = cur.queue if key == "launch.queue_cap" else cur.spawn
+        return f'<div class="meta">처리량 단계로 지금 {n}개</div>'
+    if key == "launch.pace":
+        who = "자동" if cur.setting == "auto" else "손"
+        return (f'<div class="meta">지금 {pace.NAMES[cur.level]}({who}) · '
+                f'<a href="{ui.base()}/usage#pace">사용량 화면에서 보기</a></div>')
+    return ""
+
+
+ASK_GROUP = "ask"                                # 「팀원 요청」 카드(이슈 #20494 판 3) — 합류 안 한 콘솔엔 한 줄이 붙는다
+ASK_NOT_JOINED = "팀 서버에 합류하면 쓴다"
 
 
 def _mark_state(conn):
@@ -486,6 +506,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         try:
             vals = defaults.load(conn, user=auth.acting_user())
             mark = _mark_state(conn)
+            cur = pace.current(conn, time.time())
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -503,9 +524,11 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
             continue               # 폼 밖 카드(`_desk_card`·`_view_card`)
         fields = ""
         for k in ([] if gid == MARK_GROUP else defaults.keys(gid)):
-            fields += _field(defaults.spec(k), vals[k], _rejected(bad, k))
+            fields += _field(defaults.spec(k), vals[k], _rejected(bad, k), extra=_pace_note(k, cur))
         if gid == MARK_GROUP and mark:
             fields = _mark_fields(vals, mark, bad)
+        if gid == ASK_GROUP and fields and mark is None:     # 합류 안 한 콘솔에도 카드는 서되 한 줄을 붙인다(이슈 #20494 판 3)
+            fields = f'<p class="meta">{ui.esc(ASK_NOT_JOINED)}</p>' + fields
         if not fields:
             continue               # 칸이 없는 그룹은 카드째 없다(「화면 마킹」은 팀 밖 콘솔에서 없다)
         jump.append((f"sec-g-{gid}", title.removesuffix(" 기본값")))
@@ -517,7 +540,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
     jump += [("sec-stage", "폰")]           # 이슈 #20200 판 2 — 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
     jump += [("sec-notify", "알림 게이트"), ("sec-keys", "단축키")]
     body = (
-        f'<style>{ui.SETTINGS_CSS}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}</style><div class="set">{_jump(jump)}'
+        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}</style><div class="set">{_jump(jump)}'
         # 켤 때 빠진 것(이슈 #20434) — 있을 때만 맨 위. 플러그인 꺼짐·틀린 링크 줄 알림이 `#sec-skipped` 로 온다
         + skipped
         # 내 메뉴(이슈 #1647 판단 9 ①) — 고른 것이 없어도 늘 선다. 꼴은 끝의 「단축키」 카드에 머리 아이콘 하나를 더한 것이다(설계 6.8).
@@ -613,11 +636,14 @@ def handle_save(form):
                     refused.append((name, raw))
             if live and (not sent or len(plan) != sent):
                 return 400, "받지 못한 값", ""     # 하나라도 못 받았으면 아무것도 안 쓴다 — 기기에 실패로 남는다
+            old_pace = defaults.get(conn, "launch.pace")
             for s, v in plan:
                 if s.scope == "person":
                     people.pref_set(conn, s.key, viewer, v)
                 else:
                     tracker.setting_set(conn, s.key, v)
+            # 처리량 단계를 바꿨으면 손 줄(이슈 #20511 D6) — 행은 위에서 늘 쓰고, 줄은 값이 바뀔 때만이다
+            pace.note_hand(conn, old_pace, defaults.get(conn, "launch.pace"), now=time.time(), why=pace.SETTINGS_WHY)
         finally:
             conn.close()
     except sqlite3.Error as e:

@@ -336,6 +336,12 @@ def _scope_repo() -> str:
     return "r:" + key
 
 
+# 폰 떠 있는 메뉴의 「이 화면」 칸(`ui.page(acts=…)`) — 브랜치 쪽의 「보기 설정」은 거르기 줄 옆에서 아이콘만이 되었다(이슈 #20278 규칙 1-7).
+# 대상 `viewsheet` 는 화면 스크립트의 그 단추 `[data-pact="viewsheet"]` 다(브랜치 쪽에서만 서고, 다른 쪽에서는 눌러도 아무 일 없다).
+# 아이콘 `tune` 은 화면 스크립트의 `icon('tune')` 리터럴이 폰트 이름 수집(`icon_scan`)에 잡힌다
+ACTS = (("viewsheet", "보기 설정", "tune", "viewsheet"),)
+
+
 def render_page(q, token):
     import config
     import settings_page
@@ -351,4 +357,4 @@ def render_page(q, token):
             f'<div id="gb-root" class="gb-app"{attr}></div>'
             f'<script>{_web("gitbench.js")}</script>')
     # `p`·`m` 은 이 화면에서 Push·머지다(키 표 hides, 이슈 #20292) — 화면 보내기·마킹 단추 툴팁에 그 글자를 달지 않는다
-    return ui.page("Git", body, active="/gitbench", sendkey=False, markkey=False)
+    return ui.page("Git", body, active="/gitbench", sendkey=False, markkey=False, acts=ACTS)

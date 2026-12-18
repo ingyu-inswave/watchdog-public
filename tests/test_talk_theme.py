@@ -89,7 +89,7 @@ def test_default_theme_font_fix_is_scoped_to_the_talk_face():
     root = css.split("#sessionchat.talk{--talk-sans:")[1].split("}")[0]
     assert '"Noto Sans CJK KR"' in root and '"Malgun Gothic"' in root and "font-family:var(--talk-sans)" in root
     assert root.index('"Noto Sans KR"') < root.index('"Noto Sans CJK KR"') < root.index("sans-serif")
-    assert ("#sessionchat.talk code,#sessionchat.talk kbd,#sessionchat.talk samp,#sessionchat.talk pre"
+    assert ("#sessionchat.talk code,#sessionchat.talk samp,#sessionchat.talk pre,#sessionchat.talk .sc-body kbd"
             "{font-family:var(--mono)}") in css
     # 셸 body 스택은 그대로다(관제소 전체는 판 밖)
     assert '"Apple SD Gothic Neo","Noto Sans KR",sans-serif;' in (WEB / "shell.css").read_text(encoding="utf-8")

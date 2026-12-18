@@ -40,7 +40,8 @@ SRC_DETAIL = "새 이슈 판"
 FAIL_HEAD = "[첨부 실패]"
 NO_LAUNCH_TAIL = " — 세션은 띄우지 않았다"
 TITLE_MISSING = "첫 줄(제목)을 적어야 담을 수 있다"
-NEW_TIP = "새 이슈 — 첫 말과 파일을 넣고 바로 세션을 띄운다 (n)"
+NEW_NAME = "새 이슈"                                  # 뜻 사전의 글 이름(`iconwords.py`) — 아이콘만 단추의 `aria-label`
+NEW_TIP = "새 이슈 — 지금 화면 옆에 창을 여닫는다 (n)"   # 끝 「(n)」은 툴팁 글쇠 상자(`data-kbd`)가 있으면 `tip.js` 가 뗀다
 CLOSE_TIP = "닫기 — 쓰던 글과 첨부는 남는다"
 REPOS_PATH = "/repos"                               # `repos_page.PATH` 와 같은 값(그물 `tests/test_newissue_2344.py`)
 PC_NOTE = "세션이 대신할 수 없는 일이다. 담아 두면 PC 에서 이 이슈를 열어 적힌 대로 하면 된다."
@@ -49,6 +50,13 @@ PRESET_CLOSE_TIP = "닫기 — 쓰던 글은 남는다"           # 쪽이 바�
 MANIFEST_TODO = {"id": "manifest", "title": "저장소 선언 파일 올리기", "pc": True, "body": (
     f"폴더: \n아래를 {repos.DEFAULT_MANIFEST} 로 기본 브랜치에 올린다. base 는 기본 브랜치 이름, cmd 는 머지 전에 돌릴 시험 명령이다.\n\n"
     + repos.MIN_MANIFEST.strip())}
+# 새 이슈 창(이슈 #20485 판 2 3-1) — 보던 화면 줄 칸 한도(외부 입력 막이, 설계서 16절)와 창 조각의 글
+WHERE_PATH_MAX = 300
+WHERE_TITLE_MAX = 120
+WHERE_LABEL = "보던 화면 함께 적기"
+WHERE_HEAD = "보던 화면: "
+SETTINGS_LAUNCH = "/settings#sec-g-launch"
+FRAG_MISSING = "채울 글을 찾지 못했다 — 저장소 화면에서 다시 연다"
 REFINE_NOTE = ("다듬어 담기는 담은 뒤 AI 세션이 명확한 이슈로 다시 써 계보에 올리고 원 이슈를 닫는다. 클로드에게는 처리 주체를 "
                "클로드로 정한다. 둘 다 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다.")
 
@@ -64,20 +72,30 @@ def limits_text():
     return f"한 파일 {_mb(issue_file.MAX_FILE_BYTES)}, 한 번에 {_mb(issue_file.MAX_UPLOAD_BYTES)}까지"
 
 
-def button():
+def button(empty=False):
     """도구줄 오른쪽 「새 이슈」 — 테두리 단추(판단 22). 링크라 JS 가 없어도 `#new` 로 판이 선다. 같은 쪽에서는
-    `newissue.js` 가 이동을 막고 판을 연다."""
-    return (f'<a class="ni-new" href="{ui.esc(ui.addr(NEW_HREF))}" data-wd-new{ui.tip(NEW_TIP)}>'
-            f'{ui.icon("note_add")} 새 이슈</a>')
+    `newissue.js` 가 이동을 막고 판을 연다.
+
+    도구줄 것은 아이콘만이다(단추 규칙 #20253 어긋남 39) — 이름은 `aria-label`, 툴팁 끝 글쇠 `n` 은 `data-kbd`.
+    `empty` 는 빈 목록 자리의 다음 동작(1-8)이라 아이콘+글자를 그대로 두고 `data-keep-label="next"` 를 단다."""
+    if empty:
+        return (f'<a class="ni-new" href="{ui.esc(ui.addr(NEW_HREF))}" data-wd-new data-keep-label="next"{ui.tip(NEW_TIP)}>'
+                f'{ui.icon("note_add")} 새 이슈</a>')
+    return (f'<a class="ni-new ni-ic" href="{ui.esc(ui.addr(NEW_HREF))}" data-wd-new data-kbd="n" aria-label="{NEW_NAME}"'
+            f'{ui.tip(NEW_TIP)}>{ui.icon("note_add")}</a>')
 
 
-def _launch_line(launch):
-    """판 바닥 띄우기 기본값 한 줄(판단 25) — 「지금 <model> · <effort>」. effort 가 '-'(지정 안 함)면 모델만."""
+def _launch_line(launch, stay=False):
+    """판 바닥 띄우기 기본값 한 줄(판단 25) — 「지금 <model> · <effort>」. effort 가 '-'(지정 안 함)면 모델만.
+    `stay` 는 새 이슈 창(이슈 #20485 판 2)에서 띄운 뒤 보던 화면에 머무는 갈래다 — 거짓이면 JS 없는 길의 쪽 폼 글 그대로."""
     model = launch.get("launch.model") or "opus"
     effort = launch.get("launch.effort") or "-"
     now = model if effort in ("", "-") else f"{model} · {effort}"
     if launch.get("launch.skip_perms") and not (launch.get("launch.perm_mode") or "").strip("-"):
         now += " · 권한 확인 생략"   # 판 단추는 이 값을 곧바로 쓴다(상세 폼은 초기 체크만) — 켜져 있으면 말한다(리뷰 Minor)
+    if stay:
+        return (f"세션은 설정의 띄우기 기본값(지금 {now})으로 뜨고, 띄워도 이 화면에 머문다. "
+                "이번만 다르게 띄우려면 「담기만」 뒤 이슈에서 띄운다.")
     return (f"세션은 설정의 띄우기 기본값(지금 {now})으로 뜨고, 뜨면 대화 면으로 간다. "
             "옵션을 바꾸려면 「담기만」 뒤 상세에서 띄운다.")
 
@@ -251,7 +269,7 @@ def _home(conn, fields, iid):
     return f"{REPOS_PATH}?added={int(iid)}" + (f"#repo-{key}" if key and repos.get(conn, key) else "")
 
 
-def sheet(token, back, launch, projects="", preset=None, tails=None, pick=""):
+def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *, win=False, primary="launch", after="talk", where=None):
     """판 폼 한 벌(시안 `composePane` 그대로). `launch` 는 `defaults.load(conn, "launch")` 꼴이다. `projects` 는
     `project_field` 의 접이(합류 안 했으면 빈 글)다. `preset` 은 같은 이름 함수의 값, `tails` 는 그때의 팀 꼬리다. `pick` 은 `preset`
     없는 판의 저장소 접이(`pick_row`)다 — 둘 다 안 주면 저장소 줄이 없고 HTML 이 종전과 바이트까지 같다.
@@ -259,7 +277,11 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick=""):
     폼 하나가 세 단추를 다 싣는다 — 「담기만」은 이름 없는 제출, 「담고 세션 시작」은 `launch=1`, 접이의 둘은 `refine=1`·
     `to_claude=1`. JS 가 없으면 그 값이 그대로 가고 서버가 302 로 답한다. JS 는 같은 칸을 `FormData` 로 모아 `fmt=json` 을 싣는다.
     닫기는 `#` 링크(JS 없으면 `:target` 이 풀린다). 데이터 속성의 한도는 `issue_file` 상수 — 넣는 순간 재는 화면과 서버가 같은
-    값을 본다."""
+    값을 본다.
+
+    `win` 이 참이면 새 이슈 창의 조각이다(이슈 #20485 판 2 3-1, `frag`) — 폼 머리(`.ni-h`)와 가림막이 없고(창 머리가 대신한다), 채운
+    단추 갈래 `primary`(`save`·`launch`)와 띄운 뒤 갈래 `after`(`stay`·`talk`)를 폼 데이터 속성에 싣는다. `where` 가 `{"on": bool}` 이면
+    「보던 화면 함께 적기」 체크 줄이 선다. `win` 이 거짓이면 HTML 이 종전과 바이트까지 같다."""
     ic = ui.icon
     attrs = hidden = filled = ""
     repo = pick
@@ -275,32 +297,54 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick=""):
             rows, hint = max(6, min(len(lines) + 1, 14)), f"제목: {ui.esc(lines[0][:60])}"
         if preset["pc"]:
             lead = "할 말"
+    ks = ' aria-keyshortcuts="Control+Enter"' if win else ""
+    fold_head = ('<span class="ni-fl">다른 방식으로 담기<span class="ni-fh"> — 다듬어 담기 · 클로드에게 맡기고 담기</span></span>' if win
+                 else "다른 방식으로 담기")
     if preset and preset["pc"]:
         other, meta = "", PC_NOTE
-        buttons = '<button class="ni-btn pri" type="submit" data-ni-act="save">담기만</button>'
+        buttons = f'<button class="ni-btn pri" type="submit" data-ni-act="save"{ks}>담기만</button>'
     else:
-        other = (f'<details class="ni-fold"><summary>{ic("expand_more")}다른 방식으로 담기</summary><div class="ni-fb">'
+        other = (f'<details class="ni-fold"><summary>{ic("expand_more")}{fold_head}</summary><div class="ni-fb">'
                  '<button class="ni-btn" type="submit" name="refine" value="1" data-ni-act="refine">다듬어 담기</button>'
                  '<button class="ni-btn" type="submit" name="to_claude" value="1" data-ni-act="toclaude">클로드에게 맡기고 담기</button>'
                  f'</div><p class="ni-hint">{REFINE_NOTE}</p></details>')
-        meta = _launch_line(launch)
-        buttons = ('<button class="ni-btn" type="submit" data-ni-act="save">담기만</button>'
-                   f'<button class="ni-btn pri" type="submit" name="launch" value="1" data-ni-act="launch">{ic("play_arrow")}'
-                   '담고 세션 시작</button>')
+        meta = _launch_line(launch, stay=win and after != "talk")
+        if not win:
+            buttons = ('<button class="ni-btn" type="submit" data-ni-act="save">담기만</button>'
+                       f'<button class="ni-btn pri" type="submit" name="launch" value="1" data-ni-act="launch">{ic("play_arrow")}'
+                       '담고 세션 시작</button>')
+        else:
+            save_pri = primary != "launch"
+            save = f'<button class="ni-btn{" pri" if save_pri else ""}" type="submit" data-ni-act="save"{ks if save_pri else ""}>담기만</button>'
+            go = (f'<button class="ni-btn{"" if save_pri else " pri"}" type="submit" name="launch" value="1" data-ni-act="launch"'
+                  f'{"" if save_pri else ks}>{ic("play_circle")}담고 세션 시작</button>')
+            buttons = go + save if save_pri else save + go     # 채운 것이 끝(오른쪽)에 선다
+    if not win:
+        head = ('<div class="ni-h"><div class="ni-hx"><h2>새 이슈</h2>'
+                f'<div class="ni-t2">첫 줄은 제목, 둘째 줄부터는 {lead}</div></div>'
+                f'<a class="ni-ib" href="{ui.esc(ui.addr(close))}" data-ni-close aria-label="새 이슈 {tip}" title="{tip}">{ic("close")}</a></div>')
+        scrim = f'<a class="ni-scrim" href="{ui.esc(ui.addr(close))}" data-ni-close tabindex="-1" aria-hidden="true"></a>'
+        where_row = set_link = ""
+    else:
+        head = scrim = ""
+        attrs += f' data-ni-win data-ni-primary="{ui.esc(primary)}" data-ni-after="{ui.esc(after)}"'
+        where_row = ("" if where is None else
+                     f'<label class="ni-where"><input type="checkbox" data-ni-where{" checked" if where.get("on") else ""}> {WHERE_LABEL}</label>'
+                     '<p class="ni-hint" data-ni-where-line></p>' + ui.hidden("where_path", "") + ui.hidden("where_title", ""))
+        set_link = ("" if preset and preset["pc"] else
+                    f'<a class="ni-set" href="{ui.esc(ui.addr(SETTINGS_LAUNCH))}" data-ni-set>띄우기 기본값 바꾸기</a>')
     return (
         f'<form id="new" class="ni" action="{ui.base()}{PATH}" method="post" enctype="multipart/form-data"'
         f' aria-label="새 이슈" data-max-file="{issue_file.MAX_FILE_BYTES}"'
         f' data-max-total="{issue_file.MAX_UPLOAD_BYTES}" data-max-n="{issue_file.MAX_UPLOAD_FILES}"'
         f' data-note-max="{tracker.FILE_NOTE_MAX}"{attrs}>'
         + ui.hidden("token", token) + ui.hidden("back", back) + hidden
-        + '<div class="ni-h"><div class="ni-hx"><h2>새 이슈</h2>'
-          f'<div class="ni-t2">첫 줄은 제목, 둘째 줄부터는 {lead}</div></div>'
-          f'<a class="ni-ib" href="{ui.esc(ui.addr(close))}" data-ni-close aria-label="새 이슈 {tip}" title="{tip}">{ic("close")}</a></div>'
-          '<div class="ni-b">'
+        + head
+        + '<div class="ni-b">'
           '<label class="ni-vh" for="ni-text">새 이슈 글</label>'
           f'<textarea id="ni-text" name="text" rows="{rows}" data-wd-compose autocomplete="off"'
           f' placeholder="첫 줄 — 할 일 한 줄&#10;둘째 줄부터 — 세션에게 할 말">{filled}</textarea>'
-          f'<p class="ni-hint" data-ni-title>{hint}</p>{repo}'
+          f'<p class="ni-hint" data-ni-title>{hint}</p>{where_row}{repo}'
           '<div class="ni-drop" data-ni-drop>'
           '<div class="ni-dh"><h3 class="ni-sh">첨부 <span class="ni-c" data-ni-n>0</span></h3>'
           f'<label class="ni-btn">{ic("attach_file")}파일 넣기'
@@ -315,9 +359,8 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick=""):
           '</div>'
           '<div class="ni-f">'
           '<div class="ni-alert" data-ni-alert role="alert" hidden></div>'
-          f'<p class="ni-meta">{ui.esc(meta)}</p>'
-          f'<div class="ni-bt" data-ni-bt>{buttons}</div></div></form>'
-          f'<a class="ni-scrim" href="{ui.esc(ui.addr(close))}" data-ni-close tabindex="-1" aria-hidden="true"></a>')
+          f'<p class="ni-meta">{ui.esc(meta)}</p>{set_link}'
+          f'<div class="ni-bt" data-ni-bt>{buttons}</div></div></form>' + scrim)
 
 
 def block(token, back, preset=None):
@@ -325,13 +368,75 @@ def block(token, back, preset=None):
     `#new`·끌어 놓기)과 보내기를 맡는다(`window.WdNewIssue`). 저장소 화면은 `preset` 을 주고, 저장소 줄의 스타일(`ui.REPOPICK_CSS`)은 그 화면이 싣는다.
     그 밖의 화면은 「안 정함」 저장소 접이(`pick_row`, 이슈 #20179 판 2 갈림길 5)를 늘 세우고 그 스타일을 자산 링크(`ui.REPOPICK_CSS_URL`)로
     잇는다 — 판정을 못 읽으면 접이 없이 선다."""
+    hook = f"<script>{ui.NEWISSUE_HOOK_JS}</script>"   # 새 이슈 창 갈고리(이슈 #20485 판 2) — JS 가 돌면 쪽 폼을 걷고 창을 부른다
     if preset:
         form = sheet(token, back, _launch_defaults(), _project_field(), preset, _tails(preset["judged"]))
-        return form + f"<script>{ui.NEWISSUE_JS}</script>"
+        return form + hook
     parts = _pick_parts()
     form = sheet(token, back, _launch_defaults(), _project_field(), pick=pick_row(*parts, ui.shown_scope()) if parts else "")
     css = f'<link rel="stylesheet" href="{ui.addr(ui.REPOPICK_CSS_URL)}">' if parts else ""
-    return css + form + f"<script>{ui.NEWISSUE_JS}</script>"
+    return css + form + hook
+
+
+def _person_settings():
+    """새 이슈 창 설정 셋(`newissue.*`, 보는 사람 값) — 못 읽으면 공장값(창 하나가 조각을 막지 않는다)."""
+    keys = ("newissue.primary", "newissue.after_launch", "newissue.where")
+    try:
+        import auth                  # 늦은 import — 순환 막이(`flow_view.open_in` 꼴)
+        conn = tracker.connect()
+        try:
+            return {k: defaults.get(conn, k, auth.acting_user()) for k in keys}
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        f = defaults.factory("ui")
+        return {k: f.get(k) for k in keys}
+
+
+def _no_where(seen):
+    """보던 화면 줄이 서지 않는 화면 — 이슈 목록(`/issues`, 쿼리 무엇이든)."""
+    return (seen or "").split("?")[0].split("#")[0] == "/issues"
+
+
+def frag(token, q):
+    """`GET /issues/new?frag=1` — 새 이슈 창 속 폼 조각 `(code, html)`(이슈 #20485 판 2 3-1, 설계서 6절). `q` 는 `parse_qs` 꼴이다.
+    `back` 은 보던 화면 경로 — 폼 칸에는 `issues.safe_back` 로 접은 값이 가고, 보던 화면 줄을 세울지는 접기 전 값으로 가른다.
+    `new`·`for` 가 있으면 저장소 화면의 채운 조각이고 모르는 이름이면 404 와 까닭 한 줄이다."""
+    def one(k):
+        return (q.get(k) or [""])[0]
+    seen = one("back")
+    back = issues.safe_back(seen)
+    key, want = one("new"), one("for")
+    p = tails = None
+    if key or want:
+        import repos_page            # 늦은 import — repos_page 가 newissue 를 늦게 싣는다
+        p = preset(repos_page.judged()[0], key, want)
+        if p is None:
+            return 404, f'<p class="ni-hint" role="alert">{ui.esc(FRAG_MISSING)}</p>'
+        tails = _tails(p["judged"])
+    st = _person_settings()
+    primary = st.get("newissue.primary") if st.get("newissue.primary") in ("save", "launch") else "save"
+    after = st.get("newissue.after_launch") if st.get("newissue.after_launch") in ("stay", "talk") else "stay"
+    where = None if p or _no_where(seen) else {"on": st.get("newissue.where") in (True, 1, "1")}
+    kw = {"win": True, "primary": primary, "after": after, "where": where}
+    if p:
+        form = sheet(token, back, _launch_defaults(), _project_field(), p, tails, **kw)
+        return 200, f"<style>{ui.REPOPICK_CSS}</style>" + form
+    parts = _pick_parts()
+    form = sheet(token, back, _launch_defaults(), _project_field(), pick=pick_row(*parts, ui.shown_scope()) if parts else "", **kw)
+    css = f'<link rel="stylesheet" href="{ui.addr(ui.REPOPICK_CSS_URL)}">' if parts else ""
+    return 200, css + form
+
+
+def where_line(path, title):
+    """보던 화면 한 줄(설계서 12절) — 「보던 화면: <제목> — <주소>」, 꼴이 틀리면 빈 글(그 줄만 안 붙이고 담기는 한다).
+    주소는 `/` 로 시작하고 `WHERE_PATH_MAX` 자 안, 줄바꿈이 없어야 한다. 제목은 `WHERE_TITLE_MAX` 자 안이고 줄바꿈이 없어야 한다."""
+    path, title = path or "", (title or "").strip()
+    if not path.startswith("/") or len(path) > WHERE_PATH_MAX or len(title) > WHERE_TITLE_MAX:
+        return ""
+    if any(c in path + title for c in "\r\n"):
+        return ""
+    return f"{WHERE_HEAD}{title or path} — {path}"
 
 
 # ── 한 번 길(POST /issues/new, multipart) ────────────────────────────────────
@@ -544,6 +649,9 @@ def handle_post(fields, files):
         title, body = _f(fields, "title").strip(), issues._norm_text(_f(fields, "body")).strip()
     if not title:
         return _refused(js, TITLE_MISSING)
+    line = where_line(_f(fields, "where_path"), _f(fields, "where_title"))   # 새 이슈 창의 보던 화면(#20485 판 2)
+    if line:
+        body = (body + "\n\n" if body else "") + line
     to = _f(fields, "to")
     if to == "keeper":
         return _to_keeper(title, body, files)

@@ -646,3 +646,19 @@ def test_both_opts_renderers_carry_the_shown_marker(sess_job):
     assert batch.OPTS_SHOWN in batch._opts_rows(job)
     assert batch.OPTS_SHOWN in batch._mq_opts(job)
     assert 'name="opts_shown"' in batch.OPTS_SHOWN
+
+
+# ── 잡의 띠(이슈 #20277) ─────────────────────────────────────────────────
+
+def test_row_strip_sits_outside_the_press_target_and_on_top_of_the_cell():
+    li = _li(_item(), live="<i>띠</i>")
+    strip = '<div class="mq-live"><i>띠</i></div>'
+    assert li.endswith(f"</details>{strip}</li>") and li.count(strip) == 2
+    assert f'data-job="7">{strip}' in li                            # 펼친 칸 맨 위 — 폰 시트가 이 칸을 복제한다
+    assert strip not in re.search(r"<summary.*?</summary>", li, re.S).group(0)
+    assert li.replace(strip, "") == _li(_item())                    # 띠가 없으면 종전 그대로
+
+
+def test_landed_row_carries_the_strip_first():
+    li = _li(_item(), live="<i>띠</i>", landed=True)
+    assert 'data-landed' in li and li.index('class="mq-live"') < li.index("data-bt-sw")

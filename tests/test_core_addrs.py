@@ -23,6 +23,8 @@ OPEN_PREFIXES = {"/fragment/"}
 SAMPLES = {
     "_SEC_TALK_RE.fullmatch(u.path)": "/secretary/12",
     "merge_gate_view.parse_path(u.path)[0] is not None": "/merge/12/gate",
+    "parse_issue_path(u.path)[1] == askcard.TURN_ACTION": "/issues/12/ask-turn",
+    "parse_issue_path(u.path)[1] == askcard.DRAFT_ACTION": "/issues/12/ask-draft",
 }
 
 

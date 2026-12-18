@@ -210,3 +210,73 @@ def test_control_char_in_status_reads_as_unreadable():
     assert pl.parse_ledger(body)[2].state == "?"
     assert "못 읽는 상태 줄" in pl.prompt_block(body, 1)      # describe 가 터지지 않는다
     assert pl.parse_status("기다림 2999-01-01 — 탭\t조건")["state"] == "기다림"   # 탭은 공백으로 둔다
+
+
+# ---- 기다림 줄의 시각(이슈 #20485 3-2) ------------------------------------------
+
+def test_wait_status_reads_time():
+    st = pl.parse_status("기다림 2026-12-18 18:30 — 재기")
+    assert (st["state"], st["date"], st["hm"], st["cond"]) == ("기다림", "2026-12-18", "18:30", "재기")
+    st = pl.parse_status("기다림 2026-12-18 — 18:30 회의")        # 조건 안의 시각 글은 조건이다
+    assert (st["hm"], st["cond"]) == ("", "18:30 회의")
+    assert pl.parse_status("기다림 2026-12-18 25:00 — x")["state"] == "?"
+
+
+def test_format_status_time_round_trips():
+    assert pl.format_status("기다림", date="2026-12-18", cond="c", hm="08:00") == "기다림 2026-12-18 — c"
+    v = pl.format_status("기다림", date="2026-12-18", cond="c", hm="18:30")
+    assert v == "기다림 2026-12-18 18:30 — c"
+    st = pl.parse_status(v)
+    assert pl.format_status(st["state"], date=st["date"], cond=st["cond"], hm=st["hm"]) == v
+
+
+def test_pan_when_is_wake_key():
+    assert pl.Pan(k=1, n=1, title="", state="기다림", date="2026-12-18").when == "2026-12-18"
+    assert pl.Pan(k=1, n=1, title="", state="기다림", date="2026-12-18", hm="18:30").when == "2026-12-18 18:30"
+
+
+def test_wait_due_by_minute():
+    p = pl.Pan(k=1, n=1, title="", state="기다림", date="2026-12-18", hm="18:30", cond="x")
+    q = pl.Pan(k=2, n=2, title="", state="기다림", date="2026-12-18", cond="x")        # 시각 없는 줄 = 08:00
+    assert [x.k for x in pl.wait_due([p, q], "2026-12-18T18:29:59")] == [2]
+    assert [x.k for x in pl.wait_due([p, q], "2026-12-18T18:30:00")] == [1, 2]
+    assert [x.k for x in pl.wait_due([p, q], "2026-12-18T07:59:59")] == []
+    assert [x.k for x in pl.wait_due([p, q], "2026-12-18")] == [1, 2]        # 옛 부름 — 그날 안 모두
+
+
+def _ledger_conn(conn, s2):
+    import tracker
+    body = LEDGER.replace("### 판 3/3 – 매일 점검\n크기: M\n", f"### 판 3/3 – 매일 점검\n크기: M\n{s2}\n")
+    return tracker.create(conn, "트랙", size="L", body=body)
+
+
+def test_wake_note_date_key_skips_timed_line(conn):
+    import tracker
+    iid = tracker.create(conn, "트랙", size="L", body=LEDGER)
+    tracker.add_log(conn, iid, "[판 깨움] 판 2 2026-12-18 18:30 — launched")
+    assert pl.wake_note(conn, iid, 2, "2026-12-18") is None
+    assert pl.wake_note(conn, iid, 2, "2026-12-18 18:30") == "launched"
+    tracker.add_log(conn, iid, "[판 깨움] 판 2 2026-12-18 — blocked: x")
+    assert pl.wake_note(conn, iid, 2, "2026-12-18") == "blocked: x"
+    assert pl.wake_note(conn, iid, 2, "2026-12-18 18:30") == "launched"
+
+
+@pytest.fixture
+def at_0930(monkeypatch):
+    import datetime
+    import tracker
+    today = datetime.date.today().isoformat()
+    monkeypatch.setattr(tracker, "_now", lambda: f"{today}T09:30:00")
+    monkeypatch.setattr(tracker, "today_str", lambda: today)
+    return today
+
+
+def test_apply_refuses_past_time_but_keeps_cond_edit(conn, at_0930):
+    today = at_0930
+    iid = _ledger_conn(conn, f"상태: 기다림 {today} — 옛 조건")      # 시각 없는 줄 = 08:00, 이미 지났다
+    code, said = pl.apply(conn, iid, 3, f"기다림 {today} 09:00 — x")
+    assert code == 409 and "지났다" in said
+    code, said = pl.apply(conn, iid, 3, f"기다림 {today} — 새 조건")      # 때 그대로 조건만 고친다
+    assert code == 200, said
+    code, said = pl.apply(conn, iid, 3, f"기다림 {today} 18:30 — 새 조건")
+    assert code == 200 and "기다림 " + today + " 18:30 — 새 조건" in said

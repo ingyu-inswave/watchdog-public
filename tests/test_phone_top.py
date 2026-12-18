@@ -263,8 +263,11 @@ def test_every_act_cell_has_its_target(live):
                 code, _loc, _b = live.get_raw(urllib.parse.urljoin(addr, path))
                 if code not in (200, 302):
                     bad.append(f"{addr} 칸 {key}: {target} → {code}")
-            elif html.count(f'data-pact="{target}"') != 1:
-                bad.append(f'{addr} 칸 {key}: data-pact="{target}" 가 본문에 {html.count(f"data-pact={chr(34)}{target}{chr(34)}")}개')
+            else:
+                # 화면 스크립트가 그리는 단추(Git 작업대의 보기 설정 — 스크립트가 본문에 인라인으로 실린다)는 객체 글 꼴 `'data-pact': '대상'` 이다
+                n = html.count(f'data-pact="{target}"') + html.count(f"'data-pact': '{target}'")
+                if n != 1:
+                    bad.append(f'{addr} 칸 {key}: data-pact="{target}" 가 본문에 {n}개')
     assert seen, "「이 화면」 칸이 있는 화면이 모집단에 하나도 없다 — 그물이 비었다"
     assert not bad, "\n".join(bad)
 

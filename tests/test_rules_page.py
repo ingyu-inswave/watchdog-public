@@ -359,7 +359,7 @@ def test_route_page_and_fragment(world):
         st, html = c.get("/rules")
         assert st == 200 and 'data-ru-list' in html and "/rules?repo=aa" in html
         assert 'data-pact="refresh"' in html and 'data-pact="filter"' in html and "data-ptr-go" in html
-        assert "이 화면은 저장소를 가리지 않는다" not in html          # 보는 저장소를 따르는 화면이다
+        assert "이 화면은 저장소를 가리지 않는다" not in html          # 줄은 모든 화면에서 걷었다(이슈 #20485 4-1)
         st2, frag = c.get("/rules/list")
         assert st2 == 200 and frag.startswith('<div class="ru"')
 

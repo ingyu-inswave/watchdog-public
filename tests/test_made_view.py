@@ -12,7 +12,7 @@ import urllib.parse
 
 import pytest
 
-from helpers import LiveConsole, new_issue
+from helpers import LiveConsole, index_docs, new_issue
 
 import chain_state
 import flow
@@ -180,9 +180,11 @@ def test_next_100_line_and_chunk(monkeypatch):
 
 
 def test_empty_lines(seeded):
+    # 본문 색인이 있어야 길잡이 상자가 비어 선다 — 색인을 못 읽으면 `data-bodyoff` 한 줄이 선다(이슈 #20525)
+    index_docs([dict(kind="issue", key="i:999", body="다른 글", label="x", href="/issues/999")])
     h = _page(q="회의실 예약")
     assert 'class="mv-tbl"' not in h and 'class="mv-row"' not in h
-    # 0건 줄은 공용 `ui.filter_zero`(이슈 #20007 판 3) — 「검색 창에서 「q」 찾기」 단추가 「본문까지 찾기」 일을 한다
+    # 0건 줄은 공용 `ui.filter_zero`(이슈 #20007 판 3) — 「검색 창에서 「q」 찾기」 단추가 「검색 창에서 더 찾기」 일을 한다
     assert '<p data-wd-fzt>「회의실 예약」에 맞는 이슈가 없다</p>' in h and "<span data-gt>" not in h
     assert 'data-sw-q="회의실 예약"' in h and "검색 창에서 「회의실 예약」 찾기" in h
     assert 'data-q="회의실 예약" data-wd-total="0"' in h

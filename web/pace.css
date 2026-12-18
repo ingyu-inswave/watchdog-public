@@ -1,0 +1,51 @@
+/* 처리량 판(이슈 #20511 판 2, 판단 7·9·21·35·43) — 사용량 화면 `#pace-pick`·셸 시트·Claude 계정 화면 줄이 함께 싣는다. 뿌리 `.us.us-pk` 가
+   `.us` 기본값을 스스로 든다(계정 화면에는 `web/usage.css` 가 없다 — 판이 싣는 `us-pc-` 표지 색·손 표지도 여기서 다시 든다).
+   셸 시트에 실린 판은 `us-pk-sh`(`web/pace.js` 의 wrap)가 좌우 16px 안쪽을 준다 — 단계 줄은 `margin:0 -16px` 로 끝까지 칠한다.
+   띠 오른쪽 칸의 「최근 바뀜」 표도 이 이름을 쓴다. */
+.us.us-pk{--us-tap:44px;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.us-pk p,.us-pk h2,.us-pk h3{margin:0;padding:0}
+.us-pk b{font-weight:600}
+.us-pk .msr{flex:none;font-size:calc(16px * var(--uz, 1))}
+.us-pk-h{display:flex;align-items:center;gap:8px;min-height:calc(44px * var(--uz, 1))}
+.us-pk-h h2{flex:1;font-size:calc(16px * var(--uz, 1));font-weight:600}
+.us.us-pk-sh{padding:0 16px}
+.us-pk-x{display:inline-flex;align-items:center;justify-content:center;min-width:calc(44px * var(--uz, 1));min-height:calc(44px * var(--uz, 1));border-radius:8px;color:var(--text);
+  text-decoration:none}
+.us-pk-x .msr{font-size:calc(20px * var(--uz, 1))}
+.us-pk-sec{display:flex;flex-direction:column;gap:4px;padding:8px 0;border-top:1px solid var(--border)}
+.us-pk-sec h3{padding:4px 0;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.us-pk-fine{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.us-pk-fine>span{display:inline-flex;align-items:center;gap:4px}
+.us-pk-cap{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.us-pk-cap b{color:var(--text)}
+.us-pk .us-pc-pin{display:inline-flex;align-items:center;gap:4px;font-weight:600}
+.us-pk .us-pc-ok{color:var(--ok)} .us-pk .us-pc-warn{color:var(--warn)} .us-pk .us-pc-danger{color:var(--danger)} .us-pk .us-pc-mute{color:var(--muted)}
+.us-pk details>summary{display:inline-flex;align-items:center;gap:4px;min-height:var(--us-tap);color:var(--accent);cursor:pointer;list-style:none}
+.us-pk details>summary::-webkit-details-marker{display:none}
+.us-pk details[open]>summary .msr{transform:rotate(180deg)}
+.us-pk details p{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.us-pk-rows{display:flex;flex-direction:column}
+.us-pk-rows button{display:flex;align-items:center;gap:12px;min-height:calc(48px * var(--uz, 1));padding:4px 16px;margin:0 -16px;border:0;
+  border-top:1px solid var(--border);background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.us-pk-rows button:first-child{border-top:0}
+.us-pk-rows button[aria-pressed=true]{background:var(--sel-bg)}
+.us-pk-rows button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.us-pk-dot{flex:none;display:grid;place-items:center;width:20px;height:20px;border:2px solid var(--control-border);border-radius:50%}
+.us-pk-rows button[aria-pressed=true] .us-pk-dot{border-color:var(--accent)}
+.us-pk-rows button[aria-pressed=true] .us-pk-dot::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.us-pk-nm{flex:none;width:calc(40px * var(--uz, 1));font-weight:600}
+.us-pk-ds{flex:1;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.us-pk-t{width:100%;border-collapse:collapse;font-size:calc(12px * var(--uz, 1))}
+.us-pk-t td{height:32px;padding:0 8px 0 0;box-shadow:inset 0 1px 0 var(--border);vertical-align:middle}
+.us-pk .us-pk-t td{height:44px}
+.us-pk-t .msr{margin-right:4px;vertical-align:-3px}
+.us-pk-when,.us-pk-who{width:1%;white-space:nowrap;color:var(--muted)}
+.us-pk-who{text-align:right}
+.us-pk-t td.us-pk-who{padding-right:0}
+.us-pk-uf{display:inline}
+.us-pk-undo{min-height:var(--us-tap, 32px);padding:0 4px;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}
+.us-pk-hist>summary,.us-pk-more>summary{display:inline-flex;align-items:center;gap:4px;min-height:var(--us-tap, 32px);font-size:calc(12px * var(--uz, 1));
+  color:var(--accent);cursor:pointer;list-style:none}
+.us-pk-hist>summary::-webkit-details-marker,.us-pk-more>summary::-webkit-details-marker{display:none}
+.us-pk-hist[open]>summary .msr,.us-pk-more[open]>summary .msr{transform:rotate(180deg)}
+@media (prefers-reduced-motion:reduce){.us-pk summary .msr{transition:none}}

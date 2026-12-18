@@ -435,3 +435,34 @@ def test_css_has_no_raw_colors_in_the_merge_section():
     part = css[css.index("/* 「머지 큐」 절(이슈 #20168)"):]
     part = re.sub(r"/\*.*?\*/", "", part, flags=re.S)
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", part)
+
+
+def test_card_row_shows_the_jobs_live_session(conn, monkeypatch):        # 이슈 #20277
+    import autorepair
+    _repo(conn)
+    jid = _job(conn, "repo.rk.pre", repo="rk")
+    plain = _card(_section(), "rk")
+    assert "mq-live" not in plain
+    sess = {"bg": "aaaaaaaa", "sid": "s", "state": "run", "soft": False, "mins": 34, "href": ""}
+    monkeypatch.setattr(autorepair, "job_sessions", lambda live, now: {"repo.rk.pre": sess, "other": sess})
+    for kw in ({}, {"job": jid}):
+        card = _card(_section(**kw), "rk")
+        assert card.count('<div class="mq-live">') == 2 and "세션 도는 중 · 34분" in card
+
+
+def test_unreadable_strip_leaves_the_card(conn, monkeypatch):
+    import autorepair
+    _repo(conn)
+    _job(conn, "repo.rk.pre", repo="rk")
+    plain = _section()
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    monkeypatch.setattr(autorepair, "read_live", boom)
+    assert _section() == plain
+
+
+def test_settings_page_carries_the_strip_style(conn):
+    import autorepair
+    import settings_page
+    assert autorepair.CSS in settings_page.render_page("T")

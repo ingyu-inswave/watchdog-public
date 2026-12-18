@@ -93,7 +93,7 @@ def test_fetch_counts_one_sequence_across_cached_peek_and_handle_push_paths(monk
     cache.invalidate("merge-push-pending-edge")
     assert merge_queue.push_pending_peek("edge") == (None, "")      # 머지 큐 조각(`queue_facts`) — 뒤에서 받는다
     assert _wait(lambda: fetchstate.state("edge")["fetch_no"] == 3)
-    assert fetchstate.fetch_now(["edge"]) == {"edge": 4}            # 「지금 받기」 — 같은 캐시 키, 같은 수열
+    assert fetchstate.fetch_now(["edge"]) == {"edge": 4}            # 「가져오기」 — 같은 캐시 키, 같은 수열
     assert fetchstate.state("claude")["fetch_no"] == 0              # 저장소마다 따로 센다
     assert fetchstate.state("edge")["state"] == "ok"
 
@@ -254,7 +254,7 @@ def test_sentence_only_when_fetched_no_is_latest_and_per_repo(monkeypatch):
     fetched = fetchstate.parse_fetched("edge:2,claude:1")
     assert fetchstate.sentence_html("edge", fetched.get("edge")) == ""     # 그 뒤 또 받았다
     s = fetchstate.sentence_html("claude", fetched.get("claude"))
-    assert "받았다 — " in s and "(지금 받기)" in s and "이번 받기로 끝이 바뀐 원격 브랜치는 없다" in s
+    assert "받았다 — " in s and "(가져오기)" in s and "이번 받기로 끝이 바뀐 원격 브랜치는 없다" in s
     assert fetchstate.sentence_html("edge", 3)                             # 마지막 번호면 선다
     assert fetchstate.sentence_html("edge", None) == ""
     fetchstate._reset()                                                    # 콘솔 재시작 흉내

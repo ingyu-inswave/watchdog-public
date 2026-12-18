@@ -51,8 +51,7 @@ function keyOf(el){
   if(!ka||!ka.keyFor||!el||el.nodeType!==1)return null;
   if(window.matchMedia&&matchMedia('(pointer:coarse)').matches)return null;
   var k=ka.keyFor(el);
-  /* 글이 이름마다 키를 적었으면(머리 단추 「화면 보내기 (p) · 화면 마킹 (m)」, #20110) 끝에 또 달지 않는다 */
-  if(k&&k.key&&(el.getAttribute('data-tip')||'').indexOf('('+k.key+') ')>=0)return null;
+  /* 머리 화면 보내기 단추의 글은 한 이름 「화면 보내기」다(#20278 판단 29) — `p` 도 `m`(마킹 중) 도 이 키 표 길이 끝에 싣는다. 옛 글의 「(p) ·」는 없다 */
   return k&&(k.key||k.note)?k:null;
 }
 /* 가장 가까운 툴팁 주인 — 키가 있으면 그 요소, data-tip 만 있으면 null(지금 길) */
@@ -65,7 +64,21 @@ function keyedFrom(x){
   return null;
 }
 function esc(t){return String(t).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
-function ariaKeys(k){return k==='← →'?'ArrowLeft ArrowRight':k==='Ctrl Enter'?'Control+Enter':k==='Esc'?'Escape':k;}
+/* 조합 키는 `+` 로 잇는다(「Alt P」 → `Alt+P`) — 빈칸으로 두면 키 둘로 읽힌다. `g 9` 같은 차례 키는 그대로 */
+function ariaKeys(k){return k==='← →'?'ArrowLeft ArrowRight':k==='Esc'?'Escape':/^(Ctrl|Alt|Shift) /.test(k)?k.replace('Ctrl','Control').replace(/ /g,'+'):k;}
+/* 글쇠 상자가 선 동안 그 요소의 `title` 을 뗀다(이슈 #20485) — 두면 같은 글의 브라우저 풍선이 1초 뒤 상자 밑에 겹쳐 떠 옆 단추를 가린다.
+   거둘 때 되돌린다. 그새 화면이 새 `title` 을 달았으면 그것이 맞다 */
+var ttl=null;
+function retitle(){
+  var t=ttl;ttl=null;
+  if(t&&!t.el.hasAttribute('title'))t.el.setAttribute('title',t.t);
+}
+function untitle(el){
+  retitle();
+  var t=el.getAttribute('title');
+  if(t===null)return;
+  ttl={el:el,t:t};el.removeAttribute('title');
+}
 function showKey(el){
   var k=keyOf(el);if(!k)return;
   if(!box){box=document.createElement('div');box.className='tipbox';box.setAttribute('role','tooltip');box.hidden=true;
@@ -73,6 +86,11 @@ function showKey(el){
   el.classList.add('tipk');
   if(k.key&&!el.hasAttribute('aria-keyshortcuts'))el.setAttribute('aria-keyshortcuts',ariaKeys(k.key));
   var ka=acts(),name=ka.keyName?ka.keyName(el,false):(el.getAttribute('data-tip')||el.getAttribute('aria-label')||'');
+  /* 글이 `title` 에만 있는 요소(레일 접기 손잡이)는 그 글을 싣는다 — 떼면 볼 자리가 없다. 글 안에 키를 이미 적은 것은 이름 그대로 */
+  retitle();
+  var own=el.hasAttribute('data-tip')?'':el.getAttribute('title')||'';
+  if(own&&!(k.key&&own.indexOf('('+k.key+')')>=0))name=own;
+  untitle(el);
   if(window.wdMenuCnt)name+=window.wdMenuCnt.tip(el);      /* 접힌 레일 — 「결정 · 답할 결정 3건」(web/menucnt.js) */
   box.innerHTML='<span>'+esc(name)+(k.note?' — '+esc(k.note):'')+'</span>'+
     (k.key?'<span>'+k.key.split(' ').map(function(x){return '<kbd>'+esc(x)+'</kbd>';}).join('')+'</span>':'');
@@ -93,13 +111,26 @@ function showKey(el){
 }
 function hideKey(){
   if(box)box.hidden=true;
+  retitle();
   kcur=null;
 }
+/* 길게 누르기 툴팁이 서는 링크·단추에서 브라우저 링크 메뉴를 막는다(#20278 판단 61, #20254 가 목록 행에 한 고침과 같은 꼴). 손가락이 그 요소에 닿은
+   동안(떼고 0.4초까지 — 일부 브라우저는 뗀 뒤에 낸다)만 그 요소의 contextmenu 를 막는다. 마우스 우클릭은 pointerdown 이 mouse 라 막지 않는다 */
+var heldEl=null,heldTimer=null;
+function holdOff(){
+  if(heldTimer)clearTimeout(heldTimer);
+  heldTimer=setTimeout(function(){heldEl=null;heldTimer=null;},400);
+}
+document.addEventListener('contextmenu',function(e){
+  if(heldEl&&e.target&&e.target.nodeType===1&&heldEl.contains(e.target))e.preventDefault();
+},true);
 document.addEventListener('pointerdown',function(e){
   hide();hideKey();eat=false;
+  heldEl=null;if(heldTimer){clearTimeout(heldTimer);heldTimer=null;}
   if(e.pointerType==='mouse')return;
   var el=e.target.closest&&e.target.closest('[data-tip]');
   if(!el)return;
+  heldEl=el.closest('a[href],button,summary,[role=button]');
   el.classList.remove('tipk');     /* 길게 누르기는 키 없는 지금 상자(::after)로 — 마우스로 한 번 올렸던 요소여도 */
   sx=e.clientX;sy=e.clientY;
   timer=setTimeout(function(){
@@ -114,8 +145,11 @@ document.addEventListener('pointermove',function(e){
 document.addEventListener('pointerup',function(){
   if(timer){clearTimeout(timer);timer=null}
   if(cur)setTimeout(hide,1600);
+  if(heldEl)holdOff();
 },true);
-document.addEventListener('pointercancel',hide,true);
+/* 누름 취소 — 칩과 길게 누르기를 걷기만 한다(저장 아님, tests/test_issue149.py 그물이 이름으로 잰다) */
+function cancel(){hide();if(heldEl)holdOff();}
+document.addEventListener('pointercancel',cancel,true);
 document.addEventListener('scroll',function(){
   hide();backToFocus();
 },true);

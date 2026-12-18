@@ -214,7 +214,7 @@ def axes(owners):
 def _session_rows(tconn):
     """bg → 세션 행들(`tracker.issues_of_session` 과 같은 표·차례). 세션마다 물으면 매번 표를 훑어 한 번에 읽는다."""
     out = collections.defaultdict(list)
-    for r in tconn.execute("SELECT s.* FROM issue_session s JOIN issue_task t ON t.id = s.issue_id"
+    for r in tconn.execute("SELECT s.bg_id, s.issue_id, s.origin, s.created, s.launch_by FROM issue_session s JOIN issue_task t ON t.id = s.issue_id"
                            " WHERE s.bg_id <> '' ORDER BY s.attached_at, s.id"):
         out[r["bg_id"]].append(r)
     return out
@@ -259,24 +259,61 @@ def issue_name(tconn, iid):
     return (r["title"] if r else ""), (repos.NO_REPO_NAME if key == repos.NO_REPO else key or NO_REPO_TAG)
 
 
-def owners(tconn, cells):
-    """sid → Owner. 칸에 나온 모든 세션이 든다."""
+class Shared:
+    """기간이 달라도 같은 것 한 벌 — 세션 행, 주 이슈 판정, 이슈 이름, 센 세션, 이 PC 의 대화 기록(이슈 #20543).
+
+    `owners` 와 `missing` 이 처음 쓸 때 읽어 쥔다. 여러 기간을 셀 때 하나를 함께 넘기면 표와 폴더를 기간마다 다시 읽지
+    않는다. 읽은 뒤의 변화는 안 보이니 언제 버릴지는 쥔 쪽이 정한다(화면은 `usagewin.Book` 이 분마다). 연결은 쥐지
+    않으므로 연결과 스레드가 달라도 함께 쓴다 — 둘이 같은 것을 동시에 처음 읽으면 두 번 읽을 뿐이다."""
+
+    def __init__(self):
+        self._kept = {}
+
+    def _once(self, key, read):
+        if key not in self._kept:
+            self._kept[key] = read()
+        return self._kept[key]
+
+    def rows(self, tconn):
+        return self._once("rows", lambda: _session_rows(tconn))
+
+    def batch(self, tconn):
+        return self._once("batch", lambda: _batch_bgs(tconn))
+
+    def primary(self, tconn, bg):
+        return self._once(("primary", bg), lambda: _primary_row(tconn, bg, self.rows(tconn).get(bg)))
+
+    def name(self, tconn, iid):
+        return self._once(("name", iid), lambda: issue_name(tconn, iid))
+
+    def counted(self, uconn):
+        """센 세션(대화 기록이나 옛 합계)의 앞 8자."""
+        return self._once("counted", lambda: {r[0] for r in uconn.execute(
+            "SELECT substr(sid, 1, 8) FROM file UNION SELECT substr(sid, 1, 8) FROM old")})
+
+    def on_disk(self, root):
+        """`root` 아래 대화 기록이 있는 세션의 앞 8자."""
+        return self._once(("on_disk", root), lambda: {
+            os.path.basename(p)[:8] for p in glob.glob(os.path.join(glob.escape(root), "*", "*.jsonl"))})
+
+
+def owners(tconn, cells, shared=None):
+    """sid → Owner. 칸에 나온 모든 세션이 든다. 여러 기간을 세면 `shared` 하나를 함께 넘긴다."""
+    shared = shared or Shared()
     entry = {}
     for c in cells:
         if not c.agent or c.sid not in entry:              # 주 세션의 것이 먼저다(기간 안에 하위만 있으면 하위 것)
             entry[c.sid] = c.entry
-    rows, batch, names, out = _session_rows(tconn), _batch_bgs(tconn), {}, {}
+    batch, out = shared.batch(tconn), {}
     for sid, ent in entry.items():
         bg = sid[:8]
-        row = _primary_row(tconn, bg, rows.get(bg))
+        row = shared.primary(tconn, bg)
         if row is None:
             who = WHO_BATCH if bg in batch else WHO_CALL if ent == "sdk-cli" else WHO_PERSON
             out[sid] = Owner(None, "", NO_ISSUE, who, False)
             continue
         iid = row["issue_id"]
-        if iid not in names:
-            names[iid] = issue_name(tconn, iid)
-        out[sid] = Owner(iid, *names[iid], _who(row, bg in batch), row["origin"] == "repair")
+        out[sid] = Owner(iid, *shared.name(tconn, iid), _who(row, bg in batch), row["origin"] == "repair")
     return out
 
 
@@ -303,22 +340,22 @@ def scanned_at(uconn):
     return r["v"] if r else ""
 
 
-def missing(uconn, tconn, since, until, *, root=None):
-    """기간 안에 시작한 회차 가운데 센 것이 없는 것. bg 하나에 한 번, 주 이슈에만 적는다."""
+def missing(uconn, tconn, since, until, *, root=None, shared=None):
+    """기간 안에 시작한 회차 가운데 센 것이 없는 것. bg 하나에 한 번, 주 이슈에만 적는다. `shared` 는 `owners` 와 같다."""
     since, until = since[:13], until[:13]
-    counted = {r[0] for r in uconn.execute("SELECT substr(sid, 1, 8) FROM file UNION SELECT substr(sid, 1, 8) FROM old")}
+    shared = shared or Shared()
+    counted = shared.counted(uconn)
     found = []
-    for bg, rows in _session_rows(tconn).items():
+    for bg, rows in shared.rows(tconn).items():
         if bg[:8] in counted or not any(since <= r["created"] < until for r in rows):
             continue
-        row = _primary_row(tconn, bg, rows)
+        row = shared.primary(tconn, bg)
         if row is not None and since <= row["created"] < until:
             found.append(row)
     if not found:
         return []
     scanned = scanned_at(uconn)
-    on_disk = {os.path.basename(p)[:8] for p in glob.glob(
-        os.path.join(glob.escape(root or transcript.projects_root()), "*", "*.jsonl"))}
+    on_disk = shared.on_disk(root or transcript.projects_root())
     return [Missing(r["issue_id"], r["bg_id"], r["created"],
                     WHY_NOT_YET if r["bg_id"][:8] in on_disk or r["created"] > scanned else WHY_GONE,
                     r["origin"] == "repair")
@@ -373,8 +410,9 @@ def report(uconn, tconn, since, until, issues=()):
     """기간 하나의 모든 수. 값은 글자·수·목록·dict 뿐이라 그대로 JSON 이 된다. `issues` 는 축까지 펴 볼 이슈 번호다."""
     since, until = since[:13], until[:13]
     cs = cells(uconn, since, until)
-    own = owners(tconn, cs)
-    lost = missing(uconn, tconn, since, until)
+    shared = Shared()
+    own = owners(tconn, cs, shared)
+    lost = missing(uconn, tconn, since, until, shared=shared)
     uses = [x if x.title else x._replace(**dict(zip(("title", "repo"), issue_name(tconn, x.iid))))
             for x in issue_uses(cs, own, lost)]
     none = [c for c in cs if own[c.sid].iid is None]

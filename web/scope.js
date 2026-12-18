@@ -461,7 +461,7 @@
       focusOpt(box.querySelector('.scp-o.on')||opts()[0]);
     },function(){
       if(box!==me)return;
-      box.innerHTML='<p class="scp-msg" role="alert">고르개를 받지 못했다 <button type="button" class="btn ghost sm" data-scope-reload>다시 받기</button></p>';
+      box.innerHTML='<p class="scp-msg" role="alert">고르개를 받지 못했다 <button type="button" class="btn ghost sm" data-scope-reload data-keep-label="next"><span class="msr" aria-hidden="true">refresh</span>다시 받기</button></p>';
       var b=box.querySelector('[data-scope-reload]');
       b.addEventListener('click',function(){box.innerHTML='<p class="scp-msg">받는 중</p>';load();});
       b.focus();

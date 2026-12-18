@@ -1215,6 +1215,10 @@ ACCT_ROOM_PATH = wdhome.path("acct-room.json")
 # 계정 전환 기록(`acctroom.switches`, 이슈 #20436 판 3) — 활성 계정이 바뀐 때마다 `{"at","name"}` 한 줄을 덧붙이는 자리다.
 # 사용량 화면이 「이 시간 칸에 어느 계정이었나」를 가를 때 읽는다. 덧붙이기만 하고 새로 쓰지 않는다.
 ACCT_SWITCH_PATH = os.environ.get("WATCHDOG_ACCT_SWITCH", wdhome.path("acct-switch.jsonl"))
+# 계정 표본 기록 — `acctroom.publish` 가 덧붙이고 `pace` 가 읽는다(이슈 #20511 설계 2.1).
+ACCT_ROOM_LOG_PATH = wdhome.path("acct-room-log.jsonl")
+# 처리량 단계 이력 — 판 2(이슈 #20511 설계 3.2).
+PACE_LOG_PATH = wdhome.path("pace-log.jsonl")
 
 # 한도로 선 세션 깨우기(`limitwake`)가 「누구를 어느 한도 줄로 깨웠나」를 적는 자리(이슈 #20275) — 되풀이 막이의 근거다.
 LIMIT_WAKE_PATH = wdhome.path("limit-wake.json")

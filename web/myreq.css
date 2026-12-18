@@ -33,6 +33,9 @@
   height:var(--rq-ctl);padding:0 12px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .rq-seg button:first-child{border-left:0}
 .rq-seg button[aria-checked=true]{background:var(--rq-sel);font-weight:600}
+/* 고른 칸 앞 check(단추 규칙 1-2) — 모든 칸에 두고 고른 칸에서만 보인다. 나눔은 JS 가 aria-checked 만 바꾼다 */
+.rq-seg button>.msr{display:none;font-size:calc(16px * var(--uz, 1));line-height:1}
+.rq-seg button[aria-checked=true]>.msr{display:inline-block}
 
 /* 목록과 판 — 넓은 창만 두 단 */
 .rq-cols{display:block}
@@ -97,7 +100,6 @@ section[data-rq-view=sent]{position:relative}
   border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;
   text-decoration:none;cursor:pointer;white-space:nowrap}
 .rq-btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
-.rq-btn kbd{font-size:calc(12px * var(--uz, 1));opacity:.8;font-family:inherit}
 /* 주 단추 안 키 표지 — 셸 kbd 바탕(밝은 칸)에 단추 글자색(흰)이 얹혀 안 읽혔다(작업 10 하네스 그림). `.sw-btn.sw-primary kbd` 와 같은 꼴 */
 .rq-btn.pri kbd{background:transparent;border-color:var(--accent-ink);color:var(--accent-ink)}
 .rq-chain,.rq-mine,.rq-dests{list-style:none;margin:0;padding:0}

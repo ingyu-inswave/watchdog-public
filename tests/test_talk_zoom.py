@@ -215,7 +215,7 @@ def test_page_has_zoom_buttons_and_script():
     assert 'role="group" aria-label="글자 크기 (관제소 전체)"' in html
     assert 'title="글자 작게 (관제소 전체)"' in html and 'title="글자 크게 (관제소 전체)"' in html
     assert 'title="기본 크기로(100% = 14px) (관제소 전체)"' in html
-    assert 'aria-label="글자 크기 100% (관제소 전체), 조정 칸 열기"' in html
+    assert 'title="글자 크기 100% — 누르면 작게·크게 칸이 뜬다" aria-label="글자 크기 100% — 누르면 작게·크게 칸이 뜬다"' in html
 
 
 def test_flow_only_font_tokens():
@@ -332,7 +332,7 @@ def test_head_buttons_step_reset_and_show_then_hide_the_size():
               " click('reset'); a.push(talkZoom.get(), txt('pop'), attr('reset', 'aria-label')); tick(); a.push(z.textContent);"
               " click('down'); a.push(talkZoom.get(), attr('pop', 'aria-label')); console.log(JSON.stringify(a));")
     assert r == [18, "글자 129% · 모든 화면", "status", 1000, 14, "100%", "글자 크기 100%, 누르면 기본 크기로", "", 12,
-                 "글자 크기 86% (관제소 전체), 조정 칸 열기"]
+                 "글자 크기 86% — 누르면 작게·크게 칸이 뜬다"]
 
 
 def test_pill_percent():

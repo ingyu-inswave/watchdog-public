@@ -630,18 +630,27 @@ def _joined(me):
     return c, teamapply.Ctx(ranges={k: tuple(v) for k, v in team_fixture.RANGES.items()}, me=me, after=[], seen=None)
 
 
-def test_old_console_skips_the_ask_entity():
+@pytest.fixture
+def old_console(monkeypatch):
+    """판 2 전 관제소 — `teamapply.apply` 가 `ask` 개체를 몰라 「모르는 개체는 건너뛴다」 갈래로 지나갔다(bd750e09 의 `apply`). 지금 코드는
+    `apply_ask` 로 사본을 쓰고 `ask_turn` 을 쌓으니, 옛 관제소를 흉내 내려면 그 갈래를 걷는다. 나머지 개체(이슈·결정·로그) 갈래는 판 2 가
+    바꾸지 않았다(알림 막기는 커밋 뒤 `run_after` 몫이고, 이 시험은 그 앞 `ctx.after` 만 잰다)."""
+    monkeypatch.setattr(teamapply, "apply_ask", lambda *a, **k: None)
+
+
+def test_old_console_skips_the_ask_entity(old_console):
     c, ctx = _joined("alice")
     try:
         with teamschema.applying(c, "t"):
             teamapply.apply(c, {"seq": 1, "tx": 1, "at": "", "by": "bob", "via": "web", "entity": "ask", "op": "create", "id": "7",
                                 "issue_id": 7, "fields": [], "data": {"issue_id": 7, "state": "waiting"}}, ctx)
         assert ctx.after == []
+        assert c.execute("SELECT COUNT(*) FROM team_ask").fetchone()[0] == 0
     finally:
         c.close()
 
 
-def test_old_consoles_do_nothing_wrong_with_an_ask(run):
+def test_old_consoles_do_nothing_wrong_with_an_ask(run, old_console):
     """일지를 옛 관제소 둘(alice·bob)의 사본에 그대로 넣는다 — 세션을 깨우거나 띄우는 일(`resume`·`merged`)은 한 번도 안 쌓이고, 저절로 정해질
     물음도, 대기 표식도 없다. 알림은 공을 받은 쪽만 받고, 보내기 때만 물음마다 하나가 더 울린다(관제소 판에서 하나로 줄인다)."""
     consoles, cursor = {w: _joined(w) for w in ("alice", "bob")}, [journal.head(run.conn)]

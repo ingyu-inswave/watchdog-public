@@ -232,6 +232,17 @@
   .mset .mq-job>details>summary{min-height:64px}
 }
 
+/* 잡의 띠(이슈 #20277) — 배치 화면 `.bt-live` 와 같은 것. 접힌 행 밑과 펼친 칸 맨 위에 선다 */
+.mq-live{min-width:0;color:var(--text)}
+.mq-live .ar-line .ar-st{min-height:32px}
+.mset .mq-job>.mq-live{padding:0 16px 4px calc(calc(20px * var(--uz, 1)) + 28px)}
+.mset .mq-job:has(>details[open])>.mq-live{display:none}
+.mq-ed>.mq-live{margin:0 0 8px}
+.mq-live .ar-talk{text-decoration:none}
+.mq-live .ar-ses+.ar-line{border-top:1px solid var(--border)}
+.mq-live .ar-iss{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;align-content:center}
+@media (min-width:900px){.mq-live .ar-line{flex-wrap:nowrap}.mq-live .ar-line>:not(.ar-iss){flex:none}}
+
 /* 편집 칸 — 데스크톱은 행 아래 펼침, 폰은 상세 시트가 이 칸을 복제해 싣는다 */
 .mq-ed{margin:0;padding:8px 16px 12px 48px;background:var(--surface);font-size:calc(14px * var(--uz, 1));line-height:1.5}
 .mq-ed form{margin:0}

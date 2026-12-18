@@ -59,6 +59,7 @@ if _ROOT not in sys.path:
 import briefing_paths  # noqa: E402
 import config  # noqa: E402
 import notify  # noqa: E402
+import askcopy  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
 import wdhome  # noqa: E402
@@ -569,7 +570,10 @@ def _issues_waiting_rows(conn, day=None):
 
 def _decisions_open_rows(conn):
     out = []
+    skip = askcopy.not_to_answer(conn)       # 남의 요청의 물음은 브리핑 열린 결정에 안 든다(이슈 #20494 판 2, M-3)
     for r in tracker.decisions(conn, state="open"):
+        if r["issue_id"] in skip:
+            continue
         out.append({"addr": f'{r["issue_id"]}.{r["seq"]}',
                     "issue": r["issue_id"], "title": r["title"],
                     "created": r["created"], "url": _issue_url(r["issue_id"])})

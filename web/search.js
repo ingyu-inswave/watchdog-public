@@ -449,7 +449,7 @@
      Alt+N 사본까지(IntelliJ 「프로젝트 밖 항목 포함」), Alt+T 이슈의 대화 면, Alt+↑·↓ 검색어 기록. 글자는 물리 키(e.code)로 읽는다 — 맥의 Option
      조합·한글 자판에서도 같은 키다 */
   var ALT_CODE = {KeyC: {act: 'opt', o: 'c'}, KeyW: {act: 'opt', o: 'w'}, KeyX: {act: 'opt', o: 're'},
-                  KeyK: {act: 'path'}, KeyN: {act: 'inc'}, KeyP: {act: 'preview'},
+                  KeyK: {act: 'path'}, KeyN: {act: 'inc'}, KeyP: {act: 'preview'}, KeyG: {act: 'filters'},   /* Alt+G 거르기(이슈 #20278) — 창 안의 Tab 은 종류를 바꿔 단추에 닿지 않는다 */
                   KeyT: {act: 'talk'}};   /* Alt+T 대화 면(이슈 #2348 판단 81) — 이슈 결과에서만 열린다 */
   function keyAct(e){
     if (!e || e.isComposing) return null;

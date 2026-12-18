@@ -4037,7 +4037,7 @@ def _landing_find(q, *, running=False):
     #20007 판 3 결정 이력 6)이라 보이는 「찾기」 레이블과 「열기」 단추가 없다 — Enter(`enterkeyhint=go`)가 같은 일이고 빈 칸
     Enter 도 폼을 보낸다(web/codefind.js). `/` 는 `data-wd-find`(keys.js `focusSearch`), `f` 는 `data-wd-filter` 로 이 칸에
     온다. 지우기·Esc·주소 `q`·칸 안 수는 공용 모듈(web/filterbox.js) 몫이다. 자동 포커스하지 않는다.
-    폼 곁의 「지금 받기」(등록 저장소 모두)는 폰에서만 보인다(이슈 #2310) — `running`(한 저장소라도 받는 중)이면 꺼진 채 그리고
+    폼 곁의 「가져오기」(등록 저장소 모두)는 폰에서만 보인다(이슈 #2310) — `running`(한 저장소라도 받는 중)이면 꺼진 채 그리고
     받기가 끝나면 web/codefind.js 가 켠다."""
     import codepick                 # 순환 회피
     first = next(iter(config.MERGE_REPOS.values()), None) or {}
@@ -4052,7 +4052,7 @@ def _landing_find(q, *, running=False):
 
 def _landing_empty(repos):
     """두 저장소 모두 걸린 것이 없을 때 카드 위 하나(결정 44 r6) — 첫 줄은 공용 0건 줄(`ui.filter_zero` — 「「q」에 맞는
-    브랜치가 없다」와 검색 창 단추, 이슈 #20007 판 3 결정 이력 6), 그 아래 받기 상태와 「지금 받기」 하나(두 저장소를 받는다)."""
+    브랜치가 없다」와 검색 창 단추, 이슈 #20007 판 3 결정 이력 6), 그 아래 받기 상태와 「가져오기」 하나(두 저장소를 받는다)."""
     import codepick                 # 순환 회피
     stamps = " · ".join(f'{ui.esc(spec["label"])} {fetchstate.status_html(key, notes=False)}' for key, spec in repos)
     return ('<div class="card lempty" data-lempty hidden role="status">'
@@ -4067,7 +4067,7 @@ def _lead(label):
 
 
 def _landing_mates(spec, rm, view):
-    """팀원 묶음(결정 24·46·57) — /o 와 같은 원격 줄, 소제목 아래 받기 상태 글·「지금 받기」·결과 문장(결정 16·17).
+    """팀원 묶음(결정 24·46·57) — /o 와 같은 원격 줄, 소제목 아래 받기 상태 글·「가져오기」·결과 문장(결정 16·17).
     팀원 브랜치가 없으면 묶음이 없다. 받기 조각 `group_html`."""
     import codepick                 # 순환 회피
     if not rm.mates:
@@ -4317,7 +4317,7 @@ _LANDING_STYLE = ('<style>'
                   '.lempty p{margin:0 0 8px}.lempty form{margin:0}.lempty>.fbox-zero{padding:0 0 4px}'
                   '[data-lempty][hidden],[data-lbody][hidden],[data-lhit][hidden],[data-lnone][hidden],'
                   '[data-lwait][hidden],[data-lshort][hidden],[data-lfiles][hidden]{display:none!important}'
-                  # 폰에만 서는 것(이슈 #2310) — 거르기 칸 옆 「지금 받기」, 판에 옮겨 갈 줄 아이콘
+                  # 폰에만 서는 것(이슈 #2310) — 거르기 칸 옆 「가져오기」, 판에 옮겨 갈 줄 아이콘
                   '.lfall{display:none}[data-lsheet]>:not(.row-main) .msr{display:none}'
                   '</style>')
 # 폰 꼴(이슈 #2310 판단 11·20) — 브랜치 한 건은 두 줄이고 행 안에 단추가 없다. 팀원·기준 행의 동작은 길게 누르면 여는 판으로 간다(누름은 도착지, 이슈 #20169)

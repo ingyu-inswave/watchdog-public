@@ -4,6 +4,7 @@
 따라가기(지금 할 일 줄이 조각으로 바뀔 때)와 완료·고정의 아래 알림 줄 「되돌리기」는 진짜 브라우저(Playwright)에 쪽 글자를 심어
 잰다 — 없으면 건너뛴다. 진짜 콘솔에서의 폰 장면은 `tests/test_phone_top.py` 가 잰다."""
 import json
+import os
 import re
 import subprocess
 
@@ -84,9 +85,9 @@ def test_head_handles_are_walked_on_phone_and_come_back_without_script(conn):  #
     a = _mk(conn, "열린 것")
     _, html = issues.render_issue_detail("tok", a)
     head = html[html.index('<div class="card id-head">'):html.index('<div class="id-grid">')]
-    assert re.search(r'<span class="id-done"[^>]*>.*?<button type="submit" class="btn ghost sm" data-pc data-pact="id-done"', head)
-    assert re.search(r'<label class="btn ghost sm" for="edittog\d+" data-pc data-pact="id-edit"', head)
-    assert re.search(r'<button type="submit" class="btn sm ghost" data-pc data-pact="id-pin" data-on="0"', head)
+    assert re.search(r'<span class="id-done"[^>]*>.*?<button type="submit" class="btn ghost sm" data-pc data-pact="id-done" data-keep-label="risk"', head)
+    assert re.search(r'<label class="btn ghost sm icon" for="edittog\d+" data-pc data-pact="id-edit" aria-label="편집"', head)
+    assert re.search(r'<button type="submit" class="btn sm icon ghost" data-pc data-pact="id-pin" data-on="0" aria-label="고정" aria-pressed="false"', head)
     assert re.search(r'<details class="id-more" id="imore"><summary aria-label="더 보기" data-pc data-pact="id-more"', head)
     assert re.search(r'<a class="id-tail" href="#iset" data-sheet data-rk-part="tail" data-pact="id-set"', head)
     assert "data-pc" not in re.search(r"<nav class=\"faces\".*?</nav>", head, re.S).group(0)
@@ -283,3 +284,10 @@ def test_cells_follow_the_line_and_undo_toast_in_a_real_browser(conn, tmp_path):
     states = [f for path, f in got["posts"] if path.endswith("/state")]
     assert states[0]["state"] == "done" and states[0]["fmt"] == "json" and states[1]["undo"] == "1"
     assert got["path"] == "/"                                       # 화면을 떠나지 않는다
+
+
+def test_pin_tooltip_words_match_between_server_and_idacts_js():
+    """머리 고정 단추는 아이콘만이라 툴팁 글이 곧 설명이다(#20278 어긋남 40) — 폰 칸으로 누른 뒤 `web/idacts.js` 의 `put` 이 고치는 글이
+    서버가 그리는 글과 같아야 한다."""
+    js = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "idacts.js"), encoding="utf-8").read()
+    assert f"'{issues.PIN_TIP_OFF}'" in js and f"'{issues.PIN_TIP_ON}'" in js

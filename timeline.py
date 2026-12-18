@@ -197,10 +197,11 @@ def events(conn, iid, *, found=(), ends=None, keep_logs=()):
     qs = {}
     for d in sorted(decs, key=lambda d: (q_at(d), d["seq"])):
         qs.setdefault(q_at(d)[:16], []).append(d)
+    ask = bool(qs) and tracker.is_ask(conn, iid)     # 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 3 정한 것 10)
     for rows in qs.values():
         at = q_at(rows[0])
         evs.append({"kind": "dec_q", "at": at, "round": _round_of(starts, at), "row": rows[0],
-                    "rows": rows})
+                    "rows": rows, "ask": ask})
     ans = {}
     # 채워 넣은 답(`answered_by='backfill'`)은 답 줄을 안 낸다 — `answered_at` 이 채운 날이라 그 날짜에 서면
     # 거짓 차례다. 답 글은 물음 상자의 답 칸에 그대로 있다.
@@ -306,12 +307,13 @@ def _answer_strip(d):
     return dmod.answer_got_html(d["issue_id"], d["answer"], d.get("_gone", ()))
 
 
-def _dec_open(iid, d, text, anchor):
+def _dec_open(iid, d, text, anchor, ask=False):
     """답을 기다리는 결정 한 줄(이슈 #1326 결정 13·30) — 주소 · 물음 · 상태(「답 대기 · 제안 …」 또는 「직접 답할
     결정」)와 「결정 대기에서 답하기」 링크(`#d<id>`) 하나. 답 조작은 두지 않는다 — 한 결정에 답하는 곳은 결정 대기
     카드 한 곳이다(같은 결정을 두 곳·두 꼴로 답하던 r1 점검 H1). 타임라인은 오래된 항목을 접고 작업 흐름 패널은 꼬리만
     그려 유일한 답 자리가 못 된다. 링크는 카드의 그 결정으로 옮기며 선택지 접이를 연다(`web/decide.js`, JS 가 없으면
-    이동만). 로그 원문(고치기 연필)과 알림 딥링크 자리(`id="log<id>"`)는 이 줄에 남는다."""
+    이동만). 로그 원문(고치기 연필)과 알림 딥링크 자리(`id="log<id>"`)는 이 줄에 남는다. 팀원 요청(`ask`)의 물음은 결정 대기가 아니라
+    요청 카드에서 답하므로 링크가 「요청 카드에서 답하기」(`#ask-card`)다(이슈 #20494 판 3 정한 것 10)."""
     import decisions as dmod        # decisions 는 issues 를 함수 안에서 부른다 — 여기도 늦게 묶는다
     p = dmod.decision_model(d)["suggest"]
     state = f'답 대기 · 제안 {ui.esc(p["short"])}' if p else "답 대기 · 직접 답할 결정"
@@ -319,7 +321,13 @@ def _dec_open(iid, d, text, anchor):
            if text else "")
     return (f'<div class="tq"{anchor}><span class="a">{int(iid)}.{int(d["seq"])}</span>'
             f'<div class="tq-m"><div class="tq-q">{ui.esc(d["title"])}</div><div class="tq-st">{state}</div>{src}</div>'
-            f'<a class="jump" href="#d{int(d["id"])}" data-jump="{int(d["id"])}">결정 대기에서 답하기</a></div>')
+            + (_ask_jump(iid) if ask else
+               f'<a class="jump" href="#d{int(d["id"])}" data-jump="{int(d["id"])}">결정 대기에서 답하기</a>') + '</div>')
+
+
+def _ask_jump(iid):
+    import askcard                  # 늦은 import — askcard 가 issues 를 함수 안에서 싣는다
+    return f'<a class="jump" href="{ui.esc(ui.addr(askcard.card_loc(iid)))}">{askcard.GOTO_TEXT}</a>'
 
 
 def _reopen_form(token, d, keep, *, lock=None):
@@ -353,7 +361,7 @@ def _dec_q(token, iid, e, dec_log, keep=(), lock=None):
         text = dec_log(lid) if lid else ""
         anchor = f' id="log{int(lid)}"' if text else ""
         if d.get("state") == "open":
-            items.append(_dec_open(iid, d, text, anchor))
+            items.append(_dec_open(iid, d, text, anchor, ask=e.get("ask", False)))
             continue
         if not text and d.get("body"):
             text = ui.esc(d["body"]).replace("\n", "<br>")

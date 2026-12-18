@@ -333,14 +333,15 @@ def _section(sec, windows, same_windows):
     btn = sec.get("err_btn")
     if sec.get("err"):
         body += (f'<div class="db-err">{ui.icon("history")}<span class="t">{ui.esc(sec["err"])}</span>'
-                 + (f'<a class="db-tbtn" href="{ui.addr(ui.esc(btn[1]))}">{ui.esc(btn[0])}</a>' if btn else "") + "</div>")
+                 + (f'<a class="db-tbtn" href="{ui.addr(ui.esc(btn[1]))}" data-keep-label="next">{ui.icon("refresh")}{ui.esc(btn[0])}</a>'
+                    if btn else "") + "</div>")          # 못 읽음 자리의 다음 동작 — 아이콘+글자(1-8, 이슈 #20279)
     rows = sec.get("rows") or []
     if sec.get("empty"):
         heroes = [r for r in rows if r.get("hero")]
         if heroes:
             body += (_thead("지표", sec.get("viz_head") or "지난 15일")
                      + f'<div class="db-list">{"".join(_row(r, windows, same_windows) for r in heroes)}</div>')
-        go = (f'<br><a class="db-go" href="{ui.addr(ui.esc(btn[1]))}">{ui.esc(btn[0])}{ui.icon("chevron_right")}</a>'
+        go = (f'<br><a class="db-go" href="{ui.addr(ui.esc(btn[1]))}" data-keep-label="next">{ui.esc(btn[0])}{ui.icon("chevron_right")}</a>'
               if btn and not sec.get("err") else "")
         body += f'<div class="db-list"><p class="db-empty">{ui.esc(sec["empty"])}{go}</p></div>'
     elif rows:
@@ -386,10 +387,14 @@ def _legend():
             '지표에만 칠한다.</span></div>')
 
 
+# 폰 떠 있는 메뉴 「이 화면」 칸(`ui.page(acts=…)`) — 아이콘만인 다시 읽기 단추의 글자 이름. 대상은 콘솔 주소다
+ACTS = (("refresh", "다시 읽기", "refresh", PATH),)
+
+
 def _top(ask, when):
     """머리 줄 — 물음 · 「HH:MM 기준」 · 새로고침(판단 23 — 누르면 쪽을 다시 불러 다시 센다)."""
     return (f'<div class="db-top"><p class="db-ask">{ui.esc(ask)}</p><span class="db-when">{ui.esc(when)}</span>'
-            f'<a class="db-rf" href="{ui.addr(PATH)}" title="다시 세기" aria-label="다시 세기">{ui.icon("refresh")}</a></div>')
+            f'<a class="db-rf" href="{ui.addr(PATH)}" aria-label="다시 읽기"{ui.tip("다시 읽기")}>{ui.icon("refresh")}</a></div>')
 
 
 def _html(out):
@@ -444,4 +449,4 @@ def render_page(token="", q=None):
             f'<div class="db-wrap">{_skeleton(_now())}</div></div>'
             # 행 → 판: 밀기 엔진(폰 상세 시트)이 먼저, 그다음 판 스크립트(`todos.render_page` 관용)
             f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>")
-    return ui.page("대시보드", body, active=PATH)
+    return ui.page("대시보드", body, active=PATH, acts=ACTS)

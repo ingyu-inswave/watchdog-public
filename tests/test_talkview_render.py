@@ -118,6 +118,24 @@ def test_session_line_times_become_hh_mm_with_seconds_in_title():
     assert f'<time title="{tk.loc(9)[11:19]}">{tk.loc(9)[11:16]}</time>' in h and "data-fold" not in h
 
 
+def test_say_time_cell_carries_context_usage_and_growth_in_the_tooltip():
+    """5-4 — 세션 글 시각 칸은 「13:27 · 127K」, 툴팁에 초·사용량·앞 글 대비. usage 없는 글은 시각만. 줄을 한 번에 그리든
+    새 줄만 따로 그리든 같은 글이다(같은 `_say_html` 를 지난다)."""
+    def line(k, sec, **kw):
+        e = {"text": f"글 {k}", "ts": tk.z(sec), **kw}
+        html = sessionchat._say_html(e, k, ctx_note=True)
+        return {"kind": "line", "key": k, "ms": tk.ms(sec), "line": sessionchat.Line(tk.ms(sec), k, html, "say", None),
+                "sid8": "00000001", "fold": ""}
+    h = _render([line("a", 9, ctx=127_400, ctx_d=12_300), line("b", 20, ctx=850), line("c", 30)])
+    hms = tk.loc(9)[11:19]
+    assert (f'<time title="{hms} · 컨텍스트 127K · 앞 글보다 +12K">{hms[:5]}<span class="ctxu"> · 127K</span></time>') in h
+    assert f'<time title="{tk.loc(20)[11:19]} · 컨텍스트 850">' in h and ' · 850</span>' in h
+    assert f'<time title="{tk.loc(30)[11:19]}">{tk.loc(30)[11:16]}</time>' in h
+    # 정보 면(`ctx_note` 없음)은 시각만 그대로
+    assert "data-ctx" not in sessionchat._say_html({"text": "x", "ts": tk.z(1), "ctx": 5000}, "k")
+    assert sessionchat.tok(-85_000, sign=True) == "-85K" and sessionchat.tok(999_600) == "1.0M" and sessionchat.tok(0, sign=True) == "+0"
+
+
 def _say(k, sec, who):
     e = {"text": f"글 {k}", "ts": tk.z(sec)}
     html = sessionchat._say_html(e, k, who=who, clip=False)
@@ -324,7 +342,7 @@ def test_view_handles_are_icon_only_with_names_and_pressed_state():
         assert (f'data-act="view-set" data-v="{v}" title="{name}" aria-label="{name}" aria-pressed="{on}">'
                 f'{ui.icon(ic)}</button>') in h
     assert 'role="group" aria-label="도구 보기"' in h and "aria-checked" not in h and 'role="radio"' not in h
-    assert re.search(r'class="btn ghost tk-view1" data-act="view" title="도구 보기: 묶음" aria-label="도구 보기: 묶음">'
+    assert re.search(r'class="btn ghost tk-view1" data-act="view" title="도구 보기: 묶음 — 누르면 줄마다" aria-label="도구 보기: 묶음 — 누르면 줄마다">'
                      + re.escape(ui.icon("unfold_less")) + "</button>", h)
     assert re.sub(r"<[^>]+>", "", re.sub(r'<span class="msr"[^>]*>[a-z_]+</span>', "", h)) == ""   # 보이는 글이 없다
 
@@ -832,13 +850,13 @@ def test_phone_header_has_back_full_title_subtitle(monkeypatch):
     title = "[기술지원] 2026-12-05 관제소2 — 폰 머리줄이 제목을 다 보여야 한다"
     iid, page = _messenger_page(monkeypatch, title)
     head = page[page.index('<header class="hd">'):page.index("</header>")]
-    assert f'<a class="tk-back" href="/issues" data-stage-back title="뒤로" aria-label="뒤로">{ui.icon("chevron_left")}</a>' in head
+    assert f'<a class="tk-back tipdown" href="/issues" data-stage-back data-tip="뒤로" title="뒤로" aria-label="뒤로">{ui.icon("chevron_left")}</a>' in head
     tt = re.search(r'<a class="tk-tt" href="([^"]+)"[^>]*>(.*?)</a>', head, re.S)
     assert tt and tt.group(1) == f"/issues/{iid}#info"           # 정보를 고른 링크 표지(#20090)
     assert f'<span class="tk-tt1">{ui.esc(title)}</span>' in tt.group(2)
     assert '<span class="tk-subt">' in tt.group(2) and f"#{iid}" in tt.group(2)
     assert 'data-bp-open' in tt.group(0) and 'aria-haspopup="dialog"' in tt.group(0)
-    assert head.count(ui.icon("more_vert")) == 2             # 넓은 창 ⋮(`.tk-dmore`)와 폰 머리 ⋮(`.tk-hmore`, #20420 ③)
+    assert head.count(ui.icon("more_horiz")) == 2             # 넓은 창 ⋮(`.tk-dmore`)와 폰 머리 ⋮(`.tk-hmore`, #20420 ③)
     for old in ('class="tk-id"', 'class="tk-title"', '<nav class="faces"', "tk-tl", "tk-views", "tk-view1", "tk-fz1"):
         assert old in head                             # 넓은 창 손잡이는 그대로다
 
@@ -850,13 +868,13 @@ def test_phone_back_goes_to_the_list_holding_the_issue(monkeypatch):
     import fieldstart
     _iid, page = _messenger_page(monkeypatch, "현장 창", tags="repo:x,기술지원")
     head = page[page.index('<header class="hd">'):page.index("</header>")]
-    assert f'<a class="tk-back" href="{ui.addr(fieldstart.PATH)}" data-stage-back title="뒤로"' in head
+    assert f'<a class="tk-back tipdown" href="{ui.addr(fieldstart.PATH)}" data-stage-back data-tip="뒤로" title="뒤로"' in head
     assert fieldstart.PATH == "/field"
     _iid, page = _messenger_page(monkeypatch, "[기술지원] 제목만")
     head = page[page.index('<header class="hd">'):page.index("</header>")]
-    assert '<a class="tk-back" href="/issues" data-stage-back title="뒤로"' in head
-    assert 'class="tk-back" href="/field"' in talkview._bar_html(5, "제목", tags="기술지원")
-    assert 'class="tk-back" href="/issues"' in talkview._bar_html(5, "제목")
+    assert '<a class="tk-back tipdown" href="/issues" data-stage-back data-tip="뒤로" title="뒤로"' in head
+    assert 'class="tk-back tipdown" href="/field"' in talkview._bar_html(5, "제목", tags="기술지원")
+    assert 'class="tk-back tipdown" href="/issues"' in talkview._bar_html(5, "제목")
 
 
 def test_phone_bar_has_no_more(monkeypatch):
@@ -892,7 +910,7 @@ def test_more_menu_has_three_groups_in_order(monkeypatch):
     end = page.index("</header>")
     assert page[end:].startswith('</header><div class="tk-menu" id="tk-menu" role="menu"')
     m = _menu(page)
-    assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset",
+    assert re.findall(r'data-act="([a-z-]+)"', m) == ["pin", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset", "newwin", "tl-open",
                                                        "kill"]       # 새 세션으로 넘어가기(이슈 #20300)는 다시 띄우기 바로 뒤
     # 넓은 창은 둘째 묶음을 숨기고 그 끝의 「화면 보내기」만 세운다 — 제 가름줄을 따로 든다(#20110)
     assert m.count("<hr ") == 3 and m.index("data-dec-next") < m.index('class="tk-mi tk-mg2"') < m.index('class="tk-mgd"') < m.index('class="tk-mg3"')
@@ -945,7 +963,7 @@ def test_desktop_head_has_its_own_more_button(monkeypatch):
     head = page[page.index('<header class="hd">'):page.index("</header>")]
     b = re.search(r'<button type="button" class="btn ghost tk-dmore"[^>]*>', head).group(0)
     assert 'aria-haspopup="menu"' in b and 'aria-controls="tk-menu"' in b and 'aria-label="더 보기"' in b
-    assert head.index("tk-fz1") < head.index("tk-dmore") < head.index('class="tk-back"')
+    assert head.index("tk-fz1") < head.index("tk-dmore") < head.index('class="tk-back tipdown"')
 
 
 def test_phone_head_more_opens_the_same_menu(monkeypatch):
@@ -953,10 +971,10 @@ def test_phone_head_more_opens_the_same_menu(monkeypatch):
     끝이다. ＋ 서랍 「메뉴」 칸도 그대로 남는다. 넓은 창은 CSS 가 숨기고, 폰은 다시 붙이기 뒤 끝 차례로 세운다."""
     _iid, page = _messenger_page(monkeypatch)
     head = page[page.index('<header class="hd">'):page.index("</header>")]
-    b = re.search(r'<button type="button" class="tk-hmore"[^>]*>', head).group(0)
+    b = re.search(r'<button type="button" class="tk-hmore tipdown"[^>]*>', head).group(0)
     assert 'aria-haspopup="menu"' in b and 'aria-controls="tk-menu"' in b and 'aria-expanded="false"' in b
     assert 'aria-label="더 보기"' in b
-    assert head.index('class="tk-tt"') < head.index('class="tk-hmore"') and head.endswith(f'{ui.icon("more_vert")}</button>')
+    assert head.index('class="tk-tt"') < head.index('class="tk-hmore tipdown"') and head.endswith(f'{ui.icon("more_horiz")}</button>')
     assert 'data-d="menu"' in _sc_form(page)                         # 서랍 「메뉴」 칸은 남는다(결정 20420.1 물음 4)
     css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
     assert "#sessionchat.talk .tk-hmore," in css                      # 모든 폭에서 숨김이 기본
@@ -1414,7 +1432,7 @@ def test_secwin_page_has_no_chrome(monkeypatch):
     assert "tk-sec" not in _markup(pages["win"]) and 'id="mtog"' not in pages["win"] and '<aside class="drawer">' not in pages["win"]
     assert "data-secwin" not in _root_tag(pages["panel"]) and "data-secwin" not in _root_tag(pages["plain"])
     # 창 모드는 대화 면 ‹ 를 안 그린다 — iframe 의 뒤로 가기가 바깥 쪽을 떠나게 한다(9-10 리뷰 I2). 창 밖은 그대로다
-    assert 'class="tk-back"' not in pages["win"] and 'class="tk-back"' in pages["panel"] and 'class="tk-back"' in pages["plain"]
+    assert 'class="tk-back tipdown"' not in pages["win"] and 'class="tk-back tipdown"' in pages["panel"] and 'class="tk-back tipdown"' in pages["plain"]
     import pathlib
     css = (pathlib.Path(__file__).resolve().parent.parent / "web" / "secwin.css").read_text(encoding="utf-8")
     assert "#sessionchat.talk[data-secwin]>.hd{display:none}" in css          # 머리 줄(폰 꼴 「‹ 제목」)도 창에서는 안 선다
@@ -1449,7 +1467,7 @@ def test_drawer_bottom_row_is_outside_the_tile_order(monkeypatch):
 
 def test_desktop_head_has_the_secretary_button_first_on_the_right(monkeypatch):
     """결정 2 — 데스크톱 대화 머리 오른쪽 묶음의 맨 앞(제목 바로 뒤)에 값 없는 `data-sec` 단추(`web/secretary.js` 가 칠하고 받는다).
-    조수 대화에서는 「돌아가기 · 이슈」와 숨은 「대화 고르기」 글 단추. 셸 칸 문서에는 없다(칸 줄 끝 단추가 있다, 결정 1)."""
+    조수 대화에서는 그 단추 대신 제목 앞 뒤로 단추(이슈 #20278)와 숨은 「대화 고르기」 글 단추. 셸 칸 문서에는 없다(칸 줄 끝 단추가 있다, 결정 1)."""
     conn = tracker.connect()
     sec, _temp = _sec_issues(conn)
     plain = tracker.create(conn, "보통 이슈", size="S")
@@ -1458,15 +1476,17 @@ def test_desktop_head_has_the_secretary_button_first_on_the_right(monkeypatch):
     for k, iid in (("plain", plain), ("sec", sec)):
         page = _page(iid, monkeypatch)[1]
         heads[k] = page[page.index('<header class="hd">'):page.index("</header>")]
-    for k, label in (("plain", "조수"), ("sec", "돌아가기 · 이슈")):
-        h = heads[k]
+    for h in (heads["plain"],):
         after = h[h.index("</span>", h.index('class="tk-title"')) + len("</span>"):]
-        assert after.startswith(f'<a class="btn ghost tk-sec" href="/secretary" role="button" data-sec aria-label="{label}" aria-pressed="false"'), after[:160]
-        # 툴팁 첫 줄은 머리 단추와 같은 꼴(판단 56) — 조수 화면이면 JS `paint` 가 「돌아가기 · <곳> — 단축키 …」로 고친다(전체 리뷰 Minor 2)
+        assert after.startswith(f'<a class="btn ghost tk-sec" href="/secretary" role="button" data-sec data-keep-label="clash" aria-label="조수" aria-pressed="false"'), after[:160]
+        # 툴팁 첫 줄은 머리 단추와 같은 꼴(판단 56)이고 글쇠는 단추 안에 그리지 않는다(단추 규칙 2-2)
         assert re.search(r'class="btn ghost tk-sec"[^>]*data-tip="조수 창(?: — 단축키 g 다음 \w+)?"', h), h[:600]
-        assert f'<span class="tslbl">{label}</span>' in h and '<i class="dot" aria-hidden="true" hidden></i>' in h
+        assert '<span class="tslbl">조수</span>' in h and "<kbd>" not in h and '<i class="dot" aria-hidden="true" hidden></i>' in h
     assert 'class="btn ghost tk-secpick" data-act="sec-pick" aria-haspopup="dialog" hidden>대화 고르기' in heads["sec"]
-    assert "tk-secpick" not in heads["plain"]
+    assert "tk-secpick" not in heads["plain"] and "tk-secbk" not in heads["plain"]
+    b = re.match(r'<header class="hd">(<a class="btn ghost tk-sec tk-secbk".*?</a>)<span class="tk-id">', heads["sec"], re.S).group(1)
+    assert 'aria-label="뒤로 — 이슈"' in b and re.search(r'data-tip="뒤로 — 이슈(?: — 단축키 g 다음 \w+)?"', b) and 'data-sec-tip="조수 창' in b
+    assert ui.icon("chevron_left") in b and "room_service" not in heads["sec"] and "tslbl" not in heads["sec"]
     ui.set_slot(True)
     try:
         slot = _page(plain, monkeypatch)[1]

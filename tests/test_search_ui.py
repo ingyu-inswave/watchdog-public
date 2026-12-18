@@ -127,15 +127,16 @@ def test_search_page_is_the_window_part_with_a_fallback():
 # ── 여는 길·머리 단추(결정 1·2·3·4) ────────────────────────────────────────────────────────────────
 
 def test_head_button_opens_window_and_falls_back():
-    """머리 검색 단추는 창을 여는 단추다 — 링크라 스크립트가 없으면 /search 로 간다. 데스크톱 폭 칸 꼴의 글(「검색」·`/`)."""
+    """머리 검색 단추는 창을 여는 단추다 — 링크라 스크립트가 없으면 /search 로 간다. 모든 마우스 폭에서 돋보기 하나(이슈 #20278 판단 30) —
+    글자도 글쇠도 단추 안에 없고, `/` 는 툴팁 끝 글쇠 상자가 키 표(`keytable.ACTS`)에서 싣는다."""
     html = ui.page("t", "<p>x</p>")
     m = re.search(r'<a class="topsearch[^"]*" href="(/search)" data-swopen[^>]*>(.*?)</a>', html)
     assert m, "머리 검색 단추"
-    assert '<span class="tslbl">검색</span>' in m.group(2) and "<kbd>/</kbd>" in m.group(2)
+    assert "tslbl" not in m.group(2) and "<kbd" not in m.group(2) and ui.icon("search") in m.group(2)
     assert "[data-swopen]" in _web("searchwin.js")
     assert "a.getAttribute('href') !== WDB + '/search'" in _web("searchwin.js")     # 드로어 「검색」 칸도 창(11절)
     css = ui.CSS
-    assert "width:240px" in css[css.index("@media (min-width:1180px){\n  .top{--tr:294px}"):]
+    assert ".topsearch{width:240px" not in css and ".topsearch .tslbl" not in css and ".top{--tr:294px}" not in css        # 넓은 창 칸 꼴은 걷었다
 
 
 def test_window_opens_with_shift_shift_ctrl_k_slash_and_button():
@@ -419,7 +420,7 @@ def test_page_tab_states_and_toggles():
     win = _web("searchwin.js")
     assert "이 화면 글에서 찾는다" in win and "접힌 곳·말줄임 줄 안까지 찾는다. 머리·메뉴 글은 뺀다." in win
     assert "'」 — 이 화면에는 없다'" in win and "머리·메뉴 글은 찾지 않는다. 관제소 전체에서 볼 수 있다." in win
-    assert 'data-act="to-tab" data-tab="all">전체에서 보기</button>' in win
+    assert "data-act=\"to-tab\" data-tab=\"all\" data-keep-label=\"next\">' + nextIc('to-tab') + '전체에서 보기</button>" in win
     assert "'늦게 싣는 조각 ' + z + '개는 실린 뒤 다시 센다'" in win
     assert "var isBody = tab === 'body' || tab === 'page', bo = st.bo;" in win
     assert "if (this.effTab() !== 'body' && this.effTab() !== 'page')" in win
@@ -438,7 +439,7 @@ def test_find_hint_text_in_window_and_head_button():
     win = _web("searchwin.js")
     assert ("(this.mode === 'win' ? '화면 안·파일·코드 이름·이슈·대화 — 한 칸에' : '파일·코드 이름·이슈·대화 — 한 칸에')") in win
     html = ui.page("t", "<p>x</p>")
-    assert "화면 안·파일·코드 이름·이슈·대화를 한 칸에서 찾는다" in html
+    assert 'data-tip="검색 — 화면 안·파일·코드 이름·이슈·대화' in html            # 툴팁은 이름으로 시작한다(이슈 #20278 규칙 3-5)
 
 
 # ── 폰 손맛(이슈 #20186 Task 6) — 종류 탭 넘김은 esqFeel.drag, 행 길게 누르기 진행, 알림 들고 남 ─────────────────────

@@ -6,6 +6,8 @@
 계정 여유는 `block()` 밖이다 — `acct_block` 을 `_auto_launch` 가 `block()` 다음에 한 번 묻는다(이슈 #20259).
 
 읽기만 한다. `issues`·`batch` 가 이 모듈을 싣으므로 그쪽을 싣지 않는다."""
+from typing import NamedTuple
+
 import acctroom
 import defaults
 import pan_ledger
@@ -18,7 +20,8 @@ HELD_HEAD = "launch-held:"
 _HELD_TAIL = " (발사는 관제소에서)"
 
 # 계정 여유 브레이크(이슈 #20259 설계 4.2)가 보는 길 — answer·daily·hand 는 사람이 시킨 일이라 안 본다.
-ACCT_BYS = ("own", "event", "queue", "date")
+# `askdraft`(팀원 요청 답 초안 세션, #20494 판 3 정한 것 9)는 누를 때도 막는다 — 남이 보낸 요청이 내 계정을 쓰는 길이라서다.
+ACCT_BYS = ("own", "event", "queue", "date", "askdraft")
 ACCT_HEAD = "계정 여유가 없다"
 _ACCT_TAIL = " (여유가 돌아오면 관제소가 띄운다)"
 # 맡기지도 다시 고르지도 않는 자리(조각 발사 `issues.handle_coord_launch_api`)의 꼬리 — 다시 띄울 쪽은 부른 쪽이다(최종 리뷰 I2)
@@ -31,6 +34,7 @@ _ACCT_CALL_AGAIN_TAIL = " (맡기지 않았다 — 여유가 돌아온 뒤 다�
 #   answer  사람의 답이 방아쇠라 사람이 띄울 판도 지나간다. 조수면 남은 결정의 차단도 지나간다(`_why` 의 dblock)
 #   daily   조수의 새벽 교체다(이슈 #20111). 조수의 카드와 원장은 서로 다른 부탁이라 사람이 세운 것만 본다
 #   hand    사람이 누른 띄우기다
+#   askdraft  팀원 요청의 답 초안 세션이다(#20494 판 3). 이슈 세션이 아니라 이 표의 이슈 까닭은 안 보고 계정 여유만 본다 — 누를 때도 막는다
 _SEES = {
     "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv"),
     "date": ("hold", "arch", "manual", "ask", "dblock", "dep"),
@@ -131,6 +135,26 @@ def acct_block(conn, by: str, *, now: float | None = None) -> str | None:
         return None
     pct, name, _age = room
     return f"{ACCT_HEAD}({name} 주간 {pct}%, 기준 {floor}%)" if pct >= floor else None
+
+
+class Room(NamedTuple):
+    """계정 여유 판정 한 벌(이슈 #20485 3-2)."""
+    state: str          # off(기준 0) · unknown(사용량을 못 읽음) · full(기준 이상) · room
+    pct: int | None
+    name: str
+    floor: int
+    resets_at: str | None
+
+
+def room_state(conn, *, now=None) -> Room:
+    """계정 여유 판정 한 벌(이슈 #20485 3-2) — 예약 창 상태 줄과 `batch.resume_on_acct` 가 같이 읽는다. `acct_block` 과 같은 잣대다."""
+    floor = defaults.get(conn, "launch.acct_floor")
+    if not floor:
+        return Room("off", None, "", 0, None)
+    j = acctroom.judged(now=now)
+    if j is None:
+        return Room("unknown", None, "", floor, None)
+    return Room("full" if j["pct"] >= floor else "room", j["pct"], j["name"], floor, j["resets_at"])
 
 
 def is_acct(why: str | None) -> bool:

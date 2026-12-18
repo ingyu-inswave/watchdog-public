@@ -10,8 +10,10 @@
 - 일정 생성·삭제처럼 원본을 바꾼 쪽이 invalidate 로 지운다 — 안 지우면 방금
   만든 일정이 TTL 동안 안 보여 '안 들어갔다'로 읽힌다.
 """
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -52,8 +54,11 @@ def _is_live(d):
 CACHE_DIR = resolve_dir()
 # 시험이 라이브 캐시를 덮지 않게 한다(이슈 #1714). 임시 자리로 돌리는 것은 루트 conftest 의 autouse 뿐이라,
 # 그 conftest 가 안 닿는 하위 폴더에서 pytest 를 부르면 `save` 가 라이브 화면 캐시를 픽스처 행으로 덮었다.
+# 그 임시 자리는 만든 프로세스가 끝날 때 지운다(이슈 #20354) — 시험이 띄운 하위 프로세스마다 하나씩 남아 /tmp 에 240개가 쌓였다.
+# fork 한 자식은 지우지 않는다(부모가 아직 쓴다).
 if _under_pytest() and _is_live(CACHE_DIR):
     CACHE_DIR = tempfile.mkdtemp(prefix="watchdog-cache-pytest-")
+    atexit.register(lambda d=CACHE_DIR, owner=os.getpid(): os.getpid() == owner and shutil.rmtree(d, ignore_errors=True))
 TTL_SEC = 180
 
 

@@ -8,9 +8,11 @@
 ## 흐름
 
 ```
-[폰 녹음]  ──5분 timer(stt-audio-ingest)──▶ 새 m4a 발견(✅ 없음·mtime 3분~2일
+[폰 녹음] ──Syncthing 양방향──▶ 타워 받는 폴더(site.toml rec_folders, 예 ~/phone-rec/voice·call — 비면 수거 안 함)
+            (이름 없는 녹음은 무시 규칙이 안 받는다)
+              ──5분 timer(stt-audio-ingest)──▶ 새 m4a 발견(✅ 없음·mtime 3분~2일
                                             ·**이름 붙인 파일만**)
-              ssh ls → scp pull(+폰 파일명 ✅ 마킹) → turbo 전사
+              inbox 로 복사 → turbo 전사 → 업로드 뒤 타워 사본 이름에 ✅(폰으로 간다)
               → 파일명 분기: 사용자 접미사 끝 단어 '메모' → /memos/upload (음성
                 메모 트랙 — spec 2026-08-14-voice-memo-track-design.md)
                 / 그 외(기본) → /meetings/upload
@@ -32,9 +34,10 @@
 | `share.py` | 메일 공유(손질의 한 줄과 발송) |
 | `web/meetings.css`·`web/meetings.js` | 두 화면 전용 꼴과 손맛. 셸 자산에 넣지 않고 본문에 인라인으로 싣는다 |
 | `spk/diarize.py` | 로컬 diarization: silero VAD + ECAPA 3s/1.5s 윈도 + 응집 클러스터링(거리 0.7) |
-| `spk/identify.py` | 음성 resolver·폰 pull(+✅)·병합 감지·갤러리 매칭(0.80)·speakers.json·매칭 로그. 원본을 못 찾으면 기존 `speakers.json` 이 `ok` 일 때 그대로 둔다(아래 「보존 기간」) |
+| `spk/identify.py` | 음성 resolver(inbox + 받는 폴더 `REC_FOLDERS`)·병합 감지·갤러리 매칭(0.80)·speakers.json·매칭 로그. 원본을 못 찾으면 기존 `speakers.json` 이 `ok` 일 때 그대로 둔다(아래 「보존 기간」) |
 | `spk/transcribe.py` | faster-whisper `large-v3-turbo` 전사 → 삼성 STT 형식(`MM:SS` 블록) |
-| `spk/audio_ingest.py` | 녹음 자동 수거(후보 판정 4중 가드 → pull → 전사 → upload) + 보존 기간 정리(`prune_local`·`prune_phone`) |
+| `spk/audio_ingest.py` | 녹음 자동 수거(받는 폴더 목록 → 후보 판정 4중 가드 → 복사 → 전사 → upload → ✅ 표시) + 보존 기간 정리(`prune_local`·`prune_folder`) |
+| `PHONE-SYNCTHING.md` | 폰에서 할 일 한 장 — Syncthing 실행 조건, 공유 둘 수락, 쓰는 법(이슈 #20518) |
 | `bin/spk-identify` | 화자 식별 진입점 — **어떤 실패에도 exit 0**(회의록 정리를 막지 않는다) |
 | `bin/stt-audio-ingest`·`systemd/stt-audio-ingest.*.in` | 음성 자동 인제스트(5분 timer) |
 | `bin/stt-ingest`·`systemd/stt-ingest.*.in` | txt 백업 경로(Syncthing 수신분) |
@@ -50,20 +53,20 @@
 원본 음성은 생체정보라(「함정」) 오래 들고 있지 않는다(이슈 #1946). 수거기(`stt-audio-ingest`)가 주기마다
 보존 기간 `RETENTION_DAYS`(기본 7일)가 지난 것을 지우고 `stt-audio-ingest.log` 에 `보존 정리(<사유>)` 로
 한 줄씩 남긴다. 기준 시각은 **회의 업로드 시각(mid 앞부분 `YYYYMMDD-HHMMSS`)** 이다 — 폰 파일 mtime 은
-녹음 시각이고, inbox 파일 mtime 은 pull 시각이다.
+녹음 시각이고, inbox 파일 mtime 은 받는 폴더에서 복사한 시각이다.
 
 | 지우는 것 | 조건 |
 |---|---|
 | inbox 음성·전사 txt | 짝 회의(meta `orig_name`·`title` stem)가 모두 완료이고 가장 늦은 업로드가 기간을 넘겼다 |
 | `spk-cache/<mid>.wav` | 그 회의가 완료+기간 경과, 또는 회의가 지워졌다 |
-| 짝 없는 inbox 파일(음성 메모·지운 회의) | `stt-audio-seen` 에 있고 pull 시각이 기간을 넘겼다. **seen 에 없으면 미처리 녹음이라 남긴다** |
-| 폰의 ✅ 원본 | 짝 회의 기준은 inbox 와 같다. 짝이 없으면 seen 에 있고 녹음 시각이 기간+소급 상한(2일)을 넘겼다. ✅ 없는 폰 녹음은 손대지 않는다 |
+| 짝 없는 inbox 파일(음성 메모·지운 회의) | `stt-audio-seen` 에 있고 복사한 시각이 기간을 넘겼다. **seen 에 없으면 미처리 녹음이라 남긴다** |
+| 받는 폴더의 ✅ 사본(=폰 원본, 양방향이라 폰에서도 지워진다) | 짝 회의 기준은 inbox 와 같다. 짝이 없으면 seen 에 있고 녹음 시각이 기간+소급 상한(2일)을 넘겼다. ✅ 없는 폰 녹음은 손대지 않는다 |
 
 정리 중인 회의(완료 전), 메타가 깨진 회의의 캐시, 업로드 시각을 못 읽는 회의는 남긴다 — 모르면 안 지운다.
 짝 판정을 믿을 수 없으면 짝 없는 파일(타워·폰) 정리를 통째로 끈다. 메타를 못 읽는 회의가 하나라도 있거나(그
 회의의 음성이 짝 없음으로 보여 완료 여부와 무관하게 지워진다) 회의가 0건인데 처리 완료 기록이 있을 때(회의 폴더
 경로가 어긋났다)다. 막히고 풀릴 때 로그에 한 줄씩 남는다 — `짝 없는 파일은 남긴다` 줄이 보이면 메타가 깨진
-회의를 고치거나 치워야 메모 음성 정리가 다시 돈다. 폰은 지운 파일 이름을 되받아 그 이름만 기록한다.
+회의를 고치거나 치워야 메모 음성 정리가 다시 돈다. 받는 폴더는 파일마다 지우고 지운 것과 못 지운 것을 한 줄씩 남긴다.
 회의 디렉터리 안의 임베딩(`speakers.json` 의 `emb`)과 청취 클립(`spkclip*.wav`)은 지우지 않는다. 회의록 화면,
 화자 이름 등록·정정, 용어 교정은 그것만 쓴다. 원본이 필요한 것은 🔁 재정리(0단계 `spk-identify`)뿐이고,
 재정리 39회는 모두 업로드 뒤 하루 안이었다(2026-11-19 `ops.log` 실측, 가장 늦은 것 22.7시간).
@@ -74,7 +77,7 @@ notes.md 를 다시 쓴다. 기존 것이 없거나 `ok` 가 아닐 때만 종�
 손으로 붙인 실명이 재정리 한 번에 사라진다(11-19 기준 85건 중 81건이 실명 있음).
 
 기간은 env `SPK_AUDIO_RETENTION_DAYS` > site.toml `[plugins.meetings] audio_retention_days` > 7 순으로 정하고,
-0 이하면 정리를 끈다. 폰 정리는 폰에 닿은 주기에만 돌고, 타워 쪽 정리는 폰 접속과 무관하게 돈다.
+0 이하면 정리를 끈다. 받는 폴더 정리는 그 폴더를 읽은 주기에만 돌고, inbox·캐시 정리는 그와 무관하게 돈다.
 
 ## 파일명 규칙 — 이름을 붙여야 올라간다
 
@@ -169,14 +172,25 @@ notes.md 를 다시 쓴다. 기존 것이 없거나 `ok` 가 아닐 때만 종�
 - **자동 발사 세션은 `claude -p`(mode=once)** — 인터랙티브는 작업을 끝내도 입력 대기로
   영원히 남아 tmux 세션이 누적된다(실측 7개). 모델은 `--model opus` 지정.
 - **원본 음성·voiceprint 는 생체정보** — 외부 API·업로드 금지, 타워 로컬에만.
-- **오디오 로드는 soundfile**(`torchaudio.load` 는 torchcodec 요구). **scp 원격 경로는
-  쿼팅 금지**(OpenSSH 9+ SFTP 모드가 따옴표를 경로 문자로 취급) — 반대로 `ssh` 원격
-  명령은 `shlex.quote` 필수.
+- **오디오 로드는 soundfile**(`torchaudio.load` 는 torchcodec 요구).
 - **임계는 두 종류**: 세그먼트 단위 0.705(파일럿 EER) ≠ 클러스터 평균 0.80(운영 매칭).
   혼용 금지. 병합 의심 클러스터는 갤러리 등록 거부(오염 방지).
 - **txt 백업 경로와 음성 경로는 중복을 모른다** — 같은 회의를 양쪽으로 넣으면 회의록이
   두 건 생긴다(✅ 붙은 녹음은 txt 공유 불필요).
-- **폰 Termux sshd 가 죽으면** 인제스트·pull 이 조용히 건너뛴다(다음 주기 재시도).
+- **받는 폴더는 양방향이다 — 타워에서 한 일이 폰에 그대로 간다**(이슈 #20518). 수거기가 하는 것은 처리한
+  사본 이름에 ✅ 붙이기와 보존 기간이 지난 ✅ 사본 지우기 둘뿐이다. 이 폴더에서 손으로 파일을 지우거나 옮기면
+  폰 원본이 지워진다. 폴더를 받기 전용으로 바꿨다가 되돌리면 그동안 타워에서 지운 것이 폰에서도 지워진다(임시
+  인스턴스 실측). 타워 폴더의 무시 규칙(`.stignore`)이 이름 없는 녹음과 숨김 파일을 받지 않으니 지우지 마라 —
+  녹음 중인 파일(자동 이름)과 이름 안 붙인 녹음 1.5GB 가 타워로 온다.
+  타워 폴더 두 개(`phone-rec-voice`·`phone-rec-call`)는 유형 「보내고 받기」, 받기 차례 「새것부터」, 무시 규칙은 아래 두 줄이다.
+  타워를 다시 깔면 이대로 만든다(Syncthing 화면이나 REST `POST /rest/db/ignores`).
+  ```
+  (?i)*[0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9].m4a
+  .*
+  ```
+- **폰 Syncthing 이 멎으면** 수거가 조용히 건너뛴다(새 파일이 안 올 뿐이다). 폰 앱의 실행 조건(Wi-Fi·충전 중에만)과
+  배터리 최적화가 흔한 까닭이다 — `PHONE-SYNCTHING.md` 1절. `…sync-conflict…` 파일은 수거기가 읽지 않는다.
+- Termux ssh 길(`phone_ssh`, scp pull, ssh `mv` 로 ✅)은 이슈 #20518 에서 걷었다. 사람이 VPN·Termux 를 안 켜게 됐다.
 - **긴 녹음은 전사 타임아웃을 넘길 수 있고, 넘기면 진도가 하나도 안 남는다.**
   `.txt` 캐시는 전사가 끝나야 생기므로 SIGTERM 은 처음부터 다시 돌게 만든다
   (2026-09-17: 2시간 33분 녹음이 45min 상한에 걸려 21시간을 돌았다 — 그 녹음의
@@ -193,7 +207,8 @@ notes.md 를 다시 쓴다. 기존 것이 없거나 `ok` 가 아닐 때만 종�
 ```bash
 systemctl --user status stt-audio-ingest.timer      # 자동 수거 가동 확인
 tail -f ~/.watchdog/stt-audio-ingest.log            # 수거·전사·업로드·보존 정리 로그
-grep '보존 정리' ~/.watchdog/stt-audio-ingest.log    # 보존 기간으로 지운 파일(타워·폰)
+grep '보존 정리' ~/.watchdog/stt-audio-ingest.log    # 보존 기간으로 지운 파일(타워·받는 폴더=폰)
+ls ~/phone-rec/voice ~/phone-rec/call               # 폰에서 내려온 녹음(Syncthing 화면 http://<타워>:8384)
 tail -f ~/.watchdog/spk-identify.log                # 화자 식별 로그
 plugins/meetings/bin/spk-identify <meeting-id>   # 수동 재식별(관제소 디렉터리에서)
 ```

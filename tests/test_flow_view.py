@@ -154,6 +154,7 @@ def test_new_class_names_do_not_collide():
     `issuefind.js` 뿐이다(그 밖의 이름·파일은 그대로 겹침 금지).
     제목 줄 탭(이슈 #20145 판 3 작업 3)의 `wf-tabs` 는 폰 위쪽 표 선택자(`ui.py`)와 수를 고치는 `flow.js` 가, 수 칸 `wf-tn` 과 「오늘 」 낱말
     `wf-tnw`(이슈 #20152 판 1)는 `flow.js` 가 함께 쓴다. 스카이라인(`skyline.js`, 이슈 #20328 판 2)은 셸 하단 탭을 고를 때 이 탭 줄을 빼려고 `wf-tabs` 를 선택자에만 쓴다.
+    키(`keys.js`·`keytable.py`, 이슈 #20485 1-1)는 첫 행과 보기 칩, 이 탭 줄을 ↑↓ 로 오가려고 `wf-tabs` 를 선택자에만 쓴다.
     조수 창(`secwin.css`, 이슈 #20243)은 창이 본문을 미는 동안 오른쪽 고정 상세 판 `wf-detail` 을 창 왼쪽으로 옮긴다(선택자만, 규칙은 이 절).
     `mine_view.py`(이슈 #20152 판 1)는 이 화면의 「내가 할 일」 탭 본문을 그리며 구획·행 꼴 이름(표의 열둘)만 빌린다 — 새 이름은 `mb-` 다.
     처음 한 번 안내(폰 손짓 `web/minememo.js` 작업 5, 데스크톱 끌기 `mine_view.py` 작업 6)는 이 화면의 안내 줄 꼴(`wf-hint`)을 그대로 빌린다.
@@ -167,6 +168,7 @@ def test_new_class_names_do_not_collide():
               "flow.js": {"wf-panel", "wf-pb", "wf-dh", "wf-dm", "wf-dt", "wf-ls", "wf-pf", "wf-left", "wf-tabs", "wf-tn", "wf-tnw"},
               "issuefind.js": {"wf-v"},
               "skyline.js": {"wf-tabs"},
+              "keys.js": {"wf-tabs"}, "keytable.py": {"wf-tabs"},
               "minememo.js": {"wf-hint"},
               "secwin.css": {"wf-detail"},
               "issuewin.css": {"wf-detail", "wf-row", "wf-st", "wf-v", "wf-cost", "wf-rp", "wf-md", "wf-vt"},
@@ -860,8 +862,9 @@ def test_empty_list_offers_new_issue():
     import newissue
     h = fv.render_list([], token="T")
     assert (f'<div class="wf-empty">{ui.empty(fv.EMPTY)}<p class="wf-empty-how">세션을 띄우기 전에는 정보가, 띄운 뒤에는 대화가 열린다</p>'
-            f'{newissue.button()}</div>') in h
-    assert h.count("data-wd-new") == 1
+            f'{newissue.button(empty=True)}</div>') in h
+    assert h.count("data-wd-new") == 1 and 'data-keep-label="next"' in newissue.button(empty=True)     # 빈 목록 자리는 글자를 남긴다(1-8)
+    assert "새 이슈</a>" not in newissue.button() and "새 이슈</a>" in newissue.button(empty=True)
     assert "wf-empty" not in fv.render_list([], token="T", q="없는말")             # 거르다 0건이면 길잡이 줄이 맡는다
 
 
@@ -1105,6 +1108,63 @@ def test_filter_other_tab_tail():
     assert all("data-direct" in row(i).group(0) for i in (7, 8, 9))   # 숨긴 창 행은 데스크톱 한 번 누름도 링크대로(판 3 리뷰 Minor 1)
 
 
+def _job_rows():
+    """일반 이슈 하나(번호 1, 「수리 점검 작업」), 자동 수리 이슈 하나(번호 2), 배치 세션 하나, 조수 이슈 하나(번호 4) — 넷 다 내 차례다."""
+    import test_flow
+    batch = dict(test_flow._sess(None, "wait", "ask", bg="eeeeeeee11112222", title="수리 배치 세션", wait_min=3), name="batch-edge-push")
+    return _flow_rows([test_flow._issue(1, "doing", title="수리 점검 작업"),
+                       test_flow._issue(2, "doing", title="수리 develop CI 실패", tags=f"CI,{tracker.REPAIR_TAG}"),
+                       test_flow._issue(4, "doing", title="수리 조수", tags="조수")],
+                      [test_flow._sess(1, "wait", "ask", bg="aaaaaaaa11112222"), test_flow._sess(2, "wait", "ask", bg="bbbbbbbb11112222"),
+                       test_flow._sess(4, "wait", "ask", bg="dddddddd11112222"), batch])
+
+
+def test_job_rows_leave_the_list_and_the_counts():
+    """배치 세션과 자동 수리 이슈(`job`, 이슈 #20277)는 이슈 목록 차례·탭 수에 안 선다 — 일반 이슈 한 줄만 남는다."""
+    rows = _job_rows()
+    assert sorted(fv.tab_of(r) for r in rows) == ["job", "job", "sec", "work"]
+    h = fv.render_list(rows, token="T", now=NOW)
+    assert _keys(h) == ["issue-1"] and "data-xtab" not in h
+    assert fv.tab_counts(rows)["work"] == {"n": 1, "bad": 0}
+    assert all(fv.list_tab(r) == "job" for r in rows if r.get("job"))
+
+
+def test_job_rows_stand_in_the_tail_layer_when_filtering():
+    """거르면 끝 층에 선다 — 머리는 든 갈래로 짓고, 누름은 보통 행과 같다(조수·기술지원만 그 창 대화로 간다)."""
+    rows = _job_rows()
+    h = fv.render_list(rows, token="T", now=NOW, q="수리")
+    assert "조수·기술지원·배치·수리에서 3" in h and 'data-xtab="hidden"' in h
+    assert sorted(_keys(h)) == ["bg-eeeeeeee", "issue-1", "issue-2", "issue-4"]
+    row = lambda k: re.search(rf'<div class="wf-row[^"]*"[^>]*data-key="{k}"[^>]*>.*?<a class="wf-go" href="([^"]*)"', h)  # noqa: E731
+    assert "data-direct" not in row("issue-2").group(0) and "data-direct" not in row("bg-eeeeeeee").group(0)
+    assert row("issue-2").group(1) == fv.row_href(next(r for r in rows if r["iid"] == 2))      # 보통 행 링크 그대로
+    assert "data-direct" in row("issue-4").group(0) and row("issue-4").group(1) == "/issues/4/talk"
+    # 번호로도 찾는다
+    assert "data-key=\"issue-2\"" in fv.render_list(rows, token="T", now=NOW, q="2")
+
+
+def test_tail_layer_head_names_only_the_lanes_it_holds():
+    """든 갈래만 머리에 쓴다 — 조수·기술지원만이면 종전 글 그대로, 배치·수리만이면 「배치·수리에서 n」."""
+    rows = _job_rows()
+    sec = [r for r in rows if r.get("sec")]
+    job = [r for r in rows if r.get("job")]
+    work = [r for r in rows if fv.tab_of(r) == "work"]
+    only_sec = fv.render_list(work + sec, token="T", now=NOW, q="수리")
+    assert "조수·기술지원에서 1" in only_sec and "배치" not in only_sec.split("조수·기술지원에서 1")[0][-40:]
+    only_job = fv.render_list(work + job, token="T", now=NOW, q="수리")
+    assert "배치·수리에서 2" in only_job and "조수·기술지원에서" not in only_job
+    assert fv.hidden_head(sec) == "조수·기술지원에서 1" and fv.hidden_head(job) == "배치·수리에서 2"
+    assert fv.hidden_head(sec + job) == "조수·기술지원·배치·수리에서 3"
+
+
+def test_same_number_row_of_a_job_is_a_normal_row():
+    """번호가 같은 이슈 층의 자동 수리 이슈는 보통 행 링크다(`hide` 는 조수·기술지원만)."""
+    rows = _job_rows()
+    h = fv.render_list(rows, token="T", now=NOW, q="2")
+    same = h[h.index(fv.SAME_NAME):]
+    assert 'data-key="issue-2"' in same and "data-direct" not in same.split('data-key="issue-2"')[1].split("</div>")[0]
+
+
 def test_done_cap_per_tab():
     import test_flow
     work = [test_flow._issue(i, "done", done_at=f"2026-10-1{i}T10:00:00") for i in range(1, 7)]
@@ -1345,7 +1405,7 @@ def test_scope_empty_states(monkeypatch, no_scope):
     import test_flow
     h = fv.render_list([], token="T", now=NOW, scope="edge", unpicked=19)
     assert f'{ui.icon("check_circle")}EdgeSquare에 열린 이슈 0건' in h and "이 저장소의 머지 줄은 머지 큐에서 본다." in h
-    assert re.search(rf'<a class="ni-new" href="{ui.addr("/merge")}">(<span[^>]*>[^<]*</span>)?머지 큐 보기</a>', h)
+    assert re.search(rf'<a class="ni-new" href="{ui.addr("/merge")}" data-keep-label="next">(<span[^>]*>[^<]*</span>)?머지 큐 보기</a>', h)
     assert fv.EMPTY not in h and "data-wd-new" not in h
     none = fv.render_list([], token="T", now=NOW, scope="none", unpicked=19)
     assert f'{ui.icon("source")}저장소 없음 — 코드와 무관한 일을 모으는 자리' in none
@@ -1776,6 +1836,28 @@ def test_tabs_fit_a_phone_line_css():
     for decl in ("position:absolute", "width:1px", "height:1px", "overflow:hidden", "clip:rect(0 0 0 0)", "white-space:nowrap"):
         assert decl in rule, decl
     assert "display:none" not in rule and "visibility:hidden" not in rule
+
+
+def test_tabs_line_scrolls_inside_and_fades_instead_of_running_under_the_icon_buttons():
+    """좁은 폭에서 탭 줄(`nav.wf-tabs`)은 줄지 않는 칸이라 오른쪽 아이콘 단추(조수·화면 보내기·검색) 밑으로 들어가 「스카이라인」 끝이 가렸다
+    (이슈 #20485 5-3, 마우스 390 실측 — 탭 줄 오른쪽 267 · 단추 왼쪽 248). 이제 줄어들고(`min-width:0`) 줄 안에서 옆으로 밀리며, 밀 수 있는 쪽 끝은 흐려진다
+    (`data-ov` — 스크립트가 켠다). 폰·터치의 44px 탭은 줄 안에 든다(위아래 -3px 를 줄 여백으로)."""
+    rule = css_rule(CSS, "nav.wf-tabs")
+    for decl in ("flex:0 1 auto", "min-width:0", "overflow-x:auto", "scrollbar-width:none"):
+        assert decl in rule, decl
+    assert "flex:none" not in rule
+    assert "nav.wf-tabs::-webkit-scrollbar{display:none}" in CSS
+    assert all(f"nav.wf-tabs[data-ov={v}]" in CSS for v in ("r", "l", "lr")) and "mask-image" in CSS
+    at = CSS.index(".top:has(>.wf-tabs) h1{flex:0 1 auto}")
+    phone = media_block(CSS[CSS.rindex("@media", 0, at):], "@media (max-width:767px),(max-width:1179px) and (pointer:coarse){")
+    assert "nav.wf-tabs{padding:3px 0;margin:-3px 0 -3px 4px}" in phone and "nav.wf-tabs>a{min-height:44px;margin:0}" in phone
+    # 켜진 탭을 보이는 자리로 — 이슈 화면(`flow.js`)과 스카이라인(`skyline.js`)이 같은 식으로 한다
+    for js in (ui.FLOW_JS, (WD / "web" / "skyline.js").read_text(encoding="utf-8")):
+        fit = js[js.index("function tabsFit"):][:1200]
+        assert "aria-selected=true" in fit.replace('"', "").replace("'", "") and "data-ov" in fit and "scrollLeft" in fit
+        # 사람이 줄을 밀 때(`scroll`)는 끝 표시만 고친다 — 켜진 탭으로 되돌리면 켜진 탭이 안 보이는 자리까지 못 민다(실측: 폰 320 에서 첫 탭이 켜진 줄을 쓸어도 0 에 붙었다)
+        assert "addEventListener('scroll',function(){tabsMark(n);}" in js
+        assert "tabsMoved" in js and "if(s&&!tabsMoved&&" in js
 
 
 def test_collect_reads_direct_issues_beyond_the_cap(monkeypatch):
@@ -2304,3 +2386,36 @@ def test_wait_human_and_age_stand_before_repo_note():
     assert [c["k"] for c in fv._cells(row)][:3] == ["human", "age", "repo"]
     other = {"iid": 1, "lead": "run", "bucket": "run", "repo_note": "제목은 EdgeSquare", "why": "일하는 중"}
     assert [c["k"] for c in fv._cells(other)][0] == "repo"          # 대기 밖은 그대로 맨 앞
+
+
+def test_cost_cell_shows_rounds_sum_cost_and_sum_time():
+    """꼬리 끝 칸은 「3회차 · 합 $80.7 · 합 5시간」 꼴이다(이슈 #20485 5-1). 회차가 하나면 회차 수도 「합」도 없고, 풀이는 title 로 붙는다."""
+    s = _sess("work", "working")
+    s.update(cost="합 $80.7", run="합 5시간째", rounds=3, cost_tip="3회차 합 · 이번 회차 $1.8 · 시간을 모르는 회차 1개는 빠졌다")
+    r = _row(sess=s)
+    assert (r["rounds"], r["cost_tip"]) == (3, s["cost_tip"])
+    assert fv._cost(r) == ('<span class="wf-cost" title="3회차 합 · 이번 회차 $1.8 · 시간을 모르는 회차 1개는 빠졌다">'
+                           '3회차 · 합 $80.7 · 합 5시간째</span>')
+    one = _sess("work", "working")
+    one.update(cost="$1.8", run="1시간째")
+    assert fv._cost(_row(sess=one)) == '<span class="wf-cost">$1.8 · 1시간째</span>'
+    assert fv._cost(_row(sess=_sess("work", "working"))) == ""
+
+
+def test_more_menu_name_is_the_dictionary_head_on_both_pages():
+    """단추 규칙 #20278 어긋남 32 — 이슈·일정 도구줄 ⋯ 의 aria-label 과 툴팁 머리가 사전 이름 「더 보기 — 보기」다."""
+    import plan
+    assert plan.MORE_NAME == fv.MORE_NAME == "더 보기 — 보기"
+    h = fv.toolbar("turn")
+    assert f'aria-label="{fv.MORE_NAME}"' in h and f'data-tip="{fv.MORE_NAME} · ' in h
+    g = plan.view_bar(plan.GANTT, (), scan=False, keep="", cap="")
+    assert f'aria-label="{plan.MORE_NAME}"' in g and f'data-tip="{plan.MORE_NAME} · ' in g
+
+
+def test_next_issue_buttons_use_skip_next_not_arrow_right_alt():
+    """이슈 #20279 판 2 어긋남 34 — 「다음으로」는 `skip_next`(`arrow_right_alt` 는 「그리로 가기」 몫)."""
+    import issues
+    for mod in (fv, issues):
+        src = open(mod.__file__, encoding="utf-8").read()
+        hits = [ln for ln in src.splitlines() if "다음으로" in ln and "ui.icon(" in ln]
+        assert hits and all("skip_next" in ln and "arrow_right_alt" not in ln for ln in hits), (mod.__name__, hits)

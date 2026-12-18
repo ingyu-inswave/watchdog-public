@@ -196,7 +196,7 @@ def candidates(conn, now=None, *, live=None, doc_texts=None) -> dict[str, list[d
         # b. 깨우지 못한 기다림 — 날짜가 오늘보다 앞(날짜 깨우기는 그날 08:00 에 깨운다).
         for p in ledger[iid] or []:
             if p.state == "기다림" and p.date < today:
-                woke = pan_ledger.pan_woken(conn, iid, p.k, p.date)
+                woke = pan_ledger.pan_woken(conn, iid, p.k, p.when)
                 if not woke and reserve.row_leads(r, ledger[iid]):      # 사람이 잡은 날짜까지 일부러 안 깨웠다 — 그 날짜는 아래가 본다
                     continue
                 add("b", r, f"판 {p.k} {p.date} {'깨웠는데 날짜 그대로' if woke else '깨움 없음'}")

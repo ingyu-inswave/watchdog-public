@@ -717,3 +717,16 @@ def test_unpromoted_first_row_stays_primary(conn):
     _sess(conn, a, "f000000a", "2026-10-12T13:00:00")
     _sess(conn, b, "f000000a", "2026-10-12T13:00:00", origin="attach", attached_at="2026-10-12T14:00:00")
     assert sl.primary_issue(conn, "f000000a") == a
+
+
+def test_row_carries_origin_and_label_of_its_round(conn):
+    """행은 회차의 출처(`origin`)와 표시 이름(`label` — 수리 세션은 `merge-<큐>-<브랜치>`)을 싣는다 — 머지 큐 수리 중인 이슈 행을
+    `flow` 가 DB 를 더 읽지 않고 알아본다(이슈 #20277)."""
+    iid = tracker.create(conn, "머지 실패한 요청 이슈", size="M")
+    conn.execute("INSERT INTO issue_session (issue_id, tmux, claude_sid, created, bg_id, origin) VALUES (?,?,?,?,?,?)",
+                 (iid, "merge-7-i9-fix", "", "2026-10-12T08:00:00", "a0000007", "repair"))
+    conn.commit()
+    _job("a0000007", {"state": "done", "updatedAt": "2026-10-12T03:00:00.000Z"})
+    assert [(r.origin, r.label) for r in sl.rounds_of(conn, iid)] == [("repair", "merge-7-i9-fix")]
+    rows, _n = sl.list_rows(conn, now=NOW)
+    assert [(r["origin"], r["label"]) for r in rows if r["iid"] == iid] == [("repair", "merge-7-i9-fix")]

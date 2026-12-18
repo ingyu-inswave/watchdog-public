@@ -12,7 +12,7 @@
 (function(){
   if(window._idacts)return;window._idacts=1;
   var KEYS=['talk','pin','go','close','edit','more','set','done'],MADE={done:['완료','check_circle'],close:['안 하고 닫기','do_not_disturb_alt']};
-  var PIN=['고정','고정 해제'],UNDO_MS=10000,SAY_MS=4000,WAIT_MS=30000;
+  var PIN=['고정','고정 해제'],PINTIP=['고정 — 상태와 무관하게 목록 맨 위에 고정한다 — 미뤄도 까먹지 않는다','고정 — 고정돼 있다. 누르면 풀려 목록 정렬이 원래대로 돌아간다'],UNDO_MS=10000,SAY_MS=4000,WAIT_MS=30000;
   var cells=document.querySelector('.fabhere .fabcells');
   if(!cells)return;
 
@@ -82,7 +82,10 @@
   /* 머리 단추와 제목 앞 핀을 새 값으로 — 서버가 다음에 그리는 것과 같은 꼴(`issues.render_issue_detail`) */
   function put(b,on){
     b.setAttribute('data-on',on?'1':'0');b.classList.toggle('ghost',!on);
-    b.innerHTML='<span class="msr'+(on?' msr--fill':'')+'" aria-hidden="true">push_pin</span> '+PIN[on?1:0];
+    /* 머리 단추는 아이콘만이다(#20278) — 이름 「고정」은 그대로, 고정됨은 aria-pressed·FILL·툴팁 글이 말한다 */
+    b.setAttribute('aria-pressed',on?'true':'false');
+    b.setAttribute('data-tip',PINTIP[on?1:0]);b.setAttribute('title',PINTIP[on?1:0]);
+    b.innerHTML='<span class="msr'+(on?' msr--fill':'')+'" aria-hidden="true">push_pin</span>';
     var t=document.querySelector('.id-head .card-title'),m=t&&t.firstChild;
     if(t){
       var has=m&&m.nodeType===1&&m.matches('.msr');

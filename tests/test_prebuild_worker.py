@@ -75,6 +75,7 @@ _PATCHED = (
     "merge_worker.LOCK_PATH", "merge_worker.LOCK_DIR", "gatelog.DIR", "batch.SWEEP_KEEP_DIR", "batch.SWEEP_STATE_PATH",
     "issue_report.REPORTS_DIR", "issue_file.FILES_DIR", "project_file.FILES_DIR", "claude_run.JOBS_DIR",
     "talk.TALK_DIR", "talk.PROJECTS_DIR", "docs_page.INDEX_ROOT", "console.OPS_LOG", "issue_triage.LOG_PATH",
+    "mainfix.DEFAULT_STATE",          # `/merge` 의 「main 점검」(이슈 #20277) — 빠지면 짓기 프로세스만 운영 기록을 읽는다
 )
 
 

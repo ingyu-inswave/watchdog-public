@@ -24,7 +24,6 @@
 :is(#sessionchat,body) .tk-lp .tk-lpr .l b{font-weight:400}
 :is(#sessionchat,body) .tk-lp .tk-lpr .l span{color:var(--muted);font-size:var(--fs-meta,12px)}
 :is(#sessionchat,body) .tk-lp .tk-lpr .r{flex:none;margin-left:auto;color:var(--muted);font-size:var(--fs-meta,12px);font-variant-numeric:tabular-nums;white-space:nowrap}
-:is(#sessionchat,body) .tk-lp .tk-lpr .r kbd{font:inherit;padding:0 4px;border:1px solid var(--border);border-radius:4px}
 :is(#sessionchat,body) .tk-lp .tk-lpr.risk b,:is(#sessionchat,body) .tk-lp .tk-lpr.risk>.msr{color:var(--danger)}
 :is(#sessionchat,body) .tk-lp .tk-lpdt{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 12px 8px 44px}
 :is(#sessionchat,body) .tk-lp .tk-lpdt input{flex:1 1 160px;min-width:0;min-height:32px;font:inherit;font-variant-numeric:tabular-nums}

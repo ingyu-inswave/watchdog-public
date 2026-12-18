@@ -173,3 +173,18 @@ def test_mine_issues_drops_direct(conn):
     assert todos_model.DIRECT_HREF == "/issues?t=mine"              # 걷은 행 대부분이 서는 탭(최종 리뷰 5)
     # `mine.is_direct`(담당 판정)와 이름이 겹치지 않는다
     assert not hasattr(todos_model, "is_direct") and callable(todos_model.is_direct_row)
+
+
+def test_undecided_count_leaves_repair_issues_out():
+    """자동 수리 이슈(`auto:repair`, 이슈 #20277)는 사람이 담당을 정할 일이 아니다 — 수와 그 수가 여는 목록에서 함께 빠지고,
+    찾거나 그 태그로 거르면 나온다."""
+    import issues
+    conn = tracker.connect()
+    try:
+        mine, fix = _mk(conn, "사람 이슈"), _mk(conn, "빨강 수리", tags=tracker.REPAIR_TAG)
+        ids = lambda **kw: {r["id"] for r in issues.list_rows(conn, owner="none", state="open", **kw)[0]}  # noqa: E731
+        assert todos_model.mine_issues(conn)["none_n"] == 1 and ids() == {mine}
+        assert ids(q="빨강") == {fix} and ids(tag=tracker.REPAIR_TAG) == {fix}
+        assert {r["id"] for r in issues.list_rows(conn, state="open")[0]} == {mine, fix}
+    finally:
+        conn.close()

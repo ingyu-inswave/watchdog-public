@@ -25,7 +25,7 @@ def test_e3_2_head_card_role_groups_in_mockup_order():
     groups = re.findall(r'role="group" aria-label="([^"]+)"', nav)
     assert groups == ["이동", "칸 크기", "보일 것"]
     mv = nav[nav.index('aria-label="이동"'):nav.index('aria-label="칸 크기"')]
-    assert mv.index("chevron_left") < mv.index(">오늘</a>") < mv.index("chevron_right")
+    assert mv.index("chevron_left") < mv.index('aria-label="오늘"') < mv.index("chevron_right")
     assert 'aria-label="앞 달"' in mv and 'aria-label="다음 달"' in mv
     assert nav.index('class="crange"') < nav.index('aria-label="칸 크기"')
     chips = nav[nav.index('aria-label="보일 것"'):]

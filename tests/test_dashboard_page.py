@@ -212,7 +212,7 @@ def test_body_legend_and_question():
         assert word in legend
     assert "출처 시각 — 머지·세션·배치 기록 12:48" in html
     assert "12:48 기준" in html
-    assert 'aria-label="다시 세기"' in html and 'title="다시 세기"' in html
+    assert 'aria-label="다시 읽기"' in html and 'title="다시 읽기"' in html
 
 
 def test_body_empty_state_go_button():

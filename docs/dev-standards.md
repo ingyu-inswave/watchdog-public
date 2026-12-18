@@ -37,12 +37,14 @@
 | 터치 대상은 44px 이상, 마우스 대상은 32px 이상이다 | 없음 — 정본 `docs/ux-profile.md` 「5. 기기 판정과 크기」 |
 | 손맛 값은 `web/feel.js` 의 `esqFeel.K` 한 곳에만 둔다 | 정본 `docs/ux-profile.md` 「손맛 상수」 |
 
+예외(결정 20485.14, 판단 42) — 보관 현황 비우기의 「지우기 확인으로」와 확인 화면의 위험 단추는 `acts` 에 넣지 않고 목록·확인 흐름 끝에 둔다. 떠 있는 판은 목록을 다 보기 전에 누를 수 있다. 그 화면의 「다시 재기」는 규칙대로 `acts` 다.
+
 ## 3. 단추와 행 동작
 
 | 규칙 | 정본 | 그물 |
 |---|---|---|
 | 단추 꼴 규칙 다섯(카드당 채운 단추 하나, 카드 안 `btn sm`, 이동은 글 링크, 위험은 `sm danger`, 터치 44px) | `docs/console-screens.md` 「단추 꼴 규칙 다섯」 | `tests/test_button_ratchet.py` |
-| 단추 꼴 세 갈래·아이콘만 기준·접는 차례 | `specs/2026-12-11-20253-button-rules-mockups/decisions.md` — 사람 승인 전이다. 승인되면 위 다섯을 고쳐 정본을 하나로 합친다 | 계획만 있음 |
+| 단추 꼴 세 갈래·아이콘만 기준·글 이름 틀·접는 차례 | `docs/icons.md` 「뜻 사전」(규칙 요지·아이콘 표·표식 `data-keep-label`·`data-more-n`) — 근거 시안 `specs/2026-12-11-20253-button-rules-mockups/decisions.md`. 위 다섯과 합치는 일은 아직 안 했다 | `tests/test_button_rules.py`(①②③⑤, 서버가 그리는 줄), 플러그인 소스 시험(JS 줄), `tests/live/button-rules.mjs`(실제 화면) |
 | 행 누름: 데스크톱은 한 번 누르면 동작 판, 두 번 누르면 설정 「이슈 목록에서 열기」대로(이슈 창·따로 창·화면째) 대화나 정보. 폰은 한 번 누르면 들어가고 길게 누르면 시트 | `docs/console-screens.md` 「동작 판」(결정 20253.2) · 「이슈 창과 따로 창」(이슈 #20445) | 없음 |
 | 결정 단추 이름: 「고르기」는 나가지 않고 「보내기」·「답」은 나간다 | `docs/ux-profile.md` | `tests/test_answers_20056.py` |
 

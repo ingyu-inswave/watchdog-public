@@ -871,7 +871,7 @@ def render_list_page(token, q="", sort="", upload=False):
         rows.append((m, _state(m, _reviewed_how(m["id"], m, extracted), failed)))
     if not sort:                               # 안정 정렬이라 묶음 안은 새것 먼저 그대로다
         rows.sort(key=lambda r: r[1]["key"] not in ("need", "run", "fail"))
-    up = f'href="{ui.base()}/meetings?upload=1">{ui.icon("mic")} STT 업로드</a>'
+    up = f'href="{ui.base()}/meetings?upload=1" aria-label="STT 업로드"{ui.tip("STT 업로드")}>{ui.icon("mic")}</a>'
     segs = [(_list_path("", q), "확인 필요부터", not sort, "data-keepq"), (_list_path("date", q), "날짜순", bool(sort), "data-keepq")]
     bar = (f'<div class="wf-bar mt-bar">{ui.view_bar(segs, label="차례")}'
            f'{ui.filter_box("회의 제목·날짜", "회의록", q=q, lst="[data-wd-meets]")}<span class="mt-n">회의록 {len(items):,}</span>'

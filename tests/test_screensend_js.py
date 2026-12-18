@@ -194,13 +194,22 @@ def test_labels_name_the_destination():
     a, b, n, h, gone = _pure(f"['field:2393','field:2431','new','here:7','field:9'].map(function(k){{return P.labels({d},k)}})")
     assert (a["name"], a["tail"], a["send"], a["team"]) == ("관제소2 #2393", "console · 17:36 「목록이 안 보인다」", "#2393 세션에 보내기", False)
     assert (b["tail"], b["team"]) == ("other · 아직 보낸 글 없음", True)
-    assert (n["name"], n["tail"], n["send"]) == ("새 이슈", "console 저장소에 만들고 바로 띄운다", "새 이슈로 띄우기")
+    assert (n["name"], n["tail"], n["send"]) == ("새 이슈", "console 저장소에 만들고 바로 띄운다", "담고 세션 시작")
     assert (h["name"], h["tail"], h["send"], h["team"]) == ("#7 세션", "제목", "#7 세션에 보내기", True)
     assert gone is None
     for kw in ({}, {"keeper": "bob"}):                 # 관제소 저장소를 모르면 「안 정함」 — 기본 저장소로 간다고 하지 않는다(#20179 판 2)
         bare = _pure(f"P.labels({json.dumps(_dests(repo='', **kw))},'new')")
-        assert (bare["tail"], bare["send"]) == ("만들기만 한다 · 안 정함 — 띄우기 전에 저장소를 고른다", "새 이슈로 담기"), kw
+        assert (bare["tail"], bare["send"]) == ("만들기만 한다 · 안 정함 — 띄우기 전에 저장소를 고른다", "담기만"), kw
         assert "기본 저장소" not in bare["tail"] and "띄운다" not in bare["tail"].split(" · ")[0]
+
+
+def test_new_issue_label_follows_the_start_choice():
+    """「세션 바로 띄우기」를 끄면 만들기만 한다(이슈 #20485) — 저장소는 그대로 말한다. 다른 보낼 곳의 글은 안 바뀐다."""
+    d, bare = json.dumps(_dests()), json.dumps(_dests(repo=""))
+    on, off, field, none = _pure(f"[P.labels({d},'new',true),P.labels({d},'new',false),P.labels({d},'field:2393',false),P.labels({bare},'new',false)]")
+    assert (on["tail"], on["send"]) == ("console 저장소에 만들고 바로 띄운다", "담고 세션 시작")
+    assert (off["tail"], off["send"]) == ("console 저장소에 만들기만 한다", "담기만")
+    assert field["send"] == "#2393 세션에 보내기" and none["tail"] == "만들기만 한다 · 안 정함 — 띄우기 전에 저장소를 고른다"
 
 
 def test_secretary_row_has_its_own_label():
@@ -334,6 +343,21 @@ for (const phone of [false, true]) S['new' + (phone ? '390' : '')] = async () =>
   await x.hit(x.main); const toast = await x.toast(); await sleep(400); const path = await page.evaluate(() => [location.pathname, history.state]);
   await x.hit('.ss-toast button'); await page.waitForURL('**/issues/20112/talk');
   return { opts, picked, plan, posts: s.posts, toast, path, x };
+};
+/* 「세션 바로 띄우기」를 끈다(#20485) — 다시 열면 켜져 있고, 끈 채 그림 올리기가 실패하면 다시 올리기만 한다 */
+for (const phone of [false, true]) S['newoff' + (phone ? '390' : '')] = async () => {
+  const x = await fresh({ phone }), { page, s } = x, box = () => page.$eval('[data-a=start]', (e) => [e.getAttribute('role'), e.getAttribute('aria-checked'), e.textContent.trim(), Math.round(e.getBoundingClientRect().height)]);
+  s.answer.new = [J({ ok: false, issue: 20112, title: 't', uploaded: [], failed: [{ name: 'a', why: 'b' }], launched: false })];
+  s.answer.file = J({ ok: true, uploaded: ['a'], failed: [] });
+  await x.open(); await x.type('첫 줄 제목'); const before = await page.$('[data-a=start]'); await x.hit('.ss-cur'); await x.hit('.ss-opt[data-k=new]');
+  const on = await box(), mainOn = (await x.st()).main;
+  if (phone) await x.hit('[data-a=start]'); else { await page.focus('[data-a=start]'); await page.keyboard.press('Space'); }
+  const off = await box(), mainOff = (await x.st()).main, held = await page.evaluate(() => document.activeElement.getAttribute('data-a'));
+  await x.hit('.ss-x,[data-a=close]'); await sleep(500); await x.open(); const again = await box(); await x.hit('[data-a=start]');
+  const plan = await page.$$eval('.ss-plan dd', (l) => l.map((e) => e.textContent));
+  await x.hit(x.main); const e = await x.err(), retry = (await x.st()).main, locked = await page.$eval('[data-a=start]', (b) => b.disabled);
+  await sleep(700); await x.hit(x.main); const toast = await x.toast();
+  return { before: !!before, on, mainOn, off, mainOff, held, again, plan, e, retry, locked, toast, posts: s.posts, x };
 };
 S.newbare = async () => {
   const x = await fresh({}), { page, s } = x; s.dests = { ...A.dests, repo: '', default: null };
@@ -769,7 +793,7 @@ def test_empty_text_sends_nothing(scene):
 def test_new_issue_posts_launch_and_repo_and_toast_has_number(scene, name, w, h):
     r = scene(name)
     assert r["opts"] == ["기술지원", "관제소2 #2393", "설치지원 #2431", "따로 시작", "새 이슈"]
-    assert r["picked"]["main"] == "새 이슈로 띄우기" and r["plan"] == ["첫 줄 제목", "console", "opus · high"]
+    assert r["picked"]["main"] == "담고 세션 시작" and r["plan"] == ["첫 줄 제목", "console", "opus · high"]
     (p,) = r["posts"]
     assert p["path"] == "/issues/new"
     assert {k: p["f"][k] for k in ("token", "fmt", "to", "launch", "repo")} == {"token": "tok-1", "fmt": "json", "to": "new", "launch": "1", "repo": "console"}
@@ -779,11 +803,28 @@ def test_new_issue_posts_launch_and_repo_and_toast_has_number(scene, name, w, h)
 
 
 @needs_browser
+@pytest.mark.parametrize("name,low", [("newoff", 32), ("newoff390", 44)])
+def test_new_issue_can_be_registered_without_a_session(scene, name, low):
+    """등록만 하기(이슈 #20485) — 체크는 새 이슈에만 서고 늘 켜진 채 열린다. 끄면 `launch` 를 안 싣고, 그림을 못 올렸을 때도 세션을 안 띄운다."""
+    r = scene(name)
+    assert r["before"] is False, "새 이슈가 아닌 보낼 곳에는 안 선다"
+    assert r["on"][:3] == ["checkbox", "true", r["on"][2]] and r["on"][2].endswith("세션 바로 띄우기") and r["on"][3] >= low
+    assert (r["mainOn"], r["off"][1], r["mainOff"], r["again"][1]) == ("담고 세션 시작", "false", "담기만", "true")
+    assert r["held"] == "start", "누른 뒤 초점이 그 자리에 남는다"
+    assert r["plan"] == ["첫 줄 제목", "console", "띄우지 않는다. 이슈에서 띄운다"]
+    assert r["retry"] == "그림 올리기" and r["locked"] is True
+    assert [p["path"] for p in r["posts"]] == ["/issues/new", "/issues/20112/file"], "세션 띄우기(`/session`)를 안 부른다"
+    f = r["posts"][0]["f"]
+    assert ("launch" in f, f["repo"], f["to"]) == (False, "console", "new")
+    assert r["toast"] == ["#20112 를 만들었다", "세션은 띄우지 않았다. 이슈에서 띄운다.", "이슈 열기"]
+
+
+@needs_browser
 def test_new_issue_without_own_repo_is_made_undecided_and_not_launched(scene):
     """관제소 저장소를 모르면 새 이슈는 「안 정함」이다 — 사람 앞 띄우기는 발사 자리가 거절하므로(이슈 #20179 판 2) 창은 띄운다고 하지
     않고 만들기만 한다. `launch`·`repo` 칸을 안 싣는다."""
     r = scene("newbare")
-    assert r["picked"]["main"] == "새 이슈로 담기"
+    assert r["picked"]["main"] == "담기만"
     assert r["plan"] == ["첫 줄 제목", "안 정함 — 띄우기 전에 저장소를 고른다", "띄우지 않는다. 이슈에서 저장소를 고른 뒤 띄운다"]
     (p,) = r["posts"]
     assert p["path"] == "/issues/new" and (p["f"]["to"], "launch" in p["f"], "repo" in p["f"]) == ("new", False, False)
@@ -1026,7 +1067,7 @@ def test_list_failure_asks_before_sending(scene):
     r = scene("listfail")
     assert (r["bad"]["cur"], r["bad"]["list"], r["bad"]["off"]) == ("기술지원 목록을 못 읽었다", True, True)
     assert (r["good"]["cur"], r["good"]["off"]) == ("관제소2 #2393", False)
-    assert r["neu"]["main"] == "새 이슈로 띄우기" and r["plan"] == ["목록 없이", "목록을 못 읽어 모른다 — 관제소가 정한다"]   # 서버가 등록 기본 태그로 정한다
+    assert r["neu"]["main"] == "담고 세션 시작" and r["plan"] == ["목록 없이", "목록을 못 읽어 모른다 — 관제소가 정한다"]   # 서버가 등록 기본 태그로 정한다
     maybe = "팀 이슈가 되면 이 그림은 팀원 모두가 볼 수 있다"
     assert maybe not in r["bad"]["note"] and maybe in r["neu"]["note"] and maybe in r["head"]      # 목록을 못 읽어 팀 이슈가 될지 모른다
     assert maybe not in r["nopic"]["note"]

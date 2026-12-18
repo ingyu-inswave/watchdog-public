@@ -25,7 +25,7 @@ import re
 
 import plan
 import ui
-from helpers import web_js_files
+from helpers import tree_py, web_js_files
 
 # ── 재는 대상 셋 ──────────────────────────────────────────────────────────
 # plan._JS 는 IIFE 둘이 한 문자열이다 — 계약이 달라(기간=days, 마감=절대 날짜)
@@ -198,8 +198,8 @@ class TestNoScreenSlipsBack:
         드래그 넷과 툴팁의 배선이 이 그물 밖으로 빠지고 그물은 초록인 채로 남는다."""
         root = pathlib.Path(__file__).resolve().parent.parent
         skip = ("__pycache__", "evidence", "tests", "docs", "specs", "plans")
-        return ([f for f in sorted(root.rglob("*.py"))
-                 if not any(part in skip for part in f.parts)]
+        return ([f for f in tree_py(root)
+                 if not any(part in skip for part in f.relative_to(root).parts)]
                 + web_js_files())
 
     def test_the_web_scripts_are_actually_swept(self):

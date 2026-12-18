@@ -42,13 +42,41 @@ def test_candidates_without_tower_drops_the_tower_slots():
     assert [p["name"] for p in pcrun.candidates(b, [], "session", pick="t", tower=False)] == ["pc-b"]
     assert [p["name"] for p in pcrun.candidates(b, [], "session")] == ["t", "pc-b"]       # 칸이 없으면 그대로
 
+def test_candidates_put_crowded_pcs_last_and_rank_breaks_ties():
+    """안 바쁜 PC 먼저, 비기면 등록부 차례(이슈 #20545). 머지 몫으로 비워 둘 때 타워에서도 도는 종류는 타워뿐이다."""
+    t, b, c = _pc("t", ssh="local", rank=1), _pc("pc-b", rank=2), _pc("pc-c", rank=3)
+    names = lambda *a, **k: [p["name"] for p in pcrun.candidates(*a, **k)]
+    hot = [{**t, "crowded": True}, b, c]
+    assert names(hot, [], "session") == ["pc-b", "pc-c", "t"] and names(hot, [], "batch") == ["pc-b", "pc-c", "t"]
+    assert names([{**p, "crowded": True} for p in (t, b, c)], [], "session") == ["t", "pc-b", "pc-c"]
+    assert names(hot, [], "session", pick="t") == ["t", "pc-b", "pc-c"]
+    assert names(hot, [], "session", merge_soon=True) == ["t"]               # 머지가 곧 쓴다 — 다른 PC 는 후보가 아니다
+    assert names([{**t, "takes": False}, b], [], "session", pick="pc-b", merge_soon=True) == []
+    assert names([b, c], [], "merge", merge_soon=True) == ["pc-b", "pc-c"]
+    assert names([t, {**b, "crowded": True}, c], [], "merge", tower=False, merge_soon=True) == ["pc-c", "pc-b"]
+    busy = [{"pc": "pc-b", "state": "running", "caller": "session"}]
+    assert names([{**t, "crowded": True}, b], busy, "session") == ["t"]      # 자리가 없으면 바빠도 타워다
+
+
+def test_idle_pc_only_when_the_tower_is_busy_and_a_pc_is_really_free():
+    t, b = {**_pc("t", ssh="local", rank=1), "crowded": True}, {**_pc("pc-b", rank=2), "sample": {"mem_avail": 12000 << 20}}
+    assert pcrun.idle_pc([t, b], [], 8192) == ("pc-b", "")
+    assert pcrun.idle_pc([{**t, "crowded": False}, b], [], 8192)[0] == ""
+    over = _pc("t", ssh="local", takes=False, codes=("busy",))
+    assert pcrun.idle_pc([over, b], [], 8192) == ("pc-b", "")
+    assert pcrun.idle_pc([t, b], [], 8192, merge_soon=True)[0] == ""
+    assert pcrun.idle_pc([t, b], [], 11000)[0] == ""                         # 메모리가 안 들어간다
+    assert pcrun.idle_pc([t, {**b, "crowded": True}], [], 8192)[0] == ""
+    assert pcrun.idle_pc([t, b], [{"pc": "pc-b", "state": "running", "caller": "session"}], 8192)[0] == ""
+
+
 class World:
     """콘솔·PC·로컬 대역. `answers[pc]` 는 submit 답 목록, `polls[pc]` 는 poll 답 목록, `seeds[pc]` 는 seed-has 답
     (`pcs.Reply`, 없으면 씨앗이 있다)."""
     def __init__(self, board, runs=()):
         self.board, self.runs, self.calls, self.ledger = board, list(runs), [], {}
         self.answers, self.polls, self.seeds, self.local_rc = {}, {}, {}, 0
-        self.t = 0.0
+        self.t, self.merge_soon = 0.0, False
 
     def clock(self):
         return self.t
@@ -59,7 +87,7 @@ class World:
     def api(self, action, form):
         self.calls.append(("api", action, dict(form)))
         if action == "list":
-            return {"pcs": self.board, "runs": self.runs, "repo": "demo"}
+            return {"pcs": self.board, "runs": self.runs, "repo": "demo", "merge_soon": self.merge_soon}
         if action == "run-begin":
             self.ledger = {"id": 1}
             return {"id": 1, "repo": "demo"}
@@ -199,6 +227,164 @@ def test_tower_candidate_runs_locally_on_a_slot(repo):
     assert _go(w, repo, "batch", deadline=600)[0] == 0
     assert [c for c in w.calls if c[0] == "local"] == [("local", ("bin/claude-test", "--here"), True)]
     assert not [c for c in w.calls if c[0] == "ssh"]
+
+def test_crowded_tower_sends_away_unless_a_merge_is_coming(repo):
+    board = [{**_pc("t", ssh="local", rank=1, slots=4), "crowded": True}, _pc("pc-b", rank=2)]
+    w = World(board)
+    rc, out = _go(w, repo, "batch")
+    assert rc == 0 and w.ledger["pc"] == "pc-b" and not [c for c in w.calls if c[0] == "local"]
+    w = World(board)
+    w.answers["pc-b"] = [{"ok": False, "code": "memory"}]                    # 거절되면 바쁜 타워로 물러난다
+    rc, out = _go(w, repo, "batch")
+    assert rc == 0 and w.ledger["pc"] == "t"
+    w = World(board)
+    w.merge_soon = True
+    rc, out = _go(w, repo, "batch")
+    assert rc == 0 and w.ledger["pc"] == "t" and not [c for c in w.calls if c[0] == "ssh"]
+
+
+def test_overloaded_tower_still_keeps_the_pc_for_a_coming_merge(repo):
+    """타워가 과부하라 후보가 아니어도, `--pc` 로 집어도 머지 몫 PC 로는 안 간다 — 배치는 타워 자리, 세션은 60초 뒤 여기서."""
+    board = [_pc("t", ssh="local", rank=1, slots=4, takes=False, codes=("busy",)), _pc("pc-b", rank=2)]
+    for priority, pc, waited in (("batch", "t", 0), ("session", "", pcrun.SESSION_WAIT_S)):
+        w = World(board)
+        w.merge_soon = True
+        rc, out = _go(w, repo, priority, pick="pc-b", deadline=600)
+        assert rc == 0 and w.ledger["pc"] == pc and w.t >= waited and not [c for c in w.calls if c[0] == "ssh"]
+        assert out.count("PC-RUN 집은 PC pc-b — 지금 못 쓴다(머지 게이트 몫으로 비워 둔다)") == 1
+        assert waited == 0 or "PC-RUN 여기서 돈다 — 머지 게이트 몫으로 비워 둔다" in out
+
+
+def _merge_asks(w, at, name="pc-b"):
+    """`at` 초부터 원장에 그 PC 를 기다리는 머지 행이 선다."""
+    real = w.api
+
+    def api(action, form):
+        if action == "list" and w.t >= at:
+            w.runs, w.merge_soon = [{"id": 9, "pc": name, "state": "queued", "caller": "merge"}], True
+        return real(action, form)
+    w.api = api
+
+
+@pytest.mark.parametrize("priority", ["session", "batch"])
+def test_full_test_makes_room_for_a_waiting_merge(repo, priority):
+    w = World([{**_pc("t", ssh="local", rank=1, slots=4), "crowded": True}, _pc("pc-b", rank=2)])
+    w.polls = {"pc-b": [{"state": "running"}] * 10}
+    _merge_asks(w, pcrun.BOARD_S)
+    rc, out = _go(w, repo, priority, deadline=3600)
+    assert rc == 0 and w.t <= pcrun.BOARD_S + pcrun.POLL_S
+    assert [c[2] for c in w.calls if c[0] == "ssh" and c[2] in ("submit", "cancel")] == ["submit", "cancel"]
+    assert [c for c in w.calls if c[0] == "local"] and w.ledger["pc"] == "t"
+    assert "PC-RUN pc-b 를 머지 게이트에 비켜 준다" in out and pcrun.RESEND_LINE in out
+    freed = [c[2] for c in w.calls if c[0] == "api" and c[1] == "run-update" and c[2].get("state") == "queued"]
+    assert [f["pc"] for f in freed] == [""]                                  # 원장에서도 바로 그 PC 를 놓는다
+
+
+def test_only_runs_that_can_use_the_tower_make_room(repo):
+    toml = repo / ".watchdog" / "repo.toml"
+    toml.write_text(toml.read_text() + "tower = false\n")
+    for priority in ("session", "merge"):
+        w = World([_pc("pc-b")])
+        w.polls = {"pc-b": [{"state": "running"}] * 5 + [{"state": "done", "rc": 0}]}
+        _merge_asks(w, pcrun.BOARD_S)
+        assert _go(w, repo, priority, deadline=3600)[0] == 0
+        assert not [c for c in w.calls if c[0] == "ssh" and c[2] == "cancel"]
+
+
+MEM = {"ok": False, "code": "memory", "reason": "쓸 수 있는 메모리가 900 MB 다"}
+
+
+def _yielder(pc="pc-b", yields=True):
+    return {"id": 7, "pc": pc, "state": "running", "caller": "session", "yields": yields}
+
+
+def test_merge_refused_for_memory_waits_for_the_yielding_run(repo):
+    w = World([_pc("pc-b")], runs=[_yielder()])
+    w.answers = {"pc-b": [MEM, MEM, {"ok": True, "state": "running"}]}       # 내려가는 중이라 한 번 더 거절된다
+    real = w.api
+    w.api = lambda a, f: (setattr(w, "runs", []) if w.t >= 30 else None) or real(a, f)
+    rc, out = _go(w, repo, "merge", deadline=1800)
+    assert rc == 0 and 30 <= w.t < pcrun.YIELD_WAIT_S and w.ledger["pc"] == "pc-b"
+    upd = [c[2] for c in w.calls if c[0] == "api" and c[1] == "run-update"]
+    assert {u["pc"] for u in upd if "pc" in u} == {"pc-b"} and "state" not in next(u for u in upd if "pc" in u)
+    assert [u.get("note") for u in upd].count("pc-b memory") == 1
+    assert out.count("비켜 주기를 기다린다") == 1
+
+
+def test_merge_gives_up_after_the_wait_and_lets_go_of_the_pc(repo):
+    w = World([_pc("pc-b")], runs=[_yielder()])
+    w.answers = {"pc-b": [MEM]}
+    rc, out = _go(w, repo, "merge", deadline=1800)
+    assert rc == 69 and pcrun.YIELD_WAIT_S <= w.t <= pcrun.YIELD_WAIT_S + pcrun.POLL_S
+    assert w.ledger["state"] == "failed" and w.ledger["pc"] == "" and "pc-b memory" in out
+    beats = [c for c in w.calls if c[0] == "api" and c[1] == "run-update"]
+    assert len(beats) >= w.t // pcrun.POLL_S                                 # 기다리는 동안 원장에서 안 사라진다
+
+
+def test_merge_marks_the_wait_again_after_a_lost_write(repo):
+    """기다린다는 표시가 콘솔 재시작에 사라져도 다음 회차가 다시 적는다. 원장 행을 못 열었으면 기다리지 않는다."""
+    w = World([_pc("pc-b")], runs=[_yielder()])
+    w.answers = {"pc-b": [MEM, {"ok": True, "state": "running"}]}
+    real, marks = w.api, []
+
+    def api(action, form):
+        if action == "run-update" and form.get("pc") == "pc-b" and "state" not in form:
+            marks.append(w.t)
+            if len(marks) == 1:
+                raise pcrun.ApiDown("다시 뜨는 중")
+            w.runs = []
+        return real(action, form)
+    w.api = api
+    assert _go(w, repo, "merge", deadline=1800)[0] == 0 and marks == [0, pcrun.POLL_S] and w.t <= 3 * pcrun.POLL_S
+    w = World([_pc("pc-b")], runs=[_yielder()])
+    w.answers = {"pc-b": [MEM]}
+    real2 = w.api
+    w.api = lambda a, f: {} if a == "run-begin" else real2(a, f)
+    assert _go(w, repo, "merge", deadline=1800)[0] == 69 and w.t == 0
+
+
+def test_gate_wait_leaves_room_for_one_run(repo):
+    """PC 에서 돌다 비켜 온 배치는 마감이 얼마 안 남는다 — 게이트를 기다리느라 돌 몫을 쓰지 않는다."""
+    with pcrun.gate_mark():
+        for deadline, waited in ((pcrun.RUN_SHARE_S + 300, 300), (pcrun.RUN_SHARE_S - 100, 0)):
+            w = World([_pc("t", ssh="local", slots=4)])
+            assert _go(w, repo, "batch", deadline=deadline)[0] == 0 and waited <= w.t <= waited + pcrun.POLL_S
+
+
+def test_merge_does_not_wait_when_nothing_yields_or_another_pc_takes_it(repo):
+    w = World([_pc("pc-b")], runs=[_yielder(yields=False)])
+    w.answers = {"pc-b": [MEM]}
+    assert _go(w, repo, "merge", deadline=1800)[0] == 69 and w.t == 0
+    w = World([_pc("pc-b", rank=1), _pc("pc-c", rank=2)], runs=[_yielder()])
+    w.answers = {"pc-b": [MEM]}
+    rc, out = _go(w, repo, "merge", deadline=1800)
+    assert rc == 0 and w.ledger["pc"] == "pc-c" and "비켜 주기" not in out
+
+
+def test_batch_keeps_off_the_tower_while_a_gate_full_test_runs(repo):
+    """게이트 전체 시험과 main 점검이 타워에서 겹쳐 둘 다 시한에 걸렸다(12-18 머지 3030) — 배치는 다른 PC 로 가거나 기다린다."""
+    t, b = _pc("t", ssh="local", rank=1, slots=4), _pc("pc-b", rank=2)
+    with pcrun.gate_mark():
+        w = World([t, b])
+        assert _go(w, repo, "batch", deadline=3000)[0] == 0 and w.ledger["pc"] == "pc-b"
+        w = World([t, b])
+        assert _go(w, repo, "session")[0] == 0 and w.ledger["pc"] == "t"     # 세션은 그대로
+        w = World([t, b])
+        w.merge_soon = True
+        rc, out = _go(w, repo, "batch", deadline=3000)
+        assert rc == 0 and w.ledger["pc"] == "t" and w.t >= pcrun.GATE_WAIT_S and "게이트 전체 시험이 끝나기를" in out
+    w = World([t, b])
+    assert _go(w, repo, "batch", deadline=3000)[0] == 0 and w.ledger["pc"] == "t" and w.t == 0
+
+
+def test_batch_goes_on_as_soon_as_the_gate_ends(repo):
+    w = World([_pc("t", ssh="local", slots=4)])
+    mark = pcrun.gate_mark()
+    mark.__enter__()
+    sleep = w.sleep
+    w.sleep = lambda s: (sleep(s), mark.__exit__(None, None, None) if w.t == 30 else None)
+    assert _go(w, repo, "batch", deadline=3000)[0] == 0 and 30 <= w.t < 60
+
 
 def test_console_unreachable_per_caller(repo):
     w = World([])

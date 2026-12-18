@@ -15,6 +15,7 @@ import migrate
 import pan_ledger
 import reserve
 import resvact
+import resvtime
 import team_fixture
 import tracker
 
@@ -120,7 +121,7 @@ def test_book_puts_it_where_it_makes_a_reservation(conn, body, pan, state):
     assert (r.at, r.cond, r.pan, r.past) == (_day(6), COND, pan, False)
     row = tracker.get(conn, iid)
     assert row["state"] == state and bool(row["resv_at"]) == (pan == 0)
-    assert _events(conn, iid) == [("", f"{pan}:{_day(6)}")]
+    assert _events(conn, iid) == [("", f"{pan}:{_day(6)}T08:00")]  # 새로 쓰는 꼴은 늘 시각을 붙인다(이슈 #20485 3-2)
     assert _logs(conn, iid)[0] == f"[예약] {_md(6)} 에 띄운다 — {COND}"
     assert any(t.startswith(f"{pan_ledger.LOG_TAG} 판 2: ") for t in _logs(conn, iid)) == bool(pan)
     assert _kind(conn, iid)["word"] == f"예약 {_md(6)}" and tracker.launch_queue(conn) == []
@@ -233,8 +234,11 @@ def test_a_past_day_and_today_after_the_wake(conn, clock):
     iid = _issue(conn)
     assert _refused(conn, lambda: _book(conn, iid, -1)) == (400, f"{_md(-1)} 은 지난 날짜다. 아무것도 바꾸지 않았다")
     clock("08:00")
-    assert _refused(conn, lambda: _book(conn, iid, 0)) == (400, "오늘 08:00 은 지났다. 내일부터 고른다. 아무것도 바꾸지 않았다")
-    clock("07:59")
+    # 시각을 늦추면 오늘도 고른다(이슈 #20485 3-2) — 지난 시각만 거절한다
+    assert _refused(conn, lambda: _book(conn, iid, 0)) == (400, f"{resvtime.text(_day(0))} 은 지났다 — 시각을 늦춘다. 아무것도 바꾸지 않았다")
+    clock("07:59")                                              # 5분이 안 남았다(이슈 #20485 3-2)
+    assert _refused(conn, lambda: _book(conn, iid, 0))[1].startswith(f"{resvtime.text(_day(0))} 은 5분이 안 남았다")
+    clock("07:55")
     assert _book(conn, iid, 0)[0] == 200 and _of(conn, iid).at == _day(0)
 
 
@@ -243,16 +247,16 @@ def test_only_the_condition_of_todays_held_reservation(conn, clock, place):
     """08:00 에 문에 막힌 오늘 예약은 다음 08:00 이 다시 본다 — 날짜를 둔 채 조건만 고칠 수 있다. 오늘을 새로 고르는 것은 여전히 안 된다."""
     iid, later = _booked(conn, place, 0), _booked(conn, place, 6)
     clock("09:00")
-    assert _book(conn, iid, 0, "다른 것", was=_day(0)) == (200, "예약을 바꿨다 — 다음 08:00 에 띄운다")
+    assert _book(conn, iid, 0, "다른 것", was=_day(0)) == (200, "예약을 바꿨다 — 다음 차례(10분 안)에 띄운다")  # 10분 tick 이 깨운다 — 「다음 08:00」은 「다음 차례(10분 안)」(이슈 #20485 3-2)
     assert (_of(conn, iid).at, _of(conn, iid).cond, _of(conn, iid).past) == (_day(0), "다른 것", False)
-    assert _logs(conn, iid)[0] == "[예약] 다음 08:00 에 띄운다 — 다른 것"
-    said = (400, "오늘 08:00 은 지났다. 내일부터 고른다. 아무것도 바꾸지 않았다")
+    assert _logs(conn, iid)[0] == "[예약] 다음 차례(10분 안) 에 띄운다 — 다른 것"
+    said = (400, f"{resvtime.text(_day(0))} 은 지났다 — 시각을 늦춘다. 아무것도 바꾸지 않았다")     # 이슈 #20485 3-2
     assert _refused(conn, lambda: _book(conn, later, 0, COND, was=_day(6))) == said
     assert _refused(conn, lambda: _book(conn, later, 0, COND, was=_day(0)))[0] == 409      # 화면이 오늘이었다고 우겨도 지금 예약과 견준다
     if place == "ledger":                                        # 깨웠는데 못 뜬 오늘은 이미 쓴 날짜다
         tracker.add_log(conn, iid, f"{pan_ledger.WAKE_TAG} 판 2 {_day(0)} — backstop")
     else:
-        assert tracker.resv_woke(conn, iid, _day(0), "backstop")
+        assert tracker.resv_woke(conn, iid, f"{_day(0)}T08:00", "backstop")     # 새로 쓰는 꼴은 늘 시각을 붙인다(이슈 #20485 3-2)
     assert _refused(conn, lambda: _book(conn, iid, 0, "또 다른 것", was=_day(0))) == said
 
 
@@ -352,7 +356,7 @@ def test_a_session_is_sent_to_its_own_command(conn, who):
         auth.bind(None, caller=auth.CALLER_SESSION)
     for act in (lambda: _book(conn, iid, 9, was=_day(6)), lambda: resvact.cancel(conn, iid, was=_day(6))):
         code, why = _refused(conn, act)
-        assert code == 409 and f'{config.CLI_BIN}/issue-followup {iid} "<제목>" --wait-until <날짜> --cond "<조건>"' in why
+        assert code == 409 and f'{config.CLI_BIN}/issue-followup {iid} "<제목>" --wait-until <날짜[THH:MM]> --cond "<조건>"' in why
 
 
 # ── 취소 ──────────────────────────────────────────────────────────────
@@ -528,7 +532,7 @@ def test_undoing_a_merge_leaves_a_source_a_person_already_reopened(conn):
         tracker.update(conn, i, state="doing")
     assert _book(conn, a, 9, "새로 잡은 것")[0] == 200
     assert tracker.merge_rollback(conn, new)[1] is None
-    assert _cols(conn, a) == (_day(9), "새로 잡은 것", "") and _cols(conn, b) == ("", "", "")
+    assert _cols(conn, a) == (f"{_day(9)}T08:00", "새로 잡은 것", "") and _cols(conn, b) == ("", "", "")  # 새로 쓰는 꼴은 늘 시각을 붙인다(이슈 #20485 3-2)
 
 
 def test_undoing_a_merge_brings_the_dropped_tags_back(conn):
@@ -594,3 +598,191 @@ def test_a_merge_recorded_before_the_new_columns_still_rolls_back(conn):
         assert tracker.get(other, a)["state"] == "doing" and _cols(other, a) == ("", "", "")
     finally:
         other.close()
+
+
+# ── 시각·「더 일찍」·「계정 여유가 돌아오면」(이슈 #20485 3-2) ─────────────────────
+
+import json as _json      # noqa: E402
+
+import acctroom          # noqa: E402
+
+
+def _snap(pct):
+    acctroom.publish([{"name": "a1", "weekly_pct": pct, "resets_at": None, "active": True}])
+
+
+def _acct_ev(conn, iid):
+    r = conn.execute("SELECT detail FROM session_event WHERE issue_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+                     (iid, tracker.ACCT_WAIT_EV)).fetchone()
+    return _json.loads(r[0]) if r else None
+
+
+@pytest.mark.parametrize("hm", ["18:30", "1830"])
+def test_book_with_a_time(conn, hm):
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, _day(1), COND, was="", hm=hm) == (200, f"예약했다 — {_md(1)} 18:30 에 띄운다")
+    assert tracker.get(conn, iid)["resv_at"] == f"{_day(1)}T18:30"
+    assert _logs(conn, iid)[0] == f"[예약] {_md(1)} 18:30 에 띄운다 — {COND}"
+
+
+def test_book_short_time_and_default_time(conn):
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, _day(1), "", was="", hm="830")[0] == 200
+    assert tracker.get(conn, iid)["resv_at"] == f"{_day(1)}T08:30"
+    tracker.setting_set(conn, "resv.default_time", "18:00")
+    other = _issue(conn)
+    assert resvact.book(conn, other, _day(1), "", was="")[0] == 200            # 시각 없이 — 설정 「예약 시각 기본값」
+    assert tracker.get(conn, other)["resv_at"] == f"{_day(1)}T18:00"
+
+
+def test_a_bad_time_is_refused_on_the_time_field(conn):
+    iid = _issue(conn)
+    code, said = _refused(conn, lambda: resvact.book(conn, iid, _day(1), "", was="", hm="25:00"))
+    assert code == 400 and said.field == "time" and "시각 꼴이 아니다" in said
+
+
+def test_the_earliest_time_is_five_minutes_with_a_minute_of_slack(conn, clock):
+    iid = _issue(conn)                                            # 지금 07:30
+    code, said = _refused(conn, lambda: resvact.book(conn, iid, _day(0), "", was="", hm="07:33"))
+    assert code == 400 and said.field == "time" and "5분이 안 남았다" in said
+    assert resvact.book(conn, iid, _day(0), "", was="", hm="07:34")[0] == 200     # 서버는 60초를 봐준다(창은 잠근다)
+    other = _issue(conn)
+    assert resvact.book(conn, other, _day(0), "", was="", hm="07:35")[0] == 200
+
+
+def test_keeping_a_passed_time_and_editing_only_the_condition(conn, clock):
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, _day(0), COND, was="", hm="07:40")[0] == 200
+    clock("08:00")
+    assert resvact.book(conn, iid, _day(0), "다른 것", was=f"{_day(0)}T07:40", hm="07:40") == (200, "예약을 바꿨다 — 다음 차례(10분 안)에 띄운다")
+    assert tracker.get(conn, iid)["resv_cond"] == "다른 것"
+
+
+def test_early_field_writes_the_mark_and_keeps_a_session_mark(conn):
+    a, b = _issue(conn), _issue(conn)
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, _day(2), COND, was="", early=f"#{a}, #{b}")[0] == 200
+    assert tracker.get(conn, iid)["resv_cond"] == f"{COND} [깨울 대상: #{a} · #{b}]"
+    was = f"{_day(2)}T08:00"
+    assert resvact.book(conn, iid, _day(3), "새 조건", was=was)[0] == 200          # 칸을 안 보내면 표지 그대로
+    assert tracker.get(conn, iid)["resv_cond"] == f"새 조건 [깨울 대상: #{a} · #{b}]"
+    odd = _issue(conn)                                             # 세션이 단 문법 밖 표지도 그대로 둔다
+    assert tracker.resv_set(conn, odd, f"{_day(2)}T08:00", f"{COND} [깨울 대상: push 뒤]")
+    assert resvact.book(conn, odd, _day(2), COND, was=f"{_day(2)}T08:00", early="push 뒤")[0] == 200
+    assert tracker.get(conn, odd)["resv_cond"] == f"{COND} [깨울 대상: push 뒤]"
+
+
+def test_early_field_refusals_name_the_field(conn):
+    iid = _issue(conn)
+    code, said = _refused(conn, lambda: resvact.book(conn, iid, _day(2), "", was="", early="#5 판"))
+    assert code == 400 and said.field == "early" and "조건 꼴이 아니다" in said
+    code, said = _refused(conn, lambda: resvact.book(conn, iid, _day(2), "", was="", early="#999999"))
+    assert code == 400 and said.field == "early" and "없다" in said
+
+
+@pytest.mark.parametrize("pct,tail", [(97, "쓴 양이 90% 밑이 되면 10분 안에 뜬다"), (4, "지금 여유가 있어 다음 차례 07:40 에 뜬다")])
+def test_book_room(conn, pct, tail):
+    _snap(pct)
+    iid = _issue(conn)
+    assert tracker.resv_set(conn, iid, f"{_day(2)}T18:30", COND)
+    assert resvact.book(conn, iid, "room", "먼저 잴 것", was=f"{_day(2)}T18:30") == (200, f"예약을 바꿨다 — 계정 여유가 돌아오면 띄운다. {tail}")
+    row = tracker.get(conn, iid)
+    assert row["resv_at"] == "" and tracker.WAIT_ACCT_TAG in row["tags"].split(",")
+    assert _acct_ev(conn, iid)["wake"] == {"k": 0, "date": "", "room": 1, "cond": "먼저 잴 것"}
+    assert reserve.room(conn, row).cond == "먼저 잴 것" and resvact.now_was(conn, row, None) == "room"
+    assert _logs(conn, iid)[0] == f"[예약] {_md(2)} 18:30 → 계정 여유가 돌아오면 — 먼저 잴 것"
+    assert _kind(conn, iid)["word"] == "예약 · 계정 여유가 돌아오면"
+
+
+def test_book_room_is_refused_while_usage_is_unknown_or_the_floor_is_off(conn):
+    iid = _issue(conn)
+    code, said = _refused(conn, lambda: resvact.book(conn, iid, "room", "", was=""))
+    assert code == 409 and "계정 사용량을 못 읽어" in said
+    _snap(100)
+    tracker.setting_set(conn, "launch.acct_floor", "0")
+    code, said = _refused(conn, lambda: resvact.book(conn, iid, "room", "", was=""))
+    assert code == 409 and "기준이 꺼져" in said
+
+
+def test_a_room_booking_can_edit_its_condition_while_usage_is_unknown(conn):
+    _snap(97)
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, "room", "처음", was="")[0] == 200
+    import config as _config
+    import os
+    os.remove(_config.ACCT_ROOM_PATH)                              # 이제 못 읽는다
+    assert resvact.book(conn, iid, "room", "고침", was="room")[0] == 200
+    assert _acct_ev(conn, iid)["wake"]["cond"] == "고침"
+
+
+def test_room_and_a_time_clear_each_other(conn):
+    _snap(97)
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, "room", "", was="")[0] == 200
+    assert resvact.book(conn, iid, _day(1), "", was="room", hm="18:30")[0] == 200       # 계정 여유 위에 날짜
+    row = tracker.get(conn, iid)
+    assert tracker.WAIT_ACCT_TAG not in row["tags"].split(",") and row["resv_at"] == f"{_day(1)}T18:30"
+    assert reserve.room(conn, row) is None
+    assert resvact.book(conn, iid, "room", "", was=f"{_day(1)}T18:30")[0] == 200      # 날짜 위에 계정 여유
+    assert tracker.get(conn, iid)["resv_at"] == ""
+
+
+def test_room_over_a_ledger_keeps_the_wait_line_and_drops_the_early_mark(conn):
+    _snap(97)
+    a = _issue(conn)
+    iid = _issue(conn, body=_pans(DONE, f"기다림 {_day(3)} 18:30 — 재기 [깨울 대상: #{a}]"))
+    assert resvact.book(conn, iid, "room", "재기", was=f"{_day(3)}T18:30")[0] == 200
+    pans = pan_ledger.parse_ledger(tracker.get(conn, iid)["body"])
+    assert (pans[1].state, pans[1].date, pans[1].hm, pans[1].cond) == ("기다림", _day(3), "18:30", "재기")
+    assert _acct_ev(conn, iid)["wake"] == {"k": 2, "date": f"{_day(3)} 18:30", "room": 1, "cond": "재기"}
+
+
+def test_was_is_the_stamp_or_room(conn):
+    _snap(97)
+    iid = _issue(conn)
+    assert tracker.resv_set(conn, iid, f"{_day(2)}T18:30", COND)
+    assert _refused(conn, lambda: resvact.book(conn, iid, _day(3), "", was=f"{_day(2)}T18:00"))[0] == 409   # 시각이 다르다
+    assert _refused(conn, lambda: resvact.book(conn, iid, _day(3), "", was=_day(2)))[0] == 409              # 08:00 이 아니다
+    old = _issue(conn)
+    assert tracker.resv_set(conn, old, _day(2), COND)                                                         # 옛 창의 날짜만 was
+    assert resvact.book(conn, old, _day(3), "", was=_day(2))[0] == 200
+    room = _issue(conn)
+    assert resvact.book(conn, room, "room", "", was="")[0] == 200
+    code, said = _refused(conn, lambda: resvact.book(conn, room, _day(3), "", was=""))
+    assert code == 409 and "계정 여유가 돌아오면" in said
+
+
+def test_cancel_a_room_booking(conn):
+    _snap(97)
+    iid = _issue(conn)
+    assert resvact.book(conn, iid, "room", "", was="")[0] == 200
+    assert resvact.cancel(conn, iid, was="room")[0] == 200
+    row = tracker.get(conn, iid)
+    assert tracker.WAIT_ACCT_TAG not in row["tags"].split(",") and tracker.NO_LAUNCH_TAG in row["tags"].split(",")
+    assert _logs(conn, iid)[0] == "[예약 취소] 계정 여유가 돌아오면"
+
+
+def test_room_over_a_past_ledger_booking_with_an_early_mark_is_accepted(conn):
+    """지난 때(또는 이미 깨운 때)의 장부 예약은 「더 일찍」 표지를 안 뗀다 — 떼려 하면 `pan_ledger.apply` 가 지난 날짜를 거절해 바꾸기가 막힌다."""
+    _snap(97)
+    a = _issue(conn)
+    for woken in (False, True):
+        iid = _issue(conn, body=_pans(DONE, f"기다림 {_day(-3)} — 재기 [깨울 대상: #{a}]"))
+        if woken:
+            tracker.add_log(conn, iid, f"{pan_ledger.WAKE_TAG} 판 2 {_day(-3)} — backstop")
+        assert _of(conn, iid).past
+        code, said = resvact.book(conn, iid, "room", "재기", was=f"{_day(-3)}T08:00")
+        assert code == 200, said
+        assert reserve.room(conn, tracker.get(conn, iid)) is not None
+        assert _acct_ev(conn, iid)["wake"]["k"] == 2
+
+
+def test_cli_room_on_a_pan_carries_the_ledger_wait_as_the_key(conn):
+    """`--wait-room --pan k` — 그 판에 기다림 줄이 있으면 그 때가 깨움 열쇠다(비면 깨운 줄이 두 칸 비어 그 날짜에 또 깬다)."""
+    _snap(97)
+    iid = _issue(conn, body=_pans(DONE, f"기다림 {_day(3)} 18:30 — 재기"))
+    assert resvact.put_room(conn, iid, "재기", k=2)[0] == 200
+    assert _acct_ev(conn, iid)["wake"] == {"k": 2, "date": f"{_day(3)} 18:30", "room": 1, "cond": "재기"}
+    plain = _issue(conn, body=_pans(DONE, ""))                                   # 기다림 줄이 없는 판은 열쇠가 비어도 된다
+    assert resvact.put_room(conn, plain, "", k=2)[0] == 200
+    assert _acct_ev(conn, plain)["wake"]["date"] == ""
