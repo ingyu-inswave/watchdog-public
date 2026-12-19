@@ -137,7 +137,7 @@ def test_sheet_shows_goal_then_see_links_then_background_list(monkeypatch):
 def test_talk_card_shows_goal_see_and_lines():
     m = decision_panel.model(_row(_composed()))
     h = decision_panel._card_pre(m)
-    assert h.startswith('<p class="dgoal">')
+    assert h.startswith('<div class="dc-ctx"><p class="dgoal">')      # 볼 것이 둘이라 목적 글에 잇지 않는다(이슈 #20562)
     assert h.count('target="_blank"') == 2
     assert "<li>사진 줄 변경이 머지 게이트를 돌고 있다.</li><li>시안과 판단표가" in h
 

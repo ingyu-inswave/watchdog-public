@@ -35,9 +35,11 @@ def _quiet(monkeypatch):
 
 
 def _norm(html):
-    """스크립트·스타일을 빼고 시각처럼 돌릴 때마다 다른 글자를 지운다."""
+    """스크립트·스타일을 빼고 시각처럼 돌릴 때마다 다른 글자를 지운다. 에셋 주소의 내용 해시도 지운다 — 마크업은 그대로인데
+    css 를 고칠 때마다 바뀐다(이슈 #20563)."""
     html = re.sub(r"<(script|style)\b.*?</\1>", "", html, flags=re.S)
-    for pat, to in ((r'data-(stamp|h)="[^"]*"', r'data-\1=""'), (r"\d{4}-\d\d-\d\d(T[\d:.]+Z?)?", "<날>"),
+    for pat, to in ((r'(/assets/[\w-]+)\.[0-9a-f]{12}\.(css|js)"', r'\1.<판>.\2"'),
+                    (r'data-(stamp|h)="[^"]*"', r'data-\1=""'), (r"\d{4}-\d\d-\d\d(T[\d:.]+Z?)?", "<날>"),
                     (r"\d\d:\d\d(:\d\d)?", "<때>"), (r"\d{10,}", "<수>"), (r'data-sent="\d+"', 'data-sent=""'),
                     (r"\b\d\d-\d\d\b", "<날>"), (r"단축키 g 다음 \S", "단축키")):
         html = re.sub(pat, to, html)

@@ -167,7 +167,7 @@ def test_card_fragment_orders_by_seq_and_carries_panel_field_names(conn, live):
         assert gone not in "".join(arts), gone
     assert '<span class="dc-tag">제안</span>' in h
     # 머리 「1 / 4」·남은 4건, 아래 줄 밀어 두기·이슈 정보, 답 줄 부품
-    assert '<b class="dc-i">1</b> / <span class="dc-n">4</span>' in h and '<span class="dc-left num">4</span>건' in h
+    assert '<b class="dc-i">1</b> / <span class="dc-n">4</span>' in h and 'aria-label="결정 카드 — 남은 4건"' in h
     assert f'action="/decisions/{ids[0]}/defer"' in h and "밀어 두기" in h and f'href="/issues/{iid}">' in h
     assert f'aria-label="결정 {iid}.1 에 답할 글" placeholder="{iid}.1 에 답할 글"' in h and 'accept="image/*,.heic,.heif" multiple' in h
     assert 'capture="environment"' in h and 'data-dc-go' in h and 'data-mode="free"' in h and 'data-mode="attach"' in h
@@ -187,7 +187,7 @@ def test_card_answered_and_parked_cards(conn, live):
     parked = h[h.index(f'data-did="{ids[3]}"'):]
     parked = parked[:parked.index("</article>")]
     assert dp.CARD_PARKED in parked and "되올리기" in parked
-    assert '<span class="dc-left num">3</span>건' in h and '<span class="dc-done">1</span>' in h  # 「2 / 4 · 답함 1」의 수(판단 31)
+    assert 'aria-label="결정 카드 — 남은 3건"' in h and '<span class="dc-done">1</span>' in h  # 「2 / 4 · 답함 1」의 수(판단 31)
     # 대화 띠도 같은 수 — 「남은 결정 3건 · 4건 중 1건 답함」
     page = live.get(f"/issues/{iid}/talk")[1]
     assert "남은 결정 3건" in page and " · 4건 중 1건 답함" in page
@@ -275,7 +275,7 @@ def test_card_bulk_button_absent_without_proposals(conn, live):
 
 
 def test_card_wait_switch_in_foot_off_and_on(conn, live):
-    """이어 발사 스위치(판단 18) — 장 아래 줄에 `_wait_toggle` 과 같은 폼, 머리 세션 낱말은 `dc-word` 칸·`data-word`."""
+    """이어 발사 스위치(판단 18) — 장 아래 줄에 `_wait_toggle` 과 같은 폼, 세션 낱말은 그 줄 앞(`dc-w`)과 `data-word`."""
     iid, ids = _seeded_issue(conn)
     h = live.get(f"/issues/{iid}/talk/deccard")[1]
     foot = h[h.index('<div class="dc-foot">'):]
@@ -285,12 +285,12 @@ def test_card_wait_switch_in_foot_off_and_on(conn, live):
     assert 'name="back" value="detail"' in foot and 'role="switch" aria-checked="false"' in foot
     assert '<span class="swst">꺼짐</span>' in foot
     assert 'data-wait="0"' in _section(h) and 'data-live="0"' in _section(h)
-    assert '<span class="dc-word">답은 다음 회차가 읽는다</span>' in h            # 여럿이라 숨은 채지만 하나만 남으면 이 글이 선다
+    assert '<span class="dc-w num">남은 4건 · 답은 다음 회차가 읽는다</span>' in foot
     tracker.add_issue_tag(conn, iid, tracker.WAIT_DECISION_TAG)
     h = live.get(f"/issues/{iid}/talk/deccard")[1]
     assert 'role="switch" aria-checked="true"' in h and '<span class="swst on">켜짐</span>' in h
     assert 'name="on" value="0"' in h and 'data-wait="1"' in _section(h)
-    assert 'data-word="답하면 세션이 이어 뜬다"' in _section(h) and '<span class="dc-word">답하면 세션이 이어 뜬다</span>' in h
+    assert 'data-word="답하면 세션이 이어 뜬다"' in _section(h) and '<span class="dc-w num">남은 4건 · 답하면 세션이 이어 뜬다</span>' in h
     # 답한 장에는 아래 줄이 없다
     dmod.handle_answer(ids[2], {"opt": ["1"]})
     h = live.get(f"/issues/{iid}/talk/deccard")[1]

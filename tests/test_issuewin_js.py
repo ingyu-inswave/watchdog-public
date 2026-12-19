@@ -670,6 +670,16 @@ def test_phone_issue_doc_draws_bar_and_steps_with_replace():
     assert _phonedoc("/issues/12/talk", "(tap('next'), REPL)", ss=_PHONE_ORDER) == ["/issues/13/talk"]
 
 
+def test_phone_bar_is_left_out_when_it_would_only_say_list_in_a_stage_cell():
+    """이슈 #20562 판단 8 — 단계 칸에서 차례 없이 연 이슈는 줄이 「목록」 하나뿐이고 하단 「이슈」와 같은 일이라 그리지 않는다. 차례가 있거나,
+    하단 메뉴가 없는 폰(단계 이동 끔)은 그대로 선다. 대화 면 결정 카드가 펴진 동안은 CSS 가 비키게 하되 쓰던 글 물음이 서 있으면 둔다."""
+    n = "(function(){ return [APP.length, document.documentElement.classList.contains('iw-barred')]; })()"
+    for path in ("/issues/12#info", "/issues/12/talk"):
+        assert _phonedoc(path, n, body_cls=("stage",)) == [0, False]
+        assert _phonedoc(path, n) == [1, True] == _phonedoc(path, n, ss=_PHONE_ORDER, body_cls=("stage",))
+    assert "html.iw-barred:has(#sessionchat.talk.dc-on):not(:has(.iw-dock>.iw-ask:not([hidden]))) .iw-dock{display:none}" in ui.ISSUEWIN_CSS
+
+
 def test_phone_issue_doc_bar_edges_and_no_order():
     # 첫 이슈면 「이전」이 꺼져 눌러도 안 간다. 차례가 없거나(알림·링크로 들어옴) 목록 밖이면 「목록」만 서고 목록은 /issues
     r = _phonedoc("/issues/11#info", "(function(){tap('prev'); return [REPL, /data-iw=\"prev\"[^>]*aria-disabled=\"true\"/.test(H)];})()", ss=_PHONE_ORDER)

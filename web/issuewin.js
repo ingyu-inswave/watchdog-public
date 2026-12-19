@@ -849,6 +849,9 @@
     b = P.barOf(s, f.iid);
     S.bar = {list: s && s.list ? b.list : base() + b.list, prev: b.prev, next: b.next};
     S.iid = f.iid; S.face = f.face;
+    /* 단계 칸에서 차례가 없으면 줄이 「목록」 하나뿐이고, 같은 일을 하단 「이슈」와 머리 뒤로 단추가 한다 — 그리지 않는다(이슈 #20562 판단 8).
+       단계 이동을 끈 폰은 하단 메뉴가 없으니 남긴다 */
+    if (!b.n && D.body.classList.contains('stage')) return;
     pane = D.createElement('div');
     pane.className = 'iw-dock';
     pane.innerHTML = '<div class="iw-ask" role="group" aria-labelledby="iw-ask-t" hidden><b class="iw-at" id="iw-ask-t">쓰던 글이 있다</b>'

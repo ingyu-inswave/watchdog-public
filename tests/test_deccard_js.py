@@ -181,9 +181,35 @@ def test_send_text_matches_server_card_send():
     assert st(_OPT, [["d12_opt", "2"]], ["후속 이슈로"]) == "후속 이슈로 (제안)"
     assert st(_OPT, [["d12_opt", "1"]], ["이 판에서"]) == "이 판에서"
     assert st(_OPT, [["d12_sq", "3"]], [], "현 상태 유지") == "현 상태 유지"
-    assert st(dict(_OPT, sug=""), [], []) == "고른 보기 없음"
+    assert st(dict(_OPT, sug=""), [], []) == "" and st(_BUN, [], []) == ""
     assert st(_BUN, [["d11_b0", "0"]], ["넣는다"]) == "물음 2개 중 1개 골랐다"
     assert st(_BUN, [["d11_b0", "0"], ["d11_b1", "1"]], ["넣는다", "뺀다"]) == "넣는다 · 뺀다"
+
+
+def _now(m, entries, heads=(), **o):
+    s = f"C.pick({json.dumps(m)}, {json.dumps(entries)})"
+    return _call(f"C.nowOf({s}, {json.dumps(dict(o, heads=list(heads)))})")
+
+
+def test_fold_line_says_what_goes_out():
+    """접기 줄 왼쪽(이슈 #20562 판단 3) — 안 골랐고 안 썼으면 null(남은 수와 세션 낱말), 고르거나 썼으면 나갈 답 하나."""
+    assert _now(_OPT, []) is None and _now(_FREE, [], mode="free") is None
+    assert _now(_OPT, [["d12_opt", "2"]], ["후속 이슈로"]) == {"l": "보낼 답", "a": "후속 이슈로 (제안)", "p": ""}
+    assert _now(_OPT, [["d12_opt", "1"]], ["이 판에서"], mode="attach", text=True, imgs=2) == {"l": "보낼 답", "a": "이 판에서", "p": "+ 쓴 글 + 그림 2장"}
+    # 「보기 대신」이면 고른 보기는 나가지 않는다
+    assert _now(_OPT, [["d12_opt", "1"]], ["이 판에서"], mode="free", text=True) == {"l": "보낼 답", "a": "쓴 글", "p": ""}
+    # 덜 고른 묶음은 아직 나갈 답이 아니다 — 앞말이 없고, 글을 쓰면 글만 나간다
+    assert _now(_BUN, [["d11_b0", "0"]], ["넣는다"]) == {"l": "", "a": "물음 2개 중 1개 골랐다", "p": ""}
+    assert _now(_BUN, [["d11_b0", "0"]], ["넣는다"], mode="free", text=True) == {"l": "보낼 답", "a": "쓴 글", "p": ""}
+
+
+def test_text_hint_matches_the_server():
+    """하나짜리 글 칸의 안 글(판단 11) — 서버가 처음 그린 글과 스크립트가 다시 짓는 글이 같다."""
+    import decision_panel as dp
+    def hint(m, entries):
+        return _call(f"C.hintOf(C.pick({json.dumps(m)}, {json.dumps(entries)}))")
+    assert [hint(_OPT, []), hint(_BUN, [["d11_b0", "0"]]), hint(_FREE, []), hint(_OPT, [["d12_opt", "1"]])] == \
+        [dp.CARD_HINT, dp.CARD_HINT_BUNDLE, dp.CARD_HINT_FREE, dp.CARD_HINT_MORE]
 
 
 def test_talk_page_loads_the_card_script_last():
@@ -197,7 +223,7 @@ def test_card_script_strings_and_shape():
     """판단 문구 그대로 · 대화 면 자리 기억과 다른 열쇠 · 질문 카드 칸은 보기만 한다(갈아 끼우지 않는다, 판단 42). 실패·멈춤 글과
     끊김 까닭은 공유 판과 같이 쓰는 web/decsend.js 로 옮겼다(이슈 #2403 판 2) — 두 파일을 함께 잰다."""
     js = ui.DECCARD_JS + ui.DECSEND_JS
-    for s in ("보기를 고르면 덧붙일 수 있다", "초 뒤 보냄", "되돌리기", "올리는 중", "그만",
+    for s in ("답한 결정이다", "초 뒤 보냄", "되돌리기", "올리는 중", "그만",
               "보내지 못했다 — ", "답도 그림도 나가지 않았다. 고른 그림 ", "보내기 단추로 다시 보낸다",
               "올리기를 멈췄다 — 답도 그림도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 그림과 글은 그대로 있다",
               "연결이 끊겼다", "다시 보내기 — ", "그림이 아닌 파일 ", "모두 빼기", "건 답함", "interactive-widget=resizes-content"):

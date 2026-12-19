@@ -259,9 +259,11 @@ def _open(rows):
 
 
 def test_talk_card_head_knows_parked_decisions():
-    """대화 카드 머리도 같은 낱말이다(판단 35) — 밀어 두지 않은 것이 하나면 두 줄 머리에 선다."""
+    """대화 카드도 같은 낱말이다(판단 35) — 장 끝 줄에 서고, 아무것도 안 고른 하나짜리는 접기 줄에 선다(이슈 #20562)."""
     h = dp.talk_card("T", ISSUE, _open([_row(DFLT, did=61, seq=1), _row(DFLT, did=63, seq=2, deferred_at=AT)]), wait_tag=True)
-    assert '<span class="dc-word">밀어 둔 1건도 답해야 이어 뜬다</span>' in h and '<span class="h2">남은' in h
+    assert '<span class="dc-w num">남은 2건 · 밀어 둔 1건도 답해야 이어 뜬다</span>' in h
+    h = dp.talk_card("T", ISSUE, _open([_row(REC, did=61, seq=1), _row(DFLT, did=63, seq=2, deferred_at=AT)]), wait_tag=True)
+    assert re.search(r'data-dc-say role="status"><span class="msr"[^>]*>priority_high</span><span class="num">남은 2건 · 밀어 둔 1건도 답해야', h)
 
 
 def test_talk_card_many_starts_empty_with_one_line_head():
@@ -269,8 +271,8 @@ def test_talk_card_many_starts_empty_with_one_line_head():
     보내기 대신 「다음」과 고른 수 줄이 선다. 밀어 둔 결정은 건수에 없다."""
     h = dp.talk_card("T", ISSUE, _open([_row(DFLT, did=60, seq=1, deferred_at=AT), _row(DFLT, did=61, seq=2), _row(REC, did=62, seq=3)]))
     assert " checked" not in h and h.count('<span class="dc-tag">제안</span>') == 3 and "세션 권장" not in h
-    assert '<div class="dc-head one">' in h and '<span class="k" hidden>' in h and '<span class="h2" hidden>' in h
-    assert ">제안대로 2건 고르기</button><button type=\"button\" class=\"dc-fold\"" in h
+    assert '<div class="dc-head"><div class="dc-pg">' in h and ">제안대로 2건 고르기</button></div></div>" in h
+    assert h.count("data-dc-fold") == 2 and h.index("data-dc-sum") < h.index("data-dc-fold") < h.index('class="dc-row"')   # 접기는 입력 줄 바로 위
     assert "2건 중 0건 골랐다" in h and re.search(r"data-dc-go [^>]*hidden>", h) and re.search(r"data-dc-step [^>]*(?<!hidden)>다음<", h)
     assert 'aria-label="결정 카드 — 남은 3건"' in h
     arts = re.findall(r"<article [^>]*>", h)
@@ -279,12 +281,23 @@ def test_talk_card_many_starts_empty_with_one_line_head():
 
 
 def test_talk_card_single_bundle_with_recommendations_offers_fill():
-    """판단 22 — 하나뿐인 묶음 결정은 「제안대로 고르기」. 기본값이 있으면 지금처럼 미리 골라 두니 단추가 없다. 머리는 두 줄 그대로다."""
+    """판단 22 — 하나뿐인 묶음 결정은 「제안대로 고르기」. 기본값이 있으면 지금처럼 미리 골라 두니 단추가 없고, 단추도 넘길 장도 없으면
+    머리 줄이 서지 않는다(이슈 #20562 판단 5)."""
     h = dp.talk_card("T", ISSUE, _open([_row(REC_BUNDLE, did=64)]))
     assert ">제안대로 고르기</button>" in h and '<div class="dc-head">' in h and " checked" not in h
     assert '<div class="dc-pg">' in h and re.search(r'data-dc-pg="1"[^>]* hidden>', h)      # 넘길 것은 없다
     h = dp.talk_card("T", ISSUE, _open([_row(DFLT, did=65)]))
-    assert ">제안대로 " not in h and h.count(" checked") == 1 and '<div class="dc-pg" hidden>' in h
+    assert ">제안대로 " not in h and h.count(" checked") == 1 and '<div class="dc-head" hidden>' in h
+    assert '<span class="dc-l">보낼 답</span><span class="dc-a">' in h and f'placeholder="{dp.CARD_HINT_MORE}"' in h   # 미리 골랐으니 나갈 답이 선다
+
+
+def test_talk_card_puts_a_single_link_after_the_goal():
+    """이슈 #20562 판단 7 — 볼 것이 하나면 목적 글 끝에 잇고(`in`), 둘 이상이면 다음 줄이다. 사이에 빈칸이 있어야 글자가 링크에 안 붙는다."""
+    t = "[결정 필요] 승인 — 목적: 폰으로 다 본다 — 볼 것: {} — 배경 한 줄이다 — 1) 가 2) 나 · 기본값(답 없으면): 없음 — 기다린다"
+    h = dp.talk_card("T", ISSUE, _open([_row(t.format("설계서 /issues/1/report/2"), did=70)]))
+    assert '<div class="dc-ctx in"><p class="dgoal">' in h and '</p> <ul class="dsee"' in h
+    h = dp.talk_card("T", ISSUE, _open([_row(t.format("설계서 /issues/1/report/2, 시안 /issues/1/report/3"), did=71)]))
+    assert '<div class="dc-ctx"><p class="dgoal">' in h and h.count("<li><a") == 2
 
 
 def test_talk_card_marks_a_repeated_goal_line():

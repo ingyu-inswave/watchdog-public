@@ -89,6 +89,9 @@ html.iw-solo #sessionchat.talk{max-height:calc(100dvh - var(--iw-hh,48px))}
   /* 대화 면의 바닥 판(대화 목록 `.tk-tlp` 12·⋮ 메뉴 13·판 15 — 줄 자리까지 내려온다)은 줄 위에 선다 */
   body:has(#sessionchat.talk) .iw-dock{bottom:0;z-index:11;padding-bottom:env(safe-area-inset-bottom)}
   html.iw-kb .iw-dock{display:none}
+  /* 대화 면 결정 카드가 펴진 동안(`.dc-on`)은 줄이 비키고 대화 면이 그 자리를 쓴다(이슈 #20562 판단 8 — 접으면 돌아온다). 쓰던 글을 묻는
+     줄이 서 있으면 물음이 먼저라 숨기지 않는다 */
+  html.iw-barred:has(#sessionchat.talk.dc-on):not(:has(.iw-dock>.iw-ask:not([hidden]))) .iw-dock{display:none}
   .iw-dock [hidden]{display:none!important}
   .iw-dock :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   .iw-dock>nav.iw-bar{position:static;left:auto;right:auto;bottom:auto;z-index:auto;transform:none;transition:none;touch-action:manipulation;
@@ -108,6 +111,7 @@ html.iw-solo #sessionchat.talk{max-height:calc(100dvh - var(--iw-hh,48px))}
   /* 토스트(shell.css 하단 탭 위 64px)도 줄 위로 */
   html.iw-barred body:not(.stage) .toast{bottom:calc(117px + env(safe-area-inset-bottom))}
   html.iw-barred:not(.iw-kb) #sessionchat.talk{max-height:calc(100dvh - 52px - env(safe-area-inset-bottom))}
+  html.iw-barred:has(#sessionchat.talk.dc-on):not(:has(.iw-dock>.iw-ask:not([hidden]))) #sessionchat.talk{max-height:100dvh}
 }
 /* 대화 면 좁은 머리 — 폰에서 뒤로 단추가 서던 왼쪽 자리가 이 문서에서는 비어 제목이 끝에 붙는다. 흐름 글과 같은 16px 를 둔다 */
 body.iwin #sessionchat.talk>.hd{padding-left:16px}

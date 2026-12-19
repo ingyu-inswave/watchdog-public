@@ -1,5 +1,28 @@
 [
  {
+  "rel": 100,
+  "source": "9aba05e37fd7b0e4c31e2c5d1157edf45389532c",
+  "published": "2026-12-19",
+  "merges": [
+   {
+    "issue": 20563,
+    "pan": 0,
+    "sha8": "9aba05e3",
+    "at": "2026-12-19T16:45:35+09:00",
+    "q": 3074,
+    "title": "main 전체 시험 빨강 — tests/test_plain_talk.py::test_ordinary_issue_is_unchanged_to_the_letter"
+   },
+   {
+    "issue": 20562,
+    "pan": 0,
+    "sha8": "a2475153",
+    "at": "2026-12-19T14:07:49+09:00",
+    "q": 3073,
+    "title": "폰 결정 카드 — 머리·띠·단추가 자리를 먹어 내용이 스크롤 안으로 숨는다"
+   }
+  ]
+ },
+ {
   "rel": 99,
   "source": "5918e627bce6fcee922de7caee9a1b1af1348a67",
   "published": "2026-12-19",

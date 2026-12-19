@@ -22,7 +22,7 @@
      미리보기 못 하는 칸은 형식·크기, HEIC 알림 줄(판정·글은 web/decsend.js), 카드 위 끌어 놓기, 카드 숫자 키(`keyOf` — 정보 면
      `answerRow` 와 같은 뜻: 1~9 그 보기·d 제안대로, 잡기 단계), 고른 그림은 IndexedDB(`watchdog-talk`·`draft` 의 `talk:dc:<이슈>`)에도
      두어 새로 고침 뒤 되살린다.
-     순수 함수 `pick`·`modeOf`·`goLabel`·`fields`·`sendText`·`bulkOf`·`wordOf`·`keyOf`·`sumText`·`allText`·`whatText` 는 `window.esqDecCard` 로 내놓는다(tests/test_deccard_js.py 가 node 위에서
+     순수 함수 `pick`·`modeOf`·`goLabel`·`fields`·`sendText`·`bulkOf`·`wordOf`·`keyOf`·`nowOf`·`hintOf`·`sumText`·`allText`·`whatText` 는 `window.esqDecCard` 로 내놓는다(tests/test_deccard_js.py 가 node 위에서
      부르고, 보낼 칸이 web/decpanel.js `posts` 의 결정 한 건 꼴과 같은지 견준다). */
   if (window.esqDecCard) return;
   var X = window.esqDecSend;
@@ -115,14 +115,27 @@
     if (!draft && same(s)) return {accept: true, d: m.did + ':' + (m.kind === 'bundle' ? 'b' : s.propv)};
     return {accept: false, pairs: fields(m, s, o)};
   }
-  /* 「보낼 답 —」 뒤 글(판단 29, 서버 `card_send` 와 같다) — o: {heads(고른 보기 머리, 물음 차례), sqHead} */
+  /* 고른 보기를 말하는 글(판단 29, 서버 `card_send` 와 같다) — o: {heads(고른 보기 머리, 물음 차례), sqHead}. 안 골랐으면 빈 글 */
   function sendText(s, o){
     o = o || {};
     var heads = o.heads || [];
     if (s.sq) return o.sqHead || '';
+    if (!s.picked) return '';
     if (s.kind === 'bundle') return s.picked < s.n ? '물음 ' + s.n + '개 중 ' + s.picked + '개 골랐다' : heads.join(' · ');
-    if (s.kind === 'opt' && s.picked) return heads[0] + (s.fields.opt === s.propv ? ' (제안)' : '');
-    return '고른 보기 없음';
+    return heads[0] + (s.fields.opt === s.propv ? ' (제안)' : '');
+  }
+  /* 접기 줄 왼쪽(이슈 #20562 판단 3) — 하나짜리 카드에서 지금 나갈 답. o: {heads, sqHead, mode, text(글이 있다), imgs(장 수)}. 돌려줌:
+     null(안 골랐고 안 썼다 — 「남은 n건 · 세션 낱말」이 선다) · {l: 앞말(덜 고른 묶음은 아직 나갈 답이 아니라 없다), a: 답, p: 덧붙는 것} */
+  function nowOf(s, o){
+    o = o || {};
+    var own = (o.text ? ['쓴 글'] : []).concat(o.imgs ? ['그림 ' + o.imgs + '장'] : []), a = sendText(s, o);
+    if (own.length && (o.mode === 'free' || !complete(s))) return {l: '보낼 답', a: own.join(' + '), p: ''};
+    if (!a) return null;
+    return {l: complete(s) ? '보낼 답' : '', a: a, p: own.length ? '+ ' + own.join(' + ') : ''};
+  }
+  /* 하나짜리 글 칸의 안 글(이슈 #20562 판단 11, 서버 `card_hint` 와 같다) */
+  function hintOf(s){
+    return complete(s) ? '덧붙일 글' : s.kind === 'free' ? '글이나 그림으로 답한다' : s.kind === 'bundle' ? '다 고르거나 글로 답한다' : '보기를 고르거나 글로 답한다';
   }
   /* 「제안대로 n건 고르기」가 채울 결정(이슈 #20056 판단 15·16) — items: 장마다 {m(장 메타, parked 포함), entries(고른 라디오), text·imgs,
      todo(아직 답하지 않은 장)}. 돌려줌 [{did, f({필드: 값} — web/decsend.js `fills`)}], 장 차례 */
@@ -134,7 +147,7 @@
     });
     return out;
   }
-  /* 머리 세션 낱말(서버 `decision_panel.session_word` 와 같다) — parked: 이것을 답해도 남는 밀어 둔 결정 수(서버 `parked_left`). 이어
+  /* 세션 낱말(서버 `decision_panel.session_word` 와 같다) — parked: 이것을 답해도 남는 밀어 둔 결정 수(서버 `parked_left`). 이어
      발사는 밀어 둔 결정까지 닫혀야 뜬다(이슈 #20056 판단 35) */
   function wordOf(live, wait, parked){
     if (live) return '세션이 답을 기다린다';
@@ -216,7 +229,7 @@
     return Object.keys(open).some(function(v){ return !s[v]; })
       || Object.keys(s).some(function(v){ return all[v] && !open[v]; });
   }
-  window.esqDecCard = {pick: pick, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, bulkOf: bulkOf,
+  window.esqDecCard = {pick: pick, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, nowOf: nowOf, hintOf: hintOf, bulkOf: bulkOf,
                        wordOf: wordOf, keyOf: keyOf, foldKeyOf: foldKeyOf, hashOf: hashOf, sumText: sumText, allText: allText, whatText: whatText,
                        freshOf: freshOf, driftOf: driftOf};
 
@@ -485,29 +498,25 @@
   function pos(){ return rev ? 1e6 : arts().indexOf(artOf(curDid)); }
   function txt(sel, t){ var el = $(sel); if (el && el.textContent !== String(t)) el.textContent = String(t); }
   function hide(sel, on){ $$(sel).forEach(function(el){ el.hidden = !!on; }); }
-  /* 머리 — 하나면 두 줄(「결정 · 남은 n건 · 세션 낱말」 아래 넘기기), 「보낼 답」을 거치는 카드면 한 줄(넘기기 · 일괄 단추 · 접기, 이슈 #20056
-     판단 34). 접기는 줄이 바뀌면 그 줄 끝으로 옮긴다 — 초점 차례가 보이는 차례와 같게 */
+  /* 접기 단추는 답 칸과 「보낼 답」 쪽에 하나씩 있고 보이는 것은 하나다 — 초점은 보이는 쪽으로 */
+  function foldBtn(){ return $((rev ? '.dc-rans' : '.dc-ans') + ' [data-dc-fold]'); }
+  /* 머리 — 넘길 장이 있거나 일괄 단추가 섰을 때만 한 줄(이슈 #20562 판단 5). 남은 수와 세션 낱말(`leftWord`)은 접기 줄과 장 맨 아래 줄이 말한다 */
+  var leftWord = '';
   function head(){
     var all = arts(), a = cur(), i = all.indexOf(a), n = all.length, left = todos().length, done = n - left, m = mains().length;
-    var one = rv(), nav = n > 1 || rev, h = $('.dc-head'), pg = $('.dc-pg'), fold = $('[data-dc-fold]');
-    txt('.dc-i', i + 1); txt('.dc-n', n); txt('.dc-left', left); txt('.dc-pg .dc-done', done);
-    txt('.dc-word', wordOf(flag('live'), flag('wait'), m ? left - m : 0));
+    var one = rv(), nav = n > 1 || rev, h = $('.dc-head');
+    txt('.dc-i', i + 1); txt('.dc-n', n); txt('.dc-pg .dc-done', done);
+    leftWord = '남은 ' + left + '건 · ' + wordOf(flag('live'), flag('wait'), m ? left - m : 0);
+    $$('.dc-foot .dc-w').forEach(function(el){ if (el.textContent !== leftWord) el.textContent = leftWord; });
     card.setAttribute('aria-label', '결정 카드 — 남은 ' + left + '건');
     hide('.dc-pg .done', !done || one);
-    hide('.dc-top .k', one && nav); hide('.dc-top .h2', one);
     hide('.dc-pg .pos', !nav || rev); hide('.dc-rpos', !rev);
     var pv = $('[data-dc-pg="-1"]'), nx = $('[data-dc-pg="1"]'), last = i >= n - 1, to = last && one ? '보낼 답' : '다음 결정';
     if (pv) { pv.hidden = !nav; pv.disabled = !rev && i <= 0; }
     if (nx) { nx.hidden = !nav || rev; nx.disabled = last && !one; nx.title = to; nx.setAttribute('aria-label', to); }
     allBtn();
-    var all1 = $('[data-dc-all]'), home = one ? pg : $('.dc-top');
-    if (h) h.classList.toggle('one', one);
-    if (pg) pg.hidden = !(nav || one || (all1 && !all1.hidden));
-    if (fold && home && fold.parentNode !== home) {
-      var had = document.activeElement === fold;
-      home.appendChild(fold);
-      if (had) fold.focus({preventScroll: true});
-    }
+    var all1 = $('[data-dc-all]');
+    if (h) h.hidden = !(nav || (all1 && !all1.hidden));
     root.classList.toggle('dc-many', open && one);
     root.classList.toggle('dc-rvon', open && rev);
     card.classList.toggle('many', one);
@@ -582,16 +591,25 @@
   }
   function setHtml(el, html){ if (el && el.innerHTML !== html) el.innerHTML = html; }
   function msgHtml(kind, ic, t){ return '<p class="dc-note ' + kind + '" role="' + (kind === 'bad' ? 'alert' : 'status') + '">' + ic + '<span>' + esc(t) + '</span></p>'; }
-  /* 카드를 지금 상태로 — 머리와, 지금 장의 답 칸(알림·고른 그림·「보낼 답」·갈래·답 줄·까닭) 또는 「보낼 답」 쪽. 이미 답해 나가는 중인
-     장이면 그 말 한 줄만. 「보낼 답」을 보던 중 거칠 일이 없어졌으면(하나만 남았거나 채운 것을 비웠다) 남은 결정의 장으로 간다(문항 14) —
+  /* 접기 줄 왼쪽 — now: `nowOf` 값(null 이면 남은 수와 세션 낱말), done: 이미 답한 장. 줄에서 줄인 글의 전문은 툴팁에 둔다 */
+  function nowPaint(now, done){
+    var el = $('[data-dc-say]');
+    if (!el) return;
+    el.title = now && !done ? now.a : '';
+    el.classList.toggle('done', !!done);
+    setHtml(el, done ? icon('check_circle') + '<span>답한 결정이다</span>' : !now ? icon('priority_high') + '<span class="num">' + esc(leftWord) + '</span>'
+      : (now.l ? '<span class="dc-l">' + now.l + '</span>' : '') + '<span class="dc-a">' + esc(now.a) + '</span>' + (now.p ? '<span class="dc-p">' + esc(now.p) + '</span>' : ''));
+  }
+  /* 카드를 지금 상태로 — 머리와, 지금 장의 답 칸(알림·고른 그림·갈래·접기 줄·답 줄) 또는 「보낼 답」 쪽. 이미 답한 장이면 알림과 접기
+     줄만 남는다 — 접을 길은 늘 있다(이슈 #20562). 「보낼 답」을 보던 중 거칠 일이 없어졌으면(하나만 남았거나 채운 것을 비웠다) 남은 결정의 장으로 간다(문항 14) —
      누른 사람 없이 바뀔 수도 있어 둘째 누름을 막는다 */
   function paint(){
     var ans = $('.dc-ans');
     if (!ans) return;
     preset();
     if (rev && !rv()) {
-      var rest = mains()[0] || todos()[0];
-      if (rest) { if (open) lastGo = Date.now(); show(didOf(rest)); return; }
+      var left1 = mains()[0] || todos()[0];
+      if (left1) { if (open) lastGo = Date.now(); show(didOf(left1)); return; }
       rev = false; panes();
     }
     var a = cur(), many = gated(a), sum = $('[data-dc-sum]');
@@ -599,18 +617,20 @@
     head();
     footLock();
     hide('[data-dc-qnote]', !(qnote && cqUp));
+    card.classList.remove('ready');
     if (rev) { paintRev(); return; }
-    if (sum) { sum.hidden = !(rv() && (multi() || many)); if (!sum.hidden) sumPaint(sum); }
+    var counts = rv() && (multi() || many);          /* 접기 줄 왼쪽이 고른 수다 */
+    if (sum) { sum.hidden = !counts; if (counts) sumPaint(sum); }
+    hide('[data-dc-say]', counts);
+    ans.hidden = false;
+    ans.classList.toggle('dc-goneonly', !isOpen(a));
     if (!isOpen(a)) {
       if (a) $$('input[type=radio]', a).forEach(function(r){ r.disabled = true; });
       var dg = a ? D[a.getAttribute('data-did')] : null, gone = !!(dg && dg.gone);
-      ans.hidden = !gone && !(sum && !sum.hidden);
-      ans.classList.toggle('dc-goneonly', !ans.hidden);
       setHtml($('[data-dc-msg]'), gone ? msgHtml('warn', icon('info'), GONE) : '');
+      nowPaint(null, true);
       return;
     }
-    ans.hidden = false;
-    ans.classList.remove('dc-goneonly');
     var k = look(a), d = k.d, m = k.m, addr = m.addr, n = d.imgs.length;
     var gg = d.grace, lock = !!gg;
     $$('input[type=radio]', a).forEach(function(r){ r.disabled = lock; });
@@ -645,33 +665,32 @@
       if (gg) setHtml(gr, icon('schedule') + '<span class="t">답함 · ' + (gg.kind === 'up' ? '올리는 중 — 올린 양과 그만은 카드 위 줄에 있다'
         : gg.sent ? '보내는 중' : '아직 안 나갔다 — 되돌리기와 지금 보내기는 카드 위 줄에 있다') + '</span>');
     }
-    var row = $('.dc-row'), sendP = $('[data-dc-send]'), seg = $('[data-dc-seg]'), why = $('[data-dc-why]');
+    var row = $('.dc-row'), seg = $('[data-dc-seg]');
     if (row) row.hidden = !!gg;
-    if (sendP) sendP.hidden = !!gg || many;
-    /* 「보낼 답」 줄과 두 갈래(판단 15) */
-    var h = heads(a);
-    if (sendP) setHtml(sendP, '결정 <span class="num dc-addr">' + esc(addr) + '</span> 에 보낼 답 —'
-      + (k.draft ? '' : ' <b>' + esc(sendText(k.s, h)) + '</b>'));
+    /* 접기 줄과 두 갈래(판단 15) — 갈래는 보기와 글·그림이 둘 다 있을 때만 선다(이슈 #20562 판단 12: 한쪽만이면 고를 것이 없다) */
+    var h = heads(a), now = nowOf(k.s, {heads: h.heads, sqHead: h.sqHead, mode: k.mode, text: !!String(d.text || '').trim(), imgs: n});
+    nowPaint(now, !!gg);
+    card.classList.toggle('ready', !counts && !gg && !!now);
     if (seg) {
-      seg.hidden = !k.draft || !!gg;
-      var fb = seg.querySelector('[data-mode=free]'), ab = seg.querySelector('[data-mode=attach]'), can = complete(k.s);
+      seg.hidden = !k.draft || !complete(k.s) || !!gg;
+      var fb = seg.querySelector('[data-mode=free]'), ab = seg.querySelector('[data-mode=attach]');
       var ah = k.s.sq ? h.sqHead : k.m.kind === 'bundle' ? '고른 조합' : h.heads[0] || '';
       if (fb) { fb.setAttribute('aria-checked', k.mode === 'free' ? 'true' : 'false'); fb.disabled = lock; }
       if (ab) {
         ab.setAttribute('aria-checked', k.mode === 'attach' ? 'true' : 'false');
-        ab.disabled = lock || !can;
-        setHtml(ab, '<span>' + esc(can ? '덧붙임 — 「' + ah + '」' : '보기를 고르면 덧붙일 수 있다') + '</span>');
+        ab.disabled = lock;
+        setHtml(ab, '<span>' + esc('덧붙임 — 「' + ah + '」') + '</span>');
       }
       seg.setAttribute('aria-label', '결정 ' + addr + ' 에 이 글·그림을 어떻게 보내나');
     }
     /* 답 줄 */
     var ta = $('[data-dc-text]'), plus = $('[data-dc-plus]'), go = $('[data-dc-go]');
     if (ta) {
-      /* 여럿이면 「다음」이 자리를 더 먹는다 — 칸 안 글은 번호만 */
+      /* 여럿이면 어느 결정에 쓰는 글인지, 하나면 무엇을 하면 되는지를 칸 안에서 말한다 */
       var say = addr + ' 에 답할 글';
       ta.setAttribute('aria-label', '결정 ' + say);
-      if (!many) say = '결정 ' + say;
-      if (ta.placeholder !== say) ta.placeholder = say;
+      if (!many) say = hintOf(k.s);
+      if (ta.placeholder !== say) { ta.placeholder = say; grow(ta); }     /* 좁은 창에서 안내 글이 두 줄로 접혔다 짧아지면 칸도 줄인다 */
     }
     hide('[data-dc-step]', !many);
     if (plus) plus.disabled = lock;
@@ -681,10 +700,6 @@
       go.disabled = lock || k.L.off || !!ov;
       go.setAttribute('aria-label', lab); go.title = lab;
       setHtml(go, d.failed ? icon('refresh') : icon('send'));
-    }
-    if (why) {
-      why.hidden = many || !k.L.off || lock || !!ov;
-      why.textContent = m.kind === 'bundle' ? '물음마다 하나씩 고르거나, 글·그림만 써서 보낸다' : '보기를 하나 고르거나, 글·그림만 써서 보낸다';
     }
     if (lock) drawer(false);
   }
@@ -714,7 +729,7 @@
     var o = {n: m.length + p, k: m.filter(chosen).length + p, done: arts().length - todos().length, one: multi() ? 0 : +m[0].getAttribute('data-nq')};
     var all = !!o.one || o.k === o.n;
     el.classList.toggle('all', all);
-    setHtml(el, icon(all ? 'check_circle' : 'format_list_bulleted') + '<span class="t num">' + esc(sumText(o)) + '</span><span class="go">보낼 답 보기'
+    setHtml(el, (all ? icon('check_circle') : '') + '<span class="t num">' + esc(sumText(o)) + '</span><span class="go">보낼 답 보기'
       + icon('chevron_right') + '</span>');
   }
 
@@ -912,16 +927,13 @@
   }
 
   /* 머리 띠(판단 28) — 「남은 결정 n건 · m건 중 k건 답함」, 골라 두고 안 보냈으면 「고른 k건은 아직 안 보냈다」(이슈 #20056 판단 13 — 다
-     골라 놓고 보낸 줄 안다). 카드가 펴지면 카드 아래에서 「접기」가 된다(이슈 #20252) */
+     골라 놓고 보낸 줄 안다). 카드가 펴진 동안은 숨고(web/talk.css) 같은 자리에 접기 줄이 선다(이슈 #20562) */
   function band(){
     var b = root.querySelector('a.tk-dec');
     if (!b) return;
     var all = card ? arts() : [], n = all.filter(todo).length, done = all.length - n, held = card && rv() ? outgo().length : 0;
     b.hidden = !n;
     b.setAttribute('aria-expanded', open ? 'true' : 'false');
-    /* 띠는 카드 바로 아래에 남아 펴진 동안 「접기」다(이슈 #20252 — 펴기·접기가 바닥 한 자리) */
-    var dl = b.querySelector('.tk-decl'), lb = open ? '결정 카드 접기' : '결정 카드 펴기';
-    if (dl && dl.textContent !== lb) dl.textContent = lb;
     var dn = b.querySelector('.tk-decn'), dd = b.querySelector('.tk-decd');
     if (dn && dn.firstChild && dn.firstChild.nodeType === 3) dn.firstChild.nodeValue = '남은 결정 ' + n + '건';
     if (dd) dd.textContent = (done ? ' · ' + all.length + '건 중 ' + done + '건 답함' : '')
@@ -945,7 +957,7 @@
       var keep = soft && open && isOpen(cur()) ? cur() : null, box = $('.dc-cards'), nb = nc.querySelector('.dc-cards');
       var twin = keep && nb ? [].filter.call(nb.children, function(x){ return x.getAttribute('data-did') === curDid && isOpen(x); })[0] : null;
       var o = card.querySelector('.dc-head'), n = nc.querySelector('.dc-head'), act = document.activeElement, foc = '';
-      if (o && o.contains(act)) ['data-dc-pg', 'data-dc-all', 'data-dc-fold'].forEach(function(k){
+      if (o && o.contains(act)) ['data-dc-pg', 'data-dc-all'].forEach(function(k){
         if (act.hasAttribute(k)) foc = '[' + k + (act.getAttribute(k) ? '="' + act.getAttribute(k) + '"' : '') + ']';
       });
       if (o && n) o.parentNode.replaceChild(n, o);
@@ -1011,7 +1023,7 @@
     if (ta) grow(ta);
     seen();
     paint();
-    if (focus) { var f = $('[data-dc-fold]'); if (f && f.focus) f.focus(); }
+    if (focus) { var f = foldBtn(); if (f && f.focus) f.focus(); }
   }
   function fold(focus){
     saveText();
@@ -1590,10 +1602,10 @@
   }
 
   /* ── 이어 발사 스위치(판단 18) ── 결정 화면·정보 면과 같은 폼(`decisions._wait_toggle`)을 fetch 로 — 302 는 따라가지 않는다
-     (`redirect: 'manual'`, 받아짐은 opaqueredirect). 받아지면 장마다 있는 스위치와 머리 세션 낱말을 고친다 */
+     (`redirect: 'manual'`, 받아짐은 opaqueredirect). 받아지면 장마다 있는 스위치와 세션 낱말(접기 줄이나 장 맨 아래 줄)을 고친다 */
   function setWait(on){
     if (!card) return;
-    card.setAttribute('data-wait', on ? '1' : '0');     /* 머리 낱말은 `head` 가 다시 짓는다 */
+    card.setAttribute('data-wait', on ? '1' : '0');     /* 접기 줄·장 맨 아래 줄의 세션 낱말은 `head`·`paint` 가 다시 짓는다 */
     lastWord = wordOf(flag('live'), on, 0);
     var tip = on ? '표식을 뗀다 — 다 답해도 세션을 띄우지 않는다' : '사람이 마지막 결정에 답하면 이 이슈에 세션을 이어 띄운다';
     $$('.dc-foot .wait-sw').forEach(function(b){
@@ -1643,12 +1655,11 @@
   document.addEventListener('click', function(e){
     var t = e.target, b;
     if (!t || !t.closest) return;
-    /* 여는 길 — 띠(`#dec`)·흐름 「결정 카드에서 답하기」(`#dec-<id>`). 펴진 동안의 띠는 접는 길이다(이슈 #20252) */
+    /* 여는 길 — 띠(`#dec`)·흐름 「결정 카드에서 답하기」(`#dec-<id>`) */
     if ((b = t.closest('a[data-dec]')) && root.contains(b)) {
       e.preventDefault();
       var ak = !card && root.querySelector('a.tk-ask');   /* 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6) */
       if (ak) { location.href = ak.href; return; }
-      if (open && card && !b.getAttribute('data-dec')) { fold(true); return; }
       openCard(b.getAttribute('data-dec') || '', true);
       return;
     }

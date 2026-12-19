@@ -264,13 +264,12 @@ body:has(#sessionchat.talk){padding:0}
   border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text)}
 #sessionchat.talk .tk-find .msr{font-size:calc(18px * var(--uz, 1));vertical-align:0}
 #sessionchat.talk .tk-find[aria-expanded=true]{background:var(--sel-bg)}
-/* 열린 결정 띠(이슈 #2389 → #20252) — 바닥 칸 안 작성 줄 바로 위 한 줄(펴지면 카드 바로 아래에 남아 「접기」), 줄 전체가 누르는
-   자리(`--tap`). 답을 기다리는 표시라 경고 색이다. 머리 줄 아래에 두던 것은 엄지·마우스가 안 닿았다. 펴짐 표시는 화살표를 뒤집는다 */
+/* 열린 결정 띠(이슈 #2389 → #20252) — 바닥 칸 안 작성 줄 바로 위 한 줄, 줄 전체가 누르는 자리(`--tap`). 답을 기다리는 표시라 경고
+   색이다. 머리 줄 아래에 두던 것은 엄지·마우스가 안 닿았다. 카드가 펴진 동안은 카드 안 접기 줄(`.dc-ln`)이 같은 자리를 대신한다(이슈 #20562) */
 #sessionchat.talk .tk-dec{flex:none;display:flex;align-items:center;gap:6px;min-height:var(--tap);margin:0 0 8px;padding:4px 12px;
   box-sizing:border-box;border-radius:8px;text-decoration:none;background:var(--warn-bg);color:var(--warn);font-size:var(--fs-body)}
-#sessionchat.talk.dc-on .tk-dec{margin:8px 0 0}
+#sessionchat.talk.dc-on .tk-dec{display:none}
 #sessionchat.talk .tk-dec .msr{font-size:calc(18px * var(--uz, 1));vertical-align:0}
-#sessionchat.talk .tk-dec[aria-expanded=true] .tk-decgo .msr{transform:rotate(180deg)}
 #sessionchat.talk .tk-dec .tk-decn{flex:1 1 auto;min-width:0;font-weight:400;word-break:keep-all}
 #sessionchat.talk .tk-dec .tk-decgo{flex:none;display:inline-flex;align-items:center;color:var(--text)}
 #sessionchat.talk .tk-dec .tk-decd{font-weight:400;color:var(--text)}
@@ -282,14 +281,10 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc{display:flex;flex-direction:column;min-height:0;margin:8px 0 0;border:1px solid var(--control-border);
   border-radius:8px;background:var(--surface);overflow:hidden;font-size:var(--fs-body);container-type:inline-size}
 #sessionchat.talk .dc[hidden],#sessionchat.talk .dc [hidden]{display:none}
-#sessionchat.talk .dc-head{flex:none;display:grid;grid-template-columns:minmax(0,1fr);padding:4px 4px 4px 12px;
-  border-bottom:1px solid var(--border)}
-#sessionchat.talk .dc-top{display:flex;align-items:center;gap:8px;min-height:var(--row)}
-#sessionchat.talk .dc-top .k{display:inline-flex;align-items:center;gap:4px;font-weight:var(--w-strong);color:var(--warn);white-space:nowrap}
-/* 세션 낱말은 자르지 않는다 — 「밀어 둔 1건도 답해야」가 잘리면 뜻이 뒤집힌다(이슈 #20056 판단 35) */
-#sessionchat.talk .dc-top .h2{flex:1;min-width:0;font-weight:var(--w-strong)}
-#sessionchat.talk .dc-pg{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:var(--row);padding-right:8px}
-#sessionchat.talk .dc-pg .pos{font-size:var(--fs-meta);min-width:56px;text-align:center}
+/* 머리 — 넘길 장이 있거나 일괄 단추가 섰을 때만 서는 한 줄(이슈 #20562 판단 5) */
+#sessionchat.talk .dc-head{flex:none;padding:0 4px;border-bottom:1px solid var(--border)}
+#sessionchat.talk .dc-pg{display:flex;align-items:center;min-height:var(--tap)}
+#sessionchat.talk .dc-pg .pos{flex:none;min-width:44px;font-size:var(--fs-meta);text-align:center}
 #sessionchat.talk .dc-pg .pos b{font-weight:400;color:var(--text)}
 #sessionchat.talk .dc-pg .done{display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-meta);color:var(--ok);white-space:nowrap}
 #sessionchat.talk .dc-head button,#sessionchat.talk .dc-plus,#sessionchat.talk .dc-go{flex:none;display:inline-flex;align-items:center;
@@ -297,13 +292,26 @@ body:has(#sessionchat.talk){padding:0}
   border:1px solid transparent;background:transparent;color:var(--text)}
 #sessionchat.talk .dc-head button:disabled{color:var(--muted);cursor:default}
 #sessionchat.talk .dc-cards{flex:1 1 auto;min-height:80px;overflow:auto}
-#sessionchat.talk .dc-body{display:flex;flex-direction:column;gap:8px;padding:8px 12px 12px}
+/* 낱말에서 끊는다 — 음절에서 끊으면 「담았/다」처럼 갈린다 */
+#sessionchat.talk .dc-body{display:flex;flex-direction:column;gap:8px;padding:8px 12px 12px;word-break:keep-all;overflow-wrap:anywhere}
 #sessionchat.talk .dc-t{margin:0;font-weight:var(--w-strong)}
 #sessionchat.talk .dc-t .seq{color:var(--muted);font-weight:400;margin-right:4px}
 #sessionchat.talk .dc-pre{margin:0;font-size:var(--fs-body);color:var(--muted)}
 /* 목적 줄·볼 것 알약(이슈 #20006) — 셸 공용 규칙의 13px 고정을 대화 카드 안에서만 본문 단계로 덮는다. 폰 Chrome 캡처에서 변수로 크기를
    받는 자리(배경 줄·결정 머리)는 제 크기였는데 13px 고정인 이 둘만 1.6배쯤 부풀었고, 글자 크기 86% 에서도 13px 로 남아 단계 밖이었다 */
 #sessionchat.talk .dc .dgoal,#sessionchat.talk .dc .dsee a{font-size:var(--fs-body)}
+/* 볼 것은 테 없는 글 링크다(이슈 #20562 판단 6·7) — 누르는 높이는 `--tap` 그대로이고 위아래 빈 자리(`--bleed`)만 글 줄과 겹친다. 하나면
+   (`.in`) 목적 글 끝에 이어 붙는다 */
+#sessionchat.talk .dc{--bleed:-8px}
+@media (pointer:coarse){#sessionchat.talk .dc{--bleed:-12px}}
+#sessionchat.talk .dc .dgoal,#sessionchat.talk .dc .dsee{margin:0}
+#sessionchat.talk .dc .dsee{gap:0 16px;margin-block:var(--bleed)}
+#sessionchat.talk .dc .dsee a{min-height:var(--tap);padding:0;border:0;border-radius:4px;background:none}
+#sessionchat.talk .dc-ctx.in>.dgoal,#sessionchat.talk .dc-ctx.in>.dsee{display:inline}
+#sessionchat.talk .dc-ctx.in>.dsee>li{display:inline-block;vertical-align:middle;max-width:100%;margin-block:var(--bleed)}
+#sessionchat.talk .dc-ctx:not(.in)>.dgoal+.dsee{margin-top:calc(8px + var(--bleed))}
+/* 「나머지 n줄 펼치기」 — 누르는 높이는 그대로, 위아래 빈 자리만 줄인다 */
+#sessionchat.talk .dc-more:not([open]){margin-block:-8px}
 #sessionchat.talk .dc-more>summary{display:inline-flex;align-items:center;min-height:var(--row);font-size:var(--fs-meta);color:var(--accent);
   text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 #sessionchat.talk .dc-q{border:0;margin:0;padding:0}
@@ -326,7 +334,10 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-tag.rec,#sessionchat.talk .dc-tag.mute{color:var(--muted);border-color:var(--control-border)}
 #sessionchat.talk .dc-foot{display:flex;flex-wrap:wrap;gap:0 16px;font-size:var(--fs-meta)}
 #sessionchat.talk .dc-foot form{margin:0}
-#sessionchat.talk .dc-foot a,#sessionchat.talk .dc-foot button{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0;
+/* 남은 수와 세션 낱말 — 접기 줄이 나갈 답을 말하는 동안(`.ready`·`.many`) 여기 선다(이슈 #20562 판단 3) */
+#sessionchat.talk .dc-foot .dc-w{display:none;align-items:center;min-height:var(--tap);color:var(--muted)}
+#sessionchat.talk .dc:is(.ready,.many) .dc-foot .dc-w{display:inline-flex}
+#sessionchat.talk .dc-foot a,#sessionchat.talk .dc-foot button{display:inline-flex;align-items:center;gap:4px;min-height:var(--tap);padding:0;
   border:0;background:none;color:var(--accent);font-size:var(--fs-meta);cursor:pointer;text-decoration:none}
 /* 이어 발사 스위치(판단 18) — 결정 화면 스위치(`.dz .wait-sw`)와 같은 상태 알약, 누르는 동안은 기다림 표시 */
 #sessionchat.talk .dc-foot .wait-sw .swst{margin-left:4px;padding:0 8px;min-height:20px;display:inline-flex;align-items:center;
@@ -334,14 +345,30 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-foot .wait-sw .swst.on{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
 #sessionchat.talk .dc-foot .wait-sw[aria-busy=true]{cursor:progress;opacity:.6}
 /* 머리 「제안대로 n건 고르기」 — 고르기만 하고 안 나가는 테두리 단추(머리 둥근 아이콘 단추 꼴을 걷는다) */
-#sessionchat.talk .dc-pg .dc-all{width:auto;height:auto;min-height:var(--tap);margin-left:auto;padding:0 12px;border-radius:8px;
-  border-color:var(--control-border);background:var(--surface);font-size:calc(13px * var(--uz, 1));font-weight:var(--w-strong);white-space:nowrap}
+#sessionchat.talk .dc-pg .dc-all{flex:0 1 auto;min-width:0;width:auto;height:auto;min-height:32px;margin-left:auto;padding:0 12px;border-radius:8px;
+  border-color:var(--control-border);background:var(--surface);font-size:calc(13px * var(--uz, 1));font-weight:var(--w-strong)}
 /* `p.dc-done` 는 답한 장의 「답함 — 답」 줄이다 — 머리 「답함 n」의 수 칸(`span.dc-done`)과 이름이 같아 태그로 가른다 */
 #sessionchat.talk p.dc-done{display:flex;gap:8px;align-items:flex-start;margin:0}
 #sessionchat.talk p.dc-done .msr{color:var(--ok)}
 #sessionchat.talk .dc-send{margin:0;font-size:var(--fs-meta);color:var(--muted)}
 #sessionchat.talk .dc-send b{color:var(--text);font-weight:400}
-#sessionchat.talk .dc-ans,#sessionchat.talk .dc-rans{flex:none;display:flex;flex-direction:column;gap:8px;padding:8px 12px;border-top:1px solid var(--border)}
+#sessionchat.talk .dc-ans,#sessionchat.talk .dc-rans{flex:none;display:flex;flex-direction:column;padding:0 12px 8px;border-top:1px solid var(--border)}
+#sessionchat.talk .dc-ans>:is(.dc-qn,.dc-msg,.dc-tray,.dc-grace,.dc-seg,.dc-drawer),#sessionchat.talk .dc-rans>.dc-qn{margin-top:8px}
+/* 접기 줄(이슈 #20562 판단 1~4) — 입력 줄(「보낼 답」 쪽은 보내기) 바로 위 한 줄. 왼쪽은 지금 필요한 말 하나, 오른쪽 끝이 「접기」다. 접은 띠와
+   세로 자리가 맞는다. 세션 낱말은 자르지 않고 두 줄로 흐른다 — 「밀어 둔 1건도 답해야」가 잘리면 뜻이 뒤집힌다(이슈 #20056 판단 35).
+   줄이는 것은 나갈 답뿐이고 전문은 고른 보기에 있다 */
+#sessionchat.talk .dc-ln{display:flex;align-items:center;gap:8px;min-height:var(--tap);word-break:keep-all;font-size:var(--fs-body)}
+#sessionchat.talk .dc-now{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:4px;color:var(--text)}
+#sessionchat.talk .dc-now>.msr{flex:none;font-size:calc(18px * var(--uz, 1));color:var(--warn)}
+#sessionchat.talk .dc-now.done>.msr{color:var(--ok)}
+#sessionchat.talk .dc-now .dc-l{flex:none;color:var(--muted)}
+#sessionchat.talk .dc-now .dc-a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sessionchat.talk .dc-now .dc-p{flex:none}
+#sessionchat.talk .dc-ln .dc-send{flex:1 1 auto;min-width:0}
+#sessionchat.talk .dc-fold{flex:none;display:inline-flex;align-items:center;justify-content:flex-end;width:auto;min-width:64px;min-height:var(--tap);
+  margin:0 0 0 auto;padding:0;border:0;border-radius:8px;background:none;color:var(--text);font-size:var(--fs-body);cursor:pointer}
+#sessionchat.talk .dc-fold .msr{font-size:calc(18px * var(--uz, 1));color:var(--muted)}
+#sessionchat.talk .dc-fold:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #sessionchat.talk .dc-msg:empty{display:none}
 #sessionchat.talk .dc-qn{display:flex;gap:8px;align-items:center;margin:0;padding:4px 8px;border-radius:8px;font-size:var(--fs-meta);
   background:var(--warn-bg);color:var(--text)}
@@ -362,13 +389,12 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-text:focus{outline:none}
 #sessionchat.talk .dc-go{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 #sessionchat.talk .dc-go:disabled{background:var(--surface-2);border-color:var(--border);color:var(--muted);cursor:default}
-#sessionchat.talk .dc-why{margin:0;font-size:var(--fs-meta);color:var(--muted)}
 #sessionchat.talk .dc-drawer{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 #sessionchat.talk .dc-tile{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
   min-height:64px;border-radius:8px;background:var(--surface-2);font-size:var(--fs-meta);cursor:pointer}
 #sessionchat.talk .dc-tile:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 #sessionchat.talk .dc-in{position:absolute;width:1px;height:1px;opacity:0}
-/* 카드 동작(이슈 #2403 판 1 Task 2, web/deccard.js) — 펴지면(뿌리 `.dc-on`) 대화 작성 줄·질문 카드는 숨고 결정 띠는 카드 아래에서 「접기」가 된다(판단 9·33, #20252 —
+/* 카드 동작(이슈 #2403 판 1 Task 2, web/deccard.js) — 펴지면(뿌리 `.dc-on`) 대화 작성 줄·질문 카드는 숨고 결정 띠는 카드 안 접기 줄에 자리를 내준다(판단 9·33, #20562 —
    작성 줄은 sessionchat.js 가 `hidden` 을 다루니 속성 대신 여기서 가린다). 펴진 동안 화면 높이는 흐름과 바닥 칸이 나누고 바닥 칸이
    먼저다: 흐름은 120px 를 지키고, 화면이 640px 보다 낮으면 흐름과 카드 몸이 0까지 줄어 답 줄은 늘 보인다(판단 36) */
 #sessionchat.talk.dc-on>.sc-dockwrap>.sc-form,#sessionchat.talk.dc-on>.sc-dockwrap>.sc-unfold{display:none}
@@ -459,35 +485,25 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-doneline .x .msr{color:inherit}
 #sessionchat.talk .dc-doneline.off{height:0!important;margin-top:0;padding-top:0;padding-bottom:0;opacity:0;overflow:hidden;pointer-events:none;
   transition:height 200ms ease-in-out,margin 200ms ease-in-out,padding 200ms ease-in-out,opacity 200ms ease-in-out}
-/* 다른 곳에서 이미 답한 결정 — 보내지 않았다는 알림 줄만(답 줄·갈래·그림은 숨긴다) */
-#sessionchat.talk .dc-ans.dc-goneonly>:not([data-dc-msg]):not([data-dc-sum]){display:none}
-/* 여럿을 골라 한 번에 보내기(이슈 #20056) — 「보낼 답」을 거치는 카드(`.many`)는 머리가 한 줄이고, 폰에서는 장을 볼 때도 흐름이 자리를
-   내준다: 고르러 온 화면이니 보기가 첫 화면에 들어야 한다(판단 34). 「보낼 답」을 볼 때(`.dc-rvon`)는 어느 폭에서나 내준다 */
-/* 머리의 이름·「답함 n」은 `display` 가 있어 위 `.dc [hidden]` 과 특이도가 같고 뒤라 이긴다 — 숨김이 이기게 */
+/* 이미 답한 장 — 보내지 않았다는 알림과 접기 줄만(답 줄·갈래·그림은 숨긴다) */
+#sessionchat.talk .dc-ans.dc-goneonly>:not([data-dc-msg]):not(.dc-ln){display:none}
+/* 머리의 「답함 n」은 `display` 가 있어 위 `.dc [hidden]` 과 특이도가 같고 뒤라 이긴다 — 숨김이 이기게 */
 #sessionchat.talk .dc .dc-head [hidden]{display:none}
-#sessionchat.talk .dc-head.one{display:flex;align-items:center;min-height:52px;box-sizing:border-box;padding:4px}
-#sessionchat.talk .dc-head.one .dc-top{flex:none;min-height:0}
-#sessionchat.talk .dc-head.one .dc-top .k{padding-left:8px}
-#sessionchat.talk .dc-head.one .dc-pg{flex:1;min-width:0;flex-wrap:nowrap;gap:0;min-height:0;padding:0}
-#sessionchat.talk .dc-head.one .dc-pg .pos{flex:none;min-width:44px}
-#sessionchat.talk .dc-head.one .dc-pg .dc-all{flex:0 1 auto;min-width:0;white-space:normal}
-#sessionchat.talk .dc-head.one .dc-fold{margin-left:auto}
-#sessionchat.talk .dc-head.one .dc-all:not([hidden])+.dc-fold{margin-left:0}
+/* 여럿을 골라 한 번에 보내기(이슈 #20056) — 「보낼 답」을 거치는 카드(`.many`) */
 #sessionchat.talk .dc.many .dc-cards,#sessionchat.talk .dc-rev{overflow-x:hidden;overscroll-behavior:contain}
 #sessionchat.talk .dc.many [data-samegoal] .dgoal{display:none}
-#sessionchat.talk .dc.many .dc-foot a,#sessionchat.talk .dc.many .dc-foot button{min-height:var(--tap)}
 /* 쪽이 바뀔 때 초점이 앉는 몸 — 누르는 것이 아니라 읽는 자리라 테를 두르지 않는다 */
 #sessionchat.talk .dc.many .dc-d:focus,#sessionchat.talk .dc-rev:focus{outline:none}
-@media (max-width:767px){#sessionchat.talk.dc-on.dc-many>.sc-body{min-height:0}}
+/* 좁은 창에서는 흐름이 자리를 내준다 — 고르러 온 화면이니 보기가 첫 화면에 들어야 한다(#20056 판단 34 를 하나짜리로 넓혔다, #20562 판단 13).
+   「보낼 답」을 볼 때(`.dc-rvon`)는 어느 폭에서나 내준다 */
+@media (max-width:767px){#sessionchat.talk.dc-on>.sc-body{min-height:0}}
 #sessionchat.talk.dc-on.dc-rvon>.sc-body{min-height:0}
-/* 하나짜리의 「보낼 답 —」 — 물음이 여럿인 결정은 고른 머리를 다 이어 길다. 세 줄까지(전문은 위 보기에 켜져 있다) */
-#sessionchat.talk .dc-ans>[data-dc-send]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
-#sessionchat.talk .dc-ans>[data-dc-send][hidden]{display:none}
-/* 고른 수 줄(판단 11)과 「아래에 n건 더 있다」(판단 19) — 줄 전체가 누르는 자리 */
-#sessionchat.talk .dc-sum,#sessionchat.talk .dc-below{display:flex;align-items:center;gap:8px;width:100%;min-height:var(--tap);margin:-4px 0;padding:0;
+/* 접기 줄의 고른 수(판단 11)와 「아래에 n건 더 있다」(판단 19) — 글 전체가 누르는 자리 */
+#sessionchat.talk .dc-sum,#sessionchat.talk .dc-below{display:flex;align-items:center;gap:8px;min-height:var(--tap);margin:0;padding:0;
   border:0;background:none;color:var(--text);font-size:var(--fs-body);text-align:left;cursor:pointer}
-#sessionchat.talk .dc-below{justify-content:center;gap:4px;color:var(--accent)}
-#sessionchat.talk .dc-sum .t{flex:1;min-width:0}
+#sessionchat.talk .dc-sum{flex:1 1 auto;min-width:0}
+#sessionchat.talk .dc-below{width:100%;justify-content:center;gap:4px;color:var(--accent)}
+#sessionchat.talk .dc-sum .t{flex:0 1 auto;min-width:0}
 #sessionchat.talk .dc-sum .msr{color:var(--muted)}
 #sessionchat.talk .dc-sum.all .t,#sessionchat.talk .dc-sum.all>.msr{color:var(--ok)}
 #sessionchat.talk .dc-sum .go{display:inline-flex;align-items:center;color:var(--accent)}
@@ -499,7 +515,7 @@ body:has(#sessionchat.talk){padding:0}
   border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);font-size:var(--fs-body);
   font-weight:var(--w-strong);cursor:pointer}
 #sessionchat.talk .dc-sendall:disabled{background:var(--surface-2);border-color:var(--border);color:var(--muted);cursor:default}
-#sessionchat.talk .dc-head,#sessionchat.talk .dc-rev,#sessionchat.talk .dc-rans{word-break:keep-all;overflow-wrap:anywhere}
+#sessionchat.talk .dc-head,#sessionchat.talk .dc-rans{word-break:keep-all;overflow-wrap:anywhere}
 /* 보낼 답(판단 18) — 나갈 답과 안 보내는 결정 두 묶음. 물음·답·결과를 자르지 않는다 */
 #sessionchat.talk .dc-rev{flex:1 1 auto;min-height:80px;overflow-y:auto}
 @media (max-height:640px){#sessionchat.talk .dc-rev{min-height:0}}
@@ -528,11 +544,23 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-rv.stay .a{color:var(--muted)}
 @container (min-width:760px){
   #sessionchat.talk .dc-rr .m{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:0 16px;align-items:start}
-  #sessionchat.talk .dc-rans{flex-direction:row;flex-wrap:wrap;align-items:center}
+  #sessionchat.talk .dc-rans{flex-direction:row;flex-wrap:wrap;align-items:center;gap:0 16px;padding-top:8px}
   #sessionchat.talk .dc-rans .dc-qn{flex:1 0 100%;box-sizing:border-box}
-  #sessionchat.talk .dc-rans .dc-send{flex:1;min-width:0}
-  #sessionchat.talk .dc-below{width:auto;margin:0}
+  #sessionchat.talk .dc-rans .dc-ln{flex:1;min-width:0}
+  #sessionchat.talk .dc-below{width:auto}
   #sessionchat.talk .dc-sendall{width:auto;min-width:200px;min-height:44px;margin-left:auto}
+}
+/* 폰 — 카드가 펴진 동안 모델 줄이 비키고, 카드 테를 걷어 화면 폭을 다 쓴다(이슈 #20562 판단 9·10). 넘김 줄이 비키는 것은 web/issuewin.css 몫이고,
+   그 줄이 들고 있던 바닥 여백(`safe-area`)은 답 칸이 대신 든다 */
+@media (max-width:1179px) and (pointer:coarse){
+  #sessionchat.talk.dc-on>.sc-dockwrap{padding:0}
+  #sessionchat.talk.dc-on>.sc-dockwrap>.tk-subrow{display:none}
+  #sessionchat.talk .sc-decslot>.dc{margin:0;border:0;border-radius:0}
+  #sessionchat.talk .dc .dc-body{padding:8px 16px 12px}
+  #sessionchat.talk .dc .dc-ans,#sessionchat.talk .dc .dc-rans{padding-right:16px;padding-bottom:calc(8px + env(safe-area-inset-bottom));padding-left:16px}
+  #sessionchat.talk .dc-pg .dc-all{min-height:44px;border-color:transparent;background:none;color:var(--accent)}
+  #sessionchat.talk.dc-on .dc-outs{margin:8px 16px}
+  #sessionchat.talk .tk-dec{margin-bottom:0}      /* 접은 띠와 편 접기 줄의 세로 자리를 맞춘다 */
 }
 #sessionchat.talk .tk-tl[aria-expanded=true]{background:var(--sel-bg)}
 #sessionchat.talk .tk-tlp{position:absolute;top:48px;right:8px;z-index:12;display:flex;flex-direction:column;box-sizing:border-box;

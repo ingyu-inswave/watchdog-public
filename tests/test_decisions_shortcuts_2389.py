@@ -81,7 +81,7 @@ def _talk(iid, monkeypatch):
 
 def test_talk_band_sits_in_the_dock_between_card_and_composer(conn, monkeypatch):
     """결정 띠는 바닥 칸 안 — 결정 카드 칸 바로 뒤·작성 줄 앞(이슈 #20252). 머리 줄 아래에 두던 것은 엄지·마우스가 안 닿았다. 누르면
-    바닥 칸 결정 카드를 펴고(`#dec`, 이슈 #2403 판단 28), 펴진 동안은 카드 아래에서 접는 띠다(글은 web/deccard.js `band`)."""
+    바닥 칸 결정 카드를 펴고(`#dec`, 이슈 #2403 판단 28), 펴진 동안은 카드 안 접기 줄이 그 자리를 대신한다(이슈 #20562)."""
     iid, _ids = _seeded_issue(conn)
     conn.commit()
     h = _talk(iid, monkeypatch)
@@ -94,14 +94,15 @@ def test_talk_band_sits_in_the_dock_between_card_and_composer(conn, monkeypatch)
     assert "tk-dec" not in h[h.index('<header class="hd">'):head_end]
 
 
-def test_talk_band_folds_while_open_and_css_keeps_it_visible():
-    """펴진 동안 띠를 누르면 접는다 — 띠가 숨지 않아야 접는 자리가 바닥에 남는다(이슈 #20252)."""
+def test_fold_line_takes_the_band_place_at_the_bottom_while_open():
+    """펴진 동안 띠는 숨고 카드 안 접기 줄이 입력 줄 바로 위에 선다(이슈 #20562) — 접고 펴는 자리는 여전히 바닥 한 곳이다(이슈 #20252).
+    답한 장에서도 접기 줄은 숨지 않는다."""
     import pathlib
     import ui
     js = (pathlib.Path(__file__).resolve().parent.parent / "web" / "deccard.js").read_text(encoding="utf-8")
-    assert "if (open && card && !b.getAttribute('data-dec')) { fold(true); return; }" in js
-    assert "'결정 카드 접기'" in js
-    assert "dc-on>.tk-dec" not in ui.TALK_CSS and ".tk-dec[aria-expanded=true]" in ui.TALK_CSS
+    assert "if ((b = t.closest('[data-dc-fold]'))) { fold(true); return; }" in js
+    assert ".dc-on .tk-dec{display:none}" in ui.TALK_CSS
+    assert ".dc-goneonly>:not([data-dc-msg]):not(.dc-ln){display:none}" in ui.TALK_CSS
 
 
 def test_talk_without_open_decisions_has_no_band(conn, monkeypatch):

@@ -81,7 +81,7 @@ async function open(hash = '#dec-' + A, live = false) {
     const c = document.querySelector('#deccard'), on = !!c && !c.hidden, a = on ? c.querySelector('article:not([hidden])') : null;
     return { on, did: a ? a.dataset.did : '', rows: [...document.querySelectorAll('.dc-out')].map((x) => x.querySelector('.t').textContent.replace(/\s+/g, ' ')),
              btns: [...document.querySelectorAll('.dc-out')].map((x) => [...x.querySelectorAll('button')].map((y) => y.textContent)),
-             left: on ? c.querySelector('.dc-left').textContent : '', pick: a ? [...a.querySelectorAll('input:checked')].map((x) => x.value).join() : '',
+             left: on ? c.getAttribute('aria-label').replace(/\D/g, '') : '', pick: a ? [...a.querySelectorAll('input:checked')].map((x) => x.value).join() : '',
              text: on ? c.querySelector('[data-dc-text]').value : '', msg: on ? c.querySelector('[data-dc-msg]').textContent : '',
              end: (document.querySelector('.dc-doneline .t') || {}).textContent || '', beacons: window.__b.length };
   });

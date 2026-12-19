@@ -88,10 +88,11 @@ async function open(hash = '#dec') {
     const c = document.querySelector('#deccard'), vis = (e) => !!e && !e.closest('[hidden]'), on = vis(c), $ = (s) => on ? [...c.querySelectorAll(s)].filter(vis) : [];
     const txt = (e) => { if (!e) return ''; const k = e.cloneNode(true); k.querySelectorAll('.msr').forEach((x) => x.remove()); return k.textContent.replace(/\s+/g, ' ').trim(); };
     const a = $('article')[0], band = document.querySelector('a.tk-dec');
-    return { on, rev: $('[data-dc-rev]').length > 0, did: a ? +a.dataset.did : 0, left: txt($('.dc-left')[0]), word: txt($('.dc-word')[0]),
+    return { on, rev: $('[data-dc-rev]').length > 0, did: a ? +a.dataset.did : 0, left: on ? c.getAttribute('aria-label').replace(/\D/g, '') : '',
+             word: on && !c.classList.contains('many') && a ? txt(a.querySelector('.dc-w')).split('건 · ')[1] || '' : '', now: txt($('[data-dc-say]')[0]), folds: $('[data-dc-fold]').length,
              pos: txt($('.pos')[0]), bulk: txt($('[data-dc-all]')[0]), sum: txt($('[data-dc-sum]')[0]), send: txt($('[data-dc-sendall]')[0]), what: txt($('[data-dc-what]')[0]),
              step: $('[data-dc-step]').length, go: $('[data-dc-go]').map((x) => x.getAttribute('aria-label') + (x.disabled ? ' (잠김)' : ''))[0] || '', wipe: $('[data-dc-wipe]').length,
-             one: !!c && c.querySelector('.dc-head').classList.contains('one'), label: c ? c.getAttribute('aria-label') : '',
+             one: !!c && c.classList.contains('many'), label: c ? c.getAttribute('aria-label') : '',
              rows: $('.dc-rv:not(.stay) .dc-rr').map(txt), stay: $('.dc-rv.stay .dc-rr').map(txt), msg: txt($('[data-dc-msg]')[0]), text: on ? c.querySelector('[data-dc-text]').value : '',
              picks: c ? [...c.querySelectorAll('article input:checked')].map((x) => x.name + '=' + x.value) : [],
              outs: [...document.querySelectorAll('.dc-out')].map((x) => txt(x.querySelector('.t'))), btns: [...document.querySelectorAll('.dc-out')].map((x) => [...x.querySelectorAll('button')].map(txt)),
@@ -254,9 +255,8 @@ const S = {
     await t.page.evaluate(() => { window.__no = [1]; window.__hide(true); }); await wait(250); r.st = await t.st(); r.posts = t.log.posts.map((x) => x[0]); return t;
   },
   async leaveone(r) { const t = await open(); await t.page.fill('[data-dc-text]', '내 글'); await t.hit('[data-dc-go]'); await t.page.evaluate(() => window.__hide(true)); r.st = await t.st(); return t; },
-  async drift(r) {                                 /* 다른 곳에서 답함(이슈 #20252) — 흐름 조각의 `data-decs` 가 바뀌면 접힌 띠·펴진 카드가 맞춘다 · 펴진 띠는 접는다 */
+  async drift(r) {                                 /* 다른 곳에서 답함(이슈 #20252) — 흐름 조각의 `data-decs` 가 바뀌면 접힌 띠·펴진 카드가 맞춘다 · 답한 장에서도 접는다 */
     const t = await open('');
-    await t.page.evaluate(() => { const s = document.createElement('span'); s.className = 'tk-decl'; document.querySelector('a.tk-dec').appendChild(s); });
     const frag = (ids) => t.page.evaluate((ids) => { const root = document.getElementById('sessionchat'); let f = root.querySelector('.sc-frag');
       if (!f) { f = document.createElement('div'); f.className = 'sc-frag'; root.appendChild(f); }
       f.setAttribute('data-decs', ids.join(',')); root.dispatchEvent(new CustomEvent('tk:frag')); }, ids);
@@ -265,11 +265,10 @@ const S = {
     await frag(D); await wait(300); r.start = await t.st(); r.gets0 = t.log.gets;
     await ans(0); await frag([D[1], D[2]]); await wait(500); r.folded = await t.st(); r.gets1 = t.log.gets;
     await t.page.evaluate(() => document.querySelector('a.tk-dec').click()); await wait(400); await t.run(700); r.open = await t.st();
-    r.label = await t.page.evaluate(() => document.querySelector('.tk-decl').textContent); r.cur0 = await cur();
+    r.cur0 = await cur();
     await ans(1); await frag([D[2]]); await wait(500); r.cur = await cur(); r.after = await t.st();
     await t.run(700);                              /* 하나만 남아 「다음」이 보내기로 바뀌면 둘째 누름 막기(600ms)가 선다 — 그 뒤에 누른다 */
-    await t.page.evaluate(() => document.querySelector('a.tk-dec').click()); await wait(200); r.closed = await t.st();
-    r.label2 = await t.page.evaluate(() => document.querySelector('.tk-decl').textContent); return t;
+    r.hit = await t.hit('[data-dc-fold]'); await wait(200); r.closed = await t.st(); return t;
   },
   async misc(r) {                                  /* 글 긁기는 고른 것이 아니다 · 알림 단추로 온 보기는 고른 채 머문다 · 질문 카드가 와도 고른 답이 있으면 카드를 둔다 */
     const t = await open(); const box = await t.page.locator(`.dc-opt:has(input[name="d${D[0]}_opt"][value="1"]) b`).boundingBox();
@@ -437,15 +436,15 @@ def test_answered_elsewhere_is_a_yellow_line_and_is_not_overwritten(seed):
 
 def test_answered_elsewhere_updates_the_folded_strip_and_the_open_card(seed):
     """이슈 #20252 — 다른 기기에서 답하면 흐름 조각의 열린 결정 id(`data-decs`)가 바뀌고, 카드가 그것과 어긋나면 다시 받아 맞춘다. 같으면
-    받지 않는다. 접힌 띠는 남은 수로, 펴진 카드의 보던 장은 답한 장으로 바뀐다. 펴진 동안 띠는 「결정 카드 접기」이고 누르면 접는다."""
+    받지 않는다. 접힌 띠는 남은 수로, 펴진 카드의 보던 장은 답한 장으로 바뀐다. 답한 장에는 답 줄이 없지만 접기 줄은 남아 접을 수 있다(이슈 #20562)."""
     r = seed.run("drift", [R1, R2, R3])
     a, b, _c = seed.ids
     assert "남은 결정 3건" in r["start"]["band"] and not r["start"]["on"]
     assert r["gets1"] == r["gets0"] + 1                                  # 어긋날 때만 다시 받는다
     assert not r["folded"]["on"] and "남은 결정 2건 · 3건 중 1건 답함" in r["folded"]["band"]
-    assert r["open"]["on"] and r["label"] == "결정 카드 접기" and r["cur0"] == [b, "open"]
+    assert r["open"]["on"] and r["open"]["folds"] == 1 and r["cur0"] == [b, "open"]
     assert r["cur"] == [b, "answered"] and "남은 결정 1건" in r["after"]["band"]
-    assert not r["closed"]["on"] and r["label2"] == "결정 카드 펴기"
+    assert (r["after"]["now"], r["after"]["folds"], r["after"]["go"]) == ("답한 결정이다", 1, "") and r["hit"] and not r["closed"]["on"]
     assert seed.got()[:2] == [1, 1]
 
 
